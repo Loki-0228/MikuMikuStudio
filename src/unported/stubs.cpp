@@ -37,6 +37,7 @@
 #include "mikumikustudio/mf_h264_recorder.hpp"
 #include "mikumikustudio/panel_controls.hpp"
 #include "mikumikustudio/recording_state.hpp"
+#include "mikumikustudio/update_coordinator.hpp"
 #include "../app/recording_ack_wait.hpp"
 #include "../app/device_lost_wait.hpp"
 
@@ -215,6 +216,7 @@ void FinishAviRecord(MMDApp* app, bool reachedRequestedEnd) {  // was Sub464A00
     // restoration, so stale edit text cannot seek or register a frame.
     s.state.recordPlaybackStartPending = 0;
     s.state.frameStepPlayback = 0;
+    if (sceneCurrent()) updates::RequestViewport(app);
     if (FAILED(mfFailure)) {
         if (!mfRetained.empty() || mfFailure == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND) ||
             mfFailure == HRESULT_FROM_WIN32(ERROR_FILE_EXISTS) ||

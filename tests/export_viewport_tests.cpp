@@ -85,7 +85,11 @@ void LoadDpiTestApis(){
  testDpiContextsEqual=reinterpret_cast<DpiContextsEqualProc>(GetProcAddress(user32,"AreDpiAwarenessContextsEqual"));
 }
 decltype(&ShowWindow) realShow;
-BOOL WINAPI Hidden(HWND w,int){return realShow(w,SW_HIDE);}
+unsigned recordingPreviewShows=0;
+BOOL WINAPI Hidden(HWND w,int command){
+ if(g_Block&&w==g_Block->RecordingWindow()&&command==SW_SHOW)++recordingPreviewShows;
+ return realShow(w,SW_HIDE);
+}
 LRESULT CALLBACK HideCreated(int code,WPARAM wp,LPARAM lp){
  if(code==HCBT_CREATEWND)reinterpret_cast<CBT_CREATEWND*>(lp)->lpcs->style &= ~WS_VISIBLE;
  if(code==HCBT_ACTIVATE)return 1;
@@ -96,6 +100,16 @@ int WINAPI MessageW(HWND,LPCWSTR text,LPCWSTR,UINT){std::fwprintf(stderr,L"DIALO
 template<class F>void Hook(F target,F replacement,F*original=nullptr){
  Need(MH_CreateHook((void*)target,(void*)replacement,(void**)original)==MH_OK,"install probe");
  Need(MH_EnableHook((void*)target)==MH_OK,"enable probe");
+}
+using Present=HRESULT(WINAPI*)(IDirect3DDevice9*,const RECT*,const RECT*,HWND,const RGNDATA*);
+Present realExportPresent;
+unsigned previewPresents=0, otherExportPresents=0;
+HRESULT WINAPI ObserveExportPresent(IDirect3DDevice9* device,const RECT* src,const RECT* dst,HWND window,const RGNDATA* dirty){
+ if(g_Block&&g_Block->RecordingWindow()) {
+  if(window==g_Block->RecordingWindow())++previewPresents;
+  else ++otherExportPresents;
+ }
+ return realExportPresent(device,src,dst,window,dirty);
 }
 using Reset=HRESULT(WINAPI*)(IDirect3DDevice9*,D3DPRESENT_PARAMETERS*);
 using SetView=HRESULT(WINAPI*)(IDirect3DDevice9*,const D3DVIEWPORT9*);
@@ -3255,13 +3269,18 @@ int wmain(int argc,wchar_t**argv){
  const int oldW=a->RenderWidth(),oldH=a->RenderHeight();
  const auto windowDpi=testWindowDpiContext(a->MainWindow());
  const auto foreignDpi=std::wstring(argv[1])==L"aware"?DPI_AWARENESS_CONTEXT_UNAWARE:DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2;
+ const auto exportPresent=reinterpret_cast<Present>(v[17]);
+ Hook(exportPresent,&ObserveExportPresent,&realExportPresent);
  for(int cycle=0;cycle<2;++cycle){
+  previewPresents=otherExportPresents=0;
   testSetThreadDpiContext(windowDpi);
   phase=cycle==0?"complete-export":"cancel-export";
   auto path=output/(cycle==0?L"complete.avi":L"cancel.avi");wcscpy_s(a->AviOutputPath(),256,path.c_str());
   a->Recorder()->selectedCodec=-1;a->AviOutputWidth()=_wtoi(argv[3]);a->AviOutputHeight()=_wtoi(argv[4]);
   a->AviRecordStartFrame()=0;a->AviRecordEndFrame()=cycle==0?1:30;a->AviRecordFps()=30;a->AviIncludeWave()=0;a->AviCloseAfterExport()=0;
+  const auto showsBefore=recordingPreviewShows;
   StartAviRecordWindow(a);Need(a->RecordingWindow()!=nullptr,"production AVI recording started");Snapshot(a,"recording");
+  Check(recordingPreviewShows==showsBefore,"export setup does not show an empty preview");
   if(cycle==0&&std::getenv("PROBE_DPI_CHANGE")){testSetThreadDpiContext(foreignDpi);std::puts("INJECT thread DPI context changed before natural completion");}
   for(int i=0;i<120&&a->RecordingWindow();++i){Frame(a);if(cycle==1&&i==1){
     ComPtr<IDirect3DVertexBuffer9>blocker;
@@ -3270,10 +3289,13 @@ int wmain(int argc,wchar_t**argv){
     FinishAviRecord(a);
     blocker.Reset();
   }}
+  Check(recordingPreviewShows==showsBefore+1,"rendered export reveals its preview exactly once");
+  Check(previewPresents>0&&otherExportPresents==0,"windowed export presents only to its preview");
   Need(a->RecordingWindow()==nullptr,"recording exits");Check(a->RenderWidth()==oldW&&a->RenderHeight()==oldH,"saved resolution restored");
   for(int i=0;i<(std::getenv("PROBE_AA")?32:4);++i)Frame(a);
   Compare(a,before,pixels,cycle==0?"after-complete":"after-cancel");
  }
+ Need(MH_RemoveHook(reinterpret_cast<void*>(exportPresent))==MH_OK,"remove export Present observer");
  phase="resize-after";
  if(restoreFirstFrame)EnableRestoreFirstFrameObservation(a);
  const unsigned layoutSceneCallsBefore=restoreFirstFrameSceneCalls;

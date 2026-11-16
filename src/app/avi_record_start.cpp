@@ -596,12 +596,13 @@ void StartAviRecordWindow(MMDApp* app, const recording_output_path::Selection* a
     if (image_sequence::Active(app))
         SetWindowTextW(recWnd, image_sequence::Text(app, L"正在导出图片序列…",
             L"Exporting image sequence…", L"連番画像を出力中…"));
-    ShowWindow(recWnd, SW_SHOW);                               // 0x45EA38
-    if (!stillCurrent() || s.RecordingWindow() != recWnd) {
+    // Mesh proxies and effects may need rebuilding after the export resize.
+    // Keep the preview hidden until the frame driver has a frame to present.
+    if (!SetPropW(recWnd, recording_preview::kPendingFirstShow,
+                  reinterpret_cast<HANDLE>(1))) {
         abortStartAttempt();
         return;
     }
-    UpdateWindow(recWnd);
     if (!stillCurrent() || s.RecordingWindow() != recWnd) {
         abortStartAttempt();
         return;

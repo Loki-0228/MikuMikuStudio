@@ -41,6 +41,7 @@
 #define NOMINMAX
 #include <Windows.h>
 #include <d3d9.h>
+#include "mikumikustudio/recording_preview.hpp"
 #include "device_lost_wait.hpp"
 
 #include <cstdint>
@@ -516,7 +517,7 @@ PresentResult PresentScene(MMDApp* app) {
     // Device loss waits with a shared message pump, including windowed mode.
     if (device_lost_wait::Pending(app)) return {false, D3DERR_DEVICELOST};
     // A failed/incomplete scene must leave the previous displayed image intact.
-    if (!build_profile::original && !s.RecordingWindow() && !s.frameRate.ready)
+    if (!build_profile::original && !s.frameRate.ready)
         return {false, D3D_OK};
     RECT presentation{};
     const bool presentEditor = !s.FullscreenMode() && !s.RecordingWindow() &&
@@ -544,8 +545,14 @@ PresentResult PresentScene(MMDApp* app) {
                 r.bottom = static_cast<LONG>(s.RenderHeight());
                 // The recording preview may be smaller than the capture.
                 // A null destination fits the entire source to its client area.
-                hr = device->Present(&r, nullptr,
-                                     s.RecordingWindow(), nullptr);
+                const HWND preview = s.RecordingWindow();
+                if (RemovePropW(preview, recording_preview::kPendingFirstShow)) {
+                    ShowWindow(preview, SW_SHOW);
+                    // Showing a window dispatches messages synchronously.
+                    if (s.RecordingWindow() != preview || !IsWindow(preview))
+                        return {false, D3D_OK};
+                }
+                hr = device->Present(&r, nullptr, preview, nullptr);
             } else {
                 const HWND window = s.FloatingWindow() ? s.FloatingWindow() : static_cast<HWND>(s.Hwnd());
                 hr = device->Present(&presentation, &presentation, window, nullptr);
@@ -618,6 +625,7 @@ void FrameDriver(MMDApp* app) {
         app->DeltaTime() = 0;
         app->MessageSeen() = 3;
         app->frameRate.Begin();
+        if (!app->RecordingWindow()) PrepareFrameTextOverlay(app);
         RenderFrameSceneForOutput(app);
         // A failed render leaves no valid DISCARD backbuffer to present.
         // Native DX12 has already presented and consumed ready itself.
@@ -971,9 +979,19 @@ void FrameDriver(MMDApp* app) {
     // the frame-step byte 0x9ED90 set (AVI recording / manual stepping)
     // the readback+push pass runs before the catch-up; a failure inside
     // it runs the recording epilogue and returns from the whole driver.
+    const HWND recordingPreview = s.AviStereoOutput() == 0 ? s.RecordingWindow() : nullptr;
     if (s.state.frameStepPlayback != 0) {                   // 0x9ED90
-        if (!RecordingReadbackPass(app))
+        if (recordingPreview && !build_profile::original && !s.frameRate.ready) {
+            auto* renderer = s.Renderer();
+            auto* device = renderer ? renderer->device : nullptr;
+            if (device) {
+                const HRESULT status = device->TestCooperativeLevel();
+                if (status == D3DERR_DEVICELOST || status == D3DERR_DEVICENOTRESET)
+                    device_lost_wait::Wait(app, device, true);
+            }
             return;
+        }
+        if (!RecordingReadbackPass(app)) return;
     }
 
     // ---- 6. playback catch-up + physics (0x46EEE0..0x46FEB8) ------------
@@ -1036,7 +1054,10 @@ void FrameDriver(MMDApp* app) {
         s.state.modelReloadPending = 0;
     }
 
-    const auto [presented, hr] = PresentScene(app);
+    // Completion may have restored the editor. Only an editor render may
+    // replace its scene and HUD in the editor's swap chain.
+    const auto [presented, hr] = recordingPreview && s.RecordingWindow() != recordingPreview
+        ? PresentResult{false, D3D_OK} : PresentScene(app);
 #ifdef MIKUMIKUSTUDIO_DIAG
     if (presented && SUCCEEDED(hr)) {
         if (requireLineEnabled && lineModeRequested != 0)

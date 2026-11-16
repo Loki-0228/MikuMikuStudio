@@ -715,6 +715,7 @@ void RenderFrameScene(MMDApp* app) {
 
     // 0x46DFDE: mirror the full-size capture RT into the secondary-window
     // back buffer. Only mirror a target that was prepared before rendering.
+    bool captureReady = true;
     if (!still && !transparent && sub->multisampleAvailable == 0 &&
         app->RecordingWindow() != nullptr &&
         sub->captureSurface) {
@@ -722,7 +723,7 @@ void RenderFrameScene(MMDApp* app) {
         if (*backBufferSlot == nullptr)
             device->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO,
                                   backBufferSlot);
-        DownsampleCaptureSurface(app);
+        captureReady = DownsampleCaptureSurface(app);
     }
 
     { MMD_PERF_SCOPE(ScreenCapture); CaptureAccessoryScreenTexture(app, sub, device); }
@@ -731,10 +732,10 @@ void RenderFrameScene(MMDApp* app) {
     // draws debug geometry or the dynamic overlay batches.
     if (app->RecordingWindow() != nullptr) {
         const HRESULT ended = legacy_mmd_plugin::EndScene(device);
-        if (still && FAILED(ended)) return;
+        if (FAILED(ended)) return;
         if (antialiasFrame.Complete()) {
             if (!still && !transparent && sub->multisampleAvailable == 0 && sub->captureSurface)
-                DownsampleCaptureSurface(app);
+                captureReady = DownsampleCaptureSurface(app);
             CaptureAccessoryScreenTexture(app, sub, device);
         }
         if (still && antialiasFrame.Succeeded()) {
@@ -748,6 +749,7 @@ void RenderFrameScene(MMDApp* app) {
         }
 
         DumpAccessoryScreenTexture(app, device);
+        if (!still && captureReady && antialiasFrame.Succeeded()) app->frameRate.Complete();
         return;
     }
 

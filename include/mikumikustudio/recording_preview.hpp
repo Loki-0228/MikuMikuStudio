@@ -4,6 +4,8 @@
 #include <cmath>
 
 namespace mikumikustudio::recording_preview {
+inline constexpr wchar_t kPendingFirstShow[] = L"MMS.RecordingPreview.PendingFirstShow";
+
 constexpr DWORD kStyle = WS_POPUP | WS_CAPTION | WS_SYSMENU |
     WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_THICKFRAME;
 

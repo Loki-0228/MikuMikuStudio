@@ -255,12 +255,19 @@ bool RecordingReadbackPass(MMDApp* app) {
             const HRESULT previewCopy = device->StretchRect(preview, nullptr,
                                                               *backBuffer, nullptr,
                                                               D3DTEXF_NONE);
-            if (FAILED(previewCopy))
+            if (FAILED(previewCopy)) {
+                s.frameRate.Begin();
                 TraceRec("readback: preview StretchRect hr=%ld\n", static_cast<long>(previewCopy));
+            }
         }
     }
-    if (device->Present(nullptr, nullptr, nullptr, nullptr) ==
-        D3DERR_DEVICELOST) {
+    // The windowed preview is presented after readback. Presenting to the
+    // default window here discards the rendered backbuffer and makes On12
+    // switch away from the preview's swap chain on every sample.
+    const HRESULT status = stereo3d || !s.RecordingWindow()
+        ? device->Present(nullptr, nullptr, nullptr, nullptr)
+        : device->TestCooperativeLevel();
+    if (status == D3DERR_DEVICELOST || status == D3DERR_DEVICENOTRESET) {
         device_lost_wait::Wait(app, device, true);
         // Reset/cancel/resize can invalidate the surfaces and the rendered
         // sample. Do not advance recording; the next frame renders it again.
