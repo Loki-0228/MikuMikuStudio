@@ -131,7 +131,7 @@ struct Native {
     std::map<IDirect3DTexture9*,Texture> textures;
     struct Draw {
         unsigned first,count,textureSlot;bool alpha,edge,twoSided,additive;
-        float diffuse[4],ambient[4],specular[4];unsigned sphereMode;
+        float materialAmbient[4],emissive[4],specular[4];unsigned sphereMode;
     };
     GpuModelInput packed,one;
     std::vector<unsigned> indices;
@@ -147,7 +147,8 @@ struct Native {
     bool pluginUsed = false;
     const uint64_t generation = ++nextGeneration;
     struct Constants {
-        float wvp[16],wv[16],light[4],lightColor[4],diffuse[4],ambient[4],specular[4],camera[4],flags[4],previousWvp[16],motionWvp[16],previousWv[16];
+        float wvp[16],wv[16],light[4],lightAmbient[4],materialAmbient[4],emissive[4],specular[4];
+        float outlineViewport[4],flags[4],lightSpecular[4],previousWvp[16],motionWvp[16],previousWv[16];
     };
     ~Native() {
         try {WaitAll();}catch(...){}
@@ -269,8 +270,13 @@ struct Native {
         blend.RenderTargetWriteMask=D3D12_COLOR_WRITE_ENABLE_ALL;
         for(unsigned mode=0;mode<5;++mode) {
             p.SampleDesc.Count=mode==4?1:1u<<mode;
-            p.NumRenderTargets=mode==4?2:1;p.RTVFormats[1]=mode==4?DXGI_FORMAT_R32G32B32A32_FLOAT:DXGI_FORMAT_UNKNOWN;
+            p.NumRenderTargets=mode==4?3:1;p.RTVFormats[1]=mode==4?DXGI_FORMAT_R32G32B32A32_FLOAT:DXGI_FORMAT_UNKNOWN;
+            p.RTVFormats[2]=mode==4?DXGI_FORMAT_R8_UNORM:DXGI_FORMAT_UNKNOWN;
             p.BlendState.IndependentBlendEnable=TRUE;p.BlendState.RenderTarget[1].RenderTargetWriteMask=15;
+            auto& outlineBlend=p.BlendState.RenderTarget[2];
+            outlineBlend=blend;
+            outlineBlend.DestBlend=D3D12_BLEND_INV_SRC_ALPHA;
+            outlineBlend.RenderTargetWriteMask=D3D12_COLOR_WRITE_ENABLE_RED;
             D3D12_FEATURE_DATA_MULTISAMPLE_QUALITY_LEVELS quality{p.RTVFormats[0],p.SampleDesc.Count,D3D12_MULTISAMPLE_QUALITY_LEVELS_FLAG_NONE,0};
             if(mode && (FAILED(Device()->CheckFeatureSupport(D3D12_FEATURE_MULTISAMPLE_QUALITY_LEVELS,&quality,sizeof quality))||!quality.NumQualityLevels))continue;
             quality.Format=DXGI_FORMAT_D32_FLOAT;
@@ -280,7 +286,7 @@ struct Native {
             blend.DestBlend=(i%6)>=3?D3D12_BLEND_ONE:D3D12_BLEND_INV_SRC_ALPHA;
             Check12(Device()->CreateGraphicsPipelineState(&p,IID_PPV_ARGS(&drawPso[mode*12+i])),"native graphics PSO");}
         }
-        p.SampleDesc.Count=1;p.NumRenderTargets=1;p.RTVFormats[1]=DXGI_FORMAT_UNKNOWN;
+        p.SampleDesc.Count=1;p.NumRenderTargets=1;p.RTVFormats[1]=p.RTVFormats[2]=DXGI_FORMAT_UNKNOWN;
         D3D12_ROOT_PARAMETER gridParameters[2]{};
         gridParameters[0].ParameterType=D3D12_ROOT_PARAMETER_TYPE_SRV;
         gridParameters[0].ShaderVisibility=D3D12_SHADER_VISIBILITY_VERTEX;
@@ -297,9 +303,11 @@ struct Native {
         p.RasterizerState.FillMode=D3D12_FILL_MODE_SOLID;
         p.RasterizerState.CullMode=D3D12_CULL_MODE_NONE;
         blend.BlendEnable=FALSE;
+        p.BlendState.RenderTarget[2].RenderTargetWriteMask=0;
         for(unsigned mode=0;mode<5;++mode)if(drawPso[mode*12]) {
             p.SampleDesc.Count=mode==4?1:1u<<mode;
-            p.NumRenderTargets=mode==4?2:1;p.RTVFormats[1]=mode==4?DXGI_FORMAT_R32G32B32A32_FLOAT:DXGI_FORMAT_UNKNOWN;
+            p.NumRenderTargets=mode==4?3:1;p.RTVFormats[1]=mode==4?DXGI_FORMAT_R32G32B32A32_FLOAT:DXGI_FORMAT_UNKNOWN;
+            p.RTVFormats[2]=mode==4?DXGI_FORMAT_R8_UNORM:DXGI_FORMAT_UNKNOWN;
             Check12(Device()->CreateGraphicsPipelineState(&p,IID_PPV_ARGS(&gridPso[mode])),"native ground grid PSO");
         }
         Upload(gridVertices,kGroundGrid.data(),sizeof(kGroundGrid));
@@ -447,6 +455,8 @@ struct Native {
         packed.parameters.geometryRevision=geometryRevision;
         if(identity!=modelIdentity){WaitAll();aaSamples=0;textures.clear();modelIdentity=std::move(identity);}
         unsigned vertexBase=0;
+        const bool drawOutlines = (app->PlaybackActive() || app->UsesViewportTool()) &&
+                                  !app->WireframeRenderingEnabled();
         for(int order=0;order<=kModelSlotCount;++order)for(int slot=0;slot<kModelSlotCount;++slot){
             auto* model=app->ModelSlot(slot);if(!model||mdl::Mdl(model)->comboSelIndex!=order)continue;
             auto& m=*mdl::Mdl(model);if(!m.loadComplete)break;
@@ -477,9 +487,14 @@ struct Native {
                 else if(mat.toonReference<10)toon=app->ToonTexture(mat.toonReference+1);
 #endif
                 Descriptor(tex,f,draw.textureSlot);Descriptor(sphere,f,draw.textureSlot+1);Descriptor(toon,f,draw.textureSlot+2);
-                memcpy(draw.diffuse,mat.diffuse,16);memcpy(draw.ambient,mat.ambient,12);memcpy(draw.specular,mat.specular,12);draw.specular[3]=mat.specularPower;
-                if(m.displayState)draw.diffuse[3]=.5f;
-                draw.edge=mat.doubleSided!=0&&m.displayState==0;draw.twoSided=(!pmx&&draw.diffuse[3]<1)||(pmx&&(mat.flags&1));draw.additive=m.postLoadFlag2!=0;
+                std::copy_n(mat.diffuseMirror, 3, draw.materialAmbient);
+                draw.materialAmbient[3] = m.displayState ? .5f : mat.diffuse[3];
+                std::copy_n(mat.ambient, 3, draw.emissive);
+                std::copy_n(mat.specular, 3, draw.specular);
+                draw.specular[3]=mat.specularPower;
+                draw.edge=drawOutlines && m.edgeScale>0 && m.postLoadFlag2==0 &&
+                    mat.doubleSided!=0 && m.displayState==0 && (!pmx || !(mat.flags & 0xC0));
+                draw.twoSided=(!pmx&&draw.materialAmbient[3]<1)||(pmx&&(mat.flags&1));draw.additive=m.postLoadFlag2!=0;
                 draws.push_back(draw);consumed+=count;}
             break;
         }
@@ -560,10 +575,13 @@ struct Native {
         Check12(f.allocator->Reset(),"native allocator reset");Check12(f.list->Reset(f.allocator.Get(),nullptr),"native list reset");
         Gather(app,world,f,slot);
         AaPrepare(app,f);
+        const bool outlines = std::any_of(draws.begin(), draws.end(), [](const Draw& draw) { return draw.edge; });
         const auto frameDelta=static_cast<long long>(app->CurrentFrame())-aaFrame;
         if(aaSamples&&(aaLastSlot==slot || frameDelta<0 || (frameDelta>8&&!app->PlaybackActive()) ||
-            aaIndices!=indices || aaBackground!=(app->state.blackBackgroundEnabled!=0) || aaWireframe!=(app->WireframeRenderingEnabled()!=0)))aaSamples=0;
+            aaIndices!=indices || aaBackground!=(app->state.blackBackgroundEnabled!=0) ||
+            aaWireframe!=(app->WireframeRenderingEnabled()!=0) || aaOutlines!=outlines))aaSamples=0;
         aaFrame=app->CurrentFrame();aaIndices=indices;aaBackground=app->state.blackBackgroundEnabled;aaWireframe=app->WireframeRenderingEnabled();
+        aaOutlines=outlines;
         const unsigned pipelineIndex=aaEnabled?4:sampleIndex;
         D3DMATRIX view{},projection{},wv{},wvp{};app->Renderer()->device->GetTransform(D3DTS_VIEW,&view);app->Renderer()->device->GetTransform(D3DTS_PROJECTION,&projection);
         auto& api=d3dx::Get();api.Load();api.multiply(reinterpret_cast<d3dx::D3DXMATRIXF*>(&wv),reinterpret_cast<const d3dx::D3DXMATRIXF*>(world),reinterpret_cast<const d3dx::D3DXMATRIXF*>(&view));
@@ -597,9 +615,16 @@ struct Native {
         auto dsv=dsvs->GetCPUDescriptorHandleForHeapStart();dsv.ptr+=slot*Device()->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_DSV);
         float c=app->state.blackBackgroundEnabled?0.f:1.f;float clear[4]={c,c,c,1};f.list->ClearRenderTargetView(rtv,clear,0,nullptr);
         f.list->ClearDepthStencilView(dsv,D3D12_CLEAR_FLAG_DEPTH,1,0,0,nullptr);if(aaEnabled) {
-            auto motionBarrier=Barrier(aa.motion.Get(),D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_RENDER_TARGET);f.list->ResourceBarrier(1,&motionBarrier);
-            const auto motionRtv=AaRtv(aa.motion.Get(),slot*16+15);const float zero[4]{};f.list->ClearRenderTargetView(motionRtv,zero,0,nullptr);
-            const D3D12_CPU_DESCRIPTOR_HANDLE targets[]={rtv,motionRtv};f.list->OMSetRenderTargets(2,targets,FALSE,&dsv);
+            D3D12_RESOURCE_BARRIER aaTargets[]={
+                Barrier(aa.motion.Get(),D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_RENDER_TARGET),
+                Barrier(aa.outlineMask.Get(),D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_RENDER_TARGET)};
+            f.list->ResourceBarrier(2,aaTargets);
+            const auto motionRtv=AaRtv(aa.motion.Get(),slot*16+15);
+            const auto outlineRtv=AaRtv(aa.outlineMask.Get(),slot*16+14);
+            const float zero[4]{};
+            f.list->ClearRenderTargetView(motionRtv,zero,0,nullptr);
+            f.list->ClearRenderTargetView(outlineRtv,zero,0,nullptr);
+            const D3D12_CPU_DESCRIPTOR_HANDLE targets[]={rtv,motionRtv,outlineRtv};f.list->OMSetRenderTargets(3,targets,FALSE,&dsv);
         }else f.list->OMSetRenderTargets(1,&rtv,FALSE,&dsv);
         D3D12_VIEWPORT vp{0,0,float(width),float(height),0,1};D3D12_RECT rect{0,0,LONG(width),LONG(height)};f.list->RSSetViewports(1,&vp);f.list->RSSetScissorRects(1,&rect);
         if(app->GroundGridEnabled()){
@@ -611,8 +636,11 @@ struct Native {
             f.list->DrawInstanced(static_cast<UINT>(kGroundGrid.size()),1,0,0);
         }
         if(geometry){std::vector<unsigned char> constants(draws.size()*2*512);Constants value{};memcpy(value.wvp,&wvp,64);memcpy(value.wv,&wv,64);
-            memcpy(value.light,app->LightDirection(),12);memcpy(value.lightColor,&app->SceneLight().Ambient,12);
-            for(unsigned i=0;i<draws.size();++i){auto& d=draws[i];memcpy(value.diffuse,d.diffuse,16);memcpy(value.ambient,d.ambient,16);memcpy(value.specular,d.specular,16);
+            memcpy(value.light,app->LightDirection(),12);memcpy(value.lightAmbient,&app->SceneLight().Ambient,12);
+            memcpy(value.lightSpecular,&app->SceneLight().Specular,12);
+            value.outlineViewport[0]=width*.5f;value.outlineViewport[1]=height*.5f;
+            value.flags[3]=aaEnabled?1.f:0.f;
+            for(unsigned i=0;i<draws.size();++i){auto& d=draws[i];memcpy(value.materialAmbient,d.materialAmbient,16);memcpy(value.emissive,d.emissive,16);memcpy(value.specular,d.specular,16);
                 value.flags[0]=0;value.flags[1]=float(d.sphereMode);value.flags[2]=motionValid?1.f:0.f;
                 memcpy(value.previousWvp,motionValid?&previous.camera:&motionWvp,64);memcpy(value.motionWvp,&motionWvp,64);
                 memcpy(value.previousWv,motionValid?&previous.view:&wv,64);
@@ -621,8 +649,8 @@ struct Native {
             f.list->SetGraphicsRootSignature(drawRoot.Get());f.list->SetGraphicsRootShaderResourceView(0,skin.OutputResource(ticket)->GetGPUVirtualAddress());
             f.list->SetGraphicsRootShaderResourceView(3,(motionValid?previous.vertices.Get():skin.OutputResource(ticket))->GetGPUVirtualAddress());
             D3D12_INDEX_BUFFER_VIEW ib{f.indices->GetGPUVirtualAddress(),UINT(indices.size()*4),DXGI_FORMAT_R32_UINT};f.list->IASetIndexBuffer(&ib);f.list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-            for(unsigned pass=0;pass<3;++pass)for(unsigned i=0;i<draws.size();++i){auto& d=draws[i];if(!d.count||d.diffuse[3]<=0)continue;
-                if(pass<2&&d.alpha!=(pass==1))continue;if(pass==2&&(!d.edge||app->WireframeRenderingEnabled()))continue;
+            for(unsigned pass=0;pass<3;++pass)for(unsigned i=0;i<draws.size();++i){auto& d=draws[i];if(!d.count||d.materialAmbient[3]<=0)continue;
+                if(pass<2&&d.alpha!=(pass==1))continue;if(pass==2&&!d.edge)continue;
                 unsigned pso=pass==2?2:(d.twoSided?1:0)+(d.additive?3:0);
                 if(app->WireframeRenderingEnabled())pso+=6;
                 f.list->SetPipelineState(drawPso[pipelineIndex*12+pso].Get());
@@ -631,7 +659,10 @@ struct Native {
                 f.list->DrawIndexedInstanced(d.count,1,d.first,0,0);}
         }
         if(aaEnabled) {
-            auto motionBarrier=Barrier(aa.motion.Get(),D3D12_RESOURCE_STATE_RENDER_TARGET,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);f.list->ResourceBarrier(1,&motionBarrier);
+            D3D12_RESOURCE_BARRIER aaTargets[]={
+                Barrier(aa.motion.Get(),D3D12_RESOURCE_STATE_RENDER_TARGET,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE),
+                Barrier(aa.outlineMask.Get(),D3D12_RESOURCE_STATE_RENDER_TARGET,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE)};
+            f.list->ResourceBarrier(2,aaTargets);
             if(geometry) {
                 const bool fresh=Buffer(aa.vertices,UINT64(ticket.count)*sizeof(gpu::Output),D3D12_HEAP_TYPE_DEFAULT,D3D12_RESOURCE_STATE_COPY_DEST);
                 const auto source=skin.OutputResource(ticket);

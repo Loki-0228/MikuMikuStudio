@@ -2,6 +2,7 @@
 // shaders as the DX9 compositor; only bindings and shader profiles differ.
 struct AaFrame {
     ComPtr<ID3D12Resource> source, edges, weights, spatial, resolved, motion, vertices;
+    ComPtr<ID3D12Resource> outlineMask, softenedScene;
     D3DMATRIX camera{},view{};
     unsigned vertexCount=0;
     float jitter[2]{};
@@ -17,7 +18,7 @@ antialias::Algorithm aaAlgorithm=antialias::Algorithm::Count;
 bool aaEnabled=false;
 int aaFrame=0;
 std::vector<unsigned> aaIndices;
-bool aaBackground=false,aaWireframe=false;
+bool aaBackground=false,aaWireframe=false,aaOutlines=false;
 ComPtr<ID3D12RootSignature> depthResolveRoot;
 ComPtr<ID3D12PipelineState> depthResolvePso;
 ComPtr<ID3D12DescriptorHeap> depthResolveSrvs;
@@ -184,11 +185,15 @@ void AaPrepare(MMDApp* app,Frame& frame) {
     }
     if(aaWidth!=width || aaHeight!=height) {
         WaitAll();aaSamples=0;aaWidth=width;aaHeight=height;
-        for(auto& f:aaFrames)for(auto* texture:{std::addressof(f.source),std::addressof(f.edges),std::addressof(f.weights),std::addressof(f.spatial),std::addressof(f.resolved),std::addressof(f.motion)})
-            AaTexture(*texture,texture==std::addressof(f.motion)?DXGI_FORMAT_R32G32B32A32_FLOAT:DXGI_FORMAT_B8G8R8A8_UNORM,width,height);
+        for(auto& f:aaFrames) {
+            for(auto* texture:{std::addressof(f.source),std::addressof(f.edges),std::addressof(f.weights),std::addressof(f.spatial),std::addressof(f.resolved),std::addressof(f.softenedScene)})
+                AaTexture(*texture,DXGI_FORMAT_B8G8R8A8_UNORM,width,height);
+            AaTexture(f.motion,DXGI_FORMAT_R32G32B32A32_FLOAT,width,height);
+            AaTexture(f.outlineMask,DXGI_FORMAT_R8_UNORM,width,height);
+        }
     }
+    if(!aaFxaa)AaPipeline(aaFxaa,ModernShader(antialias::kFxaaShader).c_str(),"fxaa");
     if(aaAlgorithm==antialias::Algorithm::Fxaa || aaAlgorithm==antialias::Algorithm::Taa) {
-        AaPipeline(aaFxaa,ModernShader(antialias::kFxaaShader).c_str(),"fxaa");
         if(aaAlgorithm==antialias::Algorithm::Taa)AaPipeline(aaTemporal,ModernShader(antialias::kShader).c_str(),"temporal");
     } else {
         const bool temporal=AaTemporalMode(aaAlgorithm);
@@ -235,6 +240,13 @@ void AaFinish(ID3D12GraphicsCommandList* list,unsigned slot) {
     values[4]=.5f/width;values[5]=.5f/height;values[6]=1-values[4];values[7]=1-values[5];
     const auto inputs=[&](ID3D12Resource* a,ID3D12Resource* b=nullptr,ID3D12Resource* c=nullptr,ID3D12Resource* d=nullptr,ID3D12Resource* e=nullptr,ID3D12Resource* g=nullptr){
         return std::array<ID3D12Resource*,6>{a,b?b:source,c?c:source,d?d:source,e?e:source,g?g:source};};
+    if (aaOutlines) {
+        // Use the DX9 outline-only FXAA mode before applying the requested AA.
+        values[16]=values[18]=1;
+        AaDraw(list,slot,4,f.softenedScene.Get(),aaFxaa.Get(),inputs(source,f.outlineMask.Get()),values);
+        values[16]=values[18]=0;
+        source=f.softenedScene.Get();
+    }
     if(aaAlgorithm==antialias::Algorithm::Fxaa || aaAlgorithm==antialias::Algorithm::Taa) {
         AaDraw(list,slot,0,f.spatial.Get(),aaFxaa.Get(),inputs(source),values);
         if(aaAlgorithm==antialias::Algorithm::Taa) {
