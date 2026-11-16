@@ -429,7 +429,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         return 0;
     }
     case WM_LBUTTONUP:
-        if (s.BoneBoxSelectionActive() != 0)
+        if (s.BoneBoxSelectionActive() != 0 || s.boneSelectionDrag.model != nullptr)
             LatchPressPosition(s, lParam);
         // A release can carry a newer position than the last coalesced move.
         // Finish the gesture before clearing its range or releasing capture.

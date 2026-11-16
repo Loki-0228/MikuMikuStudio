@@ -21,6 +21,7 @@
 #include "mikumikustudio/antialias.hpp"
 #include "mikumikustudio/frame_rate.hpp"
 #include "mikumikustudio/playback_timing.hpp"
+#include "mikumikustudio/bone_selection_drag.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -1706,6 +1707,7 @@ public:
         Target target = Target::Camera;
         double x = 0, y = 0;
     } backgroundGesture;
+    bone_selection_drag::State boneSelectionDrag;
 
 private:
     float m_lastVideoExportFps = 30.0f;

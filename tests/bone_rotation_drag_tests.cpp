@@ -12,6 +12,7 @@
 #include "mikumikustudio/model.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -467,6 +468,121 @@ void HudAxisQueries(bool pmx) {
           "HUD rejects stale bone indices and invalid axes with an empty direction");
 }
 
+void SelectionDrag(bool pmx, bool perspective, float yaw, float roll, bool straight = false) {
+    Fixture f(pmx);
+    f.model->boneCount=4; f.model->selectedBone=1;
+    f.selected[0]=0; f.selected[1]=1;
+    for(auto& b : f.bones) b.flags|=0x0002|mdl::kBoneFlagTailIsBone;
+    f.bones[1].parent=0; f.bones[1].position[0]=1; f.bones[1].tailBone=2;
+    f.bones[2].parent=1; f.bones[2].position[0]=2;
+    f.bones[0].rotQuat[1]=std::sin(.2f); f.bones[0].rotQuat[3]=std::cos(.2f);
+    f.bones[1].rotQuat[2]=std::sin(straight ? 0.f : .35f); f.bones[1].rotQuat[3]=std::cos(straight ? 0.f : .35f);
+    if(pmx && straight) {
+        f.bones[1].flags &= ~mdl::kBoneFlagTailIsBone;
+        std::copy_n(f.bones[2].position,3,f.bones[1].tailOffset);
+    }
+    f.Evaluate();
+    f.app->EditMode()=ViewportEditMode::Bone;
+    f.app->MouseX()=400; f.app->MouseY()=300;
+    d3dx::D3DXMATRIXF ry{},rz{},world{},view{},projection{};
+    d3dx::Get().rotY(&ry,yaw); d3dx::Get().rotZ(&rz,roll);
+    d3dx::Get().multiply(&world,&ry,&rz);
+    Identity(&view.m[0][0]); Identity(&projection.m[0][0]);
+    if(perspective) {
+        view.m[3][2]=10;
+        projection.m[0][0]=2; projection.m[1][1]=2;
+        projection.m[2][2]=1.01f; projection.m[2][3]=1;
+        projection.m[3][2]=-.101f; projection.m[3][3]=0;
+    } else { projection.m[0][0]=projection.m[1][1]=.2f; }
+    bone_selection_drag::CacheCamera(f.app.get(),f.Raw(),
+        *reinterpret_cast<D3DMATRIX*>(&world),*reinterpret_cast<D3DMATRIX*>(&view),
+        *reinterpret_cast<D3DMATRIX*>(&projection),RECT{0,0,800,600});
+    const auto project=[&]() {
+        float p[4]{f.bones[2].position[0],f.bones[2].position[1],f.bones[2].position[2],1},out[4]{};
+        const float* m=f.bones[2].matInit;
+        for(int i=0;i<4;++i) for(int k=0;k<4;++k) out[i]+=p[k]*m[4*k+i];
+        std::memcpy(p,out,sizeof(p)); std::fill_n(out,4,0.f);
+        m=reinterpret_cast<const float*>(&f.app->boneSelectionDrag.camera);
+        for(int i=0;i<4;++i) for(int k=0;k<4;++k) out[i]+=p[k]*m[4*k+i];
+        return std::array<float,2>{400+400*out[0]/out[3],300-300*out[1]/out[3]};
+    };
+    const auto before=project();
+    mdl::BoneRecord saved[4]; std::memcpy(saved,f.bones,sizeof(saved));
+    bone_selection_drag::Begin(f.app.get());
+    Check(f.app->boneSelectionDrag.model==f.Raw(),"selection drag captures a two-joint chain");
+    bone_selection_drag::Update(f.app.get());
+    Check(!f.model->undoDirty,"click without a drag does not edit or create undo");
+    f.app->MouseX()-=12; f.app->MouseY()+=9;
+    bone_selection_drag::Update(f.app.get()); f.Evaluate();
+    const auto after=project();
+    std::printf("SELECTION pmx=%d perspective=%d yaw=%g roll=%g delta=%g,%g\n",pmx,perspective,yaw,roll,after[0]-before[0],after[1]-before[1]);
+    Check(std::abs(after[0]-before[0]+12)<.7 && std::abs(after[1]-before[1]-9)<.7,
+          "evaluated endpoint follows mouse direction under rotated and perspective cameras");
+    Check(!Near(f.bones[0].rotQuat,saved[0].rotQuat,4) && !Near(f.bones[1].rotQuat,saved[1].rotQuat,4),
+          "selection drag rotates both the picked joint and its direct parent");
+    bool preserved=true;
+    for(int j=0;j<4;++j) preserved &= Near(f.bones[j].trans,saved[j].trans,3) &&
+        f.bones[j].flags==saved[j].flags && f.bones[j].type==saved[j].type;
+    Check(preserved && Near(f.bones[3].rotQuat,saved[3].rotQuat,4) && f.selected[0]==1 && f.selected[3]==0,
+          "selection drag preserves translation/flags and selects the edited parent for registration");
+    Check(f.model->undoRings[0].slots[f.model->undoState[0]].dirty==2,
+          "one selection drag undo includes the unselected parent");
+    float edited[2][4]; for(int j=0;j<2;++j) std::memcpy(edited[j],f.bones[j].rotQuat,sizeof(edited[j]));
+    for(int i=0;i<20;++i) bone_selection_drag::Update(f.app.get());
+    Check(Near(f.bones[0].rotQuat,edited[0],4) && Near(f.bones[1].rotQuat,edited[1],4),
+          "holding the pointer still does not accumulate rotation");
+    bone_selection_drag::End(f.app.get());
+    std::int32_t frame=0; UndoModelEdit(f.Raw(),&frame,pmx?2:0);
+    Check(Near(f.bones[0].rotQuat,saved[0].rotQuat,4) && Near(f.bones[1].rotQuat,saved[1].rotQuat,4),
+          "undo restores both joints");
+    RedoModelEdit(f.Raw(),&frame,pmx?2:0);
+    Check(Near(f.bones[0].rotQuat,edited[0],4) && Near(f.bones[1].rotQuat,edited[1],4),"redo restores both joints");
+    for(auto& ring:f.model->undoRings) for(auto& entry:ring.slots) { std::free(entry.bonePose); entry.bonePose=nullptr; }
+}
+
+void SelectionDragLimits() {
+    Fixture f(true);
+    f.model->boneCount=3; f.model->selectedBone=1;
+    f.selected[0]=0; f.selected[1]=1;
+    f.bones[0].flags=mdl::kBoneFlagVisible; // Rotation locked by PMX.
+    auto& joint=f.bones[1];
+    joint.parent=0; joint.position[0]=1; joint.tailBone=2;
+    joint.flags=0x0002|mdl::kBoneFlagTailIsBone|mdl::kBoneFlagFixedAxis|mdl::kBoneFlagVisible;
+    joint.axis[2]=1; joint.twistEnable=1;
+    joint.ikLimitMin[2]=-.25f; joint.ikLimitMax[2]=.25f;
+    f.bones[2].parent=1; f.bones[2].position[0]=2;
+    f.Evaluate();
+    f.app->EditMode()=ViewportEditMode::Bone;
+    f.app->MouseX()=400; f.app->MouseY()=300;
+    D3DMATRIX identity{},projection{}; Identity(reinterpret_cast<float*>(&identity));
+    projection=identity; projection._11=projection._22=.2f;
+    bone_selection_drag::CacheCamera(f.app.get(),f.Raw(),identity,identity,projection,RECT{0,0,800,600});
+    const auto before=joint;
+    bone_selection_drag::Begin(f.app.get());
+    f.app->MouseY()=50; bone_selection_drag::Update(f.app.get());
+    Check(joint.rotQuat[2]>0 && std::abs(2*std::atan2(joint.rotQuat[2],joint.rotQuat[3])-.25f)<.0001f &&
+          joint.rotQuat[0]==0 && joint.rotQuat[1]==0 && Length(f.bones[0].rotQuat,3)==0,
+          "fixed-axis drag follows positive screen direction and stops at the angle limit; locked parent stays unchanged");
+    f.app->MouseY()=550; bone_selection_drag::Update(f.app.get());
+    Check(joint.rotQuat[2]<0 && std::abs(2*std::atan2(joint.rotQuat[2],joint.rotQuat[3])+.25f)<.0001f,
+          "reversing the mouse reverses the constrained rotation");
+    f.app->MouseY()=300; bone_selection_drag::Update(f.app.get());
+    Check(Near(joint.rotQuat,before.rotQuat,4) && Near(joint.trans,before.trans,3) &&
+          joint.flags==before.flags && Near(joint.ikLimitMin,before.ikLimitMin,3) && Near(joint.ikLimitMax,before.ikLimitMax,3),
+          "returning to the grab point restores the pose without modifying authored limits");
+    bone_selection_drag::End(f.app.get());
+    joint.hasRigidBody=1; f.app->PlaybackPhysicsMode()=1;
+    bone_selection_drag::Begin(f.app.get());
+    Check(!f.app->boneSelectionDrag.model,"physics-locked chain cannot be dragged");
+    joint.hasRigidBody=0; joint.axis[2]=0;
+    bone_selection_drag::Begin(f.app.get());
+    Check(!f.app->boneSelectionDrag.model,"invalid fixed axis never becomes unrestricted rotation");
+    joint.axis[2]=1; joint.parent=1;
+    bone_selection_drag::Begin(f.app.get());
+    Check(!f.app->boneSelectionDrag.model,"self-parent chain is rejected");
+    for(auto& ring:f.model->undoRings) for(auto& entry:ring.slots) { std::free(entry.bonePose); entry.bonePose=nullptr; }
+}
+
 void PreserveStretch() {
 #if !MMD_ORIGINAL_PROFILE
     Fixture f(true);
@@ -500,6 +616,12 @@ int main() {
     Check(api.Load() && api.matrixRotationQuaternion && api.vec3Transform, "load CPU transform dependencies");
     if (failures) return 1;
     for (bool pmx : {false, true}) {
+        for(bool perspective : {false,true}) {
+            SelectionDrag(pmx,perspective,0,0);
+            SelectionDrag(pmx,perspective,.45f,-.6f);
+            SelectionDrag(pmx,perspective,-.55f,.7f);
+            SelectionDrag(pmx,perspective,0,0,true);
+        }
         VerticalHandleParity(pmx);
         for (int mode = 1; mode <= 3; ++mode) Stress(pmx, mode);
         for (int mode = 4; mode <= 6; ++mode) {
@@ -511,6 +633,7 @@ int main() {
         HudAxisQueries(pmx);
     }
     PreserveStretch();
+    SelectionDragLimits();
     std::printf("RESULT profile=%s checks=%u failures=%u windows_created=0 devices_created=0\n",
                 MMD_ORIGINAL_PROFILE ? "mmd932" : "full", checks, failures);
     return failures ? 1 : 0;

@@ -332,6 +332,7 @@ add_library(mikumikustudio_core STATIC
     src/app/timeline_advance.cpp
     src/app/frame_modes.cpp
     src/app/frame_modes_bone.cpp
+    src/app/bone_selection_drag.cpp
     src/app/key_ladder.cpp
     src/app/keyboard_input.cpp
     src/app/pump_edit_keys.cpp
