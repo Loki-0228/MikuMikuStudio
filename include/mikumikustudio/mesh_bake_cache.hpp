@@ -154,6 +154,7 @@ inline constexpr std::uint32_t kNoCutoffLayer = 0xffffffffu;
 struct EntryInfo {
     std::uint32_t cutoffLayer = kNoCutoffLayer;
     std::uint64_t sourceGeneration = 0;
+    bool importedLocal = false;
 };
 
 // Suffix of a persistent sidecar published next to the PMM file.

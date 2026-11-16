@@ -926,6 +926,14 @@ void CmdControl450(MMDApp* app, HWND hwnd, std::uint16_t id,
         } else {
             ofn.lpstrInitialDir = L"UserFile\\Accessory";
         }
+#if !MMD_ORIGINAL_PROFILE
+        if (app->EnglishUI() == 2)
+            ofn.lpstrFilter = L"附件和网格 (*.x;*.vac;*.fbx;*.abc)\0*.x;*.vac;*.fbx;*.abc\0\0";
+        else if (app->EnglishUI() != 0)
+            ofn.lpstrFilter = L"Accessories and meshes (*.x;*.vac;*.fbx;*.abc)\0*.x;*.vac;*.fbx;*.abc\0\0";
+        else
+            ofn.lpstrFilter = L"アクセサリとメッシュ (*.x;*.vac;*.fbx;*.abc)\0*.x;*.vac;*.fbx;*.abc\0\0";
+#endif
         ofn.lpstrDefExt = L"x";
         wchar_t fileTitle[0x100];
         ofn.lpstrFile = fileBuf;

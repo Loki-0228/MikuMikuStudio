@@ -13,6 +13,7 @@
 #include "mikumikustudio/panel_controls.hpp"
 #include "mikumikustudio/pmx21.hpp"
 #include "mikumikustudio/scene_sampling.hpp"
+#include "mikumikustudio/frame_presentation.hpp"
 #include <Alembic/AbcGeom/All.h>
 #include <Alembic/AbcCoreOgawa/All.h>
 #include <filesystem>
@@ -590,6 +591,8 @@ void KeyframeMenuState(MMDApp& app,bool enabled,const char* context){
 #include "alembic_export_storage_checks.inc"
 #include "native_mesh_snapshot_storage_checks.inc"
 }
+#include "mesh_import_checks.inc"
+
 int wmain(int argc,wchar_t** argv){
     if(argc<3)return 2;std::setvbuf(stdout,nullptr,_IONBF,0);
     const std::wstring mode=argv[2];
@@ -608,6 +611,13 @@ int wmain(int argc,wchar_t** argv){
     Check(InitMainWindowAndD3D(app,GetModuleHandleW(nullptr),SW_HIDE),"hidden renderer initialization");
     Check(!IsWindowVisible(app->MainWindow()),"test remains hidden");app->EnglishUI()=1;
     Check(bool(GetModuleHandleW(L"MMEffect.dll"))==mme,"expected MME runtime");Check((GetModuleHandleW(L"MMV.dll")!=nullptr)==(mmv||extra),"expected MMV runtime");Frame(*app);
+    if (mode == L"mesh-import") {
+        MeshImportRoundtrip(*app, out);
+        Check(unexpectedDialogs == 0, "mesh imports require no unexpected modal dialogs");
+        ShutdownCleanup(app);g_Block=nullptr;delete app;UnhookWindowsHookEx(hide);UnhookWindowsHookEx(dialogs);
+        std::puts("PASS: FBX and changing Alembic import, rendering and PMM roundtrip");
+        return 0;
+    }
     if(mode==L"soft-bake"||mode==L"soft-compare"){
         if(mode==L"soft-bake")SoftBakeRoundtrip(*app,out);
         else{

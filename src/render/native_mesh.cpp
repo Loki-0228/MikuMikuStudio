@@ -23,6 +23,7 @@
 #include "mikumikustudio/d3dx_dyn.hpp"
 #include "mikumikustudio/d3dx_mesh.hpp"
 #include "mikumikustudio/mesh_bake_cache.hpp"
+#include "mikumikustudio/mesh_import.hpp"
 #include "mikumikustudio/effect_api.hpp"
 #include "mikumikustudio/runtime_log.hpp"
 #include "mikumikustudio/text_encoding.hpp"
@@ -462,7 +463,11 @@ void Upload(Proxy& p,const mesh_data::ObjectOutput& out,const mesh_data::Object&
                 // Match the existing accessory resource registration entry point.
                 void* adjacency=nullptr;void* materials=nullptr;DWORD n=0;acs.mesh=nullptr;
                 p.active=true;acs.materialCount=mesh.materialCount;
-                const auto hr=dx.loadMeshFromXW(a.sourcePath,0x220,device,&adjacency,&materials,nullptr,&n,&acs.mesh);
+                const auto& anchorSource = mesh_import::kAccessoryAnchor;
+                const auto hr = mesh_import::IsSupported(a.sourcePath)
+                    ? dx.loadMeshFromXInMemory(anchorSource, sizeof(anchorSource) - 1, 0x220, device,
+                        &adjacency, &materials, nullptr, &n, &acs.mesh)
+                    : dx.loadMeshFromXW(a.sourcePath, 0x220, device, &adjacency, &materials, nullptr, &n, &acs.mesh);
                 p.active=false;
                 if(adjacency)static_cast<IUnknown*>(adjacency)->Release();if(materials)static_cast<IUnknown*>(materials)->Release();Check(hr,"Native mesh accessory registration");
                 ComPtr<IUnknown> anchor;anchor.Attach(static_cast<IUnknown*>(acs.mesh));p.registrationAnchors.push_back(std::move(anchor));}
@@ -508,7 +513,7 @@ void ApplyBakedMesh(Snapshot& snapshot,double seconds) {
                 throw std::runtime_error("Baked vertex no longer exists in the source model");
     }
     d3dx::D3DXMATRIXF inverse{};
-    if(!d3dx::Get().inverse(&inverse,nullptr,reinterpret_cast<const d3dx::D3DXMATRIXF*>(snapshot.object.world)))throw std::runtime_error("Baked accessory has a singular transform");
+    if(!info.importedLocal&&!d3dx::Get().inverse(&inverse,nullptr,reinterpret_cast<const d3dx::D3DXMATRIXF*>(snapshot.object.world)))throw std::runtime_error("Baked accessory has a singular transform");
     if(patch){
         // Source IDs are checked before any write. A malformed sample is discarded
         // with this private snapshot; the live source records remain read-only.
@@ -560,12 +565,17 @@ void ApplyBakedMesh(Snapshot& snapshot,double seconds) {
             // Generated vertices and legacy archives without a map retain the
             // existing zero additional UVs, enabled edge and unit edge scale.
             const auto& p=sample.positions[i];float point[3]{p[0],p[1],-p[2]},transformed[4]{};
-            d3dx::Get().vec3Transform(transformed,point,&inverse);
-            if(!std::isfinite(transformed[3])||std::abs(transformed[3])<1e-8f)throw std::runtime_error("Invalid baked vertex transform");
-            for(int c=0;c<3;++c)v.position[c]=transformed[c]/transformed[3];
+            if (info.importedLocal) {
+                std::copy_n(point, 3, v.position);
+            } else {
+                d3dx::Get().vec3Transform(transformed,point,&inverse);
+                if(!std::isfinite(transformed[3])||std::abs(transformed[3])<1e-8f)throw std::runtime_error("Invalid baked vertex transform");
+                for(int c=0;c<3;++c)v.position[c]=transformed[c]/transformed[3];
+            }
             if(sample.normals.size()==sample.positions.size()){
                 const auto& n=sample.normals[i];const float worldNormal[3]{n[0],n[1],-n[2]};
-                for(int r=0;r<3;++r)for(int c=0;c<3;++c)v.normal[r]+=snapshot.object.world[r*4+c]*worldNormal[c];
+                if (info.importedLocal) std::copy_n(worldNormal, 3, v.normal);
+                else for(int r=0;r<3;++r)for(int c=0;c<3;++c)v.normal[r]+=snapshot.object.world[r*4+c]*worldNormal[c];
             }
             if(i<sample.uvs.size()){v.uv[0]=sample.uvs[i][0];v.uv[1]=1-sample.uvs[i][1];}mesh.vertices.push_back(v);}
         for(size_t i=0;i<sample.indices.size();i+=3){mesh_data::Triangle triangle{{base+unsigned(sample.indices[i]),base+unsigned(sample.indices[i+2]),base+unsigned(sample.indices[i+1])},material};mesh.triangles.push_back(triangle);
@@ -585,7 +595,10 @@ void Evaluate(MMDApp* app,const float world[16]){
   auto* device=app->Renderer()->device;
   std::vector<const void*> bakedObjects;
   for(int i=0;i<kModelSlotCount;++i)if(auto* m=app->ModelSlot(i))if(mesh_bake_cache::Has(m)&&!mesh_bake_cache::RangeLimited(m))bakedObjects.push_back(m);
-  for(int i=0;i<255;++i)if(auto* a=app->AccessorySlot(i))if(mesh_bake_cache::Has(a)&&!mesh_bake_cache::RangeLimited(a))bakedObjects.push_back(a);
+  for(int i=0;i<255;++i)if(auto* a=app->AccessorySlot(i)){
+   mesh_bake_cache::EntryInfo info;
+   if(mesh_bake_cache::Info(a,info)&&!info.importedLocal&&!mesh_bake_cache::RangeLimited(a))bakedObjects.push_back(a);
+  }
   if(restoreBakedEffects){std::string error;if(!DisableMeshEffects(app,bakedObjects,error))throw std::runtime_error(error);restoreBakedEffects=false;}
   std::vector<std::unique_ptr<Snapshot>> owned;
   for(int i=0;i<kModelSlotCount;++i)if(auto* m=app->ModelSlot(i))if((bakeCapture||mesh_bake_cache::ActiveAt(m,seconds))&&mdl::Mdl(m)->vertexBuffer&&mdl::Mdl(m)->indexBuffer)owned.push_back(ModelSnapshot(m));

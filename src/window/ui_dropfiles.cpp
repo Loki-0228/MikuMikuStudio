@@ -1,3 +1,4 @@
+#include "mikumikustudio/mesh_import.hpp"
 #include "../io/project_open.hpp"
 #include "mikumikustudio/pmm_paths.hpp"
 #include "mikumikustudio/native_media.hpp"
@@ -176,6 +177,12 @@ void HandleDropFiles(HDROP hDrop) {
         if (length == 0 || DragQueryFileW(hDrop, iFile, szFile, _countof(szFile)) != length)
             continue;
 
+#if !MMD_ORIGINAL_PROFILE
+        if (mesh_import::IsSupported(szFile)) {
+            LoadAccessoryFile(szFile);
+            continue;
+        }
+#endif
         // ---- .pmm - project file -----------------------------------------
         if (pmm_paths::IsProject(szFile)) {
             ProjectOpenUiScope open(app);

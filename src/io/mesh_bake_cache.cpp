@@ -164,6 +164,7 @@ struct Archive {
     std::filesystem::path ownerDirectory;
     bool temporary = false;
     bool rangeLimited = false;
+    bool importedLocal = false;
     double firstSeconds = 0, endSeconds = 0;
     std::shared_ptr<std::ifstream> stream;
     std::shared_ptr<Abc::IArchive> archive;
@@ -263,6 +264,8 @@ bool OpenArchive(const std::filesystem::path& file, bool temporary,
     }
     try {
         const auto properties=archive->archive->getTop().getProperties();
+        if (properties.getPropertyHeader("mdsImportedLocal"))
+            archive->importedLocal = Abc::IBoolProperty(properties, "mdsImportedLocal").getValue();
         if(properties.getPropertyHeader("mdsBakeFirstFrame")||properties.getPropertyHeader("mdsBakeLastFrame")){
             const auto first=Abc::IInt32Property(properties,"mdsBakeFirstFrame").getValue();
             const auto last=Abc::IInt32Property(properties,"mdsBakeLastFrame").getValue();
@@ -1037,6 +1040,7 @@ bool Info(const void* object, EntryInfo& out) {
     if (found == store.objects.end() || !found->second) return false;
     out.cutoffLayer = found->second->cutoffLayer;
     out.sourceGeneration = found->second->sourceGeneration;
+    out.importedLocal = found->second->source->importedLocal;
     return true;
 }
 
@@ -1101,7 +1105,9 @@ bool Sample(const void* object, double seconds, std::vector<Mesh>& meshes,
     const ObjectEntry& entry = *found->second;
     // The caller samples the retimed timeline; the archive is read at the time
     // the bake was originally recorded at.
-    const double sourceSeconds = seconds / entry.timeScale;
+    // Rebasing an Alembic sample from a nonzero start can move a frame
+    // boundary a few ULPs past its nominal tick.
+    const double sourceSeconds = seconds / entry.timeScale + (entry.source->importedLocal ? 1e-9 : 0.0);
     std::vector<Mesh> group;
     group.reserve(entry.children.size());
     for (const auto& child : entry.children) {

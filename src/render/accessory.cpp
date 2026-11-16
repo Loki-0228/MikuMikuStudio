@@ -6,6 +6,9 @@
 #include "mikumikustudio/accessory_import.hpp"
 #if !MMD_ORIGINAL_PROFILE
 #include "mikumikustudio/import_texture_cache.hpp"
+#include "mikumikustudio/local_data_path.hpp"
+#include "mikumikustudio/mesh_bake_cache.hpp"
+#include "mikumikustudio/mesh_import.hpp"
 #include "../plugins/native_object_commands.hpp"
 #endif
 #include "mikumikustudio/native_mesh.hpp"
@@ -718,12 +721,17 @@ bool accessory_import::LoadObject(MMDApp* app, void* accessory, const wchar_t* p
 
     // The original opens the resolved file before the .vac split; a failed
     // open is the third "Cannot find xfile!!" path (x64 sub_7FF7CB4FC71F).
-    FILE* probe = nullptr;
-    if (_wfopen_s(&probe, resolved, L"r") != 0 || probe == nullptr) {
-        if (notice == MissingFileNotice::Show) ShowCannotFindXfile(app);
-        return false;
+#if !MMD_ORIGINAL_PROFILE
+    if (!mesh_import::IsSupported(resolved))
+#endif
+    {
+        FILE* probe = nullptr;
+        if (_wfopen_s(&probe, resolved, L"r") != 0 || probe == nullptr) {
+            if (notice == MissingFileNotice::Show) ShowCannotFindXfile(app);
+            return false;
+        }
+        fclose(probe);
     }
-    fclose(probe);
 
     wchar_t meshPath[256];
     wcscpy_s(meshPath, resolved);
@@ -777,9 +785,17 @@ bool accessory_import::LoadObject(MMDApp* app, void* accessory, const wchar_t* p
     // MME associates the truncated object ID with the native address of
     // this output slot. Keep it in the accessory record, not on the stack.
     void*& mesh = record.mesh;
-    if (FAILED(api.loadMeshFromXW(meshPath, 544,
-            sub->device, nullptr, &materialBuffer.value,
-            nullptr, &materialCount, &mesh)))
+    HRESULT loaded;
+#if !MMD_ORIGINAL_PROFILE
+    if (mesh_import::IsSupported(resolved)) {
+        const auto& anchor = mesh_import::kAccessoryAnchor;
+        loaded = api.loadMeshFromXInMemory(anchor, sizeof(anchor) - 1, 544, sub->device,
+            nullptr, &materialBuffer.value, nullptr, &materialCount, &mesh);
+    } else
+#endif
+        loaded = api.loadMeshFromXW(meshPath, 544, sub->device, nullptr,
+            &materialBuffer.value, nullptr, &materialCount, &mesh);
+    if (FAILED(loaded))
         return false;
     TraceAccessoryLoadStage("mesh-loaded", mesh);
     record.materialCount = materialCount;
@@ -907,7 +923,9 @@ void LoadAccessoryFile(const wchar_t* path) {                   // 0x460B30
     if (app == nullptr || path == nullptr)
         return;
 #if !MMD_ORIGINAL_PROFILE
-    if (plugins::TryImportBoundAccessory(app, path)) return;
+    const bool importMesh = mesh_import::IsSupported(path);
+    if (!importMesh && plugins::TryImportBoundAccessory(app, path)) return;
+    if (importMesh && (app->PlaybackActive() || app->RecordingWindow() || app->SceneMutationInProgress())) return;
 #endif
     int slot = 0;
     while (slot < 255 && app->AccessorySlot(slot) != nullptr)
@@ -931,6 +949,43 @@ void LoadAccessoryFile(const wchar_t* path) {                   // 0x460B30
         return;
     }
 
+#if !MMD_ORIGINAL_PROFILE
+    struct StagingMesh {
+        std::filesystem::path file;
+        ~StagingMesh() { if (!file.empty()) DeleteFileW(file.c_str()); }
+    } staging;
+    std::string meshError;
+    std::filesystem::path meshSource;
+    int meshLastFrame = 0;
+    const auto reportMeshError = [&] {
+        const auto details = text_encoding::Display(meshError.c_str());
+        const std::wstring title = app->EnglishUI() == 2 ? L"导入网格失败" : L"Could not import mesh";
+        MessageBoxW(app->MainWindow(), details.c_str(), title.c_str(), MB_OK | MB_ICONERROR);
+    };
+    if (importMesh) {
+        std::error_code ec;
+        meshSource = std::filesystem::absolute(path, ec).make_preferred();
+        if (ec || meshSource.native().size() >= 256) {
+            meshError = "The mesh source path is invalid or too long";
+            reportMeshError();
+            return;
+        }
+        path = meshSource.c_str();
+        const auto directory = local_data::CacheFile(L"mesh_import");
+        if (!directory.empty()) std::filesystem::create_directories(directory, ec);
+        wchar_t temporary[MAX_PATH]{};
+        if (directory.empty() || ec || !GetTempFileNameW(directory.c_str(), L"msh", 0, temporary)) {
+            meshError = "Cannot create a temporary mesh import file";
+            reportMeshError();
+            return;
+        }
+        staging.file = temporary;
+        if (!mesh_import::Convert(meshSource, staging.file, slot, meshLastFrame, meshError)) {
+            reportMeshError();
+            return;
+        }
+    }
+#endif
     void* accessory = ::operator new(sizeof(mdl::AccessoryRecord),
                                      std::nothrow);
     if (accessory == nullptr)
@@ -952,6 +1007,16 @@ void LoadAccessoryFile(const wchar_t* path) {                   // 0x460B30
         return;
     }
 
+#if !MMD_ORIGINAL_PROFILE
+    if (importMesh && !mesh_bake_cache::Install(*app, staging.file, meshError)) {
+        DisposeAccessory(accessory);
+        ::operator delete(accessory);
+        app->AccessorySlot(slot) = nullptr;
+        reportMeshError();
+        return;
+    }
+    if (importMesh) app->state.lastRegisteredFrame = std::max(app->state.lastRegisteredFrame, static_cast<std::uint32_t>(meshLastFrame));
+#endif
     HWND hwnd = static_cast<HWND>(app->Hwnd());
     app->SceneModified() = 1;
     const auto name = text_encoding::Display(mdl::Accessory(accessory)->name);

@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
 
-project(MikuMikuStudio LANGUAGES CXX)
+project(MikuMikuStudio LANGUAGES C CXX)
 
 # ---------------------------------------------------------------------------
 # MikuMikuStudio: behavioural restoration of MikuMikuDance v932.
@@ -898,6 +898,9 @@ else()
 endif()
 target_link_libraries(mikumikustudio_core PUBLIC mikumikustudio_d3d12)
 if(MIKUMIKUSTUDIO_PROFILE STREQUAL "full")
+    # ufbx 0.23.1, upstream commit 26a482ae66871d7de36eb722aa060bce95bce274.
+    target_sources(mikumikustudio_core PRIVATE src/io/mesh_import.cpp third_party/ufbx/ufbx.c)
+    target_include_directories(mikumikustudio_core PRIVATE third_party/ufbx)
     target_link_libraries(mikumikustudio_core PUBLIC mikumikustudio_curve_editor mikumikustudio_curve_motion Alembic::Alembic
         mfplat mfreadwrite mfuuid windowscodecs)
 else()
