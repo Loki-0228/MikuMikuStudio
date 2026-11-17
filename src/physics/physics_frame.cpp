@@ -72,6 +72,8 @@
 
 #include "mikumikustudio/d3dx_dyn.hpp"
 
+#include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -1313,20 +1315,25 @@ static void RunPhysicsFrame(MMDApp* app, unsigned char selActive, float timeline
     const int posePassMode = !visualOnly && s.PhysicsResetPending() != 0
                        ? 0
                        : count;
-    // x64 pump sub_7FF7CB4474F0: both pose passes run order and slot walks
-    // to 255 (pass 1: cmp rbx/edi, 0FFh at 0x7FF7CB44C69A/0x7FF7CB44C6DD;
-    // pass 2: 0x7FF7CB44C89A/0x7FF7CB44C8CE; comboSelIndex2 = model+0x3109).
-    // The order byte can also be 255 when all 255 one-based rows are occupied;
-    // retain order zero for older scenes while including that endpoint.
-    for (int order = 0; order <= kModelSlotCount; ++order) {
-        for (int j = 0; j < kModelSlotCount; ++j) {
-            unsigned char* mdl = models[j];
-            if (mdl != nullptr && mdl != skippedModel && mdl::Mdl(mdl)->comboSelIndex2 == order) {
-                ModelApplyMorphs(mdl);                            // 0x46FCB1
-                SetPhysicsMode(mdl, 0, models, posePassMode);
-            }
-        }
+    // Both pose passes use display order, with scene slot as the tie breaker.
+    // Build the order once instead of scanning every slot for every possible row.
+    std::array<unsigned, kModelSlotCount> poseOrder;
+    auto poseEnd = poseOrder.begin();
+    for (unsigned slot = 0; slot < kModelSlotCount; ++slot) {
+        const auto* model = models[slot];
+        if (!model || model == skippedModel) continue;
+        const unsigned order = mdl::Mdl(model)->comboSelIndex2;
+        if (order <= kModelSlotCount) *poseEnd++ = order * kModelSlotCount + slot;
     }
+    std::sort(poseOrder.begin(), poseEnd);
+    const auto updatePose = [&](int afterPhysics, int physicsMode) {
+        for (auto it = poseOrder.begin(); it != poseEnd; ++it) {
+            auto* model = models[*it % kModelSlotCount];
+            ModelApplyMorphs(model);
+            SetPhysicsMode(model, afterPhysics, models, physicsMode);
+        }
+    };
+    updatePose(0, posePassMode);
     // Kinect publishes its latest pose after playback catch-up. Stage that
     // kinematic input for the next simulation tick without stepping here.
     if (visualOnly && trackedModel && count > 0) ModelKinematicSync(trackedModel);
@@ -1495,15 +1502,7 @@ static void RunPhysicsFrame(MMDApp* app, unsigned char selActive, float timeline
     // 0x7FF7CB44C85F..0x7FF7CB44C8D4, morph call / SetPhysicsMode twin at
     // 0x7FF7CB44C8A8/0x7FF7CB44C8C7).  x64 keeps this pass INSIDE gate B -
     // it is skipped while the accessory-edit dialog holds physics.
-    for (int order = 0; order <= kModelSlotCount; ++order) {
-        for (int j = 0; j < kModelSlotCount; ++j) {
-            unsigned char* mdl = models[j];
-            if (mdl != nullptr && mdl != skippedModel && mdl::Mdl(mdl)->comboSelIndex2 == order) {
-                ModelApplyMorphs(mdl);                            // 0x46FE93
-                SetPhysicsMode(mdl, 1, models, count);
-            }
-        }
-    }
+    updatePose(1, count);
 #ifdef MIKUMIKUSTUDIO_DIAG
     if (zeroLocalTimeAfterLoad) {
         static_cast<DynamicsWorld*>(world)->ResetLocalTime();

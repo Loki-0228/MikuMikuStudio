@@ -86,6 +86,7 @@ class PhysicsSamples {
         void RestoreTo() const { for (const auto& model : models) model.RestoreTo(); }
     } lower_, upper_;
     int rate_ = 0;
+    bool hasLower_ = false;
 
     static bool BlendMatrix(float out[16], const float a[16], const float b[16], float alpha) {
         float qa[4], qb[4], q[4], stretchA[9], stretchB[9], linearA[9], linearB[9], rotation[9];
@@ -110,20 +111,33 @@ class PhysicsSamples {
     }
 public:
     void Initialize(MMDApp& app, double time, int rate) {
-        rate_ = rate; upper_.CaptureFrom(app, time); lower_ = upper_;
+        rate_ = rate;
+        upper_.CaptureFrom(app, time);
+        hasLower_ = false;
     }
-    bool Matches(MMDApp& app, int rate) const { return rate == rate_ && upper_.Matches(app) && lower_.Matches(app); }
+    bool Matches(MMDApp& app, int rate) const {
+        return rate == rate_ && upper_.Matches(app) && (!hasLower_ || lower_.Matches(app));
+    }
+    // Keep a checkpoint when catch-up yields, without retaining a distant
+    // sample that would interpolate across several fixed ticks.
+    void Checkpoint(MMDApp& app, double time) {
+        if (time == upper_.time) return;
+        upper_.CaptureFrom(app, time);
+        hasLower_ = false;
+    }
     void RestoreSimulation() const { upper_.RestoreTo(); }
     void Complete(MMDApp& app, double time) {
         std::swap(lower_, upper_); upper_.CaptureFrom(app, time);
+        hasLower_ = true;
     }
     bool Covers(double time) const {
         const double epsilon = 4 * std::numeric_limits<double>::epsilon() * (std::max)(1.0, std::abs(time));
-        return time >= lower_.time - epsilon && time <= upper_.time + epsilon;
+        const double start = hasLower_ ? lower_.time : upper_.time;
+        return time >= start - epsilon && time <= upper_.time + epsilon;
     }
     bool Apply(MMDApp& app, double time) const {
         if (!Covers(time) || !Matches(app, rate_)) return false;
-        if (time >= upper_.time) { upper_.RestoreTo(); return true; }
+        if (!hasLower_ || time >= upper_.time) { upper_.RestoreTo(); return true; }
         lower_.RestoreTo();
         const float alpha = float(std::clamp((time - lower_.time) / (upper_.time - lower_.time), 0.0, 1.0));
         const int mode = app.NativePhysicsMode();

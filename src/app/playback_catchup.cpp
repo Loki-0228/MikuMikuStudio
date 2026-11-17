@@ -247,14 +247,20 @@ double AdvanceFixedPhysics(MMDApp* app, unsigned char selActive, double target, 
     unsigned budget = app->FrameStepPlayback() && !bounded ? UINT_MAX : 8192;
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(8);
     const double epsilon = 4 * std::numeric_limits<double>::epsilon() * (std::max)(1.0, std::abs(target));
+    bool needsCheckpoint = false;
     while (budget-- && (clock.Due(target, rate) || (cached && clock.Completed(rate) < target - epsilon))) {
-        Cursor(app) = clock.Next(rate);
+        const double next = clock.Next(rate);
+        const bool displayEndpoint = cached && next >= target - epsilon;
+        if (displayEndpoint) clock.samples->Checkpoint(*app, clock.Completed(rate));
+        Cursor(app) = next;
         ++clock.step;
         AdvancePlaybackPhysicsTracks(app);
         StepPlaybackPhysics(app, selActive, seconds);
-        if (cached) clock.samples->Complete(*app, clock.Completed(rate));
+        if (displayEndpoint) clock.samples->Complete(*app, next);
+        needsCheckpoint = cached && !displayEndpoint;
         if ((cached || bounded) && std::chrono::steady_clock::now() >= deadline) break;
     }
+    if (needsCheckpoint) clock.samples->Checkpoint(*app, clock.Completed(rate));
     // Only completed endpoints can supply a display sample. The rolling bake
     // is at most one fixed tick ahead; display FPS never changes the solver dt.
     if (cached && !(clock.visualSampleReady = clock.samples->Apply(*app, target))) return previous;
