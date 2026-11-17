@@ -6,8 +6,8 @@
 //             final MME output.       Options: Automatic, Adapter.
 //   Vertices  顶点计算设备 - native model vertex transform back end.
 //             Options: Automatic, Adapter, Cpu.
-//   Cloth     软体计算设备 - native PMX soft-body constraint solver.
-//             Options: Automatic, Adapter, Cpu. Default: Automatic.
+//   Cloth     物理计算 - native physics compute selection. The field name
+//             keeps saved settings compatible. The menu exposes CPU and GPU.
 //   Mmv       MMV 处理设备 - MMV compute shaders, mesh passes, textures and
 //             intermediate drawing.   Options: FollowRenderer, Automatic,
 //             Adapter, Cpu.  Default: FollowRenderer.
@@ -63,6 +63,7 @@ enum class Mode : std::uint8_t {
     Adapter = 1,
     Cpu = 2,
     FollowRenderer = 3,
+    Gpu = 4,
 };
 
 // The D3DADAPTER_IDENTIFIER9 hardware identity.  Cross-restart matching uses
@@ -200,6 +201,9 @@ const ResolvedInfo& ActualMmv();
 Selection ResolvedMmv();
 // Native cloth uses its own automatic CPU/GPU timing and capability checks.
 Selection ResolvedCloth();
+// Process-local override for the original CPU physics solver.
+void ForceBullet275();
+bool Bullet275Forced();
 
 // Adapter lists for the UI menu and for building a Selection (the UI
 // constructs Selections from AdapterEntry, identity fields included).
