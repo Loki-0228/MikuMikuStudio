@@ -402,26 +402,45 @@ struct Native {
         ComPtr<ID3D12Resource> upload;Buffer(upload,total,D3D12_HEAP_TYPE_UPLOAD,D3D12_RESOURCE_STATE_GENERIC_READ);
         void* mapped=nullptr;D3D12_RANGE noRead{0,0};Check12(upload->Map(0,&noRead,&mapped),"native texture upload");
         struct Unmap { ID3D12Resource* resource; ~Unmap(){resource->Unmap(0,nullptr);} } unmap{upload.Get()};
-        for(UINT level=0;level<levels;++level) {
-            D3DLOCKED_RECT locked{};DWORD white=0xffffffff;
-            auto* destination=static_cast<char*>(mapped)+footprints[level].Offset;
-            if(generate&&level) {
-                const auto& prior=footprints[level-1];const auto& current=footprints[level];
-                const auto* pixels=static_cast<const unsigned char*>(mapped)+prior.Offset;
-                for(UINT y=0;y<current.Footprint.Height;++y)for(UINT x=0;x<current.Footprint.Width;++x) {
-                    const UINT x0=x*prior.Footprint.Width/current.Footprint.Width,x1=(x+1)*prior.Footprint.Width/current.Footprint.Width;
-                    const UINT y0=y*prior.Footprint.Height/current.Footprint.Height,y1=(y+1)*prior.Footprint.Height/current.Footprint.Height;
-                    const UINT count=(x1-x0)*(y1-y0);unsigned channels[4]{};
-                    for(UINT sy=y0;sy<y1;++sy)for(UINT sx=x0;sx<x1;++sx)
-                        for(UINT c=0;c<4;++c)channels[c]+=pixels[sy*prior.Footprint.RowPitch+sx*4+c];
-                    for(UINT c=0;c<4;++c)reinterpret_cast<unsigned char*>(destination)[y*current.Footprint.RowPitch+x*4+c]=static_cast<unsigned char>((channels[c]+count/2)/count);
+        // Upload memory is optimized for sequential writes. Build the mip
+        // chain in ordinary CPU memory, then copy each level to the upload heap.
+        std::vector<unsigned char> previousMip, nextMip;
+        if (generate) previousMip.resize(size_t(old.Width) * old.Height * 4);
+        for (UINT level = 0; level < levels; ++level) {
+            auto* destination = static_cast<char*>(mapped) + footprints[level].Offset;
+            const auto& current = footprints[level].Footprint;
+            if (generate && level) {
+                const auto& prior = footprints[level - 1].Footprint;
+                const size_t pitch = size_t(current.Width) * 4;
+                nextMip.resize(pitch * current.Height);
+                for (UINT y = 0; y < current.Height; ++y) for (UINT x = 0; x < current.Width; ++x) {
+                    const UINT x0 = x * prior.Width / current.Width;
+                    const UINT x1 = (x + 1) * prior.Width / current.Width;
+                    const UINT y0 = y * prior.Height / current.Height;
+                    const UINT y1 = (y + 1) * prior.Height / current.Height;
+                    const UINT count = (x1 - x0) * (y1 - y0);
+                    unsigned channels[4]{};
+                    for (UINT sy = y0; sy < y1; ++sy) for (UINT sx = x0; sx < x1; ++sx)
+                        for (UINT c = 0; c < 4; ++c)
+                            channels[c] += previousMip[(size_t(sy) * prior.Width + sx) * 4 + c];
+                    for (UINT c = 0; c < 4; ++c)
+                        nextMip[y * pitch + x * 4 + c] = static_cast<unsigned char>((channels[c] + count / 2) / count);
                 }
+                for (UINT y = 0; y < current.Height; ++y)
+                    memcpy(destination + size_t(y) * current.RowPitch, nextMip.data() + y * pitch, pitch);
+                previousMip.swap(nextMip);
             } else {
-            if(source)Check12(source->LockRect(level,&locked,nullptr,D3DLOCK_READONLY),"native texture mip read");
-            else {locked.pBits=&white;locked.Pitch=4;}
-            for(UINT y=0;y<rows[level];++y)memcpy(destination+y*footprints[level].Footprint.RowPitch,
-                static_cast<const char*>(locked.pBits)+y*locked.Pitch,static_cast<size_t>(rowBytes[level]));
-            if(source)source->UnlockRect(level);
+                D3DLOCKED_RECT locked{};
+                DWORD white = 0xffffffff;
+                if (source) Check12(source->LockRect(level, &locked, nullptr, D3DLOCK_READONLY), "native texture mip read");
+                else { locked.pBits = &white; locked.Pitch = 4; }
+                const size_t bytes = static_cast<size_t>(rowBytes[level]);
+                for (UINT y = 0; y < rows[level]; ++y) {
+                    const auto* row = static_cast<const char*>(locked.pBits) + size_t(y) * locked.Pitch;
+                    memcpy(destination + size_t(y) * current.RowPitch, row, bytes);
+                    if (generate) memcpy(previousMip.data() + size_t(y) * bytes, row, bytes);
+                }
+                if (source) source->UnlockRect(level);
             }
             D3D12_TEXTURE_COPY_LOCATION dst{};dst.pResource=t.gpu.Get();dst.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;dst.SubresourceIndex=level;
             D3D12_TEXTURE_COPY_LOCATION src{};src.pResource=upload.Get();src.Type=D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;src.PlacedFootprint=footprints[level];
