@@ -1,3 +1,4 @@
+#include "mikumikustudio/rotation_edit.hpp"
 #include "mikumikustudio/ui_translation.hpp"
 #include <set>
 // MAINTENANCE: integration-manual; purpose and cleanup conditions in tests/README.md.
@@ -54,6 +55,7 @@
 
 namespace mikumikustudio {
 void LoadSceneFile();
+void LayoutViewportPanels(MMDApp*);
 void RegisterCameraState(MMDApp*, int);
 void CmdControl450(MMDApp*, HWND, std::uint16_t, std::uint16_t);
 void DispatchLetterHotkeys(MMDApp*, HWND);
@@ -1596,8 +1598,13 @@ LRESULT CALLBACK NumericDialogHook(int code,WPARAM wp,LPARAM lp) {
             if(numericAction==1) SetDlgItemTextW(dialog,642,L"90");
             if(numericAction==4) SetDlgItemTextW(dialog,637,L"NaN");
             if(numericAction==5) for(int id=637;id<=642;++id) SetDlgItemTextW(dialog,id,L"0");
+            if(numericAction==6 || numericAction==7){
+                Check(GetDlgItem(dialog,644)!=nullptr,"quaternion dialog has W field");
+                for(int id : {640,641,642,644})SetDlgItemTextW(dialog,id,L"0");
+                if(numericAction==6){SetDlgItemTextW(dialog,642,L"3");SetDlgItemTextW(dialog,644,L"4");}
+            }
             PostMessageW(dialog,WM_COMMAND,numericAction==2?IDCANCEL:IDOK,0);
-            if(numericAction==4) PostMessageW(dialog,WM_COMMAND,IDCANCEL,0);
+            if(numericAction==4 || numericAction==7) PostMessageW(dialog,WM_COMMAND,IDCANCEL,0);
             return 1;
         }
     }
@@ -1643,6 +1650,33 @@ void CheckNumericInput(MMDApp* app) {
         d3dx::Get().matrixRotationQuaternion(&roundtrip,bone.rotQuat);
         for(int row=0;row<3;++row)for(int col=0;col<3;++col)Check(std::fabs(roundtrip.m[row][col]-rotation.m[row][col])<1e-3f,"combined and gimbal rotations survive numeric roundtrip");
     }
+    rotation_edit::SetInputForTest(true);
+    LayoutViewportPanels(app);
+    RECT wBounds{},scaleBounds{},client{};
+    GetWindowRect(GetDlgItem(app->MainWindow(),550),&wBounds);
+    GetWindowRect(GetDlgItem(app->MainWindow(),570),&scaleBounds);
+    MapWindowPoints(nullptr,app->MainWindow(),reinterpret_cast<POINT*>(&wBounds),2);
+    MapWindowPoints(nullptr,app->MainWindow(),reinterpret_cast<POINT*>(&scaleBounds),2);
+    GetClientRect(app->MainWindow(),&client);
+    Check(wBounds.left>=0 && wBounds.right<=client.right && wBounds.right<=scaleBounds.left,"W field fits before scale without overlap");
+    const float savedQ[]={0.1f,0.2f,0.3f,0.9f};std::memcpy(bone.rotQuat,savedQ,sizeof savedQ);rotation_edit::Normalize(bone.rotQuat);
+    float expectedQ[4];std::memcpy(expectedQ,bone.rotQuat,sizeof expectedQ);
+    numericAction=0;CmdViewMenu(app,app->MainWindow(),300,0);
+    for(int i=0;i<4;++i)Check(std::abs(bone.rotQuat[i]-expectedQ[i])<1e-6,"quaternion numeric dialog preserves XYZW");
+    numericAction=6;CmdViewMenu(app,app->MainWindow(),300,0);
+    Check(std::abs(bone.rotQuat[2]-0.6f)<1e-6 && std::abs(bone.rotQuat[3]-0.8f)<1e-6,"numeric dialog accepts W and normalizes quaternion");
+    numericAction=7;CmdViewMenu(app,app->MainWindow(),300,0);
+    Check(std::abs(bone.rotQuat[3]-0.8f)<1e-6,"zero quaternion is rejected");
+    PostViewRefresh(app);
+    HWND wEdit=GetDlgItem(app->MainWindow(),550);SetWindowTextW(wEdit,L"0.6");
+    CommitEditControl(app,wEdit);
+    Check(std::abs(bone.rotQuat[2]-std::sqrt(0.5f))<1e-6 && std::abs(bone.rotQuat[3]-std::sqrt(0.5f))<1e-6,"toolbar W edit normalizes the bone rotation");
+    SetWindowTextW(wEdit,L"NaN");CommitEditControl(app,wEdit);
+    Check(std::isfinite(bone.rotQuat[3]) && std::abs(bone.rotQuat[3]-std::sqrt(0.5f))<1e-6,"toolbar rejects nonfinite quaternion input");
+    rotation_edit::SetInputForTest(false);LayoutViewportPanels(app);PostViewRefresh(app);
+    GetWindowRect(GetDlgItem(app->MainWindow(),550),&wBounds);
+    MapWindowPoints(nullptr,app->MainWindow(),reinterpret_cast<POINT*>(&wBounds),2);
+    Check(wBounds.right<0,"Euler mode hides W again");
     UnhookWindowsHookEx(hook);
     std::puts("PASS real camera and bone numeric dialogs: position, rotation, cancel and roundtrip");
 }
@@ -2200,7 +2234,11 @@ int wmain(int argc, wchar_t** argv) {
     if(argc>3&&std::wcscmp(argv[3],L"--record-frames")==0){wcscpy_s(app->EnvFileName(),256,scenePath);LoadSceneFile();CheckRecordingFrames(app);ShutdownCleanup(app);delete app;g_Block=nullptr;return 0;}
     if(argc>3&&std::wcscmp(argv[3],L"--pmm-first-paint")==0){CheckPmmFirstPaint(app,scenePath);ShutdownCleanup(app);delete app;g_Block=nullptr;return 0;}
     if(argc>3&&std::wcscmp(argv[3],L"--parent-coordinates")==0){wcscpy_s(app->EnvFileName(),256,scenePath);LoadSceneFile();CheckParentCoordinates(app);ShutdownCleanup(app);delete app;g_Block=nullptr;return 0;}
-    if(argc>3&&std::wcscmp(argv[3],L"--numeric-input")==0){wcscpy_s(app->EnvFileName(),256,scenePath);LoadSceneFile();CheckNumericInput(app);ShutdownCleanup(app);delete app;g_Block=nullptr;return 0;}
+    if(argc>3&&std::wcscmp(argv[3],L"--numeric-input")==0){
+        if(_wcsicmp(std::filesystem::path(scenePath).extension().c_str(),L".pmm")==0){wcscpy_s(app->EnvFileName(),256,scenePath);LoadSceneFile();}
+        else LoadModelFile(app,scenePath,false);
+        CheckNumericInput(app);ShutdownCleanup(app);delete app;g_Block=nullptr;return 0;
+    }
     const int cycles = argc > 2 ? (std::max)(1, _wtoi(argv[2])) : 10;
     if(argc>3&&std::wcscmp(argv[3],L"--model-light")==0){
         LoadModelFile(app,scenePath,false);

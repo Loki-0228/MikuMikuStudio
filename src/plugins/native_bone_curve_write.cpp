@@ -351,6 +351,11 @@ MmsResult PlanBoneCurveWrite(MMDApp& app,unsigned slot,const std::vector<BoneCur
         ValidateStorage(app,slot,display!=nullptr);auto change=std::make_shared<BoneCurveChange>(app,slot);ValidateOwners(change->before,change->count);
         std::set<unsigned> unique;
         for(const auto& edit:edits){if(edit.bone>=model.boneCount||!unique.insert(edit.bone).second)return MMS_E_ARGUMENT;
+            if (edit.quaternionInterpolation.has_value()) {
+                if (change->curveAfter->SetQuaternionInterpolation(int(edit.bone), *edit.quaternionInterpolation))
+                    change->affected.push_back(edit.bone);
+                continue;
+            }
             TargetView original{change->after,change->scaleAfter};auto effective=change->curveAfter->Clone();
             effective->ReconcileTarget(int(edit.bone),original.View());bone_curve::Tracks previous;
             const bool authored=effective->Read(int(edit.bone),previous);

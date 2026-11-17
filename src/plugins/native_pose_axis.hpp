@@ -18,10 +18,14 @@ class BoneNumericEdit {
 public:
     BoneNumericEdit();
     ~BoneNumericEdit();
-    MmsResult Begin(MMDApp&, SharedHistory&) noexcept;
+    MmsResult Begin(MMDApp&, SharedHistory&, bool quaternion = false) noexcept;
     std::array<float, 6> Values() const noexcept;
+    std::array<float, 7> QuaternionValues() const noexcept;
     // Consumes the session on success, no-op or failure. No UI calls on failure.
     MmsResult Apply(const std::array<float, 6>&) noexcept;
+    MmsResult ApplyQuaternion(const std::array<float, 7>&) noexcept;
+private:
+    MmsResult ApplyValues(const std::array<float, 6>&, const float* quaternion) noexcept;
 };
 // Command 300, sharing the same recursion guard for bone and camera dialogs.
 bool TryEditBoundPoseNumeric(MMDApp*, HWND owner) noexcept;
@@ -35,6 +39,7 @@ enum class NativePoseAxisSource { MainWindow, FloatingWindow };
 bool TryResetUnboundBoneRotationAxis(MMDApp*, int axis,
     NativePoseAxisSource source = NativePoseAxisSource::MainWindow) noexcept;
 bool TryResetUnboundBoneRotation(MMDApp*) noexcept;
+void ApplyQuaternionPose(MMDApp*, const float* quaternion) noexcept;
 // Internal migration route, enabled only by NativePoseTestBinding. True means
 // this command was handled, including no-op, busy and failed edits: callers
 // must not fall back to the legacy path. Camera position/rotation axes share

@@ -1060,6 +1060,13 @@ static curve_editor::Source BoneSource(MMDApp*app,const MorphModelIdentity&ident
             if(hasAuthored)channel.track=authored[c];
             channel.sample={};channel.nativeControls.clear();channel.controlGeometry.clear();channel.interpolationGroup.clear();
             channel.keyFrameGroup.clear();
+            if(c>=3 && c<6 && hasAuthored && bone_curve::QuaternionInterpolation(identity.model,bone)) {
+                channel.sample=[authored,c](const curve_editor::Channel& current,double frame) {
+                    const double value=bone_curve::SampleQuaternionAngle(authored,frame,c-3,&current.track);
+                    const double derivative=(bone_curve::SampleQuaternionAngle(authored,frame+0.001,c-3,&current.track)-bone_curve::SampleQuaternionAngle(authored,frame-0.001,c-3,&current.track))/0.002;
+                    return animation_curve::Sample{value,derivative};
+                };
+            }
             if(c>=6){channel.minimum=0.001;channel.maximum=1000;}
         }
         // Visibility and IK are the model's separate discrete master track.

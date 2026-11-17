@@ -3,6 +3,7 @@
 // ===========================================================================
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
+#include "mikumikustudio/rotation_edit.hpp"
 #include <Windows.h>
 #include <d3d9.h>
 
@@ -259,7 +260,7 @@ void RefreshMainWindowViewport(MMDApp* app) {  // was Sub42C810
             renderWidth,renderHeight,geometry,propertyHeight,plugins::LeftAreaWidth(app),plugins::RightAreaWidth(app),
             bottomExtra,rows)){view={};return;}
         const auto panels = MakeViewportPanelLayout(geometry.available,geometry.scene,true,
-            s.state.optflag[0]==0,s.state.optflag[0]==0?ViewportScaleCaptionWidth(app):36,rows);
+            s.state.optflag[0]==0,s.state.optflag[0]==0?ViewportScaleCaptionWidth(app):36,rows,rotation_edit::QuaternionInput());
         view=FitViewportPanelScene(geometry,panels,renderWidth,renderHeight);
         if(IsRectEmpty(&view))return;
     }else{
@@ -394,7 +395,7 @@ void RefreshSeparateWindowViewport(MMDApp* app) {  // was Sub4290F0, 0x4290F0..0
             view={};return;}
         const auto panels = MakeViewportPanelLayout(geometry.available,geometry.scene,!fullScreen,
             s.state.optflag[0]==0,!fullScreen&&s.state.optflag[0]==0?ViewportScaleCaptionWidth(app):36,
-            fullScreen?ViewportToolbarRows{}:rows);
+            fullScreen?ViewportToolbarRows{}:rows,rotation_edit::QuaternionInput());
         view=FitViewportPanelScene(geometry,panels,renderWidth,renderHeight);
         if(IsRectEmpty(&view))return;
     }else{

@@ -1301,7 +1301,7 @@ void CmdControl450(MMDApp* app, HWND hwnd, std::uint16_t id,
         if (!record || record->boneCount <= 0 || !record->boneTable ||
             !record->boneSelection || !record->bonePhysicsState) break;
         const HWND owner = app->FloatingWindow() ? app->FloatingWindow() : app->MainWindow();
-        for (int edit = panel::kReadoutPosXEdit; edit <= panel::kReadoutRotZEdit; ++edit)
+        for (int edit = panel::kReadoutPosXEdit; edit <= panel::kReadoutDistEdit; ++edit)
             SendDlgItemMessageA(owner, edit, EM_SETMODIFY, FALSE, 0);
         PushBoneEditUndo(app);
         for (int i = 0; i < record->boneCount; ++i) {

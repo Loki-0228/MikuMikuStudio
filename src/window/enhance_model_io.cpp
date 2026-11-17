@@ -1,3 +1,4 @@
+#include "mikumikustudio/rotation_edit.hpp"
 #include "mikumikustudio/original_import.hpp"
 #include "mikumikustudio/display_capacity.hpp"
 #include "mikumikustudio/save_compatibility.hpp"
@@ -1566,12 +1567,14 @@ void RefreshMenuLanguage(MMDApp* app) {  // was Sub40B5A0, VA 0x0040B5A0
     // Refresh the Help menu's corner label along with the interface language.
     viewport_corner_menu::EnsureItem(app);
     ui_scale::RefreshMenu(app);
+    rotation_edit::RefreshMenu(app);
     autosave::RefreshMenu(app);
     viewport_render_scale::RefreshMenu(app);
     DrawMenuBar(hwnd);
 }
 
 void SetModelExtensionMenuEnabled(MMDApp* app, bool enabled) {
+    rotation_edit::RefreshMenu(app);
     if (app == nullptr) return;
     HWND hwnd = app->MainWindow();
     if (hwnd == nullptr) hwnd = app->FloatingWindow();

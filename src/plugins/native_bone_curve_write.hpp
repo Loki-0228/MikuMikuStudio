@@ -2,6 +2,7 @@
 #include "mikumikustudio/build_profile.hpp"
 #if !MMD_ORIGINAL_PROFILE
 #include "shared_history.hpp"
+#include <optional>
 #include "mikumikustudio/bone_curve.hpp"
 namespace mikumikustudio { class MMDApp; }
 namespace mikumikustudio::plugins {
@@ -17,6 +18,7 @@ struct BoneCurveEdit {
     // Native mode supplies every existing native row in its original order.
     // Frame-zero handles remain untouched, matching the original editor.
     std::vector<NativeBoneCurveControls> nativeControls;
+    std::optional<bool> quaternionInterpolation; // Mode-only edit when set.
 };
 struct DisplayCurveRow {
     int frame=0;

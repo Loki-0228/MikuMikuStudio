@@ -18,6 +18,12 @@ using Tracks = std::array<animation_curve::Track, 9>;
 bool Read(const unsigned char* model, int bone, Tracks& out);
 bool Has(const unsigned char* model, int bone);
 bool Write(unsigned char* model, int bone, const Tracks&, std::string& error);
+bool QuaternionInterpolation(const unsigned char* model, int bone);
+bool SetQuaternionInterpolation(unsigned char* model, int bone, bool enabled);
+// Shortest-path slerp between the union of authored rotation key times.
+// The original Euler tracks remain intact for switching back.
+void SampleQuaternion(const Tracks&, double frame, float* out);
+double SampleQuaternionAngle(const Tracks&, double frame, int axis, const animation_curve::Track* edited = nullptr);
 // Merge native edits into authored tracks without discarding unrelated curves.
 void Synchronize(const unsigned char* model);
 // The ordinary range tool recreates native keys through its paired undo rings.
@@ -135,6 +141,7 @@ public:
     bool Equals(const AuthoringState&) const noexcept;
     // Remove one bone from this private snapshot when planning native edits.
     bool Invalidate(int bone) noexcept;
+    bool SetQuaternionInterpolation(int bone, bool enabled) noexcept;
     // Read stored tracks from this detached snapshot without native lookup.
     bool Read(int bone, Tracks& out) const;
     // Replace one free-curve author against a fully private native mirror.

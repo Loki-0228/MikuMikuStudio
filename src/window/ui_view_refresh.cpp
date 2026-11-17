@@ -1,3 +1,4 @@
+#include "mikumikustudio/rotation_edit.hpp"
 #include "mikumikustudio/build_profile.hpp"
 // ===========================================================================
 // VA 0x0040D070 - PostLanguageSweep2  (original: sub_40D070)
@@ -276,6 +277,14 @@ void PostViewRefresh(MMDApp* app) {
     app->BoneRotationEditDegreesX() = rotation[0];      // 0x40D797 (fst)
     app->BoneRotationEditDegreesY() = rotation[1];      // 0x40D7A9
     app->BoneRotationEditDegreesZ() = rotation[2];      // 0x40D7BF
+
+    if (rotation_edit::QuaternionInput()) {
+        for (int axis=0; axis<4; ++axis) {
+            sprintf_s(text, "%.9g", double(bone->rotQuat[axis]));
+            SetReadoutText(app, GetDlgItem(hwnd, panel::kReadoutRotXEdit + axis), text);
+        }
+        return;
+    }
 
     // Readouts; the original reloads this+0xA04C4/0xA04C8 from the object.
     float d = app->BoneRotationEditDegreesX();

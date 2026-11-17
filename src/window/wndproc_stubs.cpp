@@ -1,3 +1,4 @@
+#include "mikumikustudio/rotation_edit.hpp"
 #include "mikumikustudio/update_coordinator.hpp"
 #include "mikumikustudio/frame_limits.hpp"
 #include "mikumikustudio/recording_state.hpp"
@@ -200,6 +201,7 @@ void DispatchSeparateWindowCommand(MMDApp* app, unsigned short id) {  // was Sub
     case 0x21D:
     case 0x21E: {
         const int axis = id - 0x21C;  // which degree cache stays non-zero
+        if (rotation_edit::ResetComponent(app, axis)) break;
 #if !MMD_ORIGINAL_PROFILE
         if (plugins::TryResetBoundPoseAxis(app, plugins::NativePoseAxisKind::Rotation,
             axis, plugins::NativePoseAxisSource::FloatingWindow)) break;
@@ -261,6 +263,7 @@ void DispatchSeparateWindowCommand(MMDApp* app, unsigned short id) {  // was Sub
         break;
     }
     case 0x21F:                                                  // 0x46266B
+        if (rotation_edit::ResetComponent(app,3)) break;
 #if !MMD_ORIGINAL_PROFILE
         if (plugins::TryResetBoundCameraField(app, 6, false)) break;
 #endif

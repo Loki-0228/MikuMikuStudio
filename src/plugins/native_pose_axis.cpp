@@ -1,4 +1,5 @@
 #include "native_pose_axis.hpp"
+#include "mikumikustudio/rotation_edit.hpp"
 #if !MMD_ORIGINAL_PROFILE
 #include "native_history_commands.hpp"
 #include "native_global_commands.hpp"
@@ -106,7 +107,7 @@ struct RotationResetReadout {
     unsigned char* flags = nullptr;
     unsigned char dirty = 0;
     HWND owner = nullptr;
-    std::array<HWND, 3> edits{};
+    std::array<HWND, 4> edits{};
     std::array<float, 4> rotation{};
     std::array<float, 3> degrees{};
 
@@ -131,7 +132,7 @@ struct RotationResetReadout {
             angleState = {app.BoneRotationEditDegreesX(), app.BoneRotationEditDegreesY(), app.BoneRotationEditDegreesZ()};
         }
         owner = app.FloatingWindow() ? app.FloatingWindow() : app.MainWindow();
-        for (int axis = 0; axis < 3; ++axis)
+        for (int axis = 0; axis < int(edits.size()); ++axis)
             edits[axis] = GetDlgItem(owner, panel::kReadoutRotXEdit + axis);
         draftMask = mask;
         return MMS_OK;
@@ -173,7 +174,7 @@ struct RotationResetReadout {
         }
         if ((app.FloatingWindow() ? app.FloatingWindow() : app.MainWindow()) != owner ||
             (owner && !IsWindow(owner))) return false;
-        for (int axis = 0; axis < 3; ++axis) if (draftMask & (1u << axis)) {
+        for (int axis = 0; axis < int(edits.size()); ++axis) if (draftMask & (1u << axis)) {
             if (GetDlgItem(owner, panel::kReadoutRotXEdit + axis) != edits[axis] ||
                 (edits[axis] && (!IsWindow(edits[axis]) || GetParent(edits[axis]) != owner))) return false;
         }
@@ -206,15 +207,17 @@ struct RotationResetReadout {
         if (cacheMask & 4u) app.BoneRotationEditDegreesZ() = degrees[2];
         if (!history) angleState = {app.BoneRotationEditDegreesX(),
             app.BoneRotationEditDegreesY(), app.BoneRotationEditDegreesZ()};
-        for (int axis = 0; axis < 3; ++axis) {
+        const bool quaternion = rotation_edit::QuaternionInput();
+        for (int axis = 0; axis < (quaternion ? 4 : 3); ++axis) {
             if (!(draftMask & (1u << axis)) || !edits[axis]) continue;
             if (!Current(app)) return;
             const HWND edit = edits[axis];
             SendMessageA(edit, EM_SETMODIFY, FALSE, 0);
             if (!Current(app)) return;
-            float value = degrees[axis];
-            if (std::fabs(static_cast<double>(value)) < 1e-7f) value = 0.0f;
-            char text[64]{}; sprintf_s(text, sizeof text, "%1.1f", double(value));
+            float value = quaternion ? rotation[axis] : degrees[axis];
+            if (!quaternion && std::fabs(static_cast<double>(value)) < 1e-7f) value = 0.0f;
+            char text[64]{};
+            sprintf_s(text, sizeof text, quaternion ? "%.9g" : "%1.1f", double(value));
             // Keep equal-text repaint suppression, with identity checks
             // between the individual messages used by the generic helper.
             const int length = GetWindowTextLengthA(edit);
@@ -407,7 +410,7 @@ bool RotationSlotOwnsBuffers(const mdl::ModelRecord& record, unsigned next) noex
 }
 // A negative axis denotes the whole-rotation menu command. The ordinary
 // runtime keeps the native ring; no temporary common-history binding is made.
-MmsResult ResetUnboundRotation(MMDApp& app, int axis, NativePoseAxisSource source) {
+MmsResult ResetUnboundRotation(MMDApp& app, int axis, NativePoseAxisSource source, const float* explicitRotation = nullptr) {
     if (axis < -1 || axis > 2) return MMS_E_ARGUMENT;
     if (BoundNativePoseHistory(&app) || !PoseMenuReady(app)) return MMS_E_NOT_READY;
     auto* model = app.SelectedModel(); auto* record = mdl::Mdl(model);
@@ -417,10 +420,13 @@ MmsResult ResetUnboundRotation(MMDApp& app, int axis, NativePoseAxisSource sourc
     const int bone = record->selectedBone;
     const bool whole = axis == -1, takeover = PhysicsResetTakeover(app, *record, bone);
     RotationResetReadout readout;
-    if (const auto result = readout.Prepare(app, nullptr, whole ? 7u : (1u << axis))) return result;
+    if (const auto result = readout.Prepare(app, nullptr, explicitRotation ? 0u : whole ? (rotation_edit::QuaternionInput() ? 15u : 7u) : (1u << axis))) return result;
     float quaternion[4]{0, 0, 0, 1};
     bool changed = false;
-    if (whole) {
+    if (explicitRotation) {
+        std::memcpy(quaternion, explicitRotation, sizeof(quaternion));
+        changed = takeover || std::memcmp(record->boneTable[bone].rotQuat, quaternion, sizeof(quaternion));
+    } else if (whole) {
         readout.cacheMask = 7u;
         changed = takeover || std::memcmp(record->boneTable[bone].rotQuat, quaternion, sizeof(quaternion));
     } else if (!takeover && readout.angleState[axis] == 0.0f) {
@@ -473,6 +479,26 @@ MmsResult ResetUnboundRotation(MMDApp& app, int axis, NativePoseAxisSource sourc
 }
 }
 
+void ApplyQuaternionPose(MMDApp* app, const float* quaternion) noexcept {
+    Boundary([&]() -> MmsResult {
+        if (!app || !PoseMenuReady(*app)) return MMS_E_NOT_READY;
+        auto* history = BoundNativePoseHistory(app);
+        if (!history) return ResetUnboundRotation(*app, -1, NativePoseAxisSource::MainWindow, quaternion);
+        auto* model = mdl::Mdl(app->SelectedModel());
+        const int index = model->selectedBone;
+        if (!model->boneTable || !model->bonePhysicsState || index < 0 ||
+            unsigned(index) >= model->boneCount) return MMS_E_NOT_READY;
+        NativePoseScope scope;
+        if (auto result = scope.Begin(*app, *history, app->SelectedModelSlot(), "Edit bone quaternion")) return result;
+        std::memcpy(model->boneTable[index].rotQuat, quaternion, sizeof(float) * 4);
+        model->bonePhysicsState[index] = 1;
+        bool changed = false;
+        if (auto result = scope.Commit(changed)) return result;
+        if (changed) PublishBoundPoseEdit(*app, *history);
+        return MMS_OK;
+    });
+}
+
 struct BoneNumericEdit::Impl {
     MMDApp& app;
     SharedHistory* history;
@@ -487,6 +513,7 @@ struct BoneNumericEdit::Impl {
     std::array<float, 3> position{}, offset{};
     std::array<float, 4> rotation{};
     std::array<float, 6> values{};
+    bool quaternionInput = false;
     bone_scale::Matrix scale;
     Impl(MMDApp& a, SharedHistory& h) : app(a), history(&h) {}
     bool Current() const {
@@ -513,7 +540,12 @@ struct BoneNumericEdit::Impl {
 BoneNumericEdit::BoneNumericEdit() = default;
 BoneNumericEdit::~BoneNumericEdit() = default;
 std::array<float, 6> BoneNumericEdit::Values() const noexcept { return impl_ ? impl_->values : std::array<float, 6>{}; }
-MmsResult BoneNumericEdit::Begin(MMDApp& app, SharedHistory& history) noexcept {
+std::array<float, 7> BoneNumericEdit::QuaternionValues() const noexcept {
+    if (!impl_) return {};
+    return {impl_->values[0], impl_->values[1], impl_->values[2], impl_->rotation[0],
+            impl_->rotation[1], impl_->rotation[2], impl_->rotation[3]};
+}
+MmsResult BoneNumericEdit::Begin(MMDApp& app, SharedHistory& history, bool quaternion) noexcept {
     if (impl_) return MMS_E_BUSY;
     return Boundary([&]() -> MmsResult {
         if (BoundNativePoseHistory(&app) != &history || !PoseMenuReady(app)) return MMS_E_NOT_READY;
@@ -525,6 +557,7 @@ MmsResult BoneNumericEdit::Begin(MMDApp& app, SharedHistory& history) noexcept {
         if (!math.Load() || !math.matrixRotationQuaternion || !math.rotX || !math.rotY ||
             !math.rotZ || !math.multiply || !math.quatFromMatrix) return MMS_E_NOT_READY;
         auto next = std::make_unique<Impl>(app, history);
+        next->quaternionInput = quaternion;
         if (const auto result = history.Revision(next->revision)) return result;
         next->slot = app.SelectedModelSlot(); next->frame = app.CurrentFrame();
         next->model = app.SelectedModel(); next->object = SceneObjectIdentity(next->model);
@@ -556,6 +589,14 @@ MmsResult BoneNumericEdit::Begin(MMDApp& app, SharedHistory& history) noexcept {
     });
 }
 MmsResult BoneNumericEdit::Apply(const std::array<float, 6>& values) noexcept {
+    return ApplyValues(values, nullptr);
+}
+MmsResult BoneNumericEdit::ApplyQuaternion(const std::array<float, 7>& values) noexcept {
+    std::array<float, 6> first{};
+    std::copy_n(values.begin(), first.size(), first.begin());
+    return ApplyValues(first, values.data() + 3);
+}
+MmsResult BoneNumericEdit::ApplyValues(const std::array<float, 6>& values, const float* quaternion) noexcept {
     if (!impl_) return MMS_E_NOT_READY;
     auto session = std::move(impl_);
     return Boundary([&]() -> MmsResult {
@@ -569,7 +610,11 @@ MmsResult BoneNumericEdit::Apply(const std::array<float, 6>& values) noexcept {
         // quaternion when the dialog's Euler values were not edited.
         for (int axis = 0; axis < 3; ++axis) if (values[axis] != session->values[axis])
             position[axis] = values[axis] - session->offset[axis];
-        if (values[3] != session->values[3] || values[4] != session->values[4] || values[5] != session->values[5]) {
+        if (bool(quaternion) != session->quaternionInput) return MMS_E_ARGUMENT;
+        if (quaternion) {
+            std::copy_n(quaternion, rotation.size(), rotation.begin());
+            if (rotation != session->rotation && !rotation_edit::Normalize(rotation.data())) return MMS_E_ARGUMENT;
+        } else if (values[3] != session->values[3] || values[4] != session->values[4] || values[5] != session->values[5]) {
             constexpr float toRadians = 3.14159265358979323846f / 180.0f;
             auto& math = d3dx::Get(); d3dx::D3DXMATRIXF result{}, temporary{};
             math.rotZ(&result, -values[5] * toRadians); math.rotX(&temporary, values[3] * toRadians);
@@ -645,7 +690,7 @@ bool TryResetBoundBoneRotation(MMDApp* app) noexcept {
             static_cast<unsigned>(model->selectedBone) >= model->boneCount) return MMS_E_NOT_READY;
         const auto bone = model->selectedBone;
         const bool takeover = PhysicsResetTakeover(*app, *model, bone);
-        if (const auto result = readout.Prepare(*app, *history, 7u)) return result;
+        if (const auto result = readout.Prepare(*app, *history, rotation_edit::QuaternionInput() ? 15u : 7u)) return result;
         readout.cacheMask = 7u;
         constexpr float identity[4]{0, 0, 0, 1};
         // Without a physics takeover an identity pose is a no-op even when its

@@ -1,3 +1,4 @@
+#include "mikumikustudio/rotation_edit.hpp"
 #include "mikumikustudio/frame_limits.hpp"
 #include "mikumikustudio/key_pool.hpp"
 // ===========================================================================
@@ -339,6 +340,7 @@ void BonePosEdit(MMDApp* app, std::size_t axis) {
 // stores the rotation quaternion into the bone record (+0x14C) via
 // D3DXQuaternionRotationMatrix, marking the bone flag 0x2D98.
 void BoneRotEdit(MMDApp* app, float* vec, int axis) {
+    if (rotation_edit::ResetComponent(app,axis)) return;
 #if !MMD_ORIGINAL_PROFILE
     if (plugins::TryResetBoundPoseAxis(app, plugins::NativePoseAxisKind::Rotation, axis)) return;
     if (plugins::TryResetUnboundBoneRotationAxis(app, axis,
@@ -761,6 +763,7 @@ void CmdControl500(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notif
 
     // ---- 543: camera-angle edit box 0x21F -------------------------------
     case 543: {  // 0x48C52F
+        if (rotation_edit::ResetComponent(app,3)) break;
 #if !MMD_ORIGINAL_PROFILE
         if (plugins::TryResetBoundCameraField(app, 6)) break;
 #endif

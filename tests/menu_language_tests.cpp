@@ -1,3 +1,4 @@
+#include "mikumikustudio/rotation_edit.hpp"
 // MAINTENANCE: hardware-manual. Hidden window; no desktop capture.
 //
 // Menu localisation regression.  The menu under test is the one the program
@@ -141,9 +142,12 @@ int RunResource(const wchar_t* resourceName) {
     };
     const int itemCount = int(sizeof(items) / sizeof(items[0]));
 
+    rotation_edit::SetInputForTest(false);
     const auto sweep = [&](unsigned language, const wchar_t* name) {
         app.EnglishUI() = static_cast<unsigned char>(language);
         RefreshMenuLanguage(&app);
+        Check(CaptionIn(helpPopup, rotation_edit::kInputCommand)==(language==2?L"骨骼四元数旋转输入":language==1?L"Quaternion bone rotation input":L"ボーン回転をクォータニオン入力"),"quaternion input menu follows language");
+        Check((GetMenuState(helpPopup,rotation_edit::kInputCommand,MF_BYCOMMAND)&MF_CHECKED)==0,"quaternion input defaults off");
         for (int i = 0; i < itemCount; ++i) {
             const auto& item = items[i];
             const wchar_t* want = language == 2 ? item.zh : language == 1 ? item.en : item.jp;
@@ -160,6 +164,10 @@ int RunResource(const wchar_t* resourceName) {
     sweep(1, L"english");
     sweep(0, L"japanese");
     sweep(2, L"chinese-again");
+    rotation_edit::SetInputForTest(true);RefreshMenuLanguage(&app);
+    Check((GetMenuState(helpPopup,rotation_edit::kInputCommand,MF_BYCOMMAND)&MF_CHECKED)!=0,"quaternion checkmark reflects enabled mode");
+    Check((GetMenuState(helpPopup,rotation_edit::kInterpolationCommand,MF_BYCOMMAND)&(MF_DISABLED|MF_GRAYED))!=0,"free-curve interpolation disabled without an authored bone");
+    rotation_edit::SetInputForTest(false);RefreshMenuLanguage(&app);
 
     // Runtime injection must not disturb the translations: a decoy item in
     // View and a decoy popup in Help shift every position after them, and the

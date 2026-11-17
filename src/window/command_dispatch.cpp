@@ -1,3 +1,4 @@
+#include "mikumikustudio/rotation_edit.hpp"
 #include "mikumikustudio/background_save.hpp"
 #include "mikumikustudio/display_capacity.hpp"
 #include "mikumikustudio/autosave.hpp"
@@ -529,6 +530,8 @@ void CommandDispatch(HWND ctrl, WPARAM wParam) {
     if (ctrl == nullptr && notification == 0 && cache_manager_ui::HandleCommand(app, id)) return;
 #endif
     if (ctrl == nullptr && notification == 0 && viewport_render_scale::HandleCommand(app, id)) return;
+
+    if (ctrl == nullptr && notification == 0 && rotation_edit::HandleCommand(app, id)) return;
 
     switch (id) {
     case 200:        // File: Exit (0x48BCF9) - flag + WM_CLOSE

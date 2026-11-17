@@ -1,3 +1,4 @@
+#include "mikumikustudio/rotation_edit.hpp"
 #include "mikumikustudio/negative_frames.hpp"
 #include "mikumikustudio/original_import.hpp"
 #include "mikumikustudio/image_sequence_export.hpp"
@@ -1757,21 +1758,29 @@ INT_PTR CALLBACK BoneNumericInputDlgProc(HWND hDlg, UINT msg, WPARAM wParam,
     (void)lParam;
     MMDApp* app = g_Block;
     if (msg == WM_INITDIALOG) {
-        MakeDialogTopmostIfRequested(app, hDlg);
-        static const std::size_t kEditIds[6] = {637, 638, 639, 640, 641, 642};
+        rotation_edit::ConfigureDialog(hDlg,app);
+        const int count=rotation_edit::QuaternionInput()?7:6;
+        static const std::size_t kEditIds[7] = {637, 638, 639, 640, 641, 642, 644};
         char buf[64];
-        for (int i = 0; i < 6; ++i) {
+        for (int i = 0; i < count; ++i) {
             sprintf_s(buf, sizeof(buf), "%.9g",
                       static_cast<double>(app->RotationDialogTemp(i)));
             PrefillEdit(hDlg, static_cast<int>(kEditIds[i]), buf);
         }
+        MakeDialogTopmostIfRequested(app, hDlg);
         SelectAllEdit(hDlg, panel::kNumInputPosXEdit);
         return 0;
     }
     if (msg == WM_COMMAND) {
         const WORD id = LOWORD(wParam);
         if (id == 1) {
-            if (ReadNumericDialog(hDlg,app,6)) EndDialog(hDlg, 1);
+            const bool quaternion=rotation_edit::QuaternionInput();
+            if (ReadNumericDialog(hDlg,app,quaternion?7:6)) {
+                float q[4];for(int i=0;i<4;++i)q[i]=app->RotationDialogTemp(3+i);
+                if(quaternion && !rotation_edit::Normalize(q)){MessageBeep(MB_ICONWARNING);return TRUE;}
+                if(quaternion)for(int i=0;i<4;++i)app->RotationDialogTemp(3+i)=q[i];
+                EndDialog(hDlg, 1);
+            }
         } else if (id == 2) {
             EndDialog(hDlg, 2);
         }
@@ -1982,6 +1991,18 @@ bool TryEditBoundPoseNumeric(MMDApp* app, HWND owner) noexcept {
             return run(edit, app->EnglishUI() ? 0x298 : 0x289, CameraNumericInputDlgProc);
         }
         BoneNumericEdit edit;
+        if (rotation_edit::QuaternionInput()) {
+            if (const auto result = edit.Begin(*app, *history, true)) return result;
+            auto values = edit.QuaternionValues();
+            for (unsigned i = 0; i < values.size(); ++i) app->RotationDialogTemp(i) = values[i];
+            app->state.enterKeyState = 1;
+            const auto result = UiDialogBoxParamA(static_cast<HINSTANCE>(app->HInstance()),
+                MAKEINTRESOURCEA(app->EnglishUI() ? 0x297 : 0x288), owner, BoneNumericInputDlgProc, 0);
+            if (result != IDOK) return MMS_E_CANCELLED;
+            if (g_Block != app) return MMS_E_STALE;
+            for (unsigned i = 0; i < values.size(); ++i) values[i] = app->RotationDialogTemp(i);
+            return edit.ApplyQuaternion(values);
+        }
         return run(edit, app->EnglishUI() ? 0x297 : 0x288, BoneNumericInputDlgProc);
     });
     return true;
@@ -3203,10 +3224,16 @@ void CmdViewMenu(MMDApp* app, HWND hwnd, std::uint16_t id,
             bone->trans[2]+BoneParentBindOffset(model,boneIndex,2),
             x*toDegrees,-y*toDegrees,-z*toDegrees};
         for(int i=0;i<6;++i) app->RotationDialogTemp(i)=std::isfinite(values[i])?values[i]:0.0f;
+        if(rotation_edit::QuaternionInput())for(int i=0;i<4;++i)app->RotationDialogTemp(3+i)=bone->rotQuat[i];
         if(UiDialogBoxParamA(hInst,MAKEINTRESOURCEA(english?0x297:0x288),
             hwnd,BoneNumericInputDlgProc,0)!=IDOK) return;
         PushBoneEditUndo(app);
         for(int i=0;i<3;++i) bone->trans[i]=app->RotationDialogTemp(i)-BoneParentBindOffset(model,boneIndex,i);
+        if(rotation_edit::QuaternionInput()) {
+            for(int i=0;i<4;++i)bone->rotQuat[i]=app->RotationDialogTemp(3+i);
+            if(mdl::Mdl(model)->bonePhysicsState)mdl::Mdl(model)->bonePhysicsState[boneIndex]=1;
+            app->SceneModified()=1;PostViewRefresh(app);return;
+        }
         d3dx::D3DXMATRIXF rotation{},temporary{};
         d3dx::Get().rotZ(&rotation,-app->RotationDialogTemp(5)*toRadians);
         d3dx::Get().rotX(&temporary,app->RotationDialogTemp(3)*toRadians);

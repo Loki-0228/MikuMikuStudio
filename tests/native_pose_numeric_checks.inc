@@ -39,6 +39,22 @@ void NumericPoseHistoryChecks() {
         f.second.bones[0].trans[1] == 6 && f.app->CurrentFrame() == 27 && PoseRingDigest(f.first) == ring,
         "numeric edit redo does not depend on current model or playhead and never writes old ring");
 }
+void NumericQuaternionHistoryChecks() {
+    PoseNumericFixture f;
+    plugins::NativePoseTestBinding binding(*f.app, f.history);
+    const auto before = f.first.Digest();
+    plugins::BoneNumericEdit edit;
+    Check(edit.Begin(*f.app, f.history, true) == MMS_OK, "capture quaternion numeric input");
+    auto input = edit.QuaternionValues();
+    input[3] = 0; input[4] = 0; input[5] = 3; input[6] = 4;
+    Check(edit.ApplyQuaternion(input) == MMS_OK && f.history.UndoCount() == 1,
+        "quaternion numeric input publishes one shared history step");
+    Check(std::abs(f.first.bones[0].rotQuat[2] - .6f) < 1e-6f &&
+        std::abs(f.first.bones[0].rotQuat[3] - .8f) < 1e-6f,
+        "shared history stores a unit XYZW quaternion");
+    Check(f.history.History(false) == MMS_OK && f.first.Digest() == before,
+        "shared history undoes the quaternion edit exactly");
+}
 void NumericPoseNoopChecks() {
     PoseNumericFixture f; plugins::NativePoseTestBinding binding(*f.app, f.history);
     f.Commit(panel::kReadoutPosXEdit, "5"); Check(f.history.History(false) == MMS_OK, "seed numeric no-op redo");
@@ -117,5 +133,5 @@ void NumericPoseFailureChecks() {
 }
 }
 void NativePoseNumericChecks() {
-    NumericPoseHistoryChecks(); NumericPoseNoopChecks(); NumericPoseStaleChecks(); NumericPoseFailureChecks();
+    NumericPoseHistoryChecks(); NumericQuaternionHistoryChecks(); NumericPoseNoopChecks(); NumericPoseStaleChecks(); NumericPoseFailureChecks();
 }

@@ -1,3 +1,4 @@
+#include "mikumikustudio/rotation_edit.hpp"
 #include "mikumikustudio/frame_limits.hpp"
 // ===========================================================================
 // VA 0x00463640 - EditCommit  (original: sub_463640, 0xB2A bytes)
@@ -109,7 +110,8 @@ unsigned char* SlotModel(MMDApp* app) {
 }
 
 bool IsBoneReadout(int id) noexcept {
-    return (id >= panel::kReadoutPosXEdit && id <= panel::kReadoutRotZEdit) ||
+    return (id == panel::kReadoutDistEdit && rotation_edit::QuaternionInput()) ||
+        (id >= panel::kReadoutPosXEdit && id <= panel::kReadoutRotZEdit) ||
         id == panel::kReadoutScaleXEdit || id == panel::kReadoutScaleYEdit ||
         id == panel::kReadoutScaleZEdit;
 }
@@ -450,6 +452,7 @@ void CommitEditControlTail(MMDApp* app, HWND edit) {  // was Sub44BEF0
     }
 #if !MMD_ORIGINAL_PROFILE
     if(CommitBoundCameraNumber(app,edit,base))return;
+    if (rotation_edit::CommitComponent(app, edit)) return;
     if(CommitBoundPoseNumber(app,edit,base))return;
 #endif
 
@@ -866,7 +869,8 @@ LRESULT CALLBACK EditSubclassProc(HWND hWnd, UINT Msg, WPARAM wParam,
         HWND base=app->FloatingWindow()?app->FloatingWindow():app->MainWindow();
         int kind=-1,axis=-1;
         boundPose=plugins::BoundNativePoseHistory(app) && (app->CameraMode() ?
-            FindCameraNumber(hWnd,base)>=0 : FindPoseNumber(hWnd,base,kind,axis));
+            FindCameraNumber(hWnd,base)>=0 : FindPoseNumber(hWnd,base,kind,axis) ||
+            (rotation_edit::QuaternionInput() && hWnd == GetDlgItem(base, panel::kReadoutDistEdit)));
         boundPose = boundPose || (plugins::BoundNativePoseHistory(app) && FindLightNumber(app,hWnd)>=0);
         boundPose = boundPose || (plugins::BoundNativePoseHistory(app) && IsFovNumber(app,hWnd));
         boundPose = boundPose || (plugins::BoundNativePoseHistory(app) && IsShadowNumber(app,hWnd));
@@ -884,6 +888,10 @@ LRESULT CALLBACK EditSubclassProc(HWND hWnd, UINT Msg, WPARAM wParam,
 #endif
         // The bound pose route consumes this flag itself, before changing any
         // model state. Legacy controls retain their existing commit behavior.
+        const int field = GetDlgCtrlID(hWnd);
+        if (rotation_edit::QuaternionInput() && !app->CameraMode() &&
+            field >= panel::kReadoutRotXEdit && field <= panel::kReadoutDistEdit &&
+            !SendMessageA(hWnd, EM_GETMODIFY, 0, 0)) shouldCommit = false;
         if(!boundPose)SendMessageA(hWnd, EM_SETMODIFY, FALSE, 0);
         // Recording hides/restores the editor while its text may still show
         // the pre-export frame. Those focus changes are not user edits.
