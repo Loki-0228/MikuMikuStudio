@@ -795,6 +795,8 @@ void FrameDriver(MMDApp* app) {
 #endif
 
     // ---- 2. interaction-mode dispatch --------------------------------------
+    if (s.LeftMouseButtonHeld())
+        bone_selection_drag::Update(app);
     const ViewportDragMode mode = s.InteractionDragMode();
 #if !MMD_ORIGINAL_PROFILE
     const auto modelHudSource=plugins::ModelHudPreviewSource(*app);

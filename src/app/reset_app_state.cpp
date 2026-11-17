@@ -246,6 +246,7 @@ bool ResetAppState(MMDApp* app) {
     app->ViewToolDragOperation() = ViewportToolAction::None;
     app->ViewportToolOperation() = ViewportToolAction::None;
     app->InteractionDragMode() = ViewportDragMode::None;
+    app->boneSelectionDrag = {};
     app->CameraRotation()[0] = 0.0f;
     app->BoneBoxSelectionActive() = 0;
     app->CameraRotation()[1] = 0.0f;

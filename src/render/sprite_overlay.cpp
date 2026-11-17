@@ -349,6 +349,7 @@ void PrepareFrameSpriteOverlay(MMDApp* app) {
             device->GetTransform(D3DTS_WORLD, &world);
             device->GetTransform(D3DTS_VIEW, &viewMatrix);
             device->GetTransform(D3DTS_PROJECTION, &projection);
+            bone_selection_drag::CacheCamera(app, model, world, viewMatrix, projection, view);
 
             for (int index = 0; bones != nullptr && index < boneCount;
                  ++index) {

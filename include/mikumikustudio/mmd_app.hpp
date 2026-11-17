@@ -22,6 +22,7 @@
 #include "mikumikustudio/frame_rate.hpp"
 #include "mikumikustudio/frame_clipboard.hpp"
 #include "mikumikustudio/playback_timing.hpp"
+#include "mikumikustudio/bone_selection_drag.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -1846,6 +1847,8 @@ private:
     float m_lastVideoExportFps = 30.0f;
     playback_timing::Settings m_playbackTiming;
     playback_timing::PhysicsClock m_playbackPhysicsClock;
+public:
+    bone_selection_drag::State boneSelectionDrag;
 };
 
 static_assert(sizeof(MMDApp) >= sizeof(MMDAppState),

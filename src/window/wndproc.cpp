@@ -656,7 +656,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             return true;
         };
 #endif
-        if (s.BoneBoxSelectionActive() != 0)
+        if (s.BoneBoxSelectionActive() != 0 || s.boneSelectionDrag.model != nullptr)
             LatchPressPosition(s, lParam);
         // A release can carry a newer position than the last coalesced move.
         // Finish the gesture before clearing its range or releasing capture.
@@ -690,6 +690,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         return 0;
     case WM_LBUTTONDBLCLK:
         LatchPressPosition(s, lParam);
+        SetCapture(hwnd);
         // The window class sets CS_DBLCLKS, so a second click within the double-click
         // time is delivered as this message, never as WM_LBUTTONDOWN.
         // The coordinate strip is a toggle and must handle both clicks;

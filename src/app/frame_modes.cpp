@@ -543,15 +543,15 @@ bool BoneCanBePicked(MMDApp* app, const mdl::BoneRecord& bone) {
     return true;
 }
 
-void PickBoneAtCursor(MMDApp* app, bool additive) {
+bool PickBoneAtCursor(MMDApp* app, bool additive) {
     unsigned char* model = ActiveBoneModel(app);
     if (model == nullptr)
-        return;
+        return false;
     auto* bones = mikumikustudio::mdl::Bones(model);
     auto* selected = mikumikustudio::mdl::Mdl(model)->boneSelection;
     const int count = mikumikustudio::mdl::Mdl(model)->boneCount;
     if (bones == nullptr || selected == nullptr || count <= 0)
-        return;
+        return false;
 
     const int x = app->MouseX();
     const int y = app->MouseY();
@@ -597,6 +597,7 @@ void PickBoneAtCursor(MMDApp* app, bool additive) {
         PostLanguageSweep(app);
         PostLanguageSweep2(app);
     }
+    return changed;
 }
 
 void UpdateBoneBoxSelection(MMDApp* app) {
@@ -916,6 +917,8 @@ void BeginOrEndViewportToolDrag(MMDApp* app, int operation) {
             }
         }
     } else if (leftState == 2) {
+        bone_selection_drag::Update(app);
+        bone_selection_drag::End(app);
 #if !MMD_ORIGINAL_PROFILE
         if (plugins::PictureGestureActive(*app)) {
             const WPARAM modifiers=(app->ShiftModifierActive()?MK_SHIFT:0)|(app->CtrlModifierActive()?MK_CONTROL:0);
@@ -1217,6 +1220,7 @@ bool HandleCoordinateStripPress(MMDApp* app) {
 }
 
 void ReleaseLeftButtonState(MMDApp* app, bool physicallyHeld) {
+    bone_selection_drag::End(app);
 #if !MMD_ORIGINAL_PROFILE
     ScopedSceneCloseDeferral close(*app);
     const auto pictureSerial=plugins::PictureGestureSerial(*app);
@@ -1252,6 +1256,7 @@ void HandleViewportToolRelease(MMDApp* app) {
 #endif
     // Include the release position even when the last move was coalesced.
     UpdateBoneBoxSelection(app);
+    bone_selection_drag::Update(app);
     ReleaseLeftButtonState(app, LeftButtonPhysicallyDown(app));
 }
 
@@ -1299,7 +1304,9 @@ void HandleViewportBonePress(MMDApp* app, bool additive) {
     const int operation = ViewportToolAtPoint(app);
     app->ViewportInputActive() = previousActive;
     if (operation == 0) {
-        PickBoneAtCursor(app, additive);
+        bone_selection_drag::End(app);
+        if (PickBoneAtCursor(app, additive) && !additive)
+            bone_selection_drag::Begin(app);
         if (additive && app->BoneBoxSelectionActive() == 0) {
             // Start from the message's press position rather than waiting for
             // a rendered frame, which may arrive after the pointer has moved.

@@ -286,7 +286,7 @@ LRESULT CALLBACK MicWndProc(HWND hwnd, UINT msg, WPARAM wParam,
         HandleViewportToolRelease(app);
         return 0;
     case WM_LBUTTONUP:                                             // 0x466C27
-        if (s.BoneBoxSelectionActive() != 0) {
+        if (s.BoneBoxSelectionActive() != 0 || s.boneSelectionDrag.model != nullptr) {
             s.MouseX() = static_cast<std::int16_t>(LOWORD(lParam));
             s.MouseY() = static_cast<std::int16_t>(HIWORD(lParam));
         }
