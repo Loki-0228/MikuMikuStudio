@@ -261,9 +261,13 @@ double AdvanceFixedPhysics(MMDApp* app, unsigned char selActive, double target, 
         if ((cached || bounded) && std::chrono::steady_clock::now() >= deadline) break;
     }
     if (needsCheckpoint) clock.samples->Checkpoint(*app, clock.Completed(rate));
-    // Only completed endpoints can supply a display sample. The rolling bake
-    // is at most one fixed tick ahead; display FPS never changes the solver dt.
-    if (cached && !(clock.visualSampleReady = clock.samples->Apply(*app, target))) return previous;
+    if (cached) {
+        // Show the newest completed pose when the budget expires. Waiting for
+        // the moving target can starve presentation while the solver catches up.
+        const double sample = bounded ? target : (std::min)(target, clock.Completed(rate));
+        clock.visualSampleReady = clock.samples->Apply(*app, sample);
+        return clock.visualSampleReady ? sample : previous;
+    }
     return clock.Due(target, rate) ? Cursor(app) : target;
 }
 }
@@ -441,10 +445,7 @@ void PlaybackCatchup(MMDApp* app, unsigned char selActive) {
     Cursor(app) = AdvanceFixedPhysics(app, selActive, last);
     if (!s.PlaybackPhysicsClock().visualSampleReady) return;
     PlaybackPoseAdvance(app, 0);
-    const bool reachedEnd = Cursor(app) >= last ||
-        (app->NativePhysicsMode() > 0 && PlayWorld(app) &&
-         !app->PlaybackPhysicsClock().Due(last, playback_timing::PhysicsRate(s.PlaybackTiming())));
-    if (target > end && reachedEnd) PlayingBeyondEnd(app);
+    if (target > end && Cursor(app) >= last) PlayingBeyondEnd(app);
     return;
 }
 
