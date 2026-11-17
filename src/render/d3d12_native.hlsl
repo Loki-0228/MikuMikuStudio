@@ -66,9 +66,12 @@ Pixel ps(Interpolated i) {
     float3 toon=toonMap.Sample(linearClamp,float2(.5,1-saturate(amount))).rgb;
     const float4 textureColor = diffuseMap.Sample(linearWrap, i.uv);
     const float alpha = textureColor.a * materialAmbient.a;
-    // The render target clamps the final color. Clamping before the toon and
-    // texture multiply would flatten the slider range on bright materials.
-    float3 color = max(0, materialAmbient.rgb * lightColor.rgb + emissive.rgb) * toon * textureColor.rgb;
+    // Match the legacy material clamp through the default light level.
+    // Apply only the added light above that level before the texture multiply.
+    const float defaultLight = 0.602f;
+    const float3 baseLight = saturate(materialAmbient.rgb * min(lightColor.rgb, defaultLight) + emissive.rgb);
+    const float3 extraLight = materialAmbient.rgb * max(0, lightColor.rgb - defaultLight);
+    float3 color = max(0, baseLight + extraLight) * toon * textureColor.rgb;
     if(flags.y!=0) {
         float2 uv=flags.y==3 ? i.additionalUv : float2(normal.x*.5+.5,.5-normal.y*.5);
         float3 sphere=sphereMap.Sample(linearWrap,uv).rgb;
