@@ -1,3 +1,4 @@
+#include "mikumikustudio/bone_euler_order.hpp"
 #include "mikumikustudio/rotation_edit.hpp"
 #include "mikumikustudio/build_profile.hpp"
 // ===========================================================================
@@ -273,7 +274,9 @@ void PostViewRefresh(MMDApp* app) {
 
     // Euler extraction (0x40D643..0x40D7BF), moved verbatim to
     // bone_rotation_readout.hpp so the rotation reset shares it.
-    const auto rotation = ui::BoneRotationDegreesFromMatrix(m);
+    const auto order = bone_euler::Get(model, boneIdx);
+    const auto rotation = order == bone_euler::kDefault
+        ? ui::BoneRotationDegreesFromMatrix(m) : bone_euler::Degrees(m, order);
     app->BoneRotationEditDegreesX() = rotation[0];      // 0x40D797 (fst)
     app->BoneRotationEditDegreesY() = rotation[1];      // 0x40D7A9
     app->BoneRotationEditDegreesZ() = rotation[2];      // 0x40D7BF

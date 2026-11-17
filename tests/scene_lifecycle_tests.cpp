@@ -1,4 +1,5 @@
 #include "mikumikustudio/rotation_edit.hpp"
+#include "mikumikustudio/bone_euler_order.hpp"
 #include "mikumikustudio/ui_translation.hpp"
 #include <set>
 // MAINTENANCE: integration-manual; purpose and cleanup conditions in tests/README.md.
@@ -1603,7 +1604,14 @@ LRESULT CALLBACK NumericDialogHook(int code,WPARAM wp,LPARAM lp) {
                 for(int id : {640,641,642,644})SetDlgItemTextW(dialog,id,L"0");
                 if(numericAction==6){SetDlgItemTextW(dialog,642,L"3");SetDlgItemTextW(dialog,644,L"4");}
             }
-            PostMessageW(dialog,WM_COMMAND,numericAction==2?IDCANCEL:IDOK,0);
+            if (numericAction == 8 || numericAction == 9) {
+                HWND combo = GetDlgItem(dialog, 645);
+                Check(combo && SendMessageW(combo, CB_GETCOUNT, 0, 0) == 6, "six Euler orders in bone dialog");
+                const int choice = numericAction == 8 ? int(bone_euler::Order::YZX) : int(bone_euler::Order::XYZ);
+                SendMessageW(combo, CB_SETCURSEL, choice, 0);
+                SendMessageW(dialog, WM_COMMAND, MAKEWPARAM(645, CBN_SELCHANGE), reinterpret_cast<LPARAM>(combo));
+            }
+            PostMessageW(dialog,WM_COMMAND,numericAction==2 || numericAction==9 ? IDCANCEL : IDOK,0);
             if(numericAction==4 || numericAction==7) PostMessageW(dialog,WM_COMMAND,IDCANCEL,0);
             return 1;
         }
@@ -1650,6 +1658,25 @@ void CheckNumericInput(MMDApp* app) {
         d3dx::Get().matrixRotationQuaternion(&roundtrip,bone.rotQuat);
         for(int row=0;row<3;++row)for(int col=0;col<3;++col)Check(std::fabs(roundtrip.m[row][col]-rotation.m[row][col])<1e-3f,"combined and gimbal rotations survive numeric roundtrip");
     }
+    float beforeOrderChange[4];
+    std::memcpy(beforeOrderChange, bone.rotQuat, sizeof beforeOrderChange);
+    numericAction=8; CmdViewMenu(app, app->MainWindow(), 300, 0);
+    Check(bone_euler::Get(bytes, 0) == bone_euler::Order::YZX &&
+        !std::memcmp(beforeOrderChange, bone.rotQuat, sizeof beforeOrderChange), "changing the order leaves the pose unchanged");
+    numericAction=9; CmdViewMenu(app, app->MainWindow(), 300, 0);
+    Check(bone_euler::Get(bytes, 0) == bone_euler::Order::YZX &&
+        !std::memcmp(beforeOrderChange, bone.rotQuat, sizeof beforeOrderChange), "cancel leaves the order and pose unchanged");
+    PostViewRefresh(app);
+    std::array<float, 3> angles{34.f, app->BoneRotationEditDegreesY(), app->BoneRotationEditDegreesZ()};
+    float expectedOrderRotation[4]{};
+    Check(bone_euler::Compose(bone_euler::Order::YZX, angles, expectedOrderRotation), "prepare ordered toolbar rotation");
+    HWND xEdit = GetDlgItem(app->MainWindow(), panel::kReadoutRotXEdit);
+    SetWindowTextW(xEdit, L"34");
+    CommitEditControl(app, xEdit);
+    double orientationDot = 0;
+    for (int i = 0; i < 4; ++i) orientationDot += double(expectedOrderRotation[i]) * bone.rotQuat[i];
+    Check(std::abs(orientationDot) > 1 - 1e-6, "toolbar edit composes using the selected bone order");
+    bone_euler::Set(bytes, 0, bone_euler::kDefault);
     rotation_edit::SetInputForTest(true);
     LayoutViewportPanels(app);
     RECT wBounds{},scaleBounds{},client{};

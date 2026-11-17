@@ -494,6 +494,7 @@ add_library(mikumikustudio_core STATIC
     src/window/system_settings_ui.cpp
     src/window/ui_language_settings.cpp
     src/window/rotation_edit.cpp
+    src/window/bone_euler_order.cpp
     src/window/physics_bake_dialog.cpp
     src/model/pmx_load.cpp
     src/physics/pmx21.cpp

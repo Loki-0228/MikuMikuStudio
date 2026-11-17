@@ -55,6 +55,44 @@ void NumericQuaternionHistoryChecks() {
     Check(f.history.History(false) == MMS_OK && f.first.Digest() == before,
         "shared history undoes the quaternion edit exactly");
 }
+void NumericEulerOrderChecks() {
+    namespace euler = mikumikustudio::bone_euler;
+    PoseNumericFixture f;
+    plugins::NativePoseTestBinding binding(*f.app, f.history);
+    auto& math = d3dx::Get();
+    Check(math.Load(), "load Euler conversion functions");
+    for (unsigned i = 0; i < euler::kAxes.size(); ++i) {
+        const auto order = euler::Order(i);
+        for (float middle : {44.f, 89.99f, -90.f, 90.f}) {
+            std::array<float, 3> angle{28, -63, 117};
+            angle[euler::kAxes[i][1]] = middle;
+            std::array<float, 4> before{}, after{};
+            d3dx::D3DXMATRIXF matrix{};
+            Check(euler::Compose(order, angle, before.data()), "compose Euler in selected order");
+            math.matrixRotationQuaternion(&matrix, before.data());
+            Check(euler::Compose(order, euler::Degrees(matrix, order), after.data()), "recompose Euler readout");
+            double dot = 0;
+            for (int j = 0; j < 4; ++j) dot += double(before[j]) * after[j];
+            Check(std::abs(dot) > 1 - 1e-6, "Euler roundtrip retains orientation including singularities");
+        }
+    }
+    const auto before = f.first.Digest();
+    plugins::BoneNumericEdit edit;
+    Check(edit.Begin(*f.app, f.history) == MMS_OK, "open per-bone order edit");
+    auto values = edit.Values();
+    const auto& bone = f.first.bones[0];
+    std::array<float, 4> rotation{bone.rotQuat[0], bone.rotQuat[1], bone.rotQuat[2], bone.rotQuat[3]};
+    Check(edit.ApplyEuler({values[0], values[1], values[2]}, rotation, euler::Order::YZX) == MMS_OK &&
+        euler::Get(f.first.raw(), 0) == euler::Order::YZX && euler::Get(f.first.raw(), 1) == euler::kDefault &&
+        f.first.Digest() == before && f.history.UndoCount() == 0, "order-only edit affects one bone and leaves pose intact");
+    pmm_extension::Document doc;
+    euler::Capture(*f.app, doc);
+    euler::Reset();
+    euler::Load(*f.app, doc);
+    Check(euler::Get(f.first.raw(), 0) == euler::Order::YZX && euler::Get(f.first.raw(), 1) == euler::kDefault,
+        "PMM extension retains individual bone rotation orders");
+    euler::Reset();
+}
 void NumericPoseNoopChecks() {
     PoseNumericFixture f; plugins::NativePoseTestBinding binding(*f.app, f.history);
     f.Commit(panel::kReadoutPosXEdit, "5"); Check(f.history.History(false) == MMS_OK, "seed numeric no-op redo");
@@ -133,5 +171,5 @@ void NumericPoseFailureChecks() {
 }
 }
 void NativePoseNumericChecks() {
-    NumericPoseHistoryChecks(); NumericQuaternionHistoryChecks(); NumericPoseNoopChecks(); NumericPoseStaleChecks(); NumericPoseFailureChecks();
+    NumericPoseHistoryChecks(); NumericQuaternionHistoryChecks(); NumericEulerOrderChecks(); NumericPoseNoopChecks(); NumericPoseStaleChecks(); NumericPoseFailureChecks();
 }

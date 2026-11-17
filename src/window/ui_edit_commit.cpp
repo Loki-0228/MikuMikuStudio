@@ -1,3 +1,5 @@
+#include "mikumikustudio/bone_euler_order.hpp"
+#include "../plugins/native_pose_axis.hpp"
 #include "mikumikustudio/rotation_edit.hpp"
 #include "mikumikustudio/frame_limits.hpp"
 // ===========================================================================
@@ -229,6 +231,12 @@ MmsResult ApplyBoundPoseNumber(MMDApp& app,plugins::SharedHistory& history,int k
             if(!std::isfinite(position))return MMS_E_ARGUMENT;
             if(position==bone.trans[axis])return MMS_OK;
         } else if(kind==1) {
+            const auto order = bone_euler::Get(model, selected);
+            if (order != bone_euler::kDefault) {
+                std::array<float, 3> angles{app.state.eulerX, app.state.eulerY, app.state.eulerZ};
+                angles[axis] = value;
+                if (!bone_euler::Compose(order, angles, rotation)) return MMS_E_ARGUMENT;
+            } else {
             auto& api=d3dx::Get();
             if(!api.Load()||!api.rotX||!api.rotY||!api.rotZ||!api.multiply||!api.quatFromMatrix)return MMS_E_NOT_READY;
             const float x=static_cast<float>((axis==0?value:app.state.eulerX)*kPiLit/180.0);
@@ -238,6 +246,7 @@ MmsResult ApplyBoundPoseNumber(MMDApp& app,plugins::SharedHistory& history,int k
             d3dx::D3DXMATRIXF target{},temporary{};
             api.rotZ(&target,z);api.rotX(&temporary,x);api.multiply(&target,&target,&temporary);
             api.rotY(&temporary,y);api.multiply(&target,&target,&temporary);api.quatFromMatrix(rotation,&target);
+            }
             for(float component:rotation)if(!std::isfinite(component))return MMS_E_ARGUMENT;
             if(!std::memcmp(rotation,bone.rotQuat,sizeof(rotation)))return MMS_OK;
         } else {
@@ -454,6 +463,31 @@ void CommitEditControlTail(MMDApp* app, HWND edit) {  // was Sub44BEF0
     if(CommitBoundCameraNumber(app,edit,base))return;
     if (rotation_edit::CommitComponent(app, edit)) return;
     if(CommitBoundPoseNumber(app,edit,base))return;
+    if (!cameraMode && edit && GetParent(edit) == base &&
+        GetDlgCtrlID(edit) >= panel::kReadoutRotXEdit && GetDlgCtrlID(edit) <= panel::kReadoutRotZEdit) {
+        auto* model = app->SelectedModel();
+        const auto* record = mdl::Mdl(model);
+        const int bone = record->selectedBone;
+        const auto order = bone_euler::Get(model, bone);
+        if (order != bone_euler::kDefault) {
+            const int axis = GetDlgCtrlID(edit) - panel::kReadoutRotXEdit;
+            std::array<float, 3> angles{app->state.eulerX, app->state.eulerY, app->state.eulerZ};
+            char text[128]{};
+            GetWindowTextA(edit, text, sizeof(text));
+            char* end = nullptr;
+            const double value = std::strtod(text, &end);
+            const bool parsed = end != text;
+            while (*end && std::isspace(static_cast<unsigned char>(*end))) ++end;
+            if (parsed && !*end && GetWindowTextLengthA(edit) < sizeof(text) &&
+                std::isfinite(value) && std::abs(value) <= (std::numeric_limits<float>::max)()) {
+                angles[axis] = float(value);
+                float rotation[4];
+                if (bone_euler::Compose(order, angles, rotation)) plugins::ApplyQuaternionPose(app, rotation);
+            } else MessageBeep(MB_ICONWARNING);
+            PostViewRefresh(app);
+            return;
+        }
+    }
 #endif
 
     if (edit == GetDlgItem(base, panel::kReadoutPosXEdit)) {           // 0x44BF31

@@ -1,4 +1,5 @@
 #include "mikumikustudio/rotation_edit.hpp"
+#include "mikumikustudio/bone_euler_order.hpp"
 #include "mikumikustudio/negative_frames.hpp"
 #include "mikumikustudio/original_import.hpp"
 #include "mikumikustudio/image_sequence_export.hpp"
@@ -1697,22 +1698,31 @@ INT_PTR CALLBACK PhysicsOnOffFrameDlgProc(HWND hDlg, UINT msg, WPARAM wParam,
 // Reference: MikuMikuDance.exe sub_40FBC0.
 // ===========================================================================
 // Validate the complete dialog before publishing any of its values.
-bool ReadNumericDialog(HWND dialog, MMDApp* app, int count) {
-    constexpr int ids[] = {637,638,639,640,641,642,644};
-    float values[7]{};
-    for(int i=0;i<count;++i) {
-        char text[128]{};GetDlgItemTextA(dialog,ids[i],text,sizeof(text));
-        char* end=nullptr;const double value=std::strtod(text,&end);
-        const bool empty=end==text;
-        while(*end&&std::isspace(static_cast<unsigned char>(*end))) ++end;
-        if(empty||*end||!std::isfinite(value)||std::fabs(value)>(std::numeric_limits<float>::max)()) {
-            SetFocus(GetDlgItem(dialog,ids[i]));
-            SendDlgItemMessageW(dialog,ids[i],EM_SETSEL,0,-1);
-            MessageBeep(MB_ICONWARNING);return false;
-        }
-        values[i]=static_cast<float>(value);
+bool ReadNumericField(HWND dialog, int id, float& result) {
+    const HWND field = GetDlgItem(dialog, id);
+    char text[128]{};
+    GetWindowTextA(field, text, sizeof text);
+    char* end = nullptr;
+    const double value = std::strtod(text, &end);
+    const bool parsed = end != text;
+    while (*end && std::isspace(static_cast<unsigned char>(*end))) ++end;
+    if (!parsed || *end || GetWindowTextLengthA(field) >= sizeof text || !std::isfinite(value) ||
+        std::fabs(value) > (std::numeric_limits<float>::max)()) {
+        SetFocus(field);
+        SendMessageW(field, EM_SETSEL, 0, -1);
+        MessageBeep(MB_ICONWARNING);
+        return false;
     }
-    for(int i=0;i<count;++i) app->RotationDialogTemp(i)=values[i];
+    result = float(value);
+    return true;
+}
+
+bool ReadNumericDialog(HWND dialog, MMDApp* app, int count) {
+    constexpr int ids[] = {637, 638, 639, 640, 641, 642, 644};
+    float values[7]{};
+    for (int i = 0; i < count; ++i)
+        if (!ReadNumericField(dialog, ids[i], values[i])) return false;
+    for (int i = 0; i < count; ++i) app->RotationDialogTemp(i) = values[i];
     return true;
 }
 
@@ -1753,12 +1763,98 @@ INT_PTR CALLBACK CameraNumericInputDlgProc(HWND hDlg, UINT msg, WPARAM wParam,
 // id 2 -> EndDialog(2).  The caller converts back to radians.
 // Reference: MikuMikuDance.exe sub_40F860.
 // ===========================================================================
+constexpr int kEulerOrderCombo = 645;
+
+struct BoneEulerDialog {
+    bone_euler::Order order;
+    std::array<float, 4> rotation;
+    std::array<float, 3> angles{};
+
+    BoneEulerDialog(const unsigned char* model, int bone)
+        : order(bone_euler::Get(model, bone)) {
+        std::copy_n(mdl::Mdl(model)->boneTable[bone].rotQuat, rotation.size(), rotation.begin());
+        UpdateAngles();
+    }
+    void UpdateAngles() {
+        auto& math = d3dx::Get();
+        if (!math.Load()) return;
+        d3dx::D3DXMATRIXF matrix{};
+        math.matrixRotationQuaternion(&matrix, rotation.data());
+        angles = bone_euler::Degrees(matrix, order);
+    }
+    bool ReadAngles(HWND dialog) {
+        std::array<float, 3> values{};
+        for (int i = 0; i < 3; ++i)
+            if (!ReadNumericField(dialog, 640 + i, values[i])) return false;
+        if (values == angles) return true;
+        if (!bone_euler::Compose(order, values, rotation.data())) return false;
+        angles = values;
+        return true;
+    }
+    void WriteAngles(HWND dialog) const {
+        for (int i = 0; i < 3; ++i) {
+            char text[64];
+            sprintf_s(text, "%.9g", double(angles[i]));
+            SetDlgItemTextA(dialog, 640 + i, text);
+        }
+    }
+};
+
+void AddEulerOrderControls(HWND dialog, MMDApp& app, bone_euler::Order order) {
+    const auto lang = app.EnglishUI();
+    const auto text = [lang](const wchar_t* ja, const wchar_t* en, const wchar_t* zh) {
+        return lang == kUiChinese ? zh : lang == kUiEnglish ? en : ja;
+    };
+    if (auto* model = app.SelectedModel()) {
+        const int bone = mdl::Mdl(model)->selectedBone;
+        if (bone >= 0 && unsigned(bone) < mdl::Mdl(model)->boneCount) {
+            const auto title = std::wstring(text(L"ボーン数値入力", L"Bone numeric input", L"骨骼数值输入")) +
+                L" · " + text_encoding::BoneLabel(mdl::Bones(model)[bone], UiUsesEnglishNames(lang));
+            SetWindowTextW(dialog, title.c_str());
+        }
+    }
+    RECT units{0, 70, 40, 18};
+    MapDialogRect(dialog, &units);
+    RECT bounds{};
+    GetWindowRect(dialog, &bounds);
+    SetWindowPos(dialog, nullptr, 0, 0, bounds.right - bounds.left + units.right,
+        bounds.bottom - bounds.top + units.bottom, SWP_NOMOVE | SWP_NOACTIVATE | SWP_NOZORDER);
+    for (HWND child = GetWindow(dialog, GW_CHILD); child; child = GetWindow(child, GW_HWNDNEXT)) {
+        GetWindowRect(child, &bounds);
+        MapWindowPoints(nullptr, dialog, reinterpret_cast<POINT*>(&bounds), 2);
+        if (bounds.top >= units.top - 1)
+            SetWindowPos(child, nullptr, bounds.left, bounds.top + units.bottom, 0, 0,
+                SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER);
+    }
+    const auto font = SendDlgItemMessageW(dialog, 640, WM_GETFONT, 0, 0);
+    const auto create = [&](const wchar_t* cls, const wchar_t* caption, DWORD style, RECT rect, int id) {
+        MapDialogRect(dialog, &rect);
+        HWND window = CreateWindowExW(0, cls, caption, WS_VISIBLE | WS_CHILD | style,
+            rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top, dialog,
+            reinterpret_cast<HMENU>(INT_PTR(id)), GetModuleHandleW(nullptr), nullptr);
+        SendMessageW(window, WM_SETFONT, font, FALSE);
+        return window;
+    };
+    create(L"STATIC", text(L"回転順序", L"Rotation order", L"旋转顺序"), 0, {8, 72, 57, 86}, -1);
+    HWND combo = create(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP,
+        {59, 70, 114, 176}, kEulerOrderCombo);
+    const wchar_t* labels[] = {text(L"ZXY（既定）", L"ZXY (default)", L"ZXY（默认）"),
+        L"ZYX", L"XYZ", L"XZY", L"YXZ", L"YZX"};
+    for (const auto* label : labels)
+        SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label));
+    SendMessageW(combo, CB_SETCURSEL, unsigned(order), 0);
+    SetWindowPos(combo, GetDlgItem(dialog, 639), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+}
+
 INT_PTR CALLBACK BoneNumericInputDlgProc(HWND hDlg, UINT msg, WPARAM wParam,
                                          LPARAM lParam) {  // was Sub40F860, VA 0x0040F860
-    (void)lParam;
     MMDApp* app = g_Block;
+    auto* draft = reinterpret_cast<BoneEulerDialog*>(GetWindowLongPtrW(hDlg, GWLP_USERDATA));
     if (msg == WM_INITDIALOG) {
-        rotation_edit::ConfigureDialog(hDlg,app);
+        draft = reinterpret_cast<BoneEulerDialog*>(lParam);
+        SetWindowLongPtrW(hDlg, GWLP_USERDATA, lParam);
+        if (draft) AddEulerOrderControls(hDlg, *app, draft->order);
+        else rotation_edit::ConfigureDialog(hDlg,app);
         const int count=rotation_edit::QuaternionInput()?7:6;
         static const std::size_t kEditIds[7] = {637, 638, 639, 640, 641, 642, 644};
         char buf[64];
@@ -1767,14 +1863,27 @@ INT_PTR CALLBACK BoneNumericInputDlgProc(HWND hDlg, UINT msg, WPARAM wParam,
                       static_cast<double>(app->RotationDialogTemp(i)));
             PrefillEdit(hDlg, static_cast<int>(kEditIds[i]), buf);
         }
+        if (draft) draft->WriteAngles(hDlg);
         MakeDialogTopmostIfRequested(app, hDlg);
         SelectAllEdit(hDlg, panel::kNumInputPosXEdit);
         return 0;
     }
     if (msg == WM_COMMAND) {
         const WORD id = LOWORD(wParam);
-        if (id == 1) {
+        if (draft && id == kEulerOrderCombo && HIWORD(wParam) == CBN_SELCHANGE) {
+            HWND combo = GetDlgItem(hDlg, kEulerOrderCombo);
+            const auto selected = SendMessageW(combo, CB_GETCURSEL, 0, 0);
+            if (selected >= 0 && unsigned(selected) < bone_euler::kAxes.size() && draft->ReadAngles(hDlg)) {
+                draft->order = bone_euler::Order(selected);
+                draft->UpdateAngles();
+                draft->WriteAngles(hDlg);
+            } else SendMessageW(combo, CB_SETCURSEL, unsigned(draft->order), 0);
+            return TRUE;
+        }
+        if (id == IDOK) {
             const bool quaternion=rotation_edit::QuaternionInput();
+            if (draft && (!draft->ReadAngles(hDlg) || !ReadNumericDialog(hDlg, app, 3))) return TRUE;
+            if (draft) { EndDialog(hDlg, IDOK); return TRUE; }
             if (ReadNumericDialog(hDlg,app,quaternion?7:6)) {
                 float q[4];for(int i=0;i<4;++i)q[i]=app->RotationDialogTemp(3+i);
                 if(quaternion && !rotation_edit::Normalize(q)){MessageBeep(MB_ICONWARNING);return TRUE;}
@@ -2003,7 +2112,19 @@ bool TryEditBoundPoseNumeric(MMDApp* app, HWND owner) noexcept {
             for (unsigned i = 0; i < values.size(); ++i) values[i] = app->RotationDialogTemp(i);
             return edit.ApplyQuaternion(values);
         }
-        return run(edit, app->EnglishUI() ? 0x297 : 0x288, BoneNumericInputDlgProc);
+        if (const auto result = edit.Begin(*app, *history)) return result;
+        auto* model = app->SelectedModel();
+        BoneEulerDialog draft(model, mdl::Mdl(model)->selectedBone);
+        const auto positions = edit.Values();
+        for (int i = 0; i < 3; ++i) app->RotationDialogTemp(i) = positions[i];
+        app->state.enterKeyState = 1;
+        const auto result = UiDialogBoxParamA(static_cast<HINSTANCE>(app->HInstance()),
+            MAKEINTRESOURCEA(app->EnglishUI() ? 0x297 : 0x288), owner, BoneNumericInputDlgProc,
+            reinterpret_cast<LPARAM>(&draft));
+        if (result != IDOK) return MMS_E_CANCELLED;
+        if (g_Block != app) return MMS_E_STALE;
+        return edit.ApplyEuler({app->RotationDialogTemp(0), app->RotationDialogTemp(1),
+            app->RotationDialogTemp(2)}, draft.rotation, draft.order);
     });
     return true;
 }
@@ -3225,8 +3346,37 @@ void CmdViewMenu(MMDApp* app, HWND hwnd, std::uint16_t id,
             x*toDegrees,-y*toDegrees,-z*toDegrees};
         for(int i=0;i<6;++i) app->RotationDialogTemp(i)=std::isfinite(values[i])?values[i]:0.0f;
         if(rotation_edit::QuaternionInput())for(int i=0;i<4;++i)app->RotationDialogTemp(3+i)=bone->rotQuat[i];
-        if(UiDialogBoxParamA(hInst,MAKEINTRESOURCEA(english?0x297:0x288),
-            hwnd,BoneNumericInputDlgProc,0)!=IDOK) return;
+        std::optional<BoneEulerDialog> draft;
+        if (!build_profile::original && !rotation_edit::QuaternionInput()) draft.emplace(model, boneIndex);
+        const auto scene = app->SceneGeneration();
+        const int frame = app->CurrentFrame();
+        auto* table = mdl::Bones(model);
+        if(UiDialogBoxParamA(hInst,MAKEINTRESOURCEA(english?0x297:0x288), hwnd,BoneNumericInputDlgProc,
+            draft ? reinterpret_cast<LPARAM>(&*draft) : 0)!=IDOK) return;
+        if (draft) {
+            if (g_Block != app || app->SceneGeneration() != scene || app->CurrentFrame() != frame ||
+                app->CameraMode() || app->SelectedModel() != model || mdl::Bones(model) != table ||
+                mdl::Mdl(model)->selectedBone != boneIndex) return;
+            float position[3];
+            for (int i = 0; i < 3; ++i) {
+                const float input = app->RotationDialogTemp(i);
+                position[i] = input == values[i] ? bone->trans[i] : input - BoneParentBindOffset(model, boneIndex, i);
+                if (!std::isfinite(position[i])) return;
+            }
+            const bool changedPose = std::memcmp(position, bone->trans, sizeof position) ||
+                std::memcmp(draft->rotation.data(), bone->rotQuat, sizeof bone->rotQuat);
+            const bool changedOrder = draft->order != bone_euler::Get(model, boneIndex);
+            if (changedOrder && !bone_euler::Set(model, boneIndex, draft->order)) { MessageBeep(MB_ICONWARNING); return; }
+            if (changedPose) {
+                PushBoneEditUndo(app);
+                std::memcpy(bone->trans, position, sizeof position);
+                std::memcpy(bone->rotQuat, draft->rotation.data(), sizeof bone->rotQuat);
+                if (mdl::Mdl(model)->bonePhysicsState) mdl::Mdl(model)->bonePhysicsState[boneIndex] = 1;
+            }
+            if (changedPose || changedOrder) app->SceneModified() = 1;
+            PostViewRefresh(app);
+            return;
+        }
         PushBoneEditUndo(app);
         for(int i=0;i<3;++i) bone->trans[i]=app->RotationDialogTemp(i)-BoneParentBindOffset(model,boneIndex,i);
         if(rotation_edit::QuaternionInput()) {

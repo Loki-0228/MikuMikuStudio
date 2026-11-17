@@ -1,4 +1,5 @@
 #include "native_pose_axis.hpp"
+#include "mikumikustudio/bone_euler_order.hpp"
 #include "mikumikustudio/rotation_edit.hpp"
 #if !MMD_ORIGINAL_PROFILE
 #include "native_history_commands.hpp"
@@ -240,6 +241,13 @@ MmsResult RotationTarget(MMDApp& app, int axis, NativePoseAxisSource source,
                          float target[4]) {
     const float degrees[3] = {app.BoneRotationEditDegreesX(),
         app.BoneRotationEditDegreesY(), app.BoneRotationEditDegreesZ()};
+    const auto* model = app.SelectedModel();
+    const auto order = bone_euler::Get(model, mdl::Mdl(model)->selectedBone);
+    if (order != bone_euler::kDefault) {
+        std::array<float, 3> angles{degrees[0], degrees[1], degrees[2]};
+        angles[axis] = 0.f;
+        return bone_euler::Compose(order, angles, target) ? MMS_OK : MMS_E_ARGUMENT;
+    }
     float x = 0, y = 0, z = 0;
     if (source == NativePoseAxisSource::FloatingWindow) {
         // Preserve the separate window's float intermediates and constants.
@@ -374,7 +382,9 @@ MmsResult ResetAxis(MMDApp& app, SharedHistory& history, NativePoseAxisKind kind
         d3dx::D3DXMATRIXF matrix{}; math.matrixRotationQuaternion(&matrix, quaternion);
         for (const auto& row : matrix.m) for (float value : row)
             if (!std::isfinite(value)) return MMS_E_ARGUMENT;
-        readout.degrees = ui::BoneRotationDegreesFromMatrix(matrix);
+        const auto order = bone_euler::Get(model, bone);
+        readout.degrees = order == bone_euler::kDefault
+            ? ui::BoneRotationDegreesFromMatrix(matrix) : bone_euler::Degrees(matrix, order);
         for (float value : readout.degrees) if (!std::isfinite(value)) return MMS_E_ARGUMENT;
         readout.cacheMask = 7u;
         if (!readout.Current(app)) return MMS_E_STALE;
@@ -439,7 +449,9 @@ MmsResult ResetUnboundRotation(MMDApp& app, int axis, NativePoseAxisSource sourc
         d3dx::D3DXMATRIXF matrix{}; math.matrixRotationQuaternion(&matrix, quaternion);
         for (const auto& row : matrix.m) for (float value : row)
             if (!std::isfinite(value)) return MMS_E_ARGUMENT;
-        readout.degrees = ui::BoneRotationDegreesFromMatrix(matrix);
+        const auto order = bone_euler::Get(model, bone);
+        readout.degrees = order == bone_euler::kDefault
+            ? ui::BoneRotationDegreesFromMatrix(matrix) : bone_euler::Degrees(matrix, order);
         for (float value : readout.degrees) if (!std::isfinite(value)) return MMS_E_ARGUMENT;
         readout.cacheMask = 7u;
         changed = takeover || std::memcmp(record->boneTable[bone].rotQuat, quaternion, sizeof(quaternion));
@@ -514,6 +526,7 @@ struct BoneNumericEdit::Impl {
     std::array<float, 4> rotation{};
     std::array<float, 6> values{};
     bool quaternionInput = false;
+    bone_euler::Order eulerOrder = bone_euler::kDefault;
     bone_scale::Matrix scale;
     Impl(MMDApp& a, SharedHistory& h) : app(a), history(&h) {}
     bool Current() const {
@@ -527,7 +540,8 @@ struct BoneNumericEdit::Impl {
         std::uint64_t now = 0;
         if (history->Revision(now) != MMS_OK || now != revision) return false;
         const auto* record = mdl::Mdl(model);
-        if (record->boneTable != bones || record->bonePhysicsState != flags || record->boneCount != count ||
+        if (bone_euler::Get(model, bone) != eulerOrder ||
+            record->boneTable != bones || record->bonePhysicsState != flags || record->boneCount != count ||
             record->selectedBone != bone || bones[bone].parent != parent || flags[bone] != dirty ||
             std::memcmp(bones[bone].trans, position.data(), sizeof(position)) ||
             std::memcmp(bones[bone].rotQuat, rotation.data(), sizeof(rotation)) ||
@@ -562,6 +576,7 @@ MmsResult BoneNumericEdit::Begin(MMDApp& app, SharedHistory& history, bool quate
         next->slot = app.SelectedModelSlot(); next->frame = app.CurrentFrame();
         next->model = app.SelectedModel(); next->object = SceneObjectIdentity(next->model);
         next->bone = record->selectedBone; next->count = record->boneCount;
+        next->eulerOrder = bone_euler::Get(next->model, next->bone);
         next->bones = record->boneTable; next->flags = record->bonePhysicsState;
         const auto& bone = record->boneTable[next->bone]; next->parent = bone.parent;
         next->dirty = next->flags[next->bone]; next->scale = bone_scale::Pose(next->model, next->bone);
@@ -596,7 +611,13 @@ MmsResult BoneNumericEdit::ApplyQuaternion(const std::array<float, 7>& values) n
     std::copy_n(values.begin(), first.size(), first.begin());
     return ApplyValues(first, values.data() + 3);
 }
-MmsResult BoneNumericEdit::ApplyValues(const std::array<float, 6>& values, const float* quaternion) noexcept {
+MmsResult BoneNumericEdit::ApplyEuler(const std::array<float, 3>& position,
+    const std::array<float, 4>& rotation, bone_euler::Order order) noexcept {
+    const std::array<float, 6> values{position[0], position[1], position[2]};
+    return ApplyValues(values, rotation.data(), &order);
+}
+MmsResult BoneNumericEdit::ApplyValues(const std::array<float, 6>& values,
+    const float* quaternion, const bone_euler::Order* order) noexcept {
     if (!impl_) return MMS_E_NOT_READY;
     auto session = std::move(impl_);
     return Boundary([&]() -> MmsResult {
@@ -610,7 +631,7 @@ MmsResult BoneNumericEdit::ApplyValues(const std::array<float, 6>& values, const
         // quaternion when the dialog's Euler values were not edited.
         for (int axis = 0; axis < 3; ++axis) if (values[axis] != session->values[axis])
             position[axis] = values[axis] - session->offset[axis];
-        if (bool(quaternion) != session->quaternionInput) return MMS_E_ARGUMENT;
+        if ((quaternion && !order) != session->quaternionInput) return MMS_E_ARGUMENT;
         if (quaternion) {
             std::copy_n(quaternion, rotation.size(), rotation.begin());
             if (rotation != session->rotation && !rotation_edit::Normalize(rotation.data())) return MMS_E_ARGUMENT;
@@ -623,14 +644,28 @@ MmsResult BoneNumericEdit::ApplyValues(const std::array<float, 6>& values, const
         }
         for (float value : position) if (!std::isfinite(value)) return MMS_E_ARGUMENT;
         for (float value : rotation) if (!std::isfinite(value)) return MMS_E_ARGUMENT;
-        if (position == session->position && rotation == session->rotation) return MMS_OK;
+        const bool orderChanged = order && *order != session->eulerOrder;
+        const auto saveOrder = [&] { return bone_euler::Set(session->model, session->bone, *order); };
+        if (position == session->position && rotation == session->rotation) {
+            if (!orderChanged) return MMS_OK;
+            if (!saveOrder()) return MMS_E_MEMORY;
+            session->app.SceneModified() = 1;
+            RefreshBoundPoseReadout(session->app);
+            return MMS_OK;
+        }
         NativePoseScope scope;
         if (const auto result = scope.Begin(session->app, *session->history, session->slot, "Edit bone numeric pose")) return result;
+        const bool reserveOrder = orderChanged && *order != bone_euler::kDefault;
+        if (reserveOrder && !saveOrder()) return MMS_E_MEMORY;
         std::memcpy(session->bones[session->bone].trans, position.data(), sizeof(position));
         std::memcpy(session->bones[session->bone].rotQuat, rotation.data(), sizeof(rotation));
         session->flags[session->bone] = 1;
         bool changed = false;
-        if (const auto result = scope.Commit(changed)) return result;
+        if (const auto result = scope.Commit(changed)) {
+            if (reserveOrder) bone_euler::Set(session->model, session->bone, session->eulerOrder);
+            return result;
+        }
+        if (orderChanged && !reserveOrder) saveOrder();
         if (changed) PublishBoundPoseEdit(session->app, *session->history);
         return MMS_OK;
     });
