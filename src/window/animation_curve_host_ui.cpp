@@ -17,6 +17,10 @@
 #include "mikumikustudio/animation_curve_motion.hpp"
 #include "mikumikustudio/bone_key_pool.hpp"
 #include "mikumikustudio/bone_scale.hpp"
+#include "mikumikustudio/bottom_panel_resize.hpp"
+#include <windowsx.h>
+#include <map>
+#include <optional>
 #include "mikumikustudio/accessory_layout.hpp"
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/model.hpp"
@@ -48,6 +52,35 @@ namespace mikumikustudio { void RefreshAfterFrameApply(MMDApp*); }
 
 namespace mikumikustudio::curve_host {
 namespace {
+#if !MMD_ORIGINAL_PROFILE
+constexpr int kInterpolationMode = 32940;
+constexpr int kInterpolationRate = 32941, kInterpolationAxis = 32943;
+struct MiniValueDrag {
+    unsigned char* model = nullptr;
+    MorphModelIdentity identity;
+    const void* camera = nullptr;
+    int bone = -1;
+    int axis = 0;
+    std::size_t end = 0;
+    bool outgoing = true;
+    animation_curve::Track original, edited;
+    double bottom = 0, top = 1;
+    POINT pointer{};
+    RECT plot{};
+    std::wstring label;
+};
+struct MiniValuePanel {
+    bool value = false;
+    int axis = -1;
+    std::optional<MiniValueDrag> drag;
+};
+std::map<MMDApp*,MiniValuePanel> interpolationPanels;
+MiniValuePanel* ActiveValuePanel(MMDApp&);
+int MiniAxis(MMDApp&,const MiniValuePanel&);
+void UpdateInterpolationCaption(MMDApp&);
+bool InterpolationPanelMessage(MMDApp&,UINT,WPARAM,LPARAM);
+#endif
+
 const wchar_t* Text(unsigned lang,const wchar_t*ja,const wchar_t*en,const wchar_t*zh){return lang==0?ja:lang==1?en:zh;}
 std::wstring Title(unsigned l,Kind k){
     switch(k){case Kind::Camera:return Text(l,L"カメラ",L"Camera",L"摄像机");
@@ -487,6 +520,9 @@ LRESULT CALLBACK Parent(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR,DWORD_PT
            std::find(std::begin(kMorphComboIds),std::end(kMorphComboIds),id)!=std::end(kMorphComboIds))
             FitNameDropDown(reinterpret_cast<HWND>(lp));
     }
+#if !MMD_ORIGINAL_PROFILE
+    if(InterpolationPanelMessage(*app,msg,wp,lp))return 0;
+#endif
     if(msg==WM_COMMAND&&LOWORD(wp)==curve_editor::kAccessoryCurve){Open(app);return 0;}
     if(msg==WM_COMMAND&&LOWORD(wp)==curve_editor::kInterpolationCurve){OpenInterpolation(app);return 0;}
     if(msg==WM_COMMAND){for(int lane=0;lane<kMorphLaneCount;++lane)
@@ -506,7 +542,12 @@ LRESULT CALLBACK Parent(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR,DWORD_PT
                 (d->itemState&ODS_SELECTED)!=0,(d->itemState&ODS_DISABLED)!=0,(d->itemState&ODS_FOCUS)!=0);return TRUE;}
         }
     }
-    if(msg==WM_NCDESTROY){Reset(app);RemoveWindowSubclass(hwnd,Parent,curve_editor::kAccessoryCurve);}
+    if(msg==WM_NCDESTROY){
+#if !MMD_ORIGINAL_PROFILE
+        interpolationPanels.erase(app);
+#endif
+        Reset(app);RemoveWindowSubclass(hwnd,Parent,curve_editor::kAccessoryCurve);
+    }
     return DefSubclassProc(hwnd,msg,wp,lp);
 }
 }
@@ -1055,7 +1096,7 @@ static curve_editor::Source BoneSource(MMDApp*app,const MorphModelIdentity&ident
         else
 #endif
         hasAuthored=bone_curve::Read(identity.model,bone,authored);
-        if(freeCurves||hasAuthored)for(int c=0;c<9;++c){
+        if(freeCurves)for(int c=0;c<9;++c){
             auto& channel=channels[c];
             if(hasAuthored)channel.track=authored[c];
             channel.sample={};channel.nativeControls.clear();channel.controlGeometry.clear();channel.interpolationGroup.clear();
@@ -1093,7 +1134,7 @@ static curve_editor::Source BoneSource(MMDApp*app,const MorphModelIdentity&ident
         }
         *graph=std::move(fresh);
 #if !MMD_ORIGINAL_PROFILE
-        *readBaseline=channels;*authoredMode=freeCurves||hasAuthored;
+        *readBaseline=channels;*authoredMode=freeCurves;
 #endif
         return true;
     };
@@ -1173,7 +1214,7 @@ static curve_editor::Source BoneSource(MMDApp*app,const MorphModelIdentity&ident
                     error=L"IK 关键帧已改变，请等待同步。";return false;}
             }
         }
-        if(freeCurves||bone_curve::Has(identity.model,bone)){
+        if(freeCurves){
             bone_curve::Tracks tracks;
             for(int c=0;c<9;++c){if(channels[c].id!=ids[c]){error=L"骨骼通道不匹配。";return false;}tracks[c]=channels[c].track;}
             bone_curve::Tracks previous;
@@ -1215,6 +1256,273 @@ static curve_editor::Source BoneSource(MMDApp*app,const MorphModelIdentity&ident
     return source;
 }
 
+#if !MMD_ORIGINAL_PROFILE
+namespace {
+constexpr int kMiniFirstX=8, kMiniLastX=119, kMiniFirstY=21, kMiniLastY=116;
+
+MiniValuePanel* ActiveValuePanel(MMDApp& app) {
+    const auto it=interpolationPanels.find(&app);
+    return it!=interpolationPanels.end()&&it->second.value ? &it->second : nullptr;
+}
+std::pair<int,int> MiniAxes(MMDApp& app) {
+    const int selected=int(SendMessageW(GetDlgItem(app.MainWindow(),panel::kInterpCurveCombo),CB_GETCURSEL,0,0));
+    if(selected>=0&&selected<3) return {selected,selected+1};
+    if(app.CameraMode()) {
+        if(selected==4||selected==5)return {selected+2,selected+3};
+        return selected==bone_scale::kInterpCameraAll?std::pair{0,8}:std::pair{3,6};
+    }
+    if(selected==bone_scale::kInterpScaleChannel)return {6,9};
+    return selected==bone_scale::kInterpBoneAll?std::pair{0,9}:std::pair{3,6};
+}
+int MiniAxis(MMDApp& app,const MiniValuePanel& panel) {
+    const auto [first,last]=MiniAxes(app);
+    return panel.axis>=first&&panel.axis<last?panel.axis:first;
+}
+
+struct MiniValueSource {
+    curve_editor::Source source;
+    std::vector<curve_editor::Channel> channels;
+    unsigned char* model = nullptr;
+    int bone = -1, axis = 0;
+    std::size_t end = 0;
+};
+bool ReadMiniValue(MMDApp& app,const MiniValuePanel& panel,MiniValueSource& view) {
+    view.axis=MiniAxis(app,panel);
+    std::vector<int> selected;
+    std::wstring error;
+    if(app.CameraMode()) {
+        if(!Read(app,Kind::Camera,0,view.channels,error))return false;
+        auto* keys=app.CameraKeys();
+        selected=NativeSelection(keys,mdl::KeyPoolCapacity(keys),0,nullptr);
+    } else {
+        view.model=app.SelectedModel();
+        const auto* record=view.model?mdl::Mdl(view.model):nullptr;
+        if(!record||!record->boneTable||record->selectedBone<0||
+            unsigned(record->selectedBone)>=record->boneCount)return false;
+        view.bone=record->selectedBone;
+        view.source=BoneSource(&app,MorphIdentityOf(app,view.model),view.bone,false,true);
+        if(!view.source.read(view.channels,error))return false;
+        selected=NativeSelection(mdl::BoneKeys(view.model),mdl::BoneKeyCapacity(*record),view.bone,nullptr);
+    }
+    const auto& keys=view.channels[view.axis].track.keys;
+    if(keys.size()<2)return false;
+    const int frame=selected.size()==1?selected.front():int(app.CurrentFrame());
+    const auto it=std::lower_bound(keys.begin()+1,keys.end(),frame,
+        [](const auto& key,int f){return key.frame<f;});
+    view.end=it==keys.end()?keys.size()-1:std::size_t(it-keys.begin());
+    return true;
+}
+
+std::array<double,4> MiniValues(const animation_curve::Track& track,std::size_t end) {
+    const auto& a=track.keys[end-1];const auto& b=track.keys[end];
+    const double span=double(b.frame)-a.frame;
+    const double chord=b.value-a.value;
+    const bool bezier=b.interpolation==animation_curve::Interpolation::Bezier;
+    return {a.value, a.value+a.outWeight*(bezier?a.outSlope*span:chord),
+        b.value-b.inWeight*(bezier?b.inSlope*span:chord), b.value};
+}
+std::pair<double,double> MiniRange(const animation_curve::Track& track,std::size_t end) {
+    const auto values=MiniValues(track,end);
+    const auto [low,high]=std::minmax_element(values.begin(),values.end());
+    const double pad=*low==*high?1.0:(*high-*low)*0.14;
+    return {*low-pad,*high+pad};
+}
+POINT MiniPoint(double frameRatio,double value,double low,double high) {
+    return {LONG(std::lround(kMiniFirstX+frameRatio*(kMiniLastX-kMiniFirstX))),
+        LONG(std::lround(std::clamp(kMiniLastY-(value-low)/(high-low)*(kMiniLastY-kMiniFirstY),-4096.0,4096.0)))};
+}
+std::array<POINT,4> MiniPoints(const animation_curve::Track& track,std::size_t end,double low,double high) {
+    const auto& a=track.keys[end-1];const auto& b=track.keys[end];
+    const auto v=MiniValues(track,end);
+    return {MiniPoint(0,v[0],low,high),MiniPoint(a.outWeight,v[1],low,high),
+        MiniPoint(1-b.inWeight,v[2],low,high),MiniPoint(1,v[3],low,high)};
+}
+bool ShowBoneGroupPreview(MMDApp& app,const MiniValuePanel& panel) {
+    if(app.CameraMode()||panel.axis>=0)return false;
+    const auto [first,last]=MiniAxes(app);
+    auto* model=app.SelectedModel();
+    return last-first>1&&model&&bone_curve::Has(model,mdl::Mdl(model)->selectedBone);
+}
+void UpdateInterpolationCaption(MMDApp& app) {
+    const auto lang=app.EnglishUI();
+    const auto text=ActiveValuePanel(app)?Text(lang,L"ベジェ ▾",L"Bézier ▾",L"贝塞尔 ▾"):
+        Text(lang,L"補間率 ▾",L"Rate ▾",L"速率 ▾");
+    SetWindowTextW(GetDlgItem(app.MainWindow(),kInterpolationMode),text);
+}
+void ShowInterpolationMenu(MMDApp& app,MiniValuePanel& panel) {
+    HMENU menu=CreatePopupMenu();
+    if(!menu)return;
+    const auto lang=app.EnglishUI();
+    AppendMenuW(menu,MF_STRING|(panel.value?0:MF_CHECKED),kInterpolationRate,Text(lang,L"MMD 補間率",L"MMD rate",L"MMD 速率"));
+    AppendMenuW(menu,MF_STRING|(panel.value?MF_CHECKED:0),kMainValueInterpolationCommand,Text(lang,L"値ベジェ",L"Value Bézier",L"数值贝塞尔"));
+    const auto [first,last]=MiniAxes(app);
+    if(last-first>1){
+        const wchar_t* const boneNames[]={L"X",L"Y",L"Z",L"Rx",L"Ry",L"Rz",L"Sx",L"Sy",L"Sz"};
+        const wchar_t* const cameraNames[]={L"X",L"Y",L"Z",L"Rx",L"Ry",L"Rz",
+            Text(lang,L"距離",L"Distance",L"距离"),Text(lang,L"視野角",L"Field of view",L"视角")};
+        AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
+        for(int i=first;i<last;++i)
+            AppendMenuW(menu,MF_STRING|((panel.value&&i==panel.axis)?MF_CHECKED:0),kInterpolationAxis+i,
+                app.CameraMode()?cameraNames[i]:boneNames[i]);
+    }
+    RECT screen{};GetWindowRect(GetDlgItem(app.MainWindow(),kInterpolationMode),&screen);
+    const int choice=TrackPopupMenu(menu,TPM_RETURNCMD|TPM_NONOTIFY|TPM_BOTTOMALIGN,
+        screen.left,screen.top,0,app.MainWindow(),nullptr);
+    DestroyMenu(menu);
+    if(choice)SendMessageW(app.MainWindow(),WM_COMMAND,MAKEWPARAM(choice,0),0);
+}
+void MoveMiniHandle(MiniValueDrag& drag,POINT point) {
+    const auto& a=drag.original.keys[drag.end-1];const auto& b=drag.original.keys[drag.end];
+    drag.edited.keys[drag.end-1]=a;
+    drag.edited.keys[drag.end]=b;
+    if(point.x==drag.pointer.x&&point.y==drag.pointer.y)return;
+    const double span=double(b.frame)-a.frame;
+    const double px=double(drag.plot.right-drag.plot.left-1)/127;
+    const double py=double(drag.plot.bottom-drag.plot.top-1)/127;
+    const auto v=MiniValues(drag.original,drag.end);
+    const double dx=(point.x-drag.pointer.x)*span/((kMiniLastX-kMiniFirstX)*px);
+    const double dy=(drag.pointer.y-point.y)*(drag.top-drag.bottom)/((kMiniLastY-kMiniFirstY)*py);
+    const std::size_t key=drag.outgoing?drag.end-1:drag.end;
+    const double frame=drag.outgoing?a.frame+a.outWeight*span:b.frame-b.inWeight*span;
+    drag.edited.keys[drag.end].interpolation=animation_curve::Interpolation::Bezier;
+    drag.edited.keys[key].tangent=animation_curve::Tangent::Free;
+    if(b.interpolation==animation_curve::Interpolation::Linear) {
+        const double slope=(b.value-a.value)/span;
+        drag.edited.keys[drag.end-1].outSlope=drag.edited.keys[drag.end].inSlope=slope;
+    }
+    animation_curve::MoveHandle(drag.edited,key,drag.outgoing,frame+dx,v[drag.outgoing?1:2]+dy);
+}
+bool InterpolationPanelMessage(MMDApp& app,UINT message,WPARAM wp,LPARAM lp) {
+    const auto it=interpolationPanels.find(&app);
+    if(it==interpolationPanels.end())return false;
+    auto& panel=it->second;
+    if(message==WM_COMMAND&&LOWORD(wp)==kInterpolationMode) {
+        ShowInterpolationMenu(app,panel);
+        return true;
+    }
+    const int command=LOWORD(wp);
+    if(message==WM_COMMAND&&command>=kInterpolationRate&&command<kInterpolationAxis+9) {
+        if(panel.drag){
+            panel.drag.reset();
+            if(GetCapture()==app.MainWindow())ReleaseCapture();
+        }
+        panel.value=command!=kInterpolationRate;
+        panel.axis=command>=kInterpolationAxis?command-kInterpolationAxis:-1;
+        UpdateInterpolationCaption(app);
+        SelectionReeval(&app);
+        return true;
+    }
+    if(!panel.value)return false;
+    if(!panel.drag&&message!=WM_LBUTTONDOWN&&message!=WM_LBUTTONDBLCLK)return false;
+    HWND hwnd=app.MainWindow();RECT client{};GetClientRect(hwnd,&client);
+    const RECT plot=BottomCurveRect(&app,client.bottom);
+    const POINT point{GET_X_LPARAM(lp),GET_Y_LPARAM(lp)};
+    if((message==WM_LBUTTONDOWN||message==WM_LBUTTONDBLCLK)&&PtInRect(&plot,point)) {
+        if(app.PlaybackActive()||app.SceneMutationInProgress()||!IsWindowEnabled(hwnd)||
+           plot.right-plot.left<=1||plot.bottom-plot.top<=1)return true;
+        MiniValueSource view;
+        if(ShowBoneGroupPreview(app,panel)||!ReadMiniValue(app,panel,view))return true;
+        const auto& track=view.channels[view.axis].track;
+        if(track.keys[view.end].interpolation==animation_curve::Interpolation::Step)return true;
+        const auto [low,high]=MiniRange(track,view.end);
+        const auto handles=MiniPoints(track,view.end,low,high);
+        const auto design=BottomCurveDesignPoint(plot,point);
+        const auto distance=[&](int i){const auto dx=design.x-handles[i].x,dy=design.y-handles[i].y;return dx*dx+dy*dy;};
+        const bool outgoing=distance(1)<=distance(2);
+        if(distance(outgoing?1:2)>64)return true;
+        const auto identity=view.model?MorphIdentityOf(app,view.model):MorphModelIdentity{};
+        panel.drag=MiniValueDrag{view.model,identity,view.model?nullptr:app.CameraKeys(),view.bone,view.axis,view.end,outgoing,track,track,
+            low,high,point,plot,view.channels[view.axis].label};
+        SetCapture(hwnd);
+        return true;
+    }
+    if(!panel.drag)return false;
+    if(message==WM_MOUSEMOVE||message==WM_LBUTTONUP) {
+        MoveMiniHandle(*panel.drag,point);
+        if(message==WM_MOUSEMOVE){SelectionReeval(&app);return true;}
+        auto drag=std::move(*panel.drag);panel.drag.reset();
+        if(GetCapture()==hwnd)ReleaseCapture();
+        MiniValueSource view;
+        if(!app.PlaybackActive()&&!app.SceneMutationInProgress()&&EqualRect(&plot,&drag.plot)&&
+            !SameCurve(drag.original,drag.edited)&&
+            (drag.model?MorphIdentityCurrent(app,drag.identity):drag.camera==app.CameraKeys())&&
+            ReadMiniValue(app,panel,view)&&
+            view.model==drag.model&&view.bone==drag.bone&&
+            view.axis==drag.axis&&view.end==drag.end&&SameCurve(view.channels[view.axis].track,drag.original)) {
+            view.channels[view.axis].track=std::move(drag.edited);
+            std::wstring error;
+            const bool written=view.model?view.source.apply(view.channels,error):Write(app,Kind::Camera,0,view.channels,error);
+            if(written) {
+                if(view.model)NotifyModelRegistered(&app,false);
+                else {if(!CommonCurveHistory(app))Refresh(app);NotifyRegistered(&app,Kind::Camera);}
+            } else if(!error.empty()) {
+                MessageBoxW(hwnd,error.c_str(),Text(app.EnglishUI(),L"値ベジェ",L"Value Bézier",L"数值贝塞尔"),MB_OK|MB_ICONWARNING);
+            }
+        }
+        SelectionReeval(&app);
+        return true;
+    }
+    if(message==WM_CANCELMODE||message==WM_CAPTURECHANGED||(message==WM_KEYDOWN&&wp==VK_ESCAPE)) {
+        panel.drag.reset();
+        if(GetCapture()==hwnd)ReleaseCapture();
+        SelectionReeval(&app);
+        return message==WM_KEYDOWN;
+    }
+    return false;
+}
+} // namespace
+#endif
+
+bool DrawValueInterpolation(MMDApp& app) {
+#if !MMD_ORIGINAL_PROFILE
+    auto* panel=ActiveValuePanel(app);
+    if(!panel)return false;
+    if(!panel->drag&&ShowBoneGroupPreview(app,*panel)&&bone_curve::DrawPreview(app))return true;
+    MiniValueSource view;
+    const auto lang=app.EnglishUI();
+    HDC dc=app.CurveDC();
+    const int saved=SaveDC(dc);
+    if(!saved)return true;
+    SetBkMode(dc,TRANSPARENT);
+    HFONT font=reinterpret_cast<HFONT>(SendMessageW(GetDlgItem(app.MainWindow(),530),WM_GETFONT,0,0));
+    SelectObject(dc,font?font:GetStockObject(DEFAULT_GUI_FONT));
+    RECT title{4,2,124,19};
+    if(!panel->drag&&!ReadMiniValue(app,*panel,view)) {
+        DrawTextW(dc,Text(lang,L"区間がありません",L"No key interval",L"没有关键帧区间"),-1,&title,DT_SINGLELINE|DT_CENTER);
+    } else {
+        const auto& track=panel->drag?panel->drag->edited:view.channels[view.axis].track;
+        const auto end=panel->drag?panel->drag->end:view.end;
+        auto [low,high]=MiniRange(track,end);
+        if(panel->drag){low=panel->drag->bottom;high=panel->drag->top;}
+        auto label=(panel->drag?panel->drag->label:view.channels[view.axis].label)+L" "+std::to_wstring(track.keys[end-1].frame)+L"–"+std::to_wstring(track.keys[end].frame);
+        DrawTextW(dc,label.c_str(),-1,&title,DT_SINGLELINE|DT_CENTER|DT_END_ELLIPSIS|DT_NOPREFIX);
+        IntersectClipRect(dc,0,kMiniFirstY,128,128);
+        auto points=MiniPoints(track,end,low,high);
+        const bool step=track.keys[end].interpolation==animation_curve::Interpolation::Step;
+        HPEN curve=CreatePen(PS_SOLID,2,RGB(45,103,190));
+        SelectObject(dc,curve);
+        if(step) {
+            POINT stair[]{points[0],{points[3].x,points[0].y},points[3]};
+            Polyline(dc,stair,3);
+        } else {
+            PolyBezier(dc,points.data(),4);
+            SelectObject(dc,GetStockObject(DC_PEN));SetDCPenColor(dc,RGB(130,139,153));
+            Polyline(dc,points.data(),2);Polyline(dc,points.data()+2,2);
+            for(int i=1;i<=2;++i){
+                const POINT p=points[i];RECT box{p.x-3,p.y-3,p.x+4,p.y+4};
+                FillRect(dc,&box,GetSysColorBrush(COLOR_BTNFACE));
+                FrameRect(dc,&box,GetSysColorBrush(COLOR_BTNSHADOW));
+            }
+        }
+        SelectObject(dc,GetStockObject(DC_PEN));DeleteObject(curve);
+    }
+    RestoreDC(dc,saved);
+    return true;
+#else
+    return false;
+#endif
+}
+
 static std::vector<curve_editor::Collection> BoneDisplayCollections(MMDApp*app,unsigned char*model){
     const auto&record=*mdl::Mdl(model);
     const auto*groups=mdl::DisplayGroups(model);
@@ -1252,6 +1560,12 @@ void OpenInterpolation(MMDApp*app,bool visible){
     const int selected=int(SendMessageA(GetDlgItem(app->MainWindow(),panel::kInterpCurveCombo),CB_GETCURSEL,0,0));
     static const char*const mainIds[]={"x","y","z","rx","ry","rz","sx","sy","sz"};
     if(app->state.optflag[0]!=0){
+#if !MMD_ORIGINAL_PROFILE
+        if(auto* panel=ActiveValuePanel(*app)) {
+            static const char* const cameraIds[]={"x","y","z","rx","ry","rz","distance","fov"};
+            OpenScene(app,visible,cameraIds[MiniAxis(*app,*panel)]);return;
+        }
+#endif
         static const char*const camera[]={"x","y","z","rx","distance","fov"};
         OpenScene(app,visible,camera[selected>=0&&selected<6?selected:3]);return;
     }
@@ -1269,7 +1583,15 @@ void OpenInterpolation(MMDApp*app,bool visible){
     else
 #endif
     initiallyAuthored=bone_curve::Has(model,initialBone);
+    int initialAxis=selected>=0&&selected<3?selected:selected==4?6:3;
     session.initialSource=initiallyAuthored?1:0;
+#if !MMD_ORIGINAL_PROFILE
+    if(interpolationPanels.find(app)!=interpolationPanels.end()){
+        auto* panel=ActiveValuePanel(*app);
+        session.initialSource=panel?1:0;
+        if(panel)initialAxis=MiniAxis(*app,*panel);
+    }
+#endif
     for(bool freeCurves : {false,true}) {
     struct Entry{curve_editor::Source source;std::vector<curve_editor::Channel> baseline;
 #if !MMD_ORIGINAL_PROFILE
@@ -1286,8 +1608,8 @@ void OpenInterpolation(MMDApp*app,bool visible){
     }
     curve_editor::Source source;source.id=freeCurves?"bones.free":"bones";
     source.label=text_encoding::ModelLabel(*record,UiUsesEnglishNames(app->EnglishUI()))+L" · "+
-        Text(app->EnglishUI(),freeCurves?L"自由カーブ":L"標準補間",freeCurves?L"Free curves (Euler XYZ)":L"Native interpolation",freeCurves?L"自由曲线（XYZ 角度）":L"原生插值");
-    source.initialMainChannel="bone"+std::to_string(initialBone)+"/"+mainIds[selected>=0&&selected<3?selected:selected==4?6:3];
+        Text(app->EnglishUI(),freeCurves?L"値ベジェ":L"MMD 補間率",freeCurves?L"Value Bézier":L"MMD rate",freeCurves?L"数值贝塞尔":L"MMD 速率");
+    source.initialMainChannel="bone"+std::to_string(initialBone)+"/"+mainIds[initialAxis];
     const auto displayCollections=BoneDisplayCollections(app,model);
     source.initialExpandedCollection="object/"+displayCollections[initialBone].id+"/bone"+std::to_string(initialBone);
     source.linkAdjacentControls=[app]{return IsDlgButtonChecked(app->MainWindow(),panel::kPhysicsFrameCheckbox)==BST_CHECKED;};
@@ -1477,6 +1799,11 @@ void CreateControls(MMDApp*app,void*window){
     HWND interpolation=CreateWindowExW(0,L"BUTTON",L"",WS_CHILD|WS_TABSTOP|BS_OWNERDRAW,0,0,22,22,hwnd,
         reinterpret_cast<HMENU>(static_cast<UINT_PTR>(curve_editor::kInterpolationCurve)),GetModuleHandleW(nullptr),nullptr);
     SendMessageW(interpolation,WM_SETFONT,SendMessageW(GetDlgItem(hwnd,472),WM_GETFONT,0,0),TRUE);
+#if !MMD_ORIGINAL_PROFILE
+    HWND mode=CreateWindowExW(0,L"BUTTON",L"",WS_CHILD|WS_VISIBLE|WS_TABSTOP,0,0,0,0,hwnd,
+        reinterpret_cast<HMENU>(static_cast<UINT_PTR>(kInterpolationMode)),GetModuleHandleW(nullptr),nullptr);
+    if(mode)interpolationPanels.try_emplace(app);
+#endif
     // MMS: no panel "read" button - `.x` motion travels in the camera / light
     // VMD (accessory_motion_io.hpp); the File menu entry still imports a curve
     // motion into the selected accessory.
@@ -1503,6 +1830,15 @@ void LayoutControls(MMDApp*app){
     Move(hwnd,curve_editor::kAccessoryCurve,x+103,combo.top-1,22,22);
     RECT autoBox=Rect(hwnd,530);
     const RECT interpolationCombo=Rect(hwnd,panel::kInterpCurveCombo);
+#if !MMD_ORIGINAL_PROFILE
+    RECT client{};GetClientRect(hwnd,&client);
+    const auto layout=BottomTemplate(app,client.bottom);
+    const int modeLeft=BottomPanelX(app,145);
+    Move(hwnd,kInterpolationMode,modeLeft,layout.Y(client.bottom-157),
+         BottomPanelX(app,212)-modeLeft,ui_scale::Pixels(17));
+    SendMessageW(GetDlgItem(hwnd,kInterpolationMode),WM_SETFONT,
+        SendMessageW(GetDlgItem(hwnd,530),WM_GETFONT,0,0),FALSE);
+#endif
     constexpr int launcherSize=18;
     Move(hwnd,curve_editor::kInterpolationCurve,interpolationCombo.right-launcherSize,
          autoBox.top+(autoBox.bottom-autoBox.top-launcherSize)/2,launcherSize,launcherSize);
@@ -1568,6 +1904,9 @@ void LayoutMorphControls(MMDApp*app){
 }
 void Localize(MMDApp*app){
     if(!app)return;const unsigned lang=app->EnglishUI();HWND hwnd=app->MainWindow();
+#if !MMD_ORIGINAL_PROFILE
+    UpdateInterpolationCaption(*app);
+#endif
     SetWindowTextW(GetDlgItem(hwnd,curve_editor::kAccessoryCurve),Text(lang,L"カーブエディターを開く",L"Open curve editor",L"打开曲线编辑器"));
     SetWindowTextW(GetDlgItem(hwnd,curve_editor::kInterpolationCurve),Text(lang,L"補間カーブエディターを開く",L"Open interpolation curve editor",L"打开插值曲线编辑器"));
     for(int lane=0;lane<kMorphLaneCount;++lane)

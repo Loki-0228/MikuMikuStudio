@@ -340,8 +340,8 @@ const wchar_t *T(unsigned language, Str id) {
     case StrReadMotion: return zh ? L"读取动作" : en ? L"Read motion" : L"モーション読込";
     case StrWriteMotion: return zh ? L"写入动作" : en ? L"Write motion" : L"モーション書出";
     case StrView: return zh ? L"视图" : en ? L"View" : L"表示";
-    case StrViewValue: return zh ? L"数值" : en ? L"Value" : L"数値";
-    case StrViewSpeed: return zh ? L"速度" : en ? L"Speed" : L"速度";
+    case StrViewValue: return zh ? L"数值贝塞尔" : en ? L"Value Bézier" : L"値ベジェ";
+    case StrViewSpeed: return zh ? L"数值速度" : en ? L"Value speed" : L"値の速度";
     case StrTool: return zh ? L"工具" : en ? L"Tool" : L"ツール";
     case StrToolSelect: return zh ? L"选择" : en ? L"Select" : L"選択";
     case StrToolPan: return zh ? L"平移" : en ? L"Pan" : L"パン";
@@ -354,7 +354,7 @@ const wchar_t *T(unsigned language, Str id) {
                        : L"中ボタンまたはスペース＋ドラッグ：2 軸パン。ホイールは縦移動、Shift は横移動、Alt は時間ズーム、Ctrl は値ズーム、Ctrl+Alt は両方。Home で全体表示、F で時間フィット、H でパンツール、V で選択ツール。範囲バーの中央で移動、両端でズーム。時間バーまたは値バーの中央・両端をクリックした後は方向キーでも同じ移動・ズームができ、Shift で 10 倍になります。Insert で追加、Delete で削除、Ctrl+Z で元に戻し、Ctrl+Y または Ctrl+Shift+Z でやり直します。上部のフレーム目盛をクリック・ドラッグして移動します。Tab でフォーカスを移動します。入力欄は文字編集キーを保持します。";
     case StrChannels: return zh ? L"通道" : en ? L"Channels" : L"チャンネル";
     case StrSelectAll: return zh ? L"全选" : en ? L"Select all" : L"全選択";
-    case StrMmdTitle: return zh ? L"原版 0–127 手柄" : en ? L"MMD 0–127 handles" : L"0–127 ハンドル";
+    case StrMmdTitle: return zh ? L"MMD 速率（0–127）" : en ? L"MMD rate (0–127)" : L"MMD 補間率 (0–127)";
     case StrKeyFrame: return zh ? L"帧" : en ? L"Frame" : L"フレーム";
     case StrKeyValue: return zh ? L"数值" : en ? L"Value" : L"値";
     case StrInterpolation: return zh ? L"插值" : en ? L"Interpolation" : L"補間";
@@ -1947,8 +1947,9 @@ bool CommitPreparedChannels(Editor &editor, std::vector<Channel>& next, const st
                 [](const Key& a, const Key& b) { return a.frame == b.frame; })) continue;
         for (std::size_t end = 1; end < next[c].track.keys.size(); ++end) {
             std::array<double,4> before{}, after{};
-            if (!ReadChannelControls(state.channels[c], end, before) ||
-                !ReadChannelControls(next[c], end, after) || before == after) continue;
+            const auto& previous = state.channels[c];
+            if (!ReadChannelControls(previous, end, before) && !ReadMmdFallback(previous, end, before)) continue;
+            if (!ReadChannelControls(next[c], end, after) || before == after) continue;
             for (Channel &sibling : next) {
                 if (sibling.interpolationGroup != next[c].interpolationGroup) continue;
                 std::string detail;
@@ -3243,11 +3244,21 @@ void ComputeMmdControls(Editor &editor) {
             return;
         }
     }
+    const auto showFallback = [&] {
+        if (!ReadMmdFallback(channel, endKey, editor.mmdControls)) return false;
+        editor.mmdEnabled = true;
+        editor.mmdReason = editor.session->language == 2 ? L"原版速率 · 修改将替换此段数值贝塞尔"
+            : editor.session->language == 1 ? L"MMD rate · Editing replaces this value segment"
+            : L"MMD 補間率 · 編集するとこの値区間を置き換えます";
+        return true;
+    };
     if (end.interpolation == Interpolation::Step) {
+        if (showFallback()) return;
         editor.mmdReason = T(editor.session->language, StrMmdStep);
         return;
     }
     if (end.value == start.value) {
+        if (showFallback()) return;
         editor.mmdReason = T(editor.session->language, StrMmdEqual);
         return;
     }
@@ -3269,6 +3280,7 @@ void ComputeMmdControls(Editor &editor) {
         return;
     }
     if (!animation_curve::GetMmdControls(track, endKey, controls)) {
+        if (showFallback()) return;
         editor.mmdReason = T(editor.session->language, StrMmdOvershoot);
         return;
     }
@@ -3387,6 +3399,7 @@ void UpdateMmdPanel(Editor &editor) {
             readout=std::wstring(editor.session->language==2?L"区间 ":editor.session->language==1?L"Range ":L"区間 ")+
                 FormatInteger(track->keys[editor.mmdEndKey-1].frame)+L"–"+FormatInteger(track->keys[editor.mmdEndKey].frame)+
                 (editor.session->language==2?L" 帧":L"");
+        if (!editor.mmdReason.empty()) readout = editor.mmdReason;
     } else {
         readout = editor.mmdReason;
     }
@@ -6242,7 +6255,7 @@ void LayoutEditor(Editor &editor) {
     const int advancedRows=columns==4?1:2;
     const int advancedHeight=std::max(S(36),advancedRows*pitch-gap);
     const int actionOffset=3*pitch+S(30)+(editor.advancedExpanded?advancedHeight+gap:0);
-    const int coordinateBlock=2*pitch+S(32);
+    const int coordinateBlock=height+2*pitch+S(32);
     // Use the free space beside the baking row for the coordinate fields.
     // This enlarges the square without needlessly shortening the main plot.
     const int leftExtra=hintTop-gap-(bakeTop-S(12));
@@ -6263,8 +6276,8 @@ void LayoutEditor(Editor &editor) {
     ShowWindow(GetDlgItem(editor.window,kIdShortcutText),helpHeight?SW_SHOW:SW_HIDE);
     if(helpHeight)put(kIdShortcutText,left,canvasBottom+gap,width,helpHeight);
 
-    ShowWindow(GetDlgItem(editor.window,kIdMmdLabel),SW_HIDE);
-    int side=miniSide,panelY=stripTop;
+    tag(kIdMmdLabel,margin,stripTop,sidebar,height);
+    int side=miniSide,panelY=stripTop+height;
     put(kIdMmdPanel,margin+(sidebar-side)/2,panelY,side,side);
     const int coordinateY=panelY+side+gap;
     for(int row=0;row<2;++row){
@@ -7694,12 +7707,24 @@ Editor *FindEditor(void *owner) {
 // ---------------------------------------------------------------------------
 // Public entry points.
 // ---------------------------------------------------------------------------
+bool ReadMmdFallback(const Channel &channel, std::size_t end, std::array<double,4> &out) {
+    const auto& keys = channel.track.keys;
+    if (end == 0 || end >= keys.size()) return false;
+    const auto& rates = channel.mmdFallback;
+    const auto at = std::lower_bound(rates.begin(), rates.end(), keys[end].frame,
+        [](const MmdRateInterval& rate, int frame) { return rate.last < frame; });
+    if (at == rates.end() || at->first != keys[end-1].frame || at->last != keys[end].frame) return false;
+    out = at->controls;
+    return true;
+}
 bool ReadChannelControls(const Channel &channel, std::size_t end, std::array<double,4> &out) {
     if (end > 0 && end < channel.track.keys.size() && end < channel.nativeControls.size() &&
         end < channel.controlGeometry.size()) {
         const Key &a = channel.track.keys[end-1], &b = channel.track.keys[end];
         const std::array<double,4> geometry = {a.outWeight, a.outSlope, b.inWeight, b.inSlope};
-        if (geometry == channel.controlGeometry[end]) { out = channel.nativeControls[end]; return true; }
+        if (b.interpolation == Interpolation::Bezier && geometry == channel.controlGeometry[end]) {
+            out = channel.nativeControls[end]; return true;
+        }
         return animation_curve::GetMmdControls(channel.track, end, out);
     }
     if (animation_curve::GetMmdControls(channel.track, end, out)) return true;
@@ -7721,7 +7746,9 @@ bool SetChannelControls(Channel &channel, std::size_t end, const std::array<doub
         channel.track.keys[end].interpolation = Interpolation::Bezier;
         channel.track.keys[end-1].tangent = channel.track.keys[end].tangent = animation_curve::Tangent::Free;
     }
-    if (!channel.nativeControls.empty()) {
+    if (!channel.nativeControls.empty() || !channel.mmdFallback.empty()) {
+        channel.nativeControls.resize(channel.track.keys.size());
+        channel.controlGeometry.resize(channel.track.keys.size());
         channel.nativeControls[end] = controls;
         const Key &a = channel.track.keys[end-1], &b = channel.track.keys[end];
         channel.controlGeometry[end] = {a.outWeight, a.outSlope, b.inWeight, b.inSlope};

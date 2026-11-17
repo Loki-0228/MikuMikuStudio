@@ -281,7 +281,8 @@ void HandleWindowPaint(MMDApp* app) {
     }
 
     PanelTitle(app, hdc, "Interpolation curve", kJpLblInterpCurve,
-        3, 215, bottomHeader, 60, 70);
+        3, MMD_ORIGINAL_PROFILE ? 215 : 145, bottomHeader,
+        MMD_ORIGINAL_PROFILE ? 60 : 19, MMD_ORIGINAL_PROFILE ? 70 : 29);
     if (en) {
         BottomLabel(app, "auto", hdc, 12, 160, rc.bottom - 104);
     } else {

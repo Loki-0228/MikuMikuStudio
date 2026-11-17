@@ -18,6 +18,8 @@ using Tracks = std::array<animation_curve::Track, 9>;
 bool Read(const unsigned char* model, int bone, Tracks& out);
 bool Has(const unsigned char* model, int bone);
 bool Write(unsigned char* model, int bone, const Tracks&, std::string& error);
+// Project value handles to the standard byte lane when its axes agree.
+bone_scale::Curve MirrorRate(const Tracks&, int start, int end, int lane, bone_scale::Curve fallback);
 bool QuaternionInterpolation(const unsigned char* model, int bone);
 bool SetQuaternionInterpolation(unsigned char* model, int bone, bool enabled);
 // Shortest-path slerp between the union of authored rotation key times.

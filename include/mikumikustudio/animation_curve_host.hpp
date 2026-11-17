@@ -142,6 +142,9 @@ void LayoutControls(MMDApp*);
 void Localize(MMDApp*);
 void ShowControls(MMDApp*, bool show);
 void DrawLabels(MMDApp*, void* hdc);
+inline constexpr unsigned kMainValueInterpolationCommand = 32942;
+// Draws the current value interval into the interpolation panel, when active.
+bool DrawValueInterpolation(MMDApp&);
 bool Command(MMDApp*, unsigned id);
 
 // ---------------------------------------------------------------------------

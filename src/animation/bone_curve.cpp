@@ -13,6 +13,7 @@
 #include <cmath>
 #include <cstring>
 #include <map>
+#include <optional>
 #include <set>
 #include <stdexcept>
 
@@ -448,6 +449,40 @@ void ReconcileRegisteredFrame(const unsigned char* model,int bone,int frame) noe
         // best-effort notification; set insertion retains its old value.
     }
 }
+bone_scale::Curve MirrorRate(const Tracks& tracks, int start, int end, int lane, bone_scale::Curve fallback) {
+    const int first = lane == 4 ? 6 : lane;
+    const int count = lane < 3 ? 1 : 3;
+    std::optional<bone_scale::Curve> result;
+    for (int axis = first; axis < first + count; ++axis) {
+        const auto& track = tracks[axis];
+        const auto it = std::lower_bound(track.keys.begin(), track.keys.end(), end,
+            [](const auto& key, int frame) { return key.frame < frame; });
+        if (it == track.keys.begin() || it == track.keys.end() || it->frame != end || (it - 1)->frame != start)
+            return fallback;
+        const auto& a = *(it - 1);
+        const auto& b = *it;
+        if (b.interpolation == ac::Interpolation::Step) return fallback;
+        if (a.value == b.value && (b.interpolation == ac::Interpolation::Linear ||
+            (a.outSlope == 0 && b.inSlope == 0))) continue;
+        auto rate = bone_scale::LinearCurve();
+        if (b.interpolation == ac::Interpolation::Bezier) {
+            const double x1 = std::clamp(fallback[0]/127.0, 0.0002, 0.9996);
+            const double x2 = std::clamp(fallback[2]/127.0, x1+0.0002, 0.9998);
+            const double slope = (b.value-a.value)/double(b.frame-a.frame);
+            rate = fallback;
+            if (a.outWeight != x1 || b.inWeight != 1-x2 ||
+                a.outSlope != fallback[1]/127.0/x1*slope ||
+                b.inSlope != (1-fallback[3]/127.0)/(1-x2)*slope) {
+                std::array<double,4> mapped{};
+                if (!ac::GetMmdControls(track, std::size_t(it-track.keys.begin()), mapped)) return fallback;
+                for (std::size_t i = 0; i < mapped.size(); ++i) rate[i] = std::uint8_t(mapped[i]);
+            }
+        }
+        if (result && *result != rate) return fallback;
+        result = rate;
+    }
+    return result.value_or(fallback);
+}
 bool Write(unsigned char* model, int bone, const Tracks& tracks, std::string& error) {
     error.clear();
     std::vector<unsigned> oldSlots;
@@ -501,12 +536,24 @@ bool Write(unsigned char* model, int bone, const Tracks& tracks, std::string& er
             key.next=keys.size()+1<frames.size()?slots[keys.size()+1]:0;
             for (int c=0;c<3;++c) key.position[c]=float(ac::Evaluate(tracks[c],frame).value);
             Quaternion(tracks,frame,key.rotation);
-            // Compatibility mirror. Exact fractional evaluation stays in tracks.
-            for(int c=0;c<4;++c) for(int k=0;k<4;++k) key.interpolation[c+k*4]=k<2?20:107;
+            auto scaleCurve=bone_scale::LinearCurve();
+            const bool existing=pool[oldSlots[at]].frame==unsigned(frame);
+            if(existing)scaleCurve=bone_scale::KeyCurve(model,int(oldSlots[at]));
+            if(!keys.empty()){
+                for(int lane=0;lane<4;++lane){
+                    auto rate=bone_scale::LinearCurve();
+                    if(existing)for(int k=0;k<4;++k)rate[k]=key.interpolation[lane+k*4];
+                    rate=MirrorRate(tracks,int(keys.back().frame),frame,lane,rate);
+                    for(int k=0;k<4;++k)key.interpolation[lane+k*4]=rate[k];
+                }
+                scaleCurve=MirrorRate(tracks,int(keys.back().frame),frame,4,scaleCurve);
+            }
             auto scale=Scale(tracks,frame,bone_scale::Sample(model,bone,frame));
             if(!bone_scale::Valid(scale)){error="Invalid bone scale.";return false;}
             scaleState.keys[int(slots[keys.size()])]=scale;
-            scaleState.curves.erase(int(slots[keys.size()]));
+            const int slot=int(slots[keys.size()]);
+            if(bone_scale::Linear(scaleCurve))scaleState.curves.erase(slot);
+            else scaleState.curves[slot]=scaleCurve;
             keys.push_back(key);
         }
         for(std::size_t i=frames.size();i<oldSlots.size();++i){scaleState.keys.erase(int(oldSlots[i]));scaleState.curves.erase(int(oldSlots[i]));}
@@ -515,8 +562,12 @@ bool Write(unsigned char* model, int bone, const Tracks& tracks, std::string& er
         Entry authored;authored.tracks=tracks;authored.baseline.reserve(keys.size());
         auto previous=state.curves.find(bone);
         if(previous!=state.curves.end())authored.quaternionInterpolation=previous->second.quaternionInterpolation;
-        for(std::size_t i=0;i<keys.size();++i)
-            authored.baseline.push_back({slots[i],keys[i],scaleState.keys.at(int(slots[i])),bone_scale::LinearCurve()});
+        for(std::size_t i=0;i<keys.size();++i){
+            const int slot=int(slots[i]);
+            const auto rate=scaleState.curves.find(slot);
+            authored.baseline.push_back({slots[i],keys[i],scaleState.keys.at(slot),
+                rate==scaleState.curves.end()?bone_scale::LinearCurve():rate->second});
+        }
         state.curves[bone]=std::move(authored);
         // Prepare all allocating work before publishing native keys and curves.
         auto& target=states[model];

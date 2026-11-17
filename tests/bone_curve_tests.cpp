@@ -46,6 +46,31 @@ std::vector<std::uint8_t> Encoded(const bone_curve::Tracks& tracks){
     std::vector<ac::NamedTrack> named;for(int c=0;c<9;++c)named.push_back({std::to_string(c),tracks[c]});
     std::vector<std::uint8_t> bytes;std::string error;Check(ac::Encode(named,bytes,error),"encode comparison tracks");return bytes;
 }
+void RateAndValueCoexist(const bone_curve::Tracks& initial) {
+    Model model;
+    auto tracks=initial;
+    std::string error;
+    const std::array<double,4> rate{25,0,100,127};
+    Check(ac::SetMmdControls(tracks[0],1,rate,error),"set compatible bone X value handles");
+    tracks[1].keys.front().outSlope=-2;
+    tracks[1].keys.back().inSlope=-2;
+    const bone_scale::Curve fallback{20,30,107,90};
+    auto& native=model.record->boneKeys[2];
+    for(int component=0;component<4;++component)native.interpolation[1+component*4]=fallback[component];
+    Check(!bone_curve::Has(model.data(),0),"native bone rate has no authored curve");
+    Check(bone_curve::Write(model.data(),0,tracks,error),"commit bone value Bézier");
+    for(int component=0;component<4;++component){
+        Check(native.interpolation[component*4]==rate[component],"compatible value handles update native bone rate");
+        Check(native.interpolation[1+component*4]==fallback[component],"overshoot keeps native bone rate fallback");
+        native.interpolation[1+component*4]=std::uint8_t(rate[component]);
+    }
+    bone_curve::Tracks read;
+    Check(bone_curve::Read(model.data(),0,read),"reconcile native rate with authored bone");
+    Check(ac::Evaluate(read[1],4).value==0,"editing rate replaces the equal-endpoint overshoot");
+    read[1]=tracks[1];
+    Check(Encoded(read)==Encoded(tracks),"editing one rate preserves other authored lanes");
+}
+
 void NativeSyncTests(const bone_curve::Tracks& initial){
     Model model;auto* data=model.data();std::string error;bone_curve::Tracks read;
     auto tracks=initial;
@@ -349,6 +374,7 @@ int main(int argc,char** argv){
         if(c==0){b.value=10;a.outSlope=2;b.inSlope=-.5;a.outWeight=.2;b.inWeight=.4;}
         if(c==4)b.value=90;
         tracks[c].keys={a,b};}
+    RateAndValueCoexist(tracks);
     NativeSyncTests(tracks);
 #if !MMD_ORIGINAL_PROFILE
     PrivateTargetTests(tracks);
@@ -422,9 +448,15 @@ int main(int argc,char** argv){
     multi[8].keys.back().inSlope=.14;
     Check(bone_curve::Write(model.data(),0,multi,error),"prepare three distinct main-panel curve groups");
     EnsureInterpChannelCombo(app.get(),true);
-    auto panelMask=[&](int channel){
+    curve_host::CreateControls(app.get(),parent);
+    SendMessageW(parent,WM_COMMAND,curve_host::kMainValueInterpolationCommand,0);
+    auto panelMask=[&](int channel,bool groupPreview=true){
         Check(SendMessageW(combo,CB_SETCURSEL,channel,0)==channel,"select main-panel channel");
-        SelectionReeval(app.get());
+        if(groupPreview)SelectionReeval(app.get());
+        else {
+            std::memset(pixels,255,128*128*4);
+            Check(bone_curve::DrawPreview(*app),"draw original one-axis preview for comparison");
+        }
         GdiFlush();
         const auto* dib=static_cast<const unsigned char*>(pixels);
         std::vector<unsigned char> mask(128*128);
@@ -432,7 +464,9 @@ int main(int argc,char** argv){
             mask[i]=dib[4*i]!=255 || dib[4*i+1]!=255 || dib[4*i+2]!=255;
         return mask;
     };
-    const auto position=panelMask(0);
+    const auto position=panelMask(0,false);
+    const auto editablePosition=panelMask(0);
+    Check(editablePosition!=position,"single-axis value mode adds editable handles");
     const auto rotation=panelMask(3);
     const auto scale=panelMask(bone_scale::kInterpScaleChannel);
     unsigned positionOnly=0,rotationOnly=0,scaleOnly=0;
@@ -449,7 +483,7 @@ int main(int argc,char** argv){
     Check(panelMask(bone_scale::kInterpBoneAll)==expected,"All includes position, rotation and scale curve pixels");
     Check(panelMask(3)==rotation,"switching back to rotation clears the other groups");
     Check(panelMask(bone_scale::kInterpScaleChannel)==scale,"switching back to scale restores its preview");
-    Check(panelMask(0)==position,"switching back to position restores its preview");
+    Check(panelMask(0)==editablePosition,"switching back to position restores its editable preview");
 #endif
     app->CurveDC()=nullptr;SelectObject(previewDc,oldBitmap);DeleteObject(bitmap);DeleteDC(previewDc);
     app->CurrentFrame()=0;Check(bone_curve::Write(model.data(),0,tracks,error),"restore display-edit fixture");

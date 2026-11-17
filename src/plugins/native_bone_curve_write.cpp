@@ -327,9 +327,20 @@ void MirrorFree(BoneCurveChange& change,const BoneCurveEdit& edit){
     for(int frame:frames){while(at+1<old.size()&&originalKeys[old[at+1]].frame<=unsigned(frame))++at;
         Key key=originalKeys[old[at]];key.frame=unsigned(frame);key.allocated=1;key.previous=n?slots[n-1]:0;key.next=n+1<frames.size()?slots[n+1]:0;
         for(unsigned c=0;c<3;++c)key.position[c]=float(animation_curve::Evaluate(edit.tracks[c],frame).value);Quaternion(edit.tracks,frame,key.rotation);
-        for(unsigned c=0;c<4;++c)for(unsigned k=0;k<4;++k)key.interpolation[c+k*4]=k<2?20:107;
+        const bool existing=originalKeys[old[at]].frame==unsigned(frame);
+        auto scaleCurve=existing?originalScale.KeyCurve(int(old[at])):bone_scale::LinearCurve();
+        if(n){
+            const int start=int(keys[slots[n-1]].frame);
+            for(int lane=0;lane<4;++lane){
+                auto rate=bone_scale::LinearCurve();
+                if(existing)for(int k=0;k<4;++k)rate[k]=key.interpolation[lane+k*4];
+                rate=bone_curve::MirrorRate(edit.tracks,start,frame,lane,rate);
+                for(int k=0;k<4;++k)key.interpolation[lane+k*4]=rate[k];
+            }
+            scaleCurve=bone_curve::MirrorRate(edit.tracks,start,frame,4,scaleCurve);
+        }
         const auto matrix=Scale(edit.tracks,frame,SampleScale(originalKeys,originalScale,old,frame));
-        if(!bone_scale::Valid(matrix)||!change.scaleAfter.SetKey(int(slots[n]),matrix)||!change.scaleAfter.SetKeyCurve(int(slots[n]),bone_scale::LinearCurve()))
+        if(!bone_scale::Valid(matrix)||!change.scaleAfter.SetKey(int(slots[n]),matrix)||!change.scaleAfter.SetKeyCurve(int(slots[n]),scaleCurve))
             throw std::invalid_argument("bone curve mirror scale");
         keys[slots[n++]]=key;
     }
@@ -366,7 +377,7 @@ MmsResult PlanBoneCurveWrite(MMDApp& app,unsigned slot,const std::vector<BoneCur
                 if(authored&&SameTracks(previous,edit.tracks))continue;
                 MirrorFree(*change,edit);change->affected.push_back(edit.bone);
             }else{
-                if(authored)return MMS_E_ARGUMENT;const auto chain=Chain(change->after,edit.bone,change->count);
+                const auto chain=Chain(change->after,edit.bone,change->count);
                 if(edit.nativeControls.size()!=chain.size())return MMS_E_ARGUMENT;
                 bool changed=false,retimed=false;
                 for(std::size_t row=0;row<chain.size();++row){const auto& input=edit.nativeControls[row];auto& key=change->after[chain[row]];
@@ -390,7 +401,13 @@ MmsResult PlanBoneCurveWrite(MMDApp& app,unsigned slot,const std::vector<BoneCur
                     change->maxAfter=std::max(change->maxAfter,change->after[chain.back()].frame);
                     change->lastAfter=std::max(change->lastAfter,change->maxAfter);
                 }
-                if(changed)change->affected.push_back(edit.bone);
+                if(changed){
+                    if(authored){
+                        TargetView target{change->after,change->scaleAfter};
+                        change->curveAfter->ReconcileTarget(int(edit.bone),target.View());
+                    }
+                    change->affected.push_back(edit.bone);
+                }
             }
         }
         if(display){change->displayBefore=DisplayChain(model);change->displayAfter=change->displayBefore;

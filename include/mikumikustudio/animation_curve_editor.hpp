@@ -45,6 +45,10 @@ struct NativeCameraInterval {
             oneFrameHold==other.oneFrameHold&&transportTiming==other.transportTiming;
     }
 };
+struct MmdRateInterval {
+    int first, last;
+    std::array<double,4> controls;
+};
 struct Channel {
     std::string id;
     std::wstring label, unit;
@@ -74,6 +78,8 @@ struct Channel {
     // Native bone lanes share whole keyframes. Moving one lane retimes the
     // whole group, while its values remain part of the original native pose.
     std::string keyFrameGroup;
+    // Standard PMM timing for authored intervals that cannot be reduced to 0–127.
+    std::vector<MmdRateInterval> mmdFallback;
 };
 struct Source {
     std::string id;
@@ -180,6 +186,7 @@ void NotifySourceChanged(void* owner, const std::string& sourceId);
 // a deferred UI refresh; pre-write checks also read the source directly.
 void NotifyOwnedChanged(void* owner) noexcept;
 bool ReadChannelControls(const Channel&, std::size_t endKey, std::array<double, 4>&);
+bool ReadMmdFallback(const Channel&, std::size_t endKey, std::array<double, 4>&);
 bool SetChannelControls(Channel&, std::size_t endKey, const std::array<double, 4>&, std::string& error);
 // Uses the exact checked-in curve-launcher SVG geometry and system colours.
 // hdc is an HDC; rectangles and size are physical pixels supplied by the caller.

@@ -1,6 +1,7 @@
 #include "mikumikustudio/undo_storage.hpp"
 #include "mikumikustudio/key_pool.hpp"
 #include "mikumikustudio/bone_curve.hpp"
+#include "mikumikustudio/animation_curve_host.hpp"
 #include "mikumikustudio/morph_curve.hpp"
 #include "../plugins/native_physics_toggle.hpp"
 // ===========================================================================
@@ -338,7 +339,7 @@ void CurvePanelRepaint(MMDApp* app) {  // x64 0x7FF7CB482BB0
     bool found = false;             // x64 v83: any active record seen
     bool perChannelUniform = true;  // x64 v84: per-channel consistency
 #if !MMD_ORIGINAL_PROFILE
-    if (app->CameraMode() == 0 && (DrawMorphPreview(*app) || bone_curve::DrawPreview(*app))) {
+    if (curve_host::DrawValueInterpolation(*app) || (app->CameraMode() == 0 && DrawMorphPreview(*app))) {
         for(int id : {kCurveUniformButton,kCurvePresetButton,kCurveFoundButton})EnableWindow(GetDlgItem(window,id),FALSE);
         RECT client{};GetClientRect(window,&client);
         const RECT dirty = BottomCurveRect(app, client.bottom);

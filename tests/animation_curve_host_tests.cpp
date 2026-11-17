@@ -1,6 +1,7 @@
 #define NOMINMAX
 #include "mikumikustudio/animation_curve_host.hpp"
 #include "mikumikustudio/accessory_layout.hpp"
+#include "mikumikustudio/bottom_panel_resize.hpp"
 #include "mikumikustudio/frame_presentation.hpp"
 #include "mikumikustudio/key_pool.hpp"
 #include "mikumikustudio/mmd_app.hpp"
@@ -245,6 +246,94 @@ static void CheckCrossedCameraEndpoints() {
     Check(channels[0].sample(channels[0], 44).value == 0.0 &&
           channels[0].sample(channels[0], 50).value == before, "PMM curve extension preserves native camera evaluation");
     curve_host::Reset(app.get()); app->CameraKeys() = nullptr;
+}
+static void CheckCameraRateAndValueCoexist() {
+    auto app=std::make_unique<MMDApp>();
+    ::new (static_cast<void*>(&app->state)) MMDAppState{};
+    auto camera=std::make_unique<mdl::CameraKey[]>(mdl::kTimelineKeyCapacity);
+    app->CameraKeys()=camera.get();
+    const std::array<double,4> initial{20,30,107,90}, rate{25,0,100,127};
+    for(unsigned i=0;i<3;++i){
+        auto& key=camera[i];key.frame=i*10;key.previous=i?i-1:0;key.next=i<2?i+1:0;
+        key.fov=45;key.distance=-45;key.parentModel=-1;key.parentBone=0;
+        key.eye[0]=float(i)*10;
+        for(int component=0;component<4;++component)
+            for(int lane=0;lane<6;++lane)key.interpolation[component][lane]=std::uint8_t(initial[component]);
+    }
+    const auto kind=curve_host::Kind::Camera;
+    std::vector<curve_editor::Channel> channels;
+    std::wstring error;
+    std::string detail;
+    auto capture=[&] {
+        pmm_extension::Document doc;
+        curve_host::Capture(*app,doc);
+        return doc;
+    };
+    const char* const extension="org.mikumikustudio.animation_curves.v1";
+    Check(curve_host::Read(*app,kind,0,channels,error),"read both camera representations");
+    Check(!pmm_extension::Find(capture(),extension),"viewing curves leaves standard PMM data");
+    Check(curve_editor::SetChannelControls(channels[0],1,rate,detail),"change original rate");
+    Check(curve_host::Write(*app,kind,0,channels,error),"write only original rate");
+    Check(camera[1].interpolation[0][0]==25&&!pmm_extension::Find(capture(),extension),
+          "rate edit changes raw PMM without adding custom data");
+#if !MMD_ORIGINAL_PROFILE
+    app->CameraMode()=1;app->CurrentFrame()=2;
+    HWND parent=CreateWindowExW(0,L"STATIC",L"camera interpolation",WS_OVERLAPPEDWINDOW,
+        0,0,1200,800,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
+    Check(parent!=nullptr,"create the hidden camera interpolation host");
+    app->Hwnd()=parent;
+    HDC dc=CreateCompatibleDC(nullptr);
+    HBITMAP bitmap=CreateBitmap(128,128,1,32,nullptr);
+    Check(dc&&bitmap,"create the camera curve paint surface");
+    auto oldBitmap=SelectObject(dc,bitmap);
+    app->CurveDC()=dc;
+    constexpr int comboId=433;
+    auto combo=CreateWindowExW(0,L"COMBOBOX",L"",WS_CHILD|CBS_DROPDOWNLIST,0,0,100,150,
+        parent,reinterpret_cast<HMENU>(INT_PTR(comboId)),GetModuleHandleW(nullptr),nullptr);
+    Check(combo!=nullptr,"create the native camera lane selector");
+    EnsureInterpChannelCombo(app.get(),true);
+    SendMessageW(combo,CB_SETCURSEL,1,0);
+    curve_host::CreateControls(app.get(),parent);
+    SendMessageW(parent,WM_COMMAND,curve_host::kMainValueInterpolationCommand,0);
+    Check(!pmm_extension::Find(capture(),extension),"switching the left panel to Bézier preserves standard PMM");
+    RECT client{};GetClientRect(parent,&client);
+    const RECT plot=BottomCurveRect(app.get(),client.bottom);
+    const int x=plot.left+MulDiv(25,plot.right-plot.left-1,127);
+    const int mouseY=plot.top+MulDiv(69,plot.bottom-plot.top-1,127);
+    SendMessageW(parent,WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(x,mouseY));
+    SendMessageW(parent,WM_MOUSEMOVE,MK_LBUTTON,MAKELPARAM(x,mouseY+25));
+    SendMessageW(parent,WM_LBUTTONUP,0,MAKELPARAM(x,mouseY+25));
+    Check(curve_host::Read(*app,kind,0,channels,error),"read camera curve after left-panel drag");
+    Check(channels[1].sample(channels[1],2).value<0&&pmm_extension::Find(capture(),extension),
+          "left-panel value handle drag creates a negative overshoot");
+#endif
+    Check(curve_host::Read(*app,kind,0,channels,error),"refresh camera rate");
+    channels[1].track.keys[0].outSlope=-2;
+    channels[1].track.keys[1].inSlope=-2;
+    channels[1].track.keys[1].outSlope=2;
+    Check(curve_host::Write(*app,kind,0,channels,error),"write equal-endpoint overshoot");
+    Check(camera[1].interpolation[1][1]==30,"overshoot keeps the original rate fallback");
+    auto doc=capture();
+    Check(pmm_extension::Find(doc,extension)!=nullptr,"overshoot adds custom curve data");
+    curve_host::Reset(app.get());
+    curve_host::Load(*app,doc);
+    Check(curve_host::Read(*app,kind,0,channels,error),"reload equal-endpoint overshoot");
+    auto& y=channels[1];
+    const double before=y.sample(y,2).value, neighbor=y.sample(y,12).value;
+    std::array<double,4> fallback{};
+    Check(before<0&&neighbor>0&&curve_editor::ReadMmdFallback(y,1,fallback)&&fallback==initial,
+          "PMM reload preserves overshoot and separate MMD rate");
+    for(int component=0;component<4;++component)camera[1].interpolation[component][1]=std::uint8_t(rate[component]);
+    Check(curve_host::Read(*app,kind,0,channels,error),"refresh changed native Y rate");
+    const auto& refreshedY=channels[1];
+    Check(refreshedY.sample(refreshedY,2).value==0&&refreshedY.sample(refreshedY,12).value==neighbor,
+          "native rate overwrites only the edited interval");
+#if !MMD_ORIGINAL_PROFILE
+    app->CurveDC()=nullptr;
+    SelectObject(dc,oldBitmap);DeleteObject(bitmap);DeleteDC(dc);
+    DestroyWindow(parent);app->Hwnd()=nullptr;
+#endif
+    curve_host::Reset(app.get());app->CameraKeys()=nullptr;
 }
 static void CheckCameraHoldSamples() {
     auto app = std::make_unique<MMDApp>();
@@ -588,6 +677,7 @@ int main(){
     CheckCrossedCameraEndpoints();
     stage("camera one-frame holds");
     CheckCameraHoldSamples();
+    CheckCameraRateAndValueCoexist();
     stage("exact camera subdivision");
     CheckNativeCameraInsertion();
     stage("existing host and UI regressions");

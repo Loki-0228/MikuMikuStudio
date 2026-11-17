@@ -144,6 +144,12 @@ template<class K> bool Native(K* pool,Kind kind,std::vector<Channel>& out){
     }return false;
 }
 #include "native_camera_intervals.inc"
+void SetCameraRateFallback(Channel& channel, const Channel& native) {
+    const auto& keys = native.track.keys;
+    channel.mmdFallback.clear();
+    for (std::size_t i = 1; i < keys.size() && i < native.nativeControls.size(); ++i)
+        channel.mmdFallback.push_back({keys[i-1].frame, keys[i].frame, native.nativeControls[i]});
+}
 bool NativeGeometry(const Channel& channel,std::size_t end){
     return native_camera_sampling::detail::NativeGeometry(channel,end);
 }
@@ -375,10 +381,34 @@ void Reconcile(State&s,const std::vector<Channel>&native){
             auto at=std::lower_bound(keys.begin(),keys.end(),k.frame,[](const auto&a,int f){return a.frame<f;});
             if(at!=keys.end()&&at->frame==k.frame){
                 // Float storage is the legacy authority for value changes.
-                at->value=k.value;
-                if(o!=old.end()&&o->frame==k.frame&&o->interpolation==k.interpolation&&o->inSlope==k.inSlope&&o->outSlope==k.outSlope)continue;
+                if(o==old.end()||o->frame!=k.frame||o->value!=k.value)at->value=k.value;
+                if(o!=old.end()&&o->frame==k.frame&&(!native[c].nativeControls.empty()||
+                    (o->interpolation==k.interpolation&&o->inSlope==k.inSlope&&o->outSlope==k.outSlope)))continue;
                 *at=k;
             }else keys.insert(at,k);
+        }
+        if(!native[c].nativeControls.empty()){
+            for(std::size_t n=1;n<fresh.size();++n){
+                const auto last=std::lower_bound(old.begin(),old.end(),fresh[n].frame,
+                    [](const auto& key,int frame){return key.frame<frame;});
+                if(last==old.begin()||last==old.end()||last->frame!=fresh[n].frame||
+                    (last-1)->frame!=fresh[n-1].frame)continue;
+                const auto before=std::size_t(last-old.begin());
+                if(before>=s.baseline[c].nativeControls.size()||
+                    s.baseline[c].nativeControls[before]==native[c].nativeControls[n])continue;
+                const auto at=std::lower_bound(keys.begin(),keys.end(),fresh[n].frame,
+                    [](const auto& key,int frame){return key.frame<frame;});
+                if(at==keys.begin()||at==keys.end()||at->frame!=fresh[n].frame||
+                    (at-1)->frame!=fresh[n-1].frame)continue;
+                auto& a=*(at-1);auto& b=*at;
+                a.outWeight=fresh[n-1].outWeight;b.inWeight=fresh[n].inWeight;
+                const auto& rate=native[c].nativeControls[n];
+                const double slope=(b.value-a.value)/double(b.frame-a.frame);
+                a.outSlope=rate[1]/127.0*slope/a.outWeight;
+                b.inSlope=(1-rate[3]/127.0)*slope/b.inWeight;
+                a.tangent=b.tangent=ac::Tangent::Free;
+                b.interpolation=ac::Interpolation::Bezier;
+            }
         }
         ac::UpdateAutomatic(s.channels[c].track);
         // Metadata is indexed by interval; remap it by both endpoint frames
@@ -490,12 +520,46 @@ void MirrorCameraControls(mdl::CameraKey* keys,std::size_t count,const std::vect
     }
     for(std::size_t i=1;i<count;++i){auto& key=keys[i];const int start=int(keys[i-1].frame),end=int(key.frame);
         for(std::size_t lane=0;lane<6;++lane){std::array<double,4> controls{};
-            if(!CameraIntervalControls(input[lanes[lane]],start,end,controls))continue;
+            const auto& source = input[lanes[lane]];
+            bool mapped = CameraIntervalControls(source,start,end,controls);
             if(lane==3){std::array<double,4> y{},z{};
-                if(!CameraIntervalControls(input[4],start,end,y)||!CameraIntervalControls(input[5],start,end,z)||controls!=y||controls!=z)continue;}
+                mapped = mapped && CameraIntervalControls(input[4],start,end,y) &&
+                    CameraIntervalControls(input[5],start,end,z) && controls==y && controls==z;}
+            if(!mapped){
+                const auto& sub = source.track.keys;
+                auto at = std::lower_bound(sub.begin(), sub.end(), end, [](const auto& k,int f){return k.frame<f;});
+                const auto row = std::size_t(at - sub.begin());
+                if (at == sub.end() || row == 0 || at->frame != end || (at-1)->frame != start ||
+                    !curve_editor::ReadMmdFallback(source,row,controls)) continue;
+            }
             for(std::size_t component=0;component<4;++component)key.interpolation[component][lane]=std::uint8_t(std::lround(controls[component]));
         }
     }
+}
+
+// These intervals still use the original camera sampler, including one-frame
+// holds and the native approximation of the timing curve.
+bool NativeCameraOnly(const std::vector<Channel>& authored, const std::vector<Channel>& native) {
+    if(authored.size()!=native.size())return false;
+    for (std::size_t c = 0; c < authored.size(); ++c) {
+        const auto& lane = authored[c];
+        const auto& original = native[c];
+        if (lane.track.keys.size() != original.track.keys.size() || !lane.preservedCameraIntervals.empty())
+            return false;
+        for (std::size_t i = 0; i < lane.track.keys.size(); ++i) {
+            const auto& key = lane.track.keys[i];
+            const auto& current = original.track.keys[i];
+            if (key.frame != current.frame || key.value != current.value || key.interpolation != current.interpolation)
+                return false;
+            if (i && c < 8 && (!NativeGeometry(lane,i) || lane.nativeControls[i] != original.nativeControls[i]))
+                return false;
+        }
+        if (c < 8) {
+            const auto sample = lane.sample.target<ac::Sample(*)(const Channel&, double)>();
+            if (!sample || *sample != CameraSample) return false;
+        }
+    }
+    return true;
 }
 }
 
@@ -511,6 +575,7 @@ bool Read(MMDApp& app,Kind kind,int slot,std::vector<Channel>&out,std::wstring&e
             }
             Reconcile(detached,native);
             out=std::move(detached.channels);
+            if(kind==Kind::Camera)for(std::size_t c=0;c<8;++c)SetCameraRateFallback(out[c],native[c]);
         }else if(!NativeRead(app,kind,slot,out)){
             error=Error(app,L"トラックが無効です。",L"Track unavailable.",L"轨道不可用。");return false;
         }
@@ -518,10 +583,14 @@ bool Read(MMDApp& app,Kind kind,int slot,std::vector<Channel>&out,std::wstring&e
 #endif
     {
     auto* state=Current(app,kind,slot);
-    if(state)out=state->channels;
-    else if(!NativeRead(app,kind,slot,out)){
+    if(state){
+        out=state->channels;
+        if(kind==Kind::Camera)for(std::size_t c=0;c<8;++c)SetCameraRateFallback(out[c],state->baseline[c]);
+    }else if(!NativeRead(app,kind,slot,out)){
         error=Error(app,L"トラックが無効、または既存の補間を表示できません。",L"Track unavailable or existing interpolation cannot be represented.",L"轨道不可用，或现有插值无法表示。");return false;}
     }
+    if(kind==Kind::Camera)for(std::size_t c=0;c<8;++c)
+        if(out[c].mmdFallback.empty()&&NativeGeometry(out[c],1))SetCameraRateFallback(out[c],out[c]);
     const auto&f=Fields(kind);
     for(size_t c=0;c<out.size();++c){out[c].label=Error(app,f[c].ja,f[c].en,f[c].zh);
         out[c].minimum=f[c].minimum;out[c].maximum=f[c].maximum;
@@ -845,7 +914,9 @@ bool Write(MMDApp&app,Kind kind,int slot,const std::vector<Channel>&input,std::w
 #endif
     if (!NativeRead(app,kind,slot,next.baseline)) throw std::runtime_error("Invalid mirrored key track");
     next.fingerprint=Fingerprint(app,kind,slot);
-    stateSlot.first->second=std::move(next);
+    for(auto& channel:next.channels)channel.mmdFallback={};
+    if(kind==Kind::Camera&&NativeCameraOnly(next.channels,next.baseline))states.erase(stateSlot.first);
+    else stateSlot.first->second=std::move(next);
     transaction.committed=true;
     switch(kind){
     case Kind::Camera:app.CameraTrackCursor()=0;app.CameraTrackActive()=1;break;
@@ -928,6 +999,7 @@ void Capture(MMDApp&app,pmm_extension::Document&doc){
         if(!StateIdentityCurrent(entry.second,app,k,slot))continue;
         const auto* current=Current(app,k,slot);
         if(!current)continue; // Identity was checked above; no deleted object is saved.
+        if(k==Kind::Camera&&NativeCameraOnly(current->channels,current->baseline))continue;
         for(std::size_t i=0;i<current->channels.size();++i){const auto&c=current->channels[i];
             tracks.push_back({std::to_string(int(k))+"/"+std::to_string(slot)+"/"+c.id,c.track});
             for(const auto& interval:c.preservedCameraIntervals)if(PreservedCurrent(c,interval))
@@ -935,7 +1007,8 @@ void Capture(MMDApp&app,pmm_extension::Document&doc){
         }
     }
     std::vector<uint8_t> bytes;std::string error;
-    if(ac::Encode(tracks,bytes,error))pmm_extension::Set(doc,"org.mikumikustudio.animation_curves.v1",std::move(bytes));
+    if(tracks.empty())pmm_extension::Erase(doc,"org.mikumikustudio.animation_curves.v1");
+    else if(ac::Encode(tracks,bytes,error))pmm_extension::Set(doc,"org.mikumikustudio.animation_curves.v1",std::move(bytes));
     else throw std::runtime_error("Curve serialization failed: "+error);
     if(preserved.empty())pmm_extension::Erase(doc,preservedCameraRecord);
     else pmm_extension::Set(doc,preservedCameraRecord,EncodePreservedCamera(preserved));
@@ -1460,7 +1533,8 @@ std::uint64_t RetainedStateBytes(const State& state) noexcept {
 #include "global_copy_authoring.inc"
 struct AuthoredReplacement::Impl {
     MMDApp& app;Kind kind;int slot;Address address;std::uint64_t poolIdentity,generation=1;
-    void* object;bool beforePresent=false,changed=false,published=false,forwardState=false;
+    void* object;bool afterPresent=true;
+    bool beforePresent=false,changed=false,published=false,forwardState=false;
     State before,after;std::uint64_t initialRevision=0,initialDigest=0;
     std::vector<Channel> effectiveBefore;
     std::vector<mdl::CameraKey> camera;
@@ -1517,6 +1591,8 @@ struct AuthoredReplacement::Impl {
         case Kind::Accessory:accessory=MirroredRecords(a.AccessoryKeys(s),after.channels,frames);break;
         }
         after.baseline=TargetChannels(View(),k);
+        afterPresent=k!=Kind::Camera||!NativeCameraOnly(after.channels,after.baseline);
+        for(auto& channel:after.channels)channel.mmdFallback={};
         if(RetainedStateBytes(after)==UINT64_MAX||(beforePresent&&RetainedStateBytes(before)==UINT64_MAX))
             throw std::invalid_argument("unmeasurable curve replacement callback");
     }
@@ -1526,7 +1602,7 @@ struct AuthoredReplacement::Impl {
     }
     bool Matches(bool forward) const noexcept {
         if(!Structure())return false;
-        const auto found=states.find(address);const bool present=forward?beforePresent:true;
+        const auto found=states.find(address);const bool present=forward?beforePresent:afterPresent;
         if(!present)return found==states.end();
         if(found==states.end()||!StateIdentityCurrent(found->second,app,kind,slot))return false;
         if(!published)return found->second.revision==initialRevision&&AuthoringDigest(found->second)==initialDigest;
@@ -1543,7 +1619,7 @@ struct AuthoredReplacement::Target::Impl {
         if(!source->Matches(f)||(!source->published&&!f)||source->generation==UINT64_MAX)throw std::invalid_argument("changed curve replacement source");
         const auto found=states.find(source->address);if(found!=states.end()){previous=&found->second;revision=previous->revision;digest=AuthoringDigest(*previous);}
         native=TargetChannels(view,source->kind);
-        if(f||source->beforePresent){State state=f?source->after:source->before;
+        if(f?source->afterPresent:source->beforePresent){State state=f?source->after:source->before;
             if(f){state.baseline=native;state.fingerprint=0;}
             state.revision=NextAuthoringRevision();
             decltype(states) staged;staged.emplace(source->address,std::move(state));target=staged.extract(staged.begin());}
