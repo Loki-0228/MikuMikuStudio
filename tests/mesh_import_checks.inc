@@ -79,7 +79,7 @@ Connections: {
     }
     LoadAccessoryFile(abcPath.c_str());
     LoadAccessoryFile(fbxPath.c_str());
-    auto checkSamples = [&] {
+    auto checkSamples = [&](double fbxScale) {
         auto* abc = app.AccessorySlot(0);
         auto* fbx = app.AccessorySlot(1);
         Check(abc && fbx, "production accessory import added both formats");
@@ -87,7 +87,7 @@ Connections: {
         std::vector<deformed_mesh_capture::Mesh> sample;
         std::string error;
         for (int i = 0; i < 4; ++i) {
-            Check(mesh_bake_cache::Sample(abc, i / 30.0, sample, error), "sample imported Alembic");
+            Check(mesh_bake_cache::Sample(abc, i * fbxScale / 30.0, sample, error), "sample imported Alembic");
             const std::size_t corners[] = {3, 6, 0, 3};
             Check(sample.size() == 1 && sample.front().indices.size() == corners[i],
                   "sample retains changes in triangle count and disappearance");
@@ -100,9 +100,11 @@ Connections: {
         Check(mesh_bake_cache::Sample(fbx, 0, sample, error) && sample.size() == 1 &&
               sample.front().indices.size() == 3, "sample imported FBX triangle");
         const float firstX = sample.front().positions[0][0];
-        Check(mesh_bake_cache::Sample(fbx, 0.5, sample, error) &&
-              std::abs(sample.front().positions[0][0] - firstX - 2) < 1e-5,
-              "sample evaluated FBX animation on the timeline");
+        mesh_bake_cache::EntryInfo info;
+        Check(mesh_bake_cache::Info(fbx, info) && info.liveSource, "FBX uses a live source");
+        Check(mesh_bake_cache::Sample(fbx, 0.513 * fbxScale, sample, error) &&
+              std::abs(sample.front().positions[0][0] - firstX - 2.052) < 1e-5,
+              "evaluate FBX at a subframe without a baked timeline grid");
         app.CurrentFrame() = 1;
         app.state.messageSeen = 1;
         FrameSceneOutputScope outputScope(&app);
@@ -116,14 +118,23 @@ Connections: {
         Check(native_mesh::RenderAccessory(abc) != abc && native_mesh::RenderAccessory(fbx) != fbx,
               "renderer uses both imported mesh proxies");
     };
-    checkSamples();
+    checkSamples(1.0);
+    mesh_bake_cache::TimeScalePlanPtr timing;
+    std::size_t count = 0;
+    std::string error;
+    Check(mesh_bake_cache::PrepareTimeScale(2.0, timing, count, error) && count == 2 &&
+          mesh_bake_cache::CommitTimeScale(timing, error), "retime live FBX and Alembic");
+    checkSamples(2.0);
     const auto project = output / L"imported.pmm";
     wcscpy_s(app.EnvFileName(), 256, project.c_str());
     SaveSceneFile(&app);
     Check(app.SceneModified() == 0, "save imported project and mesh sidecars");
     Check(app.state.lastRegisteredFrame >= 30, "timeline includes the imported mesh animation");
     std::filesystem::rename(abcPath, output / L"source-abc-moved.abc");
-    std::filesystem::rename(fbxPath, output / L"source-fbx-moved.fbx");
+    std::size_t sidecars = 0;
+    for (const auto& file : std::filesystem::directory_iterator(output))
+        if (file.path().filename().wstring().find(L".mdsmesh.abc") != std::wstring::npos) ++sidecars;
+    Check(sidecars == 1, "only the Alembic import writes a geometry sidecar");
     LoadSceneFile();
-    checkSamples();
+    checkSamples(2.0);
 }

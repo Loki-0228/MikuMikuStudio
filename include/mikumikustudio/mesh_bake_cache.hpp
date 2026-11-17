@@ -127,6 +127,15 @@ class MMDApp;
 
 namespace mesh_bake_cache {
 
+// A live source is evaluated at the requested timeline time and has no
+// geometry sidecar. The PMM accessory path identifies the original source.
+using LiveSampler = std::function<bool(double, std::vector<deformed_mesh_capture::Mesh>&,
+                                       std::string&)>;
+bool InstallLive(MMDApp& app, int accessorySlot, int lastFrame,
+                 LiveSampler sampler, std::string& error);
+bool RestoreLiveTiming(MMDApp& app, const pmm_extension::Document& document,
+                       std::string& error);
+
 // PMM extension record that Save writes and Load reads.  Save picks the version
 // 2 key as soon as one entry carries a time scale other than 1, and Load prefers
 // it while both are present.
@@ -155,6 +164,7 @@ struct EntryInfo {
     std::uint32_t cutoffLayer = kNoCutoffLayer;
     std::uint64_t sourceGeneration = 0;
     bool importedLocal = false;
+    bool liveSource = false;
 };
 
 // Suffix of a persistent sidecar published next to the PMM file.

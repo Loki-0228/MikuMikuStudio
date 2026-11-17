@@ -611,6 +611,21 @@ int wmain(int argc,wchar_t** argv){
     Check(InitMainWindowAndD3D(app,GetModuleHandleW(nullptr),SW_HIDE),"hidden renderer initialization");
     Check(!IsWindowVisible(app->MainWindow()),"test remains hidden");app->EnglishUI()=1;
     Check(bool(GetModuleHandleW(L"MMEffect.dll"))==mme,"expected MME runtime");Check((GetModuleHandleW(L"MMV.dll")!=nullptr)==(mmv||extra),"expected MMV runtime");Frame(*app);
+    if (mode == L"legacy-fbx") {
+        Check(argc == 4 && LoadSceneFile(argv[3]), "open legacy FBX sidecar project");
+        mesh_bake_cache::EntryInfo info;
+        Check(mesh_bake_cache::Info(app->AccessorySlot(1), info) && !info.liveSource,
+              "saved FBX sidecar is used even when the original file is absent");
+        std::vector<deformed_mesh_capture::Mesh> sample;
+        std::string error;
+        Check(mesh_bake_cache::Sample(app->AccessorySlot(1), 0.5, sample, error) &&
+              sample.size() == 1 && sample.front().indices.size() == 3,
+              "legacy FBX geometry still samples from its sidecar");
+        Check(unexpectedDialogs == 0, "legacy FBX project opens without warnings");
+        ShutdownCleanup(app);g_Block=nullptr;delete app;UnhookWindowsHookEx(hide);UnhookWindowsHookEx(dialogs);
+        std::puts("PASS: legacy FBX playback from PMM sidecar");
+        return 0;
+    }
     if (mode == L"mesh-import") {
         MeshImportRoundtrip(*app, out);
         Check(unexpectedDialogs == 0, "mesh imports require no unexpected modal dialogs");

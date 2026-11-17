@@ -35,7 +35,7 @@ struct Mesh {
         uvs.push_back(uv);
     }
 
-    void Write(Geom::OPolyMesh& target) {
+    void NormalizeNormals() {
         for (std::size_t i = 0; i < positions.size(); i += 3) {
             const auto face = (positions[i + 1] - positions[i]).cross(positions[i + 2] - positions[i]);
             for (std::size_t j = i; j < i + 3; ++j) {
@@ -45,6 +45,10 @@ struct Mesh {
                 else n = Abc::V3f(0, 1, 0);
             }
         }
+    }
+
+    void Write(Geom::OPolyMesh& target) {
+        NormalizeNormals();
         const std::vector<std::int32_t> counts(indices.size() / 3, 3);
         const Abc::V3f empty3(0);
         const Abc::V2f empty2(0);
@@ -307,8 +311,17 @@ Mesh SampleFbx(const ufbx_node& node) {
     return result;
 }
 
-int ImportFbx(std::ifstream& input, Abc::OArchive& output, int slot) {
-    using Scene = std::unique_ptr<ufbx_scene, decltype(&ufbx_free_scene)>;
+using Scene = std::unique_ptr<ufbx_scene, decltype(&ufbx_free_scene)>;
+struct FbxSource {
+    Scene scene{nullptr, &ufbx_free_scene};
+    std::vector<std::size_t> nodes;
+    double begin = 0;
+    double duration = 0;
+    double previousTime = -1.0;
+    std::vector<deformed_mesh_capture::Mesh> previous;
+};
+
+std::shared_ptr<FbxSource> ReadFbx(std::ifstream& input) {
     ufbx_load_opts options{};
     options.file_format = UFBX_FILE_FORMAT_FBX;
     options.target_axes = ufbx_axes_right_handed_y_up;
@@ -327,34 +340,75 @@ int ImportFbx(std::ifstream& input, Abc::OArchive& output, int slot) {
     if (!source) throw FbxError(error);
     if (source->cache_deformers.count)
         throw std::runtime_error("FBX references an external vertex cache. Export it as Alembic to import the cached mesh.");
-    std::vector<std::size_t> nodes;
-    for (std::size_t i = 0; i < source->nodes.count; ++i)
-        if (source->nodes.data[i]->mesh) nodes.push_back(i);
-    if (nodes.empty()) throw std::runtime_error("FBX scene contains no polygon meshes");
-    const double begin = source->anim->time_begin;
-    const double duration = source->anim->time_end - begin;
-    CheckDuration(duration);
-    const auto frames = static_cast<std::size_t>(std::ceil(duration * 30 - 1e-9));
-    const auto sampling = output.addTimeSampling(Abc::TimeSampling(1.0 / 30.0, 0.0));
-    std::vector<Geom::OPolyMesh> targets;
-    for (std::size_t i = 0; i < nodes.size(); ++i)
-        targets.emplace_back(output.getTop(), MeshName(slot, i), sampling);
-    ufbx_evaluate_opts evaluate{};
-    evaluate.evaluate_skinning = true;
-    bool hasGeometry = false;
-    for (std::size_t frame = 0; frame <= frames; ++frame) {
-        Scene scene(ufbx_evaluate_scene(source.get(), source->anim,
-            begin + std::min(duration, frame / 30.0), &evaluate, &error), &ufbx_free_scene);
-        if (!scene) throw FbxError(error);
-        for (std::size_t i = 0; i < nodes.size(); ++i) {
-            auto sample = SampleFbx(*scene->nodes.data[nodes[i]]);
-            hasGeometry |= !sample.positions.empty();
-            sample.Write(targets[i]);
-        }
+    auto result = std::make_shared<FbxSource>();
+    result->begin = source->anim->time_begin;
+    result->duration = source->anim->time_end - result->begin;
+    if (!std::isfinite(result->begin)) throw std::runtime_error("Invalid FBX animation start time");
+    CheckDuration(result->duration);
+    for (std::size_t i = 0; i < source->nodes.count; ++i) {
+        const auto* mesh = source->nodes.data[i]->mesh;
+        if (mesh && mesh->num_triangles) result->nodes.push_back(i);
     }
-    if (!hasGeometry) throw std::runtime_error("FBX scene has no visible triangles");
-    return static_cast<int>(frames);
+    if (result->nodes.empty()) throw std::runtime_error("FBX scene contains no polygon meshes");
+    if (result->nodes.size() > 65536) throw std::runtime_error("Too many imported FBX mesh objects");
+    result->scene = std::move(source);
+    return result;
 }
+}
+
+bool IsFbx(const wchar_t* path) noexcept {
+    const auto length = path ? std::wcslen(path) : 0;
+    return length >= 4 && _wcsicmp(path + length - 4, L".fbx") == 0;
+}
+
+bool OpenFbx(const std::filesystem::path& input, int accessorySlot, int& lastFrame,
+             mesh_bake_cache::LiveSampler& sampler, std::string& error) {
+    try {
+        std::ifstream file(input, std::ios::binary);
+        if (!file) throw std::runtime_error("Cannot open the original FBX file");
+        auto source = ReadFbx(file);
+        lastFrame = static_cast<int>(std::ceil(source->duration * 30 - 1e-9));
+        sampler = [source = std::move(source), accessorySlot]
+                  (double seconds, std::vector<deformed_mesh_capture::Mesh>& meshes,
+                   std::string& message) mutable {
+            try {
+                const double time = std::isnan(seconds) ? 0.0 : std::clamp(seconds, 0.0, source->duration);
+                if (time != source->previousTime) {
+                    ufbx_evaluate_opts evaluate{};
+                    evaluate.evaluate_skinning = true;
+                    ufbx_error error{};
+                    Scene frame(ufbx_evaluate_scene(source->scene.get(), source->scene->anim,
+                        source->begin + time, &evaluate, &error), &ufbx_free_scene);
+                    if (!frame) throw FbxError(error);
+                    std::vector<deformed_mesh_capture::Mesh> next;
+                    next.reserve(source->nodes.size());
+                    for (std::size_t i = 0; i < source->nodes.size(); ++i) {
+                        auto sample = SampleFbx(*frame->nodes.data[source->nodes[i]]);
+                        sample.NormalizeNormals();
+                        auto& mesh = next.emplace_back();
+                        mesh.name = MeshName(accessorySlot, i);
+                        mesh.indices = std::move(sample.indices);
+                        for (const auto& p : sample.positions) mesh.positions.push_back({p.x, p.y, p.z});
+                        for (const auto& n : sample.normals) mesh.normals.push_back({n.x, n.y, n.z});
+                        for (const auto& uv : sample.uvs) mesh.uvs.push_back({uv.x, uv.y});
+                    }
+                    source->previous.swap(next);
+                    source->previousTime = time;
+                }
+                meshes = source->previous;
+                message.clear();
+                return true;
+            } catch (const std::exception& e) {
+                message = e.what();
+                return false;
+            }
+        };
+        error.clear();
+        return true;
+    } catch (const std::exception& e) {
+        error = e.what();
+        return false;
+    }
 }
 
 bool IsSupported(const wchar_t* path) noexcept {
@@ -368,7 +422,8 @@ bool IsSupported(const wchar_t* path) noexcept {
 bool Convert(const std::filesystem::path& input, const std::filesystem::path& output,
              int accessorySlot, int& lastFrame, std::string& error) {
     try {
-        if (!IsSupported(input.c_str())) throw std::runtime_error("Unsupported mesh format");
+        if (_wcsicmp(input.extension().c_str(), L".abc") != 0)
+            throw std::runtime_error("Expected an Alembic mesh");
         std::ifstream source(input, std::ios::binary);
         if (!source) throw std::runtime_error("Cannot open mesh file");
         std::ofstream destination(output, std::ios::binary | std::ios::trunc);
@@ -377,10 +432,7 @@ bool Convert(const std::filesystem::path& input, const std::filesystem::path& ou
         {
             Abc::OArchive archive(Alembic::AbcCoreOgawa::WriteArchive()(&destination, Abc::MetaData{}));
             Abc::OBoolProperty(archive.getTop().getProperties(), "mdsImportedLocal").set(true);
-            if (_wcsicmp(input.extension().c_str(), L".abc") == 0)
-                endFrame = ImportAbc(source, archive, accessorySlot);
-            else
-                endFrame = ImportFbx(source, archive, accessorySlot);
+            endFrame = ImportAbc(source, archive, accessorySlot);
         }
         destination.close();
         if (!destination) throw std::runtime_error("Cannot write mesh import cache");

@@ -924,6 +924,7 @@ void LoadAccessoryFile(const wchar_t* path) {                   // 0x460B30
         return;
 #if !MMD_ORIGINAL_PROFILE
     const bool importMesh = mesh_import::IsSupported(path);
+    const bool importFbx = mesh_import::IsFbx(path);
     if (!importMesh && plugins::TryImportBoundAccessory(app, path)) return;
     if (importMesh && (app->PlaybackActive() || app->RecordingWindow() || app->SceneMutationInProgress())) return;
 #endif
@@ -957,6 +958,7 @@ void LoadAccessoryFile(const wchar_t* path) {                   // 0x460B30
     std::string meshError;
     std::filesystem::path meshSource;
     int meshLastFrame = 0;
+    mesh_bake_cache::LiveSampler fbxSampler;
     const auto reportMeshError = [&] {
         const auto details = text_encoding::Display(meshError.c_str());
         const std::wstring title = app->EnglishUI() == 2 ? L"导入网格失败" : L"Could not import mesh";
@@ -971,6 +973,13 @@ void LoadAccessoryFile(const wchar_t* path) {                   // 0x460B30
             return;
         }
         path = meshSource.c_str();
+        if (importFbx && !mesh_import::OpenFbx(meshSource, slot, meshLastFrame, fbxSampler, meshError)) {
+            reportMeshError();
+            return;
+        }
+    }
+    if (importMesh && !importFbx) {
+        std::error_code ec;
         const auto directory = local_data::CacheFile(L"mesh_import");
         if (!directory.empty()) std::filesystem::create_directories(directory, ec);
         wchar_t temporary[MAX_PATH]{};
@@ -1008,7 +1017,9 @@ void LoadAccessoryFile(const wchar_t* path) {                   // 0x460B30
     }
 
 #if !MMD_ORIGINAL_PROFILE
-    if (importMesh && !mesh_bake_cache::Install(*app, staging.file, meshError)) {
+    if (importMesh && !(importFbx
+        ? mesh_bake_cache::InstallLive(*app, slot, meshLastFrame, std::move(fbxSampler), meshError)
+        : mesh_bake_cache::Install(*app, staging.file, meshError))) {
         DisposeAccessory(accessory);
         ::operator delete(accessory);
         app->AccessorySlot(slot) = nullptr;

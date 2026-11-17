@@ -345,11 +345,15 @@ bool KeyBakedEffects(MMDApp*,const std::vector<const void*>&,int,int,std::string
 void ClearMeshBakeObjects(MMDApp* app,const std::vector<const void*>& objects){
     if(!app)return;
     try{
-        bool changed=false;for(const auto* source:objects)changed|=source&&mesh_bake_cache::Has(source);
+        const auto hasBake = [](const void* object) {
+            mesh_bake_cache::EntryInfo info;
+            return mesh_bake_cache::Info(object, info) && !info.liveSource;
+        };
+        const bool changed = std::any_of(objects.begin(), objects.end(), hasBake);
         if(!changed)return;
         auto* device=app->Renderer()?app->Renderer()->device:nullptr;
         const auto saved=device?PreserveEffectAssignments(device):std::filesystem::path{};
-        for(const auto* source:objects)if(source&&mesh_bake_cache::Has(source)){mesh_bake_cache::Forget(source);proxies.erase(source);}
+        for(const auto* source:objects)if(hasBake(source)){mesh_bake_cache::Forget(source);proxies.erase(source);}
         if(device)FinishRegistration(device,saved);
         app->SceneModified()=1;Redraw(nullptr);
     }catch(const std::exception& e){Log(nullptr,2,e.what());}
@@ -599,7 +603,11 @@ void Evaluate(MMDApp* app,const float world[16]){
    mesh_bake_cache::EntryInfo info;
    if(mesh_bake_cache::Info(a,info)&&!info.importedLocal&&!mesh_bake_cache::RangeLimited(a))bakedObjects.push_back(a);
   }
-  if(restoreBakedEffects){std::string error;if(!DisableMeshEffects(app,bakedObjects,error))throw std::runtime_error(error);restoreBakedEffects=false;}
+  if (restoreBakedEffects) {
+   std::string error;
+   if (!bakedObjects.empty() && !DisableMeshEffects(app, bakedObjects, error)) throw std::runtime_error(error);
+   restoreBakedEffects = false;
+  }
   std::vector<std::unique_ptr<Snapshot>> owned;
   for(int i=0;i<kModelSlotCount;++i)if(auto* m=app->ModelSlot(i))if((bakeCapture||mesh_bake_cache::ActiveAt(m,seconds))&&mdl::Mdl(m)->vertexBuffer&&mdl::Mdl(m)->indexBuffer)owned.push_back(ModelSnapshot(m));
   for(int i=0;i<255;++i)if(auto* a=app->AccessorySlot(i))if((bakeCapture||mesh_bake_cache::ActiveAt(a,seconds))&&a->mesh)owned.push_back(AccessorySnapshot(a));

@@ -48,6 +48,7 @@ constexpr std::uint32_t kRecordVersion = 1;
 constexpr std::uint32_t kRecordVersionV2 = 2;
 // Version 3 = version 2 plus the cutoff layer of every entry (uint32).
 constexpr std::uint32_t kRecordVersionV3 = 3;
+constexpr char kLiveTimingKey[] = "mms.fbx.timing.v1";
 constexpr std::size_t kMaxRecordEntries = 512;
 constexpr std::size_t kMaxRelativePathBytes = 512;
 constexpr std::size_t kMaxSidecarStemBytes = 64;
@@ -190,6 +191,8 @@ struct Child {
 
 struct ObjectEntry {
     ObjectKey key;
+    LiveSampler liveSampler;
+    int liveLastFrame = 0;
     std::shared_ptr<Archive> source;
     std::vector<Child> children;
     // Sampling reads the archive at seconds / timeScale, so this is the ratio
@@ -886,6 +889,11 @@ bool ValidRetimedEntry(const ObjectEntry& entry, double timeScale,
         why = "the resulting time scale is not a finite positive number";
         return false;
     }
+    if (entry.liveSampler) {
+        if (entry.liveLastFrame * timeScale <= kMaxTimelineFrames) return true;
+        why = "the resulting FBX frame range would leave the timeline";
+        return false;
+    }
     const auto& source = *entry.source;
     if (!source.rangeLimited) return true;
     const double first = source.firstSeconds * kBakeFrameRate * timeScale;
@@ -1023,6 +1031,30 @@ void MeasureResources(const void* object, plugins::resource_budget::Collector& o
     }
 }
 #endif
+bool InstallLive(MMDApp& app, int accessorySlot, int lastFrame,
+                 LiveSampler sampler, std::string& error) {
+    try {
+        if (accessorySlot < 0 || accessorySlot >= kAccessorySlotCount ||
+            lastFrame < 0 || lastFrame > kMaxTimelineFrames || !sampler)
+            throw std::runtime_error("Invalid live FBX binding");
+        const auto* object = app.AccessorySlot(accessorySlot);
+        if (!object) throw std::runtime_error("No accessory for the live FBX binding");
+        auto entry = std::make_shared<ObjectEntry>();
+        entry->key = {kKindAccessory, accessorySlot};
+        entry->liveSampler = std::move(sampler);
+        entry->liveLastFrame = lastFrame;
+        auto& store = GetStore();
+        std::lock_guard<std::mutex> lock(store.mutex);
+        store.objects.insert_or_assign(object, std::move(entry));
+        ++store.revision;
+        error.clear();
+        return true;
+    } catch (const std::exception& e) {
+        error = e.what();
+        return false;
+    }
+}
+
 bool Has(const void* object) {
     if (!object) return false;
     auto& store = GetStore();
@@ -1040,7 +1072,8 @@ bool Info(const void* object, EntryInfo& out) {
     if (found == store.objects.end() || !found->second) return false;
     out.cutoffLayer = found->second->cutoffLayer;
     out.sourceGeneration = found->second->sourceGeneration;
-    out.importedLocal = found->second->source->importedLocal;
+    out.liveSource = bool(found->second->liveSampler);
+    out.importedLocal = out.liveSource || found->second->source->importedLocal;
     return true;
 }
 
@@ -1061,7 +1094,7 @@ bool BindGeneration(const void* object, std::uint64_t generation) {
 bool RangeLimited(const void* object) {
     auto& store=GetStore();std::lock_guard<std::mutex> lock(store.mutex);
     const auto found=store.objects.find(object);
-    return found!=store.objects.end()&&found->second&&found->second->source->rangeLimited;
+    return found!=store.objects.end()&&found->second&&found->second->source&&found->second->source->rangeLimited;
 }
 int LastPlaybackFrame() {
     auto& store=GetStore();std::lock_guard<std::mutex> lock(store.mutex);
@@ -1069,6 +1102,10 @@ int LastPlaybackFrame() {
     for(const auto& item:store.objects) {
         const auto& entry=item.second;
         if(!entry)continue;
+        if (entry->liveSampler) {
+            last = (std::max)(last, static_cast<int>(std::ceil(entry->liveLastFrame * entry->timeScale)));
+            continue;
+        }
         const auto& source=*entry->source;
         if(!source.rangeLimited)continue;
         const int first=ScaledBoundaryFrame(source.firstSeconds,entry->timeScale);
@@ -1081,7 +1118,9 @@ bool ActiveAt(const void* object,double seconds) {
     if(!std::isfinite(seconds))return false;
     auto& store=GetStore();std::lock_guard<std::mutex> lock(store.mutex);
     const auto found=store.objects.find(object);if(found==store.objects.end()||!found->second)return false;
-    const auto& entry=*found->second;const auto& source=*entry.source;
+    const auto& entry=*found->second;
+    if (entry.liveSampler) return true;
+    const auto& source=*entry.source;
     if(!source.rangeLimited)return true;
     return seconds>=ScaledBoundaryFrame(source.firstSeconds,entry.timeScale)/kBakeFrameRate&&
            seconds<ScaledBoundaryFrame(source.endSeconds,entry.timeScale)/kBakeFrameRate;
@@ -1103,6 +1142,7 @@ bool Sample(const void* object, double seconds, std::vector<Mesh>& meshes,
         return false;
     }
     const ObjectEntry& entry = *found->second;
+    if (entry.liveSampler) return entry.liveSampler(seconds / entry.timeScale, meshes, error);
     // The caller samples the retimed timeline; the archive is read at the time
     // the bake was originally recorded at.
     // Rebasing an Alembic sample from a nonzero start can move a frame
@@ -1173,6 +1213,7 @@ SaveSnapshot CaptureSave(MMDApp& app) {
         std::uint32_t cutoffLayer = kNoCutoffLayer;
     };
     std::vector<Live> live;
+    std::vector<std::uint8_t> liveTiming;
     for (int slot = 0; slot < kModelSlotCount; ++slot) {
         const void* object = app.ModelSlot(slot);
         if (!object) continue;
@@ -1186,11 +1227,18 @@ SaveSnapshot CaptureSave(MMDApp& app) {
         if (!object) continue;
         const auto found = GetStore().objects.find(object);
         if (found == GetStore().objects.end() || !found->second) continue;
+        if (found->second->liveSampler) {
+            if (found->second->timeScale != 1.0) {
+                AppendU8(liveTiming, static_cast<std::uint8_t>(slot));
+                AppendF64(liveTiming, found->second->timeScale);
+            }
+            continue;
+        }
         live.push_back({found->second->key, found->second->source,
                         found->second->timeScale, found->second->cutoffLayer});
     }
 
-    return [live = std::move(live)](const std::filesystem::path& pmm,
+    return [live = std::move(live), liveTiming = std::move(liveTiming)](const std::filesystem::path& pmm,
             pmm_extension::Document& document, std::string& error) {
     error.clear();
     if (pmm.empty()) {
@@ -1205,7 +1253,12 @@ SaveSnapshot CaptureSave(MMDApp& app) {
         return false;
     }
 
+    const auto saveTiming = [&] {
+        if (liveTiming.empty()) pmm_extension::Erase(document, kLiveTimingKey);
+        else pmm_extension::Set(document, kLiveTimingKey, liveTiming);
+    };
     if (live.empty()) {
+        saveTiming();
         // A stale record would otherwise point at sidecars of a cache the user
         // has already replaced or cleared. All known versions go, so a project
         // never keeps a record of a cache that is no longer there.
@@ -1250,6 +1303,7 @@ SaveSnapshot CaptureSave(MMDApp& app) {
     // carries its cutoff layers, a retimed one the version that carries its time
     // scales, and neither may leave a stale record of another version that Load
     // would prefer.
+    saveTiming();
     if (layered) {
         pmm_extension::Set(document, kRecordKeyV3,
                            EncodeRecord(entries, kRecordVersionV3));
@@ -1393,6 +1447,40 @@ bool Load(MMDApp& app, const std::filesystem::path& pmm,
 // ---------------------------------------------------------------------------
 // Retime
 // ---------------------------------------------------------------------------
+
+bool RestoreLiveTiming(MMDApp& app, const pmm_extension::Document& document,
+                       std::string& error) {
+    const auto* timing = pmm_extension::Find(document, kLiveTimingKey);
+    if (!timing) return true;
+    auto& store = GetStore();
+    std::lock_guard<std::mutex> lock(store.mutex);
+    try {
+        StoreMap candidate = store.objects;
+        bool slots[kAccessorySlotCount]{};
+        std::size_t cursor = 0;
+        while (cursor < timing->value.size()) {
+            std::uint8_t slot;
+            double scale;
+            if (!TakeU8(timing->value, cursor, slot) || slot >= kAccessorySlotCount || slots[slot] ||
+                !TakeF64(timing->value, cursor, scale) || !ValidTimeScale(scale))
+                throw std::runtime_error("Invalid saved FBX timing");
+            slots[slot] = true;
+            auto entry = candidate.find(app.AccessorySlot(slot));
+            if (entry == candidate.end() || !entry->second->liveSampler) continue;
+            auto updated = std::make_shared<ObjectEntry>(*entry->second);
+            if (!ValidRetimedEntry(*updated, scale, error)) return false;
+            updated->timeScale = scale;
+            entry->second = std::move(updated);
+        }
+        store.objects.swap(candidate);
+        ++store.revision;
+        error.clear();
+        return true;
+    } catch (const std::exception& e) {
+        error = e.what();
+        return false;
+    }
+}
 
 bool PrepareTimeScale(double ratio, TimeScalePlanPtr& plan, std::size_t& count,
                       std::string& error) {

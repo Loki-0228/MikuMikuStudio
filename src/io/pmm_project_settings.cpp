@@ -14,6 +14,9 @@
 #include "mikumikustudio/animation_curve_host.hpp"
 #include "mikumikustudio/morph_curve.hpp"
 #include "mikumikustudio/mesh_bake_cache.hpp"
+#include "mikumikustudio/mesh_import.hpp"
+#include "mikumikustudio/accessory_layout.hpp"
+#include "mikumikustudio/text_encoding.hpp"
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/skinning_menu.hpp"
 #include "mikumikustudio/view_options.hpp"
@@ -199,6 +202,19 @@ void Load(MMDApp& app, int fd, const std::vector<PmmModelAdaptation>& adaptedMod
         runtime_log::Write("Mesh cache load failed: %s",meshError.c_str());
         LegacyUiMessageBoxA(app.MainWindow(),meshError.c_str(),"Mesh cache / PMM",MB_OK|MB_ICONWARNING);
     }
+    // Old projects may already bind a baked FBX sidecar. Keep it authoritative.
+    for (int slot = 0; slot < 255; ++slot) {
+        const auto* accessory = app.AccessorySlot(slot);
+        if (!accessory || !mesh_import::IsFbx(accessory->sourcePath) || mesh_bake_cache::Has(accessory)) continue;
+        mesh_bake_cache::LiveSampler sampler;
+        int lastFrame = 0;
+        if (mesh_import::OpenFbx(accessory->sourcePath, slot, lastFrame, sampler, meshError) &&
+            mesh_bake_cache::InstallLive(app, slot, lastFrame, std::move(sampler), meshError)) continue;
+        const auto message = std::wstring(accessory->sourcePath) + L"\n" + text_encoding::Display(meshError.c_str());
+        MessageBoxW(app.MainWindow(), message.c_str(), L"FBX / PMM", MB_OK | MB_ICONWARNING);
+    }
+    if (!mesh_bake_cache::RestoreLiveTiming(app, loaded, meshError))
+        LegacyUiMessageBoxA(app.MainWindow(), meshError.c_str(), "FBX / PMM", MB_OK | MB_ICONWARNING);
     Refresh(app);
 #endif
 }
