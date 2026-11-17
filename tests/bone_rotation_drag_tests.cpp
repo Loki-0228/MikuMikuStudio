@@ -468,119 +468,208 @@ void HudAxisQueries(bool pmx) {
           "HUD rejects stale bone indices and invalid axes with an empty direction");
 }
 
-void SelectionDrag(bool pmx, bool perspective, float yaw, float roll, bool straight = false) {
-    Fixture f(pmx);
-    f.model->boneCount=4; f.model->selectedBone=1;
-    f.selected[0]=0; f.selected[1]=1;
-    for(auto& b : f.bones) b.flags|=0x0002|mdl::kBoneFlagTailIsBone;
-    f.bones[1].parent=0; f.bones[1].position[0]=1; f.bones[1].tailBone=2;
-    f.bones[2].parent=1; f.bones[2].position[0]=2;
-    f.bones[0].rotQuat[1]=std::sin(.2f); f.bones[0].rotQuat[3]=std::cos(.2f);
-    f.bones[1].rotQuat[2]=std::sin(straight ? 0.f : .35f); f.bones[1].rotQuat[3]=std::cos(straight ? 0.f : .35f);
-    if(pmx && straight) {
-        f.bones[1].flags &= ~mdl::kBoneFlagTailIsBone;
-        std::copy_n(f.bones[2].position,3,f.bones[1].tailOffset);
+void SelectionPose(Fixture& f, bool perspective = false, float yaw = 0, float roll = 0,
+                   bool ancestor = false) {
+    f.model->boneCount = 4; f.model->selectedBone = 1;
+    f.selected[0] = 0; f.selected[1] = 1;
+    for (auto& b : f.bones) b.flags |= 0x0002;
+    f.bones[1].parent = 0; f.bones[1].position[0] = 1;
+    f.bones[2].parent = 1; f.bones[2].position[0] = 2;
+    // A marker with no tail is still a valid drag handle.
+    f.bones[1].tailBone = -1;
+    f.bones[0].rotQuat[1] = std::sin(.2f); f.bones[0].rotQuat[3] = std::cos(.2f);
+    f.bones[1].rotQuat[2] = std::sin(.35f); f.bones[1].rotQuat[3] = std::cos(.35f);
+    if (ancestor) {
+        f.bones[0].parent = 3;
+        f.bones[3].rotQuat[0] = std::sin(.31f); f.bones[3].rotQuat[3] = std::cos(.31f);
+        // This fixture stores the static ancestor last; settle it before
+        // evaluating the descendant pose used as the drag's starting state.
+        f.Evaluate();
     }
     f.Evaluate();
-    f.app->EditMode()=ViewportEditMode::Bone;
-    f.app->MouseX()=400; f.app->MouseY()=300;
-    d3dx::D3DXMATRIXF ry{},rz{},world{},view{},projection{};
-    d3dx::Get().rotY(&ry,yaw); d3dx::Get().rotZ(&rz,roll);
-    d3dx::Get().multiply(&world,&ry,&rz);
+    f.app->EditMode() = ViewportEditMode::Bone;
+    d3dx::D3DXMATRIXF ry{}, rz{}, world{}, view{}, projection{};
+    d3dx::Get().rotY(&ry, yaw); d3dx::Get().rotZ(&rz, roll);
+    d3dx::Get().multiply(&world, &ry, &rz);
     Identity(&view.m[0][0]); Identity(&projection.m[0][0]);
-    if(perspective) {
-        view.m[3][2]=10;
-        projection.m[0][0]=2; projection.m[1][1]=2;
-        projection.m[2][2]=1.01f; projection.m[2][3]=1;
-        projection.m[3][2]=-.101f; projection.m[3][3]=0;
-    } else { projection.m[0][0]=projection.m[1][1]=.2f; }
-    bone_selection_drag::CacheCamera(f.app.get(),f.Raw(),
-        *reinterpret_cast<D3DMATRIX*>(&world),*reinterpret_cast<D3DMATRIX*>(&view),
-        *reinterpret_cast<D3DMATRIX*>(&projection),RECT{0,0,800,600});
-    const auto project=[&]() {
-        float p[4]{f.bones[2].position[0],f.bones[2].position[1],f.bones[2].position[2],1},out[4]{};
-        const float* m=f.bones[2].matInit;
-        for(int i=0;i<4;++i) for(int k=0;k<4;++k) out[i]+=p[k]*m[4*k+i];
-        std::memcpy(p,out,sizeof(p)); std::fill_n(out,4,0.f);
-        m=reinterpret_cast<const float*>(&f.app->boneSelectionDrag.camera);
-        for(int i=0;i<4;++i) for(int k=0;k<4;++k) out[i]+=p[k]*m[4*k+i];
-        return std::array<float,2>{400+400*out[0]/out[3],300-300*out[1]/out[3]};
-    };
-    const auto before=project();
-    mdl::BoneRecord saved[4]; std::memcpy(saved,f.bones,sizeof(saved));
-    bone_selection_drag::Begin(f.app.get());
-    Check(f.app->boneSelectionDrag.model==f.Raw(),"selection drag captures a two-joint chain");
-    bone_selection_drag::Update(f.app.get());
-    Check(!f.model->undoDirty,"click without a drag does not edit or create undo");
-    f.app->MouseX()-=12; f.app->MouseY()+=9;
-    bone_selection_drag::Update(f.app.get()); f.Evaluate();
-    const auto after=project();
-    std::printf("SELECTION pmx=%d perspective=%d yaw=%g roll=%g delta=%g,%g\n",pmx,perspective,yaw,roll,after[0]-before[0],after[1]-before[1]);
-    Check(std::abs(after[0]-before[0]+12)<.7 && std::abs(after[1]-before[1]-9)<.7,
-          "evaluated endpoint follows mouse direction under rotated and perspective cameras");
-    Check(!Near(f.bones[0].rotQuat,saved[0].rotQuat,4) && !Near(f.bones[1].rotQuat,saved[1].rotQuat,4),
-          "selection drag rotates both the picked joint and its direct parent");
-    bool preserved=true;
-    for(int j=0;j<4;++j) preserved &= Near(f.bones[j].trans,saved[j].trans,3) &&
-        f.bones[j].flags==saved[j].flags && f.bones[j].type==saved[j].type;
-    Check(preserved && Near(f.bones[3].rotQuat,saved[3].rotQuat,4) && f.selected[0]==1 && f.selected[3]==0,
-          "selection drag preserves translation/flags and selects the edited parent for registration");
-    Check(f.model->undoRings[0].slots[f.model->undoState[0]].dirty==2,
-          "one selection drag undo includes the unselected parent");
-    float edited[2][4]; for(int j=0;j<2;++j) std::memcpy(edited[j],f.bones[j].rotQuat,sizeof(edited[j]));
-    for(int i=0;i<20;++i) bone_selection_drag::Update(f.app.get());
-    Check(Near(f.bones[0].rotQuat,edited[0],4) && Near(f.bones[1].rotQuat,edited[1],4),
-          "holding the pointer still does not accumulate rotation");
-    bone_selection_drag::End(f.app.get());
-    std::int32_t frame=0; UndoModelEdit(f.Raw(),&frame,pmx?2:0);
-    Check(Near(f.bones[0].rotQuat,saved[0].rotQuat,4) && Near(f.bones[1].rotQuat,saved[1].rotQuat,4),
-          "undo restores both joints");
-    RedoModelEdit(f.Raw(),&frame,pmx?2:0);
-    Check(Near(f.bones[0].rotQuat,edited[0],4) && Near(f.bones[1].rotQuat,edited[1],4),"redo restores both joints");
-    for(auto& ring:f.model->undoRings) for(auto& entry:ring.slots) { std::free(entry.bonePose); entry.bonePose=nullptr; }
+    view.m[3][2] = 10;
+    if (perspective) {
+        projection.m[0][0] = 1.5f; projection.m[1][1] = 2;
+        projection.m[2][2] = 1.01f; projection.m[2][3] = 1;
+        projection.m[3][2] = -.101f; projection.m[3][3] = 0;
+    } else { projection.m[0][0] = .15f; projection.m[1][1] = .2f; }
+    bone_selection_drag::CacheCamera(f.app.get(), f.Raw(),
+        *reinterpret_cast<D3DMATRIX*>(&world), *reinterpret_cast<D3DMATRIX*>(&view),
+        *reinterpret_cast<D3DMATRIX*>(&projection), RECT{30, 20, 830, 620});
 }
-
-void SelectionDragLimits() {
-    Fixture f(true);
-    f.model->boneCount=3; f.model->selectedBone=1;
-    f.selected[0]=0; f.selected[1]=1;
-    f.bones[0].flags=mdl::kBoneFlagVisible; // Rotation locked by PMX.
-    auto& joint=f.bones[1];
-    joint.parent=0; joint.position[0]=1; joint.tailBone=2;
-    joint.flags=0x0002|mdl::kBoneFlagTailIsBone|mdl::kBoneFlagFixedAxis|mdl::kBoneFlagVisible;
-    joint.axis[2]=1; joint.twistEnable=1;
-    joint.ikLimitMin[2]=-.25f; joint.ikLimitMax[2]=.25f;
-    f.bones[2].parent=1; f.bones[2].position[0]=2;
-    f.Evaluate();
-    f.app->EditMode()=ViewportEditMode::Bone;
-    f.app->MouseX()=400; f.app->MouseY()=300;
-    D3DMATRIX identity{},projection{}; Identity(reinterpret_cast<float*>(&identity));
-    projection=identity; projection._11=projection._22=.2f;
-    bone_selection_drag::CacheCamera(f.app.get(),f.Raw(),identity,identity,projection,RECT{0,0,800,600});
-    const auto before=joint;
+std::array<float, 2> SelectionScreen(Fixture& f, int index) {
+    float p[4]{}, clip[4]{};
+    auto& api = d3dx::Get();
+    api.vec3Transform(p, f.bones[index].position,
+                     reinterpret_cast<const d3dx::D3DXMATRIXF*>(f.bones[index].matInit));
+    const float* m = reinterpret_cast<const float*>(&f.app->boneSelectionDrag.camera);
+    for (int i = 0; i < 4; ++i) for (int k = 0; k < 4; ++k) clip[i] += p[k] * m[4*k+i];
+    return {430 + 400*clip[0]/clip[3], 320 - 300*clip[1]/clip[3]};
+}
+void GrabSelection(Fixture& f) {
+    auto p = SelectionScreen(f, 1);
+    f.app->MouseX() = static_cast<int>(std::round(p[0]));
+    f.app->MouseY() = static_cast<int>(std::round(p[1]));
     bone_selection_drag::Begin(f.app.get());
-    f.app->MouseY()=50; bone_selection_drag::Update(f.app.get());
-    Check(joint.rotQuat[2]>0 && std::abs(2*std::atan2(joint.rotQuat[2],joint.rotQuat[3])-.25f)<.0001f &&
-          joint.rotQuat[0]==0 && joint.rotQuat[1]==0 && Length(f.bones[0].rotQuat,3)==0,
-          "fixed-axis drag follows positive screen direction and stops at the angle limit; locked parent stays unchanged");
-    f.app->MouseY()=550; bone_selection_drag::Update(f.app.get());
-    Check(joint.rotQuat[2]<0 && std::abs(2*std::atan2(joint.rotQuat[2],joint.rotQuat[3])+.25f)<.0001f,
-          "reversing the mouse reverses the constrained rotation");
-    f.app->MouseY()=300; bone_selection_drag::Update(f.app.get());
-    Check(Near(joint.rotQuat,before.rotQuat,4) && Near(joint.trans,before.trans,3) &&
-          joint.flags==before.flags && Near(joint.ikLimitMin,before.ikLimitMin,3) && Near(joint.ikLimitMax,before.ikLimitMax,3),
-          "returning to the grab point restores the pose without modifying authored limits");
+    f.app->boneSelectionDrag.pressTime -= 151;
+}
+void FreeSelectionUndo(Fixture& f) {
+    for (auto& ring : f.model->undoRings) for (auto& entry : ring.slots) {
+        std::free(entry.bonePose); entry.bonePose = nullptr;
+    }
+}
+double PolarDelta(std::array<float, 2> a, std::array<float, 2> b,
+                  std::array<float, 2> pivot) {
+    const double ax = a[0]-pivot[0], ay = a[1]-pivot[1];
+    const double bx = b[0]-pivot[0], by = b[1]-pivot[1];
+    return std::atan2(ax*by-ay*bx, ax*bx+ay*by);
+}
+void SelectionDrag(bool pmx, bool perspective, float yaw, float roll, bool ancestor = false) {
+    Fixture f(pmx); SelectionPose(f, perspective, yaw, roll, ancestor);
+    const auto before = SelectionScreen(f, 1), pivot = SelectionScreen(f, 0);
+    mdl::BoneRecord saved[4]; std::memcpy(saved, f.bones, sizeof(saved));
+    GrabSelection(f);
+    const int x = f.app->MouseX(), y = f.app->MouseY();
+    Check(f.app->boneSelectionDrag.model == f.Raw() && f.app->boneSelectionDrag.target == 0,
+          "rotation-only marker captures the eligible parent without needing a tail");
+    bone_selection_drag::Update(f.app.get());
+    Check(!f.model->undoDirty, "click without angular movement creates no edit or undo");
+    // Rotate the pointer around the parent rather than dragging an unrelated tail.
+    const double dx = x-pivot[0], dy = y-pivot[1], angle = .3;
+    f.app->MouseX() = static_cast<int>(std::round(pivot[0]+dx*std::cos(angle)-dy*std::sin(angle)));
+    f.app->MouseY() = static_cast<int>(std::round(pivot[1]+dx*std::sin(angle)+dy*std::cos(angle)));
+    const double expected = PolarDelta({float(x),float(y)},
+        {float(f.app->MouseX()),float(f.app->MouseY())}, pivot);
+    bone_selection_drag::Update(f.app.get()); f.Evaluate();
+    const auto after = SelectionScreen(f, 1);
+    const double actual = PolarDelta(before, after, pivot);
+    std::printf("SELECTION pmx=%d perspective=%d yaw=%g roll=%g parent=%d angular_error=%.9g\n",
+                pmx, perspective, yaw, roll, ancestor, actual-expected);
+    Check(std::abs(actual-expected) < .00001,
+          "picked marker follows the pointer's signed screen angle in the evaluated hierarchy");
+    Check(!Near(f.bones[0].rotQuat,saved[0].rotQuat,4) &&
+          Near(f.bones[1].rotQuat,saved[1].rotQuat,4) && Near(f.bones[2].rotQuat,saved[2].rotQuat,4),
+          "ordinary MMM drag edits only the parent's local rotation; descendants inherit it");
+    bool preserved = true;
+    for (int j = 0; j < 4; ++j) preserved &= Near(f.bones[j].trans,saved[j].trans,3) &&
+        f.bones[j].flags == saved[j].flags && f.bones[j].type == saved[j].type;
+    Check(preserved && Near(f.bones[3].rotQuat,saved[3].rotQuat,4) &&
+          f.selected[0] == 1 && f.selected[3] == 0 && f.model->selectedBone == 1,
+          "drag preserves translations and restrictions and registers the indirectly edited parent");
+    Check(f.model->undoRings[0].slots[f.model->undoState[0]].dirty == 2,
+          "one drag undo includes the initially unselected parent");
+    float edited[4]; std::memcpy(edited,f.bones[0].rotQuat,sizeof(edited));
+    for (int i = 0; i < 20; ++i) bone_selection_drag::Update(f.app.get());
+    Check(Near(f.bones[0].rotQuat,edited,4), "holding the pointer still does not accumulate rotation");
     bone_selection_drag::End(f.app.get());
-    joint.hasRigidBody=1; f.app->PlaybackPhysicsMode()=1;
-    bone_selection_drag::Begin(f.app.get());
-    Check(!f.app->boneSelectionDrag.model,"physics-locked chain cannot be dragged");
-    joint.hasRigidBody=0; joint.axis[2]=0;
-    bone_selection_drag::Begin(f.app.get());
-    Check(!f.app->boneSelectionDrag.model,"invalid fixed axis never becomes unrestricted rotation");
-    joint.axis[2]=1; joint.parent=1;
-    bone_selection_drag::Begin(f.app.get());
-    Check(!f.app->boneSelectionDrag.model,"self-parent chain is rejected");
-    for(auto& ring:f.model->undoRings) for(auto& entry:ring.slots) { std::free(entry.bonePose); entry.bonePose=nullptr; }
+    std::int32_t frame = 0; UndoModelEdit(f.Raw(),&frame,pmx?2:0);
+    Check(Near(f.bones[0].rotQuat,saved[0].rotQuat,4) && Near(f.bones[1].rotQuat,saved[1].rotQuat,4),
+          "undo restores the dragged pose");
+    RedoModelEdit(f.Raw(),&frame,pmx?2:0);
+    Check(Near(f.bones[0].rotQuat,edited,4), "redo restores the dragged parent");
+    FreeSelectionUndo(f);
+}
+void SelectionContinuity() {
+    Fixture f(true); SelectionPose(f);
+    // Start from an unrotated chain so the exact screen radius is 60 pixels.
+    f.bones[0].rotQuat[1] = 0; f.bones[0].rotQuat[3] = 1; f.Evaluate();
+    GrabSelection(f);
+    const int x = f.app->MouseX(), y = f.app->MouseY();
+    f.app->boneSelectionDrag.pressTime = GetTickCount();
+    f.app->MouseY() += 1; bone_selection_drag::Update(f.app.get());
+    Check(!f.model->undoDirty, "MMM marker hold distinguishes a quick click from a drag");
+    f.app->boneSelectionDrag.pressTime -= 151;
+    bone_selection_drag::Update(f.app.get()); f.Evaluate();
+    Check(SelectionScreen(f,1)[1] > y+.9f, "one-pixel angular motion is applied after the hold without a spatial deadzone");
+    f.app->MouseY() = y; bone_selection_drag::Update(f.app.get());
+    Check(Length(f.bones[0].rotQuat,3) < .000001, "reversing a tiny drag returns to the initial pose");
+    f.app->MouseX() += 20; bone_selection_drag::Update(f.app.get());
+    Check(Length(f.bones[0].rotQuat,3) < .000001, "radial motion does not seed an artificial IK bend");
+    f.app->MouseX() = x; bone_selection_drag::Update(f.app.get());
+    auto previous = SelectionScreen(f,1);
+    bool continuous = true;
+    for (int i = 1; i <= 360; ++i) {
+        const double angle = i*4*3.141592653589793/360;
+        f.app->MouseX() = 430+static_cast<int>(std::round(60*std::cos(angle)));
+        f.app->MouseY() = 320+static_cast<int>(std::round(60*std::sin(angle)));
+        bone_selection_drag::Update(f.app.get()); f.Evaluate();
+        const auto current = SelectionScreen(f,1);
+        const double delta = PolarDelta(previous,current,{430,320});
+        continuous &= delta > 0 && delta < .06;
+        previous = current;
+    }
+    Check(continuous && Length(f.bones[0].rotQuat,3) < .000001,
+          "two full circles cross the half-turn seam continuously and restore the starting orientation");
+    for (int mode : {2,1,3,0}) {
+        float before[4]; std::memcpy(before,f.bones[0].rotQuat,sizeof(before));
+        f.app->ShiftModifierState() = (mode & 1) ? 3 : 0;
+        f.app->CtrlModifierState() = (mode & 2) ? 3 : 0;
+        bone_selection_drag::Update(f.app.get());
+        Check(Near(f.bones[0].rotQuat,before,4), "changing modifier sensitivity rebases without a pose jump");
+        const int px = f.app->MouseX(), py = f.app->MouseY();
+        f.app->MouseY() += 1;
+        const double angle = PolarDelta({float(px),float(py)},
+            {float(f.app->MouseX()),float(f.app->MouseY())},{430,320});
+        bone_selection_drag::Update(f.app.get());
+        double dot = 0; for (int k = 0; k < 4; ++k) dot += before[k]*double(f.bones[0].rotQuat[k]);
+        const double actual = 2*std::acos(std::clamp(std::abs(dot),0.,1.));
+        const double speed = mode == 1 ? 10 : mode == 2 ? .02 : 1;
+        Check(std::abs(actual-std::abs(angle)*speed) < .0008,
+              "modifier speed matches MMM: Shift x10, Ctrl /50, both normal");
+    }
+    float before[4]; std::memcpy(before,f.bones[0].rotQuat,sizeof(before));
+    f.app->MouseX() = 430; f.app->MouseY() = 320; bone_selection_drag::Update(f.app.get());
+    f.app->MouseX() = 370; bone_selection_drag::Update(f.app.get());
+    Check(Near(f.bones[0].rotQuat,before,4), "crossing the pivot itself does not generate a half-turn snap");
+    FreeSelectionUndo(f);
+}
+void SelectionDragLimits() {
+    Fixture f(true); SelectionPose(f);
+    f.bones[0].rotQuat[1] = 0; f.bones[0].rotQuat[3] = 1;
+    f.bones[0].twistEnable = 1;
+    f.bones[0].ikLimitMin[2] = -.25f; f.bones[0].ikLimitMax[2] = .25f;
+    f.Evaluate(); GrabSelection(f);
+    const auto before = f.bones[0];
+    f.app->MouseY() += 100; bone_selection_drag::Update(f.app.get());
+    Check(std::abs(2*std::atan2(f.bones[0].rotQuat[2],f.bones[0].rotQuat[3])+.25f) < .00001,
+          "screen-clockwise rotation stops at the parent's authored lower angle limit");
+    f.app->MouseY() -= 200; bone_selection_drag::Update(f.app.get());
+    Check(std::abs(2*std::atan2(f.bones[0].rotQuat[2],f.bones[0].rotQuat[3])-.25f) < .00001,
+          "reversing the pointer reaches the opposite authored angle limit");
+    f.app->MouseY() = 320; bone_selection_drag::Update(f.app.get());
+    Check(Near(f.bones[0].rotQuat,before.rotQuat,4) && Near(f.bones[0].trans,before.trans,3) &&
+          f.bones[0].flags == before.flags && Near(f.bones[0].ikLimitMin,before.ikLimitMin,3) &&
+          Near(f.bones[0].ikLimitMax,before.ikLimitMax,3),
+          "returning the pointer restores the pose and leaves authored restrictions byte-identical");
+    bone_selection_drag::End(f.app.get());
+    f.bones[0].flags &= ~0x0002; GrabSelection(f);
+    Check(!f.app->boneSelectionDrag.model, "rotation-locked ancestor cannot become a drag target");
+    f.bones[0].parent = 3; f.Evaluate(); GrabSelection(f);
+    Check(f.app->boneSelectionDrag.target == 3 && f.app->boneSelectionDrag.model,
+          "MMM ancestor search skips a non-rotatable parent");
+    f.bones[0].flags |= 0x0002|mdl::kBoneFlagFixedAxis; f.bones[0].axis[2] = 1;
+    GrabSelection(f);
+    Check(f.app->boneSelectionDrag.target == 3, "MMM ancestor search skips fixed-axis parents without freeing their axes");
+    f.bones[0].flags &= ~mdl::kBoneFlagFixedAxis; f.bones[0].flags &= ~mdl::kBoneFlagVisible;
+    GrabSelection(f);
+    Check(f.app->boneSelectionDrag.target == 3, "MMM ancestor search skips hidden helper parents");
+    f.bones[0].flags |= mdl::kBoneFlagVisible; f.bones[0].parent = -1;
+    f.bones[0].hasRigidBody = 1; f.app->PlaybackPhysicsMode() = 1; GrabSelection(f);
+    Check(!f.app->boneSelectionDrag.model, "physics-controlled parent is not edited");
+    f.bones[0].hasRigidBody = 0;
+    f.bones[1].flags &= ~0x0002; GrabSelection(f);
+    Check(!f.app->boneSelectionDrag.model, "non-rotatable picked marker cannot start a rotation gesture");
+    f.bones[1].flags |= 0x0002|mdl::kBoneFlagMovable; GrabSelection(f);
+    Check(!f.app->boneSelectionDrag.model, "movable controls keep their move tool instead of rotating their parent");
+    f.bones[1].flags &= ~mdl::kBoneFlagMovable; f.bones[0].parent = 2;
+    GrabSelection(f);
+    Check(!f.app->boneSelectionDrag.model, "cyclic ancestry is rejected");
+    FreeSelectionUndo(f);
 }
 
 void PreserveStretch() {
@@ -634,6 +723,7 @@ int main() {
     }
     PreserveStretch();
     SelectionDragLimits();
+    SelectionContinuity();
     std::printf("RESULT profile=%s checks=%u failures=%u windows_created=0 devices_created=0\n",
                 MMD_ORIGINAL_PROFILE ? "mmd932" : "full", checks, failures);
     return failures ? 1 : 0;

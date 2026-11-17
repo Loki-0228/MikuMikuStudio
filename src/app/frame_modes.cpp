@@ -759,6 +759,7 @@ void BeginOrEndViewportToolDrag(MMDApp* app, int operation) {
             }
         }
     } else if (leftState == 2) {
+        bone_selection_drag::Update(app);
         bone_selection_drag::End(app);
         app->PendingTimelineSelectionRow() = TimelineSelectionRow::None;;
         const int viewOperation =

@@ -11,15 +11,18 @@ namespace bone_selection_drag {
 struct State {
     unsigned char *cameraModel = nullptr;
     D3DMATRIX camera{};
+    float cameraPosition[3]{};
     RECT viewport{};
     bool cameraValid = false;
     unsigned char *model = nullptr;
     mdl::BoneRecord *table = nullptr;
-    int frame = 0, indices[2]{-1, -1}, x = 0, y = 0;
+    int frame = 0, picked = -1, target = -1, x = 0, y = 0, modifiers = 0;
+    DWORD pressTime = 0;
     bool undoCaptured = false;
-    mdl::BoneRecord start[2]{};
-    float origin[2][3]{}, tip[3]{}, clip[4]{};
-    D3DMATRIX inverseCamera{};
+    bool haveDirection = false;
+    mdl::BoneRecord start{};
+    float pivot[2]{}, axis[3]{};
+    double angle = 0;
 };
 void CacheCamera(MMDApp *, unsigned char *, const D3DMATRIX &, const D3DMATRIX &, const D3DMATRIX &,
                  const RECT &);

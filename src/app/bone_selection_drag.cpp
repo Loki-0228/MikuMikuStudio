@@ -36,10 +36,6 @@ Vec Vector(const float *m, Vec v) {
     return {m[0] * v.x + m[4] * v.y + m[8] * v.z, m[1] * v.x + m[5] * v.y + m[9] * v.z,
             m[2] * v.x + m[6] * v.y + m[10] * v.z};
 }
-Vec Local(const float *m, Vec v) {
-    return {m[0] * v.x + m[1] * v.y + m[2] * v.z, m[4] * v.x + m[5] * v.y + m[6] * v.z,
-            m[8] * v.x + m[9] * v.y + m[10] * v.z};
-}
 Vec Point(const mdl::BoneRecord &b, const float *p) {
     return Vector(b.matInit, Read(p)) + Read(b.matInit + 12);
 }
@@ -155,116 +151,24 @@ bool Constrain(const mdl::BoneRecord &b, bool pmx, Vec fixed, float *q) {
     d.quatFromMatrix(q, &result);
     Normalize(q);
     // Euler clamping must not turn an oblique fixed axis into a free joint.
-    // Reject that trial; the line search will try a smaller legal rotation.
+    // Reject a constrained result that leaves its authored axis.
     const Vec offAxis = Cross(Read(q), fixed);
     return Dot(offAxis, offAxis) < 1e-10f;
 }
-// Rotate the captured geometry by channel deltas. No hierarchy evaluation or
-// physics update is performed inside the solver, and authored stretch is kept.
-Matrix Delta(const mdl::BoneRecord &b, const float *q) {
-    float before[4];
-    std::memcpy(before, b.rotQuat, sizeof(before));
-    Normalize(before);
-    before[0] = -before[0];
-    before[1] = -before[1];
-    before[2] = -before[2];
-    float delta[4];
-    d3dx::Get().quatMultiply(delta, before, q);
-    Matrix m{};
-    d3dx::Get().matrixRotationQuaternion(&m, delta);
-    return m;
+// Ordinary MMM marker drags rotate an eligible ancestor by the pointer's
+// screen-space polar angle (1.2.9.2, RenderPanel.boneControl_CenterMove,
+// method 0x06001520). Its separate rig IK handles use a different path.
+int Modifiers(MMDApp *app) {
+    const bool shift = app->ShiftModifierState() == 3;
+    const bool ctrl = app->CtrlModifierState() == 3;
+    return shift == ctrl ? 0 : shift ? 1 : 2;
 }
-Vec Apply(const mdl::BoneRecord &b, const Matrix &delta, Vec v) {
-    return Vector(b.matWorld, Vector(&delta.m[0][0], Local(b.matWorld, v)));
+bool Fixed(const mdl::BoneRecord &b) {
+    return (b.flags & mdl::kBoneFlagFixedAxis) || b.type == mdl::BoneType::FixedAxis;
 }
-Vec Tip(const State &s, const float q[2][4]) {
-    const Vec root = Read(s.origin[0]), joint = Read(s.origin[1]);
-    Vec end = joint + Apply(s.start[1], Delta(s.start[1], q[1]), Read(s.tip) - joint);
-    return root + Apply(s.start[0], Delta(s.start[0], q[0]), end - root);
-}
-float Error(const State &s, const float q[2][4], Vec target) {
-    const Vec e = Tip(s, q) - target;
-    return Dot(e, e);
-}
-void Solve(MMDApp *app, Vec target, float q[2][4]) {
-    const State &s = app->boneSelectionDrag;
-    const bool pmx = mdl::Mdl(s.model)->physicsMode == 2;
-    Vec fixed[2]{};
-    bool editable[2]{};
-    for (int j = 0; j < 2; ++j) {
-        std::memcpy(q[j], s.start[j].rotQuat, sizeof(q[j]));
-        editable[j] = Editable(app, s.model, s.table[s.indices[j]]);
-        fixed[j] = FixedAxis(s.start[j], pmx, s.table, mdl::Mdl(s.model)->boneCount);
-    }
-    // A tiny paired bend escapes the straight-chain singularity for inward
-    // drags. Try both signs and retain it only when the endpoint improves.
-    float best = Error(s, q, target);
-    for (int sign : {-1, 1}) {
-        float seed[2][4];
-        std::memcpy(seed, q, sizeof(seed));
-        const Vec reach = Read(s.tip) - Read(s.origin[0]);
-        Vec bend = Unit(Cross(reach, target - Read(s.tip)));
-        if (Dot(bend, bend) == 0)
-            bend = Unit(Cross(reach, Vec{0, 0, 1}));
-        if (Dot(bend, bend) == 0)
-            bend = Unit(Cross(reach, Vec{0, 1, 0}));
-        for (int j = 0; j < 2; ++j)
-            if (editable[j]) {
-                Vec axis =
-                    Dot(fixed[j], fixed[j]) > 0 ? fixed[j] : Unit(Local(s.start[j].matWorld, bend));
-                Rotate(seed[j], axis, sign * (j ? .12f : -.06f));
-                if (!Constrain(s.start[j], pmx, fixed[j], seed[j]))
-                    std::memcpy(seed[j], q[j], sizeof(seed[j]));
-            }
-        const float error = Error(s, seed, target);
-        if (error < best) {
-            std::memcpy(q, seed, sizeof(seed));
-            best = error;
-        }
-    }
-    for (int iteration = 0; iteration < 192 && best > 1e-10f; ++iteration) {
-        const float previous = best;
-        for (int j = 1; j >= 0; --j) {
-            if (!editable[j])
-                continue;
-            const Matrix parentDelta = Delta(s.start[0], q[0]);
-            const Vec root = Read(s.origin[0]);
-            const Vec pivot =
-                j ? root + Apply(s.start[0], parentDelta, Read(s.origin[1]) - root) : root;
-            Vec a = Tip(s, q) - pivot, b = target - pivot;
-            // Undo the parent's proposed rotation before entering the child's
-            // captured parent frame. This is essential at rotated ancestors.
-            if (j) {
-                Matrix inverse{};
-                d3dx::Get().inverse(&inverse, nullptr, &parentDelta);
-                a = Apply(s.start[0], inverse, a);
-                b = Apply(s.start[0], inverse, b);
-            }
-            a = Local(s.start[j].matWorld, a);
-            b = Local(s.start[j].matWorld, b);
-            Vec axis = Dot(fixed[j], fixed[j]) > 0 ? fixed[j] : Unit(Cross(a, b));
-            if (Dot(axis, axis) == 0)
-                continue;
-            a = a - axis * Dot(a, axis);
-            b = b - axis * Dot(b, axis);
-            float angle = std::clamp(std::atan2(Dot(axis, Cross(a, b)), Dot(a, b)), -.35f, .35f);
-            for (int trial = 0; trial < 8; ++trial, angle *= .5f) {
-                float candidate[2][4];
-                std::memcpy(candidate, q, sizeof(candidate));
-                Rotate(candidate[j], axis, angle);
-                if (!Constrain(s.start[j], pmx, fixed[j], candidate[j]))
-                    continue;
-                const float error = Error(s, candidate, target);
-                if (std::isfinite(error) && error < best) {
-                    std::memcpy(q, candidate, sizeof(candidate));
-                    best = error;
-                    break;
-                }
-            }
-        }
-        if (previous - best < 1e-12f)
-            break;
-    }
+bool Movable(const mdl::BoneRecord &b, bool pmx) {
+    return pmx ? (b.flags & mdl::kBoneFlagMovable) != 0
+               : b.type == mdl::BoneType::Move || b.type == mdl::BoneType::Ik;
 }
 } // namespace
 
@@ -275,11 +179,14 @@ void CacheCamera(MMDApp *app, unsigned char *model, const D3DMATRIX &world, cons
     s.cameraValid = false;
     if (!d.Load())
         return;
-    Matrix tmp{}, result{};
-    d.multiply(&tmp, reinterpret_cast<const Matrix *>(&world),
+    Matrix worldView{}, result{}, inverse{};
+    d.multiply(&worldView, reinterpret_cast<const Matrix *>(&world),
                reinterpret_cast<const Matrix *>(&view));
-    d.multiply(&result, &tmp, reinterpret_cast<const Matrix *>(&projection));
+    if (!d.inverse(&inverse, nullptr, &worldView))
+        return;
+    d.multiply(&result, &worldView, reinterpret_cast<const Matrix *>(&projection));
     std::memcpy(&s.camera, &result, sizeof(result));
+    Write(s.cameraPosition, Read(inverse.m[3]));
     s.cameraModel = model;
     s.viewport = viewport;
     s.cameraValid = true;
@@ -297,51 +204,60 @@ void Begin(MMDApp *app) {
     const int index = record->selectedBone, count = record->boneCount;
     if (!bones || !record->boneSelection || index < 0 || index >= count)
         return;
-    const auto &bone = bones[index];
-    const int parent = bone.parent;
-    if (parent < 0 || parent >= count || parent == index || bones[parent].parent == index)
+    const bool pmx = record->physicsMode == 2;
+    // This gesture is for rotation-only markers. Translation controls retain
+    // their existing move tool and must never rotate an ancestor by accident.
+    if (Movable(bones[index], pmx) || !Editable(app, model, bones[index]))
         return;
-    if (!Editable(app, model, bone) && !Editable(app, model, bones[parent]))
-        return;
-    Vec tip{};
-    if (record->physicsMode == 2 && !(bone.flags & mdl::kBoneFlagTailIsBone))
-        tip = Point(bone, bone.tailOffset);
-    else if (bone.tailBone >= 0 && bone.tailBone < count && bone.tailBone != index &&
-             (record->physicsMode == 2 || bone.tailBone != 0))
-        tip = Point(bones[bone.tailBone], bones[bone.tailBone].position);
-    else
-        return;
-    const Vec joint = Point(bone, bone.position),
-              root = Point(bones[parent], bones[parent].position);
-    if (Dot(tip - joint, tip - joint) < 1e-10f || Dot(joint - root, joint - root) < 1e-10f)
-        return;
-    Matrix inverse{};
-    if (!d3dx::Get().inverse(&inverse, nullptr, reinterpret_cast<const Matrix *>(&s.camera)))
-        return;
-    const float p[4]{tip.x, tip.y, tip.z, 1};
-    const float *m = reinterpret_cast<const float *>(&s.camera);
-    for (int i = 0; i < 4; ++i) {
-        s.clip[i] = p[0] * m[i] + p[1] * m[4 + i] + p[2] * m[8 + i] + m[12 + i];
-        if (!std::isfinite(s.clip[i]))
+    int target = -1, parent = bones[index].parent, depth = 0;
+    while (parent >= 0) {
+        if (parent >= count || parent == index || ++depth >= count)
             return;
+        const auto &b = bones[parent];
+        if (target < 0 && (b.flags & mdl::kBoneFlagVisible) && !Fixed(b) &&
+            Editable(app, model, b))
+            target = parent;
+        parent = b.parent;
     }
-    if (s.clip[3] <= 1e-6f || s.viewport.right <= s.viewport.left ||
+    if (target < 0 || s.viewport.right <= s.viewport.left ||
         s.viewport.bottom <= s.viewport.top)
         return;
+    const Vec origin = Point(bones[target], bones[target].position);
+    float clip[4]{};
+    const float *m = reinterpret_cast<const float *>(&s.camera);
+    for (int i = 0; i < 4; ++i) {
+        clip[i] = origin.x * m[i] + origin.y * m[4 + i] + origin.z * m[8 + i] + m[12 + i];
+        if (!std::isfinite(clip[i]))
+            return;
+    }
+    if (clip[3] <= 1e-6f)
+        return;
+    // Use the complete inverse parent basis, including external parenting.
+    // A transpose is not an inverse when the parent has authored stretch.
+    Matrix inverseParent{};
+    if (!d3dx::Get().inverse(&inverseParent, nullptr,
+                            reinterpret_cast<const Matrix *>(bones[target].matWorld)))
+        return;
+    const Vec axis = Unit(Vector(&inverseParent.m[0][0], Read(s.cameraPosition) - origin));
+    if (!std::isfinite(Dot(axis, axis)) || Dot(axis, axis) < .5f)
+        return;
+    s.pivot[0] = s.viewport.left + (1 + clip[0] / clip[3]) * .5f * (s.viewport.right - s.viewport.left);
+    s.pivot[1] = s.viewport.top + (1 - clip[1] / clip[3]) * .5f * (s.viewport.bottom - s.viewport.top);
+    Write(s.axis, axis);
     s.model = model;
     s.table = bones;
     s.frame = app->CurrentFrame();
-    s.indices[0] = parent;
-    s.indices[1] = index;
-    s.start[0] = bones[parent];
-    s.start[1] = bone;
-    Write(s.origin[0], root);
-    Write(s.origin[1], joint);
-    Write(s.tip, tip);
+    s.picked = index;
+    s.target = target;
+    s.start = bones[target];
     s.x = app->MouseX();
     s.y = app->MouseY();
+    s.angle = 0;
+    s.modifiers = Modifiers(app);
+    s.pressTime = GetTickCount();
     s.undoCaptured = false;
-    std::memcpy(&s.inverseCamera, &inverse, sizeof(inverse));
+    const double dx = s.x - s.pivot[0], dy = s.y - s.pivot[1];
+    s.haveDirection = dx * dx + dy * dy >= 4;
 }
 void Update(MMDApp *app) {
     auto &s = app->boneSelectionDrag;
@@ -349,58 +265,71 @@ void Update(MMDApp *app) {
         return;
     if (app->SelectedModel() != s.model || app->CurrentFrame() != s.frame ||
         app->PlaybackActive() || app->EditMode() != ViewportEditMode::Bone ||
-        mdl::Bones(s.model) != s.table || mdl::Mdl(s.model)->selectedBone != s.indices[1] ||
-        s.indices[0] >= static_cast<int>(mdl::Mdl(s.model)->boneCount) ||
-        s.indices[1] >= static_cast<int>(mdl::Mdl(s.model)->boneCount)) {
+        mdl::Bones(s.model) != s.table || mdl::Mdl(s.model)->selectedBone != s.picked ||
+        s.target >= static_cast<int>(mdl::Mdl(s.model)->boneCount) ||
+        s.picked >= static_cast<int>(mdl::Mdl(s.model)->boneCount) ||
+        !Editable(app, s.model, s.table[s.target]) || Fixed(s.table[s.target])) {
         End(app);
         return;
     }
-    const int dx = app->MouseX() - s.x, dy = app->MouseY() - s.y;
-    if (!s.undoCaptured && std::abs(dx) < 3 && std::abs(dy) < 3)
+    // MMM distinguishes a click from a marker drag with a 150 ms hold.
+    // Once active, even a one-pixel angular move is applied without a deadzone.
+    if (GetTickCount() - s.pressTime <= 150)
         return;
-    float clip[4];
-    std::memcpy(clip, s.clip, sizeof(clip));
-    clip[0] += 2.f * dx / (s.viewport.right - s.viewport.left) * clip[3];
-    clip[1] -= 2.f * dy / (s.viewport.bottom - s.viewport.top) * clip[3];
-    const float *m = reinterpret_cast<const float *>(&s.inverseCamera);
-    float target[4]{};
-    for (int i = 0; i < 4; ++i)
-        for (int k = 0; k < 4; ++k)
-            target[i] += clip[k] * m[4 * k + i];
-    if (!std::isfinite(target[3]) || std::abs(target[3]) < 1e-8f)
+    const int x = app->MouseX(), y = app->MouseY(), modifiers = Modifiers(app);
+    const double dx = x - s.pivot[0], dy = y - s.pivot[1];
+    const bool direction = dx * dx + dy * dy >= 4;
+    if (modifiers != s.modifiers || !direction || !s.haveDirection) {
+        // Rebase at modifier transitions or a degenerate pivot crossing, so
+        // changing sensitivity or resuming a direction cannot jump the pose.
+        std::memcpy(s.start.rotQuat, s.table[s.target].rotQuat, sizeof(s.start.rotQuat));
+        s.angle = 0;
+        s.modifiers = modifiers;
+        s.x = x;
+        s.y = y;
+        s.haveDirection = direction;
         return;
-    Vec point = Read(target) * (1 / target[3]);
-    if (!std::isfinite(Dot(point, point)))
+    }
+    const double px = s.x - s.pivot[0], py = s.y - s.pivot[1];
+    // Signed increments unwrap the +/-pi boundary without changing the
+    // reference's one-to-one angular response or accumulating pose error.
+    const double delta = std::atan2(px * dy - py * dx, px * dx + py * dy);
+    s.x = x;
+    s.y = y;
+    if (delta == 0)
         return;
-    float q[2][4];
-    Solve(app, point, q);
+    s.angle += delta;
+    float q[4];
+    std::memcpy(q, s.start.rotQuat, sizeof(q));
+    const float speed = modifiers == 1 ? 10.f : modifiers == 2 ? .02f : 1.f;
+    Rotate(q, Read(s.axis), static_cast<float>(s.angle * speed));
+    const bool pmx = mdl::Mdl(s.model)->physicsMode == 2;
+    if (!Constrain(s.table[s.target], pmx,
+                   FixedAxis(s.table[s.target], pmx, s.table, mdl::Mdl(s.model)->boneCount), q))
+        return;
+    auto &bone = s.table[s.target];
     bool changed = false;
-    for (int j = 0; j < 2; ++j)
-        for (int k = 0; k < 4; ++k)
-            changed |= std::abs(q[j][k] - s.table[s.indices[j]].rotQuat[k]) > 1e-7f;
+    for (int k = 0; k < 4; ++k)
+        changed |= std::abs(q[k] - bone.rotQuat[k]) > 1e-7f;
     if (!changed)
         return;
     auto *record = mdl::Mdl(s.model);
     if (!s.undoCaptured) {
-        const auto selectedParent = record->boneSelection[s.indices[0]];
-        record->boneSelection[s.indices[0]] = 1;
+        const auto selected = record->boneSelection[s.target];
+        record->boneSelection[s.target] = 1;
         PushBoneEditUndo(app);
-        record->boneSelection[s.indices[0]] = selectedParent;
+        record->boneSelection[s.target] = selected;
         s.undoCaptured = true;
     }
-    for (int j = 0; j < 2; ++j) {
-        if (std::memcmp(q[j], s.table[s.indices[j]].rotQuat, sizeof(q[j])) == 0)
-            continue;
-        std::memcpy(s.table[s.indices[j]].rotQuat, q[j], sizeof(q[j]));
-        if (record->bonePhysicsState)
-            record->bonePhysicsState[s.indices[j]] = 1;
-        // Registration saves selected channels. Include a parent only after
-        // it actually moved, so registering the pose retains the whole edit.
-        if (!record->boneSelection[s.indices[j]]) {
-            record->boneSelection[s.indices[j]] = 1;
-            if (app->Renderer() && app->PanelDC())
-                PostLanguageSweep(app);
-        }
+    std::memcpy(bone.rotQuat, q, sizeof(q));
+    if (record->bonePhysicsState)
+        record->bonePhysicsState[s.target] = 1;
+    // Registration saves selected channels, including the indirectly edited
+    // ancestor. Keep the picked marker active throughout this gesture.
+    if (!record->boneSelection[s.target]) {
+        record->boneSelection[s.target] = 1;
+        if (app->Renderer() && app->PanelDC())
+            PostLanguageSweep(app);
     }
     app->SceneModified() = 1;
     app->state.messageSeen = 1;

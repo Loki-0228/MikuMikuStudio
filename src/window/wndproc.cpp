@@ -448,6 +448,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         return 0;
     case WM_LBUTTONDBLCLK:
         LatchPressPosition(s, lParam);
+        SetCapture(hwnd);
         // The window class sets CS_DBLCLKS, so a second click within the double-click
         // time is delivered as this message, never as WM_LBUTTONDOWN.
         // The coordinate strip is a toggle and must handle both clicks;
