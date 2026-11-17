@@ -262,13 +262,16 @@ double AdvanceFixedPhysics(MMDApp* app, unsigned char selActive, double target, 
     }
     if (needsCheckpoint) clock.samples->Checkpoint(*app, clock.Completed(rate));
     if (cached) {
-        // Show the newest completed pose when the budget expires. Waiting for
-        // the moving target can starve presentation while the solver catches up.
-        const double sample = bounded ? target : (std::min)(target, clock.Completed(rate));
+        // Sample the available rigid-body poses independently of the real-time
+        // cursor. PlaybackPoseAdvance still evaluates the motion at the target.
+        const double completed = clock.Completed(rate);
+        const double sample = bounded ? target : (std::min)(target, completed);
         clock.visualSampleReady = clock.samples->Apply(*app, sample);
-        return clock.visualSampleReady ? sample : previous;
+        if (!clock.visualSampleReady && !bounded && sample != completed)
+            clock.visualSampleReady = clock.samples->Apply(*app, completed);
+        return clock.visualSampleReady ? target : previous;
     }
-    return clock.Due(target, rate) ? Cursor(app) : target;
+    return (bounded || app->FrameStepPlayback()) && clock.Due(target, rate) ? Cursor(app) : target;
 }
 }
 

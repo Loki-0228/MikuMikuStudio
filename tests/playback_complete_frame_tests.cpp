@@ -114,7 +114,7 @@ int wmain(int argc, wchar_t** argv) {
     }
     Check(changed > 1000 && samples >= 1200, "reported interval has intermediate moving poses above 60 Hz");
     // Jump farther than one pump can simulate even if it reaches the step
-    // limit before the time budget. The current pose must keep advancing.
+    // limit before the time budget. The motion must follow the playback clock.
     auto& clock = app->PlaybackPhysicsClock();
     const auto previousStep = clock.step;
     const auto presented = app->frameRate.presentedFrames;
@@ -122,8 +122,9 @@ int wmain(int argc, wchar_t** argv) {
     app->TimeNowLow() = 300000; app->MessageSeen() = 10;
     FrameDriver(app.get());
     Check(clock.step > previousStep && clock.Due(200, 60), "solver advances while the target remains pending");
-    Check(clock.visualSampleReady && app->PlaybackCursorSeconds() == clock.Completed(60),
-          "the displayed pose uses the newest completed physics time");
+    Check(clock.visualSampleReady && clock.samples->Covers(clock.Completed(60)),
+          "the newest completed physics sample remains available");
+    Check(app->PlaybackCursorSeconds() == 200, "the playback cursor keeps pace with wall time");
     Check(app->frameRate.presentedFrames > presented, "physics backlog does not block presentation");
     std::printf("PASS frames=600..660 samples=%u changed=%u held=%u bones=%u rigids=%u\n",
         samples, changed, held, model.boneCount, model.rigidCount);
