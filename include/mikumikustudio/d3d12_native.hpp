@@ -10,5 +10,6 @@ void ShutdownD3D12Native();
 const char* D3D12NativeStatus();
 bool WaitD3D12Native();
 // Explicit test-only readback, never called by the production frame loop.
+// Saves the scene and a separate <capturePath>.hud.bmp final display capture.
 bool ValidateD3D12Native(const wchar_t* capturePath);
 }

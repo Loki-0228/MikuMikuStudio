@@ -194,6 +194,7 @@ struct Options {
     bool lightGiven = false;
     float light[3]{};
     int lightLevel = -1;
+    int previewScale = 0;
     int fineShadow = -1;
     bool fixedModelShadows = true;
     int adaptiveShadow = -1;
@@ -352,6 +353,10 @@ int ParseOptions(int argc, wchar_t** argv, Options& options) {
             if (wcscmp(arg, L"--antialias") == 0) options.antialias = int(value);
             else if (wcscmp(arg, L"--outlines") == 0) options.outlines = int(value);
             else options.sortEnabled = int(value);
+        } else if (wcscmp(arg, L"--preview-scale") == 0) {
+            long scale = 0;
+            if (!ParseLong(value(arg), scale) || scale < 25 || scale > 200) return kExitUsage;
+            options.previewScale = static_cast<int>(scale);
         } else if (wcscmp(arg, L"--light-level") == 0) {
             long level = -1;
             if (!ParseLong(value(arg), level) || level < 0 || level > 255) return kExitUsage;
@@ -1377,6 +1382,10 @@ int wmain(int argc, wchar_t** argv) {
         app->SelfShadowMode() = options.selfShadowMode;
     };
     installSelfShadow();
+    if (options.previewScale) {
+        app->viewportRender.automatic = false;
+        app->viewportRender.percent = options.previewScale;
+    }
     if (options.lightLevel >= 0) {
         for (const int id : {panel::kLightColorSliderR, panel::kLightColorSliderG,
                              panel::kLightColorSliderB}) {

@@ -45,6 +45,7 @@
 #include "d3d12_native_shaders.hpp"
 #include "ground_geometry.hpp"
 #include "model_toon.hpp"
+#include "mikumikustudio/adaptive_shadow.hpp"
 #include "mikumikustudio/antialias.hpp"
 
 namespace mikumikustudio {
@@ -105,9 +106,9 @@ struct Native {
     ComPtr<ID3D12PipelineState> sortPso;
     ComPtr<ID3D12Fence> fence;
     HANDLE event=nullptr;UINT64 sequence=0;
-    unsigned width=0,height=0,rtvStep=0,srvStep=0;
+    unsigned width=0,height=0,displayWidth=0,displayHeight=0,rtvStep=0,srvStep=0;
     struct Frame {
-        ComPtr<ID3D12Resource> color,depth,multisampleColor,resolvedDepth,sourceIndices,indices,constants,capture,sortKeys;
+        ComPtr<ID3D12Resource> display,displayCapture,color,depth,multisampleColor,resolvedDepth,sourceIndices,indices,constants,capture,sortKeys;
         ComPtr<ID3D12CommandAllocator> allocator;
         ComPtr<ID3D12GraphicsCommandList> list;
         ComPtr<ID3D12GraphicsCommandList> effectList, presentList;
@@ -131,7 +132,8 @@ struct Native {
     std::map<IDirect3DTexture9*,Texture> textures;
     struct Draw {
         unsigned first,count,textureSlot;bool alpha,edge,twoSided,additive;
-        float materialAmbient[4],emissive[4],specular[4];unsigned sphereMode;
+        float materialAmbient[4],emissive[4],specular[4],toonColor[4];unsigned sphereMode;
+        bool castsShadow, receivesShadow, shadowTwoSided;
     };
     GpuModelInput packed,one;
     std::vector<unsigned> indices;
@@ -149,7 +151,10 @@ struct Native {
     struct Constants {
         float wvp[16],wv[16],light[4],lightColor[4],materialAmbient[4],emissive[4],specular[4];
         float outlineViewport[4],flags[4],previousWvp[16],motionWvp[16],previousWv[16];
+        float shadowProjection[16], shadowToNative[16], toonColor[4], lightSpecular[4], lighting[4];
     };
+    static constexpr unsigned constantStride = (sizeof(Constants) + 255) & ~255u;
+    static_assert(sizeof(Constants) == 608);
     ~Native() {
         try {WaitAll();}catch(...){}
         if (pluginUsed) plugins::RetireDx12Viewport(generation);
@@ -188,6 +193,8 @@ struct Native {
         Check12(Device()->CreateRootSignature(0,code->GetBufferPointer(),code->GetBufferSize(),IID_PPV_ARGS(&root)),"native root");
     }
 #include "d3d12_native_aa.inc"
+#include "d3d12_native_shadow.inc"
+#include "d3d12_native_hud.inc"
     void Initialize(HWND parent,bool validation) {
         captureEnabled=validation;
         // The preview runs on this run's actual main-render adapter (the
@@ -211,8 +218,8 @@ struct Native {
             static_cast<unsigned>(features.RaytracingTier), options);
         Check12(Device()->CreateFence(0,D3D12_FENCE_FLAG_NONE,IID_PPV_ARGS(&fence)),"native fence");
         event=CreateEventW(nullptr,FALSE,FALSE,nullptr);if(!event)throw std::runtime_error("native event");
-        // Own the full presentation area so letterbox bars get an opaque
-        // background. Keep the swap chain scoped to the scene rectangle.
+        // Present the completed scene and display-pixel HUD across the full
+        // frame, including letterbox margins used by the operation controls.
         WNDCLASSW wc{};
         wc.lpfnWndProc=NativeWindow;
         wc.hInstance=GetModuleHandleW(nullptr);
@@ -233,14 +240,14 @@ struct Native {
         sd.SampleDesc.Count=1;sd.BufferUsage=DXGI_USAGE_RENDER_TARGET_OUTPUT;sd.BufferCount=3;sd.SwapEffect=DXGI_SWAP_EFFECT_FLIP_DISCARD;
         ComPtr<IDXGISwapChain1> first;Check12(factory->CreateSwapChainForHwnd(skin.Queue(),window,&sd,nullptr,nullptr,&first),"native swapchain");
         Check12(first.As(&swap),"native swapchain3");factory->MakeWindowAssociation(window,DXGI_MWA_NO_ALT_ENTER);
-        D3D12_DESCRIPTOR_HEAP_DESC hd{};hd.Type=D3D12_DESCRIPTOR_HEAP_TYPE_RTV;hd.NumDescriptors=6;
+        D3D12_DESCRIPTOR_HEAP_DESC hd{};hd.Type=D3D12_DESCRIPTOR_HEAP_TYPE_RTV;hd.NumDescriptors=9;
         Check12(Device()->CreateDescriptorHeap(&hd,IID_PPV_ARGS(&rtvs)),"native RTV heap");
         hd.Type=D3D12_DESCRIPTOR_HEAP_TYPE_DSV;Check12(Device()->CreateDescriptorHeap(&hd,IID_PPV_ARGS(&dsvs)),"native DSV heap");
-        hd.Type=D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;hd.NumDescriptors=30000*3;hd.Flags=D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
+        hd.Type=D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;hd.NumDescriptors=30000*3+12;hd.Flags=D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
         Check12(Device()->CreateDescriptorHeap(&hd,IID_PPV_ARGS(&srvs)),"native SRV heap");
         rtvStep=Device()->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
         srvStep=Device()->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
-        D3D12_ROOT_PARAMETER rp[4]{};rp[0].ParameterType=D3D12_ROOT_PARAMETER_TYPE_SRV;
+        D3D12_ROOT_PARAMETER rp[6]{};rp[0].ParameterType=D3D12_ROOT_PARAMETER_TYPE_SRV;
         rp[1].ParameterType=D3D12_ROOT_PARAMETER_TYPE_CBV;
         D3D12_DESCRIPTOR_RANGE range{D3D12_DESCRIPTOR_RANGE_TYPE_SRV,3,1,0,0};
         rp[2].ParameterType=D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;rp[2].DescriptorTable={1,&range};
@@ -249,7 +256,10 @@ struct Native {
             s.AddressU=s.AddressV=s.AddressW=i?D3D12_TEXTURE_ADDRESS_MODE_CLAMP:D3D12_TEXTURE_ADDRESS_MODE_WRAP;
             s.MaxLOD=D3D12_FLOAT32_MAX;s.ComparisonFunc=D3D12_COMPARISON_FUNC_ALWAYS;s.MaxAnisotropy=1;s.ShaderRegister=i;}
         rp[3].ParameterType=D3D12_ROOT_PARAMETER_TYPE_SRV;rp[3].Descriptor.ShaderRegister=4;
-        Root(rp,4,drawRoot,samplers,2);
+        D3D12_DESCRIPTOR_RANGE shadowRange{D3D12_DESCRIPTOR_RANGE_TYPE_SRV,1,5,0,0};
+        rp[4].ParameterType=D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;rp[4].DescriptorTable={1,&shadowRange};
+        rp[5].ParameterType=D3D12_ROOT_PARAMETER_TYPE_SRV;rp[5].Descriptor.ShaderRegister=6;
+        Root(rp,6,drawRoot,samplers,2);
         auto vs=Compile(kNativeShader,"vs","vs_5_1"),ps=Compile(kNativeShader,"ps","ps_5_1");
         D3D12_GRAPHICS_PIPELINE_STATE_DESC p{};p.pRootSignature=drawRoot.Get();
         p.VS={vs->GetBufferPointer(),vs->GetBufferSize()};p.PS={ps->GetBufferPointer(),ps->GetBufferSize()};
@@ -321,8 +331,8 @@ struct Native {
         const auto size=viewport_render_scale::PreviewSize(app,app->viewportRender.automatic,app->viewportRender.percent);
         const unsigned w=std::max(1u,size.width),h=std::max(1u,size.height);
         if(!EqualRect(&frame,&windowFrame)||!EqualRect(&rect,&windowScene)){
-            if(!SetWindowPos(window,HWND_TOP,rect.left,rect.top,
-                rect.right-rect.left,rect.bottom-rect.top,SWP_NOACTIVATE|SWP_SHOWWINDOW) ||
+            if(!SetWindowPos(window,HWND_TOP,frame.left,frame.top,
+                frame.right-frame.left,frame.bottom-frame.top,SWP_NOACTIVATE|SWP_SHOWWINDOW) ||
                 !SetWindowPos(presentationWindow,window,frame.left,frame.top,
                 frame.right-frame.left,frame.bottom-frame.top,SWP_NOACTIVATE|SWP_SHOWWINDOW))
                 throw std::runtime_error("native viewport placement");
@@ -342,12 +352,23 @@ struct Native {
         }
         sampleIndex=samples>=8?3:samples>=4?2:samples>=2?1:0;
         while(sampleIndex&&!drawPso[sampleIndex*12])--sampleIndex;
-        if(w==width&&h==height&&sampleIndex==allocatedSampleIndex)return;WaitAll();
+        const unsigned dw=unsigned(frame.right-frame.left),dh=unsigned(frame.bottom-frame.top);
+        if(w==width&&h==height&&dw==displayWidth&&dh==displayHeight&&sampleIndex==allocatedSampleIndex)return;WaitAll();
         allocatedSampleIndex=sampleIndex;
         aaSamples=0;
-        for(auto& f:frames){f.ClearRetained();f.color.Reset();f.depth.Reset();f.multisampleColor.Reset();f.resolvedDepth.Reset();}
-        Check12(swap->ResizeBuffers(3,w,h,DXGI_FORMAT_B8G8R8A8_UNORM,0),"native resize");width=w;height=h;
-        for(unsigned i=0;i<3;++i){auto& f=frames[i];Check12(swap->GetBuffer(i,IID_PPV_ARGS(&f.color)),"native backbuffer");
+        for(auto& f:frames){f.ClearRetained();f.display.Reset();f.color.Reset();f.depth.Reset();f.multisampleColor.Reset();f.resolvedDepth.Reset();}
+        Check12(swap->ResizeBuffers(3,dw,dh,DXGI_FORMAT_B8G8R8A8_UNORM,0),"native resize");
+        width=w;height=h;displayWidth=dw;displayHeight=dh;
+        for(unsigned i=0;i<3;++i){auto& f=frames[i];Check12(swap->GetBuffer(i,IID_PPV_ARGS(&f.display)),"native backbuffer");
+            D3D12_HEAP_PROPERTIES colorHeap{};colorHeap.Type=D3D12_HEAP_TYPE_DEFAULT;
+            D3D12_RESOURCE_DESC colorDesc{};colorDesc.Dimension=D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+            colorDesc.Width=w;colorDesc.Height=h;colorDesc.DepthOrArraySize=colorDesc.MipLevels=1;
+            colorDesc.Format=DXGI_FORMAT_B8G8R8A8_UNORM;colorDesc.SampleDesc.Count=1;
+            colorDesc.Flags=D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+            Check12(Device()->CreateCommittedResource(&colorHeap,D3D12_HEAP_FLAG_NONE,&colorDesc,D3D12_RESOURCE_STATE_COMMON,
+                nullptr,IID_PPV_ARGS(&f.color)),"native scene color");
+            auto displayRtv=rtvs->GetCPUDescriptorHandleForHeapStart();displayRtv.ptr+=(i+6)*rtvStep;
+            Device()->CreateRenderTargetView(f.display.Get(),nullptr,displayRtv);
             auto rtv=rtvs->GetCPUDescriptorHandleForHeapStart();rtv.ptr+=i*rtvStep;Device()->CreateRenderTargetView(f.color.Get(),nullptr,rtv);
             D3D12_HEAP_PROPERTIES hp{};hp.Type=D3D12_HEAP_TYPE_DEFAULT;D3D12_RESOURCE_DESC d{};
             d.Dimension=D3D12_RESOURCE_DIMENSION_TEXTURE2D;d.Width=w;d.Height=h;d.DepthOrArraySize=1;d.MipLevels=1;
@@ -511,6 +532,15 @@ struct Native {
                 std::copy_n(mat.ambient, 3, draw.emissive);
                 std::copy_n(mat.specular, 3, draw.specular);
                 draw.specular[3]=mat.specularPower;
+                ResolveModelToonColor(app,app->Renderer(),m,mat,draw.toonColor);
+                if(pmx) {
+                    const auto& add=mdl::MaterialMorphAdd(model)[i].channels;
+                    const auto& mul=mdl::MaterialMorphMul(model)[i].channels;
+                    for(unsigned c=0;c<3;++c)draw.toonColor[c]=draw.toonColor[c]*mul.toonTint[c]+add.toonTint[c];
+                }
+                draw.castsShadow=mat.diffuse[3]!=0.9800000190734863f && (!pmx || ((mat.flags&4) && !(mat.flags&0x40)));
+                draw.receivesShadow=!pmx || (mat.flags&8);
+                draw.shadowTwoSided=pmx?(mat.flags&1)!=0:mat.doubleSided!=0;
                 draw.edge=drawOutlines && m.edgeScale>0 && m.postLoadFlag2==0 &&
                     mat.doubleSided!=0 && m.displayState==0 && (!pmx || !(mat.flags & 0xC0));
                 draw.twoSided=(!pmx&&draw.materialAmbient[3]<1)||(pmx&&(mat.flags&1));draw.additive=m.postLoadFlag2!=0;
@@ -594,6 +624,7 @@ struct Native {
         Check12(f.allocator->Reset(),"native allocator reset");Check12(f.list->Reset(f.allocator.Get(),nullptr),"native list reset");
         Gather(app,world,f,slot);
         AaPrepare(app,f);
+        PrepareHud(app,f,slot);
         const bool outlines = std::any_of(draws.begin(), draws.end(), [](const Draw& draw) { return draw.edge; });
         const auto frameDelta=static_cast<long long>(app->CurrentFrame())-aaFrame;
         if(aaSamples&&(aaLastSlot==slot || frameDelta<0 || (frameDelta>8&&!app->PlaybackActive()) ||
@@ -616,6 +647,11 @@ struct Native {
             const auto state=sorting?SortTransparent(f,ticket,wv):D3D12_RESOURCE_STATE_COPY_DEST;
             auto b=Barrier(f.indices.Get(),state,kSceneIndices);f.list->ResourceBarrier(1,&b);f.indicesReady=true;
         }
+        const bool selfShadow=(app->PlaybackActive() || app->UsesViewportTool()) &&
+            app->state.selfShadowEnabled && app->SelfShadowMode()>0;
+        const int shadowMode=selfShadow?app->SelfShadowMode():0;
+        if(lastShadowMode!=shadowMode){aaSamples=0;lastShadowMode=shadowMode;}
+        PrepareShadow(app,f,slot,ticket,geometry && selfShadow);
         auto& aa=aaFrames[slot];
         auto& previous=aaFrames[aaSamples?aaLastSlot:slot];
         const bool motionValid=aaEnabled&&aaSamples&&geometry&&previous.vertexCount==ticket.count&&previous.vertices;
@@ -654,18 +690,25 @@ struct Native {
             f.list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_LINELIST);
             f.list->DrawInstanced(static_cast<UINT>(kGroundGrid.size()),1,0,0);
         }
-        if(geometry){std::vector<unsigned char> constants(draws.size()*2*512);Constants value{};memcpy(value.wvp,&wvp,64);memcpy(value.wv,&wv,64);
+        if(geometry){std::vector<unsigned char> constants(draws.size()*2*constantStride);Constants value{};memcpy(value.wvp,&wvp,64);memcpy(value.wv,&wv,64);
             std::copy_n(app->LightDirection(), 3, value.light);
-            std::copy_n(app->LightColor(), 3, value.lightColor);
+            std::copy_n(&app->SceneLight().Ambient.r, 3, value.lightColor);
+            std::copy_n(&app->SceneLight().Specular.r, 3, value.lightSpecular);
+            memcpy(value.shadowProjection,shadowProjection.data(),64);
+            memcpy(value.shadowToNative,shadowToNative.data(),64);
+            value.lighting[0]=selfShadow?1.f:0.f;
+            value.lighting[2]=app->SelfShadowMode()==2?1.f:0.f;
             value.outlineViewport[0]=width*.5f;value.outlineViewport[1]=height*.5f;
             value.flags[3]=aaEnabled?1.f:0.f;
             for(unsigned i=0;i<draws.size();++i){auto& d=draws[i];memcpy(value.materialAmbient,d.materialAmbient,16);memcpy(value.emissive,d.emissive,16);memcpy(value.specular,d.specular,16);
+                memcpy(value.toonColor,d.toonColor,16);value.lighting[1]=d.receivesShadow?1.f:0.f;
                 value.flags[0]=0;value.flags[1]=float(d.sphereMode);value.flags[2]=motionValid?1.f:0.f;
                 memcpy(value.previousWvp,motionValid?&previous.camera:&motionWvp,64);memcpy(value.motionWvp,&motionWvp,64);
                 memcpy(value.previousWv,motionValid?&previous.view:&wv,64);
-                memcpy(constants.data()+i*1024,&value,sizeof value);value.flags[0]=1;memcpy(constants.data()+i*1024+512,&value,sizeof value);}
+                memcpy(constants.data()+i*2*constantStride,&value,sizeof value);value.flags[0]=1;memcpy(constants.data()+i*2*constantStride+constantStride,&value,sizeof value);}
             Upload(f.constants,constants.data(),constants.size());ID3D12DescriptorHeap* heaps[]={srvs.Get()};f.list->SetDescriptorHeaps(1,heaps);
             f.list->SetGraphicsRootSignature(drawRoot.Get());f.list->SetGraphicsRootShaderResourceView(0,skin.OutputResource(ticket)->GetGPUVirtualAddress());
+            BindShadow(f,slot);
             f.list->SetGraphicsRootShaderResourceView(3,(motionValid?previous.vertices.Get():skin.OutputResource(ticket))->GetGPUVirtualAddress());
             D3D12_INDEX_BUFFER_VIEW ib{f.indices->GetGPUVirtualAddress(),UINT(indices.size()*4),DXGI_FORMAT_R32_UINT};f.list->IASetIndexBuffer(&ib);f.list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
             for(unsigned pass=0;pass<3;++pass)for(unsigned i=0;i<draws.size();++i){auto& d=draws[i];if(!d.count||d.materialAmbient[3]<=0)continue;
@@ -673,7 +716,7 @@ struct Native {
                 unsigned pso=pass==2?2:(d.twoSided?1:0)+(d.additive?3:0);
                 if(app->WireframeRenderingEnabled())pso+=6;
                 f.list->SetPipelineState(drawPso[pipelineIndex*12+pso].Get());
-                f.list->SetGraphicsRootConstantBufferView(1,f.constants->GetGPUVirtualAddress()+i*1024+(pass==2?512:0));
+                f.list->SetGraphicsRootConstantBufferView(1,f.constants->GetGPUVirtualAddress()+i*2*constantStride+(pass==2?constantStride:0));
                 auto srv=srvs->GetGPUDescriptorHandleForHeapStart();srv.ptr+=size_t(d.textureSlot)*srvStep;f.list->SetGraphicsRootDescriptorTable(2,srv);
                 f.list->DrawIndexedInstanced(d.count,1,d.first,0,0);}
         }
@@ -738,6 +781,7 @@ struct Native {
             lists[listCount++] = present;
         }
         AaFinish(present,slot);
+        DrawHud(present,f,slot);
         if(captureEnabled){
             D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint{};UINT rows;UINT64 rowBytes,total;
             auto desc=f.color->GetDesc();Device()->GetCopyableFootprints(&desc,0,1,0,&footprint,&rows,&rowBytes,&total);
@@ -804,6 +848,7 @@ struct Native {
             bool ok=fwrite(&header,sizeof header,1,file)==1&&fwrite(&info,sizeof info,1,file)==1;
             for(unsigned y=0;y<height;++y)ok=(fwrite(static_cast<char*>(mapped)+footprint.Offset+y*footprint.Footprint.RowPitch,width*4,1,file)==1)&&ok;
             f.capture->Unmap(0,nullptr);fclose(file);if(!ok)throw std::runtime_error("capture write");
+            ValidateHud(path,f);
         }
         ComPtr<ID3D12InfoQueue> info;
         if(SUCCEEDED(Device()->QueryInterface(IID_PPV_ARGS(&info))))
