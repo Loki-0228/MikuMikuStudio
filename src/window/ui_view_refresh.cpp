@@ -1,3 +1,4 @@
+#include "mikumikustudio/rotation_edit.hpp"
 #include "mikumikustudio/build_profile.hpp"
 // ===========================================================================
 // VA 0x0040D070 - PostLanguageSweep2  (original: sub_40D070)
@@ -188,7 +189,7 @@ void PostViewRefresh(MMDApp* app) {
 
     // ---- bone readout ------------------------------------------------------
     unsigned char* model = app->SelectedModel();
-    const std::int32_t boneIdx = mikumikustudio::mdl::Mdl(model)->selectedBone;
+    const std::int32_t boneIdx = model ? mdl::Mdl(model)->selectedBone : -1;
     if (boneIdx < 0) {                                     // 0x40D401 jl
         for (int id = 0x220; id <= 0x226; ++id)
             SetReadoutText(GetDlgItem(hwnd, id), "-----");
@@ -292,6 +293,14 @@ void PostViewRefresh(MMDApp* app) {
     app->BoneRotationEditDegreesX() = rx;               // 0x40D797 (fst)
     app->BoneRotationEditDegreesY() = ry;               // 0x40D7A9
     app->BoneRotationEditDegreesZ() = rz;               // 0x40D7BF
+
+    if (rotation_edit::QuaternionInput()) {
+        for (int axis=0; axis<4; ++axis) {
+            sprintf_s(text, "%.9g", double(bone->rotQuat[axis]));
+            SetReadoutText(GetDlgItem(hwnd, 547+axis), text);
+        }
+        return;
+    }
 
     // Readouts; the original reloads this+0xA04C4/0xA04C8 from the object.
     float d = app->BoneRotationEditDegreesX();

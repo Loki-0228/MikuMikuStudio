@@ -137,7 +137,43 @@ void NativeSyncTests(const bone_curve::Tracks& initial){
     Check(Encoded(read)==exported,"VMD roundtrip retains reconciled authoring");
     app->ModelSlot(0)=nullptr;
 }
+void QuaternionTests(){
+    Model model;std::string error;bone_curve::Tracks tracks;
+    for(int c=0;c<9;++c){ac::Key a,b;b.frame=20;a.value=b.value=c>=6?1:0;
+        a.interpolation=b.interpolation=ac::Interpolation::Linear;tracks[c].keys={a,b};}
+    tracks[4].keys[0].value=170;tracks[4].keys[1].value=-170;
+    tracks[0].keys[1].value=10;
+    Check(bone_curve::Write(model.data(),0,tracks,error),"create quaternion test curves");
+    Check(!bone_curve::QuaternionInterpolation(model.data(),0),"new curves default to Euler");
+    bone_curve::Evaluate(model.data(),10);Check(std::abs(model.bones[0].rotQuat[3]-1)<1e-6,"Euler takes authored route through zero");
+    const auto authored=Encoded(tracks);
+    bone_curve::CaptureUndo(model.data(),0);
+    Check(bone_curve::SetQuaternionInterpolation(model.data(),0,true),"enable slerp");
+    bone_curve::Evaluate(model.data(),10);
+    Check(std::abs(std::abs(model.bones[0].rotQuat[1])-1)<1e-6 && std::abs(model.bones[0].rotQuat[3])<1e-6,"slerp takes short route through 180 degrees");
+    Check(std::abs(model.bones[0].trans[0]-5)<1e-6,"slerp does not change translation");
+    bone_curve::Tracks read;Check(bone_curve::Read(model.data(),0,read)&&Encoded(read)==authored,"slerp keeps original Euler tracks");
+    bone_curve::Undo(model.data(),0);Check(!bone_curve::QuaternionInterpolation(model.data(),0),"undo restores Euler mode");
+    bone_curve::Redo(model.data(),0);Check(bone_curve::QuaternionInterpolation(model.data(),0),"redo restores slerp mode");
+    Check(bone_curve::Write(model.data(),0,tracks,error)&&bone_curve::QuaternionInterpolation(model.data(),0),"curve edits retain interpolation mode");
+    auto app=std::make_unique<MMDApp>();app->ModelSlot(0)=model.data();
+    pmm_extension::Document doc;bone_curve::CapturePmm(*app,doc);bone_curve::Reset();bone_curve::LoadPmm(*app,doc);
+    Check(bone_curve::QuaternionInterpolation(model.data(),0),"PMM restores interpolation mode");
+    std::vector<std::uint8_t> block;Check(bone_curve::CaptureVmd(model.data(),0,block,error),"export slerp mode");
+    bone_curve::Reset();Check(bone_curve::ApplyVmd(model.data(),block.data(),block.size(),0,error),"import slerp mode");
+    Check(bone_curve::QuaternionInterpolation(model.data(),0),"VMD extension restores interpolation mode");
+    bone_curve::SetQuaternionInterpolation(model.data(),0,false);bone_curve::Evaluate(model.data(),10);
+    Check(std::abs(model.bones[0].rotQuat[3]-1)<1e-6,"switching back restores authored Euler motion");
+    for(int turn : {0,360,720}){
+        tracks[4].keys[0].value=0;tracks[4].keys[1].value=turn;
+        for(double frame : {0.,0.01,10.,19.99,20.}){float q[4];bone_curve::SampleQuaternion(tracks,frame,q);
+            double norm=0;for(float x:q){Check(std::isfinite(x),"finite slerp for equal and opposite quaternion signs");norm+=double(x)*x;}
+            Check(std::abs(norm-1)<1e-6,"slerp stays normalized");}
+    }
+    app->ModelSlot(0)=nullptr;bone_curve::Forget(model.data());
+}
 int main(){
+    QuaternionTests();
     Model model;bone_curve::Tracks tracks;
     for(int c=0;c<9;++c){ac::Key a,b;a.frame=0;b.frame=20;a.tangent=b.tangent=ac::Tangent::Free;
         a.value=b.value=c>=6?1:0;a.interpolation=b.interpolation=ac::Interpolation::Bezier;

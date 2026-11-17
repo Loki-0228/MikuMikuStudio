@@ -1,3 +1,4 @@
+#include "mikumikustudio/rotation_edit.hpp"
 #include "mikumikustudio/frame_limits.hpp"
 #include "mikumikustudio/recording_state.hpp"
 // ===========================================================================
@@ -184,6 +185,7 @@ void DispatchSeparateWindowCommand(MMDApp* app, unsigned short id) {  // was Sub
     case 0x21D:
     case 0x21E: {
         const int axis = id - 0x21C;
+        if (rotation_edit::ResetComponent(app,axis)) break;
         SendDlgItemMessageA(separate ? separate : main,panel::kReadoutRotXEdit+axis,EM_SETMODIFY,FALSE,0);  // which degree cache stays non-zero
         if (s.CameraMode() == 0) {
             unsigned char* model = s.SelectedModel();
@@ -238,6 +240,7 @@ void DispatchSeparateWindowCommand(MMDApp* app, unsigned short id) {  // was Sub
         break;
     }
     case 0x21F:                                                  // 0x46266B
+        if (rotation_edit::ResetComponent(app,3)) break;
         if (s.CameraMode() != 0)
             s.CameraDistance() = 0.0f;
         PostViewRefresh(app);

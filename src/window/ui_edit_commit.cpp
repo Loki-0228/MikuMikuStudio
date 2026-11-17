@@ -1,3 +1,4 @@
+#include "mikumikustudio/rotation_edit.hpp"
 #include "mikumikustudio/frame_limits.hpp"
 // ===========================================================================
 // VA 0x00463640 - EditCommit  (original: sub_463640, 0xB2A bytes)
@@ -126,6 +127,7 @@ void ComposeEulerToBone(MMDApp* app, unsigned char* model, int sel) {
 // VA 0x0044BEF0 - per-edit tail; owns ids 544..550 (see file header).
 // ---------------------------------------------------------------------------
 void CommitEditControlTail(MMDApp* app, HWND edit) {  // was Sub44BEF0
+    if (rotation_edit::CommitComponent(app, edit)) return;
     HWND base = app->FloatingWindow();
     if (base == nullptr)
         base = app->MainWindow();
@@ -518,10 +520,13 @@ LRESULT CALLBACK EditSubclassProc(HWND hWnd, UINT Msg, WPARAM wParam,
     } else if (Msg == WM_KILLFOCUS) {
         // wParam is the next focus window, not the field being edited.
         // The typing is being committed: let the view refresh echo it back.
+        const bool edited = SendMessageA(hWnd, EM_GETMODIFY, 0, 0) != 0;
+        const bool quaternion = rotation_edit::QuaternionInput() && !app->CameraMode() &&
+            GetDlgCtrlID(hWnd)>=547 && GetDlgCtrlID(hWnd)<=550;
         SendMessageA(hWnd, EM_SETMODIFY, FALSE, 0);
         // Recording hides/restores the editor while its text may still show
         // the pre-export frame. Those focus changes are not user edits.
-        if (app->FrameStepPlayback() == 0 &&
+        if ((!quaternion || edited) && app->FrameStepPlayback() == 0 &&
             app->state.recordPlaybackStartPending == 0)
             CommitEditControl(app, hWnd);
     }

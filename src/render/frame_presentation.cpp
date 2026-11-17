@@ -1,3 +1,4 @@
+#include "mikumikustudio/rotation_edit.hpp"
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <Windows.h>
@@ -72,7 +73,7 @@ ViewportPanelLayout FramePanelLayout(MMDApp* app) {
         !app->RecordingWindow() && (app->MainWindow() || app->FloatingWindow());
     return MakeViewportPanelLayout(build_profile::original ? app->ViewportRect() : BasePresentationRect(app),
         app->ViewportRect(), adaptive, app->state.optflag[0] == 0,
-        adaptive && app->state.optflag[0] == 0 ? ViewportScaleCaptionWidth(app) : 36);
+        adaptive && app->state.optflag[0] == 0 ? ViewportScaleCaptionWidth(app) : 36, rotation_edit::QuaternionInput());
 }
 
 RECT FramePresentationRect(MMDApp* app) {

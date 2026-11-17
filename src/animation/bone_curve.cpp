@@ -26,6 +26,7 @@ struct NativeKey {
 };
 struct Entry {
     Tracks tracks;
+    bool quaternionInterpolation = false;
     std::uint64_t nativeHash = 0;
     std::vector<NativeKey> baseline;
     std::set<int> registrations;
@@ -93,13 +94,17 @@ Entry* Current(const unsigned char* model, int bone) {
     if (!Reconcile(model,bone,it->second)) return nullptr;
     return &it->second;
 }
-void Quaternion(const Tracks& tracks, double frame, float* q) {
-    const double x = ac::Evaluate(tracks[3], frame).value * pi / 360;
-    const double y = ac::Evaluate(tracks[4], frame).value * pi / 360;
-    const double z = ac::Evaluate(tracks[5], frame).value * pi / 360;
+using RotationTracks = std::array<const ac::Track*,3>;
+void Quaternion(const RotationTracks& tracks, double frame, float* q) {
+    const double x = ac::Evaluate(*tracks[0], frame).value * pi / 360;
+    const double y = ac::Evaluate(*tracks[1], frame).value * pi / 360;
+    const double z = ac::Evaluate(*tracks[2], frame).value * pi / 360;
     const double sx = std::sin(x), cx = std::cos(x), sy = std::sin(y), cy = std::cos(y), sz = std::sin(z), cz = std::cos(z);
     q[0] = float(cy*sx*cz + sy*cx*sz); q[1] = float(sy*cx*cz - cy*sx*sz);
     q[2] = float(cy*cx*sz - sy*sx*cz); q[3] = float(cy*cx*cz + sy*sx*sz);
+}
+void Quaternion(const Tracks& tracks, double frame, float* q) {
+    Quaternion(RotationTracks{&tracks[3],&tracks[4],&tracks[5]},frame,q);
 }
 bone_scale::Matrix Scale(const Tracks& tracks, double frame, bone_scale::Matrix matrix) {
     for (int row = 0; row < 3; ++row) {
@@ -337,6 +342,47 @@ bool Read(const unsigned char* model, int bone, Tracks& out) {
     out = entry->tracks; return true;
 }
 bool Has(const unsigned char* model, int bone) { return Current(model, bone) != nullptr; }
+bool QuaternionInterpolation(const unsigned char* model, int bone) {
+    const auto* entry=Current(model,bone);return entry && entry->quaternionInterpolation;
+}
+bool SetQuaternionInterpolation(unsigned char* model, int bone, bool enabled) {
+    auto* entry=Current(model,bone);if(!entry)return false;
+    entry->quaternionInterpolation=enabled;return true;
+}
+static void SampleRotation(const RotationTracks& tracks, double frame, float* out) {
+    double first=-1e300,last=1e300;
+    for(int c=0;c<3;++c) {
+        const auto& keys=tracks[c]->keys;
+        auto upper=std::upper_bound(keys.begin(),keys.end(),frame,[](double f,const ac::Key& key){return f<key.frame;});
+        if(upper!=keys.end())last=std::min(last,double(upper->frame));
+        if(upper!=keys.begin())first=std::max(first,double((upper-1)->frame));
+    }
+    if(first==-1e300 || last==1e300 || frame==first){Quaternion(tracks,frame,out);return;}
+    float a[4],b[4];Quaternion(tracks,first,a);Quaternion(tracks,last,b);
+    double dot=0;for(int i=0;i<4;++i)dot+=double(a[i])*b[i];
+    if(dot<0){dot=-dot;for(float& value:b)value=-value;}
+    const double t=(frame-first)/(last-first);
+    double wa=1-t,wb=t;
+    if(dot<0.9995){const double angle=std::acos(std::clamp(dot,0.0,1.0));const double sine=std::sin(angle);
+        wa=std::sin((1-t)*angle)/sine;wb=std::sin(t*angle)/sine;}
+    double norm=0;for(int i=0;i<4;++i){out[i]=float(wa*a[i]+wb*b[i]);norm+=double(out[i])*out[i];}
+    norm=std::sqrt(norm);for(int i=0;i<4;++i)out[i]=float(out[i]/norm);
+}
+void SampleQuaternion(const Tracks& tracks, double frame, float* out) {
+    SampleRotation(RotationTracks{&tracks[3],&tracks[4],&tracks[5]},frame,out);
+}
+double SampleQuaternionAngle(const Tracks& tracks, double frame, int axis, const ac::Track* edited) {
+    RotationTracks rotation{&tracks[3],&tracks[4],&tracks[5]};
+    if(edited)rotation[axis]=edited;
+    float q[4];SampleRotation(rotation,frame,q);
+    const double x=q[0],y=q[1],z=q[2],w=q[3];
+    const double rx=std::asin(std::clamp(-2*(y*z-x*w),-1.0,1.0));
+    double angles[]={rx,std::atan2(2*(x*z+y*w),1-2*(x*x+y*y)),std::atan2(2*(x*y+z*w),1-2*(x*x+z*z))};
+    if(std::abs(std::cos(rx))<1e-7){angles[1]=std::atan2(-2*(x*z-y*w),1-2*(y*y+z*z));angles[2]=0;}
+    const double value=angles[axis]*180/pi;
+    const double reference=ac::Evaluate(*rotation[axis],frame).value;
+    return value+360*std::round((reference-value)/360);
+}
 void Synchronize(const unsigned char* model) {
     if(auto* state=Current(model))for(auto& pair:state->curves)Reconcile(model,pair.first,pair.second);
 }
@@ -409,6 +455,8 @@ bool Write(unsigned char* model, int bone, const Tracks& tracks, std::string& er
         auto state = Current(model) ? *Current(model) : State{};
         state.identity=record.boneTable;
         Entry authored;authored.tracks=tracks;authored.baseline.reserve(keys.size());
+        auto previous=state.curves.find(bone);
+        if(previous!=state.curves.end())authored.quaternionInterpolation=previous->second.quaternionInterpolation;
         for(std::size_t i=0;i<keys.size();++i)
             authored.baseline.push_back({slots[i],keys[i],scaleState.keys.at(int(slots[i])),bone_scale::LinearCurve()});
         state.curves[bone]=std::move(authored);
@@ -433,7 +481,8 @@ void Evaluate(unsigned char* model, double frame) {
         if(!Reconcile(model,pair.first,pair.second))continue;
         auto& bone=mdl::Bones(model)[pair.first];const auto& tracks=pair.second.tracks;
         for(int c=0;c<3;++c)bone.trans[c]=float(ac::Evaluate(tracks[c],frame).value);
-        Quaternion(tracks,frame,bone.rotQuat);
+        if(pair.second.quaternionInterpolation)SampleQuaternion(tracks,frame,bone.rotQuat);
+        else Quaternion(tracks,frame,bone.rotQuat);
         bone_scale::SetPose(model,pair.first,Scale(tracks,frame,bone_scale::Pose(model,pair.first)));
     }
 }
@@ -460,7 +509,10 @@ void CapturePmm(const MMDApp& app,pmm_extension::Document& document){
     for(int slot=0;slot<255;++slot){
         auto* model=app.ModelSlot(slot);auto* s=Current(model);std::vector<ac::NamedTrack> tracks;
         if(s){std::vector<int> bones;for(const auto& pair:s->curves)bones.push_back(pair.first);
-            for(int bone:bones)if(auto* entry=Current(model,bone))for(int c=0;c<9;++c)tracks.push_back({StableId(model,bone,c),entry->tracks[c]});}
+            for(int bone:bones)if(auto* entry=Current(model,bone)) {
+                for(int c=0;c<9;++c)tracks.push_back({StableId(model,bone,c),entry->tracks[c]});
+                if(entry->quaternionInterpolation){ac::Track flag;ac::Key key;key.value=1;flag.keys.push_back(key);tracks.push_back({StableId(model,bone,9),flag});}
+            }}
         if(tracks.empty()){pmm_extension::Erase(document,PmmKey(slot));continue;}
         std::vector<std::uint8_t> bytes;std::string error;
         if(!ac::Encode(tracks,bytes,error))throw std::runtime_error(error);
@@ -478,6 +530,8 @@ void LoadPmm(const MMDApp& app,const pmm_extension::Document& document){
         for(unsigned bone=0;bone<mdl::Mdl(model)->boneCount;++bone){
             Entry entry;bool complete=true;
             for(int c=0;c<9;++c){auto it=byId.find(StableId(model,bone,c));if(it==byId.end()||it->second->keys.empty()||it->second->keys.front().frame!=0){complete=false;break;}entry.tracks[c]=*it->second;}
+            auto mode=byId.find(StableId(model,bone,9));
+            entry.quaternionInterpolation=mode!=byId.end() && mode->second->keys.size()==1 && mode->second->keys.front().value==1;
             if(complete){entry.nativeHash=Hash(model,bone);if(entry.nativeHash&&Snapshot(model,bone,entry.baseline))state.curves[int(bone)]=std::move(entry);}
         }
         states[model]=std::move(state);
@@ -496,7 +550,7 @@ bool DrawPreview(MMDApp& app){
         if(at==track.keys.end())at=track.keys.end()-1;
         const double start=(at-1)->frame,end=at->frame;std::array<double,128> values{};
         double low=1e300,high=-1e300;
-        for(int x=0;x<128;++x){values[x]=ac::Evaluate(track,start+(end-start)*x/127).value;low=std::min(low,values[x]);high=std::max(high,values[x]);}
+        for(int x=0;x<128;++x){values[x]=entry->quaternionInterpolation && c>=3 && c<6 ? SampleQuaternionAngle(entry->tracks,start+(end-start)*x/127,c-3) : ac::Evaluate(track,start+(end-start)*x/127).value;low=std::min(low,values[x]);high=std::max(high,values[x]);}
         for(int x=0;x<128;++x){const int y=high-low>1e-12?127-int(127*(values[x]-low)/(high-low)):64;if(x)LineTo(dc,x,y);else MoveToEx(dc,x,y,nullptr);}
     }
     SelectObject(dc,old);DeleteObject(pen);return true;
@@ -519,6 +573,7 @@ bool CaptureVmd(const unsigned char* model,int offset,std::vector<std::uint8_t>&
             for(auto& key:track.keys){if(key.frame<offset){error="Free bone curves cannot start before the VMD export range.";return false;}key.frame-=offset;}
             tracks.push_back({StableId(model,bone,c),std::move(track)});
         }
+        if(entry->quaternionInterpolation){ac::Track flag;ac::Key key;key.value=1;flag.keys.push_back(key);tracks.push_back({StableId(model,bone,9),flag});}
     }
     if(tracks.empty())return true;
     std::vector<std::uint8_t> payload;if(!ac::Encode(tracks,payload,error))return false;
@@ -542,12 +597,13 @@ bool ApplyVmd(unsigned char* model,const std::uint8_t* data,std::size_t size,int
             unsigned source=0;int channel=0;
             const auto owner=std::from_chars(item.id.data()+5,item.id.data()+lane,source);
             const auto parsed=std::from_chars(item.id.data()+lane+1,item.id.data()+channelEnd,channel);
-            if(owner.ec!=std::errc{}||owner.ptr!=item.id.data()+lane||parsed.ec!=std::errc{}||parsed.ptr!=item.id.data()+channelEnd||source>=unicodeTargets->size()||channel<0||channel>=9)continue;
+            if(owner.ec!=std::errc{}||owner.ptr!=item.id.data()+lane||parsed.ec!=std::errc{}||parsed.ptr!=item.id.data()+channelEnd||source>=unicodeTargets->size()||channel<0||channel>=10)continue;
             const int target=(*unicodeTargets)[source];
             if(target>=0)byIndex.emplace(std::make_pair(target,channel),&item.track);
         }else byName.emplace(item.id.substr(lane+1),&item.track);
     }
     std::vector<std::pair<int,Tracks>> staged;
+    std::map<int,bool> modes;
     for(unsigned bone=0;bone<mdl::Mdl(model)->boneCount;++bone){
         Tracks tracks;bool complete=true;
         for(int c=0;c<9;++c){auto id=StableId(model,bone,c);id.erase(0,id.find('/',5)+1);
@@ -564,9 +620,17 @@ bool ApplyVmd(unsigned char* model,const std::uint8_t* data,std::size_t size,int
         std::vector<unsigned> slots;if(!Chain(model,bone,slots))return false;
         // A full free-track import must not delete unrelated native motion.
         for(auto slot:slots)if(!frames.count(int(mdl::BoneKeys(model)[slot].frame))){error="The free-curve VMD overlaps existing bone motion. Import it into an empty bone track.";return false;}
+        auto modeId=StableId(model,bone,9);modeId.erase(0,modeId.find('/',5)+1);
+        const ac::Track* mode=nullptr;
+        if(unicodeTargets){auto it=byIndex.find({int(bone),9});if(it!=byIndex.end())mode=it->second;}
+        else {auto it=byName.find(modeId);if(it!=byName.end())mode=it->second;}
+        modes[int(bone)]=mode && mode->keys.size()==1 && mode->keys.front().value==1;
         staged.emplace_back(int(bone),std::move(tracks));
     }
-    for(const auto& pair:staged)if(!Write(model,pair.first,pair.second,error))return false;
+    for(const auto& pair:staged){
+        if(!Write(model,pair.first,pair.second,error))return false;
+        SetQuaternionInterpolation(model,pair.first,modes[pair.first]);
+    }
     return true;
 }
 }

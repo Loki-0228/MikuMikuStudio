@@ -13,6 +13,12 @@ using Tracks = std::array<animation_curve::Track, 9>;
 bool Read(const unsigned char* model, int bone, Tracks& out);
 bool Has(const unsigned char* model, int bone);
 bool Write(unsigned char* model, int bone, const Tracks&, std::string& error);
+bool QuaternionInterpolation(const unsigned char* model, int bone);
+bool SetQuaternionInterpolation(unsigned char* model, int bone, bool enabled);
+// Shortest-path slerp between the union of authored rotation key times.
+// The original Euler tracks remain intact for switching back.
+void SampleQuaternion(const Tracks&, double frame, float* out);
+double SampleQuaternionAngle(const Tracks&, double frame, int axis, const animation_curve::Track* edited = nullptr);
 // Merge native edits into authored tracks without discarding unrelated curves.
 void Synchronize(const unsigned char* model);
 // Keep authoring intact while the native range tool deletes and recreates keys.

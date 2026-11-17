@@ -1,3 +1,4 @@
+#include "mikumikustudio/rotation_edit.hpp"
 #include "mikumikustudio/build_profile.hpp"
 // ===========================================================================
 // VA 0x0040CAC0 - LayoutViewportPanels  (original: sub_40CAC0, 0x5A9 bytes,
@@ -232,10 +233,16 @@ void LayoutViewportPanels(MMDApp* app) {  // was Sub40CAC0, VA 0x0040CAC0
         moveLeft(542, 546,  9, 16, 17);   // Z
         moveLeft(549, 563, 11, 53, 14);
     }
-    if (modelScaleVisible) {
+    const bool quaternion = modelScaleVisible && rotation_edit::QuaternionInput();
+    if (quaternion) {
+        SetWindowTextW(GetDlgItem(base,543), L"W");
+        moveLeft(543,619,9,16,17);
+        moveLeft(550,636,11,53,14);
+    } else if (modelScaleVisible) {
         moveLeft(543, -9000, 0, 1, 1);
         moveLeft(550, -9000, 0, 1, 1);
     } else {
+        SetWindowTextW(GetDlgItem(base,543), app->EnglishUI()==2 ? L"距离" : app->EnglishUI()==1 ? L"Dist" : L"距離");
         moveLeft(543, 619,  8, 36, 21);   // distance follows the widened angles
         moveLeft(550, 656, 11, 53, 14);
     }
@@ -254,7 +261,7 @@ void LayoutViewportPanels(MMDApp* app) {  // was Sub40CAC0, VA 0x0040CAC0
         }
     }
     const int scaleTitleWidth = ViewportScaleCaptionWidth(app);
-    const int scaleTitleX = 640;
+    const int scaleTitleX = quaternion ? 713 : 640;
     const int scaleEditWidth = 53;
     const int scaleXAxis = scaleTitleX + scaleTitleWidth;
     const int scaleXField = scaleXAxis + 17;

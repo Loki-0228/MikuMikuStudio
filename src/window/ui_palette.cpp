@@ -1,3 +1,4 @@
+#include "mikumikustudio/rotation_edit.hpp"
 #include "mikumikustudio/background_save.hpp"
 // ===========================================================================
 // VA 0x0042CEB0 - HandlePaletteChanged  (original: sub_42CEB0, ~0x4ED bytes)
@@ -728,7 +729,7 @@ void HandlePaletteChanged2(HDC hdc) {
             }
             drawUi(app, "bone place", hdc, 14, xBase + 66, hideBottom + 10,
                       0, 0, 0, 1);                               // 0x42C60C
-            drawUi(app, "angle", hdc, 14, xBase + 365, hideBottom + 10,
+            drawUi(app, app->CameraMode()==0 && rotation_edit::QuaternionInput()?"Quat":"angle", hdc, 14, xBase + 365, hideBottom + 10,
                       0, 0, 0, 1);                               // 0x42C361
             return;
         }
@@ -773,7 +774,9 @@ void HandlePaletteChanged2(HDC hdc) {
     }
 
     // Shared tail of the JP paths: "角度" at xBase+0x171 (369).
-    drawLegacy(app, kS52C728, hdc, 14, xBase + 369, hideBottom + 11,
+    if(app->CameraMode()==0 && rotation_edit::QuaternionInput())
+        drawUi(app,"Quat",hdc,14,xBase+365,hideBottom+10,0,0,0,1);
+    else drawLegacy(app, kS52C728, hdc, 14, xBase + 369, hideBottom + 11,
               0, 0, 0, 1);                                       // 0x42C7E3
 }
 

@@ -413,6 +413,7 @@ add_library(mikumikustudio_core STATIC
     src/window/antialias_menu.cpp
     src/app/viewport_corner_settings.cpp
     src/window/viewport_corner_menu.cpp
+    src/window/rotation_edit.cpp
     src/window/physics_bake_dialog.cpp
     src/model/pmx_load.cpp
     src/model/model_geometry_cache.cpp

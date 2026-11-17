@@ -14,7 +14,7 @@ struct ViewportPanelLayout {
     // Numeric fields may give up 15 of their usual 53 units before any font
     // shrinks. Labels and gaps keep their normal width during this step.
     float fieldReduction = 0;
-    int fieldStarts[9]{}, fieldCount = 0;
+    int fieldStarts[10]{}, fieldCount = 0;
     static int Pixels(float value) { return static_cast<int>(std::lround(value)); }
     int TopX(int fromRight) const { return overlay.right - Pixels(fromRight * topScale); }
     int TopY(int offset) const { return overlay.top - 12 + Pixels((offset + 12) * topScale); }
@@ -36,7 +36,7 @@ struct ViewportPanelLayout {
 };
 
 inline ViewportPanelLayout MakeViewportPanelLayout(RECT available, RECT scene,
-        bool adaptive, bool model, int scaleCaptionWidth = 36) {
+        bool adaptive, bool model, int scaleCaptionWidth = 36, bool quaternion = false) {
     ViewportPanelLayout p;
     p.overlay = available;
     p.topBand = {available.left, available.top - 25, available.right, available.top};
@@ -48,12 +48,15 @@ inline ViewportPanelLayout MakeViewportPanelLayout(RECT available, RECT scene,
     if (p.topWrapped) p.overlay.top += 25;
     p.topBand.bottom = p.overlay.top;
     p.topScale = std::min(1.0f, float(width) / (p.topWrapped ? 441.0f : 720.0f));
-    const int bottomWidth = model ? 640 + scaleCaptionWidth + 216 + 5 : 714;
-    const int starts[] = {157, 230, 303, 417, 490, 563,
-        model ? 640 + scaleCaptionWidth + 17 : 656,
-        640 + scaleCaptionWidth + 90, 640 + scaleCaptionWidth + 163};
+    quaternion = model && quaternion;
+    const int scaleTitle = quaternion ? 713 : 640;
+    const int bottomWidth = model ? scaleTitle + scaleCaptionWidth + 216 + 5 : 714;
+    const int starts[] = {157, 230, 303, 417, 490, 563};
     std::copy(std::begin(starts), std::end(starts), p.fieldStarts);
-    p.fieldCount = model ? 9 : 7;
+    p.fieldCount = 6;
+    if (quaternion) p.fieldStarts[p.fieldCount++] = 636;
+    if (model) for (int offset : {17,90,163}) p.fieldStarts[p.fieldCount++] = scaleTitle + scaleCaptionWidth + offset;
+    else p.fieldStarts[p.fieldCount++] = 656;
     const auto fit = [&](bool wrapped) {
         const float reduction = wrapped
             ? std::max((361.0f - width) / 3, float(bottomWidth - 360 - width) / (p.fieldCount - 3))

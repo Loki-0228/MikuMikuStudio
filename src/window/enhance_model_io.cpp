@@ -1,3 +1,4 @@
+#include "mikumikustudio/rotation_edit.hpp"
 #include "cache_manager_dialog.hpp"
 #include "mikumikustudio/original_import.hpp"
 #include "mikumikustudio/display_capacity.hpp"
@@ -1390,6 +1391,7 @@ void RefreshMenuLanguage(MMDApp* app) {  // was Sub40B5A0, VA 0x0040B5A0
     RefreshTransparentSortPrecisionMenu(app);
     // Refresh the Help menu's corner label along with the interface language.
     viewport_corner_menu::EnsureItem(app);
+    rotation_edit::RefreshMenu(app);
     autosave::RefreshMenu(app);
     cache_manager_ui::RefreshMenu(app);
     viewport_render_scale::RefreshMenu(app);
@@ -1397,6 +1399,7 @@ void RefreshMenuLanguage(MMDApp* app) {  // was Sub40B5A0, VA 0x0040B5A0
 }
 
 void SetModelExtensionMenuEnabled(MMDApp* app, bool enabled) {
+    rotation_edit::RefreshMenu(app);
     if (app == nullptr) return;
     HWND hwnd = app->MainWindow();
     if (hwnd == nullptr) hwnd = app->FloatingWindow();
