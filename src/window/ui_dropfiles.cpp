@@ -178,6 +178,11 @@ void HandleDropFiles(HDROP hDrop) {
             continue;
 
 #if !MMD_ORIGINAL_PROFILE
+        if (mesh_import::IsObj(szFile)) {
+            if (DirMenuChecked(app)) wcscpy_s(app->DirAccs(), 0x3E8, DirOf(app, szFile));
+            LoadAccessoryFile(szFile);
+            continue;
+        }
         if (mesh_import::IsSupported(szFile)) {
             LoadAccessoryFile(szFile);
             continue;

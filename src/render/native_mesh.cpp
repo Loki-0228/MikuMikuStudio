@@ -464,17 +464,23 @@ void Upload(Proxy& p,const mesh_data::ObjectOutput& out,const mesh_data::Object&
         if(!p.mesh||p.vertexCapacity!=mesh.vertexCount||p.triangleCapacity!=mesh.triangleCount||structureChanged){
             auto& dx=d3dx::Get();if(!dx.Load())throw std::runtime_error("D3DX mesh unavailable");
             if(p.registrationAnchors.empty()||structureChanged){
-                // Match the existing accessory resource registration entry point.
-                void* adjacency=nullptr;void* materials=nullptr;DWORD n=0;acs.mesh=nullptr;
-                p.active=true;acs.materialCount=mesh.materialCount;
-                const auto& anchorSource = mesh_import::kAccessoryAnchor;
-                const auto hr = mesh_import::IsSupported(a.sourcePath)
-                    ? dx.loadMeshFromXInMemory(anchorSource, sizeof(anchorSource) - 1, 0x220, device,
-                        &adjacency, &materials, nullptr, &n, &acs.mesh)
-                    : dx.loadMeshFromXW(a.sourcePath, 0x220, device, &adjacency, &materials, nullptr, &n, &acs.mesh);
-                p.active=false;
-                if(adjacency)static_cast<IUnknown*>(adjacency)->Release();if(materials)static_cast<IUnknown*>(materials)->Release();Check(hr,"Native mesh accessory registration");
-                ComPtr<IUnknown> anchor;anchor.Attach(static_cast<IUnknown*>(acs.mesh));p.registrationAnchors.push_back(std::move(anchor));}
+                if (mesh_import::IsObj(a.sourcePath)) {
+                    ComPtr<IUnknown> anchor(static_cast<IUnknown*>(a.mesh));
+                    p.registrationAnchors.push_back(std::move(anchor));
+                } else {
+                    // Match the existing accessory resource registration entry point.
+                    void* adjacency=nullptr;void* materials=nullptr;DWORD n=0;acs.mesh=nullptr;
+                    p.active=true;acs.materialCount=mesh.materialCount;
+                    const auto& anchorSource = mesh_import::kAccessoryAnchor;
+                    const auto hr = mesh_import::IsSupported(a.sourcePath)
+                        ? dx.loadMeshFromXInMemory(anchorSource, sizeof(anchorSource) - 1, 0x220, device,
+                            &adjacency, &materials, nullptr, &n, &acs.mesh)
+                        : dx.loadMeshFromXW(a.sourcePath, 0x220, device, &adjacency, &materials, nullptr, &n, &acs.mesh);
+                    p.active=false;
+                    if(adjacency)static_cast<IUnknown*>(adjacency)->Release();if(materials)static_cast<IUnknown*>(materials)->Release();Check(hr,"Native mesh accessory registration");
+                    ComPtr<IUnknown> anchor;anchor.Attach(static_cast<IUnknown*>(acs.mesh));p.registrationAnchors.push_back(std::move(anchor));
+                }
+            }
             using Create=HRESULT(WINAPI*)(DWORD,DWORD,DWORD,DWORD,IDirect3DDevice9*,void**);
             auto create=reinterpret_cast<Create>(GetProcAddress(dx.module,"D3DXCreateMeshFVF"));if(!create)throw std::runtime_error("D3DXCreateMeshFVF unavailable");
             void* next=nullptr;Check(create(std::max(1u,mesh.triangleCount),std::max(3u,mesh.vertexCount),0x221,D3DFVF_XYZ|D3DFVF_NORMAL|D3DFVF_TEX1,device,&next),"Native mesh accessory mesh");

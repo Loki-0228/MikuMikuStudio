@@ -1,12 +1,17 @@
 #include "mikumikustudio/mesh_import.hpp"
+#include "mikumikustudio/d3dx_dyn.hpp"
+#include "mikumikustudio/d3dx_mesh.hpp"
 #include "mikumikustudio/frame_limits.hpp"
+#include "mikumikustudio/text_encoding.hpp"
 
 #include <Alembic/AbcCoreOgawa/All.h>
 #include <Alembic/AbcGeom/All.h>
 #include "ufbx.h"
+#include <wrl/client.h>
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <cwchar>
 #include <fstream>
 #include <memory>
@@ -354,11 +359,239 @@ std::shared_ptr<FbxSource> ReadFbx(std::ifstream& input) {
     result->scene = std::move(source);
     return result;
 }
+
+std::filesystem::path ResolveObjPath(ufbx_blob name, const std::filesystem::path& directory,
+                                     const std::filesystem::path& fallback = {}) {
+    if (!name.size) return {};
+    const std::string bytes(static_cast<const char*>(name.data), name.size);
+    if (bytes.find('\0') != std::string::npos) return {};
+    std::filesystem::path missing;
+    for (const auto codePage : text_encoding::PathDecodingOrder()) {
+        std::wstring decoded;
+        if (!text_encoding::Decode(bytes.c_str(), codePage, decoded) || decoded.empty()) continue;
+        const std::filesystem::path relative(decoded);
+        if (!relative.is_absolute() && relative.has_root_path()) continue;
+        const auto candidate = (directory / relative).lexically_normal().make_preferred();
+        std::error_code ec;
+        if (std::filesystem::is_regular_file(candidate, ec)) return candidate;
+        if (!fallback.empty() && !relative.is_absolute()) {
+            const auto alternate = (fallback / relative).lexically_normal().make_preferred();
+            if (std::filesystem::is_regular_file(alternate, ec)) return alternate;
+        }
+        if (missing.empty()) missing = candidate;
+    }
+    return missing;
+}
+
+struct ObjFiles {
+    std::filesystem::path directory;
+    std::filesystem::path materialDirectory;
+};
+
+bool OpenObjMaterial(void* user, ufbx_stream* stream, const char*, size_t,
+                     const ufbx_open_file_info* info) noexcept {
+    if (info->type != UFBX_OPEN_FILE_OBJ_MTL) return false;
+    try {
+        auto& files = *static_cast<ObjFiles*>(user);
+        const auto path = ResolveObjPath(info->original_filename, files.directory);
+        if (path.empty()) return false;
+        auto directory = path.parent_path();
+        const auto utf8 = path.u8string();
+        if (!ufbx_open_file_ctx(stream, info->context, utf8.data(), utf8.size(), nullptr, nullptr))
+            return false;
+        files.materialDirectory = std::move(directory);
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
+D3DCOLORVALUE ObjColor(const ufbx_material_map& map, float fallback) {
+    if (!map.has_value) return {fallback, fallback, fallback, 1.f};
+    const auto color = map.value_vec3;
+    const auto component = [](double value) {
+        return std::isfinite(value) ? static_cast<float>(std::clamp(value, 0.0, 1.0)) : 0.f;
+    };
+    return {component(color.x), component(color.y), component(color.z), 1.f};
+}
+
+ObjMaterial ReadObjMaterial(const ufbx_material* source, const ObjFiles& files) {
+    ObjMaterial result{};
+    auto& material = result.material;
+    material.Diffuse = {.8f, .8f, .8f, 1.f};
+    if (!source) return result;
+    const auto& maps = source->fbx;
+    material.Diffuse = ObjColor(maps.diffuse_color, .8f);
+    material.Specular = ObjColor(maps.specular_color, 0.f);
+    material.Emissive = ObjColor(maps.emission_color, 0.f);
+    if (maps.specular_exponent.has_value && std::isfinite(maps.specular_exponent.value_real))
+        material.Power = static_cast<float>(std::clamp(maps.specular_exponent.value_real, 0.0, 1000.0));
+    const auto& opacity = source->pbr.opacity;
+    const double alpha = opacity.has_value ? opacity.value_real : 1.0 - ufbx_find_real(&source->props, "Tr", 0.0);
+    if (std::isfinite(alpha)) material.Diffuse.a = static_cast<float>(std::clamp(alpha, 0.0, 1.0));
+    if (const auto* texture = maps.diffuse_color.texture) {
+        result.diffuseTexture = ResolveObjPath(texture->raw_relative_filename,
+            files.materialDirectory.empty() ? files.directory : files.materialDirectory, files.directory);
+    }
+    return result;
+}
+
+struct ObjVertex {
+    float position[3];
+    float normal[3];
+    float uv[2];
+};
+static_assert(sizeof(ObjVertex) == 8 * sizeof(float));
+
+struct ObjSubset {
+    DWORD id, firstFace, faceCount, firstVertex, vertexCount;
+};
+
+template<unsigned Lock, unsigned Unlock, class T>
+HRESULT UploadObjBuffer(void* mesh, const std::vector<T>& values) {
+    void* data = nullptr;
+    const auto hr = d3dx::MeshMethod<HRESULT(WINAPI*)(void*, DWORD, void**), Lock>(mesh)(mesh, 0, &data);
+    if (FAILED(hr)) return hr;
+    std::memcpy(data, values.data(), values.size() * sizeof(T));
+    return d3dx::MeshMethod<HRESULT(WINAPI*)(void*), Unlock>(mesh)(mesh);
+}
 }
 
 bool IsFbx(const wchar_t* path) noexcept {
     const auto length = path ? std::wcslen(path) : 0;
     return length >= 4 && _wcsicmp(path + length - 4, L".fbx") == 0;
+}
+
+bool IsObj(const wchar_t* path) noexcept {
+    const auto length = path ? std::wcslen(path) : 0;
+    return length >= 4 && _wcsicmp(path + length - 4, L".obj") == 0;
+}
+
+HRESULT LoadObj(const std::filesystem::path& input, IDirect3DDevice9* device,
+                void** mesh, std::vector<ObjMaterial>& materials) {
+    ObjFiles files{input.parent_path(), {}};
+    ufbx_load_opts options{};
+    options.file_format = UFBX_FILE_FORMAT_OBJ;
+    options.obj_merge_objects = true;
+    options.obj_merge_groups = true;
+    options.generate_missing_normals = true;
+    options.index_error_handling = UFBX_INDEX_ERROR_HANDLING_NO_INDEX;
+    options.load_external_files = true;
+    options.ignore_missing_external_files = true;
+    options.open_main_file_with_default = true;
+    options.open_file_cb.fn = OpenObjMaterial;
+    options.open_file_cb.user = &files;
+    ufbx_error error{};
+    const auto utf8 = input.u8string();
+    Scene scene(ufbx_load_file_len(utf8.data(), utf8.size(), &options, &error), &ufbx_free_scene);
+    if (!scene) throw FbxError(error);
+
+    std::vector<ObjVertex> vertices;
+    std::vector<DWORD> attributes;
+    std::vector<ObjSubset> subsets;
+    std::vector<ObjMaterial> importedMaterials;
+    constexpr size_t maxCorners = UINT32_MAX / sizeof(ObjVertex);
+    for (const auto* source : scene->meshes) {
+        if (!source->num_triangles) continue;
+        if (source->num_triangles > (maxCorners - vertices.size()) / 3) return D3DERR_INVALIDCALL;
+        vertices.reserve(vertices.size() + source->num_triangles * 3);
+        std::vector<uint32_t> corners(source->max_face_triangles * 3);
+        for (size_t index = 0; index < source->material_parts.count; ++index) {
+            const auto& part = source->material_parts[index];
+            if (!part.num_triangles) continue;
+            const auto firstFace = static_cast<DWORD>(attributes.size());
+            const auto subset = static_cast<DWORD>(subsets.size());
+            for (const auto faceIndex : part.face_indices) {
+                const auto face = source->faces[faceIndex];
+                if (face.num_indices < 3) continue;
+                for (uint32_t i = 0; i < face.num_indices; ++i)
+                    if (source->vertex_position.indices[face.index_begin + i] == UFBX_NO_INDEX)
+                        return D3DERR_INVALIDCALL;
+                const auto triangles = ufbx_triangulate_face(corners.data(), corners.size(), source, face);
+                for (uint32_t triangle = 0; triangle < triangles; ++triangle) {
+                    // Mirror Z and reverse the winding when converting OBJ to MMS coordinates.
+                    const auto firstVertex = vertices.size();
+                    for (unsigned i : {0u, 2u, 1u}) {
+                        const auto corner = corners[triangle * 3 + i];
+                        const auto p = ufbx_get_vertex_vec3(&source->vertex_position, corner);
+                        const auto n = source->vertex_normal.exists
+                            ? ufbx_get_vertex_vec3(&source->vertex_normal, corner) : ufbx_vec3{};
+                        const auto uv = source->vertex_uv.exists
+                            ? ufbx_get_vertex_vec2(&source->vertex_uv, corner) : ufbx_vec2{};
+                        ObjVertex vertex{{float(p.x), float(p.y), -float(p.z)},
+                                         {float(n.x), float(n.y), -float(n.z)},
+                                         {float(uv.x), 1.f - float(uv.y)}};
+                        if (!std::all_of(std::begin(vertex.position), std::end(vertex.position),
+                                         [](float value) { return std::isfinite(value); }))
+                            return D3DERR_INVALIDCALL;
+                        for (auto& value : vertex.uv)
+                            if (!std::isfinite(value)) value = 0.f;
+                        vertices.push_back(vertex);
+                    }
+                    const Abc::V3f p0(vertices[firstVertex].position);
+                    const Abc::V3f p1(vertices[firstVertex + 1].position);
+                    const Abc::V3f p2(vertices[firstVertex + 2].position);
+                    const auto faceNormal = (p1 - p0).cross(p2 - p0);
+                    for (size_t i = firstVertex; i < vertices.size(); ++i) {
+                        auto& raw = vertices[i].normal;
+                        Abc::V3f normal(raw);
+                        if (!(normal.length2() > 0) || !std::isfinite(normal.length2())) normal = faceNormal;
+                        if (normal.length2() > 0 && std::isfinite(normal.length2())) normal.normalize();
+                        else normal = Abc::V3f(0, 1, 0);
+                        raw[0] = normal.x;
+                        raw[1] = normal.y;
+                        raw[2] = normal.z;
+                    }
+                    attributes.push_back(subset);
+                }
+            }
+            const auto faces = static_cast<DWORD>(attributes.size()) - firstFace;
+            if (!faces) continue;
+            subsets.push_back({subset, firstFace, faces, 0, 0});
+            importedMaterials.push_back(ReadObjMaterial(
+                index < source->materials.count ? source->materials[index] : nullptr, files));
+        }
+    }
+    if (vertices.empty()) return D3DERR_INVALIDCALL;
+
+    std::vector<uint32_t> indices(vertices.size());
+    const ufbx_vertex_stream stream{vertices.data(), vertices.size(), sizeof(ObjVertex)};
+    const auto vertexCount = ufbx_generate_indices(&stream, 1, indices.data(), indices.size(), nullptr, &error);
+    if (!vertexCount) throw FbxError(error);
+    vertices.resize(vertexCount);
+    for (auto& subset : subsets) {
+        const auto begin = indices.begin() + size_t(subset.firstFace) * 3;
+        const auto range = std::minmax_element(begin, begin + size_t(subset.faceCount) * 3);
+        subset.firstVertex = *range.first;
+        subset.vertexCount = *range.second - subset.firstVertex + 1;
+    }
+
+    auto& api = d3dx::Get();
+    if (!api.Load()) return E_FAIL;
+    using Create = HRESULT(WINAPI*)(DWORD, DWORD, DWORD, DWORD, IDirect3DDevice9*, void**);
+    const auto create = reinterpret_cast<Create>(GetProcAddress(api.module, "D3DXCreateMeshFVF"));
+    if (!create) return E_FAIL;
+    void* rawMesh = nullptr;
+    constexpr DWORD managed32BitMesh = 0x221;
+    constexpr DWORD fvf = D3DFVF_XYZ | D3DFVF_NORMAL | D3DFVF_TEX1;
+    auto hr = create(static_cast<DWORD>(attributes.size()), static_cast<DWORD>(vertexCount),
+                     managed32BitMesh, fvf, device, &rawMesh);
+    Microsoft::WRL::ComPtr<IUnknown> owner;
+    owner.Attach(static_cast<IUnknown*>(rawMesh));
+    if (FAILED(hr)) return hr;
+    if (!rawMesh) return E_FAIL;
+    hr = UploadObjBuffer<15, 16>(rawMesh, vertices);
+    if (FAILED(hr)) return hr;
+    hr = UploadObjBuffer<17, 18>(rawMesh, indices);
+    if (FAILED(hr)) return hr;
+    hr = UploadObjBuffer<24, 25>(rawMesh, attributes);
+    if (FAILED(hr)) return hr;
+    using SetTable = HRESULT(WINAPI*)(void*, const ObjSubset*, DWORD);
+    hr = d3dx::MeshMethod<SetTable, 28>(rawMesh)(rawMesh, subsets.data(), static_cast<DWORD>(subsets.size()));
+    if (FAILED(hr)) return hr;
+    materials = std::move(importedMaterials);
+    *mesh = owner.Detach();
+    return S_OK;
 }
 
 bool OpenFbx(const std::filesystem::path& input, int accessorySlot, int& lastFrame,

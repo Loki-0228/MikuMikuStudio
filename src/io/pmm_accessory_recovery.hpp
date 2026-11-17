@@ -82,6 +82,9 @@ inline bool LoadProjectAccessory(MMDApp* app, mdl::AccessoryRecord* record,
         picker.lStructSize = sizeof(picker);
         picker.hwndOwner = app->FloatingWindow() ? app->FloatingWindow() : main;
         picker.lpstrFilter = app->EnglishUI() == kUiJapanese ? kWFilterAccJp : kWFilterAccEn;
+#if !MMD_ORIGINAL_PROFILE
+        if (app->EnglishUI() == kUiChinese) picker.lpstrFilter = kWFilterAccZh;
+#endif
         picker.lpstrFile = file;
         picker.nMaxFile = std::size(file);
         picker.lpstrFileTitle = title;

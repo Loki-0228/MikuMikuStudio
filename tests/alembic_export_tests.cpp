@@ -1,6 +1,10 @@
 // MAINTENANCE: integration regression; hidden real renderer and Ogawa roundtrip.
 #define NOMINMAX
 #include "mikumikustudio/alembic_export.hpp"
+#include "mikumikustudio/accessory_import.hpp"
+#include "mikumikustudio/d3dx_mesh.hpp"
+#include "mikumikustudio/import_texture_cache.hpp"
+#include "mikumikustudio/texture_lookup.hpp"
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/model.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
@@ -28,6 +32,7 @@
 #include <cstdlib>
 #include <MinHook.h>
 #include <CommCtrl.h>
+#include <shlobj.h>
 using namespace mikumikustudio;
 namespace mikumikustudio { LRESULT CALLBACK EditSubclassProc(HWND,UINT,WPARAM,LPARAM); }
 namespace Abc=Alembic::Abc;
@@ -626,11 +631,13 @@ int wmain(int argc,wchar_t** argv){
         std::puts("PASS: legacy FBX playback from PMM sidecar");
         return 0;
     }
-    if (mode == L"mesh-import") {
-        MeshImportRoundtrip(*app, out);
+    if (mode == L"mesh-import" || mode == L"obj-import") {
+        if (mode == L"obj-import") ObjImportRoundtrip(*app, out);
+        else MeshImportRoundtrip(*app, out);
         Check(unexpectedDialogs == 0, "mesh imports require no unexpected modal dialogs");
         ShutdownCleanup(app);g_Block=nullptr;delete app;UnhookWindowsHookEx(hide);UnhookWindowsHookEx(dialogs);
-        std::puts("PASS: FBX and changing Alembic import, rendering and PMM roundtrip");
+        std::puts(mode == L"obj-import" ? "PASS: OBJ accessory import and PMM roundtrip" :
+            "PASS: FBX and changing Alembic import, rendering and PMM roundtrip");
         return 0;
     }
     if(mode==L"soft-bake"||mode==L"soft-compare"){

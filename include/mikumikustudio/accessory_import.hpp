@@ -54,7 +54,7 @@ public:
 };
 
 // UI/renderer thread only, under the caller's scene-operation guard. The input
-// is an absolute X/VAC path, at most 255 wchar_t. out must be empty. Failure
+// is an absolute X, VAC or OBJ path, at most 255 wchar_t. out must be empty. Failure
 // leaves out empty; discard the caller's texture preparation on any failure.
 // A VAC keeps its sourcePath, resolves its mesh relative to the VAC directory,
 // and resolves textures relative to that mesh. No dialog, message dispatch,

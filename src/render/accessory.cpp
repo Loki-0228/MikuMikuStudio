@@ -627,6 +627,34 @@ bool LoadOneTexture(D3DRenderer* sub, void* accessory, const wchar_t* meshPath,
     return LoadTextureShared(wrapperBytes, destination) != 0;
 }
 
+#if !MMD_ORIGINAL_PROFILE
+accessory_import::Result PopulateObj(mdl::AccessoryRecord& record, const wchar_t* path,
+                                    IDirect3DDevice9* device, import_texture_cache::Preparation& textures) {
+    using accessory_import::Result;
+    std::vector<mesh_import::ObjMaterial> materials;
+    const auto hr = mesh_import::LoadObj(path, device, &record.mesh, materials);
+    if (hr == E_OUTOFMEMORY || hr == D3DERR_OUTOFVIDEOMEMORY) return Result::Memory;
+    if (hr == D3DERR_DEVICELOST || hr == D3DERR_DEVICENOTRESET) return Result::NotReady;
+    if (FAILED(hr)) return Result::InvalidMesh;
+    const auto count = materials.size();
+    record.materialCount = static_cast<DWORD>(count);
+    record.materials = std::calloc(count, sizeof(D3DMATERIAL9));
+    record.texturePaths = static_cast<char (*)[2048]>(std::calloc(count, 2048));
+    record.textureTypes = static_cast<std::uint8_t*>(std::calloc(count, 1));
+    if (!record.materials || !record.texturePaths || !record.textureTypes) return Result::Memory;
+    for (size_t i = 0; i < count; ++i) {
+        CopyAccessoryMaterial(static_cast<D3DMATERIAL9*>(record.materials)[i], materials[i].material);
+        const auto& path = materials[i].diffuseTexture;
+        if (path.empty() || path.native().size() >= 512) continue;
+        auto* destination = reinterpret_cast<wchar_t*>(record.texturePaths[i]);
+        wcscpy_s(destination, 512, path.c_str());
+        textures.Load(destination);
+        if (textures.Status() != MMS_OK) return Result::TextureFailure;
+    }
+    return Result::Ready;
+}
+#endif
+
 // ---- "Cannot find xfile!!" (x64 sub_7FF7CB4FC560 not-found paths) -------
 // 0x7FF7CB551448: JP caption "アクセサリ読込"; 0x7FF7CB552858: JP text
 // "xファイルが見つかりません" (SJIS, byte-exact).
@@ -722,7 +750,7 @@ bool accessory_import::LoadObject(MMDApp* app, void* accessory, const wchar_t* p
     // The original opens the resolved file before the .vac split; a failed
     // open is the third "Cannot find xfile!!" path (x64 sub_7FF7CB4FC71F).
 #if !MMD_ORIGINAL_PROFILE
-    if (!mesh_import::IsSupported(resolved))
+    if (!mesh_import::IsSupported(resolved) && !mesh_import::IsObj(resolved))
 #endif
     {
         FILE* probe = nullptr;
@@ -776,6 +804,24 @@ bool accessory_import::LoadObject(MMDApp* app, void* accessory, const wchar_t* p
         record.shadowEnabled = shadowDisabled == 0;
         fclose(vac);
     }
+
+#if !MMD_ORIGINAL_PROFILE
+    if (mesh_import::IsObj(meshPath)) {
+        if (!sub || !sub->device) return false;
+        try {
+            import_texture_cache::Preparation textures(*sub);
+            if (PopulateObj(record, meshPath, sub->device, textures) != Result::Ready) return false;
+            std::shared_ptr<import_texture_cache::Retained> retained;
+            std::unique_ptr<import_texture_cache::Publication> publication;
+            if (textures.Finish(retained, publication) != MMS_OK || !publication->IsCurrent()) return false;
+            publication->Publish();
+            return true;
+        } catch (const std::exception& error) {
+            runtime_log::Write("OBJ accessory import failed: %s", error.what());
+            return false;
+        }
+    }
+#endif
 
     auto& api = d3dx::Get();
     if (!api.Load())
@@ -925,8 +971,10 @@ void LoadAccessoryFile(const wchar_t* path) {                   // 0x460B30
 #if !MMD_ORIGINAL_PROFILE
     const bool importMesh = mesh_import::IsSupported(path);
     const bool importFbx = mesh_import::IsFbx(path);
+    const bool importObj = mesh_import::IsObj(path);
+    if ((importMesh || importObj) &&
+        (app->PlaybackActive() || app->RecordingWindow() || app->SceneMutationInProgress())) return;
     if (!importMesh && plugins::TryImportBoundAccessory(app, path)) return;
-    if (importMesh && (app->PlaybackActive() || app->RecordingWindow() || app->SceneMutationInProgress())) return;
 #endif
     int slot = 0;
     while (slot < 255 && app->AccessorySlot(slot) != nullptr)
@@ -964,7 +1012,7 @@ void LoadAccessoryFile(const wchar_t* path) {                   // 0x460B30
         const std::wstring title = app->EnglishUI() == 2 ? L"导入网格失败" : L"Could not import mesh";
         MessageBoxW(app->MainWindow(), details.c_str(), title.c_str(), MB_OK | MB_ICONERROR);
     };
-    if (importMesh) {
+    if (importMesh || importObj) {
         std::error_code ec;
         meshSource = std::filesystem::absolute(path, ec).make_preferred();
         if (ec || meshSource.native().size() >= 256) {
@@ -1003,6 +1051,19 @@ void LoadAccessoryFile(const wchar_t* path) {                   // 0x460B30
     Sub04B0Init(accessory);
     app->AccessorySlot(slot) = static_cast<mdl::AccessoryRecord*>(accessory);
     if (!LoadAccessoryObject(app, accessory, path)) {
+        DisposeAccessory(accessory);
+        ::operator delete(accessory);
+        app->AccessorySlot(slot) = nullptr;
+#if !MMD_ORIGINAL_PROFILE
+        if (importObj) {
+            const wchar_t* details[] = {L"OBJ メッシュを読み込めません。",
+                L"Could not read the OBJ mesh.", L"无法读取 OBJ 网格。"};
+            const wchar_t* titles[] = {L"メッシュの読み込み", L"Import mesh", L"导入网格"};
+            const auto language = app->EnglishUI() <= 2 ? app->EnglishUI() : 1;
+            MessageBoxW(app->MainWindow(), details[language], titles[language], MB_OK | MB_ICONERROR);
+            return;
+        }
+#endif
         const bool english = app->state.englishUI != 0;
         LegacyUiMessageBoxA(static_cast<HWND>(app->Hwnd()),
             english
@@ -1010,9 +1071,6 @@ void LoadAccessoryFile(const wchar_t* path) {                   // 0x460B30
                   "the filename,please rewrite it in English font."
                 : kMsgNotXFileJp,
             english ? "load accessory" : kCaptionLoadAccessoryJp, MB_OK);
-        DisposeAccessory(accessory);
-        ::operator delete(accessory);
-        app->AccessorySlot(slot) = nullptr;
         return;
     }
 
@@ -1265,63 +1323,68 @@ Result Prepare(MMDApp& app, const wchar_t* path, import_texture_cache::Preparati
                 meshPath.c_str() + directory.size())) return Result::InvalidPath;
         wcscpy_s(record.sourcePath, source.c_str());
         wcscpy_s(record.directory, directory.c_str());
-        testing::MeshApi meshApi;
-        if (privateMeshApi) meshApi = *privateMeshApi;
-        else {
-            auto& api = d3dx::Get();
-            if (!api.Load()) return Result::NotReady;
-            meshApi = {api.loadMeshFromXW, NormalizeAccessoryMeshFvf};
-        }
-        if (!meshApi.load || !meshApi.normalize) return Result::NotReady;
-        OwnedCom materialBuffer;
-        DWORD materialCount = 0;
-        const HRESULT loaded = meshApi.load(meshPath.c_str(), 544, renderer->device, nullptr,
-            &materialBuffer.value, nullptr, &materialCount, &record.mesh);
-        if (loaded == E_OUTOFMEMORY || loaded == D3DERR_OUTOFVIDEOMEMORY) return Result::Memory;
-        if (loaded == D3DERR_DEVICELOST || loaded == D3DERR_DEVICENOTRESET) return Result::NotReady;
-        if (FAILED(loaded) || !record.mesh) return Result::InvalidMesh;
-        record.materialCount = materialCount;
-        D3dxMaterialRecord* sourceMaterials = nullptr;
-        if (materialCount) {
-            if (!materialBuffer.value) return Result::InvalidMesh;
-            using Size = DWORD(WINAPI*)(void*);
-            using Data = void*(WINAPI*)(void*);
-            const auto vtable = *reinterpret_cast<void***>(materialBuffer.value);
-            const auto bytes = reinterpret_cast<Size>(vtable[4])(materialBuffer.value);
-            if (materialCount > bytes / sizeof(D3dxMaterialRecord)) return Result::InvalidMesh;
-            sourceMaterials = static_cast<D3dxMaterialRecord*>(reinterpret_cast<Data>(vtable[3])(materialBuffer.value));
-            if (!sourceMaterials) return Result::InvalidMesh;
-            record.materials = MaterialAllocation(materialCount, sizeof(D3DMATERIAL9));
-            record.texturePaths = static_cast<char (*)[2048]>(MaterialAllocation(materialCount, 2048));
-            record.textureTypes = static_cast<std::uint8_t*>(MaterialAllocation(materialCount, 1));
-            std::memset(record.texturePaths, 0, 2048 * std::size_t(materialCount));
-            std::memset(record.textureTypes, 0, materialCount);
-        }
-        for (DWORD i = 0; i < materialCount; ++i) {
-            CopyAccessoryMaterial(static_cast<D3DMATERIAL9*>(record.materials)[i], sourceMaterials[i].material);
-            const char* rawName = sourceMaterials[i].textureFileName;
-            if (!rawName || !*rawName) continue;
-            if (strnlen_s(rawName, 2048) == 2048) return Result::InvalidMesh;
-            std::string name(rawName);
-            const auto star = name.find('*');
-            if (star != std::string::npos) {
-                name[star] = 0;
-                auto result = LoadPrivateTexture(textures, record, meshPath, i, name.c_str(), 0);
-                if (result != Result::Ready) return result;
-                const char* sphere = name.c_str() + star + 1;
-                record.textureTypes[i] = std::strstr(sphere, ".sph") ? 4 : std::strstr(sphere, ".spa") ? 5 : 0;
-                result = LoadPrivateTexture(textures, record, meshPath, i, sphere, 1);
-                if (result != Result::Ready) return result;
-            } else {
-                record.textureTypes[i] = std::strstr(rawName, "screen.bmp") ? 3 :
-                    std::strstr(rawName, ".sph") ? 1 : std::strstr(rawName, ".spa") ? 2 : 0;
-                if (record.textureTypes[i] != 3) {
-                    const auto result = LoadPrivateTexture(textures, record, meshPath, i, rawName, 0);
+        if (mesh_import::IsObj(meshPath.c_str())) {
+            const auto result = PopulateObj(record, meshPath.c_str(), renderer->device, textures);
+            if (result != Result::Ready) return result;
+        } else {
+            testing::MeshApi meshApi;
+            if (privateMeshApi) meshApi = *privateMeshApi;
+            else {
+                auto& api = d3dx::Get();
+                if (!api.Load()) return Result::NotReady;
+                meshApi = {api.loadMeshFromXW, NormalizeAccessoryMeshFvf};
+            }
+            if (!meshApi.load || !meshApi.normalize) return Result::NotReady;
+            OwnedCom materialBuffer;
+            DWORD materialCount = 0;
+            const HRESULT loaded = meshApi.load(meshPath.c_str(), 544, renderer->device, nullptr,
+                &materialBuffer.value, nullptr, &materialCount, &record.mesh);
+            if (loaded == E_OUTOFMEMORY || loaded == D3DERR_OUTOFVIDEOMEMORY) return Result::Memory;
+            if (loaded == D3DERR_DEVICELOST || loaded == D3DERR_DEVICENOTRESET) return Result::NotReady;
+            if (FAILED(loaded) || !record.mesh) return Result::InvalidMesh;
+            record.materialCount = materialCount;
+            D3dxMaterialRecord* sourceMaterials = nullptr;
+            if (materialCount) {
+                if (!materialBuffer.value) return Result::InvalidMesh;
+                using Size = DWORD(WINAPI*)(void*);
+                using Data = void*(WINAPI*)(void*);
+                const auto vtable = *reinterpret_cast<void***>(materialBuffer.value);
+                const auto bytes = reinterpret_cast<Size>(vtable[4])(materialBuffer.value);
+                if (materialCount > bytes / sizeof(D3dxMaterialRecord)) return Result::InvalidMesh;
+                sourceMaterials = static_cast<D3dxMaterialRecord*>(reinterpret_cast<Data>(vtable[3])(materialBuffer.value));
+                if (!sourceMaterials) return Result::InvalidMesh;
+                record.materials = MaterialAllocation(materialCount, sizeof(D3DMATERIAL9));
+                record.texturePaths = static_cast<char (*)[2048]>(MaterialAllocation(materialCount, 2048));
+                record.textureTypes = static_cast<std::uint8_t*>(MaterialAllocation(materialCount, 1));
+                std::memset(record.texturePaths, 0, 2048 * std::size_t(materialCount));
+                std::memset(record.textureTypes, 0, materialCount);
+            }
+            for (DWORD i = 0; i < materialCount; ++i) {
+                CopyAccessoryMaterial(static_cast<D3DMATERIAL9*>(record.materials)[i], sourceMaterials[i].material);
+                const char* rawName = sourceMaterials[i].textureFileName;
+                if (!rawName || !*rawName) continue;
+                if (strnlen_s(rawName, 2048) == 2048) return Result::InvalidMesh;
+                std::string name(rawName);
+                const auto star = name.find('*');
+                if (star != std::string::npos) {
+                    name[star] = 0;
+                    auto result = LoadPrivateTexture(textures, record, meshPath, i, name.c_str(), 0);
                     if (result != Result::Ready) return result;
+                    const char* sphere = name.c_str() + star + 1;
+                    record.textureTypes[i] = std::strstr(sphere, ".sph") ? 4 : std::strstr(sphere, ".spa") ? 5 : 0;
+                    result = LoadPrivateTexture(textures, record, meshPath, i, sphere, 1);
+                    if (result != Result::Ready) return result;
+                } else {
+                    record.textureTypes[i] = std::strstr(rawName, "screen.bmp") ? 3 :
+                        std::strstr(rawName, ".sph") ? 1 : std::strstr(rawName, ".spa") ? 2 : 0;
+                    if (record.textureTypes[i] != 3) {
+                        const auto result = LoadPrivateTexture(textures, record, meshPath, i, rawName, 0);
+                        if (result != Result::Ready) return result;
+                    }
                 }
             }
+            if (!meshApi.normalize(record.mesh, renderer->device)) return Result::InvalidMesh;
         }
-        if (!meshApi.normalize(record.mesh, renderer->device)) return Result::InvalidMesh;
         candidate.keys_ = mdl::KeyPoolCreate<mdl::AccessoryKey>();
         auto& first = candidate.keys_[0];
         first.visible = record.visible; first.shadowEnabled = record.shadowEnabled;
