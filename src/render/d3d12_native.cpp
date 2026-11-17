@@ -147,8 +147,8 @@ struct Native {
     bool pluginUsed = false;
     const uint64_t generation = ++nextGeneration;
     struct Constants {
-        float wvp[16],wv[16],light[4],lightAmbient[4],materialAmbient[4],emissive[4],specular[4];
-        float outlineViewport[4],flags[4],lightSpecular[4],previousWvp[16],motionWvp[16],previousWv[16];
+        float wvp[16],wv[16],light[4],lightColor[4],materialAmbient[4],emissive[4],specular[4];
+        float outlineViewport[4],flags[4],previousWvp[16],motionWvp[16],previousWv[16];
     };
     ~Native() {
         try {WaitAll();}catch(...){}
@@ -636,8 +636,8 @@ struct Native {
             f.list->DrawInstanced(static_cast<UINT>(kGroundGrid.size()),1,0,0);
         }
         if(geometry){std::vector<unsigned char> constants(draws.size()*2*512);Constants value{};memcpy(value.wvp,&wvp,64);memcpy(value.wv,&wv,64);
-            memcpy(value.light,app->LightDirection(),12);memcpy(value.lightAmbient,&app->SceneLight().Ambient,12);
-            memcpy(value.lightSpecular,&app->SceneLight().Specular,12);
+            std::copy_n(app->LightDirection(), 3, value.light);
+            std::copy_n(app->LightColor(), 3, value.lightColor);
             value.outlineViewport[0]=width*.5f;value.outlineViewport[1]=height*.5f;
             value.flags[3]=aaEnabled?1.f:0.f;
             for(unsigned i=0;i<draws.size();++i){auto& d=draws[i];memcpy(value.materialAmbient,d.materialAmbient,16);memcpy(value.emissive,d.emissive,16);memcpy(value.specular,d.specular,16);

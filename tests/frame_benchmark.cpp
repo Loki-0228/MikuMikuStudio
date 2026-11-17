@@ -193,6 +193,7 @@ struct Options {
     int shadowRange = -1;
     bool lightGiven = false;
     float light[3]{};
+    int lightLevel = -1;
     int fineShadow = -1;
     bool fixedModelShadows = true;
     int adaptiveShadow = -1;
@@ -351,6 +352,10 @@ int ParseOptions(int argc, wchar_t** argv, Options& options) {
             if (wcscmp(arg, L"--antialias") == 0) options.antialias = int(value);
             else if (wcscmp(arg, L"--outlines") == 0) options.outlines = int(value);
             else options.sortEnabled = int(value);
+        } else if (wcscmp(arg, L"--light-level") == 0) {
+            long level = -1;
+            if (!ParseLong(value(arg), level) || level < 0 || level > 255) return kExitUsage;
+            options.lightLevel = static_cast<int>(level);
         } else if (wcscmp(arg, L"--verify-view-toggles") == 0) {
             options.verifyViewToggles = true;
         } else if (wcscmp(arg, L"--verify-shadow-cycle") == 0) {
@@ -1372,6 +1377,20 @@ int wmain(int argc, wchar_t** argv) {
         app->SelfShadowMode() = options.selfShadowMode;
     };
     installSelfShadow();
+    if (options.lightLevel >= 0) {
+        for (const int id : {panel::kLightColorSliderR, panel::kLightColorSliderG,
+                             panel::kLightColorSliderB}) {
+            const HWND slider = GetDlgItem(app->MainWindow(), id);
+            if (!slider) return kExitInit;
+            SendMessageW(slider, TBM_SETPOS, TRUE, options.lightLevel);
+            SendMessageW(app->MainWindow(), WM_HSCROLL, TB_THUMBPOSITION,
+                         reinterpret_cast<LPARAM>(slider));
+        }
+        const float expected = options.lightLevel / 256.0f;
+        const auto* rgb = app->LightColor();
+        if (rgb[0] != expected || rgb[1] != expected || rgb[2] != expected) return kExitInit;
+        std::printf("light_level=%d\n", options.lightLevel);
+    }
     if (options.sortPrecision >= 0) {
         CommandDispatch(nullptr, MAKEWPARAM(304 + options.sortPrecision, 0));
         std::printf("requested_sort_precision=%d\n", options.sortPrecision);

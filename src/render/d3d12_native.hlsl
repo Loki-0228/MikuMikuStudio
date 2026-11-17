@@ -10,7 +10,7 @@ SamplerState linearWrap : register(s0);
 SamplerState linearClamp : register(s1);
 cbuffer Draw : register(b0) {
     row_major float4x4 worldViewProjection,worldView;
-    float4 lightDirection,lightAmbient,materialAmbient,emissive,specular,outlineViewport,flags,lightSpecular;
+    float4 lightDirection,lightColor,materialAmbient,emissive,specular,outlineViewport,flags;
     row_major float4x4 previousWorldViewProjection,motionWorldViewProjection,previousWorldView;
 };
 struct Interpolated {
@@ -66,12 +66,14 @@ Pixel ps(Interpolated i) {
     float3 toon=toonMap.Sample(linearClamp,float2(.5,1-saturate(amount))).rgb;
     const float4 textureColor = diffuseMap.Sample(linearWrap, i.uv);
     const float alpha = textureColor.a * materialAmbient.a;
-    float3 color = saturate(materialAmbient.rgb * lightAmbient.rgb + emissive.rgb) * toon * textureColor.rgb;
+    // The render target clamps the final color. Clamping before the toon and
+    // texture multiply would flatten the slider range on bright materials.
+    float3 color = max(0, materialAmbient.rgb * lightColor.rgb + emissive.rgb) * toon * textureColor.rgb;
     if(flags.y!=0) {
         float2 uv=flags.y==3 ? i.additionalUv : float2(normal.x*.5+.5,.5-normal.y*.5);
         float3 sphere=sphereMap.Sample(linearWrap,uv).rgb;
         color=flags.y==2 ? color+sphere : color*sphere;
     }
-    color+=specular.rgb*lightSpecular.rgb*pow(saturate(dot(normal,normalize(-direction+normalize(i.eye)))),max(specular.w,.0001));
+    color+=specular.rgb*lightColor.rgb*pow(saturate(dot(normal,normalize(-direction+normalize(i.eye)))),max(specular.w,.0001));
     clip(alpha-1./255.); return result(i,float4(color,alpha));
 }
