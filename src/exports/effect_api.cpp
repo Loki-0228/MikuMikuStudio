@@ -4,6 +4,7 @@
 #include "mikumikustudio/legacy_mme_bootstrap.hpp"
 #include "mikumikustudio/effect_display.hpp"
 #include "mikumikustudio/perf_timing.hpp"
+#include "mikumikustudio/update_coordinator.hpp"
 // ===========================================================================
 // VA 0x004C3590..0x004C3A00 - MMD effect/accessory plugin API (37 exports)
 // ===========================================================================
@@ -206,6 +207,13 @@ HMENU EffectMenu(HWND window) {
     return nullptr;
 }
 
+UINT EffectEnableState(HWND window) {
+    const HMENU menu = EffectMenu(window);
+    if (!menu) return UINT(-1);
+    const UINT state = GetMenuState(menu, kEffectEnable, MF_BYCOMMAND);
+    return state != UINT(-1) ? state : GetMenuState(menu, kEffectEnableEnglish, MF_BYCOMMAND);
+}
+
 HHOOK effectEditorHook = nullptr;
 MMDApp* effectEditorApp = nullptr;
 
@@ -312,9 +320,9 @@ LRESULT CALLBACK EffectMenuProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp,
     // the host, restoring the resource's default check mark even when the
     // engine is disabled. Save the actual check before that recreation.
     const bool languageChange = message == WM_COMMAND && LOWORD(wp) == 260;
-    UINT enabled = UINT(-1);
-    if (languageChange)
-        enabled = GetMenuState(EffectMenu(hwnd), kEffectEnable, MF_BYCOMMAND);
+    const bool effectToggle = message == WM_COMMAND &&
+        (LOWORD(wp) == kEffectEnable || LOWORD(wp) == kEffectEnableEnglish);
+    const UINT previous = languageChange || effectToggle ? EffectEnableState(hwnd) : UINT(-1);
     if (message == WM_NCDESTROY) {
         if (effectEditorApp == reinterpret_cast<MMDApp*>(reference)) {
             if (effectEditorHook) UnhookWindowsHookEx(effectEditorHook);
@@ -327,8 +335,8 @@ LRESULT CALLBACK EffectMenuProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp,
     if (languageChange) {
         HMENU menu = EffectMenu(hwnd);
         RepairEffectMenu(menu);
-        if (menu != nullptr && enabled != UINT(-1))
-            CheckMenuItem(menu, kEffectEnable, MF_BYCOMMAND | (enabled & MF_CHECKED));
+        if (menu != nullptr && previous != UINT(-1))
+            CheckMenuItem(menu, kEffectEnable, MF_BYCOMMAND | (previous & MF_CHECKED));
         mikumikustudio::RefreshEffectMenuLanguage(
             reinterpret_cast<mikumikustudio::MMDApp*>(reference));
         DrawMenuBar(hwnd);
@@ -336,6 +344,10 @@ LRESULT CALLBACK EffectMenuProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp,
         // Apply after MME handles the message: it may have rebuilt its popup.
         mikumikustudio::RefreshEffectMenuLanguage(
             reinterpret_cast<mikumikustudio::MMDApp*>(reference));
+    } else if (effectToggle) {
+        const UINT current = EffectEnableState(hwnd);
+        if ((previous & MF_CHECKED) != (current & MF_CHECKED))
+            mikumikustudio::updates::RequestViewport(reinterpret_cast<mikumikustudio::MMDApp*>(reference));
     }
     if (languageChange || (message == WM_COMMAND && (LOWORD(wp) == 310 || LOWORD(wp) == 311))) {
         EnumThreadWindows(GetCurrentThreadId(), [](HWND window, LPARAM) -> BOOL {
@@ -494,6 +506,12 @@ void RefreshEffectMenuLanguage(MMDApp* app) {
     HMENU menu = EffectMenu(app->MainWindow());
     if (menu != nullptr)
         LocalizeEffectMenu(menu, app->EnglishUI());
+}
+
+bool LegacyMmeEffectsDisabled(MMDApp* app) noexcept {
+    if (!app) return false;
+    const UINT state = EffectEnableState(app->MainWindow());
+    return state != UINT(-1) && (state & MF_CHECKED) == 0;
 }
 
 void InstallEffectMenuCompatibility(MMDApp* app) {

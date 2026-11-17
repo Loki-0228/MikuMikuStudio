@@ -16,6 +16,8 @@ namespace project_relocation { class RootMappings; }
 void InstallEffectMenuCompatibility(MMDApp* app);
 // Localize the live MME popup only when MMEffect.dll is already loaded.
 void RefreshEffectMenuLanguage(MMDApp* app);
+// True only when the live MME menu explicitly reports effects off.
+bool LegacyMmeEffectsDisabled(MMDApp* app) noexcept;
 
 // MMHack's named export returns plugin-owned UTF-16 text. Preserve the caller's
 // preference; consult the other language only when the requested name is empty.

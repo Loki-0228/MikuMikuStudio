@@ -1,12 +1,12 @@
 #include "mikumikustudio/d3d12_native.hpp"
 #include "mikumikustudio/legacy_mme.hpp"
-#include "mikumikustudio/mme_render_startup.hpp"
 #include "mikumikustudio/legacy_mmd_plugin.hpp"
 #include "mikumikustudio/viewport_render_scale.hpp"
 #if defined(MMD_ENABLE_DX12) && MMD_ENABLE_DX12
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include "mikumikustudio/d3d12_native.hpp"
+#include "mikumikustudio/effect_api.hpp"
 #include "mikumikustudio/frame_presentation.hpp"
 #include "mikumikustudio/gpu_model.hpp"
 #include "mikumikustudio/pmx21.hpp"
@@ -861,6 +861,12 @@ bool enabled=false;
 bool validationEnabled=false;
 std::unique_ptr<Native> native;
 std::string status="disabled";
+
+bool MmeAllowsNativeViewport(MMDApp* app) {
+    // MME owns the legacy viewport while its effects are enabled, including
+    // on D3D9On12. A requested native pass can take over when effects are off.
+    return !LegacyMmeLoaded() || (plugins::HasDx12ViewportPass() && LegacyMmeEffectsDisabled(app));
+}
 }
 void EnableD3D12Native(bool value,bool validation){enabled=value;validationEnabled=validation;if(!value)ShutdownD3D12Native();status=value?"requested":"disabled";}
 bool ValidateD3D12Native(const wchar_t* path){
@@ -877,7 +883,7 @@ bool WaitD3D12Native(){
 }
 void ShutdownD3D12Native(){native.reset();}
 bool D3D12NativeEligible(MMDApp* app) {
-    if(!enabled || !app || !FrameViewportRenderable(app) || LegacyMmeModule() || legacy_mmd_plugin::RequiresD3D9Rendering() ||
+    if(!enabled || !app || !FrameViewportRenderable(app) || !MmeAllowsNativeViewport(app) || legacy_mmd_plugin::RequiresD3D9Rendering() ||
         app->RecordingWindow() || app->FloatingWindow() || app->FullscreenMode() || mmv4mms::Active() ||
         TransparentExportActive(app) || NativeBakePreviewActive() || deformed_mesh_capture::Active() ||
         native_mesh::BakeCaptureActive() || !mesh_bake_cache::Empty())return false;
@@ -896,7 +902,7 @@ bool RenderD3D12Native(MMDApp* app,const float world[16]) {
             status=reason;
             return false;
         };
-        if(mikumikustudio::LegacyMmeModule())return fallback(plugins::MmeRenderReason());
+        if(!MmeAllowsNativeViewport(app))return fallback("Legacy MME viewport active");
         if(legacy_mmd_plugin::RequiresD3D9Rendering())return fallback("D3D9 fallback: original Effekseer");
         if(app->RecordingWindow()||app->FloatingWindow()||app->FullscreenMode())
             return fallback("D3D9 fallback: recording/floating/fullscreen");
