@@ -1068,7 +1068,11 @@ INT_PTR __stdcall AviOutDlgProc(HWND hDlg, UINT msg, WPARAM wParam,
                 // encoder used for export, incl. rate control CBR/VBR) - the
                 // pending export geometry from the dialog's edits so the
                 // window enumerates the same MFT the export will use.
-                const int width = ReadIntFromEdit(hDlg, panel::kAviWidthEdit);
+                int width = ReadIntFromEdit(hDlg, panel::kAviWidthEdit);
+                if (width >= 2 && width <= 16384 &&
+                    IsDlgButtonChecked(hDlg, panel::kAvi3dVisionCheckbox) == BST_CHECKED &&
+                    IsDlgButtonChecked(hDlg, panel::kAviLeftHalfCheckbox) != BST_CHECKED)
+                    width *= 2; // Side-by-side output encodes both eyes in one frame.
                 const int height = ReadIntFromEdit(hDlg, panel::kAviHeightEdit);
                 const float fps = ReadFloatFromEdit(hDlg, panel::kAviFpsEdit);
                 ShowH264EncoderSettingsDialog(

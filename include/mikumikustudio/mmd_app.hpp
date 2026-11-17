@@ -1737,7 +1737,7 @@ private:
     bool m_exportPhysicsStartEnabled = false;
     int m_exportPhysicsStartFrame = 0;
     bool m_recordingPhysicsPrerollActive = false;
-    std::uint32_t m_h264AverageBitrate = 6'000'000;
+    std::uint32_t m_h264AverageBitrate = 0; // 0 selects the target from the output size and FPS.
     bool m_aviRenderResolutionOverridden = false;
     std::int32_t m_aviSavedRenderWidth = 0;
     std::int32_t m_aviSavedRenderHeight = 0;

@@ -18,6 +18,7 @@ std::vector<std::wstring> EnumerateH264Encoders();
 // export.  width/height/fps are the pending export geometry: the window
 // enumerates the options of the encoder the Sink Writer selects for those
 // media types, so what is edited here is what the export applies.
+// For both settings and recording, averageBitrate is in bits/s; zero is automatic.
 bool ShowH264EncoderSettingsDialog(void* ownerWindow,
                                   bool enableSystemEncoders,
                                   std::uint32_t& averageBitrate,

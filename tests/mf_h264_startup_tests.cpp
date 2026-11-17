@@ -16,6 +16,7 @@ namespace {
 int checks = 0, opens = 0, releases = 0, notices = 0, observedGroup = -1;
 int audioStreams = 0;
 DWORD sampleBytes = 0;
+UINT32 openedBitrate = 0, probedBitrate = 0;
 enum class Fault { None, BeginException, BeginFailure, SettingsBefore, SettingsAfter, Release };
 Fault fault = Fault::None;
 HRESULT writeResult = S_OK;
@@ -90,8 +91,9 @@ struct Writer final : IMFSinkWriter {
     HRESULT STDMETHODCALLTYPE GetStatistics(DWORD,MF_SINK_WRITER_STATISTICS*) override { return E_NOTIMPL; }
 } writers[2];
 HRESULT Open(IMFSinkWriter** out,const wchar_t* path,bool hardware,std::int32_t,
-             std::int32_t,float,std::uint32_t,bool nv12,DWORD* stream) noexcept {
+             std::int32_t,float,std::uint32_t bitrate,bool nv12,DWORD* stream) noexcept {
     Check(nv12==hardware,"retry chooses the matching pixel format");
+    openedBitrate = bitrate;
     ++opens;
     if (writeEncoderFixture) {
         std::ofstream file(std::filesystem::path(path), std::ios::binary | std::ios::trunc);
@@ -117,7 +119,8 @@ int WINAPI FrameError(HWND, LPCWSTR, LPCWSTR, UINT) {
     if (recordingInError) IsBuiltInH264Recording(recordingInError);
     return IDOK;
 }
-bool Probe(bool hardware,std::int32_t,std::int32_t,float,std::uint32_t,EncoderProbe&) noexcept {
+bool Probe(bool hardware,std::int32_t,std::int32_t,float,std::uint32_t bitrate,EncoderProbe&) noexcept {
+    probedBitrate = bitrate;
     return !(hardware && probeFails);
 }
 HWND WINAPI SettingsWindow(DWORD,LPCWSTR name,LPCWSTR,DWORD,int,int,int,int,HWND,HMENU,HINSTANCE,LPVOID param) {
@@ -127,6 +130,50 @@ HWND WINAPI SettingsWindow(DWORD,LPCWSTR name,LPCWSTR,DWORD,int,int,int,int,HWND
 }
 template<class F> void Hook(F target,F replacement) {
     Check(MH_CreateHook(reinterpret_cast<void*>(target),reinterpret_cast<void*>(replacement),nullptr)==MH_OK,"create test boundary hook");
+}
+
+void AdaptiveBitrate() {
+    struct Case { int width, height; float fps; UINT32 manual, expected; };
+    for (const auto& [width, height, fps, manual, expected] : {
+        Case{1920, 1080, 30.f, 0, 10'000'000},
+        Case{1920, 1080, 60.f, 0, 16'000'000},
+        Case{1080, 1920, 60.f, 0, 16'000'000},
+        Case{1280, 720, 60.f, 0, 7'500'000},
+        Case{3840, 2160, 60.f, 0, 55'500'000},
+        Case{3840, 2160, 60.f, 12'000'000, 12'000'000}}) {
+        UINT32 setting = manual;
+        ShowH264EncoderSettingsDialog(nullptr, true, setting, width, height, fps, 1, nullptr);
+        Check(probedBitrate == expected && setting == manual,
+            "settings probe uses pending output geometry without storing an automatic target");
+        DShowRecorder recorder{};
+        Check(StartBuiltInH264Recording(&recorder, testOutputPath.c_str(), width, height, fps,
+            nullptr, true, setting, nullptr, 1), "start with the selected bitrate policy");
+        Check(openedBitrate == expected, "production writer receives the resolved target");
+        gRecordings.erase(&recorder);
+    }
+}
+
+void CommitBitratePolicy() {
+    EncoderSettingsDialog state;
+    state.window = CreateWindowExW(0, L"STATIC", L"", WS_POPUP, 0, 0, 1, 1,
+                                   nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+    state.bitrate = CreateWindowExW(0, L"EDIT", L"16.000", WS_CHILD, 0, 0, 1, 1,
+                                    state.window, nullptr, GetModuleHandleW(nullptr), nullptr);
+    state.automaticBitrate = CreateWindowExW(0, L"BUTTON", L"", WS_CHILD | BS_AUTOCHECKBOX,
+                                             0, 0, 1, 1, state.window, nullptr,
+                                             GetModuleHandleW(nullptr), nullptr);
+    Check(state.window && state.bitrate && state.automaticBitrate,
+          "create hidden native bitrate controls");
+    UINT32 setting = 9'000'000;
+    state.averageBitrate = &setting;
+    SendMessageW(state.automaticBitrate, BM_SETCHECK, BST_CHECKED, 0);
+    Check(CommitEncoderSettings(&state) && setting == 0,
+          "saving Auto clears the manual override instead of fixing the displayed target");
+    SendMessageW(state.automaticBitrate, BM_SETCHECK, BST_UNCHECKED, 0);
+    SetWindowTextW(state.bitrate, L"12.5");
+    Check(CommitEncoderSettings(&state) && setting == 12'500'000,
+          "saving manual bitrate keeps the explicit Mbps value");
+    DestroyWindow(state.window);
 }
 void Case(Fault injected,bool softwareFailure=false,const WaveAudioContext* audio=nullptr) {
     fault=injected; failSoftware=softwareFailure; opens=releases=notices=audioStreams=0;
@@ -363,6 +410,112 @@ void OutputProtection() {
 #include "h264_orientation_checks.hpp"
 #include "h264_system_encoder_checks.inc"
 #include "mf_h264_probe_storage_checks.inc"
+
+void H264VbrExport(const std::filesystem::path& root, bool hd) {
+    Check(std::filesystem::create_directory(root), "use a fresh VBR output directory");
+    const int width = hd ? 1920 : 640;
+    const int height = hd ? 1080 : 360;
+    const int fps = hd ? 60 : 30;
+    const int frames = hd ? 60 : 150;
+    const UINT32 averageBitrate = hd ? 0 : 6'000'000;
+    const auto frame = [&](int t) {
+        auto pixels = BottomUpQuadrants(width, height);
+        if (hd ? t < 10 || t >= 50 : t < fps || t >= fps * 4) return pixels;
+        for (int y = 0; y < height; ++y) {
+            for (int x = 0; x < width; ++x) {
+                // Moving fine detail, periodic patterns, and sharp color edges.
+                const unsigned u = (x + t * 7) % width;
+                const unsigned v = (y + t * 3) % height;
+                if (hd && (u >= 1280 || v >= 720)) continue;
+                const unsigned pattern = ((u * 11) ^ (v * 7)) & 63;
+                auto* px = pixels.data() + (std::size_t(height - 1 - y) * width + x) * 4;
+                px[0] = static_cast<unsigned char>((u + v + pattern) & 255);
+                px[1] = static_cast<unsigned char>((v * 2 + (u / 9 % 2) * 70 + pattern) & 255);
+                px[2] = static_cast<unsigned char>((u * 2 + (v / 7 % 2) * 110 + pattern) & 255);
+            }
+        }
+        return pixels;
+    };
+    const auto set = [](const GUID& key, UINT32 value) {
+        CodecOverride setting;
+        setting.key = key;
+        setting.value.vt = VT_UI4;
+        setting.value.ulVal = value;
+        gCodecGroups[0].overrides.push_back(std::move(setting));
+    };
+    {
+        std::ofstream reference(root / L"reference.bgra", std::ios::binary);
+        for (int t = 0; t < frames; ++t) {
+            const auto pixels = frame(t);
+            reference.write(reinterpret_cast<const char*>(pixels.data()), pixels.size());
+        }
+        Check(reference.good(), "write reference frames for independent quality measurement");
+    }
+    const auto cases = hd
+        ? std::vector{std::pair{L"average.mp4", 0u}, std::pair{L"quality80.mp4", 80u},
+                      std::pair{L"default.mp4", kDefaultH264Quality}, std::pair{L"quality84.mp4", 84u}}
+        : std::vector{std::pair{L"average.mp4", 0u}, std::pair{L"average-low.mp4", 0u},
+                      std::pair{L"quality70.mp4", 70u}, std::pair{L"default.mp4", kDefaultH264Quality},
+                      std::pair{L"quality90.mp4", 90u}};
+    for (const auto& [filename, quality] : cases) {
+        const auto mode = quality == 0 ? eAVEncCommonRateControlMode_UnconstrainedVBR
+                                       : eAVEncCommonRateControlMode_Quality;
+        gCodecGroups[0].overrides.clear();
+        if (quality == 0) set(CODECAPI_AVEncCommonRateControlMode, mode);
+        else if (quality != kDefaultH264Quality) set(CODECAPI_AVEncCommonQuality, quality);
+        const auto path = root / filename;
+        const UINT32 bitrate = std::wstring_view(filename) == L"average-low.mp4"
+            ? 2'000'000 : averageBitrate;
+        DShowRecorder recorder{};
+        const auto start = GetTickCount64();
+        Check(StartBuiltInH264Recording(&recorder, path.c_str(), width, height, fps, nullptr,
+            false, bitrate, nullptr, 1, nullptr, nullptr), "start real native VBR");
+        const auto& recording = *gRecordings.at(&recorder);
+        EncoderTarget encoder;
+        Check(ResolveSinkWriterEncoder(recording.writer, recording.videoStream, encoder),
+            "resolve actual VBR encoder in the production chain");
+        Check(GetCodecUInt32(encoder.codec, CODECAPI_AVEncCommonRateControlMode) == mode,
+            "active transform uses the requested rate control mode");
+        if (quality != 0) {
+            const auto active = GetCodecUInt32(encoder.codec, CODECAPI_AVEncCommonQuality);
+            Check(active && std::abs(static_cast<int>(*active) - static_cast<int>(quality)) <= 2,
+                "active transform applies quality within its quantization step");
+        }
+        encoder.Reset();
+        for (int t = 0; t < frames; ++t) {
+            const auto pixels = frame(t);
+            Check(WriteBuiltInH264Frame(&recorder, pixels.data(), pixels.size()),
+                "encode frame with real rate control");
+        }
+        Check(FinishBuiltInH264Recording(&recorder, frames), "publish complete VBR MP4");
+        std::printf("vbr %ls frames=%d bytes=%llu elapsed_ms=%llu\n", filename, frames,
+            static_cast<unsigned long long>(std::filesystem::file_size(path)), GetTickCount64() - start);
+    }
+    gCodecGroups[0].overrides.clear();
+    if (hd) return;
+    WaveAudioContext audio{};
+    constexpr int sampleRate = 48'000;
+    const auto pcm = root / L"audio.pcm";
+    const std::array<std::int16_t, sampleRate * 2> samples{};
+    {
+        std::ofstream file(pcm, std::ios::binary);
+        file.write(reinterpret_cast<const char*>(samples.data()), sizeof(samples));
+        Check(file.good(), "write one second of stereo PCM");
+    }
+    Check(wcscpy_s(audio.path, pcm.c_str()) == 0, "store the test audio path");
+    audio.dataSize = sizeof(samples);
+    audio.format = {WAVE_FORMAT_PCM, 2, sampleRate, sampleRate * 4, 4, 16, 0};
+    DShowRecorder recorder{};
+    const auto path = root / L"with-audio.mp4";
+    constexpr int audioTestFps = 60;
+    Check(StartBuiltInH264Recording(&recorder, path.c_str(), width, height, audioTestFps,
+        &audio, false, averageBitrate, nullptr, 1, nullptr, nullptr), "start VBR with native AAC");
+    for (int t = 0; t < audioTestFps; ++t) {
+        const auto pixels = frame(t);
+        Check(WriteBuiltInH264Frame(&recorder, pixels.data(), pixels.size()), "encode video with PCM input");
+    }
+    Check(FinishBuiltInH264Recording(&recorder, audioTestFps), "publish VBR with native AAC");
+}
 }
 int main(int argc,char** argv) {
     const bool systemEncoder = argc == 3 && std::string(argv[1]) == "--system-encoder";
@@ -372,6 +525,14 @@ int main(int argc,char** argv) {
     }
     Check(SUCCEEDED(CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED)),"COM initialized");
     Check(SUCCEEDED(MFStartup(MF_VERSION)),"MF initialized for encoder input checks");
+    const bool vbrHd = argc == 3 && std::string_view(argv[1]) == "--vbr-1080p60";
+    if (vbrHd || (argc == 3 && std::string_view(argv[1]) == "--vbr")) {
+        H264VbrExport(std::filesystem::absolute(argv[2]), vbrHd);
+        MFShutdown();
+        CoUninitialize();
+        std::printf("%d VBR checks passed\n", checks);
+        return 0;
+    }
     if (systemEncoder) {
         RunSystemEncoderCheck(std::filesystem::absolute(argv[2]));
         MFShutdown();
@@ -398,7 +559,7 @@ int main(int argc,char** argv) {
         (L"MMS-h264-output-" + std::to_wstring(GetCurrentProcessId()));
     Check(std::filesystem::create_directory(fixture), "create a fresh encoder fixture directory");
     testOutputPath = fixture / L"video.mp4";
-    Conversion();HealthyFrame(false);HealthyFrame(true);FrameWriteFailure();InvalidAudio();
+    Conversion();HealthyFrame(false);HealthyFrame(true);AdaptiveBitrate();FrameWriteFailure();InvalidAudio();
     for(Fault f:{Fault::BeginException,Fault::BeginFailure,Fault::SettingsBefore,Fault::SettingsAfter,Fault::Release}) Case(f);
     Case(Fault::BeginException,true);
     OutputProtection();
@@ -417,6 +578,8 @@ int main(int argc,char** argv) {
         ShowH264EncoderSettingsDialog(nullptr,hardware,bitrate,16,16,30.f,1,nullptr);
         Check(observedGroup==(hardware&&!blocked&&!failProbe?1:0),"settings group follows the encoder actually probed");
     }
-    MH_DisableHook(MH_ALL_HOOKS); MH_Uninitialize(); MFShutdown(); CoUninitialize();
+    MH_DisableHook(MH_ALL_HOOKS); MH_Uninitialize();
+    CommitBitratePolicy();
+    MFShutdown(); CoUninitialize();
     std::printf("mf_h264_startup_tests: %d checks passed\n",checks);
 }

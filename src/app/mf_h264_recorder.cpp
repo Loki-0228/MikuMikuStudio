@@ -157,15 +157,15 @@ struct CodecProperty {
 
 // Standard Media Foundation ICodecAPI properties probed for the settings
 // window.  ICodecAPI has no "list every property" call, so only these known
-// standard CODECAPI_* keys can be discovered; a row is shown only when the
-// encoder reports the key as supported (IsSupported == S_OK) AND modifiable
-// (IsModifiable == S_OK).  Vendor-private settings and vendor property pages
+// standard CODECAPI_* keys can be discovered. Other than built-in VBR settings,
+// a row requires the encoder to report it as supported and modifiable.
+// Vendor-private settings and vendor property pages
 // are NOT covered here - those stay on each DirectShow encoder's own dialog
 // (ShowCodecConfigDialog) in the AVI export path.
 constexpr CodecProperty kH264Properties[] = {
     {L"Rate control", L"码率控制", L"レート制御", CODECAPI_AVEncCommonRateControlMode},
     {L"Average bit rate", L"平均码率", L"平均ビットレート", CODECAPI_AVEncCommonMeanBitRate},
-    {L"Maximum bit rate", L"最大码率", L"最大ビットレート", CODECAPI_AVEncCommonMaxBitRate},
+    {L"Maximum bit rate (bps)", L"最大码率 (bps)", L"最大ビットレート (bps)", CODECAPI_AVEncCommonMaxBitRate},
     {L"Quality", L"质量", L"品質", CODECAPI_AVEncCommonQuality},
     {L"Quality vs. speed", L"质量／速度平衡", L"品質と速度のバランス", CODECAPI_AVEncCommonQualityVsSpeed},
     {L"Multipass mode", L"多遍编码模式", L"マルチパスモード", CODECAPI_AVEncCommonMultipassMode},
@@ -257,6 +257,113 @@ struct CodecSettingGroup {
 std::mutex gCodecOverridesMutex;
 CodecSettingGroup gCodecGroups[2];
 
+constexpr UINT32 kDefaultH264Quality = 82;
+constexpr UINT32 kMinH264Bitrate = 250'000;
+constexpr UINT32 kMaxH264Bitrate = 100'000'000;
+
+UINT32 ResolveH264AverageBitrate(UINT32 overrideBitrate, int width, int height, float fps) {
+    if (overrideBitrate != 0)
+        return std::clamp(overrideBitrate, kMinH264Bitrate, kMaxH264Bitrate);
+
+    const double pixels = width > 0 && height > 0 ? double(width) * height : 1920.0 * 1080;
+    const double framesPerSecond = std::isfinite(fps) && fps > 0.0f ? fps : 30.0;
+    // Use 10 Mbps at 1080p30. Scale sublinearly with pixel count and FPS
+    // because inter prediction can reuse detail across larger and closer frames.
+    constexpr double step = 500'000.0;
+    const double target = 10'000'000.0 * std::pow(pixels / (1920.0 * 1080), 0.9) *
+                          std::pow(framesPerSecond / 30.0, 2.0 / 3.0);
+    return static_cast<UINT32>(std::clamp(std::round(target / step) * step,
+        double(kMinH264Bitrate), double(kMaxH264Bitrate)));
+}
+
+bool IsRateControlProperty(const GUID& key) {
+    return IsEqualGUID(key, CODECAPI_AVEncCommonRateControlMode) ||
+           IsEqualGUID(key, CODECAPI_AVEncCommonQuality) ||
+           IsEqualGUID(key, CODECAPI_AVEncCommonMaxBitRate);
+}
+
+bool CanEditEncoderProperty(ICodecAPI* codec, bool system, const GUID& key) {
+    // The software MFT can lock static settings once a media type is set.
+    // The dialog edits settings for the next export, not the active probe.
+    if (!system && (IsEqualGUID(key, CODECAPI_AVEncCommonRateControlMode) ||
+                    IsEqualGUID(key, CODECAPI_AVEncCommonQuality)))
+        return true;
+    return PropertySupported(codec, key) && PropertyModifiable(codec, key);
+}
+
+std::optional<UINT32> CodecUInt32(const VARIANT& value) {
+    if (value.vt == VT_UI4) return value.ulVal;
+    if (value.vt == VT_I4 && value.lVal >= 0) return static_cast<UINT32>(value.lVal);
+    return std::nullopt;
+}
+
+struct H264RateControl {
+    std::optional<UINT32> mode;
+    UINT32 quality = kDefaultH264Quality;
+    std::optional<UINT32> peak;
+    bool cabac = true;
+    bool explicitMode = false;
+
+    bool QualityBased() const { return mode == eAVEncCommonRateControlMode_Quality; }
+    bool UsesPeak() const {
+        return !mode || mode == eAVEncCommonRateControlMode_PeakConstrainedVBR ||
+               mode == eAVEncCommonRateControlMode_LowDelayVBR ||
+               mode == eAVEncCommonRateControlMode_GlobalVBR ||
+               mode == eAVEncCommonRateControlMode_GlobalLowDelayVBR;
+    }
+};
+
+H264RateControl GetH264RateControl(bool system, const std::vector<CodecOverride>& overrides) {
+    H264RateControl rate;
+    // Preserve the vendor's default unless the user chooses a mode for that encoder.
+    if (!system) rate.mode = eAVEncCommonRateControlMode_Quality;
+    for (const auto& setting : overrides) {
+        if (IsEqualGUID(setting.key, CODECAPI_AVEncH264CABACEnable) &&
+            setting.value.vt == VT_BOOL) {
+            rate.cabac = setting.value.boolVal != VARIANT_FALSE;
+        }
+        const auto value = CodecUInt32(setting.value);
+        if (!value) continue;
+        if (IsEqualGUID(setting.key, CODECAPI_AVEncCommonRateControlMode)) {
+            rate.mode = value;
+            rate.explicitMode = true;
+        } else if (IsEqualGUID(setting.key, CODECAPI_AVEncCommonQuality)) {
+            rate.quality = *value;
+        } else if (IsEqualGUID(setting.key, CODECAPI_AVEncCommonMaxBitRate)) {
+            rate.peak = value;
+        }
+    }
+    return rate;
+}
+
+HRESULT CreateH264EncodingParameters(bool system, bool modern,
+                                     IMFAttributes** parameters, bool& mainProfile) {
+    H264RateControl rate;
+    {
+        std::lock_guard<std::mutex> lock(gCodecOverridesMutex);
+        rate = GetH264RateControl(system, gCodecGroups[system ? 1 : 0].overrides);
+    }
+    const bool hasPeak = rate.UsesPeak() && rate.peak && *rate.peak != 0;
+    mainProfile = modern && !system;
+    if (!rate.mode && !hasPeak) return S_OK;
+    // The sink writer provides these to the encoder during media type negotiation.
+    // Setting the mode on an already configured transform can be too late.
+    HRESULT hr = MFCreateAttributes(parameters, 5);
+    if (SUCCEEDED(hr) && rate.mode)
+        hr = (*parameters)->SetUINT32(CODECAPI_AVEncCommonRateControlMode, *rate.mode);
+    if (SUCCEEDED(hr) && rate.QualityBased())
+        hr = (*parameters)->SetUINT32(CODECAPI_AVEncCommonQuality, rate.quality);
+    if (SUCCEEDED(hr) && hasPeak)
+        hr = (*parameters)->SetUINT32(CODECAPI_AVEncCommonMaxBitRate, *rate.peak);
+    if (SUCCEEDED(hr) && mainProfile)
+        hr = (*parameters)->SetUINT32(CODECAPI_AVEncH264CABACEnable, rate.cabac ? TRUE : FALSE);
+    // Some encoders otherwise insert B frames in Main profile, moving the
+    // first presented video frame past the zero-based audio timeline.
+    if (SUCCEEDED(hr) && mainProfile)
+        hr = (*parameters)->SetUINT32(CODECAPI_AVEncMPVDefaultBPictureCount, 0);
+    return hr;
+}
+
 struct EncoderSettingRow {
     const CodecProperty* property = nullptr;
     VARIANT current{};
@@ -298,6 +405,10 @@ struct EncoderSettingsDialog {
     HWND owner = nullptr;
     HFONT font = nullptr;
     HWND bitrate = nullptr;
+    HWND bitrateLabel = nullptr;
+    HWND automaticBitrate = nullptr;
+    UINT32 suggestedBitrate = 0;
+    wchar_t manualBitrateText[64]{};
     ICodecAPI* codec = nullptr;
     std::uint32_t* averageBitrate = nullptr;
     std::uint64_t surfaceHash = 0;
@@ -319,9 +430,9 @@ std::wstring VariantText(const VARIANT& value, const GUID* property = nullptr,
         case eAVEncCommonRateControlMode_PeakConstrainedVBR:
             return UiText(language, L"Peak constrained VBR", L"峰值约束 VBR", L"ピーク制約 VBR");
         case eAVEncCommonRateControlMode_UnconstrainedVBR:
-            return UiText(language, L"Unconstrained VBR", L"非约束 VBR", L"非制約 VBR");
+            return UiText(language, L"Average bitrate VBR", L"平均码率 VBR", L"平均ビットレート VBR");
         case eAVEncCommonRateControlMode_Quality:
-            return UiText(language, L"Quality", L"质量优先", L"品質優先");
+            return UiText(language, L"Quality VBR", L"质量优先 VBR", L"品質優先 VBR");
         case eAVEncCommonRateControlMode_LowDelayVBR:
             return UiText(language, L"Low-delay VBR", L"低延迟 VBR", L"低遅延 VBR");
         case eAVEncCommonRateControlMode_GlobalVBR:
@@ -585,7 +696,8 @@ void ConvertBgraToNv12(const unsigned char* bgra, int width, int height,
 HRESULT AddH264VideoStream(IMFSinkWriter* writer, std::int32_t width,
                            std::int32_t height, float fps,
                            std::uint32_t averageBitrate, bool nv12Input,
-                           DWORD* stream) {
+                           DWORD* stream, IMFAttributes* encodingParameters = nullptr,
+                           bool mainProfile = false) {
     std::uint32_t fpsNumerator = 30;
     std::uint32_t fpsDenominator = 1;
     FpsToRatio(fps, fpsNumerator, fpsDenominator);
@@ -599,9 +711,10 @@ HRESULT AddH264VideoStream(IMFSinkWriter* writer, std::int32_t width,
         SetVideoAttributes(output, MFVideoFormat_H264, width, height,
                            fpsNumerator, fpsDenominator);
         output->SetUINT32(MF_MT_AVG_BITRATE,
-                          std::clamp<std::uint32_t>(averageBitrate,
-                              250'000, 100'000'000));
-        hr = writer->AddStream(output, stream);
+                          std::clamp(averageBitrate, kMinH264Bitrate, kMaxH264Bitrate));
+        if (mainProfile)
+            hr = output->SetUINT32(MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_Main);
+        if (SUCCEEDED(hr)) hr = writer->AddStream(output, stream);
     }
     if (SUCCEEDED(hr)) hr = MFCreateMediaType(&input);
     if (SUCCEEDED(hr)) {
@@ -626,10 +739,29 @@ HRESULT AddH264VideoStream(IMFSinkWriter* writer, std::int32_t width,
                              static_cast<UINT32>(frameBytes));
             input->SetUINT32(MF_MT_FIXED_SIZE_SAMPLES, TRUE);
         }
-        hr = writer->SetInputMediaType(*stream, input, nullptr);
+        hr = writer->SetInputMediaType(*stream, input, encodingParameters);
     }
     if (input != nullptr) input->Release();
     if (output != nullptr) output->Release();
+    return hr;
+}
+
+HRESULT AddConfiguredH264VideoStream(IMFSinkWriter* writer, std::int32_t width,
+                                     std::int32_t height, float fps,
+                                     std::uint32_t averageBitrate, bool system,
+                                     bool nv12Input, DWORD* stream) {
+    IMFAttributes* parameters = nullptr;
+    bool mainProfile = false;
+    // The Microsoft CABAC and B-frame controls are available since Windows 8,
+    // like IMFSinkWriterEx. Keep quality VBR alone on the Windows 7 writer.
+    media_compat::SinkWriterExtended* extended = nullptr;
+    const bool modern = !system && SUCCEEDED(writer->QueryInterface(IID_PPV_ARGS(&extended)));
+    if (extended != nullptr) extended->Release();
+    HRESULT hr = CreateH264EncodingParameters(system, modern, &parameters, mainProfile);
+    if (SUCCEEDED(hr))
+        hr = AddH264VideoStream(writer, width, height, fps, averageBitrate,
+                                nv12Input, stream, parameters, mainProfile);
+    if (parameters != nullptr) parameters->Release();
     return hr;
 }
 
@@ -773,8 +905,8 @@ bool CreateEncoderProbe(bool system, std::int32_t width, std::int32_t height,
     }
 
     DWORD stream = 0;
-    hr = AddH264VideoStream(probe.writer, width, height, fps,
-                            averageBitrate, system, &stream);
+        hr = AddConfiguredH264VideoStream(probe.writer, width, height, fps,
+                                          averageBitrate, system, system, &stream);
     if (SUCCEEDED(hr) &&
         !ResolveSinkWriterEncoder(probe.writer, stream, probe.target)) {
         // Some Sink Writer builds only instantiate the chain on BeginWriting.
@@ -808,13 +940,69 @@ void LayoutEncoderRows(EncoderSettingsDialog* state) {
     }
 }
 
+HRESULT ReadEncoderRow(const EncoderSettingRow& row, VARIANT& value) {
+    if (row.isList) {
+        const LRESULT selected = SendMessageW(row.editor, CB_GETCURSEL, 0, 0);
+        if (selected < 0 || static_cast<std::size_t>(selected) >= row.values.size())
+            return S_FALSE;
+        return VariantCopy(&value, &row.values[static_cast<std::size_t>(selected)]);
+    }
+    wchar_t text[128]{};
+    GetWindowTextW(row.editor, text, static_cast<int>(std::size(text)));
+    VARIANT source{};
+    source.vt = VT_BSTR;
+    source.bstrVal = SysAllocString(text);
+    const HRESULT hr = VariantChangeType(&value, &source, 0, row.current.vt);
+    VariantClear(&source);
+    return hr;
+}
+
+H264RateControl SelectedH264RateControl(const EncoderSettingsDialog& state) {
+    H264RateControl rate;
+    for (const auto& row : state.rows) {
+        if (!row.editor || !IsEqualGUID(row.property->key, CODECAPI_AVEncCommonRateControlMode))
+            continue;
+        VARIANT value{};
+        if (ReadEncoderRow(row, value) == S_OK)
+            rate.mode = CodecUInt32(value);
+        VariantClear(&value);
+        break;
+    }
+    return rate;
+}
+
+void UpdateRateControlEditors(const EncoderSettingsDialog& state) {
+    const H264RateControl rate = SelectedH264RateControl(state);
+    const bool automatic = SendMessageW(state.automaticBitrate, BM_GETCHECK, 0, 0) == BST_CHECKED;
+    EnableWindow(state.bitrate, !rate.QualityBased() && !automatic);
+    EnableWindow(state.bitrateLabel, !rate.QualityBased());
+    EnableWindow(state.automaticBitrate, !rate.QualityBased());
+    for (const auto& row : state.rows) {
+        if (!row.editor) continue;
+        if (IsEqualGUID(row.property->key, CODECAPI_AVEncCommonQuality))
+            EnableWindow(row.editor, !rate.mode || rate.QualityBased());
+        else if (IsEqualGUID(row.property->key, CODECAPI_AVEncCommonMaxBitRate))
+            EnableWindow(row.editor, rate.UsesPeak());
+    }
+}
+
+void SetBitrateText(HWND edit, UINT32 bitrate) {
+    wchar_t text[32]{};
+    swprintf_s(text, L"%.3f", bitrate / 1'000'000.0);
+    SetWindowTextW(edit, text);
+}
+
 bool CommitEncoderSettings(EncoderSettingsDialog* state) {
+    const H264RateControl rate = SelectedH264RateControl(*state);
+    const bool automatic = SendMessageW(state->automaticBitrate, BM_GETCHECK, 0, 0) == BST_CHECKED;
+    const bool manual = !rate.QualityBased() && !automatic;
     wchar_t bitrateText[64]{};
     GetWindowTextW(state->bitrate, bitrateText, static_cast<int>(std::size(bitrateText)));
     wchar_t* end = nullptr;
     const double mbps = wcstod(bitrateText, &end);
-    if (end == bitrateText || *end != L'\0' || !std::isfinite(mbps) ||
-        mbps < 0.25 || mbps > 100.0) {
+    if (manual &&
+        (end == bitrateText || *end != L'\0' || !std::isfinite(mbps) ||
+         mbps < 0.25 || mbps > 100.0)) {
         MessageBoxW(state->window,
             UiText(state->uiLanguage,
                 L"Bit rate must be between 0.25 and 100 Mbps.",
@@ -824,39 +1012,42 @@ bool CommitEncoderSettings(EncoderSettingsDialog* state) {
             MB_OK | MB_ICONWARNING);
         return false;
     }
-    const auto bitrate = static_cast<std::uint32_t>(std::llround(mbps * 1'000'000.0));
+    std::uint32_t bitrate = 0;
+    if (rate.QualityBased())
+        bitrate = *state->averageBitrate;
+    else if (manual)
+        bitrate = static_cast<std::uint32_t>(std::llround(mbps * 1'000'000.0));
     std::vector<CodecOverride> overrides;
     for (EncoderSettingRow& row : state->rows) {
-        VARIANT value{};
-        VariantInit(&value);
-        if (row.isList) {
-            const LRESULT selected = SendMessageW(row.editor, CB_GETCURSEL, 0, 0);
-            if (selected < 0 || static_cast<std::size_t>(selected) >= row.values.size())
-                continue;
-            VariantCopy(&value, &row.values[static_cast<std::size_t>(selected)]);
-        } else {
-            wchar_t text[128]{};
-            GetWindowTextW(row.editor, text, static_cast<int>(std::size(text)));
-            VARIANT source{};
-            source.vt = VT_BSTR;
-            source.bstrVal = SysAllocString(text);
-            const HRESULT convert = VariantChangeType(&value, &source, 0, row.current.vt);
-            VariantClear(&source);
-            if (FAILED(convert)) {
-                VariantClear(&value);
-                MessageBoxW(state->window,
-                    UiText(state->uiLanguage,
-                        L"An encoder setting is not a valid number.",
-                        L"有一项编码器设置不是有效数值。",
-                        L"エンコーダー設定に無効な数値があります。"),
-                    UiText(state->uiLanguage, L"Encoder settings", L"编码器设置", L"エンコーダー設定"),
-                    MB_OK | MB_ICONWARNING);
-                return false;
-            }
+        if (!IsWindowEnabled(row.editor)) continue;
+        CodecOverride setting;
+        setting.key = row.property->key;
+        const HRESULT read = ReadEncoderRow(row, setting.value);
+        if (read == S_FALSE) continue;
+        const auto number = CodecUInt32(setting.value);
+        const bool quality = IsEqualGUID(setting.key, CODECAPI_AVEncCommonQuality);
+        if (FAILED(read) || (IsRateControlProperty(setting.key) && !number) ||
+            (quality && (*number < 1 || *number > 100))) {
+            MessageBoxW(state->window,
+                quality ? UiText(state->uiLanguage,
+                    L"VBR quality must be a whole number from 1 to 100.",
+                    L"VBR 质量必须是 1 到 100 之间的整数。",
+                    L"VBR の品質には 1～100 の整数を入力してください。")
+                : UiText(state->uiLanguage,
+                    L"An encoder setting is not a valid number.",
+                    L"有一项编码器设置不是有效数值。",
+                    L"エンコーダー設定に無効な数値があります。"),
+                UiText(state->uiLanguage, L"Encoder settings", L"编码器设置", L"エンコーダー設定"),
+                MB_OK | MB_ICONWARNING);
+            return false;
         }
-        const HRESULT set = state->codec->SetValue(&row.property->key, &value);
+        // The rate control settings are applied during media type negotiation
+        // on the export writer; a probe already has negotiated media types.
+        const bool configuresCabac = state->group == 0 &&
+            IsEqualGUID(setting.key, CODECAPI_AVEncH264CABACEnable);
+        const HRESULT set = IsRateControlProperty(setting.key) || configuresCabac ? S_OK
+            : state->codec->SetValue(&setting.key, &setting.value);
         if (FAILED(set)) {
-            VariantClear(&value);
             MessageBoxW(state->window,
                 UiText(state->uiLanguage,
                     L"The encoder rejected a setting. Choose a value it supports.",
@@ -866,11 +1057,7 @@ bool CommitEncoderSettings(EncoderSettingsDialog* state) {
                 MB_OK | MB_ICONWARNING);
             return false;
         }
-        CodecOverride overrideValue;
-        overrideValue.key = row.property->key;
-        VariantCopy(&overrideValue.value, &value);
-        overrides.emplace_back(std::move(overrideValue));
-        VariantClear(&value);
+        overrides.emplace_back(std::move(setting));
     }
     {
         std::lock_guard<std::mutex> lock(gCodecOverridesMutex);
@@ -896,6 +1083,27 @@ LRESULT CALLBACK EncoderSettingsWndProc(HWND hwnd, UINT message,
     if (state == nullptr)
         return DefWindowProcW(hwnd, message, wParam, lParam);
     if (message == WM_COMMAND) {
+        if (state->automaticBitrate && reinterpret_cast<HWND>(lParam) == state->automaticBitrate &&
+            HIWORD(wParam) == BN_CLICKED) {
+            if (SendMessageW(state->automaticBitrate, BM_GETCHECK, 0, 0) == BST_CHECKED) {
+                GetWindowTextW(state->bitrate, state->manualBitrateText,
+                               static_cast<int>(std::size(state->manualBitrateText)));
+                SetBitrateText(state->bitrate, state->suggestedBitrate);
+            } else {
+                SetWindowTextW(state->bitrate, state->manualBitrateText);
+            }
+            UpdateRateControlEditors(*state);
+            return 0;
+        }
+        if (lParam != 0 && (HIWORD(wParam) == CBN_SELCHANGE || HIWORD(wParam) == EN_CHANGE)) {
+            for (const auto& row : state->rows) {
+                if (row.editor == reinterpret_cast<HWND>(lParam) &&
+                    IsEqualGUID(row.property->key, CODECAPI_AVEncCommonRateControlMode)) {
+                    UpdateRateControlEditors(*state);
+                    break;
+                }
+            }
+        }
         if (LOWORD(wParam) == IDOK) {
             if (CommitEncoderSettings(state)) {
                 state->accepted = true;
@@ -964,20 +1172,13 @@ struct ApplyResult {
 // Applies the saved settings to the encoder MFT the Sink Writer really uses
 // for this export (resolved through GetTransformForStream, never an
 // independently created MFT), so what the settings window showed is what gets
-// configured.  Each value is re-checked against the live encoder
-// (IsSupported/IsModifiable must return S_OK) before SetValue.  The Mbps
-// field is carried by MF_MT_AVG_BITRATE on the output type and mirrored onto
-// CODECAPI_AVEncCommonMeanBitRate when the encoder takes it there.
+// configured. Rate control properties were supplied during negotiation;
+// only the other advanced settings are set on the live encoder here.
 ApplyResult ApplyConfiguredEncoderSettings(IMFSinkWriter* writer, DWORD stream,
                                            bool system,
                                            std::uint32_t averageBitrate,
                                            unsigned char uiLanguage) {
     ApplyResult result;
-    EncoderTarget target;
-    if (!ResolveSinkWriterEncoder(writer, stream, target))
-        return result;
-    result.encoderFound = true;
-
     std::vector<CodecOverride> saved;
     std::uint64_t savedHash = 0;
     bool haveSavedHash = false;
@@ -988,10 +1189,18 @@ ApplyResult ApplyConfiguredEncoderSettings(IMFSinkWriter* writer, DWORD stream,
         haveSavedHash = gCodecGroups[system ? 1 : 0].hasSurfaceHash;
     }
     result.anySaved = haveSavedHash || !saved.empty();
+    EncoderTarget target;
+    if (!ResolveSinkWriterEncoder(writer, stream, target))
+        return result;
+    result.encoderFound = true;
     if (haveSavedHash && savedHash != target.surfaceHash)
         result.surfaceMatched = false;
 
+    const H264RateControl rate = GetH264RateControl(system, saved);
     for (const CodecOverride& value : saved) {
+        if (IsRateControlProperty(value.key) ||
+            (!system && IsEqualGUID(value.key, CODECAPI_AVEncH264CABACEnable)))
+            continue;
         if (!PropertySupported(target.codec, value.key) ||
             !PropertyModifiable(target.codec, value.key)) {
             result.notApplied.push_back(PropertyName(value.key, uiLanguage));
@@ -1004,16 +1213,49 @@ ApplyResult ApplyConfiguredEncoderSettings(IMFSinkWriter* writer, DWORD stream,
             result.notApplied.push_back(PropertyName(value.key, uiLanguage));
     }
 
-    if (PropertySupported(target.codec, CODECAPI_AVEncCommonMeanBitRate) &&
+    if (!rate.QualityBased() &&
+        PropertySupported(target.codec, CODECAPI_AVEncCommonMeanBitRate) &&
         PropertyModifiable(target.codec, CODECAPI_AVEncCommonMeanBitRate)) {
         VARIANT bitrate{};
         VariantInit(&bitrate);
         bitrate.vt = VT_UI4;
-        bitrate.ulVal = std::clamp<std::uint32_t>(averageBitrate,
-                                                  250'000, 100'000'000);
+        bitrate.ulVal = std::clamp(averageBitrate, kMinH264Bitrate, kMaxH264Bitrate);
         target.codec->SetValue(&CODECAPI_AVEncCommonMeanBitRate, &bitrate);
     }
     return result;
+}
+
+std::optional<UINT32> GetCodecUInt32(ICodecAPI* codec, const GUID& key) {
+    VARIANT value{};
+    const auto result = SUCCEEDED(codec->GetValue(&key, &value))
+        ? CodecUInt32(value) : std::nullopt;
+    VariantClear(&value);
+    return result;
+}
+
+void VerifyH264RateControl(IMFSinkWriter* writer, DWORD stream, bool system,
+                           unsigned char language, ApplyResult& result) {
+    H264RateControl rate;
+    {
+        std::lock_guard<std::mutex> lock(gCodecOverridesMutex);
+        rate = GetH264RateControl(system, gCodecGroups[system ? 1 : 0].overrides);
+    }
+    if (!rate.mode) return;
+    EncoderTarget target;
+    if (!ResolveSinkWriterEncoder(writer, stream, target)) return;
+    const auto mode = GetCodecUInt32(target.codec, CODECAPI_AVEncCommonRateControlMode);
+    if (mode != rate.mode) {
+        runtime_log::Write("H264 rate control requested=%u active=%u system=%d",
+            *rate.mode, mode.value_or(UINT32_MAX), system ? 1 : 0);
+        if (rate.explicitMode) {
+            result.notApplied.push_back(PropertyName(CODECAPI_AVEncCommonRateControlMode, language));
+        }
+        return;
+    }
+    if (rate.UsesPeak() && rate.peak && *rate.peak != 0 &&
+        GetCodecUInt32(target.codec, CODECAPI_AVEncCommonMaxBitRate) != rate.peak) {
+        result.notApplied.push_back(PropertyName(CODECAPI_AVEncCommonMaxBitRate, language));
+    }
 }
 
 // One-shot warning so a setting that did not reach the encoder is visible
@@ -1139,10 +1381,12 @@ bool ShowH264EncoderSettingsDialog(void* ownerWindow,
     // enumerate the encoder it selects, so the rows below are the options of
     // the encoder the export will actually use.
     EncoderProbe probe;
+    const UINT32 suggestedBitrate = ResolveH264AverageBitrate(0, exportWidth, exportHeight, exportFps);
+    const UINT32 probeBitrate = averageBitrate == 0 ? suggestedBitrate : averageBitrate;
     bool probed = false;
     if (enableSystemEncoders && !g_hardwareEncoderUnsafe) {
         probed = CreateEncoderProbeGuarded(true, exportWidth, exportHeight,
-                                           exportFps, averageBitrate, probe);
+                                           exportFps, probeBitrate, probe);
         if (!probed) {
             // Either the hardware chain faulted inside the vendor MFT or it
             // exposed no configurable encoder.  Drop whatever it left behind
@@ -1154,7 +1398,7 @@ bool ShowH264EncoderSettingsDialog(void* ownerWindow,
     }
     if (!probed) {
         probed = CreateEncoderProbeGuarded(false, exportWidth, exportHeight,
-                                           exportFps, averageBitrate, probe);
+                                           exportFps, probeBitrate, probe);
     }
 
     EncoderSettingsDialog state;
@@ -1163,6 +1407,7 @@ bool ShowH264EncoderSettingsDialog(void* ownerWindow,
     state.uiLanguage = uiLanguage;
     state.codec = probe.target.codec;
     state.averageBitrate = &averageBitrate;
+    state.suggestedBitrate = suggestedBitrate;
     state.group = enableSystemEncoders && !g_hardwareEncoderUnsafe ? 1 : 0;
     state.surfaceHash = probe.target.surfaceHash;
     state.hasSurfaceHash = probed;
@@ -1174,7 +1419,8 @@ bool ShowH264EncoderSettingsDialog(void* ownerWindow,
             saved = gCodecGroups[state.group].overrides;
         }
         for (const CodecOverride& value : saved) {
-            if (PropertySupported(state.codec, value.key) &&
+            if (!IsRateControlProperty(value.key) &&
+                PropertySupported(state.codec, value.key) &&
                 PropertyModifiable(state.codec, value.key))
                 state.codec->SetValue(&value.key,
                                       const_cast<VARIANT*>(&value.value));
@@ -1183,9 +1429,7 @@ bool ShowH264EncoderSettingsDialog(void* ownerWindow,
         for (const CodecProperty& property : kH264Properties) {
             if (IsEqualGUID(property.key, CODECAPI_AVEncCommonMeanBitRate))
                 continue; // edited in the prominent Mbps field below
-            // Only options this encoder reports supported AND modifiable.
-            if (!PropertySupported(state.codec, property.key) ||
-                !PropertyModifiable(state.codec, property.key))
+            if (!CanEditEncoderProperty(state.codec, state.group != 0, property.key))
                 continue;
             EncoderSettingRow row;
             row.property = &property;
@@ -1223,6 +1467,24 @@ bool ShowH264EncoderSettingsDialog(void* ownerWindow,
                 for (ULONG i = 0; i < valueCount; ++i)
                     VariantClear(&values[i]);
                 CoTaskMemFree(values);
+            }
+            if (row.values.empty() && state.group == 0 &&
+                IsEqualGUID(property.key, CODECAPI_AVEncCommonRateControlMode) &&
+                CodecUInt32(row.current)) {
+                // The Microsoft software MFT supports these on Windows 7+
+                // even though GetParameterValues can return E_NOTIMPL.
+                row.isList = true;
+                for (const UINT32 mode : {eAVEncCommonRateControlMode_Quality,
+                                          eAVEncCommonRateControlMode_UnconstrainedVBR}) {
+                    VARIANT value{};
+                    value.vt = VT_UI4;
+                    value.ulVal = mode;
+                    row.values.push_back(value);
+                }
+                if (std::none_of(row.values.begin(), row.values.end(), [&](const VARIANT& value) {
+                        return CodecUInt32(value) == CodecUInt32(row.current);
+                    }))
+                    row.values.push_back(row.current);
             }
             if (row.isList && row.values.empty())
                 row.isList = false;
@@ -1274,7 +1536,7 @@ bool ShowH264EncoderSettingsDialog(void* ownerWindow,
         return false;
     }
 
-    CreateWindowExW(0, L"STATIC",
+    state.bitrateLabel = CreateWindowExW(0, L"STATIC",
         UiText(state.uiLanguage, L"Average bit rate (Mbps)",
                L"平均码率 (Mbps)", L"平均ビットレート (Mbps)"),
         WS_CHILD | WS_VISIBLE, 16, 18, 240, 24, window, nullptr,
@@ -1283,9 +1545,17 @@ bool ShowH264EncoderSettingsDialog(void* ownerWindow,
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL,
         258, 16, 130, 25, window, reinterpret_cast<HMENU>(3000),
         GetModuleHandleW(nullptr), nullptr);
-    wchar_t bitrateText[48]{};
-    swprintf_s(bitrateText, L"%.3f", averageBitrate / 1'000'000.0);
-    SetWindowTextW(state.bitrate, bitrateText);
+    SendMessageW(state.bitrate, EM_SETLIMITTEXT, std::size(state.manualBitrateText) - 1, 0);
+    SetBitrateText(state.bitrate, probeBitrate);
+    GetWindowTextW(state.bitrate, state.manualBitrateText,
+                   static_cast<int>(std::size(state.manualBitrateText)));
+    state.automaticBitrate = CreateWindowExW(0, L"BUTTON",
+        UiText(state.uiLanguage, L"Auto (size and FPS)", L"自动（分辨率和帧率）",
+               L"自動（解像度と FPS）"),
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
+        400, 16, 178, 25, window, nullptr, GetModuleHandleW(nullptr), nullptr);
+    SendMessageW(state.automaticBitrate, BM_SETCHECK,
+                 averageBitrate == 0 ? BST_CHECKED : BST_UNCHECKED, 0);
     const bool hardwareBlocked = enableSystemEncoders && g_hardwareEncoderUnsafe;
     CreateWindowExW(0, L"STATIC",
         hardwareBlocked
@@ -1293,6 +1563,11 @@ bool ShowH264EncoderSettingsDialog(void* ownerWindow,
                 L"Hardware encoder disabled after a driver fault; using the software H.264 encoder:",
                 L"硬件编码器在驱动故障后已停用，改用软件 H.264 编码器：",
                 L"ハードウェアエンコーダーはドライバー障害のため無効です。ソフトウェア H.264 エンコーダーを使用します：")
+        : probed && state.group == 0
+            ? UiText(state.uiLanguage,
+                L"Quality VBR adapts to the scene; choose average bitrate VBR to target a bitrate.",
+                L"质量优先 VBR 随画面变化分配码率；需要目标码率时可选择平均码率 VBR。",
+                L"品質優先 VBR は映像に応じて変動します。目標値が必要なら平均ビットレート VBR を選びます。")
         : probed
             ? UiText(state.uiLanguage,
                 L"Editable standard options supported by the selected encoder:",
@@ -1338,6 +1613,7 @@ bool ShowH264EncoderSettingsDialog(void* ownerWindow,
                 GetModuleHandleW(nullptr), nullptr);
         }
     }
+    UpdateRateControlEditors(state);
     const int buttonY = clientHeight - 44;
     CreateWindowExW(0, L"BUTTON",
         UiText(state.uiLanguage, L"OK", L"确定", L"確定"),
@@ -1438,8 +1714,8 @@ HRESULT OpenH264SinkWriterGuarded(IMFSinkWriter** writer, const wchar_t* path,
             hr = MFCreateSinkWriterFromURL(path, nullptr, attributes, writer);
         if (attributes != nullptr) attributes->Release();
         if (SUCCEEDED(hr))
-            hr = AddH264VideoStream(*writer, width, height, fps,
-                                    averageBitrate, nv12Input, stream);
+            hr = AddConfiguredH264VideoStream(*writer, width, height, fps,
+                                              averageBitrate, hardware, nv12Input, stream);
         return hr;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         runtime_log::Write(
@@ -1529,6 +1805,8 @@ HRESULT StartH264SinkWriter(Recording* recording, const wchar_t* path,
                                                   averageBitrate,
                                                   recording->uiLanguage);
     }
+    VerifyH264RateControl(recording->writer, recording->videoStream, hardwareActive,
+                          recording->uiLanguage, settings);
     return S_OK;
 }
 
@@ -1560,6 +1838,8 @@ bool StartBuiltInH264Recording(DShowRecorder* recorder, const wchar_t* path,
         width > 16384 || height > 16384 || (width & 1) != 0 ||
         (height & 1) != 0 || !std::isfinite(fps) || fps <= 0.0f)
         return false;
+
+    averageBitrate = ResolveH264AverageBitrate(averageBitrate, width, height, fps);
 
     auto recording = std::make_unique<Recording>();
     recording->owner = static_cast<HWND>(ownerWindow);
