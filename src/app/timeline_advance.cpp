@@ -409,7 +409,7 @@ static void AdvancePlaybackTracks(MMDApp* app, int advance, bool modelsEnabled,
     }
 
     // ---- 4A. camera track (0x417656..0x417A48) ----------------------------
-    if (editGate && (s.CameraTrackActive() != 0 || curve_host::Has(app, curve_host::Kind::Camera))) {
+    if (editGate && (s.CameraTrackActive() != 0 || curve_host::HasCameraPlaybackOverride(app))) {
         mdl::CameraKey* keys = s.CameraKeys();
         // The original also zeroes the view offset here (x86 0x308/0x30C);
         // the port keeps the eye, so a playing camera track does not drag the free

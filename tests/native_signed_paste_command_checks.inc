@@ -6,6 +6,18 @@ namespace nf = negative_frames;
 using Mode = batch::Mode;
 using HistoryMode = batch::HistoryMode;
 
+void HistoryCommand(batch::BatchFixture& fixture, std::uint16_t command) {
+    // The production history route requires a main window on the owner thread.
+    // Reuse the same hidden fixture host that receives the real Copy command.
+    struct MainWindowScope {
+        HWND& slot;
+        HWND previous;
+        ~MainWindowScope() { slot = previous; }
+    } window{fixture.app->MainWindow(), fixture.app->MainWindow()};
+    window.slot = fixture.controls.host;
+    CmdControl400(fixture.app.get(), window.slot, command, 0);
+}
+
 void PeerClipboard(HistoryMode mode) {
     batch::BatchFixture f(mode);
     const auto global=batch::Copy(f,Mode::Global,false,true);
@@ -34,10 +46,11 @@ void PeerClipboard(HistoryMode mode) {
         batch::source::Row(*selected,2,-170).values[0]==camera && batch::source::Row(*selected,3,-200).values[0]==light,
         "421 uses its active-mode frozen values and shared timing and does not write native pools");
     const auto pasted=batch::copy::NegativeRecord(*f.app,nf::kPmmKey);
-    CmdControl400(f.app.get(),nullptr,400,0);
-    Check(f.history.RedoCount()==1 && native.Same(*f.app) && f.app->CurrentFrame()==-200 &&
-        batch::copy::NegativeRecord(*f.app,nf::kPmmKey)==keys,"one undo removes both pasted tracks without moving the playhead");
-    CmdControl400(f.app.get(),nullptr,401,0);
+    HistoryCommand(f,400);
+    Check(f.history.RedoCount()==1 && f.history.UndoCount()==undo,"the Undo command traverses exactly one history node");
+    Check(native.Same(*f.app) && f.app->CurrentFrame()==-200 && batch::copy::NegativeRecord(*f.app,nf::kPmmKey)==keys,
+        "one undo removes both pasted tracks without moving the playhead");
+    HistoryCommand(f,401);
     Check(!f.history.RedoCount() && native.Same(*f.app) && batch::copy::NegativeRecord(*f.app,nf::kPmmKey)==pasted,
         "one redo restores both exact pasted rows");
 
@@ -157,12 +170,14 @@ void FrozenTrackNames() {
     std::strcpy(f.model.bones[0].name,"same");std::strcpy(f.model.bones[1].name,"same");
     std::strcpy(target.model.bones[0].name,"same");std::strcpy(target.model.bones[1].name,"same");
     f.model.bones[1].trans[0]=13.5f;
-    Check(nf::RegisterBone(f.model.raw(),1,-70),"seed second occurrence with a distinct value");
-    nf::SelectRange(f.app.get(),-70,-70);
+    constexpr int sourceFrame = -68;
+    Check(nf::RegisterBone(f.model.raw(),1,sourceFrame),"seed second occurrence on its own frame");
+    nf::SelectRange(f.app.get(),sourceFrame,sourceFrame);
     CmdControl400(f.app.get(),nullptr,420,0);
     const auto receipt=batch::Read(*f.app,Mode::Model,batch::Status::Captured);
-    const auto& source=batch::source::Row(*receipt->negative,1,-70);
-    Check(source.occurrence==1 && source.values[0]==13.5,"420 freezes the copied occurrence and payload");
+    const auto& source=batch::source::Row(*receipt->negative,1,sourceFrame);
+    Check(receipt->negative->keys.size()==1 && source.occurrence==1 && source.values[0]==13.5,
+        "420 freezes the single selected occurrence and payload");
     std::strcpy(f.model.bones[1].name,"changed");
     f.app->SelectedModelSlot()=1;f.app->CurrentFrame()=-90;
     const auto undo=f.history.UndoCount();

@@ -122,7 +122,10 @@ void MixedExport(){
 #include "curve_motion_v2_host_checks.inc"
 void ReconciledRoot(){
     Fixture f({100,10,20,115});auto source=f.Read();std::wstring error;
-    Check(curve_host::Write(*f.app,curve_host::Kind::Camera,0,source,error),"seed an authored camera without changing native controls");
+    source[0].selected=false;
+    Check(curve_host::Write(*f.app,curve_host::Kind::Camera,0,source,error) &&
+        curve_host::Has(f.app.get(),curve_host::Kind::Camera) && !curve_host::HasCameraPlaybackOverride(f.app.get()),
+        "retain a live author with native camera timing for reconciliation");
     for(unsigned lane=0;lane<6;++lane)for(unsigned component=0;component<4;++component)
         Check(f.app->CameraKeys()[0].interpolation[component][lane]==static_cast<unsigned char>(source[lane<4?lane:lane==4?6:7].nativeControls[0][component]),
             "writing an unchanged camera retains its original unused root control bytes");
@@ -134,7 +137,11 @@ void ReconciledRoot(){
             reconciled[c].nativeControls[0][0],reconciled[c].nativeControls[0][1],reconciled[c].nativeControls[0][2],reconciled[c].nativeControls[0][3]);
         Check(reconciled[c].nativeControls[0]==source[c].nativeControls[0],"native post-root edits reconcile authoring without clearing the root's raw controls");
     }
-    Channels prepared;Check(curve_host::PrepareMotionChannels(reconciled,prepared,error),"prepare reconciled ordinary native timing");
+    Check(!reconciled[0].selected && curve_motion::CanCaptureNativeCamera(reconciled,false),
+        "native value edits refresh its timing while keeping editor selection");
+    auto allChannels=reconciled;
+    for(auto& channel:allChannels)channel.selected=true;
+    Channels prepared;Check(curve_host::PrepareMotionChannels(allChannels,prepared,error),"prepare reconciled ordinary native timing");
     auto motion=curve_motion::CaptureChannels(curve_motion::Kind::Camera,prepared);std::vector<std::uint8_t> bytes;std::string detail;
     Check(curve_motion::Encode(motion,bytes,detail)&&U32(bytes,58)==3,"reconciled native camera remains eligible for sparse export");
     for(unsigned lane=0;lane<6;++lane)for(unsigned component=0;component<4;++component){const unsigned order[]={0,2,1,3};
@@ -144,14 +151,27 @@ void ReconciledRoot(){
     const auto unused=f.Read();
     Check(unused[0].nativeControls[0][0]==255&&curve_host::Write(*f.app,curve_host::Kind::Camera,0,unused,error)&&
         f.app->CameraKeys()[0].interpolation[0][0]==255,"unused root bytes retain their full byte domain without changing active controls");
+    pmm_extension::Document document;
+    curve_host::Capture(*f.app,document);
+    Check(!pmm_extension::Find(document,"org.mikumikustudio.animation_curves.v1"),
+        "ordinary camera timing with frame-zero value 255 uses the native PMM track");
+    auto edited=f.Read();std::size_t index=0;
+    Check(curve_host::InsertPreservingShape(edited,0,17,index,error) &&
+        curve_host::Write(*f.app,curve_host::Kind::Camera,0,edited,error) && curve_host::HasCameraPlaybackOverride(f.app.get()),
+        "create genuine sparse authoring before exercising PMM extension restoration");
+    Check(f.app->CameraKeys()[0].interpolation[0][0]==255,
+        "shape-preserving insertion keeps the unused raw frame-zero control byte");
     const auto authored=f.Read();const auto native=f.Raw();
     const auto encodeTracks=[](const Channels& channels){
         std::vector<ac::NamedTrack> tracks;for(const auto& channel:channels)tracks.push_back({channel.id,channel.track});
         std::vector<std::uint8_t> result;std::string message;
         Check(ac::Encode(tracks,result,message),"encode camera tracks for strict PMM restoration comparison");return result;
     };
-    const auto authoredBytes=encodeTracks(authored);pmm_extension::Document document;
-    curve_host::Capture(*f.app,document);curve_host::Reset(f.app.get());curve_host::Load(*f.app,document);
+    const auto authoredBytes=encodeTracks(authored);
+    curve_host::Capture(*f.app,document);
+    Check(pmm_extension::Find(document,"org.mikumikustudio.animation_curves.v1")!=nullptr,
+        "the sparse camera writes an authoring extension");
+    curve_host::Reset(f.app.get());curve_host::Load(*f.app,document);
     Check(curve_host::Has(f.app.get(),curve_host::Kind::Camera),"PMM restores the authoring layer with unused root byte 255");
     const auto restored=f.Read();
     Check(f.Raw()==native&&encodeTracks(restored)==authoredBytes,

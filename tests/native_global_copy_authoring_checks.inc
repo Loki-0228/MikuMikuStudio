@@ -414,6 +414,29 @@ void RawCameraControls() {
         before.Expect(f);
     }
 }
+void NativeCameraEditorMetadataHistory() {
+    Model f;
+    const Targets target{{ch::Kind::Camera,0}};
+    const auto native = f.Native(0);
+    auto channels = f.Channels(0,false);
+    channels[0].selected = false;
+    f.Commit(f.Plan(0,channels));
+    auto copied = Capture(f,target);
+    Check(copied.size()==1 && Same(copied[0].channels,channels),
+        "selection-only camera authoring stays attached to native timing");
+    Check(!ch::HasCameraPlaybackOverride(f.app.get()), "editor metadata does not replace native camera playback");
+    f.app->CameraPositionX() = 123.f;
+    ch::Apply(f.app.get(), ch::Kind::Camera, 17);
+    Check(f.app->CameraPositionX() == 123.f, "editor metadata leaves the native playback result intact");
+    pmm_extension::Document document;
+    ch::Capture(*f.app,document);
+    Check(!pmm_extension::Find(document,"org.mikumikustudio.animation_curves.v1"),
+        "editor metadata does not require a custom PMM camera curve");
+    Check(f.history.History(false)==MMS_OK && Capture(f,target).empty() && f.Native(0)==native,
+        "undo removes editor metadata and restores native camera bytes");
+    Check(f.history.History(true)==MMS_OK && Same(Capture(f,target),copied),
+        "redo restores editor metadata and native camera timing");
+}
 void FractionalCameraAndLifetime() {
     Copies held,saved;std::vector<ac::Sample> samples;
     {
@@ -491,7 +514,7 @@ void AllocationFailures(const Targets& targets,bool reconcile) {
 void NativeGlobalCopyAuthoringChecks() {
     using namespace global_copy_authoring_checks;
     FieldsOrderAndHistory();MissingStaleAndIndices();NativePendingEdits();NativeTopologyAndTiming();BadChains();
-    InvalidAuthorsAndOpaque();PendingLegacyBatches();RawCameraControls();FractionalCameraAndLifetime();
+    InvalidAuthorsAndOpaque();PendingLegacyBatches();RawCameraControls();NativeCameraEditorMetadataHistory();FractionalCameraAndLifetime();
     for(bool reconcile:{false,true}) {
         for(const auto target:All())AllocationFailures({target,target},reconcile);
         auto targets=All();targets.push_back({ch::Kind::Camera,0});AllocationFailures(targets,reconcile);

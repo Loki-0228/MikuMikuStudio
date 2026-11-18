@@ -60,6 +60,7 @@ bool RetimePreservedChannel(const curve_editor::Channel& source,
                             curve_editor::Channel& transformed, std::wstring& error);
 void Apply(MMDApp*, Kind, double frame, int slot = 0);
 bool Has(MMDApp*, Kind, int slot = 0);
+bool HasCameraPlaybackOverride(MMDApp*);
 // Legacy registration only: reconcile an explicit native frame on a detached
 // authoring copy, then publish it. May throw before authoring publication;
 // native key registration has already happened. Controlled history callers

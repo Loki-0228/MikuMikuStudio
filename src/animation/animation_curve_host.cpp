@@ -230,6 +230,7 @@ struct State {
     std::vector<Channel> channels, baseline;
     void* identity = nullptr;
     uint64_t fingerprint = 0;
+    bool nativeCameraTiming = false;
     // Also identifies writes that only change editor metadata or callbacks.
     // Such writes need not change the native pool or the authored key values.
     std::uint64_t revision = NextAuthoringRevision();
@@ -365,6 +366,30 @@ void ForceRegistrationFrames(State& state,const std::vector<Channel>& native,con
 }
 void Reconcile(State&s,const std::vector<Channel>&native){
     if(Same(s.baseline,native))return;
+    if (s.nativeCameraTiming) {
+        // The author owns only editor metadata. A native value edit also
+        // changes the derived handle slopes even when its control bytes stay
+        // the same. Read the complete native timing and retain the UI state.
+        auto updated = native;
+        for (std::size_t lane = 0; lane < updated.size(); ++lane) {
+            auto& target = updated[lane];
+            const auto& author = s.channels[lane];
+            target.selected = author.selected;
+            target.group = author.group;
+            target.collections = author.collections;
+            target.interpolationGroup = author.interpolationGroup;
+            target.keyFrameGroup = author.keyFrameGroup;
+            target.label = author.label;
+            target.unit = author.unit;
+            target.base = author.base;
+            target.minimum = author.minimum;
+            target.maximum = author.maximum;
+        }
+        auto baseline = native;
+        s.baseline.swap(baseline);
+        s.channels.swap(updated);
+        return;
+    }
     for(size_t c=0;c<s.channels.size();++c){
         Channel previousChannel;
         if(!s.channels[c].preservedCameraIntervals.empty())previousChannel=s.channels[c];
@@ -560,6 +585,20 @@ bool NativeCameraOnly(const std::vector<Channel>& authored, const std::vector<Ch
         }
     }
     return true;
+}
+
+bool SameEditorMetadata(const Channel& a, const Channel& b) {
+    if (a.selected != b.selected || a.group != b.group || a.interpolationGroup != b.interpolationGroup ||
+        a.keyFrameGroup != b.keyFrameGroup || a.collections.size() != b.collections.size()) return false;
+    return std::equal(a.collections.begin(), a.collections.end(), b.collections.begin(),
+        [](const auto& left, const auto& right) { return left.id == right.id && left.label == right.label; });
+}
+
+bool SameCameraEditorMetadata(const std::vector<Channel>& authored, const std::vector<Channel>& native) {
+    // Native records can reproduce camera playback but cannot reproduce editor
+    // metadata. Keep metadata in the live authoring state for reads and copies.
+    // PMM still uses the native-only check for deciding whether to save curves.
+    return std::equal(authored.begin(), authored.end(), native.begin(), SameEditorMetadata);
 }
 }
 
@@ -761,17 +800,7 @@ bool InsertPreservingShape(std::vector<Channel>& channels,std::size_t selected,i
             }
             if(native)target.track.keys[inserted].value=CameraSample(before,frame).value;
             if(camera) {
-                target.nativeControls.assign(target.track.keys.size(),{});
-                target.controlGeometry.assign(target.track.keys.size(),{-1,0,-1,0});
-                for(std::size_t i=1;i<target.track.keys.size();++i) {
-                    const auto original=std::lower_bound(before.track.keys.begin(),before.track.keys.end(),target.track.keys[i].frame,
-                        [](const ac::Key& key,int f){return key.frame<f;});
-                    const auto n=std::size_t(original-before.track.keys.begin());
-                    if(original==before.track.keys.end()||!n||original->frame!=target.track.keys[i].frame||
-                       before.track.keys[n-1].frame!=target.track.keys[i-1].frame)continue;
-                    if(n<before.nativeControls.size())target.nativeControls[i]=before.nativeControls[n];
-                    if(n<before.controlGeometry.size())target.controlGeometry[i]=before.controlGeometry[n];
-                }
+                RemapCameraControlRows(before,target);
                 std::vector<int> frames;for(const auto& key:target.track.keys)frames.push_back(key.frame);
                 RemapPreserved(before,target,frames,false);
                 if(native)for(const std::size_t i:{inserted,inserted+1}) {
@@ -915,7 +944,8 @@ bool Write(MMDApp&app,Kind kind,int slot,const std::vector<Channel>&input,std::w
     if (!NativeRead(app,kind,slot,next.baseline)) throw std::runtime_error("Invalid mirrored key track");
     next.fingerprint=Fingerprint(app,kind,slot);
     for(auto& channel:next.channels)channel.mmdFallback={};
-    if(kind==Kind::Camera&&NativeCameraOnly(next.channels,next.baseline))states.erase(stateSlot.first);
+    next.nativeCameraTiming=kind==Kind::Camera&&NativeCameraOnly(next.channels,next.baseline);
+    if(next.nativeCameraTiming&&SameCameraEditorMetadata(next.channels,next.baseline))states.erase(stateSlot.first);
     else stateSlot.first->second=std::move(next);
     transaction.committed=true;
     switch(kind){
@@ -948,7 +978,7 @@ void Apply(MMDApp*app,Kind kind,double frame,int slot){
             for(const auto& channel:*channels)if(channel.sample&&!CanonicalCameraTiming(channel))return;
     }
 #endif
-    State*s=Current(*app,kind,slot);if(!s)return;
+    State*s=Current(*app,kind,slot);if(!s||s->nativeCameraTiming)return;
 #if !MMD_ORIGINAL_PROFILE
     if(!attachment.CanApply())return;
 #endif
@@ -986,6 +1016,10 @@ void Apply(MMDApp*app,Kind kind,double frame,int slot){
     }
 }
 bool Has(MMDApp*app,Kind kind,int slot){return states.find({app,kind,slot})!=states.end();}
+bool HasCameraPlaybackOverride(MMDApp* app) {
+    const auto found = states.find({app, Kind::Camera, 0});
+    return found != states.end() && !found->second.nativeCameraTiming;
+}
 void Reset(MMDApp*app){
     if(app)curve_editor::CloseOwned(app->Hwnd());
     for(auto it=states.begin();it!=states.end();)if(std::get<0>(it->first)==app)it=states.erase(it);else ++it;
@@ -1186,6 +1220,8 @@ std::uint64_t AuthoringDigest(const State& state) {
             // native field. Keep them in history's semantic source fingerprint.
             mix(channel.interpolationGroup.size());
             for(const unsigned char character:channel.interpolationGroup)mix(character);
+            mix(channel.keyFrameGroup.size());
+            for(const unsigned char character:channel.keyFrameGroup)mix(character);
             const auto sampler=channel.sample.target<ac::Sample(*)(const Channel&,double)>();
             mix(!channel.sample?0u:sampler&&*sampler==CameraSample?1u:2u);
             mix(std::uint32_t(channel.group));mix(channel.collections.size());
@@ -1321,6 +1357,7 @@ bool RebuildAuthoring(MMDApp& app, const std::vector<AuthoringEntry>& entries,
         std::vector<Channel> baseline;
         if (!NativeRead(app, item.kind, item.slot, baseline)) continue;
         next.baseline = std::move(baseline);
+        next.nativeCameraTiming = item.kind == Kind::Camera && NativeCameraOnly(next.channels, next.baseline);
         // The retimed pools are installed by the time this runs, so the
         // fingerprint follows them and the next read finds no difference.
         next.fingerprint = Fingerprint(app, item.kind, item.slot);
@@ -1505,7 +1542,7 @@ std::uint64_t RetainedChannelPayloadBytes(const Channel& c) noexcept {
     std::uint64_t bytes=0;
     const auto add=[&](std::uint64_t n,std::uint64_t stride){bytes=stride&&n>(UINT64_MAX-bytes)/stride?UINT64_MAX:bytes+n*stride;};
     const auto string=[&](const auto& s){add(s.capacity()+1,sizeof(typename std::decay_t<decltype(s)>::value_type));};
-    string(c.id);string(c.label);string(c.unit);string(c.interpolationGroup);
+    string(c.id);string(c.label);string(c.unit);string(c.interpolationGroup);string(c.keyFrameGroup);
     add(c.track.keys.capacity(),sizeof(ac::Key));add(c.nativeControls.capacity(),sizeof(std::array<double,4>));
     add(c.controlGeometry.capacity(),sizeof(std::array<double,4>));add(c.collections.capacity(),sizeof(curve_editor::Collection));
     add(c.preservedCameraIntervals.capacity(),sizeof(PreservedCameraInterval));
@@ -1575,11 +1612,8 @@ struct AuthoredReplacement::Impl {
         changed=!Same(previous,after.channels);
         if(!changed)for(std::size_t c=0;c<previous.size()&&!changed;++c){
             changed=previous[c].sample.target_type()!=after.channels[c].sample.target_type()||
-                previous[c].interpolationGroup!=after.channels[c].interpolationGroup||
-                previous[c].controlGeometry!=after.channels[c].controlGeometry||previous[c].group!=after.channels[c].group||
-                previous[c].collections.size()!=after.channels[c].collections.size();
-            for(std::size_t i=0;i<previous[c].collections.size()&&!changed;++i)
-                changed=previous[c].collections[i].id!=after.channels[c].collections[i].id||previous[c].collections[i].label!=after.channels[c].collections[i].label;
+                previous[c].controlGeometry!=after.channels[c].controlGeometry||
+                !SameEditorMetadata(previous[c],after.channels[c]);
             for(std::size_t i=0;i<previous[c].track.keys.size()&&!changed;++i)
                 changed=previous[c].track.keys[i].tangent!=after.channels[c].track.keys[i].tangent;
         }
@@ -1591,7 +1625,8 @@ struct AuthoredReplacement::Impl {
         case Kind::Accessory:accessory=MirroredRecords(a.AccessoryKeys(s),after.channels,frames);break;
         }
         after.baseline=TargetChannels(View(),k);
-        afterPresent=k!=Kind::Camera||!NativeCameraOnly(after.channels,after.baseline);
+        after.nativeCameraTiming=k==Kind::Camera&&NativeCameraOnly(after.channels,after.baseline);
+        afterPresent=!after.nativeCameraTiming||!SameCameraEditorMetadata(after.channels,after.baseline);
         for(auto& channel:after.channels)channel.mmdFallback={};
         if(RetainedStateBytes(after)==UINT64_MAX||(beforePresent&&RetainedStateBytes(before)==UINT64_MAX))
             throw std::invalid_argument("unmeasurable curve replacement callback");
@@ -1985,6 +2020,7 @@ std::unique_ptr<TrackAuthoring::Target> TrackAuthoring::PrepareRetimed(const Nat
                 std::string error;if(!ac::Validate(channel.track,error))throw std::invalid_argument("invalid reset root track");
             }
         }
+        if (target.nativeCameraTiming) target.nativeCameraTiming = NativeCameraOnly(target.channels, target.baseline);
         target.revision=NextAuthoringRevision();target.fingerprint=0;
         decltype(states) pending;pending.emplace(impl_->address,std::move(target));candidate->target=pending.extract(pending.begin());
     }else if(forward)(void)ValidateRetimeMap(frameMap,nullptr,candidate->native);

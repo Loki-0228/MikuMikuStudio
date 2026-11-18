@@ -13,6 +13,7 @@ bool Read(MMDApp&, Kind, int, std::vector<curve_editor::Channel>&, std::wstring&
 bool Write(MMDApp&, Kind, int, const std::vector<curve_editor::Channel>&, std::wstring&) { return false; }
 void Apply(MMDApp*, Kind, double, int) {}
 bool Has(MMDApp*, Kind, int) { return false; }
+bool HasCameraPlaybackOverride(MMDApp*) { return false; }
 void Reset(MMDApp*) {}
 void ForgetAccessory(MMDApp*, int) {}
 void Capture(MMDApp&, pmm_extension::Document&) {}
