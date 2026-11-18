@@ -171,6 +171,7 @@
 #include <vector>
 
 #include "curve_editor_theme.hpp"
+#include "interpolation_curve_handles.hpp"
 #include "curve_editor_selection.hpp"
 #include "curve_editor_segments.hpp"
 #include "curve_editor_scrub.hpp"
@@ -498,9 +499,9 @@ const wchar_t *T(unsigned language, Str id) {
                   : en ? L"Free, Aligned and Auto are handle modes. Flat, Straighten, Ease in and Ease out are one-shot presets. Applies to both sides immediately, enabling Bezier where needed. Undo is available."
                        : L"自由・整列・自動はハンドルモードです。水平・直線化・イーズイン・イーズアウトは一度だけ適用するプリセットです。両側へ即時適用し、必要な区間をベジェに切り替えます。元に戻せます。";
     case StrHintCanvas:
-        return zh ? L"画布：单击选中关键帧，拖动移动，空白拖动框选；选中关键帧的圆形手柄可拖动调整曲线；Alt+单击关键帧在线性与双侧贝塞尔之间切换，Alt+单击手柄拉直该侧。滚轮纵移，Shift 横移，Alt 横缩，Ctrl 纵缩，Home 全部显示，F 适配时间，H/V 切换平移与选择。"
-                  : en ? L"Canvas: click a key to select it, drag to move it, drag empty space to box-select; drag the round handles of selected keys to shape the curve; Alt-click a key to toggle linear / two-sided Bezier, Alt-click a handle to straighten that side. Wheel pans, Shift pans sideways, Alt zooms time, Ctrl zooms value, Home fits all, F fits the time, H and V pick the pan or select tool."
-                       : L"キャンバス：キーをクリックで選択、ドラッグで移動、空白ドラッグで範囲選択。選択キーの丸いハンドルをドラッグでカーブ調整。Alt+クリックでキーを線形／両側ベジェ切替、ハンドルを Alt+クリックでその側を直線化。ホイール縦移動、Shift 横移動、Alt 時間ズーム、Ctrl 値ズーム、Home 全体表示、F 時間フィット、H/V でパンと選択を切替。";
+        return zh ? L"画布：单击选中关键帧，拖动移动，空白拖动框选；拖动选中关键帧的红色叉号手柄调整曲线；Alt+单击关键帧在线性与双侧贝塞尔之间切换，Alt+单击手柄拉直该侧。滚轮纵移，Shift 横移，Alt 横缩，Ctrl 纵缩，Home 全部显示，F 适配时间，H/V 切换平移与选择。"
+                  : en ? L"Canvas: click a key to select it, drag to move it, drag empty space to box-select; drag the red X handles of selected keys to shape the curve; Alt-click a key to toggle linear / two-sided Bezier, Alt-click a handle to straighten that side. Wheel pans, Shift pans sideways, Alt zooms time, Ctrl zooms value, Home fits all, F fits the time, H and V pick the pan or select tool."
+                       : L"キャンバス：キーをクリックで選択、ドラッグで移動、空白ドラッグで範囲選択。選択キーの赤い×印のハンドルをドラッグでカーブ調整。Alt+クリックでキーを線形／両側ベジェ切替、ハンドルを Alt+クリックでその側を直線化。ホイール縦移動、Shift 横移動、Alt 時間ズーム、Ctrl 値ズーム、Home 全体表示、F 時間フィット、H/V でパンと選択を切替。";
     case StrHintMmdHandles:
         return zh ? L"控制点：拖动手柄同步坐标；输入整数后按 Enter 更新，可撤销。横坐标 1–126，纵坐标 0–127，起始点横坐标须小于终止点。"
                   : en ? L"Control points: drag handles to update coordinates, or enter integers and press Enter. X: 1-126, Y: 0-127; start X must be less than end X. Undo is available."
@@ -2785,24 +2786,21 @@ void DrawKeys(Editor &editor, HDC dc,const std::vector<PreparedKey>& keys,COLORR
 struct PreparedTangent {POINT key{},handle{};};
 void DrawTangents(Editor &editor, HDC dc,const std::vector<PreparedTangent>& tangents) {
     if(tangents.empty())return;
-    // Each selected key shows the handle of every curved side: a line from the
-    // key and a round grip.  Drag a grip to shape that side; Alt-click it to
-    // straighten the side.
-    HPEN pen = CreatePen(PS_SOLID, 1, curve_editor_theme::arm);
-    HBRUSH fill = CreateSolidBrush(curve_editor_theme::paper);
-    HGDIOBJ oldPen = SelectObject(dc, pen);
-    HGDIOBJ oldBrush = SelectObject(dc, fill);
-    const int radius = std::max(3, editor.Pixels(kHandleSize) / 2);
+    const HGDIOBJ oldPen = SelectObject(dc, GetStockObject(BLACK_PEN));
     for(const auto& tangent:tangents){
-        const auto key=tangent.key,handle=tangent.handle;
-        MoveToEx(dc, key.x, key.y, nullptr);
-        LineTo(dc, handle.x, handle.y);
-        Ellipse(dc, handle.x - radius, handle.y - radius, handle.x + radius + 1, handle.y + radius + 1);
+        MoveToEx(dc, tangent.key.x, tangent.key.y, nullptr);
+        LineTo(dc, tangent.handle.x, tangent.handle.y);
     }
-    SelectObject(dc, oldBrush);
+    const HPEN pen = CreatePen(PS_SOLID, editor.Pixels(interpolation_ui::kHandleWidth),
+                               interpolation_ui::kHandleColor);
+    if (pen) {
+        SelectObject(dc, pen);
+        const int radius = editor.Pixels(interpolation_ui::kHandleRadius);
+        for (const auto& tangent : tangents)
+            interpolation_ui::DrawHandleCross(dc, tangent.handle, radius);
+    }
     SelectObject(dc, oldPen);
-    DeleteObject(fill);
-    DeleteObject(pen);
+    if (pen) DeleteObject(pen);
 }
 
 void DrawPlayhead(Editor &editor, HDC dc,double frame) {
@@ -3334,27 +3332,12 @@ void PaintMmd(Editor &editor, HDC dc) {
         const auto&state=CurrentState(editor);
         HPEN curve = CreatePen(PS_SOLID, 1, editor.mmdEnabled&&state.active<state.channels.size() ? ChannelColour(state.channels[state.active]) : RGB(140, 140, 140));
         oldPen = SelectObject(dc, curve);
-        HPEN handlePen = CreatePen(PS_SOLID, 1, curve_editor_theme::arm);
-        HGDIOBJ previous = SelectObject(dc, handlePen);
-        MoveToEx(dc, p0.x, p0.y, nullptr);
-        LineTo(dc, p1.x, p1.y);
-        MoveToEx(dc, p3.x, p3.y, nullptr);
-        LineTo(dc, p2.x, p2.y);
-        SelectObject(dc, previous);
-        DeleteObject(handlePen);
         POINT points[4] = {p0, p1, p2, p3};
         PolyBezier(dc, points, 4);
         SelectObject(dc, oldPen);
         DeleteObject(curve);
-        const int half = editor.Pixels(4);
-        const POINT handles[2] = {p1, p2};
-        for (const POINT &handle : handles) {
-            RECT box = {handle.x - half, handle.y - half, handle.x + half + 1, handle.y + half + 1};
-            HBRUSH brush = CreateSolidBrush(RGB(255,210,69));
-            FillRect(dc, &box, brush);
-            DeleteObject(brush);
-            FrameRect(dc, &box, GetSysColorBrush(COLOR_3DSHADOW));
-        }
+        interpolation_ui::DrawControlPair(dc, points, editor.Pixels(interpolation_ui::kHandleRadius),
+                                         editor.Pixels(interpolation_ui::kHandleWidth));
     } else {
         SetTextColor(dc, curve_editor_theme::muted);
         RECT text = square;

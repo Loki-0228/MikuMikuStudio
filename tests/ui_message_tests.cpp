@@ -15,6 +15,8 @@
 #include "mikumikustudio/panel_controls.hpp"
 #include "mikumikustudio/text_encoding.hpp"
 #include "mikumikustudio/bone_scale.hpp"
+#include "mikumikustudio/bone_curve.hpp"
+#include "mikumikustudio/bottom_panel_resize.hpp"
 #include <vector>
 #include <type_traits>
 #include <cstdio>
@@ -28,6 +30,7 @@
 using namespace mikumikustudio;
 namespace mikumikustudio {
 void DragInterpolationControlPoint(MMDApp*);
+void CurvePanelRepaint(MMDApp*);
 void SnapshotSelectedKeysForUndo(unsigned char*,int);
 void UndoModelEdit(unsigned char*,std::int32_t*);
 void RedoModelEdit(unsigned char*,std::int32_t*);
@@ -42,6 +45,7 @@ void Check(bool condition, const char* what) {
     if (!condition) { std::fprintf(stderr, "FAIL %s\n", what); std::exit(1); }
 }
 void NativeCurveLinkRegression(MMDApp* app, HWND owner) {
+    SetWindowPos(owner,nullptr,0,0,1600,600,SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE);
     auto model=std::make_unique<mdl::ModelRecord>();
     std::vector<mdl::BoneKey> bones(mdl::kBoneKeyCapacity);
     using CameraKey=std::remove_pointer_t<std::remove_reference_t<decltype(app->CameraKeys())>>;
@@ -86,7 +90,6 @@ void NativeCurveLinkRegression(MMDApp* app, HWND owner) {
             Check(std::memcmp(bones[neighbor].interpolation,linked.interpolation,16)==0&&bone_scale::KeyCurve(raw,neighbor)==linkedScale,"native redo restores the complete linked edit");
         }
     }
-    for(auto& ring:model->undoRings)for(auto& slot:ring.slots){mikumikustudio::undo_storage::Free(slot.bonePose);mikumikustudio::undo_storage::Free(slot.auxiliaryPose);}
     // The first incoming segment has no predecessor; the last has no successor.
     app->CameraMode()=1;SendMessageW(combo,CB_SETCURSEL,3,0);SendMessageW(automatic,BM_SETCHECK,BST_CHECKED,0);
     for(int mode : {1,2}){
@@ -95,6 +98,65 @@ void NativeCurveLinkRegression(MMDApp* app, HWND owner) {
         const auto root=cameras[0],other=cameras[mode==1?2:1];
         DragInterpolationControlPoint(app);
         Check(std::memcmp(cameras[0].interpolation,root.interpolation,sizeof root.interpolation)==0&&std::memcmp(cameras[mode==1?2:1].interpolation,other.interpolation,sizeof other.interpolation)==0,"native boundary edit cannot link outside the track");
+    }
+#if !MMD_ORIGINAL_PROFILE
+    // Authoring a value curve must leave the visible Rate handles editable.
+    mdl::BoneRecord bone{};
+    unsigned char physicsState=0;
+    model->boneCount=1;
+    model->boneTable=&bone;
+    model->bonePhysicsState=&physicsState;
+    model->selectedBone=0;
+    bones[0].rotation[3]=bones[1].rotation[3]=1;
+    bones[1].next=0;
+    bone_curve::Tracks tracks;
+    for (int lane=0; lane<9; ++lane)
+        tracks[lane].keys={{0,lane>=6 ? 1.0 : 0.0},{10,lane==0 || lane>=6 ? 1.0 : 0.0}};
+    std::string error;
+    Check(bone_curve::Write(raw,0,tracks,error)&&bone_curve::Has(raw,0),"author a value curve alongside native timing");
+    bones[0].allocated=bones[2].allocated=bones[3].allocated=0;
+    bones[1].allocated=1;
+    app->CameraMode()=0;
+    app->PendingTimelineSelectionRow()=TimelineSelectionRow::None;
+    SendMessageW(automatic,BM_SETCHECK,BST_UNCHECKED,0);
+    SendMessageW(combo,CB_SETCURSEL,0,0);
+    auto* previousApp=g_Block;
+    g_Block=app;
+    CurvePanelRepaint(app);
+    const RECT plot=BottomCurveRect(app,client.bottom);
+    const auto& cache=app->state.interpCurveControlCache;
+    const auto point=[&](int x,int y){
+        return MAKELPARAM(plot.left+MulDiv(x,plot.right-plot.left-1,127),
+                          plot.top+MulDiv(y,plot.bottom-plot.top-1,127));
+    };
+    Check(app->state.interpCurveUniformFound&&GetPixel(dc,cache[0],cache[1])==RGB(255,0,0),
+          "Rate pane draws the first red handle at the hit-test position");
+    app->SceneModified()=0;
+    MainWndProc(owner,WM_LBUTTONDOWN,MK_LBUTTON,point(cache[0],cache[1]));
+    Check(app->PendingTimelineSelectionRow()==TimelineSelectionRow::Bone,"first Rate handle starts dragging");
+    app->state.a06B4=1;
+    app->state.hideBottom=0;
+    MainWndProc(owner,WM_MOUSEMOVE,MK_LBUTTON,point(43,73));
+    Check(bones[1].interpolation[0]==43&&bones[1].interpolation[4]==54,
+          "Rate drag edits the authored bone through the auto-hide gate");
+    MainWndProc(owner,WM_LBUTTONUP,0,point(48,81));
+    Check(bones[1].interpolation[0]==48&&bones[1].interpolation[4]==46&&app->SceneModified()&&
+          app->PendingTimelineSelectionRow()==TimelineSelectionRow::None,"release uses the final Rate pointer position");
+    Check(bone_curve::Read(raw,0,tracks)&&std::abs(tracks[0].keys.front().outWeight-48.0/127.0)<1e-8,
+          "the authored value track reflects the edited Rate handle");
+    MainWndProc(owner,WM_LBUTTONDBLCLK,MK_LBUTTON,point(cache[2],cache[3]));
+    Check(app->PendingTimelineSelectionRow()==TimelineSelectionRow::Morph,"second Rate handle also starts on a double click");
+    MainWndProc(owner,WM_LBUTTONUP,0,MAKELPARAM(plot.right+10,plot.top-10));
+    Check(bones[1].interpolation[8]==127&&bones[1].interpolation[12]==127,
+          "captured Rate drag clamps to the plot boundary");
+    app->state.a06B4=0;
+    g_Block=previousApp;
+    bone_curve::Forget(raw);
+    std::puts("PASS native Rate handle hit testing, drag, release and clamping on an authored bone");
+#endif
+    for(auto& ring:model->undoRings)for(auto& slot:ring.slots){
+        mikumikustudio::undo_storage::Free(slot.bonePose);
+        mikumikustudio::undo_storage::Free(slot.auxiliaryPose);
     }
     bone_scale::Forget(raw);
     app->ModelSlot(0)=nullptr;app->CameraKeys()=oldCamera;app->CurveDC()=oldDC;

@@ -22,9 +22,6 @@
 //      frame apply (0x4B4260 / 0x4A02C0), mode branch on byte 0x2F8,
 //      scroll clamp, PanelPaint (0x414610), timeline strip redraw
 //      (0x4C2A00 + InvalidateRect), physics sync (0x4C2B80 / 0x4C3530)
-//   D. else: bone/morph name-row rect hit test (rects derived from bytes
-//      0x9DA05/0x9DA06 and 0x9DA07/0x9DA08 + client bottom) -> keyframe
-//      insert + selection-row marker 0x9DA09 = 1 (bone) / 2 (morph)
 //
 // Every path funnels into the shared tail (dirty flag 0xA0189, click anchor
 // 0xA018C/0xA0190) and the selection-count re-evaluation (0xA03EC region,
@@ -38,7 +35,6 @@
 //   HandleLButtonDown_NameColumnHit        S3+S4 0x446BA1-0x44738F
 //   HandleLButtonDown_TimelineAreaHit      S5-S6 0x447390-0x448EEB
 //   HandleLButtonDown_FrameStripHit        S7    0x44A468-0x44A850
-//   HandleLButtonDown_NameRowRectHit       S7b   0x44A855-0x44A97D
 //
 // Reference: ../translated/MikuMikuDance/fcn_00446a70.cpp
 //   NOTE: the translated file is a register-tracking re-render that deviates
@@ -66,6 +62,7 @@
 #include "mikumikustudio/bottom_panel_resize.hpp"
 #include "mikumikustudio/build_profile.hpp"
 #include "mikumikustudio/plugin_runtime.hpp"
+#include "interpolation_curve_handles.hpp"
 
 namespace mikumikustudio {
 void RefreshAfterFrameApply(MMDApp*);
@@ -1196,54 +1193,32 @@ static void HandleLButtonDown_FrameStripHit(MMDApp* app, HWND hwnd,
     return;
 }
 
-// ---- S7b (VA 0x44A855-0x44A97D): bone/morph name-row rects ------------------
-// Bone rect: X in (9DA05+3, 9DA05+13), Y in (9DA06+bottom-0x8C,
-// 9DA06+bottom-0x82), gated on byte 9DA04; keyframe insert (0x4A1510)
-// + row marker 0x9DA09 = 1.  Morph rect: same with 9DA07/9DA08, marker 2.
-// A miss in both rects falls through to the caller's tail (loc_44A97E).
-static void HandleLButtonDown_NameRowRectHit(MMDApp* app, std::int32_t x,
-                                             std::int32_t y,
-                                             std::int32_t bottom) {
-#if !MMD_ORIGINAL_PROFILE
-    const RECT curve = BottomCurveRect(app, bottom);
-    if (!PtInRect(&curve, {x, y})) return;
-    const POINT design = BottomCurveDesignPoint(curve, {x, y});
-    x = 8 + design.x;
-    y = bottom - 135 + design.y;
-#endif
-    const std::int32_t boneOff =
-        static_cast<std::int8_t>(app->state.interpCurveControlCache[1]) + bottom;
-    const std::int32_t boneTop =
-        static_cast<std::int8_t>(app->state.interpCurveControlCache[0]);
-    if (x < boneTop + 0xD && x > boneTop + 3 &&
-        y > boneOff - 0x8C && y < boneOff - 0x82 &&
-        app->state.interpCurveUniformFound != 0) {
-        if (app->PlaybackActive() != 0)
-            return;
-        unsigned char* m = ActiveModel(app);
-        if (m != nullptr) {
-            // original: sub_4A1510(ecx = model, frame = app+0x980)
-            SnapshotSelectedKeysForUndo(m, app->state.currentFrame);
-        }
-        app->PendingTimelineSelectionRow() = TimelineSelectionRow::Bone;
-        return;
+// VA 0x44A855: the original tries the first grip before the second.
+bool BeginInterpolationControlDrag(MMDApp* app, POINT pointer) {
+    if (!app->state.interpCurveUniformFound || app->PlaybackActive() ||
+        app->SceneMutationInProgress() || app->FullscreenMode())
+        return false;
+
+    RECT client{};
+    GetClientRect(app->MainWindow(), &client);
+    const RECT plot = BottomCurveRect(app, client.bottom);
+    if (!PtInRect(&plot, pointer)) return false;
+    const POINT design = BottomCurveDesignPoint(plot, pointer);
+    const auto& cache = app->state.interpCurveControlCache;
+    constexpr int hitRadius = interpolation_ui::kHandleRadius + 1;
+    for (int handle = 0; handle < 2; ++handle) {
+        const int offset = handle * 2;
+        const int x = static_cast<std::int8_t>(cache[offset]);
+        const int y = static_cast<std::int8_t>(cache[offset + 1]);
+        if (std::abs(design.x - x) > hitRadius || std::abs(design.y - y) > hitRadius)
+            continue;
+        if (auto* model = ActiveModel(app))
+            SnapshotSelectedKeysForUndo(model, app->state.currentFrame);
+        app->PendingTimelineSelectionRow() = handle == 0
+            ? TimelineSelectionRow::Bone : TimelineSelectionRow::Morph;
+        return true;
     }
-    const std::int32_t morphOff =
-        static_cast<std::int8_t>(app->state.interpCurveControlCache[3]) + bottom;
-    const std::int32_t morphTop =
-        static_cast<std::int8_t>(app->state.interpCurveControlCache[2]);
-    if (x < morphTop + 0xD && x > morphTop + 3 &&
-        y > morphOff - 0x8C && y < morphOff - 0x82 &&
-        app->state.interpCurveUniformFound != 0) {
-        if (app->PlaybackActive() != 0)
-            return;
-        unsigned char* m = ActiveModel(app);
-        if (m != nullptr) {
-            SnapshotSelectedKeysForUndo(m, app->state.currentFrame);
-        }
-        app->PendingTimelineSelectionRow() = TimelineSelectionRow::Morph;
-        return;
-    }
+    return false;
 }
 
 void HandleLButtonDown(MMDApp* app) {
@@ -1321,7 +1296,7 @@ void HandleLButtonDown(MMDApp* app) {
     }
 
     // ---- S5: main area (X in (95, sidebar-18) && row gates) --------------
-    // (0x447390-0x447A4C) gate fail falls into S7 (name-row rects).
+    // (0x447390-0x447A4C) gate fail falls into the frame strip check.
     if (rowGateY && timelineX > 0x5F && timelineX < timelineRight &&
         Div13(timelineX - 100) < layout.FrameColumns(sidebar)) {
         HandleLButtonDown_TimelineAreaHit(app, hwnd, timelineX, y);
@@ -1334,9 +1309,6 @@ void HandleLButtonDown(MMDApp* app) {
         HandleLButtonDown_FrameStripHit(app, hwnd, timelineX, y, sidebar);
         return;
     }
-
-    // ---- S7b: bone/morph name-row rects
-    HandleLButtonDown_NameRowRectHit(app, x, clientY, rc.bottom);
 }
 
 }  // namespace mikumikustudio

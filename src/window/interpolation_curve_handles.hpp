@@ -1,0 +1,51 @@
+#pragma once
+
+#include <Windows.h>
+
+namespace mikumikustudio {
+
+class MMDApp;
+
+namespace interpolation_ui {
+
+inline constexpr COLORREF kHandleColor = RGB(255, 0, 0);
+inline constexpr int kHandleRadius = 3;
+inline constexpr int kHandleWidth = 2;
+
+inline void DrawHandleCross(HDC dc, POINT center, int radius) {
+    MoveToEx(dc, center.x - radius, center.y - radius, nullptr);
+    LineTo(dc, center.x + radius, center.y + radius);
+    MoveToEx(dc, center.x + radius, center.y - radius, nullptr);
+    LineTo(dc, center.x - radius, center.y + radius);
+}
+
+inline void DrawControlPair(HDC dc, const POINT* points,
+                            int radius = kHandleRadius, int width = kHandleWidth) {
+    const HPEN pen = CreatePen(PS_SOLID, width, kHandleColor);
+    const HGDIOBJ previous = SelectObject(dc, GetStockObject(BLACK_PEN));
+    if (pen) {
+        SelectObject(dc, pen);
+        DrawHandleCross(dc, points[1], radius);
+        DrawHandleCross(dc, points[2], radius);
+        SelectObject(dc, GetStockObject(BLACK_PEN));
+        DeleteObject(pen);
+    }
+    MoveToEx(dc, points[0].x, points[0].y, nullptr);
+    LineTo(dc, points[1].x, points[1].y);
+    MoveToEx(dc, points[3].x, points[3].y, nullptr);
+    LineTo(dc, points[2].x, points[2].y);
+    SelectObject(dc, previous);
+}
+
+struct RateCurve {
+    int x1, y1, x2, y2;
+};
+
+void DrawRateCurve(MMDApp& app, const RateCurve& curve);
+void DrawRateControls(MMDApp& app, const RateCurve& curve);
+
+}  // namespace interpolation_ui
+
+bool BeginInterpolationControlDrag(MMDApp* app, POINT pointer);
+
+}  // namespace mikumikustudio

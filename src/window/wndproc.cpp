@@ -72,6 +72,7 @@
 #include "mikumikustudio/skinning_menu.hpp"
 #include "mikumikustudio/physics_bake.hpp"
 #include "mikumikustudio/bake_ui_lock.hpp"
+#include "interpolation_curve_handles.hpp"
 #include "viewport_corner_menu.hpp"
 #include "../plugins/native_viewport_history.hpp"
 
@@ -651,6 +652,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         if (s.sidebarSizingSerial != serial || s.bottomPanelSizingSerial != bottomSerial ||
             s.sidebarSizing.active || s.sidebarSizing.preparing || s.bottomPanelSizing.dragging >= 0 || s.bottomPanelSizing.preparing) return 0;
 #endif
+        if (BeginInterpolationControlDrag(app, {s.MouseX(), s.MouseY()})) return 0;
         if (s.FloatingWindow() == nullptr && HandleViewportToolPress(app)) return 0;
         HandleLButtonDown(app);                                   // 0x446A70
 #if !MMD_ORIGINAL_PROFILE
@@ -678,7 +680,8 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             LatchPressPosition(s, lParam);
         // A release can carry a newer position than the last coalesced move.
         // Finish the gesture before clearing its range or releasing capture.
-        if (s.SelectionBoxDragging() != 0 || s.SidebarResizeDragging() != 0)
+        if (s.SelectionBoxDragging() != 0 || s.SidebarResizeDragging() != 0 ||
+            s.PendingTimelineSelectionRow() != TimelineSelectionRow::None)
             HandleMouseMove(static_cast<std::uint32_t>(lParam), HIWORD(lParam));
 #if !MMD_ORIGINAL_PROFILE
         if (superseded()) return 0;
@@ -710,6 +713,8 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
     case WM_LBUTTONDBLCLK:
         LatchPressPosition(s, lParam);
         SetCapture(hwnd);
+        if (BeginInterpolationControlDrag(app, {s.MouseX(), s.MouseY()}))
+            return 0;
         // The window class sets CS_DBLCLKS, so a second click within the double-click
         // time is delivered as this message, never as WM_LBUTTONDOWN.
         // The coordinate strip is a toggle and must handle both clicks;

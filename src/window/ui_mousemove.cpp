@@ -314,9 +314,20 @@ void SetAccessorySelected(MMDApp* app, int slot, int keyIndex,
 // ===========================================================================
 void HandleMouseMove(std::uint32_t lParam, int mouseY) {
     MMDApp* app = g_Block;
-    if (OwnsCenteredViewportDrag(app)) return;
     const int X = static_cast<std::int16_t>(lParam & 0xFFFFu);
     const int Y = static_cast<std::int16_t>(mouseY);
+
+    // A rate handle keeps tracking outside the plot, even over auto-hide regions.
+    if (app->PendingTimelineSelectionRow() != TimelineSelectionRow::None) {
+        if (app->MouseX() != X || app->MouseY() != Y) {
+            app->MouseX() = X;
+            app->MouseY() = Y;
+            DragInterpolationControlPoint(app);
+        }
+        return;
+    }
+
+    if (OwnsCenteredViewportDrag(app)) return;
 
     // A captured sidebar gesture owns its pointer independently of auto-hide
     // regions and timeline editing. Repeated/clamped positions are cheap no-ops.
@@ -674,10 +685,6 @@ void HandleMouseMove(std::uint32_t lParam, int mouseY) {
             // range instead of clearing the selection with an empty box.
         }
     }
-
-    // --- 6. physics-enabled hover helper (0x446A4C) -------------------------
-    if (app->PendingTimelineSelectionRow() != TimelineSelectionRow::None)
-        DragInterpolationControlPoint(app);
 }
 
 }  // namespace mikumikustudio

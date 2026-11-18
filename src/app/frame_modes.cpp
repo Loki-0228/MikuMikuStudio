@@ -239,7 +239,8 @@ void PanCameraPosition(MMDApp* app, int dx, int dy) {
 int ViewportToolAtPoint(MMDApp* app) {
     app->ViewportToolHovered() = 0;
     app->ViewportToolOperation() = ViewportToolAction::None;
-    if (app->ViewportInputActive() == 0)
+    if (app->ViewportInputActive() == 0 ||
+        app->PendingTimelineSelectionRow() != TimelineSelectionRow::None)
         return 0;
 
     const int x = app->MouseX();

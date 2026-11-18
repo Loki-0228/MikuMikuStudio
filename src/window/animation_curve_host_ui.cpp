@@ -13,6 +13,7 @@
 #include <commctrl.h>
 #include <commdlg.h>
 #include "mikumikustudio/animation_curve_host.hpp"
+#include "interpolation_curve_handles.hpp"
 #include "mikumikustudio/ui_language.hpp"
 #include "mikumikustudio/animation_curve_motion.hpp"
 #include "mikumikustudio/bone_key_pool.hpp"
@@ -1506,13 +1507,7 @@ bool DrawValueInterpolation(MMDApp& app) {
             Polyline(dc,stair,3);
         } else {
             PolyBezier(dc,points.data(),4);
-            SelectObject(dc,GetStockObject(DC_PEN));SetDCPenColor(dc,RGB(130,139,153));
-            Polyline(dc,points.data(),2);Polyline(dc,points.data()+2,2);
-            for(int i=1;i<=2;++i){
-                const POINT p=points[i];RECT box{p.x-3,p.y-3,p.x+4,p.y+4};
-                FillRect(dc,&box,GetSysColorBrush(COLOR_BTNFACE));
-                FrameRect(dc,&box,GetSysColorBrush(COLOR_BTNSHADOW));
-            }
+            interpolation_ui::DrawControlPair(dc,points.data());
         }
         SelectObject(dc,GetStockObject(DC_PEN));DeleteObject(curve);
     }

@@ -1,6 +1,5 @@
 #include "mikumikustudio/negative_frames.hpp"
 #include "mikumikustudio/key_pool.hpp"
-#include "mikumikustudio/bone_curve.hpp"
 // ===========================================================================
 // VA 0x00430510 with helpers 0x00415E90 / 0x00416090
 // ===========================================================================
@@ -19,6 +18,7 @@
 #include "mikumikustudio/ported_funcs.hpp"
 #include "mikumikustudio/bottom_panel_resize.hpp"
 #include "mikumikustudio/panel_controls.hpp"
+#include "interpolation_curve_handles.hpp"
 
 namespace mikumikustudio {
 
@@ -41,83 +41,6 @@ void ClearGlobalFrameSelection(MMDApp* app) {
 // misc_dialogs.cpp as CurvePanelRepaint (same original as the x86
 // 0x00430510 entry this file used to carry inline).
 void CurvePanelRepaint(MMDApp* app);
-
-namespace {
-
-struct Curve {
-    int x1;
-    int y1;
-    int x2;
-    int y2;
-};
-
-void DrawCurve(MMDApp* app, const Curve& curve) {  // 0x415E90
-    HDC dc = app->CurveDC();
-    HPEN pen = CreatePen(PS_SOLID, 1, 0xFF0000u);
-    HGDIOBJ oldPen = SelectObject(dc, pen);
-    int oldX = 0;
-    int oldY = 126;
-    for (int step = 1; step < 100; ++step) {
-        const float t = static_cast<float>(step) / 100.0f;
-        const float ax = static_cast<float>(curve.x1) * t;
-        const float ay = static_cast<float>(curve.y1) * t;
-        const float bx = static_cast<float>(curve.x1) +
-                         static_cast<float>(curve.x2 - curve.x1) * t;
-        const float by = static_cast<float>(curve.y1) +
-                         static_cast<float>(curve.y2 - curve.y1) * t;
-        const float cx = static_cast<float>(curve.x2) +
-                         static_cast<float>(128 - curve.x2) * t;
-        const float cy = static_cast<float>(curve.y2) +
-                         static_cast<float>(128 - curve.y2) * t;
-        const float dx = ax + (bx - ax) * t;
-        const float dy = ay + (by - ay) * t;
-        const float ex = bx + (cx - bx) * t;
-        const float ey = by + (cy - by) * t;
-        const int x = static_cast<int>(dx + (ex - dx) * t);
-        const int y = 126 - static_cast<int>(dy + (ey - dy) * t);
-        MoveToEx(dc, oldX, oldY, nullptr);
-        LineTo(dc, x, y);
-        oldX = x;
-        oldY = y;
-    }
-    SelectObject(dc, oldPen);
-    DeleteObject(pen);
-}
-
-void DrawControlPoints(MMDApp* app, const Curve& curve) {  // 0x416090
-    HDC dc = app->CurveDC();
-    HPEN pen = CreatePen(PS_SOLID, 2, 0x000000FFu);
-    HGDIOBJ oldPen = SelectObject(dc, pen);
-
-    app->state.interpCurveControlCache[0] = static_cast<std::uint8_t>(curve.x1);
-    app->state.interpCurveControlCache[1] =
-        static_cast<std::uint8_t>(127 - curve.y1);
-    app->state.interpCurveControlCache[2] = static_cast<std::uint8_t>(curve.x2);
-    app->state.interpCurveControlCache[3] =
-        static_cast<std::uint8_t>(127 - curve.y2);
-
-    MoveToEx(dc, curve.x1 - 3, 124 - curve.y1, nullptr);
-    LineTo(dc, curve.x1 + 3, 130 - curve.y1);
-    MoveToEx(dc, curve.x1 + 3, 124 - curve.y1, nullptr);
-    LineTo(dc, curve.x1 - 3, 130 - curve.y1);
-    MoveToEx(dc, curve.x2 - 3, 124 - curve.y2, nullptr);
-    LineTo(dc, curve.x2 + 3, 130 - curve.y2);
-    MoveToEx(dc, curve.x2 + 3, 124 - curve.y2, nullptr);
-    LineTo(dc, curve.x2 - 3, 130 - curve.y2);
-    SelectObject(dc, oldPen);
-    DeleteObject(pen);
-
-    HPEN guide = CreatePen(PS_SOLID, 0, 0);
-    SelectObject(dc, guide);
-    MoveToEx(dc, 0, 127, nullptr);
-    LineTo(dc, curve.x1, 127 - curve.y1);
-    MoveToEx(dc, 127, 0, nullptr);
-    LineTo(dc, curve.x2, 127 - curve.y2);
-    SelectObject(dc, oldPen);
-    DeleteObject(guide);
-}
-
-}  // namespace
 
 // ---------------------------------------------------------------------------
 // VA 0x00416280 - DragInterpolationControlPoint(app) (was Sub416280):
@@ -142,9 +65,6 @@ void DrawControlPoints(MMDApp* app, const Curve& curve) {  // 0x416090
 // 8/bottom-135/137/bottom-6 invalidate rect.
 // ---------------------------------------------------------------------------
 void DragInterpolationControlPoint(MMDApp* app) {  // was Sub416280, VA 0x00416280
-#if !MMD_ORIGINAL_PROFILE
-    if(app->state.optflag[0]==0 && app->SelectedModel() && bone_curve::Has(app->SelectedModel(),mdl::Mdl(app->SelectedModel())->selectedBone))return;
-#endif
     const HWND window = static_cast<HWND>(app->Hwnd());
     HDC dc = app->CurveDC();
     HPEN pen = CreatePen(PS_SOLID, 1, 0x00FFFFFFu);              // 0x41629D
@@ -172,18 +92,15 @@ void DragInterpolationControlPoint(MMDApp* app) {  // was Sub416280, VA 0x004162
 
     RECT client{};
     GetClientRect(window, &client);                              // 0x4162F4
-#if MMD_ORIGINAL_PROFILE
-    int x = app->MouseX() - 8;                                   // 0x4162FD
-    if (x < 0) x = 0; else if (x > 127) x = 127;
-    int y = client.bottom - app->MouseY() - 8;                   // 0x416317
-    if (y < 0) y = 0; else if (y > 127) y = 127;
-#else
     const POINT design = BottomCurveDesignPoint(BottomCurveRect(app, client.bottom),
         {app->MouseX(), app->MouseY()});
     const int x = design.x, y = 127 - design.y;
-#endif
 
-    Curve drawn{};  // (x1, y1, x2, y2) fed to both draw helpers
+    interpolation_ui::RateCurve drawn{};
+    const auto storeControl = [&](std::uint8_t& control, int value) {
+        if (control != value) app->SceneModified() = 1;
+        control = static_cast<std::uint8_t>(value);
+    };
     const int selected = static_cast<int>(SendMessageA(
         GetDlgItem(window, panel::kInterpCurveCombo), CB_GETCURSEL, 0, 0));
     const bool link = IsDlgButtonChecked(window,panel::kPhysicsFrameCheckbox)==BST_CHECKED;
@@ -208,13 +125,13 @@ void DragInterpolationControlPoint(MMDApp* app) {  // was Sub416280, VA 0x004162
                 const int endChannel = selected >= 6 ? 6 : channel + 1;
                 const int group = mode == 1 ? 0 : 2;
                 for (int c = channel; c < endChannel; ++c) {
-                    record.interpolation[group][c] = static_cast<std::uint8_t>(x);
-                    record.interpolation[group + 1][c] = static_cast<std::uint8_t>(y);
+                    storeControl(record.interpolation[group][c], x);
+                    storeControl(record.interpolation[group + 1][c], y);
                     const int adjacent=link?adjacentIndex(records,mdl::KeyPoolCapacity(records),index,mode):-1;
                     if(adjacent>=0){
                         auto& neighbor=records[adjacent];std::array<std::uint8_t,4> curve{},edited{};
                         for(int k=0;k<4;++k){curve[k]=neighbor.interpolation[k][c];edited[k]=record.interpolation[k][c];}
-                        if(interpolation_link::Mirror(curve,edited,mode==1))for(int k=0;k<4;++k)neighbor.interpolation[k][c]=curve[k];
+                        if(interpolation_link::Mirror(curve,edited,mode==1))for(int k=0;k<4;++k)storeControl(neighbor.interpolation[k][c],curve[k]);
                     }
                 }
                 drawn = {record.interpolation[0][channel],
@@ -251,28 +168,34 @@ void DragInterpolationControlPoint(MMDApp* app) {  // was Sub416280, VA 0x004162
                     const int first = allChannels ? 0 : selected;
                     const int end = allChannels ? 4 : selected + 1;
                     for (int c = first; c < end; ++c) {
-                        record.interpolation[group * 4 + c] =
-                            static_cast<std::uint8_t>(x);
-                        record.interpolation[(group + 1) * 4 + c] =
-                            static_cast<std::uint8_t>(y);
+                        storeControl(record.interpolation[group * 4 + c], x);
+                        storeControl(record.interpolation[(group + 1) * 4 + c], y);
                         const int adjacent=link?adjacentIndex(records,boneKeyCapacity,index,mode):-1;
                         if(adjacent>=0){
                             auto& neighbor=records[adjacent];std::array<std::uint8_t,4> curve{},edited{};
                             for(int k=0;k<4;++k){curve[k]=neighbor.interpolation[k*4+c];edited[k]=record.interpolation[k*4+c];}
-                            if(interpolation_link::Mirror(curve,edited,mode==1))for(int k=0;k<4;++k)neighbor.interpolation[k*4+c]=curve[k];
+                            if(interpolation_link::Mirror(curve,edited,mode==1))for(int k=0;k<4;++k)storeControl(neighbor.interpolation[k*4+c],curve[k]);
                         }
                     }
                 }
                 const int channel = allChannels ? 0 : selected;
                 if (!MMD_ORIGINAL_PROFILE && (scaleOnly || allChannels)) {
                     bone_scale::Curve curve = bone_scale::KeyCurve(model, index);
-                    curve[group] = static_cast<std::uint8_t>(x);
-                    curve[group + 1] = static_cast<std::uint8_t>(y);
-                    bone_scale::SetKeyCurve(model, index, curve);
+                    if (curve[group] != x || curve[group + 1] != y) {
+                        curve[group] = static_cast<std::uint8_t>(x);
+                        curve[group + 1] = static_cast<std::uint8_t>(y);
+                        bone_scale::SetKeyCurve(model, index, curve);
+                        app->SceneModified() = 1;
+                    }
                     const int adjacent=link?adjacentIndex(records,boneKeyCapacity,index,mode):-1;
                     if(adjacent>=0){
-                        auto neighbor=bone_scale::KeyCurve(model,adjacent);
-                        if(interpolation_link::Mirror(neighbor,curve,mode==1))bone_scale::SetKeyCurve(model,adjacent,neighbor);
+                        const auto previous=bone_scale::KeyCurve(model,adjacent);
+                        auto neighbor=previous;
+                        if(interpolation_link::Mirror(neighbor,curve,mode==1) &&
+                           neighbor!=previous){
+                            bone_scale::SetKeyCurve(model,adjacent,neighbor);
+                            app->SceneModified() = 1;
+                        }
                     }
                 }
                 if (scaleOnly) {                             // 0x4165C7 / 0x416725
@@ -299,8 +222,8 @@ void DragInterpolationControlPoint(MMDApp* app) {  // was Sub416280, VA 0x004162
         }
     }
 
-    DrawCurve(app, drawn);                                       // 0x41684F
-    DrawControlPoints(app, drawn);                               // 0x41686C
+    interpolation_ui::DrawRateCurve(*app, drawn);                // 0x41684F
+    interpolation_ui::DrawRateControls(*app, drawn);             // 0x41686C
     GetClientRect(window, &client);                              // 0x41687D
     const RECT dirty = BottomCurveRect(app, client.bottom);
     InvalidateRect(window, &dirty, FALSE);                       // 0x4168BC

@@ -1,6 +1,5 @@
 #include "mikumikustudio/undo_storage.hpp"
 #include "mikumikustudio/key_pool.hpp"
-#include "mikumikustudio/bone_curve.hpp"
 #include "mikumikustudio/animation_curve_host.hpp"
 #include "mikumikustudio/morph_curve.hpp"
 #include "../plugins/native_physics_toggle.hpp"
@@ -50,6 +49,7 @@
 #include "mikumikustudio/bone_key_pool.hpp"
 #include "mikumikustudio/model.hpp"
 #include "mikumikustudio/panel_controls.hpp"
+#include "interpolation_curve_handles.hpp"
 
 namespace mikumikustudio {
 
@@ -58,29 +58,16 @@ namespace mikumikustudio {
 // src/window/ui_selection_reeval.cpp (0x415E90 / 0x416090); they are
 // duplicated here because that TU keeps them file-local.
 
-namespace {
+namespace interpolation_ui {
 
 constexpr int kCurvePanelSize = 128;   // 128x128 interpolation mini panel
 
-// One interpolation curve: control-point pair as signed panel bytes.
-struct Curve {
-    int x1;
-    int y1;
-    int x2;
-    int y2;
-};
-
-bool operator!=(const Curve& left, const Curve& right) {
-    return left.x1 != right.x1 || left.y1 != right.y1 ||
-           left.x2 != right.x2 || left.y2 != right.y2;
-}
-
 // x64 sub_7FF7CB483530 (x86 twin 0x415E90): draw one interpolation curve
-// into hdcInterpCurve - red 1px pen, cubic Bezier between (0,0) and
+// into hdcInterpCurve - blue 1px pen, cubic Bezier between (0,0) and
 // (128,128) with the control pair (x1,y1)/(x2,y2), sampled at
 // t = 1/100 .. 99/100 (y plotted as 126 - y).
-void DrawCurveSegment(MMDApp* app, const Curve& curve) {
-    HDC dc = app->CurveDC();
+void DrawRateCurve(MMDApp& app, const RateCurve& curve) {
+    HDC dc = app.CurveDC();
     HPEN pen = CreatePen(PS_SOLID, 1, 0xFF0000u);
     HGDIOBJ oldPen = SelectObject(dc, pen);
     POINT points[100]{};
@@ -111,42 +98,30 @@ void DrawCurveSegment(MMDApp* app, const Curve& curve) {
 }
 
 // x64 sub_7FF7CB483790 (x86 twin 0x416090): highlight the current curve -
-// 2px blue X marks on both control points (y as 127-complement, cached
+// 2px red X marks on both control points (y as 127-complement, cached
 // into interpCurveControlCache for the drag editor) plus black guide
 // lines from the panel corners.
-void DrawCurveHighlight(MMDApp* app, const Curve& curve) {
-    HDC dc = app->CurveDC();
-    HPEN pen = CreatePen(PS_SOLID, 2, 0x000000FFu);
-    HGDIOBJ oldPen = SelectObject(dc, pen);
+void DrawRateControls(MMDApp& app, const RateCurve& curve) {
+    const POINT points[] = {{0, 127}, {curve.x1, 127 - curve.y1},
+                            {curve.x2, 127 - curve.y2}, {127, 0}};
+    auto& cache = app.state.interpCurveControlCache;
+    cache[0] = static_cast<std::uint8_t>(points[1].x);
+    cache[1] = static_cast<std::uint8_t>(points[1].y);
+    cache[2] = static_cast<std::uint8_t>(points[2].x);
+    cache[3] = static_cast<std::uint8_t>(points[2].y);
+    DrawControlPair(app.CurveDC(), points);
+}
 
-    app->state.interpCurveControlCache[0] =
-        static_cast<std::uint8_t>(curve.x1);
-    app->state.interpCurveControlCache[1] =
-        static_cast<std::uint8_t>(127 - curve.y1);
-    app->state.interpCurveControlCache[2] =
-        static_cast<std::uint8_t>(curve.x2);
-    app->state.interpCurveControlCache[3] =
-        static_cast<std::uint8_t>(127 - curve.y2);
+}  // namespace interpolation_ui
 
-    MoveToEx(dc, curve.x1 - 3, 124 - curve.y1, nullptr);
-    LineTo(dc, curve.x1 + 3, 130 - curve.y1);
-    MoveToEx(dc, curve.x1 + 3, 124 - curve.y1, nullptr);
-    LineTo(dc, curve.x1 - 3, 130 - curve.y1);
-    MoveToEx(dc, curve.x2 - 3, 124 - curve.y2, nullptr);
-    LineTo(dc, curve.x2 + 3, 130 - curve.y2);
-    MoveToEx(dc, curve.x2 + 3, 124 - curve.y2, nullptr);
-    LineTo(dc, curve.x2 - 3, 130 - curve.y2);
-    SelectObject(dc, oldPen);
-    DeleteObject(pen);
+namespace {
 
-    HPEN guide = CreatePen(PS_SOLID, 0, 0);
-    SelectObject(dc, guide);
-    MoveToEx(dc, 0, 127, nullptr);
-    LineTo(dc, curve.x1, 127 - curve.y1);
-    MoveToEx(dc, 127, 0, nullptr);
-    LineTo(dc, curve.x2, 127 - curve.y2);
-    SelectObject(dc, oldPen);
-    DeleteObject(guide);
+using Curve = interpolation_ui::RateCurve;
+using interpolation_ui::kCurvePanelSize;
+
+bool operator!=(const Curve& left, const Curve& right) {
+    return left.x1 != right.x1 || left.y1 != right.y1 ||
+           left.x2 != right.x2 || left.y2 != right.y2;
 }
 
 #if !MMD_ORIGINAL_PROFILE
@@ -239,7 +214,7 @@ void ScanCurveTrack(MMDApp* app, const Key* keys, std::size_t capacity,
             (std::uint32_t(static_cast<std::uint8_t>(curve.y1)) << 8) |
             (std::uint32_t(static_cast<std::uint8_t>(curve.x2)) << 16) |
             (std::uint32_t(static_cast<std::uint8_t>(curve.y2)) << 24);
-        if (drawn.insert(id).second) DrawCurveSegment(app, curve);
+        if (drawn.insert(id).second) interpolation_ui::DrawRateCurve(*app, curve);
     };
     for (std::size_t i = 0; i < capacity; ++i) {
         const Key& key = keys[i];
@@ -380,7 +355,7 @@ void CurvePanelRepaint(MMDApp* app) {  // x64 0x7FF7CB482BB0
     }
 
     if (app->state.interpCurveUniformFound != 0) {
-        DrawCurveHighlight(app, baseline);
+        interpolation_ui::DrawRateControls(*app, baseline);
         EnableWindow(GetDlgItem(window, kCurveUniformButton), TRUE);
     } else {
         EnableWindow(GetDlgItem(window, kCurveUniformButton),
