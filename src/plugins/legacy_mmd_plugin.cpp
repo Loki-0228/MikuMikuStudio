@@ -302,9 +302,11 @@ public:
     explicit SceneCall(Host& current, bool explicitCommit = false) noexcept : current_(current) {
 #if !MMD_ORIGINAL_PROFILE
         if (current.scene) {
-            ready_ = current.scene->Begin(explicitCommit ? plugins::SharedHistory::NativeIntent::ExplicitCommit :
+            entered_ = current.scene->Begin(explicitCommit ? plugins::SharedHistory::NativeIntent::ExplicitCommit :
                 plugins::SharedHistory::NativeIntent::Adjustment) == MMS_OK;
-            entered_ = ready_;
+            // Ordinary observers still receive their notifications while the
+            // scene cannot be read, such as during project replacement.
+            ready_ = entered_ || !current.scene->UsesHistory();
         }
 #else
         (void)explicitCommit;
@@ -843,6 +845,7 @@ void Start(MMDApp* app) noexcept {
 #if !MMD_ORIGINAL_PROFILE
         current->sceneHistory = plugins::BoundNativePoseHistory(app);
         if (current->sceneHistory) current->scene = std::make_shared<plugins::LegacySceneSession>(*app, *current->sceneHistory);
+        else current->scene = std::make_shared<plugins::LegacySceneSession>(*app);
 #endif
         current->packages.reserve(packages.size());
         host = current.release();

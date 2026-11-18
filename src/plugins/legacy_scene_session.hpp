@@ -6,8 +6,8 @@ namespace mikumikustudio::plugins {
 // One scene-owner boundary shared by the modules participating in an outer
 // legacy callback. Bind each module's getter resolver to Acquire(). The app,
 // journal and session must outlive the callbacks and their resolver bindings.
-// This coordinator requires the existing common-history migration binding;
-// it does not enable the unfinished production journal or install DLL hooks.
+// Normal startup provides a read view. An explicitly bound common journal
+// additionally enables the registered writeback participants.
 class LegacySceneSession {
     struct Impl;
     std::unique_ptr<Impl> impl_;
@@ -21,7 +21,9 @@ public:
         bool physicsReset = false;
         HistoryEffects effects = HistoryEffects::None;
     };
+    explicit LegacySceneSession(MMDApp&, Capture = {});
     LegacySceneSession(MMDApp&, SharedHistory&, Capture = {});
+    bool UsesHistory() const noexcept;
     ~LegacySceneSession();
     LegacySceneSession(const LegacySceneSession&) = delete;
     LegacySceneSession& operator=(const LegacySceneSession&) = delete;
@@ -34,8 +36,8 @@ public:
     // promote an adjustment to an explicit user commit.
     MmsResult Begin(SharedHistory::NativeIntent = SharedHistory::NativeIntent::Adjustment) noexcept;
     // Outside an active callback, while preparing/publishing/retiring, and on
-    // foreign threads, the getter returns null. Cached pointers are refreshed
-    // before the next outer callback once the view has first been acquired.
+    // foreign threads, the getter returns null. In a read session capture is
+    // lazy, and a cached view is refreshed when the getter is called again.
     std::shared_ptr<void> Acquire() noexcept;
     Result End(bool accept = true) noexcept;
     // Cancel the currently active outer transaction without retiring the

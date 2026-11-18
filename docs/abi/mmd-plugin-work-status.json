@@ -57,16 +57,16 @@
   ],
   "产物": [
     {
-      "路径": "build/modern/Release/MikuMikuStudio.exe",
-      "sha256": "73a8bee00bee94e71ab85035b6d85e2051afedae96d7a7c789e84123e14c36c1"
+      "路径": "build/ordinary-scene-getter-20261119/frozen/Release/MikuMikuStudio.exe",
+      "sha256": "a6bacea52d880290dd7d5de58dc0f87ca4c11d4dd5c4a1cf165075d821ea0d49"
     },
     {
-      "路径": "build/modern/Release/PLUGINS/LEGACY/MMDPlugin.dll",
+      "路径": "build/ordinary-scene-getter-20261119/frozen/Release/PLUGINS/LEGACY/MMDPlugin.dll",
       "sha256": "89f14c3289ba93e7dda9f77fbdc4bea018517be531846219a9b12fcdf6940d14"
     },
     {
-      "路径": "build/modern/Release/MMHack.dll",
-      "sha256": "0862b9241e362142f1de23facd78f4d2c972edddc11933652b77fb9cf945cb18"
+      "路径": "build/ordinary-scene-getter-20261119/frozen/Release/MMHack.dll",
+      "sha256": "95677cc0c2dd2e951af08358c13bef9f3f1603a6f504625471c788d467cdc14e"
     }
   ],
   "已有补丁包": "build/modern/Release/MMS-AINakawari-compat-20261117.zip 保留，属于此前 AINakawari 部分适配版；未将本轮改动重新打包或称为完整头文件兼容版。",
@@ -1673,6 +1673,29 @@
       "证据": "build/legacy-memory-contract/camera-native-reconcile/summary.json",
       "真实插件矩阵": "build/legacy-scene-dispatch-w9aqe_kf/summary.json",
       "真实工程回归": "build/legacy-effect-product-lwwgdsks/summary.json"
+    },
+    {
+      "日期": "2026-11-19",
+      "主题": "普通启动接通原参考头场景 getter",
+      "验收条件": "普通 Release 通过免清单 ABI3 插件读取场景及重载后新数据，保持回调访问边界。",
+      "实现": [
+        "旧插件普通启动使用按需私有 CPU 场景视图。回调中首次 getter 捕获，同一外层回调共用视图，普通通知仍能在场景不可读期间分发。",
+        "候选模型编号 255 的编辑及焦点路径先做范围检查，避免历史测试重现的越界读。"
+      ],
+      "验证": [
+        "build/ordinary-scene-getter-20261119/summary.json：实际普通 Release 启动，免清单 ABI3 参考头探针三次回调读取 6 个模型，模型骨骼指针及 CPU 索引存在，跨线程访问为空，私有相机变更没有写回。保存重开后保留根身份并换用新模型视图。",
+        "同一 DLL 与配套模块在旧宿主上没有返回 getter 探针应答。新版首轮三次中的前两次成功，此后 AIN 窗口读取报 1460；相同冻结构建单独复跑全流程通过。",
+        "35 项旧加载器回归、getter/Hook、场景历史、原生免清单加载通过；历史按钮与键盘专项 66 项通过。",
+        "真实 MME 工程 58 对编译回调、236 次 Effect 回调、四个设备回调；AIN 344→345 键、撤销重做及保存重开成功。"
+      ],
+      "限制": [
+        "完整历史套件通过原访问冲突位置，后续无法创建测试用的隔离键盘桌面，Win32 错误 5。",
+        "普通启用的是读取路径，插件私有视图的写入丢弃。普通历史和网格 COM 尚未启用，裸指针缓存者需再次调用 getter。",
+        "实际第三方 MME 和 AIN 测试验证共存与各自路径。原始 getter 普通入口证据来自参考头 DLL，比较期间没有运行两个 MMS 实例。"
+      ],
+      "证据": "build/ordinary-scene-getter-20261119/summary.json",
+      "真实插件矩阵": "build/ordinary-scene-getter-20261119/legacy-scene-dispatch-05xxkn80/summary.json",
+      "真实工程回归": "build/ordinary-scene-getter-20261119/legacy-effect-product-77u67phl/summary.json"
     }
   ]
 }

@@ -141,11 +141,49 @@ struct Plugin final : MMDPluginDLL3 {
         return {true, 0x701};
     }
 };
+
+bool OrdinaryProbe() { return GetEnvironmentVariableW(L"MMS_TEST_ORDINARY_GETTER", nullptr, 0) != 0; }
+
+struct OrdinaryGetterPlugin final : MMDPluginDLL3 {
+    mmp::MMDMainData* main = nullptr;
+    const void* model = nullptr;
+    float camera = 0;
+    const char* getPluginTitle() const override { return "ordinary scene getter probe"; }
+    std::pair<bool, LRESULT> WndProc(HWND, UINT message, WPARAM command, LPARAM) override {
+        if (message != probe) return {false, 0};
+        auto* root = Root();
+        if (!root) return {true, 0x710};
+        const void* loaded = nullptr;
+        unsigned models = 0;
+        for (const auto* item : root->model_data) if (item && item->bone_current_data && item->index_array) {
+            if (!loaded) loaded = item;
+            ++models;
+        }
+        if (!models) return {true, 0x711};
+        if (command == 0) {
+            bool workerUnavailable = false;
+            const auto worker = CreateThread(nullptr, 0, [](void* state) -> DWORD {
+                *static_cast<bool*>(state) = Root() == nullptr; return 0;
+            }, &workerUnavailable, 0, nullptr);
+            if (!worker) return {true, 0x712};
+            WaitForSingleObject(worker, INFINITE); CloseHandle(worker);
+            if (!workerUnavailable) return {true, 0x713};
+            main = root; model = loaded; camera = root->camera_pos.x;
+            root->camera_pos.x += 987;
+        } else if (command == 1) {
+            if (root != main || loaded == model) return {true, 0x714};
+        } else if (root != main || loaded != model || root->camera_pos.x != camera) return {true, 0x715};
+        return {true, LRESULT(0x720 + models)};
+    }
+};
 }
 extern "C" __declspec(dllexport) int __cdecl version() {
     if (MMSNativeAutoDependency() != 42) return 99;
+    if (OrdinaryProbe()) return 3;
     Event(0, &RequireRoot()); return 3;
 }
-extern "C" __declspec(dllexport) MMDPluginDLL3* __cdecl create3(IDirect3DDevice9*) { return new Plugin; }
+extern "C" __declspec(dllexport) MMDPluginDLL3* __cdecl create3(IDirect3DDevice9*) {
+    return OrdinaryProbe() ? static_cast<MMDPluginDLL3*>(new OrdinaryGetterPlugin) : new Plugin;
+}
 extern "C" __declspec(dllexport) void __cdecl destroy3(MMDPluginDLL3* plugin) { delete plugin; }
 extern "C" __declspec(dllexport) float CachedSceneValue() { return cached ? cached->camera_pos.x : -1; }

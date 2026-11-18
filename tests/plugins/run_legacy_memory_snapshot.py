@@ -24,6 +24,7 @@ parser.add_argument("--ainakawari-app", type=Path)
 parser.add_argument("--write-roundtrip", action="store_true")
 parser.add_argument("--check-geometry", action="store_true")
 parser.add_argument("--check-accessories", action="store_true")
+parser.add_argument("--check-ordinary-getter", action="store_true")
 args = parser.parse_args()
 root = Path(__file__).resolve().parents[2]
 spec = importlib.util.spec_from_file_location("mms_memory", root / "tools/ainakawari_patch/mms_memory.py")
@@ -38,6 +39,8 @@ u.GetDlgItem.argtypes = [w.HWND, c.c_int]
 u.GetDlgItem.restype = w.HWND
 u.SendMessageW.argtypes = [w.HWND, w.UINT, w.WPARAM, w.LPARAM]
 u.SendMessageW.restype = c.c_ssize_t
+u.SendMessageTimeoutW.argtypes = [w.HWND,w.UINT,w.WPARAM,w.LPARAM,w.UINT,w.UINT,c.POINTER(c.c_size_t)]
+u.SendMessageTimeoutW.restype = c.c_ssize_t
 callback = c.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
 fixture = args.fixture.resolve()
 shutil.copy2(args.exe, fixture / "MikuMikuStudio.exe")
@@ -48,6 +51,12 @@ env.update(LOCALAPPDATA=str(fixture / "Local"), APPDATA=str(fixture / "Roaming")
 process = subprocess.Popen([str(fixture / "MikuMikuStudio.exe"), str(args.project)], cwd=fixture, env=env)
 snapshot = None
 children = {}
+def check_ordinary_getter(hwnd, command, count):
+    reply = c.c_size_t()
+    ok = u.SendMessageTimeoutW(hwnd, 0x8511, command, 0, 2, 15000, c.byref(reply))
+    print({"ordinary_getter": command, "delivered": bool(ok), "reply": hex(reply.value), "expected_models": count}, flush=True)
+    assert ok and reply.value == 0x720 + count, 'reference getter did not expose the expected ordinary scene'
+
 try:
     def find_main():
         found = []
@@ -84,6 +93,10 @@ try:
         time.sleep(.2)
     if snapshot is None:
         raise RuntimeError("No loaded scene snapshot")
+    if args.check_ordinary_getter:
+        getter_count = sum(bool(entry) for entry in slots)
+        check_ordinary_getter(hwnd, 0, getter_count)
+        check_ordinary_getter(hwnd, 2, getter_count)
     if args.check_accessories:
         import math
         objects = struct.unpack("<255Q", snapshot.read(main + 0x9E840, 255 * 8))
@@ -254,6 +267,8 @@ try:
                     print({'reopen_ui_error': repr(error)}, flush=True)
             assert outcome["status"] == "completed", outcome
             scene_controls.select_model(name=target["name"], hwnd=hwnd)
+            if args.check_ordinary_getter:
+                check_ordinary_getter(hwnd, 1, getter_count)
             after = link.read_motion(fixture / "ainakawari-after-reopen.vmd")
             assert len(after.bones) == len(generated.bones)
             found = [item for item in after.bones if item.name == key.name and item.frame == 30]

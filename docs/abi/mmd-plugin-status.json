@@ -60,7 +60,9 @@
     "layout_evidence": [
       "tests/legacy_memory_layout_tests.cpp:27: App.modelSlots; Release 编译及 legacy_memory_layout 通过"
     ],
-    "runtime_evidence": [],
+    "runtime_evidence": [
+      "build/ordinary-scene-getter-20261119/summary.json：实际普通 Release 启动，免清单 ABI3 参考头探针三次回调读取 6 个模型，模型骨骼指针及 CPU 索引存在，跨线程访问为空，私有相机变更没有写回。保存重开后保留根身份并换用新模型视图。 此探针只检查所指数组存在，未逐元素重复校验。"
+    ],
     "notes": "只验证字段偏移；不代表类型宽度、运行语义、固定地址访问或写回已兼容。"
   },
   "字段:mmp::MMDMainData::select_model:d9a629932985": {
@@ -164,7 +166,9 @@
     "layout_evidence": [
       "tests/legacy_memory_layout_tests.cpp:40: Model.boneTable; Release 编译及 legacy_memory_layout 通过"
     ],
-    "runtime_evidence": [],
+    "runtime_evidence": [
+      "build/ordinary-scene-getter-20261119/summary.json：实际普通 Release 启动，免清单 ABI3 参考头探针三次回调读取 6 个模型，模型骨骼指针及 CPU 索引存在，跨线程访问为空，私有相机变更没有写回。保存重开后保留根身份并换用新模型视图。 此探针只检查所指数组存在，未逐元素重复校验。"
+    ],
     "notes": "只验证字段偏移；不代表类型宽度、运行语义、固定地址访问或写回已兼容。"
   },
   "字段:mmp::MMDModelData::bone_keyframe_pool:774545976edd": {
@@ -1262,9 +1266,10 @@
       "build/legacy-memory-contract/timeline-move-source-20261118/summary.json: 新增只读原生时间轴按下快照并接入纯负帧共同拖动；3425项源专项、含源专项的13989项移动回归与34项实际DLL矩阵通过。正帧/混选鼠标、跨零及新事务PMM闭环仍未完成，普通共同历史仍关闭。",
       "build/legacy-memory-contract/signed-timeline-gesture-20261118/summary.json: 已绑定共同历史下的正负同区混选鼠标接入一个协调事务，35061项专项和35项实际DLL通过（含真实按下、预览命中图、取消、释放与两级撤销）；跨零、普通启动共同历史、新事务实际PMM闭环和完整ABI仍未完成。",
       "build/legacy-memory-contract/signed-gesture-pmm-20261118/summary.json: 新载入模型未激活播放游标误拒绝已修复；隐藏生产宿主七族同侧正负移动、undo/redo、两轮实际 PMM 保存重开通过，负/正播放头均覆盖。未启用普通共同历史，跨零转换与附件/隐藏作者/实际插件串联新手势 PMM 仍待完成。",
-      "build/legacy-memory-contract/getter-hook-routing-20261118/summary.json：每导入项AMD64叶入口和路由目标保留原调用位置，覆盖普通查询尾调用/缓存入口、双层Hook、独立根指针、异常及撤回；实际工程回归通过。"
+      "build/legacy-memory-contract/getter-hook-routing-20261118/summary.json：每导入项AMD64叶入口和路由目标保留原调用位置，覆盖普通查询尾调用/缓存入口、双层Hook、独立根指针、异常及撤回；实际工程回归通过。",
+      "build/ordinary-scene-getter-20261119/summary.json：实际普通 Release 启动，免清单 ABI3 参考头探针三次回调读取 6 个模型，模型骨骼指针及 CPU 索引存在，跨线程访问为空，私有相机变更没有写回。保存重开后保留根身份并换用新模型视图。"
     ],
-    "notes": "共享固定地址机制已有静态发布及按需取数接口。独立持久视图通过真实getter夹具连接，显式重定位已知指针字段；同代同来源在预留容量内保持嵌套指针，池尾清零，脏数据阻止刷新，代际替换退役子指针。同源原址扩容目前拒绝，不能承诺任意缓存指针永久稳定。现有9.26相机继续使用静态专用视图；通用插件宿主生命周期、受控事务写回和历史现已在已有迁移绑定下接通，普通启动仍未启用。仅支持普通GetModuleHandleW导入后已识别的LEA/MOV/ADD指令，延迟导入及其他编译形态待适配。 私有修改已能冻结为事务准备记录，视图刷新/丢弃或任意字节差异使记录失效；校验仅针对私有视图，宿主仍需独立验证场景、分配和字段语义。原始写后恢复同值无法事后检测，验证至发布必须排除外部回调。 LegacySceneSession已接入legacy_mmd_plugin实际加载器及回调分发，仍限定已有迁移绑定；HookEffect虚表回调现已接入已有迁移绑定下的场景边界；晚加载模块及所有失败边界尚未覆盖。共同历史仍未在普通Initialize路径启用。 Effect边界仍要求已有共同历史迁移绑定，普通启动未启用；场景门禁拒绝和异线程调用转发原生Effect方法，不执行不具备合法场景边界的替换回调。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。 普通GetModuleHandleW导入新增每项上下文，转发Hook不再丢失getter调用位置，普通尾调用和缓存入口也会进入正确Hook；返回自定义模块时保留插件结果。绑定退役拒绝新计划并等待已进入转发与目标恢复；这不是任意签名或任意未来缓存指针的生命周期保证。"
+    "notes": "普通 Release 启动已由实际旧插件加载器接入按需读取的私有 CPU 场景视图。免清单参考头 ABI3 探针验证普通窗口回调、跨线程拒绝、私有写入隔离、同根及 PMM 重开后的模型对象更换。旧插件工厂、启动、窗口、输入、设备、Effect 和退役使用同一会话生命周期，普通启动实际获取主要覆盖窗口回调。普通启动按次调用 getter 更新模型视图；仅缓存裸指针且不再次调用时没有刷新保证。不可读阶段普通通知仍分发，getter 返回空。该模式未发布附件网格 COM，普通共同历史及受控写回仍待接入。已有共同历史迁移绑定保留已验证的写回、撤销重做及网格读取。固定地址重定向仅支持普通 GetModuleHandleW 导入及已识别的 LEA/MOV/ADD 形态，晚加载、延迟导入、其他编译形态和真实第三方原始 getter / 多实例仍需验证。"
   },
   "函数:mmp::HookEffectQueryInterface:aa7db9711395": {
     "status": "部分实现",
@@ -2533,7 +2538,8 @@
       "tests/legacy_memory_layout_tests.cpp:97: Model.indices; 普通及 D3DX 分支编译通过"
     ],
     "runtime_evidence": [
-      "tests/legacy_scene_geometry_tests.cpp: PMD/PMX、所有权及参考头读取通过；StageNoRay 六模型几何快照通过"
+      "tests/legacy_scene_geometry_tests.cpp: PMD/PMX、所有权及参考头读取通过；StageNoRay 六模型几何快照通过",
+      "build/ordinary-scene-getter-20261119/summary.json：实际普通 Release 启动，免清单 ABI3 参考头探针三次回调读取 6 个模型，模型骨骼指针及 CPU 索引存在，跨线程访问为空，私有相机变更没有写回。保存重开后保留根身份并换用新模型视图。 此探针只检查所指数组存在，未逐元素重复校验。"
     ],
     "notes": "仅受控只读快照；几何按需申请，未接通通用原生 getter 和受控写回。"
   },
