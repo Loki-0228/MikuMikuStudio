@@ -25,8 +25,10 @@ constexpr unsigned kSkinningAdapterLimit = 128;
 constexpr unsigned kRendererAutomaticId = 33000;
 constexpr unsigned kRendererAdapterFirstId = 33001;
 constexpr unsigned kRendererAdapterLimit = 128;
-constexpr unsigned kPhysicsGpuId = 33200;
-constexpr unsigned kPhysicsCpuId = 33201;
+constexpr unsigned kClothAutomaticId = 33200;
+constexpr unsigned kClothCpuId = 33201;
+constexpr unsigned kClothAdapterFirstId = 33202;
+constexpr unsigned kClothAdapterLimit = 128;
 
 // MMV role: 33400..33529.
 constexpr unsigned kMmvFollowRendererId = 33400;

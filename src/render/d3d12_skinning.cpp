@@ -44,8 +44,8 @@ std::uint64_t AdapterId(const LUID& luid) {
            static_cast<std::uint32_t>(luid.LowPart);
 }
 void RequireInput(ID3D12PipelineState* pipeline, const std::vector<Vertex>& vertices,
-                  std::size_t boneCount, const std::vector<Material>& materials) {
-    if(!pipeline || vertices.empty() || !boneCount || materials.empty() || vertices.size()>65535u*64u)
+                  const std::vector<Bone>& bones, const std::vector<Material>& materials) {
+    if(!pipeline || vertices.empty() || bones.empty() || materials.empty() || vertices.size()>65535u*64u)
         throw std::runtime_error("Invalid GPU skinning input or dispatch size");
 }
 struct Candidate {
@@ -193,8 +193,6 @@ struct Skinning::Impl {
         ComPtr<ID3D12CommandAllocator> allocator;
         ComPtr<ID3D12GraphicsCommandList> commands;
         ComPtr<ID3D12Resource> vertices,vertexUpload,bones,materials,output,readback,packed;
-        ComPtr<ID3D12Resource> residentBones;
-        ComPtr<ID3D12Fence> poseReady;
         bool packedReady=false;
         std::uint64_t geometryRevision=0;
         bool verticesReady=false;
@@ -219,7 +217,6 @@ struct Skinning::Impl {
         for(auto& f:frames) {
             f.allocator.Reset(); f.commands.Reset();
             f.vertices.Reset(); f.vertexUpload.Reset(); f.bones.Reset();
-            f.residentBones.Reset(); f.poseReady.Reset();
             f.materials.Reset(); f.output.Reset(); f.readback.Reset(); f.packed.Reset(); f.packedReady=false;
             f.geometryRevision=0; f.verticesReady=false;
             f.waitFence=0; f.generation=0; f.outputReady=false;
@@ -318,14 +315,6 @@ void main(uint3 tid : SV_DispatchThreadID) {
     std::uint32_t RecordCompute(Frame& f,const std::vector<Vertex>& vertices,
                                 const std::vector<Bone>& bones,const std::vector<Material>& materials,
                                 Parameters p) {
-        f.residentBones.Reset();
-        f.poseReady.Reset();
-        Upload(f.bones,bones);
-        return RecordCompute(f,vertices,f.bones.Get(),UINT(bones.size()),materials,p);
-    }
-    std::uint32_t RecordCompute(Frame& f,const std::vector<Vertex>& vertices,
-                                ID3D12Resource* bones,UINT boneCount,const std::vector<Material>& materials,
-                                Parameters p) {
         const bool update=!p.geometryRevision||p.geometryRevision!=f.geometryRevision;
         if(update) {
             for(const auto& v:vertices) if((v.type>5 && (v.type<0x100 || v.type>0x104)) || v.material>=materials.size())
@@ -334,7 +323,7 @@ void main(uint3 tid : SV_DispatchThreadID) {
             if(Buffer(f.vertices,vertices.size()*sizeof(Vertex),D3D12_HEAP_TYPE_DEFAULT,
                         D3D12_RESOURCE_STATE_COPY_DEST)) f.verticesReady=false;
         }
-        Upload(f.materials,materials);
+        Upload(f.bones,bones); Upload(f.materials,materials);
         if(Buffer(f.output,vertices.size()*sizeof(Output),D3D12_HEAP_TYPE_DEFAULT,
                     D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS)) f.outputReady=false;
         Check(f.allocator->Reset(),"Reset allocator");
@@ -355,11 +344,11 @@ void main(uint3 tid : SV_DispatchThreadID) {
         }
         f.commands->SetComputeRootSignature(root.Get());
         f.commands->SetComputeRootShaderResourceView(0,f.vertices->GetGPUVirtualAddress());
-        f.commands->SetComputeRootShaderResourceView(1,bones->GetGPUVirtualAddress());
+        f.commands->SetComputeRootShaderResourceView(1,f.bones->GetGPUVirtualAddress());
         f.commands->SetComputeRootShaderResourceView(2,f.materials->GetGPUVirtualAddress());
         f.commands->SetComputeRootUnorderedAccessView(3,f.output->GetGPUVirtualAddress());
         struct Constants {UINT vertices,bones,materials;float distance;UINT opaque,pmd,perVertex;} constants{
-            UINT(vertices.size()),boneCount,UINT(materials.size()),p.edgeDistance,p.opaqueEdge?1u:0u,p.pmd?1u:0u,p.perVertex?1u:0u};
+            UINT(vertices.size()),UINT(bones.size()),UINT(materials.size()),p.edgeDistance,p.opaqueEdge?1u:0u,p.pmd?1u:0u,p.perVertex?1u:0u};
         f.commands->SetComputeRoot32BitConstants(4,7,&constants,0);
         f.commands->Dispatch((constants.vertices+63)/64,1,1);
         return constants.vertices;
@@ -438,7 +427,7 @@ bool Skinning::Submit(const std::vector<Vertex>& vertices,const std::vector<Bone
                      const std::vector<Material>& materials,Parameters p,Ticket& ticket) {
     auto& s=*impl; ticket={};
     try {
-        RequireInput(s.pipeline.Get(),vertices,bones.size(),materials);
+        RequireInput(s.pipeline.Get(),vertices,bones,materials);
         const unsigned slot=static_cast<unsigned>(s.next%3); auto& f=s.frames[slot];
         s.Wait(f.waitFence);
         const auto count=s.RecordCompute(f,vertices,bones,materials,p);
@@ -448,51 +437,12 @@ bool Skinning::Submit(const std::vector<Vertex>& vertices,const std::vector<Bone
         ticket={f.generation,slot,count}; return true;
     } catch(const std::exception& e) {s.error=e.what();return false;}
 }
-bool Skinning::SubmitResidentPose(const std::vector<Vertex>& vertices,ResidentPose pose,
-                                  const std::vector<Material>& materials,Parameters p,Ticket& ticket) {
-    auto& s=*impl; ticket={};
-    try {
-        RequireInput(s.pipeline.Get(),vertices,pose.boneCount,materials);
-        if(!pose.bones || !pose.ready || !pose.value)
-            throw std::runtime_error("Incomplete GPU pose submission");
-        const auto desc=pose.bones->GetDesc();
-        if(desc.Dimension!=D3D12_RESOURCE_DIMENSION_BUFFER ||
-           (desc.Flags&D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE) ||
-           desc.Width<std::uint64_t(pose.boneCount)*sizeof(Bone))
-            throw std::runtime_error("Invalid GPU pose buffer");
-        ComPtr<ID3D12Device> owner, fenceDevice;
-        Check(pose.bones->GetDevice(IID_PPV_ARGS(&owner)),"Get pose device");
-        Check(pose.ready->GetDevice(IID_PPV_ARGS(&fenceDevice)),"Get pose fence device");
-        if(owner.Get()!=s.device.Get() || fenceDevice.Get()!=s.device.Get())
-            throw std::runtime_error("GPU pose must use the skinning device");
-        const unsigned slot=static_cast<unsigned>(s.next%3); auto& f=s.frames[slot];
-        s.Wait(f.waitFence);
-        f.residentBones=pose.bones;
-        f.poseReady=pose.ready;
-        const auto count=s.RecordCompute(f,vertices,pose.bones,pose.boneCount,materials,p);
-        auto b=Transition(f.output.Get(),D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-        f.commands->ResourceBarrier(1,&b);
-        Check(s.queue->Wait(f.poseReady.Get(),pose.value),"Wait for GPU pose");
-        f.generation=s.Execute(f); f.outputReady=true;
-        ticket={f.generation,slot,count}; return true;
-    } catch(const std::exception& e) {s.error=e.what();return false;}
-}
-bool Skinning::WaitForPoseConsumption(Ticket ticket,ID3D12CommandQueue* producer) {
-    auto& s=*impl;
-    if(!producer || !ticket.fence || ticket.slot>=s.frames.size() ||
-       s.frames[ticket.slot].generation!=ticket.fence || !s.frames[ticket.slot].residentBones)
-        return false;
-    ComPtr<ID3D12Device> owner;
-    return SUCCEEDED(producer->GetDevice(IID_PPV_ARGS(&owner))) && owner.Get()==s.device.Get() &&
-           SUCCEEDED(producer->Wait(s.fence.Get(),ticket.fence));
-}
 bool Skinning::ReleaseWorkingBuffers() {
     auto& s=*impl;
     try {
         for(auto& f:s.frames) s.Wait(f.waitFence);
         for(auto& f:s.frames) {
             f.vertices.Reset(); f.vertexUpload.Reset(); f.bones.Reset();
-            f.residentBones.Reset(); f.poseReady.Reset();
             f.materials.Reset(); f.output.Reset(); f.readback.Reset(); f.packed.Reset(); f.packedReady=false;
             f.geometryRevision=0; f.verticesReady=false;
             f.waitFence=0; f.generation=0; f.outputReady=false;
@@ -506,7 +456,7 @@ bool Skinning::SubmitAndReadback(const std::vector<Vertex>& vertices,const std::
     auto& s=*impl;
     try {
         if(ticket) *ticket={};
-        RequireInput(s.pipeline.Get(),vertices,bones.size(),materials);
+        RequireInput(s.pipeline.Get(),vertices,bones,materials);
         const unsigned slot=static_cast<unsigned>(s.next%3); auto& f=s.frames[slot];
         s.Wait(f.waitFence);
         const auto count=s.RecordCompute(f,vertices,bones,materials,p);
@@ -536,7 +486,7 @@ bool Skinning::SubmitAndReadbackCompact(const std::vector<Vertex>& vertices,cons
     auto& s=*impl;
     try {
         if(additionalUvCount>4) throw std::runtime_error("Invalid compact UV count");
-        RequireInput(s.pipeline.Get(),vertices,bones.size(),materials);
+        RequireInput(s.pipeline.Get(),vertices,bones,materials);
         s.PreparePackPipeline();
         const unsigned slot=static_cast<unsigned>(s.next%3);auto& f=s.frames[slot];
         s.Wait(f.waitFence);
@@ -623,9 +573,6 @@ bool Skinning::Initialize(bool,std::uint64_t){return false;}
 bool Skinning::ReleaseWorkingBuffers(){return true;}
 bool Skinning::Submit(const std::vector<Vertex>&,const std::vector<Bone>&,
                       const std::vector<Material>&,Parameters,Ticket&){return false;}
-bool Skinning::SubmitResidentPose(const std::vector<Vertex>&,ResidentPose,
-                                  const std::vector<Material>&,Parameters,Ticket&){return false;}
-bool Skinning::WaitForPoseConsumption(Ticket,ID3D12CommandQueue*){return false;}
 bool Skinning::SubmitAndReadback(const std::vector<Vertex>&,const std::vector<Bone>&,
                                  const std::vector<Material>&,Parameters,
                                  std::vector<Output>&,Ticket*){return false;}

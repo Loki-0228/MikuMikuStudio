@@ -1,0 +1,180 @@
+#include "bullet3_api.hpp"
+#include "btBulletDynamicsCommon.h"
+#include <cmath>
+#include <exception>
+#include <memory>
+#include <vector>
+
+namespace {
+thread_local const char* lastError = "";
+struct Body {
+    std::unique_ptr<btCollisionShape> shape;
+    std::unique_ptr<btDefaultMotionState> motion;
+    std::unique_ptr<btRigidBody> rigid;
+    unsigned type = Bullet3Static;
+};
+struct World {
+    btDefaultCollisionConfiguration config;
+    btCollisionDispatcher dispatcher{&config};
+    btDbvtBroadphase broadphase;
+    btSequentialImpulseConstraintSolver solver;
+    btDiscreteDynamicsWorld dynamics{&dispatcher, &broadphase, &solver, &config};
+    std::vector<Body> bodies;
+    std::vector<std::unique_ptr<btGeneric6DofSpringConstraint>> constraints;
+
+    ~World() {
+        for (const auto& joint : constraints) dynamics.removeConstraint(joint.get());
+        for (const auto& body : bodies) dynamics.removeRigidBody(body.rigid.get());
+    }
+};
+
+btVector3 Read(const float* v) { return {v[0], v[1], v[2]}; }
+void Write(float* out, const btVector3& v) {
+    for (int i = 0; i < 3; ++i) out[i] = v[i];
+}
+btTransform Transform(const float* matrix) {
+    btTransform transform;
+    transform.setFromOpenGLMatrix(matrix);
+    transform.setRotation(transform.getRotation().normalized());
+    return transform;
+}
+int Failure(const char* error) {
+    lastError = error;
+    return 1;
+}
+int Create(const Bullet3Scene* scene, void** out) {
+    try {
+        if (!out) return Failure("missing world output");
+        *out = nullptr;
+        if (!scene || (scene->bodyCount && (!scene->bodies || !scene->states)) ||
+            (scene->jointCount && !scene->joints)) return Failure("invalid scene input");
+        auto world = std::make_unique<World>();
+        auto& info = world->dynamics.getSolverInfo();
+        info.m_erp2 = .1f;
+        info.m_splitImpulse = false;
+        info.m_splitImpulsePenetrationThreshold = -.02f;
+        info.m_solverMode = SOLVER_USE_WARMSTARTING | SOLVER_SIMD;
+        world->bodies.reserve(scene->bodyCount);
+        world->constraints.reserve(scene->jointCount);
+        for (unsigned i = 0; i < scene->bodyCount; ++i) {
+            const auto& src = scene->bodies[i];
+            const auto& state = scene->states[i];
+            Body body;
+            body.type = src.motion;
+            switch (src.shape) {
+            case Bullet3Sphere: body.shape = std::make_unique<btSphereShape>(src.size[0]); break;
+            case Bullet3Box:
+                body.shape = std::make_unique<btBoxShape>(Read(src.size));
+                body.shape->setMargin(src.margin);
+                break;
+            case Bullet3Capsule: body.shape = std::make_unique<btCapsuleShape>(src.size[0], src.size[1]); break;
+            case Bullet3Plane: body.shape = std::make_unique<btStaticPlaneShape>(Read(src.plane), src.plane[3]); break;
+            default: return Failure("unknown shape");
+            }
+            body.motion = std::make_unique<btDefaultMotionState>(Transform(state.world));
+            btRigidBody::btRigidBodyConstructionInfo init(src.mass, body.motion.get(), body.shape.get(), Read(src.inertia));
+            body.rigid = std::make_unique<btRigidBody>(init);
+            auto& rigid = *body.rigid;
+            rigid.setFlags(0);
+            rigid.setDamping(btClamped(src.linearDamping, 0.f, 1.f), btClamped(src.angularDamping, 0.f, 1.f));
+            rigid.setFriction(src.friction);
+            rigid.setRestitution(src.restitution);
+            rigid.setActivationState(DISABLE_DEACTIVATION);
+            if (src.motion == Bullet3Kinematic)
+                rigid.setCollisionFlags((rigid.getCollisionFlags() & ~btCollisionObject::CF_STATIC_OBJECT) |
+                                        btCollisionObject::CF_KINEMATIC_OBJECT);
+            if (src.motion == Bullet3Dynamic) {
+                rigid.setLinearVelocity(Read(state.linearVelocity));
+                rigid.setAngularVelocity(Read(state.angularVelocity));
+            }
+            world->dynamics.addRigidBody(&rigid, src.collisionGroup, src.collisionMask);
+            world->bodies.push_back(std::move(body));
+        }
+        for (unsigned i = 0; i < scene->jointCount; ++i) {
+            const auto& src = scene->joints[i];
+            if (src.bodyA>=world->bodies.size()||src.bodyB>=world->bodies.size())
+                return Failure("invalid joint body");
+            auto joint = std::make_unique<btGeneric6DofSpringConstraint>(
+                *world->bodies[src.bodyA].rigid, *world->bodies[src.bodyB].rigid,
+                Transform(src.frameA), Transform(src.frameB), src.useLinearReferenceFrameA != 0);
+            joint->setUseFrameOffset(false);
+            joint->setLinearLowerLimit(Read(src.linearLower));
+            joint->setLinearUpperLimit(Read(src.linearUpper));
+            joint->setAngularLowerLimit(Read(src.angularLower));
+            joint->setAngularUpperLimit(Read(src.angularUpper));
+            for (int axis = 0; axis < 6; ++axis) {
+                if (!src.springEnabled[axis]) continue;
+                joint->enableSpring(axis, true);
+                joint->setStiffness(axis, src.stiffness[axis]);
+                joint->setDamping(axis, src.damping[axis]);
+            }
+            for (int axis=0;axis<6;++axis) joint->setEquilibriumPoint(axis,src.equilibrium[axis]);
+            world->dynamics.addConstraint(joint.get(), src.disableLinkedCollision != 0);
+            world->constraints.push_back(std::move(joint));
+        }
+        *out = world.release();
+        return 0;
+    } catch (...) { return Failure("world creation failed"); }
+}
+void Destroy(void* world) { delete static_cast<World*>(world); }
+
+int Step(void* handle, const Bullet3Step* step, const Bullet3State* input, Bullet3State* output) {
+    try {
+        if (!handle || !step || !input || !output || !std::isfinite(step->seconds) ||
+            step->seconds<=0 || step->solverIterations==0) return Failure("invalid simulation step");
+        auto& world = *static_cast<World*>(handle);
+        if (step->stateCount!=world.bodies.size()) return Failure("body count changed");
+        world.dynamics.setGravity(btVector3(0,0,0));
+        auto& info = world.dynamics.getSolverInfo();
+        info.m_numIterations = step->solverIterations;
+        info.m_erp = step->erp;
+        info.m_globalCfm = step->cfm;
+        for (const auto& joint:world.constraints) {
+            joint->getTranslationalLimitMotor()->m_restitution=step->erp;
+            for (int axis=0;axis<3;++axis) joint->getRotationalLimitMotor(axis)->m_stopERP=step->erp;
+        }
+
+        for (unsigned i = 0; i < step->stateCount; ++i) {
+            const auto& state = input[i];
+            auto& body = world.bodies[i];
+            const auto pose = Transform(state.world);
+            if (body.type == Bullet3Kinematic) {
+                body.motion->setWorldTransform(pose);
+                continue;
+            }
+            if (body.type==Bullet3Static) {
+                body.rigid->setWorldTransform(pose);
+                world.dynamics.updateSingleAabb(body.rigid.get());
+                continue;
+            }
+            auto& rigid = *body.rigid;
+            const auto& before = rigid.getCenterOfMassTransform();
+            if ((pose.getOrigin() - before.getOrigin()).length2() > 1e-12f ||
+                btFabs(pose.getRotation().dot(before.getRotation())) < 1.f - 1e-6f) {
+                rigid.setCenterOfMassTransform(pose);
+                body.motion->setWorldTransform(pose);
+            }
+            rigid.setLinearVelocity(Read(state.linearVelocity));
+            rigid.setAngularVelocity(Read(state.angularVelocity));
+            rigid.applyCentralForce(Read(state.force));
+            rigid.applyTorque(Read(state.torque));
+        }
+        if (world.dynamics.stepSimulation(step->seconds, 1, step->seconds) != 1)
+            return Failure("unexpected number of steps");
+        for (unsigned i = 0; i < step->stateCount; ++i) {
+            auto& state = output[i];
+            auto& rigid = *world.bodies[i].rigid;
+            rigid.getWorldTransform().getOpenGLMatrix(state.world);
+            Write(state.linearVelocity, rigid.getLinearVelocity());
+            Write(state.angularVelocity, rigid.getAngularVelocity());
+            for (float v : state.world)
+                if (!std::isfinite(v)) return Failure("non-finite transform");
+        }
+        return 0;
+    } catch (...) { return Failure("solver failed"); }
+}
+}
+extern "C" __declspec(dllexport) void MmsBullet3GetApi(Bullet3Api* output) {
+    if (!output) return;
+    *output = {1,BT_BULLET_VERSION, &Create, &Destroy, &Step, []() -> const char* { return lastError; }};
+}

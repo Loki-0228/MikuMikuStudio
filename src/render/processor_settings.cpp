@@ -49,7 +49,6 @@ ResolvedInfo actualRenderer;
 ResolvedInfo actualVertices;
 ResolvedInfo actualMmv;
 ResolvedInfo actualCloth;
-bool bullet275Forced = false;
 bool rendererResolved = false;
 std::wstring configOverride;
 std::vector<AdapterEntry> rendererAdapters;
@@ -62,7 +61,6 @@ const wchar_t* ModeToken(Mode mode) {
     switch (mode) {
     case Mode::Adapter: return L"adapter";
     case Mode::Cpu: return L"cpu";
-    case Mode::Gpu: return L"gpu";
     case Mode::FollowRenderer: return L"follow";
     default: return L"auto";
     }
@@ -71,7 +69,6 @@ const char* ModeNameA(Mode mode) {
     switch (mode) {
     case Mode::Adapter: return "adapter";
     case Mode::Cpu: return "cpu";
-    case Mode::Gpu: return "gpu";
     case Mode::FollowRenderer: return "follow";
     default: return "auto";
     }
@@ -79,9 +76,9 @@ const char* ModeNameA(Mode mode) {
 bool ParseMode(const wchar_t* token, Mode& mode) {
     if (token == nullptr) return false;
     if (_wcsicmp(token, L"auto") == 0) { mode = Mode::Automatic; return true; }
+    if (_wcsicmp(token, L"gpu") == 0) { mode = Mode::Automatic; return true; }
     if (_wcsicmp(token, L"adapter") == 0) { mode = Mode::Adapter; return true; }
     if (_wcsicmp(token, L"cpu") == 0) { mode = Mode::Cpu; return true; }
-    if (_wcsicmp(token, L"gpu") == 0) { mode = Mode::Gpu; return true; }
     if (_wcsicmp(token, L"follow") == 0) { mode = Mode::FollowRenderer; return true; }
     return false;
 }
@@ -539,8 +536,6 @@ ResolvedInfo CpuInfo() {
 ResolvedInfo ResolveComputeRole(const Selection& wanted,
                                 const std::vector<AdapterEntry>& table) {
     if (wanted.mode == Mode::Cpu) return CpuInfo();
-    if (wanted.mode == Mode::Gpu)
-        return table.empty() ? CpuInfo() : ResolveFromTable(Selection{}, table);
     if (wanted.mode == Mode::Automatic) {
         ResolvedInfo info;
         info.mode = Mode::Automatic;
@@ -607,8 +602,6 @@ bool IsValid(Role role, const Selection& selection, std::wstring* reason) {
         if (role == Role::Renderer)
             return reject(L"the renderer role has no CPU (software) option");
         return true;
-    case Mode::Gpu:
-        return role == Role::Cloth ? true : reject(L"GPU compute applies to native physics");
     case Mode::FollowRenderer:
         if (role != Role::Mmv)
             return reject(L"only the MMV role may follow the renderer");
@@ -825,12 +818,7 @@ unsigned ResolveRenderer(IDirect3D9* d3d, const Selection& choice,
 
 const ResolvedInfo& ActualRenderer() { return actualRenderer; }
 const ResolvedInfo& ActualVertices() { return actualVertices; }
-Selection ResolvedCloth() { return SelectionFrom(bullet275Forced ? CpuInfo() : actualCloth); }
-void ForceBullet275() {
-    bullet275Forced = true;
-    runtime_log::Trace("PROCESSOR --bullet275: CPU rigid and soft-body solver forced for this run");
-}
-bool Bullet275Forced() { return bullet275Forced; }
+Selection ResolvedCloth() { return SelectionFrom(actualCloth); }
 const ResolvedInfo& ActualMmv() { return actualMmv; }
 
 Selection ResolvedMmv() {
@@ -893,7 +881,6 @@ void ResetForTesting() {
     actualRenderer = ResolvedInfo{};
     actualVertices = ResolvedInfo{};
     actualCloth = ResolvedInfo{};
-    bullet275Forced = false;
     actualMmv = ResolvedInfo{};
     rendererResolved = false;
     configOverride.clear();

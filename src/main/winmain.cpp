@@ -33,6 +33,7 @@
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
 #include "mikumikustudio/processor_settings.hpp"
+#include "mikumikustudio/physics_backend.hpp"
 #include "mikumikustudio/runtime_log.hpp"
 #include "mikumikustudio/ui_metrics.hpp"
 #include "mikumikustudio/update_coordinator.hpp"
@@ -103,10 +104,12 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
     bool forceDx9 = false;
     for (int i = 1; argv && i < argc; ++i) {
         if (wcscmp(argv[i], L"--dx9") == 0) forceDx9 = true;
-        else if (wcscmp(argv[i], L"--bullet275") == 0) processor::ForceBullet275();
+        else if (wcscmp(argv[i], L"--bullet3") == 0) physics_backend::Select(physics_backend::Engine::Bullet3);
+        else if (wcscmp(argv[i], L"--bullet275") == 0) physics_backend::Select(physics_backend::Engine::Bullet275);
         else if (wcscmp(argv[i], L"--dx12") == 0 || wcscmp(argv[i], L"--d3d12-preview") == 0) continue;
         else if (!scenePath) scenePath = argv[i];
     }
+    runtime_log::Trace("PHYSICS startup engine=%ls",physics_backend::Name());
     EnableD3D12Native(!forceDx9);
     plugins::SelectMmeRenderBackend(!forceDx9);
     if (scenePath) {

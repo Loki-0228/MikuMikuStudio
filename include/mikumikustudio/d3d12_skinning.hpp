@@ -7,7 +7,6 @@
 struct ID3D12Device;
 struct ID3D12CommandQueue;
 struct ID3D12Resource;
-struct ID3D12Fence;
 
 namespace mikumikustudio::gpu {
 // Float4-aligned structured records; shared with d3d12_skinning.hlsl.
@@ -58,12 +57,6 @@ struct Parameters {
     std::uint64_t geometryRevision = 0;
 };
 struct Ticket { std::uint64_t fence = 0; unsigned slot = 0; std::uint32_t count = 0; };
-struct ResidentPose {
-    ID3D12Resource* bones = nullptr;
-    std::uint32_t boneCount = 0;
-    ID3D12Fence* ready = nullptr;
-    std::uint64_t value = 0;
-};
 
 // One adapter usable for D3D12 compute skinning.
 // id packs the DXGI LUID losslessly: the high 32 bits hold LUID.HighPart and the
@@ -99,12 +92,6 @@ public:
     bool Initialize(bool debug = false, std::uint64_t adapterId = 0);
     bool Submit(const std::vector<Vertex>& vertices, const std::vector<Bone>& bones,
                 const std::vector<Material>& materials, Parameters parameters, Ticket& ticket);
-    // Both queues use Device(). The producer leaves the buffer in
-    // NON_PIXEL_SHADER_RESOURCE state and signals ready after writing it.
-    // Use WaitForPoseConsumption before the producer rewrites a submitted slot.
-    bool SubmitResidentPose(const std::vector<Vertex>& vertices, ResidentPose pose,
-                            const std::vector<Material>& materials, Parameters parameters, Ticket& ticket);
-    bool WaitForPoseConsumption(Ticket ticket, ID3D12CommandQueue* producer);
     // Same work as Submit, with the output copy appended to the same command list:
     // one ExecuteCommandLists and one fence wait for the results. ticket is optional
     // and still addresses the output resource afterwards.

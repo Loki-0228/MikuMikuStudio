@@ -5,7 +5,6 @@
 #include "mikumikustudio/gpu_model.hpp"
 #include "mikumikustudio/skinning_backend.hpp"
 #include "mikumikustudio/bone_scale.hpp"
-#include "d3d12_resident_pose_test.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -54,10 +53,6 @@ int wmain(int argc,wchar_t** argv) {
         if(!PrepareGpuModelInput(app.get(),model,world,input)) return 6;
         input.parameters.perVertex = pose != 0;
         input.parameters.geometryRevision = pose + 1;
-        if (pose == 0 && !TestResidentPose(gpu,input.vertices,input.bones,input.materials,input.parameters)) {
-            std::puts(gpu.Error());
-            return 25;
-        }
         unsigned types[6]{};for(auto& v:input.vertices) ++types[v.type&0xff];
         gpu::Ticket ticket;
         if(!gpu.Submit(input.vertices,input.bones,input.materials,input.parameters,ticket)) {

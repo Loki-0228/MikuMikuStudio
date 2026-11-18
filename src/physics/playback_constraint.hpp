@@ -13,6 +13,11 @@ public:
     using btGeneric6DofSpringConstraint::btGeneric6DofSpringConstraint;
 
     void SetCfm(btScalar cfm) noexcept { cfm_ = cfm; }
+    bool SpringEnabled(int axis) const noexcept { return m_springEnabled[axis]; }
+    float SpringStiffness(int axis) const noexcept { return m_springStiffness[axis]; }
+    float SpringDamping(int axis) const noexcept { return m_springDamping[axis]; }
+    float SpringEquilibrium(int axis) const noexcept { return m_equilibriumPoint[axis]; }
+
 
     void getInfo2(btConstraintInfo2* info) override {
         for (int axis = 0; axis < 3; ++axis)

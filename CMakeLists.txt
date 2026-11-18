@@ -109,6 +109,10 @@ endif()
 # Dependencies (provisioned by Conan; see conanfile.py / recipes/)
 # ---------------------------------------------------------------------------
 find_package(BULLET275 REQUIRED)
+if(NOT MIKUMIKUSTUDIO_PROFILE STREQUAL "mmd932")
+    include(cmake/bullet3.cmake)
+endif()
+
 find_package(Alembic CONFIG REQUIRED)
 find_package(minhook CONFIG REQUIRED)
 
@@ -498,6 +502,7 @@ add_library(mikumikustudio_core STATIC
     src/window/physics_bake_dialog.cpp
     src/model/pmx_load.cpp
     src/physics/pmx21.cpp
+    src/physics/physics_backend.cpp
     src/physics/soft_body_compute.cpp
     src/model/add_model.cpp
     src/model/model_query_gaps.cpp
@@ -892,6 +897,14 @@ target_include_directories(mikumikustudio_core PRIVATE "${CMAKE_CURRENT_SOURCE_D
 # Keep consumers ABI-compatible even when custom CMAKE_CXX_FLAGS replace
 # CMake's default /DWIN32 (for example, AddressSanitizer builds).
 target_compile_definitions(mikumikustudio_core PUBLIC WIN32)
+if(TARGET mms_bullet3)
+    add_dependencies(mikumikustudio_core mms_bullet3)
+    add_executable(physics_backend_tests EXCLUDE_FROM_ALL tests/physics_backend_tests.cpp)
+    target_link_libraries(physics_backend_tests PRIVATE mikumikustudio_core)
+    set_target_properties(physics_backend_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIG>")
+    add_test(NAME physics_backend_selection COMMAND physics_backend_tests)
+endif()
+
 target_sources(mikumikustudio_core PRIVATE src/render/d3d12_native.cpp)
 if (MIKUMIKUSTUDIO_ENABLE_DX12)
     target_include_directories(mikumikustudio_core PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
@@ -2257,4 +2270,10 @@ if(MSVC AND MIKUMIKUSTUDIO_DEPLOYMENT_INSTALL)
             endif()
         endforeach()
     ]])
+endif()
+
+if(TARGET mms_bullet3 AND TARGET pmx21_tests)
+    add_custom_command(TARGET pmx21_tests POST_BUILD
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+            "$<TARGET_FILE:mms_bullet3>" "$<TARGET_FILE_DIR:pmx21_tests>")
 endif()

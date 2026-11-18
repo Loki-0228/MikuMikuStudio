@@ -11,6 +11,7 @@
 #include "mikumikustudio/physics_bake_settings.hpp"
 #endif
 #include <cstdint>
+#include "mikumikustudio/physics_backend.hpp"
 
 namespace mikumikustudio {
 
@@ -40,6 +41,8 @@ private:
 class DynamicsWorld final : public DynamicsWorldBase {
 public:
     using DynamicsWorldBase::DynamicsWorldBase;
+    ~DynamicsWorld() override { physics_backend::Release(*this); }
+
     btScalar LocalTime() const { return m_localTime; }
     void ResetLocalTime() { m_localTime = btScalar(0); }
 #if !MMD_ORIGINAL_PROFILE
@@ -158,13 +161,20 @@ private:
             bool active;
             ~Restore() { if (active) for (int i = 0; i < bodies.size(); ++i) bodies[i]->m_cfg.kDP = damping[i]; }
         } restore{soft, savedDamping_, compensate};
-        if (!solveSoftBody && (!softGroundDispatcher_ || !softGroundDispatcher_->Ground())) {
+        const bool bullet3=physics_backend::Step(*this,dt);
+        if (bullet3) {
+            for (int i=0;i<soft.size();++i) soft[i]->predictMotion(dt);
+            performDiscreteCollisionDetection();
+            updateActions(dt);
+            updateActivationState(dt);
+            if (m_internalTickCallback) (*m_internalTickCallback)(this,dt);
+        }
+        if (!bullet3 && !solveSoftBody && (!softGroundDispatcher_ || !softGroundDispatcher_->Ground())) {
             DynamicsWorldBase::internalSingleStepSimulation(dt);
             return;
         }
-        // Keep Bullet's prediction, collision and cluster stages in the same
-        // order. Only an accepted body's constraint iterations move to compute.
-        btDiscreteDynamicsWorld::internalSingleStepSimulation(dt);
+        // Resolve native soft-body contacts after the selected rigid-body backend.
+        if (!bullet3) btDiscreteDynamicsWorld::internalSingleStepSimulation(dt);
         auto& bodies=getSoftBodyArray();
         AddSoftGroundContacts(bodies);
         if(bodies.size() && (!solveClusters || !solveClusters(bodies)))btSoftBody::solveClusters(bodies);

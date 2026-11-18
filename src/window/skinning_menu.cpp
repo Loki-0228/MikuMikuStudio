@@ -178,12 +178,6 @@ std::wstring ClothCurrent(MMDApp* app) {
     }
 }
 
-std::wstring PhysicsCurrent(MMDApp* app) {
-    if (processor::Bullet275Forced()) return L"CPU (Bullet 2.75, --bullet275)";
-    return Text(app, L"刚体：Bullet 2.75 CPU，软体：", L"Rigid: Bullet 2.75 CPU, soft: ",
-                L"剛体：Bullet 2.75 CPU、ソフトボディ：") + ClothCurrent(app);
-}
-
 std::wstring MmvCurrent(MMDApp* app) {
     const auto& info = processor::ActualMmv();
     const auto selection = processor::ResolvedMmv();
@@ -214,7 +208,6 @@ std::wstring IntentText(MMDApp* app, const Selection& selection, bool allowFollo
     std::wstring text;
     switch (selection.mode) {
     case Mode::Cpu: text = L"CPU"; break;
-    case Mode::Gpu: text = L"GPU"; break;
     case Mode::FollowRenderer:
         text = allowFollow ? Text(app, L"跟随主渲染", L"Follow the main renderer", L"主描画に追従")
                            : Text(app, L"自动（优先高性能）", L"Automatic (best performance)",
@@ -482,7 +475,6 @@ void RefreshSkinningMenu(MMDApp* app) {
     const auto& requested = processor::Requested();
     const auto& renderers = processor::RendererAdapters();
     const auto& computes = processor::ComputeAdapters();
-    const Selection physicsChoice = FreshMode(requested.cloth.mode == Mode::Cpu ? Mode::Cpu : Mode::Gpu);
 
     struct Role {
         const wchar_t* zh; const wchar_t* en; const wchar_t* ja;
@@ -512,10 +504,12 @@ void RefreshSkinningMenu(MMDApp* app) {
          Mode::Automatic, Mode::Cpu, false,
          Text(app, L"最近一次模型运算：", L"Last model computation: ", L"直近のモデル演算："),
          VerticesCurrent},
-        {L"物理计算",L"Physics compute",L"物理演算",
-         &physicsChoice,&computes,kPhysicsGpuId,L"GPU",kPhysicsCpuId,L"CPU",
-         0,0,Mode::Gpu,Mode::Cpu,false,
-         Text(app,L"当前：",L"Current: ",L"現在："),PhysicsCurrent},
+        {L"软体计算设备",L"Soft-body compute",L"ソフトボディ演算デバイス",
+         &requested.cloth,&computes,kClothAutomaticId,
+         Text(app,L"自动（首次测速）",L"Automatic (benchmark once)",L"自動（初回に測定）"),
+         kClothCpuId,L"CPU",kClothAdapterFirstId,kClothAdapterLimit,
+         Mode::Automatic,Mode::Cpu,false,
+         Text(app,L"最近一次软体运算：",L"Last soft-body computation: ",L"直近のソフトボディ演算："),ClothCurrent},
     };
     const unsigned roleCount = 3;
     const Role* roles = allRoles;
@@ -615,8 +609,7 @@ void RefreshSkinningMenu(MMDApp* app) {
             ++planIndex;
         }
         CheckMenuRadioItem(sub, role.firstFixedId,
-                           role.adapterLimit ? role.adapterFirstId + role.adapterLimit : role.secondFixedId,
-                           choice.id, MF_BYCOMMAND);
+                           role.adapterFirstId + role.adapterLimit, choice.id, MF_BYCOMMAND);
     }
 
     SetItemText(popup, roleCount + 1, Text(app, L"更改保存在本机用户设置",
@@ -679,9 +672,12 @@ bool HandleSkinningCommand(MMDApp* app, unsigned command) {
                command < kSkinningAdapterFirstId + kSkinningAdapterLimit) {
         target = &configuration.vertices; adapters = &processor::ComputeAdapters();
         firstId = kSkinningAdapterFirstId; limit = kSkinningAdapterLimit;
-    } else if (command == kPhysicsGpuId || command == kPhysicsCpuId) {
-        target = &configuration.cloth;
-        *target = FreshMode(command == kPhysicsGpuId ? Mode::Gpu : Mode::Cpu);
+    } else if(command==kClothAutomaticId) {
+        target=&configuration.cloth;*target=FreshMode(Mode::Automatic);
+    } else if(command==kClothCpuId) {
+        target=&configuration.cloth;*target=FreshMode(Mode::Cpu);
+    } else if(command>=kClothAdapterFirstId && command<kClothAdapterFirstId+kClothAdapterLimit) {
+        target=&configuration.cloth;adapters=&processor::ComputeAdapters();firstId=kClothAdapterFirstId;limit=kClothAdapterLimit;
     } else {
         return false;
     }

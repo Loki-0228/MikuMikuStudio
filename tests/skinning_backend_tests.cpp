@@ -418,30 +418,10 @@ int main(int argc, char** argv) {
         std::printf("PASS renderer menu rows: %zu D3D9 choices, %zu extra device info rows\n",
                     listed,extras.size());
 
-        MENUITEMINFOW processors{sizeof processors};
-        processors.fMask=MIIM_SUBMENU;
-        Check(GetMenuItemInfoW(HelpMenu(menu),kSkinningMenuId,FALSE,&processors), "processor submenu for physics");
-        HMENU physics=GetSubMenu(processors.hSubMenu,2);
-        Check(GetMenuItemCount(physics)==5, "physics has status, separator and two choices");
-        Check(HandleSkinningCommand(app.get(),kPhysicsGpuId) &&
-              processor::Requested().cloth.mode==processor::Mode::Gpu, "physics GPU selection is saved");
-        Check(ItemState(physics,kPhysicsGpuId)&MF_CHECKED, "physics GPU radio follows the saved choice");
         processor::ResetForTesting();
-        processor::SetConfigPathOverrideForTesting(quickConfig.c_str());
-        std::wstring physicsError;
-        Check(processor::Initialize(physicsError) && processor::Active().cloth.mode==processor::Mode::Gpu,
-              "the physics GPU setting loads on the next launch");
-        processor::ForceBullet275();
-        Check(processor::ResolvedCloth().mode==processor::Mode::Cpu &&
-              processor::Requested().cloth.mode==processor::Mode::Gpu, "Bullet 2.75 overrides only this run");
-        Check(HandleSkinningCommand(app.get(),kPhysicsCpuId) &&
-              processor::Requested().cloth.mode==processor::Mode::Cpu, "physics CPU selection is saved");
-
-        processor::ResetForTesting();
-        skinning::SetPreference(quickPreference);
-        skinning::Shutdown();
         std::printf("PASS help menu regression\n");
         if(menuOnly) {
+            skinning::Shutdown();
             SetMenu(window,nullptr); DestroyWindow(window); DestroyMenu(menu);
             std::printf("PASS menu-only\n");
             return 0;
@@ -672,7 +652,7 @@ int main(int argc, char** argv) {
         Check(std::wcscmp(label,L"运算器")==0, "Chinese processor caption");
         Check(std::wcsstr(label,L"蒙皮")==nullptr, "no skinning wording in the caption");
         Check(GetMenuItemCount(popup)>=3, "three host processor role submenus");
-        const wchar_t* names[3]={L"主渲染设备",L"顶点计算设备",L"物理计算"};
+        const wchar_t* names[3]={L"主渲染设备",L"顶点计算设备",L"软体计算设备"};
         for(unsigned role=0;role<3;++role) {
             HMENU sub=GetSubMenu(popup,role);
             Check(sub!=nullptr, "role submenu is a popup");
