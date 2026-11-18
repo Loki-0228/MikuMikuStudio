@@ -91,14 +91,26 @@ public:
             }
             return false;
     }
-    void VerifyLegacyObserverExports(unsigned abi, bool originalCamera = false) const {
-        if (abi != 2 && abi != 3 && abi != 4) throw std::invalid_argument("unsupported legacy MMDPlugin ABI");
-        for (const char* name : {"version", abi == 2 ? "create2" : abi == 3 ? "create3" : "create4",
-                abi == 2 ? "destroy2" : abi == 3 ? "destroy3" : "destroy4"}) {
+    void VerifyLegacyObserverExports(unsigned abi, bool originalCamera = false, bool observerAbi4 = false,
+            bool automatic = false) const {
+        if (automatic) {
+            if (!HasDirectExport("version")) throw std::invalid_argument("legacy plugin missing direct export version");
+            for (const auto* suffix : {"1", "2", "3", "4", "Array3", "Array4"})
+                if (HasDirectExport((std::string("create") + suffix).c_str()) &&
+                        HasDirectExport((std::string("destroy") + suffix).c_str())) return;
+            throw std::invalid_argument("legacy plugin has no matching direct create/destroy exports");
+        }
+        if (abi < 1 || abi > 4) throw std::invalid_argument("unsupported legacy MMDPlugin ABI");
+        const auto singleCreate = abi == 1 ? "create1" : abi == 2 ? "create2" : abi == 3 ? "create3" : "create4";
+        const auto singleDestroy = abi == 1 ? "destroy1" : abi == 2 ? "destroy2" : abi == 3 ? "destroy3" : "destroy4";
+        const auto arrayCreate = abi == 4 ? "createArray4" : "createArray3";
+        const auto arrayDestroy = abi == 4 ? "destroyArray4" : "destroyArray3";
+        const bool array = (abi == 3 || observerAbi4) && !HasDirectExport(singleCreate) && HasDirectExport(arrayCreate);
+        for (const char* name : {"version", array ? arrayCreate : singleCreate, array ? arrayDestroy : singleDestroy}) {
             if (!HasDirectExport(name))
                 throw std::invalid_argument(std::string("legacy MMDPlugin missing direct export ") + name);
         }
-        if (abi == 4 && !originalCamera && !HasDirectExport("MMSLegacyCameraAdapterVersion"))
+        if (abi == 4 && !observerAbi4 && !originalCamera && !HasDirectExport("MMSLegacyCameraAdapterVersion"))
             throw std::invalid_argument("unsupported ABI 4 artifact: original memory layout is not verified");
     }
     PeInfo Info() const {
@@ -141,9 +153,14 @@ fs::path DefaultSystemImport(const fs::path& system, const std::wstring& name) {
     wchar_t mapped[32768]{}, device[32768]{};
     const auto base = reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(image.value) & ~uintptr_t(3));
     const auto count = K32GetMappedFileNameW(GetCurrentProcess(), base, mapped, 32768);
+    const auto mappingError = count ? ERROR_SUCCESS : GetLastError();
     const auto drive = system.root_name().native();
-    if (!count || count >= 32768 || !QueryDosDeviceW(drive.c_str(), device, 32768))
-        throw std::invalid_argument("cannot identify system DLL mapping: " + Utf8(name));
+    if (!count || count >= 32768)
+        throw std::invalid_argument("cannot identify system DLL mapping: " + Utf8(name) +
+            " (mapped path error " + std::to_string(mappingError) + ")");
+    if (!QueryDosDeviceW(drive.c_str(), device, 32768))
+        throw std::invalid_argument("cannot identify system DLL volume: " + Utf8(name) +
+            " (device path error " + std::to_string(GetLastError()) + ")");
     const std::wstring prefix(device), resolved(mapped, count);
     if (resolved.size() <= prefix.size() || resolved[prefix.size()] != L'\\' ||
         Lower(resolved.substr(0, prefix.size())) != Lower(prefix))
@@ -203,7 +220,8 @@ bool HasPatch4MmsStartup(const fs::path& file) {
 std::set<std::string> InspectLegacyExports(const fs::path& file) {
     const Pe pe(file);
     std::set<std::string> result;
-    for (const auto* name : {"version", "create2", "destroy2", "create3", "destroy3", "create4", "destroy4",
+    for (const auto* name : {"version", "create1", "destroy1", "create2", "destroy2", "create3", "destroy3", "create4", "destroy4",
+            "createArray3", "destroyArray3", "createArray4", "destroyArray4",
             "MMSLegacyCameraAdapterVersion", "Initialize", "OnLostDevice", "OnResetDevice"})
         if (pe.HasDirectExport(name)) result.insert(name);
     return result;
@@ -250,7 +268,7 @@ LoadedPackage NativeLoader::Load(const Manifest& manifest, const Log& log, const
     std::map<std::wstring, fs::path> declared;
     for (auto path : manifest.nativeDependencies) if (!declared.emplace(Lower(path.filename().native()), path).second) throw std::invalid_argument("duplicate native DLL basename");
     if (!declared.emplace(Lower(manifest.entry.filename().native()), manifest.entry).second) throw std::invalid_argument("entry basename collision");
-    if (legacyMmd && (!manifest.nativeDependencies.empty() ||
+    if (legacyMmd && ((!manifest.nativeDependencies.empty() && manifest.legacyProfile != "mmd_plugin_auto") ||
         Lower(legacyMmdProvider.filename().native()) != L"mmdplugin.dll" ||
         !declared.emplace(L"mmdplugin.dll", legacyMmdProvider).second))
         throw std::invalid_argument("invalid legacy MMDPlugin provider or dependency");
@@ -262,6 +280,8 @@ LoadedPackage NativeLoader::Load(const Manifest& manifest, const Log& log, const
             PackageFile(path.parent_path(), "MMDPlugin.dll");
         else if (!legacyFacade.empty() && path == legacyFacade)
             PackageFile(path.parent_path(), "MMDFacade.dll");
+        else if (legacyMmd && path != manifest.entry && !manifest.legacyDependencyPackage.empty())
+            PackageFile(manifest.legacyDependencyPackage, Utf8(path.lexically_relative(manifest.legacyDependencyPackage).native()));
         else
             PackageFile(manifest.package, Utf8(path.lexically_relative(manifest.package).native()));
     };
@@ -291,7 +311,8 @@ LoadedPackage NativeLoader::Load(const Manifest& manifest, const Log& log, const
              !pe.HasDirectExport("MMSClearLegacyHookBinders")))
             throw std::invalid_argument("MMDPlugin.dll is not the MMS compatibility provider; install the matching host component");
         if (legacyMmd && path == manifest.entry) pe.VerifyLegacyObserverExports(manifest.major,
-            manifest.legacyProfile == "first_person_camera_v4" && manifest.legacyEntrySha256 == kOriginalFirstPersonCameraSha256);
+            manifest.legacyProfile == "first_person_camera_v4" && manifest.legacyEntrySha256 == kOriginalFirstPersonCameraSha256,
+            manifest.legacyProfile == "window_observer_v4", manifest.legacyProfile == "mmd_plugin_auto");
         for (const auto& imported : pe.Info().imports) {
             auto w = Wide(imported); auto dep = declared.find(Lower(w));
             if (dep != declared.end()) { visit(dep->second); continue; }

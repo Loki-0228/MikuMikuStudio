@@ -12,16 +12,21 @@ struct Change final:HistoryChange,std::enable_shared_from_this<Change> {
     std::shared_ptr<ModelKeyDeletion> model;
     std::shared_ptr<negative_frames::SelectedDeletion> negative;
     std::uint64_t serial=1;
-    bool published=false,applied=false;
+    bool published=false,applied=false,gestureBound=false;
+    std::weak_ptr<const negative_frames::MoveGesture> gesture;
+    std::uint64_t gestureBytes=0;
     Change(MMDApp& a,SharedHistory& h):app(a),history(h),binding(BoundNativePoseGeneration(&a)),
         scene(a.SceneGeneration()),epoch(h.NativeEpoch()),initialFrame(a.CurrentFrame()){}
     bool Current() const noexcept {
+        const auto active=gesture.lock();
+        const bool ready=!published&&gestureBound ? active&&active->IsCurrent() : negative_frames::DeletionInteractionReady(app,published);
         return BoundNativePoseHistory(&app)==&history&&(published||BoundNativePoseGeneration(&app)==binding)&&
-            app.SceneGeneration()==scene&&history.NativeEpoch()==epoch&&negative_frames::DeletionInteractionReady(app,published);
+            app.SceneGeneration()==scene&&history.NativeEpoch()==epoch&&ready;
     }
     void VisitOwners(void* context,ModelDeletionOwnerVisitor visit)const {
         if(globals)globals->VisitRetainedOwners(context,visit);
         if(model)model->VisitRetainedModels(context,visit);
+        if(negative)negative->VisitRetainedOwners(context,visit);
     }
     struct Candidate final:PreparedHistoryChange {
         std::shared_ptr<Change> source;
@@ -31,7 +36,7 @@ struct Change final:HistoryChange,std::enable_shared_from_this<Change> {
         bool consumed=false;
         std::unique_ptr<PreparedGlobalKeyDeletion> globals;
         std::unique_ptr<PreparedModelKeyDeletion> model;
-        std::unique_ptr<PreparedHistoryChange> negative;
+        std::unique_ptr<negative_frames::PreparedSelectedChange> negative;
         mutable Ledger owners;
         std::uint64_t bytes=0;
         Candidate(std::shared_ptr<Change> s,bool f,bool i):source(std::move(s)),serial(source->serial),binding(BoundNativePoseGeneration(&source->app)),
@@ -40,6 +45,7 @@ struct Change final:HistoryChange,std::enable_shared_from_this<Change> {
             source->VisitOwners(context,visit);
             if(globals)globals->VisitRetainedOwners(context,visit);
             if(model)model->VisitRetainedModels(context,visit);
+            if(negative)negative->VisitRetainedOwners(context,visit);
         }
         MmsResult Measure() {
             MmsResult result=MMS_OK;
@@ -128,7 +134,7 @@ struct Change final:HistoryChange,std::enable_shared_from_this<Change> {
         return PrepareImpl(true,true,out);
     }
     std::uint64_t RetainedBytes()const noexcept override {
-        std::uint64_t bytes=sizeof(*this)+4*sizeof(void*);
+        std::uint64_t bytes=Ledger::Sum(sizeof(*this)+4*sizeof(void*),gestureBytes);
         const auto add=[&](const auto& part){if(part){const auto amount=part->RetainedBytes();bytes=amount>UINT64_MAX-bytes?UINT64_MAX:bytes+amount;}};
         add(globals);add(model);add(negative);return bytes;
     }
@@ -160,4 +166,37 @@ MmsResult PlanSignedKeyDeletion(MMDApp& app,SharedHistory& history,bool automati
         if(!change->negative)return MMS_E_FAILED;
         out=std::move(change);return MMS_OK;
     });
+}
+
+static MmsResult PlanSignedKeyMoveImpl(MMDApp& app,SharedHistory& history,int offset,std::shared_ptr<HistoryChange>& out,bool mouse) noexcept {
+    out.reset();
+    negative_frames::DeletionSelection selection;
+    std::shared_ptr<const negative_frames::MoveGesture> gesture;
+    if(auto result=mouse?negative_frames::QueryMoveGestureSelection(app,history,selection,gesture):
+        negative_frames::QueryDeletionSelection(app,history,selection))return result;
+    if(!offset||(!selection.positive&&!selection.negative)){out.reset();return MMS_OK;}
+    return Boundary([&]()->MmsResult {
+        auto change=std::make_shared<signed_key_delete::Change>(app,history);
+        if(gesture){change->gestureBound=true;change->gesture=gesture;change->gestureBytes=gesture->RetainedBytes();}
+        if(selection.positive) {
+            if(app.CameraMode()) {
+                if(auto result=PlanSignedGlobalKeyMove(app,offset,change->globals))return result;
+            } else {
+                change->modelSlot=app.SelectedModelSlot();
+                if(auto result=PlanSignedModelKeyMove(app,change->modelSlot,offset,change->model))return result;
+            }
+        }
+        if(auto result=gesture?negative_frames::PlanSignedSelectedGestureMove(app,offset,*gesture,change->negative,bool(change->globals||change->model)):
+            negative_frames::PlanSignedSelectedMove(app,offset,change->negative,bool(change->globals||change->model)))return result;
+        if(!change->globals&&!change->model&&!change->negative){out.reset();return MMS_OK;}
+        if(!change->negative)return MMS_E_FAILED;
+        out=std::move(change);return MMS_OK;
+    });
+}
+
+MmsResult PlanSignedKeyMove(MMDApp& app,SharedHistory& history,int offset,std::shared_ptr<HistoryChange>& out) noexcept {
+    return PlanSignedKeyMoveImpl(app,history,offset,out,false);
+}
+MmsResult PlanSignedGestureKeyMove(MMDApp& app,SharedHistory& history,int offset,std::shared_ptr<HistoryChange>& out) noexcept {
+    return PlanSignedKeyMoveImpl(app,history,offset,out,true);
 }

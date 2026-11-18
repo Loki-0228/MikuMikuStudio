@@ -1,4 +1,5 @@
 #include "native_model_keys.hpp"
+#include "native_key_move_source_impl.hpp"
 #include "native_key_selection.hpp"
 #if !MMD_ORIGINAL_PROFILE
 #include "native_bone_registration.hpp"
@@ -309,7 +310,7 @@ struct RangeMetadata final : HistoryChange, std::enable_shared_from_this<RangeMe
     int cursorBefore, cursorAfter;
     std::array<std::uint64_t, 3> identities;
     std::array<std::vector<unsigned char>, 3> before, after;
-    bool restoreGrownTail = false, requireInitialMarks = false, publishedOnce = false;
+    bool restoreGrownTail = false, requireInitialMarks = false, publishedOnce = false, preserveMarks = false;
     explicit RangeMetadata(MMDApp& a, unsigned s) : app(a), slot(s), model(a.ModelSlot(s)),
         owner(RetainSceneObject(a, MMS_OBJECT_MODEL, s)), maxBefore(mdl::Mdl(model)->maxFrame), maxAfter(maxBefore),
         lastBefore(a.state.lastRegisteredFrame), lastAfter(lastBefore),
@@ -366,7 +367,9 @@ struct RangeMetadata final : HistoryChange, std::enable_shared_from_this<RangeMe
             const auto write = [](auto* keys, const auto& marks) {
                 for (std::size_t i = 0; i < marks.size(); ++i) keys[i].allocated = marks[i];
             };
-            write(m.boneKeys, target[0]); write(m.morphKeys, target[1]); write(m.displayKeys, target[2]);
+            if(!source->preserveMarks) {
+                write(m.boneKeys, target[0]); write(m.morphKeys, target[1]); write(m.displayKeys, target[2]);
+            }
             if(source->restoreGrownTail&&!forward){
                 const auto clear=[](auto* keys,std::size_t first,std::size_t end){for(auto i=first;i<end;++i)keys[i].allocated=0;};
                 clear(m.boneKeys,source->before[0].size(),source->after[0].size());
@@ -574,6 +577,87 @@ MmsResult PlanSignedModelKeyDeletion(MMDApp& app,unsigned slot,bool automatic,
     std::shared_ptr<ModelKeyDeletion>& out,bool fallback,const ModelKeySelection* selection)noexcept {
     return PlanModelKeyDeletionImpl(app,slot,automatic,out,fallback,selection,true);
 }
+static MmsResult PlanSignedModelKeyMoveImpl(MMDApp& app,unsigned slot,int offset,std::shared_ptr<ModelKeyDeletion>& out,bool sourceOnly) noexcept {
+    if(slot>=kModelSlotCount||!app.ModelSlot(slot)||app.PlaybackActive()||app.FrameStepPlayback()||
+        app.state.recordPlaybackStartPending||app.SceneMutationInProgress())return MMS_E_NOT_READY;
+    if(app.CurrentFrame()<frame_limits::minimum||app.CurrentFrame()>frame_limits::maximum)return MMS_E_ARGUMENT;
+    return Boundary([&]()->MmsResult {
+        const auto& model=*mdl::Mdl(app.ModelSlot(slot));
+        if((model.boneKeys&&!mdl::BoneKeyPoolIdentity(model.boneKeys))||
+            (model.morphKeys&&!mdl::MorphKeyPoolIdentity(model.morphKeys))||
+            (model.displayKeys&&!mdl::KeyPoolIdentity(model.displayKeys)))return MMS_E_NOT_READY;
+        Layout layout(model);layout.ValidatePeers(app,slot);
+        if(!sourceOnly&&!offset){out.reset();return MMS_OK;}
+        auto change=std::make_shared<ModelKeyChange>(app,slot);change->signedDeletion=true;
+        std::shared_ptr<DisplayKeyDeletion> display;
+        if(model.displayKeys) {
+            if(auto result=sourceOnly?key_move_source::Display(app,slot,display):PlanSignedDisplayKeyMove(app,slot,offset,display))return result;
+            change->parts[2]=display;
+        }
+        if(model.boneCount) {
+            std::shared_ptr<BoneKeyDeletion> bone;
+            if(auto result=sourceOnly?key_move_source::Bone(app,slot,bone,display):PlanSignedBoneKeyMove(app,slot,offset,bone,display))return result;
+            change->parts[0]=std::move(bone);
+        } else for(std::size_t i=0;i<mdl::BoneKeyCapacity(model.boneKeys);++i)
+            if(model.boneKeys[i].frame||model.boneKeys[i].allocated)return MMS_E_ARGUMENT;
+        if(model.morphCount) {
+            std::shared_ptr<MorphKeyDeletion> morph;
+            if(auto result=sourceOnly?key_move_source::Morph(app,slot,morph):PlanSignedMorphKeyMove(app,slot,offset,morph))return result;
+            change->parts[1]=std::move(morph);
+        } else for(std::size_t i=0;i<mdl::MorphKeyCapacity(model.morphKeys);++i)
+            if(model.morphKeys[i].frame||model.morphKeys[i].allocated)return MMS_E_ARGUMENT;
+        if(!sourceOnly&&!change->parts[0]&&!change->parts[1]&&!change->parts[2]){out.reset();return MMS_OK;}
+        auto metadata=std::make_shared<RangeMetadata>(app,slot);
+        metadata->requireInitialMarks=metadata->preserveMarks=true;
+        // Native leftward drag never shrinks maxima. Rightward drag updates
+        // them using moved keys only; unrelated stationary keys are not scanned
+        // to repair pre-existing metadata as a side effect of this operation.
+        if(offset>0) {
+            const auto maximum=[&](const auto* keys,std::size_t capacity,unsigned roots) {
+                for(std::size_t i=roots;i<capacity;++i)if(keys[i].allocated) {
+                    const auto frame=std::int64_t(keys[i].frame)+offset;
+                    if(frame<=0||frame>frame_limits::maximum)throw std::invalid_argument("model move frame overflow");
+                    metadata->maxAfter=(std::max)(metadata->maxAfter,unsigned(frame));
+                }
+            };
+            maximum(model.boneKeys,mdl::BoneKeyCapacity(model.boneKeys),model.boneCount);
+            maximum(model.morphKeys,mdl::MorphKeyCapacity(model.morphKeys),model.morphCount);
+            maximum(model.displayKeys,mdl::KeyPoolCapacity(model.displayKeys),1);
+            metadata->lastAfter=(std::max)(metadata->lastBefore,metadata->maxAfter);
+        }
+        change->parts[3]=std::move(metadata);out=std::move(change);return MMS_OK;
+    });
+}
+MmsResult PlanSignedModelKeyMove(MMDApp& app,unsigned slot,int offset,std::shared_ptr<ModelKeyDeletion>& out) noexcept {
+    return PlanSignedModelKeyMoveImpl(app,slot,offset,out,false);
+}
+namespace {
+struct ModelMoveTopology {
+    MMDApp& app;
+    const std::uint64_t scene;
+    const int frame;
+    const bool camera;
+    const unsigned selected;
+    explicit ModelMoveTopology(MMDApp& a):app(a),scene(a.SceneGeneration()),frame(a.CurrentFrame()),camera(a.CameraMode()!=0),selected(a.SelectedModelSlot()){}
+    bool IsCurrent()const noexcept {
+        return app.SceneGeneration()==scene&&app.CurrentFrame()==frame&&(app.CameraMode()!=0)==camera&&app.SelectedModelSlot()==selected;
+    }
+    template<class Part>static void Visit(const Part& part,void* context,ModelDeletionOwnerVisitor visit){part.VisitRetainedModels(context,visit);}
+};
+}
+MmsResult CaptureModelKeyMoveSource(MMDApp& app,unsigned slot,std::uint64_t& remainingBytes,std::unique_ptr<KeyMoveSource>& out) noexcept {
+    out.reset();return Boundary([&]()->MmsResult {
+        using Guard=key_move_source::Guard<ModelKeyDeletion,PreparedModelKeyDeletion,ModelMoveTopology>;
+        if(remainingBytes<sizeof(Guard))return MMS_E_MEMORY;
+        auto guard=std::make_unique<Guard>(ModelMoveTopology(app));
+        if(auto r=PlanSignedModelKeyMoveImpl(app,slot,0,guard->record,true))return r;
+        if(!guard->record)return MMS_E_NOT_READY;
+        auto balance=remainingBytes;
+        if(auto r=guard->Prepare(balance))return r;
+        out=std::move(guard);remainingBytes=balance;return MMS_OK;
+    });
+}
+
 MmsResult PlanUnusedModelKeyDeletion(MMDApp& app, unsigned slot, bool automatic,
     std::shared_ptr<HistoryChange>& out, std::uint32_t& deleted) noexcept {
     out.reset(); deleted = 0;

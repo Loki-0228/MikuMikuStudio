@@ -37,6 +37,10 @@ bool CellSelected(MMDApp* app,int frame,int row);
 void BeginDrag(MMDApp* app);
 void Drag(MMDApp* app,int offset);
 void EndDrag(MMDApp* app);
+void CancelDrag(MMDApp* app) noexcept;
+bool BoundDragActive(MMDApp* app) noexcept;
+// Render-only offset; native pools stay unchanged until release.
+int NativeDragOffset(MMDApp* app) noexcept;
 void SelectBox(MMDApp* app,std::int64_t first,std::int64_t last,int top,int bottom,bool selected,bool additive);
 void SelectColumns(MMDApp* app);
 std::size_t Count(const MMDApp* app);

@@ -1,0 +1,1637 @@
+{
+  "目标状态": "进行中",
+  "范围": "以 refs/mmd_plugin.h 的全部声明、数据字段、固定地址入口、虚函数、工厂及可选 D3DX Hook 为契约；包含读取、受控写回、生命周期和撤销重做。",
+  "本轮完成": [
+    "建立全部预处理分支的逐声明清单，附引用行号、原文、签名和状态；未实现项不计为适配完成。",
+    "补充 getMMDPluginModule 导出并核对原版 DLL 静态行为。",
+    "修正快照自阴影模式从 1 字节到旧 ABI 32 位整数的填充字节。",
+    "扩充五种全局/配件关键帧的字段偏移和快照隔离检查；新增 D3DX 可选宏编译目标。"
+  ],
+  "验证日期": "2026-11-18",
+  "验证": [
+    {
+      "命令": "python tests/test_mmd_plugin_contract_audit.py --deps build/legacy-memory-contract/audit-deps",
+      "结果": "6 项通过"
+    },
+    {
+      "命令": "ctest --test-dir build/modern -C Release -R \"^(legacy_memory_layout|legacy_scene_memory|legacy_observer_export_preflight)$\" --output-on-failure",
+      "结果": "3 项通过"
+    },
+    {
+      "命令": "ctest --test-dir build/modern -C Release -R \"^legacy_memory_layout_d3dx$\" --output-on-failure",
+      "结果": "1 项通过"
+    },
+    {
+      "测试": "tests/plugins/run_legacy_memory_snapshot.py --write-roundtrip，AINakawari 原始 0.6.0 兼容夹具，StageNoRay.pmm",
+      "结果": "344 根骨骼；关键帧 344→345，撤销 344，重做 345；PMM 保存重开保留 345 帧及新增位移 [1.25,0,0]。",
+      "限制": "该结果只验证 AINakawari 流程，不代表完整头文件适配。"
+    }
+  ],
+  "当前清单分类": {
+    "别名": 85,
+    "类型": 51,
+    "字段": 928,
+    "类型前置声明": 5,
+    "函数": 121,
+    "虚函数回调": 252,
+    "局部导入声明": 2,
+    "常量或变量": 2,
+    "布局断言": 651,
+    "枚举值": 10,
+    "预处理契约": 7
+  },
+  "当前审计状态": {
+    "待核查": 1489,
+    "已验证": 2,
+    "部分实现": 474,
+    "未实现": 2,
+    "仅布局核对": 147
+  },
+  "后续必须完成": [
+    "通用原生 getMMDMainData 固定 EXE RVA 入口与正确的内存视图；不能仅依赖 Python 协议或相机专用 IAT 适配。",
+    "逐项核查 928 个字段的宽度、取值、所有权及有效期；补齐模型几何、材质、渲染、UI、物理等指针链。",
+    "受控写回与宿主场景事务、撤销重做、保存重开、工程重载、多实例的完整验证。",
+    "全部D3D前后回调、D3DX Effect Hook、通用WinAPI Hook；工厂数组和插件查找已部分实现，仍需真实第三方插件及异常销毁验证。",
+    "补齐消息接口动态依赖和尾调用身份；通用ABI3/4 UI已覆盖重点测试，真实输入链、启动/工厂/停止/设备回调期间重入及实际第三方ABI4仍待验证。",
+    "逐项补充独立运行证据；完成后更新覆盖报告和可分发包，任何未解决条目都不能标记整个目标完成。"
+  ],
+  "产物": [
+    {
+      "路径": "build/modern/Release/MikuMikuStudio.exe",
+      "sha256": "73a8bee00bee94e71ab85035b6d85e2051afedae96d7a7c789e84123e14c36c1"
+    },
+    {
+      "路径": "build/modern/Release/PLUGINS/LEGACY/MMDPlugin.dll",
+      "sha256": "89f14c3289ba93e7dda9f77fbdc4bea018517be531846219a9b12fcdf6940d14"
+    },
+    {
+      "路径": "build/modern/Release/MMHack.dll",
+      "sha256": "0862b9241e362142f1de23facd78f4d2c972edddc11933652b77fb9cf945cb18"
+    }
+  ],
+  "已有补丁包": "build/modern/Release/MMS-AINakawari-compat-20261117.zip 保留，属于此前 AINakawari 部分适配版；未将本轮改动重新打包或称为完整头文件兼容版。",
+  "复现清单命令": "python tools/audit_mmd_plugin_contract.py D:/MMD-Next/refs/mmd_plugin.h --deps build/legacy-memory-contract/audit-deps --status docs/abi/mmd-plugin-status.json --output docs/abi/mmd-plugin-coverage.json",
+  "依赖": "tree-sitter==0.26.1，tree-sitter-cpp==0.23.4（本地审计工具，不是 MMS 运行时依赖）",
+  "后续进展": [
+    {
+      "日期": "2026-11-17",
+      "目标状态": "进行中",
+      "原生访问": [
+        "新增共享 LegacyMainDataBinding，取消原版相机专用 IAT RVA 和调用点 RVA 硬编码。",
+        "参考头编译的两种 DLL 验证私有读写、窗口主线程隔离、场景替换与 Hook 恢复；既有原版相机已接入并实测。"
+      ],
+      "验证": [
+        "legacy_main_data_binding: PASS",
+        "build/legacy-memory-contract/native-getter-original-camera/result.log: PASS；20 次启停句柄 189→189"
+      ],
+      "未完成": "完整场景视图、通用原生写回、所有字段与回调依旧未完成；共享 getter 接入不等于全量适配。",
+      "AINakawari子任务": {
+        "问题": "Kimodo 生成进程导入 text_keys 时缺少 mmd_mcp",
+        "修复": "仅在顶层 UI 依赖不存在时延后桥初始化，保留损坏依赖错误；升级保持首装备份及换行兼容。",
+        "验证": "7 项安装测试、两个真实源码版本各 4 项导入检查；父任务直接对 Desktop 安装目录验证纯 worker 导入和 UI 桥安装通过。未运行完整 AI 推理。",
+        "已部署": "C:/Users/lq/Desktop/release/PLUGINS/LEGACY/MMD-AINakawari；仅 mms_compat.py 与安装校验记录更新。",
+        "补丁": "build/modern/Release/MMS-AINakawari-compat-20261117-v1.1.zip",
+        "sha256": "5d5c821c56fc80020ae3e449a9879b2049498719bd06b9040749e68ac0cb11f8",
+        "范围": "v1.1 原生负载冻结为原 v1，仅修复 Python 补丁；不包含本轮原生 getter 改动。"
+      }
+    },
+    {
+      "日期": "2026-11-17",
+      "目标状态": "进行中",
+      "CPU场景视图": [
+        "按需复制 PMD/PMX 顶点、32 位索引、材质、UTF-16 文本及 IK 链。",
+        "PMD 索引由 16 位扩展为参考头的 32 位；按语义转换 PMX 材质/表情索引宽度位置。",
+        "普通动作快照保留 128 MiB 限额；几何请求使用独立命令 3，512 MiB 总额及每分配 128 MiB 上限，所有租约总额限制 1 GiB。"
+      ],
+      "验证": [
+        "legacy_scene_memory、legacy_memory_layout、legacy_memory_layout_d3dx、legacy_scene_geometry：4/4 通过。",
+        "StageNoRay.pmm 六模型、1143 个范围的顶点/索引/材质读取与 PMX 文件头比较通过。",
+        "AINakawari 344→345 关键帧，撤销 344、重做 345、保存重开 345；新增位移及物理禁用标记保留。",
+        "7 项安装检查及 Desktop 源码 4 项 worker/UI 导入检查再次通过；已安装 mms_compat.py 与 v1.1 包内容哈希一致。"
+      ],
+      "修正的回归": "首次将全部几何加入普通快照超出 128 MiB；改为显式几何请求，实际工程复验通过。",
+      "未完成": "这些是部分只读视图；通用原生访问、GPU/渲染对象、完整回调和统一写回事务仍未完成。",
+      "部署范围": "当前主任务 EXE 仅更新 build/modern/Release；Desktop 的 AINakawari Python 修复和 v1.1 冻结包保持不变。"
+    },
+    {
+      "日期": "2026-11-17",
+      "目标状态": "进行中",
+      "表情指针链": [
+        "显式几何快照增加表情记录、UTF-16 名称、顶点/骨骼/组/五类 UV/材质偏移及 PMX 2.1 翻转和冲量表的深复制。",
+        "复制顶点/骨骼/UV 工作区和三组材质池，按真实分配设置参考头的 morph_material_count。",
+        "负计数、非空计数配空表和未知旧冲量分配拒绝发布，不保留指向源场景的嵌套指针。"
+      ],
+      "验证": [
+        "legacy_scene_memory、legacy_scene_geometry、legacy_memory_layout、legacy_memory_layout_d3dx：4/4 通过。",
+        "几何测试覆盖类型 0..10、源场景释放后的读取、完整 Unicode 名称及坏计数/空表拒绝。",
+        "StageNoRay 六模型、182 个表情、1721 个发布范围的嵌套表/UTF-16 读取通过；344→345 动作写入、撤销344、重做345、保存重开345及物理标记均通过。"
+      ],
+      "未完成": "参考头的 morph_data 仅公开 void* 和步长；真实工程通过仍不能代替所有原版消费语义、原生访问或写回完成。",
+      "显示名子任务": {
+        "名称": "plugin_display_names",
+        "结果": "公共三类 Unicode 名称查询与 MMHack 共享材质显示出口已实现；通用旧插件 UI 全覆盖尚未完成。",
+        "修改": [
+          "sdk/mms/include/mms/display_names.h: MMSGetModelNameW 查询，骨骼/表情/材质、身份/显示、原生/英文/当前UI语言，调用者拥有UTF-16缓冲区。",
+          "MMHack GetMaterialName 优先宿主实时元数据，保留按调用者语言选择；旧宿主无接口才使用磁盘回退。",
+          "生成材质与普通材质共用显示策略，缓存随原生代理和MMHack模型回收。",
+          "旧骨骼/表情身份出口保持原始内容，避免破坏动作和效果匹配。"
+        ],
+        "验证": [
+          "effect_api_regressions 与 legacy_mmhack_scene_router：2/2 通过。",
+          "整合 EXE 中实际导出 MMSGetModelNameW，dumpbin /exports 已核对。",
+          "真实 MME：mme_display_tests + tests/mme_display_fixtures.py 的 bilingual.pmx --bilingual 通过；双语、翻译开关、控件像素变化/恢复、存储文本及材质绑定lParam不变，宿主隐藏。"
+        ],
+        "限制": [
+          "没有自动改写未接入显示查询的旧插件骨骼/表情控件。",
+          "Mat_Dress/Mat_Body/Mat_Hair 不在现有词典，保持自定义名称，不声称截图文字已自动翻译。",
+          "未验证所有旧插件或原生生成材质的完整真实场景。"
+        ],
+        "产物": [
+          "build/modern/Release/MikuMikuStudio.exe",
+          "build/modern/Release/MMHack.dll"
+        ],
+        "部署": "只更新正式构建和隔离测试目录；未覆盖 Desktop release，未重启用户进程。"
+      }
+    },
+    {
+      "日期": "2026-11-17",
+      "目标状态": "进行中",
+      "消息与窗口接口": [
+        "createWM_APP_ID 改为参考头要求的 WM_APP..WM_APP+0x3FFF，预留宿主内部消息、设备选择、AA/NVIDIA、MME及原生ABI菜单池。",
+        "新增 reserveWM_APP_ID 导出，支持闭区间、边界校验、冲突拒绝和整段原子预留；退役ID跨宿主停启仍不复用。",
+        "原先只看同步消息的线程钩子遗漏 PostMessage；主窗口改为实际窗口分发阶段观察，保留子窗口线程钩子并去重。",
+        "getHWND 以原子句柄公开受管宿主窗口，后台线程可查，停止后清空。"
+      ],
+      "验证": [
+        "legacy_mmd_menu_commands 与 legacy_observer_export_preflight：通过。",
+        "tests/plugins/run_mmdfacade_callbacks.py --build build/modern：72/72 通过；记录 build/mmdfacade-callbacks-g28obcn4/summary.json。",
+        "消息测试覆盖 SendMessage、PostMessage、PeekMessage取出及PM_NOREMOVE均不提前回调、所属菜单分发、重启后遗留队列消息不换所有者。",
+        "原版相机 DLL：输入、双向状态和20次启停通过；句柄188→188。",
+        "Release提供器实际导出 createWM_APP_ID、reserveWM_APP_ID 和 getHWND；6项覆盖清单测试通过。",
+        "整合EXE/提供器：StageNoRay六模型、182表情、1721范围通过；AINakawari动作344→345、撤销344、重做345、保存重开345及物理标记通过（最终进程18568）。"
+      ],
+      "测试修正": "真实工程脚本原先硬编码查找 Rin 显示文字，受名称语言偏好影响；改从候选骨骼数量确定目标槽位，再使用组合框item data选择，保持模型身份匹配。",
+      "未完成": [
+        "分配和预留仍只支持受管插件回调上下文，尚未实现任意后台线程和回调外插件所有者识别。",
+        "窗口观察仍只放行所属私有消息、菜单和既有窗口显示/颜色消息，完整回调及返回值修改重载仍未实现。",
+        "固定地址全量视图、全字段、通用写回事务及GPU接口等主目标仍未完成。"
+      ],
+      "部署": "仅更新 build/modern/Release 的EXE和MMDPlugin.dll及隔离夹具，既有v1.1 AINakawari补丁包保持冻结。",
+      "待追踪": "前一轮真实工程自动化重开曾返回一次timeout（进程39900）；加入失败时UI状态诊断后，下一轮相同构建完成。首次超时原因尚未定位，不以复验通过抹去该记录。"
+    },
+    {
+      "日期": "2026-11-17",
+      "目标状态": "进行中",
+      "消息归属与并发": [
+        "提供器传递调用地址，宿主登记插件入口和私有依赖，允许回调外及后台线程申请/预留编号。",
+        "进程级分配器与所有者集合同步；卸载先撤销归属，再执行插件stop；不持归属锁等待插件线程。"
+      ],
+      "验证": [
+        "legacy_mmd_menu_commands、legacy_observer_export_preflight：2/2通过。",
+        "build/mmdfacade-callbacks-70wl5kmd/summary.json：72/72通过。",
+        "原版相机输入与20次启停通过，句柄188→188；build/legacy-memory-contract/native-getter-original-camera/result.log。",
+        "真实StageNoRay：六模型、182表情、1721范围；344→345关键帧，撤销344、重做345、保存重开345及位移[1.25,0,0]；ainakawari-roundtrip-49784.pmm。"
+      ],
+      "未完成": [
+        "归属不唯一的共享依赖、加载后自行加载的依赖及尾调用等边界仍未全面覆盖。",
+        "完整字段视图、受控原生写回、D3D/UI完整回调等原目标仍未完成。"
+      ],
+      "构建记录": "首次主库归档LNK1104；确认无仍运行的编译进程后重试成功。",
+      "部署": "更新build/modern/Release与隔离测试目录；v1.1补丁包保持冻结。"
+    },
+    {
+      "日期": "2026-11-17",
+      "目标状态": "进行中",
+      "插件对象查询": [
+        "提供器新增 mmp::getDLL3Object 的原生C++导出，查询ABI 3/4单对象的实时getPluginTitle。",
+        "允许start阶段查找已经创建的其他插件对象；精确匹配，不把显示名转换为身份。",
+        "保留并恢复活动插件上下文，标题回调抛异常不会越过提供器边界；标题回调中请求停止时，返回空并在回调结束后销毁。"
+      ],
+      "验证": [
+        "build/mmdfacade-callbacks-3y6hc4e7/summary.json：90/90通过；新增跨插件查询和查询期间停止。",
+        "dumpbin确认Release提供器包含正确的getDLL3Object C++修饰导出。",
+        "legacy_mmd_menu_commands、legacy_observer_export_preflight：2/2通过；覆盖清单工具6项测试通过。",
+        "原版相机最新链接产物20次启停通过，句柄188→188。",
+        "最新Release集成StageNoRay读取、几何、AINakawari关键帧344→345、撤销344、重做345、保存重开345及位移[1.25,0,0]通过；ainakawari-roundtrip-29872.pmm。"
+      ],
+      "未完成": [
+        "后台线程对象查询、数组工厂、同标题多对象选择语义和真实第三方跨插件调用验证仍未完成。",
+        "全头文件的通用原生视图、写回事务、完整D3D/UI回调等仍未完成。"
+      ],
+      "部署": "仅更新正式Release和隔离夹具；原AINakawari v1.1发布包SHA256保持5d5c821c56fc80020ae3e449a9879b2049498719bd06b9040749e68ac0cb11f8。"
+    },
+    {
+      "日期": "2026-11-17",
+      "目标状态": "进行中",
+      "ABI3数组工厂": [
+        "加载前检查createArray3/destroyArray3直接导出；没有单对象工厂时选择数组工厂。",
+        "一个包维护对象组，逐个启动、查找标题、观察窗口及停止，最后只调用一次DLL的destroyArray3。",
+        "第二个对象启动抛异常时，停止所有已经尝试启动的对象，再释放整组；非法数量和空指针返回也有清理路径。",
+        "未识别数组插件在自动发现中得到不支持配置诊断，避免静默当作普通依赖。"
+      ],
+      "验证": [
+        "build/mmdfacade-callbacks-of8bmq0s/summary.json：99/99通过；数组9种目录/EXE组合，每组合包含正常启动、第二对象异常、非法数量和空返回。",
+        "legacy_observer_export_preflight、legacy_mmd_menu_commands：2/2通过。",
+        "legacy_auto_discovery_tests.exe 配原版相机DLL：自动发现、缓存失效和LEGACY边界通过。",
+        "原版相机20次启停通过，句柄188→188。",
+        "最新Release真实StageNoRay几何与AINakawari动作344→345、撤销344、重做345、保存重开345及位移[1.25,0,0]通过；ainakawari-roundtrip-29032.pmm。",
+        "覆盖清单工具6项测试通过；本轮改动diff --check通过。"
+      ],
+      "测试修正": "首个数组测试在重置事件表后检查创建次数，导致计数误报；已将创建断言移到清表前，重新完成99组验证。原失败报告build/mmdfacade-callbacks-hg8hiwoh/summary.json保留。",
+      "未完成": [
+        "ABI4数组工厂及完整D3D/UI回调仍未实现。",
+        "空数组组、同时导出单对象/数组工厂的上游优先级、真实第三方数组插件和停止回调异常的运行验证仍待完成。",
+        "全量字段视图、通用原生写回和完整头文件目标仍未完成。"
+      ],
+      "部署": "更新build/modern/Release的EXE及隔离夹具；未覆盖Desktop release，既有AINakawari v1.1补丁包保持冻结。"
+    },
+    {
+      "日期": "2026-11-17",
+      "目标状态": "进行中",
+      "窗口返回值回调": [
+        "接通ABI3主窗口WndProc(HWND,UINT,WPARAM,LPARAM)；true返回完整LRESULT并停止后续对象和宿主处理，false忽略插件结果并继续。",
+        "支持数组对象依次处理、SendMessage及PostMessage；停止请求延迟到回调返回，异常时先结束所属包再放行宿主。",
+        "修正MSVC x64成员函数返回std::pair的隐藏缓冲区参数顺序，使用成员函数调用约定。"
+      ],
+      "验证": [
+        "build/mmdfacade-callbacks-ru734uay/summary.json：117/117通过。",
+        "build/mmdfacade-product-g1mjb0r6/summary.json：真实MMDUtility、DX9、9种目录/EXE名称组合全部正常退出，菜单存在。",
+        "原版相机20次启停通过，句柄188→188。",
+        "最新Release真实StageNoRay：几何、动作344→345、撤销344、重做345、保存重开345及[1.25,0,0]通过；ainakawari-roundtrip-11572.pmm。",
+        "覆盖清单工具6项测试通过；本轮diff --check通过；正式EXE与真实PMM测试副本SHA256一致。"
+      ],
+      "失败与修复": "首轮错误使用普通函数指针调用返回std::pair的成员函数，夹具退出码0xC000041D；改为成员调用后117组全部通过。失败报告build/mmdfacade-callbacks-bg3squ_e/summary.json保留。",
+      "未完成": [
+        "ABI4、非主窗口、完整窗口观察范围与其余UI钩子尚未完成。",
+        "回调期间的嵌套消息当前直接进入宿主，完整上游重入语义尚未实现。",
+        "全量内存视图、通用原生写回及完整D3D接口目标仍未完成。"
+      ],
+      "部署": "更新build/modern/Release和隔离测试目录；未覆盖Desktop release，AINakawari v1.1分发包保持冻结。"
+    },
+    {
+      "日期": "2026-11-17",
+      "目标状态": "进行中",
+      "免外部清单加载": [
+        "通用原生DLL通过直接MMSPluginGetApi导出发现，无配置时使用文件名身份、ABI1.0及同目录PE导入依赖；扫描不执行插件代码。",
+        "可从MMS_PLUGIN_MANIFEST_V1 RCDATA读取描述，保留固定ID、版本、依赖和服务要求；支持DLL改名。",
+        "SDK提供CMake资源嵌入函数；hello_menu与路径追踪插件已接入。显式外部清单优先，非法描述不会回退绕过。"
+      ],
+      "验证": [
+        "native_manifestless_plugins与plugin_abi_contract通过；覆盖无描述第三方原生DLL、内嵌描述、依赖、命令调用、卸载、禁用、重复身份及非法外部清单。",
+        "build/native-manifestless-product-88qk3oq9/summary.json：真实MmsPathTracing仅DLL安装、原名称及中文改名两组均启动、菜单注册和正常退出；未验证DXR渲染输出。",
+        "legacy_auto_discovery_tests配原版相机通过；legacy_observer_export_preflight通过。",
+        "本轮受影响已跟踪文件diff --check通过。"
+      ],
+      "待追踪": "一次专门测试在已断言模块卸载后移动目录返回拒绝访问。原样复跑通过，随后连续三次通过；未证明最初占用来源，未修改加载器或隐藏该失败。失败夹具build/modern/native-auto-tests/native-auto-22512-126525437保留。",
+      "未完成": [
+        "硬编码所有者ID且无任何描述的既有原生DLL无法可靠推断身份；需内嵌描述或改用create传入ID。",
+        "未知旧MMD插件的全部ABI、回调和固定地址兼容仍未完成；不因自动发现扩大而自动批准不兼容插件。",
+        "全部插件免配置与完整mmd_plugin.h适配目标保持进行中。"
+      ],
+      "部署": "正式宿主build/modern/Release/MikuMikuStudio.exe已构建并用于隔离产品验证；路径追踪产物build/path-tracing/Release/MmsPathTracing.dll。未覆盖Desktop release或既有AINakawari分发包。"
+    },
+    {
+      "日期": "2026-11-17",
+      "目标状态": "进行中",
+      "消息队列与过滤回调": [
+        "接通ABI3 GetMsgProc和MsgProc对应的线程WH_GETMESSAGE、WH_MSGFILTER钩子；按对象顺序传递可修改MSG。",
+        "成功修改传递给后续对象及Windows钩子；异常修改回滚、所属包清理、停止延迟和钩子撤销均有运行验证。"
+      ],
+      "验证": [
+        "build/mmdfacade-callbacks-7medqx0y/summary.json：153/153通过，含原有回调回归和4种新增停止/异常组合。",
+        "build/mmdfacade-product-ybkdup0_/summary.json：最新Release真实MMDUtility、DX9、9种目录/EXE组合全部通过。",
+        "本轮已修改源码diff --check通过。"
+      ],
+      "测试修正": "首轮将CallMsgFilter输入结构当作输出，断言失败；运行证据显示修改存在于钩子链副本，改为安装真实后续WH_MSGFILTER钩子验证。失败报告build/mmdfacade-callbacks-xtxbnzbr/summary.json与build/mmdfacade-callbacks-q48nofqi/summary.json保留。",
+      "参考": [
+        "https://learn.microsoft.com/en-us/windows/win32/winmsg/getmsgproc",
+        "https://learn.microsoft.com/en-us/windows/win32/winmsg/messageproc",
+        "https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-callmsgfilterw"
+      ],
+      "未完成": [
+        "ABI4消息回调、MouseProc、KeyBoardProc及回调内嵌套消息循环的等价语义仍未完成。",
+        "真实第三方插件完整菜单/对话框交互尚未全部验收；不将启动回归当成功能全覆盖。",
+        "全量内存视图、通用受控写回及完整D3D回调目标保持进行中。"
+      ],
+      "部署": "正式build/modern/Release/MikuMikuStudio.exe已更新；SHA256 af9edb1bf0019522b5eb8cb2c85b537502e17bf2e34ba054e144205d527c29d8。未覆盖Desktop安装或既有AINakawari分发包。"
+    },
+    {
+      "日期": "2026-11-17",
+      "目标状态": "进行中",
+      "键鼠回调": [
+        "接通ABI3 MouseProc和KeyBoardProc的UI线程钩子，覆盖单对象、数组、多包，以及异常退出和延迟停止。",
+        "负钩子代码不访问参数，直接交给后续钩子；输入回调为void，不自行吞掉宿主输入；完整保留后续钩子的LRESULT。"
+      ],
+      "验证": [
+        "build/mmdfacade-callbacks-lmmtdgl9/summary.json：189/189通过；新增4种键鼠停止/异常组合，含注册、参数、后续调用和卸载检查。",
+        "build/mmdfacade-product-4x3p05kq/summary.json：真实MMDUtility启动/菜单/退出9/9通过，测试副本EXE与正式Release哈希一致。",
+        "原版相机20次启停通过，进程句柄191→191。",
+        "本轮源码diff --check通过。"
+      ],
+      "验证边界": "原生Windows探针显示PostMessage键鼠消息不触发WH_MOUSE/WH_KEYBOARD。本轮输入专项捕获实际注册入口并调用，模拟后续钩子返回值；这证明ABI和生命周期，不等价于物理输入验收。",
+      "参考": [
+        "https://learn.microsoft.com/en-us/windows/win32/winmsg/mouseproc",
+        "https://learn.microsoft.com/en-us/windows/win32/winmsg/keyboardproc"
+      ],
+      "未完成": [
+        "真实输入队列端到端验证、ABI4和嵌套回调语义仍未完成。",
+        "全头文件的固定地址视图、通用受控写回及完整D3D接口继续保持原范围。"
+      ],
+      "部署": "正式build/modern/Release/MikuMikuStudio.exe已更新，SHA256 b9a1fc54a4e927b2581b2eedaa0dc82f810023b000add50c166ce48d68b79cdb；未覆盖Desktop安装或既有AINakawari分发包。"
+    },
+    {
+      "日期": "2026-11-17",
+      "目标状态": "进行中",
+      "嵌套回调与延迟销毁": [
+        "用UI回调深度替代一律跳过嵌套消息；窗口、观察、队列、过滤和输入入口共用上下文恢复及退出作用域。",
+        "嵌套异常先撤销包的新派发和消息所有权，对象与DLL保活至最外层回调退出；数组对象整组停止，独立包仍可运行。",
+        "标题回调返回后再次检查包是否已退出，避免嵌套操作中返回待销毁对象。"
+      ],
+      "验证": [
+        "build/mmdfacade-callbacks-3tenohhv/summary.json：207/207通过。",
+        "build/mmdfacade-callbacks-0_252k4m/summary.json：新增多对象嵌套异常18/18通过。",
+        "build/mmdfacade-product-m1t06gc5/summary.json：真实MMDUtility启动/菜单/退出9/9通过。",
+        "原版相机20次启停通过，句柄188→188。",
+        "最新Release真实StageNoRay几何读取、AINakawari动作344→345、撤销344、重做345、保存重开345及位移[1.25,0,0]通过；ainakawari-roundtrip-29512.pmm。",
+        "本轮源码diff --check通过；正式Release、产品测试副本、真实PMM测试副本哈希一致。"
+      ],
+      "未完成": [
+        "ABI4、CWP全消息范围、非主窗口结果回调与完整真实模态交互尚未完成。",
+        "键鼠物理输入与其嵌套链路仍未完成验收；启动、停止和设备回调期间继续抑制UI再入，相关上游语义待核对。",
+        "全量固定地址视图、通用受控写回和完整D3D接口目标仍在进行中。"
+      ],
+      "部署": "更新build/modern/Release/MikuMikuStudio.exe，SHA256 e1537ae24bee7375a47d9b128bfa791102912757690de8f2646ad5e35c60ff0d；未覆盖Desktop安装或既有AINakawari补丁包。"
+    },
+    {
+      "日期": "2026-11-17",
+      "目标状态": "进行中",
+      "CWP完整线程消息范围": [
+        "取消仅私有ID、菜单及部分显示/着色消息的筛选，活动ABI3对象直接接收WH_CALLWNDPROC的线程消息，包括主窗口、子窗口和独立顶层窗口。",
+        "移除主窗口过程内额外合成的CWP调用，保留系统钩子真实时序；每个对象得到只读语义的独立结构副本。"
+      ],
+      "验证": [
+        "build/mmdfacade-callbacks-veh5z47a/summary.json：207/207通过。",
+        "build/mmdfacade-callbacks-10p2lobr/summary.json：CWP停止/异常专项18/18通过。",
+        "build/mmdfacade-product-zxutzw9m/summary.json：真实MMDUtility产品回归9/9通过。",
+        "原版相机20次启停，句柄188→188。",
+        "本轮源码diff --check通过；产品测试副本与正式Release哈希一致。"
+      ],
+      "旧假设纠正": "独立Windows钩子探针显示SendMessage触发WH_CALLWNDPROC，posted message的DispatchMessage不触发。此前posted private message应调用CWP的测试假设错误，已同步修正实现及断言；异步消息的GetMsgProc和窗口结果回调保持原有路径。",
+      "参考": "https://learn.microsoft.com/en-us/windows/win32/winmsg/callwndproc",
+      "未完成": [
+        "ABI4的CWP、工厂/启动/停止/设备回调期间的完整观察语义仍未完成。",
+        "非主窗口可返回结果的WndProc、真实物理输入链、全量固定地址视图、通用受控写回和完整D3D接口保持原目标继续推进。"
+      ],
+      "部署": "更新build/modern/Release/MikuMikuStudio.exe，SHA256 4722dbdee50fd1087a716ed83104841b5704af26d2357ddef6aec4ad8bd5dcea；未覆盖Desktop安装或既有AINakawari补丁包。"
+    },
+    {
+      "日期": "2026-11-17",
+      "目标状态": "进行中",
+      "ABI4通用生命周期与UI": [
+        "新增显式window_observer_v4配置；支持匹配的单对象及数组工厂和析构导出。",
+        "复用ABI3的生命周期、标题查询、窗口/CWP/消息过滤/队列/输入入口与嵌套回收；专用相机保持独立适配。"
+      ],
+      "验证": [
+        "ABI4全量：build/mmdfacade-callbacks-yca9oocp/summary.json，225/225通过。",
+        "ABI3重点回归：build/mmdfacade-callbacks-wm_cni5_/summary.json，63/63通过。",
+        "真实MMDUtility：build/mmdfacade-product-bslpk9kr/summary.json，9/9通过。",
+        "原版相机20轮启停通过，句柄188→188；legacy_observer_export_preflight通过。",
+        "契约审计6项测试与相关源码diff --check通过。"
+      ],
+      "未完成": [
+        "D3DX扩展回调仅保留声明，宿主未分派；完整D3D及固定地址内存读写仍未完成。",
+        "未测试实际第三方通用ABI4插件；鼠标/键盘测试未覆盖真实硬件输入链。",
+        "通用ABI4目前仍需显式配置，未知旧插件不因ABI版本而自动放行。"
+      ],
+      "产物": {
+        "路径": "build/modern/Release/MikuMikuStudio.exe",
+        "sha256": "9abf2272580352f62fb75e8dc85cfba1a81333856f9239d7a8d94106b73ef52f",
+        "备注": "产品测试副本与正式Release哈希一致；未更新Desktop安装或冻结的AINakawari补丁包。"
+      }
+    },
+    {
+      "日期": "2026-11-17",
+      "目标状态": "进行中",
+      "D3DX文件编译回调": [
+        "在MME文件编译/缓存外层接入ABI4前后回调，修改后的参数用于编译；skipConstants非空时解析原编译器DLL的ExW。",
+        "作用域覆盖前置、实际编译和后置，延迟卸载保证DLL内参数字符串存活；恢复异常调用的参数引用和结果，保留底层LastError。"
+      ],
+      "验证": [
+        "tests/plugins/run_mmdfacade_callbacks.py --effects：build/mmdfacade-callbacks-n6w1fkrw/summary.json，54/54通过；九个引用参数、HRESULT修改、前后异常/停止、数组顺序和DLL参数存活期。真实D3DX43生成可用Effect；原生文件编译器计数确认第二次缓存命中仍执行前后回调，非空skipConstants走同一DLL的ExW。",
+        "build/mmdfacade-callbacks-uj6f63gb/summary.json：ABI4生命周期/UI重点回归36/36。",
+        "真实StageNoRay.pmm：6模型、182 morph、1721 ranges；344骨关键帧写入345、撤销344、重做345，保存并重开345，位置[1.25,0,0]。产物ainakawari-roundtrip-28640.pmm。",
+        "契约审计6项通过；相关源码diff --check通过。"
+      ],
+      "验证修正": "初次编译计数断言错误地监视D3DXCreateEffectFromFileW，失败记录保留在build/mmdfacade-callbacks-pxf9grjr；核对缓存源码后改为实际D3DXCreateEffectCompilerFromFileW，完整54组通过。",
+      "未完成": [
+        "第三方直接导入/动态解析的D3DX入口、HookEffect系列导出和原版完整时序尚未实现/验证。",
+        "实际MMEffect渲染加载通用ABI4插件尚未验收；真实编译测试使用共享生产编译体。",
+        "完整内存读写、全部D3D回调以及整个头文件适配继续推进。"
+      ],
+      "产物": {
+        "路径": "build/modern/Release/MikuMikuStudio.exe",
+        "sha256": "76519e6462b393e54cfb6bfafdbe44544426c8bd8987563e8b6d3295ea6e607e",
+        "备注": "未更新Desktop安装或冻结的AINakawari补丁包。"
+      }
+    },
+    {
+      "日期": "2026-11-17",
+      "目标状态": "进行中",
+      "D3DX直接入口": [
+        "对启动阶段已加载D3DX的W/ExW导出安装版本独立跳板；工厂及start完成后重扫新加载的编译器。",
+        "编译body深度避免MME缓存包装与W→ExW转发重复派发；前后回调中独立编译仍可重入。",
+        "编译器模块及跳板保留到进程退出，避免另一线程编译中移除跳板；停止后原样转发。"
+      ],
+      "验证": [
+        "tests/plugins/run_mmdfacade_callbacks.py --effects：build/mmdfacade-callbacks-v1eh4n4a/summary.json，54/54通过；真实D3DX32/43同时加载，静态W/ExW导入、预先取得的函数指针、独立嵌套编译、缓存路径去重、直接回调内停止、非宿主线程及停止后转发。",
+        "tests/plugins/run_legacy_effect_product.py：build/legacy-effect-product-0jcx5y34/summary.json，真实MME+StageNoRay.pmm加载观察ABI4插件，58个前置及58个后置回调，全部编译成功且正确配对；写入344→345、撤销344、重做345、保存重开345，位置[1.25,0,0]。",
+        "build/mmdfacade-callbacks-pbq3w2k7/summary.json：生命周期/UI重点36/36通过。"
+      ],
+      "未完成": [
+        "启动后动态加载的新编译器尚未自动覆盖；编译器内部include/消息泵发起的独立编译需要进一步区分。",
+        "非宿主线程当前只转发，启动/停止/设备回调阶段完整语义、真实第三方ABI4与原版时序尚未完成。",
+        "HookEffect系列、完整D3D及固定地址内存读写继续保持原目标。"
+      ],
+      "产物": {
+        "路径": "build/modern/Release/MikuMikuStudio.exe",
+        "sha256": "238c12bfde8524024e38f5418ba39ab4823114934f1a4ff33351936ff6f2f98b",
+        "备注": "真实MME产品报告记录相同EXE哈希；测试观察插件已从隔离安装移除并随报告归档。未改Desktop安装或冻结补丁包。"
+      }
+    },
+    {
+      "日期": "2026-11-17",
+      "目标状态": "进行中",
+      "Effect重入边界": [
+        "新增EffectCallbackScope，在插件UI回调和ID3DXInclude Open/Close期间临时恢复Effect派发；返回后恢复编译body的内部转发抑制。",
+        "只为实际编译器使用临时include代理，调用者和前后回调保留原始include对象指针；原样传递类型、名称、父数据、结果数据及HRESULT。"
+      ],
+      "验证": [
+        "build/mmdfacade-callbacks-cz0cs6dm/summary.json：54/54通过，32/43跨编译器include嵌套、三种编译入口、失败Open恢复和编译器入口注入窗口消息后独立编译。",
+        "build/mmdfacade-callbacks-agu9q2iy/summary.json：ABI4重点36/36；build/mmdfacade-callbacks-92re5als/summary.json：ABI3重点36/36。",
+        "build/legacy-effect-product-okz9sjd5/summary.json：真实MME+StageNoRay.pmm，58对回调且全部编译成功；骨关键帧344→345、撤销344、重做345、保存并重开345，位置[1.25,0,0]，产物ainakawari-roundtrip-52440.pmm。"
+      ],
+      "失败与界限": [
+        "最初夹具假设include只打开子文件且父指针等于自身主文件缓冲区，实测/接口约定均不支持；已改为处理主文件及子文件，按实际Open/Close次数验证。",
+        "同一D3DX43子include内再次调用D3DX43导致0xC0000005；build/native-include-baseline-f4ac8db4/summary.json在不启动宿主、不安装Hook的独立native-include进程复现。内部根因尚未进一步定位，保留失败证据，不计入通过。",
+        "回归套件使用D3DX32/43互为内外编译器验证宿主重入派发，不自动替换插件要求的编译器版本。"
+      ],
+      "接口参考": {
+        "链接": "https://learn.microsoft.com/en-us/windows/win32/direct3d9/id3dxinclude--open",
+        "结论": "父数据指针可以为空；返回缓冲区需保持到Close。代理不推断父缓冲区地址、不接管数据所有权。"
+      },
+      "未完成": [
+        "同编译器原生递归异常、其他异步/生命周期阶段重入、启动后新加载编译器和HookEffect系列仍需处理。",
+        "完整D3D和固定地址内存读写继续保持原目标，未声明整个头文件适配完成。"
+      ],
+      "产物": {
+        "路径": "build/modern/Release/MikuMikuStudio.exe",
+        "sha256": "082d9e0ccca51c0dcc9fc596c7d17f69b62bf08dc8f20435c048d8ddcdfaab4c",
+        "备注": "与真实产品测试报告哈希一致；测试观察插件已移除，未改Desktop或冻结补丁包。"
+      }
+    },
+    {
+      "日期": "2026-11-17",
+      "目标状态": "进行中",
+      "HookEffect原版契约": [
+        "新增独立进程探针，按参考头全部 79 个入口检查原版 DLL；79/79 通过。",
+        "纠正清单的逐实例描述：原版修改共享虚表，重复替换及另一张虚表都返回每入口首次保存地址。"
+      ],
+      "验证": [
+        "build/legacy-memory-contract/original-effect-hook-contract-protection-20261117/summary.json；全部槽位、副作用范围、空 replacement、映像页保护和原文件未变化。"
+      ],
+      "边界": [
+        "原版对照结果不计为 MMS 实现；79 项仍为未实现。",
+        "真实 Effect 调用、多个 D3DX 版本、Hook 内停止和并发卸载仍待处理。"
+      ],
+      "记录": "docs/abi/reference-effect-hook-contract.json"
+    },
+    {
+      "日期": "2026-11-17",
+      "目标状态": "进行中",
+      "HookEffect实现": [
+        "新增79个兼容导出、共享虚表派发、首次原函数返回和插件所有权；停止/异常先恢复虚表，待在途调用退出后销毁。",
+        "正常已确认关闭等待工作线程Hook返回后完成，防止设备和插件过早释放。"
+      ],
+      "验证": [
+        "两个CTest通过，79个参考头签名实际链接和调用；修饰名与原版逐项相同。",
+        "Effect 54/54：build/mmdfacade-callbacks-nzvwfijt/summary.json；ABI4重点54/54：wldwyibh；ABI3重点54/54：pu4dn_86。",
+        "真实MME：build/legacy-effect-product-b1s7r37o/summary.json，58对编译回调和236次GetDesc Hook，关键帧344→345/undo344/redo345/保存重开345。"
+      ],
+      "未完成": [
+        "79项更新为部分实现；自定义堆虚表/JIT回调、未登记依赖和DllMain、混合Hook、跨版本及真实其余方法语义等仍待处理。",
+        "全部D3D及完整固定地址内存读写等原目标不变。"
+      ],
+      "记录": "docs/abi/effect-hook-implementation.json",
+      "产物": {
+        "宿主": "build/modern/Release/MikuMikuStudio.exe",
+        "宿主SHA256": "e14af74a7a1c8e3af432b9fcef959d520b4811bc1f9523fa03d6368a81a94c81",
+        "提供程序": "build/modern/Release/PLUGINS/LEGACY/MMDPlugin.dll",
+        "提供程序SHA256": "ab2b7d9b8216ea62d79785c2b93de6c3625962b7ef678986a654019bd3602cad",
+        "说明": "使用关闭节点复用的 MSBuild 直接完成编译和链接。只更新工作区 Release 和隔离测试夹具；Desktop 安装及冻结 AINakawari 补丁包未更改。"
+      }
+    },
+    {
+      "日期": "2026-11-17",
+      "目标状态": "进行中",
+      "跨插件Hook修复": [
+        "旧代码只计入安装插件，新增回归复现回调代码所属插件可过早退役；已同时记录两方并在任一方停止时撤销入口、等待在途调用。",
+        "补充两种停止顺序、跨插件异常、退役后重装拒绝，以及reset.dll安装observer.dll回调的实际加载包验证。"
+      ],
+      "真实方法扩展": [
+        "HookEffectQueryInterface",
+        "HookEffectAddRef",
+        "HookEffectRelease",
+        "HookEffectGetDesc",
+        "HookEffectGetParameterByName",
+        "HookEffectGetTechniqueByName",
+        "HookEffectSetFloat",
+        "HookEffectGetFloat",
+        "HookEffectGetPool",
+        "HookEffectSetTechnique",
+        "HookEffectBegin",
+        "HookEffectBeginPass",
+        "HookEffectCommitChanges",
+        "HookEffectEndPass",
+        "HookEffectEnd",
+        "HookEffectGetDevice",
+        "HookEffectOnLostDevice",
+        "HookEffectOnResetDevice",
+        "HookEffectBeginParameterBlock",
+        "HookEffectEndParameterBlock",
+        "HookEffectApplyParameterBlock",
+        "HookEffectDeleteParameterBlock",
+        "HookEffectCloneEffect",
+        "HookEffectSetRawValue"
+      ],
+      "验证": [
+        "build/legacy-memory-contract/mms-effect-owner-20261117/summary.json：两个CTest通过；24个重点方法在D3DX32/43实测，含CloneEffect、最终Release、参数块和真实Reset。",
+        "build/mmdfacade-callbacks-2mwo_8ye/summary.json：54/54，六种方法Hook生命周期场景。",
+        "build/legacy-effect-product-bmsvbnhz/summary.json：58对编译回调、236次GetDesc，关键帧344→345/撤销344/重做345/保存重开345。"
+      ],
+      "未完成": [
+        "79项仍为部分实现；未穷尽其余真实方法、堆虚表/JIT、动态依赖/DllMain、混合Hook和异常关闭等边界。",
+        "全部D3D回调及完整固定地址内存读写等原始目标继续推进。"
+      ],
+      "产物": {
+        "提供程序SHA256": "15af394b476d11bdd907ae7606f3c9297a6aa56468eb8aabb5a64bda72de7069",
+        "实测宿主SHA256": "2e2840bddae83b10c5f5db19ca66c725a257dabdee9241a563ff4734f69c6055"
+      }
+    },
+    {
+      "日期": "2026-11-17",
+      "目标状态": "进行中",
+      "重复替换修复": [
+        "新增回归复现过期回调在依赖方退出后复活，以及旧DLL引用持续保留。",
+        "每安装者/槽位仅登记最新替换；旧调用帧继续持有所有权至返回，过期模块引用在锁外释放。"
+      ],
+      "验证": [
+        "build/legacy-memory-contract/mms-effect-supersession-20261117/summary.json",
+        "两个CTest及54项Effect矩阵通过；实际双插件旧回调执行中替换后停止仍安全。",
+        "build/legacy-effect-product-gappme0t/summary.json：58对编译回调、236次GetDesc；344→345/撤销344/重做345/保存重开345。"
+      ],
+      "未完成": [
+        "79项仍为部分实现；loader lock/卸载重入、其余真实方法、堆虚表/JIT及异常恢复等边界继续处理。",
+        "完整D3D回调、固定地址内存读写及原目标其余项目继续保持。"
+      ],
+      "提供程序SHA256": "b70c66f678bf263a91bac1bd264997883e03eeb307f17549559b0f030b05685d"
+    },
+    {
+      "日期": "2026-11-17",
+      "目标状态": "进行中",
+      "加载器锁修复": [
+        "模块查询和保留移出注册表锁，登记前复查首次槽快照。",
+        "旧实现有界探针超时，修复后五个探针及真实DLL卸载回调查询通过。"
+      ],
+      "验证": [
+        "build/legacy-memory-contract/mms-effect-loader-lock-20261117/summary.json",
+        "build/mmdfacade-callbacks-l_2xki3f/summary.json",
+        "build/legacy-effect-product-8ufhiakh/summary.json"
+      ],
+      "未完成": [
+        "79项仍为部分实现；任意第三方DllMain、其余真实方法、堆虚表/JIT及异常关闭未完整覆盖。",
+        "完整头文件目标继续进行；实测EXE与随后变化的Release EXE分别记录。"
+      ],
+      "产物SHA256": {
+        "testedExe": "431e3654302b9182e1476e45c45e68e3f732ea48744cd11ae2af2d56c6c96868",
+        "provider": "43c6e26cda798cad5b2a33e53864f86c56f8fc888ceba8d2560f35a4ef916558",
+        "observedCurrentExe": "021f07338e841f785792a4da00ef223ceffef8c2530ce86b0e06b89942a75dba"
+      }
+    },
+    {
+      "日期": "2026-11-17",
+      "目标状态": "进行中",
+      "设备重置继承回调修复": [
+        "ABI3/4继承的Reset/PostReset以及数组各对象不再遗漏。",
+        "停止请求后不再派发后续插件回调，当前帧返回后才销毁对象和卸载。",
+        "回调异常退役整个包，其余健康包继续；设备Reset仍执行一次，返回真实HRESULT。"
+      ],
+      "验证": [
+        "build/legacy-memory-contract/mms-device-reset-20261117/summary.json",
+        "build/mmdfacade-callbacks-dkz3mpgq/summary.json",
+        "build/mmdfacade-callbacks-_sss0142/summary.json",
+        "build/mmdfacade-callbacks-zb3f7aln/summary.json",
+        "build/legacy-effect-product-s2tpk6k9/summary.json"
+      ],
+      "未完成": [
+        "ABI1 create1/destroy1尚未接入；不能以继承槽位派发代替ABI1完整加载。",
+        "当前覆盖已准入包经宿主ResetDevice入口的调用；插件自行直接Reset、其他D3D接口和任意未知第三方插件尚未完整适配。",
+        "PostReset向每个对象提供原始HRESULT副本；修改不向其他对象或宿主传播，完整原版共享结果语义仍需对照。",
+        "真实D3D9重置覆盖ABI2与单对象ABI3/4，数组的失败/停止/顺序使用可控设备探针；未穷尽设备丢失及重建分支。"
+      ],
+      "宿主SHA256": "6f8e04b802ac24c5fd2ba60f4b64b12fd0e9c9b2f08d427518445c5f69131c63"
+    },
+    {
+      "日期": "2026-11-17",
+      "目标状态": "进行中",
+      "ABI1工厂接入": [
+        "PE检查和工厂选择接入create1/destroy1；version必须返回1。",
+        "ABI1只调用继承的Reset，不访问ABI2 PostReset或ABI3生命周期/UI槽。",
+        "ABI1夹具直接使用D:/MMD-Next/refs/mmd_plugin.h；实际导出没有create2/3/4或destroy2/3/4。"
+      ],
+      "验证": [
+        "build/legacy-memory-contract/mms-abi1-factory-20261117/summary.json",
+        "build/mmdfacade-callbacks-dtq_pgvv/summary.json",
+        "build/mmdfacade-callbacks-s5oyg7en/summary.json",
+        "build/mmdfacade-callbacks-e2n_6kb9/summary.json",
+        "build/mmdfacade-callbacks-yzc_b71d/summary.json",
+        "build/legacy-effect-product-vl7ulc19/summary.json"
+      ],
+      "未完成": [
+        "ABI1当前通过device_reset_v1显式配置加载；未知旧插件免配置发现尚未实现。",
+        "除Reset外的完整119项D3D前置回调及完整内存契约仍未实现，不能将工厂成功视为ABI1整体兼容。",
+        "ABI1夹具直接编译参考头；尚未取得独立真实第三方ABI1插件作为整体行为证据。",
+        "工厂抛异常/返回空值、版本错误、回调异常/停止、一次销毁与重复启动已覆盖；任意插件销毁异常及线程/外部资源关系仍须逐项验证。"
+      ],
+      "实测宿主SHA256": "25572a442a283575f6e269baf820f7371dac1b1ccfd57d9506c268102005e1cb"
+    },
+    {
+      "日期": "2026-11-17",
+      "目标状态": "进行中",
+      "通用场景及绘制回调": [
+        "通用派发BeginScene/EndScene/DrawIndexedPrimitive，ABI1前置及ABI2+后置覆盖各对象。",
+        "跨完整设备调用保留插件对象与代码；回调异常和停止撤销后续派发，在设备调用结束后销毁。",
+        "插件回调自身触发设备调用时直接转发，避免递归通知；保留Effekseer在MME选好状态后的原生材质绘制观察点。"
+      ],
+      "验证": [
+        "build/legacy-memory-contract/mms-render-callbacks-20261117/summary.json",
+        "build/mmdfacade-callbacks-pg_0sbqc/summary.json",
+        "build/mmdfacade-callbacks-rczkjmls/summary.json",
+        "build/mmdfacade-callbacks-6yn5fxan/summary.json",
+        "build/mmdfacade-functional-onnd59hr/summary.json",
+        "build/mmdfacade-functional-nmt7utcr/summary.json",
+        "build/legacy-effect-product-dl9mhult/summary.json"
+      ],
+      "未完成": [
+        "当前新增三个宿主入口及其后置回调；其余D3D方法、插件直接调用设备、MME内部设备调用和非宿主线程未接入通用派发。",
+        "ABI1不派发后置回调。后置HRESULT按对象提供真实结果副本，修改不改变宿主结果；原版结果共享语义仍须对照。",
+        "普通插件的索引绘制围绕宿主/MME包装调用；Effekseer仍只在原生材质绘制观察点执行前置通知，尚无等价的原生后置绘制通知。",
+        "原生D3D12绕过D3D9的绘制路径仍可能不触发普通插件D3D9回调；本轮DX12实测为dx12mmepatch启用的共享D3D9On12路径。",
+        "真实设备验证BeginScene/EndScene和实际Effekseer绘制；普通插件索引绘制参数、返回值和异常以可控设备验证，未据此宣称全部绘制行为兼容。"
+      ],
+      "实测宿主SHA256": "0536791c5ccad28f60bd56cd2bf30fe389954598a8e69c1e84d63e300d6ca32e"
+    },
+    {
+      "日期": "2026-11-17",
+      "目标状态": "进行中",
+      "通用设备类型派发及清屏呈现": [
+        "新增主场景 Clear 前后回调；接入全屏、主窗/浮动窗、录制预览、烘焙预览及帧呈现恢复的宿主 Present 调用。",
+        "ABI1只派发前置；ABI2及以上各对象接收前后通知。",
+        "扩展设备探针验证矩形/窗口/dirty region指针、Clear深度及标志，保持真实HRESULT；覆盖前后异常、停止、数组退役和native操作期间停止。",
+        "真实D3D9设备执行Clear/Present并验证继承回调次数和ABI1边界。"
+      ],
+      "验证": [
+        "build/legacy-memory-contract/mms-device-dispatch-20261117/summary.json",
+        "build/legacy-memory-contract/mms-present-clear-20261117/summary.json",
+        "build/mmdfacade-callbacks-yd3n99so/summary.json",
+        "build/mmdfacade-callbacks-e5n12_f1/summary.json",
+        "build/mmdfacade-functional-4ted2ali/summary.json",
+        "build/mmdfacade-functional-hytktqyg/summary.json",
+        "build/legacy-effect-product-clt1k4_7/summary.json",
+        "build/mmdfacade-callbacks-d5fz67na/summary.json"
+      ],
+      "未完成": [
+        "实际接入 Reset、BeginScene、EndScene、DrawIndexedPrimitive、Clear、Present 六类宿主入口；其余113类方法尚未接入真实宿主路径。",
+        "Clear目前接入主场景；离屏渲染、阴影、抗锯齿等其他直接Clear及插件/MME内部直接设备调用仍可能绕过。",
+        "原生D3D12绕过D3D9的路径、非宿主线程、所有COM输出资源和最终设备Release语义尚未覆盖。",
+        "后置结果为每对象原始结果副本，原版共享结果语义仍需对照；Effekseer索引绘制仍为专用原生前置观察点。",
+        "未知旧插件免plugin.json和免逐插件哈希登记尚未完成；完整内存契约、受控写回和所有第三方插件兼容仍不能标记完成。"
+      ],
+      "实测宿主SHA256": "99e30352a734f713c48fab9293acafda9d4428d3ac7e0331be5c8841e01c522f",
+      "矩阵通过用例": 126
+    },
+    {
+      "日期": "2026-11-17",
+      "目标状态": "进行中",
+      "内置MMHack统一设备派发": [
+        "内置MMHack的全部119个IDirect3DDevice9方法统一进入宿主类型派发；既有MME路由和资源包装操作作为调用主体保留。",
+        "新增可选MMSLegacyMmdDispatchDeviceV1宿主入口，无入口时直接执行原包装逻辑；无需插件JSON或单个插件调用点配置来启用这一设备桥。",
+        "已有六类宿主入口到MMHack的嵌套调用不重复通知；Reset继续执行真正的包装重置主体，插件回调发起的递归Reset仍受既有保护。",
+        "类型桥支持SDK直接调用和带自定义主体的包装调用；119项/238个回调的参数、返回类型、拒绝和空设备检查通过。",
+        "MMHack COM测试在无桥/有桥两种模式验证相同资源身份、引用数、清理顺序、最后Release及裸接口存续；有桥模式精确11次设备入口、3次Release。",
+        "真实StageNoRay工程验证新增视口/渲染状态前后回调，并保留AINakawari写回、撤销重做和保存重开的完整既有流程。"
+      ],
+      "验证": [
+        "build/legacy-memory-contract/mms-wrapper-dispatch-20261117/summary.json",
+        "build/mmdfacade-callbacks-zr7dx7xc/summary.json",
+        "build/mmdfacade-functional-4dnch3dl/summary.json",
+        "build/mmdfacade-functional-gdpvz4hd/summary.json",
+        "build/legacy-effect-product-019naz2z/summary.json"
+      ],
+      "未完成": [
+        "此接入点限内置MMHack的包装设备；不经过此设备的原版MMHack、裸设备接口、MME/D3DX内部对底层设备的直接调用尚未统一通知。",
+        "非宿主线程的thread_local宿主为空，直接转发；未声称跨线程回调兼容。",
+        "119个方法的类型桥测试不等于119种真实设备行为已验证。实际包装回归重点覆盖COM资源身份/引用计数、视口/渲染状态、重置及Effekseer绘制，其他资源内容/错误分支仍须逐项验证。",
+        "后置返回值仍按对象复制；原版共享结果可变语义、所有设备销毁/丢失分支以及Effekseer专用原生后置绘制通知尚未补齐。",
+        "完整头文件内存映射、受控写回和未知旧插件免清单/免哈希登记仍未完成，不能据此宣布完整ABI兼容。"
+      ],
+      "产物SHA256": {
+        "exe": "d10481fe159bb45d32a91309c3134e7d86b78ab414f467a6adc2fd9eabc156de",
+        "MMHack": "0862b9241e362142f1de23facd78f4d2c972edddc11933652b77fb9cf945cb18",
+        "provider": "43c6e26cda798cad5b2a33e53864f86c56f8fc888ceba8d2560f35a4ef916558"
+      }
+    },
+    {
+      "日期": "2026-11-17",
+      "目标状态": "进行中",
+      "通用旧插件免清单": [
+        "普通PLUGINS子目录和LEGACY目录均按标准version/create/destroy直接导出识别旧插件，不再要求未知DLL登记哈希或附带plugin.json。",
+        "发现阶段仅做PE静态检查；加载时调用version()选择ABI1–4，校验对应单对象/数组工厂和销毁入口，拒绝缺失配对或不支持版本。",
+        "通用包自动枚举相邻非系统DLL依赖；MMDPlugin.dll仍由宿主提供。宿主导入重定向后的依赖路径保留原包边界。",
+        "文件摘要保留为检查到加载间的一致性指纹，不是第三方准入白名单。按DLL文件名生成稳定ID，版本更新/移动目录不要求改配置；重复身份仍拒绝加载。",
+        "显式清单仍优先，错误清单不被自动发现绕过；发现缓存升级到schema3，使旧的拒绝记录重新检查。",
+        "已知MME/Effekseer/原版相机继续使用专用适配；通用ABI4自动启用现有UI及Effect/设备回调路径。"
+      ],
+      "验证": [
+        "build/legacy-memory-contract/mms-manifestless-legacy-20261117/summary.json",
+        "build/legacy-manifestless-99xw53iv/summary.json",
+        "build/mmdfacade-callbacks-5asyllq3/summary.json",
+        "build/legacy-effect-product-pzhabbw5/summary.json"
+      ],
+      "未完成": [
+        "本轮证明标准ABI1–4旧插件可以免包清单进入现有兼容层，不证明任意旧插件的业务功能或完整固定内存契约已经兼容。",
+        "自动依赖目前覆盖相邻PE导入；任意运行时LoadLibrary、任意子目录探测及私有依赖自身导入MikuMikuDance.exe的改写仍未完整覆盖。",
+        "入口导出需为直接导出，转发工厂/转发version尚不属于已验证自动入口。",
+        "完整原生内存布局、受控写回、裸设备/非宿主线程回调和非标准插件接口仍待补齐；未知MME版本仍需专门适配。"
+      ],
+      "实测宿主SHA256": "aa90296f7dea3c15e6d1392c0bc616a99740f6b39ce4cf15d45b57133ea2d321"
+    },
+    {
+      "日期": "2026-11-17",
+      "主题": "主数据全局标量与独立场景灯光快照",
+      "实现": [
+        "增加48个标量目的偏移映射，相机位置逐分量转换，布尔字节规范化；不复制原始宿主块。",
+        "外部快照从MMDApp::SceneLight复制完整104字节灯光，避免读取x64宿主已弃用的块内填充。",
+        "51个相关声明更新为部分实现；通用原生getter生命周期和受控写回仍未接入。"
+      ],
+      "验证": [
+        "legacy_root_memory以真实参考头校验全部目的偏移、类型及灯光布局，四种布尔源字节读回、源释放和双向隔离通过。",
+        "6项内存/布局/绑定CTest通过。",
+        "无清单ABI4真实PMM回归通过：58对编译回调、236次Effect方法回调、4个设备阶段各一次；AINakawari骨骼键344→345→撤销344→重做345→保存重开345。",
+        "覆盖清单工具6项测试见归档audit-test.log。"
+      ],
+      "证据": "build/legacy-memory-contract/mms-root-scalars-20261117/summary.json",
+      "产物": "build/modern/Release/MikuMikuStudio.exe",
+      "EXE_SHA256": "4f18d9aa7f59ffca31d41246f43966c432ed993a8b8a29e208c1f3d7f1e288dc",
+      "限制": [
+        "源值与参考头映射由独立测试校验；真实PMM仅证明原有功能回归，没有声称所有新增字段均已被真实旧插件验证。",
+        "当前是不可变隔离快照，不能替代原生插件可写主数据、撤销重做同步及生命周期接入。",
+        "完整目标保持进行中，AINakawari v1.1冻结补丁包保持不变。"
+      ]
+    },
+    {
+      "日期": "2026-11-17",
+      "主题": "配件对象读取链与CPU资源所有权",
+      "实现": [
+        "补齐255槽对象表及内置配件引用，深拷贝配件字段、材质、贴图类型及路径；别名保留同一快照指针。",
+        "列表映射、滚动、选中槽与最大帧随快照发布；布尔字节规范化，材质数量和必需数组校验。",
+        "32个声明更新：31项部分实现，mesh明确未实现；贴图路径长度注释差异保留为待核实。"
+      ],
+      "验证": [
+        "5项内存/布局CTest通过，配件专项以独立参考头核对24个配件字段和7个主数据字段。",
+        "两种快照模式均验证槽254、空洞、别名、源释放、写入隔离、CPU数组范围与坏计数拒绝。",
+        "StageNoRay.pmm实际读回11个配件；58对编译回调、236次Effect方法回调及4个设备阶段通过。",
+        "AINakawari写入344→345、撤销344、重做345及保存重开345通过。"
+      ],
+      "证据": "build/legacy-memory-contract/mms-accessory-memory-20261117/summary.json",
+      "EXE_SHA256": "5b6c7c6d948d907958fb4254d435bf5c6ad2736c2a0764231f69d523ae95a962",
+      "限制": [
+        "未暴露宿主ID3DXMesh，尚无配件网格COM桥。",
+        "纹理路径保留宿主两条UTF-16[512]，参考头void*注释[256]差异未解决。",
+        "通用原生getter生命周期和写回事务仍未接入；已有相机专用写回也尚未加入共同历史。",
+        "完整目标继续进行，未将快照读取或单工程回归当作完整头文件兼容。"
+      ]
+    },
+    {
+      "日期": "2026-11-17",
+      "主题": "固定地址getter按需取数与在途所有权",
+      "实现": [
+        "增加SetResolver：只在主线程识别出的getter调用时解析，持有返回主数据及嵌套分配的shared_ptr所有权。",
+        "解析器、旧根对象和捕获上下文均在全局注册锁外释放；重入同一绑定返回空，不阻塞其他绑定。",
+        "发布代数拒绝取数中替换后的旧结果；取数或析构触发卸载时保留空指针槽和模块，调用排空后显式重试。",
+        "锚点写入后页保护失败会清空候选指针，避免暴露随后释放的数据。"
+      ],
+      "验证": [
+        "真实参考头/O2和/Od测试通过，涵盖lazy、所有权、线程、重入、异常、替换及两条延迟卸载路径。",
+        "12组原版FirstPersonCamera免清单回归通过，每组20次启停；插件原始及缓存字节未变。",
+        "重建正式Release，未替换冻结的AINakawari补丁包。"
+      ],
+      "证据": "build/legacy-memory-contract/mms-getter-resolver-20261117/summary.json",
+      "EXE_SHA256": "618cdb6a1d7e9706028705d9bd2199a1b4d60cf1540effb570ae408e6ea85947",
+      "限制": [
+        "按需接口尚未用于通用插件的完整主数据同步和写回。",
+        "稳定根指针/子指针、场景替换及共同历史写回事务仍未完成。",
+        "本轮是取数入口生命周期基础，不是全部头文件兼容验收。"
+      ]
+    },
+    {
+      "日期": "2026-11-17",
+      "范围": "持久场景视图与真实getter夹具连接",
+      "实现": [
+        "根据源分配身份保留私有视图，显式重定位已知指针字段；关键帧预留容量内增长保持地址，收缩清零旧槽。",
+        "刷新前检查私有写入和指针篡改；拒绝过期、异主数据、异能力或同址容量扩大；明确丢弃只恢复私有副本。"
+      ],
+      "验证": [
+        "6项内存CTest通过，含/O2和/Od真实参考头getter。",
+        "免清单真实PMM回归通过：58对编译回调、236个Effect回调、4个设备阶段及配件内存。"
+      ],
+      "证据": "build\\legacy-memory-contract\\mms-retained-scene-view-20261117\\summary.json",
+      "EXE_SHA256": "d0a5fd5aa235d0d84a5bb3aba0966f9eedc537f0a25010bf4de9a61fd4372e33",
+      "限制": [
+        "持久视图和真实参考头getter只在夹具连接，尚未接入通用插件宿主生命周期。",
+        "私有写入只检测和显式丢弃，受控宿主事务、撤销重做及保存写回尚未完成。",
+        "同代同来源仅在预留容量内保持子指针；原址容量扩大拒绝刷新，换代会退役子指针。",
+        "内存预算和零填充策略尚未进行性能验收；现有未实现字段及编译形态限制保持。"
+      ]
+    },
+    {
+      "日期": "2026-11-18",
+      "范围": "私有场景修改的冻结记录与发布代次校验",
+      "实现": [
+        "捕获改动块的独立前后镜像、差异区间、来源身份和ABI存储类型，不跟随可变指针。",
+        "分类已登记指针变化，包含原为空及自由关键帧槽；载荷预算失败不清除修改。",
+        "校验覆盖当前全部私有存储；刷新或丢弃推进代次，旧准备记录失效。"
+      ],
+      "验证": [
+        "6项内存CTest及6项审计单元测试通过。",
+        "真实参考头/O2和/Od验证写入捕获；混合字段、非法指针、池尾、预算及跨实例/线程覆盖。",
+        "真实PMM回归首轮界面文字读取200ms超时；原条件复跑通过，保留两轮证据。",
+        "复跑58对编译回调、236个Effect回调、4个设备阶段及11个配件读取通过；AIN关键帧344→345、撤销344、重做345、保存重开345。"
+      ],
+      "证据": "build\\legacy-memory-contract\\mms-scene-edit-capture-20261118\\summary.json",
+      "EXE_SHA256": "4757eab43616a08babec92764fa11abe8fbf03d0896b12e8c874faa3be6fe593",
+      "限制": [
+        "仅冻结私有视图字节，不代表允许写回；字段语义、原生布局转换、宿主身份和值校验及事务历史仍待接入。",
+        "IsCurrent只验证私有视图及发布代次；未经再次调用的原始写后恢复同值无法检测，验证到发布须排除外部回调。",
+        "已登记指针槽可识别空指针和池尾变化；未登记字段仍需显式字段策略，不宣称全部字段已经支持。",
+        "512 MiB临时预算覆盖镜像和记录载荷，不含分配器管理开销；尚未进行性能验收。",
+        "现有AINakawari写回回归不能证明通用原生内存写回；完整头文件目标继续进行。"
+      ]
+    },
+    {
+      "日期": "2026-11-18",
+      "范围": "相机标量写回接入迁移模式共同历史",
+      "实现": [
+        "七个相机位置/旋转/距离字段转换为共同历史差量，未支持字段混入时整次拒绝。",
+        "准备和提交核对私有镜像、宿主值及场景/历史版本；回放继续检查池和挂接，保留无关字段及当前帧。",
+        "新增挂接模型/骨骼只读映射，根标量读回50项；保留记录不持有完整视图镜像。"
+      ],
+      "验证": [
+        "7项内存/历史CTest及6项审计检查通过。",
+        "真实参考头/O2与/Od DLL读写、提交、撤销重做及刷新读回通过。",
+        "发布禁分配、预算/分配失败、绑定代次、父模型及池替换、线程及忙碌状态覆盖。",
+        "真实PMM回归通过：58对编译回调、236个Effect回调、4个设备阶段及11配件；AIN写入/撤销/重做/保存重开通过。"
+      ],
+      "证据": "build\\legacy-memory-contract\\mms-camera-history-20261118\\summary.json",
+      "EXE_SHA256": "a05146f78e013b327e4a6c10aa3ba47deb0800502f175c070732224fb668a1c8",
+      "限制": [
+        "仅七个相机标量的迁移模式共同历史参与者，尚未接入正式旧插件getter生命周期、自动提交和视图协调。",
+        "任何其他字段或分配块改动整次返回不支持，不能据此认为其余头文件写回已完成。",
+        "初始证据要求视图/冻结记录活到候选取得所有权；验证和发布间必须排除外部回调。",
+        "相机挂接对象使用既有RetainedSceneObject生命周期，父模型资源由宿主场景预算负责。",
+        "真实PMM回归验证既有AINakawari路径；新相机事务由真实参考头/O2和/Od DLL夹具及共同历史测试验证。"
+      ]
+    },
+    {
+      "日期": "2026-11-18",
+      "范围": "骨骼姿态及相机多对象原子共同历史事务",
+      "实现": [
+        "新增PlanLegacySceneEdit，支持多个模型局部骨骼位置、整体四元数和显式bone_edited，与相机标量合为一笔事务。",
+        "快照记录原生模型/数组/关键帧池身份；初次比较不可变基线及原生骨骼数据，不跟随插件修改的指针。",
+        "所有候选先准备和预算核对，无分配发布；回放保留无关位置分量与当前帧，不推断编辑标记，不归一化四元数。"
+      ],
+      "验证": [
+        "7项内存/历史CTest及真实参考头/O2、/Od DLL读写与回放通过。",
+        "内存预算、逐处分配故障、源快照与指针篡改、结构/池替换、失效证据、线程、记录策略、无标记数组姿态写回覆盖。",
+        "真实PMM既有回归通过：58对编译回调、236个Effect回调、4个设备阶段、11配件、AIN写入/撤销/重做/保存重开。"
+      ],
+      "证据": "build/legacy-memory-contract/mms-bone-pose-history-20261118/summary.json",
+      "限制": [
+        "只在已有NativePose迁移绑定中验证，正式通用插件getter/自动提交及UI/物理/视图协调尚未接通。",
+        "未知字段或分配块改动整次拒绝；关键帧、材质、几何及其余字段写回仍待实现。",
+        "要求宿主在校验与发布间排除外部回调，模型生命周期必须遵循共同历史RetainedSceneObject所有权。",
+        "真实PMM回归验证既有AIN路径；新骨骼混合事务由真实参考头DLL及共同历史夹具验证。"
+      ]
+    },
+    {
+      "日期": "2026-11-18",
+      "范围": "固定地址getter回调事务协调层",
+      "实现": [
+        "新增LegacySceneSession，使用已有迁移共同历史绑定，首次按需捕获、外层回调前刷新，多个模块和嵌套回调共享一笔事务。",
+        "回调异常/拒绝及源/历史版本变化取消私有修改，退役立即关闭getter并推迟释放至外层回调结束。",
+        "最终候选持有可撤销发布许可，防止共同历史准入检查触发退役后仍提交；已提交历史不依赖插件会话存活。",
+        "区分提交失败和提交后刷新失败，后者保留committed及物理/UI效果并允许下一回调重试刷新；外层决定显式提交/调整策略。"
+      ],
+      "验证": [
+        "7项内存/历史CTest通过，真实参考头/O2与/Od双模块共用视图与嵌套编辑，提交/撤销/重做/工程换代/退役验证。",
+        "覆盖初始与提交后分配失败、取消、无操作保留重做、未包裹缓存指针写入拒绝、重入捕获、异线程、回调中历史及绑定变化、场景恢复/替换及待决事务门禁。",
+        "覆盖三处共同历史准入检查中退役，均无宿主写入；退役后已有历史仍可撤销重做。",
+        "最终提交准入后禁止分配：宿主写入及历史提交仍完成，随后刷新分配失败正确返回已提交状态；退役后可撤销。"
+      ],
+      "证据": "build/legacy-memory-contract/mms-scene-session-20261118/summary.json",
+      "限制": [
+        "协调器目前在真实DLL夹具中接入，正式legacy_mmd_plugin分发器及普通启动共同历史绑定尚未启用。",
+        "UI/物理效果由调用方在End之后发布；不能重复提交已经成功但刷新失败的操作。",
+        "回调中独立原生命令未并入私有内存事务，重入的版本变化拒绝私有写入。",
+        "全几何捕获的实际回调性能、所有插件线程/缓存模式以及剩余字段写回未验证。",
+        "本轮没有重跑真实PMM产品回归；本轮新增协调器尚未接入产品路径。"
+      ]
+    },
+    {
+      "日期": "2026-11-18",
+      "范围": "迁移绑定下的实际旧插件getter与回调事务接线",
+      "实现": [
+        "正式legacy_mmd_plugin分发器建立共享LegacySceneSession，为入口和启动时私有依赖绑定按需getter；缺少普通GetModuleHandleW导入的依赖跳过。",
+        "工厂/启动/窗口/消息/输入/设备/效果文件编译/标题查询统一进入事务边界，取消及停止在最终发布前关闭许可。",
+        "提交后的UI/物理效果延迟到插件调用栈退出；停止和析构的私有写入丢弃，异常退役保留模块/对象/视图避免悬空。"
+      ],
+      "验证": [
+        "14项真实无JSON加载器用例通过：含工厂写入/异常、标题停止、嵌套、缓存指针、代际替换、设备、停止异常和标题提交后的同步UI重入保护。",
+        "ABI3及ABI4各243项、效果回调54项、免清单发现40项回归通过。",
+        "7项内存/历史CTest通过；真实PMM58对编译回调、236个Effect回调、4个设备阶段及11配件读取通过，AIN写入/撤销/重做/保存重开通过。"
+      ],
+      "证据": "build/legacy-memory-contract/mms-scene-dispatch-20261118/summary.json",
+      "EXE_SHA256": "40314428b38672c59f7711310422545e4264cf93c050d6bd049affa9257353e1",
+      "限制": [
+        "普通Initialize仍未启用共同历史绑定，本轮并非默认产品开通全部旧内存读写。",
+        "HookEffect虚表替换回调、晚加载DLL、其他线程、未知getter指令及延迟导入尚未完整覆盖。",
+        "非场景回调参数在写回拒绝时尚未全面回滚；独立重入原生命令未加入私有内存事务。",
+        "完整几何快照的每回调性能尚未验证；除相机标量和骨骼姿态/显式标记外的字段写回未完成。",
+        "原版相机仍走专用路径；真实PMM回归证明现有产品功能保持，新增事务由实际加载器迁移绑定夹具验证。"
+      ]
+    },
+    {
+      "日期": "2026-11-18",
+      "范围": "HookEffect虚表回调接入共享场景事务",
+      "实现": [
+        "provider为注册包设置一次性宿主Begin/End边界，分别保护安装者和代码所有者，在注册表锁外调用并逆序完成。",
+        "主线程HookEffect与窗口嵌套共享LegacySceneSession；调用计数保护场景提交、UI刷新及停止退役。",
+        "临时门禁拒绝转发原生Effect，异常或拒绝写回取消场景修改并延迟卸载，保留已经返回的COM/GPU方法结果。"
+      ],
+      "验证": [
+        "24项实际免JSON加载器场景通过，新增10项含正常/递归/窗口嵌套、异常、未知字段、停止、窗口内停止、异线程、忙碌及UI刷新。",
+        "3项Effect CTest通过：79方法边界、双包逆序与拒绝回退、真实D3DX32/43重点方法及最终Release、加载器锁回归。",
+        "7项内存/历史CTest通过。",
+        "ABI3/ABI4各243项、效果54项、免JSON发现40项回归通过，审计解析6项通过。",
+        "配套EXE/provider真实PMM回归通过：58对编译回调、236个Effect回调、4个设备阶段及11配件；AIN写入/撤销/重做/保存重开通过。"
+      ],
+      "证据": "build/legacy-memory-contract/mms-effect-scene-20261118/summary.json",
+      "限制": [
+        "仅已有迁移共同历史绑定，普通启动仍未启用；未迁移的原生写入不能绕过共同历史直接开放。",
+        "Effect原生操作已经发生的设备/COM/参数副作用不纳入场景回滚，回调返回值保持；并非跨GPU与场景的完整原子事务。",
+        "晚加载DLL、其余getter编译形态、其余字段写回及每回调几何捕获性能仍有缺口。",
+        "真实PMM回归验证现有默认产品行为；新HookEffect场景事务由实际加载器迁移绑定宿主验证。"
+      ],
+      "EXE_SHA256": "706f7944f1b4807727b6b565de817f5467f07db7f4e099894d8333c57d9a54ea",
+      "MMDPlugin_SHA256": "4db1f0cee1bb1fe73de39c39eab62c264b536c0d1b30fd8b3e0e10cfe0630fcc"
+    },
+    {
+      "日期": "2026-11-18",
+      "范围": "表情当前权重参与相机/骨骼混合共同历史",
+      "实现": [
+        "持久视图记录表情数组及池身份，初次校验不可变源镜像和已知指针，拒绝过期或被篡改的输入。",
+        "权重差量与相机及多模型骨骼共同准备；发布不分配内存，撤销重做只更新变动权重并保留未触及值和播放头。",
+        "实际参考头DLL通过opaque morph_data修改权重；工厂、窗口、Effect及嵌套回调共用现有事务。",
+        "共同历史读数刷新加入表情控件，实际Win32验证提交/撤销/重做显示与精确滑块刻度，保留未提交文本。"
+      ],
+      "验证": [
+        "25项免JSON实际加载器场景通过，包含表情的混合提交、异常取消、卸载后撤销重做。",
+        "7项内存/历史CTest通过，新增多模型权重、负/大于1值、载荷指针、无分配发布、预算和逐处分配故障、结构/池替换及过期拒绝。",
+        "真实PMM58对编译回调、236个Effect回调、4个设备阶段和11配件读取通过；AIN写入/撤销/重做/保存重开通过。"
+      ],
+      "证据": "build/legacy-memory-contract/mms-morph-history-20261118/summary.json",
+      "EXE_SHA256": "0550777b67b4abb268fb0987c0ede64a5f3c132cb63104e6fa50cb712863c4b4",
+      "限制": [
+        "表情内部记录不是参考头的完整类型声明；仅采用现有x64宿主恢复记录的0x38权重位置，全部原版消费语义尚未验证。",
+        "普通启动仍未启用共同历史；PMM回归证明既有产品路径，新权重事务通过实际加载器迁移绑定夹具验证。",
+        "表情定义、名称、载荷内容、材质/几何/关键帧及其他字段写回仍拒绝。",
+        "保留记录核验表结构和指针身份，未将所有子载荷的外部原位修改自动纳入版本化。"
+      ]
+    },
+    {
+      "日期": "2026-11-18",
+      "范围": "平行光字段受控写回与共同历史",
+      "实现": [
+        "不可变捕获记录独立灯光对象、工程颜色和灯光池身份；原生/私有值过期整笔拒绝。",
+        "逐float差量发布用户方向与完整平行光字段，Ambient.rgb同步PMM独立颜色；撤销保留原始别名差异和未触及字段。",
+        "灯光与相机/骨骼/表情权重合并原子事务，准备与发布分离；共同历史读数刷新同步设备和控件。"
+      ],
+      "验证": [
+        "26项实际免JSON加载器用例通过；新增light-ui验证参考头DLL、SetLight、文本/精确滑块刻度、撤销重做和未提交文本。",
+        "7项内存/历史CTest通过，含完整平行光float往返、混合编辑、无分配发布、分配故障及过期拒绝；审计解析6项通过。",
+        "真实PMM回归58对编译回调、236个Effect回调、4个设备阶段、11配件读取，以及AIN写入/撤销/重做/保存重开通过。"
+      ],
+      "证据": "build/legacy-memory-contract/mms-light-history-20261118/summary.json",
+      "EXE_SHA256": "390de59ea5f79c5b1470fc4ef30fe6be4cc03906ebc6574fed0473f649ef04f9",
+      "限制": [
+        "普通启动共同历史仍未启用；新事务由迁移绑定实际加载器夹具验证，真实PMM回归只证明既有产品行为。",
+        "只接收参考头约定的type=3平行光；未验证其他灯型或渲染器的等价行为。",
+        "方向光忽略的设备字段只验证存储/回放/设备传递；未宣称新增视觉效果。",
+        "未完成实际第三方插件灯光写回后的PMM保存重开验证；完整头文件目标仍未完成。"
+      ]
+    },
+    {
+      "日期": "2026-11-18",
+      "范围": "普通启动共同历史开放前的时间轴拖动缺口复现",
+      "完成": [
+        "新增可单独运行的timeline-history-gap回归，沿实际免JSON旧插件加载器提交插件修改，再调用生产负帧BeginDrag/Drag/EndDrag并执行共同撤销。",
+        "确认拖动成功但共同历史数量未增加，撤销错误消费前一个插件节点；保留失败输出和可执行夹具。",
+        "源码核查主窗口ui_mousemove仍直接重映射八类非负关键帧记录，负帧仍走独立History(state)；同一拖动需要统一协调两类存储及曲线作者数据。"
+      ],
+      "验证结果": "新增回归失败，缺陷未修复；不得把复现成功计作兼容通过。",
+      "证据": "build/legacy-memory-contract/timeline-history-gap-20261118/summary.json",
+      "后续": [
+        "统一时间轴拖动事务，覆盖原生八类记录、负帧及作者曲线，保持相对间距/碰撞约束和预览。",
+        "接入实际鼠标释放、取消、捕获丢失、重入编辑、对象删除/重载及预算失败；确认/撤销/重做均按整笔操作处理。",
+        "将此失败回归转绿，并以实际窗口输入、跨零和真实PMM保存重开验证后，再评估普通共同历史开放。"
+      ]
+    },
+    {
+      "日期": "2026-11-18",
+      "范围": "纯负帧时间轴拖动与插件共同历史整合",
+      "实现": [
+        "私有拖动预览与一次显式共同确认；按下及采样分配失败保持手势所有权，防止落回直接写入路径。",
+        "Esc、取消、捕获丢失与绑定退役撤销预览；正常释放采用最后坐标，插件和拖动按序撤销重做。",
+        "七类作者曲线及相机冻结采样域保留；区间改变仅重定时显示跨度和斜率。"
+      ],
+      "验证": [
+        "28项实际免JSON参考头DLL加载器用例通过；新增真实HWND移动/取消/释放回归。",
+        "8项CTest通过，含预算、分配故障、无分配确认、过期拒绝及原有未绑定负帧行为。",
+        "更新后的Release隔离真实PMM回归通过：58对编译、236个Effect和4个设备阶段回调，AIN关键帧344→345→撤销344→重做345→保存重开345；此回归不证明新共同拖动已在普通启动开放。"
+      ],
+      "证据": "build/legacy-memory-contract/negative-timeline-history-20261118/summary.json",
+      "EXE_SHA256": "fdb0acaeeaa537871d9fde3547c201ce5142082592abdc76dfcd9c9cb8721000",
+      "限制": [
+        "普通启动共同历史未启用；正帧、混选和跨零尚未迁移。",
+        "仅时间轴标记预览，场景姿态在确认时更新；按下命中、可见交互、对象删除恢复及新事务PMM保存重开仍待验证。",
+        "头文件全部接口和写回仍未完成。"
+      ]
+    },
+    {
+      "日期": "2026-11-18",
+      "范围": "五类正帧全局轨道共同移动参与者",
+      "实现": [
+        "相机、灯光、自阴影、重力及多配件按同一精确偏移原子移动，保持零帧根、原生字节、作者形状和严格相机区间。",
+        "扩展准备预算到固定零帧的完整单调映射；保留共享父模型/配件对象接口，负播放头返回零帧目标并延迟姿态发布。",
+        "最后登记帧、键、作者层与游标共同准备/发布及撤销重做。"
+      ],
+      "验证": [
+        "新增移动专项4107项通过；原有删除1461项、方向目标40455项、共同删除预算139662项、重定时35106项及边界22863项通过。",
+        "29项实际无JSON加载器用例通过，含真实参考头DLL与全局键移动两级撤销重做；legacy_scene_history CTest通过。",
+        "新Release真实PMM隔离回归通过，含58对编译回调、236个Effect回调、4个设备阶段，以及AIN写入/撤销/重做/保存重开；此为既有产品路径回归，非新移动事务保存重开证明。"
+      ],
+      "证据": "build/legacy-memory-contract/global-timeline-move-20261118/summary.json",
+      "EXE_SHA256": "1d59505e7ee6c1da670333cf595bef2f9327199a847f2a1b6349c3679a90771e",
+      "限制": [
+        "尚未接入统一鼠标手势；模型骨骼/表情/显示三类移动参与者和正负协调仍待完成。",
+        "此参与者不独自处理跨零、手势快照/限位或负播放头最终姿态；调用方还需统一场景门禁及保活预算。",
+        "新移动事务的真实工程保存重开与完整可见交互未验证；普通启动共同历史仍关闭。"
+      ]
+    },
+    {
+      "日期": "2026-11-18",
+      "范围": "模型显示/IK正帧移动参与者",
+      "实现": [
+        "只改标记正帧键的帧号，保留根、槽位、链、深层负载和选区；整笔拒绝碰撞、跨零和孤立键。",
+        "保留已登记父模型，准备与重放验证身份；保留未登记显示/IK/父级草稿并支持局部骨骼求值。",
+        "负播放头延迟姿态发布，提供零帧目标及精确预算准备，等待模型和正负协调器整合。"
+      ],
+      "验证": [
+        "新增移动专项2105项通过；显示操作4712项、模型删除997项、方向目标40455项、预算139662项及全局移动4107项通过。",
+        "30项实际免JSON加载器用例和legacy_scene_history通过；新增参考头DLL插件写入后显示移动两级撤销重做。",
+        "新Release已有MME/AIN真实PMM回归通过；这不是新移动事务保存重开证明。"
+      ],
+      "证据": "build/legacy-memory-contract/display-timeline-move-20261118/summary.json",
+      "EXE_SHA256": "bd834241d2be56b35b41c288578260ed9277f7146cb139992be2d99258ae1999",
+      "限制": [
+        "模型骨骼/表情移动参与者及统一模型元数据事务尚未实现",
+        "未接入正帧/混选鼠标手势，跨零及最终负帧姿态协调未实现",
+        "普通InitializeRuntime共同历史未启用",
+        "实际PMM回归只覆盖既有MME/AIN产品路径，不证明新移动参与者保存重开",
+        "完整mmd_plugin.h适配仍未完成"
+      ]
+    },
+    {
+      "日期": "2026-11-18",
+      "范围": "骨骼正帧存储移动参与者及作者曲线保留",
+      "实现": [
+        "精确帧号移动保持原生负载、缩放、物理、根与选区；原生链及初始选区失效拒绝，播放缓存可重放。",
+        "新增私有作者层重定时，隐藏点静止并参加碰撞判断，保持高精度、完整Euler圈数和归一化区间形状。",
+        "与显示参与者共用方向性父级窗口；负播放头延迟最终姿态，准备预算及保活接口可供聚合层使用。"
+      ],
+      "验证": [
+        "骨骼移动1209项、登记/变换/求值5073项、曲线同步1280项、模型目标6162项、预算139662项及显示移动2105项通过。",
+        "31项实际免JSON加载器用例及legacy_scene_history通过；新骨骼移动与真实旧插件两级撤销重做通过。",
+        "更新Release的既有MME/AIN真实PMM回归通过，非新移动事务保存重开证明。"
+      ],
+      "夹具修正": [
+        {
+          "log": "bone-motion-fixture-before-fix.log",
+          "cause": "骨骼专用夹具声明非零IK/父级数量，却没有对应表；现按真实空表设置零计数，保持生产准入检查。"
+        },
+        {
+          "log": "bone-curve-sync-fixture-before-fix.log",
+          "cause": "同值登记仍会重置原生插值，旧夹具不构成空操作；先建立登记后的源，再安装不同选区字节的作者基线，原有空操作断言保持。"
+        }
+      ],
+      "证据": "build/legacy-memory-contract/bone-timeline-move-20261118/summary.json",
+      "EXE_SHA256": "e428fe56fc7b6edf439a67a0ea03d3e895783095d135cf330e949deb3374aba3",
+      "限制": [
+        "表情移动参与者与模型最大帧/游标统一事务仍待完成",
+        "骨骼/显示联合准备测试不等于正式模型聚合或鼠标手势验收",
+        "正帧/混选鼠标入口、跨零和最终负帧姿态协调尚未接通",
+        "普通InitializeRuntime共同历史未启用",
+        "真实PMM回归只覆盖既有MME/AIN路径，不证明新移动事务保存重开",
+        "完整mmd_plugin.h逐项适配尚未完成"
+      ]
+    },
+    {
+      "日期": "2026-11-18",
+      "目标状态": "进行中",
+      "事项": "表情正帧移动及私有作者层重定时",
+      "实现": [
+        "原生键只改帧号，完整链/初始选区校验，后续选区及未登记权重保留",
+        "私有协调作者曲线，隐藏点静止参与碰撞，高精度控制及归一化区间形状保持",
+        "负播放头延迟最终姿态；冻结作者方向目标、保活和预算供模型聚合使用"
+      ],
+      "验证": [
+        "表情移动888项、表情删除1096项、曲线写入3973项、工具760项、VMD曲线13610项、模型目标6162项、预算139662项通过",
+        "32项实际免JSON加载器用例和重新链接后的legacy_scene_history通过",
+        "更新Release既有MME/AIN真实PMM回归通过，非新移动事务保存重开证明"
+      ],
+      "证据": "build/legacy-memory-contract/morph-timeline-move-20261118/summary.json",
+      "EXE_SHA256": "18e7a37c15160ca090443aa6a82ba1ac8f86dd8b250258245005518cf685a33a",
+      "限制": [
+        "实际DLL用例直接调用参与者，不是鼠标或模型聚合验收",
+        "普通InitializeRuntime共同历史仍关闭",
+        "模型骨骼/表情/显示的统一元数据事务尚未完成",
+        "正负混选、跨零与最终姿态协调仍待完成",
+        "真实PMM回归只覆盖既有MME/AIN流程，不证明新移动事务的保存重开",
+        "完整mmd_plugin.h适配未完成"
+      ]
+    },
+    {
+      "日期": "2026-11-18",
+      "目标状态": "进行中",
+      "事项": "模型三类移动与共享元数据聚合",
+      "实现": [
+        "按依赖顺序准备显示窗口、骨骼、表情和元数据，整笔无分配发布",
+        "最大帧和lastRegisteredFrame仅向右增长；搜索游标不变；撤销重做保留当前选区",
+        "统一存储别名、父级保活、候选失效与准备预算，负帧最终姿态延迟"
+      ],
+      "验证": [
+        "模型移动3882项、模型删除997项、目标6162项、预算139662项、三类移动及区间缩放/粘贴回归通过",
+        "33项实际免JSON加载器用例及重新链接的legacy_scene_history通过",
+        "更新Release既有MME/AIN真实PMM回归通过；不是新模型移动工程闭环证明"
+      ],
+      "证据": "build/legacy-memory-contract/model-timeline-move-20261118/summary.json",
+      "EXE_SHA256": "0abb6bc41366be40e8b1555d0c8e187ece2d9f269fe3d8e3ba6bba95158931fd",
+      "限制": [
+        "实际DLL用例直接调用模型聚合，不是鼠标手势验收",
+        "普通InitializeRuntime共同历史仍关闭",
+        "正负混选、跨零与最终姿态协调仍待完成",
+        "新模型移动事务的真实PMM保存重开尚未验证；本轮真实PMM只验证既有MME/AIN路径",
+        "完整mmd_plugin.h适配未完成"
+      ]
+    },
+    {
+      "日期": "2026-11-18",
+      "目标状态": "进行中",
+      "事项": "正负帧同区移动与负帧最终姿态",
+      "实现": [
+        "同一精确偏移、统一预算和源校验、原子发布、保活原轨道父级",
+        "负帧作者重定时与按源行保留现选区",
+        "最终姿态结合正帧目标零点，保留当前全局/表情/显示草稿和脏骨骼；未改删除语义"
+      ],
+      "验证": [
+        "协调器6696项及六组相邻回归通过",
+        "34项真实免JSON参考头DLL及legacy_scene_history通过",
+        "更新Release既有MME/AIN工程回归通过；新移动PMM闭环仍未验证"
+      ],
+      "证据": "build/legacy-memory-contract/signed-timeline-move-20261118/summary.json",
+      "EXE_SHA256": "ce53b8bc45cf7129a30f40a85105b156109d0be569c6c303979f29a92585f70c",
+      "限制": [
+        "跨零移动仍拒绝，未转换正负存储。",
+        "新协调器尚未接入统一鼠标按下快照、偏移限位、预览、取消及捕获生命周期；既有纯负拖动独立路径未改。",
+        "当前键轨道及其中父级引用已保活和核验；准备/重放期间后来编辑的新父级引用还需补动态身份与预算验证。",
+        "新移动事务未完成实际PMM保存重开验证。",
+        "旧插件相机参数写入仍要求相机模式，模型模式这一写回仍未完成。",
+        "普通InitializeRuntime(app,false)共同历史仍关闭；完整mmd_plugin.h目标未完成。"
+      ]
+    },
+    {
+      "日期": "2026-11-18",
+      "目标状态": "进行中",
+      "事项": "移动准备的新父级身份和共同资源预算",
+      "实现": [
+        "准备期父级引用显式暴露到共同账本，按模型去重",
+        "新父级不可在准备期生成永久身份；骨索引、槽位、原对象、身份代次、骨骼表和数量均校验",
+        "两阶段预算覆盖负参与者新增引用及共同账本；原移动记录不吸收当前草稿父级"
+      ],
+      "验证": [
+        "移动10564项及五组相邻回归通过",
+        "34项实际免JSON DLL及legacy_scene_history纯负拖动回归通过",
+        "更新Release既有MME/AIN真实PMM回归通过；不证明新移动PMM闭环"
+      ],
+      "证据": "build/legacy-memory-contract/signed-timeline-move-parents-20261118/summary.json",
+      "EXE_SHA256": "dc107d722f0476b2107f4b1bcf7e52499e4330ae007c66851d55d8c42b48a135",
+      "限制": [
+        "正负帧同区协调仍是内部事务；统一鼠标按下快照、限位、预览、取消与捕获生命周期尚未接入。",
+        "跨零移动仍拒绝，存储转换待实现。",
+        "新移动事务的实际PMM保存重开尚未验证。",
+        "旧插件模型模式写相机仍未开放。",
+        "普通InitializeRuntime(app,false)共同历史仍关闭；完整mmd_plugin.h适配目标未完成。"
+      ]
+    },
+    {
+      "日期": "2026-11-18",
+      "目标状态": "进行中",
+      "事项": "时间轴按下时的原生源快照与失效保护",
+      "实现": [
+        "新增只读KeyMoveSource，不暴露HistoryChange或发布入口；零偏移身份映射保留普通零偏移命令的空结果",
+        "捕获当前全局或模型时间轴全部存在的家族，包括未选中关键帧、深层显示/IK、作者层、当前草稿、游标、元数据和父级引用",
+        "记录、候选准备及去重父级账本共用源捕获额度；失败清空输出且不扣余额",
+        "纯负帧共同拖动按下时建立快照，每次采样和释放前核验；源变化取消整笔手势且不退回旧栈"
+      ],
+      "验证": [
+        "只读源专项3425项通过，含隐藏骨骼/表情作者点、无分配验证、分配故障及恰好额度/少1字节",
+        "共同移动回归13989项（含上述3425项）、模型移动3882、全局移动4107、删除预算139662、混合删除116795通过",
+        "legacy_scene_history通过，含按下至首次移动和预览后源被更改的真实拖动函数回归",
+        "34项实际参考头DLL矩阵通过，含HWND取消/捕获/释放；两个简化相机夹具的无效根帧引用已修正，失败日志保留",
+        "更新Release既有MME/AIN真实工程回归通过：58对编译回调、236个Effect、4个设备回调、345键保存重开；不代表新移动事务PMM闭环"
+      ],
+      "证据": "build/legacy-memory-contract/timeline-move-source-20261118/summary.json",
+      "EXE_SHA256": "c6c3385d8c74701d7b8bead03853deada97ac80cc89e7e50dd7e7e941222a63f",
+      "限制": [
+        "正帧/混合选择尚未接入统一鼠标流程；源捕获已提供所需接口，但公共偏移限位、原生私有预览、入口旧数组迁移仍待实现。",
+        "跨零存储转换、新移动事务的PMM闭环未完成。",
+        "源捕获额度不是整个鼠标手势的进程RSS/峰值上界。",
+        "模型模式旧插件相机写入未开放，普通InitializeRuntime(app,false)共同历史仍关闭；完整头文件目标保持进行中。"
+      ],
+      "真实工程回归": "build/legacy-effect-product-avub8gzv/summary.json"
+    },
+    {
+      "日期": "2026-11-18",
+      "目标状态": "进行中",
+      "事项": "正负帧同区混选鼠标拖动接入共同历史",
+      "实现": [
+        "以实际BoundDrag提供只读手势凭证，普通命令不能请求放宽鼠标捕获；初次提交后共同历史重放沿用普通准入",
+        "正帧、负帧与混选使用同一偏移及一个PlanSignedKeyMove协调事务；正帧为空或尚无负帧状态时也能获得受控手势",
+        "依据原生及隐藏作者点的单调映射寻找共同限位，拒绝逐家族独立移动；预览不改任何原生/负帧键池",
+        "SelectionStats共同路径跳过旧记录数组；原生绘制和命中图使用私有偏移，松开跳过旧SelectionReeval",
+        "失效、取消、替换、返回原点和首次状态分配失败不回落旧写路径；松开才在有效凭证下原子提交，凭证强引用也不能延长取消手势的权限"
+      ],
+      "验证": [
+        "新混选手势35061项通过，覆盖模型三个家族及全局、两侧选择组合、正负播放头、共同限位、隐藏作者点、源失效、逐次分配失败和无分配最终发布",
+        "骨骼/表情/显示原生绘制命中图跟随预览且源数据不变",
+        "旧共同移动13989、混合删除116794、准备预算139662、负模型目标6899、模型移动3882、全局移动4107项回归通过，legacy_scene_history通过",
+        "实际免JSON DLL矩阵35项通过，新timeline-signed-ui从真实WM_LBUTTONDOWN进入，验证命中位置、三种取消、最终释放坐标和插件/拖动两级撤销重做",
+        "更新Release既有MME/AIN实际PMM回归通过：58对编译回调、236个Effect、4个设备回调与345键保存重开"
+      ],
+      "证据": "build/legacy-memory-contract/signed-timeline-gesture-20261118/summary.json",
+      "EXE_SHA256": "2bc34acd6e48b949a21722524d64ec98c72f4d91b102a2f74382976546f8f370",
+      "真实工程回归": "build/legacy-effect-product-ke4qvqci/summary.json",
+      "真实插件矩阵": "build/legacy-scene-dispatch-1el2wqri/summary.json",
+      "限制": [
+        "普通InitializeRuntime(app,false)共同历史仍关闭；本轮接入只在已有共同历史绑定下生效。",
+        "跨零移动仍被限位在原存储区；正负存储转换待实现。",
+        "新混选鼠标事务在实际PMM保存重开中的闭环尚未验证；本轮真实PMM验证为既有MME/AIN回归。",
+        "模型模式旧插件写相机及完整头文件其他待核查/未实现项目仍待完成。",
+        "偏移限位通过精确规划器的单调可行区间搜索；大模型超大偏移的性能和完整鼠标手势峰值资源计费尚未单独验收。"
+      ]
+    },
+    {
+      "日期": "2026-11-18",
+      "主题": "真实宿主正负帧拖动 PMM 往返与未激活骨骼播放游标",
+      "实现": [
+        "修复新载入 PMX 的骨骼移动误拒绝：PMX 加载器将游标与 active 标记同时清零；仅激活或缺失 active 表时验证游标轨道归属，未激活值作为撤销数据完整保留。",
+        "新增 --signed-gesture-roundtrip 隐藏生产宿主模式；全局使用实际 HWND 鼠标按下/移动/释放，模型使用同一已绑定拖动协调器。选择整列负帧，七类轨道正负帧共同移动，验证一条撤销记录及重做。",
+        "实际 SaveSceneCopy/LoadSceneFile 连续两轮，分别在播放头 -5/17 验证相机、光照、自阴影、重力、骨骼、表情、显示轨道；完整负帧记录、正帧曲线/物理标记、选区、静止骨骼和原 PMX 字节均核对。"
+      ],
+      "验证": [
+        "四种真实宿主 PMM 场景通过，每种两轮保存重开；全部负帧 -10→-7，正帧 12→15。",
+        "骨骼移动1255、按下源3425、共同移动13989、混选手势35061、模型移动3882项通过；legacy_scene_history通过。",
+        "真实免 JSON 插件矩阵35项通过；既有 MME/AIN 工程回归通过，58对编译回调、236个Effect调用、4个设备回调，345键保存重开。"
+      ],
+      "证据": "build/legacy-memory-contract/signed-gesture-pmm-20261118/summary.json",
+      "EXE_SHA256": "24c1f80695c4d6c87765233cf6bbf2cabe5c84117df133c691382dcba864a040",
+      "真实工程回归": "build/legacy-effect-product-phjy_7yu/summary.json",
+      "真实插件矩阵": "build/legacy-scene-dispatch-zezytvr8/summary.json",
+      "限制": [
+        "普通 InitializeRuntime(app,false) 共同历史仍关闭；本轮真实宿主显式使用已有测试绑定，不代表普通启动已启用。",
+        "跨零转换仍待实现；新增 PMM 用例没有覆盖附件拖动、模型 IK/外部亲骨、隐藏作者曲线或同场实际插件编辑与新拖动串联保存。",
+        "本轮真实 MME/AIN 是既有插件编辑的独立回归，不是新混选手势 PMM 证据。",
+        "完整头文件覆盖、剩余原生写入的共同历史迁移与可分发最终验收仍未完成；目标保持 active。"
+      ]
+    },
+    {
+      "日期": "2026-11-18",
+      "主题": "补齐参考头版本查询导出 getMMDPluginVersion",
+      "实现": [
+        "提供者新增无状态 C 导出，按原版0.41 DLL机器码返回40；修复直接导入该符号的第三方插件在装载前即缺失入口。",
+        "真实参考头插件在静态初始化和 start 阶段调用该函数；提供者不同安装目录回归增加动态导出验证。"
+      ],
+      "验证": [
+        "legacy_observer_export_preflight通过，真实参考头免JSON插件矩阵35项通过。",
+        "实际MME/AIN工程回归通过：58对编译回调、236个Effect、4个设备回调、345键保存重开。"
+      ],
+      "证据": "build/legacy-memory-contract/provider-version-20261118/summary.json",
+      "提供者_SHA256": "99d65f37bd35bcfcd8f2786d9c5444ed866921baa00f1bdbc7601e53daa35c21",
+      "真实插件矩阵": "build/legacy-scene-dispatch-6k3m259t/summary.json",
+      "真实工程回归": "build/legacy-effect-product-gzq6lgsn/summary.json",
+      "限制": [
+        "REA原生后端缺失；原版导出语义使用现有MSVC dumpbin静态解析，不声称反编译或执行过原版DLL。",
+        "跨零转换本轮仅核查，未实现；普通共同历史仍关闭。",
+        "完整头文件仍有1492待核查、3未实现、470部分实现、147仅布局核对；另2条已验证不能代表全局兼容。",
+        "冻结AIN v1.1补丁未改写；Release提供者DLL及开发导入库已更新，最终完整发行包验收仍待完成。"
+      ]
+    },
+    {
+      "日期": "2026-11-18",
+      "主题": "通用RewriteFunction导入表底层实现，公开入口仍未接入",
+      "实现": [
+        "新增LegacyImportRewrite：边界验证、命名/序号导入、各模块原地址、比较交换安装与撤回、失效计划拒绝、冲突记录和模块引用保留。",
+        "补充原版RewriteFunction静态契约；mms_plugin_runtime Release静态库编译通过。"
+      ],
+      "验证": [
+        "legacy_import_rewrite：真实EXE、两个导入DLL、命名及序号依赖，77项检查和1000次并发安装/恢复通过。",
+        "验证后来Hook不被覆盖、临时PAGE_NOACCESS恢复重试、成功释放引用和失败析构保留代码。"
+      ],
+      "证据": "build/legacy-memory-contract/import-rewrite-20261118/summary.json",
+      "限制": [
+        "公开入口仍未实现，契约状态不提升；未做进程级启用或真实WinAPIHooker插件验证。",
+        "保留模块不等于对象/场景视图生命周期安全；任意签名在途调用保护、调用者归属和参考头链式reset仍待实现。",
+        "动态生成函数地址、写入后VirtualProtect失败及冲突回滚的注入测试仍未覆盖。",
+        "Release宿主/提供者与冻结AIN补丁未改写；整个头文件目标仍进行中。"
+      ]
+    },
+    {
+      "日期": "2026-11-18",
+      "主题": "修复Hook binder注册表中的外部回调与控制块释放重入死锁",
+      "实现": [
+        "提供者改为锁内发布记录、锁外调用add_prev和释放强/弱引用。",
+        "外部回调抛异常时按发布记录身份回滚；保留重入/并发删除及新发布，包括同一binder重新注册。",
+        "Release MMDPlugin.dll已更新，公开RewriteFunction入口仍未接入。"
+      ],
+      "验证": [
+        "旧提供者99d65f37同一跨线程重入夹具5秒内卡住；子进程被清理，新提供者正常退出。",
+        "直接参考头测试38项及2000次并行独立注册链通过；4项提供者/Effect回归通过。",
+        "35项真实参考头插件场景矩阵通过；实际MME/AIN 58对编译回调、236个Effect回调、4个设备回调、344→345键撤销重做和保存重开通过。",
+        "审计解析器6项通过；3项契约从待核查改为部分实现，整体未完成。"
+      ],
+      "证据": "build/legacy-memory-contract/hook-binder-20261118/summary.json",
+      "真实插件矩阵": "build/legacy-scene-dispatch-cwpkdeoj/summary.json",
+      "真实工程回归": "build/legacy-effect-product-fcu80utq/summary.json",
+      "提供者_SHA256": "a802207d607c64f2244b628d77cd3a3156491e44813272bd5b7c595a551577ba",
+      "限制": [
+        "本轮证明注册表协议的重入和回滚，不证明同一外部binder对象的任意并发访问。",
+        "通用IAT导出接入、任意签名调用与对象/场景所有权、重载/卸载链仍未完成。",
+        "冻结AIN补丁不改写；完整头文件和最终发行包验收仍未完成。"
+      ]
+    },
+    {
+      "日期": "2026-11-18",
+      "主题": "进程模块快照及未修改参考头WinAPIHooker调用链验证",
+      "实现": [
+        "PrepareProcess枚举当前进程模块并短期持有引用；最终批次只持有匹配导入者及函数模块，允许无关模块正常释放。",
+        "同一原地址重复恢复不再被拒绝；匹配参考头reset后析构再次恢复的路径。",
+        "加入真实参考头隔离宿主，经过实际提供者RewriteFunction导出转入进程导入表实现；生产入口未启用。"
+      ],
+      "验证": [
+        "250项检查和18次提供者导出请求通过，覆盖两种Hook重置顺序、原函数调用、重复恢复和后加载模块。",
+        "并发加载/释放引用期间100次快照安装恢复通过，工作线程15238次引用获取；不将其计为映像卸载次数。",
+        "77项导入表检查、1000次并发安装恢复，以及38项binder检查、2000次独立并行注册链回归通过。",
+        "Release mms_plugin_runtime静态库重编通过；宿主EXE、提供者DLL、冻结AIN补丁哈希与上轮一致。"
+      ],
+      "证据": "build/legacy-memory-contract/winapi-snapshot-20261118/summary.json",
+      "限制": [
+        "本轮仅隔离宿主调用链，不能替代真实插件会话/卸载、对象有效期与任意签名在途调用验证。",
+        "内部WinAPI被Hook时可能在binder构造返回前重入，尚需解决；生产RewriteFunction继续保持未实现状态。",
+        "完整头文件与最终可分发构建验收未完成，目标保持进行中。"
+      ]
+    },
+    {
+      "日期": "2026-11-18",
+      "主题": "隔离Hook引擎直接系统调用并验证写入后保护失败回滚",
+      "实现": [
+        "首次发布前解析并缓存13个系统导出地址，引擎不再经被替换的IAT调用它们；普通调用者继续走Hook。",
+        "导入表测试引入受控VirtualProtect inline故障，覆盖后续槽位失败、写入后一次/持续保护恢复失败和外部Hook冲突回滚。"
+      ],
+      "验证": [
+        "隔离参考头宿主342项、57次提供者导出请求通过；13类API普通调用被Hook，安装/恢复期间提前回调均为0。",
+        "同一测试用上轮归档引擎编译后VirtualProtect出现8次提前回调并按预期失败。",
+        "100项导入表检查、1000次并发安装恢复通过；既有38项binder检查和2000次并行独立注册链通过。",
+        "Release mms_plugin_runtime静态库重编；宿主EXE、提供者DLL及冻结AIN补丁保持不变。"
+      ],
+      "证据": "build/legacy-memory-contract/winapi-system-api-20261118/summary.json",
+      "限制": [
+        "缓存直接导出不会绕过inline detour，也不涵盖所有依赖内部调用。",
+        "生产MMS入口未接入，提供者入口查找重入、会话/对象生命周期及任意签名在途排空仍待处理。",
+        "两项RewriteFunction契约仍为未实现，完整适配目标保持进行中。"
+      ]
+    },
+    {
+      "日期": "2026-11-18",
+      "主题": "提供者宿主入口缓存与场景getter和通用Hook组合缺口验证",
+      "实现": [
+        "提供者在首次Hook发布前缓存宿主导出地址与借用模块句柄；窗口、插件对象和消息结果仍实时查询，保留消息原调用者地址。",
+        "Release MMDPlugin.dll和导入库已重编；生产RewriteFunction仍未启用。"
+      ],
+      "验证": [
+        "旧提供者A802同一测试发生1次提前回调、4次SDK递归；新提供者370项、66次导出请求通过，相关重入均为0。",
+        "6项提供者/Effect/binder回归通过；35项参考头免JSON插件矩阵通过。",
+        "实际MME/AIN工程58对编译回调、236个Effect回调、4个设备回调、11个附件内存检查及344→345键撤销重做/保存重开通过。",
+        "独立组合探针确认优化和未优化getter均被普通转发Hook破坏：1次头文件错误提示并返回空，撤回后恢复；这是已确认缺口，不计通过。"
+      ],
+      "证据": "build/legacy-memory-contract/provider-bridge-20261118/summary.json",
+      "真实插件矩阵": "build/legacy-scene-dispatch-54up11j7/summary.json",
+      "真实工程回归": "build/legacy-effect-product-svx_rr41/summary.json",
+      "提供者_SHA256": "12636da935e9ea9175a0a5c0ab6569c305c280a34f40db03bd8c2af0d35b6492",
+      "限制": [
+        "需修复GetModuleHandleW Hook和场景getter的组合，再接正式宿主会话/对象生命周期与任意签名在途排空。",
+        "冷初始化之前已有外部Hook、依赖内部调用仍待验证。",
+        "冻结AIN补丁保持不变；两项RewriteFunction仍未实现，完整头文件及最终发行包目标继续进行。"
+      ]
+    },
+    {
+      "日期": "2026-11-18",
+      "主题": "场景getter与GetModuleHandleW Hook组合修复",
+      "实现": [
+        "新增导入路由：保留物理适配入口，比较交换逻辑转发目标，准备/安装验证路由代次与退役状态。",
+        "每个导入项使用独立AMD64叶跳转入口传递上下文和原返回地址，支持优化尾调用、缓存入口和独立场景；生成代码由明确所有者保留。",
+        "补充转发期间退役延迟、目标恢复重试、自定义返回值及LastError保留。"
+      ],
+      "验证": [
+        "同一探针和原始优化/未优化DLL：旧源各触发1次指针错误并返回空；新源均返回正确场景根、0错误提示。",
+        "83项新组合检查、12次实际提供者请求通过；原100项导入表、370项WinAPI Hook、38项binder及getter回归通过。",
+        "重链接后的场景分发宿主35项通过；实际新Release宿主MME/AIN工程回归通过，含344→345键写入、撤销、重做及保存重开。"
+      ],
+      "证据": "build/legacy-memory-contract/getter-hook-routing-20261118/summary.json",
+      "真实插件矩阵": "build/legacy-scene-dispatch-w4g5qtbb/summary.json",
+      "真实工程回归": "build/legacy-effect-product-7_kllztx/summary.json",
+      "宿主_SHA256": "6f416e65349225eebbf6c66c10c2e4df05b662c6d6bc94f692a88208d904cbf6",
+      "限制": [
+        "正式RewriteFunction入口仍未接入；尚缺会话归属、任意签名在途排空与完整卸载。",
+        "类型明确的GetModuleHandleW叶入口不能代替通用调用门；延迟导入、绑定前已有Hook及强制CFG/CET配置未验证。",
+        "提供者DLL、MMHack及冻结AIN补丁未改写；完整头文件和最终发行包目标继续进行。"
+      ]
+    },
+    {
+      "日期": "2026-11-18",
+      "主题": "Hook请求原调用者与会话登记生命周期",
+      "实现": [
+        "提供者新增优先使用带原调用地址的宿主入口，保留旧宿主回退；新入口拒绝时不绕回旧入口。",
+        "新增LegacyRewriteOwner：私有模块唯一归属、共享模块显式上下文、退役身份保留、登记事务发布、在途请求租约及锁外退役唤醒。",
+        "实际Session加载和Retire已接入登记/等待，主宿主及提供者重编；通用IAT替换仍未启用。"
+      ],
+      "验证": [
+        "32项独立归属检查通过，包含两个参考头DLL、工作线程、构造/reset/析构、共享依赖歧义、退役后防止错归、旧代清理和最后请求唤醒。",
+        "同一测试使用上一版提供者在调用者身份断言失败；新版本25次接受和11次拒绝请求符合预期。",
+        "8项针对性回归、35项重新链接后的场景检查通过；实际MME/AIN 58对编译回调、236个Effect回调、4个设备回调和345键撤销重做/保存重开通过。"
+      ],
+      "证据": "build/legacy-memory-contract/rewrite-owner-20261118/summary.json",
+      "真实插件矩阵": "build/legacy-scene-dispatch-7zy74gwn/summary.json",
+      "真实工程回归": "build/legacy-effect-product-4ptjn26j/summary.json",
+      "宿主_SHA256": "29010f98fdbca176486daae3f007ced03472fcd3457a5126c1d54c1469ed2f5c",
+      "提供者_SHA256": "89f14c3289ba93e7dda9f77fbdc4bea018517be531846219a9b12fcdf6940d14",
+      "限制": [
+        "登记请求计数不等于替换函数在途计数；未启用正式通用RewriteFunction。",
+        "静态初始化/DllMain和缺少身份的共享依赖工作线程仍需兼容协议；不能把拒绝视为完整兼容。",
+        "冻结AIN补丁保持不变；完整头文件和最终发行包目标继续进行。"
+      ]
+    },
+    {
+      "日期": "2026-11-18",
+      "主题": "替换函数显式执行租约与双会话退役等待",
+      "实现": [
+        "新增Target和Execution，绑定安装者与替换函数代码所有者；实际调用需显式Enter，两者均计数，相同会话只计一次。",
+        "退役关闭新调用；最后请求/执行释放后锁外唤醒，目标保存DLL引用和不可替换的会话身份。"
+      ],
+      "验证": [
+        "38项执行检查及32项既有请求归属检查通过。",
+        "未进入执行租约的对照在DLL函数阻塞期间允许两会话退役，确认只保留模块不足以保护插件对象。",
+        "重新链接后35项场景用例和实际Release MME/AIN工程回归通过。"
+      ],
+      "证据": "build/legacy-memory-contract/rewrite-execution-20261118/summary.json",
+      "真实插件矩阵": "build/legacy-scene-dispatch-dgqhpab4/summary.json",
+      "真实工程回归": "build/legacy-effect-product-5kxhhbej/summary.json",
+      "宿主_SHA256": "b6cc86ae5f51df3532bfe096cb5583c807a2eedf77ebddc182f73e2bb7de399f",
+      "限制": [
+        "Tests explicitly enter the lease before typed calls. Arbitrary-signature callable gates, predecessor/original protection, identity aliases and full reset-chain ownership are not connected.",
+        "Unknown code owners, static initialization, ambiguous shared workers and dynamic executable addresses remain unsupported.",
+        "Scene transactions and cross-thread scene access are not established by this execution counter.",
+        "执行租约尚未接入通用可调用入口；两项RewriteFunction仍未实现，完整目标继续进行。"
+      ]
+    },
+    {
+      "日期": "2026-11-18",
+      "主题": "执行租约清理保留插件Win32错误状态",
+      "实现": [
+        "缓存原生GetLastError/SetLastError，执行进入、目标捕获/释放和退役/请求/执行清理保留错误码。",
+        "执行存储在错误码恢复前明确释放，使最后DLL引用释放包含在保护范围中。"
+      ],
+      "验证": [
+        "同一新增回归修复前失败：实际DLL返回1752099被失效窗口通知改写为1400；修复后保留原码。",
+        "43项执行检查、32项请求归属检查、6项清单解析器检查通过。",
+        "Release重新链接后35项场景检查通过；实际MME/AIN工程58对编译回调、236个Effect回调、4个设备回调、11个附件及345键撤销重做/保存重开通过。"
+      ],
+      "证据": "build/legacy-memory-contract/rewrite-error-state-20261118/summary.json",
+      "真实插件矩阵": "build/legacy-scene-dispatch-d8tpvazn/summary.json",
+      "真实工程回归": "build/legacy-effect-product-lm_5onoc/summary.json",
+      "宿主_SHA256": "8d211bc4eb4d203bb1f486c5bc123ad9bdd3eedac8aa07337548fff8dcc43b1e",
+      "限制": [
+        "该回归验证显式执行租约中的错误状态，未接通任意签名入口。",
+        "正式RewriteFunction仍返回空，完整ABI目标保持进行中；提供者、MMHack和冻结AIN补丁未改写。"
+      ]
+    },
+    {
+      "日期": "2026-11-18",
+      "主题": "配件网格独立副本、内容比对与COM资源寿命基础",
+      "实现": [
+        "新增受预算约束的完整顶点、索引、属性缓冲、声明与属性表CPU镜像；逐字节变更比对。",
+        "创建真实同设备独立网格副本，去除VB共享；COM封装保留实现模块，外部AddRef、子网格和优化返回缓冲可独立存活。"
+      ],
+      "验证": [
+        "D3DX32/43、managed/system-memory、16/32位索引、FVF/自定义声明、有/无属性表共32组1224项断言通过。",
+        "VB共享对照确实改到原网格，独立副本未受影响；覆盖读锁失败注入、嵌套读锁、声明/属性表变更、外部引用和最终模块释放。",
+        "ikParticle.x、M4LayerSPA.x、CheapLens2.x在两版D3DX中均完成读取、独立复制和源释放后使用，总计1242项检查。"
+      ],
+      "证据": "build/legacy-memory-contract/accessory-mesh-copy-20261118/summary.json",
+      "限制": [
+        "本轮是独立静态库和真实COM测试，尚未接入生产场景视图。mesh字段仍未实现。",
+        "普通Release宿主、提供者、MMHack和冻结AIN补丁未改写；本轮未重复运行这些未修改产物的工程回归。",
+        "后续仍需场景对象身份、写回/历史、保存重开、设备重置及实际渲染验证，完整目标保持进行中。"
+      ]
+    },
+    {
+      "日期": "2026-11-18",
+      "主题": "进程内配件网格接入场景视图和事务变化检测",
+      "实现": [
+        "进程内场景捕获为每个原生网格保留源身份、隐藏基线及独立可写副本；多处引用同一源网格时使用同一包装对象。",
+        "变化检测和冻结证据覆盖完整网格内容；伪造 mesh 字段作为指针修改处理，不跟随插件写入的地址。",
+        "丢弃修改先准备全部替换，再统一发布 CPU 和网格恢复；同代刷新保留网格 IUnknown 身份，新代不继承旧网格身份。",
+        "刷新前重新核对输入基线、副本和原生源，拒绝捕获后被修改的输入；不把被修改副本作为新权威基线。",
+        "真实参考头优化及未优化 DLL 均通过会话 getter 读取网格，验证回调外门禁、整笔拒绝、恢复、相机提交/撤销和取消。"
+      ],
+      "验证": [
+        "网格32组1310项检查，加上3个真实附件在两版D3DX中的检查共1328项通过。",
+        "同一新回归修复前把捕获后篡改的网格发布为基线并失败；修复后拒绝且不改变旧视图。",
+        "场景/根内存、几何、getter绑定、83项getter与Hook组合及场景历史检查通过；实际参考头优化和未优化DLL均读取正确私有网格。",
+        "重新链接的场景测试宿主35项通过；当前Release实际MME/AIN工程58对编译回调、236个Effect回调、4个设备回调、11个附件读取，344→345键写入/撤销/重做/保存重开通过。"
+      ],
+      "证据": "build/legacy-memory-contract/accessory-mesh-view-20261118/summary.json",
+      "真实插件矩阵": "build/legacy-scene-dispatch-5_1108xs/summary.json",
+      "真实工程回归": "build/legacy-effect-product-jzoz2u5x/summary.json",
+      "宿主_SHA256": "73a8bee00bee94e71ab85035b6d85e2051afedae96d7a7c789e84123e14c36c1",
+      "限制": [
+        "只有显式绑定共享历史的进程内 LegacySceneSession 发布私有网格；普通 integration.cpp 的 InitializeRuntime(app, false) 尚未启用该路径，外部 CPU 快照仍不发布 COM 指针。",
+        "网格受控写回、撤销重做、工程保存重开尚未实现；包含网格变化的整笔事务返回 MMS_E_UNSUPPORTED，并恢复副本，不会部分提交普通字段。",
+        "网格包装对象身份在同一场景和源对象中保持稳定；已缓存的原生 VB/IB 引用在底层替换后仍指向旧缓冲，尚无完整跨刷新缓冲身份协议。",
+        "直接网格锁未释放时拒绝替换存储；通过独立 VB/IB 取得的锁和跨回调长期持锁协议尚未完整覆盖。",
+        "设备重置、默认池/只写资源、实际 MMHack/D3D9On12 网格以及完整绘制语义尚未验证；捕获需宿主排空并发写入，预算只估算数据负载，不含驱动开销。",
+        "实际 MME/AIN 工程回归验证既有行为，未证明新网格写回或普通启动入口已完成。完整头文件目标保持进行中。"
+      ]
+    },
+    {
+      "日期": "2026-11-18",
+      "主题": "不可变网格镜像重建及真实DrawSubset像素验证",
+      "实现": [
+        "RestoreLegacyAccessoryMesh 从不可变CPU镜像和调用者指定的设备/工厂创建独立网格，不依赖源网格或插件持有的可变副本；支持面数/顶点数改变及自定义声明。",
+        "工厂调用前核对长度、声明字节范围、索引和材质编号及属性表数值范围；创建后核对设备/尺寸，依次写入缓冲并最后恢复属性表，再做完整内容比对。",
+        "失败的工厂输出、顶点/索引/属性锁、解锁和最终读回会释放临时资源；COM引用独立保留实际实现模块。",
+        "两版真实D3DX的DrawSubset像素回读验证原网格和重建网格相同，编辑颜色后不同，重建旧数据恢复原像素。此项不是宿主撤销重做测试。"
+      ],
+      "验证": [
+        "D3DX32/43、32组网格布局/池/索引/属性表组合，1706项检查通过；包含3个实际附件共1730项。",
+        "故障注入覆盖失败工厂带非空输出、成功却返回空、尺寸不符、三类锁失败、解锁失败和最终读回失败；清理及之后恢复通过。",
+        "离屏64×64真实设备像素回读：原红三角和重建结果逐像素一致，改绿后不同，重建旧镜像重新一致。源对象及外部模块引用释放后，重建对象的外部AddRef仍有效，最后释放后模块卸载。"
+      ],
+      "证据": "build/legacy-memory-contract/accessory-mesh-restore-20261118/summary.json",
+      "限制": [
+        "本轮重建函数尚未由场景提交/撤销命令调用，正式EXE未重链接；普通启动接入、宿主网格写回及工程持久化仍未完成。",
+        "属性表检查为数值边界检查，尚未证明其面分组与属性缓冲一致；有限值/着色输入、设备能力、资源注册和渲染缓存更新仍需宿主写回策略验证。",
+        "D3D9顶点/索引缓冲保持原生接口，没有以会破坏设备调用的普通COM代理替代；刷新时旧缓冲引用仍有上轮记录的脱离问题。",
+        "本轮未重跑未改动的Release真实工程；上一轮工程报告仍对应冻结的73a8bee0宿主，不作新网格写回验证。"
+      ]
+    }
+  ]
+}

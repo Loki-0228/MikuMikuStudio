@@ -42,6 +42,24 @@ struct File {
         return value;
     }
 };
+bool HasFactory(const std::set<std::string>& exports) {
+    for (const auto* name : {"create1", "create2", "create3", "create4", "createArray3", "createArray4"})
+        if (exports.count(name)) return true;
+    return false;
+}
+bool HasFactoryPair(const std::set<std::string>& exports) {
+    for (const auto* suffix : {"1", "2", "3", "4", "Array3", "Array4"})
+        if (exports.count(std::string("create") + suffix) && exports.count(std::string("destroy") + suffix)) return true;
+    return false;
+}
+std::string AutomaticIdentity(const fs::path& file) {
+    uint64_t hash = 14695981039346656037ull;
+    for (const unsigned char ch : Utf8(Lower(file.filename().native()))) { hash ^= ch; hash *= 1099511628211ull; }
+    constexpr char digits[] = "0123456789abcdef";
+    std::string result = "auto.legacy.";
+    for (int shift = 60; shift >= 0; shift -= 4) result += digits[(hash >> shift) & 15];
+    return result;
+}
 Manifest Automatic(const fs::path& file, const std::string& hash, const std::string& profile) {
     Manifest m;
     m.file = m.entry = file; m.package = file.parent_path(); m.legacyEntrySha256 = hash;
@@ -60,6 +78,10 @@ Manifest Automatic(const fs::path& file, const std::string& hash, const std::str
         m.id = "org.mikumikustudio.legacy.first-person-camera"; m.name = "FirstPersonCamera (MMS adapter)";
         m.optIn = true;
         m.major = 4; m.version = {0, 1, 0};
+    } else if (profile == "mmd_plugin_auto") {
+        m.id = AutomaticIdentity(file); m.name = Utf8(file.stem().native());
+        m.major = 0; // Selected from version() after dependency preflight and loading.
+        DiscoverAdjacentDependencies(m);
     } else throw std::runtime_error("unrecognized cached legacy profile");
     return m;
 }
@@ -82,7 +104,7 @@ LegacyDiscovery::LegacyDiscovery(const fs::path& root, Discovery& result, bool u
         if (!fs::exists(cache_)) return;
         PackageFile(cache_.parent_path(), "legacy-discovery.json");
         const auto json = Json::Parse(ReadFile(cache_, kCacheLimit), kCacheLimit);
-        if (json.At("schemaVersion").UInt() != 2 || json.At("root").String() != Utf8(Lower(root.native()))) return;
+        if (json.At("schemaVersion").UInt() != 3 || json.At("root").String() != Utf8(Lower(root.native()))) return;
         for (const auto& item : json.At("files").Items()) {
             if (previous_.size() >= 32768) throw std::runtime_error("discovery cache limit");
             previous_.emplace(item.At("path").String(), Entry{item.At("stamp").String(), item.At("hash").String(),
@@ -107,7 +129,7 @@ void LegacyDiscovery::Inspect(const fs::path& file) {
             try {
                 const auto exports = InspectLegacyExports(file);
                 // Hash only plausible plugins. Ordinary dependencies are also cached.
-                if (exports.count("version") || (exports.count("Initialize") && exports.count("OnLostDevice") && exports.count("OnResetDevice"))) {
+                if (exports.count("version") || HasFactory(exports) || (exports.count("Initialize") && exports.count("OnLostDevice") && exports.count("OnResetDevice"))) {
                     entry.hash = Sha256(file);
                     if (entry.hash == kMme) entry.profile = "mme037";
                     else if (entry.hash == kEffekseer) entry.profile = "effekseer_v2";
@@ -115,10 +137,11 @@ void LegacyDiscovery::Inspect(const fs::path& file) {
                     else if (entry.hash == kUtility) entry.profile = "window_observer_v3";
                     else if (exports.count("MMSLegacyCameraAdapterVersion") && exports.count("create4") && exports.count("destroy4"))
                         entry.profile = "first_person_camera_v4";
-                    else if (exports.count("create4"))
-                        entry.error = "unsupported ABI 4 plugin: this original DLL has no verified memory layout/callback profile";
-                    else if (exports.count("create2") || exports.count("create3"))
-                        entry.error = "unsupported legacy plugin: ABI version alone does not establish callback compatibility";
+                    else if (HasFactory(exports)) {
+                        if (!exports.count("version")) entry.error = "legacy plugin missing direct export version";
+                        else if (!HasFactoryPair(exports)) entry.error = "legacy plugin has no matching direct create/destroy exports";
+                        else entry.profile = "mmd_plugin_auto";
+                    }
                     else if (Lower(file.filename().native()) == L"mmeffect.dll")
                         entry.error = "unsupported MME build; automatic discovery supports MME 0.37 x64";
                 }
@@ -140,7 +163,7 @@ void LegacyDiscovery::Save() noexcept {
             parent /= part; fs::create_directory(parent); CheckParents(parent);
         }
         if (fs::exists(cache_)) PackageFile(parent, "legacy-discovery.json");
-        std::string json = "{\"schemaVersion\":2,\"root\":" + JsonQuote(Utf8(Lower(root_.native()))) + ",\"files\":[";
+        std::string json = "{\"schemaVersion\":3,\"root\":" + JsonQuote(Utf8(Lower(root_.native()))) + ",\"files\":[";
         bool comma = false;
         for (const auto& [path, entry] : current_) {
             if (comma) json += ','; comma = true;

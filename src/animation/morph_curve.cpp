@@ -2170,6 +2170,64 @@ struct AuthoredReplacement::Impl{
     }
     struct EraseTag {};
     struct ShiftTag {};
+    struct RetimeTag {};
+    Impl(unsigned char* value,const std::vector<unsigned>& morphs,const NativeKeyView& source,
+        const NativeKeyView& future,RetimeTag):model(value),identity(IdentityOf(value)) {
+        if(!model||!identity.keyPoolIdentity||!identity.morphs||!identity.morphCount||morphs.empty())
+            throw std::invalid_argument("unowned native morph retime");
+        const auto found=States().find(model);
+        if(found!=States().end()) {
+            if(!Matches(found->second.identity,model))throw std::invalid_argument("stale morph retime layers");
+            beforePresent=true;before=found->second;initialDigest=LayersDigest(before);
+        }
+        after=before;after.identity=identity;erasing=true;std::set<unsigned> seen;
+        for(unsigned morph:morphs) {
+            if(morph>=identity.morphCount||!seen.insert(morph).second)
+                throw std::invalid_argument("invalid morph retime target");
+            const auto old=ViewChain(source,identity.morphCount,morph);
+            const auto fresh=ViewChain(future,identity.morphCount,morph);
+            if(old.size()!=fresh.size())throw std::invalid_argument("morph retime chain size");
+            std::map<int,int> frames;unsigned slot=morph;
+            for(std::size_t i=0;i<old.size();++i) {
+                auto a=*source.key(source.context,slot);
+                const auto* targetKey=future.key(future.context,slot);
+                if(!targetKey)throw std::invalid_argument("missing morph retime slot");
+                auto b=*targetKey;frames.emplace(int(a.frame),int(b.frame));
+                a.frame=b.frame=0;a.allocated=b.allocated=0;
+                if(std::memcmp(&a,&b,sizeof(a)))throw std::invalid_argument("morph retime changed payload or links");
+                slot=a.next;
+            }
+            const auto authored=before.authored.find(int(morph));
+            changed.push_back(morph); // Own absence too; foreign authoring must invalidate replay.
+            if(authored==before.authored.end())continue;
+            ac::Track effective;
+            const auto mirror=before.mirror.find(int(morph)),observed=before.observed.find(int(morph));
+            if(mirror==before.mirror.end()||observed==before.observed.end())effective=authored->second;
+            else Derive(authored->second,mirror->second,old,effective);
+            for(const auto& key:effective.keys)frames.emplace(key.frame,key.frame);
+            int previous=-1;
+            for(const auto& pair:frames) {
+                if(pair.second<=previous||pair.second>kMaximumFrame)
+                    throw std::invalid_argument("morph retime hidden author collision");
+                previous=pair.second;
+            }
+            const auto original=effective.keys;
+            for(auto& key:effective.keys)key.frame=frames.at(key.frame);
+            for(std::size_t i=1;i<effective.keys.size();++i) {
+                const auto oldSpan=original[i].frame-original[i-1].frame;
+                const auto newSpan=effective.keys[i].frame-effective.keys[i-1].frame;
+                if(oldSpan!=newSpan) {
+                    const auto ratio=double(oldSpan)/newSpan;
+                    effective.keys[i-1].outSlope*=ratio;effective.keys[i].inSlope*=ratio;
+                }
+            }
+            std::string error;
+            if(!TrackInvariants(ac::NamedTrack{StableId(int(morph),identity.morphs[morph].name),effective},error))
+                throw std::invalid_argument(error);
+            SetInstalled(after,int(morph),effective,fresh);
+            erasureChanged|=!OwnedAuthorEqual(before,after,morph);
+        }
+    }
     Impl(unsigned char* value,const std::vector<unsigned>& morphs,int shift,ShiftTag):model(value),identity(IdentityOf(value)){
         if(!model||!identity.keyPoolIdentity||!identity.morphs||!identity.morphCount||morphs.empty())
             throw std::invalid_argument("unowned native morph shift");
@@ -2295,6 +2353,10 @@ std::uint64_t AuthoredLayers::RetainedBytes()const noexcept{
 }
 AuthoredReplacement AuthoredReplacement::Erase(unsigned char* model,const std::vector<unsigned>& morphs){return AuthoredReplacement(std::make_shared<Impl>(model,morphs,Impl::EraseTag{}));}
 AuthoredReplacement AuthoredReplacement::ShiftNative(unsigned char* model,const std::vector<unsigned>& morphs,int shift){return AuthoredReplacement(std::make_shared<Impl>(model,morphs,shift,Impl::ShiftTag{}));}
+AuthoredReplacement AuthoredReplacement::RetimeNative(unsigned char* model,const std::vector<unsigned>& morphs,
+    const NativeKeyView& source,const NativeKeyView& target) {
+    return AuthoredReplacement(std::make_shared<Impl>(model,morphs,source,target,Impl::RetimeTag{}));
+}
 AuthoredReplacement::AuthoredReplacement(std::shared_ptr<Impl> impl):impl_(std::move(impl)){}
 AuthoredReplacement::~AuthoredReplacement()=default;
 bool AuthoredReplacement::Changed()const noexcept{return impl_->erasing?impl_->erasureChanged:!impl_->changed.empty();}
@@ -2303,6 +2365,31 @@ NativeKeyView AuthoredReplacement::TargetKeys()const noexcept{return PoolView(im
 const std::vector<unsigned>& AuthoredReplacement::ChangedMorphs()const noexcept{return impl_->changed;}
 std::uint64_t AuthoredReplacement::RetainedBytes()const noexcept{std::uint64_t bytes=sizeof(*this)+sizeof(Impl)+4*sizeof(void*);LayerAdd(bytes,impl_->target.capacity(),sizeof(mdl::MorphKey));
     LayerAdd(bytes,impl_->changed.capacity(),sizeof(unsigned));LayerAdd(bytes,LayerBytes(impl_->before));LayerAdd(bytes,LayerBytes(impl_->after));return bytes;}
+std::uint64_t AuthoredReplacement::PreparationBytes(std::size_t nativeCapacity)const noexcept {
+    if(!impl_)return UINT64_MAX;
+    std::uint64_t bytes=sizeof(Target)+sizeof(Target::Impl)+sizeof(State);
+    // Prepare copies the live state, then replaces owned entries from the
+    // selected direction. Count both snapshots, including old and new entry
+    // buffers that coexist while replacing each track and baseline.
+    const auto found=States().find(impl_->model);
+    const State* live=found==States().end()?nullptr:&found->second;
+    if(live)LayerAdd(bytes,LayerBytes(*live));
+    LayerAdd(bytes,LayerBytes(impl_->before));LayerAdd(bytes,LayerBytes(impl_->after));
+    constexpr auto node=sizeof(StateRegistry::value_type)+4*sizeof(void*);
+    LayerAdd(bytes,3,node);
+    LayerAdd(bytes,DeletionVectorPeak(0,nativeCapacity,sizeof(NativeKey)));
+    std::uint64_t largest=0;
+    const State* states[]={live,&impl_->before,&impl_->after};
+    for(const State* state:states)if(state)for(const auto& entry:state->authored) {
+        auto count=std::uint64_t(entry.second.keys.size());LayerAdd(count,nativeCapacity);
+        if(count==UINT64_MAX)return UINT64_MAX;
+        std::uint64_t scratch=DeletionVectorPeak(entry.second.keys.size(),count,sizeof(ac::Key));
+        constexpr auto invalidationNode=sizeof(std::int32_t)+4*sizeof(void*);
+        LayerAdd(scratch,1,invalidationNode);LayerAdd(scratch,count,invalidationNode);
+        largest=(std::max)(largest,scratch);
+    }
+    LayerAdd(bytes,largest);return bytes;
+}
 AuthoredReplacement::Target::Target(std::unique_ptr<Impl> p):impl_(std::move(p)){}
 AuthoredReplacement::Target::~Target()=default;
 std::unique_ptr<AuthoredReplacement::Target> AuthoredReplacement::Prepare(const NativeKeyView& keys,bool forward)const{return std::unique_ptr<Target>(new Target(std::make_unique<Target::Impl>(impl_,keys,forward)));}

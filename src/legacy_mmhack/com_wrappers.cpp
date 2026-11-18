@@ -53,8 +53,8 @@ DeviceWrapper::DeviceWrapper(IDirect3DDevice9* value, Runtime& owner, On12Presen
   original_->AddRef(); // Extra retained reference observed in 0x1bd0.
 }
 DeviceWrapper::~DeviceWrapper() { runtime_.device_wrappers.erase(original_); }
-ULONG STDMETHODCALLTYPE DeviceWrapper::AddRef() { ++local_references_; return original_->AddRef(); }
-ULONG STDMETHODCALLTYPE DeviceWrapper::Release() {
+ULONG STDMETHODCALLTYPE DeviceWrapper::AddRefBody() { ++local_references_; return original_->AddRef(); }
+ULONG STDMETHODCALLTYPE DeviceWrapper::ReleaseBody() {
   // 0x180001d50: the wrapper owns one extra native reference (0x180001bd0).
   // Raw interfaces returned by QueryInterface or a mesh holding the native
   // device bypass this wrapper. A mesh holding this wrapper balances its own
@@ -72,25 +72,25 @@ ULONG STDMETHODCALLTYPE DeviceWrapper::Release() {
   }
   return remaining;
 }
-HRESULT STDMETHODCALLTYPE DeviceWrapper::GetDirect3D(IDirect3D9** output) {
+HRESULT STDMETHODCALLTYPE DeviceWrapper::GetDirect3DBody(IDirect3D9** output) {
   const auto result = original_->GetDirect3D(output);
   if (result == S_OK && output && *output) *output = runtime_.wrap(*output);
   return result;
 }
-HRESULT STDMETHODCALLTYPE DeviceWrapper::Reset(D3DPRESENT_PARAMETERS* presentation) {
+HRESULT STDMETHODCALLTYPE DeviceWrapper::ResetBody(D3DPRESENT_PARAMETERS* presentation) {
   presenter_.Reset();
   return router_.reset(presentation);
 }
-HRESULT STDMETHODCALLTYPE DeviceWrapper::Present(const RECT* source, const RECT* destination, HWND window, const RGNDATA* dirty) {
+HRESULT STDMETHODCALLTYPE DeviceWrapper::PresentBody(const RECT* source, const RECT* destination, HWND window, const RGNDATA* dirty) {
   runtime_.state.drawn_window = window ? window : runtime_.state.reset_window;
   return presenter_.Present(original_, source, destination, window, dirty);
 }
-HRESULT STDMETHODCALLTYPE DeviceWrapper::BeginScene() { return router_.begin_scene(runtime_.host); }
-HRESULT STDMETHODCALLTYPE DeviceWrapper::EndScene() { router_.finish_scene(); return original_->EndScene(); }
-HRESULT STDMETHODCALLTYPE DeviceWrapper::Clear(DWORD count, const D3DRECT* rectangles, DWORD flags, D3DCOLOR color, float z, DWORD stencil) { return router_.clear(count, rectangles, flags, color, z, stencil); }
-HRESULT STDMETHODCALLTYPE DeviceWrapper::DrawPrimitive(D3DPRIMITIVETYPE type, UINT start, UINT count) { return router_.draw_primitive(type, start, count); }
-HRESULT STDMETHODCALLTYPE DeviceWrapper::DrawIndexedPrimitive(D3DPRIMITIVETYPE type, INT base, UINT minimum, UINT vertices, UINT start, UINT count) { return router_.draw_indexed_primitive(runtime_.host, type, base, minimum, vertices, start, count); }
-HRESULT STDMETHODCALLTYPE DeviceWrapper::CreateIndexBuffer(UINT length, DWORD usage, D3DFORMAT format, D3DPOOL pool, IDirect3DIndexBuffer9** output, HANDLE* shared) {
+HRESULT STDMETHODCALLTYPE DeviceWrapper::BeginSceneBody() { return router_.begin_scene(runtime_.host); }
+HRESULT STDMETHODCALLTYPE DeviceWrapper::EndSceneBody() { router_.finish_scene(); return original_->EndScene(); }
+HRESULT STDMETHODCALLTYPE DeviceWrapper::ClearBody(DWORD count, const D3DRECT* rectangles, DWORD flags, D3DCOLOR color, float z, DWORD stencil) { return router_.clear(count, rectangles, flags, color, z, stencil); }
+HRESULT STDMETHODCALLTYPE DeviceWrapper::DrawPrimitiveBody(D3DPRIMITIVETYPE type, UINT start, UINT count) { return router_.draw_primitive(type, start, count); }
+HRESULT STDMETHODCALLTYPE DeviceWrapper::DrawIndexedPrimitiveBody(D3DPRIMITIVETYPE type, INT base, UINT minimum, UINT vertices, UINT start, UINT count) { return router_.draw_indexed_primitive(runtime_.host, type, base, minimum, vertices, start, count); }
+HRESULT STDMETHODCALLTYPE DeviceWrapper::CreateIndexBufferBody(UINT length, DWORD usage, D3DFORMAT format, D3DPOOL pool, IDirect3DIndexBuffer9** output, HANDLE* shared) {
   const auto result = original_->CreateIndexBuffer(length, usage, format, pool, output, shared);
   if (result == S_OK && output && *output) {
     runtime_.state.record_host_output(output, runtime_.state.last_read_file);
@@ -98,9 +98,9 @@ HRESULT STDMETHODCALLTYPE DeviceWrapper::CreateIndexBuffer(UINT length, DWORD us
   }
   return result;
 }
-HRESULT STDMETHODCALLTYPE DeviceWrapper::GetRenderTargetData(IDirect3DSurface9* source, IDirect3DSurface9* destination) { router_.finish_if_target(source); return original_->GetRenderTargetData(source, destination); }
-HRESULT STDMETHODCALLTYPE DeviceWrapper::StretchRect(IDirect3DSurface9* source, const RECT* source_rect, IDirect3DSurface9* destination, const RECT* destination_rect, D3DTEXTUREFILTERTYPE filter) { router_.finish_if_target(source); return original_->StretchRect(source, source_rect, destination, destination_rect, filter); }
-HRESULT STDMETHODCALLTYPE DeviceWrapper::UpdateSurface(IDirect3DSurface9* source, const RECT* source_rect, IDirect3DSurface9* destination, const POINT* point) { router_.finish_if_target(source); return original_->UpdateSurface(source, source_rect, destination, point); }
+HRESULT STDMETHODCALLTYPE DeviceWrapper::GetRenderTargetDataBody(IDirect3DSurface9* source, IDirect3DSurface9* destination) { router_.finish_if_target(source); return original_->GetRenderTargetData(source, destination); }
+HRESULT STDMETHODCALLTYPE DeviceWrapper::StretchRectBody(IDirect3DSurface9* source, const RECT* source_rect, IDirect3DSurface9* destination, const RECT* destination_rect, D3DTEXTUREFILTERTYPE filter) { router_.finish_if_target(source); return original_->StretchRect(source, source_rect, destination, destination_rect, filter); }
+HRESULT STDMETHODCALLTYPE DeviceWrapper::UpdateSurfaceBody(IDirect3DSurface9* source, const RECT* source_rect, IDirect3DSurface9* destination, const POINT* point) { router_.finish_if_target(source); return original_->UpdateSurface(source, source_rect, destination, point); }
 MeshWrapper::MeshWrapper(ID3DXMesh* value, Runtime& owner) : original_(value), runtime_(owner) { runtime_.mesh_wrappers.emplace(value, this); runtime_.state.wrapped_meshes.insert(this); }
 MeshWrapper::~MeshWrapper() { runtime_.state.wrapped_meshes.erase(this); runtime_.mesh_wrappers.erase(original_); }
 ULONG STDMETHODCALLTYPE MeshWrapper::Release() {

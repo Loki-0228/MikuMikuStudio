@@ -47,7 +47,22 @@ cmake -S sdk/mms/examples/hello_menu -B build/hello-menu -A x64 -DCMAKE_TRY_COMP
 cmake --build build/hello-menu --config Release
 ```
 
-将生成的 `hello_menu.dll` 和 `plugin.json` 放入 `<MMS目录>/PLUGINS/examples/hello/`。该路径深度为 2，默认可以发现。`PLUGINS/config.json` 中的 `maxDepth` 以根目录为 0，配置 0 仅扫描根目录的 `*.plugin.json`。修改已经加载的 DLL 后重启 MMS。
+将生成的 `hello_menu.dll` 放入 `<MMS目录>/PLUGINS/examples/hello/` 即可。示例已将插件描述编入 DLL；旁边的 `plugin.json` 只用于兼容旧宿主，可以不随新版安装包分发。该路径深度为 2，默认可以发现。`PLUGINS/config.json` 中的 `maxDepth` 以根目录为 0，配置 0 只扫描根目录的 DLL 和 `*.plugin.json`。修改已经加载的 DLL 后重启 MMS。
+
+### 不带外部清单安装
+
+宿主静态检查 DLL 的直接导出 `MMSPluginGetApi`，不在扫描时运行 `DllMain`。没有任何描述信息的第三方原生 DLL 也可发现：默认使用 ABI 1.0、版本 0.0.0，以及由不区分大小写的 DLL 文件名生成的 `auto.native.*` ID。插件应复制 `create` 收到的 `MmsCreateInfoV1.pluginId`，用于命令所有者、设置及序列化注册。移动目录或更新内容不改变该 ID，改名会改变；同名 DLL 会因重复 ID 被拒绝。宿主从 PE 导入表递归收集同目录的非系统 DLL 依赖，不授予额外权限。
+
+需要固定 ID、版本、服务要求、插件间依赖或权限声明时，把描述作为名为 `MMS_PLUGIN_MANIFEST_V1` 的 RCDATA 资源编入 DLL。CMake 项目启用 `RC` 语言后可使用：
+
+```cmake
+include("<SDK目录>/cmake/embed_manifest.cmake")
+mms_embed_plugin_manifest(my_plugin "${CMAKE_CURRENT_SOURCE_DIR}/plugin.json")
+```
+
+这里的 JSON 是构建输入，安装时只需 DLL 及实际依赖文件。资源使用现有清单格式，`kind` 必须为 `native`；宿主根据承载资源的 DLL 确定入口，因此改名后固定 ID 仍然有效。显式外部清单优先；清单或资源有误时拒绝加载，不会绕过错误使用默认身份。
+
+已编译插件若在代码中硬编码所有者 ID，却既无内嵌描述也无外部清单，宿主无法可靠推断这个 ID；需要开发者内嵌描述或改为使用传入的 ID。旧 MMD 插件继续通过独立兼容层发现和运行，免外部清单不代表任意旧 ABI 或固定内存地址访问已经兼容。
 
 ## 入口和生命周期
 

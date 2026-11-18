@@ -91,9 +91,13 @@ std::wstring DisplayGroupLabel(const mdl::DisplayGroup& group, bool english) {
 }
 
 std::wstring MaterialLabel(const mdl::ModelRecord& model, std::size_t index, bool english) {
-    const auto original = MaterialName(model, index, english);
+    return MaterialTextLabel(MaterialName(model, index, false), MaterialName(model, index, true), english);
+}
+std::wstring MaterialTextLabel(const std::wstring& native, const std::wstring& alternateName, bool english) {
+    const auto& preferred = english ? alternateName : native;
+    const auto& alternate = english ? native : alternateName;
+    const auto& original = preferred.empty() ? alternate : preferred;
     if (!gModelNameAutoTranslation) return original;
-    const auto alternate = MaterialName(model, index, !english);
     const auto* entry = Find(Bones(), original, alternate);
     if (!entry) entry = Find(Morphs(), original, alternate);
     return Label(entry, original, english);

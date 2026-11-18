@@ -399,7 +399,14 @@ void HandleMouseMove(std::uint32_t lParam, int mouseY) {
             // Avoid rewriting every selected key and re-seeking physics until
             // the frame offset changes; returning to offset zero still applies.
             if (row == previousRow) return;
+            const bool controlledTimelineDrag = negative_frames::BoundDragActive(app);
             negative_frames::Drag(app,row);
+            if (controlledTimelineDrag) {
+                // The preview belongs to the common transaction. Do not run
+                // legacy pool remapping, mark dirty or seek over live drafts.
+                PanelPaint(app);
+                return;
+            }
             app->SceneModified() = 1;
             if (app->state.optflag[0] == 0) {
                 // ---- bone-edit mode (0x445887..0x446065) ------------------

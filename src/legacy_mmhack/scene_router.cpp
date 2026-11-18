@@ -24,6 +24,7 @@ HRESULT SceneRouter::initialize() {
 HRESULT SceneRouter::begin_scene(const HostApi& host) {
   ended_ = false;
   if (!host.frame_time || !host.pmd_count || !host.accessory_count || !host.pmd_id || !host.accessory_id || !host.pmd_filename || !host.accessory_filename || !host.pmd_order || !host.accessory_order || !host.pmd_material_count || !host.accessory_material_count) return E_UNEXPECTED;
+  state_.host_model_name = host.model_name;
   state_.playing = detect_playback(state_);
   state_.frame_time = host.frame_time();
   state_.active_models = &models_;

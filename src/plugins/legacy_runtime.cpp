@@ -285,6 +285,7 @@ LegacyMmdImage PrepareLegacyMmdImage(const Manifest& manifest, const fs::path& i
     Publish(directory / manifest.entry.filename(), images[0]);
     Publish(directory / L"MMDFacade.dll", images[1]);
     if (!images[2].empty()) Publish(directory / L"efk.pmd", images[2]);
+    result.manifest.legacyDependencyPackage = manifest.package;
     result.manifest.package = directory;
     result.manifest.entry = directory / manifest.entry.filename();
     result.manifest.legacyEntrySha256 = Sha256(result.manifest.entry);

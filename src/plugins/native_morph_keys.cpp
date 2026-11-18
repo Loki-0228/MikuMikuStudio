@@ -1,4 +1,5 @@
 #include "native_morph_keys.hpp"
+#include "native_key_move_source.hpp"
 #include "native_model_multiply.hpp"
 #include "native_key_selection.hpp"
 #if !MMD_ORIGINAL_PROFILE
@@ -85,6 +86,9 @@ struct MorphDeletion final : MorphKeyDeletion, std::enable_shared_from_this<Morp
     std::vector<Patch> patches;
     std::vector<Rule> rules;
     bool frameLine = false, preserveEditedValues = false, preserveKeyMarks = false;
+    bool moving = false, publishedOnce = false;
+    std::vector<unsigned char> moveMarks;
+    std::unique_ptr<morph_curve::AuthoredReplacement> author;
     std::uint32_t maxBefore = 0, maxAfter = 0;
     void VisitRetainedModels(void* context,ModelDeletionOwnerVisitor visit) const override {
         visit(context,lifetime);
@@ -98,6 +102,8 @@ struct MorphDeletion final : MorphKeyDeletion, std::enable_shared_from_this<Morp
         const auto& live = *mdl::Mdl(model);
         if (live.morphs != morphs || live.morphCount != count || mdl::MorphKeyPoolIdentity(live.morphKeys) != poolIdentity ||
             mdl::MorphKeyCapacity(live.morphKeys) < capacity) return false;
+        if(moving&&!publishedOnce)for(std::size_t i=0;i<moveMarks.size();++i)
+            if(live.morphKeys[i].allocated!=moveMarks[i])return false;
         for (const auto& rule : rules) {
             const auto& morph = morphs[rule.morph];
             if (morph.panel != rule.panel || morph.type != rule.type || std::memcmp(morph.name, rule.name.data(), rule.name.size())) return false;
@@ -111,6 +117,7 @@ struct MorphDeletion final : MorphKeyDeletion, std::enable_shared_from_this<Morp
         std::size_t capacity;
         int frame;
         morph_curve::AuthoredLayers layers;
+        std::unique_ptr<morph_curve::AuthoredReplacement::Target> author;
         std::vector<mdl::MorphKey> current;
         std::vector<Dependency> dependencies;
         std::vector<float> beforeValues, afterValues;
@@ -136,7 +143,7 @@ struct MorphDeletion final : MorphKeyDeletion, std::enable_shared_from_this<Morp
                 if (!SameKey(dependency.key, pool[dependency.slot], true)) return false;
             for (std::size_t i = 0; i < source->rules.size(); ++i)
                 if (!SameFloat(beforeValues[i], source->morphs[source->rules[i].morph].value)) return false;
-            return morph_curve::LayersUnchanged(source->model, layers);
+            return (!author||author->IsCurrent())&&morph_curve::LayersUnchanged(source->model, layers);
         }
         void Publish() noexcept override {
             // The enclosing journal/aggregate validates every participant
@@ -150,6 +157,8 @@ struct MorphDeletion final : MorphKeyDeletion, std::enable_shared_from_this<Morp
             for (std::size_t i = 0; publishWeights && i < source->rules.size(); ++i)
                 source->morphs[source->rules[i].morph].value = afterValues[i];
             if (source->frameLine) mdl::Mdl(source->model)->maxFrame = forward ? source->maxAfter : source->maxBefore;
+            if(author)author->Publish();
+            source->publishedOnce=true;
             published = true;
         }
     };
@@ -174,6 +183,7 @@ struct MorphDeletion final : MorphKeyDeletion, std::enable_shared_from_this<Morp
             bytes.Array<float>(rules.size());bytes.Array<float>(rules.size());
             bytes.Array<MorphDeletionTarget>(rules.size());
             bytes.Add(morph_curve::DeletionPreparationBytes(model,liveCapacity));
+            if(author)bytes.Add(author->PreparationBytes(liveCapacity));
             auto remaining=remainingBytes;bytes.Take(remaining);
             std::unique_ptr<PreparedMorphKeyDeletion> prepared;
             if(auto result=PrepareCandidate(forward,true,prepared,true))return result;
@@ -190,6 +200,9 @@ struct MorphDeletion final : MorphKeyDeletion, std::enable_shared_from_this<Morp
             auto candidate = std::make_unique<Candidate>(shared_from_this(), forward);
             candidate->publishWeights = candidate->frame >= 0;
             Owners owners; candidate->dependencies = Chains(*mdl::Mdl(model), owners,budgeted);
+            if(moving)for(std::size_t i=0;i<candidate->capacity;++i)
+                if(!owners.count(unsigned(i))&&(candidate->pool[i].frame||candidate->pool[i].allocated))return MMS_E_STALE;
+            if(author&&!author->IsCurrent())return MMS_E_STALE;
             candidate->current.reserve(patches.size());
             for (const auto& patch : patches) {
                 const auto live = candidate->pool[patch.slot];
@@ -203,19 +216,24 @@ struct MorphDeletion final : MorphKeyDeletion, std::enable_shared_from_this<Morp
             view.key = [](const void* context, std::uint32_t slot) noexcept {
                 return static_cast<const Candidate*>(context)->Target(slot);
             };
+            if(author)candidate->author=author->Prepare(view,forward);
+            const auto sample=[&](unsigned morph,int frame,float& value) {
+                return candidate->author?candidate->author->Sample(int(morph),frame,value):
+                    morph_curve::SampleLayersTarget(candidate->layers,view,int(morph),frame,value,error);
+            };
             candidate->beforeValues.reserve(rules.size()); candidate->afterValues.reserve(rules.size());
             if (signedPreparation) candidate->zeroTargets.reserve(rules.size());
             for (const auto& rule : rules) {
                 candidate->beforeValues.push_back(morphs[rule.morph].value);
                 if (signedPreparation) {
                     float zero = 0;
-                    if (!morph_curve::SampleLayersTarget(candidate->layers, view, int(rule.morph), 0, zero, error))
+                    if (!sample(rule.morph, 0, zero))
                         return MMS_E_ARGUMENT;
                     candidate->zeroTargets.push_back({rule.morph, zero});
                 }
                 if (!candidate->publishWeights) continue;
                 float value = 0;
-                if (!morph_curve::SampleLayersTarget(candidate->layers, view, int(rule.morph), candidate->frame, value, error))
+                if (!sample(rule.morph, candidate->frame, value))
                     return MMS_E_ARGUMENT;
                 if (frameLine || preserveEditedValues) {
                     morph_curve::NativeKeyView currentView;
@@ -236,7 +254,8 @@ struct MorphDeletion final : MorphKeyDeletion, std::enable_shared_from_this<Morp
     }
     std::uint64_t RetainedBytes() const noexcept override {
         std::uint64_t bytes = sizeof(*this) + 4 * sizeof(void*);
-        AddBytes(bytes, patches.capacity(), sizeof(Patch)); AddBytes(bytes, rules.capacity(), sizeof(Rule)); return bytes;
+        AddBytes(bytes, patches.capacity(), sizeof(Patch)); AddBytes(bytes, rules.capacity(), sizeof(Rule));
+        AddBytes(bytes,moveMarks.capacity(),sizeof(unsigned char));if(author)AddBytes(bytes,1,author->RetainedBytes());return bytes;
     }
 };
 struct RegistrationPatch { Patch key; bool data = false; };
@@ -929,6 +948,52 @@ MmsResult PlanSignedMorphKeyDeletion(MMDApp& app, unsigned slot, std::shared_ptr
         }
         out = std::move(change); return MMS_OK;
     });
+}
+static MmsResult PlanSignedMorphKeyMoveImpl(MMDApp& app,unsigned slot,int offset,std::shared_ptr<MorphKeyDeletion>& out,bool sourceOnly) noexcept {
+    if(slot>=kModelSlotCount||!app.ModelSlot(slot)||app.PlaybackActive()||app.FrameStepPlayback()||
+        app.state.recordPlaybackStartPending||app.SceneMutationInProgress())return MMS_E_NOT_READY;
+    return Boundary([&]()->MmsResult {
+        const auto& model=*mdl::Mdl(app.ModelSlot(slot));
+        if(!mdl::MorphKeyPoolIdentity(model.morphKeys))return MMS_E_NOT_READY;
+        if(!sourceOnly&&!offset){out.reset();return MMS_OK;}
+        Owners owners;const auto dependencies=Chains(model,owners);
+        const auto capacity=mdl::MorphKeyCapacity(model.morphKeys);
+        std::vector<mdl::MorphKey> future(model.morphKeys,model.morphKeys+capacity);
+        std::set<unsigned> affected;
+        if(sourceOnly)for(unsigned morph=0;morph<model.morphCount;++morph)affected.insert(morph);
+        for(std::size_t i=0;i<capacity;++i) {
+            const auto& key=model.morphKeys[i];const auto owner=owners.find(unsigned(i));
+            if(owner==owners.end()){if(key.frame||key.allocated)return MMS_E_ARGUMENT;continue;}
+            if(i<model.morphCount||!key.allocated)continue;
+            const auto frame=std::int64_t(key.frame)+offset;
+            if(frame<=0||frame>frame_limits::maximum)return MMS_E_ARGUMENT;
+            future[i].frame=unsigned(frame);affected.insert(owner->second);
+        }
+        if(affected.empty()){out.reset();return MMS_OK;}
+        Owners targetOwners;TrackChains(model.morphCount,capacity,[&](unsigned i){return future[i];},targetOwners);
+        auto change=std::make_shared<MorphDeletion>(app,slot);
+        change->moving=change->preserveEditedValues=change->preserveKeyMarks=true;
+        change->moveMarks.reserve(capacity);change->patches.reserve(owners.size());
+        for(std::size_t i=0;i<capacity;++i)change->moveMarks.push_back(model.morphKeys[i].allocated);
+        for(const auto& owner:owners)change->patches.push_back({owner.first,model.morphKeys[owner.first],future[owner.first]});
+        const std::vector<unsigned> morphs(affected.begin(),affected.end());
+        const auto read=[](const void* p,std::uint32_t i)noexcept{return static_cast<const mdl::MorphKey*>(p)+i;};
+        const morph_curve::NativeKeyView source{model.morphKeys,read,capacity},target{future.data(),read,capacity};
+        change->author=std::make_unique<morph_curve::AuthoredReplacement>(
+            morph_curve::AuthoredReplacement::RetimeNative(change->model,morphs,source,target));
+        change->rules.reserve(affected.size());
+        for(auto morph:affected) {
+            const auto& record=model.morphs[morph];Rule rule{morph,{},record.panel,record.type};
+            std::memcpy(rule.name.data(),record.name,rule.name.size());change->rules.push_back(rule);
+        }
+        out=std::move(change);return MMS_OK;
+    });
+}
+MmsResult PlanSignedMorphKeyMove(MMDApp& app,unsigned slot,int offset,std::shared_ptr<MorphKeyDeletion>& out) noexcept {
+    return PlanSignedMorphKeyMoveImpl(app,slot,offset,out,false);
+}
+MmsResult key_move_source::Morph(MMDApp& app,unsigned slot,std::shared_ptr<MorphKeyDeletion>& out) noexcept {
+    out.reset();return PlanSignedMorphKeyMoveImpl(app,slot,0,out,true);
 }
 MmsResult PlanMorphFrameLine(MMDApp& app, unsigned slot, int frame, bool insert,
     std::shared_ptr<HistoryChange>& out) noexcept {

@@ -2,6 +2,8 @@
 #include "mikumikustudio/effect_api.hpp"
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/model.hpp"
+#include "mikumikustudio/text_encoding.hpp"
+#include "mikumikustudio/ui_language.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
 #include "mikumikustudio/scene_ownership.hpp"
 #include "btBulletDynamicsCommon.h"
@@ -17,6 +19,9 @@ void LocalizeEffectMenu(HMENU menu, unsigned char language);
 }
 
 extern "C" {
+std::uint32_t MMSGetModelNameW(std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, wchar_t*, std::uint32_t);
+char* ExpGetPmdBoneName(int, int);
+char* ExpGetPmdMorphName(int, int);
 int ExpGetPmdOrder(int);
 int ExpGetAcsOrder(int);
 int ExpGetCurrentObject();
@@ -155,6 +160,53 @@ int main() {
     auto app = std::make_unique<MMDApp>();
     std::memset(&app->state, 0, sizeof(app->state));
     g_Block = app.get();
+    {
+        auto model = std::make_unique<mdl::ModelRecord>();
+        mdl::BoneRecord bone{}; mdl::MorphRecord morph{};
+        std::strcpy(bone.name, "identity_bone"); std::strcpy(morph.name, "identity_morph");
+        wchar_t boneWide[] = L"骨骼_😀", morphWide[] = L"表情_😀";
+        bone.jpText = boneWide; morph.jpText = morphWide;
+        model->boneTable = &bone; model->boneCount = 1;
+        model->morphs = &morph; model->morphCount = 1; model->materialCount = 1;
+        app->ModelSlot(0) = reinterpret_cast<unsigned char*>(model.get());
+        text_encoding::SetMaterialNames(*model, {{{L"材质_😀", L"English material"}}});
+        const auto id = ExpGetPmdID(0);
+        for (unsigned kind = 0; kind < 3; ++kind) {
+            const wchar_t* expected = kind == 0 ? boneWide : kind == 1 ? morphWide : L"材质_😀";
+            const auto count = MMSGetModelNameW(id, kind, 0, 0, 0, nullptr, 0);
+            std::wstring result(count, L'!');
+            Check(count == std::wcslen(expected) + 1 && MMSGetModelNameW(id, kind, 0, 0, 0, result.data(), count) == count &&
+                  std::wcscmp(result.c_str(), expected) == 0, "all plugin name kinds preserve full Unicode");
+            wchar_t shortBuffer[2]{L'!', L'!'};
+            Check(MMSGetModelNameW(id, kind, 0, 0, 1, shortBuffer, 2) == count && !shortBuffer[0], "name query never truncates Unicode");
+            Check(!MMSGetModelNameW(id, kind, 1, 0, 1, nullptr, 0), "name query validates index");
+        }
+        Check(std::strcmp(ExpGetPmdBoneName(0,0), "identity_bone") == 0 &&
+              std::strcmp(ExpGetPmdMorphName(0,0), "identity_morph") == 0, "legacy identity names are unchanged");
+        text_encoding::SetMaterialNames(*model, {{{L"更新材质", L""}}});
+        wchar_t updated[32]{};
+        MMSGetModelNameW(id, 2, 0, 1, 1, updated, 32);
+        Check(std::wcscmp(updated, L"更新材质") == 0, "live material metadata and empty-language fallback");
+        std::wcscpy(boneWide, L"センター"); std::wcscpy(morphWide, L"困る");
+        text_encoding::SetMaterialNames(*model, {{{L"センター", L""}}});
+        SetModelNameAutoTranslation(true);
+        app->EnglishUI() = kUiEnglish;
+        for (unsigned kind = 0; kind < 3; ++kind) {
+            MMSGetModelNameW(id, kind, 0, 2, 1, updated, 32);
+            Check(std::wcscmp(updated, kind == 1 ? L"sad" : L"center") == 0, "display follows UI language and dictionary");
+            MMSGetModelNameW(id, kind, 0, 1, 0, updated, 32);
+            Check(std::wcscmp(updated, kind == 1 ? L"困る" : L"センター") == 0, "identity ignores display translation");
+        }
+        app->EnglishUI() = kUiChinese;
+        MMSGetModelNameW(id, 0, 0, 2, 1, updated, 32);
+        Check(std::wcscmp(updated, L"センター") == 0, "Chinese UI uses native metadata, not English truthiness");
+        SetModelNameAutoTranslation(false);
+        MMSGetModelNameW(id, 0, 0, 1, 1, updated, 32);
+        Check(std::wcscmp(updated, L"センター") == 0, "translation setting is live");
+        text_encoding::ForgetMaterialNames(*model);
+        app->ModelSlot(0) = nullptr;
+        Check(!MMSGetModelNameW(id, 0, 0, 0, 1, nullptr, 0), "retired model name is unavailable");
+    }
     app->WindowLayoutReady() = 1;
     app->state.fpsOverlayFrameCount = 17;
     {

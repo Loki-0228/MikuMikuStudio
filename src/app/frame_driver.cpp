@@ -1,3 +1,4 @@
+#include "mikumikustudio/legacy_mmd_plugin.hpp"
 #include "mikumikustudio/perf_timing.hpp"
 #include "mikumikustudio/recording_state.hpp"
 // ===========================================================================
@@ -534,7 +535,7 @@ PresentResult PresentScene(MMDApp* app) {
             MMD_PERF_SCOPE(Present);
             presented = true;
             if (s.FullscreenMode() != 0) {
-                hr = device->Present(nullptr, nullptr, nullptr, nullptr);
+                hr = legacy_mmd_plugin::Present(device, nullptr, nullptr, nullptr, nullptr);
             } else if (s.RecordingWindow() != nullptr) {          // 0xA0D24
                 RECT r;
                 r.left = 0;
@@ -552,10 +553,10 @@ PresentResult PresentScene(MMDApp* app) {
                     if (s.RecordingWindow() != preview || !IsWindow(preview))
                         return {false, D3D_OK};
                 }
-                hr = device->Present(&r, nullptr, preview, nullptr);
+                hr = legacy_mmd_plugin::Present(device, &r, nullptr, preview, nullptr);
             } else {
                 const HWND window = s.FloatingWindow() ? s.FloatingWindow() : static_cast<HWND>(s.Hwnd());
-                hr = device->Present(&presentation, &presentation, window, nullptr);
+                hr = legacy_mmd_plugin::Present(device, &presentation, &presentation, window, nullptr);
             }
             frame_rate::Presented(app, SUCCEEDED(hr));
             if (SUCCEEDED(hr)) {

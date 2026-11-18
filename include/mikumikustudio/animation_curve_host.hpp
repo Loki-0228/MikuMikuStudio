@@ -337,7 +337,7 @@ class TrackAuthoring {
     struct Impl;
     std::shared_ptr<Impl> impl_;
     friend std::int32_t MeasureGlobalDeletionRetimingPreparation(const TrackAuthoring&,
-        const NativeKeyView&,const std::vector<std::pair<int,int>>&,bool,std::uint32_t,std::uint64_t&) noexcept;
+        const NativeKeyView&,const std::vector<std::pair<int,int>>&,bool,std::uint32_t,std::uint64_t&,bool) noexcept;
 public:
     TrackAuthoring(MMDApp&, Kind, int slot = 0);
     ~TrackAuthoring();
@@ -352,7 +352,7 @@ public:
         explicit Target(std::unique_ptr<Impl>);
         friend class TrackAuthoring;
         friend std::int32_t MeasureGlobalDeletionRetimingPreparation(const TrackAuthoring&,
-            const NativeKeyView&,const std::vector<std::pair<int,int>>&,bool,std::uint32_t,std::uint64_t&) noexcept;
+            const NativeKeyView&,const std::vector<std::pair<int,int>>&,bool,std::uint32_t,std::uint64_t&,bool) noexcept;
     public:
         ~Target();
         bool IsCurrent() const noexcept;
@@ -390,11 +390,14 @@ public:
     // resetRootChannels (one bit per field), even when their rounded native
     // baseline was already the default. Unowned fields retain exact authoring;
     // only a changed root's preserved interval is invalidated. Undo uses seed.
+    // preserveRootMetadata keeps unused root geometry when a move retains
+    // the original frame-zero source; strict interval checks remain enabled.
     // deleteKeys permits intentional joins caused by deleted keys, releasing
     // only their affected exact native slices. Ordinary retiming stays strict.
     std::unique_ptr<Target> PrepareRetimed(const NativeKeyView&,
         const std::vector<std::pair<int,int>>& frameMap, bool forward = true,
-        std::uint32_t resetRootChannels = 0, bool deleteKeys = false) const;
+        std::uint32_t resetRootChannels = 0, bool deleteKeys = false,
+        bool preserveRootMetadata = false) const;
     // True when an original authored lane lacks any explicitly registered
     // frame, even if the shared native row already has identical payload.
     // No authoring means false. Invalid frames or a stale record throw.

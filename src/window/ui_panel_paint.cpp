@@ -127,6 +127,11 @@ unsigned char* CurrentModel(MMDApp* app) {
     return app->SelectedModel();
 }
 
+std::int64_t PreviewFrame(MMDApp* app,std::uint32_t frame,bool selected) noexcept {
+    const auto original=static_cast<std::int32_t>(frame);
+    return std::int64_t(original)+(original>0&&selected?negative_frames::NativeDragOffset(app):0);
+}
+
 // One fixed global timeline list.  Per-record body of
 // 0x414A51 / 0x414B30 / 0x414C10 / 0x414CF0; the accessory band loop
 // (0x414E00) keeps its own body because its map is laid out per row.
@@ -146,7 +151,7 @@ void DrawBandList(MMDApp* app, HDC panel, HDC icons, Key* keys,
     int record = 0;
     for (;;) {
         const Key& key = keys[record];
-        const int row = static_cast<std::int32_t>(key.frame) - scroll;
+        const auto row = PreviewFrame(app,key.frame,key.selected!=0) - scroll;
         if (row >= 0) {
             const int x = kRowH * row + kIconLeft;
             BitBlt(panel, x, bandY, kIcon, kIcon, icons, kSheetMaskX, 0, SRCAND);
@@ -157,7 +162,7 @@ void DrawBandList(MMDApp* app, HDC panel, HDC icons, Key* keys,
         const int next = static_cast<int>(key.next);
         record = next;
         if (next == 0 ||
-            static_cast<std::int32_t>(keys[next].frame) >= limit)
+            PreviewFrame(app,keys[next].frame,keys[next].selected!=0) >= limit)
             return;
     }
 }
@@ -390,7 +395,7 @@ void PanelPaint(MMDApp* app) {
         DeleteDC(icons);
         // Restoring editor layout after isolated sampling must not evaluate
         // scale transforms or replace authored readouts through this tail.
-        if(!FrameEditorViewportRebuilding(app))PostViewRefresh(app);
+        if(!FrameEditorViewportRebuilding(app)&&!negative_frames::BoundDragActive(app))PostViewRefresh(app);
         rc.bottom = layout.timelineBottom;
         rc.left = layout.Pixels(6);
         rc.top = layout.GridTop();
@@ -434,7 +439,7 @@ void PanelPaint(MMDApp* app) {
             if (static_cast<std::int32_t>(list[0].frame) < limit) {
                 for (;;) {
                     const mdl::AccessoryKey& key = list[record];
-                    const int row = static_cast<std::int32_t>(key.frame) - scroll;
+                    const auto row = PreviewFrame(app,key.frame,key.selected!=0) - scroll;
                     if (row >= 0) {
                         const int x = kRowH * row + kIconLeft;
                         BitBlt(panel, x, bandY, kIcon, kIcon, icons, kSheetMaskX, 0,
@@ -453,7 +458,7 @@ void PanelPaint(MMDApp* app) {
                     const int next = static_cast<int>(key.next);
                     record = next;
                     if (next == 0 ||
-                        static_cast<std::int32_t>(list[next].frame) >= limit)
+                        PreviewFrame(app,list[next].frame,list[next].selected!=0) >= limit)
                         break;
                 }
             }
@@ -474,8 +479,8 @@ void PanelPaint(MMDApp* app) {
             int record = 0;
             for (;;) {
                 const mdl::DisplayKey& key = displayKeys[record];
-                const int row =
-                    static_cast<std::int32_t>(key.frame) - scroll;
+                const auto row =
+                    PreviewFrame(app,key.frame,key.allocated!=0) - scroll;
                 if (row >= 0) {
                     const int link = mdl::Mdl(model)->boneListSelLine;
                     if (link != 0) {
@@ -492,7 +497,7 @@ void PanelPaint(MMDApp* app) {
                 const int next = static_cast<int>(key.next);
                 record = next;
                 if (next == 0 ||
-                    static_cast<std::int32_t>(displayKeys[next].frame) >= limit)
+                    PreviewFrame(app,displayKeys[next].frame,displayKeys[next].allocated!=0) >= limit)
                     break;
             }
         }
@@ -511,8 +516,8 @@ void PanelPaint(MMDApp* app) {
                 int rec = head;
                 for (;;) {
                     mdl::MorphKey& key = morphList[rec];
-                    const int row =
-                        static_cast<std::int32_t>(key.frame) - scroll;
+                    const auto row =
+                        PreviewFrame(app,key.frame,key.allocated!=0) - scroll;
                     if (row >= 0) {
                         if (morphRows.Any(head, [](int) { return true; })) {
                             // Resolve selection once for the shared key. A row
@@ -577,7 +582,7 @@ void PanelPaint(MMDApp* app) {
                     const int next = static_cast<int>(key.next);
                     rec = next;
                     if (next == 0 ||
-                        static_cast<std::int32_t>(morphList[next].frame) >= limit)
+                        PreviewFrame(app,morphList[next].frame,morphList[next].allocated!=0) >= limit)
                         break;
                 }
             }
@@ -597,7 +602,7 @@ void PanelPaint(MMDApp* app) {
                 int rec = head;
                 for (;;) {
                     mdl::BoneKey& key = ikList[rec];
-                    const int row = static_cast<std::int32_t>(key.frame) - scroll;
+                    const auto row = PreviewFrame(app,key.frame,key.allocated!=0) - scroll;
                     if (row >= 0) {
                         const int link = ikLinks[head];
                         if (link != 0 ||
@@ -671,7 +676,7 @@ void PanelPaint(MMDApp* app) {
                     const int next = static_cast<int>(key.next);
                     rec = next;
                     if (next == 0 ||
-                        static_cast<std::int32_t>(ikList[next].frame) >= limit)
+                        PreviewFrame(app,ikList[next].frame,ikList[next].allocated!=0) >= limit)
                         break;
                 }
             }

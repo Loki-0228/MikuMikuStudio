@@ -1,4 +1,5 @@
 #include "native_display_keys.hpp"
+#include "native_key_move_source.hpp"
 #include "native_key_selection.hpp"
 #if !MMD_ORIGINAL_PROFILE
 #include "scene_object_history.hpp"
@@ -180,7 +181,8 @@ struct DisplayDeletion final : DisplayKeyDeletion,std::enable_shared_from_this<D
     unsigned ikCount,parentCount;
     const void* ikTable;const void* parentTable;
     bool evaluateBones;
-    bool deletionOnly=false;
+    bool deletionOnly=false,moving=false;
+    std::vector<unsigned char> moveMarks;
     struct NameRule { unsigned bone;std::array<char,20> name; };
     std::vector<NameRule> names;
     std::vector<int> ikBones,parentBones;
@@ -227,6 +229,14 @@ struct DisplayDeletion final : DisplayKeyDeletion,std::enable_shared_from_this<D
             const auto& target=*mdl::Mdl(reference.model);
             if(target.boneTable!=reference.bones||target.boneCount!=reference.count)return false;
         }
+        return true;
+    }
+    bool InitialMoveMarks() const noexcept {
+        if(!moving||publishedOnce)return true;
+        const auto& m=*mdl::Mdl(model);
+        if(mdl::KeyPoolCapacity(m.displayKeys)!=moveMarks.size())return false;
+        for(std::size_t i=0;i<moveMarks.size();++i)
+            if(m.displayKeys[i].allocated!=moveMarks[i])return false;
         return true;
     }
     struct FrameState : DisplayDeletionTarget {
@@ -293,6 +303,38 @@ struct DisplayDeletion final : DisplayKeyDeletion,std::enable_shared_from_this<D
             auto end=lower+1;while(end<chain.size()&&same(end))++end;
             selector.windowEnd=end<chain.size()?chain[end].payload.value.frame:0;
         }
+        if(preserveDraft&&moving) {
+            // Moves retain slots, links and payloads. Only source frame numbers
+            // differ, so compare drafts against the opposite frame map without
+            // allocating another chain or temporarily editing the live pool.
+            const auto sourceFrame=[&](std::size_t index) {
+                const auto found=std::lower_bound(patches.begin(),patches.end(),chain[index].slot,
+                    [](const Patch& patch,unsigned slot){return patch.slot<slot;});
+                return (forward?found->before:found->after).value.frame;
+            };
+            std::size_t sourceLower=0;
+            while(sourceLower+1<chain.size()&&sourceFrame(sourceLower+1)<=current)++sourceLower;
+            const auto& source=chain[sourceLower].payload;
+            if(m.loadComplete!=source.value.visible)sampled.visible=m.loadComplete;
+            for(unsigned index=0;index<ikCount;++index)
+                if(m.ikChains[index].enabled!=source.ik[index])sampled.ik[index]=m.ikChains[index].enabled;
+            const auto* live=static_cast<const mdl::BoneOrderEntry*>(m.boneOrderTable);
+            for(unsigned index=0;index<parentCount;++index) {
+                const auto& pair=source.parents[index];
+                const auto same=[&](std::size_t item) {
+                    const auto& other=chain[item].payload.parents[index];
+                    return pair.modelIndex==other.modelIndex&&pair.boneIndex==other.boneIndex;
+                };
+                auto first=sourceLower;while(first&&same(first-1))--first;
+                auto end=sourceLower+1;while(end<chain.size()&&same(end))++end;
+                const auto start=first?sourceFrame(first):0,finish=end<chain.size()?sourceFrame(end):0;
+                if(live[index].linkedModel!=pair.modelIndex||live[index].linkedBone!=pair.boneIndex||
+                    live[index].windowStart!=start||live[index].windowEnd!=finish) {
+                    sampled.selectors[index]=live[index];
+                    if(const auto status=reference(live[index].linkedModel,live[index].linkedBone))return status;
+                }
+            }
+        }
         if(preserveDraft&&preserveInitialState&&forward&&!publishedOnce) {
             // A private cleanup removes redundant keys, not the user's live
             // display/IK/parent drafts. Use this same target for both the bone
@@ -319,7 +361,7 @@ struct DisplayDeletion final : DisplayKeyDeletion,std::enable_shared_from_this<D
         return TargetSelectorsImpl(forward,sampleFrame,false,out);
     }
     MmsResult TargetSelectorsImpl(bool forward,int sampleFrame,bool preserveDraft,std::vector<mdl::BoneOrderEntry>& out) const noexcept {
-        if(!Structure())return MMS_E_STALE;
+        if(!Structure()||!InitialMoveMarks()||(moving&&!publishedOnce&&!forward))return MMS_E_STALE;
         return Boundary([&]()->MmsResult {
             const auto& m=*mdl::Mdl(model);CheckPayloadStorage(m);
             for(const auto& patch:patches) {
@@ -368,7 +410,7 @@ struct DisplayDeletion final : DisplayKeyDeletion,std::enable_shared_from_this<D
         Candidate(std::shared_ptr<DisplayDeletion> s,bool f):source(std::move(s)),forward(f),
             pool(mdl::Mdl(source->model)->displayKeys),capacity(mdl::KeyPoolCapacity(pool)),frame(source->app.CurrentFrame()),generation(source->generation) {}
         bool IsCurrent() const noexcept override {
-            if(published||source->generation!=generation||!source->Structure()||source->app.CurrentFrame()!=frame||
+            if(published||source->generation!=generation||!source->Structure()||!source->InitialMoveMarks()||source->app.CurrentFrame()!=frame||
                 mdl::Mdl(source->model)->displayKeys!=pool||mdl::KeyPoolCapacity(pool)!=capacity)return false;
             const auto& m=*mdl::Mdl(source->model);
             if(growth&&!growth->IsCurrent())return false;
@@ -428,7 +470,7 @@ struct DisplayDeletion final : DisplayKeyDeletion,std::enable_shared_from_this<D
             for(const auto& patch:source->patches) {
                 const auto mark=m.displayKeys[patch.slot].allocated;
                 (forward?patch.after:patch.before).Publish(m.displayKeys[patch.slot]);
-                if(source->aggregatePaste)m.displayKeys[patch.slot].allocated=mark;
+                if(source->aggregatePaste||source->moving)m.displayKeys[patch.slot].allocated=mark;
             }
             if(publishState) {
                 m.loadComplete=after.visible;
@@ -524,7 +566,7 @@ struct DisplayDeletion final : DisplayKeyDeletion,std::enable_shared_from_this<D
     }
     MmsResult PrepareCandidate(bool forward,bool signedPreparation,std::unique_ptr<PreparedDisplayKeyDeletion>& out,bool readOnly=false) {
         if(readOnly&&(!signedPreparation||!patches.empty()||registration||paste||aggregatePaste))return MMS_E_NOT_READY;
-        if(!Structure())return MMS_E_STALE;
+        if(!Structure()||!InitialMoveMarks()||(moving&&!publishedOnce&&!forward))return MMS_E_STALE;
         if(app.CurrentFrame()<(signedPreparation?frame_limits::minimum:0)||app.CurrentFrame()>frame_limits::maximum)return MMS_E_ARGUMENT;
         return Boundary([&]()->MmsResult {
             auto& m=*mdl::Mdl(model);CheckPayloadStorage(m);
@@ -659,7 +701,7 @@ struct DisplayDeletion final : DisplayKeyDeletion,std::enable_shared_from_this<D
         std::uint64_t bytes=sizeof(*this)+4*sizeof(void*);AddBytes(bytes,patches.capacity(),sizeof(Patch));
         AddBytes(bytes,names.capacity(),sizeof(NameRule));AddBytes(bytes,ikBones.capacity(),sizeof(int));AddBytes(bytes,parentBones.capacity(),sizeof(int));
         AddBytes(bytes,pasteReferences.capacity(),sizeof(PasteReference));
-        AddBytes(bytes,boneMarks.capacity(),1);AddBytes(bytes,morphMarks.capacity(),1);AddBytes(bytes,displayMarks.capacity(),1);
+        AddBytes(bytes,boneMarks.capacity(),1);AddBytes(bytes,morphMarks.capacity(),1);AddBytes(bytes,displayMarks.capacity(),1);AddBytes(bytes,moveMarks.capacity(),1);
         for(const auto& patch:patches)for(const auto* payload:{&patch.before,&patch.after}) {
             AddBytes(bytes,payload->ik.capacity(),sizeof(unsigned char));
             AddBytes(bytes,payload->parents.capacity(),sizeof(mdl::BoneReference));
@@ -747,6 +789,74 @@ MmsResult PlanSignedDisplayKeyDeletion(MMDApp& app,unsigned slot,std::shared_ptr
         for(auto& pair:planned)change->patches.push_back(std::move(pair.second));
         out=std::move(change);return MMS_OK;
     });
+}
+static MmsResult PlanSignedDisplayKeyMoveImpl(MMDApp& app,unsigned slot,int offset,
+    std::shared_ptr<DisplayKeyDeletion>& out,bool evaluateBones,bool sourceOnly) noexcept {
+    if(slot>=kModelSlotCount||!app.ModelSlot(slot)||app.PlaybackActive()||app.FrameStepPlayback()||
+        app.state.recordPlaybackStartPending||app.SceneMutationInProgress())return MMS_E_NOT_READY;
+    return Boundary([&]()->MmsResult {
+        const auto& model=*mdl::Mdl(app.ModelSlot(slot));
+        if(!mdl::KeyPoolIdentity(model.displayKeys)||
+            (model.boneKeys&&!mdl::BoneKeyPoolIdentity(model.boneKeys))||
+            (model.morphKeys&&!mdl::MorphKeyPoolIdentity(model.morphKeys))||
+            (model.ikChainCount&&!model.ikChains)||(model.boneOrderCount&&!model.boneOrderTable))return MMS_E_NOT_READY;
+        if(!sourceOnly&&!offset){out.reset();return MMS_OK;}
+        const auto chain=Chain(model);CheckPayloadStorage(model);
+        const auto capacity=mdl::KeyPoolCapacity(model.displayKeys);
+        std::vector<bool> reachable(capacity,false);
+        std::uint32_t previous=0;bool changed=false;
+        for(const auto& entry:chain) {
+            reachable[entry.slot]=true;
+            const bool selected=entry.slot&&entry.value.allocated;
+            const auto target=std::int64_t(entry.value.frame)+(selected?std::int64_t(offset):0);
+            if((entry.slot&&(target<=previous||target>frame_limits::maximum))||target<0)return MMS_E_ARGUMENT;
+            previous=std::uint32_t(target);changed|=selected;
+        }
+        for(std::size_t i=0;i<capacity;++i)
+            if(!reachable[i]&&(model.displayKeys[i].frame||model.displayKeys[i].allocated))return MMS_E_ARGUMENT;
+        if(!sourceOnly&&!changed){out.reset();return MMS_OK;}
+        auto change=std::make_shared<DisplayDeletion>(app,slot,evaluateBones);
+        change->deletionOnly=true;change->moving=true;
+        change->moveMarks.reserve(capacity);
+        for(std::size_t i=0;i<capacity;++i)change->moveMarks.push_back(model.displayKeys[i].allocated);
+        // Retain the complete map: even stationary keys bound interpolation and
+        // parent windows. Replay rejects edits to any of these source payloads.
+        change->patches.reserve(chain.size());
+        for(const auto& entry:chain) {
+            Patch patch;patch.slot=entry.slot;
+            patch.before=Payload::Capture(model.displayKeys[entry.slot],model.ikChainCount,model.boneOrderCount);
+            patch.after=patch.before;
+            if(entry.slot&&entry.value.allocated)patch.after.value.frame=std::uint32_t(std::int64_t(entry.value.frame)+offset);
+            change->patches.push_back(std::move(patch));
+        }
+        std::sort(change->patches.begin(),change->patches.end(),[](const Patch& a,const Patch& b){return a.slot<b.slot;});
+        // Frame changes can move a parent window across the playhead. Retain
+        // every registered parent for the record's lifetime, not just one
+        // prepared publication, so slot reuse cannot retarget later replay.
+        std::set<unsigned> parents;
+        for(const auto& patch:change->patches)for(const auto& pair:patch.before.parents) {
+            if(pair.modelIndex< -1||pair.modelIndex>=int(kModelSlotCount))return MMS_E_ARGUMENT;
+            if(pair.modelIndex<0)continue;
+            auto* parent=app.ModelSlot(unsigned(pair.modelIndex));if(!parent)return MMS_E_NOT_READY;
+            const auto& other=*mdl::Mdl(parent);
+            if(pair.boneIndex<0||unsigned(pair.boneIndex)>=other.boneCount)return MMS_E_ARGUMENT;
+            if(!other.boneTable)return MMS_E_NOT_READY;
+            parents.insert(unsigned(pair.modelIndex));
+        }
+        for(auto parentSlot:parents) {
+            auto* parent=app.ModelSlot(parentSlot);const auto& other=*mdl::Mdl(parent);
+            change->pasteReferences.push_back({parentSlot,parent,other.boneTable,other.boneCount,
+                RetainSceneObject(app,MMS_OBJECT_MODEL,parentSlot)});
+        }
+        out=std::move(change);return MMS_OK;
+    });
+}
+MmsResult PlanSignedDisplayKeyMove(MMDApp& app,unsigned slot,int offset,
+    std::shared_ptr<DisplayKeyDeletion>& out,bool evaluateBones) noexcept {
+    return PlanSignedDisplayKeyMoveImpl(app,slot,offset,out,evaluateBones,false);
+}
+MmsResult key_move_source::Display(MMDApp& app,unsigned slot,std::shared_ptr<DisplayKeyDeletion>& out) noexcept {
+    out.reset();return PlanSignedDisplayKeyMoveImpl(app,slot,0,out,false,true);
 }
 MmsResult PlanDisplayRegistration(MMDApp& app,unsigned slot,int frame,std::shared_ptr<HistoryChange>& out) noexcept {
     out.reset();

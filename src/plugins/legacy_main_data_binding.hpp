@@ -1,0 +1,52 @@
+#pragma once
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <Windows.h>
+#include <memory>
+#include <functional>
+
+namespace mikumikustudio::plugins {
+// Binds the reference header's inline GetModuleHandleW(nullptr)+0x1445F8
+// getter to a caller-owned, ABI-shaped scene view. It does not map native
+// records or commit changes. The scene owner must supply those separately.
+// Bind/unbind only after plugin callbacks and worker threads have drained.
+// Each imported module query has a typed AMD64 leaf entry so optimized tail
+// calls and cached IAT pointers retain the correct forwarding context.
+class LegacyMainDataBinding {
+    struct State;
+    std::shared_ptr<State> state_;
+    static HMODULE WINAPI ModuleHandle(LPCWSTR, void*, const void*);
+public:
+    explicit LegacyMainDataBinding(HMODULE plugin, bool allowMissingImport = false);
+    ~LegacyMainDataBinding();
+    LegacyMainDataBinding(const LegacyMainDataBinding&) = delete;
+    LegacyMainDataBinding& operator=(const LegacyMainDataBinding&) = delete;
+    // Optional discovery may encounter ordinary plugins that never call the
+    // inline getter. Missing imports then leave this object unbound; malformed
+    // imports and conflicting hooks still fail rather than bypass validation.
+    bool IsBound() const noexcept { return bool(state_); }
+
+    // Publication is confined to the constructing (scene-owner) thread.
+    // Root and all published allocations must outlive their publication. A
+    // null root closes access before a scene replacement or plugin teardown.
+    // Other threads always observe a valid anchor containing a null root.
+    void Publish(void* root);
+    // Lazy acquisition runs only for a recognized getter on the owner thread,
+    // outside the import registry lock. The returned owner keeps the published
+    // root (and its nested allocations) alive until withdrawal/replacement.
+    // Return null when the scene is unavailable; exceptions also yield null.
+    // Recursive acquisition of this binding yields null. Reconfiguration or
+    // retirement during acquisition invalidates that in-flight result.
+    // The resolver must maintain stable scene storage; this entry alone does
+    // not synchronize cached plugin pointers, validate writes, or commit them.
+    using Resolver = std::function<std::shared_ptr<void>()>;
+    void SetResolver(Resolver);
+
+    // Restores only this binding's imports; never overwrites a later hook.
+    // In-flight acquisition or forwarding defers unbinding: false requires a retry after
+    // the getter caller has drained. Destruction without a retry retains the
+    // module and null-root anchors until exit, as does a later foreign hook.
+    bool Unbind() noexcept;
+};
+}

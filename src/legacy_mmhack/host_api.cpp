@@ -22,6 +22,8 @@ bool HostApi::bind(HMODULE executable, std::string& missing) {
 #undef MME_BIND
   candidate.object_backing = reinterpret_cast<decltype(candidate.object_backing)>(GetProcAddress(executable, "MMSLegacyObjectBacking"));
   candidate.accessory_attachment = reinterpret_cast<decltype(candidate.accessory_attachment)>(GetProcAddress(executable, "MMSLegacyAccessoryAttachment"));
+  candidate.model_name = reinterpret_cast<decltype(candidate.model_name)>(GetProcAddress(executable, "MMSGetModelNameW"));
+  candidate.device_dispatch = reinterpret_cast<decltype(candidate.device_dispatch)>(GetProcAddress(executable, "MMSLegacyMmdDispatchDeviceV1"));
   *this = candidate;
   missing.clear();
   return true;

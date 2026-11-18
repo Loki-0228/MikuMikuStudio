@@ -1,5 +1,6 @@
 #include "native_pose_scope.hpp"
 #include "native_viewport_history.hpp"
+#include "mikumikustudio/negative_frames.hpp"
 #if !MMD_ORIGINAL_PROFILE
 #include "scene_object_history.hpp"
 #include "mikumikustudio/native_edit_history.hpp"
@@ -117,10 +118,11 @@ NativePoseTestBinding::NativePoseTestBinding(MMDApp& app,SharedHistory& history)
     :app_(&app),history_(&history),previous_(binding){
     // A gesture cannot continue against a different binding/journal. Cancel
     // while the old app and journal are still guaranteed to be alive.
-    if(binding)CancelViewportCameraGesture(*binding->app_);
+    if(binding) { CancelViewportCameraGesture(*binding->app_); negative_frames::CancelDrag(binding->app_); }
+    negative_frames::CancelDrag(&app);
     CancelViewportCameraGesture(app);binding=this;AdvanceBindingGeneration();
 }
-NativePoseTestBinding::~NativePoseTestBinding(){CancelViewportCameraGesture(*app_);binding=previous_;AdvanceBindingGeneration();}
+NativePoseTestBinding::~NativePoseTestBinding(){negative_frames::CancelDrag(app_);CancelViewportCameraGesture(*app_);binding=previous_;AdvanceBindingGeneration();}
 SharedHistory* BoundNativePoseHistory(MMDApp* app) noexcept { return binding&&binding->app_==app?binding->history_:nullptr; }
 std::uint64_t BoundNativePoseGeneration(MMDApp* app) noexcept {return BoundNativePoseHistory(app)?bindingGeneration:0;}
 }

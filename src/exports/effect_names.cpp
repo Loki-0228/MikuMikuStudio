@@ -26,7 +26,8 @@ ULONG_PTR* patchedSlot = nullptr;
 
 const wchar_t* __cdecl CompatibleMaterialName(std::uintptr_t object, int material,
                                              int english) {
-    if (const auto* name=native_mesh::MaterialName(static_cast<uint32_t>(object),material,english!=0)) return name;
+    if (object <= UINT32_MAX)
+        if (const auto* name = native_mesh::MaterialDisplayName(static_cast<uint32_t>(object), material, english != 0)) return name;
     return EffectMaterialNameWithFallback(originalMaterialName, object, material,
                                           english);
 }

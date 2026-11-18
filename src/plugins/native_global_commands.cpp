@@ -1018,36 +1018,10 @@ bool TryRegisterBoundAccessory(MMDApp* app, HWND window) noexcept {
         return PlanAccessoryRegistration(host, unsigned(host.SelectedAccessorySlot()), input, out);
     });
 }
-void RefreshBoundGlobalReadout(MMDApp& app) noexcept {
-    if (!app.MainWindow()) return;
+void RefreshBoundLightReadout(MMDApp& app) noexcept {
     Boundary([&]() -> MmsResult {
         bake::ScopedUiInputGate input;
-        RefreshProjectDisplayReadout(app);
-        RefreshBoundPhysicsModeReadout(app);
-        RefreshBoundFloorReadout(app);
-        RefreshShadowAmbientReadout(app);
-        if (app.cameraProjectionRefreshPending && app.Renderer() && app.Renderer()->device) {
-            // Consume current-state work at the UI boundary. A zero/tiny
-            // orthographic distance must not install infinities on the device.
-            float aspect = app.Renderer()->aspectRatio; if (!(aspect > 0)) aspect = 4.0f / 3.0f;
-            const bool usableDistance = !app.CameraPerspective() || (std::isfinite(app.CameraDistance()) && app.CameraDistance() != 0);
-            const double scale = app.CameraPerspective() && usableDistance ? -2.0 / double(app.CameraDistance()) : 0;
-            if (usableDistance && std::isfinite(app.CameraFov()) && (!app.CameraPerspective() ||
-                (std::isfinite(scale) && std::fabs(scale) <= (std::numeric_limits<float>::max)() &&
-                 std::isfinite(aspect * scale) && std::fabs(aspect * scale) <= (std::numeric_limits<float>::max)()))) ApplyFrameCameraProjection(&app);
-            app.cameraProjectionRefreshPending = false;
-        }
         if (app.Renderer() && app.Renderer()->device) app.Renderer()->device->SetLight(0, &app.SceneLight());
-        const auto perspectiveButton = GetDlgItem(app.MainWindow(), panel::kPerspectiveCheckbox);
-        const WPARAM checked = app.CameraPerspective() == 0 ? BST_CHECKED : BST_UNCHECKED;
-        if (perspectiveButton && SendMessageW(perspectiveButton, BM_GETCHECK, 0, 0) != checked) {
-            SendMessageW(perspectiveButton, BM_SETCHECK, checked, 0);
-            InvalidateRect(perspectiveButton, nullptr, FALSE);
-        }
-        SyncCameraFovControls(&app);
-        const double shadowPosition = 10000.0 - double(app.ShadowDistance()) * 100000.0;
-        if (std::isfinite(shadowPosition) && shadowPosition >= (std::numeric_limits<int>::min)() &&
-            shadowPosition <= (std::numeric_limits<int>::max)()) SyncSelfShadowControls(&app);
         // Synchronize the light's UI from its current value, never from keys.
         for (unsigned axis = 0; axis < 3; ++axis) {
             const double color = double(app.LightColor()[axis]) * 256.0;
@@ -1078,6 +1052,39 @@ void RefreshBoundGlobalReadout(MMDApp& app) noexcept {
                 ui::SetTrackbarPositionIfChanged(directionSlider, restored);
             }
         }
+        return MMS_OK;
+    });
+}
+void RefreshBoundGlobalReadout(MMDApp& app) noexcept {
+    if (!app.MainWindow()) return;
+    Boundary([&]() -> MmsResult {
+        bake::ScopedUiInputGate input;
+        RefreshProjectDisplayReadout(app);
+        RefreshBoundPhysicsModeReadout(app);
+        RefreshBoundFloorReadout(app);
+        RefreshShadowAmbientReadout(app);
+        if (app.cameraProjectionRefreshPending && app.Renderer() && app.Renderer()->device) {
+            // Consume current-state work at the UI boundary. A zero/tiny
+            // orthographic distance must not install infinities on the device.
+            float aspect = app.Renderer()->aspectRatio; if (!(aspect > 0)) aspect = 4.0f / 3.0f;
+            const bool usableDistance = !app.CameraPerspective() || (std::isfinite(app.CameraDistance()) && app.CameraDistance() != 0);
+            const double scale = app.CameraPerspective() && usableDistance ? -2.0 / double(app.CameraDistance()) : 0;
+            if (usableDistance && std::isfinite(app.CameraFov()) && (!app.CameraPerspective() ||
+                (std::isfinite(scale) && std::fabs(scale) <= (std::numeric_limits<float>::max)() &&
+                 std::isfinite(aspect * scale) && std::fabs(aspect * scale) <= (std::numeric_limits<float>::max)()))) ApplyFrameCameraProjection(&app);
+            app.cameraProjectionRefreshPending = false;
+        }
+        const auto perspectiveButton = GetDlgItem(app.MainWindow(), panel::kPerspectiveCheckbox);
+        const WPARAM checked = app.CameraPerspective() == 0 ? BST_CHECKED : BST_UNCHECKED;
+        if (perspectiveButton && SendMessageW(perspectiveButton, BM_GETCHECK, 0, 0) != checked) {
+            SendMessageW(perspectiveButton, BM_SETCHECK, checked, 0);
+            InvalidateRect(perspectiveButton, nullptr, FALSE);
+        }
+        SyncCameraFovControls(&app);
+        const double shadowPosition = 10000.0 - double(app.ShadowDistance()) * 100000.0;
+        if (std::isfinite(shadowPosition) && shadowPosition >= (std::numeric_limits<int>::min)() &&
+            shadowPosition <= (std::numeric_limits<int>::max)()) SyncSelfShadowControls(&app);
+        RefreshBoundLightReadout(app);
         if (app.SelectedAccessorySlot() < kModelSlotCount) {
             const auto* object = app.AccessorySlot(app.SelectedAccessorySlot());
             if (object && (object->parentModel < 0 ||

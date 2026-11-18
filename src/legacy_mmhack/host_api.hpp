@@ -4,6 +4,7 @@
 #include <string>
 #include <cstdint>
 
+namespace mikumikustudio::legacy_mmd_plugin::device_dispatch { struct Invocation; }
 namespace mme_re::mmhack {
 // Signatures are inferred from the call sites in 0x27f0, 0x2de0 and 0x1330.
 // They are recovery interfaces, not a claim that the original SDK was found.
@@ -25,6 +26,8 @@ struct HostApi {
   int (WINAPI* pmd_order)(int) = nullptr;
   void* (__cdecl* object_backing)(int kind, int index, const wchar_t** path, IUnknown** resource) = nullptr;
   BOOL (__cdecl* accessory_attachment)(std::uint64_t id, std::uint64_t*, int*) = nullptr;
+  std::uint32_t (__cdecl* model_name)(std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, wchar_t*, std::uint32_t) = nullptr;
+  void (__cdecl* device_dispatch)(IDirect3DDevice9*, mikumikustudio::legacy_mmd_plugin::device_dispatch::Invocation*) noexcept = nullptr;
   // Transactional: on an unresolved name no partially bound API is published.
   bool bind(HMODULE executable, std::string& missing);
 };

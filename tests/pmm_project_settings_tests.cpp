@@ -2,6 +2,8 @@
 #include "mikumikustudio/build_profile.hpp"
 #if !MMD_ORIGINAL_PROFILE
 #include "../src/plugins/project_storage.hpp"
+#include "../src/plugins/native_pose_scope.hpp"
+#include "mikumikustudio/negative_frames.hpp"
 #include <MinHook.h>
 #endif
 #include "mikumikustudio/extended_names.hpp"
@@ -3141,11 +3143,14 @@ void CameraModelTargetRoundtrip(MMDApp& app, const std::filesystem::path& direct
 
 #include "pmm_identity_host_checks.inc"
 
+#include "pmm_signed_gesture_host_checks.inc"
+
 int wmain(int argc, wchar_t** argv) {
     if(argc>=2 && wcscmp(argv[1],L"--metadata-only")==0) {
         if(argc!=2)return 2;
         LegacyBindingMetadata();AutomaticMetadata();return 0;
     }
+    const bool signedGesture=argc>=2 && wcscmp(argv[1],L"--signed-gesture-roundtrip")==0;
     const bool signedCursor=argc>=2 && wcscmp(argv[1],L"--signed-cursor")==0;
     const bool saveBoundaries=argc>=2 && wcscmp(argv[1],L"--save-boundaries")==0;
     const bool pmxBoundary=argc>=2 && wcscmp(argv[1],L"--pmx-boundary")==0;
@@ -3156,7 +3161,7 @@ int wmain(int argc, wchar_t** argv) {
     const bool mirrorPaste=argc>=2 && wcscmp(argv[1],L"--mirror-paste-roundtrip")==0;
     const bool transparentSortMenu=argc>=2 && wcscmp(argv[1],L"--transparent-sort-menu")==0;
     const bool cameraModelTarget=argc>=2 && wcscmp(argv[1],L"--camera-model-target")==0;
-    if((signedCursor || saveBoundaries || pmxBoundary || measuredNames || reversibleEncoding || pmdIdentity || duplicatePaste || mirrorPaste || transparentSortMenu || cameraModelTarget) && argc!=3)return 2;
+    if((signedGesture || signedCursor || saveBoundaries || pmxBoundary || measuredNames || reversibleEncoding || pmdIdentity || duplicatePaste || mirrorPaste || transparentSortMenu || cameraModelTarget) && argc!=3)return 2;
     if (argc < 2 || argc > 4) return 2;
     const bool capacityOnly = argc == 4 && wcscmp(argv[3], L"--key-capacity") == 0;
     const bool commentsOnly = argc == 4 && wcscmp(argv[3], L"--model-comments") == 0;
@@ -3202,8 +3207,8 @@ int wmain(int argc, wchar_t** argv) {
     // A fresh absolute fixture directory is the only input these evidence modes
     // accept; a non-absolute or already existing directory is rejected before
     // the directory is created and before the production app is initialized.
-    if((pmdIdentity || duplicatePaste || mirrorPaste || transparentSortMenu || cameraModelTarget) && (!std::filesystem::path(argv[2]).is_absolute() || std::filesystem::exists(argv[2])))return 2;
-    const auto directory = std::filesystem::absolute(signedCursor || saveBoundaries || pmxBoundary || measuredNames || reversibleEncoding || pmdIdentity || duplicatePaste || mirrorPaste || transparentSortMenu || cameraModelTarget ? argv[2] : argv[1]);
+    if((signedGesture || pmdIdentity || duplicatePaste || mirrorPaste || transparentSortMenu || cameraModelTarget) && (!std::filesystem::path(argv[2]).is_absolute() || std::filesystem::exists(argv[2])))return 2;
+    const auto directory = std::filesystem::absolute(signedGesture || signedCursor || saveBoundaries || pmxBoundary || measuredNames || reversibleEncoding || pmdIdentity || duplicatePaste || mirrorPaste || transparentSortMenu || cameraModelTarget ? argv[2] : argv[1]);
     std::filesystem::create_directories(directory);
     const auto aaPreference = directory / L"antialias-user.ini";
     SetEnvironmentVariableW(L"MMS_ANTIALIAS_CONFIG", aaPreference.c_str());
@@ -3217,6 +3222,14 @@ int wmain(int argc, wchar_t** argv) {
     app->state = MMDAppState{}; app->InitDefaults();
     Check(InitMainWindowAndD3D(app, GetModuleHandleW(nullptr), SW_HIDE), "initialize hidden production app");
     ShowWindow(app->MainWindow(), SW_HIDE);
+    if (signedGesture) {
+#if !MMD_ORIGINAL_PROFILE
+        pmm_signed_gesture_host::Run(*app,directory);
+#else
+        std::puts("SKIP common history gesture: full profile only");
+#endif
+        ShutdownCleanup(app); delete app; g_Block = nullptr; return 0;
+    }
     if (transparentSortMenu) {
         TransparentSortMenuLanguage(*app);
         ShutdownCleanup(app); delete app; g_Block = nullptr;

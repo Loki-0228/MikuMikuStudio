@@ -184,8 +184,29 @@ void NativeBoneCurveSyncChecks(){
     {
         BoneRegistrationFixture f;BSyncAuthor(f.first);f.app->CurrentFrame()=20;BSyncPoseAt(f.first,20);
         f.first.m->boneKeys[BSyncAt(f.first,20)].allocated=1;
-        const auto before=f.first.Digest();std::shared_ptr<plugins::HistoryChange> change;
+        // Registration resets native interpolation controls. First establish
+        // that canonical source; otherwise this is a real curve edit, not the
+        // selection-only no-op this regression intends to exercise.
         plugins::BoneRegistrationOptions options;options.frame=20;
+        std::shared_ptr<plugins::HistoryChange> initial;
+        Check(plugins::PlanBoneRegistration(*f.app,0,options,initial)==MMS_OK&&initial,
+            "canonicalize non-default controls before selection-baseline no-op check");
+        std::unique_ptr<plugins::PreparedHistoryChange> ready;
+        Check(initial->Prepare(true,ready)==MMS_OK&&ready->IsCurrent(),"prepare canonical registration source");ready->Publish();
+        auto authored=bone_curve::AuthoringState::Capture(f.first.raw());bone_curve::Tracks tracks;
+        Check(authored->Read(0,tracks)&&authored->Invalidate(0),"retain canonical curves while replacing only their native baseline");
+        const auto slot=BSyncAt(f.first,20);f.first.m->boneKeys[slot].allocated=0;
+        bone_curve::NativeKeyView view{&f.first,mdl::BoneKeyCapacity(f.first.m->boneKeys),
+            [](const void* p,std::uint32_t i)noexcept->const mdl::BoneKey* {
+                const auto& f=*static_cast<const Fixture*>(p);return i<mdl::BoneKeyCapacity(f.m->boneKeys)?&f.m->boneKeys[i]:nullptr;},
+            [](const void* p,std::uint32_t i,bone_scale::Matrix& scale,bone_scale::Curve& curve)noexcept {
+                const auto* raw=reinterpret_cast<const unsigned char*>(static_cast<const Fixture*>(p)->m.get());
+                scale=bone_scale::Key(raw,int(i));curve=bone_scale::KeyCurve(raw,int(i));return true;}};
+        Check(authored->Replace(0,tracks,view),"capture author baseline with a deliberately different selection byte");
+        auto restore=bone_curve::AuthoringRestore::Prepare(f.first.raw(),*authored);
+        Check(restore&&restore->Publish(),"install stale-selection author baseline without changing native controls");
+        f.first.m->boneKeys[slot].allocated=1;
+        const auto before=f.first.Digest();std::shared_ptr<plugins::HistoryChange> change;
         Check(plugins::PlanBoneRegistration(*f.app,0,options,change)==MMS_OK&&!change&&f.first.Digest()==before,
             "fully authored same-value bone registration ignores stale selection bytes in its native baseline");
     }

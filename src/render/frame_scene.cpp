@@ -656,7 +656,7 @@ void RenderFrameScene(MMDApp* app) {
             : D3DCOLOR_XRGB(255, 255, 255);
     {
         MMD_PERF_SCOPE(Clear);
-        const HRESULT cleared = device->Clear(0, nullptr, clearFlags, clearColor, 1.0f, 0);
+        const HRESULT cleared = legacy_mmd_plugin::Clear(device, 0, nullptr, clearFlags, clearColor, 1.0f, 0);
         if (still && FAILED(cleared)) return;
     }
 

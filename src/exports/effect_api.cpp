@@ -1,4 +1,6 @@
 #include "mikumikustudio/legacy_mmd_plugin.hpp"
+#include "mikumikustudio/text_encoding.hpp"
+#include "mikumikustudio/ui_language.hpp"
 #include "mikumikustudio/native_mesh.hpp"
 #include "mikumikustudio/legacy_mme.hpp"
 #include "mikumikustudio/legacy_mme_bootstrap.hpp"
@@ -1147,4 +1149,54 @@ extern "C" __declspec(dllexport) BOOL __cdecl MMSLegacyAccessoryAttachment(
         return TRUE;
     }
     return FALSE;
+}
+
+extern "C" __declspec(dllexport) std::uint32_t __cdecl MMSGetModelNameW(
+    std::uint32_t id, std::uint32_t kind, std::uint32_t index,
+    std::uint32_t language, std::uint32_t display, wchar_t* output, std::uint32_t capacity) {
+    using namespace mikumikustudio;
+    if (output && capacity) output[0] = 0;
+    auto* app = g_Block;
+    if (!app || !id || kind > 2 || language > 2 || display > 1 || app->SceneMutationInProgress() ||
+        (app->MainWindow() && GetWindowThreadProcessId(app->MainWindow(), nullptr) != GetCurrentThreadId())) return 0;
+    try {
+        const mdl::ModelRecord* model = nullptr;
+        for (unsigned slot = 0; slot < kModelSlotCount; ++slot) {
+            auto* source = app->ModelSlot(slot);
+            if (!source) continue;
+            auto* rendered = native_mesh::RenderModel(source);
+            if (std::uint32_t(reinterpret_cast<std::uintptr_t>(rendered)) != id) continue;
+            if (model) return 0; // A truncated legacy ID collision is ambiguous.
+            model = mdl::Mdl(source);
+        }
+        if (!model) return 0;
+        const bool english = language == 2 ? UiUsesEnglishNames(app->EnglishUI()) : language != 0;
+        std::wstring text;
+        if (kind == 0) {
+            if (!model->boneTable || index >= model->boneCount) return 0;
+            text = display ? text_encoding::BoneLabel(model->boneTable[index], english)
+                           : text_encoding::BoneName(model->boneTable[index], english);
+        } else if (kind == 1) {
+            if (!model->morphs || index >= model->morphCount) return 0;
+            text = display ? text_encoding::MorphLabel(model->morphs[index], english)
+                           : text_encoding::MorphName(model->morphs[index], english);
+        } else {
+            if (const auto* generated = native_mesh::MaterialName(id, int(index), english)) {
+                const std::wstring preferred = generated;
+                const auto* other = native_mesh::MaterialName(id, int(index), !english);
+                const std::wstring alternate = other ? other : L"";
+                text = display ? text_encoding::MaterialTextLabel(english ? alternate : preferred,
+                    english ? preferred : alternate, english) : preferred;
+            }
+            else {
+                if (index >= model->materialCount) return 0;
+                text = display ? text_encoding::MaterialLabel(*model, index, english)
+                               : text_encoding::MaterialName(*model, index, english);
+            }
+        }
+        if (text.size() >= UINT32_MAX) return 0;
+        const auto required = std::uint32_t(text.size() + 1);
+        if (output && capacity >= required) std::memcpy(output, text.c_str(), required * sizeof(wchar_t));
+        return required;
+    } catch (...) { return 0; }
 }

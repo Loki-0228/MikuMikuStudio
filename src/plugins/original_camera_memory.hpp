@@ -3,6 +3,7 @@
 #include <mms/legacy_camera.h>
 
 namespace mikumikustudio::plugins {
+class LegacyMainDataBinding;
 inline constexpr char kOriginalFirstPersonCameraSha256[] =
     "d3515d48da411d15a55e09eefd9372fc4e9624405a4f1cf863d8dad5ce64a1ef";
 
@@ -28,13 +29,9 @@ static_assert(sizeof(void*) == 8);
 
 class OriginalCameraMemory {
     void* reservation_ = nullptr;
-    void* anchor_ = nullptr;
-    HMODULE module_ = nullptr;
-    void** import_ = nullptr;
-    void* previousImport_ = nullptr;
+    std::unique_ptr<LegacyMainDataBinding> binding_;
     DWORD thread_ = 0;
     bool mode_ = false;
-    static HMODULE WINAPI ModuleHandle(LPCWSTR);
 public:
     OriginalCameraMemory();
     ~OriginalCameraMemory();

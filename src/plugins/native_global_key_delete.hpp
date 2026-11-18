@@ -11,14 +11,15 @@ class TrackAuthoring;
 struct NativeKeyView;
 // Implemented alongside TrackAuthoring, where its private seed/target storage
 // is visible. Read-only and allocation-free; requires frozen RetimingFrames.
-// Bound one deleteKeys=true PrepareRetimed plus its owned target and Sample
+// Bound one fixed-root deletion or keepAllFrames monotone move preparation,
+// plus its owned target and Sample
 // scratch, from actual channel/key/interval/string capacities and map entries.
 // Include container growth and coexistence of old/new buffers; do not include
 // the borrowed native view/map or the already retained source record. Failure
 // leaves bytes unchanged. Unknown storage/overflow must fail, never guess.
 MmsResult MeasureGlobalDeletionRetimingPreparation(const TrackAuthoring&,
     const NativeKeyView&,const std::vector<std::pair<int,int>>& frameMap,
-    bool forward,std::uint32_t resetRootChannels,std::uint64_t& bytes) noexcept;
+    bool forward,std::uint32_t resetRootChannels,std::uint64_t& bytes, bool keepAllFrames = false) noexcept;
 }
 namespace mikumikustudio::plugins {
 class RetainedSceneObject;
@@ -94,5 +95,14 @@ MmsResult PlanGlobalKeyDeletion(MMDApp&,std::shared_ptr<HistoryChange>&,
 // Current-frame fallback never selects a native key at a negative playhead.
 MmsResult PlanSignedGlobalKeyDeletion(MMDApp&,std::shared_ptr<GlobalKeyDeletion>&,
     bool selectedAtCurrentFrame=false) noexcept;
+// Detached positive-storage participant for a coordinated timeline gesture.
+// Moves marked non-root rows by exactly offset, preserves native bytes/marks
+// and authored intervals, and rejects collisions or destinations outside 1..max.
+// Never clamps each family independently. Zero roots remain unchanged. Signed
+// preparation defers negative-playhead pose evaluation to the outer aggregate;
+// the retained-owner and preparation-budget contract above applies unchanged.
+MmsResult PlanSignedGlobalKeyMove(MMDApp&, int offset,
+    std::shared_ptr<GlobalKeyDeletion>&) noexcept;
+
 }
 #endif

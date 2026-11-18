@@ -1,0 +1,133 @@
+{
+  "日期": "2026-11-18",
+  "状态": "部分实现，完整头文件目标继续进行",
+  "实现": [
+    "MMDPlugin.dll 新增全部 79 个 HookEffect 导出；MSVC x64 修饰名逐项与原版 DLL 匹配。声明清单使用参考头的签名和 ID3DXEffect 槽位。",
+    "共享虚表按槽位安装固定驻留的类型化派发入口；同虚表对象共同受影响。每个 API 保留第一次观察到的原函数返回值，重复替换和不同虚表均不返回上一层替换函数。",
+    "按插件登记调用者模块和替换函数；停止或异常退役时恢复各虚表自己的原函数，移除对应插件替换。其他登记插件的替换继续有效。",
+    "记录正在执行的调用。先撤销新调用，待在途调用返回后在宿主线程停止、销毁和卸载插件；不阻塞 UI 等待工作线程。回调异常在 DLL 仍有效时销毁，然后进入退役流程。",
+    "确认关闭后，如果仍有 Hook 在执行，保留窗口与设备并禁用窗口；调用结束后完成已经确认的关闭，不再次询问未保存。",
+    "补齐跨插件回调代码所有者：安装者和回调代码所属的已登记插件分别计数；停止任一方会移除依赖该方的替换，并等待在途调用。回调异常同时退役这两个依赖方，已退役代码不可再次安装。",
+    "同一安装插件在同一虚表槽位只保留最新替换；避免旧回调在新依赖退役后复活，或反复安装无限保留旧模块引用。已经执行的旧调用由独立调用帧持有；被替换项的最后模块引用在注册表锁外释放。",
+    "将安装入口的原函数和提供程序模块保留移到注册表锁外；首次登记时复查虚表槽快照，避免注册表锁与Windows加载器锁形成相反获取顺序。",
+    "已有迁移历史绑定下，HookEffect虚表派发分别进入安装者和代码所属包的场景边界，逆序退出；模块调用计数覆盖取数、提交和UI刷新，所有宿主边界调用位于provider注册表锁外。",
+    "窗口与Effect回调可共享嵌套场景事务；取消、停止或异常丢弃未发布内存改动。场景忙碌、异线程及提交后的UI刷新期间不进入替换回调，转发原生Effect方法；不会因临时门禁拒绝永久退役插件。",
+    "方法已经返回后发生的场景提交失败只取消场景写入并退役插件，保留实际COM/GPU方法返回值，不声称回滚设备和输出参数副作用。"
+  ],
+  "源文件": [
+    "src/plugins/legacy_effect_methods.inc",
+    "src/plugins/legacy_effect_vtable.cpp",
+    "src/plugins/legacy_effect_vtable.hpp",
+    "src/plugins/legacy_mmd_plugin.cpp",
+    "src/window/wndproc.cpp"
+  ],
+  "验证": [
+    {
+      "记录": "build/legacy-memory-contract/mms-effect-vtable-20261117/export-contract.json",
+      "范围": "79 个导出的完整修饰名与原版一致；实际测试 EXE 对参考头的全部 79 个声明链接。"
+    },
+    {
+      "记录": "build/legacy-memory-contract/mms-effect-vtable-20261117/unit-test.log",
+      "范围": "79 个类型化调用，重复替换、共享及不同虚表、空 replacement、两登记所有者、工作线程退出、已缓存入口、Hook 内退役和异常。真实 D3DX43 的两 Effect 对象 GetDesc、参数读写、恢复和最终 Release。两项 CTest 通过。"
+    },
+    {
+      "记录": "build/mmdfacade-callbacks-nzvwfijt/summary.json",
+      "范围": "Effect 矩阵 54/54；effect 与 array 变体额外运行五种方法 Hook 生命周期场景：普通停止、Hook 内停止、异常、工作线程内调用期间停止、已确认关闭等待工作线程。检查真正卸载 observer.dll、销毁一次及存活 Effect 恢复可调用。"
+    },
+    {
+      "记录": "build/mmdfacade-callbacks-wldwyibh/summary.json",
+      "范围": "ABI4 UI/生命周期重点 54/54。"
+    },
+    {
+      "记录": "build/mmdfacade-callbacks-pu4dn_86/summary.json",
+      "范围": "ABI3 UI/生命周期重点 54/54。"
+    },
+    {
+      "记录": "build/legacy-effect-product-b1s7r37o/summary.json",
+      "范围": "真实 MME + StageNoRay.pmm：58 对编译回调，236 次成功 GetDesc Hook；骨关键帧 344→345、撤销344、重做345、保存重开345，位移[1.25,0,0]。保存文件 ainakawari-roundtrip-17932.pmm。"
+    },
+    {
+      "记录": "build/legacy-memory-contract/mms-effect-owner-20261117/summary.json",
+      "范围": "新增回归在旧提供程序 ab2b7d9b... 上失败，修复后通过；两个真实模块、两种停止顺序、跨插件异常、退役后重装拒绝及真实卸载。真实D3DX32/43对24个重点方法执行并断言结果，含CloneEffect、被Hook最终Release、参数块、真实设备Reset、原实例全部释放后重建及恢复。"
+    },
+    {
+      "记录": "build/mmdfacade-callbacks-2mwo_8ye/summary.json",
+      "范围": "54/54；六种方法Hook生命周期场景。新增ABI2 reset.dll安装ABI4 observer.dll回调的真实包测试，调用返回前两方均不销毁，之后销毁/卸载且存活Effect正常。"
+    },
+    {
+      "记录": "build/legacy-effect-product-bmsvbnhz/summary.json",
+      "范围": "真实MME+StageNoRay.pmm，58对编译回调、236次成功GetDesc Hook；关键帧344→345/撤销344/重做345/保存重开345，位置[1.25,0,0]；保存文件ainakawari-roundtrip-25808.pmm。"
+    },
+    {
+      "记录": "build/legacy-memory-contract/mms-effect-supersession-20261117/summary.json",
+      "范围": "旧提供程序复现过期回调复活（303而非原生103）和旧DLL引用未释放；修复后两项通过。256次重复安装，及单插件/跨插件执行中替换、两种退役顺序均通过；两个CTest通过。"
+    },
+    {
+      "记录": "build/mmdfacade-callbacks-y5y4591_/summary.json",
+      "范围": "54/54；实际reset.dll/observer.dll包增加旧回调仍在工作线程执行时再次替换，再停止两方的场景，验证仍在执行的旧代码和对象保留至返回。"
+    },
+    {
+      "记录": "build/legacy-effect-product-gappme0t/summary.json",
+      "范围": "真实MME+StageNoRay.pmm，58对编译回调、236次成功GetDesc Hook，关键帧344→345/撤销344/重做345/保存重开345；ainakawari-roundtrip-12852.pmm。"
+    },
+    {
+      "记录": "build/legacy-memory-contract/mms-effect-loader-lock-20261117/summary.json",
+      "范围": "三个CTest通过；旧提供程序有界探针等待超时258，修复后五类模块查询wait=0，真实DLL卸载回调查询注册表成功；不代表任意第三方DllMain完备死锁验证。"
+    },
+    {
+      "记录": "build/mmdfacade-callbacks-l_2xki3f/summary.json",
+      "范围": "54/54 Effect矩阵通过。"
+    },
+    {
+      "记录": "build/legacy-effect-product-8ufhiakh/summary.json",
+      "范围": "真实MME工程58对编译回调、236次GetDesc；关键帧344→345/撤销344/重做345/保存重开345，位置[1.25,0,0]。"
+    },
+    {
+      "记录": "build/legacy-memory-contract/mms-effect-scene-20261118/summary.json",
+      "范围": "79方法类型化边界计数、跨包顺序/拒绝/完成失败；真实D3DX32/43的24个方法及最终Release；实际无JSON加载器10项新增Effect场景，合计24项。"
+    }
+  ],
+  "限制和后续": [
+    "为了在对象 Release 后仍能恢复共享虚表，目前只接收可保留模块中的 MEM_IMAGE 虚表和模块内回调。自定义堆虚表、独立映像映射、JIT 回调仍未适配。",
+    "当前调用者必须是宿主已登记的插件模块。插件初始化 DllMain 阶段、未登记的动态依赖及未知第三方自动发现仍未完整覆盖；未据此放宽旧插件准入。",
+    "固定驻留派发入口、原函数和虚表所在模块保留到进程退出。物理虚表槽指向派发入口而非插件函数；已登记模块间的回调代码所有权与两方退役已验证。其他Hook实现混用、直接检查槽地址、未登记代码及间接状态依赖仍需处理。",
+    "79个签名均在合成Effect上执行；其中24个重点方法补充D3DX32/43真实对象验证，具体名称见本记录。其余55个方法、24项的其他有效/无效参数分支及真实绘制结果仍未穷尽，不能据此标记完整兼容。",
+    "正常关闭和宿主主动停止已有在途调用测试；强制 DestroyWindow、异常系统关闭、PostMessage 失败及页面保护恢复失败的退役恢复路径仍需加固。",
+    "原版保存的首次函数指针跨虚表复用，并不保证不同 D3DX 版本的实现能互相调用；此项不能用加载或导出成功代替行为验证。",
+    "五类模块查询的注册表锁顺序与真实DLL卸载回调查询已验证；任意第三方DllMain、其他外部锁及系统退出重入仍未穷尽。",
+    "场景边界尚未在普通启动启用；完整原生共同历史迁移、晚加载模块和getter指令覆盖、设备副作用与场景编辑的统一事务及每回调全几何捕获性能仍需完成。"
+  ],
+  "构建": {
+    "宿主": "build/modern/Release/MikuMikuStudio.exe",
+    "宿主SHA256": "431e3654302b9182e1476e45c45e68e3f732ea48744cd11ae2af2d56c6c96868",
+    "提供程序": "build/modern/Release/PLUGINS/LEGACY/MMDPlugin.dll",
+    "提供程序SHA256": "43c6e26cda798cad5b2a33e53864f86c56f8fc888ceba8d2560f35a4ef916558",
+    "说明": "宿主SHA256为本轮真实工程实测版本；测试后Release EXE已发生其他构建变化，不将验证结果归属于新EXE。提供程序与当前Release一致。未修改Desktop安装或冻结AIN补丁。"
+  },
+  "真实方法重点覆盖": [
+    "HookEffectQueryInterface",
+    "HookEffectAddRef",
+    "HookEffectRelease",
+    "HookEffectGetDesc",
+    "HookEffectGetParameterByName",
+    "HookEffectGetTechniqueByName",
+    "HookEffectSetFloat",
+    "HookEffectGetFloat",
+    "HookEffectGetPool",
+    "HookEffectSetTechnique",
+    "HookEffectBegin",
+    "HookEffectBeginPass",
+    "HookEffectCommitChanges",
+    "HookEffectEndPass",
+    "HookEffectEnd",
+    "HookEffectGetDevice",
+    "HookEffectOnLostDevice",
+    "HookEffectOnResetDevice",
+    "HookEffectBeginParameterBlock",
+    "HookEffectEndParameterBlock",
+    "HookEffectApplyParameterBlock",
+    "HookEffectDeleteParameterBlock",
+    "HookEffectCloneEffect",
+    "HookEffectSetRawValue"
+  ]
+}

@@ -1,0 +1,39 @@
+{
+  "date": "2026-11-17",
+  "provider": "MMDPlugin 0.41 x64 (AINakawari bundled reference)",
+  "providerSha256": "28154f11e24191fff6d1c014f2a9c6f83e771b0b5bedf4c94d1ca3f5ea0801ea",
+  "header": "D:/MMD-Next/refs/mmd_plugin.h",
+  "headerSha256": "775fb19fb67442cff91b31914d440e5901e58cdb6dfa7b7213d22a9ce53b53f0",
+  "probe": "tests/plugins/probe_original_effect_hooks.py",
+  "report": "build/legacy-memory-contract/original-effect-hook-contract-protection-20261117/summary.json",
+  "disassembly": "build/legacy-memory-contract/original-effect-hook-contract-protection-20261117/functions.asm",
+  "exports": "build/legacy-memory-contract/original-effect-hook-contract-protection-20261117/exports.json",
+  "privatePageControl": "build/legacy-memory-contract/original-effect-hook-contract-protection-20261117/private-page-control.json",
+  "referenceCasesPassed": 79,
+  "mmsImplementationVerified": false,
+  "observations": [
+    "全部 79 个入口的 MSVC x64 修饰名来自原版 PE 导出表；实际被修改的虚表槽位与参考头的声明顺序 0..78 一致。",
+    "修改传入对象当前虚表中的函数指针；同一虚表的其他对象同步受影响，不是逐实例影子虚表。",
+    "每个导出首次调用时保存对应槽位地址；后续重复替换及传入另一张虚表仍返回首次保存的地址，而非上一层 replacement。",
+    "允许 replacement=nullptr，并实际写入空槽位；这不是自动解除 Hook，不能在空槽位期间调用该方法。",
+    "调用者可以再次传回保存的原始地址恢复槽位。全部 79 项均保持其他槽位不变，并恢复映像页 PAGE_READONLY 保护。",
+    "GetDesc 的静态证据：RVA 0x14a10，首次读取 [vtable+0x18] 存入全局 0x48570；后续始终返回该全局值。VirtualProtect 参数为 vtable 起点、8 字节、PAGE_EXECUTE_WRITECOPY。",
+    "测试映射两个互相独立且不执行代码的 SEC_IMAGE 视图充当虚表；所有哨兵函数地址都未执行。原版 DLL 文件字节在测试前后相同。"
+  ],
+  "failedApproaches": [
+    "REA inspect_with_objdump 返回 capability_unavailable / ERR_REA_WINDOWS_NATIVE，配置的 objdump 无法启动；未修改 REA 配置，改用已有 pefile 2024.8.26 和 Capstone 5.0.7 静态分析。",
+    "最初 VirtualAlloc 私有只读页探针在原版写入时抛出访问异常；私有可写页版本也异常退出 0xC0000005。独立控制实验确认，在 VirtualAlloc MEM_RESERVE|MEM_COMMIT PAGE_READWRITE 页面上请求 PAGE_EXECUTE_WRITECOPY 返回失败和 Win32 错误 87；原版没有检查 VirtualProtect 返回值。这些失败没有计为通过，随后改用独立 SEC_IMAGE 映像视图。"
+  ],
+  "limits": [
+    "这是实现前的原版行为对照，不是 MMS 实现验证。后续实现状态见 effect-hook-implementation.json 和覆盖清单。",
+    "尚未调用真实 ID3DXEffect 的被替换方法；没有证明 typed callback 调用约定、实际效果绘制、多个 D3DX 版本、对象 Release 或 CloneEffect 的运行行为。",
+    "没有测试并发替换或跨线程调用，也没有证明原版支持插件动态卸载。",
+    "首次返回值跨不同虚表复用是已观察到的行为；不能因此推断不同 D3DX 版本的原始方法可相互调用。"
+  ],
+  "requiredImplementation": [
+    "保持全部 79 个导出的签名、槽位、共享虚表影响范围和首次原始地址返回规则；不能以逐实例替换或普通 Hook 栈返回值代替。",
+    "为受影响虚表建立所有权和有效期管理，并在插件停止、异常退役和宿主重启时恢复可调用状态。",
+    "插件代码卸载前必须处理正在执行的 Hook 和在 Hook 内触发停止的重入；只恢复槽位不足以证明卸载安全。",
+    "用真实 D3DX Effect、多个对象、多个插件及 D3DX32/43 验证派发和卸载，再更新实现状态和发布构建。"
+  ]
+}

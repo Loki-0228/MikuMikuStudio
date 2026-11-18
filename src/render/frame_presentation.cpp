@@ -1,3 +1,4 @@
+#include "mikumikustudio/legacy_mmd_plugin.hpp"
 #include "mikumikustudio/rotation_edit.hpp"
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -58,7 +59,7 @@ void BakePreview::Present(){
     if (build_profile::original) FillFramePresentationMargins(app_,device);
     const RECT rect=FramePresentationRect(app_);
     const HWND window=app_->FloatingWindow()?app_->FloatingWindow():app_->MainWindow();
-    const HRESULT presented=device->Present(&rect,&rect,window,nullptr);
+    const HRESULT presented=legacy_mmd_plugin::Present(device, &rect,&rect,window,nullptr);
     frame_rate::Presented(app_,SUCCEEDED(presented));
 }
 void BakePreview::RenderNative(){
@@ -184,7 +185,7 @@ bool PresentViewportPreview(MMDApp* app) {
     app->MessageSeen() = previous;
     app->DeltaTime() = delta;
     const RECT rect = FramePresentationRect(app);
-    const bool presented = SUCCEEDED(renderer->device->Present(&rect, &rect,
+    const bool presented = SUCCEEDED(legacy_mmd_plugin::Present(renderer->device, &rect, &rect,
         app->FloatingWindow() ? app->FloatingWindow() : app->MainWindow(), nullptr));
     frame_rate::Presented(app, presented);
     return presented;

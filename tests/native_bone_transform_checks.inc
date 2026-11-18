@@ -13,6 +13,10 @@ void TransformProgress(const char* name) {
     std::printf("  bone transform: %s\n",name);std::fflush(stdout);
 }
 void TransformSeed(Fixture& f) {
+    // This bone-only fixture has no live IK/parent tables. Signed aggregate
+    // admission validates counts even when the display track is unchanged.
+    if(!f.m->ikChains)f.m->ikChainCount=0;
+    if(!f.m->boneOrderTable)f.m->boneOrderCount=0;
     const auto capacity=mdl::BoneKeyCapacity(f.m->boneKeys);
     std::memset(f.m->boneKeys,0,capacity*sizeof(mdl::BoneKey));
     f.m->maxFrame=40;f.m->searchCursor=17;f.m->selectedBone=1;

@@ -64,9 +64,9 @@ int wmain(int argc, wchar_t** argv) {
         bytes.back() ^= 1; // Change identity without changing the export table.
         { std::ofstream output(folder / L"MMDFirstPersonCamera.dll", std::ios::binary); output.write(bytes.data(), bytes.size()); }
         auto changed = Discover(plugins);
-        Check(changed.packages.empty() && changed.inspectedDlls == 1 && changed.cachedDlls == 1,
+        Check(changed.packages.size() == 1 && changed.inspectedDlls == 1 && changed.cachedDlls == 1,
             "changed DLL must invalidate only its own record");
-        Check(!changed.diagnostics.empty(), "unsupported ABI 4 must be reported");
+        Check(changed.packages.front().legacyProfile == "mmd_plugin_auto", "changed standard DLL uses generic ABI discovery");
         fs::copy_file(argv[1], folder / L"MMDFirstPersonCamera.dll", fs::copy_options::overwrite_existing);
         std::ofstream(install.root / L"cache/plugins/legacy-discovery.json") << "broken cache";
         auto repaired = Discover(plugins);
@@ -77,9 +77,9 @@ int wmain(int argc, wchar_t** argv) {
         fs::create_directory(plugins / L"ordinary");
         fs::copy_file(argv[1], plugins / L"ordinary/MMDFirstPersonCamera.dll");
         const auto bounded = Discover(plugins);
-        Check(bounded.packages.size() == 1 && bounded.cachedDlls == 2 && bounded.inspectedDlls == 0,
-            "raw DLL outside LEGACY must never be inspected or activated");
-        std::cout << "PASS automatic legacy discovery, cache, invalidation and LEGACY boundary\n";
+        Check(bounded.packages.size() == 2 && bounded.cachedDlls == 2 && bounded.inspectedDlls == 1 && Resolve(bounded, {}).empty(),
+            "ordinary plugin folders are scanned and duplicate IDs are not activated");
+        std::cout << "PASS automatic legacy discovery, cache, invalidation and ordinary plugin folders\n";
         return 0;
     } catch (const std::exception& error) { std::cerr << "FAIL " << error.what() << '\n'; return 1; }
 }

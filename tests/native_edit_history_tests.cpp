@@ -1,3 +1,4 @@
+#include "../src/plugins/native_key_move_source.hpp"
 // CPU-only regression of the production native history prepare/publish path.
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -372,13 +373,17 @@ void CrossModelJournal(){
 #include "native_display_key_checks.inc"
 #include "native_bone_delete_target_checks.inc"
 #include "native_display_delete_target_checks.inc"
+#include "native_display_key_move_checks.inc"
+#include "native_bone_key_move_checks.inc"
 #include "native_morph_key_checks.inc"
+#include "native_morph_key_move_checks.inc"
 #include "native_morph_delete_target_checks.inc"
 #include "native_morph_registration_checks.inc"
 #include "native_morph_text_checks.inc"
 #include "native_display_registration_checks.inc"
 #include "native_global_registration_checks.inc"
 #include "native_global_key_delete_checks.hpp"
+#include "native_global_key_move_checks.inc"
 #include "native_global_delete_target_checks.inc"
 #include "native_camera_reset_checks.inc"
 #include "native_camera_numeric_checks.inc"
@@ -398,6 +403,7 @@ void CrossModelJournal(){
 #include "native_projected_shadow_checks.inc"
 #include "native_model_key_checks.inc"
 #include "native_model_delete_target_checks.inc"
+#include "native_model_key_move_checks.inc"
 #include "native_unused_key_checks.inc"
 #include "native_unused_display_checks.inc"
 #include "native_unused_curve_checks.inc"
@@ -419,6 +425,9 @@ void CrossModelJournal(){
 #include "negative_model_delete_target_checks.inc"
 #include "native_signed_delete_admission_checks.inc"
 #include "native_signed_delete_model_checks.inc"
+#include "native_signed_key_move_checks.inc"
+#include "native_key_move_source_checks.inc"
+#include "native_signed_gesture_checks.inc"
 #include "native_signed_delete_command_checks.inc"
 #include "native_signed_delete_keyboard_checks.inc"
 #include "native_signed_delete_model_command_checks.inc"
@@ -1055,6 +1064,24 @@ int main(int argc,char** argv){
         run("NativeSameModelFollowChecks",NativeSameModelFollowChecks);
         std::printf("PASS native same-model follow: %u checks\n",checks);return 0;
     }
+    if(argc==2&&!std::strcmp(argv[1],"--bone-motion-only")) {
+        run("NativeBoneRegistrationChecks",NativeBoneRegistrationChecks);
+        run("NativeBoneTransformChecks",NativeBoneTransformChecks);
+        run("NativeBoneEvaluationChecks",NativeBoneEvaluationChecks);
+        std::printf("PASS native bone motion: %u checks\n",checks);return 0;
+    }
+    if(argc==2&&!std::strcmp(argv[1],"--bone-key-move-only")) {
+        run("NativeBoneKeyMoveChecks",NativeBoneKeyMoveChecks);
+        std::printf("PASS native bone key move: %u checks\n",checks);return 0;
+    }
+    if(argc==2&&!std::strcmp(argv[1],"--display-key-move-only")) {
+        run("NativeDisplayKeyMoveChecks",NativeDisplayKeyMoveChecks);
+        std::printf("PASS native display key move: %u checks\n",checks);return 0;
+    }
+    if(argc==2&&!std::strcmp(argv[1],"--global-key-move-only")) {
+        run("NativeGlobalKeyMoveChecks",NativeGlobalKeyMoveChecks);
+        std::printf("PASS native global key move: %u checks\n",checks);return 0;
+    }
     if(argc==2&&!std::strcmp(argv[1],"--global-key-delete-only")) {
         run("NativeGlobalKeyDeleteChecks",NativeGlobalKeyDeleteChecks);
         std::printf("PASS native global key deletion: %u checks\n",checks);return 0;
@@ -1069,6 +1096,17 @@ int main(int argc,char** argv){
         run("NativeDisplayDeleteTargetChecks",NativeDisplayDeleteTargetChecks);
         run("NativeModelDeleteTargetChecks",NativeModelDeleteTargetChecks);
         std::printf("PASS native model directional deletion targets: %u checks\n",checks);return 0;
+    }
+    if(argc==2&&!std::strcmp(argv[1],"--signed-gesture-only")) {
+        signed_gesture_checks::Run();std::printf("PASS signed gesture: %u checks\n",checks);return 0;
+    }
+    if(argc==2&&!std::strcmp(argv[1],"--key-move-source-only")) {
+        key_move_source_checks::Run();std::printf("PASS key move source: %u checks\n",checks);return 0;
+    }
+    if(argc==2&&!std::strcmp(argv[1],"--signed-key-move-only")) {
+        run("NativeSignedKeyMoveChecks",NativeSignedKeyMoveChecks);
+        key_move_source_checks::Run();
+        std::printf("PASS signed key movement: %u checks\n",checks);return 0;
     }
     if(argc==2&&!std::strcmp(argv[1],"--signed-delete-aggregate-only")) {
         run("NativeSignedDeleteAdmissionChecks",NativeSignedDeleteAdmissionChecks);
@@ -1131,9 +1169,21 @@ int main(int argc,char** argv){
         run("NegativeModelDeleteTargetChecks",NegativeModelDeleteTargetChecks);
         std::printf("PASS negative model deletion targets: %u checks\n",checks);return 0;
     }
+    if(argc==2&&!std::strcmp(argv[1],"--morph-key-move-only")) {
+        run("NativeMorphKeyMoveChecks",NativeMorphKeyMoveChecks);
+        std::printf("PASS morph frame-only move: %u checks\n",checks);return 0;
+    }
     if(argc==2&&!std::strcmp(argv[1],"--morph-key-delete-only")) {
         run("NativeMorphKeyChecks",NativeMorphKeyChecks);
         std::printf("PASS native morph key deletion: %u checks\n",checks);return 0;
+    }
+    if(argc==2&&!std::strcmp(argv[1],"--model-range-only")) {
+        run("NativeModelRangeChecks",NativeModelRangeChecks);
+        std::printf("PASS model range scaling: %u checks\n",checks);return 0;
+    }
+    if(argc==2&&!std::strcmp(argv[1],"--model-key-move-only")) {
+        run("NativeModelKeyMoveChecks",NativeModelKeyMoveChecks);
+        std::printf("PASS model frame-only move: %u checks\n",checks);return 0;
     }
     if(argc==2&&!std::strcmp(argv[1],"--model-key-delete-only")) {
         run("NativeModelKeyChecks",NativeModelKeyChecks);
@@ -1245,18 +1295,22 @@ int main(int argc,char** argv){
     run("BoneKeyPoolGrowthChecks",BoneKeyPoolGrowthChecks);
     run("NativeBoneRegistrationChecks",NativeBoneRegistrationChecks);
     run("NativeBoneTransformChecks",NativeBoneTransformChecks);
+    run("NativeBoneKeyMoveChecks",NativeBoneKeyMoveChecks);
     run("NativeBoneInterpolationChecks",NativeBoneInterpolationChecks);
     run("NativeBoneEvaluationChecks",NativeBoneEvaluationChecks);
     run("NativeDisplayKeyChecks",NativeDisplayKeyChecks);
+    run("NativeDisplayKeyMoveChecks",NativeDisplayKeyMoveChecks);
     run("NativeBoneDeleteTargetChecks",NativeBoneDeleteTargetChecks);
     run("NativeDisplayDeleteTargetChecks",NativeDisplayDeleteTargetChecks);
     run("NativeMorphKeyChecks",NativeMorphKeyChecks);
+    run("NativeMorphKeyMoveChecks",NativeMorphKeyMoveChecks);
     run("NativeMorphDeleteTargetChecks",NativeMorphDeleteTargetChecks);
     run("NativeMorphRegistrationChecks",NativeMorphRegistrationChecks);
     run("NativeMorphTextChecks",NativeMorphTextChecks);
     run("NativeDisplayRegistrationChecks",NativeDisplayRegistrationChecks);
     run("NativeGlobalRegistrationChecks",NativeGlobalRegistrationChecks);
     run("NativeGlobalKeyDeleteChecks",NativeGlobalKeyDeleteChecks);
+    run("NativeGlobalKeyMoveChecks",NativeGlobalKeyMoveChecks);
     run("NativeGlobalDeleteTargetChecks",NativeGlobalDeleteTargetChecks);
     run("NativeCameraResetChecks",NativeCameraResetChecks);
     run("NativeCameraNumericChecks",NativeCameraNumericChecks);
@@ -1275,6 +1329,7 @@ int main(int argc,char** argv){
     run("NativeCameraMultiplyChecks",NativeCameraMultiplyChecks);
     run("NativeAccessoryRegistrationChecks",NativeAccessoryRegistrationChecks);
     run("NativeModelKeyChecks",NativeModelKeyChecks);
+    run("NativeModelKeyMoveChecks",NativeModelKeyMoveChecks);
     run("NativeModelDeleteTargetChecks",NativeModelDeleteTargetChecks);
     run("NativeSceneIdentityAllocationChecks",NativeSceneIdentityAllocationChecks);
     run("NativeGlobalDeleteBudgetChecks",NativeGlobalDeleteBudgetChecks);
@@ -1283,6 +1338,9 @@ int main(int argc,char** argv){
     run("NativeSignedDeleteAdmissionChecks",NativeSignedDeleteAdmissionChecks);
     run("NativeModelDeleteRecordOwnerChecks",NativeModelDeleteRecordOwnerChecks);
     run("NativeSignedDeleteModelChecks",NativeSignedDeleteModelChecks);
+    run("NativeSignedKeyMoveChecks",NativeSignedKeyMoveChecks);
+    key_move_source_checks::Run();
+    signed_gesture_checks::Run();
     run("NativeSignedDeleteCommandChecks",NativeSignedDeleteCommandChecks);
     run("NativeSignedDeleteModelCommandChecks",NativeSignedDeleteModelCommandChecks);
     run("NativeSignedDeleteSelectorChecks",NativeSignedDeleteSelectorChecks);

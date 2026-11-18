@@ -1,0 +1,4 @@
+LIBRARY legacy_import_rewrite_dependency
+EXPORTS
+    NamedValue
+    OrdinalValue @29 NONAME

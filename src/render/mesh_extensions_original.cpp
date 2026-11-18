@@ -31,6 +31,7 @@ unsigned char* RenderModel(unsigned char* source) { return source; }
 mdl::AccessoryRecord* RenderAccessory(mdl::AccessoryRecord* source) { return source; }
 const void* SourceObject(const void* object) { return object; }
 const wchar_t* MaterialName(std::uint32_t, int, bool) { return nullptr; }
+const wchar_t* MaterialDisplayName(std::uint32_t, int, bool) { return nullptr; }
 void* Texture(const wchar_t*) { return nullptr; }
 bool TextureProperties(const wchar_t*, float*, bool*) { return false; }
 

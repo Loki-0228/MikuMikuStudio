@@ -10,7 +10,7 @@ bool NegativeInteractionReady(MMDApp& app,const State* state,bool historyTravers
         !app.FrameRangeDialog() && !app.state.frameCopyDialog && !app.RecordingWindow() &&
         !app.GravitySettingDialog() && !app.GroundShadowColorDialog() && !app.AccessoryOrderArray() &&
         !app.state.accessoryEditDialogOpen && !plugins::NativeModelOutlineDialogBlocks(app) &&
-        (!state || state->dragging.empty());
+        (!state || (state->dragging.empty()&&!state->boundDragOwned));
 }
 bool NegativeCommandReady(MMDApp& app,plugins::SharedHistory& history,const State* state) noexcept {
     return NegativeInteractionReady(app,state) && history.CheckNativeEdit()==MMS_OK;

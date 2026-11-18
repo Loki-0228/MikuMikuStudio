@@ -144,6 +144,17 @@ struct Mesh final : test::MeshProbeBase {
   IDirect3DDevice9* expectedCloneDevice = nullptr;
 };
 
+namespace dispatch = mikumikustudio::legacy_mmd_plugin::device_dispatch;
+unsigned dispatchCalls = 0, dispatchReleases = 0;
+bool useDispatch = false;
+void __cdecl ObserveDevice(IDirect3DDevice9* device, dispatch::Invocation* call) noexcept {
+  require(device && call && call->slot < 119, "valid wrapped dispatch frame");
+  ++dispatchCalls;
+  call->body(call->frame);
+  // This continuation must remain valid even after the final Release body
+  // has destroyed the wrapper and removed its cache entry.
+  if (call->slot == 2) ++dispatchReleases;
+}
 unsigned cleanups = 0;
 ULONG referencesAtCleanup = 0;
 IDirect3DDevice9* lastCleanupDevice = nullptr;
@@ -158,6 +169,7 @@ void returnInterfacesAndFinalRelease() {
   State state;
   Runtime runtime(state);
   runtime.callbacks.cleanup = cleanup;
+  if (useDispatch) runtime.host.device_dispatch = ObserveDevice;
   Factory nativeFactory;
   Device nativeDevice(nativeFactory);
   Buffer<IDirect3DVertexBuffer9, D3DVERTEXBUFFER_DESC> nativeVertices(nativeDevice);
@@ -266,6 +278,7 @@ void rawDeviceReferenceSurvivesWrapper() {
   State state;
   Runtime runtime(state);
   runtime.callbacks.cleanup = cleanup;
+  if (useDispatch) runtime.host.device_dispatch = ObserveDevice;
   Factory nativeFactory;
   Device nativeDevice(nativeFactory);
   auto* factory = runtime.wrap(&nativeFactory);
@@ -291,6 +304,12 @@ int main() {
   try {
     returnInterfacesAndFinalRelease();
     rawDeviceReferenceSurvivesWrapper();
+    require(dispatchCalls == 0, "absent host bridge must retain direct forwarding");
+    useDispatch = true; cleanups = 0;
+    returnInterfacesAndFinalRelease();
+    rawDeviceReferenceSurvivesWrapper();
+    std::cout << "Device bridge calls=" << dispatchCalls << " releases=" << dispatchReleases << "\n";
+    require(dispatchCalls == 11 && dispatchReleases == 3, "wrapped calls and final Release reach dispatch");
     std::cout << "COM lifetime passed: native GetDevice/QI/VB/IB, cached GetDirect3D/Clone/Optimize, cleanup and final cache removal\n";
     return 0;
   } catch (const std::exception& error) {

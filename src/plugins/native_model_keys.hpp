@@ -54,6 +54,13 @@ MmsResult PlanModelKeyDeletion(MMDApp&, unsigned modelSlot, bool automaticInterp
 MmsResult PlanSignedModelKeyDeletion(MMDApp&, unsigned modelSlot, bool automaticInterpolation,
     std::shared_ptr<ModelKeyDeletion>&, bool selectedAtCurrentFrame = false,
     const ModelKeySelection* privateSelection = nullptr) noexcept;
+// One exact-offset move across positive-storage bone, morph and display keys.
+// Roots and contemporary selection stay fixed. Collision/cross-zero rejection
+// is atomic; no per-family clamping. Maximum frame and lastRegisteredFrame
+// grow only on forward-time moves, matching the native timeline. Shared search
+// cursor is unchanged. Signed Prepare defers negative-playhead final poses.
+MmsResult PlanSignedModelKeyMove(MMDApp&, unsigned modelSlot, int offset,
+    std::shared_ptr<ModelKeyDeletion>&) noexcept;
 // Finds redundant interior keys without writing live selection marks. The
 // detached selection, authoring and all three key families publish together.
 MmsResult PlanUnusedModelKeyDeletion(MMDApp&, unsigned modelSlot, bool automaticInterpolation,

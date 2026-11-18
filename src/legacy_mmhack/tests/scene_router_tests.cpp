@@ -63,6 +63,26 @@ void WINAPI cleanup(IDirect3DDevice9*) { ++counters.cleanup; }
 }
 int main() {
   try {
+    {
+      State names;
+      names.models[123].kind = ModelKind::pmd;
+      names.models[123].materials.push_back({L"", L"stale disk name", L"stale English"});
+      names.host_model_name = [](std::uint32_t id, std::uint32_t kind, std::uint32_t index,
+                                std::uint32_t language, std::uint32_t mode, wchar_t* out, std::uint32_t capacity) -> std::uint32_t {
+        require(id == 123 && kind == 2 && mode == 1);
+        if (index) return 0;
+        const wchar_t* value = language ? L"Live English" : L"更新材质_😀";
+        const auto required = std::uint32_t(std::wcslen(value) + 1);
+        if (out && capacity >= required) std::memcpy(out, value, required * sizeof(wchar_t));
+        return required;
+      };
+      require(std::wcscmp(names.material_name(123, 0, false), L"更新材质_😀") == 0);
+      require(std::wcscmp(names.material_name(123, 0, true), L"Live English") == 0);
+      require(names.material_name(123, 1, false) == nullptr);
+      names.models.erase(123);
+      require(names.material_name(123, 0, false) == nullptr);
+    }
+
     State state;
     Resource resource;
     host_memory[0] = &resource;

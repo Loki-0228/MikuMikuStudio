@@ -1,5 +1,6 @@
 #include "mikumikustudio/undo_storage.hpp"
 #include "mikumikustudio/negative_frames.hpp"
+#include "../plugins/native_pose_scope.hpp"
 #include "mikumikustudio/frame_limits.hpp"
 #include "mikumikustudio/display_capacity.hpp"
 #include "mikumikustudio/key_pool.hpp"
@@ -294,6 +295,13 @@ static void SelectionStats(MMDApp* app, int x, int y, HWND hwnd) {
     app->SelectionBoxDragging() = 1;
     app->SelectionBoxAnchorX() = x - 6;
     app->SelectionBoxAnchorY() = y - kTimelineGridTop;
+#if !MMD_ORIGINAL_PROFILE
+    if(app->TimelineSelectionChanged()&&plugins::BoundNativePoseHistory(app)) {
+        negative_frames::BeginDrag(app);
+        PanelPaint(app);
+        return;
+    }
+#endif
     if (app->TimelineSelectionChanged() != 0) {
         memset(app->TimelineSelectionRegion(), 0, 0x40);        // 656364 (0xA03EC)
         if (app->state.optflag[0] != 0) {   // 760 (0x2F8)
@@ -917,7 +925,7 @@ static void HandleLButtonDown_TimelineAreaHit(MMDApp* app, HWND hwnd,
         const bool hit=selected && !shift ? true : negative_frames::SelectCell(app,int(negativeCell),Div14(y-160),shift);
         app->TimelineSelectionChanged()=hit && !shift;
         SelectionStats(app,x,y,hwnd);
-        SelectionReeval(app);
+        if(!negative_frames::BoundDragActive(app))SelectionReeval(app);
         return;
     }
     app->TimelineSelectionChanged() = 0;

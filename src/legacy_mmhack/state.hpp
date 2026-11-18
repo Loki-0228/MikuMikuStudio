@@ -8,6 +8,7 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
+#include <array>
 
 struct ID3DXEffect;
 
@@ -23,6 +24,7 @@ struct ModelRecord {
   ModelId id = 0;
   ModelKind kind = ModelKind::accessory;
   std::vector<MaterialNames> materials;
+  mutable std::unordered_map<std::uint32_t, std::array<std::wstring, 2>> displayed_names;
   std::string filename;
   IUnknown* retained_resource = nullptr;
 };
@@ -76,6 +78,7 @@ struct State {
   std::wstring loaded_result;
   std::wstring saved_result;
 
+  std::uint32_t (__cdecl* host_model_name)(std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, wchar_t*, std::uint32_t) = nullptr;
   void reset_draw_context() noexcept;
   IDirect3DTexture9* toon_texture();
   const wchar_t* material_name(ModelId model, std::uint32_t index, bool alternate) const;

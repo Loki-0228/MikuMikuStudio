@@ -5,6 +5,8 @@
 #include "native_object_commands.hpp"
 #include "native_picture_history.hpp"
 #include "native_camera_follow_ui.hpp"
+#include "native_morph_commands.hpp"
+#include "native_global_commands.hpp"
 #include "history_runtime.hpp"
 #include "mikumikustudio/animation_curve_editor.hpp"
 #include "mikumikustudio/bone_scale.hpp"
@@ -35,6 +37,8 @@ void RefreshBoundPoseReadout(MMDApp& app) noexcept {
         if (canRead) PostViewRefresh(&app);
         RefreshBoundCameraFollowReadout(app);
         RefreshBoundModelOutline(app);
+        RefreshBoundMorphReadout(app);
+        RefreshBoundLightReadout(app);
         return MMS_OK;
     });
 }

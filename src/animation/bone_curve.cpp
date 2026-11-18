@@ -861,6 +861,48 @@ bool AuthoringState::ReconcileTarget(int bone,const NativeKeyView& view,const st
     if(!ReconcileSnapshot(next,hash,std::move(native),frameMap))throw std::invalid_argument("bone curve target reconciliation");
     const bool changed=!SameEntry(next,found->second);SwapEntry(found->second,next);return changed;
 }
+bool AuthoringState::RetimeTarget(int bone,const NativeKeyView& source,const NativeKeyView& target,
+    const std::vector<std::pair<int,int>>& frameMap) {
+    if(!impl_||!impl_->SameOwner(impl_->model)||bone<0||unsigned(bone)>=impl_->boneCount)
+        throw std::invalid_argument("bone curve retime owner");
+    auto found=impl_->curves.find(bone);if(found==impl_->curves.end())return false;
+    if(impl_->storedIdentity!=impl_->bones)throw std::invalid_argument("bone curve retime author");
+    auto before=SnapshotTarget(source,bone,impl_->boneCount),after=SnapshotTarget(target,bone,impl_->boneCount);
+    if(before.size()!=after.size()||frameMap.size()!=before.size())throw std::invalid_argument("bone curve retime map size");
+    std::map<int,int> frames;
+    for(std::size_t i=0;i<before.size();++i) {
+        const auto& pair=frameMap[i];auto old=before[i].key,fresh=after[i].key;
+        if(pair.first!=int(old.frame)||pair.second!=int(fresh.frame)||before[i].slot!=after[i].slot||
+            (!i&&(pair.first||pair.second))||!frames.emplace(pair).second)
+            throw std::invalid_argument("bone curve retime map row");
+        old.frame=fresh.frame=0;old.allocated=fresh.allocated=0;
+        old.reserved[0]=old.reserved[1]=fresh.reserved[0]=fresh.reserved[1]=0;
+        if(std::memcmp(&old,&fresh,sizeof(old))||before[i].scale!=after[i].scale||before[i].scaleCurve!=after[i].scaleCurve)
+            throw std::invalid_argument("bone curve retime changed payload");
+    }
+    Entry next=found->second;const auto sourceHash=SnapshotHash(before);
+    if(!ReconcileSnapshot(next,sourceHash,std::move(before)))throw std::invalid_argument("bone curve retime source");
+    for(const auto& track:next.tracks)for(const auto& key:track.keys)frames.emplace(key.frame,key.frame);
+    int previous=-1;
+    for(const auto& pair:frames) {
+        if(pair.second<=previous||pair.second>frame_limits::maximum)throw std::invalid_argument("bone curve retime hidden collision");
+        previous=pair.second;
+    }
+    for(auto& track:next.tracks) {
+        const auto original=track.keys;
+        for(auto& key:track.keys)key.frame=frames.at(key.frame);
+        for(std::size_t i=1;i<track.keys.size();++i) {
+            const auto oldSpan=original[i].frame-original[i-1].frame;
+            const auto newSpan=track.keys[i].frame-track.keys[i-1].frame;
+            if(oldSpan==newSpan)continue;
+            const auto ratio=double(oldSpan)/newSpan;
+            track.keys[i-1].outSlope*=ratio;track.keys[i].inSlope*=ratio;
+        }
+    }
+    std::string error;if(!ValidateFreeTracks(next.tracks,error))throw std::invalid_argument(error);
+    next.nativeHash=SnapshotHash(after);next.baseline=std::move(after);next.registrations.clear();
+    const bool changed=!SameEntry(next,found->second);SwapEntry(next,found->second);return changed;
+}
 bool ReadDetached(const unsigned char* model,int bone,Tracks& out) {
     if(!model||bone<0||unsigned(bone)>=mdl::Mdl(model)->boneCount)return false;
     const auto state=states.find(model);if(state==states.end()||state->second.identity!=mdl::Mdl(model)->boneTable)return false;

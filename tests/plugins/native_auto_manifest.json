@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "id": "org.example.embedded-native",
+  "name": "Embedded native fixture",
+  "version": "1.2.3",
+  "kind": "native",
+  "abi": {"major": 1, "minMinor": 0},
+  "entry": "original-name.dll",
+  "architecture": "x64",
+  "minWindows": "6.1.0",
+  "capabilities": ["ui.command"],
+  "requiresServices": [{"id": "mms.ui", "major": 1, "minMinor": 0}],
+  "dependencies": [],
+  "nativeDependencies": ["native_auto_dependency.dll"],
+  "reloadPolicy": "restart"
+}

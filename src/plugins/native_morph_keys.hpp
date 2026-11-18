@@ -78,6 +78,11 @@ public:
 MmsResult PlanSignedMorphKeyDeletion(MMDApp&, unsigned modelSlot,
     std::shared_ptr<MorphKeyDeletion>& out, bool allowOtherMarks = false,
     const std::vector<unsigned>* selectedSlots = nullptr) noexcept;
+// Internal frame-only movement participant. Keeps roots, slots, payloads and
+// contemporary selection intact; rejects crossings/collisions including hidden
+// authored points. The aggregate owns shared metadata and negative-time pose.
+MmsResult PlanSignedMorphKeyMove(MMDApp&, unsigned modelSlot, int offset,
+    std::shared_ptr<MorphKeyDeletion>& out) noexcept;
 MmsResult PlanMorphFrameLine(MMDApp&, unsigned modelSlot, int frame, bool insert,
     std::shared_ptr<HistoryChange>& out) noexcept;
 struct BoneRangeScaleOptions;

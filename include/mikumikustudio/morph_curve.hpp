@@ -283,6 +283,15 @@ public:
     // the caller's private plan. A zero shift owns/preserves these layers
     // without replacing their curves or rebuilding a float mirror.
     static AuthoredReplacement ShiftNative(unsigned char*, const std::vector<unsigned>& morphs, int shift);
+    // Frame-only native movement against complete private source/target chains.
+    // Keeps authored-only points stationary, rejects collisions across their
+    // union, and rescales slopes to preserve each normalized interval shape.
+    // Source reconciliation is private; neither native keys nor live layers
+    // change until the caller publishes a prepared Target.
+    static AuthoredReplacement RetimeNative(unsigned char*, const std::vector<unsigned>& morphs,
+        const NativeKeyView& source, const NativeKeyView& target);
+    // Allocation-free bound for Prepare and its sequential Sample calls.
+    std::uint64_t PreparationBytes(std::size_t nativeCapacity) const noexcept;
     ~AuthoredReplacement();
     bool Changed() const noexcept;
     bool IsCurrent() const noexcept;

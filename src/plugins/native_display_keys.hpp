@@ -46,7 +46,7 @@ public:
     // Failure leaves out unchanged. Other selector fields retain live values.
     virtual MmsResult TargetSelectors(bool forward,
         std::vector<mdl::BoneOrderEntry>& out) const noexcept = 0;
-    // Deletion records only; non-deletion records return MMS_E_NOT_READY.
+    // Deletion and frame-only move records; other records return MMS_E_NOT_READY.
     // Explicit nonnegative sample frame, independent of the real playhead.
     // Registered target selectors retain other live selector metadata, but no
     // draft linked parent/window override. Failure preserves out.
@@ -84,6 +84,16 @@ MmsResult PlanDisplayKeyDeletion(MMDApp&, unsigned modelSlot,
 MmsResult PlanSignedDisplayKeyDeletion(MMDApp&, unsigned modelSlot,
     std::shared_ptr<DisplayKeyDeletion>& out, bool allowOtherMarks = false,
     bool evaluateBones = true, const std::vector<unsigned>* selectedSlots = nullptr) noexcept;
+// Exact-offset positive-storage move for a model aggregate. Keeps frame-zero,
+// slots, links, nested payloads and marks; refuses collisions, order changes,
+// cross-zero destinations and orphaned keys. Null success is a no-op. Failure
+// preserves out. Initial planning/prepare share the caller's scene gate.
+// The caller owns metadata, history binding and retained-owner budget. Negative
+// playheads defer pose writes and expose registered zero targets. At positive
+// playheads live display/IK/parent drafts survive while clean state is sampled.
+// evaluateBones=false lets the aggregate prepare its own bone participant.
+MmsResult PlanSignedDisplayKeyMove(MMDApp&, unsigned modelSlot, int offset,
+    std::shared_ptr<DisplayKeyDeletion>& out, bool evaluateBones = false) noexcept;
 // Private display-family range plan. The aggregate owns final selection marks
 // and shared cursor/max-frame publication and supplies bone reevaluation.
 // Name mapping matches the native registrar, including duplicate/empty names

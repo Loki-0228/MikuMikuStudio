@@ -12,6 +12,7 @@ struct Manifest {
     enum class Kind { Native, LegacyMme, LegacyMmdPlugin } kind = Kind::Native;
     fs::path file, package, entry;
     fs::path legacyHack;
+    fs::path legacyDependencyPackage; // Original package root when the entry import is redirected.
     std::string legacyEntrySha256;
     std::string legacyProfile;
     std::string id, name;
@@ -32,6 +33,9 @@ fs::path PackageFile(const fs::path& root, std::string_view relative);
 fs::path LegacyMmdProviderFile(const fs::path& install);
 fs::path LegacyComponentFile(const fs::path& install, std::string_view name);
 Manifest ReadManifest(const fs::path&, const Log&);
+Manifest ParseManifest(const fs::path&, const Json&, const Log&);
+Manifest ReadAutomaticNative(const fs::path&, const Log&);
+void DiscoverAdjacentDependencies(Manifest&);
 Discovery Discover(const fs::path& root, bool useCache = true);
 // Duplicate IDs, invalid ranges, missing dependencies and cycles never load.
 std::vector<size_t> Resolve(const Discovery&, const Log&);

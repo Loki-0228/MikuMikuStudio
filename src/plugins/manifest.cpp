@@ -89,9 +89,13 @@ fs::path LegacyComponentFile(const fs::path& install, std::string_view name) {
     return found.front();
 }
 Manifest ReadManifest(const fs::path& file, const Log& log) {
+    const auto absolute = fs::absolute(file).lexically_normal();
+    PackageFile(absolute.parent_path(), Utf8(absolute.filename().native()));
+    return ParseManifest(file, Json::Parse(ReadFile(file)), log);
+}
+Manifest ParseManifest(const fs::path& file, const Json& j, const Log& log) {
     Manifest m; m.file = fs::absolute(file).lexically_normal(); m.package = m.file.parent_path();
     PackageFile(m.package, Utf8(m.file.filename().native()));
-    auto j = Json::Parse(ReadFile(file));
     if (j.At("schemaVersion").UInt() != 1) throw std::invalid_argument("unsupported manifest schema");
     m.id = j.At("id").String(); CheckId(m.id); m.name = j.At("name").String();
     if (m.name.empty()) throw std::invalid_argument("empty name");
@@ -125,8 +129,9 @@ Manifest ReadManifest(const fs::path& file, const Log& log) {
             if (optIn.kind != Json::Boolean) throw std::invalid_argument("optIn must be a boolean");
             m.optIn = optIn.text == "true";
         }
-        if (profile == "device_reset_v2" || profile == "effekseer_v2") m.major = 2;
-        else if (profile == "first_person_camera_v4") m.major = 4;
+        if (profile == "device_reset_v1") m.major = 1;
+        else if (profile == "device_reset_v2" || profile == "effekseer_v2") m.major = 2;
+        else if (profile == "first_person_camera_v4" || profile == "window_observer_v4") m.major = 4;
         else if (profile != "window_observer_v3")
             throw std::invalid_argument("unsupported legacy MMDPlugin profile");
         m.minWindows = ParseVersion(j.At("minWindows").String());
@@ -236,15 +241,23 @@ Discovery Discover(const fs::path& directory, bool useCache) {
             if (!Plain(p)) continue;
             if (fs::is_directory(p)) {
                 // LEGACY is an explicit namespace, with its own depth origin.
-                // Ordinary folders never infer legacy plugins from raw DLLs.
+                // Standard factory exports also identify legacy DLLs in ordinary folders.
                 if (!legacy && !depth && Lower(p.filename().native()) == L"legacy") scan(p, 0, true);
                 else if (depth < result.config.maxDepth) scan(p, depth + 1, legacy);
             } else if (!flatManifest) {
-                // Bundled components have explicit static markers. Directory
-                // names are user-controlled; other loose DLLs are not inferred.
+                // Bundled adapters retain their specific static markers;
+                // other native DLLs are identified by their direct ABI export.
                 const auto name = Lower(p.filename().native());
                 if (name != L"dx12mmepatch.dll" && name != L"mmsfirstpersoncamera.dll") {
-                    if (legacy && Lower(p.extension().native()) == L".dll") automatic.Inspect(p);
+                    if (Lower(p.extension().native()) == L".dll") {
+                        bool native = false;
+                        try { native = HasNativeFactory(PackageFile(dir, Utf8(p.filename().native()))); }
+                        catch (const std::exception& e) { log(Utf8(p.native()) + ": DLL inspection: " + e.what()); }
+                        if (native) {
+                            try { result.packages.push_back(ReadAutomaticNative(p, log)); }
+                            catch (const std::exception& e) { fail(Utf8(p.native()) + ": " + e.what()); }
+                        } else automatic.Inspect(p);
+                    }
                     continue;
                 }
                 try {

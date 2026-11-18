@@ -1,0 +1,282 @@
+{
+  "scope": "mmd_plugin.h WinAPIHooker / RewriteFunction; static upstream evidence and staged IAT implementation",
+  "header": "D:/MMD-Next/refs/mmd_plugin.h",
+  "header_sha256": "775fb19fb67442cff91b31914d440e5901e58cdb6dfa7b7213d22a9ce53b53f0",
+  "upstream": {
+    "artifact": "build/legacy-memory-contract/provider-version-20261118/upstream-MMDPlugin.dll",
+    "sha256": "28154f11e24191fff6d1c014f2a9c6f83e771b0b5bedf4c94d1ca3f5ea0801ea",
+    "source": "AINakawari v0.6.0 public release, MMD-AINakawari/mmdplugin/MMDPlugin.dll",
+    "method": "MSVC dumpbin 14.44.35229 static disassembly and imports; upstream DLL not executed; existing REA native provider unavailable",
+    "export": "?RewriteFunction@@YAPEAXPEBD0PEAXH@Z",
+    "rva": "0x1FAD0",
+    "helper_va": "0x18001F8F0",
+    "evidence": "build/legacy-memory-contract/import-rewrite-20261118/upstream-rewrite-disassembly.txt"
+  },
+  "observed": [
+    "Outer function snapshots current process modules (TH32CS_SNAPMODULE), calls one-image helper in enumeration order, and returns the last non-null previous address.",
+    "Helper reads normal IMAGE_DIRECTORY_ENTRY_IMPORT and selects the first module descriptor matching lstrcmpiA.",
+    "Helper selects the first matching thunk: exact function name or low 16-bit import ordinal matching the integer argument.",
+    "Helper changes eight IAT bytes after VirtualProtect, using WriteProcessMemory on the current process, then restores the page protection and returns the previous address.",
+    "Reference header passes ordinal -1 for named hooks, retains the returned function, uses addPrev/deleteFunc, and rewrites the original function during reset and destruction."
+  ],
+  "implemented_stage": {
+    "source": "src/plugins/legacy_import_rewrite.cpp",
+    "tests": "tests/plugins/legacy_import_rewrite_tests.cpp",
+    "test": "legacy_import_rewrite",
+    "checks": 77,
+    "concurrent_install_restore_cycles": 1000,
+    "coverage": [
+      "Real named and ordinal-only imports in two fixture DLLs, plus an EXE and DLL WinAPI import.",
+      "Last-image original result with different per-image previous pointers, duplicate module suppression, exact function names and case-insensitive module names.",
+      "No writes during preparation; stale plans rejected before publication; each slot uses an aligned compare-exchange; page access restored.",
+      "Later foreign hook preserved on conflicting withdrawal, retry after its removal, temporarily unreadable IAT pages and retry after access restoration.",
+      "Invalid arguments and out-of-image PE ranges rejected without changing calls.",
+      "Importer, previous function module and replacement module references retained; successful withdrawal releases references; abandoned conflicting teardown retains records and code through process exit."
+    ]
+  },
+  "remaining": [
+    "Production RewriteFunction still returns null. The components are not connected to actual MMS plugin session ownership.",
+    "Caller-aware request leases are connected to session registration/retirement. Still connect process rewrite batches and replacement execution to those sessions; verify module-base reuse and forced snapshot failures.",
+    "Arbitrary-signature callback entry/exit accounting, reentrancy, exceptions and in-flight draining must protect plugin objects and scene views, not only mapped code.",
+    "Single-host reference-header reset paths are verified; cross-package ownership and unloading remain unverified.",
+    "Current low-level ownership requires original and replacement addresses in loaded modules. Dynamically allocated executable code needs an explicit lifetime owner.",
+    "The 13 direct engine system APIs are isolated from its IAT rewriting; provider cold initialization under pre-existing hooks, transitive dependency calls and inline hooks still require a lifecycle/reentrancy policy.",
+    "No real third-party WinAPIHooker plugin, production process-wide activation, scene reload or final distributable runtime claim follows from the isolated conformance host.",
+    "Getter/IAT routing is verified with ordinary imports and controlled host hooks; production session lifecycle, arbitrary-signature callback draining, binding after pre-existing third-party hooks, delay imports and forced CFG/CET mitigation configurations remain unverified.",
+    "Caller-aware registration rejects requests from unregistered DllMain/static initialization and ambiguous shared-helper workers without an active context. These require a supported ownership/initialization protocol before full legacy compatibility can be claimed."
+  ],
+  "binder_registry_stage": {
+    "source": "src/plugins/legacy_mmd_provider.cpp",
+    "tests": "tests/plugins/legacy_hook_binder_tests.cpp",
+    "reference_header_directly_included": true,
+    "checks": 38,
+    "parallel_independent_chains": 2000,
+    "old_provider_reentry_timeout_seconds": 5,
+    "evidence": "build/legacy-memory-contract/hook-binder-20261118/summary.json",
+    "behavior": [
+      "External virtual callbacks and final strong/weak releases execute outside the registry lock.",
+      "Exception rollback uses publication identity and does not overwrite nested deletion/replacement, including the same binder registered again."
+    ],
+    "limit": "Registry protocol only; no production RewriteFunction activation or arbitrary-signature callback lifetime claim."
+  },
+  "process_snapshot_stage": {
+    "source": "src/plugins/legacy_import_rewrite.cpp",
+    "api": "LegacyImportRewrite::PrepareProcess",
+    "test": "legacy_winapi_hook",
+    "checks": 250,
+    "actual_provider_rewrite_requests": 18,
+    "concurrent_snapshot_install_restore_cycles": 100,
+    "concurrent_module_reference_acquisitions": 15238,
+    "reference_header_unmodified": true,
+    "production_mms_entry_enabled": false,
+    "evidence": "build/legacy-memory-contract/winapi-snapshot-20261118/summary.json",
+    "behavior": [
+      "Toolhelp process snapshot preserves module order and holds temporary references during inspection; unmatched image references are released before returning a prepared batch.",
+      "Repeated original-address rewrites are accepted, including mixed old/new importers after another DLL loads.",
+      "Unmodified reference WinAPIHooker calls the actual provider export, which forwards to an isolated test-host implementation.",
+      "In that host, upper-first reset restores the lower hook; lower-first reset restores native IAT entries and updates the successor binder original, without leaving its replacement active."
+    ],
+    "limits": [
+      "Test hooks are int(int) functions in the test executable; plugin session lifetime and arbitrary-signature callback accounting are not covered.",
+      "Module reference acquisition count is not a count of image unloads.",
+      "Forced module-base reuse, snapshot error injection and hook interception of the rewrite engine own WinAPI imports remain unverified."
+    ]
+  },
+  "system_api_stage": {
+    "source": "src/plugins/legacy_import_rewrite.cpp",
+    "test": "legacy_winapi_hook",
+    "checks": 342,
+    "actual_provider_requests": 57,
+    "system_apis": [
+      "VirtualProtect",
+      "VirtualQuery",
+      "GetModuleHandleExW",
+      "FreeLibrary",
+      "K32GetModuleInformation",
+      "GetCurrentProcess",
+      "GetCurrentProcessId",
+      "CreateToolhelp32Snapshot",
+      "Module32FirstW",
+      "Module32NextW",
+      "CloseHandle",
+      "GetLastError",
+      "lstrcmpiA"
+    ],
+    "each_system_api_ordinary_call_intercepted": true,
+    "each_system_api_premature_callbacks": 0,
+    "old_core_virtual_protect_premature_callbacks": 8,
+    "old_core_expected_exit_code": 1,
+    "evidence": "build/legacy-memory-contract/winapi-system-api-20261118/summary.json",
+    "limits": [
+      "Direct system export resolution precedes the first IAT publication. It does not bypass inline detours or all calls inside dependencies.",
+      "Provider host-export lookup and arbitrary-signature plugin lifetime remain outside this stage."
+    ]
+  },
+  "protection_failure_stage": {
+    "test": "legacy_import_rewrite",
+    "checks": 100,
+    "concurrent_install_restore_cycles": 1000,
+    "method": "MinHook inline VirtualProtect interception in an isolated test process; failure restricted to an explicitly selected IAT slot.",
+    "cases": [
+      "Later-module writable-protection failure rolls earlier slots back.",
+      "One failed protection restoration after a pointer store rolls pointer and protection back.",
+      "Persistent protection restoration failure preserves the published slot and pending ownership; retry succeeds after fault removal.",
+      "A foreign pointer published during failed protection restoration is not overwritten; restoration can retry after that foreign hook is removed."
+    ],
+    "evidence": "build/legacy-memory-contract/winapi-system-api-20261118/summary.json",
+    "injection_lifetime": "Detour entry is disabled after testing, while its trampoline and state remain allocated until isolated test-process exit; disabling is not treated as in-flight quiescence."
+  },
+  "provider_bridge_stage": {
+    "source": "src/plugins/legacy_mmd_provider.cpp",
+    "test": "legacy_winapi_hook",
+    "checks": 370,
+    "actual_provider_requests": 66,
+    "provider_apis": [
+      "GetProcAddress",
+      "GetModuleHandleW",
+      "GetModuleHandleExW"
+    ],
+    "ordinary_call_intercepted": true,
+    "premature_callbacks": 0,
+    "recursive_sdk_callbacks": 0,
+    "baseline": {
+      "provider_sha256": "a802207d607c64f2244b628d77cd3a3156491e44813272bd5b7c595a551577ba",
+      "premature_callbacks": 1,
+      "recursive_sdk_callbacks": 4,
+      "exit_code": 1
+    },
+    "behavior": [
+      "Host export addresses and the borrowed provider HMODULE are resolved before first hook publication.",
+      "Plugin objects, HWND and message allocations are queried live; the public message exports preserve the original caller address.",
+      "Missing optional host exports retain existing fallback behavior; the cached borrowed handle does not pin the provider."
+    ],
+    "actual_scene_cases": 35,
+    "actual_product_regression": "build/legacy-effect-product-svx_rr41/summary.json",
+    "evidence": "build/legacy-memory-contract/provider-bridge-20261118/summary.json",
+    "limits": [
+      "The host callbacks in the hook conformance test are controlled isolated callbacks, not arbitrary production SDK reentry.",
+      "Pre-existing external hooks during cold initialization, transitive CRT calls and generic plugin object lifetime remain unverified."
+    ]
+  },
+  "getter_hook_composition_gap": {
+    "evidence": "build/legacy-memory-contract/provider-bridge-20261118/getter-hook-conflict.json",
+    "production_enabled": false,
+    "cases": [
+      "optimized reference getter",
+      "unoptimized reference getter"
+    ],
+    "result": "Both preserve the scene root before installation and after withdrawal, but return null with one header error dialog during a single forwarding hook.",
+    "diagnostic_method": "Actual unmodified reference-header fixture DLLs, actual LegacyMainDataBinding and LegacyImportRewrite; MessageBoxW is captured only in the fixture IAT to record the error without a modal wait. No source getter patching or weakened assertion.",
+    "status": "Historical failure reproduced against archived sources; fixed for tested ordinary imports by getter_hook_routing_stage. Not production RewriteFunction activation."
+  },
+  "getter_hook_routing_stage": {
+    "sources": [
+      "src/plugins/legacy_import_route.hpp",
+      "src/plugins/legacy_import_rewrite.cpp",
+      "src/plugins/legacy_main_data_binding.cpp"
+    ],
+    "test": "legacy_getter_hook",
+    "checks": 83,
+    "actual_provider_requests": 12,
+    "evidence": "build/legacy-memory-contract/getter-hook-routing-20261118/summary.json",
+    "comparison": "build/legacy-memory-contract/getter-hook-routing-20261118/comparison.json",
+    "behavior": [
+      "Each host-owned AMD64 leaf import entry retains its context and captures the original SDK return address without changing the stack or nonvolatile registers.",
+      "Physical IAT entries retain host adapters. RewriteFunction changes registered forwarding targets with compare-exchange; original function results are native functions, not scene adapters.",
+      "Getters and ordinary queries, including optimized tail calls and cached entries, still invoke the hook. Only a native executable-base result at a recognized getter is translated to the scene anchor.",
+      "Custom module results and Win32 last error are preserved. Hook calls and resolver calls execute outside the scene binding registry lock.",
+      "Retirement rejects new installation plans, retains active hooks and in-flight forwarding, and allows restoration/retry. Prepared rewrites retain generated code/context; old plans cannot attach to a new binding."
+    ],
+    "tests": [
+      "Optimized/unoptimized reference getters and distinct roots in two DLLs.",
+      "Two reference hook layers and both reset orders; native original forwarding.",
+      "Off-thread null roots, lazy resolver recursion and peer acquisition.",
+      "Custom module return, cached IAT pointer, Win32 last error and C++ exception propagation.",
+      "Reentrant retirement, active-hook retention, restoration retry, expired context and stale plan across rebind."
+    ],
+    "host_exe_sha256": "6f416e65349225eebbf6c66c10c2e4df05b662c6d6bc94f692a88208d904cbf6",
+    "production_rewrite_enabled": false,
+    "limits": [
+      "Only the known GetModuleHandleW signature has this typed leaf entry. It is not an arbitrary-signature return gate or general in-flight plugin lifetime solution.",
+      "Unbind still requires external caller drain; the counter covers entered forwarding and reentrant retirement, not unknown future cached pointer calls.",
+      "Existing native hooks before binding, delay imports, process-wide ownership across plugin unloading, and explicit CFG/CET policy variants require further work."
+    ]
+  },
+  "caller_ownership_stage": {
+    "sources": [
+      "src/plugins/legacy_rewrite_owner.cpp",
+      "src/plugins/legacy_rewrite_owner.hpp",
+      "src/plugins/legacy_mmd_provider.cpp",
+      "src/plugins/legacy_mmd_plugin.cpp"
+    ],
+    "test": "legacy_rewrite_owner",
+    "checks": 32,
+    "accepted_reference_requests": 25,
+    "rejected_reference_requests": 11,
+    "host_export": "MMSLegacyMmdRequestRewriteFunction",
+    "evidence": "build/legacy-memory-contract/rewrite-owner-20261118/summary.json",
+    "behavior": [
+      "The existing public C++ RewriteFunction export captures its original caller and prefers the new host request export; missing new exports fall back to the legacy host export, but a rejected new request never retries the old unowned path.",
+      "A private registered module selects its owner on any thread. Shared modules require a matching active context; system replacement pointers during reset do not determine ownership.",
+      "Registration is published transactionally. Retired shared identities remain while another attached owner still uses the module, preventing silent reassignment of ambiguous workers.",
+      "Request leases keep registration operations in flight. Session retirement defers destruction while leases remain; the last retired lease posts the existing retirement wake outside the lock.",
+      "All owner detachments remove that module generation metadata. The registry itself does not pin the provider or claim execution ownership."
+    ],
+    "production_registration_bound": true,
+    "production_replacement_enabled": false,
+    "limits": [
+      "A request lease protects registration code only. It does not count arbitrary calls to replacement functions or keep plugin objects/scene views valid during those calls.",
+      "Production requests still return null and do not install generic IAT hooks. Cross-thread/cross-context execution boundaries are not yet connected.",
+      "Unregistered static-initializer/DllMain requests and shared-helper workers without active identity remain unsupported compatibility cases.",
+      "Externally forced module unload/address reuse, dynamic executable callers and all indirect reentry sources remain unverified."
+    ]
+  },
+  "replacement_execution_stage": {
+    "sources": [
+      "src/plugins/legacy_rewrite_owner.hpp",
+      "src/plugins/legacy_rewrite_owner.cpp"
+    ],
+    "test": "legacy_rewrite_execution",
+    "checks": 38,
+    "evidence": "build/legacy-memory-contract/rewrite-execution-20261118/summary.json",
+    "behavior": [
+      "Capture retains the actual replacement module and immutable installing/code-owning session identities.",
+      "Enter counts both live owners, deduplicates equal owners, and retains target storage through return or C++ exception.",
+      "Retirement rejects fresh execution; requests and executions drain independently before the final wake, outside the registry lock.",
+      "Reentrant retirement and reused context addresses cannot transfer an old target into a new session generation."
+    ],
+    "negative_control": "An actual blocked DLL body called without Enter lets both sessions retire even when Target pins the module; objects are retained until join. This is an omitted-lease control, not an old-binary baseline.",
+    "production_callable_gates_connected": false,
+    "production_rewrite_enabled": false,
+    "limits": [
+      "Tests explicitly enter the lease before typed calls. Arbitrary-signature callable gates, predecessor/original protection, identity aliases and full reset-chain ownership are not connected.",
+      "Unknown code owners, static initialization, ambiguous shared workers and dynamic executable addresses remain unsupported.",
+      "Scene transactions and cross-thread scene access are not established by this execution counter."
+    ]
+  },
+  "execution_error_state_stage": {
+    "test": "legacy_rewrite_execution",
+    "checks": 43,
+    "evidence": "build/legacy-memory-contract/rewrite-error-state-20261118/summary.json",
+    "before": {
+      "passed": false,
+      "replacement_error": 1752099,
+      "observed_error": 1400,
+      "cause": "PostMessageW to a closed retirement window overwrites LastError during execution lease destruction."
+    },
+    "after": {
+      "passed": true,
+      "replacement_error": 1752099,
+      "observed_error": 1752099
+    },
+    "behavior": [
+      "Cache native GetLastError/SetLastError before hooks can replace imports.",
+      "Preserve Win32 error across execution entry, captured-target release, retirement and request/execution lease cleanup.",
+      "Explicitly release execution storage before restoring the saved error, so last-module cleanup is inside the preservation scope."
+    ],
+    "limits": [
+      "The deterministic regression verifies failed notification cleanup after an actual DLL call. It does not establish all transitive DllMain behavior or arbitrary-signature gates.",
+      "Production generic RewriteFunction remains disabled; current checks still use explicit execution leases."
+    ]
+  }
+}

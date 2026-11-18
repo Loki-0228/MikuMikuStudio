@@ -72,9 +72,18 @@ void CheckProvider(NativeLoader& loader, const fs::path& install, const Manifest
             return module->handle == provider && SamePath(module->path, expected);
         }), "wrong provider was loaded");
         const auto getWindow = reinterpret_cast<HWND(__cdecl*)()>(GetProcAddress(provider, "getHWND"));
+        const auto getModule = reinterpret_cast<HMODULE(__cdecl*)()>(GetProcAddress(provider, "getMMDPluginModule"));
+        const auto getVersion = reinterpret_cast<int(__cdecl*)()>(GetProcAddress(provider, "getMMDPluginVersion"));
         const auto allocate = reinterpret_cast<int(__cdecl*)()>(GetProcAddress(provider, "createWM_APP_ID"));
+        const auto reserve = reinterpret_cast<bool(__cdecl*)(int, int)>(GetProcAddress(provider, "reserveWM_APP_ID"));
         Check(getWindow && getWindow() == windowMarker && allocate && allocate() == menuIdMarker,
               "provider exports did not bind to the renamed host");
+        Check(reserve && reserve(0x9100, 0x91ff) && !reserve(0x91ff, 0x9100),
+              "provider range reservation did not forward both arguments and result");
+        Check(getModule && getModule() == provider && getModule() != GetModuleHandleW(nullptr),
+              "getMMDPluginModule must return the provider, not the renamed executable");
+        Check(getVersion && getVersion() == 40 && getVersion() == 40,
+              "provider API version must match the upstream 0.41 export, independently of host state");
     }
     Check(!GetModuleHandleW(L"MMDPlugin.dll"), "provider layout test left DLL loaded");
 }
@@ -149,6 +158,9 @@ void CheckProviderLayouts(NativeLoader& loader, const fs::path& provider, const 
 
 extern "C" __declspec(dllexport) HWND __cdecl MMSLegacyMmdGetWindow() { return windowMarker; }
 extern "C" __declspec(dllexport) int __cdecl MMSLegacyMmdAllocateMenuId() { return menuIdMarker; }
+extern "C" __declspec(dllexport) bool __cdecl MMSLegacyMmdReserveMessageIds(int first, int last) {
+    return first == 0x9100 && last == 0x91ff;
+}
 
 int wmain(int argc, wchar_t** argv) {
     try {

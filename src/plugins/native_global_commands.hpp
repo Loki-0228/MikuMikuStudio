@@ -76,6 +76,7 @@ bool TryRegisterBoundLight(MMDApp*, HWND) noexcept;
 bool TryRegisterBoundShadow(MMDApp*, HWND) noexcept;
 bool TryRegisterBoundAccessory(MMDApp*, HWND) noexcept;
 // Echo current global values after history publication without evaluating keys.
+void RefreshBoundLightReadout(MMDApp&) noexcept;
 void RefreshBoundGlobalReadout(MMDApp&) noexcept;
 }
 #endif

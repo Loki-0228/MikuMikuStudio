@@ -78,6 +78,7 @@ std::wstring DisplayGroupName(const mdl::DisplayGroup& group, bool english);
 std::wstring BoneLabel(const mdl::BoneRecord& bone, bool english);
 std::wstring MorphLabel(const mdl::MorphRecord& morph, bool english);
 std::wstring DisplayGroupLabel(const mdl::DisplayGroup& group, bool english);
+std::wstring MaterialTextLabel(const std::wstring& native, const std::wstring& alternate, bool english);
 std::wstring MaterialLabel(const mdl::ModelRecord& model, std::size_t index, bool english);
 // Message boxes whose text comes from the byte-exact Shift-JIS literals of the
 // original image (the JP branches) or from plain ASCII (the EN branches).

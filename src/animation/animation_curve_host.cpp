@@ -1840,7 +1840,7 @@ void ClipNativeCameraTail(const Channel& source,int rootSource,Channel& target,c
     b.inWeight=1-x2;b.inSlope=(1-controls[3]/127.0)*rate/(1-x2);b.interpolation=ac::Interpolation::Bezier;
     target.nativeControls[1]=controls;target.controlGeometry[1]={a.outWeight,a.outSlope,b.inWeight,b.inSlope};
 }
-Channel RetimedChannel(const Channel& source,const RetimeMap& frames,int rootSource,bool deleteKeys) {
+Channel RetimedChannel(const Channel& source,const RetimeMap& frames,int rootSource,bool deleteKeys,bool preserveRootMetadata) {
     Channel target=source;auto working=source.track;
     const auto root=std::lower_bound(working.keys.begin(),working.keys.end(),rootSource,[](const ac::Key& k,int f){return k.frame<f;});
     const bool insertedRoot=root==working.keys.end()||root->frame!=rootSource;
@@ -1871,16 +1871,18 @@ Channel RetimedChannel(const Channel& source,const RetimeMap& frames,int rootSou
             a.outWeight=std::clamp(a.outWeight*0.9998/sum,0.0001,0.9997);b.inWeight=0.9998-a.outWeight;}
     }
     RemapIntervals(source,target,oldFrames,deleteKeys);
+    if(preserveRootMetadata && rootSource == 0 && !source.controlGeometry.empty() && !target.controlGeometry.empty())
+        target.controlGeometry.front() = source.controlGeometry.front();
     if(insertedRoot)ClipNativeCameraTail(source,rootSource,target,oldFrames);
     std::string error;if(!ac::Validate(target.track,error))throw std::invalid_argument("invalid retimed authored track");
     return target;
 }
-void ReconcileRetimed(State& target,const State& source,const std::vector<Channel>& native,const RetimeMap& frames,bool deleteKeys) {
+void ReconcileRetimed(State& target,const State& source,const std::vector<Channel>& native,const RetimeMap& frames,bool deleteKeys,bool preserveRootMetadata) {
     if(source.channels.size()!=native.size()||source.baseline.size()!=native.size())throw std::invalid_argument("retime channels");
     std::map<int,int> sources;for(const auto& frame:frames)if(frame.second>=0)sources.emplace(frame.second,frame.first);
     const int rootSource=sources.at(0);
     for(std::size_t c=0;c<source.channels.size();++c){
-        auto channel=RetimedChannel(source.channels[c],frames,rootSource,deleteKeys);
+        auto channel=RetimedChannel(source.channels[c],frames,rootSource,deleteKeys,preserveRootMetadata);
         const auto& baseline=source.baseline[c];
         for(std::size_t i=0;i<native[c].track.keys.size();++i){
             const auto& fresh=native[c].track.keys[i];auto oldFrame=sources.at(fresh.frame);
@@ -1950,7 +1952,7 @@ void TrackAuthoring::RetimingFrames(std::vector<int>& out) const {
     impl_->retimingCaptured=true;out.swap(frames);
 }
 std::unique_ptr<TrackAuthoring::Target> TrackAuthoring::PrepareRetimed(const NativeKeyView& view,
-    const std::vector<std::pair<int,int>>& frameMap,bool forward,std::uint32_t resetRootChannels,bool deleteKeys) const {
+    const std::vector<std::pair<int,int>>& frameMap,bool forward,std::uint32_t resetRootChannels,bool deleteKeys,bool preserveRootMetadata) const {
     if(!impl_->retimingCaptured){std::vector<int> frames;RetimingFrames(frames);}
     if(!impl_->Current())throw std::invalid_argument("changed authoring track");
     auto candidate=std::make_unique<Target::Impl>(impl_);candidate->identity=Identity(impl_->app,impl_->kind,impl_->slot);
@@ -1961,7 +1963,7 @@ std::unique_ptr<TrackAuthoring::Target> TrackAuthoring::PrepareRetimed(const Nat
     if(impl_->authored){
         State target=impl_->seed;
         if(forward){const auto frames=ValidateRetimeMap(frameMap,&impl_->seed,candidate->native);
-            ReconcileRetimed(target,impl_->seed,candidate->native,frames,deleteKeys);
+            ReconcileRetimed(target,impl_->seed,candidate->native,frames,deleteKeys,preserveRootMetadata);
             for(std::size_t c=0;c<target.channels.size()&&c<32;++c){
                 if(!(resetRootChannels&(std::uint32_t(1)<<c)))continue;
                 auto& channel=target.channels[c];const auto& native=candidate->native[c].track.keys;
@@ -2049,18 +2051,20 @@ template<class K>bool CountDeletionNative(const NativeKeyView& view,std::size_t&
 }
 MmsResult MeasureGlobalDeletionRetimingPreparation(const TrackAuthoring& authoring,
     const NativeKeyView& view,const std::vector<std::pair<int,int>>& frameMap,
-    bool forward,std::uint32_t resetRootChannels,std::uint64_t& bytes) noexcept {
+    bool forward,std::uint32_t resetRootChannels,std::uint64_t& bytes,bool keepAllFrames) noexcept {
     try {
         const auto& source=*authoring.impl_;
         if(!source.Current())return MMS_E_STALE;
         if(!source.retimingCaptured)return MMS_E_NOT_READY;
-        // Only DELETE's identity-or-removed mapping is bounded here. General
-        // retiming may insert a replacement root and has a different peak.
-        int previous=-1;
+        // Both modes retain source frame zero. No replacement root insertion
+        // is possible, so the same measured container bounds cover a strict
+        // monotone move. Other general retiming still needs a separate bound.
+        int previous=-1, previousTarget=-1;
         for(const auto& item:frameMap) {
             if(item.first<=previous||item.first>frame_limits::maximum||
-                (item.second!=-1&&item.second!=item.first))return MMS_E_ARGUMENT;
-            previous=item.first;
+                (keepAllFrames ? (item.second <= previousTarget || item.second > frame_limits::maximum) :
+                    (item.second!=-1&&item.second!=item.first)))return MMS_E_ARGUMENT;
+            previous=item.first; previousTarget=item.second;
         }
         if(frameMap.empty()||frameMap.front()!=std::pair<int,int>{0,0})return MMS_E_ARGUMENT;
         std::size_t nativeCount=0,nativeWidth=0;

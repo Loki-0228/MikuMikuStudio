@@ -25,6 +25,8 @@ EXPORTS
     D3DXCreateTexture
     D3DXCreateEffectFromResourceA
     D3DXCreateEffect
+    D3DXCreateEffectFromFileW
+    D3DXCreateEffectFromFileExW
     D3DXMatrixPerspectiveFovLH
     D3DXMatrixRotationX
     D3DXMatrixRotationY

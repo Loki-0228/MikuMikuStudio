@@ -69,6 +69,7 @@ struct Proxy {
     std::vector<uint8_t> acsTypes;
     std::vector<uint32_t> indices;
     std::vector<std::wstring> names,namesEn;
+    std::vector<std::array<std::wstring,2>> displayedNames;
     std::vector<std::string> keys;
     std::set<std::wstring> texturePaths;
     ComPtr<IDirect3DVertexBuffer9> vb,edge;
@@ -271,6 +272,8 @@ void MeasureResources(const void* object, plugins::resource_budget::Collector& o
     for (const auto& a : p.retiredAccessories) out.Array(a.get(), 1);
     out.Vector(p.materials); out.Vector(p.morphBase); out.Vector(p.morphAdd); out.Vector(p.morphMul);
     out.Vector(p.acsMaterials); out.Vector(p.acsPaths); out.Vector(p.acsTypes); out.Vector(p.indices);
+    out.Vector(p.displayedNames);
+    for (const auto& pair : p.displayedNames) for (const auto& name : pair) out.String(name);
     out.Vector(p.names); out.Vector(p.namesEn); out.Vector(p.keys); out.Nodes(p.texturePaths);
     for (const auto& s : p.names) out.String(s);
     for (const auto& s : p.namesEn) out.String(s);
@@ -381,6 +384,19 @@ mdl::AccessoryRecord* RenderAccessory(mdl::AccessoryRecord* source){
 const void* SourceObject(const void* p){for(const auto& x:proxies)if(x.second->model.get()==p||x.second->acs.get()==p)return x.first;return p;}
 const wchar_t* MaterialName(uint32_t id,int material,bool english){for(auto& x:proxies){auto& p=*x.second;if(!p.active)continue;const auto address=p.accessory?reinterpret_cast<uintptr_t>(p.acs.get()):reinterpret_cast<uintptr_t>(p.model.get());
     if(uint32_t(address)==id&&material>=0&&size_t(material)<p.names.size()&&!p.names[material].empty())return (english&&!p.namesEn[material].empty()?p.namesEn:p.names)[material].c_str();}return nullptr;}
+const wchar_t* MaterialDisplayName(uint32_t id, int material, bool english) {
+    for (auto& x : proxies) {
+        auto& p = *x.second;
+        if (!p.active) continue;
+        const auto address = p.accessory ? reinterpret_cast<uintptr_t>(p.acs.get()) : reinterpret_cast<uintptr_t>(p.model.get());
+        if (uint32_t(address) != id || material < 0 || size_t(material) >= p.names.size() || p.names[material].empty()) continue;
+        p.displayedNames.resize(p.names.size());
+        auto& label = p.displayedNames[material][english ? 1 : 0];
+        label = text_encoding::MaterialTextLabel(p.names[material], p.namesEn[material], english);
+        return label.c_str();
+    }
+    return nullptr;
+}
 const std::int32_t* Indices32(unsigned char* model){for(auto& x:proxies)if(x.second->model.get()==reinterpret_cast<mdl::ModelRecord*>(model))return reinterpret_cast<const int32_t*>(x.second->indices.data());return mdl::Mdl(model)->physicsMode==2?mdl::PmxIndices(model):nullptr;}
 void* Texture(const wchar_t*){return nullptr;}
 bool TextureProperties(const wchar_t*,float*,bool*){return false;}

@@ -259,6 +259,7 @@ LRESULT HandleCtlColor(HWND control, HDC dc) {
 // Reference: ../translated/MikuMikuDance/fcn_0044a9a0.cpp
 // =========================================================================//
 void HandleLButtonUp(MMDApp* app) {
+    const bool controlledTimeline=negative_frames::BoundDragActive(app);
     negative_frames::EndDrag(app);
 #if !MMD_ORIGINAL_PROFILE
     const auto sidebarSerial = app->sidebarSizingSerial;
@@ -300,7 +301,7 @@ void HandleLButtonUp(MMDApp* app) {
         app->TimelineSelectionChanged() = 0;
         app->ClearTimelineRange();
         PanelPaint(app);               // 0x414610
-        SelectionReeval(app);          // 0x430510
+        if(!controlledTimeline)SelectionReeval(app); // Common publication already owns final pose.
     }
 
 #if !MMD_ORIGINAL_PROFILE

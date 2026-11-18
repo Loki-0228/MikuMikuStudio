@@ -1,0 +1,157 @@
+{
+  "reference": "D:/MMD-Next/refs/mmd_plugin.h",
+  "reference_sha256": "775fb19fb67442cff91b31914d440e5901e58cdb6dfa7b7213d22a9ce53b53f0",
+  "field": "mmp::MMDAccessoryData::mesh",
+  "reference_line": 1760,
+  "field_status": "部分实现",
+  "production_published": true,
+  "stage": "冻结网格数据重建与真实设备像素回读；宿主网格写回仍待接入",
+  "sources": [
+    "src/plugins/legacy_accessory_mesh.hpp",
+    "src/plugins/legacy_accessory_mesh.cpp",
+    "src/plugins/legacy_scene_memory.hpp",
+    "src/plugins/legacy_scene_memory.cpp",
+    "src/plugins/legacy_scene_session.cpp",
+    "src/plugins/legacy_scene_history.cpp"
+  ],
+  "test": "legacy_accessory_mesh",
+  "matrix_cases": 32,
+  "matrix_checks": 1706,
+  "checks_with_actual_assets": 1730,
+  "behavior": [
+    "进程内场景捕获为每个原生网格保留源身份、隐藏基线及独立可写副本；多处引用同一源网格时使用同一包装对象。",
+    "变化检测和冻结证据覆盖完整网格内容；伪造 mesh 字段作为指针修改处理，不跟随插件写入的地址。",
+    "丢弃修改先准备全部替换，再统一发布 CPU 和网格恢复；同代刷新保留网格 IUnknown 身份，新代不继承旧网格身份。",
+    "刷新前重新核对输入基线、副本和原生源，拒绝捕获后被修改的输入；不把被修改副本作为新权威基线。",
+    "真实参考头优化及未优化 DLL 均通过会话 getter 读取网格，验证回调外门禁、整笔拒绝、恢复、相机提交/撤销和取消。",
+    "RestoreLegacyAccessoryMesh 从不可变CPU镜像和调用者指定的设备/工厂创建独立网格，不依赖源网格或插件持有的可变副本；支持面数/顶点数改变及自定义声明。",
+    "工厂调用前核对长度、声明字节范围、索引和材质编号及属性表数值范围；创建后核对设备/尺寸，依次写入缓冲并最后恢复属性表，再做完整内容比对。",
+    "失败的工厂输出、顶点/索引/属性锁、解锁和最终读回会释放临时资源；COM引用独立保留实际实现模块。",
+    "两版真实D3DX的DrawSubset像素回读验证原网格和重建网格相同，编辑颜色后不同，重建旧数据恢复原像素。此项不是宿主撤销重做测试。"
+  ],
+  "observations": [
+    "Nested read locks succeed on tested D3DX32/43 and cannot substitute for owner-thread scene exclusion.",
+    "Writable attribute locks invalidate the cached attribute table. Rebuilding a table uses saved ranges, not the emptied post-write table.",
+    "Attribute sorting can split shared vertices across material groups; vertex-remap extent follows the output vertex count.",
+    "The explicit VB_SHARE control modifies original vertices, whereas the independent clone retains its original bytes."
+  ],
+  "evidence": "build/legacy-memory-contract/accessory-mesh-restore-20261118/summary.json",
+  "limits": [
+    "只有显式绑定共享历史的进程内 LegacySceneSession 发布私有网格；普通 integration.cpp 的 InitializeRuntime(app, false) 尚未启用该路径，外部 CPU 快照仍不发布 COM 指针。",
+    "网格受控写回、撤销重做、工程保存重开尚未实现；包含网格变化的整笔事务返回 MMS_E_UNSUPPORTED，并恢复副本，不会部分提交普通字段。",
+    "网格包装对象身份在同一场景和源对象中保持稳定；已缓存的原生 VB/IB 引用在底层替换后仍指向旧缓冲，尚无完整跨刷新缓冲身份协议。",
+    "直接网格锁未释放时拒绝替换存储；通过独立 VB/IB 取得的锁和跨回调长期持锁协议尚未完整覆盖。",
+    "设备重置、默认池/只写资源、实际 MMHack/D3D9On12 网格以及完整绘制语义尚未验证；捕获需宿主排空并发写入，预算只估算数据负载，不含驱动开销。",
+    "实际 MME/AIN 工程回归验证既有行为，未证明新网格写回或普通启动入口已完成。完整头文件目标保持进行中。",
+    "本轮重建函数尚未由场景提交/撤销命令调用，正式EXE未重链接；普通启动接入、宿主网格写回及工程持久化仍未完成。",
+    "属性表检查为数值边界检查，尚未证明其面分组与属性缓冲一致；有限值/着色输入、设备能力、资源注册和渲染缓存更新仍需宿主写回策略验证。",
+    "D3D9顶点/索引缓冲保持原生接口，没有以会破坏设备调用的普通COM代理替代；刷新时旧缓冲引用仍有上轮记录的脱离问题。"
+  ],
+  "primary_references": [
+    "https://learn.microsoft.com/en-us/windows/win32/direct3d9/id3dxbasemesh--clonemesh",
+    "https://learn.microsoft.com/en-us/windows/win32/direct3d9/mesh-support-in-d3dx",
+    "https://learn.microsoft.com/en-us/windows/win32/direct3d9/id3dxmesh--setattributetable",
+    "https://learn.microsoft.com/en-us/windows/win32/direct3d9/d3dxattributerange"
+  ],
+  "previous_stages": [
+    {
+      "reference": "D:/MMD-Next/refs/mmd_plugin.h",
+      "reference_sha256": "775fb19fb67442cff91b31914d440e5901e58cdb6dfa7b7213d22a9ce53b53f0",
+      "field": "mmp::MMDAccessoryData::mesh",
+      "reference_line": 1760,
+      "field_status": "未实现",
+      "production_published": false,
+      "stage": "Independent ID3DXMesh copies and complete content comparison before scene transaction integration",
+      "sources": [
+        "src/plugins/legacy_accessory_mesh.hpp",
+        "src/plugins/legacy_accessory_mesh.cpp"
+      ],
+      "test": "legacy_accessory_mesh",
+      "matrix_cases": 32,
+      "matrix_checks": 1224,
+      "checks_with_actual_assets": 1242,
+      "behavior": [
+        "Capture owns vertex/index/attribute bytes, declaration and optional attribute table, within an explicit payload budget. It follows no geometry indices and compares full bytes rather than hashes.",
+        "Clone uses the original device and declaration, removes vertex-buffer sharing and preserves the attribute table. Mutable source and clone buffers have distinct COM identities.",
+        "Owned ID3DXMesh and ID3DXBuffer wrappers keep the implementation module alive through external COM references, child mesh clones, optimization outputs and vertex-remap buffers.",
+        "All standard mesh methods have signature-checked forwarding overrides; metadata edits are observed by capture, but forwarding is not proof of rendering or complete method semantics."
+      ],
+      "observations": [
+        "Nested read locks succeed on tested D3DX32/43 and cannot substitute for owner-thread scene exclusion.",
+        "Writable attribute locks invalidate the cached attribute table. Rebuilding a table uses saved ranges, not the emptied post-write table.",
+        "Attribute sorting can split shared vertices across material groups; vertex-remap extent follows the output vertex count.",
+        "The explicit VB_SHARE control modifies original vertices, whereas the independent clone retains its original bytes."
+      ],
+      "evidence": "build/legacy-memory-contract/accessory-mesh-copy-20261118/summary.json",
+      "limits": [
+        "MMDAccessoryData::mesh remains null in the existing scene projection; this library is not linked into the production scene bridge yet.",
+        "Stable per-scene COM identity, view relocation, generation changes, cancellation, writeback validation, undo/redo, saving/reopening edited meshes and device reset are not implemented here.",
+        "DrawSubset pixels, adjacency methods, all failure paths, write-only/default-pool resources, MMHack/D3D9On12 devices and external buffer/device lifetime across host shutdown remain unverified.",
+        "CPU images are evidence, not topology validation or permission to commit plugin edits. Capture requires a valid readable mesh and host-provided exclusion of concurrent writes/callbacks."
+      ],
+      "primary_references": [
+        "https://learn.microsoft.com/en-us/windows/win32/direct3d9/id3dxbasemesh--clonemesh",
+        "https://learn.microsoft.com/en-us/windows/win32/direct3d9/mesh-support-in-d3dx",
+        "https://learn.microsoft.com/en-us/windows/win32/direct3d9/id3dxmesh--setattributetable"
+      ]
+    },
+    {
+      "reference": "D:/MMD-Next/refs/mmd_plugin.h",
+      "reference_sha256": "775fb19fb67442cff91b31914d440e5901e58cdb6dfa7b7213d22a9ce53b53f0",
+      "field": "mmp::MMDAccessoryData::mesh",
+      "reference_line": 1760,
+      "field_status": "部分实现",
+      "production_published": true,
+      "stage": "进程内附件网格发布、稳定对象身份、变化证据和事务拒绝/恢复",
+      "sources": [
+        "src/plugins/legacy_accessory_mesh.hpp",
+        "src/plugins/legacy_accessory_mesh.cpp",
+        "src/plugins/legacy_scene_memory.hpp",
+        "src/plugins/legacy_scene_memory.cpp",
+        "src/plugins/legacy_scene_session.cpp",
+        "src/plugins/legacy_scene_history.cpp"
+      ],
+      "test": "legacy_accessory_mesh",
+      "matrix_cases": 32,
+      "matrix_checks": 1310,
+      "checks_with_actual_assets": 1328,
+      "behavior": [
+        "进程内场景捕获为每个原生网格保留源身份、隐藏基线及独立可写副本；多处引用同一源网格时使用同一包装对象。",
+        "变化检测和冻结证据覆盖完整网格内容；伪造 mesh 字段作为指针修改处理，不跟随插件写入的地址。",
+        "丢弃修改先准备全部替换，再统一发布 CPU 和网格恢复；同代刷新保留网格 IUnknown 身份，新代不继承旧网格身份。",
+        "刷新前重新核对输入基线、副本和原生源，拒绝捕获后被修改的输入；不把被修改副本作为新权威基线。",
+        "真实参考头优化及未优化 DLL 均通过会话 getter 读取网格，验证回调外门禁、整笔拒绝、恢复、相机提交/撤销和取消。",
+        "RestoreLegacyAccessoryMesh 从不可变CPU镜像和调用者指定的设备/工厂创建独立网格，不依赖源网格或插件持有的可变副本；支持面数/顶点数改变及自定义声明。",
+        "工厂调用前核对长度、声明字节范围、索引和材质编号及属性表数值范围；创建后核对设备/尺寸，依次写入缓冲并最后恢复属性表，再做完整内容比对。",
+        "失败的工厂输出、顶点/索引/属性锁、解锁和最终读回会释放临时资源；COM引用独立保留实际实现模块。",
+        "两版真实D3DX的DrawSubset像素回读验证原网格和重建网格相同，编辑颜色后不同，重建旧数据恢复原像素。此项不是宿主撤销重做测试。"
+      ],
+      "observations": [
+        "Nested read locks succeed on tested D3DX32/43 and cannot substitute for owner-thread scene exclusion.",
+        "Writable attribute locks invalidate the cached attribute table. Rebuilding a table uses saved ranges, not the emptied post-write table.",
+        "Attribute sorting can split shared vertices across material groups; vertex-remap extent follows the output vertex count.",
+        "The explicit VB_SHARE control modifies original vertices, whereas the independent clone retains its original bytes."
+      ],
+      "evidence": "build/legacy-memory-contract/accessory-mesh-view-20261118/summary.json",
+      "limits": [
+        "只有显式绑定共享历史的进程内 LegacySceneSession 发布私有网格；普通 integration.cpp 的 InitializeRuntime(app, false) 尚未启用该路径，外部 CPU 快照仍不发布 COM 指针。",
+        "网格受控写回、撤销重做、工程保存重开尚未实现；包含网格变化的整笔事务返回 MMS_E_UNSUPPORTED，并恢复副本，不会部分提交普通字段。",
+        "网格包装对象身份在同一场景和源对象中保持稳定；已缓存的原生 VB/IB 引用在底层替换后仍指向旧缓冲，尚无完整跨刷新缓冲身份协议。",
+        "直接网格锁未释放时拒绝替换存储；通过独立 VB/IB 取得的锁和跨回调长期持锁协议尚未完整覆盖。",
+        "设备重置、默认池/只写资源、实际 MMHack/D3D9On12 网格以及完整绘制语义尚未验证；捕获需宿主排空并发写入，预算只估算数据负载，不含驱动开销。",
+        "实际 MME/AIN 工程回归验证既有行为，未证明新网格写回或普通启动入口已完成。完整头文件目标保持进行中。",
+        "本轮重建函数尚未由场景提交/撤销命令调用，正式EXE未重链接；普通启动接入、宿主网格写回及工程持久化仍未完成。",
+        "属性表检查为数值边界检查，尚未证明其面分组与属性缓冲一致；有限值/着色输入、设备能力、资源注册和渲染缓存更新仍需宿主写回策略验证。",
+        "D3D9顶点/索引缓冲保持原生接口，没有以会破坏设备调用的普通COM代理替代；刷新时旧缓冲引用仍有上轮记录的脱离问题。"
+      ],
+      "primary_references": [
+        "https://learn.microsoft.com/en-us/windows/win32/direct3d9/id3dxbasemesh--clonemesh",
+        "https://learn.microsoft.com/en-us/windows/win32/direct3d9/mesh-support-in-d3dx",
+        "https://learn.microsoft.com/en-us/windows/win32/direct3d9/id3dxmesh--setattributetable",
+        "https://learn.microsoft.com/en-us/windows/win32/direct3d9/d3dxattributerange"
+      ],
+      "production_scope": "仅显式绑定共享历史的进程内场景会话；普通启动未启用"
+    }
+  ],
+  "production_scope": "仅显式绑定共享历史的进程内场景会话；普通启动未启用"
+}

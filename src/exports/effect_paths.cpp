@@ -3,6 +3,7 @@
 #include <Windows.h>
 #include "mikumikustudio/legacy_mme.hpp"
 #include "mikumikustudio/legacy_mme_bootstrap.hpp"
+#include "mikumikustudio/legacy_effect_callbacks.hpp"
 #include <d3d9.h>
 
 #include "mikumikustudio/effect_api.hpp"
@@ -765,6 +766,29 @@ DWORD WINAPI EffectModuleFileNameA(HMODULE module, LPSTR filename, DWORD size) {
 using CreateEffectFile = HRESULT(WINAPI*)(IDirect3DDevice9*, LPCWSTR, const void*, const void*,
     DWORD, void*, void**, void**);
 std::atomic<CreateEffectFile> originalEffectFile{nullptr};
+HRESULT CompileEffectBody(legacy_mmd_plugin::EffectFileArguments& args, void* context) {
+    const auto create = reinterpret_cast<CreateEffectFile>(context);
+    if (!create) return E_NOINTERFACE;
+    if (args.skipConstants) {
+        // A callback can opt into the ExW-only argument. Resolve it from the
+        // same compiler DLL, never from a different installed D3DX version.
+        HMODULE compiler = nullptr;
+        if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                reinterpret_cast<LPCWSTR>(create), &compiler)) return E_NOINTERFACE;
+        using Extended = HRESULT(WINAPI*)(IDirect3DDevice9*, LPCWSTR, const _D3DXMACRO*, ID3DXInclude*,
+            LPCSTR, DWORD, ID3DXEffectPool*, ID3DXEffect**, ID3DXBuffer**);
+        const auto extended = reinterpret_cast<Extended>(GetProcAddress(compiler, "D3DXCreateEffectFromFileExW"));
+        return extended ? extended(args.device, args.filename, args.macros, args.include, args.skipConstants,
+            args.flags, args.pool, args.effect, args.errors) : E_NOINTERFACE;
+    }
+    HRESULT result = E_NOINTERFACE;
+    auto** effect = reinterpret_cast<void**>(args.effect);
+    auto** errors = reinterpret_cast<void**>(args.errors);
+    if (!effect_compile_cache::TryCreateEffect(context, args.device, args.filename, args.macros, args.include,
+            args.flags, args.pool, effect, errors, result))
+        result = create(args.device, args.filename, args.macros, args.include, args.flags, args.pool, effect, errors);
+    return result;
+}
 // Cumulative per-process counters for the acceptance log. They count every
 // intercepted D3DXCreateEffectFromFileW call, cached or not, so the last
 // MME_EFFECT_RESULT line proves the launch total (e.g. 45/45, 90/90 after a
@@ -819,17 +843,12 @@ HRESULT WINAPI TraceEffectFile(IDirect3DDevice9* device, LPCWSTR filename, const
     TraceEffectDispatch("device", device, true);
     TraceEffectDispatch("pool", pool, false);
     SetLastError(incomingError);
-    HRESULT result = E_NOINTERFACE;
-    if (create) {
-        // The bytecode cache only replaces the compile/create work for the
-        // default include handler.  Every bypass or failure falls through to
-        // the original entry point, which keeps the HRESULT, diagnostics and
-        // output ownership of the native call.
-        if (!effect_compile_cache::TryCreateEffect(
-                reinterpret_cast<void*>(create), device, actual, macros, include,
-                flags, pool, effect, errors, result))
-            result = create(device, actual, macros, include, flags, pool, effect, errors);
-    }
+    legacy_mmd_plugin::EffectFileArguments arguments{device, actual, static_cast<const _D3DXMACRO*>(macros),
+        static_cast<ID3DXInclude*>(const_cast<void*>(include)), nullptr, flags,
+        static_cast<ID3DXEffectPool*>(pool), reinterpret_cast<ID3DXEffect**>(effect), reinterpret_cast<ID3DXBuffer**>(errors)};
+    // Both cache hits and original compiler calls must pass through the ABI4
+    // callbacks; rewritten arguments also become the cache inputs.
+    const HRESULT result = CompileLegacyEffectFile(arguments, reinterpret_cast<void*>(create));
     const auto error = GetLastError();
     const unsigned long long calls =
         effectFileCalls.fetch_add(1, std::memory_order_relaxed) + 1;
@@ -935,6 +954,13 @@ void PatchImports(HMODULE module) {
     }
 }
 }  // namespace
+
+HRESULT CompileLegacyEffectFile(legacy_mmd_plugin::EffectFileArguments& arguments, void* originalFileW) {
+    return legacy_mmd_plugin::CompileEffectFile(arguments,
+        [](legacy_mmd_plugin::EffectFileArguments& args, void* context) {
+            return legacy_mmd_plugin::CallEffectCompiler(args, CompileEffectBody, context);
+        }, originalFileW);
+}
 
 void InstallEffectPathCompatibility() {
     const HMODULE effect = mikumikustudio::LegacyMmeModule();

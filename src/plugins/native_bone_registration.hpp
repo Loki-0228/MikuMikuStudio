@@ -116,6 +116,15 @@ MmsResult PlanSignedBoneKeyDeletion(MMDApp&, unsigned modelSlot, bool automaticI
     std::shared_ptr<BoneKeyDeletion>&, bool selectedAtCurrentFrame = false,
     bool allowOtherMarks = false, std::shared_ptr<DisplayKeyDeletion> display = {},
     const std::vector<unsigned>* selectedSlots = nullptr) noexcept;
+// Positive-storage exact-offset move. Roots, slots, links, native payloads,
+// marks and scale keys survive; hidden authored rows remain collision bounds.
+// The optional display part supplies target windows but is published separately
+// after this participant. Null success is a no-op; failure preserves out.
+// Caller owns scene/history admission, model maximum/cursor metadata, shared
+// retained-owner charging and final signed pose publication. Playback caches
+// reset on forward publication; undo at the original frame restores the cache.
+MmsResult PlanSignedBoneKeyMove(MMDApp&, unsigned modelSlot, int offset,
+    std::shared_ptr<BoneKeyDeletion>&, std::shared_ptr<DisplayKeyDeletion> display = {}) noexcept;
 MmsResult PlanBoneFrameLine(MMDApp&, unsigned modelSlot, int frame, bool insert, bool automaticInterpolation,
     std::shared_ptr<HistoryChange>& out) noexcept;
 struct BoneRangeScaleOptions {

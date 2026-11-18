@@ -1,4 +1,6 @@
 # Native plugin ABI. This target has no renderer, CUDA, NVAPI or DX12 dependency.
+enable_language(RC)
+include("${CMAKE_CURRENT_SOURCE_DIR}/sdk/mms/cmake/embed_manifest.cmake")
 add_subdirectory(src/legacy_adapter)
 add_subdirectory(src/legacy_mmhack)
 add_subdirectory(src/patch4mms)
@@ -8,12 +10,39 @@ set_target_properties(MMDFacade PROPERTIES
 target_link_options(MMDFacade PRIVATE /SUBSYSTEM:WINDOWS,6.01 /DEBUG:NONE)
 add_dependencies(MikuMikuStudio MMDFacade)
 install(TARGETS MMDFacade MMSLegacyMMHack RUNTIME DESTINATION .)
-add_library(mms_legacy_mmd_provider SHARED src/plugins/legacy_mmd_provider.cpp)
+add_library(mms_legacy_mmd_provider SHARED src/plugins/legacy_mmd_provider.cpp src/plugins/legacy_effect_vtable.cpp)
+target_include_directories(mms_legacy_mmd_provider PRIVATE third_party/dxsdk-d3dx/include)
 set_target_properties(mms_legacy_mmd_provider PROPERTIES OUTPUT_NAME MMDPlugin
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIG>/PLUGINS/LEGACY"
     MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 target_link_options(mms_legacy_mmd_provider PRIVATE /SUBSYSTEM:WINDOWS,6.01)
+add_executable(legacy_effect_vtable_tests EXCLUDE_FROM_ALL tests/plugins/legacy_effect_vtable_tests.cpp)
+target_include_directories(legacy_effect_vtable_tests PRIVATE third_party/dxsdk-d3dx/include src/plugins)
+target_link_libraries(legacy_effect_vtable_tests PRIVATE mms_legacy_mmd_provider d3d9)
+target_compile_options(legacy_effect_vtable_tests PRIVATE /utf-8)
+get_target_property(_effect_vtable_options legacy_effect_vtable_tests COMPILE_OPTIONS)
+list(REMOVE_ITEM _effect_vtable_options /Zc:offsetof-)
+set_property(TARGET legacy_effect_vtable_tests PROPERTY COMPILE_OPTIONS "${_effect_vtable_options}")
+set_target_properties(legacy_effect_vtable_tests PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/$<CONFIG>")
+add_custom_command(TARGET legacy_effect_vtable_tests POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different
+    "$<TARGET_FILE:mms_legacy_mmd_provider>" "$<TARGET_FILE_DIR:legacy_effect_vtable_tests>/MMDPlugin.dll")
+add_dependencies(legacy_effect_vtable_tests legacy_callback_fixture_v4)
+add_test(NAME legacy_effect_vtable COMMAND legacy_effect_vtable_tests "$<TARGET_FILE:legacy_callback_fixture_v4>")
+add_test(NAME legacy_effect_vtable_real COMMAND legacy_effect_vtable_tests real)
+add_test(NAME legacy_effect_loader_lock COMMAND legacy_effect_vtable_tests loader-lock "$<TARGET_FILE:legacy_callback_fixture_v4>")
+set_tests_properties(legacy_effect_loader_lock PROPERTIES TIMEOUT 30)
+set_tests_properties(legacy_effect_vtable legacy_effect_vtable_real PROPERTIES TIMEOUT 60)
 add_dependencies(MikuMikuStudio mms_legacy_mmd_provider)
+add_executable(legacy_device_dispatch_tests EXCLUDE_FROM_ALL tests/plugins/legacy_device_dispatch_tests.cpp)
+target_include_directories(legacy_device_dispatch_tests PRIVATE src/plugins third_party/dxsdk-d3dx/include)
+target_link_libraries(legacy_device_dispatch_tests PRIVATE mms_legacy_mmd_provider)
+get_target_property(_legacy_device_options legacy_device_dispatch_tests COMPILE_OPTIONS)
+list(REMOVE_ITEM _legacy_device_options /Zc:offsetof-)
+set_property(TARGET legacy_device_dispatch_tests PROPERTY COMPILE_OPTIONS "${_legacy_device_options}")
+set_target_properties(legacy_device_dispatch_tests PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/$<CONFIG>")
+add_test(NAME legacy_device_dispatch COMMAND legacy_device_dispatch_tests)
 # Legacy observers resolve this app-owned provider relative to the host EXE.
 install(TARGETS mms_legacy_mmd_provider RUNTIME DESTINATION PLUGINS/LEGACY)
 add_library(mms_first_person_camera SHARED src/legacy_first_person/first_person.cpp)
@@ -339,6 +368,7 @@ add_library(mms_plugin_runtime STATIC
     src/plugins/original_camera_memory.cpp
     src/plugins/legacy_discovery.cpp
     src/plugins/manifest.cpp
+    src/plugins/native_discovery.cpp
     src/plugins/loader_win32.cpp
     src/plugins/ui_registry.cpp
     src/plugins/ui_layout_preview.cpp
@@ -368,6 +398,225 @@ target_include_directories(mms_plugin_runtime PUBLIC sdk/mms/include include PRI
 target_link_libraries(mms_plugin_runtime PUBLIC mms_system_settings mikumikustudio_runtime_log native_ui::win32 user32 gdi32 comctl32 imm32 bcrypt)
 target_compile_definitions(mms_plugin_runtime PRIVATE _WIN32_WINNT=0x0601 WINVER=0x0601)
 target_compile_definitions(mms_plugin_runtime PRIVATE MMD_ENABLE_DX12=$<BOOL:${MIKUMIKUSTUDIO_ENABLE_DX12}>)
+
+if(CMAKE_SIZEOF_VOID_P EQUAL 8)
+    add_library(legacy_accessory_mesh STATIC EXCLUDE_FROM_ALL src/plugins/legacy_accessory_mesh.cpp)
+    target_include_directories(legacy_accessory_mesh PUBLIC src/plugins third_party/dxsdk-d3dx/include)
+    target_link_libraries(mms_plugin_runtime PUBLIC legacy_accessory_mesh)
+    add_executable(legacy_accessory_mesh_tests EXCLUDE_FROM_ALL tests/plugins/legacy_accessory_mesh_tests.cpp
+        src/plugins/legacy_scene_memory.cpp)
+    target_include_directories(legacy_accessory_mesh_tests PRIVATE include sdk/mms/include)
+    target_link_libraries(legacy_accessory_mesh_tests PRIVATE legacy_accessory_mesh d3d9 user32)
+    add_test(NAME legacy_accessory_mesh COMMAND legacy_accessory_mesh_tests)
+    set_tests_properties(legacy_accessory_mesh PROPERTIES TIMEOUT 60)
+    target_sources(mms_plugin_runtime PRIVATE src/plugins/legacy_import_rewrite.cpp src/plugins/legacy_rewrite_owner.cpp)
+    add_library(legacy_import_rewrite_dependency SHARED EXCLUDE_FROM_ALL
+        tests/plugins/legacy_import_rewrite_dependency.cpp tests/plugins/legacy_import_rewrite_dependency.def)
+    add_library(legacy_import_rewrite_unrelated SHARED EXCLUDE_FROM_ALL tests/plugins/legacy_import_rewrite_unrelated.cpp)
+    set_target_properties(legacy_import_rewrite_unrelated PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/plugins/import_rewrite/$<CONFIG>")
+    foreach(_rewrite_variant first second)
+        add_library(legacy_import_rewrite_${_rewrite_variant} SHARED EXCLUDE_FROM_ALL tests/plugins/legacy_import_rewrite_fixture.cpp)
+        target_link_libraries(legacy_import_rewrite_${_rewrite_variant} PRIVATE legacy_import_rewrite_dependency)
+        set_target_properties(legacy_import_rewrite_${_rewrite_variant} PROPERTIES
+            RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/plugins/import_rewrite/$<CONFIG>")
+    endforeach()
+    set_target_properties(legacy_import_rewrite_dependency PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/plugins/import_rewrite/$<CONFIG>")
+    add_executable(legacy_import_rewrite_tests EXCLUDE_FROM_ALL
+        tests/plugins/legacy_import_rewrite_tests.cpp src/plugins/legacy_import_rewrite.cpp)
+    target_include_directories(legacy_import_rewrite_tests PRIVATE src/plugins)
+    target_link_libraries(legacy_import_rewrite_tests PRIVATE psapi minhook::minhook)
+    add_dependencies(legacy_import_rewrite_tests legacy_import_rewrite_first legacy_import_rewrite_second)
+    add_test(NAME legacy_import_rewrite COMMAND legacy_import_rewrite_tests
+        "$<TARGET_FILE:legacy_import_rewrite_first>" "$<TARGET_FILE:legacy_import_rewrite_second>")
+    set_tests_properties(legacy_import_rewrite PROPERTIES TIMEOUT 30)
+    target_sources(mms_plugin_runtime PRIVATE src/plugins/legacy_scene_memory.cpp src/plugins/legacy_main_data_binding.cpp)
+    target_link_libraries(mms_plugin_runtime PUBLIC psapi)
+    add_executable(legacy_scene_memory_tests EXCLUDE_FROM_ALL tests/legacy_scene_memory_tests.cpp src/plugins/legacy_scene_memory.cpp)
+    target_include_directories(legacy_scene_memory_tests PRIVATE include sdk/mms/include src/plugins)
+    target_link_libraries(legacy_scene_memory_tests PRIVATE legacy_accessory_mesh)
+    target_compile_features(legacy_scene_memory_tests PRIVATE cxx_std_17)
+    add_test(NAME legacy_scene_memory COMMAND legacy_scene_memory_tests)
+    set(MMS_MMD_REFERENCE_HEADER "${CMAKE_SOURCE_DIR}/../refs/mmd_plugin.h" CACHE FILEPATH "Audited MMDPlugin memory layout reference")
+    if(EXISTS "${MMS_MMD_REFERENCE_HEADER}")
+        foreach(_caller_variant first second)
+            add_library(legacy_rewrite_caller_${_caller_variant} MODULE EXCLUDE_FROM_ALL tests/plugins/legacy_rewrite_caller_fixture.cpp)
+            target_compile_definitions(legacy_rewrite_caller_${_caller_variant} PRIVATE "MMS_MMD_REFERENCE_HEADER=\"${MMS_MMD_REFERENCE_HEADER}\"")
+            target_include_directories(legacy_rewrite_caller_${_caller_variant} PRIVATE third_party/dxsdk-d3dx/include)
+            target_link_options(legacy_rewrite_caller_${_caller_variant} PRIVATE /NODEFAULTLIB:MMDPlugin)
+            target_link_libraries(legacy_rewrite_caller_${_caller_variant} PRIVATE mms_legacy_mmd_provider)
+            get_target_property(_caller_options legacy_rewrite_caller_${_caller_variant} COMPILE_OPTIONS)
+            list(REMOVE_ITEM _caller_options /Zc:offsetof-)
+            set_property(TARGET legacy_rewrite_caller_${_caller_variant} PROPERTY COMPILE_OPTIONS "${_caller_options}")
+            set_target_properties(legacy_rewrite_caller_${_caller_variant} PROPERTIES
+                RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/plugins/rewrite_owner/$<CONFIG>")
+        endforeach()
+        add_executable(legacy_rewrite_owner_tests EXCLUDE_FROM_ALL tests/plugins/legacy_rewrite_owner_tests.cpp src/plugins/legacy_rewrite_owner.cpp)
+        target_include_directories(legacy_rewrite_owner_tests PRIVATE src/plugins)
+        target_link_libraries(legacy_rewrite_owner_tests PRIVATE user32)
+        set_target_properties(legacy_rewrite_owner_tests PROPERTIES ENABLE_EXPORTS ON
+            RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/plugins/rewrite_owner/$<CONFIG>")
+        add_dependencies(legacy_rewrite_owner_tests legacy_rewrite_caller_first legacy_rewrite_caller_second)
+        add_test(NAME legacy_rewrite_owner COMMAND legacy_rewrite_owner_tests "$<TARGET_FILE:mms_legacy_mmd_provider>"
+            "$<TARGET_FILE:legacy_rewrite_caller_first>" "$<TARGET_FILE:legacy_rewrite_caller_second>")
+        set_tests_properties(legacy_rewrite_owner PROPERTIES TIMEOUT 30)
+        add_executable(legacy_rewrite_execution_tests EXCLUDE_FROM_ALL tests/plugins/legacy_rewrite_execution_tests.cpp src/plugins/legacy_rewrite_owner.cpp)
+        target_include_directories(legacy_rewrite_execution_tests PRIVATE src/plugins)
+        target_link_libraries(legacy_rewrite_execution_tests PRIVATE user32)
+        set_target_properties(legacy_rewrite_execution_tests PROPERTIES ENABLE_EXPORTS ON
+            RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/plugins/rewrite_owner/$<CONFIG>")
+        add_dependencies(legacy_rewrite_execution_tests legacy_rewrite_caller_first legacy_rewrite_caller_second)
+        add_test(NAME legacy_rewrite_execution COMMAND legacy_rewrite_execution_tests "$<TARGET_FILE:mms_legacy_mmd_provider>"
+            "$<TARGET_FILE:legacy_rewrite_caller_first>" "$<TARGET_FILE:legacy_rewrite_caller_second>")
+        set_tests_properties(legacy_rewrite_execution PROPERTIES TIMEOUT 30)
+        add_executable(legacy_winapi_hook_tests EXCLUDE_FROM_ALL tests/plugins/legacy_winapi_hook_tests.cpp
+            src/plugins/legacy_import_rewrite.cpp)
+        target_compile_definitions(legacy_winapi_hook_tests PRIVATE "MMS_MMD_REFERENCE_HEADER=\"${MMS_MMD_REFERENCE_HEADER}\"")
+        target_include_directories(legacy_winapi_hook_tests PRIVATE src/plugins third_party/dxsdk-d3dx/include)
+        target_link_options(legacy_winapi_hook_tests PRIVATE /NODEFAULTLIB:MMDPlugin)
+        target_link_libraries(legacy_winapi_hook_tests PRIVATE mms_legacy_mmd_provider psapi)
+        get_target_property(_legacy_winapi_options legacy_winapi_hook_tests COMPILE_OPTIONS)
+        list(REMOVE_ITEM _legacy_winapi_options /Zc:offsetof-)
+        set_property(TARGET legacy_winapi_hook_tests PROPERTY COMPILE_OPTIONS "${_legacy_winapi_options}")
+        set_target_properties(legacy_winapi_hook_tests PROPERTIES
+            RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/plugins/winapi_hook/$<CONFIG>")
+        add_custom_command(TARGET legacy_winapi_hook_tests POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "$<TARGET_FILE:mms_legacy_mmd_provider>" "$<TARGET_FILE_DIR:legacy_winapi_hook_tests>/MMDPlugin.dll")
+        add_dependencies(legacy_winapi_hook_tests legacy_import_rewrite_first legacy_import_rewrite_second legacy_import_rewrite_unrelated)
+        add_test(NAME legacy_winapi_hook COMMAND legacy_winapi_hook_tests
+            "$<TARGET_FILE:legacy_import_rewrite_first>" "$<TARGET_FILE:legacy_import_rewrite_second>"
+            "$<TARGET_FILE:legacy_import_rewrite_unrelated>")
+        set_tests_properties(legacy_winapi_hook PROPERTIES TIMEOUT 30)
+        add_executable(legacy_hook_binder_tests EXCLUDE_FROM_ALL tests/plugins/legacy_hook_binder_tests.cpp)
+        target_compile_definitions(legacy_hook_binder_tests PRIVATE "MMS_MMD_REFERENCE_HEADER=\"${MMS_MMD_REFERENCE_HEADER}\"")
+        target_include_directories(legacy_hook_binder_tests PRIVATE third_party/dxsdk-d3dx/include)
+        target_link_options(legacy_hook_binder_tests PRIVATE /NODEFAULTLIB:MMDPlugin)
+        target_link_libraries(legacy_hook_binder_tests PRIVATE mms_legacy_mmd_provider)
+        get_target_property(_legacy_binder_options legacy_hook_binder_tests COMPILE_OPTIONS)
+        list(REMOVE_ITEM _legacy_binder_options /Zc:offsetof-)
+        set_property(TARGET legacy_hook_binder_tests PROPERTY COMPILE_OPTIONS "${_legacy_binder_options}")
+        set_target_properties(legacy_hook_binder_tests PROPERTIES
+            RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/plugins/hook_binder/$<CONFIG>")
+        add_custom_command(TARGET legacy_hook_binder_tests POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "$<TARGET_FILE:mms_legacy_mmd_provider>" "$<TARGET_FILE_DIR:legacy_hook_binder_tests>/MMDPlugin.dll")
+        add_test(NAME legacy_hook_binder COMMAND legacy_hook_binder_tests)
+        set_tests_properties(legacy_hook_binder PROPERTIES TIMEOUT 30)
+        foreach(_legacy_layout_target legacy_memory_layout_tests legacy_memory_layout_d3dx_tests)
+            add_executable(${_legacy_layout_target} EXCLUDE_FROM_ALL tests/legacy_memory_layout_tests.cpp)
+            target_compile_definitions(${_legacy_layout_target} PRIVATE MAKE_MMD_PLUGIN NOMINMAX WIN32_LEAN_AND_MEAN
+                "MMS_MMD_REFERENCE_HEADER=\"${MMS_MMD_REFERENCE_HEADER}\"")
+            target_include_directories(${_legacy_layout_target} PRIVATE include third_party/dxsdk-d3dx/include)
+            target_compile_features(${_legacy_layout_target} PRIVATE cxx_std_17)
+            # The external SDK asserts offsetof on reference-to-array members;
+            # use the compiler intrinsic rather than the host's legacy CRT macro.
+            get_target_property(_legacy_layout_options ${_legacy_layout_target} COMPILE_OPTIONS)
+            list(REMOVE_ITEM _legacy_layout_options /Zc:offsetof-)
+            set_property(TARGET ${_legacy_layout_target} PROPERTY COMPILE_OPTIONS "${_legacy_layout_options}")
+        endforeach()
+        target_compile_definitions(legacy_memory_layout_d3dx_tests PRIVATE MMDPLUGIN_D3DX9_HOOK)
+        add_test(NAME legacy_memory_layout COMMAND legacy_memory_layout_tests)
+        add_test(NAME legacy_memory_layout_d3dx COMMAND legacy_memory_layout_d3dx_tests)
+        foreach(_legacy_getter_variant optimized unoptimized)
+            add_library(legacy_main_data_fixture_${_legacy_getter_variant} MODULE EXCLUDE_FROM_ALL
+                tests/plugins/legacy_main_data_fixture.cpp)
+            target_compile_definitions(legacy_main_data_fixture_${_legacy_getter_variant} PRIVATE
+                "MMS_MMD_REFERENCE_HEADER=\"${MMS_MMD_REFERENCE_HEADER}\"")
+            target_include_directories(legacy_main_data_fixture_${_legacy_getter_variant} PRIVATE third_party/dxsdk-d3dx/include)
+            target_compile_features(legacy_main_data_fixture_${_legacy_getter_variant} PRIVATE cxx_std_17)
+            target_compile_options(legacy_main_data_fixture_${_legacy_getter_variant} PRIVATE /utf-8)
+            # This fixture calls only the header's inline memory getter. It
+            # deliberately has no dependency on the provider's exported APIs.
+            target_link_options(legacy_main_data_fixture_${_legacy_getter_variant} PRIVATE /NODEFAULTLIB:MMDPlugin)
+            get_target_property(_legacy_getter_options legacy_main_data_fixture_${_legacy_getter_variant} COMPILE_OPTIONS)
+            list(REMOVE_ITEM _legacy_getter_options /Zc:offsetof-)
+            set_property(TARGET legacy_main_data_fixture_${_legacy_getter_variant} PROPERTY COMPILE_OPTIONS "${_legacy_getter_options}")
+            set_target_properties(legacy_main_data_fixture_${_legacy_getter_variant} PROPERTIES
+                MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"
+                RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/plugins/main_data/$<CONFIG>")
+        endforeach()
+        target_compile_options(legacy_main_data_fixture_optimized PRIVATE /O2)
+        target_compile_options(legacy_main_data_fixture_unoptimized PRIVATE /Od)
+        add_executable(legacy_main_data_binding_tests EXCLUDE_FROM_ALL tests/plugins/legacy_main_data_binding_tests.cpp)
+        target_include_directories(legacy_main_data_binding_tests PRIVATE src/plugins)
+        target_link_libraries(legacy_main_data_binding_tests PRIVATE mms_plugin_runtime)
+        add_dependencies(legacy_main_data_binding_tests legacy_main_data_fixture_optimized legacy_main_data_fixture_unoptimized)
+        add_test(NAME legacy_main_data_binding COMMAND legacy_main_data_binding_tests
+            "$<TARGET_FILE:legacy_main_data_fixture_optimized>" "$<TARGET_FILE:legacy_main_data_fixture_unoptimized>")
+        set_tests_properties(legacy_main_data_binding PROPERTIES TIMEOUT 30)
+        add_executable(legacy_getter_hook_tests EXCLUDE_FROM_ALL tests/plugins/legacy_getter_hook_tests.cpp
+            src/plugins/legacy_main_data_binding.cpp src/plugins/legacy_import_rewrite.cpp)
+        target_compile_definitions(legacy_getter_hook_tests PRIVATE "MMS_MMD_REFERENCE_HEADER=\"${MMS_MMD_REFERENCE_HEADER}\"")
+        target_include_directories(legacy_getter_hook_tests PRIVATE src/plugins third_party/dxsdk-d3dx/include)
+        target_link_options(legacy_getter_hook_tests PRIVATE /NODEFAULTLIB:MMDPlugin)
+        target_link_libraries(legacy_getter_hook_tests PRIVATE mms_legacy_mmd_provider psapi)
+        get_target_property(_getter_hook_options legacy_getter_hook_tests COMPILE_OPTIONS)
+        list(REMOVE_ITEM _getter_hook_options /Zc:offsetof-)
+        set_property(TARGET legacy_getter_hook_tests PROPERTY COMPILE_OPTIONS "${_getter_hook_options}")
+        set_target_properties(legacy_getter_hook_tests PROPERTIES
+            RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/plugins/getter_hook/$<CONFIG>")
+        add_custom_command(TARGET legacy_getter_hook_tests POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "$<TARGET_FILE:mms_legacy_mmd_provider>" "$<TARGET_FILE_DIR:legacy_getter_hook_tests>/MMDPlugin.dll")
+        add_dependencies(legacy_getter_hook_tests legacy_main_data_fixture_optimized legacy_main_data_fixture_unoptimized)
+        add_test(NAME legacy_getter_hook COMMAND legacy_getter_hook_tests
+            "$<TARGET_FILE:legacy_main_data_fixture_optimized>" "$<TARGET_FILE:legacy_main_data_fixture_unoptimized>")
+        set_tests_properties(legacy_getter_hook PROPERTIES TIMEOUT 30)
+        add_executable(legacy_scene_geometry_tests EXCLUDE_FROM_ALL tests/legacy_scene_geometry_tests.cpp)
+        target_include_directories(legacy_scene_geometry_tests PRIVATE src/plugins third_party/dxsdk-d3dx/include)
+        target_compile_definitions(legacy_scene_geometry_tests PRIVATE MAKE_MMD_PLUGIN
+            "MMS_MMD_REFERENCE_HEADER=\"${MMS_MMD_REFERENCE_HEADER}\"")
+        target_compile_options(legacy_scene_geometry_tests PRIVATE /utf-8)
+        get_target_property(_legacy_geometry_options legacy_scene_geometry_tests COMPILE_OPTIONS)
+        list(REMOVE_ITEM _legacy_geometry_options /Zc:offsetof-)
+        set_property(TARGET legacy_scene_geometry_tests PROPERTY COMPILE_OPTIONS "${_legacy_geometry_options}")
+        target_link_libraries(legacy_scene_geometry_tests PRIVATE mms_plugin_runtime)
+        add_test(NAME legacy_scene_geometry COMMAND legacy_scene_geometry_tests)
+        add_executable(legacy_root_memory_tests EXCLUDE_FROM_ALL tests/legacy_root_memory_tests.cpp
+            src/plugins/legacy_scene_memory.cpp)
+        target_include_directories(legacy_root_memory_tests PRIVATE include sdk/mms/include src/plugins third_party/dxsdk-d3dx/include)
+        target_link_libraries(legacy_root_memory_tests PRIVATE legacy_accessory_mesh)
+        target_compile_features(legacy_root_memory_tests PRIVATE cxx_std_17)
+        target_compile_definitions(legacy_root_memory_tests PRIVATE MAKE_MMD_PLUGIN NOMINMAX WIN32_LEAN_AND_MEAN
+            "MMS_MMD_REFERENCE_HEADER=\"${MMS_MMD_REFERENCE_HEADER}\"")
+        target_compile_options(legacy_root_memory_tests PRIVATE /utf-8)
+        get_target_property(_legacy_root_options legacy_root_memory_tests COMPILE_OPTIONS)
+        list(REMOVE_ITEM _legacy_root_options /Zc:offsetof-)
+        set_property(TARGET legacy_root_memory_tests PROPERTY COMPILE_OPTIONS "${_legacy_root_options}")
+        add_test(NAME legacy_root_memory COMMAND legacy_root_memory_tests)
+        if(MIKUMIKUSTUDIO_PROFILE STREQUAL "full")
+            add_executable(legacy_scene_history_tests EXCLUDE_FROM_ALL tests/legacy_scene_history_tests.cpp)
+            target_include_directories(legacy_scene_history_tests PRIVATE src/plugins third_party/dxsdk-d3dx/include)
+            target_compile_definitions(legacy_scene_history_tests PRIVATE MAKE_MMD_PLUGIN
+                "MMS_MMD_REFERENCE_HEADER=\"${MMS_MMD_REFERENCE_HEADER}\"")
+            target_compile_options(legacy_scene_history_tests PRIVATE /utf-8)
+            get_target_property(_legacy_history_options legacy_scene_history_tests COMPILE_OPTIONS)
+            list(REMOVE_ITEM _legacy_history_options /Zc:offsetof-)
+            set_property(TARGET legacy_scene_history_tests PROPERTY COMPILE_OPTIONS "${_legacy_history_options}")
+            target_link_libraries(legacy_scene_history_tests PRIVATE mikumikustudio_core minhook::minhook winmm dsound)
+            add_dependencies(legacy_scene_history_tests legacy_main_data_fixture_optimized legacy_main_data_fixture_unoptimized)
+            add_test(NAME legacy_scene_history COMMAND legacy_scene_history_tests
+                "$<TARGET_FILE:legacy_main_data_fixture_optimized>" "$<TARGET_FILE:legacy_main_data_fixture_unoptimized>")
+            set_tests_properties(legacy_scene_history PROPERTIES TIMEOUT 30)
+            add_library(legacy_scene_dispatch_fixture MODULE EXCLUDE_FROM_ALL tests/plugins/legacy_scene_dispatch_fixture.cpp)
+            target_compile_definitions(legacy_scene_dispatch_fixture PRIVATE "MMS_MMD_REFERENCE_HEADER=\"${MMS_MMD_REFERENCE_HEADER}\"")
+            target_include_directories(legacy_scene_dispatch_fixture PRIVATE third_party/dxsdk-d3dx/include)
+            target_compile_features(legacy_scene_dispatch_fixture PRIVATE cxx_std_17)
+            target_compile_options(legacy_scene_dispatch_fixture PRIVATE /utf-8)
+            target_link_options(legacy_scene_dispatch_fixture PRIVATE /NODEFAULTLIB:MMDPlugin)
+            target_link_libraries(legacy_scene_dispatch_fixture PRIVATE native_auto_dependency mms_legacy_mmd_provider)
+            get_target_property(_legacy_dispatch_options legacy_scene_dispatch_fixture COMPILE_OPTIONS)
+            list(REMOVE_ITEM _legacy_dispatch_options /Zc:offsetof-)
+            set_property(TARGET legacy_scene_dispatch_fixture PROPERTY COMPILE_OPTIONS "${_legacy_dispatch_options}")
+            add_executable(legacy_scene_dispatch_tests EXCLUDE_FROM_ALL tests/plugins/legacy_scene_dispatch_tests.cpp)
+            target_include_directories(legacy_scene_dispatch_tests PRIVATE src/plugins third_party/dxsdk-d3dx/include)
+            target_compile_options(legacy_scene_dispatch_tests PRIVATE /utf-8)
+            target_link_libraries(legacy_scene_dispatch_tests PRIVATE mikumikustudio_core minhook::minhook d3d9 winmm dsound)
+            set_target_properties(legacy_scene_dispatch_tests PROPERTIES ENABLE_EXPORTS ON)
+            add_dependencies(legacy_scene_dispatch_tests legacy_scene_dispatch_fixture mms_legacy_mmd_provider)
+        endif()
+
+    endif()
+endif()
 
 add_executable(ui_catalog_tests EXCLUDE_FROM_ALL tests/ui_catalog_tests.cpp)
 target_link_libraries(ui_catalog_tests PRIVATE mms_plugin_runtime)
@@ -431,6 +680,7 @@ if(MIKUMIKUSTUDIO_PROFILE STREQUAL "full")
     target_sources(mikumikustudio_core PRIVATE src/plugins/native_model_multiply.cpp src/plugins/native_morph_tools.cpp)
     target_sources(mikumikustudio_core PRIVATE src/plugins/native_physics_mode.cpp)
     target_sources(mikumikustudio_core PRIVATE src/plugins/native_floor_history.cpp)
+    target_sources(mikumikustudio_core PRIVATE src/plugins/legacy_scene_history.cpp src/plugins/legacy_scene_session.cpp)
     target_sources(mikumikustudio_core PRIVATE src/media/wave_audio_asset.cpp src/plugins/native_audio_history.cpp src/window/audio_menu.cpp)
     target_sources(mikumikustudio_core PRIVATE src/plugins/native_picture_history.cpp src/plugins/native_picture_gesture.cpp src/window/picture_menu.cpp)
     target_sources(mikumikustudio_core PRIVATE src/physics/history_physics.cpp src/plugins/scene_object_history.cpp src/plugins/scene_resource_budget.cpp src/plugins/native_pose_scope.cpp src/plugins/native_history_commands.cpp src/plugins/native_pose_axis.cpp src/plugins/native_bone_registration.cpp src/plugins/native_key_commands.cpp src/plugins/native_bone_evaluation.cpp src/plugins/native_display_keys.cpp src/plugins/native_morph_keys.cpp src/plugins/native_morph_commands.cpp src/plugins/native_vpd_import.cpp src/plugins/native_model_keys.cpp)
@@ -464,6 +714,7 @@ set_tests_properties(native_model_outline_color_legacy PROPERTIES TIMEOUT 60)
 add_library(mms_hello_plugin SHARED EXCLUDE_FROM_ALL
     sdk/mms/examples/hello_menu/plugin.cpp sdk/mms/examples/hello_menu/plugin.def)
 target_include_directories(mms_hello_plugin PRIVATE sdk/mms/include)
+mms_embed_plugin_manifest(mms_hello_plugin "${CMAKE_CURRENT_SOURCE_DIR}/sdk/mms/examples/hello_menu/plugin.json")
 target_compile_definitions(mms_hello_plugin PRIVATE _WIN32_WINNT=0x0601 WINVER=0x0601)
 target_link_options(mms_hello_plugin PRIVATE /SUBSYSTEM:WINDOWS,6.01 /DEBUG:NONE)
 set_target_properties(mms_hello_plugin PROPERTIES OUTPUT_NAME hello_menu
@@ -473,6 +724,20 @@ add_custom_command(TARGET mms_hello_plugin POST_BUILD COMMAND ${CMAKE_COMMAND} -
     "${CMAKE_CURRENT_SOURCE_DIR}/sdk/mms/examples/hello_menu/plugin.json" "$<TARGET_FILE_DIR:mms_hello_plugin>/plugin.json")
 
 add_executable(evaluation_time_tests EXCLUDE_FROM_ALL tests/evaluation_time_tests.cpp)
+add_library(native_auto_dependency SHARED EXCLUDE_FROM_ALL tests/plugins/native_auto_dependency.cpp)
+foreach(variant plain embedded)
+    add_library(native_auto_${variant} SHARED EXCLUDE_FROM_ALL tests/plugins/native_auto_fixture.cpp tests/plugins/native_auto_fixture.def)
+    target_include_directories(native_auto_${variant} PRIVATE sdk/mms/include)
+    target_link_libraries(native_auto_${variant} PRIVATE native_auto_dependency)
+endforeach()
+mms_embed_plugin_manifest(native_auto_embedded "${CMAKE_CURRENT_SOURCE_DIR}/tests/plugins/native_auto_manifest.json")
+add_executable(native_auto_tests EXCLUDE_FROM_ALL tests/plugins/native_auto_tests.cpp)
+target_include_directories(native_auto_tests PRIVATE src/plugins)
+target_link_libraries(native_auto_tests PRIVATE mms_plugin_runtime)
+set_target_properties(native_auto_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/$<CONFIG>")
+add_dependencies(native_auto_tests native_auto_plain native_auto_embedded)
+add_test(NAME native_manifestless_plugins COMMAND native_auto_tests "${CMAKE_BINARY_DIR}/native-auto-tests"
+    "$<TARGET_FILE:native_auto_plain>" "$<TARGET_FILE:native_auto_embedded>" "$<TARGET_FILE:native_auto_dependency>")
 target_include_directories(evaluation_time_tests PRIVATE include)
 target_compile_features(evaluation_time_tests PRIVATE cxx_std_17)
 target_link_options(evaluation_time_tests PRIVATE /SUBSYSTEM:CONSOLE,6.01 /DEBUG:NONE)
@@ -1101,21 +1366,55 @@ target_link_libraries(legacy_reset_profile_tests PRIVATE mms_plugin_runtime)
 set_target_properties(legacy_reset_profile_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/$<CONFIG>")
 add_test(NAME legacy_reset_profile COMMAND legacy_reset_profile_tests)
 
-foreach(abi 2 3)
+foreach(abi 1 2 3 4)
     add_library(legacy_callback_fixture_v${abi} MODULE EXCLUDE_FROM_ALL tests/plugins/legacy_callback_fixture.cpp)
     target_compile_definitions(legacy_callback_fixture_v${abi} PRIVATE MMD_TEST_ABI=${abi})
     target_compile_options(legacy_callback_fixture_v${abi} PRIVATE /utf-8)
+    target_include_directories(legacy_callback_fixture_v${abi} PRIVATE third_party/dxsdk-d3dx/include)
     set_target_properties(legacy_callback_fixture_v${abi} PROPERTIES
         MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"
         LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/plugins/callbacks/$<CONFIG>"
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/plugins/callbacks/$<CONFIG>")
 endforeach()
+get_target_property(_legacy_abi1_options legacy_callback_fixture_v1 COMPILE_OPTIONS)
+list(REMOVE_ITEM _legacy_abi1_options /Zc:offsetof-)
+set_property(TARGET legacy_callback_fixture_v1 PROPERTY COMPILE_OPTIONS "${_legacy_abi1_options}")
+target_link_libraries(legacy_callback_fixture_v1 PRIVATE mms_legacy_mmd_provider)
 add_executable(legacy_callback_tests EXCLUDE_FROM_ALL tests/plugins/legacy_callback_tests.cpp)
+foreach(abi 3 4)
+    add_library(legacy_callback_fixture_array${abi} MODULE EXCLUDE_FROM_ALL tests/plugins/legacy_callback_fixture.cpp)
+    target_compile_definitions(legacy_callback_fixture_array${abi} PRIVATE MMD_TEST_ABI=${abi} MMD_TEST_ARRAY=1)
+    target_compile_options(legacy_callback_fixture_array${abi} PRIVATE /utf-8)
+    target_include_directories(legacy_callback_fixture_array${abi} PRIVATE third_party/dxsdk-d3dx/include)
+    set_target_properties(legacy_callback_fixture_array${abi} PROPERTIES
+        MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"
+        LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/plugins/callbacks/$<CONFIG>"
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/plugins/callbacks/$<CONFIG>")
+endforeach()
 target_include_directories(legacy_callback_tests PRIVATE third_party/dxsdk-d3dx/include)
 target_link_libraries(legacy_callback_tests PRIVATE mikumikustudio_core d3d9 winmm dsound)
 set_target_properties(legacy_callback_tests PROPERTIES ENABLE_EXPORTS ON
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/$<CONFIG>")
-add_dependencies(legacy_callback_tests legacy_callback_fixture_v2 legacy_callback_fixture_v3 mms_legacy_mmd_provider)
+add_dependencies(legacy_callback_tests legacy_callback_fixture_v1 legacy_callback_fixture_v2 legacy_callback_fixture_v3 legacy_callback_fixture_v4
+    legacy_callback_fixture_array3 legacy_callback_fixture_array4 mms_legacy_mmd_provider)
+add_library(legacy_auto_multi_fixture MODULE EXCLUDE_FROM_ALL tests/plugins/legacy_callback_fixture.cpp)
+target_compile_definitions(legacy_auto_multi_fixture PRIVATE MMD_TEST_ABI=4 MMD_TEST_AUTO_DEP=1)
+target_compile_options(legacy_auto_multi_fixture PRIVATE /utf-8)
+target_include_directories(legacy_auto_multi_fixture PRIVATE third_party/dxsdk-d3dx/include)
+target_link_libraries(legacy_auto_multi_fixture PRIVATE native_auto_dependency)
+set_target_properties(legacy_auto_multi_fixture PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/plugins/callbacks/$<CONFIG>")
+add_executable(legacy_manifestless_tests EXCLUDE_FROM_ALL tests/plugins/legacy_manifestless_tests.cpp)
+target_include_directories(legacy_manifestless_tests PRIVATE src/plugins third_party/dxsdk-d3dx/include)
+target_link_libraries(legacy_manifestless_tests PRIVATE mikumikustudio_core d3d9 winmm dsound)
+set_target_properties(legacy_manifestless_tests PROPERTIES ENABLE_EXPORTS ON RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/$<CONFIG>")
+add_dependencies(legacy_manifestless_tests legacy_auto_multi_fixture mms_legacy_mmd_provider)
+add_executable(legacy_effect_callback_tests EXCLUDE_FROM_ALL tests/plugins/legacy_effect_callback_tests.cpp)
+target_include_directories(legacy_effect_callback_tests PRIVATE third_party/dxsdk-d3dx/include)
+target_link_libraries(legacy_effect_callback_tests PRIVATE mikumikustudio_core d3d9 winmm dsound)
+set_target_properties(legacy_effect_callback_tests PROPERTIES ENABLE_EXPORTS ON
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/$<CONFIG>")
+add_dependencies(legacy_effect_callback_tests legacy_callback_fixture_v2 legacy_callback_fixture_v4
+    legacy_callback_fixture_array4 mms_legacy_mmd_provider)
 add_executable(first_person_camera_tests EXCLUDE_FROM_ALL tests/plugins/first_person_camera_tests.cpp)
 target_include_directories(first_person_camera_tests PRIVATE third_party/dxsdk-d3dx/include sdk/mms/include)
 target_link_libraries(first_person_camera_tests PRIVATE mikumikustudio_core d3d9 winmm dsound)

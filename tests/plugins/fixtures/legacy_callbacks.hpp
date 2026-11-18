@@ -5,6 +5,9 @@
 #pragma once
 #include <d3d9.h>
 #include <utility>
+#if MMD_TEST_ABI == 4
+#include <d3dx9.h>
+#endif
 struct MMDPluginDLL1
 {
 public:
@@ -566,3 +569,35 @@ struct MMDPluginDLL3 : public MMDPluginDLL2
   /// </returns>
   virtual std::pair<bool, LRESULT> WndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) { return { false,0 }; }
 };
+
+#if MMD_TEST_ABI == 4
+// ABI4 extension declarations from the reference mmd_plugin.h.
+struct MMDPluginDLL4 : public MMDPluginDLL3
+{
+  virtual void D3DXCreateEffectFromFileExW(
+    LPDIRECT3DDEVICE9&		    pDevice,
+    LPCWSTR&						 pSrcFile,
+    CONST D3DXMACRO*&				pDefines,
+    LPD3DXINCLUDE&				pInclude,
+    LPCSTR&						  pSkipConstants,
+    DWORD&						Flags,
+    LPD3DXEFFECTPOOL&				pPool,
+    LPD3DXEFFECT*&				ppEffect,
+    LPD3DXBUFFER*&				ppCompilationErrors)
+  {
+  }
+
+  virtual void PostD3DXCreateEffectFromFileExW(
+    LPDIRECT3DDEVICE9&		    pDevice,
+    LPCWSTR&						 pSrcFile,
+    CONST D3DXMACRO*&				pDefines,
+    LPD3DXINCLUDE&				pInclude,
+    LPCSTR&						  pSkipConstants,
+    DWORD&						Flags,
+    LPD3DXEFFECTPOOL&				pPool,
+    LPD3DXEFFECT*&				ppEffect,
+    LPD3DXBUFFER*&				ppCompilationErrors, HRESULT& res)
+  {
+  }
+};
+#endif

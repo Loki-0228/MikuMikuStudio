@@ -1,4 +1,5 @@
 #include "native_global_key_delete.hpp"
+#include "native_key_move_source_impl.hpp"
 #include "native_accessory_parent_history.hpp"
 #if !MMD_ORIGINAL_PROFILE
 #include "scene_object_history.hpp"
@@ -270,7 +271,8 @@ public:
 template<class K>struct FamilyDelete final:DeletePart,std::enable_shared_from_this<FamilyDelete<K>>{
     MMDApp& app;Kind kind;unsigned slot;std::uint64_t identity,generation=1;std::size_t capacity;
     int initialFrame;std::uint32_t beforeCursor;unsigned char beforeActive;
-    bool published=false,preserveSelection=false,rootReset=false,dataChanged=false;
+    bool published=false,preserveSelection=false,rootReset=false,dataChanged=false,moving=false;
+    std::uint32_t movedLast=0;
     std::array<double,12> initialPose;
     mdl::AccessoryRecord* object=nullptr;std::shared_ptr<RetainedSceneObject> owner;std::uint64_t objectGeneration=0;
     curve_host::TrackAuthoring authoring,initialAuthoring;
@@ -279,11 +281,12 @@ template<class K>struct FamilyDelete final:DeletePart,std::enable_shared_from_th
     std::vector<std::pair<int,int>> frameMap;
     std::vector<FrameMark> beforeMarks,afterMarks;
     std::vector<Parent> parents;
-    FamilyDelete(MMDApp& a,Kind k,unsigned s,bool fallback):app(a),kind(k),slot(s),
+    FamilyDelete(MMDApp& a,Kind k,unsigned s,bool fallback,const int* move=nullptr):app(a),kind(k),slot(s),
         identity(mdl::KeyPoolIdentity(Pool<K>(a,s))),capacity(mdl::KeyPoolCapacity(Pool<K>(a,s))),initialFrame(a.CurrentFrame()),
         beforeCursor(Cursor<K>(a,s)),beforeActive(Active<K>(a,s)),initialPose(ReadPose<K>(a,s)),
         authoring(a,k,int(s)),initialAuthoring(a,k,int(s)),original(Pool<K>(a,s),Pool<K>(a,s)+capacity),expected(original){
         if constexpr(std::is_same_v<K,mdl::AccessoryKey>){object=a.AccessorySlot(s);owner=RetainSceneObject(a,MMS_OBJECT_ACCESSORY,s);objectGeneration=SceneObjectIdentity(object).generation;}
+        moving = move != nullptr;
         ValidateChain(original);ValidateNativeFallback(original);
         std::vector<unsigned char> member(capacity);unsigned index=0;
         for(;;){member[index]=1;ParentKey(a,original[index],parents);if(!original[index].next)break;index=original[index].next;}
@@ -293,6 +296,13 @@ template<class K>struct FamilyDelete final:DeletePart,std::enable_shared_from_th
             const bool selected=fallback?(member[i]&&key.frame==unsigned(initialFrame)):original[i].selected!=0;
             if(!selected)continue;
             if(!member[i])throw std::invalid_argument("marked spare global key");
+            if(moving) {
+                if(!i) continue;
+                const auto target = std::int64_t(key.frame) + *move;
+                if(target <= 0 || target > frame_limits::maximum) throw std::invalid_argument("global move destination");
+                key.frame = std::uint32_t(target); movedLast = (std::max)(movedLast, key.frame);
+                continue;
+            }
             if(!i)rootReset=true;
             else{removed.insert(int(key.frame));expected[key.previous].next=key.next;expected[key.next].previous=key.previous;
                 key.frame=key.previous=key.next=0;}
@@ -302,7 +312,16 @@ template<class K>struct FamilyDelete final:DeletePart,std::enable_shared_from_th
         std::vector<int> frames;authoring.RetimingFrames(frames);
         for(std::size_t i=0;i<capacity;++i)if(!i||member[i])frames.push_back(int(original[i].frame));
         std::sort(frames.begin(),frames.end());frames.erase(std::unique(frames.begin(),frames.end()),frames.end());
-        for(const int frame:frames)frameMap.push_back({frame,removed.count(frame)?-1:frame});
+        std::map<int,int> movedFrames;
+        if(moving) for(std::size_t i=1;i<capacity;++i) if(member[i] && original[i].selected)
+            movedFrames.emplace(int(original[i].frame), int(expected[i].frame));
+        int previousTarget = -1;
+        for(const int frame:frames) {
+            const auto moved = movedFrames.find(frame);
+            const int target = moving ? (moved == movedFrames.end() ? frame : moved->second) : (removed.count(frame)?-1:frame);
+            if(moving && target <= previousTarget) throw std::invalid_argument("global move authored collision");
+            frameMap.push_back({frame,target}); previousTarget = target;
+        }
         for(std::size_t i=0;i<capacity;++i)if(!Equal(original[i],expected[i])){
             patches.push_back({unsigned(i),original[i],expected[i]});dataChanged|=!Equal(original[i],expected[i],false);}
         beforeMarks=CaptureFrameMarks(original.size(),[&](unsigned i)->const K&{return original[i];});
@@ -394,13 +413,13 @@ template<class K>struct FamilyDelete final:DeletePart,std::enable_shared_from_th
             const auto resetChannels=rootReset?ResetRootChannels<K>():0u;
             if(budget){
                 std::uint64_t bytes=0;
-                if(const auto result=curve_host::MeasureGlobalDeletionRetimingPreparation(authoring,View(candidate->target),frameMap,forward,resetChannels,bytes))return result;
+                if(const auto result=curve_host::MeasureGlobalDeletionRetimingPreparation(authoring,View(candidate->target),frameMap,forward,resetChannels,bytes,moving))return result;
                 budget->Charge(bytes);
-                if(const auto result=curve_host::MeasureGlobalDeletionRetimingPreparation(authoring,View(candidate->current),frameMap,!forward,resetChannels,bytes))return result;
+                if(const auto result=curve_host::MeasureGlobalDeletionRetimingPreparation(authoring,View(candidate->current),frameMap,!forward,resetChannels,bytes,moving))return result;
                 budget->Charge(bytes);
             }
-            candidate->curves=authoring.PrepareRetimed(View(candidate->target),frameMap,forward,resetChannels,true);
-            candidate->sourceCurves=authoring.PrepareRetimed(View(candidate->current),frameMap,!forward,resetChannels,true);
+            candidate->curves=authoring.PrepareRetimed(View(candidate->target),frameMap,forward,resetChannels,!moving,moving);
+            candidate->sourceCurves=authoring.PrepareRetimed(View(candidate->current),frameMap,!forward,resetChannels,!moving,moving);
             const auto sample=[&](const auto& curves,const auto& keys,int sampleFrame){
                 if(!curves->Authored())return NativePose<K>(keys,unsigned(sampleFrame));
                 std::array<double,12> pose{};if(!curves->Sample(sampleFrame,pose))throw std::invalid_argument("deleted track sample");
@@ -439,7 +458,7 @@ template<class K>struct FamilyDelete final:DeletePart,std::enable_shared_from_th
     }
 };
 struct GlobalDelete final:GlobalKeyDeletion,std::enable_shared_from_this<GlobalDelete>{
-    MMDApp& app;int initialFrame;std::uint32_t initialLast;std::uint64_t generation=1;bool published=false,fallback;
+    MMDApp& app;int initialFrame;std::uint32_t initialLast,targetLast;std::uint64_t generation=1;bool published=false,fallback,moving=false;
     std::array<unsigned char,259> initialRows{};
     std::vector<std::shared_ptr<DeletePart>> parts;
     GlobalDeletionObjects objects;
@@ -448,9 +467,9 @@ struct GlobalDelete final:GlobalKeyDeletion,std::enable_shared_from_this<GlobalD
         std::array<unsigned char,259> result{};for(unsigned i=0;i<4;++i)result[i]=app.state.globalTrackSelected[i];
         for(unsigned i=0;i<kModelSlotCount;++i)if(const auto* object=app.AccessorySlot(i))result[4+i]=object->rowSelected;return result;
     }
-    explicit GlobalDelete(MMDApp& a,bool f):app(a),initialFrame(a.CurrentFrame()),initialLast(a.LastRegisteredFrame()),fallback(f),initialRows(Rows(a)){}
+    explicit GlobalDelete(MMDApp& a,bool f):app(a),initialFrame(a.CurrentFrame()),initialLast(a.LastRegisteredFrame()),targetLast(initialLast),fallback(f),initialRows(Rows(a)){}
     struct Candidate final:PreparedGlobalKeyDeletion{
-        std::shared_ptr<GlobalDelete> source;std::uint64_t generation;int frame;std::uint32_t last;bool consumed=false;
+        std::shared_ptr<GlobalDelete> source;std::uint64_t generation;int frame;std::uint32_t last;bool consumed=false,forward=true;
         std::array<unsigned char,259> rows{};
         std::vector<std::unique_ptr<PreparedDeletePart>> parts;
         std::vector<GlobalDeletionTarget> zeroTargets;
@@ -466,6 +485,7 @@ struct GlobalDelete final:GlobalKeyDeletion,std::enable_shared_from_this<GlobalD
         }
         void Publish()noexcept override{
             if(!IsCurrent())std::terminate();for(const auto& part:parts)part->PublishOwned();
+            if(source->moving) source->app.LastRegisteredFrame() = forward ? source->targetLast : source->initialLast;
             source->published=true;++source->generation;consumed=true;
         }
     };
@@ -474,9 +494,10 @@ struct GlobalDelete final:GlobalKeyDeletion,std::enable_shared_from_this<GlobalD
         if(app.CurrentFrame()<(signedPreparation?frame_limits::minimum:0)||app.CurrentFrame()>frame_limits::maximum)return MMS_E_ARGUMENT;
         if(!published&&(!forward||app.CurrentFrame()!=initialFrame||app.LastRegisteredFrame()!=initialLast))return MMS_E_STALE;
         if(!published&&fallback&&Rows(app)!=initialRows)return MMS_E_STALE;
+        if(moving&&published&&app.LastRegisteredFrame()!=(forward?initialLast:targetLast))return MMS_E_STALE;
         const auto prepare=[&]()->MmsResult{
             if(budget)budget->Charge(sizeof(Candidate));
-            auto candidate=std::make_unique<Candidate>(shared_from_this());
+            auto candidate=std::make_unique<Candidate>(shared_from_this()); candidate->forward=forward;
             if(budget){Reserve(candidate->parts,parts.size(),budget);if(signedPreparation)Reserve(candidate->zeroTargets,parts.size(),budget);}
             for(const auto& part:parts){std::unique_ptr<PreparedDeletePart> prepared;if(auto result=part->Prepare(forward,signedPreparation,prepared,budget))return result;
                 if(!prepared)return MMS_E_NOT_READY;
@@ -533,6 +554,67 @@ MmsResult PlanSignedGlobalKeyDeletion(MMDApp& app,std::shared_ptr<GlobalKeyDelet
         if(changed){for(const auto& part:change->parts)part->AppendRetainedObjects(change->objects);out=std::move(change);}return MMS_OK;
     });
 }
+static MmsResult PlanSignedGlobalKeyMoveImpl(MMDApp& app,int offset,std::shared_ptr<GlobalKeyDeletion>& out,bool sourceOnly)noexcept {
+    out.reset();
+    if(app.PlaybackActive()||app.FrameStepPlayback()||app.state.recordPlaybackStartPending||app.SceneMutationInProgress())return MMS_E_NOT_READY;
+    if(app.CurrentFrame()<frame_limits::minimum||app.CurrentFrame()>frame_limits::maximum)return MMS_E_ARGUMENT;
+    if(!sourceOnly&&!offset)return MMS_OK;
+    return Boundary([&]()->MmsResult {
+        auto change=std::make_shared<GlobalDelete>(app,false);change->moving=true;
+        bool changed=false;
+        const auto add=[&](auto* pool,Kind kind,unsigned slot){using K=std::remove_pointer_t<decltype(pool)>;
+            if(pool&&!mdl::KeyPoolIdentity(pool))throw std::invalid_argument("unmanaged global move pool");
+            if(!pool||(!sourceOnly&&!HasMarks(pool)))return;
+            if constexpr(std::is_same_v<K,mdl::AccessoryKey>)
+                if(sourceOnly&&!app.AccessorySlot(slot)&&!HasMarks(pool))return;
+            if(!ExclusivePool<K>(app,kind,slot))throw std::invalid_argument("aliased global move pool");
+            if constexpr(std::is_same_v<K,mdl::AccessoryKey>)if(!app.AccessorySlot(slot))throw std::invalid_argument("marked absent accessory");
+            auto part=std::make_shared<FamilyDelete<K>>(app,kind,slot,false,&offset);
+            changed|=part->Changed();change->targetLast=(std::max)(change->targetLast,part->movedLast);
+            change->parts.push_back(std::move(part));
+        };
+        add(app.CameraKeys(),Kind::Camera,0);add(app.LightKeys(),Kind::Light,0);add(app.ShadowKeys(),Kind::Shadow,0);add(app.GravityKeys(),Kind::Gravity,0);
+        for(unsigned slot=0;slot<kModelSlotCount;++slot)add(app.AccessoryKeys(slot),Kind::Accessory,slot);
+        if(sourceOnly||changed){for(const auto& part:change->parts)part->AppendRetainedObjects(change->objects);out=std::move(change);}
+        return MMS_OK;
+    });
+}
+MmsResult PlanSignedGlobalKeyMove(MMDApp& app,int offset,std::shared_ptr<GlobalKeyDeletion>& out)noexcept {
+    return PlanSignedGlobalKeyMoveImpl(app,offset,out,false);
+}
+namespace {
+struct GlobalMoveTopology {
+    MMDApp& app;
+    const std::uint64_t scene;
+    const int frame;
+    const bool camera;
+    std::array<const void*,4+2*kModelSlotCount> pools{};
+    explicit GlobalMoveTopology(MMDApp& a):app(a),scene(a.SceneGeneration()),frame(a.CurrentFrame()),camera(a.CameraMode()!=0),pools(Read(a)){}
+    static auto Read(MMDApp& a) noexcept {
+        std::array<const void*,4+2*kModelSlotCount> result{};
+        result[0]=a.CameraKeys();result[1]=a.LightKeys();result[2]=a.ShadowKeys();result[3]=a.GravityKeys();
+        for(unsigned slot=0;slot<kModelSlotCount;++slot){result[4+2*slot]=a.AccessoryKeys(slot);result[5+2*slot]=a.AccessorySlot(slot);}
+        return result;
+    }
+    bool IsCurrent()const noexcept {
+        return app.SceneGeneration()==scene&&app.CurrentFrame()==frame&&(app.CameraMode()!=0)==camera&&Read(app)==pools;
+    }
+    template<class Part>static void Visit(const Part& part,void* context,GlobalDeletionOwnerVisitor visit){part.VisitRetainedOwners(context,visit);}
+};
+}
+MmsResult CaptureGlobalKeyMoveSource(MMDApp& app,std::uint64_t& remainingBytes,std::unique_ptr<KeyMoveSource>& out) noexcept {
+    out.reset();return Boundary([&]()->MmsResult {
+        using Guard=key_move_source::Guard<GlobalKeyDeletion,PreparedGlobalKeyDeletion,GlobalMoveTopology>;
+        if(remainingBytes<sizeof(Guard))return MMS_E_MEMORY;
+        auto guard=std::make_unique<Guard>(GlobalMoveTopology(app));
+        if(auto r=PlanSignedGlobalKeyMoveImpl(app,0,guard->record,true))return r;
+        if(!guard->record)return MMS_E_NOT_READY;
+        auto balance=remainingBytes;
+        if(auto r=guard->Prepare(balance))return r;
+        out=std::move(guard);remainingBytes=balance;return MMS_OK;
+    });
+}
+
 MmsResult PlanGlobalKeyDeletion(MMDApp& app,std::shared_ptr<HistoryChange>& out,bool selectedAtCurrentFrame)noexcept{
     out.reset();if(app.PlaybackActive()||app.FrameStepPlayback()||app.state.recordPlaybackStartPending||app.SceneMutationInProgress())return MMS_E_NOT_READY;
     if(app.CurrentFrame()<0)return MMS_E_ARGUMENT;

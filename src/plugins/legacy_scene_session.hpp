@@ -1,0 +1,57 @@
+#pragma once
+#include "legacy_scene_history.hpp"
+#include <functional>
+
+namespace mikumikustudio::plugins {
+// One scene-owner boundary shared by the modules participating in an outer
+// legacy callback. Bind each module's getter resolver to Acquire(). The app,
+// journal and session must outlive the callbacks and their resolver bindings.
+// This coordinator requires the existing common-history migration binding;
+// it does not enable the unfinished production journal or install DLL hooks.
+class LegacySceneSession {
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+public:
+    // Trusted host capture only. It must not dispatch callbacks or change the
+    // scene. An override supports deterministic allocation/lifecycle probes.
+    using Capture = std::function<std::unique_ptr<LegacySceneMemory>()>;
+    struct Result {
+        MmsResult result = MMS_OK;
+        bool committed = false;
+        bool physicsReset = false;
+        HistoryEffects effects = HistoryEffects::None;
+    };
+    LegacySceneSession(MMDApp&, SharedHistory&, Capture = {});
+    ~LegacySceneSession();
+    LegacySceneSession(const LegacySceneSession&) = delete;
+    LegacySceneSession& operator=(const LegacySceneSession&) = delete;
+    // Call only at drained host callback boundaries. Successful Begin calls
+    // must be balanced, including exceptions. Nested calls share one view and
+    // one transaction; an inner failure cancels the entire outer transaction.
+    // Reentrant native commands are not folded into this raw-memory edit;
+    // a changed native/journal version invalidates its pending private writes.
+    // The outer callback supplies the journal intent; nested callbacks cannot
+    // promote an adjustment to an explicit user commit.
+    MmsResult Begin(SharedHistory::NativeIntent = SharedHistory::NativeIntent::Adjustment) noexcept;
+    // Outside an active callback, while preparing/publishing/retiring, and on
+    // foreign threads, the getter returns null. Cached pointers are refreshed
+    // before the next outer callback once the view has first been acquired.
+    std::shared_ptr<void> Acquire() noexcept;
+    Result End(bool accept = true) noexcept;
+    // Cancel the currently active outer transaction without retiring the
+    // shared host view. Used when one package stops during a nested callback.
+    bool Cancel() noexcept;
+    // Quarantine only: if a plugin cannot be destroyed/drained, the host pins
+    // its module and this already-owned storage together. No capture or source
+    // dereference occurs, and this does not reopen getter access.
+    std::shared_ptr<void> RetainStorage() noexcept;
+    // The caller publishes UI/physics effects AFTER End and after all foreign
+    // frames have returned. committed remains true if post-commit refresh
+    // fails: report that error and retry refresh at the next Begin, never
+    // repeat or roll back the already published history operation.
+    // Retire during a callback withdraws acquisition immediately, cancels its
+    // writes and returns false. Retry after callbacks drain, before unbinding
+    // imports/unloading modules. The session cannot be reopened once retired.
+    bool Retire() noexcept;
+};
+}

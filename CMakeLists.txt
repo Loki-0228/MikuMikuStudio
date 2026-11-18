@@ -579,6 +579,7 @@ add_library(mikumikustudio_core STATIC
     src/exports/effect_api.cpp
     src/plugins/legacy_playback_map.cpp
     src/plugins/legacy_mmd_plugin.cpp
+    src/plugins/legacy_effect_hooks.cpp
     src/exports/effect_names.cpp
     src/exports/effect_paths.cpp
     src/exports/effect_compile_cache.cpp
@@ -586,6 +587,9 @@ add_library(mikumikustudio_core STATIC
     src/exports/effect_file_watch.cpp
     src/unported/stubs.cpp
 )
+if(CMAKE_SIZEOF_VOID_P EQUAL 8 AND NOT MIKUMIKUSTUDIO_PROFILE STREQUAL "mmd932")
+    target_sources(mikumikustudio_core PRIVATE src/plugins/legacy_memory_bridge.cpp)
+endif()
 if(MIKUMIKUSTUDIO_PROFILE STREQUAL "full")
     target_sources(mikumikustudio_core PRIVATE src/window/offscreen_gdi_surface.cpp src/window/offscreen_gdi_runtime.cpp)
 endif()

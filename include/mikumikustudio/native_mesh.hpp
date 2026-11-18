@@ -24,6 +24,7 @@ unsigned char* RenderModel(unsigned char* source);
 mdl::AccessoryRecord* RenderAccessory(mdl::AccessoryRecord* source);
 const void* SourceObject(const void* renderObject);
 const wchar_t* MaterialName(uint32_t objectId, int material, bool english);
+const wchar_t* MaterialDisplayName(uint32_t objectId, int material, bool english);
 bool DisableMeshEffects(MMDApp*, const std::vector<const void*>& objects, std::string& error);
 void ClearMeshBake(MMDApp*, bool selectedOnly);
 void ClearMeshBakeObjects(MMDApp*, const std::vector<const void*>&);

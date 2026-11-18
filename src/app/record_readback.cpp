@@ -1,3 +1,4 @@
+#include "mikumikustudio/legacy_mmd_plugin.hpp"
 // ===========================================================================
 // VA 0x0046E787..0x0046EFB7 - frame-step recording readback / push pass
 // (inline section of the original FrameDriver sub_46B090)
@@ -265,7 +266,7 @@ bool RecordingReadbackPass(MMDApp* app) {
     // default window here discards the rendered backbuffer and makes On12
     // switch away from the preview's swap chain on every sample.
     const HRESULT status = stereo3d || !s.RecordingWindow()
-        ? device->Present(nullptr, nullptr, nullptr, nullptr)
+        ? legacy_mmd_plugin::Present(device, nullptr, nullptr, nullptr, nullptr)
         : device->TestCooperativeLevel();
     if (status == D3DERR_DEVICELOST || status == D3DERR_DEVICENOTRESET) {
         device_lost_wait::Wait(app, device, true);

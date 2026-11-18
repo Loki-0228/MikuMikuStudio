@@ -27,10 +27,14 @@
 #if !MMD_ORIGINAL_PROFILE
 #include "negative_copy_source.hpp"
 #include "negative_paste_authoring.hpp"
+#include "negative_retime_authoring.hpp"
+#include "../plugins/scene_object_history.hpp"
 #include "../plugins/frame_copy_batch.hpp"
 #include "mikumikustudio/plugin_scene.hpp"
 #include "../plugins/native_global_key_delete.hpp"
 #include "../plugins/native_model_keys.hpp"
+#include "../plugins/native_key_move_source.hpp"
+#include "../plugins/native_signed_key_delete.hpp"
 #include "../plugins/native_key_commands.hpp"
 #include "../plugins/native_object_commands.hpp"
 #include "mikumikustudio/animation_curve_host.hpp"
@@ -71,6 +75,7 @@ sampling::Family GlobalFamily(int kind) noexcept {
 bool InActiveTimeline(MMDApp& app,const Key& key) noexcept {
     return app.CameraMode()?!key.model:key.model && key.model==app.SelectedModel();
 }
+struct BoundDrag;
 struct State {
     std::shared_ptr<const char> lifetime=std::make_shared<const char>(0);
     std::vector<Key> keys,clipboard;
@@ -79,7 +84,8 @@ struct State {
     std::vector<std::pair<std::size_t,int>> dragging;
     std::int64_t dragMin=0,dragMax=0;
     int dragOffset=0;
-    bool dragHistory=false;
+    bool dragHistory=false, boundDragOwned=false;
+    std::shared_ptr<BoundDrag> boundDrag;
     // Bumped by every insert/remove/replace of the key vector. BeginDrag stores
     // the value it planned against; Drag refuses stale positions once they no
     // longer describe that vector.
@@ -121,6 +127,7 @@ void History(State& state) {
 // it still sits on top and made no net change; an older drag record the user
 // can still undo is never popped.
 void AbortDrag(State& state) {
+    state.boundDrag.reset(); state.boundDragOwned=false;
     if(state.dragHistory && state.dragOffset==0 && !state.undo.empty() && state.undo.back().drag)state.undo.pop_back();
     state.dragging.clear();state.dragHistory=false;state.dragOffset=0;state.dragGeneration=0;
 }
@@ -406,7 +413,7 @@ bool SameGlobalTrack(const std::vector<Key>& a,const std::vector<Key>& b,int kin
     }
 }
 std::vector<GlobalPosePublication> PrepareGlobalPoses(MMDApp* app,const std::vector<Key>& source,const std::vector<Key>& target,
-    const std::vector<Key>& zeros,std::uint64_t& budget) {
+    const std::vector<Key>& zeros,std::uint64_t& budget,bool preserveDrafts) {
     std::vector<GlobalPosePublication> result;
     if(app->CurrentFrame()>=0)return result;
     for(const auto* list:{&source,&target,&zeros})for(const auto& changed:*list) {
@@ -427,10 +434,26 @@ std::vector<GlobalPosePublication> PrepareGlobalPoses(MMDApp* app,const std::vec
         if(!sampling::Track(target,GlobalFamily(kind),frame,zeroKey,sampled,[&](const Key& key){
             return !key.model&&key.target==kind&&key.identity==changed.identity&&Current(*app,key);}))
             throw std::invalid_argument("invalid negative history author sample");
-        const auto& after=sampled.values;
+        auto after=sampled.values;
         if(!GlobalValid(after,kind))throw std::invalid_argument("invalid negative history sample");
+        const auto before=GlobalPose(app,kind);
+        if(preserveDrafts) {
+            if(!GlobalValid(before,kind))throw std::invalid_argument("invalid negative movement current pose");
+            Key sourceKey;sourceKey.values=sourceZero;sampling::Result registered;
+            if(!sampling::Track(source,GlobalFamily(kind),frame,sourceKey,registered,[&](const Key& key){
+                return !key.model&&key.target==kind&&key.identity==changed.identity&&Current(*app,key);}))
+                throw std::invalid_argument("invalid negative movement source sample");
+            // Compare at the precision of the live fields. Discrete lanes stay
+            // integral so large parent/noise values cannot alias through float.
+            auto expected=registered.values;
+            for(unsigned i=0;i<expected.size();++i) {
+                const bool floating=kind==2?i<8:kind==3?i<6:kind==4?i==1:kind==5?i<4:i<8;
+                if(floating)expected[i]=float(expected[i]);
+            }
+            if(before!=expected)after=before;
+        }
         if(2*sizeof(GlobalPosePublication)>budget)throw std::length_error("negative global pose budget");budget-=2*sizeof(GlobalPosePublication);
-        result.push_back({app,kind,frame,changed.identity,pool,GlobalPose(app,kind),after,sourceZero});
+        result.push_back({app,kind,frame,changed.identity,pool,before,after,sourceZero});
     }
     return result;
 }
@@ -534,7 +557,7 @@ bool SameModelTrack(const std::vector<Key>& a,const std::vector<Key>& b,const Ke
 }
 std::vector<ModelPosePublication> PrepareModelPoses(MMDApp* app,const std::vector<Key>& source,
     const std::vector<Key>& target,const PhysicsFlags* physics,bool forward,const std::vector<Key>& zeros,std::uint64_t& budget,
-    const DeletionTargets* deletionTargets) {
+    const DeletionTargets* deletionTargets,bool preserveDrafts) {
     std::vector<ModelPosePublication> result;
     const auto charge=[&](std::uint64_t bytes){if(bytes>budget)throw std::length_error("negative pose transaction budget");budget-=bytes;};
     const auto chargeCopies=[&](std::uint64_t bytes,unsigned copies){if(bytes>budget/copies)throw std::length_error("negative pose source copies budget");charge(bytes*copies);};
@@ -551,6 +574,8 @@ std::vector<ModelPosePublication> PrepareModelPoses(MMDApp* app,const std::vecto
         }
         if(std::any_of(pose->channels.begin(),pose->channels.end(),[&](const auto& c){return c.key.target==changed.target&&c.key.morph==changed.morph;}))continue;
         ModelPosePublication::Channel c;c.key=changed;c.before=Pose(changed.model,changed.target,changed.morph);
+        if(preserveDrafts && changed.target>=0 && !Valid(c.before,changed.morph))
+            throw std::invalid_argument("invalid negative movement current model pose");
         c.after=c.before;c.dirty=!changed.morph && changed.target>=0 && pose->flags?pose->flags[changed.target]:0;
         charge(2*sizeof(ModelPosePublication::Channel));
         pose->channels.push_back(std::move(c));
@@ -574,7 +599,7 @@ std::vector<ModelPosePublication> PrepareModelPoses(MMDApp* app,const std::vecto
             const auto anyKey=std::any_of(target.begin(),target.end(),[&](const Key& k){
                 return k.model==p.model&&k.identity==c.key.identity&&k.target==c.key.target&&k.morph==c.key.morph;});
             c.needsZero=c.key.target<0?!anyKey:!keyAtOrAfter;
-            if(c.key.morph)p.zeroMorphs|=c.needsZero;else if(c.key.target<0)p.zeroDisplay|=c.needsZero;else p.zeroBones|=c.needsZero&&!c.targetDirty;
+            if(c.key.morph)p.zeroMorphs|=c.needsZero||preserveDrafts;else if(c.key.target<0)p.zeroDisplay|=c.needsZero||preserveDrafts;else p.zeroBones|=c.needsZero&&!c.targetDirty;
         }
         if(p.hasBones) {
             // Charge owned pose maps conservatively before allocating their nodes.
@@ -654,6 +679,33 @@ std::vector<ModelPosePublication> PrepareModelPoses(MMDApp* app,const std::vecto
                 std::copy(value.scale.v.begin(),value.scale.v.end(),zero.begin()+7);
             }
             const auto matches=[&](const Key& k){return k.model==p.model&&k.identity==c.key.identity&&k.target==c.key.target&&k.morph==c.key.morph;};
+            if(preserveDrafts && (c.key.morph || c.key.target<0)) {
+                Values sourceZero{},registered{};
+                if(c.key.morph) {
+                    float value=0;if(!morphs->Sample(c.key.target,0,value))throw std::invalid_argument("negative movement morph source baseline");
+                    Key sourceKey;sourceKey.values[0]=value;sampling::Result sampled;
+                    if(!sampling::Track(source,sampling::Family::Morph,app->CurrentFrame(),sourceKey,sampled,matches))
+                        throw std::invalid_argument("negative movement morph source sample");
+                    registered[0]=float(sampled.values[0]);
+                } else {
+                    if(c.key.target<=-1000000) {
+                        DisplaySelectorSample value;
+                        if(display->SampleSelector(-1000000-c.key.target,0,value)!=DisplayMotionStatus::Ok)
+                            throw std::invalid_argument("negative movement selector source baseline");
+                        sourceZero[0]=value.modelIndex;sourceZero[1]=value.boneIndex;
+                    } else {
+                        std::uint8_t value=0;
+                        const auto status=c.key.target==-1?display->SampleVisibility(0,value):display->SampleIk(-2-c.key.target,0,value);
+                        if(status!=DisplayMotionStatus::Ok)throw std::invalid_argument("negative movement display source baseline");
+                        sourceZero[0]=value;
+                    }
+                    registered=sampling::Step(source,app->CurrentFrame(),sourceZero,matches);
+                }
+                // Movement preserves current edits; deletion retains its own
+                // reevaluation semantics. Replay compares the current source,
+                // never a draft captured at the original mouse press.
+                if(c.before!=registered)continue;
+            }
             if(c.key.target<0)c.after=sampling::Step(target,app->CurrentFrame(),zero,matches);
             else {
                 Key zeroKey;zeroKey.values=zero;if(replacement)zeroKey.author=replacement->author;
@@ -676,7 +728,26 @@ class NegativeChange final:public SelectedDeletion {
     MMDApp* app_;std::shared_ptr<const char> lifetime_;
     std::vector<Key> before_,after_;
     std::shared_ptr<PhysicsFlags> flags_;
-    bool publishKeys_=true;
+    bool publishKeys_=true, retiming_=false;
+    struct MoveOwner {
+        unsigned kind,slot;const void* object;
+        std::shared_ptr<plugins::RetainedSceneObject> owner;
+        const mdl::BoneRecord* bones=nullptr;unsigned boneCount=0;
+        bool Current(const MMDApp& app)const noexcept {
+            const void* live=kind==MMS_OBJECT_MODEL?static_cast<const void*>(app.ModelSlot(slot)):
+                static_cast<const void*>(app.AccessorySlot(slot));
+            if(!owner||!owner->Present()||live!=object||!plugins::SceneObjectPresent(object,owner->Id()))return false;
+            return kind!=MMS_OBJECT_MODEL || (mdl::Mdl(app.ModelSlot(slot))->boneTable==bones&&mdl::Mdl(app.ModelSlot(slot))->boneCount==boneCount);
+        }
+    };
+    static MoveOwner RetainMoveOwner(MMDApp& app,unsigned kind,unsigned slot) {
+        const void* object=kind==MMS_OBJECT_MODEL?static_cast<const void*>(app.ModelSlot(slot)):
+            static_cast<const void*>(app.AccessorySlot(slot));
+        MoveOwner value{kind,slot,object,plugins::RetainSceneObject(app,kind,slot)};
+        if(kind==MMS_OBJECT_MODEL){const auto& model=*mdl::Mdl(app.ModelSlot(slot));value.bones=model.boneTable;value.boneCount=model.boneCount;}
+        return value;
+    }
+    std::vector<MoveOwner> moveOwners_;
     struct InitialTimeline {
         bool enabled=false,camera=false;unsigned slot=0;unsigned char* model=nullptr;
         bool Matches(MMDApp& app)const noexcept {
@@ -684,7 +755,7 @@ class NegativeChange final:public SelectedDeletion {
                 (camera || (app.SelectedModelSlot()==slot && app.SelectedModel()==model)));
         }
     } initialTimeline_;
-    struct Prepared final:plugins::PreparedHistoryChange {
+    struct Prepared final:PreparedSelectedChange {
         // Identity of one live key at preparation time. Values are authored
         // data and stay in the key vectors; only the transient selection is
         // part of this snapshot.
@@ -700,11 +771,60 @@ class NegativeChange final:public SelectedDeletion {
         std::shared_ptr<PhysicsFlags> flags;bool forward=true;
         std::vector<GlobalPosePublication> poses;
         std::vector<ModelPosePublication> modelPoses;
+        std::vector<MoveOwner> moveOwners;
+        struct PoseParent {MoveOwner owner;std::uint64_t generation;};
+        std::vector<PoseParent> poseParents;
+        void VisitRetainedOwners(void* context,SelectedOwnerVisitor visit)const override {
+            for(const auto& owner:moveOwners)visit(context,owner.owner);
+            for(const auto& parent:poseParents)visit(context,parent.owner.owner);
+        }
+        MmsResult CapturePoseParents(std::uint64_t& budget) {
+            std::array<bool,kModelSlotCount> needed{};
+            const auto parent=[&](double model,double bone) {
+                if(model==-1)return;
+                if(!Integer(model,0,kModelSlotCount-1)||!Integer(bone,0,frame_limits::maximum)||!app->ModelSlot(unsigned(model)))
+                    throw std::invalid_argument("negative move pose parent model");
+                const auto& record=*mdl::Mdl(app->ModelSlot(unsigned(model)));
+                if(!record.boneTable||bone>=record.boneCount)throw std::invalid_argument("negative move pose parent bone");
+                needed[unsigned(model)]=true;
+            };
+            for(const auto& pose:poses) {
+                const int lane=pose.kind==2?9:pose.kind>=1000?10:-1;
+                if(lane>=0)for(const auto* value:{&pose.before,&pose.after,&pose.zero})parent((*value)[lane],(*value)[lane+1]);
+            }
+            for(const auto& pose:modelPoses) {
+                for(const auto& channel:pose.channels)if(!channel.key.morph&&channel.key.target<=-1000000) {
+                    parent(channel.before[0],channel.before[1]);parent(channel.after[0],channel.after[1]);
+                }
+                for(const auto& selector:pose.targetSelectors)parent(selector.linkedModel,selector.linkedBone);
+            }
+            const auto count=std::count(needed.begin(),needed.end(),true);
+            if(std::uint64_t(count)>budget/sizeof(PoseParent))return MMS_E_MEMORY;
+            budget-=std::uint64_t(count)*sizeof(PoseParent);poseParents.reserve(count);
+            if(poseParents.capacity()>std::size_t(count)) {
+                const auto extra=(poseParents.capacity()-count)*sizeof(PoseParent);
+                if(extra>budget)return MMS_E_MEMORY;budget-=extra;
+            }
+            for(unsigned slot=0;slot<needed.size();++slot)if(needed[slot]) {
+                std::uint64_t bytes=0;
+                if(const auto result=plugins::MeasureGlobalDeletionParentPreparation(*app,slot,bytes))return result;
+                if(bytes>budget)return MMS_E_MEMORY;budget-=bytes;
+                MmsObjectRef identity{};
+                if(!plugins::FindSceneObjectIdentity(app->ModelSlot(slot),identity))return MMS_E_NOT_READY;
+                poseParents.push_back({RetainMoveOwner(*app,MMS_OBJECT_MODEL,slot),identity.generation});
+            }
+            return MMS_OK;
+        }
         // Live key order captured in preparation. Publication swaps the prepared
         // keys without allocating, so the merge of surviving live selection is
         // computed in preparation and validated against this stamp.
         std::vector<SelectionStamp> selection;
         bool IsCurrent()const noexcept override {
+            for(const auto& owner:moveOwners)if(!owner.Current(*app))return false;
+            for(const auto& parent:poseParents) {
+                MmsObjectRef identity{};
+                if(!parent.owner.Current(*app)||!plugins::FindSceneObjectIdentity(parent.owner.object,identity)||identity.generation!=parent.generation)return false;
+            }
             const auto found=states.find(app);
             if(consumed || !timeline.Matches(*app) || app->CurrentFrame()!=frame || (flags && !flags->Current(forward)))return false;
             if(statePresent?(found==states.end() || found->second.lifetime!=lifetime || found->second.keysGeneration!=generation):found!=states.end())return false;
@@ -735,7 +855,7 @@ class NegativeChange final:public SelectedDeletion {
     // keeps the planned after-state selection. Replay copies the target keys and
     // keeps the live selection of keys that still exist; restored keys keep the
     // selection recorded by the snapshot.
-    MmsResult PrepareCandidate(bool forward,bool initial,std::unique_ptr<plugins::PreparedHistoryChange>& out,
+    MmsResult PrepareCandidate(bool forward,bool initial,std::unique_ptr<PreparedSelectedChange>& out,
         const DeletionTargets* targets=nullptr,std::uint64_t* remaining=nullptr) {
         out.reset();const auto found=states.find(app_);
         static const std::vector<Key> empty;
@@ -744,6 +864,8 @@ class NegativeChange final:public SelectedDeletion {
             (lifetime_?(found==states.end() || found->second.lifetime!=lifetime_):!live.empty()) ||
             (!SameKeys(live,forward?before_:after_) || (flags_ && !flags_->Current(forward))))return MMS_E_STALE;
         if(!SameDormantKeys(*app_,before_,after_))return MMS_E_STALE;
+        if(retiming_&&initial)for(std::size_t i=0;i<live.size();++i)
+            if(live[i].selected!=before_[i].selected)return MMS_E_STALE;
         const auto* history=plugins::BoundNativePoseHistory(app_);
         const auto limit=history?history->MaxBytes():256ull*1024*1024;
         const auto retained=RetainedBytes();
@@ -759,6 +881,9 @@ class NegativeChange final:public SelectedDeletion {
         auto next=std::make_unique<Prepared>();next->app=app_;next->lifetime=lifetime_;next->frame=app_->CurrentFrame();
         next->statePresent=found!=states.end();next->publishKeys=publishKeys_;
         if(next->statePresent){next->lifetime=found->second.lifetime;next->generation=found->second.keysGeneration;}
+        if(!charge(moveOwners_.size()*sizeof(moveOwners_[0])))return MMS_E_MEMORY;
+        for(const auto& owner:moveOwners_)if(!owner.Current(*app_))return MMS_E_STALE;
+        next->moveOwners=moveOwners_;
         next->flags=flags_;next->forward=forward;
         if(initial)next->timeline=initialTimeline_;
         const auto& target=forward?after_:before_;
@@ -772,20 +897,28 @@ class NegativeChange final:public SelectedDeletion {
         if(next->selection.capacity()>live.size() &&
             (!Measure(next->selection.capacity()-live.size(),sizeof(Prepared::SelectionStamp),bytes) || !charge(bytes)))return MMS_E_MEMORY;
         for(const auto& key:live)next->selection.push_back({key.model,key.identity,key.target,key.frame,key.morph,key.selected,Current(*app_,key)});
-        if(!initial)for(auto& key:next->keys) {
+        if(!initial&&retiming_) {
+            // Frame-only retiming preserves vector identity/order. Match by
+            // source row rather than target frame, so a moved key keeps its
+            // current selection on undo and redo as stationary keys do.
+            if(next->keys.size()!=live.size())return MMS_E_STALE;
+            for(std::size_t i=0;i<live.size();++i)next->keys[i].selected=live[i].selected;
+        }
+        if(!initial&&!retiming_)for(auto& key:next->keys) {
             const auto match=std::find_if(next->selection.begin(),next->selection.end(),
                 [&](const Prepared::SelectionStamp& stamp){return stamp.Matches(key);});
             if(match!=next->selection.end())key.selected=match->selected;
         }
         std::vector<Key> zeros;if(targets)zeros=CaptureDeletionZeros(*app_,*targets,budget);
-        next->poses=PrepareGlobalPoses(app_,live,next->keys,zeros,budget);
-        next->modelPoses=PrepareModelPoses(app_,live,next->keys,flags_.get(),forward,zeros,budget,targets);
+        next->poses=PrepareGlobalPoses(app_,live,next->keys,zeros,budget,retiming_);
+        next->modelPoses=PrepareModelPoses(app_,live,next->keys,flags_.get(),forward,zeros,budget,targets,retiming_);
+        if(retiming_)if(const auto result=next->CapturePoseParents(budget))return result;
         if(!next->IsCurrent())return MMS_E_STALE;
         if(remaining)*remaining-=granted-budget;
         out=std::move(next);return MMS_OK;
     }
 public:
-    NegativeChange(MMDApp& app,const State& state,std::vector<Key> next,unsigned char* model,bool trackTimeline=false,bool publishKeys=true):app_(&app),lifetime_(state.lifetime),before_(state.keys),after_(std::move(next)),publishKeys_(publishKeys){
+    NegativeChange(MMDApp& app,const State& state,std::vector<Key> next,unsigned char* model,bool trackTimeline=false,bool publishKeys=true,bool retiming=false):app_(&app),lifetime_(state.lifetime),before_(state.keys),after_(std::move(next)),publishKeys_(publishKeys),retiming_(retiming){
         if(trackTimeline){initialTimeline_.enabled=true;initialTimeline_.camera=app.CameraMode()!=0;
             if(!initialTimeline_.camera){initialTimeline_.slot=app.SelectedModelSlot();initialTimeline_.model=app.SelectedModel();}}
         if(model && mdl::Mdl(model)->bonePhysicsState) {
@@ -794,18 +927,55 @@ public:
             for(unsigned bone=0;bone<record.boneCount;++bone)if(record.boneSelection[bone])flags_->before.emplace_back(bone,record.bonePhysicsState[bone]);
         }
     }
-    explicit NegativeChange(MMDApp& app):app_(&app),publishKeys_(false) {
+    void CaptureMoveOwners() {
+        std::set<std::pair<unsigned,unsigned>> retained;
+        const auto retain=[&](unsigned kind,unsigned slot) {
+            if(slot>=kModelSlotCount)throw std::invalid_argument("negative move owner slot");
+            if(retained.emplace(kind,slot).second) {
+                moveOwners_.push_back(RetainMoveOwner(*app_,kind,slot));
+            }
+        };
+        using Track=std::tuple<unsigned char*,const void*,int,bool>;
+        const auto track=[](const Key& key){return Track{key.model,key.identity,key.target,key.morph};};
+        std::set<Track> touched;
+        for(std::size_t i=0;i<before_.size();++i)if(before_[i].frame!=after_[i].frame)touched.insert(track(before_[i]));
+        for(const auto& key:before_) {
+            if(!touched.count(track(key)))continue;
+            if(key.model) {
+                unsigned slot=0;for(;slot<kModelSlotCount&&app_->ModelSlot(slot)!=key.model;++slot){}
+                retain(MMS_OBJECT_MODEL,slot);
+            } else if(key.target>=1000)retain(MMS_OBJECT_ACCESSORY,unsigned(key.target-1000));
+            const int parentLane=key.model?(key.target<=-1000000?0:-1):(key.target==2?9:key.target>=1000?10:-1);
+            if(parentLane>=0&&key.values[parentLane]!=-1) {
+                if(!Integer(key.values[parentLane],0,kModelSlotCount-1))throw std::invalid_argument("negative move parent slot");
+                const auto slot=unsigned(key.values[parentLane]);
+                const auto* model=app_->ModelSlot(slot);
+                if(!model||!Integer(key.values[parentLane+1],0,frame_limits::maximum)||
+                    !mdl::Mdl(model)->boneTable||key.values[parentLane+1]>=mdl::Mdl(model)->boneCount)
+                    throw std::invalid_argument("negative move key parent bone");
+                retain(MMS_OBJECT_MODEL,slot);
+            }
+        }
+    }
+    void VisitRetainedOwners(void* context,void (*visit)(void*,const std::shared_ptr<plugins::RetainedSceneObject>&))const override {
+        for(const auto& owner:moveOwners_)visit(context,owner.owner);
+    }
+    explicit NegativeChange(MMDApp& app,bool retiming=false):app_(&app),publishKeys_(false),retiming_(retiming) {
         initialTimeline_.enabled=true;initialTimeline_.camera=app.CameraMode()!=0;
         if(!initialTimeline_.camera){initialTimeline_.slot=app.SelectedModelSlot();initialTimeline_.model=app.SelectedModel();}
     }
     MmsResult Prepare(bool forward,std::unique_ptr<plugins::PreparedHistoryChange>& out)override {
-        return PrepareCandidate(forward,false,out);
+        out.reset();std::unique_ptr<PreparedSelectedChange> candidate;
+        const auto result=PrepareCandidate(forward,false,candidate);
+        if(!result)out=std::move(candidate);return result;
     }
     MmsResult PrepareInitial(plugins::SharedHistory&,bool,std::unique_ptr<plugins::PreparedHistoryChange>& out)override {
-        return PrepareCandidate(true,true,out);
+        out.reset();std::unique_ptr<PreparedSelectedChange> candidate;
+        const auto result=PrepareCandidate(true,true,candidate);
+        if(!result)out=std::move(candidate);return result;
     }
     MmsResult PrepareSigned(bool forward,bool initial,const DeletionTargets& targets,std::uint64_t& remaining,
-        std::unique_ptr<plugins::PreparedHistoryChange>& out) noexcept override {
+        std::unique_ptr<PreparedSelectedChange>& out) noexcept override {
         out.reset();
         if(app_->CurrentFrame()<frame_limits::minimum||app_->CurrentFrame()>frame_limits::maximum||(!forward&&initial))return MMS_E_ARGUMENT;
         if((targets.globals&&targets.globals->OwnerApp()!=app_)||(targets.model&&targets.model->OwnerApp()!=app_))return MMS_E_ARGUMENT;
@@ -818,6 +988,7 @@ public:
     }
     uint64_t RetainedBytes()const noexcept override {
         auto bytes=detail::AddBytes(sizeof(*this)+256,detail::RetainedKeyBytes(before_));
+        bytes=detail::AddBytes(bytes,moveOwners_.capacity()*sizeof(moveOwners_[0]));
         bytes=detail::AddBytes(bytes,detail::RetainedKeyBytes(after_));
         return detail::AddBytes(bytes,flags_?sizeof(PhysicsFlags)+256+
             flags_->before.capacity()*sizeof(flags_->before[0]):0);
@@ -1032,6 +1203,7 @@ int NativeSelectionFirst(MMDApp* app,bool* any=nullptr) {
     return first;
 }
 #include "negative_bound_commands.inc"
+#include "negative_bound_drag.inc"
 }
 #if !MMD_ORIGINAL_PROFILE
 bool DeletionInteractionReady(MMDApp& app,bool historyTraversal) noexcept try {
@@ -1059,10 +1231,85 @@ MmsResult QueryDeletionSelection(MMDApp& app,plugins::SharedHistory& history,Del
         return MMS_OK;
     });
 }
+MmsResult QueryMoveGestureSelection(MMDApp& app,plugins::SharedHistory& history,DeletionSelection& out,
+    std::shared_ptr<const MoveGesture>& proof) noexcept {
+    proof.reset();return plugins::Boundary([&]()->MmsResult {
+        const auto found=states.find(&app);
+        if(found==states.end()||!found->second.boundDragOwned||!found->second.boundDrag||
+            plugins::BoundNativePoseHistory(&app)!=&history)return MMS_E_NOT_READY;
+        if(auto r=history.CheckNativeEdit())return r;
+        const auto drag=found->second.boundDrag;
+        if(!drag->IsCurrent()||!DeletionSelectionPoolsReady(app))return MMS_E_STALE;
+        DeletionSelection selection;
+        selection.negative=std::any_of(found->second.keys.begin(),found->second.keys.end(),
+            [&](const Key& key){return key.selected&&InActiveTimeline(app,key)&&Current(app,key);});
+        NativeSelectionFirst(&app,&selection.positive);
+        out=selection;proof=drag;return MMS_OK;
+    });
+}
 MmsResult PlanSelectedDeletion(MMDApp& app,std::shared_ptr<plugins::HistoryChange>& out) noexcept {
     out.reset();std::shared_ptr<SelectedDeletion> change;
     const auto result=PlanSignedSelectedDeletion(app,change);
     if(!result)out=std::move(change);return result;
+}
+static MmsResult PlanSignedSelectedMoveImpl(MMDApp& app,int offset,std::shared_ptr<SelectedDeletion>& out,bool includeUnchanged,const MoveGesture* gesture) noexcept {
+    out.reset();
+    return plugins::Boundary([&]()->MmsResult {
+        const auto found=states.find(&app);
+        if(found==states.end()) {
+            if(includeUnchanged)out=std::make_shared<NegativeChange>(app,true);return MMS_OK;
+        }
+        const auto& state=found->second;
+        if(gesture) {
+            if(state.boundDrag.get()!=gesture||!state.boundDragOwned||!gesture->IsCurrent())return MMS_E_STALE;
+        } else if(!state.dragging.empty()||state.boundDragOwned)return MMS_E_NOT_READY;
+        const auto* history=plugins::BoundNativePoseHistory(&app);
+        const auto limit=(std::min<std::uint64_t>)(history?history->MaxBytes():256ull*1024*1024,64ull*1024*1024);
+        if(detail::RetainedKeyBytes(state.keys)>limit/3)return MMS_E_MEMORY;
+        std::map<DragTrack,std::map<int,int>> maps;
+        for(const auto& key:state.keys)if(offset&&key.selected&&InActiveTimeline(app,key)&&Current(app,key)) {
+            const auto frame=std::int64_t(key.frame)+offset;
+            if(key.frame>=0||frame<frame_limits::minimum||frame>=0)return MMS_E_ARGUMENT;
+            if(!maps[TrackOf(key)].emplace(key.frame,int(frame)).second)return MMS_E_ARGUMENT;
+        }
+        if(maps.empty()&&!includeUnchanged){out.reset();return MMS_OK;}
+        // Validate the union, including sparse author lanes that may contain
+        // points without a native negative record. These are fixed boundaries.
+        for(auto& entry:maps) {
+            std::set<int> nativeFrames;std::set<const void*> authors;
+            for(const auto& key:state.keys)if(TrackOf(key)==entry.first) {
+                if(!nativeFrames.insert(key.frame).second||key.frame>=0||key.frame<frame_limits::minimum)return MMS_E_ARGUMENT;
+                entry.second.emplace(key.frame,key.frame);
+                if(key.author&&key.author->Semantics()==authoring::Mode::Authored&&authors.insert(key.author.get()).second)
+                    for(const auto& lane:key.author->Author()->Data().lanes)
+                        for(const auto& point:lane.track.keys)entry.second.emplace(point.frame,point.frame);
+            }
+            std::int64_t previous=std::int64_t(frame_limits::minimum)-1;
+            for(const auto& pair:entry.second) {
+                if(pair.second<=previous||pair.second>frame_limits::maximum)return MMS_E_ARGUMENT;
+                previous=pair.second;
+            }
+        }
+        auto target=state.keys;
+        for(auto& key:target) {
+            const auto map=maps.find(TrackOf(key));if(map==maps.end())continue;
+            const auto at=map->second.find(key.frame);if(at==map->second.end())return MMS_E_ARGUMENT;
+            key.frame=at->second;key.author=authoring::Retime(key.author,map->second);
+        }
+        const bool moved=!maps.empty();
+        auto change=std::make_shared<NegativeChange>(app,state,std::move(target),nullptr,true,moved,true);
+        if(moved)change->CaptureMoveOwners();
+        out=std::move(change);
+        return MMS_OK;
+    });
+}
+MmsResult PlanSignedSelectedMove(MMDApp& app,int offset,std::shared_ptr<SelectedDeletion>& out,bool includeUnchanged) noexcept {
+    return PlanSignedSelectedMoveImpl(app,offset,out,includeUnchanged,nullptr);
+}
+MmsResult PlanSignedSelectedGestureMove(MMDApp& app,int offset,const MoveGesture& gesture,
+    std::shared_ptr<SelectedDeletion>& out,bool includeUnchanged) noexcept {
+    out.reset();if(!gesture.IsCurrent())return MMS_E_STALE;
+    return PlanSignedSelectedMoveImpl(app,offset,out,includeUnchanged,&gesture);
 }
 MmsResult PlanSignedSelectedDeletion(MMDApp& app,std::shared_ptr<SelectedDeletion>& out,bool includeUnchanged) noexcept {
     out.reset();
@@ -1433,7 +1680,7 @@ bool Command(MMDApp* app,unsigned id,bool useCopyReceipt) try {
 void Draw(MMDApp* app,void* dc,void* icons,int columns,int height) {
     auto found=states.find(app);if(found==states.end())return;
     const morph_display::Rows morphRows(app->CameraMode() ? nullptr : mdl::Mdl(app->SelectedModel()));
-    for(const auto& key:found->second.keys)if(Current(*app,key) && (app->CameraMode()?!key.model:key.model==app->SelectedModel())) {
+    for(const auto& key:DragReadout(found->second))if(Current(*app,key) && (app->CameraMode()?!key.model:key.model==app->SelectedModel())) {
         const auto column=std::int64_t(key.frame)-app->state.timelineStartFrame;
         if(column<0 || column>=columns)continue;
         const int x=95+13*int(column);
@@ -1459,43 +1706,68 @@ bool SelectCell(MMDApp* app,int frame,int row,bool additive) {
 bool CellSelected(MMDApp* app,int frame,int row) {
     auto found=states.find(app);if(found==states.end())return false;
     const morph_display::Rows morphRows(app->CameraMode() ? nullptr : mdl::Mdl(app->SelectedModel()));
-    return std::any_of(found->second.keys.begin(),found->second.keys.end(),[&](const Key& key){
+    return std::any_of(DragReadout(found->second).begin(),DragReadout(found->second).end(),[&](const Key& key){
         return Current(*app,key) && (app->CameraMode()?!key.model:key.model==app->SelectedModel()) &&
             key.frame==frame && key.selected &&
             AnyRow(*app,key,morphRows,[&](int keyRow){return keyRow==row;});
     });
 }
 void BeginDrag(MMDApp* app) {
-    auto found=states.find(app);if(found==states.end())return;
+    if(!app)return;
+    auto found=states.find(app);
+#if !MMD_ORIGINAL_PROFILE
+    if(found==states.end()&&plugins::BoundNativePoseHistory(app)) {
+        try {found=states.try_emplace(app).first;}catch(...) {return;}
+    }
+#endif
+    if(found==states.end())return;
     auto& state=found->second;AbortDrag(state);
-    for(std::size_t i=0;i<state.keys.size();++i) {
-        const auto& key=state.keys[i];
-        if(key.selected && Current(*app,key) && (app->CameraMode()?!key.model:key.model==app->SelectedModel()))
-            state.dragging.emplace_back(i,key.frame);
-    }
-    std::vector<bool> moving(state.keys.size(),false);
-    for(const auto& item:state.dragging)moving[item.first]=true;
-    // Compute collision limits once at press time, not on every mouse move.
-    std::int64_t low=frame_limits::minimum,high=frame_limits::maximum;
-    for(const auto& [index,frame]:state.dragging) {
-        if(index>=state.keys.size()){state.dragging.clear();return;}
-        low=std::max(low,std::int64_t(frame_limits::minimum)-frame);
-        high=std::min(high,std::int64_t(-1)-frame);
-        const auto& key=state.keys[index];
+    try {
         for(std::size_t i=0;i<state.keys.size();++i) {
-            const auto& other=state.keys[i];
-            if(other.model!=key.model || other.identity!=key.identity || other.target!=key.target || other.morph!=key.morph)continue;
-            if(moving[i])continue;
-            if(other.frame<frame)low=std::max(low,std::int64_t(other.frame)+1-frame);
-            else if(other.frame>frame)high=std::min(high,std::int64_t(other.frame)-1-frame);
+            const auto& key=state.keys[i];
+            if(key.selected && Current(*app,key) && (app->CameraMode()?!key.model:key.model==app->SelectedModel()))
+                state.dragging.emplace_back(i,key.frame);
         }
+        std::vector<bool> moving(state.keys.size(),false);
+        for(const auto& item:state.dragging)moving[item.first]=true;
+        // Compute collision limits once at press time, not on every mouse move.
+        std::int64_t low=frame_limits::minimum,high=frame_limits::maximum;
+        for(const auto& [index,frame]:state.dragging) {
+            if(index>=state.keys.size()){state.dragging.clear();return;}
+            low=std::max(low,std::int64_t(frame_limits::minimum)-frame);
+            high=std::min(high,std::int64_t(-1)-frame);
+            const auto& key=state.keys[index];
+            for(std::size_t i=0;i<state.keys.size();++i) {
+                const auto& other=state.keys[i];
+                if(other.model!=key.model || other.identity!=key.identity || other.target!=key.target || other.morph!=key.morph)continue;
+                if(moving[i])continue;
+                if(other.frame<frame)low=std::max(low,std::int64_t(other.frame)+1-frame);
+                else if(other.frame>frame)high=std::min(high,std::int64_t(other.frame)-1-frame);
+            }
+        }
+        state.dragMin=low;state.dragMax=high;
+        state.dragGeneration=state.keysGeneration;
+#if !MMD_ORIGINAL_PROFILE
+        BeginBoundDrag(*app, state);
+#endif
+    } catch (...) {
+        AbortDrag(state);
+#if !MMD_ORIGINAL_PROFILE
+        // A failed press must keep ownership until release. Otherwise the UI
+        // could continue through the native write path without a journal entry.
+        if (plugins::BoundNativePoseHistory(app)) { state.boundDragOwned = true; return; }
+#endif
+        throw;
     }
-    state.dragMin=low;state.dragMax=high;
-    state.dragGeneration=state.keysGeneration;
 }
+
 void Drag(MMDApp* app,int offset) {
     auto found=states.find(app);if(found==states.end())return;
-    auto& state=found->second;if(state.dragging.empty())return;
+    auto& state=found->second;
+#if !MMD_ORIGINAL_PROFILE
+    if (state.boundDragOwned) { if (state.boundDrag) SampleBoundDrag(*app, state, offset); return; }
+#endif
+    if(state.dragging.empty())return;
     // The plan stores positions from the press-time key vector. If any command
     // inserted, removed or replaced keys since then, those positions are stale:
     // abort instead of touching an unrelated key.
@@ -1513,7 +1785,32 @@ void Drag(MMDApp* app,int offset) {
 }
 void EndDrag(MMDApp* app) {
     auto found=states.find(app);if(found==states.end())return;
+#if !MMD_ORIGINAL_PROFILE
+    if (found->second.boundDragOwned) { FinishBoundDrag(*app, found->second); return; }
+#endif
     AbortDrag(found->second);
+}
+void CancelDrag(MMDApp* app) noexcept {
+    const auto found = states.find(app);
+    if (found != states.end()) AbortDrag(found->second);
+}
+bool BoundDragActive(MMDApp* app) noexcept {
+    const auto found = states.find(app);
+    if(found != states.end() && found->second.boundDragOwned)return true;
+#if !MMD_ORIGINAL_PROFILE
+    // Even failure to allocate the very first private state must own the UI
+    // route until release, so a positive-only drag cannot fall into old writes.
+    if(app&&plugins::BoundNativePoseHistory(app)&&app->SelectionBoxDragging()&&app->TimelineSelectionChanged())return true;
+#endif
+    return false;
+}
+int NativeDragOffset(MMDApp* app) noexcept {
+#if !MMD_ORIGINAL_PROFILE
+    const auto found=states.find(app);
+    if(found!=states.end()&&found->second.boundDragOwned&&found->second.boundDrag&&found->second.boundDrag->transaction)
+        return found->second.dragOffset;
+#endif
+    return 0;
 }
 void SelectBox(MMDApp* app,std::int64_t first,std::int64_t last,int top,int bottom,bool selected,bool additive) {
     auto found=states.find(app);if(found==states.end())return;

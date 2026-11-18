@@ -63,7 +63,21 @@ IDirect3DTexture9* State::toon_texture() {
 const wchar_t* State::material_name(ModelId model, std::uint32_t index, bool alternate) const {
   const auto& current_models = active_models ? *active_models : models;
   auto found = current_models.find(model);
-  if (found == current_models.end() || found->second.kind != ModelKind::pmd || index >= found->second.materials.size()) return nullptr;
+  if (found == current_models.end() || found->second.kind != ModelKind::pmd) return nullptr;
+  if (model > UINT32_MAX) return nullptr;
+  if (host_model_name) {
+    // Live metadata wins over disk parse caches. Do not resurrect a deleted
+    // model's old name when the host rejects an ID or index.
+    try {
+      const auto required = host_model_name(static_cast<std::uint32_t>(model), 2, index, alternate ? 1 : 0, 1, nullptr, 0);
+      if (!required || required > 1024 * 1024) return nullptr;
+      auto& material_name_result = found->second.displayed_names[index][alternate ? 1 : 0];
+      material_name_result.resize(required);
+      if (host_model_name(static_cast<std::uint32_t>(model), 2, index, alternate ? 1 : 0, 1, material_name_result.data(), required) != required) return nullptr;
+      return material_name_result[0] ? material_name_result.c_str() : nullptr;
+    } catch (...) { return nullptr; }
+  }
+  if (index >= found->second.materials.size()) return nullptr;
   const auto& value = alternate ? found->second.materials[index].alternate_name : found->second.materials[index].name;
   return value.empty() ? nullptr : value.c_str();
 }

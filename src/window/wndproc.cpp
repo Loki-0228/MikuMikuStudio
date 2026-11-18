@@ -1,5 +1,6 @@
 #include "mikumikustudio/background_save.hpp"
 #include "mikumikustudio/legacy_mmd_plugin.hpp"
+#include "mikumikustudio/legacy_memory_bridge.hpp"
 #include "mikumikustudio/recording_state.hpp"
 #include "mikumikustudio/autosave.hpp"
 #include "cache_manager_dialog.hpp"
@@ -61,6 +62,7 @@
 #include <cstdint>
 
 #include "mikumikustudio/mmd_app.hpp"
+#include "mikumikustudio/negative_frames.hpp"
 #include "mikumikustudio/recent_projects.hpp"
 #include "mikumikustudio/bottom_panel_resize.hpp"
 #include "mikumikustudio/ui_message.hpp"
@@ -188,10 +190,15 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
     updates::MessageScope dispatchScope;
     MMDApp* app = g_Block;
     auto& s = *app;
+#if !MMD_ORIGINAL_PROFILE && defined(_M_X64)
+    LRESULT memoryResult = 0;
+    if (legacy_memory::HandleMessage(s, hwnd, msg, wParam, lParam, memoryResult)) return memoryResult;
+#endif
 #if !MMD_ORIGINAL_PROFILE
     const bool replayClose = msg == kSceneCloseReplayMessage;
     const bool closeRequest = replayClose || msg == WM_CLOSE || (msg == WM_SYSCOMMAND && (wParam & 0xfff0) == SC_CLOSE);
     if (msg == WM_NCDESTROY) {
+        if (negative_frames::BoundDragActive(app)) negative_frames::CancelDrag(app);
         s.deferredSceneMainClose = nullptr;
         s.sceneMainClosePosted = false;
     }
@@ -200,6 +207,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         s.sceneMainClosePosted = false;
     }
     if (closeRequest) {
+        if (legacy_mmd_plugin::ClosePending()) return 0;
         if (s.sceneMainCloseProcessing) return 0;
         if (SceneCloseBlocked(s)) { s.deferredSceneMainClose = hwnd; return 0; }
         if (!replayClose && (s.sceneMainClosePosted || s.deferredSceneMainClose)) return 0;
@@ -353,6 +361,12 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             }
             return DefWindowProcW(hwnd, msg, wParam, lParam);
         case WM_KEYDOWN:
+            if (wParam == VK_ESCAPE && negative_frames::BoundDragActive(app)) {
+                negative_frames::CancelDrag(app);
+                HandleLButtonUp(app);
+                if (GetCapture() == hwnd) ReleaseCapture();
+                return 0;
+            }
             if (wParam == VK_ESCAPE && (s.SidebarResizeDragging()
 #if !MMD_ORIGINAL_PROFILE
                 || s.sidebarSizing.preparing
@@ -379,6 +393,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             }
             return DefWindowProcW(hwnd, msg, wParam, lParam);
         case WM_CANCELMODE: {
+            if (negative_frames::BoundDragActive(app)) negative_frames::CancelDrag(app);
 #if !MMD_ORIGINAL_PROFILE
             const auto serial = s.sidebarSizingSerial;
             const auto bottomSerial = s.bottomPanelSizingSerial;
@@ -509,17 +524,20 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                 const int r = ShowUiMessage(app, hwnd, UiMessage::QuitEnhanced,
                                             MB_OKCANCEL | MB_TOPMOST);
                 if (r == IDOK) {                                  // original: == 1
+                    if (!legacy_mmd_plugin::StopForClose(hwnd)) return 0;
                     runtime_log::BeginShutdown();
                     return DefWindowProcW(hwnd, msg, wParam, lParam);
                 }
             } else {
                 if (s.SceneModified() == 0) {                     // 658189
+                    if (!legacy_mmd_plugin::StopForClose(hwnd)) return 0;
                     runtime_log::BeginShutdown();
                     return DefWindowProcW(hwnd, msg, wParam, lParam);
                 }
                 const int r = ShowUiMessage(app, hwnd, UiMessage::QuitUnsaved,
                                             MB_OKCANCEL | MB_TOPMOST);
                 if (r == IDOK) {
+                    if (!legacy_mmd_plugin::StopForClose(hwnd)) return 0;
                     runtime_log::BeginShutdown();
                     return DefWindowProcW(hwnd, msg, wParam, lParam);
                 }
@@ -683,6 +701,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         // Reacquisition can occur during a nested dispatch of the old loss.
         if (GetCapture() == hwnd) return 0;
 #endif
+        if (negative_frames::BoundDragActive(app)) negative_frames::CancelDrag(app);
         // A child control, dialog or another window can take capture without
         // sending mouse-up here. Do not leave a timeline drag intercepting
         // subsequent moves or clearing the highlight of a registered key.

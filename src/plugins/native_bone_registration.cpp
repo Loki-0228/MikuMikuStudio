@@ -1,4 +1,5 @@
 #include "native_bone_registration.hpp"
+#include "native_key_move_source.hpp"
 #include "native_key_selection.hpp"
 #if !MMD_ORIGINAL_PROFILE
 #include "native_bone_evaluation.hpp"
@@ -25,6 +26,7 @@
 #include <cmath>
 #include <cstring>
 #include <map>
+#include <optional>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -104,7 +106,8 @@ struct RegistrationChange final : BoneKeyDeletion, std::enable_shared_from_this<
     bool publishMetadata = true;
     bool preserveKeyMarks = false;
     bool published = false;
-    bool deletionRecord = false;
+    bool deletionRecord = false,moving = false;
+    std::vector<unsigned char> moveMarks;
     unsigned char rulePhysicsMode = 0;
     void VisitRetainedModels(void* context,ModelDeletionOwnerVisitor visit) const override {
         visit(context,lifetime);
@@ -128,6 +131,10 @@ struct RegistrationChange final : BoneKeyDeletion, std::enable_shared_from_this<
         const auto& m = *mdl::Mdl(model);
         if (m.boneTable != bones || m.boneCount != count || !m.bonePhysicsState ||
             mdl::BoneKeyPoolIdentity(m.boneKeys) != poolIdentity) return false;
+        if(moving&&!published) {
+            if(mdl::BoneKeyCapacity(m.boneKeys)!=moveMarks.size())return false;
+            for(std::size_t i=0;i<moveMarks.size();++i)if(m.boneKeys[i].allocated!=moveMarks[i])return false;
+        }
         if(!tailCursors.empty()&&(m.boneKeyCursors!=tailCursorTable||m.boneTrackActive!=tailActiveTable||!ValidateTailCursorStorage(app,slot)))return false;
         for (std::size_t index = 0; index < displaySelectors.size(); ++index)
             if (bones[index].slotIndex != displaySelectors[index]) return false;
@@ -345,7 +352,7 @@ struct RegistrationChange final : BoneKeyDeletion, std::enable_shared_from_this<
             }
             for(unsigned index=0;index<parents.size();++index)if(parents[index])
                 bytes.Add(ModelDeletionOwnerPreparationBytes(app,index));
-            // Deletions never grow a pool; BoneKeyPoolGrowth still owns its
+            // Deletions and frame-only moves never grow a pool; the token owns its
             // cancellable visit snapshot and its small private token.
             const auto capacity=mdl::BoneKeyCapacity(m.boneKeys);
             for(const auto& patch:keys)if(patch.slot>=capacity)return MMS_E_STALE;
@@ -455,7 +462,7 @@ struct RegistrationChange final : BoneKeyDeletion, std::enable_shared_from_this<
                 candidate->currentTailCursors.push_back(tailCursorTable?tailCursorTable[entry.bone]:0);
                 candidate->currentTailActive.push_back(tailActiveTable?tailActiveTable[entry.bone]:0);
                 unsigned cursor=entry.bone;
-                if(published&&candidate->tailFrame!=tailInitialFrame){
+                if(!moving&&published&&candidate->tailFrame!=tailInitialFrame){
                     if((candidate->tailFrame<0&&!signedPreparation)||candidate->tailFrame>frame_limits::maximum)return MMS_E_NOT_READY;
                     const auto cursorFrame=unsigned((std::max)(candidate->tailFrame,0));
                     for(std::size_t hop=0;hop<candidate->growth->CandidateCapacity();++hop){
@@ -466,9 +473,9 @@ struct RegistrationChange final : BoneKeyDeletion, std::enable_shared_from_this<
                         if(key->frame>=cursorFrame||!key->next)break;
                         cursor=key->next;
                     }
-                }else if(!forward)cursor=entry.before;
+                }else if(!forward&&(!moving||candidate->tailFrame==tailInitialFrame))cursor=entry.before;
                 candidate->targetTailCursors.push_back(cursor);
-                candidate->targetTailActive.push_back(forward?1:entry.active);
+                candidate->targetTailActive.push_back(forward||(moving&&candidate->tailFrame!=tailInitialFrame)?1:entry.active);
             }
             if (!evaluationBones.empty()) {
                 struct Target { const RegistrationChange& change; bool forward; } target{*this, forward};
@@ -513,7 +520,7 @@ struct RegistrationChange final : BoneKeyDeletion, std::enable_shared_from_this<
         AddBytes(result, keyDependencies.capacity() * sizeof(unsigned)); AddBytes(result, rules.capacity() * sizeof(BoneRule));
         AddBytes(result,planningDependencies.capacity()*sizeof(mdl::BoneKey));
         AddBytes(result, evaluationBones.capacity() * sizeof(unsigned));
-        AddBytes(result,tailCursors.capacity()*sizeof(TailCursor));
+        AddBytes(result,tailCursors.capacity()*sizeof(TailCursor));AddBytes(result,moveMarks.capacity());
         AddBytes(result, pasteNames.capacity() * sizeof(std::array<char, 20>));
         AddBytes(result, displaySelectors.capacity() * sizeof(int));
         AddBytes(result, morphFlags.capacity() * sizeof(FlagPatch)); AddBytes(result, displayFlags.capacity() * sizeof(FlagPatch));
@@ -669,7 +676,7 @@ void DeletePlannedKeys(KeyPlan& plan, const std::vector<unsigned>& selected,
 using CurveRegistrations = std::map<unsigned, std::vector<int>>;
 using CurveFrameMaps = std::map<unsigned, std::vector<std::pair<int,int>>>;
 void ReconcilePlannedCurves(const KeyPlan& plan, RegistrationChange& change, std::set<unsigned>& affected,
-    const CurveRegistrations& registrations, const CurveFrameMaps* frameMaps = nullptr) {
+    const CurveRegistrations& registrations, const CurveFrameMaps* frameMaps = nullptr, bool frameOnlyMove = false) {
     struct Context { const KeyPlan& plan; const bone_scale::AuthoringState& scale; } context{plan,change.scaleAfter};
     bone_curve::NativeKeyView view;view.context=&context;view.capacity=plan.capacity;
     view.key=[](const void* pointer,std::uint32_t slot) noexcept ->const mdl::BoneKey* {
@@ -683,6 +690,9 @@ void ReconcilePlannedCurves(const KeyPlan& plan, RegistrationChange& change, std
         const auto& context=*static_cast<const Context*>(pointer);if(slot>=context.plan.capacity)return false;
         matrix=context.scale.Key(int(slot));curve=context.scale.KeyCurve(int(slot));return true;
     };
+    std::optional<KeyPlan> original;if(frameOnlyMove)original.emplace(plan.model);
+    Context originalContext{frameOnlyMove?*original:plan,change.scaleBefore};
+    auto sourceView=view;sourceView.context=&originalContext;
     auto targets=affected;for(const auto& entry:registrations)targets.insert(entry.first);
     const std::vector<int> none;
     const std::vector<std::pair<int,int>> emptyMap;
@@ -690,7 +700,10 @@ void ReconcilePlannedCurves(const KeyPlan& plan, RegistrationChange& change, std
         const auto registered=registrations.find(bone);
         const auto mapped=frameMaps?frameMaps->find(bone):CurveFrameMaps::const_iterator{};
         const auto* map=frameMaps?(mapped==frameMaps->end()?&emptyMap:&mapped->second):nullptr;
-        if(change.curveAfter->ReconcileTarget(int(bone),view,registered==registrations.end()?none:registered->second,map))affected.insert(bone);
+        if(frameOnlyMove) {
+            if(!map)throw std::invalid_argument("missing bone move frame map");
+            if(change.curveAfter->RetimeTarget(int(bone),sourceView,view,*map))affected.insert(bone);
+        } else if(change.curveAfter->ReconcileTarget(int(bone),view,registered==registrations.end()?none:registered->second,map))affected.insert(bone);
     }
 }
 CurveFrameMaps RetainedFrameMaps(const std::map<std::pair<unsigned,unsigned>,unsigned>& winners) {
@@ -699,7 +712,7 @@ CurveFrameMaps RetainedFrameMaps(const std::map<std::pair<unsigned,unsigned>,uns
     return result;
 }
 bool FinishKeyPlan(KeyPlan& plan, RegistrationChange& change, const KeyOwners& originalOwners,
-    const CurveRegistrations& registrations = {}, const CurveFrameMaps* frameMaps = nullptr) {
+    const CurveRegistrations& registrations = {}, const CurveFrameMaps* frameMaps = nullptr, bool frameOnlyMove = false) {
     const auto owners = ValidateOwners(plan);
     std::set<unsigned> affected;
     const auto affect = [&](const KeyOwners& source, unsigned index) {
@@ -718,7 +731,7 @@ bool FinishKeyPlan(KeyPlan& plan, RegistrationChange& change, const KeyOwners& o
         }
         if (std::memcmp(&patch.before, &patch.after, sizeof(mdl::BoneKey))) change.keys.push_back(patch);
     }
-    ReconcilePlannedCurves(plan,change,affected,registrations,frameMaps);
+    ReconcilePlannedCurves(plan,change,affected,registrations,frameMaps,frameOnlyMove);
     change.scaleChanged = !change.scaleBefore.Equals(change.scaleAfter);
     change.curvesChanged = !change.curveBefore->Equals(*change.curveAfter);
     change.keyDependencies.assign(plan.reads.begin(), plan.reads.end());
@@ -1383,6 +1396,61 @@ MmsResult PlanSignedBoneKeyDeletion(MMDApp& app, unsigned slot, bool automaticIn
         if (changed || change->display) out = std::move(change);
         return MMS_OK;
     });
+}
+static MmsResult PlanSignedBoneKeyMoveImpl(MMDApp& app,unsigned slot,int offset,std::shared_ptr<BoneKeyDeletion>& out,
+    std::shared_ptr<DisplayKeyDeletion> display,bool sourceOnly) noexcept {
+    return Boundary([&]()->MmsResult {
+        if(!ReadyForKeyPlan(app,slot))return MMS_E_NOT_READY;
+        const auto& model=*mdl::Mdl(app.ModelSlot(slot));
+        if(!sourceOnly&&!offset&&!display){out.reset();return MMS_OK;}
+        KeyPlan plan(model,true);const auto owners=ValidateOwners(plan);
+        CurveFrameMaps maps;bool moved=false;
+        for(std::size_t index=0;index<plan.capacity;++index) {
+            const auto& key=model.boneKeys[index];const auto owner=owners.find(unsigned(index));
+            if(owner==owners.end()) {if(key.frame||key.allocated)return MMS_E_ARGUMENT;continue;}
+            const auto frame=std::int64_t(key.frame)+(index>=model.boneCount&&key.allocated?std::int64_t(offset):0);
+            if(frame<0||frame>frame_limits::maximum||(index>=model.boneCount&&!frame))return MMS_E_ARGUMENT;
+            maps[owner->second].push_back({int(key.frame),int(frame)});
+            if(frame!=key.frame){plan.Write(unsigned(index)).frame=unsigned(frame);moved=true;}
+        }
+        if(!sourceOnly&&!moved&&!display){out.reset();return MMS_OK;}
+        for(auto& entry:maps)std::sort(entry.second.begin(),entry.second.end());
+        auto change=NewKeyChange(app,slot);change->moving=change->deletionRecord=change->preserveKeyMarks=true;
+        change->publishMetadata=false;change->moveMarks.reserve(plan.capacity);
+        for(std::size_t index=0;index<plan.capacity;++index)change->moveMarks.push_back(model.boneKeys[index].allocated);
+        FinishKeyPlan(plan,*change,owners,{},&maps,true);AttachDisplay(*change,std::move(display));
+        CaptureRules(*change,std::set<unsigned>(change->evaluationBones.begin(),change->evaluationBones.end()));
+        // Keep stationary rows as read/write-equal patches so history replay
+        // verifies the complete map, while preserving contemporary selection.
+        change->keys.clear();change->keys.reserve(owners.size());
+        for(const auto& owner:owners)change->keys.push_back({owner.first,model.boneKeys[owner.first],plan.Read(owner.first),true});
+        if(model.boneKeyCursors||model.boneTrackActive) {
+            if(!ValidateTailCursorStorage(app,slot))return MMS_E_ARGUMENT;
+            change->tailCursorTable=model.boneKeyCursors;change->tailActiveTable=model.boneTrackActive;
+            change->tailInitialFrame=app.CurrentFrame();
+            for(auto bone:change->evaluationBones) {
+                const auto cursor=model.boneKeyCursors?model.boneKeyCursors[bone]:bone;
+                // Fresh imports zero every cursor while playback is inactive.
+                // Inactive cursors are opaque saved state; the playback walker
+                // never dereferences them. Preserve them for undo, and validate
+                // track ownership only when the cursor can actually be consumed.
+                if(model.boneKeyCursors&&(!model.boneTrackActive||model.boneTrackActive[bone])) {
+                    const auto found=owners.find(cursor);
+                    if(found==owners.end()||found->second!=bone)return MMS_E_ARGUMENT;
+                }
+                change->tailCursors.push_back({bone,cursor,static_cast<unsigned char>(model.boneTrackActive?model.boneTrackActive[bone]:0)});
+            }
+        }
+        out=std::move(change);return MMS_OK;
+    });
+}
+MmsResult PlanSignedBoneKeyMove(MMDApp& app,unsigned slot,int offset,std::shared_ptr<BoneKeyDeletion>& out,
+    std::shared_ptr<DisplayKeyDeletion> display) noexcept {
+    return PlanSignedBoneKeyMoveImpl(app,slot,offset,out,std::move(display),false);
+}
+MmsResult key_move_source::Bone(MMDApp& app,unsigned slot,std::shared_ptr<BoneKeyDeletion>& out,
+    std::shared_ptr<DisplayKeyDeletion> display) noexcept {
+    out.reset();return PlanSignedBoneKeyMoveImpl(app,slot,0,out,std::move(display),true);
 }
 MmsResult PlanBoneRangeScale(MMDApp& app, unsigned slot, const BoneRangeScaleOptions& options,
     std::shared_ptr<HistoryChange>& out, RangeScaleResult* aggregate,

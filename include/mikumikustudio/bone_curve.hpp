@@ -161,6 +161,15 @@ public:
     bool ReconcileTarget(int bone, const NativeKeyView&,
         const std::vector<int>& explicitlyRegisteredFrames = {},
         const std::vector<std::pair<int,int>>* frameMap = nullptr);
+    // Frame-only retiming against complete source/target native mirrors. The
+    // map covers every native row, keeps zero and is strictly increasing.
+    // Authored-only rows stay fixed and participate in collision validation;
+    // sparse lanes, full Euler turns and normalized interval shapes survive.
+    // Source reconciliation and all allocations are private; failure preserves
+    // this snapshot. Native payloads, slots, scale and controls must not change.
+    bool RetimeTarget(int bone, const NativeKeyView& source, const NativeKeyView& target,
+        const std::vector<std::pair<int,int>>& frameMap);
+
     // Samples this private snapshot without reading or pruning live state.
     // Only a matching target native-track hash enables the free curve. The
     // incoming scale supplies the native track's matrix basis; matching
