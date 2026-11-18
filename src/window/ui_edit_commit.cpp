@@ -158,7 +158,7 @@ thread_local std::optional<BoneReadoutDraft> boneReadoutDraft;
 void BeginBoneReadoutDraft(MMDApp& app, HWND field, int id) {
     const HWND owner = app.FloatingWindow() ? app.FloatingWindow() : app.MainWindow();
     if (!IsBoneReadout(id) || app.CameraMode() || GetDlgItem(owner, id) != field) return;
-    auto* model = app.SelectedModel();
+    auto* model = app.SelectedModelSlot() < kModelSlotCount ? app.SelectedModel() : nullptr;
     BoneReadoutDraft draft{&app, field, owner, app.SceneGeneration(), app.CurrentFrame(),
         app.SelectedModelSlot(), model};
     if (model) {
@@ -453,6 +453,7 @@ void CommitEditControlTail(MMDApp* app, HWND edit) {  // was Sub44BEF0
     const bool cameraMode = app->CameraMode() != 0;
     if (!cameraMode && edit && IsBoneReadout(GetDlgCtrlID(edit)) &&
         GetParent(edit) == base) {
+        if (app->SelectedModelSlot() >= kModelSlotCount) return;
         const auto* model = app->SelectedModel();
         const auto* native = model ? mdl::Mdl(model) : nullptr;
         if (!native || !native->boneTable || !native->bonePhysicsState ||

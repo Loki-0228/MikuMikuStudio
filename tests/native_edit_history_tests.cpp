@@ -760,6 +760,12 @@ int main(int argc,char** argv){
         run("ObjectRetention",ObjectRetention);
         std::printf("PASS scene resource history: %u checks\n",checks);return 0;
     }
+    if(argc==2&&!std::strcmp(argv[1],"--history-command-only")) {
+        run("BoundHistoryButtonChecks",BoundHistoryButtonChecks);
+        run("BoundHistoryKeyboardChecks",BoundHistoryKeyboardChecks);
+        run("BoundHistoryRejectionChecks",BoundHistoryRejectionChecks);
+        std::printf("PASS native history commands: %u checks\n",checks);return 0;
+    }
     if(argc==2&&!std::strcmp(argv[1],"--camera-follow-only")) {
         run("NativeCameraFollowChecks",NativeCameraFollowChecks);
         std::printf("PASS native camera follow: %u checks\n",checks);return 0;
