@@ -20,7 +20,9 @@ class ProjectSaveRecoveryError final : public std::runtime_error {
 public:
     using std::runtime_error::runtime_error;
 };
-PluginProject ReadPluginProject(const fs::path& target);
+// Opening the PMM may ignore an unrelated sidecar without changing either file.
+// The returned mainHash still guards against a concurrent PMM replacement.
+PluginProject ReadPluginProject(const fs::path& target, bool ignoreMismatchedSidecar = false);
 // stagedMain is a complete, closed PMM in the target directory. This function
 // does not delete it. step is a fault-injection hook used only by tests.
 void PublishProjectPair(const fs::path& target, const fs::path& stagedMain,

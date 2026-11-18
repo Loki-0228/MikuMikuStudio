@@ -391,10 +391,16 @@ int main() {
         before.Same(); CloseHandle(locked); Released(v2);
     }
 #if !MMD_ORIGINAL_PROFILE
-    std::puts("STAGE plugin pair refusal and canceled prepared identity");
-    const auto badPair = root / L"不匹配的扩展.pmm";
+    std::puts("STAGE mismatched plugin data and canceled prepared identity");
+    const auto badPair = root / L"不匹配的扩展.pmm", badPairV1 = root / L"不匹配的扩展一.pmm";
     Pair(badPair, Header(), "test.wrong-pair"); Write(badPair, Header() + "changed after sidecar publication");
-    { const Identity before; Check(!LoadSceneFile(badPair.c_str()), "mismatched PMM and sidecar are refused before replacement"); before.Same(); Released(badPair); }
+    Pair(badPairV1, Header("0001"), "test.wrong-pair-v1"); Write(badPairV1, Header("0001") + "changed after sidecar publication");
+    {
+        const Identity before; const auto oldLoads = nativeLoads;
+        Check(!LoadSceneFile(badPair.c_str()), "a mismatched sidecar still permits the native loader to decide acceptance");
+        Check(nativeLoads == oldLoads + 1, "a mismatched sidecar reaches native PMM loading");
+        before.Same(); Released(badPair);
+    }
     {
         const Identity before;
         Check(plugins::PrepareProjectLoad(app, v2.c_str()), "prepare a paired candidate without accepting it");
@@ -476,6 +482,32 @@ int main() {
     Check(!std::wcscmp(app->DirUser(), directory), "successful Open menu updates its remembered directory");
 #if !MMD_ORIGINAL_PROFILE
     Check(history->UndoCount() == 0 && history->RedoCount() == 0, "accepted replacement clears the former scene journal");
+    std::puts("STAGE open native PMM without mismatched plugin data");
+    for (const auto& candidate : {badPair, badPairV1}) {
+        const auto mainBefore = Bytes(candidate), sideBefore = Bytes(plugins::PluginSidecar(candidate));
+        const auto unrelated = plugins::DecodeProject(sideBefore);
+        for (unsigned entry = 0; entry != 3; ++entry) {
+            const auto oldLoads = nativeLoads, oldMessages = messages;
+            const auto generation = app->SceneGeneration();
+            openFrom(entry, candidate);
+            Check(nativeLoads == oldLoads + 1 && messages == oldMessages &&
+                app->SceneGeneration() == generation + 1 && !std::wcscmp(app->EnvFileName(), candidate.c_str()) &&
+                app->SceneModified() == 0, "Open, Drop and Recent accept an unmatched PMM without a plugin error dialog");
+            const auto copy = root / (candidate.stem().native() + L"-copy-" + std::to_wstring(entry) + L".pmm");
+            const auto stage = fs::path(copy.native() + L".stage");
+            Write(stage, Header());
+            plugins::ProjectSave capture(app);
+            Check(capture.Publish(stage.c_str(), copy.c_str(), true), "an unmatched PMM can save a new paired copy");
+            const auto loaded = plugins::ReadPluginProject(copy);
+            Check(loaded.records.empty() && loaded.projectId != unrelated.projectId &&
+                loaded.mainHash == plugins::FileHash(copy), "unmatched plugin records and the previous project's records are not adopted");
+            fs::remove(stage); Released(candidate);
+        }
+        Check(Bytes(candidate) == mainBefore && Bytes(plugins::PluginSidecar(candidate)) == sideBefore,
+            "opening an unmatched pair preserves both source files byte-for-byte");
+    }
+    Check(LoadSceneFile(v2.c_str()), "matching plugin data still loads after unmatched PMMs");
+    expectedProject = plugins::ReadPluginProject(v2); CheckPluginIdentity();
 #endif
     nativeMode = NativeMode::CancelAfterBoundary;
     Check(!LoadSceneFile(v1.c_str()), "destructive cancellation reports failure");

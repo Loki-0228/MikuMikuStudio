@@ -949,7 +949,7 @@ bool PrepareProjectLoad(MMDApp* app, const wchar_t* path) {
     bool mainOpenFailed = false;
     DWORD mainOpenError = ERROR_SUCCESS;
     try {
-        auto data=ReadPluginProject(fs::absolute(path));
+        auto data=ReadPluginProject(fs::absolute(path),true);
         loadingMain=CreateFileW(path,GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);
         if(loadingMain==INVALID_HANDLE_VALUE){
             mainOpenError=GetLastError();

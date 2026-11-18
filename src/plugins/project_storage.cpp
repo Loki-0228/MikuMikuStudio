@@ -1,6 +1,7 @@
 #include "project_storage.hpp"
 #include "mikumikustudio/build_profile.hpp"
 #include "mikumikustudio/plugin_storage.hpp"
+#include "mikumikustudio/runtime_log.hpp"
 #include "../io/project_recovery_journal.hpp"
 #include "json.hpp"
 #include "scene_digest.hpp"
@@ -858,16 +859,23 @@ void RecoverProjectPair(const fs::path& target){
     Lock lock(target);
     Recover(target);
 }
-PluginProject ReadPluginProject(const fs::path& target){
+PluginProject ReadPluginProject(const fs::path& target,bool ignoreMismatchedSidecar){
     // Opening an intact project must also work from a read-only directory.
-    // Hash validation rejects a pair observed during a concurrent replacement.
     try {
         RecoverProjectPair(target);
     } catch (const std::exception& error) {
         throw ProjectSaveRecoveryError(error.what());
     }
     if(!fs::exists(PluginSidecar(target))){PluginProject p;p.projectId=StorageId();return p;}
-    auto p=DecodeProject(ReadFile(PluginSidecar(target),kMaxSidecar));if(FileHash(target)!=p.mainHash)throw std::runtime_error("PMM and plugin sidecar hashes differ; explicit association required");return p;
+    auto p=DecodeProject(ReadFile(PluginSidecar(target),kMaxSidecar));
+    const auto mainHash=FileHash(target);
+    if(mainHash!=p.mainHash){
+        if(!ignoreMismatchedSidecar)
+            throw std::runtime_error("PMM and plugin sidecar hashes differ; explicit association required");
+        runtime_log::Write("PROJECT plugin sidecar hash mismatch; opening PMM without plugin data");
+        p={};p.projectId=StorageId();p.mainHash=mainHash;
+    }
+    return p;
 }
 
 BackupRemoval DeletePluginBackup(const fs::path& target, bool (*isOwned)(const fs::path&),

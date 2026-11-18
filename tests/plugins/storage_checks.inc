@@ -312,6 +312,10 @@ static void StorageChecks(const fs::path& root){
     CHECK(!fs::exists(rollbackJournal));
     const auto sideBefore=ReadFile(PluginSidecar(target),96*1024*1024);Write(target,"external replacement");
     CHECK(Throws([&]{ReadPluginProject(target);}));CHECK(Throws([&]{PublishProjectPair(target,stage,project,false);}));CHECK(ReadFile(PluginSidecar(target),96*1024*1024)==sideBefore);
+    const auto unpaired=ReadPluginProject(target,true);
+    CHECK(unpaired.records.empty() && unpaired.saveId.empty() && unpaired.projectId.size()==32 &&
+        unpaired.projectId!=project.projectId && unpaired.mainHash==FileHash(target));
+    CHECK(ReadFile(target)=="external replacement" && ReadFile(PluginSidecar(target),96*1024*1024)==sideBefore);
     VersionStorageChecks(root);
     frozen_storage_checks::Run(root);
     std::cout<<"storage and paired-save recovery PASS\n";
