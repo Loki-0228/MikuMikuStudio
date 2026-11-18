@@ -249,9 +249,8 @@ void PanSelectedCameraKey(MMDApp* app, int dx, int dy) {
 // One shared hold timer (x86 0x9E650 = state.keyRepeatTimer) accumulates the frame
 // delta (0xA06BC = state.deltaTime) for whichever arrow is held; a press
 // re-arms it to zero and a fire does NOT re-arm it, so after the 0.4 s
-// threshold the action repeats every frame until release.  RIGHT's repeat
-// also drops the view lock (0xA442C) before re-stepping; the release edge
-// restores it.
+// threshold the action repeats every frame until release. The original pump
+// also toggles its view lock (0xA442C) during RIGHT repeats.
 // ---------------------------------------------------------------------------
 void ConsumeArrowKeyNavigation(MMDApp* app) {
     auto& state = app->state;
@@ -283,12 +282,18 @@ void ConsumeArrowKeyNavigation(MMDApp* app) {
     }
     if (state.rightKeyState == 3 && !ctrl) {                    // 0x472884
         if (repeatDue()) {
+#if MMD_ORIGINAL_PROFILE
             state.windowLayoutReady = 0;                        // 0xA442C
+#endif
+            // The full editor's coordinator needs layout readiness to poll
+            // the next repeat and the eventual release.
             StepFrame(app, true);     // timer deliberately not re-armed
         }
     }
+#if MMD_ORIGINAL_PROFILE
     if (state.rightKeyState == 2)                               // 0x4728CF
         state.windowLayoutReady = 1;
+#endif
 
     // ---- LEFT (x86 0x4728DC): previous frame / Ctrl = previous keyframe -
     if (state.leftKeyState == 1) {                              // 0x1C/0x20

@@ -1,3 +1,5 @@
+#include "mikumikustudio/keyboard_input.hpp"
+
 namespace scheduler_checks {
 bool available=true;
 bool rejectRender=false;
@@ -15,6 +17,47 @@ void Paint(MMDApp* app,const RECT& area) {
     SendMessageW(app->MainWindow(),WM_PAINT,0,0);
     previewDC=nullptr;forcedPaintRect=nullptr;ReleaseDC(app->MainWindow(),dc);
 }
+
+HWND WINAPI TimelineForeground() { return g_Block->MainWindow(); }
+
+void CheckFrameKeyRepeat(MMDApp* app) {
+    const HWND owner = app->MainWindow();
+    const HWND previousFocus = GetFocus();
+    SetFocus(owner);
+    Check(GetFocus() == owner, "the main timeline owns keyboard focus");
+    decltype(&GetForegroundWindow) realForeground = nullptr;
+    Hook(&GetForegroundWindow, &TimelineForeground, &realForeground);
+    unsigned char keys[256]{};
+    SetPolledKeyStateForTests(keys);
+    Tick(app);
+
+    const int start = app->CurrentFrame();
+    keys[VK_RIGHT] = 0x80;
+    SetPolledKeyStateForTests(keys);
+    Tick(app);
+    Check(app->CurrentFrame() == start + 1, "Right press advances one frame immediately");
+    const auto deadline = GetTickCount64() + 1200;
+    while (app->CurrentFrame() < start + 4 && app->WindowLayoutReady() && GetTickCount64() < deadline)
+        Tick(app);
+    Check(app->WindowLayoutReady(), "holding Right keeps the coordinator available after the first repeat");
+    Check(app->CurrentFrame() >= start + 4, "holding Right advances through multiple repeats without keyboard messages");
+
+    keys[VK_RIGHT] = 0;
+    SetPolledKeyStateForTests(keys);
+    const int released = app->CurrentFrame();
+    for (int i = 0; i < 4; ++i) Tick(app);
+    Check(app->CurrentFrame() == released, "releasing Right stops the repeats");
+    keys[VK_LEFT] = 0x80;
+    SetPolledKeyStateForTests(keys);
+    Tick(app);
+    Check(app->CurrentFrame() == released - 1, "Left still moves back exactly one frame on press");
+    ClearPolledKeyStateForTests();
+    Check(MH_DisableHook(&GetForegroundWindow) == MH_OK &&
+          MH_RemoveHook(&GetForegroundWindow) == MH_OK, "restore the foreground query");
+    SetFocus(previousFocus);
+    std::puts("PASS timeline arrow hold and release through the production coordinator");
+}
+
 void Run(MMDApp* app) {
     Hook(&IsWindowVisible,&Visible,&realVisible);
     Hook(&RenderFrameSceneForOutput,&OutputRender,&realOutputRender);
@@ -117,6 +160,7 @@ void Run(MMDApp* app) {
     Check(app->PlaybackCursorSeconds()>0 && Count(ui_metrics::Scene)>before,"unified clock advances playback and renders while no window messages arrive");
     Check(!(body.getWorldTransform()==transform),"playback still advances the dynamic rigid body");
     app->PlaybackActive()=0;StopPlayback(app);world->removeRigidBody(&body);
+    CheckFrameKeyRepeat(app);
     std::printf("METRICS paint=%llu scene=%llu effectBegin=%llu reset=%llu present=%llu\n",
         Count(ui_metrics::Paint),Count(ui_metrics::Scene),Count(ui_metrics::EffectBegin),Count(ui_metrics::Reset),Count(ui_metrics::Present));
     updates::Shutdown(app);available=false;
