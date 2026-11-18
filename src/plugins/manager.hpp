@@ -105,6 +105,7 @@ public:
     StorageStore& Storage();
     RenderService& Render();
     bool HasDx12ViewportPass() const noexcept;
+    void SetDx12ViewportProjectChanged(std::function<bool()> callback);
     MmsResult RecordDx12ViewportPass(const MmsDx12ViewportFrameV1&) noexcept;
     void RetireDx12Viewport(uint64_t) noexcept;
     bool InCallback() const;

@@ -23,6 +23,7 @@
 #include "mikumikustudio/deformed_mesh_capture.hpp"
 #include "mikumikustudio/mesh_bake_cache.hpp"
 #include "mikumikustudio/transparent_capture.hpp"
+#include "mikumikustudio/text_encoding.hpp"
 #include <d3d12.h>
 #include <d3d12sdklayers.h>
 #include <dxgi1_6.h>
@@ -134,10 +135,30 @@ struct Native {
         unsigned first,count,textureSlot;bool alpha,edge,twoSided,additive;
         float materialAmbient[4],emissive[4],specular[4],toonColor[4];unsigned sphereMode;
         bool castsShadow, receivesShadow, shadowTwoSided;
+        ID3D12Resource* diffuseTexture; bool diffuseAlpha;
+        unsigned modelSlot, materialIndex;
     };
     GpuModelInput packed,one;
     std::vector<unsigned> indices;
     std::vector<Draw> draws;
+    std::vector<MmsDx12ViewportMaterialV1> viewportMaterials;
+    std::vector<MmsDx12ViewportMaterialIdentityV1> viewportMaterialIdentities;
+    std::map<std::pair<unsigned, unsigned>, std::wstring> viewportMaterialNames;
+    struct ViewportScene {
+        uint64_t revision = 0;
+        uint64_t geometry = 0;
+        int timelineFrame = 0;
+        unsigned width = 0, height = 0;
+        bool sorting = false;
+        std::array<float, 22> cameraAndLight{};
+        std::vector<gpu::Bone> bones;
+        std::vector<unsigned> indices;
+        std::vector<MmsDx12ViewportMaterialV1> materials;
+        unsigned consecutivePoseChanges = 0;
+        bool valid = false;
+    } viewportScene;
+    bool simulatedGeometry = false;
+    bool viewportNeedsFrame = false;
     std::vector<unsigned char*> modelIdentity;
     std::vector<std::uint64_t> geometryStamp;
     std::uint64_t geometryRevision=0;
@@ -467,13 +488,16 @@ struct Native {
             D3D12_TEXTURE_COPY_LOCATION src{};src.pResource=upload.Get();src.Type=D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;src.PlacedFootprint=footprints[level];
             frame.list->CopyTextureRegion(&dst,0,0,0,&src,nullptr);
         }
-        auto barrier=Barrier(t.gpu.Get(),D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);frame.list->ResourceBarrier(1,&barrier);
+        auto barrier=Barrier(t.gpu.Get(),D3D12_RESOURCE_STATE_COPY_DEST,
+            D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        frame.list->ResourceBarrier(1,&barrier);
         frame.uploads.push_back(upload);return textures.emplace(source,std::move(t)).first->second.gpu.Get();
     }
-    void Descriptor(IDirect3DTexture9* texture,Frame& f,unsigned slot) {
+    ID3D12Resource* Descriptor(IDirect3DTexture9* texture,Frame& f,unsigned slot) {
         auto* r=TextureResource(texture,f);D3D12_SHADER_RESOURCE_VIEW_DESC d{};d.Format=r->GetDesc().Format;
         d.ViewDimension=D3D12_SRV_DIMENSION_TEXTURE2D;d.Shader4ComponentMapping=D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;d.Texture2D.MipLevels=r->GetDesc().MipLevels;
         auto handle=srvs->GetCPUDescriptorHandleForHeapStart();handle.ptr+=size_t(slot)*srvStep;Device()->CreateShaderResourceView(r,&d,handle);
+        return texture ? r : nullptr;
     }
     void Gather(MMDApp* app,const float world[16],Frame& f,unsigned frameSlot) {
         packed.bones.clear();packed.materials.clear();indices.clear();draws.clear();
@@ -491,9 +515,10 @@ struct Native {
             for(std::uint32_t j=0;j<m.morphCount;++j){std::uint32_t bits;memcpy(&bits,&mdl::Morphs(model)[j].value,4);stamp.push_back(bits);}
         }
         const bool geometry=simulated||stamp!=geometryStamp||!geometryRevision;
+        simulatedGeometry=simulated;
         if(geometry){geometryStamp=std::move(stamp);++geometryRevision;packed.vertices.clear();}
         packed.parameters.geometryRevision=geometryRevision;
-        if(identity!=modelIdentity){WaitAll();aaSamples=0;textures.clear();modelIdentity=std::move(identity);}
+        if(identity!=modelIdentity){WaitAll();aaSamples=0;textures.clear();viewportMaterialNames.clear();modelIdentity=std::move(identity);}
         unsigned vertexBase=0;
         const bool drawOutlines = (app->PlaybackActive() || app->UsesViewportTool()) &&
                                   !app->WireframeRenderingEnabled();
@@ -513,8 +538,9 @@ struct Native {
                 if(count>m.indexCount-consumed||count%3)throw std::runtime_error("Native invalid material index span");
                 if(draws.size()>=10000)throw std::runtime_error("Native material capacity exceeded");
                 Draw draw{};draw.first=first+consumed;draw.count=count;draw.textureSlot=frameSlot*30000+unsigned(draws.size())*3;
+                draw.modelSlot=unsigned(slot);draw.materialIndex=i;
                 draw.alpha=mat.diffuse[3]<1||m.displayState!=0||m.postLoadFlag2!=0;bool alpha=false;
-                auto* tex=FindTexture(app,mat.texturePath,&alpha);draw.alpha|=alpha;alpha=false;
+                auto* tex=FindTexture(app,mat.texturePath,&alpha);draw.alpha|=alpha;draw.diffuseAlpha=alpha;alpha=false;
                 auto* sphere=FindTexture(app,mat.spherePath,&alpha);
                 draw.sphereMode=pmx?mat.sphereMode:(!sphere?0:wcsstr(mat.spherePath,L".spa")?2:1);
                 if(!sphere)draw.sphereMode=0;
@@ -526,7 +552,8 @@ struct Native {
                 if(mat.toonPath[0])toon=FindTexture(app,mat.toonPath);
                 else if(mat.toonReference<10)toon=app->ToonTexture(mat.toonReference+1);
 #endif
-                Descriptor(tex,f,draw.textureSlot);Descriptor(sphere,f,draw.textureSlot+1);Descriptor(toon,f,draw.textureSlot+2);
+                draw.diffuseTexture=Descriptor(tex,f,draw.textureSlot);
+                Descriptor(sphere,f,draw.textureSlot+1);Descriptor(toon,f,draw.textureSlot+2);
                 std::copy_n(mat.diffuseMirror, 3, draw.materialAmbient);
                 draw.materialAmbient[3] = m.displayState ? .5f : mat.diffuse[3];
                 std::copy_n(mat.ambient, 3, draw.emissive);
@@ -547,6 +574,44 @@ struct Native {
                 draws.push_back(draw);consumed+=count;}
             break;
         }
+    }
+    uint64_t ViewportSceneRevision(const MmsDx12ViewportFrameV1_3& viewport, int timelineFrame,
+                                  bool sorting, bool playback) {
+        const auto& frame = viewport.lighting.geometry.base;
+        auto& state = viewportScene;
+        if (playback || simulatedGeometry || !frame.vertices) {
+            state.valid = false;
+            state.consecutivePoseChanges = 0;
+            return 0;
+        }
+        std::array<float, 22> cameraAndLight{};
+        std::copy_n(viewport.unjitteredWorldViewProjection, 16, cameraAndLight.begin());
+        std::copy_n(frame.lightDirection, 3, cameraAndLight.begin() + 16);
+        std::copy_n(viewport.lighting.lightColor, 3, cameraAndLight.begin() + 19);
+        const auto sameRecords = [](const auto& left, const auto& right) {
+            return left.size() == right.size() && (left.empty() ||
+                std::memcmp(left.data(), right.data(), left.size() * sizeof(left.front())) == 0);
+        };
+        const bool poseChanged = !sameRecords(state.bones, packed.bones);
+        state.consecutivePoseChanges = state.valid && poseChanged
+            ? std::min(2u, state.consecutivePoseChanges + 1) : 0;
+        if (!state.valid || state.geometry != geometryRevision || state.timelineFrame != timelineFrame ||
+            state.width != frame.width || state.height != frame.height || state.sorting != sorting ||
+            state.cameraAndLight != cameraAndLight || state.indices != indices ||
+            poseChanged || !sameRecords(state.materials, viewportMaterials)) {
+            state.geometry = geometryRevision;
+            state.timelineFrame = timelineFrame;
+            state.width = frame.width;
+            state.height = frame.height;
+            state.sorting = sorting;
+            state.cameraAndLight = cameraAndLight;
+            state.bones = packed.bones;
+            state.indices = indices;
+            state.materials = viewportMaterials;
+            ++state.revision;
+            state.valid = true;
+        }
+        return state.revision;
     }
     void OpenList(Frame& frame, ComPtr<ID3D12GraphicsCommandList>& list) {
         if (!list) {
@@ -748,12 +813,17 @@ struct Native {
         ID3D12CommandList* lists[3] = {f.list.Get()};
         UINT listCount = 1;
         auto* present = f.list.Get();
+        viewportNeedsFrame = false;
         if (plugins::HasDx12ViewportPass()) {
             auto* pluginDepth=ResolvePluginDepth(f,slot);
             Check12(f.list->Close(), "native scene close");
             OpenList(f, f.effectList);
-            MmsDx12ViewportFrameV1 frame{};
-            frame.h = {sizeof(frame), 1, 0};
+            MmsDx12ViewportFrameV1_4 projectViewport{};
+            auto& viewport = projectViewport.accumulation;
+            auto& lighting = viewport.lighting;
+            auto& extended = lighting.geometry;
+            auto& frame = extended.base;
+            frame.h = {sizeof(projectViewport), 1, MMS_DX12_VIEWPORT_PROJECT_PREVIEW_MINOR};
             frame.deviceGeneration = generation;
             frame.slot = slot; frame.width = width; frame.height = height;
             frame.device = Device(); frame.commands = f.effectList.Get();
@@ -763,22 +833,61 @@ struct Native {
                 frame.indices = f.indices.Get();
                 frame.vertexCount = ticket.count; frame.vertexStride = sizeof(gpu::Output);
                 frame.indexCount = static_cast<uint32_t>(indices.size());
+                viewportMaterials.clear();
+                viewportMaterialIdentities.clear();
+                viewportMaterials.reserve(draws.size());
+                viewportMaterialIdentities.reserve(draws.size());
+                for (const auto& draw : draws) {
+                    if (!draw.count) continue;
+                    MmsDx12ViewportMaterialV1 material{};
+                    material.firstIndex = draw.first;
+                    material.indexCount = draw.count;
+                    material.flags = draw.diffuseAlpha ? MMS_DX12_VIEWPORT_MATERIAL_ALPHA : 0u;
+                    std::copy_n(draw.materialAmbient, 4, material.diffuse);
+                    material.diffuseTexture = draw.diffuseTexture;
+                    viewportMaterials.push_back(material);
+                    const auto& model = *mdl::Mdl(app->ModelSlot(draw.modelSlot));
+                    const auto key = std::make_pair(draw.modelSlot, draw.materialIndex);
+                    auto name = viewportMaterialNames.find(key);
+                    if (name == viewportMaterialNames.end())
+                        name = viewportMaterialNames.emplace(key, text_encoding::MaterialName(model, draw.materialIndex, false)).first;
+                    viewportMaterialIdentities.push_back({model.path, name->second.c_str(), draw.modelSlot, draw.materialIndex});
+                }
+                extended.materials = viewportMaterials.data();
+                extended.materialCount = static_cast<uint32_t>(viewportMaterials.size());
+                projectViewport.materialIdentities = viewportMaterialIdentities.data();
+                extended.normalOffset = offsetof(gpu::Output, normal);
+                extended.uvOffset = offsetof(gpu::Output, uv);
             }
             memcpy(frame.worldViewProjection, &wvp, sizeof(frame.worldViewProjection));
             memcpy(frame.lightDirection, app->LightDirection(), sizeof(frame.lightDirection));
+            std::copy_n(&app->SceneLight().Ambient.r, 3, lighting.lightColor);
             frame.projectPath = app->EnvFileName();
             frame.lifetime = &f; frame.retain = Frame::Retain;
+            std::memcpy(viewport.unjitteredWorldViewProjection, &motionWvp, sizeof(motionWvp));
+            viewport.sceneRevision = ViewportSceneRevision(viewport, app->CurrentFrame(), sorting,
+                                                           app->PlaybackActive() || captureEnabled);
+            uint32_t requestNextFrame = 0;
+            viewport.requestNextFrame = &requestNextFrame;
             pluginUsed = true;
             const auto result = plugins::RecordDx12ViewportPass(frame);
             const auto closed = f.effectList->Close();
-            if (result == MMS_OK && SUCCEEDED(closed)) lists[listCount++] = f.effectList.Get();
-            else if (FAILED(closed)) {
+            if (result == MMS_OK && SUCCEEDED(closed)) {
+                lists[listCount++] = f.effectList.Get();
+                viewportNeedsFrame = viewport.sceneRevision != 0 && requestNextFrame != 0 &&
+                    viewportScene.consecutivePoseChanges < 2;
+            } else {
+                viewportScene.valid = false;
+            }
+            if (FAILED(closed)) {
                 runtime_log::Write("DX12 viewport pass discarded: command list close hr=0x%08lX", closed);
                 f.effectList.Reset();
             }
             OpenList(f, f.presentList);
             present = f.presentList.Get();
             lists[listCount++] = present;
+        } else {
+            viewportScene.valid = false;
         }
         AaFinish(present,slot);
         DrawHud(present,f,slot);
@@ -894,6 +1003,9 @@ bool D3D12NativeNeedsFrame() {
     return !native || (native->aaEnabled && Native::AaTemporalMode(native->aaAlgorithm) &&
         native->aaSamples<(native->aaAlgorithm==antialias::Algorithm::Taa?8u:2u));
 }
+bool D3D12ViewportPassNeedsFrame() {
+    return native && native->viewportNeedsFrame && plugins::HasDx12ViewportPass();
+}
 bool RenderD3D12Native(MMDApp* app,const float world[16]) {
     if(!enabled || !FrameViewportRenderable(app))return false;
     try {
@@ -924,6 +1036,7 @@ void EnableD3D12Native(bool enabled,bool) {
 bool RenderD3D12Native(MMDApp*,const float[16]) {return false;}
 bool D3D12NativeEligible(MMDApp*) {return false;}
 bool D3D12NativeNeedsFrame() {return false;}
+bool D3D12ViewportPassNeedsFrame() {return false;}
 void ShutdownD3D12Native() {}
 bool ValidateD3D12Native(const wchar_t*) {return false;}
 const char* D3D12NativeStatus() {return status;}

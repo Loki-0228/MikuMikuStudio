@@ -4,7 +4,7 @@
 
 不可变 CPU 像素使用独立的 [`mms.render.image` 1.0](render-image.md)。该服务的图像和映射租约独立于设备；本页的设备资源登记与回调规则保持不变。
 
-DX12 主视口命令录制使用独立的 [`mms.render.dx12.viewport` 1.0](dx12-viewport.md)。
+DX12 主视口命令录制使用独立的 [`mms.render.dx12.viewport`](dx12-viewport.md)。1.1 提供材质和顶点属性，1.2 提供实时灯光 RGB，1.3 支持静止场景的逐帧累积。
 
 ## 查询
 

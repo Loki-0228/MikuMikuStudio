@@ -29,6 +29,7 @@
 #include "mikumikustudio/runtime_log.hpp"
 #include "mikumikustudio/build_profile.hpp"
 #include "mikumikustudio/ui_message.hpp"
+#include "mikumikustudio/update_coordinator.hpp"
 #include "../window/ui_control_layout.hpp"
 #include <ShlObj.h>
 #include <d3d9.h>
@@ -417,6 +418,12 @@ static void InitializeRuntime(MMDApp* app, bool migrationTest) {
         manager = std::make_unique<Manager>(data, LogMessage, [window = app->MainWindow()] { PostMessageW(window, kRefresh, 0, 0); },
             false, CreateSceneStore(app), true, CreateEvaluationStore(app), system_settings::Path());
         manager->SetRefreshGuard([app] { return !closing && app->WindowLayoutReady() && !app->SceneMutationInProgress(); });
+        manager->SetDx12ViewportProjectChanged([app] {
+            if (app != owner || closing || app->SceneMutationInProgress()) return false;
+            app->SceneModified() = 1;
+            updates::RequestViewport(app);
+            return true;
+        });
         if (manager->Storage().Prepare(currentProject.records) != MMS_OK || !manager->Storage().Commit()) throw std::runtime_error("initialize plugin project data");
         history = std::make_unique<SharedHistory>(manager->Storage(), [app] {
             if (closing || owner != app) return MMS_E_NOT_READY;

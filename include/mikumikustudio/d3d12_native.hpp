@@ -6,6 +6,7 @@ bool RenderD3D12Native(MMDApp*,const float world[16]);
 // Shared route decision for the scene and AA controls; it creates no device.
 bool D3D12NativeEligible(MMDApp*);
 bool D3D12NativeNeedsFrame();
+bool D3D12ViewportPassNeedsFrame();
 void ShutdownD3D12Native();
 const char* D3D12NativeStatus();
 bool WaitD3D12Native();

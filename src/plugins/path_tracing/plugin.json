@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "id": "org.mmd-next.path-tracing",
+  "name": "路径追踪预览",
+  "version": "0.6.1",
+  "kind": "native",
+  "abi": { "major": 1, "minMinor": 0 },
+  "entry": "MmsPathTracing.dll",
+  "architecture": "x64",
+  "minWindows": "10.0.19041",
+  "capabilities": ["render.viewport", "ui.command", "ui.element"],
+  "requiresServices": [
+    { "id": "mms.render.dx12.viewport", "major": 1, "minMinor": 4 },
+    { "id": "mms.storage", "major": 1, "minMinor": 0 },
+    { "id": "mms.ui", "major": 1, "minMinor": 0 },
+    { "id": "mms.ui.layout", "major": 1, "minMinor": 0 }
+  ],
+  "dependencies": [],
+  "nativeDependencies": [],
+  "reloadPolicy": "restart"
+}

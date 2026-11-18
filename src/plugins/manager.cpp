@@ -63,6 +63,7 @@ struct Manager::Impl {
     UiRegistry registry;
     RenderService render;
     Instance* dx12Pass = nullptr;
+    std::function<bool()> dx12ViewportProjectChanged;
     RenderImageStore images;
     UiPreferencesFile preferences;
     MmsResult preferencesError = MMS_OK;
@@ -520,7 +521,11 @@ struct Manager::Impl {
 #if MMD_ENABLE_DX12
         if (id == MMS_DX12_VIEWPORT_SERVICE) {
             if (closing || i.stopping) return MMS_E_NOT_READY;
-            const MmsDx12ViewportApiV1 api{Header<MmsDx12ViewportApiV1>(), &i,
+            if (major != 1 || minor > MMS_DX12_VIEWPORT_PROJECT_PREVIEW_MINOR) return MMS_E_VERSION;
+            const bool projectPreview = minor >= MMS_DX12_VIEWPORT_PROJECT_PREVIEW_MINOR;
+            const uint32_t size = projectPreview ? sizeof(MmsDx12ViewportApiV1_4) : sizeof(MmsDx12ViewportApiV1);
+            if (!out || bytes < size) return MMS_E_ARGUMENT;
+            const MmsDx12ViewportApiV1_4 api{{{size, 1, static_cast<uint16_t>(minor)}, &i,
                 [](void* context, MmsDx12ViewportRecordV1 record, MmsDx12ViewportRetireV1 retire, void* user) -> MmsResult {
                     auto& client = *static_cast<Instance*>(context);
                     auto& host = *client.host;
@@ -533,8 +538,18 @@ struct Manager::Impl {
                     client.dx12User = user;
                     host.dx12Pass = record ? &client : nullptr;
                     return MMS_OK;
+                }}, [](void* context) -> MmsResult {
+                    auto& client = *static_cast<Instance*>(context);
+                    auto& host = *client.host;
+                    if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                    if (host.closing || client.stopping || host.storage.Prepared()) return MMS_E_NOT_READY;
+                    return Boundary([&] {
+                        return host.dx12ViewportProjectChanged && host.dx12ViewportProjectChanged()
+                            ? MMS_OK : MMS_E_NOT_READY;
+                    });
                 }};
-            return Table(major, minor, bytes, out, api);
+            std::memcpy(out, &api, size);
+            return MMS_OK;
         }
 #endif
         if (id == "mms.render") {
@@ -1044,6 +1059,10 @@ bool Manager::HasDx12ViewportPass() const noexcept {
     const auto& host = *impl_;
     return GetCurrentThreadId() == host.thread && !host.closing && host.dx12Pass &&
         host.dx12Pass->started && !host.dx12Pass->stopping && !InCallback();
+}
+void Manager::SetDx12ViewportProjectChanged(std::function<bool()> callback) {
+    if (GetCurrentThreadId() != impl_->thread || ExecutingCallback()) throw std::invalid_argument("viewport configuration boundary");
+    impl_->dx12ViewportProjectChanged = std::move(callback);
 }
 MmsResult Manager::RecordDx12ViewportPass(const MmsDx12ViewportFrameV1& frame) noexcept {
     if (!HasDx12ViewportPass()) return MMS_E_NOT_READY;
