@@ -901,6 +901,7 @@ void HandlePaletteChanged2(HDC hdc) {
         xBase = app->SidebarWidth() + 9;
     }
     const auto panels = FramePanelLayout(app);
+    if (!MMD_ORIGINAL_PROFILE && IsRectEmpty(&panels.overlay)) return;
     if (!MMD_ORIGINAL_PROFILE) xBase = panels.overlay.left;
     const LONG right = MMD_ORIGINAL_PROFILE ? rc.right : panels.overlay.right;   // ebp
     const LONG blitX = rc.right;   // v26 (BitBlt x base)

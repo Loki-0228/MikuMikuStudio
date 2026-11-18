@@ -8,6 +8,7 @@
 #include "mikumikustudio/d3d12_native.hpp"
 #include "mikumikustudio/effect_api.hpp"
 #include "mikumikustudio/frame_presentation.hpp"
+#include "mikumikustudio/viewport_presentation_windows.hpp"
 #include "mikumikustudio/gpu_model.hpp"
 #include "mikumikustudio/pmx21.hpp"
 #include "mikumikustudio/mmd_app.hpp"
@@ -244,13 +245,13 @@ struct Native {
         WNDCLASSW wc{};
         wc.lpfnWndProc=NativeWindow;
         wc.hInstance=GetModuleHandleW(nullptr);
-        wc.lpszClassName=L"MmdNativeD3D12Presentation";
+        wc.lpszClassName=viewport_presentation_windows::kNativeBackground;
         wc.hbrBackground=static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH));
         RegisterClassW(&wc);
         presentationWindow=CreateWindowExW(WS_EX_NOACTIVATE,wc.lpszClassName,nullptr,
             WS_CHILD|WS_CLIPSIBLINGS,0,0,1,1,parent,nullptr,wc.hInstance,nullptr);
         if(!presentationWindow)throw std::runtime_error("native presentation window");
-        wc.lpszClassName=L"MmdNativeD3D12Viewport";
+        wc.lpszClassName=viewport_presentation_windows::kNativeScene;
         wc.hbrBackground=nullptr;
         RegisterClassW(&wc);
         window=CreateWindowExW(WS_EX_NOACTIVATE,wc.lpszClassName,L"D3D12",
@@ -351,7 +352,9 @@ struct Native {
         const RECT frame=FramePresentationRect(app);
         const auto size=viewport_render_scale::PreviewSize(app,app->viewportRender.automatic,app->viewportRender.percent);
         const unsigned w=std::max(1u,size.width),h=std::max(1u,size.height);
-        if(!EqualRect(&frame,&windowFrame)||!EqualRect(&rect,&windowScene)){
+        if(!EqualRect(&frame,&windowFrame)||!EqualRect(&rect,&windowScene)||
+            !(GetWindowLongPtrW(window,GWL_STYLE)&WS_VISIBLE)||
+            !(GetWindowLongPtrW(presentationWindow,GWL_STYLE)&WS_VISIBLE)){
             if(!SetWindowPos(window,HWND_TOP,frame.left,frame.top,
                 frame.right-frame.left,frame.bottom-frame.top,SWP_NOACTIVATE|SWP_SHOWWINDOW) ||
                 !SetWindowPos(presentationWindow,window,frame.left,frame.top,

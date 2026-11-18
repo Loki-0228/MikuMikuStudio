@@ -193,8 +193,9 @@ void HandleWindowPaint(MMDApp* app) {
     // The display-resolution scene composite owns its black margins and HUD.
     // A modal dialog disables the owner, so no FrameDriver follows this paint
     // to repair GDI blackouts over those pixels.
-    if (!build_profile::original && !app->FloatingWindow()) {
-        const RECT frame = FramePresentationRect(app);
+    const RECT frame = !build_profile::original && !app->FloatingWindow()
+        ? FramePresentationRect(app) : RECT{};
+    if (!IsRectEmpty(&frame)) {
         ExcludeClipRect(paint, frame.left, frame.top, frame.right, frame.bottom);
     }
 
@@ -202,8 +203,7 @@ void HandleWindowPaint(MMDApp* app) {
     const auto paintChrome = [&](HDC hdc) {
     // Keep the legacy drawing order, but make its background/label stages
     // visible together. Repeat the scene exclusion on the memory DC too.
-    if (!build_profile::original && !app->FloatingWindow()) {
-        const RECT frame = FramePresentationRect(app);
+    if (!IsRectEmpty(&frame)) {
         ExcludeClipRect(hdc, frame.left, frame.top, frame.right, frame.bottom);
     }
     HPEN pen = CreatePen(0, 1,
@@ -260,7 +260,13 @@ void HandleWindowPaint(MMDApp* app) {
         Lbl(app, kJpLblWave, hdc, S(12), side / 2 + S(52), layout.FooterY(198));
     }
 
-    if (app->FloatingWindow() == nullptr) {
+    if (!build_profile::original && !app->FloatingWindow() && IsRectEmpty(&frame)) {
+        // The timeline owns the full area left of its divider even when the
+        // scene rectangle has been cleared. Paint only the unused space.
+        const RECT unused{side + 9, 0, rc.right, layout.bottomTop};
+        if (!IsRectEmpty(&unused))
+            FillRect(hdc, &unused, static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)));
+    } else if (app->FloatingWindow() == nullptr) {
         HBRUSH blk = CreateSolidBrush(0);
         SelectObject(hdc, blk);
         const int top = app->state.hideTop;

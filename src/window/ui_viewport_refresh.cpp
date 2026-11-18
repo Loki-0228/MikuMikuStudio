@@ -21,6 +21,7 @@
 #include "mikumikustudio/build_profile.hpp"
 #include "mikumikustudio/frame_presentation.hpp"
 #include "mikumikustudio/viewport_bounds.hpp"
+#include "mikumikustudio/viewport_presentation_windows.hpp"
 #include "../app/device_lost_wait.hpp"
 
 namespace mikumikustudio {
@@ -38,10 +39,38 @@ struct ScreenVertex {
 };
 static_assert(sizeof(ScreenVertex) == 28);
 
+void HideStalePresentationWindows(HWND parent, const RECT& frame) {
+    if (!parent) return;
+    const WindowDpiScope dpi(parent);
+    using namespace viewport_presentation_windows;
+    for (const auto* name : {kNativeScene, kNativeBackground, kOn12Scene}) {
+        for (HWND child = FindWindowExW(parent, nullptr, name, nullptr); child;
+             child = FindWindowExW(parent, child, name, nullptr)) {
+            if (!(GetWindowLongPtrW(child, GWL_STYLE) & WS_VISIBLE)) continue;
+            RECT bounds{};
+            if (GetWindowRect(child, &bounds)) {
+                MapWindowPoints(nullptr, parent, reinterpret_cast<POINT*>(&bounds), 2);
+                if (FrameRectWithin(bounds, frame)) continue;
+            }
+            // Flip-model children retain their last frame when Present stops.
+            SetWindowPos(child, nullptr, 0, 0, 0, 0,
+                         SWP_HIDEWINDOW | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+    }
+}
+
 struct EditorRefreshCompletion {
     MMDApp* app;
     bool editor;
-    ~EditorRefreshCompletion(){if(editor)FrameEditorViewportRefreshed(app);}
+    ~EditorRefreshCompletion() {
+        if (!editor) return;
+        FrameEditorViewportRefreshed(app);
+        const HWND floating = app->FloatingWindow();
+        const bool useFloating = floating && !app->FullscreenMode();
+        const RECT frame = FramePresentationRect(app);
+        HideStalePresentationWindows(app->MainWindow(), useFloating ? RECT{} : frame);
+        HideStalePresentationWindows(floating, useFloating ? frame : RECT{});
+    }
 };
 
 bool PublishEditorViewport(MMDApp* app,IDirect3DDevice9* device,const D3DVIEWPORT9& viewport) {

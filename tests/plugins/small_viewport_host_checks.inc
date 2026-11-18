@@ -2,6 +2,7 @@
 #include "mikumikustudio/key_pool.hpp"
 #include "mikumikustudio/window_dpi_scope.hpp"
 #include "mikumikustudio/scene_sampling.hpp"
+#include "mikumikustudio/viewport_presentation_windows.hpp"
 #include <array>
 #include <memory>
 #include <stdexcept>
@@ -135,6 +136,65 @@ inline void Empty(MMDApp& app,DeviceProbe& probe,const D3DVIEWPORT9& previous){
     app.MessageSeen()=1;app.frameRate.ready=true;RenderFrameScene(&app);BakePreview(&app).Present();
     Require(probe.begins==begins&&probe.presents==presents&&!app.frameRate.ready,
         "invalid editor viewport starts no native scene and presents no stale completed frame");
+}
+inline void SidebarPresentation(MMDApp& app, DeviceProbe& probe) {
+    const HWND parent = app.MainWindow();
+    const RECT start = FramePresentationRect(&app);
+    RECT client{};
+    Require(GetClientRect(parent, &client), "read the timeline host client");
+    const int initialSide = app.SidebarWidth();
+    using namespace mikumikustudio::viewport_presentation_windows;
+    constexpr std::array names{kNativeScene, kNativeBackground, kOn12Scene};
+    std::array<HWND, names.size()> windows{};
+    WNDCLASSW type{};
+    type.lpfnWndProc = DefWindowProcW;
+    type.hInstance = GetModuleHandleW(nullptr);
+    for (std::size_t i = 0; i < windows.size(); ++i) {
+        type.lpszClassName = names[i];
+        Require(RegisterClassW(&type) != 0, "register a viewport presentation fixture class");
+        windows[i] = CreateWindowExW(0, names[i], nullptr, WS_CHILD | WS_VISIBLE,
+            start.left, start.top, start.right - start.left, start.bottom - start.top,
+            parent, nullptr, type.hInstance, nullptr);
+        Require(windows[i] != nullptr, "leave a visible presentation child holding its last frame");
+    }
+    const auto visible = [](HWND window) { return (GetWindowLongPtrW(window, GWL_STYLE) & WS_VISIBLE) != 0; };
+    const auto drag = [&](UINT message, int x) {
+        SendMessageW(parent, message, message == WM_LBUTTONUP ? 0 : MK_LBUTTON, MAKELPARAM(x, 100));
+    };
+    const auto begin = [&] {
+        drag(WM_LBUTTONDOWN, app.SidebarWidth() + 3);
+        Require(app.SidebarResizeDragging() && GetCapture() == parent, "the timeline divider captures the pointer");
+    };
+    const auto presents = probe.presents;
+    begin();
+    drag(WM_MOUSEMOVE, initialSide + 80);
+    Require(FrameViewportRenderable(&app) && std::none_of(windows.begin(), windows.end(), visible),
+        "a live resize hides the stale presentation before it can cover the wider timeline");
+
+    const RECT fitted = FramePresentationRect(&app);
+    for (HWND window : windows) {
+        Require(SetWindowPos(window, nullptr, fitted.left, fitted.top,
+            fitted.right - fitted.left, fitted.bottom - fitted.top,
+            SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW), "simulate the renderer's next fitted presentation");
+    }
+    RefreshMainWindowViewport(&app);
+    Require(std::all_of(windows.begin(), windows.end(), visible), "an in-bounds presentation survives a layout refresh");
+
+    drag(WM_LBUTTONUP, client.right + 40);
+    Require(app.SidebarWidth() == client.right - 5 && IsRectEmpty(&app.ViewportRect()) &&
+        !FrameViewportRenderable(&app) && std::none_of(windows.begin(), windows.end(), visible),
+        "maximized timeline hides every retained presentation child and has no scene viewport");
+    Require(probe.presents == presents, "layout hides those children without waiting for a frame submission");
+
+    begin();
+    drag(WM_LBUTTONUP, initialSide);
+    Require(app.SidebarWidth() == initialSide && FrameViewportRenderable(&app),
+        "the divider stays reachable and dragging back restores scene geometry");
+    for (std::size_t i = 0; i < windows.size(); ++i) {
+        DestroyWindow(windows[i]);
+        UnregisterClassW(names[i], type.hInstance);
+    }
+    std::puts("PASS timeline divider retires stale viewport children before and at maximum width");
 }
 struct SamplingState {
     MMDApp& app;
@@ -272,6 +332,7 @@ inline void Run(MMDApp* app){
     Require(app->CameraKeys()&&app->LightKeys()&&mdl::KeyPoolIdentity(app->CameraKeys())&&mdl::KeyPoolIdentity(app->LightKeys())&&
         mdl::KeyPoolCapacity(app->CameraKeys())&&mdl::KeyPoolCapacity(app->LightKeys()),"real viewport fixture has valid original key pools");
     SceneInvariant invariant(*app);DeviceProbe probe(app->Renderer()->device);
+    SidebarPresentation(*app, probe);
     for(const auto dimensions:{POINT{760,160},POINT{260,820},POINT{1200,218},POINT{760,160}}){
         D3DVIEWPORT9 previous{};Require(SUCCEEDED(app->Renderer()->device->GetViewport(&previous)),"retain real viewport before shrinking host");
         ClientSize(*app,dimensions.x,dimensions.y);Empty(*app,probe,previous);invariant.Check();

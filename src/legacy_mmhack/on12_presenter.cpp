@@ -1,4 +1,5 @@
 #include "on12_presenter.hpp"
+#include "../../include/mikumikustudio/viewport_presentation_windows.hpp"
 #include <d3d9on12.h>
 #include <wrl/client.h>
 
@@ -13,7 +14,7 @@ LRESULT CALLBACK ViewportProcedure(HWND window, UINT message, WPARAM w, LPARAM l
 HWND CreateViewport(HWND parent, const RECT& rectangle) {
   // A separate HWND keeps D3D9On12's flip presentation independent of the
   // parent's GDI controls. Mouse input continues to reach the editor parent.
-  static const wchar_t name[] = L"MMS.MME.On12.Viewport";
+  const auto* name = mikumikustudio::viewport_presentation_windows::kOn12Scene;
   HMODULE module = nullptr;
   if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
       GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
