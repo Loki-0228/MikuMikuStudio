@@ -2,6 +2,7 @@
 #include "mikumikustudio/mmv4mms.hpp"
 #include "mikumikustudio/legacy_mme.hpp"
 #include "mikumikustudio/viewport_render_scale.hpp"
+#include "mikumikustudio/viewport_composition.hpp"
 #include "mikumikustudio/transparent_capture.hpp"
 #include "mikumikustudio/image_sequence_export.hpp"
 #include "mikumikustudio/native_mesh.hpp"
@@ -604,10 +605,12 @@ void RenderFrameScene(MMDApp* app) {
     native_mesh::Initialize(app);
     mmv4mms::Initialize(app);
     const bool transparent = TransparentExportActive(app);
+    if (app->RecordingWindow()) viewport_composition::Hide();
     if (D3D12NativeEligible(app)) {
         const auto result = RenderD3D12Viewport(app, reinterpret_cast<const float*>(&frameWorld), interactivePreview);
         if (result == D3D12ViewportResult::Deferred) return;
         if (result == D3D12ViewportResult::Presented) {
+            viewport_composition::Hide();
             frame_rate::CompleteScene(app);
             frame_rate::Presented(app, true);
             return;

@@ -6,6 +6,8 @@
 #include "mikumikustudio/rotation_edit.hpp"
 #include <Windows.h>
 #include <d3d9.h>
+#include <dcomp.h>
+#include <wrl/client.h>
 
 #include <algorithm>
 #include <cmath>
@@ -21,10 +23,108 @@
 #include "mikumikustudio/build_profile.hpp"
 #include "mikumikustudio/frame_presentation.hpp"
 #include "mikumikustudio/viewport_bounds.hpp"
+#include "mikumikustudio/viewport_composition.hpp"
 #include "mikumikustudio/viewport_presentation_windows.hpp"
 #include "../app/device_lost_wait.hpp"
 
 namespace mikumikustudio {
+namespace viewport_composition {
+namespace {
+using Microsoft::WRL::ComPtr;
+
+struct Presentation {
+    ComPtr<IDCompositionDesktopDevice> device;
+    ComPtr<IDCompositionTarget> target;
+    ComPtr<IDCompositionVisual2> visual;
+    const void* owner = nullptr;
+    IUnknown* content = nullptr;
+    HWND window = nullptr;
+    RECT destination{};
+
+    HRESULT Clear() noexcept {
+        if (!target) return S_FALSE;
+        const auto contentResult = visual ? visual->SetContent(nullptr) : S_OK;
+        const auto rootResult = target->SetRoot(nullptr);
+        const auto commitResult = device->Commit();
+        visual.Reset();
+        target.Reset();
+        owner = nullptr;
+        content = nullptr;
+        window = nullptr;
+        destination = {};
+        if (FAILED(contentResult)) return contentResult;
+        return FAILED(rootResult) ? rootResult : commitResult;
+    }
+
+    HRESULT EnsureTarget(HWND parent) noexcept {
+        if (!device) {
+            static const auto create = []() -> decltype(&DCompositionCreateDevice2) {
+                // The compatibility product can still start without DirectComposition.
+                auto module = LoadLibraryExW(L"dcomp.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+                return module ? reinterpret_cast<decltype(&DCompositionCreateDevice2)>(
+                    GetProcAddress(module, "DCompositionCreateDevice2")) : nullptr;
+            }();
+            if (!create) return E_NOTIMPL;
+            const auto result = create(nullptr, IID_PPV_ARGS(&device));
+            if (FAILED(result)) return result;
+        }
+        if (target) return S_OK;
+        auto result = device->CreateTargetForHwnd(parent, FALSE, &target);
+        if (FAILED(result)) return result;
+        result = device->CreateVisual(&visual);
+        if (SUCCEEDED(result)) result = target->SetRoot(visual.Get());
+        return result;
+    }
+
+    HRESULT Publish(const void* producer, HWND parent, const RECT& bounds, IUnknown* frame) noexcept {
+        if (owner && (owner != producer || window != parent)) Clear();
+        auto result = EnsureTarget(parent);
+        if (SUCCEEDED(result) && content != frame) result = visual->SetContent(frame);
+        if (SUCCEEDED(result)) result = visual->SetOffsetX(static_cast<float>(bounds.left));
+        if (SUCCEEDED(result)) result = visual->SetOffsetY(static_cast<float>(bounds.top));
+        const D2D_RECT_F clip{0.0f, 0.0f, static_cast<float>(bounds.right - bounds.left),
+            static_cast<float>(bounds.bottom - bounds.top)};
+        if (SUCCEEDED(result)) result = visual->SetClip(clip);
+        if (SUCCEEDED(result)) result = device->Commit();
+        if (FAILED(result)) {
+            Clear();
+            device.Reset();
+            return result;
+        }
+        owner = producer;
+        window = parent;
+        content = frame;
+        destination = bounds;
+        return S_OK;
+    }
+};
+
+Presentation& Current() noexcept {
+    static thread_local Presentation value;
+    return value;
+}
+}
+
+HRESULT Set(const void* owner, HWND window, const RECT* destination, IUnknown* content) noexcept {
+    if (!owner) return E_INVALIDARG;
+    auto& view = Current();
+    if (!content) return view.owner == owner ? view.Clear() : S_FALSE;
+    if (destination && view.owner == owner && view.window == window && view.content == content &&
+        EqualRect(&view.destination, destination)) return S_OK;
+    RECT client{};
+    if (!destination || !window || GetWindowThreadProcessId(window, nullptr) != GetCurrentThreadId() ||
+        !GetClientRect(window, &client) || !FrameRectWithin(*destination, client)) return E_INVALIDARG;
+    return view.Publish(owner, window, *destination, content);
+}
+
+void Hide() noexcept { Current().Clear(); }
+
+void HideStale(HWND window, const RECT& viewport) noexcept {
+    auto& view = Current();
+    if (view.owner && view.window == window && !FrameRectWithin(view.destination, viewport)) view.Clear();
+}
+}
+
 void PicBgOverlayRefresh(MMDApp* app);  // VA 0x00417130
 namespace {
 
@@ -42,6 +142,7 @@ static_assert(sizeof(ScreenVertex) == 28);
 void HideStalePresentationWindows(HWND parent, const RECT& frame) {
     if (!parent) return;
     const WindowDpiScope dpi(parent);
+    viewport_composition::HideStale(parent, frame);
     using namespace viewport_presentation_windows;
     for (const auto* name : {kNativeScene, kNativeBackground, kOn12Scene}) {
         for (HWND child = FindWindowExW(parent, nullptr, name, nullptr); child;

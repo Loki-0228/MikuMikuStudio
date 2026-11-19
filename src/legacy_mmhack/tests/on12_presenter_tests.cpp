@@ -82,6 +82,9 @@ struct Device final : test::DeviceProbeBase {
   ULONG refs=1;
   HWND focus;
   bool on12=true, interactiveOutput=false;
+  bool rejectComposition = false;
+  unsigned compositionAttempts = 0;
+  HRESULT acquireResult = S_OK;
   unsigned creates=0,originalPresents=0,resolves=0,crops=0,resets=0,ends=0;
   HRESULT createResult=S_OK,resolveResult=S_OK,presentResult=S_OK,resetResult=S_OK;
   SwapChain implicit,copy;
@@ -142,10 +145,37 @@ struct Device final : test::DeviceProbeBase {
   HRESULT STDMETHODCALLTYPE EndScene() override { ++ends;return S_OK; }
 };
 struct Output final : On12Output {
+  IDirect3DSurface9* staging = nullptr;
+  bool bound = false;
+  ~Output() override {
+    if (bound) BindComposition(nullptr);
+    if (staging) staging->Release();
+  }
+  HRESULT AcquireSurface(IDirect3DDevice9* device, UINT width, UINT height,
+                         D3DFORMAT format, IDirect3DSurface9** surface) override {
+    const auto acquired = static_cast<Device*>(device)->acquireResult;
+    if (FAILED(acquired)) return acquired;
+    if (!staging) {
+      const auto hr = device->CreateRenderTarget(width, height, format, D3DMULTISAMPLE_NONE,
+                                                  0, FALSE, &staging, nullptr);
+      if (FAILED(hr)) return hr;
+    }
+    *surface = staging;
+    return S_OK;
+  }
   HRESULT Present(IDirect3DDevice9* base, IDirect3DSurface9* surface, HWND window) override {
     auto& device=*static_cast<Device*>(base);
     device.interactiveOutput = Interactive();
     require(surface==&device.copy.surface,"Wrong presentation surface");
+    if (Composed()) {
+      require(!window, "Composed output still owns a child HWND");
+      ++device.compositionAttempts;
+      if (device.rejectComposition) return E_NOTIMPL;
+      if (FAILED(device.copy.result)) return device.copy.result;
+      const auto result = BindComposition(surface);
+      bound |= SUCCEEDED(result);
+      return result;
+    }
     require(GetParent(window)!=nullptr && window!=device.implicit.params.hDeviceWindow,"Output must target a child HWND");
     device.copy.params.hDeviceWindow=window;
     return device.copy.Present(nullptr,nullptr,nullptr,nullptr,0);
@@ -194,12 +224,63 @@ void interactiveViewport() {
   require(presenter.Present(&on12, &frame, &frame, window.value, nullptr, true) == S_OK &&
       on12.interactiveOutput, "Forward the editor policy to the On12 child viewport");
   const HWND child = on12.copy.params.hDeviceWindow;
+  on12.acquireResult = D3DERR_WASSTILLDRAWING;
+  require(presenter.Present(&on12, &frame, &frame, window.value, nullptr, true) == D3DERR_WASSTILLDRAWING &&
+      IsWindow(child) && on12.creates == 1, "A busy staging slot must retain the output");
+  on12.acquireResult = S_OK;
   on12.copy.result = D3DERR_WASSTILLDRAWING;
   require(presenter.Present(&on12, &frame, &frame, window.value, nullptr, true) == D3DERR_WASSTILLDRAWING &&
       IsWindow(child) && on12.creates == 1, "Keep the view and its current image when On12 is busy");
   on12.copy.result = S_OK;
   require(presenter.Present(&on12, &frame, &frame, window.value, nullptr) == S_OK &&
       !on12.interactiveOutput, "Synchronous calls use the same output with the original policy");
+}
+struct CompositionProbe {
+  const void* owner = nullptr;
+  HWND window = nullptr;
+  RECT destination{};
+  unsigned attachments = 0;
+  unsigned detachments = 0;
+} compositionProbe;
+HRESULT __cdecl recordComposition(const void* owner, HWND window, const RECT* destination, IUnknown* content) noexcept {
+  if (!content) {
+    if (compositionProbe.owner != owner) return S_FALSE;
+    compositionProbe.owner = nullptr;
+    ++compositionProbe.detachments;
+    return S_OK;
+  }
+  if (!destination) return E_INVALIDARG;
+  compositionProbe.owner = owner;
+  compositionProbe.window = window;
+  compositionProbe.destination = *destination;
+  ++compositionProbe.attachments;
+  return S_OK;
+}
+void compositionViewport() {
+  Window window;
+  Device device(window.value);
+  On12Presenter presenter(createOutput);
+  RECT viewport{20, 40, 400, 300};
+  auto present = [&] { return presenter.Present(&device, &viewport, &viewport, window.value, nullptr,
+      true, recordComposition); };
+  require(present() == S_OK && compositionProbe.attachments == 1 && compositionProbe.window == window.value &&
+      EqualRect(&compositionProbe.destination, &viewport) && !GetWindow(window.value, GW_CHILD),
+      "Mount the windowless output at the editor viewport");
+  OffsetRect(&viewport, 10, 15);
+  require(present() == S_OK && compositionProbe.attachments == 2 && device.creates == 1 &&
+      EqualRect(&compositionProbe.destination, &viewport), "Reposition the same output without rebuilding it");
+  ++viewport.right;
+  require(present() == S_OK && compositionProbe.attachments == 3 && device.creates == 2 &&
+      compositionProbe.detachments == 1, "Resize detaches the previous output before binding its replacement");
+  presenter.Reset();
+  require(compositionProbe.detachments == 2 && !compositionProbe.owner, "Reset detaches the composition output");
+
+  device.rejectComposition = true;
+  const auto attempts = device.compositionAttempts;
+  require(present() == S_OK && GetParent(device.copy.params.hDeviceWindow) == window.value,
+      "Unavailable composition uses the legacy child output");
+  require(present() == S_OK && device.compositionAttempts == attempts + 1,
+      "Unsupported composition is not retried on every frame");
 }
 void copiesAndFailures() {
   Window window,other;
@@ -276,6 +357,6 @@ void wrapperLifecycle() {
 }
 }
 int main() {
-  try { directPaths();interactiveViewport();copiesAndFailures();wrapperLifecycle();std::cout<<"On12 Present passed: child viewport, MSAA resolve/crop, input, resize, DX9/fullscreen, failures, Reset/Release and MME callbacks\n";return 0; }
+  try { directPaths();interactiveViewport();compositionViewport();copiesAndFailures();wrapperLifecycle();std::cout<<"On12 Present passed: composition and child viewport, MSAA resolve/crop, input, resize, DX9/fullscreen, failures, Reset/Release and MME callbacks\n";return 0; }
   catch(const std::exception& error){std::cerr<<error.what()<<'\n';return 1;}
 }

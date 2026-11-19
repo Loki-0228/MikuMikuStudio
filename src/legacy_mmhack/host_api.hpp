@@ -30,6 +30,7 @@ struct HostApi {
   std::uint32_t (__cdecl* model_name)(std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, wchar_t*, std::uint32_t) = nullptr;
   void (__cdecl* device_dispatch)(IDirect3DDevice9*, mikumikustudio::legacy_mmd_plugin::device_dispatch::Invocation*) noexcept = nullptr;
   MmsLegacyEditorViewportPresentFnV1 editor_viewport_present = nullptr;
+  MmsLegacyViewportCompositionFnV1 viewport_composition = nullptr;
   // Transactional: on an unresolved name no partially bound API is published.
   bool bind(HMODULE executable, std::string& missing);
 };

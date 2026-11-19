@@ -9,6 +9,7 @@ namespace mme_re::mmhack {
 namespace {
 using Microsoft::WRL::ComPtr;
 class Output final : public On12Output {
+  ComPtr<IDirect3DSurface9> staging_;
   ComPtr<ID3D12Device> device_;
   ComPtr<ID3D12CommandQueue> queue_;
   ComPtr<IDXGISwapChain3> swap_;
@@ -65,11 +66,19 @@ class Output final : public On12Output {
     desc.BufferCount = UINT(frames_.size());
     desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
     ComPtr<IDXGISwapChain1> first;
-    hr = factory->CreateSwapChainForHwnd(queue_.Get(), window, &desc, nullptr, nullptr, &first);
-    if (FAILED(hr)) return hr;
+    if (Composed()) {
+      desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
+      desc.Scaling = DXGI_SCALING_STRETCH;
+      desc.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
+      hr = factory->CreateSwapChainForComposition(queue_.Get(), &desc, nullptr, &first);
+      if (FAILED(hr)) return CompositionFailure(hr);
+    } else {
+      hr = factory->CreateSwapChainForHwnd(queue_.Get(), window, &desc, nullptr, nullptr, &first);
+      if (FAILED(hr)) return hr;
+      hr = factory->MakeWindowAssociation(window, DXGI_MWA_NO_WINDOW_CHANGES);
+      if (FAILED(hr)) return hr;
+    }
     hr = first.As(&swap_);
-    if (FAILED(hr)) return hr;
-    hr = factory->MakeWindowAssociation(window, DXGI_MWA_NO_WINDOW_CHANGES);
     if (FAILED(hr)) return hr;
     hr = device_->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence_));
     if (FAILED(hr)) return hr;
@@ -90,6 +99,7 @@ class Output final : public On12Output {
   }
 public:
   ~Output() override {
+    if (Composed() && swap_) BindComposition(nullptr);
     if (queue_ && fence_ && event_) {
       const auto value = ++serial_;
       if (SUCCEEDED(queue_->Signal(fence_.Get(), value))) {
@@ -100,13 +110,19 @@ public:
     }
     if (event_) CloseHandle(event_);
   }
-  HRESULT PrepareForCopy() override {
-    if (!lease_.surface) return S_OK;
-    if (!lease_.until) return D3DERR_DEVICELOST;
-    const auto result = Wait(lease_.until, Interactive());
-    if (result == DXGI_ERROR_DEVICE_REMOVED) return D3DERR_DEVICELOST;
+  HRESULT AcquireSurface(IDirect3DDevice9* device, UINT width, UINT height, D3DFORMAT format,
+                         IDirect3DSurface9** surface) override {
+    *surface = nullptr;
+    auto result = PrepareForCopy();
     if (FAILED(result)) return result;
-    return ReturnSurface();
+    // Reuse a stable DX9 interop surface for this output. DXGI rotates its
+    // own back buffers separately.
+    if (!staging_) {
+      result = device->CreateRenderTarget(width, height, format, D3DMULTISAMPLE_NONE, 0, FALSE, &staging_, nullptr);
+      if (FAILED(result)) return result;
+    }
+    *surface = staging_.Get();
+    return S_OK;
   }
   HRESULT Present(IDirect3DDevice9* device, IDirect3DSurface9* surface, HWND window) override {
     const auto hr = Publish(device, surface, window);
@@ -114,6 +130,18 @@ public:
     return hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET ? D3DERR_DEVICELOST : hr;
   }
 private:
+  HRESULT PrepareForCopy() {
+    if (!lease_.surface) return S_OK;
+    if (!lease_.until) return D3DERR_DEVICELOST;
+    const auto result = Wait(lease_.until, Interactive());
+    if (result == DXGI_ERROR_DEVICE_REMOVED) return D3DERR_DEVICELOST;
+    if (FAILED(result)) return result;
+    return ReturnSurface();
+  }
+  static HRESULT CompositionFailure(HRESULT result) noexcept {
+    return result == DXGI_ERROR_DEVICE_REMOVED || result == DXGI_ERROR_DEVICE_RESET ||
+        result == E_OUTOFMEMORY ? result : E_NOTIMPL;
+  }
   HRESULT Publish(IDirect3DDevice9* device, IDirect3DSurface9* surface, HWND window) {
     if (lease_.surface) return D3DERR_WASSTILLDRAWING;
     ComPtr<IDirect3DDevice9On12> interop;
@@ -180,6 +208,10 @@ private:
     if (!Interactive()) {
       hr = PrepareForCopy();
       if (FAILED(hr)) return hr;
+    }
+    if (Composed()) {
+      const auto attached = BindComposition(swap_.Get());
+      if (FAILED(attached)) return CompositionFailure(attached);
     }
     return swap_->Present(0, Interactive() ? DXGI_PRESENT_DO_NOT_WAIT : 0);
   }

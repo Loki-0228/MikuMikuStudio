@@ -11,13 +11,15 @@ public:
   On12Presenter& operator=(const On12Presenter&) = delete;
   void Reset() noexcept;
   HRESULT Present(IDirect3DDevice9* device, const RECT* source, const RECT* destination,
-                  HWND window, const RGNDATA* dirty, bool interactive = false);
+                  HWND window, const RGNDATA* dirty, bool interactive = false,
+                  MmsLegacyViewportCompositionFnV1 composition = nullptr);
 private:
   bool checked_ = false;
   bool on12_ = false;
+  bool composed_ = false;
+  bool compositionUnavailable_ = false;
   OutputFactory factory_;
   std::unique_ptr<On12Output> output_;
-  IDirect3DSurface9* cropped_ = nullptr;
   IDirect3DSurface9* resolved_ = nullptr;
   HWND child_ = nullptr;
   UINT width_ = 0, height_ = 0;

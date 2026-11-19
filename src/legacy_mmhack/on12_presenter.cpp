@@ -32,16 +32,16 @@ HWND CreateViewport(HWND parent, const RECT& rectangle) {
 }
 void On12Presenter::Reset() noexcept {
   output_.reset();
-  if (cropped_) cropped_->Release();
-  cropped_ = nullptr;
   if (resolved_) resolved_->Release();
   resolved_ = nullptr;
   if (child_) DestroyWindow(child_);
   child_ = nullptr;
+  composed_ = false;
   destination_ = {};
 }
 HRESULT On12Presenter::Present(IDirect3DDevice9* device, const RECT* source,
-                              const RECT* destination, HWND window, const RGNDATA* dirty, bool interactive) {
+                              const RECT* destination, HWND window, const RGNDATA* dirty, bool interactive,
+                              MmsLegacyViewportCompositionFnV1 composition) {
   // Borderless fullscreen uses the same windowed device with null rectangles.
   if (!checked_) {
     ComPtr<IDirect3DDevice9On12> interop;
@@ -83,34 +83,39 @@ HRESULT On12Presenter::Present(IDirect3DDevice9* device, const RECT* source,
   if (IsRectEmpty(&input) || IsRectEmpty(&output) || input.left < 0 || input.top < 0 ||
       input.right > LONG(description.Width) || input.bottom > LONG(description.Height)) return D3DERR_INVALIDCALL;
   const UINT outputWidth = UINT(output.right - output.left), outputHeight = UINT(output.bottom - output.top);
+  const auto outputFormat = description.Format == D3DFMT_X8R8G8B8 ? D3DFMT_A8R8G8B8 : description.Format;
+  const bool compose = interactive && composition && !compositionUnavailable_;
+  IDirect3DSurface9* cropped = nullptr;
   if (output_ && (width_ != description.Width || height_ != description.Height ||
-      format_ != description.Format || window_ != target || !IsWindow(child_) ||
+      format_ != description.Format || window_ != target || composed_ != compose || (!compose && !IsWindow(child_)) ||
       samples_ != description.MultiSampleType || outputWidth_ != outputWidth || outputHeight_ != outputHeight)) Reset();
   if (!output_) {
-    child_ = CreateViewport(target, output);
-    if (!child_) { const auto error = GetLastError(); return error ? HRESULT_FROM_WIN32(error) : E_FAIL; }
-    // The final surface is shared with a dedicated DXGI swap chain. Keeping
-    // presentation outside D3D9's implicit chain also survives device Reset.
-    const auto outputFormat = description.Format == D3DFMT_X8R8G8B8 ? D3DFMT_A8R8G8B8 : description.Format;
-    result = device->CreateRenderTarget(outputWidth, outputHeight, outputFormat,
-        D3DMULTISAMPLE_NONE, 0, FALSE, &cropped_, nullptr);
+    if (!compose) {
+      child_ = CreateViewport(target, output);
+      if (!child_) { const auto error = GetLastError(); return error ? HRESULT_FROM_WIN32(error) : E_FAIL; }
+    }
+    try { output_ = factory_(); }
+    catch (const std::bad_alloc&) { Reset(); return E_OUTOFMEMORY; }
+    if (!output_) { Reset(); return E_OUTOFMEMORY; }
+    output_->SetInteractive(interactive);
+    result = output_->AcquireSurface(device, outputWidth, outputHeight, outputFormat, &cropped);
     if (SUCCEEDED(result) && description.MultiSampleType != D3DMULTISAMPLE_NONE)
       result = device->CreateRenderTarget(description.Width, description.Height, description.Format,
           D3DMULTISAMPLE_NONE, 0, FALSE, &resolved_, nullptr);
     if (FAILED(result)) { Reset(); return result; }
-    try { output_ = factory_(); }
-    catch (const std::bad_alloc&) { Reset(); return E_OUTOFMEMORY; }
-    if (!output_) { Reset(); return E_OUTOFMEMORY; }
     width_ = description.Width; height_ = description.Height;
     format_ = description.Format; window_ = target; samples_ = description.MultiSampleType;
     outputWidth_ = outputWidth; outputHeight_ = outputHeight;
+    composed_ = compose;
+  } else {
+    output_->SetInteractive(interactive);
+    result = output_->AcquireSurface(device, outputWidth, outputHeight, outputFormat, &cropped);
+    if (FAILED(result)) {
+      if (result != D3DERR_WASSTILLDRAWING) Reset();
+      return result;
+    }
   }
-  output_->SetInteractive(interactive);
-  result = output_->PrepareForCopy();
-  if (FAILED(result)) {
-    if (result != D3DERR_WASSTILLDRAWING) Reset();
-    return result;
-  }
+  output_->SetComposition(compose ? composition : nullptr, target, output);
   // MSAA resolves must cover the full, equally sized surface. Crop/scale only
   // after resolving; the child then presents its entire buffer through DXGI.
   IDirect3DSurface9* pixels = back.Get();
@@ -119,9 +124,9 @@ HRESULT On12Presenter::Present(IDirect3DDevice9* device, const RECT* source,
     if (FAILED(result)) return result;
     pixels = resolved_;
   }
-  result = device->StretchRect(pixels, &input, cropped_, nullptr, D3DTEXF_NONE);
+  result = device->StretchRect(pixels, &input, cropped, nullptr, D3DTEXF_NONE);
   if (FAILED(result)) return result;
-  if (!EqualRect(&destination_, &output) || !(GetWindowLongPtrW(child_, GWL_STYLE) & WS_VISIBLE)) {
+  if (!compose && (!EqualRect(&destination_, &output) || !(GetWindowLongPtrW(child_, GWL_STYLE) & WS_VISIBLE))) {
     if (!SetWindowPos(child_, HWND_BOTTOM, output.left, output.top, outputWidth, outputHeight,
         SWP_NOACTIVATE | SWP_SHOWWINDOW)) {
       const auto error = GetLastError();
@@ -129,7 +134,12 @@ HRESULT On12Presenter::Present(IDirect3DDevice9* device, const RECT* source,
     }
     destination_ = output;
   }
-  result = output_->Present(device, cropped_, child_);
+  result = output_->Present(device, cropped, child_);
+  if (compose && result == E_NOTIMPL) {
+    compositionUnavailable_ = true;
+    Reset();
+    return Present(device, source, destination, window, dirty, interactive);
+  }
   if (FAILED(result) && result != D3DERR_WASSTILLDRAWING) Reset();
   return result;
 }

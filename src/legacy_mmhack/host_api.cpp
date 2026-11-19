@@ -26,6 +26,8 @@ bool HostApi::bind(HMODULE executable, std::string& missing) {
   candidate.device_dispatch = reinterpret_cast<decltype(candidate.device_dispatch)>(GetProcAddress(executable, "MMSLegacyMmdDispatchDeviceV1"));
   candidate.editor_viewport_present = reinterpret_cast<MmsLegacyEditorViewportPresentFnV1>(
       GetProcAddress(executable, MMS_LEGACY_EDITOR_VIEWPORT_PRESENT_V1_EXPORT));
+  candidate.viewport_composition = reinterpret_cast<MmsLegacyViewportCompositionFnV1>(
+      GetProcAddress(executable, MMS_LEGACY_VIEWPORT_COMPOSITION_V1_EXPORT));
   *this = candidate;
   missing.clear();
   return true;

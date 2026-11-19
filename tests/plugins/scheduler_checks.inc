@@ -4,7 +4,11 @@
 #include "../../src/render/d3d12_viewport_vertices.hpp"
 #include "../../src/render/d3d12_viewport_playback.hpp"
 #include "mikumikustudio/legacy_mmd_plugin.hpp"
+#include "mikumikustudio/viewport_composition.hpp"
 #include <mms/legacy_viewport.h>
+#include "mikumikustudio/graphics_runtime.hpp"
+#include <dxgi1_4.h>
+#include <wrl/client.h>
 
 namespace scheduler_checks {
 bool available=true;
@@ -94,6 +98,61 @@ void CheckLegacyViewportDeviceDispatch(MMDApp* app) {
     Check(interactive == D3DERR_WASSTILLDRAWING && ordinary == D3D_OK && devicePresentCalls == 2 &&
           !editorPresentMode(device, window, &viewport, &viewport),
           "preserve an intercepted device Present and scope its busy result to editor presentation");
+}
+
+void CheckViewportComposition(MMDApp* app) {
+    using Microsoft::WRL::ComPtr;
+    ComPtr<IDXGIFactory4> factory;
+    ComPtr<IDXGIAdapter1> warp;
+    ComPtr<ID3D12Device> device;
+    if (FAILED(graphics_runtime::CreateFactory2(0, IID_PPV_ARGS(&factory))) ||
+        FAILED(factory->EnumWarpAdapter(IID_PPV_ARGS(&warp))) ||
+        FAILED(graphics_runtime::CreateDevice(warp.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&device)))) {
+        std::puts("SKIP composition viewport: WARP unavailable");
+        return;
+    }
+    ComPtr<ID3D12CommandQueue> queue;
+    D3D12_COMMAND_QUEUE_DESC commands{};
+    commands.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
+    Check(SUCCEEDED(device->CreateCommandQueue(&commands, IID_PPV_ARGS(&queue))),
+          "create a direct queue for the composited viewport");
+    DXGI_SWAP_CHAIN_DESC1 desc{};
+    desc.Width = desc.Height = 64;
+    desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    desc.SampleDesc.Count = 1;
+    desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+    desc.BufferCount = 2;
+    desc.Scaling = DXGI_SCALING_STRETCH;
+    desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
+    desc.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
+    ComPtr<IDXGISwapChain1> swap;
+    Check(SUCCEEDED(factory->CreateSwapChainForComposition(queue.Get(), &desc, nullptr, &swap)),
+          "create an actual windowless swap chain");
+
+    const auto publish = reinterpret_cast<MmsLegacyViewportCompositionFnV1>(GetProcAddress(
+        GetModuleHandleW(nullptr), MMS_LEGACY_VIEWPORT_COMPOSITION_V1_EXPORT));
+    const HWND window = app->MainWindow();
+    const RECT viewport{300, 30, 364, 94};
+    int owner = 0, other = 0;
+    Check(publish && publish(&owner, window, &viewport, swap.Get()) == E_INVALIDARG,
+          "a legacy producer can attach only within its editor Present call");
+    const RECT outside{-1, 0, 63, 64};
+    Check(viewport_composition::Set(&owner, window, &outside, swap.Get()) == E_INVALIDARG,
+          "reject composition outside the window client area");
+    const auto attached = viewport_composition::Set(&owner, window, &viewport, swap.Get());
+    if (attached == E_NOTIMPL) {
+        std::puts("SKIP composition viewport: DirectComposition unavailable");
+        return;
+    }
+    Check(attached == S_OK && viewport_composition::Set(&owner, window, &viewport, swap.Get()) == S_OK,
+          "attach and reuse the windowless composition target");
+    Check(publish(&other, window, nullptr, nullptr) == S_FALSE, "only the current producer can detach the output");
+    viewport_composition::HideStale(window, viewport);
+    Check(publish(&owner, window, nullptr, nullptr) == S_OK, "fitting editor layout retains the output until retirement");
+    Check(viewport_composition::Set(&owner, window, &viewport, swap.Get()) == S_OK,
+          "a new output can attach after retirement");
+    viewport_composition::HideStale(window, RECT{});
+    Check(publish(&owner, window, nullptr, nullptr) == S_FALSE, "collapsed viewport releases its old composition output");
 }
 
 using D3D9SwapPresent = HRESULT (WINAPI*)(IDirect3DSwapChain9*, const RECT*, const RECT*, HWND, const RGNDATA*, DWORD);
@@ -494,6 +553,7 @@ void Run(MMDApp* app) {
     app->PlaybackActive()=0;StopPlayback(app);world->removeRigidBody(&body);
     CheckFrameKeyRepeat(app);
     CheckLegacyViewportBackpressure(app, ui);
+    CheckViewportComposition(app);
     CheckEarlyPlaybackWake(app);
     std::printf("METRICS paint=%llu scene=%llu effectBegin=%llu reset=%llu present=%llu\n",
         Count(ui_metrics::Paint),Count(ui_metrics::Scene),Count(ui_metrics::EffectBegin),Count(ui_metrics::Reset),Count(ui_metrics::Present));

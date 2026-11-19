@@ -1,5 +1,6 @@
 #include "mikumikustudio/legacy_mmd_plugin.hpp"
 #include "mikumikustudio/legacy_viewport_present.hpp"
+#include "mikumikustudio/viewport_composition.hpp"
 #include "mikumikustudio/graphics_runtime.hpp"
 #include "mikumikustudio/legacy_effect_callbacks.hpp"
 #include "mikumikustudio/local_data_path.hpp"
@@ -1174,6 +1175,16 @@ extern "C" __declspec(dllexport) BOOL __cdecl MMSLegacyEditorViewportPresentV1(
         target->rectangle == source && target->rectangle == destination;
 }
 static_assert(std::is_same_v<decltype(&MMSLegacyEditorViewportPresentV1), MmsLegacyEditorViewportPresentFnV1>);
+extern "C" __declspec(dllexport) HRESULT __cdecl MMSLegacyViewportCompositionV1(
+        const void* owner, HWND window, const RECT* destination, IUnknown* content) noexcept {
+    if (content) {
+        const auto* target = EditorPresentScope::active;
+        if (!target || target->window != window || !destination || !EqualRect(target->rectangle, destination))
+            return E_INVALIDARG;
+    }
+    return viewport_composition::Set(owner, window, destination, content);
+}
+static_assert(std::is_same_v<decltype(&MMSLegacyViewportCompositionV1), MmsLegacyViewportCompositionFnV1>);
 HRESULT DrawIndexedPrimitive(IDirect3DDevice9* device, D3DPRIMITIVETYPE type, INT base,
         UINT minimum, UINT vertices, UINT start, UINT count) noexcept {
     return device_dispatch::DrawIndexedPrimitive(device, type, base, minimum, vertices, start, count);
