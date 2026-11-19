@@ -52,7 +52,7 @@ class SettingsDialog {
     enum { Tabs = 100, ModelMaterial, Mode, Reset, Skin, ModelObject, Light = 200, Quality = 220, Accumulation = 230, Material = 240,
            LightList = 260, AddLight, DeleteLight, LightType, LightEnabled, ImportIes, ExportController, UnlinkController,
            IesName, ControllerName, ExportOneLight, ExportAllLights, ExportOneMaterial, ExportModel, ExportModels,
-           ScatteringSwatch, PickScatteringColor, ToonStyle, SphereStyle, StyleStatus,
+           ScatteringSwatch, PickScatteringColor, ToonStyle, SphereStyle, StyleStatus, PreviewDenoiserChoice, PreviewDenoiserStatus,
            LightPosition = 300, LightRotation = 303, LightColor = 306, LightValue = 310,
            SliderOffset = 1000 };
     struct LightField { const wchar_t* label; float SceneLight::*value; float min, max; };
@@ -343,6 +343,7 @@ class SettingsDialog {
         id = Quality;
         for (const auto& field : qualityFields) SetNumber(id++, float(draft.render.*field.field));
         SetNumber(Accumulation, float(draft.accumulationFrames));
+        SendDlgItemMessageW(window_, PreviewDenoiserChoice, CB_SETCURSEL, draft.previewDenoiser, 0);
     }
 
     bool StoreRender(bool report = true) {
@@ -357,6 +358,8 @@ class SettingsDialog {
         if (!ReadNumber(Accumulation, 1u, AccumulationLimit(values.samplesPerPixel), frames, report)) return false;
         draft.render = values;
         draft.accumulationFrames = frames;
+        const auto preview = SendDlgItemMessageW(window_, PreviewDenoiserChoice, CB_GETCURSEL, 0, 0);
+        if (preview >= SpatialDenoiser && preview <= RrQuality) draft.previewDenoiser = static_cast<uint32_t>(preview);
         return true;
     }
 
@@ -618,6 +621,12 @@ class SettingsDialog {
         const auto budget = L"累计最多 " + std::to_wstring(maxAccumulatedSamples) + L" 样本/像素";
         Add(L"STATIC", budget.c_str(), 0, -1, 198, 151, 167, 12, 0);
         Add(L"BUTTON", L"恢复工程初始值", WS_TABSTOP, Reset, 278, 171, 87, 16, 0);
+        Add(L"STATIC", L"预览降噪", 0, -1, 198, 199, 167, 12, 0);
+        const auto denoiser = Add(WC_COMBOBOXW, L"", CBS_DROPDOWNLIST | WS_TABSTOP,
+            PreviewDenoiserChoice, 198, 214, 167, 90, 0);
+        for (const auto* name : {L"现有降噪（默认）", L"DLSS RR"})
+            SendMessageW(denoiser, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(name));
+        Add(L"STATIC", L"RR 需要 NVIDIA RTX 和运行库", SS_NOPREFIX, PreviewDenoiserStatus, 198, 237, 167, 12, 0);
 
         Add(L"STATIC", L"物体", 0, -1, 21, 43, 42, 12, 1);
         Add(WC_COMBOBOXW, L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, ModelObject, 66, 40, 299, 125, 1);
@@ -819,8 +828,12 @@ class SettingsDialog {
                 case Reset:
                     self->draft.render = self->defaults_.render;
                     self->draft.accumulationFrames = self->defaults_.accumulationFrames;
+                    self->draft.previewDenoiser = SpatialDenoiser;
                     self->LoadRender();
                     self->QueuePreview();
+                    return TRUE;
+                case PreviewDenoiserChoice:
+                    if (HIWORD(command) == CBN_SELCHANGE) self->QueuePreview();
                     return TRUE;
                 case Skin: {
                     MaterialSettings skin;
@@ -926,6 +939,10 @@ public:
     ~SettingsDialog() { Close(); }
 
     HWND Window() const { return window_; }
+
+    void ShowDenoiserStatus(const wchar_t* status) const {
+        if (window_) SetDlgItemTextW(window_, PreviewDenoiserStatus, status);
+    }
 
     void MaterialCatalogChanged() const {
         if (window_) SetTimer(window_, CatalogTimer, 50, nullptr);

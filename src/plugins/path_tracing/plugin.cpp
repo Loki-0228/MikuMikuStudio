@@ -23,6 +23,12 @@
 #include "environment.hpp"
 #include "project_settings.hpp"
 #include "settings_dialog.hpp"
+#ifdef MMS_WITH_NGX
+#include <atomic>
+#include <nvsdk_ngx_helpers_dlssd_d3d.h>
+#include "CompositeRr.h"
+#include "TraceRr.h"
+#endif
 
 namespace {
 using Microsoft::WRL::ComPtr;
@@ -144,6 +150,13 @@ struct Slot {
 };
 
 constexpr UINT lightDescriptorBase = 3 * maxMaterials + 1;
+#ifdef MMS_WITH_NGX
+#include "ray_reconstruction.hpp"
+constexpr UINT rrDescriptorBase = lightDescriptorBase + 4;
+constexpr UINT descriptorCount = rrDescriptorBase + RrImageCount;
+#else
+constexpr UINT descriptorCount = lightDescriptorBase + 4;
+#endif
 
 bool PrepareMaterials(ID3D12Device* device, const MmsDx12ViewportFrameV1_1& frame, Slot& slot,
                       std::vector<D3D12_RAYTRACING_GEOMETRY_DESC>& geometry,
@@ -151,7 +164,7 @@ bool PrepareMaterials(ID3D12Device* device, const MmsDx12ViewportFrameV1_1& fram
                       const MaterialOverrides* overrides, const MmsDx12ViewportMaterialStyleV1* styles) {
     if (!frame.materials || !frame.materialCount || frame.materialCount > maxMaterials) return false;
     if (!slot.textures) {
-        D3D12_DESCRIPTOR_HEAP_DESC desc{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, lightDescriptorBase + 4,
+        D3D12_DESCRIPTOR_HEAP_DESC desc{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, descriptorCount,
                                        D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0};
         Check(device->CreateDescriptorHeap(&desc, IID_PPV_ARGS(&slot.textures)));
     }
@@ -418,6 +431,22 @@ struct Renderer {
     ComPtr<ID3D12Resource> history, convergedIndirect, convergedDirect;
     uint64_t historyRevision = 0;
     uint32_t accumulatedFrames = 0;
+#ifdef MMS_WITH_NGX
+    ComPtr<ID3D12RootSignature> rrTraceRoot, rrCompositeRoot;
+    ComPtr<ID3D12PipelineState> rrTracePso, rrCompositePso;
+    std::shared_ptr<RrDevice> rrDevice;
+    ComPtr<RrFeature> rrFeature;
+    ComPtr<ID3D12Resource> rrPreviousVertices;
+    std::map<uint32_t, RrSlot> rrSlots;
+    XMFLOAT4X4 rrPreviousWvp{};
+    uint64_t rrTopology = 0, rrRevision = 0;
+    uint32_t rrSequence = 0, rrStaticFrames = 0;
+    const char* rrStage = "pipeline";
+    std::string rrError;
+    uint32_t rrFailureWidth = 0, rrFailureHeight = 0;
+    bool rrUnavailable = false;
+#endif
+    uint32_t activeDenoiser = SpatialDenoiser, rrWidth = 0, rrHeight = 0, rrStatus = 0;
 
     bool Initialize(ID3D12Device* source, const EnvironmentImage& hdr, bool forceSoftware = false) {
         D3D12_FEATURE_DATA_D3D12_OPTIONS5 options{};
@@ -512,6 +541,35 @@ struct Renderer {
         graphics.RTVFormats[0] = DXGI_FORMAT_B8G8R8A8_UNORM;
         graphics.SampleDesc.Count = 1;
         Check(source->CreateGraphicsPipelineState(&graphics, IID_PPV_ARGS(&compositePso)));
+#ifdef MMS_WITH_NGX
+        if (dxrDevice) try {
+            D3D12_ROOT_PARAMETER rrTraceParams[14]{};
+            std::copy(std::begin(traceParams), std::end(traceParams), rrTraceParams);
+            rrTraceParams[0] = RootDescriptor(D3D12_ROOT_PARAMETER_TYPE_CBV, 0);
+            rrTraceParams[12] = RootDescriptor(D3D12_ROOT_PARAMETER_TYPE_SRV, 2);
+            rrTraceParams[12].Descriptor.RegisterSpace = 1;
+            const D3D12_DESCRIPTOR_RANGE guides{D3D12_DESCRIPTOR_RANGE_TYPE_UAV, RrOutput, 4, 0, 0};
+            rrTraceParams[13].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+            rrTraceParams[13].DescriptorTable = {1, &guides};
+            rrTraceRoot = MakeRoot(source, rrTraceParams, ARRAYSIZE(rrTraceParams), samplers, ARRAYSIZE(samplers));
+            compute.pRootSignature = rrTraceRoot.Get();
+            compute.CS = {TraceRrBytecode, sizeof(TraceRrBytecode)};
+            Check(source->CreateComputePipelineState(&compute, IID_PPV_ARGS(&rrTracePso)));
+            const D3D12_DESCRIPTOR_RANGE image{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, 2, 0};
+            D3D12_ROOT_PARAMETER table{};
+            table.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+            table.DescriptorTable = {1, &image};
+            const D3D12_ROOT_PARAMETER rrCompositeParams[]{constants, table};
+            rrCompositeRoot = MakeRoot(source, rrCompositeParams, ARRAYSIZE(rrCompositeParams));
+            graphics.pRootSignature = rrCompositeRoot.Get();
+            graphics.PS = {CompositeRrBytecode, sizeof(CompositeRrBytecode)};
+            Check(source->CreateGraphicsPipelineState(&graphics, IID_PPV_ARGS(&rrCompositePso)));
+        } catch (HRESULT error) {
+            rrStatus = uint32_t(error);
+            rrTracePso.Reset();
+            rrCompositePso.Reset();
+        }
+#endif
 
         const UINT64 bytes = hdr.pixels.size() * sizeof(hdr.pixels[0]);
         environment = MakeBuffer(source, std::max<UINT64>(bytes, 16), D3D12_HEAP_TYPE_UPLOAD,
@@ -524,6 +582,26 @@ struct Renderer {
         environment->Unmap(0, nullptr);
         return true;
     }
+
+    void BindTraceScene(const MmsDx12ViewportFrameV1& frame, Slot& slot) {
+        auto* commands = frame.commands;
+        ID3D12DescriptorHeap* heaps[]{slot.textures.Get()};
+        commands->SetDescriptorHeaps(ARRAYSIZE(heaps), heaps);
+        commands->SetComputeRootShaderResourceView(1, dxrDevice ? slot.tlas->GetGPUVirtualAddress() :
+                                                   frame.vertices->GetGPUVirtualAddress());
+        commands->SetComputeRootShaderResourceView(2, frame.vertices->GetGPUVirtualAddress());
+        commands->SetComputeRootShaderResourceView(3, frame.indices->GetGPUVirtualAddress());
+        commands->SetComputeRootShaderResourceView(4, environment->GetGPUVirtualAddress());
+        commands->SetComputeRootShaderResourceView(5, slot.materials->GetGPUVirtualAddress());
+        commands->SetComputeRootDescriptorTable(6, slot.textures->GetGPUDescriptorHandleForHeapStart());
+        auto lightHandle = slot.textures->GetGPUDescriptorHandleForHeapStart();
+        lightHandle.ptr += UINT64(lightDescriptorBase) * device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+        commands->SetComputeRootDescriptorTable(11, lightHandle);
+    }
+
+#ifdef MMS_WITH_NGX
+#include "ray_reconstruction_record.inc"
+#endif
 
     void Composite(ID3D12GraphicsCommandList* commands, const MmsDx12ViewportFrameV1& frame,
                    const Constants& values, ID3D12Resource* indirect, ID3D12Resource* direct) {
@@ -607,7 +685,8 @@ struct Renderer {
                      const MaterialOverrides* overrides = nullptr,
                      const std::vector<SceneLight>* lights = nullptr,
                      const MmsDx12ViewportFrameV1_8* sceneFrame = nullptr,
-                     const MmsDx12ViewportMaterialStyleV1* styles = nullptr) {
+                     const MmsDx12ViewportMaterialStyleV1* styles = nullptr,
+                     uint32_t previewDenoiser = SpatialDenoiser, const std::filesystem::path* ngxPath = nullptr) {
         const auto& lighting = viewport.lighting;
         const auto& extended = lighting.geometry;
         const auto& frame = extended.base;
@@ -617,7 +696,22 @@ struct Renderer {
         values.width = frame.width;
         values.height = frame.height;
         values.settings = settings;
-        if (revision && historyRevision == revision) {
+        activeDenoiser = SpatialDenoiser;
+#ifdef MMS_WITH_NGX
+        const bool tryRr = previewDenoiser == RrQuality && sceneFrame && ngxPath && rrTracePso &&
+            !rrUnavailable && (rrFailureWidth != frame.width || rrFailureHeight != frame.height);
+        if (!tryRr && rrFeature) {
+            rrFeature.Reset();
+            rrSlots.clear();
+            rrPreviousVertices.Reset();
+            rrTopology = 0;
+        }
+#else
+        constexpr bool tryRr = false;
+        (void)previewDenoiser;
+        (void)ngxPath;
+#endif
+        if (revision && historyRevision == revision && !tryRr) {
             if (accumulatedFrames >= accumulationLimit && convergedIndirect && convergedDirect) {
                 IUnknown* resources[] = {convergedIndirect.Get(), convergedDirect.Get(),
                                         compositeRoot.Get(), compositePso.Get()};
@@ -659,6 +753,30 @@ struct Renderer {
         std::vector<D3D12_RAYTRACING_GEOMETRY_DESC> geometry;
         if (!PrepareMaterials(device.Get(), extended, slot, geometry, identities, overrides, styles)) return MMS_E_ARGUMENT;
         values.settings.reserved = UploadLights(device.Get(), slot, lights, sceneFrame);
+#ifdef MMS_WITH_NGX
+        if (tryRr) {
+            try {
+                if (TryRecordRr(viewport, *sceneFrame, extended, slot, geometry, values, wvp, identities, *ngxPath,
+                                accumulationLimit)) {
+                    historyRevision = 0;
+                    accumulatedFrames = 0;
+                    return MMS_OK;
+                }
+            } catch (HRESULT error) {
+                rrStatus = uint32_t(error);
+                rrFailureWidth = frame.width;
+                rrFailureHeight = frame.height;
+            } catch (const std::exception& error) {
+                rrError = error.what();
+                rrStatus = uint32_t(E_FAIL);
+                rrFailureWidth = frame.width;
+                rrFailureHeight = frame.height;
+            }
+        }
+        rrTopology = 0;
+        rrRevision = 0;
+        rrStaticFrames = 0;
+#endif
 
         const UINT64 pixels = UINT64(frame.width) * frame.height;
         EnsureUav(device.Get(), slot.image, pixels * sizeof(XMFLOAT3));
@@ -682,23 +800,12 @@ struct Renderer {
         auto* commands = frame.commands;
         commands->SetComputeRootSignature(traceRoot.Get());
         commands->SetPipelineState(tracePso.Get());
-        ID3D12DescriptorHeap* heaps[] = {slot.textures.Get()};
-        commands->SetDescriptorHeaps(ARRAYSIZE(heaps), heaps);
+        BindTraceScene(frame, slot);
         commands->SetComputeRoot32BitConstants(0, constantCount, &values, 0);
-        commands->SetComputeRootShaderResourceView(1, dxrDevice ? slot.tlas->GetGPUVirtualAddress() :
-                                                   frame.vertices->GetGPUVirtualAddress());
-        commands->SetComputeRootShaderResourceView(2, frame.vertices->GetGPUVirtualAddress());
-        commands->SetComputeRootShaderResourceView(3, frame.indices->GetGPUVirtualAddress());
-        commands->SetComputeRootShaderResourceView(4, environment->GetGPUVirtualAddress());
-        commands->SetComputeRootShaderResourceView(5, slot.materials->GetGPUVirtualAddress());
-        commands->SetComputeRootDescriptorTable(6, slot.textures->GetGPUDescriptorHandleForHeapStart());
         commands->SetComputeRootUnorderedAccessView(7, slot.image->GetGPUVirtualAddress());
         commands->SetComputeRootUnorderedAccessView(8, slot.guides->GetGPUVirtualAddress());
         commands->SetComputeRootUnorderedAccessView(9, slot.direct->GetGPUVirtualAddress());
         commands->SetComputeRootUnorderedAccessView(10, history->GetGPUVirtualAddress());
-        auto lightHandle = slot.textures->GetGPUDescriptorHandleForHeapStart();
-        lightHandle.ptr += UINT64(lightDescriptorBase) * device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
-        commands->SetComputeRootDescriptorTable(11, lightHandle);
         const UINT groupsX = (frame.width + 7) / 8, groupsY = (frame.height + 7) / 8;
         if (software) {
             // Keep long-running software workloads in smaller dispatches.
@@ -757,6 +864,7 @@ struct Plugin {
     decltype(MmsDx12ViewportApiV1_13::readMaterialStyles) readMaterialStyles = nullptr;
     mms::sdk::CommandUi ui, settingsUi;
     EnvironmentImage environment;
+    std::filesystem::path package;
     ProjectSettings defaults, project;
     std::vector<EditableMaterial> catalog;
     MmsHandle serializer = 0;
@@ -764,6 +872,7 @@ struct Plugin {
     std::optional<ProjectSettings> preview;
     Renderer renderer;
     bool enabled = false;
+    uint32_t reportedDenoiser = UINT32_MAX, reportedActiveDenoiser = UINT32_MAX;
 
     Plugin(const MmsHostV1& host, MmsDx12ViewportApiV1_6 viewport, mms::sdk::UiServices services)
         : host(host), viewport(viewport), ui(services), settingsUi(std::move(services)) {}
@@ -827,7 +936,32 @@ MmsResult MMS_CALL Record(void* context, const MmsDx12ViewportFrameV1* frame) no
                                   renderer.accumulatedFrames >= settings.accumulationFrames;
         const auto result = renderer.Record(viewport, plugin.environment, settings.render, settings.accumulationFrames,
                                             extendedViewport.materialIdentities, &settings.materials, &settings.lights,
-                                            sceneFrame, materialStyles);
+                                            sceneFrame, materialStyles, video ? SpatialDenoiser : settings.previewDenoiser,
+                                            &plugin.package);
+        if (!video && (plugin.reportedDenoiser != settings.previewDenoiser ||
+                       plugin.reportedActiveDenoiser != renderer.activeDenoiser)) {
+            plugin.reportedDenoiser = settings.previewDenoiser;
+            plugin.reportedActiveDenoiser = renderer.activeDenoiser;
+            const bool fellBack = settings.previewDenoiser != SpatialDenoiser &&
+                                  renderer.activeDenoiser == SpatialDenoiser;
+            if (renderer.activeDenoiser != SpatialDenoiser) {
+                char message[160];
+                std::snprintf(message, sizeof(message), "DLSS RR active mode=%u input=%ux%u output=%ux%u",
+                    renderer.activeDenoiser, renderer.rrWidth, renderer.rrHeight, frame->width, frame->height);
+                plugin.host.log(plugin.host.context, 1, Text(message));
+            } else if (fellBack) {
+                char message[192];
+                std::snprintf(message, sizeof(message), "DLSS RR fallback mode=%u output=%ux%u scene=%u result=0x%08x",
+                    settings.previewDenoiser, frame->width, frame->height, unsigned(sceneFrame != nullptr), renderer.rrStatus);
+#ifdef MMS_WITH_NGX
+                plugin.host.log(plugin.host.context, 2, Text(renderer.rrStage));
+                if (!renderer.rrError.empty()) plugin.host.log(plugin.host.context, 2, Text(renderer.rrError.c_str()));
+#endif
+                plugin.host.log(plugin.host.context, 2, Text(message));
+            }
+            if (plugin.dialog) plugin.dialog->ShowDenoiserStatus(fellBack ? L"RR 不可用，当前使用现有降噪" :
+                renderer.activeDenoiser != SpatialDenoiser ? L"DLSS RR 已启用" : L"当前使用现有降噪");
+        }
         if (result == MMS_OK && !renderer.reported) {
             renderer.reported = true;
             const auto textured = std::count_if(extended.materials, extended.materials + extended.materialCount,
@@ -865,6 +999,9 @@ void MMS_CALL Retire(void* context, uint64_t generation) noexcept {
 void InvalidatePreview(Plugin& plugin) noexcept {
     plugin.renderer.historyRevision = 0;
     plugin.renderer.accumulatedFrames = 0;
+#ifdef MMS_WITH_NGX
+    plugin.renderer.rrTopology = 0;
+#endif
 }
 
 MmsResult RegisterProjectSettings(Plugin& plugin) {
@@ -890,9 +1027,10 @@ MmsResult RegisterProjectSettings(Plugin& plugin) {
             delete reinterpret_cast<ProjectSettings*>(candidate);
         }, [](void* context, MmsBytes* data, uint32_t* schema, MmsHandle* lease) noexcept -> MmsResult {
             try {
-                auto bytes = std::make_unique<std::vector<uint8_t>>(EncodeProject(static_cast<Plugin*>(context)->project));
+                const auto& project = static_cast<Plugin*>(context)->project;
+                auto bytes = std::make_unique<std::vector<uint8_t>>(EncodeProject(project));
                 *data = {bytes->data(), bytes->size()};
-                *schema = projectSchema;
+                *schema = project.previewDenoiser == SpatialDenoiser ? 4 : projectSchema;
                 *lease = reinterpret_cast<MmsHandle>(bytes.release());
                 return MMS_OK;
             } catch (...) { return MMS_E_MEMORY; }
@@ -1010,6 +1148,7 @@ MmsResult MMS_CALL Create(const MmsHostV1* host, const MmsCreateInfoV1* info, vo
         if (info->packagePath.data && info->packagePath.bytes) {
             const auto* path = info->packagePath.data;
             const auto package = std::filesystem::u8path(path, path + info->packagePath.bytes);
+            plugin->package = package;
             plugin->defaults = LoadDefaults(package / "lighting.ini");
             plugin->project = plugin->defaults;
             plugin->environment = LoadEnvironment(package / "environment.hdr");

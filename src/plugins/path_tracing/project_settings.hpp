@@ -40,10 +40,11 @@ constexpr uint32_t maxAccumulationFrames = 32;
 constexpr uint32_t maxAccumulatedSamples = 128;
 constexpr float maxScatteringRadius = 8.f;
 constexpr uint32_t maxMaterials = 10000;
-constexpr uint32_t projectSchema = 4;
+constexpr uint32_t projectSchema = 5;
 
 enum MaterialMode : uint32_t { Original, Pbr, Subsurface };
 enum MaterialStyle : uint32_t { UseToon = 1, UseSphere = 2 };
+enum PreviewDenoiser : uint32_t { SpatialDenoiser, RrQuality };
 
 struct MaterialSettings {
     uint32_t mode = Original;
@@ -126,6 +127,7 @@ using MaterialOverrides = std::map<MaterialKey, MaterialSettings, MaterialKeyLes
 struct ProjectSettings {
     Settings render;
     uint32_t accumulationFrames = defaultAccumulationFrames;
+    uint32_t previewDenoiser = SpatialDenoiser;
     MaterialOverrides materials;
     std::vector<SceneLight> lights;
 };
@@ -188,6 +190,7 @@ inline std::vector<uint8_t> EncodeProject(const ProjectSettings& project) {
         write(uint32_t(bool(light.ies)));
         if (light.ies) for (float v : *light.ies) write(v);
     }
+    if (project.previewDenoiser != SpatialDenoiser) write(project.previewDenoiser);
     return output;
 }
 
@@ -273,5 +276,6 @@ inline bool DecodeProject(MmsBytes bytes, ProjectSettings& project, uint32_t sch
         }
         project.lights.push_back(std::move(light));
     }
+    if (schema >= 5 && (!read(project.previewDenoiser) || project.previewDenoiser > RrQuality)) return false;
     return remaining == 0;
 }

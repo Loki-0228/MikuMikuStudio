@@ -23,6 +23,11 @@ cbuffer Frame : register(b0)
     uint historyFrames;
     float3 sunColor;
     uint useHistory;
+#ifdef RAY_RECONSTRUCTION
+    row_major float4x4 currentWvp;
+    row_major float4x4 previousWvp;
+    float2 rrJitter;
+#endif
 };
 
 struct Material
@@ -70,6 +75,17 @@ struct HistoryPixel
     float3 direct;
 };
 RWStructuredBuffer<HistoryPixel> history : register(u3);
+#ifdef RAY_RECONSTRUCTION
+ByteAddressBuffer previousVertices : register(t2, space1);
+RWTexture2D<float4> rrColor : register(u4);
+RWTexture2D<float4> rrDiffuseAlbedo : register(u5);
+RWTexture2D<float4> rrSpecularAlbedo : register(u6);
+RWTexture2D<float4> rrNormalRoughness : register(u7);
+RWTexture2D<float> rrDepth : register(u8);
+RWTexture2D<float2> rrMotion : register(u9);
+RWTexture2D<float> rrSpecularHitDistance : register(u10);
+Texture2D<float4> rrResolved : register(t0, space2);
+#endif
 StructuredBuffer<float3> renderedImage : register(t0);
 StructuredBuffer<uint4> guides : register(t1);
 StructuredBuffer<float3> directImage : register(t1);
@@ -943,7 +959,11 @@ float3 IndirectLight(Surface surface, inout uint seed, float2 firstDirectionSamp
 }
 
 void CameraSample(float3 origin, float3 direction, float rayLength, inout uint seed, float2 firstDirectionSample,
-                  out float3 direct, out float3 indirect, out uint4 guide, out float coverage)
+                  out float3 direct, out float3 indirect, out uint4 guide, out float coverage
+#ifdef RAY_RECONSTRUCTION
+                  , out Surface rrSurface
+#endif
+                  )
 {
     direct = indirect = 0;
     guide = 0;
@@ -951,6 +971,9 @@ void CameraSample(float3 origin, float3 direction, float rayLength, inout uint s
     float minDistance = .001, dominant = 0;
     float3 compositeAlbedo = 0;
     bool blended = false;
+#ifdef RAY_RECONSTRUCTION
+    rrSurface = (Surface)0;
+#endif
     // Composite visible transparent layers with their actual coverage.
     for (uint layer = 0; layer < maxCoplanarLayers && transmission > 1.0 / 255.0;)
     {
@@ -1003,6 +1026,13 @@ void CameraSample(float3 origin, float3 direction, float rayLength, inout uint s
             }
             direct += weight * reflected;
             indirect += weight * scattered;
+#ifdef RAY_RECONSTRUCTION
+            if (weight > dominant)
+            {
+                dominant = weight;
+                rrSurface = surface;
+            }
+#else
             if (denoisePasses)
             {
                 compositeAlbedo += weight * surface.albedo;
@@ -1015,6 +1045,7 @@ void CameraSample(float3 origin, float3 direction, float rayLength, inout uint s
                     guide = uint4(surface.material + 1, asuint(surface.distance), normal, 0);
                 }
             }
+#endif
             transmission *= 1 - surface.alpha;
             firstDirectionSample = frac(firstDirectionSample + float2(0.7548777, 0.5698403));
         }
@@ -1030,6 +1061,49 @@ void CameraSample(float3 origin, float3 direction, float rayLength, inout uint s
         guide.w = Pack(compositeAlbedo / coverage, 255, 8);
     }
 }
+
+#ifdef RAY_RECONSTRUCTION
+void WriteRrGuides(uint2 pixel, Surface surface, float3 direction, inout uint seed)
+{
+    float4 current = mul(float4(direction, 0), currentWvp);
+    float4 previous = mul(float4(direction, 0), previousWvp);
+    float3 diffuse = 0, specular = 0;
+    float4 normalRoughness = float4(0, 0, -1, 1);
+    float depth = 1, specularDistance = 0;
+    if (surface.alpha > 0)
+    {
+        Material material = materials[surface.material];
+        const uint3 index = surface.vertices;
+        float3 a = asfloat(previousVertices.Load3(index.x * vertexStride));
+        float3 b = asfloat(previousVertices.Load3(index.y * vertexStride));
+        float3 c = asfloat(previousVertices.Load3(index.z * vertexStride));
+        float3 oldPosition = a + (b - a) * surface.bary.x + (c - a) * surface.bary.y;
+        current = mul(float4(surface.position, 1), currentWvp);
+        previous = mul(float4(oldPosition, 1), previousWvp);
+        depth = saturate(current.z / max(1e-6, current.w));
+        diffuse = surface.albedo * (material.mode != 0 ? 1 - material.pbr.y : 1);
+        normalRoughness = float4(surface.normal, material.mode != 0 ? material.pbr.x : 1);
+        if (material.mode != 0)
+        {
+            specular = Fresnel(surface, material, saturate(dot(surface.normal, surface.view)));
+            float3 reflected = reflect(direction, surface.normal);
+            Surface reflection;
+            if (dot(reflected, surface.geometric) > 0 &&
+                TraceSurface(OffsetSurface(surface, reflected), reflected, 1e5, true, seed, reflection))
+                specularDistance = reflection.distance;
+        }
+    }
+    float2 motion = 0;
+    if (current.w > 1e-6 && previous.w > 1e-6)
+        motion = (previous.xy / previous.w - current.xy / current.w) * float2(.5, -.5) * imageSize;
+    rrDiffuseAlbedo[pixel] = float4(diffuse, 1);
+    rrSpecularAlbedo[pixel] = float4(specular, 1);
+    rrNormalRoughness[pixel] = normalRoughness;
+    rrDepth[pixel] = depth;
+    rrMotion[pixel] = motion;
+    rrSpecularHitDistance[pixel] = specularDistance;
+}
+#endif
 
 [numthreads(8, 8, 1)]
 void Trace(uint3 id : SV_DispatchThreadID)
@@ -1049,7 +1123,11 @@ void Trace(uint3 id : SV_DispatchThreadID)
     bool mixed = false;
     for (uint sample = 0; sample < samplesPerPixel; ++sample)
     {
+#ifdef RAY_RECONSTRUCTION
+        float2 jitter = .5 + rrJitter;
+#else
         float2 jitter = float2(Uniform(seed), Uniform(seed));
+#endif
         float2 ndc = (float2(id.xy) + jitter) / imageSize * float2(2, -2) + float2(-1, 1);
         float4 near = mul(float4(ndc, 0, 1), inverseWvp);
         float4 far = mul(float4(ndc, 1, 1), inverseWvp);
@@ -1059,8 +1137,15 @@ void Trace(uint3 id : SV_DispatchThreadID)
         float3 sampleDirect, sampleIndirect;
         float sampleCoverage;
         float2 firstDirectionSample = ScatterSample(historyFrames * samplesPerPixel + sample, scramble);
+#ifdef RAY_RECONSTRUCTION
+        Surface rrSurface;
+        CameraSample(origin, normalize(span), length(span), seed, firstDirectionSample,
+                     sampleDirect, sampleIndirect, sampleGuide, sampleCoverage, rrSurface);
+        if (sample == 0) WriteRrGuides(id.xy, rrSurface, normalize(span), seed);
+#else
         CameraSample(origin, normalize(span), length(span), seed, firstDirectionSample,
                      sampleDirect, sampleIndirect, sampleGuide, sampleCoverage);
+#endif
         direct += sampleDirect;
         indirect += sampleIndirect;
         coverage += sampleCoverage;
@@ -1072,6 +1157,9 @@ void Trace(uint3 id : SV_DispatchThreadID)
             guide = sampleGuide;
         }
     }
+#ifdef RAY_RECONSTRUCTION
+    rrColor[id.xy] = float4(clamp((direct + indirect) / samplesPerPixel, 0, 65504), 1);
+#else
     HistoryPixel average;
     average.indirect = indirect / samplesPerPixel;
     average.direct = direct / samplesPerPixel;
@@ -1094,6 +1182,7 @@ void Trace(uint3 id : SV_DispatchThreadID)
         guide.w |= uint(coverage * 255 / samplesPerPixel + 0.5) << 24;
         guideOutput[pixel] = guide;
     }
+#endif
 }
 
 [numthreads(8, 8, 1)]
@@ -1168,8 +1257,12 @@ float4 Fullscreen(uint vertex : SV_VertexID) : SV_Position
 
 float4 Composite(float4 position : SV_Position) : SV_Target
 {
+#ifdef RAY_RECONSTRUCTION
+    float3 radiance = rrResolved.Load(int3(position.xy, 0)).rgb;
+#else
     uint pixel = uint(position.y) * imageSize.x + uint(position.x);
     float3 radiance = renderedImage[pixel] + directImage[pixel];
+#endif
     // The bridge's filmic curve maps directly to display RGB. Calibrate its
     // input for the linear radiance scale used by this tracer.
     float3 x = max(0, min(radiance * (exposure * 0.8), 1024) - 0.004);
