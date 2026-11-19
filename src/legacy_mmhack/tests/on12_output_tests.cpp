@@ -83,9 +83,21 @@ HRESULT __cdecl mount(const void*, HWND parent, const RECT* destination, IUnknow
 
 void checkComposition(IDirect3DDevice9* device, HWND window) {
   const RECT destination{12, 24, 76, 88};
-  auto output = CreateOn12Output();
-  output->SetInteractive(true);
-  output->SetComposition(mount, window, destination);
+  auto begin = [&] {
+    auto output = CreateOn12Output();
+    output->SetInteractive(true);
+    output->SetComposition(mount, window, destination);
+    IDirect3DSurface9* surface = nullptr;
+    check(output->AcquireSurface(device, 64, 64, D3DFMT_A8R8G8B8, &surface), "acquire the first color surface");
+    check(device->ColorFill(surface, nullptr, 0xff000000), "fill the first color surface");
+    if (output->Present(device, surface, nullptr) != D3DERR_WASSTILLDRAWING || composition.attached)
+      throw std::runtime_error("First Present did not defer windowless output preparation");
+    return output;
+  };
+  // Retiring an output during preparation must leave the UI unbound and
+  // let a replacement prepare and publish its own compositor content.
+  begin().reset();
+  auto output = begin();
   for (const DWORD color : {0xff126ac9ul, 0xffd94621ul}) {
     const auto deadline = GetTickCount64() + 5000;
     HRESULT result;
@@ -142,7 +154,7 @@ int main() {
     if (messages) messages->ClearStoredMessages();
     checkComposition(device.Get(), parent.value);
     check(device->Reset(&params), "Reset after detaching the composed output");
-    std::cout << "PASS: real On12 windowless output, retirement and Reset\n" << std::flush;
+    std::cout << "PASS: real On12 background preparation, windowless output, retirement and Reset\n" << std::flush;
     for (unsigned generation = 0; generation != 3; ++generation) {
       const UINT size = 64 + generation * 16;
       ComPtr<IDirect3DSurface9> readback;
