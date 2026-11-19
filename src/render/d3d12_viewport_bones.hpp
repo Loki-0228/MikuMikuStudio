@@ -3,13 +3,11 @@
 #include "mikumikustudio/gpu_model.hpp"
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/model.hpp"
+#include "viewport_preparation_worker.hpp"
 
 #include <array>
-#include <atomic>
-#include <condition_variable>
 #include <cstring>
-#include <mutex>
-#include <thread>
+#include <memory>
 
 namespace mikumikustudio {
 
@@ -20,30 +18,17 @@ public:
         d3dx::FnVecQuat quaternion = nullptr;
     };
 
-    ~ViewportBonePreparation() {
-        {
-            std::lock_guard lock(mutex_);
-            stopping_.store(true, std::memory_order_relaxed);
-        }
-        wake_.notify_one();
-        if (worker_.joinable()) worker_.join();
-    }
+    explicit ViewportBonePreparation(ViewportPreparationWorker& worker) : worker_(worker) {}
 
     // Called on the UI thread before recording any commands for this frame.
     // Pending work holds only copied matrices. Keep displaying the previous
     // frame until the finished matrices still match the current edit pose.
     bool Poll(MMDApp& app, const Pose*& result) {
         result = nullptr;
-        const bool completedWork = inFlight_;
+        const bool completedWork = inFlight_ != nullptr;
         if (inFlight_) {
-            std::unique_ptr<Pose> completed;
-            {
-                std::lock_guard lock(mutex_);
-                if (!finished_) return false;
-                completed = std::move(finished_);
-            }
-            cached_ = std::move(completed);
-            inFlight_ = false;
+            if (!inFlight_->ready.load(std::memory_order_acquire)) return false;
+            cached_ = std::move(inFlight_);
         }
         bool populated = false;
         bool matches = cached_ != nullptr;
@@ -80,7 +65,7 @@ public:
             return true;
         }
 
-        auto pose = std::make_unique<Pose>();
+        auto pose = std::make_shared<PendingPose>();
         pose->quaternion = quaternion;
         for (int slot = 0; slot < kModelSlotCount; ++slot) {
             const auto* model = LoadedModel(app, slot);
@@ -91,13 +76,18 @@ public:
             for (size_t i = 0; i < copy.size(); ++i)
                 std::memcpy(copy[i].matrix, bones[i].matInit, sizeof(copy[i].matrix));
         }
-        if (!worker_.joinable()) worker_ = std::thread([this] { Run(); });
-        {
-            std::lock_guard lock(mutex_);
-            pending_ = std::move(pose);
-        }
-        inFlight_ = true;
-        wake_.notify_one();
+        worker_.Submit([pose](const std::atomic<bool>& stopping) {
+            for (auto& model : pose->models) {
+                for (auto& bone : model) {
+                    if (stopping.load(std::memory_order_relaxed)) return;
+                    float rotation[4];
+                    pose->quaternion(rotation, reinterpret_cast<const d3dx::D3DXMATRIXF*>(bone.matrix));
+                    CompleteGpuBone(bone, rotation);
+                }
+            }
+            pose->ready.store(true, std::memory_order_release);
+        });
+        inFlight_ = std::move(pose);
         return false;
     }
 
@@ -110,37 +100,12 @@ private:
             ? model : nullptr;
     }
 
-    void Run() {
-        for (;;) {
-            std::unique_ptr<Pose> pose;
-            {
-                std::unique_lock lock(mutex_);
-                wake_.wait(lock, [this] { return pending_ || stopping_.load(std::memory_order_relaxed); });
-                if (stopping_.load(std::memory_order_relaxed)) return;
-                pose = std::move(pending_);
-            }
-            for (auto& model : pose->models) {
-                for (auto& bone : model) {
-                    if (stopping_.load(std::memory_order_relaxed)) return;
-                    float rotation[4];
-                    pose->quaternion(rotation, reinterpret_cast<const d3dx::D3DXMATRIXF*>(bone.matrix));
-                    CompleteGpuBone(bone, rotation);
-                }
-            }
-            {
-                std::lock_guard lock(mutex_);
-                finished_ = std::move(pose);
-            }
-        }
-    }
+    struct PendingPose : Pose {
+        std::atomic<bool> ready{false};
+    };
 
-    std::mutex mutex_;
-    std::condition_variable wake_;
-    std::thread worker_;
-    std::atomic<bool> stopping_{false};
-    std::unique_ptr<Pose> pending_, finished_;
-    std::unique_ptr<Pose> cached_;
-    bool inFlight_ = false;
+    ViewportPreparationWorker& worker_;
+    std::shared_ptr<PendingPose> inFlight_, cached_;
     unsigned missedPoses_ = 0;
 };
 

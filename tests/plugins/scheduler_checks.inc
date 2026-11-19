@@ -1,5 +1,6 @@
 #include "mikumikustudio/keyboard_input.hpp"
 #include "../../src/render/d3d12_viewport_bones.hpp"
+#include "../../src/render/d3d12_viewport_indices.hpp"
 
 namespace scheduler_checks {
 bool available=true;
@@ -61,7 +62,8 @@ void CheckFrameKeyRepeat(MMDApp* app) {
 
 void CheckViewportBonePreparation(MMDApp* app) {
     using Preparation = ViewportBonePreparation;
-    Preparation preparation;
+    ViewportPreparationWorker worker;
+    Preparation preparation(worker);
     const Preparation::Pose* pose = nullptr;
     const int slot = kModelSlotCount - 1;
     auto* saved = app->ModelSlot(slot);
@@ -99,7 +101,39 @@ void CheckViewportBonePreparation(MMDApp* app) {
     std::puts("PASS viewport bone preparation rejects stale poses and survives model removal");
 }
 
+void CheckViewportIndexPreparation() {
+    ViewportPreparationWorker worker;
+    ViewportIndexPreparation preparation(worker);
+    std::vector<std::uint16_t> pmd{2, 900, 0, 900, 1, 900};
+    std::vector<std::uint32_t> pmx{1, 2, 0};
+    constexpr unsigned pmdSlot = 11, pmxSlot = 5;
+    std::vector<ViewportModelIndices> ordered{
+        {pmdSlot, 3, 3, false, pmd.data()}, {pmxSlot, 3, 3, true, pmx.data()}
+    };
+    const ViewportIndexPreparation::Topology* mesh = nullptr;
+    Check(!preparation.Poll(ordered, mesh) && !mesh, "queue preview model indices without waiting");
+    const auto waitForMesh = [&] {
+        const auto deadline = GetTickCount64() + 1500;
+        while (!preparation.Poll(ordered, mesh) && GetTickCount64() < deadline) Sleep(1);
+        Check(mesh != nullptr, "publish prepared preview model indices");
+    };
+    std::swap(ordered[0], ordered[1]);
+    pmx[1] = 0;
+    waitForMesh();
+    Check(mesh->first[pmxSlot] == 0 && mesh->first[pmdSlot] == 3 &&
+          mesh->indices == std::vector<unsigned>{1, 0, 0, 5, 3, 4},
+          "reject stale topology and rebase PMD and PMX in the current draw order");
+    const auto* cached = mesh;
+    Check(preparation.Poll(ordered, mesh) && mesh == cached, "reuse unchanged preview mesh topology");
+    pmd[0] = 3;
+    bool rejected = false;
+    try { waitForMesh(); }
+    catch (const std::runtime_error&) { rejected = true; }
+    Check(rejected, "reject out-of-range model indices before recording DX12 commands");
+}
+
 void Run(MMDApp* app) {
+    CheckViewportIndexPreparation();
     CheckViewportBonePreparation(app);
     Hook(&IsWindowVisible,&Visible,&realVisible);
     Hook(&RenderFrameSceneForOutput,&OutputRender,&realOutputRender);

@@ -47,6 +47,7 @@
 #include "d3d12_native_shaders.hpp"
 #include "ground_geometry.hpp"
 #include "d3d12_viewport_bones.hpp"
+#include "d3d12_viewport_indices.hpp"
 #include "model_toon.hpp"
 #include "mikumikustudio/adaptive_shadow.hpp"
 #include "mikumikustudio/antialias.hpp"
@@ -118,6 +119,7 @@ struct Native {
         std::array<ComPtr<IUnknown>, 48> retained;
         size_t retainedCount = 0;
         UINT64 done=0;bool indicesReady=false;
+        std::uint64_t uploadedModelIndexRevision = 0;
         std::vector<ComPtr<ID3D12Resource>> uploads;
         void ClearRetained() noexcept {
             while (retainedCount) retained[--retainedCount].Reset();
@@ -167,7 +169,9 @@ struct Native {
     unsigned lastSlot=0;
     bool captureEnabled=false;
     bool previewRetry=false;
-    ViewportBonePreparation bonePreparation;
+    ViewportPreparationWorker preparationWorker;
+    ViewportBonePreparation bonePreparation{preparationWorker};
+    ViewportIndexPreparation indexPreparation{preparationWorker};
     bool lastSorted=false;
     gpu::Ticket lastTicket{};
     std::array<float,4> lastDepth{};
@@ -505,8 +509,32 @@ struct Native {
         auto handle=srvs->GetCPUDescriptorHandleForHeapStart();handle.ptr+=size_t(slot)*srvStep;Device()->CreateShaderResourceView(r,&d,handle);
         return texture ? r : nullptr;
     }
+    static std::vector<ViewportModelIndices> ModelIndexSources(MMDApp& app) {
+        std::array<unsigned char*, kModelSlotCount + 1> ordered{};
+        std::array<unsigned, kModelSlotCount + 1> slots{};
+        for (unsigned slot = 0; slot < kModelSlotCount; ++slot) {
+            auto* model = app.ModelSlot(slot);
+            if (!model) continue;
+            const auto order = mdl::Mdl(model)->comboSelIndex;
+            if (order <= kModelSlotCount && !ordered[order]) {
+                ordered[order] = model;
+                slots[order] = slot;
+            }
+        }
+        std::vector<ViewportModelIndices> sources;
+        for (unsigned order = 0; order < ordered.size(); ++order) {
+            if (!ordered[order]) continue;
+            const auto& model = *mdl::Mdl(ordered[order]);
+            if (model.loadComplete)
+                sources.push_back(ModelIndices(slots[order], model));
+        }
+        return sources;
+    }
+
     void Gather(MMDApp* app,const float world[16],Frame& f,unsigned frameSlot,
-                const ViewportBonePreparation::Pose* preparedBones) {
+                const ViewportBonePreparation::Pose* preparedBones,
+                const std::vector<ViewportModelIndices>& indexSources,
+                const ViewportIndexPreparation::Topology* topology) {
         packed.bones.clear();packed.materials.clear();indices.clear();draws.clear();
         packed.parameters={0,false,false,true};
         std::vector<unsigned char*> identity;
@@ -529,9 +557,11 @@ struct Native {
         unsigned vertexBase=0;
         const bool drawOutlines = (app->PlaybackActive() || app->UsesViewportTool()) &&
                                   !app->WireframeRenderingEnabled();
-        for(int order=0;order<=kModelSlotCount;++order)for(int slot=0;slot<kModelSlotCount;++slot){
-            auto* model=app->ModelSlot(slot);if(!model||mdl::Mdl(model)->comboSelIndex!=order)continue;
-            auto& m=*mdl::Mdl(model);if(!m.loadComplete)break;
+        if (topology) indices = topology->indices;
+        for (const auto& source : indexSources) {
+            const unsigned slot = source.slot;
+            auto* model = app->ModelSlot(slot);
+            auto& m = *mdl::Mdl(model);
             const auto* bones = preparedBones ? &preparedBones->models[slot] : nullptr;
             if (!PrepareGpuModelInput(app, model, world, one, geometry, bones))
                 throw std::runtime_error("Native model has an unsupported skinning type");
@@ -539,9 +569,9 @@ struct Native {
             vertexBase+=m.vertexCount;
             if(geometry)for(auto v:one.vertices){for(auto& b:v.bones)b=b>=0&&unsigned(b)<one.bones.size()?b+boneBase:-1;v.material+=materialBase;packed.vertices.push_back(v);}
             packed.bones.insert(packed.bones.end(),one.bones.begin(),one.bones.end());packed.materials.insert(packed.materials.end(),one.materials.begin(),one.materials.end());
-            unsigned first=unsigned(indices.size());const bool pmx=m.physicsMode==2;
-            for(unsigned i=0;i<m.indexCount;++i){unsigned index=pmx?mdl::PmxIndices(model)[i]:mdl::Indices(model)[i*2];
-                if(index>=m.vertexCount)throw std::runtime_error("Native invalid model index");indices.push_back(base+index);}
+            const unsigned first = topology ? topology->first[slot] : unsigned(indices.size());
+            const bool pmx = source.pmx;
+            if (!topology) AppendViewportModelIndices(indices, source, base);
             unsigned consumed=0;
             for(unsigned i=0;i<m.materialCount;++i){const auto& mat=mdl::Materials(model)[i];const unsigned count=unsigned(mat.faceVertexCount);
                 if(count>m.indexCount-consumed||count%3)throw std::runtime_error("Native invalid material index span");
@@ -581,7 +611,6 @@ struct Native {
                     mat.doubleSided!=0 && m.displayState==0 && (!pmx || !(mat.flags & 0xC0));
                 draw.twoSided=(!pmx&&draw.materialAmbient[3]<1)||(pmx&&(mat.flags&1));draw.additive=m.postLoadFlag2!=0;
                 draws.push_back(draw);consumed+=count;}
-            break;
         }
     }
     uint64_t ViewportSceneRevision(const MmsDx12ViewportFrameV1_3& viewport, int timelineFrame,
@@ -694,13 +723,17 @@ struct Native {
     }
     bool Render(MMDApp* app,const float world[16],bool nonblocking) {
         const ViewportBonePreparation::Pose* preparedBones = nullptr;
-        if (nonblocking && !app->PlaybackActive() && app->NativePhysicsMode() != 3 &&
-            !app->state.depthDeviceEnabled && !LegacyMmeLoaded() &&
-            !bonePreparation.Poll(*app, preparedBones)) return false;
-        Resize(app);unsigned slot=swap->GetCurrentBackBufferIndex();auto& f=frames[slot];Wait(f.done);f.uploads.clear();
+        const bool bonesReady = !nonblocking || app->PlaybackActive() || app->NativePhysicsMode() == 3 ||
+            app->state.depthDeviceEnabled || LegacyMmeLoaded() || bonePreparation.Poll(*app, preparedBones);
+        Resize(app);
+        const auto indexSources = ModelIndexSources(*app);
+        const ViewportIndexPreparation::Topology* topology = nullptr;
+        const bool indicesReady = !nonblocking || indexPreparation.Poll(indexSources, topology);
+        if (!bonesReady || !indicesReady) return false;
+        unsigned slot=swap->GetCurrentBackBufferIndex();auto& f=frames[slot];Wait(f.done);f.uploads.clear();
         f.ClearRetained();
         Check12(f.allocator->Reset(),"native allocator reset");Check12(f.list->Reset(f.allocator.Get(),nullptr),"native list reset");
-        Gather(app,world,f,slot,preparedBones);
+        Gather(app,world,f,slot,preparedBones,indexSources,topology);
         AaPrepare(app,f);
         PrepareHud(app,f,slot);
         const bool outlines = std::any_of(draws.begin(), draws.end(), [](const Draw& draw) { return draw.edge; });
@@ -717,7 +750,14 @@ struct Native {
         gpu::Ticket ticket;const bool geometry=!packed.vertices.empty()&&!indices.empty();
         const bool sorting=static_cast<const MMDApp&>(*app).TransparentMaterialSortPrecision()!=TransparentSortPrecision::Off;
         if(geometry){if(!skin.Submit(packed.vertices,packed.bones,packed.materials,packed.parameters,ticket))throw std::runtime_error(skin.Error());
-            Upload(f.sourceIndices,indices.data(),indices.size()*4);
+            // The sort pass writes the destination indices each frame. Keep
+            // its immutable source upload while the complete model topology matches.
+            const auto indexRevision = topology && topology->indices.size() == indices.size()
+                ? topology->revision : 0;
+            if (!indexRevision || f.uploadedModelIndexRevision != indexRevision) {
+                Upload(f.sourceIndices, indices.data(), indices.size() * sizeof(indices.front()));
+                f.uploadedModelIndexRevision = indexRevision;
+            }
             if(Buffer(f.indices,indices.size()*4,D3D12_HEAP_TYPE_DEFAULT,D3D12_RESOURCE_STATE_COPY_DEST,
                 D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS))f.indicesReady=false;
             if(f.indicesReady){auto b=Barrier(f.indices.Get(),kSceneIndices,D3D12_RESOURCE_STATE_COPY_DEST);f.list->ResourceBarrier(1,&b);}
