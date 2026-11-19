@@ -2,46 +2,67 @@
 
 #include <mms/dx12_viewport.h>
 #include <commctrl.h>
+#include <commdlg.h>
+#include <uxtheme.h>
+#include <vsstyle.h>
 #include <charconv>
 #include <iterator>
 #include <stdexcept>
 #include <type_traits>
-#include "project_settings.hpp"
+#include "settings_exports.hpp"
 
-struct EditableMaterial {
-    MaterialKey key;
-    std::wstring label;
-};
-
-inline void UpdateMaterialCatalog(std::vector<EditableMaterial>& catalog,
-                                  const MmsDx12ViewportMaterialIdentityV1* identities, uint32_t count) {
-    if (!identities) { catalog.clear(); return; }
-    if (catalog.size() == count) {
-        uint32_t i = 0;
-        for (; i < count; ++i) {
-            const auto& identity = identities[i];
-            const auto& [path, slot, index] = catalog[i].key;
-            if (!identity.modelPath || path != identity.modelPath || slot != identity.modelSlot ||
-                index != identity.materialIndex) break;
-        }
-        if (i == count) return;
-    }
-    catalog.clear();
-    catalog.reserve(count);
-    for (uint32_t i = 0; i < count; ++i) {
+inline bool UpdateMaterialCatalog(std::vector<EditableMaterial>& catalog,
+                                  const MmsDx12ViewportMaterialIdentityV1* identities,
+                                  const MmsDx12ViewportMaterialV1* materials, uint32_t count,
+                                  const MmsDx12ViewportMaterialStyleV1* styles) {
+    if (!identities || !materials || count > maxMaterials) count = 0;
+    size_t row = 0;
+    uint32_t i = 0;
+    for (; i < count; ++i) {
         const auto& identity = identities[i];
         if (!identity.modelPath || !*identity.modelPath) continue;
-        auto file = std::filesystem::path(identity.modelPath).filename().wstring();
-        auto label = file + L" [" + std::to_wstring(identity.modelSlot + 1) + L"]  /  #" +
-                     std::to_wstring(identity.materialIndex + 1);
-        if (identity.materialName && *identity.materialName) label += L"  " + std::wstring(identity.materialName);
-        catalog.push_back({{identity.modelPath, identity.modelSlot, identity.materialIndex}, std::move(label)});
+        if (row == catalog.size()) break;
+        const auto& entry = catalog[row++];
+        const auto& [path, slot, index] = entry.key;
+        const auto& material = materials[i];
+        if (path != identity.modelPath || slot != identity.modelSlot || index != identity.materialIndex ||
+            entry.name != (identity.materialName ? identity.materialName : L"") ||
+            entry.firstIndex != material.firstIndex || entry.indexCount != material.indexCount ||
+            entry.accessory != bool(material.flags & MMS_DX12_VIEWPORT_MATERIAL_ACCESSORY) ||
+            entry.sphereMode != (styles && styles[i].sphereMap ? styles[i].sphereMode : 0) ||
+            entry.hasToon != bool(styles && styles[i].toonRamp)) break;
     }
+    if (i == count && row == catalog.size()) return false;
+
+    std::vector<EditableMaterial> next;
+    next.reserve(count);
+    for (i = 0; i < count; ++i) {
+        const auto& identity = identities[i];
+        if (!identity.modelPath || !*identity.modelPath) continue;
+        next.push_back({{identity.modelPath, identity.modelSlot, identity.materialIndex},
+                           identity.materialName ? identity.materialName : L"", materials[i].firstIndex,
+                           materials[i].indexCount, bool(materials[i].flags & MMS_DX12_VIEWPORT_MATERIAL_ACCESSORY),
+                           styles && styles[i].sphereMap ? styles[i].sphereMode : 0, bool(styles && styles[i].toonRamp)});
+    }
+    catalog.swap(next);
+    return true;
 }
 
 class SettingsDialog {
-    enum { Tabs = 100, ModelMaterial, Mode, Reset, Skin, Light = 200, Quality = 220, Accumulation = 230, Material = 240,
+    enum { Tabs = 100, ModelMaterial, Mode, Reset, Skin, ModelObject, Light = 200, Quality = 220, Accumulation = 230, Material = 240,
+           LightList = 260, AddLight, DeleteLight, LightType, LightEnabled, ImportIes, ExportController, UnlinkController,
+           IesName, ControllerName, ExportOneLight, ExportAllLights, ExportOneMaterial, ExportModel, ExportModels,
+           ScatteringSwatch, PickScatteringColor, ToonStyle, SphereStyle, StyleStatus,
+           LightPosition = 300, LightRotation = 303, LightColor = 306, LightValue = 310,
            SliderOffset = 1000 };
+    struct LightField { const wchar_t* label; float SceneLight::*value; float min, max; };
+    static constexpr LightField lightParameters[] = {
+        {L"强度", &SceneLight::intensity, 0, 100000}, {L"范围（0 为不限）", &SceneLight::range, 0, 100000},
+        {L"宽度／半径", &SceneLight::width, .001f, 10000}, {L"高度／管半径", &SceneLight::height, .001f, 10000},
+        {L"内锥半角（度）", &SceneLight::innerAngle, 0, 179}, {L"外锥半角（度）", &SceneLight::outerAngle, .1f, 179},
+        {L"轮廓指数", &SceneLight::rimPower, .1f, 16},
+    };
+    enum { PreviewTimer = 1, CatalogTimer = 2 };
     struct NumberControl {
         HWND slider;
         float min, max;
@@ -66,12 +87,118 @@ class SettingsDialog {
         }
     };
     const ProjectSettings& defaults_;
-    const std::vector<EditableMaterial> catalog_;
+    const std::vector<EditableMaterial>& catalog_;
+    const bool materialStyleService_;
+    std::vector<MaterialGroup> objects_;
     HWND window_ = nullptr;
-    size_t selected_ = 0;
-    std::vector<HWND> pages_[2];
+    size_t selectedObject_ = 0;
+    size_t selectedLight_ = 0;
+    std::vector<HWND> pages_[3];
     std::map<int, NumberControl> numbers_;
     int sliderEdit_ = 0;
+    void* context_;
+    void (*preview_)(void*, const ProjectSettings&);
+    bool (*finish_)(void*, const ProjectSettings*);
+    bool ready_ = false;
+    bool pending_ = false;
+    bool loadingMaterial_ = false;
+    bool loadingLight_ = false;
+    COLORREF scatteringColor_ = RGB(255, 255, 255);
+    COLORREF customScatteringColors_[16]{};
+
+    static std::vector<MaterialGroup> GroupMaterials(const std::vector<EditableMaterial>& catalog) {
+        std::vector<MaterialGroup> objects;
+        std::map<std::tuple<bool, uint32_t, std::wstring_view>, size_t> byObject;
+        for (const auto& material : catalog) {
+            const auto& [path, slot, index] = material.key;
+            const auto [entry, inserted] = byObject.try_emplace({material.accessory, slot, path}, objects.size());
+            if (inserted) {
+                const auto file = std::filesystem::path(path).filename().wstring();
+                objects.push_back({file + L" [" + std::to_wstring(slot + 1) + L"]", {}});
+            }
+            objects[entry->second].materials.push_back(material);
+        }
+        for (auto& object : objects) {
+            std::sort(object.materials.begin(), object.materials.end(), [](const auto& a, const auto& b) {
+                return std::get<2>(a.key) < std::get<2>(b.key);
+            });
+        }
+        return objects;
+    }
+
+    void ApplyMaterialStyles(const std::vector<MaterialGroup>& models, const settings_export::ModelSelectionResult& batch) {
+        using Selection = settings_export::ModelSelectionResult;
+        auto overrides = draft.materials;
+        for (const auto index : batch.models) {
+            for (const auto& material : models[index].materials) {
+                const auto found = overrides.find(material.key);
+                MaterialSettings value = found != overrides.end() ? found->second : MaterialSettings{};
+                const auto apply = [&](MaterialStyle style, Selection::Change change) {
+                    if (change == Selection::Enable) value.styles |= style;
+                    if (change == Selection::Disable) value.styles &= ~uint32_t(style);
+                };
+                apply(UseToon, batch.toon);
+                apply(UseSphere, batch.sphere);
+                if (value.mode != Original || value.styles) overrides.insert_or_assign(material.key, value);
+                else if (found != overrides.end()) overrides.erase(found);
+            }
+        }
+        if (overrides.size() > maxMaterials) {
+            MessageBoxW(window_, L"工程材质覆盖数量已达上限。", L"模型材质批量设置", MB_OK | MB_ICONWARNING);
+            return;
+        }
+        draft.materials.swap(overrides);
+        LoadSelectedMaterial();
+        QueuePreview();
+    }
+
+    void ExportMaterials(settings_export::MaterialScope scope) {
+        using settings_export::MaterialScope;
+        if (objects_.empty() || !StoreMaterial()) return;
+        // Freeze the editor state before opening the modal selection and file dialogs.
+        const HWND owner = window_;
+        const auto overrides = draft.materials;
+        std::vector<MaterialGroup> models;
+        std::vector<size_t> selection;
+        if (scope == MaterialScope::Models) {
+            size_t current = objects_.size();
+            for (size_t i = 0; i < objects_.size(); ++i) {
+                if (objects_[i].materials.front().accessory) continue;
+                if (i == selectedObject_) current = models.size();
+                models.push_back(objects_[i]);
+            }
+            if (models.empty()) return;
+            auto batch = settings_export::ModelSelection(models, current).Show(owner);
+            if (batch.models.empty() || !IsWindow(owner)) return;
+            if (batch.apply) { ApplyMaterialStyles(models, batch); return; }
+            selection = std::move(batch.models);
+        } else {
+            models.push_back(objects_[selectedObject_]);
+            selection.push_back(0);
+        }
+        const wchar_t* name = scope == MaterialScope::Material ? L"DXR-单个材质.json" :
+            scope == MaterialScope::Model ? L"DXR-模型材质.json" : L"DXR-多模型材质.json";
+        settings_export::Save(owner, L"导出材质", name, [&](std::ostream& out) {
+            settings_export::Materials(out, models, overrides, scope, selection);
+        });
+    }
+
+    void ExportLights(bool all) {
+        if (draft.lights.empty() || !StoreLight()) return;
+        const auto lights = draft.lights;
+        const size_t begin = all ? 0 : selectedLight_;
+        settings_export::Save(window_, L"导出灯光", all ? L"DXR-全部灯光.json" : L"DXR-单盏灯光.json",
+            [&](std::ostream& out) { settings_export::Lights(out, lights, begin, all); });
+    }
+
+    void QueuePreview() {
+        if (ready_ && !pending_) pending_ = SetTimer(window_, PreviewTimer, 33, nullptr) != 0;
+    }
+
+    void Finish(bool accept) {
+        if (accept && (!StoreRender() || !StoreMaterial() || !StoreLight())) return;
+        if (finish_(context_, accept ? &draft : nullptr)) Close();
+    }
 
     HWND Add(const wchar_t* type, const wchar_t* text, DWORD style, int id,
              int x, int y, int width, int height, int page = -1) {
@@ -87,19 +214,67 @@ class SettingsDialog {
         return control;
     }
 
-    template<class T> void AddNumber(const wchar_t* label, int id, int page, int x, int y, T min, T max) {
-        Add(L"STATIC", label, 0, -1, x, y, 167, 11, page);
+    template<class T> void AddNumber(const wchar_t* label, int id, int page, int x, int y, T min, T max,
+                                     int width = 167, int editWidth = 42) {
+        Add(L"STATIC", label, 0, -1, x, y, width, 11, page);
         HWND slider = Add(TRACKBAR_CLASSW, L"", TBS_NOTICKS | WS_TABSTOP, SliderOffset + id,
-                          x, y + 11, 121, 14, page);
+                          x, y + 11, width - editWidth - 4, 14, page);
         const NumberControl number{slider, float(min), float(max), std::is_integral_v<T>};
         numbers_.emplace(id, number);
         SendMessageW(slider, TBM_SETRANGEMAX, FALSE, number.Ticks());
         SendMessageW(slider, TBM_SETLINESIZE, 0, number.integer ? 1 : 10);
-        Add(L"EDIT", L"", ES_AUTOHSCROLL | WS_TABSTOP, id, x + 125, y + 11, 42, 14, page);
+        Add(L"EDIT", L"", ES_AUTOHSCROLL | WS_TABSTOP, id, x + width - editWidth, y + 11, editWidth, 14, page);
+    }
+
+    LRESULT DrawSlider(const NMCUSTOMDRAW& draw) const {
+        if (draw.dwDrawStage == CDDS_PREPAINT) {
+            HIGHCONTRASTW contrast{sizeof(contrast), 0, nullptr};
+            if (SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(contrast), &contrast, 0) &&
+                (contrast.dwFlags & HCF_HIGHCONTRASTON)) return CDRF_DODEFAULT;
+
+            return CDRF_NOTIFYITEMDRAW;
+        }
+        if (draw.dwDrawStage != CDDS_ITEMPREPAINT) return CDRF_DODEFAULT;
+
+        const bool enabled = IsWindowEnabled(draw.hdr.hwndFrom) != FALSE;
+        RECT rect = draw.rc;
+        if (draw.dwItemSpec == TBCD_CHANNEL) {
+            // These sliders are siblings of the tab control, so paint the pane behind them.
+            const HWND tabs = GetDlgItem(window_, Tabs);
+            if (const HTHEME theme = OpenThemeData(tabs, L"TAB")) {
+                RECT pane{}, client{};
+                GetClientRect(draw.hdr.hwndFrom, &client);
+                GetClientRect(tabs, &pane);
+                TabCtrl_AdjustRect(tabs, FALSE, &pane);
+                MapWindowPoints(tabs, draw.hdr.hwndFrom, reinterpret_cast<POINT*>(&pane), 2);
+                DrawThemeBackground(theme, draw.hdc, TABP_PANE, 0, &pane, &client);
+                CloseThemeData(theme);
+            }
+            const LONG center = rect.top + (rect.bottom - rect.top) / 2;
+            const LONG halfHeight = std::max(1L, (rect.bottom - rect.top) / 4);
+            rect.top = center - halfHeight;
+            rect.bottom = center + halfHeight;
+            FillRect(draw.hdc, &rect, GetSysColorBrush(enabled ? COLOR_3DSHADOW : COLOR_3DLIGHT));
+            return CDRF_SKIPDEFAULT;
+        }
+        if (draw.dwItemSpec != TBCD_THUMB) return CDRF_DODEFAULT;
+
+        const bool active = (draw.uItemState & (CDIS_HOT | CDIS_SELECTED)) != 0;
+        const int color = enabled ? (active ? COLOR_BTNTEXT : COLOR_GRAYTEXT) : COLOR_3DSHADOW;
+        const LONG height = rect.bottom - rect.top;
+        InflateRect(&rect, 0, -height / 5);
+        const LONG diameter = std::min(rect.right - rect.left, rect.bottom - rect.top);
+        const int saved = SaveDC(draw.hdc);
+        if (!saved) return CDRF_DODEFAULT;
+        SelectObject(draw.hdc, GetSysColorBrush(color));
+        SelectObject(draw.hdc, GetStockObject(NULL_PEN));
+        RoundRect(draw.hdc, rect.left, rect.top, rect.right, rect.bottom, diameter, diameter);
+        RestoreDC(draw.hdc, saved);
+        return CDRF_SKIPDEFAULT;
     }
 
     void ShowPage(unsigned index) {
-        for (unsigned page = 0; page < 2; ++page)
+        for (unsigned page = 0; page < std::size(pages_); ++page)
             for (HWND control : pages_[page]) ShowWindow(control, page == index ? SW_SHOW : SW_HIDE);
     }
 
@@ -146,13 +321,14 @@ class SettingsDialog {
         }
     }
 
-    template<class T> bool ReadNumber(int id, T min, T max, T& result) {
+    template<class T> bool ReadNumber(int id, T min, T max, T& result, bool report = true) {
         if (ParseNumber(id, min, max, result)) return true;
+        if (!report) return false;
         wchar_t error[96];
         swprintf_s(error, L"请输入 %g 到 %g 之间的%ls。", double(min), double(max),
                    std::is_integral_v<T> ? L"整数" : L"数值");
         auto tab = GetDlgItem(window_, Tabs);
-        const unsigned page = id >= Material ? 1 : 0;
+        const unsigned page = id >= LightPosition ? 2 : id >= Material ? 1 : 0;
         TabCtrl_SetCurSel(tab, page);
         ShowPage(page);
         MessageBoxW(window_, error, L"检查输入", MB_OK | MB_ICONWARNING);
@@ -169,55 +345,262 @@ class SettingsDialog {
         SetNumber(Accumulation, float(draft.accumulationFrames));
     }
 
-    bool StoreRender() {
+    bool StoreRender(bool report = true) {
+        auto values = draft.render;
         int id = Light;
         for (const auto& field : lightFields)
-            if (!ReadNumber(id++, field.min, field.max, draft.render.lighting.*field.field)) return false;
+            if (!ReadNumber(id++, field.min, field.max, values.lighting.*field.field, report)) return false;
         id = Quality;
         for (const auto& field : qualityFields)
-            if (!ReadNumber(id++, field.min, field.max, draft.render.*field.field)) return false;
-        return ReadNumber(Accumulation, 1u, AccumulationLimit(draft.render.samplesPerPixel), draft.accumulationFrames);
+            if (!ReadNumber(id++, field.min, field.max, values.*field.field, report)) return false;
+        uint32_t frames;
+        if (!ReadNumber(Accumulation, 1u, AccumulationLimit(values.samplesPerPixel), frames, report)) return false;
+        draft.render = values;
+        draft.accumulationFrames = frames;
+        return true;
     }
 
     void UpdateMaterialFields() {
         const LRESULT mode = SendDlgItemMessageW(window_, Mode, CB_GETCURSEL, 0, 0);
         for (int i = 0; i < int(std::size(materialFields)); ++i) {
-            const bool enabled = !catalog_.empty() && mode > 0 && (i < 8 || mode == Subsurface);
+            const bool enabled = !objects_.empty() && mode > 0 && (i < 8 || mode == Subsurface);
             EnableWindow(GetDlgItem(window_, Material + i), enabled);
             EnableWindow(numbers_.at(Material + i).slider, enabled);
         }
+        const bool sss = !objects_.empty() && mode == Subsurface;
+        const HWND swatch = GetDlgItem(window_, ScatteringSwatch);
+        EnableWindow(swatch, sss);
+        EnableWindow(GetDlgItem(window_, PickScatteringColor), sss);
+        InvalidateRect(swatch, nullptr, FALSE);
+    }
+
+    void ChooseScatteringColor() {
+        if (!IsWindowEnabled(GetDlgItem(window_, PickScatteringColor))) return;
+        CHOOSECOLORW picker{sizeof(picker)};
+        picker.hwndOwner = window_;
+        picker.rgbResult = scatteringColor_;
+        picker.lpCustColors = customScatteringColors_;
+        picker.Flags = CC_RGBINIT | CC_FULLOPEN;
+        if (ChooseColorW(&picker)) {
+            scatteringColor_ = picker.rgbResult;
+            InvalidateRect(GetDlgItem(window_, ScatteringSwatch), nullptr, FALSE);
+            QueuePreview();
+        }
+    }
+
+    void DrawScatteringColor(const DRAWITEMSTRUCT& item) const {
+        const auto color = IsWindowEnabled(item.hwndItem) ? scatteringColor_ : GetSysColor(COLOR_BTNFACE);
+        if (const auto brush = CreateSolidBrush(color)) {
+            FillRect(item.hDC, &item.rcItem, brush);
+            DeleteObject(brush);
+        }
+        FrameRect(item.hDC, &item.rcItem, GetSysColorBrush(COLOR_3DSHADOW));
     }
 
     void LoadMaterial(const MaterialSettings& value) {
+        loadingMaterial_ = true;
+        scatteringColor_ = value.scatteringColor;
         int id = Material;
         for (const auto& field : materialFields) SetNumber(id++, value.*field.field);
         SendDlgItemMessageW(window_, Mode, CB_SETCURSEL, value.mode, 0);
+        CheckDlgButton(window_, ToonStyle, value.styles & UseToon ? BST_CHECKED : BST_UNCHECKED);
+        CheckDlgButton(window_, SphereStyle, value.styles & UseSphere ? BST_CHECKED : BST_UNCHECKED);
+        UpdateStyleStatus();
+        loadingMaterial_ = false;
         UpdateMaterialFields();
     }
 
-    bool StoreMaterial() {
-        if (catalog_.empty()) return true;
+    void UpdateStyleStatus() const {
+        const auto* material = objects_.empty() ? nullptr :
+            &objects_[selectedObject_].materials[objects_[selectedObject_].selected];
+        constexpr const wchar_t* labels[]{L"球面贴图 / 副 Tex", L"乘法 Spa", L"加法 Spa", L"副 Tex（UV2）"};
+        SetDlgItemTextW(window_, SphereStyle, labels[material ? std::min(material->sphereMode, 3u) : 0]);
+        EnableWindow(GetDlgItem(window_, ToonStyle), material != nullptr);
+        EnableWindow(GetDlgItem(window_, SphereStyle), material != nullptr);
+        const wchar_t* status = L"";
+        if (material) {
+            if (!materialStyleService_) status = L"当前宿主未提供 DXR 的 Toon 和球面贴图接口";
+            else if (!material->hasToon && !material->sphereMode) status = L"当前材质没有可用的 Toon 或球面贴图";
+            else if (!material->hasToon) status = L"当前材质没有可用的 Toon 贴图";
+            else if (!material->sphereMode) status = L"当前材质没有可用的球面贴图";
+        }
+        SetDlgItemTextW(window_, StyleStatus, status);
+    }
+
+    bool StoreMaterial(bool report = true) {
+        if (objects_.empty()) return true;
         MaterialSettings value;
         value.mode = uint32_t(SendDlgItemMessageW(window_, Mode, CB_GETCURSEL, 0, 0));
-        const auto& key = catalog_[selected_].key;
-        if (value.mode == Original) { draft.materials.erase(key); return true; }
+        const auto& object = objects_[selectedObject_];
+        const auto& key = object.materials[object.selected].key;
+        value.styles = ReadMaterialStyles();
+        if (value.mode == Original && !value.styles) { draft.materials.erase(key); return true; }
+        value.scatteringColor = scatteringColor_;
         int id = Material;
         for (const auto& field : materialFields) {
-            if (id < Material + 8 || value.mode == Subsurface)
-                if (!ReadNumber(id, field.min, field.max, value.*field.field)) return false;
+            if ((value.mode != Original && id < Material + 8) || value.mode == Subsurface)
+                if (!ReadNumber(id, field.min, field.max, value.*field.field, report)) return false;
             ++id;
         }
         if (draft.materials.size() >= maxMaterials && draft.materials.find(key) == draft.materials.end()) {
-            MessageBoxW(window_, L"工程材质覆盖数量已达上限。", L"路径追踪设置", MB_OK | MB_ICONWARNING);
+            if (report) MessageBoxW(window_, L"工程材质覆盖数量已达上限。", L"路径追踪设置", MB_OK | MB_ICONWARNING);
             return false;
         }
         draft.materials.insert_or_assign(key, value);
         return true;
     }
 
+    uint32_t ReadMaterialStyles() const {
+        return (IsDlgButtonChecked(window_, ToonStyle) == BST_CHECKED ? UseToon : 0u) |
+               (IsDlgButtonChecked(window_, SphereStyle) == BST_CHECKED ? UseSphere : 0u);
+    }
+
+    bool StoreLight(bool report = true) {
+        if (draft.lights.empty()) return true;
+        auto light = draft.lights[selectedLight_];
+        const auto type = size_t(SendDlgItemMessageW(window_, LightType, CB_GETCURSEL, 0, 0));
+        if (type >= std::size(sceneLightNames)) return false;
+        light.type = SceneLightType(type);
+        light.enabled = IsDlgButtonChecked(window_, LightEnabled) == BST_CHECKED;
+        for (int i = 0; i < 3; ++i) {
+            if (!ReadNumber(LightPosition + i, -100000.f, 100000.f, light.position[i], report) ||
+                !ReadNumber(LightRotation + i, -360.f, 360.f, light.rotation[i], report) ||
+                !ReadNumber(LightColor + i, 0.f, 1.f, light.color[i], report)) return false;
+        }
+        for (int i = 0; i < int(std::size(lightParameters)); ++i) {
+            const auto& field = lightParameters[i];
+            if (!ReadNumber(LightValue + i, field.min, field.max, light.*field.value, report)) return false;
+        }
+        draft.lights[selectedLight_] = std::move(light);
+        return true;
+    }
+
+    std::wstring LightLabel(size_t index, SceneLightType type) const {
+        return std::to_wstring(index + 1) + L"  " + sceneLightNames[type];
+    }
+
+    void LoadLights() {
+        const auto list = GetDlgItem(window_, LightList);
+        SendMessageW(list, LB_RESETCONTENT, 0, 0);
+        for (size_t i = 0; i < draft.lights.size(); ++i) {
+            const auto label = LightLabel(i, draft.lights[i].type);
+            SendMessageW(list, LB_ADDSTRING, 0, LPARAM(label.c_str()));
+        }
+        SendMessageW(list, LB_SETCURSEL, draft.lights.empty() ? WPARAM(-1) : selectedLight_, 0);
+        LoadLight();
+    }
+
+    void LoadLight() {
+        const bool hasLight = !draft.lights.empty();
+        const SceneLight empty;
+        const auto& light = hasLight ? draft.lights[selectedLight_] : empty;
+        loadingLight_ = true;
+        SendDlgItemMessageW(window_, LightType, CB_SETCURSEL, light.type, 0);
+        CheckDlgButton(window_, LightEnabled, light.enabled && hasLight ? BST_CHECKED : BST_UNCHECKED);
+        for (const int id : {LightType, LightEnabled, DeleteLight, ExportController, ExportOneLight, ExportAllLights})
+            EnableWindow(GetDlgItem(window_, id), hasLight);
+        EnableWindow(GetDlgItem(window_, ImportIes), hasLight && IsIes(light.type));
+        EnableWindow(GetDlgItem(window_, UnlinkController), hasLight && !light.controller.empty());
+        SetDlgItemTextW(window_, IesName, light.iesName.c_str());
+        SetDlgItemTextW(window_, ControllerName, light.controller.c_str());
+        for (int i = 0; i < 3; ++i) {
+            for (const int base : {LightPosition, LightRotation, LightColor})
+                EnableWindow(GetDlgItem(window_, base + i), hasLight);
+            SetNumber(LightPosition + i, light.position[i]);
+            SetNumber(LightRotation + i, light.rotation[i]);
+            SetNumber(LightColor + i, light.color[i]);
+        }
+        const bool local = light.type != DirectionalLight && light.type != RimLight;
+        const bool area = light.type == DiskLight || light.type == RectangleLight || light.type == SphereLight || light.type == TubeLight;
+        const bool spot = light.type == SpotLight || light.type == SpotLightIes;
+        const bool enabled[] = {true, local, area, light.type == RectangleLight || light.type == TubeLight,
+                                spot, spot, light.type == RimLight};
+        for (int i = 0; i < int(std::size(lightParameters)); ++i) {
+            SetNumber(LightValue + i, light.*lightParameters[i].value);
+            EnableWindow(GetDlgItem(window_, LightValue + i), hasLight && enabled[i]);
+            EnableWindow(numbers_.at(LightValue + i).slider, hasLight && enabled[i]);
+        }
+        loadingLight_ = false;
+    }
+
+    void PickLightFile(bool controller) {
+        if (draft.lights.empty() || !StoreLight()) return;
+        auto& light = draft.lights[selectedLight_];
+        wchar_t path[32768]{};
+        if (controller) {
+            static unsigned serial = 0;
+            swprintf_s(path, L"MMS-DXR-Light-%llu-%u.pmx", GetTickCount64(), ++serial);
+        }
+        OPENFILENAMEW picker{sizeof(picker)};
+        picker.hwndOwner = window_;
+        picker.lpstrFile = path;
+        picker.nMaxFile = ARRAYSIZE(path);
+        picker.lpstrFilter = controller ? L"PMX 模型 (*.pmx)\0*.pmx\0" : L"IES 配光文件 (*.ies)\0*.ies\0";
+        picker.lpstrDefExt = controller ? L"pmx" : L"ies";
+        picker.Flags = OFN_EXPLORER | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR |
+            (controller ? OFN_OVERWRITEPROMPT : OFN_FILEMUSTEXIST);
+        if (!(controller ? GetSaveFileNameW(&picker) : GetOpenFileNameW(&picker))) return;
+        try {
+            const auto filename = std::filesystem::path(path).filename().wstring();
+            if (controller) {
+                for (auto& other : draft.lights) {
+                    if (&other != &light && !other.controller.empty() &&
+                        CompareStringOrdinal(filename.c_str(), -1, other.controller.c_str(), -1, TRUE) == CSTR_EQUAL)
+                        throw std::runtime_error("controller filename already used");
+                }
+                if (!WriteLightController(path, light.position)) throw std::runtime_error("failed to write controller");
+                light.controller = filename;
+            } else {
+                auto profile = ReadIesProfile(path);
+                if (!profile) throw std::runtime_error("unsupported IES profile");
+                light.ies = std::move(profile);
+                light.iesName = filename;
+            }
+            LoadLight();
+            QueuePreview();
+        } catch (...) {
+            MessageBoxW(window_, controller ? L"无法写入或绑定该控制器。请使用可写路径和未绑定的文件名。"
+                                           : L"无法读取配光文件。请选择 Type C、TILT=NONE 的有效 IES 文件。",
+                        L"灯光设置", MB_OK | MB_ICONWARNING);
+        }
+    }
+
+    void InitializeLights() {
+        Add(L"BUTTON", L"添加灯光", WS_TABSTOP, AddLight, 21, 40, 65, 16, 2);
+        Add(L"BUTTON", L"删除", WS_TABSTOP, DeleteLight, 92, 40, 66, 16, 2);
+        Add(L"LISTBOX", L"", LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | WS_TABSTOP | WS_VSCROLL | WS_BORDER,
+            LightList, 21, 61, 137, 144, 2);
+        Add(L"BUTTON", L"导入 IES…", WS_TABSTOP, ImportIes, 21, 211, 65, 16, 2);
+        Add(L"BUTTON", L"生成控制器 PMX…", WS_TABSTOP, ExportController, 21, 233, 137, 16, 2);
+        Add(L"STATIC", L"类型", 0, -1, 169, 43, 27, 12, 2);
+        auto types = Add(WC_COMBOBOXW, L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP,
+                         LightType, 197, 40, 128, 125, 2);
+        for (const wchar_t* name : sceneLightNames) SendMessageW(types, CB_ADDSTRING, 0, LPARAM(name));
+        Add(L"BUTTON", L"启用", BS_AUTOCHECKBOX | WS_TABSTOP, LightEnabled, 329, 41, 37, 14, 2);
+        const wchar_t* labels[] = {L"位置 X Y Z", L"旋转 X Y Z", L"颜色 R G B"};
+        for (int row = 0; row < 3; ++row) {
+            const int y = 60 + 18 * row;
+            Add(L"STATIC", labels[row], 0, -1, 169, y + 2, 60, 12, 2);
+            for (int i = 0; i < 3; ++i)
+                Add(L"EDIT", L"", ES_AUTOHSCROLL | WS_TABSTOP, LightPosition + row * 3 + i, 228 + i * 46, y, 42, 14, 2);
+        }
+        for (int i = 0; i < int(std::size(lightParameters)); ++i) {
+            const auto& field = lightParameters[i];
+            AddNumber(field.label, LightValue + i, 2, 169 + 101 * (i % 2), 115 + 26 * (i / 2),
+                      field.min, field.max, 96, 34);
+        }
+        Add(L"STATIC", L"", SS_ENDELLIPSIS, IesName, 92, 213, 66, 12, 2);
+        Add(L"STATIC", L"载入 PMX 后，用 Light 骨骼和表情调整", 0, -1, 169, 219, 197, 12, 2);
+        Add(L"STATIC", L"", SS_ENDELLIPSIS, ControllerName, 169, 235, 133, 12, 2);
+        Add(L"BUTTON", L"解除绑定", WS_TABSTOP, UnlinkController, 308, 233, 58, 16, 2);
+        Add(L"BUTTON", L"导出当前灯光…", WS_TABSTOP, ExportOneLight, 21, 257, 104, 16, 2);
+        Add(L"BUTTON", L"导出全部灯光…", WS_TABSTOP, ExportAllLights, 133, 257, 104, 16, 2);
+        LoadLights();
+    }
+
     void Initialize() {
-        const HWND tabs = Add(WC_TABCONTROLW, L"", WS_TABSTOP, Tabs, 8, 8, 370, 253);
-        for (const auto* label : {L"渲染", L"材质"}) {
+        const HWND tabs = Add(WC_TABCONTROLW, L"", WS_TABSTOP, Tabs, 8, 8, 370, 275);
+        for (const auto* label : {L"渲染", L"材质", L"灯光"}) {
             TCITEMW item{};
             item.mask = TCIF_TEXT;
             item.pszText = const_cast<wchar_t*>(label);
@@ -236,38 +619,127 @@ class SettingsDialog {
         Add(L"STATIC", budget.c_str(), 0, -1, 198, 151, 167, 12, 0);
         Add(L"BUTTON", L"恢复工程初始值", WS_TABSTOP, Reset, 278, 171, 87, 16, 0);
 
-        Add(L"STATIC", L"材质", 0, -1, 21, 43, 42, 12, 1);
-        auto selector = Add(WC_COMBOBOXW, L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, ModelMaterial, 66, 40, 299, 125, 1);
-        for (const auto& item : catalog_) SendMessageW(selector, CB_ADDSTRING, 0, LPARAM(item.label.c_str()));
-        if (catalog_.empty()) {
-            SendMessageW(selector, CB_ADDSTRING, 0, LPARAM(L"先启用 DXR 预览并加载模型"));
-            EnableWindow(selector, FALSE);
-        }
-        SendMessageW(selector, CB_SETCURSEL, 0, 0);
-        Add(L"STATIC", L"类型", 0, -1, 21, 61, 42, 12, 1);
-        auto mode = Add(WC_COMBOBOXW, L"", CBS_DROPDOWNLIST | WS_TABSTOP, Mode, 66, 58, 145, 80, 1);
+        Add(L"STATIC", L"物体", 0, -1, 21, 43, 42, 12, 1);
+        Add(WC_COMBOBOXW, L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, ModelObject, 66, 40, 299, 125, 1);
+        Add(L"STATIC", L"子材质", 0, -1, 21, 61, 42, 12, 1);
+        Add(WC_COMBOBOXW, L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, ModelMaterial, 66, 58, 299, 125, 1);
+        Add(L"STATIC", L"类型", 0, -1, 21, 79, 42, 12, 1);
+        auto mode = Add(WC_COMBOBOXW, L"", CBS_DROPDOWNLIST | WS_TABSTOP, Mode, 66, 76, 145, 80, 1);
         for (auto label : {L"原材质", L"PBR", L"SSS 次表面散射"}) SendMessageW(mode, CB_ADDSTRING, 0, LPARAM(label));
-        auto skin = Add(L"BUTTON", L"皮肤预设", WS_TABSTOP, Skin, 285, 57, 80, 16, 1);
-        EnableWindow(mode, !catalog_.empty());
-        EnableWindow(skin, !catalog_.empty());
+        Add(L"BUTTON", L"皮肤预设", WS_TABSTOP, Skin, 285, 75, 80, 16, 1);
         constexpr int materialOrder[] = {0, 1, 2, 6, 7, 3, 4, 5, 8, 9};
         for (int i = 0; i < int(std::size(materialOrder)); ++i) {
             const int index = materialOrder[i];
             const auto& field = materialFields[index];
-            AddNumber(field.label, Material + index, 1, i < 5 ? 21 : 198, 82 + (i % 5) * 26, field.min, field.max);
+            AddNumber(field.label, Material + index, 1, i < 5 ? 21 : 198, 100 + (i % 5) * 26, field.min, field.max);
         }
+        Add(L"STATIC", L"SSS 散射颜色", 0, -1, 198, 236, 58, 12, 1);
+        Add(L"STATIC", L"", SS_OWNERDRAW | SS_NOTIFY, ScatteringSwatch, 258, 232, 22, 17, 1);
+        Add(L"BUTTON", L"选择颜色…", WS_TABSTOP, PickScatteringColor, 286, 232, 79, 17, 1);
+        Add(L"BUTTON", L"Toon", BS_AUTOCHECKBOX | WS_TABSTOP, ToonStyle, 21, 233, 48, 16, 1);
+        Add(L"BUTTON", L"球面贴图 / 副 Tex", BS_AUTOCHECKBOX | WS_TABSTOP, SphereStyle, 76, 233, 108, 16, 1);
+        Add(L"BUTTON", L"导出当前材质…", WS_TABSTOP, ExportOneMaterial, 21, 257, 104, 16, 1);
+        Add(L"BUTTON", L"导出当前物体…", WS_TABSTOP, ExportModel, 133, 257, 104, 16, 1);
+        Add(L"BUTTON", L"模型批量设置 / 导出…", WS_TABSTOP, ExportModels, 245, 257, 120, 16, 1);
+        Add(L"STATIC", L"", SS_NOPREFIX, StyleStatus, 21, 275, 344, 12, 1);
+        InitializeLights();
 
-        Add(L"STATIC", L"按确定应用，随 PMM 工程保存", 0, -1, 8, 269, 180, 15);
-        Add(L"BUTTON", L"确定", BS_DEFPUSHBUTTON | WS_TABSTOP, IDOK, 269, 267, 51, 17);
-        Add(L"BUTTON", L"取消", WS_TABSTOP, IDCANCEL, 327, 267, 51, 17);
+        Add(L"STATIC", L"实时预览，按确定保留", 0, -1, 8, 291, 180, 15);
+        Add(L"BUTTON", L"确定", BS_DEFPUSHBUTTON | WS_TABSTOP, IDOK, 269, 289, 51, 17);
+        Add(L"BUTTON", L"取消", WS_TABSTOP, IDCANCEL, 327, 289, 51, 17);
         LoadRender();
+        LoadObjects();
         LoadSelectedMaterial();
         ShowPage(0);
     }
 
+    void LoadObjects() {
+        const HWND selector = GetDlgItem(window_, ModelObject);
+        SendMessageW(selector, CB_RESETCONTENT, 0, 0);
+        for (const auto& object : objects_) SendMessageW(selector, CB_ADDSTRING, 0, LPARAM(object.label.c_str()));
+        if (objects_.empty()) SendMessageW(selector, CB_ADDSTRING, 0, LPARAM(L"先启用 DXR 预览并加载模型"));
+        SendMessageW(selector, CB_SETCURSEL, selectedObject_, 0);
+        for (int id : {ModelObject, ModelMaterial, Mode, Skin, ExportOneMaterial, ExportModel})
+            EnableWindow(GetDlgItem(window_, id), !objects_.empty());
+        EnableWindow(GetDlgItem(window_, ExportModels), std::any_of(objects_.begin(), objects_.end(),
+            [](const auto& object) { return !object.materials.front().accessory; }));
+        LoadObjectMaterials();
+    }
+
+    void RefreshMaterialCatalog() {
+        auto next = GroupMaterials(catalog_);
+        size_t selection = 0;
+        bool retained = false;
+        std::map<std::tuple<bool, uint32_t, std::wstring_view>, size_t> previous;
+        for (size_t i = 0; i < objects_.size(); ++i) {
+            const auto& material = objects_[i].materials.front();
+            previous.emplace(std::make_tuple(material.accessory, std::get<1>(material.key),
+                                             std::wstring_view(std::get<0>(material.key))), i);
+        }
+        for (size_t i = 0; i < next.size(); ++i) {
+            auto& object = next[i];
+            const auto& material = object.materials.front();
+            const auto found = previous.find({material.accessory, std::get<1>(material.key), std::get<0>(material.key)});
+            if (found == previous.end()) continue;
+            const auto& old = objects_[found->second];
+            const auto& key = old.materials[old.selected].key;
+            const auto selected = std::find_if(object.materials.begin(), object.materials.end(),
+                [&](const auto& item) { return item.key == key; });
+            if (selected != object.materials.end()) object.selected = selected - object.materials.begin();
+            if (found->second == selectedObject_) {
+                selection = i;
+                retained = selected != object.materials.end();
+            }
+        }
+        if (!retained) StoreMaterial(false);
+        objects_.swap(next);
+        selectedObject_ = selection;
+        LoadObjects();
+        if (retained) UpdateStyleStatus();
+        else LoadSelectedMaterial();
+    }
+
+    void LoadObjectMaterials() {
+        const HWND selector = GetDlgItem(window_, ModelMaterial);
+        SendMessageW(selector, CB_RESETCONTENT, 0, 0);
+        if (objects_.empty()) return;
+        const auto& object = objects_[selectedObject_];
+        for (const auto& item : object.materials) {
+            auto label = L"#" + std::to_wstring(std::get<2>(item.key) + 1);
+            if (!item.name.empty()) label += L"  " + item.name;
+            SendMessageW(selector, CB_ADDSTRING, 0, LPARAM(label.c_str()));
+        }
+        SendMessageW(selector, CB_SETCURSEL, object.selected, 0);
+    }
+
     void LoadSelectedMaterial() {
-        const auto found = catalog_.empty() ? draft.materials.end() : draft.materials.find(catalog_[selected_].key);
+        auto found = draft.materials.end();
+        if (!objects_.empty()) {
+            const auto& object = objects_[selectedObject_];
+            found = draft.materials.find(object.materials[object.selected].key);
+        }
         LoadMaterial(found == draft.materials.end() ? MaterialSettings{} : found->second);
+    }
+
+    void ChangeMaterialSelection(int control) {
+        if (objects_.empty()) return;
+        auto& object = objects_[selectedObject_];
+        const bool changeObject = control == ModelObject;
+        const auto previous = changeObject ? selectedObject_ : object.selected;
+        const auto count = changeObject ? objects_.size() : object.materials.size();
+        const auto selection = size_t(SendDlgItemMessageW(window_, control, CB_GETCURSEL, 0, 0));
+        if (selection == previous) return;
+        if (selection >= count || !StoreMaterial()) {
+            SendDlgItemMessageW(window_, control, CB_SETCURSEL, previous, 0);
+            return;
+        }
+        if (changeObject) {
+            selectedObject_ = selection;
+            LoadObjectMaterials();
+        } else {
+            object.selected = selection;
+        }
+        LoadSelectedMaterial();
     }
 
     static INT_PTR CALLBACK Procedure(HWND window, UINT message, WPARAM command, LPARAM data) noexcept {
@@ -282,14 +754,46 @@ class SettingsDialog {
                 return TRUE;
             }
             if (!self) return FALSE;
+            if (message == WM_CLOSE) { self->Finish(false); return TRUE; }
+            if (message == WM_NCDESTROY) {
+                self->window_ = nullptr;
+                return FALSE;
+            }
+            if (message == WM_TIMER && command == CatalogTimer) {
+                if (IsWindowEnabled(window) &&
+                    !SendDlgItemMessageW(window, ModelObject, CB_GETDROPPEDSTATE, 0, 0) &&
+                    !SendDlgItemMessageW(window, ModelMaterial, CB_GETDROPPEDSTATE, 0, 0)) {
+                    KillTimer(window, CatalogTimer);
+                    self->RefreshMaterialCatalog();
+                }
+                return TRUE;
+            }
+            if (message == WM_TIMER && command == PreviewTimer) {
+                KillTimer(window, PreviewTimer);
+                self->pending_ = false;
+                if (self->StoreRender(false) && self->StoreMaterial(false) && self->StoreLight(false))
+                    self->preview_(self->context_, self->draft);
+                return TRUE;
+            }
             if (message == WM_CTLCOLORSTATIC && GetDlgCtrlID(reinterpret_cast<HWND>(data)) == -1) {
                 SetBkMode(reinterpret_cast<HDC>(command), TRANSPARENT);
                 return INT_PTR(GetStockObject(HOLLOW_BRUSH));
             }
-            if (message == WM_NOTIFY && data && reinterpret_cast<NMHDR*>(data)->idFrom == Tabs &&
-                reinterpret_cast<NMHDR*>(data)->code == TCN_SELCHANGE) {
-                self->ShowPage(unsigned(TabCtrl_GetCurSel(GetDlgItem(window, Tabs))));
+            if (message == WM_DRAWITEM && command == ScatteringSwatch && data) {
+                self->DrawScatteringColor(*reinterpret_cast<const DRAWITEMSTRUCT*>(data));
                 return TRUE;
+            }
+            if (message == WM_NOTIFY && data) {
+                const auto& header = *reinterpret_cast<const NMHDR*>(data);
+                if (header.idFrom == Tabs && header.code == TCN_SELCHANGE) {
+                    self->ShowPage(unsigned(TabCtrl_GetCurSel(header.hwndFrom)));
+                    return TRUE;
+                }
+                if (header.code == NM_CUSTOMDRAW && header.idFrom >= SliderOffset) {
+                    const auto result = self->DrawSlider(*reinterpret_cast<const NMCUSTOMDRAW*>(data));
+                    SetWindowLongPtrW(window, DWLP_MSGRESULT, result);
+                    return TRUE;
+                }
             }
             if (message == WM_HSCROLL && data && LOWORD(command) != TB_ENDTRACK) {
                 const auto slider = reinterpret_cast<HWND>(data);
@@ -303,41 +807,110 @@ class SettingsDialog {
                 }
             }
             if (message == WM_COMMAND) {
-                if (HIWORD(command) == EN_CHANGE) self->NumberEdited(LOWORD(command));
+                if (HIWORD(command) == EN_CHANGE) {
+                    self->NumberEdited(LOWORD(command));
+                    if (!self->loadingMaterial_ && !self->loadingLight_) self->QueuePreview();
+                }
                 switch (LOWORD(command)) {
                 case IDOK:
-                    if (self->StoreRender() && self->StoreMaterial()) EndDialog(window, IDOK);
+                    self->Finish(true);
                     return TRUE;
-                case IDCANCEL: EndDialog(window, IDCANCEL); return TRUE;
+                case IDCANCEL: self->Finish(false); return TRUE;
                 case Reset:
                     self->draft.render = self->defaults_.render;
                     self->draft.accumulationFrames = self->defaults_.accumulationFrames;
                     self->LoadRender();
+                    self->QueuePreview();
                     return TRUE;
                 case Skin: {
                     MaterialSettings skin;
                     skin.mode = Subsurface;
                     skin.roughness = .48f;
                     skin.ior = 1.4f;
+                    skin.scatteringColor = RGB(255, 158, 124);
+                    skin.styles = self->ReadMaterialStyles();
                     self->LoadMaterial(skin);
+                    self->QueuePreview();
                     return TRUE;
                 }
-                case Mode:
-                    if (HIWORD(command) == CBN_SELCHANGE) self->UpdateMaterialFields();
+                case ScatteringSwatch:
+                case PickScatteringColor:
+                    if (HIWORD(command) == BN_CLICKED) self->ChooseScatteringColor();
                     return TRUE;
-                case ModelMaterial:
+                case ToonStyle:
+                case SphereStyle:
+                    if (HIWORD(command) == BN_CLICKED) self->QueuePreview();
+                    return TRUE;
+                case Mode:
                     if (HIWORD(command) == CBN_SELCHANGE) {
-                        const auto selection = SendDlgItemMessageW(window, ModelMaterial, CB_GETCURSEL, 0, 0);
-                        if (selection >= 0 && size_t(selection) < self->catalog_.size() && self->StoreMaterial()) {
-                            self->selected_ = size_t(selection);
-                            self->LoadSelectedMaterial();
-                        } else SendDlgItemMessageW(window, ModelMaterial, CB_SETCURSEL, self->selected_, 0);
+                        self->UpdateMaterialFields();
+                        self->QueuePreview();
+                    }
+                    return TRUE;
+                case ModelObject:
+                case ModelMaterial:
+                    if (HIWORD(command) == CBN_SELCHANGE) self->ChangeMaterialSelection(LOWORD(command));
+                    return TRUE;
+                case AddLight:
+                    if (self->StoreLight()) {
+                        self->draft.lights.emplace_back();
+                        self->selectedLight_ = self->draft.lights.size() - 1;
+                        self->LoadLights();
+                        self->QueuePreview();
+                    }
+                    return TRUE;
+                case DeleteLight:
+                    if (!self->draft.lights.empty()) {
+                        self->draft.lights.erase(self->draft.lights.begin() + self->selectedLight_);
+                        self->selectedLight_ = self->draft.lights.empty() ? 0 :
+                            std::min(self->selectedLight_, self->draft.lights.size() - 1);
+                        self->LoadLights();
+                        self->QueuePreview();
+                    }
+                    return TRUE;
+                case LightList:
+                    if (HIWORD(command) == LBN_SELCHANGE) {
+                        const auto selection = size_t(SendDlgItemMessageW(window, LightList, LB_GETCURSEL, 0, 0));
+                        if (selection != self->selectedLight_ && selection < self->draft.lights.size() && self->StoreLight()) {
+                            self->selectedLight_ = selection;
+                            self->LoadLight();
+                        } else {
+                            SendDlgItemMessageW(window, LightList, LB_SETCURSEL, self->selectedLight_, 0);
+                        }
+                    }
+                    return TRUE;
+                case LightType:
+                    if (HIWORD(command) == CBN_SELCHANGE && !self->draft.lights.empty() && self->StoreLight()) {
+                        const auto list = GetDlgItem(window, LightList);
+                        const auto label = self->LightLabel(self->selectedLight_, self->draft.lights[self->selectedLight_].type);
+                        SendMessageW(list, LB_DELETESTRING, self->selectedLight_, 0);
+                        SendMessageW(list, LB_INSERTSTRING, self->selectedLight_, LPARAM(label.c_str()));
+                        SendMessageW(list, LB_SETCURSEL, self->selectedLight_, 0);
+                        self->LoadLight();
+                        self->QueuePreview();
+                    }
+                    return TRUE;
+                case LightEnabled:
+                    self->QueuePreview();
+                    return TRUE;
+                case ImportIes: self->PickLightFile(false); return TRUE;
+                case ExportController: self->PickLightFile(true); return TRUE;
+                case ExportOneMaterial: self->ExportMaterials(settings_export::MaterialScope::Material); return TRUE;
+                case ExportModel: self->ExportMaterials(settings_export::MaterialScope::Model); return TRUE;
+                case ExportModels: self->ExportMaterials(settings_export::MaterialScope::Models); return TRUE;
+                case ExportOneLight: self->ExportLights(false); return TRUE;
+                case ExportAllLights: self->ExportLights(true); return TRUE;
+                case UnlinkController:
+                    if (!self->draft.lights.empty() && self->StoreLight()) {
+                        self->draft.lights[self->selectedLight_].controller.clear();
+                        self->LoadLight();
+                        self->QueuePreview();
                     }
                     return TRUE;
                 }
             }
         } catch (...) {
-            EndDialog(window, -1);
+            if (self) self->Finish(false);
             return TRUE;
         }
         return FALSE;
@@ -346,16 +919,38 @@ class SettingsDialog {
 public:
     ProjectSettings draft;
     SettingsDialog(const ProjectSettings& project, const ProjectSettings& defaults,
-                   const std::vector<EditableMaterial>& catalog)
-        : defaults_(defaults), catalog_(catalog), draft(project) {}
+                   const std::vector<EditableMaterial>& catalog, bool materialStyleService, void* context,
+                   void (*preview)(void*, const ProjectSettings&), bool (*finish)(void*, const ProjectSettings*))
+        : defaults_(defaults), catalog_(catalog), materialStyleService_(materialStyleService),
+          objects_(GroupMaterials(catalog)), context_(context), preview_(preview), finish_(finish), draft(project) {}
+    ~SettingsDialog() { Close(); }
 
-    INT_PTR Show(HWND owner) {
+    HWND Window() const { return window_; }
+
+    void MaterialCatalogChanged() const {
+        if (window_) SetTimer(window_, CatalogTimer, 50, nullptr);
+    }
+
+    void Close() {
+        if (!window_) return;
+        ready_ = false;
+        KillTimer(window_, PreviewTimer);
+        KillTimer(window_, CatalogTimer);
+        DestroyWindow(window_);
+    }
+
+    HWND Show(HWND owner) {
         struct alignas(DWORD) Template {
             DLGTEMPLATE dialog;
             WORD menu, className, title, pointSize;
             wchar_t font[9];
-        } layout{{WS_POPUP | WS_CAPTION | WS_SYSMENU | DS_MODALFRAME | DS_CENTER | DS_SETFONT, 0, 0, 0, 0, 386, 291},
+        } layout{{WS_POPUP | WS_CAPTION | WS_SYSMENU | DS_MODALFRAME | DS_CENTER | DS_SETFONT, 0, 0, 0, 0, 386, 313},
                  0, 0, 0, 9, L"Segoe UI"};
-        return DialogBoxIndirectParamW(GetModuleHandleW(nullptr), &layout.dialog, owner, Procedure, LPARAM(this));
+        if (!CreateDialogIndirectParamW(GetModuleHandleW(nullptr), &layout.dialog, owner, Procedure, LPARAM(this)))
+            return nullptr;
+        if (!window_) return nullptr;
+        ready_ = true;
+        ShowWindow(window_, SW_SHOW);
+        return window_;
     }
 };

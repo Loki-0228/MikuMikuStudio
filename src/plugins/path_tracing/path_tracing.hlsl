@@ -16,10 +16,10 @@ cbuffer Frame : register(b0)
     uint samplesPerPixel;
     uint maxBounces;
     uint denoisePasses;
-    uint reserved;
+    uint lightCount;
     uint normalOffset;
     uint uvOffset;
-    uint filterStep;
+    uint filterAxis;
     uint historyFrames;
     float3 sunColor;
     uint useHistory;
@@ -29,21 +29,38 @@ struct Material
 {
     uint firstIndex;
     uint textureIndex;
-    uint linearTexture;
+    uint textureFlags;
     uint mode;
     float4 diffuse;
     float4 tintEmission;
     float4 pbr;
-    float4 scattering;
+    float2 scattering;
+    uint opaque, scatteringColor;
+    uint toonTexture, sphereTexture, sphereMode, uv2Offset;
+    uint layerGroup, alphaObject;
 };
 
+#ifndef SOFTWARE_TRACE
 RaytracingAccelerationStructure scene : register(t0);
+#endif
 ByteAddressBuffer vertices : register(t1);
 ByteAddressBuffer indices : register(t2);
 StructuredBuffer<float4> environment : register(t3);
 StructuredBuffer<Material> materials : register(t4);
 Texture2D<float4> baseTextures[] : register(t5);
+struct SceneLight
+{
+    float3 position; uint type;
+    float3 axisX; float width;
+    float3 axisY; float height;
+    float3 axisZ; float range;
+    float3 color; float innerCos;
+    float outerCos, cdf; uint iesOffset; float rimPower;
+};
+StructuredBuffer<SceneLight> sceneLights : register(t0, space1);
+StructuredBuffer<float> photometry : register(t1, space1);
 SamplerState textureSampler : register(s0);
+SamplerState clampSampler : register(s1);
 RWStructuredBuffer<float3> image : register(u0);
 RWStructuredBuffer<uint4> guideOutput : register(u1);
 RWStructuredBuffer<float3> directOutput : register(u2);
@@ -56,6 +73,8 @@ RWStructuredBuffer<HistoryPixel> history : register(u3);
 StructuredBuffer<float3> renderedImage : register(t0);
 StructuredBuffer<uint4> guides : register(t1);
 StructuredBuffer<float3> directImage : register(t1);
+static const uint guideMixed = 0x80000000u;
+static const uint guideLambert = 0x40000000u;
 
 uint Random(inout uint state)
 {
@@ -67,6 +86,20 @@ uint Random(inout uint state)
 float Uniform(inout uint state)
 {
     return Random(state) / 16777216.0;
+}
+
+float2 ScatterSample(uint index, uint2 scramble)
+{
+    // A digitally shifted 2D Sobol sequence covers the first-bounce lobe
+    // progressively, including across frame boundaries.
+    uint2 bits = uint2(reversebits(index), 0);
+    uint direction = 0x80000000u;
+    for (; index != 0; index >>= 1u)
+    {
+        if (index & 1u) bits.y ^= direction;
+        direction ^= direction >> 1u;
+    }
+    return float2((bits ^ scramble) >> 8u) / 16777216.0;
 }
 
 float3 DaylightSky(float3 direction)
@@ -106,10 +139,10 @@ float3 Environment(float3 direction, bool cameraRay)
     return DaylightSky(direction) * (cameraRay ? skyIntensity : skyMultiplier);
 }
 
-float3 CosineHemisphere(float3 normal, inout uint seed)
+float3 CosineHemisphere(float3 normal, float2 samplePoint)
 {
-    float radiusSquared = Uniform(seed);
-    float angle = Uniform(seed) * 6.28318531;
+    float radiusSquared = samplePoint.x;
+    float angle = samplePoint.y * 6.28318531;
     float radius = sqrt(radiusSquared);
     float3 reference = abs(normal.y) > 0.99 ? float3(1, 0, 0) : float3(0, 1, 0);
     float3 tangent = normalize(cross(reference, normal));
@@ -118,6 +151,7 @@ float3 CosineHemisphere(float3 normal, inout uint seed)
            + sqrt(1 - radiusSquared) * normal;
 }
 
+#ifndef SOFTWARE_TRACE
 RayDesc Ray(float3 origin, float3 direction, float length)
 {
     RayDesc ray;
@@ -127,25 +161,70 @@ RayDesc Ray(float3 origin, float3 direction, float length)
     ray.TMax = length;
     return ray;
 }
+#endif
 
 uint3 Triangle(Material material, uint primitive)
 {
+#ifdef SOFTWARE_TRACE
+    return indices.Load3(primitive * 12);
+#else
     return indices.Load3((material.firstIndex + primitive * 3) * 4);
+#endif
+}
+
+float2 InterpolateUv(uint offset, uint3 index, float2 bary)
+{
+    float2 a = asfloat(vertices.Load2(index.x * vertexStride + offset));
+    float2 b = asfloat(vertices.Load2(index.y * vertexStride + offset));
+    float2 c = asfloat(vertices.Load2(index.z * vertexStride + offset));
+    return a + (b - a) * bary.x + (c - a) * bary.y;
 }
 
 float4 BaseTexture(Material material, uint3 index, float2 bary)
 {
     if (material.textureIndex == 0) return 1;
-    float2 a = asfloat(vertices.Load2(index.x * vertexStride + uvOffset));
-    float2 b = asfloat(vertices.Load2(index.y * vertexStride + uvOffset));
-    float2 c = asfloat(vertices.Load2(index.z * vertexStride + uvOffset));
-    float2 uv = a + (b - a) * bary.x + (c - a) * bary.y;
+    float2 uv = InterpolateUv(uvOffset, index, bary);
     return baseTextures[NonUniformResourceIndex(material.textureIndex)].SampleLevel(textureSampler, uv, 0);
 }
 
 float3 DecodeSrgb(float3 color)
 {
     return lerp(color / 12.92, pow((color + 0.055) / 1.055, 2.4), step(0.04045, color));
+}
+
+float3 EncodeSrgb(float3 color)
+{
+    return lerp(color * 12.92, 1.055 * pow(color, 1.0 / 2.4) - 0.055, step(0.0031308, color));
+}
+
+float3 MmdTextureColor(float3 color, bool isLinear)
+{
+    return isLinear ? EncodeSrgb(saturate(color)) : saturate(color);
+}
+
+float3 MmdMultiply(float3 color, float3 tint)
+{
+    return DecodeSrgb(EncodeSrgb(max(0, color)) * tint);
+}
+
+float3 MmdAddSphere(float3 radiance, float3 sphere)
+{
+    // The fixed-function stage adds the RGB texel before decoding. Keep any
+    // light above display white available to the HDR exposure and tone curve.
+    float3 base = saturate(radiance);
+    return radiance + max(0, DecodeSrgb(saturate(EncodeSrgb(base) + sphere)) - base);
+}
+
+float3 ScatteringColor(Material material)
+{
+    uint color = material.scatteringColor;
+    return DecodeSrgb(float3(color & 255u, (color >> 8u) & 255u, (color >> 16u) & 255u) / 255);
+}
+
+float3 SphereColor(Material material, float2 uv)
+{
+    float3 color = baseTextures[NonUniformResourceIndex(material.sphereTexture)].SampleLevel(textureSampler, uv, 0).rgb;
+    return MmdTextureColor(color, (material.textureFlags & 4u) != 0);
 }
 
 float Opacity(uint geometry, uint primitive, float2 bary)
@@ -155,19 +234,160 @@ float Opacity(uint geometry, uint primitive, float2 bary)
     return a <= 1.0 / 255.0 ? 0 : a;
 }
 
-float SunVisibility(float3 origin)
+float3 VertexPosition(uint index)
 {
+    return asfloat(vertices.Load3(index * vertexStride));
+}
+
+bool SamePosition(float3 a, float3 b)
+{
+    return all(abs(a - b) < 0.0001);
+}
+
+bool HasPosition(float3 position, float3 a, float3 b, float3 c)
+{
+    return SamePosition(position, a) || SamePosition(position, b) || SamePosition(position, c);
+}
+
+bool ShareLayerGroup(uint first, uint second)
+{
+    uint group = materials[first].layerGroup;
+    return group != 0 && group == materials[second].layerGroup;
+}
+
+bool ShareCameraLayers(uint first, uint second)
+{
+    uint object = materials[first].alphaObject;
+    return (object != 0 && object == materials[second].alphaObject) || ShareLayerGroup(first, second);
+}
+
+struct SurfaceHit
+{
+    uint material, primitive;
+    float2 bary;
+    float distance;
+};
+
+static const uint maxCoplanarLayers = 8;
+struct CoplanarLayers
+{
+    SurfaceHit hits[maxCoplanarLayers];
+    uint count;
+};
+
+void AddCoplanarHit(inout CoplanarLayers layers, SurfaceHit hit)
+{
+    uint row = 0;
+    while (row < layers.count)
+    {
+        if (layers.hits[row].material <= hit.material) break;
+        ++row;
+    }
+    if (row == maxCoplanarLayers) return;
+    if (row < layers.count && layers.hits[row].material == hit.material)
+    {
+        if (hit.primitive < layers.hits[row].primitive) layers.hits[row] = hit;
+        return;
+    }
+    layers.count = min(layers.count + 1, maxCoplanarLayers);
+    for (uint i = layers.count - 1; i > row; --i) layers.hits[i] = layers.hits[i-1];
+    layers.hits[row] = hit;
+}
+
+struct CoplanarReference
+{
+    float3 a, b, c;
+    float minDistance;
+    uint material;
+};
+
+void AcceptCoplanarHit(CoplanarReference reference, SurfaceHit hit, inout CoplanarLayers layers)
+{
+    if (hit.distance < reference.minDistance || !ShareCameraLayers(reference.material, hit.material)) return;
+    uint3 index = Triangle(materials[hit.material], hit.primitive);
+    if (!HasPosition(VertexPosition(index.x), reference.a, reference.b, reference.c) ||
+        !HasPosition(VertexPosition(index.y), reference.a, reference.b, reference.c) ||
+        !HasPosition(VertexPosition(index.z), reference.a, reference.b, reference.c) ||
+        Opacity(hit.material, hit.primitive, hit.bary) == 0)
+        return;
+    AddCoplanarHit(layers, hit);
+}
+
+struct ShadowCorrection
+{
+    float3 normal;
+    float range, facing;
+    uint geometry, primitive;
+    uint3 vertices;
+};
+
+bool SkipSmoothShadowHit(ShadowCorrection correction, uint geometry, uint primitive, float2 bary,
+                        float distance, float3 direction)
+{
+    if (correction.range <= 0) return false;
+    const bool sameGeometry = geometry == correction.geometry;
+    if (!sameGeometry && !ShareLayerGroup(correction.geometry, geometry)) return false;
+    if (sameGeometry && primitive == correction.primitive) return true;
+    if (distance >= correction.range) return false;
+
+    uint3 index = Triangle(materials[geometry], primitive);
+    if (sameGeometry)
+    {
+        if (!any(index.x == correction.vertices) && !any(index.y == correction.vertices) &&
+            !any(index.z == correction.vertices)) return false;
+    }
+    else
+    {
+        float3 a = VertexPosition(correction.vertices.x);
+        float3 b = VertexPosition(correction.vertices.y);
+        float3 c = VertexPosition(correction.vertices.z);
+        if (!HasPosition(VertexPosition(index.x), a, b, c) &&
+            !HasPosition(VertexPosition(index.y), a, b, c) &&
+            !HasPosition(VertexPosition(index.z), a, b, c)) return false;
+    }
+
+    float3 a = asfloat(vertices.Load3(index.x * vertexStride + normalOffset));
+    float3 b = asfloat(vertices.Load3(index.y * vertexStride + normalOffset));
+    float3 c = asfloat(vertices.Load3(index.z * vertexStride + normalOffset));
+    float3 normal = correction.facing * (a + (b - a) * bary.x + (c - a) * bary.y);
+    // A nearby connected facet is a false blocker only if its interpolated
+    // normal still faces the light and belongs to the same smooth surface.
+    float lengthSquared = dot(normal, normal);
+    return lengthSquared > 1e-8 && dot(normal, direction) > 0 &&
+           dot(normal, correction.normal) > 0.9 * sqrt(lengthSquared);
+}
+
+#ifdef SOFTWARE_TRACE
+#include "software_trace.hlsli"
+#endif
+
+float Visibility(float3 origin, float3 direction, float distance, ShadowCorrection correction)
+{
+#ifdef SOFTWARE_TRACE
+    uint unusedSeed = 0;
+    SoftwareHit unusedHit;
+    float transmission;
+    TraceBvh(origin, direction, .001, distance, softwareVisibility, 0, correction, unusedSeed, unusedHit, transmission);
+    return transmission;
+#else
     RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> query;
-    query.TraceRayInline(scene, RAY_FLAG_NONE, 255, Ray(origin, sunDirection, 1e5));
+    uint flags = correction.range > 0 ? RAY_FLAG_FORCE_NON_OPAQUE : RAY_FLAG_NONE;
+    query.TraceRayInline(scene, flags, 255, Ray(origin, direction, distance));
     float transmission = 1;
     while (query.Proceed())
     {
         if (query.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE) continue;
-        transmission *= 1 - Opacity(query.CandidateGeometryIndex(), query.CandidatePrimitiveIndex(),
-                                    query.CandidateTriangleBarycentrics());
+        uint geometry = query.CandidateGeometryIndex();
+        uint primitive = query.CandidatePrimitiveIndex();
+        float2 bary = query.CandidateTriangleBarycentrics();
+        if (SkipSmoothShadowHit(correction, geometry, primitive, bary, query.CandidateTriangleRayT(), direction))
+            continue;
+        if (materials[geometry].opaque) return 0;
+        transmission *= 1 - Opacity(geometry, primitive, bary);
         if (transmission <= 1.0 / 255.0) return 0;
     }
     return query.CommittedStatus() == COMMITTED_NOTHING ? transmission : 0;
+#endif
 }
 
 uint Pack(float3 value, uint scale, uint bits)
@@ -184,16 +404,84 @@ float3 Unpack(uint value, uint mask, uint bits)
 struct Surface
 {
     float3 position, normal, geometric, albedo, view;
-    float distance, alpha;
-    uint material;
+    float distance, alpha, curvatureLift, shadowRange, normalFacing;
+    uint material, primitive;
+    uint3 vertices;
+    float2 bary;
 };
 
+Surface ReadSurface(float3 direction, SurfaceHit hit)
+{
+    Surface surface = (Surface)0;
+    surface.material = hit.material;
+    surface.bary = hit.bary;
+    uint primitive = hit.primitive;
+    float2 bary = hit.bary;
+    surface.distance = hit.distance;
+    Material material = materials[surface.material];
+    uint3 index = Triangle(material, primitive);
+    float3 a = VertexPosition(index.x);
+    float3 b = VertexPosition(index.y);
+    float3 c = VertexPosition(index.z);
+    float3 geometric = normalize(cross(b - a, c - a));
+    if (dot(geometric, direction) > 0) geometric = -geometric;
+    float3 normalA = asfloat(vertices.Load3(index.x * vertexStride + normalOffset));
+    float3 normalB = asfloat(vertices.Load3(index.y * vertexStride + normalOffset));
+    float3 normalC = asfloat(vertices.Load3(index.z * vertexStride + normalOffset));
+    float3 normal = normalA + (normalB - normalA) * bary.x + (normalC - normalA) * bary.y;
+    normal = dot(normal, normal) > 1e-8 ? normalize(normal) : geometric;
+    float facing = dot(normal, geometric) < 0 ? -1 : 1;
+    normal *= facing;
+    float4 texel = BaseTexture(material, index, bary);
+    float3 rgb = max(0, texel.rgb);
+    surface.albedo = saturate(material.diffuse.rgb * ((material.textureFlags & 1u) ? rgb : DecodeSrgb(rgb)));
+    if (material.sphereMode == 3)
+        surface.albedo = MmdMultiply(surface.albedo, SphereColor(material, InterpolateUv(material.uv2Offset, index, bary)));
+    if (material.mode != 0)
+        surface.albedo = saturate(surface.albedo * material.tintEmission.rgb);
+    surface.alpha = saturate(material.diffuse.a * texel.a);
+    surface.view = -direction;
+    surface.normal = normal;
+    surface.geometric = geometric;
+    surface.position = a + (b - a) * bary.x + (c - a) * bary.y;
+    surface.primitive = primitive;
+    surface.vertices = index;
+    surface.normalFacing = facing;
+    // Approximate the convex surface from vertex tangent planes. Equal
+    // vertex normals give zero lift, including tilted normals on flat faces.
+    float3 weights = float3(1 - bary.x - bary.y, bary.x, bary.y);
+    float3 ab = b - a, bc = c - b, ca = a - c;
+    float3 curvature = float3(dot(ab, normalB - normalA), dot(bc, normalC - normalB), dot(ca, normalA - normalC));
+    float lift = facing * dot(curvature, weights * weights.yzx);
+    float3 edgeSquared = float3(dot(ab, ab), dot(bc, bc), dot(ca, ca));
+    float shortestEdge = sqrt(min(edgeSquared.x, min(edgeSquared.y, edgeSquared.z)));
+    surface.curvatureLift = min(max(0, lift), min(0.04, shortestEdge * 0.075));
+    float3 orientedCurvature = curvature * facing;
+    if (max(orientedCurvature.x, max(orientedCurvature.y, orientedCurvature.z)) > 1e-5 &&
+        dot(normal, geometric) > 0.75)
+        surface.shadowRange = min(0.75, sqrt(max(edgeSquared.x, max(edgeSquared.y, edgeSquared.z))));
+    return surface;
+}
+
 bool TraceSurface(float3 origin, float3 direction, float rayLength, bool stochastic, inout uint seed,
-                  out Surface surface)
+                  out Surface surface, float minDistance = .001)
 {
     surface = (Surface)0;
+    SurfaceHit closest;
+#ifdef SOFTWARE_TRACE
+    SoftwareHit hit;
+    float unusedTransmission;
+    if (!TraceBvh(origin, direction, minDistance, rayLength, stochastic ? softwareStochastic : softwareNearest,
+                  0, (ShadowCorrection)0, seed, hit, unusedTransmission)) return false;
+    closest.material = hit.material;
+    closest.primitive = hit.primitive;
+    closest.bary = hit.bary;
+    closest.distance = hit.distance;
+#else
     RayQuery<RAY_FLAG_NONE> query;
-    query.TraceRayInline(scene, RAY_FLAG_NONE, 255, Ray(origin, direction, rayLength));
+    RayDesc ray = Ray(origin, direction, rayLength);
+    ray.TMin = minDistance;
+    query.TraceRayInline(scene, RAY_FLAG_NONE, 255, ray);
     while (query.Proceed())
     {
         if (query.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE) continue;
@@ -203,39 +491,89 @@ bool TraceSurface(float3 origin, float3 direction, float rayLength, bool stochas
             query.CommitNonOpaqueTriangleHit();
     }
     if (query.CommittedStatus() == COMMITTED_NOTHING) return false;
-
-    surface.material = query.CommittedGeometryIndex();
-    Material material = materials[surface.material];
-    uint3 index = Triangle(material, query.CommittedPrimitiveIndex());
-    float3 a = asfloat(vertices.Load3(index.x * vertexStride));
-    float3 b = asfloat(vertices.Load3(index.y * vertexStride));
-    float3 c = asfloat(vertices.Load3(index.z * vertexStride));
-    float3 geometric = normalize(cross(b - a, c - a));
-    if (dot(geometric, direction) > 0) geometric = -geometric;
-    float2 bary = query.CommittedTriangleBarycentrics();
-    float3 normalA = asfloat(vertices.Load3(index.x * vertexStride + normalOffset));
-    float3 normalB = asfloat(vertices.Load3(index.y * vertexStride + normalOffset));
-    float3 normalC = asfloat(vertices.Load3(index.z * vertexStride + normalOffset));
-    float3 normal = normalA + (normalB - normalA) * bary.x + (normalC - normalA) * bary.y;
-    normal = dot(normal, normal) > 1e-8 ? normalize(normal) : geometric;
-    if (dot(normal, geometric) < 0) normal = -normal;
-    float4 texel = BaseTexture(material, index, bary);
-    float3 rgb = max(0, texel.rgb);
-    surface.albedo = saturate(material.diffuse.rgb * (material.linearTexture ? rgb : DecodeSrgb(rgb)));
-    if (material.mode != 0)
-        surface.albedo = saturate(surface.albedo * material.tintEmission.rgb);
-    surface.alpha = saturate(material.diffuse.a * texel.a);
-    surface.view = -direction;
-    surface.normal = normal;
-    surface.geometric = geometric;
-    surface.distance = query.CommittedRayT();
-    surface.position = origin + direction * surface.distance;
+    closest.material = query.CommittedGeometryIndex();
+    closest.primitive = query.CommittedPrimitiveIndex();
+    closest.bary = query.CommittedTriangleBarycentrics();
+    closest.distance = query.CommittedRayT();
+#endif
+    surface = ReadSurface(direction, closest);
     return true;
 }
 
-float3 OffsetSurface(Surface surface)
+CoplanarLayers FindCameraLayers(float3 origin, float3 direction, float minDistance, float rayLength, Surface surface)
 {
-    return surface.position + surface.geometric * 0.002;
+    CoplanarLayers layers = (CoplanarLayers)0;
+    SurfaceHit anchor = {surface.material, surface.primitive, surface.bary, surface.distance};
+    AddCoplanarHit(layers, anchor);
+    Material material = materials[surface.material];
+    if (!material.layerGroup && !material.alphaObject) return layers;
+
+    // Use a short interval around the nearest hit, then confirm the same
+    // triangle positions so thin, separate surfaces keep their depth order.
+    float tolerance = clamp(surface.distance * 0.000002, 0.00002, 0.0005);
+    float length = min(rayLength, surface.distance + tolerance);
+    CoplanarReference reference = {
+        VertexPosition(surface.vertices.x), VertexPosition(surface.vertices.y),
+        VertexPosition(surface.vertices.z), max(minDistance, surface.distance - tolerance), surface.material
+    };
+#ifdef SOFTWARE_TRACE
+    TraceBvhLayers(origin, direction, length, reference, layers);
+#else
+    RayQuery<RAY_FLAG_FORCE_NON_OPAQUE> query;
+    RayDesc ray = Ray(origin, direction, length);
+    ray.TMin = reference.minDistance;
+    query.TraceRayInline(scene, RAY_FLAG_NONE, 255, ray);
+    while (query.Proceed())
+    {
+        if (query.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE) continue;
+        SurfaceHit hit = {query.CandidateGeometryIndex(), query.CandidatePrimitiveIndex(),
+                          query.CandidateTriangleBarycentrics(), query.CandidateTriangleRayT()};
+        AcceptCoplanarHit(reference, hit, layers);
+    }
+#endif
+    return layers;
+}
+
+float TerminatorWeight(Surface surface, float3 direction, float shadingCosine)
+{
+    // Chiang, Li and Burley, Taming the Shadow Terminator (SIGGRAPH 2019).
+    float projected = shadingCosine * max(0, dot(surface.geometric, surface.normal));
+    float g = saturate(dot(surface.geometric, direction) / max(projected, 1e-6));
+    return g * (1 + g * (1 - g));
+}
+
+float LitCosine(Surface surface, float3 direction)
+{
+    float cosine = saturate(dot(surface.normal, direction));
+    if (surface.shadowRange > 0)
+        return cosine * smoothstep(-0.42, -0.28, dot(surface.geometric, direction));
+    return cosine * TerminatorWeight(surface, direction, cosine);
+}
+
+float3 OffsetSurface(Surface surface, float3 direction)
+{
+    float grazing = 1 - smoothstep(0, 0.35, dot(surface.geometric, direction));
+    return surface.position + surface.geometric * .002 + surface.normal * (surface.curvatureLift * grazing);
+}
+
+float SurfaceVisibility(Surface surface, float3 direction, float distance)
+{
+    float3 origin = OffsetSurface(surface, direction);
+    ShadowCorrection correction = (ShadowCorrection)0;
+    // Keep the opaque fast path away from the local geometric horizon.
+    if (surface.shadowRange > 0 && dot(surface.geometric, direction) < 0.30)
+    {
+        correction.normal = surface.normal;
+        correction.range = surface.shadowRange;
+        correction.facing = surface.normalFacing;
+        correction.geometry = surface.material;
+        correction.primitive = surface.primitive;
+        correction.vertices = surface.vertices;
+    }
+    if (distance >= 1e5) return Visibility(origin, direction, distance, correction);
+    float3 segment = direction * distance - (origin - surface.position);
+    float rayLength = length(segment);
+    return rayLength > .001 ? Visibility(origin, segment / rayLength, rayLength, correction) : 1;
 }
 
 float GgxDistribution(float noH, float roughness)
@@ -253,7 +591,7 @@ float3 Fresnel(Surface surface, Material material, float voH)
 }
 
 // BRDF multiplied by pi; the light and cosine-sampling weights use this convention.
-float3 EvaluatePbr(Surface surface, Material material, float3 light, out float specularPdf)
+float3 EvaluatePbr(Surface surface, Material material, float3 light, float3 diffuseScale, out float specularPdf)
 {
     specularPdf = 0;
     float noV = max(0.001, dot(surface.normal, surface.view));
@@ -268,66 +606,304 @@ float3 EvaluatePbr(Surface surface, Material material, float3 light, out float s
     float visibility = rcp(4 * (noV * (1 - k) + k) * (noL * (1 - k) + k));
     float3 f = Fresnel(surface, material, voH);
     specularPdf = d * noH / (4 * voH);
-    return surface.albedo * (1 - material.pbr.y) * (1 - f) + f * d * visibility;
+    return surface.albedo * (1 - material.pbr.y) * (1 - f) * diffuseScale + f * d * visibility;
 }
 
-float3 ScatterSun(Surface surface, Material material)
+float3 ScatterTransmission(Surface neighbor, Material material, float3 albedo, float3 direction, float distance)
 {
-    float back = saturate(-dot(surface.geometric, sunDirection));
+    float back = saturate(-dot(neighbor.normal, direction));
     float strength = material.scattering.x * (1 - material.pbr.y);
-    if (material.mode != 2 || strength <= 0 || back == 0) return 0;
+    if (material.mode != 2 || strength <= 0 || back == 0 || material.scatteringColor == 0) return 0;
     float radius = material.scattering.y;
-    float3 entry = surface.position + sunDirection * .002;
+    float traceLength = min(4 * radius, distance - .004);
+    if (traceLength <= .001) return 0;
+    float3 entry = neighbor.position + direction * .002;
+#ifdef SOFTWARE_TRACE
+    uint unusedSeed = 0;
+    float unusedTransmission;
+    SoftwareHit opposing;
+    ShadowCorrection receiver = (ShadowCorrection)0;
+    receiver.primitive = neighbor.primitive;
+    bool found = TraceBvh(entry, direction, .001, traceLength, softwareThickness,
+                          neighbor.material, receiver, unusedSeed, opposing, unusedTransmission);
+    float thickness = found ? opposing.distance : 0;
+#else
     RayQuery<RAY_FLAG_FORCE_NON_OPAQUE> query;
-    query.TraceRayInline(scene, RAY_FLAG_NONE, 255, Ray(entry, sunDirection, 4 * radius));
+    query.TraceRayInline(scene, RAY_FLAG_NONE, 255, Ray(entry, direction, traceLength));
     while (query.Proceed())
     {
         if (query.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE &&
-            query.CandidateGeometryIndex() == surface.material &&
-            Opacity(surface.material, query.CandidatePrimitiveIndex(), query.CandidateTriangleBarycentrics()) >= .5)
+            query.CandidateGeometryIndex() == neighbor.material &&
+            query.CandidatePrimitiveIndex() != neighbor.primitive &&
+            Opacity(neighbor.material, query.CandidatePrimitiveIndex(), query.CandidateTriangleBarycentrics()) >= .5)
             query.CommitNonOpaqueTriangleHit();
     }
     // On an open sheet there is no opposing face. Test visibility from its
     // back side and use a small thickness for single scattering.
     float thickness = query.CommittedStatus() == COMMITTED_TRIANGLE_HIT ? query.CommittedRayT() : 0;
-    float visibility = SunVisibility(entry + sunDirection * (thickness + .002));
-    return surface.albedo * (back * strength * visibility * .5 * exp(-thickness / radius));
+#endif
+    float remaining = distance - thickness - .004;
+    if (remaining <= .001) return 0;
+    float visibility = Visibility(entry + direction * (thickness + .002), direction, remaining, (ShadowCorrection)0);
+    float3 scatterColor = ScatteringColor(material);
+    float3 absorption = 1 + 3 * (1 - scatterColor);
+    float3 transmission = scatterColor * exp(-thickness / radius * absorption);
+    return albedo * transmission * (back * strength * visibility * .5);
 }
 
-float3 DirectLight(Surface surface)
+bool ProjectDiffusionPoint(Surface surface, float3 tangent, float extent, inout uint seed, out Surface neighbor)
 {
+    // Keep the projection close to the surface even at the maximum radius.
+    float height = min(.35, .008 + .4 * extent);
+    return TraceSurface(surface.position + tangent * extent + height * surface.normal,
+                        -surface.normal, 2 * height, false, seed, neighbor) &&
+           neighbor.material == surface.material && neighbor.normalFacing == surface.normalFacing &&
+           dot(neighbor.normal, surface.normal) > .60;
+}
+
+Surface DiffusionPoint(Surface surface, float radius, float2 samplePoint, inout uint seed)
+{
+    float3 tangent = CosineHemisphere(surface.normal, float2(1, samplePoint.y));
+    // As the radius grows, favor nearby points while retaining long paths.
+    float wide = smoothstep(.2, 2, radius);
+    float fraction = lerp(sqrt(samplePoint.x), samplePoint.x * samplePoint.x, wide);
+    float extent = 2 * radius * fraction;
+    Surface neighbor;
+    if (ProjectDiffusionPoint(surface, tangent, extent, seed, neighbor))
+        return neighbor;
+    if (extent > .08 && ProjectDiffusionPoint(surface, tangent, min(.45, extent * .25), seed, neighbor))
+        return neighbor;
+    return surface;
+}
+
+float3 ScatterDiffuse(Surface surface, Surface neighbor, Material material, float3 direction,
+                      float distance, float3 fraction)
+{
+    float cosine = LitCosine(neighbor, direction);
+    if (cosine == 0 || distance <= .001) return 0;
+    float3 halfVector = direction + surface.view;
+    float viewHalf = dot(halfVector, halfVector) > 1e-8 ? saturate(dot(surface.view, normalize(halfVector))) : 1;
+    float3 diffuse = surface.albedo * (1 - material.pbr.y) * (1 - Fresnel(surface, material, viewHalf));
+    return fraction * diffuse * cosine * SurfaceVisibility(neighbor, direction, distance);
+}
+
+float3 ShadeToonDiffuse(float3 color, float3 ramp, float lit)
+{
+    const float shadow = 1 - saturate(lit);
+    const float3 lumaWeights = float3(.2126, .7152, .0722);
+    const float peak = max(ramp.r, max(ramp.g, ramp.b));
+    const float3 rampChroma = (ramp - dot(ramp, lumaWeights)) / max(peak, 1e-6);
+    // Shift toward the sampled Toon hue at the same luminance. Limit the
+    // whole shift together so clipping a channel cannot change its hue.
+    const float3 shift = rampChroma * (.65 * shadow * dot(color, lumaWeights));
+    const float3 removal = max(0, -shift);
+    const float3 limit = color / max(removal, 1e-6) + step(removal, 0);
+    const float blend = min(1, min(limit.r, min(limit.g, limit.b)));
+    return max(0, color + shift * blend) * lerp(1, .35, shadow);
+}
+
+float3 ReflectDirect(Surface surface, Material material, float3 direction, float distance, float3 diffusion)
+{
+    float cosine = LitCosine(surface, direction);
+    if (cosine <= 0 && !material.toonTexture) return 0;
+    float visibility = cosine > 0 ? SurfaceVisibility(surface, direction, distance) : 1;
+    float pdf;
+    if (!material.toonTexture)
+    {
+        float3 brdf = material.mode != 0 ?
+            EvaluatePbr(surface, material, direction, 1 - diffusion, pdf) : surface.albedo;
+        return brdf * cosine * visibility;
+    }
+
+    // Use the interpolated ramp color for both the diffuse tint and shadow
+    // hue so colored bands can change hue across their transitions.
+    float amount = saturate(dot(surface.normal, direction) * .5 + .5) * visibility;
+    float3 ramp = baseTextures[NonUniformResourceIndex(material.toonTexture)]
+        .SampleLevel(clampSampler, float2(.5, 1 - amount), 0).rgb;
+    ramp = (material.textureFlags & 2u) ? max(0, ramp) : DecodeSrgb(saturate(ramp));
+    float3 diffuse = surface.albedo * ramp;
+    float3 specular = 0;
+    if (material.mode != 0)
+    {
+        float3 halfVector = direction + surface.view;
+        float voH = dot(halfVector, halfVector) > 1e-8 ? saturate(dot(surface.view, normalize(halfVector))) : 1;
+        diffuse *= (1 - material.pbr.y) * (1 - Fresnel(surface, material, voH));
+        if (cosine > 0 && visibility > 0)
+            specular = EvaluatePbr(surface, material, direction, 0, pdf) * cosine * visibility;
+    }
+    return ShadeToonDiffuse(diffuse, ramp, cosine * visibility) * (1 - diffusion) + specular;
+}
+
+float3 DirectLight(Surface surface, Surface scatterPoint, float3 diffusion, out float3 transmitted)
+{
+    transmitted = 0;
     Material material = materials[surface.material];
     float3 radiance = material.mode != 0 ? surface.albedo * material.tintEmission.w : 0;
     if (sunIntensity <= 0 || !any(sunColor > 0)) return radiance;
 
-    float cosine = dot(surface.normal, sunDirection);
-    float3 outgoing = 0;
-    if (cosine > 0 && dot(surface.geometric, sunDirection) > 0)
-    {
-        float pdf;
-        float3 brdf = material.mode != 0 ? EvaluatePbr(surface, material, sunDirection, pdf) : surface.albedo;
-        outgoing = brdf * cosine * SunVisibility(OffsetSurface(surface));
-    }
-    if (material.mode == 2) outgoing += ScatterSun(surface, material);
+    float3 outgoing = ReflectDirect(surface, material, sunDirection, 1e5, diffusion);
+    if (material.mode == 2)
+        transmitted = sunColor * sunIntensity * ScatterTransmission(scatterPoint, material, surface.albedo, sunDirection, 1e5);
     return radiance + sunColor * sunIntensity * outgoing;
 }
 
-float3 SampleSurface(Surface surface, inout uint seed, out float3 direction)
+float PhotometricFalloff(SceneLight light, float3 outgoing)
+{
+    if (light.iesOffset == 0xffffffffu) return 1;
+    // Type C profiles use the light's forward axis for vertical angle zero.
+    float phi = atan2(dot(outgoing, light.axisY), dot(outgoing, light.axisX));
+    float x = frac(phi / 6.28318531) * 128;
+    float y = acos(clamp(dot(outgoing, light.axisZ), -1, 1)) * (64 / 3.14159265);
+    uint a = uint(x) & 127u;
+    uint b = (a + 1) & 127u;
+    uint lo = min(uint(y), 64u), hi = min(lo + 1, 64u);
+    uint left = light.iesOffset + a * 65;
+    uint right = light.iesOffset + b * 65;
+    return lerp(lerp(photometry[left + lo], photometry[left + hi], frac(y)),
+                lerp(photometry[right + lo], photometry[right + hi], frac(y)), frac(x));
+}
+
+static const uint Directional = 0, Disk = 1, PointIes = 3, Rectangle = 4;
+static const uint Rim = 5, Sphere = 6, Spot = 7, SpotIes = 8, Tube = 9;
+
+struct EmitterSample
+{
+    float3 position, normal;
+    float area;
+};
+
+EmitterSample SampleEmitter(SceneLight light, inout uint seed)
+{
+    EmitterSample emitter = {light.position, light.axisZ, 0};
+    if (light.type != Disk && light.type != Rectangle && light.type != Sphere && light.type != Tube) return emitter;
+
+    const float pi = 3.14159265;
+    float u = Uniform(seed), v = Uniform(seed);
+    float angle = 2 * pi * v;
+    if (light.type == Disk)
+    {
+        emitter.position += light.width * sqrt(u) * (cos(angle) * light.axisX + sin(angle) * light.axisY);
+        emitter.area = pi * light.width * light.width;
+    }
+    else if (light.type == Rectangle)
+    {
+        emitter.position += (u - .5) * light.width * light.axisX + (v - .5) * light.height * light.axisY;
+        emitter.area = light.width * light.height;
+    }
+    else if (light.type == Sphere)
+    {
+        float z = 1 - 2 * u, r = sqrt(saturate(1 - z * z));
+        emitter.normal = float3(r * cos(angle), r * sin(angle), z);
+        emitter.position += light.width * emitter.normal;
+        emitter.area = 4 * pi * light.width * light.width;
+    }
+    else
+    {
+        emitter.normal = cos(angle) * light.axisY + sin(angle) * light.axisZ;
+        emitter.position += (u - .5) * light.width * light.axisX + light.height * emitter.normal;
+        emitter.area = 2 * pi * light.height * light.width;
+    }
+    return emitter;
+}
+
+struct LightIncidence
+{
+    float3 direction;
+    float distance, attenuation;
+};
+
+LightIncidence IncidentLight(SceneLight light, EmitterSample emitter, Surface surface, float3 view)
+{
+    LightIncidence arrival = {-light.axisZ, 1e5, 1};
+    if (light.type == Directional) return arrival;
+    if (light.type == Rim)
+    {
+        arrival.attenuation = pow(saturate(1 - dot(surface.normal, view)), light.rimPower);
+        return arrival;
+    }
+
+    float3 span = emitter.position - surface.position;
+    float distanceSquared = dot(span, span);
+    arrival.distance = sqrt(distanceSquared);
+    if (arrival.distance < .004 || (light.range > 0 && arrival.distance >= light.range))
+    {
+        arrival.attenuation = 0;
+        return arrival;
+    }
+    arrival.direction = span / arrival.distance;
+    arrival.attenuation = rcp(max(distanceSquared, .01));
+    if (light.range > 0)
+        arrival.attenuation *= 1 - smoothstep(.8 * light.range, light.range, arrival.distance);
+    if (emitter.area > 0)
+        arrival.attenuation *= emitter.area * saturate(dot(emitter.normal, -arrival.direction));
+    if (light.type == Spot || light.type == SpotIes)
+    {
+        float cone = dot(light.axisZ, -arrival.direction);
+        float falloff = saturate((cone - light.outerCos) / max(light.innerCos - light.outerCos, 1e-6));
+        arrival.attenuation *= falloff * falloff * (3 - 2 * falloff);
+    }
+    if (light.type == PointIes || light.type == SpotIes)
+        arrival.attenuation *= PhotometricFalloff(light, -arrival.direction);
+    return arrival;
+}
+
+float3 SampleSceneLights(Surface surface, Surface neighbor, float3 diffusion, inout uint seed)
+{
+    if (lightCount == 0) return 0;
+    float draw = Uniform(seed);
+    uint lo = 0, hi = lightCount - 1;
+    while (lo < hi)
+    {
+        uint mid = lo + (hi - lo) / 2;
+        if (sceneLights[mid].cdf > draw) hi = mid;
+        else lo = mid + 1;
+    }
+    SceneLight light = sceneLights[lo];
+    float probability = light.cdf - (lo > 0 ? sceneLights[lo - 1].cdf : 0);
+    if (probability <= 0) return 0;
+
+    EmitterSample emitter = SampleEmitter(light, seed);
+    LightIncidence arrival = IncidentLight(light, emitter, surface, surface.view);
+    const bool scatter = any(diffusion > 0);
+    if (arrival.attenuation <= 0 && !scatter) return 0;
+
+    Material material = materials[surface.material];
+    float3 outgoing = 0;
+    if (arrival.attenuation > 0)
+    {
+        float distance = arrival.distance < 1e5 ? arrival.distance - .003 : arrival.distance;
+        outgoing = ReflectDirect(surface, material, arrival.direction, distance, diffusion) * arrival.attenuation;
+    }
+    if (scatter)
+    {
+        LightIncidence nearby = IncidentLight(light, emitter, neighbor, surface.view);
+        if (nearby.attenuation > 0)
+        {
+            float shadowDistance = nearby.distance < 1e5 ? nearby.distance - .003 : nearby.distance;
+            outgoing += (ScatterDiffuse(surface, neighbor, material, nearby.direction, shadowDistance, diffusion) +
+                         ScatterTransmission(neighbor, material, surface.albedo, nearby.direction, nearby.distance))
+                        * nearby.attenuation;
+        }
+    }
+    return light.color * outgoing / probability;
+}
+
+float3 SampleSurface(Surface surface, inout uint seed, float2 samplePoint, out float3 direction)
 {
     Material material = materials[surface.material];
     if (material.mode == 0)
     {
-        direction = CosineHemisphere(surface.normal, seed);
+        direction = CosineHemisphere(surface.normal, samplePoint);
         return surface.albedo;
     }
     float specularChance = lerp(.25, .9, material.pbr.y);
     if (Uniform(seed) < specularChance)
     {
-        float u = Uniform(seed);
+        float u = samplePoint.x;
         float a2 = pow(material.pbr.x, 4);
         float cosTheta = sqrt((1 - u) / (1 + (a2 - 1) * u));
         float sinTheta = sqrt(saturate(1 - cosTheta * cosTheta));
-        float angle = Uniform(seed) * 6.28318531;
+        float angle = samplePoint.y * 6.28318531;
         float3 reference = abs(surface.normal.y) > .99 ? float3(1, 0, 0) : float3(0, 1, 0);
         float3 tangent = normalize(cross(reference, surface.normal));
         float3 halfVector = sinTheta * (tangent * cos(angle) + cross(surface.normal, tangent) * sin(angle))
@@ -335,73 +911,122 @@ float3 SampleSurface(Surface surface, inout uint seed, out float3 direction)
         direction = reflect(-surface.view, halfVector);
     }
     else
-        direction = CosineHemisphere(surface.normal, seed);
+        direction = CosineHemisphere(surface.normal, samplePoint);
 
     float noL = saturate(dot(surface.normal, direction));
     if (noL == 0) return 0;
     float specularPdf;
-    float3 brdf = EvaluatePbr(surface, material, direction, specularPdf);
+    float3 brdf = EvaluatePbr(surface, material, direction, 1, specularPdf);
     return brdf * noL / max(1e-5, lerp(noL, specularPdf, specularChance));
 }
 
-float3 IndirectLight(Surface surface, inout uint seed)
+float3 IndirectLight(Surface surface, inout uint seed, float2 firstDirectionSample)
 {
     float3 radiance = 0;
     float3 throughput = 1;
     for (uint bounce = 0; bounce < maxBounces; ++bounce)
     {
         float3 direction;
-        throughput *= SampleSurface(surface, seed, direction);
+        float2 samplePoint = firstDirectionSample;
+        if (bounce > 0) samplePoint = float2(Uniform(seed), Uniform(seed));
+        throughput *= SampleSurface(surface, seed, samplePoint, direction);
         if (!any(throughput > 0) || dot(surface.geometric, direction) <= 0) break;
         Surface next;
-        if (!TraceSurface(OffsetSurface(surface), direction, 1e5, true, seed, next))
+        if (!TraceSurface(OffsetSurface(surface, direction), direction, 1e5, true, seed, next))
             return radiance + throughput * Environment(direction, false);
-        radiance += throughput * DirectLight(next);
+        float3 transmitted;
+        float3 reflected = DirectLight(next, next, 0, transmitted);
+        radiance += throughput * (reflected + transmitted + SampleSceneLights(next, next, 0, seed));
         surface = next;
     }
     return radiance;
 }
 
-void CameraSample(float3 origin, float3 direction, float rayLength, inout uint seed,
+void CameraSample(float3 origin, float3 direction, float rayLength, inout uint seed, float2 firstDirectionSample,
                   out float3 direct, out float3 indirect, out uint4 guide, out float coverage)
 {
     direct = indirect = 0;
     guide = 0;
     float transmission = 1;
-    float distance = 0, dominant = 0;
+    float minDistance = .001, dominant = 0;
     float3 compositeAlbedo = 0;
     bool blended = false;
     // Composite visible transparent layers with their actual coverage.
-    for (uint layer = 0; layer < 8 && transmission > 1.0 / 255.0; ++layer)
+    for (uint layer = 0; layer < maxCoplanarLayers && transmission > 1.0 / 255.0;)
     {
         Surface surface;
-        if (rayLength <= 0.001 || !TraceSurface(origin, direction, rayLength, false, seed, surface)) break;
-        float weight = transmission * surface.alpha;
-        float3 reflectance = weight * surface.albedo;
-        direct += weight * DirectLight(surface);
-        indirect += weight * IndirectLight(surface, seed);
-        if (denoisePasses)
+        if (minDistance >= rayLength || !TraceSurface(origin, direction, rayLength, false, seed, surface, minDistance)) break;
+        float lastDistance = surface.distance;
+        CoplanarLayers layers = FindCameraLayers(origin, direction, minDistance, rayLength, surface);
+        for (uint i = 0; i < layers.count && layer < maxCoplanarLayers && transmission > 1.0 / 255.0; ++i)
         {
-            compositeAlbedo += reflectance;
-            blended = blended || surface.alpha < 1;
-            if (weight > dominant)
+            ++layer;
+            SurfaceHit hit = layers.hits[i];
+            lastDistance = max(lastDistance, hit.distance);
+            if (hit.material != surface.material || hit.primitive != surface.primitive)
+                surface = ReadSurface(direction, hit);
+            Material material = materials[surface.material];
+            float3 sphereAdd = 0;
+            if (material.sphereMode == 1 || material.sphereMode == 2)
             {
-                dominant = weight;
-                guide = uint4(surface.material + 1, asuint(distance + surface.distance),
-                              Pack(surface.normal * 0.5 + 0.5, 1023, 10), 0);
+                float3 right = normalize(inverseWvp[0].xyz);
+                float3 up = normalize(inverseWvp[1].xyz);
+                float2 uv = .5 + .5 * float2(dot(surface.normal, right), -dot(surface.normal, up));
+                float3 sphere = SphereColor(material, uv);
+                if (material.sphereMode == 1) surface.albedo = MmdMultiply(surface.albedo, sphere);
+                else sphereAdd = sphere;
             }
+            float weight = transmission * surface.alpha;
+            float3 diffusion = 0;
+            Surface neighbor = surface;
+            float3 scatteredSun = 0;
+            const bool sunEnabled = sunIntensity > 0 && any(sunColor > 0);
+            if (material.mode == 2 && material.scattering.x > 0 && material.pbr.y < 1 &&
+                material.scatteringColor != 0 && (sunEnabled || lightCount > 0))
+            {
+                diffusion = .65 * material.scattering.x * ScatteringColor(material);
+                float2 diffusionSample = frac(firstDirectionSample + float2(.41421356, .73205081));
+                neighbor = DiffusionPoint(surface, material.scattering.y, diffusionSample, seed);
+                if (sunEnabled)
+                    scatteredSun = sunColor * sunIntensity * ScatterDiffuse(surface, neighbor, material, sunDirection, 1e5, diffusion);
+            }
+            float3 transmittedSun;
+            float3 reflected = DirectLight(surface, neighbor, diffusion, transmittedSun);
+            float3 scattered = scatteredSun + transmittedSun + SampleSceneLights(surface, neighbor, diffusion, seed) +
+                               IndirectLight(surface, seed, firstDirectionSample);
+            if (any(sphereAdd > 0))
+            {
+                const float3 styledDirect = MmdAddSphere(reflected, sphereAdd);
+                // Put the change caused by indirect light in the denoised channel.
+                scattered = max(0, MmdAddSphere(reflected + scattered, sphereAdd) - styledDirect);
+                reflected = styledDirect;
+            }
+            direct += weight * reflected;
+            indirect += weight * scattered;
+            if (denoisePasses)
+            {
+                compositeAlbedo += weight * surface.albedo;
+                blended = blended || surface.alpha < 1;
+                if (weight > dominant)
+                {
+                    dominant = weight;
+                    uint normal = Pack(surface.normal * 0.5 + 0.5, 1023, 10);
+                    if (material.mode == 0) normal |= guideLambert;
+                    guide = uint4(surface.material + 1, asuint(surface.distance), normal, 0);
+                }
+            }
+            transmission *= 1 - surface.alpha;
+            firstDirectionSample = frac(firstDirectionSample + float2(0.7548777, 0.5698403));
         }
-        transmission *= 1 - surface.alpha;
-        // Ray TMin skips the last intersection without changing the next hit's position.
-        origin = surface.position;
-        rayLength -= surface.distance;
-        distance += surface.distance;
+        // Keep the original origin so intersection distances are repeatable.
+        // Step by one float instead of skipping any nearby skin under a decal.
+        minDistance = asfloat(asuint(lastDistance) + 1);
     }
     coverage = 1 - transmission;
     if (transmission > 0) direct += transmission * Environment(direction, true);
     if (guide.x != 0)
     {
-        if (blended) guide.x |= 0x80000000u;
+        if (blended) guide.x |= guideMixed;
         guide.w = Pack(compositeAlbedo / coverage, 255, 8);
     }
 }
@@ -409,9 +1034,14 @@ void CameraSample(float3 origin, float3 direction, float rayLength, inout uint s
 [numthreads(8, 8, 1)]
 void Trace(uint3 id : SV_DispatchThreadID)
 {
+#ifdef SOFTWARE_TRACE
+    id.y += filterAxis * 8;
+#endif
     if (any(id.xy >= imageSize)) return;
     uint pixel = id.y * imageSize.x + id.x;
     uint seed = pixel ^ 0xd1b54a35u ^ (historyFrames * 0x9e3779b9u);
+    uint scatterSeed = pixel ^ 0xa511e9b3u;
+    const uint2 scramble = uint2(Random(scatterSeed), Random(scatterSeed)) << 8u;
     float3 direct = 0, indirect = 0;
     float coverage = 0, guideCoverage = 0;
     uint4 guide = 0;
@@ -428,7 +1058,9 @@ void Trace(uint3 id : SV_DispatchThreadID)
         uint4 sampleGuide;
         float3 sampleDirect, sampleIndirect;
         float sampleCoverage;
-        CameraSample(origin, normalize(span), length(span), seed, sampleDirect, sampleIndirect, sampleGuide, sampleCoverage);
+        float2 firstDirectionSample = ScatterSample(historyFrames * samplesPerPixel + sample, scramble);
+        CameraSample(origin, normalize(span), length(span), seed, firstDirectionSample,
+                     sampleDirect, sampleIndirect, sampleGuide, sampleCoverage);
         direct += sampleDirect;
         indirect += sampleIndirect;
         coverage += sampleCoverage;
@@ -458,7 +1090,7 @@ void Trace(uint3 id : SV_DispatchThreadID)
     directOutput[pixel] = average.direct;
     if (denoisePasses)
     {
-        if (guide.x && mixed) guide.x |= 0x80000000u;
+        if (guide.x && mixed) guide.x |= guideMixed;
         guide.w |= uint(coverage * 255 / samplesPerPixel + 0.5) << 24;
         guideOutput[pixel] = guide;
     }
@@ -480,27 +1112,48 @@ void Denoise(uint3 id : SV_DispatchThreadID)
     float depth = asfloat(center.y);
     float3 normal = Unpack(center.z, 1023, 10) * 2 - 1;
     float3 albedo = Unpack(center.w, 255, 8);
+    const bool diffuse = (center.z & guideLambert) && !(center.x & guideMixed);
+    const float3 reflectance = max(albedo, 0.06);
     float total = 1;
     float3 sum = color;
-    const float kernel[] = {1.0, 0.667, 0.167};
-    for (int y = -2; y <= 2; ++y)
-    for (int x = -2; x <= 2; ++x)
+    const bool wide = filterAxis != 0;
+    // Use consecutive taps over a broader area to remove low-frequency
+    // illumination noise without leaving a sampling grid on flat surfaces.
+    const int wideRadius = 14;
+    const int radiusX = filterAxis == 2 ? 0 : wide ? wideRadius : 2;
+    const int radiusY = filterAxis == 1 ? 0 : wide ? wideRadius : 2;
+    const float depthTolerance = max(0.05, depth * 0.02) * (wide ? 4 : 1);
+    const float localKernel[] = {1.0, 0.667, 0.167};
+    for (int y = -radiusY; y <= radiusY; ++y)
+    for (int x = -radiusX; x <= radiusX; ++x)
     {
         if (x == 0 && y == 0) continue;
-        int2 pos = int2(id.xy) + int2(x, y) * int(filterStep);
+        int2 pos = int2(id.xy) + int2(x, y);
         if (any(pos < 0) || any(pos >= int2(imageSize))) continue;
         uint neighbor = uint(pos.y) * imageSize.x + uint(pos.x);
         uint4 other = guides[neighbor];
-        if (other.x != center.x) continue;
+        if ((other.x & ~guideMixed) != (center.x & ~guideMixed)) continue;
         float depthDiff = abs(asfloat(other.y) - depth);
-        float depthWeight = saturate(1 - depthDiff / (max(0.05, depth * 0.02) * filterStep));
+        float depthWeight = saturate(1 - depthDiff / depthTolerance);
         float3 otherNormal = Unpack(other.z, 1023, 10) * 2 - 1;
         float normalWeight = saturate((dot(normal, otherNormal) - 0.85) / 0.15);
-        float3 albedoDifference = abs(albedo - Unpack(other.w, 255, 8));
-        float albedoWeight = saturate(1 - max(albedoDifference.x, max(albedoDifference.y, albedoDifference.z)) * 8);
+        float3 otherAlbedo = Unpack(other.w, 255, 8);
+        float3 albedoDifference = abs(albedo - otherAlbedo);
+        // Original opaque materials multiply all indirect paths by the
+        // first hit's albedo. Filter their illumination while retaining the texture.
+        const bool filterIllumination = diffuse && other.x == center.x;
+        float3 albedoTolerance = (filterIllumination ? 0.10 : 0.025) + 0.10 * max(albedo, otherAlbedo);
+        float3 albedoDelta = albedoDifference / albedoTolerance;
+        float albedoWeight = saturate(1 - max(albedoDelta.x, max(albedoDelta.y, albedoDelta.z)));
         float coverageWeight = saturate(1 - abs(int(center.w >> 24) - int(other.w >> 24)) * (4.0 / 255));
+        // A partly covered sample can still share the dominant surface.
+        // Give such neighbors less weight while retaining depth and color gates.
+        float layerWeight = other.x == center.x ? 1 : 0.4;
         float3 nearColor = renderedImage[neighbor];
-        float weight = kernel[abs(x)] * kernel[abs(y)] * depthWeight * normalWeight * albedoWeight * coverageWeight;
+        if (filterIllumination) nearColor *= reflectance / max(otherAlbedo, 0.06);
+        float tap = abs(x + y) / float(wideRadius + 1);
+        float spatialWeight = wide ? 1 - tap * tap : localKernel[abs(x)] * localKernel[abs(y)];
+        float weight = spatialWeight * depthWeight * normalWeight * albedoWeight * coverageWeight * layerWeight;
         total += weight;
         sum += nearColor * weight;
     }

@@ -14,6 +14,7 @@
 #include <string_view>
 #include <tuple>
 #include <vector>
+#include "scene_lights.hpp"
 
 struct Lighting {
     float skyMultiplier = 0.3f;
@@ -39,9 +40,10 @@ constexpr uint32_t maxAccumulationFrames = 32;
 constexpr uint32_t maxAccumulatedSamples = 128;
 constexpr float maxScatteringRadius = 8.f;
 constexpr uint32_t maxMaterials = 10000;
-constexpr uint32_t projectSchema = 1;
+constexpr uint32_t projectSchema = 4;
 
 enum MaterialMode : uint32_t { Original, Pbr, Subsurface };
+enum MaterialStyle : uint32_t { UseToon = 1, UseSphere = 2 };
 
 struct MaterialSettings {
     uint32_t mode = Original;
@@ -49,6 +51,8 @@ struct MaterialSettings {
     float red = 1.f, green = 1.f, blue = 1.f;
     float emission = 0.f, opacity = 1.f;
     float scattering = .5f, radius = .25f;
+    COLORREF scatteringColor = RGB(255, 255, 255);
+    uint32_t styles = 0;
 };
 
 template<class T, class Value> struct SettingField {
@@ -81,16 +85,16 @@ inline constexpr SettingField<Settings, uint32_t> qualityFields[] = {
 };
 
 inline constexpr SettingField<MaterialSettings, float> materialFields[] = {
-    {nullptr, L"粗糙度", &MaterialSettings::roughness, .06f, 1},
-    {nullptr, L"金属度", &MaterialSettings::metallic, 0, 1},
-    {nullptr, L"折射率（IOR）", &MaterialSettings::ior, 1, 3},
-    {nullptr, L"颜色倍率 R", &MaterialSettings::red, 0, 2},
-    {nullptr, L"颜色倍率 G", &MaterialSettings::green, 0, 2},
-    {nullptr, L"颜色倍率 B", &MaterialSettings::blue, 0, 2},
-    {nullptr, L"自发光强度", &MaterialSettings::emission, 0, 20},
-    {nullptr, L"不透明度倍率", &MaterialSettings::opacity, 0, 1},
-    {nullptr, L"SSS 散射权重", &MaterialSettings::scattering, 0, 1},
-    {nullptr, L"SSS 散射距离（模型单位）", &MaterialSettings::radius, .005f, maxScatteringRadius, 100},
+    {L"roughness", L"粗糙度", &MaterialSettings::roughness, .06f, 1},
+    {L"metallic", L"金属度", &MaterialSettings::metallic, 0, 1},
+    {L"ior", L"折射率（IOR）", &MaterialSettings::ior, 1, 3},
+    {L"red", L"颜色倍率 R", &MaterialSettings::red, 0, 2},
+    {L"green", L"颜色倍率 G", &MaterialSettings::green, 0, 2},
+    {L"blue", L"颜色倍率 B", &MaterialSettings::blue, 0, 2},
+    {L"emission", L"自发光强度", &MaterialSettings::emission, 0, 20},
+    {L"opacity", L"不透明度倍率", &MaterialSettings::opacity, 0, 1},
+    {L"scattering", L"SSS 散射权重", &MaterialSettings::scattering, 0, 1},
+    {L"radius", L"SSS 散射距离（模型单位）", &MaterialSettings::radius, .005f, maxScatteringRadius, 100},
 };
 
 inline uint32_t AccumulationLimit(uint32_t samplesPerPixel) {
@@ -123,6 +127,7 @@ struct ProjectSettings {
     Settings render;
     uint32_t accumulationFrames = defaultAccumulationFrames;
     MaterialOverrides materials;
+    std::vector<SceneLight> lights;
 };
 
 inline ProjectSettings LoadDefaults(const std::filesystem::path& file) {
@@ -162,11 +167,31 @@ inline std::vector<uint8_t> EncodeProject(const ProjectSettings& project) {
         write(index);
         write(material.mode);
         for (const auto& field : materialFields) write(material.*field.field);
+        write(material.scatteringColor);
+        write(material.styles);
+    }
+    write(uint32_t(project.lights.size()));
+    const auto writeString = [&](const std::wstring& text) {
+        write(uint32_t(text.size()));
+        for (wchar_t unit : text) write(uint16_t(unit));
+    };
+    for (const auto& light : project.lights) {
+        write(uint32_t(light.type));
+        write(uint32_t(light.enabled));
+        for (float v : light.position) write(v);
+        for (float v : light.rotation) write(v);
+        for (float v : light.color) write(v);
+        for (float v : {light.intensity, light.range, light.width, light.height,
+                        light.innerAngle, light.outerAngle, light.rimPower}) write(v);
+        writeString(light.controller);
+        writeString(light.iesName);
+        write(uint32_t(bool(light.ies)));
+        if (light.ies) for (float v : *light.ies) write(v);
     }
     return output;
 }
 
-inline bool DecodeProject(MmsBytes bytes, ProjectSettings& project) {
+inline bool DecodeProject(MmsBytes bytes, ProjectSettings& project, uint32_t schema = projectSchema) {
     if (!bytes.data) return false;
     const auto* next = static_cast<const uint8_t*>(bytes.data);
     auto remaining = bytes.bytes;
@@ -205,7 +230,48 @@ inline bool DecodeProject(MmsBytes bytes, ProjectSettings& project) {
             if (!read(value) || !field.ValidSaved(value)) return false;
             value = std::min(value, field.max);
         }
+        if (schema >= 3 && (!read(material.scatteringColor) || material.scatteringColor > 0x00ffffffu)) return false;
+        if (schema >= 4 && (!read(material.styles) || (material.styles & ~(UseToon | UseSphere)))) return false;
         if (!project.materials.emplace(MaterialKey{std::move(path), slot, index}, material).second) return false;
+    }
+    if (schema == 1) return remaining == 0;
+    if (!read(count) || count > remaining / (sizeof(uint32_t) * 5 + sizeof(float) * 16)) return false;
+    const auto readString = [&](std::wstring& text) {
+        uint32_t length;
+        if (!read(length) || length > 32767 || remaining < size_t(length) * 2) return false;
+        text.resize(length);
+        for (auto& unit : text) {
+            uint16_t value;
+            if (!read(value) || !value) return false;
+            unit = wchar_t(value);
+        }
+        return true;
+    };
+    const auto bounded = [&](float& value, float min, float max) {
+        return read(value) && std::isfinite(value) && value >= min && value <= max;
+    };
+    project.lights.reserve(count);
+    for (uint32_t i = 0; i < count; ++i) {
+        SceneLight light;
+        uint32_t type, enabled, hasIes;
+        if (!read(type) || type >= std::size(sceneLightNames) || !read(enabled) || enabled > 1) return false;
+        light.type = SceneLightType(type);
+        light.enabled = enabled != 0;
+        for (float& v : light.position) if (!bounded(v, -100000, 100000)) return false;
+        for (float& v : light.rotation) if (!bounded(v, -360, 360)) return false;
+        for (float& v : light.color) if (!bounded(v, 0, 1)) return false;
+        if (!bounded(light.intensity, 0, 100000) || !bounded(light.range, 0, 100000) ||
+            !bounded(light.width, .001f, 10000) || !bounded(light.height, .001f, 10000) ||
+            !bounded(light.innerAngle, 0, 179) || !bounded(light.outerAngle, .1f, 179) ||
+            !bounded(light.rimPower, .1f, 16) || !readString(light.controller) ||
+            !readString(light.iesName) || !read(hasIes) || hasIes > 1) return false;
+        if (hasIes) {
+            if (remaining < sizeof(IesSamples)) return false;
+            auto profile = std::make_shared<IesSamples>();
+            for (float& v : *profile) if (!bounded(v, 0, 1)) return false;
+            light.ies = std::move(profile);
+        }
+        project.lights.push_back(std::move(light));
     }
     return remaining == 0;
 }

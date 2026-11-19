@@ -2,6 +2,7 @@
 #include <mms/dx12_viewport.h>
 
 #include <DirectXMath.h>
+#include <dxgi1_4.h>
 #include <wrl/client.h>
 
 #include <algorithm>
@@ -12,11 +13,13 @@
 #include <map>
 #include <memory>
 #include <new>
+#include <optional>
 
 #include "Composite.h"
 #include "Denoise.h"
 #include "Fullscreen.h"
 #include "Trace.h"
+#include "TraceSoftware.h"
 #include "environment.hpp"
 #include "project_settings.hpp"
 #include "settings_dialog.hpp"
@@ -33,7 +36,7 @@ struct Constants {
     uint32_t vertexStride;
     uint32_t width, height, environmentWidth, environmentHeight;
     Settings settings;
-    uint32_t normalOffset, uvOffset, filterStep, historyFrames;
+    uint32_t normalOffset, uvOffset, filterAxis, historyFrames;
     XMFLOAT3 sunColor;
     uint32_t useHistory;
 };
@@ -41,10 +44,30 @@ static_assert(sizeof(Constants) == 44 * sizeof(uint32_t));
 constexpr UINT constantCount = sizeof(Constants) / sizeof(uint32_t);
 
 struct Material {
-    uint32_t firstIndex, textureIndex, linearTexture, mode;
-    float diffuse[4], tintEmission[4], pbr[4], scattering[4];
+    uint32_t firstIndex, textureIndex, textureFlags, mode;
+    float diffuse[4], tintEmission[4], pbr[4], scattering[2];
+    uint32_t opaque, scatteringColor;
+    uint32_t toonTexture, sphereTexture, sphereMode, uv2Offset;
+    uint32_t layerGroup, alphaObject;
 };
-static_assert(sizeof(Material) == 80);
+static_assert(sizeof(Material) == 104);
+
+struct GpuLight {
+    XMFLOAT3 position;
+    uint32_t type;
+    XMFLOAT3 axisX;
+    float width;
+    XMFLOAT3 axisY;
+    float height;
+    XMFLOAT3 axisZ;
+    float range;
+    XMFLOAT3 color;
+    float innerCos;
+    float outerCos, cdf;
+    uint32_t iesOffset;
+    float rimPower;
+};
+static_assert(sizeof(GpuLight) == 96);
 
 void Check(HRESULT result) {
     if (FAILED(result)) throw result;
@@ -100,12 +123,12 @@ D3D12_ROOT_PARAMETER RootDescriptor(D3D12_ROOT_PARAMETER_TYPE type, UINT shaderR
 }
 
 ComPtr<ID3D12RootSignature> MakeRoot(ID3D12Device* device, const D3D12_ROOT_PARAMETER* params,
-                                   UINT count, const D3D12_STATIC_SAMPLER_DESC* sampler = nullptr) {
+                                   UINT count, const D3D12_STATIC_SAMPLER_DESC* samplers = nullptr, UINT samplerCount = 0) {
     D3D12_ROOT_SIGNATURE_DESC desc{};
     desc.NumParameters = count;
     desc.pParameters = params;
-    desc.NumStaticSamplers = sampler ? 1 : 0;
-    desc.pStaticSamplers = sampler;
+    desc.NumStaticSamplers = samplerCount;
+    desc.pStaticSamplers = samplers;
     ComPtr<ID3DBlob> serialized;
     Check(D3D12SerializeRootSignature(&desc, D3D_ROOT_SIGNATURE_VERSION_1, &serialized, nullptr));
     ComPtr<ID3D12RootSignature> root;
@@ -117,15 +140,18 @@ ComPtr<ID3D12RootSignature> MakeRoot(ID3D12Device* device, const D3D12_ROOT_PARA
 struct Slot {
     ComPtr<ID3D12Resource> blas, tlas, scratch, instance, image, direct, filtered, guides, materials;
     ComPtr<ID3D12DescriptorHeap> textures;
+    ComPtr<ID3D12Resource> lights, photometry;
 };
+
+constexpr UINT lightDescriptorBase = 3 * maxMaterials + 1;
 
 bool PrepareMaterials(ID3D12Device* device, const MmsDx12ViewportFrameV1_1& frame, Slot& slot,
                       std::vector<D3D12_RAYTRACING_GEOMETRY_DESC>& geometry,
                       const MmsDx12ViewportMaterialIdentityV1* identities,
-                      const MaterialOverrides* overrides) {
+                      const MaterialOverrides* overrides, const MmsDx12ViewportMaterialStyleV1* styles) {
     if (!frame.materials || !frame.materialCount || frame.materialCount > maxMaterials) return false;
     if (!slot.textures) {
-        D3D12_DESCRIPTOR_HEAP_DESC desc{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, maxMaterials + 1,
+        D3D12_DESCRIPTOR_HEAP_DESC desc{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, lightDescriptorBase + 4,
                                        D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0};
         Check(device->CreateDescriptorHeap(&desc, IID_PPV_ARGS(&slot.textures)));
     }
@@ -141,9 +167,41 @@ bool PrepareMaterials(ID3D12Device* device, const MmsDx12ViewportFrameV1_1& fram
     const auto vertexAddress = base.vertices->GetGPUVirtualAddress();
     const auto indexAddress = base.indices->GetGPUVirtualAddress();
     std::map<ID3D12Resource*, uint32_t> textureIndices;
+    const auto addTexture = [&](ID3D12Resource* texture, uint32_t linearFlag, Material& material) -> uint32_t {
+        if (!texture) return 0;
+        const auto [found, inserted] = textureIndices.try_emplace(texture, static_cast<uint32_t>(textureIndices.size()) + 1);
+        const auto desc = texture->GetDesc();
+        if (desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT || desc.Format == DXGI_FORMAT_R32G32B32A32_FLOAT ||
+            desc.Format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB || desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB ||
+            desc.Format == DXGI_FORMAT_B8G8R8X8_UNORM_SRGB)
+            material.textureFlags |= linearFlag;
+        if (inserted) {
+            textureDesc.Format = desc.Format;
+            textureDesc.Texture2D.MipLevels = desc.MipLevels;
+            device->CreateShaderResourceView(texture, &textureDesc, {start + SIZE_T(found->second) * step});
+        }
+        return found->second;
+    };
     std::vector<Material> materials;
     materials.reserve(frame.materialCount);
     geometry.reserve(frame.materialCount);
+    std::vector<uint32_t> layerGroups(frame.materialCount);
+    using ObjectKey = std::pair<uint32_t, bool>;
+    const auto objectKey = [&](uint32_t i) -> ObjectKey {
+        return {identities[i].modelSlot, bool(frame.materials[i].flags & MMS_DX12_VIEWPORT_MATERIAL_ACCESSORY)};
+    };
+    std::map<ObjectKey, uint32_t> alphaObjects;
+    if (identities) {
+        std::map<std::pair<ObjectKey, uint32_t>, uint32_t> firstInGroup;
+        for (uint32_t i = 0; i < frame.materialCount; ++i) {
+            if (!identities[i].modelPath || !*identities[i].modelPath) continue;
+            const auto& material = frame.materials[i];
+            const auto object = objectKey(i);
+            const auto key = std::make_pair(object, material.indexCount);
+            const auto [first, inserted] = firstInGroup.try_emplace(key, i);
+            if (!inserted) layerGroups[first->second] = layerGroups[i] = first->second + 1;
+        }
+    }
     uint32_t nextIndex = 0;
     for (UINT i = 0; i < frame.materialCount; ++i) {
         const auto& source = frame.materials[i];
@@ -153,12 +211,23 @@ bool PrepareMaterials(ID3D12Device* device, const MmsDx12ViewportFrameV1_1& fram
         nextIndex += source.indexCount;
         Material material{};
         material.firstIndex = source.firstIndex;
+        material.layerGroup = layerGroups[i];
         std::copy_n(source.diffuse, 4, material.diffuse);
         if (identities && overrides && identities[i].modelPath && *identities[i].modelPath) {
             const auto& identity = identities[i];
             const auto found = overrides->find(MaterialKeyView{identity.modelPath, identity.modelSlot, identity.materialIndex});
             if (found != overrides->end()) {
                 const auto& value = found->second;
+                if (styles) {
+                    const auto& style = styles[i];
+                    if (value.styles & UseToon) material.toonTexture = addTexture(style.toonRamp, 2u, material);
+                    if ((value.styles & UseSphere) && style.sphereMode >= 1 && style.sphereMode <= 3 &&
+                        (style.sphereMode != 3 || (style.uv2Offset <= base.vertexStride - 8 && style.uv2Offset % 4 == 0))) {
+                        material.sphereTexture = addTexture(style.sphereMap, 4u, material);
+                        material.sphereMode = material.sphereTexture ? style.sphereMode : 0;
+                        material.uv2Offset = style.uv2Offset;
+                    }
+                }
                 material.mode = value.mode;
                 material.diffuse[3] *= value.opacity;
                 material.tintEmission[0] = value.red;
@@ -170,26 +239,18 @@ bool PrepareMaterials(ID3D12Device* device, const MmsDx12ViewportFrameV1_1& fram
                 material.pbr[2] = value.ior;
                 material.scattering[0] = value.scattering;
                 material.scattering[1] = std::min(value.radius, maxScatteringRadius);
+                material.scatteringColor = value.scatteringColor;
             }
         }
-        if (auto* texture = source.diffuseTexture) {
-            auto [found, inserted] = textureIndices.try_emplace(texture, static_cast<uint32_t>(textureIndices.size()) + 1);
-            material.textureIndex = found->second;
-            const auto desc = texture->GetDesc();
-            material.linearTexture = desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT ||
-                                     desc.Format == DXGI_FORMAT_R32G32B32A32_FLOAT;
-            if (inserted) {
-                textureDesc.Format = desc.Format;
-                textureDesc.Texture2D.MipLevels = desc.MipLevels;
-                device->CreateShaderResourceView(texture, &textureDesc, {start + SIZE_T(material.textureIndex) * step});
-            }
-        }
-        materials.push_back(material);
-
+        material.textureIndex = addTexture(source.diffuseTexture, 1u, material);
         D3D12_RAYTRACING_GEOMETRY_DESC range{};
         range.Type = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES;
-        range.Flags = (source.flags & MMS_DX12_VIEWPORT_MATERIAL_ALPHA) || material.diffuse[3] < 1.f
-            ? D3D12_RAYTRACING_GEOMETRY_FLAG_NO_DUPLICATE_ANYHIT_INVOCATION : D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE;
+        material.opaque = !(source.flags & MMS_DX12_VIEWPORT_MATERIAL_ALPHA) && material.diffuse[3] >= 1.f;
+        if (!material.opaque && identities && identities[i].modelPath && *identities[i].modelPath)
+            alphaObjects.try_emplace(objectKey(i), i + 1);
+        materials.push_back(material);
+        range.Flags = material.opaque ?
+            D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE : D3D12_RAYTRACING_GEOMETRY_FLAG_NO_DUPLICATE_ANYHIT_INVOCATION;
         auto& triangles = range.Triangles;
         triangles.IndexFormat = DXGI_FORMAT_R32_UINT;
         triangles.VertexFormat = DXGI_FORMAT_R32G32B32_FLOAT;
@@ -200,6 +261,15 @@ bool PrepareMaterials(ID3D12Device* device, const MmsDx12ViewportFrameV1_1& fram
         geometry.push_back(range);
     }
     if (nextIndex != base.indexCount) return false;
+    // A decal can duplicate only a subset of another material's triangles.
+    // The extra group permits a depth-local camera query for that object.
+    if (!alphaObjects.empty()) {
+        for (uint32_t i = 0; i < frame.materialCount; ++i) {
+            if (!identities[i].modelPath || !*identities[i].modelPath) continue;
+            const auto found = alphaObjects.find(objectKey(i));
+            if (found != alphaObjects.end()) materials[i].alphaObject = found->second;
+        }
+    }
     const UINT64 bytes = materials.size() * sizeof(Material);
     if (!slot.materials || slot.materials->GetDesc().Width < bytes)
         slot.materials = MakeBuffer(device, bytes, D3D12_HEAP_TYPE_UPLOAD,
@@ -212,11 +282,135 @@ bool PrepareMaterials(ID3D12Device* device, const MmsDx12ViewportFrameV1_1& fram
     return true;
 }
 
+void ApplyController(SceneLight& light, XMFLOAT4X4& transform, const MmsDx12ViewportFrameV1_8* sceneFrame) {
+    if (!sceneFrame || !sceneFrame->readObject || !sceneFrame->objects || light.controller.empty()) return;
+    const auto matches = [&](const MmsDx12SceneObjectV1& object) {
+        if (object.kind != MMS_DX12_OBJECT_MODEL || !object.sourcePath) return false;
+        std::wstring_view path(object.sourcePath);
+        const auto file = path.substr(path.find_last_of(L"\\/") + 1);
+        return CompareStringOrdinal(file.data(), int(file.size()), light.controller.data(),
+                                    int(light.controller.size()), TRUE) == CSTR_EQUAL;
+    };
+    const auto* end = sceneFrame->objects + sceneFrame->objectCount;
+    const auto* found = std::find_if(sceneFrame->objects, end, matches);
+    if (found == end) return;
+    const auto read = [&](const wchar_t* name, int32_t bone, MmsDx12ObjectValueV1& value) {
+        value = {};
+        value.h = Header<MmsDx12ObjectValueV1>();
+        return sceneFrame->readObject(sceneFrame->replay.offscreen, found->kind, found->slot, name, bone, &value) == MMS_OK;
+    };
+    MmsDx12ObjectValueV1 value;
+    if (!read(controllerBoneName, -1, value) || !(value.flags & MMS_DX12_OBJECT_MATRIX) ||
+        !std::all_of(std::begin(value.values), std::end(value.values), [](float x) { return std::isfinite(x); })) return;
+    XMFLOAT4X4 controller;
+    std::memcpy(&controller, value.values, sizeof(controller));
+    XMStoreFloat4x4(&transform, XMLoadFloat4x4(&transform) * XMLoadFloat4x4(&controller));
+    light.position = {value.values[12], value.values[13], value.values[14]};
+    float weights[std::size(controllerMorphNames)]{};
+    for (size_t i = 0; i < std::size(controllerMorphNames); ++i)
+        if (read(controllerMorphNames[i], -1, value) && std::isfinite(value.values[12]))
+            weights[i] = std::clamp(value.values[12], -1.f, 1.f);
+    light.intensity *= std::max(0.f, 1 + 4 * weights[0]) * std::clamp(1 - weights[1], 0.f, 1.f);
+    for (size_t c = 0; c < light.color.size(); ++c) light.color[c] *= std::clamp(1 - weights[2 + c], 0.f, 1.f);
+    light.range *= std::exp2(2 * weights[5]);
+    light.width *= std::exp2(2 * weights[6]);
+    light.height *= std::exp2(2 * weights[7]);
+    light.innerAngle = std::clamp(light.innerAngle + 45 * weights[8], 0.f, 179.f);
+    light.outerAngle = std::clamp(light.outerAngle + 45 * weights[9], .1f, 179.f);
+    light.rimPower *= std::exp2(2 * weights[10]);
+}
+
+uint32_t UploadLights(ID3D12Device* device, Slot& slot, const std::vector<SceneLight>* source,
+                      const MmsDx12ViewportFrameV1_8* sceneFrame) {
+    std::vector<GpuLight> gpu;
+    std::vector<float> profiles;
+    std::map<const IesSamples*, uint32_t> offsets;
+    double total = 0;
+    if (source) for (const auto& entry : *source) {
+        if (!entry.enabled || entry.intensity <= 0) continue;
+        SceneLight light = entry;
+        XMFLOAT4X4 transform;
+        XMStoreFloat4x4(&transform, XMMatrixRotationRollPitchYaw(XMConvertToRadians(light.rotation[0]),
+            XMConvertToRadians(light.rotation[1]), XMConvertToRadians(light.rotation[2])));
+        ApplyController(light, transform, sceneFrame);
+        const float weight = light.intensity * *std::max_element(light.color.begin(), light.color.end());
+        if (weight <= 0) continue;
+        GpuLight value{};
+        value.type = light.type;
+        value.position = XMFLOAT3(light.position.data());
+        value.axisX = {transform._11, transform._12, transform._13};
+        value.axisY = {transform._21, transform._22, transform._23};
+        value.axisZ = {transform._31, transform._32, transform._33};
+        value.width = light.width;
+        value.height = light.height;
+        value.range = light.range;
+        value.color = {light.color[0] * light.intensity, light.color[1] * light.intensity, light.color[2] * light.intensity};
+        value.innerCos = std::cos(XMConvertToRadians(std::min(light.innerAngle, light.outerAngle)));
+        value.outerCos = std::cos(XMConvertToRadians(light.outerAngle));
+        value.rimPower = light.rimPower;
+        value.iesOffset = UINT_MAX;
+        if (IsIes(light.type) && light.ies) {
+            const auto [it, added] = offsets.try_emplace(light.ies.get(), uint32_t(profiles.size()));
+            if (added) profiles.insert(profiles.end(), light.ies->begin(), light.ies->end());
+            value.iesOffset = it->second;
+        }
+        value.cdf = std::max(weight, 1e-5f);
+        total += value.cdf;
+        gpu.push_back(value);
+    }
+    double sum = 0;
+    for (size_t i = 0; i < gpu.size(); ++i) {
+        auto& light = gpu[i];
+        sum += light.cdf;
+        light.cdf = float(.9 * sum / total + .1 * double(i + 1) / double(gpu.size()));
+    }
+    const auto setup = [&](auto& data, ComPtr<ID3D12Resource>& buffer, UINT descriptor) {
+        const UINT stride = sizeof(data.front());
+        const auto count = UINT(data.size());
+        const UINT64 bytes = UINT64(count) * stride;
+        if (bytes && (!buffer || buffer->GetDesc().Width < bytes))
+            buffer = MakeBuffer(device, bytes, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ,
+                                D3D12_RESOURCE_FLAG_NONE);
+        if (bytes) {
+            void* mapped;
+            const D3D12_RANGE noRead{0, 0};
+            Check(buffer->Map(0, &noRead, &mapped));
+            std::memcpy(mapped, data.data(), size_t(bytes));
+            buffer->Unmap(0, nullptr);
+        }
+        D3D12_SHADER_RESOURCE_VIEW_DESC desc{};
+        desc.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
+        desc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+        desc.Buffer.NumElements = std::max(1u, count);
+        desc.Buffer.StructureByteStride = stride;
+        auto handle = slot.textures->GetCPUDescriptorHandleForHeapStart();
+        handle.ptr += SIZE_T(descriptor) * device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+        device->CreateShaderResourceView(count ? buffer.Get() : nullptr, &desc, handle);
+    };
+    setup(gpu, slot.lights, lightDescriptorBase);
+    setup(profiles, slot.photometry, lightDescriptorBase + 1);
+    return uint32_t(gpu.size());
+}
+
+#include "software_bvh.hpp"
+
+bool IsWarpDevice(ID3D12Device* device) {
+    ComPtr<IDXGIFactory4> factory;
+    ComPtr<IDXGIAdapter1> adapter;
+    DXGI_ADAPTER_DESC1 desc{};
+    if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))) ||
+        FAILED(factory->EnumWarpAdapter(IID_PPV_ARGS(&adapter))) || FAILED(adapter->GetDesc1(&desc))) return false;
+    const LUID luid = device->GetAdapterLuid();
+    return luid.LowPart == desc.AdapterLuid.LowPart && luid.HighPart == desc.AdapterLuid.HighPart;
+}
+
 struct Renderer {
     uint64_t generation = 0;
     bool failed = false;
     bool reported = false;
-    ComPtr<ID3D12Device5> device;
+    ComPtr<ID3D12Device> device;
+    ComPtr<ID3D12Device5> dxrDevice;
+    std::optional<SoftwareBvh> software;
     ComPtr<ID3D12RootSignature> traceRoot, denoiseRoot, compositeRoot;
     ComPtr<ID3D12PipelineState> tracePso, denoisePso, compositePso;
     ComPtr<ID3D12Resource> environment;
@@ -225,18 +419,25 @@ struct Renderer {
     uint64_t historyRevision = 0;
     uint32_t accumulatedFrames = 0;
 
-    bool Initialize(ID3D12Device* source, const EnvironmentImage& hdr) {
+    bool Initialize(ID3D12Device* source, const EnvironmentImage& hdr, bool forceSoftware = false) {
         D3D12_FEATURE_DATA_D3D12_OPTIONS5 options{};
         D3D12_FEATURE_DATA_D3D12_OPTIONS binding{};
         D3D12_FEATURE_DATA_SHADER_MODEL shaderModel{D3D_SHADER_MODEL_6_5};
-        if (FAILED(source->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS5, &options, sizeof(options))) ||
-            options.RaytracingTier < D3D12_RAYTRACING_TIER_1_1 ||
-            FAILED(source->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS, &binding, sizeof(binding))) ||
+        auto shaderResult = source->CheckFeatureSupport(D3D12_FEATURE_SHADER_MODEL, &shaderModel, sizeof(shaderModel));
+        if (FAILED(shaderResult)) {
+            shaderModel.HighestShaderModel = D3D_SHADER_MODEL_6_0;
+            shaderResult = source->CheckFeatureSupport(D3D12_FEATURE_SHADER_MODEL, &shaderModel, sizeof(shaderModel));
+        }
+        if (FAILED(source->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS, &binding, sizeof(binding))) ||
             binding.ResourceBindingTier < D3D12_RESOURCE_BINDING_TIER_2 ||
-            FAILED(source->CheckFeatureSupport(D3D12_FEATURE_SHADER_MODEL, &shaderModel, sizeof(shaderModel))) ||
-            shaderModel.HighestShaderModel < D3D_SHADER_MODEL_6_5)
+            FAILED(shaderResult) ||
+            shaderModel.HighestShaderModel < D3D_SHADER_MODEL_6_0)
             return false;
-        Check(source->QueryInterface(IID_PPV_ARGS(&device)));
+        device = source;
+        if (!forceSoftware && shaderModel.HighestShaderModel >= D3D_SHADER_MODEL_6_5 &&
+            SUCCEEDED(source->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS5, &options, sizeof(options))) &&
+            options.RaytracingTier >= D3D12_RAYTRACING_TIER_1_1 && !IsWarpDevice(source))
+            source->QueryInterface(IID_PPV_ARGS(&dxrDevice));
 
         D3D12_ROOT_PARAMETER constants{};
         constants.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
@@ -245,6 +446,10 @@ struct Renderer {
         D3D12_ROOT_PARAMETER textureTable{};
         textureTable.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
         textureTable.DescriptorTable = {1, &range};
+        const D3D12_DESCRIPTOR_RANGE lightRange{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, dxrDevice ? 2u : 4u, 0, 1, 0};
+        D3D12_ROOT_PARAMETER lightTable{};
+        lightTable.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+        lightTable.DescriptorTable = {1, &lightRange};
         D3D12_STATIC_SAMPLER_DESC sampler{};
         sampler.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
         sampler.AddressU = sampler.AddressV = sampler.AddressW = D3D12_TEXTURE_ADDRESS_MODE_WRAP;
@@ -263,12 +468,19 @@ struct Renderer {
             RootDescriptor(D3D12_ROOT_PARAMETER_TYPE_UAV, 1),
             RootDescriptor(D3D12_ROOT_PARAMETER_TYPE_UAV, 2),
             RootDescriptor(D3D12_ROOT_PARAMETER_TYPE_UAV, 3),
+            lightTable,
         };
-        traceRoot = MakeRoot(source, traceParams, ARRAYSIZE(traceParams), &sampler);
+        auto clampSampler = sampler;
+        clampSampler.ShaderRegister = 1;
+        clampSampler.AddressU = clampSampler.AddressV = clampSampler.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+        const D3D12_STATIC_SAMPLER_DESC samplers[]{sampler, clampSampler};
+        traceRoot = MakeRoot(source, traceParams, ARRAYSIZE(traceParams), samplers, ARRAYSIZE(samplers));
         D3D12_COMPUTE_PIPELINE_STATE_DESC compute{};
         compute.pRootSignature = traceRoot.Get();
-        compute.CS = {TraceBytecode, sizeof(TraceBytecode)};
+        compute.CS = dxrDevice ? D3D12_SHADER_BYTECODE{TraceBytecode, sizeof(TraceBytecode)} :
+            D3D12_SHADER_BYTECODE{TraceSoftwareBytecode, sizeof(TraceSoftwareBytecode)};
         Check(source->CreateComputePipelineState(&compute, IID_PPV_ARGS(&tracePso)));
+        if (!dxrDevice) software.emplace().Initialize(source);
 
         const D3D12_ROOT_PARAMETER denoiseParams[] = {
             constants, traceParams[1], traceParams[2], RootDescriptor(D3D12_ROOT_PARAMETER_TYPE_UAV, 0),
@@ -335,10 +547,67 @@ struct Renderer {
         Transition(commands, direct, pixelRead, uav);
     }
 
+    MmsResult BuildDxr(const MmsDx12ViewportFrameV1& frame, Slot& slot,
+                       const std::vector<D3D12_RAYTRACING_GEOMETRY_DESC>& geometry) {
+        D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC bottom{};
+        bottom.Inputs.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL;
+        bottom.Inputs.DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY;
+        bottom.Inputs.Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD;
+        bottom.Inputs.NumDescs = static_cast<UINT>(geometry.size());
+        bottom.Inputs.pGeometryDescs = geometry.data();
+        D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC top{};
+        top.Inputs.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL;
+        top.Inputs.DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY;
+        top.Inputs.Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD;
+        top.Inputs.NumDescs = 1;
+        D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO bottomSize{}, topSize{};
+        dxrDevice->GetRaytracingAccelerationStructurePrebuildInfo(&bottom.Inputs, &bottomSize);
+        dxrDevice->GetRaytracingAccelerationStructurePrebuildInfo(&top.Inputs, &topSize);
+        if (!bottomSize.ResultDataMaxSizeInBytes || !topSize.ResultDataMaxSizeInBytes) return MMS_E_FAILED;
+        EnsureUav(device.Get(), slot.blas, bottomSize.ResultDataMaxSizeInBytes,
+                  D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE);
+        EnsureUav(device.Get(), slot.tlas, topSize.ResultDataMaxSizeInBytes,
+                  D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE);
+        EnsureUav(device.Get(), slot.scratch, std::max(bottomSize.ScratchDataSizeInBytes, topSize.ScratchDataSizeInBytes));
+        if (!slot.instance)
+            slot.instance = MakeBuffer(device.Get(), sizeof(D3D12_RAYTRACING_INSTANCE_DESC), D3D12_HEAP_TYPE_UPLOAD,
+                                       D3D12_RESOURCE_STATE_GENERIC_READ, D3D12_RESOURCE_FLAG_NONE);
+
+        D3D12_RAYTRACING_INSTANCE_DESC instance{};
+        instance.Transform[0][0] = instance.Transform[1][1] = instance.Transform[2][2] = 1;
+        instance.InstanceMask = 255;
+        instance.AccelerationStructure = slot.blas->GetGPUVirtualAddress();
+        void* mapped;
+        const D3D12_RANGE noRead{0, 0};
+        Check(slot.instance->Map(0, &noRead, &mapped));
+        std::memcpy(mapped, &instance, sizeof(instance));
+        slot.instance->Unmap(0, nullptr);
+        bottom.DestAccelerationStructureData = instance.AccelerationStructure;
+        top.DestAccelerationStructureData = slot.tlas->GetGPUVirtualAddress();
+        top.Inputs.InstanceDescs = slot.instance->GetGPUVirtualAddress();
+        bottom.ScratchAccelerationStructureData = top.ScratchAccelerationStructureData = slot.scratch->GetGPUVirtualAddress();
+
+
+        for (auto* resource : {slot.blas.Get(), slot.tlas.Get(), slot.scratch.Get(), slot.instance.Get()}) {
+            const auto result = frame.retain(frame.lifetime, resource);
+            if (result != MMS_OK) return result;
+        }
+        ComPtr<ID3D12GraphicsCommandList4> commands;
+        Check(frame.commands->QueryInterface(IID_PPV_ARGS(&commands)));
+        commands->BuildRaytracingAccelerationStructure(&bottom, 0, nullptr);
+        UavBarrier(commands.Get(), nullptr);
+        commands->BuildRaytracingAccelerationStructure(&top, 0, nullptr);
+        UavBarrier(commands.Get(), slot.tlas.Get());
+        return MMS_OK;
+    }
+
     MmsResult Record(const MmsDx12ViewportFrameV1_3& viewport, const EnvironmentImage& hdr,
                      Settings settings, uint32_t accumulationLimit,
                      const MmsDx12ViewportMaterialIdentityV1* identities = nullptr,
-                     const MaterialOverrides* overrides = nullptr) {
+                     const MaterialOverrides* overrides = nullptr,
+                     const std::vector<SceneLight>* lights = nullptr,
+                     const MmsDx12ViewportFrameV1_8* sceneFrame = nullptr,
+                     const MmsDx12ViewportMaterialStyleV1* styles = nullptr) {
         const auto& lighting = viewport.lighting;
         const auto& extended = lighting.geometry;
         const auto& frame = extended.base;
@@ -388,74 +657,36 @@ struct Renderer {
 
         auto& slot = slots[frame.slot];
         std::vector<D3D12_RAYTRACING_GEOMETRY_DESC> geometry;
-        if (!PrepareMaterials(device.Get(), extended, slot, geometry, identities, overrides)) return MMS_E_ARGUMENT;
+        if (!PrepareMaterials(device.Get(), extended, slot, geometry, identities, overrides, styles)) return MMS_E_ARGUMENT;
+        values.settings.reserved = UploadLights(device.Get(), slot, lights, sceneFrame);
 
-        D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC bottom{};
-        bottom.Inputs.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL;
-        bottom.Inputs.DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY;
-        bottom.Inputs.Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD;
-        bottom.Inputs.NumDescs = static_cast<UINT>(geometry.size());
-        bottom.Inputs.pGeometryDescs = geometry.data();
-        D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC top{};
-        top.Inputs.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL;
-        top.Inputs.DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY;
-        top.Inputs.Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD;
-        top.Inputs.NumDescs = 1;
-        D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO bottomSize{}, topSize{};
-        device->GetRaytracingAccelerationStructurePrebuildInfo(&bottom.Inputs, &bottomSize);
-        device->GetRaytracingAccelerationStructurePrebuildInfo(&top.Inputs, &topSize);
-        if (!bottomSize.ResultDataMaxSizeInBytes || !topSize.ResultDataMaxSizeInBytes) return MMS_E_FAILED;
-        EnsureUav(device.Get(), slot.blas, bottomSize.ResultDataMaxSizeInBytes,
-                  D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE);
-        EnsureUav(device.Get(), slot.tlas, topSize.ResultDataMaxSizeInBytes,
-                  D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE);
-        EnsureUav(device.Get(), slot.scratch, std::max(bottomSize.ScratchDataSizeInBytes, topSize.ScratchDataSizeInBytes));
         const UINT64 pixels = UINT64(frame.width) * frame.height;
         EnsureUav(device.Get(), slot.image, pixels * sizeof(XMFLOAT3));
         EnsureUav(device.Get(), slot.direct, pixels * sizeof(XMFLOAT3));
         EnsureUav(device.Get(), history, (revision ? pixels : 1) * 2 * sizeof(XMFLOAT3));
         EnsureUav(device.Get(), slot.guides, (settings.denoisePasses ? pixels : 1) * sizeof(XMUINT4));
         if (settings.denoisePasses) EnsureUav(device.Get(), slot.filtered, pixels * sizeof(XMFLOAT3));
-        if (!slot.instance)
-            slot.instance = MakeBuffer(device.Get(), sizeof(D3D12_RAYTRACING_INSTANCE_DESC), D3D12_HEAP_TYPE_UPLOAD,
-                                       D3D12_RESOURCE_STATE_GENERIC_READ, D3D12_RESOURCE_FLAG_NONE);
-
-        D3D12_RAYTRACING_INSTANCE_DESC instance{};
-        instance.Transform[0][0] = instance.Transform[1][1] = instance.Transform[2][2] = 1;
-        instance.InstanceMask = 255;
-        instance.AccelerationStructure = slot.blas->GetGPUVirtualAddress();
-        void* mapped;
-        const D3D12_RANGE noRead{0, 0};
-        Check(slot.instance->Map(0, &noRead, &mapped));
-        std::memcpy(mapped, &instance, sizeof(instance));
-        slot.instance->Unmap(0, nullptr);
-        bottom.DestAccelerationStructureData = instance.AccelerationStructure;
-        top.DestAccelerationStructureData = slot.tlas->GetGPUVirtualAddress();
-        top.Inputs.InstanceDescs = slot.instance->GetGPUVirtualAddress();
-        bottom.ScratchAccelerationStructureData = top.ScratchAccelerationStructureData = slot.scratch->GetGPUVirtualAddress();
-
-        ComPtr<ID3D12GraphicsCommandList4> commands;
-        Check(frame.commands->QueryInterface(IID_PPV_ARGS(&commands)));
-        IUnknown* resources[] = {slot.blas.Get(), slot.tlas.Get(), slot.scratch.Get(), slot.instance.Get(),
-                                slot.image.Get(), environment.Get(), traceRoot.Get(), tracePso.Get(),
+        IUnknown* resources[] = {slot.image.Get(), environment.Get(), traceRoot.Get(), tracePso.Get(),
                                 compositeRoot.Get(), compositePso.Get(), slot.materials.Get(), slot.textures.Get(),
                                 slot.guides.Get(), denoiseRoot.Get(), denoisePso.Get(), slot.filtered.Get(), slot.direct.Get(),
-                                history.Get()};
+                                history.Get(), slot.lights.Get(), slot.photometry.Get()};
         for (auto* resource : resources) {
             if (!resource) continue;
             const auto result = frame.retain(frame.lifetime, resource);
             if (result != MMS_OK) return result;
         }
-        commands->BuildRaytracingAccelerationStructure(&bottom, 0, nullptr);
-        UavBarrier(commands.Get(), nullptr);
-        commands->BuildRaytracingAccelerationStructure(&top, 0, nullptr);
-        UavBarrier(commands.Get(), slot.tlas.Get());
+
+        const auto acceleration = software ? software->Record(device.Get(), extended, slot, viewport.sceneRevision) :
+            BuildDxr(frame, slot, geometry);
+        if (acceleration != MMS_OK) return acceleration;
+        auto* commands = frame.commands;
         commands->SetComputeRootSignature(traceRoot.Get());
         commands->SetPipelineState(tracePso.Get());
         ID3D12DescriptorHeap* heaps[] = {slot.textures.Get()};
         commands->SetDescriptorHeaps(ARRAYSIZE(heaps), heaps);
         commands->SetComputeRoot32BitConstants(0, constantCount, &values, 0);
-        commands->SetComputeRootShaderResourceView(1, top.DestAccelerationStructureData);
+        commands->SetComputeRootShaderResourceView(1, dxrDevice ? slot.tlas->GetGPUVirtualAddress() :
+                                                   frame.vertices->GetGPUVirtualAddress());
         commands->SetComputeRootShaderResourceView(2, frame.vertices->GetGPUVirtualAddress());
         commands->SetComputeRootShaderResourceView(3, frame.indices->GetGPUVirtualAddress());
         commands->SetComputeRootShaderResourceView(4, environment->GetGPUVirtualAddress());
@@ -465,32 +696,46 @@ struct Renderer {
         commands->SetComputeRootUnorderedAccessView(8, slot.guides->GetGPUVirtualAddress());
         commands->SetComputeRootUnorderedAccessView(9, slot.direct->GetGPUVirtualAddress());
         commands->SetComputeRootUnorderedAccessView(10, history->GetGPUVirtualAddress());
+        auto lightHandle = slot.textures->GetGPUDescriptorHandleForHeapStart();
+        lightHandle.ptr += UINT64(lightDescriptorBase) * device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+        commands->SetComputeRootDescriptorTable(11, lightHandle);
         const UINT groupsX = (frame.width + 7) / 8, groupsY = (frame.height + 7) / 8;
-        commands->Dispatch(groupsX, groupsY, 1);
-        if (revision) UavBarrier(commands.Get(), history.Get());
+        if (software) {
+            // Keep long-running software workloads in smaller dispatches.
+            constexpr UINT rowsPerDispatch = 8;
+            for (UINT row = 0; row < groupsY; row += rowsPerDispatch) {
+                commands->SetComputeRoot32BitConstant(0, row, offsetof(Constants, filterAxis) / sizeof(uint32_t));
+                commands->Dispatch(groupsX, std::min(rowsPerDispatch, groupsY - row), 1);
+            }
+        } else {
+            commands->Dispatch(groupsX, groupsY, 1);
+        }
+        if (revision) UavBarrier(commands, history.Get());
 
         constexpr auto uav = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
         constexpr auto computeRead = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
         auto* resolved = slot.image.Get();
         if (settings.denoisePasses) {
             auto* output = slot.filtered.Get();
-            Transition(commands.Get(), slot.guides.Get(), uav, computeRead);
+            Transition(commands, slot.guides.Get(), uav, computeRead);
             commands->SetComputeRootSignature(denoiseRoot.Get());
             commands->SetPipelineState(denoisePso.Get());
             commands->SetComputeRootShaderResourceView(2, slot.guides->GetGPUVirtualAddress());
-            for (UINT pass = 0; pass < settings.denoisePasses; ++pass) {
-                Transition(commands.Get(), resolved, uav, computeRead);
-                values.filterStep = 1u << pass;
+            // Apply the wider pass on both axes with consecutive taps to avoid a sparse sampling grid.
+            const UINT dispatches = settings.denoisePasses > 1 ? 3u : 1u;
+            for (UINT pass = 0; pass < dispatches; ++pass) {
+                Transition(commands, resolved, uav, computeRead);
+                values.filterAxis = pass;
                 commands->SetComputeRoot32BitConstants(0, constantCount, &values, 0);
                 commands->SetComputeRootShaderResourceView(1, resolved->GetGPUVirtualAddress());
                 commands->SetComputeRootUnorderedAccessView(3, output->GetGPUVirtualAddress());
                 commands->Dispatch(groupsX, groupsY, 1);
-                Transition(commands.Get(), resolved, computeRead, uav);
+                Transition(commands, resolved, computeRead, uav);
                 std::swap(resolved, output);
             }
-            Transition(commands.Get(), slot.guides.Get(), computeRead, uav);
+            Transition(commands, slot.guides.Get(), computeRead, uav);
         }
-        Composite(commands.Get(), frame, values, resolved, slot.direct.Get());
+        Composite(commands, frame, values, resolved, slot.direct.Get());
         historyRevision = revision;
         accumulatedFrames = revision ? values.historyFrames + 1 : 0;
         if (revision && accumulatedFrames >= accumulationLimit) {
@@ -508,18 +753,19 @@ struct Renderer {
 
 struct Plugin {
     MmsHostV1 host;
-    MmsDx12ViewportApiV1_4 viewport;
+    MmsDx12ViewportApiV1_6 viewport;
+    decltype(MmsDx12ViewportApiV1_13::readMaterialStyles) readMaterialStyles = nullptr;
     mms::sdk::CommandUi ui, settingsUi;
     EnvironmentImage environment;
     ProjectSettings defaults, project;
     std::vector<EditableMaterial> catalog;
-    uint64_t projectGeneration = 0;
     MmsHandle serializer = 0;
-    bool settingsOpen = false;
+    std::unique_ptr<SettingsDialog> dialog;
+    std::optional<ProjectSettings> preview;
     Renderer renderer;
     bool enabled = false;
 
-    Plugin(const MmsHostV1& host, MmsDx12ViewportApiV1_4 viewport, mms::sdk::UiServices services)
+    Plugin(const MmsHostV1& host, MmsDx12ViewportApiV1_6 viewport, mms::sdk::UiServices services)
         : host(host), viewport(viewport), ui(services), settingsUi(std::move(services)) {}
 };
 
@@ -527,11 +773,22 @@ MmsResult MMS_CALL Record(void* context, const MmsDx12ViewportFrameV1* frame) no
     auto& plugin = *static_cast<Plugin*>(context);
     auto& renderer = plugin.renderer;
     if (!frame || frame->h.size < sizeof(MmsDx12ViewportFrameV1_4) || frame->h.major != 1 ||
-        frame->h.minor < MMS_DX12_VIEWPORT_PROJECT_PREVIEW_MINOR ||
-        !frame->device || !frame->commands || !frame->retain || !frame->width || !frame->height ||
-        !frame->vertices || !frame->indices || frame->vertexCount < 3 || frame->vertexStride < 12 ||
-        frame->indexCount < 3 || frame->indexCount % 3)
+        frame->h.minor < MMS_DX12_VIEWPORT_PROJECT_PREVIEW_MINOR)
         return MMS_E_NOT_READY;
+    const bool video = frame->h.minor >= MMS_DX12_VIEWPORT_VIDEO_EXPORT_MINOR &&
+        frame->h.size >= sizeof(MmsDx12ViewportFrameV1_9);
+    if (!frame->device || !frame->commands || !frame->retain || !frame->width || !frame->height ||
+        !frame->vertices || !frame->indices || frame->vertexCount < 3 || frame->vertexStride < 12 ||
+        frame->indexCount < 3 || frame->indexCount % 3) {
+        if (!video && !frame->vertexCount && !plugin.catalog.empty()) {
+            plugin.catalog.clear();
+            if (plugin.dialog) plugin.dialog->MaterialCatalogChanged();
+        }
+        return MMS_E_NOT_READY;
+    }
+    const auto* sceneFrame = frame->h.minor >= MMS_DX12_VIEWPORT_SCENE_OBJECTS_MINOR &&
+        frame->h.size >= sizeof(MmsDx12ViewportFrameV1_8) ? reinterpret_cast<const MmsDx12ViewportFrameV1_8*>(frame) : nullptr;
+    const auto& settings = !video && plugin.preview ? *plugin.preview : plugin.project;
     const auto& extendedViewport = *reinterpret_cast<const MmsDx12ViewportFrameV1_4*>(frame);
     const auto& viewport = extendedViewport.accumulation;
     const auto& lighting = viewport.lighting;
@@ -545,17 +802,32 @@ MmsResult MMS_CALL Record(void* context, const MmsDx12ViewportFrameV1* frame) no
     }
     if (renderer.failed) return MMS_E_NOT_READY;
     try {
-        if (extended.materialCount <= maxMaterials)
-            UpdateMaterialCatalog(plugin.catalog, extendedViewport.materialIdentities, extended.materialCount);
-        if (!renderer.device && !renderer.Initialize(frame->device, plugin.environment)) {
-            renderer.failed = true;
-            plugin.host.log(plugin.host.context, 2, Text("路径追踪需要 DXR 1.1、Shader Model 6.5 和资源绑定层级 2"));
-            return MMS_E_UNSUPPORTED;
+        MmsSpan styles{};
+        const MmsDx12ViewportMaterialStyleV1* materialStyles = nullptr;
+        if (plugin.readMaterialStyles &&
+            plugin.readMaterialStyles(plugin.viewport.live.project.base.context, frame, &styles) == MMS_OK &&
+            styles.count == extended.materialCount && styles.stride == sizeof(MmsDx12ViewportMaterialStyleV1) &&
+            styles.recordVersion == 1)
+            materialStyles = static_cast<const MmsDx12ViewportMaterialStyleV1*>(styles.data);
+        if (!video && UpdateMaterialCatalog(plugin.catalog, extendedViewport.materialIdentities, extended.materials,
+                                             extended.materialCount, materialStyles) && plugin.dialog)
+            plugin.dialog->MaterialCatalogChanged();
+        if (!renderer.device) {
+            wchar_t forced[2]{};
+            const bool forceSoftware = GetEnvironmentVariableW(L"MMS_PATH_TRACING_SOFTWARE", forced, ARRAYSIZE(forced)) == 1 &&
+                forced[0] == L'1';
+            if (!renderer.Initialize(frame->device, plugin.environment, forceSoftware)) {
+                renderer.failed = true;
+                plugin.host.log(plugin.host.context, 2, Text("路径追踪需要 DirectX 12、Shader Model 6.0 和资源绑定层级 2"));
+                return MMS_E_UNSUPPORTED;
+            }
+            plugin.host.log(plugin.host.context, 1, Text(renderer.software ? "路径追踪后端：DX12 Compute" : "路径追踪后端：DXR 1.1"));
         }
         const bool wasConverged = renderer.historyRevision == viewport.sceneRevision &&
-                                  renderer.accumulatedFrames >= plugin.project.accumulationFrames;
-        const auto result = renderer.Record(viewport, plugin.environment, plugin.project.render, plugin.project.accumulationFrames,
-                                            extendedViewport.materialIdentities, &plugin.project.materials);
+                                  renderer.accumulatedFrames >= settings.accumulationFrames;
+        const auto result = renderer.Record(viewport, plugin.environment, settings.render, settings.accumulationFrames,
+                                            extendedViewport.materialIdentities, &settings.materials, &settings.lights,
+                                            sceneFrame, materialStyles);
         if (result == MMS_OK && !renderer.reported) {
             renderer.reported = true;
             const auto textured = std::count_if(extended.materials, extended.materials + extended.materialCount,
@@ -563,14 +835,14 @@ MmsResult MMS_CALL Record(void* context, const MmsDx12ViewportFrameV1* frame) no
             char message[192];
             std::snprintf(message, sizeof(message),
                 "DXR 路径追踪已录制首帧 materials=%u textured=%u denoise=%u light=(%.3f,%.3f,%.3f)",
-                extended.materialCount, static_cast<unsigned>(textured), plugin.project.render.denoisePasses,
+                extended.materialCount, static_cast<unsigned>(textured), settings.render.denoisePasses,
                 lighting.lightColor[0], lighting.lightColor[1], lighting.lightColor[2]);
             plugin.host.log(plugin.host.context, 1, Text(message));
         }
-        if (result == MMS_OK && !wasConverged && renderer.accumulatedFrames >= plugin.project.accumulationFrames) {
+        if (result == MMS_OK && !wasConverged && renderer.accumulatedFrames >= settings.accumulationFrames) {
             char message[128];
             std::snprintf(message, sizeof(message), "DXR 路径追踪累积完成 frames=%u samples=%u",
-                renderer.accumulatedFrames, renderer.accumulatedFrames * plugin.project.render.samplesPerPixel);
+                renderer.accumulatedFrames, renderer.accumulatedFrames * settings.render.samplesPerPixel);
             plugin.host.log(plugin.host.context, 1, Text(message));
         }
         return result;
@@ -586,6 +858,7 @@ void MMS_CALL Retire(void* context, uint64_t generation) noexcept {
     if (plugin.renderer.generation == generation) {
         plugin.renderer = {};
         plugin.catalog.clear();
+        if (plugin.dialog) plugin.dialog->MaterialCatalogChanged();
     }
 }
 
@@ -597,10 +870,10 @@ void InvalidatePreview(Plugin& plugin) noexcept {
 MmsResult RegisterProjectSettings(Plugin& plugin) {
     const MmsSerializerV1 serializer{Header<MmsSerializerV1>(), &plugin,
         [](void* context, MmsBytes bytes, uint32_t schema, MmsHandle* out) noexcept -> MmsResult {
-            if (schema != 0 && schema != projectSchema) return MMS_E_VERSION;
+            if (schema > projectSchema) return MMS_E_VERSION;
             try {
                 auto settings = std::make_unique<ProjectSettings>(static_cast<Plugin*>(context)->defaults);
-                if (schema && !DecodeProject(bytes, *settings)) return MMS_E_ARGUMENT;
+                if (schema && !DecodeProject(bytes, *settings, schema)) return MMS_E_ARGUMENT;
                 *out = reinterpret_cast<MmsHandle>(settings.release());
                 return MMS_OK;
             } catch (...) { return MMS_E_MEMORY; }
@@ -608,7 +881,9 @@ MmsResult RegisterProjectSettings(Plugin& plugin) {
             auto& plugin = *static_cast<Plugin*>(context);
             std::unique_ptr<ProjectSettings> state(reinterpret_cast<ProjectSettings*>(candidate));
             plugin.project = std::move(*state);
-            ++plugin.projectGeneration;
+            if (plugin.dialog) plugin.dialog->Close();
+            plugin.viewport.live.setEditorWindow(plugin.viewport.live.project.base.context, nullptr);
+            plugin.preview.reset();
             plugin.catalog.clear();
             InvalidatePreview(plugin);
         }, [](void*, MmsHandle candidate) noexcept {
@@ -630,25 +905,38 @@ MmsResult RegisterProjectSettings(Plugin& plugin) {
 MmsResult MMS_CALL OpenSettings(void* context, MmsObjectRef, MmsSpan args, MmsHandle transaction) noexcept {
     if (args.count || transaction) return MMS_E_ARGUMENT;
     auto& plugin = *static_cast<Plugin*>(context);
-    if (plugin.settingsOpen) return MMS_E_BUSY;
-    plugin.settingsOpen = true;
-    MmsResult result = MMS_OK;
+    if (plugin.dialog && plugin.dialog->Window()) {
+        SetActiveWindow(plugin.dialog->Window());
+        return MMS_OK;
+    }
     try {
-        const auto generation = plugin.projectGeneration;
-        SettingsDialog dialog(plugin.project, plugin.defaults, plugin.catalog);
-        const auto choice = dialog.Show(GetActiveWindow());
-        if (choice == -1) result = MMS_E_FAILED;
-        else if (choice == IDOK && generation != plugin.projectGeneration) result = MMS_E_NOT_READY;
-        else if (choice == IDOK && EncodeProject(dialog.draft) != EncodeProject(plugin.project)) {
-            result = plugin.viewport.projectChanged(plugin.viewport.base.context);
-            if (result == MMS_OK) {
-                plugin.project = std::move(dialog.draft);
+        auto dialog = std::make_unique<SettingsDialog>(plugin.project, plugin.defaults, plugin.catalog,
+            plugin.readMaterialStyles != nullptr, &plugin,
+            [](void* context, const ProjectSettings& draft) {
+                auto& plugin = *static_cast<Plugin*>(context);
+                plugin.preview = draft;
                 InvalidatePreview(plugin);
-            }
-        }
-    } catch (...) { result = MMS_E_FAILED; }
-    plugin.settingsOpen = false;
-    return result;
+                plugin.viewport.live.requestRedraw(plugin.viewport.live.project.base.context);
+            }, [](void* context, const ProjectSettings* draft) {
+                auto& plugin = *static_cast<Plugin*>(context);
+                auto* service = plugin.viewport.live.project.base.context;
+                if (draft && EncodeProject(*draft) != EncodeProject(plugin.project)) {
+                    ProjectSettings next = *draft;
+                    if (plugin.viewport.live.project.projectChanged(service) != MMS_OK) return false;
+                    plugin.project = std::move(next);
+                }
+                plugin.preview.reset();
+                InvalidatePreview(plugin);
+                plugin.viewport.live.setEditorWindow(service, nullptr);
+                plugin.viewport.live.requestRedraw(service);
+                return true;
+            });
+        const HWND window = dialog->Show(GetActiveWindow());
+        if (!window) return MMS_E_FAILED;
+        const auto result = plugin.viewport.live.setEditorWindow(plugin.viewport.live.project.base.context, window);
+        if (result == MMS_OK) plugin.dialog = std::move(dialog);
+        return result;
+    } catch (...) { return MMS_E_FAILED; }
 }
 
 MmsResult MMS_CALL GetState(void* context, MmsObjectRef, MmsCommandStateV1* out) noexcept {
@@ -660,12 +948,12 @@ MmsResult MMS_CALL GetState(void* context, MmsObjectRef, MmsCommandStateV1* out)
     return MMS_OK;
 }
 
-MmsResult MMS_CALL GetSettingsState(void* context, MmsObjectRef, MmsCommandStateV1* out) noexcept {
+MmsResult MMS_CALL GetSettingsState(void*, MmsObjectRef, MmsCommandStateV1* out) noexcept {
     if (!out || out->h.size < sizeof(*out)) return MMS_E_ARGUMENT;
     *out = {};
     out->h = Header<MmsCommandStateV1>();
     out->visible = 1;
-    out->enabled = !static_cast<Plugin*>(context)->settingsOpen;
+    out->enabled = 1;
     return MMS_OK;
 }
 
@@ -673,13 +961,14 @@ MmsResult MMS_CALL Toggle(void* context, MmsObjectRef, MmsSpan args, MmsHandle t
     if (args.count || transaction) return MMS_E_ARGUMENT;
     auto& plugin = *static_cast<Plugin*>(context);
     const bool enable = !plugin.enabled;
-    const auto result = plugin.viewport.base.setCallbacks(plugin.viewport.base.context, enable ? Record : nullptr,
+    const auto result = plugin.viewport.setPreviewCallbacks(plugin.viewport.live.project.base.context, enable ? Record : nullptr,
                                                      enable ? Retire : nullptr, enable ? &plugin : nullptr);
     if (result == MMS_OK) {
         plugin.enabled = enable;
         if (!enable) {
             plugin.renderer = {};
             plugin.catalog.clear();
+            if (plugin.dialog) plugin.dialog->MaterialCatalogChanged();
         }
     }
     return result;
@@ -692,16 +981,31 @@ MmsResult MMS_CALL Create(const MmsHostV1* host, const MmsCreateInfoV1* info, vo
         !host->queryService || !host->log)
         return MMS_E_ARGUMENT;
     if (host->h.major != 1 || info->h.major != 1) return MMS_E_VERSION;
-    MmsDx12ViewportApiV1_4 viewport{};
+    MmsDx12ViewportApiV1_9 video{};
     auto result = host->queryService(host->context, Text(MMS_DX12_VIEWPORT_SERVICE),
-                                     1, MMS_DX12_VIEWPORT_PROJECT_PREVIEW_MINOR, sizeof(viewport), &viewport);
+                                    1, MMS_DX12_VIEWPORT_VIDEO_EXPORT_MINOR, sizeof(video), &video);
+    auto viewport = video.viewport.preview;
+    if (result != MMS_OK) {
+        video = {};
+        result = host->queryService(host->context, Text(MMS_DX12_VIEWPORT_SERVICE),
+                                    1, MMS_DX12_VIEWPORT_PRIORITY_PREVIEW_MINOR, sizeof(viewport), &viewport);
+    }
     if (result != MMS_OK) return result;
-    if (!viewport.base.setCallbacks || !viewport.projectChanged || !host->registerProvider || !host->unregisterProvider) return MMS_E_UNSUPPORTED;
+    if (!viewport.setPreviewCallbacks || !viewport.live.project.projectChanged ||
+        !viewport.live.requestRedraw || !viewport.live.setEditorWindow || !host->registerProvider || !host->unregisterProvider) return MMS_E_UNSUPPORTED;
     mms::sdk::UiServices services;
     result = mms::sdk::UiServices::Query(*host, services);
     if (result != MMS_OK) return result;
     auto plugin = std::unique_ptr<Plugin>(new (std::nothrow) Plugin(*host, viewport, std::move(services)));
     if (!plugin) return MMS_E_MEMORY;
+    MmsDx12ViewportApiV1_13 styles{};
+    if (host->queryService(host->context, Text(MMS_DX12_VIEWPORT_SERVICE), 1,
+                           MMS_DX12_VIEWPORT_MATERIAL_STYLES_MINOR, sizeof(styles), &styles) == MMS_OK)
+        plugin->readMaterialStyles = styles.readMaterialStyles;
+    if (video.setVideoExportEnabled) {
+        result = video.setVideoExportEnabled(viewport.live.project.base.context, 1);
+        if (result != MMS_OK) return result;
+    }
     try {
         if (info->packagePath.data && info->packagePath.bytes) {
             const auto* path = info->packagePath.data;
@@ -744,7 +1048,9 @@ MmsResult MMS_CALL Start(void* context) noexcept {
 void MMS_CALL OnEvent(void*, const MmsEventV1*) noexcept {}
 MmsResult MMS_CALL Stop(void* context) noexcept {
     auto& plugin = *static_cast<Plugin*>(context);
-    if (plugin.settingsOpen) return MMS_E_BUSY;
+    plugin.dialog.reset();
+    plugin.preview.reset();
+    plugin.viewport.live.setEditorWindow(plugin.viewport.live.project.base.context, nullptr);
     if (plugin.serializer) {
         const auto result = plugin.host.unregisterProvider(plugin.host.context, plugin.serializer);
         if (result != MMS_OK) return result;
