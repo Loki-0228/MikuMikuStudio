@@ -29,6 +29,9 @@
 #include <vector>
 #include <memory>
 #include <algorithm>
+#include <array>
+#include <limits>
+#include <stdexcept>
 
 #include "mikumikustudio/affine_skinning.hpp"
 #include "mikumikustudio/qdef_skinning.hpp"
@@ -344,13 +347,18 @@ void CopyPmxAdditionalUvs(const mdl::PmxVertex& source,
 // 0x1400E2030..0x1400E2659; group references 0x1400E1870 reuse it with the
 // group weight folded in after the morph value, one multiply at a time).
 // Bone (2) and material (8) morphs live in ModelApplyMorphs instead.
+bool VertexPreparationCancelled(const std::atomic<bool>* stopping, unsigned entry) {
+    return stopping && entry % 4096 == 0 && stopping->load(std::memory_order_relaxed);
+}
+
 void AccumPmxVertexMorph(mdl::PmxVertex* vertices,
                          std::uint32_t firstVertex, std::uint32_t lastVertex,
                          const mdl::MorphRecord& morph, float value,
-                         float groupWeight) {
+                         float groupWeight, const std::atomic<bool>* stopping) {
     if (morph.type == 1) {
         const int count = morph.offsetCount;
         for (int k = 0; k < count; ++k) {
+            if (VertexPreparationCancelled(stopping, k)) return;
             const mdl::PmdVertexMorphEntry& entry = morph.vertexEntries[k];
             // Deliberate hardening: the original code multiplies the file-supplied
             // vertex index directly by the vertex stride and writes through the result
@@ -373,6 +381,7 @@ void AccumPmxVertexMorph(mdl::PmxVertex* vertices,
     const int count = morph.uvCounts[family];
     const mdl::PmxUvMorphEntry* entries = morph.uvEntries[family];
     for (int k = 0; k < count; ++k) {
+        if (VertexPreparationCancelled(stopping, k)) return;
         const mdl::PmxUvMorphEntry& entry = entries[k];
         // Deliberate hardening: the original indexes the vertex array with this
         // file-supplied index without bounds checking (verified at 0x1400C204A and
@@ -400,18 +409,36 @@ void AccumPmxVertexMorph(mdl::PmxVertex* vertices,
 // flattened UV base tables restore every morph-targeted component first,
 // then each morph (including morph zero - unlike PMD) accumulates its
 // weighted offsets; group morphs scale the vertex/UV morphs they reference.
-void ApplyPmxVertexMorphRange(unsigned char* model, std::uint32_t firstVertex,
-                            std::uint32_t lastVertex) {
-    mdl::ModelRecord& record = *mdl::Mdl(model);
-    mdl::MorphRecord* morphs = mdl::Morphs(model);
-    mdl::PmxVertex* vertices = record.pmxVertices;
-    if (morphs == nullptr || vertices == nullptr)
-        return;
+struct VertexMorphSource {
+    const mdl::PmdVertexMorphEntry* base = nullptr;
+    std::uint32_t baseCount = 0;
+    mdl::PmxUvMorphTables uv{};
+    mdl::PmxUvMorphCounts uvCounts{};
+    const mdl::MorphRecord* morphs = nullptr;
+    int morphCount = 0;
+};
 
-    const mdl::PmdVertexMorphEntry* base = mdl::BaseVertexMorphTable(model);
-    const std::uint32_t baseCount = mdl::BaseVertexMorphCount(model);
+VertexMorphSource LiveVertexMorphs(const mdl::ModelRecord& model, bool pmx) {
+    VertexMorphSource source{model.morph0Table, model.morph0Count, {}, {},
+                             model.morphs, static_cast<int>(model.morphCount)};
+    if (pmx) {
+        source.uv = model.uvMorphTables;
+        source.uvCounts = model.uvMorphCounts;
+    }
+    return source;
+}
+
+void ApplyPmxVertexMorphRange(mdl::PmxVertex* vertices, const VertexMorphSource& source,
+                              std::uint32_t firstVertex, std::uint32_t lastVertex,
+                              const std::atomic<bool>* stopping = nullptr) {
+    const auto* morphs = source.morphs;
+    if (!morphs || !vertices) return;
+
+    const auto* base = source.base;
+    const auto baseCount = source.baseCount;
     if (base != nullptr) {
         for (std::uint32_t i = 0; i < baseCount; ++i) {
+            if (VertexPreparationCancelled(stopping, i)) return;
             // Deliberate hardening: the original code multiplies this base-table index by
             // the vertex stride with no bounds check (verified at 0x1400C204A and
             // 0x1400C205D), then writes the restored position through the resulting
@@ -427,12 +454,12 @@ void ApplyPmxVertexMorphRange(unsigned char* model, std::uint32_t firstVertex,
     }
 
     for (int family = 0; family < 5; ++family) {
-        const mdl::PmxUvMorphEntry* entries =
-            mdl::UvMorphTables(model).byFamily[family];
-        const std::int32_t count = mdl::UvMorphCounts(model).byFamily[family];
+        const auto* entries = source.uv.byFamily[family];
+        const auto count = source.uvCounts.byFamily[family];
         if (entries == nullptr || count <= 0)
             continue;
         for (int i = 0; i < count; ++i) {
+            if (VertexPreparationCancelled(stopping, i)) return;
             // Deliberate hardening: this reuses the same unbounded
             // vertex index supplied by the file, as in the base table above (verified at
             // 0x1400C204A and 0x1400C205D); this record is signed, so negative
@@ -455,19 +482,21 @@ void ApplyPmxVertexMorphRange(unsigned char* model, std::uint32_t firstVertex,
         }
     }
 
-    const int morphCount = record.morphCount;
+    const int morphCount = source.morphCount;
     const pmx21::MorphWeights weights(morphs, morphCount);
     for (int i = 0; i < morphCount; ++i) {
+        if (VertexPreparationCancelled(stopping, i)) return;
         const mdl::MorphRecord& morph = morphs[i];
         const float weight = weights.Get(i, morph.value);
         if (weight == 0.0f)
             continue;
         if (morph.type != 0) {
-            AccumPmxVertexMorph(vertices, firstVertex, lastVertex, morph, weight, 1.0f);
+            AccumPmxVertexMorph(vertices, firstVertex, lastVertex, morph, weight, 1.0f, stopping);
             continue;
         }
         const int groupCount = morph.groupCount;
         for (int k = 0; k < groupCount; ++k) {
+            if (VertexPreparationCancelled(stopping, k)) return;
             const mdl::PmxGroupMorphEntry& ref = morph.groupEntries[k];
             // Deliberately hardened: the original shifts this group reference's
             // morph index into the morph stride and dereferences it (verified at
@@ -479,7 +508,7 @@ void ApplyPmxVertexMorphRange(unsigned char* model, std::uint32_t firstVertex,
             if (ref.morphIndex < 0 || ref.morphIndex >= morphCount)
                 continue;
             AccumPmxVertexMorph(vertices, firstVertex, lastVertex, morphs[ref.morphIndex],
-                                weight, ref.weight);
+                                weight, ref.weight, stopping);
         }
     }
 }
@@ -488,6 +517,7 @@ void ApplyPmxVertexMorphs(unsigned char* model) {
     MMD_PERF_SCOPE(Morph);
     const auto& record = *mdl::Mdl(model);
     if (!record.pmxVertices || !mdl::Morphs(model)) return;
+    const auto source = LiveVertexMorphs(record, true);
     const std::uint32_t vertexCount = record.vertexCount;
     std::uint64_t restoreCount = mdl::BaseVertexMorphCount(model);
     for (const auto count : mdl::UvMorphCounts(model).byFamily)
@@ -499,27 +529,26 @@ void ApplyPmxVertexMorphs(unsigned char* model) {
     {
 #ifdef _OPENMP
         const unsigned workers = omp_get_num_threads(), worker = omp_get_thread_num();
-        ApplyPmxVertexMorphRange(model, std::uint64_t(vertexCount) * worker / workers,
+        ApplyPmxVertexMorphRange(record.pmxVertices, source, std::uint64_t(vertexCount) * worker / workers,
                                 std::uint64_t(vertexCount) * (worker + 1) / workers);
 #else
-        ApplyPmxVertexMorphRange(model, 0, vertexCount);
+        ApplyPmxVertexMorphRange(record.pmxVertices, source, 0, vertexCount);
 #endif
     }
 }
 
 // 0x4B0C74..0x4B0CE9 and 0x4B1C9C..0x4B1D8B.  PMD morph zero is
 // the base table; all following morphs contain offsets indexed through it.
-void ApplyPmdVertexMorphs(unsigned char* model) {
-    MMD_PERF_SCOPE(Morph);
-    mdl::ModelRecord& record = *mdl::Mdl(model);
-    mdl::PmdVertex* vertices = record.rawVertices;
-    const std::uint32_t vertexCount = record.vertexCount;
-    const mdl::PmdVertexMorphEntry* base = mdl::BaseVertexMorphTable(model);
-    const std::uint32_t baseCount = mdl::BaseVertexMorphCount(model);
+void ApplyPmdVertexMorphs(mdl::PmdVertex* vertices, std::uint32_t vertexCount,
+                            const VertexMorphSource& source,
+                            const std::atomic<bool>* stopping = nullptr) {
+    const auto* base = source.base;
+    const auto baseCount = source.baseCount;
     if (vertices == nullptr || base == nullptr)
         return;
 
     for (std::uint32_t i = 0; i < baseCount; ++i) {
+        if (VertexPreparationCancelled(stopping, i)) return;
         const mdl::PmdVertexMorphEntry& entry = base[i];
         // Deliberate hardening: the original writes the restored position
         // through an unbounded index taken from the file (verified at
@@ -533,12 +562,13 @@ void ApplyPmdVertexMorphs(unsigned char* model) {
         vertex.position[2] = entry.offset[2];
     }
 
-    mikumikustudio::mdl::MorphRecord* morphs = mikumikustudio::mdl::Morphs(model);
-    const int morphCount = record.morphCount;
+    const auto* morphs = source.morphs;
+    const int morphCount = source.morphCount;
     if (morphs == nullptr || morphCount <= 1)
         return;
     for (int i = 1; i < morphCount; ++i) {
-        mikumikustudio::mdl::MorphRecord* morph = &morphs[i];
+        if (VertexPreparationCancelled(stopping, i)) return;
+        const auto* morph = &morphs[i];
         const float weight = morph->value;
         if (weight == 0.0f)
             continue;
@@ -547,6 +577,7 @@ void ApplyPmdVertexMorphs(unsigned char* model) {
         if (entries == nullptr)
             continue;
         for (std::uint32_t k = 0; k < count; ++k) {
+            if (VertexPreparationCancelled(stopping, k)) return;
             const mdl::PmdVertexMorphEntry& entry = entries[k];
             // Deliberate hardening: the same unbounded file-supplied index as the
             // base table above (verified at 0x1400C204A and 0x1400C205D), reached
@@ -560,6 +591,12 @@ void ApplyPmdVertexMorphs(unsigned char* model) {
             vertex.position[2] += entry.offset[2] * weight;
         }
     }
+}
+
+void ApplyPmdVertexMorphs(unsigned char* model) {
+    MMD_PERF_SCOPE(Morph);
+    const auto& record = *mdl::Mdl(model);
+    ApplyPmdVertexMorphs(record.rawVertices, record.vertexCount, LiveVertexMorphs(record, false));
 }
 
 float PmdEdgeDistance(MMDApp* app, unsigned char* model,
@@ -852,7 +889,8 @@ bool UpdateCachedOutline(MMDApp* app, unsigned char* model, float distance,
 
 #if !MMD_ORIGINAL_PROFILE
 void pmx21::RefreshVertexMorphs(unsigned char* model) {
-    ApplyPmxVertexMorphRange(model, 0, mdl::Mdl(model)->vertexCount);
+    const auto& record = *mdl::Mdl(model);
+    ApplyPmxVertexMorphRange(record.pmxVertices, LiveVertexMorphs(record, true), 0, record.vertexCount);
 }
 #endif
 
@@ -950,6 +988,249 @@ bool MatchesGpuBoneMatrices(const unsigned char* model, const std::vector<gpu::B
     return true;
 }
 
+namespace {
+bool PackGpuVertices(unsigned count, unsigned materialCount, unsigned additionalUv,
+                     const mdl::PmdVertex* pmdVertices, const mdl::PmxVertex* pmxVertices,
+                     gpu::Vertex* target, const std::atomic<bool>* stopping = nullptr) {
+    if (!pmdVertices && !pmxVertices) return false;
+    for (unsigned i = 0; i < count; ++i) {
+        if (stopping && i % 4096 == 0 && stopping->load(std::memory_order_relaxed)) return false;
+        auto& v = target[i]; v={};
+        if (pmxVertices) {
+            const auto& source=pmxVertices[i];
+            v.type=static_cast<unsigned>(source.weightType);
+            if(v.type>4 || source.materialIndex<0 || unsigned(source.materialIndex)>=materialCount) return false;
+            std::memcpy(v.position,source.position,12); std::memcpy(v.normal,source.normal,12);
+            std::memcpy(v.uv,source.uv,8);
+            // The legacy loader leaves fields unused by this weight type
+            // uninitialized. Do not read or upload those inactive lanes.
+            const unsigned boneCount=v.type==0?1:(v.type==2||v.type==4)?4:2;
+            std::memcpy(v.bones,source.bone,boneCount*sizeof(v.bones[0]));
+            if(v.type==0)v.weights[0]=1.f;
+            else std::memcpy(v.weights,source.weight,((v.type==2||v.type==4)?4:1)*sizeof(float));
+            if(v.type==3){
+                std::memcpy(v.center,source.sdef.center,12);std::memcpy(v.r0,source.sdef.r0Offset,12);
+                std::memcpy(v.r1,source.sdef.r1Offset,12);
+            }
+            v.edgeScale=source.edgeScale; v.edgeEnabled=source.hasPmxEdgeData; v.material=source.materialIndex;
+            for(unsigned uv=0;uv<additionalUv;++uv)
+                for(unsigned c=0;c<4;++c) v.additionalUv[uv][c]=source.additionalUvByComponent[c][uv];
+        } else {
+            const auto& source=pmdVertices[i];
+            v.type=1; v.bones[0]=source.bone[0]; v.bones[1]=source.bone[1];
+            v.weights[0]=float(source.weightPercent)*0.009999999776482582f;
+            std::memcpy(v.position,source.position,12); std::memcpy(v.normal,source.normal,12);
+            std::memcpy(v.uv,source.uv,8); v.edgeEnabled=source.edgeDisabled==0;
+        }
+    }
+    return true;
+}
+}
+
+namespace {
+template<class Record>
+struct FrozenTable {
+    std::vector<Record> entries;
+    size_t count = 0;
+    bool present = false;
+
+    void Capture(const Record* table, size_t size) {
+        present = table != nullptr;
+        count = size;
+        if (!present) return;
+        entries.resize((std::max)(size_t{1}, size));
+        if (size) std::memcpy(entries.data(), table, size * sizeof(Record));
+    }
+    Record* Data() { return entries.empty() ? nullptr : entries.data(); }
+    bool Matches(const Record* table, size_t size) const {
+        return (table != nullptr) == present && size == count &&
+            (!present || !size || std::memcmp(entries.data(), table, size * sizeof(Record)) == 0);
+    }
+};
+
+size_t PositiveCount(int count) { return count > 0 ? static_cast<size_t>(count) : 0; }
+
+struct FrozenVertexMorphs {
+    struct Offsets {
+        FrozenTable<mdl::PmdVertexMorphEntry> vertices;
+        FrozenTable<mdl::PmxUvMorphEntry> uv;
+        FrozenTable<mdl::PmxGroupMorphEntry> group;
+    };
+    FrozenTable<mdl::PmdVertexMorphEntry> base;
+    std::array<FrozenTable<mdl::PmxUvMorphEntry>, 5> uv;
+    std::vector<mdl::MorphRecord> records;
+    std::vector<Offsets> offsets;
+    VertexMorphSource source;
+
+    bool Capture(const VertexMorphSource& live, bool pmx) {
+        source.morphCount = live.morphCount;
+        base.Capture(live.base, live.baseCount);
+        source.base = base.Data();
+        source.baseCount = live.baseCount;
+        if (pmx) {
+            for (int family = 0; family < 5; ++family) {
+                uv[family].Capture(live.uv.byFamily[family], PositiveCount(live.uvCounts.byFamily[family]));
+                source.uv.byFamily[family] = uv[family].Data();
+                source.uvCounts.byFamily[family] = live.uvCounts.byFamily[family];
+            }
+        }
+        if (!live.morphs) return true;
+        records.resize((std::max)(size_t{1}, PositiveCount(live.morphCount)));
+        offsets.resize(PositiveCount(live.morphCount));
+        source.morphs = records.data();
+        for (int i = 0; i < live.morphCount; ++i) {
+            const auto& src = live.morphs[i];
+            auto& dst = records[i];
+            auto& tables = offsets[i];
+            dst.type = src.type;
+            std::memcpy(&dst.value, &src.value, sizeof(src.value));
+            if ((!pmx && i != 0) || (pmx && src.type == 1)) {
+                // The PMD loop uses an unsigned entry count.
+                if (!pmx && src.offsetCount < 0) return false;
+                if (pmx && src.offsetCount > 0 && !src.vertexEntries) return false;
+                tables.vertices.Capture(src.vertexEntries, PositiveCount(src.offsetCount));
+                dst.vertexEntries = tables.vertices.Data();
+                dst.offsetCount = src.offsetCount;
+            } else if (pmx && src.type >= 3 && src.type <= 7) {
+                const auto family = src.type - 3;
+                if (src.uvCounts[family] > 0 && !src.uvEntries[family]) return false;
+                tables.uv.Capture(src.uvEntries[family], PositiveCount(src.uvCounts[family]));
+                dst.uvEntries[family] = tables.uv.Data();
+                dst.uvCounts[family] = src.uvCounts[family];
+            } else if (pmx && (src.type == 0 || src.type == 9)) {
+                if (src.type == 0 && src.groupCount > 0 && !src.groupEntries) return false;
+                tables.group.Capture(src.groupEntries, PositiveCount(src.groupCount));
+                dst.groupEntries = tables.group.Data();
+                dst.groupCount = src.groupCount;
+            }
+        }
+        return true;
+    }
+
+    bool Matches(const VertexMorphSource& live, bool pmx) const {
+        if (live.morphCount != source.morphCount || bool(live.morphs) != bool(source.morphs) ||
+            !base.Matches(live.base, live.baseCount)) return false;
+        if (pmx) {
+            for (int family = 0; family < 5; ++family)
+                if (live.uvCounts.byFamily[family] != source.uvCounts.byFamily[family] ||
+                    !uv[family].Matches(live.uv.byFamily[family], PositiveCount(live.uvCounts.byFamily[family])))
+                    return false;
+        }
+        for (int i = 0; live.morphs && i < live.morphCount; ++i) {
+            const auto& src = live.morphs[i];
+            const auto& dst = records[i];
+            const auto& tables = offsets[i];
+            if (src.type != dst.type || std::memcmp(&src.value, &dst.value, sizeof(src.value)) != 0) return false;
+            if ((!pmx && i != 0) || (pmx && src.type == 1)) {
+                if (src.offsetCount != dst.offsetCount ||
+                    !tables.vertices.Matches(src.vertexEntries, PositiveCount(src.offsetCount))) return false;
+            } else if (pmx && src.type >= 3 && src.type <= 7) {
+                const auto family = src.type - 3;
+                if (src.uvCounts[family] != dst.uvCounts[family] ||
+                    !tables.uv.Matches(src.uvEntries[family], PositiveCount(src.uvCounts[family]))) return false;
+            } else if (pmx && (src.type == 0 || src.type == 9)) {
+                if (src.groupCount != dst.groupCount ||
+                    !tables.group.Matches(src.groupEntries, PositiveCount(src.groupCount))) return false;
+            }
+        }
+        return true;
+    }
+};
+
+template<class Vertex>
+void CopyVertexRecords(std::vector<Vertex>& out, const Vertex* in, size_t count) {
+    out.resize(count);
+    std::memcpy(out.data(), in, count * sizeof(Vertex));
+}
+}
+
+struct GpuVertexSnapshot::Impl {
+    std::uint32_t vertices, bones, materials;
+    unsigned additionalUv;
+    bool isPmx;
+    FrozenVertexMorphs morphs;
+    std::vector<mdl::PmdVertex> pmd, posedPmd;
+    std::vector<mdl::PmxVertex> pmx, posedPmx;
+};
+
+GpuVertexSnapshot::GpuVertexSnapshot(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
+GpuVertexSnapshot::~GpuVertexSnapshot() = default;
+
+std::unique_ptr<GpuVertexSnapshot> GpuVertexSnapshot::Capture(const unsigned char* model) {
+    if (!model) return {};
+    const auto& m = *mdl::Mdl(model);
+    if (!m.loadComplete || !m.vertexCount || !m.boneCount || !m.materialCount ||
+        m.morphCount > static_cast<unsigned>((std::numeric_limits<int>::max)())) return {};
+    const bool pmx = m.physicsMode == 2;
+    if (pmx ? !m.pmxVertices || m.pmxAdditionalUvCount > 4 : !m.rawVertices) return {};
+    auto data = std::make_unique<Impl>();
+    data->vertices = m.vertexCount;
+    data->bones = m.boneCount;
+    data->materials = m.materialCount;
+    data->additionalUv = m.pmxAdditionalUvCount;
+    data->isPmx = pmx;
+    if (!data->morphs.Capture(LiveVertexMorphs(m, pmx), pmx)) return {};
+    if (pmx) CopyVertexRecords(data->pmx, m.pmxVertices, m.vertexCount);
+    else CopyVertexRecords(data->pmd, m.rawVertices, m.vertexCount);
+    return std::unique_ptr<GpuVertexSnapshot>(new GpuVertexSnapshot(std::move(data)));
+}
+
+void RebaseGpuVertex(gpu::Vertex& vertex, unsigned boneCount, unsigned boneBase, unsigned materialBase) {
+    for (auto& bone : vertex.bones)
+        bone = bone >= 0 && static_cast<unsigned>(bone) < boneCount ? bone + boneBase : -1;
+    vertex.material += materialBase;
+}
+
+bool GpuVertexSnapshot::Build(std::vector<gpu::Vertex>& out, unsigned boneBase, unsigned materialBase,
+                              const std::atomic<bool>& stopping) {
+    auto& data = *impl_;
+    const auto& morphs = data.morphs.source;
+    if (data.isPmx && morphs.morphs) {
+        CopyVertexRecords(data.posedPmx, data.pmx.data(), data.pmx.size());
+        ApplyPmxVertexMorphRange(data.posedPmx.data(), morphs, 0, data.vertices, &stopping);
+    } else if (!data.isPmx && morphs.base) {
+        CopyVertexRecords(data.posedPmd, data.pmd.data(), data.pmd.size());
+        ApplyPmdVertexMorphs(data.posedPmd.data(), data.vertices, morphs, &stopping);
+    }
+    if (stopping.load(std::memory_order_relaxed)) return false;
+    const size_t start = out.size();
+    out.resize(start + data.vertices);
+    auto* vertex = out.data() + start;
+    const auto* pmd = data.isPmx ? nullptr : (data.posedPmd.empty() ? data.pmd.data() : data.posedPmd.data());
+    const auto* pmx = !data.isPmx ? nullptr : (data.posedPmx.empty() ? data.pmx.data() : data.posedPmx.data());
+    if (!PackGpuVertices(data.vertices, data.materials, data.additionalUv, pmd, pmx, vertex, &stopping))
+        return false;
+    for (unsigned i = 0; i < data.vertices; ++i) {
+        if (i % 4096 == 0 && stopping.load(std::memory_order_relaxed)) return false;
+        RebaseGpuVertex(vertex[i], data.bones, boneBase, materialBase);
+    }
+    return true;
+}
+
+bool GpuVertexSnapshot::Matches(const unsigned char* model) const {
+    if (!model) return false;
+    const auto& m = *mdl::Mdl(model);
+    const auto& data = *impl_;
+    if (!m.loadComplete || m.vertexCount != data.vertices || m.boneCount != data.bones ||
+        m.materialCount != data.materials || (m.physicsMode == 2) != data.isPmx ||
+        m.pmxAdditionalUvCount != data.additionalUv || m.morphCount > static_cast<unsigned>((std::numeric_limits<int>::max)()))
+        return false;
+    const bool verticesMatch = data.isPmx
+        ? m.pmxVertices && std::memcmp(data.pmx.data(), m.pmxVertices, sizeof(mdl::PmxVertex) * size_t(data.vertices)) == 0
+        : m.rawVertices && std::memcmp(data.pmd.data(), m.rawVertices, sizeof(mdl::PmdVertex) * size_t(data.vertices)) == 0;
+    return verticesMatch && data.morphs.Matches(LiveVertexMorphs(m, data.isPmx), data.isPmx);
+}
+
+void GpuVertexSnapshot::Publish(unsigned char* model) const {
+    const auto& data = *impl_;
+    auto& m = *mdl::Mdl(model);
+    model_vertex_cache::Invalidate(model);
+    if (!data.posedPmx.empty())
+        std::memcpy(m.pmxVertices, data.posedPmx.data(), data.posedPmx.size() * sizeof(mdl::PmxVertex));
+    if (!data.posedPmd.empty())
+        std::memcpy(m.rawVertices, data.posedPmd.data(), data.posedPmd.size() * sizeof(mdl::PmdVertex));
+}
+
 bool PrepareGpuModelInput(MMDApp* app,unsigned char* model,const float world[16],
                           GpuModelInput& out, bool geometry,
                           const std::vector<gpu::Bone>* preparedBones) {
@@ -985,35 +1266,9 @@ bool PrepareGpuModelInput(MMDApp* app,unsigned char* model,const float world[16]
         material.pmd=!pmx;material.opaqueEdge=out.parameters.opaqueEdge;
     }
     if(!geometry)return true;
-    for(unsigned i=0;i<m.vertexCount;++i) {
-        auto& v=out.vertices[i]; v={};
-        if(pmx) {
-            const auto& source=m.pmxVertices[i];
-            v.type=static_cast<unsigned>(source.weightType);
-            if(v.type>4 || source.materialIndex<0 || unsigned(source.materialIndex)>=m.materialCount) return false;
-            std::memcpy(v.position,source.position,12); std::memcpy(v.normal,source.normal,12);
-            std::memcpy(v.uv,source.uv,8);
-            // The legacy loader leaves fields unused by this weight type
-            // uninitialized. Do not read or upload those inactive lanes.
-            const unsigned boneCount=v.type==0?1:(v.type==2||v.type==4)?4:2;
-            std::memcpy(v.bones,source.bone,boneCount*sizeof(v.bones[0]));
-            if(v.type==0)v.weights[0]=1.f;
-            else std::memcpy(v.weights,source.weight,((v.type==2||v.type==4)?4:1)*sizeof(float));
-            if(v.type==3){
-                std::memcpy(v.center,source.sdef.center,12);std::memcpy(v.r0,source.sdef.r0Offset,12);
-                std::memcpy(v.r1,source.sdef.r1Offset,12);
-            }
-            v.edgeScale=source.edgeScale; v.edgeEnabled=source.hasPmxEdgeData; v.material=source.materialIndex;
-            for(unsigned uv=0;uv<m.pmxAdditionalUvCount;++uv)
-                for(unsigned c=0;c<4;++c) v.additionalUv[uv][c]=source.additionalUvByComponent[c][uv];
-        } else {
-            const auto& source=m.rawVertices[i];
-            v.type=1; v.bones[0]=source.bone[0]; v.bones[1]=source.bone[1];
-            v.weights[0]=float(source.weightPercent)*0.009999999776482582f;
-            std::memcpy(v.position,source.position,12); std::memcpy(v.normal,source.normal,12);
-            std::memcpy(v.uv,source.uv,8); v.edgeEnabled=source.edgeDisabled==0;
-        }
-    }
+    if (!PackGpuVertices(m.vertexCount, m.materialCount, m.pmxAdditionalUvCount,
+                         pmx ? nullptr : m.rawVertices, pmx ? m.pmxVertices : nullptr,
+                         out.vertices.data())) return false;
     pmx21::WriteGpuSoftVertices(model,out.vertices);
     return true;
 }

@@ -48,6 +48,7 @@
 #include "ground_geometry.hpp"
 #include "d3d12_viewport_bones.hpp"
 #include "d3d12_viewport_indices.hpp"
+#include "d3d12_viewport_vertices.hpp"
 #include "model_toon.hpp"
 #include "mikumikustudio/adaptive_shadow.hpp"
 #include "mikumikustudio/antialias.hpp"
@@ -172,6 +173,7 @@ struct Native {
     ViewportPreparationWorker preparationWorker;
     ViewportBonePreparation bonePreparation{preparationWorker};
     ViewportIndexPreparation indexPreparation{preparationWorker};
+    ViewportVertexPreparation vertexPreparation{preparationWorker};
     bool lastSorted=false;
     gpu::Ticket lastTicket{};
     std::array<float,4> lastDepth{};
@@ -531,15 +533,17 @@ struct Native {
         return sources;
     }
 
-    void Gather(MMDApp* app,const float world[16],Frame& f,unsigned frameSlot,
-                const ViewportBonePreparation::Pose* preparedBones,
-                const std::vector<ViewportModelIndices>& indexSources,
-                const ViewportIndexPreparation::Topology* topology) {
-        packed.bones.clear();packed.materials.clear();indices.clear();draws.clear();
-        packed.parameters={0,false,false,true};
+    struct GatherInputs {
         std::vector<unsigned char*> identity;
         std::vector<std::uint64_t> stamp;
-        bool simulated=false;
+        bool simulated = false;
+    };
+
+    GatherInputs DescribeGeometry(MMDApp* app) {
+        GatherInputs inputs;
+        auto& identity = inputs.identity;
+        auto& stamp = inputs.stamp;
+        auto& simulated = inputs.simulated;
         for(int i=0;i<kModelSlotCount;++i)if(auto* model=app->ModelSlot(i)){
             simulated |= pmx21::HasSoftBodies(model);
             identity.push_back(model);const auto& m=*mdl::Mdl(model);
@@ -549,11 +553,25 @@ struct Native {
                 m.vertexCount,m.boneCount,m.materialCount,std::uint64_t(m.comboSelIndex),m.loadComplete});
             for(std::uint32_t j=0;j<m.morphCount;++j){std::uint32_t bits;memcpy(&bits,&mdl::Morphs(model)[j].value,4);stamp.push_back(bits);}
         }
-        const bool geometry=simulated||stamp!=geometryStamp||!geometryRevision;
-        simulatedGeometry=simulated;
-        if(geometry){geometryStamp=std::move(stamp);++geometryRevision;packed.vertices.clear();}
+        return inputs;
+    }
+
+    void Gather(MMDApp* app,const float world[16],Frame& f,unsigned frameSlot,
+                const ViewportBonePreparation::Pose* preparedBones,
+                const std::vector<ViewportModelIndices>& indexSources,
+                const ViewportIndexPreparation::Topology* topology,
+                GatherInputs& inputs, bool geometry, bool preparedVertices) {
+        packed.bones.clear();packed.materials.clear();indices.clear();draws.clear();
+        packed.parameters={0,false,false,true};
+        simulatedGeometry = inputs.simulated;
+        if (geometry) {
+            geometryStamp = std::move(inputs.stamp);
+            ++geometryRevision;
+            if (preparedVertices) vertexPreparation.Publish(*app, packed.vertices);
+            else packed.vertices.clear();
+        }
         packed.parameters.geometryRevision=geometryRevision;
-        if(identity!=modelIdentity){WaitAll();aaSamples=0;textures.clear();viewportMaterialNames.clear();modelIdentity=std::move(identity);}
+        if(inputs.identity!=modelIdentity){WaitAll();aaSamples=0;textures.clear();viewportMaterialNames.clear();modelIdentity=std::move(inputs.identity);}
         unsigned vertexBase=0;
         const bool drawOutlines = (app->PlaybackActive() || app->UsesViewportTool()) &&
                                   !app->WireframeRenderingEnabled();
@@ -563,11 +581,15 @@ struct Native {
             auto* model = app->ModelSlot(slot);
             auto& m = *mdl::Mdl(model);
             const auto* bones = preparedBones ? &preparedBones->models[slot] : nullptr;
-            if (!PrepareGpuModelInput(app, model, world, one, geometry, bones))
+            const bool packVertices = geometry && !preparedVertices;
+            if (!PrepareGpuModelInput(app, model, world, one, packVertices, bones))
                 throw std::runtime_error("Native model has an unsupported skinning type");
             const unsigned base=vertexBase,boneBase=unsigned(packed.bones.size()),materialBase=unsigned(packed.materials.size());
             vertexBase+=m.vertexCount;
-            if(geometry)for(auto v:one.vertices){for(auto& b:v.bones)b=b>=0&&unsigned(b)<one.bones.size()?b+boneBase:-1;v.material+=materialBase;packed.vertices.push_back(v);}
+            if (packVertices) for (auto vertex : one.vertices) {
+                RebaseGpuVertex(vertex, unsigned(one.bones.size()), boneBase, materialBase);
+                packed.vertices.push_back(vertex);
+            }
             packed.bones.insert(packed.bones.end(),one.bones.begin(),one.bones.end());packed.materials.insert(packed.materials.end(),one.materials.begin(),one.materials.end());
             const unsigned first = topology ? topology->first[slot] : unsigned(indices.size());
             const bool pmx = source.pmx;
@@ -730,10 +752,18 @@ struct Native {
         const ViewportIndexPreparation::Topology* topology = nullptr;
         const bool indicesReady = !nonblocking || indexPreparation.Poll(indexSources, topology);
         if (!bonesReady || !indicesReady) return false;
+        auto scene = DescribeGeometry(app);
+        const bool rebuildGeometry = scene.simulated || scene.stamp != geometryStamp || !geometryRevision;
+        bool preparedVertices = false;
+        if (nonblocking && rebuildGeometry && !scene.simulated && !app->PlaybackActive() && !LegacyMmeLoaded()) {
+            if (!vertexPreparation.Poll(*app, indexSources, scene.stamp, preparedVertices)) return false;
+        } else {
+            vertexPreparation.DiscardCompleted();
+        }
         unsigned slot=swap->GetCurrentBackBufferIndex();auto& f=frames[slot];Wait(f.done);f.uploads.clear();
         f.ClearRetained();
         Check12(f.allocator->Reset(),"native allocator reset");Check12(f.list->Reset(f.allocator.Get(),nullptr),"native list reset");
-        Gather(app,world,f,slot,preparedBones,indexSources,topology);
+        Gather(app,world,f,slot,preparedBones,indexSources,topology,scene,rebuildGeometry,preparedVertices);
         AaPrepare(app,f);
         PrepareHud(app,f,slot);
         const bool outlines = std::any_of(draws.begin(), draws.end(), [](const Draw& draw) { return draw.edge; });

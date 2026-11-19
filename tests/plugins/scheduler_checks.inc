@@ -1,6 +1,7 @@
 #include "mikumikustudio/keyboard_input.hpp"
 #include "../../src/render/d3d12_viewport_bones.hpp"
 #include "../../src/render/d3d12_viewport_indices.hpp"
+#include "../../src/render/d3d12_viewport_vertices.hpp"
 
 namespace scheduler_checks {
 bool available=true;
@@ -132,7 +133,109 @@ void CheckViewportIndexPreparation() {
     Check(rejected, "reject out-of-range model indices before recording DX12 commands");
 }
 
+void CheckViewportVertexPreparation(MMDApp* app) {
+    ViewportPreparationWorker worker;
+    ViewportVertexPreparation preparation(worker);
+    auto pmd = std::make_unique<mdl::ModelRecord>();
+    auto pmx = std::make_unique<mdl::ModelRecord>();
+    mdl::BoneRecord bone{};
+    bone.matInit[0] = bone.matInit[5] = bone.matInit[10] = bone.matInit[15] = 1.f;
+    mdl::ModelMaterialRecord material{};
+    for (auto* model : {pmd.get(), pmx.get()}) {
+        model->loadComplete = 1;
+        model->vertexCount = model->boneCount = model->materialCount = 1;
+        model->boneTable = &bone;
+        model->materials = &material;
+    }
+    mdl::PmdVertex pmdVertex{};
+    pmdVertex.weightPercent = 65;
+    pmd->rawVertices = &pmdVertex;
+    mdl::PmxVertex pmxVertex{};
+    pmx->physicsMode = 2;
+    pmx->pmxAdditionalUvCount = 1;
+    pmx->pmxVertices = &pmxVertex;
+
+    mdl::PmdVertexMorphEntry base{0, {1.f, 2.f, 3.f}};
+    mdl::PmdVertexMorphEntry offset{0, {2.f, -1.f, .25f}};
+    pmd->morph0Table = pmx->morph0Table = &base;
+    pmd->morph0Count = pmx->morph0Count = 1;
+    mdl::MorphRecord pmdMorphs[2]{}, pmxMorphs[4]{};
+    pmd->morphs = pmdMorphs;
+    pmd->morphCount = 2;
+    pmdMorphs[0].value = 1;
+    pmdMorphs[1].value = .75f;
+    pmdMorphs[1].offsetCount = 1;
+    pmdMorphs[1].vertexEntries = &offset;
+    pmx->morphs = pmxMorphs;
+    pmx->morphCount = 4;
+    mdl::PmxGroupMorphEntry group{1, .25f}, flip{2, .65f};
+    mdl::PmxUvMorphEntry uvBase{0, {.2f, .3f, .4f, .5f}}, uvOffset{0, {1, 2, 3, 4}};
+    pmx->uvMorphTables.byFamily[1] = &uvBase;
+    pmx->uvMorphCounts.byFamily[1] = 1;
+    pmxMorphs[0].value = .6f;
+    pmxMorphs[0].groupCount = 1;
+    pmxMorphs[0].groupEntries = &group;
+    pmxMorphs[1] = pmdMorphs[1];
+    pmxMorphs[1].type = 1;
+    pmxMorphs[2].type = 4;
+    pmxMorphs[2].uvCounts[1] = 1;
+    pmxMorphs[2].uvEntries[1] = &uvOffset;
+    pmxMorphs[3].type = 9;
+    pmxMorphs[3].value = 1;
+    pmxMorphs[3].groupCount = 1;
+    pmxMorphs[3].groupEntries = &flip;
+
+    const unsigned pmdSlot = kModelSlotCount - 1, pmxSlot = kModelSlotCount - 2;
+    auto* savedPmd = app->ModelSlot(pmdSlot);
+    auto* savedPmx = app->ModelSlot(pmxSlot);
+    auto* pmdBytes = reinterpret_cast<unsigned char*>(pmd.get());
+    auto* pmxBytes = reinterpret_cast<unsigned char*>(pmx.get());
+    app->ModelSlot(pmdSlot) = pmdBytes;
+    app->ModelSlot(pmxSlot) = pmxBytes;
+    const std::vector<ViewportModelIndices> models{ModelIndices(pmdSlot, *pmd), ModelIndices(pmxSlot, *pmx)};
+    const std::vector<std::uint64_t> stamp{1};
+    float world[16]{};
+    world[0] = world[5] = world[10] = world[15] = 1.f;
+    GpuModelInput syncPmd, syncPmx;
+    Check(PrepareGpuModelInput(app, pmdBytes, world, syncPmd) &&
+          PrepareGpuModelInput(app, pmxBytes, world, syncPmx), "prepare reference PMD and PMX vertices");
+    const auto expectedPmd = pmdVertex;
+    const auto expectedPmx = pmxVertex;
+    Check(expectedPmd.position[0] == 2.5f && std::abs(expectedPmx.position[0] - 2.8f) < 1e-6f &&
+          std::abs(expectedPmx.additionalUvByComponent[0][0] - .85f) < 1e-6f,
+          "the reference applies PMD positions and PMX group, flip and UV morphs");
+
+    pmdVertex.position[0] = pmxVertex.position[0] = 0;
+    pmxMorphs[1].value = .125f;
+    bool prepared = false;
+    Check(!preparation.Poll(*app, models, stamp, prepared) && !prepared,
+          "queue copied model vertices and morphs without waiting");
+    pmxMorphs[1].value = .75f;
+    const auto deadline = GetTickCount64() + 1500;
+    while (!preparation.Poll(*app, models, stamp, prepared) && GetTickCount64() < deadline) Sleep(1);
+    Check(prepared && pmxVertex.position[0] == 0, "reject stale weights and keep live vertices untouched before publication");
+    std::vector<gpu::Vertex> packed;
+    preparation.Publish(*app, packed);
+    RebaseGpuVertex(syncPmd.vertices.front(), 1, 0, 0);
+    RebaseGpuVertex(syncPmx.vertices.front(), 1, 1, 1);
+    Check(packed.size() == 2 &&
+          std::memcmp(&packed[0], &syncPmd.vertices.front(), sizeof(gpu::Vertex)) == 0 &&
+          std::memcmp(&packed[1], &syncPmx.vertices.front(), sizeof(gpu::Vertex)) == 0 &&
+          std::memcmp(pmdVertex.position, expectedPmd.position, sizeof(pmdVertex.position)) == 0 &&
+          std::memcmp(pmxVertex.position, expectedPmx.position, sizeof(pmxVertex.position)) == 0 &&
+          std::memcmp(pmxVertex.additionalUvByComponent, expectedPmx.additionalUvByComponent,
+                      sizeof(pmxVertex.additionalUvByComponent)) == 0,
+          "publish vertex records and native morph data identical to the synchronous path");
+
+    Check(!preparation.Poll(*app, models, stamp, prepared), "queue a new vertex snapshot");
+    app->ModelSlot(pmdSlot) = savedPmd;
+    app->ModelSlot(pmxSlot) = savedPmx;
+    pmd.reset();
+    pmx.reset();
+}
+
 void Run(MMDApp* app) {
+    CheckViewportVertexPreparation(app);
     CheckViewportIndexPreparation();
     CheckViewportBonePreparation(app);
     Hook(&IsWindowVisible,&Visible,&realVisible);
