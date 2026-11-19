@@ -519,6 +519,24 @@ int wmain(int argc, wchar_t** argv) {
             auto* body=host.world.getSoftBodyArray()[0];
             Check(body->m_anchors.size()==1,"near anchors retain Bullet anchor constraint");
             Check(shape ? body->m_faces.size()==0&&body->m_links.size()==2 : body->m_faces.size()==1,"cloth and rope build different topology");
+            std::vector<pmx21::GpuSoftVertex> snapshot;
+            pmx21::CaptureGpuSoftVertices(model.raw(), snapshot);
+            Check(snapshot.size() == 3 && pmx21::MatchesGpuSoftVertices(model.raw(), snapshot),
+                  "capture an independent cloth or rope pose for preview preparation");
+            std::vector<gpu::Vertex> live(model.data->vertexCount), prepared(live.size());
+            for (auto& vertex : live) vertex.type = 3;
+            prepared = live;
+            pmx21::WriteGpuSoftVertices(model.raw(), live);
+            pmx21::ApplyGpuSoftVertices(snapshot, prepared.data(), prepared.size());
+            Check(std::memcmp(live.data(), prepared.data(), live.size() * sizeof(gpu::Vertex)) == 0,
+                  "copied soft positions and normals match the native GPU vertex path");
+            if (!prepared.empty())
+                Check(shape ? prepared[0].type == (3 | 0x100) : prepared[0].type == 5,
+                      "rope preserves skinned normals while cloth supplies simulated normals");
+            const auto savedPosition = body->m_nodes[1].m_x;
+            body->m_nodes[1].m_x[1] += 1;
+            Check(!pmx21::MatchesGpuSoftVertices(model.raw(), snapshot), "reject a changed simulated pose");
+            body->m_nodes[1].m_x = savedPosition;
             pmx21::SyncSoftBodies(model.raw(),false);
 #if MMS_TEST_DX12
             const auto adapters=gpu::EnumerateAdapters();

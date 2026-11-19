@@ -2,6 +2,7 @@
 #include "../../src/render/d3d12_viewport_bones.hpp"
 #include "../../src/render/d3d12_viewport_indices.hpp"
 #include "../../src/render/d3d12_viewport_vertices.hpp"
+#include "../../src/render/d3d12_viewport_playback.hpp"
 
 namespace scheduler_checks {
 bool available=true;
@@ -234,7 +235,80 @@ void CheckViewportVertexPreparation(MMDApp* app) {
     pmx.reset();
 }
 
+unsigned playbackRetryCalls = 0;
+bool PretendPlaybackSampleHeld(MMDApp*) { return true; }
+void CountPlaybackRetry(MMDApp*) { ++playbackRetryCalls; }
+
+void CheckEarlyPlaybackWake(MMDApp* app) {
+    Hook(&D3D12PlaybackSampleHeld, &PretendPlaybackSampleHeld);
+    Hook(&FrameDriver, &CountPlaybackRetry);
+    const float cap = app->FpsLimit();
+    const bool follow = app->PlaybackTiming().displayFollowsPlaybackFps;
+    const auto messageSeen = app->MessageSeen();
+    app->PlaybackTiming().displayFollowsPlaybackFps = false;
+    app->FpsLimit() = 8;
+    const auto wake = updates::PlaybackViewportWake(app);
+    Check(wake.window != nullptr, "capture the live scheduler notification target");
+
+    DWORD next = 0;
+    for (unsigned attempt = 0; attempt < 4 && (next < 25 || next >= 100); ++attempt) {
+        const auto calls = playbackRetryCalls;
+        const auto deadline = GetTickCount64() + 500;
+        updates::RequestViewport(app);
+        while (playbackRetryCalls == calls && GetTickCount64() < deadline) Tick(app);
+        Check(playbackRetryCalls == calls + 1, "establish the regular playback evaluation deadline");
+        Sleep(55);
+        next = updates::WaitMilliseconds(app);
+    }
+    Check(next >= 25 && next < 100, "sample the deadline before the normal playback tick");
+    const auto calls = playbackRetryCalls;
+    std::thread worker([wake] { wake.Post(); });
+    worker.join();
+    MSG packet{};
+    while (PeekMessageW(&packet, wake.window, 0, 0, PM_REMOVE)) DispatchMessageW(&packet);
+    updates::SafePoint(app);
+    Check(playbackRetryCalls == calls + 1 && updates::WaitMilliseconds(app) <= next,
+          "a completed viewport sample runs early without moving the regular deadline");
+
+    app->PlaybackTiming().displayFollowsPlaybackFps = follow;
+    app->FpsLimit() = cap;
+    app->MessageSeen() = messageSeen;
+    Check(MH_DisableHook(reinterpret_cast<void*>(&FrameDriver)) == MH_OK &&
+          MH_RemoveHook(reinterpret_cast<void*>(&FrameDriver)) == MH_OK &&
+          MH_DisableHook(reinterpret_cast<void*>(&D3D12PlaybackSampleHeld)) == MH_OK &&
+          MH_RemoveHook(reinterpret_cast<void*>(&D3D12PlaybackSampleHeld)) == MH_OK,
+          "restore the playback scheduler hooks");
+}
+
+void CheckViewportPlaybackSample(MMDApp* app) {
+    const auto oldStep = app->PlaybackPhysicsClock().step;
+    const auto oldActive = app->PlaybackActive();
+    const auto oldCursor = app->PlaybackCursorSeconds();
+    const auto oldFrame = app->CurrentFrame();
+    const auto oldAnchor = app->PlaybackClockAnchorLow();
+    app->PlaybackActive() = 1;
+    const auto sample = ViewportPlaybackSample::Capture(*app);
+    Check(sample.Matches(app), "retain the sampled playback time while viewport preparation runs");
+
+    app->CurrentFrame()++;
+    Check(!sample.Matches(app), "a timeline seek invalidates the held playback sample");
+    app->CurrentFrame() = oldFrame;
+    app->PlaybackCursorSeconds() += .125;
+    Check(!sample.Matches(app), "a fractional timeline seek also invalidates the held sample");
+    app->PlaybackCursorSeconds() = oldCursor;
+    app->PlaybackClockAnchorLow()++;
+    Check(!sample.Matches(app), "a new playback clock invalidates an outstanding sample");
+    app->PlaybackClockAnchorLow() = oldAnchor;
+    app->PlaybackPhysicsClock().step++;
+    Check(!sample.Matches(app), "a new physics step invalidates an outstanding sample");
+    app->PlaybackPhysicsClock().step = oldStep;
+    app->PlaybackActive() = 0;
+    Check(!sample.Matches(app), "stopping playback releases the held sample");
+    app->PlaybackActive() = oldActive;
+}
+
 void Run(MMDApp* app) {
+    CheckViewportPlaybackSample(app);
     CheckViewportVertexPreparation(app);
     CheckViewportIndexPreparation();
     CheckViewportBonePreparation(app);
@@ -344,6 +418,7 @@ void Run(MMDApp* app) {
     Check(!(body.getWorldTransform()==transform),"playback still advances the dynamic rigid body");
     app->PlaybackActive()=0;StopPlayback(app);world->removeRigidBody(&body);
     CheckFrameKeyRepeat(app);
+    CheckEarlyPlaybackWake(app);
     std::printf("METRICS paint=%llu scene=%llu effectBegin=%llu reset=%llu present=%llu\n",
         Count(ui_metrics::Paint),Count(ui_metrics::Scene),Count(ui_metrics::EffectBegin),Count(ui_metrics::Reset),Count(ui_metrics::Present));
     updates::Shutdown(app);available=false;

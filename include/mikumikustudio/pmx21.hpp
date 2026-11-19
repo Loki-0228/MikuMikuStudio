@@ -11,6 +11,11 @@ namespace fileio { class SequentialFileReader; }
 namespace plugins::resource_budget { class Collector; }
 namespace gpu { struct Vertex; }
 namespace pmx21 {
+struct GpuSoftVertex {
+    unsigned index;
+    bool replaceNormal;
+    float position[3], normal[3];
+};
 #if !MMD_ORIGINAL_PROFILE
 bool ReadSoftBodies(unsigned char* model, fileio::SequentialFileReader& reader,
                     std::int64_t fileLength, bool utf8);
@@ -27,6 +32,9 @@ std::size_t SoftBodyCount(const unsigned char* model);
 void SyncSoftBodies(unsigned char* model, bool reset);
 void RefreshVertexMorphs(unsigned char* model);
 void ApplyImpulses(unsigned char* model);
+void CaptureGpuSoftVertices(const unsigned char* model, std::vector<GpuSoftVertex>&);
+bool MatchesGpuSoftVertices(const unsigned char* model, const std::vector<GpuSoftVertex>&);
+void ApplyGpuSoftVertices(const std::vector<GpuSoftVertex>&, gpu::Vertex* vertices, std::size_t count);
 void WriteGpuSoftVertices(unsigned char* model, std::vector<gpu::Vertex>& vertices);
 void WriteSoftVertices(unsigned char* model, void* vertices, std::size_t stride,
                        mdl::EdgeVertex* edges, float edgeDistance);
@@ -40,6 +48,9 @@ inline bool HasSoftBodies(const unsigned char*) { return false; }
 inline std::size_t SoftBodyCount(const unsigned char*) { return 0; }
 inline void SyncSoftBodies(unsigned char*, bool) {}
 inline void ApplyImpulses(unsigned char*) {}
+inline void CaptureGpuSoftVertices(const unsigned char*, std::vector<GpuSoftVertex>& out) { out.clear(); }
+inline bool MatchesGpuSoftVertices(const unsigned char*, const std::vector<GpuSoftVertex>& vertices) { return vertices.empty(); }
+inline void ApplyGpuSoftVertices(const std::vector<GpuSoftVertex>&, gpu::Vertex*, std::size_t) {}
 inline void WriteGpuSoftVertices(unsigned char*, std::vector<gpu::Vertex>&) {}
 inline void WriteSoftVertices(unsigned char*, void*, std::size_t, mdl::EdgeVertex*, float) {}
 #endif

@@ -15,10 +15,12 @@
 #include <native_ui/update.hpp>
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 namespace mikumikustudio::updates {
 namespace {
 constexpr UINT kWake = WM_APP + 0x73;
+constexpr UINT kPlaybackViewportReady = WM_APP + 0x74;
 struct State {
     MMDApp* app = nullptr;
     HWND wake = nullptr;
@@ -26,6 +28,7 @@ struct State {
     uint64_t generation = 0, geometry = 1, nextTick = 0;
     uint64_t previousTick = 0;
     unsigned messageDepth = 0;
+    bool playbackViewportReady = false;
     bool draining = false, frame = false, posted = false, sizeMove = false, repaintOnly = false;
 } state;
 
@@ -72,6 +75,13 @@ void Wake() {
     if (!state.posted && state.wake) state.posted = PostMessageW(state.wake, kWake, 0, 0) != FALSE;
 }
 LRESULT CALLBACK WakeProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
+    if (message == kPlaybackViewportReady) {
+        if (hwnd == state.wake && wp == static_cast<WPARAM>(state.generation)) {
+            state.playbackViewportReady = true;
+            if (state.sizeMove) SafePoint(state.app);
+        }
+        return 0;
+    }
     if (message == kWake || message == WM_TIMER) {
         if (message == kWake) state.posted = false;
         // The outer pump handles ordinary wakes after processing queued input.
@@ -102,7 +112,7 @@ void Shutdown(MMDApp* app) {
     if (state.app != app || !app) return;
     state.app = nullptr; state.queue.Forget(1);
     HWND window = state.wake; state.wake = nullptr;
-    state.posted = state.sizeMove = false;
+    state.posted = state.sizeMove = state.playbackViewportReady = false;
     if (window) { KillTimer(window, 1); DestroyWindow(window); }
 }
 bool Running() { return state.frame || state.draining; }
@@ -117,6 +127,13 @@ void RequestViewport(MMDApp* app, bool geometryChanged) {
     if (geometryChanged) ++state.geometry;
     state.queue.Request({1, state.generation, state.geometry, state.nextTick, native_ui::RenderDirty | native_ui::PresentDirty});
     Wake();
+}
+ViewportWorkWake PlaybackViewportWake(MMDApp* app) noexcept {
+    return app && state.app == app ? ViewportWorkWake{state.wake, static_cast<WPARAM>(state.generation)}
+                                   : ViewportWorkWake{};
+}
+void ViewportWorkWake::Post() const noexcept {
+    if (window) PostMessageW(window, kPlaybackViewportReady, generation, 0);
 }
 void Exposed(MMDApp* app, HWND window, const RECT& damaged) {
     if (!app) return;
@@ -179,6 +196,10 @@ void SafePoint(MMDApp* app) {
     const auto now = Now();
     if (!available) { state.previousTick = now; return; }
     const bool tickDue = now >= state.nextTick;
+    const bool playbackReady = std::exchange(state.playbackViewportReady, false) &&
+        D3D12PlaybackSampleHeld(app);
+    if (playbackReady)
+        state.queue.Request({1, state.generation, state.geometry, now, native_ui::RenderDirty});
     const bool needsRetry = tickDue && D3D12ViewportNeedsRetry();
     const bool viewportContinuation = tickDue && (needsRetry || D3D12ViewportPassNeedsFrame()) &&
         D3D12NativeEligible(app);
@@ -188,7 +209,8 @@ void SafePoint(MMDApp* app) {
     }
     state.draining = true;
     struct Guard { ~Guard() { state.draining = false; } } guard;
-    state.queue.Drain(now, 1, [app, retrying = needsRetry && viewportContinuation](const native_ui::UpdateRequest& request) {
+    state.queue.Drain(now, 1, [app, finishingPlayback = playbackReady && !tickDue,
+                              retrying = needsRetry && viewportContinuation](const native_ui::UpdateRequest& request) {
         // A scene rendered after Present cannot be re-presented with DISCARD.
         // Exposure requests one replacement frame, without restarting the
         // legacy two-pass edit gate when the scene is otherwise stationary.
@@ -215,8 +237,12 @@ void SafePoint(MMDApp* app) {
         // Rebasing each tick on a coarse Windows timeout can alternate between
         // one and two timer quanta even when the frame itself is fast.
         const auto completed = Now();
-        const auto lateness = completed >= state.nextTick ? (completed - state.nextTick) % period : 0;
-        state.nextTick = completed + period - lateness;
+        // A worker completion finishes an already sampled frame. Keep the
+        // next evaluation deadline if it is still in the future.
+        if (!finishingPlayback || completed >= state.nextTick) {
+            const auto lateness = completed >= state.nextTick ? (completed - state.nextTick) % period : 0;
+            state.nextTick = completed + period - lateness;
+        }
         if (device_lost_wait::Pending(app) || (state.repaintOnly && app->frameRate.presentedFrames == presentedBefore))
             return native_ui::UpdateOutcome{native_ui::UpdateResult::Retry, 0, state.nextTick};
         return native_ui::UpdateOutcome{native_ui::UpdateResult::Done, request.flags};

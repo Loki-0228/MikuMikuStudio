@@ -14,6 +14,12 @@ void Shutdown(MMDApp*);
 void SafePoint(MMDApp*);
 DWORD WaitMilliseconds(MMDApp*);
 void RequestViewport(MMDApp*, bool geometryChanged = false);
+struct ViewportWorkWake {
+    HWND window = nullptr;
+    WPARAM generation = 0;
+    void Post() const noexcept;
+};
+ViewportWorkWake PlaybackViewportWake(MMDApp*) noexcept;
 void Exposed(MMDApp*, HWND, const RECT& damaged);
 void ObserveMessage(MMDApp*, UINT, WPARAM, LPARAM);
 bool Running();

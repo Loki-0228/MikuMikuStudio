@@ -19,6 +19,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstring>
 #include <limits>
 #include <memory>
 #include <string>
@@ -519,26 +520,75 @@ void ApplyImpulses(unsigned char* m) {
     }
 }
 
-void WriteGpuSoftVertices(unsigned char* m, std::vector<gpu::Vertex>& vertices) {
-    const auto found=states.find(m);
-    if(found==states.end()) return;
-    for(const auto& soft:found->second->soft) {
-        if(!soft.body || !soft.initialized) continue;
-        for(int i=0;i<soft.body->m_nodes.size();++i) {
-            const auto& node=soft.body->m_nodes[i];
-            if(!std::isfinite(node.m_x.x()) || !std::isfinite(node.m_x.y()) || !std::isfinite(node.m_x.z())) continue;
-            auto& v=vertices[soft.vertices[i]];
-            if(node.m_n.length2()>SIMD_EPSILON) {
-                v.type=5;
-                for(int c=0;c<3;++c){v.position[c]=node.m_x[c];v.normal[c]=node.m_n[c];}
-            } else {
-                // Rope nodes have no face normal. Retain their ordinary GPU
-                // normal skinning, replacing only the simulated position.
-                v.type|=0x100;
-                v.center[3]=node.m_x.x();v.r0[3]=node.m_x.y();v.r1[3]=node.m_x.z();
+namespace {
+template<class Visitor>
+bool VisitGpuSoftVertices(const unsigned char* model, Visitor&& visit) {
+    const auto found = states.find(model);
+    if (found == states.end()) return true;
+    for (const auto& soft : found->second->soft) {
+        if (!soft.body || !soft.initialized) continue;
+        for (int i = 0; i < soft.body->m_nodes.size(); ++i) {
+            const auto& node = soft.body->m_nodes[i];
+            if (!std::isfinite(node.m_x.x()) || !std::isfinite(node.m_x.y()) || !std::isfinite(node.m_x.z())) continue;
+            GpuSoftVertex vertex{};
+            vertex.index = soft.vertices[i];
+            vertex.replaceNormal = node.m_n.length2() > SIMD_EPSILON;
+            for (int c = 0; c < 3; ++c) {
+                vertex.position[c] = node.m_x[c];
+                if (vertex.replaceNormal) vertex.normal[c] = node.m_n[c];
             }
+            if (!visit(vertex)) return false;
         }
     }
+    return true;
+}
+
+void ApplyGpuSoftVertex(const GpuSoftVertex& source, gpu::Vertex* vertices, std::size_t count) {
+    if (source.index >= count) return;
+    auto& vertex = vertices[source.index];
+    if (source.replaceNormal) {
+        vertex.type = 5;
+        std::copy_n(source.position, 3, vertex.position);
+        std::copy_n(source.normal, 3, vertex.normal);
+    } else {
+        // Rope nodes have no face normal. Retain their ordinary GPU
+        // normal skinning, replacing only the simulated position.
+        vertex.type |= 0x100;
+        vertex.center[3] = source.position[0];
+        vertex.r0[3] = source.position[1];
+        vertex.r1[3] = source.position[2];
+    }
+}
+}
+
+void CaptureGpuSoftVertices(const unsigned char* model, std::vector<GpuSoftVertex>& out) {
+    out.clear();
+    VisitGpuSoftVertices(model, [&](const GpuSoftVertex& vertex) {
+        out.push_back(vertex);
+        return true;
+    });
+}
+
+bool MatchesGpuSoftVertices(const unsigned char* model, const std::vector<GpuSoftVertex>& vertices) {
+    std::size_t next = 0;
+    return VisitGpuSoftVertices(model, [&](const GpuSoftVertex& current) {
+        if (next == vertices.size()) return false;
+        const auto& saved = vertices[next++];
+        return current.index == saved.index && current.replaceNormal == saved.replaceNormal &&
+            std::memcmp(current.position, saved.position, sizeof(current.position)) == 0 &&
+            std::memcmp(current.normal, saved.normal, sizeof(current.normal)) == 0;
+    }) && next == vertices.size();
+}
+
+void ApplyGpuSoftVertices(const std::vector<GpuSoftVertex>& source, gpu::Vertex* vertices, std::size_t count) {
+    for (const auto& vertex : source) ApplyGpuSoftVertex(vertex, vertices, count);
+}
+
+void WriteGpuSoftVertices(unsigned char* model, std::vector<gpu::Vertex>& vertices) {
+    VisitGpuSoftVertices(model, [&](const GpuSoftVertex& vertex) {
+        ApplyGpuSoftVertex(vertex, vertices.data(), vertices.size());
+        return true;
+    });
 }
 
 void WriteSoftVertices(unsigned char* m, void* vertices, std::size_t stride, mdl::EdgeVertex* edges, float distance) {

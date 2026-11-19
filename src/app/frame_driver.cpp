@@ -924,7 +924,9 @@ void FrameDriver(MMDApp* app) {
     // ---- 5. dynamic overlay producer + D3D scene envelope ---------------
     if (device_lost_wait::Pending(app)) return;
     const bool advancePlaybackBeforeRender = s.PlaybackActive() && !s.FrameStepPlayback() && !selActive;
-    if (advancePlaybackBeforeRender) {
+    // Input above still runs on every tick. Retry an outstanding native
+    // sample without replacing its morph weights or stepping physics twice.
+    if (advancePlaybackBeforeRender && !D3D12PlaybackSampleHeld(app)) {
         PlaybackCatchup(app, selActive);
         if (device_lost_wait::Pending(app)) return;
         if (s.PlaybackActive()) {

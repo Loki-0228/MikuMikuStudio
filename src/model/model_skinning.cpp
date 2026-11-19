@@ -1149,6 +1149,7 @@ struct GpuVertexSnapshot::Impl {
     unsigned additionalUv;
     bool isPmx;
     FrozenVertexMorphs morphs;
+    std::vector<pmx21::GpuSoftVertex> softVertices;
     std::vector<mdl::PmdVertex> pmd, posedPmd;
     std::vector<mdl::PmxVertex> pmx, posedPmx;
 };
@@ -1170,6 +1171,7 @@ std::unique_ptr<GpuVertexSnapshot> GpuVertexSnapshot::Capture(const unsigned cha
     data->additionalUv = m.pmxAdditionalUvCount;
     data->isPmx = pmx;
     if (!data->morphs.Capture(LiveVertexMorphs(m, pmx), pmx)) return {};
+    if (pmx) pmx21::CaptureGpuSoftVertices(model, data->softVertices);
     if (pmx) CopyVertexRecords(data->pmx, m.pmxVertices, m.vertexCount);
     else CopyVertexRecords(data->pmd, m.rawVertices, m.vertexCount);
     return std::unique_ptr<GpuVertexSnapshot>(new GpuVertexSnapshot(std::move(data)));
@@ -1200,6 +1202,7 @@ bool GpuVertexSnapshot::Build(std::vector<gpu::Vertex>& out, unsigned boneBase, 
     const auto* pmx = !data.isPmx ? nullptr : (data.posedPmx.empty() ? data.pmx.data() : data.posedPmx.data());
     if (!PackGpuVertices(data.vertices, data.materials, data.additionalUv, pmd, pmx, vertex, &stopping))
         return false;
+    pmx21::ApplyGpuSoftVertices(data.softVertices, vertex, data.vertices);
     for (unsigned i = 0; i < data.vertices; ++i) {
         if (i % 4096 == 0 && stopping.load(std::memory_order_relaxed)) return false;
         RebaseGpuVertex(vertex[i], data.bones, boneBase, materialBase);
@@ -1218,7 +1221,8 @@ bool GpuVertexSnapshot::Matches(const unsigned char* model) const {
     const bool verticesMatch = data.isPmx
         ? m.pmxVertices && std::memcmp(data.pmx.data(), m.pmxVertices, sizeof(mdl::PmxVertex) * size_t(data.vertices)) == 0
         : m.rawVertices && std::memcmp(data.pmd.data(), m.rawVertices, sizeof(mdl::PmdVertex) * size_t(data.vertices)) == 0;
-    return verticesMatch && data.morphs.Matches(LiveVertexMorphs(m, data.isPmx), data.isPmx);
+    return verticesMatch && data.morphs.Matches(LiveVertexMorphs(m, data.isPmx), data.isPmx) &&
+        (!data.isPmx || pmx21::MatchesGpuSoftVertices(model, data.softVertices));
 }
 
 void GpuVertexSnapshot::Publish(unsigned char* model) const {

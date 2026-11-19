@@ -8,6 +8,7 @@
 #include "mikumikustudio/d3d12_native.hpp"
 #include "mikumikustudio/effect_api.hpp"
 #include "mikumikustudio/frame_presentation.hpp"
+#include "mikumikustudio/update_coordinator.hpp"
 #include "mikumikustudio/viewport_presentation_windows.hpp"
 #include "mikumikustudio/gpu_model.hpp"
 #include "mikumikustudio/pmx21.hpp"
@@ -49,6 +50,7 @@
 #include "d3d12_viewport_bones.hpp"
 #include "d3d12_viewport_indices.hpp"
 #include "d3d12_viewport_vertices.hpp"
+#include "d3d12_viewport_playback.hpp"
 #include "model_toon.hpp"
 #include "mikumikustudio/adaptive_shadow.hpp"
 #include "mikumikustudio/antialias.hpp"
@@ -174,6 +176,7 @@ struct Native {
     ViewportBonePreparation bonePreparation{preparationWorker};
     ViewportIndexPreparation indexPreparation{preparationWorker};
     ViewportVertexPreparation vertexPreparation{preparationWorker};
+    ViewportPlaybackSample pendingPlaybackSample;
     bool lastSorted=false;
     gpu::Ticket lastTicket{};
     std::array<float,4> lastDepth{};
@@ -744,22 +747,31 @@ struct Native {
         return D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
     }
     bool Render(MMDApp* app,const float world[16],bool nonblocking) {
+        const bool prepareOnWorker = nonblocking && !LegacyMmeLoaded();
+        const bool holdPlayback = prepareOnWorker && ViewportPlaybackSample::CanHold(*app);
+        const auto wake = holdPlayback ? updates::PlaybackViewportWake(app) : updates::ViewportWorkWake{};
+        preparationWorker.SetCompletion(wake.window ? std::function<void()>([wake] { wake.Post(); }) : nullptr);
+        const bool paused = !app->PlaybackActive();
         const ViewportBonePreparation::Pose* preparedBones = nullptr;
-        const bool bonesReady = !nonblocking || app->PlaybackActive() || app->NativePhysicsMode() == 3 ||
-            app->state.depthDeviceEnabled || LegacyMmeLoaded() || bonePreparation.Poll(*app, preparedBones);
+        const bool asyncBones = prepareOnWorker && !app->state.depthDeviceEnabled &&
+            (holdPlayback || (paused && app->NativePhysicsMode() != 3));
+        const bool bonesReady = !asyncBones || bonePreparation.Poll(*app, preparedBones);
         Resize(app);
         const auto indexSources = ModelIndexSources(*app);
         const ViewportIndexPreparation::Topology* topology = nullptr;
         const bool indicesReady = !nonblocking || indexPreparation.Poll(indexSources, topology);
-        if (!bonesReady || !indicesReady) return false;
         auto scene = DescribeGeometry(app);
         const bool rebuildGeometry = scene.simulated || scene.stamp != geometryStamp || !geometryRevision;
         bool preparedVertices = false;
-        if (nonblocking && rebuildGeometry && !scene.simulated && !app->PlaybackActive() && !LegacyMmeLoaded()) {
-            if (!vertexPreparation.Poll(*app, indexSources, scene.stamp, preparedVertices)) return false;
-        } else {
+        bool verticesReady = true;
+        if (prepareOnWorker && rebuildGeometry && (holdPlayback || (paused && !scene.simulated)))
+            verticesReady = vertexPreparation.Poll(*app, indexSources, scene.stamp, preparedVertices);
+        else
             vertexPreparation.DiscardCompleted();
-        }
+        const bool ready = bonesReady && indicesReady && verticesReady;
+        pendingPlaybackSample = holdPlayback && !ready ? ViewportPlaybackSample::Capture(*app)
+                                                       : ViewportPlaybackSample{};
+        if (!ready) return false;
         unsigned slot=swap->GetCurrentBackBufferIndex();auto& f=frames[slot];Wait(f.done);f.uploads.clear();
         f.ClearRetained();
         Check12(f.allocator->Reset(),"native allocator reset");Check12(f.list->Reset(f.allocator.Get(),nullptr),"native list reset");
@@ -1096,6 +1108,9 @@ bool D3D12ViewportPassNeedsFrame() {
 bool D3D12ViewportNeedsRetry() {
     return native && native->previewRetry;
 }
+bool D3D12PlaybackSampleHeld(MMDApp* app) {
+    return native && native->pendingPlaybackSample.Matches(app) && D3D12NativeEligible(app);
+}
 bool DeferBusyD3D12Viewport() {
     if (!native || native->captureEnabled || !native->sequence) return false;
     // UINT64_MAX signals device removal. Let the normal render/error path
@@ -1144,6 +1159,7 @@ bool RenderD3D12Native(MMDApp*,const float[16]) {return false;}
 D3D12ViewportResult RenderD3D12Viewport(MMDApp*, const float[16], bool) { return D3D12ViewportResult::Unavailable; }
 bool DeferBusyD3D12Viewport() { return false; }
 bool D3D12ViewportNeedsRetry() { return false; }
+bool D3D12PlaybackSampleHeld(MMDApp*) { return false; }
 bool D3D12NativeEligible(MMDApp*) {return false;}
 bool D3D12NativeNeedsFrame() {return false;}
 bool D3D12ViewportPassNeedsFrame() {return false;}
