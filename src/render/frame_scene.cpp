@@ -614,6 +614,20 @@ void RenderFrameScene(MMDApp* app) {
         }
     }
     ShutdownD3D12Native();
+    if (!build_profile::original && !app->RecordingWindow() && !app->FullscreenMode()) {
+        // Legacy callbacks and the host draw against the same editor scene
+        // rectangle. Private targets may install their own viewport below.
+        const auto& rect = app->ViewportRect();
+        if (rect.left < 0 || rect.top < 0 || IsRectEmpty(&rect)) return;
+        D3DVIEWPORT9 current{};
+        const D3DVIEWPORT9 viewport{DWORD(rect.left), DWORD(rect.top), DWORD(rect.right - rect.left),
+            DWORD(rect.bottom - rect.top), 0.f, 1.f};
+        if (FAILED(device->GetViewport(&current)) || current.X != viewport.X || current.Y != viewport.Y ||
+            current.Width != viewport.Width || current.Height != viewport.Height ||
+            current.MinZ != viewport.MinZ || current.MaxZ != viewport.MaxZ) {
+            if (FAILED(device->SetViewport(&viewport))) return;
+        }
+    }
     // Reset releases the legacy recording target. Establish the scene target
     // before the shadow pass captures it, rather than rebinding at its tail.
     if (!transparent && app->RecordingWindow() && sub->multisampleAvailable == 0 &&

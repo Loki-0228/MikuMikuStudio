@@ -1,4 +1,6 @@
 #include "mikumikustudio/legacy_mmd_plugin.hpp"
+#include "mikumikustudio/legacy_viewport_present.hpp"
+#include "mikumikustudio/legacy_mme.hpp"
 #include "mikumikustudio/legacy_effect_callbacks.hpp"
 #include "mikumikustudio/local_data_path.hpp"
 #include "mikumikustudio/antialias.hpp"
@@ -1030,6 +1032,20 @@ namespace {
 thread_local unsigned deviceBodyDepth = 0;
 thread_local unsigned deviceCallbackDepth = 0;
 
+struct EditorPresentScope {
+    struct Target {
+        IDirect3DDevice9* device;
+        HWND window;
+        const RECT* rectangle;
+    };
+    inline static thread_local const Target* active = nullptr;
+    Target target;
+    const Target* previous;
+    EditorPresentScope(IDirect3DDevice9* device, HWND window, const RECT& rectangle)
+        : target{device, window, &rectangle}, previous(active) { active = &target; }
+    ~EditorPresentScope() { active = previous; }
+};
+
 template<class Callback>
 void DeviceCallbacks(Host& current, unsigned slot, unsigned minimumAbi, bool onlyEffekseer,
         bool excludeEffekseer, Callback callback) noexcept {
@@ -1133,6 +1149,27 @@ HRESULT Clear(IDirect3DDevice9* device, DWORD count, const D3DRECT* rectangles,
 HRESULT Present(IDirect3DDevice9* device, const RECT* source, const RECT* destination,
         HWND window, const RGNDATA* dirty) noexcept {
     return device_dispatch::Present(device, source, destination, window, dirty);
+}
+HRESULT PresentEditorViewport(IDirect3DDevice9* device, const RECT& viewport, HWND window) noexcept {
+    if (!device || !window || IsRectEmpty(&viewport)) return D3DERR_INVALIDCALL;
+    using namespace device_dispatch;
+    return InvokeBody<17>(&IDirect3DDevice9::Present,
+        [](IDirect3DDevice9* target, Invocation* frame) noexcept { Dispatch(target, *frame); },
+        [&] {
+            if (!LegacyMmeLoaded() && !LegacyMmeHackLoaded())
+                return TryPresentD3D9Viewport(device, &viewport, &viewport, window, nullptr);
+            // Preserve the Present entry point for older MME hooks. The
+            // bundled bridge can opt in using the narrowly scoped host query.
+            const EditorPresentScope scope(device, window, viewport);
+            return device->Present(&viewport, &viewport, window, nullptr);
+        }, device, &viewport, &viewport, window, nullptr);
+}
+
+extern "C" __declspec(dllexport) BOOL __cdecl MMSLegacyEditorViewportPresentV1(
+        IDirect3DDevice9* device, HWND window, const RECT* source, const RECT* destination) noexcept {
+    const auto* target = EditorPresentScope::active;
+    return target && target->device == device && target->window == window &&
+        target->rectangle == source && target->rectangle == destination;
 }
 HRESULT DrawIndexedPrimitive(IDirect3DDevice9* device, D3DPRIMITIVETYPE type, INT base,
         UINT minimum, UINT vertices, UINT start, UINT count) noexcept {

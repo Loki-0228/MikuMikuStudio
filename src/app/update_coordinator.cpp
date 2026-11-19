@@ -28,7 +28,7 @@ struct State {
     uint64_t generation = 0, geometry = 1, nextTick = 0;
     uint64_t previousTick = 0;
     unsigned messageDepth = 0;
-    bool playbackViewportReady = false;
+    bool playbackViewportReady = false, legacyViewportRetry = false;
     bool draining = false, frame = false, posted = false, sizeMove = false, repaintOnly = false;
 } state;
 
@@ -112,7 +112,7 @@ void Shutdown(MMDApp* app) {
     if (state.app != app || !app) return;
     state.app = nullptr; state.queue.Forget(1);
     HWND window = state.wake; state.wake = nullptr;
-    state.posted = state.sizeMove = state.playbackViewportReady = false;
+    state.posted = state.sizeMove = state.playbackViewportReady = state.legacyViewportRetry = false;
     if (window) { KillTimer(window, 1); DestroyWindow(window); }
 }
 bool Running() { return state.frame || state.draining; }
@@ -127,6 +127,9 @@ void RequestViewport(MMDApp* app, bool geometryChanged) {
     if (geometryChanged) ++state.geometry;
     state.queue.Request({1, state.generation, state.geometry, state.nextTick, native_ui::RenderDirty | native_ui::PresentDirty});
     Wake();
+}
+void RetryLegacyViewport(MMDApp* app) noexcept {
+    if (app && state.app == app) state.legacyViewportRetry = true;
 }
 ViewportWorkWake PlaybackViewportWake(MMDApp* app) noexcept {
     return app && state.app == app ? ViewportWorkWake{state.wake, static_cast<WPARAM>(state.generation)}
@@ -200,9 +203,11 @@ void SafePoint(MMDApp* app) {
         D3D12PlaybackSampleHeld(app);
     if (playbackReady)
         state.queue.Request({1, state.generation, state.geometry, now, native_ui::RenderDirty});
-    const bool needsRetry = tickDue && D3D12ViewportNeedsRetry();
-    const bool viewportContinuation = tickDue && (needsRetry || D3D12ViewportPassNeedsFrame()) &&
+    const bool legacyRetry = tickDue && std::exchange(state.legacyViewportRetry, false);
+    const bool nativeRetry = tickDue && D3D12ViewportNeedsRetry();
+    const bool nativeContinuation = tickDue && (nativeRetry || D3D12ViewportPassNeedsFrame()) &&
         D3D12NativeEligible(app);
+    const bool viewportContinuation = legacyRetry || nativeContinuation;
     if (tickDue) {
         const uint32_t flags = native_ui::EvaluateDirty | (viewportContinuation ? native_ui::RenderDirty : 0u);
         state.queue.Request({1, state.generation, state.geometry, now, flags});
@@ -210,7 +215,7 @@ void SafePoint(MMDApp* app) {
     state.draining = true;
     struct Guard { ~Guard() { state.draining = false; } } guard;
     state.queue.Drain(now, 1, [app, finishingPlayback = playbackReady && !tickDue,
-                              retrying = needsRetry && viewportContinuation](const native_ui::UpdateRequest& request) {
+                              retrying = legacyRetry || (nativeRetry && nativeContinuation)](const native_ui::UpdateRequest& request) {
         // A scene rendered after Present cannot be re-presented with DISCARD.
         // Exposure requests one replacement frame, without restarting the
         // legacy two-pass edit gate when the scene is otherwise stationary.

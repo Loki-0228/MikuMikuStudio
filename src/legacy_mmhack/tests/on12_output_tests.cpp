@@ -63,10 +63,19 @@ int main() {
       check(device->CreateOffscreenPlainSurface(size, size, D3DFMT_A8R8G8B8,
           D3DPOOL_SYSTEMMEM, &readback, nullptr), "Create readback");
       auto output = CreateOn12Output();
+      output->SetInteractive(generation == 1);
       for (unsigned frame = 0; frame != 12; ++frame) {
         const DWORD color = frame % 2 ? 0xff126ac9 : 0xffd94621;
         check(device->ColorFill(surface.Get(), nullptr, color), "D3D9 update after native use");
-        check(output->Present(device.Get(), surface.Get(), child.value), "DXGI presentation");
+        const auto result = output->Present(device.Get(), surface.Get(), child.value);
+        if (generation != 1 || result != D3DERR_WASSTILLDRAWING) check(result, "DXGI presentation");
+        HRESULT prepared;
+        const auto deadline = GetTickCount64() + 5000;
+        do {
+          prepared = output->PrepareForCopy();
+          if (prepared == D3DERR_WASSTILLDRAWING) Sleep(1);
+        } while (prepared == D3DERR_WASSTILLDRAWING && GetTickCount64() < deadline);
+        check(prepared, "Return the completed On12 viewport lease");
         check(device->GetRenderTargetData(surface.Get(), readback.Get()), "D3D9 read after native return");
         D3DLOCKED_RECT pixels{};
         check(readback->LockRect(&pixels, nullptr, D3DLOCK_READONLY), "Read pixels");

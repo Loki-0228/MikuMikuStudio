@@ -557,7 +557,10 @@ PresentResult PresentScene(MMDApp* app) {
                 hr = legacy_mmd_plugin::Present(device, &r, nullptr, preview, nullptr);
             } else {
                 const HWND window = s.FloatingWindow() ? s.FloatingWindow() : static_cast<HWND>(s.Hwnd());
-                hr = legacy_mmd_plugin::Present(device, &presentation, &presentation, window, nullptr);
+                hr = build_profile::original || !updates::Running()
+                    ? legacy_mmd_plugin::Present(device, &presentation, &presentation, window, nullptr)
+                    : legacy_mmd_plugin::PresentEditorViewport(device, presentation, window);
+                if (hr == D3DERR_WASSTILLDRAWING) updates::RetryLegacyViewport(app);
             }
             frame_rate::Presented(app, SUCCEEDED(hr));
             if (SUCCEEDED(hr)) {

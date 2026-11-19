@@ -22,12 +22,31 @@ class Output final : public On12Output {
   std::array<Frame, 2> frames_;
   UINT64 serial_ = 0;
   HANDLE event_ = nullptr;
+  struct Lease {
+    ComPtr<IDirect3DDevice9On12> interop;
+    ComPtr<IDirect3DSurface9> surface;
+    ComPtr<ID3D12Resource> resource;
+    UINT64 until = 0;
+  } lease_;
 
-  HRESULT Wait(UINT64 value) {
-    if (!value || fence_->GetCompletedValue() >= value) return S_OK;
+  HRESULT Wait(UINT64 value, bool nonblocking = false) {
+    if (!value) return S_OK;
+    const auto completed = fence_->GetCompletedValue();
+    if (completed == UINT64_MAX) return DXGI_ERROR_DEVICE_REMOVED;
+    if (completed >= value) return S_OK;
+    if (nonblocking) return D3DERR_WASSTILLDRAWING;
     const auto hr = fence_->SetEventOnCompletion(value, event_);
     if (FAILED(hr)) return hr;
-    return WaitForSingleObject(event_, INFINITE) == WAIT_OBJECT_0 ? S_OK : E_FAIL;
+    if (WaitForSingleObject(event_, INFINITE) != WAIT_OBJECT_0) return E_FAIL;
+    return fence_->GetCompletedValue() == UINT64_MAX ? DXGI_ERROR_DEVICE_REMOVED : S_OK;
+  }
+  HRESULT ReturnSurface() {
+    if (!lease_.surface) return S_OK;
+    ID3D12Fence* fences[] = {fence_.Get()};
+    const auto result = lease_.interop->ReturnUnderlyingResource(lease_.surface.Get(), lease_.until ? 1 : 0,
+        lease_.until ? &lease_.until : nullptr, lease_.until ? fences : nullptr);
+    if (SUCCEEDED(result)) lease_ = {};
+    return result;
   }
   HRESULT InitializeSwap(ID3D12Resource* source, HWND window) {
     // Resolve DXGI only for On12; ordinary DX9 keeps its older OS requirements.
@@ -73,16 +92,30 @@ public:
   ~Output() override {
     if (queue_ && fence_ && event_) {
       const auto value = ++serial_;
-      if (SUCCEEDED(queue_->Signal(fence_.Get(), value))) Wait(value);
+      if (SUCCEEDED(queue_->Signal(fence_.Get(), value))) {
+        if (SUCCEEDED(Wait(value)) || fence_->GetCompletedValue() == UINT64_MAX) ReturnSurface();
+      } else if (fence_->GetCompletedValue() == UINT64_MAX) {
+        ReturnSurface();
+      }
     }
     if (event_) CloseHandle(event_);
   }
+  HRESULT PrepareForCopy() override {
+    if (!lease_.surface) return S_OK;
+    if (!lease_.until) return D3DERR_DEVICELOST;
+    const auto result = Wait(lease_.until, Interactive());
+    if (result == DXGI_ERROR_DEVICE_REMOVED) return D3DERR_DEVICELOST;
+    if (FAILED(result)) return result;
+    return ReturnSurface();
+  }
   HRESULT Present(IDirect3DDevice9* device, IDirect3DSurface9* surface, HWND window) override {
     const auto hr = Publish(device, surface, window);
+    if (hr == DXGI_ERROR_WAS_STILL_DRAWING) return D3DERR_WASSTILLDRAWING;
     return hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET ? D3DERR_DEVICELOST : hr;
   }
 private:
   HRESULT Publish(IDirect3DDevice9* device, IDirect3DSurface9* surface, HWND window) {
+    if (lease_.surface) return D3DERR_WASSTILLDRAWING;
     ComPtr<IDirect3DDevice9On12> interop;
     auto hr = device->QueryInterface(IID_PPV_ARGS(&interop));
     if (FAILED(hr)) return hr;
@@ -98,15 +131,16 @@ private:
     ComPtr<ID3D12Resource> source;
     hr = interop->UnwrapUnderlyingResource(surface, queue_.Get(), IID_PPV_ARGS(&source));
     if (FAILED(hr)) return hr;
-    // Every successful unwrap must be returned, including initialization failures.
-    UINT64 submitted = 0;
+    // Keep the checked-out surface while the native queue still reads it.
+    lease_ = {interop, surface, source, 0};
+    bool submitted = false;
     auto copy = [&]() -> HRESULT {
       if (!swap_) {
         const auto initialized = InitializeSwap(source.Get(), window);
         if (FAILED(initialized)) return initialized;
       }
       auto& frame = frames_[swap_->GetCurrentBackBufferIndex()];
-      auto result = Wait(frame.finished);
+      auto result = Wait(frame.finished, Interactive());
       if (FAILED(result)) return result;
       result = frame.allocator->Reset();
       if (FAILED(result)) return result;
@@ -127,23 +161,27 @@ private:
       if (FAILED(result)) return result;
       ID3D12CommandList* commands[] = {frame.commands.Get()};
       queue_->ExecuteCommandLists(1, commands);
+      submitted = true;
       const auto value = ++serial_;
       result = queue_->Signal(fence_.Get(), value);
       if (FAILED(result)) return result;
-      submitted = value; frame.finished = value;
+      lease_.until = frame.finished = value;
       return S_OK;
     };
     hr = copy();
-    // Some system On12 versions schedule their next transition before applying
-    // ReturnUnderlyingResource's deferred wait. Finish our read before returning
-    // the surface so the next D3D9 write cannot race the native copy queue.
-    if (SUCCEEDED(hr) && submitted) hr = Wait(submitted);
-    ID3D12Fence* fences[] = {fence_.Get()};
-    const auto returned = interop->ReturnUnderlyingResource(surface, submitted ? 1 : 0,
-        submitted ? &submitted : nullptr, submitted ? fences : nullptr);
+    if (!submitted) {
+      const auto returned = ReturnSurface();
+      return FAILED(hr) ? hr : returned;
+    }
     if (FAILED(hr)) return hr;
-    if (FAILED(returned)) return returned;
-    return swap_->Present(0, 0);
+    // A DX9 transition can start too early on some On12 versions if the
+    // resource is returned with an incomplete fence. Keep the lease until
+    // the next viewport copy, or drain it now for synchronous callers.
+    if (!Interactive()) {
+      hr = PrepareForCopy();
+      if (FAILED(hr)) return hr;
+    }
+    return swap_->Present(0, Interactive() ? DXGI_PRESENT_DO_NOT_WAIT : 0);
   }
 };
 }

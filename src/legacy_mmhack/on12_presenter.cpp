@@ -1,5 +1,6 @@
 #include "on12_presenter.hpp"
 #include "../../include/mikumikustudio/viewport_presentation_windows.hpp"
+#include "../../include/mikumikustudio/legacy_viewport_present.hpp"
 #include <d3d9on12.h>
 #include <wrl/client.h>
 
@@ -40,14 +41,16 @@ void On12Presenter::Reset() noexcept {
   destination_ = {};
 }
 HRESULT On12Presenter::Present(IDirect3DDevice9* device, const RECT* source,
-                              const RECT* destination, HWND window, const RGNDATA* dirty) {
+                              const RECT* destination, HWND window, const RGNDATA* dirty, bool interactive) {
   // Borderless fullscreen uses the same windowed device with null rectangles.
   if (!checked_) {
     ComPtr<IDirect3DDevice9On12> interop;
     on12_ = SUCCEEDED(device->QueryInterface(IID_PPV_ARGS(&interop))) && interop;
     checked_ = true;
   }
-  if (!on12_) return device->Present(source, destination, window, dirty);
+  if (!on12_) return interactive
+      ? mikumikustudio::TryPresentD3D9Viewport(device, source, destination, window, dirty)
+      : device->Present(source, destination, window, dirty);
 
   ComPtr<IDirect3DSwapChain9> implicit;
   HRESULT result = device->GetSwapChain(0, &implicit);
@@ -102,6 +105,12 @@ HRESULT On12Presenter::Present(IDirect3DDevice9* device, const RECT* source,
     format_ = description.Format; window_ = target; samples_ = description.MultiSampleType;
     outputWidth_ = outputWidth; outputHeight_ = outputHeight;
   }
+  output_->SetInteractive(interactive);
+  result = output_->PrepareForCopy();
+  if (FAILED(result)) {
+    if (result != D3DERR_WASSTILLDRAWING) Reset();
+    return result;
+  }
   // MSAA resolves must cover the full, equally sized surface. Crop/scale only
   // after resolving; the child then presents its entire buffer through DXGI.
   IDirect3DSurface9* pixels = back.Get();
@@ -121,7 +130,7 @@ HRESULT On12Presenter::Present(IDirect3DDevice9* device, const RECT* source,
     destination_ = output;
   }
   result = output_->Present(device, cropped_, child_);
-  if (FAILED(result)) Reset();
+  if (FAILED(result) && result != D3DERR_WASSTILLDRAWING) Reset();
   return result;
 }
 }

@@ -14,6 +14,7 @@ void Shutdown(MMDApp*);
 void SafePoint(MMDApp*);
 DWORD WaitMilliseconds(MMDApp*);
 void RequestViewport(MMDApp*, bool geometryChanged = false);
+void RetryLegacyViewport(MMDApp*) noexcept;
 struct ViewportWorkWake {
     HWND window = nullptr;
     WPARAM generation = 0;

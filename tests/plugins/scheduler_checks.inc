@@ -62,6 +62,46 @@ void CheckFrameKeyRepeat(MMDApp* app) {
     std::puts("PASS timeline arrow hold and release through the production coordinator");
 }
 
+using D3D9SwapPresent = HRESULT (WINAPI*)(IDirect3DSwapChain9*, const RECT*, const RECT*, HWND, const RGNDATA*, DWORD);
+D3D9SwapPresent realD3D9Present = nullptr;
+unsigned busyD3D9Presents = 0;
+bool legacyViewportBusy = false;
+HRESULT WINAPI BusyLegacyViewport(IDirect3DSwapChain9* swap, const RECT* source, const RECT* destination,
+                                    HWND window, const RGNDATA* dirty, DWORD flags) {
+    if (legacyViewportBusy && (flags & D3DPRESENT_DONOTWAIT)) {
+        ++busyD3D9Presents;
+        return D3DERR_WASSTILLDRAWING;
+    }
+    return realD3D9Present(swap, source, destination, window, dirty, flags);
+}
+
+void CheckLegacyViewportBackpressure(MMDApp* app, const RECT& ui) {
+    IDirect3DSwapChain9* swap = nullptr;
+    Check(SUCCEEDED(app->Renderer()->device->GetSwapChain(0, &swap)) && swap,
+          "get the production DX9 viewport swap chain");
+    const auto target = reinterpret_cast<D3D9SwapPresent>((*reinterpret_cast<void***>(swap))[3]);
+    Hook(target, &BusyLegacyViewport, &realD3D9Present);
+    const auto before = app->frameRate.presentedFrames;
+    legacyViewportBusy = true;
+    updates::RequestViewport(app);
+    const auto startDeadline = GetTickCount64() + 1500;
+    while (!busyD3D9Presents && GetTickCount64() < startDeadline) Tick(app);
+    Check(busyD3D9Presents != 0 && app->frameRate.presentedFrames == before,
+          "the interactive DX9 viewport defers a busy presentation without counting a frame");
+    app->state.scrollCbSize = 0;
+    Paint(app, ui);
+    Check(app->state.scrollCbSize == sizeof(SCROLLINFO), "editor paints while DX9 is busy");
+    CheckFrameKeyRepeat(app);
+    Check(app->frameRate.presentedFrames == before, "timeline key repeat never waits for a busy DX9 present");
+    legacyViewportBusy = false;
+    Check(MH_DisableHook(reinterpret_cast<void*>(target)) == MH_OK &&
+          MH_RemoveHook(reinterpret_cast<void*>(target)) == MH_OK, "restore the DX9 swap chain method");
+    swap->Release();
+    const auto deadline = GetTickCount64() + 1500;
+    while (app->frameRate.presentedFrames == before && GetTickCount64() < deadline) Tick(app);
+    Check(app->frameRate.presentedFrames > before, "busy DX9 viewport retries after the driver is ready");
+}
+
 void CheckViewportBonePreparation(MMDApp* app) {
     using Preparation = ViewportBonePreparation;
     ViewportPreparationWorker worker;
@@ -418,6 +458,7 @@ void Run(MMDApp* app) {
     Check(!(body.getWorldTransform()==transform),"playback still advances the dynamic rigid body");
     app->PlaybackActive()=0;StopPlayback(app);world->removeRigidBody(&body);
     CheckFrameKeyRepeat(app);
+    CheckLegacyViewportBackpressure(app, ui);
     CheckEarlyPlaybackWake(app);
     std::printf("METRICS paint=%llu scene=%llu effectBegin=%llu reset=%llu present=%llu\n",
         Count(ui_metrics::Paint),Count(ui_metrics::Scene),Count(ui_metrics::EffectBegin),Count(ui_metrics::Reset),Count(ui_metrics::Present));

@@ -41,6 +41,7 @@ struct SwapChain final : IDirect3DSwapChain9 {
   HWND lastWindow=nullptr;
   const RGNDATA* lastDirty=nullptr;
   HRESULT result=S_OK;
+  bool expectInteractive = false;
   HRESULT STDMETHODCALLTYPE QueryInterface(REFIID,void**) override { return E_NOINTERFACE; }
   ULONG STDMETHODCALLTYPE AddRef() override { return ++refs; }
   ULONG STDMETHODCALLTYPE Release() override {
@@ -49,8 +50,13 @@ struct SwapChain final : IDirect3DSwapChain9 {
     return refs;
   }
   HRESULT STDMETHODCALLTYPE Present(const RECT* source,const RECT* destination,HWND window,const RGNDATA* dirty,DWORD flags) override {
-    require(!source && !destination && !window && !dirty,"Child viewport must present its whole buffer");
-    require(flags==0,"Unexpected swapchain flags");
+    if (expectInteractive) {
+      require(source && destination && window == params.hDeviceWindow && !dirty &&
+          flags == D3DPRESENT_DONOTWAIT, "Interactive DX9 must present the requested editor rectangle");
+    } else {
+      require(!source && !destination && !window && !dirty,"Child viewport must present its whole buffer");
+      require(flags==0,"Unexpected swapchain flags");
+    }
     ++presents;sourceNull=!source;destinationNull=!destination;
     if(source)lastSource=*source;if(destination)lastDestination=*destination;
     lastWindow=window;lastDirty=dirty;return result;
@@ -75,7 +81,7 @@ struct Device final : test::DeviceProbeBase {
   }
   ULONG refs=1;
   HWND focus;
-  bool on12=true;
+  bool on12=true, interactiveOutput=false;
   unsigned creates=0,originalPresents=0,resolves=0,crops=0,resets=0,ends=0;
   HRESULT createResult=S_OK,resolveResult=S_OK,presentResult=S_OK,resetResult=S_OK;
   SwapChain implicit,copy;
@@ -138,6 +144,7 @@ struct Device final : test::DeviceProbeBase {
 struct Output final : On12Output {
   HRESULT Present(IDirect3DDevice9* base, IDirect3DSurface9* surface, HWND window) override {
     auto& device=*static_cast<Device*>(base);
+    device.interactiveOutput = Interactive();
     require(surface==&device.copy.surface,"Wrong presentation surface");
     require(GetParent(window)!=nullptr && window!=device.implicit.params.hDeviceWindow,"Output must target a child HWND");
     device.copy.params.hDeviceWindow=window;
@@ -166,6 +173,33 @@ void directPaths() {
   device.implicit.params.Windowed=FALSE;
   require(presenter.Present(&device,&rect,nullptr,nullptr,nullptr)==S_OK,"Fullscreen path changed");
   require(device.originalPresents==1 && !IsWindow(child),"Exclusive fullscreen retained the windowed child");
+}
+void interactiveViewport() {
+  Window window;
+  RECT frame{20, 40, 400, 300};
+  Device dx9(window.value);
+  dx9.on12 = false;
+  dx9.implicit.expectInteractive = true;
+  On12Presenter dx9Presenter(createOutput);
+  dx9.implicit.result = D3DERR_WASSTILLDRAWING;
+  require(dx9Presenter.Present(&dx9, &frame, &frame, window.value, nullptr, true) == D3DERR_WASSTILLDRAWING &&
+      !dx9.originalPresents && EqualRect(&dx9.implicit.lastDestination, &frame),
+      "Busy DX9 viewport must preserve its crop and skip the synchronous Present");
+  dx9.implicit.result = D3DERR_INVALIDCALL;
+  require(dx9Presenter.Present(&dx9, &frame, &frame, window.value, nullptr, true) == S_OK &&
+      dx9.originalPresents == 1, "Unsupported DX9 swap chains must keep their original entry point");
+
+  Device on12(window.value);
+  On12Presenter presenter(createOutput);
+  require(presenter.Present(&on12, &frame, &frame, window.value, nullptr, true) == S_OK &&
+      on12.interactiveOutput, "Forward the editor policy to the On12 child viewport");
+  const HWND child = on12.copy.params.hDeviceWindow;
+  on12.copy.result = D3DERR_WASSTILLDRAWING;
+  require(presenter.Present(&on12, &frame, &frame, window.value, nullptr, true) == D3DERR_WASSTILLDRAWING &&
+      IsWindow(child) && on12.creates == 1, "Keep the view and its current image when On12 is busy");
+  on12.copy.result = S_OK;
+  require(presenter.Present(&on12, &frame, &frame, window.value, nullptr) == S_OK &&
+      !on12.interactiveOutput, "Synchronous calls use the same output with the original policy");
 }
 void copiesAndFailures() {
   Window window,other;
@@ -225,6 +259,15 @@ void wrapperLifecycle() {
   auto* wrapper=new DeviceWrapper(&device,runtime,createOutput);RECT source{0,0,400,300};
   require(wrapper->EndScene()==S_OK && endCallbacks==1 && device.ends==1,"MME EndScene was bypassed");
   require(wrapper->Present(&source,&source,window.value,nullptr)==S_OK && state.drawn_window==window.value,"Drawn window was not preserved");
+  runtime.host.editor_viewport_present = [](IDirect3DDevice9*, HWND target, const RECT* from, const RECT* to) noexcept -> BOOL {
+    return target && from && from == to;
+  };
+  device.copy.result = D3DERR_WASSTILLDRAWING;
+  require(wrapper->Present(&source,&source,window.value,nullptr)==D3DERR_WASSTILLDRAWING &&
+      device.interactiveOutput && state.drawn_window==window.value, "MMHack lost the explicit editor viewport policy");
+  device.copy.result = S_OK;
+  require(wrapper->Present(&source,&source,nullptr,nullptr)==S_OK && !device.interactiveOutput,
+      "The bridge must preserve ordinary synchronous output calls");
   auto params=device.implicit.params;device.resetResult=D3DERR_DEVICELOST;
   require(wrapper->Reset(&params)==D3DERR_DEVICELOST && device.resets==1 && lostCallbacks==1 && resetCallbacks==1,"Failed Reset lifecycle changed");
   device.resetResult=S_OK;require(wrapper->Reset(&params)==S_OK,"Reset failed");
@@ -233,6 +276,6 @@ void wrapperLifecycle() {
 }
 }
 int main() {
-  try { directPaths();copiesAndFailures();wrapperLifecycle();std::cout<<"On12 Present passed: child viewport, MSAA resolve/crop, input, resize, DX9/fullscreen, failures, Reset/Release and MME callbacks\n";return 0; }
+  try { directPaths();interactiveViewport();copiesAndFailures();wrapperLifecycle();std::cout<<"On12 Present passed: child viewport, MSAA resolve/crop, input, resize, DX9/fullscreen, failures, Reset/Release and MME callbacks\n";return 0; }
   catch(const std::exception& error){std::cerr<<error.what()<<'\n';return 1;}
 }

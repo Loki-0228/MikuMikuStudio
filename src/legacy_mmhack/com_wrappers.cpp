@@ -83,7 +83,9 @@ HRESULT STDMETHODCALLTYPE DeviceWrapper::ResetBody(D3DPRESENT_PARAMETERS* presen
 }
 HRESULT STDMETHODCALLTYPE DeviceWrapper::PresentBody(const RECT* source, const RECT* destination, HWND window, const RGNDATA* dirty) {
   runtime_.state.drawn_window = window ? window : runtime_.state.reset_window;
-  return presenter_.Present(original_, source, destination, window, dirty);
+  const bool interactive = runtime_.host.editor_viewport_present &&
+      runtime_.host.editor_viewport_present(this, window, source, destination);
+  return presenter_.Present(original_, source, destination, window, dirty, interactive);
 }
 HRESULT STDMETHODCALLTYPE DeviceWrapper::BeginSceneBody() { return router_.begin_scene(runtime_.host); }
 HRESULT STDMETHODCALLTYPE DeviceWrapper::EndSceneBody() { router_.finish_scene(); return original_->EndScene(); }

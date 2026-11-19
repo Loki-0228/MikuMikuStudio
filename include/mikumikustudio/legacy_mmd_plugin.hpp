@@ -28,6 +28,8 @@ HRESULT BeginScene(IDirect3DDevice9*) noexcept;
 HRESULT EndScene(IDirect3DDevice9*) noexcept;
 HRESULT Clear(IDirect3DDevice9*, DWORD, const D3DRECT*, DWORD, D3DCOLOR, float, DWORD) noexcept;
 HRESULT Present(IDirect3DDevice9*, const RECT*, const RECT*, HWND, const RGNDATA*) noexcept;
+// Editor viewport output. A busy swap chain may decline the frame.
+HRESULT PresentEditorViewport(IDirect3DDevice9*, const RECT& viewport, HWND) noexcept;
 HRESULT DrawIndexedPrimitive(IDirect3DDevice9*, D3DPRIMITIVETYPE, INT base, UINT minimum,
     UINT vertices, UINT start, UINT count) noexcept;
 // 0: ordinary model; 1: resolved Effekseer template; -1: explicit .efk error.

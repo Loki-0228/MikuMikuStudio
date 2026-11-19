@@ -11,7 +11,7 @@ public:
   On12Presenter& operator=(const On12Presenter&) = delete;
   void Reset() noexcept;
   HRESULT Present(IDirect3DDevice9* device, const RECT* source, const RECT* destination,
-                  HWND window, const RGNDATA* dirty);
+                  HWND window, const RGNDATA* dirty, bool interactive = false);
 private:
   bool checked_ = false;
   bool on12_ = false;
