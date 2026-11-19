@@ -23,3 +23,4 @@ EXPORTS
     LoadedPMMFile @21
     SavedPMMFile @22
     MMSSetMmeDx12PatchEnabled @23
+    MMSSetMmeProjectPreview @24

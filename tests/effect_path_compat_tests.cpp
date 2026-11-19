@@ -29,6 +29,19 @@ const LegacyMmeStartupStatus& LegacyMmeStatus() noexcept {
 namespace mikumikustudio::effect_compile_cache {
 bool TryCreateEffect(void*, IDirect3DDevice9*, LPCWSTR, const void*, const void*,
                      DWORD, void*, void**, void**, HRESULT&) noexcept { return false; }
+bool TryCreatePrepared(void*, IDirect3DDevice9*, LPCWSTR, const void*, DWORD,
+                       void*, void**, void**, HRESULT&) noexcept { return false; }
+void PrepareProject(void*, std::vector<std::wstring>, std::vector<std::wstring>, bool, HWND, UINT) noexcept {}
+void CancelProject() noexcept {}
+bool ProjectPending() noexcept { return false; }
+}
+namespace mikumikustudio::legacy_mmd_plugin {
+HRESULT CompileEffectFile(EffectFileArguments& args, EffectFileBody body, void* context) {
+    return body(args, context);
+}
+HRESULT CallEffectCompiler(EffectFileArguments& args, EffectFileBody body, void* context) {
+    return body(args, context);
+}
 }
 
 namespace {

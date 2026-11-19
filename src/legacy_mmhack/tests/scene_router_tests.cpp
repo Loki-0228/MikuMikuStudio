@@ -101,6 +101,16 @@ int main() {
     callbacks.create_model = create; callbacks.delete_model = erase;
     callbacks.draw_primitive = draw; callbacks.draw_indexed_primitive = indexed;
     callbacks.lost_device = lost; callbacks.reset_device = reset; callbacks.cleanup = cleanup;
+    {
+      Device preview_device;
+      SceneRouter preview(&preview_device, state, callbacks);
+      require(!set_project_preview(true));
+      require(preview.begin_scene(host) == S_OK && preview_device.begin_calls == 1);
+      require(preview.draw_primitive(D3DPT_TRIANGLELIST, 4, 5) == S_OK && preview_device.draw_calls == 1);
+      preview.finish_scene();
+      require(!preview.initialized() && counters.create == 0 && counters.begin == 0 && counters.end == 0);
+      require(set_project_preview(false));
+    }
     Device device;
     SceneRouter router(&device, state, callbacks);
     require(router.begin_scene(host) == S_OK);

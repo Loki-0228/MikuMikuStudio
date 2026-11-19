@@ -1,4 +1,5 @@
 #include "mikumikustudio/background_save.hpp"
+#include "mikumikustudio/effect_api.hpp"
 #include "mikumikustudio/legacy_mmd_plugin.hpp"
 #include "mikumikustudio/legacy_memory_bridge.hpp"
 #include "mikumikustudio/recording_state.hpp"
@@ -265,6 +266,11 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             (msg == WM_SYSCOMMAND && (wParam & 0xfff0) == SC_CLOSE)) return 0;
     }
     if (background_save::HandleMessage(app, msg, wParam)) return 0;
+    if (msg == kProjectEffectsReadyMessage) {
+        app->MessageSeen() = 1;
+        updates::RequestViewport(app);
+        return 0;
+    }
     // recent_projects dispatches its WM_COMMAND rows before the gate below and
     // does not inspect lParam itself.  While the scene is quarantined a child
     // control could reuse one of its ids, so only a real menu/accelerator

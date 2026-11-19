@@ -7,8 +7,8 @@
 // The cache keys source, dependencies, compiler, flags and macros. It keeps
 // immutable compiled bytecode in memory and in a private disk cache: every
 // call still creates its own ID3DXEffect through the same D3DX DLL with the
-// caller's device, pool and flags.  No ID3DXEffect is shared, and no COM, GPU
-// or compiler work moves to another thread.
+// caller's device, pool and flags. No ID3DXEffect is shared. Project preparation
+// can compile CPU bytecode on a worker before the viewport calls MME.
 //
 // The cache is consulted only for the default include handler (pInclude ==
 // nullptr).  With a custom ID3DXInclude the original entry point runs, so the
@@ -180,6 +180,14 @@ bool TryCreateEffectWithHooks(const D3DX& hooks, IDirect3DDevice9* device,
                               const void* include, DWORD flags, void* pool,
                               void** effect, void** errors,
                               HRESULT& result) noexcept;
+
+void PrepareProject(void* original, std::vector<std::wstring> effects,
+                    std::vector<std::wstring> objects, bool mipmaps, HWND window, UINT readyMessage) noexcept;
+void CancelProject() noexcept;
+bool ProjectPending() noexcept;
+bool TryCreatePrepared(void* original, IDirect3DDevice9* device, LPCWSTR filename,
+                       const void* macros, DWORD flags, void* pool, void** effect,
+                       void** errors, HRESULT& result) noexcept;
 
 // Cache directory actually used: MMS_EFFECT_CACHE_DIR when set, otherwise
 // <EXE directory>\Cache\MME. Effects use named subdirectories below this root.

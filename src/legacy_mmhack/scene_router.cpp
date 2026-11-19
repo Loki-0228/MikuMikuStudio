@@ -6,6 +6,12 @@
 #include <array>
 #include <unordered_set>
 namespace mme_re::mmhack {
+namespace { thread_local bool project_preview = false; }
+bool set_project_preview(bool enabled) noexcept {
+  const bool previous = project_preview;
+  project_preview = enabled;
+  return previous;
+}
 SceneRouter::SceneRouter(IDirect3DDevice9* device, State& value, const Callbacks& callbacks) noexcept : device_(device), state_(value), callbacks_(callbacks) {}
 HRESULT SceneRouter::initialize() {
   if (initialized_) return S_OK;
@@ -22,6 +28,10 @@ HRESULT SceneRouter::initialize() {
   return S_OK;
 }
 HRESULT SceneRouter::begin_scene(const HostApi& host) {
+  if (project_preview) {
+    ended_ = true;
+    return device_->BeginScene();
+  }
   ended_ = false;
   if (!host.frame_time || !host.pmd_count || !host.accessory_count || !host.pmd_id || !host.accessory_id || !host.pmd_filename || !host.accessory_filename || !host.pmd_order || !host.accessory_order || !host.pmd_material_count || !host.accessory_material_count) return E_UNEXPECTED;
   state_.host_model_name = host.model_name;
@@ -206,6 +216,7 @@ HRESULT SceneRouter::draw_indexed_primitive(const HostApi& host, D3DPRIMITIVETYP
   return S_OK;
 }
 HRESULT SceneRouter::clear(DWORD count, const D3DRECT* rectangles, DWORD flags, D3DCOLOR color, float z, DWORD stencil) {
+  if (project_preview) return device_->Clear(count, rectangles, flags, color, z, stencil);
   IDirect3DSurface9* current = nullptr;
   device_->GetRenderTarget(0, &current);
   if (current) current->Release();

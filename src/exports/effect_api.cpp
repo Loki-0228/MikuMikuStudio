@@ -562,6 +562,19 @@ void NotifyEffectFileOpen(const wchar_t* path) {
                              OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (file != INVALID_HANDLE_VALUE)
         CloseHandle(file);
+    auto* app = g_Block;
+    if (!app || !pmm_paths::IsProject(path) || !app->Renderer() ||
+        !app->Renderer()->device || LegacyMmeEffectsDisabled(app)) return;
+    std::vector<std::wstring> objects;
+    for (int slot = 0; slot < kModelSlotCount; ++slot) {
+        if (const auto* model = app->ModelSlot(slot))
+            objects.emplace_back(mdl::Mdl(model)->path);
+        if (const auto* accessory = app->AccessorySlot(slot))
+            objects.emplace_back(accessory->sourcePath);
+    }
+    DWORD mipFilter = 0;
+    app->Renderer()->device->GetSamplerState(1, D3DSAMP_MIPFILTER, &mipFilter);
+    PrepareProjectEffectBytecode(*app, std::move(objects), mipFilter != 0);
 }
 
 void NotifyEffectFileSave(const wchar_t* path) {

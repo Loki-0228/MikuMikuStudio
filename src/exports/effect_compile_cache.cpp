@@ -28,6 +28,7 @@
 #include <cstdint>
 #include <cstring>
 #include <cwchar>
+#include <condition_variable>
 #include <filesystem>
 #include <list>
 #include <memory>
@@ -35,6 +36,8 @@
 #include <new>
 #include <stdexcept>
 #include <string>
+#include <string_view>
+#include <thread>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -978,9 +981,13 @@ bool BufferHasText(const D3DX& hooks, void* buffer) noexcept {
 // The integration test compares this choice against the unwrapped entry.
 class EffectFileIncludes {
 public:
-    EffectFileIncludes(LPCWSTR filename, bool sourceRelative) {
-        if (sourceRelative)
-            sourceDirectory_ = std::filesystem::absolute(filename).parent_path();
+    EffectFileIncludes(LPCWSTR filename, bool sourceRelative,
+                       std::filesystem::path workingDirectory = {})
+        : workingDirectory_(std::move(workingDirectory)) {
+        if (sourceRelative) {
+            source_ = std::filesystem::absolute(filename).lexically_normal();
+            sourceDirectory_ = source_.parent_path();
+        }
     }
     virtual HRESULT WINAPI Open(int, LPCSTR name, LPCVOID,
                                 LPCVOID* data, UINT* bytes) noexcept {
@@ -996,16 +1003,44 @@ public:
             if (!MultiByteToWideChar(CP_ACP, 0, name, -1, wideName.data(), wideCount))
                 return E_FAIL;
             wideName.pop_back();
+            // D3DX43 passes the root filename to a custom include handler
+            // in UTF-8. The include directives themselves are source bytes.
+            if (opens_ == 1 && !workingDirectory_.empty()) {
+                const int utf8Count = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, name, -1, nullptr, 0);
+                if (utf8Count > 1) {
+                    std::wstring utf8Path(utf8Count, L'\0');
+                    MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, name, -1, utf8Path.data(), utf8Count);
+                    utf8Path.pop_back();
+                    const std::filesystem::path candidate(utf8Path);
+                    if (candidate.is_absolute() &&
+                        _wcsicmp(candidate.lexically_normal().c_str(), source_.c_str()) == 0)
+                        wideName = std::move(utf8Path);
+                }
+            }
             std::filesystem::path openedPath(wideName);
             if (!sourceDirectory_.empty() && !openedPath.has_root_path()) {
                 const auto candidate = sourceDirectory_ / openedPath;
                 file = CreateFileW(candidate.c_str(), GENERIC_READ, FILE_SHARE_READ,
                     nullptr, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
                 if (file != INVALID_HANDLE_VALUE) openedPath = candidate;
+                else if (!workingDirectory_.empty()) preferredPathsMissing_.push_back(candidate);
             }
-            if (file == INVALID_HANDLE_VALUE)
-                file = CreateFileA(name, GENERIC_READ, FILE_SHARE_READ, nullptr,
-                                   OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+            if (file == INVALID_HANDLE_VALUE) {
+                if (workingDirectory_.empty()) {
+                    file = CreateFileA(name, GENERIC_READ, FILE_SHARE_READ, nullptr,
+                                       OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+                } else {
+                    // Disallow drive-relative and root-relative paths in the
+                    // snapshot. Their semantics depend on live process state.
+                    if (openedPath.has_root_path() && !openedPath.is_absolute()) return E_FAIL;
+                    if (!openedPath.is_absolute()) {
+                        usedWorkingDirectory_ = true;
+                        openedPath = workingDirectory_ / openedPath;
+                    }
+                    file = CreateFileW(openedPath.c_str(), GENERIC_READ, FILE_SHARE_READ,
+                                       nullptr, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+                }
+            }
             if (file == INVALID_HANDLE_VALUE) return E_FAIL;
             LARGE_INTEGER size{};
             if (!GetFileSizeEx(file, &size) || size.QuadPart < 0 ||
@@ -1049,7 +1084,10 @@ public:
         return buffers_.erase(data) == 1 ? S_OK : E_INVALIDARG;
     }
     std::vector<unsigned char> Identity() { return identities_.Take(); }
+    bool UsedWorkingDirectory() const noexcept { return usedWorkingDirectory_; }
     bool Unchanged() const noexcept {
+        for (const auto& path : preferredPathsMissing_)
+            if (GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES) return false;
         for (const auto& dependency : dependencies_) {
             std::array<unsigned char, 32> current{};
             if (!Sha256File(dependency.path, current, kMaxPreprocessedBytes))
@@ -1066,7 +1104,9 @@ public:
         return true;
     }
 private:
+    std::filesystem::path source_;
     std::filesystem::path sourceDirectory_;
+    std::filesystem::path workingDirectory_;
     struct Dependency {
         std::wstring path;
         std::array<unsigned char, 32> digest;
@@ -1074,9 +1114,11 @@ private:
     };
     KeyBuilder identities_;
     std::vector<Dependency> dependencies_;
+    std::vector<std::filesystem::path> preferredPathsMissing_;
     std::unordered_map<const void*, std::unique_ptr<std::vector<unsigned char>>> buffers_;
     std::size_t total_ = 0;
     unsigned opens_ = 0;
+    bool usedWorkingDirectory_ = false;
 };
 
 // Creates one independent effect from immutable bytecode.  The object is only
@@ -1151,6 +1193,196 @@ void PublishCreatedEffect(void* created, void* diagnostics, HRESULT createResult
     *effect = created;
     if (errors) *errors = diagnostics;
     result = createResult;
+}
+
+namespace fs = std::filesystem;
+constexpr DWORD kMmeEffectFlags = 0x1000;
+constexpr unsigned kMaxProjectEffects = 96;
+struct PreparedEffect {
+    std::array<unsigned char, 32> source{};
+    std::unique_ptr<EffectFileIncludes> includes;
+    std::vector<unsigned char> payload;
+};
+struct ProjectEffects {
+    void* original = nullptr;
+    fs::path directory;
+    std::vector<std::wstring> effects;
+    std::vector<std::wstring> objects;
+    bool mipmaps = false;
+    HWND window = nullptr;
+    UINT readyMessage = 0;
+    std::atomic<bool> finished{false};
+    std::atomic<bool> cancelled{false};
+    std::unordered_map<std::wstring, PreparedEffect> compiled;
+};
+
+bool MatchObject(std::wstring_view name, std::wstring_view pattern) {
+    // MME assignment patterns use DOS-style wildcards, including *.*.
+    std::size_t i = 0, j = 0, star = pattern.npos, retry = 0;
+    while (i < name.size()) {
+        if (j < pattern.size() && pattern[j] == L'*') { star = j++; retry = i; }
+        else if (j < pattern.size() && (pattern[j] == L'?' ||
+                 towlower(name[i]) == towlower(pattern[j]))) { ++i; ++j; }
+        else if (star != pattern.npos) { j = star + 1; i = ++retry; }
+        else return false;
+    }
+    while (j < pattern.size() && pattern[j] == L'*') ++j;
+    return j == pattern.size();
+}
+
+std::wstring EffectText(std::string_view text) {
+    const auto start = text.find_first_not_of(" \t\r\n");
+    if (start == text.npos) return {};
+    text = text.substr(start, text.find_last_not_of(" \t\r\n") - start + 1);
+    const auto length = static_cast<int>(text.size());
+    const int count = MultiByteToWideChar(CP_ACP, MB_ERR_INVALID_CHARS, text.data(), length, nullptr, 0);
+    if (!count) return {};
+    std::wstring result(count, L'\0');
+    MultiByteToWideChar(CP_ACP, MB_ERR_INVALID_CHARS, text.data(), length, result.data(), count);
+    return result;
+}
+
+void DiscoverDefaultEffects(void* compiler, const fs::path& path, const ProjectEffects& project,
+                            std::vector<std::wstring>& queue) {
+    // ID3DXEffectCompiler inherits ID3DXBaseEffect. These are GetDesc,
+    // GetParameter, GetAnnotationByName and GetString from that interface.
+    struct Description { const char* creator; UINT parameters, techniques, functions; };
+    auto** table = *static_cast<void***>(compiler);
+    const auto describe = reinterpret_cast<HRESULT(WINAPI*)(void*, Description*)>(table[3]);
+    const auto parameter = reinterpret_cast<const char*(WINAPI*)(void*, const char*, UINT)>(table[8]);
+    const auto annotation = reinterpret_cast<const char*(WINAPI*)(void*, const char*, const char*)>(table[19]);
+    const auto getString = reinterpret_cast<HRESULT(WINAPI*)(void*, const char*, const char**)>(table[51]);
+    Description description{};
+    if (FAILED(describe(compiler, &description))) return;
+    for (UINT i = 0; i < description.parameters && i < 4096; ++i) {
+        const auto item = parameter(compiler, nullptr, i);
+        if (!item) continue;
+        const auto rule = annotation(compiler, item, "DefaultEffect");
+        const char* value = nullptr;
+        if (!rule || FAILED(getString(compiler, rule, &value)) || !value) continue;
+        std::string_view rules(value, strnlen_s(value, 65536));
+        while (!rules.empty() && queue.size() < kMaxProjectEffects) {
+            const auto end = rules.find(';');
+            const auto entry = rules.substr(0, end);
+            rules.remove_prefix(end == rules.npos ? rules.size() : end + 1);
+            const auto equal = entry.find('=');
+            if (equal == entry.npos) continue;
+            const auto pattern = EffectText(entry.substr(0, equal));
+            const auto effect = fs::path(EffectText(entry.substr(equal + 1)));
+            const auto suffix = effect.extension().native();
+            if ((_wcsicmp(suffix.c_str(), L".fx") != 0 && _wcsicmp(suffix.c_str(), L".fxsub") != 0) ||
+                !std::any_of(project.objects.begin(), project.objects.end(),
+                    [&](const auto& name) { return MatchObject(name, pattern); })) continue;
+            const auto target = (path.parent_path() / effect).lexically_normal().native();
+            if (std::none_of(queue.begin(), queue.end(), [&](const auto& queued) {
+                    return _wcsicmp(queued.c_str(), target.c_str()) == 0;
+                })) queue.push_back(target);
+        }
+    }
+}
+
+void CompileProjectEffects(ProjectEffects& project) {
+    HMODULE module = nullptr;
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+            reinterpret_cast<LPCWSTR>(project.original), &module)) return;
+    struct ModuleReference { HMODULE module; ~ModuleReference() { FreeLibrary(module); } } reference{module};
+    D3DX hooks;
+    if (!ResolveD3DX(project.original, hooks) || !hooks.includesRelativeToSource ||
+        !hooks.createCompilerFromFile) return;
+    const D3DXMacroEntry macros[] = {{"_INDEX", "PSIZE15"},
+        {project.mipmaps ? "MME_MIPMAP" : nullptr, project.mipmaps ? "" : nullptr}, {nullptr, nullptr}};
+    std::vector<std::wstring> queue = std::move(project.effects);
+    std::size_t bytes = 0;
+    for (std::size_t i = 0; i < queue.size() && i < kMaxProjectEffects &&
+         !project.cancelled && bytes < kMaxMemoryBytes; ++i) {
+        const fs::path file(queue[i]);
+        PreparedEffect entry;
+        if (!Sha256File(file.native(), entry.source, kMaxPreprocessedBytes)) continue;
+        entry.includes = std::make_unique<EffectFileIncludes>(file.c_str(), true, project.directory);
+        ScopedObject compiler(hooks), parseErrors(hooks), binary(hooks), compileErrors(hooks);
+        const auto hr = hooks.createCompilerFromFile(file.c_str(), macros, entry.includes.get(),
+            kMmeEffectFlags, compiler.Address(), parseErrors.Address());
+        if (FAILED(hr) || !compiler.Get()) {
+            runtime_log::WritePath("MME_BACKGROUND compiler-fallback", file.c_str());
+            continue;
+        }
+        DiscoverDefaultEffects(compiler.Get(), file, project, queue);
+        if (FAILED(hooks.compileEffect(compiler.Get(), kMmeEffectFlags, binary.Address(),
+                                      compileErrors.Address())) || !binary.Get()) continue;
+        const auto* data = static_cast<const unsigned char*>(hooks.bufferPointer(binary.Get()));
+        const auto count = hooks.bufferSize(binary.Get());
+        if (!data || !count || count > kMaxPayloadBytes - 16 || count > kMaxMemoryBytes - bytes) continue;
+        // D3DX43 returns successful CompileEffect diagnostics to the caller,
+        // replacing the earlier parser diagnostics.
+        std::vector<unsigned char> warnings;
+        if (compileErrors.Get()) {
+            const auto length = hooks.bufferSize(compileErrors.Get());
+            const auto* text = static_cast<const unsigned char*>(hooks.bufferPointer(compileErrors.Get()));
+            if (!text || length > 256u * 1024u) continue;
+            warnings.assign(text, text + length);
+        }
+        if (!PackPayload({data, data + count}, warnings, S_OK, entry.payload) ||
+            entry.payload.size() > kMaxMemoryBytes - bytes) continue;
+        bytes += entry.payload.size();
+        project.compiled.emplace(file.native(), std::move(entry));
+        runtime_log::WritePath("MME_BACKGROUND compiled", file.c_str());
+    }
+    runtime_log::Write("MME_BACKGROUND complete effects=%zu", project.compiled.size());
+}
+
+// One CPU worker per process. Replacement cancels at the next effect boundary.
+// Jobs contain only copied paths and compiler inputs, never scene/COM pointers.
+class ProjectCompiler {
+public:
+    ~ProjectCompiler() {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            stop_ = true;
+            if (current_) current_->cancelled = true;
+        }
+        wake_.notify_one();
+        if (worker_.joinable()) worker_.join();
+    }
+    void Replace(std::shared_ptr<ProjectEffects> project) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (project && !worker_.joinable()) worker_ = std::thread([this] { Work(); });
+        if (current_) current_->cancelled = true;
+        current_ = std::move(project);
+        queued_ = current_;
+        wake_.notify_one();
+    }
+    std::shared_ptr<ProjectEffects> Current() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return current_;
+    }
+private:
+    void Work() {
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+        for (;;) {
+            std::shared_ptr<ProjectEffects> project;
+            {
+                std::unique_lock<std::mutex> lock(mutex_);
+                wake_.wait(lock, [&] { return stop_ || queued_; });
+                if (stop_) return;
+                project = std::move(queued_);
+            }
+            try { CompileProjectEffects(*project); }
+            catch (...) { runtime_log::Write("MME_BACKGROUND preparation failed"); }
+            project->finished.store(true, std::memory_order_release);
+            if (!project->cancelled && project->window)
+                PostMessageW(project->window, project->readyMessage, 0, 0);
+        }
+    }
+    std::mutex mutex_;
+    std::condition_variable wake_;
+    std::shared_ptr<ProjectEffects> current_, queued_;
+    bool stop_ = false;
+    std::thread worker_;
+};
+
+ProjectCompiler& BackgroundCompiler() {
+    static ProjectCompiler compiler;
+    return compiler;
 }
 
 bool TryCreateEffectImpl(const D3DX& hooks, IDirect3DDevice9* device,
@@ -1447,6 +1679,88 @@ bool ResolveD3DX(void* createEffectFromFile, D3DX& hooks) noexcept {
         hooks = D3DX{};
         return false;
     }
+}
+
+void PrepareProject(void* original, std::vector<std::wstring> effects,
+                    std::vector<std::wstring> objects, bool mipmaps, HWND window, UINT readyMessage) noexcept {
+    try {
+        wchar_t disabled[2]{};
+        if (!original || effects.empty() || CacheDisabled() ||
+            (GetEnvironmentVariableW(L"MMS_MME_BACKGROUND_DISABLE", disabled, 2) == 1 &&
+             disabled[0] == L'1')) {
+            CancelProject();
+            return;
+        }
+        auto project = std::make_shared<ProjectEffects>();
+        project->original = original;
+        project->directory = fs::current_path();
+        project->effects = std::move(effects);
+        project->objects = std::move(objects);
+        project->mipmaps = mipmaps;
+        project->window = window;
+        project->readyMessage = readyMessage;
+        BackgroundCompiler().Replace(std::move(project));
+        runtime_log::Write("MME_BACKGROUND queued");
+    } catch (...) { CancelProject(); }
+}
+
+void CancelProject() noexcept {
+    try { BackgroundCompiler().Replace(nullptr); } catch (...) {}
+}
+
+bool ProjectPending() noexcept {
+    try {
+        const auto project = BackgroundCompiler().Current();
+        return project && !project->finished.load(std::memory_order_acquire);
+    } catch (...) { return false; }
+}
+
+bool TryCreatePrepared(void* original, IDirect3DDevice9* device, LPCWSTR filename,
+                       const void* macros, DWORD flags, void* pool, void** effect,
+                       void** errors, HRESULT& result) noexcept {
+    const DWORD incoming = GetLastError();
+    try {
+        const auto project = BackgroundCompiler().Current();
+        if (project && project->finished.load(std::memory_order_acquire) &&
+            original == project->original && device && effect && filename && *filename &&
+            flags == kMmeEffectFlags) {
+            const auto file = fs::absolute(filename).lexically_normal();
+            const auto entry = std::find_if(project->compiled.begin(), project->compiled.end(), [&](const auto& cached) {
+                return _wcsicmp(cached.first.c_str(), file.c_str()) == 0;
+            });
+            if (entry != project->compiled.end()) {
+                std::vector<MacroEntry> input;
+                std::array<unsigned char, 32> source{};
+                D3DX hooks;
+                const bool compatible = ReadMacros(macros, input) && input.size() == (project->mipmaps ? 2 : 1) &&
+                    input[0].name == "_INDEX" && input[0].hasValue && input[0].value == "PSIZE15" &&
+                    (!project->mipmaps || (input[1].name == "MME_MIPMAP" &&
+                      input[1].hasValue && input[1].value.empty()));
+                const bool sameEnvironment = !entry->second.includes->UsedWorkingDirectory() ||
+                    _wcsicmp(fs::current_path().c_str(), project->directory.c_str()) == 0;
+                const bool stable = compatible && sameEnvironment && Sha256File(file.native(), source, kMaxPreprocessedBytes) &&
+                    source == entry->second.source && entry->second.includes->Unchanged();
+                if (stable && ResolveD3DX(original, hooks)) {
+                    void* created = nullptr;
+                    void* diagnostics = nullptr;
+                    HRESULT hr = E_FAIL;
+                    if (CreateEffectObject(hooks, device, entry->second.payload, flags, pool,
+                                           created, diagnostics, hr)) {
+                        if (!errors && diagnostics) hooks.release(diagnostics);
+                        PublishCreatedEffect(created, diagnostics, hr, effect, errors, result);
+                        runtime_log::WritePath("MME_BACKGROUND used", filename);
+                        SetLastError(incoming);
+                        return true;
+                    }
+                }
+                runtime_log::Write("MME_BACKGROUND foreground reason=%s",
+                    !compatible ? "macros" : !sameEnvironment ? "working-directory" :
+                    !stable ? "source-changed" : "create-failed");
+            }
+        }
+    } catch (...) {}
+    SetLastError(incoming);
+    return false;
 }
 
 bool TryCreateEffectWithHooks(const D3DX& hooks, IDirect3DDevice9* device,

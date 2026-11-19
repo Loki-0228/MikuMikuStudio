@@ -34,6 +34,20 @@ void InstallEffectPathCompatibility();
 // A null/empty project retires relative assignments when the workspace resets.
 // Notification aliases remain stable until exit for already queued MME work.
 void PrepareEffectProjectPaths(const wchar_t* project);
+inline constexpr unsigned kProjectEffectsReadyMessage = 0x8000 + 0x538; // WM_APP + 0x538
+void PrepareProjectEffectBytecode(MMDApp&, std::vector<std::wstring> objects, bool mipmaps) noexcept;
+// Preview frames are rendered without the legacy effect callbacks while CPU
+// preparation is pending. Captures always use the full effect path.
+class LegacyMmeProjectPreview {
+public:
+    explicit LegacyMmeProjectPreview(bool capture) noexcept;
+    ~LegacyMmeProjectPreview();
+    LegacyMmeProjectPreview(const LegacyMmeProjectPreview&) = delete;
+    LegacyMmeProjectPreview& operator=(const LegacyMmeProjectPreview&) = delete;
+private:
+    bool active_ = false;
+    bool previous_ = false;
+};
 // Only report missing references read from this project's sidecar.
 std::vector<std::wstring> MissingProjectEffects(const wchar_t* project);
 // Compile with the legacy provider's D3DX compiler on the current device.

@@ -11,6 +11,7 @@
 #include "mikumikustudio/runtime_log.hpp"
 #include "mikumikustudio/pmm_paths.hpp"
 #include "mikumikustudio/local_data_path.hpp"
+#include "mikumikustudio/mmd_app.hpp"
 #include "effect_compile_cache.hpp"
 #include "../io/project_relocation.hpp"
 #include <atomic>
@@ -784,6 +785,9 @@ HRESULT CompileEffectBody(legacy_mmd_plugin::EffectFileArguments& args, void* co
     HRESULT result = E_NOINTERFACE;
     auto** effect = reinterpret_cast<void**>(args.effect);
     auto** errors = reinterpret_cast<void**>(args.errors);
+    if (!args.include && effect_compile_cache::TryCreatePrepared(
+            context, args.device, args.filename, args.macros, args.flags,
+            args.pool, effect, errors, result)) return result;
     if (!effect_compile_cache::TryCreateEffect(context, args.device, args.filename, args.macros, args.include,
             args.flags, args.pool, effect, errors, result))
         result = create(args.device, args.filename, args.macros, args.include, args.flags, args.pool, effect, errors);
@@ -976,6 +980,7 @@ void PrepareEffectProjectPaths(const wchar_t* project) {
             if (!pmm_paths::IsProject(project) && !pmm_paths::IsEffect(project)) return;
             ReadAssignments(pmm_paths::Effect(fs::absolute(project)));
         } else {
+            effect_compile_cache::CancelProject();
             std::lock_guard<std::mutex> lock(assignmentMutex);
             ClearAssignments();
             projectRelocation = {};
@@ -984,6 +989,59 @@ void PrepareEffectProjectPaths(const wchar_t* project) {
         std::lock_guard<std::mutex> lock(assignmentMutex);
         ClearAssignments();
     }
+}
+
+namespace {
+using ProjectPreviewSwitch = BOOL (WINAPI*)(BOOL);
+ProjectPreviewSwitch PreviewSwitch() noexcept {
+    const auto module = LegacyMmeHackModule();
+    return module ? reinterpret_cast<ProjectPreviewSwitch>(
+        GetProcAddress(module, "MMSSetMmeProjectPreview")) : nullptr;
+}
+}
+
+void PrepareProjectEffectBytecode(MMDApp& app, std::vector<std::wstring> objects, bool mipmaps) noexcept {
+    try {
+        if (!PreviewSwitch()) return;
+        std::set<fs::path> candidates;
+        {
+            std::lock_guard<std::mutex> lock(assignmentMutex);
+            candidates = effectReferences;
+        }
+        std::vector<std::wstring> names;
+        for (const auto& object : objects) {
+            auto path = fs::path(object).lexically_normal();
+            if (path.empty()) continue;
+            names.emplace_back(path.filename().native());
+            path.replace_extension(L".fx");
+            candidates.insert(std::move(path));
+        }
+        std::vector<std::wstring> effects;
+        for (const auto& file : candidates) {
+            std::wstring relocated;
+            const auto& path = RelocatedEffectPath(file.c_str(), relocated) ? relocated : file.native();
+            if (RegularFile(path)) effects.emplace_back(fs::absolute(path).lexically_normal().native());
+        }
+        effect_compile_cache::PrepareProject(
+            reinterpret_cast<void*>(originalEffectFile.load(std::memory_order_acquire)),
+            std::move(effects), std::move(names), mipmaps, app.MainWindow(), kProjectEffectsReadyMessage);
+    } catch (...) { effect_compile_cache::CancelProject(); }
+}
+
+LegacyMmeProjectPreview::LegacyMmeProjectPreview(bool capture) noexcept {
+    if (!effect_compile_cache::ProjectPending()) return;
+    if (capture) {
+        effect_compile_cache::CancelProject();
+        return;
+    }
+    if (const auto set = PreviewSwitch()) {
+        previous_ = set(TRUE) != FALSE;
+        active_ = true;
+    }
+}
+
+LegacyMmeProjectPreview::~LegacyMmeProjectPreview() {
+    if (active_) if (const auto set = PreviewSwitch()) set(previous_ ? TRUE : FALSE);
 }
 
 std::vector<std::wstring> MissingProjectEffects(const wchar_t* project) {

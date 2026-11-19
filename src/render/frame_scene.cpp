@@ -563,6 +563,7 @@ void RenderFrameScene(MMDApp* app) {
     if (device == nullptr)
         return;
 
+    LegacyMmeProjectPreview projectPreview(app->RecordingWindow() != nullptr);
     antialias::PrepareFrame(app);
     UpdateDefaultEffect(app);
 

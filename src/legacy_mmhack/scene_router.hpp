@@ -2,6 +2,7 @@
 #include "callbacks.hpp"
 #include "host_api.hpp"
 namespace mme_re::mmhack {
+bool set_project_preview(bool enabled) noexcept;
 // Recovered operations shared by a future complete IDirect3DDevice9 wrapper.
 class SceneRouter {
 public:
