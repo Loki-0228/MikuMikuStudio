@@ -1,6 +1,6 @@
 #include "mikumikustudio/legacy_mmd_plugin.hpp"
 #include "mikumikustudio/legacy_viewport_present.hpp"
-#include "mikumikustudio/legacy_mme.hpp"
+#include "mikumikustudio/graphics_runtime.hpp"
 #include "mikumikustudio/legacy_effect_callbacks.hpp"
 #include "mikumikustudio/local_data_path.hpp"
 #include "mikumikustudio/antialias.hpp"
@@ -27,6 +27,7 @@
 #include "mikumikustudio/update_coordinator.hpp"
 #include "mikumikustudio/deformed_mesh_capture.hpp"
 #include <mms/legacy_camera.h>
+#include <mms/legacy_viewport.h>
 
 #include <algorithm>
 #include <atomic>
@@ -1153,13 +1154,14 @@ HRESULT Present(IDirect3DDevice9* device, const RECT* source, const RECT* destin
 HRESULT PresentEditorViewport(IDirect3DDevice9* device, const RECT& viewport, HWND window) noexcept {
     if (!device || !window || IsRectEmpty(&viewport)) return D3DERR_INVALIDCALL;
     using namespace device_dispatch;
-    return InvokeBody<17>(&IDirect3DDevice9::Present,
+    constexpr unsigned presentSlot = 17;
+    return InvokeBody<presentSlot>(&IDirect3DDevice9::Present,
         [](IDirect3DDevice9* target, Invocation* frame) noexcept { Dispatch(target, *frame); },
         [&] {
-            if (!LegacyMmeLoaded() && !LegacyMmeHackLoaded())
+            const auto* const* vtable = *reinterpret_cast<const void* const* const*>(device);
+            if (graphics_runtime::IsSystemD3D9Code(vtable[presentSlot]))
                 return TryPresentD3D9Viewport(device, &viewport, &viewport, window, nullptr);
-            // Preserve the Present entry point for older MME hooks. The
-            // bundled bridge can opt in using the narrowly scoped host query.
+            // A device wrapper or vtable hook owns its Present implementation.
             const EditorPresentScope scope(device, window, viewport);
             return device->Present(&viewport, &viewport, window, nullptr);
         }, device, &viewport, &viewport, window, nullptr);
@@ -1171,6 +1173,7 @@ extern "C" __declspec(dllexport) BOOL __cdecl MMSLegacyEditorViewportPresentV1(
     return target && target->device == device && target->window == window &&
         target->rectangle == source && target->rectangle == destination;
 }
+static_assert(std::is_same_v<decltype(&MMSLegacyEditorViewportPresentV1), MmsLegacyEditorViewportPresentFnV1>);
 HRESULT DrawIndexedPrimitive(IDirect3DDevice9* device, D3DPRIMITIVETYPE type, INT base,
         UINT minimum, UINT vertices, UINT start, UINT count) noexcept {
     return device_dispatch::DrawIndexedPrimitive(device, type, base, minimum, vertices, start, count);

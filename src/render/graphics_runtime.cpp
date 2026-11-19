@@ -41,6 +41,33 @@ template<class T> struct Procedure {
 };
 }
 
+bool IsSystemD3D9Code(const void* entry) noexcept {
+    static const HMODULE runtime = [] {
+        wchar_t path[MAX_PATH]{};
+        constexpr wchar_t name[] = L"\\d3d9.dll";
+        const UINT length = GetSystemDirectoryW(path, MAX_PATH);
+        if (!length || length > MAX_PATH - ARRAYSIZE(name)) return static_cast<HMODULE>(nullptr);
+        std::char_traits<wchar_t>::copy(path + length, name, ARRAYSIZE(name));
+        return GetModuleHandleW(path);
+    }();
+    if (!runtime) return false;
+
+    // The system D3D9 runtime stays loaded for the lifetime of the renderer.
+    // Cache the last entry, so replacing Present in the device vtable is
+    // detected without consulting the loader on every frame.
+    static thread_local struct {
+        const void* entry = nullptr;
+        bool native = false;
+    } cached;
+    if (cached.entry != entry) {
+        HMODULE owner = nullptr;
+        GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+            GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, reinterpret_cast<LPCWSTR>(entry), &owner);
+        cached = {entry, owner == runtime};
+    }
+    return cached.native;
+}
+
 HRESULT CreateDevice(IUnknown* adapter, D3D_FEATURE_LEVEL level, REFIID iid, void** device) {
     if (device) *device = nullptr;
     static const Procedure<decltype(&::D3D12CreateDevice)> proc(D3D12(), "D3D12CreateDevice");

@@ -3,6 +3,8 @@
 #include "../../src/render/d3d12_viewport_indices.hpp"
 #include "../../src/render/d3d12_viewport_vertices.hpp"
 #include "../../src/render/d3d12_viewport_playback.hpp"
+#include "mikumikustudio/legacy_mmd_plugin.hpp"
+#include <mms/legacy_viewport.h>
 
 namespace scheduler_checks {
 bool available=true;
@@ -62,6 +64,38 @@ void CheckFrameKeyRepeat(MMDApp* app) {
     std::puts("PASS timeline arrow hold and release through the production coordinator");
 }
 
+MmsLegacyEditorViewportPresentFnV1 editorPresentMode = nullptr;
+unsigned devicePresentCalls = 0;
+HRESULT WINAPI ProbeDevicePresent(IDirect3DDevice9* device, const RECT* source, const RECT* destination,
+                                   HWND window, const RGNDATA*) {
+    ++devicePresentCalls;
+    const RECT copy = *source;
+    Check(source == destination && !editorPresentMode(device, window, source, &copy),
+          "the viewport mode is scoped to the original Present arguments");
+    return editorPresentMode(device, window, source, destination) ? D3DERR_WASSTILLDRAWING : D3D_OK;
+}
+
+void CheckLegacyViewportDeviceDispatch(MMDApp* app) {
+    editorPresentMode = reinterpret_cast<MmsLegacyEditorViewportPresentFnV1>(GetProcAddress(
+        GetModuleHandleW(nullptr), MMS_LEGACY_EDITOR_VIEWPORT_PRESENT_V1_EXPORT));
+    Check(editorPresentMode != nullptr, "resolve the editor viewport mode through the legacy ABI");
+    auto* device = app->Renderer()->device;
+    auto& vtable = *reinterpret_cast<void***>(device);
+    auto* original = vtable;
+    std::array<void*, 119> intercepted{};
+    std::memcpy(intercepted.data(), original, sizeof(intercepted));
+    intercepted[17] = reinterpret_cast<void*>(&ProbeDevicePresent);
+    const RECT viewport{300, 24, 640, 384};
+    const HWND window = app->MainWindow();
+    vtable = intercepted.data();
+    const auto interactive = legacy_mmd_plugin::PresentEditorViewport(device, viewport, window);
+    const auto ordinary = legacy_mmd_plugin::Present(device, &viewport, &viewport, window, nullptr);
+    vtable = original;
+    Check(interactive == D3DERR_WASSTILLDRAWING && ordinary == D3D_OK && devicePresentCalls == 2 &&
+          !editorPresentMode(device, window, &viewport, &viewport),
+          "preserve an intercepted device Present and scope its busy result to editor presentation");
+}
+
 using D3D9SwapPresent = HRESULT (WINAPI*)(IDirect3DSwapChain9*, const RECT*, const RECT*, HWND, const RGNDATA*, DWORD);
 D3D9SwapPresent realD3D9Present = nullptr;
 unsigned busyD3D9Presents = 0;
@@ -76,6 +110,7 @@ HRESULT WINAPI BusyLegacyViewport(IDirect3DSwapChain9* swap, const RECT* source,
 }
 
 void CheckLegacyViewportBackpressure(MMDApp* app, const RECT& ui) {
+    CheckLegacyViewportDeviceDispatch(app);
     IDirect3DSwapChain9* swap = nullptr;
     Check(SUCCEEDED(app->Renderer()->device->GetSwapChain(0, &swap)) && swap,
           "get the production DX9 viewport swap chain");

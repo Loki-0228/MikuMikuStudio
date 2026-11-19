@@ -6,6 +6,7 @@
 // Optional graphics APIs resolved from System32 on first use. Missing DLLs or
 // exports return a failing HRESULT instead of preventing the EXE from starting.
 namespace mikumikustudio::graphics_runtime {
+bool IsSystemD3D9Code(const void* entry) noexcept;
 HRESULT CreateDevice(IUnknown* adapter, D3D_FEATURE_LEVEL level, REFIID iid, void** device);
 HRESULT GetDebugInterface(REFIID iid, void** debug);
 HRESULT SerializeRootSignature(const D3D12_ROOT_SIGNATURE_DESC* desc,
