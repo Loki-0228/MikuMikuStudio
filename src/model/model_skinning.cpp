@@ -920,7 +920,39 @@ void UpdateModelVertexBuffers(MMDApp* app, unsigned char* model,
     if (!updated) updated = UpdateModelVertexBuffersCpu(app, model, frameWorld);
     if (updated) model_vertex_cache::Remember(app, model, distance);
 }
-bool PrepareGpuModelInput(MMDApp* app,unsigned char* model,const float world[16],GpuModelInput& out,bool geometry) {
+void CompleteGpuBone(gpu::Bone& b, const float rotation[4]) {
+    // Every field of the extended bone record is initialised here: the
+    // polar rotation quaternion replaces D3DX's for affine bones, and
+    // stretch/normalMatrix/flags carry the affine extension. A rigid bone
+    // keeps its D3DX quaternion, an identity stretch, the linear part as
+    // its own inverse transpose and flags 0, so it follows the shader's
+    // legacy rigid path bit for bit.
+    affine::BoneAux aux;
+    affine::PrecomputeBone(b.matrix, rotation, aux);
+    std::memcpy(b.quaternion, aux.rotation, sizeof(b.quaternion));
+    for (unsigned row = 0; row < 3; ++row) {
+        std::memcpy(b.stretch[row], &aux.stretch[row * 3], 12);
+        std::memcpy(b.normalMatrix[row], &aux.normalMatrix[row * 3], 12);
+        b.stretch[row][3] = 0.0f;
+        b.normalMatrix[row][3] = 0.0f;
+    }
+    b.flags = aux.flags;
+    b.reserved[0] = b.reserved[1] = b.reserved[2] = 0;
+    std::fill_n(b.qdefRotation,4,0.f);
+    affine::QdefRotation(b.matrix,aux,b.qdefRotation);
+}
+
+bool MatchesGpuBoneMatrices(const unsigned char* model, const std::vector<gpu::Bone>& bones) {
+    if (bones.size() != mdl::Mdl(model)->boneCount) return false;
+    const auto* live = mdl::Mdl(model)->boneTable;
+    for (size_t i = 0; i < bones.size(); ++i)
+        if (std::memcmp(bones[i].matrix, live[i].matInit, sizeof(bones[i].matrix)) != 0) return false;
+    return true;
+}
+
+bool PrepareGpuModelInput(MMDApp* app,unsigned char* model,const float world[16],
+                          GpuModelInput& out, bool geometry,
+                          const std::vector<gpu::Bone>* preparedBones) {
     if(!app || !model || !world) return false;
     const auto& m=*mdl::Mdl(model);
     if(!m.loadComplete || !m.vertexCount || !m.boneCount || !m.materialCount) return false;
@@ -932,30 +964,18 @@ bool PrepareGpuModelInput(MMDApp* app,unsigned char* model,const float world[16]
     }
     out.parameters={PmdEdgeDistance(app,model,world),app->state.selfShadowEnabled!=0,!pmx};
     out.vertices.resize(m.vertexCount); out.bones.resize(m.boneCount); out.materials.resize(m.materialCount);
-    auto& api=d3dx::Get(); if(!api.Load()) return false;
-    for(unsigned i=0;i<m.boneCount;++i) {
-        auto& b=out.bones[i]; std::memcpy(b.matrix,mdl::Bones(model)[i].matInit,64);
-        float rotation[4];
-        api.quatFromMatrix(rotation,reinterpret_cast<const d3dx::D3DXMATRIXF*>(b.matrix));
-        // Every field of the extended bone record is initialised here: the
-        // polar rotation quaternion replaces D3DX's for affine bones, and
-        // stretch/normalMatrix/flags carry the affine extension. A rigid bone
-        // keeps its D3DX quaternion, an identity stretch, the linear part as
-        // its own inverse transpose and flags 0, so it follows the shader's
-        // legacy rigid path bit for bit.
-        affine::BoneAux aux;
-        affine::PrecomputeBone(b.matrix, rotation, aux);
-        std::memcpy(b.quaternion, aux.rotation, sizeof(b.quaternion));
-        for (unsigned row = 0; row < 3; ++row) {
-            std::memcpy(b.stretch[row], &aux.stretch[row * 3], 12);
-            std::memcpy(b.normalMatrix[row], &aux.normalMatrix[row * 3], 12);
-            b.stretch[row][3] = 0.0f;
-            b.normalMatrix[row][3] = 0.0f;
+    if (preparedBones && MatchesGpuBoneMatrices(model, *preparedBones)) {
+        out.bones = *preparedBones;
+    } else {
+        auto& api = d3dx::Get();
+        if (!api.Load()) return false;
+        for (unsigned i = 0; i < m.boneCount; ++i) {
+            auto& bone = out.bones[i];
+            std::memcpy(bone.matrix, mdl::Bones(model)[i].matInit, sizeof(bone.matrix));
+            float rotation[4];
+            api.quatFromMatrix(rotation, reinterpret_cast<const d3dx::D3DXMATRIXF*>(bone.matrix));
+            CompleteGpuBone(bone, rotation);
         }
-        b.flags = aux.flags;
-        b.reserved[0] = b.reserved[1] = b.reserved[2] = 0;
-        std::fill_n(b.qdefRotation,4,0.f);
-        affine::QdefRotation(b.matrix,aux,b.qdefRotation);
     }
     for(unsigned i=0;i<m.materialCount;++i) {
         auto& material=out.materials[i]; material={};

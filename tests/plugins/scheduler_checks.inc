@@ -1,4 +1,5 @@
 #include "mikumikustudio/keyboard_input.hpp"
+#include "../../src/render/d3d12_viewport_bones.hpp"
 
 namespace scheduler_checks {
 bool available=true;
@@ -58,7 +59,48 @@ void CheckFrameKeyRepeat(MMDApp* app) {
     std::puts("PASS timeline arrow hold and release through the production coordinator");
 }
 
+void CheckViewportBonePreparation(MMDApp* app) {
+    using Preparation = ViewportBonePreparation;
+    Preparation preparation;
+    const Preparation::Pose* pose = nullptr;
+    const int slot = kModelSlotCount - 1;
+    auto* saved = app->ModelSlot(slot);
+    auto model = std::make_unique<mdl::ModelRecord>();
+    model->loadComplete = 1;
+    model->vertexCount = model->boneCount = model->materialCount = 1;
+    mdl::BoneRecord bone{};
+    model->boneTable = &bone;
+    bone.matInit[0] = bone.matInit[5] = bone.matInit[10] = bone.matInit[15] = 1.f;
+    app->ModelSlot(slot) = reinterpret_cast<unsigned char*>(model.get());
+
+    Check(!preparation.Poll(*app, pose) && !pose, "queue the copied viewport pose without waiting");
+    bone.matInit[0] = 1.5f;
+    bone.matInit[12] = 3.f;
+    const auto deadline = GetTickCount64() + 1500;
+    while (!preparation.Poll(*app, pose) && GetTickCount64() < deadline) Sleep(1);
+    Check(pose && pose->models[slot].size() == 1, "publish the finished viewport pose");
+    const auto& ready = pose->models[slot].front();
+    gpu::Bone expected{};
+    std::memcpy(expected.matrix, bone.matInit, sizeof(expected.matrix));
+    float rotation[4];
+    auto& api = d3dx::Get();
+    Check(api.Load(), "load the native bone quaternion routine");
+    api.quatFromMatrix(rotation, reinterpret_cast<const d3dx::D3DXMATRIXF*>(expected.matrix));
+    CompleteGpuBone(expected, rotation);
+    Check(std::memcmp(&ready, &expected, sizeof(ready)) == 0,
+          "discard the stale pose and match the synchronous affine bone record");
+    const Preparation::Pose* cached = nullptr;
+    Check(preparation.Poll(*app, cached) && cached == pose, "reuse the current packed bones");
+
+    bone.matInit[12] = 7.f;
+    Check(!preparation.Poll(*app, cached), "queue another independent snapshot");
+    app->ModelSlot(slot) = saved;
+    model.reset();
+    std::puts("PASS viewport bone preparation rejects stale poses and survives model removal");
+}
+
 void Run(MMDApp* app) {
+    CheckViewportBonePreparation(app);
     Hook(&IsWindowVisible,&Visible,&realVisible);
     Hook(&RenderFrameSceneForOutput,&OutputRender,&realOutputRender);
     app->FpsLimit()=1000;app->FrameVolumeControlEnabled()=1;

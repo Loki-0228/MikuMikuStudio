@@ -46,6 +46,7 @@
 #include "../../third_party/smaa/SearchTex.h"
 #include "d3d12_native_shaders.hpp"
 #include "ground_geometry.hpp"
+#include "d3d12_viewport_bones.hpp"
 #include "model_toon.hpp"
 #include "mikumikustudio/adaptive_shadow.hpp"
 #include "mikumikustudio/antialias.hpp"
@@ -166,6 +167,7 @@ struct Native {
     unsigned lastSlot=0;
     bool captureEnabled=false;
     bool previewRetry=false;
+    ViewportBonePreparation bonePreparation;
     bool lastSorted=false;
     gpu::Ticket lastTicket{};
     std::array<float,4> lastDepth{};
@@ -503,7 +505,8 @@ struct Native {
         auto handle=srvs->GetCPUDescriptorHandleForHeapStart();handle.ptr+=size_t(slot)*srvStep;Device()->CreateShaderResourceView(r,&d,handle);
         return texture ? r : nullptr;
     }
-    void Gather(MMDApp* app,const float world[16],Frame& f,unsigned frameSlot) {
+    void Gather(MMDApp* app,const float world[16],Frame& f,unsigned frameSlot,
+                const ViewportBonePreparation::Pose* preparedBones) {
         packed.bones.clear();packed.materials.clear();indices.clear();draws.clear();
         packed.parameters={0,false,false,true};
         std::vector<unsigned char*> identity;
@@ -529,7 +532,9 @@ struct Native {
         for(int order=0;order<=kModelSlotCount;++order)for(int slot=0;slot<kModelSlotCount;++slot){
             auto* model=app->ModelSlot(slot);if(!model||mdl::Mdl(model)->comboSelIndex!=order)continue;
             auto& m=*mdl::Mdl(model);if(!m.loadComplete)break;
-            if(!PrepareGpuModelInput(app,model,world,one,geometry))throw std::runtime_error("Native model has an unsupported skinning type");
+            const auto* bones = preparedBones ? &preparedBones->models[slot] : nullptr;
+            if (!PrepareGpuModelInput(app, model, world, one, geometry, bones))
+                throw std::runtime_error("Native model has an unsupported skinning type");
             const unsigned base=vertexBase,boneBase=unsigned(packed.bones.size()),materialBase=unsigned(packed.materials.size());
             vertexBase+=m.vertexCount;
             if(geometry)for(auto v:one.vertices){for(auto& b:v.bones)b=b>=0&&unsigned(b)<one.bones.size()?b+boneBase:-1;v.material+=materialBase;packed.vertices.push_back(v);}
@@ -688,10 +693,14 @@ struct Native {
         return D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
     }
     bool Render(MMDApp* app,const float world[16],bool nonblocking) {
+        const ViewportBonePreparation::Pose* preparedBones = nullptr;
+        if (nonblocking && !app->PlaybackActive() && app->NativePhysicsMode() != 3 &&
+            !app->state.depthDeviceEnabled && !LegacyMmeLoaded() &&
+            !bonePreparation.Poll(*app, preparedBones)) return false;
         Resize(app);unsigned slot=swap->GetCurrentBackBufferIndex();auto& f=frames[slot];Wait(f.done);f.uploads.clear();
         f.ClearRetained();
         Check12(f.allocator->Reset(),"native allocator reset");Check12(f.list->Reset(f.allocator.Get(),nullptr),"native list reset");
-        Gather(app,world,f,slot);
+        Gather(app,world,f,slot,preparedBones);
         AaPrepare(app,f);
         PrepareHud(app,f,slot);
         const bool outlines = std::any_of(draws.begin(), draws.end(), [](const Draw& draw) { return draw.edge; });
