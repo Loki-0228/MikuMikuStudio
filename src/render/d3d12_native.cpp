@@ -165,6 +165,7 @@ struct Native {
     std::uint64_t geometryRevision=0;
     unsigned lastSlot=0;
     bool captureEnabled=false;
+    bool previewRetry=false;
     bool lastSorted=false;
     gpu::Ticket lastTicket{};
     std::array<float,4> lastDepth{};
@@ -686,7 +687,7 @@ struct Native {
         }
         return D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
     }
-    void Render(MMDApp* app,const float world[16]) {
+    bool Render(MMDApp* app,const float world[16],bool nonblocking) {
         Resize(app);unsigned slot=swap->GetCurrentBackBufferIndex();auto& f=frames[slot];Wait(f.done);f.uploads.clear();
         f.ClearRetained();
         Check12(f.allocator->Reset(),"native allocator reset");Check12(f.list->Reset(f.allocator.Get(),nullptr),"native list reset");
@@ -906,13 +907,17 @@ struct Native {
         }else b=Barrier(f.color.Get(),D3D12_RESOURCE_STATE_RENDER_TARGET,D3D12_RESOURCE_STATE_PRESENT);
         present->ResourceBarrier(1,&b);
         Check12(present->Close(),"native close");skin.Queue()->ExecuteCommandLists(listCount,lists);
+        const bool retained = !geometry || skin.RetainForQueuedGraphics(ticket);
         Check12(skin.Queue()->Signal(fence.Get(),++sequence),"native signal");f.done=sequence;
-        if(geometry&&!skin.RetainForQueuedGraphics(ticket))throw std::runtime_error(skin.Error());
+        if(!retained)throw std::runtime_error(skin.Error());
         lastSlot=slot;
         lastTicket=ticket;
         lastSorted=sorting;
         lastDepth={wv._13,wv._23,wv._33,wv._43};
-        Check12(swap->Present(0,0),"native present");
+        const HRESULT hr = swap->Present(0, nonblocking ? DXGI_PRESENT_DO_NOT_WAIT : 0);
+        if (nonblocking && hr == DXGI_ERROR_WAS_STILL_DRAWING) return false;
+        Check12(hr, "native present");
+        return true;
     }
     void Validate(const wchar_t* path) {
         WaitAll();auto& f=frames[lastSlot];
@@ -1009,13 +1014,25 @@ bool D3D12NativeNeedsFrame() {
 bool D3D12ViewportPassNeedsFrame() {
     return native && native->viewportNeedsFrame && plugins::HasDx12ViewportPass();
 }
-bool RenderD3D12Native(MMDApp* app,const float world[16]) {
-    if(!enabled || !FrameViewportRenderable(app))return false;
+bool D3D12ViewportNeedsRetry() {
+    return native && native->previewRetry;
+}
+bool DeferBusyD3D12Viewport() {
+    if (!native || native->captureEnabled || !native->sequence) return false;
+    // UINT64_MAX signals device removal. Let the normal render/error path
+    // retire the device instead of retrying forever.
+    if (native->fence->GetCompletedValue() >= native->sequence) return false;
+    native->previewRetry = true;
+    return true;
+}
+D3D12ViewportResult RenderD3D12Viewport(MMDApp* app, const float world[16], bool interactive) {
+    using Result = D3D12ViewportResult;
+    if(!enabled || !FrameViewportRenderable(app))return Result::Unavailable;
     try {
         const auto fallback=[&](const char* reason) {
             native.reset();
             status=reason;
-            return false;
+            return Result::Unavailable;
         };
         if(!MmeAllowsNativeViewport(app))return fallback("Legacy MME viewport active");
         if(legacy_mmd_plugin::RequiresD3D9Rendering())return fallback("D3D9 fallback: original Effekseer");
@@ -1024,8 +1041,16 @@ bool RenderD3D12Native(MMDApp* app,const float world[16]) {
         for(int i=0;i<255;++i)if(app->AccessorySlot(i))
             return fallback("D3D9 fallback: accessories");
         if(!native){native=std::make_unique<Native>();native->Initialize(app->MainWindow(),validationEnabled);}
-        native->Render(app,world);status="D3D12 native active";return true;
-    }catch(const std::exception& e){status=e.what();runtime_log::Write("D3D12 native fallback: %s",status.c_str());native.reset();enabled=false;return false;}
+        const bool nonblocking = interactive && !native->captureEnabled;
+        if (nonblocking && DeferBusyD3D12Viewport()) return Result::Deferred;
+        const bool presented = native->Render(app, world, nonblocking);
+        native->previewRetry = !presented;
+        status = "D3D12 native active";
+        return presented ? Result::Presented : Result::Deferred;
+    }catch(const std::exception& e){status=e.what();runtime_log::Write("D3D12 native fallback: %s",status.c_str());native.reset();enabled=false;return Result::Unavailable;}
+}
+bool RenderD3D12Native(MMDApp* app,const float world[16]) {
+    return RenderD3D12Viewport(app, world, false) == D3D12ViewportResult::Presented;
 }
 }
 #else
@@ -1037,6 +1062,9 @@ void EnableD3D12Native(bool enabled,bool) {
     status=enabled?"DX12 features are disabled in this build":"disabled";
 }
 bool RenderD3D12Native(MMDApp*,const float[16]) {return false;}
+D3D12ViewportResult RenderD3D12Viewport(MMDApp*, const float[16], bool) { return D3D12ViewportResult::Unavailable; }
+bool DeferBusyD3D12Viewport() { return false; }
+bool D3D12ViewportNeedsRetry() { return false; }
 bool D3D12NativeEligible(MMDApp*) {return false;}
 bool D3D12NativeNeedsFrame() {return false;}
 bool D3D12ViewportPassNeedsFrame() {return false;}

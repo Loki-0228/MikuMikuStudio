@@ -178,18 +178,23 @@ void SafePoint(MMDApp* app) {
     state.queue.Available(1, available);
     const auto now = Now();
     if (!available) { state.previousTick = now; return; }
-    if (now >= state.nextTick) {
-        const bool viewportPass = D3D12ViewportPassNeedsFrame() && D3D12NativeEligible(app);
-        const uint32_t flags = native_ui::EvaluateDirty | (viewportPass ? native_ui::RenderDirty : 0u);
+    const bool tickDue = now >= state.nextTick;
+    const bool needsRetry = tickDue && D3D12ViewportNeedsRetry();
+    const bool viewportContinuation = tickDue && (needsRetry || D3D12ViewportPassNeedsFrame()) &&
+        D3D12NativeEligible(app);
+    if (tickDue) {
+        const uint32_t flags = native_ui::EvaluateDirty | (viewportContinuation ? native_ui::RenderDirty : 0u);
         state.queue.Request({1, state.generation, state.geometry, now, flags});
     }
     state.draining = true;
     struct Guard { ~Guard() { state.draining = false; } } guard;
-    state.queue.Drain(now, 1, [app, now](const native_ui::UpdateRequest& request) {
+    state.queue.Drain(now, 1, [app, retrying = needsRetry && viewportContinuation](const native_ui::UpdateRequest& request) {
         // A scene rendered after Present cannot be re-presented with DISCARD.
         // Exposure requests one replacement frame, without restarting the
         // legacy two-pass edit gate when the scene is otherwise stationary.
-        state.repaintOnly = (request.flags & native_ui::RenderDirty) && app->MessageSeen() == 0 &&
+        // A busy viewport can retry indefinitely, but ordinary input still
+        // needs to be polled even when no further window messages arrive.
+        state.repaintOnly = !retrying && (request.flags & native_ui::RenderDirty) && app->MessageSeen() == 0 &&
             app->FrameVolumeControlEnabled() && !app->PlaybackActive() && !app->RecordingWindow() &&
             !app->FrameRangeDialog() && !app->state.depthDeviceEnabled &&
             !app->state.timelineAdvanceRequested && !app->state.timelineAdvanceDue;

@@ -58,6 +58,7 @@
 #include "mikumikustudio/frame_rate.hpp"
 #include "mikumikustudio/plugin_storage.hpp"
 #include "mikumikustudio/frame_sampling.hpp"
+#include "mikumikustudio/d3d12_native.hpp"
 #include "mikumikustudio/model.hpp"
 #include "mikumikustudio/globals.hpp"
 #include "mikumikustudio/mmd_app.hpp"
@@ -619,6 +620,7 @@ void FrameDriver(MMDApp* app) {
     // or redraw this frame before that recovery is completed.
     if (device_lost_wait::Pending(app)) return;
     if (updates::RepaintOnly()) {
+        if (D3D12NativeEligible(app) && DeferBusyD3D12Viewport()) return;
         // Reconstruct a discarded backbuffer from the current pose. Exposure
         // does not consume input, advance playback, step physics or read back
         // an output sample. Effects see zero elapsed time for this repaint.
@@ -1019,9 +1021,11 @@ void FrameDriver(MMDApp* app) {
 
     // The original produces text at 0x46FECF and resets/rebuilds the
     // selection line batch at 0x4757C3. Both are consumed on the next frame.
-    if (s.RecordingWindow() == nullptr)
-        PrepareFrameTextOverlay(app);
-    PrepareFrameLineOverlay(app);
+    if (build_profile::original || s.MessageSeen() != 0) {
+        if (s.RecordingWindow() == nullptr)
+            PrepareFrameTextOverlay(app);
+        PrepareFrameLineOverlay(app);
+    }
 
     // ---- 7. timeline flag handoff (0x479864..0x479896) -------------------
     if (s.state.timelineAdvanceDue != 0) {

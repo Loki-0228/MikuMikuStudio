@@ -10,6 +10,7 @@
 #include "mikumikustudio/bone_scale.hpp"
 #include "mikumikustudio/perf_timing.hpp"
 #include "mikumikustudio/d3d12_native.hpp"
+#include "mikumikustudio/update_coordinator.hpp"
 // ===========================================================================
 // VA 0x0046DC00..0x0046E787 - FrameDriver D3D scene envelope
 // ===========================================================================
@@ -549,6 +550,9 @@ void RenderFrameScene(MMDApp* app) {
     const bool still = app && app->RecordingWindow() && image_sequence::StillActive(app);
     if (still) image_sequence::SetStillFrameReady(app, false);
     if(!FrameSceneRenderable(app))return;
+    const bool interactivePreview = !build_profile::original && updates::Running();
+    if (interactivePreview && app->MessageSeen() && D3D12NativeEligible(app) &&
+        DeferBusyD3D12Viewport()) return;
     MMD_PERF_SCOPE(Scene);
     shadow_filter::Invalidate(app);
     D3DRenderer* sub = app->Renderer();
@@ -599,11 +603,14 @@ void RenderFrameScene(MMDApp* app) {
     native_mesh::Initialize(app);
     mmv4mms::Initialize(app);
     const bool transparent = TransparentExportActive(app);
-    if (D3D12NativeEligible(app) &&
-        RenderD3D12Native(app, reinterpret_cast<const float*>(&frameWorld))) {
-        frame_rate::CompleteScene(app);
-        frame_rate::Presented(app, true);
-        return;
+    if (D3D12NativeEligible(app)) {
+        const auto result = RenderD3D12Viewport(app, reinterpret_cast<const float*>(&frameWorld), interactivePreview);
+        if (result == D3D12ViewportResult::Deferred) return;
+        if (result == D3D12ViewportResult::Presented) {
+            frame_rate::CompleteScene(app);
+            frame_rate::Presented(app, true);
+            return;
+        }
     }
     ShutdownD3D12Native();
     // Reset releases the legacy recording target. Establish the scene target

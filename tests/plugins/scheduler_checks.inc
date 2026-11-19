@@ -97,7 +97,11 @@ void Run(MMDApp* app) {
     const auto physics=Count(ui_metrics::Physics);
     const auto frame=app->CurrentFrame();
     const auto cursor=app->PlaybackCursorSeconds();
+    app->state.scrollCbSize = 0;
     for(unsigned i=0;i<8;++i) Paint(app,viewport);
+    Check(app->state.scrollCbSize==0,"viewport-only exposure bypasses editor chrome and timeline scrollbar work");
+    Paint(app,ui);
+    Check(app->state.scrollCbSize==sizeof(SCROLLINFO),"editor damage still refreshes chrome and timeline scrollbar");
     Check(Count(ui_metrics::Scene)==scene,"viewport exposure only queues recovery");
     Tick(app);
     Check(Count(ui_metrics::Scene)==scene+1 && Count(ui_metrics::Present)==present+1,"coalesced exposure renders and presents one valid replacement frame");

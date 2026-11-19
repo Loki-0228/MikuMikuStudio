@@ -195,6 +195,12 @@ void HandleWindowPaint(MMDApp* app) {
     // to repair GDI blackouts over those pixels.
     const RECT frame = !build_profile::original && !app->FloatingWindow()
         ? FramePresentationRect(app) : RECT{};
+    if (!build_profile::original &&
+        (IsRectEmpty(&ps.rcPaint) || FrameRectWithin(ps.rcPaint, frame))) {
+        EndPaint(hwnd, &ps);
+        updates::Exposed(app, hwnd, ps.rcPaint);
+        return;
+    }
     if (!IsRectEmpty(&frame)) {
         ExcludeClipRect(paint, frame.left, frame.top, frame.right, frame.bottom);
     }
