@@ -75,6 +75,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -1048,16 +1049,32 @@ static void RunPhysicsFrame(MMDApp* app, unsigned char selActive, float timeline
         return;
     const int count = s.NativePhysicsMode();
     const auto& timing = s.PlaybackTiming();
-    const float fixedStep = 1.f / playback_timing::PhysicsRate(timing);
+    double simulationRate = playback_timing::PhysicsRate(timing);
+#if !MMD_ORIGINAL_PROFILE
+    auto* nativeWorld = dynamic_cast<DynamicsWorld*>(world);
+    const bool preview = nativeWorld && !timeline && !s.PlaybackActive() &&
+        !s.FrameStepPlayback() && !s.RecordingWindow();
+    physics_preview::Budget::Plan previewPlan{};
+    if (preview) {
+        previewPlan = nativeWorld->previewBudget.Begin(playback_timing::PhysicsRate(timing),
+            pausedTrace ? 1.f / 30.f : g_CatchupDtBudget);
+        simulationRate = previewPlan.rate;
+    } else if (nativeWorld) {
+        nativeWorld->previewBudget.Reset();
+    }
+#else
+    constexpr bool preview = false;
+#endif
+    const float fixedStep = static_cast<float>(1.0 / simulationRate);
     if (!visualOnly && (!pausedTrace || moved) && count > 0) {
         auto& solver = world->getSolverInfo();
-        const auto tuned = bake::SolverSettings(timing.physics, playback_timing::PhysicsRate(timing));
+        const auto tuned = bake::SolverSettings(timing.physics, simulationRate);
         solver.m_erp = tuned.erp;
         solver.m_globalCfm = tuned.cfm;
         solver.m_numIterations = tuned.solverIterations;
 #if !MMD_ORIGINAL_PROFILE
         if (auto* native = dynamic_cast<DynamicsWorld*>(world))
-            native->SetRateCompensation(playback_timing::PhysicsRate(timing));
+            native->SetRateCompensation(simulationRate);
 #endif
         for (int i = 0; i < world->getNumConstraints(); ++i)
             if (auto* joint = dynamic_cast<PlaybackSpringConstraint*>(world->getConstraint(i)))
@@ -1415,13 +1432,38 @@ static void RunPhysicsFrame(MMDApp* app, unsigned char selActive, float timeline
             ResetTimelineWorld(*world);
             s.PhysicsResetPending() = 0;
         }
+#if !MMD_ORIGINAL_PROFILE
+        if (preview && settle && !pausedTrace) {
+            // Reseat once before the budgeted solve. Repeating reset/step three
+            // times after it bypasses the preview budget and discards motion.
+            for (int j = 0; j < kModelSlotCount; ++j)
+                if (models[j] != nullptr) ModelDynamicReseat(models[j]);
+            ResetTimelineWorld(*world);
+            s.PhysicsResetPending() = 0;
+        }
+#endif
         if (!skipStep && !initializing && (!pausedTrace || moved)) {
             MMD_PERF_SCOPE(PhysicsStep);
-            const int idleLimit = std::clamp(playback_timing::PhysicsRate(timing) / 6, 10, 8192);
-            const int maxSteps = timeline ? 1 : idleLimit;
-            world->stepSimulation(pausedTrace ? 1.f / 30.f : mainDt, maxSteps, fixedStep);
+#if !MMD_ORIGINAL_PROFILE
+            if (preview) {
+                const bool reseated = settle && !pausedTrace;
+                const float dt = reseated ? fixedStep : moved ? (std::max)(fixedStep, previewPlan.seconds)
+                                                              : previewPlan.seconds;
+                const int maxSteps = reseated ? 1 : previewPlan.maxSteps;
+                const auto begin = std::chrono::steady_clock::now();
+                const int due = world->stepSimulation(dt, maxSteps, fixedStep);
+                nativeWorld->previewBudget.Observe(
+                    std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count(),
+                    (std::min)(due, maxSteps));
+            } else
+#endif
+            {
+                const int idleLimit = std::clamp(playback_timing::PhysicsRate(timing) / 6, 10, 8192);
+                const int maxSteps = timeline ? 1 : idleLimit;
+                world->stepSimulation(pausedTrace ? 1.f / 30.f : mainDt, maxSteps, fixedStep);
+            }
         }
-        if (!pausedTrace && !timeline && moved && count == 3)
+        if (!preview && !pausedTrace && !timeline && moved && count == 3)
             stepWorld("extra");                              // 0x46FD97
 #ifdef MIKUMIKUSTUDIO_DIAG
         if (captureStages)
@@ -1430,7 +1472,7 @@ static void RunPhysicsFrame(MMDApp* app, unsigned char selActive, float timeline
             DumpFrameEntryState(app, "physics_step.json", false);
 #endif
 
-        if (settle && !pausedTrace) {
+        if (settle && !preview && !pausedTrace) {
 #if !MMD_ORIGINAL_PROFILE
             if (timeline)
                 s.PlaybackPhysicsClock().InvalidateVisualBridge(s.PlaybackCursorSeconds());

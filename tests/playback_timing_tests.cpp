@@ -4,6 +4,7 @@
 #include "mikumikustudio/ported_funcs.hpp"
 #include "mikumikustudio/recording_state.hpp"
 #include "mikumikustudio/frame_rate.hpp"
+#include "mikumikustudio/globals.hpp"
 #include "../src/window/playback_timing_ui.hpp"
 #include "../src/window/physics_settings_controls.hpp"
 #if !MMD_ORIGINAL_PROFILE
@@ -67,6 +68,8 @@ void LiveSettingsDialog() {
     UnhookWindowsHookEx(inspect); UnhookWindowsHookEx(hide);
     Check(settingsDialogs==6,"live settings dialogs complete without extra prompts");
 }
+
+#include "physics_preview_checks.inc"
 
 struct Result {
     btVector3 position;
@@ -261,6 +264,8 @@ int main() {
     CheckBonePlaybackInterpolation();
     CheckCompletedPresentation();
 #if !MMD_ORIGINAL_PROFILE
+    CheckPreviewBudget();
+    CheckIdlePhysicsPreview();
     BridgeCaptureWindow();
     CheckCameraInterpolation();
 #endif

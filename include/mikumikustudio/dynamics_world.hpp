@@ -9,6 +9,7 @@
 #include <map>
 #include <vector>
 #include "mikumikustudio/physics_bake_settings.hpp"
+#include "mikumikustudio/physics_preview.hpp"
 #endif
 #include <cstdint>
 #include "mikumikustudio/physics_backend.hpp"
@@ -46,13 +47,14 @@ public:
     btScalar LocalTime() const { return m_localTime; }
     void ResetLocalTime() { m_localTime = btScalar(0); }
 #if !MMD_ORIGINAL_PROFILE
+    physics_preview::Budget previewBudget;
     using StepHook = void (*)(btDiscreteDynamicsWorld&);
     inline static StepHook beforeStep = nullptr;
     using SoftBodySolver = bool (*)(btSoftBody&);
     inline static SoftBodySolver solveSoftBody = nullptr;
     using ClusterSolver = bool (*)(btAlignedObjectArray<btSoftBody*>&);
     inline static ClusterSolver solveClusters = nullptr;
-    void SetRateCompensation(int rate) noexcept {
+    void SetRateCompensation(double rate) noexcept {
         softStepRatio_ = rate > 0 ? 60.0 / rate : 1.0;
     }
     void SetGround(btRigidBody* ground, SoftGroundDispatcher& dispatcher) noexcept {
