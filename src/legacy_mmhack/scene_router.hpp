@@ -15,7 +15,7 @@ public:
   HRESULT draw_primitive(D3DPRIMITIVETYPE, UINT start_vertex, UINT primitive_count);
   HRESULT draw_indexed_primitive(const HostApi&, D3DPRIMITIVETYPE, INT base_vertex, UINT minimum_vertex, UINT vertex_count, UINT start_index, UINT primitive_count);
   HRESULT clear(DWORD count, const D3DRECT* rectangles, DWORD flags, D3DCOLOR color, float z, DWORD stencil);
-  HRESULT reset(D3DPRESENT_PARAMETERS* presentation);
+  HRESULT reset(D3DPRESENT_PARAMETERS* presentation, HostApi::ResetTrace trace = nullptr);
   void cleanup();
   bool initialized() const noexcept { return initialized_; }
   bool scene_ended() const noexcept { return ended_; }

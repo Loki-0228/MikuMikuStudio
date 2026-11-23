@@ -79,7 +79,7 @@ HRESULT STDMETHODCALLTYPE DeviceWrapper::GetDirect3DBody(IDirect3D9** output) {
 }
 HRESULT STDMETHODCALLTYPE DeviceWrapper::ResetBody(D3DPRESENT_PARAMETERS* presentation) {
   presenter_.Reset();
-  return router_.reset(presentation);
+  return router_.reset(presentation, runtime_.host.trace_reset);
 }
 HRESULT STDMETHODCALLTYPE DeviceWrapper::PresentBody(const RECT* source, const RECT* destination, HWND window, const RGNDATA* dirty) {
   runtime_.state.drawn_window = window ? window : runtime_.state.reset_window;

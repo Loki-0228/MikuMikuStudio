@@ -237,6 +237,10 @@ def exercise(args, root, exe, report):
                                         client = 'org.example.sync-storage-a [1] '
                                         markers = [client + 'RENDER_LEASE_RELEASED', resets[0], client + 'EVENT_DEVICE_LOST',
                                                    client + 'EVENT_DEVICE_RESTORED', client + 'RENDER_LEASE_ACQUIRED']
+                                        if args.mme:
+                                            bridge = 'LEGACY_MME OnLostDevice/Reset/OnResetDevice'
+                                            assert tail.count(bridge) == 1, 'Expected one completed MME callback pair'
+                                            markers.insert(1, bridge + ' device=0x00000000 effect=0x00000000')
                                         offsets = [tail.find(marker) for marker in markers]
                                         if all(offset >= 0 for offset in offsets):
                                             assert offsets == sorted(offsets), markers

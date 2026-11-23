@@ -284,6 +284,10 @@ void PreloadSystemImports(const fs::path& directory, bool builtin) {
 
 const LegacyMmeStartupStatus& LegacyMmeStatus() noexcept { return status; }
 bool LegacyMmeAssignmentWriterAvailable() noexcept { return assignmentWriter != nullptr; }
+extern "C" __declspec(dllexport) void __cdecl MMSTraceLegacyMmeReset(HRESULT deviceResult, HRESULT effectResult) noexcept {
+    runtime_log::Trace("LEGACY_MME OnLostDevice/Reset/OnResetDevice device=0x%08lX effect=0x%08lX",
+                       static_cast<unsigned long>(deviceResult), static_cast<unsigned long>(effectResult));
+}
 extern "C" __declspec(dllexport) BOOL __cdecl MMSReportLegacyMmeInitializationFailure(BOOL missingDefaultEffect) noexcept {
     const char* reason = missingDefaultEffect ? "default effect file could not be loaded" : "effect initialization failed";
     runtime_log::Write("LEGACY_MME first-frame initialization failed: %s", reason);

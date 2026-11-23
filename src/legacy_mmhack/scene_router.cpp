@@ -272,7 +272,7 @@ HRESULT SceneRouter::clear(DWORD count, const D3DRECT* rectangles, DWORD flags, 
   }
   return device_->Clear(count, rectangles, flags, color, z, stencil);
 }
-HRESULT SceneRouter::reset(D3DPRESENT_PARAMETERS* presentation) {
+HRESULT SceneRouter::reset(D3DPRESENT_PARAMETERS* presentation, HostApi::ResetTrace trace) {
   if (state_.active_models == &models_) state_.assignments_ready = false;
   // Early preview frames can bypass MME while effects are still preparing.
   // The native device may reset then, before MME owns any device resources.
@@ -280,7 +280,10 @@ HRESULT SceneRouter::reset(D3DPRESENT_PARAMETERS* presentation) {
   if (notify) callbacks_.lost_device(device_);
   const auto result = device_->Reset(presentation);
   // Original calls OnResetDevice even when Reset failed.
-  if (notify) callbacks_.reset_device(device_);
+  if (notify) {
+    const HRESULT effect_result = callbacks_.reset_device(device_);
+    if (trace) trace(result, effect_result);
+  }
   if (presentation && presentation->hDeviceWindow) state_.reset_window = presentation->hDeviceWindow;
   else {
     D3DDEVICE_CREATION_PARAMETERS creation{};
