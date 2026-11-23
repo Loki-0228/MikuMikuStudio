@@ -4,6 +4,19 @@
 
 namespace mikumikustudio { class MMDApp; }
 namespace mikumikustudio::plugins {
+inline constexpr char kLegacyLightingHistoryLabel[] = "Legacy plugin lighting";
+inline constexpr char kLegacyCameraHistoryLabel[] = "Legacy plugin camera pose";
+inline constexpr char kLegacyBoneHistoryLabel[] = "Legacy plugin bone pose";
+enum class LegacyCameraModeEdit { Light, Pose, Keys };
+bool OrdinaryPluginSceneEditReady(MMDApp&, bool replay = false) noexcept;
+MmsResult PlanLegacyOrdinaryCameraModeEdit(MMDApp&, SharedHistory&,
+    const std::shared_ptr<LegacySceneMemoryView>&,
+    const std::shared_ptr<const LegacySceneMemoryEdits>&,
+    std::shared_ptr<HistoryChange>&, LegacyCameraModeEdit&) noexcept;
+MmsResult PlanLegacyOrdinaryBoneEdit(MMDApp&, SharedHistory&,
+    const std::shared_ptr<LegacySceneMemoryView>&,
+    const std::shared_ptr<const LegacySceneMemoryEdits>&,
+    std::shared_ptr<HistoryChange>&) noexcept;
 // Prepare one whole private-view edit for the existing bound native journal.
 // Currently translates camera position, Euler rotation and distance. Every
 // other changed byte rejects the whole edit; nothing is silently dropped.

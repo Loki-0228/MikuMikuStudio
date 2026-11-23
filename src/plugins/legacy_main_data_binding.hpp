@@ -18,7 +18,8 @@ class LegacyMainDataBinding {
     std::shared_ptr<State> state_;
     static HMODULE WINAPI ModuleHandle(LPCWSTR, void*, const void*);
 public:
-    explicit LegacyMainDataBinding(HMODULE plugin, bool allowMissingImport = false);
+    explicit LegacyMainDataBinding(HMODULE plugin, bool allowMissingImport = false,
+                                   bool redirectProviderName = false);
     ~LegacyMainDataBinding();
     LegacyMainDataBinding(const LegacyMainDataBinding&) = delete;
     LegacyMainDataBinding& operator=(const LegacyMainDataBinding&) = delete;

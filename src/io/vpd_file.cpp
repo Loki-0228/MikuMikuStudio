@@ -1,3 +1,4 @@
+#include "mikumikustudio/legacy_undo_cursor.hpp"
 #include "mikumikustudio/undo_storage.hpp"
 // ===========================================================================
 // VA 0x00418750 - SaveVpdFile  (0x2B2 bytes)
@@ -512,6 +513,7 @@ void LoadVpdFile(const wchar_t* path) {
     modelRecord.undoState[0] = modelRecord.undoState[1] = nextRing;
     modelRecord.undoDirty = 1;
     modelRecord.redoDirty = 0;
+    legacy_undo::MarkPublished(modelRecord);
     const HWND hwnd = static_cast<HWND>(app->Hwnd());
     EnableWindow(GetDlgItem(hwnd, panel::kUndoButton), TRUE);
     EnableWindow(GetDlgItem(hwnd, panel::kRedoButton), FALSE);

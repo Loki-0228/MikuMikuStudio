@@ -19,6 +19,7 @@
 #include "mikumikustudio/model.hpp"
 #include "mikumikustudio/plugin_storage.hpp"
 #include "mikumikustudio/plugin_runtime.hpp"
+#include "mikumikustudio/legacy_undo_cursor.hpp"
 #include "mikumikustudio/main_panel_layout.hpp"
 #include "mikumikustudio/viewport_bounds.hpp"
 #include "mikumikustudio/system_settings_ui.hpp"
@@ -454,6 +455,15 @@ static void InitializeRuntime(MMDApp* app, bool migrationTest) {
         if (history->Configure(historyPreference.recordAdjustments ? SharedHistory::RecordingMode::AllOperations :
             SharedHistory::RecordingMode::ExplicitOnly,historyPreference.steps,std::uint64_t(historyPreference.memoryMiB)*1024*1024) != MMS_OK)
             throw std::runtime_error("initialize history recording mode and limits");
+        legacy_undo::SetPublicationObserver([](const mdl::ModelRecord& model) noexcept {
+            if (!owner || !history || closing || BoundNativePoseHistory(owner)) return;
+            for (unsigned slot = 0; slot < kModelSlotCount; ++slot) {
+                if (mdl::Mdl(owner->ModelSlot(slot)) == &model) {
+                    history->ObserveLegacyEdit();
+                    return;
+                }
+            }
+        });
         if (migrationTest) {
             historyCommandHost = std::make_unique<HistoryCommandHost>(*app, *history);
             if (manager->AttachEditHost(*historyCommandHost) != MMS_OK) throw std::runtime_error("attach common edit history");
@@ -560,6 +570,7 @@ void Shutdown() {
         runtime_log::Write("PLUGIN_ABI pending property notification could not be delivered before shutdown");
     closing = true;
 #if !MMD_ORIGINAL_PROFILE
+    legacy_undo::SetPublicationObserver(nullptr);
     if(owner)CancelViewportCameraGesture(*owner);
     if (offscreenRuntimeReady && offscreenRuntime) {
         offscreenRuntimeReady = false;

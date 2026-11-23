@@ -9,6 +9,7 @@
 #include "legacy_scene_session.hpp"
 #include "legacy_accessory_mesh.hpp"
 #include "native_history_commands.hpp"
+#include "native_bone_registration.hpp"
 #include "mikumikustudio/scene_ownership.hpp"
 #include "legacy_main_data_binding.hpp"
 #include "native_pose_scope.hpp"
@@ -16,6 +17,10 @@
 #include "mikumikustudio/key_pool.hpp"
 #include "mikumikustudio/bone_key_pool.hpp"
 #include "mikumikustudio/plugin_scene.hpp"
+#include "mikumikustudio/dynamics_world.hpp"
+#include "mikumikustudio/history_physics.hpp"
+#include "mikumikustudio/physics_scene.hpp"
+#include "btBulletDynamicsCommon.h"
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
@@ -290,6 +295,206 @@ struct BoneScene : Scene {
 #include "legacy_morph_history_checks.inc"
 #include "legacy_light_history_checks.inc"
 #include "negative_bound_drag_checks.inc"
+void AppendBoneKeysTogether() {
+    BoneScene f;
+    auto& model = *f.first.record;
+    f.first.bones[0].slotIndex = -1;
+    model.searchCursor = 2;
+    model.boneKeys[0].rotation[3] = 1;
+    model.boneKeys[1].rotation[3] = 1;
+    const auto head = model.boneKeys[0];
+    const auto link = [](mdl::BoneKey key, unsigned frame, unsigned previous, unsigned next) {
+        key.frame = frame; key.previous = previous; key.next = next;
+        return key;
+    };
+    auto first = link(head, 9, 0, 3);
+    auto second = link(head, 18, 2, 0);
+    first.position[0] = 1;
+    second.position[0] = 2;
+    second.allocated = 1;
+    std::vector<BoneKeyPayloadEdit> edits{{0, head, link(head, 0, head.previous, 2)}, {2, {}, first}, {3, {}, second}};
+    std::shared_ptr<HistoryChange> change;
+    uint32_t maximum = 0;
+    Check(PlanBoneKeyPayload(*f.app, 1, edits, change, maximum) == MMS_OK && change && maximum == 18,
+          "plan two appended slots on one track");
+    std::unique_ptr<SharedHistory::NativeTransaction> transaction;
+    Check(f.history.PrepareNative("append keys", change, transaction) == MMS_OK, "prepare appended slots");
+    Check(f.history.CommitNative(std::move(transaction)) == MMS_OK, "publish appended slots");
+    Check(model.maxFrame == 18 && model.searchCursor == 4 && model.boneKeys[0].next == 2 &&
+          model.boneKeys[2].next == 3 && model.boneKeys[3].previous == 2 && model.boneKeys[3].allocated,
+          "publish links, maximum, free cursor and selection");
+    Check(f.history.History(false) == MMS_OK && !model.maxFrame && model.searchCursor == 2 &&
+          !model.boneKeys[0].next && !model.boneKeys[2].frame && !model.boneKeys[3].frame &&
+          !model.boneKeys[3].allocated, "undo appended slots and metadata");
+    Check(f.history.History(true) == MMS_OK && model.maxFrame == 18 &&
+          model.boneKeys[2].frame == 9 && model.boneKeys[3].frame == 18, "redo appended slots");
+    std::cout << "PASS two appended bone keys, metadata and undo/redo\n";
+
+    const auto sourceHead = model.boneKeys[0], sourceFirst = model.boneKeys[2], sourceSecond = model.boneKeys[3];
+    const auto newHead = link(sourceHead, 0, sourceHead.previous, 3);
+    const auto newFirst = link(sourceFirst, 21, 3, 0);
+    const auto newSecond = link(sourceSecond, 18, 0, 2);
+    edits = {{0, sourceHead, newHead}, {2, sourceFirst, newFirst}, {3, sourceSecond, newSecond}};
+    Check(PlanBoneKeyPayload(*f.app, 1, edits, change, maximum) == MMS_OK && change && maximum == 21,
+          "plan moving an existing slot across its successor");
+    Check(f.history.PrepareNative("reorder keys", change, transaction) == MMS_OK &&
+          f.history.CommitNative(std::move(transaction)) == MMS_OK, "publish reordered slots");
+    Check(model.boneKeys[0].next == 3 && model.boneKeys[3].next == 2 &&
+          model.boneKeys[2].frame == 21 && model.boneKeys[2].previous == 3 &&
+          model.maxFrame == 21 && model.boneKeys[3].allocated, "reorder links and preserve selection");
+
+    edits = {{0, newHead, link(newHead, 0, newHead.previous, 2)},
+             {2, newFirst, link(newFirst, 21, 0, 0)}, {3, newSecond, {}}};
+    Check(PlanBoneKeyPayload(*f.app, 1, edits, change, maximum) == MMS_OK && change,
+          "plan removing an occupied slot");
+    Check(f.history.PrepareNative("remove key", change, transaction) == MMS_OK &&
+          f.history.CommitNative(std::move(transaction)) == MMS_OK, "publish removed slot");
+    Check(model.boneKeys[0].next == 2 && !model.boneKeys[3].frame && !model.boneKeys[3].allocated &&
+          model.searchCursor == 3, "clear occupancy and make the slot reusable");
+    Check(f.history.History(false) == MMS_OK && model.boneKeys[0].next == 3 &&
+          model.boneKeys[3].frame == 18 && model.boneKeys[3].allocated && model.searchCursor == 4,
+          "undo deletion restores its selection and cursor");
+    Check(f.history.History(true) == MMS_OK && !model.boneKeys[3].frame && model.searchCursor == 3,
+          "redo deletion makes its slot reusable again");
+    std::cout << "PASS raw bone key reordering, deletion, selection and cursor\n";
+
+    const auto beforeFlags = model.boneKeys[2];
+    auto selected = beforeFlags;
+    selected.allocated = 1;
+    auto invalid = selected;
+    invalid.physicsDisabled = 2;
+    Check(PlanBoneKeyPayload(*f.app, 1, {{2, beforeFlags, invalid}}, change, maximum) == MMS_E_ARGUMENT &&
+          !change && !model.boneKeys[2].allocated, "reject invalid physics flag together with a valid selection edit");
+    Check(PlanBoneKeyPayload(*f.app, 1, {{2, beforeFlags, selected}}, change, maximum) == MMS_OK &&
+          change && !maximum && !change->RequiresPhysicsReset(), "plan selection without resampling physics");
+    model.boneKeys[2].allocated = 1;
+    std::unique_ptr<PreparedHistoryChange> candidate;
+    Check(change->Prepare(true, candidate) == MMS_E_STALE && !candidate, "selection source changed before preparation");
+    model.boneKeys[2].allocated = 0;
+    Check(f.history.PrepareNative("select key", change, transaction) == MMS_OK &&
+          f.history.CommitNative(std::move(transaction)) == MMS_OK && model.boneKeys[2].allocated == 1 &&
+          !f.history.LastPublicationRequiresPhysicsReset(), "publish only the selected key");
+    model.boneKeys[1].allocated = 1;
+    model.physicsMode ^= 1;
+    Check(f.history.History(false) == MMS_OK && !model.boneKeys[2].allocated && model.boneKeys[1].allocated &&
+          !f.history.LastPublicationRequiresPhysicsReset(), "undo preserves later selection and ignores model physics mode");
+    Check(f.history.History(true) == MMS_OK && model.boneKeys[2].allocated && model.boneKeys[1].allocated,
+          "redo restores the authored selection only");
+
+    auto disabled = selected;
+    disabled.physicsDisabled = 1;
+    Check(PlanBoneKeyPayload(*f.app, 1, {{2, selected, disabled}}, change, maximum) == MMS_OK &&
+          change && !maximum && change->RequiresPhysicsReset(), "plan physics without changing key selection");
+    model.boneKeys[2].allocated = 0;
+    Check(f.history.PrepareNative("disable key physics", change, transaction) == MMS_OK &&
+          f.history.CommitNative(std::move(transaction)) == MMS_OK && model.boneKeys[2].physicsDisabled == 1 &&
+          !model.boneKeys[2].allocated && f.history.LastPublicationRequiresPhysicsReset(),
+          "physics edit preserves a selection outside its owned bytes");
+    Check(f.history.History(false) == MMS_OK && !model.boneKeys[2].physicsDisabled && !model.boneKeys[2].allocated,
+          "undo physics independently");
+    Check(f.history.History(true) == MMS_OK && model.boneKeys[2].physicsDisabled && !model.boneKeys[2].allocated,
+          "redo physics independently");
+    std::cout << "PASS raw bone key flag admission, stale rejection and independent history\n";
+}
+void LiveBoneKeyPhysics() {
+    btSphereShape shape(1);
+    btRigidBody body(1, nullptr, &shape);
+    btRigidBody peer(1, nullptr, &shape);
+    btDefaultCollisionConfiguration config;
+    btCollisionDispatcher dispatcher(&config);
+    history_physics::Broadphase broadphase(btVector3(-100, -100, -100), btVector3(100, 100, 100), 64);
+    btSequentialImpulseConstraintSolver solver;
+    DynamicsWorld world(&dispatcher, &broadphase, &solver, &config);
+    PhysicsScene scene{};
+    scene.world = &world;
+    world.addRigidBody(&body);
+    world.addRigidBody(&peer);
+    mdl::RigidRecord rigids[2]{};
+    rigids[0].body = &body; rigids[0].boneIndex = 0; rigids[0].mode = 1;
+    rigids[1].body = &peer; rigids[1].boneIndex = 1; rigids[1].mode = 1;
+    BoneScene f;
+    f.app->Physics() = &scene;
+    auto& m = *f.first.record;
+    m.scenePtr = &scene;
+    m.rigidTable = rigids; m.rigidCount = 2;
+    m.searchCursor = 3; m.maxFrame = 30;
+    auto& bone = f.first.bones[0];
+    bone.type = mdl::BoneType::RotateMove;
+    bone.slotIndex = -1;
+    bone.hasRigidBody = 1;
+    bone.rigidIdx = 0;
+    bone.ikBackup[0] = 2.0f;
+    bone.ikBackup[6] = 1.0f;
+    auto& head = m.boneKeys[0];
+    head = {};
+    head.rotation[3] = 1;
+    head.next = 2;
+    auto& ending = m.boneKeys[2];
+    ending = {};
+    ending.frame = 30;
+    ending.rotation[3] = 1;
+    ending.position[0] = 8;
+    m.boneKeys[1].rotation[3] = 1;
+    for (unsigned lane = 0; lane < 4; ++lane) {
+        ending.interpolation[lane] = ending.interpolation[lane + 4] = 20;
+        ending.interpolation[lane + 8] = ending.interpolation[lane + 12] = 107;
+    }
+    auto disabled = ending; disabled.physicsDisabled = 1;
+    std::shared_ptr<HistoryChange> change;
+    std::unique_ptr<PreparedHistoryChange> staged;
+    std::unique_ptr<SharedHistory::NativeTransaction> transaction;
+    uint32_t max = 0;
+    const auto plan = [&] {
+        const auto result = PlanBoneKeyPayload(*f.app, 1, {{2, ending, disabled}}, change, max);
+        if (result) std::cerr << "rigid key plan result " << result << '\n';
+        return result == MMS_OK && change;
+    };
+    const auto prepare = [&] {
+        const auto result = change->Prepare(true, staged);
+        if (result) std::cerr << "rigid key preparation result " << result << '\n';
+        return result == MMS_OK && staged && staged->IsCurrent();
+    };
+    const auto apply = [&] {
+        return f.history.PrepareNative("change rigid key", change, transaction) == MMS_OK &&
+            f.history.CommitNative(std::move(transaction)) == MMS_OK;
+    };
+    f.app->PlaybackPhysicsMode() = 2;
+    f.app->CurrentFrame() = 30;
+    Check(plan() && prepare(), "prepare exact rigid switch");
+    rigids[0].body = &peer;
+    Check(!staged->IsCurrent() && !body.isKinematicObject() && !ending.physicsDisabled, "reject body replacement before publishing");
+    rigids[0].body = &body;
+    staged.reset();
+    Check(apply() && ending.physicsDisabled && bone.physicsDisabled && body.isKinematicObject() &&
+          !rigids[0].mode && !peer.isKinematicObject() && rigids[1].mode == 1 && bone.trans[0] == 8,
+          "mode 2 switches the registered rigid body and samples the exact pose");
+    Check(f.history.History(false) == MMS_OK && !ending.physicsDisabled && !bone.physicsDisabled &&
+          !body.isKinematicObject() && rigids[0].mode == 1, "mode 2 undo restores the dynamic body");
+    Check(f.history.History(true) == MMS_OK && ending.physicsDisabled && body.isKinematicObject(),
+          "mode 2 redo restores the kinematic body");
+    Check(f.history.History(false) == MMS_OK, "reset the track for mode 3");
+
+    f.app->PlaybackPhysicsMode() = 3;
+    f.app->CurrentFrame() = 15;
+    Check(plan() && prepare(), "prepare the newly armed interpolation");
+    bone.ikBackup[0] = 3;
+    Check(!staged->IsCurrent() && !body.isKinematicObject() && !ending.physicsDisabled, "reject changed physics backup");
+    staged.reset();
+    Check(apply() && ending.physicsDisabled && bone.physicsDisabled && body.isKinematicObject() &&
+          bone.rigidIdx == 0 && bone.ikWorkingPos[0] == 3 && std::abs(bone.trans[0] - 5.5f) < 1e-4f,
+          "mode 3 arms from the current physics backup even if the old arm frame matches");
+    Check(f.history.History(false) == MMS_OK && !bone.physicsDisabled && !ending.physicsDisabled &&
+          !body.isKinematicObject() && std::abs(bone.trans[0] - 4.0f) < 1e-4f, "mode 3 undo leaves the armed segment");
+    f.app->CurrentFrame() = 0;
+    bone.ikBackup[0] = 6;
+    Check(f.history.History(true) == MMS_OK && body.isKinematicObject() &&
+          bone.trans[0] == 6 && bone.ikWorkingPos[0] == 6, "mode 3 redo at the first key mirrors the exact backup pose");
+    change.reset();
+    Check(f.history.Reset() == MMS_OK, "release the rigid history before its world");
+    world.removeRigidBody(&peer);
+    world.removeRigidBody(&body);
+    std::cout << "PASS live raw bone key physics switches, mode-3 arming, stale source and history\n";
+}
 void BoneRoundTrip() {
     BoneScene f; f.EditAll(); auto transaction = f.PrepareAll();
     Check(f.Unchanged(), "mixed preparation mutated scene");
@@ -468,6 +673,8 @@ int wmain(int argc, wchar_t** argv) {
     try { RoundTrip(); Rejection(); EmptyAndBudget(); RecordingAndGates(); ParentAndPool();
         Check(argc == 3, "optimized and unoptimized reference DLL paths required");
         BoneRoundTrip(); BoneRejection(); BoneBudgetAndReplay(); BoneOwnershipAndPolicy();
+        AppendBoneKeysTogether();
+        LiveBoneKeyPhysics();
         MorphHistory(); MorphRejection();
         LightHistory(); LightRejection();
         NegativeBoundDragChecks();

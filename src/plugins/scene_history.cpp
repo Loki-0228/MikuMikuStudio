@@ -1,5 +1,6 @@
 #include "scene_history.hpp"
 #include "native_accessory_parent_history.hpp"
+#include "../animation/negative_history.hpp"
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/model.hpp"
 #include "mikumikustudio/key_pool.hpp"
@@ -105,6 +106,7 @@ public:
     bool guardCamera = false;
 #if !MMD_ORIGINAL_PROFILE
     AccessoryAttachmentRemoval attachments;
+    std::shared_ptr<HistoryChange> negativeParents;
 #endif
     explicit BindingChange(MMDApp& a) : app(a) {}
     bool OwnersCurrent() const noexcept {
@@ -120,6 +122,7 @@ public:
         std::vector<void*> addresses;
 #if !MMD_ORIGINAL_PROFILE
         std::unique_ptr<AccessoryAttachmentRemoval::Prepared> attachments;
+        std::unique_ptr<PreparedHistoryChange> negativeParents;
 #endif
         Candidate(std::shared_ptr<BindingChange> value, bool direction) : owner(std::move(value)), forward(direction) {
             addresses.reserve(owner->patches.size());
@@ -133,12 +136,14 @@ public:
             }
 #if !MMD_ORIGINAL_PROFILE
             if(attachments&&!attachments->IsCurrent())return false;
+            if(negativeParents&&!negativeParents->IsCurrent())return false;
 #endif
             return true;
         }
         void Publish() noexcept override {
 #if !MMD_ORIGINAL_PROFILE
             if(attachments)attachments->Publish();
+            if(negativeParents)negativeParents->Publish();
 #endif
             for (size_t i = 0; i < addresses.size(); ++i) owner->patches[i].Publish(addresses[i], forward);
             consumed = true;
@@ -156,6 +161,7 @@ public:
         auto candidate = std::make_unique<Candidate>(shared_from_this(), forward);
 #if !MMD_ORIGINAL_PROFILE
         if(auto result=attachments.Prepare(forward,candidate->attachments))return result;
+        if(negativeParents)if(auto result=negativeParents->Prepare(forward,candidate->negativeParents))return result;
 #endif
         if (!candidate->IsCurrent()) return MMS_E_STALE;
         out = std::move(candidate); return MMS_OK;
@@ -165,6 +171,10 @@ public:
         for (const auto& model : models) size += model.selectors.capacity() * sizeof(model.selectors.front());
 #if !MMD_ORIGINAL_PROFILE
         const auto extra=attachments.RetainedBytes();size=extra>UINT64_MAX-size?UINT64_MAX:size+extra;
+        if(negativeParents) {
+            const auto negative=negativeParents->RetainedBytes();
+            size=negative>UINT64_MAX-size?UINT64_MAX:size+negative;
+        }
 #endif
         return size;
     }
@@ -195,6 +205,7 @@ std::shared_ptr<HistoryChange> CaptureObjectsRemovalBindings(MMDApp& app,
         if(result==MMS_E_MEMORY)throw std::bad_alloc();
         throw std::invalid_argument("accessory removal provenance");
     }
+    if(!modelSlots.empty())change->negativeParents=negative_frames::CaptureModelParentRemoval(app,modelSlots);
 #endif
     for (unsigned i = 0; i < kModelSlotCount; ++i) {
         if (modelSlots.empty()) break;

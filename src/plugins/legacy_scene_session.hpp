@@ -6,8 +6,8 @@ namespace mikumikustudio::plugins {
 // One scene-owner boundary shared by the modules participating in an outer
 // legacy callback. Bind each module's getter resolver to Acquire(). The app,
 // journal and session must outlive the callbacks and their resolver bindings.
-// Normal startup provides a read view. An explicitly bound common journal
-// additionally enables the registered writeback participants.
+// Normal startup provides a read view and admits supported edits through
+// plugin-owned commands. Migration sessions share the bound native journal.
 class LegacySceneSession {
     struct Impl;
     std::unique_ptr<Impl> impl_;
@@ -23,6 +23,8 @@ public:
     };
     explicit LegacySceneSession(MMDApp&, Capture = {});
     LegacySceneSession(MMDApp&, SharedHistory&, Capture = {});
+    enum class Scope { Migration, Ordinary };
+    LegacySceneSession(MMDApp&, SharedHistory&, Scope, Capture = {});
     bool UsesHistory() const noexcept;
     ~LegacySceneSession();
     LegacySceneSession(const LegacySceneSession&) = delete;
@@ -39,7 +41,7 @@ public:
     // foreign threads, the getter returns null. In a read session capture is
     // lazy, and a cached view is refreshed when the getter is called again.
     std::shared_ptr<void> Acquire() noexcept;
-    Result End(bool accept = true) noexcept;
+    Result End(bool accept = true, bool handled = true) noexcept;
     // Cancel the currently active outer transaction without retiring the
     // shared host view. Used when one package stops during a nested callback.
     bool Cancel() noexcept;

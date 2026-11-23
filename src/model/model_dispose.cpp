@@ -2,6 +2,7 @@
 #include "mikumikustudio/pmx21.hpp"
 #include "mikumikustudio/display_capacity.hpp"
 #include "mikumikustudio/frame_clipboard.hpp"
+#include "mikumikustudio/legacy_undo_cursor.hpp"
 #include "mikumikustudio/bone_edit_axes.hpp"
 #include "mikumikustudio/plugin_scene.hpp"
 #include "mikumikustudio/key_pool.hpp"
@@ -139,6 +140,7 @@ void ReleasePhysRigid(void* scene, void* bodyPointer) {
 
 // VA 0x0048F830
 static void DisposeModelResources(unsigned char* m, bool published) {
+    legacy_undo::Forget(*mdl::Mdl(m));
     pmx21::Forget(m);
     ForgetBoneHudPreview(m);
     frame_clipboard::ForgetModel(m);

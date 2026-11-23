@@ -153,6 +153,7 @@ struct LegacyMainDataBinding::State {
     bool resolving = false;
     size_t forwarding = 0;
     HMODULE executable = NativeModuleHandle()(nullptr);
+    bool redirectProviderName = false;
     uint64_t publication = 0;
     std::shared_ptr<const Resolver> resolver;
     std::shared_ptr<void> published;
@@ -206,7 +207,9 @@ __declspec(noinline) HMODULE WINAPI LegacyMainDataBinding::ModuleHandle(LPCWSTR 
     // this binding. Custom module results remain the plugin's own result.
     const auto& entry = state->imports[context.index];
     const auto target = reinterpret_cast<ModuleFunction>(entry.route ? entry.route->Target() : entry.original);
-    const auto result = target(name);
+    const auto query = state->redirectProviderName && name && _wcsicmp(name, L"MMDPlugin.dll") == 0
+        ? L"MMDFacade.dll" : name;
+    const auto result = target(query);
     lastError.value = GetLastError(); lastError.valid = true;
     if (name || result != state->executable || !state->Getter(caller)) return result;
     {
@@ -254,8 +257,9 @@ __declspec(noinline) HMODULE WINAPI LegacyMainDataBinding::ModuleHandle(LPCWSTR 
     return view;
 }
 
-LegacyMainDataBinding::LegacyMainDataBinding(HMODULE plugin, bool allowMissingImport) {
+LegacyMainDataBinding::LegacyMainDataBinding(HMODULE plugin, bool allowMissingImport, bool redirectProviderName) {
     auto state = std::make_shared<State>();
+    state->redirectProviderName = redirectProviderName;
     Require(plugin && GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
         reinterpret_cast<LPCWSTR>(plugin), &state->module) && state->module == plugin,
         "legacy getter: invalid module");

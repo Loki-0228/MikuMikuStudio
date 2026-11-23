@@ -1,5 +1,7 @@
 #include "legacy_scene_session.hpp"
 #include "native_pose_scope.hpp"
+#include "history_runtime.hpp"
+#include "native_history_commands.hpp"
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/key_pool.hpp"
 #include "mikumikustudio/bone_key_pool.hpp"
@@ -35,10 +37,17 @@ struct GuardedChange final : HistoryChange, std::enable_shared_from_this<Guarded
         bool TargetRetainedBytes(uint64_t& out) const noexcept override { out = bytes; return true; }
     };
     MmsResult Prepare(bool forward, std::unique_ptr<PreparedHistoryChange>& out) override {
+        return PrepareGuarded(out, [&](auto& candidate) { return inner->Prepare(forward, candidate); });
+    }
+    MmsResult PrepareInitial(SharedHistory& history, bool record, std::unique_ptr<PreparedHistoryChange>& out) override {
+        return PrepareGuarded(out, [&](auto& candidate) { return inner->PrepareInitial(history, record, candidate); });
+    }
+    template<class PrepareCandidate>
+    MmsResult PrepareGuarded(std::unique_ptr<PreparedHistoryChange>& out, PrepareCandidate prepare) {
         out.reset(); return Boundary([&]() -> MmsResult {
             auto next = std::make_unique<Candidate>(); next->owner = shared_from_this();
             if (!published) { next->permit = permit.lock(); if (!next->permit || !next->permit->allowed) return MMS_E_STALE; }
-            if (auto result = inner->Prepare(forward, next->inner)) return result;
+            if (auto result = prepare(next->inner)) return result;
             if (!next->inner) return MMS_E_NOT_READY;
             uint64_t bytes = inner->RetainedBytes(); next->inner->TargetRetainedBytes(bytes);
             if (bytes > UINT64_MAX - OwnBytes()) return MMS_E_MEMORY;
@@ -73,6 +82,7 @@ struct LegacySceneSession::Impl {
     enum class Phase { Idle, Callback, Refreshing, Finishing, Closed };
     MMDApp& app;
     SharedHistory* history;
+    const bool ordinary;
     const DWORD thread = GetCurrentThreadId();
     Capture capture;
     std::shared_ptr<LegacySceneMemoryView> view;
@@ -80,21 +90,24 @@ struct LegacySceneSession::Impl {
     std::shared_ptr<PublicationPermit> permit;
     Phase phase = Phase::Idle;
     unsigned depth = 0;
-    bool retiring = false, retryRefresh = false, captured = false;
+    bool retiring = false, retryRefresh = false, captured = false, writable = false, reentered = false;
     MmsResult failure = MMS_OK;
     SharedHistory::NativeIntent intent = SharedHistory::NativeIntent::Adjustment;
     uint64_t binding = 0, journalRevision = 0, journalEpoch = 0, scene = 0, revision = 0;
     int frame = 0;
-    Impl(MMDApp& a, SharedHistory* h, Capture c) : app(a), history(h), capture(std::move(c)) {
-        if (!capture) capture = [&a, h] { return CaptureScene(a, h != nullptr); };
+    bool cameraMode = false;
+    Impl(MMDApp& a, SharedHistory* h, Capture c, bool normal = false)
+        : app(a), history(h), ordinary(normal), capture(std::move(c)) {
+        if (!capture) capture = [&a, meshes = h && !normal] { return CaptureScene(a, meshes); };
     }
     bool Thread() const noexcept { return thread == GetCurrentThreadId(); }
     bool Readable() const noexcept { return !app.SceneMutationInProgress() && !app.sceneRecoveryPending && !bake::UiLocked(); }
-    bool Bound() const noexcept { return !history || BoundNativePoseHistory(&app) == history; }
+    bool Bound() const noexcept { return !history || (ordinary ? NativeHistory(&app) : BoundNativePoseHistory(&app)) == history; }
     bool InitialCurrent() const noexcept {
         uint64_t current = 0;
         return app.SceneGeneration() == scene && app.SceneRevision() == revision && app.CurrentFrame() == frame &&
-            (!history || (Bound() && BoundNativePoseGeneration(&app) == binding && history->NativeEpoch() == journalEpoch &&
+            (!writable || ((!ordinary || (app.CameraMode() != 0) == cameraMode) &&
+                Bound() && BoundNativePoseGeneration(&app) == binding && history->NativeEpoch() == journalEpoch &&
                 history->Revision(current) == MMS_OK && current == journalRevision));
     }
     MmsResult Refresh() noexcept {
@@ -108,7 +121,7 @@ struct LegacySceneSession::Impl {
             if (!next || next->Descriptor().sceneGeneration != app.SceneGeneration() ||
                 next->Descriptor().sceneRevision != app.SceneRevision() || next->Root().currentFrame != app.CurrentFrame()) return MMS_E_STALE;
             if (!view) view = std::make_shared<LegacySceneMemoryView>();
-            else if (!history && view->HasChanges()) view->DiscardChanges();
+            else if ((!history || ordinary) && view->HasChanges()) view->DiscardChanges();
             view->Refresh(std::move(next));
             captured = true;
             retryRefresh = false;
@@ -132,10 +145,12 @@ struct LegacySceneSession::Impl {
 };
 LegacySceneSession::LegacySceneSession(MMDApp& app, SharedHistory& history, Capture capture)
     : impl_(std::make_unique<Impl>(app, &history, std::move(capture))) {}
+LegacySceneSession::LegacySceneSession(MMDApp& app, SharedHistory& history, Scope scope, Capture capture)
+    : impl_(std::make_unique<Impl>(app, &history, std::move(capture), scope == Scope::Ordinary)) {}
 LegacySceneSession::LegacySceneSession(MMDApp& app, Capture capture)
     : impl_(std::make_unique<Impl>(app, nullptr, std::move(capture))) {}
 LegacySceneSession::~LegacySceneSession() = default;
-bool LegacySceneSession::UsesHistory() const noexcept { return impl_->history != nullptr; }
+bool LegacySceneSession::UsesHistory() const noexcept { return impl_->history && !impl_->ordinary; }
 MmsResult LegacySceneSession::Begin(SharedHistory::NativeIntent intent) noexcept {
     auto& s = *impl_;
     if (!s.Thread()) return MMS_E_THREAD;
@@ -143,13 +158,17 @@ MmsResult LegacySceneSession::Begin(SharedHistory::NativeIntent intent) noexcept
     if (s.retiring || s.phase == Impl::Phase::Closed || !s.Bound()) return MMS_E_NOT_READY;
     if (s.phase == Impl::Phase::Callback) {
         if (s.depth == UINT_MAX) return MMS_E_NOT_READY;
+        if (s.ordinary && s.writable) s.reentered = true;
         ++s.depth; return MMS_OK;
     }
     if (s.phase != Impl::Phase::Idle) return MMS_E_BUSY;
-    if (!s.history) {
+    s.captured = false;
+    s.reentered = false;
+    s.writable = s.history && (!s.ordinary || intent == SharedHistory::NativeIntent::ExplicitCommit);
+    s.cameraMode = s.app.CameraMode() != 0;
+    if (!s.writable) {
         if (!s.Readable()) return MMS_E_BUSY;
         s.failure = MMS_OK;
-        s.captured = false;
         s.scene = s.app.SceneGeneration(); s.revision = s.app.SceneRevision(); s.frame = s.app.CurrentFrame();
         s.depth = 1; s.phase = Impl::Phase::Callback;
         return MMS_OK;
@@ -158,7 +177,7 @@ MmsResult LegacySceneSession::Begin(SharedHistory::NativeIntent intent) noexcept
         if (!s.Readable()) return MMS_E_BUSY;
         if (auto check = s.history->CheckNativeNavigation()) return check;
         // Unscoped writes must not be silently discarded at a later Begin.
-        if (s.view && s.view->HasChanges()) return MMS_E_STALE;
+        if (!s.ordinary && s.view && s.view->HasChanges()) return MMS_E_STALE;
         s.failure = MMS_OK;
         s.intent = intent;
         s.close = std::make_unique<ScopedSceneCloseDeferral>(s.app);
@@ -166,7 +185,7 @@ MmsResult LegacySceneSession::Begin(SharedHistory::NativeIntent intent) noexcept
         s.binding = BoundNativePoseGeneration(&s.app); s.journalEpoch = s.history->NativeEpoch();
         if (auto check = s.history->Revision(s.journalRevision)) return check;
         s.scene = s.app.SceneGeneration(); s.revision = s.app.SceneRevision(); s.frame = s.app.CurrentFrame();
-        if (s.view || s.retryRefresh) if (auto check = s.Refresh()) return check;
+        if ((!s.ordinary && s.view) || s.retryRefresh) if (auto check = s.Refresh()) return check;
         if (s.failure) return s.failure;
         if (!s.InitialCurrent()) return MMS_E_STALE;
         s.depth = 1; s.phase = Impl::Phase::Callback;
@@ -179,24 +198,24 @@ std::shared_ptr<void> LegacySceneSession::Acquire() noexcept {
     auto& s = *impl_;
     if (!s.Thread() || s.phase != Impl::Phase::Callback || s.retiring || s.failure) return {};
     if (!s.InitialCurrent() || !s.Readable()) { s.failure = MMS_E_STALE; return {}; }
-    if ((!s.history && !s.captured) || !s.view || !s.view->Root())
+    if (((!s.history || s.ordinary) && !s.captured) || !s.view || !s.view->Root())
         if (auto result = s.Refresh()) { s.failure = result; return {}; }
     if (s.failure) return {};
     if (!s.InitialCurrent()) { s.failure = MMS_E_STALE; return {}; }
     return std::shared_ptr<void>(s.view, s.view->Root());
 }
-LegacySceneSession::Result LegacySceneSession::End(bool accept) noexcept {
+LegacySceneSession::Result LegacySceneSession::End(bool accept, bool handled) noexcept {
     auto& s = *impl_; Result outcome;
     if (!s.Thread()) { outcome.result = MMS_E_THREAD; return outcome; }
     if (s.phase != Impl::Phase::Callback || !s.depth) { outcome.result = MMS_E_NOT_READY; return outcome; }
     if (!accept && !s.failure) s.failure = MMS_E_FAILED;
     if (--s.depth) { outcome.result = s.failure; return outcome; }
     s.phase = Impl::Phase::Finishing;
-    if (!s.history) {
+    if (!s.writable || (s.ordinary && (!s.captured || !handled))) {
         // The consumer sees a private C++ view. Legacy writes cannot leak to
         // the live scene while ordinary native edits use their legacy rings.
         outcome.result = s.failure;
-        if (s.captured) s.Cleanup(outcome);
+        if (s.writable || s.captured) s.Cleanup(outcome);
         else if (s.retiring) s.Close();
         else s.phase = Impl::Phase::Idle;
         return outcome;
@@ -205,17 +224,31 @@ LegacySceneSession::Result LegacySceneSession::End(bool accept) noexcept {
         if (s.retiring) return MMS_E_NOT_READY;
         if (s.failure) return s.failure;
         if (!s.view || !s.view->HasChanges()) return MMS_OK;
+        if (s.reentered) return MMS_E_STALE;
         if (!s.InitialCurrent()) return MMS_E_STALE;
         auto edits = std::make_shared<LegacySceneMemoryEdits>(s.view->CaptureEdits());
         std::shared_ptr<HistoryChange> change;
-        if (auto result = PlanLegacySceneEdit(s.app, *s.history, s.view, edits, change)) return result;
+        const bool ordinaryCameraMode = s.ordinary && s.cameraMode;
+        auto cameraEdit = LegacyCameraModeEdit::Light;
+        const auto planner = s.ordinary ? PlanLegacyOrdinaryBoneEdit : PlanLegacySceneEdit;
+        const auto planned = ordinaryCameraMode
+            ? PlanLegacyOrdinaryCameraModeEdit(s.app, *s.history, s.view, edits, change, cameraEdit)
+            : planner(s.app, *s.history, s.view, edits, change);
+        if (planned) return planned;
         if (s.retiring) return MMS_E_NOT_READY;
         if (!change) return MMS_OK;
         auto guarded = std::make_shared<GuardedChange>(std::move(change), s.permit);
         std::unique_ptr<SharedHistory::NativeTransaction> transaction;
-        if (auto result = s.history->PrepareNative("legacy scene callback", guarded, transaction,
-                s.intent)) return result;
+        const auto* label = "legacy scene callback";
+        if (s.ordinary) {
+            if (!s.cameraMode) label = kLegacyBoneHistoryLabel;
+            else if (cameraEdit == LegacyCameraModeEdit::Keys) label = kCameraMotionRangeHistoryLabel;
+            else if (cameraEdit == LegacyCameraModeEdit::Pose) label = kLegacyCameraHistoryLabel;
+            else label = kLegacyLightingHistoryLabel;
+        }
+        if (auto result = s.history->PrepareNative(label, guarded, transaction, s.intent)) return result;
         if (s.retiring) return MMS_E_NOT_READY;
+        if (cameraEdit != LegacyCameraModeEdit::Light && (!s.InitialCurrent() || !s.view->IsCurrent(*edits))) return MMS_E_STALE;
         if (auto result = s.history->CommitNative(std::move(transaction))) return result;
         outcome.committed = true; outcome.effects = s.history->LastPublicationEffects();
         outcome.physicsReset = s.history->LastPublicationRequiresPhysicsReset();

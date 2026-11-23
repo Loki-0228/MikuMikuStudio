@@ -1,3 +1,4 @@
+#include "mikumikustudio/legacy_undo_cursor.hpp"
 #include "mikumikustudio/undo_storage.hpp"
 #include "mikumikustudio/key_pool.hpp"
 #include "mikumikustudio/animation_curve_host.hpp"
@@ -807,6 +808,7 @@ void ApplyPhysicsOnOff(int on) {  // was Sub4403C0, VA 0x004403C0
     if (++cursor >= 30)
         cursor = 0;
     model->undoState[1] = cursor;
+    legacy_undo::MarkPublished(*model);
     bone_scale::CaptureUndo(modelBytes);
     mdl::UndoRecord& undo = model->undoRings[0].slots[cursor];
     undo.operation = 2;

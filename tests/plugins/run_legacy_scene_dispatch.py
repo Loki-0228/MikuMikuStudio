@@ -33,9 +33,7 @@ for mode in modes:
     shutil.copy2(build / 'Release/legacy_scene_dispatch_tests.exe', exe)
     shutil.copy2(build / 'Release/legacy_scene_dispatch_fixture.dll', package / 'candidate.dll')
     shutil.copy2(build / 'Release/native_auto_dependency.dll', package / 'native_auto_dependency.dll')
-    provider = directory / 'PLUGINS/LEGACY/MMDPlugin.dll'
-    provider.parent.mkdir(parents=True)
-    shutil.copy2(build / 'Release/PLUGINS/LEGACY/MMDPlugin.dll', provider)
+    shutil.copy2(build / 'Release/MMDFacade.dll', directory)
     env = os.environ.copy()
     for key in ('MMS_PLUGIN_TEST_DIR', 'MMS_TEST_SCENE_STOP_THROW', 'MMS_TEST_SCENE_FACTORY_WRITE', 'MMS_TEST_SCENE_FACTORY_THROW', 'MMS_TEST_SCENE_TITLE_WRITE'):
         env.pop(key, None)

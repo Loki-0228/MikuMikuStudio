@@ -14,6 +14,7 @@
 // =========================================================================//
 #include "mikumikustudio/bone_scale.hpp"
 #include "mikumikustudio/frame_clipboard.hpp"
+#include "mikumikustudio/legacy_undo_cursor.hpp"
 #include "mikumikustudio/model_vertex_cache.hpp"
 #include "mikumikustudio/morph_curve.hpp"
 #include <cstdint>
@@ -34,6 +35,7 @@ void ModelInitDefaults(unsigned char* m) {                   // 0x4A8DC0
     mdl::ModelRecord& model = *mdl::Mdl(m);
     text_encoding::ForgetMaterialNames(model);
     text_encoding::ForgetDisplayGroupNames(model);
+    legacy_undo::Forget(model);
     model.physicsMode = 0;
     // 9388..9404: the four PMX text buffers (name/comment JP/EN).
     for (wchar_t*& text : model.pmxTextBuffers)

@@ -2,6 +2,7 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include "mikumikustudio/bone_scale.hpp"
+#include "mikumikustudio/legacy_undo_cursor.hpp"
 #include "mikumikustudio/undo_storage.hpp"
 #include <Windows.h>
 
@@ -53,6 +54,7 @@ void PushBoneEditUndo(MMDApp* app) {  // was Sub42D6E0, VA 0x0042D6E0
     if (++ringIndex >= 30)
         ringIndex = 0;
     mikumikustudio::mdl::Mdl(model)->undoState[1] = ringIndex;
+    legacy_undo::MarkReplaced(*mdl::Mdl(model), ringIndex);
     bone_scale::CaptureUndo(model);
 
     auto& undo = mikumikustudio::mdl::Mdl(model)->undoRings[0].slots[ringIndex];
@@ -80,6 +82,7 @@ void PushBoneEditUndo(MMDApp* app) {  // was Sub42D6E0, VA 0x0042D6E0
         std::memcpy(record.rotation, bone->rotQuat, sizeof(record.rotation));
         record.physicsDisabled = dirty != nullptr ? dirty[i] : 0;
     }
+    legacy_undo::MarkPublished(*mdl::Mdl(model));
 }
 
 }  // namespace mikumikustudio

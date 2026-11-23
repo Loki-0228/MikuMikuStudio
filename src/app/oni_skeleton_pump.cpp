@@ -1,4 +1,5 @@
 #include "mikumikustudio/undo_storage.hpp"
+#include "mikumikustudio/legacy_undo_cursor.hpp"
 #include "mikumikustudio/key_pool.hpp"
 // ===========================================================================
 // x64 0x7FF7CB44C12E..0x7FF7CB44C656 - Kinect 骨架驱动泵块（行为级移植）
@@ -396,6 +397,7 @@ bool RegisterKinectPoseCapture(unsigned char* model, unsigned frame) {
             mdl::Mdl(model)->undoState[0] = 0;
         const int cursor = mdl::Mdl(model)->undoState[0];
         mdl::Mdl(model)->undoState[1] = cursor;
+        legacy_undo::MarkPublished(*mdl::Mdl(model));
         bone_scale::CaptureUndo(model);
         mdl::Mdl(model)->undoDirty = 1;
         mdl::Mdl(model)->redoDirty = 0;

@@ -1,4 +1,5 @@
 #include "mikumikustudio/undo_storage.hpp"
+#include "mikumikustudio/legacy_undo_cursor.hpp"
 #include "mikumikustudio/key_pool.hpp"
 // ===========================================================================
 // Gap ports: wave-context reset, physics-pose key registration and the
@@ -503,6 +504,7 @@ void RegisterPhysicsPose(unsigned char* m, std::uint32_t frame) {
         model.undoState[0] = 0;                                   // 0x4A574D
     const int slot = model.undoState[0];
     model.undoState[1] = slot;                                    // 0x4A5762
+    legacy_undo::MarkPublished(model);
     bone_scale::CaptureUndo(m);
     model.undoDirty = 1;                                          // 0x4A573D
     model.redoDirty = 0;                                          // 0x4A5744

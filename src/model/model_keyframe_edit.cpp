@@ -1,4 +1,5 @@
 #include "mikumikustudio/key_pool.hpp"
+#include "mikumikustudio/legacy_undo_cursor.hpp"
 #include "mikumikustudio/undo_storage.hpp"
 #include "../plugins/scene_resource_budget.hpp"
 // ===========================================================================
@@ -125,6 +126,8 @@ void AdvanceUndo(unsigned char* model) {
     if (record.undoState[0] >= 0x1E)
         record.undoState[0] = 0;
     record.undoState[1] = record.undoState[0];
+    // The legacy writers reuse this slot before allocating the new snapshot.
+    legacy_undo::MarkReplaced(record, record.undoState[0]);
     bone_scale::CaptureUndo(model);
 }
 
@@ -513,6 +516,7 @@ void RegisterSelectedBoneKeys(unsigned char* model, int frame, int mode) {
     void*& keysSlot = undo.auxiliaryPose;
     ReplaceBuffer(keysSlot,
                   static_cast<std::size_t>(selectedCount) * 3 * sizeof(mdl::BoneKeySnapshot));
+    legacy_undo::MarkPublished(*mdl::Mdl(model));
 
     mdl::BoneKeyVisitClear(*mdl::Mdl(model));
     mdl::BoneKey* const boneKeys = mdl::BoneKeys(model);
@@ -604,6 +608,7 @@ static bool BeginModelKeyBatchUndo(unsigned char* model,int frame,std::uint32_t 
         sides->Publish();
 #endif
         m.undoState[0]=m.undoState[1]=next;m.undoDirty=1;m.redoDirty=0;
+        legacy_undo::MarkPublished(m);
         mdl::BoneKeyVisitClear(m);
         EnableWindow(GetDlgItem(static_cast<HWND>(m.hwnd),panel::kUndoButton),TRUE);
         EnableWindow(GetDlgItem(static_cast<HWND>(m.hwnd),panel::kRedoButton),FALSE);
@@ -637,6 +642,7 @@ void SnapshotPoseBeforeFrameChange(unsigned char* model, int frame) {  // was Su
     undo.dirty = count;
     undo.frame = frame;
     SnapshotPose(model, undo);
+    legacy_undo::MarkPublished(*mdl::Mdl(model));
 }
 
 void SnapshotSelectedKeysForUndo(unsigned char* model, int frame) {  // was Sub4A1510
@@ -693,6 +699,7 @@ void SnapshotSelectedKeysForUndo(unsigned char* model, int frame) {  // was Sub4
                     AppendBoneKeyToUndo(model,int(neighbor),visited);
         }
     }
+    legacy_undo::MarkPublished(*mdl::Mdl(model));
 }
 
 // Original inline block 0x43F15E..0x43F60D in Sub43E970.  DeleteMarkedKeyframes (was Sub4316B0) has
@@ -704,7 +711,12 @@ void BeginRangeScaleBoneUndo(unsigned char* model, int frame,
     if (model == nullptr || transformedKeyCount <= 0)
         return;
 
-    CurrentUndo(model).operation = 4;
+    auto& record = *mdl::Mdl(model);
+    auto& previous = CurrentUndo(model);
+    if (previous.operation != 4) {
+        previous.operation = 4;
+        legacy_undo::MarkReplaced(record, record.undoState[0]);
+    }
 
     const HWND hwnd = *reinterpret_cast<HWND*>(model);
     EnableWindow(GetDlgItem(hwnd, panel::kUndoButton), TRUE);
@@ -720,6 +732,7 @@ void BeginRangeScaleBoneUndo(unsigned char* model, int frame,
     void*& keySlot = undo.auxiliaryPose;
     ReplaceBuffer(keySlot,
                   static_cast<std::size_t>(transformedKeyCount) * 3 * sizeof(mdl::BoneKeySnapshot));
+    legacy_undo::MarkPublished(record);
     mdl::BoneKeyVisitClear(*mdl::Mdl(model));
 }
 
@@ -824,6 +837,7 @@ void DeleteMarkedModelKeys(unsigned char* model, int frame) {  // was Sub4A09E0,
             undo.reserved0 = selectedBoneKeys;
             CaptureDeleteAux(*mdl::Mdl(model), layout, static_cast<unsigned char*>(keySlot) + boneBytes);
         }
+        legacy_undo::MarkPublished(*mdl::Mdl(model));
         mdl::BoneKeyVisitClear(*mdl::Mdl(model));
     }
 
@@ -981,6 +995,7 @@ struct PreparedBoneCommit {
         bone_scale::PublishBakeState(std::move(scale));
         for(const auto& change:result.changes)m.boneKeys[change.keyIndex]=change.key;
         m.maxFrame=result.maxFrame;ResetBoneKeyCursor(model);
+        legacy_undo::MarkPublished(m);
         EnableWindow(GetDlgItem(static_cast<HWND>(m.hwnd),panel::kUndoButton),TRUE);
         EnableWindow(GetDlgItem(static_cast<HWND>(m.hwnd),panel::kRedoButton),FALSE);
     }

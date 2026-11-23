@@ -114,6 +114,7 @@ private:
                          std::unique_ptr<Publication>&, bool record = true);
     void Publish(Publication&) noexcept;
     void NotifyPublication() noexcept;
+    void DiscardRedo() noexcept;
     void InvalidatePending() noexcept;
     void ResetLocked() noexcept;
 public:
@@ -140,6 +141,10 @@ public:
     // playback itself is permitted so navigation can stop it. Never bypasses
     // a prepared publication, serializer or edit callback/transaction.
     MmsResult CheckNativeNavigation() const;
+    // A legacy writer has already published outside this journal. Invalidate
+    // the shared redo branch and captured edit revision, without invoking
+    // participants, destroying retained nodes, or changing Undo.
+    void ObserveLegacyEdit() noexcept;
     RecordingMode Mode() const noexcept { return recordingMode_; }
     MmsResult SetMode(RecordingMode);
     size_t MaxEntries() const noexcept { return maxEntries_; }

@@ -158,6 +158,16 @@ MmsResult SharedHistory::CheckNativeNavigation() const {
         (edits_ && (edits_->InCallback() || edits_->HasPending()))) return MMS_E_BUSY;
     return MMS_OK;
 }
+void SharedHistory::DiscardRedo() noexcept {
+    for (const auto& node : redo_) bytes_ -= node->bytes;
+    retired_.splice(retired_.end(), redo_);
+}
+void SharedHistory::ObserveLegacyEdit() noexcept {
+    if (Ready() || entered_ || applied_ || reset_ || storage_.InCallback() || storage_.Prepared()) return;
+    DiscardRedo();
+    ++revision_;
+    NotifyPublication();
+}
 MmsResult SharedHistory::SetMode(RecordingMode mode) {
     return Configure(mode,maxEntries_,maxBytes_);
 }
@@ -227,8 +237,7 @@ void SharedHistory::Publish(Publication& p) noexcept {
     // Preview still changes the scene revision, so old candidates cannot
     // publish against it. The journal and redo remain untouched.
     if (!p.record) { ++revision_; NotifyPublication(); return; }
-    for (const auto& node : redo_) bytes_ -= node->bytes;
-    retired_.splice(retired_.end(), redo_);
+    DiscardRedo();
     const auto newBytes = p.node.front()->bytes;
     // Evict before adding to avoid unsigned overflow at a caller's large cap.
     while (!undo_.empty() && (undo_.size() >= maxEntries_ || bytes_ > maxBytes_ - newBytes)) {
