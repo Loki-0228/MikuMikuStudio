@@ -23,11 +23,11 @@
     "预处理契约": 7
   },
   "counts_by_status": {
-    "待核查": 1489,
+    "待核查": 1488,
     "已验证": 2,
-    "部分实现": 474,
+    "部分实现": 500,
     "未实现": 2,
-    "仅布局核对": 147
+    "仅布局核对": 122
   },
   "items": [
     {
@@ -8516,12 +8516,15 @@
       "end_line": 980,
       "declaration": "int frame_no;",
       "conditions": [],
-      "status": "仅布局核对",
+      "status": "部分实现",
       "layout_evidence": [
         "tests/legacy_memory_layout_tests.cpp:108: CameraKey.frame; Release 编译及 legacy_memory_layout 通过"
       ],
-      "runtime_evidence": [],
-      "notes": "只验证字段偏移；不代表类型宽度、运行语义、固定地址访问或写回已兼容。"
+      "runtime_evidence": [
+        "build/legacy-camera-keys-20261123/verification.json：免清单 ABI3 参考头探针和原版 MME 0.37 在普通 DX9、D3D9On12 验证第 0 帧及第 15 帧的直接写回、拒绝、撤销重做和 PMM 重开。",
+        "build/legacy-camera-slots-20261123/verification.json：普通启动配合真实 MME 验证指定槽插入、同槽移动、释放、无效链拒绝、撤销重做和 PMM 重开。"
+      ],
+      "notes": "已验证合法帧号和双向链接用于插入、移动、释放，并拒绝非法链和孤立键。跨容量扩展及负帧仍待。"
     },
     {
       "id": "字段:mmp::CameraKeyFrameData::prev:0992d3983b1b",
@@ -8531,12 +8534,15 @@
       "end_line": 981,
       "declaration": "int prev;",
       "conditions": [],
-      "status": "仅布局核对",
+      "status": "部分实现",
       "layout_evidence": [
         "tests/legacy_memory_layout_tests.cpp:109: CameraKey.previous; Release 编译及 legacy_memory_layout 通过"
       ],
-      "runtime_evidence": [],
-      "notes": "只验证字段偏移；不代表类型宽度、运行语义、固定地址访问或写回已兼容。"
+      "runtime_evidence": [
+        "build/legacy-camera-keys-20261123/verification.json：免清单 ABI3 参考头探针和原版 MME 0.37 在普通 DX9、D3D9On12 验证第 0 帧及第 15 帧的直接写回、拒绝、撤销重做和 PMM 重开。",
+        "build/legacy-camera-slots-20261123/verification.json：普通启动配合真实 MME 验证指定槽插入、同槽移动、释放、无效链拒绝、撤销重做和 PMM 重开。"
+      ],
+      "notes": "已验证合法帧号和双向链接用于插入、移动、释放，并拒绝非法链和孤立键。跨容量扩展及负帧仍待。"
     },
     {
       "id": "字段:mmp::CameraKeyFrameData::next:7a0cb02b1fd7",
@@ -8546,12 +8552,15 @@
       "end_line": 982,
       "declaration": "int next;",
       "conditions": [],
-      "status": "仅布局核对",
+      "status": "部分实现",
       "layout_evidence": [
         "tests/legacy_memory_layout_tests.cpp:110: CameraKey.next; Release 编译及 legacy_memory_layout 通过"
       ],
-      "runtime_evidence": [],
-      "notes": "只验证字段偏移；不代表类型宽度、运行语义、固定地址访问或写回已兼容。"
+      "runtime_evidence": [
+        "build/legacy-camera-keys-20261123/verification.json：免清单 ABI3 参考头探针和原版 MME 0.37 在普通 DX9、D3D9On12 验证第 0 帧及第 15 帧的直接写回、拒绝、撤销重做和 PMM 重开。",
+        "build/legacy-camera-slots-20261123/verification.json：普通启动配合真实 MME 验证指定槽插入、同槽移动、释放、无效链拒绝、撤销重做和 PMM 重开。"
+      ],
+      "notes": "已验证合法帧号和双向链接用于插入、移动、释放，并拒绝非法链和孤立键。跨容量扩展及负帧仍待。"
     },
     {
       "id": "字段:mmp::CameraKeyFrameData::distance:84abeb27a8b9",
@@ -8561,12 +8570,15 @@
       "end_line": 983,
       "declaration": "float distance;",
       "conditions": [],
-      "status": "仅布局核对",
+      "status": "部分实现",
       "layout_evidence": [
         "tests/legacy_memory_layout_tests.cpp:111: CameraKey.distance; Release 编译及 legacy_memory_layout 通过"
       ],
-      "runtime_evidence": [],
-      "notes": "只验证字段偏移；不代表类型宽度、运行语义、固定地址访问或写回已兼容。"
+      "runtime_evidence": [
+        "build/ordinary-camera-history-20261119/verification.json：真实 MME 下的免清单 ABI3 参考头探针从普通菜单消息提交相机姿态，读取登记键，验证撤销重做和 PMM 保存重开。",
+        "build/legacy-camera-keys-20261123/verification.json：免清单 ABI3 参考头探针和原版 MME 0.37 在普通 DX9、D3D9On12 验证第 0 帧及第 15 帧的直接写回、拒绝、撤销重做和 PMM 重开。"
+      ],
+      "notes": "已验证相机姿态登记和已有非负键字段写回。键池结构编辑、负帧及其他场景继续验收。"
     },
     {
       "id": "字段:mmp::CameraKeyFrameData::pos:99155be9cde0",
@@ -8576,12 +8588,15 @@
       "end_line": 984,
       "declaration": "float pos[3];",
       "conditions": [],
-      "status": "仅布局核对",
+      "status": "部分实现",
       "layout_evidence": [
         "tests/legacy_memory_layout_tests.cpp:112: CameraKey.eye; Release 编译及 legacy_memory_layout 通过"
       ],
-      "runtime_evidence": [],
-      "notes": "只验证字段偏移；不代表类型宽度、运行语义、固定地址访问或写回已兼容。"
+      "runtime_evidence": [
+        "build/ordinary-camera-history-20261119/verification.json：真实 MME 下的免清单 ABI3 参考头探针从普通菜单消息提交相机姿态，读取登记键，验证撤销重做和 PMM 保存重开。",
+        "build/legacy-camera-keys-20261123/verification.json：免清单 ABI3 参考头探针和原版 MME 0.37 在普通 DX9、D3D9On12 验证第 0 帧及第 15 帧的直接写回、拒绝、撤销重做和 PMM 重开。"
+      ],
+      "notes": "已验证相机姿态登记和已有非负键字段写回。键池结构编辑、负帧及其他场景继续验收。"
     },
     {
       "id": "字段:mmp::CameraKeyFrameData::rot:f4cc72b03cc8",
@@ -8591,12 +8606,15 @@
       "end_line": 985,
       "declaration": "float rot[3];",
       "conditions": [],
-      "status": "仅布局核对",
+      "status": "部分实现",
       "layout_evidence": [
         "tests/legacy_memory_layout_tests.cpp:113: CameraKey.target; Release 编译及 legacy_memory_layout 通过"
       ],
-      "runtime_evidence": [],
-      "notes": "只验证字段偏移；不代表类型宽度、运行语义、固定地址访问或写回已兼容。"
+      "runtime_evidence": [
+        "build/ordinary-camera-history-20261119/verification.json：真实 MME 下的免清单 ABI3 参考头探针从普通菜单消息提交相机姿态，读取登记键，验证撤销重做和 PMM 保存重开。",
+        "build/legacy-camera-keys-20261123/verification.json：免清单 ABI3 参考头探针和原版 MME 0.37 在普通 DX9、D3D9On12 验证第 0 帧及第 15 帧的直接写回、拒绝、撤销重做和 PMM 重开。"
+      ],
+      "notes": "已验证相机姿态登记和已有非负键字段写回。键池结构编辑、负帧及其他场景继续验收。"
     },
     {
       "id": "字段:mmp::CameraKeyFrameData::interpolation:3b28c9441861",
@@ -8606,12 +8624,15 @@
       "end_line": 986,
       "declaration": "unsigned char interpolation[4][6];",
       "conditions": [],
-      "status": "仅布局核对",
+      "status": "部分实现",
       "layout_evidence": [
         "tests/legacy_memory_layout_tests.cpp:114: CameraKey.interpolation; Release 编译及 legacy_memory_layout 通过"
       ],
-      "runtime_evidence": [],
-      "notes": "只验证字段偏移；不代表类型宽度、运行语义、固定地址访问或写回已兼容。"
+      "runtime_evidence": [
+        "build/ordinary-camera-history-20261119/verification.json：真实 MME 下的免清单 ABI3 参考头探针从普通菜单消息提交相机姿态，读取登记键，验证撤销重做和 PMM 保存重开。",
+        "build/legacy-camera-keys-20261123/verification.json：免清单 ABI3 参考头探针和原版 MME 0.37 在普通 DX9、D3D9On12 验证第 0 帧及第 15 帧的直接写回、拒绝、撤销重做和 PMM 重开。"
+      ],
+      "notes": "已验证相机姿态登记和已有非负键字段写回。键池结构编辑、负帧及其他场景继续验收。"
     },
     {
       "id": "字段:mmp::CameraKeyFrameData::orthographic:ee67a7988f1a",
@@ -8621,12 +8642,15 @@
       "end_line": 987,
       "declaration": "bool orthographic;",
       "conditions": [],
-      "status": "仅布局核对",
+      "status": "部分实现",
       "layout_evidence": [
         "tests/legacy_memory_layout_tests.cpp:115: CameraKey.perspective; Release 编译及 legacy_memory_layout 通过"
       ],
-      "runtime_evidence": [],
-      "notes": "只验证字段偏移；不代表类型宽度、运行语义、固定地址访问或写回已兼容。"
+      "runtime_evidence": [
+        "build/ordinary-camera-history-20261119/verification.json：真实 MME 下的免清单 ABI3 参考头探针从普通菜单消息提交相机姿态，读取登记键，验证撤销重做和 PMM 保存重开。",
+        "build/legacy-camera-keys-20261123/verification.json：免清单 ABI3 参考头探针和原版 MME 0.37 在普通 DX9、D3D9On12 验证第 0 帧及第 15 帧的直接写回、拒绝、撤销重做和 PMM 重开。"
+      ],
+      "notes": "已验证相机姿态登记和已有非负键字段写回。键池结构编辑、负帧及其他场景继续验收。"
     },
     {
       "id": "字段:mmp::CameraKeyFrameData::fov:5033ff20f422",
@@ -8636,12 +8660,15 @@
       "end_line": 988,
       "declaration": "int fov;",
       "conditions": [],
-      "status": "仅布局核对",
+      "status": "部分实现",
       "layout_evidence": [
         "tests/legacy_memory_layout_tests.cpp:116: CameraKey.fov; Release 编译及 legacy_memory_layout 通过"
       ],
-      "runtime_evidence": [],
-      "notes": "只验证字段偏移；不代表类型宽度、运行语义、固定地址访问或写回已兼容。"
+      "runtime_evidence": [
+        "build/ordinary-camera-history-20261119/verification.json：真实 MME 下的免清单 ABI3 参考头探针从普通菜单消息提交相机姿态，读取登记键，验证撤销重做和 PMM 保存重开。",
+        "build/legacy-camera-keys-20261123/verification.json：免清单 ABI3 参考头探针和原版 MME 0.37 在普通 DX9、D3D9On12 验证第 0 帧及第 15 帧的直接写回、拒绝、撤销重做和 PMM 重开。"
+      ],
+      "notes": "已验证相机姿态登记和已有非负键字段写回。键池结构编辑、负帧及其他场景继续验收。"
     },
     {
       "id": "字段:mmp::CameraKeyFrameData::selected:34166b22c107",
@@ -8651,12 +8678,16 @@
       "end_line": 989,
       "declaration": "bool selected;",
       "conditions": [],
-      "status": "仅布局核对",
+      "status": "部分实现",
       "layout_evidence": [
         "tests/legacy_memory_layout_tests.cpp:117: CameraKey.selected; Release 编译及 legacy_memory_layout 通过"
       ],
-      "runtime_evidence": [],
-      "notes": "只验证字段偏移；不代表类型宽度、运行语义、固定地址访问或写回已兼容。"
+      "runtime_evidence": [
+        "build/ordinary-camera-history-20261119/verification.json：真实 MME 下的免清单 ABI3 参考头探针从普通菜单消息提交相机姿态，读取登记键，验证撤销重做和 PMM 保存重开。",
+        "build/legacy-camera-keys-20261123/verification.json：免清单 ABI3 参考头探针和原版 MME 0.37 在普通 DX9、D3D9On12 验证第 0 帧及第 15 帧的直接写回、拒绝、撤销重做和 PMM 重开。",
+        "build/legacy-camera-marks-20261123/verification.json：普通启动验证零帧和正帧选择直接写回、负播放头姿态保留、后续第 31 帧选择、混合事务、撤销重做及 PMM 重开。"
+      ],
+      "notes": "普通启动可提交已有非负相机键的选择位。跟踪键池结构修改、负帧扩展、普通菜单以外的回调准入和其他真实插件。"
     },
     {
       "id": "字段:mmp::CameraKeyFrameData::watch_model:57fb6ce034ef",
@@ -8666,12 +8697,14 @@
       "end_line": 990,
       "declaration": "int watch_model;",
       "conditions": [],
-      "status": "仅布局核对",
+      "status": "部分实现",
       "layout_evidence": [
         "tests/legacy_memory_layout_tests.cpp:118: CameraKey.parentModel; Release 编译及 legacy_memory_layout 通过"
       ],
-      "runtime_evidence": [],
-      "notes": "只验证字段偏移；不代表类型宽度、运行语义、固定地址访问或写回已兼容。"
+      "runtime_evidence": [
+        "build/legacy-camera-parent-20261123/verification.json：真实 PMX、原版 MME 与 ABI3 参考头探针验证相机外亲写回、拒绝、实时焦点、撤销重做及 PMM 重开。"
+      ],
+      "notes": "普通启动已有非负相机键的外亲字段写回通过真实 PMX 验收。负帧和更多插件继续验证。"
     },
     {
       "id": "字段:mmp::CameraKeyFrameData::watch_bone:7153b34b1e93",
@@ -8681,12 +8714,14 @@
       "end_line": 991,
       "declaration": "int watch_bone;",
       "conditions": [],
-      "status": "仅布局核对",
+      "status": "部分实现",
       "layout_evidence": [
         "tests/legacy_memory_layout_tests.cpp:119: CameraKey.parentBone; Release 编译及 legacy_memory_layout 通过"
       ],
-      "runtime_evidence": [],
-      "notes": "只验证字段偏移；不代表类型宽度、运行语义、固定地址访问或写回已兼容。"
+      "runtime_evidence": [
+        "build/legacy-camera-parent-20261123/verification.json：真实 PMX、原版 MME 与 ABI3 参考头探针验证相机外亲写回、拒绝、实时焦点、撤销重做及 PMM 重开。"
+      ],
+      "notes": "普通启动已有非负相机键的外亲字段写回通过真实 PMX 验收。负帧和更多插件继续验证。"
     },
     {
       "id": "布局断言:mmp::static_assert@994:e33aa05c89e0",
@@ -9681,9 +9716,10 @@
         "tests/legacy_scene_history_tests.cpp: 发布禁分配、配额及分配故障、未知字段/指针拒绝、源快照及池身份、帧/绑定代次、结构变化、线程和记录策略校验。",
         "build/legacy-memory-contract/mms-bone-pose-history-20261118/summary.json",
         "src/plugins/legacy_mmd_plugin.cpp: 已有迁移绑定下接入正式加载/工厂/启动/窗口/输入/设备/效果文件编译/标题/退役边界，延迟发布UI/物理效果；14项真实无JSON加载器用例通过，证据build/legacy-memory-contract/mms-scene-dispatch-20261118/summary.json。",
-        "src/plugins/legacy_effect_vtable.cpp 与 legacy_mmd_plugin.cpp：79个HookEffect派发入口进入安装者/代码所有者的场景边界；双包逆序退出、拒绝时转发原生函数、异常取消与延迟退役。24项实际免JSON加载器场景及3项Effect专项通过，证据build/legacy-memory-contract/mms-effect-scene-20261118/summary.json"
+        "src/plugins/legacy_effect_vtable.cpp 与 legacy_mmd_plugin.cpp：79个HookEffect派发入口进入安装者/代码所有者的场景边界；双包逆序退出、拒绝时转发原生函数、异常取消与延迟退役。24项实际免JSON加载器场景及3项Effect专项通过，证据build/legacy-memory-contract/mms-effect-scene-20261118/summary.json",
+        "build/ordinary-bone-history-20261119/verification.json：真实 MME 与免清单 ABI3 参考头探针通过普通启动骨骼姿态事务及双开隔离。"
       ],
-      "notes": "仅已有迁移绑定下的受控写回参与者，已接入正式旧插件分发器生命周期、自动提交、刷新及UI/物理协调；普通启动尚未启用共同历史绑定。位置分量独立记录，四元数整体记录且不擅自归一化；bone_edited仅在插件明确改动时写回，不由姿态修改自动推断。初次校验快照原生源、关键帧池身份和完整骨骼源数据；回放验证模型/数组/池及结构，保存未触及分量和当前帧。未知字段混入整次拒绝。不得据此认为全部骨骼状态或关键帧写回完成。 Effect边界仍要求已有共同历史迁移绑定，普通启动未启用；场景门禁拒绝和异线程调用转发原生Effect方法，不执行不具备合法场景边界的替换回调。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
+      "notes": "迁移绑定下已接入正式旧插件分发器生命周期、自动提交、刷新及UI/物理协调。位置分量独立记录，四元数整体记录且不擅自归一化；bone_edited仅在插件明确改动时写回，不由姿态修改自动推断。初次校验快照原生源、关键帧池身份和完整骨骼源数据；回放验证模型/数组/池及结构，保存未触及分量和当前帧。未知字段混入整次拒绝。不得据此认为全部骨骼状态或关键帧写回完成。 Effect边界仍要求已有共同历史迁移绑定，普通启动未启用；场景门禁拒绝和异线程调用转发原生Effect方法，不执行不具备合法场景边界的替换回调。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。 普通启动在模型模式的自有菜单命令支持改变位移分量，并与当前帧已有骨骼键一起提交。真实 MME 工程验证位移 X、撤销重做、保存重开和双开隔离。"
     },
     {
       "id": "字段:mmp::BoneCurrentData::keyframe_rotation:34686c296fa3",
@@ -9703,9 +9739,10 @@
         "tests/legacy_scene_history_tests.cpp: 发布禁分配、配额及分配故障、未知字段/指针拒绝、源快照及池身份、帧/绑定代次、结构变化、线程和记录策略校验。",
         "build/legacy-memory-contract/mms-bone-pose-history-20261118/summary.json",
         "src/plugins/legacy_mmd_plugin.cpp: 已有迁移绑定下接入正式加载/工厂/启动/窗口/输入/设备/效果文件编译/标题/退役边界，延迟发布UI/物理效果；14项真实无JSON加载器用例通过，证据build/legacy-memory-contract/mms-scene-dispatch-20261118/summary.json。",
-        "src/plugins/legacy_effect_vtable.cpp 与 legacy_mmd_plugin.cpp：79个HookEffect派发入口进入安装者/代码所有者的场景边界；双包逆序退出、拒绝时转发原生函数、异常取消与延迟退役。24项实际免JSON加载器场景及3项Effect专项通过，证据build/legacy-memory-contract/mms-effect-scene-20261118/summary.json"
+        "src/plugins/legacy_effect_vtable.cpp 与 legacy_mmd_plugin.cpp：79个HookEffect派发入口进入安装者/代码所有者的场景边界；双包逆序退出、拒绝时转发原生函数、异常取消与延迟退役。24项实际免JSON加载器场景及3项Effect专项通过，证据build/legacy-memory-contract/mms-effect-scene-20261118/summary.json",
+        "build/ordinary-bone-history-20261119/verification.json：真实 MME 与免清单 ABI3 参考头探针通过普通启动骨骼姿态事务及双开隔离。"
       ],
-      "notes": "仅已有迁移绑定下的受控写回参与者，已接入正式旧插件分发器生命周期、自动提交、刷新及UI/物理协调；普通启动尚未启用共同历史绑定。位置分量独立记录，四元数整体记录且不擅自归一化；bone_edited仅在插件明确改动时写回，不由姿态修改自动推断。初次校验快照原生源、关键帧池身份和完整骨骼源数据；回放验证模型/数组/池及结构，保存未触及分量和当前帧。未知字段混入整次拒绝。不得据此认为全部骨骼状态或关键帧写回完成。 Effect边界仍要求已有共同历史迁移绑定，普通启动未启用；场景门禁拒绝和异线程调用转发原生Effect方法，不执行不具备合法场景边界的替换回调。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
+      "notes": "迁移绑定下已接入正式旧插件分发器生命周期、自动提交、刷新及UI/物理协调。位置分量独立记录，四元数整体记录且不擅自归一化；bone_edited仅在插件明确改动时写回，不由姿态修改自动推断。初次校验快照原生源、关键帧池身份和完整骨骼源数据；回放验证模型/数组/池及结构，保存未触及分量和当前帧。未知字段混入整次拒绝。不得据此认为全部骨骼状态或关键帧写回完成。 Effect边界仍要求已有共同历史迁移绑定，普通启动未启用；场景门禁拒绝和异线程调用转发原生Effect方法，不执行不具备合法场景边界的替换回调。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。 普通启动在模型模式的自有菜单命令支持改变四元数，并与当前帧已有骨骼键一起提交。真实 MME 工程验证非恒等旋转、撤销重做、保存重开和双开隔离。"
     },
     {
       "id": "字段:mmp::BoneCurrentData::ik_rotation_accum:7528e54ea223",
@@ -9940,12 +9977,14 @@
       "end_line": 1095,
       "declaration": "unsigned char   kf_flag;",
       "conditions": [],
-      "status": "仅布局核对",
+      "status": "部分实现",
       "layout_evidence": [
         "tests/legacy_memory_layout_tests.cpp:74: Bone.physicsDisabled; Release 编译及 legacy_memory_layout 通过"
       ],
-      "runtime_evidence": [],
-      "notes": "只验证字段偏移；不代表类型宽度、运行语义、固定地址访问或写回已兼容。"
+      "runtime_evidence": [
+        "build/legacy-live-bone-physics-20261121/verification.json：普通 ABI3 插件从原 getter 读回实时刚体状态，在模式 2 和 3 随键编辑、撤销重做和 PMM 重开更新。"
+      ],
+      "notes": "验证实时字段读取及由键派生的状态变化。直接写该实时字段的通用语义待跟踪。"
     },
     {
       "id": "字段:mmp::BoneCurrentData::eval_frame:9dcd227dbfeb",
@@ -10735,12 +10774,16 @@
       "end_line": 1167,
       "declaration": "int           frame_no;",
       "conditions": [],
-      "status": "仅布局核对",
+      "status": "部分实现",
       "layout_evidence": [
         "tests/legacy_memory_layout_tests.cpp:78: BoneKey.frame; Release 编译及 legacy_memory_layout 通过"
       ],
-      "runtime_evidence": [],
-      "notes": "只验证字段偏移；不代表类型宽度、运行语义、固定地址访问或写回已兼容。"
+      "runtime_evidence": [
+        "build/ordinary-bone-key-history-20261119/verification.json：实际 Release、真实 MME 与免清单 ABI3 探针的已有关键帧直接编辑回归。",
+        "build/ordinary-bone-key-insert-20261119/verification.json：实际 Release 的 DX9/真实 MME 插入回归、原 getter ABI3 探针及原生双键追加单元测试。",
+        "build/ordinary-bone-key-restructure-20261119/verification.json：普通 Release、真实 MME、免清单 ABI3 探针及键池重排和回收单元测试。"
+      ],
+      "notes": "普通 Release 中原 getter 支持正帧插入、删除与移动。真实工程在一笔事务中删除第 15 帧并把第 30 帧移到第 20 帧。负帧写回、替换第 0 帧头节点仍待处理。"
     },
     {
       "id": "字段:mmp::BoneKeyFrameData::prev:0992d3983b1b",
@@ -10750,12 +10793,15 @@
       "end_line": 1168,
       "declaration": "int           prev;",
       "conditions": [],
-      "status": "仅布局核对",
+      "status": "部分实现",
       "layout_evidence": [
         "tests/legacy_memory_layout_tests.cpp:79: BoneKey.previous; Release 编译及 legacy_memory_layout 通过"
       ],
-      "runtime_evidence": [],
-      "notes": "只验证字段偏移；不代表类型宽度、运行语义、固定地址访问或写回已兼容。"
+      "runtime_evidence": [
+        "build/ordinary-bone-key-insert-20261119/verification.json：实际 Release 的 DX9/真实 MME 插入回归、原 getter ABI3 探针及原生双键追加单元测试。",
+        "build/ordinary-bone-key-restructure-20261119/verification.json：普通 Release、真实 MME、免清单 ABI3 探针及键池重排和回收单元测试。"
+      ],
+      "notes": "普通 Release 通过原 getter 提交插入和删除／移动所需的前驱链接。真实工程验证错误前驱整批拒绝、撤销重做及保存重开。"
     },
     {
       "id": "字段:mmp::BoneKeyFrameData::next:7a0cb02b1fd7",
@@ -10765,12 +10811,16 @@
       "end_line": 1169,
       "declaration": "int           next;",
       "conditions": [],
-      "status": "仅布局核对",
+      "status": "部分实现",
       "layout_evidence": [
         "tests/legacy_memory_layout_tests.cpp:80: BoneKey.next; Release 编译及 legacy_memory_layout 通过"
       ],
-      "runtime_evidence": [],
-      "notes": "只验证字段偏移；不代表类型宽度、运行语义、固定地址访问或写回已兼容。"
+      "runtime_evidence": [
+        "build/ordinary-bone-key-history-20261119/verification.json：实际 Release、真实 MME 与免清单 ABI3 探针的已有关键帧直接编辑回归。",
+        "build/ordinary-bone-key-insert-20261119/verification.json：实际 Release 的 DX9/真实 MME 插入回归、原 getter ABI3 探针及原生双键追加单元测试。",
+        "build/ordinary-bone-key-restructure-20261119/verification.json：普通 Release、真实 MME、免清单 ABI3 探针及键池重排和回收单元测试。"
+      ],
+      "notes": "普通 Release 通过原 getter 提交插入和删除／移动所需的后继链接。跨过同轨后继由单元测试验证，真实工程验证删除／移动合并提交及往返。"
     },
     {
       "id": "字段:mmp::BoneKeyFrameData::interpolation:982f046eb846",
@@ -10780,12 +10830,14 @@
       "end_line": 1170,
       "declaration": "unsigned char interpolation[4][4];",
       "conditions": [],
-      "status": "仅布局核对",
+      "status": "部分实现",
       "layout_evidence": [
         "tests/legacy_memory_layout_tests.cpp:81: BoneKey.interpolation; Release 编译及 legacy_memory_layout 通过"
       ],
-      "runtime_evidence": [],
-      "notes": "只验证字段偏移；不代表类型宽度、运行语义、固定地址访问或写回已兼容。"
+      "runtime_evidence": [
+        "build/ordinary-bone-key-history-20261119/verification.json：实际 Release、真实 MME 与免清单 ABI3 探针的已有关键帧直接编辑回归。"
+      ],
+      "notes": "普通 Release 直接写回已有键的插值控制点。真实工程验证第一控制点 20→96、撤销重做和保存重开。全部控制点组合及非原生曲线仍待回归。"
     },
     {
       "id": "字段:mmp::BoneKeyFrameData::position:bceb57843c61",
@@ -10795,12 +10847,15 @@
       "end_line": 1171,
       "declaration": "float         position[3];",
       "conditions": [],
-      "status": "仅布局核对",
+      "status": "部分实现",
       "layout_evidence": [
         "tests/legacy_memory_layout_tests.cpp:82: BoneKey.position; Release 编译及 legacy_memory_layout 通过"
       ],
-      "runtime_evidence": [],
-      "notes": "只验证字段偏移；不代表类型宽度、运行语义、固定地址访问或写回已兼容。"
+      "runtime_evidence": [
+        "build/ordinary-bone-key-history-20261119/verification.json：实际 Release、真实 MME 与免清单 ABI3 探针的已有关键帧直接编辑回归。",
+        "build/ordinary-bone-key-restructure-20261119/verification.json：普通 Release、真实 MME、免清单 ABI3 探针及键池重排和回收单元测试。"
+      ],
+      "notes": "普通 Release 通过原 getter 写回已有键位移。真实工程验证第 30 帧直接写回，以及移动同一节点至第 20 帧并把位移 X 设为 4.75，撤销重做和保存重开通过。"
     },
     {
       "id": "字段:mmp::BoneKeyFrameData::rotation:90f458b04ad0",
@@ -10810,12 +10865,14 @@
       "end_line": 1172,
       "declaration": "float         rotation[4];",
       "conditions": [],
-      "status": "仅布局核对",
+      "status": "部分实现",
       "layout_evidence": [
         "tests/legacy_memory_layout_tests.cpp:83: BoneKey.rotation; Release 编译及 legacy_memory_layout 通过"
       ],
-      "runtime_evidence": [],
-      "notes": "只验证字段偏移；不代表类型宽度、运行语义、固定地址访问或写回已兼容。"
+      "runtime_evidence": [
+        "build/ordinary-bone-key-history-20261119/verification.json：实际 Release、真实 MME 与免清单 ABI3 探针的已有关键帧直接编辑回归。"
+      ],
+      "notes": "普通 Release 直接写回已有键的四元数。真实工程验证第 30 帧 Y 0→0.6，撤销重做和保存重开通过。"
     },
     {
       "id": "字段:mmp::BoneKeyFrameData::selected:23741148c642",
@@ -10825,12 +10882,16 @@
       "end_line": 1173,
       "declaration": "unsigned char selected;",
       "conditions": [],
-      "status": "仅布局核对",
+      "status": "部分实现",
       "layout_evidence": [
         "tests/legacy_memory_layout_tests.cpp:84: BoneKey.allocated; Release 编译及 legacy_memory_layout 通过"
       ],
-      "runtime_evidence": [],
-      "notes": "只验证字段偏移；不代表类型宽度、运行语义、固定地址访问或写回已兼容。"
+      "runtime_evidence": [
+        "build/ordinary-bone-key-insert-20261119/verification.json：实际 Release 的 DX9/真实 MME 插入回归、原 getter ABI3 探针及原生双键追加单元测试。",
+        "build/ordinary-bone-key-restructure-20261119/verification.json：普通 Release、真实 MME、免清单 ABI3 探针及键池重排和回收单元测试。",
+        "build/ordinary-key-flags-20261121/verification.json：普通启动、真实 MME 与 ABI3 探针验证已有键的选中位写回、撤销重做、保存重开和双开隔离。"
+      ],
+      "notes": "普通自有菜单命令可直接更改已有正帧键的选择，纯选择不重置物理，回放保留其他选择。既有插入、移动和删除选择语义通过回归。其他回调及跨轨、负帧键池等价性仍待验证。"
     },
     {
       "id": "字段:mmp::BoneKeyFrameData::physics_disabled:ad74504e1d0e",
@@ -10840,12 +10901,15 @@
       "end_line": 1174,
       "declaration": "unsigned char physics_disabled;",
       "conditions": [],
-      "status": "仅布局核对",
+      "status": "部分实现",
       "layout_evidence": [
         "tests/legacy_memory_layout_tests.cpp:85: BoneKey.physicsDisabled; Release 编译及 legacy_memory_layout 通过"
       ],
-      "runtime_evidence": [],
-      "notes": "只验证字段偏移；不代表类型宽度、运行语义、固定地址访问或写回已兼容。"
+      "runtime_evidence": [
+        "build/ordinary-key-flags-20261121/verification.json：普通启动与真实 MME 下验证已有键的物理标记读写、无效值拒绝、撤销重做及 PMM 保存重开。",
+        "build/legacy-live-bone-physics-20261121/verification.json：有动态刚体的 PMX 在模式 2 命中帧和模式 3 插值区间内通过实时写回、撤销重做及 PMM 重开。"
+      ],
+      "notes": "自有菜单回调可以改写已有正帧键，并在模式 2 和 3 更新受影响骨骼的实时物理。负播放头和其他有状态编辑入口待跟踪。"
     },
     {
       "id": "布局断言:mmp::static_assert@1177:18bef0a79bd4",
@@ -13219,12 +13283,15 @@
       "end_line": 1399,
       "declaration": "int keyframe_slot_cursor;",
       "conditions": [],
-      "status": "仅布局核对",
+      "status": "部分实现",
       "layout_evidence": [
         "tests/legacy_memory_layout_tests.cpp:119: Model.searchCursor; 普通及 D3DX 分支编译通过"
       ],
-      "runtime_evidence": [],
-      "notes": "仅字段偏移证据；尚未逐字段验证完整运行语义。"
+      "runtime_evidence": [
+        "build/ordinary-bone-key-insert-20261119/verification.json：实际 Release 的 DX9/真实 MME 插入回归、原 getter ABI3 探针及原生双键追加单元测试。",
+        "build/ordinary-bone-key-restructure-20261119/verification.json：普通 Release、真实 MME、免清单 ABI3 探针及键池重排和回收单元测试。"
+      ],
+      "notes": "原生事务测试验证追加两键更新模型空槽游标，删除后开放回收槽，以及撤销重做恢复游标。原 getter 直接修改游标待处理。"
     },
     {
       "id": "字段:mmp::MMDModelData::bone_layer_max:c1d500d22ca0",
@@ -13506,12 +13573,16 @@
       "end_line": 1420,
       "declaration": "BoneKeyFrameData* bone_keyframe_pool;",
       "conditions": [],
-      "status": "仅布局核对",
+      "status": "部分实现",
       "layout_evidence": [
         "tests/legacy_memory_layout_tests.cpp:41: Model.boneKeys; Release 编译及 legacy_memory_layout 通过"
       ],
-      "runtime_evidence": [],
-      "notes": "只验证字段偏移；不代表类型宽度、运行语义、固定地址访问或写回已兼容。"
+      "runtime_evidence": [
+        "build/ordinary-bone-key-history-20261119/verification.json：实际 Release、真实 MME 与免清单 ABI3 探针的已有关键帧直接编辑回归。",
+        "build/ordinary-bone-key-insert-20261119/verification.json：实际 Release 的 DX9/真实 MME 插入回归、原 getter ABI3 探针及原生双键追加单元测试。",
+        "build/ordinary-bone-key-restructure-20261119/verification.json：普通 Release、真实 MME、免清单 ABI3 探针及键池重排和回收单元测试。"
+      ],
+      "notes": "真实免清单 ABI3 探针通过原 getter 修改、插入、删除正帧并在同轨移动节点。键池指针替换、跨轨移动和超容量插入仍待处理。"
     },
     {
       "id": "字段:mmp::MMDModelData::morph_keyframe:9b772cb362bd",
@@ -14176,12 +14247,15 @@
       "end_line": 1488,
       "declaration": "unsigned int max_keyframe_frame;",
       "conditions": [],
-      "status": "仅布局核对",
+      "status": "部分实现",
       "layout_evidence": [
         "tests/legacy_memory_layout_tests.cpp:51: Model.maxFrame; Release 编译及 legacy_memory_layout 通过"
       ],
-      "runtime_evidence": [],
-      "notes": "只验证字段偏移；不代表类型宽度、运行语义、固定地址访问或写回已兼容。"
+      "runtime_evidence": [
+        "build/ordinary-bone-key-insert-20261119/verification.json：实际 Release 的 DX9/真实 MME 插入回归、原 getter ABI3 探针及原生双键追加单元测试。",
+        "build/ordinary-bone-key-restructure-20261119/verification.json：普通 Release、真实 MME、免清单 ABI3 探针及键池重排和回收单元测试。"
+      ],
+      "notes": "原生事务测试验证插入和后移扩展模型已登记帧上限，删除或前移触发的上限收缩仍待核对，现有写回沿用高水位。"
     },
     {
       "id": "字段:mmp::MMDModelData::bank_index:30cc0e44b210",
@@ -14503,9 +14577,13 @@
       "end_line": 1515,
       "declaration": "unsigned char bone_keyframe_slot_flags[600000];",
       "conditions": [],
-      "status": "待核查",
+      "status": "部分实现",
       "layout_evidence": [],
-      "runtime_evidence": []
+      "runtime_evidence": [
+        "build/ordinary-bone-key-insert-20261119/verification.json：实际 Release 的 DX9/真实 MME 插入回归、原 getter ABI3 探针及原生双键追加单元测试。",
+        "build/ordinary-bone-key-restructure-20261119/verification.json：普通 Release、真实 MME、免清单 ABI3 探针及键池重排和回收单元测试。"
+      ],
+      "notes": "真实工程验证普通 Release 接受同事务中的插入和删除占用声明。getter 按有效链重建占用状态，移动保持占用，删除释放占用，撤销重做和重开后状态正确。独立改写占用表待处理。"
     },
     {
       "id": "类型:mmp::MMDModelData::ExternalParentBone:d7ad9ad01553",
@@ -20526,9 +20604,10 @@
       ],
       "runtime_evidence": [
         "legacy_root_memory: 48 scalar mappings and full light read back through reference header; four byte-flag patterns, snapshot/source write isolation and source destruction passed",
-        "src/plugins/legacy_scene_history.cpp / tests/legacy_scene_history_tests.cpp: 参考头私有改动转换为共同历史相机差量；测试原子提交、撤销重做、来源/场景/池/挂接/线程/绑定代次、预算及整次拒绝。仅已绑定迁移模式，未接入正式旧插件生命周期。"
+        "src/plugins/legacy_scene_history.cpp / tests/legacy_scene_history_tests.cpp: 参考头私有改动转换为共同历史相机差量；测试原子提交、撤销重做、来源/场景/池/挂接/线程/绑定代次、预算及整次拒绝。仅已绑定迁移模式，未接入正式旧插件生命周期。",
+        "build/ordinary-camera-history-20261119/verification.json：真实 MME 下的免清单 ABI3 参考头探针从普通菜单消息提交相机姿态，读取登记键，验证撤销重做和 PMM 保存重开。"
       ],
-      "notes": "已接入外部只读快照的逐字段序列化；x64 场景灯光来自独立 SceneLight 对象。参考头测试验证数据转换，真实工程仅验证现有流程回归；通用原生 getter 生命周期及受控写回尚未接入，不能视为完整兼容。"
+      "notes": "普通相机模式的自有窗口命令支持受控写回，接入当前帧原生相机登记。运行用例覆盖位置和旋转 X、距离、整数视角及正交。直接改写键池、外亲和负帧继续验收。"
     },
     {
       "id": "字段:mmp::MMDMainData::camera_rot_y:c075fb894707",
@@ -20579,9 +20658,10 @@
         "tests/legacy_root_memory_tests.cpp: external mmd_plugin.h exact destination offset/type assertions; D3DLIGHT9 field offsets and sizes verified"
       ],
       "runtime_evidence": [
-        "legacy_root_memory: 48 scalar mappings and full light read back through reference header; four byte-flag patterns, snapshot/source write isolation and source destruction passed"
+        "legacy_root_memory: 48 scalar mappings and full light read back through reference header; four byte-flag patterns, snapshot/source write isolation and source destruction passed",
+        "build/ordinary-camera-history-20261119/verification.json：真实 MME 下的免清单 ABI3 参考头探针从普通菜单消息提交相机姿态，读取登记键，验证撤销重做和 PMM 保存重开。"
       ],
-      "notes": "已接入外部只读快照的逐字段序列化；x64 场景灯光来自独立 SceneLight 对象。参考头测试验证数据转换，真实工程仅验证现有流程回归；通用原生 getter 生命周期及受控写回尚未接入，不能视为完整兼容。"
+      "notes": "普通相机模式的自有窗口命令支持受控写回，接入当前帧原生相机登记。运行用例覆盖位置和旋转 X、距离、整数视角及正交。直接改写键池、外亲和负帧继续验收。"
     },
     {
       "id": "字段:mmp::MMDMainData::show_axis:25a86856a416",
@@ -20706,9 +20786,11 @@
       ],
       "runtime_evidence": [
         "legacy_root_memory: 48 scalar mappings and full light read back through reference header; four byte-flag patterns, snapshot/source write isolation and source destruction passed",
-        "src/plugins/legacy_scene_history.cpp / tests/legacy_scene_history_tests.cpp: 参考头私有改动转换为共同历史相机差量；测试原子提交、撤销重做、来源/场景/池/挂接/线程/绑定代次、预算及整次拒绝。仅已绑定迁移模式，未接入正式旧插件生命周期。"
+        "src/plugins/legacy_scene_history.cpp / tests/legacy_scene_history_tests.cpp: 参考头私有改动转换为共同历史相机差量；测试原子提交、撤销重做、来源/场景/池/挂接/线程/绑定代次、预算及整次拒绝。仅已绑定迁移模式，未接入正式旧插件生命周期。",
+        "build/ordinary-camera-history-20261119/verification.json：真实 MME 下的免清单 ABI3 参考头探针从普通菜单消息提交相机姿态，读取登记键，验证撤销重做和 PMM 保存重开。",
+        "build/legacy-negative-camera-20261123/verification.json：参考头 ABI3 探针和真实 MME 验证负帧相机登记、草稿恢复、真实 PMX 外亲、PMM 重开及相邻曲线保留。"
       ],
-      "notes": "已接入外部只读快照的逐字段序列化；x64 场景灯光来自独立 SceneLight 对象。参考头测试验证数据转换，真实工程仅验证现有流程回归；通用原生 getter 生命周期及受控写回尚未接入，不能视为完整兼容。"
+      "notes": "普通相机模式的自有窗口命令支持受控写回，接入当前帧原生相机登记。运行用例覆盖位置和旋转 X、距离、整数视角及正交。直接改写键池、外亲和负帧继续验收。"
     },
     {
       "id": "字段:mmp::MMDMainData::camera_watch_mode:2f08eabd138b",
@@ -20908,12 +20990,15 @@
       "end_line": 2127,
       "declaration": "CameraKeyFrameData    (&camera_key_frame)[10000];",
       "conditions": [],
-      "status": "仅布局核对",
+      "status": "部分实现",
       "layout_evidence": [
         "tests/legacy_memory_layout_tests.cpp:32: App.cameraKeyTrack; Release 编译及 legacy_memory_layout 通过"
       ],
-      "runtime_evidence": [],
-      "notes": "只验证字段偏移；不代表类型宽度、运行语义、固定地址访问或写回已兼容。"
+      "runtime_evidence": [
+        "build/legacy-camera-keys-20261123/verification.json：免清单 ABI3 参考头探针和原版 MME 0.37 在普通 DX9、D3D9On12 验证第 0 帧及第 15 帧的直接写回、拒绝、撤销重做和 PMM 重开。",
+        "build/legacy-camera-slots-20261123/verification.json：普通启动配合真实 MME 验证指定槽插入、同槽移动、释放、无效链拒绝、撤销重做和 PMM 重开。"
+      ],
+      "notes": "普通启动通过原始 getter 读取并编辑容量内的零帧及正帧键。跨容量扩展、旧式负帧和外亲变化另行验收。"
     },
     {
       "id": "字段:mmp::MMDMainData::light_keyframe_list:bbe2d6c9d89f",
@@ -20988,7 +21073,8 @@
         "tests/legacy_memory_layout_tests.cpp:27: App.modelSlots; Release 编译及 legacy_memory_layout 通过"
       ],
       "runtime_evidence": [
-        "build/ordinary-scene-getter-20261119/summary.json：实际普通 Release 启动，免清单 ABI3 参考头探针三次回调读取 6 个模型，模型骨骼指针及 CPU 索引存在，跨线程访问为空，私有相机变更没有写回。保存重开后保留根身份并换用新模型视图。 此探针只检查所指数组存在，未逐元素重复校验。"
+        "build/ordinary-scene-getter-20261119/summary.json：实际普通 Release 启动，免清单 ABI3 参考头探针三次回调读取 6 个模型，模型骨骼指针及 CPU 索引存在，跨线程访问为空，私有相机变更没有写回。保存重开后保留根身份并换用新模型视图。 此探针只检查所指数组存在，未逐元素重复校验。",
+        "build/mme-instances-20261119/legacy-mme-instances-am3qgixx/summary.json：同一冷缓存的两个普通 Release 与真实 MME 同时运行。ABI3 探针分别读到空场景和六个模型，工程进程的私有修改不泄漏，关闭空场景进程后工程 getter 仍可用。"
       ],
       "notes": "只验证字段偏移；不代表类型宽度、运行语义、固定地址访问或写回已兼容。"
     },
@@ -21489,9 +21575,10 @@
         "src/plugins/legacy_light_history.inc: 在已有迁移共同历史绑定下，用户灯光方向及完整平行光float字段逐分量差量写回；Ambient.rgb同步PMM颜色，撤销恢复真实原值，设备方向与用户方向独立。",
         "tests/legacy_light_history_checks.inc: 全灯光float字段往返、相机/多模型骨骼/表情混合原子提交、无分配发布、分配故障、源值/池替换/准备后过期拒绝与保留无关字段和播放头。",
         "26项实际免JSON加载器用例通过；新增light-ui使用外部参考头DLL及Win32控件，验证设备SetLight、文本/精确刻度、撤销重做与保留待提交输入。",
-        "build/legacy-memory-contract/mms-light-history-20261118/summary.json"
+        "build/legacy-memory-contract/mms-light-history-20261118/summary.json",
+        "build/ordinary-light-history-20261119/ordinary-light-8c87arth/summary.json：真实MME与ABI3原getter在普通Release通过灯光方向X及环境色R的提交、拒绝、撤销重做与PMM保存重开。"
       ],
-      "notes": "已有迁移共同历史下的平行光受控写回已接入，普通启动仍未启用。参考头约定type=3；修改为点光/聚光等类型拒绝，未据此证明其他渲染器等价支持这些灯型。direction与light_direction保持独立，不自动归一化或补写Specular等未触及字段。Ambient RGB兼顾独立x64工程颜色存储。其余方向光忽略的设备字段仅验证精确存储/回放和SetLight传递，不宣称新增渲染效果；真实旧插件及PMM光照写回保存重开仍需进一步验证。"
+      "notes": "迁移共同历史支持平行光受控写回。参考头约定type=3；修改为点光/聚光等类型拒绝，未据此证明其他渲染器等价支持这些灯型。direction与light_direction保持独立，不自动归一化或补写Specular等未触及字段。Ambient RGB兼顾独立x64工程颜色存储。其余方向光忽略的设备字段仅验证精确存储/回放和SetLight传递，不宣称新增渲染效果。普通启动支持相机模式自有菜单命令中的灯光方向与环境色修改，要求当前帧已有灯光键。"
     },
     {
       "id": "字段:mmp::MMDMainData::light:569c93df185f",
@@ -21510,9 +21597,10 @@
         "src/plugins/legacy_light_history.inc: 在已有迁移共同历史绑定下，用户灯光方向及完整平行光float字段逐分量差量写回；Ambient.rgb同步PMM颜色，撤销恢复真实原值，设备方向与用户方向独立。",
         "tests/legacy_light_history_checks.inc: 全灯光float字段往返、相机/多模型骨骼/表情混合原子提交、无分配发布、分配故障、源值/池替换/准备后过期拒绝与保留无关字段和播放头。",
         "26项实际免JSON加载器用例通过；新增light-ui使用外部参考头DLL及Win32控件，验证设备SetLight、文本/精确刻度、撤销重做与保留待提交输入。",
-        "build/legacy-memory-contract/mms-light-history-20261118/summary.json"
+        "build/legacy-memory-contract/mms-light-history-20261118/summary.json",
+        "build/ordinary-light-history-20261119/ordinary-light-8c87arth/summary.json：真实MME与ABI3原getter在普通Release通过灯光方向X及环境色R的提交、拒绝、撤销重做与PMM保存重开。"
       ],
-      "notes": "已有迁移共同历史下的平行光受控写回已接入，普通启动仍未启用。参考头约定type=3；修改为点光/聚光等类型拒绝，未据此证明其他渲染器等价支持这些灯型。direction与light_direction保持独立，不自动归一化或补写Specular等未触及字段。Ambient RGB兼顾独立x64工程颜色存储。其余方向光忽略的设备字段仅验证精确存储/回放和SetLight传递，不宣称新增渲染效果；真实旧插件及PMM光照写回保存重开仍需进一步验证。"
+      "notes": "迁移共同历史支持平行光受控写回。参考头约定type=3；修改为点光/聚光等类型拒绝，未据此证明其他渲染器等价支持这些灯型。direction与light_direction保持独立，不自动归一化或补写Specular等未触及字段。Ambient RGB兼顾独立x64工程颜色存储。其余方向光忽略的设备字段仅验证精确存储/回放和SetLight传递，不宣称新增渲染效果。普通启动支持相机模式自有菜单命令中的灯光方向与环境色修改，要求当前帧已有灯光键。"
     },
     {
       "id": "字段:mmp::MMDMainData::fov:1c7956c0059d",
@@ -21527,9 +21615,11 @@
         "tests/legacy_root_memory_tests.cpp: external mmd_plugin.h exact destination offset/type assertions; D3DLIGHT9 field offsets and sizes verified"
       ],
       "runtime_evidence": [
-        "legacy_root_memory: 48 scalar mappings and full light read back through reference header; four byte-flag patterns, snapshot/source write isolation and source destruction passed"
+        "legacy_root_memory: 48 scalar mappings and full light read back through reference header; four byte-flag patterns, snapshot/source write isolation and source destruction passed",
+        "build/ordinary-camera-history-20261119/verification.json：真实 MME 下的免清单 ABI3 参考头探针从普通菜单消息提交相机姿态，读取登记键，验证撤销重做和 PMM 保存重开。",
+        "build/legacy-negative-camera-20261123/verification.json：参考头 ABI3 探针和真实 MME 验证负帧相机登记、草稿恢复、真实 PMX 外亲、PMM 重开及相邻曲线保留。"
       ],
-      "notes": "已接入外部只读快照的逐字段序列化；x64 场景灯光来自独立 SceneLight 对象。参考头测试验证数据转换，真实工程仅验证现有流程回归；通用原生 getter 生命周期及受控写回尚未接入，不能视为完整兼容。"
+      "notes": "普通相机模式的自有窗口命令支持受控写回，接入当前帧原生相机登记。运行用例覆盖位置和旋转 X、距离、整数视角及正交。直接改写键池、外亲和负帧继续验收。"
     },
     {
       "id": "字段:mmp::MMDMainData::avi_path:38b213f96d3b",
@@ -23317,9 +23407,11 @@
       ],
       "runtime_evidence": [
         "src/plugins/legacy_root_fields.inc: 从实际宿主相机挂接模型/骨骼索引复制到私有快照。",
-        "tests/legacy_root_memory_tests.cpp: 50项标量读回、源释放和写入隔离；相机历史测试将挂接作为事务失效条件。"
+        "tests/legacy_root_memory_tests.cpp: 50项标量读回、源释放和写入隔离；相机历史测试将挂接作为事务失效条件。",
+        "build/legacy-camera-parent-20261123/verification.json：真实 PMX、原版 MME 与 ABI3 参考头探针验证相机外亲写回、拒绝、实时焦点、撤销重做及 PMM 重开。",
+        "build/legacy-negative-camera-20261123/verification.json：参考头 ABI3 探针和真实 MME 验证负帧相机登记、草稿恢复、真实 PMX 外亲、PMM 重开及相邻曲线保留。"
       ],
-      "notes": "只读映射和写回事务的依赖校验；通过该字段直接修改相机挂接尚未接入通用旧插件。"
+      "notes": "普通启动的自有菜单回调可在非负帧及负播放头登记有效的相机外亲。跟随状态和直接负帧键池编辑仍待。"
     },
     {
       "id": "字段:mmp::MMDMainData::camera_watch_bone:3f7925936771",
@@ -23335,9 +23427,11 @@
       ],
       "runtime_evidence": [
         "src/plugins/legacy_root_fields.inc: 从实际宿主相机挂接模型/骨骼索引复制到私有快照。",
-        "tests/legacy_root_memory_tests.cpp: 50项标量读回、源释放和写入隔离；相机历史测试将挂接作为事务失效条件。"
+        "tests/legacy_root_memory_tests.cpp: 50项标量读回、源释放和写入隔离；相机历史测试将挂接作为事务失效条件。",
+        "build/legacy-camera-parent-20261123/verification.json：真实 PMX、原版 MME 与 ABI3 参考头探针验证相机外亲写回、拒绝、实时焦点、撤销重做及 PMM 重开。",
+        "build/legacy-negative-camera-20261123/verification.json：参考头 ABI3 探针和真实 MME 验证负帧相机登记、草稿恢复、真实 PMX 外亲、PMM 重开及相邻曲线保留。"
       ],
-      "notes": "只读映射和写回事务的依赖校验；通过该字段直接修改相机挂接尚未接入通用旧插件。"
+      "notes": "普通启动的自有菜单回调可在非负帧及负播放头登记有效的相机外亲。跟随状态和直接负帧键池编辑仍待。"
     },
     {
       "id": "字段:mmp::MMDMainData::camera_base_matrix:3826573f9921",
@@ -23785,9 +23879,10 @@
       ],
       "runtime_evidence": [
         "legacy_root_memory: 48 scalar mappings and full light read back through reference header; four byte-flag patterns, snapshot/source write isolation and source destruction passed",
-        "src/plugins/legacy_scene_history.cpp / tests/legacy_scene_history_tests.cpp: 参考头私有改动转换为共同历史相机差量；测试原子提交、撤销重做、来源/场景/池/挂接/线程/绑定代次、预算及整次拒绝。仅已绑定迁移模式，未接入正式旧插件生命周期。"
+        "src/plugins/legacy_scene_history.cpp / tests/legacy_scene_history_tests.cpp: 参考头私有改动转换为共同历史相机差量；测试原子提交、撤销重做、来源/场景/池/挂接/线程/绑定代次、预算及整次拒绝。仅已绑定迁移模式，未接入正式旧插件生命周期。",
+        "build/ordinary-camera-history-20261119/verification.json：真实 MME 下的免清单 ABI3 参考头探针从普通菜单消息提交相机姿态，读取登记键，验证撤销重做和 PMM 保存重开。"
       ],
-      "notes": "已接入外部只读快照的逐字段序列化；x64 场景灯光来自独立 SceneLight 对象。参考头测试验证数据转换，真实工程仅验证现有流程回归；通用原生 getter 生命周期及受控写回尚未接入，不能视为完整兼容。"
+      "notes": "普通相机模式的自有窗口命令支持受控写回，接入当前帧原生相机登记。运行用例覆盖位置和旋转 X、距离、整数视角及正交。直接改写键池、外亲和负帧继续验收。"
     },
     {
       "id": "字段:mmp::MMDMainData::fps:ab2254df395c",
@@ -29158,9 +29253,15 @@
         "build/legacy-memory-contract/signed-timeline-gesture-20261118/summary.json: 已绑定共同历史下的正负同区混选鼠标接入一个协调事务，35061项专项和35项实际DLL通过（含真实按下、预览命中图、取消、释放与两级撤销）；跨零、普通启动共同历史、新事务实际PMM闭环和完整ABI仍未完成。",
         "build/legacy-memory-contract/signed-gesture-pmm-20261118/summary.json: 新载入模型未激活播放游标误拒绝已修复；隐藏生产宿主七族同侧正负移动、undo/redo、两轮实际 PMM 保存重开通过，负/正播放头均覆盖。未启用普通共同历史，跨零转换与附件/隐藏作者/实际插件串联新手势 PMM 仍待完成。",
         "build/legacy-memory-contract/getter-hook-routing-20261118/summary.json：每导入项AMD64叶入口和路由目标保留原调用位置，覆盖普通查询尾调用/缓存入口、双层Hook、独立根指针、异常及撤回；实际工程回归通过。",
-        "build/ordinary-scene-getter-20261119/summary.json：实际普通 Release 启动，免清单 ABI3 参考头探针三次回调读取 6 个模型，模型骨骼指针及 CPU 索引存在，跨线程访问为空，私有相机变更没有写回。保存重开后保留根身份并换用新模型视图。"
+        "build/ordinary-scene-getter-20261119/summary.json：实际普通 Release 启动，免清单 ABI3 参考头探针三次回调读取 6 个模型，模型骨骼指针及 CPU 索引存在，跨线程访问为空，私有相机变更没有写回。保存重开后保留根身份并换用新模型视图。",
+        "build/mme-instances-20261119/legacy-mme-instances-am3qgixx/summary.json：同一冷缓存的两个普通 Release 与真实 MME 同时运行。ABI3 探针分别读到空场景和六个模型，工程进程的私有修改不泄漏，关闭空场景进程后工程 getter 仍可用。",
+        "build/ordinary-light-history-20261119/ordinary-light-8c87arth/summary.json：真实MME与ABI3原getter在普通Release通过灯光方向X及环境色R的提交、拒绝、撤销重做与PMM保存重开。",
+        "build/ordinary-bone-history-20261119/verification.json：真实 MME 与免清单 ABI3 参考头探针通过普通启动骨骼姿态事务及双开隔离。",
+        "build/ordinary-bone-key-history-20261119/verification.json：实际 Release、真实 MME 与免清单 ABI3 探针的已有关键帧直接编辑回归。",
+        "build/ordinary-bone-key-insert-20261119/verification.json：实际 Release 的 DX9/真实 MME 插入回归、原 getter ABI3 探针及原生双键追加单元测试。",
+        "build/ordinary-bone-key-restructure-20261119/verification.json：普通 Release、真实 MME、免清单 ABI3 探针及键池重排和回收单元测试。"
       ],
-      "notes": "普通 Release 启动已由实际旧插件加载器接入按需读取的私有 CPU 场景视图。免清单参考头 ABI3 探针验证普通窗口回调、跨线程拒绝、私有写入隔离、同根及 PMM 重开后的模型对象更换。旧插件工厂、启动、窗口、输入、设备、Effect 和退役使用同一会话生命周期，普通启动实际获取主要覆盖窗口回调。普通启动按次调用 getter 更新模型视图；仅缓存裸指针且不再次调用时没有刷新保证。不可读阶段普通通知仍分发，getter 返回空。该模式未发布附件网格 COM，普通共同历史及受控写回仍待接入。已有共同历史迁移绑定保留已验证的写回、撤销重做及网格读取。固定地址重定向仅支持普通 GetModuleHandleW 导入及已识别的 LEA/MOV/ADD 形态，晚加载、延迟导入、其他编译形态和真实第三方原始 getter / 多实例仍需验证。"
+      "notes": "普通 Release 启动已由实际旧插件加载器接入按需读取的私有 CPU 场景视图。免清单参考头 ABI3 探针验证普通窗口回调、跨线程拒绝、私有写入隔离、同根及 PMM 重开后的模型对象更换。旧插件工厂、启动、窗口、输入、设备、Effect 和退役使用同一会话生命周期，普通启动实际获取主要覆盖窗口回调。普通启动按次调用 getter 更新模型视图；仅缓存裸指针且不再次调用时没有刷新保证。不可读阶段普通通知仍分发，getter 返回空。该模式未发布附件网格 COM，普通共同历史及受控写回仍待接入。已有共同历史迁移绑定保留已验证的写回、撤销重做及网格读取。固定地址重定向仅支持普通 GetModuleHandleW 导入及已识别的 LEA/MOV/ADD 形态，晚加载、延迟导入、其他编译形态和真实第三方原始 getter 和普通事务多实例写回仍需验证。 普通启动灯光方向与环境色的受控写回已通过自有菜单回调验证。 普通启动的模型模式自有菜单命令也已验证骨骼位移和四元数受控写回。 普通启动模型模式已验证通过原始入口直接编辑已有骨骼键。 普通启动已验证通过原接口插入键池容量内的骨骼关键帧。 普通启动同一事务的已有正帧移动与删除已通过 DX9 双开、撤销重做和 PMM 保存重开。"
     },
     {
       "id": "函数:mmp::getDLL3Object:201de22728bc",
