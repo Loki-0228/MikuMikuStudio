@@ -359,7 +359,7 @@ void Asset(IDirect3DDevice9* device, HMODULE module, const wchar_t* path) {
 }
 
 void PrivateMeshesSurviveReset(IDirect3D9& d3d, D3DPRESENT_PARAMETERS parameters,
-        HMODULE module, const wchar_t* assetPath, IDirect3D9Ex* d3dEx = nullptr) {
+        HMODULE module, const wchar_t* assetPath, IDirect3D9Ex* d3dEx = nullptr, DWORD options = 0) {
     Com<IDirect3DDevice9> standard;
     Com<IDirect3DDevice9Ex> extended;
     constexpr DWORD behavior = D3DCREATE_SOFTWARE_VERTEXPROCESSING;
@@ -374,10 +374,10 @@ void PrivateMeshesSurviveReset(IDirect3D9& d3d, D3DPRESENT_PARAMETERS parameters
     Com<ID3DXMesh> source;
     DWORD materials = 8;
     if (assetPath) {
-        Check(load && SUCCEEDED(load(assetPath, 0, device, nullptr, nullptr, nullptr, &materials, &source.value)),
+        Check(load && SUCCEEDED(load(assetPath, options, device, nullptr, nullptr, nullptr, &materials, &source.value)),
             "reset source asset");
     } else {
-        Check(create && SUCCEEDED(create(2, 4, 0, D3DFVF_XYZ, device, &source.value)), "reset fixture source");
+        Check(create && SUCCEEDED(create(2, 4, options, D3DFVF_XYZ, device, &source.value)), "reset fixture source");
         Fill(*source.value);
     }
     const auto image = LegacyMeshImage::Capture(*source.value);
@@ -400,6 +400,21 @@ void PrivateMeshesSurviveReset(IDirect3D9& d3d, D3DPRESENT_PARAMETERS parameters
     parameters.BackBufferWidth = 96;
     parameters.BackBufferHeight = 72;
     const auto result = d3dEx ? extended->ResetEx(&parameters, nullptr) : device->Reset(&parameters);
+    if (options & D3DXMESH_DYNAMIC) {
+        Check((cachedCopy->GetOptions() & D3DXMESH_DYNAMIC) == D3DXMESH_DYNAMIC &&
+              (restored->GetOptions() & D3DXMESH_DYNAMIC) == D3DXMESH_DYNAMIC, "dynamic buffer usage preserved");
+        if (!d3dEx && result == D3DERR_INVALIDCALL) {
+            cachedVertices.value->Release(); cachedVertices.value = nullptr;
+            cachedIndices.value->Release(); cachedIndices.value = nullptr;
+            cachedCopy.value->Release(); cachedCopy.value = nullptr;
+            restored.reset();
+            Check(SUCCEEDED(device->Reset(&parameters)), "Reset after retiring dynamic copies and native buffers");
+            auto replacement = RestoreLegacyAccessoryMesh(*device, rebuild, image, materials);
+            Check(image.SameContent(LegacyMeshImage::Capture(*replacement)), "restore dynamic mesh after Reset");
+            std::cout << "PASS dynamic D3D9 mesh restored after releasing default-pool references\n";
+            return;
+        }
+    }
     Check(SUCCEEDED(result), "device reset while plugin retains private mesh buffers");
     Check(image.SameContent(LegacyMeshImage::Capture(*cachedCopy.value)) &&
         image.SameContent(LegacyMeshImage::Capture(*restored)), "Reset changed the private mesh content");
@@ -421,7 +436,7 @@ void PrivateMeshesSurviveReset(IDirect3D9& d3d, D3DPRESENT_PARAMETERS parameters
     Check(SUCCEEDED(cachedIndices->Unlock()), "retained index unlock after Reset");
     D3DVERTEXBUFFER_DESC vertexDesc{};
     D3DINDEXBUFFER_DESC indexDesc{};
-    const auto expectedPool = d3dEx ? D3DPOOL_DEFAULT : D3DPOOL_MANAGED;
+    const auto expectedPool = d3dEx || (options & D3DXMESH_DYNAMIC) ? D3DPOOL_DEFAULT : D3DPOOL_MANAGED;
     Check(SUCCEEDED(cachedVertices->GetDesc(&vertexDesc)) && SUCCEEDED(cachedIndices->GetDesc(&indexDesc)) &&
         vertexDesc.Pool == expectedPool && indexDesc.Pool == expectedPool, "private copy storage pool on its original device");
     std::cout << "PASS private copies of default-pool meshes across " << (d3dEx ? "D3D9Ex ResetEx\n" : "D3D9 Reset\n");
@@ -852,6 +867,8 @@ int wmain(int argc, wchar_t** argv) {
                 RestoreDrawing(device.value, module.value);
                 SceneProjection(device.value, module.value);
                 PrivateMeshesSurviveReset(*d3d.value, parameters, module.value, nullptr);
+                PrivateMeshesSurviveReset(*d3d.value, parameters, module.value, nullptr, nullptr, D3DXMESH_DYNAMIC);
+                if (d3dEx.value) PrivateMeshesSurviveReset(*d3d.value, parameters, module.value, nullptr, d3dEx.value, D3DXMESH_DYNAMIC);
                 if (d3dEx.value) PrivateMeshesSurviveReset(*d3d.value, parameters, module.value, nullptr, d3dEx.value);
                 for (const auto* asset : assets) Asset(device.value, module.value, asset);
                 for (const auto* asset : assets) PrivateMeshesSurviveReset(*d3d.value, parameters, module.value, asset);
