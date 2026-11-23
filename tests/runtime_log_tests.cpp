@@ -4,6 +4,7 @@
 #include <Windows.h>
 #include <MinHook.h>
 #include "mikumikustudio/runtime_log.hpp"
+#include "mikumikustudio/error_dialogs.hpp"
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
@@ -241,6 +242,7 @@ int Child(const std::wstring& mode) {
     Check(MH_Initialize() == MH_OK &&
         MH_CreateHook(reinterpret_cast<void*>(&MessageBoxW), reinterpret_cast<void*>(&HiddenMessage), nullptr) == MH_OK &&
         MH_EnableHook(MH_ALL_HOOKS) == MH_OK, "hide disposable child crash dialogs");
+    if (mode == L"background-fatal" || mode == L"background-seh") diagnostics::DisableErrorDialogs();
     diagnostics::Initialize(); diagnostics::SetCrashBackup(Recovery);
     customLog = mode == L"custom-log" || mode == L"custom-log-outside";
     if (customLog) {
@@ -264,7 +266,8 @@ int Child(const std::wstring& mode) {
         diagnostics::Write("fault while owning a ring slot");
         return 248;
     }
-    if (mode == L"fatal" || blocked) diagnostics::Fatal("test fatal reason");
+    if (mode == L"fatal" || mode == L"background-fatal" || blocked) diagnostics::Fatal("test fatal reason");
+    if (mode == L"background-seh") RaiseException(0xE1234567, EXCEPTION_NONCONTINUABLE, 0, nullptr);
     if (mode == L"terminate") std::terminate();
     if (mode == L"abort") std::abort();
     if (mode == L"stack-overflow") ExhaustStack(0);
@@ -379,7 +382,7 @@ int wmain(int argc, wchar_t** argv) {
         L"read-noaccess", L"write-noaccess", L"execute-nonzero", L"in-page",
         L"unreadable-context", L"unreadable-record", L"unreadable-pointers", L"stack-overflow",
         L"module-header-noaccess", L"module-header-guard", L"module-header-damaged",
-        L"custom-log", L"custom-log-outside"}) {
+        L"custom-log", L"custom-log-outside", L"background-fatal", L"background-seh"}) {
         const auto directory = root / L"中文程序" / mode;
         const auto cwd = root / L"different-working-folder" / mode;
         fs::create_directories(directory); fs::create_directories(cwd);
@@ -409,14 +412,15 @@ int wmain(int argc, wchar_t** argv) {
         const bool unreadable = value.find(L"unreadable-") == 0;
         const bool protectedHeader = value.find(L"module-header-") == 0;
         const DWORD expected = value == L"normal" ? 0 :
-            unreadable ? 0xE1234567 : value == L"in-page" ? EXCEPTION_IN_PAGE_ERROR :
+            unreadable || value == L"background-seh" ? 0xE1234567 : value == L"in-page" ? EXCEPTION_IN_PAGE_ERROR :
             value == L"stack-overflow" ? EXCEPTION_STACK_OVERFLOW :
             value == L"seh" || closing || insideWrite || nullCall || memoryFault || protectedHeader || custom ? EXCEPTION_ACCESS_VIOLATION : 0xE0000004;
         Check(code == expected, "child exits through expected production fatal path");
         Check(!fs::exists(cwd / L"cache" / L"logs"), "working directory never receives crash files");
         if (value == L"normal") { Check(!fs::exists(directory / L"cache" / L"logs"), "normal run creates no crash folder"); continue; }
-        Check(fs::exists(cwd / L"validated-dialog.ok") != closing,
-            "non-shutdown faults reach the validated dialog and shutdown faults stay silent");
+        const bool expectDialog = !closing && value != L"background-fatal" && value != L"background-seh";
+        Check(fs::exists(cwd / L"validated-dialog.ok") == expectDialog,
+            "fatal dialog follows the selected presentation mode and shutdown state");
         if (value == L"blocked") { Check(Bytes(directory / L"cache" / L"logs") == "keep this file", "failed log creation preserves existing file"); continue; }
         if (concurrent || insideWrite) Check(fs::exists(cwd / L"validated-dialog.ok"),
             "fault handler reaches a consistent dialog after concurrent or interrupted writes");

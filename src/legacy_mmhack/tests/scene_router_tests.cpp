@@ -5,6 +5,7 @@
 #include <d3dx9.h>
 #include <iostream>
 #include <stdexcept>
+#include <vector>
 using namespace mme_re::mmhack;
 namespace {
 void require(bool value) { if (!value) throw std::runtime_error("scene router regression"); }
@@ -53,6 +54,12 @@ int WINAPI current() { return 7; }
 int WINAPI technic() { return 2; }
 int WINAPI initialize(IDirect3DDevice9*) { ++counters.initialize; return 0; }
 int WINAPI initialize_failure(IDirect3DDevice9*) { return 1; }
+std::vector<BOOL> reported_init_failures;
+BOOL show_init_dialog = FALSE;
+BOOL __cdecl report_init_failure(BOOL missing_default_effect) {
+  reported_init_failures.push_back(missing_default_effect);
+  return show_init_dialog;
+}
 void WINAPI begin(IDirect3DDevice9*) { ++counters.begin; }
 void WINAPI end(IDirect3DDevice9*) { ++counters.end; }
 HRESULT WINAPI draw(IDirect3DDevice9*, D3DPRIMITIVETYPE type, UINT first, UINT count) { require(type == D3DPT_TRIANGLELIST && first == 4 && count == 5); ++counters.draw; return E_FAIL; }
@@ -222,6 +229,17 @@ int main() {
     failed_callbacks.initialize = initialize_failure;
     SceneRouter failed_router(&failed_device, failed_state, failed_callbacks);
     require(failed_router.begin_scene(host) == S_OK && failed_device.begin_calls == 0 && failed_state.disabled && !failed_router.initialized());
+    host.report_initialization_failure = report_init_failure;
+    require(failed_router.begin_scene(host) == S_OK && failed_router.begin_scene(host) == S_OK);
+    require(reported_init_failures == std::vector<BOOL>{TRUE});
+    failed_state.effect = reinterpret_cast<ID3DXEffect*>(&resource); // presence only during failed initialization
+    require(failed_router.begin_scene(host) == S_OK && failed_router.begin_scene(host) == S_OK);
+    require(reported_init_failures == std::vector<BOOL>{TRUE, FALSE} && failed_device.begin_calls == 0);
+    failed_state.effect = nullptr;
+    show_init_dialog = TRUE;
+    // No owner window in this fixture. An interactive host is consulted again for each retry.
+    require(failed_router.begin_scene(host) == S_OK && failed_router.begin_scene(host) == S_OK);
+    require(reported_init_failures == std::vector<BOOL>{TRUE, FALSE, TRUE, TRUE});
     const auto lostBefore = counters.lost, resetBefore = counters.reset;
     require(failed_router.reset(nullptr) == D3DERR_DEVICELOST && failed_device.reset_calls == 1);
     require(counters.lost == lostBefore && counters.reset == resetBefore);

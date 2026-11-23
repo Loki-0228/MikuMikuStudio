@@ -14,6 +14,10 @@
 
 自建桌面的运行器通过 `GetUserObjectInformationW(UOI_IO)` 确认桌面未接收输入后，启动隔离宿主时应省略 `STARTF_USESHOWWINDOW`。传入 `SW_HIDE` 会使先于主窗口创建的插件对话框也被隐藏。
 
+在 `hidden` 和 `taskbar` 模式下，宿主将启动错误及致命错误写入诊断日志。窗口控件或 D3D 创建设备失败返回 1，进入 `runtime_log::Fatal` 的启动失败返回 `0xE0000004`。日志默认位于程序旁的 `cache/logs/error-*.log`，也支持设置中的诊断目录。需要观察错误框、文件选择器或第三方插件界面时使用 `isolated`。
+
+`tests/plugins/run_background_fatal_probe.py` 在非输入桌面启动这两种本地模式，检查错误框、进程退出码及实际写出的报告。缺回调的测试 DLL 走真实的 MME 引导失败路径。普通 D3D9 设备能否在非输入桌面创建取决于设备和驱动。错误早于窗口创建时，报告的 `observedDesktop` 为 `null`，`requestedDesktop` 记录已核验并传给进程的私有桌面。
+
 `tests/plugins/run_project_sync_probe.py` 默认在独立桌面验证插件同步保存。指定 `--background-project <工程.pmm>` 后，运行器在当前桌面用工程副本执行无模态测试，全程隐藏主窗口。允许显示任务栏按钮的机器可为本次运行额外指定 `--local-window taskbar`。测试记录包含实际桌面和运行模式。使用 `--host-checks` 时需传入隐藏测试宿主 `sidebar_resize_tests.exe`，可验证复制、捕获失败和崩溃备份入口。
 
 `tests/plugins/run_isolated_ui_probe.py` 验证从当前输入桌面直接启动、插件新线程的模态窗口、子进程退出码、取消回收和桌面名不匹配。可用 `--exe <Release/MikuMikuStudio.exe> --data <Release/data> --plugin <lifecycle 测试 DLL> --output <新目录>` 运行。

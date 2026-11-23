@@ -36,17 +36,21 @@ bool can_capture_assignments(const HostApi& host, const State& state) noexcept {
   return true;
 }
 SceneRouter::SceneRouter(IDirect3DDevice9* device, State& value, const Callbacks& callbacks) noexcept : device_(device), state_(value), callbacks_(callbacks) {}
-HRESULT SceneRouter::initialize() {
+HRESULT SceneRouter::initialize(const HostApi& host) {
   if (initialized_) return S_OK;
   if (!device_ || !callbacks_.initialize) return E_UNEXPECTED;
   if (callbacks_.initialize(device_) != 0) {
-    if (state_.main_window) {
-      const char* message = state_.effect ? "Initialize Error" : "Initialize Error: failed to load default effect file. Please check video card capability.";
-      MessageBoxA(state_.main_window, message, "MikuMikuEffect", MB_ICONERROR);
+    const char* message = state_.effect ? "Initialize Error" : "Initialize Error: failed to load default effect file. Please check video card capability.";
+    // BeginScene retries initialization. Persist a background failure once per distinct cause.
+    if (message != last_silent_init_error_) {
+      const bool show = !host.report_initialization_failure || host.report_initialization_failure(!state_.effect);
+      last_silent_init_error_ = show ? nullptr : message;
+      if (show && state_.main_window) MessageBoxA(state_.main_window, message, "MikuMikuEffect", MB_ICONERROR);
     }
     state_.disabled = true;
     return E_FAIL;
   }
+  last_silent_init_error_ = nullptr;
   initialized_ = true;
   return S_OK;
 }
@@ -66,7 +70,7 @@ HRESULT SceneRouter::begin_scene(const HostApi& host, IDirect3DDevice9* host_dev
     state_.clear_color = scene_clear;
   state_.active_models = &models_;
   state_.assignments_ready = false;
-  const auto initialized = initialize();
+  const auto initialized = initialize(host);
   // 0x2de0 marks effects disabled and returns zero before calling the device.
   if (FAILED(initialized)) return S_OK;
   const auto result = device_->BeginScene();
@@ -304,5 +308,6 @@ void SceneRouter::cleanup() {
   }
   render_target_ = nullptr;
   initialized_ = false;
+  last_silent_init_error_ = nullptr;
 }
 }

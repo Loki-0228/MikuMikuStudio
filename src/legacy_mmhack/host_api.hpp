@@ -32,6 +32,7 @@ struct HostApi {
   MmsLegacyEditorViewportPresentFnV1 editor_viewport_present = nullptr;
   MmsLegacyViewportCompositionFnV1 viewport_composition = nullptr;
   MmsLegacySceneClearColorFnV1 scene_clear_color = nullptr;
+  BOOL (__cdecl* report_initialization_failure)(BOOL missing_default_effect) = nullptr;
   // Transactional: on an unresolved name no partially bound API is published.
   bool bind(HMODULE executable, std::string& missing);
 };

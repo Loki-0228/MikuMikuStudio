@@ -3,6 +3,7 @@
 #include "mikumikustudio/legacy_mme.hpp"
 #include "mikumikustudio/local_data_path.hpp"
 #include "mikumikustudio/runtime_log.hpp"
+#include "mikumikustudio/error_dialogs.hpp"
 #include "mikumikustudio/win32_file_path.hpp"
 #include "legacy_image.hpp"
 #include "legacy_mmd_image.hpp"
@@ -283,6 +284,12 @@ void PreloadSystemImports(const fs::path& directory, bool builtin) {
 
 const LegacyMmeStartupStatus& LegacyMmeStatus() noexcept { return status; }
 bool LegacyMmeAssignmentWriterAvailable() noexcept { return assignmentWriter != nullptr; }
+extern "C" __declspec(dllexport) BOOL __cdecl MMSReportLegacyMmeInitializationFailure(BOOL missingDefaultEffect) noexcept {
+    const char* reason = missingDefaultEffect ? "default effect file could not be loaded" : "effect initialization failed";
+    runtime_log::Write("LEGACY_MME first-frame initialization failed: %s", reason);
+    runtime_log::Trace("LEGACY_MME first-frame initialization failed: %s", reason);
+    return runtime_log::ErrorDialogsEnabled();
+}
 bool WriteLegacyMmeAssignments(const wchar_t* temporaryPmm) noexcept {
     if (!assignmentWriter || !temporaryPmm) return false;
     try { assignmentWriter(temporaryPmm); return true; }
@@ -473,7 +480,7 @@ bool BootstrapLegacyMme() noexcept {
     } catch (...) {
         try { status.error = "legacy MME startup failed"; LogMessage(status.error); } catch (...) {}
     }
-    if (!status.error.empty()) {
+    if (!status.error.empty() && runtime_log::ErrorDialogsEnabled()) {
         try { MessageBoxW(nullptr, Wide(status.id + "\n" + status.error).c_str(), L"MMDFacade：MME 加载失败", MB_OK | MB_ICONERROR); } catch (...) {}
     }
     if (!status.loaded) ConfigureMmeRenderStartup(on12Requested, false, nullptr);

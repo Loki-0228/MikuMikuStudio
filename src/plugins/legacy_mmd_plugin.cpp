@@ -8,6 +8,7 @@
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/nvidia_antialias_menu.hpp"
 #include "mikumikustudio/runtime_log.hpp"
+#include "mikumikustudio/error_dialogs.hpp"
 #include "mikumikustudio/scene_ownership.hpp"
 #include "legacy_mmd_menu.hpp"
 #include "legacy_mmd_image.hpp"
@@ -954,6 +955,10 @@ void Start(MMDApp* app) noexcept {
         std::vector<std::string> messages;
         ~Errors() {
             if (messages.empty()) return;
+            if (!runtime_log::ErrorDialogsEnabled()) {
+                for (const auto& message : messages) Log(message);
+                return;
+            }
             try {
                 std::string text;
                 for (const auto& message : messages) { if (text.size() > 12000) break; text += message + "\n\n"; }

@@ -49,10 +49,11 @@ def private_desktop():
 
 
 @contextmanager
-def gui_test_host(command, directory, desktop_name, env, log):
+def gui_test_host(command, directory, desktop_name, env, log, *, allow_windowless_exit=False):
     """Start on the requested desktop, verify the GUI thread and clean up this PID."""
     with Path(log).open('wb') as output:
-        child = PrivateProcess(command, directory, desktop_name, output, output, env=env)
+        child = PrivateProcess(command, directory, desktop_name, output, output, env=env,
+                               allow_windowless_exit=allow_windowless_exit)
         try:
             yield child
         finally:
@@ -64,7 +65,7 @@ def gui_test_host(command, directory, desktop_name, env, log):
 
 class PrivateProcess:
     """Run a child with only the selected desktop and its redirected standard handles."""
-    def __init__(self, command, directory, desktop_name, stdout, stderr, *, env=None):
+    def __init__(self, command, directory, desktop_name, stdout, stderr, *, env=None, allow_windowless_exit=False):
         kernel = c.WinDLL('kernel32', use_last_error=True)
         def api(name, result, *params):
             fn = getattr(kernel, name); fn.restype = result; fn.argtypes = params; return fn
@@ -107,13 +108,16 @@ class PrivateProcess:
                 raise c.WinError(c.get_last_error())
             std_handles = []
             try:
-                if '--test-ui=isolated' in command:
+                if '--test-ui=isolated' in command or allow_windowless_exit:
                     receives_input = w.BOOL(True)
                     if not user.GetUserObjectInformationW(desktop, 6, c.byref(receives_input),
                                                           c.sizeof(receives_input), None):
                         raise c.WinError(c.get_last_error())
                     if receives_input.value or desktop_name.lower() in ('default', 'winlogon', 'screen-saver'):
                         raise ValueError('An isolated GUI test requires a non-input desktop')
+                    if allow_windowless_exit and thread_desktop_name() != desktop_name:
+                        raise ValueError('Windowless verification requires a runner on the requested desktop')
+                if '--test-ui=isolated' in command:
                     # STARTF_USESHOWWINDOW + SW_HIDE can hide the first plugin
                     # dialog even on its own thread, before the main window is placed.
                     start.startup.flags = 0x100  # STARTF_USESTDHANDLES
@@ -173,6 +177,8 @@ class PrivateProcess:
                     time.sleep(.01)
         finally:
             if observed_desktop: close_desktop(observed_desktop)
+        if self.actual_desktop is None and allow_windowless_exit and self.poll() is not None:
+            return  # No GUI thread was observed; the caller must verify the exit and its diagnostic.
         if self.actual_desktop != desktop_name:
             failure={'desktop':self.actual_desktop,'pid':self.pid,'exit':self.poll(),'win32_error':c.get_last_error()}
             self.kill();self.wait(5);self.close()

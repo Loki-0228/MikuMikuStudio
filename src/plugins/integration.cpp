@@ -42,6 +42,7 @@
 #include "mikumikustudio/ported_funcs.hpp"
 #include "mikumikustudio/scene_ownership.hpp"
 #include "mikumikustudio/runtime_log.hpp"
+#include "mikumikustudio/error_dialogs.hpp"
 #include "mikumikustudio/build_profile.hpp"
 #include "mikumikustudio/ui_message.hpp"
 #include "mikumikustudio/ui_language.hpp"
@@ -1060,7 +1061,7 @@ static void InitializeRuntime(MMDApp* app, bool migrationTest) {
         }();
         manager->Load(pluginRoot.empty() ? fs::path(module).parent_path() / L"PLUGINS" : pluginRoot);
         const auto startupErrors = MmeStartupErrors();
-        if (!startupErrors.empty()) MessageBoxW(app->MainWindow(), Wide(startupErrors).c_str(),
+        if (!startupErrors.empty() && runtime_log::ErrorDialogsEnabled()) MessageBoxW(app->MainWindow(), Wide(startupErrors).c_str(),
             L"MMDFacade: startup plugin load failed", MB_OK | MB_ICONERROR);
         Refresh(app); return MMS_OK;
     });

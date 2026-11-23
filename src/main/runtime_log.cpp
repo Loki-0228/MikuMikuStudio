@@ -32,6 +32,7 @@
 #include <exception>
 
 #include "mikumikustudio/runtime_log.hpp"
+#include "mikumikustudio/error_dialogs.hpp"
 
 namespace mikumikustudio::runtime_log {
 namespace {
@@ -56,6 +57,7 @@ std::atomic<unsigned long long> nextSequence{1};
 std::atomic<const char*> phase{"startup"};
 std::atomic<bool> reporting{false};
 std::atomic<bool> shuttingDown{false};
+std::atomic<bool> errorDialogsEnabled{true};
 std::atomic<CrashBackup> crashBackup{nullptr};
 std::atomic<ULONGLONG> lastHeartbeat{0};
 wchar_t dialogText[kDialogChars];
@@ -457,9 +459,7 @@ int BuildReport(const char* reason, const EXCEPTION_RECORD* record,
     wchar_t narrow[512];
     int used = 0;
     dialogText[0] = L'\0';
-    AppendText(used,
-        L"MikuMikuStudio 遇到致命错误，点击\u201c确定\u201d后程序才会关闭。\r\n"
-        L"MikuMikuStudio hit a fatal error; the program closes only after OK.\r\n\r\n");
+    AppendText(used, L"MikuMikuStudio 遇到致命错误。\r\nMikuMikuStudio hit a fatal error.\r\n\r\n");
     if (reason != nullptr && *reason != '\0')
         AppendText(used, L"原因 / reason: %ls\r\n",
                    Widen(reason, narrow, _countof(narrow)));
@@ -627,13 +627,15 @@ void SaveRecoveryResult() noexcept {
 
 void ShowLastError(const char* reason, const EXCEPTION_RECORD* record,
                    const FaultEvidence* evidence = nullptr) noexcept {
+    if (!ErrorDialogsEnabled()) return;
     int used = BuildReport(reason, record, evidence);
     if (*errorLogPath && !errorLogFailure)
         AppendText(used, L"\r\n错误日志 / error log: %ls\r\n", errorLogPath);
     else AppendText(used, L"\r\n无法保存错误日志 / could not save error log (Win32=%lu)\r\n", errorLogFailure);
     AppendText(used, L"最后记录 / last messages:\r\n");
     AppendRecentLines(used);
-    AppendText(used, L"\r\n(Ctrl+C 复制以上信息 / Ctrl+C copies this text)\r\n");
+    AppendText(used, L"\r\n点击确定后关闭程序 / Press OK to close the program.\r\n"
+                     L"(Ctrl+C 复制以上信息 / Ctrl+C copies this text)\r\n");
 
     const int result = MessageBoxW(nullptr, dialogText,
         L"MikuMikuStudio - 致命错误 / Fatal error",
@@ -725,6 +727,17 @@ bool ReadMemory(void* destination, ULONG_PTR address, size_t size) noexcept {
 }
 }
 #endif
+
+void DisableErrorDialogs() noexcept { errorDialogsEnabled.store(false, std::memory_order_relaxed); }
+bool ErrorDialogsEnabled() noexcept { return errorDialogsEnabled.load(std::memory_order_relaxed); }
+
+[[noreturn]] void ExitOnWindowInitFailure() noexcept {
+    if (!reporting.exchange(true)) {
+        Write("STARTUP_FAILURE CreateUIControls returned false; exit=1");
+        SaveErrorLog("main window controls or Direct3D initialization failed", nullptr);
+    }
+    std::exit(1);
+}
 
 void SetCrashBackup(CrashBackup callback) noexcept { crashBackup.store(callback); }
 void SetErrorLogDirectory(const wchar_t* directory) noexcept {

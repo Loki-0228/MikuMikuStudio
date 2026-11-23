@@ -37,6 +37,8 @@
 #include <new>
 
 #include "mikumikustudio/d3dx_dyn.hpp"
+#include "mikumikustudio/error_dialogs.hpp"
+#include "mikumikustudio/runtime_log.hpp"
 #include "mikumikustudio/mmd_app.hpp"
 #include <cstdio>
 #include "mikumikustudio/ported_funcs.hpp"
@@ -299,8 +301,12 @@ bool CreateUIControls(MMDApp* app, HWND hwnd) {
     // 0x467320: DirectShowInit (sub_408EF0, this = the 0x6C AVI-codec
     // subsystem object at app+0xA06C0 which only supplies the failure
     // MessageBox parent).  Failure terminates CreateUIControls.
-    if (CoInitialize(nullptr) < 0) {
-        LegacyUiMessageBoxA(hwnd, "Failed CoInitialize!", "DirectShowInit", 0);
+    const HRESULT initialized = CoInitialize(nullptr);
+    if (FAILED(initialized)) {
+        runtime_log::Write("STARTUP DirectShowInit: CoInitialize failed (HRESULT=0x%08lx)", initialized);
+        runtime_log::Trace("STARTUP DirectShowInit: CoInitialize failed (HRESULT=0x%08lx)", initialized);
+        if (runtime_log::ErrorDialogsEnabled())
+            LegacyUiMessageBoxA(hwnd, "Failed CoInitialize!", "DirectShowInit", 0);
         return false;
     }
 
@@ -373,11 +379,11 @@ bool CreateUIControls(MMDApp* app, HWND hwnd) {
         if (!LoadPngTexture(app, device, 0x66, &s.OverlayTexture())) {
             static const char kJpHudSheetLoadFailed[] =
                 "hud_sprites.png\x93\xC7\x8D\x9E\x8E\xB8\x94\x73";
-            LegacyUiMessageBoxA(hwnd,
-                        app->EnglishUI() != 0
-                            ? "cannot load hud_sprites.png"
-                            : kJpHudSheetLoadFailed,
-                        "InitFont", MB_OK);
+            runtime_log::Write("STARTUP InitFont: cannot load hud_sprites.png");
+            runtime_log::Trace("STARTUP InitFont: cannot load hud_sprites.png");
+            if (runtime_log::ErrorDialogsEnabled())
+                LegacyUiMessageBoxA(hwnd, app->EnglishUI() ? "cannot load hud_sprites.png" : kJpHudSheetLoadFailed,
+                                    "InitFont", MB_OK);
         }
         // Repaint the sheet's viewport rotate/move cursor cells (the whole
         // right half) into the left half's icon language: solid fill, a

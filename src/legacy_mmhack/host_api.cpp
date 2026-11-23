@@ -33,6 +33,8 @@ bool HostApi::bind(HMODULE executable, std::string& missing) {
       GetProcAddress(executable, MMS_LEGACY_VIEWPORT_COMPOSITION_V1_EXPORT));
   candidate.scene_clear_color = reinterpret_cast<MmsLegacySceneClearColorFnV1>(
       GetProcAddress(executable, MMS_LEGACY_SCENE_CLEAR_COLOR_V1_EXPORT));
+  candidate.report_initialization_failure = reinterpret_cast<decltype(candidate.report_initialization_failure)>(
+      GetProcAddress(executable, "MMSReportLegacyMmeInitializationFailure"));
   uses_baked_geometry = reinterpret_cast<decltype(uses_baked_geometry)>(
       GetProcAddress(executable, "MMSUsesBakedLegacyGeometry"));
   *this = candidate;

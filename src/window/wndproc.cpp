@@ -70,6 +70,7 @@
 #include "mikumikustudio/ported_funcs.hpp"
 #include "mikumikustudio/panel_controls.hpp"
 #include "mikumikustudio/runtime_log.hpp"
+#include "mikumikustudio/error_dialogs.hpp"
 #include "mikumikustudio/skinning_menu.hpp"
 #include "mikumikustudio/physics_bake.hpp"
 #include "mikumikustudio/bake_ui_lock.hpp"
@@ -416,7 +417,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         }
         case WM_CREATE:
             if (!CreateUIControls(app, hwnd))                     // 0x466D20
-                exit(1);
+                runtime_log::ExitOnWindowInitFailure();
             return 0;
 
         case WM_DESTROY: {

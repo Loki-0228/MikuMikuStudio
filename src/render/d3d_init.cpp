@@ -33,6 +33,7 @@
 #include "mikumikustudio/ported_funcs.hpp"
 #include "mikumikustudio/processor_settings.hpp"
 #include "mikumikustudio/runtime_log.hpp"
+#include "mikumikustudio/error_dialogs.hpp"
 #include "mikumikustudio/mme_render_startup.hpp"
 #include "mikumikustudio/isolated_test_desktop.hpp"
 #include "mikumikustudio/legacy_mme.hpp"
@@ -187,6 +188,8 @@ bool InitD3D(MMDApp* app, HWND hwnd, bool english, HMODULE hModule) {
     }
     r->d3d9 = d3d;
     if (d3d == nullptr) {
+        runtime_log::Write("Direct3DCreate9 failed");
+        if (!runtime_log::ErrorDialogsEnabled()) return false;
         MessageBoxA(hwnd,
             english ? "DirectX9 is not installed in your PC!!\nPlease install it if you want."
                     : "DirectX\x82\xCC\x83\x6F\x81\x5B\x83\x57\x83\x87"
@@ -349,8 +352,10 @@ bool InitD3D(MMDApp* app, HWND hwnd, bool english, HMODULE hModule) {
                                     pp, attempts, attemptCount,
                                     r->presentParameters
                                         .AutoDepthStencilFormat);
-                                MessageBoxA(hwnd, "CreateDevice Failed!",
-                                            "Direct3D::Init", MB_OK);
+                                runtime_log::Write("Direct3D CreateDevice failed: hr=0x%08lx adapter=%u attempts=%d",
+                                                   static_cast<unsigned long>(hr), adapterOrdinal, attemptCount);
+                                if (runtime_log::ErrorDialogsEnabled())
+                                    MessageBoxA(hwnd, "CreateDevice Failed!", "Direct3D::Init", MB_OK);
                                 // Nothing runs on any adapter: report the
                                 // failure so no preselected GPU is displayed
                                 // as running.

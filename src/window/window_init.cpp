@@ -9,6 +9,8 @@
 #include "mikumikustudio/native_mesh.hpp"
 #include "mikumikustudio/skinning_backend.hpp"
 #include "mikumikustudio/geometry_workers.hpp"
+#include "mikumikustudio/error_dialogs.hpp"
+#include "mikumikustudio/runtime_log.hpp"
 // ===========================================================================
 // VA 0x0047A5B0 - InitMainWindowAndD3D  (original: sub_47A5B0, 0x1AE4 bytes)
 // ===========================================================================
@@ -94,6 +96,13 @@ constexpr const char kJpRecWindowRegFailed[] =
 // = 別窓登録失敗, selected at 0x7FF7CB42EC45).
 constexpr const char kJpMicWindowRegFailed[] =
     "\x95\xca\x91\x8b\x93\x6f\x98\x5e\x8e\xb8\x94\x73";
+
+void ReportWindowFailure(const char* operation, const char* message, const char* caption) {
+    const DWORD error = GetLastError();
+    runtime_log::Write("STARTUP %s failed (Win32=%lu)", operation, error);
+    runtime_log::Trace("STARTUP %s failed (Win32=%lu)", operation, error);
+    if (runtime_log::ErrorDialogsEnabled()) LegacyUiMessageBoxA(nullptr, message, caption, MB_OK);
+}
 
 }  // namespace
 
@@ -346,10 +355,9 @@ bool InitMainWindowAndD3D(MMDApp* app, void* hInstanceIn, int nShowCmd) {
     if (!RegisterClassW(&mainClass)) {                                 // 0x47BC14
         // Original swaps only the caption on JP UI (text stays English):
         // x64 0x7FF7CB54B0E8 = "メインウィンドウ作成".
-        LegacyUiMessageBoxA(nullptr, "RegisterClass failed",
+        ReportWindowFailure("RegisterClassW(Polygon Movie Maker)", "RegisterClass failed",
                     s.EnglishUI() ? "create main window"
-                                  : kJpCaptionCreateMainWindow,
-                    MB_OK);
+                                  : kJpCaptionCreateMainWindow);
         return false;
     }
 
@@ -363,12 +371,11 @@ bool InitMainWindowAndD3D(MMDApp* app, void* hInstanceIn, int nShowCmd) {
     if (!RegisterClassW(&recClass)) {
         // x64 0x7FF7CB42EBAF: EN keeps "RecWindow failed"/"create main
         // window"; JP swaps both text and caption (0x7FF7CB42EBD2).
-        LegacyUiMessageBoxA(nullptr,
+        ReportWindowFailure("RegisterClassW(RecWindow)",
                     s.EnglishUI() ? "RecWindow failed"
                                   : kJpRecWindowRegFailed,
                     s.EnglishUI() ? "create main window"
-                                  : kJpCaptionCreateMainWindow,
-                    MB_OK);
+                                  : kJpCaptionCreateMainWindow);
         return false;
     }
 
@@ -381,12 +388,11 @@ bool InitMainWindowAndD3D(MMDApp* app, void* hInstanceIn, int nShowCmd) {
     if (!RegisterClassA(&wc)) {
         // x64 0x7FF7CB42EC1B: EN keeps "MicWindow failed"/"create main
         // window"; JP swaps both text and caption (0x7FF7CB42EC3E).
-        LegacyUiMessageBoxA(nullptr,
+        ReportWindowFailure("RegisterClassA(MicWindow)",
                     s.EnglishUI() ? "MicWindow failed"
                                   : kJpMicWindowRegFailed,
                     s.EnglishUI() ? "create main window"
-                                  : kJpCaptionCreateMainWindow,
-                    MB_OK);
+                                  : kJpCaptionCreateMainWindow);
         return false;
     }
 
@@ -396,7 +402,7 @@ bool InitMainWindowAndD3D(MMDApp* app, void* hInstanceIn, int nShowCmd) {
         X, Y, nWidth, nHeight, nullptr, nullptr, hInstance, nullptr);
     s.Hwnd() = hwnd;
     if (!hwnd) {
-        LegacyUiMessageBoxA(nullptr, "RegisterClass failed", "create main window", MB_OK);
+        ReportWindowFailure("CreateWindowExW(Polygon Movie Maker)", "RegisterClass failed", "create main window");
         return false;
     }
 

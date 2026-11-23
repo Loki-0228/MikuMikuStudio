@@ -47,6 +47,8 @@ VAL-01 的独立桌面退出仍有间歇性超时。同一 Release 的 DX9 和�
 
 同一宿主和最终探针通过启动参数打开工程后，DX9 和原生 DX12 均在同一进程内完成三次重开或重载验证。同工程的旧纹理快照返回 `MMS_E_STALE` 且保留输出哨兵，两次进程分别在关闭后 28.65 秒和 27.32 秒正常退出。公开隔离启动器搭配原版 MMEffect 时也取得了启动器和子进程各自的退出状态。[DX9](../../build/scene-texture-image-20261124/committed-project-dx9/verification.json) · [原生 DX12](../../build/scene-texture-image-20261124/committed-project-dx12/verification.json) · [隔离启动器与 MMEffect](../../build/scene-texture-image-20261124/direct-isolated-mme/verification.json)
 
+REC-03／VAL-01／MME-01 的宿主后台错误报告已通过两种窗口模式的普通 Release 启动验证。设备创建失败保留 HRESULT 与退出码 1；MME 引导拒绝缺回调的效果时保留诊断及退出码 `0xE0000004`。运行时致命错误与异常的专项另外核对了恢复回调、日志和呈现策略。首帧效果初始化的旧桥回调范围见[旧 MME 记录](legacy.md#旧mme包装剩余验收)。[旧版弹框与退出码](../../build/background-fatal-20261124/baseline-close/verification.json) · [四项后台启动](../../build/background-fatal-20261124/verified/complete/verification.json) · [运行时诊断验收](../../build/background-fatal-20261124/diagnostics-inherited.json) · [隔离模式健康对照](../../build/background-fatal-20261124/healthy-mme/verification.json)
+
 ### main同步缺口与剩余审查（SYNC-01）
 
 完整对照报告（本地证据，未随本文发布）保留main `3960481`、当时ABI HEAD与未提交工作树的49提交历史对照。A/B/C/D的当前范围以下表为准；原报告中的未实现判断不能覆盖后续修复。新增`bdf9e8f`的两项生产功能及四个测试增量已在当前工作树，源码已复核；普通超宽尺寸专项已通过，其他运行与发布说明仍待。本阶段操作证据（本地证据，未随本文发布）

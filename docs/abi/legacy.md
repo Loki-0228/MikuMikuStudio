@@ -52,6 +52,8 @@ AINakawari 0.6.0 补丁 v1.2 的宿主更新只包含 `MikuMikuStudio.exe` 与 `
 
 ### 旧MME包装剩余验收
 
+MME-01／REC-03 的后台启动验收覆盖缺回调的效果 DLL。真实引导器拒绝初始化时，隐藏与任务栏模式均将原因写入诊断日志并返回原致命退出码。首帧初始化失败时，内置 Facade 可通过宿主私有导出 `MMSReportLegacyMmeInitializationFailure` 记录缺少默认效果或一般初始化错误；独立路由夹具验证同一错误连续重试只报告一次。用原版 MMEffect 0.37 实测了成功启动、模态测试窗口隔离、正常关闭、取消回收和错误桌面名。该变更属于旧桥和宿主测试模式，原生插件 ABI 版本保持不变。[启动失败](../../build/background-fatal-20261124/verified/complete/verification.json) · [首帧路由夹具](../../build/background-fatal-20261124/facade-router-private.json) · [原版 MMEffect](../../build/background-fatal-20261124/healthy-mme/verification.json)
+
 随 MMS 构建和分发的 `MMDFacade.dll` 已包含宿主转发与内置 MME 钩子。37 个 `Exp*` 的名称和序号保留，内置桥的原序号 1～25 映射到 101～125。普通旧插件加载 facade 时只绑定宿主导出。MMS 在启用内置 MME 时，等 facade 初始化结束后才安装 D3D9／D3DX 钩子并加载 MMEffect。显式选择原版外部 `MMHack.dll` 的受管包继续使用原有加载方式。[构建](../../src/legacy_adapter/CMakeLists.txt) · [加载顺序](../../src/plugins/legacy_runtime.cpp)
 
 实际检查 MMEffect 0.37 x64 的 PE 导入表，原 DLL 从 `MMHack.dll` 按名称导入 22 个函数，从 `MikuMikuDance.exe` 按名称导入 27 个函数。内置模式缓存中的两组导入均指向同一个 `MMDFacade.dll`；序号映射另有 PE 夹具覆盖。真实旧 MME 在 DX9、D3D9On12 和原版外部桥 DX9 三组验证了同名／嵌套离屏通道、删除历史及新进程保存重开。同一安装双开，以 285 字符偏好路径及 277～278 字符缓存 DLL 验证并发、缓存一致和重启读回；安装与内置缓存均无单独的 `MMHack.dll`。[内置 DX9](../../build/facade-single-20261121/builtin-dx9/summary.json) · [内置 D3D9On12](../../build/facade-single-20261121/builtin-on12/summary.json) · [外部 DX9](../../build/facade-single-20261121/external-dx9/summary.json) · [同一安装双开](../../build/facade-single-20261121/instances/legacy-mme-instances-4rioadni/summary.json)

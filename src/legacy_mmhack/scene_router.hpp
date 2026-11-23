@@ -8,7 +8,6 @@ bool can_capture_assignments(const HostApi& host, const State& state) noexcept;
 class SceneRouter {
 public:
   SceneRouter(IDirect3DDevice9* device, State& state, const Callbacks& callbacks) noexcept;
-  HRESULT initialize();
   HRESULT begin_scene(const HostApi& host, IDirect3DDevice9* host_device = nullptr);
   void mark_scene_started(IDirect3DSurface9* captured_render_target) noexcept;
   void finish_scene();
@@ -21,6 +20,8 @@ public:
   bool initialized() const noexcept { return initialized_; }
   bool scene_ended() const noexcept { return ended_; }
 private:
+  HRESULT initialize(const HostApi& host);
+  const char* last_silent_init_error_ = nullptr;
   IDirect3DDevice9* device_; // borrowed
   State& state_;
   const Callbacks& callbacks_;

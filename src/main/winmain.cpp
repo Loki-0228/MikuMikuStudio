@@ -1,4 +1,5 @@
 #include "mikumikustudio/autosave.hpp"
+#include "mikumikustudio/error_dialogs.hpp"
 #include "mikumikustudio/plugin_menu.hpp"
 #include "mikumikustudio/plugin_runtime.hpp"
 #include "mikumikustudio/mme_render_startup.hpp"
@@ -111,6 +112,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
         } catch (const std::bad_alloc&) { LocalFree(argv); return ERROR_NOT_ENOUGH_MEMORY; }
     } else if (expectedDesktop) { LocalFree(argv); return ERROR_INVALID_PARAMETER; }
     if (testMode && !testWindows.Select(testMode, nShowCmd)) { LocalFree(argv); return ERROR_INVALID_PARAMETER; }
+    if (testWindows.hook) runtime_log::DisableErrorDialogs();
     runtime_log::Initialize();
     if (testMode) runtime_log::Write("TEST_UI mode=%ls", testMode);
     // Read the backup directory before device/window startup can fail.

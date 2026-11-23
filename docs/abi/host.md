@@ -6,6 +6,8 @@
 
 ### 已改动代码验证闭环
 
+VAL-01 的后台启动回归使用同一份效果夹具，在非输入桌面实际观察旧版的两层错误框，并逐一确认以获取旧退出码。新版在 `hidden` 和 `taskbar` 下可自行退出，致命日志保留失败原因；在 `isolated` 下原版 MMEffect 与原生测试插件仍可显示窗口。各模式的调用方式和观测字段见[测试说明](../development/testing.md#后台窗口测试)。[旧版对照](../../build/background-fatal-20261124/baseline-close/verification.json) · [新版](../../build/background-fatal-20261124/verified/complete/verification.json) · [正常关闭和取消](../../build/background-fatal-20261124/healthy-mme/verification.json)
+
 已确认的局部结果：布局存储回归通过 25,530 项，宿主事件验证覆盖 UTF-8 关闭路径及关闭先于重置，工程打开身份回归在独立临时目录通过 430 项。PMM 失败恢复的最新结果统一见[工程加载与失败恢复](project.md)。
 
 效果路径兼容回归在完整与原始兼容配置分别构建并通过 236 项检查，进程退出码均为 0。完整配置证据为工作区 `本地验收记录（未随本文发布）`、`effect-path-test.log` 和 `effect-path-detail.log`；原始配置证据为 `original-recovery-build.log`、`original-recovery-test.log` 和 `original-recovery-detail.log`。原始配置的工程身份回归另通过 241 项。路径兼容专项不替代真实 MME 消费或完整平台验收。
