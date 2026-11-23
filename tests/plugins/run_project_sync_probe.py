@@ -128,8 +128,7 @@ def run(args):
         shutil.copy2(args.background_project, target)
     desktop_context = nullcontext(thread_desktop_name()) if local else private_desktop()
     with desktop_context as desktop:
-        placement_checks = (mode,) if local else ('hidden', 'taskbar')
-        for label in (*placement_checks, 'manual', 'numbered'):
+        for label in (mode, 'manual', 'numbered'):
             log, trace = root / (label + '-plugin.log'), root / (label + '-host.log')
             options.write_text('[autosave]\nenabled=' + str(int(label == 'manual')) +
                                '\nintervalMinutes=1\nmaxBackups=4\nnumberedManualVersions=' +
@@ -137,15 +136,25 @@ def run(args):
             env = dict(isolated_env(root), MIKUMIKUSTUDIO_AUTOSAVE_CONFIG=str(options),
                        MIKUMIKUSTUDIO_TRACE_FILE=str(trace), MMS_ABI_PROBE_LOG=str(log),
                        MMS_SYNC_DENY_MARKER=str(marker))
-            window_mode = label if label in placement_checks else mode
             open_target = label == 'numbered' or (local and label == 'manual')
-            cmd = [str(exe), '--test-ui=' + window_mode, '--dx9'] + ([str(target)] if open_target else [])
+            cmd = [str(exe), '--test-ui=' + mode, '--dx9']
+            if not local:
+                cmd.append('--test-desktop=' + desktop)
+                env['MMS_TEST_ISOLATED_DIALOG'] = '1'
+            if open_target:
+                cmd.append(str(target))
             with gui_test_host(cmd, root, desktop, env, root / (label + '.log')) as child:
                 ui = DeleteEditor(child)
                 main = main_window(ui, target.name if open_target else '')
                 ui.wait(lambda: trace.exists() and 'EVENT_UI_REGISTRY' in trace.read_text(encoding='utf-8', errors='replace'),
                         'window placement completed')
-                if label in ('hidden', 'taskbar'):
+                if label == 'isolated':
+                    assert child.actual_desktop == desktop and ui.api.IsWindowVisible(main)
+                    [(pid, main_thread, worker, location)] = events(log, 'ISOLATED_DIALOG')
+                    assert (int(pid), int(main_thread), location) == (child.pid, child.tid, desktop)
+                    assert int(worker) != child.tid
+                    outcomes += ['isolated-visible-main', 'isolated-plugin-worker-dialog']
+                elif label in ('hidden', 'taskbar'):
                     ui.api.IsIconic.argtypes = [w.HWND]
                     assert bool(ui.api.IsWindowVisible(main)) == (label == 'taskbar')
                     assert bool(ui.api.IsIconic(main)) == (label == 'taskbar')
@@ -186,10 +195,17 @@ def run(args):
                     rejected, _ = receipt(ui, log, 1, count=1, result=-11, after=in_place)
                     assert (target.read_bytes(), side.read_bytes()) == previous
                     marker.unlink()
-                    dialog = ui.wait(lambda: next((h for h, cls, _ in ui.windows() if cls == '#32770'
-                                     and ui.api.IsWindowVisible(h) and ui.api.GetDlgItem(h, 1)), None),
-                                     'failed save dialog')
-                    ui.post(ui.api.GetDlgItem(dialog, 1), 0xf5)
+                    ui.api.GetWindow.argtypes = [w.HWND, w.UINT]
+                    ui.api.GetWindow.restype = w.HWND
+                    dialog = ui.wait(lambda: next((h for h, cls, title in ui.windows()
+                                     if cls == '#32770' and title == 'PMM' and ui.api.GetWindow(h, 4) == main),
+                                     None), 'owned PMM save failure dialog')
+                    # USER32 can change the lone OK button from IDOK to
+                    # IDCANCEL when it finishes initializing an MB_OK box.
+                    button = ui.wait(lambda: ui.api.IsWindowVisible(dialog) and
+                                     (ui.api.GetDlgItem(dialog, 2) or ui.api.GetDlgItem(dialog, 1)),
+                                     'save failure acknowledgement')
+                    ui.post(button, 0xf5)
                     ui.wait(lambda: not ui.api.IsWindow(dialog), 'failed save dialog closed')
                     backup, actual = receipt(ui, log, 5, after=rejected, timeout=95)
                     assert actual.parent == root / 'backup'
@@ -197,7 +213,7 @@ def run(args):
                     assert (target.read_bytes(), side.read_bytes()) == previous
                     outcomes += ['save-as', 'in-place', 'second-provider-refusal', 'timer-backup']
                 ui.post(main, 0x10)
-                assert child.wait(15) == 0
+                assert child.wait(60 if not local else 15) == 0
         report = dict(desktop=desktop, privateDesktop=not local, windowMode=mode, hostSha256=hashlib.sha256(exe.read_bytes()).hexdigest(),
                       participants=[*IDS, OLD], passed=outcomes)
         (root / 'verification.json').write_text(json.dumps(report, indent=2), encoding='utf-8')

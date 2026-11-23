@@ -2,6 +2,7 @@
 import ctypes as c
 from ctypes import wintypes as w
 from contextlib import contextmanager
+import _winapi
 import msvcrt
 import os
 from pathlib import Path
@@ -62,7 +63,7 @@ def gui_test_host(command, directory, desktop_name, env, log):
 
 
 class PrivateProcess:
-    """CreateProcessW is required: subprocess.STARTUPINFO ignores lpDesktop."""
+    """Run a child with only the selected desktop and its redirected standard handles."""
     def __init__(self, command, directory, desktop_name, stdout, stderr, *, env=None):
         kernel = c.WinDLL('kernel32', use_last_error=True)
         def api(name, result, *params):
@@ -75,37 +76,63 @@ class PrivateProcess:
                         ('stdin',w.HANDLE),('stdout',w.HANDLE),('stderr',w.HANDLE)]
         class Information(c.Structure):
             _fields_ = [('process',w.HANDLE),('thread',w.HANDLE),('pid',w.DWORD),('tid',w.DWORD)]
+        class ExtendedStartup(c.Structure):
+            _fields_ = [('startup', Startup), ('attributes', c.c_void_p)]
         create = api('CreateProcessW',w.BOOL,w.LPCWSTR,w.LPWSTR,c.c_void_p,c.c_void_p,w.BOOL,
-                     w.DWORD,c.c_void_p,w.LPCWSTR,c.POINTER(Startup),c.POINTER(Information))
+                     w.DWORD,c.c_void_p,w.LPCWSTR,c.POINTER(ExtendedStartup),c.POINTER(Information))
+        initialize = api('InitializeProcThreadAttributeList', w.BOOL, c.c_void_p, w.DWORD, w.DWORD, c.POINTER(c.c_size_t))
+        update = api('UpdateProcThreadAttribute', w.BOOL, c.c_void_p, w.DWORD, c.c_size_t, c.c_void_p,
+                     c.c_size_t, c.c_void_p, c.c_void_p)
+        delete = api('DeleteProcThreadAttributeList', None, c.c_void_p)
         self._close=api('CloseHandle',w.BOOL,w.HANDLE)
         self._wait=api('WaitForSingleObject',w.DWORD,w.HANDLE,w.DWORD)
         self._exit=api('GetExitCodeProcess',w.BOOL,w.HANDLE,c.POINTER(w.DWORD))
         self._terminate=api('TerminateProcess',w.BOOL,w.HANDLE,w.UINT)
         user = c.WinDLL('user32', use_last_error=True)
-        user.GetProcessWindowStation.restype = w.HANDLE
-        user.GetUserObjectInformationW.argtypes = [w.HANDLE,c.c_int,c.c_void_p,w.DWORD,c.POINTER(w.DWORD)]
-        station = c.create_unicode_buffer(256)
-        needed = w.DWORD()
-        if not user.GetUserObjectInformationW(user.GetProcessWindowStation(),2,station,c.sizeof(station),c.byref(needed)):
-            raise c.WinError(c.get_last_error())
-        start=Startup();start.cb=c.sizeof(start);start.desktop=station.value+'\\'+desktop_name;start.flags=0x101
+        user.OpenDesktopW.restype = w.HANDLE
+        user.OpenDesktopW.argtypes = [w.LPCWSTR, w.DWORD, w.BOOL, w.DWORD]
+        user.CloseDesktop.argtypes = [w.HANDLE]
+        start = ExtendedStartup()
+        start.startup.cb = c.sizeof(start)
+        # An explicit empty string selects inherited desktop handles. NULL
+        # inherits the parent's startup desktop; a name takes a different
+        # USER32 initialization path on Windows.
+        start.startup.desktop = ''
+        start.startup.flags = 0x101  # STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW
         info=Information(); self.command=command; self.handle=None; self.returncode=None
         with open(os.devnull,'rb') as stdin:
-            handles=[msvcrt.get_osfhandle(f.fileno()) for f in (stdin,stdout,stderr)]
-            old=[os.get_handle_inheritable(h) for h in handles]
+            desktop = user.OpenDesktopW(desktop_name, 0, True, 0x02000000)  # MAXIMUM_ALLOWED
+            if not desktop:
+                raise c.WinError(c.get_last_error())
+            std_handles = []
             try:
-                for h in handles: os.set_handle_inheritable(h,True)
-                start.stdin,start.stdout,start.stderr=handles
+                process = _winapi.GetCurrentProcess()
+                for f in (stdin, stdout, stderr):
+                    handle = _winapi.DuplicateHandle(process, msvcrt.get_osfhandle(f.fileno()),
+                                                     process, 0, True, _winapi.DUPLICATE_SAME_ACCESS)
+                    std_handles.append(handle)
+                start.startup.stdin, start.startup.stdout, start.startup.stderr = std_handles
+                selected = (w.HANDLE * 4)(desktop, *std_handles)
+                size = c.c_size_t()
+                initialize(None, 1, 0, c.byref(size))
+                attributes = c.create_string_buffer(size.value)
+                if not initialize(attributes, 1, 0, c.byref(size)):
+                    raise c.WinError(c.get_last_error())
+                start.attributes = c.addressof(attributes)
+                if not update(attributes, 0, 0x20002, selected, c.sizeof(selected), None, None):
+                    raise c.WinError(c.get_last_error())
                 line=c.create_unicode_buffer(subprocess.list2cmdline(command))
                 block = None
                 if env is not None:
                     pairs = sorted(env.items(), key=lambda pair: pair[0].upper())
                     block = c.create_unicode_buffer(''.join(f'{k}={v}\0' for k, v in pairs) + '\0')
-                if not create(command[0],line,None,None,True,subprocess.CREATE_NO_WINDOW | 0x400,
+                if not create(command[0],line,None,None,True,subprocess.CREATE_NO_WINDOW | 0x400 | 0x80000,
                               block,str(directory),c.byref(start),c.byref(info)):
                     raise c.WinError(c.get_last_error())
             finally:
-                for h,state in zip(handles,old): os.set_handle_inheritable(h,state)
+                if start.attributes: delete(start.attributes)
+                for h in std_handles: self._close(h)
+                user.CloseDesktop(desktop)
         self.handle=info.process;self.pid=info.pid;self.tid=info.tid;self._close(info.thread)
         self.actual_desktop=None
         user=c.WinDLL('user32',use_last_error=True)
@@ -121,7 +148,7 @@ class PrivateProcess:
         query.argtypes=[w.HANDLE,c.c_int,c.c_void_p,w.DWORD,c.POINTER(w.DWORD)]
         name=c.create_unicode_buffer(256);needed=w.DWORD()
         observed_desktop=open_desktop(desktop_name,0,False,0x41)
-        ready=time.monotonic()+5
+        ready=time.monotonic()+15
         @callback
         def observe_window(hwnd,_):
             pid=w.DWORD();tid=window_pid(hwnd,c.byref(pid))

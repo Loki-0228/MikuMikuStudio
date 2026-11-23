@@ -32,6 +32,8 @@
 #include "mikumikustudio/plugin_scene.hpp"
 #include "mikumikustudio/runtime_log.hpp"
 #include "mikumikustudio/text_encoding.hpp"
+#include "mikumikustudio/d3d9_resource_pool.hpp"
+
 namespace mikumikustudio {float ModelOutlineDistance(MMDApp*,unsigned char*,const float[16]);}
 namespace mikumikustudio::native_mesh {
 struct LegacyAccessoryEffects {
@@ -741,9 +743,9 @@ void Upload(Proxy& p,const mesh_data::ObjectOutput& out,const mesh_data::Object&
             // CreateIndexBuffer. MMHack uses this documented host layout.
             if(p.ib){ComPtr<IUnknown> anchor;p.ib.As(&anchor);p.registrationAnchors.push_back(std::move(anchor));}
             p.vb.Reset();p.edge.Reset();p.ib.Reset();m.indexBuffer=nullptr;
-            Check(device->CreateVertexBuffer(vc*stride,0,0,D3DPOOL_MANAGED,&p.vb,nullptr),"Native mesh main VB");
-            Check(device->CreateVertexBuffer(vc*16,0,D3DFVF_XYZ|D3DFVF_DIFFUSE,D3DPOOL_MANAGED,&p.edge,nullptr),"Native mesh edge VB");
-            Check(device->CreateIndexBuffer(tc*12,0,D3DFMT_INDEX32,D3DPOOL_MANAGED,reinterpret_cast<IDirect3DIndexBuffer9**>(&m.indexBuffer),nullptr),"Native mesh model registration");
+            Check(device->CreateVertexBuffer(vc*stride,0,0,SceneResourcePool(device),&p.vb,nullptr),"Native mesh main VB");
+            Check(device->CreateVertexBuffer(vc*16,0,D3DFVF_XYZ|D3DFVF_DIFFUSE,SceneResourcePool(device),&p.edge,nullptr),"Native mesh edge VB");
+            Check(device->CreateIndexBuffer(tc*12,0,D3DFMT_INDEX32,SceneResourcePool(device),reinterpret_cast<IDirect3DIndexBuffer9**>(&m.indexBuffer),nullptr),"Native mesh model registration");
             p.ib.Attach(static_cast<IDirect3DIndexBuffer9*>(m.indexBuffer));p.vertexCapacity=vc;p.triangleCapacity=tc;
         }
         p.materials.resize(mesh.materialCount);for(uint32_t i=0;i<mesh.materialCount;++i){auto& b=p.materials[i];const auto& a=mesh.materials[i];
@@ -797,7 +799,7 @@ void Upload(Proxy& p,const mesh_data::ObjectOutput& out,const mesh_data::Object&
                     p.active=true;acs.materialCount=mesh.materialCount;
                     const auto hr = mesh_import::IsSupported(a.sourcePath)
                         ? mesh_import::LoadAccessoryAnchor(mesh.materialCount, device, &materials, &acs.mesh)
-                        : dx.loadMeshFromXW(a.sourcePath, 0x220, device, &adjacency, &materials, nullptr, &n, &acs.mesh);
+                        : dx.loadMeshFromXW(a.sourcePath, SceneMeshOptions(device, 0x220), device, &adjacency, &materials, nullptr, &n, &acs.mesh);
                     p.active=false;
                     if(adjacency)static_cast<IUnknown*>(adjacency)->Release();if(materials)static_cast<IUnknown*>(materials)->Release();Check(hr,"Native mesh accessory registration");
                     ComPtr<IUnknown> anchor;anchor.Attach(static_cast<IUnknown*>(acs.mesh));p.registrationAnchors.push_back(std::move(anchor));
@@ -805,7 +807,7 @@ void Upload(Proxy& p,const mesh_data::ObjectOutput& out,const mesh_data::Object&
             }
             using Create=HRESULT(WINAPI*)(DWORD,DWORD,DWORD,DWORD,IDirect3DDevice9*,void**);
             auto create=reinterpret_cast<Create>(GetProcAddress(dx.module,"D3DXCreateMeshFVF"));if(!create)throw std::runtime_error("D3DXCreateMeshFVF unavailable");
-            void* next=nullptr;Check(create(std::max(1u,mesh.triangleCount),std::max(3u,mesh.vertexCount),0x221,D3DFVF_XYZ|D3DFVF_NORMAL|D3DFVF_TEX1,device,&next),"Native mesh accessory mesh");
+            void* next=nullptr;Check(create(std::max(1u,mesh.triangleCount),std::max(3u,mesh.vertexCount),SceneMeshOptions(device, 0x221),D3DFVF_XYZ|D3DFVF_NORMAL|D3DFVF_TEX1,device,&next),"Native mesh accessory mesh");
             if(p.mesh)static_cast<IUnknown*>(p.mesh)->Release();p.mesh=next;p.vertexCapacity=mesh.vertexCount;p.triangleCapacity=mesh.triangleCount;}
         acs.mesh=p.registrationAnchors.back().Get();acs.materialCount=mesh.materialCount;acs.visible=out.hidden?0:a.visible;
         p.acsMaterials.resize(mesh.materialCount);p.acsPaths.resize(mesh.materialCount);p.acsTypes.resize(mesh.materialCount);

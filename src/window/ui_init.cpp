@@ -51,6 +51,8 @@
 #include "transform_edit_layout.hpp"
 #include "ui_controls.inc"
 
+#include "mikumikustudio/d3d9_resource_pool.hpp"
+
 namespace mikumikustudio {
 
 static int EvalPos(const ui::PosExpr& e, int sidebar) {
@@ -163,7 +165,7 @@ static bool LoadPngTexture(MMDApp* app, IDirect3DDevice9* device,
         return false;
     return SUCCEEDED(api.fromMemEx(
         device, bytes, size, static_cast<UINT>(-1), static_cast<UINT>(-1),
-        1, 0, D3DFMT_UNKNOWN, D3DPOOL_MANAGED,
+        1, LockableTextureUsage(device), D3DFMT_UNKNOWN, SceneResourcePool(device),
         static_cast<DWORD>(-1), static_cast<DWORD>(-1), 0,
         nullptr, nullptr, output));
 }
@@ -329,16 +331,16 @@ bool CreateUIControls(MMDApp* app, HWND hwnd) {
     IDirect3DDevice9* device = wrap->device;
     if (device != nullptr) {
         if (FAILED(device->CreateVertexBuffer(
-                0x6D60, D3DUSAGE_WRITEONLY, 0x144, D3DPOOL_MANAGED,
+                0x6D60, D3DUSAGE_WRITEONLY, 0x144, SceneResourcePool(device),
                 &s.OverlayVertices(),
                 nullptr)))
             return false;
         device->CreateVertexBuffer(6 * 28, D3DUSAGE_WRITEONLY, 0x144,
-                                   D3DPOOL_MANAGED,
+                                   SceneResourcePool(device),
                                    &s.LeftViewportVertices(),
                                    nullptr);
         device->CreateVertexBuffer(6 * 28, D3DUSAGE_WRITEONLY, 0x144,
-                                   D3DPOOL_MANAGED,
+                                   SceneResourcePool(device),
                                    &s.RightViewportVertices(),
                                    nullptr);
         // PMM picture/AVI background refreshes write one 6-vertex textured
@@ -346,16 +348,16 @@ bool CreateUIControls(MMDApp* app, HWND hwnd) {
         // released independently at shutdown), not aliases of the viewport
         // post-process quads.
         device->CreateVertexBuffer(0xA8, D3DUSAGE_WRITEONLY, 0x144,
-                                   D3DPOOL_MANAGED,
+                                   SceneResourcePool(device),
                                    &s.AviOverlayVertices(), nullptr);
         device->CreateVertexBuffer(0xA8, D3DUSAGE_WRITEONLY, 0x144,
-                                   D3DPOOL_MANAGED,
+                                   SceneResourcePool(device),
                                    &s.PictureOverlayVertices(), nullptr);
         device->CreateVertexBuffer(
-            0x445C0, D3DUSAGE_WRITEONLY, 0x144, D3DPOOL_MANAGED,
+            0x445C0, D3DUSAGE_WRITEONLY, 0x144, SceneResourcePool(device),
             &s.SpriteOverlayVertices(), nullptr);
         device->CreateVertexBuffer(
-            0x30D40, D3DUSAGE_WRITEONLY, 0x44, D3DPOOL_MANAGED,
+            0x30D40, D3DUSAGE_WRITEONLY, 0x44, SceneResourcePool(device),
             &wrap->lineVertexBuffer,
             nullptr);
 

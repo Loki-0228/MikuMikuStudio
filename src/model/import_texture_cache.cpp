@@ -14,6 +14,8 @@
 #include <string>
 #include <vector>
 
+#include "mikumikustudio/d3d9_resource_pool.hpp"
+
 namespace mikumikustudio::import_texture_cache {
 namespace {
 using plugins::resource_budget::Collector;
@@ -49,8 +51,8 @@ HRESULT LoadDefault(IDirect3DDevice9* device, const wchar_t* path, IDirect3DText
         if (!api.Load() || !api.fromFileExW) return HRESULT_FROM_WIN32(ERROR_MOD_NOT_FOUND);
         HRESULT result;
         try {
-            result = texture_prepare_cache::Create(api.fromFileExW, device, path, d3dxDefault, d3dxDefault, 1, usage,
-                D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, d3dxDefault, d3dxDefault, 0, &info, nullptr, &next);
+            result = texture_prepare_cache::Create(api.fromFileExW, device, path, d3dxDefault, d3dxDefault, 1, LockableTextureUsage(device, usage),
+                D3DFMT_A8R8G8B8, SceneResourcePool(device), d3dxDefault, d3dxDefault, 0, &info, nullptr, &next);
         } catch (...) { if (next) next->Release(); throw; }
         texture.reset(next); return result;
     };

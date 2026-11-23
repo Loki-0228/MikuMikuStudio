@@ -34,6 +34,10 @@
 #include "mikumikustudio/processor_settings.hpp"
 #include "mikumikustudio/runtime_log.hpp"
 #include "mikumikustudio/mme_render_startup.hpp"
+#include "mikumikustudio/isolated_test_desktop.hpp"
+#include "mikumikustudio/legacy_mme.hpp"
+
+#include "mikumikustudio/d3d9_resource_pool.hpp"
 
 namespace mikumikustudio {
 namespace {
@@ -117,6 +121,39 @@ inline void DumpCreateDeviceFailure(const D3DPRESENT_PARAMETERS&,
 inline void DumpEffectStatus(bool, int, int, int, int, D3DRenderer*) {}
 #endif
 
+// WDDM can reject a legacy windowed swap chain on a non-input desktop while
+// accepting an Ex device on the same hardware. Keep the real legacy factory
+// when an MME provider owns the device creation callbacks.
+bool TryIsolatedDevice(IDirect3D9*& factory, D3DRenderer& renderer, UINT adapter, HWND window,
+                       const D3DPRESENT_PARAMETERS& preferred, D3DPRESENT_PARAMETERS& pp) {
+    if (!isolated_test_desktop::active || LegacyMmeLoaded()) return false;
+    const auto module = GetModuleHandleW(L"d3d9.dll");
+    const auto create = module ? reinterpret_cast<decltype(&Direct3DCreate9Ex)>(
+        GetProcAddress(module, "Direct3DCreate9Ex")) : nullptr;
+    IDirect3D9Ex* ex = nullptr;
+    if (!create || FAILED(create(D3D_SDK_VERSION, &ex))) return false;
+    auto candidate = preferred;
+    const auto createDevice = [&] {
+        candidate.Flags = 0;
+        candidate.SwapEffect = D3DSWAPEFFECT_DISCARD;
+        return ex->CreateDevice(adapter, D3DDEVTYPE_HAL, window, D3DCREATE_HARDWARE_VERTEXPROCESSING,
+                                &candidate, &renderer.device);
+    };
+    auto result = createDevice();
+    if (FAILED(result)) {
+        candidate = pp;
+        result = createDevice();
+    }
+    runtime_log::Trace("TEST_UI isolated D3D9Ex CreateDevice=0x%08lx", static_cast<unsigned long>(result));
+    if (FAILED(result)) { ex->Release(); return false; }
+    factory->Release();
+    renderer.d3d9 = factory = ex;
+    isolatedExDevice.store(renderer.device, std::memory_order_relaxed);
+    renderer.presentParameters = pp = candidate;
+    renderer.backbufferFormat = candidate.BackBufferFormat;
+    renderer.multisampleAvailable = candidate.MultiSampleType != D3DMULTISAMPLE_NONE;
+    return true;
+}
 }  // namespace
 
 bool InitD3D(MMDApp* app, HWND hwnd, bool english, HMODULE hModule) {
@@ -133,6 +170,7 @@ bool InitD3D(MMDApp* app, HWND hwnd, bool english, HMODULE hModule) {
     EnumDisplayMonitors(nullptr, nullptr, EnumMonitorsMax,
                         reinterpret_cast<LPARAM>(r));
 
+    isolatedExDevice.store(nullptr, std::memory_order_relaxed);
     IDirect3D9* d3d = Direct3DCreate9(D3D_SDK_VERSION /*0x20*/);
     if (!d3d && plugins::MmeOn12Attempting()) {
         if (!plugins::FallBackMmeOn12(MMS_MME_ON12_FACTORY_FAILED)) return false;
@@ -246,6 +284,7 @@ bool InitD3D(MMDApp* app, HWND hwnd, bool english, HMODULE hModule) {
     }
     // mirror into the object (later code reads the embedded copy)
     r->presentParameters = pp;
+    const auto preferred = pp;
 
     // CreateDevice ladder: HAL/64 fmt22, HAL/64 fmt21, (soft flags) HAL/64,
     // HAL/32, REF/64, REF/32 - exactly the original retry sequence.
@@ -296,7 +335,7 @@ bool InitD3D(MMDApp* app, HWND hwnd, bool english, HMODULE hModule) {
                         hr = createDevice(D3DDEVTYPE_REF, 0x40);
                         if (FAILED(hr)) {
                             hr = createDevice(D3DDEVTYPE_REF, 0x20);
-                            if (FAILED(hr)) {
+                            if (FAILED(hr) && !TryIsolatedDevice(d3d, *r, adapterOrdinal, hwnd, preferred, pp)) {
                                 DumpCreateDeviceFailure(
                                     pp, attempts, attemptCount,
                                     r->presentParameters
@@ -381,7 +420,7 @@ bool InitD3D(MMDApp* app, HWND hwnd, bool english, HMODULE hModule) {
             HGLOBAL glob = LoadResource(hModule, res);
             void* data = LockResource(glob);
             d3dx->fromMemEx(device, data, size, UINT(-1), UINT(-1), 1, 0,
-                            D3DFMT_UNKNOWN, D3DPOOL_MANAGED, DWORD(-1),
+                            D3DFMT_UNKNOWN, SceneResourcePool(device), DWORD(-1),
                             DWORD(-1), 0, nullptr, nullptr,
                             &r->spriteTexture);
             IDirect3DSurface9** spriteSurf = &r->shadowSurface;

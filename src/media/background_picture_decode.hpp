@@ -7,6 +7,8 @@
 #include <cmath>
 #include <cstdint>
 
+#include "mikumikustudio/d3d9_resource_pool.hpp"
+
 namespace mikumikustudio::media::picture_detail {
 struct ImageInfo {
     UINT Width, Height, Depth, MipLevels;
@@ -33,7 +35,7 @@ bool DecodeAttempt(IDirect3DDevice9* device, const BackgroundPictureSourcePtr& s
     const bool fallback = mode == PictureDecodeMode::Fallback512;
     const UINT side = fallback ? 512 : 1024;
     result = decode(device, source->Data(), source->Size(), side, side,
-        fallback ? 1 : 0, 0, D3DFMT_UNKNOWN, D3DPOOL_MANAGED, UINT(-1), UINT(-1),
+        fallback ? 1 : 0, 0, D3DFMT_UNKNOWN, SceneResourcePool(device), UINT(-1), UINT(-1),
         0, &info, nullptr, &candidate);
     return current();
 }

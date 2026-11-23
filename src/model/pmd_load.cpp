@@ -61,6 +61,8 @@
 #include "mikumikustudio/effect_api.hpp"
 #include "project_model_path.hpp"
 
+#include "mikumikustudio/d3d9_resource_pool.hpp"
+
 namespace mikumikustudio {
 namespace {
 
@@ -278,7 +280,7 @@ static bool LoadModelFile(unsigned char* m, HWND hwnd, const wchar_t* path,
         // Main positions are read by transparent sorting; WRITEONLY would
         // conflict with its read-only lock. Outlines still use WRITEONLY.
         if (FAILED(dev->CreateVertexBuffer(32 * vertCount, 0, 274 /*FVF*/,
-                                          D3DPOOL_MANAGED,
+                                          SceneResourcePool(dev),
                                           &mdl::ResourceAs<IDirect3DVertexBuffer9>(
                                               mdl::Mdl(m)->vertexBuffer),
                                           nullptr))) {
@@ -289,7 +291,7 @@ static bool LoadModelFile(unsigned char* m, HWND hwnd, const wchar_t* path,
             return false;
         }
         if (FAILED(dev->CreateVertexBuffer(16 * vertCount, 8, 66 /*FVF*/,
-                                          D3DPOOL_MANAGED,
+                                          SceneResourcePool(dev),
                                           &mdl::ResourceAs<IDirect3DVertexBuffer9>(
                                               mdl::Mdl(m)->vertexBuffer2),
                                           nullptr))) {
@@ -358,7 +360,7 @@ static bool LoadModelFile(unsigned char* m, HWND hwnd, const wchar_t* path,
         if (idxBytes > 0xFFFFFFFFu ||
             FAILED(dev->CreateIndexBuffer(static_cast<UINT>(idxBytes / 2), 0,
                                           static_cast<D3DFORMAT>(101),
-                                          D3DPOOL_MANAGED,
+                                          SceneResourcePool(dev),
                                           &mdl::ResourceAs<IDirect3DIndexBuffer9>(
                                               mdl::Mdl(m)->indexBuffer),
                                           nullptr))) {

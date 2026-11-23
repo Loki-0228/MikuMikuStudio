@@ -25,6 +25,8 @@
 #include <stdexcept>
 #include <utility>
 
+#include "mikumikustudio/d3d9_resource_pool.hpp"
+
 namespace mikumikustudio {
 bool UpdateModelVertexBuffersCpu(MMDApp*, unsigned char*, const float[16]);
 }
@@ -434,8 +436,8 @@ struct StartupMesh {
                 v.weightPercent = 60; v.edgeDisabled = i & 1;
             }
         }
-        if (FAILED(device->CreateVertexBuffer(count * 32, 0, 0, D3DPOOL_MANAGED, &main, nullptr)) ||
-            FAILED(device->CreateVertexBuffer(count * sizeof(mdl::EdgeVertex), 0, 0, D3DPOOL_MANAGED, &edge, nullptr)))
+        if (FAILED(device->CreateVertexBuffer(count * 32, 0, 0, SceneResourcePool(device), &main, nullptr)) ||
+            FAILED(device->CreateVertexBuffer(count * sizeof(mdl::EdgeVertex), 0, 0, SceneResourcePool(device), &edge, nullptr)))
             throw std::runtime_error("startup skinning buffers unavailable");
         model->vertexBuffer = main.Get(); model->vertexBuffer2 = edge.Get();
         void* bytes = nullptr;

@@ -30,6 +30,8 @@
 #include "mikumikustudio/ported_funcs.hpp"
 #include "mikumikustudio/ui_translation.hpp"
 
+#include "mikumikustudio/d3d9_resource_pool.hpp"
+
 namespace mikumikustudio {
 namespace {
 
@@ -362,8 +364,8 @@ bool InitSceneFontTexture(MMDApp* app) {
         s.state.sceneFontTexture = nullptr;
     }
     IDirect3DTexture9* fontTex = nullptr;
-    if (FAILED(device->CreateTexture(512, 512, 1, 0, D3DFMT_A8R8G8B8 /*21*/,
-                                     D3DPOOL_MANAGED /*1*/, &fontTex, nullptr))) {
+    if (FAILED(device->CreateTexture(512, 512, 1, LockableTextureUsage(device), D3DFMT_A8R8G8B8 /*21*/,
+                                     SceneResourcePool(device), &fontTex, nullptr))) {
         sourceTex->Release();
         return false;
     }

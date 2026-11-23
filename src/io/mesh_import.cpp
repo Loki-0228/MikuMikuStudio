@@ -21,6 +21,8 @@
 #include <stdexcept>
 #include <type_traits>
 
+#include "mikumikustudio/d3d9_resource_pool.hpp"
+
 namespace mikumikustudio::mesh_import {
 namespace {
 namespace Abc = Alembic::Abc;
@@ -673,7 +675,7 @@ HRESULT LoadObj(const std::filesystem::path& input, IDirect3DDevice9* device,
     constexpr DWORD managed32BitMesh = 0x221;
     constexpr DWORD fvf = D3DFVF_XYZ | D3DFVF_NORMAL | D3DFVF_TEX1;
     auto hr = create(static_cast<DWORD>(attributes.size()), static_cast<DWORD>(vertexCount),
-                     managed32BitMesh, fvf, device, &rawMesh);
+                     SceneMeshOptions(device, managed32BitMesh), fvf, device, &rawMesh);
     Microsoft::WRL::ComPtr<IUnknown> owner;
     owner.Attach(static_cast<IUnknown*>(rawMesh));
     if (FAILED(hr)) return hr;

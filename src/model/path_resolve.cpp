@@ -53,6 +53,8 @@
 #include "mikumikustudio/import_texture_cache.hpp"
 #include "project_model_path.hpp"
 
+#include "mikumikustudio/d3d9_resource_pool.hpp"
+
 namespace mikumikustudio {
 namespace {
 
@@ -391,11 +393,11 @@ int LoadTextureShared(unsigned char* sub, wchar_t* path) {     // 0x407490
         return 0;
     const auto load = [&](DWORD usage) {
 #if MMD_ORIGINAL_PROFILE
-        return d3dx->fromFileExW(dev, path, kD3dxDefault, kD3dxDefault, 1, usage,
-            D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, kD3dxDefault, kD3dxDefault, 0, &info, nullptr, entryTex);
+        return d3dx->fromFileExW(dev, path, kD3dxDefault, kD3dxDefault, 1, LockableTextureUsage(dev, usage),
+            D3DFMT_A8R8G8B8, SceneResourcePool(dev), kD3dxDefault, kD3dxDefault, 0, &info, nullptr, entryTex);
 #else
         return texture_prepare_cache::Create(d3dx->fromFileExW, dev, path,
-            kD3dxDefault, kD3dxDefault, 1, usage, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED,
+            kD3dxDefault, kD3dxDefault, 1, LockableTextureUsage(dev, usage), D3DFMT_A8R8G8B8, SceneResourcePool(dev),
             kD3dxDefault, kD3dxDefault, 0, &info, nullptr, entryTex);
 #endif
     };

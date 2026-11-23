@@ -64,6 +64,8 @@
 #include "mikumikustudio/draw_order.hpp"
 #include "mikumikustudio/shadow_filter.hpp"
 
+#include "mikumikustudio/d3d9_resource_pool.hpp"
+
 namespace mikumikustudio {
 void RefreshRequest(int area);
 void PostLanguageSweep2(MMDApp* app);  // VA 0x0040D070, was declared here as
@@ -728,7 +730,7 @@ HRESULT mesh_import::LoadAccessoryAnchor(std::uint32_t materialCount, IDirect3DD
         // D3DX can duplicate the three vertices at each subset boundary.
         const DWORD options = materialCount > 65535 / 3 ? 0x221 : 0x220;
         const auto hr = dx.loadMeshFromXInMemory(source.data(), static_cast<DWORD>(source.size()),
-            options, device, nullptr, materials, nullptr, &loadedCount, mesh);
+            SceneMeshOptions(device, options), device, nullptr, materials, nullptr, &loadedCount, mesh);
         if (SUCCEEDED(hr) && loadedCount != materialCount) {
             ReleaseCom(std::exchange(*mesh, nullptr));
             if (materials) ReleaseCom(std::exchange(*materials, nullptr));
@@ -921,7 +923,7 @@ static bool LoadObjectWithMaterialCount(MMDApp* app, void* accessory, const wcha
     // MME associates the truncated object ID with the native address of
     // this output slot. Keep it in the accessory record, not on the stack.
     void*& mesh = record.mesh;
-    const auto loaded = api.loadMeshFromXW(meshPath, 544, sub->device, nullptr,
+    const auto loaded = api.loadMeshFromXW(meshPath, SceneMeshOptions(sub->device, 544), sub->device, nullptr,
             &materialBuffer.value, nullptr, &materialCount, &mesh);
     if (FAILED(loaded))
         return false;
@@ -1539,7 +1541,7 @@ Result Prepare(MMDApp& app, const wchar_t* path, import_texture_cache::Preparati
             if (!meshApi.load || !meshApi.normalize) return Result::NotReady;
             OwnedCom materialBuffer;
             DWORD materialCount = 0;
-            const HRESULT loaded = meshApi.load(meshPath.c_str(), 544, renderer->device, nullptr,
+            const HRESULT loaded = meshApi.load(meshPath.c_str(), SceneMeshOptions(renderer->device, 544), renderer->device, nullptr,
                 &materialBuffer.value, nullptr, &materialCount, &record.mesh);
             if (loaded == E_OUTOFMEMORY || loaded == D3DERR_OUTOFVIDEOMEMORY) return Result::Memory;
             if (loaded == D3DERR_DEVICELOST || loaded == D3DERR_DEVICENOTRESET) return Result::NotReady;

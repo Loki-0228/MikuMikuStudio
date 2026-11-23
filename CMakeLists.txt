@@ -375,6 +375,7 @@ add_library(mikumikustudio_core STATIC
     src/app/app_ctor.cpp
     src/app/app_defaults.cpp
     src/main/charset_conv.cpp
+    src/main/isolated_test_desktop.cpp
     src/main/text_encoding.cpp
     src/main/model_name_translation.cpp
     src/window/unicode_window.cpp

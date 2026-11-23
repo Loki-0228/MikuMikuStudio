@@ -1,6 +1,8 @@
 #pragma once
 #include <d3d9.h>
 
+#include "mikumikustudio/d3d9_resource_pool.hpp"
+
 namespace mikumikustudio::d3dx {
 // ID3DXBaseMesh ABI, from d3dx9mesh.h. Slots are architecture independent.
 // 7 = GetDeclaration (writes an ARRAY), 10 = GetDevice, 13/14 = VB/IB.
@@ -26,6 +28,6 @@ inline HRESULT MeshIndexBuffer(void* mesh, IDirect3DIndexBuffer9** buffer) {
 inline HRESULT CloneMeshFvf(void* mesh, DWORD options, DWORD fvf,
                             IDirect3DDevice9* device, void** clone) {
     return MeshMethod<HRESULT(WINAPI*)(void*, DWORD, DWORD, IDirect3DDevice9*, void**), 11>(mesh)(
-        mesh, options, fvf, device, clone);
+        mesh, SceneMeshOptions(device, options), fvf, device, clone);
 }
 }

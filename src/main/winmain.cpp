@@ -35,6 +35,7 @@
 #include "mikumikustudio/processor_settings.hpp"
 #include "mikumikustudio/physics_backend.hpp"
 #include "mikumikustudio/runtime_log.hpp"
+#include "mikumikustudio/isolated_test_desktop.hpp"
 #include "mikumikustudio/ui_metrics.hpp"
 #include "mikumikustudio/update_coordinator.hpp"
 #include "mikumikustudio/build_profile.hpp"
@@ -66,12 +67,8 @@ struct TestWindowMode {
 
     bool Select(const wchar_t* mode, int& show) {
         if (wcscmp(mode, L"isolated") == 0) {
-            BOOL receivesInput = TRUE;
-            if (!GetUserObjectInformationW(GetThreadDesktop(GetCurrentThreadId()), UOI_IO,
-                                           &receivesInput, sizeof(receivesInput), nullptr) || receivesInput)
-                return false;
             show = SW_SHOWMAXIMIZED;
-            return true;
+            return mikumikustudio::isolated_test_desktop::active;
         }
         if (wcscmp(mode, L"hidden") == 0) show = SW_HIDE;
         else if (wcscmp(mode, L"taskbar") == 0) show = SW_SHOWMINNOACTIVE;
@@ -88,17 +85,32 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
 
     int argc = 0;
     wchar_t** argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    if (!argv) return ERROR_NOT_ENOUGH_MEMORY;
     TestWindowMode testWindows;
     const wchar_t* testMode = nullptr;
+    const wchar_t* expectedDesktop = nullptr;
     for (int i = 1; argv && i < argc; ++i) {
+        constexpr size_t desktopPrefix = _countof(isolated_test_desktop::childOption) - 1;
+        if (!wcsncmp(argv[i], isolated_test_desktop::childOption, desktopPrefix)) {
+            if (expectedDesktop || !argv[i][desktopPrefix]) { LocalFree(argv); return ERROR_INVALID_PARAMETER; }
+            expectedDesktop = argv[i] + desktopPrefix;
+            continue;
+        }
         constexpr size_t prefixLength = _countof(testUiPrefix) - 1;
         if (wcsncmp(argv[i], testUiPrefix, prefixLength)) continue;
-        if (testMode || !testWindows.Select(argv[i] + prefixLength, nShowCmd)) {
+        if (testMode) {
             LocalFree(argv);
             return ERROR_INVALID_PARAMETER;
         }
         testMode = argv[i] + prefixLength;
     }
+    if (testMode && !wcscmp(testMode, L"isolated")) {
+        try {
+            const auto startup = isolated_test_desktop::Start(expectedDesktop, argc, argv);
+            if (!startup.runHere) { LocalFree(argv); return static_cast<int>(startup.exitCode); }
+        } catch (const std::bad_alloc&) { LocalFree(argv); return ERROR_NOT_ENOUGH_MEMORY; }
+    } else if (expectedDesktop) { LocalFree(argv); return ERROR_INVALID_PARAMETER; }
+    if (testMode && !testWindows.Select(testMode, nShowCmd)) { LocalFree(argv); return ERROR_INVALID_PARAMETER; }
     runtime_log::Initialize();
     if (testMode) runtime_log::Write("TEST_UI mode=%ls", testMode);
     // Read the backup directory before device/window startup can fail.
@@ -148,6 +160,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
     bool useCpu = false;
     for (int i = 1; argv && i < argc; ++i) {
         if (!wcsncmp(argv[i], testUiPrefix, _countof(testUiPrefix) - 1)) continue;
+        if (!wcsncmp(argv[i], isolated_test_desktop::childOption, _countof(isolated_test_desktop::childOption) - 1)) continue;
         if (wcscmp(argv[i], L"--dx9") == 0) forceDx9 = true;
         else if (wcscmp(argv[i], L"--dx12-cpu") == 0) useCpu = true;
         else if (wcscmp(argv[i], L"--bullet3") == 0) physics_backend::Select(physics_backend::Engine::Bullet3);

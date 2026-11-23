@@ -6,6 +6,7 @@
 #include "scene_object_history.hpp"
 #include "mikumikustudio/autosave.hpp"
 #include "mikumikustudio/bake_ui_lock.hpp"
+#include "mikumikustudio/d3d9_resource_pool.hpp"
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/model.hpp"
 #include "mikumikustudio/plugin_scene.hpp"
@@ -89,8 +90,15 @@ MmsResult Result(HRESULT hr) noexcept {
 bool Describe(IDirect3DVertexBuffer9* buffer, unsigned count, unsigned stride, DWORD fvf,
               bool readable, D3DVERTEXBUFFER_DESC& out) noexcept {
     if (!buffer || count > UINT_MAX / stride || FAILED(buffer->GetDesc(&out))) return false;
+    if (out.Pool != D3DPOOL_MANAGED) {
+        IDirect3DDevice9* device{};
+        if (FAILED(buffer->GetDevice(&device)) || !device) return false;
+        const bool expectedPool = out.Pool == SceneResourcePool(device);
+        device->Release();
+        if (!expectedPool) return false;
+    }
     return out.Type == D3DRTYPE_VERTEXBUFFER && out.Format == D3DFMT_VERTEXDATA &&
-        out.FVF == fvf && out.Size == count * stride && out.Pool == D3DPOOL_MANAGED &&
+        out.FVF == fvf && out.Size == count * stride &&
         (!readable || !(out.Usage & (D3DUSAGE_WRITEONLY | D3DUSAGE_DYNAMIC)));
 }
 // This is the already-rendered view rotation. ResolveFrameFocus is read-only;

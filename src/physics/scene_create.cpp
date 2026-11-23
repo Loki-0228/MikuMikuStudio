@@ -50,6 +50,8 @@
 
 #include "scene_gizmo_data.inc"
 
+#include "mikumikustudio/d3d9_resource_pool.hpp"
+
 namespace mikumikustudio {
 namespace {
 
@@ -59,7 +61,7 @@ bool PutVB(IDirect3DDevice9* dev, IDirect3DVertexBuffer9** slot,
     IDirect3DVertexBuffer9* vb = nullptr;
     if (FAILED(dev->CreateVertexBuffer(
             len, 0x8 /*D3DUSAGE_WRITEONLY*/, 0x42 /*XYZ|DIFFUSE*/,
-            D3DPOOL_MANAGED /*1*/, &vb, nullptr)))
+            SceneResourcePool(dev), &vb, nullptr)))
         return false;
     *slot = vb;
     void* p = nullptr;
@@ -75,7 +77,7 @@ bool PutIB(IDirect3DDevice9* dev, IDirect3DIndexBuffer9** slot,
            unsigned len, const void* data) {
     IDirect3DIndexBuffer9* ib = nullptr;
     if (FAILED(dev->CreateIndexBuffer(
-            len, 0, D3DFMT_INDEX16 /*101*/, D3DPOOL_MANAGED /*1*/, &ib,
+            len, 0, D3DFMT_INDEX16 /*101*/, SceneResourcePool(dev), &ib,
             nullptr)))
         return false;
     *slot = ib;

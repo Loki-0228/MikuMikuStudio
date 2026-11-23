@@ -68,6 +68,8 @@
 #include <climits>
 #include <iterator>
 
+#include "mikumikustudio/d3d9_resource_pool.hpp"
+
 namespace mikumikustudio {
 namespace vertex_capture {
 namespace {
@@ -1023,7 +1025,7 @@ bool RunCapture(IDirect3DDevice9* device, const CapturePlan& plan,
         positions.Out(), nullptr);
     if (FAILED(result)) {
         dynamicBuffer = false;
-        result = device->CreateVertexBuffer(bufferBytes, 0, 0, D3DPOOL_MANAGED,
+        result = device->CreateVertexBuffer(bufferBytes, 0, 0, SceneResourcePool(device),
                                             positions.Out(), nullptr);
         if (FAILED(result)) {
             error = "CreateVertexBuffer for the capture positions failed with " +

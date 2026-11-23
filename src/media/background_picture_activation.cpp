@@ -16,6 +16,8 @@
 #include <new>
 #include <utility>
 
+#include "mikumikustudio/d3d9_resource_pool.hpp"
+
 namespace mikumikustudio::media {
 namespace identity = plugins::background_identity;
 namespace {
@@ -92,7 +94,7 @@ struct PreparedPictureActivation::State {
         const bool fallback = mode == PictureDecodeMode::Fallback512;
         const UINT side = fallback ? 512 : 1024;
         if (FAILED(described) || description.Width > side || description.Height > side ||
-            !description.Width || !description.Height || description.Pool != D3DPOOL_MANAGED ||
+            !description.Width || !description.Height || description.Pool != SceneResourcePool(device) ||
             !levels || levels > (fallback ? 1u : 11u)) return PictureActivationResult::DecodeFailed;
         return PictureActivationResult::Ok;
     }

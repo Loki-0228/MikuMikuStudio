@@ -44,6 +44,8 @@
 #include "mikumikustudio/panel_controls.hpp"
 #include "../render/ground_geometry.hpp"
 
+#include "mikumikustudio/d3d9_resource_pool.hpp"
+
 namespace mikumikustudio {
 
 // Already-ported callees (real bodies; PostViewRefresh is declared in
@@ -157,7 +159,7 @@ bool MakeLineGeometry(MMDApp* app) {  // 0x40AF40
     }
     if (FAILED(device->CreateVertexBuffer(sizeof(kGroundGrid), 8 /*D3DUSAGE_WRITEONLY*/,
                                           0x42 /*XYZ|DIFFUSE*/,
-                                          D3DPOOL_MANAGED /*1*/,
+                                          SceneResourcePool(device),
                                           &lineVb, nullptr))) {
         MakeLineFailBox(&s, "(MakeLine)", "MakeLine");              // 0x40afca
         return false;
@@ -172,7 +174,7 @@ bool MakeLineGeometry(MMDApp* app) {  // 0x40AF40
     IDirect3DIndexBuffer9*& lineIb = s.GroundGridIndices();         // 772
     if (FAILED(device->CreateIndexBuffer(180, 0,
                                          D3DFMT_INDEX16 /*101*/,
-                                         D3DPOOL_MANAGED /*1*/,
+                                         SceneResourcePool(device),
                                          &lineIb, nullptr))) {      // 0x40b3b5
         MakeLineFailBox(&s, "(MakeLine2)", "MakeLine2");
         return false;
@@ -190,7 +192,7 @@ bool MakeLineGeometry(MMDApp* app) {  // 0x40AF40
     // 3. ground quad VB @app+651560 (unchecked, like the original) --------
     IDirect3DVertexBuffer9*& groundVb = s.GroundPlaneVertices();    // 651560
     device->CreateVertexBuffer(96, 8 /*WRITEONLY*/, 0x42,
-                               D3DPOOL_MANAGED, &groundVb, nullptr);
+                               SceneResourcePool(device), &groundVb, nullptr);
     GroundVertex* ground = nullptr;
     groundVb->Lock(0, 96, reinterpret_cast<void**>(&ground), 0);    // 0x40b4a2
     constexpr std::uint32_t kWhite = 0x00FFFFFFu;

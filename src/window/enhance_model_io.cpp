@@ -72,6 +72,8 @@
 #include <set>
 #endif
 
+#include "mikumikustudio/d3d9_resource_pool.hpp"
+
 namespace mikumikustudio {
 namespace {
 
@@ -1640,8 +1642,8 @@ void ReloadTextureCache(void* rendererArg) {
         }
         ImgInfo info = {};
         HRESULT hr = d3dx->fromFileExW(
-            device, name, kD3dxDefault, kD3dxDefault, 1, 1024,
-            D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, kD3dxDefault, kD3dxDefault, 0,
+            device, name, kD3dxDefault, kD3dxDefault, 1, LockableTextureUsage(device, 1024),
+            D3DFMT_A8R8G8B8, SceneResourcePool(device), kD3dxDefault, kD3dxDefault, 0,
             &info, nullptr, &texture);
         if (info.Width == 1 && info.Height == 1 && SUCCEEDED(hr)) {
             if (texture != nullptr) {
@@ -1649,14 +1651,14 @@ void ReloadTextureCache(void* rendererArg) {
                 texture = nullptr;
             }
             hr = d3dx->fromFileExW(
-                device, name, kD3dxDefault, kD3dxDefault, 1, 0,
-                D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, kD3dxDefault,
+                device, name, kD3dxDefault, kD3dxDefault, 1, LockableTextureUsage(device),
+                D3DFMT_A8R8G8B8, SceneResourcePool(device), kD3dxDefault,
                 kD3dxDefault, 0, &info, nullptr, &texture);
         }
         if (FAILED(hr) &&
             FAILED(d3dx->fromFileExW(
-                device, name, kD3dxDefault, kD3dxDefault, 1, 0,
-                D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, kD3dxDefault,
+                device, name, kD3dxDefault, kD3dxDefault, 1, LockableTextureUsage(device),
+                D3DFMT_A8R8G8B8, SceneResourcePool(device), kD3dxDefault,
                 kD3dxDefault, 0, &info, nullptr, &texture))) {
             texture = nullptr;
             rgb[0] = rgb[1] = rgb[2] = 0;

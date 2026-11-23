@@ -33,6 +33,8 @@
 #include "mikumikustudio/model.hpp"
 #include "../plugins/native_model_physics.hpp"
 
+#include "mikumikustudio/d3d9_resource_pool.hpp"
+
 namespace mikumikustudio {
 #if !MMD_ORIGINAL_PROFILE
 namespace plugins {
@@ -373,7 +375,7 @@ bool InitAxisMesh(MMDApp* app) {
     auto* device = sub->device;
     auto& api = d3dx::Get();
     if (!api.Load() || api.loadMeshFromXInMemory(
-            data, size, 544, device, nullptr, &materialBuffer, nullptr,
+            data, size, SceneMeshOptions(device, 544), device, nullptr, &materialBuffer, nullptr,
             &materialCount, &mesh) != D3D_OK) {
         MessageBoxA(nullptr, "failed load axis.x from memory!", "", MB_OK);
         return false;

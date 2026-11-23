@@ -86,6 +86,8 @@
 #include "mikumikustudio/pmx21.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
 
+#include "mikumikustudio/d3d9_resource_pool.hpp"
+
 namespace mikumikustudio {
 namespace {
 
@@ -582,7 +584,7 @@ bool LoadPMX(unsigned char* m, D3DRenderer* sub, std::uint8_t showInfo,
         // Transparent sorting reads main-vertex positions in every MME pass.
         // Keep this managed buffer readable; the outline buffer remains write-only.
         if (FAILED(dev->CreateVertexBuffer(s.stride * vertCount, 0, s.fvf,
-                                           D3DPOOL_MANAGED, &vb, nullptr))
+                                           SceneResourcePool(dev), &vb, nullptr))
             || vb == nullptr) {
             sprintf_s(text, 0x100, enData
                 ? "The performance of the graphics card doesn't suffice."
@@ -595,7 +597,7 @@ bool LoadPMX(unsigned char* m, D3DRenderer* sub, std::uint8_t showInfo,
         mdl::ResourceAs<IDirect3DVertexBuffer9>(mdl::Mdl(m)->vertexBuffer) = vb;
         IDirect3DVertexBuffer9* vb2 = nullptr;
         if (FAILED(dev->CreateVertexBuffer(16 * vertCount, 8, 66,
-                                           D3DPOOL_MANAGED, &vb2, nullptr))
+                                           SceneResourcePool(dev), &vb2, nullptr))
             || vb2 == nullptr) {
             sprintf_s(text, 0x100, enData
                 ? "The performance of the graphics card doesn't suffice."
@@ -794,7 +796,7 @@ bool LoadPMX(unsigned char* m, D3DRenderer* sub, std::uint8_t showInfo,
         if (FAILED(dev->CreateIndexBuffer(
                 (wideIdx ? 4 : 2) * faceCount, 0,
                 wideIdx ? D3DFMT_INDEX32 : D3DFMT_INDEX16,
-                D3DPOOL_MANAGED, &ib, nullptr))) {
+                SceneResourcePool(dev), &ib, nullptr))) {
             sprintf_s(text, 0x100, enData
                 ? "The performance of the graphics card doesn't suffice."
                 : "\x83\x74\x83\x40\x83\x43\x83\x8B\x82\xAA\x91\xAB\x82\xE8"

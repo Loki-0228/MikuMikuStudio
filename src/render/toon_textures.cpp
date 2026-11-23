@@ -44,6 +44,8 @@
 #include <string>
 #endif
 
+#include "mikumikustudio/d3d9_resource_pool.hpp"
+
 namespace mikumikustudio {
 namespace {
 
@@ -102,7 +104,7 @@ bool InitToonTextures(MMDApp* app) {
         return false;
     if (FAILED(d3dx->fromMemEx(device, data, size,
                                 static_cast<UINT>(-1), static_cast<UINT>(-1),
-                                1, 0, D3DFMT_UNKNOWN, D3DPOOL_MANAGED,
+                                1, 0, D3DFMT_UNKNOWN, SceneResourcePool(device),
                                 static_cast<DWORD>(-1), static_cast<DWORD>(-1),
                                 0, nullptr, nullptr, &tex0)))
         return false;
@@ -136,9 +138,9 @@ bool InitToonTextures(MMDApp* app) {
             return false;
         if (FAILED(d3dx->fromFileExA(device, path,
                                       static_cast<UINT>(-1),
-                                      static_cast<UINT>(-1), 1, 0,
+                                      static_cast<UINT>(-1), 1, LockableTextureUsage(device),
                                       D3DFMT_A8R8G8B8 /*21*/,
-                                      D3DPOOL_MANAGED /*1*/,
+                                      SceneResourcePool(device),
                                       static_cast<DWORD>(-1),
                                       static_cast<DWORD>(-1), 0,
                                       &info, nullptr, slot))) {
@@ -148,8 +150,8 @@ bool InitToonTextures(MMDApp* app) {
             HGLOBAL g = LoadResource(static_cast<HMODULE>(s.HInstance()), r);
             void* d = LockResource(g);
             d3dx->fromMemEx(device, d, sz, static_cast<UINT>(-1),
-                             static_cast<UINT>(-1), 1, 0, D3DFMT_UNKNOWN,
-                             D3DPOOL_MANAGED, static_cast<DWORD>(-1),
+                             static_cast<UINT>(-1), 1, LockableTextureUsage(device), D3DFMT_UNKNOWN,
+                             SceneResourcePool(device), static_cast<DWORD>(-1),
                              static_cast<DWORD>(-1), 0, nullptr, nullptr,
                              slot);
         } else {
@@ -232,8 +234,8 @@ MmsResult PrepareSharedToon(MMDApp& app, PreparedSharedToon& out) noexcept {
             // may have installed a different memory hook before fallback.
             if (!api.Load() || !api.fromMemEx) return MMS_E_NOT_READY;
             IDirect3DTexture9* raw = nullptr; HRESULT result;
-            try { result = api.fromMemEx(device, data, bytes, UINT(-1), UINT(-1), 1, 0, D3DFMT_UNKNOWN,
-                D3DPOOL_MANAGED, DWORD(-1), DWORD(-1), 0, nullptr, nullptr, &raw); }
+            try { result = api.fromMemEx(device, data, bytes, UINT(-1), UINT(-1), 1, LockableTextureUsage(device), D3DFMT_UNKNOWN,
+                SceneResourcePool(device), DWORD(-1), DWORD(-1), 0, nullptr, nullptr, &raw); }
             catch (...) { if (raw) raw->Release(); throw; }
             Texture next(raw); if (FAILED(result)) return ToonLoadError(result);
             if (!next) return MMS_E_NOT_READY; texture = std::move(next); return MMS_OK;
@@ -244,10 +246,10 @@ MmsResult PrepareSharedToon(MMDApp& app, PreparedSharedToon& out) noexcept {
             IDirect3DTexture9* raw = nullptr; D3dxImageInfo info{}; HRESULT result;
             if (!api.Load() || (path.exact ? !api.fromFileExA : !api.fromFileExW)) return MMS_E_NOT_READY;
             try {
-                result = path.exact ? api.fromFileExA(device, path.ansi.c_str(), UINT(-1), UINT(-1), 1, 0,
-                    D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, DWORD(-1), DWORD(-1), 0, &info, nullptr, &raw) :
-                    api.fromFileExW(device, path.wide.c_str(), UINT(-1), UINT(-1), 1, 0,
-                        D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, DWORD(-1), DWORD(-1), 0, &info, nullptr, &raw);
+                result = path.exact ? api.fromFileExA(device, path.ansi.c_str(), UINT(-1), UINT(-1), 1, LockableTextureUsage(device),
+                    D3DFMT_A8R8G8B8, SceneResourcePool(device), DWORD(-1), DWORD(-1), 0, &info, nullptr, &raw) :
+                    api.fromFileExW(device, path.wide.c_str(), UINT(-1), UINT(-1), 1, LockableTextureUsage(device),
+                        D3DFMT_A8R8G8B8, SceneResourcePool(device), DWORD(-1), DWORD(-1), 0, &info, nullptr, &raw);
             }
             catch (...) { if (raw) raw->Release(); throw; }
             Texture texture(raw);

@@ -77,6 +77,67 @@ static void Log(Plugin* p, const char* s) {
         if (file != INVALID_HANDLE_VALUE) { DWORD written; WriteFile(file, s, DWORD(std::strlen(s)), &written, nullptr); WriteFile(file, "\n", 1, &written, nullptr); CloseHandle(file); }
     }
 }
+struct IsolatedDialogProbe {
+    DWORD mainThread, workerThread{};
+    wchar_t desktop[256]{};
+    HWND window{};
+    bool enumerated{};
+    ULONGLONG deadline{};
+};
+static INT_PTR CALLBACK ProbeDialog(HWND hwnd, UINT msg, WPARAM, LPARAM param) {
+    if (msg == WM_INITDIALOG) {
+        SetWindowLongPtrW(hwnd, DWLP_USER, param);
+        auto& probe = *reinterpret_cast<IsolatedDialogProbe*>(param);
+        probe.window = hwnd;
+        probe.deadline = GetTickCount64() + 5000;
+        if (!SetTimer(hwnd, 1, 25, nullptr)) EndDialog(hwnd, IDCANCEL);
+        return TRUE;
+    }
+    if (msg != WM_TIMER) return FALSE;
+    auto& probe = *reinterpret_cast<IsolatedDialogProbe*>(GetWindowLongPtrW(hwnd, DWLP_USER));
+    if (!IsWindowVisible(hwnd)) {
+        if (GetTickCount64() >= probe.deadline) EndDialog(hwnd, IDCANCEL);
+        return TRUE;
+    }
+    EnumDesktopWindows(GetThreadDesktop(probe.workerThread), [](HWND item, LPARAM value) -> BOOL {
+        auto& p = *reinterpret_cast<IsolatedDialogProbe*>(value);
+        DWORD pid{};
+        if (p.window == item && GetWindowThreadProcessId(item, &pid) == p.workerThread &&
+            pid == GetCurrentProcessId()) p.enumerated = true;
+        return TRUE;
+    }, reinterpret_cast<LPARAM>(&probe));
+    EndDialog(hwnd, IDOK);
+    return TRUE;
+}
+static bool RunIsolatedDialogProbe(Plugin* p) {
+    IsolatedDialogProbe probe{GetCurrentThreadId()};
+    const auto mainDesktop = GetThreadDesktop(probe.mainThread);
+    BOOL input = TRUE;
+    if (!GetUserObjectInformationW(mainDesktop, UOI_IO, &input, sizeof(input), nullptr) || input ||
+        !GetUserObjectInformationW(mainDesktop, UOI_NAME, probe.desktop, sizeof(probe.desktop), nullptr)) return false;
+    std::thread worker([&] {
+        probe.workerThread = GetCurrentThreadId();
+        const auto desktop = GetThreadDesktop(probe.workerThread);
+        wchar_t name[256]{};
+        BOOL receivesInput = TRUE;
+        if (!GetUserObjectInformationW(desktop, UOI_IO, &receivesInput, sizeof(receivesInput), nullptr) || receivesInput ||
+            !GetUserObjectInformationW(desktop, UOI_NAME, name, sizeof(name), nullptr) ||
+            wcscmp(name, probe.desktop)) return;
+        struct alignas(DWORD) { DLGTEMPLATE dlg; WORD menu, windowClass, title; } layout{};
+        layout.dlg.style = WS_POPUP | WS_CAPTION | DS_MODALFRAME;
+        layout.dlg.cx = 80;
+        layout.dlg.cy = 30;
+        DialogBoxIndirectParamW(GetModuleHandleW(nullptr), &layout.dlg, nullptr, ProbeDialog,
+                                reinterpret_cast<LPARAM>(&probe));
+    });
+    worker.join();
+    if (!probe.enumerated || probe.workerThread == probe.mainThread) return false;
+    char entry[512]{};
+    std::snprintf(entry, sizeof(entry), "ISOLATED_DIALOG\t%lu\t%lu\t%lu\t%ls",
+                  GetCurrentProcessId(), probe.mainThread, probe.workerThread, probe.desktop);
+    Log(p, entry);
+    return true;
+}
 struct Task { Plugin* plugin; MmsHandle handle = 0; bool orphan = false; };
 struct PanelView { Plugin* plugin; HWND window; };
 static constexpr int kPanelInputId = 0x7101;
@@ -385,6 +446,8 @@ static MmsResult MMS_CALL Create(const MmsHostV1* host, const MmsCreateInfoV1* i
 }
 static MmsResult MMS_CALL Start(void* context) {
     auto* p = static_cast<Plugin*>(context); MmsCommandDescV1 command{}; command.info.h = H<MmsCommandDescV1>();
+    if (p->id == "org.example.sync-storage-a" && GetEnvironmentVariableW(L"MMS_TEST_ISOLATED_DIALOG", nullptr, 0)
+        && !RunIsolatedDialogProbe(p)) return MMS_E_FAILED;
     const auto id = p->id + ".command"; command.info.id = {id.data(), id.size()}; command.info.ownerPlugin = {p->id.data(), p->id.size()}; command.info.label = S("Lifecycle test");
     command.context = p; command.getState = State; command.invoke = Invoke;
     auto r = p->ui.registerCommand(p->ui.context, &command, &p->command); if (r) return r;
