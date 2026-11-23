@@ -23,6 +23,19 @@ void RunProjectSync(MMDApp* app) {
     autosave::Initialize(app);
     Check(autosave::BackupNow(app,true) == autosave::Result::Saved, "synchronous crash recovery save path");
     autosave::Shutdown();
+    const auto staged = root / L"staged.pmm";
+    const auto held = root / L"held.pmm";
+    const auto generation = app->SceneGeneration();
+    ProjectSave oldScene(app, held.c_str(), MMS_PROJECT_SAVE_AS);
+    fs::copy_file(target, staged);
+    Check(oldScene.PublishDisk(staged.c_str(), held.c_str(), false), "publish frozen records before replacement");
+    Check(LoadSceneFile(copy.c_str()) && generation != app->SceneGeneration(), "load distinct saved plugin records");
+    Check(!oldScene.Complete(held.c_str(), false), "old completion cannot replace the reopened baseline");
+    oldScene.FinishSerializers(true);
+    const auto direct = root / L"direct.pmm";
+    fs::copy_file(copy, staged, fs::copy_options::overwrite_existing);
+    ProjectSave current(app, direct.c_str(), MMS_PROJECT_SAVE_AS);
+    Check(current.Publish(staged.c_str(), direct.c_str(), false), "synchronous publication and receipt");
     Check(!IsWindowVisible(app->MainWindow()), "sync save host remained hidden");
 }
 unsigned FindCommand(HMENU menu){

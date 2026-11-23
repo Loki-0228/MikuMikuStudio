@@ -1746,6 +1746,7 @@ bool ProjectSave::Complete(const wchar_t* destination, bool copy) noexcept {
     if (runtimeBinding != impl_->binding || owner != impl_->runtimeOwner || manager.get() != impl_->capturedManager ||
         (manager && (owner != impl_->app || closing || manager->InCallback() || manager->Storage().Prepared()))) return false;
     if (!copy) {
+        if (impl_->app->SceneGeneration() != impl_->sceneGeneration) return false;
         // Saved is a last-saved byte baseline, not prepareLoad/commitLoad.
         // Newer live edits and the common journal remain untouched.
         if (manager) manager->Storage().Saved(impl_->storeRecords);
@@ -1756,8 +1757,8 @@ bool ProjectSave::Complete(const wchar_t* destination, bool copy) noexcept {
 }
 bool ProjectSave::Publish(const wchar_t* staged, const wchar_t* destination, bool copy) {
     if (GetCurrentThreadId() != impl_->thread || !PublishDisk(staged, destination, copy)) return false;
-    FinishSerializers(true);
     Complete(destination, copy);
+    FinishSerializers(true);
     return true;
 }
 bool PrepareProjectLoad(MMDApp* app, const wchar_t* path) {

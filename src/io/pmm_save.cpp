@@ -1595,6 +1595,16 @@ enum class SaveCompletion { Saved, EffectsSkipped, EffectsPending, NewerEdits, B
 
 static SaveCompletion CompleteSave(MMDApp* s, SceneSnapshot& snapshot) {
     const wchar_t* target = snapshot.target.c_str();
+#if !MMD_ORIGINAL_PROFILE
+    bool pluginCompletionAccepted = true;
+    if (!snapshot.backup && snapshot.plugins) {
+        if (s->SceneGeneration() == snapshot.generation)
+            pluginCompletionAccepted = snapshot.plugins->Complete(target, false);
+        // A receipt describes the disk transaction even if a replacement
+        // project now owns readSaved. Publish the eligible baseline first.
+        snapshot.plugins->FinishSerializers(true);
+    }
+#endif
     // A snapshot may outlive its scene. Never change the replacement scene's
     // filename, dirty flag, settings, or effect assignments on its completion.
     if (s->SceneGeneration() != snapshot.generation) return SaveCompletion::Saved;
@@ -1611,8 +1621,6 @@ static SaveCompletion CompleteSave(MMDApp* s, SceneSnapshot& snapshot) {
         }
         return SaveCompletion::Saved;
     }
-    const bool pluginCompletionAccepted = !snapshot.plugins || snapshot.plugins->Complete(target, false);
-    if (s->SceneGeneration() != snapshot.generation) return SaveCompletion::Saved;
     const bool effectPathAdopted = pluginCompletionAccepted &&
         (!snapshot.plugins || snapshot.plugins->AdoptEffectProjectPath(target));
     if (frozen && !effectPathAdopted) {
@@ -1714,7 +1722,7 @@ static bool SaveSynchronously(MMDApp* app, const wchar_t* target, uint32_t kind,
         if (!WriteSnapshot(snapshot)) { if (!backup) SaveFailure(app); return false; }
         const bool frozen = snapshot.plugins && snapshot.plugins->HasCapturedEffects();
         if (effectsPublished) *effectsPublished = frozen;
-        if (!backupCompletion && snapshot.plugins) snapshot.plugins->FinishSerializers(true);
+        if (backup && !backupCompletion && snapshot.plugins) snapshot.plugins->FinishSerializers(true);
         // Copy callers own rotation and any legacy effect notification.
         // Frozen effects need a provider receipt after the disk commit.
         const auto completion = !backup || frozen ?
@@ -1775,7 +1783,7 @@ void Finish(MMDApp* app) {
     if (success || backup) editScope.end = SaveEditScope::End::ReplayClose;
     auto completion = SaveCompletion::Saved;
     try {
-        if (finished->snapshot.plugins) finished->snapshot.plugins->FinishSerializers(success);
+        if ((!success || backup) && finished->snapshot.plugins) finished->snapshot.plugins->FinishSerializers(success);
         if (success) completion = CompleteSave(app, finished->snapshot);
         if (currentScene() && completion == SaveCompletion::Saved) SetStatus(app, outcome);
         if (finished->options.completed) finished->options.completed(success);

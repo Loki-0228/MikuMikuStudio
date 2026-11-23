@@ -39,7 +39,18 @@ def events(log, event):
     return [line.split('\t')[1:] for line in lines if line.startswith(event + '\t')]
 
 
-def receipt(ui, log, kind, count=2, result=0, after=0, timeout=25):
+def verify_baseline(log, request, identities, saved_request):
+    rows = [r for r in events(log, 'BASELINE') if int(r[1]) == request]
+    assert len(rows) == len(identities) and {r[0] for r in rows} == set(identities), rows
+    generations = {int(r[2]) for r in rows}
+    assert len(generations) == 1 and min(generations) > 0
+    for identity, _, _, status, value in rows:
+        expected = saved_request * 10 + IDS.index(identity) + 1
+        assert int(status) == 0 and int(value) == expected, (request, identity, status, value, expected)
+    return generations.pop()
+
+
+def receipt(ui, log, kind, count=2, result=0, after=0, timeout=25, saved_request=None):
     def received():
         rows = [r for r in events(log, 'FINISH') if len(r) == 6 and int(r[2]) == kind
                 and int(r[-1]) == result and int(r[1]) > after]
@@ -50,6 +61,7 @@ def receipt(ui, log, kind, count=2, result=0, after=0, timeout=25):
     request, _, path, thread = rows[0][1:5]
     assert all(r[1:5] == rows[0][1:5] for r in rows) and int(thread) == ui.proc.tid
     assert all(r[:-1] in events(log, 'CAPTURE') for r in rows)
+    verify_baseline(log, int(request), IDS[:count], int(request) if saved_request is None else saved_request)
     return int(request), Path(path)
 
 
@@ -106,16 +118,23 @@ def run(args):
         for row in events(log, 'FINISH'):
             assert row[:-1] in captures
             groups.setdefault(int(row[1]), []).append(row)
-        expected = [(2, 0, IDS), (4, 0, IDS), (4, -11, IDS), (4, -11, IDS[:1]), (6, 0, IDS)]
+        expected = [(2, 0, IDS), (4, 0, IDS), (4, -11, IDS), (4, -11, IDS[:1]), (6, 0, IDS),
+                    (2, 0, IDS), (2, 0, IDS)]
         assert len(groups) == len(expected) and sum(map(len, groups.values())) == len(captures)
-        for (request, rows), (kind, result, identities) in zip(sorted(groups.items()), expected):
+        first, copied, _, _, _, held, direct = sorted(groups)
+        baselines = [first, first, first, first, first, copied, direct]
+        generations = {}
+        for (request, rows), (kind, result, identities), baseline in zip(sorted(groups.items()), expected, baselines):
             assert sorted(r[0] for r in rows) == sorted(identities)
             assert all(r[1:] == rows[0][1:] for r in rows)
             assert (int(rows[0][2]), int(rows[0][-1])) == (kind, result)
+            generations[request] = verify_baseline(log, request, identities, baseline)
             if result == 0:
                 verify_disk(Path(rows[0][3]), request)
+        assert generations[held] == generations[first] and generations[direct] != generations[held]
         report = dict(hostSha256=hashlib.sha256(exe.read_bytes()).hexdigest(), hiddenHost=True,
-                      passed=['save-as', 'copy', 'existing-destination-refusal', 'second-provider-refusal', 'crash-backup-path'])
+                      passed=['save-as', 'copy', 'existing-destination-refusal', 'second-provider-refusal',
+                              'crash-backup-path', 'receipt-after-reopen', 'synchronous-publication', 'readSaved-in-finished'])
         (root / 'verification.json').write_text(json.dumps(report, indent=2), encoding='utf-8')
         print(json.dumps(report, indent=2))
         return
@@ -140,14 +159,23 @@ def run(args):
             cmd = [str(exe), '--test-ui=' + mode, '--dx9']
             if not local:
                 cmd.append('--test-desktop=' + desktop)
+            if label == 'isolated':
                 env['MMS_TEST_ISOLATED_DIALOG'] = '1'
             if open_target:
                 cmd.append(str(target))
             with gui_test_host(cmd, root, desktop, env, root / (label + '.log')) as child:
                 ui = DeleteEditor(child)
                 main = main_window(ui, target.name if open_target else '')
-                ui.wait(lambda: trace.exists() and 'EVENT_UI_REGISTRY' in trace.read_text(encoding='utf-8', errors='replace'),
-                        'window placement completed')
+                # A plugin's modal loop can dispatch registry events before the
+                # remaining providers start and the host places its main window.
+                def ready():
+                    if not trace.exists():
+                        return False
+                    startup = trace.read_text(encoding='utf-8', errors='replace')
+                    return (all(identity + ': started' in startup for identity in (*IDS, OLD))
+                            and 'EVENT_UI_REGISTRY' in startup
+                            and bool(ui.api.IsWindowVisible(main)) == (mode != 'hidden'))
+                ui.wait(ready, 'plugins started and host window placed')
                 if label == 'isolated':
                     assert child.actual_desktop == desktop and ui.api.IsWindowVisible(main)
                     [(pid, main_thread, worker, location)] = events(log, 'ISOLATED_DIALOG')
@@ -175,7 +203,7 @@ def run(args):
                     assert actual == target
                     side = verify_disk(actual, in_place)
                     previous = target.read_bytes(), side.read_bytes()
-                    backup, actual = receipt(ui, log, 5, after=in_place, timeout=95)
+                    backup, actual = receipt(ui, log, 5, after=in_place, timeout=95, saved_request=in_place)
                     assert actual.parent == root / 'backup'
                     verify_disk(actual, backup)
                     assert (target.read_bytes(), side.read_bytes()) == previous
@@ -192,7 +220,7 @@ def run(args):
                     previous = target.read_bytes(), side.read_bytes()
                     marker.touch()
                     ui.post(main, 0x111, 207)
-                    rejected, _ = receipt(ui, log, 1, count=1, result=-11, after=in_place)
+                    rejected, _ = receipt(ui, log, 1, count=1, result=-11, after=in_place, saved_request=in_place)
                     assert (target.read_bytes(), side.read_bytes()) == previous
                     marker.unlink()
                     ui.api.GetWindow.argtypes = [w.HWND, w.UINT]
@@ -207,7 +235,7 @@ def run(args):
                                      'save failure acknowledgement')
                     ui.post(button, 0xf5)
                     ui.wait(lambda: not ui.api.IsWindow(dialog), 'failed save dialog closed')
-                    backup, actual = receipt(ui, log, 5, after=rejected, timeout=95)
+                    backup, actual = receipt(ui, log, 5, after=rejected, timeout=95, saved_request=in_place)
                     assert actual.parent == root / 'backup'
                     verify_disk(actual, backup)
                     assert (target.read_bytes(), side.read_bytes()) == previous

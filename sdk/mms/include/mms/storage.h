@@ -38,7 +38,10 @@ typedef struct MmsProjectSaveRequestV1 {
    still used for history. Both borrow bytes with the same releaseBytes ABI.
    finished runs on the UI thread for a successful capture while its original
    registration is live. MMS_OK confirms publication; MMS_E_FAILED means this
-   save was not confirmed. Process exit or retirement can prevent delivery. */
+   save was not confirmed. Inside finished, readSaved reflects the active
+   project's last adopted records, including this manual save when adopted.
+   Copies and backups preserve that baseline. A late receipt retains its
+   capture-time sceneGeneration. Exit or retirement can prevent delivery. */
 typedef struct MmsSerializerV1_1 {
     MmsSerializerV1 base;
     MmsResult (MMS_CALL *captureProject)(void*, const MmsProjectSaveRequestV1*, MmsBytes*, uint32_t*, MmsHandle*);

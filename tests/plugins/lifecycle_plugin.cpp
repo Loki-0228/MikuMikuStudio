@@ -130,6 +130,12 @@ static bool RunIsolatedDialogProbe(Plugin* p) {
         DialogBoxIndirectParamW(GetModuleHandleW(nullptr), &layout.dlg, nullptr, ProbeDialog,
                                 reinterpret_cast<LPARAM>(&probe));
     });
+    // USER32 may synchronously message this thread while creating a dialog.
+    // Service those sends without dispatching queued host commands during start.
+    const HANDLE workerHandle = worker.native_handle();
+    MSG message{};
+    while (MsgWaitForMultipleObjects(1, &workerHandle, FALSE, INFINITE, QS_SENDMESSAGE) == WAIT_OBJECT_0 + 1)
+        PeekMessageW(&message, nullptr, 0, 0, PM_NOREMOVE | PM_QS_SENDMESSAGE);
     worker.join();
     if (!probe.enumerated || probe.workerThread == probe.mainThread) return false;
     char entry[512]{};
@@ -347,6 +353,7 @@ static MmsResult RegisterSerializer(Plugin* p){
         if (query(2,sizeof(api)) != MMS_E_VERSION || query(1,sizeof(api.base)) != MMS_E_ARGUMENT ||
             query(1,sizeof(api)) != MMS_OK || api.base.h.minor != 1 ||
             api.base.h.size != sizeof(api) || api.maxSerializerMinor < 1) return MMS_E_VERSION;
+        p->storage = api.base;
         MmsSerializerV1_1 ext{s};
         ext.base.h = {sizeof(ext),1,1};
         ext.captureProject = [](void* ctx,const MmsProjectSaveRequestV1* req,MmsBytes* bytes,uint32_t* schema,MmsHandle* lease)->MmsResult {
@@ -366,6 +373,20 @@ static MmsResult RegisterSerializer(Plugin* p){
         };
         ext.finished = [](void* ctx,const MmsProjectSaveRequestV1* req,MmsResult result) {
             auto* p = static_cast<Plugin*>(ctx);
+            MmsBytes bytes{};
+            uint32_t schema{};
+            MmsHandle lease{};
+            int lastSaved = 0;
+            auto status = p->storage.readSaved(p->storage.context, &bytes, &schema, &lease);
+            if (status == MMS_OK) {
+                if (bytes.bytes == sizeof(lastSaved) && schema == 1 && bytes.data)
+                    std::memcpy(&lastSaved, bytes.data, sizeof(lastSaved));
+                else status = MMS_E_ARGUMENT;
+                p->storage.releaseSaved(p->storage.context, lease);
+            }
+            const auto baseline = "BASELINE\t" + p->id + "\t" + std::to_string(req->requestId) + "\t" +
+                std::to_string(req->sceneGeneration) + "\t" + std::to_string(status) + "\t" + std::to_string(lastSaved);
+            Log(p, baseline.c_str());
             const auto line = "FINISH\t" + p->id + "\t" + std::to_string(req->requestId) + "\t" +
                 std::to_string(req->kind) + "\t" + std::filesystem::path(req->projectPath).u8string() + "\t" +
                 std::to_string(GetCurrentThreadId()) + "\t" + std::to_string(result);

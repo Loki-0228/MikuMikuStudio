@@ -12,6 +12,8 @@
 
 直接运行 `MikuMikuStudio.exe --test-ui=isolated` 即可。启动进程创建独立桌面，等待实际 MMS 子进程并传回退出码。终止启动进程时，Windows 作业对象会回收其子进程。已有独立桌面的自动化运行器可通过 `tests/private_ui_desktop.py` 取得实际窗口的进程 ID、主线程 ID 和桌面名，并传入 `--test-desktop=<桌面名>` 核对归属。宿主在创建界面前同时核对主线程和新线程；桌面不符时返回 87。测试始终通过指定桌面上的窗口句柄发送消息。
 
+自建桌面的运行器通过 `GetUserObjectInformationW(UOI_IO)` 确认桌面未接收输入后，启动隔离宿主时应省略 `STARTF_USESHOWWINDOW`。传入 `SW_HIDE` 会使先于主窗口创建的插件对话框也被隐藏。
+
 `tests/plugins/run_project_sync_probe.py` 默认在独立桌面验证插件同步保存。指定 `--background-project <工程.pmm>` 后，运行器在当前桌面用工程副本执行无模态测试，全程隐藏主窗口。允许显示任务栏按钮的机器可为本次运行额外指定 `--local-window taskbar`。测试记录包含实际桌面和运行模式。使用 `--host-checks` 时需传入隐藏测试宿主 `sidebar_resize_tests.exe`，可验证复制、捕获失败和崩溃备份入口。
 
 `tests/plugins/run_isolated_ui_probe.py` 验证从当前输入桌面直接启动、插件新线程的模态窗口、子进程退出码、取消回收和桌面名不匹配。可用 `--exe <Release/MikuMikuStudio.exe> --data <Release/data> --plugin <lifecycle 测试 DLL> --output <新目录>` 运行。

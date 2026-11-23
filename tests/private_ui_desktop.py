@@ -50,7 +50,7 @@ def private_desktop():
 
 @contextmanager
 def gui_test_host(command, directory, desktop_name, env, log):
-    """Start hidden, verify the child's GUI thread and clean up this PID."""
+    """Start on the requested desktop, verify the GUI thread and clean up this PID."""
     with Path(log).open('wb') as output:
         child = PrivateProcess(command, directory, desktop_name, output, output, env=env)
         try:
@@ -91,6 +91,7 @@ class PrivateProcess:
         user = c.WinDLL('user32', use_last_error=True)
         user.OpenDesktopW.restype = w.HANDLE
         user.OpenDesktopW.argtypes = [w.LPCWSTR, w.DWORD, w.BOOL, w.DWORD]
+        user.GetUserObjectInformationW.argtypes = [w.HANDLE, c.c_int, c.c_void_p, w.DWORD, c.c_void_p]
         user.CloseDesktop.argtypes = [w.HANDLE]
         start = ExtendedStartup()
         start.startup.cb = c.sizeof(start)
@@ -106,6 +107,16 @@ class PrivateProcess:
                 raise c.WinError(c.get_last_error())
             std_handles = []
             try:
+                if '--test-ui=isolated' in command:
+                    receives_input = w.BOOL(True)
+                    if not user.GetUserObjectInformationW(desktop, 6, c.byref(receives_input),
+                                                          c.sizeof(receives_input), None):
+                        raise c.WinError(c.get_last_error())
+                    if receives_input.value or desktop_name.lower() in ('default', 'winlogon', 'screen-saver'):
+                        raise ValueError('An isolated GUI test requires a non-input desktop')
+                    # STARTF_USESHOWWINDOW + SW_HIDE can hide the first plugin
+                    # dialog even on its own thread, before the main window is placed.
+                    start.startup.flags = 0x100  # STARTF_USESTDHANDLES
                 process = _winapi.GetCurrentProcess()
                 for f in (stdin, stdout, stderr):
                     handle = _winapi.DuplicateHandle(process, msvcrt.get_osfhandle(f.fileno()),
@@ -175,10 +186,26 @@ class PrivateProcess:
         return self.returncode
 
     def wait(self, timeout):
-        state=self._wait(self.handle,int(timeout*1000))
-        if state==258: raise subprocess.TimeoutExpired(self.command,timeout)
-        if state!=0: raise c.WinError(c.get_last_error())
-        return self.poll()
+        # The test driver shares the child's desktop and has a USER32 queue.
+        # Service synchronous messages while waiting for the child to close.
+        user = c.WinDLL('user32', use_last_error=True)
+        wait = user.MsgWaitForMultipleObjectsEx
+        wait.argtypes = [w.DWORD, c.POINTER(w.HANDLE), w.DWORD, w.DWORD, w.DWORD]
+        wait.restype = w.DWORD
+        peek = user.PeekMessageW
+        peek.argtypes = [c.POINTER(w.MSG), w.HWND, w.UINT, w.UINT, w.UINT]
+        handle, message = w.HANDLE(self.handle), w.MSG()
+        deadline = time.monotonic() + timeout
+        while True:
+            remaining = max(0, int((deadline - time.monotonic()) * 1000))
+            state = wait(1, c.byref(handle), remaining, 0x40, 0x4)  # QS_SENDMESSAGE, MWMO_INPUTAVAILABLE
+            if state == 0:
+                return self.poll()
+            if state == 258 or (state == 1 and time.monotonic() >= deadline):
+                raise subprocess.TimeoutExpired(self.command, timeout)
+            if state != 1:
+                raise c.WinError(c.get_last_error())
+            peek(c.byref(message), None, 0, 0, 0x400000)  # PM_QS_SENDMESSAGE | PM_NOREMOVE
 
     def kill(self):
         if self.poll() is None and not self._terminate(self.handle,1): raise c.WinError(c.get_last_error())
