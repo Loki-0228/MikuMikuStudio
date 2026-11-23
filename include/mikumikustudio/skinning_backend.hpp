@@ -58,6 +58,7 @@ using CpuUpdate = bool (*)(MMDApp*, unsigned char*, const float[16]);
 // On false the caller executes the original CPU worker before rendering.
 bool UpdateModel(MMDApp*, unsigned char* model, const float world[16], CpuUpdate);
 void ForgetModel(unsigned char* model);
+void RetireD3D12Device(ID3D12Device* device) noexcept;
 void Shutdown();
 }
 }

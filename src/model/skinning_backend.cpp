@@ -166,6 +166,20 @@ static void ResetSelection() {
     status = {};
     status.automaticCalibrations = calibrations;
 }
+void RetireD3D12Device(ID3D12Device* device) noexcept {
+    if (compute && compute->Device() == device) {
+        compute.reset();
+        nextCandidate = 0;
+        status.adapterName.clear();
+        status.result = Result::Pending;
+    }
+    for (auto& candidate : startupDevices) {
+        if (candidate.device && candidate.device->Device() == device) {
+            candidate.device.reset();
+            candidate.attempted = false;
+        }
+    }
+}
 void Shutdown() {
     ResetSelection();
     startupDevices.clear();

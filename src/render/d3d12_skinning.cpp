@@ -22,6 +22,7 @@
 #include <optional>
 #include <unordered_set>
 #include "d3d12_skinning_shader.hpp"
+#include "d3d12_fence_wait.hpp"
 
 namespace mikumikustudio::gpu {
 using Microsoft::WRL::ComPtr;
@@ -202,13 +203,7 @@ struct Skinning::Impl {
     std::array<Frame,3> frames;
     ~Impl() {Reset();}
     void Wait(std::uint64_t value) {
-        if(!value) return;
-        const auto complete=fence->GetCompletedValue();
-        if(complete==UINT64_MAX) Check(device->GetDeviceRemovedReason(),"device removed");
-        if(complete>=value) return;
-        Check(fence->SetEventOnCompletion(value,event),"SetEventOnCompletion");
-        if(WaitForSingleObject(event,10000)!=WAIT_OBJECT_0)
-            throw std::runtime_error("D3D12 fence timeout (10s)");
+        Check(WaitD3D12Fence(device.Get(), fence.Get(), value, event, 10000), "D3D12 skinning fence");
     }
     // Releases everything a partial initialisation may have created, so a failed
     // attempt cannot pollute the next Initialize call.
@@ -314,7 +309,7 @@ void main(uint3 tid : SV_DispatchThreadID) {
     // unordered-access state; returns the vertex count.
     std::uint32_t RecordCompute(Frame& f,const std::vector<Vertex>& vertices,
                                 const std::vector<Bone>& bones,const std::vector<Material>& materials,
-                                Parameters p) {
+                                Parameters p, ID3D12QueryHeap* timestamps = nullptr, unsigned firstTimestamp = 0) {
         const bool update=!p.geometryRevision||p.geometryRevision!=f.geometryRevision;
         if(update) {
             for(const auto& v:vertices) if((v.type>5 && (v.type<0x100 || v.type>0x104)) || v.material>=materials.size())
@@ -328,6 +323,7 @@ void main(uint3 tid : SV_DispatchThreadID) {
                     D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS)) f.outputReady=false;
         Check(f.allocator->Reset(),"Reset allocator");
         Check(f.commands->Reset(f.allocator.Get(),pipeline.Get()),"Reset list");
+        if (timestamps) f.commands->EndQuery(timestamps, D3D12_QUERY_TYPE_TIMESTAMP, firstTimestamp);
         if(update) {
             if(f.verticesReady) {
                 auto b=Transition(f.vertices.Get(),D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_COPY_DEST);
@@ -394,6 +390,17 @@ bool Skinning::Initialize(bool debug,std::uint64_t adapterId) {
             Check(graphics_runtime::GetDebugInterface(IID_PPV_ARGS(&layer)),"D3D12 debug layer");
             layer->EnableDebugLayer();
         }
+        if (adapterId == kWarpAdapterId) {
+            ComPtr<IDXGIFactory4> factory;
+            Check(graphics_runtime::CreateFactory2(0, IID_PPV_ARGS(&factory)), "WARP DXGI factory");
+            ComPtr<IDXGIAdapter1> adapter;
+            Check(factory->EnumWarpAdapter(IID_PPV_ARGS(&adapter)), "WARP adapter");
+            s.Setup(adapter.Get());
+            DXGI_ADAPTER_DESC1 description{};
+            if (SUCCEEDED(adapter->GetDesc1(&description))) s.adapter = description.Description;
+            s.adapterId = kWarpAdapterId;
+            return true;
+        }
         auto candidates=EnumerateCandidates(adapterId == 0);
         if(candidates.empty()) throw std::runtime_error("No hardware D3D12 adapter");
         bool attempted=false;
@@ -424,15 +431,17 @@ bool Skinning::Initialize(bool debug,std::uint64_t adapterId) {
     }
 }
 bool Skinning::Submit(const std::vector<Vertex>& vertices,const std::vector<Bone>& bones,
-                     const std::vector<Material>& materials,Parameters p,Ticket& ticket) {
+                     const std::vector<Material>& materials,Parameters p,Ticket& ticket,
+                     ID3D12QueryHeap* timestamps, unsigned firstTimestamp) {
     auto& s=*impl; ticket={};
     try {
         RequireInput(s.pipeline.Get(),vertices,bones,materials);
         const unsigned slot=static_cast<unsigned>(s.next%3); auto& f=s.frames[slot];
         s.Wait(f.waitFence);
-        const auto count=s.RecordCompute(f,vertices,bones,materials,p);
+        const auto count=s.RecordCompute(f,vertices,bones,materials,p,timestamps,firstTimestamp);
         auto b=Transition(f.output.Get(),D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
         f.commands->ResourceBarrier(1,&b);
+        if (timestamps) f.commands->EndQuery(timestamps, D3D12_QUERY_TYPE_TIMESTAMP, firstTimestamp + 1);
         f.generation=s.Execute(f); f.outputReady=true;
         ticket={f.generation,slot,count}; return true;
     } catch(const std::exception& e) {s.error=e.what();return false;}
@@ -524,6 +533,9 @@ ID3D12Resource* Skinning::OutputResource(Ticket t) const {
     if(t.slot>=3 || !t.fence || impl->frames[t.slot].generation!=t.fence) return nullptr;
     return impl->frames[t.slot].output.Get();
 }
+ID3D12Resource* Skinning::InputResource(Ticket t) const {
+    return OutputResource(t) ? impl->frames[t.slot].vertices.Get() : nullptr;
+}
 bool Skinning::Wait(Ticket t) {
     try {
         if(!OutputResource(t)) throw std::runtime_error("Expired GPU skinning ticket");
@@ -582,6 +594,7 @@ bool Skinning::SubmitAndReadbackCompact(const std::vector<Vertex>&,const std::ve
 bool Skinning::Readback(Ticket,std::vector<Output>&){return false;}
 bool Skinning::Wait(Ticket){return false;}
 ID3D12Resource* Skinning::OutputResource(Ticket) const{return nullptr;}
+ID3D12Resource* Skinning::InputResource(Ticket) const{return nullptr;}
 bool Skinning::RetainForQueuedGraphics(Ticket){return false;}
 }
 #endif

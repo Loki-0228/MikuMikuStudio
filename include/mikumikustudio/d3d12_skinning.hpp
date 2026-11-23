@@ -6,9 +6,12 @@
 #include <vector>
 struct ID3D12Device;
 struct ID3D12CommandQueue;
+struct ID3D12QueryHeap;
 struct ID3D12Resource;
 
 namespace mikumikustudio::gpu {
+
+inline constexpr std::uint64_t kWarpAdapterId = UINT64_MAX;
 // Float4-aligned structured records; shared with d3d12_skinning.hlsl.
 struct Vertex {
     float position[3], edgeScale;
@@ -91,7 +94,8 @@ public:
     // adapter or returns false, never silently switching to another card.
     bool Initialize(bool debug = false, std::uint64_t adapterId = 0);
     bool Submit(const std::vector<Vertex>& vertices, const std::vector<Bone>& bones,
-                const std::vector<Material>& materials, Parameters parameters, Ticket& ticket);
+                const std::vector<Material>& materials, Parameters parameters, Ticket& ticket,
+                ID3D12QueryHeap* timestamps = nullptr, unsigned firstTimestamp = 0);
     // Same work as Submit, with the output copy appended to the same command list:
     // one ExecuteCommandLists and one fence wait for the results. ticket is optional
     // and still addresses the output resource afterwards.
@@ -108,10 +112,11 @@ public:
     // bridge as well as by validation; rendering keeps consuming OutputResource.
     bool Readback(Ticket ticket, std::vector<Output>& output);
     bool Wait(Ticket ticket);
+    ID3D12Resource* InputResource(Ticket ticket) const;
     ID3D12Resource* OutputResource(Ticket ticket) const;
     ID3D12Device* Device() const;
     ID3D12CommandQueue* Queue() const;
-    // Call after submitting graphics work on Queue() that consumes this output.
+    // Call after submitting graphics work on Queue() that consumes either buffer.
     bool RetainForQueuedGraphics(Ticket ticket);
     // Wait for in-flight work and release model buffers, keeping the device
     // and compiled pipeline. All existing output tickets become invalid.

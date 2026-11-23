@@ -3,6 +3,8 @@
 #include <memory>
 #include <vector>
 
+struct ID3D12Device;
+
 namespace mikumikustudio::gpu {
 struct ClothNode { float position[4], previous[4], velocity[4], force[4]; };
 struct ClothLink { std::uint32_t a,b; float inverseStiffness,restSquared; };
@@ -35,6 +37,7 @@ public:
               ClothParameters parameters);
     const char* Error() const;
     const wchar_t* AdapterName() const;
+    ID3D12Device* Device() const noexcept;
 private:
     struct Impl; std::unique_ptr<Impl> impl;
 };

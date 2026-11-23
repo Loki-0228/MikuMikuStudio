@@ -3,6 +3,7 @@
 #define NOMINMAX
 #include "mikumikustudio/d3d12_skinning.hpp"
 #include "mikumikustudio/graphics_runtime.hpp"
+#include "d3d12_fence_wait.hpp"
 #include <Windows.h>
 #include <d3d12.h>
 #include <d3dcompiler.h>
@@ -43,12 +44,7 @@ struct Cloth::Impl {
     std::string error;
     ~Impl() {try{Wait();}catch(...){}if(event)CloseHandle(event);}
     void Wait() {
-        if(!serial || !fence) return;
-        const auto completed=fence->GetCompletedValue();
-        if(completed==UINT64_MAX) throw std::runtime_error("cloth device removed");
-        if(completed>=serial) return;
-        Check(fence->SetEventOnCompletion(serial,event),"cloth fence event");
-        if(WaitForSingleObject(event,10000)!=WAIT_OBJECT_0) throw std::runtime_error("cloth GPU timeout");
+        Check(WaitD3D12Fence(context.Device(),fence.Get(),serial,event,10000),"cloth GPU fence");
     }
     bool Buffer(ComPtr<ID3D12Resource>& resource,std::size_t size,D3D12_HEAP_TYPE heap,D3D12_RESOURCE_STATES state,bool uav=false) {
         if(resource && resource->GetDesc().Width>=size) return false;
@@ -155,6 +151,7 @@ bool Cloth::Step(std::vector<ClothNode>& nodes,const std::vector<ClothLink>& lin
         D3D12_RANGE noWrite{0,0};s.readback->Unmap(0,&noWrite);return true;
     }catch(const std::exception& e){s.error=e.what();return false;}
 }
+ID3D12Device* Cloth::Device() const noexcept { return impl->context.Device(); }
 }
 #else
 namespace mikumikustudio::gpu {
@@ -165,5 +162,6 @@ bool Cloth::Step(std::vector<ClothNode>&,const std::vector<ClothLink>&,std::vect
     const std::vector<ClothCoupling>&,const std::vector<ClothGroup>&,const std::vector<ClothPass>&,ClothParameters){return false;}
 const char* Cloth::Error()const{return "DX12 disabled in this build";}
 const wchar_t* Cloth::AdapterName()const{return L"";}
+ID3D12Device* Cloth::Device() const noexcept { return nullptr; }
 }
 #endif

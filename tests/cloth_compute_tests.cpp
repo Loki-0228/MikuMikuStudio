@@ -224,7 +224,7 @@ void Clusters(const processor::Selection& gpu) {
         Check((a.m_x-b.m_x).length()<2e-4f&&(a.m_v-b.m_v).length()<.002f,"cluster node GPU result matches Bullet");
     }
 }
-void FallbackAndAutomatic(const processor::Selection& gpu) {
+void FallbackAndAutomatic(const processor::Selection& gpu, std::uint64_t missingAdapter) {
     World small;small.Step({});Check(soft_compute::GetStatus().result==soft_compute::Result::Small,"automatic small body stays on CPU");
     World reference(24),actual(24);
     reference.Step({processor::Mode::Cpu});actual.Step({});
@@ -236,7 +236,8 @@ void FallbackAndAutomatic(const processor::Selection& gpu) {
     Check(soft_compute::GetStatus().result==soft_compute::Result::Unsupported,"volumetric tetra retains CPU compatibility");
     World unavailable;unavailable.cloth->predictMotion(1.f/60);
     const auto before=unavailable.cloth->m_nodes[1].m_x;
-    Check(!unavailable.compute.Solve(*unavailable.cloth,{processor::Mode::Adapter,UINT64_MAX,L"missing"}),"missing GPU requests CPU fallback");
+    Check(!unavailable.compute.Solve(*unavailable.cloth,{processor::Mode::Adapter,missingAdapter,L"missing"}),"missing GPU requests CPU fallback");
+    Check(soft_compute::GetStatus().result==soft_compute::Result::Unavailable,"missing GPU reports unavailable");
     Check(unavailable.cloth->m_nodes[1].m_x==before,"GPU failure leaves live simulation untouched");
     Check(unavailable.compute.Solve(*unavailable.cloth,gpu),"valid adapter recovers after a missing device");
 }
@@ -302,7 +303,11 @@ int main(int argc,char** argv) {
     SceneFloor(choice);
     Grid(choice);
     SoftContacts(choice);Clusters(choice);
-    FallbackAndAutomatic(choice);
+    auto missingAdapter = gpu::kWarpAdapterId - 1;
+    while (std::any_of(adapters.begin(), adapters.end(), [missingAdapter](const auto& adapter) {
+        return adapter.id == missingAdapter;
+    })) --missingAdapter;
+    FallbackAndAutomatic(choice, missingAdapter);
     CollisionWorlds(choice);
     if(argc>1&&!std::strcmp(argv[1],"--benchmark"))Benchmark(choice);
     const auto& status=soft_compute::GetStatus();
