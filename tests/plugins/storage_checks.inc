@@ -223,7 +223,15 @@ static void StorageChecks(const fs::path& root){
     first.badBytes=true;auto unchanged=captured;
     const int releaseCount=first.releases;
     CHECK(store.Capture(captured)==MMS_E_ARGUMENT && first.releases==releaseCount+1 && SavedInt(captured.at("example.a"))==12);first.badBytes=false;
-    second.fail=true;CHECK(store.Capture(captured)==MMS_E_FAILED && SavedInt(captured.at("example.a"))==12);second.fail=false;
+    first.value=56;second.fail=true;
+    CHECK(store.Capture(captured)==MMS_E_FAILED);
+    CHECK(captured.size()==unchanged.size());
+    for(const auto& [id,entry]:unchanged) {
+        CHECK(captured.at(id).schema==entry.schema && captured.at(id).bytes==entry.bytes);
+    }
+    second.fail=false;
+    CHECK(store.Capture(captured)==MMS_OK && SavedInt(captured.at("example.a"))==56 &&
+          SavedInt(captured.at("example.b"))==34);
     MmsResult threaded=0;std::thread worker([&]{threaded=store.Capture(captured);});worker.join();CHECK(threaded==MMS_E_THREAD);
     CHECK(store.Unregister(other,p1)==MMS_E_NOT_FOUND);
     CHECK(store.Unregister(a,p1)==MMS_OK);CHECK(store.Register(a,S("example.a"),&s1,sizeof(s1),&p1)==MMS_OK && first.value==99);

@@ -513,6 +513,11 @@ int wmain(int argc, wchar_t** argv) {
             return version_storage_crash::RetryRecovery(argv[2], 1);
         if (argc == 3 && std::wstring(argv[1]) == L"--version-storage-recovery-second")
             return version_storage_crash::RetryRecovery(argv[2], 2);
+        if (argc == 2 && std::wstring(argv[1]) == L"--storage-capture-only") {
+            CHECK(!fs::exists(root)); fs::create_directories(root);
+            StorageChecks(root);
+            std::cout << "PASS storage capture and publication checks=" << checks << "\n"; return 0;
+        }
         if (argc == 2 && std::wstring(argv[1]) == L"--version-storage-only") {
             CHECK(!fs::exists(root)); fs::create_directories(root);
             VersionStorageChecks(root);

@@ -773,6 +773,11 @@ add_test(NAME evaluation_time_exact COMMAND evaluation_time_tests)
 set_tests_properties(evaluation_time_exact PROPERTIES TIMEOUT 60)
 
 add_executable(plugin_abi_tests EXCLUDE_FROM_ALL tests/plugins/runtime_tests.cpp tests/plugins/abi_layout.cpp)
+if(Python3_Interpreter_FOUND)
+    add_test(NAME plugin_abi_storage_capture COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_storage_capture.py" $<TARGET_FILE:plugin_abi_tests>)
+    set_tests_properties(plugin_abi_storage_capture PROPERTIES TIMEOUT 150)
+endif()
 add_test(NAME plugin_abi_panel_state COMMAND plugin_abi_tests --panel-state-only)
 set_tests_properties(plugin_abi_panel_state PROPERTIES TIMEOUT 90)
 add_test(NAME plugin_abi_menu_state COMMAND plugin_abi_tests --menu-state-only)
