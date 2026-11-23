@@ -94,12 +94,18 @@ int main() {
     slots[70] = reinterpret_cast<void*>(&Reset);
     EffectProbe probe{slots};
     renderer->effect = reinterpret_cast<ID3DXEffect*>(&probe);
-    IDirect3DVertexBuffer9* blocker = nullptr;
-    Check(SUCCEEDED(device->CreateVertexBuffer(64, 0, D3DFVF_XYZ,
-        D3DPOOL_DEFAULT, &blocker, nullptr)), "create deliberate reset blocker");
+    IDirect3DVertexBuffer9* vertices = nullptr;
+    IDirect3DIndexBuffer9* indices = nullptr;
+    Check(SUCCEEDED(device->CreateVertexBuffer(64, D3DUSAGE_DYNAMIC, D3DFVF_XYZ,
+        D3DPOOL_DEFAULT, &vertices, nullptr)), "create externally retained dynamic vertex buffer");
+    Check(SUCCEEDED(device->CreateIndexBuffer(12, D3DUSAGE_DYNAMIC, D3DFMT_INDEX16,
+        D3DPOOL_DEFAULT, &indices, nullptr)), "create externally retained dynamic index buffer");
     Check(!PostDeviceReset(app.get()), "failed reset is returned to export caller");
     Check(probe.lost == 1 && probe.reset == 0, "failed reset does not recreate effect resources");
-    blocker->Release();
+    vertices->Release();
+    Check(!PostDeviceReset(app.get()), "a retained dynamic index buffer alone blocks host reset");
+    Check(probe.reset == 0, "retry does not notify effect of a failed restoration");
+    indices->Release();
     Check(PostDeviceReset(app.get()), "recover after releasing blocker");
     Check(probe.reset == 1, "effect restoration follows successful reset only");
     renderer->effect = nullptr;
