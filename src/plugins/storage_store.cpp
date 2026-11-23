@@ -160,8 +160,11 @@ MmsResult StorageStore::Capture(StoredRecords& out, StorageSaveBatch* batch) {
     });
 }
 void StorageStore::FinishSave(StorageSaveBatch& batch, MmsResult result) noexcept {
-    auto participants = std::move(batch.participants);
-    if (participants.empty() || Ready() != MMS_OK) return;
+    // A prepared load has not adopted its records. Receipts may still read
+    // the published baseline while Busy prevents changes to the candidate.
+    if (GetCurrentThreadId() != thread_ || busy_ || poisoned_ || batch.participants.empty()) return;
+    std::vector<MmsHandle> participants;
+    participants.swap(batch.participants);
     Busy guard(busy_);
     const auto request = batch.Request();
     for (const auto h : participants) {

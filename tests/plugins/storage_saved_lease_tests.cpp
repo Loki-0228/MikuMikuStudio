@@ -151,6 +151,14 @@ void ProjectSaveCallbacks() {
     CHECK(pending.participants.size() == 1 && pending.participants.front() == replacement);
     store.FinishSave(pending, MMS_E_FAILED);
     CHECK(state.finished == 2 && state.result == MMS_E_FAILED && state.released == 4);
+    CHECK(store.Unregister(other, rejecting) == MMS_OK);
+    CHECK(store.Capture(records, &pending) == MMS_OK);
+    CHECK(store.PrepareRestore({}) == MMS_OK);
+    store.FinishSave(pending, MMS_OK);
+    CHECK(state.finished == 3 && state.result == MMS_OK && pending.participants.empty());
+    CHECK(store.Commit());
+    store.FinishSave(pending, MMS_E_FAILED);
+    CHECK(state.finished == 3);
 }
 
 void RealByteQuota() {
