@@ -173,3 +173,4 @@
 [既有测试问题修复](../records/abi-preexisting-test-fixes-2026-10-24.md)：原始兼容配置的 `runtime_layout_tests` 不再因曲线读数用例崩溃（原始配置跳过该完整配置能力），`sidebar_resize_tests` 目标限定完整配置；原始 runtime_layout exit 0、完整 runtime_layout exit 0、完整 sidebar 隔离运行 40.3 秒通过。
 
 需求复核修复了[后台 UI 任务丢失调度](../records/abi-task-dispatch-2026-10-18.md)：工程准备或只读回调消费唤醒消息后，任务现在延后自动恢复。真实 DLL 的执行、取消、停止和共同历史恢复通过；契约累计 1,775 项，刷新专项 7,761 次断言及两种配置回归通过。独立作业服务仍未实现。
+UI-01 模型导入后的底栏布局：普通 Release 从相机切换到模型编辑时同步移动表情、视图和播放控件。通过载入按钮和拖放分别验证 PMX 导入、调整窗口大小、撤销及重做后 14 个子控件的实际横坐标。[拖放](../../build/model-panel-layout-20261124/verified-drop/positions.json) · [载入按钮](../../build/model-panel-layout-20261124/verified-window/positions.json)

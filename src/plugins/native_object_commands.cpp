@@ -273,17 +273,19 @@ bool RefreshUi(MMDApp& app, SharedHistory& history, const scene_history_ui::Sele
     const auto main = app.MainWindow();
     const auto previousModels = SendDlgItemMessageW(main, 436, CB_GETCOUNT, 0, 0);
     const auto previousAccessories = SendDlgItemMessageW(main, 471, CB_GETCOUNT, 0, 0);
-    const auto* previousModel = app.CameraMode() ? nullptr : app.SelectedModel();
+    const bool wasCameraMode = app.CameraMode() != 0;
+    const auto* previousModel = wasCameraMode ? nullptr : app.SelectedModel();
     const auto result = scene_history_ui::RefreshObjectLists(app, selection, history.UndoCount() != 0, history.RedoCount() != 0);
     if (result != scene_history_ui::Result::Ok) {
         ScheduleUi(app);
         runtime_log::Write("PLUGIN_ABI object list refresh pending: %d", static_cast<int>(result));
         return false;
     }
-    const bool topologyChanged = pendingUi == &app ||
-        previousModels != SendDlgItemMessageW(main, 436, CB_GETCOUNT, 0, 0) ||
+    const bool modelCountChanged = previousModels != SendDlgItemMessageW(main, 436, CB_GETCOUNT, 0, 0);
+    const bool modeChanged = wasCameraMode != bool(app.CameraMode());
+    const bool topologyChanged = pendingUi == &app || modelCountChanged ||
         previousAccessories != SendDlgItemMessageW(main, 471, CB_GETCOUNT, 0, 0) ||
-        selection.cameraMode != bool(app.CameraMode());
+        modeChanged;
     // Deleting the edited model selects camera mode; no seek/evaluation or
     // registration handler is called. Remaining author poses/marks stay live.
     if (topologyChanged) {
@@ -295,6 +297,7 @@ bool RefreshUi(MMDApp& app, SharedHistory& history, const scene_history_ui::Sele
         EnsureInterpChannelCombo(&app);
         RefreshModelModeCommands(&app);
         SetModelExtensionMenuEnabled(&app, !app.CameraMode() && app.SelectedModel() != nullptr);
+        if (modeChanged || modelCountChanged) HandleWindowSize(&app);
     }
     // Metadata edits keep the same object pointers/counts, but order/name
     // changes invalidate the cached timeline labels and row-to-slot mapping.
