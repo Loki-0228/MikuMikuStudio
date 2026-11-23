@@ -2,7 +2,65 @@
 
 [返回功能总览](README.md)
 
+## 独立刚体仿真域
+
+`mms.physics.simulation` 1.0 让插件以复制后的刚体、关节和初始状态创建 CPU 域。域内每次试算从已提交状态运行一个固定步长，接受每步运动学与外力输入、按顺序应用冲量，并在暂存区返回状态。提交、丢弃和重置与播放世界分开。生命周期以插件为边界，停止前回收域。[SDK 契约](../../sdk/mms/physics-simulation.md)
+
+普通启动的测试插件从真实 PMM 的冻结场景帧读取冲量，映射到独立刚体，检查局部线冲量、惯性张量、清速、拒绝后不推进和丢弃后逐字节复算。另一个免清单插件验证句柄归属。构造的多刚体场景验证 100 个固定子步的地面碰撞和运动学关节。[运行验收](../../build/physics-simulation-20261121/verification.json)
+
+1.1 通过 `CapturePhysicsProject` 复用实时后端的形状及关节提取，冻结当前工程的刚体初态与模型绑定。宿主验证帧句柄归属及工程代次、修订，再由 `Store::TickFromFrame` 按模型身份和刚体编号映射有序冲量。普通 DX9 与原生 DX12 使用两份 PMX 保存的 PMM 验证四个刚体和一条关节、同编号的不同模型、与手动映射逐字节一致、1.0 二进制插件归属校验及重开工程后的新旧配对。[SDK 契约](../../sdk/mms/physics-simulation.md#11-从工程捕获刚体和关节) · [运行验收](../../build/physics-project-capture-20261121/verification.json)
+
+1.2 通过 `tickFromPoseFrame` 同时消费冻结冲量和绑定骨骼姿态。工程捕获与实时物理共用 `BuildRigidFollowBase` 计算刚体绑定变换，`EvaluationStore::UsePhysicsFrame` 校验来源及生命周期后再读取姿态。普通 DX9 和原生 DX12 的 PMM 验证非零骨骼枢轴、刚体和 VMD 旋转合成、按固定子步得到的运动学速度、显式驱动覆盖及丢弃后逐字节复算。定向测试验证会改变碰撞形状的缩放被拒绝，单纯枢轴位移可继续驱动。[SDK 契约](../../sdk/mms/physics-simulation.md#12-用冻结骨骼驱动运动学刚体) · [运行验收](../../build/physics-frozen-kinematics-20261121/verification.json)
+
+1.3 通过 `readBoneSeed` 读取暂存或已提交状态的骨骼读回矩阵。工程捕获保存原生刚体模式和逆绑定矩阵，读回按模型刚体顺序选择最后一个绑定的动态刚体，返回骨骼 ID 和冻结关键帧的物理禁用标记。普通 DX9 与原生 DX12 验证真实 PMM 的模式 1 和 2、同一骨骼多个刚体、暂存与提交读回、重开后旧帧存续及跨代拒绝。定向测试核对冻结禁用标记与原生登记键。[SDK 契约](../../sdk/mms/physics-simulation.md#13-读取刚体驱动的骨骼矩阵) · [运行验收](../../build/physics-bone-seeds-20261121/verification.json)
+
+1.4 通过 `evaluatePoseFrame` 将同源工程域的动态读回插入 `BoneSceneSource::EvaluateAt` 的两段求值之间。`BonePhysicsReadbackPrivate` 使用与本体相同的局部重组，网格来源继续走冻结 CPU 蒙皮。免清单测试 DLL 经 DX9 与原生 DX12 普通启动打开双模型 PMM，对照模式 1 原始矩阵、模式 2 枢轴和旋转、物理后子骨骼的变换及绑定顶点。验证有符号时间、暂存与提交一致、预算拒绝、丢弃、释放来源及重开后的帧存续。旧版对照拒绝 1.4，旧 1.3 DLL 用相同二进制继续运行。[SDK 契约](../../sdk/mms/physics-simulation.md#14-求值物理后的骨架和蒙皮网格) · [运行验收](../../build/physics-pose-frame-20261122/verification.json)
+
+1.5 的 `readBakedBoneKey` 从骨架或网格结果读取动态刚体的本地关键帧通道和冻结尺度。`EvaluationStore` 校验帧的归属和精确整数时刻，再返回可提交给既有骨骼登记事务的原生键。免清单插件预滚 9 帧后计算三个整数帧，将两条轨共六个键一次登记。普通撤销恢复原登记摘要，重做与普通保存重开逐键比对，重新求值后的两条驱动骨骼及子骨骼与采样姿态吻合。原 1.4 DLL 无需重编译。[SDK 契约](../../sdk/mms/physics-simulation.md#15-读取可登记的刚体烘焙骨骼键) · [运行验收](../../build/physics-bake-keys-20261122/verification.json)
+
+跨模型烘焙键通过场景求值 1.33 或 1.34 一次登记，启用 `mms.edit` 的宿主也可暂存。双模型 PMM 验证跨零、纯负和正负区间分列，覆盖负帧播放头、零帧插值、原生物理标志、陈旧来源与坏键整批拒绝、撤销重做及保存重开。重新求值与两条驱动骨骼的独立物理结果对照。独立软体和复杂约束继续跟踪。[写入契约](../../sdk/mms/evaluation.md#134-跨模型有符号骨骼区间登记) · [非负回归](../../build/multi-model-bake-20261122/verification.json) · [有符号回归](../../build/signed-multi-model-bake-20261122/verification.json)
+
+1.6 的 `Store::SubmitBake` 复制独立域状态并保留同源骨骼场景，由宿主工作线程跑固定子步，通过 `readBakeTracks` 和 `readBakeKeys` 返回可登记的骨骼键。普通 DX9 和原生 DX12 分别验证已提交与暂存状态起步、60 Hz 子步、跨零四帧、双模型八键与同步结果逐字节一致。运行中取消无可读结果，正常退出在插件停止前回收作业。产出按既有 1.34 事务写入，撤销、重做及 PMM 重开通过。[SDK 契约](../../sdk/mms/physics-simulation.md#16-宿主后台刚体烘焙) · [运行与二进制回归](../../build/physics-bake-jobs-20261122/verification.json)
+
+### 冻结模型网格的 ABC 导出
+
+`mms.mesh.export` 1.0 通过 `EvaluationStore::ExportAlembic` 消费同一冻结网格来源的场景帧，逐样本写入 Ogawa。调用方可以让宿主采样，也可提供独立刚体域求值产生的帧。发布前支持取消和目的文件校验。DX9 与原生 DX12 普通启动的免清单插件验证单模型及双模型、跨零 60 fps 七个样本，重新读取 ABC 对照顶点、法线、UV、三角拓扑、材质面集、身份与物理位移。菜单原生导出、工程网格缓存及 PMM 重开也通过回归。[SDK 契约](../../sdk/mms/mesh-export.md) · [运行证据](../../build/mesh-export-abi-20261122/verification.json)
+
+1.1 通过 `EvaluationStore::SubmitMeshJob` 保留冻结来源和目的文件状态，由宿主线程直接求值并写入 ABC。DX9 和原生 DX12 普通启动重读两个模型的七个样本，并验证运行中取消后保留原文件。两个免清单插件先后提交，在第二项排队期间创建或改写目标，第二项在采样前返回冲突，保留外部文件。停止回调前回收正在运行的作业，1.0 插件二进制继续完成原同步导出。定向夹具覆盖排队取消、插件归属、发布边界和句柄回收。[SDK 契约](../../sdk/mms/mesh-export.md#11-宿主网格导出作业) · [运行与夹具证据](../../build/mesh-export-jobs-20261122/verification.json)
+
+1.2 的 `submitPhysicsAlembic` 让网格队列复制工程仿真域的起始状态，在同源冻结网格上预滚并输出独立物理后的每个样本。DX9 和原生 DX12 分别从已提交及暂存状态起步，以 120 Hz 子步导出跨零的 60 fps ABC。插件释放原域和来源后，重读两个模型的七个样本，对照同步求解的顶点、法线、主 UV、拓扑与可见性。预滚取消保留原文件，关闭时回收活跃作业。[SDK 契约](../../sdk/mms/mesh-export.md#12-宿主后台仿真网格导出) · [运行与 ABI 回归](../../build/physics-mesh-export-20261122/verification.json)
+
+1.3 的 `submitProjectCache` 通过同一后台队列生成原生网格源层或独立刚体仿真后的顶点缓存候选。`publishProjectCache` 校验场景和缓存版本，`CacheHistory` 一次发布全部模型并持有撤销前后的归档。普通启动重读两种 PMM 旁文件，核对双模型源顶点映射、五个 60 fps 样本、物理位移、同一历史记录恢复整个旧缓存、重做及 PMM 重开。[SDK 契约](../../sdk/mms/mesh-export.md#13-工程网格缓存候选与发布) · [运行与 ABI 回归](../../build/project-mesh-cache-20261122/verification.json)
+
+原生 DX12 按源顶点号回放带区间的模型缓存。视口和有序导出共用网格输入。普通启动的免清单插件回读两个模型的 GPU 顶点，对照 Alembic 位置与法线，验证区间前后与实时网格一致，且 60 fps 透明 MOV 的两个采样使用同一份当前帧几何。定向测试覆盖重开、重定时与完整网格替换的 DX9 路径。附件、软体、渲染效果输出层的缓存生成来源继续跟踪。[DX12 回放验收](../../build/dx12-project-cache-20261122/verification.json)
+
+原生 DX12 视口和有序导出也回放导入的 Alembic、实时 FBX 及原生附件烘焙旁文件。导入几何跟随附件的局部变换及外亲。工程世界空间缓存按其原始坐标回放，离开区间后恢复原附件网格。通过免清单插件回读 GPU 位置、UV、索引和材质段，验证多材质、变化拓扑、导入撤销重做、PMM 重开和透明 MOV 双采样。发布的网格导出 1.3 仍提供模型缓存候选。[附件回放验收](../../build/dx12-accessory-cache-20261122/verification.json)
+
+附件缓存生成复用 `mms.scene.evaluate` 1.35 冻结的源顶点、索引、材质段及外亲放置。DX9 和原生 DX12 的免清单插件验证后台采样、局部与世界缓存坐标、拓扑切换、跨工程拒绝及源句柄存续。[SDK 契约](../../sdk/mms/evaluation.md#135-冻结附件网格帧) · [运行与布局验收](../../build/accessory-mesh-abi-20261122/verification.json)
+
+`mms.mesh.export` 1.4 通过同一队列从冻结附件网格生成局部区间缓存。两种渲染器的普通启动验证了取消、候选过期、批量发布、一次撤销重做和 PMM 重开。原生 DX12 以 120 fps 导出并回读 GPU 几何，验证了缓存内的采样保持、区间外实时 FBX、Alembic 拓扑切换及同一输出帧的两次采样。[SDK 契约](../../sdk/mms/mesh-export.md#14-工程附件网格缓存候选) · [运行与布局验收](../../build/accessory-cache-authoring-20261122/verification.json)
+
+`mms.mesh.export` 1.5 的 `preparePlaybackProjectCache` 复用私有播放世界和 CPU 蒙皮，按工程子步从零帧推进刚体、骨骼与 PMX 软体。候选使用源顶点索引，经 1.3 的共同历史发布并保存 PMM。免清单 DLL 在 DX9 和原生 DX12 普通启动验证了 49 个 60 fps 样本、固定点和自由顶点、丢弃候选、过期拒绝、撤销重做和保存重开。导出回归还覆盖了原生范围缓存因 ABC 时间舍入而晚取一个样本的问题。独立域的外部软体步进及渲染效果输出层缓存仍分别跟踪。[SDK 契约](../../sdk/mms/mesh-export.md#15-工程播放物理网格缓存候选) · [运行与布局验收](../../build/playback-mesh-cache-20261122/verification.json)
+
+四项定向 CTest 通过。全量 `plugin_abi_contract` 两次运行均在溢出菜单关闭检查超时，完整契约回归仍待验证。[定向 CTest](../../build/mesh-export-jobs-20261122/ctest.log) · [全量复测日志](../../build/mesh-export-jobs-20261122/ctest-contract-repeat-detail.log)
+
+布料 GPU 回退夹具改为使用实际未枚举的 LUID。旧夹具传入的 `UINT64_MAX` 是 WARP 选择标记，软件设备可用时仍会执行求解。新夹具独立检查 `Unavailable`、回退前顶点未修改，以及随后使用有效 GPU 恢复求解。[原失败](../../build/playback-mesh-cache-20261122/ctest-extended.log) · [定向复测](../../build/regression-gates-20261122/ctest-verified.log)
+
 ## 当前推进范围
+
+### 外部物理后端的结果写回
+
+外部求解器返回位姿时，静态和运动学刚体继续使用宿主输入。若求解器移动这些刚体，宿主拒绝整批外部结果，退休该世界，并由内置求解器完成当前子步。专项验证包含真实 Bullet 2.75 回退，以及免清单物理插件的查询、步进和卸载。[物理后端 SDK](../../sdk/mms/physics-backend.md) · [专项记录](../../build/physics-solver-host-pose-20261119/test-green.log)
+
+免清单外部求解器在普通 DX9 和默认原生 DX12 启动下通过 PMM 播放验收。动态球的位姿和速度由插件写回，后续子步读回这些结果。文件菜单重开同一 PMM 后退休旧世界并创建新世界，物理设置切回 Bullet 3 后外部步进停止。使用自由落体和静态地面验证，碰撞、关节、软体和异常退出继续验收。[普通启动验收](../../build/physics-solver-playback-20261119/verification.json)
+
+### 软体求解器世界生命周期
+
+`mms.physics.backend` 1.2 提供 `stepSoftWorld`，在相同的不透明句柄下派发混合场景的刚体和软体子步。仅有软体时可创建零刚体的世界。无效软体输出整批回退，失败的世界销毁并在下一子步按需重建。旧版 1.0 刚体与 1.1 无句柄软体回调已回归。[SDK 契约](../../sdk/mms/physics-backend.md#12-按世界隔离的软体步进)
+
+独立编译的免清单 DLL 在普通 DX9 和原生 DX12 播放 PMX 布料，验证固定点、三条连接和一个面，且下一子步读回前一步的位置。原先重开同一 PMM 时，宿主重用地面与世界，未触发按刚体变化的退休逻辑。现在 PMM 1／2 共用的替换入口与新建场景入口均退休旧会话。两种渲染配置分别完成两次加载、切回 Bullet 3 及正常退出。专项覆盖混合世界与仅软体世界交错、整批拒绝和世界重建。独立域的软体步进、实际工程离线烘焙与复杂接触继续验收。[验证记录](../../build/physics-soft-world-20261121/verification.json)
+
+`pmx21_tests` 的重力与离线采样夹具将球形刚体放在布料顶点处，碰撞把顶点从 Y=5 推高到 5.11679。只在重力夹具排除这组刚体接触后，顶点降到 4.97152，离线采样亦随时间下降。正式夹具已保留该碰撞组设置，原有锚点与碰撞用例使用原设置。[位置与接触对照](../../build/pmx21-gravity-20261121/baseline.log) · [隔离重力](../../build/pmx21-gravity-20261121/mask.log) · [专项回归](../../build/pmx21-gravity-20261121/final-ctest.log)
 
 ### 计算、绑定、烘焙与MMV等价服务
 

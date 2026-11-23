@@ -2,6 +2,7 @@
 #include "mikumikustudio/build_profile.hpp"
 #include "mikumikustudio/plugin_storage.hpp"
 #include "mikumikustudio/plugin_runtime.hpp"
+#include "mikumikustudio/physics_backend.hpp"
 #include "project_open.hpp"
 // ===========================================================================
 // VA 0x00408870 - PathToProjectDir  (original: sub_408870, 0xEF bytes)
@@ -324,6 +325,8 @@ bool RecoverSceneResetRefusal(MMDApp* app, bool ownsLoadTransaction,
 
 void AcceptProjectSceneReplacement(MMDApp* app) {
     app->AdvanceSceneGeneration();
+    // The new scene may retain the native world and all of its rigid bodies.
+    if (auto* physics = app->Physics(); physics && physics->world) physics_backend::Release(*physics->world);
     project_relocation::LoadScope::Activate(*app);
     // The new project's legacy notification is deferred until commit.
     // Retire the previous project's relative EMM aliases during parsing.

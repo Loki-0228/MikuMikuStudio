@@ -1,6 +1,12 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include "mikumikustudio/physics_backend.hpp"
+#include "../src/physics/bullet3_api.hpp"
+#include "../src/physics/playback_constraint.hpp"
+#include "../src/plugins/physics_solver_registry.hpp"
+#include "../src/plugins/manager.hpp"
+#include "../src/plugins/evaluation_store.hpp"
+#include "../src/plugins/physics_simulation.hpp"
 #include "mikumikustudio/dynamics_world.hpp"
 #include "BulletSoftBody/btSoftBodyRigidBodyCollisionConfiguration.h"
 #include "btBulletDynamicsCommon.h"
@@ -8,8 +14,12 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <limits>
+#include <new>
+#include <utility>
 
 namespace pb=mikumikustudio::physics_backend;
+namespace ps=mikumikustudio::physics_solver;
 void Check(bool ok,const char* message) {
     if (!ok) { std::fprintf(stderr,"FAIL %s\n",message); std::exit(1); }
 }
@@ -77,6 +87,56 @@ void CheckMovedGround() {
     scene.world.removeRigidBody(&ground);
     std::puts("PASS Bullet3 moved ground collision");
 }
+void CheckKinematicContact(pb::Engine engine, int ticks, float erp) {
+    pb::Select(engine);
+    Fixture scene;
+    scene.world.setGravity(btVector3(0,0,0));
+    scene.world.getSolverInfo().m_erp = erp;
+    btTransform start(btQuaternion::getIdentity(), btVector3(-1.25f,10,0));
+    btDefaultMotionState motion(start);
+    btRigidBody driver(0, &motion, &scene.shape);
+    driver.setCollisionFlags(btCollisionObject::CF_KINEMATIC_OBJECT);
+    driver.setActivationState(DISABLE_DEACTIVATION);
+    scene.world.addRigidBody(&driver);
+    const btTransform target(btQuaternion(btVector3(1,0,0), .25f), btVector3(-.9f,10,0));
+    motion.setWorldTransform(target);
+    constexpr float dt = 1.f/60.f;
+    Check(scene.world.stepSimulation(ticks * dt, ticks, dt) == ticks, "kinematic contact substeps");
+    const float expected = .35f / dt + erp * .1f / dt;
+    Check(std::abs(driver.getLinearVelocity().x() - .35f / dt) < 1e-3f &&
+          std::abs(driver.getAngularVelocity().x() - .25f / dt) < 1e-3f,
+          "animation velocity survives world creation and repeated substeps");
+    Check(std::abs(scene.body.getLinearVelocity().x() - expected) < 1e-3f &&
+          std::abs(scene.body.getWorldTransform().getOrigin().x() - ticks * dt * expected) < 1e-3f,
+          "moving collider transfers the host velocity and contact ERP to the dynamic body");
+    scene.world.removeRigidBody(&driver);
+}
+
+void CheckJointStop(pb::Engine engine, float stopErp) {
+    pb::Select(engine);
+    Fixture scene;
+    scene.world.setGravity(btVector3(0,0,0));
+    scene.world.getSolverInfo().m_erp = .2f;
+    btRigidBody fixed(0, nullptr, &scene.shape);
+    fixed.setWorldTransform(btTransform(btQuaternion::getIdentity(), btVector3(-1,10,0)));
+    scene.world.addRigidBody(&fixed);
+    scene.body.setCenterOfMassTransform(btTransform(btQuaternion(btVector3(1,0,0), .25f), btVector3(0,10,0)));
+    mikumikustudio::PlaybackSpringConstraint joint(fixed, scene.body, btTransform::getIdentity(),
+                                                    btTransform::getIdentity(), true);
+    joint.setLinearLowerLimit(btVector3(0,0,0));
+    joint.setLinearUpperLimit(btVector3(0,0,0));
+    joint.setAngularLowerLimit(btVector3(0,0,0));
+    joint.setAngularUpperLimit(btVector3(0,0,0));
+    joint.SetSolverParameters(stopErp, 0);
+    scene.world.addConstraint(&joint, true);
+    constexpr float dt = 1.f/60.f;
+    scene.world.stepSimulation(dt,1,dt);
+    Check(std::abs(scene.body.getWorldTransform().getOrigin().x() + stopErp) < 1e-4f &&
+          std::abs(scene.body.getAngularVelocity().x() + .25f * stopErp / dt) < 1e-3f,
+          "linear and angular 6DOF stops use the joint ERP independently of world ERP");
+    scene.world.removeConstraint(&joint);
+    scene.world.removeRigidBody(&fixed);
+}
 void CheckCompatibilityFallback() {
     pb::Select(pb::Engine::Bullet3);
     Fixture scene;
@@ -85,12 +145,493 @@ void CheckCompatibilityFallback() {
     Check(scene.world.stepSimulation(1.f/120.f,1,1.f/120.f)==1,"compatibility fallback advances normally");
     std::puts("PASS native collision compatibility fallback");
 }
-int main() {
+struct SolverProbe {
+    unsigned created = 0, stepped = 0, destroyed = 0;
+    bool invalid = false;
+    bool onlyFirstDynamic = false;
+    int moveBody = -1, rotateBody = -1;
+    float rotation = 0.f;
+    btDiscreteDynamicsWorld* releaseOnStep = nullptr;
+    btDiscreteDynamicsWorld* releaseOnDestroy = nullptr;
+
+    MmsPhysicsSolverV1 Api(uint64_t capabilities = MMS_PHYSICS_CAP_SPHERE) {
+        return {{sizeof(MmsPhysicsSolverV1), 1, 0}, capabilities, this,
+            [](void* user, const MmsPhysicsSceneV1* scene, MmsPhysicsWorld* out) -> MmsResult {
+                auto& probe = *static_cast<SolverProbe*>(user);
+                Check(ps::Busy() && scene->h.major == 1 && scene->h.size == sizeof(*scene), "provider create boundary and version");
+                Check(scene->bodyCount && !scene->jointCount, "borrowed scene and body count");
+                for (uint32_t i = 0; i < scene->bodyCount; ++i)
+                    Check(scene->bodies[i].id == i + 1 && scene->initialStates[i].id == i + 1,
+                          "scene-local opaque body identifiers");
+                const auto count = new (std::nothrow) uint32_t(scene->bodyCount);
+                if (!count) return MMS_E_MEMORY;
+                *out = reinterpret_cast<MmsPhysicsWorld>(count);
+                ++probe.created;
+                return MMS_OK;
+            }, [](void* user, MmsPhysicsWorld world, const MmsPhysicsStepV1* step) -> MmsResult {
+                auto& probe = *static_cast<SolverProbe*>(user);
+                Check(ps::Busy() && ps::Unregister(user, ps::Active()) == MMS_E_BUSY,
+                      "provider cannot revoke itself during a step");
+                Check(step->h.major == 1 && step->stateCount == *reinterpret_cast<uint32_t*>(world) &&
+                      step->seconds == 1.f/120.f && step->solverIterations != 0, "fixed-step layout");
+                for (uint32_t i = 0; i < step->stateCount; ++i) {
+                    step->output[i] = step->input[i];
+                    if (!probe.onlyFirstDynamic || !i) {
+                        step->output[i].world[12] += 1.f;
+                        step->output[i].linearVelocity[0] = 2.f;
+                    }
+                    if (probe.moveBody == int(i)) step->output[i].world[12] += 3.f;
+                    if (probe.rotateBody == int(i)) {
+                        const float sine = std::sin(probe.rotation), cosine = std::cos(probe.rotation);
+                        auto& world = step->output[i].world;
+                        world[0] = world[5] = cosine;
+                        world[1] = sine;
+                        world[4] = -sine;
+                    }
+                }
+                if (probe.invalid) step->output[step->stateCount - 1].world[15] =
+                    std::numeric_limits<float>::quiet_NaN();
+                if (auto* worldToRelease = std::exchange(probe.releaseOnStep, nullptr)) {
+                    const auto destroys = probe.destroyed;
+                    pb::Release(*worldToRelease);
+                    Check(probe.destroyed == destroys, "an unrelated world cannot invoke destroy inside step");
+                }
+                ++probe.stepped;
+                return MMS_OK;
+            }, [](void* user, MmsPhysicsWorld world) {
+                Check(ps::Busy(), "provider destroy callback is guarded");
+                auto& probe = *static_cast<SolverProbe*>(user);
+                ++probe.destroyed;
+                if (auto* worldToRelease = std::exchange(probe.releaseOnDestroy, nullptr)) {
+                    const auto destroys = probe.destroyed;
+                    pb::Release(*worldToRelease);
+                    Check(probe.destroyed == destroys, "an unrelated world cannot invoke another destroy inside destroy");
+                }
+                delete reinterpret_cast<uint32_t*>(world);
+            }};
+    }
+};
+void CheckExternalSolver() {
+    pb::Select(pb::Engine::Bullet275);
+    SolverProbe provider;
+    MmsHandle handle = 0;
+    auto api = provider.Api();
+    api.h.minor = 3;
+    Check(ps::Register(&provider, &api, &handle) == MMS_E_VERSION && !handle, "reject unsupported provider version");
+    api.h.minor = 0;
+    Check(ps::Register(&provider, &api, &handle) == MMS_OK && handle, "register negotiated provider");
+    api.capabilities = 0;
+    MmsPhysicsSolverInfoV1 info{{sizeof(info), 1, 0}};
+    Check(ps::Query(&provider, handle, &info) == MMS_OK && info.capabilities == MMS_PHYSICS_CAP_SPHERE && !info.active,
+          "probe copied capabilities before explicit activation");
+    Check(ps::Select(&info, handle) == MMS_E_NOT_FOUND, "another owner cannot select the provider");
+    Check(ps::Select(&provider, handle) == MMS_OK &&
+          ps::Query(&provider, handle, &info) == MMS_OK && info.active, "activate provider");
+
+    constexpr float dt = 1.f/120.f;
+    Fixture first, second;
+    Check(pb::Step(first.world, dt) && pb::Step(first.world, dt) && pb::Step(second.world, dt),
+          "two scenes use independent provider worlds");
+    Check(provider.created == 2 && provider.stepped == 3 &&
+          first.body.getWorldTransform().getOrigin().x() == 2.f &&
+          second.body.getWorldTransform().getOrigin().x() == 1.f &&
+          second.body.getLinearVelocity().x() == 2.f, "publish each complete result into the correct scene");
+
+    first.body.setCollisionFlags(first.body.getCollisionFlags() | btCollisionObject::CF_KINEMATIC_OBJECT);
+    Check(!pb::Step(first.world, dt) && provider.stepped == 3 && provider.destroyed == 1,
+          "missing kinematic capability retires the incompatible provider world");
+    first.body.setCollisionFlags(first.body.getCollisionFlags() & ~btCollisionObject::CF_KINEMATIC_OBJECT);
+    first.world.removeRigidBody(&first.body);
+    second.world.addRigidBody(&first.body);
+    provider.invalid = true;
+    Check(!pb::Step(second.world, dt) && first.body.getWorldTransform().getOrigin().x() == 2.f &&
+          second.body.getWorldTransform().getOrigin().x() == 1.f, "one invalid record leaves every native body untouched");
+    second.world.removeRigidBody(&first.body);
+    first.world.addRigidBody(&first.body);
+    provider.invalid = false;
+    Check(pb::Step(second.world, dt), "provider can recreate a world after a rejected result");
+    Check(ps::RevokeOwner(&provider) && provider.created == provider.destroyed && ps::Active() == 0,
+          "retire all provider worlds before unloading the owner");
+    Check(ps::Query(&provider, handle, &info) == MMS_E_NOT_FOUND && !pb::Step(second.world, dt),
+          "removed provider cannot be called and fallback remains available");
+    std::puts("PASS external solver negotiation, capabilities, isolation, writeback and retirement");
+}
+void CheckHostDrivenBodyPoses() {
+    pb::Select(pb::Engine::Bullet275);
+    Fixture scene;
+    btRigidBody anchor{0.f, nullptr, &scene.shape};
+    btRigidBody animated{0.f, nullptr, &scene.shape};
+    const btTransform anchorPose(btQuaternion::getIdentity(), btVector3(-4, 0, 0));
+    const btTransform animatedPose(btQuaternion::getIdentity(), btVector3(4, 0, 0));
+    anchor.setWorldTransform(anchorPose);
+    animated.setWorldTransform(animatedPose);
+    animated.setCollisionFlags(btCollisionObject::CF_KINEMATIC_OBJECT);
+    scene.world.addRigidBody(&anchor);
+    scene.world.addRigidBody(&animated);
+    SolverProbe provider;
+    provider.onlyFirstDynamic = true;
+    auto api = provider.Api(MMS_PHYSICS_CAP_SPHERE | MMS_PHYSICS_CAP_KINEMATIC);
+    MmsHandle handle = 0;
+    Check(ps::Register(&provider, &api, &handle) == MMS_OK && ps::Select(&provider, handle) == MMS_OK,
+          "activate solver for mixed motion types");
+
+    constexpr float dt = 1.f / 120.f;
+    provider.moveBody = 1;
+    Check(!pb::Step(scene.world, dt), "reject a solver that translates a static body");
+    Check(scene.body.getWorldTransform().getOrigin().x() == 0.f &&
+          scene.body.getLinearVelocity().x() == 0.f && anchor.getWorldTransform() == anchorPose,
+          "static pose violation rejects all writes in the batch");
+
+    provider.moveBody = -1;
+    provider.rotateBody = 2;
+    provider.rotation = .5f;
+    Check(!pb::Step(scene.world, dt), "reject a solver that rotates a kinematic body");
+    Check(scene.body.getWorldTransform().getOrigin().x() == 0.f && animated.getWorldTransform() == animatedPose,
+          "kinematic pose violation rejects all writes in the batch");
+    Check(scene.world.stepSimulation(dt, 1, dt) == 1 &&
+          scene.body.getWorldTransform().getOrigin().x() == 0.f &&
+          scene.body.getWorldTransform().getOrigin().y() < 10.f && animated.getWorldTransform() == animatedPose,
+          "the native step falls back to Bullet 2.75 after a pose violation");
+
+    provider.rotation = .00001f;
+    Check(pb::Step(scene.world, dt) && scene.body.getWorldTransform().getOrigin().x() == 1.f &&
+          anchor.getWorldTransform() == anchorPose && animated.getWorldTransform() == animatedPose,
+          "accept equivalent solver matrices without writing back host-driven poses");
+    Check(provider.created == 4 && provider.destroyed == 3 && ps::Unregister(&provider, handle) == MMS_OK &&
+          provider.destroyed == 4, "each rejected world retires once and the solver can recover");
+    scene.world.removeRigidBody(&animated);
+    scene.world.removeRigidBody(&anchor);
+    std::puts("PASS external solver static and kinematic pose authority");
+}
+void CheckSolverWorldRetirement() {
+    pb::Select(pb::Engine::Bullet275);
+    Fixture first, second, third;
+    SolverProbe oldProvider, newProvider;
+    const auto oldTable = oldProvider.Api(), newTable = newProvider.Api();
+    MmsHandle oldHandle = 0, newHandle = 0;
+    Check(ps::Register(&oldProvider, &oldTable, &oldHandle) == MMS_OK &&
+          ps::Register(&newProvider, &newTable, &newHandle) == MMS_OK && oldHandle != newHandle &&
+          ps::Select(&oldProvider, oldHandle) == MMS_OK, "register and select independent providers");
+
+    constexpr float dt = 1.f / 120.f;
+    Check(pb::Step(first.world, dt) && pb::Step(second.world, dt) && pb::Step(third.world, dt) &&
+          oldProvider.created == 3, "each host world owns a separate instance of the active provider");
+    oldProvider.releaseOnStep = &second.world;
+    oldProvider.releaseOnDestroy = &third.world;
+    const bool retiredOutsideCallback = pb::Step(first.world, dt) && oldProvider.destroyed == 2 && oldProvider.created == 3;
+    if (!retiredOutsideCallback) {
+        ps::RevokeOwner(&oldProvider);
+        ps::RevokeOwner(&newProvider);
+    }
+    Check(retiredOutsideCallback,
+          "release during step and nested release during destroy both retire after the callback");
+    Check(ps::Select(&newProvider, newHandle) == MMS_OK && oldProvider.destroyed == 3,
+          "switching providers retires every remaining instance of the old provider");
+    Check(pb::Step(first.world, dt) && pb::Step(second.world, dt) && newProvider.created == 2 &&
+          oldProvider.stepped == 4 && newProvider.stepped == 2,
+          "only the new provider creates and steps the reused host worlds");
+    Check(ps::Select(&oldProvider, 0) == MMS_E_NOT_FOUND &&
+          ps::Unregister(&oldProvider, newHandle) == MMS_E_NOT_FOUND && ps::RevokeOwner(&oldProvider) &&
+          ps::Active() == newHandle && newProvider.destroyed == 0,
+          "revoking or stopping an inactive owner leaves the active owner's worlds intact");
+
+    pb::Select(pb::Engine::Bullet275);
+    Check(ps::Active() == 0 && newProvider.destroyed == 2 && !pb::Step(first.world, dt),
+          "restoring the built-in path retires the selected provider and yields to native stepping");
+    Check(first.world.stepSimulation(dt, 1, dt) == 1 && first.body.getWorldTransform().getOrigin().y() < 10.f,
+          "the built-in step advances the existing native world after deactivation");
+    Check(ps::Select(&newProvider, newHandle) == MMS_OK && pb::Step(first.world, dt) && pb::Step(second.world, dt) &&
+          pb::Step(third.world, dt) && newProvider.created == 5,
+          "the inactive provider creates fresh worlds when it is selected again");
+    newProvider.releaseOnDestroy = &second.world;
+    pb::Release(first.world);
+    Check(newProvider.destroyed == 4 && ps::RevokeOwner(&newProvider) && newProvider.destroyed == 5,
+          "ordinary release can retire a second world and unloading destroys the remaining instance");
+    std::puts("PASS external solver deferred world release, provider switching and owner retirement");
+}
+struct SoftFixture {
+    mikumikustudio::DynamicsWorld& world;
+    btVector3 points[2];
+    btScalar masses[2]{0, 1};
+    btSoftBody cloth;
+
+    SoftFixture(mikumikustudio::DynamicsWorld& host, float x)
+        : world(host), points{btVector3(x, 20, 0), btVector3(x + 1, 20, 0)},
+          cloth(&host.getWorldInfo(), 2, points, masses) {
+        cloth.appendLink(0, 1);
+        world.addSoftBody(&cloth);
+    }
+    ~SoftFixture() { world.removeSoftBody(&cloth); }
+};
+struct SoftWorldProbe {
+    struct Instance {
+        uint32_t rigidCount;
+        unsigned rigidSteps = 0, softSteps = 0;
+        float pinnedX = 0;
+    };
+    unsigned created = 0, destroyed = 0, rigidSteps = 0, softSteps = 0;
+    bool reject = false;
+    MmsPhysicsSolverV1_2 Api() {
+        return {{{sizeof(MmsPhysicsSolverV1_2), 1, 2},
+            MMS_PHYSICS_CAP_SPHERE | MMS_PHYSICS_CAP_SOFT_BODY, this,
+            [](void* user, const MmsPhysicsSceneV1* scene, MmsPhysicsWorld* out) -> MmsResult {
+                auto& probe = *static_cast<SoftWorldProbe*>(user);
+                Check(ps::Busy() && scene->h.major == 1 && scene->bodyCount <= 1,
+                      "world soft solver receives the rigid scene, including empty scenes");
+                const auto instance = new (std::nothrow) Instance{scene->bodyCount};
+                if (!instance) return MMS_E_MEMORY;
+                *out = reinterpret_cast<MmsPhysicsWorld>(instance);
+                ++probe.created;
+                return MMS_OK;
+            }, [](void* user, MmsPhysicsWorld world, const MmsPhysicsStepV1* step) -> MmsResult {
+                auto& probe = *static_cast<SoftWorldProbe*>(user);
+                auto& instance = *reinterpret_cast<Instance*>(world);
+                Check(instance.rigidCount == 1 && step->stateCount == 1,
+                      "soft-only world skips the rigid callback");
+                *step->output = *step->input;
+                ++instance.rigidSteps;
+                ++probe.rigidSteps;
+                return MMS_OK;
+            }, [](void* user, MmsPhysicsWorld world) {
+                Check(ps::Busy(), "world soft solver destroy is guarded");
+                ++static_cast<SoftWorldProbe*>(user)->destroyed;
+                delete reinterpret_cast<Instance*>(world);
+            }},
+            [](void* user, MmsPhysicsWorld world, const MmsPhysicsSoftStepV1* step) -> MmsResult {
+                auto& probe = *static_cast<SoftWorldProbe*>(user);
+                auto& instance = *reinterpret_cast<Instance*>(world);
+                Check(ps::Busy() && ps::Select(user, 0) == MMS_E_BUSY, "world soft step bars solver changes");
+                Check(step->h.size == sizeof(*step) && step->h.major == 1 && step->h.minor == 0 &&
+                      step->seconds == 1.f / 120.f && step->nodeCount == 2 && step->linkCount == 1 &&
+                      step->nodes[0].inverseMass == 0 && step->nodes[1].inverseMass == 1,
+                      "world soft step uses the existing fixed-step data contract");
+                Check(!instance.rigidCount || instance.rigidSteps == instance.softSteps + 1,
+                      "rigid and soft callbacks use the same instance in step order");
+                if (!instance.softSteps) instance.pinnedX = step->nodes[0].predicted[0];
+                Check(instance.pinnedX == step->nodes[0].predicted[0], "interleaved worlds retain independent handles");
+                ++instance.softSteps;
+                ++probe.softSteps;
+                for (uint32_t i = 0; i < step->nodeCount; ++i)
+                    for (int axis = 0; axis < 3; ++axis)
+                        step->positions[i].position[axis] = step->nodes[i].predicted[axis];
+                step->positions[1].position[0] += probe.reject ? 100.f : .02f;
+                if (probe.reject) step->positions[0].position[0] += 1.f;
+                return MMS_OK;
+            }};
+    }
+};
+void CheckSoftSolverWorlds() {
+    pb::Select(pb::Engine::Bullet275);
+    SoftWorldProbe probe;
+    Fixture mixed, softOnly;
+    softOnly.world.removeRigidBody(&softOnly.body);
+    SoftFixture mixedCloth(mixed.world, -5), separateCloth(softOnly.world, 5);
+    auto api = probe.Api();
+    MmsHandle handle = 0;
+    api.base.h.size = sizeof(MmsPhysicsSolverV1);
+    Check(ps::Register(&probe, &api.base, &handle) == MMS_E_ARGUMENT && !handle,
+          "reject an undersized world-aware solver table");
+    api.base.h.size = sizeof(api);
+    auto noCallback = api;
+    noCallback.stepSoftWorld = nullptr;
+    Check(ps::Register(&probe, &noCallback.base, &handle) == MMS_E_ARGUMENT && !handle,
+          "a world-aware solver advertising soft bodies must provide the function");
+    Check(ps::Register(&probe, &api.base, &handle) == MMS_OK && ps::Select(&probe, handle) == MMS_OK,
+          "register and activate a world-aware soft solver");
+    constexpr float dt = 1.f / 120.f;
+    mixed.world.stepSimulation(dt, 1, dt);
+    softOnly.world.stepSimulation(dt, 1, dt);
+    mixed.world.stepSimulation(dt, 1, dt);
+    softOnly.world.stepSimulation(dt, 1, dt);
+    Check(probe.created == 2 && probe.rigidSteps == 2 && probe.softSteps == 4 && !probe.destroyed,
+          "mixed and soft-only simulation reuse independent worlds");
+    Check(mixedCloth.cloth.m_nodes[1].m_x.x() > -3.97f &&
+          separateCloth.cloth.m_nodes[1].m_x.x() > 6.03f &&
+          mixedCloth.cloth.m_nodes[1].m_v.x() > 1.f &&
+          mixedCloth.cloth.m_nodes[0].m_x.x() == -5.f,
+          "soft positions and velocity publish together, preserving the pinned node");
+
+    probe.reject = true;
+    softOnly.world.stepSimulation(dt, 1, dt);
+    Check(probe.destroyed == 1 && separateCloth.cloth.m_nodes[0].m_x.x() == 5.f &&
+          std::abs(separateCloth.cloth.m_nodes[1].m_x.x() - 6.f) < .5f,
+          "invalid soft output rejects the whole batch and retires that world");
+    probe.reject = false;
+    softOnly.world.stepSimulation(dt, 1, dt);
+    mixed.world.stepSimulation(dt, 1, dt);
+    Check(probe.created == 3 && probe.destroyed == 1 && probe.rigidSteps == 3 && probe.softSteps == 7,
+          "fallback recreates only the rejected world");
+    Check(ps::RevokeOwner(&probe) && probe.destroyed == probe.created,
+          "unload destroys world-aware soft instances before retiring the provider");
+
+    unsigned statelessSteps = 0;
+    const MmsPhysicsSolverV1_1 stateless{{{sizeof(stateless), 1, 1},
+        MMS_PHYSICS_CAP_SOFT_BODY, &statelessSteps, api.base.create, api.base.step, api.base.destroy},
+        [](void* user, const MmsPhysicsSoftStepV1* step) -> MmsResult {
+            ++*static_cast<unsigned*>(user);
+            for (uint32_t i = 0; i < step->nodeCount; ++i)
+                for (int axis = 0; axis < 3; ++axis)
+                    step->positions[i].position[axis] = step->nodes[i].predicted[axis];
+            return MMS_OK;
+        }};
+    Check(ps::Register(&statelessSteps, &stateless.base, &handle) == MMS_OK &&
+          ps::Select(&statelessSteps, handle) == MMS_OK, "1.1 stateless solver still registers");
+    softOnly.world.stepSimulation(dt, 1, dt);
+    Check(statelessSteps == 1 && ps::RevokeOwner(&statelessSteps), "1.1 still steps without a rigid world");
+    softOnly.world.addRigidBody(&softOnly.body);
+    std::puts("PASS world-aware soft solver isolation, soft-only worlds, rejected writeback and 1.1 compatibility");
+}
+void CheckPluginSolver(const wchar_t* fixture, const wchar_t* root) {
+    namespace fs = std::filesystem;
+    using mikumikustudio::plugins::Manager;
+    const auto install = fs::absolute(root) / (L"physics-plugin-" + std::to_wstring(GetCurrentProcessId()) +
+                                             L"-" + std::to_wstring(GetTickCount64()));
+    const auto package = install / L"PLUGINS/test-provider";
+    Check(fs::create_directories(package), "stage isolated native solver package");
+    const auto entry = package / L"physics_solver_fixture.dll";
+    Check(fs::copy_file(fixture, entry), "install solver fixture without plugin.json");
+    Fixture scene, otherScene;
+    Manager manager(install / L"data", [](const std::string& message) { std::puts(message.c_str()); });
+    manager.Load(install / L"PLUGINS");
+    const auto plugins = manager.Status();
+    Check(plugins.size() == 1 && plugins[0].stage == "started", "native loader negotiated the public physics service");
+    const auto choices = ps::Choices();
+    Check(choices.size() == 1 && choices[0].handle == ps::Active() && !choices[0].name.empty(),
+          "loaded solver has a selectable name in the host");
+    pb::Select(pb::Engine::Bullet275);
+    Check(ps::Active() == 0 && ps::SelectFromHost(choices[0].handle) == MMS_OK,
+          "the host can switch back to a registered solver without restarting the plugin");
+    Check(scene.world.stepSimulation(1.f/120.f, 1, 1.f/120.f) == 1 &&
+          scene.body.getWorldTransform().getOrigin().y() == 17.f, "normal physics step applies the loaded solver");
+    Check(otherScene.world.stepSimulation(1.f/120.f, 1, 1.f/120.f) == 1 &&
+          otherScene.body.getWorldTransform().getOrigin().y() == 17.f &&
+          scene.body.getWorldTransform().getOrigin().y() == 17.f,
+          "a second host world has independent state in the loaded solver");
+    Check(manager.Stop() && ps::Active() == 0 && !GetModuleHandleW(entry.filename().c_str()),
+          "unload retires worlds before Stop and frees the plugin");
+    Check(ps::Choices().empty() && ps::SelectFromHost(choices[0].handle) == MMS_E_NOT_FOUND,
+          "unloaded providers disappear and old menu choices cannot select them");
+    std::puts("PASS native solver plugin service, normal step and unload");
+}
+void CheckFrozenKinematicScale() {
+    namespace simulation = mikumikustudio::physics_simulation;
+    using mikumikustudio::plugins::EvaluationSceneFrameData;
+    using mikumikustudio::plugins::EvaluationSceneModels;
+    simulation::Store store;
+    const MmsObjectRef model{{21, 12}, 3};
+    const MmsPhysicsSimulationConfigV1 config{{sizeof(config), 1, 0}, 60, 10, {}, .2f, 0, 0};
+    const auto capture = [&](uint32_t, uint32_t, simulation::ProjectCapture& data) {
+        data.info = {{sizeof(data.info), 1, 0}, 1, 2, 1, 0};
+        auto& body = data.bodies.emplace_back();
+        body.id = 7;
+        body.shape = MMS_PHYSICS_SHAPE_SPHERE;
+        body.motion = MMS_PHYSICS_MOTION_KINEMATIC;
+        body.size[0] = .5f;
+        auto& state = data.states.emplace_back();
+        state.id = body.id;
+        state.world[0] = state.world[5] = state.world[10] = state.world[15] = 1;
+        data.bindings.push_back({{sizeof(MmsPhysicsSimulationBindingV1), 1, 0}, model, body.id, 0, 0});
+        data.kinematics.push_back({model, 0, body.id, {1,0,0,0, 0,1,0,0, 0,0,1,0, 3,0,0,1}});
+        return MMS_OK;
+    };
+    MmsHandle handle{};
+    Check(store.CreateFromProject(&store, &config, &handle, capture) == MMS_OK, "capture kinematic scale fixture");
+    EvaluationSceneFrameData frame;
+    auto models = std::make_shared<EvaluationSceneModels>();
+    models->push_back({model, {{1, 1}}});
+    frame.models = std::move(models);
+    frame.readImpulse = [](uint32_t, uint32_t, MmsEvaluationImpulseV1*, uint32_t* count) {
+        *count = 0;
+        return MMS_OK;
+    };
+    float scale = 2;
+    frame.sample = [&](uint32_t, uint32_t, MmsEvaluationScenePoseV1& out) {
+        out.rigid[0] = out.rigid[5] = out.rigid[10] = out.rigid[15] = 1;
+        out.scaled[0] = scale;
+        out.scaled[5] = out.scaled[10] = out.scaled[15] = 1;
+        out.scaled[12] = 2;
+        return MMS_OK;
+    };
+    const auto read = [&](uint64_t, uint64_t, const simulation::FrameVisitor& visit) { return visit(frame); };
+    const MmsPhysicsSimulationTickV1 tick{{sizeof(tick), 1, 0}, 0, 0, nullptr, nullptr};
+    MmsPhysicsSimulationStateV1 stateInfo{};
+    Check(store.TickFromFrame(&store, handle, &tick, true, read) == MMS_E_UNSUPPORTED &&
+          store.Describe(&store, handle, MMS_PHYSICS_SIMULATION_STAGED, &stateInfo) == MMS_E_NOT_READY &&
+          store.Describe(&store, handle, MMS_PHYSICS_SIMULATION_COMMITTED, &stateInfo) == MMS_OK &&
+          stateInfo.tick == 0, "shape-changing pose leaves the domain unchanged");
+    Check(store.TickFromFrame(&store, handle, &tick, false, read) == MMS_OK &&
+          store.Discard(&store, handle) == MMS_OK, "1.1 impulse-only path does not request poses");
+    scale = 1;
+    MmsPhysicsStateV1 output{};
+    Check(store.TickFromFrame(&store, handle, &tick, true, read) == MMS_OK &&
+          store.Read(&store, handle, MMS_PHYSICS_SIMULATION_STAGED, 0, 1, &output) == MMS_OK &&
+          output.world[12] == 5 && std::abs(output.linearVelocity[0] - 5 * config.ticksPerSecond) < 1e-3f,
+          "standalone drive derives its velocity from the committed pose and the new bind offset");
+    std::puts("PASS frozen kinematic drive scale admission and rigid pivot displacement");
+}
+void CheckFrozenBoneSeedFlag() {
+    namespace simulation = mikumikustudio::physics_simulation;
+    using mikumikustudio::plugins::EvaluationSceneFrameData;
+    using mikumikustudio::plugins::EvaluationSceneModels;
+    simulation::Store store;
+    const MmsObjectRef model{{10, 20}, 3};
+    const MmsPhysicsSimulationConfigV1 config{{sizeof(config), 1, 0}, 60, 10, {}, .2f, 0, 0};
+    const auto capture = [&](uint32_t, uint32_t, simulation::ProjectCapture& data) {
+        data.info = {{sizeof(data.info), 1, 0}, 1, 0, 1, 0};
+        auto& body = data.bodies.emplace_back();
+        body.id = 37;
+        body.shape = MMS_PHYSICS_SHAPE_SPHERE;
+        body.motion = MMS_PHYSICS_MOTION_DYNAMIC;
+        body.mass = 1;
+        body.size[0] = .5f;
+        auto& state = data.states.emplace_back();
+        state.id = body.id;
+        state.world[0] = state.world[5] = state.world[10] = state.world[15] = 1;
+        state.world[12] = 7;
+        data.bindings.push_back({{sizeof(MmsPhysicsSimulationBindingV1), 1, 0}, model, body.id, 0, 0});
+        data.dynamics.push_back({model, 0, 0, 0, 2, {1,0,0,0, 0,1,0,0, 0,0,1,0, -3,0,0,1}});
+        return MMS_OK;
+    };
+    MmsHandle handle{};
+    Check(store.CreateFromProject(&store, &config, &handle, capture) == MMS_OK, "capture bone readback");
+    EvaluationSceneFrameData frame;
+    auto models = std::make_shared<EvaluationSceneModels>();
+    models->push_back({model, {{99, 1}}});
+    frame.models = std::move(models);
+    frame.physicsDisabled = [](uint32_t, uint32_t, bool& disabled) { disabled = true; return true; };
+    const auto read = [&](uint64_t, uint64_t, const simulation::FrameVisitor& visit) { return visit(frame); };
+    MmsPhysicsSimulationBoneSeedV1 result{};
+    Check(store.ReadBoneSeed(&store, handle, MMS_PHYSICS_SIMULATION_COMMITTED, 0, 0, &result, read) == MMS_OK &&
+          result.flags == MMS_PHYSICS_SIMULATION_BONE_PHYSICS_DISABLED && result.world[12] == 4 &&
+          result.bodyId == 37 && result.bone.lo == 99 && result.rigidMode == 2,
+          "capture readback mode and key disable flag without changing the raw matrix");
+    std::puts("PASS frozen bone seed physics-disabled flag and inverse bind");
+}
+int wmain(int argc, wchar_t** argv) {
+    Check(argc == 1 || argc == 3, "usage: physics_backend_tests [SOLVER_DLL TEST_DIRECTORY]");
+    Bullet3Api embedded{};
+    MmsBullet3GetApi(&embedded);
+    Check(embedded.abiVersion==1 && embedded.bulletVersion>=300 && embedded.create && embedded.step,
+          "Bullet3 API is statically embedded in the executable");
     Check(pb::Selected()==pb::Engine::Bullet3,"Bullet3 is the default engine");
     RunGravity(pb::Engine::Bullet3);
     RunGravity(pb::Engine::Bullet275);
     RunGravity(pb::Engine::Bullet3);
     CheckMovedGround();
+    for (const auto engine : {pb::Engine::Bullet275, pb::Engine::Bullet3}) {
+        CheckKinematicContact(engine, 1, .2f);
+        CheckKinematicContact(engine, 2, .35f);
+        CheckJointStop(engine, .5f);
+        CheckJointStop(engine, .35f);
+    }
+    std::puts("PASS live animation velocities, contact ERP and 6DOF stop ERP on both backends");
     CheckCompatibilityFallback();
+    CheckExternalSolver();
+    CheckHostDrivenBodyPoses();
+    CheckSolverWorldRetirement();
+    CheckSoftSolverWorlds();
+    CheckFrozenKinematicScale();
+    CheckFrozenBoneSeedFlag();
+    if (argc == 3) CheckPluginSolver(argv[1], argv[2]);
     std::puts("PASS native CPU physics backend selection");
 }

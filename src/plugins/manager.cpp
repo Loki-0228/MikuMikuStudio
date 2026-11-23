@@ -9,6 +9,10 @@
 #include "ui_property_refresh.hpp"
 #include "render_image_store.hpp"
 #include "evaluation_store.hpp"
+#include "physics_solver_registry.hpp"
+#if !MMD_ORIGINAL_PROFILE
+#include "physics_simulation.hpp"
+#endif
 #include <mms/dx12_viewport.h>
 #include <atomic>
 #include <mutex>
@@ -62,6 +66,9 @@ struct Manager::Impl {
     PropertyNotificationQueue pendingPropertyChanges;
     UiRegistry registry;
     RenderService render;
+#if !MMD_ORIGINAL_PROFILE
+    physics_simulation::Capture captureSimulation;
+#endif
     Instance* dx12Pass = nullptr;
     std::function<bool()> dx12ViewportProjectChanged;
     RenderImageStore images;
@@ -73,6 +80,10 @@ struct Manager::Impl {
     std::shared_ptr<EvaluationStore> evaluations;
     NativeLoader loader;
     std::vector<std::unique_ptr<Instance>> instances;
+#if !MMD_ORIGINAL_PROFILE
+    // The independent bake worker leases evaluation data owned by these clients.
+    physics_simulation::Store simulation;
+#endif
     struct EditBridge final : EditHost {
         Impl& manager;
         EditHost& target;
@@ -449,6 +460,79 @@ struct Manager::Impl {
         --active;
         return result;
     }
+    static MmsResult PhysicsAccess(const Instance& client) noexcept {
+        if (GetCurrentThreadId() != client.host->thread) return MMS_E_THREAD;
+        if (client.host->closing || client.stopping) return MMS_E_NOT_READY;
+        return MMS_OK;
+    }
+#if !MMD_ORIGINAL_PROFILE
+    template<auto Method, class... Args>
+    static MmsResult MMS_CALL SimulationCall(void* context, Args... args) noexcept {
+        return Boundary([&]() -> MmsResult {
+            if (!context) return MMS_E_ARGUMENT;
+            auto& client = *static_cast<Instance*>(context);
+            if (const auto access = PhysicsAccess(client); access != MMS_OK) return access;
+            return (client.host->simulation.*Method)(&client, args...);
+        });
+    }
+    static physics_simulation::ReadFrame SimulationFrame(Instance& client, MmsHandle frame) {
+        return [&client, frame](uint64_t generation, uint64_t revision, const physics_simulation::FrameVisitor& visit) {
+            return client.host->evaluations->UsePhysicsFrame(client.evaluation, frame, generation, revision, visit);
+        };
+    }
+    template<bool driveBones>
+    static MmsResult MMS_CALL SimulationTickFromFrame(void* context, MmsHandle domain, MmsHandle frame,
+        const MmsPhysicsSimulationTickV1* drives) noexcept {
+        return Boundary([&]() -> MmsResult {
+            if (!context) return MMS_E_ARGUMENT;
+            auto& client = *static_cast<Instance*>(context);
+            if (const auto access = PhysicsAccess(client); access != MMS_OK) return access;
+            return client.host->simulation.TickFromFrame(&client, domain, drives, driveBones, SimulationFrame(client, frame));
+        });
+    }
+    static MmsResult MMS_CALL SimulationReadBoneSeed(void* context, MmsHandle domain, uint32_t state,
+        MmsHandle frame, uint32_t model, uint32_t bone, MmsPhysicsSimulationBoneSeedV1* out) noexcept {
+        return Boundary([&]() -> MmsResult {
+            if (!context) return MMS_E_ARGUMENT;
+            auto& client = *static_cast<Instance*>(context);
+            if (const auto access = PhysicsAccess(client); access != MMS_OK) return access;
+            return client.host->simulation.ReadBoneSeed(&client, domain, state, model, bone, out,
+                SimulationFrame(client, frame));
+        });
+    }
+    static MmsResult MMS_CALL SimulationEvaluatePose(void* context, MmsHandle domain, uint32_t state,
+        const MmsEvaluationFrameQueryV1* query, MmsHandle* out) noexcept {
+        return Boundary([&]() -> MmsResult {
+            if (!context || !query || !out) return MMS_E_ARGUMENT;
+            auto& client = *static_cast<Instance*>(context);
+            if (const auto access = PhysicsAccess(client); access != MMS_OK) return access;
+            physics_simulation::PoseInputs inputs;
+            const auto status = client.host->simulation.CopyPoseInputs(&client, domain, state, inputs);
+            if (status != MMS_OK) return status;
+            return client.host->evaluations->EvaluatePhysicsFrame(client.evaluation, query, out, inputs);
+        });
+    }
+    static MmsResult MMS_CALL SimulationReadBakedBoneKey(void* context, MmsHandle frame,
+        uint32_t model, uint32_t bone, MmsBoneMotionKeyV1* out) noexcept {
+        return Boundary([&]() -> MmsResult {
+            if (!context) return MMS_E_ARGUMENT;
+            auto& client = *static_cast<Instance*>(context);
+            if (const auto access = PhysicsAccess(client); access != MMS_OK) return access;
+            return client.host->evaluations->ReadBakedBoneKey(client.evaluation, frame, model, bone, out);
+        });
+    }
+    static MmsResult MMS_CALL SimulationSubmitBake(void* context, MmsHandle domain,
+        const MmsPhysicsBakeRequestV1* query, MmsHandle* out) noexcept {
+        return Boundary([&]() -> MmsResult {
+            if (!context) return MMS_E_ARGUMENT;
+            auto& client = *static_cast<Instance*>(context);
+            if (const auto access = PhysicsAccess(client); access != MMS_OK) return access;
+            auto& host = *client.host;
+            if (!host.evaluations) return MMS_E_NOT_READY;
+            return host.simulation.SubmitBake(&client, domain, query, out, *host.evaluations, client.evaluation);
+        });
+    }
+#endif
     MmsResult Query(Instance& i, MmsString name, uint32_t major, uint32_t minor, uint32_t bytes, void* out) {
         if (GetCurrentThreadId() != thread) return MMS_E_THREAD;
         const auto id = String(name);
@@ -518,6 +602,86 @@ struct Manager::Impl {
             if (closing || i.stopping.load()) return MMS_E_NOT_READY;
             return Table(major, minor, bytes, out, images.Api(i.images));
         }
+#if !MMD_ORIGINAL_PROFILE
+        if (id == MMS_PHYSICS_SIMULATION_SERVICE) {
+            if (closing || i.stopping) return MMS_E_NOT_READY;
+            using Store = physics_simulation::Store;
+            const MmsPhysicsSimulationApiV1 api{{sizeof(MmsPhysicsSimulationApiV1), 1, 0}, &i,
+                &SimulationCall<&Store::Capabilities>, &SimulationCall<&Store::Create>,
+                &SimulationCall<&Store::Tick>, &SimulationCall<&Store::Reset>,
+                &SimulationCall<&Store::Commit>, &SimulationCall<&Store::Discard>,
+                &SimulationCall<&Store::Describe>, &SimulationCall<&Store::Read>,
+                &SimulationCall<&Store::Destroy>};
+            if (minor >= MMS_PHYSICS_SIMULATION_PROJECT_MINOR && minor <= MMS_PHYSICS_SIMULATION_BAKE_JOBS_MINOR) {
+                if (major != 1 || !captureSimulation || !evaluations) return MMS_E_VERSION;
+                auto base = api;
+                base.h = {sizeof(MmsPhysicsSimulationApiV1_1), 1, MMS_PHYSICS_SIMULATION_PROJECT_MINOR};
+                MmsPhysicsSimulationApiV1_1 project{base,
+                    [](void* context, const MmsPhysicsSimulationConfigV1* cfg, MmsHandle* result) -> MmsResult {
+                        return Boundary([&]() -> MmsResult {
+                            if (!context) return MMS_E_ARGUMENT;
+                            auto& client = *static_cast<Instance*>(context);
+                            if (const auto access = PhysicsAccess(client); access != MMS_OK) return access;
+                            auto& host = *client.host;
+                            return host.simulation.CreateFromProject(&client, cfg, result, host.captureSimulation);
+                        });
+                    },
+                    &SimulationCall<&Store::DescribeProject>, &SimulationCall<&Store::ReadBinding>,
+                    &SimulationTickFromFrame<false>};
+                if (minor == MMS_PHYSICS_SIMULATION_PROJECT_MINOR)
+                    return Table(major, 0, bytes, out, project);
+                MmsPhysicsSimulationApiV1_2 pose{project, &SimulationTickFromFrame<true>};
+                pose.base.base.h = {sizeof(MmsPhysicsSimulationApiV1_2), 1, MMS_PHYSICS_SIMULATION_POSE_MINOR};
+                if (minor == MMS_PHYSICS_SIMULATION_POSE_MINOR)
+                    return Table(major, 0, bytes, out, pose);
+                pose.base.base.h = {sizeof(MmsPhysicsSimulationApiV1_3), 1, MMS_PHYSICS_SIMULATION_BONE_MINOR};
+                MmsPhysicsSimulationApiV1_3 feedback{pose, &SimulationReadBoneSeed};
+                if (minor == MMS_PHYSICS_SIMULATION_BONE_MINOR)
+                    return Table(major, 0, bytes, out, feedback);
+                feedback.base.base.base.h = {sizeof(MmsPhysicsSimulationApiV1_4), 1, MMS_PHYSICS_SIMULATION_EVALUATE_MINOR};
+                MmsPhysicsSimulationApiV1_4 evaluate{feedback, &SimulationEvaluatePose};
+                if (minor == MMS_PHYSICS_SIMULATION_EVALUATE_MINOR)
+                    return Table(major, 0, bytes, out, evaluate);
+                evaluate.base.base.base.base.h = {sizeof(MmsPhysicsSimulationApiV1_5), 1,
+                    MMS_PHYSICS_SIMULATION_BAKE_KEYS_MINOR};
+                MmsPhysicsSimulationApiV1_5 bake{evaluate, &SimulationReadBakedBoneKey};
+                if (minor == MMS_PHYSICS_SIMULATION_BAKE_KEYS_MINOR)
+                    return Table(major, 0, bytes, out, bake);
+                bake.base.base.base.base.base.h = {sizeof(MmsPhysicsSimulationApiV1_6), 1,
+                    MMS_PHYSICS_SIMULATION_BAKE_JOBS_MINOR};
+                const MmsPhysicsSimulationApiV1_6 jobs{bake, &SimulationCall<&Store::BakeCapabilities>,
+                    &SimulationSubmitBake, &SimulationCall<&Store::QueryBake>, &SimulationCall<&Store::CancelBake>,
+                    &SimulationCall<&Store::ReadBakeTracks>, &SimulationCall<&Store::ReadBakeKeys>,
+                    &SimulationCall<&Store::ReleaseBake>};
+                return Table(major, 0, bytes, out, jobs);
+            }
+            return Table(major, minor, bytes, out, api);
+        }
+        if (id == MMS_PHYSICS_BACKEND_SERVICE) {
+            if (closing || i.stopping) return MMS_E_NOT_READY;
+            if (minor > MMS_PHYSICS_BACKEND_SOFT_WORLD_MINOR) return MMS_E_VERSION;
+            const MmsPhysicsBackendApiV1 api{{sizeof(MmsPhysicsBackendApiV1), 1, static_cast<uint16_t>(minor)}, &i,
+                [](void* context, const MmsPhysicsSolverV1* solver, MmsHandle* result) -> MmsResult {
+                    auto& client = *static_cast<Instance*>(context);
+                    if (result) *result = 0;
+                    if (const auto access = PhysicsAccess(client); access != MMS_OK) return access;
+                    return physics_solver::Register(&client, solver, result, client.displayName);
+                }, [](void* context, MmsHandle solver, MmsPhysicsSolverInfoV1* info) -> MmsResult {
+                    auto& client = *static_cast<Instance*>(context);
+                    if (const auto access = PhysicsAccess(client); access != MMS_OK) return access;
+                    return physics_solver::Query(&client, solver, info);
+                }, [](void* context, MmsHandle solver) -> MmsResult {
+                    auto& client = *static_cast<Instance*>(context);
+                    if (const auto access = PhysicsAccess(client); access != MMS_OK) return access;
+                    return physics_solver::Select(&client, solver);
+                }, [](void* context, MmsHandle solver) -> MmsResult {
+                    auto& client = *static_cast<Instance*>(context);
+                    if (const auto access = PhysicsAccess(client); access != MMS_OK) return access;
+                    return physics_solver::Unregister(&client, solver);
+                }};
+            return Table(major, 0, bytes, out, api);
+        }
+#endif
 #if MMD_ENABLE_DX12
         if (id == MMS_DX12_VIEWPORT_SERVICE) {
             if (closing || i.stopping) return MMS_E_NOT_READY;
@@ -861,7 +1025,11 @@ struct Manager::Impl {
         }
     }
     bool StopOne(Instance& i) {
+        if (!physics_solver::RevokeOwner(&i)) return false;
         i.stopping = true; i.ui.stopping = true; i.scene.stopping = true; i.storage.stopping = true; i.edit.stopping = true; i.status.stage = "stopping";
+#if !MMD_ORIGINAL_PROFILE
+        simulation.DropOwner(&i);
+#endif
         registry.RevokeLayoutPreviews(i.ui);
         // Retire even clients with no callbacks in the dispatch list. Cached
         // service tables must not resurrect callbacks from stop/destroy.
@@ -913,6 +1081,9 @@ struct Manager::Impl {
         KillTimer(wake, kRefreshRetry);
         for (const auto& i : instances) {
             i->stopping = true; i->ui.stopping = true; i->scene.stopping = true;
+#if !MMD_ORIGINAL_PROFILE
+            simulation.DropOwner(i.get());
+#endif
             registry.RevokeLayoutPreviews(i->ui);
             images.Retire(i->images);
             if (evaluations) evaluations->Retire(i->evaluation);
@@ -945,6 +1116,12 @@ struct Manager::Impl {
             auto instance = std::make_unique<Instance>(); auto& i = *instance; i.host = this; i.ui = {&registry, m.id}; i.render.id = m.id; i.status = {m.id, "validated", {}, m.package};
             i.images.owner = &images;
             i.evaluation.owner = evaluations.get();
+#if !MMD_ORIGINAL_PROFILE
+            if (captureSimulation) {
+                i.evaluation.simulation = &simulation;
+                i.evaluation.simulationOwner = &i;
+            }
+#endif
             i.storage.store = &storage; i.storage.id = m.id;
             if (globalSettings && std::find(m.capabilities.begin(), m.capabilities.end(), "settings.global") != m.capabilities.end())
                 i.settingsManifestId = m.id;
@@ -1023,6 +1200,11 @@ void Manager::SetRefreshGuard(std::function<bool()> guard) {
     if (GetCurrentThreadId() != impl_->thread || ExecutingCallback()) throw std::invalid_argument("refresh configuration boundary");
     impl_->refreshGuard = std::move(guard);
 }
+#if !MMD_ORIGINAL_PROFILE
+void Manager::SetPhysicsProjectCapture(physics_simulation::Capture capture) {
+    impl_->captureSimulation = std::move(capture);
+}
+#endif
 void Manager::AdvanceRefreshEpoch() {
     if (GetCurrentThreadId() != impl_->thread) throw std::invalid_argument("refresh epoch thread");
     impl_->registry.Refresh().AdvanceProjectEpoch();
@@ -1084,7 +1266,7 @@ void Manager::RetireDx12Viewport(uint64_t generation) noexcept {
 }
 MmsResult Manager::SaveUiPreferences() { return impl_->SavePreferences(); }
 StorageStore& Manager::Storage() { return impl_->storage; }
-bool Manager::ExecutingCallback() const { return impl_->active != 0 || impl_->render.InCallback() || impl_->notifyingEdit || impl_->registry.InCallback() || impl_->storage.InCallback() ||
+bool Manager::ExecutingCallback() const { return impl_->active != 0 || physics_solver::Busy() || impl_->render.InCallback() || impl_->notifyingEdit || impl_->registry.InCallback() || impl_->storage.InCallback() ||
     (impl_->edits && impl_->edits->InCallback()); }
 bool Manager::InCallback() const { return ExecutingCallback() || impl_->storage.Prepared(); }
 std::vector<PluginStatus> Manager::Status() const { auto result = impl_->failed; for (const auto& i : impl_->instances) result.push_back(i->status); return result; }

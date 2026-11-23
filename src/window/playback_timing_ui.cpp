@@ -1,11 +1,13 @@
 #include "playback_timing_ui.hpp"
 #include "physics_settings_controls.hpp"
+#include "../plugins/physics_solver_registry.hpp"
 
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <Windows.h>
 
 #include "mikumikustudio/frame_limits.hpp"
+#include "mikumikustudio/physics_backend.hpp"
 #include "mikumikustudio/main_panel_layout.hpp"
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
@@ -32,6 +34,7 @@ constexpr UINT kPhysicsSettings = 32925;
 
 constexpr int kFps = 100;
 constexpr int kResetPhysics = 107;
+constexpr int kEngine = 3706;
 
 struct Text {
     const wchar_t* zh;
@@ -45,7 +48,7 @@ const wchar_t* Tr(const MMDApp& app, Text text) {
 }
 
 constexpr Text kPlaybackTitle{L"播放帧率", L"Playback frame rate", L"再生フレームレート"};
-constexpr Text kPhysicsTitle{L"实时物理设置", L"Real-time physics settings", L"リアルタイム物理演算設定"};
+constexpr Text kPhysicsTitle{L"物理运算设置", L"Physics settings", L"物理演算設定"};
 
 bool SettingsAvailable(MMDApp& app) {
     return !app.PlaybackActive() && !app.RecordingWindow();
@@ -72,10 +75,36 @@ void InsertItem(HMENU menu, int pos, UINT id) {
 }
 
 struct Dialog {
+    struct EngineChoice {
+        physics_backend::Engine builtin{};
+        MmsHandle solver = 0;
+    };
     MMDApp& app;
     bool physics;
     physics_settings_controls::Editor controls;
+    std::vector<EngineChoice> engines;
 };
+
+void FillEngines(HWND window, Dialog& dialog) {
+    const auto combo = GetDlgItem(window, kEngine);
+    SendMessageW(combo, CB_RESETCONTENT, 0, 0);
+    dialog.engines.clear();
+    const auto add = [&](const wchar_t* name, Dialog::EngineChoice choice, bool selected) {
+        const auto item = SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(name));
+        if (item < 0) return;
+        dialog.engines.push_back(choice);
+        if (selected) SendMessageW(combo, CB_SETCURSEL, item, 0);
+    };
+    const auto builtin = physics_backend::Selected();
+    if (!build_profile::original)
+        add(L"Bullet 3", {physics_backend::Engine::Bullet3}, builtin == physics_backend::Engine::Bullet3);
+    add(L"Bullet 2.75", {physics_backend::Engine::Bullet275}, builtin == physics_backend::Engine::Bullet275);
+    if (!build_profile::original) {
+        const auto active = physics_solver::Active();
+        for (const auto& solver : physics_solver::Choices())
+            add(solver.name.c_str(), {builtin, solver.handle}, solver.handle == active);
+    }
+}
 
 void Control(HWND dialog, const wchar_t* type, const wchar_t* text, DWORD style,
              int id, int x, int y, int width, int height, DWORD exStyle = 0) {
@@ -128,6 +157,22 @@ bool Apply(HWND window, Dialog& dialog) {
     }
     proposed.followPlaybackFps = false;
     if (!playback_timing::Valid(proposed)) return false;
+    const auto selected = SendDlgItemMessageW(window,kEngine,CB_GETCURSEL,0,0);
+    if (selected < 0 || static_cast<std::size_t>(selected) >= dialog.engines.size()) return false;
+    const auto engine = dialog.engines[selected];
+    if (engine.solver) {
+        const auto result = physics_solver::SelectFromHost(engine.solver);
+        if (result == MMS_E_NOT_FOUND) {
+            FillEngines(window, dialog);
+            MessageBoxW(window, Tr(dialog.app, {L"该物理引擎已卸载，请重新选择。",
+                L"The physics engine was unloaded. Choose another engine.", L"物理エンジンがアンロードされました。選び直してください。"}),
+                Tr(dialog.app, kPhysicsTitle), MB_OK | MB_ICONWARNING);
+            SetFocus(GetDlgItem(window, kEngine));
+        }
+        if (result != MMS_OK) return false;
+    } else {
+        physics_backend::Select(engine.builtin);
+    }
     settings = std::move(proposed);
     return true;
 }
@@ -140,12 +185,17 @@ void Init(HWND window, Dialog& dialog) {
         auto physical = settings.physics;
         physical.baseRateHz = playback_timing::PhysicsRate(settings);
         physical.substeps = physical.rateMultiplier = 1;
-        dialog.controls.Create(window,app.EnglishUI(),10,10,360,physical);
+        Control(window,L"STATIC",Tr(app,{L"物理引擎",L"Physics engine",L"物理エンジン"}),
+                SS_LEFT,-1,10,13,133,14);
+        Control(window,L"COMBOBOX",L"",WS_TABSTOP|CBS_DROPDOWNLIST|WS_VSCROLL,
+                kEngine,146,10,224,60);
+        FillEngines(window, dialog);
+        dialog.controls.Create(window,app.EnglishUI(),10,35,360,physical,true);
     } else {
         Edit(window, kFps, Tr(app, {L"播放帧率（FPS）", L"Playback frame rate (FPS)", L"再生フレームレート（FPS）"}),
              std::to_wstring(settings.playbackFps).c_str(), 10, true);
     }
-    const int buttonY = dialog.physics ? 218 : 33;
+    const int buttonY = dialog.physics ? 145 : 33;
     if (dialog.physics) {
         Control(window, L"BUTTON", Tr(app, {L"恢复默认", L"Restore defaults", L"既定値に戻す"}),
                 WS_TABSTOP | BS_PUSHBUTTON, kResetPhysics, 10, buttonY, 86, 15);
@@ -177,6 +227,7 @@ INT_PTR CALLBACK DialogProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
     case kResetPhysics:
         if (!dialog->physics || HIWORD(wParam) != BN_CLICKED) return FALSE;
         dialog->controls.Set(bake::Settings{});
+        SendDlgItemMessageW(window,kEngine,CB_SETCURSEL,0,0);
         return TRUE;
     default:
         return FALSE;
@@ -189,7 +240,7 @@ void ShowDialog(MMDApp& app, bool physics) {
     DLGTEMPLATE layout{};
     layout.style = WS_POPUP | WS_CAPTION | WS_SYSMENU | DS_MODALFRAME | DS_SETFONT | DS_CENTER;
     layout.cx = physics ? 380 : 220;
-    layout.cy = physics ? 244 : 58;
+    layout.cy = physics ? 171 : 58;
     std::vector<WORD> data((sizeof(layout) + 1) / 2);
     std::memcpy(data.data(), &layout, sizeof(layout));
     data.insert(data.end(), {0, 0, 0, 9});
@@ -247,7 +298,7 @@ void RefreshMenu(MMDApp* app) {
         if (reset >= 0 && Position(physics, kPhysicsSettings) < 0)
             InsertItem(physics, reset + 1, kPhysicsSettings);
         SetItem(physics, kPhysicsSettings,
-            Tr(*app, {L"实时物理设置…", L"Real-time physics settings…", L"リアルタイム物理演算設定…"}), enabled);
+            Tr(*app, {L"物理运算设置…", L"Physics settings…", L"物理演算設定…"}), enabled);
     }
 }
 

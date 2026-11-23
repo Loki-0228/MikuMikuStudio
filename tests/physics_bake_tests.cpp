@@ -22,6 +22,10 @@
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
 #include "mikumikustudio/ui_language.hpp"
+#if !MMD_ORIGINAL_PROFILE
+#include "../src/physics/playback_constraint.hpp"
+#include "../src/plugins/physics_solver_registry.hpp"
+#endif
 #include <btBulletDynamicsCommon.h>
 #include <CommCtrl.h>
 #include <array>
@@ -398,6 +402,51 @@ void ScenePhysicsUnit(){
     };
     setup(a,rigidA,bodyA,0);setup(b,rigidB,bodyB,1);
     auto* previous=g_Block;g_Block=app.get();
+#if !MMD_ORIGINAL_PROFILE
+    {
+        PlaybackSpringConstraint joint(bodyA,bodyB,btTransform::getIdentity(),btTransform::getIdentity(),true);
+        joint.enableSpring(0,true);
+        joint.setStiffness(0,18.f);
+        joint.setDamping(0,.7f);
+        joint.setUserConstraintId(7);
+        world.addConstraint(&joint,true);
+        std::array<mdl::RigidRecord,2> linked{rigidA,rigidB};
+        linked[1].boneIndex=-1;
+        mdl::JointRecord record{};
+        record.constraint=joint.getUid();record.rigidA=0;record.rigidB=1;
+        a.model->rigidTable=linked.data();a.model->rigidCount=2;
+        a.model->jointTable=&record;a.model->jointCount=1;
+        b.model->rigidTable=nullptr;b.model->rigidCount=0;
+        struct Calls {int worlds=0;int steps=0;} calls;
+        const MmsPhysicsSolverV1 provider{{sizeof(provider),1,0},MMS_PHYSICS_CAP_SPHERE|MMS_PHYSICS_CAP_SPRING_6DOF,&calls,
+            [](void* user,const MmsPhysicsSceneV1* scene,MmsPhysicsWorld* out)->MmsResult {
+                if(scene->bodyCount!=2||scene->jointCount!=1)return MMS_E_ARGUMENT;
+                const auto& joint=scene->joints[0];
+                if(!joint.disableLinkedCollision||!joint.springEnabled[0]||joint.stiffness[0]!=18.f||joint.damping[0]!=.7f)
+                    return MMS_E_ARGUMENT;
+                ++static_cast<Calls*>(user)->worlds;
+                *out=reinterpret_cast<MmsPhysicsWorld>(user);
+                return MMS_OK;
+            },[](void* user,MmsPhysicsWorld,const MmsPhysicsStepV1* step)->MmsResult {
+                std::copy_n(step->input,step->stateCount,step->output);
+                step->output[0].world[13]+=.25f;
+                ++static_cast<Calls*>(user)->steps;
+                return MMS_OK;
+            },[](void*,MmsPhysicsWorld){}};
+        MmsHandle handle=0;
+        Check(physics_solver::Register(&calls,&provider,&handle,L"Bake provider")==MMS_OK&&
+              physics_solver::SelectFromHost(handle)==MMS_OK,"select the provider as in the physics settings");
+        bake::Request request;request.physics=true;request.keyframes=false;request.lastFrame=4;
+        const auto baked=bake::Compute(*app,request);
+        Check(baked.error==bake::Error::None&&calls.worlds==1&&calls.steps==10,
+              "physics bake runs all substeps with the selected provider and cloned PMX joint");
+        Check(physics_solver::RevokeOwner(&calls),"remove the bake test provider");
+        world.removeConstraint(&joint);
+        a.model->rigidTable=&rigidA;a.model->rigidCount=1;
+        a.model->jointTable=nullptr;a.model->jointCount=0;
+        b.model->rigidTable=&rigidB;b.model->rigidCount=1;
+    }
+#endif
     const int initialDialogs=dialogs;scenePhysicsDialog=true;bake::HandleCommand(app.get(),bake::kBakePhysicsMenuCommand);scenePhysicsDialog=false;
     Check(dialogs==initialDialogs+1,"camera page opens physics bake without scene tracks");
     const auto beforeA=a.keys,beforeB=b.keys;const auto poseA=bodyA.getWorldTransform(),poseB=bodyB.getWorldTransform();
@@ -1264,7 +1313,7 @@ void MenuRegression(MMDApp* app){
     // neighbour is checked instead.
     const int helpIndex=TopLevelIndexWithCommand(menu,kHelpAboutCommand);
     Check(baking&&index>=0&&helpIndex>=0&&index+1==helpIndex,"the baking popup sits directly in front of Help");
-    const unsigned commands[]={bake::kBakeMenuCommand,bake::kBakePhysicsMenuCommand,
+    const unsigned commands[]={bake::kBakePhysicsMenuCommand,bake::kBakeMenuCommand,
                                bake::kBakeMeshMenuCommand,bake::kClearMeshBakeMenuCommand};
     Check(baking&&GetMenuItemCount(baking)==4&&CommandItems(baking,bake::kExportMenuCommand)==0,
           "four baking entries with no duplicate ABC command");

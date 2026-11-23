@@ -56,7 +56,8 @@ void Text(Bytes& b, bool utf8, const wchar_t* text = L"测试_A_\U0001f31f") {
         if (length) WideCharToMultiByte(CP_UTF8,0,text,int(n),reinterpret_cast<char*>(b.data()+first),length,nullptr,nullptr);
     }
 }
-Bytes Fixture(int width, bool utf8, bool soft = true, unsigned char shape = 0, int anchor = -1) {
+Bytes Fixture(int width, bool utf8, bool soft = true, unsigned char shape = 0, int anchor = -1,
+              unsigned short ignoredCollisionGroups = 0) {
     Bytes b{'P','M','X',' '}; Put(b,2.1f);
     for (unsigned char v : std::array<unsigned char,9>{8,static_cast<unsigned char>(utf8),0,static_cast<unsigned char>(width),static_cast<unsigned char>(width),static_cast<unsigned char>(width),static_cast<unsigned char>(width),static_cast<unsigned char>(width),static_cast<unsigned char>(width)}) Put(b,v);
     for (int i = 0; i < 4; ++i) Text(b,utf8);
@@ -95,7 +96,7 @@ Bytes Fixture(int width, bool utf8, bool soft = true, unsigned char shape = 0, i
     Put(b,soft?1u:0u);
     if (soft) {
         Text(b,utf8);Text(b,utf8);Put(b,shape);Index(b,0,width);
-        Put(b,static_cast<unsigned char>(1));Put(b,static_cast<unsigned short>(0));Put(b,static_cast<unsigned char>(0));
+        Put(b,static_cast<unsigned char>(1));Put(b,ignoredCollisionGroups);Put(b,static_cast<unsigned char>(0));
         Put(b,0);Put(b,0);Put(b,1.f);Put(b,.01f);Put(b,0);
         Floats(b,{1,.01f,0,0,0,0,.2f,0,1,.1f,1,.7f,.1f,1,.5f,.5f,.5f,.5f});
         for (int i : {0,4,0,4}) Put(b,i);
@@ -274,7 +275,10 @@ void VertexColorShader(Host& host) {
 void Integration(Host& host,int width,bool utf8) {
     const auto texts=owned_text::Count();
     {
-        Model model;Check(Load(host,model,Fixture(width,utf8)),"load full PMX 2.1 fixture");
+        // The fixture rigid bodies start inside the cloth. Exclude their group
+        // so the playback and sampling checks can measure gravity.
+        constexpr unsigned short ignoreFixtureRigidGroup = 1u << 0;
+        Model model;Check(Load(host,model,Fixture(width,utf8,true,0,-1,ignoreFixtureRigidGroup)),"load full PMX 2.1 fixture");
         if(!model.data->loadComplete)return;
         auto& m=*model.data;
         Check(m.vertexCount==3&&m.pmxVertices[2].weightType==mdl::PmxWeightType::qdef&&m.pmxVertices[2].bone[1]==1&&Near(m.pmxVertices[2].weight[1],.5f),"QDEF preserves stream alignment and all influences");

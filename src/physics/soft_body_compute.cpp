@@ -34,6 +34,9 @@ double Elapsed(std::chrono::steady_clock::time_point start){return std::chrono::
 bool Cpu(Result reason,const char* detail="") {status.result=reason;status.detail=detail;++status.cpuSteps;return false;}
 }
 const Status& GetStatus(){return status;}
+void RetireD3D12Device(ID3D12Device* device) noexcept {
+    if (runtime.solver && runtime.solver->Device() == device) runtime = {};
+}
 bool SolveClusters(btAlignedObjectArray<btSoftBody*>& softBodies,const processor::Selection& selection) {
     status.clusterIterationsCpu=false;
     int iterations=0;unsigned count=0;

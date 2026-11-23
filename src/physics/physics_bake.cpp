@@ -3,6 +3,7 @@
 #include "mikumikustudio/physics_scale.hpp"
 #include "mikumikustudio/physics_bake.hpp"
 #include "mikumikustudio/morph_curve.hpp"
+#include "mikumikustudio/bone_curve.hpp"
 #include "mikumikustudio/bone_key_pool.hpp"
 #include "mikumikustudio/bone_pose_safety.hpp"
 #include "mikumikustudio/affine_skinning.hpp"
@@ -17,6 +18,7 @@
 #include "mikumikustudio/frame_presentation.hpp"
 #include "mikumikustudio/history_physics.hpp"
 #include "../app/playback_physics_samples.hpp"
+#include "playback_constraint.hpp"
 #include "tuned_constraint_solver.hpp"
 #include <btBulletDynamicsCommon.h>
 #include <BulletDynamics/ConstraintSolver/btGeneric6DofSpringConstraint.h>
@@ -57,7 +59,8 @@ struct ModelCopy {
     std::vector<mdl::MaterialMorphPool> materialAdd, materialMul;
     std::vector<unsigned> indices;
     unsigned char* raw() { return reinterpret_cast<unsigned char*>(model.get()); }
-    explicit ModelCopy(const mdl::ModelRecord& source, bool geometry = false) : model(new mdl::ModelRecord(source)) {
+    explicit ModelCopy(const mdl::ModelRecord& source, bool geometry = false,
+        bool copyBoneCurves = false) : model(new mdl::ModelRecord(source)) {
         geometry = geometry || pmx21::HasSoftBodies(reinterpret_cast<const unsigned char*>(&source));
         auto& m = *model;
         if (!source.boneKeys || !source.displayKeys ||
@@ -100,44 +103,22 @@ struct ModelCopy {
             bone_scale::CopyState(original, raw());
             morph_curve::CopyState(original, raw());
             pmx21::CopyState(original, raw());
+            if (copyBoneCurves) bone_curve::CopyState(original, raw());
         } catch (...) {
             // A failed constructor does not run ~ModelCopy. Remove any side
             // tables published before a later copy failed.
-            physics_scale::Forget(raw());
-            bone_scale::Forget(raw());
-            morph_curve::Forget(raw());
-            pmx21::Forget(raw());
+            ForgetSideTables();
             throw;
         }
     }
-    ~ModelCopy() { pmx21::Forget(raw()); physics_scale::Forget(raw()); bone_scale::Forget(raw()); morph_curve::Forget(raw()); }
-};
-class BakeJoint final : public btGeneric6DofSpringConstraint {
-    btScalar erp_, cfm_;
-public:
-    BakeJoint(btRigidBody& a, btRigidBody& b, const btTransform& fa, const btTransform& fb,
-              const mdl::JointRecord& joint, const SolverParameters& tuned)
-        : btGeneric6DofSpringConstraint(a, b, fa, fb, true) {
-        erp_ = tuned.erp; cfm_ = tuned.cfm;
-        const auto* v = joint.limits;
-        setLinearUpperLimit(btVector3(v[0],v[1],v[2]));
-        setLinearLowerLimit(btVector3(v[3],v[4],v[5]));
-        setAngularUpperLimit(btVector3(v[6],v[7],v[8]));
-        setAngularLowerLimit(btVector3(v[9],v[10],v[11]));
-        for (int i=0;i<6;++i) if (joint.springs[i]>0) {
-            enableSpring(i,true); setStiffness(i,joint.springs[i]);
-        }
-        for(int i=0;i<3;++i)getRotationalLimitMotor(i)->m_ERP=erp_;
-        getTranslationalLimitMotor()->m_restitution=erp_;
-        // Loader joints meet at the same model-space point at rest.
-        for (int i=0;i<6;++i) m_equilibriumPoint[i] = 0;
+    void ForgetSideTables() {
+        pmx21::Forget(raw());
+        physics_scale::Forget(raw());
+        bone_scale::Forget(raw());
+        morph_curve::Forget(raw());
+        bone_curve::Forget(raw());
     }
-    void getInfo2(btConstraintInfo2* info) override {
-        info->erp = erp_;
-        btGeneric6DofSpringConstraint::getInfo2(info);
-        btConstraintInfo1 rows{}; getInfo1(&rows);
-        for (int i=0;i<rows.m_numConstraintRows;++i) info->cfm[i*info->rowskip] = cfm_;
-    }
+    ~ModelCopy() { ForgetSideTables(); }
 };
 struct WorldCopy {
 #if MMD_ORIGINAL_PROFILE
@@ -147,11 +128,11 @@ struct WorldCopy {
     btSoftBodyRigidBodyCollisionConfiguration config;
     SoftGroundDispatcher dispatcher{&config};
 #endif
-    static std::unique_ptr<btBroadphaseInterface> MakeBroadphase(const PhysicsScene& original, const MMDApp* playback) {
+    static std::unique_ptr<btBroadphaseInterface> MakeBroadphase(const PhysicsScene& original, const MMDApp& app) {
 #if !MMD_ORIGINAL_PROFILE
-        if(playback&&dynamic_cast<const history_physics::Broadphase*>(original.world->getBroadphase())) {
+        if(dynamic_cast<const history_physics::Broadphase*>(original.world->getBroadphase())) {
             std::size_t handles=original.world->getNumCollisionObjects()+32;
-            for(int i=0;i<kModelSlotCount;++i)if(const auto* model=playback->ModelSlot(i))
+            for(int i=0;i<kModelSlotCount;++i)if(const auto* model=app.ModelSlot(i))
                 handles+=pmx21::SoftBodyCount(model);
             return std::make_unique<history_physics::Broadphase>(
                 btVector3(-10000,-10000,-10000),btVector3(10000,10000,10000),
@@ -163,18 +144,20 @@ struct WorldCopy {
     std::unique_ptr<btBroadphaseInterface> broadphase;
     TunedConstraintSolver solver;
     DynamicsWorld world;
+    float jointErp;
     PhysicsScene scene{};
     std::vector<std::unique_ptr<btDefaultMotionState>> motions;
     std::vector<std::unique_ptr<btRigidBody>> bodies;
     std::vector<std::unique_ptr<btTypedConstraint>> joints;
     std::unordered_map<const btRigidBody*,btRigidBody*> bodyMap;
-    explicit WorldCopy(const PhysicsScene& originalScene,const Settings& settings,const MMDApp* playback=nullptr)
-        : broadphase(MakeBroadphase(originalScene,playback)),world(&dispatcher,broadphase.get(),&solver,&config) {
+    explicit WorldCopy(const PhysicsScene& originalScene,const Settings& settings,const MMDApp& app,bool playback)
+        : broadphase(MakeBroadphase(originalScene,app)),world(&dispatcher,broadphase.get(),&solver,&config) {
         auto& original = *originalScene.world;
         scene.world = &world;
         world.getSolverInfo() = playback ? original.getSolverInfo() : btContactSolverInfo();
-        const int rate = playback ? playback_timing::PhysicsRate(playback->PlaybackTiming()) : SimulationRate(settings);
+        const double rate = playback ? playback_timing::SimulationRate(app.PlaybackTiming()) : SimulationRate(settings);
         const auto tuned = SolverSettings(settings, rate);
+        jointErp = tuned.jointErp;
         world.getSolverInfo().m_erp = tuned.erp;
         world.getSolverInfo().m_globalCfm = tuned.cfm;
         world.getSolverInfo().m_numIterations = tuned.solverIterations;
@@ -217,7 +200,7 @@ struct WorldCopy {
         for (auto& c:joints) world.removeConstraint(c.get());
         for (auto& b:bodies) world.removeRigidBody(b.get());
     }
-    void Connect(ModelCopy& copy,const mdl::ModelRecord& original,const Settings& settings) {
+    void Connect(ModelCopy& copy,const mdl::ModelRecord& original) {
         copy.model->scenePtr=&scene;
         for (auto& r:copy.rigids) {
             if (!r.body) continue;
@@ -258,9 +241,25 @@ struct WorldCopy {
 #endif
             if (!source) { j.constraint=-1; continue; }
             btTransform fa,fb; physics_scale::JointBaseline(*source,fa,fb);
-            joints.emplace_back(new BakeJoint(*a,*b,fa,fb,j,{world.getSolverInfo().m_erp,world.getSolverInfo().m_globalCfm,world.getSolverInfo().m_numIterations}));
-            joints.back()->setUserConstraintId(j.constraint);
-            world.addConstraint(joints.back().get(),false);
+            auto joint = std::make_unique<PlaybackSpringConstraint>(*a, *b, fa, fb, true);
+            joint->SetSolverParameters(jointErp, world.getSolverInfo().m_globalCfm);
+            const auto* limits = j.limits;
+            joint->setLinearUpperLimit(btVector3(limits[0],limits[1],limits[2]));
+            joint->setLinearLowerLimit(btVector3(limits[3],limits[4],limits[5]));
+            joint->setAngularUpperLimit(btVector3(limits[6],limits[7],limits[8]));
+            joint->setAngularLowerLimit(btVector3(limits[9],limits[10],limits[11]));
+            if (const auto* playback = dynamic_cast<const PlaybackSpringConstraint*>(source)) {
+                joint->CopySprings(*playback);
+            } else {
+                for (int axis = 0; axis < 6; ++axis) if (j.springs[axis] > 0.f) {
+                    joint->enableSpring(axis, true);
+                    joint->setStiffness(axis, j.springs[axis]);
+                }
+            }
+            joint->setUserConstraintId(j.constraint);
+            const bool disableLinkedCollision = !source->getRigidBodyA().checkCollideWith(&source->getRigidBodyB());
+            joints.push_back(std::move(joint));
+            world.addConstraint(joints.back().get(), disableLinkedCollision);
         }
     }
 };
@@ -408,14 +407,14 @@ static SceneResult ComputeBatch(MMDApp& app,const Request& request,bool wholeSce
     try {
         const std::uint64_t frames=1u+unsigned(request.lastFrame-request.firstFrame)/unsigned(request.step)+((request.lastFrame-request.firstFrame)%request.step?1u:0u);
         if(progress&&!progress(0,request.lastFrame)){result.error=Error::Cancelled;return result;}
-        WorldCopy world(*app.Physics(),request.settings);
+        WorldCopy world(*app.Physics(),request.settings,app,false);
         std::array<unsigned char*,kModelSlotCount> slots{};
         std::vector<std::unique_ptr<ModelCopy>> models;
         struct Target {unsigned char* live;ModelCopy* copy;std::vector<int> bones;std::unique_ptr<KeyBuilder> builder;};
         std::vector<Target> targets;
         for(int i=0;i<kModelSlotCount;++i) if(auto* raw=app.ModelSlot(i)) {
             models.emplace_back(new ModelCopy(*mdl::Mdl(raw),request.preview)); auto* copy=models.back().get();
-            slots[i]=copy->raw();world.Connect(*copy,*mdl::Mdl(raw),request.settings);
+            slots[i]=copy->raw();world.Connect(*copy,*mdl::Mdl(raw));
             if(wholeScene||raw==selected){auto& source=*mdl::Mdl(raw);
                 for(int index:request.boneIndices)if(index<0||unsigned(index)>=source.boneCount){result.error=Error::InvalidRequest;return result;}
                 auto bones=Targets(source,request);if(bones.empty())continue;
@@ -1105,25 +1104,34 @@ namespace mikumikustudio {
 void InitExportPlaybackTracks(MMDApp*, double);
 void SampleGlobalPlaybackTracks(MMDApp*);
 namespace scene_sampling {
-bool Visit(MMDApp& app, int firstFrame, int lastFrame, int fps,
-           const std::function<bool(double,bool)>& visitor, std::string& error) {
+namespace {
+bool VisitImpl(MMDApp& app, int firstFrame, int lastFrame, int fps,
+    const std::function<bool(double,bool)>& renderVisitor,
+    const std::function<bool(const ModelSlots&)>& modelVisitor, std::string& error) {
     using namespace bake;
-    if (firstFrame<0 || lastFrame<firstFrame || lastFrame>frame_limits::maximum || fps<1 || fps>120 || !visitor) {
+    if (firstFrame<0 || lastFrame<firstFrame || lastFrame>frame_limits::maximum || fps<1 || fps>120 ||
+        (!renderVisitor && !modelVisitor)) {
         error="Invalid frame range or sampling rate"; return false;
     }
     if (!app.Physics() || !app.Physics()->world) { error="The physics scene is unavailable"; return false; }
     try {
         const auto& timing=app.PlaybackTiming();
-        const int rate=playback_timing::PhysicsRate(timing);
-        WorldCopy world(*app.Physics(),timing.physics,&app);
+        const double rate=playback_timing::SimulationRate(timing);
+        WorldCopy world(*app.Physics(),timing.physics,app,true);
+#if !MMD_ORIGINAL_PROFILE
+        if (modelVisitor) world.world.UseEmbeddedSolver();
+#endif
         std::array<unsigned char*,kModelSlotCount> slots{};
         std::array<unsigned char*,kModelSlotCount> liveSlots{};
         std::vector<std::unique_ptr<ModelCopy>> models;
         std::vector<unsigned char*> live;
+        ModelSlots modelSlots;
+        if (modelVisitor) modelSlots.resize(kModelSlotCount);
         for(int i=0;i<kModelSlotCount;++i) if(auto* raw=app.ModelSlot(i)) {
-            models.emplace_back(new ModelCopy(*mdl::Mdl(raw),true));
+            models.emplace_back(new ModelCopy(*mdl::Mdl(raw), true, bool(modelVisitor)));
             auto& copy=*models.back(); slots[i]=copy.raw();liveSlots[i]=raw;
-            world.Connect(copy,*mdl::Mdl(raw),timing.physics);live.push_back(raw);
+            if (modelVisitor) modelSlots[i] = copy.raw();
+            world.Connect(copy,*mdl::Mdl(raw));live.push_back(raw);
         }
         struct AppRestore {
             MMDApp& app;
@@ -1158,7 +1166,7 @@ bool Visit(MMDApp& app, int firstFrame, int lastFrame, int fps,
         };
         app.PlaybackActive()=1;
         app.state.optflag[0]=1;
-        if(layerPhysicsSuppressed)app.PlaybackPhysicsMode()=0;
+        if(!modelVisitor && layerPhysicsSuppressed)app.PlaybackPhysicsMode()=0;
         else if(app.PlaybackPhysicsMode()==0)app.PlaybackPhysicsMode()=2;
         auto& clock=app.PlaybackPhysicsClock();
         clock.Reset(0);
@@ -1171,7 +1179,9 @@ bool Visit(MMDApp& app, int firstFrame, int lastFrame, int fps,
             PreparePlaybackPhysics(&app,0);
             samples.Initialize(app,0,rate);
         }
+        double previousSample = 0;
         const auto render=[&](double target,bool output) {
+            if (modelVisitor) target = std::round(target * rate) / rate;
             {
                 PlaybackWorld isolated(app,world.scene,slots,liveSlots);
                 samples.RestoreSimulation();
@@ -1185,7 +1195,10 @@ bool Visit(MMDApp& app, int firstFrame, int lastFrame, int fps,
                 }
                 if(!samples.Apply(app,target))throw std::runtime_error("Cannot sample the playback pose at the requested time");
             }
+            if (modelVisitor) return modelVisitor(modelSlots);
             app.PlaybackCursorSeconds()=target;app.CurrentFrame()=int(std::floor(target*30+1e-6));
+            app.DeltaTime()=static_cast<float>(target-previousSample);
+            previousSample=target;
             app.PlaybackActive()=1;app.state.optflag[0]=1;app.state.messageSeen=1;
             InitExportPlaybackTracks(&app,target*30);
             SampleGlobalPlaybackTracks(&app);
@@ -1205,18 +1218,31 @@ bool Visit(MMDApp& app, int firstFrame, int lastFrame, int fps,
             };
             std::vector<std::unique_ptr<Swap>> swaps;
             for(size_t i=0;i<models.size();++i)swaps.emplace_back(new Swap(live[i],*models[i]));
-            return visitor(target,output);
+            return renderVisitor(target,output);
         };
         const double begin=firstFrame/30.0,end=lastFrame/30.0;
         // Effects with a previous-frame dependency receive the same preroll.
-        for(std::uint64_t n=0;double(n)/fps+1e-9<begin;++n)
+        if (renderVisitor) for(std::uint64_t n=0;double(n)/fps+1e-9<begin;++n)
             if(!render(double(n)/fps,false))return false;
         for(std::uint64_t n=0;begin+double(n)/fps<=end+1e-9;++n)
             if(!render(begin+double(n)/fps,true))return false;
         return true;
+    } catch (const std::bad_alloc&) {
+        if (modelVisitor) throw;
+        error = "Cannot allocate private scene playback storage";
     } catch(const std::exception& e) {error=e.what();}
       catch(...) {error="Invalid scene data during geometry sampling";}
     return false;
+}
+}
+bool Visit(MMDApp& app, int firstFrame, int lastFrame, int fps,
+    const std::function<bool(double,bool)>& visitor, std::string& error) {
+    return VisitImpl(app, firstFrame, lastFrame, fps, visitor, {}, error);
+}
+
+bool VisitPlaybackModels(MMDApp& app, int firstFrame, int lastFrame, int fps,
+    const std::function<bool(const ModelSlots&)>& visitor, std::string& error) {
+    return VisitImpl(app, firstFrame, lastFrame, fps, {}, visitor, error);
 }
 }
 }

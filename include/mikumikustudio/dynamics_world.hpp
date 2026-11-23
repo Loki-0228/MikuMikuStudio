@@ -30,8 +30,8 @@ public:
     const btRigidBody* Ground() const noexcept { return ground_; }
 
     bool needsCollision(btCollisionObject* first, btCollisionObject* second) override {
-        if ((first == ground_ && second->getInternalType() == btCollisionObject::CO_SOFT_BODY) ||
-            (second == ground_ && first->getInternalType() == btCollisionObject::CO_SOFT_BODY))
+        if ((btSoftBody::upcast(first) || btSoftBody::upcast(second)) &&
+            (first == ground_ || second == ground_ || !first->hasContactResponse() || !second->hasContactResponse()))
             return false;
         return btCollisionDispatcher::needsCollision(first, second);
     }
@@ -57,6 +57,7 @@ public:
     void SetRateCompensation(double rate) noexcept {
         softStepRatio_ = rate > 0 ? 60.0 / rate : 1.0;
     }
+    void UseEmbeddedSolver() noexcept { embeddedSolverOnly_ = true; }
     void SetGround(btRigidBody* ground, SoftGroundDispatcher& dispatcher) noexcept {
         softGroundDispatcher_ = &dispatcher;
         dispatcher.SetGround(ground);
@@ -144,51 +145,12 @@ private:
             body->defaultCollisionHandler(&contact.object);
         }
     }
-    void internalSingleStepSimulation(btScalar dt) override {
-        if (beforeStep) beforeStep(*this);
-        // PMX soft damping is applied once per step; rigid-body damping already
-        // uses pow(1-damping, dt) in Bullet and must not be converted twice.
-        auto& soft = getSoftBodyArray();
-        const bool compensate = softStepRatio_ != 1.0;
-        if (compensate) {
-            savedDamping_.resize(soft.size());
-            for (int i = 0; i < soft.size(); ++i) {
-                savedDamping_[i] = soft[i]->m_cfg.kDP;
-                soft[i]->m_cfg.kDP = bake::PerStepFraction(soft[i]->m_cfg.kDP, softStepRatio_);
-            }
-        }
-        struct Restore {
-            btAlignedObjectArray<btSoftBody*>& bodies;
-            const std::vector<btScalar>& damping;
-            bool active;
-            ~Restore() { if (active) for (int i = 0; i < bodies.size(); ++i) bodies[i]->m_cfg.kDP = damping[i]; }
-        } restore{soft, savedDamping_, compensate};
-        const bool bullet3=physics_backend::Step(*this,dt);
-        if (bullet3) {
-            for (int i=0;i<soft.size();++i) soft[i]->predictMotion(dt);
-            performDiscreteCollisionDetection();
-            updateActions(dt);
-            updateActivationState(dt);
-            if (m_internalTickCallback) (*m_internalTickCallback)(this,dt);
-        }
-        if (!bullet3 && !solveSoftBody && (!softGroundDispatcher_ || !softGroundDispatcher_->Ground())) {
-            DynamicsWorldBase::internalSingleStepSimulation(dt);
-            return;
-        }
-        // Resolve native soft-body contacts after the selected rigid-body backend.
-        if (!bullet3) btDiscreteDynamicsWorld::internalSingleStepSimulation(dt);
-        auto& bodies=getSoftBodyArray();
-        AddSoftGroundContacts(bodies);
-        if(bodies.size() && (!solveClusters || !solveClusters(bodies)))btSoftBody::solveClusters(bodies);
-        for(int i=0;i<bodies.size();++i)
-            if(!solveSoftBody || !solveSoftBody(*bodies[i]))bodies[i]->solveConstraints();
-        for(int i=0;i<bodies.size();++i)bodies[i]->defaultCollisionHandler(bodies[i]);
-        updateSoftBodies();
-    }
+    void internalSingleStepSimulation(btScalar dt) override;
     std::uint64_t stepSerial_ = 0;
     std::map<btSoftBody*, SoftGroundContact> softGround_;
     SoftGroundDispatcher* softGroundDispatcher_ = nullptr;
     double softStepRatio_ = 1.0;
+    bool embeddedSolverOnly_ = false;
     std::vector<btScalar> savedDamping_;
 #endif
 };

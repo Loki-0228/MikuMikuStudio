@@ -385,6 +385,7 @@ add_library(mms_plugin_runtime STATIC
     src/plugins/ui_property_refresh.cpp
     src/plugins/ui_preferences_file.cpp
     src/plugins/manager.cpp
+    src/plugins/physics_solver_registry.cpp
     src/plugins/scene_store.cpp
     src/plugins/scene_identity.cpp
     src/plugins/storage_store.cpp
@@ -396,6 +397,10 @@ target_include_directories(mms_plugin_runtime PUBLIC sdk/mms/include include PRI
 target_link_libraries(mms_plugin_runtime PUBLIC mms_system_settings mikumikustudio_runtime_log native_ui::win32 user32 gdi32 comctl32 imm32 bcrypt)
 target_compile_definitions(mms_plugin_runtime PRIVATE _WIN32_WINNT=0x0601 WINVER=0x0601)
 target_compile_definitions(mms_plugin_runtime PRIVATE MMD_ENABLE_DX12=$<BOOL:${MIKUMIKUSTUDIO_ENABLE_DX12}>)
+if(TARGET mms_bullet3)
+    target_sources(mms_plugin_runtime PRIVATE src/plugins/physics_simulation.cpp)
+    target_link_libraries(mms_plugin_runtime PRIVATE mms_bullet3)
+endif()
 
 if(CMAKE_SIZEOF_VOID_P EQUAL 8)
     add_library(legacy_accessory_mesh STATIC EXCLUDE_FROM_ALL src/plugins/legacy_accessory_mesh.cpp)
@@ -590,7 +595,8 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 8)
             get_target_property(_legacy_history_options legacy_scene_history_tests COMPILE_OPTIONS)
             list(REMOVE_ITEM _legacy_history_options /Zc:offsetof-)
             set_property(TARGET legacy_scene_history_tests PROPERTY COMPILE_OPTIONS "${_legacy_history_options}")
-            target_link_libraries(legacy_scene_history_tests PRIVATE mikumikustudio_core minhook::minhook winmm dsound)
+            target_link_libraries(legacy_scene_history_tests PRIVATE mikumikustudio_core minhook::minhook
+                BULLET275::BULLET275 winmm dsound)
             add_dependencies(legacy_scene_history_tests legacy_main_data_fixture_optimized legacy_main_data_fixture_unoptimized)
             add_test(NAME legacy_scene_history COMMAND legacy_scene_history_tests
                 "$<TARGET_FILE:legacy_main_data_fixture_optimized>" "$<TARGET_FILE:legacy_main_data_fixture_unoptimized>")

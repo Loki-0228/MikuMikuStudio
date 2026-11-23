@@ -34,6 +34,7 @@
 
 #include "mikumikustudio/mmd_app.hpp"
 #include "../io/project_relocation_context.hpp"
+#include "mikumikustudio/physics_backend.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
 #include "mikumikustudio/scene_ownership.hpp"
 #include "mikumikustudio/texture_lookup.hpp"
@@ -138,6 +139,9 @@ bool ResetAppState(MMDApp* app) {
     CheckMenuItem(GetMenu(hwnd), 0x110, 0u);
     app->GravityMagnitude() = 9.8000002f;
     PhysicsScene* scene = app->Physics();       // +650672 (kPtrSub048)
+    // PMM load reuses the native world, including its ground body. End the
+    // solver session here even when the next project has identical rigid bodies.
+    if (scene && scene->world) physics_backend::Release(*scene->world);
     app->PlaybackPhysicsMode() = 2;
     app->state.gravityNoiseTimer = 0.0f;
     app->GravityNoiseEnabled() = 0;

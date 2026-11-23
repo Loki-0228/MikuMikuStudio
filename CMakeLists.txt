@@ -902,11 +902,17 @@ target_include_directories(mikumikustudio_core PRIVATE "${CMAKE_CURRENT_SOURCE_D
 # CMake's default /DWIN32 (for example, AddressSanitizer builds).
 target_compile_definitions(mikumikustudio_core PUBLIC WIN32)
 if(TARGET mms_bullet3)
-    add_dependencies(mikumikustudio_core mms_bullet3)
+    target_link_libraries(mikumikustudio_core PRIVATE mms_bullet3)
     add_executable(physics_backend_tests EXCLUDE_FROM_ALL tests/physics_backend_tests.cpp)
     target_link_libraries(physics_backend_tests PRIVATE mikumikustudio_core)
+    add_library(physics_solver_fixture MODULE EXCLUDE_FROM_ALL tests/plugins/physics_solver_fixture.cpp)
+    target_include_directories(physics_solver_fixture PRIVATE sdk/mms/include)
+    target_link_options(physics_solver_fixture PRIVATE /EXPORT:MMSPluginGetApi)
+    add_dependencies(physics_backend_tests physics_solver_fixture)
     set_target_properties(physics_backend_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIG>")
     add_test(NAME physics_backend_selection COMMAND physics_backend_tests)
+    add_test(NAME physics_backend_plugin
+        COMMAND physics_backend_tests "$<TARGET_FILE:physics_solver_fixture>" "${CMAKE_CURRENT_BINARY_DIR}/tests")
 endif()
 
 target_sources(mikumikustudio_core PRIVATE src/render/d3d12_native.cpp)
@@ -2286,8 +2292,3 @@ if(MSVC AND MIKUMIKUSTUDIO_DEPLOYMENT_INSTALL)
     ]])
 endif()
 
-if(TARGET mms_bullet3 AND TARGET pmx21_tests)
-    add_custom_command(TARGET pmx21_tests POST_BUILD
-        COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-            "$<TARGET_FILE:mms_bullet3>" "$<TARGET_FILE_DIR:pmx21_tests>")
-endif()

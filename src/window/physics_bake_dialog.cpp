@@ -694,8 +694,14 @@ void PutCommand(HMENU popup,unsigned id,const wchar_t* text,UINT state,int posit
     MENUITEMINFOW info{sizeof info};info.fMask=MIIM_ID|MIIM_STRING|MIIM_STATE;
     info.wID=id;info.dwTypeData=const_cast<wchar_t*>(text);info.fState=state;
     MENUITEMINFOW old{sizeof old};old.fMask=MIIM_ID;
-    if(GetMenuItemInfoW(popup,id,FALSE,&old))SetMenuItemInfoW(popup,id,FALSE,&info);
-    else InsertMenuItemW(popup,position<0?GetMenuItemCount(popup):position,TRUE,&info);
+    if(GetMenuItemInfoW(popup,id,FALSE,&old)) {
+        if(position<0 || GetMenuItemID(popup,position)==id) {
+            SetMenuItemInfoW(popup,id,FALSE,&info);
+            return;
+        }
+        if(!RemoveMenu(popup,id,MF_BYCOMMAND))return;
+    }
+    InsertMenuItemW(popup,position<0?GetMenuItemCount(popup):position,TRUE,&info);
 }
 bool HasBonePool(const mdl::ModelRecord& model) {
     return model.boneTable&&model.boneKeys&&model.boneCount>0;
@@ -744,6 +750,11 @@ void ShowBakeDialog(MMDApp* app,BakeKind kind) {
     if(!CanOpenBake(app,kind))return;
     Context c;c.app=app;c.kind=kind;c.request.settings=BulletDefaults();
     c.request.physics=IsPhysics(c);
+    if(c.request.physics) {
+        const auto& timing=app->PlaybackTiming();
+        c.request.settings=timing.physics;
+        if(timing.followPlaybackFps) c.request.settings.baseRateHz=timing.playbackFps;
+    }
     c.request.preview=c.request.physics&&previewEnabled;
     c.request.channelScope=channel_bake::CurrentScope(*app);
     c.sceneKeyframes=!IsModel(c)&&!c.request.physics;
@@ -793,10 +804,10 @@ void RefreshMenu(MMDApp* app){
     }
     MENUITEMINFOW caption{sizeof caption};caption.fMask=MIIM_STRING;caption.dwTypeData=const_cast<wchar_t*>(title);
     SetMenuItemInfoW(menu,kBakingMenuId,FALSE,&caption);
-    PutCommand(baking,kBakeMenuCommand,Text(c,L"烧录关键帧…",L"Bake keyframes…",L"キー焼き込み…"),
-        CanBake(app)?MFS_ENABLED:MFS_DISABLED);
     PutCommand(baking,kBakePhysicsMenuCommand,Text(c,L"烧录物理…",L"Bake physics…",L"物理焼き込み…"),
-        CanOpenBake(app,BakeKind::Physics)?MFS_ENABLED:MFS_DISABLED,1);
+        CanOpenBake(app,BakeKind::Physics)?MFS_ENABLED:MFS_DISABLED,0);
+    PutCommand(baking,kBakeMenuCommand,Text(c,L"烧录关键帧…",L"Bake keyframes…",L"キー焼き込み…"),
+        CanBake(app)?MFS_ENABLED:MFS_DISABLED,1);
     // Mesh baking still owns optional ABC export; don't recreate the old peer.
     DeleteMenu(baking,kExportMenuCommand,MF_BYCOMMAND);
     // Mesh baking and optional ABC export share this dialog.

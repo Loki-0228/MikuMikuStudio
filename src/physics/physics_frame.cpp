@@ -2,6 +2,7 @@
 #include "mikumikustudio/pmx21.hpp"
 #include "mikumikustudio/physics_scale.hpp"
 #include "mikumikustudio/bone_scale.hpp"
+#include "mikumikustudio/bone_transform_context.hpp"
 #include "mikumikustudio/perf_timing.hpp"
 // ===========================================================================
 // Physics frame update: 0x004B22F0 / 0x004B3460 / 0x004B25D0 + the physics
@@ -355,17 +356,9 @@ float* D3dxQuatMul(float out[4], const float a[4], const float b[4]) {
     return out;
 }
 }  // namespace
+}  // namespace
 
-// Build the bone-follow matrix shared by 0x4B22F0 and 0x4B3460:
-//   Rz(rec+72) * Rx(rec+64) * Ry(rec+68) * T(rec+52..60)
-//   [ * T(bone+308..316) * boneMatrix(+52) when the bone link is valid ].
-// boneOverride >= 0 forces the bone index (0x4B3460 uses the center bone
-// for unlinkable records).
-void BuildFollowMatrix(float out[16], unsigned char* m,
-                       const mdl::RigidRecord& rigid,
-                       int boneOverride) {
-    mdl::BoneRecord* bones = mdl::Bones(m);
-    const int boneCount = mdl::Mdl(m)->boneCount;
+void BuildRigidFollowBase(float out[16], const mdl::RigidRecord& rigid, const float* boneRest) {
     D3DXMATRIXF t;
     auto* o = reinterpret_cast<D3DXMATRIXF*>(out);
     D3dxRotZ(o, rigid.rotation[2]);
@@ -376,6 +369,19 @@ void BuildFollowMatrix(float out[16], unsigned char* m,
     D3dxTranslation(&t, rigid.position[0], rigid.position[1],
                     rigid.position[2]);
     D3dxMul(o, o, &t);
+    if (boneRest) {
+        D3dxTranslation(&t, boneRest[0], boneRest[1], boneRest[2]);
+        D3dxMul(o, o, &t);
+    }
+}
+
+namespace {
+// The bone-follow matrix is the rigid rest placement followed by the
+// bone deformation. Reseating can supply a center bone for an unlinked body.
+void BuildFollowMatrix(float out[16], unsigned char* m,
+                       const mdl::RigidRecord& rigid, int boneOverride) {
+    const auto* bones = mdl::Bones(m);
+    const int boneCount = mdl::Mdl(m)->boneCount;
     const int bone = boneOverride >= 0 ? boneOverride : rigid.boneIndex;
     // Deliberate hardening: the original code sign-extends the rigid record's bone
     // index and scales it by the bone stride with no upper bound,
@@ -383,11 +389,11 @@ void BuildFollowMatrix(float out[16], unsigned char* m,
     // out-of-range index to read and write adjacent application state. The port
     // bounds the index against the model bone count and drops the bone link.
     // Defect CB-01.
-    if (bone >= 0 && bone < boneCount) {
-        const mdl::BoneRecord& bn = bones[bone];
-        D3dxTranslation(&t, bn.position[0], bn.position[1], bn.position[2]);
-        D3dxMul(o, o, &t);
-        D3dxMul(o, o, reinterpret_cast<const D3DXMATRIXF*>(bn.matInit));
+    const auto* linked = bone >= 0 && bone < boneCount ? &bones[bone] : nullptr;
+    BuildRigidFollowBase(out, rigid, linked ? linked->position : nullptr);
+    if (linked) {
+        auto* matrix = reinterpret_cast<D3DXMATRIXF*>(out);
+        D3dxMul(matrix, matrix, reinterpret_cast<const D3DXMATRIXF*>(linked->matInit));
     }
 }
 
@@ -717,6 +723,174 @@ void ModelDynamicReseat(unsigned char* m) {
 //  part 3: local matrix (+116) = world * inverse(parent world); physics
 //          pose pos +0x188 / quat +0x194 derived from it, plus the
 //          type-5 and limit-flag corrections and the mode==2 collapse.
+namespace {
+struct ReadbackMath {
+    const BoneTransformContext* context = nullptr;
+
+    void Mul(D3DXMATRIXF* out, const D3DXMATRIXF* a, const D3DXMATRIXF* b) const {
+        if (context) context->MultiplyMatrix(reinterpret_cast<float*>(out),
+            reinterpret_cast<const float*>(a), reinterpret_cast<const float*>(b));
+        else D3dxMul(out, a, b);
+    }
+    bool Inverse(D3DXMATRIXF* out, const D3DXMATRIXF* a) const {
+        return context ? context->InvertMatrix(reinterpret_cast<float*>(out), reinterpret_cast<const float*>(a))
+                       : D3dxInverse(out, a) != nullptr;
+    }
+    void Translation(D3DXMATRIXF* out, float x, float y, float z) const {
+        if (context) MatTranslation(reinterpret_cast<float*>(out), x, y, z);
+        else D3dxTranslation(out, x, y, z);
+    }
+    void QuatFromMatrix(float out[4], const D3DXMATRIXF* a) const {
+        if (context) context->QuaternionFromMatrix(out, reinterpret_cast<const float*>(a));
+        else D3dxQuatFromMatrix(out, a);
+    }
+    void QuatMul(float out[4], const float a[4], const float b[4]) const {
+        if (context) context->MultiplyQuaternion(out, a, b);
+        else D3dxQuatMul(out, a, b);
+    }
+};
+
+void ReadbackBone(mdl::ModelRecord& model, const int bi, unsigned mode, const ReadbackMath& math) {
+    const int boneCount = model.boneCount;
+    mdl::BoneRecord& bone = model.boneTable[bi];
+    float* world = bone.matInit;
+    float* local = bone.matLocal;
+    const int parent = bone.parent;
+    float inv[16];
+    bool haveLocal;
+    if (parent < 0) {
+        std::memcpy(local, world, 16 * sizeof(float));
+        haveLocal = true;
+    } else if (math.Inverse(reinterpret_cast<D3DXMATRIXF*>(inv),
+                           reinterpret_cast<const D3DXMATRIXF*>(
+                               model.boneTable[parent].matInit))) {
+        math.Mul(reinterpret_cast<D3DXMATRIXF*>(local),
+                reinterpret_cast<const D3DXMATRIXF*>(world),
+                reinterpret_cast<const D3DXMATRIXF*>(inv));
+        haveLocal = true;
+    } else {
+        haveLocal = false;
+    }
+    if (!haveLocal) {
+        // singular parent world matrix: original falls straight through
+        // to the +244 copy below.
+        std::memcpy(bone.matExtra, bone.matInit,
+                    sizeof(bone.matExtra));               // 0x4B419x
+        return;
+    }
+
+    float* q = bone.ikBackup + 3;                         // +0x194
+    math.QuatFromMatrix(q, reinterpret_cast<const D3DXMATRIXF*>(local));
+
+    // +0x188 position = translation of T(p) * local * T(-p); the
+    // T(p) * local product is kept for the mode==2 branch below.
+    float work[16], pos[16], t[16];
+    math.Translation(reinterpret_cast<D3DXMATRIXF*>(t), bone.position[0],
+                    bone.position[1], bone.position[2]);
+    math.Mul(reinterpret_cast<D3DXMATRIXF*>(work),
+            reinterpret_cast<const D3DXMATRIXF*>(t),
+            reinterpret_cast<const D3DXMATRIXF*>(local));
+    math.Translation(reinterpret_cast<D3DXMATRIXF*>(t), -bone.position[0],
+                    -bone.position[1], -bone.position[2]);
+    math.Mul(reinterpret_cast<D3DXMATRIXF*>(pos),
+            reinterpret_cast<const D3DXMATRIXF*>(work),
+            reinterpret_cast<const D3DXMATRIXF*>(t));
+    std::memcpy(bone.ikBackup, pos + 12, 3 * sizeof(float));
+
+    const int target = bone.tailIdx;
+    // Intentional hardening: the original code sign-extends bone.tailIdx and
+    // multiplies it by the bone stride with no upper bound (0x1400C3B6D,
+    // 0x1400C3C41, 0x1400C3DD6/0x1400C3E14/0x1400C3E52, 0x1400C40FD,
+    // 0x1400C41D1, 0x1400C432E/0x1400C436C/0x1400C43AA); an out-of-range
+    // tail index therefore reads and writes adjacent application state. This port
+    // treats an out-of-range tail index as a missing one and falls back to the bone
+    // itself.
+    // Defect CB-01.
+    mdl::BoneRecord& tb =
+        target >= 0 && target < boneCount ? model.boneTable[target] : bone;
+
+    if (bone.type == mdl::BoneType::RotateGrant) {        // tail type
+        float conj[4] = {-tb.physicsQuat[0], -tb.physicsQuat[1],
+                         -tb.physicsQuat[2], tb.physicsQuat[3]};
+        float out[4];
+        math.QuatMul(out, conj, q);
+        std::memcpy(q, out, sizeof out);
+    }
+    if ((bone.flags & mdl::kBoneFlagRotInherit) != 0) {
+        float limit[4];
+        math.QuatFromMatrix(limit, reinterpret_cast<const D3DXMATRIXF*>(
+                                       tb.matLocal));
+        if (limit[3] > 1.0f) limit[3] = 1.0f;
+        if (limit[3] < -1.0f) limit[3] = -1.0f;
+        // x64 0x7FF7CB4E3C85: acosf (float CRT), then subss with the
+        // truncated-pi float 0x4048F5C3.
+        float angle = std::acos(limit[3]);
+        if (limit[3] < 0.0f)
+            angle -= 3.140000104904175f;                 // 0x529xxx
+        // Original 0x4B2CED / x64 0x7FF7CB4E3CD6: ((y*y + x*x) + z*z)
+        // through sqrtf.
+        const float axisLen = std::sqrt(limit[1] * limit[1] +
+                                        limit[0] * limit[0] +
+                                        limit[2] * limit[2]);
+        if (angle != 0.0f && axisLen >= 0.00000011920929f) {
+            const float a = angle * bone.inheritRatio;
+            // x64 0x7FF7CB4E3D0E/0x7FF7CB4E3D5F: sinf/cosf and a
+            // divss sin/axisLen.
+            const float s = std::sin(a) / axisLen;
+            const float rot[4] = {-limit[0] * s, -limit[1] * s,
+                                  -limit[2] * s,
+                                  std::cos(a)};
+            // Multiplication order differs per unrolled original path:
+            // parent>=0 (0x4B2DB6) computes rot*q; parent<0 (0x4B3339)
+            // computes q*rot in place.
+            float out[4];
+            if (parent >= 0)
+                math.QuatMul(out, rot, q);
+            else
+                math.QuatMul(q, q, rot);
+            if (parent >= 0)
+                std::memcpy(q, out, sizeof out);
+        }
+    }
+    if ((bone.flags & mdl::kBoneFlagTransInherit) != 0) {
+        for (int c = 0; c < 3; ++c)
+            bone.physicsOffset[c] -= tb.physicsOffset[c] * bone.inheritRatio;
+    }
+    if (mode == 2) {
+        // mode 2: collapse the physics pose onto the bone position and
+        // rebuild the local/world matrices around it.
+        std::memset(bone.trans, 0, sizeof(bone.trans));
+        std::memset(bone.ikBackup, 0, 3 * sizeof(float));
+        work[12] = work[13] = work[14] = 0.0f;
+        math.Translation(reinterpret_cast<D3DXMATRIXF*>(t),
+                        -bone.position[0], -bone.position[1],
+                        -bone.position[2]);
+        math.Mul(reinterpret_cast<D3DXMATRIXF*>(local),
+                reinterpret_cast<const D3DXMATRIXF*>(t),
+                reinterpret_cast<const D3DXMATRIXF*>(work));
+        math.Translation(reinterpret_cast<D3DXMATRIXF*>(t),
+                        bone.position[0], bone.position[1],
+                        bone.position[2]);
+        math.Mul(reinterpret_cast<D3DXMATRIXF*>(local),
+                reinterpret_cast<const D3DXMATRIXF*>(local),
+                reinterpret_cast<const D3DXMATRIXF*>(t));
+        if (parent >= 0)
+            math.Mul(reinterpret_cast<D3DXMATRIXF*>(world),
+                    reinterpret_cast<const D3DXMATRIXF*>(local),
+                    reinterpret_cast<const D3DXMATRIXF*>(
+                        model.boneTable[parent].matInit));
+    }
+    RepairBonePose(bone.ikBackup, bone.ikBackup + 3,
+                   bone.trans, bone.rotQuat);
+    std::memcpy(bone.matExtra, bone.matInit, sizeof(bone.matExtra));
+}
+}
+
+void BonePhysicsReadbackPrivate(mdl::ModelRecord& model, int bone, unsigned mode,
+    const BoneTransformContext& context) {
+    ReadbackBone(model, bone, mode, {&context});
+}
+
 void ModelPhysicsReadback(unsigned char* m) {
     MMD_PERF_SCOPE(PhysicsReadback);
     mdl::BoneRecord* bones = mdl::Bones(m);
@@ -828,137 +1002,7 @@ void ModelPhysicsReadback(unsigned char* m) {
         // Defect CB-01.
         if (bi < 0 || bi >= boneCount)
             continue;
-        mdl::BoneRecord& bone = mdl::Bones(m)[bi];
-        float* world = bone.matInit;
-        float* local = bone.matLocal;
-        const int parent = bone.parent;
-        float inv[16];
-        bool haveLocal;
-        if (parent < 0) {
-            std::memcpy(local, world, 16 * sizeof(float));
-            haveLocal = true;
-        } else if (D3dxInverse(reinterpret_cast<D3DXMATRIXF*>(inv),
-                               reinterpret_cast<const D3DXMATRIXF*>(
-                                   mdl::Bones(m)[parent].matInit))) {
-            D3dxMul(reinterpret_cast<D3DXMATRIXF*>(local),
-                    reinterpret_cast<const D3DXMATRIXF*>(world),
-                    reinterpret_cast<const D3DXMATRIXF*>(inv));
-            haveLocal = true;
-        } else {
-            haveLocal = false;
-        }
-        if (!haveLocal) {
-            // singular parent world matrix: original falls straight through
-            // to the +244 copy below.
-            std::memcpy(bone.matExtra, bone.matInit,
-                        sizeof(bone.matExtra));               // 0x4B419x
-            continue;
-        }
-
-        float* q = bone.ikBackup + 3;                         // +0x194
-        D3dxQuatFromMatrix(q, reinterpret_cast<const D3DXMATRIXF*>(local));
-
-        // +0x188 position = translation of T(p) * local * T(-p); the
-        // T(p) * local product is kept for the mode==2 branch below.
-        float work[16], pos[16], t[16];
-        D3dxTranslation(reinterpret_cast<D3DXMATRIXF*>(t), bone.position[0],
-                        bone.position[1], bone.position[2]);
-        D3dxMul(reinterpret_cast<D3DXMATRIXF*>(work),
-                reinterpret_cast<const D3DXMATRIXF*>(t),
-                reinterpret_cast<const D3DXMATRIXF*>(local));
-        D3dxTranslation(reinterpret_cast<D3DXMATRIXF*>(t), -bone.position[0],
-                        -bone.position[1], -bone.position[2]);
-        D3dxMul(reinterpret_cast<D3DXMATRIXF*>(pos),
-                reinterpret_cast<const D3DXMATRIXF*>(work),
-                reinterpret_cast<const D3DXMATRIXF*>(t));
-        std::memcpy(bone.ikBackup, pos + 12, 3 * sizeof(float));
-
-        const int target = bone.tailIdx;
-        // Intentional hardening: the original code sign-extends bone.tailIdx and
-        // multiplies it by the bone stride with no upper bound (0x1400C3B6D,
-        // 0x1400C3C41, 0x1400C3DD6/0x1400C3E14/0x1400C3E52, 0x1400C40FD,
-        // 0x1400C41D1, 0x1400C432E/0x1400C436C/0x1400C43AA); an out-of-range
-        // tail index therefore reads and writes adjacent application state. This port
-        // treats an out-of-range tail index as a missing one and falls back to the bone
-        // itself.
-        // Defect CB-01.
-        mdl::BoneRecord& tb =
-            target >= 0 && target < boneCount ? mdl::Bones(m)[target] : bone;
-
-        if (bone.type == mdl::BoneType::RotateGrant) {        // tail type
-            float conj[4] = {-tb.physicsQuat[0], -tb.physicsQuat[1],
-                             -tb.physicsQuat[2], tb.physicsQuat[3]};
-            float out[4];
-            D3dxQuatMul(out, conj, q);
-            std::memcpy(q, out, sizeof out);
-        }
-        if ((bone.flags & mdl::kBoneFlagRotInherit) != 0) {
-            float limit[4];
-            D3dxQuatFromMatrix(limit, reinterpret_cast<const D3DXMATRIXF*>(
-                                           tb.matLocal));
-            if (limit[3] > 1.0f) limit[3] = 1.0f;
-            if (limit[3] < -1.0f) limit[3] = -1.0f;
-            // x64 0x7FF7CB4E3C85: acosf (float CRT), then subss with the
-            // truncated-pi float 0x4048F5C3.
-            float angle = std::acos(limit[3]);
-            if (limit[3] < 0.0f)
-                angle -= 3.140000104904175f;                 // 0x529xxx
-            // Original 0x4B2CED / x64 0x7FF7CB4E3CD6: ((y*y + x*x) + z*z)
-            // through sqrtf.
-            const float axisLen = std::sqrt(limit[1] * limit[1] +
-                                            limit[0] * limit[0] +
-                                            limit[2] * limit[2]);
-            if (angle != 0.0f && axisLen >= 0.00000011920929f) {
-                const float a = angle * bone.inheritRatio;
-                // x64 0x7FF7CB4E3D0E/0x7FF7CB4E3D5F: sinf/cosf and a
-                // divss sin/axisLen.
-                const float s = std::sin(a) / axisLen;
-                const float rot[4] = {-limit[0] * s, -limit[1] * s,
-                                      -limit[2] * s,
-                                      std::cos(a)};
-                // Multiplication order differs per unrolled original path:
-                // parent>=0 (0x4B2DB6) computes rot*q; parent<0 (0x4B3339)
-                // computes q*rot in place.
-                float out[4];
-                if (parent >= 0)
-                    D3dxQuatMul(out, rot, q);
-                else
-                    D3dxQuatMul(q, q, rot);
-                if (parent >= 0)
-                    std::memcpy(q, out, sizeof out);
-            }
-        }
-        if ((bone.flags & mdl::kBoneFlagTransInherit) != 0) {
-            for (int c = 0; c < 3; ++c)
-                bone.physicsOffset[c] -= tb.physicsOffset[c] * bone.inheritRatio;
-        }
-        if (rigid.mode == 2) {
-            // mode 2: collapse the physics pose onto the bone position and
-            // rebuild the local/world matrices around it.
-            std::memset(bone.trans, 0, sizeof(bone.trans));
-            std::memset(bone.ikBackup, 0, 3 * sizeof(float));
-            work[12] = work[13] = work[14] = 0.0f;
-            D3dxTranslation(reinterpret_cast<D3DXMATRIXF*>(t),
-                            -bone.position[0], -bone.position[1],
-                            -bone.position[2]);
-            D3dxMul(reinterpret_cast<D3DXMATRIXF*>(local),
-                    reinterpret_cast<const D3DXMATRIXF*>(t),
-                    reinterpret_cast<const D3DXMATRIXF*>(work));
-            D3dxTranslation(reinterpret_cast<D3DXMATRIXF*>(t),
-                            bone.position[0], bone.position[1],
-                            bone.position[2]);
-            D3dxMul(reinterpret_cast<D3DXMATRIXF*>(local),
-                    reinterpret_cast<const D3DXMATRIXF*>(local),
-                    reinterpret_cast<const D3DXMATRIXF*>(t));
-            if (parent >= 0)
-                D3dxMul(reinterpret_cast<D3DXMATRIXF*>(world),
-                        reinterpret_cast<const D3DXMATRIXF*>(local),
-                        reinterpret_cast<const D3DXMATRIXF*>(
-                            mdl::Bones(m)[parent].matInit));
-        }
-        RepairBonePose(bone.ikBackup, bone.ikBackup + 3,
-                       bone.trans, bone.rotQuat);
-        std::memcpy(bone.matExtra, bone.matInit, sizeof(bone.matExtra));
+        ReadbackBone(*mdl::Mdl(m), bi, rigid.mode, {});
     }
     physics_scale::FinishReadback(m);
 }
@@ -1049,7 +1093,8 @@ static void RunPhysicsFrame(MMDApp* app, unsigned char selActive, float timeline
         return;
     const int count = s.NativePhysicsMode();
     const auto& timing = s.PlaybackTiming();
-    double simulationRate = playback_timing::PhysicsRate(timing);
+    double simulationRate = timeline ? playback_timing::SimulationRate(timing)
+                                     : playback_timing::PhysicsRate(timing);
 #if !MMD_ORIGINAL_PROFILE
     auto* nativeWorld = dynamic_cast<DynamicsWorld*>(world);
     const bool preview = nativeWorld && !timeline && !s.PlaybackActive() &&
@@ -1078,7 +1123,7 @@ static void RunPhysicsFrame(MMDApp* app, unsigned char selActive, float timeline
 #endif
         for (int i = 0; i < world->getNumConstraints(); ++i)
             if (auto* joint = dynamic_cast<PlaybackSpringConstraint*>(world->getConstraint(i)))
-                joint->SetCfm(tuned.cfm);
+                joint->SetSolverParameters(tuned.jointErp, tuned.cfm);
     }
     const auto windRandom = [&] {
         return timeline ? s.PlaybackPhysicsClock().NextWindRandom() : std::rand();
@@ -1424,7 +1469,14 @@ static void RunPhysicsFrame(MMDApp* app, unsigned char selActive, float timeline
                                            value, sizeof(value)) > 0 &&
                    value[0] != '\0' && value[0] != '0';
         }();
-        if (initializing) ResetTimelineWorld(*world);
+        if (initializing) {
+            // Establish the starting pose without hidden settle ticks. Those
+            // ticks advance time outside the scheduler and vary with FPS.
+            for (int j = 0; j < kModelSlotCount; ++j)
+                if (models[j] != nullptr) ModelDynamicReseat(models[j]);
+            ResetTimelineWorld(*world);
+            s.PhysicsResetPending() = 0;
+        }
         if (pausedTrace && settle) {
             // A deliberate seek reseats the world without advancing time.
             for (int j = 0; j < kModelSlotCount; ++j)
@@ -1472,7 +1524,7 @@ static void RunPhysicsFrame(MMDApp* app, unsigned char selActive, float timeline
             DumpFrameEntryState(app, "physics_step.json", false);
 #endif
 
-        if (settle && !preview && !pausedTrace) {
+        if (settle && !preview && !pausedTrace && !initializing) {
 #if !MMD_ORIGINAL_PROFILE
             if (timeline)
                 s.PlaybackPhysicsClock().InvalidateVisualBridge(s.PlaybackCursorSeconds());

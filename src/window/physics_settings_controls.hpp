@@ -22,6 +22,7 @@ class Editor {
     HWND window_ = nullptr;
     int language_ = 0;
     bool updating_ = false;
+    bool rateOnly_ = false;
     bake::Settings settings_;
 
     const wchar_t* Text(const wchar_t* zh, const wchar_t* en, const wchar_t* ja) const {
@@ -89,6 +90,13 @@ class Editor {
             L"自动补偿时间步，无需模式开关。ERP/CFM 按标注的基准频率输入；迭代不增加步数。输入框可超出滑块范围。",
             L"Time-step compensation is automatic. ERP/CFM use the labeled reference rate. Iterations do not advance time. Exact input may exceed the sliders.",
             L"時間ステップを自動補正。ERP/CFM は表示した基準周波数の値です。反復は時間を進めません。数値欄は範囲外も入力可能です。");
+        if (rateOnly_) {
+            SetDlgItemTextW(window_,Hint,Text(
+                L"自动按播放或输出帧率分配物理步数，并补偿时间步。提高物理运算帧率会增加计算量，不改变播放速度。视频导出也使用此设置。",
+                L"Steps follow the playback or output frame rate with automatic time-step compensation. Higher physics FPS increases work without changing playback speed. Also applies to video export.",
+                L"再生・出力フレームレートに応じてステップ数と時間刻みを自動調整します。物理 FPS を上げても再生速度は変わりません。動画出力にも適用します。"));
+            return;
+        }
         if (Read(values,error)) {
             const auto tuned=bake::SolverSettings(values,values.baseRateHz);
             hint+=Text(L"\n实际 ERP：",L"\nApplied ERP: ",L"\n実効 ERP: ");
@@ -97,15 +105,15 @@ class Editor {
         SetDlgItemTextW(window_,Hint,hint.c_str());
     }
 public:
-    void Create(HWND window,int language,int x,int y,int width,const bake::Settings& settings) {
-        window_=window; language_=language;
+    void Create(HWND window,int language,int x,int y,int width,const bake::Settings& settings,bool rateOnly=false) {
+        window_=window; language_=language; rateOnly_=rateOnly;
         INITCOMMONCONTROLSEX controls{sizeof controls,ICC_BAR_CLASSES}; InitCommonControlsEx(&controls);
         const std::array<const wchar_t*,4> labels{{
-            Text(L"物理帧率（Hz）",L"Physics rate (Hz)",L"物理周波数（Hz）"),
+            Text(L"物理运算帧率（FPS）",L"Physics frame rate (FPS)",L"物理演算フレームレート（FPS）"),
             Text(L"误差修正 ERP",L"Error reduction ERP",L"誤差補正 ERP"),
             Text(L"关节柔化 CFM",L"Joint softness CFM",L"ジョイント柔軟性 CFM"),
             Text(L"每步求解迭代",L"Iterations per step",L"ステップ毎の反復")}};
-        for (int i=0;i<4;++i) {
+        for (int i=0;i<(rateOnly_?1:4);++i) {
             const int id=Rate+i, row=y+7+i*31;
             Add(L"STATIC",labels[i],SS_LEFT,3900+i,x,row+2,133,14);
             Add(TRACKBAR_CLASSW,L"",WS_TABSTOP|TBS_HORZ|TBS_NOTICKS,id+SliderOffset,x+136,row-1,width-220,20);
@@ -114,7 +122,7 @@ public:
             Add(L"EDIT",L"",WS_TABSTOP|ES_AUTOHSCROLL,id,x+width-77,row,77,17,WS_EX_CLIENTEDGE);
             SendDlgItemMessageW(window_,id,EM_SETLIMITTEXT,64,0);
         }
-        Add(L"STATIC",L"",SS_LEFT,Hint,x,y+134,width,58);
+        Add(L"STATIC",L"",SS_LEFT,Hint,x,y+(rateOnly_?41:134),width,58);
         Set(settings);
     }
     void Set(const bake::Settings& settings) {
@@ -149,12 +157,12 @@ public:
         return false;
     }
     bool Read(bake::Settings& output,std::wstring& error) const {
-        auto proposed=settings_;
+        auto proposed=rateOnly_?bake::Settings{}:settings_;
         if (!Integer(Rate,proposed.baseRateHz)) {
-            error=Text(L"物理帧率须为可表示的正整数。",L"Physics rate must be a representable positive integer.",L"物理周波数は表現可能な正の整数です。"); return false;
+            error=Text(L"物理运算帧率须为可表示的正整数。",L"Physics rate must be a representable positive integer.",L"物理周波数は表現可能な正の整数です。"); return false;
         }
         proposed.substeps=proposed.rateMultiplier=1;
-        if (!Manual(proposed)) {
+        if (!rateOnly_ && !Manual(proposed)) {
             error=Text(L"ERP 须为 0–1，CFM 须为非负有限数，迭代次数须为正整数。",L"ERP must be 0–1, CFM finite and nonnegative, and iterations a positive integer.",L"ERP は 0–1、CFM は非負の有限数、反復回数は正の整数です。"); return false;
         }
         if (!bake::ValidParameters(proposed)) return false;

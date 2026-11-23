@@ -43,11 +43,11 @@ inline float PerStepFraction(float reference, double ratio) noexcept {
     if (reference <= 0 || reference >= 1 || ratio == 1) return reference;
     return static_cast<float>(-std::expm1(std::log1p(-double(reference)) * ratio));
 }
-struct SolverParameters { float erp, cfm; int solverIterations; };
-inline SolverParameters SolverSettings(const Settings& settings, int rate) noexcept {
-    SolverParameters s{settings.erp, settings.cfm, settings.solverIterations};
+struct SolverParameters { float erp, cfm; int solverIterations; float jointErp; };
+inline SolverParameters SolverSettings(const Settings& settings, double rate) noexcept {
+    SolverParameters s{settings.erp, settings.cfm, settings.solverIterations, settings.erp};
+    const double ratio = rate > 0 ? double(settings.parameterReferenceRateHz) / rate : 1.0;
     if (rate > 0 && rate != settings.parameterReferenceRateHz) {
-        const double ratio = double(settings.parameterReferenceRateHz) / rate;
         if (s.cfm > 0) {
             // Bullet's spring/damper conversion: ERP=h*k/(h*k+d), CFM=1/(h*k+d).
             const double denominator = 1.0 - s.erp + s.erp * ratio;
@@ -57,6 +57,11 @@ inline SolverParameters SolverSettings(const Settings& settings, int rate) noexc
             s.erp = PerStepFraction(s.erp, ratio);
         }
     }
+    // MMD's Bullet 2.75 uses 0.2 for contacts and 0.5 for six-DOF limits.
+    // Presets store a single ERP. Keep authored non-default ERP/CFM pairs
+    // on both channels, including the existing compliant rate conversion.
+    s.jointErp = settings.erp == 0.2f && settings.cfm == 0.f
+        ? PerStepFraction(0.5f, ratio) : s.erp;
     return s;
 }
 Settings BulletDefaults();

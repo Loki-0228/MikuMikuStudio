@@ -1,0 +1,52 @@
+#pragma once
+
+#include <mms/physics_backend.h>
+#include <memory>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace mikumikustudio::physics_solver {
+struct Registration;
+struct WorldRetirement;
+
+// Owned by a native host world. The registry can revoke its provider handle
+// while the host world continues running with another solver.
+class World {
+public:
+    bool Available() const noexcept { return handle_ != nullptr; }
+    bool Step(const MmsPhysicsStepV1&) const noexcept;
+    bool HasSoftStep() const noexcept;
+    bool StepSoft(const MmsPhysicsSoftStepV1&) const noexcept;
+    void Reset() noexcept;
+private:
+    friend std::shared_ptr<World> Create(MmsHandle, const MmsPhysicsSceneV1&, uint64_t);
+    friend struct Registration;
+    friend struct WorldRetirement;
+    explicit World(std::shared_ptr<Registration>);
+    ~World();
+    std::shared_ptr<Registration> registration_;
+    MmsPhysicsWorld handle_ = nullptr;
+    World* nextRetired_ = nullptr;
+};
+
+struct SolverChoice {
+    MmsHandle handle;
+    std::wstring name;
+};
+
+MmsResult Register(const void* owner, const MmsPhysicsSolverV1*, MmsHandle*, std::wstring_view name = {}) noexcept;
+MmsResult Query(const void* owner, MmsHandle, MmsPhysicsSolverInfoV1*) noexcept;
+MmsResult Select(const void* owner, MmsHandle) noexcept;
+MmsResult Unregister(const void* owner, MmsHandle) noexcept;
+bool RevokeOwner(const void* owner) noexcept;
+bool Busy() noexcept;
+MmsHandle Active() noexcept;
+bool HasStatelessSoftSolver() noexcept;
+bool HasWorldSoftSolver() noexcept;
+bool StepStatelessSoft(const MmsPhysicsSoftStepV1&) noexcept;
+std::vector<SolverChoice> Choices();
+MmsResult SelectFromHost(MmsHandle) noexcept;
+void SelectBuiltIn() noexcept;
+std::shared_ptr<World> Create(MmsHandle, const MmsPhysicsSceneV1&, uint64_t required);
+}

@@ -12,6 +12,7 @@
 #include "native_object_commands.hpp"
 #if !MMD_ORIGINAL_PROFILE
 #include "offscreen_gdi_bridge.hpp"
+#include "physics_simulation.hpp"
 #endif
 #include "mikumikustudio/panel_controls.hpp"
 #include "mikumikustudio/autosave.hpp"
@@ -418,6 +419,12 @@ static void InitializeRuntime(MMDApp* app, bool migrationTest) {
         std::wstring module(32768, 0); auto n = GetModuleFileNameW(nullptr, module.data(), DWORD(module.size())); if (!n || n >= module.size()) throw std::runtime_error("process path unavailable"); module.resize(n);
         manager = std::make_unique<Manager>(data, LogMessage, [window = app->MainWindow()] { PostMessageW(window, kRefresh, 0, 0); },
             false, CreateSceneStore(app), true, CreateEvaluationStore(app), system_settings::Path());
+#if !MMD_ORIGINAL_PROFILE
+        manager->SetPhysicsProjectCapture([app](uint32_t bodies, uint32_t joints, physics_simulation::ProjectCapture& out) {
+            if (owner != app || closing) return MMS_E_NOT_READY;
+            return CapturePhysicsProject(app, bodies, joints, out);
+        });
+#endif
         manager->SetRefreshGuard([app] { return !closing && app->WindowLayoutReady() && !app->SceneMutationInProgress(); });
         manager->SetDx12ViewportProjectChanged([app] {
             if (app != owner || closing || app->SceneMutationInProgress()) return false;

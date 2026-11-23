@@ -146,7 +146,8 @@ bool CreateSoftBody(mdl::ModelRecord& model, SoftBody& soft, btSoftRigidDynamics
     auto* material = body->m_materials[0];
     material->m_kLST = soft.stiffness[0]; material->m_kAST = soft.stiffness[1]; material->m_kVST = soft.stiffness[2];
     if (soft.shape == 1) {
-        for (int i = 1; i < int(positions.size()); ++i) body->appendLink(i-1, i, material);
+        for (int i = 1; i < int(positions.size()); ++i)
+            if (topology::HasRestLength(*body, i-1, i)) body->appendLink(i-1, i, material);
     } else {
         topology::AppendFaces(*body,faces,material);
     }
@@ -500,7 +501,7 @@ void ApplyImpulses(unsigned char* m) {
             auto* body = static_cast<btRigidBody*>(model.rigidTable[entry.rigid].body);
             if (!body || body->isStaticOrKinematicObject() || body->getActivationState() == DISABLE_SIMULATION) continue;
             btVector3 velocity = Vector(entry.velocity)*weight, torque = Vector(entry.torque)*weight;
-            if (Vector(entry.velocity).length2() == 0 && Vector(entry.torque).length2() == 0) {
+            if (entry.ResetsMotion()) {
                 body->clearForces(); body->setLinearVelocity(btVector3(0,0,0)); body->setAngularVelocity(btVector3(0,0,0));
             } else {
                 if (entry.local) { velocity = body->getWorldTransform().getBasis()*velocity; torque = body->getWorldTransform().getBasis()*torque; }

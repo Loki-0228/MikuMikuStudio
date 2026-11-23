@@ -3,6 +3,7 @@
 #include <memory>
 #include <string>
 class btSoftBody;
+struct ID3D12Device;
 template<class T> class btAlignedObjectArray;
 namespace mikumikustudio::plugins::resource_budget { class Collector; }
 namespace mikumikustudio::soft_compute {
@@ -17,6 +18,7 @@ struct Status {
     bool clusterIterationsCpu=false;
 };
 const Status& GetStatus();
+void RetireD3D12Device(ID3D12Device* device) noexcept;
 // Owns prepare/iterations/cleanup when accepted; false leaves the world alone.
 bool SolveClusters(btAlignedObjectArray<btSoftBody*>&,const processor::Selection&);
 class State {

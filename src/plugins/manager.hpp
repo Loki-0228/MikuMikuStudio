@@ -8,6 +8,7 @@
 
 struct MmsDx12ViewportFrameV1;
 
+namespace mikumikustudio::physics_simulation { struct ProjectCapture; }
 namespace mikumikustudio::plugins {
 // UI-thread-only notification staging. A reservation allocates before the
 // associated edit commits; publishing it never allocates or drops an item.
@@ -81,6 +82,10 @@ public:
     // Pure host invalidation uses the same safe dispatch boundary, without
     // entering the plugin task/edit origin or refreshing the complete UI.
     void SetRefreshGuard(std::function<bool()>);
+#if !MMD_ORIGINAL_PROFILE
+    void SetPhysicsProjectCapture(std::function<MmsResult(uint32_t, uint32_t,
+        physics_simulation::ProjectCapture&)>);
+#endif
     void AdvanceRefreshEpoch();
     // Trusted SharedHistory publication signal. Records a scalar revision and
     // posts the existing refresh dispatcher; never reads plugins or edits UI.

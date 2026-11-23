@@ -1298,9 +1298,9 @@ void MeshMenuEntry() {
             if (commandAt(i) == command) return i;
         return -1;
     };
-    Check(commandAt(0) == bake::kBakeMenuCommand, "bake keyframes stays the first entry");
-    Check(commandAt(1)==bake::kBakePhysicsMenuCommand&&commandAt(2)==bake::kBakeMeshMenuCommand&&positionOf(bake::kExportMenuCommand)==-1,
-          "Physics sits between Keyframes and Mesh without a duplicate ABC entry");
+    Check(commandAt(0)==bake::kBakePhysicsMenuCommand&&commandAt(1)==bake::kBakeMenuCommand&&
+          commandAt(2)==bake::kBakeMeshMenuCommand&&positionOf(bake::kExportMenuCommand)==-1,
+          "Physics comes first, followed by Keyframes and Mesh");
     const auto caption = [&] {
         wchar_t text[128]{};
         GetMenuStringW(baking, bake::kBakeMeshMenuCommand, text, 128, MF_BYCOMMAND);
@@ -1318,8 +1318,8 @@ void MeshMenuEntry() {
                             : language == 1 ? std::wstring(L"Bake mesh…")
                                             : std::wstring(L"メッシュ焼き込み…")),
               "the mesh bake caption follows the UI language");
-        Check(GetMenuItemCount(baking)==4&&commandAt(0)==bake::kBakeMenuCommand&&
-                  commandAt(1)==bake::kBakePhysicsMenuCommand&&commandAt(2)==bake::kBakeMeshMenuCommand&&
+        Check(GetMenuItemCount(baking)==4&&commandAt(0)==bake::kBakePhysicsMenuCommand&&
+                  commandAt(1)==bake::kBakeMenuCommand&&commandAt(2)==bake::kBakeMeshMenuCommand&&
                   positionOf(bake::kExportMenuCommand)==-1,
               "repeated localization keeps the same four entries and their order");
     }
