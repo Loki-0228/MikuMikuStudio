@@ -38,9 +38,8 @@
 // joint scratch array (mdl::JointRecord x 100000, index state.selectedJointIndex).
 // In the scratch copies the RigidRecord::keyData slot holds the combo-box
 // index (-1 = deleted slot) and JointRecord::constraint holds the joint
-// combo index; RigidRecord::noCollapse holds the *collision* mask while
-// editing (bit set = collides with group N+1; inverted back to the PMD
-// no-collapse sense on commit).
+// combo index. The edit field lists excluded groups. Its scratch mask is the
+// complement of the allowed collision groups in the stored PMD/PMX record.
 //
 // Dialog control map (template 684_0411.bin / x64 proc):
 //   685  add body button          0x2AD      735  add joint button    0x2DF
@@ -1464,7 +1463,7 @@ void ApplyBodyRecordToEdits(HWND hDlg, int idx) {  // was Sub43CCD0, VA 0x0043CC
     sprintf_s(text, sizeof text, "%4.3f", rb.friction);
     SetPhysicsTextA(GetDlgItem(hDlg, kFrictionEdit), text);
 
-    // group list text: "1 5 9 " for every set collision-mask bit
+    // Group list text: "1 5 9 " for every excluded group in the scratch mask.
     text[0] = '\0';
     char group[16];
     for (int bit = 0; bit < 16; ++bit) {
@@ -1631,7 +1630,7 @@ void CommitPhysicsEdits(HWND hDlg) {  // was Sub4220F0, VA 0x004220F0
             continue;
         Rigid& ed = bodies[i];
         SyncBodyMode(ed);
-        // collision mask -> PMD no-collapse sense for storage
+        // Convert the editor's excluded groups to the file's collision mask.
         ed.noCollapse = static_cast<std::uint16_t>(~ed.noCollapse);
         Rigid& dst = model->rigidTable[bodyIndex];
         std::memcpy(&dst, &ed, sizeof(Rigid));

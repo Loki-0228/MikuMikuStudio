@@ -36,7 +36,7 @@ Bytes Model(int width,int bodies,const std::vector<Link>& links,bool badShape=fa
     Put(b,static_cast<unsigned>(bodies));
     for(int i=0;i<bodies;++i){
         Text(b,L"body");Text(b,L"body");Index(b,0,1);
-        Put(b,static_cast<unsigned char>(0));Put(b,static_cast<unsigned short>(0));
+        Put(b,static_cast<unsigned char>(0));Put(b,static_cast<unsigned short>(i == 0 ? 0x8000 : 0x7fff));
         Put(b,static_cast<unsigned char>(badShape && i==0 ? 255 : 0));
         for(int c=0;c<3;++c)Put(b,1.f);
         for(int c=0;c<3;++c)Put(b,c==0?float(i):0.f);
@@ -90,6 +90,12 @@ LRESULT CALLBACK InspectDialog(int code,WPARAM wp,LPARAM lp){
 void IndexWidths(){
     for(int width:{1,2,4}){
         World w;auto other=Load(w,Model(width,2,{{0,1}}));
+        for (unsigned i = 0; i < other->rigidCount; ++i) {
+            auto* body = static_cast<btRigidBody*>(other->rigidTable[i].body);
+            const auto* proxy = body ? body->getBroadphaseHandle() : nullptr;
+            Check(proxy && static_cast<unsigned short>(proxy->m_collisionFilterMask) == (i == 0 ? 0x8000 : 0x7fff),
+                  "PMX rigid bodies preserve the authored collision mask, including the floor group");
+        }
         Check(w.world.getNumConstraints()==1,"unrelated model owns constraint zero");
         const std::vector<Link> links={{-1,0},{0,-1},{-1,-1},{2,0},{0,2},{0,1}};
         auto model=Load(w,Model(width,2,links));

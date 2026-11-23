@@ -471,7 +471,7 @@ float JointRadiusBound(const float limits[6], float distA, float distB) {
 void CreateRigidBody(PhysicsScene* scene, void** out, int shape, float sx, float sy,
                      float sz, const float* mat16, int mode, float mass,
                      float dampLin, float dampAng, float restitution,
-                     float friction, char grp, std::uint16_t mask) {
+                     float friction, char grp, std::uint16_t collisionMask) {
 #if !MMD_ORIGINAL_PROFILE
     // File data can contain any byte. Reject before the group bit shift, using
     // the same empty output as an unsupported collision shape.
@@ -530,7 +530,8 @@ void CreateRigidBody(PhysicsScene* scene, void** out, int shape, float sx, float
     std::unique_ptr<btRigidBody, decltype(removeBody)> bodyOwner(body, removeBody);
 #endif
 
-    world->addRigidBody(body, 1 << grp, mask);                 // 0x406857
+    // MMD 9.32 passes the PMD/PMX word directly to Bullet (x64 0x14000668E).
+    world->addRigidBody(body, 1 << grp, static_cast<short>(collisionMask));
     body->setDamping(dampLin, dampAng);                        // 0x40686B
     body->setRestitution(restitution);                         // 0x406875
     body->setFriction(friction);                               // 0x40687E
