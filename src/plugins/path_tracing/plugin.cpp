@@ -179,21 +179,23 @@ bool PrepareMaterials(ID3D12Device* device, const MmsDx12ViewportFrameV1_1& fram
     const auto& base = frame.base;
     const auto vertexAddress = base.vertices->GetGPUVirtualAddress();
     const auto indexAddress = base.indices->GetGPUVirtualAddress();
-    std::map<ID3D12Resource*, uint32_t> textureIndices;
+    struct TextureEntry { uint32_t index; bool linear; };
+    std::map<ID3D12Resource*, TextureEntry> textureIndices;
     const auto addTexture = [&](ID3D12Resource* texture, uint32_t linearFlag, Material& material) -> uint32_t {
         if (!texture) return 0;
-        const auto [found, inserted] = textureIndices.try_emplace(texture, static_cast<uint32_t>(textureIndices.size()) + 1);
-        const auto desc = texture->GetDesc();
-        if (desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT || desc.Format == DXGI_FORMAT_R32G32B32A32_FLOAT ||
-            desc.Format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB || desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB ||
-            desc.Format == DXGI_FORMAT_B8G8R8X8_UNORM_SRGB)
-            material.textureFlags |= linearFlag;
+        const auto [found, inserted] = textureIndices.try_emplace(texture, TextureEntry{static_cast<uint32_t>(textureIndices.size()) + 1, false});
+        auto& entry = found->second;
         if (inserted) {
+            const auto desc = texture->GetDesc();
+            entry.linear = desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT || desc.Format == DXGI_FORMAT_R32G32B32A32_FLOAT ||
+                desc.Format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB || desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB ||
+                desc.Format == DXGI_FORMAT_B8G8R8X8_UNORM_SRGB;
             textureDesc.Format = desc.Format;
             textureDesc.Texture2D.MipLevels = desc.MipLevels;
-            device->CreateShaderResourceView(texture, &textureDesc, {start + SIZE_T(found->second) * step});
+            device->CreateShaderResourceView(texture, &textureDesc, {start + SIZE_T(entry.index) * step});
         }
-        return found->second;
+        if (entry.linear) material.textureFlags |= linearFlag;
+        return entry.index;
     };
     std::vector<Material> materials;
     materials.reserve(frame.materialCount);

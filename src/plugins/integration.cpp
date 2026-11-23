@@ -73,6 +73,8 @@ thread_local bool dx9CarrierCaptureOnly = false;
 D3DCOLOR dx9FrameClearColor = D3DCOLOR_XRGB(255, 255, 255);
 uint64_t dx9ObjectFrame = UINT64_MAX;
 std::vector<MmsDx9SceneObjectV1> dx9Objects;
+std::array<uint32_t, kModelSlotCount> dx9ModelObjectIndex;
+int dx9AccessoryCount = 0;
 std::vector<const void*> dx9ObjectRecords;
 std::vector<uint8_t> dx9ObjectVisibility;
 std::vector<uint64_t> dx9ObjectIdentities;
@@ -470,12 +472,14 @@ static void CollectDx9FrameObjects(MMDApp& app) {
         }
         if (record) dx9ObjectIdentities.push_back(cached.identity);
     };
+    dx9ModelObjectIndex.fill(UINT32_MAX);
     int modelCount = 0;
     for (int slot = 0; slot < kModelSlotCount; ++slot) {
         const auto* raw = app.ModelSlot(slot);
         addIdentity(slot, raw, raw ? mdl::Mdl(raw)->path : nullptr);
         if (!raw) continue;
         const auto& model = *mdl::Mdl(raw);
+        dx9ModelObjectIndex[slot] = static_cast<uint32_t>(dx9Objects.size());
         dx9Objects.push_back({model.path, MMS_OBJECT_MODEL, static_cast<uint32_t>(slot),
             model.comboSelIndex + split});
         dx9ObjectRecords.push_back(raw);
@@ -491,6 +495,7 @@ static void CollectDx9FrameObjects(MMDApp& app) {
         dx9ObjectRecords.push_back(accessory);
         dx9ObjectVisibility.push_back(accessory->visible ? 1 : 0);
     }
+    dx9AccessoryCount = static_cast<int>(dx9Objects.size()) - modelCount;
     dx9ObjectFrame = dx9FrameSerial;
 }
 
@@ -516,9 +521,7 @@ static MmsResult MMS_CALL ReadDx9EffectObject(void* context, uint32_t index, Mms
         result.materialCount = model.materialCount;
         result.boneCount = model.boneCount;
         result.morphCount = model.morphCount;
-        const auto accessories = std::count_if(dx9Objects.begin(), dx9Objects.end(),
-            [](const auto& object) { return object.kind == MMS_OBJECT_ACCESSORY; });
-        result.drawOrder = dx9Objects[index].order - split + (std::min)(split, static_cast<int>(accessories));
+        result.drawOrder = dx9Objects[index].order - split + (std::min)(split, dx9AccessoryCount);
     } else if (const auto* accessory = ReadDx9EffectAccessory(app, index)) {
         result.materialCount = accessory->materialCount;
         result.drawOrder = accessory->order < split ? -static_cast<int>(accessory->order + 1) : dx9Objects[index].order;
@@ -527,12 +530,9 @@ static MmsResult MMS_CALL ReadDx9EffectObject(void* context, uint32_t index, Mms
         std::copy_n(accessory->rotation, 3, result.rotation);
         result.scale = static_cast<float>(accessory->scale * 10.0);
         result.opacity = accessory->opacity;
-        if (accessory->parentModel >= 0 && accessory->parentBone >= 0) {
-            const auto parent = std::find_if(dx9Objects.begin(), dx9Objects.end(), [&](const auto& object) {
-                return object.kind == MMS_OBJECT_MODEL && object.slot == static_cast<uint32_t>(accessory->parentModel);
-            });
-            if (parent != dx9Objects.end()) {
-                const auto parentIndex = static_cast<uint32_t>(parent - dx9Objects.begin());
+        if (accessory->parentModel >= 0 && accessory->parentModel < kModelSlotCount && accessory->parentBone >= 0) {
+            const auto parentIndex = dx9ModelObjectIndex[accessory->parentModel];
+            if (parentIndex != UINT32_MAX) {
                 const auto* raw = ReadDx9EffectModel(app, parentIndex);
                 if (raw && static_cast<uint32_t>(accessory->parentBone) < mdl::Mdl(raw)->boneCount) {
                     result.parentObjectIndex = parentIndex;
