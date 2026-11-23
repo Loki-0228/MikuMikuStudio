@@ -27,6 +27,51 @@ text = text.replace(hub, '''const wchar_t* hub_class() {
     return value.c_str();
 }''')
 text = text.replace('kHubClass', 'hub_class()')
+call = 'CreateProcessW(python.c_str(), &command[0], nullptr, nullptr, FALSE, 0, nullptr, home.c_str(), &startup, &process)'
+if text.count(call) != 1:
+    raise RuntimeError("Unexpected launcher process creation")
+helper = r'''static BOOL launch_on_host_desktop(const wchar_t* python, wchar_t* command,
+                                   const wchar_t* home, PROCESS_INFORMATION* process) {
+    HANDLE desktop = nullptr;
+    if (!DuplicateHandle(GetCurrentProcess(), GetThreadDesktop(GetCurrentThreadId()),
+                         GetCurrentProcess(), &desktop, 0, TRUE, DUPLICATE_SAME_ACCESS)) {
+        log_line("desktop duplication failed %lu", GetLastError());
+        return FALSE;
+    }
+
+    SIZE_T bytes = 0;
+    InitializeProcThreadAttributeList(nullptr, 1, 0, &bytes);
+    auto list = static_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(HeapAlloc(GetProcessHeap(), 0, bytes));
+    BOOL launched = FALSE;
+    DWORD error = ERROR_NOT_ENOUGH_MEMORY;
+    if (list) {
+        if (InitializeProcThreadAttributeList(list, 1, 0, &bytes)) {
+            STARTUPINFOEXW startup{};
+            startup.StartupInfo.cb = sizeof(startup);
+            wchar_t inherited[] = L"";
+            startup.StartupInfo.lpDesktop = inherited;
+            startup.lpAttributeList = list;
+            if (UpdateProcThreadAttribute(list, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+                                          &desktop, sizeof(desktop), nullptr, nullptr))
+                launched = CreateProcessW(python, command, nullptr, nullptr, TRUE,
+                                          EXTENDED_STARTUPINFO_PRESENT, nullptr, home,
+                                          &startup.StartupInfo, process);
+            error = GetLastError();
+            DeleteProcThreadAttributeList(list);
+        } else {
+            error = GetLastError();
+        }
+        HeapFree(GetProcessHeap(), 0, list);
+    }
+    CloseHandle(desktop);
+    if (!launched) SetLastError(error);
+    return launched;
+}
+
+'''
+text = text.replace('class NakawariPlugin;', helper + 'class NakawariPlugin;', 1)
+text = text.replace('        STARTUPINFOW startup{};\n        startup.cb = sizeof(startup);\n', '')
+text = text.replace(call, 'launch_on_host_desktop(python.c_str(), &command[0], home.c_str(), &process)')
 options.output.mkdir(parents=True, exist_ok=True)
 (options.output / "nakawari_plugin.cpp").write_text(text, encoding="utf-8")
 for name in ("nakawari_panel.cpp", "nakawari_panel.h"):

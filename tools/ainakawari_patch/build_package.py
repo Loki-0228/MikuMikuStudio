@@ -48,7 +48,7 @@ for name in host_names:
 for name in ("include/mikumikustudio/legacy_memory_bridge.hpp", "sdk/mms/include/mms/legacy_memory.h",
              "src/plugins/legacy_memory_bridge.cpp", "src/plugins/legacy_scene_memory.cpp", "src/plugins/legacy_scene_memory.hpp",
              "tests/legacy_memory_layout_tests.cpp", "tests/legacy_scene_memory_tests.cpp",
-             "tests/plugins/run_legacy_memory_snapshot.py", "tests/plugins/run_ainakawari_launcher.py",
+             "tests/private_ui_desktop.py", "tests/plugins/run_legacy_memory_snapshot.py", "tests/plugins/run_ainakawari_launcher.py",
              "tests/plugins/test_ainakawari_patch_install.py", "tests/plugins/test_ainakawari_worker_import.py"):
     files["source/" + name] = (root / name).read_bytes()
 files["SHA256.json"] = (json.dumps({name: hashlib.sha256(data).hexdigest() for name, data in sorted(files.items())},
