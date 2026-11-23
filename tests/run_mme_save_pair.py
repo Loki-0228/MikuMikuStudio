@@ -14,7 +14,9 @@ from mme_display_fixtures import fixture
 from mme_emm_paths_runner import EFFECT
 
 
-CASES = ("incremental", "timer", "overlap")
+PAIR_CASES = ("incremental", "timer", "overlap")
+GUARD_CASES = ("overlap-guard", "delayed")
+CASES = PAIR_CASES + GUARD_CASES
 GREEN_EFFECT = EFFECT.replace("float4(1, 0, 1, 1)", "float4(0, 1, 0, 1)")
 MAX_EMM = 16 * 1024 * 1024
 
@@ -29,9 +31,10 @@ def sha256(path):
 
 def fixture_files(root, case):
     folder = root / ("Projects" if case == "incremental" else "backups")
-    target = "scene_002" if case == "incremental" else "timer_003" if case == "overlap" else "timer_002"
+    changed_backup = case == "overlap" or case in GUARD_CASES
+    target = "scene_002" if case == "incremental" else "timer_003" if changed_backup else "timer_002"
     projects = [root / "Projects/scene.pmm", folder / (target + ".pmm")]
-    if case == "overlap":
+    if changed_backup:
         projects.append(folder / "timer_002.pmm")
     paths = [folder / ("scene_001.emm" if case == "incremental" else "timer_001.emm")]
     paths.extend(root / "Projects" / name for name in ("first.pmx", "second.pmx", "third.pmx", "green.fx"))
@@ -114,7 +117,7 @@ def create_installation(root, sources, profile):
                     minWindows="6.1.7601", reloadPolicy="restart")
     if "bridge" in sources:
         shutil.copy2(sources["bridge"], root / "MMHack.dll")
-    else:
+    elif "hack" in sources:
         shutil.copy2(sources["hack"], package / "MMHack.dll")
         manifest["hack"] = "MMHack.dll"
     (package / "plugin.json").write_text(json.dumps(manifest), encoding="ascii")
@@ -158,36 +161,39 @@ def check_case(root, case, profile, before, after, save_log, reopen_log):
     if any(root.rglob("*.mms-save.json")):
         raise ValueError("a completed or definitely refused run left an unreconciled save journal")
     folder = root / ("Projects" if case == "incremental" else "backups")
-    target = "scene_002" if case == "incremental" else "timer_003" if case == "overlap" else "timer_002"
+    guard_only = case in GUARD_CASES
+    changed_backup = case == "overlap" or guard_only
+    target = "scene_002" if case == "incremental" else "timer_003" if changed_backup else "timer_002"
     paths = [root / "Projects/scene.pmm"]
-    if case == "overlap":
+    if changed_backup:
         paths.append(folder / "timer_002.pmm")
     target = folder / (target + ".pmm")
     lines = reopen_log.splitlines()
-    decision = None
-    if case == "overlap":
-        decisions = [line for line in save_log.splitlines() if line.startswith("MME_SAVE_PAIR completion=")]
-        if len(decisions) == 1:
-            decision = re.fullmatch(r"MME_SAVE_PAIR completion=(saved|refused) pmm=([01]) emm=([01]) sidecar=([01])",
-                                    decisions[0])
-        if decision is None:
-            raise ValueError("expected one reported overlap completion")
+    decisions = [line for line in save_log.splitlines() if line.startswith("MME_SAVE_PAIR completion=")]
     outcomes = [line for line in lines if line.startswith("MME_SAVE_PAIR outcome=")]
-    if outcomes == ["MME_SAVE_PAIR outcome=pair"]:
-        if decision and decision.groups() != ("saved", "1", "1", "1" if profile == "full" else "0"):
-            raise ValueError("overlap reported completion before both PMM and EMM and the expected sidecar state")
+    if guard_only:
+        expected = "pmm-only" if case == "overlap-guard" else "queued"
+        if decisions != [f"MME_SAVE_PAIR completion={expected}"]:
+            raise ValueError("expected one matching completion for the changed backup")
+        if outcomes != ["MME_SAVE_PAIR outcome=pmm-only"]:
+            raise ValueError("the fresh process did not confirm the captured PMM")
         paths.append(target)
     elif case == "overlap" and outcomes == ["MME_SAVE_PAIR outcome=absent"]:
-        if decision.groups() != ("refused", "0", "0", "0"):
+        if decisions != ["MME_SAVE_PAIR completion=refused pmm=0 emm=0 sidecar=0"]:
             raise ValueError("an absent overlap must be a definite refusal with no published members")
         if any(part.exists() for part in (target, target.with_suffix(".emm"),
                                           target.with_name(target.name + ".mms-plugins.json"))):
             raise ValueError("a refused overlap still published a member")
+    elif outcomes == ["MME_SAVE_PAIR outcome=pair"]:
+        if case == "overlap" and decisions != [f"MME_SAVE_PAIR completion=saved pmm=1 emm=1 sidecar={int(profile == 'full')}"]:
+            raise ValueError("overlap reported completion before both PMM and EMM and the expected sidecar state")
+        paths.append(target)
     else:
         raise ValueError("the fresh process did not confirm a captured pair or a definite safe refusal")
     for path in paths:
-        if not path.is_file() or not path.with_suffix(".emm").is_file():
-            raise ValueError(f"missing PMM/EMM member for {path.name}")
+        needs_emm = not (path == target and guard_only)
+        if not path.is_file() or path.with_suffix(".emm").is_file() != needs_emm:
+            raise ValueError(f"unexpected PMM/EMM members for {path.name}")
         sidecar = path.with_name(path.name + ".mms-plugins.json")
         if profile == "full":
             data = json.loads(sidecar.read_text(encoding="utf-8"))
@@ -195,7 +201,8 @@ def check_case(root, case, profile, before, after, save_log, reopen_log):
                 raise ValueError(f"plugin sidecar is not bound to the reopened PMM {path.name}")
         elif sidecar.exists():
             raise ValueError(f"unexpected plugin sidecar for {path.name}")
-        check_emm(path.with_suffix(".emm"), root / "Projects/first.pmx", root / "Projects/green.fx")
+        if needs_emm:
+            check_emm(path.with_suffix(".emm"), root / "Projects/first.pmx", root / "Projects/green.fx")
 
 
 def main():
@@ -203,10 +210,14 @@ def main():
     parser.add_argument("--host", type=Path, required=True, help="scene_lifecycle_mme_tests Release executable")
     parser.add_argument("--adapter", type=Path, required=True, help="MMDFacade.dll from the same build")
     parser.add_argument("--originals", type=Path, required=True, help="local original x64 MME 0.37 DLL directory")
-    parser.add_argument("--bridge", type=Path, help="MMHack.dll from the same build; otherwise use original MMHack")
+    provider = parser.add_mutually_exclusive_group()
+    provider.add_argument("--bridge", type=Path, help="standalone MMHack.dll from the same build")
+    provider.add_argument("--builtin", action="store_true", help="use the combined facade without a standalone MMHack")
     parser.add_argument("--profile", choices=("full", "mmd932"), required=True)
     parser.add_argument("--output", type=Path, required=True, help="short ASCII evidence directory")
     parser.add_argument("--case", choices=CASES, action="append", help="run only this case; repeat as needed")
+    parser.add_argument("--file-integrity-only", action="store_true",
+                        help="verify file contents and PMM reopen without making a pixel assertion")
     args = parser.parse_args()
     if os.name != "nt":
         parser.error("this test requires real x64 Windows, D3D9, and the original MME 0.37")
@@ -214,7 +225,7 @@ def main():
                    effect=args.originals.resolve() / "MMEffect.dll")
     if args.bridge:
         sources["bridge"] = args.bridge.resolve()
-    else:
+    elif not args.builtin:
         sources["hack"] = args.originals.resolve() / "MMHack.dll"
     for name, path in sources.items():
         if not path.is_file():
@@ -225,15 +236,19 @@ def main():
     output.mkdir(parents=True, exist_ok=True)
     run = Path(tempfile.mkdtemp(prefix="mme-save-", dir=output))
     hashes = {name: sha256(path) for name, path in sources.items()}
-    report = {"profile": args.profile, "provider": "built-in-bridge" if args.bridge else "original-hack",
-              "inputSha256": hashes, "cases": []}
-    selected = tuple(dict.fromkeys(args.case)) if args.case else CASES
+    report = {"profile": args.profile, "provider": "builtin" if args.builtin else "standalone" if args.bridge else "original-hack",
+              "pixelAssertions": not args.file_integrity_only, "inputSha256": hashes, "cases": []}
+    selected = tuple(dict.fromkeys(args.case)) if args.case else PAIR_CASES
+    if "delayed" in selected and not args.builtin:
+        parser.error("--case delayed requires --builtin")
     for case in selected:
         root = run / case
         record = {"case": case, "passed": False}
         report["cases"].append(record)
         try:
             exe, env = create_installation(root, sources, args.profile)
+            if args.file_integrity_only:
+                env["MMS_SAVE_PAIR_FILE_INTEGRITY_ONLY"] = "1"
             record["save"], save_log = run_phase(root, exe, env, case, "save", args.profile)
             before = record["beforeReopenSha256"] = evidence(root, case)
             if not record["save"]["passed"]:

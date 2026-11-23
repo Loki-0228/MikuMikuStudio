@@ -1,5 +1,6 @@
 #pragma once
 #include <mms/dx9_material.h>
+#include <mms/project_effects.h>
 #include "ui_registry.hpp"
 #include "loader_win32.hpp"
 #include "render_service.hpp"
@@ -122,6 +123,9 @@ public:
     UiRegistry& Ui();
     MmsResult SaveUiPreferences();
     StorageStore& Storage();
+    uint64_t ProjectEffectsProvider() const noexcept;
+    MmsResult InvokeProjectEffects(uint64_t provider,
+        const std::function<MmsResult(const MmsProjectEffectsProviderV1&)>&) noexcept;
     RenderService& Render();
     bool HasDx12ViewportPass() const noexcept;
     bool HasDx12FramePrepare(bool video) const noexcept;

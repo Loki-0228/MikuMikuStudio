@@ -10,7 +10,9 @@
 #include "../io/project_recovery_cleanup.hpp"
 #include <array>
 #include <cstddef>
+#include <fcntl.h>
 #include <fstream>
+#include <io.h>
 #include <new>
 #include <optional>
 
@@ -72,15 +74,25 @@ bool SameFile(const BY_HANDLE_FILE_INFORMATION& a,const BY_HANDLE_FILE_INFORMATI
         a.nFileIndexLow==b.nFileIndexLow;
 }
 
-void WriteDurable(const fs::path& p,std::string_view bytes,StageIdentity& identity) {
-    Handle f;
-    f.value=CreateFileW(p.c_str(),GENERIC_WRITE|FILE_READ_ATTRIBUTES,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
-    Check(f.value!=INVALID_HANDLE_VALUE,"create staged file");
+void OpenStage(Handle& file,const fs::path& path,StageIdentity& identity,bool guarded=false) {
+    const DWORD access=guarded ? GENERIC_READ|GENERIC_WRITE|DELETE : GENERIC_WRITE|FILE_READ_ATTRIBUTES;
+    const DWORD flags=FILE_ATTRIBUTE_NORMAL|(guarded ? FILE_FLAG_DELETE_ON_CLOSE|FILE_FLAG_BACKUP_SEMANTICS : 0);
+    file.value=CreateFileW(path.c_str(),access,0,nullptr,CREATE_NEW,flags,nullptr);
+    Check(file.value!=INVALID_HANDLE_VALUE,"create staged file");
     BY_HANDLE_FILE_INFORMATION info{};
-    Check(GetFileInformationByHandle(f.value,&info)!=FALSE,"inspect created stage");
+    Check(GetFileInformationByHandle(file.value,&info)!=FALSE,"inspect created stage");
     identity=info;
-    size_t offset=0;while(offset<bytes.size()){DWORD n=0;const DWORD count=DWORD(std::min<size_t>(bytes.size()-offset,1024*1024));Check(WriteFile(f.value,bytes.data()+offset,count,&n,nullptr)!=FALSE&&n==count,"write staged file");offset+=n;}
-    Check(FlushFileBuffers(f.value)!=FALSE,"flush staged file");
+}
+
+void WriteStage(HANDLE file,std::string_view bytes) {
+    size_t offset=0;while(offset<bytes.size()){DWORD n=0;const DWORD count=DWORD(std::min<size_t>(bytes.size()-offset,1024*1024));Check(WriteFile(file,bytes.data()+offset,count,&n,nullptr)!=FALSE&&n==count,"write staged file");offset+=n;}
+    Check(FlushFileBuffers(file)!=FALSE,"flush staged file");
+}
+
+void WriteDurable(const fs::path& p,std::string_view bytes,StageIdentity& identity) {
+    Handle file;
+    OpenStage(file,p,identity);
+    WriteStage(file.value,bytes);
 }
 struct CopyDestination {
     StageIdentity& identity;
@@ -154,6 +166,29 @@ std::string HashOpenFile(HANDLE file) {
     }
     const auto result=digest.Finish();
     return HexBytes(result.data(),result.size());
+}
+
+std::string CopyFrozenMain(HANDLE source,HANDLE destination) {
+    BY_HANDLE_FILE_INFORMATION sourceInfo{};
+    Check(GetFileInformationByHandle(source, &sourceInfo) != FALSE, "inspect frozen PMM source");
+    if ((sourceInfo.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) ||
+        sourceInfo.nNumberOfLinks != 1)
+        throw std::runtime_error("frozen PMM source is not an unaliased regular file");
+    Check(SetFilePointerEx(source, LARGE_INTEGER{}, nullptr, FILE_BEGIN) != FALSE, "rewind frozen PMM source");
+
+    Digest digest;
+    std::array<char, 65536> bytes{};
+    for (;;) {
+        DWORD read = 0, written = 0;
+        Check(::ReadFile(source, bytes.data(), DWORD(bytes.size()), &read, nullptr) != FALSE, "read frozen PMM source");
+        if (!read) break;
+        Check(WriteFile(destination, bytes.data(), read, &written, nullptr) != FALSE && written == read,
+            "write frozen PMM stage");
+        digest.Add(bytes.data(), read);
+    }
+    Check(FlushFileBuffers(destination) != FALSE, "flush frozen PMM stage");
+    const auto result = digest.Finish();
+    return HexBytes(result.data(), result.size());
 }
 
 bool OpenTransactionMemberForDelete(Handle& file,const fs::path& path,BY_HANDLE_FILE_INFORMATION& info,
@@ -353,14 +388,7 @@ std::string MemberHash(const fs::path& path) {
     return present ? FileHash(path) : std::string{};
 }
 
-void MoveRetainedMember(const fs::path& from, const fs::path& to, std::string_view expected,
-                        bool unaliased=false) {
-    Handle file;
-    BY_HANDLE_FILE_INFORMATION info{};
-    if (!OpenTransactionMemberForDelete(file, from, info, 0, "open retained member for rename") ||
-        (unaliased && info.nNumberOfLinks!=1) || HashOpenFile(file.value) != expected)
-        throw std::runtime_error("retention source changed before rename");
-
+void RenamePinnedMember(HANDLE file, const fs::path& to) {
     const auto name = fs::absolute(to).native();
     const auto nameBytes = name.size() * sizeof(wchar_t);
     std::vector<std::byte> buffer(sizeof(FILE_RENAME_INFO) + nameBytes);
@@ -368,8 +396,18 @@ void MoveRetainedMember(const fs::path& from, const fs::path& to, std::string_vi
     rename->FileNameLength = static_cast<DWORD>(nameBytes);
     std::memcpy(buffer.data() + offsetof(FILE_RENAME_INFO, FileName), name.c_str(), nameBytes + sizeof(wchar_t));
     // A late arrival at the destination makes the rename fail in the filesystem.
-    Check(SetFileInformationByHandle(file.value, FileRenameInfo, rename, static_cast<DWORD>(buffer.size())) != FALSE,
+    Check(SetFileInformationByHandle(file, FileRenameInfo, rename, static_cast<DWORD>(buffer.size())) != FALSE,
           "rename retained member");
+}
+
+void MoveRetainedMember(const fs::path& from, const fs::path& to, std::string_view expected,
+                        bool unaliased=false) {
+    Handle file;
+    BY_HANDLE_FILE_INFORMATION info{};
+    if (!OpenTransactionMemberForDelete(file, from, info, 0, "open retained member for rename") ||
+        (unaliased && info.nNumberOfLinks!=1) || HashOpenFile(file.value) != expected)
+        throw std::runtime_error("retention source changed before rename");
+    RenamePinnedMember(file.value, to);
 }
 // A v2 journal contains only hashes and level count; every filename is
 // derived from the requested target and the validated transaction ID.
@@ -415,6 +453,18 @@ public:
         if(MemberHash(p.OldEffect())!=emm)throw std::runtime_error("verify staged historical EMM");
         FinishPlan(p);
     }
+    template<class Copy>
+    void PrepareFrozen(const Paths& p, const Level& previous, const Copy& copy) {
+        SetUp(p, 0);
+        for (size_t i = 0; i < names_.size(); ++i) before_.push_back(Observe(i));
+        if (before_.front() != previous) throw std::runtime_error("active frozen project changed while staging its archive");
+        const std::array<fs::path, 3> retained{p.oldMain, p.OldEffect(), p.oldSide};
+        for (size_t member = 0; member < members_; ++member) {
+            if (previous[member].empty()) continue;
+            copy(names_[0][member], retained[member], member);
+        }
+        FinishPlan(p);
+    }
     void Load(const Paths& p,const Json& j,const std::string& om,const std::string& os) {
         members_=p.plugins?3:2;
         const auto& rows=j.At("versions").Items();
@@ -444,8 +494,11 @@ public:
         }
         return fields+"]";
     }
-    void Align(const Paths& p,bool forward,bool validateOnly=false) const {
-        if(MemberHash(pmm_paths::Effect(p.main))!=before_.front()[1])
+    const Level& Previous() const { return before_.front(); }
+
+    void Align(const Paths& p,bool forward,bool validateOnly=false,const std::string* activeEffect=nullptr,
+               const Level* pinnedStages=nullptr) const {
+        if(MemberHash(pmm_paths::Effect(p.main))!=(activeEffect ? *activeEffect : before_.front()[1]))
             throw std::runtime_error("active EMM changed outside interrupted save");
         Chain actual(names_.size()), projected=before_;
         for(size_t i=1;i<names_.size();++i)actual[i]=Observe(i);
@@ -461,7 +514,7 @@ public:
         const size_t goal=forward?moves_.size():0;
         // Validate the entire proposed suffix before the first mutation. In
         // particular, do not partially undo history into an occupied stage.
-        actual[0]=Observe(0);
+        actual[0]=validateOnly&&pinnedStages?*pinnedStages:Observe(0);
         for(size_t cursor=done;cursor!=goal;) {
             const auto op=moves_[forward?cursor:cursor-1];
             auto& from=actual[op.from+(forward?0:1)][op.member];
@@ -580,6 +633,14 @@ struct FrozenPaths {
             !SafeFrozenPath(active[effects::Effect]) || SamePath(target,active[effects::Effect]))
             throw std::invalid_argument("invalid frozen project target");
     }
+
+    Paths ArchiveStages() const {
+        auto result = journal;
+        result.oldMain += L".retain";
+        result.oldEffect += L".retain";
+        result.oldSide += L".retain";
+        return result;
+    }
 };
 
 std::string FrozenMemberHash(const fs::path& path) {
@@ -601,11 +662,75 @@ std::string FrozenMemberHash(const fs::path& path) {
     return HashOpenFile(file.value);
 }
 
-effects::Observation ObserveFrozen(const FrozenPaths& paths,const effects::Generation& generation) {
+BOOL SetStageDeleteOnClose(HANDLE file,bool enabled) {
+    // FileDispositionInfo with DeleteFile=FALSE cannot clear an on-close
+    // flag set at creation. Probe the extended class on the actual volume.
+    // The SDK excludes FileDispositionInfoEx when targeting Windows 7.
+    constexpr auto dispositionEx=static_cast<FILE_INFO_BY_HANDLE_CLASS>(21);
+    constexpr DWORD deleteFile=0x01, onClose=0x08;
+    DWORD flags=onClose|(enabled ? deleteFile : 0);
+    return SetFileInformationByHandle(file,dispositionEx,&flags,sizeof(flags));
+}
+
+constexpr DWORD kOrdinaryArchiveAttributes=FILE_ATTRIBUTE_READONLY|FILE_ATTRIBUTE_HIDDEN|
+    FILE_ATTRIBUTE_SYSTEM|FILE_ATTRIBUTE_ARCHIVE|FILE_ATTRIBUTE_NORMAL|FILE_ATTRIBUTE_TEMPORARY|
+    FILE_ATTRIBUTE_NOT_CONTENT_INDEXED;
+
+bool CanGuardFrozenArchive(const FrozenPaths& paths,const Level& previous) {
+    for(size_t i=0;i<previous.size();++i) {
+        if(previous[i].empty())continue;
+        const auto attributes=GetFileAttributesW(paths.active[i].c_str());
+        if(attributes==INVALID_FILE_ATTRIBUTES||(attributes&~kOrdinaryArchiveAttributes))return false;
+    }
+    return true;
+}
+
+void CopyGuardedArchive(const fs::path& from,HANDLE to,FILE_BASIC_INFO& metadata,std::string_view expected) {
+    Handle source;
+    source.value=CreateFileW(from.c_str(),GENERIC_READ|FILE_READ_ATTRIBUTES,FILE_SHARE_READ,nullptr,OPEN_EXISTING,
+        FILE_FLAG_OPEN_REPARSE_POINT|FILE_FLAG_BACKUP_SEMANTICS,nullptr);
+    Check(source.value!=INVALID_HANDLE_VALUE,"open frozen archive source");
+    BY_HANDLE_FILE_INFORMATION info{};
+    Check(GetFileInformationByHandle(source.value,&info)!=FALSE,"inspect frozen archive source");
+    if(info.nNumberOfLinks!=1||(info.dwFileAttributes&~kOrdinaryArchiveAttributes))
+        throw std::runtime_error("frozen archive source attributes changed");
+    Check(GetFileInformationByHandleEx(source.value,FileBasicInfo,&metadata,sizeof(metadata))!=FALSE,
+        "capture frozen archive attributes");
+    metadata.ChangeTime={}; // The filesystem owns the change time of the copy.
+
+    // Preserve named data streams and extended attributes on the guarded
+    // destination, without applying backup privileges or security metadata.
+    {
+        struct Streams {
+            HANDLE from,to;
+            LPVOID reader=nullptr,writer=nullptr;
+            ~Streams() {
+                DWORD ignored=0;
+                if(reader)BackupRead(from,nullptr,0,&ignored,TRUE,FALSE,&reader);
+                if(writer)BackupWrite(to,nullptr,0,&ignored,TRUE,FALSE,&writer);
+            }
+        } streams{source.value,to};
+        std::array<BYTE,65536> buffer{};
+        for(;;) {
+            DWORD read=0,written=0;
+            Check(BackupRead(source.value,buffer.data(),DWORD(buffer.size()),&read,FALSE,FALSE,&streams.reader)!=FALSE,
+                "read frozen archive streams");
+            if(!read)break;
+            Check(BackupWrite(to,buffer.data(),read,&written,FALSE,FALSE,&streams.writer)!=FALSE&&written==read,
+                "write frozen archive streams");
+        }
+    }
+    Check(FlushFileBuffers(to)!=FALSE,"flush guarded frozen archive stage");
+    Check(SetFilePointerEx(to,LARGE_INTEGER{},nullptr,FILE_BEGIN)!=FALSE,"rewind guarded frozen archive stage");
+    if(HashOpenFile(to)!=expected)throw std::runtime_error("staged frozen archive member changed");
+}
+
+effects::Observation ObserveFrozen(const FrozenPaths& paths,const effects::Generation& generation,
+                                  bool pinnedStages=false) {
     effects::Observation result;
     for (std::size_t i=0;i<effects::MemberCount;++i) if (generation.Contains(i)) {
         result.active[i]=FrozenMemberHash(paths.active[i]);
-        result.staged[i]=FrozenMemberHash(paths.staged[i]);
+        result.staged[i]=pinnedStages?generation.fresh[i]:FrozenMemberHash(paths.staged[i]);
         result.displaced[i]=FrozenMemberHash(paths.displaced[i]);
     }
     return result;
@@ -644,11 +769,12 @@ void ApplyFrozen(const FrozenPaths& paths,const effects::Generation& generation,
         throw std::runtime_error("incomplete frozen project publication");
 }
 
-void CleanupFrozen(const FrozenPaths& paths,const effects::Generation& generation,const JournalRecord& journal) {
+void CleanupFrozen(const FrozenPaths& paths,const effects::Generation& generation,const JournalRecord& journal,
+                   const Paths* rolledBackArchive=nullptr) {
     // Verify and pin surviving stages before deleting the first one. Keep the
     // journal present across cleanup errors and interrupted cleanup.
-    std::array<Handle,2*effects::MemberCount> stages;
-    std::array<BY_HANDLE_FILE_INFORMATION,2*effects::MemberCount> identities{};
+    std::array<Handle,3*effects::MemberCount> stages;
+    std::array<BY_HANDLE_FILE_INFORMATION,3*effects::MemberCount> identities{};
     const auto verify=[&](std::size_t index,const fs::path& path,std::string_view hash) {
         if (OpenTransactionMemberForDelete(stages[index],path,identities[index],FILE_WRITE_ATTRIBUTES) &&
             (hash.empty() || identities[index].nNumberOfLinks!=1 || HashOpenFile(stages[index].value)!=hash))
@@ -657,6 +783,12 @@ void CleanupFrozen(const FrozenPaths& paths,const effects::Generation& generatio
     for (std::size_t i=0;i<effects::MemberCount;++i) if (generation.Contains(i)) {
         verify(i,paths.staged[i],generation.fresh[i]);
         verify(i+effects::MemberCount,paths.displaced[i],generation.previous[i]);
+    }
+    if (rolledBackArchive) {
+        const std::array<fs::path, effects::MemberCount> retained{rolledBackArchive->oldMain,
+            rolledBackArchive->OldEffect(), rolledBackArchive->oldSide};
+        for (size_t i = 0; i < effects::MemberCount; ++i)
+            if (generation.Contains(i)) verify(i + 2*effects::MemberCount, retained[i], generation.previous[i]);
     }
     for (std::size_t i=0;i<stages.size();++i) if (stages[i].value!=INVALID_HANDLE_VALUE) {
         DeleteOwnedStage(stages[i].value,identities[i]);
@@ -667,7 +799,8 @@ void CleanupFrozen(const FrozenPaths& paths,const effects::Generation& generatio
 
 void RecoverFrozen(const fs::path& target,const ParsedJournal& parsed,JournalRecord& record) {
     const auto& j=parsed.json;
-    if (j.object.size()!=6 || j.At("decision").String()!="rollback")
+    const bool retained = j.object.find("versions") != j.object.end();
+    if (j.object.size()!=(retained ? 7u : 6u) || j.At("decision").String()!="rollback")
         throw std::invalid_argument("invalid frozen recovery record shape");
     const auto members=j.At("members").String();
     const bool withPlugin=members=="pmm-emm-json";
@@ -688,10 +821,97 @@ void RecoverFrozen(const fs::path& target,const ParsedJournal& parsed,JournalRec
     if (generation.previous[effects::Main].empty() &&
         (!generation.previous[effects::Effect].empty() || !generation.previous[effects::Plugin].empty()))
         throw std::invalid_argument("orphan in previous frozen generation");
-    const auto plan=effects::Resolve(generation,ObserveFrozen(paths,generation),parsed.forward);
+    const auto seen = ObserveFrozen(paths, generation);
+    const auto plan=effects::Resolve(generation,seen,parsed.forward);
+    const auto stage = paths.ArchiveStages();
+    Archive archive;
+    if (retained) {
+        archive.Load(stage, j, generation.previous[effects::Main], generation.previous[effects::Plugin]);
+        if (archive.Previous() != generation.previous) throw std::runtime_error("frozen archive generation mismatch");
+        archive.Align(stage, plan.forward, true, &seen.active[effects::Effect]);
+    }
     if (parsed.forward && !plan.forward) ChangeDecision(paths.journal,record,false);
     ApplyFrozen(paths,generation,plan);
-    CleanupFrozen(paths,generation,record);
+    if (retained) {
+        const auto& effect = plan.forward ? generation.fresh[effects::Effect] : generation.previous[effects::Effect];
+        archive.Align(stage, plan.forward, false, &effect);
+        archive.Verify(plan.forward);
+    }
+    CleanupFrozen(paths,generation,record,retained && !plan.forward ? &stage : nullptr);
+}
+
+constexpr unsigned kBackupRetirementSchema = 5;
+constexpr size_t kBackupEffect = 0, kBackupSidecar = 1, kBackupMain = 2;
+
+struct BackupRetirementPaths {
+    Paths record;
+    std::array<fs::path, 3> original, retired;
+
+    BackupRetirementPaths(const fs::path& target, const std::string& id)
+        : record(target, id), original{pmm_paths::Effect(target), PluginSidecar(target), target} {
+        if (target.extension() != L".pmm")
+            throw std::invalid_argument("backup retirement requires a PMM");
+        const auto base = target.parent_path() / (L".mms-retire-" + Wide(id));
+        retired = {base.native() + L".emm", base.native() + L".json", base.native() + L".project"};
+        record.tempJournal = base.native() + L".journal";
+    }
+};
+
+bool PinBackupMember(Handle& file, const fs::path& path, BY_HANDLE_FILE_INFORMATION& info) {
+    if (!OpenTransactionMemberForDelete(file, path, info, 0, "pin backup member")) return false;
+    if ((info.dwFileAttributes & FILE_ATTRIBUTE_READONLY) || info.nNumberOfLinks != 1)
+        throw FileFailure("backup member is read-only or aliased", ERROR_ACCESS_DENIED);
+    return true;
+}
+
+std::string BackupMemberSignature(const BY_HANDLE_FILE_INFORMATION& info, const std::string& hash) {
+    const std::array<DWORD, 5> identity{info.dwVolumeSerialNumber, info.nFileIndexHigh, info.nFileIndexLow,
+        info.ftCreationTime.dwHighDateTime, info.ftCreationTime.dwLowDateTime};
+    return hash + HexBytes(reinterpret_cast<const unsigned char*>(identity.data()), sizeof(identity));
+}
+
+void CleanupRetiredBackup(std::array<Handle, 3>& members) {
+    for (auto& member : members) {
+        if (member.value == INVALID_HANDLE_VALUE) continue;
+        Check(MarkStageForDeletion(member.value) != FALSE, "discard retired backup member");
+        member.Close();
+    }
+}
+
+void RecoverBackupRetirement(const fs::path& target, const ParsedJournal& parsed, const JournalRecord& record) {
+    const BackupRetirementPaths paths(target, parsed.json.At("saveId").String());
+    const auto& signatures = parsed.json.At("retired").Items();
+    if (signatures.size() != paths.original.size() || signatures[kBackupMain].kind == Json::Null)
+        throw std::invalid_argument("backup retirement member list");
+
+    std::array<Handle, 3> members, unchanged;
+    for (size_t i = 0; i < members.size(); ++i) {
+        BY_HANDLE_FILE_INFORMATION info{};
+        const bool staged = PinBackupMember(members[i], paths.retired[i], info);
+        if (signatures[i].kind == Json::Null) {
+            if (staged) throw std::runtime_error("unexpected retired backup file");
+            continue;
+        }
+        const auto signature = signatures[i].String();
+        if (!Hex(signature, 64 + 5 * sizeof(DWORD) * 2))
+            throw std::invalid_argument("backup retirement member signature");
+        if (!staged) {
+            if (parsed.forward) continue;
+            if (!PinBackupMember(unchanged[i], paths.original[i], info) ||
+                BackupMemberSignature(info, HashOpenFile(unchanged[i].value)) != signature)
+                throw std::runtime_error("original backup member changed before recovery");
+        } else if (BackupMemberSignature(info, HashOpenFile(members[i].value)) != signature) {
+            throw std::runtime_error("retired backup member changed before recovery");
+        }
+    }
+    // Before commit every file is reversible by rename. After commit only
+    // the private siblings are eligible for deletion.
+    if (parsed.forward) CleanupRetiredBackup(members);
+    else {
+        for (size_t i = 0; i < members.size(); ++i)
+            if (members[i].value != INVALID_HANDLE_VALUE) RenamePinnedMember(members[i].value, paths.original[i]);
+    }
+    RemoveJournal(paths.record.journal, record);
 }
 
 void Recover(const fs::path& target){
@@ -701,6 +921,7 @@ void Recover(const fs::path& target){
     const auto parsed=ParseJournal(record.bytes);
     const auto& j=parsed.json;
     const unsigned schema=j.At("schemaVersion").UInt();
+    if (schema==kBackupRetirementSchema) { RecoverBackupRetirement(target,parsed,record); return; }
     if (schema==4) { RecoverFrozen(target,parsed,record); return; }
     if(schema!=1&&schema!=2&&schema!=3)throw std::invalid_argument("recovery schema");
     const bool plugins=schema!=3;
@@ -756,8 +977,9 @@ void CheckArchiveOwner(const fs::path& target) {
         const auto parsed=ParseJournal(record.bytes);
         const auto& j=parsed.json;
         const auto schema=j.At("schemaVersion").UInt();
-        if(schema==4)continue; // Frozen transactions never move historical generations.
-        if(schema!=1&&schema!=2&&schema!=3)throw std::invalid_argument("retention owner schema");
+        if(schema==kBackupRetirementSchema)continue;
+        if(schema==4 && !j.object.count("versions"))continue;
+        if(schema<1 || schema>4)throw std::invalid_argument("retention owner schema");
         if(schema>=2) {
             if(schema==3&&j.At("members").String()!="pmm-emm")throw std::invalid_argument("retention owner members");
             const auto& rows=j.At("versions").Items();
@@ -866,39 +1088,151 @@ PluginProject ReadPluginProject(const fs::path& target,bool ignoreMismatchedSide
     } catch (const std::exception& error) {
         throw ProjectSaveRecoveryError(error.what());
     }
-    if(!fs::exists(PluginSidecar(target))){PluginProject p;p.projectId=StorageId();return p;}
-    auto p=DecodeProject(ReadFile(PluginSidecar(target),kMaxSidecar));
+    const auto sidecar=PluginSidecar(target);
+    PluginProject p;
+    bool absent=false;
+    try {
+        absent=project_recovery::JournalAbsent(sidecar);
+        if(!absent)p=DecodeProject(ReadFile(sidecar,kMaxSidecar));
+    } catch (const std::invalid_argument& error) {
+        throw ProjectSidecarReadError(error.what());
+    } catch (const std::runtime_error& error) {
+        throw ProjectSidecarReadError(error.what());
+    }
+    if(absent){p.projectId=StorageId();return p;}
     const auto mainHash=FileHash(target);
     if(mainHash!=p.mainHash){
         if(!ignoreMismatchedSidecar)
             throw std::runtime_error("PMM and plugin sidecar hashes differ; explicit association required");
         runtime_log::Write("PROJECT plugin sidecar hash mismatch; opening PMM without plugin data");
-        p={};p.projectId=StorageId();p.mainHash=mainHash;
+        p={};p.projectId=StorageId();p.mainHash=mainHash;p.unreadableSidecarSource=target;
     }
     return p;
 }
 
-BackupRemoval DeletePluginBackup(const fs::path& target, bool (*isOwned)(const fs::path&),
-                                 void (*afterDelete)(const fs::path&) noexcept) {
+BackupRemoval DeletePluginBackup(const fs::path& target, bool (*isOwned)(const fs::path&, int),
+                                 bool removeEffects) {
     Lock lock(target);
     // Do not recover a pending transaction here. Recovery could replace the
     // ownership-marked file with a manual save, which rotation must not delete.
     std::error_code journalError;
-    if (!project_recovery::JournalAbsent(project_recovery::JournalPath(target),journalError) || !isOwned(target))
+    if (!project_recovery::JournalAbsent(project_recovery::JournalPath(target), journalError))
         return BackupRemoval::NotRemoved;
 
-    fs::path side;
-    bool hasSide=false;
-    if (!build_profile::original) {
-        side=PluginSidecar(target);
-        hasSide=fs::exists(side);
-        if (hasSide && DecodeProject(ReadFile(side,kMaxSidecar)).mainHash!=FileHash(target))
-            return BackupRemoval::NotRemoved;
+    const auto id = StorageId();
+    const BackupRetirementPaths paths(target, id);
+    std::array<Handle, 3> members;
+    std::array<BY_HANDLE_FILE_INFORMATION, 3> identities{};
+    if (!PinBackupMember(members[kBackupMain], target, identities[kBackupMain])) return BackupRemoval::NotRemoved;
+    {
+        // Parse the marker through the same Win32 file object that will be
+        // retired. A second pathname lookup could validate a replacement.
+        const auto process = GetCurrentProcess();
+        Handle duplicate;
+        Check(DuplicateHandle(process, members[kBackupMain].value, process, &duplicate.value, 0, FALSE,
+            DUPLICATE_SAME_ACCESS) != FALSE, "duplicate backup PMM handle");
+        const int fd = _open_osfhandle(reinterpret_cast<intptr_t>(duplicate.value), _O_RDONLY | _O_BINARY | _O_NOINHERIT);
+        if (fd < 0) return BackupRemoval::NotRemoved;
+        duplicate.value = INVALID_HANDLE_VALUE;
+        struct CloseFd { int fd; ~CloseFd() { _close(fd); } } close{fd};
+        if (!isOwned(target, fd)) return BackupRemoval::NotRemoved;
     }
-    if (!DeleteFileW(target.c_str())) return BackupRemoval::NotRemoved;
-    const auto result=hasSide && !DeleteFileW(side.c_str()) ? BackupRemoval::SidecarLeft : BackupRemoval::Removed;
-    if (afterDelete) afterDelete(target);
-    return result;
+    const auto rewind = [](HANDLE file) {
+        Check(SetFilePointerEx(file, LARGE_INTEGER{}, nullptr, FILE_BEGIN) != FALSE, "rewind backup member");
+    };
+    rewind(members[kBackupMain].value);
+    const auto mainHash = HashOpenFile(members[kBackupMain].value);
+    if (!build_profile::original && PinBackupMember(members[kBackupSidecar], paths.original[kBackupSidecar],
+        identities[kBackupSidecar])) {
+        const auto side = members[kBackupSidecar].value;
+        LARGE_INTEGER size{};
+        Check(GetFileSizeEx(side, &size) != FALSE, "size backup sidecar");
+        if (size.QuadPart < 0 || size.QuadPart > static_cast<LONGLONG>(kMaxSidecar))
+            return BackupRemoval::NotRemoved;
+        std::string bytes(static_cast<size_t>(size.QuadPart), '\0');
+        DWORD read = 0;
+        Check(::ReadFile(side, bytes.data(), static_cast<DWORD>(bytes.size()), &read, nullptr) != FALSE,
+            "read backup sidecar");
+        if (read != bytes.size() || DecodeProject(bytes).mainHash != mainHash)
+            return BackupRemoval::NotRemoved;
+        rewind(side);
+    }
+    if (removeEffects && target.native().size() < MAX_PATH)
+        PinBackupMember(members[kBackupEffect], paths.original[kBackupEffect], identities[kBackupEffect]);
+    JournalRecord record;
+    record.bytes = "{\"schemaVersion\":" + std::to_string(kBackupRetirementSchema) + ",\"saveId\":\"" + id +
+        "\",\"decision\":\"rollback\",\"retired\":[";
+    for (size_t i = 0; i < members.size(); ++i) {
+        if (i) record.bytes += ',';
+        if (members[i].value == INVALID_HANDLE_VALUE) record.bytes += "null";
+        else {
+            const auto hash = i == kBackupMain ? mainHash : HashOpenFile(members[i].value);
+            record.bytes += '"' + BackupMemberSignature(identities[i], hash) + '"';
+        }
+    }
+    record.bytes += "]}";
+    try {
+        WriteDurable(paths.record.tempJournal, record.bytes, record.identity);
+        Move(paths.record.tempJournal, paths.record.journal, false);
+    } catch (...) {
+        DiscardUnpublishedStage(paths.record.tempJournal, record.identity);
+        throw;
+    }
+    try {
+        for (size_t i = 0; i < members.size(); ++i) {
+            if (members[i].value != INVALID_HANDLE_VALUE)
+                RenamePinnedMember(members[i].value, paths.retired[i]);
+        }
+    } catch (...) {
+        // All moves under the rollback decision are reversible.
+        for (auto& member : members) member.Close();
+        try {
+            RecoverBackupRetirement(target, ParseJournal(record.bytes), record);
+            return BackupRemoval::NotRemoved;
+        } catch (...) {
+            return BackupRemoval::CleanupIncomplete;
+        }
+    }
+    try {
+        // A torn decision is resolved by the next opener or backup sweep.
+        ChangeDecision(paths.record, record, true);
+        CleanupRetiredBackup(members);
+        RemoveJournal(paths.record.journal, record);
+    } catch (...) {
+        return BackupRemoval::CleanupIncomplete;
+    }
+    return BackupRemoval::Removed;
+}
+
+void RecoverBackupRetirements(const fs::path& directory) {
+    constexpr std::wstring_view suffix = L".mms-save.json";
+    constexpr std::wstring_view backupJournal = L".pmm.mms-save.json";
+    std::vector<fs::path> candidates;
+    for (const auto& file : fs::directory_iterator(directory)) {
+        const auto name = file.path().native();
+        if (name.size() > backupJournal.size() && name.compare(name.size() - backupJournal.size(),
+            backupJournal.size(), backupJournal) == 0)
+            candidates.emplace_back(name.substr(0, name.size() - suffix.size()));
+    }
+    const auto isRetirement = [](const JournalRecord& record) {
+        // Select only the retirement records emitted above. Ordinary project
+        // save/retention records remain owned by their open/save entry points.
+        const auto prefix = "{\"schemaVersion\":" + std::to_string(kBackupRetirementSchema) + ",\"saveId\":";
+        return record.bytes.compare(0, prefix.size(), prefix) == 0;
+    };
+    for (const auto& target : candidates) {
+        const auto journal = project_recovery::JournalPath(target);
+        try {
+            if (!isRetirement(ReadJournal(journal))) continue;
+        } catch (const FileFailure&) {
+            // An unrelated writer may have removed or locked its save journal.
+            continue;
+        }
+        Lock lock(target);
+        if (project_recovery::JournalAbsent(journal)) continue;
+        const auto record = ReadJournal(journal);
+        if (isRetirement(record)) RecoverBackupRetirement(target, ParseJournal(record.bytes), record);
+    }
 }
 
 effect_save::EffectDigest FrozenEffectSha256(effect_save::EffectBytes bytes) {
@@ -912,16 +1246,26 @@ effect_save::EffectDigest FrozenEffectSha256(effect_save::EffectBytes bytes) {
 effect_save::PublishedPair PublishFrozenProjectPair(const fs::path& target,const fs::path& stagedMain,
     const effect_save::CapturedEffects& frozen,PluginProject* data,bool createOnly,bool keepPrevious,
     const std::function<void(unsigned)>& step) {
-    if (keepPrevious) throw std::invalid_argument("frozen project archive publication is unsupported");
+    if (!SafeFrozenPath(stagedMain) || !SamePath(target.parent_path(),stagedMain.parent_path()) ||
+        SamePath(target,stagedMain) || SamePath(pmm_paths::Effect(target),stagedMain) ||
+        SamePath(PluginSidecar(target),stagedMain))
+        throw std::invalid_argument("invalid frozen PMM source path");
+    Handle source;
+    source.value = CreateFileW(stagedMain.c_str(), GENERIC_READ | FILE_READ_ATTRIBUTES, FILE_SHARE_READ,
+        nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+    Check(source.value != INVALID_HANDLE_VALUE, "open staged frozen PMM");
+    return PublishFrozenProjectPair(target, source.value, frozen, data, createOnly, keepPrevious, step);
+}
+
+effect_save::PublishedPair PublishFrozenProjectPair(const fs::path& target,HANDLE stagedMain,
+    const effect_save::CapturedEffects& frozen,PluginProject* data,bool createOnly,bool keepPrevious,
+    const std::function<void(unsigned)>& step) {
     const auto& request=frozen.GetRequest();
     const auto expectedEffect=pmm_paths::Effect(target);
-    if (!SafeFrozenPath(target) || !SafeFrozenPath(stagedMain) ||
+    if (!SafeFrozenPath(target) || !stagedMain || stagedMain==INVALID_HANDLE_VALUE ||
         !SafeFrozenPath(request.pmmPath) || !SafeFrozenPath(request.emmPath) ||
         !pmm_paths::IsProject(target) || !SamePath(target,request.pmmPath) ||
         !SamePath(expectedEffect,request.emmPath) ||
-        !SamePath(target.parent_path(),stagedMain.parent_path()) ||
-        SamePath(target,stagedMain) || SamePath(expectedEffect,stagedMain) ||
-        SamePath(PluginSidecar(target),stagedMain) ||
         (!createOnly && (request.kind==effect_save::SaveKind::Incremental ||
                          request.kind==effect_save::SaveKind::Backup)))
         throw std::invalid_argument("frozen EMM request does not name the final project generation");
@@ -948,23 +1292,26 @@ effect_save::PublishedPair PublishFrozenProjectPair(const fs::path& target,const
         throw std::runtime_error("existing plugin sidecar does not match PMM");
 
     auto& fresh=generation.fresh;
-    fresh[effects::Main]=FrozenMemberHash(stagedMain);
-    if (fresh[effects::Main].empty()) throw std::invalid_argument("missing staged frozen PMM");
     fresh[effects::Effect]=HexBytes(effectHash.data(),effectHash.size());
-    effect_save::PublishedPair proof{request,fresh[effects::Main],effectHash};
+    effect_save::PublishedPair proof{request,{},effectHash};
     PluginProject publishedData;
     if (data) {
         publishedData=*data;
         if (publishedData.projectId.empty()) publishedData.projectId=StorageId();
         publishedData.saveId=id;
-        publishedData.mainHash=fresh[effects::Main];
     }
     std::array<StageIdentity,effects::MemberCount> identities;
+    const bool retained = keepPrevious && !previous[effects::Main].empty();
+    const auto archiveStages = paths.ArchiveStages();
+    Archive archive;
+    std::array<StageIdentity,effects::MemberCount> archiveIdentities;
+    std::array<Handle,effects::MemberCount> freshStages, retainedStages;
+    std::array<FILE_BASIC_INFO,effects::MemberCount> retainedMetadata{};
     JournalRecord record;
-    bool journalPublished=false;
+    bool journalPublished=false, guarded=false;
     const auto checkpoint=[&](unsigned n) { if (step) step(n); };
-    const auto requireUnchanged=[&] {
-        const auto observed=ObserveFrozen(paths,generation);
+    const auto requireUnchanged=[&](bool pinnedStages=false) {
+        const auto observed=ObserveFrozen(paths,generation,pinnedStages);
         if (observed.active!=previous || observed.staged!=fresh || observed.displaced!=effects::Hashes{})
             throw std::runtime_error("frozen project changed before publication");
         // Original profile does not publish or discard a plugin sidecar.
@@ -978,32 +1325,110 @@ effect_save::PublishedPair PublishFrozenProjectPair(const fs::path& target,const
         return result+"]";
     };
     try {
-        CopyDurable(stagedMain,paths.staged[effects::Main],identities[effects::Main]);
-        WriteDurable(paths.staged[effects::Effect],
-            {reinterpret_cast<const char*>(bytes.data),bytes.size},identities[effects::Effect]);
+        auto& main=freshStages[effects::Main];
+        if (!retained || CanGuardFrozenArchive(paths,previous)) {
+            // Opening with this flag makes even an interruption immediately
+            // after CREATE_NEW self-cleaning. Once the recovery record is
+            // durable, the same handles can transfer ownership to recovery.
+            OpenStage(main,paths.staged[effects::Main],identities[effects::Main],true);
+            guarded=SetStageDeleteOnClose(main.value,true)!=FALSE;
+            if (!guarded) {
+                const auto error=GetLastError();
+                main.Close();
+                identities[effects::Main].reset();
+                if(error!=ERROR_INVALID_FUNCTION&&error!=ERROR_INVALID_PARAMETER&&error!=ERROR_NOT_SUPPORTED&&
+                   error!=ERROR_CALL_NOT_IMPLEMENTED&&error!=ERROR_INVALID_LEVEL)
+                    throw FileFailure("probe guarded save stages",error);
+            }
+        }
+        if (!guarded) OpenStage(main,paths.staged[effects::Main],identities[effects::Main]);
+        if (retained) archive.PrepareFrozen(archiveStages,previous,[&](const fs::path& source,const fs::path& stage,size_t i) {
+            if(guarded) {
+                OpenStage(retainedStages[i],stage,archiveIdentities[i],true);
+                CopyGuardedArchive(source,retainedStages[i].value,retainedMetadata[i],previous[i]);
+            } else {
+                CopyDurable(source,stage,archiveIdentities[i]);
+                if(MemberHash(stage)!=previous[i])throw std::runtime_error("staged frozen archive member changed");
+            }
+        });
+        fresh[effects::Main]=CopyFrozenMain(stagedMain,main.value);
+        if (!guarded) main.Close();
+        proof.pmmSha256=fresh[effects::Main];
+        const auto writeFresh=[&](size_t member,std::string_view payload) {
+            auto& stage=freshStages[member];
+            OpenStage(stage,paths.staged[member],identities[member],guarded);
+            WriteStage(stage.value,payload);
+            if (!guarded)stage.Close();
+        };
+        writeFresh(effects::Effect,{reinterpret_cast<const char*>(bytes.data),bytes.size});
         if (data) {
-            WriteDurable(paths.staged[effects::Plugin],EncodeProject(publishedData),identities[effects::Plugin]);
-            fresh[effects::Plugin]=FrozenMemberHash(paths.staged[effects::Plugin]);
+            publishedData.mainHash=fresh[effects::Main];
+            writeFresh(effects::Plugin,EncodeProject(publishedData));
+            if (guarded) {
+                const auto side=freshStages[effects::Plugin].value;
+                Check(SetFilePointerEx(side,LARGE_INTEGER{},nullptr,FILE_BEGIN)!=FALSE,"rewind frozen sidecar stage");
+                fresh[effects::Plugin]=HashOpenFile(side);
+            } else fresh[effects::Plugin]=FrozenMemberHash(paths.staged[effects::Plugin]);
         }
         checkpoint(0); // Stages exist, no public journal or change.
-        requireUnchanged();
+        requireUnchanged(guarded);
+        if (retained) archive.Align(archiveStages,true,true,nullptr,guarded?&previous:nullptr);
         record.bytes=std::string("{\"schemaVersion\":4,\"members\":\"")+
             (data?"pmm-emm-json":"pmm-emm")+"\",\"saveId\":\""+id+
-            "\",\"fresh\":"+fields(fresh)+",\"previous\":"+fields(previous)+",\"decision\":\"rollback\"}";
-        WriteDurable(paths.journal.tempJournal,record.bytes,record.identity);
-        Move(paths.journal.tempJournal,paths.journal.journal,false);journalPublished=true;
+            "\",\"fresh\":"+fields(fresh)+",\"previous\":"+fields(previous)+
+            (retained ? archive.Fields() : std::string{})+",\"decision\":\"rollback\"}";
+        if (guarded) {
+            Handle journal;
+            OpenStage(journal,paths.journal.tempJournal,record.identity,true);
+            WriteStage(journal.value,record.bytes);
+            RenamePinnedMember(journal.value,paths.journal.journal);
+            Check(FlushFileBuffers(journal.value)!=FALSE,"flush guarded recovery record");
+            Check(SetStageDeleteOnClose(journal.value,false)!=FALSE,"publish guarded recovery record");
+            journalPublished=true;
+            journal.Close();
+            for (size_t i=0;i<effects::MemberCount;++i) {
+                auto& stage=freshStages[i];
+                if (stage.value!=INVALID_HANDLE_VALUE) {
+                    Check(SetStageDeleteOnClose(stage.value,false)!=FALSE,"hand frozen stage to recovery");
+                    stage.Close();
+                }
+                auto& historical=retainedStages[i];
+                if (historical.value!=INVALID_HANDLE_VALUE) {
+                    Check(SetStageDeleteOnClose(historical.value,false)!=FALSE,"hand archive stage to recovery");
+                    auto& metadata=retainedMetadata[i];
+                    Check(SetFileInformationByHandle(historical.value,FileBasicInfo,&metadata,sizeof(metadata))!=FALSE,
+                        "restore frozen archive metadata");
+                    Check(FlushFileBuffers(historical.value)!=FALSE,"flush frozen archive metadata");
+                    historical.Close();
+                }
+            }
+        } else {
+            WriteDurable(paths.journal.tempJournal,record.bytes,record.identity);
+            Move(paths.journal.tempJournal,paths.journal.journal,false);journalPublished=true;
+        }
         checkpoint(1); // A recoverer still chooses the untouched old generation.
         const auto plan=requireUnchanged();
+        if (retained) archive.Align(archiveStages, true, true);
         ChangeDecision(paths.journal,record,true);
         checkpoint(2); // Forward decision is durable before the first rename.
         ApplyFrozen(paths,generation,plan,step);
+        if (retained) {
+            archive.Align(archiveStages, true, false, &fresh[effects::Effect]);
+            archive.Verify(true);
+        }
         checkpoint(9); // All members installed; evidence remains until cleanup.
         CleanupFrozen(paths,generation,record);
     } catch (...) {
-        if (!journalPublished) {
+        if (!journalPublished && !guarded) {
+            for (auto& stage:freshStages) stage.Close();
             for (std::size_t i=0;i<effects::MemberCount;++i)
                 DiscardUnpublishedStage(paths.staged[i],identities[i]);
             DiscardUnpublishedStage(paths.journal.tempJournal,record.identity);
+            if (retained) {
+                DiscardUnpublishedStage(archiveStages.oldMain, archiveIdentities[effects::Main]);
+                DiscardUnpublishedStage(archiveStages.OldEffect(), archiveIdentities[effects::Effect]);
+                DiscardUnpublishedStage(archiveStages.oldSide, archiveIdentities[effects::Plugin]);
+            }
         }
         // After journal publication an independent open owns recovery; a
         // thrown or interrupted writer never emits a completion receipt.

@@ -90,8 +90,9 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
     }
     app->state = MMDAppState{};  // original: memset(p, 0, 0xA4530)
     app->InitDefaults();                                          // 0x40A730
-    // The initial untitled scene can be saved without ever opening another
-    // project or invoking File > New. Its cache uses belong to this scene.
+    // Give the initial untitled scene an identity before plugins can observe it.
+    // It is a valid save source even before File > New or Open.
+    app->AdvanceSceneGeneration();
     const auto initialScene = cache_manager::AcceptScene(cache_manager::SceneOperation::Reset);
     cache_manager::FinishScene(initialScene, cache_manager::SceneOutcome::ResetComplete);
 

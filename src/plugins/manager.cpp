@@ -35,6 +35,8 @@ struct Manager::Impl {
         UiClient ui;
         SceneClient scene;
         StorageClient storage;
+        MmsProjectEffectsProviderV1 projectEffects{};
+        uint64_t projectEffectsId = 0;
         // Bound before required-service preflight; never populated from an ABI argument.
         std::string settingsManifestId;
         std::wstring displayName;
@@ -851,6 +853,32 @@ struct Manager::Impl {
 #endif
             if (minor == 1) return Table(major, 0, bytes, out, evaluations->MeshExportApi11(i.evaluation));
             return Table(major, minor, bytes, out, evaluations->MeshExportApi(i.evaluation));
+        }
+        if (id == MMS_PROJECT_EFFECTS_SERVICE) {
+            const MmsProjectEffectsApiV1 api{Header<MmsProjectEffectsApiV1>(), &i,
+                [](void* context, const MmsProjectEffectsProviderV1* provider) -> MmsResult {
+                    return Boundary([&]() -> MmsResult {
+                        auto& client = *static_cast<Instance*>(context);
+                        auto& host = *client.host;
+                        if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                        if (!provider) {
+                            if (host.active && !client.stopping) return MMS_E_BUSY;
+                            client.projectEffectsId = 0;
+                            client.projectEffects = {};
+                            return MMS_OK;
+                        }
+                        if (host.closing || client.stopping || client.started) return MMS_E_NOT_READY;
+                        if (!Valid(provider) || !provider->state || !provider->freeze || !provider->committed ||
+                            !provider->projectPathChanged) return MMS_E_ARGUMENT;
+                        for (const auto& instance : host.instances)
+                            if (instance->projectEffectsId) return MMS_E_CONFLICT;
+                        static std::atomic<uint64_t> next{1};
+                        client.projectEffectsId = next.fetch_add(1, std::memory_order_relaxed);
+                        client.projectEffects = *provider;
+                        return MMS_OK;
+                    });
+                }};
+            return Table(major, minor, bytes, out, api);
         }
         if (id == MMS_DX9_MATERIAL_SERVICE) {
             if (closing || i.stopping) return MMS_E_NOT_READY;
@@ -2309,6 +2337,26 @@ bool Manager::FlushPropertyNotifications() noexcept {
 bool Manager::Stop() { return Boundary([&] { return impl_->Stop() ? MMS_OK : MMS_E_BUSY; }) == MMS_OK; }
 void Manager::Event(uint32_t kind, MmsBytes payload, uint32_t version, MmsObjectRef object) {
     impl_->Event(kind,payload,version,object);
+}
+uint64_t Manager::ProjectEffectsProvider() const noexcept {
+    const auto& host = *impl_;
+    if (GetCurrentThreadId() != host.thread || host.closing || InCallback()) return 0;
+    for (const auto& client : host.instances)
+        if (client->started && !client->stopping && client->projectEffectsId) return client->projectEffectsId;
+    return 0;
+}
+MmsResult Manager::InvokeProjectEffects(uint64_t provider,
+    const std::function<MmsResult(const MmsProjectEffectsProviderV1&)>& invoke) noexcept {
+    if (!provider || ProjectEffectsProvider() != provider) return MMS_E_NOT_READY;
+    auto& host = *impl_;
+    for (const auto& client : host.instances) {
+        if (client->projectEffectsId != provider) continue;
+        ++host.active;
+        const auto result = Boundary([&] { return invoke(client->projectEffects); });
+        --host.active;
+        return result;
+    }
+    return MMS_E_NOT_READY;
 }
 UiRegistry& Manager::Ui() { return impl_->registry; }
 RenderService& Manager::Render() { return impl_->render; }

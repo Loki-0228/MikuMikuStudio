@@ -46,7 +46,7 @@ MMDApp* app = nullptr;
 fs::path root, currentPath, browserPath;
 std::wstring savedPath;
 bool cancelBrowser = false, cancelConfirmation = false, reenter = false;
-std::function<void()> confirmationAction, browserAction;
+std::function<void()> confirmationAction, browserAction, sidecarRecoveryAction;
 enum class NativeMode { RefuseBoundary, ThrowMemory, ThrowShortRead, ThrowRecord, Accept, CancelAfterBoundary };
 NativeMode nativeMode = NativeMode::RefuseBoundary;
 using Body = bool (*)(MMDApp*, pmm_io::Input&, bool&);
@@ -135,6 +135,13 @@ void CheckPluginIdentity() {}
 #endif
 
 int ConfirmationResult(UINT flags) {
+    if ((flags & MB_TYPEMASK) == MB_YESNO) {
+        if (auto action = std::exchange(sidecarRecoveryAction, {})) {
+            action();
+            return IDYES;
+        }
+        return IDNO;
+    }
     if ((flags & MB_TYPEMASK) != MB_OKCANCEL) return IDOK;
     if (auto action = std::exchange(confirmationAction, {})) action();
     return cancelConfirmation ? IDCANCEL : IDOK;
@@ -407,6 +414,35 @@ int main() {
         Check(!LoadSceneFile(v1.c_str()), "an existing prepared project excludes a second open");
         plugins::CancelProjectLoad(app); before.Same(); Released(v2);
     }
+    {
+        std::puts("STAGE edit during the missing plugin metadata confirmation");
+        const auto candidate = root / L"损坏的插件元数据.pmm";
+        Pair(candidate, Header(), "test.unreadable-pair");
+        const auto sidecar = plugins::PluginSidecar(candidate);
+        const std::string damaged = R"({"schemaVersion":1,"plugins":)";
+        Write(sidecar, damaged);
+        Identity expected;
+        expected.camera -= 4.0f;
+        const auto generation = app->SceneGeneration(), revision = app->SceneRevision();
+        const auto oldLoads = nativeLoads, oldMessages = messages;
+        const auto fov = app->CameraFov() + 3.0f;
+        sidecarRecoveryAction = [&] {
+            app->CameraDistance() = expected.camera;
+            app->CameraFov() = fov;
+            app->SceneModified() = 1;
+        };
+        nativeMode = NativeMode::Accept;
+        Check(!LoadSceneFile(candidate.c_str()), "approval after editing the current scene refuses the stale recovery");
+        nativeMode = NativeMode::RefuseBoundary;
+        Check(!sidecarRecoveryAction && messages == oldMessages + 1 && nativeLoads == oldLoads,
+            "the recovery dialog runs once and a stale approval never starts native replacement");
+        Check(app->SceneGeneration() == generation && app->SceneRevision() == revision + 1 && app->CameraFov() == fov,
+            "the current scene retains the camera change and its revision");
+        expected.Same();
+        Check(Bytes(sidecar) == damaged, "a stale recovery leaves the unreadable sidecar byte-for-byte intact");
+        Released(candidate);
+        CheckPluginIdentity();
+    }
     auto* history = plugins::NativeHistory(app);
     Check(history->History(false) == MMS_OK && journalValue == 0, "old journal still undoes after every rejected candidate");
     Check(history->History(true) == MMS_OK && journalValue == 1, "old journal still redoes after every rejected candidate");
@@ -497,6 +533,15 @@ int main() {
             const auto stage = fs::path(copy.native() + L".stage");
             Write(stage, Header());
             plugins::ProjectSave capture(app);
+            Check(!capture.CanPublishTo(candidate.c_str()) && !capture.Publish(stage.c_str(), candidate.c_str(), false),
+                "a scene opened without its sidecar cannot overwrite the original project");
+            if (entry == 0) {
+                const auto alias = fs::path(LR"(\\?\)" + candidate.native());
+                Check(!plugins::SamePath(alias, candidate) && fs::equivalent(alias, candidate),
+                    "the extended DOS alias addresses the same source through a different path");
+                Check(!capture.CanPublishTo(alias.c_str()) && !capture.Publish(stage.c_str(), alias.c_str(), false),
+                    "the same source reached by a filesystem alias remains protected");
+            }
             Check(capture.Publish(stage.c_str(), copy.c_str(), true), "an unmatched PMM can save a new paired copy");
             const auto loaded = plugins::ReadPluginProject(copy);
             Check(loaded.records.empty() && loaded.projectId != unrelated.projectId &&
@@ -508,6 +553,7 @@ int main() {
     }
     Check(LoadSceneFile(v2.c_str()), "matching plugin data still loads after unmatched PMMs");
     expectedProject = plugins::ReadPluginProject(v2); CheckPluginIdentity();
+    Check(plugins::ProjectSave(app).CanPublishTo(v2.c_str()), "a newly opened matching pair accepts its own save path");
 #endif
     nativeMode = NativeMode::CancelAfterBoundary;
     Check(!LoadSceneFile(v1.c_str()), "destructive cancellation reports failure");

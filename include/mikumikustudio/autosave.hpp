@@ -7,8 +7,10 @@
 
 namespace mikumikustudio {
 class MMDApp;
-// A copy never changes the active project name, dirty state, title or save hooks.
+// Save to a separate path and keep the active project's name and dirty state.
 bool SaveSceneCopy(MMDApp*, const wchar_t* destination);
+// Save an autosave or recovery copy and report whether its EMM was committed.
+bool SaveSceneBackup(MMDApp*, const wchar_t* destination, bool& effectsPublished);
 bool SceneSaveInProgress() noexcept;
 // UI snapshot capture and completion only; background disk IO permits edits.
 bool SceneSaveBlocksEdits() noexcept;

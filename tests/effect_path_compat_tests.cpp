@@ -14,6 +14,7 @@ BOOL WINAPI TestAssignmentRead(HANDLE, LPVOID, DWORD, LPDWORD, LPOVERLAPPED);
 #include "../src/exports/effect_paths.cpp"
 #undef ReadFile
 #undef SetFilePointerEx
+#include "../src/render/legacy_mme_offscreen_history.hpp"
 #include <array>
 #include <cstdio>
 #include <cstdlib>
@@ -21,9 +22,9 @@ BOOL WINAPI TestAssignmentRead(HANDLE, LPVOID, DWORD, LPDWORD, LPOVERLAPPED);
 #include <new>
 
 namespace mikumikustudio::plugins {
+static LegacyMmeStartupStatus fixtureMmeStatus;
 const LegacyMmeStartupStatus& LegacyMmeStatus() noexcept {
-    static const LegacyMmeStartupStatus status{};
-    return status;
+    return fixtureMmeStatus;
 }
 }
 namespace mikumikustudio::effect_compile_cache {
@@ -108,6 +109,32 @@ std::string Read(const char* path) {
     std::array<char, 64> bytes{}; DWORD count = 0;
     Check(ReadFile(file, bytes.data(), DWORD(bytes.size()), &count, nullptr) != FALSE, "read actual resolved file");
     CloseHandle(file); return {bytes.data(), count};
+}
+void LongManagedPreferences(const fs::path& root) {
+    const auto alias = root / L"legacy-cache-ini" / L"MMEffect.ini";
+    const auto settings = root / std::wstring(125, L'a') / std::wstring(125, L'b') / L"MMEffect.ini";
+    const fs::path nativeSettings = win32_file_path::Extended(settings);
+    Check(settings.native().size() > MAX_PATH, "managed preferences exceed the Win32 path limit");
+    Write(alias, "cache decoy");
+    Write(nativeSettings, "initial");
+    auto& status = plugins::fixtureMmeStatus;
+    status.directory = alias.parent_path();
+    status.settingsFile = settings;
+    status.loaded = true;
+    const auto ansi = NativeBytes(alias);
+    Check(EffectFileAttributes(ansi.c_str()) != INVALID_FILE_ATTRIBUTES && Read(ansi.c_str()) == "initial",
+        "legacy ANSI attributes and read use the same long managed file");
+    const HANDLE file = OpenEffectFileW(alias.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr,
+        CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    Check(file != INVALID_HANDLE_VALUE, "wide hook opens the long managed file for overwrite");
+    constexpr char saved[] = "saved";
+    DWORD written = 0;
+    const bool writeOk = WriteFile(file, saved, DWORD(sizeof(saved) - 1), &written, nullptr) &&
+        written == sizeof(saved) - 1;
+    CloseHandle(file);
+    Check(writeOk && Read(ansi.c_str()) == saved && Bytes(nativeSettings) == saved && Bytes(alias) == "cache decoy",
+        "writing the managed preferences leaves the cache path untouched");
+    status = {};
 }
 void ProjectSuffixPaths(const fs::path& root) {
     for (const auto* suffix : {L".pmm", L".pmm1", L".PmM1111", L".pmm-recovery"}) {
@@ -1359,10 +1386,70 @@ static void ProjectRelocationPaths(const fs::path& root) {
     PrepareEffectProjectPaths(nullptr);
 }
 
+void AccessoryAssignmentHistoryText() {
+    namespace assignment = mikumikustudio::native_mesh::legacy_mme_assignment_text;
+    const std::string old = "[Object]\r\nAcs1 = one.x\r\nAcs10 = one.x\r\n\r\n[Effect]\r\n"
+        "Acs1 = original.fx\r\nAcs1[2].show = false\r\nAcs10 = untouched.fx\r\n"
+        "[Effect@Reflection]\r\nOwner = Acs1\r\nAcs1 = pass.fx\r\n";
+    const auto retained = assignment::Capture<char>(old, "Acs1");
+    Check(retained && retained->size() == 2 && assignment::FindObject<char>(old, "aCS1") == "one.x",
+          "retain the selected object and subset visibility with duplicate paths and a longer ordinal");
+    const std::string current = "[Object]\r\nAcs1 = one.x\r\nAcs10 = one.x\r\nAcs3 = one.x\r\n[Effect]\r\n"
+        "Acs10 = current-neighbor.fx\r\nAcs3 = none\r\nAcs3[1].show = true\r\nAcs1 = another.fx\r\n"
+        "[Effect@Reflection]\r\nOwner = Acs1\r\nAcs1 = current-pass.fx\r\n";
+    const auto patched = assignment::Merge<char>(current, "Acs3", *retained);
+    Check(patched == "[Object]\r\nAcs1 = one.x\r\nAcs10 = one.x\r\nAcs3 = one.x\r\n[Effect]\r\n"
+          "Acs10 = current-neighbor.fx\r\nAcs3 = original.fx\r\nAcs3[2].show = false\r\nAcs1 = another.fx\r\n"
+          "[Effect@Reflection]\r\nOwner = Acs1\r\nAcs1 = current-pass.fx\r\n",
+          "rebase preserved rows and retain current neighboring assignments and the entire offscreen section");
+    Check(!assignment::Capture<char>(old + "[Effect]\r\n", "Acs1"), "refuse ambiguous duplicate main sections");
+    const std::wstring wide = L"\ufeff[Object]\nAcs1=wide.x\n[Effect]\nAcs1=\u624b\u5de5.fx";
+    const auto wideRows = assignment::Capture<wchar_t>(wide, L"Acs1");
+    Check(wideRows && assignment::FindObject<wchar_t>(wide, L"Acs1") == L"wide.x" &&
+          assignment::Merge<wchar_t>(wide, L"Acs1", *wideRows) == wide,
+          "preserve wide path bytes, UTF-16 BOM, LF and un-terminated final row");
+}
+
+void AccessoryOffscreenAssignmentHistoryText() {
+    namespace assignment = mikumikustudio::native_mesh::legacy_mme_assignment_text;
+    const assignment::StableObjectId restored{1, 1}, neighbor{1, 2}, replacement{1, 3};
+    const assignment::EffectObjects<char> originalIds{{"Acs1", restored}, {"Acs2", neighbor}};
+    const assignment::EffectObjects<char> liveIds{{"Acs7", restored}, {"Acs3", neighbor}, {"Acs2", replacement}};
+    const std::string original = "[Effect]\nAcs1 = root.fx\nAcs2 = neighbor.fx\n"
+        "[Effect@Shared]\nOwner = Acs1\nAcs2[0] = child.fx\nAcs2[0].show = false\n"
+        "[Effect@Shared(1)]\nOwner = Acs2\nAcs1 = target.fx\nAcs2 = old-self.fx\n"
+        "[Effect@Leaf]\nOwner = Acs2[0]@Shared\nAcs1 = leaf.fx\n";
+    const std::string live = "[Effect]\nAcs7 = root.fx\nAcs3 = neighbor.fx\n"
+        "[Effect@Shared]\nOwner = Acs3\nAcs7 = none\nAcs3 = edited-self.fx\n"
+        "[Effect@Shared(1)]\nOwner = Acs7\nAcs2 = new-object.fx\nAcs3[0] = none\n"
+        "[Effect@Leaf]\nOwner = Acs3[0]@Shared(1)\nAcs7 = none\n";
+    const auto first = assignment::MergeOffscreen<char>(original, live, originalIds, liveIds, restored);
+    Check(first && first->find("Owner = Acs3\nAcs7 = target.fx\nAcs3 = edited-self.fx") != std::string::npos &&
+          first->find("Owner = Acs7\nAcs2 = new-object.fx\nAcs3[0] = child.fx\nAcs3[0].show = false") != std::string::npos,
+          "match renumbered same-name passes by owner, preserve unrelated edits and a replacement object");
+    Check(first->find("Owner = Acs3[0]@Shared(1)\nAcs7 = none") != std::string::npos,
+          "delay nested assignments until the FX that defines the child is restored");
+    const auto second = assignment::MergeOffscreen<char>(original, *first, originalIds, liveIds, restored);
+    Check(second && second->find("Owner = Acs3[0]@Shared(1)\nAcs7 = leaf.fx") != std::string::npos &&
+          assignment::MergeOffscreen<char>(original, *second, originalIds, liveIds, restored) == second,
+          "restore and converge on nested material owner assignments");
+    auto changedFx = live;
+    changedFx.replace(changedFx.find("neighbor.fx"), std::strlen("neighbor.fx"), "different.fx");
+    const auto changed = assignment::MergeOffscreen<char>(original, changedFx, originalIds, liveIds, restored);
+    Check(changed && changed->find("Owner = Acs3\nAcs7 = none\nAcs3 = edited-self.fx") != std::string::npos,
+          "leave a same-name pass from a different defining FX as edited");
+}
+
 int main(int argc, char** argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     const auto root = ExecutableDirectory(); const auto cwd = fs::current_path();
     Check(!GetModuleHandleW(L"MMEffect.dll") && !GetModuleHandleW(L"MMHack.dll"), "no third-party MME module loaded");
+    AccessoryAssignmentHistoryText();
+    AccessoryOffscreenAssignmentHistoryText();
+    if (argc == 2 && std::strcmp(argv[1], "--assignment-history-text") == 0) {
+        std::printf("PASS MME assignment history text: %u checks\n", checks);
+        return 0;
+    }
     if (argc == 2 && std::strcmp(argv[1], "--japanese-path-encoding") == 0) {
         std::printf("Effect path regression: ACP=%u\n", GetACP());
         Check(GetACP() == 932, "locale runner selected actual process ACP 932");
@@ -1376,7 +1463,7 @@ int main(int argc, char** argv) {
     FullPathNameUtf8SourceAndRecovery(root); FullPathNameDirectUtf8(root);
     FullPathNameAcpSourcePriority(root); JapaneseAssignmentPaths(root);
     ProjectRelocationPaths(root);
-    ImportScope(); ModuleFileNameForwarding();
+    ImportScope(); ModuleFileNameForwarding(); LongManagedPreferences(root);
     fs::current_path(cwd);
     Check(!GetModuleHandleW(L"MMEffect.dll") && !GetModuleHandleW(L"MMHack.dll"), "tests did not load optional third-party DLLs");
     std::printf("PASS effect path compatibility: %u checks\n", checks);

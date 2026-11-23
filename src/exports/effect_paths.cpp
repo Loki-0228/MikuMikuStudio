@@ -3,6 +3,7 @@
 #include <Windows.h>
 #include "mikumikustudio/legacy_mme.hpp"
 #include "mikumikustudio/legacy_mme_bootstrap.hpp"
+#include "mikumikustudio/win32_file_path.hpp"
 #include "mikumikustudio/legacy_effect_callbacks.hpp"
 #include <d3d9.h>
 
@@ -567,11 +568,15 @@ bool ExistingPath(const char* bytes, std::wstring& path, UINT& codePage) {
     return ExistingForeignPath(bytes, true, path, &codePage);
 }
 
+thread_local const wchar_t* temporarySettingsFile = nullptr;
+
 bool SettingsTarget(LPCWSTR filename, std::wstring& target) {
     const auto& legacy = plugins::LegacyMmeStatus();
     if (!filename || !legacy.loaded || legacy.settingsFile.empty()) return false;
     const auto path = fs::absolute(filename).lexically_normal();
     bool matches = _wcsicmp(path.c_str(), (legacy.directory / L"MMEffect.ini").c_str()) == 0;
+    if (!matches && !legacy.packageEntry.empty())
+        matches = _wcsicmp(path.c_str(), (legacy.packageEntry.parent_path() / L"MMEffect.ini").c_str()) == 0;
     // Match the exact ANSI spelling the original module-directory API supplies,
     // even on systems where its directory contains non-ACP characters.
     if (!matches) {
@@ -584,7 +589,8 @@ bool SettingsTarget(LPCWSTR filename, std::wstring& target) {
             matches = _wcsicmp(path.c_str(), expected.lexically_normal().c_str()) == 0;
         }
     }
-    if (matches) target = legacy.settingsFile.wstring();
+    if (matches) target = win32_file_path::Extended(
+        temporarySettingsFile ? fs::path(temporarySettingsFile) : legacy.settingsFile);
     return matches;
 }
 bool SettingsTarget(LPCSTR filename, std::wstring& target) {
@@ -756,12 +762,29 @@ int WINAPI DecodeEffectPath(UINT codePage, DWORD flags, LPCCH bytes, int byteCou
 // that module inside the adapter's cache, so report MMEffect's own module while
 // the package is loaded. Every other request forwards unchanged.
 DWORD WINAPI EffectModuleFileNameA(HMODULE module, LPSTR filename, DWORD size) {
-    if (module != nullptr || !plugins::LegacyMmeStatus().loaded)
+    const auto& legacy = plugins::LegacyMmeStatus();
+    if (module != nullptr || !legacy.loaded)
         return ::GetModuleFileNameA(module, filename, size);
     const DWORD incomingError = GetLastError();
     const HMODULE effect = LegacyMmeModule();
     SetLastError(incomingError);
-    return ::GetModuleFileNameA(effect, filename, size);
+    const DWORD length = ::GetModuleFileNameA(effect, filename, size);
+    const DWORD error = GetLastError();
+    if (length == size && size && filename && !legacy.packageEntry.empty()) {
+        try {
+            // The original package image is a real, usually shorter path.
+            // MME can derive its fixed-buffer INI name from it while the
+            // file hooks still route reads and writes to managed settings.
+            std::string package;
+            if (text_encoding::EncodeExact(legacy.packageEntry.c_str(), GetACP(), package) && package.size() < size) {
+                std::memcpy(filename, package.c_str(), package.size() + 1);
+                SetLastError(incomingError);
+                return static_cast<DWORD>(package.size());
+            }
+        } catch (...) { /* Preserve the native API result if fallback preparation fails. */ }
+    }
+    SetLastError(error);
+    return length;
 }
 
 using CreateEffectFile = HRESULT(WINAPI*)(IDirect3DDevice9*, LPCWSTR, const void*, const void*,
@@ -942,7 +965,7 @@ void PatchImports(HMODULE module) {
                     const auto systemEntry = reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "CreateFileW"));
                     if (previous != systemEntry &&
                         (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                            reinterpret_cast<LPCWSTR>(previous), &owner) || !owner || owner != GetModuleHandleW(L"MMHack.dll"))) continue;
+                            reinterpret_cast<LPCWSTR>(previous), &owner) || !owner || owner != LegacyMmeHackModule())) continue;
                 }
                 DWORD protection = 0;
                 auto* slot = &slots[j].u1.Function;
@@ -958,6 +981,15 @@ void PatchImports(HMODULE module) {
     }
 }
 }  // namespace
+
+plugins::ScopedLegacyMmeSettingsFile::ScopedLegacyMmeSettingsFile(const wchar_t* temporary) noexcept
+    : previous_(temporarySettingsFile) {
+    if (temporary) temporarySettingsFile = temporary;
+}
+
+plugins::ScopedLegacyMmeSettingsFile::~ScopedLegacyMmeSettingsFile() {
+    temporarySettingsFile = previous_;
+}
 
 HRESULT CompileLegacyEffectFile(legacy_mmd_plugin::EffectFileArguments& arguments, void* originalFileW) {
     return legacy_mmd_plugin::CompileEffectFile(arguments,

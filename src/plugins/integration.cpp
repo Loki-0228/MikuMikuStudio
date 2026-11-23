@@ -44,6 +44,8 @@
 #include "mikumikustudio/runtime_log.hpp"
 #include "mikumikustudio/build_profile.hpp"
 #include "mikumikustudio/ui_message.hpp"
+#include "mikumikustudio/ui_language.hpp"
+#include "mikumikustudio/text_encoding.hpp"
 #include "mikumikustudio/update_coordinator.hpp"
 #include "../window/ui_control_layout.hpp"
 #include <ShlObj.h>
@@ -53,7 +55,10 @@
 #include <atomic>
 #include <cstring>
 #include <cwchar>
+#include <io.h>
 #include <limits>
+#include <optional>
+#include "mikumikustudio/pmm_paths.hpp"
 
 namespace mikumikustudio { void LayoutViewportPanels(MMDApp*); }
 
@@ -1356,7 +1361,69 @@ struct ProjectSave::Impl {
     std::uint64_t sceneGeneration = 0, sceneRevision = 0, historyBinding = 0, historyRevision = 0;
     bool frozenSceneAvailable = false;
     std::atomic<Stage> stage{Stage::Captured};
+    uint64_t effectProvider = 0;
+    bool legacyEffects = false;
+    std::unique_ptr<const effect_save::CapturedEffects> effects;
+    std::unique_ptr<effect_save::CompletionTracker> effectCompletion;
+    effect_save::PublishedPair effectPublication;
+
+    effect_save::LiveIdentity ObserveEffects() const;
+    std::optional<effect_save::CaptureIdentity> ObserveSceneIdentity() const;
 };
+
+std::optional<effect_save::CaptureIdentity> ProjectSave::Impl::ObserveSceneIdentity() const {
+    if (manager.get() != capturedManager || owner != runtimeOwner || closing ||
+        runtimeBinding != binding || app->SceneMutationInProgress()) return {};
+    effect_save::CaptureIdentity identity;
+    identity.sceneGeneration = app->SceneGeneration();
+    identity.sceneRevision = app->SceneRevision();
+#if !MMD_ORIGINAL_PROFILE
+    identity.historyBinding = BoundNativePoseGeneration(app);
+    if (auto* bound = BoundNativePoseHistory(app); bound && bound->Revision(identity.historyRevision) != MMS_OK)
+        return {};
+#endif
+    for (unsigned slot = 0; slot < kModelSlotCount; ++slot)
+        if (const auto* model = app->ModelSlot(slot)) identity.objectIds.push_back(SceneObjectIdentity(model).generation);
+    for (unsigned slot = 0; slot < 255; ++slot)
+        if (const auto* accessory = app->AccessorySlot(slot)) identity.objectIds.push_back(SceneObjectIdentity(accessory).generation);
+    return identity;
+}
+
+effect_save::LiveIdentity ProjectSave::Impl::ObserveEffects() const {
+    if (!manager || owner != app) return {};
+    auto identity = ObserveSceneIdentity();
+    if (!identity) return {};
+    MmsProjectEffectsStateV1 state{Header<MmsProjectEffectsStateV1>(), 0, 0, 0};
+    const bool available = manager->InvokeProjectEffects(effectProvider, [&](const auto& provider) {
+        return provider.state(provider.context, &state);
+    }) == MMS_OK && Valid(&state);
+    if (available) {
+        identity->providerInstance = effectProvider;
+        identity->effectRevision = state.revision;
+    }
+    return {std::move(*identity), available};
+}
+
+namespace {
+MmsProjectEffectsRequestV1 EffectProviderRequest(const effect_save::Request& request) {
+    return {Header<MmsProjectEffectsRequestV1>(), request.requestId, request.identity.effectRevision,
+        request.pmmPath.c_str(), request.emmPath.c_str(),
+        request.kind == effect_save::SaveKind::Backup ? MMS_PROJECT_EFFECTS_BACKUP : 0u, 0u};
+}
+
+bool ValidFrozenEmm(effect_save::EffectBytes bytes) {
+    namespace emm = native_mesh::legacy_mme_assignment_text::detail;
+    const std::string_view text(reinterpret_cast<const char*>(bytes.data), bytes.size);
+    constexpr std::string_view header = "[Info]\r\nVersion = 3\r\n";
+    if (text.find('\0') != text.npos || text.substr(0, header.size()) != header) return false;
+    const auto sections = emm::FindSections(text);
+    if (!sections || !sections->objects || !sections->effect) return false;
+    const auto first = emm::ReadLine(text, sections->effect->begin).text;
+    const auto equals = first.find('=');
+    return equals != first.npos && emm::Trim(first.substr(0, equals)) == "Default" &&
+        !emm::Trim(first.substr(equals + 1)).empty();
+}
+}
 ProjectSave::ProjectSave(MMDApp* app) : impl_(std::make_unique<Impl>()) {
     if (!app || (app->MainWindow() && GetWindowThreadProcessId(app->MainWindow(), nullptr) != impl_->thread))
         throw std::runtime_error("project save capture requires the UI thread");
@@ -1409,8 +1476,136 @@ ProjectSave::ProjectSave(MMDApp* app) : impl_(std::make_unique<Impl>()) {
 #endif
 }
 ProjectSave::~ProjectSave() = default;
+
+bool ProjectSave::CanPublishTo(const wchar_t* destination) const noexcept {
+    if (!destination || !*destination) return false;
+    const auto& source=impl_->data.unreadableSidecarSource;
+    if (source.empty()) return true;
+    try {
+        const auto target=fs::absolute(destination);
+        if (SamePath(source,target)) return false;
+        std::error_code error;
+        if (fs::equivalent(source,target,error)) return false;
+        return !fs::equivalent(PluginSidecar(source),PluginSidecar(target),error);
+    } catch (...) {
+        return false;
+    }
+}
+
+bool ProjectSave::CaptureEffects(const wchar_t* destination, bool copy, bool numbered, bool captureLegacyBackupEffects) {
+    if (!pmm_paths::IsProject(destination)) return true;
+    if (manager && owner == impl_->app) impl_->effectProvider = manager->ProjectEffectsProvider();
+    const bool legacy = !impl_->effectProvider && (!copy || captureLegacyBackupEffects) &&
+        CanFreezeLegacyMmeAssignments(*impl_->app);
+    if (!impl_->effectProvider && !legacy) return true;
+
+    std::uint64_t providerRevision = 0;
+    if (!legacy) {
+        MmsProjectEffectsStateV1 state{Header<MmsProjectEffectsStateV1>(), 0, 0, 0};
+        const auto described = manager->InvokeProjectEffects(impl_->effectProvider, [&](const auto& provider) {
+            return provider.state(provider.context, &state);
+        });
+        if (described != MMS_OK || !Valid(&state)) {
+            runtime_log::Write("SAVE-02: could not read effect provider state during capture (result=%d)", described);
+            return false;
+        }
+        if (!state.enabled || !state.hasDocument) return true;
+        providerRevision = state.revision;
+    }
+    if (!impl_->frozenSceneAvailable) return false;
+
+    const auto observe = [&]() -> std::optional<effect_save::CaptureIdentity> {
+        if (legacy) {
+            if (!CanFreezeLegacyMmeAssignments(*impl_->app)) return {};
+            auto identity = impl_->ObserveSceneIdentity();
+            if (identity) identity->providerInstance = reinterpret_cast<std::uintptr_t>(LegacyMmeModule());
+            return identity;
+        }
+        auto current = impl_->ObserveEffects();
+        return current.providerAvailable ? std::optional{std::move(current.identity)} : std::nullopt;
+    };
+    const auto live = observe();
+    if (!live || live->effectRevision != providerRevision ||
+        live->sceneGeneration != impl_->sceneGeneration || live->sceneRevision != impl_->sceneRevision ||
+        live->historyBinding != impl_->historyBinding || live->historyRevision != impl_->historyRevision)
+        return false;
+
+    static uint64_t next = 0;
+    const bool saveAs = _wcsicmp(destination, impl_->app->EnvFileName()) != 0;
+    const auto kind = copy ? effect_save::SaveKind::Backup : numbered ? effect_save::SaveKind::Incremental :
+        saveAs ? effect_save::SaveKind::SaveAs : effect_save::SaveKind::Manual;
+    effect_save::Request request{++next, *live, destination, pmm_paths::Effect(destination).wstring(), kind, true};
+    static effect_save::CaptureAdmission admission;
+    effect_save::CaptureCallbacks callbacks;
+    callbacks.observe = observe;
+    callbacks.freeze = [&](const auto& expected, effect_save::CaptureSink& sink) {
+        if (legacy) {
+            std::vector<std::uint8_t> bytes;
+            if (!FreezeLegacyMmeAssignments(*impl_->app, bytes) || !sink.Begin(bytes.size()) ||
+                !sink.Append(bytes.data(), bytes.size())) return effect_save::FreezeResult{};
+            return effect_save::FreezeResult{effect_save::FreezeStatus::Frozen, expected.identity};
+        }
+        const auto providerRequest = EffectProviderRequest(expected);
+        const MmsProjectEffectsSinkV1 output{&sink, [](void* context, MmsBytes bytes) -> MmsResult {
+            auto& target = *static_cast<effect_save::CaptureSink*>(context);
+            if (bytes.bytes > effect_save::MaximumEffectBytes) return MMS_E_MEMORY;
+            const auto size = static_cast<std::size_t>(bytes.bytes);
+            return target.Begin(size) && target.Append(bytes.data, size) ? MMS_OK : MMS_E_FAILED;
+        }};
+        const auto result = manager->InvokeProjectEffects(impl_->effectProvider, [&](const auto& provider) {
+            return provider.freeze(provider.context, &providerRequest, &output);
+        });
+        if (result == MMS_E_CANCELLED) return effect_save::FreezeResult{effect_save::FreezeStatus::Cancelled, {}};
+        if (result != MMS_OK) return effect_save::FreezeResult{effect_save::FreezeStatus::Failed, {}};
+        return effect_save::FreezeResult{effect_save::FreezeStatus::Frozen, expected.identity};
+    };
+    callbacks.validate = [](const auto&, auto bytes) { return ValidFrozenEmm(bytes); };
+    callbacks.sha256 = [](auto bytes, auto& digest) { digest = FrozenEffectSha256(bytes); return true; };
+    auto captured = admission.Capture(request, effect_save::MaximumEffectBytes, callbacks);
+    if (!captured.snapshot) {
+        runtime_log::Write("SAVE-02: effect capture refused (%d)", static_cast<int>(captured.status));
+        return false;
+    }
+    if (!legacy) {
+        impl_->effectCompletion = std::make_unique<effect_save::CompletionTracker>(request);
+        if (!impl_->effectCompletion->StartWrite(request.requestId)) return false;
+    }
+    impl_->legacyEffects = legacy;
+    impl_->effects = std::move(captured.snapshot);
+    return true;
+}
+
+bool ProjectSave::HasCapturedEffects() const noexcept { return impl_->effects != nullptr; }
+
+bool ProjectSave::CapturedEffectsCurrent() const noexcept {
+    try {
+        if (impl_->legacyEffects) {
+            // Old MME has no revision query. Its synchronous writer captures
+            // the live assignments without changing the loaded document.
+            std::vector<std::uint8_t> current;
+            if (!FreezeLegacyMmeAssignments(*impl_->app, current)) return false;
+            const auto saved = impl_->effects->Bytes();
+            return current.size() == saved.size && std::memcmp(current.data(), saved.data, saved.size) == 0;
+        }
+        if (!impl_->effectCompletion) return true;
+        const auto live = impl_->ObserveEffects();
+        return impl_->effectCompletion->AllowsClearCapturedDirty(live.identity, live.providerAvailable);
+    } catch (...) { return false; }
+}
+
+bool ProjectSave::AdoptEffectProjectPath(const wchar_t* destination) const noexcept {
+    if (!impl_->effectProvider) return true;
+    if (!manager || owner != impl_->app || runtimeBinding != impl_->binding ||
+        impl_->app->SceneGeneration() != impl_->sceneGeneration) return false;
+    return manager->InvokeProjectEffects(impl_->effectProvider, [&](const auto& provider) {
+        return provider.projectPathChanged(provider.context, destination);
+    }) == MMS_OK;
+}
+
 bool ProjectSave::PublishDisk(const wchar_t* staged, const wchar_t* destination, bool copy, bool keepPrevious, bool numberedManualVersions) noexcept {
-    if (!staged || !*staged || !destination || !*destination) return false;
+    if (!staged || !*staged || !CanPublishTo(destination)) return false;
+    if (impl_->effects)
+        return PublishFrozenDisk(staged, -1, destination, copy, keepPrevious);
     auto expected = Impl::Stage::Captured;
     if (!impl_->stage.compare_exchange_strong(expected, Impl::Stage::Publishing)) return false;
     try {
@@ -1432,13 +1627,17 @@ bool ProjectSave::PublishDisk(const wchar_t* staged, const wchar_t* destination,
     impl_->stage.store(Impl::Stage::Failed, std::memory_order_release);
     return false;
 }
-bool ProjectSave::PublishFrozenDisk(const wchar_t* staged,const wchar_t* destination,bool copy,
-    bool keepPrevious,const effect_save::CapturedEffects& captured,effect_save::PublishedPair& result) noexcept {
+bool ProjectSave::PublishFrozenDisk(int stagedFd, const wchar_t* destination, bool copy, bool keepPrevious) noexcept {
+    return stagedFd >= 0 && PublishFrozenDisk(nullptr, stagedFd, destination, copy, keepPrevious);
+}
+bool ProjectSave::PublishFrozenDisk(const wchar_t* staged, int stagedFd, const wchar_t* destination,
+    bool copy, bool keepPrevious) noexcept {
+    if (!impl_->effects || !CanPublishTo(destination)) return false;
+    const auto& captured = *impl_->effects;
     const auto& request=captured.GetRequest();
     const auto kind=request.kind;
     const auto& identity=request.identity;
-    if (!staged || !*staged || !destination || !*destination ||
-        copy!=(kind==effect_save::SaveKind::Backup) || !impl_->frozenSceneAvailable ||
+    if (copy!=(kind==effect_save::SaveKind::Backup) || !impl_->frozenSceneAvailable ||
         identity.sceneGeneration!=impl_->sceneGeneration || identity.sceneRevision!=impl_->sceneRevision ||
         identity.historyBinding!=impl_->historyBinding || identity.historyRevision!=impl_->historyRevision) return false;
     auto expected=Impl::Stage::Captured;
@@ -1447,9 +1646,15 @@ bool ProjectSave::PublishFrozenDisk(const wchar_t* staged,const wchar_t* destina
         impl_->destination=destination;
         impl_->copy=copy;
         const bool numbered=kind==effect_save::SaveKind::Incremental;
-        result=PublishFrozenProjectPair(fs::path(destination),fs::path(staged),captured,&impl_->data,
-            copy || numbered,keepPrevious && !numbered);
-        impl_->frozenRequestId=result.request.requestId;
+        if (stagedFd >= 0) {
+            const auto file = reinterpret_cast<HANDLE>(_get_osfhandle(stagedFd));
+            impl_->effectPublication = PublishFrozenProjectPair(fs::path(destination), file, captured, &impl_->data,
+                copy || numbered, keepPrevious && !numbered);
+        } else {
+            impl_->effectPublication = PublishFrozenProjectPair(fs::path(destination), fs::path(staged), captured, &impl_->data,
+                copy || numbered, keepPrevious && !numbered);
+        }
+        impl_->frozenRequestId=impl_->effectPublication.request.requestId;
         impl_->stage.store(Impl::Stage::FrozenPublished,std::memory_order_release);
         return true;
     } catch (const std::exception& error) {
@@ -1478,7 +1683,39 @@ bool ProjectSave::CompleteFrozenDisk(const wchar_t* destination,const effect_sav
 }
 bool ProjectSave::Complete(const wchar_t* destination, bool copy) noexcept {
     if (GetCurrentThreadId() != impl_->thread || !destination) return false;
-    const auto stage = impl_->stage.load(std::memory_order_acquire);
+    auto stage = impl_->stage.load(std::memory_order_acquire);
+    if (stage == Impl::Stage::FrozenPublished && impl_->legacyEffects) {
+        // The storage transaction verified all members. Legacy MME has no
+        // completion callback. Apply the ordinary serializer baseline only.
+        if (copy != impl_->copy || _wcsicmp(destination, impl_->destination.c_str())) return false;
+        if (copy) {
+            impl_->stage.store(Impl::Stage::Completed, std::memory_order_release);
+            return true;
+        }
+        stage = Impl::Stage::Published;
+    }
+    if (stage == Impl::Stage::FrozenPublished && impl_->effects && impl_->effectCompletion) {
+        if (copy != impl_->copy || _wcsicmp(destination, impl_->destination.c_str())) return false;
+        const auto observe = [&] { return impl_->ObserveEffects(); };
+        const auto acknowledge = [&](const effect_save::PublishedPair& pair) -> std::optional<effect_save::ProviderReceipt> {
+            const MmsProjectEffectsReceiptV1 receipt{Header<MmsProjectEffectsReceiptV1>(), EffectProviderRequest(pair.request),
+                Text(pair.pmmSha256), {pair.emmSha256.data(), pair.emmSha256.size()}};
+            if (manager->InvokeProjectEffects(impl_->effectProvider, [&](const auto& provider) {
+                return provider.committed(provider.context, &receipt);
+            }) != MMS_OK) return {};
+            return effect_save::ProviderReceipt{pair.request.requestId, pair.request.identity, pair.request.pmmPath,
+                pair.request.emmPath, pair.pmmSha256, pair.emmSha256};
+        };
+        try {
+            if (!effect_save::CompleteFrozenPublication(*impl_->effectCompletion, *impl_->effects,
+                impl_->effectPublication, observe, acknowledge)) return false;
+            if (copy) {
+                impl_->stage.store(Impl::Stage::Completed, std::memory_order_release);
+                return true;
+            }
+            return CompleteFrozenDisk(destination, *impl_->effectCompletion, observe());
+        } catch (...) { return false; }
+    }
     if (stage != Impl::Stage::Published && stage != Impl::Stage::Completed) return false;
     if (copy != impl_->copy || _wcsicmp(destination, impl_->destination.c_str())) return false;
     if (stage == Impl::Stage::Completed) return true;
@@ -1522,12 +1759,48 @@ bool PrepareProjectLoad(MMDApp* app, const wchar_t* path) {
     bool mainOpenFailed = false;
     DWORD mainOpenError = ERROR_SUCCESS;
     try {
-        auto data=ReadPluginProject(fs::absolute(path),true);
+        const auto target=fs::absolute(path);
+        PluginProject data;
+        bool unreadableSidecar=false;
+        try {
+            data=ReadPluginProject(target,true);
+        } catch(const ProjectSidecarReadError& error) {
+            runtime_log::Write("PROJECT could not read plugin sidecar: %s",error.what());
+            unreadableSidecar=true;
+        }
         loadingMain=CreateFileW(path,GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);
         if(loadingMain==INVALID_HANDLE_VALUE){
             mainOpenError=GetLastError();
             mainOpenFailed=true;
             throw std::runtime_error("cannot lock PMM for loading");
+        }
+        if(unreadableSidecar) {
+            const auto sidecar = PluginSidecar(target);
+            const HWND window = app->MainWindow();
+            const std::wstring source(app->EnvFileName());
+            const auto generation = app->SceneGeneration(), revision = app->SceneRevision();
+            const bool recoveryPending = app->sceneRecoveryPending;
+            const bool approved = window && ShowUiMessage(app, window, UiMessage::OpenWithoutPluginSidecar,
+                MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2, sidecar.c_str()) == IDYES;
+            // The confirmation dispatches messages while the current project is still editable.
+            const bool current = approved && g_Block == app && app->MainWindow() == window && IsWindow(window) &&
+                app->SceneGeneration() == generation && app->SceneRevision() == revision &&
+                app->EnvFileName() == source && app->sceneRecoveryPending == recoveryPending &&
+                !app->SceneMutationInProgress() && !SceneSaveInProgress()
+#if !MMD_ORIGINAL_PROFILE
+                && !app->sceneMutationFinishing && !app->deferredSceneMainClose &&
+                !NativeObjectOperationActive(app) && !NativeObjectUiPending(app)
+#endif
+                ;
+            if (!current) {
+                CloseHandle(loadingMain);
+                loadingMain = INVALID_HANDLE_VALUE;
+                if (approved) runtime_log::Write("PROJECT sidecar recovery canceled after the scene changed or became busy");
+                return false;
+            }
+            data.projectId=StorageId();
+            data.mainHash=FileHash(target);
+            data.unreadableSidecarSource=target;
         }
         if(!data.mainHash.empty() && FileHash(path)!=data.mainHash)throw std::runtime_error("PMM changed before loading");
         if (manager && owner == app) {

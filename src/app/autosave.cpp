@@ -31,23 +31,6 @@ std::atomic<MMDApp*> activeApp{nullptr};
 DWORD mainThread = 0;
 ULONGLONG nextSave = 0, nextScan = 0;
 
-// Only called after the corresponding owned PMM was successfully removed.
-// Keep the existing PMM/plugin-sidecar deletion policy; EMM is native MME
-// state and is not covered by the plugin sidecar's hash/transaction.
-void RemoveBackupEffects(const fs::path& project) noexcept {
-    const auto* path = project.c_str();
-    const auto size = project.native().size();
-    if (size < 4 || size >= MAX_PATH || _wcsicmp(path + size - 4, L".pmm") != 0) return;
-    wchar_t effects[MAX_PATH]{};
-    std::wmemcpy(effects, path, size + 1);
-    std::wmemcpy(effects + size - 4, L".emm", 5);
-    if (!DeleteFileW(effects)) {
-        const DWORD error = GetLastError();
-        if (error != ERROR_FILE_NOT_FOUND && error != ERROR_PATH_NOT_FOUND)
-            runtime_log::WritePath("AUTOSAVE obsolete EMM could not be removed", effects);
-    }
-}
-
 fs::path SettingsPath() {
     // Isolated integration tests use a disposable profile, never the user's.
     wchar_t overridePath[32768]{};
@@ -145,17 +128,22 @@ bool Regular(const fs::path& path) {
     const DWORD a = GetFileAttributesW(path.c_str());
     return a != INVALID_FILE_ATTRIBUTES && !(a & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT));
 }
-bool Owned(const fs::path& path) {
-    if (!Regular(path) || path.extension() != L".pmm") return false;
-    int fd = -1;
-    if (_wsopen_s(&fd, path.c_str(), _O_RDONLY | _O_BINARY, _SH_DENYWR, 0)) return false;
-    struct Close { int fd; ~Close() { _close(fd); } } close{fd};
+bool HasBackupOwnership(const fs::path& path, int fd) {
+    if (path.extension() != L".pmm") return false;
     pmm_extension::Document document;
     std::uint64_t standardSize = 0;
     if (pmm_extension::Read(fd, document, standardSize) != pmm_extension::ReadResult::Loaded) return false;
     const auto* marker = pmm_extension::Find(document, kOwnershipKey);
     const auto filename = path.filename().u8string();
     return marker && std::string(marker->value.begin(), marker->value.end()) == filename;
+}
+
+bool Owned(const fs::path& path) {
+    if (!Regular(path) || path.extension() != L".pmm") return false;
+    int fd = -1;
+    if (_wsopen_s(&fd, path.c_str(), _O_RDONLY | _O_BINARY, _SH_DENYWR, 0)) return false;
+    struct Close { int fd; ~Close() { _close(fd); } } close{fd};
+    return HasBackupOwnership(path, fd);
 }
 
 std::vector<fs::path> OwnedBackups(const fs::path& directory) {
@@ -171,7 +159,29 @@ std::vector<fs::path> OwnedBackups(const fs::path& directory) {
     return result;
 }
 
+HANDLE TryLockBackupDirectory(const fs::path& directory) {
+    const auto path = directory / L".mms-autosave.lock";
+    return CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr,
+        OPEN_ALWAYS, FILE_ATTRIBUTE_HIDDEN | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
+}
+
+void RetryBackupRetirements(const fs::path& directory) {
+    WIN32_FIND_DATAW found{};
+    const auto search = FindFirstFileW((directory / L"*.pmm.mms-save.json").c_str(), &found);
+    if (search == INVALID_HANDLE_VALUE) return;
+    FindClose(search);
+    const auto handle = TryLockBackupDirectory(directory);
+    if (handle == INVALID_HANDLE_VALUE) return;
+    struct Unlock { HANDLE value; ~Unlock() { CloseHandle(value); } } unlock{handle};
+    try {
+        plugins::RecoverBackupRetirements(directory);
+    } catch (...) {
+        runtime_log::WritePath("AUTOSAVE backup retirement could not be recovered", directory.c_str());
+    }
+}
+
 rotation::Plan PrepareRotation(const fs::path& directory, const Settings& value) {
+    plugins::RecoverBackupRetirements(directory);
     auto plan = rotation::Prepare(OwnedBackups(directory), value.maxBackups, value.overwriteOldest,
         rotation::ReadWriteTime);
     if (plan.action == rotation::Action::AgeUnavailable)
@@ -179,22 +189,22 @@ rotation::Plan PrepareRotation(const fs::path& directory, const Settings& value)
     return plan;
 }
 
-bool RemoveOwnedBackup(const fs::path& path, bool removeEffects) {
+plugins::BackupRemoval RemoveOwnedBackup(const fs::path& path, bool removeEffects) {
     try {
-        const auto result = plugins::DeletePluginBackup(path, Owned, removeEffects ? RemoveBackupEffects : nullptr);
-        if (result == plugins::BackupRemoval::SidecarLeft)
-            runtime_log::WritePath("AUTOSAVE obsolete sidecar could not be removed", path.c_str());
-        return result != plugins::BackupRemoval::NotRemoved;
+        const auto result = plugins::DeletePluginBackup(path, HasBackupOwnership, removeEffects);
+        if (result == plugins::BackupRemoval::CleanupIncomplete)
+            runtime_log::WritePath("AUTOSAVE backup retirement recovery is pending", path.c_str());
+        return result;
     } catch (...) {
         runtime_log::WritePath("AUTOSAVE could not verify or remove backup", path.c_str());
-        return false;
+        return plugins::BackupRemoval::NotRemoved;
     }
 }
 
 enum class Rotation { WithinLimit, Replaced, CleanupIncomplete, Full };
 
 Rotation FinishRotation(const std::vector<fs::path>& old, unsigned limit,
-                        const fs::path& active, const fs::path& destination) {
+                        const fs::path& active, const fs::path& destination, bool effectsPublished) {
     auto remaining = old.size();
     if (remaining < limit) return Rotation::WithinLimit;
 
@@ -202,15 +212,16 @@ Rotation FinishRotation(const std::vector<fs::path>& old, unsigned limit,
         std::error_code sameError;
         if (_wcsicmp(candidate.c_str(), active.c_str()) == 0 ||
             (!active.empty() && fs::equivalent(candidate, active, sameError))) continue;
-        if (!RemoveOwnedBackup(candidate, true)) break;
+        const auto removed = RemoveOwnedBackup(candidate, true);
+        if (removed == plugins::BackupRemoval::CleanupIncomplete) return Rotation::CleanupIncomplete;
+        if (removed == plugins::BackupRemoval::NotRemoved) break;
         if (--remaining < limit) return Rotation::Replaced;
     }
 
-    // Once a previous generation is gone, keep the new snapshot even if
-    // another generation is held open. If nothing was removed, keep the
-    // existing full-folder behavior and withdraw the new candidate.
-    if (remaining < old.size()) return Rotation::CleanupIncomplete;
-    if (!RemoveOwnedBackup(destination, false)) return Rotation::CleanupIncomplete;
+    // Keep a published PMM/EMM together and retry cleanup at a later backup.
+    // The legacy rollback only withdraws a PMM and its plugin sidecar.
+    if (effectsPublished || remaining < old.size()) return Rotation::CleanupIncomplete;
+    if (RemoveOwnedBackup(destination, false) != plugins::BackupRemoval::Removed) return Rotation::CleanupIncomplete;
     // MME is notified only after retention. Any EMM at this candidate's
     // path was created independently and does not belong to this rollback.
     return Rotation::Full;
@@ -224,7 +235,7 @@ void SetFull(MMDApp* app, bool value) {
         PaintMenuWarning(app);
     }
 }
-void RefreshCapacity(MMDApp* app) noexcept {
+void RefreshCapacity(MMDApp* app, bool retryRetirements = false) noexcept {
     try {
         // Publish the complete scan only. Allocation failure must not erase a
         // known-full folder or leave a partially constructed warning behind.
@@ -234,6 +245,7 @@ void RefreshCapacity(MMDApp* app) noexcept {
         const auto inspect = [&](const fs::path& directory) {
             if (directory.empty()) return;
             try {
+                if (retryRetirements) RetryBackupRetirements(directory);
                 if (OwnedBackups(directory).size() >= settings.maxBackups) {
                     if (!folders.empty()) folders += L"\n";
                     folders += directory.native();
@@ -452,9 +464,7 @@ bool QueueBackup(MMDApp* app) noexcept {
         options.backup = true;
         options.beforeWrite = [work] {
             fs::create_directories(work->settings.directory);
-            const auto lockPath = fs::path(work->settings.directory) / L".mms-autosave.lock";
-            work->lock = CreateFileW(lockPath.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr,
-                OPEN_ALWAYS, FILE_ATTRIBUTE_HIDDEN | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
+            work->lock = TryLockBackupDirectory(work->settings.directory);
             if (work->lock == INVALID_HANDLE_VALUE) return false;
             auto plan = PrepareRotation(work->settings.directory, work->settings);
             if (!plan.CanWrite()) {
@@ -465,9 +475,9 @@ bool QueueBackup(MMDApp* app) noexcept {
             if (plan.action == rotation::Action::Rotate) background_save::ReportBackupOverwrite();
             return true;
         };
-        options.afterWrite = [work] {
+        options.afterWrite = [work](bool effectsPublished) {
             work->rotation = FinishRotation(work->old, work->settings.maxBackups,
-                work->active, work->destination);
+                work->active, work->destination, effectsPublished);
             return work->rotation != Rotation::Full;
         };
         options.completed = [app, work, generation = app->SceneGeneration()](bool success) {
@@ -500,9 +510,7 @@ Result BackupNow(MMDApp* app, bool crash) noexcept {
         if (directory.empty()) return Result::Failed;
         fs::create_directories(directory);
         // Serialize instances sharing one folder; never wait inside a crash handler.
-        const auto lockPath = directory / L".mms-autosave.lock";
-        HANDLE lock = CreateFileW(lockPath.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr,
-            OPEN_ALWAYS, FILE_ATTRIBUTE_HIDDEN | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
+        HANDLE lock = TryLockBackupDirectory(directory);
         if (lock == INVALID_HANDLE_VALUE) return Result::Busy;
         struct Unlock { HANDLE h; ~Unlock() { CloseHandle(h); } } unlock{lock};
         const auto plan = PrepareRotation(directory, settings);
@@ -511,23 +519,22 @@ Result BackupNow(MMDApp* app, bool crash) noexcept {
             return Result::Full;
         }
         const auto destination = NewName(app, crash, directory);
-        if (destination.empty() || !SaveSceneCopy(app, destination.c_str())) return Result::Failed;
+        bool effectsPublished = false;
+        if (destination.empty() || !SaveSceneBackup(app, destination.c_str(), effectsPublished)) return Result::Failed;
         // Commit the new backup first. A failed save must never cost an old backup.
         // Also protect the currently opened project even if it is a recovery file.
         std::error_code ec;
         const fs::path active = *app->EnvFileName() ? fs::absolute(app->EnvFileName(), ec) : fs::path();
-        const auto rotation = FinishRotation(plan.oldestFirst, settings.maxBackups, active, destination);
+        const auto rotation = FinishRotation(plan.oldestFirst, settings.maxBackups, active, destination, effectsPublished);
         if (rotation == Rotation::Full) {
             if (!crash) RefreshCapacity(app);
             return Result::Full;
         }
         if (rotation == Rotation::CleanupIncomplete)
             runtime_log::WritePath("AUTOSAVE saved; old backups could not all be removed", destination.c_str());
-        // This is the legacy native MME file notification, not completion of
-        // its EMM write. MME consumes it on a later normal render callback
-        // and still decides whether its live EMMAutoSave setting allows it.
-        // Do not notify a candidate that failed retention/rotation above.
-        NotifyEffectFileSave(destination.c_str());
+        // Legacy notification requires a later render callback. Crash recovery
+        // can only include effects captured before the backup was committed.
+        if (!crash && !effectsPublished) NotifyEffectFileSave(destination.c_str());
         if (!crash) RefreshCapacity(app);
         runtime_log::WritePath(crash ? "crash_backup" : "autosave", destination.c_str());
         return Result::Saved;
@@ -555,7 +562,7 @@ void Tick(MMDApp* app, ULONGLONG now) noexcept {
         Current();
         if (now >= nextScan && !SceneSaveInProgress()) {
             nextScan = now + 5000;
-            RefreshCapacity(app);
+            RefreshCapacity(app, true);
         }
         WarnIfFull(app);
         if (!settings.enabled || now < nextSave || !Ready(app, false)) return;

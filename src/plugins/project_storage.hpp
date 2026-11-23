@@ -7,6 +7,8 @@ namespace mikumikustudio::plugins {
 struct PluginProject {
     std::string projectId, saveId, mainHash;
     StoredRecords records;
+    // Load-session protection. This path is never serialized.
+    fs::path unreadableSidecarSource;
 };
 std::string StorageId();
 std::string FileHash(const fs::path&);
@@ -17,6 +19,10 @@ fs::path PluginSidecar(const fs::path&);
 // derived from the requested project and a validated hexadecimal save ID.
 void RecoverProjectPair(const fs::path& target);
 class ProjectSaveRecoveryError final : public std::runtime_error {
+public:
+    using std::runtime_error::runtime_error;
+};
+class ProjectSidecarReadError final : public std::runtime_error {
 public:
     using std::runtime_error::runtime_error;
 };
@@ -32,10 +38,12 @@ void PublishProjectPair(const fs::path& target, const fs::path& stagedMain,
 // SAVE-02's private, capability-gated disk entry. The frozen request must
 // name the final PMM and its actual EMM companion. Supplying plugin data
 // includes its separate PMM-bound JSON in the same recoverable generation.
-// No real provider currently enters this path. Retained publication is
-// explicitly refused until its archive can share the same journal.
 effect_save::EffectDigest FrozenEffectSha256(effect_save::EffectBytes bytes);
 effect_save::PublishedPair PublishFrozenProjectPair(const fs::path& target, const fs::path& stagedMain,
+    const effect_save::CapturedEffects& frozen, PluginProject* data,
+    bool createOnly, bool keepPrevious, const std::function<void(unsigned)>& step = {});
+// Read the PMM from offset zero through the caller's pinned stage handle.
+effect_save::PublishedPair PublishFrozenProjectPair(const fs::path& target, HANDLE stagedMain,
     const effect_save::CapturedEffects& frozen, PluginProject* data,
     bool createOnly, bool keepPrevious, const std::function<void(unsigned)>& step = {});
 }

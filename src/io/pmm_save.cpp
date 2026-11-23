@@ -1,4 +1,5 @@
 #include "mikumikustudio/background_save.hpp"
+#include "mikumikustudio/ui_message.hpp"
 #include "mikumikustudio/cache_manager.hpp"
 #include "pmm_save_versions.hpp"
 #include "mikumikustudio/recent_projects.hpp"
@@ -144,6 +145,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <fcntl.h>
 #include <io.h>
 #include <utility>
 
@@ -967,7 +969,8 @@ void WritePmmConfigBlock(int fd, MMDApp* s, HWND main, char* text) {
         std::int32_t playStopFrame = 0;
         if (!frame_limits::ParsePlaybackBound(text, playStopFrame)) throw std::runtime_error("Invalid playback stop frame");
         std::int32_t standardStart=0,standardStop=0;
-        frame_limits::ResolveRange(playStartFrame,playStopFrame,s->LastRegisteredFrame(),standardStart,standardStop,true);
+        const auto sceneEnd = (std::max<std::int32_t>)(s->LastRegisteredFrame(), mesh_bake_cache::LastPlaybackFrame());
+        frame_limits::ResolveRange(playStartFrame,playStopFrame,sceneEnd,standardStart,standardStop,true);
         W(fd, &standardStart, 4);
         W(fd, &standardStop, 4);
     }
@@ -1197,6 +1200,7 @@ struct SceneSnapshot {
     bool backup = false;
     bool keepPrevious = false;
     bool numberedManualVersions = false;
+    bool effectCaptureFailed = false;
     std::vector<unsigned char> bytes;
     pmm_extension::Document extensions;
     mesh_bake_cache::SaveSnapshot meshCache;
@@ -1210,7 +1214,11 @@ struct SceneSnapshot {
     std::uint64_t historyBinding = 0, historyRevision = 0;
 #endif
 };
-static bool CaptureScene(MMDApp* app, const wchar_t* target, bool backup, SceneSnapshot& snapshot) {
+static bool CaptureScene(MMDApp* app, const wchar_t* target, bool backup, SceneSnapshot& snapshot,
+                         bool captureLegacyBackupEffects) {
+#if MMD_ORIGINAL_PROFILE
+    (void)captureLegacyBackupEffects;
+#endif
     if (!app) return false;
     // A scene whose post-replacement reset was refused is still half loaded:
     // it mixes the replaced project with the half-read one. No PMM snapshot
@@ -1394,6 +1402,13 @@ static bool CaptureScene(MMDApp* app, const wchar_t* target, bool backup, SceneS
     pmmWriteFailed = false;
     snapshot.target = std::filesystem::absolute(target).lexically_normal().wstring();
     if (snapshot.target.size() >= kPathFieldCapacity) return false;
+#if !MMD_ORIGINAL_PROFILE
+    if (!snapshot.plugins->CanPublishTo(snapshot.target.c_str())) {
+        if (!backup && main)
+            ShowUiMessage(app,main,UiMessage::SaveWithoutPluginSidecar,MB_OK|MB_ICONWARNING,snapshot.target.c_str());
+        return false;
+    }
+#endif
     snapshot.backup = backup;
     snapshot.keepPrevious = !backup && pmm_paths::IsProject(snapshot.target) && autosave::Current().keepPrevious;
     snapshot.compatibility = compatibility;
@@ -1426,8 +1441,32 @@ static bool CaptureScene(MMDApp* app, const wchar_t* target, bool backup, SceneS
     snapshot.revision = s->SceneRevision();
     snapshot.generation = s->SceneGeneration();
     if (captureGeneration == snapshot.generation) snapshot.cacheScene = cacheScene;
+#if !MMD_ORIGINAL_PROFILE
+    if (!pmmWriteFailed && !snapshot.plugins->CaptureEffects(snapshot.target.c_str(), backup,
+        snapshot.numberedManualVersions, captureLegacyBackupEffects)) {
+        snapshot.effectCaptureFailed = true;
+        return false;
+    }
+#endif
     return !pmmWriteFailed;
 }
+
+#if !MMD_ORIGINAL_PROFILE
+static int OpenFrozenPmmStage(const wchar_t* directory) {
+    GUID id{};
+    wchar_t name[39]{};
+    if (FAILED(CoCreateGuid(&id)) || !StringFromGUID2(id, name, static_cast<int>(std::size(name)))) return -1;
+    const auto path = std::filesystem::path(directory) / (std::wstring(L"mms") + name + L".tmp");
+    // Exclusive creation with delete-on-close covers termination during
+    // serialization, while waiting for the save lock, and during recovery.
+    const HANDLE file = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE | DELETE,
+        0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return -1;
+    const int fd = _open_osfhandle(reinterpret_cast<intptr_t>(file), _O_RDWR | _O_BINARY | _O_NOINHERIT);
+    if (fd < 0) CloseHandle(file);
+    return fd;
+}
+#endif
 
 // No live scene, window, MME, or graphics access below this boundary.
 static bool WriteSnapshot(SceneSnapshot& snapshot) {
@@ -1447,12 +1486,28 @@ static bool WriteSnapshot(SceneSnapshot& snapshot) {
     const DWORD length = GetFullPathNameW(target, MAX_PATH, destination, &filename);
     if (!length || length >= MAX_PATH || !filename) return false;
     wcscpy_s(directory, destination); directory[filename - destination] = L'\0';
-    if (!GetTempFileNameW(directory, L"mms", 0, temporary)) return false;
     struct TemporaryFile {
-        int& fd; const wchar_t* path;
-        ~TemporaryFile() { if (fd >= 0) _close(fd); DeleteFileW(path); }
-    } cleanup{fd, temporary};
-    if (_wsopen_s(&fd, temporary, 0x8301, 0x40, 0x80)) return false;
+        int& fd;
+        const wchar_t* path = nullptr;
+        ~TemporaryFile() {
+            if (fd >= 0) _close(fd);
+            if (path) DeleteFileW(path);
+        }
+    } cleanup{fd};
+#if !MMD_ORIGINAL_PROFILE
+    const bool frozen = snapshot.plugins->HasCapturedEffects();
+    if (frozen) {
+        fd = OpenFrozenPmmStage(directory);
+        if (fd < 0) return false;
+    }
+#else
+    constexpr bool frozen = false;
+#endif
+    if (!frozen) {
+        if (!GetTempFileNameW(directory, L"mms", 0, temporary)) return false;
+        cleanup.path = temporary;
+        if (_wsopen_s(&fd, temporary, 0x8301, 0x40, 0x80)) return false;
+    }
     for (std::size_t offset = 0; offset < snapshot.bytes.size();) {
         const auto count = static_cast<unsigned>(std::min<std::size_t>(
             snapshot.bytes.size() - offset, 0x40000000));
@@ -1467,14 +1522,20 @@ static bool WriteSnapshot(SceneSnapshot& snapshot) {
         (!backup || pmm_extension::Append(fd, extensions)) &&
 #endif
         _commit(fd) == 0;
-    const bool closed = _close(fd) == 0; fd = -1;
-    if (!written || !closed) return false;
+    if (!frozen) {
+        const bool closed = _close(fd) == 0; fd = -1;
+        if (!closed) return false;
+    }
+    if (!written) return false;
     // An incremental save must not publish over an existing companion EMM;
     // the pattern expansion already avoids it, this guards the race.
     if (snapshot.numberedManualVersions &&
         GetFileAttributesW(pmm_paths::Effect(snapshot.target).c_str()) != INVALID_FILE_ATTRIBUTES) return false;
 #if !MMD_ORIGINAL_PROFILE
-    if (!snapshot.plugins->PublishDisk(temporary, target, backup, snapshot.keepPrevious, snapshot.numberedManualVersions)) return false;
+    const bool published = frozen ?
+        snapshot.plugins->PublishFrozenDisk(fd, target, backup, snapshot.keepPrevious) :
+        snapshot.plugins->PublishDisk(temporary, target, backup, snapshot.keepPrevious, snapshot.numberedManualVersions);
+    if (!published) return false;
 #else
     if (snapshot.keepPrevious && !snapshot.numberedManualVersions) {
         if (!pmm_versions::Publish(temporary, destination)) return false;
@@ -1514,28 +1575,58 @@ static bool NotifySavedEffects(MMDApp* app, const wchar_t* target, bool unchange
     return true;
 }
 
-static void CompleteSave(MMDApp* s, SceneSnapshot& snapshot, bool& effectSaveSkipped) {
+static bool SceneMatchesSnapshot(MMDApp* app, const SceneSnapshot& snapshot) {
+    if (app->SceneRevision() != snapshot.revision) return false;
+#if !MMD_ORIGINAL_PROFILE
+    auto* history = SaveHistory(app);
+    std::uint64_t revision = 0;
+    return history == snapshot.history && plugins::BoundNativePoseGeneration(app) == snapshot.historyBinding &&
+        (!history || (history->Revision(revision) == MMS_OK && revision == snapshot.historyRevision));
+#else
+    return true;
+#endif
+}
+
+enum class SaveCompletion { Saved, EffectsSkipped, EffectsPending, NewerEdits, BackupEffectsPending, BackupEffectsSkipped };
+
+static SaveCompletion CompleteSave(MMDApp* s, SceneSnapshot& snapshot) {
     const wchar_t* target = snapshot.target.c_str();
     // A snapshot may outlive its scene. Never change the replacement scene's
     // filename, dirty flag, settings, or effect assignments on its completion.
-    if (s->SceneGeneration() != snapshot.generation) return;
-    if (snapshot.backup) { NotifyEffectFileSave(target); return; }
+    if (s->SceneGeneration() != snapshot.generation) return SaveCompletion::Saved;
+    if (snapshot.backup && (!snapshot.plugins || !snapshot.plugins->HasCapturedEffects())) {
+        return NotifySavedEffects(s, target, SceneMatchesSnapshot(s, snapshot)) ?
+            SaveCompletion::BackupEffectsSkipped : SaveCompletion::Saved;
+    }
 #if !MMD_ORIGINAL_PROFILE
+    const bool frozen = snapshot.plugins && snapshot.plugins->HasCapturedEffects();
+    if (snapshot.backup) {
+        if (!snapshot.plugins->Complete(target, true)) {
+            runtime_log::Write("SAVE-02: backup pair was saved; provider acknowledgement is unavailable");
+            return SaveCompletion::BackupEffectsPending;
+        }
+        return SaveCompletion::Saved;
+    }
     const bool pluginCompletionAccepted = !snapshot.plugins || snapshot.plugins->Complete(target, false);
-    if (s->SceneGeneration() != snapshot.generation) return;
+    if (s->SceneGeneration() != snapshot.generation) return SaveCompletion::Saved;
+    const bool effectPathAdopted = pluginCompletionAccepted &&
+        (!snapshot.plugins || snapshot.plugins->AdoptEffectProjectPath(target));
+    if (frozen && !effectPathAdopted) {
+        s->SceneModified() = 1;
+        return SaveCompletion::EffectsPending;
+    }
+#else
+    constexpr bool frozen = false;
 #endif
     wcscpy_s(s->EnvFileName(), kPathFieldCapacity, target);
     // The file has been published and accepted. Edits during the write can
     // keep it dirty, but its live cache now belongs to this saved path.
     if (snapshot.cacheScene && s == g_Block)
         cache_manager::BindSavedScene(snapshot.cacheScene, target);
-    bool unchanged = s->SceneRevision() == snapshot.revision;
+    bool unchanged = SceneMatchesSnapshot(s, snapshot);
 #if !MMD_ORIGINAL_PROFILE
-    auto* history = SaveHistory(s);
-    std::uint64_t historyRevision = 0;
-    unchanged = unchanged && pluginCompletionAccepted && history == snapshot.history &&
-        plugins::BoundNativePoseGeneration(s) == snapshot.historyBinding &&
-        (!history || (history->Revision(historyRevision) == MMS_OK && historyRevision == snapshot.historyRevision));
+    unchanged = unchanged && pluginCompletionAccepted &&
+        (!frozen || snapshot.plugins->CapturedEffectsCurrent());
 #endif
     if (unchanged) {
 #if MMD_ORIGINAL_PROFILE
@@ -1567,8 +1658,9 @@ static void CompleteSave(MMDApp* s, SceneSnapshot& snapshot, bool& effectSaveSki
             else
                 pmm_extension::Erase(s->PmmProjectSettings().document, key);
         }
+        if (frozen) s->SceneModified() = 1;
     }
-    effectSaveSkipped = NotifySavedEffects(s, target, unchanged);
+    const bool effectSaveSkipped = !frozen && NotifySavedEffects(s, target, unchanged);
     mmv4mms::ProjectSaved(s, target);
     pmm_io::SetProjectWindowTitle(s->MainWindow(), target);
     try { recent_projects::Record(s, target); }
@@ -1581,29 +1673,61 @@ static void CompleteSave(MMDApp* s, SceneSnapshot& snapshot, bool& effectSaveSki
     save_compatibility::Notify(*s, snapshot.compatibility, snapshot.compatibleCopy,
         snapshot.compatibility.namesNeedExtension && snapshot.compatibility.canCopyLegacy);
 #endif
+    if (effectSaveSkipped) return SaveCompletion::EffectsSkipped;
+    return frozen && !unchanged ? SaveCompletion::NewerEdits : SaveCompletion::Saved;
 }
 
-static bool SaveSynchronously(MMDApp* app, const wchar_t* target, bool backup) {
+static background_save::Status SaveCompletionStatus(SaveCompletion result, background_save::Status otherwise) {
+    switch (result) {
+    case SaveCompletion::EffectsSkipped: return background_save::Status::EffectSaveSkipped;
+    case SaveCompletion::EffectsPending: return background_save::Status::EffectSavePending;
+    case SaveCompletion::NewerEdits: return background_save::Status::EffectSaveNewerEdits;
+    case SaveCompletion::BackupEffectsPending:
+        return otherwise == background_save::Status::BackupCleanupIncomplete ?
+            background_save::Status::EffectBackupPendingCleanupIncomplete : background_save::Status::EffectBackupPending;
+    case SaveCompletion::BackupEffectsSkipped:
+        return otherwise == background_save::Status::BackupCleanupIncomplete ?
+            background_save::Status::EffectBackupSkippedCleanupIncomplete : background_save::Status::EffectBackupSkipped;
+    default: return otherwise;
+    }
+}
+
+enum class SavePurpose { Project, Copy, Backup };
+
+static bool SaveSynchronously(MMDApp* app, const wchar_t* target, SavePurpose purpose,
+                              bool* effectsPublished = nullptr) {
+    if (effectsPublished) *effectsPublished = false;
     if (saveInProgress.exchange(true)) return false;
+    const bool backup = purpose != SavePurpose::Project;
     SaveEditScope editScope(app);
     if (backup) editScope.end = SaveEditScope::End::ReplayClose;
     try {
         SceneSnapshot snapshot;
-        if (!CaptureScene(app, target, backup, snapshot)) return false;
+        if (!CaptureScene(app, target, backup, snapshot, purpose == SavePurpose::Backup)) {
+            if (snapshot.effectCaptureFailed)
+                background_save::SetStatus(app, background_save::Status::EffectCaptureFailed);
+            return false;
+        }
         if (!WriteSnapshot(snapshot)) { if (!backup) SaveFailure(app); return false; }
-        // Synchronous copies retain the historical contract: their caller owns
-        // the effect notification and rotation, including emergency backups.
-        bool effectSaveSkipped = false;
-        if (!backup) CompleteSave(app, snapshot, effectSaveSkipped);
-        if (effectSaveSkipped && app->SceneGeneration() == snapshot.generation)
-            background_save::SetStatus(app, background_save::Status::EffectSaveSkipped);
-        else
+        const bool frozen = snapshot.plugins && snapshot.plugins->HasCapturedEffects();
+        if (effectsPublished) *effectsPublished = frozen;
+        // Copy callers own rotation and any legacy effect notification.
+        // Frozen effects need a provider receipt after the disk commit.
+        const auto completion = !backup || frozen ?
+            CompleteSave(app, snapshot) : SaveCompletion::Saved;
+        if (completion != SaveCompletion::Saved && app->SceneGeneration() == snapshot.generation) {
+            background_save::SetStatus(app, SaveCompletionStatus(completion, background_save::Status::Saved));
+            editScope.end = SaveEditScope::End::KeepOpen;
+        } else
             editScope.end = SaveEditScope::End::ReplayClose;
         return true;
     } catch (...) { if (!backup) SaveFailure(app); return false; }
 }
-bool SaveSceneFile(MMDApp* app) { return SaveSynchronously(app, app->EnvFileName(), false); }
-bool SaveSceneCopy(MMDApp* app, const wchar_t* target) { return SaveSynchronously(app, target, true); }
+bool SaveSceneFile(MMDApp* app) { return SaveSynchronously(app, app->EnvFileName(), SavePurpose::Project); }
+bool SaveSceneCopy(MMDApp* app, const wchar_t* target) { return SaveSynchronously(app, target, SavePurpose::Copy); }
+bool SaveSceneBackup(MMDApp* app, const wchar_t* target, bool& effectsPublished) {
+    return SaveSynchronously(app, target, SavePurpose::Backup, &effectsPublished);
+}
 
 namespace background_save {
 namespace {
@@ -1641,17 +1765,26 @@ void Finish(MMDApp* app) {
     const auto currentScene = [&] { return app->SceneGeneration() == finished->snapshot.generation; };
     // Only a successful manual save or a finished backup may resume closing.
     if (success || backup) editScope.end = SaveEditScope::End::ReplayClose;
-    bool effectSaveSkipped = false;
+    auto completion = SaveCompletion::Saved;
     try {
-        if (success) CompleteSave(app, finished->snapshot, effectSaveSkipped);
-        if (currentScene()) SetStatus(app, effectSaveSkipped ? Status::EffectSaveSkipped : outcome);
+        if (success) completion = CompleteSave(app, finished->snapshot);
+        if (currentScene() && completion == SaveCompletion::Saved) SetStatus(app, outcome);
         if (finished->options.completed) finished->options.completed(success);
         if (!success && !backup && currentScene()) SaveFailure(app);
     } catch (...) {
         runtime_log::Write("SAVE completion notification failed; disk result=%d", success);
-        if (currentScene()) SetStatus(app, effectSaveSkipped ? Status::EffectSaveSkipped : outcome);
+        if (currentScene() && completion == SaveCompletion::Saved) SetStatus(app, outcome);
     }
-    if (effectSaveSkipped) editScope.end = SaveEditScope::End::KeepOpen;
+    if (completion != SaveCompletion::Saved) {
+        // The disk completion callback may have reported incomplete backup
+        // cleanup. Keep that information alongside the provider result.
+        if (currentScene()) {
+            const auto diskOutcome = backup && statusGeneration == finished->snapshot.generation &&
+                currentStatus == Status::BackupCleanupIncomplete ? currentStatus : outcome;
+            SetStatus(app, SaveCompletionStatus(completion, diskOutcome));
+        }
+        editScope.end = SaveEditScope::End::KeepOpen;
+    }
 }
 }
 
@@ -1686,7 +1819,28 @@ const wchar_t* StatusText(MMDApp* app) {
          L"备份已保存，但未能清理全部旧备份。"},
         {L"PMM は保存しました。保存中にシーンが変更されたため EMM は更新されていません。",
          L"PMM saved. EMM not updated because the scene changed during save.",
-         L"PMM 已保存。保存期间工程有改动，EMM 未更新。"}
+         L"PMM 已保存。保存期间工程有改动，EMM 未更新。"},
+        {L"PMM と EMM は保存しました。エフェクトプラグインによる保存の確認が完了していません。",
+         L"PMM and EMM saved. The effect provider did not confirm completion.",
+         L"PMM 与 EMM 已写入，效果插件未确认保存。"},
+        {L"PMM と EMM は保存しました。その後の変更は保存されていません。",
+         L"PMM and EMM saved. Newer edits are unsaved.",
+         L"PMM 与 EMM 已保存，保存期间的新改动尚未保存。"},
+        {L"PMM と EMM はバックアップしました。エフェクトプラグインによる確認が完了していません。",
+         L"PMM and EMM backed up. The effect provider did not confirm completion.",
+         L"PMM 与 EMM 已备份，效果插件未确认备份。"},
+        {L"エフェクト割り当てを取得できませんでした。プロジェクトファイルは書き込まれていません。",
+         L"Could not read effect assignments. Project files were not written.",
+         L"无法读取效果分配，工程文件未写入。"},
+        {L"バックアップは保存しました。エフェクトの確認と古いバックアップの削除が未完了です。",
+         L"Backup saved. Effects unconfirmed. Cleanup incomplete.",
+         L"备份已写入，效果未确认，旧备份未清完。"},
+        {L"PMM はバックアップしました。シーンが変更されたため EMM は更新されていません。",
+         L"PMM backed up. EMM not updated because the scene changed.",
+         L"PMM 已备份。工程有改动，EMM 未更新。"},
+        {L"PMM はバックアップしました。EMM と古いバックアップの整理は未完了です。",
+         L"PMM backed up. EMM not updated. Cleanup incomplete.",
+         L"PMM 已备份，EMM 未更新，旧备份未清完。"}
     };
     return text[static_cast<unsigned>(currentStatus)][app->EnglishUI() <= 2 ? app->EnglishUI() : 1];
 }
@@ -1716,8 +1870,9 @@ bool Request(MMDApp* app, const wchar_t* destination, Options options) {
         auto pending = std::make_unique<Job>();
         pending->options = std::move(options);
         SetStatus(app, backup ? Status::BackingUp : Status::Saving, true);
-        if (!CaptureScene(app, destination, backup, pending->snapshot)) {
-            SetStatus(app, backup ? Status::BackupFailed : Status::Failed);
+        if (!CaptureScene(app, destination, backup, pending->snapshot, backup)) {
+            SetStatus(app, pending->snapshot.effectCaptureFailed ? Status::EffectCaptureFailed :
+                backup ? Status::BackupFailed : Status::Failed);
             return false;
         }
         const HWND owner = app->MainWindow();
@@ -1730,7 +1885,8 @@ bool Request(MMDApp* app, const wchar_t* destination, Options options) {
             try {
                 work->success = (!work->options.beforeWrite || work->options.beforeWrite()) &&
                     WriteSnapshot(work->snapshot) &&
-                    (!work->options.afterWrite || work->options.afterWrite());
+                    (!work->options.afterWrite || work->options.afterWrite(
+                        work->snapshot.plugins && work->snapshot.plugins->HasCapturedEffects()));
             } catch (const std::exception& error) {
                 runtime_log::Write("SAVE worker failed: %s", error.what());
             } catch (...) { runtime_log::Write("SAVE worker failed with an unknown exception"); }

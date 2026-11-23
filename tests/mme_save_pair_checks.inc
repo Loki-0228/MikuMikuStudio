@@ -78,17 +78,15 @@ void Camera(MMDApp* app, int fov) {
     Check(app->CameraKeys()[0].fov == fov, "register the exact test FOV at frame zero");
 }
 
-void LoadNextWithoutRender(MMDApp* app, const fs::path& path) {
-    // Reject an unexpected render during the post-completion edit instead of
-    // letting the test accidentally consume the legacy notification first.
+template<class Action>
+void WithoutRendering(Action action) {
     const auto mh = MH_Initialize();
     Check(mh == MH_OK || mh == MH_ERROR_ALREADY_INITIALIZED, "initialize the process-local render observer");
     auto* target = reinterpret_cast<void*>(&BeginEffectObjectRegistration);
-    const auto failIfRendered = +[] { Check(false, "a new effect render entered during the post-completion edit"); };
+    const auto failIfRendered = +[] { Check(false, "an effect render entered the protected stage"); };
     Check(MH_CreateHook(target, reinterpret_cast<void*>(failIfRendered), nullptr) == MH_OK &&
-          MH_EnableHook(target) == MH_OK, "guard the no-render edit boundary");
-    LoadModelFile(app, path.c_str(), false);
-    Camera(app, 81);
+          MH_EnableHook(target) == MH_OK, "guard the no-render boundary");
+    action();
     Check(MH_DisableHook(target) == MH_OK && MH_RemoveHook(target) == MH_OK, "remove the render observer before drawing");
 }
 
@@ -107,6 +105,11 @@ void OpenAndRender(MMDApp* app, const fs::path& project, const fs::path& model, 
     Check(LoadSceneFile(project.c_str()) && app->ModelSlot(0) && !app->ModelSlot(1) &&
           fs::path(mdl::Mdl(app->ModelSlot(0))->path) == model && app->CameraKeys()[0].fov == fov,
           "reopen the exact captured model count, model path and FOV via the native PMM loader");
+    if (GetEnvironmentVariableW(L"MMS_SAVE_PAIR_FILE_INTEGRITY_ONLY", nullptr, 0)) {
+        // MME still processes the open and the runner checks what it writes.
+        Render(app);
+        return;
+    }
     constexpr UINT effects = 40006;
     const auto green = RenderGreen(app, image);
     MmeMenuSwitch(app, effects, false);
@@ -169,13 +172,18 @@ TimerGate* TimerGate::active = nullptr;
 
 void Run(MMDApp* app, const fs::path& root, std::wstring_view phase, std::wstring_view mode) {
     const bool save = phase == L"save";
-    const bool overlap = mode == L"overlap";
-    const bool timed = overlap || mode == L"timer";
+    const bool guardOnly = mode == L"overlap-guard";
+    const bool overlap = mode == L"overlap" || guardOnly;
+    const bool delayed = mode == L"delayed";
+    const bool changedBackup = overlap || delayed;
+    const bool timed = changedBackup || mode == L"timer";
     Check((save || phase == L"reopen") && (timed || mode == L"incremental"), "use a known save-pair phase and case");
     const auto& legacy = plugins::LegacyMmeStatus();
     if (!legacy.error.empty()) std::fprintf(stderr, "legacy startup: %s\n", legacy.error.c_str());
-    Check(legacy.loaded && GetModuleHandleW(L"MMEffect.dll") && GetModuleHandleW(L"MMHack.dll") &&
+    Check(legacy.loaded && LegacyMmeLoaded() && LegacyMmeHackLoaded() &&
           !GetModuleHandleW(L"MikuMikuDance.exe"), "load real packaged MME through a renamed host");
+    if (delayed) Check(legacy_mme_detail::builtinBridge.load() != nullptr,
+                       "use the combined facade for delayed notification testing");
     Check(!IsWindowVisible(app->MainWindow()), "the real host stays hidden");
     std::printf("MME_SAVE_PAIR profile=%s\n", MMD_ORIGINAL_PROFILE ? "mmd932" : "full");
     app->EnglishUI() = kUiEnglish;
@@ -185,7 +193,7 @@ void Run(MMDApp* app, const fs::path& root, std::wstring_view phase, std::wstrin
     const auto folder = timed ? backups : projects;
     const auto source = projects / L"scene.pmm";
     const auto good = folder / (timed ? L"timer_002.pmm" : L"scene_002.pmm");
-    const auto target = overlap ? folder / L"timer_003.pmm" : good;
+    const auto target = changedBackup ? folder / L"timer_003.pmm" : good;
     const auto orphan = folder / (timed ? L"timer_001.emm" : L"scene_001.emm");
     const auto model = projects / L"first.pmx";
     const auto second = projects / L"second.pmx";
@@ -214,7 +222,16 @@ void Run(MMDApp* app, const fs::path& root, std::wstring_view phase, std::wstrin
     if (!save) {
         verifyOrphan();
         OpenAndRender(app, source, model, 31);
-        if (overlap) OpenAndRender(app, good, model, 51);
+        if (changedBackup) OpenAndRender(app, good, model, 51);
+        if (guardOnly || delayed) {
+            Check(!fs::exists(targetEmm) && fs::exists(Sidecar(target)) == !MMD_ORIGINAL_PROFILE,
+                  "no live MME assignments were written against the older backup");
+            Check(LoadSceneFile(target.c_str()) && app->ModelSlot(0) && !app->ModelSlot(1) &&
+                  fs::path(mdl::Mdl(app->ModelSlot(0))->path) == model && app->CameraKeys()[0].fov == 61,
+                  "the standalone recovery PMM has the captured model and FOV");
+            std::puts("MME_SAVE_PAIR outcome=pmm-only");
+            return;
+        }
         if (overlap && absent(target)) {
             std::puts("MME_SAVE_PAIR outcome=absent");
             return;
@@ -282,7 +299,7 @@ void Run(MMDApp* app, const fs::path& root, std::wstring_view phase, std::wstrin
                   fs::exists(recent) == hasRecent && (!hasRecent || Read(recent) == recentBytes),
                   "timer backup preserves the current project, unsaved model/FOV edits, dirty flag and recents");
         };
-        Camera(app, overlap ? 51 : 61);
+        Camera(app, changedBackup ? 51 : 61);
         autosave::Initialize(app);
         const auto start = GetTickCount64();
         autosave::Tick(app, start);
@@ -297,7 +314,7 @@ void Run(MMDApp* app, const fs::path& root, std::wstring_view phase, std::wstrin
         Check(!SceneSaveInProgress() && std::wstring_view(background_save::StatusText(app)) ==
               L"Backup failed. Check the destination.", "the lock conflict reports a backup failure");
         Render(app);
-        live(overlap ? 51 : 61);
+        live(changedBackup ? 51 : 61);
         Check(absent(good) && CloseHandle(lock) && !fs::exists(lockPath),
               "locked attempt publishes nothing; release only the owned lock");
         autosave::Tick(app, due + 60000);
@@ -306,50 +323,67 @@ void Run(MMDApp* app, const fs::path& root, std::wstring_view phase, std::wstrin
         Check(!SceneSaveInProgress() && std::wstring_view(background_save::StatusText(app)) == L"Backup saved",
               "the retry publishes the previous complete backup");
         Render(app);
-        live(overlap ? 51 : 61);
+        live(changedBackup ? 51 : 61);
         for (const auto& path : members(good)) {
             Check(fs::is_regular_file(path), "normal timer retry produced every expected member");
-            if (overlap) preserve.emplace_back(path, Read(path));
+            if (changedBackup) preserve.emplace_back(path, Read(path));
         }
 
-        if (overlap) {
+        if (changedBackup) {
             Camera(app, 61);
             const auto revision = app->SceneRevision();
             {
                 TimerGate gate(lockPath);
-                autosave::Tick(app, due + 120000);
+                WithoutRendering([&] { autosave::Tick(app, due + 120000); });
                 Check(SceneSaveInProgress() && WaitForSingleObject(gate.reached, 10000) == WAIT_OBJECT_0 &&
                       absent(target), "capture the one-model FOV-61 scene and park its real timer worker");
-                LoadModelFile(app, second.c_str(), false);
-                Camera(app, 71);
-                Render(app); // Register the newer live object with the real provider before completion.
-                Check(app->SceneRevision() != revision && SceneSaveInProgress() && absent(target),
-                      "model/FOV edit has reached real MME before the captured PMM can publish");
-                live(71, true);
+                if (overlap) {
+                    LoadModelFile(app, second.c_str(), false);
+                    Camera(app, 71);
+                    Render(app);
+                    Check(app->SceneRevision() != revision && SceneSaveInProgress() && absent(target),
+                          "model/FOV edit has reached real MME before the captured PMM can publish");
+                    live(71, true);
+                } else live(61);
                 Check(SetEvent(gate.release), "unpark the real backup worker");
                 background_save::Wait(app);
             }
             Check(!SceneSaveInProgress(), "join the worker and handle completion before the next edit");
             const std::wstring completion = background_save::StatusText(app);
-            const bool published = completion == L"Backup saved";
             const bool refused = completion == L"Backup failed. Check the destination.";
-            std::printf("MME_SAVE_PAIR completion=%s pmm=%d emm=%d sidecar=%d\n",
-                        published ? "saved" : refused ? "refused" : "other",
-                        int(fs::exists(target)), int(fs::exists(targetEmm)), int(fs::exists(Sidecar(target))));
-            Check(published || refused, "the backup reports saved or a definite refusal");
             const bool emmAtCompletion = fs::exists(targetEmm);
+            if (guardOnly || delayed) {
+                const auto expectedStatus = guardOnly ?
+                    L"PMM backed up. EMM not updated because the scene changed." : L"Backup saved";
+                Check(completion == expectedStatus, "the backup reports the expected completion status");
+                Check(fs::is_regular_file(target) && !emmAtCompletion &&
+                      fs::exists(Sidecar(target)) == !MMD_ORIGINAL_PROFILE,
+                      "completion writes the captured PMM with no current EMM");
+                std::puts(guardOnly ? "MME_SAVE_PAIR completion=pmm-only" : "MME_SAVE_PAIR completion=queued");
+            } else {
+                const bool published = completion == L"Backup saved";
+                std::printf("MME_SAVE_PAIR completion=%s pmm=%d emm=%d sidecar=%d\n",
+                            published ? "saved" : refused ? "refused" : "other",
+                            int(fs::exists(target)), int(emmAtCompletion), int(fs::exists(Sidecar(target))));
+                Check(published || refused, "the backup reports saved or a definite refusal");
+            }
             std::vector<std::pair<fs::path, std::string>> completedMembers;
             for (const auto& member : members(target)) {
                 if (fs::is_regular_file(member)) completedMembers.emplace_back(member, Read(member));
             }
-            LoadNextWithoutRender(app, third);
+            WithoutRendering([&] {
+                LoadModelFile(app, (overlap ? third : second).c_str(), false);
+                Camera(app, 81);
+            });
             Check(fs::exists(targetEmm) == emmAtCompletion,
                   "the post-completion edit occurs before the next provider render");
-            live(81, true, true);
+            live(81, true, overlap);
             Render(app);
-            live(81, true, true);
+            live(81, true, overlap);
             for (const auto& [path, bytes] : completedMembers)
                 Check(Read(path) == bytes, "the later live edit/render cannot rewrite a completed member");
+            if (guardOnly || delayed)
+                Check(!fs::exists(targetEmm), "MME never wrote a newer scene into the old backup's EMM");
             if (refused) Check(absent(target), "a refused overlap publishes no PMM, EMM, or sidecar");
         }
         autosave::Shutdown();

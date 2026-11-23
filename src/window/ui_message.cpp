@@ -118,7 +118,13 @@ constexpr Text messages[][3] = {
      {L"保存恢复", L"工程保存恢复未完成，本次打开已停止。\n请确认工程和备份文件可访问。如果原备份被移动或替换，请找回原文件后重试打开。"}},
     {{L"キーフレームの貼り付け", L"貼り付け先に対応するボーンまたは表情トラックがありません。同名トラックはモデル内の順番で対応します。キーフレームは変更されていません。"},
      {L"Paste keyframes", L"The target model is missing a matching bone or morph track. Tracks with the same name are matched by their order in the model. Existing keyframes were preserved."},
-     {L"粘贴关键帧", L"目标模型缺少对应的骨骼或表情轨道。同名轨道按其在模型中的先后顺序对应。现有关键帧已保留。"}}
+     {L"粘贴关键帧", L"目标模型缺少对应的骨骼或表情轨道。同名轨道按其在模型中的先后顺序对应。现有关键帧已保留。"}},
+    {{L"プラグインのプロジェクトデータ", L"プラグインの付随ファイルを読み込めません。PMM のみを開きますか？\n編集内容は別のファイルに名前を付けて保存できます。"},
+     {L"Plugin project data", L"The plugin sidecar could not be read. Open the PMM without its plugin data?\nUse Save As to save edits to a different file."},
+     {L"插件工程数据", L"无法读取插件旁车。是否只打开 PMM？\n编辑后可通过“另存为”保存到其他文件。"}},
+    {{L"プラグインのプロジェクトデータ", L"付随ファイルを読み込まずに開いた PMM です。［名前を付けて保存］で別のファイルを選んでください。"},
+     {L"Plugin project data", L"This PMM was opened without its plugin sidecar. Use Save As and choose a different file."},
+     {L"插件工程数据", L"此 PMM 打开时跳过了插件旁车。请通过“另存为”选择其他文件。"}}
 };
 static_assert(std::size(messages) == static_cast<std::size_t>(UiMessage::Count));
 

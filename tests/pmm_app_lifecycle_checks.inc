@@ -236,7 +236,7 @@ void Start(MMDApp* value) {
         writerThread.store(GetCurrentThreadId());
         return SetEvent(entered) && WaitForSingleObject(releaseWrite, 15000) == WAIT_OBJECT_0;
     };
-    options.afterWrite = [] {
+    options.afterWrite = [](bool) {
         return SetEvent(written) && WaitForSingleObject(releaseCompletion, 15000) == WAIT_OBJECT_0;
     };
     options.completed = &Completed;

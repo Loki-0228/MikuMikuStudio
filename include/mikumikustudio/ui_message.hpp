@@ -14,7 +14,8 @@ enum class UiMessage {
     IncompleteProjectFile, BrokenProjectKeyChain,
     PasteMorph, NoMorphClipboard, SelectMorph,
     DeleteModelWithHistory, DeleteAccessoryWithHistory, NewSceneRefused, ProjectRecoveryPending, ProjectRecoveryFailed,
-    ProjectEffectRecoveryFailed, ProjectSaveRecoveryFailed, MissingFramePasteTrack, Count
+    ProjectEffectRecoveryFailed, ProjectSaveRecoveryFailed, MissingFramePasteTrack,
+    OpenWithoutPluginSidecar, SaveWithoutPluginSidecar, Count
 };
 // Fixed application text only. A Unicode name may be appended verbatim.
 int ShowUiMessage(MMDApp* app, HWND owner, UiMessage message, UINT flags,

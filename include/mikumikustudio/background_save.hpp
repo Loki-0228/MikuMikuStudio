@@ -15,11 +15,14 @@ namespace background_save {
 struct Options {
     bool backup = false;
     std::function<bool()> beforeWrite;
-    std::function<bool()> afterWrite;
+    // True when the disk commit included an EMM from the captured snapshot.
+    std::function<bool(bool effectsPublished)> afterWrite;
     std::function<void(bool)> completed;
 };
 enum class Status { Saving, BackingUp, Busy, Saved, BackedUp, Overwritten,
-                    Failed, BackupFailed, Full, WaitingToClose, BackupCleanupIncomplete, EffectSaveSkipped };
+                    Failed, BackupFailed, Full, WaitingToClose, BackupCleanupIncomplete, EffectSaveSkipped,
+                    EffectSavePending, EffectSaveNewerEdits, EffectBackupPending, EffectCaptureFailed,
+                    EffectBackupPendingCleanupIncomplete, EffectBackupSkipped, EffectBackupSkippedCleanupIncomplete };
 inline constexpr UINT kComplete = WM_APP + 0x537;
 inline constexpr UINT_PTR kStatusTimer = 0x4d535356;
 // Success means accepted, not yet on disk. The destination is captured here.
