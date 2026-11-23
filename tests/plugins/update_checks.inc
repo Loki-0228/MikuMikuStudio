@@ -1,5 +1,22 @@
 static void UpdateChecks() {
     using namespace native_ui;
+    UpdateCoordinator fair;
+    for (auto id : {1u, 2u, 3u}) fair.Request({id, 1, 1, 10, UiDirty});
+    std::vector<uint64_t> order;
+    for (int turn = 0; turn < 6; ++turn) {
+        fair.Drain(10, 1, [&](const UpdateRequest& r) {
+            order.push_back(r.id);
+            fair.Request(r);
+            return UpdateOutcome{UpdateResult::Done, r.flags};
+        });
+    }
+    CHECK((order == std::vector<uint64_t>{1, 2, 3, 1, 2, 3}));
+    fair.Request({99, 1, 1, 2, UiDirty});
+    fair.Drain(10, 1, [&](const UpdateRequest& r) {
+        order.push_back(r.id);
+        return UpdateOutcome{UpdateResult::Done, r.flags};
+    });
+    CHECK(order.back() == 99);
     UpdateCoordinator q; int calls = 0;
     q.Request({1, 1, 1, 10, UiDirty}); q.Request({1, 1, 1, 12, LayoutDirty});
     CHECK(q.Deadline() == 10);

@@ -134,6 +134,17 @@ void NativeResizeFailures(){
         f.Recover();CHECK(f.View().bounds.width>=550&&f.factory.Visible());f.Identity(identity);
     }
 }
+void FocusLeavesCollapsedWorkspace(){
+    Fixture f;
+    const auto before=f.View();
+    SetFocus(f.factory.edit);
+    CHECK(GetFocus()==f.factory.edit);
+    f.native->Layout(0,400,0,true);
+    CHECK(!f.View().visible&&GetFocus()==f.host);
+    f.Layout();
+    CHECK(f.View().visible&&GetFocus()==f.host);
+    f.Identity(before);
+}
 void InitialFailurePlaceholder(){
     Fixture f(true,true);CHECK(f.factory.creates>0&&!f.factory.child&&!f.factory.destroys);
     // The established first-create error placeholder remains a valid ordinary
@@ -152,7 +163,7 @@ void InitialFailurePlaceholder(){
 int main(){
     INITCOMMONCONTROLSEX controls{sizeof(controls),ICC_TAB_CLASSES|ICC_BAR_CLASSES};
     if(!InitCommonControlsEx(&controls))return 2;
-    try{HiddenResizeOrdering();NativeVisibilityFailures();NativeResizeFailures();InitialFailurePlaceholder();}
+    try{HiddenResizeOrdering();NativeVisibilityFailures();NativeResizeFailures();FocusLeavesCollapsedWorkspace();InitialFailurePlaceholder();}
     catch(...){CHECK(false);}
     std::printf("layout_session_surface_tests: %u checks, %u failures\n",checks,failures);return failures?1:0;
 }

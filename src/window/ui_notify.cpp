@@ -319,6 +319,29 @@ bool PaintBottomTrackbar(const ui::BottomPanelControlSurface& surface, HWND slid
     return true;
 }
 
+bool PaintBufferedBottomTrackbar(const ui::BottomPanelControlSurface& surface, HWND slider,
+                                 const TrackbarGeometry& geometry, HDC target, const RECT& damage) {
+    if (IsRectEmpty(&damage)) return true;
+    // All bottom sliders on the UI thread can share the same scratch bitmap.
+    // Painting asks the native control for its ticks and can enter another paint.
+    static thread_local native_ui::PanelBuffer buffer;
+    static thread_local bool inUse = false;
+    if (inUse) return false;
+    inUse = true;
+    struct Release { bool& busy; ~Release() { busy = false; } } release{inUse};
+    const auto& client = surface.Client();
+    const auto color = GetSysColor(COLOR_BTNFACE);
+    const HDC memory = buffer.BeginResizable(target, client.right, client.bottom, color, color);
+    if (!memory) return false;
+    const int saved = SaveDC(memory);
+    if (!saved) return false;
+    const bool painted = IntersectClipRect(memory, damage.left, damage.top, damage.right, damage.bottom) != ERROR &&
+        FillRect(memory, &damage, GetSysColorBrush(COLOR_BTNFACE)) &&
+        PaintBottomTrackbar(surface, slider, memory, geometry);
+    if (!RestoreDC(memory, saved)) { buffer.Reset(); return false; }
+    return painted && buffer.Copy(target, damage);
+}
+
 template<class Next>
 std::optional<LRESULT> TryPaintBottomTrackbar(MMDApp& app, HWND slider, UINT message, WPARAM wp, LPARAM lp, Next next) {
     if (message != WM_PAINT && message != WM_PRINTCLIENT && message != WM_ERASEBKGND) return std::nullopt;
@@ -350,13 +373,8 @@ std::optional<LRESULT> TryPaintBottomTrackbar(MMDApp& app, HWND slider, UINT mes
 
     PAINTSTRUCT paint{};
     if (const HDC dc = BeginPaint(slider, &paint)) {
-        // Commit the backdrop and the track together. A partial paint can
-        // still prepare the whole control and transfer only the damaged pixels.
-        native_ui::PanelBuffer buffer;
-        const HDC memory = buffer.Begin(dc, client.right, client.bottom, 0, GetSysColor(COLOR_BTNFACE));
-        const bool copied = memory && PaintBottomTrackbar(*surface, slider, memory, *geometry) &&
-            buffer.Copy(dc, paint.rcPaint);
-        if (!copied && !PaintBottomTrackbar(*surface, slider, dc, *geometry))
+        if (!PaintBufferedBottomTrackbar(*surface, slider, *geometry, dc, paint.rcPaint) &&
+            !PaintBottomTrackbar(*surface, slider, dc, *geometry))
             next(slider, WM_PAINT, reinterpret_cast<WPARAM>(dc), lp);
         EndPaint(slider, &paint);
         return 0;

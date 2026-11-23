@@ -11,7 +11,11 @@ bool Current(HWND window, RECT& rect) {
     return true;
 }
 bool Equal(const RECT& a, const RECT& b) { return a.left == b.left && a.top == b.top && a.right == b.right && a.bottom == b.bottom; }
-void Damage(HWND parent, RECT rect) { if (parent && IsWindow(parent)) RedrawWindow(parent, &rect, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN); }
+void Damage(HWND parent, RECT rect) { if (parent && IsWindow(parent)) RedrawWindow(parent, &rect, nullptr, RDW_INVALIDATE | RDW_FRAME | RDW_ALLCHILDREN); }
+constexpr uint64_t maxBufferPixels = 64ull * 1024 * 1024;
+bool ValidDimensions(int width, int height) {
+    return width > 0 && height > 0 && uint64_t(width) * height <= maxBufferPixels;
+}
 }
 ApplyResult ApplyWindows(const std::vector<WindowMove>& moves) {
     std::vector<WindowMove> prior; prior.reserve(moves.size());
@@ -62,10 +66,34 @@ void PanelBuffer::Reset() noexcept {
     if (bitmap_) DeleteObject(bitmap_);
     if (memory_) DeleteDC(memory_);
     memory_ = nullptr; bitmap_ = nullptr; previous_ = nullptr; width_ = height_ = 0; key_ = 0;
+    capacityWidth_ = capacityHeight_ = 0;
 }
 HDC PanelBuffer::Begin(HDC target, int width, int height, uint64_t key, COLORREF background) {
-    if (width <= 0 || height <= 0 || uint64_t(width) * height > 64ull * 1024 * 1024) return nullptr;
-    if (memory_ && width == width_ && height == height_ && key == key_) return memory_;
+    if (!ValidDimensions(width, height)) return nullptr;
+    if (width == capacityWidth_ && height == capacityHeight_ && width == width_ && height == height_ && key == key_)
+        return memory_;
+    return Allocate(target, width, height, key, background);
+}
+HDC PanelBuffer::BeginResizable(HDC target, int width, int height, uint64_t key, COLORREF background) {
+    if (!ValidDimensions(width, height)) return nullptr;
+    constexpr int block = 64;
+    // Keep one extra block on shrink so small changes at a boundary do not churn.
+    const auto capacity = [block](int requested, int current) {
+        if (current >= requested && current - requested < 2 * block) return current;
+        return (requested + block - 1) / block * block;
+    };
+    int w = capacity(width, capacityWidth_);
+    int h = capacity(height, capacityHeight_);
+    if (!ValidDimensions(w, h)) { w = width; h = height; }
+    if (w != capacityWidth_ || h != capacityHeight_ || key != key_) {
+        Reset();
+        if (!Allocate(target, w, h, key, background)) return nullptr;
+    }
+    width_ = width;
+    height_ = height;
+    return memory_;
+}
+HDC PanelBuffer::Allocate(HDC target, int width, int height, uint64_t key, COLORREF background) {
     HDC memory = CreateCompatibleDC(target); if (!memory) return nullptr;
     BITMAPINFO info{}; info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER); info.bmiHeader.biWidth = width; info.bmiHeader.biHeight = -height;
     info.bmiHeader.biPlanes = 1; info.bmiHeader.biBitCount = 32; info.bmiHeader.biCompression = BI_RGB;
@@ -75,7 +103,8 @@ HDC PanelBuffer::Begin(HDC target, int width, int height, uint64_t key, COLORREF
     if (!previous || previous == HGDI_ERROR) { DeleteObject(bitmap); DeleteDC(memory); return nullptr; }
     const uint32_t value = (GetRValue(background) << 16) | (GetGValue(background) << 8) | GetBValue(background);
     std::fill_n(static_cast<uint32_t*>(pixels), size_t(width) * height, value);
-    Reset(); memory_ = memory; bitmap_ = bitmap; previous_ = previous; width_ = width; height_ = height; key_ = key; return memory_;
+    Reset(); memory_ = memory; bitmap_ = bitmap; previous_ = previous;
+    width_ = capacityWidth_ = width; height_ = capacityHeight_ = height; key_ = key; return memory_;
 }
 bool PanelBuffer::Copy(HDC target, const RECT& damage) const {
     if (!memory_) return false;

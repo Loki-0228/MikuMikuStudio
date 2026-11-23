@@ -22,6 +22,7 @@ struct UpdateOutcome {
 class UpdateCoordinator {
     struct Entry { std::optional<UpdateRequest> pending; uint64_t window = 0, geometry = 0; bool known = false, available = true, failed = false; };
     std::map<uint64_t, Entry> entries_;
+    std::optional<uint64_t> lastServed_;
     bool draining_ = false;
 public:
     void Request(const UpdateRequest&);

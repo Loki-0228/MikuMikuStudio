@@ -17,7 +17,9 @@ class PanelBuffer {
     HBITMAP bitmap_ = nullptr;
     HGDIOBJ previous_ = nullptr;
     int width_ = 0, height_ = 0;
+    int capacityWidth_ = 0, capacityHeight_ = 0;
     uint64_t key_ = 0;
+    HDC Allocate(HDC target, int width, int height, uint64_t key, COLORREF background);
 public:
     PanelBuffer() = default;
     ~PanelBuffer();
@@ -27,6 +29,9 @@ public:
     // A new/changed buffer is fully initialized with the background color.
     // The caller paints dirty content; Copy only transfers that region.
     HDC Begin(HDC target, int width, int height, uint64_t dpiThemeFontKey, COLORREF background);
+    // Retains a bounded amount of spare bitmap space during live resize.
+    // The caller redraws the dirty region, including any newly exposed area.
+    HDC BeginResizable(HDC target, int width, int height, uint64_t dpiThemeFontKey, COLORREF background);
     bool Copy(HDC target, const RECT& damage) const;
     HBITMAP Bitmap() const { return bitmap_; }
 };

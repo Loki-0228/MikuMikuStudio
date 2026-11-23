@@ -580,13 +580,19 @@ struct NativeUi::Impl {
             Boundary([&] { self->Layout(); return MMS_OK; }); return 0;
         }
         if (msg == WM_PAINT) {
-            PAINTSTRUCT ps{}; HDC dc = BeginPaint(hwnd, &ps); RECT rect{}; GetClientRect(hwnd, &rect);
+            PAINTSTRUCT ps{};
+            HDC dc = BeginPaint(hwnd, &ps);
+            if (!dc) return 0;
+            RECT rect{};
+            GetClientRect(hwnd, &rect);
             auto* mount = self->Mount(hwnd);
             auto& buffer = mount ? mount->buffer : hwnd == self->body ? self->bodyBuffer : self->workspaceBuffer;
-            const auto color = GetSysColor(COLOR_BTNFACE); uint64_t key = (uint64_t(self->dpi) << 32) | color;
-            HDC memory = buffer.Begin(dc, rect.right, rect.bottom, key, color);
-            if (memory) { FillRect(memory, &ps.rcPaint, reinterpret_cast<HBRUSH>(COLOR_BTNFACE + 1)); if (!buffer.Copy(dc, ps.rcPaint)) FillRect(dc, &ps.rcPaint, reinterpret_cast<HBRUSH>(COLOR_BTNFACE + 1)); }
-            else FillRect(dc, &ps.rcPaint, reinterpret_cast<HBRUSH>(COLOR_BTNFACE + 1));
+            const auto color = GetSysColor(COLOR_BTNFACE);
+            const uint64_t key = (uint64_t(self->dpi) << 32) | color;
+            const auto brush = GetSysColorBrush(COLOR_BTNFACE);
+            HDC memory = buffer.BeginResizable(dc, rect.right, rect.bottom, key, color);
+            if (!memory || !FillRect(memory, &ps.rcPaint, brush) || !buffer.Copy(dc, ps.rcPaint))
+                FillRect(dc, &ps.rcPaint, brush);
             EndPaint(hwnd, &ps); return 0;
         }
         return DefWindowProcW(hwnd, msg, wp, lp);
@@ -2002,6 +2008,7 @@ struct NativeUi::Impl {
         // An explicit LAYOUT request re-runs native workspace constraints even
         // when desired bounds are unchanged. Surface sizing consumes the
         // resulting actual client, preserving its callback/error semantics.
+        leaveHiddenHost(workspace, workspaceHeight > 0);
         applied = paint.Move(workspace, x, height, std::max(0, width), workspaceHeight, fromRefresh) && applied;
         applied = paint.Visible(workspace, workspaceHeight > 0) && applied;
         for (const auto& mount : mounts) geometry[mount.anchor] = {

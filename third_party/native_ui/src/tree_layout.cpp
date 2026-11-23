@@ -133,7 +133,12 @@ Size Place(const Measured& m, Rect rect, bool parentVisible, TreeResult& out, Pa
         float naturalMain = h.gap[column] * float(line.size() - 1); for (auto* child : measured) naturalMain += Axis(child->preferred, column);
         float mainAvailable = column ? (rect.height ? height : naturalMain) : width;
         auto sizes = Flex(measured, column, mainAvailable, h.gap[column]);
-        if (h.flow == Flow::Grid) for (size_t i = 0; i < line.size(); ++i) sizes[i] = std::clamp((width - (columns - 1) * h.gap[0]) / columns, line[i]->minimum.width, line[i]->maximum.width);
+        float cellWidth = 0;
+        if (h.flow == Flow::Grid) {
+            cellWidth = (width - (columns - 1) * h.gap[0]) / columns;
+            for (size_t i = 0; i < line.size(); ++i)
+                sizes[i] = std::clamp(cellWidth, line[i]->minimum.width, line[i]->maximum.width);
+        }
         float cross = 0;
         for (size_t i = 0; i < line.size(); ++i) cross = std::max(cross, column ? line[i]->preferred.width : NaturalHeight(*line[i], sizes[i], pass));
         if (column) cross = width; else if (!wrap && rect.height) cross = height;
@@ -151,7 +156,8 @@ Size Place(const Measured& m, Rect rect, bool parentVisible, TreeResult& out, Pa
             if (!child->node->children.empty()) { r.height = std::max(r.height, content.height); out.items[at].rect.height = r.height; }
             out.items[at].overflowed = r.x + r.width > rect.x + rect.width || (rect.height > 0 && r.y + r.height > rect.y + rect.height);
             extentX = std::max(extentX, r.x - rect.x + r.width); extentY = std::max(extentY, r.y - rect.y + r.height);
-            mainOffset += (column ? r.height : r.width) + h.gap[column];
+            const float advance = h.flow == Flow::Grid ? std::max(cellWidth, r.width) : Axis({r.width, r.height}, column);
+            mainOffset += advance + h.gap[column];
         }
         crossOffset = column ? extentX - h.padding[0] + h.gap[0] : extentY - h.padding[1] + h.gap[1];
     }
@@ -163,6 +169,7 @@ Size Place(const Measured& m, Rect rect, bool parentVisible, TreeResult& out, Pa
 TreeResult Arrange(const Node& root, Size available) {
     if (!Number(available.width) || !Number(available.height)) throw std::invalid_argument("invalid layout bounds");
     auto measured = Measure(root, 0); TreeResult out; Pass pass;
+    if (root.children.empty() && !available.height) available.height = measured.preferred.height;
     out.content = Place(measured, {0, 0, available.width, available.height}, true, out, pass); return out;
 }
 }

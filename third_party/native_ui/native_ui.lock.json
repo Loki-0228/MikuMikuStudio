@@ -3,21 +3,22 @@
   "version": "0.1.0-dev",
   "source": "MMS repository original implementation",
   "baselineCommit": "42d4a71",
-  "sourceTreeSha256": "79a6728cf3091cd146ce62c141e22d2f0b669b039b7ada85557506ded1f21022",
-  "license": "../../LICENSE",
+  "sourceTreeSha256": "cc1739072519b18b1dc122128fc4c9a2dfe6483d690140de55862e79e75866e7",
+  "license": "LICENSE",
   "patches": [],
   "files": {
     "CMakeLists.txt": "1f36dff037cc118c43c9e25f6d27fdb7483652142e9e34a06369fd620661fb2f",
-    "examples/form.cpp": "21fa4bc8d7c908da2970abf6354cf52c828c3f5a2b97d08bc8afa8ac787f68fc",
+    "examples/form.cpp": "4da48108c73adfb5973b358bcb7b61d23570ce81a92af5c36afdc9c176191b72",
     "examples/native_form/CMakeLists.txt": "d97e3cdab733ac0c166a1cf2421ed8e2bbf9a2777e2a924d532ae3cd21ce3be7",
     "examples/viewport_host/CMakeLists.txt": "8f729636f74287db6aa76a2470126eaffda951f1d28464297c5e0450a4262883",
     "include/native_ui/layout.hpp": "f128bedf261ef65b4a6911eae4aaa63ee699dcf9940c6a10023101d9e270d886",
-    "include/native_ui/update.hpp": "aeed3fb906e00b6d82ddffad980a172becb41bbd8f73bdfab5b0346c0f1609ea",
-    "include/native_ui/win32_host.hpp": "2c6cfcd749db32880402aef4c090f325d98531ae2f54b23944635a90451094cf",
-    "README.md": "c16438bc374fddc6798abaae0d9ad87107b049a5e2b644f36c47b06ca28a414b",
+    "include/native_ui/update.hpp": "5bd9b68c8ea0e5d1dd0b9d736deb834652478375fabae6520483d0babe39bb13",
+    "include/native_ui/win32_host.hpp": "8a5ced2d7e9c04388ef49ffaee464083893cee7ac2b25c7e84341eec5062ee48",
+    "LICENSE": "d69ebcc035cbdf03629cdf8f11f40d8e42aafe1a05f93c185e245a31d4090a74",
+    "README.md": "21cdaa5327fbe5d1e1333a825c650b5bb5dbc99c5a12b4781c72c130a46b28aa",
     "src/layout.cpp": "ee2e514ae4b345c53fd2df9c5fab6d53a436b6bbd0e5f75fd1fc26e08adfc462",
-    "src/tree_layout.cpp": "50ee36481c6018161bf67aa3739d69df99a823f6698e8f90b21399b758c325bd",
-    "src/update.cpp": "87a7963e1f8dfba8ddf8f358596d5f165788ddebf967489765301ddee9778ef7",
-    "src/win32_host.cpp": "28de4ff217e4d603d3124b11d4c9c87f752916a5490e9e906c7947ef2cf23315"
+    "src/tree_layout.cpp": "80a79ea65ffa3d2fa17127da74c41e05f535430835f3820316131dd4eb450d5c",
+    "src/update.cpp": "c4e107102581372eb528d2eebc36171982ecb73d044ecd810b93045bf14497e2",
+    "src/win32_host.cpp": "f518963ba37ef3167e69dd5184ccfd0e3d5c4962f841330c25081e8df7e9e269"
   }
 }

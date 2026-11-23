@@ -22,6 +22,17 @@ static void Win32HostChecks() {
     CHECK(buffer.Copy(dc, {-10, -10, 10, 10}));
     CHECK(buffer.Begin(dc, 20, 30, 144, RGB(11, 22, 33)) != nullptr && GetPixel(buffer.Begin(dc, 20, 30, 144, RGB(11, 22, 33)), 5, 5) == RGB(11, 22, 33));
     CHECK(buffer.Begin(dc, -1, 30, 144, RGB(0, 0, 0)) == nullptr);
+    memory = buffer.BeginResizable(dc, 200, 220, 96, RGB(11, 22, 33)); CHECK(memory);
+    bitmap = buffer.Bitmap();
+    SetPixel(memory, 17, 18, RGB(99, 88, 77));
+    for (int width : {201, 202, 200}) {
+        CHECK(buffer.BeginResizable(dc, width, 220, 96, RGB(11, 22, 33)) == memory && buffer.Bitmap() == bitmap);
+        CHECK(GetPixel(memory, 17, 18) == RGB(99, 88, 77));
+    }
+    // Copy clips to the logical width even when a larger backing surface exists.
+    CHECK(buffer.Copy(nullptr, {201, 2, 210, 12}));
+    memory = buffer.BeginResizable(dc, 200, 220, 144, RGB(11, 22, 33));
+    CHECK(memory && GetPixel(memory, 17, 18) == RGB(11, 22, 33));
     buffer.Reset(); CHECK(buffer.Bitmap() == nullptr && !buffer.Copy(dc, {0, 0, 10, 10}));
     ReleaseDC(parent, dc); DestroyWindow(parent);
 }

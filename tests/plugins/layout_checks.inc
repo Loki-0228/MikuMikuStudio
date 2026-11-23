@@ -88,6 +88,13 @@ static void Check(NativeUi& native, HWND host, const MmsUiLayoutApiV1& layout, i
 }
 static void TreeLayoutChecks() {
     using namespace native_ui;
+    Node leaf; leaf.measuredMinimum = {100, 28};
+    auto single = Arrange(leaf, {200, 0});
+    CHECK(single.content.height == 28 && single.items.front().rect.height == 28);
+    Node grid; grid.hints.flow = Flow::Grid; grid.hints.columns = 2;
+    grid.children.assign(4, leaf); grid.children[0].hints.maximum.width = 110;
+    auto cells = Arrange(grid, {300, 0});
+    CHECK(cells.items[1].rect.width == 110 && cells.items[2].rect.x == cells.items[4].rect.x);
     Node root; root.id = "root"; root.hints.flow = Flow::Row;
     Node a; a.id = "a"; a.measuredMinimum = {20, 24}; a.measuredPreferred = {60, 24}; a.hints.grow.width = a.hints.shrink.width = 1;
     Node b = a; b.id = "b"; a.hints.maximum.width = 80; root.children = {a, b};

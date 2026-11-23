@@ -35,10 +35,20 @@ size_t UpdateCoordinator::Drain(uint64_t now, size_t budget, const std::function
     if (draining_ || !budget) return 0;
     draining_ = true; struct Guard { bool& value; ~Guard() { value = false; } } guard{draining_};
     std::vector<UpdateRequest> batch;
-    batch.reserve(std::min(budget, entries_.size()));
-    for (auto& [id, entry] : entries_) if (entry.available && !entry.failed && entry.pending && entry.pending->deadline <= now) {
-        batch.push_back(*entry.pending); entry.pending.reset(); if (batch.size() == budget) break;
-    }
+    for (const auto& [id, entry] : entries_)
+        if (entry.available && !entry.failed && entry.pending && entry.pending->deadline <= now)
+            batch.push_back(*entry.pending);
+    if (batch.empty()) return 0;
+    const auto count = std::min(budget, batch.size());
+    std::partial_sort(batch.begin(), batch.begin() + count, batch.end(), [this](const UpdateRequest& a, const UpdateRequest& b) {
+        if (a.deadline != b.deadline) return a.deadline < b.deadline;
+        // Continue beyond the last selected ID for requests sharing a deadline.
+        if (lastServed_ && (a.id > *lastServed_) != (b.id > *lastServed_)) return a.id > *lastServed_;
+        return a.id < b.id;
+    });
+    batch.resize(count);
+    lastServed_ = batch.back().id;
+    for (const auto& request : batch) entries_.at(request.id).pending.reset();
     for (const auto& request : batch) {
         auto current = entries_.find(request.id); if (current == entries_.end()) continue;
         if (current->second.window != request.windowGeneration) continue;
