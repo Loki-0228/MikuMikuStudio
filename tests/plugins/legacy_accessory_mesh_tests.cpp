@@ -843,7 +843,8 @@ int wmain(int argc, wchar_t** argv) {
             {
                 Module module{LoadLibraryW(path.c_str())}; Check(module.value != nullptr, "D3DX mesh module");
                 for (const auto flags : {DWORD(D3DXMESH_MANAGED), DWORD(D3DXMESH_MANAGED | D3DXMESH_32BIT),
-                        DWORD(D3DXMESH_SYSTEMMEM), DWORD(D3DXMESH_SYSTEMMEM | D3DXMESH_32BIT)})
+                        DWORD(D3DXMESH_SYSTEMMEM), DWORD(D3DXMESH_SYSTEMMEM | D3DXMESH_32BIT),
+                        DWORD(D3DXMESH_DYNAMIC), DWORD(D3DXMESH_DYNAMIC | D3DXMESH_32BIT)})
                     for (const bool custom : {false, true}) for (const bool table : {false, true})
                         Case(device.value, module.value, flags, custom, table);
                 SharedCloneControl(device.value, module.value);
@@ -861,7 +862,7 @@ int wmain(int argc, wchar_t** argv) {
             }
             ImplementationLifetime(device.value, path);
         }
-        std::cout << "PASS " << checks << " real D3DX mesh checks: 32 layouts/pools/table cases, independent buffers, edits and lifetime\n";
+        std::cout << "PASS " << checks << " real D3DX mesh checks: 48 layouts/pools/table cases, independent buffers, edits and lifetime\n";
         return 0;
     } catch (const std::exception& error) { std::cerr << "FAIL " << error.what() << '\n'; return 1; }
 }
