@@ -19,6 +19,7 @@ struct Index {
     std::uint64_t generation = 0;
     std::deque<std::wstring> names;
     std::unordered_map<std::wstring_view, ResourcePoolEntry*> entries;
+    std::unordered_map<IUnknown*, D3DSURFACE_DESC> descriptions;
 };
 inline thread_local Index index;
 }
@@ -45,6 +46,7 @@ inline ResourcePoolEntry* FindTextureResource(D3DRenderer* renderer, const wchar
     if (index.renderer != renderer || index.generation != generation) {
         index.entries.clear();
         index.names.clear();
+        index.descriptions.clear();
         for (auto& entry : renderer->resourcePool) {
             const auto* path = static_cast<const wchar_t*>(entry.heapBuffer);
             if (!path) break;
@@ -57,5 +59,30 @@ inline ResourcePoolEntry* FindTextureResource(D3DRenderer* renderer, const wchar
     }
     const auto found = index.entries.find(std::wstring_view(name));
     return found == index.entries.end() ? nullptr : found->second;
+}
+
+// The level description is immutable for a texture. Cache scalar copies only
+// and drop them whenever the renderer publishes or invalidates its name index.
+inline bool DescribeTextureResource(D3DRenderer* renderer, const wchar_t* name,
+                                    D3DSURFACE_DESC& out, std::uint64_t& revision) {
+    if (!renderer || !name || !*name) return false;
+    const auto* entry = FindTextureResource(renderer, name);
+    auto& index = texture_lookup_detail::index;
+    revision = index.generation;
+    if (!entry || !entry->comObject) return false;
+    auto found = index.descriptions.find(entry->comObject);
+    if (found != index.descriptions.end()) {
+        out = found->second;
+        return true;
+    }
+    IDirect3DTexture9* texture = nullptr;
+    if (FAILED(entry->comObject->QueryInterface(IID_PPV_ARGS(&texture))) || !texture) return false;
+    D3DSURFACE_DESC level{};
+    const auto status = texture->GetLevelDesc(0, &level);
+    texture->Release();
+    if (FAILED(status)) return false;
+    index.descriptions.emplace(entry->comObject, level);
+    out = level;
+    return true;
 }
 } // namespace mikumikustudio

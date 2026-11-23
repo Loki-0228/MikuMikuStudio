@@ -1775,7 +1775,8 @@ MmsResult Capture(MMDApp* app, const MmsSceneQueryV1& query, std::shared_ptr<con
                     data->Keep(std::vector<MmsDrawOrderV1>{{Header<MmsDrawOrderV1>(), rank, slot}}));
             }
             GeometryDigests current;
-            const auto geometry = CaptureBindGeometry(identities, *data, record, token, kind, query.channels, current);
+            const auto geometry = CaptureBindGeometry(identities, *data, record, token, kind, query.channels,
+                                                      current, app->Renderer());
             if (geometry != MMS_OK) return geometry;
             const auto definitions = CaptureBindDefinitions(identities, *data, record, token, kind, query.channels, current);
             if (definitions != MMS_OK) return definitions;

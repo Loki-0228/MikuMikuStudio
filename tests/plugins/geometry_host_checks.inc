@@ -5,6 +5,31 @@ template<class T> const T& Channel(const MmsSceneApiV1& api,MmsHandle handle,Mms
     MmsSpan span{};Check(api.readChannel(api.context,handle,object,channel,&span)==MMS_OK && span.count && span.stride==sizeof(T),"typed geometry channel");
     return *static_cast<const T*>(span.data);
 }
+void CheckTextureMetadata(const MmsSceneApiV1& api, MmsHandle snapshot, MmsObjectRef object,
+                          MmsId reference, const char* filename, uint32_t width, uint32_t height,
+                          bool importerClearedPath = false) {
+    MmsSpan textures{};
+    Check(api.readChannel(api.context, snapshot, object, MMS_CHANNEL_TEXTURES, &textures) == MMS_OK &&
+          (!textures.count || (textures.data && textures.stride == sizeof(MmsTextureV1))), "texture channel rows");
+    const auto* rows = static_cast<const MmsTextureV1*>(textures.data);
+    const MmsTextureV1* match = nullptr;
+    for (uint64_t i = 0; i < textures.count; ++i) {
+        if (std::filesystem::u8path(String(rows[i].path)).filename() == filename) {
+            Check(!match, "one texture row for the fixture filename");
+            match = &rows[i];
+        }
+    }
+    if (importerClearedPath) {
+        Check(Empty(reference) && !match, "PMX importer cleared the missing diffuse path and no texture ID was published");
+        return;
+    }
+    Check(match && !Empty(reference) && Same(reference, match->id), "material references its named texture row");
+    std::printf("TEXTURE %s width=%u height=%u format=%u colorSpace=%u\n",
+                filename, match->width, match->height, match->format, match->colorSpace);
+    Check(match->width == width && match->height == height && match->colorSpace == 0 &&
+          match->format == (width ? D3DFMT_A8R8G8B8 : D3DFMT_UNKNOWN) && (!width || match->revision),
+          "texture description matches the resident resource or the unknown fallback");
+}
 #include "definition_host_checks.inc"
 void Run(MMDApp* app) {
     wchar_t path[32768]{};GetEnvironmentVariableW(L"MMS_SCENE_TEST_MODEL",path,32768);LoadModelFile(app,path,false);
@@ -22,6 +47,21 @@ void Run(MMDApp* app) {
     const auto& mesh=Channel<MmsMeshV1>(api,snapshot.handle,object.object,MMS_CHANNEL_MESH);
     const auto& binding=Channel<MmsBindingV1>(api,snapshot.handle,object.object,MMS_CHANNEL_BINDING);
     const auto& material=Channel<MmsMaterialV1>(api,snapshot.handle,object.object,MMS_CHANNEL_MATERIALS);
+    const auto& acsMaterial=Channel<MmsMaterialV1>(api,snapshot.handle,accessory.object,MMS_CHANNEL_MATERIALS);
+    wchar_t missingOption[2]{};
+    const bool hasTextureFixture = GetEnvironmentVariableW(L"MMS_GEOMETRY_MISSING_TEXTURES", missingOption, 2) == 1;
+    const bool missing = hasTextureFixture && missingOption[0] == L'1';
+    CheckTextureMetadata(api, snapshot.handle, object.object, material.texture,
+                         missing ? "missing-model.bmp" : "color.bmp", missing ? 0 : 16, missing ? 0 : 16, missing && pmx);
+    CheckTextureMetadata(api, snapshot.handle, accessory.object, acsMaterial.texture,
+                         missing ? "missing-accessory.bmp" : hasTextureFixture ? "accessory.bmp" : "color.bmp",
+                         missing ? 0 : hasTextureFixture ? 8 : 16, missing ? 0 : hasTextureFixture ? 4 : 16);
+    if (missing) {
+        api.release(api.context,snapshot.handle);
+        ResetAppState(app);
+        return;
+    }
+    Check(!Same(material.texture, acsMaterial.texture), "model and accessory texture slots have independent IDs");
     const auto& texture=Channel<MmsTextureV1>(api,snapshot.handle,object.object,MMS_CHANNEL_TEXTURES);
     Check(mesh.vertices.count==(pmx?5u:4u) && mesh.triangles.count==2,"original model topology counts");
     const auto* vertices=static_cast<const MmsVertexV1*>(mesh.vertices.data);
@@ -31,8 +71,6 @@ void Run(MMDApp* app) {
     Check(binding.bindVertices.count==mesh.vertices.count && binding.morphVertices.data==binding.bindVertices.data && binding.weights.count==mesh.vertices.count,"stage zero binding arrays correspond");
     const auto* mapping=static_cast<const uint32_t*>(binding.vertexBindings.data);
     Check(binding.vertexBindings.stride==4 && mapping[mesh.vertices.count-1]==mesh.vertices.count-1,"display vertex maps to binding index");
-    Check(Same(material.texture,texture.id) && String(texture.path).find("color.bmp")!=std::string::npos,"material texture resolves to owned path");
-    Check(texture.width==0 && texture.height==0 && texture.format==0,"unqueried resource metadata explicitly unknown");
     MmsSpan bones{};api.readChannel(api.context,snapshot.handle,object.object,MMS_CHANNEL_BONES,&bones);
     const auto* bone=static_cast<const MmsBoneV1*>(bones.data);
     Check(Same(weights[0].bones[0],bone[0].id),"weights use bone IDs from the same scene");
@@ -74,7 +112,6 @@ void Run(MMDApp* app) {
     Check(acsMesh.vertices.count==3 && acsMesh.triangles.count==1 && Near(acsMesh.boundsMax[0],1),"accessory original mesh and bounds");
     const auto& acsWeight=*static_cast<const MmsWeightV1*>(acsBinding.weights.data);
     Check(acsWeight.type==MMS_WEIGHT_NONE && Empty(acsWeight.bones[0]) && acsWeight.weights[0]==0,"accessory does not invent a skinning bone");
-    const auto& acsMaterial=Channel<MmsMaterialV1>(api,snapshot.handle,accessory.object,MMS_CHANNEL_MATERIALS);
     Check(Same(static_cast<const MmsTriangleV1*>(acsMesh.triangles.data)->material,acsMaterial.id),"accessory face attributes resolve to material IDs");
     MmsSnapshotV1 settled{};Check(api.acquire(api.context,&query,&settled)==MMS_OK,"publish restored binding");
     query.channels=MMS_CHANNEL_BONES;MmsSnapshotV1 minimal{};

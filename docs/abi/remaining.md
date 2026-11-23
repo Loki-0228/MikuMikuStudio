@@ -85,6 +85,10 @@ B项证据：验收记录（本地证据，未随本文发布）。测试与生�
 
 ### 旧插件动作键池与原生 ABI 的需求映射
 
+EVAL-02／REN-01／VAL-01 的纹理读取对照参考头的 `MMDTextureCacheEntry` 与 `MMDDirect3DData::cache`。原生 `mms.scene` 通过 `CaptureBindGeometry` 和 `DescribeTextureResource` 为具名文件纹理提供第 0 级尺寸、D3D9 格式和缓存修订。免清单插件在同一进程重开 PMM、更换同尺寸文件、通过菜单重载后分别读取材质和纹理通道，并持有原快照复核。独立纹理内容租约、旧缓存指针生命周期以及旧插件写回仍待验收。[SDK 契约](../../sdk/mms/README.md) · [旧宿主对照](../../build/texture-metadata-20261124/before-complete/verification.json) · [原生宿主验收](../../build/texture-metadata-20261124/final/verification.json)
+
+原生 DX12 首帧呈现后也通过了这四项纹理验收。几何宿主夹具另行验证 PMD、PMX 和 X 附件的纹理引用及实际缺文件行为。PMD 和 X 保留路径与零描述，PMX 导入器清除缺失路径并返回空引用。[原生 DX12](../../build/texture-metadata-20261124/native-dx12/verification.json) · [几何宿主夹具](../../build/texture-metadata-20261124/geometry-host/report.json)
+
 EVAL-02／VAL-01 的材质读取对照 `mmd_plugin.h` 中的 `MMDMaterialData::edge_enabled` 和 `material_flag`。旧兼容快照通过夹具分别保留两个字段。原生宿主在 `scene_geometry.cpp` 将 PMD 描边映射为 `MmsMaterialV1.flags` 的 `0x10`，PMX 则返回源标志字节。免清单插件在导入和新进程重开 PMM 时逐材质核对了这两种格式。两条线的读写状态分列在[逐字段覆盖表](mmd-plugin-coverage.json)。[旧快照夹具](../../build/pmd-material-flags-20261124/legacy-geometry.log) · [原生宿主修复前](../../build/pmd-material-flags-20261124/before/verification.json) · [修复后](../../build/pmd-material-flags-20261124/final/verification.json)
 
 MME-01 的 PMD 材质名在两条接口上分别验收。原生插件通过 `mms.scene` 的 `MMS_CHANNEL_MATERIALS` 读取 UTF-8 快照，通过 `MMSGetModelNameW` 读取 UTF-16 名称。旧插件通过内置 Facade 的 `GetMaterialName` 读取，原版 MMEffect 0.37 的列表保留了同名文本中的空槽。来源和模型加载语义见[旧插件记录](legacy.md)。[原生快照与导入历史](../../build/pmd-plugin-names-20261124/native-final/verification.json) · [原版 MME 列表原文](../../build/pmd-plugin-names-20261124/mme-final/verification.json)

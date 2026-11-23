@@ -160,7 +160,10 @@ typedef struct MmsTextureV1 {
 	MmsHeader h;
 	MmsId id;
 	MmsString path;
+	/* Named cached texture, mip level zero. Format is the numeric D3DFORMAT.
+	   Unknown dimensions, format or color space are zero. */
 	uint32_t width, height, format, colorSpace;
+	/* Opaque cache generation. Other entries may invalidate it as well. */
 	uint64_t revision;
 } MmsTextureV1;
 typedef struct MmsSceneApiV1 {

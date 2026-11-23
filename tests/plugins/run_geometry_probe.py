@@ -5,7 +5,6 @@ import os
 from pathlib import Path
 import shutil
 import struct
-import subprocess
 import sys
 
 p = struct.pack
@@ -15,7 +14,8 @@ def text(value):
 
 VSQ_FACES = ("あ", "い", "う", "お")
 
-def pmx(include_face_row=False, include_vsq_faces=False, include_bone_row=False, materials=((15, 6),)):
+def pmx(include_face_row=False, include_vsq_faces=False, include_bone_row=False, materials=((15, 6),),
+        texture_name="color.bmp"):
     # MMS's current file importer accepts PMX 2.0. The QDEF ABI record is
     # exercised separately by the C++ probe, not mislabeled as 2.1 file support.
     data = bytearray(b"PMX " + p("<f", 2.0) + bytes([8, 0, 1, 1, 1, 1, 1, 1, 1]))
@@ -33,7 +33,7 @@ def pmx(include_face_row=False, include_vsq_faces=False, include_bone_row=False,
         else:
             data += p("<4b4f", 0, 1, 2, 3, .1, .2, .3, .4)
         data += p("<f", .5)
-    data += p("<i6Bi", 6, 0, 1, 2, 2, 3, 4, 1) + text("color.bmp")
+    data += p("<i6Bi", 6, 0, 1, 2, 2, 3, 4, 1) + text(texture_name)
     data += p("<i", len(materials))
     for flags, count in materials:
         data += text("材质") + text("material")
@@ -78,7 +78,8 @@ def pmx(include_face_row=False, include_vsq_faces=False, include_bone_row=False,
         .5, 4.5, 0, .05, .1, .15, -1, -2, -3, 1, 2, 3, -.1, -.2, -.3, .1, .2, .3, 2, 3, 4, 5, 6, 7)
     return data
 
-def pmd(include_vsq_faces=False, include_bone_row=False, material_index_counts=(6,), material_edges=None):
+def pmd(include_vsq_faces=False, include_bone_row=False, material_index_counts=(6,), material_edges=None,
+        texture_name="color.bmp"):
     fixed = lambda value, size: value.encode("cp932").ljust(size, b"\0")
     data = bytearray(b"Pmd" + p("<f", 1.) + fixed("ABI PMD", 20) + bytes(256))
     positions = [(-6, 4, 0), (-6, 16, 0), (6, 4, 0), (6, 16, 0)]
@@ -89,7 +90,7 @@ def pmd(include_vsq_faces=False, include_bone_row=False, material_index_counts=(
     if material_edges is None:
         material_edges = [0] * len(material_index_counts)
     for count, edge in zip(material_index_counts, material_edges, strict=True):
-        data += p("<11fBBI", .8, .8, .8, 1, 1, 0, 0, 0, .4, .4, .4, 255, edge, count) + fixed("color.bmp", 20)
+        data += p("<11fBBI", .8, .8, .8, 1, 1, 0, 0, 0, .4, .4, .4, 255, edge, count) + fixed(texture_name, 20)
     data += p("<H", 1 + include_bone_row) + fixed("root", 20) + p("<HHBH3f", 65535, 0, 0, 0, 0, 0, 0)
     if include_bone_row:
         data += fixed("move", 20) + p("<HHBH3f", 0, 0, 1, 0, 0, 3, 0)
@@ -109,7 +110,7 @@ def pmd(include_vsq_faces=False, include_bone_row=False, material_index_counts=(
     data += p("<B", 0) + bytes(1000) + p("<II", 0, 0)
     return data
 
-def accessory():
+def accessory(texture_name="color.bmp"):
     return """xof 0303txt 0032
 Mesh triangle {
 3;
@@ -117,39 +118,43 @@ Mesh triangle {
 1;3;0,1,2;;
 MeshNormals {3;0.0;0.0;-1.0;,0.0;0.0;-1.0;,0.0;0.0;-1.0;;1;3;0,1,2;;}
 MeshTextureCoords {3;0.0;0.0;,1.0;0.0;,0.0;1.0;;}
-MeshMaterialList {1;1;0;;Material {1.0;1.0;1.0;1.0;;8.0;0.2;0.2;0.2;;0.0;0.0;0.0;;TextureFilename {"color.bmp";}}}
+MeshMaterialList {1;1;0;;Material {1.0;1.0;1.0;1.0;;8.0;0.2;0.2;0.2;;0.0;0.0;0.0;;TextureFilename {"%s";}}}
 }
-"""
+""" % texture_name
 
 def main():
     binary, output = [Path(value).resolve() for value in sys.argv[1:]]
     output.mkdir(exist_ok=False)
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     from pmd_selection_fixtures import make_fixture
+    from private_ui_desktop import gui_test_host, private_desktop
     report = {"binary": str(binary), "sha256": hashlib.sha256(binary.read_bytes()).hexdigest(), "cases": []}
-    for kind in ("pmx", "pmd"):
-        folder = output / kind
+    for kind, missing in (("pmx", False), ("pmd", False), ("pmx", True), ("pmd", True)):
+        case = kind + ("-missing" if missing else "")
+        folder = output / case
         make_fixture(folder, 255, [""] * 10)
-        (folder / "fixture.pmd").write_bytes(pmd())
-        (folder / "model.pmx").write_bytes(pmx())
-        (folder / "triangle.x").write_text(accessory(), encoding="ascii")
+        model = folder / ("model.pmx" if kind == "pmx" else "fixture.pmd")
+        model.write_bytes((pmx if kind == "pmx" else pmd)(texture_name="missing-model.bmp" if missing else "color.bmp"))
+        (folder / "triangle.x").write_text(accessory("missing-accessory.bmp" if missing else "accessory.bmp"), encoding="ascii")
+        if not missing:
+            pixels = bytes((20, 50, 80)) * (8 * 4)
+            header = p("<2sIHHI", b"BM", 54 + len(pixels), 0, 0, 54)
+            header += p("<IiiHHIIiiII", 40, 8, 4, 1, 24, 0, len(pixels), 0, 0, 0, 0)
+            (folder / "accessory.bmp").write_bytes(header + pixels)
         (folder / "Data").mkdir()
         (folder / "local").mkdir()
         shutil.copy2(binary, folder / "probe.exe")
-        model = folder / ("model.pmx" if kind == "pmx" else "fixture.pmd")
         env = os.environ.copy()
         env.update(LOCALAPPDATA=str(folder / "local"), MMS_SCENE_TEST_MODEL=str(model),
-                   MMS_SCENE_TEST_ACCESSORY=str(folder / "triangle.x"))
-        startup = subprocess.STARTUPINFO()
-        startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
-        startup.wShowWindow = 0
-        command = [str(folder / "probe.exe"), "--geometry-only"]
-        with (folder / "result.log").open("w", encoding="utf-8") as log:
-            result = subprocess.run(command, cwd=folder, env=env, startupinfo=startup,
-                                    stdout=log, stderr=subprocess.STDOUT, timeout=120)
-        report["cases"].append({"kind": kind, "command": command, "exitCode": result.returncode,
+                   MMS_SCENE_TEST_ACCESSORY=str(folder / "triangle.x"), MMS_GEOMETRY_MISSING_TEXTURES=str(int(missing)))
+        with private_desktop() as desktop:
+            command = [str(folder / "probe.exe"), "--geometry-only", "--test-ui=isolated", "--test-desktop=" + desktop]
+            with gui_test_host(command, folder, desktop, env, folder / "result.log") as child:
+                status = child.wait(120)
+        report["cases"].append({"kind": kind, "missingTextures": missing, "command": command, "exitCode": status,
+                                 "verifiedDesktop": child.actual_desktop,
                                  "modelSha256": hashlib.sha256(model.read_bytes()).hexdigest()})
-        print(kind, (folder / "result.log").read_text(encoding="utf-8", errors="replace"))
+        print(case, (folder / "result.log").read_text(encoding="utf-8", errors="replace"))
     (output / "report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
     sys.exit(any(case["exitCode"] for case in report["cases"]))
 

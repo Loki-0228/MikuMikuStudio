@@ -22,6 +22,8 @@
 
 给 `run_isolated_ui_probe.py` 追加 `--mme <原版 MMEffect.dll>` 可验证加载真实 MME 时的主窗口、插件工作线程对话框、取消回收及错误桌面退出码。运行器从 `--exe` 同目录复制 `MMDFacade.dll`。`tests/plugins/run_pmd_material_names_probe.py` 可在私有桌面导入 PMD，查看原版 MMEffect 效果分配窗口的材质行，并在新进程重开 PMM 后复核。
 
+`tests/plugins/run_geometry_probe.py <sidebar_resize_tests.exe> <新目录>` 为每个模型及附件用例创建私有桌面。夹具在创建窗口和设备前核对桌面名与输入状态，报告记录实际窗口所属的桌面。`tests/plugins/run_texture_metadata_probe.py` 通过普通 MMS 入口验证纹理重载和快照租约，追加 `--native-dx12` 会同时核对原生 DX12 的首帧呈现。
+
 按改动涉及的功能选择测试目标。完整清单、构建选项和运行器用法以 [tests/README.md](../../tests/README.md) 为准。
 
 1. 确认构建档、编译配置与所需测试开关。

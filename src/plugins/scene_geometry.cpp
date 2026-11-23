@@ -4,6 +4,7 @@
 #include "mikumikustudio/mesh_bake_cache.hpp"
 #include "mikumikustudio/d3dx_mesh.hpp"
 #include "mikumikustudio/text_encoding.hpp"
+#include "mikumikustudio/texture_lookup.hpp"
 #include <cmath>
 #include <numeric>
 #include "scene_digest.hpp"
@@ -12,6 +13,7 @@ namespace mikumikustudio::plugins {
 namespace {
 template<class T, size_t N> void Copy(T (&out)[N], const T (&in)[N]) { std::copy(in, in + N, out); }
 struct Geometry {
+    D3DRenderer* textureRenderer = nullptr;
     std::vector<MmsVertexV1> vertices;
     std::vector<MmsTriangleV1> triangles;
     std::vector<MmsWeightV1> weights;
@@ -19,13 +21,17 @@ struct Geometry {
     std::vector<MmsTextureV1> textures;
 };
 MmsId Texture(SceneIdentity& ids, SceneData& data, Geometry& result,
-    const void* token, uint32_t slot, const wchar_t* path) {
+    const void* token, uint32_t slot, const wchar_t* path, bool fileBacked = true) {
     if (!path || !*path) return {};
     MmsTextureV1 value{}; value.h = Header<MmsTextureV1>();
     value.id = ids.Element(token, MMS_CHANNEL_TEXTURES, slot);
     value.path = data.Keep(Utf8(path)); value.revision = 1;
-    // No GPU resource is borrowed here. Zero metadata means unknown, and the
-    // path describes the texture retained by MMS's loader (including fallback).
+    D3DSURFACE_DESC level{};
+    if (fileBacked && DescribeTextureResource(result.textureRenderer, path, level, value.revision)) {
+        value.width = level.Width;
+        value.height = level.Height;
+        value.format = static_cast<uint32_t>(level.Format);
+    }
     result.textures.push_back(value); return value.id;
 }
 MmsMaterialV1 Material(SceneIdentity& ids, const void* token, uint32_t index) {
@@ -201,7 +207,7 @@ MmsResult Accessory(SceneIdentity& ids, SceneData& data, Geometry& result, const
                 const auto type = source.textureTypes ? source.textureTypes[i] : 0;
                 if (type == 1 || type == 2) { value.sphere = Texture(ids, data, result, token, i * 3 + 1, paths); value.sphereMode = type; }
                 else {
-                    value.texture = Texture(ids, data, result, token, i * 3, paths);
+                    value.texture = Texture(ids, data, result, token, i * 3, paths, type != 3);
                     value.sphere = Texture(ids, data, result, token, i * 3 + 1, paths + 512);
                     value.sphereMode = type == 4 ? 1u : type == 5 ? 2u : 0u;
                 }
@@ -213,12 +219,13 @@ MmsResult Accessory(SceneIdentity& ids, SceneData& data, Geometry& result, const
 }
 }
 MmsResult CaptureBindGeometry(SceneIdentity& ids, SceneData& data, SceneData::Channels& record,
-    const void* token, uint32_t kind, uint64_t channels, GeometryDigests& digests) {
+    const void* token, uint32_t kind, uint64_t channels, GeometryDigests& digests, D3DRenderer* renderer) {
     const bool vertices = (channels & (MMS_CHANNEL_MESH | MMS_CHANNEL_BINDING)) != 0;
     const bool weights = (channels & MMS_CHANNEL_BINDING) != 0;
     const bool materials = (channels & (MMS_CHANNEL_MATERIALS | MMS_CHANNEL_TEXTURES)) != 0;
     if (!vertices && !materials) return MMS_OK;
     Geometry result;
+    if (channels & MMS_CHANNEL_TEXTURES) result.textureRenderer = renderer;
     const auto status = kind == MMS_OBJECT_MODEL ? Model(ids, data, result, token, vertices, weights, materials) :
         Accessory(ids, data, result, token, vertices, weights, materials);
     if (status != MMS_OK) return status;
@@ -237,6 +244,17 @@ MmsResult CaptureBindGeometry(SceneIdentity& ids, SceneData& data, SceneData::Ch
             digest.Add(texture.path.data, size_t(texture.path.bytes));
         }
         digests[MMS_CHANNEL_MATERIALS] = digest.Finish();
+    }
+    if (channels & MMS_CHANNEL_TEXTURES) {
+        Digest digest;
+        for (const auto& texture : result.textures) {
+            digest.Add(&texture.id, sizeof(texture.id));
+            digest.Add(&texture.width, sizeof(texture.width));
+            digest.Add(&texture.height, sizeof(texture.height));
+            digest.Add(&texture.format, sizeof(texture.format));
+            digest.Add(&texture.revision, sizeof(texture.revision));
+        }
+        digests[MMS_CHANNEL_TEXTURES] = digest.Finish();
     }
     MmsMeshV1 mesh{}; mesh.h = Header<MmsMeshV1>();
     if (!result.vertices.empty()) {

@@ -20,6 +20,7 @@
 #include "ui_scale_popup_fixture.hpp"
 #include "mikumikustudio/update_coordinator.hpp"
 #include "mikumikustudio/ui_metrics.hpp"
+#include "mikumikustudio/isolated_test_desktop.hpp"
 #include "mikumikustudio/scene_ownership.hpp"
 #include "mikumikustudio/bake_ui_lock.hpp"
 #include "mikumikustudio/physics_scene.hpp"
@@ -1808,6 +1809,15 @@ void CheckShadowFilter(MMDApp* app) {
 #endif
 
 int main(int argc, char** argv) {
+    const bool geometryOnly = argc >= 2 && std::string(argv[1]) == "--geometry-only";
+    if (geometryOnly && argc != 2) {
+        constexpr char prefix[] = "--test-desktop=";
+        Check(argc == 4 && std::string(argv[2]) == "--test-ui=isolated" &&
+              std::strncmp(argv[3], prefix, sizeof(prefix) - 1) == 0, "geometry private desktop arguments");
+        const std::string name = argv[3] + sizeof(prefix) - 1;
+        const std::wstring desktop(name.begin(), name.end());
+        Check(isolated_test_desktop::Start(desktop.c_str(), 0, nullptr).runHere, "geometry host and worker on the requested non-input desktop");
+    }
     const bool schedulerOnly=argc==2 && std::string(argv[1])=="--scheduler-only";
     if(schedulerOnly) SetEnvironmentVariableW(L"MMS_UI_METRICS",L"scheduler-test.metrics.jsonl");
     std::setvbuf(stdout, nullptr, _IONBF, 0);
@@ -2046,7 +2056,7 @@ int main(int argc, char** argv) {
     if(argc==2 && std::string(argv[1])=="--storage-only") {
         storage_host_checks::Run(app);ShutdownCleanup(app);g_Block=nullptr;delete app;return 0;
     }
-    if(argc==2 && std::string(argv[1])=="--geometry-only") {
+    if(geometryOnly) {
         scene_geometry_checks::Run(app);ShutdownCleanup(app);g_Block=nullptr;delete app;return 0;
     }
     if(argc==2 && std::string(argv[1])=="--scene-only") {

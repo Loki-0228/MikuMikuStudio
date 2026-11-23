@@ -39,6 +39,8 @@ struct Probe {
     MmsSceneEditApiV1_3 edit{};
     MmsObjectRef a{}, b{}, output{}, frozenA{}, removed{};
     MmsHandle frozen = 0;
+    MmsSnapshotV1 textureSnapshot{};
+    MmsId diffuseTexture{};
     unsigned opened = 0;
     bool pending = false, second = false;
     MmsResult result = MMS_E_NOT_READY;
@@ -57,6 +59,63 @@ MmsResult ReadMesh(Probe& p, MmsHandle handle, MmsObjectRef object) {
     if (meshes.count != 1 || meshes.stride != sizeof(MmsMeshV1) || !meshes.data) return p.Fail("model mesh missing");
     const auto& mesh = *static_cast<const MmsMeshV1*>(meshes.data);
     return mesh.vertices.count >= 3 && mesh.triangles.count >= 1 ? MMS_OK : p.Fail("model mesh has no indexed triangle");
+}
+
+MmsResult InspectTexture(Probe& p, unsigned action, uint64_t channels) {
+    const bool retained = action == 19;
+    if (channels != MMS_CHANNEL_MATERIALS && channels != MMS_CHANNEL_TEXTURES &&
+        channels != (MMS_CHANNEL_MATERIALS | MMS_CHANNEL_TEXTURES)) return MMS_E_ARGUMENT;
+    if ((retained && !p.textureSnapshot.handle) || (action == 17 && p.textureSnapshot.handle)) return MMS_E_CONFLICT;
+    MmsSnapshotV1 snapshot = p.textureSnapshot;
+    if (!retained) {
+        const MmsSceneQueryV1 query{Header<MmsSceneQueryV1>(), MMS_STAGE_BIND, MMS_SCENE_CURRENT_TIME, channels};
+        if (const auto r = p.scene.acquire(p.scene.context, &query, &snapshot)) return r;
+    }
+    struct Lease {
+        Probe& p;
+        MmsHandle handle;
+        ~Lease() { if (handle) p.scene.release(p.scene.context, handle); }
+    } lease{p, retained ? 0 : snapshot.handle};
+    MmsSpan objects{};
+    if (const auto r = p.scene.objects(p.scene.context, snapshot.handle, &objects)) return r;
+    if (objects.count != 1 || objects.stride != sizeof(MmsObjectV1) || !objects.data) return MMS_E_NOT_READY;
+    const auto& model = *static_cast<const MmsObjectV1*>(objects.data);
+    const auto object = model.object;
+    MmsId id = p.diffuseTexture;
+    if (channels & MMS_CHANNEL_MATERIALS) {
+        MmsSpan materials{};
+        if (const auto r = p.scene.readChannel(p.scene.context, snapshot.handle, object, MMS_CHANNEL_MATERIALS, &materials)) return r;
+        if (materials.count != 1 || materials.stride != sizeof(MmsMaterialV1) || !materials.data)
+            return p.Fail("expected one textured material");
+        id = static_cast<const MmsMaterialV1*>(materials.data)->texture;
+        if (!id.hi && !id.lo) return p.Fail("material has no diffuse texture");
+    }
+    std::string line = "SCENE_TEXTURE\t" + std::to_string(channels) + "\t" + std::to_string(snapshot.sceneRevision)
+        + "\t" + std::to_string(snapshot.structureRevision) + "\t" + std::to_string(model.materialRevision)
+        + "\t" + std::to_string(id.hi) + "\t" + std::to_string(id.lo);
+    if (channels & MMS_CHANNEL_TEXTURES) {
+        MmsSpan textures{};
+        if (const auto r = p.scene.readChannel(p.scene.context, snapshot.handle, object, MMS_CHANNEL_TEXTURES, &textures)) return r;
+        if (textures.stride != sizeof(MmsTextureV1) || !textures.data) return p.Fail("texture channel is unavailable");
+        const auto* rows = static_cast<const MmsTextureV1*>(textures.data);
+        const MmsTextureV1* match = nullptr;
+        for (size_t i = 0; i < textures.count; ++i) if (Same(id, rows[i].id)) {
+            if (match) return p.Fail("duplicate diffuse texture identity");
+            match = &rows[i];
+        }
+        if (!match || !match->path.data) return p.Fail("material references an absent scene texture");
+        line += "\t" + std::to_string(match->width) + "\t" + std::to_string(match->height)
+            + "\t" + std::to_string(match->format) + "\t" + std::to_string(match->colorSpace)
+            + "\t" + std::to_string(match->revision) + "\t";
+        line.append(match->path.data, match->path.bytes);
+    }
+    if (!retained && (channels & MMS_CHANNEL_MATERIALS)) p.diffuseTexture = id;
+    if (action == 17) {
+        p.textureSnapshot = snapshot;
+        lease.handle = 0;
+    }
+    p.host.log(p.host.context, 1, {line.data(), line.size()});
+    return MMS_OK;
 }
 
 MmsResult InspectMaterials(Probe& p, bool reportFlags) {
@@ -294,6 +353,8 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM action, LPARAM dat
         if (action == 9) return Same(p.removed, p.b) ? MMS_OK : MMS_E_NOT_READY;
         if (action == 12) return DropSource(reinterpret_cast<HWND>(data));
         if (action == 13 || action == 16) return InspectMaterials(p, action == 16);
+        if (action >= 17 && action <= 19) return InspectTexture(p, unsigned(action), uint64_t(data));
+        if (action == 20) return p.opened >= static_cast<unsigned>(data) ? MMS_OK : MMS_E_NOT_READY;
         if (action == 14 || action == 15) return CheckMmeRows(p, reinterpret_cast<HWND>(data), action == 14);
         if (action >= 3 && action <= 8) return InspectScene(p, unsigned(action));
         return MMS_E_ARGUMENT;
@@ -338,6 +399,7 @@ void MMS_CALL Event(void* user, const MmsEventV1* event) {
 MmsResult MMS_CALL Stop(void* user) {
     auto& p = *static_cast<Probe*>(user);
     if (p.frozen) p.scene.release(p.scene.context, p.frozen);
+    if (p.textureSnapshot.handle) p.scene.release(p.scene.context, p.textureSnapshot.handle);
     if (p.window) { DestroyWindow(p.window); UnregisterClassW(WindowClass, p.module); }
     return MMS_OK;
 }
