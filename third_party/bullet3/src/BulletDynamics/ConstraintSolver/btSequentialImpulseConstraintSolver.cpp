@@ -1261,10 +1261,10 @@ void btSequentialImpulseConstraintSolver::convertJoint(btSolverConstraint* curre
 			sum += iMJaA.dot(solverConstraint.m_relpos1CrossNormal);
 			sum += iMJlB.dot(solverConstraint.m_contactNormal2);
 			sum += iMJaB.dot(solverConstraint.m_relpos2CrossNormal);
-			btScalar fsum = btFabs(sum);
-			btAssert(fsum > SIMD_EPSILON);
-			btScalar sorRelaxation = 1.f;  //todo: get from globalInfo?
-			solverConstraint.m_jacDiagABInv = fsum > SIMD_EPSILON ? sorRelaxation / sum : 0.f;
+			// MMD models can use very large masses. A small positive inverse
+			// effective mass still produces a valid joint impulse in Bullet 2.75.
+			const btScalar inverse = sum > btScalar(0) ? btScalar(1) / sum : btScalar(0);
+			solverConstraint.m_jacDiagABInv = inverse <= SIMD_INFINITY ? inverse : btScalar(0);
 		}
 
 		{

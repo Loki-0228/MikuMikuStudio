@@ -192,6 +192,10 @@ int Step(void* handle, const Bullet3Step* step, const Bullet3State* input, Bulle
             rigid.setAngularVelocity(Read(state.angularVelocity));
             rigid.applyCentralForce(Read(state.force));
             rigid.applyTorque(Read(state.torque));
+            // MMD integrates gravity and torque before damping. Consume the
+            // forces here so Bullet 3's solver does not add them after damping.
+            rigid.integrateVelocities(step->seconds);
+            rigid.clearForces();
         }
         if (world.dynamics.stepSimulation(step->seconds, 1, step->seconds) != 1)
             return Failure("unexpected number of steps");

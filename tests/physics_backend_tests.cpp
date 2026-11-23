@@ -112,11 +112,33 @@ void CheckKinematicContact(pb::Engine engine, int ticks, float erp) {
     scene.world.removeRigidBody(&driver);
 }
 
-void CheckJointStop(pb::Engine engine, float stopErp) {
+void CheckForceDamping(pb::Engine engine, float damping) {
+    pb::Select(engine);
+    Fixture scene;
+    constexpr float dt = 1.f / 30.f;
+    const float decay = std::pow(1.f - damping, dt);
+    scene.body.setDamping(damping, damping);
+    scene.body.setLinearVelocity(btVector3(1, 0, 0));
+    scene.body.setAngularVelocity(btVector3(0, 0, 2));
+    scene.body.applyCentralForce(btVector3(6, 0, 0));
+    scene.body.applyTorque(btVector3(0, 0, 3));
+    scene.world.stepSimulation(dt, 1, dt);
+    const btVector3 expectedLinear = btVector3(1.f + 6.f * dt, -10.f * dt, 0) * decay;
+    const btVector3 expectedAngular(0, 0, (2.f + 30.f * dt) * decay);
+    Check((scene.body.getLinearVelocity() - expectedLinear).length() < 1e-5f &&
+          (scene.body.getAngularVelocity() - expectedAngular).length() < 1e-5f &&
+          (scene.body.getWorldTransform().getOrigin() - btVector3(0, 10, 0) - expectedLinear * dt).length() < 1e-5f,
+          "damping acts on gravity, applied force and torque in the same tick");
+}
+
+void CheckJointStop(pb::Engine engine, float stopErp, float mass = 1.f) {
     pb::Select(engine);
     Fixture scene;
     scene.world.setGravity(btVector3(0,0,0));
     scene.world.getSolverInfo().m_erp = .2f;
+    scene.body.setMassProps(mass, btVector3(.1f, .1f, .1f) * mass);
+    scene.body.updateInertiaTensor();
+    scene.body.setDamping(.5f, .5f);
     btRigidBody fixed(0, nullptr, &scene.shape);
     fixed.setWorldTransform(btTransform(btQuaternion::getIdentity(), btVector3(-1,10,0)));
     scene.world.addRigidBody(&fixed);
@@ -134,6 +156,10 @@ void CheckJointStop(pb::Engine engine, float stopErp) {
     Check(std::abs(scene.body.getWorldTransform().getOrigin().x() + stopErp) < 1e-4f &&
           std::abs(scene.body.getAngularVelocity().x() + .25f * stopErp / dt) < 1e-3f,
           "linear and angular 6DOF stops use the joint ERP independently of world ERP");
+    scene.world.setGravity(btVector3(0,-10,0));
+    for (int tick = 0; tick < 120; ++tick) scene.world.stepSimulation(dt, 1, dt);
+    Check((scene.body.getWorldTransform().getOrigin() - fixed.getWorldTransform().getOrigin()).length() < .02f,
+          "locked 6DOF joint holds the body under sustained gravity");
     scene.world.removeConstraint(&joint);
     scene.world.removeRigidBody(&fixed);
 }
@@ -623,6 +649,9 @@ int wmain(int argc, wchar_t** argv) {
         CheckKinematicContact(engine, 2, .35f);
         CheckJointStop(engine, .5f);
         CheckJointStop(engine, .35f);
+        CheckJointStop(engine, .5f, 3e20f);
+        CheckForceDamping(engine, 1.f);
+        CheckForceDamping(engine, .75f);
     }
     std::puts("PASS live animation velocities, contact ERP and 6DOF stop ERP on both backends");
     CheckCompatibilityFallback();
