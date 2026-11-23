@@ -3328,7 +3328,8 @@
       "build/mmdfacade-callbacks-zb3f7aln/summary.json",
       "build/legacy-memory-contract/mms-abi1-factory-20261117/summary.json: ABI1 Reset接入，并验证不派发ABI2 PostReset；已有ABI2/3/4路径回归通过。",
       "build/legacy-memory-contract/mms-device-dispatch-20261117/summary.json",
-      "build/legacy-memory-contract/mms-wrapper-dispatch-20261117/summary.json"
+      "build/legacy-memory-contract/mms-wrapper-dispatch-20261117/summary.json",
+      "build/background-fatal-20261124/header-reset-mme/verification.json: ordinary Release with original MMEffect and manifest-free ABI 4 observer; one Reset followed by one PostReset on the main thread for successful view command 290."
     ],
     "notes": "已准入ABI2/3/4与数组逐对象回调、异常、停止、真实D3D9单对象Reset已验证。ABI1工厂和Reset已接入显式配置；完整ABI1其余回调与未知插件自动发现仍未完成。 当前覆盖已准入包经宿主ResetDevice入口的调用；插件自行直接Reset、其他D3D接口和任意未知第三方插件尚未完整适配。 PostReset向每个对象提供原始HRESULT副本；修改不向其他对象或宿主传播，完整原版共享结果语义仍需对照。 真实D3D9重置覆盖ABI2与单对象ABI3/4，数组的失败/停止/顺序使用可控设备探针；未穷尽设备丢失及重建分支。 内置MMHack包装设备已接入该方法的统一类型派发；119项类型桥通过不等于该方法的全部真实运行语义已验证。裸设备、原版MMHack及跨线程路径不在该包装入口覆盖范围内。"
   },
@@ -3345,7 +3346,8 @@
       "build/mmdfacade-callbacks-zb3f7aln/summary.json",
       "build/legacy-memory-contract/mms-abi1-factory-20261117/summary.json: ABI1 Reset接入，并验证不派发ABI2 PostReset；已有ABI2/3/4路径回归通过。",
       "build/legacy-memory-contract/mms-device-dispatch-20261117/summary.json",
-      "build/legacy-memory-contract/mms-wrapper-dispatch-20261117/summary.json"
+      "build/legacy-memory-contract/mms-wrapper-dispatch-20261117/summary.json",
+      "build/background-fatal-20261124/header-reset-mme/verification.json: ordinary Release with original MMEffect and manifest-free ABI 4 observer; one Reset followed by one PostReset on the main thread for successful view command 290."
     ],
     "notes": "已准入ABI2/3/4与数组逐对象回调、异常、停止、真实D3D9单对象Reset已验证。ABI1工厂和Reset已接入显式配置；完整ABI1其余回调与未知插件自动发现仍未完成。 当前覆盖已准入包经宿主ResetDevice入口的调用；插件自行直接Reset、其他D3D接口和任意未知第三方插件尚未完整适配。 PostReset向每个对象提供原始HRESULT副本；修改不向其他对象或宿主传播，完整原版共享结果语义仍需对照。 真实D3D9重置覆盖ABI2与单对象ABI3/4，数组的失败/停止/顺序使用可控设备探针；未穷尽设备丢失及重建分支。 内置MMHack包装设备已接入该方法的统一类型派发；119项类型桥通过不等于该方法的全部真实运行语义已验证。裸设备、原版MMHack及跨线程路径不在该包装入口覆盖范围内。"
   },

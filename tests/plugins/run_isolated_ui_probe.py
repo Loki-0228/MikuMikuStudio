@@ -121,6 +121,10 @@ def run(args):
         raise ValueError('The executable must implement the isolated launcher.')
     shutil.copytree(args.data, root / 'data')
     install(root, args.plugin)
+    if args.legacy_observer:
+        package = root / 'PLUGINS/LEGACY/reset-observer'
+        package.mkdir(parents=True)
+        shutil.copy2(args.legacy_observer, package / 'observer.dll')
     if args.mme:
         shutil.copy2(args.exe.parent / 'MMDFacade.dll', root)
         package = root / 'PLUGINS/LEGACY/mme'
@@ -157,6 +161,9 @@ def exercise(args, root, exe, report):
             env = dict(isolated_env(root), MMS_TEST_ISOLATED_DIALOG='1',
                        MMS_ABI_PROBE_LOG=str(log), MIKUMIKUSTUDIO_TRACE_FILE=str(trace))
             command = [str(exe), '--test-ui=isolated', '--dx9']
+            observer_log = root / (operation + '-observer.log')
+            if args.legacy_observer:
+                env['MMS_EFFECT_FIXTURE_TRACE'] = str(observer_log)
             if operation == 'invalid':
                 command.append('--test-desktop=unrelated-test-desktop')
             with ExitStack() as resources:
@@ -226,6 +233,7 @@ def exercise(args, root, exe, report):
                         if operation == 'close':
                             if args.device_reset:
                                 before = trace.stat().st_size
+                                observer_offset = observer_log.stat().st_size if observer_log.exists() else 0
                                 if not post(hwnd, 0x111, 290, 0):
                                     raise c.WinError(c.get_last_error())
                                 deadline = time.monotonic() + 30
@@ -245,6 +253,12 @@ def exercise(args, root, exe, report):
                                         if all(offset >= 0 for offset in offsets):
                                             assert offsets == sorted(offsets), markers
                                             report['deviceReset'] = dict(result=resets[0], orderedEvents=markers)
+                                            if args.legacy_observer:
+                                                lines = observer_log.read_bytes()[observer_offset:].decode().splitlines()
+                                                callbacks = [line.split('\t') for line in lines if line.startswith(('1100\t', '1101\t'))]
+                                                assert [(row[1], row[3]) for row in callbacks] == [('00000000', 'Reset'), ('00000000', 'PostReset')], callbacks
+                                                assert all(int(row[2]) == tid for row in callbacks), callbacks
+                                                report['legacyObserverReset'] = callbacks
                                             break
                                     if parent.poll() is not None or time.monotonic() >= deadline:
                                         raise RuntimeError('Missing device reset after view command 290')
@@ -282,7 +296,10 @@ if __name__ == '__main__':
     parser.add_argument('--mme', type=Path, help='Also load original MMEffect using MMDFacade.dll beside the host.')
     parser.add_argument('--nested-only', action='store_true', help='Exercise a launcher already on a private desktop.')
     parser.add_argument('--device-reset', action='store_true', help='Send view command 290 and verify a successful device reset before normal close.')
+    parser.add_argument('--legacy-observer', type=Path, help='Verify manifest-free ABI 4 Reset and PostReset with --device-reset.')
     options = parser.parse_args()
+    if options.legacy_observer and not options.device_reset:
+        parser.error('--legacy-observer requires --device-reset')
     if options.device_reset and options.nested_only:
         parser.error('--device-reset requires the normal close case')
     run(options)

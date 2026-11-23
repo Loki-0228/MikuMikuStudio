@@ -238,11 +238,17 @@ struct Peer final : PeerRenderProbe {
 struct Plugin final : RenderProbe<EffectObserver, 210> {
     void Reset(D3DPRESENT_PARAMETERS* parameters) override {
         Event(100, S_OK, parameters);
+#if MMD_TEST_ABI == 4
+        TraceEffect(1100, L"Reset", S_OK);
+#endif
         if (GetEnvironmentVariableW(L"MMDFACADE_TEST_OBSERVER_RESET_THROW", nullptr, 0))
             throw std::runtime_error("observer reset fixture");
     }
     void PostReset(D3DPRESENT_PARAMETERS* parameters, HRESULT& result) override {
         Event(101, result, parameters);
+#if MMD_TEST_ABI == 4
+        TraceEffect(1101, L"PostReset", result);
+#endif
         if (GetEnvironmentVariableW(L"MMDFACADE_TEST_OBSERVER_POST_RESET_THROW", nullptr, 0))
             throw std::runtime_error("observer post reset fixture");
         result = S_OK;
