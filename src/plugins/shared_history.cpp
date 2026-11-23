@@ -17,6 +17,7 @@ struct SharedHistory::Publication final : EditPublication {
     Nodes node;
     std::unique_ptr<PreparedHistoryChange> candidate;
     bool record = true;
+    bool unrecordedEdit = false;
     explicit Publication(SharedHistory& h) : owner(h), revision(h.revision_) {}
     bool IsCurrent() const noexcept override {
         return owner.revision_ == revision && !node.empty() && (!candidate || candidate->IsCurrent());
@@ -191,11 +192,14 @@ MmsResult SharedHistory::Configure(RecordingMode mode,size_t entries,uint64_t by
     return MMS_OK;
 }
 MmsResult SharedHistory::ReserveNode(std::shared_ptr<const EditRecord> record,
-    std::shared_ptr<HistoryChange> native, std::unique_ptr<Publication>& out, bool retain) {
+    std::shared_ptr<HistoryChange> native, std::unique_ptr<Publication>& out, bool retain, BudgetExceeded* budget) {
     if (!entered_) return MMS_E_BUSY;
     if (!record || (!native && record->before.empty())) return MMS_E_ARGUMENT;
     const auto pluginBytes = RecordBytes(*record);
-    if (retain && pluginBytes > maxBytes_) return MMS_E_MEMORY;
+    if (retain && pluginBytes > maxBytes_) {
+        if (budget) *budget = {pluginBytes, maxBytes_};
+        return MMS_E_MEMORY;
+    }
     // Copy the record first: a caller retaining a mutable shared_ptr cannot
     // alter the retained payload after preparation.
     auto copy = std::make_shared<const EditRecord>(*record);
@@ -212,7 +216,10 @@ MmsResult SharedHistory::ReserveNode(std::shared_ptr<const EditRecord> record,
         uint64_t target = change->RetainedBytes();
         uint64_t dynamicTarget = 0;
         if (publication->candidate->TargetRetainedBytes(dynamicTarget)) target = dynamicTarget;
-        if (retain && target > maxBytes_ - pluginBytes) return MMS_E_MEMORY;
+        if (retain && target > maxBytes_ - pluginBytes) {
+            if (budget) *budget = {target > UINT64_MAX - pluginBytes ? UINT64_MAX : target + pluginBytes, maxBytes_};
+            return MMS_E_MEMORY;
+        }
         publication->node.front()->bytes = retain ? pluginBytes + target : 0;
     }
     out = std::move(publication); return MMS_OK;
@@ -234,10 +241,10 @@ void SharedHistory::Publish(Publication& p) noexcept {
     // Publication is already successful here: record the frozen mask before
     // any signal. This performs no Effects query and no allocation.
     lastEffects_ = node.effects;
-    // Preview still changes the scene revision, so old candidates cannot
-    // publish against it. The journal and redo remain untouched.
+    // Both forms of unrecorded publication advance the scene revision. Only
+    // an authored edit invalidates the redo branch.
+    if (p.record || p.unrecordedEdit) DiscardRedo();
     if (!p.record) { ++revision_; NotifyPublication(); return; }
-    DiscardRedo();
     const auto newBytes = p.node.front()->bytes;
     // Evict before adding to avoid unsigned overflow at a caller's large cap.
     while (!undo_.empty() && (undo_.size() >= maxEntries_ || bytes_ > maxBytes_ - newBytes)) {
@@ -323,8 +330,10 @@ void SharedHistory::InvalidatePending() noexcept {
     }
 }
 MmsResult SharedHistory::PrepareNative(std::string label, std::shared_ptr<HistoryChange> change,
-    std::unique_ptr<NativeTransaction>& out, NativeIntent intent) {
-    if (intent != NativeIntent::ExplicitCommit && intent != NativeIntent::Adjustment) return MMS_E_ARGUMENT;
+    std::unique_ptr<NativeTransaction>& out, NativeIntent intent, BudgetExceeded* budget) {
+    if (budget) *budget = {};
+    if (intent != NativeIntent::ExplicitCommit && intent != NativeIntent::Adjustment &&
+        intent != NativeIntent::UnrecordedEdit) return MMS_E_ARGUMENT;
     if (auto r = Ready()) return r;
     if (edits_ && (edits_->InCallback() || edits_->HasPending())) return MMS_E_BUSY;
     if (auto r = Enter()) return r;
@@ -333,8 +342,10 @@ MmsResult SharedHistory::PrepareNative(std::string label, std::shared_ptr<Histor
         if (!change) return MMS_E_ARGUMENT;
         auto record = std::make_shared<EditRecord>(); record->label = std::move(label);
         std::unique_ptr<Publication> publication;
-        if (auto r = ReserveNode(std::move(record), change, publication,
-            intent == NativeIntent::ExplicitCommit || recordingMode_ == RecordingMode::AllOperations)) return r;
+        const bool retain = intent == NativeIntent::ExplicitCommit ||
+            (intent == NativeIntent::Adjustment && recordingMode_ == RecordingMode::AllOperations);
+        if (auto r = ReserveNode(std::move(record), change, publication, retain, budget)) return r;
+        publication->unrecordedEdit = intent == NativeIntent::UnrecordedEdit;
         out.reset(new NativeTransaction(*this, std::move(publication)));
         return MMS_OK;
     });

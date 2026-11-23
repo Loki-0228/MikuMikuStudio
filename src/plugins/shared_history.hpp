@@ -78,7 +78,13 @@ public:
 class SharedHistory final : public EditHost {
 public:
     enum class RecordingMode { AllOperations, ExplicitOnly };
-    enum class NativeIntent { ExplicitCommit, Adjustment };
+    // UnrecordedEdit publishes an authored change and invalidates redo while
+    // keeping earlier undo entries. An unrecorded adjustment is a preview.
+    enum class NativeIntent { ExplicitCommit, Adjustment, UnrecordedEdit };
+    struct BudgetExceeded {
+        uint64_t requiredBytes = 0;
+        uint64_t limitBytes = 0;
+    };
     class NativeTransaction;
     class AppliedTransaction;
     class ResetTransaction;
@@ -111,7 +117,7 @@ private:
     uint64_t nativeEpoch_ = 1;
     MmsResult Ready() const;
     MmsResult ReserveNode(std::shared_ptr<const EditRecord>, std::shared_ptr<HistoryChange>,
-                         std::unique_ptr<Publication>&, bool record = true);
+                         std::unique_ptr<Publication>&, bool record = true, BudgetExceeded* = nullptr);
     void Publish(Publication&) noexcept;
     void NotifyPublication() noexcept;
     void DiscardRedo() noexcept;
@@ -161,7 +167,8 @@ public:
     // Prepare a native operation before changing live state. Cancellation is
     // destruction. Commit rechecks revision and source state, then consumes it.
     MmsResult PrepareNative(std::string label, std::shared_ptr<HistoryChange>,
-                            std::unique_ptr<NativeTransaction>&, NativeIntent = NativeIntent::ExplicitCommit);
+                            std::unique_ptr<NativeTransaction>&, NativeIntent = NativeIntent::ExplicitCommit,
+                            BudgetExceeded* = nullptr);
     MmsResult CommitNative(std::unique_ptr<NativeTransaction>);
     // Synchronous native authors reserve BEFORE changing live state. The token
     // holds the journal gate until destruction; do not pump messages or invoke

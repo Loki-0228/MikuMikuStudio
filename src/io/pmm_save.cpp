@@ -1,4 +1,5 @@
 #include "mikumikustudio/background_save.hpp"
+#include <optional>
 #include "mikumikustudio/ui_message.hpp"
 #include "mikumikustudio/cache_manager.hpp"
 #include "pmm_save_versions.hpp"
@@ -1743,6 +1744,7 @@ std::unique_ptr<Job> job;
 Status currentStatus = Status::Saved;
 ULONGLONG statusUntil = 0;
 std::uint64_t statusGeneration = 0;
+std::optional<std::uint64_t> pendingImportWarning;
 std::atomic<bool> backupOverwriting{false};
 
 void Repaint(MMDApp* app) {
@@ -1789,6 +1791,14 @@ void Finish(MMDApp* app) {
 }
 
 void SetStatus(MMDApp* app, Status value, bool persistent) {
+    if (value == Status::ModelImportUndoBudgetExceeded && app) {
+        if (statusGeneration == app->SceneGeneration() && statusUntil > GetTickCount64() &&
+            currentStatus != Status::ModelImportUndoBudgetExceeded) {
+            pendingImportWarning = statusGeneration;
+            return;
+        }
+        pendingImportWarning.reset();
+    }
     currentStatus = value;
     statusGeneration = app ? app->SceneGeneration() : 0;
     statusUntil = persistent ? ~ULONGLONG(0) : GetTickCount64() + 7000;
@@ -1840,7 +1850,9 @@ const wchar_t* StatusText(MMDApp* app) {
          L"PMM 已备份。工程有改动，EMM 未更新。"},
         {L"PMM はバックアップしました。EMM と古いバックアップの整理は未完了です。",
          L"PMM backed up. EMM not updated. Cleanup incomplete.",
-         L"PMM 已备份，EMM 未更新，旧备份未清完。"}
+         L"PMM 已备份，EMM 未更新，旧备份未清完。"},
+        {L"読込の取り消し不可（履歴容量超過）", L"Import can't be undone (undo budget exceeded)",
+         L"导入无法撤销（超出撤销预算）"}
     };
     return text[static_cast<unsigned>(currentStatus)][app->EnglishUI() <= 2 ? app->EnglishUI() : 1];
 }
@@ -1912,6 +1924,11 @@ bool HandleMessage(MMDApp* app, UINT message, WPARAM wp) {
         (statusGeneration != app->SceneGeneration() || GetTickCount64() >= statusUntil ||
          currentStatus == Status::Busy || currentStatus == Status::WaitingToClose)) {
         statusUntil = 0;
+        if (pendingImportWarning == app->SceneGeneration()) {
+            SetStatus(app, Status::ModelImportUndoBudgetExceeded);
+            return true;
+        }
+        pendingImportWarning.reset();
         KillTimer(app->MainWindow(), kStatusTimer);
         Repaint(app);
     }
@@ -1931,6 +1948,7 @@ void Shutdown(MMDApp* app) {
     saveBlocksEdits.store(false);
     saveInProgress.store(false);
     if (app && app->MainWindow()) KillTimer(app->MainWindow(), kStatusTimer);
+    pendingImportWarning.reset();
     statusUntil = 0;
 }
 bool DeferClose(MMDApp* app) {

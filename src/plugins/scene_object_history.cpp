@@ -490,7 +490,7 @@ std::shared_ptr<HistoryChange> RetainedSceneObject::MakeImport(std::shared_ptr<R
                 if (first && (!owner->initialTextures || !owner->initialTextures->IsCurrent() ||
                     (owner->initialPhysics && !owner->initialPhysics->IsCurrent()))) return false;
                 if (!first && !owner->textures->IsCurrent()) return false;
-                return resources->Covers([&](resource_budget::Collector& out) {
+                return !resources || resources->Covers([&](resource_budget::Collector& out) {
                     owner->textures->MeasureResources(out);
                     if (first && RetainedSceneObject::MeasureNativeResources(objects, out, true) != MMS_OK)
                         throw std::invalid_argument("import resources changed");
@@ -516,6 +516,21 @@ std::shared_ptr<HistoryChange> RetainedSceneObject::MakeImport(std::shared_ptr<R
             }
             bool TargetRetainedBytes(uint64_t& out) const noexcept override { out = bytes; return true; }
         };
+        MmsResult PrepareInitial(SharedHistory&, bool retain, std::unique_ptr<PreparedHistoryChange>& out) override {
+            if (retain) return Prepare(true, out);
+            if (published || object->Present()) return MMS_E_STALE;
+            // Live publication still validates identity, textures and physics.
+            // Only the optional undo record requires a complete resource measurement.
+            return Boundary([&]() -> MmsResult {
+                auto next = std::make_unique<Candidate>();
+                next->owner = shared_from_this();
+                next->first = next->forward = true;
+                next->presence = std::make_unique<Impl::Candidate>(object, true, false);
+                if (!next->IsCurrent()) return MMS_E_STALE;
+                out = std::move(next);
+                return MMS_OK;
+            });
+        }
         MmsResult Prepare(bool forward, std::unique_ptr<PreparedHistoryChange>& out) override {
             return Boundary([&]() -> MmsResult {
                 auto next = std::make_unique<Candidate>(); next->owner = shared_from_this();

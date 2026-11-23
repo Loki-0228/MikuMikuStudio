@@ -705,8 +705,18 @@ static void SharedHistoryEffectsChecks() {
     native.reset();
     CHECK(history.LastPublicationEffects() == kept);
     auto tooLarge = std::make_shared<HistoryEffectsValue>(value, 12, 17);
-    tooLarge->effects = HistoryEffects::All; tooLarge->bytes = UINT64_MAX;
-    CHECK(history.PrepareNative("budget", tooLarge, native) == MMS_E_MEMORY && !native);
+    tooLarge->effects = HistoryEffects::All;
+    tooLarge->bytes = history.MaxBytes();
+    SharedHistory::BudgetExceeded budget;
+    const auto explicitEdit = SharedHistory::NativeIntent::ExplicitCommit;
+    CHECK(history.PrepareNative("budget", tooLarge, native, explicitEdit, &budget) == MMS_E_MEMORY && !native);
+    CHECK(budget.requiredBytes == tooLarge->bytes + sizeof(EditRecord) + 6 && budget.limitBytes == history.MaxBytes());
+    tooLarge->bytes = UINT64_MAX;
+    CHECK(history.PrepareNative("budget", tooLarge, native, explicitEdit, &budget) == MMS_E_MEMORY && !native);
+    CHECK(budget.requiredBytes == UINT64_MAX && budget.limitBytes == history.MaxBytes());
+    tooLarge->throwPrepare = true;
+    CHECK(history.PrepareNative("allocation failure", tooLarge, native, explicitEdit, &budget) == MMS_E_MEMORY && !native);
+    CHECK(!budget.requiredBytes && !budget.limitBytes);
     CHECK(history.LastPublicationEffects() == kept);
     auto staleNative = std::make_shared<HistoryEffectsValue>(value, 12, 18);
     staleNative->effects = HistoryEffects::ProjectData;
@@ -1004,7 +1014,53 @@ static void SharedHistoryEffectsPeekChecks() {
     emptyThread.join();
     CHECK(emptyWorker == HistoryEffects::All);
 }
+static void SharedHistoryUnrecordedEditChecks() {
+    for (auto mode : {SharedHistory::RecordingMode::ExplicitOnly, SharedHistory::RecordingMode::AllOperations}) {
+        StorageStore storage;
+        SharedHistory history(storage);
+        CHECK(history.SetMode(mode) == MMS_OK);
+        int value = 0, imported = 0;
+        std::unique_ptr<SharedHistory::NativeTransaction> transaction;
+        for (int step = 0; step < 2; ++step) {
+            auto change = std::make_shared<HistoryValue>(value, step, step + 1);
+            CHECK(history.PrepareNative("recorded", change, transaction) == MMS_OK);
+            CHECK(history.CommitNative(std::move(transaction)) == MMS_OK);
+        }
+        CHECK(history.History(false) == MMS_OK && value == 1);
+        const auto bytesBefore = history.RetainedBytes();
+        uint64_t revision = 0;
+        CHECK(history.Revision(revision) == MMS_OK);
+        HistoryEffectsSignal signal;
+        signal.Install(history);
+        auto change = std::make_shared<HistoryEffectsValue>(imported, 0, 1);
+        change->bytes = UINT64_MAX;
+        change->effects = HistoryEffects::SceneReadout;
+        const auto prepare = [&] {
+            return history.PrepareNative("unrecorded import", change, transaction, SharedHistory::NativeIntent::UnrecordedEdit);
+        };
+        change->fail = true;
+        CHECK(prepare() == MMS_E_NOT_READY);
+        change->fail = false;
+        CHECK(prepare() == MMS_OK);
+        transaction.reset();
+        CHECK(prepare() == MMS_OK);
+        change->stale = true;
+        CHECK(history.CommitNative(std::move(transaction)) == MMS_E_STALE);
+        CHECK(!imported && !signal.calls && history.RetainedBytes() == bytesBefore);
+        CHECK(history.UndoCount() == 1 && history.RedoCount() == 1);
+        change->stale = false;
+        CHECK(prepare() == MMS_OK && !signal.calls);
+        CHECK(history.CommitNative(std::move(transaction)) == MMS_OK && imported == 1);
+        CHECK(signal.calls == 1 && signal.revision == revision + 1 && signal.seen == HistoryEffects::SceneReadout);
+        CHECK(history.UndoCount() == 1 && history.RedoCount() == 0 && history.RetainedBytes() < bytesBefore);
+        CHECK(history.History(true) == MMS_E_NOT_FOUND);
+        CHECK(history.History(false) == MMS_OK && value == 0 && imported == 1);
+        CHECK(history.History(true) == MMS_OK && value == 1 && imported == 1);
+        CHECK(history.SetPublicationSignal({}) == MMS_OK);
+    }
+}
 static void SharedHistoryChecks() {
+    SharedHistoryUnrecordedEditChecks();
     SharedHistoryEffectsChecks();
     SharedHistoryEffectsPeekChecks();
     SharedHistoryReserveCopyChecks();

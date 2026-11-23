@@ -16,6 +16,7 @@
 #include "../animation/negative_history.hpp"
 #include "mikumikustudio/animation_curve_editor.hpp"
 #include "mikumikustudio/autosave.hpp"
+#include "mikumikustudio/background_save.hpp"
 #include "mikumikustudio/effect_api.hpp"
 #include "mikumikustudio/bake_ui_lock.hpp"
 #include "mikumikustudio/legacy_undo_cursor.hpp"
@@ -658,19 +659,38 @@ bool TryImport(MMDApp* app, const wchar_t* path, bool model, bool showInfo,
             change = RetainedSceneObject::ImportAccessory(*app, slot, prepared, std::move(textures), std::move(texturePublication));
         }
         auto selection = CaptureSelectionToken(*app);
+        bool warnAboutBudget = false;
         {
             Publication allow(scope);
+            const bool editorModel = model && ordinaryResult && !pluginCall;
+            const auto unrecordedImport = editorModel ? change : nullptr;
+            MmsResult admission = MMS_OK;
             if (ordinary) {
                 if (scope.ClosingRequested() || NativeHistory(app) != history) return MMS_E_STALE;
                 auto insertion = std::make_shared<OrdinaryObjectMembership>(
                     *app, *history, slot, pointer, model, selection, false, std::move(change));
-                if (auto r = insertion->CaptureModelCursors()) return r;
+                admission = insertion->CaptureModelCursors();
                 change = std::move(insertion);
             }
+            const auto label = model ? kModelObjectImportHistoryLabel : kAccessoryObjectImportHistoryLabel;
             std::unique_ptr<SharedHistory::NativeTransaction> transaction;
-            if (auto r = history->PrepareNative(model ? kModelObjectImportHistoryLabel : kAccessoryObjectImportHistoryLabel,
-                std::move(change), transaction, SharedHistory::NativeIntent::ExplicitCommit)) return r;
+            SharedHistory::BudgetExceeded budget;
+            if (admission == MMS_OK)
+                admission = history->PrepareNative(label, std::move(change), transaction,
+                    SharedHistory::NativeIntent::ExplicitCommit, editorModel ? &budget : nullptr);
+            const bool withoutUndo = editorModel && (budget.limitBytes || admission == MMS_E_UNSUPPORTED || admission == MMS_E_NOT_READY);
+            if (withoutUndo) {
+                warnAboutBudget = budget.limitBytes != 0;
+                if (scope.ClosingRequested() || (ordinary && NativeHistory(app) != history)) return MMS_E_STALE;
+                admission = history->PrepareNative(label, unrecordedImport, transaction, SharedHistory::NativeIntent::UnrecordedEdit);
+            }
+            if (admission != MMS_OK) return admission;
             if (auto r = history->CommitNative(std::move(transaction))) return r;
+            if (withoutUndo) {
+                scope.modelRestored = true;
+                runtime_log::Write("MODEL_IMPORT without undo: history bytes required=%llu limit=%llu",
+                    budget.requiredBytes, budget.limitBytes);
+            }
         }
         const auto object = SceneObjectIdentity(pointer);
         const auto id = object.id;
@@ -688,6 +708,7 @@ bool TryImport(MMDApp* app, const wchar_t* path, bool model, bool showInfo,
             RefreshPublishedUi(*app, *history, selection);
         }
         if (ordinary && (model || !pluginCall)) updates::RequestViewport(app, model);
+        if (warnAboutBudget) background_save::SetStatus(app, background_save::Status::ModelImportUndoBudgetExceeded);
         return MMS_OK;
     });
     if (result != MMS_OK) runtime_log::Write("PLUGIN_ABI object import refused: %d", result);

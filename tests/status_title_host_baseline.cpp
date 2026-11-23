@@ -22,6 +22,7 @@
 #include <fstream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 
 using namespace mikumikustudio;
 namespace fs = std::filesystem;
@@ -230,6 +231,50 @@ void CheckedCamera(StatusTitleGdiOwner& owner, HDC reference, HWND window, MMDAp
     Require(owner.Release(surface), "release checked surface");
     Require(owner.Counts(occupied,pending,closing) && occupied==0 && pending==0, "checked resources closed");
 }
+
+void CheckImportBudgetWarning(MMDApp* app, HDC reference, RECT client) {
+    using background_save::SetStatus;
+    using background_save::Status;
+    const auto text = [&] { return std::wstring_view(background_save::StatusText(app)); };
+    const auto timer = [&] {
+        Require(background_save::HandleMessage(app, WM_TIMER, background_save::kStatusTimer), "deliver strip timer");
+    };
+    app->EnglishUI() = kUiChinese;
+    SetStatus(app, Status::Saving, true);
+    SetStatus(app, Status::ModelImportUndoBudgetExceeded);
+    timer();
+    Require(text() == L"正在保存…", "pending import warning leaves ongoing save visible");
+    SetStatus(app, Status::Saved);
+    Require(text() == L"保存完成", "completed save is displayed before queued import warning");
+    const auto deadline = GetTickCount64() + 10000;
+    while (text() == L"保存完成" && GetTickCount64() < deadline) {
+        Sleep(50);
+        timer();
+    }
+    for (int language : {kUiChinese, kUiEnglish, kUiJapanese}) {
+        app->EnglishUI() = language;
+        const wchar_t* expected[] = {L"読込の取り消し不可（履歴容量超過）", L"Import can't be undone (undo budget exceeded)",
+            L"导入无法撤销（超出撤销预算）"};
+        Require(text() == expected[language], "queued import warning is localized at display time");
+        const auto layout = FramePanelLayout(app);
+        const RECT band{layout.topBand.left, layout.topBand.top, layout.TitleRight(), layout.topBand.top + 25};
+        status_title_capture::Image image;
+        Require(status_title_capture::Capture(reference, client.right, client.bottom, band,
+            [](HDC dc) { HandlePaletteChanged2(dc); }, image), "paint localized undo warning on the status strip");
+        bool hasBackground = false, hasText = false;
+        for (const auto pixel : image.rgb) {
+            hasBackground |= pixel == 0xfff1f1;
+            hasText |= (pixel >> 16) > 120 && ((pixel >> 8) & 0xff) < 80 && (pixel & 0xff) < 80;
+        }
+        Require(hasBackground && hasText, "warning paints a tinted band with red text");
+    }
+    SetStatus(app, Status::Saving, true);
+    SetStatus(app, Status::ModelImportUndoBudgetExceeded);
+    app->AdvanceSceneGeneration();
+    Require(text().empty(), "new scene immediately hides old save status");
+    timer();
+    Require(text().empty(), "queued undo warning does not enter the new scene");
+}
 }
 int main() {
     MMDApp* app=nullptr; bool hooked=false, appInitialized=false;
@@ -335,6 +380,7 @@ int main() {
             Require(status_title_capture::Equal(first,repeat),"same saving state paints identical title pixels");
             Write(output/(L"saving-"+std::to_wstring(language)+L".rgb"),first);
         }
+        CheckImportBudgetWarning(app, reference, client);
         Require(!IsWindowVisible(window),"host remained hidden");
         Require(checkedOwner->Shutdown(),"checked owner shuts down without retained resources");
         delete checkedOwner; checkedOwner=nullptr;

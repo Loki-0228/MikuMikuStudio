@@ -97,7 +97,7 @@ PMX 和 PMD 普通窗口实测三轨同时双向跨零、纯负视区三条命�
 
 ### 普通模型对象导入
 
-`mms.scene.edit` 1.3 按指定的 UTF-8 路径导入 PMD 或 PMX，先在独立场景准备物理资源，再把模型和纹理一并发布。普通文件对话框及拖放共用提交入口。启用旧 MME 或 MMHack 时仍使用原窗口加载路径。一次成功导入占一条历史记录，撤销恢复原编辑选区，重做分配新的运行时代次。[SDK](../../sdk/mms/edit.md#模型导入) · [私有加载](../../src/model/model_import.cpp) · [共享历史](../../src/plugins/native_object_commands.cpp)
+`mms.scene.edit` 1.3 按指定的 UTF-8 路径导入 PMD 或 PMX，先在独立场景准备物理资源，再把模型和纹理一并发布。普通文件对话框及拖放共用提交入口。启用旧 MME 或 MMHack 时仍使用原窗口加载路径。可撤销的导入占一条历史记录，撤销恢复原编辑选区，重做分配新的运行时代次。通过文件对话框或拖放载入的模型若超出历史预算，或其资源无法计入历史，宿主仍将模型加入场景。这次导入不占撤销记录，此前的撤销记录继续可用，旧重做分支在成功载入后清除。超出预算时，视口上方的保存提示区会短暂显示“导入无法撤销（超出撤销预算）”。[SDK](../../sdk/mms/edit.md#模型导入) · [私有加载](../../src/model/model_import.cpp) · [共享历史](../../src/plugins/native_object_commands.cpp)
 
 原生 DX12 的免清单 DLL 导入带中文路径的 PMX，再导入 PMD 到同一槽位。DX9 通过窗口和拖放重复验证。三组均核对实际来源路径、菜单状态、冻结网格、刚体和关节、导入与删除的撤销顺序、源文件失效后的重做及 PMM 重开。完整历史链使用隔离测试的 256 MiB 预算，默认 64 MiB 会裁剪较早记录。[原生 DX12 插件](../../build/scene-model-import-final-20261121/plugin-dx12/model-import-9bjujdc1/verification.json) · [DX9 窗口](../../build/scene-model-import-final-20261121/window-dx9/model-import-6drll5ug/verification.json) · [DX9 拖放](../../build/scene-model-import-final-20261121/drop-dx9/model-import-s2i2dg42/verification.json)
 

@@ -1,4 +1,5 @@
 #include "mikumikustudio/model_import.hpp"
+#include "mikumikustudio/owned_text.hpp"
 #include "../src/plugins/scene_identity.hpp"
 #include <io.h>
 namespace {
@@ -82,6 +83,61 @@ void PrivateModelFailureChecks() {
     Check(physics.world.getNumCollisionObjects() == beforeCount, "partial model count before table allocation is safely disposable");
     DeleteFileW(path.c_str()); f.app->Physics() = nullptr;
 }
+void PrivateModelUnrecordedImportChecks() {
+    using namespace plugins;
+    AccessoryImportFixture f;
+    PhysicsFixture physics;
+    PhysicsScene live{};
+    live.world = &physics.world; live.dispatcher = &physics.dispatcher; live.broadphase = &physics.broadphase;
+    f.app->Physics() = &live;
+    const auto path = f.directory + L"one-bone.pmx";
+    std::string data("PMX ");
+    const auto put = [&](auto value) { data.append(reinterpret_cast<const char*>(&value), sizeof value); };
+    const auto text = [&](std::string_view value) { put(static_cast<uint32_t>(value.size())); data.append(value); };
+    put(2.f);
+    const uint8_t header[] = {8, 1, 0, 1, 1, 1, 1, 1, 1};
+    data.append(reinterpret_cast<const char*>(header), sizeof header);
+    text("fixture"); text("fixture"); text(""); text("");
+    for (int i = 0; i < 4; ++i) put(0u); // vertices, indices, textures, materials
+    put(1u); text("root"); text("root");
+    for (int i = 0; i < 3; ++i) put(0.f);
+    put(int8_t{-1}); put(0u); put(uint16_t{0});
+    for (int i = 0; i < 3; ++i) put(0.f);
+    for (int i = 0; i < 4; ++i) put(0u); // morphs, display frames, rigid bodies, joints
+    AccessoryImportFixture::Write(path, data);
+    auto scene = std::make_shared<history_physics::ImportScene>(live);
+    import_texture_cache::Preparation textures(*f.renderer, AccessoryImportMissingTexture);
+    model_import::Prepared prepared;
+    Check(model_import::Prepare(*f.app, path.c_str(), false, scene->Scene(), textures, prepared) == model_import::Result::Ready,
+          "parse one-bone model into a private scene");
+    auto* pointer = prepared.Object();
+    auto* name = mdl::Mdl(pointer)->boneTable[0].jpText;
+    // An untracked native text buffer can still be read by the model. Its
+    // exact allocation capacity is unavailable to the undo resource ledger.
+    owned_text::Forget(name);
+    std::shared_ptr<import_texture_cache::Retained> retained;
+    std::unique_ptr<import_texture_cache::Publication> publication;
+    Check(textures.Finish(retained, publication) == MMS_OK, "finish private model textures");
+    auto change = RetainedSceneObject::ImportModel(*f.app, 7, prepared, scene, scene->Prepare(), retained, std::move(publication));
+    StorageStore storage;
+    SharedHistory history(storage);
+    std::unique_ptr<SharedHistory::NativeTransaction> transaction;
+    Check(history.PrepareNative("model", change, transaction) == MMS_E_NOT_READY && !transaction && !f.app->ModelSlot(7),
+          "incomplete text measurement rejects only the recorded reservation");
+    Check(DeleteFileW(path.c_str()), "remove source before retrying the same prepared model");
+    Check(history.PrepareNative("model", change, transaction, SharedHistory::NativeIntent::UnrecordedEdit) == MMS_OK,
+          "reserve the same live resources without measuring undo capacity");
+    Check(history.CommitNative(std::move(transaction)) == MMS_OK && f.app->ModelSlot(7) == pointer,
+          "publish the original parsed model without reopening its source");
+    change.reset();
+    Check(!history.UndoCount() && !history.RedoCount() && SceneObjectPresent(pointer, SceneObjectIdentity(pointer).id) &&
+          mdl::Mdl(pointer)->scenePtr == &live && mdl::Mdl(pointer)->boneCount == 1 && !std::wcscmp(name, L"root"),
+          "the scene keeps ownership of the imported skeleton and its live physics scene");
+    f.app->ModelSlot(7) = nullptr;
+    ModelDispose(pointer);
+    std::free(pointer);
+    f.app->Physics() = nullptr;
+}
 void PrivateImportIdentityChecks() {
     plugins::SceneIdentity ids; int cancelled = 0, committed = 0;
     const auto cancelledId = ids.CreateAbsent(&cancelled).object.id;
@@ -96,5 +152,5 @@ void PrivateImportIdentityChecks() {
     ids.Forget(&committed);
     Check(ids.Known(committedId), "formerly published identity remains known after disposal for stale ID detection");
 }
-void PrivateImportHistoryChecks() { PrivateImportIdentityChecks(); PrivateAccessoryJournalChecks(); PrivateModelFailureChecks(); }
+void PrivateImportHistoryChecks() { PrivateImportIdentityChecks(); PrivateAccessoryJournalChecks(); PrivateModelFailureChecks(); PrivateModelUnrecordedImportChecks(); }
 }
