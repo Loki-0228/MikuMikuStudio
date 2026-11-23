@@ -142,7 +142,7 @@ def run_phase(root, exe, env, case, phase, profile, isolated=False):
         if isolated:
             from private_ui_desktop import private_desktop, gui_test_host
             with private_desktop() as desktop, gui_test_host(
-                command, root, desktop, env, log, allow_windowless_exit=True
+                command + ["--test-desktop=" + desktop], root, desktop, env, log, allow_windowless_exit=True
             ) as child:
                 status["desktop"] = desktop
                 status["exitCode"] = child.wait(90)

@@ -4,6 +4,7 @@
 #include <set>
 // MAINTENANCE: integration-manual; purpose and cleanup conditions in tests/README.md.
 #include "mikumikustudio/mmd_app.hpp"
+#include "mikumikustudio/isolated_test_desktop.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
 #include "mikumikustudio/ui_language.hpp"
 #include "mikumikustudio/model.hpp"
@@ -1863,7 +1864,11 @@ int wmain(int argc, wchar_t** argv) {
     const bool savePair = argc > 3 && std::wcscmp(argv[3], L"--mme-save-pair") == 0;
     if (savePair) {
 #if defined(REQUIRE_MME) && defined(_WIN64)
-        if (argc != 6) return 2;
+        if (argc == 7) {
+            constexpr auto& prefix = isolated_test_desktop::childOption;
+            if (std::wcsncmp(argv[6], prefix, _countof(prefix) - 1) != 0 ||
+                !isolated_test_desktop::Start(argv[6] + _countof(prefix) - 1, 0, nullptr).runHere) return 2;
+        } else if (argc != 6) return 2;
         SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
 #else
         return 2;
