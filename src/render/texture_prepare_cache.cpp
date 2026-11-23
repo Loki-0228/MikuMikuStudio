@@ -119,10 +119,20 @@ struct Prepared {
     Digest key{};
     bool ready = false, queued = false;
 };
+struct DeviceKey {
+    IDirect3DDevice9* device = nullptr;
+    D3DCAPS9 caps{};
+    D3DDEVICE_CREATION_PARAMETERS creation{};
+    D3DADAPTER_IDENTIFIER9 adapter{};
+};
 struct BatchState {
     d3dx::FnCreateTexFromFileExW original = nullptr;
     d3dx::FnCreateTexInMemEx fromMemory = nullptr;
     IDirect3DDevice9* device = nullptr; // accessed only on the constructing thread
+    Digest decoder{};
+    // MME may pass the native device to D3DX after the batch was started
+    // with its wrapper. Keep the two identities separate within this load.
+    std::array<DeviceKey, 2> deviceKeys;
     std::vector<std::unique_ptr<Prepared>> items;
     std::mutex mutex;
     std::condition_variable condition;
@@ -241,20 +251,31 @@ bool DecoderIdentity(d3dx::FnCreateTexFromFileExW original, Digest& identity) {
     return true;
 }
 bool BuildKey(IDirect3DDevice9* device, const Source& source, const Digest& decoder,
-              DWORD usage, Digest& key) {
-    D3DCAPS9 caps{};
-    D3DDEVICE_CREATION_PARAMETERS creation{};
-    D3DADAPTER_IDENTIFIER9 adapter{};
-    ComPtr<IDirect3D9> d3d;
-    if (FAILED(device->GetDeviceCaps(&caps)) || FAILED(device->GetCreationParameters(&creation)) ||
-        FAILED(device->GetDirect3D(&d3d)) ||
-        FAILED(d3d->GetAdapterIdentifier(creation.AdapterOrdinal, 0, &adapter))) return false;
+              DWORD usage, Digest& key, BatchState* batch = nullptr) {
+    DeviceKey local;
+    auto* identity = &local;
+    if (batch) {
+        for (auto& entry : batch->deviceKeys) {
+            if (entry.device == device) { identity = &entry; break; }
+            if (!entry.device && identity == &local) identity = &entry;
+        }
+    }
+    if (!identity->device) {
+        *identity = {};
+        ComPtr<IDirect3D9> d3d;
+        if (FAILED(device->GetDeviceCaps(&identity->caps)) ||
+            FAILED(device->GetCreationParameters(&identity->creation)) ||
+            FAILED(device->GetDirect3D(&d3d)) ||
+            FAILED(d3d->GetAdapterIdentifier(identity->creation.AdapterOrdinal, 0, &identity->adapter))) return false;
+        identity->device = device;
+    }
     Hash hash;
     hash.Add(kVersion); hash.Add(decoder); hash.Add(source.digest);
     const auto pathBytes = static_cast<DWORD>(source.path.size() * sizeof(wchar_t));
     hash.Add(pathBytes); hash.Add(source.path.data(), pathBytes);
-    hash.Add(usage); hash.Add(caps); hash.Add(creation.DeviceType); hash.Add(creation.BehaviorFlags);
-    hash.Add(adapter.DriverVersion); hash.Add(adapter.DeviceIdentifier);
+    hash.Add(usage); hash.Add(identity->caps);
+    hash.Add(identity->creation.DeviceType); hash.Add(identity->creation.BehaviorFlags);
+    hash.Add(identity->adapter.DriverVersion); hash.Add(identity->adapter.DeviceIdentifier);
     return hash.Finish(key);
 }
 
@@ -478,8 +499,11 @@ HRESULT Native(d3dx::FnCreateTexFromFileExW original, IDirect3DDevice9* device,
         Digest decoder{}, key{};
         Source localSource;
         Source& source=prepared ? prepared->source : localSource;
-        if ((!prepared && !source.Open(file)) || !DecoderIdentity(original, decoder) ||
-            !BuildKey(device, source, decoder, usage, key)) return fallback();
+        auto* batch = currentBatch && currentBatch->original == original ? currentBatch : nullptr;
+        if (!prepared && !source.Open(file)) return fallback();
+        if (batch) decoder = batch->decoder;
+        else if (!DecoderIdentity(original, decoder)) return fallback();
+        if (!BuildKey(device, source, decoder, usage, key, batch)) return fallback();
         const auto root = Root(), entry = Entry(root, source, key);
         Bytes payload;
         cache_manager::TextureUseReceipt use;
@@ -611,8 +635,7 @@ Batch::Batch(d3dx::FnCreateTexFromFileExW outer, IDirect3DDevice9* device,
         using GetInfo=HRESULT(WINAPI*)(LPCVOID,UINT,void*);
         const auto getInfo=reinterpret_cast<GetInfo>(GetProcAddress(module,"D3DXGetImageInfoFromFileInMemory"));
         state->fromMemory=reinterpret_cast<d3dx::FnCreateTexInMemEx>(GetProcAddress(module,"D3DXCreateTextureFromFileInMemoryEx"));
-        Digest decoder{};
-        if (!getInfo || !state->fromMemory || !DecoderIdentity(state->original,decoder)) return;
+        if (!getInfo || !state->fromMemory || !DecoderIdentity(state->original,state->decoder)) return;
         constexpr std::uint64_t budget=128ull*1024*1024;
         for (const auto& path:paths) {
             if (state->items.size()>=64 || state->reservedBytes>=budget) break;
@@ -625,7 +648,7 @@ Batch::Batch(d3dx::FnCreateTexFromFileExW outer, IDirect3DDevice9* device,
             auto item=std::make_unique<Prepared>();
             if (!item->source.Open(path.c_str(),&item->encoded,budget-state->reservedBytes)) continue;
             const bool diskAllowed=!Disabled();
-            if (!BuildKey(device,item->source,decoder,D3DUSAGE_AUTOGENMIPMAP,item->key)) continue;
+            if (!BuildKey(device,item->source,state->decoder,D3DUSAGE_AUTOGENMIPMAP,item->key,state.get())) continue;
             const auto available=budget-state->reservedBytes;
             // Warm persistent entries already contain exact resized pixels;
             // queueing a fresh decoder here would repeat work needlessly.

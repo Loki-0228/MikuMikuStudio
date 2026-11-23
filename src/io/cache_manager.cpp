@@ -1261,11 +1261,18 @@ bool TextureUseReceipt::Impl::StillCurrent(const fs::path& path) const {
 TextureUseReceipt TouchTextureRead(const fs::path& path, std::intptr_t readHandle) noexcept {
     TextureUseReceipt receipt;
     try {
+        // A read-side lease is only needed while assembling a project. For
+        // normal imports FinishTextureUse registers the successfully restored
+        // texture once, without entering the cache guard during prefetch.
+        {
+            std::lock_guard<std::recursive_mutex> lock(stateMutex);
+            if (scene.phase != ScenePhase::Loading) return receipt;
+        }
         if (cache_storage_policy::MemoryOnly() || !Managed(path)) return receipt;
         Guard g;
         SceneUse use;
-        if (!g || !g.s->Use(path, false, true, true, &use) ||
-            scene.phase != ScenePhase::Loading || !use || use->lease.expired()) return receipt;
+        if (!g || scene.phase != ScenePhase::Loading ||
+            !g.s->Use(path, false, true, true, &use) || !use || use->lease.expired()) return receipt;
         TextureVersion version;
         if (!ReadTextureVersion(reinterpret_cast<HANDLE>(readHandle), use->file, version)) return receipt;
         receipt.proof_ = std::make_shared<const TextureUseReceipt::Impl>(
