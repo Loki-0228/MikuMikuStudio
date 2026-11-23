@@ -5,6 +5,15 @@
 
 #define MMS_LEGACY_EDITOR_VIEWPORT_PRESENT_V1_EXPORT "MMSLegacyEditorViewportPresentV1"
 #define MMS_LEGACY_VIEWPORT_COMPOSITION_V1_EXPORT "MMSLegacyViewportCompositionV1"
+#define MMS_LEGACY_SCENE_CLEAR_COLOR_V1_EXPORT "MMSLegacySceneClearColorV1"
+
+/* Optional host export. During the host's BeginScene for this device, return
+   TRUE and the ARGB color used to clear that scene. FALSE leaves color alone. */
+typedef BOOL (__cdecl *MmsLegacySceneClearColorFnV1)(IDirect3DDevice9* device, D3DCOLOR* color)
+#ifdef __cplusplus
+    noexcept
+#endif
+    ;
 
 /* Optional host export resolved from GetModuleHandleW(NULL). Call from the
    device's Present implementation with the original device, window, and

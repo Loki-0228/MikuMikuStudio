@@ -1,5 +1,75 @@
 #include <mms/surface.h>
+#include <mms/mesh_export.h>
+static_assert(sizeof(MmsMeshExportCapsV1) == 24 && sizeof(MmsMeshExportResultV1) == 16);
+static_assert(sizeof(MmsAlembicExportV1) == 80 && offsetof(MmsAlembicExportV1, maxWorkspaceBytes) == 72);
+static_assert(sizeof(MmsMeshExportApiV1) == 32 && offsetof(MmsMeshExportApiV1, writeAlembic) == 24);
+static_assert(sizeof(MmsMeshExportApiV1_1) == 64 && offsetof(MmsMeshExportApiV1_1, submitAlembic) == sizeof(MmsMeshExportApiV1));
+static_assert(offsetof(MmsMeshExportApiV1_1, releaseJob) == 56 && sizeof(MmsMeshExportJobInfoV1) == 32);
+static_assert(sizeof(MmsMeshExportApiV1_2) == 72 && offsetof(MmsMeshExportApiV1_2, submitPhysicsAlembic) == sizeof(MmsMeshExportApiV1_1));
+static_assert(sizeof(MmsSimulatedAlembicExportV1) == 104 && offsetof(MmsSimulatedAlembicExportV1, exportRequest) == 24);
+static_assert(sizeof(MmsMeshExportApiV1_3) == 88 && offsetof(MmsMeshExportApiV1_3, submitProjectCache) == sizeof(MmsMeshExportApiV1_2));
+static_assert(sizeof(MmsProjectMeshCacheRequestV1) == 80 && offsetof(MmsProjectMeshCacheRequestV1, maxWorkspaceBytes) == 72);
+static_assert(sizeof(MmsMeshExportApiV1_4) == 96 && offsetof(MmsMeshExportApiV1_4, submitAccessoryProjectCache) == sizeof(MmsMeshExportApiV1_3));
+static_assert(sizeof(MmsMeshExportApiV1_5) == 104 && offsetof(MmsMeshExportApiV1_5, preparePlaybackProjectCache) == sizeof(MmsMeshExportApiV1_4));
+static_assert(sizeof(MmsPlaybackProjectMeshCacheRequestV1) == 64 && offsetof(MmsPlaybackProjectMeshCacheRequestV1, maxWorkspaceBytes) == 56);
+static_assert(sizeof(MmsAccessoryProjectMeshCacheRequestV1) == 64 && offsetof(MmsAccessoryProjectMeshCacheRequestV1, maxWorkspaceBytes) == 56);
+#include <mms/physics_simulation.h>
+#include <mms/dx12_viewport.h>
+#include <mms/dx12_postprocess.h>
+#include <mms/dx12_material.h>
+#include <mms/dx9_material.h>
 #include <type_traits>
+static_assert(sizeof(MmsDx9MaterialApiV1_5) == 32 &&
+    offsetof(MmsDx9MaterialApiV1_5, setBackgroundRecorder) == sizeof(MmsDx9MaterialApiV1));
+static_assert(sizeof(MmsDx9BackgroundDrawV1) == 64 && offsetof(MmsDx9BackgroundDrawV1, indexed) == 56);
+static_assert(sizeof(MmsDx9MaterialApiV1_6) == 40 &&
+    offsetof(MmsDx9MaterialApiV1_6, setClearRecorder) == sizeof(MmsDx9MaterialApiV1_5));
+static_assert(sizeof(MmsDx9ClearV1) == 48 && offsetof(MmsDx9ClearV1, rectangles) == 16 &&
+    offsetof(MmsDx9ClearV1, mainTarget) == 44);
+static_assert(std::is_same_v<MmsDx9ClearRecordV1, MmsResult (MMS_CALL *)(void*, const MmsDx9ClearV1*)>);
+static_assert(sizeof(MmsDx9SceneApiV1_5) == 64 &&
+    offsetof(MmsDx9SceneApiV1_5, setMaterialNames) == sizeof(MmsDx9SceneApiV1_4));
+static_assert(sizeof(MmsDx9SceneFrameV1_6) == 248 &&
+    offsetof(MmsDx9SceneFrameV1_6, readMaterialName) == sizeof(MmsDx9SceneFrameV1_5));
+static_assert(std::is_same_v<decltype(MmsDx9MaterialApiV1_5::setBackgroundRecorder),
+    MmsResult (MMS_CALL *)(void*, MmsDx9BackgroundRecordV1, void*)>);
+static_assert(sizeof(MmsDx12MaterialApiV1_12) == 128 &&
+    offsetof(MmsDx12MaterialApiV1_12, setMmeModulationSelector) == sizeof(MmsDx12MaterialApiV1_11));
+static_assert(offsetof(MmsDx12ViewportApiV1_32, requestMainStencil) == sizeof(MmsDx12ViewportApiV1_26));
+static_assert(sizeof(MmsPhysicsSimulationCapsV1) == 40 && sizeof(MmsPhysicsSimulationConfigV1) == 40);
+static_assert(sizeof(MmsPhysicsSimulationDriveV1) == 104 && offsetof(MmsPhysicsSimulationDriveV1, world) == 40);
+static_assert(sizeof(MmsPhysicsSimulationImpulseV1) == 40 && offsetof(MmsPhysicsSimulationImpulseV1, weight) == 12);
+static_assert(sizeof(MmsPhysicsSimulationTickV1) == 32 && sizeof(MmsPhysicsSimulationStateV1) == 24);
+static_assert(sizeof(MmsPhysicsSimulationApiV1) == 88 && offsetof(MmsPhysicsSimulationApiV1, destroy) == 80);
+static_assert(sizeof(MmsPhysicsSimulationProjectV1) == 32 && sizeof(MmsPhysicsSimulationBindingV1) == 48);
+static_assert(offsetof(MmsPhysicsSimulationBindingV1, bodyId) == 32 && offsetof(MmsPhysicsSimulationBindingV1, rigidIndex) == 40);
+static_assert(sizeof(MmsPhysicsSimulationApiV1_1) == 120 &&
+    offsetof(MmsPhysicsSimulationApiV1_1, createFromProject) == sizeof(MmsPhysicsSimulationApiV1) &&
+    offsetof(MmsPhysicsSimulationApiV1_1, tickFromFrame) == 112);
+static_assert(sizeof(MmsPhysicsSimulationApiV1_2) == 128 &&
+    offsetof(MmsPhysicsSimulationApiV1_2, tickFromPoseFrame) == sizeof(MmsPhysicsSimulationApiV1_1));
+static_assert(sizeof(MmsPhysicsSimulationApiV1_3) == 136 &&
+    offsetof(MmsPhysicsSimulationApiV1_3, readBoneSeed) == sizeof(MmsPhysicsSimulationApiV1_2));
+static_assert(sizeof(MmsPhysicsSimulationBoneSeedV1) == 104 && offsetof(MmsPhysicsSimulationBoneSeedV1, world) == 40);
+static_assert(sizeof(MmsPhysicsSimulationApiV1_4) == 144 &&
+    offsetof(MmsPhysicsSimulationApiV1_4, evaluatePoseFrame) == sizeof(MmsPhysicsSimulationApiV1_3));
+static_assert(sizeof(MmsPhysicsSimulationApiV1_5) == 152 &&
+    offsetof(MmsPhysicsSimulationApiV1_5, readBakedBoneKey) == sizeof(MmsPhysicsSimulationApiV1_4));
+static_assert(sizeof(MmsPhysicsSimulationApiV1_6) == 208 &&
+    offsetof(MmsPhysicsSimulationApiV1_6, getBakeCapabilities) == sizeof(MmsPhysicsSimulationApiV1_5) &&
+    offsetof(MmsPhysicsSimulationApiV1_6, releaseBake) == 200);
+static_assert(sizeof(MmsPhysicsBakeRequestV1) == 56 && sizeof(MmsPhysicsBakeTrackV1) == 56 &&
+    sizeof(MmsPhysicsBakeJobInfoV1) == 48 && sizeof(MmsPhysicsBakeCapsV1) == 24);
+static_assert(std::is_standard_layout_v<MmsPhysicsSimulationApiV1> && std::is_trivially_copyable_v<MmsPhysicsSimulationApiV1>);
+static_assert(sizeof(MmsDx12PostprocessFrameV1) == 88 && offsetof(MmsDx12PostprocessFrameV1, commands) == 48);
+static_assert(sizeof(MmsDx12PostprocessApiV1) == 24 && offsetof(MmsDx12PostprocessApiV1, setPass) == 16);
+static_assert(sizeof(MmsDx12PostprocessFrameV1_1) == 120 && offsetof(MmsDx12PostprocessFrameV1_1, exportMode) == sizeof(MmsDx12PostprocessFrameV1));
+static_assert(sizeof(MmsDx12PostprocessApiV1_1) == 40 && offsetof(MmsDx12PostprocessApiV1_1, setPassModes) == sizeof(MmsDx12PostprocessApiV1));
+static_assert(sizeof(MmsDx12PostprocessModesV1) == 16);
+static_assert(std::is_standard_layout_v<MmsDx12PostprocessFrameV1> && std::is_trivially_copyable_v<MmsDx12PostprocessFrameV1>);
+static_assert(offsetof(MmsDx12ViewportApiV1_26, readDrawMaterialCounts) == sizeof(MmsDx12ViewportApiV1_25));
+static_assert(offsetof(MmsDx12ObjectValueV1_3, colors) == 0);
+static_assert(offsetof(MmsDx12ObjectValueV1_3, mmeFlags) == sizeof(MmsDx12ObjectValueV1_2));
 #include <mms/refresh.h>
 #include <mms/refresh_binding.h>
 #include <mms/refresh_state.h>
@@ -59,6 +129,17 @@ MMS_CHECK_SESSION_PREFIX(release);
 #include <mms/scene.h>
 #include <mms/storage.h>
 static_assert(sizeof(MmsSceneQueryV1) == 80 && sizeof(MmsSnapshotV1) == 40 && sizeof(MmsSceneApiV1) == 48, "scene layout");
+static_assert(sizeof(MmsSceneEditApiV1) == 24 && offsetof(MmsSceneEditApiV1, removeAccessory) == 16, "scene edit layout");
+static_assert(sizeof(MmsSceneEditApiV1_1) == 32 && offsetof(MmsSceneEditApiV1_1, importAccessory) == sizeof(MmsSceneEditApiV1), "scene edit import layout");
+static_assert(sizeof(MmsSceneEditApiV1_2) == 40 && offsetof(MmsSceneEditApiV1_2, removeModel) == sizeof(MmsSceneEditApiV1_1), "scene edit model removal layout");
+static_assert(sizeof(MmsSceneEditApiV1_3) == 48 && offsetof(MmsSceneEditApiV1_3, importModel) == sizeof(MmsSceneEditApiV1_2), "scene edit model import layout");
+static_assert(sizeof(MmsEditApiV1_3) == 96 && offsetof(MmsEditApiV1_3, stageBoneMotionBatch) == sizeof(MmsEditApiV1_2));
+static_assert(offsetof(MmsEvaluationApiV1_33, replaceBoneMotionBatch) == sizeof(MmsEvaluationApiV1_32));
+static_assert(offsetof(MmsEvaluationApiV1_34, replaceSignedBoneMotionBatch) == sizeof(MmsEvaluationApiV1_33));
+static_assert(offsetof(MmsEvaluationApiV1_35, createAccessoryMeshSource) == sizeof(MmsEvaluationApiV1_34));
+static_assert(sizeof(MmsAccessoryMeshSampleQueryV1) == 48 && sizeof(MmsAccessoryMeshFrameInfoV1) == 232 &&
+    offsetof(MmsAccessoryMeshFrameInfoV1, placement) == 64);
+static_assert(sizeof(MmsEditApiV1_4) == 104 && offsetof(MmsEditApiV1_4, stageSignedBoneMotionBatch) == sizeof(MmsEditApiV1_3));
 static_assert(offsetof(MmsObjectV1, world) == 72 && sizeof(MmsObjectV1) == 168, "scene object layout");
 static_assert(offsetof(MmsBoneV1, local) == 72 && sizeof(MmsBoneV1) == 336, "scene bone layout");
 static_assert(sizeof(MmsVertexV1) == 128 && offsetof(MmsVertexV1, sourceVertex) == 104, "vertex layout");
@@ -493,6 +574,256 @@ static_assert(sizeof(MmsEvaluationToonTableV1)==1520, "toon table layout");
 static_assert(offsetof(MmsEvaluationApiV1_7,getReferenceCapabilities)==sizeof(MmsEvaluationApiV1_6), "evaluation 1.6 prefix");
 static_assert(sizeof(MmsEvaluationApiV1_7)==sizeof(MmsEvaluationApiV1_6)+4*sizeof(void*), "evaluation 1.7 append");
 static_assert(std::is_standard_layout<MmsEvaluationApiV1_7>::value && std::is_trivially_copyable<MmsEvaluationApiV1_7>::value, "evaluation 1.7 POD");
+static_assert(sizeof(MmsCameraMotionInfoV1) == 56 && offsetof(MmsCameraMotionInfoV1, playheadFrame) == 40,
+    "camera motion source layout");
+static_assert(sizeof(MmsCameraMotionKeyV1) == 152 && offsetof(MmsCameraMotionKeyV1, parentModel) == 80 &&
+    offsetof(MmsCameraMotionKeyV1, interpolation) == 128, "camera motion key layout");
+static_assert(offsetof(MmsEvaluationApiV1_13, createCameraMotionSource) == sizeof(MmsEvaluationApiV1_12) &&
+    sizeof(MmsEvaluationApiV1_13) == sizeof(MmsEvaluationApiV1_12) + 3 * sizeof(void*), "evaluation 1.13 append");
+static_assert(std::is_standard_layout_v<MmsCameraMotionKeyV1> && std::is_trivially_copyable_v<MmsCameraMotionKeyV1>,
+    "camera motion key POD");
+static_assert(sizeof(MmsCameraMotionReplaceV1) == 40 && offsetof(MmsCameraMotionReplaceV1, keys) == 16,
+    "camera motion edit layout");
+static_assert(offsetof(MmsEvaluationApiV1_14, replaceSignedCameraMotionRange) == sizeof(MmsEvaluationApiV1_13) &&
+    sizeof(MmsEvaluationApiV1_14) == sizeof(MmsEvaluationApiV1_13) + sizeof(void*), "evaluation 1.14 append");
+static_assert(std::is_standard_layout_v<MmsCameraMotionReplaceV1> &&
+    std::is_trivially_copyable_v<MmsCameraMotionReplaceV1>, "camera motion edit POD");
+static_assert(offsetof(MmsEvaluationApiV1_15, sampleCameraMotion) == sizeof(MmsEvaluationApiV1_14) &&
+    sizeof(MmsEvaluationApiV1_15) == 488, "evaluation 1.15 append");
+static_assert(sizeof(MmsCameraMotionSampleV1) == 120 && offsetof(MmsCameraMotionSampleV1, orthographic) == 72 &&
+    offsetof(MmsCameraMotionSampleV1, parentModel) == 80 && offsetof(MmsCameraMotionSampleV1, parentBone) == 104 &&
+    std::is_standard_layout_v<MmsCameraMotionSampleV1> &&
+    std::is_trivially_copyable_v<MmsCameraMotionSampleV1>, "camera sample POD");
+static_assert(offsetof(MmsEvaluationApiV1_16, createCameraSamplingSource) == sizeof(MmsEvaluationApiV1_15) &&
+    sizeof(MmsEvaluationApiV1_16) == 496, "evaluation 1.16 append");
+static_assert(offsetof(MmsEvaluationApiV1_17, replaceNegativeCameraMotionCurves) == sizeof(MmsEvaluationApiV1_16) &&
+    sizeof(MmsEvaluationApiV1_17) == 504, "evaluation 1.17 append");
+static_assert(offsetof(MmsEvaluationApiV1_18, replacePositiveCameraMotionCurves) == sizeof(MmsEvaluationApiV1_17) &&
+    sizeof(MmsEvaluationApiV1_18) == 512 && sizeof(MmsPositiveCameraCurvesV1) == 64 &&
+    offsetof(MmsPositiveCameraCurvesV1, lanes) == 16 && offsetof(MmsPositiveCameraCurvesV1, parents) == 40,
+    "evaluation 1.18 append and positive curve request layout");
+static_assert(offsetof(MmsEvaluationApiV1_19, base) == 0 &&
+    offsetof(MmsEvaluationApiV1_19, sampleCameraTransform) == sizeof(MmsEvaluationApiV1_18) &&
+    sizeof(MmsEvaluationApiV1_19) == 520, "evaluation 1.19 append");
+static_assert(sizeof(MmsCameraTransformV1) == 384 &&
+    offsetof(MmsCameraTransformV1, local) == 8 &&
+    offsetof(MmsCameraTransformV1, worldToView) == 128 &&
+    offsetof(MmsCameraTransformV1, viewToWorld) == 256 &&
+    std::is_standard_layout_v<MmsCameraTransformV1> &&
+    std::is_trivially_copyable_v<MmsCameraTransformV1>, "camera transform POD");
+static_assert(offsetof(MmsEvaluationApiV1_20, base) == 0 &&
+    offsetof(MmsEvaluationApiV1_20, createSignedSceneSource) == sizeof(MmsEvaluationApiV1_19) &&
+    offsetof(MmsEvaluationApiV1_20, evaluateSignedFrame) == 528 &&
+    sizeof(MmsEvaluationApiV1_20) == 536, "evaluation 1.20 append");
+static_assert(sizeof(MmsEvaluationSignedSceneQueryV1) == 24 &&
+    offsetof(MmsEvaluationSignedSceneQueryV1, maxRetainedBytes) == 8 &&
+    offsetof(MmsEvaluationSignedSceneQueryV1, kind) == 16 &&
+    std::is_standard_layout_v<MmsEvaluationSignedSceneQueryV1> &&
+    std::is_trivially_copyable_v<MmsEvaluationSignedSceneQueryV1>, "signed scene query POD");
+static_assert(offsetof(MmsEvaluationApiV1_21, base) == 0 &&
+    offsetof(MmsEvaluationApiV1_21, createEnvironmentMotionSource) == sizeof(MmsEvaluationApiV1_20) &&
+    offsetof(MmsEvaluationApiV1_21, describeEnvironmentMotion) == 544 &&
+    offsetof(MmsEvaluationApiV1_21, readEnvironmentMotionKeys) == 552 &&
+    offsetof(MmsEvaluationApiV1_21, sampleEnvironmentMotion) == 560 &&
+    sizeof(MmsEvaluationApiV1_21) == 568, "evaluation 1.21 append");
+static_assert(sizeof(MmsEnvironmentLightV1) == 24 && sizeof(MmsEnvironmentShadowV1) == 8 &&
+    sizeof(MmsEnvironmentGravityV1) == 24 && sizeof(MmsEnvironmentValuesV1) == 24 &&
+    offsetof(MmsEnvironmentGravityV1, noise) == 16 && offsetof(MmsEnvironmentGravityV1, noiseEnabled) == 20,
+    "environment track value layouts");
+static_assert(sizeof(MmsEnvironmentMotionKeyV1) == 40 && offsetof(MmsEnvironmentMotionKeyV1, frame) == 8 &&
+    offsetof(MmsEnvironmentMotionKeyV1, value) == 16 && std::is_standard_layout_v<MmsEnvironmentMotionKeyV1> &&
+    std::is_trivially_copyable_v<MmsEnvironmentMotionKeyV1>, "environment motion key POD");
+static_assert(sizeof(MmsEnvironmentMotionInfoV1) == 56 &&
+    offsetof(MmsEnvironmentMotionInfoV1, keyCounts) == 40 &&
+    offsetof(MmsEnvironmentMotionInfoV1, authoredTracks) == 52 &&
+    std::is_standard_layout_v<MmsEnvironmentMotionInfoV1> &&
+    std::is_trivially_copyable_v<MmsEnvironmentMotionInfoV1>, "environment motion info POD");
+static_assert(sizeof(MmsEnvironmentMotionSampleV1) == 64 &&
+    offsetof(MmsEnvironmentMotionSampleV1, shadow) == 32 &&
+    offsetof(MmsEnvironmentMotionSampleV1, gravity) == 40 &&
+    std::is_standard_layout_v<MmsEnvironmentMotionSampleV1> &&
+    std::is_trivially_copyable_v<MmsEnvironmentMotionSampleV1>, "environment motion sample POD");
+static_assert(std::is_same_v<decltype(MmsEvaluationApiV1_21::sampleEnvironmentMotion),
+    MmsResult (MMS_CALL *)(void*, MmsHandle, MmsTime, uint32_t, MmsEnvironmentMotionSampleV1*)>,
+    "environment motion sample callback signature");
+static_assert(sizeof(MmsEnvironmentMotionReplaceV1) == 48 &&
+    offsetof(MmsEnvironmentMotionReplaceV1, track) == 16 &&
+    offsetof(MmsEnvironmentMotionReplaceV1, keys) == 24 &&
+    std::is_standard_layout_v<MmsEnvironmentMotionReplaceV1> &&
+    std::is_trivially_copyable_v<MmsEnvironmentMotionReplaceV1>, "environment motion replacement POD");
+static_assert(offsetof(MmsEvaluationApiV1_22, base) == 0 &&
+    offsetof(MmsEvaluationApiV1_22, replaceEnvironmentMotionRange) == sizeof(MmsEvaluationApiV1_21) &&
+    sizeof(MmsEvaluationApiV1_22) == 576, "evaluation 1.22 append");
+static_assert(std::is_same_v<decltype(MmsEvaluationApiV1_22::replaceEnvironmentMotionRange),
+    MmsResult (MMS_CALL *)(void*, MmsHandle, const MmsEnvironmentMotionReplaceV1*)>,
+    "environment motion replacement callback signature");
+static_assert(sizeof(MmsEnvironmentCurvePointV1) == 56 && offsetof(MmsEnvironmentCurvePointV1, frame) == 8 &&
+    offsetof(MmsEnvironmentCurvePointV1, interpolation) == 12 && offsetof(MmsEnvironmentCurvePointV1, value) == 16 &&
+    offsetof(MmsEnvironmentCurvePointV1, outWeight) == 48 &&
+    std::is_standard_layout_v<MmsEnvironmentCurvePointV1> &&
+    std::is_trivially_copyable_v<MmsEnvironmentCurvePointV1>, "environment curve point POD");
+static_assert(sizeof(MmsEnvironmentCurveLaneV1) == 40 && offsetof(MmsEnvironmentCurveLaneV1, lane) == 8 &&
+    offsetof(MmsEnvironmentCurveLaneV1, points) == 16 &&
+    std::is_standard_layout_v<MmsEnvironmentCurveLaneV1> &&
+    std::is_trivially_copyable_v<MmsEnvironmentCurveLaneV1>, "environment curve lane POD");
+static_assert(sizeof(MmsEnvironmentCurveEditV1) == 40 && offsetof(MmsEnvironmentCurveEditV1, frame) == 8 &&
+    offsetof(MmsEnvironmentCurveEditV1, mode) == 12 && offsetof(MmsEnvironmentCurveEditV1, lanes) == 16 &&
+    std::is_standard_layout_v<MmsEnvironmentCurveEditV1> &&
+    std::is_trivially_copyable_v<MmsEnvironmentCurveEditV1>, "environment curve edit POD");
+static_assert(sizeof(MmsEnvironmentCurveReplaceV1) == 40 && offsetof(MmsEnvironmentCurveReplaceV1, track) == 8 &&
+    offsetof(MmsEnvironmentCurveReplaceV1, edits) == 16 && std::is_standard_layout_v<MmsEnvironmentCurveReplaceV1> &&
+    std::is_trivially_copyable_v<MmsEnvironmentCurveReplaceV1>, "environment curve replacement POD");
+static_assert(offsetof(MmsEvaluationApiV1_23, base) == 0 &&
+    offsetof(MmsEvaluationApiV1_23, replaceNegativeEnvironmentCurves) == sizeof(MmsEvaluationApiV1_22) &&
+    sizeof(MmsEvaluationApiV1_23) == 584, "evaluation 1.23 append");
+static_assert(std::is_same_v<decltype(MmsEvaluationApiV1_23::replaceNegativeEnvironmentCurves),
+    MmsResult (MMS_CALL *)(void*, MmsHandle, const MmsEnvironmentCurveReplaceV1*)>,
+    "environment curve replacement callback signature");
+static_assert(sizeof(MmsPositiveEnvironmentCurvesV1) == 40 &&
+    offsetof(MmsPositiveEnvironmentCurvesV1, track) == 8 && offsetof(MmsPositiveEnvironmentCurvesV1, flags) == 12 &&
+    offsetof(MmsPositiveEnvironmentCurvesV1, lanes) == 16 && std::is_standard_layout_v<MmsPositiveEnvironmentCurvesV1> &&
+    std::is_trivially_copyable_v<MmsPositiveEnvironmentCurvesV1>, "positive environment curve replacement POD");
+static_assert(offsetof(MmsEvaluationApiV1_24, base) == 0 &&
+    offsetof(MmsEvaluationApiV1_24, replacePositiveEnvironmentCurves) == sizeof(MmsEvaluationApiV1_23) &&
+    sizeof(MmsEvaluationApiV1_24) == 592, "evaluation 1.24 append");
+static_assert(std::is_same_v<decltype(MmsEvaluationApiV1_24::replacePositiveEnvironmentCurves),
+    MmsResult (MMS_CALL *)(void*, MmsHandle, const MmsPositiveEnvironmentCurvesV1*)>,
+    "positive environment curve replacement callback signature");
+static_assert(sizeof(MmsEnvironmentTailInfoV1) == 24 &&
+    offsetof(MmsEnvironmentTailInfoV1, track) == 8 && offsetof(MmsEnvironmentTailInfoV1, mode) == 12 &&
+    offsetof(MmsEnvironmentTailInfoV1, firstFrame) == 16 && offsetof(MmsEnvironmentTailInfoV1, reserved) == 20 &&
+    std::is_standard_layout_v<MmsEnvironmentTailInfoV1> && std::is_trivially_copyable_v<MmsEnvironmentTailInfoV1>,
+    "environment tail info POD");
+static_assert(sizeof(MmsEnvironmentTailEditV1) == 40 &&
+    offsetof(MmsEnvironmentTailEditV1, track) == 8 && offsetof(MmsEnvironmentTailEditV1, mode) == 12 &&
+    offsetof(MmsEnvironmentTailEditV1, lanes) == 16 && std::is_standard_layout_v<MmsEnvironmentTailEditV1> &&
+    std::is_trivially_copyable_v<MmsEnvironmentTailEditV1>, "environment tail edit POD");
+static_assert(offsetof(MmsEvaluationApiV1_25, base) == 0 &&
+    offsetof(MmsEvaluationApiV1_25, describeEnvironmentTail) == sizeof(MmsEvaluationApiV1_24) &&
+    offsetof(MmsEvaluationApiV1_25, replaceEnvironmentTailCurves) == 600 &&
+    sizeof(MmsEvaluationApiV1_25) == 608, "evaluation 1.25 append");
+static_assert(std::is_same_v<decltype(MmsEvaluationApiV1_25::describeEnvironmentTail),
+    MmsResult (MMS_CALL *)(void*, MmsHandle, uint32_t, MmsEnvironmentTailInfoV1*)> &&
+    std::is_same_v<decltype(MmsEvaluationApiV1_25::replaceEnvironmentTailCurves),
+    MmsResult (MMS_CALL *)(void*, MmsHandle, const MmsEnvironmentTailEditV1*)>,
+    "environment tail callback signatures");
+static_assert(sizeof(MmsAccessoryMotionSourceInfoV1) == 72 &&
+    offsetof(MmsAccessoryMotionSourceInfoV1, object) == 8 &&
+    offsetof(MmsAccessoryMotionSourceInfoV1, captureId) == 32 &&
+    offsetof(MmsAccessoryMotionSourceInfoV1, sceneGeneration) == 40 &&
+    offsetof(MmsAccessoryMotionSourceInfoV1, sceneRevision) == 48 &&
+    offsetof(MmsAccessoryMotionSourceInfoV1, retainedBytes) == 56 &&
+    offsetof(MmsAccessoryMotionSourceInfoV1, keyCount) == 64 &&
+    offsetof(MmsAccessoryMotionSourceInfoV1, flags) == 68 &&
+    std::is_standard_layout_v<MmsAccessoryMotionSourceInfoV1> &&
+    std::is_trivially_copyable_v<MmsAccessoryMotionSourceInfoV1>, "accessory motion source info POD");
+static_assert(sizeof(MmsAccessoryMotionPoseV1) == 96 &&
+    offsetof(MmsAccessoryMotionPoseV1, position) == 8 && offsetof(MmsAccessoryMotionPoseV1, rotation) == 20 &&
+    offsetof(MmsAccessoryMotionPoseV1, scale) == 32 && offsetof(MmsAccessoryMotionPoseV1, opacity) == 36 &&
+    offsetof(MmsAccessoryMotionPoseV1, visible) == 40 && offsetof(MmsAccessoryMotionPoseV1, shadowEnabled) == 44 &&
+    offsetof(MmsAccessoryMotionPoseV1, parentKind) == 48 && offsetof(MmsAccessoryMotionPoseV1, reserved) == 52 &&
+    offsetof(MmsAccessoryMotionPoseV1, parentModel) == 56 && offsetof(MmsAccessoryMotionPoseV1, parentBone) == 80 &&
+    std::is_standard_layout_v<MmsAccessoryMotionPoseV1> && std::is_trivially_copyable_v<MmsAccessoryMotionPoseV1>,
+    "accessory motion pose POD");
+static_assert(sizeof(MmsAccessoryMotionKeyV1) == 112 &&
+    offsetof(MmsAccessoryMotionKeyV1, frame) == 8 && offsetof(MmsAccessoryMotionKeyV1, flags) == 12 &&
+    offsetof(MmsAccessoryMotionKeyV1, pose) == 16 && std::is_standard_layout_v<MmsAccessoryMotionKeyV1> &&
+    std::is_trivially_copyable_v<MmsAccessoryMotionKeyV1>, "accessory motion key POD");
+static_assert(offsetof(MmsEvaluationApiV1_26, base) == 0 &&
+    offsetof(MmsEvaluationApiV1_26, createAccessoryMotionSource) == sizeof(MmsEvaluationApiV1_25) &&
+    offsetof(MmsEvaluationApiV1_26, describeAccessoryMotion) == 616 &&
+    offsetof(MmsEvaluationApiV1_26, readAccessoryMotionKeys) == 624 &&
+    offsetof(MmsEvaluationApiV1_26, sampleAccessoryMotion) == 632 &&
+    sizeof(MmsEvaluationApiV1_26) == 640 && std::is_standard_layout_v<MmsEvaluationApiV1_26> &&
+    std::is_trivially_copyable_v<MmsEvaluationApiV1_26>, "evaluation 1.26 append");
+static_assert(std::is_same_v<decltype(MmsEvaluationApiV1_26::createAccessoryMotionSource),
+    MmsResult (MMS_CALL *)(void*, const MmsEvaluationSourceQueryV1*, MmsHandle*)> &&
+    std::is_same_v<decltype(MmsEvaluationApiV1_26::describeAccessoryMotion),
+    MmsResult (MMS_CALL *)(void*, MmsHandle, MmsAccessoryMotionSourceInfoV1*)> &&
+    std::is_same_v<decltype(MmsEvaluationApiV1_26::readAccessoryMotionKeys),
+    MmsResult (MMS_CALL *)(void*, MmsHandle, uint32_t, uint32_t, MmsAccessoryMotionKeyV1*)> &&
+    std::is_same_v<decltype(MmsEvaluationApiV1_26::sampleAccessoryMotion),
+    MmsResult (MMS_CALL *)(void*, MmsHandle, MmsTime, MmsAccessoryMotionPoseV1*)>,
+    "accessory motion callback signatures");
+static_assert(sizeof(MmsAccessoryTransformV1) == 168 &&
+    offsetof(MmsAccessoryTransformV1, h) == 0 && offsetof(MmsAccessoryTransformV1, local) == 8 &&
+    offsetof(MmsAccessoryTransformV1, localToWorld) == 104 &&
+    std::is_standard_layout_v<MmsAccessoryTransformV1> && std::is_trivially_copyable_v<MmsAccessoryTransformV1>,
+    "accessory transform POD");
+static_assert(sizeof(MmsEvaluationApiV1_27) == 648 && offsetof(MmsEvaluationApiV1_27, base) == 0 &&
+    offsetof(MmsEvaluationApiV1_27, sampleAccessoryTransform) == sizeof(MmsEvaluationApiV1_26) &&
+    std::is_standard_layout_v<MmsEvaluationApiV1_27> && std::is_trivially_copyable_v<MmsEvaluationApiV1_27>,
+    "evaluation 1.27 append");
+static_assert(std::is_same_v<decltype(MmsEvaluationApiV1_27::sampleAccessoryTransform),
+    MmsResult (MMS_CALL *)(void*, MmsHandle, MmsHandle, MmsTime, MmsAccessoryTransformV1*)>,
+    "accessory transform callback signature");
+static_assert(sizeof(MmsAccessoryMotionReplaceV1) == 40 &&
+    offsetof(MmsAccessoryMotionReplaceV1, h) == 0 && offsetof(MmsAccessoryMotionReplaceV1, firstFrame) == 8 &&
+    offsetof(MmsAccessoryMotionReplaceV1, lastFrame) == 12 && offsetof(MmsAccessoryMotionReplaceV1, keys) == 16 &&
+    std::is_standard_layout_v<MmsAccessoryMotionReplaceV1> &&
+    std::is_trivially_copyable_v<MmsAccessoryMotionReplaceV1>, "accessory motion replace POD");
+static_assert(sizeof(MmsEvaluationApiV1_28) == 656 && offsetof(MmsEvaluationApiV1_28, base) == 0 &&
+    offsetof(MmsEvaluationApiV1_28, replaceAccessoryMotionRange) == sizeof(MmsEvaluationApiV1_27) &&
+    std::is_standard_layout_v<MmsEvaluationApiV1_28> && std::is_trivially_copyable_v<MmsEvaluationApiV1_28>,
+    "evaluation 1.28 append");
+static_assert(std::is_same_v<decltype(MmsEvaluationApiV1_28::replaceAccessoryMotionRange),
+    MmsResult (MMS_CALL *)(void*, MmsHandle, const MmsAccessoryMotionReplaceV1*)>,
+    "accessory motion replace callback signature");
+static_assert(sizeof(MmsAccessoryCurveEditV1) == 64 && offsetof(MmsAccessoryCurveEditV1, lanes) == 16 &&
+    offsetof(MmsAccessoryCurveEditV1, parents) == 40 && std::is_trivially_copyable_v<MmsAccessoryCurveEditV1> &&
+    sizeof(MmsAccessoryCurveReplaceV1) == 32 && offsetof(MmsAccessoryCurveReplaceV1, edits) == 8 &&
+    std::is_trivially_copyable_v<MmsAccessoryCurveReplaceV1>, "negative accessory curve edit wire layout");
+static_assert(sizeof(MmsEvaluationApiV1_29) == 664 && offsetof(MmsEvaluationApiV1_29, base) == 0 &&
+    offsetof(MmsEvaluationApiV1_29, replaceNegativeAccessoryMotionCurves) == sizeof(MmsEvaluationApiV1_28) &&
+    std::is_standard_layout_v<MmsEvaluationApiV1_29> && std::is_trivially_copyable_v<MmsEvaluationApiV1_29>,
+    "evaluation 1.29 append");
+static_assert(std::is_same_v<decltype(MmsEvaluationApiV1_29::replaceNegativeAccessoryMotionCurves),
+    MmsResult (MMS_CALL *)(void*, MmsHandle, const MmsAccessoryCurveReplaceV1*)>,
+    "negative accessory curve callback signature");
+static_assert(sizeof(MmsPositiveAccessoryCurvesV1) == 64 && offsetof(MmsPositiveAccessoryCurvesV1, h) == 0 &&
+    offsetof(MmsPositiveAccessoryCurvesV1, flags) == 8 && offsetof(MmsPositiveAccessoryCurvesV1, reserved) == 12 &&
+    offsetof(MmsPositiveAccessoryCurvesV1, lanes) == 16 && offsetof(MmsPositiveAccessoryCurvesV1, parents) == 40 &&
+    std::is_standard_layout_v<MmsPositiveAccessoryCurvesV1> &&
+    std::is_trivially_copyable_v<MmsPositiveAccessoryCurvesV1>, "nonnegative accessory curve edit wire layout");
+static_assert(sizeof(MmsEvaluationApiV1_30) == 672 && offsetof(MmsEvaluationApiV1_30, base) == 0 &&
+    offsetof(MmsEvaluationApiV1_30, replacePositiveAccessoryMotionCurves) == sizeof(MmsEvaluationApiV1_29) &&
+    std::is_standard_layout_v<MmsEvaluationApiV1_30> && std::is_trivially_copyable_v<MmsEvaluationApiV1_30>,
+    "evaluation 1.30 append");
+static_assert(std::is_same_v<decltype(MmsEvaluationApiV1_30::replacePositiveAccessoryMotionCurves),
+    MmsResult (MMS_CALL *)(void*, MmsHandle, const MmsPositiveAccessoryCurvesV1*)>,
+    "nonnegative accessory curve callback signature");
+static_assert(sizeof(MmsAccessoryTailInfoV1) == 16 && offsetof(MmsAccessoryTailInfoV1, h) == 0 &&
+    offsetof(MmsAccessoryTailInfoV1, firstFrame) == 8 && offsetof(MmsAccessoryTailInfoV1, mode) == 12 &&
+    std::is_standard_layout_v<MmsAccessoryTailInfoV1> && std::is_trivially_copyable_v<MmsAccessoryTailInfoV1>,
+    "accessory tail info wire layout");
+static_assert(sizeof(MmsAccessoryTailEditV1) == 64 && offsetof(MmsAccessoryTailEditV1, h) == 0 &&
+    offsetof(MmsAccessoryTailEditV1, mode) == 8 && offsetof(MmsAccessoryTailEditV1, reserved) == 12 &&
+    offsetof(MmsAccessoryTailEditV1, lanes) == 16 && offsetof(MmsAccessoryTailEditV1, parents) == 40 &&
+    std::is_standard_layout_v<MmsAccessoryTailEditV1> && std::is_trivially_copyable_v<MmsAccessoryTailEditV1>,
+    "accessory tail edit wire layout");
+static_assert(sizeof(MmsEvaluationImpulseV1) == 44 && offsetof(MmsEvaluationImpulseV1, linearImpulse) == 20);
+static_assert(sizeof(MmsEvaluationApiV1_32) == 704 && offsetof(MmsEvaluationApiV1_32, base) == 0 &&
+    offsetof(MmsEvaluationApiV1_32, frameImpulseCount) == sizeof(MmsEvaluationApiV1_31) &&
+    offsetof(MmsEvaluationApiV1_32, frameImpulseAt) == 696);
+static_assert(sizeof(MmsEvaluationApiV1_31) == 688 && offsetof(MmsEvaluationApiV1_31, base) == 0 &&
+    offsetof(MmsEvaluationApiV1_31, describeAccessoryTail) == sizeof(MmsEvaluationApiV1_30) &&
+    offsetof(MmsEvaluationApiV1_31, replaceAccessoryTailCurves) == 680 &&
+    std::is_standard_layout_v<MmsEvaluationApiV1_31> && std::is_trivially_copyable_v<MmsEvaluationApiV1_31>,
+    "evaluation 1.31 append");
+static_assert(std::is_same_v<decltype(MmsEvaluationApiV1_31::describeAccessoryTail),
+    MmsResult (MMS_CALL *)(void*, MmsHandle, MmsAccessoryTailInfoV1*)> &&
+    std::is_same_v<decltype(MmsEvaluationApiV1_31::replaceAccessoryTailCurves),
+    MmsResult (MMS_CALL *)(void*, MmsHandle, const MmsAccessoryTailEditV1*)>,
+    "accessory tail callback signatures");
+static_assert(std::is_same_v<decltype(MmsEvaluationApiV1_19::sampleCameraTransform),
+    MmsResult (MMS_CALL *)(void*, MmsHandle, MmsHandle, MmsTime, MmsCameraTransformV1*)>,
+    "camera transform callback signature");
+static_assert(sizeof(MmsCameraCurvePointV1) == 56 && offsetof(MmsCameraCurvePointV1, value) == 16 &&
+    sizeof(MmsCameraCurveLaneV1) == 40 && offsetof(MmsCameraCurveLaneV1, points) == 16 &&
+    sizeof(MmsCameraCurveParentPointV1) == 56 && offsetof(MmsCameraCurveParentPointV1, parentModel) == 16 &&
+    sizeof(MmsCameraCurveEditV1) == 64 && offsetof(MmsCameraCurveEditV1, parents) == 40 &&
+    sizeof(MmsCameraCurveReplaceV1) == 32 && offsetof(MmsCameraCurveReplaceV1, edits) == 8,
+    "camera curve editor record layouts");
 
 #include <mms/settings.h>
 static_assert(sizeof(MmsSettingsApiV1) == 32 && offsetof(MmsSettingsApiV1, h) == 0 &&

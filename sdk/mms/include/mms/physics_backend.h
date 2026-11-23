@@ -1,0 +1,162 @@
+#ifndef MMS_PHYSICS_BACKEND_H
+#define MMS_PHYSICS_BACKEND_H
+
+#include "plugin.h"
+
+#define MMS_PHYSICS_BACKEND_SERVICE "mms.physics.backend"
+#define MMS_PHYSICS_SHAPE_SPHERE 0u
+#define MMS_PHYSICS_SHAPE_BOX 1u
+#define MMS_PHYSICS_SHAPE_CAPSULE_Y 2u
+#define MMS_PHYSICS_SHAPE_PLANE 3u
+#define MMS_PHYSICS_MOTION_STATIC 0u
+#define MMS_PHYSICS_MOTION_DYNAMIC 1u
+#define MMS_PHYSICS_MOTION_KINEMATIC 2u
+
+#define MMS_PHYSICS_CAP_SPHERE (UINT64_C(1) << MMS_PHYSICS_SHAPE_SPHERE)
+#define MMS_PHYSICS_CAP_BOX (UINT64_C(1) << MMS_PHYSICS_SHAPE_BOX)
+#define MMS_PHYSICS_CAP_CAPSULE_Y (UINT64_C(1) << MMS_PHYSICS_SHAPE_CAPSULE_Y)
+#define MMS_PHYSICS_CAP_PLANE (UINT64_C(1) << MMS_PHYSICS_SHAPE_PLANE)
+#define MMS_PHYSICS_CAP_KINEMATIC (UINT64_C(1) << 4)
+#define MMS_PHYSICS_CAP_SPRING_6DOF (UINT64_C(1) << 5)
+#define MMS_PHYSICS_CAP_SOFT_BODY (UINT64_C(1) << 6)
+#define MMS_PHYSICS_BACKEND_SOFT_MINOR 1u
+#define MMS_PHYSICS_BACKEND_SOFT_WORLD_MINOR 2u
+
+typedef struct MmsPhysicsWorldOpaque* MmsPhysicsWorld;
+
+#pragma pack(push, 8)
+typedef struct MmsPhysicsBodyV1 {
+    uint64_t id;
+    uint32_t shape, motion;
+    float size[3], margin, plane[4];
+    float mass, inertia[3], linearDamping, angularDamping, friction, restitution;
+    int32_t collisionGroup, collisionMask;
+} MmsPhysicsBodyV1;
+
+typedef struct MmsPhysicsStateV1 {
+    uint64_t id;
+    float world[16], linearVelocity[3], angularVelocity[3], force[3], torque[3];
+} MmsPhysicsStateV1;
+
+typedef struct MmsPhysicsJointV1 {
+    uint32_t bodyA, bodyB, disableLinkedCollision, useLinearReferenceFrameA;
+    float frameA[16], frameB[16];
+    float linearLower[3], linearUpper[3], angularLower[3], angularUpper[3];
+    uint32_t springEnabled[6];
+    float stiffness[6], damping[6], equilibrium[6];
+} MmsPhysicsJointV1;
+
+typedef struct MmsPhysicsSceneV1 {
+    MmsHeader h;
+    uint32_t bodyCount, jointCount;
+    const MmsPhysicsBodyV1* bodies;
+    const MmsPhysicsStateV1* initialStates;
+    const MmsPhysicsJointV1* joints;
+} MmsPhysicsSceneV1;
+
+typedef struct MmsPhysicsStepV1 {
+    MmsHeader h;
+    uint32_t stateCount, solverIterations;
+    float seconds, erp, cfm;
+    uint32_t reserved;
+    const MmsPhysicsStateV1* input;
+    MmsPhysicsStateV1* output;
+} MmsPhysicsStepV1;
+
+typedef struct MmsPhysicsSolverV1 {
+    MmsHeader h;
+    uint64_t capabilities;
+    void* user;
+    MmsResult (MMS_CALL *create)(void* user, const MmsPhysicsSceneV1*, MmsPhysicsWorld*);
+    MmsResult (MMS_CALL *step)(void* user, MmsPhysicsWorld, const MmsPhysicsStepV1*);
+    void (MMS_CALL *destroy)(void* user, MmsPhysicsWorld);
+} MmsPhysicsSolverV1;
+
+typedef struct MmsPhysicsSoftNodeV1 {
+    float predicted[3], previous[3];
+    float inverseMass; /* Zero for a pinned node. */
+} MmsPhysicsSoftNodeV1;
+
+typedef struct MmsPhysicsSoftLinkV1 {
+    uint32_t node[2];
+    float restLength, stiffness;
+} MmsPhysicsSoftLinkV1;
+
+typedef struct MmsPhysicsSoftFaceV1 {
+    uint32_t node[3];
+    float restLength[3]; /* Edges 0–1, 0–2 and 1–2. */
+    float shearStiffness;
+} MmsPhysicsSoftFaceV1;
+
+typedef struct MmsPhysicsSoftAnchorV1 {
+    uint32_t node;
+    float target[3], stiffness;
+} MmsPhysicsSoftAnchorV1;
+
+typedef struct MmsPhysicsSoftContactV1 {
+    /* A plane (one node) or a vertex/triangle pair (four nodes). */
+    uint32_t count, node[4];
+    float weight[4], normal[3], offset, width, friction;
+    float surfaceMotion[3]; /* Rigid surface displacement during this step, for friction. */
+} MmsPhysicsSoftContactV1;
+
+typedef struct MmsPhysicsSoftPositionV1 { float position[3]; } MmsPhysicsSoftPositionV1;
+typedef struct MmsPhysicsSoftReactionV1 { float impulse[3]; } MmsPhysicsSoftReactionV1;
+
+typedef struct MmsPhysicsSoftStepV1 {
+    MmsHeader h;
+    uint32_t nodeCount, linkCount, faceCount, anchorCount, contactCount, iterations;
+    float seconds;
+    const MmsPhysicsSoftNodeV1* nodes;
+    const MmsPhysicsSoftLinkV1* links;
+    const MmsPhysicsSoftFaceV1* faces;
+    const MmsPhysicsSoftAnchorV1* anchors;
+    const MmsPhysicsSoftContactV1* contacts;
+    MmsPhysicsSoftPositionV1* positions;
+    /* Optional outputs in input order. Write the impulse acting on the rigid body. */
+    MmsPhysicsSoftReactionV1* anchorReactions;
+    MmsPhysicsSoftReactionV1* contactReactions;
+} MmsPhysicsSoftStepV1;
+
+/* Register via service 1.1, passing &base with h sized to this table and minor 1. */
+typedef struct MmsPhysicsSolverV1_1 {
+    MmsPhysicsSolverV1 base;
+    MmsResult (MMS_CALL *stepSoft)(void* user, const MmsPhysicsSoftStepV1*);
+} MmsPhysicsSolverV1_1;
+
+/* Register via service 1.2, passing &base with h sized to this table and minor 2.
+   The world is the same handle supplied to the rigid step and destroy callbacks.
+   A soft-only world is created with zero rigid bodies and receives no rigid steps. */
+typedef struct MmsPhysicsSolverV1_2 {
+    MmsPhysicsSolverV1 base;
+    MmsResult (MMS_CALL *stepSoftWorld)(void* user, MmsPhysicsWorld world, const MmsPhysicsSoftStepV1*);
+} MmsPhysicsSolverV1_2;
+
+typedef struct MmsPhysicsSolverInfoV1 {
+    MmsHeader h;
+    uint64_t capabilities;
+    uint32_t active, reserved;
+} MmsPhysicsSolverInfoV1;
+
+typedef struct MmsPhysicsBackendApiV1 {
+    MmsHeader h;
+    void* context;
+    MmsResult (MMS_CALL *registerSolver)(void* context, const MmsPhysicsSolverV1*, MmsHandle*);
+    MmsResult (MMS_CALL *querySolver)(void* context, MmsHandle, MmsPhysicsSolverInfoV1*);
+    /* A zero handle deactivates the caller's solver and restores the built-in choice. */
+    MmsResult (MMS_CALL *selectSolver)(void* context, MmsHandle);
+    MmsResult (MMS_CALL *unregisterSolver)(void* context, MmsHandle);
+} MmsPhysicsBackendApiV1;
+#pragma pack(pop)
+
+#ifdef __cplusplus
+static_assert(sizeof(MmsPhysicsBodyV1) == 88 && offsetof(MmsPhysicsBodyV1, collisionGroup) == 80);
+static_assert(sizeof(MmsPhysicsStateV1) == 120 && offsetof(MmsPhysicsStateV1, force) == 96);
+static_assert(sizeof(MmsPhysicsJointV1) == 288 && offsetof(MmsPhysicsJointV1, springEnabled) == 192);
+static_assert(sizeof(MmsPhysicsSceneV1) == 40 && sizeof(MmsPhysicsStepV1) == 48);
+static_assert(sizeof(MmsPhysicsSolverV1) == 48 && sizeof(MmsPhysicsSolverInfoV1) == 24);
+static_assert(sizeof(MmsPhysicsSolverV1_1) == 56 && sizeof(MmsPhysicsSoftStepV1) == 104);
+static_assert(sizeof(MmsPhysicsSolverV1_2) == 56 && offsetof(MmsPhysicsSolverV1_2, stepSoftWorld) == 48);
+static_assert(sizeof(MmsPhysicsBackendApiV1) == 48);
+#endif
+#endif

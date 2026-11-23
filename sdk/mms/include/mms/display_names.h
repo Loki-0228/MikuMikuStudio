@@ -2,7 +2,7 @@
 #include <stdint.h>
 #include <stddef.h>
 // Optional EXE export, resolved by GetProcAddress("MMSGetModelNameW").
-// modelId is ExpGetPmdID's opaque ID, not a dereferenceable pointer.
+// modelId is the opaque ID from ExpGetPmdID or, for material names, ExpGetAcsID.
 // kind: 0 bone, 1 morph, 2 material. language: 0 native, 1 English,
 // 2 current MMS UI preference. display: 0 identity, 1 UI label.
 // Returns required wchar_t count INCLUDING NUL; 0 means unavailable/invalid.

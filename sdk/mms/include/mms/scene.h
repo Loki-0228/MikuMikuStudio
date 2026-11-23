@@ -16,8 +16,10 @@
 #define MMS_CHANNEL_MORPHS 64u
 #define MMS_CHANNEL_MATERIALS 128u
 #define MMS_CHANNEL_TEXTURES 256u
+#define MMS_CHANNEL_DRAW_ORDER 512u
 #define MMS_OBJECT_MODEL 1u
 #define MMS_OBJECT_ACCESSORY 2u
+#define MMS_SCENE_EDIT_SERVICE "mms.scene.edit"
 #define MMS_VERTEX_EDGE_DISABLED 1u
 #define MMS_WEIGHT_BDEF1 0u
 #define MMS_WEIGHT_BDEF2 1u
@@ -65,6 +67,13 @@ typedef struct MmsObjectV1 {
 	float world[16];
 	uint64_t structureRevision, meshRevision, materialRevision, poseRevision;
 } MmsObjectV1;
+/* Bind stage only. One record per requested object. Equal ranks are ordered
+   by the original snapshot order. Slots are local to each object kind. */
+typedef struct MmsDrawOrderV1 {
+	MmsHeader h;
+	int32_t rank;
+	uint32_t slot;
+} MmsDrawOrderV1;
 typedef struct MmsVertexV1 {
 	float position[3], normal[3], uv[2], additionalUv[16], edgeScale;
 	MmsId sourceVertex;
@@ -152,5 +161,33 @@ typedef struct MmsSceneApiV1 {
 	MmsResult (MMS_CALL *objects)(void*, MmsHandle, MmsSpan*);
 	MmsResult (MMS_CALL *readChannel)(void*, MmsHandle, MmsObjectRef, uint32_t, MmsSpan*);
 } MmsSceneApiV1;
+typedef struct MmsSceneEditApiV1 {
+	MmsHeader h;
+	void* context;
+	/* From this plugin's UI command or scheduled UI task. Removes one live
+	   accessory by ID and generation and records one host undo step.
+	   Does not display a confirmation dialog. Fetch a fresh reference after
+	   Undo. Models are outside this method's domain. */
+	MmsResult (MMS_CALL *removeAccessory)(void*, MmsObjectRef);
+} MmsSceneEditApiV1;
+typedef struct MmsSceneEditApiV1_1 {
+	MmsSceneEditApiV1 base;
+	/* Same UI dispatch rules as removeAccessory. The length-delimited UTF-8
+	   absolute path is borrowed for this call. A successful import creates one
+	   host undo step and writes the new live reference. Failure leaves it unchanged. */
+	MmsResult (MMS_CALL *importAccessory)(void*, MmsString absolutePath, MmsObjectRef* imported);
+} MmsSceneEditApiV1_1;
+typedef struct MmsSceneEditApiV1_2 {
+	MmsSceneEditApiV1_1 base;
+	/* Same UI dispatch rules as removeAccessory. Removes one live model and
+	   detaches its dependent scene bindings in one host undo step. */
+	MmsResult (MMS_CALL *removeModel)(void*, MmsObjectRef);
+} MmsSceneEditApiV1_2;
+typedef struct MmsSceneEditApiV1_3 {
+	MmsSceneEditApiV1_2 base;
+	/* Same path and UI dispatch rules as importAccessory, for PMD and PMX.
+	   Successful import writes the model's live reference. Failure leaves it unchanged. */
+	MmsResult (MMS_CALL *importModel)(void*, MmsString absolutePath, MmsObjectRef* imported);
+} MmsSceneEditApiV1_3;
 #pragma pack(pop)
 #endif

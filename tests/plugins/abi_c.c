@@ -1,4 +1,43 @@
 #include <mms/settings.h>
+#include <mms/mesh_export.h>
+#include <mms/dx9_material.h>
+#include <mms/dx12_material.h>
+_Static_assert(sizeof(MmsDx9MaterialApiV1_5) == 32 &&
+    offsetof(MmsDx9MaterialApiV1_5, setBackgroundRecorder) == 24, "DX9 background service");
+_Static_assert(sizeof(MmsDx9BackgroundDrawV1) == 64 &&
+    offsetof(MmsDx9BackgroundDrawV1, indexed) == 56, "DX9 background callback payload");
+_Static_assert(sizeof(MmsDx9MaterialApiV1_6) == 40 &&
+    offsetof(MmsDx9MaterialApiV1_6, setClearRecorder) == 32, "DX9 clear service");
+_Static_assert(sizeof(MmsDx9ClearV1) == 48 &&
+    offsetof(MmsDx9ClearV1, rectangles) == 16 && offsetof(MmsDx9ClearV1, mainTarget) == 44, "DX9 clear payload");
+_Static_assert(sizeof(MmsDx9SceneApiV1_5) == 64 &&
+    offsetof(MmsDx9SceneApiV1_5, setMaterialNames) == 56, "DX9 material name service");
+_Static_assert(sizeof(MmsDx9SceneFrameV1_6) == 248 &&
+    offsetof(MmsDx9SceneFrameV1_6, readMaterialName) == 240, "DX9 material name callback payload");
+_Static_assert(sizeof(MmsDx12MaterialApiV1_12) == 128 &&
+    offsetof(MmsDx12MaterialApiV1_12, setMmeModulationSelector) == 120, "DX12 modulation service");
+_Static_assert(offsetof(MmsDx12ViewportApiV1_32, requestMainStencil) == sizeof(MmsDx12ViewportApiV1_26),
+    "DX12 stencil service prefix");
+_Static_assert(sizeof(MmsAlembicExportV1) == 80 && offsetof(MmsAlembicExportV1, firstFrame) == 56, "Alembic export request");
+_Static_assert(sizeof(MmsMeshExportCallbacksV1) == 32 && offsetof(MmsMeshExportCallbacksV1, frame) == 24, "mesh export callbacks");
+_Static_assert(sizeof(MmsMeshExportApiV1) == 32 && offsetof(MmsMeshExportApiV1, writeAlembic) == 24, "mesh export C table");
+_Static_assert(sizeof(MmsMeshExportApiV1_1) == 64 && offsetof(MmsMeshExportApiV1_1, submitAlembic) == 32, "mesh export job table prefix");
+_Static_assert(sizeof(MmsMeshExportApiV1_2) == 72 && offsetof(MmsMeshExportApiV1_2, submitPhysicsAlembic) == 64, "simulated mesh export table prefix");
+_Static_assert(sizeof(MmsSimulatedAlembicExportV1) == 104 && offsetof(MmsSimulatedAlembicExportV1, exportRequest) == 24, "simulated mesh export input");
+_Static_assert(sizeof(MmsMeshExportApiV1_3) == 88 && offsetof(MmsMeshExportApiV1_3, submitProjectCache) == 72, "project mesh cache table prefix");
+_Static_assert(sizeof(MmsProjectMeshCacheRequestV1) == 80 && offsetof(MmsProjectMeshCacheRequestV1, maxWorkspaceBytes) == 72, "project mesh cache input");
+_Static_assert(sizeof(MmsMeshExportApiV1_4) == 96 && offsetof(MmsMeshExportApiV1_4, submitAccessoryProjectCache) == 88, "accessory project cache prefix");
+_Static_assert(sizeof(MmsMeshExportApiV1_5) == 104 && offsetof(MmsMeshExportApiV1_5, preparePlaybackProjectCache) == 96, "playback project cache prefix");
+_Static_assert(sizeof(MmsPlaybackProjectMeshCacheRequestV1) == 64 && offsetof(MmsPlaybackProjectMeshCacheRequestV1, maxWorkspaceBytes) == 56, "playback project cache request layout");
+_Static_assert(sizeof(MmsAccessoryProjectMeshCacheRequestV1) == 64 && offsetof(MmsAccessoryProjectMeshCacheRequestV1, maxWorkspaceBytes) == 56, "accessory project cache request");
+_Static_assert(sizeof(MmsMeshExportJobInfoV1) == 32 && offsetof(MmsMeshExportJobInfoV1, result) == 24, "mesh export job state");
+#include <mms/dx12_postprocess.h>
+_Static_assert(sizeof(MmsDx12PostprocessFrameV1) == 88, "DX12 postprocess frame");
+_Static_assert(offsetof(MmsDx12PostprocessFrameV1, commands) == 48, "DX12 postprocess commands");
+_Static_assert(sizeof(MmsDx12PostprocessApiV1) == 24 && offsetof(MmsDx12PostprocessApiV1, setPass) == 16, "DX12 postprocess table");
+_Static_assert(sizeof(MmsDx12PostprocessFrameV1_1) == 120 && offsetof(MmsDx12PostprocessFrameV1_1, exportMode) == 88, "DX12 postprocess export frame");
+_Static_assert(sizeof(MmsDx12PostprocessApiV1_1) == 40 && offsetof(MmsDx12PostprocessApiV1_1, setPassModes) == 24, "DX12 postprocess export table");
+_Static_assert(sizeof(MmsDx12PostprocessModesV1) == 16, "DX12 postprocess export modes");
 _Static_assert(sizeof(MmsSettingsApiV1) == 32, "settings C table size");
 _Static_assert(offsetof(MmsSettingsApiV1, context) == 8, "settings C context offset");
 _Static_assert(offsetof(MmsSettingsApiV1, read) == 16, "settings C read offset");
@@ -73,6 +112,18 @@ _Static_assert(sizeof(MmsStorageApiV1) == 32, "storage");
 _Static_assert(sizeof(MmsSceneQueryV1) == 80, "scene query");
 _Static_assert(sizeof(MmsSnapshotV1) == 40, "scene snapshot");
 _Static_assert(sizeof(MmsSceneApiV1) == 48, "scene service");
+_Static_assert(sizeof(MmsSceneEditApiV1) == 24 && offsetof(MmsSceneEditApiV1, removeAccessory) == 16, "scene edit service");
+_Static_assert(sizeof(MmsSceneEditApiV1_1) == 32 && offsetof(MmsSceneEditApiV1_1, importAccessory) == sizeof(MmsSceneEditApiV1), "scene edit import service");
+_Static_assert(sizeof(MmsSceneEditApiV1_2) == 40 && offsetof(MmsSceneEditApiV1_2, removeModel) == sizeof(MmsSceneEditApiV1_1), "scene edit model removal service");
+_Static_assert(sizeof(MmsSceneEditApiV1_3) == 48 && offsetof(MmsSceneEditApiV1_3, importModel) == sizeof(MmsSceneEditApiV1_2), "scene edit model import service");
+_Static_assert(sizeof(MmsEditApiV1_3) == 96 && offsetof(MmsEditApiV1_3, stageBoneMotionBatch) == 88, "multi-model edit table and prefix");
+_Static_assert(sizeof(MmsBoneMotionBatchModelV1) == 48 && sizeof(MmsBoneMotionBatchV1) == 32, "bone motion batch layout");
+_Static_assert(offsetof(MmsEvaluationApiV1_33, replaceBoneMotionBatch) == sizeof(MmsEvaluationApiV1_32), "evaluation batch table prefix");
+_Static_assert(offsetof(MmsEvaluationApiV1_34, replaceSignedBoneMotionBatch) == sizeof(MmsEvaluationApiV1_33), "signed evaluation batch table prefix");
+_Static_assert(offsetof(MmsEvaluationApiV1_35, createAccessoryMeshSource) == sizeof(MmsEvaluationApiV1_34), "accessory mesh API prefix");
+_Static_assert(sizeof(MmsAccessoryMeshSampleQueryV1) == 48 && sizeof(MmsAccessoryMeshFrameInfoV1) == 232 &&
+    offsetof(MmsAccessoryMeshFrameInfoV1, placement) == 64, "accessory mesh records");
+_Static_assert(sizeof(MmsEditApiV1_4) == 104 && offsetof(MmsEditApiV1_4, stageSignedBoneMotionBatch) == 96, "signed edit batch table prefix");
 _Static_assert(sizeof(MmsObjectV1) == 168, "scene object");
 _Static_assert(sizeof(MmsBoneV1) == 336, "scene bone");
 _Static_assert(sizeof(MmsHeader) == 8, "header");
@@ -374,3 +425,24 @@ _Static_assert(offsetof(MmsEvaluationApiV1_4, sampleParent) == offsetof(MmsEvalu
 _Static_assert(offsetof(MmsEvaluationApiV1_4, sampleParentState) == offsetof(MmsEvaluationApiV1_3, sampleParentState), "evaluation1.4 sampleParentState prefix");
 _Static_assert(offsetof(MmsEvaluationApiV1_4, getSceneCapabilities) == sizeof(MmsEvaluationApiV1_3), "evaluation1.4 extension offset");
 _Static_assert(_Generic(((MmsEvaluationApiV1_4*)0)->readBonePose, MmsResult (MMS_CALL *)(void*, MmsHandle, uint32_t, uint32_t, MmsEvaluationScenePoseV1*):1, default:0), "scene pose signature");
+#include <mms/physics_simulation.h>
+_Static_assert(sizeof(MmsPhysicsSimulationApiV1) == 88, "fixed-step physics table");
+_Static_assert(offsetof(MmsPhysicsSimulationApiV1, destroy) == 80, "fixed-step physics last slot");
+_Static_assert(sizeof(MmsPhysicsSimulationImpulseV1) == 40, "fixed-step impulse record");
+_Static_assert(sizeof(MmsPhysicsSimulationApiV1_1) == 120, "project capture physics table");
+_Static_assert(offsetof(MmsPhysicsSimulationApiV1_1, createFromProject) == 88, "unchanged 1.0 prefix");
+_Static_assert(offsetof(MmsPhysicsSimulationApiV1_1, tickFromFrame) == 112, "project capture final slot");
+_Static_assert(sizeof(MmsPhysicsSimulationApiV1_2) == 128, "pose driven physics table");
+_Static_assert(offsetof(MmsPhysicsSimulationApiV1_2, tickFromPoseFrame) == 120, "unchanged 1.1 prefix");
+_Static_assert(sizeof(MmsPhysicsSimulationApiV1_3) == 136, "bone seed physics table");
+_Static_assert(offsetof(MmsPhysicsSimulationApiV1_3, readBoneSeed) == 128, "unchanged 1.2 prefix");
+_Static_assert(sizeof(MmsPhysicsSimulationBoneSeedV1) == 104, "bone seed layout");
+_Static_assert(sizeof(MmsPhysicsSimulationApiV1_4) == 144, "physics scene evaluation table");
+_Static_assert(offsetof(MmsPhysicsSimulationApiV1_4, evaluatePoseFrame) == 136, "unchanged 1.3 prefix");
+_Static_assert(sizeof(MmsPhysicsSimulationApiV1_5) == 152, "physics bake key table");
+_Static_assert(offsetof(MmsPhysicsSimulationApiV1_5, readBakedBoneKey) == 144, "unchanged 1.4 prefix");
+_Static_assert(sizeof(MmsPhysicsSimulationApiV1_6) == 208, "physics bake jobs table");
+_Static_assert(offsetof(MmsPhysicsSimulationApiV1_6, getBakeCapabilities) == 152, "unchanged 1.5 prefix");
+_Static_assert(offsetof(MmsPhysicsSimulationApiV1_6, releaseBake) == 200, "physics bake jobs last slot");
+_Static_assert(sizeof(MmsPhysicsBakeRequestV1) == 56 && sizeof(MmsPhysicsBakeTrackV1) == 56, "bake request and track");
+_Static_assert(sizeof(MmsPhysicsBakeJobInfoV1) == 48 && sizeof(MmsPhysicsBakeCapsV1) == 24, "bake status and caps");
