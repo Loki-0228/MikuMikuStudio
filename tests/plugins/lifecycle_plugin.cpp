@@ -134,7 +134,8 @@ static bool RunIsolatedDialogProbe(Plugin* p) {
     // Service those sends without dispatching queued host commands during start.
     const HANDLE workerHandle = worker.native_handle();
     MSG message{};
-    while (MsgWaitForMultipleObjects(1, &workerHandle, FALSE, INFINITE, QS_SENDMESSAGE) == WAIT_OBJECT_0 + 1)
+    while (MsgWaitForMultipleObjectsEx(1, &workerHandle, INFINITE, QS_SENDMESSAGE,
+                                      MWMO_INPUTAVAILABLE) == WAIT_OBJECT_0 + 1)
         PeekMessageW(&message, nullptr, 0, 0, PM_NOREMOVE | PM_QS_SENDMESSAGE);
     worker.join();
     if (!probe.enumerated || probe.workerThread == probe.mainThread) return false;

@@ -85,6 +85,8 @@ B项证据：验收记录（本地证据，未随本文发布）。测试与生�
 
 ### 旧插件动作键池与原生 ABI 的需求映射
 
+MME-01 的 PMD 材质名在两条接口上分别验收。原生插件通过 `mms.scene` 的 `MMS_CHANNEL_MATERIALS` 读取 UTF-8 快照，通过 `MMSGetModelNameW` 读取 UTF-16 名称。旧插件通过内置 Facade 的 `GetMaterialName` 读取，原版 MMEffect 0.37 的列表保留了同名文本中的空槽。来源和模型加载语义见[旧插件记录](legacy.md)。[原生快照与导入历史](../../build/pmd-plugin-names-20261124/native-final/verification.json) · [原版 MME 列表原文](../../build/pmd-plugin-names-20261124/mme-final/verification.json)
+
 | 需求 ID | 接口与生产入口 | 当前证据 | 本批关系 |
 | --- | --- | --- | --- |
 | EDIT-01 | 旧 `getMMDMainData` → 自有窗口命令 → `PlanOrdinaryBoneKeys` → 共同历史 | 旧 ABI3 插件通过键池移动和删除正帧，DX9 真实工程通过撤销重做、保存重开和双开隔离。原生命令迁移仍为部分实现。 [兼容验收](legacy.md#普通启动移动与删除骨骼关键帧2026-11-19) | 直接交付旧插件入口 |
@@ -132,7 +134,7 @@ B项证据：验收记录（本地证据，未随本文发布）。测试与生�
 | EVAL-02／BAKE-01 | 原始附件网格及附件运动 → [`MmsEvaluationApiV1_35`](../../sdk/mms/include/mms/evaluation.h) → `CaptureAccessoryGeometry`／`FreezeAccessoryPlayback` | DX9 和原生 DX12 普通启动验证 Alembic 变化拓扑及材质段、实时 FBX、带外亲的局部矩阵、世界缓存进入及离开区间，以及切换工程后重用冻结源和已保留网格帧。 | [SDK 契约](../../sdk/mms/evaluation.md#135-冻结附件网格帧) · [运行与 1.34 前缀回归](../../build/accessory-mesh-abi-20261122/verification.json) |
 | BAKE-01 | 冻结附件几何 → [`MmsMeshExportApiV1_4`](../../sdk/mms/include/mms/mesh_export.h) → `ExportAccessoryProjectCache`／`CacheHistory` | 普通启动验证 Alembic 和 FBX 同批后台生成、取消、过期拒绝、撤销重做、旁文件和 PMM 重开。原生 DX12 有序导出回读确认区间内外几何、拓扑及双采样。 | [SDK 契约](../../sdk/mms/mesh-export.md#14-工程附件网格缓存候选) · [运行与 1.3 回归](../../build/accessory-cache-authoring-20261122/verification.json) |
 | ANI-01 | [`evaluation.h`](../../sdk/mms/include/mms/evaluation.h) 的 `MmsEvaluationApiV1_8` 至 `MmsEvaluationApiV1_12` | 骨骼快照和区间写回覆盖原始插值、物理标记和选区。1.11 对应参考头 `MMDModelData::morph_keyframe`，公开有符号表情键、选择器和 BIND 身份。1.12 支持表情轨道有符号区间替换，PMX 和 PMD 均通过普通启动的撤销、重做和 PMM 重开。[表情读取验证](../../build/morph-motion-abi-20261119/verification.json) · [表情写回验证](../../build/morph-motion-write-abi-20261119/verification.json) | 负帧自由曲线写回、跨零拖动和动作层继续验收 |
-| MME-01 | 旧 MME 0.37、MMDFacade 与工程重载 | ToonGrass 在真实 MME 下通过键池回归和版内共享缓存隔离。内置桥已合并到 `MMDFacade.dll`，实际通过双开、两套渲染路径和效果重开。原版外部桥通过 DX9 回归。移动安装与其余效果链项继续验收。 [旧 MME](legacy.md#旧mme包装剩余验收) | 运行依赖及共存证据 |
+| MME-01 | 旧 MME 0.37、MMDFacade 与工程重载 | ToonGrass 在真实 MME 下通过键池回归和版内共享缓存隔离。内置桥已合并到 `MMDFacade.dll`，实际通过双开、两套渲染路径和效果重开。原版外部桥通过 DX9 回归。内置桥在 DX9 私有桌面的 D3D9Ex 回退下通过了 PMD 导入、材质名显示和新进程重开。移动安装与其余效果链项继续验收。 [旧 MME](legacy.md#旧mme包装剩余验收) · [材质窗口实测](../../build/pmd-plugin-names-20261124/mme-final/verification.json) | 运行依赖及共存证据 |
 | SAVE-02 | 工程保存入口 → [`mms.project-effects` 1.0](../../sdk/mms/include/mms/project_effects.h) → `ProjectSave::CaptureEffects`／`PublishFrozenProjectPair`／`ProjectSave::Complete` | DX9 和原生 DX12 的普通宿主与真实 DXFX12 验证另存双快照、原地保存失败重试、定时备份轮转、增量编号、写入硬中断、恢复再中断、外层暂存清理及各代重开。已验证过期回执、较新编辑、另存和定时备份中的状态失效和注销，以及定时备份缺失回执与旧备份清理失败并发时的提示。已验证旧 EMM 或旁车单独占用和解锁后重试。备用文件组按持久化决定恢复，覆盖改名回滚失败、提交后删除失败、外部文件替换及真实进程终止。普通启动进程的未处理异常通过备份轮转、捕获失败时保留旧组、回执失效后重开新组。 [保存语义](project.md#新emm保存契约与实施顺序) · [手动另存证据](../../build/save-provider-loss-20261123/verification.json) · [定时备份证据](../../build/autosave-provider-loss-20261123/verification.json) · [占用与轮转证据](../../build/autosave-companions-20261123/verification.json) · [崩溃备份证据](../../build/save-pair-native-20261122/fatal-backup-verification.json) · [旧备份清理恢复](../../build/backup-retirement-20261123/verification.json) · [发布前暂存与移交](../../build/guarded-stages-20261123/verification.json) | 兼容路径的发布前暂存及断电后的磁盘状态仍待验 |
 
 ## ABI-04 统一预算下的视频raw捕获与生产接线

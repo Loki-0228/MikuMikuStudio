@@ -1,4 +1,5 @@
 #include "material_parser.hpp"
+#include "../model/pmd_material_names.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -68,19 +69,7 @@ private:
 
 std::wstring decode(const std::uint8_t* bytes, std::size_t size, UINT codepage) {
   if (size == 0) return {};
-  if (size > static_cast<std::size_t>((std::numeric_limits<int>::max)())) {
-    throw ParseError("text is larger than the Windows conversion limit");
-  }
-  const auto* text = reinterpret_cast<const char*>(bytes);
-  const DWORD flags = codepage == CP_UTF8 ? MB_ERR_INVALID_CHARS : 0;
-  const int length = static_cast<int>(size);
-  const int count = MultiByteToWideChar(codepage, flags, text, length, nullptr, 0);
-  if (count == 0) throw ParseError("invalid model text encoding");
-  std::wstring result(static_cast<std::size_t>(count), L'\0');
-  if (MultiByteToWideChar(codepage, flags, text, length, result.data(), count) != count) {
-    throw ParseError("model text conversion failed");
-  }
-  return result;
+  return mikumikustudio::pmd_material_names::Decode({reinterpret_cast<const char*>(bytes), size}, codepage);
 }
 
 std::wstring pmx_text(Reader& reader, std::uint8_t encoding) {
@@ -183,24 +172,6 @@ void parse_pmx(Reader& reader, MaterialTable& result) {
   result.format = MaterialFileFormat::pmx;
 }
 
-std::vector<std::wstring> companion_lines(const std::vector<std::uint8_t>* bytes) {
-  if (bytes == nullptr || bytes->empty()) return {};
-  UINT codepage = CP_ACP;
-  std::size_t offset = 0;
-  if (bytes->size() >= 3 && (*bytes)[0] == 0xef && (*bytes)[1] == 0xbb && (*bytes)[2] == 0xbf) {
-    codepage = CP_UTF8;
-    offset = 3;
-  }
-  std::vector<std::wstring> lines;
-  while (offset < bytes->size()) {
-    const auto begin = offset;
-    while (offset < bytes->size() && (*bytes)[offset] != '\n' && (*bytes)[offset] != '\r') ++offset;
-    lines.push_back(decode(bytes->data() + begin, offset - begin, codepage));
-    if (offset < bytes->size() && (*bytes)[offset++] == '\r' && offset < bytes->size() && (*bytes)[offset] == '\n') ++offset;
-  }
-  return lines;
-}
-
 void parse_pmd(Reader& reader, const std::vector<std::uint8_t>* companion, MaterialTable& result) {
   const auto* header = reader.read(0x11b);
   float version;
@@ -249,7 +220,8 @@ void parse_pmd(Reader& reader, const std::vector<std::uint8_t>* companion, Mater
     const auto* end = std::find(name, name + 100, std::uint8_t{});
     toon_names.push_back(decode(name, static_cast<std::size_t>(end - name), CP_ACP));
   }
-  const auto names = companion_lines(companion);
+  const auto names = companion ? mikumikustudio::pmd_material_names::Read(companion->begin(), companion->end(), material_count)
+                               : std::vector<std::wstring>{};
   result.materials.reserve(material_count);
   for (std::uint32_t i = 0; i < material_count; ++i) {
     MaterialNames material;

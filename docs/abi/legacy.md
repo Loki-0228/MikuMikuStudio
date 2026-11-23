@@ -60,6 +60,8 @@ AINakawari 0.6.0 补丁 v1.2 的宿主更新只包含 `MikuMikuStudio.exe` 与 `
 
 MMDFacade 的材质名称文件回读能跳过 PMX 2.1 的 QDEF 权重记录。专项使用实际 PMX 2.1 文件读回材质原名，并验证把同一文件标成 2.0 时整次解析拒绝、先前结果保留。真实 MMEffect 的该回退路径待验收。[解析验证](../../build/pmx21-gravity-20261121/material-probe.log)
 
+PMD 的同名 `.txt` 按材质顺序提供显示名。宿主加载模型时保留空行对应的材质槽，带 UTF-8 BOM 的文件按 UTF-8 解码，其他文件按 Windows 当前 ANSI 代码页解码。`mms.scene` 材质快照、`MMSGetModelNameW` 和 Facade 的 `GetMaterialName` 均使用这些名称。原版 MMEffect 0.37 x64 的效果分配窗口在私有桌面完成了导入和新进程重开验证。原生路径还验证了修改文本后撤销、重做仍还原导入时的名称。旧 MME 路径使用传统导入，模型导入历史的验收范围仍限于原生路径。[原生验证](../../build/pmd-plugin-names-20261124/native-final/verification.json) · [真实 MME 控件](../../build/pmd-plugin-names-20261124/mme-final/verification.json)
+
 验收要求：改名EXE/子目录/移动安装、EMM保存重开、材质/Toon/阴影/离屏/重载；只声明实际已验证版本；未知版本不得冒充支持。
 
 依赖：ABI-01。任务标识：ABI-10。

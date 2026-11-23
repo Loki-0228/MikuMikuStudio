@@ -18,7 +18,9 @@
 
 `tests/plugins/run_isolated_ui_probe.py` 验证从当前输入桌面直接启动、插件新线程的模态窗口、子进程退出码、取消回收和桌面名不匹配。可用 `--exe <Release/MikuMikuStudio.exe> --data <Release/data> --plugin <lifecycle 测试 DLL> --output <新目录>` 运行。
 
-独立桌面上的传统 D3D9 设备创建失败时，宿主会尝试同一适配器的 D3D9Ex，并在 trace 中记录结果。原版 MME 接管设备创建时保留其工厂。插件的 MME 兼容性、画质和性能需要分别验证。
+独立桌面上的传统 D3D9 设备创建失败时，宿主会尝试同一适配器的 D3D9Ex，并在 trace 中记录结果。使用内置 MMDFacade 加载原版 MME 时，回退设备也通过 Facade 创建，以便 MME 获取场景和设备回调。外置旧桥需要提供对应工厂入口才能使用这条回退路径。
+
+给 `run_isolated_ui_probe.py` 追加 `--mme <原版 MMEffect.dll>` 可验证加载真实 MME 时的主窗口、插件工作线程对话框、取消回收及错误桌面退出码。运行器从 `--exe` 同目录复制 `MMDFacade.dll`。`tests/plugins/run_pmd_material_names_probe.py` 可在私有桌面导入 PMD，查看原版 MMEffect 效果分配窗口的材质行，并在新进程重开 PMM 后复核。
 
 按改动涉及的功能选择测试目标。完整清单、构建选项和运行器用法以 [tests/README.md](../../tests/README.md) 为准。
 

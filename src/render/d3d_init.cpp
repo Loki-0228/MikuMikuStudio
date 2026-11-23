@@ -122,21 +122,30 @@ inline void DumpEffectStatus(bool, int, int, int, int, D3DRenderer*) {}
 #endif
 
 // WDDM can reject a legacy windowed swap chain on a non-input desktop while
-// accepting an Ex device on the same hardware. Keep the real legacy factory
-// when an MME provider owns the device creation callbacks.
+// accepting an Ex device on the same hardware. If MME owns device creation,
+// the fallback must go through its bridge as well.
 bool TryIsolatedDevice(IDirect3D9*& factory, D3DRenderer& renderer, UINT adapter, HWND window,
                        const D3DPRESENT_PARAMETERS& preferred, D3DPRESENT_PARAMETERS& pp) {
-    if (!isolated_test_desktop::active || LegacyMmeLoaded()) return false;
+    if (!isolated_test_desktop::active) return false;
+    using WrapFactory = IDirect3D9* (WINAPI*)(IDirect3D9*);
+    WrapFactory wrap = nullptr;
+    if (LegacyMmeLoaded()) {
+        const auto bridge = LegacyMmeHackModule();
+        if (bridge) wrap = reinterpret_cast<WrapFactory>(GetProcAddress(bridge, "MMSWrapIsolatedMmeFactoryV1"));
+        if (!wrap) return false;
+    }
     const auto module = GetModuleHandleW(L"d3d9.dll");
     const auto create = module ? reinterpret_cast<decltype(&Direct3DCreate9Ex)>(
         GetProcAddress(module, "Direct3DCreate9Ex")) : nullptr;
     IDirect3D9Ex* ex = nullptr;
     if (!create || FAILED(create(D3D_SDK_VERSION, &ex))) return false;
+    IDirect3D9* replacement = wrap ? wrap(ex) : ex;
+    if (!replacement) { ex->Release(); return false; }
     auto candidate = preferred;
     const auto createDevice = [&] {
         candidate.Flags = 0;
         candidate.SwapEffect = D3DSWAPEFFECT_DISCARD;
-        return ex->CreateDevice(adapter, D3DDEVTYPE_HAL, window, D3DCREATE_HARDWARE_VERTEXPROCESSING,
+        return replacement->CreateDevice(adapter, D3DDEVTYPE_HAL, window, D3DCREATE_HARDWARE_VERTEXPROCESSING,
                                 &candidate, &renderer.device);
     };
     auto result = createDevice();
@@ -145,9 +154,9 @@ bool TryIsolatedDevice(IDirect3D9*& factory, D3DRenderer& renderer, UINT adapter
         result = createDevice();
     }
     runtime_log::Trace("TEST_UI isolated D3D9Ex CreateDevice=0x%08lx", static_cast<unsigned long>(result));
-    if (FAILED(result)) { ex->Release(); return false; }
+    if (FAILED(result)) { replacement->Release(); return false; }
     factory->Release();
-    renderer.d3d9 = factory = ex;
+    renderer.d3d9 = factory = replacement;
     isolatedExDevice.store(renderer.device, std::memory_order_relaxed);
     renderer.presentParameters = pp = candidate;
     renderer.backbufferFormat = candidate.BackBufferFormat;

@@ -1,8 +1,10 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <Windows.h>
+#include <commctrl.h>
 #include <shlobj.h>
 #include <mms/scene.h>
+#include <mms/display_names.h>
 #include <cstdio>
 #include <cstring>
 #include <new>
@@ -55,6 +57,90 @@ MmsResult ReadMesh(Probe& p, MmsHandle handle, MmsObjectRef object) {
     if (meshes.count != 1 || meshes.stride != sizeof(MmsMeshV1) || !meshes.data) return p.Fail("model mesh missing");
     const auto& mesh = *static_cast<const MmsMeshV1*>(meshes.data);
     return mesh.vertices.count >= 3 && mesh.triangles.count >= 1 ? MMS_OK : p.Fail("model mesh has no indexed triangle");
+}
+
+MmsResult CheckPmdMaterialNames(Probe& p) {
+    const MmsSceneQueryV1 query{Header<MmsSceneQueryV1>(), MMS_STAGE_BIND, MMS_SCENE_CURRENT_TIME,
+        MMS_CHANNEL_MATERIALS};
+    MmsSnapshotV1 snapshot{};
+    if (const auto status = p.scene.acquire(p.scene.context, &query, &snapshot)) return status;
+    struct Lease {
+        Probe& p;
+        MmsHandle handle;
+        ~Lease() { p.scene.release(p.scene.context, handle); }
+    } lease{p, snapshot.handle};
+    MmsSpan objects{}, materials{};
+    if (const auto status = p.scene.objects(p.scene.context, snapshot.handle, &objects)) return status;
+    if (objects.count != 1 || objects.stride != sizeof(MmsObjectV1) || !objects.data) return MMS_E_NOT_READY;
+    const auto& object = *static_cast<const MmsObjectV1*>(objects.data);
+    if (const auto status = p.scene.readChannel(p.scene.context, snapshot.handle, object.object, MMS_CHANNEL_MATERIALS, &materials)) return status;
+    if (materials.count != 3 || materials.stride != sizeof(MmsMaterialV1) || !materials.data)
+        return p.Fail("expected three PMD materials");
+    const auto exe = GetModuleHandleW(nullptr);
+    const auto modelId = reinterpret_cast<uint32_t (__cdecl*)(int)>(GetProcAddress(exe, "ExpGetPmdID"));
+    const auto name = reinterpret_cast<MmsGetModelNameWFn>(GetProcAddress(exe, "MMSGetModelNameW"));
+    const auto facade = GetModuleHandleW(L"MMDFacade.dll");
+    const auto legacyName = reinterpret_cast<const wchar_t*(WINAPI*)(uint64_t, uint32_t, int)>(
+        facade ? GetProcAddress(facade, "GetMaterialName") : nullptr);
+    const bool checkMme = GetEnvironmentVariableW(L"MMS_TEST_PMD_MME", nullptr, 0) != 0;
+    if (!modelId || !name || (checkMme && !legacyName)) return p.Fail("material name exports missing");
+    const auto id = modelId(0);
+    for (unsigned i = 0; i < materials.count; ++i) {
+        wchar_t expected[128]{};
+        if (i != 1) GetEnvironmentVariableW(i == 0 ? L"MMS_TEST_PMD_FIRST" : L"MMS_TEST_PMD_LAST", expected, 128);
+        const auto utf8 = Utf8(expected);
+        const auto value = static_cast<const MmsMaterialV1*>(materials.data)[i].name;
+        if (value.bytes != utf8.size() || (value.bytes && (!value.data || std::memcmp(value.data, utf8.data(), value.bytes))))
+            return p.Fail("native scene snapshot returned the wrong PMD subset name");
+        for (unsigned language : {0u, 1u}) {
+            wchar_t live[128]{};
+            if (name(id, MMS_NAME_MATERIAL, i, language, MMS_NAME_DISPLAY, live, 128) != std::wcslen(expected) + 1 ||
+                std::wcscmp(live, expected)) return p.Fail("live host PMD name differs from snapshot");
+            if (!checkMme) continue;
+            const auto* label = legacyName(id, i, language);
+            if (*expected && !label) return MMS_E_NOT_READY; // Legacy MME observes models on render.
+            if (std::wcscmp(label ? label : L"", expected)) return p.Fail("Facade PMD name differs from snapshot");
+        }
+    }
+    return MMS_OK;
+}
+
+MmsResult CheckMmeRows(Probe& p, HWND list, bool expand) {
+    wchar_t className[64]{};
+    if (GetWindowThreadProcessId(list, nullptr) != GetCurrentThreadId() ||
+        !GetClassNameW(list, className, 64) || _wcsicmp(className, WC_LISTVIEWW)) return MMS_E_ARGUMENT;
+    wchar_t first[128]{}, last[128]{};
+    GetEnvironmentVariableW(L"MMS_TEST_PMD_FIRST", first, 128);
+    GetEnvironmentVariableW(L"MMS_TEST_PMD_LAST", last, 128);
+    int firstRow = -1;
+    std::wstring firstText, middleText;
+    for (int row = 0; row < ListView_GetItemCount(list); ++row) {
+        wchar_t text[512]{};
+        LVITEMW item{};
+        item.iSubItem = 0; item.pszText = text; item.cchTextMax = 512;
+        SendMessageW(list, LVM_GETITEMTEXTW, row, reinterpret_cast<LPARAM>(&item));
+        if (expand && std::wcsstr(text, L"fixture.pmd")) {
+            ListView_SetItemState(list, -1, 0, LVIS_SELECTED | LVIS_FOCUSED);
+            ListView_SetItemState(list, row, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+            PostMessageW(GetAncestor(list, GA_ROOT), WM_COMMAND, 40006, 0);
+            return MMS_OK;
+        }
+        if (expand) continue;
+        if (*first && std::wcsstr(text, first)) {
+            firstRow = row;
+            firstText = text;
+        } else if (firstRow >= 0 && row == firstRow + 1) {
+            middleText = text;
+        }
+        if (*last && std::wcsstr(text, last) && firstRow >= 0 && row == firstRow + 2) {
+            for (const auto& label : {firstText, middleText, std::wstring(text)}) {
+                const auto line = std::string("MMEffect subset row: ") + Utf8(label);
+                p.host.log(p.host.context, 1, {line.data(), line.size()});
+            }
+            return MMS_OK;
+        }
+    }
+    return MMS_E_NOT_READY;
 }
 
 MmsResult InspectScene(Probe& p, unsigned stage) {
@@ -188,6 +274,8 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM action, LPARAM dat
         }
         if (action == 9) return Same(p.removed, p.b) ? MMS_OK : MMS_E_NOT_READY;
         if (action == 12) return DropSource(reinterpret_cast<HWND>(data));
+        if (action == 13) return CheckPmdMaterialNames(p);
+        if (action == 14 || action == 15) return CheckMmeRows(p, reinterpret_cast<HWND>(data), action == 14);
         if (action >= 3 && action <= 8) return InspectScene(p, unsigned(action));
         return MMS_E_ARGUMENT;
     } catch (...) { return p.Fail("model import probe threw an exception"); }

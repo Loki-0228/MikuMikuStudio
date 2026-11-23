@@ -12,6 +12,15 @@ extern "C" BOOL WINAPI MMSSetMmeAccessoryPreparation(BOOL enabled) {
   return mme_re::mmhack::set_accessory_preparation(enabled);
 }
 #ifdef MMS_COMBINED_LEGACY_BRIDGE
+// On success the wrapper takes ownership of the caller's factory reference.
+// Device creation then follows the same MME path as the ordinary DX9 factory.
+extern "C" IDirect3D9* WINAPI MMSWrapIsolatedMmeFactoryV1(IDirect3D9* factory) noexcept {
+  try {
+    auto* wrapped = mme_re::mmhack::runtime().wrap(factory);
+    return wrapped != factory ? wrapped : nullptr;
+  } catch (...) { return nullptr; }
+}
+
 extern "C" BOOL WINAPI MMSCanCaptureMmeAssignmentsV1() noexcept {
   const auto& runtime = mme_re::mmhack::runtime();
   return mme_re::mmhack::can_capture_assignments(runtime.host, runtime.state);

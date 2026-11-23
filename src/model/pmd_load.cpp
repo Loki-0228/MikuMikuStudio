@@ -6,6 +6,7 @@
 #include "mikumikustudio/key_pool.hpp"
 #include "model_geometry_cache_load.hpp"
 #include "pmd_geometry_wire.hpp"
+#include "mikumikustudio/text_encoding.hpp"
 // ===========================================================================
 // VA 0x004BF3E0 - ModelLoadPMD  (original: sub_4BF3E0, 0x2C95 bytes)
 // ===========================================================================
@@ -45,6 +46,10 @@
 #include <algorithm>
 #include <cwchar>
 #include <cmath>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include "pmd_material_names.hpp"
 
 #include <fcntl.h>
 #include <io.h>
@@ -1090,6 +1095,23 @@ static bool LoadModelFile(unsigned char* m, HWND hwnd, const wchar_t* path,
 #if MMD_ORIGINAL_PROFILE
     if (!textComplete) return false;
 #endif
+    if (model.materialCount) {
+        try {
+            auto companion = std::filesystem::path(effekseer > 0 ? effekseerTemplate.c_str() : model.path);
+            companion.replace_extension(L".txt");
+            std::ifstream file(companion, std::ios::binary);
+            if (file) {
+                using Bytes = std::istreambuf_iterator<char>;
+                auto rows = pmd_material_names::Read(Bytes(file), Bytes(), model.materialCount);
+                text_encoding::MaterialNames names;
+                names.reserve(rows.size());
+                for (auto& row : rows) names.push_back({std::move(row), {}});
+                if (!names.empty()) text_encoding::SetMaterialNames(model, std::move(names));
+            }
+        } catch (const std::exception&) {
+            // Invalid or unavailable optional captions leave a valid PMD loadable.
+        }
+    }
     model.loadComplete = 1;
     if (!model_import::Preparing()) model_load_ui::PostLoadInitOrDefer(m);                    // 0x49C850
     model_vertex_cache::RegisterLoaded(m);

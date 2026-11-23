@@ -87,6 +87,11 @@ def run(args):
         raise ValueError('The executable must implement the isolated launcher.')
     shutil.copytree(args.data, root / 'data')
     install(root, args.plugin)
+    if args.mme:
+        shutil.copy2(args.exe.parent / 'MMDFacade.dll', root)
+        package = root / 'PLUGINS/LEGACY/mme'
+        package.mkdir(parents=True)
+        shutil.copy2(args.mme, package / 'MMEffect.dll')
     startup = subprocess.STARTUPINFO()
     startup.dwFlags = subprocess.STARTF_USESHOWWINDOW
     startup.wShowWindow = 0
@@ -115,6 +120,8 @@ def run(args):
                     while not ready(log, trace):
                         assert parent.poll() is None and time.monotonic() < deadline, (parent.poll(), trace)
                         time.sleep(.05)
+                    if args.mme:
+                        assert 'org.mikumikustudio.legacy.mme loaded from' in trace.read_text(encoding='utf-8')
                     [(pid, tid, worker, name)] = events(log, 'ISOLATED_DIALOG')
                     pid, tid, worker = map(int, (pid, tid, worker))
                     assert pid != parent.pid and tid != worker and name.startswith('MMS_Isolated_')
@@ -142,6 +149,8 @@ def run(args):
         with handle(input_desktop(0, False, rights), close_desktop) as after:
             assert identity(after) == original
     report = dict(inputDesktop=original[0], hostSha256=hashlib.sha256(exe.read_bytes()).hexdigest(), passed=evidence)
+    if args.mme:
+        report['mmeSha256'] = hashlib.sha256(args.mme.read_bytes()).hexdigest()
     (root / 'verification.json').write_text(json.dumps(report, indent=2), encoding='utf-8')
     print(json.dumps(report, indent=2))
 
@@ -150,4 +159,5 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     for option in ('exe', 'data', 'plugin', 'output'):
         parser.add_argument('--' + option, type=Path, required=True)
+    parser.add_argument('--mme', type=Path, help='Also load original MMEffect using MMDFacade.dll beside the host.')
     run(parser.parse_args())

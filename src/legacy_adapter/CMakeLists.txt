@@ -30,7 +30,8 @@ if(TARGET mms_legacy_mmhack_core)
     endforeach()
     string(APPEND export_defs "\n    MMSInitializeBuiltinMme @126 PRIVATE\n"
         "    MMSQueueMmeSaveV1 @159 PRIVATE\n"
-        "    MMSCanCaptureMmeAssignmentsV1 @160 PRIVATE\n")
+        "    MMSCanCaptureMmeAssignmentsV1 @160 PRIVATE\n"
+        "    MMSWrapIsolatedMmeFactoryV1 @161 PRIVATE\n")
     set(facade_exports "${CMAKE_CURRENT_BINARY_DIR}/MMDFacade-combined.def")
     file(GENERATE OUTPUT "${facade_exports}" CONTENT "${export_defs}")
 endif()
