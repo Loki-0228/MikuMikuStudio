@@ -104,7 +104,7 @@ mms_embed_plugin_manifest(my_plugin "${CMAKE_CURRENT_SOURCE_DIR}/plugin.json")
 | `mms.physics.simulation` 1.0–1.6 | [独立刚体仿真](physics-simulation.md)提供固定步长、冲量和运动学输入、暂存结果、提交、丢弃与重置。1.1–1.5 逐步开放工程捕获、骨骼驱动、物理后场景求值和可登记的烘焙键。1.6 增加可查询、取消和读取结果的宿主后台刚体烘焙。 |
 | `mms.mesh.export` 1.0–1.5 | [冻结网格导出与工程缓存](mesh-export.md)支持同步和后台 ABC、取消、独立刚体预滚及物理网格输出。1.3 和 1.4 提供模型及附件的工程网格缓存候选与可撤销发布。1.5 增加私有播放世界的刚体和软体模型缓存。 |
 | `mms.settings` 1.0 | [插件全局设置](settings.md)：可选能力 `settings.global`，按清单 ID 隔离，在安装目录的 MMS 设置中进行只读复制和带基线的增量合并。C++17 `mms::sdk::SettingsServices` 调用同一服务。 |
-| `mms.storage` 1.0 | [插件工程数据](storage.md)、两阶段加载、只读保存数据租约；PMM 与插件 JSON 成对保存和中断恢复，提供者名为 `mms.serializer`。生产路径不包含新增的内部 PMM/EMM 同快照入口。 |
+| `mms.storage` 1.0–1.1 | 任意插件通过 `mms.serializer` 与工程同步保存和恢复数据。1.1 增加最终保存路径、保存类型及本次请求的提交结果。[插件工程数据](storage.md) |
 | 其他服务 | 尚未接入，`queryService` 返回 NOT_FOUND。 |
 
 可写属性的[暂存及事务桥](property-stage.md)已在受控编辑宿主中实现，仍使用原 `mms.ui` 表及属性身份。[声明式 INPUT](input.md)及同对象 C++ 包装已接入工具栏、属性扩展行、左右侧栏及各根下的 GROUP，包含草稿、取消、重绑和共同历史。普通宿主查询 `mms.edit` 返回 NOT_FOUND，属性暂存返回 NOT_READY，INPUT 显示为只读。DOCK 返回 UNSUPPORTED。时间线内部和状态栏挂载点尚未开放，全部本体控件及命令也尚未登记。[布局撤销历史](layout-history.md)已提供进程内保存偏好的撤销/重做，不包含用户热键、拓扑变更或持久化历史。未支持的操作不会返回成功。

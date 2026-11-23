@@ -7,12 +7,26 @@
 namespace mikumikustudio::plugins {
 struct StoredData { uint32_t schema = 0; std::vector<unsigned char> bytes; };
 using StoredRecords = std::map<std::string, StoredData>;
+struct StorageSaveBatch {
+    std::wstring destination;
+    std::vector<MmsHandle> participants;
+    uint64_t requestId = 0, generation = 0;
+    uint32_t kind = 0;
+    MmsProjectSaveRequestV1 Request() const noexcept {
+        return {Header<MmsProjectSaveRequestV1>(), requestId, generation, destination.c_str(), kind, 0};
+    }
+};
 class StorageStore;
 struct StorageClient { StorageStore* store = nullptr; std::string id; std::atomic<bool> stopping{false}; uint64_t savedLeaseBytes = 0; };
 // All operations and callbacks are serialized on the creating UI thread.
 class StorageStore {
     friend struct StorageStoreTestAccess;
-    struct Provider { StorageClient* owner; MmsSerializerV1 table; };
+    struct Provider {
+        StorageClient* owner;
+        MmsSerializerV1 table;
+        decltype(MmsSerializerV1_1::captureProject) captureProject;
+        decltype(MmsSerializerV1_1::finished) finished;
+    };
     struct Lease { StorageClient* owner; std::shared_ptr<const StoredData> data; };
     struct Candidate { MmsSerializerV1 table; MmsHandle value; };
     DWORD thread_ = GetCurrentThreadId();
@@ -42,6 +56,8 @@ public:
     MmsHandle RestoreToken(const std::string&) const;
     const StoredRecords& Records() const { return records_; }
     MmsResult Capture(StoredRecords&);
+    MmsResult Capture(StoredRecords&, StorageSaveBatch*);
+    void FinishSave(StorageSaveBatch&, MmsResult) noexcept;
     MmsResult Prepare(StoredRecords);
     // Undo/redo restores only the recorded participants. Every serializer must
     // be available; the disk/last-saved record remains unchanged.

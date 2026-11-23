@@ -1841,7 +1841,15 @@ struct Manager::Impl {
             return Table(major, minor, bytes, out, SettingsApi(i));
         }
         if (id == "mms.render.mme.on12") return Table(major, minor, bytes, out, MmeOn12Api());
-        if (id == "mms.storage") return Table(major, minor, bytes, out, storage.Api(i.storage));
+        if (id == "mms.storage") {
+            if (minor != 1) return Table(major, minor, bytes, out, storage.Api(i.storage));
+            if (major != 1) return MMS_E_VERSION;
+            if (!out || bytes < sizeof(MmsStorageApiV1_1)) return MMS_E_ARGUMENT;
+            MmsStorageApiV1_1 api{storage.Api(i.storage), 1, 0};
+            api.base.h = {sizeof(api), 1, 1};
+            std::memcpy(out, &api, sizeof(api));
+            return MMS_OK;
+        }
         if (id == "mms.edit" && edits) {
             if (!minor) return Table(major, minor, bytes, out, EditApi(i));
             if (major != 1 || minor > 4 || !evaluations || !evaluations->SupportsMotionWrite() ||

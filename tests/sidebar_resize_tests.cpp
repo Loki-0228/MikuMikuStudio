@@ -26,6 +26,7 @@
 #include "mikumikustudio/plugin_scene.hpp"
 #include "mikumikustudio/pmm_extension.hpp"
 #include "mikumikustudio/autosave.hpp"
+#include "mikumikustudio/background_save.hpp"
 #include "../src/plugins/scene_store.hpp"
 #include "../src/plugins/scene_object_history.hpp"
 #include "../src/plugins/history_runtime.hpp"
@@ -2039,6 +2040,9 @@ int main(int argc, char** argv) {
         object_history_checks::Run(app);ShutdownCleanup(app);g_Block=nullptr;delete app;return 0;
     }
 #endif
+    if(argc==2 && std::string(argv[1])=="--project-sync-only") {
+        storage_host_checks::RunProjectSync(app);ShutdownCleanup(app);g_Block=nullptr;delete app;return 0;
+    }
     if(argc==2 && std::string(argv[1])=="--storage-only") {
         storage_host_checks::Run(app);ShutdownCleanup(app);g_Block=nullptr;delete app;return 0;
     }

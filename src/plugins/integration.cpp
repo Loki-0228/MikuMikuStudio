@@ -1355,6 +1355,7 @@ struct ProjectSave::Impl {
     std::uint64_t binding = 0;
     PluginProject data;
     StoredRecords storeRecords;
+    StorageSaveBatch serializers;
     std::wstring destination;
     bool copy = false;
     std::uint64_t frozenRequestId = 0;
@@ -1424,7 +1425,8 @@ bool ValidFrozenEmm(effect_save::EffectBytes bytes) {
         !emm::Trim(first.substr(equals + 1)).empty();
 }
 }
-ProjectSave::ProjectSave(MMDApp* app) : impl_(std::make_unique<Impl>()) {
+ProjectSave::ProjectSave(MMDApp* app) : ProjectSave(app, nullptr, 0) {}
+ProjectSave::ProjectSave(MMDApp* app, const wchar_t* destination, uint32_t kind) : impl_(std::make_unique<Impl>()) {
     if (!app || (app->MainWindow() && GetWindowThreadProcessId(app->MainWindow(), nullptr) != impl_->thread))
         throw std::runtime_error("project save capture requires the UI thread");
     if(app->SceneMutationInProgress() || (manager && owner==app && manager->InCallback()))throw std::runtime_error("project save during callback or scene mutation");
@@ -1462,9 +1464,20 @@ ProjectSave::ProjectSave(MMDApp* app) : impl_(std::make_unique<Impl>()) {
     impl_->app = app; impl_->data = currentProject;
     impl_->runtimeOwner = owner; impl_->capturedManager = manager.get(); impl_->binding = runtimeBinding;
     if (manager && owner == app) {
-        const auto r = manager->Storage().Capture(impl_->data.records);
-        if (r) throw std::runtime_error("plugin serializer save returned " + std::to_string(r));
-        impl_->storeRecords=impl_->data.records;
+        auto& batch = impl_->serializers;
+        if (destination) {
+            batch.destination = destination;
+            batch.kind = kind;
+            batch.generation = impl_->sceneGeneration;
+        }
+        try {
+            const auto r = manager->Storage().Capture(impl_->data.records, destination ? &batch : nullptr);
+            if (r) throw std::runtime_error("plugin serializer save returned " + std::to_string(r));
+            impl_->storeRecords = impl_->data.records;
+        } catch (...) {
+            FinishSerializers(false);
+            throw;
+        }
     }
     std::uint64_t historyRevision=0;
     impl_->frozenSceneAvailable=observed && impl_->sceneGeneration &&
@@ -1475,10 +1488,18 @@ ProjectSave::ProjectSave(MMDApp* app) : impl_(std::make_unique<Impl>()) {
         BoundNativePoseGeneration(app)==impl_->historyBinding;
 #endif
 }
-ProjectSave::~ProjectSave() = default;
+ProjectSave::~ProjectSave() { FinishSerializers(false); }
+
+void ProjectSave::FinishSerializers(bool published) noexcept {
+    if (impl_->serializers.participants.empty() || GetCurrentThreadId() != impl_->thread ||
+        runtimeBinding != impl_->binding || !manager || manager.get() != impl_->capturedManager ||
+        owner != impl_->app || closing || manager->InCallback() || impl_->app->SceneMutationInProgress()) return;
+    manager->Storage().FinishSave(impl_->serializers, published ? MMS_OK : MMS_E_FAILED);
+}
 
 bool ProjectSave::CanPublishTo(const wchar_t* destination) const noexcept {
     if (!destination || !*destination) return false;
+    if (!impl_->serializers.destination.empty() && _wcsicmp(impl_->serializers.destination.c_str(), destination)) return false;
     const auto& source=impl_->data.unreadableSidecarSource;
     if (source.empty()) return true;
     try {
@@ -1735,6 +1756,7 @@ bool ProjectSave::Complete(const wchar_t* destination, bool copy) noexcept {
 }
 bool ProjectSave::Publish(const wchar_t* staged, const wchar_t* destination, bool copy) {
     if (GetCurrentThreadId() != impl_->thread || !PublishDisk(staged, destination, copy)) return false;
+    FinishSerializers(true);
     Complete(destination, copy);
     return true;
 }

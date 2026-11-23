@@ -8,6 +8,7 @@
 #include <array>
 #include <string>
 #include <cstring>
+#include <filesystem>
 #include <cstdio>
 #include <thread>
 #include <new>
@@ -23,7 +24,7 @@ struct Plugin { MmsHostV1 host; MmsUiApiV1 ui{}; MmsUiSurfaceApiV1 surface{}; Mm
     unsigned stateToggle = 0;
     MmsHandle snapshot=0; std::string id; MmsHandle command = 0, menu = 0, button = 0, factory = 0, panel = 0, panel2 = 0, serializer = 0;
     MmsHandle propertyGroup = 0; std::array<MmsHandle, 4> propertyButtons{};
-    int stops = 0, projectValue = 0, candidateValue = 0;
+    int stops = 0, projectValue = 0, candidateValue = 0, capturedValue = 0;
     MmsHandle renderLease = 0; uint64_t renderGeneration = 0;
     MmsRenderApiV1_1 render11{}; MmsRenderApiV1_2 render12{};
     unsigned frameCallbacks = 0, phaseBegins = 0, phaseEnds = 0; };
@@ -267,13 +268,50 @@ static MmsResult RegisterSerializer(Plugin* p){
         // A real exception object, not an error code, is the contract violation
         // under test; the host boundary must catch it and still finish the reset.
         if(serializerCommitThrow){Log(p,"SERIALIZER_COMMIT_THROW_BEGIN");throw std::runtime_error("test serializer commitLoad failure");}
-        p->projectValue=p->candidateValue;Log(p,"SERIALIZER_COMMIT");};
+        p->projectValue=p->candidateValue;Log(p,"SERIALIZER_COMMIT");
+        if (p->id.find("sync-storage") != std::string::npos)
+            Log(p, ("RESTORED\t" + p->id + "\t" + std::to_string(p->projectValue)).c_str());
+    };
     s.cancelLoad=[](void* context,MmsHandle){Log(static_cast<Plugin*>(context),"SERIALIZER_CANCEL");};
     s.save=[](void* context,MmsBytes* bytes,uint32_t* schema,MmsHandle* out)->MmsResult{
         auto* p=static_cast<Plugin*>(context);wchar_t fail[8]{};if(GetEnvironmentVariableW(L"MMS_TEST_SERIALIZER_FAIL",fail,8))return MMS_E_FAILED;
         *bytes={&p->projectValue,sizeof(int)};*schema=1;*out=2;Log(p,"SERIALIZER_SAVE");return MMS_OK;
     };
     s.releaseBytes=[](void* context,MmsHandle){Log(static_cast<Plugin*>(context),"SERIALIZER_RELEASE");};
+    if (p->id.find("sync-storage") != std::string::npos) {
+        MmsStorageApiV1_1 api{};
+        auto query = [&](uint32_t minor, uint32_t size) {
+            return p->host.queryService(p->host.context,S("mms.storage"),1,minor,size,&api);
+        };
+        if (query(2,sizeof(api)) != MMS_E_VERSION || query(1,sizeof(api.base)) != MMS_E_ARGUMENT ||
+            query(1,sizeof(api)) != MMS_OK || api.base.h.minor != 1 ||
+            api.base.h.size != sizeof(api) || api.maxSerializerMinor < 1) return MMS_E_VERSION;
+        MmsSerializerV1_1 ext{s};
+        ext.base.h = {sizeof(ext),1,1};
+        ext.captureProject = [](void* ctx,const MmsProjectSaveRequestV1* req,MmsBytes* bytes,uint32_t* schema,MmsHandle* lease)->MmsResult {
+            auto* p = static_cast<Plugin*>(ctx);
+            if (!req || req->h.size != sizeof(*req) || !req->requestId || !req->sceneGeneration ||
+                !req->projectPath || !std::filesystem::path(req->projectPath).is_absolute() || req->reserved) return MMS_E_ARGUMENT;
+            wchar_t marker[MAX_PATH]{};
+            if (p->id.back() == 'b' && GetEnvironmentVariableW(L"MMS_SYNC_DENY_MARKER",marker,MAX_PATH) &&
+                GetFileAttributesW(marker) != INVALID_FILE_ATTRIBUTES) return MMS_E_FAILED;
+            p->capturedValue = int(req->requestId * 10 + (p->id.back() == 'b' ? 2 : 1));
+            *bytes = {&p->capturedValue,sizeof(int)}; *schema = 1; *lease = 2;
+            const auto line = "CAPTURE\t" + p->id + "\t" + std::to_string(req->requestId) + "\t" +
+                std::to_string(req->kind) + "\t" + std::filesystem::path(req->projectPath).u8string() + "\t" +
+                std::to_string(GetCurrentThreadId());
+            Log(p,line.c_str());
+            return MMS_OK;
+        };
+        ext.finished = [](void* ctx,const MmsProjectSaveRequestV1* req,MmsResult result) {
+            auto* p = static_cast<Plugin*>(ctx);
+            const auto line = "FINISH\t" + p->id + "\t" + std::to_string(req->requestId) + "\t" +
+                std::to_string(req->kind) + "\t" + std::filesystem::path(req->projectPath).u8string() + "\t" +
+                std::to_string(GetCurrentThreadId()) + "\t" + std::to_string(result);
+            Log(p,line.c_str());
+        };
+        return p->host.registerProvider(p->host.context,S("mms.serializer"),{p->id.data(),p->id.size()},&ext,sizeof(ext),&p->serializer);
+    }
     return p->host.registerProvider(p->host.context,S("mms.serializer"),{p->id.data(),p->id.size()},&s,sizeof(s),&p->serializer);
 }
 static bool CheckLayoutNegotiation(const MmsHostV1& host) {
@@ -543,7 +581,9 @@ static void MMS_CALL Event(void* context, const MmsEventV1* event) {
         if(!(project.projectId.lo||project.projectId.hi) || !project.path.bytes){Log(p,"PROJECT_PAYLOAD_FAIL");return;}
         MmsStorageApiV1 api{};MmsBytes bytes{};uint32_t schema=0;MmsHandle lease=0;
         if(p->host.queryService(p->host.context,S("mms.storage"),1,0,sizeof(api),&api) || api.readSaved(api.context,&bytes,&schema,&lease)){Log(p,"SAVED_READ_FAIL");return;}
-        const bool same=schema==1 && bytes.bytes==sizeof(int) && !std::memcmp(bytes.data,&p->projectValue,sizeof(int));
+        const auto expected = p->id.find("sync-storage") != std::string::npos && event->kind == MMS_EVENT_PROJECT_SAVED ?
+            p->capturedValue : p->projectValue;
+        const bool same=schema==1 && bytes.bytes==sizeof(int) && !std::memcmp(bytes.data,&expected,sizeof(int));
         api.releaseSaved(api.context,lease);
         Log(p,same?(event->kind==MMS_EVENT_PROJECT_OPENED?"PROJECT_OPENED_PASS":"PROJECT_SAVED_PASS"):"SAVED_BYTES_FAIL");
         if(ReadScene(p,false))Log(p,"PROJECT_SCENE_FAIL");

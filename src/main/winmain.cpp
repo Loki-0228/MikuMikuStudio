@@ -52,11 +52,55 @@ __declspec(dllexport) DWORD NvOptimusEnablement = 1;
 __declspec(dllexport) DWORD AmdPowerXpressRequestHighPerformance = 1;
 }
 
+namespace {
+constexpr wchar_t testUiPrefix[] = L"--test-ui=";
+
+LRESULT CALLBACK KeepTestWindowInactive(int code, WPARAM wp, LPARAM lp) {
+    if (code == HCBT_ACTIVATE || code == HCBT_SETFOCUS) return 1;
+    return CallNextHookEx(nullptr, code, wp, lp);
+}
+
+struct TestWindowMode {
+    HHOOK hook = nullptr;
+    ~TestWindowMode() { if (hook) UnhookWindowsHookEx(hook); }
+
+    bool Select(const wchar_t* mode, int& show) {
+        if (wcscmp(mode, L"isolated") == 0) {
+            BOOL receivesInput = TRUE;
+            if (!GetUserObjectInformationW(GetThreadDesktop(GetCurrentThreadId()), UOI_IO,
+                                           &receivesInput, sizeof(receivesInput), nullptr) || receivesInput)
+                return false;
+            show = SW_SHOWMAXIMIZED;
+            return true;
+        }
+        if (wcscmp(mode, L"hidden") == 0) show = SW_HIDE;
+        else if (wcscmp(mode, L"taskbar") == 0) show = SW_SHOWMINNOACTIVE;
+        else return false;
+        hook = SetWindowsHookExW(WH_CBT, KeepTestWindowInactive, nullptr, GetCurrentThreadId());
+        return hook != nullptr;
+    }
+};
+}
+
 int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
                    LPSTR lpCmdLine, int nShowCmd) {
     using namespace mikumikustudio;
 
+    int argc = 0;
+    wchar_t** argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    TestWindowMode testWindows;
+    const wchar_t* testMode = nullptr;
+    for (int i = 1; argv && i < argc; ++i) {
+        constexpr size_t prefixLength = _countof(testUiPrefix) - 1;
+        if (wcsncmp(argv[i], testUiPrefix, prefixLength)) continue;
+        if (testMode || !testWindows.Select(argv[i] + prefixLength, nShowCmd)) {
+            LocalFree(argv);
+            return ERROR_INVALID_PARAMETER;
+        }
+        testMode = argv[i] + prefixLength;
+    }
     runtime_log::Initialize();
+    if (testMode) runtime_log::Write("TEST_UI mode=%ls", testMode);
     // Read the backup directory before device/window startup can fail.
     // The logger keeps its prepared default if settings cannot be read.
     try { autosave::Current(); }
@@ -99,12 +143,11 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
     // WinMain's ANSI command line has already lost characters outside ACP.
     // Parse the original UTF-16 command line, including quoted paths/spaces.
     (void)lpCmdLine;
-    int argc = 0;
-    wchar_t** argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     const wchar_t* scenePath = nullptr;
     bool forceDx9 = false;
     bool useCpu = false;
     for (int i = 1; argv && i < argc; ++i) {
+        if (!wcsncmp(argv[i], testUiPrefix, _countof(testUiPrefix) - 1)) continue;
         if (wcscmp(argv[i], L"--dx9") == 0) forceDx9 = true;
         else if (wcscmp(argv[i], L"--dx12-cpu") == 0) useCpu = true;
         else if (wcscmp(argv[i], L"--bullet3") == 0) physics_backend::Select(physics_backend::Engine::Bullet3);

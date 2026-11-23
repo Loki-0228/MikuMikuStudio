@@ -4,13 +4,16 @@
 #include <string>
 #include <vector>
 #include <filesystem>
+#include <memory>
 
 namespace mikumikustudio {
 class MMDApp;
+namespace plugins { class ProjectSave; }
 // Save to a separate path and keep the active project's name and dirty state.
 bool SaveSceneCopy(MMDApp*, const wchar_t* destination);
 // Save an autosave or recovery copy and report whether its EMM was committed.
-bool SaveSceneBackup(MMDApp*, const wchar_t* destination, bool& effectsPublished);
+bool SaveSceneBackup(MMDApp*, const wchar_t* destination, bool crash, bool& effectsPublished,
+                     std::unique_ptr<plugins::ProjectSave>& completion);
 bool SceneSaveInProgress() noexcept;
 // UI snapshot capture and completion only; background disk IO permits edits.
 bool SceneSaveBlocksEdits() noexcept;

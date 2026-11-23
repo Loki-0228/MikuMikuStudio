@@ -198,7 +198,13 @@ void SafePoint(MMDApp* app) {
     const bool available = (IsWindowEnabled(main) || Exporting(app)) && (Displayable(app) || Exporting(app));
     state.queue.Available(1, available);
     const auto now = Now();
-    if (!available) { state.previousTick = now; return; }
+    state.draining = true;
+    struct Guard { ~Guard() { state.draining = false; } } guard;
+    if (!available) {
+        state.previousTick = now;
+        if (IsWindowEnabled(main)) autosave::Tick(app, GetTickCount64());
+        return;
+    }
     const bool tickDue = now >= state.nextTick;
     const bool playbackReady = std::exchange(state.playbackViewportReady, false) &&
         D3D12PlaybackSampleHeld(app);
@@ -213,8 +219,6 @@ void SafePoint(MMDApp* app) {
         const uint32_t flags = native_ui::EvaluateDirty | (viewportContinuation ? native_ui::RenderDirty : 0u);
         state.queue.Request({1, state.generation, state.geometry, now, flags});
     }
-    state.draining = true;
-    struct Guard { ~Guard() { state.draining = false; } } guard;
     state.queue.Drain(now, 1, [app, finishingPlayback = playbackReady && !tickDue,
                               retrying = legacyRetry || (nativeRetry && nativeContinuation)](const native_ui::UpdateRequest& request) {
         // A scene rendered after Present cannot be re-presented with DISCARD.

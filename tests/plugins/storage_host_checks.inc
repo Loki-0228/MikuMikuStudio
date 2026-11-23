@@ -1,4 +1,30 @@
 namespace storage_host_checks {
+void RunProjectSync(MMDApp* app) {
+    namespace fs = std::filesystem;
+    using namespace mikumikustudio::plugins;
+    if (!app->SceneGeneration()) app->AdvanceSceneGeneration();
+    const auto root = fs::current_path();
+    const auto target = root / L"new.pmm";
+    const auto copy = root / L"copy.pmm";
+    Check(background_save::Request(app,target.c_str()), "accept save to new destination");
+    background_save::Wait(app);
+    Check(!SceneSaveInProgress() && ReadPluginProject(target).records.size() == 3, "three published serializer records");
+    Check(SaveSceneCopy(app,copy.c_str()), "publish generic copy");
+    const auto priorMain = FileHash(copy), priorSide = FileHash(PluginSidecar(copy));
+    Check(!SaveSceneCopy(app,copy.c_str()), "existing copy rejects disk publication");
+    Check(FileHash(copy) == priorMain && FileHash(PluginSidecar(copy)) == priorSide, "both previous files intact");
+    const auto denied = root / L"denied.pmm";
+    const auto marker = root / L"deny-capture";
+    SetEnvironmentVariableW(L"MMS_SYNC_DENY_MARKER",marker.c_str());
+    { std::ofstream flag(marker); flag << '1'; }
+    Check(!SaveSceneCopy(app,denied.c_str()) && !fs::exists(denied) && !fs::exists(PluginSidecar(denied)),
+          "capture failure publishes neither member");
+    fs::remove(marker);
+    autosave::Initialize(app);
+    Check(autosave::BackupNow(app,true) == autosave::Result::Saved, "synchronous crash recovery save path");
+    autosave::Shutdown();
+    Check(!IsWindowVisible(app->MainWindow()), "sync save host remained hidden");
+}
 unsigned FindCommand(HMENU menu){
     for(int i=0;i<GetMenuItemCount(menu);++i){
         if(auto child=GetSubMenu(menu,i)){if(auto id=FindCommand(child))return id;}

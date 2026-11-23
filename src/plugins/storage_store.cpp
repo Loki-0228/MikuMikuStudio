@@ -83,12 +83,22 @@ MmsResult StorageStore::Register(StorageClient& client, MmsString name, const vo
     if (client.stopping) return MMS_E_NOT_READY;
     if (!out || !data || bytes < sizeof(MmsSerializerV1)) return MMS_E_ARGUMENT;
     const auto& table = *static_cast<const MmsSerializerV1*>(data);
-    if (!Valid(&table) || table.h.size > bytes || !table.prepareLoad || !table.commitLoad || !table.cancelLoad || !table.save || !table.releaseBytes || String(name) != client.id || !ValidId(client.id)) return MMS_E_ARGUMENT;
+    if (table.h.major != 1 || table.h.minor > 1 || table.h.size < sizeof(table) || table.h.size > bytes ||
+        !table.prepareLoad || !table.commitLoad || !table.cancelLoad || !table.save || !table.releaseBytes ||
+        String(name) != client.id || !ValidId(client.id)) return MMS_E_ARGUMENT;
+    Provider provider{&client, table};
+    if (table.h.minor == 1) {
+        if (table.h.size < sizeof(MmsSerializerV1_1)) return MMS_E_ARGUMENT;
+        const auto& ext = *static_cast<const MmsSerializerV1_1*>(data);
+        if (!ext.captureProject || !ext.finished) return MMS_E_ARGUMENT;
+        provider.captureProject = ext.captureProject;
+        provider.finished = ext.finished;
+    }
     for (auto& [h, p] : providers_) if (p.owner->id == client.id) return MMS_E_CONFLICT;
     // Restore retained state before accepting a late provider. Allocate its map
     // node before the irreversible commit; a failure leaves the data retained.
     if (next_ == (std::numeric_limits<MmsHandle>::max)()) return MMS_E_BUSY;
-    const auto h = next_; auto inserted = providers_.emplace(h, Provider{&client, table});
+    const auto h = next_; auto inserted = providers_.emplace(h, provider);
     if (!inserted.second) return MMS_E_FAILED;
     ++next_;
     Busy guard(busy_); const auto found = records_.find(client.id); MmsHandle candidate = 0;
@@ -118,15 +128,28 @@ bool StorageStore::Retire(StorageClient& c) {
     return true;
 }
 MmsResult StorageStore::Capture(StoredRecords& out) {
+    return Capture(out, nullptr);
+}
+MmsResult StorageStore::Capture(StoredRecords& out, StorageSaveBatch* batch) {
     if (auto r = Ready()) return r;
     Busy guard(busy_);
     return Boundary([&]() -> MmsResult {
         auto result = records_;
+        MmsProjectSaveRequestV1 request{};
+        if (batch) {
+            if (next_ == (std::numeric_limits<MmsHandle>::max)()) return MMS_E_BUSY;
+            batch->participants.reserve(providers_.size());
+            batch->requestId = next_++;
+            request = batch->Request();
+        }
         for (const auto& [h, p] : providers_) {
             if (p.owner->stopping) return MMS_E_NOT_READY;
             MmsBytes bytes{}; uint32_t schema = 0; MmsHandle lease = 0;
-            auto r = Boundary([&] { return p.table.save(p.table.context, &bytes, &schema, &lease); });
+            auto r = Boundary([&] { return batch && p.captureProject ?
+                p.captureProject(p.table.context, &request, &bytes, &schema, &lease) :
+                p.table.save(p.table.context, &bytes, &schema, &lease); });
             if (r) return r;
+            if (batch && p.finished) batch->participants.push_back(h);
             // Once save succeeds release exactly once, even if copying throws.
             const auto copied = Boundary([&] { result[p.owner->id] = Copy(bytes, schema); return MMS_OK; });
             const auto released = Boundary([&] { p.table.releaseBytes(p.table.context, lease); return MMS_OK; });
@@ -135,6 +158,18 @@ MmsResult StorageStore::Capture(StoredRecords& out) {
         }
         out.swap(result); return MMS_OK;
     });
+}
+void StorageStore::FinishSave(StorageSaveBatch& batch, MmsResult result) noexcept {
+    auto participants = std::move(batch.participants);
+    if (participants.empty() || Ready() != MMS_OK) return;
+    Busy guard(busy_);
+    const auto request = batch.Request();
+    for (const auto h : participants) {
+        const auto it = providers_.find(h);
+        if (it == providers_.end() || it->second.owner->stopping) continue;
+        const auto& p = it->second;
+        Boundary([&] { p.finished(p.table.context, &request, result); return MMS_OK; });
+    }
 }
 void StorageStore::CancelCandidates() noexcept {
     for (auto it = candidates_.rbegin(); it != candidates_.rend(); ++it)

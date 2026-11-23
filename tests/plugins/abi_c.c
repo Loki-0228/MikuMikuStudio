@@ -109,6 +109,9 @@ _Static_assert(sizeof(MmsUiRefreshApiV1) == 64, "refresh API");
 #include <mms/storage.h>
 _Static_assert(sizeof(MmsSerializerV1) == 56, "serializer");
 _Static_assert(sizeof(MmsStorageApiV1) == 32, "storage");
+_Static_assert(sizeof(MmsSerializerV1_1) == 72 && offsetof(MmsSerializerV1_1, captureProject) == sizeof(MmsSerializerV1), "project serializer prefix");
+_Static_assert(sizeof(MmsStorageApiV1_1) == 40 && offsetof(MmsStorageApiV1_1, maxSerializerMinor) == sizeof(MmsStorageApiV1), "storage 1.1 prefix");
+_Static_assert(sizeof(MmsProjectSaveRequestV1) == 40 && offsetof(MmsProjectSaveRequestV1, projectPath) == 24, "project save request");
 _Static_assert(sizeof(MmsSceneQueryV1) == 80, "scene query");
 _Static_assert(sizeof(MmsSnapshotV1) == 40, "scene snapshot");
 _Static_assert(sizeof(MmsSceneApiV1) == 48, "scene service");

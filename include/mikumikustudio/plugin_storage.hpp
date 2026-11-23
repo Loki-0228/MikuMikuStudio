@@ -20,7 +20,9 @@ public:
     // Capture serializers on the UI thread. The snapshot owns its byte copies;
     // no plugin lease or live scene pointer is needed by PublishDisk.
     explicit ProjectSave(MMDApp*);
+    ProjectSave(MMDApp*, const wchar_t* destination, uint32_t kind);
     ~ProjectSave();
+    void FinishSerializers(bool published) noexcept;
     bool CaptureEffects(const wchar_t* destination, bool copy, bool numbered, bool captureLegacyBackupEffects);
     bool CanPublishTo(const wchar_t* destination) const noexcept;
     bool HasCapturedEffects() const noexcept;

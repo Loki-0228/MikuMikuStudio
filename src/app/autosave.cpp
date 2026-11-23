@@ -280,7 +280,8 @@ bool HasRecoveryContent(MMDApp* app) {
     return false;
 }
 void WarnIfFull(MMDApp* app) noexcept {
-    if (!full || fullWarningShown || saving.load() || !Ready(app, false)) return;
+    if (!full || fullWarningShown || saving.load() || !Ready(app, false) ||
+        !IsWindowVisible(app->MainWindow()) || IsIconic(app->MainWindow())) return;
     try {
         const std::wstring message = std::wstring(Text(app,
             L"以下备份文件夹已达到数量上限（", L"These backup folders have reached the limit (",
@@ -520,7 +521,9 @@ Result BackupNow(MMDApp* app, bool crash) noexcept {
         }
         const auto destination = NewName(app, crash, directory);
         bool effectsPublished = false;
-        if (destination.empty() || !SaveSceneBackup(app, destination.c_str(), effectsPublished)) return Result::Failed;
+        std::unique_ptr<plugins::ProjectSave> completion;
+        if (destination.empty() || !SaveSceneBackup(app, destination.c_str(), crash, effectsPublished, completion))
+            return Result::Failed;
         // Commit the new backup first. A failed save must never cost an old backup.
         // Also protect the currently opened project even if it is a recovery file.
         std::error_code ec;
@@ -530,6 +533,7 @@ Result BackupNow(MMDApp* app, bool crash) noexcept {
             if (!crash) RefreshCapacity(app);
             return Result::Full;
         }
+        if (completion) completion->FinishSerializers(true);
         if (rotation == Rotation::CleanupIncomplete)
             runtime_log::WritePath("AUTOSAVE saved; old backups could not all be removed", destination.c_str());
         // Legacy notification requires a later render callback. Crash recovery

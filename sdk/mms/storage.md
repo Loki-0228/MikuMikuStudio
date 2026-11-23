@@ -1,6 +1,19 @@
 # 工程序列化接口参考
 
-本页对应 `storage.h` 的 ABI 1.0。所有结构按 8 字节对齐，调用约定为 `MMS_CALL`。插件只链接自身依赖，不链接 MMS 的导入库。
+本页对应 `storage.h` 的 ABI 1.0 和 1.1。所有结构按 8 字节对齐，调用约定为 `MMS_CALL`。
+
+## 随工程同步保存（1.1）
+
+任何原生插件均可将自己的工程数据接入 MMS 的保存事务。先用 `queryService` 查询 `mms.storage` 的 1.1 版，输出表为 `MmsStorageApiV1_1`。当 `maxSerializerMinor >= 1` 时，用自己的插件 ID 注册 `mms.serializer`，传入 `MmsSerializerV1_1`，将 `base.h` 设为 `{sizeof(table), 1, 1}`。需要兼容旧宿主的插件可在查询失败时注册 1.0 表。两版提供者可以同时参与一次保存。
+
+| 回调 | 插件可依赖的行为 |
+| --- | --- |
+| `captureProject(context, request, bytes, schema, lease)` | 在 UI 线程冻结本次工程数据。各插件收到相同的 `requestId`、`sceneGeneration`、最终 PMM 绝对路径和保存类型。宿主复制成功返回的数据后调用 `base.releaseBytes`，包括后续保存失败的情况。 |
+| `finished(context, request, result)` | 在 UI 线程通知捕获成功且仍然注册的提供者。结果为 `MMS_OK` 时，事务已发布，备份也已通过本轮保留检查。`MMS_E_FAILED` 表示宿主未确认本次保存成功。插件可用请求 ID 匹配捕获时的版本。 |
+
+保存类型见 `MMS_PROJECT_SAVE_*` 常量，涵盖原地保存、保存到新路径、编号保存、工程副本、定时备份和崩溃备份。编号保存提供实际分配的文件名。路径指针只在回调内有效，请求 ID 在当前宿主存储实例内唯一。回执描述捕获时的工程，期间产生的新编辑仍属于当前工程。崩溃备份只在宿主能够安全捕获时执行；进程终止、关闭或插件卸载可能使回执无法送达。插件应允许下次打开直接从已发布记录恢复。撤销和重做快照继续使用 `base.save`。
+
+宿主将各插件的任意二进制记录按插件 ID 和 schema 写入 `<工程名>.pmm.mms-plugins.json`，与 PMM 一起校验、提交及恢复。某个提供者拒绝捕获会取消整次保存，已经捕获的插件可得到失败回执。插件无需向目标目录写文件。这个接口管理的是工程旁车中的记录；独立文件格式的原地发布仍需相应的文件事务支持。恢复工程时沿用 `prepareLoad`、`commitLoad` 和 `cancelLoad`。
 
 ## 注册
 

@@ -19,6 +19,7 @@
 #include "mikumikustudio/autosave.hpp"
 #include "mikumikustudio/legacy_mme.hpp"
 #include "mikumikustudio/plugin_storage.hpp"
+#include <mms/storage.h>
 #include <atomic>
 #include <filesystem>
 #include "mikumikustudio/mmv4mms.hpp"
@@ -1215,11 +1216,9 @@ struct SceneSnapshot {
     std::uint64_t historyBinding = 0, historyRevision = 0;
 #endif
 };
-static bool CaptureScene(MMDApp* app, const wchar_t* target, bool backup, SceneSnapshot& snapshot,
-                         bool captureLegacyBackupEffects) {
-#if MMD_ORIGINAL_PROFILE
-    (void)captureLegacyBackupEffects;
-#endif
+static bool CaptureScene(MMDApp* app, const wchar_t* target, uint32_t kind, SceneSnapshot& snapshot) {
+    const bool captureLegacyBackupEffects = kind == MMS_PROJECT_SAVE_AUTOSAVE || kind == MMS_PROJECT_SAVE_CRASH_BACKUP;
+    const bool backup = kind == MMS_PROJECT_SAVE_COPY || captureLegacyBackupEffects;
     if (!app) return false;
     // A scene whose post-replacement reset was refused is still half loaded:
     // it mixes the replaced project with the half-read one. No PMM snapshot
@@ -1355,7 +1354,6 @@ static bool CaptureScene(MMDApp* app, const wchar_t* target, bool backup, SceneS
         MessageBoxW(main,message.c_str(),captions[language],MB_OK|MB_ICONERROR);
         return false;
     }
-    snapshot.plugins = std::make_unique<plugins::ProjectSave>(s);
     snapshot.meshCache = mesh_bake_cache::CaptureSave(*s);
     if (!pmm_extension::Representable(extensions)) {
         if (backup) return false;
@@ -1404,6 +1402,11 @@ static bool CaptureScene(MMDApp* app, const wchar_t* target, bool backup, SceneS
     snapshot.target = std::filesystem::absolute(target).lexically_normal().wstring();
     if (snapshot.target.size() >= kPathFieldCapacity) return false;
 #if !MMD_ORIGINAL_PROFILE
+    if (snapshot.numberedManualVersions) kind = MMS_PROJECT_SAVE_NUMBERED;
+    else if (kind == MMS_PROJECT_SAVE_MANUAL && (!*app->EnvFileName() ||
+        _wcsicmp(snapshot.target.c_str(), std::filesystem::absolute(app->EnvFileName()).lexically_normal().c_str())))
+        kind = MMS_PROJECT_SAVE_AS;
+    snapshot.plugins = std::make_unique<plugins::ProjectSave>(s, snapshot.target.c_str(), kind);
     if (!snapshot.plugins->CanPublishTo(snapshot.target.c_str())) {
         if (!backup && main)
             ShowUiMessage(app,main,UiMessage::SaveWithoutPluginSidecar,MB_OK|MB_ICONWARNING,snapshot.target.c_str());
@@ -1693,18 +1696,17 @@ static background_save::Status SaveCompletionStatus(SaveCompletion result, backg
     }
 }
 
-enum class SavePurpose { Project, Copy, Backup };
-
-static bool SaveSynchronously(MMDApp* app, const wchar_t* target, SavePurpose purpose,
-                              bool* effectsPublished = nullptr) {
+static bool SaveSynchronously(MMDApp* app, const wchar_t* target, uint32_t kind,
+                              bool* effectsPublished = nullptr,
+                              std::unique_ptr<plugins::ProjectSave>* backupCompletion = nullptr) {
     if (effectsPublished) *effectsPublished = false;
     if (saveInProgress.exchange(true)) return false;
-    const bool backup = purpose != SavePurpose::Project;
+    const bool backup = kind != MMS_PROJECT_SAVE_MANUAL;
     SaveEditScope editScope(app);
     if (backup) editScope.end = SaveEditScope::End::ReplayClose;
     try {
         SceneSnapshot snapshot;
-        if (!CaptureScene(app, target, backup, snapshot, purpose == SavePurpose::Backup)) {
+        if (!CaptureScene(app, target, kind, snapshot)) {
             if (snapshot.effectCaptureFailed)
                 background_save::SetStatus(app, background_save::Status::EffectCaptureFailed);
             return false;
@@ -1712,6 +1714,7 @@ static bool SaveSynchronously(MMDApp* app, const wchar_t* target, SavePurpose pu
         if (!WriteSnapshot(snapshot)) { if (!backup) SaveFailure(app); return false; }
         const bool frozen = snapshot.plugins && snapshot.plugins->HasCapturedEffects();
         if (effectsPublished) *effectsPublished = frozen;
+        if (!backupCompletion && snapshot.plugins) snapshot.plugins->FinishSerializers(true);
         // Copy callers own rotation and any legacy effect notification.
         // Frozen effects need a provider receipt after the disk commit.
         const auto completion = !backup || frozen ?
@@ -1721,13 +1724,16 @@ static bool SaveSynchronously(MMDApp* app, const wchar_t* target, SavePurpose pu
             editScope.end = SaveEditScope::End::KeepOpen;
         } else
             editScope.end = SaveEditScope::End::ReplayClose;
+        if (backupCompletion) *backupCompletion = std::move(snapshot.plugins);
         return true;
     } catch (...) { if (!backup) SaveFailure(app); return false; }
 }
-bool SaveSceneFile(MMDApp* app) { return SaveSynchronously(app, app->EnvFileName(), SavePurpose::Project); }
-bool SaveSceneCopy(MMDApp* app, const wchar_t* target) { return SaveSynchronously(app, target, SavePurpose::Copy); }
-bool SaveSceneBackup(MMDApp* app, const wchar_t* target, bool& effectsPublished) {
-    return SaveSynchronously(app, target, SavePurpose::Backup, &effectsPublished);
+bool SaveSceneFile(MMDApp* app) { return SaveSynchronously(app, app->EnvFileName(), MMS_PROJECT_SAVE_MANUAL); }
+bool SaveSceneCopy(MMDApp* app, const wchar_t* target) { return SaveSynchronously(app, target, MMS_PROJECT_SAVE_COPY); }
+bool SaveSceneBackup(MMDApp* app, const wchar_t* target, bool crash, bool& effectsPublished,
+                     std::unique_ptr<plugins::ProjectSave>& completion) {
+    return SaveSynchronously(app, target, crash ? MMS_PROJECT_SAVE_CRASH_BACKUP : MMS_PROJECT_SAVE_AUTOSAVE,
+                             &effectsPublished, &completion);
 }
 
 namespace background_save {
@@ -1769,6 +1775,7 @@ void Finish(MMDApp* app) {
     if (success || backup) editScope.end = SaveEditScope::End::ReplayClose;
     auto completion = SaveCompletion::Saved;
     try {
+        if (finished->snapshot.plugins) finished->snapshot.plugins->FinishSerializers(success);
         if (success) completion = CompleteSave(app, finished->snapshot);
         if (currentScene() && completion == SaveCompletion::Saved) SetStatus(app, outcome);
         if (finished->options.completed) finished->options.completed(success);
@@ -1882,7 +1889,7 @@ bool Request(MMDApp* app, const wchar_t* destination, Options options) {
         auto pending = std::make_unique<Job>();
         pending->options = std::move(options);
         SetStatus(app, backup ? Status::BackingUp : Status::Saving, true);
-        if (!CaptureScene(app, destination, backup, pending->snapshot, backup)) {
+        if (!CaptureScene(app, destination, backup ? MMS_PROJECT_SAVE_AUTOSAVE : MMS_PROJECT_SAVE_MANUAL, pending->snapshot)) {
             SetStatus(app, pending->snapshot.effectCaptureFailed ? Status::EffectCaptureFailed :
                 backup ? Status::BackupFailed : Status::Failed);
             return false;

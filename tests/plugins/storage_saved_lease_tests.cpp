@@ -97,6 +97,62 @@ void LifecycleAndThread() {
     CHECK(client.savedLeaseBytes==0 && !store.HasLeases(client) && store.Retire(client));
 }
 
+void ProjectSaveCallbacks() {
+    struct State { int captured = 0, released = 0, history = 0, finished = 0; MmsResult result = MMS_OK; };
+    State state;
+    StorageStore store;
+    StorageClient client;
+    client.id = "fixture";
+    MmsSerializerV1_1 table{};
+    auto& base = table.base;
+    base.h = {sizeof(table), 1, 1};
+    base.context = &state;
+    base.prepareLoad = [](void*, MmsBytes, uint32_t, MmsHandle* h) { *h = 1; return MMS_OK; };
+    base.commitLoad = base.cancelLoad = [](void*, MmsHandle) {};
+    base.save = [](void* ctx, MmsBytes* data, uint32_t* schema, MmsHandle* h) {
+        ++static_cast<State*>(ctx)->history;
+        *data = {}; *schema = 1; *h = 2; return MMS_OK;
+    };
+    base.releaseBytes = [](void* ctx, MmsHandle h) { CHECK(h == 2); ++static_cast<State*>(ctx)->released; };
+    table.captureProject = [](void* ctx, const MmsProjectSaveRequestV1* request, MmsBytes* bytes, uint32_t* schema, MmsHandle* h) {
+        CHECK(request->requestId && request->kind == MMS_PROJECT_SAVE_COPY && request->sceneGeneration == 17);
+        CHECK(std::wstring(request->projectPath) == L"X:\\copy.pmm");
+        ++static_cast<State*>(ctx)->captured;
+        *schema = 4; *bytes = {}; *h = 2; return MMS_OK;
+    };
+    table.finished = [](void* ctx, const MmsProjectSaveRequestV1*, MmsResult result) {
+        auto& state = *static_cast<State*>(ctx); ++state.finished; state.result = result;
+    };
+    MmsHandle old = 0, replacement = 0;
+    CHECK(store.Register(client, Text(client.id), &table, sizeof(base), &old) == MMS_E_ARGUMENT && !old);
+    CHECK(store.Register(client, Text(client.id), &table, sizeof(table), &old) == MMS_OK);
+    StoredRecords records;
+    CHECK(store.Capture(records) == MMS_OK && state.history == 1 && !state.captured && records.at(client.id).schema == 1);
+    StorageSaveBatch pending;
+    pending.destination = L"X:\\copy.pmm"; pending.generation = 17; pending.kind = MMS_PROJECT_SAVE_COPY;
+    CHECK(store.Capture(records, &pending) == MMS_OK && state.captured == 1 && records.at(client.id).schema == 4);
+    CHECK(store.Unregister(client, old) == MMS_OK);
+    CHECK(store.Register(client, Text(client.id), &table, sizeof(table), &replacement) == MMS_OK && old != replacement);
+    store.FinishSave(pending, MMS_OK);
+    CHECK(!state.finished);
+    CHECK(store.Capture(records, &pending) == MMS_OK);
+    store.FinishSave(pending, MMS_E_FAILED);
+    store.FinishSave(pending, MMS_OK);
+    CHECK(state.finished == 1 && state.result == MMS_E_FAILED && state.released == 3);
+    StorageClient other;
+    other.id = "second";
+    table.captureProject = [](void*, const MmsProjectSaveRequestV1*, MmsBytes*, uint32_t*, MmsHandle*) {
+        return MMS_E_FAILED;
+    };
+    MmsHandle rejecting = 0;
+    CHECK(store.Register(other, Text(other.id), &table, sizeof(table), &rejecting) == MMS_OK);
+    StoredRecords untouched;
+    CHECK(store.Capture(untouched, &pending) == MMS_E_FAILED && untouched.empty());
+    CHECK(pending.participants.size() == 1 && pending.participants.front() == replacement);
+    store.FinishSave(pending, MMS_E_FAILED);
+    CHECK(state.finished == 2 && state.result == MMS_E_FAILED && state.released == 4);
+}
+
 void RealByteQuota() {
     StorageStore store;StorageClient client;client.id="a";const auto api=store.Api(client);
     auto publish=[&](std::size_t size,unsigned char value) {
@@ -123,4 +179,4 @@ void RealByteQuota() {
     CHECK(client.savedLeaseBytes==0 && StorageStoreTestAccess::Total(store)==0);
 }
 }
-int main() {Run();LifecycleAndThread();RealByteQuota();std::printf("storage_saved_lease_tests: %u checks, %u failures\n",checks,failures);return failures?1:0;}
+int main() {Run();LifecycleAndThread();ProjectSaveCallbacks();RealByteQuota();std::printf("storage_saved_lease_tests: %u checks, %u failures\n",checks,failures);return failures?1:0;}

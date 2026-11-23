@@ -456,7 +456,7 @@ bool InitMainWindowAndD3D(MMDApp* app, void* hInstanceIn, int nShowCmd) {
     // written below so "restore" returns to the last non-maximized size.
     // Background integration callers explicitly request SW_HIDE. Keep their
     // main window hidden while retaining the ordinary maximized startup.
-    wndpl.showCmd = nShowCmd == SW_HIDE ? SW_HIDE : SW_SHOWMAXIMIZED;
+    wndpl.showCmd = nShowCmd == SW_HIDE || nShowCmd == SW_SHOWMINNOACTIVE ? nShowCmd : SW_SHOWMAXIMIZED;
     wndpl.rcNormalPosition.left = X;
     wndpl.rcNormalPosition.top = Y;
     wndpl.rcNormalPosition.right = X + nWidth;
