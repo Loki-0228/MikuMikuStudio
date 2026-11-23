@@ -1,3 +1,6 @@
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include "manager.hpp"
 #include "scene_identity.hpp"
 #include "project_storage.hpp"
@@ -12,6 +15,10 @@
 #include <iostream>
 #include <thread>
 #include <limits>
+
+#ifdef small
+#undef small // rpcndr.h defines this as a macro.
+#endif
 
 using namespace mikumikustudio::plugins;
 static int checks = 0;

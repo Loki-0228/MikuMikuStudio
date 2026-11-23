@@ -6,6 +6,7 @@
 #include "mikumikustudio/legacy_mmd_plugin.hpp"
 #include "mikumikustudio/viewport_composition.hpp"
 #include <mms/legacy_viewport.h>
+#include "mikumikustudio/d3d12_native.hpp"
 #include "mikumikustudio/graphics_runtime.hpp"
 #include <dxgi1_4.h>
 #include <wrl/client.h>
@@ -66,6 +67,61 @@ void CheckFrameKeyRepeat(MMDApp* app) {
           MH_RemoveHook(&GetForegroundWindow) == MH_OK, "restore the foreground query");
     SetFocus(previousFocus);
     std::puts("PASS timeline arrow hold and release through the production coordinator");
+}
+
+using CompletedFence = UINT64 (WINAPI*)(ID3D12Fence*);
+CompletedFence realCompletedFence = nullptr;
+bool previewFenceBusy = false;
+UINT64 WINAPI PreviewFence(ID3D12Fence* fence) {
+    return previewFenceBusy ? 0 : realCompletedFence(fence);
+}
+
+void CheckNativePreviewBackpressure(MMDApp* app, const RECT& ui) {
+    using Microsoft::WRL::ComPtr;
+    ComPtr<IDXGIFactory4> factory;
+    ComPtr<IDXGIAdapter1> warp;
+    ComPtr<ID3D12Device> device;
+    if (FAILED(graphics_runtime::CreateFactory2(0, IID_PPV_ARGS(&factory))) ||
+        FAILED(factory->EnumWarpAdapter(IID_PPV_ARGS(&warp))) ||
+        FAILED(graphics_runtime::CreateDevice(warp.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&device)))) {
+        std::puts("SKIP native preview backpressure: WARP unavailable");
+        return;
+    }
+    EnableD3D12Cpu(true);
+    EnableD3D12Native(true);
+    if (!D3D12NativeEligible(app)) {
+        EnableD3D12Native(false);
+        EnableD3D12Cpu(false);
+        std::puts("SKIP native preview backpressure: native viewport route unavailable");
+        return;
+    }
+    ComPtr<ID3D12Fence> fence;
+    Check(SUCCEEDED(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence))),
+          "create a WARP fence to locate the real completion method");
+    auto* target = reinterpret_cast<CompletedFence>((*reinterpret_cast<void***>(fence.Get()))[8]);
+    Hook(target, &PreviewFence, &realCompletedFence);
+    D3DMATRIX world{};
+    world._11=world._22=world._33=world._44=1.0f;
+    Check(RenderD3D12Native(app, reinterpret_cast<const float*>(&world)) && WaitD3D12Native(),
+          "submit an actual native WARP preview before simulating a busy queue");
+    const auto before=app->frameRate.presentedFrames;
+    previewFenceBusy=true;
+    updates::RequestViewport(app);
+    Tick(app);
+    Check(D3D12ViewportNeedsRetry() && app->frameRate.presentedFrames==before,
+          "a busy native fence defers presentation and retains the viewport request");
+    app->state.scrollCbSize=0;
+    Paint(app,ui);
+    Check(app->state.scrollCbSize==sizeof(SCROLLINFO),"editor paints while the native viewport remains busy");
+    CheckFrameKeyRepeat(app);
+    Check(app->frameRate.presentedFrames==before,"timeline navigation never forces a busy preview to present");
+    previewFenceBusy=false;
+    Check(MH_DisableHook(target)==MH_OK && MH_RemoveHook(target)==MH_OK,"restore the real GPU fence query");
+    const auto deadline=GetTickCount64()+1500;
+    while (app->frameRate.presentedFrames==before && GetTickCount64()<deadline) Tick(app);
+    Check(app->frameRate.presentedFrames>before,"the retained native preview presents after the fence clears");
+    EnableD3D12Native(false);
+    EnableD3D12Cpu(false);
 }
 
 MmsLegacyEditorViewportPresentFnV1 editorPresentMode = nullptr;
@@ -552,8 +608,9 @@ void Run(MMDApp* app) {
     Check(!(body.getWorldTransform()==transform),"playback still advances the dynamic rigid body");
     app->PlaybackActive()=0;StopPlayback(app);world->removeRigidBody(&body);
     CheckFrameKeyRepeat(app);
-    CheckLegacyViewportBackpressure(app, ui);
+    CheckNativePreviewBackpressure(app,ui);
     CheckViewportComposition(app);
+    CheckLegacyViewportBackpressure(app, ui);
     CheckEarlyPlaybackWake(app);
     std::printf("METRICS paint=%llu scene=%llu effectBegin=%llu reset=%llu present=%llu\n",
         Count(ui_metrics::Paint),Count(ui_metrics::Scene),Count(ui_metrics::EffectBegin),Count(ui_metrics::Reset),Count(ui_metrics::Present));
