@@ -10,6 +10,9 @@ bool HasPatch4MmsStartup(const fs::path&);
 std::set<std::string> InspectLegacyExports(const fs::path&);
 std::string Sha256(const fs::path&);
 Version WindowsVersion();
+struct MissingLegacyMmdProvider : std::runtime_error {
+    MissingLegacyMmdProvider() : std::runtime_error("MMDPlugin.dll import requires the optional MMS compatibility provider") {}
+};
 struct LoadedModule {
     HMODULE handle = nullptr;
     fs::path path;

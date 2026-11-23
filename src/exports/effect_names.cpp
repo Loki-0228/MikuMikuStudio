@@ -56,8 +56,8 @@ ULONG_PTR* FindMaterialNameImport(HMODULE module, ULONG_PTR original) {
             strnlen_s(reinterpret_cast<const char*>(base + descriptor.Name),
                       size - descriptor.Name) == size - descriptor.Name)
             continue;
-        if (_stricmp(reinterpret_cast<const char*>(base + descriptor.Name),
-                     "MMHack.dll") != 0) continue;
+        const auto* library = reinterpret_cast<const char*>(base + descriptor.Name);
+        if (_stricmp(library, "MMHack.dll") != 0 && _stricmp(library, "MMDFacade.dll") != 0) continue;
         if (!descriptor.FirstThunk || descriptor.FirstThunk >= size) return nullptr;
         auto* thunks = reinterpret_cast<IMAGE_THUNK_DATA*>(base + descriptor.FirstThunk);
         const auto count = (size - descriptor.FirstThunk) / sizeof(*thunks);

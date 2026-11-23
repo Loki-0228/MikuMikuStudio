@@ -21,7 +21,7 @@ def main():
     build = args.build.resolve()
     root = Path(tempfile.mkdtemp(prefix='mmdfacade-callbacks-', dir=build.parent))
     cases = []
-    modes = ['enabled', 'disabled', 'missing', 'unsupported', 'wrong-version', 'create-null', 'create-throw', 'throw', 'post-throw', 'stop', 'title-stop', 'peer', 'array', 'window-stop', 'window-throw', 'queue-stop', 'queue-throw', 'filter-stop', 'filter-throw', 'mouse-stop', 'mouse-throw', 'key-stop', 'key-throw', 'nested-stop', 'nested-throw', 'cwp-stop', 'cwp-throw']
+    modes = ['enabled', 'disabled', 'unsupported', 'wrong-version', 'create-null', 'create-throw', 'throw', 'post-throw', 'stop', 'title-stop', 'peer', 'array', 'window-stop', 'window-throw', 'queue-stop', 'queue-throw', 'filter-stop', 'filter-throw', 'mouse-stop', 'mouse-throw', 'key-stop', 'key-throw', 'nested-stop', 'nested-throw', 'cwp-stop', 'cwp-throw']
     if args.effects:
         args.observer_abi = 4
         modes = ['effect', 'pre-throw', 'pre-stop', 'post-throw', 'post-stop', 'array']
@@ -37,10 +37,10 @@ def main():
                 exe = directory / name
                 test_exe = 'legacy_effect_callback_tests.exe' if args.effects else 'legacy_callback_tests.exe'
                 shutil.copy2(build / 'tests/Release' / test_exe, exe)
-                if mode != 'missing':
-                    provider = directory / layout / 'MMDPlugin.dll'
-                    provider.parent.mkdir(parents=True)
-                    shutil.copy2(build / 'Release/PLUGINS/LEGACY/MMDPlugin.dll', provider)
+                shutil.copy2(build / 'Release/MMDFacade.dll', directory)
+                provider = directory / layout / 'MMDPlugin.dll'
+                provider.parent.mkdir(parents=True)
+                provider.write_bytes(b'Independent MMDPlugin files are ignored by MMS')
                 ids = []
                 fixtures = [(args.reset_abi, 'reset.dll', f'device_reset_v{args.reset_abi}'), (args.observer_abi, 'observer.dll', f'window_observer_v{args.observer_abi}')]
                 if mode == 'peer':
@@ -88,7 +88,7 @@ def main():
                                      timeout=45, creationflags=subprocess.CREATE_NO_WINDOW)
                 (directory / 'result.log').write_bytes(run.stdout + run.stderr)
                 trace = (directory / 'runtime.log').read_text(encoding='utf-8', errors='replace') if (directory / 'runtime.log').exists() else ''
-                required = {'missing': 'startup failed', 'unsupported': 'unsupported legacy MMDPlugin profile',
+                required = {'unsupported': 'unsupported legacy MMDPlugin profile',
                             'wrong-version': 'version does not match', 'create-null': 'factory refused the host',
                             'create-throw': 'reset factory fixture'}.get(mode)
                 passed = run.returncode == 0 and (not required or required in trace)

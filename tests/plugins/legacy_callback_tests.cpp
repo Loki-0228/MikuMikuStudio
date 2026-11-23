@@ -125,7 +125,6 @@ struct StartupMessages {
     static constexpr LRESULT nextResult = LRESULT(0x123456789abLL);
 
     StartupMessages(HWND window, const std::wstring& mode) : owner(window) {
-        if (mode == L"missing") expected = L"MMDPlugin.dll compatibility component is missing";
         if (mode == L"unsupported") expected = L"unsupported legacy MMDPlugin profile";
         if (mode == L"wrong-version") expected = L"version does not match";
         if (mode == L"create-null") expected = L"factory refused the host";
@@ -274,7 +273,7 @@ int wmain(int argc, wchar_t** argv) {
         Check(getHostWindow && !getHostWindow(), "window unavailable before legacy host start");
         legacy_mmd_plugin::Start(app.get());
         messages.Verify();
-        if (mode == L"disabled" || mode == L"missing" || mode == L"unsupported" || mode == L"wrong-version") {
+        if (mode == L"disabled" || mode == L"unsupported" || mode == L"wrong-version") {
             Check(events.empty(), "rejected/disabled package executed a factory");
             legacy_mmd_plugin::Stop();
         } else if (mode == L"create-null" || mode == L"create-throw") {
@@ -321,7 +320,12 @@ int wmain(int argc, wchar_t** argv) {
             }
             Check(Count(40) == 2 && Count(41) == 2 && Count(42) == 2,
                   "outside-callback requests retain their plugin ownership");
-            const auto unowned = reinterpret_cast<int(__cdecl*)()>(GetProcAddress(GetModuleHandleW(L"MMDPlugin.dll"), "createWM_APP_ID"));
+            const auto facade = GetModuleHandleW(L"MMDFacade.dll");
+            const auto unowned = reinterpret_cast<int(__cdecl*)()>(GetProcAddress(facade, "createWM_APP_ID"));
+            const auto version = reinterpret_cast<int(__cdecl*)()>(GetProcAddress(facade, "getMMDPluginVersion"));
+            const auto module = reinterpret_cast<HMODULE(__cdecl*)()>(GetProcAddress(facade, "getMMDPluginModule"));
+            Check(version && version() == 40 && module && module() == facade &&
+                !GetModuleHandleW(L"MMDPlugin.dll"), "MMDPlugin exports use the combined module");
             Check(unowned && unowned() == -1, "unowned caller cannot borrow the last active plugin");
             const auto retiredMessage = allocatedMessage;
             SendMessageW(window, allocatedMessage, 0, 0);
@@ -542,7 +546,7 @@ int wmain(int argc, wchar_t** argv) {
                   "retrieval hook removed after stop");
             Check(events.size() == stoppedCount, "observer called after stop");
             Check(!GetModuleHandleW(L"reset.dll") && !GetModuleHandleW(L"observer.dll") &&
-                !GetModuleHandleW(L"MMDPlugin.dll"), "DLLs did not unload");
+                !GetModuleHandleW(L"MMDFacade.dll") && !GetModuleHandleW(L"MMDPlugin.dll"), "DLLs did not unload");
             if (mode == L"enabled" || mode == L"array") {
                 for (int method = 0; method < 5; ++method) {
                     events.clear(); legacy_mmd_plugin::Start(app.get()); messages.Verify(); events.clear();

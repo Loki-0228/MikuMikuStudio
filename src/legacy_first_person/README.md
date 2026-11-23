@@ -13,7 +13,7 @@ ABI 4 工厂及输入回调保留；原版的 `MMDMainData` 读写改为 MMS 明
 编译和安装会删除输出目录中本插件的遗留清单。普通原版旧插件仍只在 `PLUGINS/LEGACY` 内自动识别。
 停用时在 `PLUGINS/config.json` 的
 `disabledPlugins` 中加入 `org.mikumikustudio.legacy.first-person-camera`，重启生效。
-独立 `MMDPlugin.dll` 仍由主程序安装包提供，新旧提供者目录均受支持。
+主程序安装包通过 EXE 同目录的 `MMDFacade.dll` 提供旧插件兼容接口。
 
 在相机模式下，视口取得焦点后按 W/S 前后移动、A/D 横移，Shift 加速。
 在视口内按住左键拖动转向；Esc、松键、失焦和停用均释放光标及鼠标捕获。

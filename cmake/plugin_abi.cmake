@@ -1,19 +1,19 @@
 # Native plugin ABI. This target has no renderer, CUDA, NVAPI or DX12 dependency.
 enable_language(RC)
 include("${CMAKE_CURRENT_SOURCE_DIR}/sdk/mms/cmake/embed_manifest.cmake")
-add_subdirectory(src/legacy_adapter)
 add_subdirectory(src/legacy_mmhack)
+add_subdirectory(src/legacy_adapter)
 add_subdirectory(src/patch4mms)
 add_dependencies(MikuMikuStudio mms_patch4mms)
 set_target_properties(MMDFacade PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIG>")
 target_link_options(MMDFacade PRIVATE /SUBSYSTEM:WINDOWS,6.01 /DEBUG:NONE)
 add_dependencies(MikuMikuStudio MMDFacade)
-install(TARGETS MMDFacade MMSLegacyMMHack RUNTIME DESTINATION .)
-add_library(mms_legacy_mmd_provider SHARED src/plugins/legacy_mmd_provider.cpp src/plugins/legacy_effect_vtable.cpp)
+install(TARGETS MMDFacade RUNTIME DESTINATION .)
+add_library(mms_legacy_mmd_provider SHARED EXCLUDE_FROM_ALL src/plugins/legacy_mmd_provider.cpp src/plugins/legacy_effect_vtable.cpp)
 target_include_directories(mms_legacy_mmd_provider PRIVATE third_party/dxsdk-d3dx/include)
 set_target_properties(mms_legacy_mmd_provider PROPERTIES OUTPUT_NAME MMDPlugin
-    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIG>/PLUGINS/LEGACY"
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/$<CONFIG>/legacy-mmdplugin"
     MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 target_link_options(mms_legacy_mmd_provider PRIVATE /SUBSYSTEM:WINDOWS,6.01)
 add_executable(legacy_effect_vtable_tests EXCLUDE_FROM_ALL tests/plugins/legacy_effect_vtable_tests.cpp)
@@ -33,7 +33,6 @@ add_test(NAME legacy_effect_vtable_real COMMAND legacy_effect_vtable_tests real)
 add_test(NAME legacy_effect_loader_lock COMMAND legacy_effect_vtable_tests loader-lock "$<TARGET_FILE:legacy_callback_fixture_v4>")
 set_tests_properties(legacy_effect_loader_lock PROPERTIES TIMEOUT 30)
 set_tests_properties(legacy_effect_vtable legacy_effect_vtable_real PROPERTIES TIMEOUT 60)
-add_dependencies(MikuMikuStudio mms_legacy_mmd_provider)
 add_executable(legacy_device_dispatch_tests EXCLUDE_FROM_ALL tests/plugins/legacy_device_dispatch_tests.cpp)
 target_include_directories(legacy_device_dispatch_tests PRIVATE src/plugins third_party/dxsdk-d3dx/include)
 target_link_libraries(legacy_device_dispatch_tests PRIVATE mms_legacy_mmd_provider)
@@ -44,7 +43,6 @@ set_target_properties(legacy_device_dispatch_tests PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/$<CONFIG>")
 add_test(NAME legacy_device_dispatch COMMAND legacy_device_dispatch_tests)
 # Legacy observers resolve this app-owned provider relative to the host EXE.
-install(TARGETS mms_legacy_mmd_provider RUNTIME DESTINATION PLUGINS/LEGACY)
 add_library(mms_first_person_camera SHARED src/legacy_first_person/first_person.cpp)
 target_include_directories(mms_first_person_camera PRIVATE sdk/mms/include third_party/dxsdk-d3dx/include)
 target_link_libraries(mms_first_person_camera PRIVATE user32)
@@ -1396,7 +1394,7 @@ target_link_libraries(legacy_callback_tests PRIVATE mikumikustudio_core d3d9 win
 set_target_properties(legacy_callback_tests PROPERTIES ENABLE_EXPORTS ON
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/$<CONFIG>")
 add_dependencies(legacy_callback_tests legacy_callback_fixture_v1 legacy_callback_fixture_v2 legacy_callback_fixture_v3 legacy_callback_fixture_v4
-    legacy_callback_fixture_array3 legacy_callback_fixture_array4 mms_legacy_mmd_provider)
+    legacy_callback_fixture_array3 legacy_callback_fixture_array4 MMDFacade)
 add_library(legacy_auto_multi_fixture MODULE EXCLUDE_FROM_ALL tests/plugins/legacy_callback_fixture.cpp)
 target_compile_definitions(legacy_auto_multi_fixture PRIVATE MMD_TEST_ABI=4 MMD_TEST_AUTO_DEP=1)
 target_compile_options(legacy_auto_multi_fixture PRIVATE /utf-8)
@@ -1407,20 +1405,20 @@ add_executable(legacy_manifestless_tests EXCLUDE_FROM_ALL tests/plugins/legacy_m
 target_include_directories(legacy_manifestless_tests PRIVATE src/plugins third_party/dxsdk-d3dx/include)
 target_link_libraries(legacy_manifestless_tests PRIVATE mikumikustudio_core d3d9 winmm dsound)
 set_target_properties(legacy_manifestless_tests PROPERTIES ENABLE_EXPORTS ON RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/$<CONFIG>")
-add_dependencies(legacy_manifestless_tests legacy_auto_multi_fixture mms_legacy_mmd_provider)
+add_dependencies(legacy_manifestless_tests legacy_auto_multi_fixture legacy_callback_fixture_v1 MMDFacade)
 add_executable(legacy_effect_callback_tests EXCLUDE_FROM_ALL tests/plugins/legacy_effect_callback_tests.cpp)
 target_include_directories(legacy_effect_callback_tests PRIVATE third_party/dxsdk-d3dx/include)
 target_link_libraries(legacy_effect_callback_tests PRIVATE mikumikustudio_core d3d9 winmm dsound)
 set_target_properties(legacy_effect_callback_tests PROPERTIES ENABLE_EXPORTS ON
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/$<CONFIG>")
 add_dependencies(legacy_effect_callback_tests legacy_callback_fixture_v2 legacy_callback_fixture_v4
-    legacy_callback_fixture_array4 mms_legacy_mmd_provider)
+    legacy_callback_fixture_array4 MMDFacade)
 add_executable(first_person_camera_tests EXCLUDE_FROM_ALL tests/plugins/first_person_camera_tests.cpp)
 target_include_directories(first_person_camera_tests PRIVATE third_party/dxsdk-d3dx/include sdk/mms/include)
 target_link_libraries(first_person_camera_tests PRIVATE mikumikustudio_core d3d9 winmm dsound)
 set_target_properties(first_person_camera_tests PROPERTIES ENABLE_EXPORTS ON
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/$<CONFIG>")
-add_dependencies(first_person_camera_tests mms_first_person_camera mms_legacy_mmd_provider)
+add_dependencies(first_person_camera_tests mms_first_person_camera)
 add_executable(legacy_mmd_menu_tests EXCLUDE_FROM_ALL tests/legacy_mmd_menu_tests.cpp)
 target_include_directories(legacy_mmd_menu_tests PRIVATE include src)
 set_target_properties(legacy_mmd_menu_tests PROPERTIES

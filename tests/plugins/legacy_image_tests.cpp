@@ -21,6 +21,8 @@
 using mikumikustudio::plugins::LegacyImageError;
 using mikumikustudio::plugins::LegacyImagePatch;
 using mikumikustudio::plugins::RedirectLegacyHostImport;
+using mikumikustudio::plugins::RedirectBuiltinMmeImports;
+using mikumikustudio::plugins::RedirectLegacyMmdImports;
 
 namespace {
 
@@ -488,6 +490,73 @@ int main() {
         bad = fixture;
         Put32(bad.image, kDescriptorRaw + kDescriptorForwarderChain, 1);
         ExpectFailure(bad.image, LegacyImageError::UnsupportedBoundImports, "descriptor forwarder chain");
+    }
+
+    // The merged bridge reuses the host name slot and keeps the existing PE layout.
+    {
+        const auto fixture = MakeFixture({"MMHack.dll", "MikuMikuDance.exe", "KERNEL32.dll"});
+        auto input = fixture.image;
+        constexpr auto lookup = kRdataRaw + 0x540;
+        constexpr auto iat = lookup + 0x40;
+        constexpr auto ordinalFlag = std::uint64_t{1} << 63;
+        Put32(input, kDescriptorRaw + kDescriptorOriginalFirstThunk, kThunkRva + 0x40);
+        Put32(input, kDescriptorRaw + kDescriptorFirstThunk, kThunkRva + 0x80);
+        Put64(input, lookup, ordinalFlag | 12);
+        Put64(input, iat, ordinalFlag | 12);
+        Put64(input, lookup + 8, kExtraRva);
+        Put64(input, iat + 8, kExtraRva);
+        auto expected = RedirectLegacyHostImport(input).image;
+        Put32(expected, kDescriptorRaw + kDescriptorName, kNameRva + fixture.name_slots.front());
+        Put64(expected, lookup, ordinalFlag | 112);
+        Put64(expected, iat, ordinalFlag | 112);
+
+        const auto result = RedirectBuiltinMmeImports(input);
+        CHECK(result.ok());
+        CHECK(result.rewritten == 2);
+        CHECK(result.image == expected);
+        Put64(input, lookup, ordinalFlag | 26);
+        Put64(input, iat, ordinalFlag | 26);
+        CHECK(RedirectBuiltinMmeImports(input).error == LegacyImageError::InvalidImportDescriptor);
+        Put64(input, iat, ordinalFlag | 12);
+        CHECK(RedirectBuiltinMmeImports(input).error == LegacyImageError::UnsupportedBoundImports);
+        CHECK(RedirectBuiltinMmeImports(MakeFixture({"MMHack.dll"}).image).error == LegacyImageError::NoMatchingImport);
+        CHECK(RedirectBuiltinMmeImports(MakeFixture({"MikuMikuDance.exe"}).image).error == LegacyImageError::NoMatchingImport);
+    }
+
+    {
+        auto fixture = MakeFixture({"MmDpLuGiN.DlL", "MikuMikuDance.exe", "Kernel32.dll"});
+        constexpr auto lookup = kRdataRaw + 0x540;
+        constexpr auto iat = lookup + 0x40;
+        Put32(fixture.image, kDescriptorRaw + kDescriptorOriginalFirstThunk, kThunkRva + 0x40);
+        Put32(fixture.image, kDescriptorRaw + kDescriptorFirstThunk, kThunkRva + 0x80);
+        Put64(fixture.image, lookup, kExtraRva);
+        Put64(fixture.image, iat, kExtraRva);
+        auto expected = RedirectLegacyHostImport(fixture.image).image;
+        std::memcpy(expected.data() + fixture.name_offsets[0], kAdapterText, sizeof(kAdapterText));
+        const auto result = RedirectLegacyMmdImports(fixture.image);
+        CHECK(result.ok() && result.rewritten == 2 && result.image == expected);
+
+        constexpr auto ordinal = (std::uint64_t{1} << 63) | 21;
+        Put64(fixture.image, lookup, ordinal);
+        Put64(fixture.image, iat, ordinal);
+        CHECK(RedirectLegacyMmdImports(fixture.image).error == LegacyImageError::InvalidImportDescriptor);
+
+        auto delayed = MakeFixture({"MMDPlugin.dll"});
+        constexpr auto descriptor = kRdataRaw + 0x700;
+        Put32(delayed.image, kImportDirectoryOffset, 0);
+        Put32(delayed.image, kImportDirectoryOffset + 4, 0);
+        Put32(delayed.image, kDelayDirectoryOffset, kExtraRva);
+        Put32(delayed.image, kDelayDirectoryOffset + 4, 64);
+        Put32(delayed.image, descriptor, 1);
+        Put32(delayed.image, descriptor + 4, kNameRva);
+        Put32(delayed.image, descriptor + 16, kThunkRva + 0x40);
+        Put64(delayed.image, lookup, kExtraRva + 0x80);
+        expected = delayed.image;
+        std::memcpy(expected.data() + delayed.name_offsets[0], kAdapterText, sizeof(kAdapterText));
+        const auto delay = RedirectLegacyMmdImports(delayed.image);
+        CHECK(delay.ok() && delay.rewritten == 1 && delay.image == expected);
+        Put32(delayed.image, descriptor + 20, kThunkRva + 0x80);
+        CHECK(RedirectLegacyMmdImports(delayed.image).error == LegacyImageError::UnsupportedBoundImports);
     }
 
     // The published names are the ones the caller expects.

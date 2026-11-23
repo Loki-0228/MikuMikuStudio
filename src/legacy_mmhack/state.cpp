@@ -1,4 +1,5 @@
 #include "state.hpp"
+#include "d3dx_hooks.hpp"
 #include <cwchar>
 #include <utility>
 
@@ -9,6 +10,7 @@ IDirect3DTexture9* TextureRecord::resolve() noexcept {
 }
 State& state() noexcept { static State instance; return instance; }
 void State::record_host_output(void* output_slot, const std::wstring& filename) {
+  if (accessory_preparation_active()) return;
   const auto address = reinterpret_cast<std::uintptr_t>(output_slot);
   for (std::uintptr_t offset = 0; offset < 64; offset += 8) {
     const auto candidate = address - offset;
@@ -63,7 +65,7 @@ IDirect3DTexture9* State::toon_texture() {
 const wchar_t* State::material_name(ModelId model, std::uint32_t index, bool alternate) const {
   const auto& current_models = active_models ? *active_models : models;
   auto found = current_models.find(model);
-  if (found == current_models.end() || found->second.kind != ModelKind::pmd) return nullptr;
+  if (found == current_models.end()) return nullptr;
   if (model > UINT32_MAX) return nullptr;
   if (host_model_name) {
     // Live metadata wins over disk parse caches. Do not resurrect a deleted
@@ -77,19 +79,19 @@ const wchar_t* State::material_name(ModelId model, std::uint32_t index, bool alt
       return material_name_result[0] ? material_name_result.c_str() : nullptr;
     } catch (...) { return nullptr; }
   }
-  if (index >= found->second.materials.size()) return nullptr;
+  if (found->second.kind != ModelKind::pmd || index >= found->second.materials.size()) return nullptr;
   const auto& value = alternate ? found->second.materials[index].alternate_name : found->second.materials[index].name;
   return value.empty() ? nullptr : value.c_str();
 }
 void State::observe_file_open(const wchar_t* filename, DWORD access) {
-  if (!filename) return;
+  if (accessory_preparation_active() || !filename) return;
   if (access == GENERIC_READ) last_read_file = filename;
   const auto length = std::wcslen(filename);
   // The original subtracts four without a length check. Keep valid-input
   // behavior while avoiding an out-of-bounds read on a short path.
   if (length < 4 || _wcsicmp(filename + length - 4, L".pmm") != 0) return;
   if (access == GENERIC_READ) pending_loaded_pmm = filename;
-  else if (access == GENERIC_WRITE) pending_saved_pmms.emplace_back(filename);
+  else if (access == GENERIC_WRITE) pending_saved_pmms.push_back({filename});
 }
 const wchar_t* State::take_loaded_pmm() {
   loaded_result.clear();
@@ -100,10 +102,14 @@ const wchar_t* State::take_loaded_pmm() {
 }
 const wchar_t* State::take_saved_pmm() {
   saved_result.clear();
-  if (pending_saved_pmms.empty()) return nullptr;
-  saved_result = std::move(pending_saved_pmms.front());
-  pending_saved_pmms.pop_front();
-  return saved_result.c_str();
+  while (!pending_saved_pmms.empty()) {
+    auto pending = std::move(pending_saved_pmms.front());
+    pending_saved_pmms.pop_front();
+    if (pending.validate && !pending.validate(pending.path.c_str(), pending.generation, pending.revision)) continue;
+    saved_result = std::move(pending.path);
+    return saved_result.c_str();
+  }
+  return nullptr;
 }
 SHORT filter_key_state(int key, SHORT (WINAPI* original)(int)) {
   const SHORT value = original(key);

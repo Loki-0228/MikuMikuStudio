@@ -9,12 +9,11 @@ target_compile_definitions(mms_legacy_mmhack_core PUBLIC WIN32_LEAN_AND_MEAN NOM
 target_compile_options(mms_legacy_mmhack_core PRIVATE /utf-8 /W4)
 target_link_libraries(mms_legacy_mmhack_core PUBLIC user32 d3d9 ${MIKUMIKUSTUDIO_D3DX_IMPLIB})
 add_dependencies(mms_legacy_mmhack_core mikumikustudio_d3dx_imports)
-add_library(MMSLegacyMMHack SHARED dll_entry.cpp MMHack.def)
+add_library(MMSLegacyMMHack SHARED EXCLUDE_FROM_ALL dll_entry.cpp MMHack.def)
 target_link_libraries(MMSLegacyMMHack PRIVATE mms_legacy_mmhack_core)
 set_target_properties(MMSLegacyMMHack PROPERTIES OUTPUT_NAME MMHack
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIG>")
 target_link_options(MMSLegacyMMHack PRIVATE /SUBSYSTEM:WINDOWS,6.01)
-add_dependencies(MikuMikuStudio MMSLegacyMMHack)
 foreach(kind scene_router com_lifetime on12_presenter on12_output)
     add_executable(legacy_mmhack_${kind}_tests EXCLUDE_FROM_ALL tests/${kind}_tests.cpp)
     target_link_libraries(legacy_mmhack_${kind}_tests PRIVATE mms_legacy_mmhack_core)

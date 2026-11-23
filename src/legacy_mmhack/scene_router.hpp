@@ -3,12 +3,13 @@
 #include "host_api.hpp"
 namespace mme_re::mmhack {
 bool set_project_preview(bool enabled) noexcept;
+bool can_capture_assignments(const HostApi& host, const State& state) noexcept;
 // Recovered operations shared by a future complete IDirect3DDevice9 wrapper.
 class SceneRouter {
 public:
   SceneRouter(IDirect3DDevice9* device, State& state, const Callbacks& callbacks) noexcept;
   HRESULT initialize();
-  HRESULT begin_scene(const HostApi& host);
+  HRESULT begin_scene(const HostApi& host, IDirect3DDevice9* host_device = nullptr);
   void mark_scene_started(IDirect3DSurface9* captured_render_target) noexcept;
   void finish_scene();
   void finish_if_target(IDirect3DSurface9* target);

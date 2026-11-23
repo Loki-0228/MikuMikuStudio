@@ -27,9 +27,8 @@ static_assert(offsetof(IMAGE_OPTIONAL_HEADER64, DataDirectory) == 112, "PE32+ da
 namespace mikumikustudio::plugins {
 namespace {
 
-constexpr char kHostImport[] = "MikuMikuDance.exe";
+constexpr auto& kHostImport = LegacyHostImportName;
 constexpr auto& kAdapterImport = LegacyAdapterModuleName;
-constexpr std::size_t kHostImportLength = sizeof(kHostImport) - 1;
 constexpr std::size_t kAdapterImportLength = sizeof(kAdapterImport) - 1;
 constexpr std::uint32_t kMaxSections = 96;
 constexpr std::uint32_t kDataDirectoryCount = 16;
@@ -56,6 +55,11 @@ struct Patch {
     std::uint32_t size = 0;
 };
 
+struct DwordPatch {
+    std::uint32_t offset;
+    std::uint32_t value;
+};
+
 bool IsPowerOfTwo(std::uint32_t value) noexcept {
     return value != 0 && (value & (value - 1)) == 0;
 }
@@ -67,12 +71,13 @@ bool Overlaps(std::uint32_t firstOffset, std::uint32_t firstSize,
            std::uint64_t(secondOffset) < std::uint64_t(firstOffset) + firstSize;
 }
 
-bool EqualsHostImportIgnoreCase(const std::uint8_t* text, std::size_t length) noexcept {
-    if (length != kHostImportLength) return false;
+template<std::size_t N>
+bool EqualsImportIgnoreCase(const std::uint8_t* text, std::size_t length, const char (&expectedName)[N]) noexcept {
+    if (length != N - 1) return false;
     for (std::size_t index = 0; index < length; ++index) {
         std::uint8_t value = text[index];
         if (value >= 'A' && value <= 'Z') value = static_cast<std::uint8_t>(value + ('a' - 'A'));
-        auto expected = static_cast<std::uint8_t>(kHostImport[index]);
+        auto expected = static_cast<std::uint8_t>(expectedName[index]);
         if (expected >= 'A' && expected <= 'Z') expected = static_cast<std::uint8_t>(expected + ('a' - 'A'));
         if (value != expected) return false;
     }
@@ -198,18 +203,20 @@ public:
         return true;
     }
 
-    bool CollectPatches(std::vector<Patch>& patches) {
+    bool CollectPatches(bool builtin, bool mmdPlugin, std::vector<Patch>& patches, std::vector<DwordPatch>& dwords,
+                        std::size_t& hackCount) {
         const Directory bound = DirectoryAt(static_cast<std::size_t>(IMAGE_DIRECTORY_ENTRY_BOUND_IMPORT));
         if (bound.rva != 0 || bound.size != 0) {
             return Fail(LegacyImageError::UnsupportedBoundImports, "bound import directory");
         }
         const Directory delay = DirectoryAt(static_cast<std::size_t>(IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT));
         if (delay.rva != 0 || delay.size != 0) {
-            return Fail(LegacyImageError::UnsupportedDelayImports, "delay import directory");
+            if (!mmdPlugin) return Fail(LegacyImageError::UnsupportedDelayImports, "delay import directory");
+            if (!CollectDelayPatches(delay, patches)) return false;
         }
         const Directory imports = DirectoryAt(static_cast<std::size_t>(IMAGE_DIRECTORY_ENTRY_IMPORT));
         if (imports.rva == 0 && imports.size == 0) {
-            return Fail(LegacyImageError::NoMatchingImport, "no import directory");
+            return !patches.empty() || Fail(LegacyImageError::NoMatchingImport, "no import directory");
         }
         if (imports.rva == 0 || imports.size == 0) {
             return Fail(LegacyImageError::InvalidImportDirectory, "incomplete import directory");
@@ -232,6 +239,8 @@ public:
 
         const std::size_t descriptorCount = imports.size / sizeof(IMAGE_IMPORT_DESCRIPTOR);
         bool terminated = false;
+        std::uint32_t facadeName = 0;
+        std::vector<std::uint32_t> hackNames;
         for (std::size_t index = 0; index < descriptorCount; ++index) {
             const std::size_t descriptor =
                 static_cast<std::size_t>(directoryOffset) + index * sizeof(IMAGE_IMPORT_DESCRIPTOR);
@@ -270,7 +279,15 @@ public:
             std::uint32_t completeOffset = 0, completeLimit = 0;
             if (!Map(name, static_cast<std::uint32_t>(length + 1), completeOffset, completeLimit))
                 return Fail(LegacyImageError::RvaOutOfRange, "complete import module name");
-            if (!EqualsHostImportIgnoreCase(image_.data() + nameOffset, length)) continue;
+            const auto* moduleName = image_.data() + nameOffset;
+            if (builtin && EqualsImportIgnoreCase(moduleName, length, LegacyHackModuleName)) {
+                if (!CollectHackOrdinals(originalFirstThunk, firstThunk, dwords)) return false;
+                hackNames.push_back(static_cast<std::uint32_t>(descriptor + offsetof(IMAGE_IMPORT_DESCRIPTOR, Name)));
+                continue;
+            }
+            if (mmdPlugin && EqualsImportIgnoreCase(moduleName, length, LegacyMmdProviderModuleName)) {
+                if (!CollectNamedProviderImports(originalFirstThunk, firstThunk)) return false;
+            } else if (!EqualsImportIgnoreCase(moduleName, length, kHostImport)) continue;
             const std::size_t slot = length + 1;
             if (slot > std::numeric_limits<std::uint32_t>::max()) {
                 return Fail(LegacyImageError::Overflow, "import name slot");
@@ -285,6 +302,7 @@ public:
             patch.offset = nameOffset;
             patch.size = static_cast<std::uint32_t>(slot);
             patches.push_back(patch);
+            facadeName = name;
         }
         if (!terminated) {
             return Fail(LegacyImageError::ImportTableUnterminated, "import directory has no terminator");
@@ -292,6 +310,10 @@ public:
         if (patches.empty()) {
             return Fail(LegacyImageError::NoMatchingImport, "no matching import");
         }
+        if (builtin && hackNames.empty())
+            return Fail(LegacyImageError::NoMatchingImport, "no MMHack import");
+        for (const auto offset : hackNames) dwords.push_back({offset, facadeName});
+        hackCount = hackNames.size();
         return true;
     }
 
@@ -299,6 +321,85 @@ public:
     const std::string& message() const noexcept { return message_; }
 
 private:
+    bool CollectDelayPatches(Directory delay, std::vector<Patch>& patches) {
+        constexpr std::uint32_t descriptorSize = 8 * sizeof(std::uint32_t);
+        std::uint32_t offset = 0, limit = 0;
+        if (!delay.rva || delay.size < descriptorSize || delay.size > kMaxImportDirectorySize ||
+            delay.size % descriptorSize || !Map(delay.rva, delay.size, offset, limit))
+            return Fail(LegacyImageError::UnsupportedDelayImports, "invalid delay import directory");
+        for (std::uint32_t i = 0; i < delay.size; i += descriptorSize) {
+            const auto descriptor = offset + i;
+            const auto name = U32(descriptor + 4);
+            if (!name) {
+                for (std::uint32_t j = 0; j < descriptorSize; j += 4)
+                    if (U32(descriptor + j)) return Fail(LegacyImageError::InvalidImportDescriptor, "delay import terminator");
+                return true;
+            }
+            if (U32(descriptor) != 1)
+                return Fail(LegacyImageError::UnsupportedDelayImports, "delay imports must use RVAs");
+            std::uint32_t nameOffset = 0, nameLimit = 0;
+            if (!Map(name, 1, nameOffset, nameLimit)) return Fail(LegacyImageError::RvaOutOfRange, "delay import name");
+            std::uint32_t length = 0;
+            while (length < 260 && length < nameLimit - nameOffset && Byte(nameOffset + length)) ++length;
+            if (length == 260 || length == nameLimit - nameOffset)
+                return Fail(LegacyImageError::UnterminatedImportName, "delay import name");
+            const auto* text = image_.data() + nameOffset;
+            const bool provider = EqualsImportIgnoreCase(text, length, LegacyMmdProviderModuleName);
+            if (!provider && !EqualsImportIgnoreCase(text, length, kHostImport)) continue;
+            if (U32(descriptor + 20) || U32(descriptor + 28))
+                return Fail(LegacyImageError::UnsupportedBoundImports, "bound legacy delay import");
+            if (!Map(name, length + 1, nameOffset, nameLimit))
+                return Fail(LegacyImageError::RvaOutOfRange, "complete delay import module name");
+            if (provider && !CollectNamedProviderImports(U32(descriptor + 16), 0)) return false;
+            patches.push_back({nameOffset, length + 1});
+        }
+        return Fail(LegacyImageError::ImportTableUnterminated, "delay import directory has no terminator");
+    }
+
+    bool CollectNamedProviderImports(std::uint32_t lookup, std::uint32_t iat) {
+        if (!lookup) lookup = iat;
+        if (!lookup) return Fail(LegacyImageError::InvalidImportDescriptor, "missing MMDPlugin lookup table");
+        constexpr std::uint32_t width = sizeof(IMAGE_THUNK_DATA64);
+        for (std::uint32_t index = 0; index < 4096; ++index) {
+            std::uint32_t source = 0, target = 0, limit = 0;
+            const auto delta = index * width;
+            if (lookup > UINT32_MAX - delta || !Map(lookup + delta, width, source, limit))
+                return Fail(LegacyImageError::RvaOutOfRange, "MMDPlugin import thunk");
+            const auto low = U32(source), high = U32(source + 4);
+            if (iat) {
+                if (iat > UINT32_MAX - delta || !Map(iat + delta, width, target, limit))
+                    return Fail(LegacyImageError::RvaOutOfRange, "MMDPlugin address thunk");
+                if (low != U32(target) || high != U32(target + 4))
+                    return Fail(LegacyImageError::UnsupportedBoundImports, "MMDPlugin lookup and address tables differ");
+            }
+            if (!low && !high) return true;
+            if (high) return Fail(LegacyImageError::InvalidImportDescriptor, "MMDPlugin ordinal import");
+        }
+        return Fail(LegacyImageError::InvalidImportDescriptor, "unterminated MMDPlugin import thunk table");
+    }
+
+    bool CollectHackOrdinals(std::uint32_t lookup, std::uint32_t iat, std::vector<DwordPatch>& patches) {
+        if (!iat) return Fail(LegacyImageError::InvalidImportDescriptor, "missing MMHack address table");
+        if (!lookup) lookup = iat;
+        constexpr std::uint32_t width = sizeof(IMAGE_THUNK_DATA64);
+        for (std::uint32_t index = 0; index < 4096; ++index, lookup += width, iat += width) {
+            std::uint32_t source = 0, target = 0, limit = 0;
+            if (!Map(lookup, width, source, limit) || !Map(iat, width, target, limit))
+                return Fail(LegacyImageError::RvaOutOfRange, "MMHack import thunk");
+            const auto low = U32(source), high = U32(source + 4);
+            if (low != U32(target) || high != U32(target + 4))
+                return Fail(LegacyImageError::UnsupportedBoundImports, "MMHack lookup and address tables differ");
+            if (low == 0 && high == 0) return true;
+            if (high != 0) {
+                if (high != 0x80000000u || low < 1 || low > 25)
+                    return Fail(LegacyImageError::InvalidImportDescriptor, "unsupported MMHack ordinal");
+                patches.push_back({source, low + 100});
+                if (source != target) patches.push_back({target, low + 100});
+            }
+        }
+        return Fail(LegacyImageError::InvalidImportDescriptor, "unterminated MMHack import thunk table");
+    }
+
     bool Fail(LegacyImageError error, const char* detail) {
         error_ = error;
         message_.assign(LegacyImageErrorName(error));
@@ -405,7 +506,7 @@ const char* LegacyImageErrorName(LegacyImageError error) noexcept {
     return "Unknown";
 }
 
-LegacyImagePatch RedirectLegacyHostImport(const std::vector<std::uint8_t>& image) noexcept {
+static LegacyImagePatch RedirectImports(const std::vector<std::uint8_t>& image, bool builtin, bool mmdPlugin = false) noexcept {
     LegacyImagePatch result;
     try {
         PeImage parsed(image);
@@ -415,7 +516,9 @@ LegacyImagePatch RedirectLegacyHostImport(const std::vector<std::uint8_t>& image
             return result;
         }
         std::vector<Patch> patches;
-        if (!parsed.CollectPatches(patches)) {
+        std::vector<DwordPatch> dwords;
+        std::size_t hackCount = 0;
+        if (!parsed.CollectPatches(builtin, mmdPlugin, patches, dwords, hackCount)) {
             result.error = parsed.error();
             result.message = parsed.message();
             return result;
@@ -426,14 +529,29 @@ LegacyImagePatch RedirectLegacyHostImport(const std::vector<std::uint8_t>& image
             std::fill_n(output.begin() + static_cast<std::ptrdiff_t>(offset), patch.size, std::uint8_t{0});
             std::memcpy(output.data() + offset, kAdapterImport, kAdapterImportLength);
         }
+        for (const auto& [offset, value] : dwords)
+            for (unsigned i = 0; i < sizeof(value); ++i)
+                output[offset + i] = static_cast<std::uint8_t>(value >> (i * 8));
         result.image = std::move(output);
-        result.rewritten = patches.size();
+        result.rewritten = patches.size() + hackCount;
     } catch (const std::bad_alloc&) {
         result = LegacyImagePatch{};
         result.error = LegacyImageError::AllocationFailed;
         // Do not allocate again while reporting allocator exhaustion.
     }
     return result;
+}
+
+LegacyImagePatch RedirectLegacyHostImport(const std::vector<std::uint8_t>& image) noexcept {
+    return RedirectImports(image, false);
+}
+
+LegacyImagePatch RedirectLegacyMmdImports(const std::vector<std::uint8_t>& image) noexcept {
+    return RedirectImports(image, false, true);
+}
+
+LegacyImagePatch RedirectBuiltinMmeImports(const std::vector<std::uint8_t>& image) noexcept {
+    return RedirectImports(image, true);
 }
 
 } // namespace mikumikustudio::plugins

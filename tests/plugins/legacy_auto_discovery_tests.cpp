@@ -1,8 +1,11 @@
 #include "manifest.hpp"
 #include "json.hpp"
 
-#include <iostream>
+#include <chrono>
+#include <cstdlib>
 #include <fstream>
+#include <future>
+#include <iostream>
 
 using namespace mikumikustudio::plugins;
 namespace {
@@ -17,9 +20,89 @@ struct Installation {
     ~Installation() { std::error_code error; fs::remove_all(root, error); }
 };
 unsigned Installation::serial = 0;
+
+struct Handle {
+    HANDLE value = INVALID_HANDLE_VALUE;
+    ~Handle() { Close(); }
+    void Close() {
+        if (value != INVALID_HANDLE_VALUE) {
+            CloseHandle(value);
+            value = INVALID_HANDLE_VALUE;
+        }
+    }
+};
+
+Discovery DiscoverWhileCacheHeld(const fs::path& plugins, const fs::path& cache, DWORD cacheShare) {
+    using namespace std::chrono_literals;
+    const auto lockPath = cache.parent_path() / L"legacy-discovery.lock";
+    Handle lock{CreateFileW(lockPath.c_str(), GENERIC_READ | GENERIC_WRITE,
+        FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr)};
+    Check(lock.value != INVALID_HANDLE_VALUE, "open the installation's cache coordination file");
+    OVERLAPPED byte{};
+    Check(LockFileEx(lock.value, LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &byte),
+        "take the discovery cache coordination lock");
+    Handle reader{CreateFileW(cache.c_str(), GENERIC_READ, cacheShare, nullptr,
+        OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr)};
+    Check(reader.value != INVALID_HANDLE_VALUE, "hold the existing discovery cache file");
+
+    std::promise<void> started;
+    auto entered = started.get_future();
+    auto pending = std::async(std::launch::async, [&] {
+        started.set_value();
+        return Discover(plugins);
+    });
+    const bool workerStarted = entered.wait_for(5s) == std::future_status::ready;
+    const bool waited = workerStarted && pending.wait_for(1s) == std::future_status::timeout;
+    reader.Close();
+    const bool unlocked = UnlockFileEx(lock.value, 0, 1, 0, &byte) != FALSE;
+    lock.Close();
+    if (pending.wait_for(10s) != std::future_status::ready) {
+        std::cerr << "FAIL discovery did not resume after release of the cache reader and lock" << std::endl;
+        std::_Exit(EXIT_FAILURE);
+    }
+    auto discovered = pending.get();
+    Check(workerStarted && unlocked && waited, "discovery must wait while another operation owns the cache lock");
+    Check(discovered.diagnostics.empty() && discovered.errors.empty(), "contention must not cause discovery cache diagnostics");
+    return discovered;
+}
+
+void ConcurrentCacheReadWrite(const fs::path& legacyDll) {
+    Installation install;
+    const auto plugins = install.root / L"PLUGINS";
+    const auto cache = install.root / L"cache/plugins/legacy-discovery.json";
+    fs::create_directories(plugins / L"first");
+    fs::copy_file(legacyDll, plugins / L"first" / legacyDll.filename());
+    const auto seeded = Discover(plugins);
+    Check(seeded.packages.size() == 1 && seeded.inspectedDlls == 1 && fs::is_regular_file(cache),
+        "create a complete cache before checking contention");
+
+    // No sharing here. A reader which opens the JSON before taking the
+    // protocol lock will discard a valid cache and inspect the DLL again.
+    const auto reader = DiscoverWhileCacheHeld(plugins, cache, 0);
+    Check(reader.packages.size() == 1 && reader.inspectedDlls == 0 && reader.cachedDlls == 1,
+        "after waiting, discovery must reuse the original warm cache");
+
+    fs::create_directories(plugins / L"second");
+    fs::copy_file(legacyDll, plugins / L"second" / legacyDll.filename());
+    // The previous cache can be read, but it cannot be replaced while this
+    // reader remains open. Adding another DLL requires cache publication.
+    const auto publisher = DiscoverWhileCacheHeld(plugins, cache, FILE_SHARE_READ);
+    Check(publisher.packages.size() == 2 && publisher.inspectedDlls == 1 && publisher.cachedDlls == 1,
+        "the new DLL must extend the retained discovery cache");
+    const auto published = Json::Parse(ReadFile(cache));
+    Check(published.At("files").Items().size() == 2, "published JSON must include both DLL records");
+    const auto warm = Discover(plugins);
+    Check(warm.packages.size() == 2 && warm.inspectedDlls == 0 && warm.cachedDlls == 2 && warm.diagnostics.empty(),
+        "the next scan must hit both records without retrying publication");
+    std::cout << "PASS discovery cache waits for concurrent reads and publication\n";
+}
 }
 int wmain(int argc, wchar_t** argv) {
     try {
+        if (argc == 3 && std::wstring_view(argv[1]) == L"--cache-contention-only") {
+            ConcurrentCacheReadWrite(argv[2]);
+            return 0;
+        }
         Check(argc == 2, "expected original camera");
         Installation install;
         const auto plugins = install.root / L"PLUGINS";
@@ -79,6 +162,7 @@ int wmain(int argc, wchar_t** argv) {
         const auto bounded = Discover(plugins);
         Check(bounded.packages.size() == 2 && bounded.cachedDlls == 2 && bounded.inspectedDlls == 1 && Resolve(bounded, {}).empty(),
             "ordinary plugin folders are scanned and duplicate IDs are not activated");
+        ConcurrentCacheReadWrite(argv[1]);
         std::cout << "PASS automatic legacy discovery, cache, invalidation and ordinary plugin folders\n";
         return 0;
     } catch (const std::exception& error) { std::cerr << "FAIL " << error.what() << '\n'; return 1; }

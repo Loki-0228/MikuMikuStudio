@@ -1,5 +1,8 @@
 #include "host_api.hpp"
 namespace mme_re::mmhack {
+namespace { BOOL (__cdecl* uses_baked_geometry)() = nullptr; }
+bool HostUsesBakedGeometry() noexcept { return uses_baked_geometry && uses_baked_geometry(); }
+
 bool HostApi::bind(HMODULE executable, std::string& missing) {
   if (!executable) executable = GetModuleHandleW(nullptr);
   HostApi candidate;
@@ -28,6 +31,10 @@ bool HostApi::bind(HMODULE executable, std::string& missing) {
       GetProcAddress(executable, MMS_LEGACY_EDITOR_VIEWPORT_PRESENT_V1_EXPORT));
   candidate.viewport_composition = reinterpret_cast<MmsLegacyViewportCompositionFnV1>(
       GetProcAddress(executable, MMS_LEGACY_VIEWPORT_COMPOSITION_V1_EXPORT));
+  candidate.scene_clear_color = reinterpret_cast<MmsLegacySceneClearColorFnV1>(
+      GetProcAddress(executable, MMS_LEGACY_SCENE_CLEAR_COLOR_V1_EXPORT));
+  uses_baked_geometry = reinterpret_cast<decltype(uses_baked_geometry)>(
+      GetProcAddress(executable, "MMSUsesBakedLegacyGeometry"));
   *this = candidate;
   missing.clear();
   return true;

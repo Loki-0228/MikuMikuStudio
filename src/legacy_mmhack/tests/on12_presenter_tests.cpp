@@ -142,6 +142,7 @@ struct Device final : test::DeviceProbeBase {
     if(SUCCEEDED(resetResult))implicit.params=*params;
     return resetResult;
   }
+  HRESULT STDMETHODCALLTYPE BeginScene() override { return S_OK; }
   HRESULT STDMETHODCALLTYPE EndScene() override { ++ends;return S_OK; }
 };
 struct Output final : On12Output {
@@ -335,10 +336,18 @@ HRESULT WINAPI reset(IDirect3DDevice9*) { ++resetCallbacks; return S_OK; }
 void WINAPI cleanup(IDirect3DDevice9* value) { require(static_cast<Device*>(value)->copy.refs==0,"Viewport retained before MME cleanup");++cleanupCallbacks; }
 void wrapperLifecycle() {
   Window window;State state;Runtime runtime(state);Device device(window.value);
+  runtime.callbacks.initialize=+[](IDirect3DDevice9*) { return 0; };
   runtime.callbacks.end_scene=ended;runtime.callbacks.lost_device=lost;
   runtime.callbacks.reset_device=reset;runtime.callbacks.cleanup=cleanup;
+  auto& host=runtime.host;
+  host.frame_time=+[] { return 0.0f; };
+  host.pmd_count=host.accessory_count=+[] { return 0; };
+  host.pmd_id=host.accessory_id=+[](int) { return 0u; };
+  host.pmd_order=host.accessory_order=host.pmd_material_count=host.accessory_material_count=+[](int) { return 0; };
+  host.pmd_filename=host.accessory_filename=+[](int) { return ""; };
   auto* wrapper=new DeviceWrapper(&device,runtime,createOutput);RECT source{0,0,400,300};
-  require(wrapper->EndScene()==S_OK && endCallbacks==1 && device.ends==1,"MME EndScene was bypassed");
+  require(wrapper->BeginScene()==S_OK && wrapper->EndScene()==S_OK &&
+      endCallbacks==1 && device.ends==1,"MME scene lifecycle was bypassed");
   require(wrapper->Present(&source,&source,window.value,nullptr)==S_OK && state.drawn_window==window.value,"Drawn window was not preserved");
   runtime.host.editor_viewport_present = [](IDirect3DDevice9*, HWND target, const RECT* from, const RECT* to) noexcept -> BOOL {
     return target && from && from == to;

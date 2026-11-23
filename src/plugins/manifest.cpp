@@ -43,35 +43,9 @@ fs::path PackageFile(const fs::path& root, std::string_view relative) {
     }
     if (!fs::is_regular_file(current)) throw std::invalid_argument("entry is not a file"); return current;
 }
-fs::path LegacyMmdProviderFile(const fs::path& install) {
-    if (!install.is_absolute()) throw std::invalid_argument("legacy MMDPlugin requires an absolute installation directory");
-    // Walk from the root so a junction, non-directory or access error cannot
-    // masquerade as a missing DLL and silently enable the other provider.
-    for (const auto relative : {L"PLUGINS/LEGACY/MMDPlugin.dll",
-            L"PLUGINS/legacy-mmdplugin/MMDPlugin.dll", L"legacy-mmdplugin/MMDPlugin.dll"}) {
-        const fs::path parts(relative);
-        auto candidate = install;
-        bool missing = false;
-        for (auto part = parts.begin(); part != parts.end(); ++part) {
-            candidate /= *part;
-            const auto attributes = GetFileAttributesW(candidate.c_str());
-            if (attributes == INVALID_FILE_ATTRIBUTES) {
-                const auto error = GetLastError();
-                if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) { missing = true; break; }
-                throw std::runtime_error("cannot inspect legacy MMDPlugin provider path: " + Utf8(candidate.native()) +
-                                         " (Win32 error " + std::to_string(error) + ")");
-            }
-            if ((attributes & FILE_ATTRIBUTE_REPARSE_POINT) ||
-                (std::next(part) != parts.end() && !(attributes & FILE_ATTRIBUTE_DIRECTORY)))
-                throw std::invalid_argument("invalid legacy MMDPlugin provider path: " + Utf8(candidate.native()));
-        }
-        if (!missing) return PackageFile(install, Utf8(parts.native()));
-    }
-    return LegacyComponentFile(install, "MMDPlugin.dll");
-}
 fs::path LegacyComponentFile(const fs::path& install, std::string_view name) {
     if (!install.is_absolute()) throw std::invalid_argument("component installation path must be absolute");
-    if (name != "MMDPlugin.dll" && fs::exists(install / Wide(name))) return PackageFile(install, name);
+    if (fs::exists(install / Wide(name))) return PackageFile(install, name);
     const auto root = install / L"PLUGINS";
     std::vector<fs::path> found;
     size_t count = 0;
@@ -248,6 +222,7 @@ Discovery Discover(const fs::path& directory, bool useCache) {
                 // Bundled adapters retain their specific static markers;
                 // other native DLLs are identified by their direct ABI export.
                 const auto name = Lower(p.filename().native());
+                if (name == L"mmdplugin.dll") continue;
                 if (name != L"dx12mmepatch.dll" && name != L"mmsfirstpersoncamera.dll") {
                     if (Lower(p.extension().native()) == L".dll") {
                         bool native = false;

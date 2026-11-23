@@ -6,11 +6,15 @@ from pathlib import Path
 import tempfile
 
 BEGIN = "# MMS memory compatibility adapter v1\nfrom .mms_compat import install as _install_mms_compat\n_install_mms_compat()\n"
-HOST_FILES = ("MikuMikuStudio.exe", "MMDFacade.dll", "MMHack.dll", "PLUGINS/LEGACY/MMDPlugin.dll")
+HOST_FILES = ("MikuMikuStudio.exe", "MMDFacade.dll")
 
 
 def digest(data):
     return hashlib.sha256(data).hexdigest()
+
+def host_changes(payload):
+    root = payload / "host"
+    return {name: (root / name).read_bytes() for name in HOST_FILES}
 
 
 def replace(path, data):
@@ -60,15 +64,14 @@ def install(package, payload, restore=False, host=False):
                 if original is not None and digest(original) != info["original"]:
                     raise RuntimeError(f"Backup checksum mismatch: {name}")
                 originals[name] = original
-            changes = ({name: (payload / "host" / name).read_bytes() for name in HOST_FILES}
-                       if host else plugin_changes(package, payload, originals))
+            changes = host_changes(payload) if host else plugin_changes(package, payload, originals)
             upgrade(package, backup, manifest, record, changes)
             return
         raise RuntimeError("An existing installation changed. Preserve/restore it before reinstalling.")
     if host:
         if not (package / "MikuMikuStudio.exe").is_file():
             raise RuntimeError("Choose an existing MMS installation directory")
-        changes = {name: (payload / "host" / name).read_bytes() for name in HOST_FILES}
+        changes = host_changes(payload)
     else:
         changes = plugin_changes(package, payload)
     commit(package, backup, manifest, changes)

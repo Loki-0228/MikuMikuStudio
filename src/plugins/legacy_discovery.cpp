@@ -1,6 +1,7 @@
 #include "legacy_discovery.hpp"
 #include "loader_win32.hpp"
 #include "original_camera_memory.hpp"
+#include "mikumikustudio/win32_file_path.hpp"
 #include <fstream>
 
 namespace mikumikustudio::plugins {
@@ -21,6 +22,40 @@ void CheckParents(fs::path path) {
         path = parent;
     }
 }
+class DiscoveryCacheLock {
+    HANDLE file_ = INVALID_HANDLE_VALUE;
+    OVERLAPPED offset_{};
+public:
+    explicit DiscoveryCacheLock(const fs::path& directory) {
+        CheckParents(directory);
+        const auto path = win32_file_path::Extended(directory / L"legacy-discovery.lock");
+        file_ = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+            nullptr, OPEN_ALWAYS, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+        if (file_ == INVALID_HANDLE_VALUE) throw std::runtime_error("cannot open discovery cache lock");
+        BY_HANDLE_FILE_INFORMATION info{};
+        if (!GetFileInformationByHandle(file_, &info) || info.nNumberOfLinks != 1 ||
+            (info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY))) {
+            CloseHandle(file_);
+            throw std::runtime_error("invalid discovery cache lock");
+        }
+        const auto start = GetTickCount64();
+        for (;;) {
+            if (LockFileEx(file_, LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &offset_)) return;
+            const auto error = GetLastError();
+            if (error != ERROR_LOCK_VIOLATION || GetTickCount64() - start >= 2000) {
+                CloseHandle(file_);
+                throw std::runtime_error("cannot lock discovery cache (Win32 " + std::to_string(error) + ")");
+            }
+            Sleep(10);
+        }
+    }
+    ~DiscoveryCacheLock() {
+        UnlockFileEx(file_, 0, 1, 0, &offset_);
+        CloseHandle(file_);
+    }
+    DiscoveryCacheLock(const DiscoveryCacheLock&) = delete;
+    DiscoveryCacheLock& operator=(const DiscoveryCacheLock&) = delete;
+};
 struct File {
     HANDLE handle;
     explicit File(const fs::path& path) : handle(CreateFileW(path.c_str(), GENERIC_READ,
@@ -102,8 +137,16 @@ LegacyDiscovery::LegacyDiscovery(const fs::path& root, Discovery& result, bool u
     cache_ = root.parent_path() / L"cache/plugins/legacy-discovery.json";
     try {
         if (!fs::exists(cache_)) return;
-        PackageFile(cache_.parent_path(), "legacy-discovery.json");
-        const auto json = Json::Parse(ReadFile(cache_, kCacheLimit), kCacheLimit);
+        std::string bytes;
+        {
+            // Replace-existing on Windows can fail while another scanner has
+            // the old JSON open. Lock only the shared file I/O, not scanning.
+            DiscoveryCacheLock lock(cache_.parent_path());
+            if (!fs::exists(cache_)) return;
+            PackageFile(cache_.parent_path(), "legacy-discovery.json");
+            bytes = ReadFile(win32_file_path::Extended(cache_), kCacheLimit);
+        }
+        const auto json = Json::Parse(bytes, kCacheLimit);
         if (json.At("schemaVersion").UInt() != 3 || json.At("root").String() != Utf8(Lower(root.native()))) return;
         for (const auto& item : json.At("files").Items()) {
             if (previous_.size() >= 32768) throw std::runtime_error("discovery cache limit");
@@ -162,7 +205,6 @@ void LegacyDiscovery::Save() noexcept {
         for (const auto* part : {L"cache", L"plugins"}) {
             parent /= part; fs::create_directory(parent); CheckParents(parent);
         }
-        if (fs::exists(cache_)) PackageFile(parent, "legacy-discovery.json");
         std::string json = "{\"schemaVersion\":3,\"root\":" + JsonQuote(Utf8(Lower(root_.native()))) + ",\"files\":[";
         bool comma = false;
         for (const auto& [path, entry] : current_) {
@@ -173,15 +215,23 @@ void LegacyDiscovery::Save() noexcept {
         }
         json += "]}\n";
         if (json.size() > kCacheLimit) throw std::runtime_error("discovery cache size limit");
-        if (result_.inspectedDlls == 0 && previous_.size() == current_.size() && fs::exists(cache_)) return;
-        const auto temporary = parent / (L"legacy-discovery-" + std::to_wstring(GetCurrentProcessId()) + L".tmp");
+        DiscoveryCacheLock lock(parent);
+        if (fs::exists(cache_)) {
+            PackageFile(parent, "legacy-discovery.json");
+            if (result_.inspectedDlls == 0 && previous_.size() == current_.size()) return;
+        }
+        const auto nativeCache = win32_file_path::Extended(cache_);
+        const auto temporary = win32_file_path::Extended(parent / (L"legacy-discovery-" +
+            std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()) + L".tmp"));
         HANDLE handle = CreateFileW(temporary.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
         if (handle == INVALID_HANDLE_VALUE) throw std::runtime_error("cannot create discovery cache");
         DWORD written = 0;
         const bool ok = WriteFile(handle, json.data(), DWORD(json.size()), &written, nullptr) && written == json.size();
         CloseHandle(handle);
-        if (!ok || !MoveFileExW(temporary.c_str(), cache_.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-            DeleteFileW(temporary.c_str()); throw std::runtime_error("cannot publish discovery cache");
+        if (!ok || !MoveFileExW(temporary.c_str(), nativeCache.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+            const auto error = GetLastError();
+            DeleteFileW(temporary.c_str());
+            throw std::runtime_error("cannot publish discovery cache (Win32 " + std::to_string(error) + ")");
         }
     } catch (const std::exception& e) {
         try { result_.diagnostics.push_back(std::string("legacy discovery cache unavailable: ") + e.what()); } catch (...) {}

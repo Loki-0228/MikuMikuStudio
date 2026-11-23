@@ -88,7 +88,7 @@ HRESULT STDMETHODCALLTYPE DeviceWrapper::PresentBody(const RECT* source, const R
   return presenter_.Present(original_, source, destination, window, dirty, interactive,
       runtime_.host.viewport_composition);
 }
-HRESULT STDMETHODCALLTYPE DeviceWrapper::BeginSceneBody() { return router_.begin_scene(runtime_.host); }
+HRESULT STDMETHODCALLTYPE DeviceWrapper::BeginSceneBody() { return router_.begin_scene(runtime_.host, this); }
 HRESULT STDMETHODCALLTYPE DeviceWrapper::EndSceneBody() { router_.finish_scene(); return original_->EndScene(); }
 HRESULT STDMETHODCALLTYPE DeviceWrapper::ClearBody(DWORD count, const D3DRECT* rectangles, DWORD flags, D3DCOLOR color, float z, DWORD stencil) { return router_.clear(count, rectangles, flags, color, z, stencil); }
 HRESULT STDMETHODCALLTYPE DeviceWrapper::DrawPrimitiveBody(D3DPRIMITIVETYPE type, UINT start, UINT count) { return router_.draw_primitive(type, start, count); }

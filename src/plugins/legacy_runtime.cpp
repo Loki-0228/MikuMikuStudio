@@ -3,6 +3,7 @@
 #include "mikumikustudio/legacy_mme.hpp"
 #include "mikumikustudio/local_data_path.hpp"
 #include "mikumikustudio/runtime_log.hpp"
+#include "mikumikustudio/win32_file_path.hpp"
 #include "legacy_image.hpp"
 #include "legacy_mmd_image.hpp"
 #include "loader_win32.hpp"
@@ -14,8 +15,27 @@
 namespace mikumikustudio::plugins {
 namespace {
 using Bytes = std::vector<std::uint8_t>;
+using win32_file_path::Extended;
 LegacyMmeStartupStatus status;
 bool attempted = false, safeToContinue = true;
+using LegacyMmeAssignmentWriter = void (*)(const wchar_t*);
+LegacyMmeAssignmentWriter assignmentWriter = nullptr;
+
+LegacyMmeAssignmentWriter ResolveAssignmentWriter(HMODULE module, const Bytes& original) noexcept {
+    // The v0.37 renderer invokes this serializer before any device drawing.
+    // Match the original image, then check the known export in the loaded copy.
+    constexpr cache_files::Digest supported{
+        0x74,0xb3,0xf5,0x88,0x2a,0x3b,0xad,0x28,0x13,0x1c,0xbc,0x57,0x99,0x4e,0x2f,0x96,
+        0x09,0x38,0xe6,0xca,0x85,0x0f,0xc7,0x13,0x90,0x18,0xce,0x48,0x22,0xbd,0x87,0xdc};
+    cache_files::crypto::Sha256 sha;
+    cache_files::Digest digest{};
+    if (!sha.Start() || !sha.Update(original.data(), original.size()) || !sha.Finish(digest) || digest != supported)
+        return nullptr;
+    const auto* base = reinterpret_cast<const unsigned char*>(module);
+    if (reinterpret_cast<const unsigned char*>(GetProcAddress(module, "OnBeginScene")) != base + 0x574e0)
+        return nullptr;
+    return reinterpret_cast<LegacyMmeAssignmentWriter>(base + 0x57290);
+}
 struct Handles {
     std::vector<HANDLE> values;
     std::map<std::wstring, HANDLE> named;
@@ -43,7 +63,7 @@ void LogMessage(const std::string& message) noexcept {
         // Diagnostic storage uses the same installation scope as the cache.
         if (!status.directory.empty()) {
             const auto file = status.directory.parent_path() / L"startup.log";
-            HANDLE h = CreateFileW(file.c_str(), FILE_APPEND_DATA | FILE_READ_ATTRIBUTES, FILE_SHARE_READ,
+            HANDLE h = CreateFileW(Extended(file).c_str(), FILE_APPEND_DATA | FILE_READ_ATTRIBUTES, FILE_SHARE_READ,
                 nullptr, OPEN_ALWAYS, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
             if (h != INVALID_HANDLE_VALUE) {
                 BY_HANDLE_FILE_INFORMATION info{};
@@ -57,9 +77,10 @@ void LogMessage(const std::string& message) noexcept {
     } catch (...) {}
 }
 void HoldDirectory(const fs::path& path, Handles& handles, bool create) {
-    if (create && !CreateDirectoryW(path.c_str(), nullptr) && GetLastError() != ERROR_ALREADY_EXISTS)
+    const auto native = Extended(path);
+    if (create && !CreateDirectoryW(native.c_str(), nullptr) && GetLastError() != ERROR_ALREADY_EXISTS)
         throw std::runtime_error("cannot create legacy cache directory");
-    auto h = handles.Hold(CreateFileW(path.c_str(), FILE_READ_ATTRIBUTES,
+    auto h = handles.Hold(CreateFileW(native.c_str(), FILE_READ_ATTRIBUTES,
         FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
         FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr), path);
     BY_HANDLE_FILE_INFORMATION info{};
@@ -68,7 +89,7 @@ void HoldDirectory(const fs::path& path, Handles& handles, bool create) {
         throw std::runtime_error("legacy cache requires ordinary directories");
 }
 Bytes ReadImage(const fs::path& path, Handles& handles) {
-    auto h = handles.Hold(CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ,
+    auto h = handles.Hold(CreateFileW(Extended(path).c_str(), GENERIC_READ, FILE_SHARE_READ,
         nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr), path);
     BY_HANDLE_FILE_INFORMATION info{}; LARGE_INTEGER size{};
     if (!GetFileInformationByHandle(h, &info) || (info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) ||
@@ -81,7 +102,8 @@ Bytes ReadImage(const fs::path& path, Handles& handles) {
         throw std::runtime_error("incomplete legacy image read");
     return bytes;
 }
-std::string CacheKey(const std::array<Bytes, 3>& images) {
+template<class Images>
+std::string CacheKey(const Images& images) {
     cache_files::crypto::Sha256 hash;
     if (!hash.Start()) throw std::runtime_error("legacy cache SHA-256 unavailable");
     const char version[] = "MMS legacy import adapter v1";
@@ -98,18 +120,20 @@ std::string CacheKey(const std::array<Bytes, 3>& images) {
     return key;
 }
 void Publish(const fs::path& path, const Bytes& bytes) {
-    if (GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) {
+    const auto native = Extended(path);
+    if (GetFileAttributesW(native.c_str()) == INVALID_FILE_ATTRIBUTES) {
         const auto temp = path.parent_path() / (L"new-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()) + L".tmp");
-        HANDLE h = CreateFileW(temp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+        const auto nativeTemp = Extended(temp);
+        HANDLE h = CreateFileW(nativeTemp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
         if (h == INVALID_HANDLE_VALUE) throw std::runtime_error("cannot stage legacy cache image (Win32 " + std::to_string(GetLastError()) + "): " + Utf8(temp.native()));
         DWORD written = 0;
         const bool ok = WriteFile(h, bytes.data(), static_cast<DWORD>(bytes.size()), &written, nullptr) &&
             written == bytes.size() && FlushFileBuffers(h);
         CloseHandle(h);
-        const bool moved = ok && MoveFileExW(temp.c_str(), path.c_str(), MOVEFILE_WRITE_THROUGH);
+        const bool moved = ok && MoveFileExW(nativeTemp.c_str(), native.c_str(), MOVEFILE_WRITE_THROUGH);
         const DWORD error = GetLastError();
         if (!moved) {
-            DeleteFileW(temp.c_str()); // Only this invocation's CREATE_NEW staging file.
+            DeleteFileW(nativeTemp.c_str()); // Only this invocation's CREATE_NEW staging file.
             if (!ok || (error != ERROR_ALREADY_EXISTS && error != ERROR_FILE_EXISTS))
                 throw std::runtime_error("cannot publish legacy cache image");
         }
@@ -137,10 +161,11 @@ void InitializeSettings(const Manifest& manifest, const fs::path& install, const
     directory /= L"settings"; HoldDirectory(directory, retainedFiles, true);
     directory /= Wide(key); HoldDirectory(directory, retainedFiles, true);
     status.settingsFile = directory / L"MMEffect.ini";
+    const auto nativeSettings = Extended(status.settingsFile);
     // Pin the lock file, but serialize only settings initialization. Keeping
     // an exclusive file handle for the process lifetime prevents a second MMS
     // instance from loading MME even when all cached DLLs are identical.
-    auto lock = retainedFiles.Hold(CreateFileW((directory / L"preferences.lock").c_str(),
+    auto lock = retainedFiles.Hold(CreateFileW(Extended(directory / L"preferences.lock").c_str(),
         GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
         OPEN_ALWAYS, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
     BY_HANDLE_FILE_INFORMATION info{};
@@ -157,9 +182,9 @@ void InitializeSettings(const Manifest& manifest, const fs::path& install, const
         ~InitializationLock() { UnlockFileEx(file, 0, 1, 0, &offset); }
     } initializationLock(lock);
     Publish(directory / L"plugin.id", identity);
-    if (GetFileAttributesW(status.settingsFile.c_str()) != INVALID_FILE_ATTRIBUTES) {
+    if (GetFileAttributesW(nativeSettings.c_str()) != INVALID_FILE_ATTRIBUTES) {
         Handles check;
-        auto file = check.Hold(CreateFileW(status.settingsFile.c_str(), FILE_READ_ATTRIBUTES,
+        auto file = check.Hold(CreateFileW(nativeSettings.c_str(), FILE_READ_ATTRIBUTES,
             FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
         BY_HANDLE_FILE_INFORMATION existing{};
         if (!GetFileInformationByHandle(file, &existing) || existing.nNumberOfLinks != 1 ||
@@ -170,36 +195,38 @@ void InitializeSettings(const Manifest& manifest, const fs::path& install, const
     // Older caches have no package identity. Never guess which user's settings
     // to adopt from a same-DLL cache shared by multiple possible package IDs.
     for (const auto& root : {oldCacheRoot, cache.parent_path()}) {
-        for (const auto& entry : fs::directory_iterator(root)) {
+        for (const auto& entry : fs::directory_iterator(Extended(root))) {
             const auto name = entry.path().filename().wstring();
             if (name.size() != 64 || name.find_first_not_of(L"0123456789abcdef") != std::wstring::npos) continue;
             const DWORD attributes = GetFileAttributesW(entry.path().c_str());
             if (attributes == INVALID_FILE_ATTRIBUTES || !(attributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
             if (attributes & FILE_ATTRIBUTE_REPARSE_POINT) throw std::runtime_error("legacy preferences cache is a reparse point");
-            if (GetFileAttributesW((entry.path() / L"MMEffect.ini").c_str()) != INVALID_FILE_ATTRIBUTES)
+            if (GetFileAttributesW(Extended(entry.path() / L"MMEffect.ini").c_str()) != INVALID_FILE_ATTRIBUTES)
                 throw std::runtime_error("unattributed old MMEffect.ini: copy the chosen preferences into " + Utf8(status.settingsFile.native()));
         }
     }
     const auto original = manifest.entry.parent_path() / L"MMEffect.ini";
+    const fs::path nativeOriginal = Extended(original);
     Bytes bytes;
     Handles inputs;
-    if (fs::exists(original)) {
+    if (fs::exists(nativeOriginal)) {
         PackageFile(manifest.package, Utf8(original.lexically_relative(manifest.package).native()));
-        if (fs::file_size(original) > 1024 * 1024) throw std::runtime_error("legacy settings file exceeds limit");
-        if (fs::file_size(original)) bytes = ReadImage(original, inputs);
+        const auto size = fs::file_size(nativeOriginal);
+        if (size > 1024 * 1024) throw std::runtime_error("legacy settings file exceeds limit");
+        if (size) bytes = ReadImage(original, inputs);
         if (bytes.size() > 1024 * 1024) throw std::runtime_error("legacy settings file exceeds limit");
     }
     if (bytes.empty()) {
         const std::string defaults = "[System]\nSkipValidation=true\nEMMAutoSave=true\n";
         bytes.assign(defaults.begin(), defaults.end());
     }
-    auto temp = directory / (L"initial.ini.tmp." + std::to_wstring(GetCurrentProcessId()) + L"." + std::to_wstring(GetTickCount64()));
+    const auto temp = Extended(directory / (L"initial.ini.tmp." + std::to_wstring(GetCurrentProcessId()) + L"." + std::to_wstring(GetTickCount64())));
     HANDLE file = CreateFileW(temp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (file == INVALID_HANDLE_VALUE) throw std::runtime_error("cannot stage legacy preferences");
     DWORD written = 0;
     const bool ok = WriteFile(file, bytes.data(), DWORD(bytes.size()), &written, nullptr) && written == bytes.size() && FlushFileBuffers(file);
     CloseHandle(file);
-    if (!ok || !MoveFileExW(temp.c_str(), status.settingsFile.c_str(), MOVEFILE_WRITE_THROUGH)) {
+    if (!ok || !MoveFileExW(temp.c_str(), nativeSettings.c_str(), MOVEFILE_WRITE_THROUGH)) {
         DeleteFileW(temp.c_str()); throw std::runtime_error("cannot publish legacy preferences");
     }
 }
@@ -207,7 +234,7 @@ fs::path ModulePath(HMODULE module) {
     std::vector<wchar_t> name(32768);
     const DWORD n = GetModuleFileNameW(module, name.data(), DWORD(name.size()));
     if (!n || n >= name.size()) throw std::runtime_error("cannot identify loaded legacy module");
-    return fs::path(std::wstring(name.data(), n));
+    return win32_file_path::Ordinary(std::wstring(name.data(), n));
 }
 void Pin(HMODULE module) {
     HMODULE pinned = nullptr;
@@ -217,7 +244,7 @@ void Pin(HMODULE module) {
 // Preload imports from their explicit paths even on unpatched Windows 7. The
 // legacy MMHack/MMEffect pair is intentionally cyclic; NativeLoader is for
 // acyclic native C ABI packages and must not be used for this pair.
-void PreloadSystemImports(const fs::path& directory) {
+void PreloadSystemImports(const fs::path& directory, bool builtin) {
     std::vector<wchar_t> name(32768); const UINT n = GetSystemDirectoryW(name.data(), UINT(name.size()));
     if (!n || n >= name.size()) throw std::runtime_error("system directory unavailable");
     const fs::path system(std::wstring(name.data(), n));
@@ -235,11 +262,13 @@ void PreloadSystemImports(const fs::path& directory) {
     };
     std::set<std::wstring> imports;
     const auto adapterName = Lower(Wide(LegacyAdapterModuleName));
-    for (const auto* file : {L"MMDFacade.dll", L"MMHack.dll", L"MMEffect.dll"})
-        for (const auto& imported : InspectPe(directory / file).imports) {
+    for (const auto* file : {L"MMDFacade.dll", L"MMHack.dll", L"MMEffect.dll"}) {
+        if (builtin && std::wstring_view(file) == L"MMHack.dll") continue;
+        for (const auto& imported : InspectPe(Extended(directory / file)).imports) {
             const auto lower = Lower(Wide(imported));
             if (lower != adapterName && lower != L"mmhack.dll" && lower != L"mmeffect.dll") imports.insert(lower);
         }
+    }
     const bool safeSearch = GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "AddDllDirectory") != nullptr;
     for (const auto& imported : imports) {
         const auto path = PackageFile(system, Utf8(imported));
@@ -253,29 +282,70 @@ void PreloadSystemImports(const fs::path& directory) {
 }
 
 const LegacyMmeStartupStatus& LegacyMmeStatus() noexcept { return status; }
+bool LegacyMmeAssignmentWriterAvailable() noexcept { return assignmentWriter != nullptr; }
+bool WriteLegacyMmeAssignments(const wchar_t* temporaryPmm) noexcept {
+    if (!assignmentWriter || !temporaryPmm) return false;
+    try { assignmentWriter(temporaryPmm); return true; }
+    catch (...) { return false; }
+}
 LegacyMmdImage PrepareLegacyMmdImage(const Manifest& manifest, const fs::path& install) {
-    LegacyMmdImage result{manifest, {}};
+    LegacyMmdImage result{manifest, {}, {}};
     if (manifest.kind != Manifest::Kind::LegacyMmdPlugin)
         throw std::invalid_argument("expected legacy MMDPlugin package");
-    const auto imports = InspectPe(manifest.entry).imports;
-    const bool rewriteHost = std::find(imports.begin(), imports.end(), "mikumikudance.exe") != imports.end();
+    const auto adaptImports = [](const fs::path& image) {
+        const auto imports = InspectPe(image).imports;
+        return std::any_of(imports.begin(), imports.end(), [](const auto& name) {
+            return name == "mikumikudance.exe" || name == "mmdplugin.dll" || name == "mmdfacade.dll";
+        });
+    };
+    std::vector<fs::path> adaptedDependencies;
+    for (const auto& path : manifest.nativeDependencies)
+        if (adaptImports(path)) adaptedDependencies.push_back(path);
+    const bool adaptEntry = adaptImports(manifest.entry);
     const bool originalCamera = manifest.legacyProfile == "first_person_camera_v4" &&
         manifest.legacyEntrySha256 == kOriginalFirstPersonCameraSha256;
-    if (!rewriteHost && !originalCamera) return result;
+    const auto activeFacade = [](const fs::path& path) {
+        if (auto existing = GetModuleHandleW(L"MMDFacade.dll")) {
+            const auto bound = ModulePath(existing);
+            PackageFile(bound.parent_path(), "MMDFacade.dll");
+            if (Sha256(bound) != Sha256(path))
+                throw std::invalid_argument("loaded MMDFacade differs from this installation");
+            return bound;
+        }
+        return path;
+    };
+    if (!adaptEntry && !originalCamera && adaptedDependencies.empty()) {
+        if (manifest.legacyProfile == "first_person_camera_v4") return result;
+        if (fs::is_regular_file(install / L"MMDFacade.dll"))
+            result.facade = activeFacade(PackageFile(install, "MMDFacade.dll"));
+        return result;
+    }
     Handles source;
-    const auto original = ReadImage(PackageFile(manifest.package, Utf8(manifest.entry.lexically_relative(manifest.package).native())), source);
+    const auto read = [&](const fs::path& path) {
+        return ReadImage(PackageFile(manifest.package, Utf8(path.lexically_relative(manifest.package).native())), source);
+    };
+    auto entryImage = read(manifest.entry);
     if (Sha256(manifest.entry) != manifest.legacyEntrySha256)
         throw std::invalid_argument("legacy MMDPlugin entry SHA-256 mismatch");
-    Bytes entryImage = original;
-    if (rewriteHost) {
-        auto rewritten = RedirectLegacyHostImport(original);
+    const auto rewrite = [](Bytes image) {
+        auto rewritten = RedirectLegacyMmdImports(image);
+        if (rewritten.error == LegacyImageError::NoMatchingImport) return image; // Already imports the facade.
         if (!rewritten.ok()) throw std::invalid_argument("legacy MMDPlugin import rewrite: " + rewritten.message);
-        entryImage = std::move(rewritten.image);
-    }
+        return std::move(rewritten.image);
+    };
+    if (adaptEntry) entryImage = rewrite(std::move(entryImage));
     const auto facade = LegacyComponentFile(install, "MMDFacade.dll");
-    std::array<Bytes, 3> images{std::move(entryImage), ReadImage(facade, source), {}};
+    std::vector<Bytes> images;
+    images.push_back(std::move(entryImage));
+    images.push_back(ReadImage(facade, source));
+    images.emplace_back();
     if (manifest.legacyProfile == "effekseer_v2")
         images[2] = ReadImage(PackageFile(manifest.package, "efk.pmd"), source);
+    for (const auto& path : adaptedDependencies) {
+        const auto name = Utf8(path.filename().native());
+        images.emplace_back(name.begin(), name.end());
+        images.push_back(rewrite(read(path)));
+    }
     auto directory = install;
     HoldDirectory(directory, retainedFiles, false);
     for (const auto& part : {std::wstring(L"cache"), std::wstring(L"plugins"), std::wstring(L"legacy_mmdplugin"),
@@ -283,20 +353,21 @@ LegacyMmdImage PrepareLegacyMmdImage(const Manifest& manifest, const fs::path& i
         directory /= part; HoldDirectory(directory, retainedFiles, true);
     }
     Publish(directory / manifest.entry.filename(), images[0]);
-    Publish(directory / L"MMDFacade.dll", images[1]);
     if (!images[2].empty()) Publish(directory / L"efk.pmd", images[2]);
+    for (std::size_t i = 0; i < adaptedDependencies.size(); ++i) {
+        const auto& path = adaptedDependencies[i];
+        const auto adapted = directory / path.filename();
+        Publish(adapted, images[4 + 2 * i]);
+        result.sourcePaths.emplace(adapted, path);
+        auto dep = std::find(result.manifest.nativeDependencies.begin(), result.manifest.nativeDependencies.end(), path);
+        *dep = adapted;
+    }
     result.manifest.legacyDependencyPackage = manifest.package;
     result.manifest.package = directory;
     result.manifest.entry = directory / manifest.entry.filename();
+    result.sourcePaths.emplace(result.manifest.entry, manifest.entry);
     result.manifest.legacyEntrySha256 = Sha256(result.manifest.entry);
-    result.facade = directory / L"MMDFacade.dll";
-    if (auto existing = GetModuleHandleW(L"MMDFacade.dll")) {
-        const auto bound = ModulePath(existing);
-        PackageFile(bound.parent_path(), "MMDFacade.dll");
-        if (Sha256(bound) != Sha256(result.facade))
-            throw std::invalid_argument("loaded MMDFacade differs from this installation");
-        result.facade = bound; // Share the identical bridge already bound by MME.
-    }
+    result.facade = activeFacade(facade);
     return result;
 }
 bool BootstrapLegacyMme() noexcept {
@@ -328,24 +399,22 @@ bool BootstrapLegacyMme() noexcept {
         }
         if (!legacy) { ConfigureMmeRenderStartup(on12Requested, false, nullptr); return true; }
         status.id = legacy->id;
+        status.packageEntry = legacy->entry;
         if (WindowsVersion() < legacy->minWindows) throw std::runtime_error("legacy package minimum Windows version is not met");
         if (LegacyMmeModule() || LegacyMmeHackModule() || GetModuleHandleW(L"MMDFacade.dll") || GetModuleHandleW(L"MMSAdapter.dll"))
             throw std::runtime_error("legacy modules already loaded; remove the old startup proxy before using a package");
         Handles source;
-        LegacyImagePatch hack;
-        if (legacy->legacyHack.empty()) {
-            // The built-in bridge resolves the current host directly; it has no
-            // MikuMikuDance.exe import to rewrite. Validate its PE before loading.
-            const auto bridge = LegacyComponentFile(install, "MMHack.dll");
-            InspectPe(bridge);
-            hack.image = ReadImage(bridge, source);
-        } else {
-            hack = RedirectLegacyHostImport(ReadImage(legacy->legacyHack, source));
+        const bool builtin = legacy->legacyHack.empty();
+        Bytes hackImage;
+        if (!builtin) {
+            auto hack = RedirectLegacyHostImport(ReadImage(legacy->legacyHack, source));
+            if (!hack.ok()) throw std::runtime_error("MMHack: " + std::string(LegacyImageErrorName(hack.error)) + " " + hack.message);
+            hackImage = std::move(hack.image);
         }
-        auto effect = RedirectLegacyHostImport(ReadImage(legacy->entry, source));
-        if (!hack.ok()) throw std::runtime_error("MMHack: " + std::string(LegacyImageErrorName(hack.error)) + " " + hack.message);
+        const auto originalEffect = ReadImage(legacy->entry, source);
+        auto effect = builtin ? RedirectBuiltinMmeImports(originalEffect) : RedirectLegacyHostImport(originalEffect);
         if (!effect.ok()) throw std::runtime_error("MMEffect: " + std::string(LegacyImageErrorName(effect.error)) + " " + effect.message);
-        std::array<Bytes, 3> images{std::move(hack.image), std::move(effect.image),
+        std::array<Bytes, 3> images{std::move(hackImage), std::move(effect.image),
             ReadImage(LegacyComponentFile(install, "MMDFacade.dll"), source)};
         auto directory = install;
         HoldDirectory(directory, retainedFiles, false);
@@ -354,26 +423,48 @@ bool BootstrapLegacyMme() noexcept {
         }
         status.directory = directory;
         const wchar_t* names[] = {L"MMHack.dll", L"MMEffect.dll", L"MMDFacade.dll"};
-        for (size_t i = 0; i < images.size(); ++i) Publish(directory / names[i], images[i]);
+        for (size_t i = builtin ? 1 : 0; i < images.size(); ++i) Publish(directory / names[i], images[i]);
         InitializeSettings(*legacy, install, directory);
-        PreloadSystemImports(directory);
+        PreloadSystemImports(directory, builtin);
         const bool safeSearch = GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "AddDllDirectory") != nullptr;
         const DWORD flags = safeSearch ? LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32 : LOAD_WITH_ALTERED_SEARCH_PATH;
-        HMODULE adapter = LoadLibraryExW((directory / L"MMDFacade.dll").c_str(), nullptr, flags);
-        if (!adapter || !SamePath(ModulePath(adapter), directory / L"MMDFacade.dll"))
+        const auto adapterPath = directory / L"MMDFacade.dll";
+        HMODULE adapter = LoadLibraryExW(adapterPath.c_str(), nullptr, flags);
+        // Keep the regular spelling when the loader accepts it. In the long
+        // case the bridge must also see the extended path when it opens MME
+        // relative to its own loaded module, even if MMHack.dll itself fits.
+        const bool extendedModules = !adapter && GetLastError() == ERROR_FILENAME_EXCED_RANGE;
+        if (extendedModules) adapter = LoadLibraryExW(Extended(adapterPath).c_str(), nullptr, flags);
+        if (!adapter || !SamePath(ModulePath(adapter), adapterPath))
             throw std::runtime_error("MMDFacade cannot bind this executable's host exports, error " + std::to_string(GetLastError()));
         Pin(adapter);
-        // From here the foreign initializer may install irreversible hooks.
+        using InitializeBuiltinMme = BOOL (WINAPI*)(HMODULE);
+        const auto initialize = builtin
+            ? reinterpret_cast<InitializeBuiltinMme>(GetProcAddress(adapter, "MMSInitializeBuiltinMme"))
+            : nullptr;
+        if (builtin && !initialize) throw std::runtime_error("MMDFacade does not include the built-in MME bridge");
+        // From here the initializer may install irreversible hooks.
         // If it fails, abort graphics initialization rather than entering D3D
         // through potentially stale pointers. Successful modules stay pinned.
         safeToContinue = false;
-        HMODULE hackModule = LoadLibraryExW((directory / L"MMHack.dll").c_str(), nullptr, flags);
+        const auto hackPath = directory / L"MMHack.dll";
+        HMODULE hackModule = adapter;
+        if (builtin) {
+            if (!initialize(adapter)) throw std::runtime_error("built-in MME bridge initialization failed");
+        } else {
+            const auto nativeHackPath = extendedModules ? Extended(hackPath) : hackPath.native();
+            hackModule = LoadLibraryExW(nativeHackPath.c_str(), nullptr, flags);
+        }
         const DWORD loadError = GetLastError();
         HMODULE effectModule = LegacyMmeModule();
-        if (!hackModule || !effectModule || !SamePath(ModulePath(hackModule), directory / L"MMHack.dll") ||
+        if (!hackModule || !effectModule || (!builtin && !SamePath(ModulePath(hackModule), hackPath)) ||
             !SamePath(ModulePath(effectModule), directory / L"MMEffect.dll"))
             throw std::runtime_error("legacy hook initialization failed, error " + std::to_string(loadError));
         Pin(hackModule); Pin(effectModule);
+        if (builtin) {
+            assignmentWriter = ResolveAssignmentWriter(effectModule, originalEffect);
+            legacy_mme_detail::builtinBridge.store(adapter);
+        }
         status.loaded = true; safeToContinue = true;
         LogMessage(status.id + " loaded from " + Utf8(directory.native()));
         ConfigureMmeRenderStartup(on12Requested, true, hackModule);

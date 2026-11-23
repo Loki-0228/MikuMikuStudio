@@ -1,4 +1,4 @@
-# MMS / AI Nakawari 兼容补丁 v1.1
+# MMS / AI Nakawari 兼容补丁 v1.2
 
 适用于 Windows x64、MMD-AINakawari 0.6.0 和 MMS ABI 集成版。
 本包包含 MMS 程序更新、适配后的插件启动 DLL、Python 兼容模块及安装/恢复脚本，不包含 AI 模型、Python 运行库或完整插件。
@@ -20,7 +20,7 @@
 
 v1.1 修复 Kimodo 生成进程导入 `text_keys` 时因缺少 `mmd_mcp` 而退出的问题。没有该 UI 依赖的生成进程跳过 MMS 桥初始化；带有依赖的窗口进程仍安装完整兼容桥。如果依赖存在但已损坏，继续显示实际异常，不会隐藏错误。本修复验证导入边界，不代表已运行完整 AI 推理。
 
-本次 v1.1 发布包沿用 v1 已验证的主程序、原生 DLL 和原生源码，仅更新 Python 补丁、安装器与对应测试。不包含仍在开发的全量原生 ABI 适配。已安装 v1 的用户只需执行第二条插件安装命令；无需重复安装包内主程序，以免覆盖之后更新的 MMS。
+v1.2 随包提供合并版 `MMDFacade.dll` 和配套的 `MikuMikuStudio.exe`。MMDPlugin 导出和内置 MME 桥都位于 `MMDFacade.dll`。安装器只更新这两个宿主文件，原版 MMD 插件目录里的 DLL 可原样保留。已经使用合并版宿主的用户可以只执行第二条插件安装命令。
 
 ## 验证
 

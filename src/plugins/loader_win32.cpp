@@ -150,23 +150,34 @@ fs::path DefaultSystemImport(const fs::path& system, const std::wstring& name) {
         LoadLibraryExW((system / name).c_str(), nullptr,
             LOAD_LIBRARY_AS_IMAGE_RESOURCE | LOAD_LIBRARY_AS_DATAFILE_EXCLUSIVE)};
     if (!image.value) throw std::invalid_argument("cannot map system DLL binding: " + Utf8(name));
-    wchar_t mapped[32768]{}, device[32768]{};
+    wchar_t mapped[32768]{}, windowsPath[32768]{};
     const auto base = reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(image.value) & ~uintptr_t(3));
     const auto count = K32GetMappedFileNameW(GetCurrentProcess(), base, mapped, 32768);
     const auto mappingError = count ? ERROR_SUCCESS : GetLastError();
-    const auto drive = system.root_name().native();
     if (!count || count >= 32768)
         throw std::invalid_argument("cannot identify system DLL mapping: " + Utf8(name) +
             " (mapped path error " + std::to_string(mappingError) + ")");
-    if (!QueryDosDeviceW(drive.c_str(), device, 32768))
-        throw std::invalid_argument("cannot identify system DLL volume: " + Utf8(name) +
-            " (device path error " + std::to_string(GetLastError()) + ")");
-    const std::wstring prefix(device), resolved(mapped, count);
+
+    // Compare the mapped image against the actual Windows directory in the
+    // same NT namespace. Restricted processes can open this directory even
+    // when they cannot query the drive's DOS device mapping.
+    const auto windows = system.parent_path();
+    const auto directory = CreateFileW(windows.c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+    if (directory == INVALID_HANDLE_VALUE)
+        throw std::invalid_argument("cannot open Windows directory: " + std::to_string(GetLastError()));
+    const auto length = GetFinalPathNameByHandleW(directory, windowsPath, 32768, VOLUME_NAME_NT);
+    const auto pathError = length ? ERROR_SUCCESS : GetLastError();
+    CloseHandle(directory);
+    if (!length || length >= 32768)
+        throw std::invalid_argument("cannot identify Windows directory for " + Utf8(name) +
+            " (directory path error " + std::to_string(pathError) + ")");
+    const std::wstring prefix(windowsPath, length), resolved(mapped, count);
     if (resolved.size() <= prefix.size() || resolved[prefix.size()] != L'\\' ||
         Lower(resolved.substr(0, prefix.size())) != Lower(prefix))
-        throw std::invalid_argument("system DLL mapping is outside the Windows volume");
-    const fs::path path(drive + resolved.substr(prefix.size()));
-    const auto store = system.parent_path() / L"WinSxS";
+        throw std::invalid_argument("system DLL mapping is outside the Windows directory");
+    const fs::path path = windows / resolved.substr(prefix.size() + 1);
+    const auto store = windows / L"WinSxS";
     if (!SamePath(path.parent_path(), system) && !SamePath(path.parent_path().parent_path(), store))
         throw std::invalid_argument("system DLL mapping is outside Windows servicing directories");
     return PackageFile(path.parent_path(), Utf8(path.filename().native()));
@@ -263,13 +274,16 @@ LoadedPackage NativeLoader::Load(const Manifest& manifest, const Log& log, const
         const fs::path& legacyFacade) {
     if (manifest.kind == Manifest::Kind::LegacyMme) throw std::invalid_argument("legacy MME is loaded only during graphics startup");
     const bool legacyMmd = manifest.kind == Manifest::Kind::LegacyMmdPlugin;
-    if (legacyMmd != !legacyMmdProvider.empty()) throw std::invalid_argument("legacy MMDPlugin provider mismatch");
+    const bool hasProvider = !legacyMmdProvider.empty();
+    if (!legacyMmd && hasProvider) throw std::invalid_argument("legacy MMDPlugin provider mismatch");
     if (WindowsVersion() < manifest.minWindows) throw std::invalid_argument("minimum Windows version is not met");
     std::map<std::wstring, fs::path> declared;
     for (auto path : manifest.nativeDependencies) if (!declared.emplace(Lower(path.filename().native()), path).second) throw std::invalid_argument("duplicate native DLL basename");
     if (!declared.emplace(Lower(manifest.entry.filename().native()), manifest.entry).second) throw std::invalid_argument("entry basename collision");
     if (legacyMmd && ((!manifest.nativeDependencies.empty() && manifest.legacyProfile != "mmd_plugin_auto") ||
-        Lower(legacyMmdProvider.filename().native()) != L"mmdplugin.dll" ||
+        declared.count(L"mmdplugin.dll")))
+        throw std::invalid_argument("invalid legacy MMDPlugin dependency");
+    if (hasProvider && (Lower(legacyMmdProvider.filename().native()) != L"mmdplugin.dll" ||
         !declared.emplace(L"mmdplugin.dll", legacyMmdProvider).second))
         throw std::invalid_argument("invalid legacy MMDPlugin provider or dependency");
     if (!legacyFacade.empty() && (!legacyMmd || Lower(legacyFacade.filename().native()) != L"mmdfacade.dll" ||
@@ -280,7 +294,7 @@ LoadedPackage NativeLoader::Load(const Manifest& manifest, const Log& log, const
             PackageFile(path.parent_path(), "MMDPlugin.dll");
         else if (!legacyFacade.empty() && path == legacyFacade)
             PackageFile(path.parent_path(), "MMDFacade.dll");
-        else if (legacyMmd && path != manifest.entry && !manifest.legacyDependencyPackage.empty())
+        else if (legacyMmd && !SamePath(path.parent_path(), manifest.package) && !manifest.legacyDependencyPackage.empty())
             PackageFile(manifest.legacyDependencyPackage, Utf8(path.lexically_relative(manifest.legacyDependencyPackage).native()));
         else
             PackageFile(manifest.package, Utf8(path.lexically_relative(manifest.package).native()));
@@ -310,10 +324,16 @@ LoadedPackage NativeLoader::Load(const Manifest& manifest, const Log& log, const
             (!pe.HasDirectExport("getHWND") || !pe.HasDirectExport("createWM_APP_ID") ||
              !pe.HasDirectExport("MMSClearLegacyHookBinders")))
             throw std::invalid_argument("MMDPlugin.dll is not the MMS compatibility provider; install the matching host component");
+        if (!legacyFacade.empty() && path == legacyFacade &&
+            (!pe.HasDirectExport("ExpGetPmdNum") || !pe.HasDirectExport("getHWND") ||
+             !pe.HasDirectExport("MMSRegisterLegacyEffectOwner")))
+            throw std::invalid_argument("MMDFacade.dll must match this MMS build");
         if (legacyMmd && path == manifest.entry) pe.VerifyLegacyObserverExports(manifest.major,
             manifest.legacyProfile == "first_person_camera_v4" && manifest.legacyEntrySha256 == kOriginalFirstPersonCameraSha256,
             manifest.legacyProfile == "window_observer_v4", manifest.legacyProfile == "mmd_plugin_auto");
         for (const auto& imported : pe.Info().imports) {
+            if (legacyMmd && !hasProvider && imported == "mmdplugin.dll")
+                throw MissingLegacyMmdProvider{};
             auto w = Wide(imported); auto dep = declared.find(Lower(w));
             if (dep != declared.end()) { visit(dep->second); continue; }
             if (ApiSet(imported)) {
@@ -328,7 +348,8 @@ LoadedPackage NativeLoader::Load(const Manifest& manifest, const Log& log, const
         }
         status = 2; order.push_back(path);
     };
-    if (legacyMmd) visit(legacyMmdProvider);
+    if (hasProvider) visit(legacyMmdProvider);
+    if (!legacyFacade.empty()) visit(legacyFacade);
     visit(manifest.entry);
     for (const auto& path : manifest.nativeDependencies) visit(path);
     LoadedPackage result;

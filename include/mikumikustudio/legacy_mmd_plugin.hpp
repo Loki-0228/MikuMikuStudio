@@ -25,6 +25,7 @@ HRESULT ResetDevice(IDirect3DDevice9* device, D3DPRESENT_PARAMETERS* parameters)
 // These host entry points dispatch inherited callbacks for each loaded object.
 // Effekseer's material draw callback stays at the native post-MME draw observer.
 HRESULT BeginScene(IDirect3DDevice9*) noexcept;
+HRESULT BeginFrameScene(IDirect3DDevice9*, D3DCOLOR clearColor) noexcept;
 HRESULT EndScene(IDirect3DDevice9*) noexcept;
 HRESULT Clear(IDirect3DDevice9*, DWORD, const D3DRECT*, DWORD, D3DCOLOR, float, DWORD) noexcept;
 HRESULT Present(IDirect3DDevice9*, const RECT*, const RECT*, HWND, const RGNDATA*) noexcept;
@@ -32,6 +33,8 @@ HRESULT Present(IDirect3DDevice9*, const RECT*, const RECT*, HWND, const RGNDATA
 HRESULT PresentEditorViewport(IDirect3DDevice9*, const RECT& viewport, HWND) noexcept;
 HRESULT DrawIndexedPrimitive(IDirect3DDevice9*, D3DPRIMITIVETYPE, INT base, UINT minimum,
     UINT vertices, UINT start, UINT count) noexcept;
+bool RecordIndexedMaterial(IDirect3DDevice9*, D3DPRIMITIVETYPE, INT base, UINT minimum,
+    UINT vertices, UINT start, UINT count, HRESULT&, const float* edgeColor = nullptr) noexcept;
 // 0: ordinary model; 1: resolved Effekseer template; -1: explicit .efk error.
 int ResolveEffekseerModel(const wchar_t* path, std::wstring& templatePath) noexcept;
 const wchar_t* EffekseerFilename(const wchar_t* modelPath);

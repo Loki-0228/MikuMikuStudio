@@ -34,6 +34,8 @@ struct Device final : test::DeviceProbeBase {
 struct Counters { int initialize = 0, create = 0, erase = 0, begin = 0, end = 0, draw = 0, indexed = 0, lost = 0, reset = 0, cleanup = 0; } counters;
 void* host_memory[8]{};
 int host_count = 1;
+int host_order = 7;
+const wchar_t* host_path = L"missing-wide-model.pmd";
 float WINAPI frame_time() { return 3.5f; }
 int WINAPI one() { return host_count; }
 int WINAPI zero() { return 0; }
@@ -41,11 +43,11 @@ unsigned int WINAPI id(int) { return static_cast<unsigned int>(reinterpret_cast<
 const char* WINAPI filename(int) { return "missing-test.pmd"; }
 void* __cdecl backing(int kind, int index, const wchar_t** path, IUnknown** resource) {
   require(kind == 1 && index == 0);
-  *path = L"missing-wide-model.pmd";
+  *path = host_path;
   *resource = static_cast<IUnknown*>(host_memory[0]);
   return host_memory;
 }
-int WINAPI order(int) { return 7; }
+int WINAPI order(int) { return host_order; }
 int WINAPI material_count(int) { return 1; }
 int WINAPI current() { return 7; }
 int WINAPI technic() { return 2; }
@@ -79,6 +81,10 @@ int main() {
       require(std::wcscmp(names.material_name(123, 0, false), L"更新材质_😀") == 0);
       require(std::wcscmp(names.material_name(123, 0, true), L"Live English") == 0);
       require(names.material_name(123, 1, false) == nullptr);
+      names.models[123].kind = ModelKind::accessory;
+      require(std::wcscmp(names.material_name(123, 0, false), L"更新材质_😀") == 0);
+      names.host_model_name = nullptr;
+      require(names.material_name(123, 0, false) == nullptr);
       names.models.erase(123);
       require(names.material_name(123, 0, false) == nullptr);
     }
@@ -88,6 +94,20 @@ int main() {
     host_memory[0] = &resource;
     state.index_buffers.insert(&resource);
     state.record_host_output(host_memory, L"missing-test.pmd");
+    state.observe_file_open(L"existing.pmm", GENERIC_READ);
+    require(set_accessory_preparation(TRUE) == FALSE);
+    const BOOL nested = set_accessory_preparation(TRUE);
+    require(nested == TRUE);
+    state.record_host_output(host_memory, L"private.x");
+    state.observe_file_open(L"private.pmm", GENERIC_READ);
+    record_texture_output(state, L"private.bmp", nullptr);
+    require(set_accessory_preparation(nested) == TRUE && accessory_preparation_active());
+    require(set_accessory_preparation(FALSE) == TRUE);
+    require(state.object_backing(id(0)).filename == L"missing-test.pmd" && state.toon_textures.empty());
+    const auto* opened = state.take_loaded_pmm();
+    require(opened && std::wcscmp(opened, L"existing.pmm") == 0);
+    record_texture_output(state, L"published.bmp", nullptr);
+    require(state.toon_textures.size() == 1);
     HostApi host;
     host.frame_time = frame_time;
     host.pmd_count = one; host.accessory_count = zero;
@@ -109,6 +129,10 @@ int main() {
       require(preview.draw_primitive(D3DPT_TRIANGLELIST, 4, 5) == S_OK && preview_device.draw_calls == 1);
       preview.finish_scene();
       require(!preview.initialized() && counters.create == 0 && counters.begin == 0 && counters.end == 0);
+      preview_device.reset_result = S_OK;
+      require(preview.reset(nullptr) == S_OK && preview_device.reset_calls == 1);
+      if (counters.lost != 0 || counters.reset != 0)
+        throw std::runtime_error("reset dispatched MME callbacks before initialization");
       require(set_project_preview(false));
     }
     Device device;
@@ -150,16 +174,40 @@ int main() {
     host_count = 1;
     host.object_backing = backing;
     State native_state;
+    native_state.clear_color = D3DCOLOR_XRGB(255, 255, 255);
+    host.scene_clear_color = [](IDirect3DDevice9*, D3DCOLOR* color) noexcept -> BOOL {
+      *color = 0;
+      return TRUE;
+    };
     SceneRouter native_router(&device, native_state, callbacks);
-    require(native_router.begin_scene(host) == S_OK && native_state.active_models->size() == 1);
+    require(native_router.begin_scene(host, &device) == S_OK && native_state.active_models->size() == 1);
+    require(!can_capture_assignments(host, native_state));
+    native_router.finish_scene();
+    require(can_capture_assignments(host, native_state));
+    native_state.observe_file_open(L"pending-project.pmm", GENERIC_READ);
+    require(!can_capture_assignments(host, native_state));
+    require(native_state.take_loaded_pmm());
+    host_path = L"replaced-model.pmd";
+    require(!can_capture_assignments(host, native_state));
+    host_path = L"missing-wide-model.pmd";
+    ++host_order;
+    require(!can_capture_assignments(host, native_state));
+    --host_order;
+    require(can_capture_assignments(host, native_state));
+    require(native_state.clear_color == 0);
+    host.scene_clear_color = [](IDirect3DDevice9*, D3DCOLOR* color) noexcept -> BOOL {
+      *color = D3DCOLOR_XRGB(255, 255, 255);
+      return FALSE;
+    };
     require(native_state.object_backing(id(0)).base == reinterpret_cast<std::byte*>(host_memory));
     require(native_state.object_backing(id(0)).filename == L"missing-wide-model.pmd");
     const auto createdBeforeReplacement = counters.create, deletedBeforeReplacement = counters.erase;
     Resource replacement;
     host_memory[0] = &replacement;
+    require(!can_capture_assignments(host, native_state));
     // PMM reload can reuse the object address while the old GPU resource is
     // still retained by an effect. Its nonzero reference count is not identity.
-    require(native_router.begin_scene(host) == S_OK);
+    require(native_router.begin_scene(host, &device) == S_OK && native_state.clear_color == 0);
     require(counters.erase == deletedBeforeReplacement + 1 && counters.create == createdBeforeReplacement + 1 &&
         resource.count == 1 && replacement.count == 2 &&
         native_state.active_models->at(id(0)).retained_resource == &replacement);
@@ -174,6 +222,9 @@ int main() {
     failed_callbacks.initialize = initialize_failure;
     SceneRouter failed_router(&failed_device, failed_state, failed_callbacks);
     require(failed_router.begin_scene(host) == S_OK && failed_device.begin_calls == 0 && failed_state.disabled && !failed_router.initialized());
+    const auto lostBefore = counters.lost, resetBefore = counters.reset;
+    require(failed_router.reset(nullptr) == D3DERR_DEVICELOST && failed_device.reset_calls == 1);
+    require(counters.lost == lostBefore && counters.reset == resetBefore);
     std::cout << "Model discovery/lifecycle, draw ABI, reset-on-failure, texture aliases and COM lifetime passed\n";
     return 0;
   } catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }

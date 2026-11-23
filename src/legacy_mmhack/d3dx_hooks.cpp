@@ -8,6 +8,7 @@ namespace {
 struct InstalledHook { HMODULE target; FARPROC original; FARPROC replacement; };
 std::vector<InstalledHook> installed_hooks;
 PFN_Direct3DCreate9On12 create_on12 = nullptr;
+thread_local bool preparing_accessory = false;
 bool install_one(const char* name, FARPROC replacement, HMODULE target, HMODULE provider) {
   if (!target) target = GetModuleHandleW(nullptr);
   const auto original = GetProcAddress(provider, name);
@@ -33,7 +34,14 @@ bool shared_toon(const std::wstring& filename, std::wstring& basename) {
   return (basename[4] == L'0' && basename[5] >= L'1' && basename[5] <= L'9') || (basename[4] == L'1' && basename[5] == L'0');
 }
 }
+BOOL set_accessory_preparation(BOOL enabled) noexcept {
+  const BOOL previous = preparing_accessory ? TRUE : FALSE;
+  preparing_accessory = enabled != FALSE;
+  return previous;
+}
+bool accessory_preparation_active() noexcept { return preparing_accessory; }
 void record_texture_output(State& state, const std::wstring& filename, IDirect3DTexture9** output) {
+  if (accessory_preparation_active()) return;
   std::wstring key;
   IDirect3DTexture9** captured = nullptr;
   if (filename.empty()) { key.clear(); captured = output; }

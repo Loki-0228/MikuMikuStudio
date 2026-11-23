@@ -30,7 +30,6 @@ struct Discovery { DiscoveryConfig config; std::vector<Manifest> packages; std::
 // Requires every component (including the root) to exist and not be a reparse point.
 fs::path PackageFile(const fs::path& root, std::string_view relative);
 // Resolve the app-owned provider from the absolute host installation directory.
-fs::path LegacyMmdProviderFile(const fs::path& install);
 fs::path LegacyComponentFile(const fs::path& install, std::string_view name);
 Manifest ReadManifest(const fs::path&, const Log&);
 Manifest ParseManifest(const fs::path&, const Json&, const Log&);

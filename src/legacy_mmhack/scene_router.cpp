@@ -12,6 +12,29 @@ bool set_project_preview(bool enabled) noexcept {
   project_preview = enabled;
   return previous;
 }
+bool can_capture_assignments(const HostApi& host, const State& state) noexcept {
+  if (project_preview || !state.assignments_ready || !state.active_models ||
+      state.disabled || !state.pending_loaded_pmm.empty() || !host.object_backing) return false;
+  const int models = host.pmd_count(), accessories = host.accessory_count();
+  const auto& registered = *state.active_models;
+  if (models < 0 || accessories < 0 || registered.size() != std::size_t(models) + std::size_t(accessories)) return false;
+  for (int kind = 0; kind < 2; ++kind) {
+    const int count = kind ? models : accessories;
+    for (int index = 0; index < count; ++index) {
+      const auto id = kind ? host.pmd_id(index) : host.accessory_id(index);
+      const auto order = kind ? host.pmd_order(index) : host.accessory_order(index);
+      const auto found = registered.find(id);
+      if (found == registered.end() || found->second.kind != static_cast<ModelKind>(kind) ||
+          found->second.order != order) return false;
+      IUnknown* resource = nullptr;
+      const wchar_t* path = nullptr;
+      const auto* source = host.object_backing(kind, index, &path, &resource);
+      if (!source || found->second.source != source || found->second.retained_resource != resource ||
+          found->second.source_path != (path ? path : L"")) return false;
+    }
+  }
+  return true;
+}
 SceneRouter::SceneRouter(IDirect3DDevice9* device, State& value, const Callbacks& callbacks) noexcept : device_(device), state_(value), callbacks_(callbacks) {}
 HRESULT SceneRouter::initialize() {
   if (initialized_) return S_OK;
@@ -27,7 +50,7 @@ HRESULT SceneRouter::initialize() {
   initialized_ = true;
   return S_OK;
 }
-HRESULT SceneRouter::begin_scene(const HostApi& host) {
+HRESULT SceneRouter::begin_scene(const HostApi& host, IDirect3DDevice9* host_device) {
   if (project_preview) {
     ended_ = true;
     return device_->BeginScene();
@@ -37,7 +60,12 @@ HRESULT SceneRouter::begin_scene(const HostApi& host) {
   state_.host_model_name = host.model_name;
   state_.playing = detect_playback(state_);
   state_.frame_time = host.frame_time();
+  // The host can clear a different viewport surface before BeginScene captures it.
+  D3DCOLOR scene_clear = 0;
+  if (host_device && host.scene_clear_color && host.scene_clear_color(host_device, &scene_clear))
+    state_.clear_color = scene_clear;
   state_.active_models = &models_;
+  state_.assignments_ready = false;
   const auto initialized = initialize();
   // 0x2de0 marks effects disabled and returns zero before calling the device.
   if (FAILED(initialized)) return S_OK;
@@ -101,11 +129,13 @@ HRESULT SceneRouter::begin_scene(const HostApi& host) {
       model.id = id; model.kind = kind;
       if (filename) model.filename = filename;
       model.retained_resource = resource;
+      const auto backing = state_.object_backing(id);
+      model.source = backing.base;
+      model.source_path = backing.filename;
       resource->AddRef();
       if (kind == ModelKind::pmd) {
         MaterialTable table;
         std::string error;
-        const auto backing = state_.object_backing(id);
         if (!backing.filename.empty() && parse_material_table(backing.filename, table, error)) model.materials = std::move(table.materials);
       }
       auto inserted = models_.emplace(id, std::move(model));
@@ -117,11 +147,17 @@ HRESULT SceneRouter::begin_scene(const HostApi& host) {
   draw_orders_.clear();
   for (int i = 0; i < pmd_count; ++i) {
     const ModelId id = host.pmd_id(i);
-    if (models_.find(id) != models_.end()) draw_orders_[host.pmd_order(i)] = id;
+    if (auto item = models_.find(id); item != models_.end()) {
+      item->second.order = host.pmd_order(i);
+      draw_orders_[item->second.order] = id;
+    }
   }
   for (int i = 0; i < accessory_count; ++i) {
     const ModelId id = host.accessory_id(i);
-    if (models_.find(id) != models_.end()) draw_orders_[host.accessory_order(i)] = id;
+    if (auto item = models_.find(id); item != models_.end()) {
+      item->second.order = host.accessory_order(i);
+      draw_orders_[item->second.order] = id;
+    }
   }
   device_->GetTransform(D3DTS_WORLD, &state_.world_matrix);
   D3DXMatrixInverse(reinterpret_cast<D3DXMATRIX*>(&state_.world_inverse), nullptr, reinterpret_cast<const D3DXMATRIX*>(&state_.world_matrix));
@@ -138,6 +174,7 @@ void SceneRouter::finish_scene() {
   if (!ended_) {
     if (callbacks_.end_scene) callbacks_.end_scene(device_);
     ended_ = true;
+    if (state_.active_models == &models_) state_.assignments_ready = true;
   }
 }
 void SceneRouter::finish_if_target(IDirect3DSurface9* target) { if (target == render_target_) finish_scene(); }
@@ -152,6 +189,10 @@ HRESULT SceneRouter::draw_primitive(D3DPRIMITIVETYPE primitive, UINT start, UINT
 }
 HRESULT SceneRouter::draw_indexed_primitive(const HostApi& host, D3DPRIMITIVETYPE primitive, INT base, UINT minimum, UINT vertices, UINT start, UINT count) {
   if (state_.disabled || ended_) return device_->DrawIndexedPrimitive(primitive, base, minimum, vertices, start, count);
+  if (HostUsesBakedGeometry()) {
+    state_.reset_draw_context();
+    return device_->DrawIndexedPrimitive(primitive, base, minimum, vertices, start, count);
+  }
   if (!callbacks_.draw_indexed_primitive || !host.current_object || !host.current_material || !host.current_technic) return E_UNEXPECTED;
   IDirect3DVertexShader9* shader = nullptr;
   device_->GetVertexShader(&shader);
@@ -228,7 +269,10 @@ HRESULT SceneRouter::clear(DWORD count, const D3DRECT* rectangles, DWORD flags, 
   return device_->Clear(count, rectangles, flags, color, z, stencil);
 }
 HRESULT SceneRouter::reset(D3DPRESENT_PARAMETERS* presentation) {
-  const bool notify = callbacks_.lost_device && callbacks_.reset_device;
+  if (state_.active_models == &models_) state_.assignments_ready = false;
+  // Early preview frames can bypass MME while effects are still preparing.
+  // The native device may reset then, before MME owns any device resources.
+  const bool notify = initialized_ && callbacks_.lost_device && callbacks_.reset_device;
   if (notify) callbacks_.lost_device(device_);
   const auto result = device_->Reset(presentation);
   // Original calls OnResetDevice even when Reset failed.
@@ -245,7 +289,10 @@ void SceneRouter::cleanup() {
   for (auto& pair : models_) if (pair.second.retained_resource) pair.second.retained_resource->Release();
   models_.clear();
   draw_orders_.clear();
-  if (state_.active_models == &models_) state_.active_models = nullptr;
+  if (state_.active_models == &models_) {
+    state_.active_models = nullptr;
+    state_.assignments_ready = false;
+  }
   if (state_.effect_device == device_) {
     state_.effect = nullptr;
     state_.effect_device = nullptr;

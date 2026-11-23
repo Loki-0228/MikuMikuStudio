@@ -36,9 +36,29 @@ HookEffect 虚表替换回调现已接入迁移模式的场景事务边界。安
 
 ## 当前推进范围
 
+### ABI 发布目录与免清单相机
+
+ABI 发布脚本读取当前完整档 x64 构建，打包 `MikuMikuStudio.exe`、兼容 DLL `MMDFacade.dll` 和第一人称相机。相机带原许可及说明，宿主通过 DLL 的适配标记自动发现。发布检查覆盖文件校验、混入用户文件时拒绝覆盖以及失败恢复。[打包说明](../development/win7-build.md)
+
+合并 MMDPlugin 提供者后的 ZIP 已通过 DX9 和原生 DX12 解包启动测试。DX9 验证了无兼容 DLL 时启动自带相机，以及同一安装双开时 MME 与 Effekseer 同时加载、正常退出。AINakawari 适配版通过了原生面板和从插件目录读取相对 Python 工作目录的启动测试。[DX9 发布包](../../build/combined-facade-20261123/dx9-zip-o0g120sv/verification.json) · [DX12 发布包](../../build/combined-facade-20261123/dx12-zip-pb_128qo/verification.json) · [双开](../../build/combined-facade-20261123/dx9-dual-p7z846ey/verification.json) · [AINakawari](../../build/combined-facade-20261123/dx9-ain-3wci9i0y/verification.json)
+
+候选预检现在核对 `MMDFacade.dll` 的内置兼容导出与导入表，发行和 CMake 安装布局均拒绝独立的 `MMDPlugin.dll` 与 `MMHack.dll`。新版 ZIP 在没有独立兼容 DLL 时完成 DX9 双开并加载 MME 与 Effekseer，也通过了原生 DX12 首帧和 AINakawari 面板启动。另用原版 `MMDPlugin.dll` 随旧插件放在 `PLUGINS/LEGACY` 下，确认 Effekseer 正常启动，原版 DLL 未加载且字节未变。 [发布包摘要与运行证据](../../build/combined-facade-20261123/latest-package-verification.json)
+
+专用 ABI 打包脚本在发布前核对待发布字节。Facade 必须直接导出 MMDPlugin 和内置 MME 的关键入口，EXE 和 Facade 的普通及延迟导入均不得依赖独立桥。用同一 ZIP 重跑正常启动，在两个 DX9 进程的已加载模块中均只看到合并版 Facade。放回原版 `MMDPlugin.dll` 的测试也核对了进程模块和原文件字节。 [当前发布包验证](../../build/combined-facade-current-20261123/verification.json)
+
+MMDPlugin 兼容导出与 Effect 钩子由 `MMDFacade.dll` 目标直接构建。单独构建 Facade 也会提供这组导出，完整 MMS 发布包同时包含内置 MME 桥。新版发布包保留现有导出及序号，通过无 Facade 的启动、DX9 双开加载 MME 与 Effekseer、保留原版 DLL 的加载、原生 DX12 首帧和 AINakawari 面板及 Python 启动。单独构建的 Facade 也通过原版 Effekseer 启动。 [发布包清单与运行记录](../../build/facade-provider-20261123/verification.json)
+
+AINakawari 0.6.0 补丁 v1.2 的宿主更新只包含 `MikuMikuStudio.exe` 与 `MMDFacade.dll`。打包时检查 Facade 导出和两个宿主文件的导入表。实测完整插件的原生面板与 Python 后台在无独立兼容 DLL 时正常启动，放回原版 `MMDPlugin.dll` 后仍通过，原文件字节保持一致。v1.1 到 v1.2 的升级保留首次安装备份并通过恢复验证。 [补丁运行记录](../../build/ainakawari-combined-v12-liolb7e4/verification.json)
+
 ### 旧MME包装剩余验收
 
+随 MMS 构建和分发的 `MMDFacade.dll` 已包含宿主转发与内置 MME 钩子。37 个 `Exp*` 的名称和序号保留，内置桥的原序号 1～25 映射到 101～125。普通旧插件加载 facade 时只绑定宿主导出。MMS 在启用内置 MME 时，等 facade 初始化结束后才安装 D3D9／D3DX 钩子并加载 MMEffect。显式选择原版外部 `MMHack.dll` 的受管包继续使用原有加载方式。[构建](../../src/legacy_adapter/CMakeLists.txt) · [加载顺序](../../src/plugins/legacy_runtime.cpp)
+
+实际检查 MMEffect 0.37 x64 的 PE 导入表，原 DLL 从 `MMHack.dll` 按名称导入 22 个函数，从 `MikuMikuDance.exe` 按名称导入 27 个函数。内置模式缓存中的两组导入均指向同一个 `MMDFacade.dll`；序号映射另有 PE 夹具覆盖。真实旧 MME 在 DX9、D3D9On12 和原版外部桥 DX9 三组验证了同名／嵌套离屏通道、删除历史及新进程保存重开。同一安装双开，以 285 字符偏好路径及 277～278 字符缓存 DLL 验证并发、缓存一致和重启读回；安装与内置缓存均无单独的 `MMHack.dll`。[内置 DX9](../../build/facade-single-20261121/builtin-dx9/summary.json) · [内置 D3D9On12](../../build/facade-single-20261121/builtin-on12/summary.json) · [外部 DX9](../../build/facade-single-20261121/external-dx9/summary.json) · [同一安装双开](../../build/facade-single-20261121/instances/legacy-mme-instances-4rioadni/summary.json)
+
 适配器/包路径/改名支持已有最新实现记录；旧表里全部未实现已过期。需核实剩余兼容范围而非重建。
+
+MMDFacade 的材质名称文件回读能跳过 PMX 2.1 的 QDEF 权重记录。专项使用实际 PMX 2.1 文件读回材质原名，并验证把同一文件标成 2.0 时整次解析拒绝、先前结果保留。真实 MMEffect 的该回退路径待验收。[解析验证](../../build/pmx21-gravity-20261121/material-probe.log)
 
 验收要求：改名EXE/子目录/移动安装、EMM保存重开、材质/Toon/阴影/离屏/重载；只声明实际已验证版本；未知版本不得冒充支持。
 
@@ -70,7 +90,7 @@ DispPlayingFrame 的上游版本检查 MMD 9.31 并读取 `MMDMainData`。源码
 
 ### MMS 窗口观察插件包
 
-适配插件可将自编译的 x64 DLL 和 `plugin.json` 放在 MMS 安装目录的 `PLUGINS/<包目录>/`。MMS 自己构建的 `MMDPlugin.dll` 提供 `getHWND` 和 `createWM_APP_ID`，插件可链接该 DLL 的导入库。宿主以当前 EXE 所在目录为基准，依次查找 `PLUGINS/LEGACY/MMDPlugin.dll`、`PLUGINS/legacy-mmdplugin/MMDPlugin.dll`、`legacy-mmdplugin/MMDPlugin.dll`。只有路径不存在才继续查找，已有路径读取、校验或加载失败时不会回退。新构建和发行包只在 `PLUGINS/LEGACY/` 带一份 DLL；后两处位置仅兼容旧安装。用户插件包可在 `PLUGINS` 内自行命名和分组，由 `maxDepth` 配置控制递归深度。
+适配插件可放在 MMS 安装目录的 `PLUGINS/<包目录>/`，由 `maxDepth` 配置控制递归深度。普通旧插件沿用原版 SDK 的链接方式。MMS 使用 EXE 同目录的 `MMDFacade.dll` 提供 `getHWND`、`createWM_APP_ID` 等导出，缓存副本中的 `MMDPlugin.dll` 和 `MikuMikuDance.exe` 名称导入及 RVA 延迟导入会指向该 facade。此路径支持名称导入，导入序号必须有对应的映射才可使用。宿主保留原插件文件，在工厂和回调阶段为改写映像的常用模块路径查询返回原安装路径。扫描会忽略原版插件目录内的 `MMDPlugin.dll`。独立的 `MMDPlugin.dll` 仅在测试构建中生成，用于复现旧插件链接方式。
 
 提供者不从工作目录或各插件包里搜索。请勿把第三方 DLL 放入上述提供者位置。其他插件所需的原版 MMDPlugin 运行时依各自文档配置。MMDPlugin 与 MME 所需的 MMHack 分别配置；两条兼容路径都不要求 MMS 主程序使用固定文件名。
 
@@ -304,8 +324,104 @@ Release运行库、宿主及场景分发测试宿主已重编/重链接。新场
 
 本阶段仅完成恢复组件，未接入宿主网格提交/撤销命令，普通启动入口、渲染资源注册、缓存更新、工程持久化和设备重置仍待完成。属性表只验证数值边界，不代表分组/材质语义、有限值或所有着色路径已经验证。顶点/索引缓冲仍保留原生D3D接口，跨刷新旧引用问题也未解决。正式EXE、提供者、MMHack和冻结AIN补丁未改变，完整目标及mesh字段的部分实现状态保持不变。见[本轮证据](../../build/legacy-memory-contract/accessory-mesh-restore-20261118/summary.json)。
 
+### 附件网格私有副本与设备重置（2026-11-19）
+
+旧插件可持有附件网格私有副本及其原生 VB／IB。标准 D3D9 的可读静态默认池资源在副本中使用托管池。D3D9Ex 的副本继续使用默认池。D3DX9_32 和 43 的专项先复现源释放后由副本阻塞 `Reset`，修复后两个版本均通过普通 `Reset` 和 `ResetEx`，覆盖三个实际 `.x` 附件。宿主原网格释放、D3D9On12、动态和只写资源、网格写回和 PMM 持久化仍待验收。[实现](../../src/plugins/legacy_accessory_mesh.cpp) · [专项记录](../../build/legacy-mesh-reset-20261119/verification.json)
+
 ### 普通启动的场景读取（2026-11-19）
 
 普通 Release 通过旧插件既有生命周期提供按需私有 CPU 视图。免清单 ABI3 参考头探针在窗口回调调用原 `getMMDMainData`，读到六个模型和骨骼及 CPU 索引指针。异线程 getter 返回空，回调中的私有修改在后续读取前恢复。真实 PMM 保存重开后，根保持稳定，模型指针指向新的视图。
 
 无共同历史时，场景不可读仍允许普通插件接收通知。读取模式在再次调用 getter 时刷新，普通启动的事务写回、网格 COM 和只缓存裸指针的刷新保证仍待补齐。MME 回调及 AIN 关键帧写入、撤销重做和 PMM 保存重开在同一普通启动验证通过。实际第三方插件通过原始 getter 的行为和多实例隔离还需专项证据。见[验证记录](../../build/ordinary-scene-getter-20261119/summary.json)。
+
+### 同一安装并发加载（2026-11-19）
+
+两个普通 Release 进程从同一个冷缓存目录并发启动。真实 MME 和 DX12 补丁在两个进程均启用。免清单 ABI3 参考头探针读到空场景和六模型工程各自的数据，工程进程中的私有相机写入在后续读取前撤回，空场景进程退出后工程进程仍可读取，双方退出码均为 0。当前证据覆盖共享 DLL 缓存和私有读取，普通事务写回及第三方插件通过原 getter 的隔离仍需验证。见[双开记录](../../build/mme-instances-20261119/legacy-mme-instances-am3qgixx/summary.json)。
+
+2026-11-20 的 Release 以相同真实 MME、DX12 补丁和六模型工程复测。较深安装目录中的两个进程都在写入各自的设置临时文件时得到 Win32 错误 3，完整路径为 261 和 262 个字符。同一组二进制在较短路径通过 5 项双开检查。[旧版路径失败](../../build/accessory-slot-import-history-20261120/verified-real-mme-instances/legacy-mme-instances-npnqjski/summary.json) · [旧版较短路径对照](../../build/mme-20261120/legacy-mme-instances-adq1l6av/summary.json)
+
+托管 MME 的缓存发布、设置初始化和设置读写使用扩展 Unicode 路径。DLL 加载器在普通路径返回长度错误时，用扩展路径重试，并按同一磁盘路径校验模块来源。相同真实 DLL 在 INI 路径 261 字符的冷缓存中通过双开、DX12 桥接、场景隔离和正常退出。真实 MME 菜单将 `EMMAutoSave` 从开启改为关闭，第三个进程重开工程后读回关闭状态。Win32 效果路径测试通过 934 项，包含 ANSI 读和宽字符写。[启动实现](../../src/plugins/legacy_runtime.cpp) · [长路径验收](../../build/mme-long-path-20261120/verified-deep/legacy-mme-instances-ivw9wddb/summary.json)
+
+将缓存 DLL 路径增加到 260–263 字符后，外部 MME 的 ANSI 路径缓冲区也达到上限，进程在加载 DLL 后报 CRT 参数错误。MME 查询模块路径的缓冲区不足时，宿主提供真实的原始包路径。由该路径推导的 INI 名仍映射到托管设置。最终 Release 在 INI 路径 270 字符时通过冷缓存双开、同一缓存来源、D3D9On12、设置修改和重启读回，三个进程均正常退出。冷启动出现一次发现缓存发布告警，两个进程均完成插件发现与装载。[CRT 失败对照](../../build/mme-long-path-20261120/verified-deep/legacy-mme-instances-w4wnsz22/summary.json) · [270 字符验收](../../build/mme-long-path-20261120/verified-deep/legacy-mme-instances-tam0d978/summary.json)
+
+同一安装的旧插件发现缓存使用同一个文件锁协调读取和原子发布。两个进程仍分别扫描并校验当前 DLL 指纹。两项 Windows 定向测试通过，覆盖读取和发布方等待同一把锁。真实 MME 0.37 的普通路径和 270 字符设置路径均通过冷双开，四条发现缓存记录完整，各进程均未报告发现缓存告警。长路径下第三个进程重启读回设置并正常退出，最新附件历史 Release 复测通过。[缓存锁测试](../../build/mme-discovery-lock-20261120/cache-contention.log) · [普通路径](../../build/mme-20261120/legacy-mme-instances-c4v_xynl/summary.json) · [最新 Release 长路径](../../build/accessory-delete-20261121/verified-mme-deep/legacy-mme-instances-qlb0tesb/summary.json)
+
+### 普通启动的灯光事务（2026-11-19）
+
+旧插件在相机模式处理自身保留的主窗口菜单命令时，可以通过原始 `getMMDMainData` 修改灯光方向与环境色 RGB。宿主将变动分量和当前帧已有的灯光键一并写入共同历史。当前帧没有键、存在独立灯光曲线、回调未处理命令或混入其他字段时，私有改动整批丢弃。
+
+普通 Release 使用真实 MME、`StageNoRay.pmm` 和免清单 ABI3 参考头探针，验证了方向 X、环境色 R 的提交、失败拒绝、撤销重做和 PMM 保存重开。重开后撤销没有跨场景回放。早期构建只改了实时灯光，重开时由原关键帧覆盖。修复后重新运行通过。见[验证记录](../../build/ordinary-light-history-20261119/ordinary-light-8c87arth/summary.json)。
+
+后续补测在撤销前等待一帧真实绘制。回放检查工程灯光和本笔改动的关键帧分量，避免把视图旋转后的设备方向和附件渲染改动判为编辑冲突。
+
+### 普通启动的骨骼姿态事务（2026-11-19）
+
+模型模式下，旧插件可以在自身保留的主窗口菜单命令中通过原始 `getMMDMainData` 修改骨骼位移分量和四元数。宿主将实时姿态与当前帧已有关键帧的对应分量一起提交。撤销重做校验同一场景、帧、模型和对应分量。当前帧无键、存在独立骨骼曲线、命令未处理或含其他字段时，整笔改动丢弃。
+
+真实 MME 和免清单 ABI3 探针在 `StageNoRay.pmm` 验证了位移 X 和非恒等旋转，覆盖提交、混合拒绝、撤销重做、保存重开与双开隔离。两次最终构建前的测试遇到 D3D9On12 阴影合成访问冲突；改用单采样颜色和深度缓冲区启动后，双开测试及阴影缩放回归通过。见[验收汇总](../../build/ordinary-bone-history-20261119/verification.json)。
+
+### 普通启动直接编辑已有骨骼关键帧（2026-11-19）
+
+模型模式下的自有菜单回调可以通过原始 `getMMDMainData` 改写 `bone_keyframe_pool` 中已有关键帧的位移、旋转和插值。宿主验证私有视图、原槽的链表归属与源值，并使用原生骨骼事务一并准备时间轴、曲线协调和当前姿态求值。非法链接、空槽改动和键表以外的混合改动会使本次事务整批拒绝。
+
+使用 AINakawari 保存的 ToonGrass 回归工程，ABI3 探针在第 0 帧直接修改第 30 帧的键。旧宿主接收命令后保留原值。新版读回位移 X 2.75、四元数 Y 0.6 和插值控制点 96，当前帧姿态保持原值，撤销重做及 PMM 保存重开通过。DX9 的双实例验证通过，两个进程共享 MME 缓存。D3D9On12 单实例通过，后续运行仍在写入前遇到阴影合成访问冲突。已有关键帧之外的拓扑编辑仍待接通。见[验收汇总](../../build/ordinary-bone-key-history-20261119/verification.json)。
+
+### 普通启动插入骨骼关键帧（2026-11-19）
+
+旧插件可在模型模式的自有菜单回调中从键池空槽写入正帧节点，同时更新前后链接。宿主验证最终链的顺序、唯一归属和双向链接，以及已有节点的轨道和帧号。插件也可以把新槽的占用位设为 1，宿主按最终有效链重建 getter 的占用表。模型帧上限、空槽游标及全局帧上限由事务发布，新增键的缩放从原轨道采样。
+
+DX9 和真实 MME 下，ABI3 探针在第 0 与第 30 帧之间插入第 15 帧，读回位移 X 2.25、四元数 Y 0.6、插值控制点 94 和已占用状态。播放头保持第 0 帧。错误的前驱链接和未处理的命令均整批丢弃，撤销移除节点，重做及保存重开恢复它。DX9 双开隔离和已有键修改回归通过。超出当前键池容量的插入仍待接通。见[验收汇总](../../build/ordinary-bone-key-insert-20261119/verification.json)。
+
+### 普通启动移动与删除骨骼关键帧（2026-11-19）
+
+模型模式的自有菜单命令现在接受同一骨骼轨道上的正帧重排与节点释放。宿主校验前后链接和最终槽位归属，按最终链生成占用位。释放的槽位清除选择与缩放数据，并重新进入分配游标。移动的槽位保留缩放，曲线协调按原槽关联新旧帧。发布与回放沿用共同历史。移动到更晚的帧会扩展已登记帧上限，向前移动与删除后的上限收缩仍待核对。
+
+使用真实 MME 和 ToonGrass 工程，免清单 ABI3 探针在一次回调删除第 15 帧、将第 30 帧移到第 20 帧，并设置位移 X 4.75。错误前驱及未处理命令整批丢弃。最终构建通过 DX9 单开、同安装双开隔离和 D3D9On12 单开的撤销重做及另存重开。单元测试验证跨过同轨后继、释放槽位、撤销恢复选择及空槽游标。跨轨道迁移、负帧和独立改写选择或物理开关仍待实现。见[验收汇总](../../build/ordinary-bone-key-restructure-20261119/verification.json)。
+
+### 普通启动直接编辑骨骼键选择和物理标记（2026-11-21）
+
+免清单旧插件可通过原 `getMMDMainData` 在自有菜单回调中写入现存骨骼键的 `selected` 和 `physics_disabled`。源槽、原值及链归属由骨骼关键帧事务验证，两个字段只接受 0 或 1。纯选择编辑只回放明确写入的选中位，保留其他选择且不触发物理重置。物理标记编辑沿用骨骼轨道求值、共同历史及原 PMM V2 记录。
+
+对照版收到相同命令后保留两个标记。普通启动以真实 MME 和参考头 ABI3 探针对第 30 帧已有键修改两个标记，播放头保持第 0 帧。DX9 与 D3D9On12 验证非法值或未处理回调的整笔拒绝、撤销重做与 PMM 另存重开，DX9 双开验证另一实例的值独立。历史定向测试验证纯选择不依赖模型物理模式、受影响槽原值检查及单独物理写回。[验收汇总](../../build/ordinary-key-flags-20261121/verification.json)
+
+### 旧插件修改当前物理区间的骨骼关键帧
+
+普通时间轴跳帧和旧插件事务共用刚体切换判定。模式 2 在命中关键帧时更新对应刚体。模式 3 进入从物理开启到停用的区间时，以当前物理备份建立插值起点。关键帧、受影响骨骼的姿态和刚体切换在同一次共同历史发布中生效。准备阶段核对刚体绑定及需要使用的物理备份，已有未登记姿态继续保留。旧 ABI 和原生公共表的布局保持原样。
+
+普通启动加载带动态刚体的 PMX、原版 MME 0.37 和免清单 ABI3 探针。DX9 在第 30 帧验证模式 2，D3D9On12 在第 15 帧验证模式 3。从旧 getter 同时读回键的 `physics_disabled` 和骨骼实时 `kf_flag`，两条路径均通过撤销重做、失败整笔拒绝和 PMM 重开。定向测试通过实际刚体标志、备份姿态和求值检查，并核对了骨骼求值及物理烘焙。原生区间写入的非负路径见 [SDK 验收](remaining.md#旧插件动作键池与原生-abi-的需求映射)。负播放头下的有状态切换继续跟踪。[验收汇总](../../build/legacy-live-bone-physics-20261121/verification.json)
+
+### 普通启动的相机姿态事务（2026-11-19）
+
+在相机模式中，旧插件可以在处理自己保留的窗口命令时通过 `getMMDMainData` 提交相机位置、旋转、距离、整数视角及正交模式。宿主用共同历史登记当前帧。已有键仅改动涉及的字段，保留插值及选择。当前帧无键时按原生相机登记规则插入。混入其他字段、回调未处理、视角不能写入 PMM 相机键或正交投影距离为零时整批丢弃。
+
+使用真实 MME 的 ToonGrass 工程和免清单 ABI3 参考头探针，验证 DX9 的第 0 帧更新和第 17 帧插入，以及 D3D9On12 的第 0 帧更新。提交、拒绝、撤销、重做和 PMM 保存重开均读取相机实时值和登记键。同一安装下的两个 DX9 进程共享 MME 缓存，另一进程的已登记相机键及投影设置在提交和重做后保留原值。零帧和正帧已有相机键的直接写回见下节。负帧键池以及混合灯光写入继续跟踪。[验收记录](../../build/ordinary-camera-history-20261119/verification.json)
+
+### 普通启动直接编辑已有相机关键帧
+
+旧插件可在处理自有菜单命令时，通过 `getMMDMainData` 修改 `camera_key_frame` 的零帧和正帧已有键。宿主核对私有镜像与原键池，使用 `PlanSignedCameraMotionRange` 原子提交位置、旋转、距离、投影、视角与插值。相机外亲的写回和运行验收见下文。非法链接、未登记槽写入、保留字节和跨分配写入会使整批拒绝。历史包装转发首次提交与回放两种入口，并在最终发布时继续核对插件是否存活。
+
+用参考头编译的免清单 ABI3 探针与原版 MME 0.37 普通启动。对照构建接收菜单消息后保留原键值。新版在 DX9 和 D3D9On12 一次修改第 0 帧和第 15 帧，验证两处实时求值、插值、正交投影、非法链接／视角／空槽、未处理回调、撤销重做及两次 PMM 重开。同安装 DX9 双开期间，另一进程保留原键值。35 项既有实际旧插件分发回归通过。选择和键池结构写回见下文。旧式负帧键池仍在跟踪。 [发布包、前后对照和运行记录](../../build/legacy-camera-keys-20261123/verification.json)
+
+### 普通启动直接编辑相机键选择
+
+旧插件可在同一事务中写入已有相机关键帧的 `selected` 与位置等字段。选择值只接受 0 或 1，与轨道字段或链接一起校验。首次发布和回放只覆盖插件明确修改的选择位，保留其余槽位的实时选择。纯选择事务刷新时间轴和保存标记，可随 PMM 保存，不重新求值相机或请求物理重置。
+
+免清单 ABI3 参考头探针与真实 MME 从第 −5 帧改变第 0、15 帧的选择。随后通过普通时间轴点击第 31 帧，撤销和重做均保留该帧选择。位置和选择混合事务通过原子拒绝、撤销重做、PMM 重开及 DX9 双开隔离。原生区间写入沿用既有 SDK 行为。 [运行记录和发布包](../../build/legacy-camera-marks-20261123/verification.json)
+
+### 普通启动插入、移动与删除相机键
+
+旧插件可在同一次自有菜单回调中改写 `CameraKeyFrameData` 的帧号与双向链接。宿主验证零帧根、槽位归属、帧序和全部可达性，在现有容量内采用插件指定的槽位。释放槽位清零，移动时保留原槽，并随该槽保留插件未修改的后续选择。选择和轨道数据通过同一共同历史事务发布。运行中的槽号在撤销重做时保留，PMM 重开依文件格式重新映射槽号。
+
+参考头 ABI3 探针与真实 MME 验证在槽 7 插入第 9 帧、保留原槽把第 31 帧移到第 38 帧、删除第 15 帧、非法环路／孤立键／重复帧拒绝和未处理命令。实测保留随后在时间轴点击的选择，撤销重做恢复登记帧上限，保存重开恢复完整轨道。原生插件复测已有有符号相机区间接口。容量扩展与旧式负帧键池仍待独立验收。 [运行记录和发布包](../../build/legacy-camera-slots-20261123/verification.json)
+
+### 普通启动编辑相机外亲
+
+旧插件的自有菜单回调可写入 `MMDMainData::camera_watch_model` 和 `camera_watch_bone`。这两个索引和相机局部姿态共同登记到当前非负帧，绑定由原生相机轨道校验模型和骨骼身份。已有相机键的 `watch_model` 与 `watch_bone` 也走原生轨道事务。绑定变化后，普通宿主使用已有的模型及骨骼读回逻辑同步下拉列表。
+
+参考头 ABI3 探针与原版 MME 在真实双骨 PMX 上验证第 15 帧插入含外亲的相机键、切换、解除、重新绑定、零帧已登记外亲写回和 PMM 重开。视口焦点从带平移的第二根骨骼切换至第一根，撤销重做同时更新模型及骨骼控件。缺失模型、越界骨骼与未处理命令均保留原轨道。负播放头登记见下节。跟随状态中的根字段写回仍待。 [构建与运行记录](../../build/legacy-camera-parent-20261123/verification.json)
+
+### 普通启动的负帧相机登记
+
+旧插件自有菜单回调可以在负播放头写入相机局部姿态、投影、视角和外亲。宿主通过有符号相机事务插入或修改当前键，保留现有键上未修改的通道和原生插值。撤销回到登记前的实时姿态，包括尚未登记的输入。编辑落在自由曲线区间或其端点时整批拒绝，以保留原有作者数据。相机跟随状态下的外亲写回和直接负帧键池结构编辑继续跟踪。
+
+免清单 ABI3 探针与原版 MME 在真实双骨 PMX 工程中写入第 −5 帧，验证小数视角、实时外亲和无效对象的原子拒绝。测试从普通数值输入创建相机临时姿态，撤销恢复该姿态，重做恢复登记键。PMM 重开恢复新键并保留零帧及相邻自由曲线，保存记录核对了作者负载与新基表 CRC。已有第 −7 帧的原生插值另经实际加载、写回和 PMM 重开核对。 [发布包与验收记录](../../build/legacy-negative-camera-20261123/verification.json)

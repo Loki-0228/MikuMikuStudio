@@ -6,7 +6,7 @@
 // never loads or executes the image, calls an export, or touches the
 // filesystem, so a caller can keep the result in a machine-local adapter cache.
 //
-// The rewrite targets exactly one value: an import module name that equals
+// The host-only rewrite targets an import module name that equals
 // "MikuMikuDance.exe" ASCII case-insensitively. A matching name is replaced by
 // "MMDFacade.dll" inside its existing NUL-terminated name slot; the rest of
 // that slot is zero-filled. No section, RVA, thunk, or other import is moved or
@@ -26,6 +26,8 @@ namespace mikumikustudio::plugins {
 
 inline constexpr char LegacyHostImportName[] = "MikuMikuDance.exe";
 inline constexpr char LegacyAdapterModuleName[] = "MMDFacade.dll";
+inline constexpr char LegacyHackModuleName[] = "MMHack.dll";
+inline constexpr char LegacyMmdProviderModuleName[] = "MMDPlugin.dll";
 
 enum class LegacyImageError {
     None = 0,
@@ -71,5 +73,13 @@ struct LegacyImagePatch {
 // is empty. On any error image is empty, rewritten is zero, and message names
 // the failure (message may be empty on allocator exhaustion). The input vector is never modified.
 LegacyImagePatch RedirectLegacyHostImport(const std::vector<std::uint8_t>& image) noexcept;
+
+// Redirect legacy plugin imports of MikuMikuDance.exe and named imports of
+// MMDPlugin.dll to the combined facade.
+LegacyImagePatch RedirectLegacyMmdImports(const std::vector<std::uint8_t>& image) noexcept;
+
+// For the built-in MME bridge, redirect MMHack imports to the same facade.
+// Host ordinals keep their values; MMHack ordinals 1..25 move to 101..125.
+LegacyImagePatch RedirectBuiltinMmeImports(const std::vector<std::uint8_t>& image) noexcept;
 
 } // namespace mikumikustudio::plugins

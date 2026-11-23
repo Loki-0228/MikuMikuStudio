@@ -13,6 +13,13 @@
 struct ID3DXEffect;
 
 namespace mme_re::mmhack {
+using ValidateSaveNotification = BOOL (WINAPI*)(const wchar_t*, std::uint64_t, std::uint64_t) noexcept;
+struct SaveNotification {
+  std::wstring path;
+  ValidateSaveNotification validate = nullptr;
+  std::uint64_t generation = 0;
+  std::uint64_t revision = 0;
+};
 using ModelId = std::uint64_t;
 enum class ModelKind : std::uint32_t { accessory = 0, pmd = 1 };
 struct MaterialNames {
@@ -27,6 +34,9 @@ struct ModelRecord {
   mutable std::unordered_map<std::uint32_t, std::array<std::wstring, 2>> displayed_names;
   std::string filename;
   IUnknown* retained_resource = nullptr;
+  const void* source = nullptr;
+  std::wstring source_path;
+  int order = 0;
 };
 struct ObjectBacking { std::byte* base = nullptr; std::wstring filename; };
 using ModelMap = std::unordered_map<ModelId, ModelRecord>;
@@ -68,13 +78,14 @@ struct State {
   std::unordered_map<const char*, std::size_t> technique_indices;
   ModelMap models;
   const ModelMap* active_models = nullptr;     // DAT_18006e7d0 selects a device's table
+  bool assignments_ready = false;
   std::unordered_map<ModelId, ObjectBacking> object_backings;
   std::unordered_set<IUnknown*> index_buffers;
   std::unordered_set<IUnknown*> wrapped_meshes;
   std::unordered_map<std::wstring, TextureRecord> toon_textures;
   std::wstring last_read_file;
   std::wstring pending_loaded_pmm;
-  std::deque<std::wstring> pending_saved_pmms;
+  std::deque<SaveNotification> pending_saved_pmms;
   std::wstring loaded_result;
   std::wstring saved_result;
 

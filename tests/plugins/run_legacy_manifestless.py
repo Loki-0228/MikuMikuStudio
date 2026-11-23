@@ -23,9 +23,7 @@ for variant, abi, array, mode in variants:
             package = directory / 'PLUGINS' / layout
             package.mkdir(parents=True)
             shutil.copy2(build / 'tests/Release/legacy_manifestless_tests.exe', directory / exe_name)
-            provider = directory / 'PLUGINS/LEGACY/MMDPlugin.dll'
-            provider.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(build / 'Release/PLUGINS/LEGACY/MMDPlugin.dll', provider)
+            shutil.copy2(build / 'Release/MMDFacade.dll', directory)
             source = (build / 'Release/legacy_auto_multi_fixture.dll' if variant == 'multi' else
                       build / 'tests/plugins/callbacks/Release' / f'legacy_callback_fixture_{variant}.dll')
             candidate = package / 'candidate.dll'

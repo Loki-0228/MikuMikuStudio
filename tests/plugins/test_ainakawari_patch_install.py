@@ -118,7 +118,7 @@ class InstallationTest(unittest.TestCase):
             patch.install(self.package, PAYLOAD, restore=True)
         self.assertEqual(init.read_bytes(), before)
 
-    def test_host_update_restore_and_failed_copy_rollback(self):
+    def test_host_update_restore(self):
         payload = self.package / "payload"
         host = self.package / "host"
         host.mkdir()
@@ -129,12 +129,46 @@ class InstallationTest(unittest.TestCase):
             (host / name).write_bytes(b"original " + name.encode())
         patch.install(host, payload, host=True)
         patch.install(host, payload, restore=True, host=True)
+        self.assertFalse((host / "MMHack.dll").exists())
         for name in patch.HOST_FILES:
             self.assertEqual((host / name).read_bytes(), b"original " + name.encode())
+
+    def test_host_update_ignores_standalone_compatibility_files(self):
+        payload = self.package / "payload"
+        host = self.package / "host"
+        host.mkdir()
+        (payload / "host").mkdir(parents=True)
+        for name in patch.HOST_FILES:
+            (payload / "host" / name).write_bytes(b"new host file")
+        (host / "MikuMikuStudio.exe").write_bytes(b"original host")
+        for name in ("PLUGINS/LEGACY/MMDPlugin.dll", "MMHack.dll"):
+            obsolete = payload / "host" / name
+            obsolete.parent.mkdir(parents=True, exist_ok=True)
+            obsolete.write_bytes(b"old patch payload")
+        original_provider = host / "PLUGINS/LEGACY/MMDPlugin.dll"
+        original_provider.parent.mkdir(parents=True)
+        original_provider.write_bytes(b"original MMD provider")
+
+        patch.install(host, payload, host=True)
+        self.assertEqual((host / "MMDFacade.dll").read_bytes(), b"new host file")
+        self.assertEqual(original_provider.read_bytes(), b"original MMD provider")
+        self.assertFalse((host / "MMHack.dll").exists())
+        patch.install(host, payload, host=True, restore=True)
+        self.assertEqual(original_provider.read_bytes(), b"original MMD provider")
+        self.assertFalse((host / "MMDFacade.dll").exists())
+
+    def test_host_update_rolls_back_if_facade_is_locked(self):
+        payload = self.package / "payload"
+        host = self.package / "host"
+        host.mkdir()
+        (payload / "host").mkdir(parents=True)
+        for name in patch.HOST_FILES:
+            (payload / "host" / name).write_bytes(b"new " + name.encode())
+            (host / name).write_bytes(b"original " + name.encode())
         original_replace = patch.replace
         fail = [True]
         def refuse_once(path, data):
-            if path == host / "MMHack.dll" and fail[0]:
+            if path == host / "MMDFacade.dll" and fail[0]:
                 fail[0] = False
                 raise PermissionError("fixture file lock")
             return original_replace(path, data)

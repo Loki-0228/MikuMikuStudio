@@ -1,24 +1,18 @@
 # MMDFacade（MMD 伪装器）
 
-本轮基线为 `abi-cloud-test` 的 `a74e6e1267455125fe7f7e8eed7c71ece1c21b9a`。
-产品名及新版宿主导出桥文件名为 **MMDFacade.dll**。它不宣称完整复刻 MMDPlugin ABI 2、3 或 4。
+MMS 的旧插件兼容组件为 **MMDFacade.dll**，与主程序放在同一目录，包含宿主导出转发、MMDPlugin 提供者和内置 MME 桥。当前支持范围和验证记录见[旧插件兼容](abi/legacy.md)。后文的 ABI 和插件核对表记录 2026-11-15 的接入基线。
 
 ## 两条独立路径
 
 | 路径 | 组件与职责 | 支持边界 |
 | --- | --- | --- |
-| 旧 MME | `MMDFacade.dll` 转发宿主 37 个 `Exp*` 导出；`MMHack.dll` 提供 22 个旧状态查询及 MME 接入 | 继续使用本地提供的 MME 0.37 x64。原版 MMHack 和内置 MMHack 分别验证，不能外推其他版本 |
-| 旧 MMDPlugin | 独立 `MMDPlugin.dll` 提供 `getHWND`、`createWM_APP_ID`；宿主按清单选择回调配置 | `window_observer_v3`、`device_reset_v2`、`effekseer_v2`、`first_person_camera_v4` 四个有限配置。不提供原版内存或通用 D3DX hook |
+| 旧 MME | `MMDFacade.dll` 转发宿主的 37 个 `Exp*` 导出并提供内置 MME 桥 | 使用用户提供的 MME 0.37 x64。清单可显式选择用户提供的外部 MMHack |
+| 旧 MMDPlugin | `MMDFacade.dll` 提供 `getHWND`、`createWM_APP_ID` 等接口，MMS 将旧插件缓存副本的相应导入重定向到 Facade | 见[旧插件兼容](abi/legacy.md) |
 
 主 EXE 文件名任意，包括中文。桥通过 `GetModuleHandleW(nullptr)` 找当前宿主。
 `MikuMikuDance.exe` 只用于匹配第三方 DLL 的 PE 导入模块名，不用于确认当前 EXE 身份。
 旧 MME 的导入副本改写为 `MMDFacade.dll`，源 DLL 不变；导出名称、序号和调用参数不变。
-内置 MMHack 仍名为 `MMHack.dll`，22 个导出及序号不变，独立的 MMDPlugin 也不改名。
-
-MMDPlugin 提供者依次查找 `<EXE>/PLUGINS/LEGACY/MMDPlugin.dll`、
-`<EXE>/PLUGINS/legacy-mmdplugin/MMDPlugin.dll`、`<EXE>/legacy-mmdplugin/MMDPlugin.dll`。
-仅路径不存在时继续查找；已有路径损坏时明确失败，不静默退回旧位置。
-新构建、发布包和安装树统一使用 `PLUGINS/LEGACY/MMDPlugin.dll`，后两处位置只兼容旧安装。
+原版 `MMDPlugin.dll` 可随第三方插件保留，供原版 MMD 使用。MMS 从 Facade 提供对应接口，发布包与安装树只包含合并后的组件。
 
 ## 上游 ABI 核对
 
@@ -100,8 +94,7 @@ MMS 显式接受 `.efk`：使用同名 `.pmd` 或包内 `efk.pmd` 作为控制�
 
 构建、安装及发布包直接提供 `PLUGINS/first-person-camera/`，含 DLL、许可和说明。新版宿主通过专用适配标记自动发现并启用，无需 `plugin.json`；构建和安装会移除这个随包目录中遗留的清单。保留 `MMSFirstPersonCamera.dll` 文件名，文件夹可改名、分组，也可直接将 DLL 放在 `PLUGINS` 根目录。
 插件只从 `<EXE>/PLUGINS` 递归发现；根目录的 `optional-plugins` 不单独扫描，新发布包不再创建它。
-`PLUGINS/LEGACY` 用于归放旧 MMD 插件包，各包仍需自己的 `plugin.json`，同样由上述递归扫描发现。
-其中宿主配套的 `MMDPlugin.dll` 负责旧插件导入依赖，不是可直接加载的用户插件包。
+`PLUGINS/LEGACY` 用于归放旧 MMD 插件包，同样由上述递归扫描发现。受支持的旧插件可以由宿主自动识别。
 退出 MMS 后可在 `PLUGINS` 内重命名或移动完整插件包。默认扫描三层子目录，
 更深分组由 `PLUGINS/config.json` 的 `maxDepth` 控制；禁用相机可将 `org.mikumikustudio.legacy.first-person-camera` 加入 `disabledPlugins`。
 
@@ -124,24 +117,19 @@ $dll = Join-Path $PWD 'EffekseerForMMD.dll'
 
 ## DLL 改名与安装迁移
 
-1. **导入改写**：原 MikuMikuDance.exe 导入槽改为 MMDFacade.dll，长度仍能放入原槽。37 个导出从原表沿用，签名和 ordinal 1–37 未变；MMHack 的 ordinal 1–22 未变。
-2. **加载器**：加载安装目录中的新名，再发布到内容寻址缓存。新 DLL 字节及导入名称使缓存代次变化；插件身份对应的 INI 路径不变。旧缓存不删除、不执行原地修改。
-3. **构建**：目标和 .def 改为 MMDFacade；产物 MMDFacade.dll。不再生成 MMSAdapter.dll；MMHack、MMDPlugin 继续独立构建。`cmake --install` 包含两个 MME 桥，独立提供者安装到 `PLUGINS/LEGACY/`。
-4. **打包**：两个打包入口均仅带新名。旧名遗留的目录会被保护规则拒绝覆盖，应输出到新的发布目录，确认后再切换安装。
-5. **安装**：退出 MMS，以同一构建的 EXE、MMDFacade.dll、MMHack.dll 成套更新。只复制或重命名旧 MMSAdapter 不完成迁移；新宿主缺少 MMDFacade 时明确报错。用户源插件包和 data 下偏好不变。旧安装可保留供回退，新加载器不回退加载旧名；检测到旧桥已在进程中加载时拒绝混用。
-
-`MMDPlugin.dll` 仍支持两处安装位置，移动时保持同一构建；不改名、不将第三方原版提供者混入应用提供者目录。
+1. 退出 MMS，使用同一构建的 `MikuMikuStudio.exe` 和 `MMDFacade.dll` 成套更新。
+2. 保留用户源插件包和偏好。加载器根据新组件和插件的字节生成独立的适配缓存，旧的缓存仍可用于旧安装。
+3. 专用发布脚本校验 Facade 的内置导出与两个组件的导入表。含用户插件的已有安装应保留，打包输出使用新的发布目录。
 
 ## 验证入口与证据
 
-在独立 x64 Release 构建中执行，临时目录必须可写。首次配置可按现有 Win7 构建文档准备依赖；本轮 Windows 主机验证不代表 Win7 真机验收。
+在独立 x64 Release 构建中执行，临时目录必须可写。首次配置可按现有 Win7 构建文档准备依赖。以下 MME 探针中的 `--bridge` 使用指定的原版外部 MMHack。
 
 ```powershell
 cmake --build build/cmake --config Release --target MikuMikuStudio scene_lifecycle_mme_tests legacy_callback_tests legacy_reset_profile_tests legacy_observer_export_tests legacy_adapter_tests legacy_adapter_missing_tests legacy_image_tests
 ctest --test-dir build/cmake -C Release -R "legacy_(reset_profile|observer_export_preflight|adapter_|image_contract|mmhack_)" --output-on-failure
 python -B tests/plugins/run_mmdfacade_callbacks.py --build build/cmake
-python -B tests/plugins/run_legacy_mme_probe.py --originals <MME037目录> --bridge build/cmake/Release/MMHack.dll
-python -B tests/plugins/run_mmdfacade_product.py --build build/cmake --utility <固定源码构建的MMDUtility.dll> --mme <MME037目录>
+python -B tests/plugins/run_legacy_mme_probe.py --originals <MME037目录> --bridge <原版MMHack.dll>
 python -B tests/package_abi_release_tests.py -q
 python -B tests/abi_release_package_tests.py pwsh scripts/package_abi_release.ps1
 ```

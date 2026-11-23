@@ -140,9 +140,12 @@ void parse_pmx(Reader& reader, MaterialTable& result) {
     switch (reader.u8()) {
     case 0: reader.skip(bone_index_width); break;
     case 1: reader.skip(std::uint64_t{bone_index_width} * 2U + 4U); break;
+    case 4:
+      if (version != 2.1f) throw ParseError("QDEF requires PMX 2.1");
+      [[fallthrough]];
     case 2: reader.skip(std::uint64_t{bone_index_width} * 4U + 16U); break;
     case 3: reader.skip(std::uint64_t{bone_index_width} * 2U + 40U); break;
-    default: throw ParseError("unsupported PMX vertex weight type (original parser supports BDEF1/BDEF2/BDEF4/SDEF)");
+    default: throw ParseError("unsupported PMX vertex weight type");
     }
     reader.skip(4);
   }

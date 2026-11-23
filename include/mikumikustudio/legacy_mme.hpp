@@ -9,11 +9,13 @@
 #define NOMINMAX
 #include <Windows.h>
 #include <Psapi.h>
+#include <atomic>
 #include <cwchar>
 #include <cstdint>
 
 namespace mikumikustudio {
 namespace legacy_mme_detail {
+inline std::atomic<HMODULE> builtinBridge{nullptr};
 inline bool IsLoaded(HMODULE module) noexcept {
     if (module == nullptr) return false;
     HMODULE current = nullptr;
@@ -84,6 +86,7 @@ inline HMODULE LegacyMmeModule() noexcept {
 inline bool LegacyMmeLoaded() noexcept { return LegacyMmeModule() != nullptr; }
 
 inline HMODULE LegacyMmeHackModule() noexcept {
+    if (auto builtin = legacy_mme_detail::builtinBridge.load()) return builtin;
     static HMODULE cache = nullptr;
     static ULONGLONG nextScan = 0;
     HMODULE exact = GetModuleHandleW(L"MMHack.dll");

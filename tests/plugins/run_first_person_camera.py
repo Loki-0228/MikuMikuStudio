@@ -14,18 +14,13 @@ def main():
     build = args.build.resolve()
     root = Path(tempfile.mkdtemp(prefix='first-person-input-', dir=build.parent))
     cases = []
-    for layout in ['PLUGINS/LEGACY', 'PLUGINS/legacy-mmdplugin', 'legacy-mmdplugin']:
+    for layout in ['PLUGINS/camera', 'PLUGINS/optional-plugins/first-person-camera', 'PLUGINS/我的插件/自选相机']:
         for name in ['MikuMikuStudio.exe', 'Renamed Studio.exe', '中文工作室.exe']:
             directory = root / str(len(cases))
             directory.mkdir()
             exe = directory / name
             shutil.copy2(build / 'tests/Release/first_person_camera_tests.exe', exe)
-            provider = directory / layout / 'MMDPlugin.dll'
-            provider.parent.mkdir(parents=True)
-            shutil.copy2(build / 'Release/PLUGINS/LEGACY/MMDPlugin.dll', provider)
-            package_path = ['PLUGINS/camera', 'PLUGINS/optional-plugins/first-person-camera',
-                            'PLUGINS/我的插件/自选相机'][len(cases) % 3]
-            package = directory / package_path
+            package = directory / layout
             package.mkdir(parents=True)
             dll = package / 'MMSFirstPersonCamera.dll'
             shutil.copy2(build / 'Release/PLUGINS/first-person-camera/MMSFirstPersonCamera.dll', dll)
@@ -36,7 +31,7 @@ def main():
             run = subprocess.run([str(exe)], cwd=directory, env=env, capture_output=True, timeout=30,
                 creationflags=subprocess.CREATE_NO_WINDOW)
             (directory / 'result.log').write_bytes(run.stdout + run.stderr)
-            case = dict(exe=name, layout=layout, package=package_path, exitCode=run.returncode,
+            case = dict(exe=name, package=layout, exitCode=run.returncode,
                         passed=run.returncode == 0 and not (package / 'plugin.json').exists(), directory=str(directory))
             cases.append(case)
             (root / 'summary.json').write_text(json.dumps(dict(passed=all(c['passed'] for c in cases) and len(cases)==9, cases=cases), indent=2), encoding='utf-8')
