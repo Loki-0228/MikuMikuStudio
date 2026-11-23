@@ -224,6 +224,27 @@ def exercise(args, root, exe, report):
                         current['phase'] = operation
                         started = time.monotonic()
                         if operation == 'close':
+                            if args.device_reset:
+                                before = trace.stat().st_size
+                                if not post(hwnd, 0x111, 290, 0):
+                                    raise c.WinError(c.get_last_error())
+                                deadline = time.monotonic() + 30
+                                while True:
+                                    tail = trace.read_bytes()[before:].decode('utf-8', errors='replace')
+                                    resets = [line for line in tail.splitlines() if 'DEVICE_RESET size=' in line]
+                                    if resets:
+                                        assert 'hr=0x00000000' in resets[0], resets
+                                        client = 'org.example.sync-storage-a [1] '
+                                        markers = [client + 'RENDER_LEASE_RELEASED', resets[0], client + 'EVENT_DEVICE_LOST',
+                                                   client + 'EVENT_DEVICE_RESTORED', client + 'RENDER_LEASE_ACQUIRED']
+                                        offsets = [tail.find(marker) for marker in markers]
+                                        if all(offset >= 0 for offset in offsets):
+                                            assert offsets == sorted(offsets), markers
+                                            report['deviceReset'] = dict(result=resets[0], orderedEvents=markers)
+                                            break
+                                    if parent.poll() is not None or time.monotonic() >= deadline:
+                                        raise RuntimeError('Missing device reset after view command 290')
+                                    time.sleep(.05)
                             if not post(hwnd, 0x10, 0, 0):
                                 raise c.WinError(c.get_last_error())
                             current['launcherExitCode'] = parent.wait(timeout=60)
@@ -256,4 +277,8 @@ if __name__ == '__main__':
         parser.add_argument('--' + option, type=Path, required=True)
     parser.add_argument('--mme', type=Path, help='Also load original MMEffect using MMDFacade.dll beside the host.')
     parser.add_argument('--nested-only', action='store_true', help='Exercise a launcher already on a private desktop.')
-    run(parser.parse_args())
+    parser.add_argument('--device-reset', action='store_true', help='Send view command 290 and verify a successful device reset before normal close.')
+    options = parser.parse_args()
+    if options.device_reset and options.nested_only:
+        parser.error('--device-reset requires the normal close case')
+    run(options)
