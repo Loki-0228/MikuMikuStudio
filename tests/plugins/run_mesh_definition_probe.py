@@ -60,7 +60,7 @@ def main():
     from pmd_selection_fixtures import make_fixture
 
     report = dict(binary=str(binary), sha256=digest(binary), cases=[],
-                  scope="PMX 2.0 and PMD loaded meshes; QDEF/unknown are runtime-only rejection injections",
+                  scope="PMX 2.0 and PMD loaded meshes plus rejection of unknown weight records",
                   additionalUvCoverage="one loaded additional UV group; UV groups 2-4 are not covered by this host fixture")
     failed = False
     for kind, make_model in (("pmx", pmx), ("pmd", pmd)):

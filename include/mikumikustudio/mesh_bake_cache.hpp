@@ -119,20 +119,36 @@
 #include <vector>
 
 #include "mikumikustudio/deformed_mesh_capture.hpp"
+#include "mikumikustudio/build_profile.hpp"
 #include "mikumikustudio/pmm_extension.hpp"
 
 namespace mikumikustudio {
 
 class MMDApp;
+namespace plugins::resource_budget { class Collector; }
 
 namespace mesh_bake_cache {
 
 // A live source is evaluated at the requested timeline time and has no
 // geometry sidecar. The PMM accessory path identifies the original source.
-using LiveSampler = std::function<bool(double, std::vector<deformed_mesh_capture::Mesh>&,
-                                       std::string&)>;
+class LiveSource {
+public:
+    virtual ~LiveSource() = default;
+    virtual bool Sample(double seconds, std::vector<deformed_mesh_capture::Mesh>& meshes,
+                        std::string& error) = 0;
+    virtual void MeasureResources(plugins::resource_budget::Collector& out) const = 0;
+};
+using LiveSampler = std::shared_ptr<LiveSource>;
 bool InstallLive(MMDApp& app, int accessorySlot, int lastFrame,
                  LiveSampler sampler, std::string& error);
+#if !MMD_ORIGINAL_PROFILE
+// Stage an unpublished accessory binding. Its owner must forget the binding
+// on failure or publish it with SetObjectPresent as part of scene history.
+bool StageImportedAccessory(const void* object, int slot, int lastFrame,
+                            LiveSampler sampler, std::string& error);
+bool StageImportedAccessory(const void* object, int slot,
+                            const std::filesystem::path& archive, std::string& error);
+#endif
 bool RestoreLiveTiming(MMDApp& app, const pmm_extension::Document& document,
                        std::string& error);
 
@@ -165,6 +181,7 @@ struct EntryInfo {
     std::uint64_t sourceGeneration = 0;
     bool importedLocal = false;
     bool liveSource = false;
+    bool includesLegacyGeometry = false;
 };
 
 // Suffix of a persistent sidecar published next to the PMM file.
@@ -205,6 +222,7 @@ bool Install(MMDApp& app, const std::filesystem::path& abc, std::string& error,
 // Cutoff layer and source generation of one cached object, for the bakedMeshes
 // service.  False when the object is not cached.
 bool Info(const void* object, EntryInfo& out);
+bool InfoAt(const void* object, double seconds, EntryInfo& out);
 
 // Binds the generation of the object a cache entry plays back on.  An unbound
 // entry (0) takes the generation exactly once; a later call with another
@@ -216,6 +234,13 @@ bool BindGeneration(const void* object, std::uint64_t generation);
 // MMDApp::ModelSlot / MMDApp::AccessorySlot) has baked meshes.  A null pointer
 // is never cached.
 bool Has(const void* object);
+bool HasBasePlayback(const void* object);
+
+// Slots in an imported accessory's base archive, including unnamed slots in older sidecars.
+std::shared_ptr<const std::vector<std::wstring>> ImportedMaterialNames(const void* object);
+// Transfer a retained object's binding between playback and history.
+// Keep the backing data and retiming while detaching the live SDK reader.
+void SetObjectPresent(const void* object, bool present) noexcept;
 // New native caches carry an inclusive frame range in the ABC metadata.
 // Legacy archives retain their historical endpoint-clamping behaviour.  For a
 // retimed entry the range is mapped through its time scale and snapped half up
@@ -238,6 +263,7 @@ bool Sample(const void* object, double seconds,
 // archive it used when no other entry still needs it.  Unknown pointers are
 // ignored, and entries of other objects keep their meshes.
 void Forget(const void* object);
+void ClearBake(const void* object);
 
 // Drops every entry and removes the private copies this module created.  Only
 // files it created are deleted, and the private directory is removed only while
@@ -285,9 +311,9 @@ bool Save(MMDApp& app, const std::filesystem::path& pmm,
 // removed atomically with the remaining entries' installation. Shared sidecars
 // and accessories with the same slot number are unaffected. Filtering every
 // recorded entry succeeds; repeated adaptation slots are harmless. The input
-// document and persistent sidecars are never modified. CaptureSave records only
-// the resulting live bindings, so a later successful save cannot resurrect the
-// skipped known mappings.
+// document and persistent sidecars are never modified. Each loaded sidecar is
+// held open for shared reading by its live and retained bindings. CaptureSave
+// records only the live bindings, including after a history operation.
 bool Load(MMDApp& app, const std::filesystem::path& pmm,
           const pmm_extension::Document& document, std::string& error,
           const std::vector<int>& adaptedModelSlots = {});

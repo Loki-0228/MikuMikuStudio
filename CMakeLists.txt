@@ -425,6 +425,7 @@ add_library(mikumikustudio_core STATIC
     src/physics/physics_bake.cpp
     src/physics/physics_bake_settings.cpp
     src/io/alembic_export.cpp
+    src/render/mesh_bake_capture.cpp
     src/io/mesh_bake_cache.cpp
     src/render/deformed_mesh_capture.cpp
     src/render/vertex_capture.cpp
@@ -614,7 +615,7 @@ if(MIKUMIKUSTUDIO_PROFILE STREQUAL "mmd932")
         src/physics/physics_bake_settings.cpp src/animation/channel_bake.cpp
         src/mmv4mms/host.cpp src/render/native_mesh.cpp
         src/render/deformed_mesh_capture.cpp src/render/vertex_capture.cpp
-        src/io/alembic_export.cpp src/io/mesh_bake_cache.cpp
+        src/io/alembic_export.cpp src/io/mesh_bake_cache.cpp src/render/mesh_bake_capture.cpp
         src/window/alembic_export_dialog.cpp
         src/render/transparent_geometry.cpp src/render/transparent_peeling.cpp
         src/media/native_media.cpp src/media/native_video.cpp src/media/wic_mov_recorder.cpp src/app/mf_h264_recorder.cpp)
@@ -1780,7 +1781,7 @@ if (MIKUMIKUSTUDIO_BUILD_UI_TESTS)
     add_test(NAME vertex_capture COMMAND vertex_capture_tests)
     add_executable(mesh_bake_cache_tests EXCLUDE_FROM_ALL tests/mesh_bake_cache_tests.cpp
         src/io/mesh_bake_cache.cpp src/io/pmm_extension.cpp)
-    target_include_directories(mesh_bake_cache_tests PRIVATE include)
+    target_include_directories(mesh_bake_cache_tests PRIVATE include sdk/mms/include)
     target_link_libraries(mesh_bake_cache_tests PRIVATE Alembic::Alembic)
     set_target_properties(mesh_bake_cache_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/$<CONFIG>")
     add_test(NAME mesh_bake_cache COMMAND "${CMAKE_COMMAND}"

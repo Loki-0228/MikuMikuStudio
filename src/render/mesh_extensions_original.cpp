@@ -5,6 +5,8 @@
 #include "mikumikustudio/mesh_bake_cache.hpp"
 #include "mikumikustudio/model.hpp"
 #include "mikumikustudio/native_mesh.hpp"
+#include "../io/mesh_bake_replay.hpp"
+#include "mesh_bake_geometry.hpp"
 
 static_assert(MMD_ORIGINAL_PROFILE, "The original mesh provider belongs to the mmd932 profile");
 
@@ -20,6 +22,7 @@ bool Unavailable(std::string& error) {
 
 namespace native_mesh {
 void Initialize(MMDApp*) {}
+void ReplayAccessoryMesh(const void*, double, const float*, mesh_data::Mesh&) {}
 void Shutdown() {}
 void Evaluate(MMDApp*, const float[16]) {}
 void ClearScene() {}
@@ -30,6 +33,7 @@ void DeviceLost() {}
 unsigned char* RenderModel(unsigned char* source) { return source; }
 mdl::AccessoryRecord* RenderAccessory(mdl::AccessoryRecord* source) { return source; }
 const void* SourceObject(const void* object) { return object; }
+bool UsesCapturedLegacyGeometry(const void*) noexcept { return false; }
 const wchar_t* MaterialName(std::uint32_t, int, bool) { return nullptr; }
 const wchar_t* MaterialDisplayName(std::uint32_t, int, bool) { return nullptr; }
 void* Texture(const wchar_t*) { return nullptr; }
@@ -162,8 +166,13 @@ bool Info(const void*, EntryInfo& out) {
     out = {};
     return false;
 }
+bool InfoAt(const void* object, double, EntryInfo& out) { return Info(object, out); }
 bool BindGeneration(const void*, std::uint64_t) { return false; }
 bool Has(const void*) { return false; }
+bool HasBasePlayback(const void*) { return false; }
+std::shared_ptr<const std::vector<std::wstring>> ImportedMaterialNames(const void*) { return {}; }
+void ClearBake(const void*) {}
+void SetObjectPresent(const void*, bool) noexcept {}
 bool ActiveAt(const void*, double) { return false; }
 bool RangeLimited(const void*) { return false; }
 int LastPlaybackFrame() { return 0; }
@@ -175,6 +184,10 @@ bool Sample(const void*, double, std::vector<deformed_mesh_capture::Mesh>& meshe
 void Forget(const void*) {}
 void Clear() {}
 bool Empty() { return true; }
+bool SupportsNativeMeshReplay() { return true; }
+bool DescribeNativeMeshPlayback(const void*, double, std::uint64_t&, std::vector<std::uint64_t>&, bool*) {
+    return false;
+}
 bool Save(MMDApp&, const std::filesystem::path&, pmm_extension::Document&, std::string& error) {
     return Unavailable(error);
 }

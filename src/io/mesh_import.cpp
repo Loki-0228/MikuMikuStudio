@@ -3,6 +3,7 @@
 #include "mikumikustudio/d3dx_mesh.hpp"
 #include "mikumikustudio/frame_limits.hpp"
 #include "mikumikustudio/text_encoding.hpp"
+#include "../plugins/scene_resource_budget.hpp"
 
 #include <Alembic/AbcCoreOgawa/All.h>
 #include <Alembic/AbcGeom/All.h>
@@ -98,6 +99,7 @@ struct AbcObject {
     std::vector<Geom::IXform> parents;
     std::vector<Geom::IVisibilityProperty> visibility;
     std::set<double> times;
+    std::vector<Geom::IFaceSet> faceSets;
 };
 
 template<class MeshType>
@@ -120,7 +122,7 @@ void FindAbcMeshes(const Abc::IObject& object, std::vector<Geom::IXform> parents
     if (visible.valid()) visibility.push_back(visible);
     const bool poly = Geom::IPolyMesh::matches(object.getHeader());
     if (poly || Geom::ISubD::matches(object.getHeader())) {
-        AbcObject entry{object, parents, visibility, {}};
+        AbcObject entry{object, parents, visibility, {}, {}};
         if (poly) {
             Geom::IPolyMesh mesh(object, Abc::kWrapExisting);
             AddMeshTimes(mesh, entry.times);
@@ -130,6 +132,16 @@ void FindAbcMeshes(const Abc::IObject& object, std::vector<Geom::IXform> parents
         }
         for (auto& parent : parents) AddTimes(parent.getSchema(), entry.times);
         for (auto& property : visibility) AddTimes(property, entry.times);
+        // Preserve archive order, including material_2 before material_10 in
+        // archives written in material slot order.
+        for (std::size_t i = 0; i < object.getNumChildren(); ++i) {
+            const auto& header = object.getChildHeader(i);
+            if (!Geom::IFaceSet::matches(header)) continue;
+            if (entry.faceSets.size() >= 65536) throw std::runtime_error("Too many Alembic face sets");
+            auto& set = entry.faceSets.emplace_back(object, header.getName());
+            if (set.getSchema().getNumSamples() > 1 && !set.getSchema().isConstant())
+                AddTimes(set.getSchema(), entry.times);
+        }
         if (!entry.times.empty()) meshes.push_back(std::move(entry));
     }
     for (std::size_t i = 0; i < object.getNumChildren(); ++i)
@@ -147,11 +159,11 @@ std::size_t AbcAttributeIndex(Geom::GeometryScope scope, std::size_t face,
 }
 
 template<class MeshType>
-Mesh SampleAbc(MeshType& mesh, const AbcObject& entry, double time) {
+void SampleAbc(MeshType& mesh, const AbcObject& entry, double time, std::vector<Mesh>& parts) {
     const Abc::ISampleSelector sampleAt(time, Abc::ISampleSelector::kFloorIndex);
     for (auto it = entry.visibility.rbegin(); it != entry.visibility.rend(); ++it) {
         const auto value = it->getValue(sampleAt);
-        if (value == Geom::kVisibilityHidden) return {};
+        if (value == Geom::kVisibilityHidden) return;
         if (value == Geom::kVisibilityVisible) break;
     }
     Abc::M44d transform;
@@ -166,15 +178,32 @@ Mesh SampleAbc(MeshType& mesh, const AbcObject& entry, double time) {
     const auto positions = sample.getPositions();
     const auto indices = sample.getFaceIndices();
     const auto counts = sample.getFaceCounts();
-    if (!positions || positions->size() == 0) return {};
+    if (!positions || positions->size() == 0) return;
     if (!indices || !counts) throw std::runtime_error("Alembic mesh has no face topology");
+
+    const auto unassigned = entry.faceSets.size();
+    std::vector<std::size_t> materials;
+    if (!entry.faceSets.empty()) materials.assign(counts->size(), unassigned);
+    for (std::size_t slot = 0; slot < entry.faceSets.size(); ++slot) {
+        const auto& faces = entry.faceSets[slot].getSchema();
+        if (!faces.getNumSamples()) continue;
+        const auto members = faces.getValue(sampleAt).getFaces();
+        if (!members) continue;
+        for (std::size_t i = 0; i < members->size(); ++i) {
+            const auto face = (*members)[i];
+            if (face < 0 || static_cast<std::size_t>(face) >= materials.size())
+                throw std::runtime_error("Alembic face set refers outside the mesh topology");
+            // Non-exclusive selection sets can overlap. Draw each face once
+            // using the first authored set that contains it.
+            if (materials[face] == unassigned) materials[face] = slot;
+        }
+    }
 
     const auto uvParam = schema.getUVsParam();
     const auto uvs = uvParam.valid() ? uvParam.getExpandedValue(sampleAt).getVals() : nullptr;
     Geom::IN3fGeomParam normalParam;
     if constexpr (std::is_same_v<MeshType, Geom::IPolyMesh>) normalParam = schema.getNormalsParam();
     const auto normals = normalParam.valid() ? normalParam.getExpandedValue(sampleAt).getVals() : nullptr;
-    Mesh result;
     std::vector<ufbx_vec3> polygon;
     std::vector<std::uint32_t> polygonIndices, corners;
     std::size_t cursor = 0;
@@ -182,6 +211,7 @@ Mesh SampleAbc(MeshType& mesh, const AbcObject& entry, double time) {
         const auto count = (*counts)[face];
         if (count < 3 || std::size_t(count) > indices->size() - cursor)
             throw std::runtime_error("Invalid Alembic face");
+        auto& result = parts[materials.empty() ? 0 : materials[face]];
         const auto add = [&](std::size_t corner) {
             const auto vertex = (*indices)[corner];
             if (vertex < 0 || std::size_t(vertex) >= positions->size())
@@ -234,22 +264,39 @@ Mesh SampleAbc(MeshType& mesh, const AbcObject& entry, double time) {
         cursor += count;
     }
     if (cursor != indices->size()) throw std::runtime_error("Alembic mesh has excess face indices");
-    return result;
 }
 
 template<class MeshType>
-bool WriteAbcMesh(const AbcObject& entry, Geom::OPolyMesh& output) {
+bool WriteAbcMesh(const AbcObject& entry, Abc::OArchive& output, std::uint32_t sampling,
+                  int accessorySlot, std::uint32_t& materialCount) {
     MeshType mesh(entry.object, Abc::kWrapExisting);
+    std::vector<Geom::OPolyMesh> targets;
+    const auto addTarget = [&](const std::string& name) {
+        auto& target = targets.emplace_back(output.getTop(), MeshName(accessorySlot, materialCount++), sampling);
+        Abc::OStringProperty(target.getSchema().getUserProperties(), "mdsMaterialName").set(name);
+    };
+    for (const auto& set : entry.faceSets) addTarget(set.getName());
+    if (targets.empty()) addTarget(entry.object.getName());
     bool hasGeometry = false;
+    std::size_t previousSamples = 0;
     for (const double time : entry.times) {
-        auto sample = SampleAbc(mesh, entry, time);
-        hasGeometry |= !sample.positions.empty();
-        sample.Write(output);
+        std::vector<Mesh> parts(entry.faceSets.size() + 1);
+        SampleAbc(mesh, entry, time, parts);
+        if (targets.size() < parts.size() && !parts.back().indices.empty()) {
+            addTarget(entry.object.getName());
+            Mesh empty;
+            for (std::size_t i = 0; i < previousSamples; ++i) empty.Write(targets.back());
+        }
+        for (std::size_t i = 0; i < targets.size(); ++i) {
+            hasGeometry |= !parts[i].positions.empty();
+            parts[i].Write(targets[i]);
+        }
+        ++previousSamples;
     }
     return hasGeometry;
 }
 
-int ImportAbc(std::ifstream& input, Abc::OArchive& output, int slot) {
+int ImportAbc(std::ifstream& input, Abc::OArchive& output, int slot, std::uint32_t& materialCount) {
     std::vector<std::istream*> streams{&input};
     Abc::IArchive source(Alembic::AbcCoreOgawa::ReadArchive(streams), "Imported mesh");
     std::vector<AbcObject> meshes;
@@ -263,18 +310,16 @@ int ImportAbc(std::ifstream& input, Abc::OArchive& output, int slot) {
     }
     CheckDuration(end - start);
     bool hasGeometry = false;
-    for (std::size_t i = 0; i < meshes.size(); ++i) {
-        const auto& mesh = meshes[i];
+    for (const auto& mesh : meshes) {
         std::vector<double> times;
         times.reserve(mesh.times.size());
         for (const double time : mesh.times) times.push_back(time - start);
         const auto sampling = output.addTimeSampling(
             Abc::TimeSampling(Abc::TimeSamplingType(Abc::TimeSamplingType::kAcyclic), times));
-        Geom::OPolyMesh target(output.getTop(), MeshName(slot, i), sampling);
         if (Geom::IPolyMesh::matches(mesh.object.getHeader()))
-            hasGeometry |= WriteAbcMesh<Geom::IPolyMesh>(mesh, target);
+            hasGeometry |= WriteAbcMesh<Geom::IPolyMesh>(mesh, output, sampling, slot, materialCount);
         else
-            hasGeometry |= WriteAbcMesh<Geom::ISubD>(mesh, target);
+            hasGeometry |= WriteAbcMesh<Geom::ISubD>(mesh, output, sampling, slot, materialCount);
     }
     if (!hasGeometry) throw std::runtime_error("Alembic archive has no visible triangles");
     return static_cast<int>(std::ceil((end - start) * 30 - 1e-9));
@@ -317,14 +362,67 @@ Mesh SampleFbx(const ufbx_node& node) {
 }
 
 using Scene = std::unique_ptr<ufbx_scene, decltype(&ufbx_free_scene)>;
-struct FbxSource {
+struct FbxSource final : mesh_bake_cache::LiveSource {
     Scene scene{nullptr, &ufbx_free_scene};
     std::vector<std::size_t> nodes;
+    int accessorySlot = 0;
     double begin = 0;
     double duration = 0;
     double previousTime = -1.0;
     std::vector<deformed_mesh_capture::Mesh> previous;
+
+    bool Sample(double seconds, std::vector<deformed_mesh_capture::Mesh>& meshes,
+                std::string& message) override;
+    void MeasureResources(plugins::resource_budget::Collector& out) const override {
+        out.Array(this, 1);
+        out.Add(scene.get(), 1, scene->metadata.result_memory_used);
+        out.Vector(nodes);
+        out.Vector(previous);
+        for (const auto& mesh : previous) {
+            out.String(mesh.name);
+            out.Vector(mesh.sourceVertices);
+            out.Vector(mesh.positions);
+            out.Vector(mesh.normals);
+            out.Vector(mesh.uvs);
+            out.Vector(mesh.indices);
+        }
+    }
 };
+
+bool FbxSource::Sample(double seconds, std::vector<deformed_mesh_capture::Mesh>& meshes,
+                      std::string& message) {
+    try {
+        const double time = std::isnan(seconds) ? 0.0 : std::clamp(seconds, 0.0, duration);
+        if (time != previousTime) {
+            ufbx_evaluate_opts evaluate{};
+            evaluate.evaluate_skinning = true;
+            ufbx_error error{};
+            Scene frame(ufbx_evaluate_scene(scene.get(), scene->anim, begin + time, &evaluate, &error),
+                        &ufbx_free_scene);
+            if (!frame) throw FbxError(error);
+            std::vector<deformed_mesh_capture::Mesh> next;
+            next.reserve(nodes.size());
+            for (std::size_t i = 0; i < nodes.size(); ++i) {
+                auto sample = SampleFbx(*frame->nodes.data[nodes[i]]);
+                sample.NormalizeNormals();
+                auto& mesh = next.emplace_back();
+                mesh.name = MeshName(accessorySlot, i);
+                mesh.indices = std::move(sample.indices);
+                for (const auto& p : sample.positions) mesh.positions.push_back({p.x, p.y, p.z});
+                for (const auto& n : sample.normals) mesh.normals.push_back({n.x, n.y, n.z});
+                for (const auto& uv : sample.uvs) mesh.uvs.push_back({uv.x, uv.y});
+            }
+            previous.swap(next);
+            previousTime = time;
+        }
+        meshes = previous;
+        message.clear();
+        return true;
+    } catch (const std::exception& e) {
+        message = e.what();
+        return false;
+    }
+}
 
 std::shared_ptr<FbxSource> ReadFbx(std::ifstream& input) {
     ufbx_load_opts options{};
@@ -601,41 +699,8 @@ bool OpenFbx(const std::filesystem::path& input, int accessorySlot, int& lastFra
         if (!file) throw std::runtime_error("Cannot open the original FBX file");
         auto source = ReadFbx(file);
         lastFrame = static_cast<int>(std::ceil(source->duration * 30 - 1e-9));
-        sampler = [source = std::move(source), accessorySlot]
-                  (double seconds, std::vector<deformed_mesh_capture::Mesh>& meshes,
-                   std::string& message) mutable {
-            try {
-                const double time = std::isnan(seconds) ? 0.0 : std::clamp(seconds, 0.0, source->duration);
-                if (time != source->previousTime) {
-                    ufbx_evaluate_opts evaluate{};
-                    evaluate.evaluate_skinning = true;
-                    ufbx_error error{};
-                    Scene frame(ufbx_evaluate_scene(source->scene.get(), source->scene->anim,
-                        source->begin + time, &evaluate, &error), &ufbx_free_scene);
-                    if (!frame) throw FbxError(error);
-                    std::vector<deformed_mesh_capture::Mesh> next;
-                    next.reserve(source->nodes.size());
-                    for (std::size_t i = 0; i < source->nodes.size(); ++i) {
-                        auto sample = SampleFbx(*frame->nodes.data[source->nodes[i]]);
-                        sample.NormalizeNormals();
-                        auto& mesh = next.emplace_back();
-                        mesh.name = MeshName(accessorySlot, i);
-                        mesh.indices = std::move(sample.indices);
-                        for (const auto& p : sample.positions) mesh.positions.push_back({p.x, p.y, p.z});
-                        for (const auto& n : sample.normals) mesh.normals.push_back({n.x, n.y, n.z});
-                        for (const auto& uv : sample.uvs) mesh.uvs.push_back({uv.x, uv.y});
-                    }
-                    source->previous.swap(next);
-                    source->previousTime = time;
-                }
-                meshes = source->previous;
-                message.clear();
-                return true;
-            } catch (const std::exception& e) {
-                message = e.what();
-                return false;
-            }
-        };
+        source->accessorySlot = accessorySlot;
+        sampler = std::move(source);
         error.clear();
         return true;
     } catch (const std::exception& e) {
@@ -653,7 +718,7 @@ bool IsSupported(const wchar_t* path) noexcept {
 }
 
 bool Convert(const std::filesystem::path& input, const std::filesystem::path& output,
-             int accessorySlot, int& lastFrame, std::string& error) {
+             int accessorySlot, int& lastFrame, std::string& error, std::uint32_t* materialCount) {
     try {
         if (_wcsicmp(input.extension().c_str(), L".abc") != 0)
             throw std::runtime_error("Expected an Alembic mesh");
@@ -662,14 +727,16 @@ bool Convert(const std::filesystem::path& input, const std::filesystem::path& ou
         std::ofstream destination(output, std::ios::binary | std::ios::trunc);
         if (!destination) throw std::runtime_error("Cannot create mesh import cache");
         int endFrame;
+        std::uint32_t count = 0;
         {
             Abc::OArchive archive(Alembic::AbcCoreOgawa::WriteArchive()(&destination, Abc::MetaData{}));
             Abc::OBoolProperty(archive.getTop().getProperties(), "mdsImportedLocal").set(true);
-            endFrame = ImportAbc(source, archive, accessorySlot);
+            endFrame = ImportAbc(source, archive, accessorySlot, count);
         }
         destination.close();
         if (!destination) throw std::runtime_error("Cannot write mesh import cache");
         lastFrame = endFrame;
+        if (materialCount) *materialCount = count;
         error.clear();
         return true;
     } catch (const std::exception& e) {

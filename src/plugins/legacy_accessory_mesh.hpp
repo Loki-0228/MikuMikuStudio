@@ -24,6 +24,8 @@ struct LegacyMeshImage {
 // buffers and implementation module stay alive through the last COM reference,
 // including references and child meshes retained independently by a plugin.
 // No shared vertex buffer is requested. The original is never modified.
+// On ordinary D3D9, readable static default-pool buffers use managed storage
+// in the private copy so a plugin-owned reference can survive a device reset.
 // Publication, stable identity and scene retirement are managed by the
 // in-process scene view. Controlled mesh commit/undo is not implemented yet.
 std::shared_ptr<ID3DXMesh> CloneLegacyAccessoryMesh(ID3DXMesh&,
@@ -37,7 +39,8 @@ using LegacyMeshCreate = HRESULT (WINAPI*)(DWORD, DWORD, DWORD,
 // tables before calling native code. This is not scene publication or a complete
 // host rendering policy (finite shader inputs/device/reset support are separate).
 // Factory failures never change a live mesh. Returned storage is independent;
-// vertex sharing is removed even when present in captured options.
+// vertex sharing is removed even when present in captured options. The same
+// private storage policy as CloneLegacyAccessoryMesh applies.
 std::shared_ptr<ID3DXMesh> RestoreLegacyAccessoryMesh(IDirect3DDevice9&,
     LegacyMeshCreate, const LegacyMeshImage&, DWORD materialCount,
     size_t byteLimit = size_t(256) * 1024 * 1024);

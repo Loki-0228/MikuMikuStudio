@@ -1,3 +1,5 @@
+#include "../src/plugins/scene_geometry.hpp"
+
 void ObjImportRoundtrip(MMDApp& app, const std::filesystem::path& output) {
     const auto source = (output / L"道具.OBJ").make_preferred();
     const auto materialDirectory = (output / L"材质").make_preferred();
@@ -148,6 +150,22 @@ void MeshImportRoundtrip(MMDApp& app, const std::filesystem::path& output) {
         write(4, 2);
         write(0, 0);
         write(3, 1);
+
+        Geom::OPolyMesh painted(parent, "painted", sampling);
+        const Abc::V3f points[] = {{10,0,0}, {11,0,0}, {10,1,0}, {20,0,0}, {21,0,0}, {20,1,0}};
+        const std::int32_t indices[] = {0,1,2,3,4,5};
+        painted.getSchema().set(Geom::OPolyMeshSchema::Sample(
+            Abc::P3fArraySample(points, 6), Abc::Int32ArraySample(indices, 6),
+            Abc::Int32ArraySample(counts, 2)));
+        const std::int32_t faceIds[] = {0, 1};
+        auto writeFaceSet = [&](const char* name, int firstFace) {
+            auto& faceSet = painted.getSchema().createFaceSet(name).getSchema();
+            faceSet.setTimeSampling(sampling);
+            for (int face : {firstFace, 1 - firstFace})
+                faceSet.set(Geom::OFaceSetSchema::Sample(Abc::Int32ArraySample(faceIds + face, 1)));
+        };
+        writeFaceSet(u8"材质_2", 0);
+        writeFaceSet(u8"材质_10", 1);
     }
     const auto fbxPath = output / L"triangle.fbx";
     {
@@ -202,26 +220,76 @@ Connections: {
 )FBX";
         Check(bool(fixture), "write FBX fixture");
     }
-    LoadAccessoryFile(abcPath.c_str());
-    LoadAccessoryFile(fbxPath.c_str());
-    auto checkSamples = [&](double fbxScale) {
-        auto* abc = app.AccessorySlot(0);
-        auto* fbx = app.AccessorySlot(1);
-        Check(abc && fbx, "production accessory import added both formats");
-        Check(mesh_bake_cache::Has(abc) && mesh_bake_cache::Has(fbx), "imported projects own mesh cache samples");
+    const auto window = app.MainWindow();
+    const auto command = [&](int id) {
+        SendMessageW(window, WM_COMMAND, MAKEWPARAM(id, BN_CLICKED),
+                     reinterpret_cast<LPARAM>(GetDlgItem(window, id)));
+    };
+    const auto registeredBeforeImport = app.state.lastRegisteredFrame;
+    accessory_import::LoadFromEditor(abcPath.c_str());
+    auto* importedAbc = app.AccessorySlot(0);
+    Check(importedAbc && mesh_bake_cache::Has(importedAbc), "editor imports the Alembic into the first slot");
+    using AcsMatNum = int (__cdecl*)(int);
+    auto materialCount = reinterpret_cast<AcsMatNum>(GetProcAddress(GetModuleHandleW(nullptr), "ExpGetAcsMatNum"));
+    Check(materialCount && materialCount(0) == 3, "MME can enumerate Alembic material slots before rendering");
+    accessory_import::LoadFromEditor(fbxPath.c_str());
+    auto* importedFbx = app.AccessorySlot(1);
+    const int importedEnd = mesh_bake_cache::LastPlaybackFrame();
+    Check(importedFbx && mesh_bake_cache::Has(importedFbx) && importedEnd >= 30 &&
+          image_sequence::SceneEndFrame(&app) == importedEnd &&
+          app.state.lastRegisteredFrame == registeredBeforeImport,
+          "editor imports the FBX and derives its playback range from the cache");
+    const auto checkAlembicSamples = [](const void* abc, double scale) {
+        Check(mesh_bake_cache::Has(abc), "imported Alembic owns mesh cache samples");
+        const auto names = mesh_bake_cache::ImportedMaterialNames(abc);
+        Check(names && *names == std::vector<std::wstring>{L"changing", L"材质_2", L"材质_10"},
+              "Alembic object and face set names retain their authored slot order");
+        plugins::SceneIdentity ids;
+        plugins::SceneData data;
+        plugins::SceneData::Channels channels;
+        plugins::GeometryDigests digests;
+        Check(plugins::CaptureBindGeometry(ids, data, channels, abc, MMS_OBJECT_ACCESSORY,
+              MMS_CHANNEL_MATERIALS, digests) == MMS_OK, "capture DXFX bind materials for Alembic");
+        const auto& span = channels.values.at(MMS_CHANNEL_MATERIALS);
+        Check(span.count == 3 && span.stride == sizeof(MmsMaterialV1), "DXFX receives all Alembic slots");
+        const auto* materials = static_cast<const MmsMaterialV1*>(span.data);
+        const char* expectedNames[] = {"changing", u8"材质_2", u8"材质_10"};
+        for (uint32_t slot = 0; slot < span.count; ++slot) {
+            const auto& mat = materials[slot];
+            const auto expectedId = ids.Element(abc, MMS_CHANNEL_MATERIALS, slot);
+            Check(mat.id.lo == expectedId.lo && mat.id.hi == expectedId.hi &&
+                  std::string_view(mat.name.data, mat.name.bytes) == expectedNames[slot],
+                  "DXFX receives each authored name with its own material ID");
+        }
         std::vector<deformed_mesh_capture::Mesh> sample;
         std::string error;
         for (int i = 0; i < 4; ++i) {
-            Check(mesh_bake_cache::Sample(abc, i * fbxScale / 30.0, sample, error), "sample imported Alembic");
+            Check(mesh_bake_cache::Sample(abc, i * scale / 30.0, sample, error), "sample imported Alembic");
             const std::size_t corners[] = {3, 6, 0, 3};
-            Check(sample.size() == 1 && sample.front().indices.size() == corners[i],
+            Check(sample.size() == 3 && sample.front().indices.size() == corners[i],
                   "sample retains changes in triangle count and disappearance");
+            for (int slot = 1; slot <= 2; ++slot) {
+                const auto& part = sample[slot];
+                const float expectedX = ((i == 0) == (slot == 1)) ? 15.f : 25.f;
+                Check(part.name == "accessory_0_material_" + std::to_string(slot) + "_shader_0_pass_0" &&
+                      part.indices.size() == 3 && part.positions.size() == 3 &&
+                      std::abs(part.positions[0][0] - expectedX) < 1e-5f,
+                      "animated face sets keep distinct material IDs and the correct geometry");
+            }
             if (corners[i]) {
                 Check(std::abs(sample.front().positions[0][0] - 5) < 1e-5, "parent transform is applied");
                 Check(sample.front().uvs.size() == corners[i] && sample.front().uvs[1][0] == 1,
                       "face-varying UVs retain their corner mapping");
             }
         }
+    };
+    auto checkSamples = [&](double fbxScale) {
+        auto* abc = app.AccessorySlot(0);
+        auto* fbx = app.AccessorySlot(1);
+        Check(abc && fbx, "production accessory import added both formats");
+        checkAlembicSamples(abc, fbxScale);
+        std::vector<deformed_mesh_capture::Mesh> sample;
+        std::string error;
         Check(mesh_bake_cache::Sample(fbx, 0, sample, error) && sample.size() == 1 &&
               sample.front().indices.size() == 3, "sample imported FBX triangle");
         const float firstX = sample.front().positions[0][0];
@@ -242,8 +310,71 @@ Connections: {
         Check(captured, "native mesh evaluation succeeded");
         Check(native_mesh::RenderAccessory(abc) != abc && native_mesh::RenderAccessory(fbx) != fbx,
               "renderer uses both imported mesh proxies");
+        Check(materialCount(0) == 3, "MME retains all Alembic material slots after rendering");
+        auto* proxy = native_mesh::RenderAccessory(abc);
+        Check(proxy->mesh && proxy->materialCount == 3, "Alembic draw mesh exposes all three subsets");
+        void* mesh = proxy->mesh;
+        const auto faceCount = d3dx::MeshMethod<DWORD(WINAPI*)(void*), 4>(mesh)(mesh);
+        const DWORD* attributes = nullptr;
+        Check(d3dx::MeshMethod<HRESULT(WINAPI*)(void*, DWORD, const DWORD**), 24>(
+            mesh)(mesh, D3DLOCK_READONLY, &attributes) >= 0, "read Alembic draw subset IDs");
+        unsigned facesPerSlot[3]{};
+        for (DWORD face = 0; face < faceCount; ++face) {
+            Check(attributes[face] < 3, "Alembic face references a published subset");
+            ++facesPerSlot[attributes[face]];
+        }
+        d3dx::MeshMethod<HRESULT(WINAPI*)(void*), 25>(mesh)(mesh);
+        Check(facesPerSlot[0] >= 1 && facesPerSlot[1] == 1 && facesPerSlot[2] == 1,
+              "renderer assigns both face sets and the separate mesh to their own draw subsets");
     };
     checkSamples(1.0);
+
+    command(panel::kUndoButton);
+    Check(app.AccessorySlot(0) == importedAbc && !app.AccessorySlot(1) &&
+          !mesh_bake_cache::Has(importedFbx) && mesh_bake_cache::LastPlaybackFrame() < importedEnd,
+          "undo of the second import removes the FBX and its playback range");
+    checkAlembicSamples(importedAbc, 1.0);
+    command(panel::kUndoButton);
+    Check(!app.AccessorySlot(0) && !app.AccessorySlot(1) && mesh_bake_cache::Empty() &&
+          mesh_bake_cache::LastPlaybackFrame() == 0 && image_sequence::SceneEndFrame(&app) == 0 &&
+          app.state.lastRegisteredFrame == registeredBeforeImport,
+          "undo of the first import leaves the scene without either accessory or cached range");
+
+    const auto readFixture = [](const std::filesystem::path& path) {
+        std::ifstream fixture(path, std::ios::binary);
+        std::string bytes{std::istreambuf_iterator<char>(fixture), std::istreambuf_iterator<char>()};
+        Check(!fixture.bad() && !bytes.empty(), "back up the generated mesh input");
+        return bytes;
+    };
+    const auto writeFixture = [](const std::filesystem::path& path, std::string_view bytes) {
+        std::ofstream fixture(path, std::ios::binary | std::ios::trunc);
+        fixture.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+        fixture.close();
+        Check(bool(fixture), "write the generated mesh input in the isolated test output");
+    };
+    const auto abcBytes = readFixture(abcPath);
+    const auto fbxBytes = readFixture(fbxPath);
+    writeFixture(abcPath, "Invalid Alembic after undoing its import\n");
+    writeFixture(fbxPath, "Invalid FBX after undoing its import\n");
+    std::string diagnostic;
+    Check(plugins::ImportAccessoryWithHistory(&app, abcPath.c_str(), &diagnostic) == MMS_E_ARGUMENT &&
+          !diagnostic.empty() && mesh_bake_cache::Empty() && !app.AccessorySlot(0),
+          "a failed Alembic import leaves scene and redo history intact");
+
+    command(panel::kRedoButton);
+    Check(app.AccessorySlot(0) == importedAbc && !app.AccessorySlot(1) && !mesh_bake_cache::Has(importedFbx),
+          "redo of the first import restores only the original Alembic object");
+    checkAlembicSamples(importedAbc, 1.0);
+    command(panel::kRedoButton);
+    Check(app.AccessorySlot(0) == importedAbc && app.AccessorySlot(1) == importedFbx &&
+          mesh_bake_cache::LastPlaybackFrame() == importedEnd && image_sequence::SceneEndFrame(&app) == importedEnd &&
+          app.state.lastRegisteredFrame == registeredBeforeImport,
+          "redo of the second import restores the original FBX object and cache playback range");
+    checkSamples(1.0);
+    writeFixture(abcPath, abcBytes);
+    writeFixture(fbxPath, fbxBytes);
+    std::puts("PASS: editor mesh imports undo and redo in order with retained animated geometry");
+
     mesh_bake_cache::TimeScalePlanPtr timing;
     std::size_t count = 0;
     std::string error;
@@ -254,12 +385,68 @@ Connections: {
     wcscpy_s(app.EnvFileName(), 256, project.c_str());
     SaveSceneFile(&app);
     Check(app.SceneModified() == 0, "save imported project and mesh sidecars");
-    Check(app.state.lastRegisteredFrame >= 30, "timeline includes the imported mesh animation");
-    std::filesystem::rename(abcPath, output / L"source-abc-moved.abc");
+    Check(mesh_bake_cache::LastPlaybackFrame() >= 60, "timeline includes the retimed imported mesh animation");
+    writeFixture(abcPath, "Invalid Alembic after saving the project sidecar\n");
     std::size_t sidecars = 0;
     for (const auto& file : std::filesystem::directory_iterator(output))
         if (file.path().filename().wstring().find(L".mdsmesh.abc") != std::wstring::npos) ++sidecars;
     Check(sidecars == 1, "only the Alembic import writes a geometry sidecar");
     LoadSceneFile();
     checkSamples(2.0);
+
+    auto* fbx = app.AccessorySlot(1);
+    auto* abc = app.AccessorySlot(0);
+    const auto deleteSelectedAccessory = [&] {
+        acceptAccessoryDeletion = true;
+        command(473);
+        acceptAccessoryDeletion = false;
+    };
+    const auto select = SendDlgItemMessageW(window, panel::kAccessoryCombo, CB_SETCURSEL, fbx->order, 0);
+    const int installedEnd = mesh_bake_cache::LastPlaybackFrame();
+    Check(select == fbx->order && installedEnd >= 60, "select FBX with a retimed playback range");
+    deleteSelectedAccessory();
+    Check(acceptedAccessoryDeletions == 1 && !app.AccessorySlot(1) && app.AccessorySlot(0) == abc,
+          "the ordinary delete command removes only the selected FBX");
+    std::vector<deformed_mesh_capture::Mesh> deleted;
+    Check(!mesh_bake_cache::Has(fbx) && !mesh_bake_cache::Sample(fbx, 0, deleted, error) &&
+          mesh_bake_cache::LastPlaybackFrame() < installedEnd,
+          "the deleted FBX no longer contributes geometry or playback range to the live cache");
+    writeFixture(fbxPath, "Invalid FBX after the initial import and reload\n");
+    command(panel::kUndoButton);
+    Check(app.AccessorySlot(1) == fbx && mesh_bake_cache::LastPlaybackFrame() == installedEnd,
+          "ordinary undo restores the same FBX and its retimed range");
+    checkSamples(2.0);
+    command(panel::kRedoButton);
+    Check(!app.AccessorySlot(1) && !mesh_bake_cache::Has(fbx) && mesh_bake_cache::LastPlaybackFrame() < installedEnd,
+          "ordinary redo detaches the FBX after another render and subframe sample");
+
+    const auto alembicSelection = SendDlgItemMessageW(window, panel::kAccessoryCombo, CB_SETCURSEL, abc->order, 0);
+    Check(alembicSelection == abc->order && mesh_bake_cache::ActiveAt(abc, 0.0),
+          "select the remaining Alembic geometry source");
+    const auto checkAlembicDetached = [&](const char* reason) {
+        Check(!app.AccessorySlot(0) && !app.AccessorySlot(1) && mesh_bake_cache::Empty() &&
+              !mesh_bake_cache::ActiveAt(abc, 0.0) &&
+              !mesh_bake_cache::Sample(abc, 0, deleted, error) && mesh_bake_cache::LastPlaybackFrame() == 0,
+              reason);
+    };
+    const auto checkAlembicRestored = [&] {
+        Check(app.AccessorySlot(0) == abc && !app.AccessorySlot(1) && mesh_bake_cache::ActiveAt(abc, 0.0),
+              "ordinary undo restores the same Alembic object and its active cache");
+        checkAlembicSamples(abc, 2.0);
+    };
+    deleteSelectedAccessory();
+    Check(acceptedAccessoryDeletions == 2, "the ordinary delete command confirms Alembic deletion");
+    checkAlembicDetached("deleting Alembic detaches its animated geometry");
+    command(panel::kUndoButton);
+    checkAlembicRestored();
+    command(panel::kRedoButton);
+    checkAlembicDetached("redo detaches Alembic again after sampling its restored geometry");
+    command(panel::kUndoButton);
+    checkAlembicRestored();
+
+    command(panel::kUndoButton);
+    checkSamples(2.0);
+    writeFixture(abcPath, abcBytes);
+    std::puts("PASS: FBX deletion, undo and redo preserve retimed subframe geometry without reopening the source");
+    std::puts("PASS: Alembic deletion, undo and redo preserve retimed changing geometry from the saved cache");
 }

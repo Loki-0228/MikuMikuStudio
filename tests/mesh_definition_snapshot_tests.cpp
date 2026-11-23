@@ -279,9 +279,21 @@ template<class F> void Invalid(F&& edit, bool pmx = true) {
     CHECK(ThrowsMalformed([&] { Frozen::Capture(source.raw()); })); before.Check(source);
 }
 void ValidationAndUnsupported() {
-    for (unsigned type : {4u, 5u, 255u}) {
+    for (unsigned type : {5u, 255u}) {
         Model source; source.pmx[0].weightType = static_cast<mdl::PmxWeightType>(type); SourceState before(source);
         CHECK(Throws<MeshDefinitionUnsupported>([&] { Frozen::Capture(source.raw()); })); before.Check(source);
+    }
+    {
+        Model source;
+        source.pmx[2].weightType = mdl::PmxWeightType::qdef;
+        const SourceState before(source);
+        auto snapshot = Frozen::Capture(source.raw());
+        MeshDefinitionVertex vertex{};
+        CHECK(snapshot->VertexAt(2, vertex));
+        CHECK(vertex.binding == MeshBindingType::Qdef);
+        CHECK(!std::memcmp(vertex.bones.data(), source.pmx[2].bone, sizeof(source.pmx[2].bone)));
+        CHECK(!std::memcmp(vertex.weights.data(), source.pmx[2].weight, sizeof(source.pmx[2].weight)));
+        before.Check(source);
     }
     Invalid([](auto& m) { m.record->vertexCount = UINT32_MAX; });
     Invalid([](auto& m) { m.record->indexCount = UINT32_MAX; });

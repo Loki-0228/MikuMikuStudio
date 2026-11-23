@@ -1,11 +1,14 @@
 #include "legacy_accessory_mesh.hpp"
 #include "legacy_scene_memory.hpp"
+#include <d3d9on12.h>
+#include <d3d12.h>
 #include <algorithm>
 #include <array>
 #include <cstring>
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 
 using namespace mikumikustudio::plugins;
 using namespace mikumikustudio;
@@ -354,6 +357,75 @@ void Asset(IDirect3DDevice9* device, HMODULE module, const wchar_t* path) {
     std::cout << "asset: faces=" << before.faces << " vertices=" << before.vertices << " materials=" << count
         << " stride=" << before.stride << " image_bytes=" << before.Bytes() << '\n';
 }
+
+void PrivateMeshesSurviveReset(IDirect3D9& d3d, D3DPRESENT_PARAMETERS parameters,
+        HMODULE module, const wchar_t* assetPath, IDirect3D9Ex* d3dEx = nullptr) {
+    Com<IDirect3DDevice9> standard;
+    Com<IDirect3DDevice9Ex> extended;
+    constexpr DWORD behavior = D3DCREATE_SOFTWARE_VERTEXPROCESSING;
+    const auto created = d3dEx ? d3dEx->CreateDeviceEx(0, D3DDEVTYPE_HAL, parameters.hDeviceWindow,
+        behavior, &parameters, nullptr, &extended.value) : d3d.CreateDevice(0, D3DDEVTYPE_HAL,
+        parameters.hDeviceWindow, behavior, &parameters, &standard.value);
+    Check(SUCCEEDED(created), "mesh reset device");
+    auto* device = extended.value ? static_cast<IDirect3DDevice9*>(extended.value) : standard.value;
+    const auto load = reinterpret_cast<decltype(&D3DXLoadMeshFromXW)>(GetProcAddress(module, "D3DXLoadMeshFromXW"));
+    const auto create = reinterpret_cast<decltype(&D3DXCreateMeshFVF)>(GetProcAddress(module, "D3DXCreateMeshFVF"));
+    const auto rebuild = reinterpret_cast<LegacyMeshCreate>(GetProcAddress(module, "D3DXCreateMesh"));
+    Com<ID3DXMesh> source;
+    DWORD materials = 8;
+    if (assetPath) {
+        Check(load && SUCCEEDED(load(assetPath, 0, device, nullptr, nullptr, nullptr, &materials, &source.value)),
+            "reset source asset");
+    } else {
+        Check(create && SUCCEEDED(create(2, 4, 0, D3DFVF_XYZ, device, &source.value)), "reset fixture source");
+        Fill(*source.value);
+    }
+    const auto image = LegacyMeshImage::Capture(*source.value);
+    Com<IDirect3DVertexBuffer9> originalVertices;
+    Check(SUCCEEDED(source->GetVertexBuffer(&originalVertices.value)), "reset source vertex buffer");
+    D3DVERTEXBUFFER_DESC originalDesc{};
+    Check(SUCCEEDED(originalVertices->GetDesc(&originalDesc)) && originalDesc.Pool == D3DPOOL_DEFAULT,
+        "reset fixture did not use a default-pool source vertex buffer");
+    originalVertices.value->Release(); originalVertices.value = nullptr;
+
+    auto copy = CloneLegacyAccessoryMesh(*source.value);
+    auto restored = RestoreLegacyAccessoryMesh(*device, rebuild, image, materials);
+    source.value->Release(); source.value = nullptr;
+    Com<ID3DXMesh> cachedCopy;
+    cachedCopy.value = copy.get(); cachedCopy->AddRef(); copy.reset();
+    Com<IDirect3DVertexBuffer9> cachedVertices;
+    Com<IDirect3DIndexBuffer9> cachedIndices;
+    Check(SUCCEEDED(cachedCopy->GetVertexBuffer(&cachedVertices.value)) &&
+        SUCCEEDED(restored->GetIndexBuffer(&cachedIndices.value)), "retain native buffers across reset");
+    parameters.BackBufferWidth = 96;
+    parameters.BackBufferHeight = 72;
+    const auto result = d3dEx ? extended->ResetEx(&parameters, nullptr) : device->Reset(&parameters);
+    Check(SUCCEEDED(result), "device reset while plugin retains private mesh buffers");
+    Check(image.SameContent(LegacyMeshImage::Capture(*cachedCopy.value)) &&
+        image.SameContent(LegacyMeshImage::Capture(*restored)), "Reset changed the private mesh content");
+    Com<ID3DXMesh> reloaded;
+    if (assetPath) {
+        Check(SUCCEEDED(load(assetPath, 0, device, nullptr, nullptr, nullptr, &materials, &reloaded.value)),
+            "reload accessory on the same native device after Reset");
+        auto requested = CloneLegacyAccessoryMesh(*reloaded.value);
+        Check(image.SameContent(LegacyMeshImage::Capture(*requested)), "reloaded accessory differs after Reset");
+    }
+    void* bytes = nullptr;
+    Check(SUCCEEDED(cachedVertices->Lock(0, 0, &bytes, D3DLOCK_READONLY)) && bytes &&
+        std::memcmp(bytes, image.vertexData.data(), image.vertexData.size()) == 0,
+        "plugin-retained vertex buffer was invalid after Reset");
+    Check(SUCCEEDED(cachedVertices->Unlock()), "retained vertex unlock after Reset");
+    Check(SUCCEEDED(cachedIndices->Lock(0, 0, &bytes, D3DLOCK_READONLY)) && bytes &&
+        std::memcmp(bytes, image.indexData.data(), image.indexData.size()) == 0,
+        "plugin-retained index buffer was invalid after Reset");
+    Check(SUCCEEDED(cachedIndices->Unlock()), "retained index unlock after Reset");
+    D3DVERTEXBUFFER_DESC vertexDesc{};
+    D3DINDEXBUFFER_DESC indexDesc{};
+    const auto expectedPool = d3dEx ? D3DPOOL_DEFAULT : D3DPOOL_MANAGED;
+    Check(SUCCEEDED(cachedVertices->GetDesc(&vertexDesc)) && SUCCEEDED(cachedIndices->GetDesc(&indexDesc)) &&
+        vertexDesc.Pool == expectedPool && indexDesc.Pool == expectedPool, "private copy storage pool on its original device");
+    std::cout << "PASS private copies of default-pool meshes across " << (d3dEx ? "D3D9Ex ResetEx\n" : "D3D9 Reset\n");
+}
 void RestoreDrawing(IDirect3DDevice9* device, HMODULE module) {
     const auto create = reinterpret_cast<decltype(&D3DXCreateMeshFVF)>(GetProcAddress(module, "D3DXCreateMeshFVF"));
     const auto rebuild = reinterpret_cast<LegacyMeshCreate>(GetProcAddress(module, "D3DXCreateMesh"));
@@ -552,11 +624,213 @@ void SceneProjection(IDirect3DDevice9* device, HMODULE module) {
     Check(updated.SameContent(LegacyMeshImage::Capture(*later.value)) && view.CaptureEdits().Meshes().empty(), "removed resource retained a source dependency");
     std::cout << "PASS scene mesh publication, aliases, stable COM identity, edit evidence, discard and retirement\n";
 }
+
+HRESULT CreateOn12MeshDevice(IDirect3D9& factory, IDirect3D9Ex* ex, D3DPRESENT_PARAMETERS parameters,
+        Com<IDirect3DDevice9>& device) {
+    constexpr DWORD behavior = D3DCREATE_HARDWARE_VERTEXPROCESSING;
+    if (!ex) return factory.CreateDevice(0, D3DDEVTYPE_HAL, parameters.hDeviceWindow, behavior, &parameters, &device.value);
+    IDirect3DDevice9Ex* extended = nullptr;
+    const auto result = ex->CreateDeviceEx(0, D3DDEVTYPE_HAL, parameters.hDeviceWindow, behavior,
+        &parameters, nullptr, &extended);
+    device.value = extended;
+    return result;
+}
+
+void ConfirmOn12MeshDevice(IDirect3DDevice9& device) {
+    Com<IDirect3DDevice9On12> interop;
+    Com<ID3D12Device> native;
+    Check(SUCCEEDED(device.QueryInterface(IID_PPV_ARGS(&interop.value))) && interop.value &&
+        SUCCEEDED(interop->GetD3D12Device(IID_PPV_ARGS(&native.value))) && native.value && native->GetNodeCount() != 0,
+        "confirm actual D3D9On12 backend and native D3D12 device");
+}
+
+uintptr_t On12DeviceIdentity(IDirect3DDevice9& device) {
+    Com<IUnknown> identity;
+    Check(SUCCEEDED(device.QueryInterface(IID_PPV_ARGS(&identity.value))) && identity.value,
+        "get canonical On12 device identity");
+    return reinterpret_cast<uintptr_t>(identity.value);
+}
+
+uintptr_t On12MeshDeviceIdentity(ID3DXMesh& mesh) {
+    Com<IDirect3DDevice9> owner;
+    Check(SUCCEEDED(mesh.GetDevice(&owner.value)) && owner.value, "read device from On12 mesh");
+    return On12DeviceIdentity(*owner.value);
+}
+
+template<class Buffer> void VerifyRetainedOn12Buffer(Buffer& buffer, const std::vector<unsigned char>& expected) {
+    void* bytes = nullptr;
+    Check(SUCCEEDED(buffer.Lock(0, 0, &bytes, D3DLOCK_READONLY)) && bytes, "read plugin-retained On12 buffer");
+    const bool equal = std::memcmp(bytes, expected.data(), expected.size()) == 0;
+    Check(SUCCEEDED(buffer.Unlock()) && equal, "plugin-retained On12 buffer data changed");
+}
+
+void On12SceneProjection(IDirect3D9& factory, IDirect3D9Ex* ex, Com<IDirect3DDevice9>& device,
+        D3DPRESENT_PARAMETERS parameters, HMODULE module, const wchar_t* path, DWORD sourceOptions) {
+    const auto oldDeviceIdentity = On12DeviceIdentity(*device.value);
+    const auto create = reinterpret_cast<decltype(&D3DXCreateMeshFVF)>(GetProcAddress(module, "D3DXCreateMeshFVF"));
+    const auto load = reinterpret_cast<decltype(&D3DXLoadMeshFromXW)>(GetProcAddress(module, "D3DXLoadMeshFromXW"));
+    const auto sourceOn = [&](IDirect3DDevice9& owner, Com<ID3DXMesh>& source) {
+        if (path) {
+            DWORD materials = 0;
+            Check(load && SUCCEEDED(load(path, sourceOptions, &owner, nullptr, nullptr, nullptr, &materials, &source.value)) &&
+                source.value && materials, "load actual accessory on On12");
+        } else {
+            Check(create && SUCCEEDED(create(2, 4, sourceOptions, D3DFVF_XYZ, &owner, &source.value)) && source.value,
+                "create On12 fixture mesh");
+            Fill(*source.value);
+        }
+    };
+    Com<ID3DXMesh> source;
+    sourceOn(*device.value, source);
+    const auto original = LegacyMeshImage::Capture(*source.value);
+    Check((original.options & D3DXMESH_MANAGED) == sourceOptions, "On12 source storage pool matches the fixture");
+    auto state = std::make_unique<MMDAppState>();
+    auto accessory = std::make_unique<mdl::AccessoryRecord>();
+    accessory->mesh = source.value;
+    state->objectSlots[0] = accessory.get();
+    LegacySceneMemoryView view;
+    const auto refresh = [&](uint64_t generation, uint64_t revision) {
+        view.Refresh(std::make_unique<LegacySceneMemory>(*state, LegacyMemoryCapacities{}, generation, revision,
+            false, nullptr, true));
+    };
+    const auto exposedMesh = [&]() {
+        return static_cast<ID3DXMesh*>(static_cast<mdl::AccessoryRecord*>(
+            static_cast<MMDAppState*>(view.Root())->objectSlots[0])->mesh);
+    };
+    refresh(1, 1);
+    Com<ID3DXMesh> cached;
+    cached.value = exposedMesh();
+    if (cached.value) cached->AddRef();
+    Check(cached.value && cached.value != source.value && On12MeshDeviceIdentity(*cached.value) == oldDeviceIdentity &&
+        original.SameContent(LegacyMeshImage::Capture(*cached.value)), "scene exposed an independent mesh on the actual On12 device");
+    Com<IDirect3DVertexBuffer9> vertices;
+    Com<IDirect3DIndexBuffer9> indices;
+    Check(SUCCEEDED(cached->GetVertexBuffer(&vertices.value)) && vertices.value &&
+        SUCCEEDED(cached->GetIndexBuffer(&indices.value)) && indices.value, "retain native scene mesh buffers on On12");
+    refresh(1, 2);
+    Check(exposedMesh() == cached.value, "unchanged On12 scene refresh replaced the private mesh identity");
+
+    parameters.BackBufferWidth = 96;
+    parameters.BackBufferHeight = 72;
+    const bool releaseSource = !ex && sourceOptions == 0;
+    if (releaseSource) {
+        // Classic Reset requires the host's default-pool source to be released.
+        // The retained private mesh and both native buffers are kept live.
+        accessory->mesh = nullptr;
+        refresh(1, 3);
+        source.value->Release(); source.value = nullptr;
+    }
+    if (ex) {
+        Com<IDirect3DDevice9Ex> extended;
+        Check(SUCCEEDED(device->QueryInterface(IID_PPV_ARGS(&extended.value))) && extended.value,
+            "get explicit On12Ex reset interface");
+        Check(SUCCEEDED(extended->ResetEx(&parameters, nullptr)), "reset On12Ex with live scene mesh leases");
+    } else
+        Check(SUCCEEDED(device->Reset(&parameters)), "reset classic On12 with plugin-owned private buffers");
+    if (releaseSource) {
+        sourceOn(*device.value, source);
+        accessory->mesh = source.value;
+        refresh(1, 4);
+        auto* reloaded = exposedMesh();
+        Check(reloaded && reloaded != cached.value && On12MeshDeviceIdentity(*reloaded) == oldDeviceIdentity &&
+            original.SameContent(LegacyMeshImage::Capture(*reloaded)), "reload accessory on classic On12 after reset");
+    } else {
+        refresh(1, 3);
+        Check(exposedMesh() == cached.value, "On12 reset replaced live same-scene mesh identity");
+    }
+    Com<IDirect3DSwapChain9> refreshedChain;
+    D3DPRESENT_PARAMETERS refreshed{};
+    Check(SUCCEEDED(device->GetSwapChain(0, &refreshedChain.value)) && refreshedChain.value &&
+        SUCCEEDED(refreshedChain->GetPresentParameters(&refreshed)) && refreshed.BackBufferWidth == 96 &&
+        refreshed.BackBufferHeight == 72, "On12 reset changed the active back buffer size");
+    refreshedChain.value->Release(); refreshedChain.value = nullptr;
+    Check(original.SameContent(LegacyMeshImage::Capture(*cached.value)) &&
+        On12MeshDeviceIdentity(*cached.value) == oldDeviceIdentity, "private scene mesh survived same-device On12 reset");
+    VerifyRetainedOn12Buffer(*vertices.value, original.vertexData);
+    VerifyRetainedOn12Buffer(*indices.value, original.indexData);
+
+    Com<IDirect3DDevice9> replacement;
+    parameters.BackBufferWidth = 80;
+    parameters.BackBufferHeight = 80;
+    Check(SUCCEEDED(CreateOn12MeshDevice(factory, ex, parameters, replacement)), "create second real On12 device");
+    ConfirmOn12MeshDevice(*replacement.value);
+    const auto newDeviceIdentity = On12DeviceIdentity(*replacement.value);
+    Com<ID3DXMesh> reloaded;
+    sourceOn(*replacement.value, reloaded);
+    accessory->mesh = reloaded.value;
+    refresh(2, 1);
+    auto* newMesh = exposedMesh();
+    Check(newMesh && newMesh != cached.value && newDeviceIdentity != oldDeviceIdentity &&
+        On12MeshDeviceIdentity(*newMesh) == newDeviceIdentity && original.SameContent(LegacyMeshImage::Capture(*newMesh)),
+        "replacement device has independent scene mesh with the original content");
+    source.value->Release(); source.value = nullptr;
+    device.value->Release(); device.value = nullptr;
+    Check(original.SameContent(LegacyMeshImage::Capture(*cached.value)) &&
+        On12MeshDeviceIdentity(*cached.value) == oldDeviceIdentity, "old plugin mesh retained its device after scene replacement");
+    VerifyRetainedOn12Buffer(*vertices.value, original.vertexData);
+    VerifyRetainedOn12Buffer(*indices.value, original.indexData);
+    std::cout << "PASS " << (ex ? "D3D9On12Ex" : "D3D9On12") << " scene mesh reset and second device, "
+        << (path ? "actual asset" : "fixture") << " faces=" << original.faces << " sourceOptions=" << sourceOptions << '\n';
+}
+
+bool On12MeshCases(D3DPRESENT_PARAMETERS parameters, HMODULE module, bool extended, DWORD sourceOptions,
+        const std::vector<const wchar_t*>& assets) {
+    const auto d3d9 = GetModuleHandleW(L"d3d9.dll");
+    Check(d3d9 != nullptr, "get loaded system D3D9 runtime");
+    Com<IDirect3D9> factory;
+    Com<IDirect3D9Ex> ex;
+    const char* mode = extended ? "D3D9On12Ex" : "D3D9On12";
+    const char* entryName = extended ? "Direct3DCreate9On12Ex" : "Direct3DCreate9On12";
+    const auto entry = GetProcAddress(d3d9, entryName);
+    if (!entry) {
+        std::cout << "SKIP " << mode << " scene mesh: system d3d9.dll does not export " << entryName << '\n';
+        return false;
+    }
+    D3D9ON12_ARGS options{};
+    options.Enable9On12 = TRUE;
+    HRESULT created = S_OK;
+    if (extended) {
+        const auto create = reinterpret_cast<PFN_Direct3DCreate9On12Ex>(entry);
+        created = create(D3D_SDK_VERSION, &options, 1, &ex.value);
+    } else {
+        const auto create = reinterpret_cast<PFN_Direct3DCreate9On12>(entry);
+        factory.value = create(D3D_SDK_VERSION, &options, 1);
+    }
+    auto* d3d = extended ? static_cast<IDirect3D9*>(ex.value) : factory.value;
+    if (FAILED(created) || !d3d) {
+        std::cout << "SKIP " << mode << " scene mesh: factory unavailable, hr=0x" << std::hex << unsigned(created) << std::dec << '\n';
+        return false;
+    }
+    parameters.BackBufferFormat = D3DFMT_A8R8G8B8;
+    std::vector<const wchar_t*> sources{nullptr};
+    sources.insert(sources.end(), assets.begin(), assets.end());
+    for (const auto* path : sources) {
+        Com<IDirect3DDevice9> device;
+        const auto result = CreateOn12MeshDevice(*d3d, ex.value, parameters, device);
+        if (FAILED(result)) {
+            Check(!path, "On12 adapter disappeared during asset cases");
+            std::cout << "SKIP " << mode << " scene mesh: device unavailable, hr=0x" << std::hex << unsigned(result) << std::dec << '\n';
+            return false;
+        }
+        ConfirmOn12MeshDevice(*device.value);
+        On12SceneProjection(*d3d, ex.value, device, parameters, module, path, sourceOptions);
+    }
+    return true;
+}
 }
 int wmain(int argc, wchar_t** argv) {
     try {
+        bool requireOn12 = false;
+        std::vector<const wchar_t*> assets;
+        for (int i = 1; i < argc; ++i) {
+            if (std::wstring_view(argv[i]) == L"--require-on12") requireOn12 = true;
+            else assets.push_back(argv[i]);
+        }
         Window window; Check(window.value != nullptr, "mesh window");
         Com<IDirect3D9> d3d; d3d.value = Direct3DCreate9(D3D_SDK_VERSION); Check(d3d.value != nullptr, "D3D9");
+        Com<IDirect3D9Ex> d3dEx;
+        if (FAILED(Direct3DCreate9Ex(D3D_SDK_VERSION, &d3dEx.value)))
+            std::cout << "SKIP private mesh ResetEx: D3D9Ex unavailable\n";
         D3DPRESENT_PARAMETERS parameters{};
         parameters.Windowed = TRUE; parameters.SwapEffect = D3DSWAPEFFECT_DISCARD; parameters.hDeviceWindow = window.value;
         parameters.BackBufferWidth = 64; parameters.BackBufferHeight = 64; parameters.BackBufferFormat = D3DFMT_UNKNOWN;
@@ -576,7 +850,14 @@ int wmain(int argc, wchar_t** argv) {
                 RestoreFailures(device.value, module.value);
                 RestoreDrawing(device.value, module.value);
                 SceneProjection(device.value, module.value);
-                for (int i = 1; i < argc; ++i) Asset(device.value, module.value, argv[i]);
+                PrivateMeshesSurviveReset(*d3d.value, parameters, module.value, nullptr);
+                if (d3dEx.value) PrivateMeshesSurviveReset(*d3d.value, parameters, module.value, nullptr, d3dEx.value);
+                for (const auto* asset : assets) Asset(device.value, module.value, asset);
+                for (const auto* asset : assets) PrivateMeshesSurviveReset(*d3d.value, parameters, module.value, asset);
+                const auto standardOn12 = On12MeshCases(parameters, module.value, false, 0, assets);
+                const auto managedOn12 = standardOn12 && On12MeshCases(parameters, module.value, false, D3DXMESH_MANAGED, assets);
+                const auto extendedOn12 = On12MeshCases(parameters, module.value, true, 0, assets);
+                if (requireOn12) Check(standardOn12 && managedOn12 && extendedOn12, "requested real classic and Ex On12 coverage");
             }
             ImplementationLifetime(device.value, path);
         }

@@ -1,6 +1,7 @@
 // MAINTENANCE: integration regression; hidden real renderer and Ogawa roundtrip.
 #define NOMINMAX
 #include "mikumikustudio/alembic_export.hpp"
+#include "mikumikustudio/mmv4mms.hpp"
 #include "mikumikustudio/accessory_import.hpp"
 #include "mikumikustudio/d3dx_mesh.hpp"
 #include "mikumikustudio/import_texture_cache.hpp"
@@ -12,12 +13,20 @@
 #include "mikumikustudio/effect_api.hpp"
 #include "mikumikustudio/bone_scale.hpp"
 #include "mikumikustudio/mesh_bake_cache.hpp"
+#include "mikumikustudio/image_sequence_export.hpp"
 #include "mikumikustudio/recording_output_path.hpp"
 #include "mikumikustudio/physics_bake.hpp"
 #include "mikumikustudio/panel_controls.hpp"
 #include "mikumikustudio/pmx21.hpp"
 #include "mikumikustudio/scene_sampling.hpp"
 #include "mikumikustudio/frame_presentation.hpp"
+#include "mikumikustudio/dynamics_world.hpp"
+#include "mikumikustudio/physics_scene.hpp"
+#include "btBulletDynamicsCommon.h"
+#include "BulletSoftBody/btSoftBodyHelpers.h"
+#include "../src/plugins/physics_solver_registry.hpp"
+#include "../src/plugins/native_object_commands.hpp"
+#include "../src/window/baking_menu_commands.hpp"
 #include <Alembic/AbcGeom/All.h>
 #include <Alembic/AbcCoreOgawa/All.h>
 #include <filesystem>
@@ -111,6 +120,8 @@ void CheckLayout(HWND window){
     std::printf("layout work=%dx%d language=%d window=%ldx%ld failures=%d\n",workWidth,workHeight,g_Block->EnglishUI(),outer.right-outer.left,outer.bottom-outer.top,layoutFailures);
 }
 bool rejectKeyframeDialog=false;int rejectedKeyframeDialogs=0,keyframeGuardFailures=0;
+bool acceptAccessoryDeletion=false;
+unsigned acceptedAccessoryDeletions=0;
 int inspectBakeRun=0,lockedProgress=0;HWND enabledEditor=nullptr,disabledEditor=nullptr;
 LRESULT CALLBACK Dialogs(int code,WPARAM wp,LPARAM lp){
     if(code>=0){const auto& event=*reinterpret_cast<CWPRETSTRUCT*>(lp);
@@ -143,6 +154,16 @@ LRESULT CALLBACK Dialogs(int code,WPARAM wp,LPARAM lp){
                 Check(IsWindowEnabled(GetDlgItem(window,IDOK))&&IsWindowEnabled(GetDlgItem(window,120)),"baking restores its controls after completion or cancellation");
                 if(inspectBakeRun==3)SendDlgItemMessageW(window,127,BM_CLICK,0,0);
                 SendMessageW(window,WM_COMMAND,IDCANCEL,0);
+            }else if(acceptAccessoryDeletion&&GetWindow(window,GW_OWNER)==g_Block->MainWindow()&&
+                      GetDlgItem(window,IDOK)&&GetDlgItem(window,IDCANCEL)){
+                wchar_t title[64]{}, body[256]{};
+                GetWindowTextW(window,title,64);
+                GetDlgItemTextW(window,65535,body,256);
+                Check(std::wstring_view(title)==L"Delete accessory"&&
+                      std::wstring_view(body).find(L"You can undo this operation.")!=std::wstring_view::npos,
+                      "accessory deletion shows the expected undo confirmation");
+                ++acceptedAccessoryDeletions;
+                EndDialog(window,IDOK);
             }else if(rejectKeyframeDialog&&GetDlgItem(window,100)){
                 ++rejectedKeyframeDialogs;EndDialog(window,IDCANCEL);
             }else if(inspectExport&&GetDlgItem(window,126)){
@@ -177,7 +198,12 @@ LRESULT CALLBACK Hidden(int code,WPARAM wp,LPARAM lp){
 }
 template<class T>void Put(std::ofstream& f,T value){f.write(reinterpret_cast<char*>(&value),sizeof value);}
 void Text(std::ofstream& f,const wchar_t* s){Put(f,uint32_t(wcslen(s)*2));f.write(reinterpret_cast<const char*>(s),wcslen(s)*2);}
-void Fixture(const std::filesystem::path& path,bool soft=false){
+enum class FixtureRigid { None, Platform, FallingSphere };
+struct ContactFixture {
+    FixtureRigid rigid = FixtureRigid::None;
+    uint32_t pins = 1;
+};
+void Fixture(const std::filesystem::path& path,bool soft=false,ContactFixture physics={}){
     std::ofstream f(path,std::ios::binary);f.write("PMX ",4);Put(f,soft?2.1f:2.f);
     for(uint8_t v:{8,0,0,1,1,1,1,1,1})Put(f,v);
     Text(f,L"ABC triangle");Text(f,L"ABC triangle");Text(f,L"");Text(f,L"");
@@ -195,7 +221,15 @@ void Fixture(const std::filesystem::path& path,bool soft=false){
     Put(f,1u);Text(f,L"root");Text(f,L"root");for(int i=0;i<3;++i)Put(f,0.f);
     Put(f,int8_t(-1));Put(f,0u);Put(f,uint16_t(0x1a));for(int i=0;i<3;++i)Put(f,0.f);
     Put(f,0u);Put(f,1u);Text(f,L"Root");Text(f,L"Root");Put(f,uint8_t(1));Put(f,1u);Put(f,uint8_t(0));Put(f,int8_t(0));
-    Put(f,0u);Put(f,0u);
+    Put(f,uint32_t(physics.rigid!=FixtureRigid::None));
+    if(physics.rigid!=FixtureRigid::None){
+        const bool dynamic=physics.rigid==FixtureRigid::FallingSphere;
+        Text(f,L"Collider");Text(f,L"Collider");Put(f,int8_t(0));Put(f,uint8_t(2));Put(f,uint16_t(0));Put(f,uint8_t(dynamic?0:1));
+        for(float value : {dynamic?.7f:2.f,.5f,2.f,.03f,dynamic?13.f:9.24f,0.f,0.f,0.f,0.f,
+                           1.f,.01f,.01f,.1f,.5f})Put(f,value);
+        Put(f,uint8_t(dynamic?1:0));
+    }
+    Put(f,0u);
     if(soft){
         Put(f,1u);Text(f,L"Cloth");Text(f,L"Cloth");
         Put(f,uint8_t(0));Put(f,uint8_t(0));Put(f,uint8_t(1));Put(f,uint16_t(0));Put(f,uint8_t(0));
@@ -203,7 +237,7 @@ void Fixture(const std::filesystem::path& path,bool soft=false){
         for(float v:{1.f,.01f,0.f,0.f,0.f,0.f,.2f,0.f,1.f,.1f,1.f,.7f,.1f,1.f,.5f,.5f,.5f,.5f})Put(f,v);
         for(int iterations:{0,4,0,4})Put(f,iterations);
         for(int i=0;i<3;++i)Put(f,1.f);
-        Put(f,0u);Put(f,1u);Put(f,uint8_t(0));
+        Put(f,0u);Put(f,physics.pins);for(uint8_t i=0;i<physics.pins;++i)Put(f,i);
     }
     Check(bool(f),"write fixture PMX");
 }
@@ -283,8 +317,8 @@ void Same(const std::vector<Sample>& actual,const std::vector<Sample>& expected,
         }}
 }
 void Frame(MMDApp& app){app.DeltaTime()=1.f/30;app.state.messageSeen=1;FrameDriver(&app);}
-void CompareLiveSoftBake(MMDApp& app,const wchar_t* path,int rate){
-    LoadModelFile(&app,path,false);
+float CompareLiveSoftBake(MMDApp& app,const wchar_t* path,int rate){
+    if(path)LoadModelFile(&app,path,false);
     Check(app.ModelSlot(0)&&pmx21::HasSoftBodies(app.ModelSlot(0)),"comparison model has PMX soft bodies");
     app.PlaybackPhysicsMode()=2;
     app.PlaybackTiming().physics.baseRateHz=rate;
@@ -300,7 +334,10 @@ void CompareLiveSoftBake(MMDApp& app,const wchar_t* path,int rate){
     constexpr std::array frames{0,1,5,10,20,30};
     std::array<Meshes,frames.size()> baked;
     std::string error;
+    double previousSample=0;
     const bool sampled=scene_sampling::Visit(app,0,30,30,[&](double time,bool output){
+        Check(std::abs(app.DeltaTime()-(time-previousSample))<1e-6,"mesh sampling publishes its own elapsed time");
+        previousSample=time;
         const auto found=std::find(frames.begin(),frames.end(),int(std::lround(time*30)));
         if(output&&found!=frames.end())capture(baked[found-frames.begin()]);
         return true;
@@ -350,6 +387,107 @@ void CompareLiveSoftBake(MMDApp& app,const wchar_t* path,int rate){
     }
     app.PlaybackActive()=0;
     Check(worst<.01,"baked and live soft-body motion match");
+    const auto& result=baked.back().front().positions;
+    return std::min_element(result.begin(),result.end(),[](const auto& a,const auto& b){return a[1]<b[1];})->at(1);
+}
+
+void CrossObjectPhysics(MMDApp& app,const std::filesystem::path& out,bool pinned){
+    const auto clothPath=out/L"contact-cloth.pmx", obstacle=out/L"contact-rigid.pmx";
+    ContactFixture cloth;
+    cloth.pins=pinned?3:1;
+    Fixture(clothPath,true,cloth);
+    Fixture(obstacle,false,{pinned?FixtureRigid::FallingSphere:FixtureRigid::Platform});
+    LoadModelFile(&app,clothPath.c_str(),false);
+    LoadModelFile(&app,obstacle.c_str(),false);
+    auto* other=app.ModelSlot(1);
+    Check(other&&mdl::Mdl(other)->rigidCount==1,"load a separate model with a different collision group");
+    auto* rigid=static_cast<btRigidBody*>(mdl::Mdl(other)->rigidTable[0].body);
+    auto& world=*app.Physics()->world;
+    const auto group=rigid->getBroadphaseHandle()->m_collisionFilterGroup;
+    const auto mask=rigid->getBroadphaseHandle()->m_collisionFilterMask;
+    Check((mask&(1<<1))!=0,"an empty PMX exclusion mask allows the other model's soft-body group");
+    const auto excludeCloth=static_cast<short>(mask&~(1<<1));
+    const auto changeMask=[&](short value){world.removeRigidBody(rigid);world.addRigidBody(rigid,group,value);};
+    if(pinned){
+        app.SelectedModelSlot()=1;
+        bake::Request request;request.lastFrame=30;request.preview=false;
+        const auto compute=[&]{
+            const auto result=bake::Compute(app,request);
+            Check(result.error==bake::Error::None&&result.boneCount==1,"bake the dynamic bone from the separate model");
+            for(const auto& value:result.changes)if(value.key.frame==12)return value.key.position[1];
+            Check(false,"find the baked dynamic bone before it reaches the ground");return 0.f;
+        };
+        const float contact=compute();
+        changeMask(excludeCloth);
+        const float filtered=compute();
+        changeMask(mask);
+        std::printf("rigid bone height with pinned cloth=%g filtered=%g\n",contact,filtered);
+        Check(contact>filtered+.2f,"pinned soft vertices push back on the other model's baked rigid body");
+    }else{
+        const float contact=CompareLiveSoftBake(app,nullptr,60);
+        changeMask(excludeCloth);
+        const float filtered=CompareLiveSoftBake(app,nullptr,60);
+        changeMask(mask);
+        std::printf("cloth height with rigid=%g filtered=%g\n",contact,filtered);
+        Check(contact>filtered+.2f,"another model's rigid collider affects the live and baked cloth while honoring masks");
+    }
+}
+
+void MixedSoftContact(MMDApp& app){
+    auto& world=dynamic_cast<DynamicsWorld&>(*app.Physics()->world);
+    auto& info=world.getWorldInfo();
+    info.m_sparsesdf.Initialize();
+    const auto patch=[&](float y){
+        auto result=std::unique_ptr<btSoftBody>(btSoftBodyHelpers::CreatePatch(info,btVector3(-1,y,-1),
+            btVector3(1,y,-1),btVector3(-1,y,1),btVector3(1,y,1),3,3,0,true));
+        result->getCollisionShape()->setMargin(.08f);
+        result->m_cfg.piterations=8;
+        return result;
+    };
+    auto clustered=patch(5.f),cloth=patch(5.f);
+    using Mode=btSoftBody::fCollision;
+    clustered->generateClusters(1);
+    clustered->m_cfg.collisions=Mode::CL_RS|Mode::CL_SS;
+    for(int i=0;i<clustered->m_nodes.size();++i)clustered->setMass(i,0);
+    cloth->m_cfg.collisions=Mode::SDF_RS|Mode::VF_SS;
+    world.addSoftBody(clustered.get(),1,2);
+    world.addSoftBody(cloth.get(),2,1);
+    world.setGravity(btVector3(0,0,0));
+    world.ResetLocalTime();
+    world.stepSimulation(1.f/60,1,1.f/60);
+    Check(cloth->m_scontacts.size()>0,"different soft collision modes generate contacts across objects");
+    for(int i=0;i<cloth->m_scontacts.size();++i)
+        Check(std::abs(cloth->m_scontacts[i].m_normal.length2()-1.f)<.01f,"coincident cloth surfaces have finite unit normals");
+    Check(clustered->m_cfg.collisions==(Mode::CL_RS|Mode::CL_SS),"dispatch preserves each object's configured collision mode");
+    for(int i=0;i<cloth->m_nodes.size();++i)Check(std::isfinite(cloth->m_nodes[i].m_x.length2()),"contact leaves finite cloth vertices");
+    world.removeSoftBody(cloth.get());world.removeSoftBody(clustered.get());
+}
+
+void PreviewBoneLines(MMDApp& app,const std::filesystem::path& out){
+    const auto path=out/L"preview.pmx";
+    Fixture(path);
+    LoadModelFile(&app,path.c_str(),false);
+    Frame(app);
+    app.SelectedModelSlot()=0;app.CameraMode()=0;app.state.optflag[0]=0;
+    app.PlaybackPhysicsMode()=0;app.EditMode()=ViewportEditMode::Bone;
+    Check(app.SelectedModel()!=nullptr,"load the preview bone model");
+    auto& bone=mdl::Bones(app.SelectedModel())[0];
+    bone.tailOffset[1]=bone.position[1]+1.f;
+    app.CameraDistance()=-45.f;
+    app.state.messageSeen=1;
+    FrameSceneOutputScope scope(&app);
+    Check(scope.Ready(),"prepare the preview device viewport");
+    BakePreview preview(&app);
+    preview.RenderNative();
+    const auto lines=app.LineOverlayPrimitiveCount();
+    std::printf("preview bone lines=%u\n",lines);
+    Check(lines>0,"preview has visible bone line primitives");
+    for(int i=0;i<8;++i){
+        preview.RenderNative();
+        Check(app.LineOverlayPrimitiveCount()==lines,"each bake preview rebuilds bone lines without retaining earlier poses");
+    }
+    RenderFrameScene(&app);
+    Check(app.LineOverlayPrimitiveCount()==lines,"viewport refresh after preview has only the current bone lines");
 }
 void SoftBakeRoundtrip(MMDApp& app,const std::filesystem::path& out){
     const auto modelPath=out/L"cloth.pmx";
@@ -583,6 +721,8 @@ void KeyframeMenuState(MMDApp& app,bool enabled,const char* context){
     bake::RefreshMenu(&app);
     MENUITEMINFOW popup{sizeof popup};popup.fMask=MIIM_SUBMENU;
     Check(GetMenuItemInfoW(GetMenu(app.MainWindow()),bake::kBakingMenuId,FALSE,&popup)!=FALSE,"baking menu exists");
+    Check(GetMenuItemID(popup.hSubMenu,0)==bake::kBakePhysicsMenuCommand&&
+          GetMenuItemID(popup.hSubMenu,1)==bake::kBakeMenuCommand,"physics bake precedes keyframe bake");
     const auto state=GetMenuState(popup.hSubMenu,bake::kBakeMenuCommand,MF_BYCOMMAND);
     const bool actual=state!=UINT(-1)&&!(state&(MF_DISABLED|MF_GRAYED));
     if(actual!=enabled){++keyframeGuardFailures;std::printf("FAIL: keyframe menu state: %s\n",context);}
@@ -600,6 +740,9 @@ void KeyframeMenuState(MMDApp& app,bool enabled,const char* context){
 
 int wmain(int argc,wchar_t** argv){
     if(argc<3)return 2;std::setvbuf(stdout,nullptr,_IONBF,0);
+    const auto hasSoftSolver = [] {
+        return physics_solver::HasWorldSoftSolver() || physics_solver::HasStatelessSoftSolver();
+    };
     const std::wstring mode=argv[2];
     const bool isolatedStorage=mode==L"storage"||mode==L"mme-storage";
     const auto out=mode==L"mme-storage"?mme_storage::FreshOutput(argv[1]):
@@ -616,6 +759,17 @@ int wmain(int argc,wchar_t** argv){
     Check(InitMainWindowAndD3D(app,GetModuleHandleW(nullptr),SW_HIDE),"hidden renderer initialization");
     Check(!IsWindowVisible(app->MainWindow()),"test remains hidden");app->EnglishUI()=1;
     Check(bool(GetModuleHandleW(L"MMEffect.dll"))==mme,"expected MME runtime");Check((GetModuleHandleW(L"MMV.dll")!=nullptr)==(mmv||extra),"expected MMV runtime");Frame(*app);
+    if(mode==L"cross-contact"||mode==L"cross-pinned"||mode==L"mixed-soft"||mode==L"preview-bones"){
+        const std::wstring backend=argc>3?argv[3]:L"bullet275";
+        if(backend==L"ppf")Check(hasSoftSolver(),"enable PPF-Bone through the host");
+        else physics_backend::Select(backend==L"bullet3"?physics_backend::Engine::Bullet3:physics_backend::Engine::Bullet275);
+        if(mode==L"preview-bones")PreviewBoneLines(*app,out);
+        else if(mode==L"mixed-soft")MixedSoftContact(*app);
+        else CrossObjectPhysics(*app,out,mode==L"cross-pinned");
+        Check(unexpectedDialogs==0,"collision and preview tests require no dialogs");
+        ShutdownCleanup(app);g_Block=nullptr;delete app;UnhookWindowsHookEx(hide);UnhookWindowsHookEx(dialogs);
+        std::puts("PASS: scene contact or bake preview regression");return 0;
+    }
     if (mode == L"legacy-fbx") {
         Check(argc == 4 && LoadSceneFile(argv[3]), "open legacy FBX sidecar project");
         mesh_bake_cache::EntryInfo info;
@@ -640,8 +794,18 @@ int wmain(int argc,wchar_t** argv){
             "PASS: FBX and changing Alembic import, rendering and PMM roundtrip");
         return 0;
     }
-    if(mode==L"soft-bake"||mode==L"soft-compare"){
-        if(mode==L"soft-bake")SoftBakeRoundtrip(*app,out);
+    if(mode==L"soft-bake"||mode==L"soft-compare"||mode==L"soft-ppf"||mode==L"soft-ppf-compare"){
+        const bool ppf=mode==L"soft-ppf"||mode==L"soft-ppf-compare";
+        if(ppf){
+            const auto engine=physics_solver::Active();
+            const auto choices=physics_solver::Choices();
+            Check(engine&&hasSoftSolver()&&std::any_of(choices.begin(),choices.end(),[&](const auto& choice){
+                return choice.handle==engine&&choice.name==L"PPF-Bone";
+            }),"load the real PPF-Bone soft solver through MMS");
+            Check(physics_solver::SelectFromHost(0)==MMS_OK&&!hasSoftSolver(),"select built-in soft solve");
+            Check(physics_solver::SelectFromHost(engine)==MMS_OK&&hasSoftSolver(),"restore PPF-Bone soft solve");
+        }
+        if(mode==L"soft-bake"||mode==L"soft-ppf")SoftBakeRoundtrip(*app,out);
         else{
             Check(argc==5,"supply a soft-body PMX path and physics rate");
             const int rate=_wtoi(argv[4]);
@@ -664,10 +828,41 @@ int wmain(int argc,wchar_t** argv){
         ShutdownCleanup(app);g_Block=nullptr;delete app;UnhookWindowsHookEx(hide);UnhookWindowsHookEx(dialogs);
         std::puts("PASS: native bake attribute capture, ABC, cache and replay");return 0;
     }
-    const auto modelPath=out/L"triangle.pmx";Fixture(modelPath);LoadModelFile(app,modelPath.c_str(),false);
+    const auto modelPath=out/L"triangle.pmx";Fixture(modelPath);
+    const bool meshEffect=mode==L"mmv-mesh";
+    if(meshEffect)std::ofstream(out/L"triangle.fx")<<R"FX(#include "mmv.fxh"
+float MMVConfig<string MMVBackend="DX12";>;
+[numthreads(64,1,1)]void CS(uint id:SV_DispatchThreadID){if(id>=MMVVertexCount())return;MMVVertex v=MMVVertices[id];v.position.x+=3;MMVStoreVertex(id,v);}
+technique Main<string MMVType="Mesh";>{pass P{ComputeShader=compile cs_5_1 CS();}})FX";
+    LoadModelFile(app,modelPath.c_str(),false);
     auto* raw=app->ModelSlot(0);Check(raw!=nullptr,"load triangle fixture");auto& m=*mdl::Mdl(raw);
     auto& key=m.boneKeys[1];key=m.boneKeys[0];key.frame=2;key.position[0]=2;key.previous=0;key.next=0;key.allocated=1;
     m.boneKeys[0].next=1;m.maxFrame=2;
+    if(meshEffect){
+        Check(mmv4mms::Active(),"load the independent MMV4MMS renderer");
+        alembic_export::Options options;
+        options.lastFrame=2;
+        const auto path=out/L"evaluated.abc";
+        auto abc=alembic_export::Export(*app,path,options);
+        std::printf("MMV export: %d %s\n",abc.success,abc.error.c_str());
+        Check(abc.success,"export the MMV geometry output");
+        auto expected=Read(path,3,0,1.0/30);
+        Check(std::abs(expected[0].positions.front().x-3)<.01f&&std::abs(expected[2].positions.front().x-5)<.01f,
+              "the ABC captures mesh shader displacement and bone motion together");
+        options.writeAbc=false;options.bakeIntoProject=true;
+        auto baked=alembic_export::Export(*app,{},options);
+        std::printf("MMV bake: %d %s\n",baked.success,baked.error.c_str());
+        Check(baked.success&&mesh_bake_cache::ActiveAt(raw,0),"install MMV geometry in the project cache");
+        m.boneKeys[1].position[0]=12;
+        options.writeAbc=true;options.bakeIntoProject=false;
+        const auto replay=out/L"replay.abc";
+        auto cached=alembic_export::Export(*app,replay,options);
+        std::printf("MMV cached export: %d %s\n",cached.success,cached.error.c_str());
+        Check(cached.success,"export the cached MMV geometry");
+        Same(Read(replay,3,0,1.0/30),expected,"mesh replay does not run the baked effect twice");
+        ShutdownCleanup(app);g_Block=nullptr;delete app;UnhookWindowsHookEx(hide);UnhookWindowsHookEx(dialogs);
+        std::puts("PASS: MMV mesh effect capture and bake roundtrip");return 0;
+    }
     if(mode==L"mme-storage"){
         mme_storage::Run(*app,out,*storage);
         Check(unexpectedDialogs==0,"snapshot storage mode requires no dialogs");

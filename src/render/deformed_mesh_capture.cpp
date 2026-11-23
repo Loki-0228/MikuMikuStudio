@@ -181,7 +181,8 @@ void Capture(State& s,IDirect3DDevice9* device,D3DPRIMITIVETYPE type,INT base,UI
             if(!std::isfinite(p[3])||std::abs(p[3])<1e-10f)throw std::runtime_error("The effect produced a vertex at infinity");
             std::array<float,3> world{p[0]/p[3],p[1]/p[3],-p[2]/p[3]};
             for(float v:world)if(!std::isfinite(v))throw std::runtime_error("The effect produced a non-finite vertex");
-            mesh.positions.push_back(world);auto t=uvs[index-first];t[1]=1-t[1];mesh.uvs.push_back(t);
+            mesh.positions.push_back(world);mesh.sourceVertices.push_back(index);
+            auto t=uvs[index-first];t[1]=1-t[1];mesh.uvs.push_back(t);
         }
         mesh.indices.push_back(inserted.first->second);
     }

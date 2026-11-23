@@ -7,7 +7,7 @@
 #include <stdexcept>
 
 namespace mikumikustudio {
-enum class MeshBindingType : std::uint8_t { Bdef1 = 0, Bdef2 = 1, Bdef4 = 2, Sdef = 3 };
+enum class MeshBindingType : std::uint8_t { Bdef1 = 0, Bdef2 = 1, Bdef4 = 2, Sdef = 3, Qdef = 4 };
 
 // Unsupported weight algorithms are distinct from malformed mesh storage.
 class MeshDefinitionUnsupported final : public std::invalid_argument {

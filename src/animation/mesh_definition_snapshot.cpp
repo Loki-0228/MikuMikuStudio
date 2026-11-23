@@ -119,7 +119,8 @@ std::unique_ptr<MeshDefinitionSnapshot> MeshDefinitionSnapshot::Capture(
                 }
                 break;
             case mdl::PmxWeightType::bdef4:
-                out.binding = MeshBindingType::Bdef4;
+            case mdl::PmxWeightType::qdef:
+                out.binding = in.weightType == mdl::PmxWeightType::qdef ? MeshBindingType::Qdef : MeshBindingType::Bdef4;
                 std::memcpy(out.bones.data(), in.bone, sizeof(in.bone));
                 Copy(out.weights, in.weight);
                 break;

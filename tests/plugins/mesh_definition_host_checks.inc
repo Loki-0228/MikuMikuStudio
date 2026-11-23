@@ -127,7 +127,7 @@ void InvalidReads(const MeshDefinitionSnapshot& snapshot) {
 }
 void UnsupportedTypes(MMDApp* app,unsigned char* raw) {
     auto& model=*mdl::Mdl(raw);if(model.physicsMode!=2)return;
-    for(unsigned type:{4u,197u,255u}) {
+    for(unsigned type:{197u,255u}) {
         auto& vertex=model.pmxVertices[4];const auto original=vertex.weightType;
         bool rejected=false,unchanged=false;
         try {
@@ -138,9 +138,9 @@ void UnsupportedTypes(MMDApp* app,unsigned char* raw) {
             unchanged=vertex.weightType==static_cast<mdl::PmxWeightType>(type);pending.Verify();
         } catch(...) {vertex.weightType=original;throw;}
         vertex.weightType=original;
-        Check(rejected&&unchanged,"runtime-only QDEF or unknown type is explicitly rejected without changing the model");
+        Check(rejected&&unchanged,"unknown weight type is explicitly rejected without changing the model");
     }
-    std::puts("COVERAGE runtime QDEF/unknown injection only; this is not PMX 2.1 file support");
+    std::puts("COVERAGE unknown weight types rejected");
 }
 }
 void RunImpl(MMDApp* app) {

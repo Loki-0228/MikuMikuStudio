@@ -13,6 +13,7 @@
 #include <Windows.h>
 
 #include "mikumikustudio/mesh_bake_cache.hpp"
+#include "../src/io/mesh_bake_replay.hpp"
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/frame_limits.hpp"
 
@@ -66,6 +67,7 @@ using mikumikustudio::mesh_bake_cache::Empty;
 using mikumikustudio::mesh_bake_cache::Forget;
 using mikumikustudio::mesh_bake_cache::Has;
 using mikumikustudio::mesh_bake_cache::Install;
+using mikumikustudio::mesh_bake_cache::SetObjectPresent;
 using mikumikustudio::mesh_bake_cache::kRecordKey;
 using mikumikustudio::mesh_bake_cache::kRecordKeyV3;
 using mikumikustudio::mesh_bake_cache::Load;
@@ -112,7 +114,7 @@ struct ChildSpec {
 void WriteArchive(const std::filesystem::path& path,
                   const std::vector<ChildSpec>& children, int samples, double fps,
                   double startSeconds, bool nativePatch=false, int firstFrame=30,
-                  int lastFrame=32) {
+                  int lastFrame=32, bool local=false) {
     std::ofstream stream(path, std::ios::binary | std::ios::trunc);
     Check(stream.is_open(), "create fixture archive " + path.u8string());
     {
@@ -124,6 +126,7 @@ void WriteArchive(const std::filesystem::path& path,
         const auto sampling =
             archive.addTimeSampling(Abc::TimeSampling(1.0 / fps, startSeconds));
         auto root = archive.getTop();
+        if (local) Abc::OBoolProperty(root.getProperties(), "mdsImportedLocal").set(true);
         if(nativePatch){Abc::OInt32Property(root.getProperties(),"mdsBakeFirstFrame").set(firstFrame);Abc::OInt32Property(root.getProperties(),"mdsBakeLastFrame").set(lastFrame);}
         for (const auto& child : children) {
             Geom::OPolyMesh shape(root, child.name, sampling);
@@ -528,6 +531,18 @@ void CacheBasics(const std::filesystem::path& directory, Scene& scene,
     ExpectTriangle(SampleAt(scene.Accessory2(), 2.0 / 30.0, "accessory at 2/30 s")[0],
                    kAccessoryChild, 202.0f, "the accessory reads its own child");
 
+    SetObjectPresent(scene.Accessory2(), false);
+    SampleFails(scene.Accessory2(), 0.0, "a parked accessory is absent from playback");
+    ExpectTriangle(SampleAt(scene.Model0(), 0.0, "live model sharing a parked source")[0],
+                   kModelChild, 100.0f, "the remaining object still uses the shared archive");
+    SetObjectPresent(scene.Model0(), false);
+    Check(Empty() && CountTempCopies() == tempBaseline + 1,
+          "when all bindings are parked only the backing copy remains available to history");
+    SetObjectPresent(scene.Model0(), true);
+    SetObjectPresent(scene.Accessory2(), true);
+    ExpectTriangle(SampleAt(scene.Accessory2(), 2.0 / 30.0, "restored accessory")[0],
+                   kAccessoryChild, 202.0f, "reopening the shared backing restores the same sample");
+
     SampleFails(&scene.unbound, 0.0, "an object that was never cached");
     SampleFails(nullptr, 0.0, "a null object");
 
@@ -547,6 +562,7 @@ void CacheBasics(const std::filesystem::path& directory, Scene& scene,
 
     // Forgetting one object must not disturb another, or delete its archive.
     const auto copiesBefore = CountTempCopies();
+    SetObjectPresent(scene.Accessory2(), false);
     Forget(scene.Accessory2());
     Forget(scene.Accessory2());
     Forget(nullptr);
@@ -1034,6 +1050,19 @@ void NativeRange(const std::filesystem::path& directory,Scene& scene){
     Check(Install(scene.app,archive,error),"install bounded source-vertex patch: "+error);
     namespace cache=mikumikustudio::mesh_bake_cache;
     Check(cache::RangeLimited(scene.Model0()),"range policy is read from native archive");
+    Check(cache::SupportsNativeMeshReplay(), "bounded model patch supports DX12 replay");
+    std::uint64_t revision = 0;
+    std::vector<std::uint64_t> samples;
+    const auto describe = [&](double seconds) {
+        samples.clear();
+        return cache::DescribeNativeMeshPlayback(scene.Model0(), seconds, revision, samples);
+    };
+    Check(!describe(29. / 30.) && samples.empty(), "DX12 patch is inactive before its range");
+    Check(describe(1.) && samples == std::vector<std::uint64_t>{0}, "DX12 uses the first sample at the start");
+    const auto installedRevision = revision;
+    Check(describe(31.5 / 30.) && samples == std::vector<std::uint64_t>{1} && revision == installedRevision,
+          "DX12 advances the archive sample without changing the binding revision");
+    Check(!describe(33. / 30.) && samples.empty(), "DX12 drops the patch at the exclusive end");
     Check(!cache::ActiveAt(scene.Model0(),29./30.)&&cache::ActiveAt(scene.Model0(),1.)&&cache::ActiveAt(scene.Model0(),32.9/30.)&&!cache::ActiveAt(scene.Model0(),33./30.),"cache and discrete FX switches share frame interval");
     const auto meshes=SampleAt(scene.Model0(),31./30.,"source-vertex patch");
     Check(meshes[0].vertexPatch&&meshes[0].sourceVertices==std::vector<uint32_t>({0,UINT32_MAX,2}),"unselected vertex sentinel and selected source indices survive ABC");
@@ -1041,8 +1070,79 @@ void NativeRange(const std::filesystem::path& directory,Scene& scene){
     Check(Save(scene.app,project,document,error),"save range-limited cache: "+error);Clear();
     Check(Load(scene.app,project,document,error),"reopen range-limited cache: "+error);
     Check(cache::RangeLimited(scene.Model0())&&!cache::ActiveAt(scene.Model0(),0)&&cache::ActiveAt(scene.Model0(),1.),"PMM sidecar restores range metadata");
+    Check(describe(1.) && revision != installedRevision && samples == std::vector<std::uint64_t>{0},
+          "DX12 invalidates the vertex stream when a binding is reopened at the same sample");
     Check(SampleAt(scene.Model0(),1.,"reopened patch")[0].sourceVertices[1]==UINT32_MAX,"PMM sidecar restores selection");
+    const auto reopenedRevision = revision;
+    cache::TimeScalePlanPtr retime;
+    std::size_t count = 0;
+    Check(cache::PrepareTimeScale(2., retime, count, error) && count == 1 && cache::CommitTimeScale(retime, error),
+          "retime the supported DX12 cache");
+    Check(!describe(1.) && describe(2.) && revision != reopenedRevision && samples == std::vector<std::uint64_t>{0},
+          "DX12 follows the retimed interval and updates the binding at the same sample index");
+    const auto fractional = directory / L"fractional-range.abc";
+    WriteArchive(fractional, {{kModelChild, 200.f}}, 9, 60., 2. / 30., true, 2, 6);
+    Check(Install(scene.app, fractional, error), "install a 60 fps native cache with a nonzero start");
+    const double tick = 10. / 60.;
+    Check(describe(tick) && samples == std::vector<std::uint64_t>{6},
+          "DX12 canonical time selects the exact sample even after archive time rounding");
+    Check(SampleAt(scene.Model0(), tick, "canonical 60 fps time")[0].positions[0][0] == 206.f,
+          "native sample retrieval agrees with the DX12 cache lookup");
+    Check(describe(tick - 1e-9) && samples == std::vector<std::uint64_t>{5},
+          "a real time before the sample still selects the preceding one");
+    const auto legacy = directory / L"legacy-full-replacement.abc";
+    WriteArchive(legacy, {{kModelChild, 0.f}}, 1, 30., 0.);
+    Check(Install(scene.app, legacy, error) && !cache::SupportsNativeMeshReplay() && !describe(1.),
+          "full mesh replacement retains the DX9 replay route");
     Clear();Trace("native frame range and sparse source vertices round-trip");
+}
+
+void AccessoryOverlay(const std::filesystem::path& directory, Scene& scene) {
+    namespace cache = mikumikustudio::mesh_bake_cache;
+    const char key[] = "mds.mesh_cache.accessory_overlay.v1";
+    Clear();
+    scene.BindAccessory2();
+    const auto base = directory / L"overlay-base.mdsmesh.abc";
+    const auto extra = directory / L"overlay-generated.mdsmesh.abc";
+    WriteArchive(base, {{kAccessoryChild, 100.f}}, 3, 30., 0.);
+    WriteArchive(extra, {{kAccessoryChild, 200.f}}, 3, 30., 1., true, 30, 32, true);
+    const auto project = directory / L"overlay.pmm";
+    extension::Document document;
+    extension::Set(document, kRecordKey, BuildValue({{1, 2, base.filename().u8string()}}));
+    extension::Set(document, key, BuildValue({{1, 2, extra.filename().u8string()}}, 2));
+    std::string error;
+    Check(Load(scene.app, project, document, error), "load base and overlay together: " + error);
+    const auto expect = [&](double seconds, float x, bool local) {
+        const auto* object = scene.Accessory2();
+        cache::EntryInfo info;
+        Check(cache::ActiveAt(object, seconds) && cache::InfoAt(object, seconds, info) && info.importedLocal == local,
+              "sample metadata belongs to the selected accessory binding");
+        ExpectTriangle(SampleAt(object, seconds, "accessory overlay")[0], kAccessoryChild, x, "effective accessory binding");
+    };
+    expect(0., 100.f, false);
+    expect(1., 200.f, true);
+    expect(33. / 30., 102.f, false);
+    auto invalid = document;
+    extension::Set(invalid, key, BuildValue({{1, 2, base.filename().u8string()}}, 2));
+    Check(!Load(scene.app, project, invalid, error), "unbounded world archive is rejected as a local overlay");
+    expect(1., 200.f, true);
+    cache::TimeScalePlanPtr plan;
+    std::size_t count = 0;
+    Check(cache::PrepareTimeScale(2., plan, count, error) && count == 1 && cache::CommitTimeScale(plan, error),
+          "retime both accessory bindings atomically");
+    expect(.04, 100.f, false);
+    expect(2., 200.f, true);
+    expect(2.2, 102.f, false);
+    Check(Save(scene.app, project, document, error), "save retimed overlay with its base");
+    Clear();
+    Check(Load(scene.app, project, document, error), "reopen retimed overlay with its base");
+    expect(2., 200.f, true);
+    cache::ClearBake(scene.Accessory2());
+    expect(2., 102.f, false);
+    Check(Save(scene.app, project, document, error) && !extension::Find(document, key),
+          "clear removes only the overlay record");
+    Clear();
+    Trace("accessory overlay base, retime and rejection round-trip");
 }
 
 // The retime maps the timeline the caller samples onto the bake: Sample reads an
@@ -1873,6 +1973,7 @@ int wmain(int argc, wchar_t** argv) {
     ClearOwnership(unicode, scene);
     InstallCallback(unicode, scene);
     NativeRange(project, scene);
+    AccessoryOverlay(project, scene);
     TimeScale(project, scene);
     CutoffGenerations(unicode, scene);
     AdaptedModelFiltering(unicode, scene);

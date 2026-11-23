@@ -72,6 +72,22 @@ struct DeviceOwner {
     IDirect3DDevice9* value = nullptr;
     ~DeviceOwner() { if (value) value->Release(); }
 };
+DWORD PrivateMeshOptions(IDirect3DDevice9& device, DWORD source) noexcept {
+    const DWORD independent = source & ~D3DXMESH_VB_SHARE;
+    DWORD managed = 0;
+    if (!(source & (D3DXMESH_VB_MANAGED | D3DXMESH_VB_SYSTEMMEM | D3DXMESH_VB_DYNAMIC | D3DXMESH_VB_WRITEONLY)))
+        managed |= D3DXMESH_VB_MANAGED;
+    if (!(source & (D3DXMESH_IB_MANAGED | D3DXMESH_IB_SYSTEMMEM | D3DXMESH_IB_DYNAMIC | D3DXMESH_IB_WRITEONLY)))
+        managed |= D3DXMESH_IB_MANAGED;
+    if (!managed) return independent;
+
+    IDirect3DDevice9Ex* ex = nullptr;
+    const auto result = device.QueryInterface(__uuidof(IDirect3DDevice9Ex), reinterpret_cast<void**>(&ex));
+    if (ex) ex->Release();
+    // Static private copies may outlive the scene and retain their native
+    // buffers across Reset. D3D9Ex uses persistent resources and no managed pool.
+    return result == E_NOINTERFACE ? independent | managed : independent;
+}
 HRESULT OwnedResult(HRESULT, ID3DXMesh*, ID3DXMesh**) noexcept;
 HRESULT OwnedBufferResult(HRESULT, ID3DXBuffer*, ID3DXBuffer**) noexcept;
 class OwnedBuffer final : public ID3DXBuffer {
@@ -265,7 +281,7 @@ std::shared_ptr<ID3DXMesh> CloneLegacyAccessoryMesh(ID3DXMesh& source, size_t by
     Require(SUCCEEDED(source.GetDevice(&device.value)) && device.value, "legacy mesh: source device unavailable");
     auto owner = std::make_shared<MeshOwner>();
     owner->code = implementation;
-    const DWORD options = before.options & ~D3DXMESH_VB_SHARE;
+    const DWORD options = PrivateMeshOptions(*device.value, before.options);
     Require(SUCCEEDED(source.CloneMesh(options, before.declaration.data(), device.value, &owner->mesh)) && owner->mesh,
         "legacy mesh: independent clone failed");
     // A COM implementation may return a different mesh implementation.
@@ -322,7 +338,7 @@ std::shared_ptr<ID3DXMesh> RestoreLegacyAccessoryMesh(IDirect3DDevice9& device,
     Module factory(reinterpret_cast<const void*>(create));
     auto owner = std::make_shared<MeshOwner>();
     owner->code = std::make_shared<Module>(reinterpret_cast<const void*>(create));
-    const DWORD options = image.options & ~D3DXMESH_VB_SHARE;
+    const DWORD options = PrivateMeshOptions(device, image.options);
     const auto result = create(image.faces, image.vertices, options, image.declaration.data(), &device, &owner->mesh);
     Require(SUCCEEDED(result) && owner->mesh, "legacy mesh: restored mesh creation failed");
     owner->code = std::make_shared<Module>((*reinterpret_cast<void***>(owner->mesh))[0]);

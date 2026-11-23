@@ -3,9 +3,10 @@
 #include "mikumikustudio/alembic_export.hpp"
 #include "mesh_bake_bone_selection.hpp"
 #include "../media/staged_output_publication.hpp"
+#include "../render/mesh_bake_capture.hpp"
+#include "../plugins/evaluation_store.hpp"
 #include "mikumikustudio/local_data_path.hpp"
 #include "mikumikustudio/frame_presentation.hpp"
-#include "mikumikustudio/deformed_mesh_capture.hpp"
 #include "mikumikustudio/scene_sampling.hpp"
 #include "mikumikustudio/mesh_bake_cache.hpp"
 #include "mikumikustudio/native_mesh.hpp"
@@ -22,6 +23,7 @@
 #include <Alembic/AbcCoreOgawa/All.h>
 #include <fstream>
 #include <map>
+#include <numeric>
 #include <set>
 #include <cmath>
 #include <stdexcept>
@@ -115,10 +117,259 @@ void WriteSample(Geom::OPolyMesh& target,const Mesh* mesh,Abc::OUInt32ArrayPrope
     target.getSchema().set(sample);
     if(sourceMap){
         const uint32_t empty=UINT32_MAX;
-        const auto& ids=mesh?mesh->sourceVertices:std::vector<uint32_t>{};
-        sourceMap->set(Abc::UInt32ArraySample(ids.empty()?&empty:ids.data(),ids.size()));
+        const auto count=mesh?mesh->sourceVertices.size():0;
+        sourceMap->set(Abc::UInt32ArraySample(count?mesh->sourceVertices.data():&empty,count));
     }
 }
+
+class FrozenAlembicWriter final : public plugins::MeshExportWriter {
+    struct Part {
+        uint32_t model;
+        Geom::OPolyMesh shape;
+        Geom::OVisibilityProperty visibility;
+        Abc::OUInt32ArrayProperty sourceMap;
+        Mesh mesh;
+    };
+    recording_output_path::Selection destination_;
+    StagingFile staging_;
+    OutputHandle cacheArchive_{INVALID_HANDLE_VALUE};
+    bool projectCache_ = false;
+    std::ofstream stream_;
+    Abc::OArchive archive_;
+    std::vector<Part> parts_;
+    std::map<std::pair<uint32_t, uint32_t>, Geom::OPolyMesh> accessoryParts_;
+    uint32_t sampling_ = 0, sampleCount_ = 0;
+    uint64_t accessoryWorkspace_ = 0;
+public:
+    MmsResult Open(const plugins::EvaluationSceneSourceData& source, const std::filesystem::path& path,
+        const std::vector<uint32_t>& models, const MmsAlembicExportV1& request,
+        const recording_output_path::Selection* approved, bool projectCache = false) {
+        projectCache_ = projectCache;
+        struct Geometry { uint32_t model; MmsEvaluationMeshInfoV1 info; };
+        std::vector<Geometry> geometry;
+        auto remaining = request.maxWorkspaceBytes;
+        const auto charge = [&](uint64_t count, uint64_t stride) {
+            if (count > remaining / stride) return false;
+            remaining -= count * stride;
+            return true;
+        };
+        if (!charge(1, 64 * 1024) || !charge(models.size(), sizeof(Geometry) + sizeof(Part))) return MMS_E_MEMORY;
+        geometry.reserve(models.size());
+        for (const auto model : models) {
+            MmsEvaluationMeshInfoV1 info{};
+            if (auto status = source.meshInfo(model, info)) return status;
+            if (!info.indexCount) continue;
+            if (!info.vertexCount || info.vertexCount > INT32_MAX || info.indexCount % 3) return MMS_E_FAILED;
+            // One posed sample, conversion scratch, topology and Ogawa sample metadata.
+            if (!charge(info.vertexCount, projectCache ? 100 : 96) || !charge(info.indexCount, 16) ||
+                !charge(info.materialCount, 512) || !charge(request.sampleCount, 384)) return MMS_E_MEMORY;
+            geometry.push_back({model, info});
+        }
+        if (geometry.empty()) return MMS_E_NOT_FOUND;
+        if (auto result = OpenOutput(path, request, approved, projectCache, false)) return result;
+        auto root = archive_.getTop();
+        parts_.reserve(geometry.size());
+        for (const auto& item : geometry) {
+            auto& part = parts_.emplace_back();
+            const auto& info = item.info;
+            part.model = item.model;
+            const auto slot = projectCache ? (*source.models)[item.model].slot : item.model;
+            auto name = "model_" + std::to_string(slot);
+            if (projectCache) name += "_material_0_shader_0_pass_0";
+            part.shape = Geom::OPolyMesh(root, name, sampling_);
+            part.visibility = Geom::CreateVisibilityProperty(part.shape, sampling_);
+            auto props = part.shape.getSchema().getUserProperties();
+            Abc::OUInt64Property(props, "mmsObjectIdLow").set(info.object.id.lo);
+            Abc::OUInt64Property(props, "mmsObjectIdHigh").set(info.object.id.hi);
+            Abc::OUInt64Property(props, "mmsObjectGeneration").set(info.object.generation);
+            auto& mesh = part.mesh;
+            mesh.positions.resize(info.vertexCount);
+            mesh.normals.resize(info.vertexCount);
+            mesh.uvs.resize(info.vertexCount);
+            if (projectCache) {
+                Abc::OBoolProperty(props, "mdsVertexPatch").set(true);
+                part.sourceMap = Abc::OUInt32ArrayProperty(props, "mdsSourceVertices", sampling_);
+                mesh.sourceVertices.resize(info.vertexCount);
+                std::iota(mesh.sourceVertices.begin(), mesh.sourceVertices.end(), uint32_t(0));
+            }
+            mesh.indices.resize(info.indexCount);
+            for (uint32_t i = 0; i < info.indexCount; ++i) {
+                uint32_t index = 0;
+                if (auto status = source.meshIndex(item.model, i, index)) return status;
+                if (index >= info.vertexCount) return MMS_E_FAILED;
+                mesh.indices[i] = static_cast<int32_t>(index);
+            }
+            for (uint32_t i = 0; i < info.indexCount; i += 3) std::swap(mesh.indices[i+1], mesh.indices[i+2]);
+            for (uint32_t m = 0; m < info.materialCount; ++m) {
+                MmsEvaluationMeshMaterialV1 material{};
+                if (auto status = source.meshMaterial(item.model, m, material)) return status;
+                if (material.firstIndex > info.indexCount || material.indexCount > info.indexCount - material.firstIndex ||
+                    material.firstIndex % 3 || material.indexCount % 3) return MMS_E_FAILED;
+                if (!material.indexCount) continue;
+                std::vector<int32_t> faces(material.indexCount / 3);
+                std::iota(faces.begin(), faces.end(), int32_t(material.firstIndex / 3));
+                auto& set = part.shape.getSchema().createFaceSet("material_" + std::to_string(m));
+                set.getSchema().set(Geom::OFaceSetSchema::Sample(Abc::Int32ArraySample(faces)));
+            }
+        }
+        return stream_ ? MMS_OK : MMS_E_FAILED;
+    }
+
+    MmsResult OpenAccessory(const MmsAlembicExportV1& request, uint32_t count) {
+        constexpr uint64_t base = 64 * 1024;
+        if (!count || request.maxWorkspaceBytes < base) return MMS_E_MEMORY;
+        accessoryWorkspace_ = request.maxWorkspaceBytes - base;
+        sampleCount_ = request.sampleCount;
+        return OpenOutput({}, request, nullptr, true, true);
+    }
+
+    MmsResult AppendAccessory(uint32_t slot, uint32_t sample, const plugins::AccessoryMeshFrameData& frame) override {
+        const auto needed = uint64_t(frame.vertices.size()) * 4 + uint64_t(frame.indices.size()) * 112;
+        const auto partBytes = uint64_t(sampleCount_) * 384 + 512;
+        if (needed > accessoryWorkspace_ || frame.materials.size() >= 65536 ||
+            frame.vertices.size() > INT32_MAX) return MMS_E_MEMORY;
+        const uint32_t materials = (std::max)(1u, static_cast<uint32_t>(frame.materials.size()));
+        for (uint32_t material = 0; material < materials; ++material) {
+            const auto key = std::make_pair(slot, material);
+            auto part = accessoryParts_.find(key);
+            if (part == accessoryParts_.end()) {
+                if (partBytes > accessoryWorkspace_ - needed) return MMS_E_MEMORY;
+                accessoryWorkspace_ -= partBytes;
+                const auto name = "accessory_" + std::to_string(slot) + "_material_" + std::to_string(material) + "_shader_0_pass_0";
+                part = accessoryParts_.try_emplace(key, archive_.getTop(), name, sampling_).first;
+                for (uint32_t f = 0; f < sample; ++f) WriteSample(part->second, nullptr);
+            }
+            if (material >= frame.materials.size() || !frame.materials[material].indexCount) {
+                WriteSample(part->second, nullptr);
+                continue;
+            }
+            const auto& segment = frame.materials[material];
+            Mesh mesh;
+            std::vector<int32_t> remap(frame.vertices.size(), -1);
+            for (uint32_t i = 0; i < segment.indexCount; i += 3) for (const int corner : {0, 2, 1}) {
+                const auto source = frame.indices[segment.firstIndex + i + corner];
+                auto& index = remap[source];
+                if (index < 0) {
+                    index = static_cast<int32_t>(mesh.positions.size());
+                    const auto& v = frame.vertices[source];
+                    mesh.positions.push_back({v.position[0], v.position[1], -v.position[2]});
+                    mesh.normals.push_back({v.normal[0], v.normal[1], -v.normal[2]});
+                    mesh.uvs.push_back({v.uv[0], 1 - v.uv[1]});
+                }
+                mesh.indices.push_back(index);
+            }
+            WriteSample(part->second, &mesh);
+        }
+        const auto range = accessoryParts_.lower_bound({slot, materials});
+        for (auto i = range; i != accessoryParts_.end() && i->first.first == slot; ++i)
+            WriteSample(i->second, nullptr);
+        if (stream_.tellp() > std::streamoff(MMS_MESH_PROJECT_CACHE_MAX_BYTES)) return MMS_E_MEMORY;
+        return stream_ ? MMS_OK : MMS_E_FAILED;
+    }
+
+private:
+    MmsResult OpenOutput(const std::filesystem::path& path, const MmsAlembicExportV1& request,
+        const recording_output_path::Selection* approved, bool projectCache, bool local) {
+        projectCache_ = projectCache;
+        if (projectCache) {
+            const auto folder = local_data::CacheFile(L"mesh_bake_work");
+            std::error_code error;
+            std::filesystem::create_directories(folder, error);
+            if (error) return MMS_E_FAILED;
+            staging_.Create(folder / L"project-candidate.abc");
+        } else {
+            if (recording_output_path::ReadSelection(path.c_str(), destination_) != ERROR_SUCCESS) return MMS_E_FAILED;
+            if (approved && !recording_output_path::SameSelection(*approved, destination_)) return MMS_E_CONFLICT;
+            if (destination_.existing && !(request.flags & MMS_MESH_EXPORT_REPLACE)) return MMS_E_CONFLICT;
+            staging_.Create(destination_.path);
+        }
+        stream_.open(staging_.path, std::ios::binary | std::ios::trunc);
+        if (!stream_) return MMS_E_FAILED;
+        Alembic::AbcCoreAbstract::MetaData metadata;
+        metadata.set("application", "MikuMikuStudio");
+        archive_ = Abc::OArchive(Alembic::AbcCoreOgawa::WriteArchive()(&stream_, metadata));
+        sampling_ = archive_.addTimeSampling(Abc::TimeSampling(1.0 / request.samplesPerSecond,
+            request.firstFrame / 30.0));
+        auto root = archive_.getTop();
+        Abc::OStringProperty(root.getProperties(), "coordinateSystem").set("right-handed Y-up; Z reflected from MMD; MMD units");
+        Abc::OInt32Property(root.getProperties(), "sourceFrameRate").set(30);
+        Abc::OInt32Property(root.getProperties(), "sampleFrameRate").set(request.samplesPerSecond);
+        if (projectCache) {
+            Abc::OInt32Property(root.getProperties(), "mdsBakeFirstFrame").set(request.firstFrame);
+            const auto lastFrame = request.firstFrame + (request.sampleCount - 1) / (request.samplesPerSecond / 30);
+            Abc::OInt32Property(root.getProperties(), "mdsBakeLastFrame").set(static_cast<int32_t>(lastFrame));
+        }
+        if (local) Abc::OBoolProperty(root.getProperties(), "mdsImportedLocal").set(true);
+        return stream_ ? MMS_OK : MMS_E_FAILED;
+    }
+
+public:
+    MmsResult Append(const plugins::EvaluationSceneFrameData& frame) override {
+        for (auto& part : parts_) {
+            auto& mesh = part.mesh;
+            if (part.model >= frame.meshVertexCounts.size() || part.model >= frame.visibility.size() ||
+                mesh.positions.size() != frame.meshVertexCounts[part.model]) return MMS_E_STALE;
+            for (uint32_t i = 0; i < mesh.positions.size(); ++i) {
+                MmsEvaluationMeshVertexV1 vertex{};
+                if (auto status = frame.meshVertex(part.model, i, vertex)) return status;
+                for (const auto value : vertex.position) if (!std::isfinite(value)) return MMS_E_FAILED;
+                for (const auto value : vertex.normal) if (!std::isfinite(value)) return MMS_E_FAILED;
+                for (const auto value : vertex.uv) if (!std::isfinite(value)) return MMS_E_FAILED;
+                mesh.positions[i] = {vertex.position[0], vertex.position[1], -vertex.position[2]};
+                mesh.normals[i] = {vertex.normal[0], vertex.normal[1], -vertex.normal[2]};
+                mesh.uvs[i] = {vertex.uv[0], 1.f - vertex.uv[1]};
+            }
+            WriteSample(part.shape, &mesh, projectCache_ ? &part.sourceMap : nullptr);
+            part.visibility.set(frame.visibility[part.model] ? Geom::kVisibilityVisible : Geom::kVisibilityHidden);
+        }
+        if (projectCache_ && stream_.tellp() > std::streamoff(MMS_MESH_PROJECT_CACHE_MAX_BYTES)) return MMS_E_MEMORY;
+        return stream_ ? MMS_OK : MMS_E_FAILED;
+    }
+
+    MmsResult Publish(uint32_t& meshes) override {
+        const auto count = static_cast<uint32_t>(parts_.size() + accessoryParts_.size());
+        parts_.clear();
+        accessoryParts_.clear();
+        archive_.reset();
+        stream_.flush();
+        stream_.close();
+        if (!stream_) return MMS_E_FAILED;
+        if (projectCache_) {
+            cacheArchive_.value = CreateFileW(staging_.path.c_str(), GENERIC_READ, FILE_SHARE_READ,
+                nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+            FileIdentity identity{};
+            if (cacheArchive_.value == INVALID_HANDLE_VALUE ||
+                recording_output_path::ReadIdentity(cacheArchive_.value, identity) != ERROR_SUCCESS ||
+                !SameFile(identity, staging_.identity)) return MMS_E_CONFLICT;
+            if (identity.size > MMS_MESH_PROJECT_CACHE_MAX_BYTES) return MMS_E_MEMORY;
+            meshes = count;
+            return MMS_OK;
+        }
+        {
+            const OutputHandle current{CreateFileW(staging_.path.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ,
+                nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr)};
+            FileIdentity identity{};
+            if (current.value == INVALID_HANDLE_VALUE ||
+                recording_output_path::ReadIdentity(current.value, identity) != ERROR_SUCCESS ||
+                !SameFile(identity, staging_.identity)) return MMS_E_CONFLICT;
+        }
+        std::wstring retained;
+        const auto published = staged_output::Publish(staging_.path.native(), destination_.path, destination_.existing,
+            destination_.existing ? staging_.path.native() + L".bak" : std::wstring{}, retained);
+        if (!retained.empty()) runtime_log::WritePath("ABC previous output retained at", retained.c_str());
+        if (FAILED(published)) {
+            if (published == HRESULT_FROM_WIN32(ERROR_FILE_EXISTS) || published == HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS) ||
+                (destination_.existing && published == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND))) return MMS_E_CONFLICT;
+            return published == E_OUTOFMEMORY ? MMS_E_MEMORY : MMS_E_FAILED;
+        }
+        staging_.owned = false;
+        meshes = count;
+        return MMS_OK;
+    }
+    const std::filesystem::path* ProjectCacheArchive() const noexcept override {
+        return cacheArchive_.value == INVALID_HANDLE_VALUE ? nullptr : &staging_.path;
+    }
+};
 }
 bool IsExporting() { return exporting; }
 bool CanExport(const MMDApp* app) {
@@ -192,6 +443,10 @@ Result Export(MMDApp& app,const std::filesystem::path& path,const Options& optio
         ~Busy(){exporting=false;app.state.messageSeen=1;if(app.MainWindow())InvalidateRect(app.MainWindow(),nullptr,FALSE);}
     } busy(app);
     try {
+        mesh_bake::FrameCapture capture(app,options.bakeIntoProject,options.selectedOnly,layerBake);
+        if(!capture.AllowsPartialObjects()&&options.bakeIntoProject)for(const auto& choice:options.selection)
+            if(!choice.materials.empty()||!choice.vertices.empty()||choice.selectedBoneVertices)
+                throw std::runtime_error("Select complete objects when baking effect geometry; partial caching would change the unbaked geometry");
         std::filesystem::path target;
         recording_output_path::Selection destination;
         if(options.writeAbc){
@@ -227,14 +482,13 @@ Result Export(MMDApp& app,const std::filesystem::path& path,const Options& optio
             Abc::OInt32Property(root.getProperties(),"sampleFrameRate").set(options.framesPerSecond);
             std::map<std::string,Geom::OPolyMesh> objects;
             std::map<std::string,Abc::OUInt32ArrayProperty> sourceMaps;
+            std::set<std::string> legacyOwners;
             if(options.bakeIntoProject){
                 Abc::OInt32Property(root.getProperties(),"mdsBakeFirstFrame").set(options.firstFrame);
                 Abc::OInt32Property(root.getProperties(),"mdsBakeLastFrame").set(options.lastFrame);
             }
-            std::unique_ptr<deformed_mesh_capture::Session> capture;
-            if(!options.bakeIntoProject)capture=std::make_unique<deformed_mesh_capture::Session>(app,options.selectedOnly);
-            struct NativeCapture {bool enabled;explicit NativeCapture(bool value):enabled(value){if(enabled)native_mesh::SetBakeCapture(true);}~NativeCapture(){if(enabled)native_mesh::SetBakeCapture(false);}} nativeCapture(options.bakeIntoProject);
             std::string samplingError;
+            capture.BeginSampling();
             // The sampling session truncates the layer chain to [maximum..x]
             // and isolates the solver history for the whole run; it also makes
             // the bake capture read the cutoff layer's OUTPUT, never a second
@@ -253,7 +507,8 @@ Result Export(MMDApp& app,const std::filesystem::path& path,const Options& optio
                     if(progress&&!progress(frame,options.lastFrame)){result.cancelled=true;return false;}
                     FrameSceneOutputScope frameOutput(&app);
                     if(!frameOutput.Ready())throw std::runtime_error("A valid device viewport is unavailable for geometry sampling");
-                    if(capture)capture->BeginFrame();RenderFrameScene(&app);
+                    capture.BeginFrame();
+                    RenderFrameScene(&app);
                     if(layerBake&&output){
                         // Per-frame expressibility: everything the mesh cache
                         // cannot record must be unchanged, and a positive
@@ -283,13 +538,11 @@ Result Export(MMDApp& app,const std::filesystem::path& path,const Options& optio
                                 throw std::runtime_error("Layer bake refused before commit: a bake to a positive layer requires the structure, bindings, poses and morphs to match the source, and this layer changed them");
                         }
                     }
-                    std::vector<Mesh> nativeMeshes;std::string captureError;
-                    if(options.bakeIntoProject&&!native_mesh::ReadBakeCapture(nativeMeshes,captureError))throw std::runtime_error(captureError);
-                    const auto& meshes=capture?capture->EndFrame():nativeMeshes;
-                    if(capture&&!capture->Error().empty())throw std::runtime_error(capture->Error());
+                    auto sample=capture.ReadFrame();
                     if(!output)return true;
+                    legacyOwners.merge(sample.legacyGeometry);
                     std::set<std::string> written;
-                    for(auto mesh:meshes) {
+                    for(auto& mesh:sample.meshes) {
                         const bool model=mesh.name.rfind("model_",0)==0;
                         const auto slot=std::stoi(mesh.name.substr(model?6:10));
                         const void* object=model?static_cast<const void*>(app.ModelSlot(slot)):static_cast<const void*>(app.AccessorySlot(slot));
@@ -299,6 +552,11 @@ Result Export(MMDApp& app,const std::filesystem::path& path,const Options& optio
                         if(options.explicitSelection){
                             for(const auto& candidate:options.selection)if(candidate.accessory!=model&&candidate.slot==slot){choice=&candidate;break;}
                             if(!choice)continue;
+                        }
+                        if(options.bakeIntoProject&&mesh_bake_cache::ActiveAt(object,seconds)) {
+                            mesh_bake_cache::EntryInfo info;
+                            if(mesh_bake_cache::InfoAt(object,seconds,info)&&info.includesLegacyGeometry)
+                                legacyOwners.insert(mesh_bake::ObjectName(mesh.name));
                         }
                         if(choice){
                             const auto material=uint32_t(std::stoul(mesh.name.substr(mesh.name.find("_material_")+10)));
@@ -351,7 +609,10 @@ Result Export(MMDApp& app,const std::filesystem::path& path,const Options& optio
                     if(options.preview&&preview.Due(frame==options.lastFrame))preview.Present();
                     return true;
                 },samplingError);
+            capture.EndSampling();
             if(!complete&&!result.cancelled)throw std::runtime_error(samplingError.empty()?"Geometry sampling did not complete":samplingError);
+            if(options.bakeIntoProject)for(auto& [name,mesh]:objects)
+                if(legacyOwners.count(mesh_bake::ObjectName(name)))Abc::OBoolProperty(mesh.getSchema().getUserProperties(),"mdsLegacyGeometry").set(true);
             result.meshes=unsigned(objects.size());
             if(!result.cancelled&&!result.meshes)throw std::runtime_error("No visible mesh draws were captured; the current rendering path cannot be exported");
         }
@@ -415,7 +676,7 @@ Result Export(MMDApp& app,const std::filesystem::path& path,const Options& optio
             std::vector<std::uint64_t> objectIds;for(const void* object:objects)objectIds.push_back(std::uint64_t(reinterpret_cast<std::uintptr_t>(object)));
             if(!mesh_bake_cache::Install(app,archivePath,message,
                 [&](std::string& error){
-                    if(!layerBake)return native_mesh::KeyBakedEffects(&app,objects,options.firstFrame,options.lastFrame,error);
+                    if(!layerBake)return capture.Commit(objects,options.firstFrame,options.lastFrame,error);
                     // One transaction, in this order: open, stage the removal
                     // of the baked objects' FX on [x..maximum], commit.  The
                     // commit is the single irreversible step and everything
@@ -439,5 +700,31 @@ Result Export(MMDApp& app,const std::filesystem::path& path,const Options& optio
     // The next normal repaint rebuilds the original GPU buffers and MMV pose.
     app.state.messageSeen=1;if(app.MainWindow())InvalidateRect(app.MainWindow(),nullptr,FALSE);
     return result;
+}
+}
+
+namespace mikumikustudio::plugins {
+MmsResult CreateAlembicWriter(const EvaluationSceneSourceData& source, const std::filesystem::path& destination,
+    const std::vector<uint32_t>& models, const MmsAlembicExportV1& request,
+    const recording_output_path::Selection* approved, std::unique_ptr<MeshExportWriter>& out) {
+    auto writer = std::make_unique<alembic_export::FrozenAlembicWriter>();
+    if (auto status = writer->Open(source, destination, models, request, approved)) return status;
+    out = std::move(writer);
+    return MMS_OK;
+}
+MmsResult CreateProjectMeshCacheWriter(const EvaluationSceneSourceData& source, const std::filesystem::path&,
+    const std::vector<uint32_t>& models, const MmsAlembicExportV1& request,
+    const recording_output_path::Selection*, std::unique_ptr<MeshExportWriter>& out) {
+    auto writer = std::make_unique<alembic_export::FrozenAlembicWriter>();
+    if (auto status = writer->Open(source, {}, models, request, nullptr, true)) return status;
+    out = std::move(writer);
+    return MMS_OK;
+}
+MmsResult CreateAccessoryProjectCacheWriter(const MmsAlembicExportV1& request, uint32_t count,
+    std::unique_ptr<MeshExportWriter>& out) {
+    auto writer = std::make_unique<alembic_export::FrozenAlembicWriter>();
+    if (auto status = writer->OpenAccessory(request, count)) return status;
+    out = std::move(writer);
+    return MMS_OK;
 }
 }

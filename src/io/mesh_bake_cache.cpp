@@ -4,8 +4,14 @@
 #define NOMINMAX
 
 #include "mikumikustudio/mesh_bake_cache.hpp"
+#include "mesh_bake_replay.hpp"
 #include "mikumikustudio/local_data_path.hpp"
+#include "mikumikustudio/win32_file_path.hpp"
 #include "../plugins/scene_resource_budget.hpp"
+#if !MMD_ORIGINAL_PROFILE
+#include "mesh_cache_history.hpp"
+#include "../plugins/shared_history.hpp"
+#endif
 
 #include "mikumikustudio/mmd_app.hpp"
 
@@ -18,12 +24,15 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <fcntl.h>
 #include <fstream>
+#include <io.h>
 #include <limits>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <random>
+#include <set>
 #include <system_error>
 #include <utility>
 
@@ -49,6 +58,7 @@ constexpr std::uint32_t kRecordVersionV2 = 2;
 // Version 3 = version 2 plus the cutoff layer of every entry (uint32).
 constexpr std::uint32_t kRecordVersionV3 = 3;
 constexpr char kLiveTimingKey[] = "mms.fbx.timing.v1";
+constexpr char kAccessoryOverlayKey[] = "mds.mesh_cache.accessory_overlay.v1";
 constexpr std::size_t kMaxRecordEntries = 512;
 constexpr std::size_t kMaxRelativePathBytes = 512;
 constexpr std::size_t kMaxSidecarStemBytes = 64;
@@ -100,7 +110,7 @@ bool ParseDigits(const std::string& text, std::size_t begin, std::size_t end,
 // Accepts exactly "model_<slot>_material_<m>_shader_<h>_pass_<p>" or the
 // accessory variant.  A name from a foreign archive is rejected rather than
 // guessed at, so nothing is bound to the wrong object.
-bool ParseMeshName(const std::string& name, ObjectKey& key) {
+bool ParseMeshName(const std::string& name, ObjectKey& key, std::uint64_t& material) {
     static constexpr char kModelPrefix[] = "model_";
     static constexpr char kAccessoryPrefix[] = "accessory_";
     static constexpr char kMaterial[] = "_material_";
@@ -125,7 +135,7 @@ bool ParseMeshName(const std::string& name, ObjectKey& key) {
     const auto passAt = name.find(kPass, shaderAt + (sizeof kShader - 1));
     if (passAt == std::string::npos) return false;
 
-    std::uint64_t slot = 0, material = 0, shader = 0, pass = 0;
+    std::uint64_t slot = 0, shader = 0, pass = 0;
     if (!ParseDigits(name, cursor, materialAt, slot)) return false;
     if (!ParseDigits(name, materialAt + (sizeof kMaterial - 1), shaderAt, material))
         return false;
@@ -155,9 +165,27 @@ const void* LiveObject(MMDApp& app, unsigned kind, int slot) {
 // Open archives
 // ---------------------------------------------------------------------------
 
-// One open Alembic archive plus the stream that keeps it readable.  `stream` is
-// declared before `archive` so the archive is destroyed first, and the stream is
-// closed only afterwards.
+using File = std::unique_ptr<std::FILE, decltype(&std::fclose)>;
+
+// Each stream has its own cursor and reads the same pinned file even when a
+// containing directory has moved. The filebuf borrows the FILE for its lifetime.
+struct ArchiveStream {
+    explicit ArchiveStream(File input) : file(std::move(input)), buffer(file.get()), stream(&buffer) {}
+    File file;
+    std::filebuf buffer;
+    std::istream stream;
+};
+
+struct ArchiveReader {
+    explicit ArchiveReader(File input) : input(std::move(input)), archive(
+        Alembic::AbcCoreOgawa::ReadArchive(std::vector<std::istream*>{&this->input.stream}),
+        "mesh_bake_cache") {}
+    ArchiveStream input;
+    Abc::IArchive archive;
+};
+
+// The retained backing is a read-only file handle and the metadata below.
+// Only active playback owns the reopenable SDK reader and its private buffers.
 struct Archive {
     std::filesystem::path file;
     // Directory this process created for its own copies.  A copy is only ever
@@ -166,16 +194,14 @@ struct Archive {
     bool temporary = false;
     bool rangeLimited = false;
     bool importedLocal = false;
+    std::map<ObjectKey, std::shared_ptr<std::vector<std::wstring>>> materialNames;
     double firstSeconds = 0, endSeconds = 0;
-    std::shared_ptr<std::ifstream> stream;
-    std::shared_ptr<Abc::IArchive> archive;
+    HANDLE fileHandle = INVALID_HANDLE_VALUE;
+    std::unique_ptr<ArchiveReader> reader;
 
     ~Archive() {
-        // Release the reader before the stream goes away, then drop this one
-        // private copy.  A persistent sidecar is never removed here, and the
-        // removal is never recursive.
-        archive.reset();
-        stream.reset();
+        reader.reset();
+        if (fileHandle != INVALID_HANDLE_VALUE) CloseHandle(fileHandle);
         if (!temporary || file.empty()) return;
         if (ownerDirectory.empty() || file.parent_path() != ownerDirectory) return;
         std::error_code ignored;
@@ -183,10 +209,46 @@ struct Archive {
     }
 };
 
+File OpenArchiveFile(const Archive& source) noexcept {
+    const HANDLE file = ReOpenFile(source.fileHandle, GENERIC_READ, FILE_SHARE_READ, FILE_FLAG_RANDOM_ACCESS);
+    if (file == INVALID_HANDLE_VALUE) return {nullptr, &std::fclose};
+    const int fd = _open_osfhandle(reinterpret_cast<intptr_t>(file), _O_RDONLY | _O_BINARY);
+    if (fd < 0) {
+        CloseHandle(file);
+        return {nullptr, &std::fclose};
+    }
+    auto* stream = _fdopen(fd, "rb");
+    if (!stream) _close(fd);
+    return {stream, &std::fclose};
+}
+
+bool EnsureReader(Archive& source, std::string& error) {
+    if (source.reader) return true;
+    try {
+        auto file = OpenArchiveFile(source);
+        if (!file) {
+            error = "Cannot open the mesh cache archive " + Quoted(source.file);
+            return false;
+        }
+        auto reader = std::make_unique<ArchiveReader>(std::move(file));
+        if (!reader->archive.valid()) {
+            error = "The mesh cache file is not a readable Alembic archive: " + Quoted(source.file);
+            return false;
+        }
+        source.reader = std::move(reader);
+        return true;
+    } catch (const std::exception& e) {
+        error = "Cannot read " + Quoted(source.file) + " as an Alembic archive: " + e.what();
+        return false;
+    }
+}
+
 struct Child {
     std::size_t index = 0;  // index of the top-level archive child
     std::string name;
     std::vector<double> times;
+    bool includesLegacyGeometry = false;
+    bool vertexPatch = false;
 };
 
 struct ObjectEntry {
@@ -195,6 +257,8 @@ struct ObjectEntry {
     int liveLastFrame = 0;
     std::shared_ptr<Archive> source;
     std::vector<Child> children;
+    bool overlay = false;
+    std::shared_ptr<const ObjectEntry> fallback;
     // Sampling reads the archive at seconds / timeScale, so this is the ratio
     // between the timeline the caller samples and the baked frames.  A retime
     // replaces the entry with a copy that carries the multiplied scale; the
@@ -214,9 +278,14 @@ struct ObjectEntry {
 using EntryHandle = std::shared_ptr<const ObjectEntry>;
 using StoreMap = std::map<const void*, EntryHandle>;
 
+EntryHandle BaseBinding(const EntryHandle& entry) noexcept {
+    return entry && entry->overlay ? entry->fallback : entry;
+}
+
 struct Store {
     std::mutex mutex;
     StoreMap objects;
+    StoreMap parkedObjects;
     // Bumped by every change of `objects`, so a retime plan can tell whether the
     // cache it was built from is still the live one.
     unsigned long long revision = 0;
@@ -225,10 +294,34 @@ struct Store {
     std::filesystem::path sessionDirectory;
     unsigned long long tempCounter = 0;
 
-    ~Store() {
-        // Release the copies, then drop the directory only if it is empty.  The
-        // shared root above it is never touched.
+    void RetireUnusedReader(const std::shared_ptr<Archive>& source) const noexcept {
+        if (!source || !source->reader) return;
+        const auto live = [&](const auto& item) {
+            return item.second && (item.second->source == source ||
+                (item.second->fallback && item.second->fallback->source == source));
+        };
+        if (std::none_of(objects.begin(), objects.end(), live)) source->reader.reset();
+    }
+    void ReplaceLiveEntries(StoreMap& candidate) noexcept {
+        objects.swap(candidate);
+        for (const auto& item : candidate)
+            if (item.second) {
+                RetireUnusedReader(item.second->source);
+                if (item.second->fallback) RetireUnusedReader(item.second->fallback->source);
+            }
+    }
+    void ClearEntries() noexcept {
+        for (const auto& item : objects)
+            if (item.second) {
+                if (item.second->source) item.second->source->reader.reset();
+                if (item.second->fallback && item.second->fallback->source) item.second->fallback->source->reader.reset();
+            }
         objects.clear();
+        parkedObjects.clear();
+    }
+
+    ~Store() {
+        ClearEntries();
         if (sessionDirectory.empty()) return;
         std::error_code ignored;
         std::filesystem::remove(sessionDirectory, ignored);
@@ -247,26 +340,16 @@ bool OpenArchive(const std::filesystem::path& file, bool temporary,
     archive->file = file;
     archive->ownerDirectory = ownerDirectory;
     archive->temporary = temporary;
-    archive->stream = std::make_shared<std::ifstream>(file, std::ios::binary);
-    if (!archive->stream->is_open()) {
+    const auto nativePath = win32_file_path::Extended(file);
+    archive->fileHandle = CreateFileW(nativePath.c_str(), GENERIC_READ, FILE_SHARE_READ,
+                                     nullptr, OPEN_EXISTING, FILE_FLAG_RANDOM_ACCESS, nullptr);
+    if (archive->fileHandle == INVALID_HANDLE_VALUE) {
         error = "Cannot open the mesh cache archive " + Quoted(file);
         return false;
     }
+    if (!EnsureReader(*archive, error)) return false;
     try {
-        std::vector<std::istream*> streams{archive->stream.get()};
-        archive->archive = std::make_shared<Abc::IArchive>(
-            Alembic::AbcCoreOgawa::ReadArchive(streams), "mesh_bake_cache");
-        if (!archive->archive->valid()) {
-            error = "The mesh cache file is not a readable Alembic archive: " +
-                    Quoted(file);
-            return false;
-        }
-    } catch (const std::exception& e) {
-        error = "Cannot read " + Quoted(file) + " as an Alembic archive: " + e.what();
-        return false;
-    }
-    try {
-        const auto properties=archive->archive->getTop().getProperties();
+        const auto properties=archive->reader->archive.getTop().getProperties();
         if (properties.getPropertyHeader("mdsImportedLocal"))
             archive->importedLocal = Abc::IBoolProperty(properties, "mdsImportedLocal").getValue();
         if(properties.getPropertyHeader("mdsBakeFirstFrame")||properties.getPropertyHeader("mdsBakeLastFrame")){
@@ -283,15 +366,16 @@ bool OpenArchive(const std::filesystem::path& file, bool temporary,
 // Collects every mesh of the archive that follows the naming contract, grouped
 // by the object it belongs to.  Children that do not match the contract are
 // reported through `ignored` and skipped.
-bool EnumerateChildren(const Archive& archive,
+bool EnumerateChildren(Archive& archive,
                        std::map<ObjectKey, std::vector<Child>>& groups,
                        std::size_t& ignored, std::string& error) {
     try {
-        const auto root = archive.archive->getTop();
+        const auto root = archive.reader->archive.getTop();
         for (std::size_t index = 0; index < root.getNumChildren(); ++index) {
             const std::string name = root.getChildHeader(index).getName();
             ObjectKey key;
-            if (!ParseMeshName(name, key)) {
+            std::uint64_t material = 0;
+            if (!ParseMeshName(name, key, material)) {
                 ++ignored;
                 continue;
             }
@@ -305,6 +389,26 @@ bool EnumerateChildren(const Archive& archive,
             Child child;
             child.index = index;
             child.name = name;
+            const auto properties = schema.getUserProperties();
+            if (archive.importedLocal && key.kind == kKindAccessory) {
+                if (material >= 65536) {
+                    error = "Imported accessory material index is out of range";
+                    return false;
+                }
+                auto& names = archive.materialNames[key];
+                if (!names) names = std::make_shared<std::vector<std::wstring>>();
+                const auto index = static_cast<size_t>(material);
+                if (names->size() <= index) names->resize(index + 1);
+                const auto* header = properties.valid() ? properties.getPropertyHeader("mdsMaterialName") : nullptr;
+                if (header && Abc::IStringProperty::matches(*header)) {
+                    const auto label = Abc::IStringProperty(properties, "mdsMaterialName").getValue();
+                    (*names)[index] = std::filesystem::u8path(label).native();
+                }
+            }
+            if (properties.valid() && properties.getPropertyHeader("mdsLegacyGeometry"))
+                child.includesLegacyGeometry = Abc::IBoolProperty(properties,"mdsLegacyGeometry").getValue();
+            if (properties.valid() && properties.getPropertyHeader("mdsVertexPatch"))
+                child.vertexPatch = Abc::IBoolProperty(properties, "mdsVertexPatch").getValue();
             child.times.reserve(std::size_t(sampleCount));
             const auto sampling = schema.getTimeSampling();
             for (std::size_t sample = 0; sample < sampleCount; ++sample)
@@ -331,6 +435,51 @@ int ScaledBoundaryFrame(double seconds, double timeScale) {
     return static_cast<int>(std::floor(seconds * kBakeFrameRate * timeScale + 0.5));
 }
 
+bool EntryActiveAt(const ObjectEntry& entry, double seconds) {
+    if (!std::isfinite(seconds)) return false;
+    if (entry.liveSampler || !entry.source->rangeLimited) return true;
+    return seconds >= ScaledBoundaryFrame(entry.source->firstSeconds, entry.timeScale) / kBakeFrameRate &&
+           seconds < ScaledBoundaryFrame(entry.source->endSeconds, entry.timeScale) / kBakeFrameRate;
+}
+
+const ObjectEntry* PlaybackAt(const ObjectEntry& entry, double seconds) noexcept {
+    if (EntryActiveAt(entry, seconds)) return &entry;
+    if (entry.fallback && EntryActiveAt(*entry.fallback, seconds)) return entry.fallback.get();
+    return nullptr;
+}
+
+bool IsNativeVertexPatch(const ObjectEntry& entry) {
+    return entry.key.kind == kKindModel && !entry.liveSampler && entry.source &&
+        entry.source->rangeLimited && !entry.source->importedLocal &&
+        entry.cutoffLayer == kNoCutoffLayer && !entry.children.empty() &&
+        std::all_of(entry.children.begin(), entry.children.end(), [](const Child& child) {
+            return child.vertexPatch && !child.includesLegacyGeometry;
+        });
+}
+
+bool SupportsNativeReplay(const ObjectEntry& entry) {
+    if (entry.key.kind == kKindModel) return IsNativeVertexPatch(entry);
+    if (entry.key.kind != kKindAccessory || entry.cutoffLayer != kNoCutoffLayer) return false;
+    if (entry.liveSampler) return true;
+    return entry.source && !entry.children.empty() &&
+        std::none_of(entry.children.begin(), entry.children.end(), [](const Child& child) {
+            return child.includesLegacyGeometry;
+        });
+}
+
+bool SupportsNativeBinding(const ObjectEntry& entry) {
+    return SupportsNativeReplay(entry) && (!entry.fallback || SupportsNativeReplay(*entry.fallback));
+}
+
+double ArchiveSampleTime(const ObjectEntry& entry, double seconds) {
+    const double sourceSeconds = seconds / entry.timeScale;
+    if (entry.source->importedLocal) return sourceSeconds + 1e-9;
+    if (!entry.source->rangeLimited || !std::isfinite(sourceSeconds)) return sourceSeconds;
+    // Alembic adds the sample offset to its start time. The timeline can
+    // reach the same tick by dividing once, a few ULPs before that sum.
+    return sourceSeconds + 4 * std::numeric_limits<double>::epsilon() * std::abs(sourceSeconds);
+}
+
 std::size_t SampleIndex(const std::vector<double>& times, double seconds) {
     if (times.empty()) return 0;
     if (!(seconds > times.front())) return 0;  // also clamps NaN
@@ -339,13 +488,23 @@ std::size_t SampleIndex(const std::vector<double>& times, double seconds) {
     return std::size_t(above - times.begin()) - 1;
 }
 
-bool ReadMesh(const Archive& archive, const Child& child, std::size_t index,
-              Mesh& out, std::string& error) {
+bool ReadMesh(const ArchiveReader& reader, const Child& child, std::size_t index,
+              Mesh& out, std::string& error, std::uint64_t* budget = nullptr) {
     try {
-        const auto root = archive.archive->getTop();
+        const auto root = reader.archive.getTop();
         Geom::IPolyMesh mesh(root, child.name);
         auto& schema = mesh.getSchema();
         const auto selector = Abc::ISampleSelector(Abc::index_t(index));
+        if (budget) {
+            const auto charge = [&](const auto& property, std::uint64_t stride) {
+                Alembic::Util::Dimensions size;
+                property.getDimensions(size, selector);
+                if (size.numPoints() > *budget / stride) throw std::bad_alloc();
+                *budget -= size.numPoints() * stride;
+            };
+            charge(schema.getPositionsProperty(), 128);
+            charge(schema.getFaceIndicesProperty(), 32);
+        }
         const auto sample = schema.getValue(selector);
 
         std::size_t vertexCount = 0;
@@ -354,9 +513,8 @@ bool ReadMesh(const Archive& archive, const Child& child, std::size_t index,
 
         out = Mesh{};
         out.name = child.name;
+        out.vertexPatch = child.vertexPatch;
         const auto properties=schema.getUserProperties();
-        if(properties.valid()&&properties.getPropertyHeader("mdsVertexPatch"))
-            out.vertexPatch=Abc::IBoolProperty(properties,"mdsVertexPatch").getValue();
         // The source-vertex map is read whenever the archive carries it: a
         // layer bake stores it for the complete object too, because the replay
         // maps every unrecordable field through it.  The map is taken verbatim
@@ -430,6 +588,10 @@ bool ReadMesh(const Archive& archive, const Child& child, std::size_t index,
                 return false;
             }
         }
+    } catch (const std::bad_alloc&) {
+        if (budget) throw;
+        error = "Cannot allocate a mesh cache sample";
+        return false;
     } catch (const std::exception& e) {
         error = "Cannot read '" + child.name + "' from the mesh cache: " + e.what();
         return false;
@@ -535,6 +697,20 @@ bool CopyToPrivateFile(const std::filesystem::path& abc,
         return false;
     }
     return true;
+}
+
+bool OpenPrivateArchive(const std::filesystem::path& path, std::shared_ptr<Archive>& out,
+                        std::string& error) {
+    std::filesystem::path copy, ownerDirectory;
+    if (!CopyToPrivateFile(path, copy, ownerDirectory, error)) return false;
+    try {
+        if (OpenArchive(copy, true, ownerDirectory, out, error)) return true;
+    } catch (...) {
+        std::error_code ignored;
+        std::filesystem::remove(copy, ignored);
+        throw;
+    }
+    return false;
 }
 
 // ---------------------------------------------------------------------------
@@ -762,13 +938,15 @@ bool ParseRecord(const std::vector<std::uint8_t>& value,
 
 // Content hash used to name a published sidecar.  Two independent 64-bit
 // accumulators make an accidental clash between different bakes negligible.
-bool HashFile(const std::filesystem::path& file, std::uint64_t& first,
+bool HashFile(const Archive& source, std::uint64_t& first,
               std::uint64_t& second, std::uint64_t& size, std::string& error) {
-    std::ifstream stream(file, std::ios::binary);
-    if (!stream.is_open()) {
-        error = "Cannot read the mesh cache archive " + Quoted(file);
+    auto file = OpenArchiveFile(source);
+    if (!file) {
+        error = "Cannot read the mesh cache archive " + Quoted(source.file);
         return false;
     }
+    ArchiveStream input(std::move(file));
+    auto& stream = input.stream;
     std::uint64_t fnv = 14695981039346656037ull;
     std::uint64_t mix = 0x9E3779B97F4A7C15ull;
     std::vector<char> buffer(kHashChunkBytes);
@@ -788,7 +966,7 @@ bool HashFile(const std::filesystem::path& file, std::uint64_t& first,
         size += std::uint64_t(got);
     }
     if (!stream.eof()) {
-        error = "Cannot read the mesh cache archive " + Quoted(file);
+        error = "Cannot read the mesh cache archive " + Quoted(source.file);
         return false;
     }
     first = fnv;
@@ -812,7 +990,7 @@ bool PublishSidecar(const std::filesystem::path& directory,
                     const std::filesystem::path& pmmStem, const Archive& archive,
                     std::string& relative, std::string& error) {
     std::uint64_t first = 0, second = 0, size = 0;
-    if (!HashFile(archive.file, first, second, size, error)) return false;
+    if (!HashFile(archive, first, second, size, error)) return false;
     char hash[33]{};
     std::snprintf(hash, sizeof hash, "%016llx%016llx",
                   static_cast<unsigned long long>(first),
@@ -826,11 +1004,17 @@ bool PublishSidecar(const std::filesystem::path& directory,
         const auto staging = directory / std::filesystem::u8path(
             name + ".partial-" + std::to_string(GetCurrentProcessId()) + "-" +
             std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
-        std::filesystem::copy_file(archive.file, staging,
-                                   std::filesystem::copy_options::overwrite_existing, ec);
-        if (ec) {
-            error = "Cannot publish the mesh cache sidecar next to the project: " +
-                    ec.message();
+        auto file = OpenArchiveFile(archive);
+        if (!file) {
+            error = "Cannot read the mesh cache archive " + Quoted(archive.file);
+            return false;
+        }
+        ArchiveStream input(std::move(file));
+        std::ofstream output(staging, std::ios::binary | std::ios::trunc);
+        output << input.stream.rdbuf();
+        output.close();
+        if (!output || std::filesystem::file_size(staging, ec) != size || ec) {
+            error = "Cannot publish the mesh cache sidecar next to the project: " + Quoted(staging);
             std::error_code ignored;
             std::filesystem::remove(staging, ignored);
             return false;
@@ -880,6 +1064,13 @@ struct TimeScalePlan {
 
 namespace {
 
+double ImportedAccessoryEndFrame(const ObjectEntry& entry) noexcept {
+    double end = 0;
+    for (const auto& child : entry.children)
+        if (!child.times.empty()) end = (std::max)(end, child.times.back() * kBakeFrameRate);
+    return end;
+}
+
 // Rejects a retimed entry the timeline cannot hold: the sampling division must
 // stay exact enough to be useful, and a native range may not be pushed past the
 // last frame MMD accepts.
@@ -895,7 +1086,12 @@ bool ValidRetimedEntry(const ObjectEntry& entry, double timeScale,
         return false;
     }
     const auto& source = *entry.source;
-    if (!source.rangeLimited) return true;
+    if (!source.rangeLimited) {
+        if (!source.importedLocal || entry.key.kind != kKindAccessory ||
+            ImportedAccessoryEndFrame(entry) * timeScale <= kMaxTimelineFrames) return true;
+        why = "the resulting Alembic frame range would leave the timeline";
+        return false;
+    }
     const double first = source.firstSeconds * kBakeFrameRate * timeScale;
     const double last = source.endSeconds * kBakeFrameRate * timeScale;
     if (!std::isfinite(first) || !std::isfinite(last) || first < 0 || last < first ||
@@ -905,6 +1101,111 @@ bool ValidRetimedEntry(const ObjectEntry& entry, double timeScale,
     }
     return true;
 }
+
+std::shared_ptr<ObjectEntry> MakeLiveEntry(int slot, int lastFrame, LiveSampler sampler) {
+    if (slot < 0 || slot >= kAccessorySlotCount || lastFrame < 0 ||
+        lastFrame > kMaxTimelineFrames || !sampler)
+        throw std::runtime_error("Invalid live FBX binding");
+    auto entry = std::make_shared<ObjectEntry>();
+    entry->key = {kKindAccessory, slot};
+    entry->liveSampler = std::move(sampler);
+    entry->liveLastFrame = lastFrame;
+    return entry;
+}
+
+#if !MMD_ORIGINAL_PROFILE
+MmsResult MeasureBinding(const ObjectEntry* entry, plugins::resource_budget::Collector& out, bool includeFiles) {
+    if (!entry) return MMS_OK;
+    for (const auto* part : {entry, entry->fallback.get()}) {
+        if (!part) continue;
+        out.Array(part, 1);
+        out.Vector(part->children);
+        for (const auto& child : part->children) { out.String(child.name); out.Vector(child.times); }
+        if (part->liveSampler) part->liveSampler->MeasureResources(out);
+        if (part->source) {
+            const auto& archive = *part->source;
+            uint64_t bytes = sizeof(archive);
+            if (includeFiles) {
+                LARGE_INTEGER length{};
+                if (!GetFileSizeEx(archive.fileHandle, &length) || length.QuadPart < 0) return MMS_E_FAILED;
+                bytes = plugins::resource_budget::Collector::Sum(bytes, uint64_t(length.QuadPart));
+            }
+            out.Add(&archive, 1, bytes);
+            out.String(archive.file.native());
+            out.String(archive.ownerDirectory.native());
+            out.Nodes(archive.materialNames);
+            for (const auto& group : archive.materialNames) {
+                out.Array(group.second.get(), 1);
+                out.Vector(*group.second);
+                for (const auto& name : *group.second) out.String(name);
+            }
+        }
+    }
+    return MMS_OK;
+}
+
+bool ParkImport(Store& store, const void* object, EntryHandle entry, std::string& error) {
+    if (!object || store.objects.find(object) != store.objects.end() ||
+        !store.parkedObjects.try_emplace(object, std::move(entry)).second) {
+        error = "The accessory already has a mesh cache binding";
+        return false;
+    }
+    error.clear();
+    return true;
+}
+
+struct CacheHistory final : plugins::HistoryChange {
+    struct Binding {
+        const void* object;
+        EntryHandle before, after;
+    };
+    std::vector<Binding> bindings;
+    std::function<bool()> currentTargets;
+    uint64_t bytes = 0;
+
+    struct Candidate final : plugins::PreparedHistoryChange {
+        const CacheHistory& change;
+        uint64_t revision = 0;
+        StoreMap entries;
+        explicit Candidate(const CacheHistory& value) : change(value) {}
+        bool IsCurrent() const noexcept override {
+            auto& store = GetStore();
+            std::lock_guard<std::mutex> lock(store.mutex);
+            return store.revision == revision && change.currentTargets();
+        }
+        void Publish() noexcept override {
+            auto& store = GetStore();
+            std::lock_guard<std::mutex> lock(store.mutex);
+            store.ReplaceLiveEntries(entries);
+            ++store.revision;
+        }
+    };
+
+    MmsResult Prepare(bool forward, std::unique_ptr<plugins::PreparedHistoryChange>& out) override {
+        if (!currentTargets()) return MMS_E_STALE;
+        auto& store = GetStore();
+        std::lock_guard<std::mutex> lock(store.mutex);
+        for (const auto& binding : bindings) {
+            const auto found = store.objects.find(binding.object);
+            const auto expected = forward ? binding.before : binding.after;
+            if (found == store.objects.end() ? bool(expected) : found->second != expected) return MMS_E_STALE;
+        }
+        auto candidate = std::make_unique<Candidate>(*this);
+        candidate->revision = store.revision;
+        candidate->entries = store.objects;
+        for (const auto& binding : bindings) {
+            const auto& next = forward ? binding.after : binding.before;
+            if (next) candidate->entries.insert_or_assign(binding.object, next);
+            else candidate->entries.erase(binding.object);
+        }
+        out = std::move(candidate);
+        return MMS_OK;
+    }
+
+    uint64_t RetainedBytes() const noexcept override { return bytes; }
+    bool RequiresPhysicsReset() const noexcept override { return false; }
+};
+#endif
 
 }  // namespace
 
@@ -929,12 +1230,8 @@ bool Install(MMDApp& app, const std::filesystem::path& abc, std::string& error,
     auto& store = GetStore();
     std::lock_guard<std::mutex> lock(store.mutex);
 
-    std::filesystem::path copy;
-    std::filesystem::path ownerDirectory;
-    if (!CopyToPrivateFile(abc, copy, ownerDirectory, error)) return false;
-
     std::shared_ptr<Archive> archive;
-    if (!OpenArchive(copy, true, ownerDirectory, archive, error)) return false;
+    if (!OpenPrivateArchive(abc, archive, error)) return false;
 
     std::map<ObjectKey, std::vector<Child>> groups;
     std::size_t ignored = 0;
@@ -1009,43 +1306,127 @@ bool Install(MMDApp& app, const std::filesystem::path& abc, std::string& error,
     static_assert(
         noexcept(std::declval<StoreMap&>().swap(std::declval<StoreMap&>())),
         "the mesh cache commit must be a noexcept container swap");
-    store.objects.swap(candidate);
+    store.ReplaceLiveEntries(candidate);
     ++store.revision;
     return true;
 }
 
 #if !MMD_ORIGINAL_PROFILE
+uint64_t Revision() {
+    auto& store = GetStore();
+    std::lock_guard<std::mutex> lock(store.mutex);
+    return store.revision;
+}
+
+MmsResult PrepareProjectCache(MMDApp& app, const std::filesystem::path& file, uint64_t expectedRevision,
+    const std::vector<ProjectCacheSlot>& slots, std::function<bool()> currentTargets,
+    std::shared_ptr<plugins::HistoryChange>& out) {
+    if (!currentTargets()) return MMS_E_STALE;
+    auto& store = GetStore();
+    std::lock_guard<std::mutex> lock(store.mutex);
+    if (store.revision != expectedRevision) return MMS_E_STALE;
+    std::shared_ptr<Archive> archive;
+    std::string error;
+    if (!OpenPrivateArchive(file, archive, error)) return MMS_E_FAILED;
+    std::map<ObjectKey, std::vector<Child>> groups;
+    std::size_t ignored = 0;
+    if (!archive->rangeLimited || !EnumerateChildren(*archive, groups, ignored, error) || ignored ||
+        groups.size() != slots.size()) return MMS_E_FAILED;
+    auto change = std::make_shared<CacheHistory>();
+    change->currentTargets = std::move(currentTargets);
+    change->bindings.reserve(slots.size());
+    for (const auto& slot : slots) {
+        const auto kind = slot.accessory ? kKindAccessory : kKindModel;
+        auto group = groups.find({kind, static_cast<int>(slot.slot)});
+        const void* live = LiveObject(app, kind, slot.slot);
+        if (group == groups.end() || !live) return MMS_E_STALE;
+        if (archive->importedLocal != slot.accessory || group->second.empty() ||
+            (!slot.accessory && group->second.size() != 1)) return MMS_E_FAILED;
+        auto after = std::make_shared<ObjectEntry>();
+        after->key = group->first;
+        after->source = archive;
+        after->children = std::move(group->second);
+        const auto before = store.objects.find(live);
+        const auto previous = before == store.objects.end() ? EntryHandle{} : before->second;
+        after->overlay = slot.accessory;
+        if (after->overlay) after->fallback = BaseBinding(previous);
+        change->bindings.push_back({live, previous, std::move(after)});
+    }
+    plugins::resource_budget::Collector charge;
+    charge.Array(change.get(), 1);
+    charge.Vector(change->bindings);
+    for (const auto& binding : change->bindings) for (const auto* entry : {binding.before.get(), binding.after.get()}) {
+        if (auto status = MeasureBinding(entry, charge, true)) return status;
+    }
+    change->bytes = charge.Result().totalBytes;
+    archive->reader.reset();
+    out = std::move(change);
+    return MMS_OK;
+}
+
 void MeasureResources(const void* object, plugins::resource_budget::Collector& out) {
     auto& store = GetStore(); std::lock_guard<std::mutex> lock(store.mutex);
-    const auto found = store.objects.find(object);
-    if (found == store.objects.end() || !found->second) return;
+    const auto live = std::as_const(store.objects).find(object);
+    const auto& entries = live != store.objects.end() ? store.objects : store.parkedObjects;
+    const auto found = live != store.objects.end() ? live : entries.find(object);
+    if (found == entries.end() || !found->second) return;
     out.Add(&*found, 1, sizeof(*found) + 4 * sizeof(void*));
-    const auto& entry = *found->second; out.Array(&entry, 1); out.Vector(entry.children);
-    for (const auto& child : entry.children) { out.String(child.name); out.Vector(child.times); }
-    if (entry.source) {
-        const auto& archive = *entry.source; out.Array(&archive, 1);
-        out.String(archive.file.native()); out.String(archive.ownerDirectory.native());
-        out.Array(archive.stream.get(), 1); out.Array(archive.archive.get(), 1);
-        // Stream buffering and Alembic's private caches have no size query.
-        out.MissingResource(plugins::resource_budget::MeshSidecar);
+    MeasureBinding(found->second.get(), out, false);
+}
+
+bool StageImportedAccessory(const void* object, int slot, int lastFrame,
+                            LiveSampler sampler, std::string& error) {
+    auto entry = MakeLiveEntry(slot, lastFrame, std::move(sampler));
+    auto& store = GetStore();
+    std::lock_guard<std::mutex> lock(store.mutex);
+    return ParkImport(store, object, std::move(entry), error);
+}
+
+bool StageImportedAccessory(const void* object, int slot,
+                            const std::filesystem::path& path, std::string& error) {
+    if (!object || slot < 0 || slot >= kAccessorySlotCount) {
+        error = "Invalid Alembic accessory binding";
+        return false;
     }
+    auto& store = GetStore();
+    std::lock_guard<std::mutex> lock(store.mutex);
+    std::shared_ptr<Archive> archive;
+    if (!OpenPrivateArchive(path, archive, error)) return false;
+    std::map<ObjectKey, std::vector<Child>> groups;
+    std::size_t ignored = 0;
+    if (!EnumerateChildren(*archive, groups, ignored, error)) return false;
+    const ObjectKey key{kKindAccessory, slot};
+    const auto group = groups.find(key);
+    if (!archive->importedLocal || group == groups.end()) {
+        error = "The Alembic cache has no geometry for this accessory";
+        return false;
+    }
+    archive->reader.reset();
+    auto entry = std::make_shared<ObjectEntry>();
+    entry->key = key;
+    entry->source = std::move(archive);
+    entry->children = std::move(group->second);
+    return ParkImport(store, object, std::move(entry), error);
 }
 #endif
 bool InstallLive(MMDApp& app, int accessorySlot, int lastFrame,
                  LiveSampler sampler, std::string& error) {
     try {
-        if (accessorySlot < 0 || accessorySlot >= kAccessorySlotCount ||
-            lastFrame < 0 || lastFrame > kMaxTimelineFrames || !sampler)
-            throw std::runtime_error("Invalid live FBX binding");
+        auto entry = MakeLiveEntry(accessorySlot, lastFrame, std::move(sampler));
         const auto* object = app.AccessorySlot(accessorySlot);
         if (!object) throw std::runtime_error("No accessory for the live FBX binding");
-        auto entry = std::make_shared<ObjectEntry>();
-        entry->key = {kKindAccessory, accessorySlot};
-        entry->liveSampler = std::move(sampler);
-        entry->liveLastFrame = lastFrame;
         auto& store = GetStore();
         std::lock_guard<std::mutex> lock(store.mutex);
-        store.objects.insert_or_assign(object, std::move(entry));
+        const auto found = store.objects.find(object);
+        const auto prior = found == store.objects.end() ? nullptr : found->second->source;
+        if (found != store.objects.end() && found->second->overlay && !found->second->fallback) {
+            auto overlay = std::make_shared<ObjectEntry>(*found->second);
+            overlay->fallback = std::move(entry);
+            found->second = std::move(overlay);
+        } else {
+            store.objects.insert_or_assign(object, std::move(entry));
+        }
+        store.RetireUnusedReader(prior);
         ++store.revision;
         error.clear();
         return true;
@@ -1063,19 +1444,61 @@ bool Has(const void* object) {
     return found != store.objects.end() && found->second != nullptr;
 }
 
-bool Info(const void* object, EntryInfo& out) {
+bool HasBasePlayback(const void* object) {
+    auto& store = GetStore();
+    std::lock_guard<std::mutex> lock(store.mutex);
+    const auto found = store.objects.find(object);
+    return found != store.objects.end() && bool(BaseBinding(found->second));
+}
+
+std::shared_ptr<const std::vector<std::wstring>> ImportedMaterialNames(const void* object) {
+    auto& store = GetStore();
+    std::lock_guard<std::mutex> lock(store.mutex);
+    const auto found = store.objects.find(object);
+    if (found == store.objects.end()) return {};
+    const auto base = BaseBinding(found->second);
+    if (!base || !base->source) return {};
+    const auto& names = base->source->materialNames;
+    const auto group = names.find(base->key);
+    return group == names.end() ? nullptr : group->second;
+}
+
+void SetObjectPresent(const void* object, bool present) noexcept {
+    auto& store = GetStore();
+    std::lock_guard<std::mutex> lock(store.mutex);
+    auto& from = present ? store.parkedObjects : store.objects;
+    auto& to = present ? store.objects : store.parkedObjects;
+    const auto found = from.find(object);
+    if (found == from.end()) return;
+    const auto inserted = to.insert(from.extract(found));
+    if (!present) {
+        const auto& entry = inserted.position->second;
+        store.RetireUnusedReader(entry->source);
+        if (entry->fallback) store.RetireUnusedReader(entry->fallback->source);
+    }
+    ++store.revision;
+}
+
+static bool ReadEntryInfo(const void* object, const double* seconds, EntryInfo& out) {
     out = EntryInfo{};
     if (!object) return false;
     auto& store = GetStore();
     std::lock_guard<std::mutex> lock(store.mutex);
     const auto found = store.objects.find(object);
     if (found == store.objects.end() || !found->second) return false;
-    out.cutoffLayer = found->second->cutoffLayer;
-    out.sourceGeneration = found->second->sourceGeneration;
-    out.liveSource = bool(found->second->liveSampler);
-    out.importedLocal = out.liveSource || found->second->source->importedLocal;
+    const auto* entry = seconds ? PlaybackAt(*found->second, *seconds) : found->second.get();
+    if (!entry) return false;
+    out.cutoffLayer = entry->cutoffLayer;
+    out.sourceGeneration = entry->sourceGeneration;
+    out.liveSource = bool(entry->liveSampler);
+    out.importedLocal = out.liveSource || entry->source->importedLocal;
+    out.includesLegacyGeometry = std::any_of(entry->children.begin(), entry->children.end(),
+        [](const Child& child){return child.includesLegacyGeometry;});
     return true;
 }
+
+bool Info(const void* object, EntryInfo& out) { return ReadEntryInfo(object, nullptr, out); }
+bool InfoAt(const void* object, double seconds, EntryInfo& out) { return ReadEntryInfo(object, &seconds, out); }
 
 bool BindGeneration(const void* object, std::uint64_t generation) {
     if (!object || generation == 0) return false;
@@ -1099,15 +1522,20 @@ bool RangeLimited(const void* object) {
 int LastPlaybackFrame() {
     auto& store=GetStore();std::lock_guard<std::mutex> lock(store.mutex);
     int last=0;
-    for(const auto& item:store.objects) {
-        const auto& entry=item.second;
+    for(const auto& item:store.objects) if (item.second) for (const auto* entry : {item.second.get(), item.second->fallback.get()}) {
         if(!entry)continue;
         if (entry->liveSampler) {
             last = (std::max)(last, static_cast<int>(std::ceil(entry->liveLastFrame * entry->timeScale)));
             continue;
         }
         const auto& source=*entry->source;
-        if(!source.rangeLimited)continue;
+        if (!source.rangeLimited) {
+            if (source.importedLocal && entry->key.kind == kKindAccessory) {
+                const auto end = std::ceil(ImportedAccessoryEndFrame(*entry) * entry->timeScale - 1e-9);
+                last = (std::max)(last, static_cast<int>((std::min)(end, kMaxTimelineFrames)));
+            }
+            continue;
+        }
         const int first=ScaledBoundaryFrame(source.firstSeconds,entry->timeScale);
         const int end=ScaledBoundaryFrame(source.endSeconds,entry->timeScale);
         if(first<end)last=(std::max)(last,end-1);
@@ -1115,19 +1543,68 @@ int LastPlaybackFrame() {
     return last;
 }
 bool ActiveAt(const void* object,double seconds) {
-    if(!std::isfinite(seconds))return false;
     auto& store=GetStore();std::lock_guard<std::mutex> lock(store.mutex);
-    const auto found=store.objects.find(object);if(found==store.objects.end()||!found->second)return false;
-    const auto& entry=*found->second;
-    if (entry.liveSampler) return true;
-    const auto& source=*entry.source;
-    if(!source.rangeLimited)return true;
-    return seconds>=ScaledBoundaryFrame(source.firstSeconds,entry.timeScale)/kBakeFrameRate&&
-           seconds<ScaledBoundaryFrame(source.endSeconds,entry.timeScale)/kBakeFrameRate;
+    const auto found=store.objects.find(object);
+    return found!=store.objects.end() && found->second && PlaybackAt(*found->second,seconds);
 }
 
-bool Sample(const void* object, double seconds, std::vector<Mesh>& meshes,
-            std::string& error) {
+bool SupportsNativeMeshReplay() {
+    auto& store = GetStore();
+    std::lock_guard<std::mutex> lock(store.mutex);
+    return std::all_of(store.objects.begin(), store.objects.end(), [](const auto& item) {
+        return item.second && SupportsNativeBinding(*item.second);
+    });
+}
+
+bool DescribeNativeMeshPlayback(const void* object, double seconds,
+    std::uint64_t& revision, std::vector<std::uint64_t>& samples, bool* local) {
+    auto& store = GetStore();
+    std::lock_guard<std::mutex> lock(store.mutex);
+    const auto found = store.objects.find(object);
+    if (found == store.objects.end() || !found->second) return false;
+    const auto* active = PlaybackAt(*found->second, seconds);
+    if (!active || !SupportsNativeReplay(*active)) return false;
+    const auto& entry = *active;
+    revision = store.revision;
+    if (found->second->overlay) samples.push_back(active == found->second.get() ? 1 : 0);
+    if (local) *local = entry.liveSampler || entry.source->importedLocal;
+    if (entry.liveSampler) {
+        const auto time = std::clamp(seconds / entry.timeScale, 0., entry.liveLastFrame / kBakeFrameRate);
+        std::uint64_t bits;
+        static_assert(sizeof(bits) == sizeof(time));
+        std::memcpy(&bits, &time, sizeof(bits));
+        samples.push_back(bits);
+        return true;
+    }
+    const double sourceSeconds = ArchiveSampleTime(entry, seconds);
+    for (const auto& child : entry.children)
+        samples.push_back(SampleIndex(child.times, sourceSeconds));
+    return true;
+}
+
+static bool SampleEntry(const ObjectEntry& entry, double seconds, std::vector<Mesh>& meshes,
+    std::string& error, std::uint64_t* budget = nullptr) {
+    if (entry.liveSampler) return entry.liveSampler->Sample(seconds / entry.timeScale, meshes, error);
+    if (!EnsureReader(*entry.source, error)) return false;
+    const double sourceSeconds = ArchiveSampleTime(entry, seconds);
+    std::vector<Mesh> group;
+    group.reserve(entry.children.size());
+    for (const auto& child : entry.children) {
+        Mesh mesh;
+        if (!ReadMesh(*entry.source->reader, child,
+                      SampleIndex(child.times, sourceSeconds), mesh, error, budget))
+            return false;
+        group.push_back(std::move(mesh));
+    }
+    if (group.empty()) {
+        error = "The baked mesh cache entry for this object is empty";
+        return false;
+    }
+    meshes = std::move(group);
+    return true;
+}
+
+bool Sample(const void* object, double seconds, std::vector<Mesh>& meshes, std::string& error) {
     meshes.clear();
     error.clear();
     if (!object) {
@@ -1141,35 +1618,64 @@ bool Sample(const void* object, double seconds, std::vector<Mesh>& meshes,
         error = "This object has no baked mesh cache";
         return false;
     }
-    const ObjectEntry& entry = *found->second;
-    if (entry.liveSampler) return entry.liveSampler(seconds / entry.timeScale, meshes, error);
-    // The caller samples the retimed timeline; the archive is read at the time
-    // the bake was originally recorded at.
-    // Rebasing an Alembic sample from a nonzero start can move a frame
-    // boundary a few ULPs past its nominal tick.
-    const double sourceSeconds = seconds / entry.timeScale + (entry.source->importedLocal ? 1e-9 : 0.0);
-    std::vector<Mesh> group;
-    group.reserve(entry.children.size());
-    for (const auto& child : entry.children) {
-        Mesh mesh;
-        if (!ReadMesh(*entry.source, child,
-                      SampleIndex(child.times, sourceSeconds), mesh, error))
-            return false;
-        group.push_back(std::move(mesh));
-    }
-    if (group.empty()) {
-        error = "The baked mesh cache entry for this object is empty";
-        return false;
-    }
-    meshes = std::move(group);
-    return true;
+    const auto* active = PlaybackAt(*found->second, seconds);
+    return SampleEntry(active ? *active : *found->second, seconds, meshes, error);
 }
+
+#if !MMD_ORIGINAL_PROFILE
+MmsResult FreezeAccessoryPlayback(const void* object, std::uint64_t limit, std::uint64_t& bytes,
+    std::uint64_t& revision, FrozenPlayback& out) {
+    auto& store = GetStore();
+    std::lock_guard<std::mutex> lock(store.mutex);
+    revision = store.revision;
+    const auto found = store.objects.find(object);
+    if (found == store.objects.end()) return MMS_OK;
+    const auto binding = found->second;
+    if (!binding || binding->key.kind != kKindAccessory || !SupportsNativeBinding(*binding)) return MMS_E_UNSUPPORTED;
+    plugins::resource_budget::Collector charge;
+    if (auto status = MeasureBinding(binding.get(), charge, true)) return status;
+    const auto measured = plugins::resource_budget::Collector::Sum(charge.Result().totalBytes, 256);
+    if (measured > limit) return MMS_E_MEMORY;
+    out = [binding](double seconds, uint64_t budget, bool& local, std::vector<Mesh>& meshes) -> MmsResult {
+        auto& store = GetStore();
+        std::lock_guard<std::mutex> lock(store.mutex);
+        const auto* active = PlaybackAt(*binding, seconds);
+        if (!active) return MMS_E_NOT_FOUND;
+        local = active->liveSampler || active->source->importedLocal;
+        std::string error;
+        return SampleEntry(*active, seconds, meshes, error, &budget) ? MMS_OK : MMS_E_FAILED;
+    };
+    bytes = measured;
+    return MMS_OK;
+}
+#endif
 
 void Forget(const void* object) {
     if (!object) return;
     auto& store = GetStore();
     std::lock_guard<std::mutex> lock(store.mutex);
-    if (store.objects.erase(object) != 0) ++store.revision;
+    const auto found = store.objects.find(object);
+    if (found != store.objects.end()) {
+        const auto binding = found->second;
+        store.objects.erase(found);
+        store.RetireUnusedReader(binding->source);
+        if (binding->fallback) store.RetireUnusedReader(binding->fallback->source);
+        ++store.revision;
+    }
+    store.parkedObjects.erase(object);
+}
+
+void ClearBake(const void* object) {
+    auto& store = GetStore();
+    std::lock_guard<std::mutex> lock(store.mutex);
+    const auto found = store.objects.find(object);
+    if (found == store.objects.end() || found->second->liveSampler) return;
+    const auto archive = found->second->source;
+    const auto base = found->second->fallback;
+    if (base) found->second = base;
+    else store.objects.erase(found);
+    store.RetireUnusedReader(archive);
+    ++store.revision;
 }
 
 void Clear() {
@@ -1178,7 +1684,7 @@ void Clear() {
     // Dropping the entries releases the archives, and each archive removes the
     // one file it copied into this process's own directory.
     if (!store.objects.empty()) ++store.revision;
-    store.objects.clear();
+    store.ClearEntries();
     if (store.sessionDirectory.empty()) return;
     std::error_code ignored;
     // Deliberately not remove_all: this only ever deletes the private directory
@@ -1213,6 +1719,7 @@ SaveSnapshot CaptureSave(MMDApp& app) {
         std::uint32_t cutoffLayer = kNoCutoffLayer;
     };
     std::vector<Live> live;
+    std::vector<Live> overlays;
     std::vector<std::uint8_t> liveTiming;
     for (int slot = 0; slot < kModelSlotCount; ++slot) {
         const void* object = app.ModelSlot(slot);
@@ -1227,18 +1734,21 @@ SaveSnapshot CaptureSave(MMDApp& app) {
         if (!object) continue;
         const auto found = GetStore().objects.find(object);
         if (found == GetStore().objects.end() || !found->second) continue;
-        if (found->second->liveSampler) {
-            if (found->second->timeScale != 1.0) {
+        if (found->second->overlay)
+            overlays.push_back({found->second->key, found->second->source, found->second->timeScale});
+        const auto base = BaseBinding(found->second);
+        if (!base) continue;
+        if (base->liveSampler) {
+            if (base->timeScale != 1.0) {
                 AppendU8(liveTiming, static_cast<std::uint8_t>(slot));
-                AppendF64(liveTiming, found->second->timeScale);
+                AppendF64(liveTiming, base->timeScale);
             }
             continue;
         }
-        live.push_back({found->second->key, found->second->source,
-                        found->second->timeScale, found->second->cutoffLayer});
+        live.push_back({base->key, base->source, base->timeScale, base->cutoffLayer});
     }
 
-    return [live = std::move(live), liveTiming = std::move(liveTiming)](const std::filesystem::path& pmm,
+    return [live = std::move(live), overlays = std::move(overlays), liveTiming = std::move(liveTiming)](const std::filesystem::path& pmm,
             pmm_extension::Document& document, std::string& error) {
     error.clear();
     if (pmm.empty()) {
@@ -1253,12 +1763,26 @@ SaveSnapshot CaptureSave(MMDApp& app) {
         return false;
     }
 
-    const auto saveTiming = [&] {
+    std::map<const Archive*, std::string> published;
+    std::vector<DiskEntry> overlayRecords;
+    overlayRecords.reserve(overlays.size());
+    for (const auto& item : overlays) {
+        auto found = published.find(item.source.get());
+        if (found == published.end()) {
+            std::string relative;
+            if (!PublishSidecar(directory, stem, *item.source, relative, error)) return false;
+            found = published.emplace(item.source.get(), std::move(relative)).first;
+        }
+        overlayRecords.push_back({item.key, found->second, item.timeScale, kNoCutoffLayer});
+    }
+    const auto saveSupplement = [&] {
         if (liveTiming.empty()) pmm_extension::Erase(document, kLiveTimingKey);
         else pmm_extension::Set(document, kLiveTimingKey, liveTiming);
+        if (overlayRecords.empty()) pmm_extension::Erase(document, kAccessoryOverlayKey);
+        else pmm_extension::Set(document, kAccessoryOverlayKey, EncodeRecord(overlayRecords, kRecordVersionV2));
     };
     if (live.empty()) {
-        saveTiming();
+        saveSupplement();
         // A stale record would otherwise point at sidecars of a cache the user
         // has already replaced or cleared. All known versions go, so a project
         // never keeps a record of a cache that is no longer there.
@@ -1268,7 +1792,6 @@ SaveSnapshot CaptureSave(MMDApp& app) {
         return true;
     }
 
-    std::map<const Archive*, std::string> published;
     std::vector<DiskEntry> entries;
     entries.reserve(live.size());
     bool retimed = false;
@@ -1303,7 +1826,7 @@ SaveSnapshot CaptureSave(MMDApp& app) {
     // carries its cutoff layers, a retimed one the version that carries its time
     // scales, and neither may leave a stale record of another version that Load
     // would prefer.
-    saveTiming();
+    saveSupplement();
     if (layered) {
         pmm_extension::Set(document, kRecordKeyV3,
                            EncodeRecord(entries, kRecordVersionV3));
@@ -1340,7 +1863,8 @@ bool Load(MMDApp& app, const std::filesystem::path& pmm,
     const auto* layeredRecord = pmm_extension::Find(document, kRecordKeyV3);
     const auto* retimedRecord = pmm_extension::Find(document, kRecordKeyV2);
     const auto* legacyRecord = pmm_extension::Find(document, kRecordKey);
-    if (!layeredRecord && !retimedRecord && !legacyRecord) return true;  // never baked
+    const auto* overlayRecord = pmm_extension::Find(document, kAccessoryOverlayKey);
+    if (!layeredRecord && !retimedRecord && !legacyRecord && !overlayRecord) return true;
     if (pmm.empty()) {
         error = "The project path is required to resolve the mesh cache sidecars";
         return false;
@@ -1361,8 +1885,20 @@ bool Load(MMDApp& app, const std::filesystem::path& pmm,
     } else if (retimedRecord) {
         if (!ParseRecord(retimedRecord->value, kRecordVersionV2, entries, error))
             return false;
-    } else if (!ParseRecord(legacyRecord->value, kRecordVersion, entries, error)) {
+    } else if (legacyRecord && !ParseRecord(legacyRecord->value, kRecordVersion, entries, error)) {
         return false;
+    }
+    const auto baseCount = entries.size();
+    if (overlayRecord) {
+        std::vector<DiskEntry> overlays;
+        if (!ParseRecord(overlayRecord->value, kRecordVersionV2, overlays, error)) return false;
+        for (auto& overlay : overlays) {
+            if (overlay.key.kind != kKindAccessory) {
+                error = "A project accessory overlay must refer to an accessory slot";
+                return false;
+            }
+            entries.push_back(std::move(overlay));
+        }
     }
     if (entries.empty() && adaptedModelSlots.empty()) return true;
 
@@ -1382,7 +1918,8 @@ bool Load(MMDApp& app, const std::filesystem::path& pmm,
     std::map<std::string, Sidecar> opened;
     std::map<const void*, EntryHandle> pending;
     std::size_t eligible = 0;
-    for (const auto& entry : entries) {
+    for (std::size_t row = 0; row < entries.size(); ++row) {
+        const auto& entry = entries[row];
         // Adaptation was established by the standard PMM model reconciliation.
         // A sidecar may contain several objects: skip this binding, not its file.
         if (adapted(entry.key)) continue;
@@ -1415,6 +1952,18 @@ bool Load(MMDApp& app, const std::filesystem::path& pmm,
         installed->children = group->second;
         installed->timeScale = entry.timeScale;
         installed->cutoffLayer = entry.cutoffLayer;
+        if (row >= baseCount) {
+            installed->overlay = true;
+            if (!installed->source->rangeLimited || !installed->source->importedLocal ||
+                !SupportsNativeReplay(*installed)) {
+                error = "Invalid local accessory overlay archive";
+                return false;
+            }
+            const auto earlier = pending.find(object);
+            const auto live = GetStore().objects.find(object);
+            if (earlier != pending.end()) installed->fallback = earlier->second;
+            else if (live != GetStore().objects.end()) installed->fallback = BaseBinding(live->second);
+        }
         pending[object] = std::move(installed);
     }
     if (pending.empty() && eligible != 0) {
@@ -1439,7 +1988,7 @@ bool Load(MMDApp& app, const std::filesystem::path& pmm,
         error = std::string("Cannot prepare the mesh cache load: ") + e.what();
         return false;
     }
-    GetStore().objects.swap(candidate);
+    GetStore().ReplaceLiveEntries(candidate);
     ++GetStore().revision;
     return true;
 }
@@ -1466,11 +2015,19 @@ bool RestoreLiveTiming(MMDApp& app, const pmm_extension::Document& document,
                 throw std::runtime_error("Invalid saved FBX timing");
             slots[slot] = true;
             auto entry = candidate.find(app.AccessorySlot(slot));
-            if (entry == candidate.end() || !entry->second->liveSampler) continue;
-            auto updated = std::make_shared<ObjectEntry>(*entry->second);
+            if (entry == candidate.end()) continue;
+            const auto base = BaseBinding(entry->second);
+            if (!base || !base->liveSampler) continue;
+            auto updated = std::make_shared<ObjectEntry>(*base);
             if (!ValidRetimedEntry(*updated, scale, error)) return false;
             updated->timeScale = scale;
-            entry->second = std::move(updated);
+            if (entry->second->overlay) {
+                auto overlay = std::make_shared<ObjectEntry>(*entry->second);
+                overlay->fallback = std::move(updated);
+                entry->second = std::move(overlay);
+            } else {
+                entry->second = std::move(updated);
+            }
         }
         store.objects.swap(candidate);
         ++store.revision;
@@ -1517,6 +2074,13 @@ bool PrepareTimeScale(double ratio, TimeScalePlanPtr& plan, std::size_t& count,
             copy->timeScale = timeScale;
             copy->cutoffLayer = entry.cutoffLayer;
             copy->sourceGeneration = entry.sourceGeneration;
+            if (entry.fallback) {
+                const auto scale = entry.fallback->timeScale * ratio;
+                if (!ValidRetimedEntry(*entry.fallback, scale, error)) return false;
+                auto base = std::make_shared<ObjectEntry>(*entry.fallback);
+                base->timeScale = scale;
+                copy->fallback = std::move(base);
+            }
             retimed[item.first] = std::move(copy);
         }
         fresh = std::make_shared<TimeScalePlan>();

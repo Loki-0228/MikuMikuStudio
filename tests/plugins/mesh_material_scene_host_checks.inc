@@ -216,8 +216,8 @@ void Run(MMDApp* app) {
         const auto get15=reinterpret_cast<Getter15>(GetProcAddress(module,"MmsEvaluationHostGetApi15"));MmsEvaluationApiV1_5 previous{};
         Check(get15&&get15(&previous)==MMS_OK&&std::memcmp(&previous.context,&api.context,sizeof(previous)-offsetof(MmsEvaluationApiV1_5,context))==0,"1.6 table preserves actual 1.5 prefix");
         auto& vertex=model.pmxVertices[0];const auto previousType=vertex.weightType;MmsHandle rejected=0x123456;MmsEvaluationSceneQueryV1 query{};query.h=Header<MmsEvaluationSceneQueryV1>();
-        MmsResult status=MMS_E_FAILED;try{vertex.weightType=static_cast<mdl::PmxWeightType>(4);status=api.createMaterialSceneSource(api.context,&query,&rejected);}catch(...){vertex.weightType=previousType;throw;}
-        vertex.weightType=previousType;Check(status==MMS_E_UNSUPPORTED&&rejected==0x123456,"runtime QDEF rejects material source without publishing");
+        MmsResult status=MMS_E_FAILED;try{vertex.weightType=static_cast<mdl::PmxWeightType>(197);status=api.createMaterialSceneSource(api.context,&query,&rejected);}catch(...){vertex.weightType=previousType;throw;}
+        vertex.weightType=previousType;Check(status==MMS_E_UNSUPPORTED&&rejected==0x123456,"unknown weight type rejects material source without publishing");
         ids=BindMaterialIds(app,2);const mesh_definition_probe::Proof proof(app,raw);publicSource=CaptureMaterial(api,ids);publicFrame=EvaluateMaterial(api,publicSource);
         MmsHandle legacy=0;Check(api.createMeshSceneSource(api.context,&query,&legacy)==MMS_OK,"capture legacy 1.5 mesh source");MmsEvaluationMaterialIdV1 absent{};absent.index=123;
         Check(api.materialAt(api.context,legacy,0,0,&absent)==MMS_E_UNSUPPORTED&&absent.index==123,"1.5 mesh source does not expose 1.6 materials");
