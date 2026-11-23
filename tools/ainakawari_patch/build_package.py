@@ -3,7 +3,6 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
-import subprocess
 import sys
 import zipfile
 
@@ -52,8 +51,6 @@ for name in ("include/mikumikustudio/legacy_memory_bridge.hpp", "sdk/mms/include
              "tests/plugins/run_legacy_memory_snapshot.py", "tests/plugins/run_ainakawari_launcher.py",
              "tests/plugins/test_ainakawari_patch_install.py", "tests/plugins/test_ainakawari_worker_import.py"):
     files["source/" + name] = (root / name).read_bytes()
-files["mms-build.patch"] = subprocess.check_output(["git", "diff", "--", "CMakeLists.txt", "cmake/plugin_abi.cmake",
-                                                  "src/legacy_adapter/CMakeLists.txt", "src/window/wndproc.cpp"], cwd=root)
 files["SHA256.json"] = (json.dumps({name: hashlib.sha256(data).hexdigest() for name, data in sorted(files.items())},
                                   indent=2) + "\n").encode()
 args.output.parent.mkdir(parents=True, exist_ok=True)

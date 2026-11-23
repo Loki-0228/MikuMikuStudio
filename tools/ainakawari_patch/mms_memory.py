@@ -1,5 +1,7 @@
 """Read the versioned MMS MMD-layout snapshot without an executable hash lock."""
 import ctypes
+from bisect import bisect_right
+from itertools import accumulate
 import os
 import struct
 from ctypes import wintypes
@@ -54,12 +56,15 @@ class Snapshot:
                 raise RuntimeError("MMS is busy or could not capture the motion. Retry when editing has finished.")
             values = struct.unpack("<QIIQQQQII", self._raw(self.descriptor, 56))
             magic, size, version, self.generation, self.revision, anchor, ranges, count, pointer_size = values
-            if (magic, size, version, pointer_size) != (MAGIC, 56, 1, 8) or not 1 <= count <= 262144:
+            if (magic, version, pointer_size) != (MAGIC, 1, 8) or size < 56 or not 1 <= count <= 262144:
                 raise RuntimeError("Unsupported MMS scene-memory contract.")
             self.ranges = list(struct.iter_unpack("<QQ", self._raw(ranges, count * 16)))
             if any(not 0x10000 <= start < 0x800000000000 or not 0 < size <= 128 * 1024 * 1024
                    or start + size >= 0x800000000000 for start, size in self.ranges):
                 raise RuntimeError("Invalid MMS snapshot ranges.")
+            ordered = sorted(self.ranges)
+            self._starts = [start for start, length in ordered]
+            self._ends = list(accumulate((start + length for start, length in ordered), max))
             self.base = anchor - ROOT_RVA
             root, = struct.unpack("<Q", self.read(anchor, 8))
             self.read(root, 677344)
@@ -77,8 +82,8 @@ class Snapshot:
         return buffer.raw
 
     def read(self, address, size):
-        if not any(start <= address and 0 < size <= length and address - start <= length - size
-                   for start, length in self.ranges):
+        index = bisect_right(self._starts, address) - 1
+        if not self.handle or size <= 0 or index < 0 or address + size > self._ends[index]:
             raise RuntimeError("Read is outside the MMS snapshot's published ranges.")
         return self._raw(address, size)
 

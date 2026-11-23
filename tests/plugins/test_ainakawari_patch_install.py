@@ -13,6 +13,22 @@ spec.loader.exec_module(patch)
 
 
 class InstallationTest(unittest.TestCase):
+    def test_manifestless_install_does_not_publish_backup_dll(self):
+        with tempfile.TemporaryDirectory() as folder:
+            payload = Path(folder)
+            for name in ("mms_compat.py", "mms_memory.py"):
+                shutil.copy2(PAYLOAD / name, payload / name)
+            name = "MMD-AINakawari.dll"
+            (payload / name).write_bytes(b"patched")
+            (self.package / name).write_bytes(b"original")
+            (self.package / "python").mkdir()
+            (self.package / "python/pythonw.exe").touch()
+            patch.install(self.package, payload)
+            self.assertFalse((self.package / "plugin.json").exists())
+            self.assertEqual(list(self.package.rglob("*.dll")), [self.package / name])
+            patch.install(self.package, payload, restore=True)
+            self.assertEqual((self.package / name).read_bytes(), b"original")
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(dir=ROOT / "build", prefix="ainakawari-install-test-")
         if not Path(self.temp.name).resolve().is_relative_to((ROOT / "build").resolve()):

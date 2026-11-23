@@ -17,6 +17,15 @@ def host_changes(payload):
     return {name: (root / name).read_bytes() for name in HOST_FILES}
 
 
+def backup_file(backup, name, writing=False):
+    original = backup / name
+    if backup.name == ".mms-compat-backup" and name.lower().endswith(".dll"):
+        archived = original.with_suffix(original.suffix + ".bak")
+        if writing or archived.exists():
+            return archived
+    return original
+
+
 def replace(path, data):
     path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as temporary:
@@ -41,12 +50,12 @@ def install(package, payload, restore=False, host=False):
                 raise RuntimeError("Invalid backup path")
             if not target.exists() or digest(target.read_bytes()) != info["installed"]:
                 raise RuntimeError(f"Patched file changed; preserve it before restoring: {target}")
-            if info["original"] and digest((backup / name).read_bytes()) != info["original"]:
+            if info["original"] and digest(backup_file(backup, name).read_bytes()) != info["original"]:
                 raise RuntimeError(f"Backup checksum mismatch: {name}")
         for name, info in record.items():
             target = package / name
             if info["original"]:
-                original = (backup / name).read_bytes()
+                original = backup_file(backup, name).read_bytes()
                 if digest(original) != info["original"]:
                     raise RuntimeError(f"Backup checksum mismatch: {name}")
                 replace(target, original)
@@ -60,7 +69,7 @@ def install(package, payload, restore=False, host=False):
                for name, info in record.items()):
             originals = {}
             for name, info in record.items():
-                original = (backup / name).read_bytes() if info["original"] else None
+                original = backup_file(backup, name).read_bytes() if info["original"] else None
                 if original is not None and digest(original) != info["original"]:
                     raise RuntimeError(f"Backup checksum mismatch: {name}")
                 originals[name] = original
@@ -116,18 +125,19 @@ def plugin_changes(package, payload, originals=None):
         memory = memory.replace(before, after)
     changes["app/mmd_ainakawari/mmd_memory.py"] = memory.encode("utf-8")
     # A rebuilt launcher is optional for source-level tests, required in the
-    # distribution payload. Its manifest prevents scanning bundled Python DLLs.
+    # distribution payload. Current hosts discover the ABI 3 factory directly.
     dll = payload / "MMD-AINakawari.dll"
     if dll.is_file():
         if not (package / "python/pythonw.exe").is_file():
             raise RuntimeError("The complete plugin package must contain python/pythonw.exe")
         changes[dll.name] = dll.read_bytes()
-        changes["plugin.json"] = (json.dumps({"schemaVersion": 1,
-            "id": "org.mikumikustudio.legacy.ainakawari", "name": "AI Nakawari (MMS)",
-            "version": "0.6.0", "kind": "legacy_mmdplugin", "entry": dll.name,
-            "sha256": digest(changes[dll.name]), "profile": "window_observer_v3",
-            "architecture": "x64", "minWindows": "6.1.0", "reloadPolicy": "restart"},
-            ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+        if (package / "plugin.json").is_file() or (package / ".mms-compat-backup" / dll.name).is_file():
+            changes["plugin.json"] = (json.dumps({"schemaVersion": 1,
+                "id": "org.mikumikustudio.legacy.ainakawari", "name": "AI Nakawari (MMS)",
+                "version": "0.6.0", "kind": "legacy_mmdplugin", "entry": dll.name,
+                "sha256": digest(changes[dll.name]), "profile": "window_observer_v3",
+                "architecture": "x64", "minWindows": "6.1.0", "reloadPolicy": "restart"},
+                ensure_ascii=False, indent=2) + "\n").encode("utf-8")
         changes["MMD-AINakawari.ini"] = ("[MMD-AINakawari]\npython=.\\python\\pythonw.exe\nhome=.\\app\n").encode("utf-16")
     return changes
 
@@ -146,7 +156,7 @@ def upgrade(package, backup, manifest, record, changes):
         if name not in updated:
             original = previous[name]
             if original is not None:
-                replace(backup / name, original)
+                replace(backup_file(backup, name, writing=True), original)
             updated[name] = {"original": digest(original) if original is not None else None}
         updated[name]["installed"] = digest(data)
     applied = []
@@ -171,7 +181,7 @@ def commit(package, backup, manifest, changes):
         target = package / name
         original = target.read_bytes() if target.exists() else None
         if original is not None:
-            replace(backup / name, original)
+            replace(backup_file(backup, name, writing=True), original)
         record[name] = {"original": digest(original) if original is not None else None, "installed": digest(data)}
     replace(manifest, (json.dumps(record, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
     applied = []
@@ -182,7 +192,7 @@ def commit(package, backup, manifest, changes):
     except BaseException:
         for name in reversed(applied):
             if record[name]["original"]:
-                replace(package / name, (backup / name).read_bytes())
+                replace(package / name, backup_file(backup, name).read_bytes())
             else:
                 (package / name).unlink(missing_ok=True)
         manifest.unlink()
