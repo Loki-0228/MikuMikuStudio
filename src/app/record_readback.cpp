@@ -60,6 +60,7 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include "mikumikustudio/image_sequence_export.hpp"
+#include "mikumikustudio/d3d12_native.hpp"
 #include "mikumikustudio/transparent_capture.hpp"
 #include "mikumikustudio/wic_mov_recorder.hpp"
 #include <Windows.h>
@@ -143,6 +144,65 @@ HRESULT PackStereoFrame(IDirect3DDevice9* device, IDirect3DSurface9* backbuffer,
     return copy(staged.Get(), &rightSource, capture, &rightTarget);
 }
 
+bool PushVideoFrame(MMDApp* app, IPushSource* push, DShowRecorder* recorder, size_t bytes) {
+    auto* pixels = app->CaptureReadbackPixels();
+    if (push && FAILED(push->StartStreaming(reinterpret_cast<DWORD_PTR>(pixels)))) {
+        FinishAviRecord(app);
+        return false;
+    }
+    if (!push && IsPngMovRecording(recorder) && !WritePngMovFrame(recorder, pixels, bytes)) {
+        std::wstring error;
+        FinishPngMovRecording(recorder, 0, error);
+        FinishAviRecord(app);
+        MessageBoxW(app->MainWindow(), error.c_str(), L"MOV 导出", MB_OK | MB_ICONERROR);
+        return false;
+    }
+    if (!push && IsBuiltInH264Recording(recorder) && !WriteBuiltInH264Frame(recorder, pixels, bytes)) {
+        FinishAviRecord(app);
+        return false;
+    }
+    return true;
+}
+
+void PresentNativeVideoFrame(HWND window, const void* pixels, int width, int height, LONG topDownPitch = 0) {
+    if (topDownPitch % 4) return;
+    RECT rect{};
+    if (!GetClientRect(window, &rect)) return;
+    HDC dc = GetDC(window);
+    if (!dc) return;
+    BITMAPINFO info{};
+    info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    info.bmiHeader.biWidth = topDownPitch ? topDownPitch / 4 : width;
+    info.bmiHeader.biHeight = topDownPitch ? -height : height;
+    info.bmiHeader.biPlanes = 1;
+    info.bmiHeader.biBitCount = 32;
+    StretchDIBits(dc, 0, 0, rect.right, rect.bottom, 0, 0, width, height,
+                  pixels, &info, DIB_RGB_COLORS, SRCCOPY);
+    ReleaseDC(window, dc);
+}
+
+}  // namespace
+
+bool ReadD3D12CaptureSurface(MMDApp* app, IDirect3DSurface9* surface, int width, int height, bool showPreview) {
+    D3DLOCKED_RECT lock{};
+    if (FAILED(surface->LockRect(&lock, nullptr, 0))) return false;
+    const auto pitch = lock.Pitch > 0 ? static_cast<std::size_t>(lock.Pitch) : 0;
+    const bool read = pitch && ReadD3D12VideoFrame(app, lock.pBits, pitch * height, pitch);
+    if (read && showPreview) PresentNativeVideoFrame(app->RecordingWindow(), lock.pBits, width, height, lock.Pitch);
+    const auto unlocked = surface->UnlockRect();
+    return read && SUCCEEDED(unlocked);
+}
+
+namespace {
+bool WriteSequenceFrame(MMDApp* app, IDirect3DSurface9* surface) {
+    std::wstring error;
+    if (image_sequence::WriteFrame(app, surface, error)) return true;
+    FinishAviRecord(app);
+    MessageBoxW(app->MainWindow(), error.c_str(), image_sequence::Text(app,
+        L"导出图片序列", L"Image sequence export", L"連番画像出力"), MB_OK | MB_ICONERROR);
+    return false;
+}
+
 }  // namespace
 
 // Returns false when the original aborts the whole FrameDriver pass
@@ -170,11 +230,13 @@ bool RecordingReadbackPass(MMDApp* app) {
     const std::int32_t capH = outputH;
     const bool transparent = TransparentExportActive(app);
     const bool imageSequence = image_sequence::Active(app);
+    const bool nativeVideo = D3D12VideoExportActive(app);
+    const size_t frameBytes = static_cast<size_t>(capW) * capH * 4;
     const D3DFORMAT fmt = transparent ? D3DFMT_A8R8G8B8 : wrapper->backbufferFormat;
 
     // ---- one-time surfaces + bits buffer ------------------------------
     IDirect3DSurface9** rtSlot = &s.CaptureRenderTarget();
-    if (*rtSlot == nullptr) {                                    // 0x46E79A
+    if (!nativeVideo && *rtSlot == nullptr) {                     // 0x46E79A
         IDirect3DSurface9* surf = nullptr;
         const HRESULT hr = device->CreateRenderTarget(
             capW, capH, fmt, D3DMULTISAMPLE_NONE, 0, FALSE, &surf,
@@ -187,10 +249,12 @@ bool RecordingReadbackPass(MMDApp* app) {
         }
     }
     IDirect3DSurface9** sysSlot = &s.CaptureSystemSurface();
-    if (!imageSequence && *sysSlot == nullptr) {                  // 0x46E82D
+    const bool needsSystemSurface = imageSequence ? nativeVideo : !nativeVideo;
+    if (needsSystemSurface && *sysSlot == nullptr) {             // 0x46E82D
         IDirect3DSurface9* surf = nullptr;
+        const auto surfaceFormat = nativeVideo && !transparent ? D3DFMT_X8R8G8B8 : fmt;
         const HRESULT hr = device->CreateOffscreenPlainSurface(
-            capW, capH, fmt, D3DPOOL_SYSTEMMEM, &surf, nullptr);
+            capW, capH, surfaceFormat, D3DPOOL_SYSTEMMEM, &surf, nullptr);
         *sysSlot = surf;
         if (FAILED(hr)) {
             TraceRec("readback: sysmem hr=%ld\n", (long)hr);
@@ -199,9 +263,7 @@ bool RecordingReadbackPass(MMDApp* app) {
         }
     }
     if (!imageSequence && s.CaptureReadbackPixels() == nullptr) { // 0x46E88D
-        const std::size_t bytes = static_cast<std::size_t>(capW) *
-                                  static_cast<std::size_t>(capH) * 4;
-        s.CaptureReadbackPixels() = ::operator new(bytes);
+        s.CaptureReadbackPixels() = ::operator new(frameBytes);
     }
 
     // ---- previous-frame ack wait ---------------------------------------
@@ -241,6 +303,27 @@ bool RecordingReadbackPass(MMDApp* app) {
             }
             return false;
         }
+    }
+
+    if (nativeVideo) {
+        const bool read = imageSequence ? ReadD3D12CaptureSurface(app, *sysSlot, capW, capH, true) :
+            ReadD3D12VideoFrame(app, s.CaptureReadbackPixels(), frameBytes);
+        if (!read) {
+            FinishAviRecord(app);
+            MessageBoxW(s.MainWindow(), image_sequence::Text(app,
+                L"无法读取 DX12 输出帧，导出已停止。", L"Cannot read the DX12 output frame. Export stopped.",
+                L"DX12 出力フレームを読み取れなかったため、出力を中止しました。"), L"MMS", MB_OK | MB_ICONERROR);
+            return false;
+        }
+        if (imageSequence) {
+            if (!WriteSequenceFrame(app, *sysSlot)) return false;
+            runtime_log::Trace("DX12 image sequence saved output=%d size=%dx%d", s.state.recordedFrameCount, capW, capH);
+            return true;
+        }
+        if (!PushVideoFrame(app, push, recorder, frameBytes)) return false;
+        PresentNativeVideoFrame(s.RecordingWindow(), s.CaptureReadbackPixels(), capW, capH);
+        runtime_log::Trace("DX12 video encoded output=%d size=%dx%d", s.state.recordedFrameCount, capW, capH);
+        return true;
     }
 
     // ---- Present + device-lost recovery (0x46E92C) ---------------------
@@ -303,14 +386,7 @@ bool RecordingReadbackPass(MMDApp* app) {
         return false;
     }
 
-    if (imageSequence) {
-        std::wstring error;
-        if (image_sequence::WriteFrame(app, *rtSlot, error)) return true;
-        FinishAviRecord(app);
-        MessageBoxW(s.MainWindow(), error.c_str(), image_sequence::Text(app,
-            L"导出图片序列", L"Image sequence export", L"連番画像出力"), MB_OK | MB_ICONERROR);
-        return false;
-    }
+    if (imageSequence) return WriteSequenceFrame(app, *rtSlot);
 
     // ---- GPU -> system memory -> push buffer -> MMDxShow ----------------
     const HRESULT grtdHr = device->GetRenderTargetData(*rtSlot, *sysSlot);
@@ -346,32 +422,8 @@ bool RecordingReadbackPass(MMDApp* app) {
     if (++passCount <= 5 || passCount % 60 == 0)
         TraceRec("readback pass#%ld push=%p capW=%d capH=%d" "\n",
                  passCount, (void*)push, (int)capW, (int)capH);
-    if (push != nullptr) {                                       // 0x46EEB0
-        // 帧推送 = 槽 5：x64 原版 call [vt+0x28] @0x7FF7CB44B836，
-        // rdx = 像素缓冲（[r12+0xA0298]），返回值不检查。
-        if (FAILED(push->StartStreaming(reinterpret_cast<DWORD_PTR>(s.CaptureReadbackPixels())))) {
-            (*sysSlot)->UnlockRect();
-            FinishAviRecord(app);
-            return false;
-        }
-    } else if (IsPngMovRecording(recorder) &&
-               !WritePngMovFrame(recorder, s.CaptureReadbackPixels(), static_cast<std::size_t>(capW) * capH * 4)) {
-        (*sysSlot)->UnlockRect();
-        std::wstring error;
-        FinishPngMovRecording(recorder, 0, error);
-        FinishAviRecord(app);
-        MessageBoxW(static_cast<HWND>(s.Hwnd()), error.c_str(), L"MOV 导出", MB_OK | MB_ICONERROR);
-        return false;
-    } else if (IsBuiltInH264Recording(recorder) &&
-               !WriteBuiltInH264Frame(
-                   recorder, s.CaptureReadbackPixels(),
-                   static_cast<std::size_t>(capW) * capH * 4)) {
-        (*sysSlot)->UnlockRect();
-        FinishAviRecord(app);
-        return false;
-    }
     (*sysSlot)->UnlockRect();                                    // 0x46EECC
-    return true;
+    return PushVideoFrame(app, push, recorder, frameBytes);
 }
 
 }  // namespace mikumikustudio

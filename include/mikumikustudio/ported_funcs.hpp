@@ -431,8 +431,8 @@ void RenderShadowMap(MMDApp*, const float[16]);  // VA 0x00426CD0
 // Same native pass, with failure reporting for a borrowed MMV shadow snapshot.
 bool RenderShadowMapChecked(MMDApp*, const float[16]);
 bool RenderAccessoriesShadowChecked(MMDApp*);
-void RenderModelsFixed(MMDApp*);                 // VA 0x00425D20
-void RenderModelsEffect(MMDApp*, const float[16]); // VA 0x004277E0
+void RenderModelsFixed(MMDApp*, bool drawBackground = true);                  // VA 0x00425D20
+void RenderModelsEffect(MMDApp*, const float[16], bool drawBackground = true); // VA 0x004277E0
 void RenderAccessoriesFixed(MMDApp*);             // VA 0x004C4A10
 void RenderAccessoriesFixedRange(MMDApp*, int, int);
 void RenderAccessoriesProjectedGroundShadow(MMDApp*);

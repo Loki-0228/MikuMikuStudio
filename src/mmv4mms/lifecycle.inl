@@ -8,6 +8,7 @@ void Redraw(void*) {
 }
 void ReleasePlugin() {
     rendererColor.Reset();
+    EndMeshSampling();
     if(plugin&&api.runtime.destroy)api.runtime.destroy(plugin);
     plugin=nullptr;api={};menuApi={};
     if(library)FreeLibrary(library);

@@ -76,7 +76,7 @@ enum class AccessoryRenderPass : std::int32_t {
     Effect = 2,
     ProjectedGroundShadow = 3,
     ModelOutline = 4,
-    ModelEffect = 5,
+    ShadowDepth = 5,
 };
 
 enum class ViewportEditMode : std::int32_t {

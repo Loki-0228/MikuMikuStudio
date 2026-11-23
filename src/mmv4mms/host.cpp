@@ -18,6 +18,8 @@
 #include "btBulletDynamicsCommon.h"
 #include "mikumikustudio/mmv4mms.hpp"
 #include "mikumikustudio/native_mesh.hpp"
+#include "mikumikustudio/mesh_bake_cache.hpp"
+#include "../render/mesh_bake_geometry.hpp"
 #include "../plugins/scene_resource_budget.hpp"
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/model.hpp"
@@ -33,6 +35,7 @@
 #include "mmv/mesh.hpp"
 #include "mmv/mms.h"
 #include "mmv/menu.h"
+#include "mmv/mmv_layer_bake.h"
 #include "pmx_optional_fields.hpp"
 #include "material_pass.hpp"
 extern "C" float* ExpGetAcsWorldMat(float*,int);
@@ -44,6 +47,10 @@ MMDApp* host=nullptr;
 HMODULE library=nullptr;
 MmvMmsApi api{};
 MmvMenuApi menuApi{};
+MmvLayerBakeApi samplingApi{};
+std::vector<deformed_mesh_capture::Mesh> sampledMeshes;
+std::string meshSampleError;
+bool meshSampleReady = false;
 void* plugin=nullptr;
 bool attempted=false;
 uint64_t generation=0,frameNumber=0;
@@ -249,16 +256,17 @@ std::unique_ptr<Snapshot> AccessorySnapshot(mdl::AccessoryRecord* a,uint32_t ins
     const bool needMaterials=(demand&MMV_INPUT_DEMAND_MATERIALS)!=0;
     const bool needOriginal=(demand&MMV_INPUT_DEMAND_ORIGINAL_VERTICES)!=0;
     const bool needWeights=(demand&MMV_INPUT_DEMAND_WEIGHTS)!=0;
-    if(!needVertices&&!needTriangles){
-        if(needMaterials){
-            s->mesh.materials.resize(a->materialCount);
-            for(uint32_t i=0;i<a->materialCount;++i){auto& b=s->mesh.materials[i];const auto& m=static_cast<const D3DMATERIAL9*>(a->materials)[i];b.key="source:"+std::to_string(i);b.name="subset"+std::to_string(i);b.value.sourceMaterial=i;
-                memcpy(b.value.diffuse,&m.Diffuse,16);memcpy(b.value.ambient,&m.Ambient,12);memcpy(b.value.specular,&m.Specular,12);b.value.power=m.Power;
-                if(a->texturePaths){const auto* p=reinterpret_cast<const wchar_t*>(a->texturePaths[i]);b.texture.path=p;b.sphere.path=p+512;}
-            }
+    if(needMaterials){
+        const auto names = mesh_bake_cache::ImportedMaterialNames(a);
+        s->mesh.materials.resize(a->materialCount);
+        for(uint32_t i=0;i<a->materialCount;++i){auto& b=s->mesh.materials[i];const auto& m=static_cast<const D3DMATERIAL9*>(a->materials)[i];b.key="source:"+std::to_string(i);b.name="subset"+std::to_string(i);b.value.sourceMaterial=i;
+            if (names && i < names->size() && !(*names)[i].empty())
+                b.nameEn = b.name = Utf8((*names)[i].c_str());
+            memcpy(b.value.diffuse,&m.Diffuse,16);memcpy(b.value.ambient,&m.Ambient,12);memcpy(b.value.specular,&m.Specular,12);b.value.power=m.Power;
+            if(a->texturePaths){const auto* p=reinterpret_cast<const wchar_t*>(a->texturePaths[i]);b.texture.path=p;b.sphere.path=p+512;}
         }
-        return s;
     }
+    if(!needVertices&&!needTriangles) return s;
     // The loader already normalizes native accessories to this layout. Read
     // their live buffers directly; cloning every frame copies the entire mesh
     // through D3DX and allocates temporary GPU buffers for an unchanged layout.
@@ -285,12 +293,6 @@ std::unique_ptr<Snapshot> AccessorySnapshot(mdl::AccessoryRecord* a,uint32_t ins
     if(needWeights)for(auto& weight:s->weights)for(int slot=0;slot<4;++slot)weight.bones[slot]=-1;
     if(needTriangles&&needMaterials){DWORD* attributes=nullptr;Check(d3dx::MeshMethod<HRESULT(WINAPI*)(void*,DWORD,DWORD**),24>(clone)(clone,D3DLOCK_READONLY,&attributes),"Accessory attributes");
         for(uint32_t i=0;i<faces;++i)s->mesh.triangles[i].material=attributes[i];d3dx::MeshMethod<HRESULT(WINAPI*)(void*),25>(clone)(clone);}
-    if(needMaterials){s->mesh.materials.resize(a->materialCount);
-        for(uint32_t i=0;i<a->materialCount;++i){auto& b=s->mesh.materials[i];const auto& m=static_cast<const D3DMATERIAL9*>(a->materials)[i];b.key="source:"+std::to_string(i);b.name="subset"+std::to_string(i);b.value.sourceMaterial=i;
-            memcpy(b.value.diffuse,&m.Diffuse,16);memcpy(b.value.ambient,&m.Ambient,12);memcpy(b.value.specular,&m.Specular,12);b.value.power=m.Power;
-            if(a->texturePaths){const auto* p=reinterpret_cast<const wchar_t*>(a->texturePaths[i]);b.texture.path=p;b.sphere.path=p+512;}
-        }
-    }
     return s;
 }
 

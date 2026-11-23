@@ -1,6 +1,12 @@
 #include "mikumikustudio/local_data_path.hpp"
 #include "mikumikustudio/system_settings.hpp"
 #include "manager.hpp"
+#include "dx12_postprocess_host.hpp"
+#include "../legacy_mmhack/technique_table.hpp"
+#include "../render/mme_material_colors.hpp"
+#include "../render/mme_effect_clock.hpp"
+#include "../render/legacy_mme_assignment_text.hpp"
+#include <wrl/client.h>
 #include "mikumikustudio/mme_render_startup.hpp"
 #include "native_ui.hpp"
 #include "ui_property_refresh.hpp"
@@ -20,7 +26,14 @@
 #include "mikumikustudio/model.hpp"
 #include "mikumikustudio/plugin_storage.hpp"
 #include "mikumikustudio/plugin_runtime.hpp"
+#include "mikumikustudio/d3d12_native.hpp"
+#include "mikumikustudio/d3dx_effect.hpp"
+#include "mikumikustudio/d3dx_mesh.hpp"
+#include "mikumikustudio/effect_api.hpp"
+#include "mikumikustudio/legacy_mme.hpp"
 #include "mikumikustudio/legacy_undo_cursor.hpp"
+#include "mikumikustudio/native_mesh.hpp"
+#include "mikumikustudio/mesh_bake_cache.hpp"
 #include "mikumikustudio/main_panel_layout.hpp"
 #include "mikumikustudio/viewport_bounds.hpp"
 #include "mikumikustudio/system_settings_ui.hpp"
@@ -36,8 +49,11 @@
 #include <ShlObj.h>
 #include <d3d9.h>
 #include <commctrl.h>
+#include <array>
 #include <atomic>
+#include <cstring>
 #include <cwchar>
+#include <limits>
 
 namespace mikumikustudio { void LayoutViewportPanels(MMDApp*); }
 
@@ -46,6 +62,24 @@ namespace {
 std::unique_ptr<Manager> manager;
 std::unique_ptr<NativeUi> ui;
 std::unique_ptr<SharedHistory> history;
+uint64_t dx9FrameSerial = 0;
+thread_local bool dx9CarrierCaptureOnly = false;
+D3DCOLOR dx9FrameClearColor = D3DCOLOR_XRGB(255, 255, 255);
+uint64_t dx9ObjectFrame = UINT64_MAX;
+std::vector<MmsDx9SceneObjectV1> dx9Objects;
+std::vector<const void*> dx9ObjectRecords;
+std::vector<uint8_t> dx9ObjectVisibility;
+std::vector<uint64_t> dx9ObjectIdentities;
+uint64_t nextDx9ObjectIdentity = 0;
+struct Dx9MmeObject {
+    const void* record = nullptr;
+    uint64_t identity = 0;
+    std::wstring path;
+    std::optional<int32_t> vertexCount;
+    float modulation[4][4]{{}, {1, 1, 1, 1}, {}, {1, 1, 1, 1}};
+};
+std::array<Dx9MmeObject, kModelSlotCount + 255> dx9MmeObjects;
+uint64_t dx9MmeSceneGeneration = UINT64_MAX;
 #if !MMD_ORIGINAL_PROFILE
 class HistoryCommandHost final : public EditHost {
     MMDApp& app_;
@@ -384,6 +418,455 @@ void PluginFrameBegin(MMDApp* app) {
     if (!FlushDeviceWork(app)) { WakeDeviceWork(app); return; }
     manager->Render().FrameBegin();
 }
+
+void SetDx9FrameClearColor(D3DCOLOR color) noexcept { dx9FrameClearColor = color; }
+
+static bool NativeDx9EffectsEnabled(MMDApp* app, IDirect3DDevice9* device) {
+    return Dx9ViewportFallbackActive() && manager && app && app == owner && !closing && !deviceLost &&
+        app->Renderer() && device == app->Renderer()->device && !app->SceneMutationInProgress() &&
+        (!LegacyMmeLoaded() || LegacyMmeEffectsDisabled(app));
+}
+
+bool RecordDx9Clear(MMDApp* app, IDirect3DDevice9* device, DWORD count, const D3DRECT* rectangles,
+                    DWORD flags, D3DCOLOR color, float depth, DWORD stencil, bool sceneTarget) noexcept {
+    if (!NativeDx9EffectsEnabled(app, device)) return false;
+    const MmsDx9ClearV1 clear{Header<MmsDx9ClearV1>(), device, rectangles, count, flags, color, depth,
+        stencil, sceneTarget && (flags & D3DCLEAR_TARGET)};
+    return manager->RecordDx9Clear(clear);
+}
+
+HRESULT ClearDx9Offscreen(MMDApp* app, IDirect3DDevice9* device, DWORD count, const D3DRECT* rectangles,
+                          DWORD flags, D3DCOLOR color, float depth, DWORD stencil) noexcept {
+    if (RecordDx9Clear(app, device, count, rectangles, flags, color, depth, stencil, false)) return S_OK;
+    return device->Clear(count, rectangles, flags, color, depth, stencil);
+}
+
+static void CollectDx9FrameObjects(MMDApp& app) {
+    if (dx9ObjectFrame == dx9FrameSerial) return;
+    if (dx9MmeSceneGeneration != app.SceneGeneration()) {
+        dx9MmeObjects = {};
+        dx9MmeSceneGeneration = app.SceneGeneration();
+    }
+    dx9Objects.clear();
+    dx9ObjectRecords.clear();
+    dx9ObjectVisibility.clear();
+    dx9ObjectIdentities.clear();
+    const int split = app.state.accessoryRenderSplitOrder;
+    const auto addIdentity = [](std::size_t index, const void* record, const wchar_t* path) {
+        auto& cached = dx9MmeObjects[index];
+        if (cached.record != record || (record && cached.path != path)) {
+            cached = {};
+            cached.record = record;
+            if (record) {
+                cached.path = path;
+                cached.identity = ++nextDx9ObjectIdentity;
+            }
+        }
+        if (record) dx9ObjectIdentities.push_back(cached.identity);
+    };
+    int modelCount = 0;
+    for (int slot = 0; slot < kModelSlotCount; ++slot) {
+        const auto* raw = app.ModelSlot(slot);
+        addIdentity(slot, raw, raw ? mdl::Mdl(raw)->path : nullptr);
+        if (!raw) continue;
+        const auto& model = *mdl::Mdl(raw);
+        dx9Objects.push_back({model.path, MMS_OBJECT_MODEL, static_cast<uint32_t>(slot),
+            model.comboSelIndex + split});
+        dx9ObjectRecords.push_back(raw);
+        dx9ObjectVisibility.push_back(model.loadComplete ? 1 : 0);
+        ++modelCount;
+    }
+    for (int slot = 0; slot < 255; ++slot) {
+        const auto* accessory = app.AccessorySlot(slot);
+        addIdentity(kModelSlotCount + slot, accessory, accessory ? accessory->sourcePath : nullptr);
+        if (!accessory) continue;
+        dx9Objects.push_back({accessory->sourcePath, MMS_OBJECT_ACCESSORY, static_cast<uint32_t>(slot),
+            accessory->order < split ? accessory->order : accessory->order + modelCount + 1});
+        dx9ObjectRecords.push_back(accessory);
+        dx9ObjectVisibility.push_back(accessory->visible ? 1 : 0);
+    }
+    dx9ObjectFrame = dx9FrameSerial;
+}
+
+static unsigned char* ReadDx9EffectModel(MMDApp& app, uint32_t index) {
+    if (index >= dx9Objects.size() || dx9Objects[index].kind != MMS_OBJECT_MODEL) return nullptr;
+    return native_mesh::RenderModel(app.ModelSlot(dx9Objects[index].slot));
+}
+
+static mdl::AccessoryRecord* ReadDx9EffectAccessory(MMDApp& app, uint32_t index) {
+    if (index >= dx9Objects.size() || dx9Objects[index].kind != MMS_OBJECT_ACCESSORY) return nullptr;
+    return native_mesh::RenderAccessory(app.AccessorySlot(dx9Objects[index].slot));
+}
+
+static MmsResult MMS_CALL ReadDx9EffectObject(void* context, uint32_t index, MmsDx9EffectObjectV1* out) {
+    if (!context || !out || index >= dx9Objects.size()) return MMS_E_ARGUMENT;
+    auto& app = *static_cast<MMDApp*>(context);
+    MmsDx9EffectObjectV1 result{};
+    result.identity = dx9ObjectIdentities[index];
+    result.parentObjectIndex = result.parentBone = UINT32_MAX;
+    const int split = app.state.accessoryRenderSplitOrder;
+    if (auto* raw = ReadDx9EffectModel(app, index)) {
+        const auto& model = *mdl::Mdl(raw);
+        result.materialCount = model.materialCount;
+        result.boneCount = model.boneCount;
+        result.morphCount = model.morphCount;
+        const auto accessories = std::count_if(dx9Objects.begin(), dx9Objects.end(),
+            [](const auto& object) { return object.kind == MMS_OBJECT_ACCESSORY; });
+        result.drawOrder = dx9Objects[index].order - split + (std::min)(split, static_cast<int>(accessories));
+    } else if (const auto* accessory = ReadDx9EffectAccessory(app, index)) {
+        result.materialCount = accessory->materialCount;
+        result.drawOrder = accessory->order < split ? -static_cast<int>(accessory->order + 1) : dx9Objects[index].order;
+        EffectAccessoryWorldMatrix(app, *accessory, &result.accessoryWorld.m[0][0]);
+        std::copy_n(accessory->position, 3, result.position);
+        std::copy_n(accessory->rotation, 3, result.rotation);
+        result.scale = static_cast<float>(accessory->scale * 10.0);
+        result.opacity = accessory->opacity;
+        if (accessory->parentModel >= 0 && accessory->parentBone >= 0) {
+            const auto parent = std::find_if(dx9Objects.begin(), dx9Objects.end(), [&](const auto& object) {
+                return object.kind == MMS_OBJECT_MODEL && object.slot == static_cast<uint32_t>(accessory->parentModel);
+            });
+            if (parent != dx9Objects.end()) {
+                const auto parentIndex = static_cast<uint32_t>(parent - dx9Objects.begin());
+                const auto* raw = ReadDx9EffectModel(app, parentIndex);
+                if (raw && static_cast<uint32_t>(accessory->parentBone) < mdl::Mdl(raw)->boneCount) {
+                    result.parentObjectIndex = parentIndex;
+                    result.parentBone = accessory->parentBone;
+                }
+            }
+        }
+    } else return MMS_E_NOT_FOUND;
+    *out = result;
+    return MMS_OK;
+}
+
+static MmsResult MMS_CALL ReadDx9EffectMaterial(void* context, uint32_t index, uint32_t subset, D3DMATERIAL9* out) {
+    if (!context || !out) return MMS_E_ARGUMENT;
+    auto& app = *static_cast<MMDApp*>(context);
+    if (auto* raw = ReadDx9EffectModel(app, index)) {
+        const auto& model = *mdl::Mdl(raw);
+        if (!model.materials || subset >= model.materialCount) return MMS_E_NOT_FOUND;
+        std::memcpy(out, &mdl::Materials(raw)[subset], sizeof(*out));
+    } else if (const auto* accessory = ReadDx9EffectAccessory(app, index)) {
+        if (!accessory->materials || subset >= accessory->materialCount) return MMS_E_NOT_FOUND;
+        *out = static_cast<const D3DMATERIAL9*>(accessory->materials)[subset];
+    } else return MMS_E_NOT_FOUND;
+    return MMS_OK;
+}
+
+static MmsResult MMS_CALL ReadDx9EffectBone(void* context, uint32_t index, uint32_t bone, const char** name, D3DMATRIX* world) {
+    if (!context || (!name && !world)) return MMS_E_ARGUMENT;
+    auto* raw = ReadDx9EffectModel(*static_cast<MMDApp*>(context), index);
+    if (!raw || bone >= mdl::Mdl(raw)->boneCount || !mdl::Mdl(raw)->boneTable) return MMS_E_NOT_FOUND;
+    const auto& record = mdl::Bones(raw)[bone];
+    if (name) *name = record.name;
+    if (world) EffectBoneWorldMatrix(record, &world->m[0][0]);
+    return MMS_OK;
+}
+
+static MmsResult MMS_CALL ReadDx9EffectMorph(void* context, uint32_t index, uint32_t morph, const char** name, float* value) {
+    if (!context || (!name && !value)) return MMS_E_ARGUMENT;
+    auto* raw = ReadDx9EffectModel(*static_cast<MMDApp*>(context), index);
+    if (!raw || morph >= mdl::Mdl(raw)->morphCount || !mdl::Mdl(raw)->morphs) return MMS_E_NOT_FOUND;
+    const auto& record = mdl::Morphs(raw)[morph];
+    if (name) *name = record.name;
+    if (value) *value = record.value;
+    return MMS_OK;
+}
+
+static MmsResult MMS_CALL ReadDx9MaterialName(void* context, uint32_t index, uint32_t subset,
+                                             uint32_t english, const wchar_t** name) {
+    if (!context || !name || english > 1) return MMS_E_ARGUMENT;
+    *name = nullptr;
+    try {
+        auto& app = *static_cast<MMDApp*>(context);
+        if (const auto* accessory = ReadDx9EffectAccessory(app, index)) {
+            if (subset >= accessory->materialCount) return MMS_E_NOT_FOUND;
+            const auto names = mesh_bake_cache::ImportedMaterialNames(app.AccessorySlot(dx9Objects[index].slot));
+            if (!names || subset >= names->size() || (*names)[subset].empty()) return MMS_E_NOT_FOUND;
+            thread_local std::wstring label;
+            label = (*names)[subset];
+            *name = label.c_str();
+            return MMS_OK;
+        }
+        const auto* raw = ReadDx9EffectModel(app, index);
+        if (!raw || subset >= mdl::Mdl(raw)->materialCount) return MMS_E_NOT_FOUND;
+        const auto id = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(raw));
+        if (const auto* generated = native_mesh::MaterialName(id, static_cast<int>(subset), english != 0)) {
+            *name = generated;
+        } else {
+            thread_local std::wstring text;
+            text = text_encoding::MaterialName(*mdl::Mdl(raw), subset, english != 0);
+            *name = text.c_str();
+        }
+        return MMS_OK;
+    } catch (...) { return MMS_E_FAILED; }
+}
+
+static const MmeEffectClock::Snapshot& Dx9EffectClocks(MMDApp& app) noexcept {
+    return app.RecordingWindow() ? Dx9OutputEffectClock().Values() : HostMmeEffectClock().Values();
+}
+
+bool RecordDx9Scene(MMDApp* app, IDirect3DDevice9* device, uint32_t phase) noexcept {
+    if (!NativeDx9EffectsEnabled(app, device)) return false;
+    const bool captureFrame = phase == MMS_DX9_SCENE_CAPTURE_FRAME;
+    if (captureFrame) {
+        ++dx9FrameSerial;
+        const auto now = MmeEffectClock::Clock::now();
+        const auto timeline = EffectTimelineSeconds(*app);
+        if (app->RecordingWindow())
+            Dx9OutputEffectClock().Sample(now, timeline, app->state.recordedFrameCount);
+        else
+            HostMmeEffectClock().SampleFrame(now, timeline, !app->PlaybackActive());
+    }
+    if (!manager->HasDx9SceneRecorder(phase)) return false;
+    try {
+        CollectDx9FrameObjects(*app);
+        MmsDx9SceneFrameV1_6 payload{};
+        auto& snapshot = payload.effect.lifecycle;
+        auto& frame = snapshot.timing.frame;
+        const auto& clocks = Dx9EffectClocks(*app);
+        frame = {Header<MmsDx9SceneFrameV1>(), device, app->EnvFileName(),
+            deviceGeneration, dx9FrameSerial, dx9Objects.data(), dx9ObjectVisibility.data(),
+            static_cast<uint32_t>(dx9Objects.size()), clocks[2]};
+        std::copy_n(app->LightDirection(), 3, frame.lightDirection);
+        std::memcpy(frame.lightViewProjection, &app->LightViewProjection(), sizeof(frame.lightViewProjection));
+        frame.clearColor = dx9FrameClearColor;
+        frame.h.minor = phase == MMS_DX9_SCENE_CAPTURE_CARRIERS ? MMS_DX9_SCENE_CARRIER_CAPTURE_MINOR :
+            MMS_DX9_SCENE_FRAME_CAPTURE_MINOR;
+        const bool lifecycle = manager->HasDx9SceneRecorder(MMS_DX9_SCENE_GEOMETRY_BEGIN);
+        int requested = app->state.renderPassCount;
+        if (lifecycle) {
+            // ID3DXEffect derives from IUnknown. MMS keeps the D3DX headers out of the host build.
+            payload.effect.inputs = {app, reinterpret_cast<IUnknown*>(app->Renderer()->effect),
+                !app->PlaybackActive(), UiUsesEnglishNames(app->EnglishUI()),
+                ReadDx9EffectObject, ReadDx9EffectMaterial, ReadDx9EffectBone, ReadDx9EffectMorph};
+            payload.readMaterialName = ReadDx9MaterialName;
+            frame.h = {sizeof(snapshot), 1, MMS_DX9_SCENE_FRAME_LIFECYCLE_MINOR};
+            snapshot.remainingGeometryReplays = static_cast<uint32_t>((std::max)(requested, 0));
+            if (captureFrame) {
+                snapshot.replayContext = &requested;
+                snapshot.setGeometryReplays = [](void* context, uint32_t count) -> MmsResult {
+                    if (!context || count > static_cast<uint32_t>((std::numeric_limits<int>::max)()))
+                        return MMS_E_ARGUMENT;
+                    *static_cast<int*>(context) = static_cast<int>(count);
+                    return MMS_OK;
+                };
+            }
+        } else if (captureFrame) {
+            frame.h = {sizeof(snapshot.timing), 1, MMS_DX9_SCENE_CLOCKS_MINOR};
+        }
+        if (captureFrame || lifecycle)
+            std::copy_n(clocks.data(), 4, snapshot.timing.clocks);
+        const auto accepted = manager->RecordDx9Scene(payload, phase);
+        if (accepted && lifecycle && captureFrame) app->state.renderPassCount = requested;
+        return accepted;
+    } catch (...) { return false; }
+}
+
+static std::optional<int32_t> ReadDx9MmeVertexCount(IDirect3DDevice9& device, const MmsDx9GeometryV1& geometry) {
+    Microsoft::WRL::ComPtr<IDirect3DVertexBuffer9> buffer;
+    UINT offset = 0, stride = 0;
+    if (geometry.mesh) {
+        // DrawSubset binds the mesh's stream after this callback.
+        stride = d3dx::MeshMethod<DWORD(WINAPI*)(void*), 8>(geometry.mesh)(geometry.mesh);
+        if (FAILED(d3dx::MeshVertexBuffer(geometry.mesh, &buffer))) return {};
+    } else if (FAILED(device.GetStreamSource(0, &buffer, &offset, &stride))) {
+        return {};
+    }
+    D3DVERTEXBUFFER_DESC desc{};
+    if (!buffer || !stride || FAILED(buffer->GetDesc(&desc))) return {};
+    return static_cast<int32_t>(desc.Size / stride);
+}
+
+static void CaptureDx9MmeFlags(MmsDx9MaterialDrawV1_8& draw, IDirect3DDevice9& device,
+                              void* effect, bool shader, bool accessory, bool object) {
+    draw.baseTextureStage = draw.sphereTextureStage = UINT32_MAX;
+    DWORD blend = D3DBLEND_INVSRCALPHA;
+    device.GetRenderState(D3DRS_DESTBLEND, &blend);
+    if (blend == D3DBLEND_ONE) draw.mmeFlags |= MMS_MME_ADDITIVE;
+    if (effect && d3dx::FxGetBool(effect, "parthf")) draw.mmeFlags |= MMS_MME_SHADOW_PARTIAL;
+
+    const auto hasTexture = [&device](DWORD stage) {
+        Microsoft::WRL::ComPtr<IDirect3DBaseTexture9> texture;
+        return SUCCEEDED(device.GetTexture(stage, &texture)) && texture;
+    };
+    if (shader && effect) {
+        if (d3dx::FxGetBool(effect, "transp")) draw.mmeFlags |= MMS_MME_CHARACTER_TRANSPARENT;
+        using mme_re::mmhack::technique_table;
+        const auto* name = d3dx::FxCurrentTechniqueName(effect);
+        const auto found = std::find_if(technique_table.begin(), technique_table.end(), [name](const auto& technique) {
+            return name && std::strcmp(name, technique.name) == 0;
+        });
+        const DWORD flags = found == technique_table.end() ? 0 : found->flags;
+        const bool baseUsed = (flags & 0xff) != 0;
+        if (baseUsed && hasTexture(1)) draw.baseTextureStage = 1;
+        if (flags & 0xff00) {
+            const DWORD stage = baseUsed ? 2 : 1;
+            if (hasTexture(stage)) draw.sphereTextureStage = stage;
+            draw.mmeFlags |= MMS_MME_USE_SPHERE_MAP;
+            if (flags & 0xff0000) draw.mmeFlags |= MMS_MME_USE_SUBTEXTURE;
+            else if (d3dx::FxGetBool(effect, "spadd")) draw.mmeFlags |= MMS_MME_SPHERE_MAP_ADD;
+        }
+        if (object && !(flags & 0xff000000)) draw.mmeFlags |= MMS_MME_USE_TOON;
+    } else {
+        if (object && !accessory) draw.mmeFlags |= MMS_MME_USE_TOON;
+        for (DWORD stage = accessory ? 0 : 1; stage < 3; ++stage) {
+            DWORD operation = D3DTOP_DISABLE;
+            device.GetTextureStageState(stage, D3DTSS_COLOROP, &operation);
+            if (operation == D3DTOP_DISABLE) break;
+            if (!hasTexture(stage)) continue;
+            DWORD transform = 0;
+            device.GetTextureStageState(stage, D3DTSS_TEXTURETRANSFORMFLAGS, &transform);
+            if (transform != D3DTTFF_COUNT2) {
+                draw.baseTextureStage = stage;
+                continue;
+            }
+            draw.sphereTextureStage = stage;
+            draw.mmeFlags |= MMS_MME_USE_SPHERE_MAP;
+            draw.mmeFlags &= ~(MMS_MME_USE_SUBTEXTURE | MMS_MME_SPHERE_MAP_ADD);
+            DWORD coordinates = 0;
+            device.GetTextureStageState(stage, D3DTSS_TEXCOORDINDEX, &coordinates);
+            if (coordinates != D3DTSS_TCI_CAMERASPACENORMAL) draw.mmeFlags |= MMS_MME_USE_SUBTEXTURE;
+            else if (operation == D3DTOP_ADD) draw.mmeFlags |= MMS_MME_SPHERE_MAP_ADD;
+        }
+    }
+    if (draw.baseTextureStage != UINT32_MAX) draw.mmeFlags |= MMS_MME_USE_TEXTURE;
+}
+
+void SetDx9CarrierCaptureOnly(bool enabled) noexcept { dx9CarrierCaptureOnly = enabled; }
+
+bool RecordDx9Background(MMDApp* app, IDirect3DDevice9* device,
+                        const MmsDx9GeometryV1& geometry, bool indexed) noexcept {
+    const bool enabled = !dx9CarrierCaptureOnly && NativeDx9EffectsEnabled(app, device);
+    if (!enabled) return false;
+    const MmsDx9BackgroundDrawV1 draw{Header<MmsDx9BackgroundDrawV1>(), device, geometry, indexed};
+    return manager->RecordDx9Background(draw);
+}
+
+bool RecordDx9Material(MMDApp* app, IDirect3DDevice9* device, HRESULT (*submit)(void*),
+                       void* context, const MmsDx9GeometryV1& geometry, HRESULT& result,
+                       const float* edgeColor, const D3DMATRIX* zplotObjectWorld) noexcept {
+    const bool captureOnly = dx9CarrierCaptureOnly;
+    if (captureOnly) result = S_OK;
+    if (!NativeDx9EffectsEnabled(app, device) || !app->state.activeRenderObject ||
+        !manager->HasDx9MaterialRecorder()) return captureOnly;
+    const auto pass = app->ActiveRenderPass();
+    uint32_t mode;
+    switch (pass) {
+    case AccessoryRenderPass::FixedFunction: mode = MMS_DX9_DRAW_OBJECT; break;
+    case AccessoryRenderPass::Effect: mode = MMS_DX9_DRAW_OBJECT_SS; break;
+    case AccessoryRenderPass::ShadowDepth: mode = MMS_DX9_DRAW_ZPLOT; break;
+    case AccessoryRenderPass::ModelOutline: mode = MMS_DX9_DRAW_EDGE; break;
+    case AccessoryRenderPass::ProjectedGroundShadow: mode = MMS_DX9_DRAW_SHADOW; break;
+    default: return captureOnly;
+    }
+    try {
+        CollectDx9FrameObjects(*app);
+        const auto* source = native_mesh::SourceObject(app->state.activeRenderObject);
+        const auto found = std::find(dx9ObjectRecords.begin(), dx9ObjectRecords.end(), source);
+        if (found == dx9ObjectRecords.end()) return captureOnly;
+        const auto index = static_cast<uint32_t>(found - dx9ObjectRecords.begin());
+        const int subset = dx9Objects[index].kind == MMS_OBJECT_ACCESSORY ?
+            mdl::Accessory(app->state.activeRenderObject)->currentMaterial :
+            mdl::Mdl(static_cast<unsigned char*>(app->state.activeRenderObject))->toonShared;
+        if (subset < 0) return captureOnly;
+        struct Submission {
+            HRESULT (*draw)(void*);
+            void* context;
+            HRESULT result = S_OK;
+            bool issued = false;
+        } state{submit, context};
+        MmsDx9MaterialDrawV1_9 snapshot{};
+        auto& colors = snapshot.flags.colors;
+        auto& depth = colors.depth;
+        auto& extended = depth.authored;
+        auto& shader = extended.shader;
+        auto& outline = shader.outline;
+        auto& draw = outline.draw;
+        draw = {Header<MmsDx9MaterialDrawV1>(), device, app->EnvFileName(),
+            deviceGeneration, dx9FrameSerial, dx9Objects.data(), static_cast<uint32_t>(dx9Objects.size()),
+            index, static_cast<uint32_t>(subset), mode, Dx9EffectClocks(*app)[2]};
+        draw.h.minor = 2;
+        if (edgeColor && mode == MMS_DX9_DRAW_EDGE) {
+            draw.h = {sizeof(outline), 1, MMS_DX9_MATERIAL_EDGE_COLOR_MINOR};
+            std::copy_n(edgeColor, 4, outline.edgeColor);
+            colors.hasHostEdgeColor = 1;
+        }
+        if (mode == MMS_DX9_DRAW_OBJECT_SS || mode == MMS_DX9_DRAW_ZPLOT) {
+            draw.h = {sizeof(extended), 1, MMS_DX9_MATERIAL_AUTHORED_COLOR_MINOR};
+            std::fill_n(shader.toonColor, 4, 1.f);
+            if (dx9Objects[index].kind == MMS_OBJECT_MODEL) {
+                auto* model = static_cast<unsigned char*>(app->state.activeRenderObject);
+                if (static_cast<unsigned>(subset) < mdl::Mdl(model)->materialCount)
+                    std::memcpy(&extended.material, &mdl::Materials(model)[subset], sizeof(extended.material));
+                if (pass == AccessoryRenderPass::Effect) {
+                    std::fill_n(shader.toonColor, 4, 0.f);
+                    if (auto* effect = app->Renderer()->effect) {
+                        using GetValue = HRESULT(WINAPI*)(void*, const char*, void*, UINT);
+                        d3dx::EffectMethod<GetValue, 21>(effect)(effect, "ToonColor", shader.toonColor,
+                            sizeof(shader.toonColor));
+                    }
+                }
+            } else {
+                const auto& accessory = *mdl::Accessory(app->state.activeRenderObject);
+                if (accessory.materials && static_cast<unsigned>(subset) < accessory.materialCount)
+                    extended.material = static_cast<const D3DMATERIAL9*>(accessory.materials)[subset];
+            }
+            shader.specularPower = extended.material.Power;
+        }
+        if (mode == MMS_DX9_DRAW_ZPLOT) {
+            draw.h = {sizeof(depth), 1, MMS_DX9_MATERIAL_ZPLOT_DRAW_MINOR};
+            if (zplotObjectWorld) depth.objectWorld = *zplotObjectWorld;
+            else for (unsigned i = 0; i < 4; ++i) depth.objectWorld.m[i][i] = 1.f;
+        }
+        Microsoft::WRL::ComPtr<IDirect3DVertexShader9> vertexShader;
+        device->GetVertexShader(&vertexShader);
+        auto* effect = app->Renderer()->effect;
+        const bool accessory = dx9Objects[index].kind == MMS_OBJECT_ACCESSORY;
+        const auto& object = dx9Objects[index];
+        auto& cached = dx9MmeObjects[(accessory ? kModelSlotCount : 0u) + object.slot];
+        if (!cached.vertexCount) cached.vertexCount = ReadDx9MmeVertexCount(*device, geometry);
+        const auto subsetCount = accessory ? mdl::Accessory(app->state.activeRenderObject)->materialCount :
+            mdl::Mdl(static_cast<unsigned char*>(app->state.activeRenderObject))->materialCount;
+        snapshot.counts = {cached.vertexCount.value_or(0), static_cast<int32_t>(subsetCount)};
+        CaptureDx9MmeFlags(snapshot.flags, *device, effect, vertexShader != nullptr, accessory, mode <= MMS_DX9_DRAW_OBJECT_SS);
+        if (vertexShader && effect) {
+            using GetValue = HRESULT(WINAPI*)(void*, const char*, void*, UINT);
+            const auto read = d3dx::EffectMethod<GetValue, 21>(effect);
+            read(effect, "EgColor", colors.mmeColors.egColor, sizeof(colors.mmeColors.egColor));
+            read(effect, "SpcColor", colors.mmeColors.spcColor, sizeof(colors.mmeColors.spcColor));
+            read(effect, "DifColor", colors.mmeColors.difColor, sizeof(colors.mmeColors.difColor));
+            constexpr const char* names[]{"TexCAdd", "TexCMul", "SphCAdd", "SphCMul"};
+            std::memset(cached.modulation, 0, sizeof(cached.modulation));
+            for (unsigned i = 0; i < std::size(names); ++i)
+                read(effect, names[i], cached.modulation[i], sizeof(cached.modulation[i]));
+            snapshot.useModelShaderModulation = !accessory;
+        } else {
+            D3DMATERIAL9 material{};
+            D3DLIGHT9 light{};
+            device->GetMaterial(&material);
+            device->GetLight(0, &light);
+            colors.mmeColors = ComposeMmeFixedColors(material, light, accessory);
+        }
+        std::memcpy(snapshot.textureModulation, cached.modulation, sizeof(snapshot.textureModulation));
+        draw.clearColor = dx9FrameClearColor;
+        draw.geometry = &geometry;
+        std::copy_n(app->LightDirection(), 3, draw.lightDirection);
+        std::memcpy(draw.lightViewProjection, &app->LightViewProjection(), sizeof(draw.lightViewProjection));
+        draw.context = &state;
+        draw.submit = [](void* p) -> HRESULT {
+            if (dx9CarrierCaptureOnly) return D3DERR_INVALIDCALL;
+            auto& state = *static_cast<Submission*>(p);
+            state.issued = true;
+            const auto current = state.draw(state.context);
+            if (SUCCEEDED(state.result)) state.result = current;
+            return current;
+        };
+        const bool handled = manager->RecordDx9Material(snapshot);
+        result = state.result;
+        return captureOnly || handled || state.issued;
+    } catch (...) { return captureOnly; }
+}
 void PluginFrameEnd(MMDApp* app) {
     if (!manager || !app || owner != app || manager->InCallback()) return;
     manager->Render().FrameEnd();
@@ -415,6 +898,9 @@ static void InitializeRuntime(MMDApp* app, bool migrationTest) {
         if (runtimeBinding == UINT64_MAX) throw std::runtime_error("plugin runtime binding exhausted");
         ++runtimeBinding;
         owner = app; closing = false;
+        HostMmeEffectClock() = {};
+        dx9ObjectFrame = UINT64_MAX;
+        dx9MmeSceneGeneration = UINT64_MAX;
         deviceGeneration = 1; deviceLost = false;
         businessEvents.clear(); propertyProbeIds.clear();
         historyUiPending = false; pendingEffects = HistoryEffects::None; historyUiGeneration = 0;
@@ -430,9 +916,27 @@ static void InitializeRuntime(MMDApp* app, bool migrationTest) {
         });
 #endif
         manager->SetRefreshGuard([app] { return !closing && app->WindowLayoutReady() && !app->SceneMutationInProgress(); });
-        manager->SetDx12ViewportProjectChanged([app] {
+        manager->SetDx12ViewportProjectChanged([app](bool dirty) {
             if (app != owner || closing || app->SceneMutationInProgress()) return false;
-            app->SceneModified() = 1;
+            if (dirty) app->SceneModified() = 1;
+            updates::RequestViewport(app);
+            return true;
+        });
+        manager->SetViewportBackendControl([app](bool preferDx9) -> MmsResult {
+            if (app != owner || closing) return MMS_E_NOT_READY;
+            if (app->SceneMutationInProgress() || app->RecordingWindow() ||
+                app->FrameStepPlayback() || app->state.recordPlaybackStartPending) return MMS_E_BUSY;
+            if (preferDx9 && LegacyMmeLoaded() && !LegacyMmeEffectsDisabled(app)) return MMS_E_UNSUPPORTED;
+            const auto result = SetDx9ViewportPreference(preferDx9);
+            if (result == MMS_OK) {
+                if (!preferDx9) EnableD3D12Native(true);
+                updates::RequestViewport(app);
+            }
+            return result;
+        });
+        manager->SetDx12MaterialRedraw([app] {
+            if (app != owner || closing || app->SceneMutationInProgress()) return false;
+            InvalidateD3D12MaterialPreview();
             updates::RequestViewport(app);
             return true;
         });
@@ -578,6 +1082,8 @@ void Shutdown() {
     if (closing || shutdownPreflight) return;
     shutdownPreflight = true;
     struct PreflightGuard { ~PreflightGuard() { shutdownPreflight = false; } } preflightGuard;
+    FinishD3D12VideoExport(owner);
+    QuiesceD3D12Postprocess();
     // A prepared load blocks event dispatch. Cancel it while the app and all
     // plugin services are still alive, then deliver committed edit events
     // before setting the integration's closing flag or disabling history.
@@ -778,14 +1284,54 @@ bool HandleShortcut(unsigned key, bool viewportFocused) {
     unsigned modifiers = ((GetKeyState(VK_CONTROL) & 0x8000) ? 1 : 0) | ((GetKeyState(VK_SHIFT) & 0x8000) ? 2 : 0) | ((GetKeyState(VK_MENU) & 0x8000) ? 4 : 0);
     bool handled = false; Boundary([&] { if (ui) handled = ui->Shortcut(key, modifiers, viewportFocused); return MMS_OK; }); return handled;
 }
-bool HandleDialogMessage(MSG* message) { return ui && !closing && ui->DialogMessage(message); }
+bool HandleDialogMessage(MSG* message) {
+    return !closing && ((manager && manager->HandleDx12EditorMessage(message)) ||
+                       (ui && ui->DialogMessage(message)));
+}
 bool InCallback() { return manager && manager->InCallback(); }
 bool HasDx12ViewportPass() noexcept { return manager && manager->HasDx12ViewportPass(); }
-std::int32_t RecordDx12ViewportPass(const MmsDx12ViewportFrameV1& frame) noexcept {
-    return manager ? manager->RecordDx12ViewportPass(frame) : MMS_E_NOT_READY;
+bool HasDx12FramePrepare(bool video) noexcept { return manager && manager->HasDx12FramePrepare(video); }
+bool HasDx12VideoExportPass(std::uint32_t mode) noexcept { return manager && manager->HasDx12VideoExportPass(mode); }
+std::int32_t BeginDx12VideoExport(std::uint64_t generation, std::uint32_t mode) noexcept {
+    return manager ? manager->BeginDx12VideoExport(generation, mode) : MMS_E_NOT_READY;
+}
+void EndDx12VideoExport(std::uint64_t generation) noexcept {
+    if (manager) manager->EndDx12VideoExport(generation);
+}
+void ReadDx12Carriers(const wchar_t* project, const MmsDx12SceneObjectV1* objects,
+                      std::uint32_t count, std::uint8_t* consumed) noexcept {
+    if (manager) manager->ReadDx12Carriers(project, objects, count, consumed);
+}
+std::int32_t RecordDx12ViewportPass(const MmsDx12ViewportFrameV1& frame,
+    const MmsDx12EffectClocksV1& clocks, const MmsSpan& styles, const MmsDx12SceneTargetsV1& outputs,
+    const MmsSpan& postprocessImages, const MmsDx12VideoSampleInfoV1* video) noexcept {
+    return manager ? manager->RecordDx12ViewportPass(frame, clocks, styles, outputs, postprocessImages, video) : MMS_E_NOT_READY;
+}
+std::int32_t RecordDx12ViewportPreprocess(const MmsDx12ViewportFrameV1& frame,
+    const MmsDx12EffectClocksV1& clocks, const Dx12SceneTargetSink* targets,
+    const MmsDx12VideoSampleInfoV1* video) noexcept {
+    return manager ? manager->RecordDx12ViewportPreprocess(frame, clocks, targets, video) : MMS_E_NOT_READY;
+}
+std::int32_t PrepareDx12ViewportFrame(const MmsDx12ViewportFrameV1& frame,
+    const MmsDx12EffectClocksV1& clocks, const Dx12SceneTargetSink* targets,
+    const MmsDx12VideoSampleInfoV1* video) noexcept {
+    return manager ? manager->PrepareDx12ViewportFrame(frame, clocks, targets, video) : MMS_E_NOT_READY;
 }
 void RetireDx12Viewport(std::uint64_t generation) noexcept {
     if (manager) manager->RetireDx12Viewport(generation);
+}
+bool HasDx12Postprocess(uint32_t exportMode) noexcept { return manager && manager->HasDx12Postprocess(exportMode); }
+MmsResult RecordDx12Postprocess(MmsDx12PostprocessFrameV1_1 frame, const Dx12PostprocessCommandSink& sink) noexcept {
+    return manager ? manager->RecordDx12Postprocess(frame, sink) : MMS_E_NOT_READY;
+}
+void RetireDx12Postprocess(std::uint64_t generation) noexcept {
+    if (manager) manager->RetireDx12Postprocess(generation);
+}
+bool HasDx12MaterialSelectors(std::uint32_t minimumMinor) noexcept {
+    return manager && manager->HasDx12MaterialSelectors(minimumMinor);
+}
+ID3D12PipelineState* SelectDx12Material(const MmsDx12MaterialDrawV1& draw, bool* programReady, std::uint32_t mode) noexcept {
+    return manager ? manager->SelectDx12Material(draw, programReady, mode) : nullptr;
 }
 bool CloseBlocked(MMDApp* app) noexcept {
     if (owner != app) return false;

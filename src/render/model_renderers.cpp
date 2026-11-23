@@ -1,4 +1,5 @@
 #include "mikumikustudio/legacy_mmd_plugin.hpp"
+#include "../plugins/legacy_device_dispatch.hpp"
 #include "mikumikustudio/transparent_capture.hpp"
 #include "mikumikustudio/legacy_mme.hpp"
 #include "mikumikustudio/shadow_filter.hpp"
@@ -50,6 +51,8 @@
 #include "mikumikustudio/build_profile.hpp"
 #if !MMD_ORIGINAL_PROFILE
 #include "mikumikustudio/native_shadow_projection.hpp"
+#include "mikumikustudio/plugin_runtime.hpp"
+#include <mms/dx9_material.h>
 #endif
 
 namespace mikumikustudio {
@@ -617,6 +620,17 @@ void ResolveModelToonColor(MMDApp* app, D3DRenderer* sub, const mdl::ModelRecord
         if (ModelToonTablePath(model, index, path)) CachedTextureColor(sub, path, out);
     }
 }
+
+void ResolveModelEffectToonColor(MMDApp* app, D3DRenderer* sub, unsigned char* model,
+    const mdl::ModelMaterialRecord& material, unsigned materialIndex, float out[4]) {
+    const auto& record = *mdl::Mdl(model);
+    ResolveModelToonColor(app, sub, record, material, out);
+    if (record.physicsMode != 2) return;
+    const auto& add = mdl::MaterialMorphAdd(model)[materialIndex].channels;
+    const auto& mul = mdl::MaterialMorphMul(model)[materialIndex].channels;
+    for (unsigned i = 0; i < 3; ++i) out[i] = out[i] * mul.toonTint[i] + add.toonTint[i];
+    out[3] = add.toonTint[3] + mul.toonTint[3];
+}
 namespace {
 
 bool HasSuffix(const wchar_t* value, const wchar_t* lower,
@@ -1055,16 +1069,7 @@ void ConfigureEffectMaterial(MMDApp* app, D3DRenderer* sub,
     SetEffectColor(effect, "MatSpcColor", specular);
 
     float toon[4];
-    ResolveModelToonColor(app, sub, *mdl::Mdl(model), record, toon);
-    if (mdl::Mdl(model)->physicsMode == 2) {
-        const mdl::MaterialMorphChannels& add =
-            mdl::MaterialMorphAdd(model)[materialIndex].channels;
-        const mdl::MaterialMorphChannels& mul =
-            mdl::MaterialMorphMul(model)[materialIndex].channels;
-        for (int i = 0; i < 3; ++i)
-            toon[i] = toon[i] * mul.toonTint[i] + add.toonTint[i];
-        toon[3] = add.toonTint[3] + mul.toonTint[3];
-    }
+    ResolveModelEffectToonColor(app, sub, model, record, materialIndex, toon);
     FxSetFloatArray(effect, "ToonColor", toon, 4);
 
     const D3DCOLORVALUE& lightSpecular = app->SceneLight().Specular;
@@ -2450,9 +2455,16 @@ void DrawModelEdgeGeometry(MMDApp* app, unsigned char* model,
             const float defaultColor[]={app->ModelOutlineColorRed()*(1.f/256.f),
                 app->ModelOutlineColorGreen()*(1.f/256.f),app->ModelOutlineColorBlue()*(1.f/256.f),1};
             const float* color=effectEdge?(pmx && sub->postProcessEnabled?record.edgeColor:defaultColor):nullptr;
-            if(projectedShadow || !antialias::DrawOutline(app,model,firstIndex,count,color))
+            HRESULT result;
+            if (projectedShadow) {
                 legacy_mmd_plugin::DrawIndexedPrimitive(device, D3DPT_TRIANGLELIST, 0, 0,
                     state.vertexCount, firstIndex, count / 3);
+            } else if (!legacy_mmd_plugin::RecordIndexedMaterial(device, D3DPT_TRIANGLELIST, 0, 0,
+                    state.vertexCount, firstIndex, count / 3, result, color) &&
+                !antialias::DrawOutline(app, model, firstIndex, count, color)) {
+                legacy_mmd_plugin::device_dispatch::DrawIndexedPrimitive(device, D3DPT_TRIANGLELIST, 0, 0,
+                    state.vertexCount, firstIndex, count / 3);
+            }
         }
         firstIndex += count;
     }
@@ -2632,6 +2644,16 @@ void DrawModelOutlines(MMDApp* app, bool effectEdge) {
     antialias::FinishOutlines(app);
 }
 
+void DrawBackgroundQuad(MMDApp* app, IDirect3DDevice9* device) {
+#if !MMD_ORIGINAL_PROFILE
+    const MmsDx9GeometryV1 geometry{nullptr, 0, D3DPT_TRIANGLELIST, 0, 0, 0, 0, 2};
+    if (plugins::RecordDx9Background(app, device, geometry, false)) return;
+#else
+    (void)app;
+#endif
+    device->DrawPrimitive(D3DPT_TRIANGLELIST, 0, 2);
+}
+
 void DrawGroundGeometry(MMDApp* app, IDirect3DDevice9* device) {
     if (app->GroundGridEnabled() == 0)
         return;
@@ -2643,7 +2665,11 @@ void DrawGroundGeometry(MMDApp* app, IDirect3DDevice9* device) {
         device->SetFVF(66);
         device->SetStreamSource(0, vb, 0, 16);
         device->SetIndices(ib);
-        legacy_mmd_plugin::DrawIndexedPrimitive(device, D3DPT_LINELIST, 0, 0, 90, 0, 45);
+#if !MMD_ORIGINAL_PROFILE
+        const MmsDx9GeometryV1 geometry{nullptr, 0, D3DPT_LINELIST, 0, 0, 90, 0, 45};
+        if (!plugins::RecordDx9Background(app, device, geometry, true))
+#endif
+            legacy_mmd_plugin::DrawIndexedPrimitive(device, D3DPT_LINELIST, 0, 0, 90, 0, 45);
     }
 
     device->SetRenderState(D3DRS_ALPHATESTENABLE, FALSE);
@@ -2655,7 +2681,7 @@ void DrawGroundGeometry(MMDApp* app, IDirect3DDevice9* device) {
     if (plane != nullptr) {
         device->SetStreamSource(0, plane, 0, 16);
         device->SetFVF(66);
-        device->DrawPrimitive(D3DPT_TRIANGLELIST, 0, 2);
+        DrawBackgroundQuad(app, device);
     }
     device->SetRenderState(D3DRS_ALPHABLENDENABLE, FALSE);
     if (stencil)
@@ -2663,7 +2689,7 @@ void DrawGroundGeometry(MMDApp* app, IDirect3DDevice9* device) {
     device->SetRenderState(D3DRS_ALPHATESTENABLE, TRUE);
 }
 
-void DrawPreModelQuad(IDirect3DDevice9* device,
+void DrawPreModelQuad(MMDApp* app, IDirect3DDevice9* device,
                       IDirect3DTexture9* texture,
                       IDirect3DVertexBuffer9* vertices) {
     if (texture == nullptr || vertices == nullptr)
@@ -2673,19 +2699,19 @@ void DrawPreModelQuad(IDirect3DDevice9* device,
     device->SetStreamSource(0, vertices, 0, 28);
     device->SetFVF(D3DFVF_XYZRHW | D3DFVF_DIFFUSE | D3DFVF_TEX1);
     // Both background buffers contain six vertices (two independent triangles).
-    device->DrawPrimitive(D3DPT_TRIANGLELIST, 0, 2);
+    DrawBackgroundQuad(app, device);
     device->SetRenderState(D3DRS_ZENABLE, TRUE);
 }
 
 void DrawPreModelQuads(MMDApp* app, IDirect3DDevice9* device) {
     if (TransparentExportActive(app)) return;
     if (app->PictureBackgroundEnabled() != 0) {
-        DrawPreModelQuad(device,
+        DrawPreModelQuad(app, device,
             app->PictureBackgroundTexture(),
             app->PictureOverlayVertices());
     }
     if (app->AviBackgroundEnabled() == 1) {
-        DrawPreModelQuad(device,
+        DrawPreModelQuad(app, device,
             app->AviBackgroundTexture(),
             app->AviOverlayVertices());
     }
@@ -2717,7 +2743,7 @@ bool UseEffectModelRenderer(MMDApp* app) {
     return EffectRenderEnabled(app);
 }
 
-void RenderModelsFixed(MMDApp* app) {                         // 0x425D20
+void RenderModelsFixed(MMDApp* app, bool drawBackground) {    // 0x425D20
     D3DRenderer* sub = app->Renderer();
     auto* device = sub->device;
     // x64 帧头 0x7FF7CB4BFC08 仅一条 SetTextureStageState(2, TEXCOORDINDEX,
@@ -2731,8 +2757,10 @@ void RenderModelsFixed(MMDApp* app) {                         // 0x425D20
         device->SetRenderState(D3DRS_STENCILREF, 1);
         device->SetRenderState(D3DRS_STENCILPASS, D3DSTENCILOP_REPLACE);
     }
-    DrawPreModelQuads(app, device);
-    DrawGroundGeometry(app, device);
+    if (drawBackground) {
+        DrawPreModelQuads(app, device);
+        DrawGroundGeometry(app, device);
+    }
     // FILLMODE 排在背景图/AVI 四边形与地面之后：x64 sub_7FF7CB4BFB20 先画
     // 背景四边形（0x7FF7CB4BFC74 图片 / 0x7FF7CB4BFD4A AVI）、地面
     // （0x7FF7CB4BFE20），然后才在 0x7FF7CB4BFE88..0x7FF7CB4BFEA8 按线框开关
@@ -2828,12 +2856,12 @@ void RenderModelsFixed(MMDApp* app) {                         // 0x425D20
     app->ActiveRenderPass() = AccessoryRenderPass::None;
 }
 
-void RenderModelsEffect(MMDApp* app, const float frameMatrix[16]) { // 0x4277E0
+void RenderModelsEffect(MMDApp* app, const float frameMatrix[16], bool drawBackground) { // 0x4277E0
     D3DRenderer* sub = app->Renderer();
     auto* device = sub->device;
     void* effect = sub->effect;
     if (effect == nullptr) {
-        RenderModelsFixed(app);
+        RenderModelsFixed(app, drawBackground);
         return;
     }
 
@@ -2867,8 +2895,10 @@ void RenderModelsEffect(MMDApp* app, const float frameMatrix[16]) { // 0x4277E0
     // also binds nothing to stage 0: the first stage-0 write after the
     // matrices is the projected-pass preamble's null (0x7FF7CB4C301B); every
     // accessory path rebinds stage 0 itself.
-    DrawPreModelQuads(app, device);
-    DrawGroundGeometry(app, device);
+    if (drawBackground) {
+        DrawPreModelQuads(app, device);
+        DrawGroundGeometry(app, device);
+    }
 
     float light[4] = {app->LightDirection()[0], app->LightDirection()[1],
                       app->LightDirection()[2], 1.0f};
@@ -3113,9 +3143,9 @@ static bool RenderShadowMapImpl(MMDApp* app, const float frameMatrix[16], bool c
     const HRESULT targetSet=device->SetRenderTarget(0, surface);
     const HRESULT depthSet=device->SetDepthStencilSurface(depth);
     if(FAILED(targetSet)||FAILED(depthSet))return false;
-    const HRESULT cleared=device->Clear(0, nullptr, D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER,
-                  0xFFFFFFFFu, 1.0f, 0);
-    if(FAILED(cleared))return false;
+    constexpr DWORD shadowClearFlags = D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER;
+    if (FAILED(plugins::ClearDx9Offscreen(app, device, 0, nullptr, shadowClearFlags, 0xFFFFFFFFu, 1.0f, 0)))
+        return false;
     device->SetTexture(0, nullptr);
     D3DVIEWPORT9 shadowViewport{0, 0, width, height, 0.0f, 1.0f};
     const HRESULT viewportSet=device->SetViewport(&shadowViewport);
@@ -3221,7 +3251,7 @@ static bool RenderShadowMapImpl(MMDApp* app, const float frameMatrix[16], bool c
 #endif
 
     UINT passes = 0;
-    app->ActiveRenderPass() = AccessoryRenderPass::ModelEffect;
+    app->ActiveRenderPass() = AccessoryRenderPass::ShadowDepth;
     bool succeeded=SUCCEEDED(FxBegin(effect, &passes));
     if (succeeded) {
         // x64 sub_7FF7CB4C1030 order inside the Begin/End block: the
@@ -3266,7 +3296,7 @@ static bool RenderShadowMapImpl(MMDApp* app, const float frameMatrix[16], bool c
             auxiliary = SUCCEEDED(FxSetTechnique(effect, "ZValuePlotTec"));
             auxiliary = auxiliary && SUCCEEDED(FxBegin(effect, &finePasses));
             if (auxiliary) {
-                app->ActiveRenderPass() = AccessoryRenderPass::ModelEffect;
+                app->ActiveRenderPass() = AccessoryRenderPass::ShadowDepth;
                 if (!RenderAccessoriesShadowChecked(app)) auxiliary = false;
                 if (FAILED(FxSetMatrix(effect, "matLightViewProj", &shadowMatrix))) auxiliary = false;
                 Matrix fineWvp;
@@ -3305,7 +3335,7 @@ static bool RenderShadowMapImpl(MMDApp* app, const float frameMatrix[16], bool c
             rendered = SUCCEEDED(FxSetTechnique(effect, "ZValuePlotTec"));
             rendered = rendered && SUCCEEDED(FxBegin(effect, &detailPasses));
             if (rendered) {
-                app->ActiveRenderPass() = AccessoryRenderPass::ModelEffect;
+                app->ActiveRenderPass() = AccessoryRenderPass::ShadowDepth;
                 if (!RenderAccessoriesShadowChecked(app)) rendered = false;
                 if (FAILED(FxSetMatrix(effect, "matLightViewProj", &detailMatrix))) rendered = false;
                 for (int slot = 0; slot < kModelSlotCount; ++slot) {

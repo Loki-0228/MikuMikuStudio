@@ -12,6 +12,7 @@
 #include "mikumikustudio/key_pool.hpp"
 #include "mikumikustudio/bone_key_pool.hpp"
 #include "mikumikustudio/frame_limits.hpp"
+#include "mikumikustudio/mesh_bake_cache.hpp"
 #include "mikumikustudio/recording_state.hpp"
 #include "mikumikustudio/transparent_capture.hpp"
 #include "mikumikustudio/runtime_log.hpp"
@@ -109,13 +110,18 @@ long SaveSurface(const wchar_t* path, int format, IDirect3DSurface9* surface, bo
     HRESULT hr = surface->GetDesc(&desc);
     if (FAILED(hr)) return hr;
     if (desc.Format != D3DFMT_A8R8G8B8) return E_INVALIDARG;
-    hr = surface->GetDevice(&device);
-    if (FAILED(hr)) return hr;
-    hr = device->CreateOffscreenPlainSurface(desc.Width, desc.Height, desc.Format,
-        D3DPOOL_SYSTEMMEM, &pixels, nullptr);
-    if (FAILED(hr)) return hr;
-    hr = device->GetRenderTargetData(surface, pixels.Get());
-    if (FAILED(hr)) return hr;
+    if (desc.Pool == D3DPOOL_SYSTEMMEM) {
+        // DX12 capture provides a disposable, already-read-back surface.
+        pixels = surface;
+    } else {
+        hr = surface->GetDevice(&device);
+        if (FAILED(hr)) return hr;
+        hr = device->CreateOffscreenPlainSurface(desc.Width, desc.Height, desc.Format,
+            D3DPOOL_SYSTEMMEM, &pixels, nullptr);
+        if (FAILED(hr)) return hr;
+        hr = device->GetRenderTargetData(surface, pixels.Get());
+        if (FAILED(hr)) return hr;
+    }
     D3DLOCKED_RECT lock{};
     hr = pixels->LockRect(&lock, nullptr, 0);
     if (FAILED(hr)) return hr;
@@ -198,7 +204,7 @@ std::uint32_t DefaultEndFrame(MMDApp* app) {
 }
 
 std::uint32_t SceneEndFrame(MMDApp* app) {
-    std::uint32_t end = 0;
+    auto end = static_cast<std::uint32_t>(mesh_bake_cache::LastPlaybackFrame());
     const auto track = [&](const auto* keys) {
         end = std::max(end, TrackEnd(keys, mdl::KeyPoolCapacity(keys)));
     };

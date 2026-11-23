@@ -105,32 +105,6 @@ void AdvanceFrameRenderGate(MMDApp* app) {
         state = 0;
 }
 
-void PrepareUninitializedImageModels(MMDApp* app) {
-    if (!image_sequence::Active(app)) return;
-    bool uninitialized[kModelSlotCount]{};
-    for (int slot = 0; slot < kModelSlotCount; ++slot) {
-        auto* model = app->ModelSlot(slot);
-        if (!model || !mdl::Mdl(model)->boneCount || !mdl::Bones(model)) continue;
-        // A freshly loaded model can reach frame-zero capture before its
-        // first pose pass. An affine bone matrix cannot be entirely zero.
-        bool zero = true;
-        for (float value : mdl::Bones(model)[0].matInit) zero = zero && value == 0;
-        uninitialized[slot] = zero;
-    }
-    // Keep native dependency order without stepping physics or the output
-    // clock. Include the final one-based row as well as legacy zero. The
-    // ordinary frame tail still owns those operations.
-    for (int phase : {0, 1})
-        for (int order = 0; order <= kModelSlotCount; ++order)
-            for (int slot = 0; slot < kModelSlotCount; ++slot) {
-                auto* model = app->ModelSlot(slot);
-                if (uninitialized[slot] && mdl::Mdl(model)->comboSelIndex2 == order) {
-                    ModelApplyMorphs(model);
-                    SetPhysicsMode(model, phase, app->ModelSlots(), 0);
-                }
-            }
-}
-
 #ifdef MIKUMIKUSTUDIO_DIAG
 // ---- A/B capture tooling (see frame_state_dump.hpp for the gate) ---------
 
@@ -302,6 +276,7 @@ namespace {
 void CleanupStillCapture(MMDApp* app) {
     if (!app) return;
     app->state.timelineAdvanceDue = app->state.timelineAdvanceRequested = 0;
+    FinishD3D12VideoExport(app);
     image_sequence::EndStill(app);
 
     auto* renderer = app->Renderer();
@@ -382,6 +357,15 @@ void TimelineAdvance(MMDApp* app) {
 
     // The local copy is released before FinishStill can reset the device.
     Microsoft::WRL::ComPtr<IDirect3DSurface9> surface;
+    if (D3D12VideoExportActive(app)) {
+        const auto width = app->RenderWidth(), height = app->RenderHeight();
+        const auto format = transparent ? D3DFMT_A8R8G8B8 : D3DFMT_X8R8G8B8;
+        if (FAILED(device->CreateOffscreenPlainSurface(width, height, format, D3DPOOL_SYSTEMMEM, &surface, nullptr)) ||
+            !ReadD3D12CaptureSurface(app, surface.Get(), width, height, false)) return;
+        finish.result = image_sequence::SaveStillSurface(app, app->CaptureSavePath(), surface.Get(), transparent, finish.retained);
+        if (SUCCEEDED(finish.result)) runtime_log::Trace("DX12 still image saved size=%dx%d", width, height);
+        return;
+    }
     if (FAILED(device->CreateRenderTarget(app->RenderWidth(), app->RenderHeight(),
             transparent ? D3DFMT_A8R8G8B8 : renderer->backbufferFormat,
             D3DMULTISAMPLE_NONE, 0, FALSE, &surface, nullptr))) return;
@@ -505,6 +489,7 @@ void TraceFrameViewpoint(MMDApp* app) {
 namespace {
 struct PresentResult { bool presented; HRESULT hr; };
 PresentResult PresentScene(MMDApp* app) {
+    if (D3D12VideoExportActive(app)) return {false, D3D_OK};
     auto& s = *app;
     // ---- 9. Present + device-lost recovery (0x479B23..0x479CB9) ----------
     // NOT a Reset dance (phase-A misread): the vtable call is slot +0x44 =
@@ -622,6 +607,18 @@ void FrameDriver(MMDApp* app) {
     // Its Reset is deferred until the plugin callback returns; do not evaluate
     // or redraw this frame before that recovery is completed.
     if (device_lost_wait::Pending(app)) return;
+    if (D3D12StillExportRequested(app)) {
+        // Keep the editor's current pose and playhead for all samples.
+        const float delta = app->DeltaTime();
+        app->DeltaTime() = 0;
+        app->MessageSeen() = 3;
+        app->frameRate.Begin();
+        RenderFrameSceneForOutput(app);
+        if (image_sequence::StillFrameReady(app)) TimelineAdvance(app);
+        if (app->MessageSeen() == 3) app->MessageSeen() = 0;
+        app->DeltaTime() = delta;
+        return;
+    }
     if (updates::RepaintOnly()) {
         if (D3D12NativeEligible(app) && DeferBusyD3D12Viewport()) return;
         // Reconstruct a discarded backbuffer from the current pose. Exposure
@@ -692,7 +689,6 @@ void FrameDriver(MMDApp* app) {
         PreparePlaybackPhysics(app, 0);
         PlaybackPoseAdvance(app, 0);
         PhysicsFrame(app, 0);
-        PrepareUninitializedImageModels(app);
         s.state.timelineAdvanceDue = 0;
         s.state.timelineAdvanceRequested = 0;
         s.state.recordedFrameCount = 0;
@@ -992,6 +988,7 @@ void FrameDriver(MMDApp* app) {
     const HWND recordingPreview = s.AviStereoOutput() == 0 ? s.RecordingWindow() : nullptr;
     if (s.state.frameStepPlayback != 0) {                   // 0x9ED90
         if (recordingPreview && !build_profile::original && !s.frameRate.ready) {
+            if (D3D12VideoExportActive(app)) return;
             auto* renderer = s.Renderer();
             auto* device = renderer ? renderer->device : nullptr;
             if (device) {
@@ -1024,12 +1021,12 @@ void FrameDriver(MMDApp* app) {
     // 此处回写不影响本趟。
     s.state.selectionActiveLatch = selActive;
 
-    // The original produces text at 0x46FECF and resets/rebuilds the
-    // selection line batch at 0x4757C3. Both are consumed on the next frame.
+    // The original prepares the next frame's selection lines here. MMS
+    // prepares them in RenderFrameScene, including direct preview renders.
     if (build_profile::original || s.MessageSeen() != 0) {
         if (s.RecordingWindow() == nullptr)
             PrepareFrameTextOverlay(app);
-        PrepareFrameLineOverlay(app);
+        if (build_profile::original) PrepareFrameLineOverlay(app);
     }
 
     // ---- 7. timeline flag handoff (0x479864..0x479896) -------------------

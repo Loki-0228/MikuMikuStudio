@@ -10,7 +10,7 @@ struct AaFrame {
 std::array<AaFrame,3> aaFrames;
 ComPtr<ID3D12DescriptorHeap> aaSrvs, aaRtvs;
 ComPtr<ID3D12RootSignature> aaRoot;
-ComPtr<ID3D12PipelineState> aaCopy, aaFxaa, aaTemporal;
+ComPtr<ID3D12PipelineState> aaCopy, aaCopyArray, aaFxaa, aaTemporal;
 std::array<std::array<ComPtr<ID3D12PipelineState>,4>,4> aaSmaa;
 ComPtr<ID3D12Resource> aaArea, aaSearch;
 unsigned aaWidth=0,aaHeight=0,aaSamples=0,aaLastSlot=0;
@@ -23,8 +23,22 @@ ComPtr<ID3D12RootSignature> depthResolveRoot;
 ComPtr<ID3D12PipelineState> depthResolvePso;
 ComPtr<ID3D12DescriptorHeap> depthResolveSrvs;
 
+// The viewport callbacks and script-supplied attachments use single-sample views.
+D3D12_CPU_DESCRIPTOR_HANDLE SingleSampleDepthView(Frame& frame, unsigned slot) {
+    auto dsv=dsvs->GetCPUDescriptorHandleForHeapStart();dsv.ptr+=(slot+6)*Device()->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_DSV);
+    if(!frame.resolvedDepth) {
+        auto desc=frame.depth->GetDesc();desc.SampleDesc.Count=1;desc.SampleDesc.Quality=0;desc.Alignment=0;
+        D3D12_HEAP_PROPERTIES heap{};heap.Type=D3D12_HEAP_TYPE_DEFAULT;
+        D3D12_CLEAR_VALUE clear{};clear.Format=DXGI_FORMAT_D32_FLOAT;clear.DepthStencil.Depth=1;
+        Check12(Device()->CreateCommittedResource(&heap,D3D12_HEAP_FLAG_NONE,&desc,D3D12_RESOURCE_STATE_DEPTH_WRITE,&clear,IID_PPV_ARGS(&frame.resolvedDepth)),"native resolved depth");
+        D3D12_DEPTH_STENCIL_VIEW_DESC view{};view.Format=DXGI_FORMAT_D32_FLOAT;view.ViewDimension=D3D12_DSV_DIMENSION_TEXTURE2D;
+        Device()->CreateDepthStencilView(frame.resolvedDepth.Get(),&view,dsv);
+    }
+    return dsv;
+}
+
 // Viewport ABI v1 exposes a single-sample depth texture, even with MSAA.
-ID3D12Resource* ResolvePluginDepth(Frame& frame,unsigned slot) {
+ID3D12Resource* ResolvePluginDepth(Frame& frame,unsigned slot, const MmsDx12GeometrySurfaceV1& source) {
     if(!sampleIndex)return frame.depth.Get();
     if(!depthResolveRoot) {
         D3D12_ROOT_PARAMETER parameter{};D3D12_DESCRIPTOR_RANGE range{D3D12_DESCRIPTOR_RANGE_TYPE_SRV,1,0,0,0};
@@ -52,19 +66,11 @@ float ps(float4 position:SV_Position):SV_Depth {
         blend.DestBlend=blend.DestBlendAlpha=D3D12_BLEND_ZERO;blend.BlendOp=blend.BlendOpAlpha=D3D12_BLEND_OP_ADD;blend.LogicOp=D3D12_LOGIC_OP_NOOP;
         Check12(Device()->CreateGraphicsPipelineState(&p,IID_PPV_ARGS(&depthResolvePso)),"native depth resolve pipeline");
     }
-    auto dsv=dsvs->GetCPUDescriptorHandleForHeapStart();dsv.ptr+=(slot+3)*Device()->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_DSV);
-    if(!frame.resolvedDepth) {
-        auto desc=frame.depth->GetDesc();desc.SampleDesc.Count=1;desc.SampleDesc.Quality=0;desc.Alignment=0;
-        D3D12_HEAP_PROPERTIES heap{};heap.Type=D3D12_HEAP_TYPE_DEFAULT;
-        D3D12_CLEAR_VALUE clear{};clear.Format=DXGI_FORMAT_D32_FLOAT;clear.DepthStencil.Depth=1;
-        Check12(Device()->CreateCommittedResource(&heap,D3D12_HEAP_FLAG_NONE,&desc,D3D12_RESOURCE_STATE_DEPTH_WRITE,&clear,IID_PPV_ARGS(&frame.resolvedDepth)),"native resolved depth");
-        D3D12_DEPTH_STENCIL_VIEW_DESC view{};view.Format=DXGI_FORMAT_D32_FLOAT;view.ViewDimension=D3D12_DSV_DIMENSION_TEXTURE2D;
-        Device()->CreateDepthStencilView(frame.resolvedDepth.Get(),&view,dsv);
-    }
+    const auto dsv = SingleSampleDepthView(frame, slot);
     auto cpu=depthResolveSrvs->GetCPUDescriptorHandleForHeapStart();cpu.ptr+=slot*srvStep;
-    D3D12_SHADER_RESOURCE_VIEW_DESC srv{};srv.Format=DXGI_FORMAT_R32_FLOAT;srv.ViewDimension=D3D12_SRV_DIMENSION_TEXTURE2DMS;srv.Shader4ComponentMapping=D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-    Device()->CreateShaderResourceView(frame.depth.Get(),&srv,cpu);
-    auto barrier=Barrier(frame.depth.Get(),D3D12_RESOURCE_STATE_DEPTH_WRITE,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);frame.list->ResourceBarrier(1,&barrier);
+    D3D12_SHADER_RESOURCE_VIEW_DESC srv{};srv.Format=mms::dx12::GetDepthFormats(source.format).srv;srv.ViewDimension=D3D12_SRV_DIMENSION_TEXTURE2DMS;srv.Shader4ComponentMapping=D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    Device()->CreateShaderResourceView(source.resource,&srv,cpu);
+    auto barrier=Barrier(source.resource,D3D12_RESOURCE_STATE_DEPTH_WRITE,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);frame.list->ResourceBarrier(1,&barrier);
     ID3D12DescriptorHeap* heap=depthResolveSrvs.Get();frame.list->SetDescriptorHeaps(1,&heap);
     frame.list->SetGraphicsRootSignature(depthResolveRoot.Get());frame.list->SetPipelineState(depthResolvePso.Get());
     auto gpu=depthResolveSrvs->GetGPUDescriptorHandleForHeapStart();gpu.ptr+=slot*srvStep;frame.list->SetGraphicsRootDescriptorTable(0,gpu);
@@ -108,6 +114,13 @@ Quad vs(uint id:SV_VertexID) {
 }
 Texture2D image:register(t0);SamplerState linearClamp:register(s0);
 float4 copy(float2 uv:TEXCOORD0):SV_Target0{return image.SampleLevel(linearClamp,uv,0);}
+)";
+inline static constexpr char aaArrayCopyShader[]=R"(
+Texture2DArray image : register(t0);
+SamplerState linearClamp : register(s0);
+float4 copyFace(float2 uv : TEXCOORD0) : SV_Target0 {
+    return image.SampleLevel(linearClamp, float3(uv, 0), 0);
+}
 )";
 void AaPipeline(ComPtr<ID3D12PipelineState>& pipeline,const char* shader,const char* entry) {
     if(pipeline)return;
@@ -164,11 +177,8 @@ void AaLookup(ComPtr<ID3D12Resource>& texture,Frame& frame,unsigned w,unsigned h
     frame.list->CopyTextureRegion(&dst,0,0,0,&src,nullptr);
     std::swap(barrier.Transition.StateBefore,barrier.Transition.StateAfter);frame.list->ResourceBarrier(1,&barrier);frame.uploads.push_back(upload);
 }
-void AaPrepare(MMDApp* app,Frame& frame) {
-    const bool post=app->antialiasing.enabled && AaPost(app->antialiasing.algorithm);
-    if(aaAlgorithm!=app->antialiasing.algorithm || aaEnabled!=post){aaSamples=0;aaAlgorithm=app->antialiasing.algorithm;aaEnabled=post;}
-    if(!post)return;
-    if(!aaRoot) {
+void EnsureAaBindings() {
+    if (!aaRoot) {
         D3D12_ROOT_PARAMETER parameters[2]{};D3D12_DESCRIPTOR_RANGE range{D3D12_DESCRIPTOR_RANGE_TYPE_SRV,6,0,0,0};
         parameters[0].ParameterType=D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;parameters[0].DescriptorTable={1,&range};
         parameters[1].ParameterType=D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;parameters[1].Constants.Num32BitValues=24;
@@ -179,9 +189,17 @@ void AaPrepare(MMDApp* app,Frame& frame) {
         Root(parameters,2,aaRoot,samplers,2);
         D3D12_DESCRIPTOR_HEAP_DESC heap{};heap.Type=D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;heap.NumDescriptors=3*64;heap.Flags=D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
         Check12(Device()->CreateDescriptorHeap(&heap,IID_PPV_ARGS(&aaSrvs)),"native antialias SRVs");
-        heap.Type=D3D12_DESCRIPTOR_HEAP_TYPE_RTV;heap.NumDescriptors=3*16;heap.Flags=D3D12_DESCRIPTOR_HEAP_FLAG_NONE;
+    }
+}
+void AaPrepare(MMDApp* app,Frame& frame) {
+    const bool post=app->antialiasing.enabled && AaPost(app->antialiasing.algorithm);
+    if(aaAlgorithm!=app->antialiasing.algorithm || aaEnabled!=post){aaSamples=0;aaAlgorithm=app->antialiasing.algorithm;aaEnabled=post;}
+    if(!post)return;
+    EnsureAaBindings();
+    if(!aaRtvs) {
+        D3D12_DESCRIPTOR_HEAP_DESC heap{};
+        heap.Type=D3D12_DESCRIPTOR_HEAP_TYPE_RTV;heap.NumDescriptors=3*16;
         Check12(Device()->CreateDescriptorHeap(&heap,IID_PPV_ARGS(&aaRtvs)),"native antialias RTVs");
-        AaPipeline(aaCopy,aaQuad,"copy");
     }
     if(aaWidth!=width || aaHeight!=height) {
         WaitAll();aaSamples=0;aaWidth=width;aaHeight=height;
@@ -232,15 +250,64 @@ void AaCopyResource(ID3D12GraphicsCommandList* list,ID3D12Resource* destination,
     list->ResourceBarrier(2,barriers);list->CopyResource(destination,source);
     for(auto& b:barriers)std::swap(b.Transition.StateBefore,b.Transition.StateAfter);list->ResourceBarrier(2,barriers);
 }
-void AaFinish(ID3D12GraphicsCommandList* list,unsigned slot) {
-    if(!aaEnabled)return;
+void PresentSceneColor(ID3D12GraphicsCommandList* list, unsigned slot,
+                       const MmsDx12GeometrySurfaceV1& color, D3D12_CPU_DESCRIPTOR_HANDLE viewportRtv) {
+    constexpr auto shaderRead = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+    auto* viewport = frames[slot].color.Get();
+    const auto desc = color.resource->GetDesc();
+    const auto subresource = ScriptColorSubresource(Device(), color);
+    const bool face = subresource != D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+    if (!face && desc.MipLevels == 1 && color.format == viewport->GetDesc().Format &&
+        color.width == width && color.height == height) {
+        AaCopyResource(list, viewport, color.resource, D3D12_RESOURCE_STATE_RENDER_TARGET, shaderRead);
+        return;
+    }
+
+    D3D12_FEATURE_DATA_FORMAT_SUPPORT support{color.format};
+    if (FAILED(Device()->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &support, sizeof(support))) ||
+        !(support.Support1 & D3D12_FORMAT_SUPPORT1_SHADER_SAMPLE)) return;
+    EnsureAaBindings();
+    auto& pipeline = face ? aaCopyArray : aaCopy;
+    AaPipeline(pipeline, face ? aaArrayCopyShader : aaQuad, face ? "copyFace" : "copy");
+
+    // Reserve a table after the AA passes in the same in-flight slot.
+    const auto descriptor = slot * 64 + 5 * 6;
+    auto cpu = aaSrvs->GetCPUDescriptorHandleForHeapStart();
+    cpu.ptr += descriptor * srvStep;
+    D3D12_SHADER_RESOURCE_VIEW_DESC view{};
+    view.Format = color.format;
+    view.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    if (face) {
+        view.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
+        view.Texture2DArray = {0, 1, subresource / desc.MipLevels, 1, 0, 0.f};
+    } else {
+        view.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+        view.Texture2D.MipLevels = 1;
+    }
+    Device()->CreateShaderResourceView(color.resource, &view, cpu);
+    auto gpu = aaSrvs->GetGPUDescriptorHandleForHeapStart();
+    gpu.ptr += descriptor * srvStep;
+
+    SetScriptViewport(list, width, height);
+    list->OMSetRenderTargets(1, &viewportRtv, FALSE, nullptr);
+    ID3D12DescriptorHeap* heap = aaSrvs.Get();
+    list->SetDescriptorHeaps(1, &heap);
+    list->SetGraphicsRootSignature(aaRoot.Get());
+    list->SetPipelineState(pipeline.Get());
+    list->SetGraphicsRootDescriptorTable(0, gpu);
+    list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    list->DrawInstanced(3, 1, 0, 0);
+}
+
+void AaFinish(ID3D12GraphicsCommandList* list, unsigned slot, bool sceneTargets) {
+    if (!aaEnabled || (sceneTargets && AaTemporalMode(aaAlgorithm))) return;
     auto& f=aaFrames[slot];auto& old=aaFrames[aaSamples?aaLastSlot:slot];auto* source=f.source.Get();
     AaCopyResource(list,source,frames[slot].color.Get(),D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_RENDER_TARGET);
     float values[24]{};values[0]=1.f/width;values[1]=1.f/height;
     values[4]=.5f/width;values[5]=.5f/height;values[6]=1-values[4];values[7]=1-values[5];
     const auto inputs=[&](ID3D12Resource* a,ID3D12Resource* b=nullptr,ID3D12Resource* c=nullptr,ID3D12Resource* d=nullptr,ID3D12Resource* e=nullptr,ID3D12Resource* g=nullptr){
         return std::array<ID3D12Resource*,6>{a,b?b:source,c?c:source,d?d:source,e?e:source,g?g:source};};
-    if (aaOutlines) {
+    if (aaOutlines && !sceneTargets) {
         // Use the DX9 outline-only FXAA mode before applying the requested AA.
         values[16]=values[18]=1;
         AaDraw(list,slot,4,f.softenedScene.Get(),aaFxaa.Get(),inputs(source,f.outlineMask.Get()),values);

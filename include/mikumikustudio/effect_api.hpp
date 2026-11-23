@@ -10,6 +10,10 @@ struct IDirect3DDevice9;
 namespace mikumikustudio {
 
 class MMDApp;
+namespace mdl { struct AccessoryRecord; struct BoneRecord; }
+void EffectAccessoryWorldMatrix(MMDApp&, const mdl::AccessoryRecord&, float* out);
+void EffectBoneWorldMatrix(const mdl::BoneRecord&, float* out);
+float EffectTimelineSeconds(MMDApp&) noexcept;
 namespace project_relocation { class RootMappings; }
 
 // Repair the legacy MME English menu and preserve its switch across languages.
@@ -68,5 +72,7 @@ void InvalidateEffectCurrentObjectCache();
 void NotifyEffectFileOpen(const wchar_t* path);
 // Notify after a successful PMM write; reopens without truncating the file.
 void NotifyEffectFileSave(const wchar_t* path);
+bool CanFreezeLegacyMmeAssignments(MMDApp&) noexcept;
+bool FreezeLegacyMmeAssignments(MMDApp&, std::vector<std::uint8_t>& bytes);
 
 }  // namespace mikumikustudio

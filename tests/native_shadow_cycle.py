@@ -16,7 +16,7 @@ def text(value):
     return struct.pack('<i', len(data)) + data
 
 
-def fixture(path, large=False, receiver_flags=13, caster_flags=13):
+def fixture(path, large=False, receiver_flags=13, caster_flags=13, edge_size=0.):
     data = bytearray(b'PMX ' + struct.pack('<f', 2.) + bytes([8, 0, 0, 1, 1, 1, 1, 1, 1]))
     for value in ('shadow-casters-without-outlines', '', '', ''):
         data += text(value)
@@ -31,10 +31,10 @@ def fixture(path, large=False, receiver_flags=13, caster_flags=13):
     data += struct.pack('<ii', 0, 2)
     for name, color in [('receiver', (.6, .6, .6)), ('caster', (.2, .3, .6))]:
         data += text(name) + text(name)
-        # PMX flags: double-sided, cast and receive; no outline, edge size zero.
+        # Default PMX flags are double-sided, cast and receive, with no outline.
         data += struct.pack('<11fB5fbbBBB', *color, 1, 0, 0, 0, 0, .1, .1, .1,
                             receiver_flags if name == 'receiver' else caster_flags,
-                            0, 0, 0, 1, 0, -1, -1, 0, 1, 2)
+                            0, 0, 0, 1, edge_size, -1, -1, 0, 1, 2)
         data += text('') + struct.pack('<i', 6)
     data += struct.pack('<i', 1) + text('center') + text('center')
     data += struct.pack('<3fbiH3f', 0, 0, 0, -1, 0, 26, 0, 0, 0) + struct.pack('<4i', 0, 0, 0, 0)

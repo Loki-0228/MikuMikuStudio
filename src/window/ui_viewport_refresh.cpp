@@ -286,9 +286,15 @@ CameraFrameProjection ApplyFrameCameraProjection(MMDApp* app) {
     float projection[16]{};
     if (kind == CameraFrameProjection::Orthographic) {
         // x64 0x140027E96..0x140027F1F (the port's previous inline copy).
-        const float m00 = -2.0f / app->CameraDistance();
+        const float distance = app->CameraDistance();
+        if (distance == 0.0f || !std::isfinite(distance)) return CameraFrameProjection::None;
+        const float m00 = -2.0f / distance;
+        const float m11 = aspect * m00;
+        // A legacy or adjacent registration may still yield a singular pose.
+        // Retain the last device projection instead of publishing infinities.
+        if (!std::isfinite(m00) || !std::isfinite(m11)) return CameraFrameProjection::None;
         projection[0] = m00;
-        projection[5] = aspect * m00;
+        projection[5] = m11;
         projection[10] = 0.0013f;
         projection[15] = 1.0f;
     } else if (!BuildCameraPerspectiveProjection(app, aspect, projection)) {

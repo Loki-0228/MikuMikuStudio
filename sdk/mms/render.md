@@ -6,6 +6,8 @@
 
 DX12 主视口命令录制使用独立的 [`mms.render.dx12.viewport`](dx12-viewport.md)。1.1 提供材质和顶点属性，1.2 提供实时灯光 RGB，1.3 支持静止场景的逐帧累积。
 
+DX12 模型材质在实际绘制前通过 [`mms.render.dx12.material` 1.0](dx12-material.md) 选择替换管线。
+
 ## 查询
 
 成功呈现后 `frameIndex` 递增，`width`／`height` 与 `backBufferFormat` 来自真实 0 号后缓冲。初始查询在这些字段为 0。
@@ -104,3 +106,9 @@ if (mms::sdk::RenderServices::Query(host, services) == MMS_OK) {
 ## 当前边界
 
 已提供 DX9 FrameDriver 的帧通知、后缓冲信息、Reset 前安全释放与 C++17 包装。post 处理、租约分类、完整多视图渲染、DX12 原生与 BakePreview 独立呈现路径尚未统一。当前验证使用真实 DX9 设备、实际资源与注入的丢失或失败结果；驱动真实掉线、Win7、AMD 真机及长时间运行仍待验收。
+
+## DX9 场景材质名称
+
+`mms.render.dx9.scene` 1.5 增加 `setMaterialNames`。启用帧生命周期、效果输入和材质名称后，场景回调收到 `MmsDx9SceneFrameV1_6`。`readMaterialName` 按帧的对象索引和模型材质索引读取 UTF-16 名称，`english` 为 `0` 或 `1`。调方需要在下一次读取或当前帧结束前复制返回文本。附件和越界索引返回 `MMS_E_NOT_FOUND`。已注册的 1.4 和更早客户端仍收到原先协商的帧记录。
+
+`mms.render.dx9.material` 1.6 增加 `setClearRecorder`。当前材质提供者在宿主主画面与阴影目标清除之前收到 `MmsDx9ClearV1`。主画面含颜色标志的清除在 `BeginScene` 之前派发，`mainTarget` 为 `1`。矩形列表和设备为回调期间借用，当前附件仍绑定在设备上。回调返回 `MMS_OK` 消费该清除，其他返回值由宿主使用原始参数清除。消费主画面清除的提供者需要接受该帧并初始化自己的绘制目标。如果提供者拒绝本帧，宿主在后续绘制前补做原始清除。提供者自己调用的 `Clear` 不经过此回调。

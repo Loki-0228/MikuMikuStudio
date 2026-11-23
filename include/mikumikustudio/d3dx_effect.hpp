@@ -16,6 +16,24 @@ inline HRESULT FxSetTechnique(void* effect, const char* name) {
     return EffectMethod<Fn, 58>(effect)(effect, name);
 }
 
+inline const char* FxCurrentTechniqueName(void* effect) {
+    struct Description { const char* name; UINT passes, annotations; };
+    using GetCurrentTechnique = const char*(WINAPI*)(void*);
+    using GetTechniqueDesc = HRESULT(WINAPI*)(void*, const char*, Description*);
+    const auto handle = EffectMethod<GetCurrentTechnique, 59>(effect)(effect);
+    const auto getDesc = EffectMethod<GetTechniqueDesc, 5>(effect);
+    Description desc{};
+    if (FAILED(getDesc(effect, handle, &desc))) return nullptr;
+    return desc.name;
+}
+
+inline bool FxGetBool(void* effect, const char* name) {
+    using Fn = HRESULT(WINAPI*)(void*, const char*, BOOL*);
+    const auto get = EffectMethod<Fn, 23>(effect);
+    BOOL value = FALSE;
+    return SUCCEEDED(get(effect, name, &value)) && value != FALSE;
+}
+
 inline HRESULT FxSetInt(void* effect, const char* name, int value) {
     using Fn = HRESULT(WINAPI*)(void*, const char*, int);
     return EffectMethod<Fn, 26>(effect)(effect, name, value);

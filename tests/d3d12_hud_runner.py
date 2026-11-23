@@ -22,7 +22,8 @@ def main():
     shutil.copy2(args.executable, executable)
     (root / 'data').mkdir(exist_ok=True)
     (root / 'data/settings.json').write_text(json.dumps({'sections': {'viewport': {'corner': 'br'}}}))
-    fixture(root / 'occlusion.pmx')
+    # Run the ground projection and HUD draws in the same frame.
+    fixture(root / 'occlusion.pmx', caster_flags=15, edge_size=1.)
     env = os.environ.copy()
     env['MMS_ANTIALIAS_CONFIG'] = str(root / 'aa.ini')
     reference = None
@@ -39,6 +40,18 @@ def main():
         assert b'PASS native GPU stable sort and D3D12 debug validation' in run.stdout
         scene = np.asarray(Image.open(image).convert('RGB'), dtype=np.int16)
         display = np.asarray(Image.open(str(image) + '.hud.bmp').convert('RGB'), dtype=np.int16)
+        if scale == 100:
+            h, w = scene.shape[:2]
+            top, left = (display.shape[0] - h) // 2, (display.shape[1] - w) // 2
+            assert top >= 0 and left >= 0
+            delta = np.max(abs(display[top:top+h, left:left+w] - scene), axis=2)
+            # The blue caster is inside the scene and clear of the corner HUD.
+            center = np.s_[h//4:3*h//4, w//4:3*w//4]
+            model = scene[center]
+            caster = model[:, :, 2] - model[:, :, 0] > 30
+            assert caster.sum() > 100, 'blue caster is missing from the rendered scene'
+            assert np.all(delta[center][caster] <= 2), 'display composition lost the blue caster'
+            assert (delta > 2).mean() < .10, 'HUD batch overwrote unrelated scene pixels'
         # The isolated default layout puts the operation block in the lower
         # right corner, including pixels outside the model's scene rectangle.
         block = display[-180:, -180:]
@@ -51,12 +64,6 @@ def main():
             # The margin has a constant black background. Interior transparent
             # pixels legitimately change as the scaled grid underneath changes.
             assert np.array_equal(reference, block[:, -40:]), 'HUD moved or was filtered with the scene'
-        if scale == 100:
-            h, w = scene.shape[:2]
-            top, left = (display.shape[0] - h) // 2, (display.shape[1] - w) // 2
-            assert top >= 0 and left >= 0
-            delta = np.max(abs(display[top:top+h, left:left+w] - scene), axis=2)
-            assert (delta > 2).mean() < .10, 'HUD batch overwrote unrelated scene pixels'
         print(f'PASS AA={aa} scale={scale}: visible HUD, margin coverage, fixed display coordinates', flush=True)
 
 

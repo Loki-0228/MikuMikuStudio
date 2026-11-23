@@ -52,7 +52,8 @@ uint64_t Now() {
 }
 
 bool Exporting(MMDApp* app) {
-    return app->RecordingWindow() && (app->FrameStepPlayback() || app->state.recordPlaybackStartPending);
+    return app->RecordingWindow() && (app->FrameStepPlayback() || app->state.recordPlaybackStartPending ||
+        D3D12StillExportRequested(app));
 }
 bool Displayable(MMDApp* app) {
     HWND window = app->FloatingWindow() ? app->FloatingWindow() : app->MainWindow();

@@ -12,6 +12,8 @@
 #include "mikumikustudio/perf_timing.hpp"
 #include "mikumikustudio/d3d12_native.hpp"
 #include "mikumikustudio/update_coordinator.hpp"
+#include "mikumikustudio/plugin_runtime.hpp"
+#include <mms/dx9_material.h>
 // ===========================================================================
 // VA 0x0046DC00..0x0046E787 - FrameDriver D3D scene envelope
 // ===========================================================================
@@ -27,10 +29,12 @@
 
 #include <cstdio>
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <cstring>
 
 #include "mikumikustudio/mmd_app.hpp"
+#include "mikumikustudio/model.hpp"
 #include "mikumikustudio/ui_metrics.hpp"
 #include "mikumikustudio/frame_presentation.hpp"
 #include "mikumikustudio/frame_rate.hpp"
@@ -44,9 +48,41 @@
 #include "mikumikustudio/runtime_log.hpp"
 #include "mikumikustudio/shadow_filter.hpp"
 #include "mikumikustudio/model_vertex_cache.hpp"
+#include "mme_effect_clock.hpp"
 
 namespace mikumikustudio {
 namespace {
+
+void PrepareUninitializedModelPoses(MMDApp* app) {
+    auto** models = app->ModelSlots();
+    std::array<unsigned, kModelSlotCount> poseOrder;
+    auto poseEnd = poseOrder.begin();
+    for (unsigned slot = 0; slot < kModelSlotCount; ++slot) {
+        auto* model = models[slot];
+        if (!model) continue;
+        const auto& state = *mdl::Mdl(model);
+        if (!state.loadComplete || !state.boneCount || !mdl::Bones(model)) continue;
+        const unsigned order = state.comboSelIndex2;
+        if (order > kModelSlotCount) continue;
+
+        // A freshly loaded model can reach rendering before its first pose pass.
+        // An affine bone matrix cannot be entirely zero.
+        const auto& firstBone = mdl::Bones(model)[0].matInit;
+        if (std::all_of(std::begin(firstBone), std::end(firstBone), [](float value) { return value == 0; }))
+            *poseEnd++ = order * kModelSlotCount + slot;
+    }
+    if (poseEnd == poseOrder.begin()) return;
+
+    // Match PhysicsFrame's dependency order without stepping the simulation.
+    std::sort(poseOrder.begin(), poseEnd);
+    for (int phase : {0, 1}) {
+        for (auto it = poseOrder.begin(); it != poseEnd; ++it) {
+            auto* model = models[*it % kModelSlotCount];
+            ModelApplyMorphs(model);
+            SetPhysicsMode(model, phase, models, 0);
+        }
+    }
+}
 
 struct TexturedScreenVertex {
     float x;
@@ -580,10 +616,14 @@ void RenderFrameScene(MMDApp* app) {
     }
 #endif
 
+    if (app->MessageSeen() && (!build_profile::original || image_sequence::Active(app)))
+        PrepareUninitializedModelPoses(app);
     for (int slot=0; slot<kModelSlotCount; ++slot)
         if (auto* model=app->ModelSlot(slot)) bone_scale::ApplyTransforms(model);
     SetupFrameWorldTransform(app);
     UpdateFrameStereo(app);
+    if (!build_profile::original || NativeBakePreviewActive())
+        PrepareFrameLineOverlay(app);
     PrepareFrameSpriteOverlay(app); // 0x46BD79, after transform setup
     D3DMATRIX frameWorld{};
     device->GetTransform(D3DTS_WORLD, &frameWorld);
@@ -600,12 +640,31 @@ void RenderFrameScene(MMDApp* app) {
     // (messageSeen) != 0; frames without a message leave both untouched.
     if (app->state.messageSeen == 0)
         return;
+    HostMmeEffectClock().BeginFrame();
     ui_metrics::Add(ui_metrics::Scene);
     // The optional native preview bypasses DX9/MME.
     native_mesh::Initialize(app);
     mmv4mms::Initialize(app);
     const bool transparent = TransparentExportActive(app);
     if (app->RecordingWindow()) viewport_composition::Hide();
+    const auto video = RenderD3D12VideoSample(app, reinterpret_cast<const float*>(&frameWorld));
+    if (video != D3D12VideoSample::Inactive) {
+        if (video == D3D12VideoSample::Ready) {
+            app->frameRate.Complete();
+            if (still) image_sequence::SetStillFrameReady(app, true);
+        }
+        if (still || video != D3D12VideoSample::Ready) {
+            for (int slot = 0; slot < kModelSlotCount; ++slot)
+                if (auto* model = app->ModelSlot(slot)) bone_scale::RestoreTransforms(model);
+        }
+        if (video == D3D12VideoSample::Failed) {
+            if (!image_sequence::CancelStillCapture(app)) FinishAviRecord(app);
+            MessageBoxW(app->MainWindow(), image_sequence::Text(app,
+                L"DX12 渲染失败，导出已停止。", L"DX12 rendering failed. Export stopped.",
+                L"DX12 の描画に失敗したため、出力を中止しました。"), L"MMS", MB_OK | MB_ICONERROR);
+        }
+        return;
+    }
     if (D3D12NativeEligible(app)) {
         const auto result = RenderD3D12Viewport(app, reinterpret_cast<const float*>(&frameWorld), interactivePreview);
         if (result == D3D12ViewportResult::Deferred) return;
@@ -679,11 +738,14 @@ void RenderFrameScene(MMDApp* app) {
         app->state.blackBackgroundEnabled != 0
             ? D3DCOLOR_XRGB(0, 0, 0)
             : D3DCOLOR_XRGB(255, 255, 255);
-    {
+    plugins::SetDx9FrameClearColor(clearColor);
+    const bool deferredClear = !mmv4mms::Active() && plugins::RecordDx9Clear(app, device,
+        0, nullptr, clearFlags, clearColor, 1.0f, 0, true);
+    const auto clearScene = [&] {
         MMD_PERF_SCOPE(Clear);
-        const HRESULT cleared = legacy_mmd_plugin::Clear(device, 0, nullptr, clearFlags, clearColor, 1.0f, 0);
-        if (still && FAILED(cleared)) return;
-    }
+        return legacy_mmd_plugin::Clear(device, 0, nullptr, clearFlags, clearColor, 1.0f, 0);
+    };
+    if (!deferredClear && FAILED(clearScene()) && still) return;
 
     // A completed MMV4MMS frame replaces the native scene before BeginScene.
     // The usual capture and UI composition below consume this same texture.
@@ -701,9 +763,16 @@ void RenderFrameScene(MMDApp* app) {
     {
         MMD_PERF_SCOPE(BeginScene);
         ui_metrics::Add(ui_metrics::EffectBegin);
-        if (FAILED(legacy_mmd_plugin::BeginScene(device))) return;
+        if (FAILED(legacy_mmd_plugin::BeginFrameScene(device, clearColor))) return;
     }
     InstallEffectMenuCompatibility(app);
+
+    const bool dx9FrameStarted = mmvResult == 0 &&
+        plugins::RecordDx9Scene(app, device, MMS_DX9_SCENE_CAPTURE_FRAME);
+    if (deferredClear && mmvResult == 0 && !dx9FrameStarted && FAILED(clearScene()) && still) {
+        legacy_mmd_plugin::EndScene(device);
+        return;
+    }
 
     const bool effectRenderer = mmvResult == 0 && sub->effect != nullptr &&
         UseEffectModelRenderer(app);
@@ -711,6 +780,33 @@ void RenderFrameScene(MMDApp* app) {
         runtime_log::SetPhase("frame: shadow map");
         RenderShadowMap(app, reinterpret_cast<const float*>(&frameWorld));
     }
+    const auto drawGeometry = [&](bool background) {
+        if (effectRenderer) RenderModelsEffect(app, reinterpret_cast<const float*>(&frameWorld), background);
+        else RenderModelsFixed(app, background);
+    };
+    if (mmvResult == 0 && plugins::RecordDx9Scene(app, device, MMS_DX9_SCENE_CAPTURE_CARRIERS)) {
+        Microsoft::WRL::ComPtr<IDirect3DStateBlock9> state;
+        if (SUCCEEDED(device->CreateStateBlock(D3DSBT_ALL, &state))) {
+            struct RestoreDeviceState {
+                IDirect3DStateBlock9& state;
+                ~RestoreDeviceState() {
+                    plugins::SetDx9CarrierCaptureOnly(false);
+                    state.Apply();
+                }
+            } restore{*state.Get()};
+            plugins::SetDx9CarrierCaptureOnly(true);
+            drawGeometry(false);
+        }
+    }
+    if (mmvResult == 0 && plugins::RecordDx9Scene(app, device, MMS_DX9_SCENE_PREPARE_OFFSCREEN)) {
+        runtime_log::SetPhase("frame: DX9 offscreen geometry");
+        for (unsigned turn = 0; turn < MMS_DX9_SCENE_MAX_OFFSCREEN_TURNS; ++turn) {
+            if (!plugins::RecordDx9Scene(app, device, MMS_DX9_SCENE_OFFSCREEN_BEGIN)) break;
+            drawGeometry(false);
+            (void)plugins::RecordDx9Scene(app, device, MMS_DX9_SCENE_OFFSCREEN_FINISH);
+        }
+    }
+    const bool dx9Effects = mmvResult == 0 && plugins::RecordDx9Scene(app, device, MMS_DX9_SCENE_BEGIN);
 
     // 0x46DDF6..0x46DE5F is deliberately a loop: render callbacks may add
     // another pass by incrementing A0270 while a pass is in progress.
@@ -718,11 +814,8 @@ void RenderFrameScene(MMDApp* app) {
                                          : "frame: models fixed draw");
     while (mmvResult == 0 && app->state.renderPassCount > 0) {
         --app->state.renderPassCount;
-        if (effectRenderer)
-            RenderModelsEffect(app,
-                reinterpret_cast<const float*>(&frameWorld));
-        else
-            RenderModelsFixed(app);
+        if (dx9FrameStarted) (void)plugins::RecordDx9Scene(app, device, MMS_DX9_SCENE_GEOMETRY_BEGIN);
+        drawGeometry(true);
     }
 
     runtime_log::SetPhase("frame: compose self shadow");
@@ -737,6 +830,8 @@ void RenderFrameScene(MMDApp* app) {
             return;
         }
     }
+    if (dx9Effects) (void)plugins::RecordDx9Scene(app, device, MMS_DX9_SCENE_FINISH);
+    if (dx9FrameStarted) (void)plugins::RecordDx9Scene(app, device, MMS_DX9_SCENE_FRAME_FINISH);
 
     // 0x46DFDE: mirror the full-size capture RT into the secondary-window
     // back buffer. Only mirror a target that was prepared before rendering.

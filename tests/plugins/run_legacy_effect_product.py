@@ -24,10 +24,10 @@ def main():
     args = parser.parse_args()
     build, fixture = args.build.resolve(), args.fixture.resolve()
     exe = args.exe.resolve() if args.exe else build / 'Release/MikuMikuStudio.exe'
-    provider = fixture / 'PLUGINS/LEGACY/MMDPlugin.dll'
-    expected_provider = build / 'Release/PLUGINS/LEGACY/MMDPlugin.dll'
+    provider = fixture / 'MMDFacade.dll'
+    expected_provider = build / 'Release/MMDFacade.dll'
     if provider.read_bytes() != expected_provider.read_bytes():
-        raise RuntimeError('Disposable fixture needs the matching MMDPlugin.dll before this run')
+        raise RuntimeError('Disposable fixture needs the matching MMDFacade.dll before this run')
     if args.device_bridge and (fixture / 'MMHack.dll').read_bytes() != (build / 'Release/MMHack.dll').read_bytes():
         raise RuntimeError('Device bridge probe requires the matching disposable MMHack.dll')
     record = Path(tempfile.mkdtemp(prefix='legacy-effect-product-', dir=build.parent))

@@ -14,6 +14,10 @@ void ProjectSaved(MMDApp*, const wchar_t*) {}
 void DeviceLost() {}
 void RefreshLanguage(MMDApp*) {}
 bool Active() { return false; }
+bool BeginMeshSampling(std::string&) { return false; }
+void EndMeshSampling() noexcept {}
+bool ReadMeshSample(std::vector<deformed_mesh_capture::Mesh>&, std::string&) { return false; }
+bool CommitMeshBake(const std::vector<const void*>&, int, int, std::string&) { return false; }
 int Render(MMDApp*, const float[16]) { return 0; }
 bool Present(MMDApp*) { return false; }
 }

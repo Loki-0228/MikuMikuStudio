@@ -1,12 +1,13 @@
 #include "mikumikustudio/frame_sampling.hpp"
 #include "mikumikustudio/antialias.hpp"
+#include "mikumikustudio/d3d12_native.hpp"
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
 
 namespace mikumikustudio {
 void RenderFrameSceneForOutput(MMDApp* app) {
     RenderFrameScene(app);
-    if (!app->RecordingWindow()) return;
+    if (!app->RecordingWindow() || D3D12VideoExportActive(app)) return;
 
     struct RestoreDelta {
         MMDApp* app;

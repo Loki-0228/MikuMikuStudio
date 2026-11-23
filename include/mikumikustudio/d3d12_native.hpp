@@ -1,5 +1,9 @@
 #pragma once
+#include <cstddef>
+struct IDirect3DSurface9;
 namespace mikumikustudio {
+
+void EnableD3D12Cpu(bool enabled);
 class MMDApp;
 void EnableD3D12Native(bool enabled, bool validation = false);
 bool RenderD3D12Native(MMDApp*,const float world[16]);
@@ -12,6 +16,16 @@ bool D3D12PlaybackSampleHeld(MMDApp*);
 bool D3D12NativeEligible(MMDApp*);
 bool D3D12NativeNeedsFrame();
 bool D3D12ViewportPassNeedsFrame();
+enum class D3D12VideoSample { Inactive, Pending, Ready, Failed };
+D3D12VideoSample RenderD3D12VideoSample(MMDApp*, const float world[16]);
+bool D3D12VideoExportActive(MMDApp*) noexcept;
+bool D3D12StillExportRequested(MMDApp*) noexcept;
+// A zero pitch requests tightly packed bottom-up video. A nonzero pitch
+// requests top-down BGRA for the image encoder's system-memory surface.
+bool ReadD3D12VideoFrame(MMDApp*, void* bgra, std::size_t bytes, std::size_t topDownPitch = 0) noexcept;
+bool ReadD3D12CaptureSurface(MMDApp*, IDirect3DSurface9*, int width, int height, bool showPreview);
+void FinishD3D12VideoExport(MMDApp*) noexcept;
+void InvalidateD3D12MaterialPreview() noexcept;
 void ShutdownD3D12Native();
 const char* D3D12NativeStatus();
 bool WaitD3D12Native();

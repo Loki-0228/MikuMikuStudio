@@ -1,0 +1,548 @@
+    static bool OwnsScriptResource(ID3D12Device* device, ID3D12DeviceChild* child) noexcept {
+        ComPtr<ID3D12Device> owner;
+        return child && SUCCEEDED(child->GetDevice(IID_PPV_ARGS(&owner))) && owner.Get() == device;
+    }
+
+    static bool ValidateScriptSurface(ID3D12Device* device, const MmsDx12GeometrySurfaceV1& surface,
+                                      const MmsDx12GeometrySurfaceV1& base, bool depth) {
+        if (!surface.view.ptr || !surface.width || !surface.height || !surface.samples.Count) return false;
+        if (!surface.resource) return !surface.heap && surface.view.ptr == base.view.ptr &&
+            surface.width == base.width && surface.height == base.height && surface.format == base.format &&
+            surface.samples.Count == base.samples.Count && surface.samples.Quality == base.samples.Quality;
+        if (!OwnsScriptResource(device, surface.resource) || !OwnsScriptResource(device, surface.heap)) return false;
+        const auto heap = surface.heap->GetDesc();
+        const auto type = depth ? D3D12_DESCRIPTOR_HEAP_TYPE_DSV : D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
+        if (heap.Type != type) return false;
+        const auto start = surface.heap->GetCPUDescriptorHandleForHeapStart().ptr;
+        const auto stride = device->GetDescriptorHandleIncrementSize(type);
+        if (surface.view.ptr < start || (surface.view.ptr - start) % stride ||
+            (surface.view.ptr - start) / stride >= heap.NumDescriptors) return false;
+        const auto desc = surface.resource->GetDesc();
+        const bool compatibleFormat = desc.Format == surface.format || (depth
+            ? desc.Format == mms::dx12::GetDepthFormats(surface.format).resource
+            : surface.format == mms::dx12::SrgbViewFormat(desc.Format) && mms::dx12::SupportsSrgbViewCast(device));
+        UINT face = 0;
+        const bool cube = !depth && mms::dx12::IsCubeTexture(desc) &&
+            mms::dx12::CubeColorFace(device, surface.heap, surface.view, face);
+        const bool flat = desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D &&
+            desc.DepthOrArraySize == 1 && (!depth || desc.MipLevels == 1);
+        return (flat || cube) && compatibleFormat &&
+            desc.Width == surface.width &&
+            desc.Height == surface.height && desc.SampleDesc.Count == surface.samples.Count &&
+            desc.SampleDesc.Quality == surface.samples.Quality &&
+            (desc.Flags & (depth ? D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL : D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET));
+    }
+
+    static UINT ScriptColorSubresource(ID3D12Device* device, const MmsDx12GeometrySurfaceV1& color) {
+        return mms::dx12::ColorSubresource(device, color.resource, color.heap, color.view);
+    }
+
+    static bool SameScriptColor(ID3D12Device* device, const MmsDx12GeometrySurfaceV1& a,
+                                const MmsDx12GeometrySurfaceV1& b) {
+        return a.resource && a.resource == b.resource &&
+            ScriptColorSubresource(device, a) == ScriptColorSubresource(device, b);
+    }
+
+    static D3D12_SRV_DIMENSION ScriptTextureDimension(const D3D12_RESOURCE_DESC& desc) {
+        if (desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D) return D3D12_SRV_DIMENSION_TEXTURE3D;
+        if (desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D) {
+            if (desc.DepthOrArraySize == 1) return D3D12_SRV_DIMENSION_TEXTURE2D;
+            if (desc.DepthOrArraySize == 6 && desc.Width == desc.Height) return D3D12_SRV_DIMENSION_TEXTURECUBE;
+        }
+        return D3D12_SRV_DIMENSION_UNKNOWN;
+    }
+
+    static bool ValidateScriptCommand(ID3D12Device* device, const MmsDx12GeometryScriptV1& script,
+                                      const MmsDx12GeometryCommandV1& command, const ScriptInputs& inputs) {
+        const auto op = command.op & MMS_DX12_GEOMETRY_SCRIPT_OP_MASK;
+        const auto autoMips = (command.op & MMS_DX12_GEOMETRY_SCRIPT_AUTO_MIPS_MASK) >>
+            MMS_DX12_GEOMETRY_SCRIPT_AUTO_MIPS_SHIFT;
+        const bool buffer = op == MMS_DX12_GEOMETRY_SCRIPT_DRAW_BUFFER ||
+            op == MMS_DX12_GEOMETRY_SCRIPT_DRAW_BUFFER_BLEND_FACTOR;
+        const bool blendFactor = op == MMS_DX12_GEOMETRY_SCRIPT_DRAW_BLEND_FACTOR ||
+            op == MMS_DX12_GEOMETRY_SCRIPT_DRAW_BUFFER_BLEND_FACTOR;
+        const bool draw = blendFactor || buffer || op == MMS_DX12_GEOMETRY_SCRIPT_DRAW;
+        constexpr auto flags = MMS_DX12_GEOMETRY_SCRIPT_OP_MASK | MMS_DX12_GEOMETRY_SCRIPT_AUTO_MIPS_MASK |
+            MMS_DX12_GEOMETRY_SCRIPT_LEGACY_PIXEL_CENTER;
+        if (!command.colorCount || command.colorCount > 4 ||
+            (command.op & ~flags) || (!draw && (command.op & MMS_DX12_GEOMETRY_SCRIPT_LEGACY_PIXEL_CENTER)) ||
+            op > MMS_DX12_GEOMETRY_SCRIPT_DRAW_BUFFER_BLEND_FACTOR || (autoMips >> command.colorCount) ||
+            (autoMips && op == MMS_DX12_GEOMETRY_SCRIPT_CLEAR_DEPTH))
+            return false;
+        if (blendFactor && !std::all_of(std::begin(command.color), std::end(command.color),
+                [](float value) { return value >= 0.f && value <= 1.f; })) return false;
+        const auto& first = command.colors[0];
+        for (unsigned i = 0; i < command.colorCount; ++i) {
+            const auto& color = command.colors[i];
+            if (autoMips & (1u << i)) {
+                if (!OwnsScriptResource(device, color.resource) ||
+                    std::any_of(std::begin(script.colors), std::end(script.colors),
+                        [&](const auto& bound) { return bound.resource == color.resource; })) return false;
+                const auto desc = color.resource->GetDesc();
+                if (desc.DepthOrArraySize != 1 || desc.MipLevels <= 1 ||
+                    (desc.Flags & D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE) ||
+                    !mms::dx12::SupportsColorMipmaps(device, desc.Format)) return false;
+            }
+            if (i != 0 && !color.view.ptr) {
+                if (color.resource || color.heap) return false;
+                continue;
+            }
+            if (!ValidateScriptSurface(device, color, script.colors[i], false)) return false;
+            for (unsigned j = 0; j < i; ++j)
+                if (color.view.ptr == command.colors[j].view.ptr ||
+                    SameScriptColor(device, color, command.colors[j])) return false;
+            if (draw &&
+                (color.width != first.width || color.height != first.height || color.samples.Count != first.samples.Count ||
+                 color.samples.Quality != first.samples.Quality)) return false;
+        }
+        if (command.depth.view.ptr && !ValidateScriptSurface(device, command.depth, script.depth, true))
+            return false;
+        if (op == MMS_DX12_GEOMETRY_SCRIPT_CLEAR_DEPTH)
+            return command.clearDepth >= 0.f && command.clearDepth <= 1.f;
+        if (!draw) return true;
+        if (command.stencilRef > 255 || !OwnsScriptResource(device, command.pipeline)) return false;
+        if (command.depth.view.ptr &&
+            (command.depth.width < first.width || command.depth.height < first.height ||
+             command.depth.samples.Count != first.samples.Count || command.depth.samples.Quality != first.samples.Quality))
+            return false;
+        for (const auto& input : inputs) {
+            if (!input.resource) continue;
+            if (!OwnsScriptResource(device, input.resource)) return false;
+            const auto desc = input.resource->GetDesc();
+            const bool depthInput = (desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL) != 0;
+            const auto depthFormats = mms::dx12::GetDepthFormats(desc.Format);
+            const auto format = depthInput ? depthFormats.srv : desc.Format;
+            const bool compatibleFormat = format == input.format || (!depthInput &&
+                input.format == mms::dx12::SrgbViewFormat(format) && mms::dx12::SupportsSrgbViewCast(device));
+            const auto dimension = ScriptTextureDimension(desc);
+            if (dimension == D3D12_SRV_DIMENSION_UNKNOWN ||
+                desc.SampleDesc.Count != 1 || format == DXGI_FORMAT_UNKNOWN || !compatibleFormat ||
+                (depthInput && (dimension != D3D12_SRV_DIMENSION_TEXTURE2D ||
+                    desc.MipLevels != 1 || desc.Format != depthFormats.resource)) ||
+                (desc.Flags & D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE)) return false;
+            for (unsigned i = 0; i < command.colorCount; ++i)
+                if (input.resource == command.colors[i].resource) return false;
+            if (input.resource == command.depth.resource) return false;
+        }
+        return true;
+    }
+
+    static void SetScriptViewport(ID3D12GraphicsCommandList* commands, unsigned width, unsigned height,
+                                  float origin = 0.f) {
+        const D3D12_VIEWPORT viewport{origin, origin, float(width), float(height), 0, 1};
+        const D3D12_RECT rect{0, 0, LONG(width), LONG(height)};
+        commands->RSSetViewports(1, &viewport);
+        commands->RSSetScissorRects(1, &rect);
+    }
+
+    void BindScriptInputs(Frame& frame, unsigned slot, ID3D12GraphicsCommandList* commands,
+                          const ScriptInputs& inputs) {
+        const auto match = [&](const ScriptInputs& group) {
+            return std::equal(group.begin(), group.end(), inputs.begin(), [](const auto& a, const auto& b) {
+                return a.resource == b.resource && a.format == b.format && a.componentMapping == b.componentMapping;
+            });
+        };
+        const auto found = std::find_if(frame.scriptInputs.begin(), frame.scriptInputs.end(), match);
+        const unsigned group = static_cast<unsigned>(found - frame.scriptInputs.begin());
+        const auto offset = group * static_cast<unsigned>(std::size(inputs));
+        if (offset + inputs.size() > ScriptDescriptorsPerFrame - frame.scriptMipDescriptors)
+            throw std::runtime_error("native object FX descriptor capacity exceeded");
+        const auto index = ScriptDescriptorStart + slot * ScriptDescriptorsPerFrame + offset;
+        if (found == frame.scriptInputs.end()) {
+            frame.scriptInputs.push_back(inputs);
+            auto cpu = srvs->GetCPUDescriptorHandleForHeapStart();
+            cpu.ptr += size_t(index) * srvStep;
+            for (const auto& input : inputs) {
+                D3D12_SHADER_RESOURCE_VIEW_DESC srv{};
+                srv.Format = input.resource ? input.format : DXGI_FORMAT_R8G8B8A8_UNORM;
+                srv.Shader4ComponentMapping = input.componentMapping ? input.componentMapping :
+                    D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+                const auto desc = input.resource ? input.resource->GetDesc() : D3D12_RESOURCE_DESC{};
+                srv.ViewDimension = input.resource ? ScriptTextureDimension(desc) : D3D12_SRV_DIMENSION_TEXTURE2D;
+                const UINT mips = input.resource ? desc.MipLevels : 1;
+                if (srv.ViewDimension == D3D12_SRV_DIMENSION_TEXTURE3D) srv.Texture3D.MipLevels = mips;
+                else if (srv.ViewDimension == D3D12_SRV_DIMENSION_TEXTURECUBE) srv.TextureCube.MipLevels = mips;
+                else srv.Texture2D.MipLevels = mips;
+                if (input.resource) Check12(Frame::Retain(&frame, input.resource), "retain native script input");
+                Device()->CreateShaderResourceView(input.resource, &srv, cpu);
+                cpu.ptr += srvStep;
+            }
+        }
+        auto gpu = srvs->GetGPUDescriptorHandleForHeapStart();
+        gpu.ptr += UINT64(index) * srvStep;
+        commands->SetGraphicsRootDescriptorTable(7, gpu);
+    }
+
+    static bool ValidScriptSampler(const D3D12_SAMPLER_DESC& state) {
+        const auto address = [](D3D12_TEXTURE_ADDRESS_MODE mode) {
+            return mode >= D3D12_TEXTURE_ADDRESS_MODE_WRAP && mode <= D3D12_TEXTURE_ADDRESS_MODE_MIRROR_ONCE;
+        };
+        const auto basicFilter = [](D3D12_FILTER filter) {
+            return (static_cast<unsigned>(filter) & ~0x15u) == 0;
+        };
+        return (basicFilter(state.Filter) || state.Filter == D3D12_FILTER_ANISOTROPIC) &&
+            address(state.AddressU) && address(state.AddressV) && address(state.AddressW) &&
+            state.MaxAnisotropy >= 1 && state.MaxAnisotropy <= 16 &&
+            std::isfinite(state.MipLODBias) && std::isfinite(state.MinLOD) && std::isfinite(state.MaxLOD) &&
+            state.MinLOD <= state.MaxLOD && state.ComparisonFunc == D3D12_COMPARISON_FUNC_ALWAYS &&
+            std::all_of(std::begin(state.BorderColor), std::end(state.BorderColor), [](float value) { return std::isfinite(value); });
+    }
+
+    void SetGeometryHeaps(Frame& frame, ID3D12GraphicsCommandList* commands, ID3D12DescriptorHeap* textureHeap = nullptr) {
+        if (!frame.scriptSamplerHeap) {
+            const D3D12_DESCRIPTOR_HEAP_DESC desc{D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER,
+                D3D12_MAX_SHADER_VISIBLE_SAMPLER_HEAP_SIZE, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0};
+            Check12(Device()->CreateDescriptorHeap(&desc, IID_PPV_ARGS(&frame.scriptSamplerHeap)), "native script sampler heap");
+            frame.scriptSamplerHeap->SetName(L"MMS native geometry sampler heap");
+        }
+        ID3D12DescriptorHeap* heaps[]{textureHeap ? textureHeap : srvs.Get(), frame.scriptSamplerHeap.Get()};
+        commands->SetDescriptorHeaps(2, heaps);
+    }
+
+    void BindScriptSamplers(Frame& frame, ID3D12GraphicsCommandList* commands, unsigned stage,
+                            const ScriptBindings* bindings = nullptr) {
+        const auto mask = bindings ? bindings->samplerMasks[stage] : 0u;
+        if (!mask && !frame.scriptSamplers.empty()) {
+            commands->SetGraphicsRootDescriptorTable(12 + stage,
+                frame.scriptSamplerHeap->GetGPUDescriptorHandleForHeapStart());
+            return;
+        }
+        auto states = defaultSamplers;
+        if (mask) {
+            if (frame.scriptSamplers.empty()) BindScriptSamplers(frame, commands, stage);
+            for (unsigned s = 0; s < states.size(); ++s)
+                if (mask & (1u << s)) states[s] = bindings->samplers[stage][s];
+        }
+        const auto match = [&](const ScriptSamplers& existing) {
+            return std::memcmp(existing.data(), states.data(), sizeof(states)) == 0;
+        };
+        const auto found = std::find_if(frame.scriptSamplers.begin(), frame.scriptSamplers.end(), match);
+        const auto group = static_cast<unsigned>(found - frame.scriptSamplers.begin());
+        const auto offset = group * MMS_DX12_GEOMETRY_SAMPLERS;
+        if (found == frame.scriptSamplers.end()) {
+            if (offset >= D3D12_MAX_SHADER_VISIBLE_SAMPLER_HEAP_SIZE)
+                throw std::runtime_error("native object FX sampler capacity exceeded");
+            frame.scriptSamplers.push_back(states);
+            auto cpu = frame.scriptSamplerHeap->GetCPUDescriptorHandleForHeapStart();
+            cpu.ptr += size_t(offset) * samplerStep;
+            for (const auto& state : states) {
+                Device()->CreateSampler(&state, cpu);
+                cpu.ptr += samplerStep;
+            }
+        }
+        auto gpu = frame.scriptSamplerHeap->GetGPUDescriptorHandleForHeapStart();
+        gpu.ptr += UINT64(offset) * samplerStep;
+        commands->SetGraphicsRootDescriptorTable(12 + stage, gpu);
+    }
+
+    ID3D12GraphicsCommandList* AssetCommands(Frame& frame) {
+        if (!frame.assetListOpen) {
+            if (!frame.assetAllocator) {
+                Check12(Device()->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT,
+                    IID_PPV_ARGS(&frame.assetAllocator)), "native FX asset upload allocator");
+            } else Check12(frame.assetAllocator->Reset(), "reset native FX asset upload allocator");
+            if (!frame.assetList) {
+                Check12(Device()->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT,
+                    frame.assetAllocator.Get(), nullptr, IID_PPV_ARGS(&frame.assetList)), "native FX asset upload list");
+            } else Check12(frame.assetList->Reset(frame.assetAllocator.Get(), nullptr), "reset native FX asset upload list");
+            frame.assetListOpen = true;
+        }
+        return frame.assetList.Get();
+    }
+
+    MmsResult BorrowAssetCommands(Frame& frame, MmsDx12GeometryAssetCommandsV1* out) noexcept {
+        try {
+            *out = {AssetCommands(frame), &frame, Frame::Retain, frame.renderSerial};
+            return MMS_OK;
+        } catch (...) { return MMS_E_FAILED; }
+    }
+
+    MmsResult RecordScriptTextureUpload(Frame& frame, ID3D12Resource* destination, ID3D12Resource* upload) {
+        if (!OwnsScriptResource(Device(), destination) || !OwnsScriptResource(Device(), upload)) return MMS_E_ARGUMENT;
+        const auto texture = destination->GetDesc();
+        const auto source = upload->GetDesc();
+        const auto dimension = ScriptTextureDimension(texture);
+        if (dimension == D3D12_SRV_DIMENSION_UNKNOWN ||
+            texture.SampleDesc.Count != 1 || !texture.MipLevels || texture.MipLevels > D3D12_REQ_MIP_LEVELS ||
+            texture.Flags != D3D12_RESOURCE_FLAG_NONE || source.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER)
+            return MMS_E_ARGUMENT;
+        D3D12_HEAP_PROPERTIES properties{};
+        if (FAILED(upload->GetHeapProperties(&properties, nullptr)) || properties.Type != D3D12_HEAP_TYPE_UPLOAD)
+            return MMS_E_ARGUMENT;
+        D3D12_FEATURE_DATA_FORMAT_INFO plane{texture.Format};
+        if (FAILED(Device()->CheckFeatureSupport(D3D12_FEATURE_FORMAT_INFO, &plane, sizeof(plane))) ||
+            plane.PlaneCount != 1) return MMS_E_ARGUMENT;
+        const unsigned subresources = dimension == D3D12_SRV_DIMENSION_TEXTURECUBE ? 6u * texture.MipLevels : texture.MipLevels;
+        D3D12_PLACED_SUBRESOURCE_FOOTPRINT layouts[6 * D3D12_REQ_MIP_LEVELS]{};
+        UINT64 total = 0;
+        Device()->GetCopyableFootprints(&texture, 0, subresources, 0, layouts, nullptr, nullptr, &total);
+        if (!total || total > source.Width) return MMS_E_ARGUMENT;
+        Check12(Frame::Retain(&frame, destination), "retain native FX asset texture");
+        Check12(Frame::Retain(&frame, upload), "retain native FX asset staging buffer");
+        auto* commands = AssetCommands(frame);
+        for (unsigned i = 0; i < subresources; ++i) {
+            D3D12_TEXTURE_COPY_LOCATION from{}, to{};
+            from.pResource = upload;
+            from.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+            from.PlacedFootprint = layouts[i];
+            to.pResource = destination;
+            to.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+            to.SubresourceIndex = i;
+            commands->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
+        }
+        const auto ready = Barrier(destination, D3D12_RESOURCE_STATE_COPY_DEST,
+            D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        commands->ResourceBarrier(1, &ready);
+        return MMS_OK;
+    }
+
+    D3D12_GPU_VIRTUAL_ADDRESS UploadScriptUniforms(Frame& frame, ID3D12GraphicsCommandList* commands,
+        const std::vector<uint8_t>& bytes, const std::vector<ScriptUniformPatch>& patches) {
+        constexpr size_t pageSize = 512 * 1024;
+        constexpr size_t alignment = D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT;
+        auto cursor = (frame.scriptUniformCursor + alignment - 1) & ~(alignment - 1);
+        if (cursor % pageSize + bytes.size() > pageSize) cursor = (cursor + pageSize - 1) & ~(pageSize - 1);
+        const auto page = cursor / pageSize;
+        if (page == frame.scriptUniformPages.size()) {
+            Frame::UniformPage fresh;
+            Buffer(fresh.resource, pageSize, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
+            const D3D12_RANGE noRead{};
+            Check12(fresh.resource->Map(0, &noRead, reinterpret_cast<void**>(&fresh.bytes)), "map native FX uniforms");
+            frame.scriptUniformPages.push_back(std::move(fresh));
+        }
+        auto& upload = frame.scriptUniformPages.at(page);
+        const auto offset = cursor % pageSize;
+        std::memcpy(upload.bytes + offset, bytes.data(), bytes.size());
+        frame.scriptUniformCursor = cursor + bytes.size();
+        if (patches.empty()) return upload.resource->GetGPUVirtualAddress() + offset;
+        constexpr auto constantState = D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER;
+        if (!upload.gpu) Buffer(upload.gpu, pageSize, D3D12_HEAP_TYPE_DEFAULT, constantState);
+        auto begin = Barrier(upload.gpu.Get(), constantState, D3D12_RESOURCE_STATE_COPY_DEST);
+        commands->ResourceBarrier(1, &begin);
+        size_t next = 0;
+        const auto copyCpu = [&](size_t end) {
+            if (end > next) commands->CopyBufferRegion(upload.gpu.Get(), offset + next,
+                upload.resource.Get(), offset + next, end - next);
+        };
+        for (const auto& patch : patches) {
+            copyCpu(patch.destinationOffset);
+            Check12(Frame::Retain(&frame, patch.source.Get()), "retain GPU uniform patch");
+            commands->CopyBufferRegion(upload.gpu.Get(), offset + patch.destinationOffset,
+                patch.source.Get(), patch.sourceOffset, patch.bytes);
+            next = patch.destinationOffset + patch.bytes;
+        }
+        copyCpu(bytes.size());
+        auto end = Barrier(upload.gpu.Get(), D3D12_RESOURCE_STATE_COPY_DEST, constantState);
+        commands->ResourceBarrier(1, &end);
+        return upload.gpu->GetGPUVirtualAddress() + offset;
+    }
+
+    void RecordScriptColorMips(Frame& frame, unsigned slot, ID3D12GraphicsCommandList* commands, ID3D12Resource* resource) {
+        const auto desc = resource->GetDesc();
+        auto views = frame.scriptMipViews.find(resource);
+        if (views == frame.scriptMipViews.end()) {
+            const unsigned count = desc.MipLevels - 1;
+            const auto available = ScriptDescriptorsPerFrame - frame.scriptMipDescriptors;
+            if (frame.scriptInputs.size() * MMS_DX12_GEOMETRY_EXTENDED_INPUTS + count > available)
+                throw std::runtime_error("native object FX mip descriptor capacity exceeded");
+            const auto index = ScriptDescriptorStart + slot * ScriptDescriptorsPerFrame + available - count;
+            const D3D12_DESCRIPTOR_HEAP_DESC heapDesc{D3D12_DESCRIPTOR_HEAP_TYPE_RTV, count,
+                D3D12_DESCRIPTOR_HEAP_FLAG_NONE, 0};
+            Frame::MipViews prepared{{}, index};
+            Check12(Device()->CreateDescriptorHeap(&heapDesc, IID_PPV_ARGS(&prepared.rtv)), "native object FX mip views");
+            auto src = srvs->GetCPUDescriptorHandleForHeapStart();
+            src.ptr += size_t(index) * srvStep;
+            mms::dx12::WriteColorMipViews(Device(), resource, src, prepared.rtv->GetCPUDescriptorHandleForHeapStart());
+            views = frame.scriptMipViews.emplace(resource, std::move(prepared)).first;
+            frame.scriptMipDescriptors += count;
+        }
+        auto srv = srvs->GetGPUDescriptorHandleForHeapStart();
+        srv.ptr += UINT64(views->second.srvIndex) * srvStep;
+        RecordColorMipDraws(frame, commands, resource, srv, views->second.rtv->GetCPUDescriptorHandleForHeapStart());
+    }
+
+    void RecordAssetColorMips(Frame& frame, ID3D12GraphicsCommandList* commands, ID3D12Resource* texture) {
+        // Asset uploads may consume many thousands of views on the first frame.
+        // Use independent descriptor pages, retained until the frame fence completes.
+        constexpr UINT capacity = 256;
+        const UINT count = texture->GetDesc().MipLevels - 1;
+        if (frame.assetMipPages.empty() || frame.assetMipPages.back().used + count > capacity) {
+            Frame::AssetMipPage page;
+            D3D12_DESCRIPTOR_HEAP_DESC heap{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, capacity,
+                D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0};
+            Check12(Device()->CreateDescriptorHeap(&heap, IID_PPV_ARGS(&page.srv)), "native texture mip SRVs");
+            heap.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
+            heap.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_NONE;
+            Check12(Device()->CreateDescriptorHeap(&heap, IID_PPV_ARGS(&page.rtv)), "native texture mip RTVs");
+            frame.assetMipPages.push_back(std::move(page));
+        }
+        auto& page = frame.assetMipPages.back();
+        auto cpu = page.srv->GetCPUDescriptorHandleForHeapStart();
+        auto gpu = page.srv->GetGPUDescriptorHandleForHeapStart();
+        auto target = page.rtv->GetCPUDescriptorHandleForHeapStart();
+        cpu.ptr += size_t(page.used) * srvStep;
+        gpu.ptr += UINT64(page.used) * srvStep;
+        target.ptr += size_t(page.used) * rtvStep;
+        page.used += count;
+        mms::dx12::WriteColorMipViews(Device(), texture, cpu, target);
+        commands->SetGraphicsRootSignature(drawRoot.Get());
+        SetGeometryHeaps(frame, commands, page.srv.Get());
+        RecordColorMipDraws(frame, commands, texture, gpu, target);
+    }
+
+    void RecordColorMipDraws(Frame& frame, ID3D12GraphicsCommandList* commands, ID3D12Resource* resource,
+                             D3D12_GPU_DESCRIPTOR_HANDLE srv, D3D12_CPU_DESCRIPTOR_HANDLE rtv) {
+        const auto format = resource->GetDesc().Format;
+        auto pipeline = scriptMipPipelines.find(format);
+        if (pipeline == scriptMipPipelines.end()) {
+            const auto shader = std::string("#define MMS_MIP_TEXTURE t63\n#define MMS_MIP_SAMPLER s15\n") +
+                mms::dx12::ColorMipShader;
+            const auto vertex = Compile(shader.c_str(), "Fullscreen", "vs_5_1");
+            const auto pixel = Compile(shader.c_str(), "Downsample", "ps_5_1");
+            auto state = drawPipelines[0];
+            state.VS = {vertex->GetBufferPointer(), vertex->GetBufferSize()};
+            state.PS = {pixel->GetBufferPointer(), pixel->GetBufferSize()};
+            state.NumRenderTargets = 1;
+            state.RTVFormats[0] = format;
+            state.DSVFormat = DXGI_FORMAT_UNKNOWN;
+            state.SampleDesc = {1, 0};
+            state.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+            state.DepthStencilState.DepthEnable = state.DepthStencilState.StencilEnable = FALSE;
+            state.BlendState.RenderTarget[0].BlendEnable = FALSE;
+            ComPtr<ID3D12PipelineState> prepared;
+            Check12(Device()->CreateGraphicsPipelineState(&state, IID_PPV_ARGS(&prepared)), "native object FX mip pipeline");
+            pipeline = scriptMipPipelines.emplace(format, std::move(prepared)).first;
+        }
+        // Keep the active geometry root signature and heaps while downsampling.
+        BindScriptSamplers(frame, commands, 1);
+        commands->SetPipelineState(pipeline->second.Get());
+        mms::dx12::RecordColorMips(commands, resource, srv, rtv, srvStep, rtvStep, 14);
+    }
+
+    void RecordGeometryScript(Frame& frame, unsigned slot, ID3D12GraphicsCommandList* commands, const Draw& draw,
+        D3D12_GPU_VIRTUAL_ADDRESS hostConstants, const MmsDx12GeometryScriptV1& script,
+        const std::vector<MmsDx12GeometryCommandV1>& operations,
+        const std::vector<ScriptBindings>& bindings) {
+        if (operations.empty()) return;
+        for (size_t index = 0; index < operations.size(); ++index) {
+            const auto& action = operations[index];
+            const auto op = action.op & MMS_DX12_GEOMETRY_SCRIPT_OP_MASK;
+            const auto autoMips = (action.op & MMS_DX12_GEOMETRY_SCRIPT_AUTO_MIPS_MASK) >>
+                MMS_DX12_GEOMETRY_SCRIPT_AUTO_MIPS_SHIFT;
+            const bool clearDepth = op == MMS_DX12_GEOMETRY_SCRIPT_CLEAR_DEPTH;
+            const auto retain = [&](const MmsDx12GeometrySurfaceV1& surface) {
+                if (!surface.resource) return;
+                Check12(Frame::Retain(&frame, surface.resource), "retain native script target");
+                Check12(Frame::Retain(&frame, surface.heap), "retain native script target view");
+            };
+            if (op != MMS_DX12_GEOMETRY_SCRIPT_CLEAR_COLOR) retain(action.depth);
+            std::array<D3D12_CPU_DESCRIPTOR_HANDLE, 4> colors{};
+            std::array<D3D12_RESOURCE_BARRIER, 4 + MMS_DX12_GEOMETRY_EXTENDED_INPUTS> barriers{};
+            unsigned transitions = 0;
+            constexpr auto scriptRead = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE |
+                D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+            if (!clearDepth) for (unsigned i = 0; i < action.colorCount; ++i) {
+                const auto& surface = action.colors[i];
+                if (!surface.view.ptr) {
+                    colors[i] = rtvs->GetCPUDescriptorHandleForHeapStart();
+                    colors[i].ptr += 9 * rtvStep;
+                    continue;
+                }
+                retain(surface);
+                colors[i] = surface.view;
+                if (surface.resource && std::none_of(std::begin(script.colors), std::end(script.colors),
+                        [&](const auto& base) { return SameScriptColor(Device(), base, surface); })) {
+                    auto& barrier = barriers[transitions++];
+                    barrier = Barrier(surface.resource, scriptRead, D3D12_RESOURCE_STATE_RENDER_TARGET);
+                    barrier.Transition.Subresource = ScriptColorSubresource(Device(), surface);
+                }
+            }
+            const unsigned width = action.colors[0].width, height = action.colors[0].height;
+            if (action.pipeline) {
+                frame.materialPipelines.emplace_back(action.pipeline);
+                const auto& inputs = bindings[index].inputs;
+                BindScriptInputs(frame, slot, commands, inputs);
+                for (const auto& input : inputs) {
+                    if (!input.resource || !(input.resource->GetDesc().Flags & D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL))
+                        continue;
+                    const auto end = barriers.begin() + transitions;
+                    if (std::none_of(barriers.begin(), end, [&](const auto& barrier) {
+                            return barrier.Transition.pResource == input.resource;
+                        }))
+                        barriers[transitions++] = Barrier(input.resource, D3D12_RESOURCE_STATE_DEPTH_WRITE, scriptRead);
+                }
+            }
+            if (transitions) commands->ResourceBarrier(transitions, barriers.data());
+            if (op == MMS_DX12_GEOMETRY_SCRIPT_CLEAR_COLOR) {
+                for (unsigned i = 0; i < action.colorCount; ++i) {
+                    if (!action.colors[i].view.ptr) continue;
+                    D3D12_RECT clip{0, 0, LONG(std::min(width, action.colors[i].width)),
+                        LONG(std::min(height, action.colors[i].height))};
+                    commands->ClearRenderTargetView(colors[i], action.color, 1, &clip);
+                }
+            } else if (clearDepth) {
+                if (action.depth.view.ptr) {
+                    const auto format = action.depth.format;
+                    const auto flags = format == DXGI_FORMAT_D24_UNORM_S8_UINT || format == DXGI_FORMAT_D32_FLOAT_S8X24_UINT
+                        ? D3D12_CLEAR_FLAG_DEPTH | D3D12_CLEAR_FLAG_STENCIL : D3D12_CLEAR_FLAG_DEPTH;
+                    D3D12_RECT clip{0, 0, LONG(std::min(width, action.depth.width)), LONG(std::min(height, action.depth.height))};
+                    commands->ClearDepthStencilView(action.depth.view, flags, action.clearDepth, 0, 1, &clip);
+                }
+            } else {
+                SetScriptViewport(commands, width, height,
+                    (action.op & MMS_DX12_GEOMETRY_SCRIPT_LEGACY_PIXEL_CENTER) ? .5f : 0.f);
+                const auto* depth = action.depth.view.ptr ? &action.depth.view : nullptr;
+                commands->OMSetRenderTargets(action.colorCount, colors.data(), FALSE, depth);
+                commands->SetGraphicsRoot32BitConstants(6, MMS_DX12_GEOMETRY_SCRIPT_WORDS, action.constants, 0);
+                commands->OMSetStencilRef(action.stencilRef);
+                commands->SetPipelineState(action.pipeline);
+                const float pixelSize[]{1.f / width, 1.f / height,
+                    float(script.colors[0].width), float(script.colors[0].height)};
+                commands->SetGraphicsRoot32BitConstants(8, 4, pixelSize, 0);
+                const auto& binding = bindings[index];
+                for (unsigned stage = 0; stage < 2; ++stage) {
+                    BindScriptSamplers(frame, commands, stage, &binding);
+                    const auto& uniforms = binding.uniforms[stage];
+                    const auto b0 = stage ? 11u : 1u;
+                    const bool useB0 = (binding.register0Stages & (1u << stage)) && !uniforms.empty();
+                    commands->SetGraphicsRootConstantBufferView(b0, useB0 ?
+                        UploadScriptUniforms(frame, commands, uniforms, binding.uniformPatches[stage]) : hostConstants);
+                    if (!useB0 && !uniforms.empty()) commands->SetGraphicsRootConstantBufferView(9 + stage,
+                        UploadScriptUniforms(frame, commands, uniforms, binding.uniformPatches[stage]));
+                }
+                const bool blendFactor = op == MMS_DX12_GEOMETRY_SCRIPT_DRAW_BLEND_FACTOR ||
+                    op == MMS_DX12_GEOMETRY_SCRIPT_DRAW_BUFFER_BLEND_FACTOR;
+                if (blendFactor) commands->OMSetBlendFactor(action.color);
+                if (op == MMS_DX12_GEOMETRY_SCRIPT_DRAW_BUFFER ||
+                    op == MMS_DX12_GEOMETRY_SCRIPT_DRAW_BUFFER_BLEND_FACTOR) commands->DrawInstanced(6, 1, 0, 0);
+                else commands->DrawIndexedInstanced(draw.count, 1, draw.first, 0, 0);
+                if (blendFactor) {
+                    constexpr float defaultBlendFactor[]{1.f, 1.f, 1.f, 1.f};
+                    commands->OMSetBlendFactor(defaultBlendFactor);
+                }
+            }
+            if (transitions) {
+                for (unsigned i = 0; i < transitions; ++i)
+                    std::swap(barriers[i].Transition.StateBefore, barriers[i].Transition.StateAfter);
+                commands->ResourceBarrier(transitions, barriers.data());
+            }
+            if (autoMips) for (unsigned color = 0; color < action.colorCount; ++color)
+                if (autoMips & (1u << color)) RecordScriptColorMips(frame, slot, commands, action.colors[color].resource);
+        }
+
+        std::array<D3D12_CPU_DESCRIPTOR_HANDLE, 4> original{};
+        unsigned count = 0;
+        for (unsigned i = 0; i < original.size(); ++i) {
+            const auto& color = script.colors[i];
+            if (color.view.ptr) {
+                original[i] = color.view;
+                count = i + 1;
+            } else {
+                original[i] = rtvs->GetCPUDescriptorHandleForHeapStart();
+                original[i].ptr += 9 * rtvStep;
+            }
+        }
+        commands->OMSetRenderTargets(count, original.data(), FALSE, script.depth.view.ptr ? &script.depth.view : nullptr);
+        commands->OMSetStencilRef(0);
+        SetScriptViewport(commands, script.colors[0].width, script.colors[0].height);
+    }

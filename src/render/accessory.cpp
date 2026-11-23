@@ -1,7 +1,10 @@
 #include "mikumikustudio/original_import.hpp"
 #include "mikumikustudio/legacy_mme.hpp"
+#include "mikumikustudio/legacy_mme_bootstrap.hpp"
 #include "mikumikustudio/negative_frames.hpp"
 #include "mikumikustudio/plugin_scene.hpp"
+#include "mikumikustudio/plugin_runtime.hpp"
+#include <mms/dx9_material.h>
 #include "mikumikustudio/key_pool.hpp"
 #include "mikumikustudio/accessory_import.hpp"
 #if !MMD_ORIGINAL_PROFILE
@@ -216,7 +219,7 @@ void TraceMeshHeader(void* mesh) noexcept {
                        words[5], words[6], words[7]);
 }
 
-HRESULT DrawSubset(void* accessory, DWORD index) {
+HRESULT DrawSubset(MMDApp* app, void* accessory, DWORD index, const D3DMATRIX* zplotObjectWorld = nullptr) {
     // Bisect switch for the crash investigation: with
     // MIKUMIKUSTUDIO_SKIP_ACCESSORY_DRAW set, the accessory mesh draw is not
     // issued at all.  If the field crash disappears, the corruption lives in
@@ -252,8 +255,17 @@ HRESULT DrawSubset(void* accessory, DWORD index) {
     }
     if (mesh != nullptr) {
         TraceMeshHeader(mesh);
-        return reinterpret_cast<MeshDrawSubset>(
-            (*reinterpret_cast<void***>(mesh))[3])(mesh, index);
+        struct Draw { void* mesh; DWORD index; } draw{mesh, index};
+        const auto submit = [](void* p) -> HRESULT {
+            const auto& draw = *static_cast<Draw*>(p);
+            return reinterpret_cast<MeshDrawSubset>((*reinterpret_cast<void***>(draw.mesh))[3])(draw.mesh, draw.index);
+        };
+        const MmsDx9GeometryV1 geometry{static_cast<IUnknown*>(mesh), index};
+        HRESULT result;
+        if (app->Renderer() && plugins::RecordDx9Material(app, app->Renderer()->device, submit, &draw, geometry, result,
+                nullptr, zplotObjectWorld))
+            return result;
+        return submit(&draw);
     }
     return D3DERR_INVALIDCALL;
 }
@@ -464,7 +476,7 @@ void RenderAccessoryFixedOne(MMDApp* app, void* accessory,
         device->SetTexture(0, nullptr);
         for (DWORD i = 0; i < count; ++i) {
             ++mdl::Accessory(accessory)->currentMaterial;
-            DrawSubset(accessory, i);
+            DrawSubset(app, accessory, i);
             AccessoryTrace("acs order=%d mat=%u after-DrawSubset", mdl::Accessory(accessory)->order, static_cast<unsigned>(i));
             ResetAccessoryTextureStages(device);
             AccessoryTrace("acs order=%d mat=%u after-ResetStages", mdl::Accessory(accessory)->order, static_cast<unsigned>(i));
@@ -491,7 +503,7 @@ void RenderAccessoryFixedOne(MMDApp* app, void* accessory,
                     ? *reinterpret_cast<void**>(mdl::Accessory(accessory)->mesh)
                       : nullptr);
             deformed_mesh_capture::MaterialScope exportMaterial(accessory,i,true);
-            DrawSubset(accessory, i);
+            DrawSubset(app, accessory, i);
             AccessoryTrace("acs order=%d mat=%u after-DrawSubset", mdl::Accessory(accessory)->order, static_cast<unsigned>(i));
             ResetAccessoryTextureStages(device);
             AccessoryTrace("acs order=%d mat=%u after-ResetStages", mdl::Accessory(accessory)->order, static_cast<unsigned>(i));
@@ -691,6 +703,81 @@ void ShowCannotFindXfile(MMDApp* app) {
 // Declared before LoadAccessoryObject, defined below it (with the VA note).
 bool NormalizeAccessoryMeshFvf(void*& mesh, IDirect3DDevice9* device);
 
+#if !MMD_ORIGINAL_PROFILE
+HRESULT mesh_import::LoadAccessoryAnchor(std::uint32_t materialCount, IDirect3DDevice9* device,
+                                         void** materials, void** mesh) {
+    if (!materialCount || materialCount > 65536 || !device || !mesh) return E_INVALIDARG;
+    auto& dx = d3dx::Get();
+    if (!dx.Load() || !dx.loadMeshFromXInMemory) return E_FAIL;
+    try {
+        constexpr char material[] = "Material {0.8;0.8;0.8;1.0;;0.0;0.0;0.0;0.0;;0.0;0.0;0.0;;}";
+        const auto count = std::to_string(materialCount);
+        std::string source = "xof 0303txt 0032\nMesh {3;0.0;0.0;0.0;,0.0;0.0;0.0;,0.0;0.0;0.0;;";
+        source.reserve(source.size() + 128 + materialCount * (sizeof(material) + 18));
+        source += count + ";";
+        for (std::uint32_t i = 0; i < materialCount; ++i)
+            source += i + 1 == materialCount ? "3;0,1,2;;" : "3;0,1,2;,";
+        source += "MeshMaterialList {" + count + ";" + count + ";";
+        for (std::uint32_t i = 0; i < materialCount; ++i) {
+            source += std::to_string(i);
+            source += i + 1 == materialCount ? ";;" : ",";
+        }
+        for (std::uint32_t i = 0; i < materialCount; ++i) source += material;
+        source += "}}";
+        DWORD loadedCount = 0;
+        // D3DX can duplicate the three vertices at each subset boundary.
+        const DWORD options = materialCount > 65535 / 3 ? 0x221 : 0x220;
+        const auto hr = dx.loadMeshFromXInMemory(source.data(), static_cast<DWORD>(source.size()),
+            options, device, nullptr, materials, nullptr, &loadedCount, mesh);
+        if (SUCCEEDED(hr) && loadedCount != materialCount) {
+            ReleaseCom(std::exchange(*mesh, nullptr));
+            if (materials) ReleaseCom(std::exchange(*materials, nullptr));
+            return E_FAIL;
+        }
+        return hr;
+    } catch (const std::bad_alloc&) {
+        return E_OUTOFMEMORY;
+    }
+}
+
+static HRESULT SetAnimatedMaterials(mdl::AccessoryRecord& record, IDirect3DDevice9* device,
+                                    std::uint32_t count) {
+    if (!count || count > 65536) return E_INVALIDARG;
+    using Allocation = std::unique_ptr<void, decltype(&std::free)>;
+    Allocation materials(std::calloc(count, sizeof(D3DMATERIAL9)), &std::free);
+    Allocation paths(std::calloc(count, sizeof(*record.texturePaths)), &std::free);
+    Allocation types(std::calloc(count, sizeof(*record.textureTypes)), &std::free);
+    if (!materials || !paths || !types) return E_OUTOFMEMORY;
+    OwnedCom previous{std::exchange(record.mesh, nullptr)};
+    OwnedCom buffer;
+    // MME obtains the accessory identity from the address of this output field.
+    const auto hr = mesh_import::LoadAccessoryAnchor(count, device, &buffer.value, &record.mesh);
+    if (FAILED(hr) || !buffer.value || !NormalizeAccessoryMeshFvf(record.mesh, device)) {
+        ReleaseCom(record.mesh);
+        record.mesh = std::exchange(previous.value, nullptr);
+        return FAILED(hr) ? hr : E_FAIL;
+    }
+    using Data = void*(WINAPI*)(void*);
+    const auto data = reinterpret_cast<Data>((*reinterpret_cast<void***>(buffer.value))[3]);
+    const auto* source = static_cast<D3dxMaterialRecord*>(data(buffer.value));
+    for (std::uint32_t i = 0; i < count; ++i)
+        CopyAccessoryMaterial(static_cast<D3DMATERIAL9*>(materials.get())[i], source[i].material);
+    std::free(record.materials);
+    std::free(record.texturePaths);
+    std::free(record.textureTypes);
+    record.materials = materials.release();
+    record.texturePaths = static_cast<decltype(record.texturePaths)>(paths.release());
+    record.textureTypes = static_cast<decltype(record.textureTypes)>(types.release());
+    record.materialCount = count;
+    return S_OK;
+}
+
+bool accessory_import::RestoreAnimatedMaterials(MMDApp& app, mdl::AccessoryRecord& record, std::uint32_t count) {
+    if (record.materialCount == count && record.mesh) return true;
+    return app.Renderer() && SUCCEEDED(SetAnimatedMaterials(record, app.Renderer()->device, count));
+}
+#endif
+
 // VA 0x004C4700 - moved out of the anonymous namespace so the PMM loaders
 // (0x459221 / 0x4541D9) and the shutdown chain (0x462F9C / 0x46324D) bind to
 // this one definition instead of the old no-op stub (was Sub4C4700).
@@ -713,8 +800,9 @@ void DisposeAccessory(void* accessory) {
     record.texturePaths = nullptr;
 }
 
-bool accessory_import::LoadObject(MMDApp* app, void* accessory, const wchar_t* path,
-                                  MissingFileNotice notice) {
+namespace accessory_import {
+static bool LoadObjectWithMaterialCount(MMDApp* app, void* accessory, const wchar_t* path,
+                                        MissingFileNotice notice, std::uint32_t animatedMaterialCount) {
     auto* sub = app->Renderer();
     if (!original_import::Reference(path, app->Hwnd(), app->EnglishUI())) return false;
     TraceAccessoryLoadStage("entry", accessory);
@@ -806,6 +894,8 @@ bool accessory_import::LoadObject(MMDApp* app, void* accessory, const wchar_t* p
     }
 
 #if !MMD_ORIGINAL_PROFILE
+    if (mesh_import::IsSupported(resolved))
+        return sub && SUCCEEDED(SetAnimatedMaterials(record, sub->device, animatedMaterialCount));
     if (mesh_import::IsObj(meshPath)) {
         if (!sub || !sub->device) return false;
         try {
@@ -831,15 +921,7 @@ bool accessory_import::LoadObject(MMDApp* app, void* accessory, const wchar_t* p
     // MME associates the truncated object ID with the native address of
     // this output slot. Keep it in the accessory record, not on the stack.
     void*& mesh = record.mesh;
-    HRESULT loaded;
-#if !MMD_ORIGINAL_PROFILE
-    if (mesh_import::IsSupported(resolved)) {
-        const auto& anchor = mesh_import::kAccessoryAnchor;
-        loaded = api.loadMeshFromXInMemory(anchor, sizeof(anchor) - 1, 544, sub->device,
-            nullptr, &materialBuffer.value, nullptr, &materialCount, &mesh);
-    } else
-#endif
-        loaded = api.loadMeshFromXW(meshPath, 544, sub->device, nullptr,
+    const auto loaded = api.loadMeshFromXW(meshPath, 544, sub->device, nullptr,
             &materialBuffer.value, nullptr, &materialCount, &mesh);
     if (FAILED(loaded))
         return false;
@@ -915,6 +997,11 @@ bool accessory_import::LoadObject(MMDApp* app, void* accessory, const wchar_t* p
     return true;
 }
 
+bool LoadObject(MMDApp* app, void* accessory, const wchar_t* path, MissingFileNotice notice) {
+    return LoadObjectWithMaterialCount(app, accessory, path, notice, 1);
+}
+} // namespace accessory_import
+
 bool LoadAccessoryObject(MMDApp* app, void* accessory, const wchar_t* path) {
     return accessory_import::LoadObject(app, accessory, path, accessory_import::MissingFileNotice::Show);
 }
@@ -964,17 +1051,77 @@ void DeleteAccessory(mdl::AccessoryRecord* accessory,  // was Sub40A6F0
         ::operator delete(accessory);
 }
 
-void LoadAccessoryFile(const wchar_t* path) {                   // 0x460B30
+#if !MMD_ORIGINAL_PROFILE
+namespace {
+using MmePreparationSwitch = BOOL (WINAPI*)(BOOL);
+
+MmePreparationSwitch AccessoryPreparationSwitch(HMODULE bridge) noexcept {
+    return bridge ? reinterpret_cast<MmePreparationSwitch>(
+        GetProcAddress(bridge, "MMSSetMmeAccessoryPreparation")) : nullptr;
+}
+
+bool CanPrepareAccessory(HMODULE bridge, MmePreparationSwitch preparation, bool fileMesh) noexcept {
+    if (preparation || (!bridge && !LegacyMmeModule())) return true;
+    // The managed original bridge records a file-backed mesh's final output
+    // address and enumerates published objects when it next begins a scene.
+    return bridge && plugins::LegacyMmeStatus().loaded && fileMesh;
+}
+
+class ScopedMmeAccessoryPreparation {
+    MmePreparationSwitch toggle_;
+    BOOL previous_ = FALSE;
+public:
+    explicit ScopedMmeAccessoryPreparation(MmePreparationSwitch toggle) noexcept : toggle_(toggle) {
+        if (toggle_) previous_ = toggle_(TRUE);
+    }
+    ~ScopedMmeAccessoryPreparation() { if (toggle_) toggle_(previous_); }
+    ScopedMmeAccessoryPreparation(const ScopedMmeAccessoryPreparation&) = delete;
+    ScopedMmeAccessoryPreparation& operator=(const ScopedMmeAccessoryPreparation&) = delete;
+};
+
+struct AnimatedAccessorySource {
+    std::filesystem::path archive;
+    mesh_bake_cache::LiveSampler fbx;
+    int lastFrame = 0;
+    std::uint32_t materialCount = 1;
+
+    ~AnimatedAccessorySource() {
+        if (!archive.empty()) DeleteFileW(archive.c_str());
+    }
+
+    bool Read(const std::filesystem::path& path, int slot, std::string& error) {
+        if (mesh_import::IsFbx(path.c_str()))
+            return mesh_import::OpenFbx(path, slot, lastFrame, fbx, error);
+        std::error_code ec;
+        const auto directory = local_data::CacheFile(L"mesh_import");
+        if (!directory.empty()) std::filesystem::create_directories(directory, ec);
+        wchar_t temporary[MAX_PATH]{};
+        if (directory.empty() || ec || !GetTempFileNameW(directory.c_str(), L"msh", 0, temporary)) {
+            error = "Cannot create a temporary mesh import file";
+            return false;
+        }
+        try { archive = temporary; }
+        catch (...) { DeleteFileW(temporary); throw; }
+        return mesh_import::Convert(path, archive, slot, lastFrame, error, &materialCount);
+    }
+};
+}
+#endif
+
+static void LoadAccessoryFileImpl(const wchar_t* path, bool fromEditor) {
     MMDApp* app = g_Block;
     if (app == nullptr || path == nullptr)
         return;
 #if !MMD_ORIGINAL_PROFILE
     const bool importMesh = mesh_import::IsSupported(path);
-    const bool importFbx = mesh_import::IsFbx(path);
     const bool importObj = mesh_import::IsObj(path);
+    const auto bridge = LegacyMmeHackModule();
+    const bool canPrepare = CanPrepareAccessory(bridge, AccessoryPreparationSwitch(bridge), !importMesh && !importObj);
     if ((importMesh || importObj) &&
         (app->PlaybackActive() || app->RecordingWindow() || app->SceneMutationInProgress())) return;
-    if (!importMesh && plugins::TryImportBoundAccessory(app, path)) return;
+    if ((!importMesh || canPrepare) && plugins::TryImportBoundAccessory(app, path)) return;
+#else
+    (void)fromEditor;
 #endif
     int slot = 0;
     while (slot < 255 && app->AccessorySlot(slot) != nullptr)
@@ -999,14 +1146,33 @@ void LoadAccessoryFile(const wchar_t* path) {                   // 0x460B30
     }
 
 #if !MMD_ORIGINAL_PROFILE
-    struct StagingMesh {
-        std::filesystem::path file;
-        ~StagingMesh() { if (!file.empty()) DeleteFileW(file.c_str()); }
-    } staging;
+    if (fromEditor && canPrepare) {
+        std::string diagnostic;
+        const auto result = plugins::ImportAccessoryWithHistory(app, path, &diagnostic);
+        if (result == MMS_OK || result == MMS_E_CANCELLED) return;
+        if (!diagnostic.empty()) {
+            const auto details = text_encoding::Display(diagnostic.c_str());
+            MessageBoxW(app->MainWindow(), details.c_str(), app->EnglishUI() == 2 ?
+                        L"导入网格失败" : L"Could not import mesh", MB_OK | MB_ICONERROR);
+            return;
+        }
+        if (result == MMS_E_NOT_FOUND && !importObj && !importMesh) {
+            ShowCannotFindXfile(app);
+            return;
+        }
+        const wchar_t* const titles[] = {L"アクセサリ読込", L"Load accessory", L"载入附件"};
+        const wchar_t* const invalid[] = {L"アクセサリファイルを読み込めません。",
+            L"Could not read the accessory file.", L"无法读取附件文件。"};
+        const wchar_t* const failed[] = {L"アクセサリを現在のシーンに追加できません。",
+            L"Could not add the accessory to the current scene.", L"无法将附件加入当前场景。"};
+        const auto language = app->EnglishUI() <= 2 ? app->EnglishUI() : 1;
+        const auto* text = result == MMS_E_ARGUMENT || result == MMS_E_NOT_FOUND ? invalid[language] : failed[language];
+        MessageBoxW(app->MainWindow(), text, titles[language], MB_OK | MB_ICONERROR);
+        return;
+    }
+    AnimatedAccessorySource animated;
     std::string meshError;
     std::filesystem::path meshSource;
-    int meshLastFrame = 0;
-    mesh_bake_cache::LiveSampler fbxSampler;
     const auto reportMeshError = [&] {
         const auto details = text_encoding::Display(meshError.c_str());
         const std::wstring title = app->EnglishUI() == 2 ? L"导入网格失败" : L"Could not import mesh";
@@ -1021,23 +1187,7 @@ void LoadAccessoryFile(const wchar_t* path) {                   // 0x460B30
             return;
         }
         path = meshSource.c_str();
-        if (importFbx && !mesh_import::OpenFbx(meshSource, slot, meshLastFrame, fbxSampler, meshError)) {
-            reportMeshError();
-            return;
-        }
-    }
-    if (importMesh && !importFbx) {
-        std::error_code ec;
-        const auto directory = local_data::CacheFile(L"mesh_import");
-        if (!directory.empty()) std::filesystem::create_directories(directory, ec);
-        wchar_t temporary[MAX_PATH]{};
-        if (directory.empty() || ec || !GetTempFileNameW(directory.c_str(), L"msh", 0, temporary)) {
-            meshError = "Cannot create a temporary mesh import file";
-            reportMeshError();
-            return;
-        }
-        staging.file = temporary;
-        if (!mesh_import::Convert(meshSource, staging.file, slot, meshLastFrame, meshError)) {
+        if (importMesh && !animated.Read(meshSource, slot, meshError)) {
             reportMeshError();
             return;
         }
@@ -1050,7 +1200,13 @@ void LoadAccessoryFile(const wchar_t* path) {                   // 0x460B30
     std::memset(accessory, 0, sizeof(mdl::AccessoryRecord));
     Sub04B0Init(accessory);
     app->AccessorySlot(slot) = static_cast<mdl::AccessoryRecord*>(accessory);
-    if (!LoadAccessoryObject(app, accessory, path)) {
+#if !MMD_ORIGINAL_PROFILE
+    const bool loaded = importMesh ? accessory_import::LoadObjectWithMaterialCount(app, accessory, path,
+        accessory_import::MissingFileNotice::Show, animated.materialCount) : LoadAccessoryObject(app, accessory, path);
+#else
+    const bool loaded = LoadAccessoryObject(app, accessory, path);
+#endif
+    if (!loaded) {
         DisposeAccessory(accessory);
         ::operator delete(accessory);
         app->AccessorySlot(slot) = nullptr;
@@ -1075,16 +1231,16 @@ void LoadAccessoryFile(const wchar_t* path) {                   // 0x460B30
     }
 
 #if !MMD_ORIGINAL_PROFILE
-    if (importMesh && !(importFbx
-        ? mesh_bake_cache::InstallLive(*app, slot, meshLastFrame, std::move(fbxSampler), meshError)
-        : mesh_bake_cache::Install(*app, staging.file, meshError))) {
+    if (importMesh && !(animated.fbx
+        ? mesh_bake_cache::InstallLive(*app, slot, animated.lastFrame, std::move(animated.fbx), meshError)
+        : mesh_bake_cache::Install(*app, animated.archive, meshError))) {
         DisposeAccessory(accessory);
         ::operator delete(accessory);
         app->AccessorySlot(slot) = nullptr;
         reportMeshError();
         return;
     }
-    if (importMesh) app->state.lastRegisteredFrame = std::max(app->state.lastRegisteredFrame, static_cast<std::uint32_t>(meshLastFrame));
+    if (importMesh) app->state.lastRegisteredFrame = std::max(app->state.lastRegisteredFrame, static_cast<std::uint32_t>(animated.lastFrame));
 #endif
     HWND hwnd = static_cast<HWND>(app->Hwnd());
     app->SceneModified() = 1;
@@ -1133,6 +1289,10 @@ void LoadAccessoryFile(const wchar_t* path) {                   // 0x460B30
     RefreshRequest(app->SelectedAccessorySlot());
     PostLanguageSweep2(app);
 }
+
+void LoadAccessoryFile(const wchar_t* path) { LoadAccessoryFileImpl(path, false); } // 0x460B30
+
+void accessory_import::LoadFromEditor(const wchar_t* path) { LoadAccessoryFileImpl(path, true); }
 
 #if !MMD_ORIGINAL_PROFILE
 namespace accessory_import {
@@ -1208,15 +1368,20 @@ bool ReadFloats(const char* text, float* values, unsigned count) noexcept {
     }
     return false;
 }
-Result ReadPrivateVac(const std::wstring& source, mdl::AccessoryRecord& record, std::wstring& meshPath) {
+Result ReadPrivateVac(const MMDApp& app, const std::wstring& source, mdl::AccessoryRecord& record, std::wstring& meshPath) {
     FILE* raw = nullptr;
     if (_wfopen_s(&raw, source.c_str(), L"rb") || !raw) return Result::NotFound;
     File file(raw, fclose);
     char line[1024]{};
     if (!ReadVacLine(raw, line) || !ReadVacLine(raw, line)) return Result::InvalidVac;
-    const bool found = ResolvePrivateName(line, Directory(source), 256, meshPath);
-    if (meshPath.empty()) return Result::InvalidVac;
-    if (!found) return Result::NotFound;
+    const auto directory = Directory(source);
+    if (!ResolvePrivateName(line, directory, 256, meshPath)) {
+        auto paths = app.PathWorkspace();
+        wchar_t relocated[kPathFieldCapacity]{};
+        if (!ResolveVacMeshPath(line, directory.c_str(), relocated, std::size(relocated), paths) ||
+            !CanonicalPath(relocated, 256, meshPath))
+            return meshPath.empty() ? Result::InvalidVac : Result::NotFound;
+    }
     if (!ReadVacLine(raw, line) || !ReadFloats(line, &record.scale, 1) ||
         !ReadVacLine(raw, line) || !ReadFloats(line, record.position, 3) ||
         !ReadVacLine(raw, line) || !ReadFloats(line, record.rotation, 3)) return Result::InvalidVac;
@@ -1247,7 +1412,10 @@ Result LoadPrivateTexture(import_texture_cache::Preparation& textures, mdl::Acce
                           const std::wstring& meshPath, DWORD material, const char* name, unsigned half) {
     std::wstring path;
     ResolvePrivateName(name, record.directory, 512, path);
-    if (path.empty()) return Result::InvalidPath;
+    if (path.empty()) {
+        runtime_log::Trace("ACCESSORY_IMPORT refused invalid texture path material=%lu", static_cast<unsigned long>(material));
+        return Result::InvalidPath;
+    }
     auto* destination = reinterpret_cast<wchar_t*>(record.texturePaths[material] + half * 1024);
     wcscpy_s(destination, 512, path.c_str());
     if (textures.Load(destination)) return Result::Ready;
@@ -1266,27 +1434,34 @@ Result LoadPrivateTexture(import_texture_cache::Preparation& textures, mdl::Acce
 }
 
 void Prepared::Reset() noexcept {
-    // Unlike DisposeAccessory this unpublished owner has no scene identity,
-    // render replacement or effect association to unregister.
+    // The optional cache binding is parked under the unpublished pointer.
+    // The candidate never entered the scene census. The original MMHack
+    // cannot associate its recorded output slot with a live accessory.
     if (object_) {
+        if (cached_) mesh_bake_cache::Forget(object_);
         ReleaseCom(object_->mesh);
         std::free(object_->materials); std::free(object_->texturePaths); std::free(object_->textureTypes);
         delete object_; object_ = nullptr;
     }
     mdl::KeyPoolDestroy(keys_);
+    keys_ = nullptr;
+    cached_ = false;
 }
 Prepared::~Prepared() noexcept { Reset(); }
 Prepared::Prepared(Prepared&& other) noexcept
-    : object_(std::exchange(other.object_, nullptr)), keys_(std::exchange(other.keys_, nullptr)) {}
+    : object_(std::exchange(other.object_, nullptr)), keys_(std::exchange(other.keys_, nullptr)),
+      cached_(std::exchange(other.cached_, false)) {}
 Prepared& Prepared::operator=(Prepared&& other) noexcept {
     if (this != &other) {
         Reset(); object_ = std::exchange(other.object_, nullptr); keys_ = std::exchange(other.keys_, nullptr);
+        cached_ = std::exchange(other.cached_, false);
     }
     return *this;
 }
 void Prepared::Release(mdl::AccessoryRecord*& object, mdl::AccessoryKey*& keys) noexcept {
     if (object || keys) return;
     object = std::exchange(object_, nullptr); keys = std::exchange(keys_, nullptr);
+    cached_ = false;
 }
 testing::ScopedMeshApi::ScopedMeshApi(MeshApi api) noexcept : api_(api), previous_(privateMeshApi) {
     privateMeshApi = &api_;
@@ -1294,11 +1469,17 @@ testing::ScopedMeshApi::ScopedMeshApi(MeshApi api) noexcept : api_(api), previou
 testing::ScopedMeshApi::~ScopedMeshApi() noexcept { privateMeshApi = previous_; }
 
 Result Prepare(MMDApp& app, const wchar_t* path, import_texture_cache::Preparation& textures,
-               Prepared& out) noexcept {
+               Prepared& out, int slot, std::string* diagnostic) noexcept {
+    if (diagnostic) diagnostic->clear();
     if (out.Object() || out.Keys()) return Result::NotReady;
-    // Legacy IAT hooks can create external mesh/file associations before this
-    // private operation commits. They have no cancellation protocol yet.
-    if (mikumikustudio::LegacyMmeModule() || mikumikustudio::LegacyMmeHackLoaded()) return Result::NotReady;
+    // Both bridges enumerate published objects. The built-in bridge also
+    // suppresses recording during preparation; the managed original bridge
+    // needs the file mesh hook to record the final address on the candidate.
+    const auto bridge = LegacyMmeHackModule();
+    const auto preparation = AccessoryPreparationSwitch(bridge);
+    const bool animated = mesh_import::IsSupported(path);
+    if (!CanPrepareAccessory(bridge, preparation, !animated && !mesh_import::IsObj(path))) return Result::NotReady;
+    ScopedMmeAccessoryPreparation privateMme(preparation);
     auto* renderer = app.Renderer();
     if (!renderer || !renderer->device) return Result::NotReady;
     if (textures.Status() != MMS_OK) return Result::TextureFailure;
@@ -1308,6 +1489,7 @@ Result Prepare(MMDApp& app, const wchar_t* path, import_texture_cache::Preparati
         std::wstring source;
         if (!CanonicalPath(path, 256, source)) return Result::InvalidPath;
         if (!ExistingFile(source)) return Result::NotFound;
+        if (animated && (slot < 0 || slot >= kModelSlotCount)) return Result::InvalidPath;
         Prepared candidate;
         candidate.object_ = new mdl::AccessoryRecord{};
         Sub04B0Init(candidate.object_);
@@ -1315,7 +1497,7 @@ Result Prepare(MMDApp& app, const wchar_t* path, import_texture_cache::Preparati
         std::wstring meshPath = source;
         const auto dot = source.find_last_of(L'.');
         if (dot != std::wstring::npos && _wcsicmp(source.c_str() + dot, L".vac") == 0) {
-            const auto result = ReadPrivateVac(source, record, meshPath);
+            const auto result = ReadPrivateVac(app, source, record, meshPath);
             if (result != Result::Ready) return result;
         }
         const auto directory = Directory(meshPath);
@@ -1323,7 +1505,27 @@ Result Prepare(MMDApp& app, const wchar_t* path, import_texture_cache::Preparati
                 meshPath.c_str() + directory.size())) return Result::InvalidPath;
         wcscpy_s(record.sourcePath, source.c_str());
         wcscpy_s(record.directory, directory.c_str());
-        if (mesh_import::IsObj(meshPath.c_str())) {
+        if (animated) {
+            AnimatedAccessorySource geometry;
+            std::string error;
+            if (!geometry.Read(source, slot, error)) {
+                if (diagnostic) *diagnostic = std::move(error);
+                return Result::InvalidMesh;
+            }
+            const auto hr = SetAnimatedMaterials(record, renderer->device, geometry.materialCount);
+            if (hr == E_OUTOFMEMORY || hr == D3DERR_OUTOFVIDEOMEMORY) return Result::Memory;
+            if (hr == D3DERR_DEVICELOST || hr == D3DERR_DEVICENOTRESET) return Result::NotReady;
+            if (FAILED(hr)) return Result::InvalidMesh;
+            const bool prepared = geometry.fbx
+                ? mesh_bake_cache::StageImportedAccessory(candidate.object_, slot, geometry.lastFrame,
+                    std::move(geometry.fbx), error)
+                : mesh_bake_cache::StageImportedAccessory(candidate.object_, slot, geometry.archive, error);
+            if (!prepared) {
+                if (diagnostic) *diagnostic = std::move(error);
+                return Result::InvalidMesh;
+            }
+            candidate.cached_ = true;
+        } else if (mesh_import::IsObj(meshPath.c_str())) {
             const auto result = PopulateObj(record, meshPath.c_str(), renderer->device, textures);
             if (result != Result::Ready) return result;
         } else {
@@ -1609,12 +1811,15 @@ static bool RenderAccessoriesShadowImpl(MMDApp* app,bool checked) {             
         if(checked&&FAILED(began))return false;
         auto* materials = static_cast<const D3DMATERIAL9*>(mdl::Accessory(accessory)->materials);
         const DWORD count = mdl::Accessory(accessory)->materialCount;
+        const auto previousObject = app->ActiveRenderObject();
+        app->ActiveRenderObject() = accessory;
         mdl::Accessory(accessory)->currentMaterial = -1;
         for (DWORD i = 0; i < count; ++i) {
             ++mdl::Accessory(accessory)->currentMaterial;
             if (materials[i].Diffuse.a != 0.9800000190734863f)
-                if(FAILED(DrawSubset(accessory, i)))succeeded=false;
+                if(FAILED(DrawSubset(app, accessory, i, reinterpret_cast<const D3DMATRIX*>(&world))))succeeded=false;
         }
+        app->ActiveRenderObject() = previousObject;
         if(FAILED(FxEndPass(effect)))succeeded=false;
         mdl::Accessory(accessory)->currentMaterial = -1;
     }
@@ -1744,7 +1949,7 @@ void RenderAccessoriesEffectRange(MMDApp* app, int firstOrder,
                 mdl::Accessory(accessory)->order, static_cast<unsigned>(i),
                 mdl::Accessory(accessory)->mesh);
             deformed_mesh_capture::MaterialScope exportMaterial(accessory,i,true);
-            DrawSubset(accessory, i);
+            DrawSubset(app, accessory, i);
             FxEndPass(effect);
             FxEnd(effect);
         }

@@ -4,8 +4,120 @@ void ReadRenderToon(IDirect3DTexture9* texture,::mmv::Texture& out) {
     struct Unlock {IDirect3DTexture9* texture;~Unlock(){texture->UnlockRect(0);}} unlock{texture};out.path.clear();out.width=desc.Width;out.height=desc.Height;out.pixels.resize(size_t(desc.Width)*desc.Height*4);
     for(unsigned y=0;y<desc.Height;++y)for(unsigned x=0;x<desc.Width;++x){const auto* p=static_cast<const unsigned char*>(lock.pBits)+y*lock.Pitch+x*4;auto* d=out.pixels.data()+(size_t(y)*desc.Width+x)*4;d[0]=p[2]/255.f;d[1]=p[1]/255.f;d[2]=p[0]/255.f;d[3]=desc.Format==D3DFMT_X8R8G8B8?1.f:p[3]/255.f;}
 }
+
+bool BeginMeshSampling(std::string& error) {
+    if (!Active() || samplingApi.endSampling || !api.runtime.evaluate || !api.runtime.releaseOutput) {
+        error = "MMV mesh sampling is unavailable";
+        return false;
+    }
+    const auto get = reinterpret_cast<MmvGetLayerBakeApiFn>(GetProcAddress(library,"MMVGetLayerBakeApi"));
+    MmvLayerBakeApi candidate{sizeof(candidate), MMV_LAYER_BAKE_ABI_VERSION};
+    if (!get || get(MMV_LAYER_BAKE_ABI_VERSION, &candidate)!=MMV_OK ||
+        candidate.abiVersion!=MMV_LAYER_BAKE_ABI_VERSION || !candidate.beginSampling || !candidate.endSampling) {
+        error = "This MMV4MMS build does not provide isolated mesh sampling";
+        return false;
+    }
+    if (candidate.beginSampling(plugin,0)!=MMV_OK) {
+        error = "MMV4MMS could not start isolated mesh sampling";
+        return false;
+    }
+    samplingApi=candidate;
+    meshSampleReady=false;
+    meshSampleError.clear();
+    return true;
+}
+
+void EndMeshSampling() noexcept {
+    if (samplingApi.endSampling && plugin) samplingApi.endSampling(plugin);
+    samplingApi={};
+    sampledMeshes.clear();
+    meshSampleError.clear();
+    meshSampleReady=false;
+}
+
+bool ReadMeshSample(std::vector<deformed_mesh_capture::Mesh>& meshes,std::string& error) {
+    if (!meshSampleReady) {
+        error=meshSampleError.empty()?"MMV4MMS did not produce a mesh sample":meshSampleError;
+        return false;
+    }
+    meshes.swap(sampledMeshes);
+    meshSampleReady=false;
+    return true;
+}
+
+bool CommitMeshBake(const std::vector<const void*>& objects,int first,int last,std::string& error) {
+    if (!Active() || !(api.runtime.capabilities&MMV_CAP_BAKE_RANGE) || !api.runtime.stageBakeRange) {
+        error="MMV4MMS cannot suspend baked effects in the selected frame range";
+        return false;
+    }
+    std::vector<uint64_t> ids;
+    ids.reserve(objects.size());
+    for (const auto* object:objects) ids.push_back(reinterpret_cast<uintptr_t>(object));
+    if (api.runtime.notify(plugin,MMV_MESH_BAKE_BEGIN,nullptr,0)!=MMV_OK) {
+        error="MMV4MMS could not prepare the mesh bake";
+        return false;
+    }
+    struct Transaction {
+        bool committed=false;
+        ~Transaction(){if(!committed)api.runtime.notify(plugin,MMV_MESH_BAKE_CANCEL,nullptr,0);}
+    } transaction;
+    const MmvBakeRange range{sizeof(range),first,last,ids.data(),static_cast<uint32_t>(ids.size())};
+    if (api.runtime.stageBakeRange(plugin,&range)!=MMV_OK ||
+        api.runtime.notify(plugin,MMV_MESH_BAKE_COMMIT,nullptr,0)!=MMV_OK) {
+        const auto* status=api.runtime.status(plugin);
+        error=status&&*status?status:"MMV4MMS could not commit the mesh bake";
+        return false;
+    }
+    transaction.committed=true;
+    return true;
+}
+
+namespace {
+void CaptureEvaluatedMeshes(MMDApp& app,const MmvFrame& frame) {
+    MmvOutput output{sizeof(output)};
+    struct Release {
+        MmvOutput& output;
+        ~Release(){api.runtime.releaseOutput(plugin,&output);}
+    } release{output};
+    const auto result=api.runtime.evaluate(plugin,&frame,&output);
+    const auto* status=api.runtime.status(plugin);
+    if(result!=MMV_OK || (status && std::strcmp(status,"Ready")!=0))
+        throw std::runtime_error(status&&*status?status:"MMV4MMS could not evaluate geometry");
+    if(output.objectCount>frame.objectCount || (output.objectCount&&!output.objects))
+        throw std::runtime_error("MMV4MMS returned an incomplete mesh sample");
+    std::unordered_map<uint64_t,const MmvObjectOutput*> evaluated;
+    for(uint32_t i=0;i<output.objectCount;++i)
+        if(!evaluated.emplace(output.objects[i].objectId,&output.objects[i]).second)
+            throw std::runtime_error("MMV4MMS returned duplicate mesh objects");
+    for(uint32_t i=0;i<frame.objectCount;++i) {
+        const auto& input=frame.objects[i];
+        const auto found=evaluated.find(input.id);
+        const auto* object=found==evaluated.end()?nullptr:found->second;
+        if(object && object->sourceGeneration!=input.generation)
+            throw std::runtime_error("MMV4MMS returned stale mesh geometry");
+        if(found!=evaluated.end())evaluated.erase(found);
+        if((object&&object->hidden) || !input.visible)continue;
+        const auto* source=reinterpret_cast<const void*>(uintptr_t(input.id));
+        std::string name;
+        if(input.kind==MMV_MODEL) {
+            for(int slot=0;slot<kModelSlotCount;++slot)if(app.ModelSlot(slot)==source){name="model_"+std::to_string(slot);break;}
+        } else {
+            for(int slot=0;slot<255;++slot)if(app.AccessorySlot(slot)==source){name="accessory_"+std::to_string(slot);break;}
+        }
+        if(name.empty())throw std::runtime_error("MMV4MMS mesh source was removed during sampling");
+        // Identity objects are omitted by the evaluator, including input
+        // already supplied by a mesh cache in the current frame range.
+        native_mesh::CaptureBakeGeometry(name,object?object->mesh:input.mesh,input.world,sampledMeshes);
+    }
+    if(!evaluated.empty())throw std::runtime_error("MMV4MMS returned geometry for an unknown mesh object");
+    meshSampleReady=true;
+}
+}
+
 int Render(MMDApp* app,const float world[16]) {
     Initialize(app);rendererColor.Reset();if(!Active())return 0;
+    const bool sampling=samplingApi.endSampling!=nullptr;
+    if(sampling){sampledMeshes.clear();meshSampleError.clear();meshSampleReady=false;}
     auto* device=app->Renderer()->device;if(!device)return -1;
     ComPtr<IDirect3DStateBlock9> state;ComPtr<IDirect3DSurface9> target,depth,extra[3];D3DVIEWPORT9 viewport{};
     if(FAILED(device->CreateStateBlock(D3DSBT_ALL,&state))||FAILED(device->GetRenderTarget(0,&target))||FAILED(device->GetViewport(&viewport)))return -1;
@@ -81,6 +193,7 @@ int Render(MMDApp* app,const float world[16]) {
         dx.multiply(reinterpret_cast<d3dx::D3DXMATRIXF*>(frame.view),reinterpret_cast<const d3dx::D3DXMATRIXF*>(world),reinterpret_cast<const d3dx::D3DXMATRIXF*>(&view));
         device->GetTransform(D3DTS_PROJECTION,reinterpret_cast<D3DMATRIX*>(frame.projection));std::copy_n(app->LightDirection(),3,frame.lightDirection);std::copy_n(app->LightColor(),3,frame.lightColor);
         frame.width=viewport.Width;frame.height=viewport.Height;input.background[0]=input.background[1]=input.background[2]=app->state.blackBackgroundEnabled?0.f:1.f;input.background[3]=TransparentExportActive(app)?0.f:1.f;
+        if(sampling){CaptureEvaluatedMeshes(*app,frame);return 0;}
         // MMV replaces the normal scene before its BeginScene, so generate the
         // native map here, once, using this frame's posed buffers and projection.
         // No CPU depth readback or reconstruction with a second shadow camera.
@@ -154,7 +267,7 @@ int Render(MMDApp* app,const float world[16]) {
         MmvMmsOutput output{sizeof(output)};const int result=api.render(plugin,&input,&output);
         if(result!=MMV_OK||!output.color||output.frameId!=frame.frameId||output.width!=frame.width||output.height!=frame.height){Log(nullptr,2,output.diagnostic?output.diagnostic:"MMV renderer rejected frame");return -1;}
         rendererColor=reinterpret_cast<IDirect3DTexture9*>(output.color);return 1;
-    }catch(const std::exception& e){Log(nullptr,2,e.what());return -1;}
+    }catch(const std::exception& e){if(sampling)meshSampleError=e.what();Log(nullptr,2,e.what());return -1;}
 }
 bool Present(MMDApp* app) {
     if(!rendererColor)return false;auto* device=app->Renderer()->device;ComPtr<IDirect3DStateBlock9> state;

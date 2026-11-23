@@ -102,14 +102,17 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
     wchar_t** argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     const wchar_t* scenePath = nullptr;
     bool forceDx9 = false;
+    bool useCpu = false;
     for (int i = 1; argv && i < argc; ++i) {
         if (wcscmp(argv[i], L"--dx9") == 0) forceDx9 = true;
+        else if (wcscmp(argv[i], L"--dx12-cpu") == 0) useCpu = true;
         else if (wcscmp(argv[i], L"--bullet3") == 0) physics_backend::Select(physics_backend::Engine::Bullet3);
         else if (wcscmp(argv[i], L"--bullet275") == 0) physics_backend::Select(physics_backend::Engine::Bullet275);
         else if (wcscmp(argv[i], L"--dx12") == 0 || wcscmp(argv[i], L"--d3d12-preview") == 0) continue;
         else if (!scenePath) scenePath = argv[i];
     }
     runtime_log::Trace("PHYSICS startup engine=%ls",physics_backend::Name());
+    EnableD3D12Cpu(useCpu && !forceDx9);
     EnableD3D12Native(!forceDx9);
     plugins::SelectMmeRenderBackend(!forceDx9);
     if (scenePath) {

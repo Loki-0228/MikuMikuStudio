@@ -1823,6 +1823,14 @@ if (MIKUMIKUSTUDIO_BUILD_UI_TESTS)
         "${MIKUMIKUSTUDIO_GEN_RES}")
     set_target_properties(frame_benchmark PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/$<CONFIG>")
+    if(MIKUMIKUSTUDIO_ENABLE_DX12)
+        add_executable(mme_light_colors_host EXCLUDE_FROM_ALL tests/mme_light_colors_host.cpp
+            res/MMD.rc ${MIKUMIKUSTUDIO_GEN_RES})
+        target_link_libraries(mme_light_colors_host PRIVATE mikumikustudio_core winmm dsound)
+        target_link_options(mme_light_colors_host PRIVATE "/MANIFEST:NO" "${MIKUMIKUSTUDIO_GEN_RES}")
+        set_target_properties(mme_light_colors_host PROPERTIES
+            RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/$<CONFIG>")
+    endif()
     if(Python3_Interpreter_FOUND)
         add_test(NAME native_shadow_cycle
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_shadow_cycle.py"

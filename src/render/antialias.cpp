@@ -5,6 +5,7 @@
 #include "mikumikustudio/d3d12_native.hpp"
 #include "mikumikustudio/antialias_motion.hpp"
 #include "mikumikustudio/mmd_app.hpp"
+#include "mikumikustudio/mme_render_startup.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
 #include "mikumikustudio/graphics_runtime.hpp"
 #include "mikumikustudio/runtime_log.hpp"
@@ -31,6 +32,18 @@
 
 namespace mikumikustudio::antialias {
 using Microsoft::WRL::ComPtr;
+bool UsesMmeOn12Preview(MMDApp* app) noexcept {
+    return !app->RecordingWindow() &&
+        plugins::MmeRenderStatus().actualBackend == MMS_MME_BACKEND_D3D9ON12;
+}
+unsigned MsaaSamples(MMDApp* app, Algorithm algorithm) noexcept {
+    switch (algorithm) {
+    case Algorithm::Msaa2: return 2;
+    case Algorithm::Msaa4: return 4;
+    case Algorithm::Msaa8: return 8;
+    default: return app->antialiasing.originalSamples;
+    }
+}
 namespace {
 struct Target {
     ComPtr<IDirect3DTexture9> scene, history[2];
@@ -218,14 +231,6 @@ HRESULT ApplyRenderStateChecked(MMDApp* app) {
     if(build_profile::original || !app || !app->Renderer() || !app->Renderer()->device)return S_OK;
     return app->Renderer()->device->SetRenderState(D3DRS_MULTISAMPLEANTIALIAS,
         app->antialiasing.enabled && !PostProcess(app->antialiasing));
-}
-unsigned Samples(MMDApp* app,Algorithm algorithm) {
-    switch(algorithm) {
-    case Algorithm::Msaa2:return 2;
-    case Algorithm::Msaa4:return 4;
-    case Algorithm::Msaa8:return 8;
-    default:return app->antialiasing.originalSamples;
-    }
 }
 struct ShaderCompilation {
     std::vector<DWORD> bytecode;
@@ -452,7 +457,7 @@ bool Supported(MMDApp* app,Algorithm algorithm) {
             (caps.TextureFilterCaps&D3DPTFILTERCAPS_MINFLINEAR) && (caps.TextureFilterCaps&D3DPTFILTERCAPS_MAGFLINEAR) &&
             formatSupported(D3DFMT_A8R8G8B8,D3DUSAGE_RENDERTARGET|D3DUSAGE_QUERY_FILTER);
     }
-    unsigned samples=Samples(app,algorithm);if(!samples)return false;
+    unsigned samples=MsaaSamples(app,algorithm);if(!samples)return false;
     D3DDEVICE_CREATION_PARAMETERS created{};
     if(FAILED(r->device->GetCreationParameters(&created)))return false;
     const auto& pp=r->presentParameters;
@@ -707,11 +712,12 @@ static bool SelectInternal(MMDApp* app,Algorithm algorithm,std::wstring& error,b
     const auto before=app->antialiasing;
     app->antialiasing.algorithm=algorithm;
     auto* r=app->Renderer();const auto previous=r->presentParameters;
-    const unsigned samples=Samples(app,algorithm);
+    const unsigned samples=MsaaSamples(app,algorithm);
     const unsigned quality=algorithm==Algorithm::MmdOriginal?before.originalQuality:0;
     const bool native=D3D12NativeEligible(app);
     bool ok=true;
-    if(!native && algorithm<=Algorithm::Msaa8 && (samples!=unsigned(previous.MultiSampleType) || quality!=previous.MultiSampleQuality)) {
+    if(!native && !UsesMmeOn12Preview(app) && algorithm<=Algorithm::Msaa8 &&
+        (samples!=unsigned(previous.MultiSampleType) || quality!=previous.MultiSampleQuality)) {
         r->presentParameters.MultiSampleType=D3DMULTISAMPLE_TYPE(samples);r->presentParameters.MultiSampleQuality=quality;
         ok=PostDeviceReset(app);
     }
@@ -776,7 +782,7 @@ void PrepareFrame(MMDApp* app) {
     // until it has both T2x phases. Rendering never advances the timeline.
     if(RequiredSamples(app)>1 && AccumulatedSamples(app)<RequiredSamples(app))app->state.messageSeen=1;
     const auto& s=app->antialiasing;const auto& pp=app->Renderer()->presentParameters;
-    if(s.algorithm<=Algorithm::Msaa8 && (Samples(app,s.algorithm)!=unsigned(pp.MultiSampleType) ||
+    if(!UsesMmeOn12Preview(app) && s.algorithm<=Algorithm::Msaa8 && (MsaaSamples(app,s.algorithm)!=unsigned(pp.MultiSampleType) ||
         (s.algorithm==Algorithm::MmdOriginal?s.originalQuality:0)!=pp.MultiSampleQuality)) {
         std::wstring error;
         if(!SelectInternal(app,s.algorithm,error,false))runtime_log::Write("AA restore preference failed");

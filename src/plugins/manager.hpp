@@ -1,4 +1,5 @@
 #pragma once
+#include <mms/dx9_material.h>
 #include "ui_registry.hpp"
 #include "loader_win32.hpp"
 #include "render_service.hpp"
@@ -7,9 +8,18 @@
 #include <list>
 
 struct MmsDx12ViewportFrameV1;
+struct MmsDx12VideoSampleInfoV1;
+struct MmsDx12EffectClocksV1;
+struct MmsDx12SceneTargetsV1;
+struct MmsDx12SceneObjectV1;
+struct MmsDx12MaterialDrawV1;
+struct MmsDx12PostprocessFrameV1_1;
+struct ID3D12PipelineState;
 
 namespace mikumikustudio::physics_simulation { struct ProjectCapture; }
 namespace mikumikustudio::plugins {
+struct Dx12SceneTargetSink;
+struct Dx12PostprocessCommandSink;
 // UI-thread-only notification staging. A reservation allocates before the
 // associated edit commits; publishing it never allocates or drops an item.
 class PropertyNotificationQueue {
@@ -114,9 +124,34 @@ public:
     StorageStore& Storage();
     RenderService& Render();
     bool HasDx12ViewportPass() const noexcept;
-    void SetDx12ViewportProjectChanged(std::function<bool()> callback);
-    MmsResult RecordDx12ViewportPass(const MmsDx12ViewportFrameV1&) noexcept;
+    bool HasDx12FramePrepare(bool video) const noexcept;
+    bool HasDx12VideoExportPass(uint32_t mode) const noexcept;
+    MmsResult BeginDx12VideoExport(uint64_t generation, uint32_t mode) noexcept;
+    void EndDx12VideoExport(uint64_t generation) noexcept;
+    void ReadDx12Carriers(const wchar_t* project, const MmsDx12SceneObjectV1*, std::uint32_t, std::uint8_t*) noexcept;
+    void SetDx12ViewportProjectChanged(std::function<bool(bool)> callback);
+    void SetViewportBackendControl(std::function<MmsResult(bool)> callback);
+    bool HasDx9MaterialRecorder() const noexcept;
+    bool RecordDx9Material(MmsDx9MaterialDrawV1_9&) noexcept;
+    bool RecordDx9Background(const MmsDx9BackgroundDrawV1&) noexcept;
+    bool RecordDx9Clear(const MmsDx9ClearV1&) noexcept;
+    bool HasDx9SceneRecorder(uint32_t phase) const noexcept;
+    bool RecordDx9Scene(MmsDx9SceneFrameV1_6&, uint32_t phase) noexcept;
+    bool HandleDx12EditorMessage(MSG* message) noexcept;
+    MmsResult RecordDx12ViewportPass(const MmsDx12ViewportFrameV1&, const MmsDx12EffectClocksV1&,
+        const MmsSpan&, const MmsDx12SceneTargetsV1&, const MmsSpan& postprocessImages,
+        const MmsDx12VideoSampleInfoV1*) noexcept;
+    MmsResult RecordDx12ViewportPreprocess(const MmsDx12ViewportFrameV1&, const MmsDx12EffectClocksV1&,
+        const Dx12SceneTargetSink*, const MmsDx12VideoSampleInfoV1*) noexcept;
+    MmsResult PrepareDx12ViewportFrame(const MmsDx12ViewportFrameV1&, const MmsDx12EffectClocksV1&,
+        const Dx12SceneTargetSink*, const MmsDx12VideoSampleInfoV1*) noexcept;
     void RetireDx12Viewport(uint64_t) noexcept;
+    bool HasDx12Postprocess(uint32_t exportMode) const noexcept;
+    MmsResult RecordDx12Postprocess(MmsDx12PostprocessFrameV1_1, const Dx12PostprocessCommandSink&) noexcept;
+    void RetireDx12Postprocess(uint64_t) noexcept;
+    void SetDx12MaterialRedraw(std::function<bool()> callback);
+    bool HasDx12MaterialSelectors(std::uint32_t minimumMinor = 0) const noexcept;
+    ID3D12PipelineState* SelectDx12Material(const MmsDx12MaterialDrawV1&, bool* programReady, std::uint32_t mode) noexcept;
     bool InCallback() const;
     // Excludes an idle prepared project load, which shutdown must cancel.
     bool ExecutingCallback() const;

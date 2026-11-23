@@ -13,7 +13,9 @@ def text(value):
     encoded = value.encode("utf-16-le")
     return p("<i", len(encoded)) + encoded
 
-def pmx():
+VSQ_FACES = ("あ", "い", "う", "お")
+
+def pmx(include_face_row=False, include_vsq_faces=False, include_bone_row=False):
     # MMS's current file importer accepts PMX 2.0. The QDEF ABI record is
     # exercised separately by the C++ probe, not mislabeled as 2.1 file support.
     data = bytearray(b"PMX " + p("<f", 2.0) + bytes([8, 0, 1, 1, 1, 1, 1, 1, 1]))
@@ -39,15 +41,33 @@ def pmx():
     data += p("<i", 4)
     for i in range(4):
         data += text("骨骼" + str(i)) + text("bone" + str(i))
-        data += p("<3fbiH3f", 0, i, 0, i - 1, 0, 26, 0, 1, 0)
-    data += p("<i", 6)
+        flags = 30 if include_bone_row and i == 1 else 26
+        data += p("<3fbiH3f", 0, i, 0, i - 1, 0, flags, 0, 1, 0)
+    data += p("<i", 6 + (len(VSQ_FACES) if include_vsq_faces else 0))
     data += text("vertex") + text("") + p("<BBiB3f", 4, 1, 1, 0, 1, 0, 0)
     data += text("uv") + text("") + p("<BBiB4f", 4, 3, 1, 0, .1, .2, 0, 0)
     data += text("uv1") + text("") + p("<BBiB4f", 4, 4, 1, 0, .1, .2, .3, .4)
     data += text("material") + text("") + p("<BBibB28f", 4, 8, 1, 0, 1, *([.1] * 28))
     data += text("bone") + text("") + p("<BBib7f", 4, 2, 1, 1, 1, 2, 3, 0, 0, 0, 1)
     data += text("group") + text("") + p("<BBibf", 4, 0, 1, 0, .5)
-    data += p("<ii", 0, 3)
+    if include_vsq_faces:
+        for face in VSQ_FACES:
+            data += text(face) + text("") + p("<BBiB3f", 3, 1, 1, 0, .1, 0, 0)
+    if include_face_row or include_bone_row:
+        data += p("<i", 2 + include_bone_row)
+        data += text("Root") + text("Root") + p("<Bi", 1, 0)
+        if include_face_row:
+            data += text("Expressions") + text("Expressions") + p("<BiBb", 1, 1, 1, 0)
+        else:
+            data += text("Facial") + text("Facial") + p("<Bi", 1, 0)
+        if include_bone_row:
+            data += text("Bones") + text("Bones") + p("<BiBb", 0, 1, 0, 1)
+    else:
+        data += p("<i", 0)
+    if include_bone_row:
+        data += p("<ii", 0, 0)
+        return data
+    data += p("<i", 3)
     for i in range(3):
         data += text("rigid" + str(i)) + text("")
         data += p("<bBHB14fB", i, i, 0xffff, i, .5, 1, 1.5,
@@ -56,8 +76,8 @@ def pmx():
         .5, 4.5, 0, .05, .1, .15, -1, -2, -3, 1, 2, 3, -.1, -.2, -.3, .1, .2, .3, 2, 3, 4, 5, 6, 7)
     return data
 
-def pmd():
-    fixed = lambda value, size: value.encode("ascii").ljust(size, b"\0")
+def pmd(include_vsq_faces=False, include_bone_row=False):
+    fixed = lambda value, size: value.encode("cp932").ljust(size, b"\0")
     data = bytearray(b"Pmd" + p("<f", 1.) + fixed("ABI PMD", 20) + bytes(256))
     positions = [(-6, 4, 0), (-6, 16, 0), (6, 4, 0), (6, 16, 0)]
     data += p("<I", 4)
@@ -65,13 +85,23 @@ def pmd():
         data += p("<8fHHBB", *pos, 0, 0, -1, 0, 0, 0, 0, 100, 0)
     data += p("<I6HI", 6, 0, 1, 2, 2, 1, 3, 1)
     data += p("<11fBBI", .8, .8, .8, 1, 1, 0, 0, 0, .4, .4, .4, 255, 0, 6) + fixed("color.bmp", 20)
-    data += p("<H", 1) + fixed("root", 20) + p("<HHBH3f", 65535, 0, 0, 0, 0, 0, 0)
-    data += p("<HH", 0, 2)
+    data += p("<H", 1 + include_bone_row) + fixed("root", 20) + p("<HHBH3f", 65535, 0, 0, 0, 0, 0, 0)
+    if include_bone_row:
+        data += fixed("move", 20) + p("<HHBH3f", 0, 0, 1, 0, 0, 3, 0)
+    data += p("<HH", 0, 2 + (len(VSQ_FACES) if include_vsq_faces else 0))
     data += fixed("base", 20) + p("<IB", 4, 0)
     for i, pos in enumerate(positions):
         data += p("<I3f", i, *pos)
     data += fixed("smile", 20) + p("<IBI3f", 1, 4, 0, 1, 2, 3)
-    data += p("<BH BIB", 1, 1, 0, 0, 0) + bytes(1000) + p("<II", 0, 0)
+    if include_vsq_faces:
+        for face in VSQ_FACES:
+            data += fixed(face, 20) + p("<IBI3f", 1, 3, 0, .1, 0, 0)
+    data += p("<BHB", 1, 1, include_bone_row)
+    if include_bone_row:
+        data += fixed("Bones", 50) + p("<IHB", 1, 1, 1)
+    else:
+        data += p("<I", 0)
+    data += p("<B", 0) + bytes(1000) + p("<II", 0, 0)
     return data
 
 def accessory():

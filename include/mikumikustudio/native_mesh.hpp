@@ -23,9 +23,16 @@ void DeviceLost();
 unsigned char* RenderModel(unsigned char* source);
 mdl::AccessoryRecord* RenderAccessory(mdl::AccessoryRecord* source);
 const void* SourceObject(const void* renderObject);
+bool UsesCapturedLegacyGeometry(const void* renderObject) noexcept;
 const wchar_t* MaterialName(uint32_t objectId, int material, bool english);
 const wchar_t* MaterialDisplayName(uint32_t objectId, int material, bool english);
 bool DisableMeshEffects(MMDApp*, const std::vector<const void*>& objects, std::string& error);
+struct LegacyAccessoryEffects;
+using LegacyAccessoryEffectsPtr = std::shared_ptr<const LegacyAccessoryEffects>;
+LegacyAccessoryEffectsPtr CaptureLegacyAccessoryEffects(MMDApp&, const mdl::AccessoryRecord&) noexcept;
+void RestoreLegacyAccessoryEffects(MMDApp&, const mdl::AccessoryRecord&, const LegacyAccessoryEffects&) noexcept;
+std::uint64_t MeasureLegacyAccessoryEffects(const LegacyAccessoryEffects&) noexcept;
+bool ConsumeAssignmentAutosaveCommand(HWND, WPARAM, LPARAM) noexcept;
 void ClearMeshBake(MMDApp*, bool selectedOnly);
 void ClearMeshBakeObjects(MMDApp*, const std::vector<const void*>&);
 

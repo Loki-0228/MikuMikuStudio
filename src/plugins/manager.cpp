@@ -1,4 +1,5 @@
 #include "manager.hpp"
+#include "dx12_postprocess_host.hpp"
 #include "mikumikustudio/legacy_mme_bootstrap.hpp"
 #include "mikumikustudio/system_settings.hpp"
 #include <mms/settings.h>
@@ -14,10 +15,20 @@
 #include "physics_simulation.hpp"
 #endif
 #include <mms/dx12_viewport.h>
+#include "mikumikustudio/plugin_runtime.hpp"
+#include <mms/dx12_material.h>
+#include <wrl/client.h>
 #include <atomic>
 #include <mutex>
+#include <utility>
 
 namespace mikumikustudio::plugins {
+namespace {
+constexpr uint32_t kDx12VideoExportModes = MMS_DX12_VIDEO_EXPORT_OPAQUE | MMS_DX12_VIDEO_EXPORT_ALPHA |
+    MMS_DX12_VIDEO_EXPORT_IMAGE_SEQUENCE_OPAQUE | MMS_DX12_VIDEO_EXPORT_IMAGE_SEQUENCE_ALPHA |
+    MMS_DX12_VIDEO_EXPORT_STILL_OPAQUE | MMS_DX12_VIDEO_EXPORT_STILL_ALPHA;
+}
+
 struct Manager::Impl {
     struct Instance {
         Impl* host;
@@ -26,14 +37,48 @@ struct Manager::Impl {
         StorageClient storage;
         // Bound before required-service preflight; never populated from an ABI argument.
         std::string settingsManifestId;
+        std::wstring displayName;
         EditClient edit;
         RefreshClient refresh{nullptr, {}};
         RenderService::Client render;
         RenderImageStore::Client images;
         EvaluationStore::Client evaluation;
-        MmsDx12ViewportRecordV1 dx12Record = nullptr;
+        MmsDx9MaterialRecordV1 dx9Record = nullptr;
+        uint32_t dx9MaterialMinor = 0;
+        void* dx9User = nullptr;
+        MmsDx9BackgroundRecordV1 dx9Background = nullptr;
+        void* dx9BackgroundUser = nullptr;
+        MmsDx9ClearRecordV1 dx9Clear = nullptr;
+        void* dx9ClearUser = nullptr;
+        MmsDx9SceneRecordV1 dx9Scene = nullptr;
+        void* dx9SceneUser = nullptr;
+        bool dx9SceneFrameCapture = false;
+        bool dx9SceneCarrierCapture = false;
+        bool dx9FrameLifecycle = false;
+        bool dx9EffectInputs = false;
+        bool dx9SceneMaterialNames = false;
+        bool dx9FrameActive = false;
+        bool dx9SceneDispatching = false;
+        MmsDx12ViewportRecordV1 dx12Record = nullptr, dx12Preprocess = nullptr;
+        MmsDx12ViewportRecordV1 dx12FramePrepare = nullptr;
+        void* dx12PreprocessUser = nullptr;
+        void* dx12FramePrepareUser = nullptr;
+        uint32_t dx12VideoModes = 0;
         MmsDx12ViewportRetireV1 dx12Retire = nullptr;
         void* dx12User = nullptr;
+        MmsDx12ViewportCarrierV1 dx12CarrierFilter = nullptr;
+        void* dx12CarrierUser = nullptr;
+        MmsDx12ViewportObjectCarriersV1 dx12ObjectCarriers = nullptr;
+        void* dx12ObjectCarriersUser = nullptr;
+        MmsDx12MaterialSelectV1 dx12MaterialSelect = nullptr;
+        uint32_t dx12MaterialMinor = 0;
+        void* dx12MaterialUser = nullptr;
+        MmsDx12PostprocessRecordV1 dx12Postprocess = nullptr;
+        MmsDx12PostprocessRetireV1 dx12PostprocessRetire = nullptr;
+        void* dx12PostprocessUser = nullptr;
+        int32_t dx12PostprocessOrder = 0;
+        uint32_t dx12PostprocessFlags = 0, dx12PostprocessExportModes = 0, dx12PostprocessMinor = 0;
+        uint64_t dx12PostprocessGeneration = 0;
         std::atomic<bool> stopping{false};
         PluginStatus status;
         MmsHostV1 table{};
@@ -70,7 +115,45 @@ struct Manager::Impl {
     physics_simulation::Capture captureSimulation;
 #endif
     Instance* dx12Pass = nullptr;
-    std::function<bool()> dx12ViewportProjectChanged;
+    Instance* dx12Preview = nullptr;
+    struct VideoExport {
+        Instance* owner = nullptr;
+        uint64_t generation = 0;
+        uint32_t mode = 0;
+        bool called = false;
+        std::vector<Instance*> postprocess;
+    } dx12Video;
+    struct ViewportCallback {
+        const Instance* client = nullptr;
+        const MmsDx12ViewportFrameV1* frame = nullptr;
+        const MmsDx12EffectClocksV1* clocks = nullptr;
+        const Dx12SceneTargetSink* targets = nullptr;
+        const MmsSpan* styles = nullptr;
+        const MmsDx12SceneTargetsV1* outputs = nullptr;
+        const MmsSpan* postprocessImages = nullptr;
+        const MmsDx12VideoSampleInfoV1* video = nullptr;
+    } dx12Callback;
+    std::function<bool(bool)> dx12ViewportProjectChanged;
+    std::function<MmsResult(bool)> setViewportBackend;
+    HWND dx12EditorWindow = nullptr;
+    Instance* dx12EditorOwner = nullptr;
+    std::function<bool()> dx12MaterialRedraw;
+    bool selectingDx12Material = false;
+    bool dispatchingDx12Postprocess = false;
+    std::vector<Instance*> dx12PostprocessClients;
+    static MmsResult SetDx12MaterialSelector(void* context, MmsDx12MaterialSelectV1 select,
+                                            void* user, uint32_t minor) {
+        auto& client = *static_cast<Instance*>(context);
+        auto& host = *client.host;
+        if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+        if (host.closing || client.stopping) return MMS_E_NOT_READY;
+        if (host.selectingDx12Material || host.dispatchingDx12Postprocess) return MMS_E_BUSY;
+        client.dx12MaterialSelect = select;
+        client.dx12MaterialUser = select ? user : nullptr;
+        client.dx12MaterialMinor = select ? minor : 0;
+        return MMS_OK;
+    }
+
     RenderImageStore images;
     UiPreferencesFile preferences;
     MmsResult preferencesError = MMS_OK;
@@ -595,6 +678,162 @@ struct Manager::Impl {
         });
     }
 #endif
+    MmsResult SetViewportPass(Instance& client, Instance*& slot, Instance* other,
+                              MmsDx12ViewportRecordV1 record, MmsDx12ViewportRetireV1 retire, void* user) {
+        if (GetCurrentThreadId() != thread) return MMS_E_THREAD;
+        if (closing || client.stopping) return MMS_E_NOT_READY;
+        if (bool(record) != bool(retire)) return MMS_E_ARGUMENT;
+        if (dx12Video.generation || dispatchingDx12Postprocess) return MMS_E_BUSY;
+        if (slot && slot != &client) return MMS_E_BUSY;
+        if (other == &client) return MMS_E_BUSY;
+        client.dx12Record = record;
+        client.dx12Retire = retire;
+        client.dx12User = user;
+        slot = record ? &client : nullptr;
+        if (dx12ViewportProjectChanged)
+            Boundary([&] { dx12ViewportProjectChanged(false); return MMS_OK; });
+        return MMS_OK;
+    }
+
+    void RetireDx12Postprocess(Instance& client) noexcept {
+        const auto generation = std::exchange(client.dx12PostprocessGeneration, uint64_t{});
+        if (!generation) return;
+        dispatchingDx12Postprocess = true;
+        ++active;
+        Boundary([&] {
+            client.dx12PostprocessRetire(client.dx12PostprocessUser, generation);
+            return MMS_OK;
+        });
+        --active;
+        dispatchingDx12Postprocess = false;
+    }
+
+    static bool AcceptsPostprocess(const Instance& client, uint32_t mode) noexcept {
+        return client.started && !client.stopping && client.dx12Postprocess &&
+            (mode ? (client.dx12PostprocessExportModes & mode) != 0 :
+                    (client.dx12PostprocessFlags & MMS_DX12_POSTPROCESS_PREVIEW) != 0);
+    }
+
+    void CollectPostprocess(uint32_t mode, std::vector<Instance*>& clients) {
+        clients.clear();
+        for (const auto& client : instances)
+            if (AcceptsPostprocess(*client, mode)) clients.push_back(client.get());
+        std::stable_sort(clients.begin(), clients.end(), [](const auto* a, const auto* b) {
+            return a->dx12PostprocessOrder < b->dx12PostprocessOrder;
+        });
+    }
+
+    static MmsResult SetDx12Postprocess(void* context, int32_t order, uint32_t flags, uint32_t modes,
+        MmsDx12PostprocessRecordV1 record, MmsDx12PostprocessRetireV1 retire, void* user, uint32_t minor) noexcept {
+        if (!context || bool(record) != bool(retire) || bool(record) != bool(flags || modes) ||
+            (flags & ~MMS_DX12_POSTPROCESS_PREVIEW) || (modes & ~kDx12VideoExportModes)) return MMS_E_ARGUMENT;
+        auto& client = *static_cast<Instance*>(context);
+        auto& host = *client.host;
+        if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+        if (host.dispatchingDx12Postprocess || host.dx12Callback.client || host.selectingDx12Material ||
+            ((client.dx12PostprocessExportModes | modes) & host.dx12Video.mode))
+            return MMS_E_BUSY;
+        if (host.closing || client.stopping) return MMS_E_NOT_READY;
+        const bool replaced = record != client.dx12Postprocess || retire != client.dx12PostprocessRetire ||
+            user != client.dx12PostprocessUser;
+        const bool previewWithdrawn = (client.dx12PostprocessFlags & MMS_DX12_POSTPROCESS_PREVIEW) &&
+            !(flags & MMS_DX12_POSTPROCESS_PREVIEW);
+        if (replaced || previewWithdrawn)
+            host.RetireDx12Postprocess(client);
+        if (replaced) {
+            client.dx12Postprocess = record;
+            client.dx12PostprocessRetire = retire;
+            client.dx12PostprocessUser = record ? user : nullptr;
+        }
+        client.dx12PostprocessOrder = order;
+        client.dx12PostprocessFlags = flags;
+        client.dx12PostprocessExportModes = modes;
+        client.dx12PostprocessMinor = minor;
+        if (host.dx12MaterialRedraw)
+            Boundary([&] { host.dx12MaterialRedraw(); return MMS_OK; });
+        return MMS_OK;
+    }
+
+    Instance* ActiveViewportPass() const noexcept { return dx12Preview ? dx12Preview : dx12Pass; }
+
+    MmsResult InvokeViewport(Instance* client, MmsDx12ViewportRecordV1 record, void* user,
+        const MmsDx12ViewportFrameV1& frame, const MmsDx12EffectClocksV1& clocks,
+        const Dx12SceneTargetSink* targets = nullptr, const MmsSpan* styles = nullptr,
+        const MmsDx12SceneTargetsV1* outputs = nullptr, const MmsSpan* postprocessImages = nullptr,
+        const MmsDx12VideoSampleInfoV1* video = nullptr) noexcept {
+        const auto previous = dx12Callback;
+        dx12Callback = {client, &frame, &clocks, targets, styles, outputs, postprocessImages, video};
+        if (video) dx12Video.called = true;
+        ++active;
+        const auto result = Boundary([&] { return record(user, &frame); });
+        --active;
+        dx12Callback = previous;
+        return result;
+    }
+
+    template<bool Instance::*Enabled>
+    static MmsResult MMS_CALL SetDx9SceneCapture(void* context, uint32_t enabled) {
+        if (!context || enabled > 1) return MMS_E_ARGUMENT;
+        auto& client = *static_cast<Instance*>(context);
+        auto& host = *client.host;
+        if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+        if (host.closing || client.stopping) return MMS_E_NOT_READY;
+        if (client.dx9FrameActive || (client.dx9SceneDispatching &&
+            (client.dx9FrameLifecycle || Enabled == &Instance::dx9FrameLifecycle ||
+            Enabled == &Instance::dx9EffectInputs || Enabled == &Instance::dx9SceneMaterialNames))) return MMS_E_BUSY;
+        client.*Enabled = enabled != 0;
+        return MMS_OK;
+    }
+
+    static bool AcceptsDx9ScenePhase(const Instance& client, uint32_t phase) noexcept {
+        if (!client.dx9Scene) return false;
+        if (client.dx9FrameLifecycle)
+            return phase == MMS_DX9_SCENE_CAPTURE_FRAME ||
+                phase == MMS_DX9_SCENE_GEOMETRY_BEGIN || phase == MMS_DX9_SCENE_FRAME_FINISH;
+        if (phase >= MMS_DX9_SCENE_GEOMETRY_BEGIN) return false;
+        if (phase == MMS_DX9_SCENE_CAPTURE_FRAME) return client.dx9SceneFrameCapture;
+        if (phase == MMS_DX9_SCENE_CAPTURE_CARRIERS) return client.dx9SceneCarrierCapture;
+        return true;
+    }
+
+    template<uint32_t minor>
+    static MmsResult MMS_CALL SetDx9MaterialRecorder(void* context, MmsDx9MaterialRecordV1 record, void* user) {
+        if (!context) return MMS_E_ARGUMENT;
+        auto& client = *static_cast<Instance*>(context);
+        auto& host = *client.host;
+        if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+        if (host.closing || client.stopping) return MMS_E_NOT_READY;
+        if (client.dx9FrameActive || (client.dx9FrameLifecycle && client.dx9SceneDispatching)) return MMS_E_BUSY;
+        client.dx9Record = record;
+        client.dx9User = record ? user : nullptr;
+        client.dx9MaterialMinor = record ? minor : 0;
+        return MMS_OK;
+    }
+
+    static MmsResult MMS_CALL SetDx9BackgroundRecorder(void* context, MmsDx9BackgroundRecordV1 record, void* user) {
+        if (!context) return MMS_E_ARGUMENT;
+        auto& client = *static_cast<Instance*>(context);
+        auto& host = *client.host;
+        if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+        if (host.closing || client.stopping) return MMS_E_NOT_READY;
+        if (client.dx9FrameActive || client.dx9SceneDispatching) return MMS_E_BUSY;
+        client.dx9Background = record;
+        client.dx9BackgroundUser = record ? user : nullptr;
+        return MMS_OK;
+    }
+
+    static MmsResult MMS_CALL SetDx9ClearRecorder(void* context, MmsDx9ClearRecordV1 record, void* user) {
+        if (!context) return MMS_E_ARGUMENT;
+        auto& client = *static_cast<Instance*>(context);
+        auto& host = *client.host;
+        if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+        if (host.closing || client.stopping) return MMS_E_NOT_READY;
+        if ((host.active && host.settingsStartupOwner != &client) || client.dx9FrameActive) return MMS_E_BUSY;
+        client.dx9Clear = record;
+        client.dx9ClearUser = record ? user : nullptr;
+        return MMS_OK;
+    }
+
     MmsResult Query(Instance& i, MmsString name, uint32_t major, uint32_t minor, uint32_t bytes, void* out) {
         if (GetCurrentThreadId() != thread) return MMS_E_THREAD;
         const auto id = String(name);
@@ -612,6 +851,148 @@ struct Manager::Impl {
 #endif
             if (minor == 1) return Table(major, 0, bytes, out, evaluations->MeshExportApi11(i.evaluation));
             return Table(major, minor, bytes, out, evaluations->MeshExportApi(i.evaluation));
+        }
+        if (id == MMS_DX9_MATERIAL_SERVICE) {
+            if (closing || i.stopping) return MMS_E_NOT_READY;
+            if (minor == MMS_DX9_MATERIAL_CLEAR_SERVICE_MINOR) {
+                const MmsDx9MaterialApiV1_6 api{
+                    {{{sizeof(api), 1, MMS_DX9_MATERIAL_CLEAR_SERVICE_MINOR}, &i, SetDx9MaterialRecorder<4>},
+                        SetDx9BackgroundRecorder}, SetDx9ClearRecorder};
+                return Table(major, 0, bytes, out, api);
+            }
+            if (minor == MMS_DX9_MATERIAL_BACKGROUND_SERVICE_MINOR) {
+                const MmsDx9MaterialApiV1_5 api{
+                    {{sizeof(api), 1, MMS_DX9_MATERIAL_BACKGROUND_SERVICE_MINOR}, &i, SetDx9MaterialRecorder<4>},
+                    SetDx9BackgroundRecorder};
+                return Table(major, 0, bytes, out, api);
+            }
+            if (minor > MMS_DX9_MATERIAL_MME_COUNTS_SERVICE_MINOR) return MMS_E_VERSION;
+            const MmsDx9MaterialApiV1 api{{sizeof(api), 1, static_cast<uint16_t>(minor)}, &i,
+                minor == MMS_DX9_MATERIAL_MME_COUNTS_SERVICE_MINOR ? SetDx9MaterialRecorder<4> :
+                minor == MMS_DX9_MATERIAL_MME_FLAGS_SERVICE_MINOR ? SetDx9MaterialRecorder<3> :
+                minor == MMS_DX9_MATERIAL_MME_COLORS_SERVICE_MINOR ? SetDx9MaterialRecorder<2> :
+                minor == MMS_DX9_MATERIAL_ZPLOT_SERVICE_MINOR ? SetDx9MaterialRecorder<1> : SetDx9MaterialRecorder<0>};
+            return Table(major, 0, bytes, out, api);
+        }
+        if (id == MMS_DX9_SCENE_SERVICE) {
+            if (closing || i.stopping) return MMS_E_NOT_READY;
+            const MmsDx9SceneApiV1 api{Header<MmsDx9SceneApiV1>(), &i,
+                [](void* context, MmsDx9SceneRecordV1 record, void* user) -> MmsResult {
+                    if (!context) return MMS_E_ARGUMENT;
+                    auto& client = *static_cast<Instance*>(context);
+                    auto& host = *client.host;
+                    if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                    if (host.closing || client.stopping) return MMS_E_NOT_READY;
+                    if (client.dx9FrameActive || (client.dx9FrameLifecycle && client.dx9SceneDispatching)) return MMS_E_BUSY;
+                    client.dx9Scene = record;
+                    client.dx9SceneUser = record ? user : nullptr;
+                    if (!record) {
+                        client.dx9SceneFrameCapture = client.dx9SceneCarrierCapture = false;
+                        client.dx9FrameLifecycle = false;
+                        client.dx9EffectInputs = false;
+                        client.dx9SceneMaterialNames = false;
+                    }
+                    return MMS_OK;
+                }};
+            if (minor >= MMS_DX9_SCENE_FRAME_CAPTURE_MINOR && minor <= MMS_DX9_SCENE_MATERIAL_NAMES_SERVICE_MINOR) {
+                if (major != 1) return MMS_E_VERSION;
+                if (!out || bytes < sizeof(MmsDx9SceneApiV1_1)) return MMS_E_ARGUMENT;
+                MmsDx9SceneApiV1_1 extended{api,
+                    SetDx9SceneCapture<&Instance::dx9SceneFrameCapture>};
+                if (minor >= MMS_DX9_SCENE_CARRIER_CAPTURE_MINOR) {
+                    if (bytes < sizeof(MmsDx9SceneApiV1_2)) return MMS_E_ARGUMENT;
+                    MmsDx9SceneApiV1_2 carrier{extended, SetDx9SceneCapture<&Instance::dx9SceneCarrierCapture>};
+                    if (minor >= MMS_DX9_SCENE_FRAME_LIFECYCLE_SERVICE_MINOR) {
+                        if (bytes < sizeof(MmsDx9SceneApiV1_3)) return MMS_E_ARGUMENT;
+                        MmsDx9SceneApiV1_3 lifecycle{carrier, SetDx9SceneCapture<&Instance::dx9FrameLifecycle>};
+                        if (minor >= MMS_DX9_SCENE_EFFECT_INPUTS_SERVICE_MINOR) {
+                            if (bytes < sizeof(MmsDx9SceneApiV1_4)) return MMS_E_ARGUMENT;
+                            MmsDx9SceneApiV1_4 inputs{lifecycle, SetDx9SceneCapture<&Instance::dx9EffectInputs>};
+                            if (minor == MMS_DX9_SCENE_MATERIAL_NAMES_SERVICE_MINOR) {
+                                if (bytes < sizeof(MmsDx9SceneApiV1_5)) return MMS_E_ARGUMENT;
+                                MmsDx9SceneApiV1_5 names{inputs, SetDx9SceneCapture<&Instance::dx9SceneMaterialNames>};
+                                names.effect.lifecycle.carriers.frame.base.h = {sizeof(names), 1, MMS_DX9_SCENE_MATERIAL_NAMES_SERVICE_MINOR};
+                                std::memcpy(out, &names, sizeof(names));
+                                return MMS_OK;
+                            }
+                            inputs.lifecycle.carriers.frame.base.h = {sizeof(inputs), 1, MMS_DX9_SCENE_EFFECT_INPUTS_SERVICE_MINOR};
+                            std::memcpy(out, &inputs, sizeof(inputs));
+                            return MMS_OK;
+                        }
+                        lifecycle.carriers.frame.base.h = {sizeof(lifecycle), 1, MMS_DX9_SCENE_FRAME_LIFECYCLE_SERVICE_MINOR};
+                        std::memcpy(out, &lifecycle, sizeof(lifecycle));
+                        return MMS_OK;
+                    }
+                    carrier.frame.base.h = {sizeof(carrier), 1, MMS_DX9_SCENE_CARRIER_CAPTURE_MINOR};
+                    std::memcpy(out, &carrier, sizeof(carrier));
+                    return MMS_OK;
+                }
+                extended.base.h = {sizeof(extended), 1, MMS_DX9_SCENE_FRAME_CAPTURE_MINOR};
+                std::memcpy(out, &extended, sizeof(extended));
+                return MMS_OK;
+            }
+            return Table(major, minor, bytes, out, api);
+        }
+        if (id == MMS_VIEWPORT_BACKEND_SERVICE) {
+            if (closing || i.stopping) return MMS_E_NOT_READY;
+            if (!setViewportBackend) return MMS_E_UNSUPPORTED;
+            const MmsViewportBackendApiV1 api{Header<MmsViewportBackendApiV1>(), &i,
+                [](void* context, MmsViewportBackendPreferenceV1* out) -> MmsResult {
+                    if (!context) return MMS_E_ARGUMENT;
+                    const auto& client = *static_cast<Instance*>(context);
+                    const auto& host = *client.host;
+                    if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                    if (host.closing || client.stopping) return MMS_E_NOT_READY;
+                    return QueryViewportBackendPreference(out);
+                },
+                [](void* context, uint32_t preferDx9) -> MmsResult {
+                    if (!context || preferDx9 > 1) return MMS_E_ARGUMENT;
+                    auto& client = *static_cast<Instance*>(context);
+                    auto& host = *client.host;
+                    if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                    if (host.closing || client.stopping) return MMS_E_NOT_READY;
+                    if (host.dx12Callback.client || host.dx12Video.generation || host.selectingDx12Material ||
+                        host.dispatchingDx12Postprocess ||
+                        host.render.InCallback()) return MMS_E_BUSY;
+                    if (preferDx9 && !client.dx9Record) return MMS_E_UNSUPPORTED;
+                    return Boundary([&] { return host.setViewportBackend(preferDx9 != 0); });
+                }};
+            return Table(major, minor, bytes, out, api);
+        }
+        if (id == MMS_DX12_POSTPROCESS_SERVICE) {
+#if defined(MMD_ENABLE_DX12) && MMD_ENABLE_DX12
+            if (closing || i.stopping) return MMS_E_NOT_READY;
+            const MmsDx12PostprocessApiV1 api{Header<MmsDx12PostprocessApiV1>(), &i,
+                [](void* context, int32_t order, MmsDx12PostprocessRecordV1 record,
+                   MmsDx12PostprocessRetireV1 retire, void* user) -> MmsResult {
+                    return SetDx12Postprocess(context, order, record ? MMS_DX12_POSTPROCESS_PREVIEW : 0,
+                        0, record, retire, user, 0);
+                }};
+            if (minor == MMS_DX12_POSTPROCESS_EXPORT_MINOR) {
+                if (major != 1) return MMS_E_VERSION;
+                if (!out || bytes < sizeof(MmsDx12PostprocessApiV1_1)) return MMS_E_ARGUMENT;
+                MmsDx12PostprocessApiV1_1 extended{api,
+                    [](void* context, int32_t order, uint32_t flags, uint32_t modes, MmsDx12PostprocessRecordV1 record,
+                       MmsDx12PostprocessRetireV1 retire, void* user) -> MmsResult {
+                        return SetDx12Postprocess(context, order, flags, modes, record, retire, user,
+                            MMS_DX12_POSTPROCESS_EXPORT_MINOR);
+                    },
+                    [](void* context, MmsDx12PostprocessModesV1* modes) -> MmsResult {
+                        if (!context || !modes) return MMS_E_ARGUMENT;
+                        const auto& client = *static_cast<Instance*>(context);
+                        if (GetCurrentThreadId() != client.host->thread) return MMS_E_THREAD;
+                        if (client.host->closing || client.stopping) return MMS_E_NOT_READY;
+                        *modes = {kDx12VideoExportModes, client.dx12PostprocessExportModes, client.dx12PostprocessFlags, 0};
+                        return MMS_OK;
+                    }};
+                extended.preview.h = {sizeof(extended), 1, MMS_DX12_POSTPROCESS_EXPORT_MINOR};
+                std::memcpy(out, &extended, sizeof(extended));
+                return MMS_OK;
+            }
+            return Table(major, minor, bytes, out, api);
+#else
+            return MMS_E_UNSUPPORTED;
+#endif
         }
         if (id == "mms.ui.catalog") {
             if (closing || i.stopping.load()) return MMS_E_NOT_READY;
@@ -760,36 +1141,399 @@ struct Manager::Impl {
         }
 #endif
 #if MMD_ENABLE_DX12
-        if (id == MMS_DX12_VIEWPORT_SERVICE) {
+        if (id == MMS_DX12_MATERIAL_SERVICE) {
             if (closing || i.stopping) return MMS_E_NOT_READY;
-            if (major != 1 || minor > MMS_DX12_VIEWPORT_PROJECT_PREVIEW_MINOR) return MMS_E_VERSION;
-            const bool projectPreview = minor >= MMS_DX12_VIEWPORT_PROJECT_PREVIEW_MINOR;
-            const uint32_t size = projectPreview ? sizeof(MmsDx12ViewportApiV1_4) : sizeof(MmsDx12ViewportApiV1);
-            if (!out || bytes < size) return MMS_E_ARGUMENT;
-            const MmsDx12ViewportApiV1_4 api{{{size, 1, static_cast<uint16_t>(minor)}, &i,
-                [](void* context, MmsDx12ViewportRecordV1 record, MmsDx12ViewportRetireV1 retire, void* user) -> MmsResult {
+            if (major != 1 || minor > MMS_DX12_MATERIAL_GEOMETRY_PIXEL_CENTER_MINOR) return MMS_E_VERSION;
+            const auto setLegacy = [](void* context, MmsDx12MaterialSelectV1 select, void* user) -> MmsResult {
+                return SetDx12MaterialSelector(context, select, user, 0);
+            };
+            const MmsDx12MaterialApiV1 api{{sizeof(MmsDx12MaterialApiV1), 1, 0}, &i, setLegacy,
+                [](void* context) -> MmsResult {
                     auto& client = *static_cast<Instance*>(context);
                     auto& host = *client.host;
                     if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
-                    if (host.closing || client.stopping) return MMS_E_NOT_READY;
-                    if (bool(record) != bool(retire)) return MMS_E_ARGUMENT;
-                    if (host.dx12Pass && host.dx12Pass != &client) return MMS_E_BUSY;
-                    client.dx12Record = record;
-                    client.dx12Retire = retire;
-                    client.dx12User = user;
-                    host.dx12Pass = record ? &client : nullptr;
-                    return MMS_OK;
+                    if (host.closing || client.stopping || host.storage.Prepared()) return MMS_E_NOT_READY;
+                    if (host.selectingDx12Material) return MMS_E_BUSY;
+                    return Boundary([&] {
+                        return host.dx12MaterialRedraw && host.dx12MaterialRedraw() ? MMS_OK : MMS_E_NOT_READY;
+                    });
+                }};
+            if (!minor) return Table(major, minor, bytes, out, api);
+            MmsDx12MaterialApiV1_1 extended{api,
+                [](void* context, MmsDx12MaterialSelectV1 select, void* user) -> MmsResult {
+                    return SetDx12MaterialSelector(context, select, user, MMS_DX12_MATERIAL_PROGRAM_MINOR);
+                }};
+            extended.base.h = {sizeof(extended), 1, MMS_DX12_MATERIAL_PROGRAM_MINOR};
+            const MmsDx12MaterialApiV1_2 script{extended,
+                [](void* context, MmsDx12MaterialSelectV1 select, void* user) -> MmsResult {
+                    return SetDx12MaterialSelector(context, select, user, MMS_DX12_MATERIAL_SCRIPT_MINOR);
+                }};
+            const MmsDx12MaterialApiV1_3 uniforms{script,
+                [](void* context, MmsDx12MaterialSelectV1 select, void* user) -> MmsResult {
+                    return SetDx12MaterialSelector(context, select, user, MMS_DX12_MATERIAL_UNIFORMS_MINOR);
+                }};
+            const MmsDx12MaterialApiV1_4 drawState{uniforms,
+                [](void* context, MmsDx12MaterialSelectV1 select, void* user) -> MmsResult {
+                    return SetDx12MaterialSelector(context, select, user, MMS_DX12_MATERIAL_DRAW_STATE_MINOR);
+                }};
+            const MmsDx12MaterialApiV1_5 zplot{drawState,
+                [](void* context, MmsDx12MaterialSelectV1 select, void* user) -> MmsResult {
+                    return SetDx12MaterialSelector(context, select, user, MMS_DX12_MATERIAL_ZPLOT_MINOR);
+                }};
+            const MmsDx12MaterialApiV1_6 gpu{zplot,
+                [](void* context, MmsDx12MaterialSelectV1 select, void* user) -> MmsResult {
+                    return SetDx12MaterialSelector(context, select, user, MMS_DX12_MATERIAL_GPU_UNIFORMS_MINOR);
+                }};
+            const MmsDx12MaterialApiV1_7 modulation{gpu,
+                [](void* context, MmsDx12MaterialSelectV1 select, void* user) -> MmsResult {
+                    return SetDx12MaterialSelector(context, select, user, MMS_DX12_MATERIAL_TEXTURE_MODULATION_MINOR);
+                }};
+            const MmsDx12MaterialApiV1_8 edgeColor{modulation,
+                [](void* context, MmsDx12MaterialSelectV1 select, void* user) -> MmsResult {
+                    return SetDx12MaterialSelector(context, select, user, MMS_DX12_MATERIAL_EDGE_COLOR_MINOR);
+                }};
+            const MmsDx12MaterialApiV1_9 groundShadow{edgeColor,
+                [](void* context, MmsDx12MaterialSelectV1 select, void* user) -> MmsResult {
+                    return SetDx12MaterialSelector(context, select, user, MMS_DX12_MATERIAL_GROUND_SHADOW_COLOR_MINOR);
+                }};
+            const MmsDx12MaterialApiV1_10 mmeColors{groundShadow,
+                [](void* context, MmsDx12MaterialSelectV1 select, void* user) -> MmsResult {
+                    return SetDx12MaterialSelector(context, select, user, MMS_DX12_MATERIAL_MME_COLORS_MINOR);
+                }};
+            const MmsDx12MaterialApiV1_11 mmeCounts{mmeColors,
+                [](void* context, MmsDx12MaterialSelectV1 select, void* user) -> MmsResult {
+                    return SetDx12MaterialSelector(context, select, user, MMS_DX12_MATERIAL_MME_COUNTS_MINOR);
+                }};
+            const MmsDx12MaterialApiV1_12 mmeModulation{mmeCounts,
+                [](void* context, MmsDx12MaterialSelectV1 select, void* user) -> MmsResult {
+                    return SetDx12MaterialSelector(context, select, user, MMS_DX12_MATERIAL_MME_MODULATION_MINOR);
+                }};
+            const auto size = minor == MMS_DX12_MATERIAL_PROGRAM_MINOR ? sizeof(extended) :
+                minor == MMS_DX12_MATERIAL_SCRIPT_MINOR ? sizeof(script) :
+                minor == MMS_DX12_MATERIAL_UNIFORMS_MINOR ? sizeof(uniforms) :
+                minor == MMS_DX12_MATERIAL_DRAW_STATE_MINOR ? sizeof(drawState) :
+                minor == MMS_DX12_MATERIAL_ZPLOT_MINOR ? sizeof(zplot) :
+                minor == MMS_DX12_MATERIAL_GPU_UNIFORMS_MINOR ? sizeof(gpu) :
+                minor == MMS_DX12_MATERIAL_TEXTURE_MODULATION_MINOR ? sizeof(modulation) :
+                minor == MMS_DX12_MATERIAL_EDGE_COLOR_MINOR ? sizeof(edgeColor) :
+                minor == MMS_DX12_MATERIAL_GROUND_SHADOW_COLOR_MINOR ? sizeof(groundShadow) :
+                minor == MMS_DX12_MATERIAL_MME_COLORS_MINOR ? sizeof(mmeColors) :
+                minor == MMS_DX12_MATERIAL_MME_COUNTS_MINOR ? sizeof(mmeCounts) : sizeof(mmeModulation);
+            if (!out || bytes < size) return MMS_E_ARGUMENT;
+            std::memcpy(out, &mmeModulation, size);
+            *static_cast<MmsHeader*>(out) = {static_cast<uint32_t>(size), 1, static_cast<uint16_t>(minor)};
+            return MMS_OK;
+        }
+        if (id == MMS_DX12_VIEWPORT_SERVICE) {
+            if (closing || i.stopping) return MMS_E_NOT_READY;
+            if (major != 1 || minor > MMS_DX12_VIEWPORT_FIXED_STATE_MINOR) return MMS_E_VERSION;
+            const bool projectPreview = minor >= MMS_DX12_VIEWPORT_PROJECT_PREVIEW_MINOR;
+            const uint32_t size = minor >= MMS_DX12_VIEWPORT_MAIN_STENCIL_MINOR ? sizeof(MmsDx12ViewportApiV1_32) :
+                minor >= MMS_DX12_VIEWPORT_DRAW_MATERIALS_MINOR ? sizeof(MmsDx12ViewportApiV1_26) :
+                minor == MMS_DX12_VIEWPORT_IMAGE_SEQUENCE_MINOR ? sizeof(MmsDx12ViewportApiV1_25) :
+                minor == MMS_DX12_VIEWPORT_VIDEO_MODES_MINOR ? sizeof(MmsDx12ViewportApiV1_24) :
+                minor == MMS_DX12_VIEWPORT_TEXTURE_MODULATION_MINOR ? sizeof(MmsDx12ViewportApiV1_23) :
+                minor == MMS_DX12_VIEWPORT_FRAME_PREPARE_MINOR ? sizeof(MmsDx12ViewportApiV1_22) :
+                minor == MMS_DX12_VIEWPORT_VIDEO_SAMPLE_INFO_MINOR ? sizeof(MmsDx12ViewportApiV1_21) :
+                minor == MMS_DX12_VIEWPORT_ASSIGNMENT_MATERIALS_MINOR ? sizeof(MmsDx12ViewportApiV1_20) :
+                minor == MMS_DX12_VIEWPORT_ASSET_COMMANDS_MINOR ? sizeof(MmsDx12ViewportApiV1_19) :
+                minor == MMS_DX12_VIEWPORT_POSTPROCESS_IMAGES_MINOR ? sizeof(MmsDx12ViewportApiV1_18) :
+                minor == MMS_DX12_VIEWPORT_OBJECT_CARRIERS_MINOR ? sizeof(MmsDx12ViewportApiV1_17) :
+                minor == MMS_DX12_VIEWPORT_SCENE_OUTPUTS_MINOR ? sizeof(MmsDx12ViewportApiV1_16) :
+                minor == MMS_DX12_VIEWPORT_OFFSCREEN_TARGETS_MINOR ? sizeof(MmsDx12ViewportApiV1_15) :
+                minor == MMS_DX12_VIEWPORT_SCENE_STATE_MINOR ? sizeof(MmsDx12ViewportApiV1_14) :
+                minor == MMS_DX12_VIEWPORT_MATERIAL_STYLES_MINOR ? sizeof(MmsDx12ViewportApiV1_13) :
+                minor == MMS_DX12_VIEWPORT_SCENE_TARGETS_MINOR ? sizeof(MmsDx12ViewportApiV1_12) :
+                minor == MMS_DX12_VIEWPORT_EFFECT_CLOCKS_MINOR ? sizeof(MmsDx12ViewportApiV1_11) :
+                minor == MMS_DX12_VIEWPORT_PREPROCESS_MINOR ? sizeof(MmsDx12ViewportApiV1_10) :
+                minor == MMS_DX12_VIEWPORT_VIDEO_EXPORT_MINOR ? sizeof(MmsDx12ViewportApiV1_9) :
+                minor >= MMS_DX12_VIEWPORT_OFFSCREEN_MINOR ? sizeof(MmsDx12ViewportApiV1_7) :
+                minor == MMS_DX12_VIEWPORT_PRIORITY_PREVIEW_MINOR ? sizeof(MmsDx12ViewportApiV1_6) :
+                minor == MMS_DX12_VIEWPORT_LIVE_PREVIEW_MINOR ? sizeof(MmsDx12ViewportApiV1_5) :
+                projectPreview ? sizeof(MmsDx12ViewportApiV1_4) : sizeof(MmsDx12ViewportApiV1);
+            if (!out || bytes < size) return MMS_E_ARGUMENT;
+            const MmsDx12ViewportApiV1_7 api{{{{{{size, 1, static_cast<uint16_t>(minor)}, &i,
+                [](void* context, MmsDx12ViewportRecordV1 record, MmsDx12ViewportRetireV1 retire, void* user) -> MmsResult {
+                    auto& client = *static_cast<Instance*>(context);
+                    auto& host = *client.host;
+                    return host.SetViewportPass(client, host.dx12Pass, host.dx12Preview, record, retire, user);
                 }}, [](void* context) -> MmsResult {
                     auto& client = *static_cast<Instance*>(context);
                     auto& host = *client.host;
                     if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
                     if (host.closing || client.stopping || host.storage.Prepared()) return MMS_E_NOT_READY;
                     return Boundary([&] {
-                        return host.dx12ViewportProjectChanged && host.dx12ViewportProjectChanged()
+                        return host.dx12ViewportProjectChanged && host.dx12ViewportProjectChanged(true)
                             ? MMS_OK : MMS_E_NOT_READY;
                     });
+                }}, [](void* context) -> MmsResult {
+                    auto& client = *static_cast<Instance*>(context);
+                    auto& host = *client.host;
+                    if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                    if (host.closing || client.stopping || host.storage.Prepared()) return MMS_E_NOT_READY;
+                    return Boundary([&] {
+                        return host.dx12ViewportProjectChanged && host.dx12ViewportProjectChanged(false)
+                            ? MMS_OK : MMS_E_NOT_READY;
+                    });
+                }, [](void* context, HWND window) -> MmsResult {
+                    auto& client = *static_cast<Instance*>(context);
+                    auto& host = *client.host;
+                    if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                    if (host.dx12EditorOwner && host.dx12EditorOwner != &client) return MMS_E_BUSY;
+                    if (window && (host.closing || client.stopping ||
+                                   GetWindowThreadProcessId(window, nullptr) != host.thread)) return MMS_E_ARGUMENT;
+                    host.dx12EditorWindow = window;
+                    host.dx12EditorOwner = window ? &client : nullptr;
+                    return MMS_OK;
+                }}, [](void* context, MmsDx12ViewportRecordV1 record, MmsDx12ViewportRetireV1 retire, void* user) -> MmsResult {
+                    auto& client = *static_cast<Instance*>(context);
+                    auto& host = *client.host;
+                    return host.SetViewportPass(client, host.dx12Preview, host.dx12Pass, record, retire, user);
+                }}, [](void* context, MmsDx12ViewportCarrierV1 filter, void* user) -> MmsResult {
+                    auto& client = *static_cast<Instance*>(context);
+                    auto& host = *client.host;
+                    if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                    if (host.closing || client.stopping) return MMS_E_NOT_READY;
+                    if (host.dx12Video.owner == &client) return MMS_E_BUSY;
+                    client.dx12CarrierFilter = filter;
+                    client.dx12CarrierUser = filter ? user : nullptr;
+                    return MMS_OK;
                 }};
-            std::memcpy(out, &api, size);
+            const MmsDx12ViewportApiV1_9 video{api, [](void* context, uint32_t enabled) -> MmsResult {
+                auto& client = *static_cast<Instance*>(context);
+                auto& host = *client.host;
+                if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                if (host.closing || client.stopping) return MMS_E_NOT_READY;
+                if (enabled > 1) return MMS_E_ARGUMENT;
+                if (host.dx12Video.owner == &client) return MMS_E_BUSY;
+                client.dx12VideoModes = (client.dx12VideoModes & ~MMS_DX12_VIDEO_EXPORT_OPAQUE) |
+                    (enabled ? MMS_DX12_VIDEO_EXPORT_OPAQUE : 0u);
+                return MMS_OK;
+            }};
+            const MmsDx12ViewportApiV1_10 preprocess{video,
+                [](void* context, MmsDx12ViewportRecordV1 record, void* user) -> MmsResult {
+                    auto& client = *static_cast<Instance*>(context);
+                    auto& host = *client.host;
+                    if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                    if (host.closing || client.stopping) return MMS_E_NOT_READY;
+                    if (host.dx12Video.owner == &client) return MMS_E_BUSY;
+                    client.dx12Preprocess = record;
+                    client.dx12PreprocessUser = record ? user : nullptr;
+                    return MMS_OK;
+                }};
+            const MmsDx12ViewportApiV1_11 timing{preprocess,
+                [](void* context, const MmsDx12ViewportFrameV1* frame, MmsDx12EffectClocksV1* out) -> MmsResult {
+                    if (!frame || !out) return MMS_E_ARGUMENT;
+                    const auto& client = *static_cast<Instance*>(context);
+                    const auto& host = *client.host;
+                    if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                    const auto& callback = host.dx12Callback;
+                    if (callback.client != &client || callback.frame != frame) return MMS_E_NOT_READY;
+                    *out = *callback.clocks;
+                    return MMS_OK;
+                }};
+            const MmsDx12ViewportApiV1_12 targets{timing,
+                [](void* context, const MmsDx12ViewportFrameV1* frame, const MmsDx12SceneTargetsV1* request) -> MmsResult {
+                    if (!frame || !request) return MMS_E_ARGUMENT;
+                    const auto& client = *static_cast<Instance*>(context);
+                    const auto& host = *client.host;
+                    if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                    const auto& callback = host.dx12Callback;
+                    if (callback.client != &client || callback.frame != frame || !callback.targets || !callback.targets->set)
+                        return MMS_E_NOT_READY;
+                    return callback.targets->set(callback.targets->context, *request);
+                }};
+            const MmsDx12ViewportApiV1_13 styles{targets,
+                [](void* context, const MmsDx12ViewportFrameV1* frame, MmsSpan* out) -> MmsResult {
+                    if (!frame || !out) return MMS_E_ARGUMENT;
+                    const auto& client = *static_cast<Instance*>(context);
+                    const auto& host = *client.host;
+                    if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                    const auto& callback = host.dx12Callback;
+                    if (callback.client != &client || callback.frame != frame || !callback.styles)
+                        return MMS_E_NOT_READY;
+                    *out = *callback.styles;
+                    return MMS_OK;
+                }};
+            const MmsDx12ViewportApiV1_14 sceneState{styles,
+                [](void* context, const MmsDx12ViewportFrameV1* frame, MmsDx12SceneStateV1* out) -> MmsResult {
+                    if (!frame || !out) return MMS_E_ARGUMENT;
+                    const auto& client = *static_cast<Instance*>(context);
+                    const auto& host = *client.host;
+                    if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                    const auto& callback = host.dx12Callback;
+                    if (callback.client != &client || callback.frame != frame || !callback.targets)
+                        return MMS_E_NOT_READY;
+                    *out = callback.targets->initial;
+                    return MMS_OK;
+                }};
+            const MmsDx12ViewportApiV1_15 offscreenTargets{sceneState,
+                minor >= MMS_DX12_VIEWPORT_MME_MODULATION_MINOR ? MMS_DX12_OFFSCREEN_PASS_MME_MODULATION_CARRIER_MINOR :
+                minor >= MMS_DX12_VIEWPORT_MME_COUNTS_MINOR ? MMS_DX12_OFFSCREEN_PASS_MME_COUNTS_CARRIER_MINOR :
+                minor >= MMS_DX12_VIEWPORT_MME_COLORS_MINOR ? MMS_DX12_OFFSCREEN_PASS_MME_COLORS_MINOR :
+                minor >= MMS_DX12_VIEWPORT_GROUND_SHADOW_COLOR_MINOR ? MMS_DX12_OFFSCREEN_PASS_GROUND_SHADOW_COLOR_MINOR :
+                minor >= MMS_DX12_VIEWPORT_EDGE_COLOR_MINOR ? MMS_DX12_OFFSCREEN_PASS_EDGE_COLOR_MINOR :
+                minor >= MMS_DX12_VIEWPORT_TEXTURE_MODULATION_MINOR ? MMS_DX12_OFFSCREEN_PASS_TEXTURE_MODULATION_CARRIER_MINOR :
+                minor >= MMS_DX12_VIEWPORT_ASSET_COMMANDS_MINOR ? MMS_DX12_OFFSCREEN_PASS_GPU_CARRIER_MINOR :
+                minor >= MMS_DX12_VIEWPORT_OBJECT_CARRIERS_MINOR ?
+                    MMS_DX12_OFFSCREEN_PASS_CARRIER_MINOR : MMS_DX12_OFFSCREEN_PASS_SHADOW_MINOR};
+            const MmsDx12ViewportApiV1_16 sceneOutputs{offscreenTargets,
+                [](void* context, const MmsDx12ViewportFrameV1* frame, MmsDx12SceneTargetsV1* out) -> MmsResult {
+                    if (!frame || !out) return MMS_E_ARGUMENT;
+                    const auto& client = *static_cast<Instance*>(context);
+                    const auto& host = *client.host;
+                    if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                    const auto& callback = host.dx12Callback;
+                    if (callback.client != &client || callback.frame != frame || !callback.outputs)
+                        return MMS_E_NOT_READY;
+                    *out = *callback.outputs;
+                    return MMS_OK;
+                }};
+            const MmsDx12ViewportApiV1_17 carriers{sceneOutputs,
+                [](void* context, MmsDx12ViewportObjectCarriersV1 filter, void* user) -> MmsResult {
+                    auto& client = *static_cast<Instance*>(context);
+                    auto& host = *client.host;
+                    if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                    if (host.closing || client.stopping) return MMS_E_NOT_READY;
+                    if (host.dx12Video.owner == &client) return MMS_E_BUSY;
+                    client.dx12ObjectCarriers = filter;
+                    client.dx12ObjectCarriersUser = filter ? user : nullptr;
+                    return MMS_OK;
+                }};
+            const MmsDx12ViewportApiV1_18 postprocess{carriers,
+                [](void* context, const MmsDx12ViewportFrameV1* frame, const MmsDx12PostprocessImageV1* images,
+                    uint32_t count) -> MmsResult {
+                    if (!frame || (count && !images)) return MMS_E_ARGUMENT;
+                    const auto& client = *static_cast<Instance*>(context);
+                    const auto& host = *client.host;
+                    if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                    const auto& callback = host.dx12Callback;
+                    if (callback.client != &client || callback.frame != frame || !callback.targets ||
+                        !callback.targets->setPostprocessImages)
+                        return MMS_E_NOT_READY;
+                    return callback.targets->setPostprocessImages(callback.targets->context, *frame, images, count);
+                },
+                [](void* context, const MmsDx12ViewportFrameV1* frame, MmsSpan* out) -> MmsResult {
+                    if (!frame || !out) return MMS_E_ARGUMENT;
+                    const auto& client = *static_cast<Instance*>(context);
+                    const auto& host = *client.host;
+                    if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                    const auto& callback = host.dx12Callback;
+                    if (callback.client != &client || callback.frame != frame || !callback.postprocessImages)
+                        return MMS_E_NOT_READY;
+                    *out = *callback.postprocessImages;
+                    return MMS_OK;
+                }};
+            const MmsDx12ViewportApiV1_19 assets{postprocess,
+                [](void* context, const MmsDx12ViewportFrameV1* frame, MmsDx12GeometryAssetCommandsV1* out) -> MmsResult {
+                    if (!frame || !out) return MMS_E_ARGUMENT;
+                    const auto& client = *static_cast<Instance*>(context);
+                    const auto& host = *client.host;
+                    if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                    const auto& callback = host.dx12Callback;
+                    if (callback.client != &client || callback.frame != frame || !callback.targets ||
+                        !callback.targets->readAssetCommands) return MMS_E_NOT_READY;
+                    return callback.targets->readAssetCommands(callback.targets->context, out);
+                }};
+            const MmsDx12ViewportApiV1_20 assignments{assets,
+                [](void* context, const MmsDx12ViewportFrameV1* frame, MmsSpan* out) -> MmsResult {
+                    if (!frame || !out) return MMS_E_ARGUMENT;
+                    const auto& client = *static_cast<Instance*>(context);
+                    const auto& host = *client.host;
+                    if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                    const auto& callback = host.dx12Callback;
+                    if (callback.client != &client || callback.frame != frame || !callback.targets ||
+                        !callback.targets->readAssignmentMaterialCounts) return MMS_E_NOT_READY;
+                    return callback.targets->readAssignmentMaterialCounts(callback.targets->context, out);
+                }};
+            const MmsDx12ViewportApiV1_21 videoSample{assignments,
+                [](void* context, const MmsDx12ViewportFrameV1* frame, MmsDx12VideoSampleInfoV1* out) -> MmsResult {
+                    if (!frame || !out) return MMS_E_ARGUMENT;
+                    const auto& client = *static_cast<Instance*>(context);
+                    const auto& host = *client.host;
+                    if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                    const auto& callback = host.dx12Callback;
+                    if (callback.client != &client || callback.frame != frame) return MMS_E_NOT_READY;
+                    if (!callback.video) return MMS_E_NOT_FOUND;
+                    *out = *callback.video;
+                    return MMS_OK;
+                }};
+            const MmsDx12ViewportApiV1_22 framePrepare{videoSample,
+                [](void* context, MmsDx12ViewportRecordV1 callback, void* user) -> MmsResult {
+                    auto& client = *static_cast<Instance*>(context);
+                    auto& host = *client.host;
+                    if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                    if (host.closing || client.stopping) return MMS_E_NOT_READY;
+                    if (host.dx12Video.owner == &client) return MMS_E_BUSY;
+                    client.dx12FramePrepare = callback;
+                    client.dx12FramePrepareUser = callback ? user : nullptr;
+                    return MMS_OK;
+                }};
+            const MmsDx12ViewportApiV1_23 modulation{framePrepare,
+                [](void* context, const MmsDx12ViewportFrameV1* frame, MmsSpan* out) -> MmsResult {
+                    if (!frame || !out) return MMS_E_ARGUMENT;
+                    const auto& client = *static_cast<Instance*>(context);
+                    const auto& host = *client.host;
+                    if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                    const auto& callback = host.dx12Callback;
+                    if (callback.client != &client || callback.frame != frame || !callback.targets ||
+                        !callback.targets->readCarrierTextureModulations) return MMS_E_NOT_READY;
+                    return callback.targets->readCarrierTextureModulations(callback.targets->context, out);
+                }};
+            const MmsDx12ViewportApiV1_24 videoModes{modulation,
+                [](void* context, uint32_t modes) -> MmsResult {
+                    auto& client = *static_cast<Instance*>(context);
+                    auto& host = *client.host;
+                    if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                    if (host.closing || client.stopping) return MMS_E_NOT_READY;
+                    if (modes & ~kDx12VideoExportModes) return MMS_E_ARGUMENT;
+                    if (host.dx12Video.owner == &client) return MMS_E_BUSY;
+                    client.dx12VideoModes = modes;
+                    return MMS_OK;
+                }, [](void* context, const MmsDx12ViewportFrameV1* frame, uint32_t* mode) -> MmsResult {
+                    if (!frame || !mode) return MMS_E_ARGUMENT;
+                    const auto& client = *static_cast<Instance*>(context);
+                    const auto& host = *client.host;
+                    if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                    const auto& callback = host.dx12Callback;
+                    if (callback.client != &client || callback.frame != frame) return MMS_E_NOT_READY;
+                    if (!callback.video) return MMS_E_NOT_FOUND;
+                    *mode = host.dx12Video.mode;
+                    return MMS_OK;
+                }};
+            const MmsDx12ViewportApiV1_25 sequence{videoModes,
+                [](void* context, MmsDx12VideoExportModesV1* out) -> MmsResult {
+                    if (!out) return MMS_E_ARGUMENT;
+                    const auto& client = *static_cast<Instance*>(context);
+                    const auto& host = *client.host;
+                    if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                    if (host.closing || client.stopping) return MMS_E_NOT_READY;
+                    *out = {kDx12VideoExportModes, client.dx12VideoModes};
+                    return MMS_OK;
+                }};
+            const MmsDx12ViewportApiV1_26 drawMaterials{sequence,
+                [](void* context, const MmsDx12ViewportFrameV1* frame, MmsSpan* out) -> MmsResult {
+                    if (!frame || !out) return MMS_E_ARGUMENT;
+                    const auto& client = *static_cast<Instance*>(context);
+                    const auto& host = *client.host;
+                    if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                    const auto& callback = host.dx12Callback;
+                    if (callback.client != &client || callback.frame != frame || !callback.targets ||
+                        !callback.targets->readDrawMaterialCounts) return MMS_E_NOT_READY;
+                    return callback.targets->readDrawMaterialCounts(callback.targets->context, out);
+                }};
+            const MmsDx12ViewportApiV1_32 mainStencil{drawMaterials,
+                [](void* context, const MmsDx12ViewportFrameV1* frame) -> MmsResult {
+                    if (!frame) return MMS_E_ARGUMENT;
+                    const auto& client = *static_cast<Instance*>(context);
+                    const auto& host = *client.host;
+                    if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                    const auto& callback = host.dx12Callback;
+                    if (callback.client != &client || callback.frame != frame || !callback.targets ||
+                        !callback.targets->requestMainStencil) return MMS_E_NOT_READY;
+                    return callback.targets->requestMainStencil(callback.targets->context);
+                }};
+            std::memcpy(out, &mainStencil, size);
             return MMS_OK;
         }
 #endif
@@ -1349,6 +2093,12 @@ struct Manager::Impl {
         i.render.retired = true;
         render.DropClient(i.render.id);
         if (dx12Pass == &i) dx12Pass = nullptr;
+        if (dx12Preview == &i) dx12Preview = nullptr;
+        RetireDx12Postprocess(i);
+        if (dx12EditorOwner == &i) {
+            dx12EditorOwner = nullptr;
+            dx12EditorWindow = nullptr;
+        }
         images.Retire(i.images);
         if (evaluations) evaluations->Retire(i.evaluation);
         registry.Refresh().Retire(i.refresh);
@@ -1380,7 +2130,7 @@ struct Manager::Impl {
         while (!i.code.modules.empty()) i.code.modules.pop_back(); i.code.entry = nullptr; return true;
     }
     bool Stop() {
-        if (GetCurrentThreadId() != thread || active || render.InCallback() || registry.InCallback() || storage.InCallback() || storage.Prepared() ||
+        if (GetCurrentThreadId() != thread || dx12Video.generation || active || render.InCallback() || registry.InCallback() || storage.InCallback() || storage.Prepared() ||
             (edits && edits->InCallback())) return false;
         if (!closing) {
             // Deliver committed property edits to every live subscriber before
@@ -1444,6 +2194,7 @@ struct Manager::Impl {
             bool ready = std::all_of(i.dependencies.begin(), i.dependencies.end(), [&](const auto& d) { return started.count(d) != 0; });
             if (!ready) { i.status.stage = "failed"; i.status.error = "dependency failed to start"; failed.push_back(i.status); Write(m.id + ": " + i.status.error); if (!m.startupRenderBackend.empty()) RecordMmeStartupError(m.id, i.status.error); continue; }
             try {
+                i.displayName = Wide(m.name.empty() ? m.id : m.name);
                 const auto paired = registry.Refresh().PropertyRefresh().BindClient(i.refresh, i.ui);
                 if (paired != MMS_OK) throw std::runtime_error("property refresh client pairing failed result=" + std::to_string(paired));
                 for (const auto& required : m.services) {
@@ -1563,30 +2314,392 @@ UiRegistry& Manager::Ui() { return impl_->registry; }
 RenderService& Manager::Render() { return impl_->render; }
 bool Manager::HasDx12ViewportPass() const noexcept {
     const auto& host = *impl_;
-    return GetCurrentThreadId() == host.thread && !host.closing && host.dx12Pass &&
-        host.dx12Pass->started && !host.dx12Pass->stopping && !InCallback();
+    const auto* pass = host.ActiveViewportPass();
+    return GetCurrentThreadId() == host.thread && !host.closing && pass &&
+        pass->started && !pass->stopping && !InCallback();
 }
-void Manager::SetDx12ViewportProjectChanged(std::function<bool()> callback) {
+bool Manager::HasDx12VideoExportPass(uint32_t mode) const noexcept {
+    return HasDx12ViewportPass() && (impl_->ActiveViewportPass()->dx12VideoModes & mode) != 0;
+}
+MmsResult Manager::BeginDx12VideoExport(uint64_t generation, uint32_t mode) noexcept {
+    auto& host = *impl_;
+    if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+    if (!generation || !mode || (mode & (mode - 1)) || (mode & ~kDx12VideoExportModes)) return MMS_E_ARGUMENT;
+    if (host.dx12Video.generation || InCallback()) return MMS_E_BUSY;
+    if (host.closing) return MMS_E_NOT_READY;
+    return Boundary([&] {
+        Impl::VideoExport next;
+        next.owner = HasDx12VideoExportPass(mode) ? host.ActiveViewportPass() : nullptr;
+        host.CollectPostprocess(mode, next.postprocess);
+        if (!next.owner && next.postprocess.empty()) return MMS_E_NOT_READY;
+        next.generation = generation;
+        next.mode = mode;
+        host.dx12Video = std::move(next);
+        return MMS_OK;
+    });
+}
+void Manager::EndDx12VideoExport(uint64_t generation) noexcept {
+    auto& host = *impl_;
+    if (GetCurrentThreadId() != host.thread || ExecutingCallback()) return;
+    auto& video = host.dx12Video;
+    if (!generation || video.generation != generation) return;
+    if (video.owner && video.called) {
+        ++host.active;
+        Boundary([&] { video.owner->dx12Retire(video.owner->dx12User, generation); return MMS_OK; });
+        --host.active;
+    }
+    video = {};
+}
+void Manager::ReadDx12Carriers(const wchar_t* project, const MmsDx12SceneObjectV1* objects,
+                              uint32_t count, uint8_t* consumed) noexcept {
+    if (!HasDx12ViewportPass()) return;
+    auto& host = *impl_;
+    auto& client = *host.ActiveViewportPass();
+    if (!client.dx12ObjectCarriers && (!count || !client.dx12CarrierFilter)) return;
+    ++host.active;
+    if (client.dx12ObjectCarriers) {
+        const auto result = Boundary([&] {
+            return client.dx12ObjectCarriers(client.dx12ObjectCarriersUser, project, objects, count, consumed);
+        });
+        if (result != MMS_OK) std::fill_n(consumed, count, uint8_t{});
+    } else {
+        for (uint32_t i = 0; i < count; ++i) {
+            const auto& object = objects[i];
+            if (object.kind != MMS_DX12_OBJECT_ACCESSORY || !(object.flags & MMS_DX12_OBJECT_VISIBLE) ||
+                !object.sourcePath || !*object.sourcePath) continue;
+            consumed[i] = Boundary([&] {
+                return client.dx12CarrierFilter(client.dx12CarrierUser, project, object.sourcePath);
+            }) == MMS_OK;
+        }
+    }
+    --host.active;
+}
+bool Manager::HandleDx12EditorMessage(MSG* message) noexcept {
+    const HWND window = impl_->dx12EditorWindow;
+    return window && !impl_->closing && message && IsWindow(window) &&
+        (message->hwnd == window || IsChild(window, message->hwnd)) && IsDialogMessageW(window, message);
+}
+void Manager::SetDx12ViewportProjectChanged(std::function<bool(bool)> callback) {
     if (GetCurrentThreadId() != impl_->thread || ExecutingCallback()) throw std::invalid_argument("viewport configuration boundary");
     impl_->dx12ViewportProjectChanged = std::move(callback);
 }
-MmsResult Manager::RecordDx12ViewportPass(const MmsDx12ViewportFrameV1& frame) noexcept {
+void Manager::SetViewportBackendControl(std::function<MmsResult(bool)> callback) {
+    if (GetCurrentThreadId() != impl_->thread || ExecutingCallback())
+        throw std::invalid_argument("viewport configuration boundary");
+    impl_->setViewportBackend = std::move(callback);
+}
+bool Manager::HasDx9MaterialRecorder() const noexcept {
+    const auto& host = *impl_;
+    return !host.closing && std::any_of(host.instances.begin(), host.instances.end(), [](const auto& client) {
+        return client->started && !client->stopping && client->dx9Record;
+    });
+}
+bool Manager::RecordDx9Material(MmsDx9MaterialDrawV1_9& snapshot) noexcept {
+    auto& host = *impl_;
+    if (host.closing || host.active || GetCurrentThreadId() != host.thread) return false;
+    for (const auto& client : host.instances) {
+        if (!client->started || client->stopping || !client->dx9Record) continue;
+        if (client->dx9FrameLifecycle && !client->dx9FrameActive) return false;
+        auto& draw = snapshot.flags.colors.depth.authored.shader.outline.draw;
+        auto* submitted = &draw;
+        MmsDx9MaterialDrawV1_5 legacy;
+        if (client->dx9MaterialMinor == MMS_DX9_MATERIAL_MME_COUNTS_SERVICE_MINOR) {
+            draw.h = {sizeof(snapshot), 1, MMS_DX9_MATERIAL_MME_COUNTS_MINOR};
+        } else if (client->dx9MaterialMinor == MMS_DX9_MATERIAL_MME_FLAGS_SERVICE_MINOR) {
+            draw.h = {sizeof(snapshot.flags), 1, MMS_DX9_MATERIAL_MME_FLAGS_MINOR};
+        } else if (client->dx9MaterialMinor == MMS_DX9_MATERIAL_MME_COLORS_SERVICE_MINOR) {
+            draw.h = {sizeof(snapshot.flags.colors), 1, MMS_DX9_MATERIAL_MME_COLORS_MINOR};
+        } else if (draw.mode == MMS_DX9_DRAW_ZPLOT && client->dx9MaterialMinor < MMS_DX9_MATERIAL_ZPLOT_SERVICE_MINOR) {
+            if (draw.objects[draw.objectIndex].kind == MMS_OBJECT_ACCESSORY) return false;
+            legacy = snapshot.flags.colors.depth.authored;
+            auto& base = legacy.shader.outline.draw;
+            base.h = {sizeof(legacy), 1, MMS_DX9_MATERIAL_AUTHORED_COLOR_MINOR};
+            base.mode = MMS_DX9_DRAW_OBJECT_SS;
+            submitted = &base;
+        }
+        ++host.active;
+        const auto result = Boundary([&] { return client->dx9Record(client->dx9User, submitted); });
+        --host.active;
+        return result == MMS_OK;
+    }
+    return false;
+}
+bool Manager::RecordDx9Background(const MmsDx9BackgroundDrawV1& draw) noexcept {
+    auto& host = *impl_;
+    if (host.closing || host.active || GetCurrentThreadId() != host.thread) return false;
+    for (const auto& client : host.instances) {
+        if (!client->started || client->stopping || !client->dx9Record) continue;
+        if (!client->dx9Background || (client->dx9FrameLifecycle && !client->dx9FrameActive)) return false;
+        ++host.active;
+        const auto result = Boundary([&] { return client->dx9Background(client->dx9BackgroundUser, &draw); });
+        --host.active;
+        return result == MMS_OK;
+    }
+    return false;
+}
+bool Manager::RecordDx9Clear(const MmsDx9ClearV1& clear) noexcept {
+    auto& host = *impl_;
+    if (host.closing || host.active || GetCurrentThreadId() != host.thread) return false;
+    for (const auto& client : host.instances) {
+        if (!client->started || client->stopping || !client->dx9Record) continue;
+        if (!client->dx9Clear) return false;
+        ++host.active;
+        const auto result = Boundary([&] { return client->dx9Clear(client->dx9ClearUser, &clear); });
+        --host.active;
+        return result == MMS_OK;
+    }
+    return false;
+}
+bool Manager::HasDx9SceneRecorder(uint32_t phase) const noexcept {
+    const auto& host = *impl_;
+    if (host.closing) return false;
+    const auto owner = std::find_if(host.instances.begin(), host.instances.end(), [](const auto& client) {
+        return client->started && !client->stopping && client->dx9Record;
+    });
+    return owner != host.instances.end() && Impl::AcceptsDx9ScenePhase(**owner, phase);
+}
+bool Manager::RecordDx9Scene(MmsDx9SceneFrameV1_6& payload, uint32_t phase) noexcept {
+    auto& host = *impl_;
+    if (host.closing || host.active || GetCurrentThreadId() != host.thread) return false;
+    for (const auto& client : host.instances) {
+        if (!client->started || client->stopping || !client->dx9Record) continue;
+        if (!Impl::AcceptsDx9ScenePhase(*client, phase)) return false;
+        if (client->dx9FrameLifecycle && phase != MMS_DX9_SCENE_CAPTURE_FRAME && !client->dx9FrameActive)
+            return false;
+        auto& frame = payload.effect.lifecycle.timing.frame;
+        if (client->dx9FrameLifecycle && client->dx9EffectInputs) {
+            frame.h = client->dx9SceneMaterialNames ?
+                MmsHeader{sizeof(payload), 1, MMS_DX9_SCENE_MATERIAL_NAMES_MINOR} :
+                MmsHeader{sizeof(payload.effect), 1, MMS_DX9_SCENE_EFFECT_INPUTS_MINOR};
+        }
+        client->dx9SceneDispatching = true;
+        ++host.active;
+        const auto result = Boundary([&] { return client->dx9Scene(client->dx9SceneUser, &frame, phase); });
+        --host.active;
+        client->dx9SceneDispatching = false;
+        if (client->dx9FrameLifecycle) {
+            if (phase == MMS_DX9_SCENE_CAPTURE_FRAME) client->dx9FrameActive = result == MMS_OK;
+            if (phase == MMS_DX9_SCENE_FRAME_FINISH) client->dx9FrameActive = false;
+        }
+        return result == MMS_OK;
+    }
+    return false;
+}
+MmsResult Manager::RecordDx12ViewportPass(const MmsDx12ViewportFrameV1& frame,
+    const MmsDx12EffectClocksV1& clocks, const MmsSpan& styles, const MmsDx12SceneTargetsV1& outputs,
+    const MmsSpan& postprocessImages, const MmsDx12VideoSampleInfoV1* sample) noexcept {
     if (!HasDx12ViewportPass()) return MMS_E_NOT_READY;
     auto& host = *impl_;
-    auto& client = *host.dx12Pass;
-    ++host.active;
-    const auto result = Boundary([&] { return client.dx12Record(client.dx12User, &frame); });
-    --host.active;
-    return result;
+    auto* client = host.ActiveViewportPass();
+    if (sample) {
+        auto& video = host.dx12Video;
+        if (!video.owner || video.generation != frame.deviceGeneration) return MMS_E_NOT_READY;
+        client = video.owner;
+    }
+    return host.InvokeViewport(client, client->dx12Record, client->dx12User, frame, clocks, nullptr, &styles,
+        &outputs, &postprocessImages, sample);
+}
+MmsResult Manager::RecordDx12ViewportPreprocess(const MmsDx12ViewportFrameV1& frame,
+    const MmsDx12EffectClocksV1& clocks, const Dx12SceneTargetSink* targets,
+    const MmsDx12VideoSampleInfoV1* sample) noexcept {
+    if (!HasDx12ViewportPass()) return MMS_E_NOT_READY;
+    auto& host = *impl_;
+    auto* client = host.ActiveViewportPass();
+    if (sample) {
+        const auto& video = host.dx12Video;
+        if (!video.owner || video.generation != frame.deviceGeneration) return MMS_E_NOT_READY;
+        client = video.owner;
+    }
+    if (!client->dx12Preprocess) return MMS_E_NOT_FOUND;
+    return host.InvokeViewport(client, client->dx12Preprocess, client->dx12PreprocessUser, frame, clocks, targets,
+        nullptr, nullptr, nullptr, sample);
+}
+bool Manager::HasDx12FramePrepare(bool video) const noexcept {
+    if (!HasDx12ViewportPass()) return false;
+    const auto* client = video ? impl_->dx12Video.owner : impl_->ActiveViewportPass();
+    return client && client->dx12FramePrepare;
+}
+MmsResult Manager::PrepareDx12ViewportFrame(const MmsDx12ViewportFrameV1& frame,
+    const MmsDx12EffectClocksV1& clocks, const Dx12SceneTargetSink* targets,
+    const MmsDx12VideoSampleInfoV1* sample) noexcept {
+    if (!HasDx12ViewportPass()) return MMS_E_NOT_READY;
+    auto& host = *impl_;
+    auto* client = host.ActiveViewportPass();
+    if (sample) {
+        const auto& video = host.dx12Video;
+        if (!video.owner || video.generation != frame.deviceGeneration) return MMS_E_NOT_READY;
+        client = video.owner;
+    }
+    if (!client->dx12FramePrepare) return MMS_E_NOT_FOUND;
+    return host.InvokeViewport(client, client->dx12FramePrepare, client->dx12FramePrepareUser, frame, clocks, targets,
+        nullptr, nullptr, nullptr, sample);
 }
 void Manager::RetireDx12Viewport(uint64_t generation) noexcept {
     auto& host = *impl_;
-    if (GetCurrentThreadId() != host.thread || !host.dx12Pass || host.dx12Pass->stopping ||
-        !host.dx12Pass->started || ExecutingCallback()) return;
-    auto& client = *host.dx12Pass;
+    if (GetCurrentThreadId() != host.thread || ExecutingCallback()) return;
+    for (auto* client : {host.dx12Pass, host.dx12Preview}) {
+        if (!client || client->stopping || !client->started) continue;
+        ++host.active;
+        Boundary([&] { client->dx12Retire(client->dx12User, generation); return MMS_OK; });
+        --host.active;
+    }
+}
+bool Manager::HasDx12Postprocess(uint32_t exportMode) const noexcept {
+    const auto& host = *impl_;
+    if (GetCurrentThreadId() != host.thread || host.closing || InCallback()) return false;
+    if (exportMode && host.dx12Video.generation)
+        return host.dx12Video.mode == exportMode && !host.dx12Video.postprocess.empty();
+    return std::any_of(host.instances.begin(), host.instances.end(), [exportMode](const auto& client) {
+        return Impl::AcceptsPostprocess(*client, exportMode);
+    });
+}
+MmsResult Manager::RecordDx12Postprocess(MmsDx12PostprocessFrameV1_1 frame,
+                                        const Dx12PostprocessCommandSink& sink) noexcept {
+    auto& host = *impl_;
+    if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+    if (InCallback() || host.closing) return MMS_E_NOT_READY;
+    const bool exporting = frame.exportMode != 0;
+    const auto& session = host.dx12Video;
+    if (exporting && (session.mode != frame.exportMode || session.generation != frame.base.deviceGeneration))
+        return MMS_E_STALE;
+    if (!exporting) {
+        const auto prepared = Boundary([&] {
+            host.CollectPostprocess(0, host.dx12PostprocessClients);
+            return MMS_OK;
+        });
+        if (prepared != MMS_OK) return prepared;
+    }
+    const auto& clients = exporting ? session.postprocess : host.dx12PostprocessClients;
+
+    host.dispatchingDx12Postprocess = true;
     ++host.active;
-    Boundary([&] { client.dx12Retire(client.dx12User, generation); return MMS_OK; });
+    MmsResult status = MMS_OK;
+    for (auto* client : clients) {
+        frame.base.commands = sink.begin(sink.context);
+        if (!frame.base.commands) { status = MMS_E_FAILED; break; }
+        const bool extended = client->dx12PostprocessMinor >= MMS_DX12_POSTPROCESS_EXPORT_MINOR;
+        frame.base.h = extended ? MmsHeader{sizeof(frame), 1, MMS_DX12_POSTPROCESS_EXPORT_MINOR} :
+            MmsHeader{sizeof(frame.base), 1, 0};
+        client->dx12PostprocessGeneration = frame.base.deviceGeneration;
+        const auto result = Boundary([&] { return client->dx12Postprocess(client->dx12PostprocessUser, &frame.base); });
+        const bool published = sink.finish(sink.context, result == MMS_OK);
+        if (exporting && !published) { status = result == MMS_OK ? MMS_E_FAILED : result; break; }
+    }
     --host.active;
+    host.dispatchingDx12Postprocess = false;
+    return status;
+}
+void Manager::RetireDx12Postprocess(uint64_t generation) noexcept {
+    auto& host = *impl_;
+    if (!generation || GetCurrentThreadId() != host.thread || ExecutingCallback()) return;
+    for (const auto& client : host.instances)
+        if (client->dx12PostprocessGeneration == generation) host.RetireDx12Postprocess(*client);
+}
+void Manager::SetDx12MaterialRedraw(std::function<bool()> callback) {
+    if (GetCurrentThreadId() != impl_->thread || ExecutingCallback()) throw std::invalid_argument("material redraw boundary");
+    impl_->dx12MaterialRedraw = std::move(callback);
+}
+bool Manager::HasDx12MaterialSelectors(std::uint32_t minimumMinor) const noexcept {
+    const auto& host = *impl_;
+    if (GetCurrentThreadId() != host.thread || host.closing || InCallback()) return false;
+    for (const auto& client : host.instances)
+        if (client->started && !client->stopping && client->dx12MaterialSelect &&
+            client->dx12MaterialMinor >= minimumMinor) return true;
+    return false;
+}
+ID3D12PipelineState* Manager::SelectDx12Material(const MmsDx12MaterialDrawV1& draw,
+                                                bool* programReady, std::uint32_t mode) noexcept {
+    auto& host = *impl_;
+    if (GetCurrentThreadId() != host.thread || host.closing || InCallback()) return nullptr;
+    for (const auto& client : host.instances) {
+        if (!client->started || client->stopping || !client->dx12MaterialSelect ||
+            (mode == MMS_DX12_GEOMETRY_EDGE && !client->dx12MaterialMinor) ||
+            (mode == MMS_DX12_GEOMETRY_SHADOW && client->dx12MaterialMinor < MMS_DX12_MATERIAL_DRAW_STATE_MINOR) ||
+            (mode == MMS_DX12_GEOMETRY_ZPLOT && client->dx12MaterialMinor < MMS_DX12_MATERIAL_ZPLOT_MINOR) ||
+            ((draw.material.flags & MMS_DX12_VIEWPORT_MATERIAL_ACCESSORY) &&
+             client->dx12MaterialMinor < MMS_DX12_MATERIAL_SCRIPT_MINOR)) continue;
+        if (programReady) *programReady = false;
+        auto legacy = draw;
+        MmsDx12MaterialDrawV1_1 program{};
+        MmsDx12MaterialDrawV1_2 script{};
+        MmsDx12MaterialDrawV1_3 uniforms{};
+        MmsDx12MaterialDrawV1_4 drawState{};
+        MmsDx12MaterialDrawV1_6 gpu{};
+        MmsDx12MaterialDrawV1_7 modulation{};
+        MmsDx12MaterialDrawV1_8 edge{};
+        MmsDx12MaterialDrawV1_9 ground{};
+        MmsDx12MaterialDrawV1_10 mmeColors{};
+        MmsDx12MaterialDrawV1_11 mmeCounts{};
+        const auto* request = &draw;
+        if (draw.h.minor > client->dx12MaterialMinor) {
+            if (client->dx12MaterialMinor >= MMS_DX12_MATERIAL_MME_COUNTS_MINOR && draw.h.size >= sizeof(mmeCounts)) {
+                mmeCounts = reinterpret_cast<const MmsDx12MaterialDrawV1_11&>(draw);
+                auto& base = mmeCounts.colors.ground.outline.material.geometry.drawState.uniforms.script.program.base;
+                base.h = {sizeof(mmeCounts), 1, MMS_DX12_MATERIAL_MME_COUNTS_MINOR};
+                request = &base;
+            } else if (client->dx12MaterialMinor >= MMS_DX12_MATERIAL_MME_COLORS_MINOR && draw.h.size >= sizeof(mmeColors)) {
+                mmeColors = reinterpret_cast<const MmsDx12MaterialDrawV1_10&>(draw);
+                auto& base = mmeColors.ground.outline.material.geometry.drawState.uniforms.script.program.base;
+                base.h = {sizeof(mmeColors), 1, MMS_DX12_MATERIAL_MME_COLORS_MINOR};
+                request = &base;
+            } else if (client->dx12MaterialMinor >= MMS_DX12_MATERIAL_GROUND_SHADOW_COLOR_MINOR && draw.h.size >= sizeof(ground)) {
+                ground = reinterpret_cast<const MmsDx12MaterialDrawV1_9&>(draw);
+                auto& base = ground.outline.material.geometry.drawState.uniforms.script.program.base;
+                base.h = {sizeof(ground), 1, MMS_DX12_MATERIAL_GROUND_SHADOW_COLOR_MINOR};
+                request = &base;
+            } else if (client->dx12MaterialMinor >= MMS_DX12_MATERIAL_EDGE_COLOR_MINOR && draw.h.size >= sizeof(edge)) {
+                edge = reinterpret_cast<const MmsDx12MaterialDrawV1_8&>(draw);
+                auto& base = edge.material.geometry.drawState.uniforms.script.program.base;
+                base.h = {sizeof(edge), 1, MMS_DX12_MATERIAL_EDGE_COLOR_MINOR};
+                request = &base;
+            } else if (client->dx12MaterialMinor >= MMS_DX12_MATERIAL_TEXTURE_MODULATION_MINOR && draw.h.size >= sizeof(modulation)) {
+                modulation = reinterpret_cast<const MmsDx12MaterialDrawV1_7&>(draw);
+                modulation.geometry.drawState.uniforms.script.program.base.h = {sizeof(modulation), 1, MMS_DX12_MATERIAL_TEXTURE_MODULATION_MINOR};
+                request = &modulation.geometry.drawState.uniforms.script.program.base;
+            } else if (client->dx12MaterialMinor >= MMS_DX12_MATERIAL_GPU_UNIFORMS_MINOR && draw.h.size >= sizeof(gpu)) {
+                gpu = reinterpret_cast<const MmsDx12MaterialDrawV1_6&>(draw);
+                gpu.drawState.uniforms.script.program.base.h = {sizeof(gpu), 1, MMS_DX12_MATERIAL_GPU_UNIFORMS_MINOR};
+                request = &gpu.drawState.uniforms.script.program.base;
+            } else if (mode == MMS_DX12_GEOMETRY_SHADOW && client->dx12MaterialMinor >= MMS_DX12_MATERIAL_DRAW_STATE_MINOR &&
+                draw.h.size >= sizeof(drawState)) {
+                drawState = reinterpret_cast<const MmsDx12MaterialDrawV1_4&>(draw);
+                drawState.uniforms.script.program.base.h = {sizeof(drawState), 1, MMS_DX12_MATERIAL_DRAW_STATE_MINOR};
+                request = &drawState.uniforms.script.program.base;
+            } else if (client->dx12MaterialMinor >= MMS_DX12_MATERIAL_UNIFORMS_MINOR && draw.h.size >= sizeof(uniforms)) {
+                uniforms = reinterpret_cast<const MmsDx12MaterialDrawV1_3&>(draw);
+                uniforms.script.program.base.h = {sizeof(uniforms), 1, MMS_DX12_MATERIAL_UNIFORMS_MINOR};
+                request = &uniforms.script.program.base;
+            } else if (client->dx12MaterialMinor >= MMS_DX12_MATERIAL_SCRIPT_MINOR && draw.h.size >= sizeof(script)) {
+                script = reinterpret_cast<const MmsDx12MaterialDrawV1_2&>(draw);
+                script.program.base.h = {sizeof(script), 1, MMS_DX12_MATERIAL_SCRIPT_MINOR};
+                request = &script.program.base;
+            } else if (client->dx12MaterialMinor && draw.h.size >= sizeof(program)) {
+                program = reinterpret_cast<const MmsDx12MaterialDrawV1_1&>(draw);
+                program.base.h = {sizeof(program), 1, MMS_DX12_MATERIAL_PROGRAM_MINOR};
+                request = &program.base;
+            } else {
+                legacy.h = {sizeof(legacy), 1, 0};
+                request = &legacy;
+            }
+        }
+        Microsoft::WRL::ComPtr<ID3D12PipelineState> replacement;
+        host.selectingDx12Material = true;
+        ++host.active;
+        const auto result = Boundary([&] {
+            return client->dx12MaterialSelect(client->dx12MaterialUser, request, replacement.GetAddressOf());
+        });
+        --host.active;
+        host.selectingDx12Material = false;
+        if (programReady && *programReady) {
+            if (result == MMS_OK && !replacement) return nullptr;
+            *programReady = false;
+        }
+        if (result != MMS_OK || !replacement) continue;
+        Microsoft::WRL::ComPtr<ID3D12Device> device;
+        if (SUCCEEDED(replacement->GetDevice(IID_PPV_ARGS(&device))) && device.Get() == draw.device)
+            return replacement.Detach();
+    }
+    return nullptr;
 }
 MmsResult Manager::SaveUiPreferences() { return impl_->SavePreferences(); }
 StorageStore& Manager::Storage() { return impl_->storage; }

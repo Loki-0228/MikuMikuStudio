@@ -15,6 +15,10 @@
 namespace mikumikustudio::viewport_render_scale {
 using Microsoft::WRL::ComPtr;
 namespace {
+struct Multisample {
+    D3DMULTISAMPLE_TYPE type;
+    DWORD quality;
+};
 struct Target {
     ComPtr<IDirect3DTexture9> texture;
     ComPtr<IDirect3DSurface9> resolved, color, depth;
@@ -24,7 +28,7 @@ struct Target {
 std::unordered_map<MMDApp*, Target> targets;
 MMDApp* rendering = nullptr;
 
-HRESULT EnsureTarget(MMDApp* app, Size size) {
+HRESULT EnsureTarget(MMDApp* app, Size size, const Multisample* requested = nullptr) {
     auto* device = app->Renderer()->device;
     ComPtr<IDirect3DSurface9> back, depth;
     HRESULT hr = device->GetRenderTarget(0, &back);
@@ -33,6 +37,10 @@ HRESULT EnsureTarget(MMDApp* app, Size size) {
     if (FAILED(hr = back->GetDesc(&desc))) return hr;
     if (FAILED(hr = device->GetDepthStencilSurface(&depth))) return hr;
     if (FAILED(hr = depth->GetDesc(&depthDesc))) return hr;
+    if (requested) {
+        desc.MultiSampleType = requested->type;
+        desc.MultiSampleQuality = requested->quality;
+    }
     const auto found = targets.find(app);
     if (found != targets.end()) {
         const auto& t = found->second;
@@ -204,11 +212,23 @@ bool FrameScope::ScaleBuffer(IDirect3DVertexBuffer9* buffer, unsigned count, uns
     return true;
 }
 FrameScope::FrameScope(MMDApp* app) {
-    if (build_profile::original || app->viewportRender.automatic || app->viewportRender.percent == 100 ||
-        app->RecordingWindow() || !app->Renderer() || !app->Renderer()->device) return;
-    const Size size = PreviewSize(app, false, app->viewportRender.percent);
+    if (build_profile::original || app->RecordingWindow() || !app->Renderer() || !app->Renderer()->device) return;
     auto* r = app->Renderer();
-    if (!size.width || !size.height || FAILED(EnsureTarget(app, size))) { ready_ = false; return; }
+    const bool customScale = !app->viewportRender.automatic && app->viewportRender.percent != 100;
+    const auto& aa = app->antialiasing;
+    // MME size-relative multisample passes expect the scene target and viewport
+    // to share an origin and extent. Resolve that target before positioning it
+    // in the editor window.
+    const auto samples = aa.enabled && aa.algorithm <= antialias::Algorithm::Msaa8 &&
+        antialias::UsesMmeOn12Preview(app) ? antialias::MsaaSamples(app, aa.algorithm) : 0;
+    if (!customScale && !samples) return;
+    const Size size = PreviewSize(app, !customScale, app->viewportRender.percent);
+    const Multisample requested{D3DMULTISAMPLE_TYPE(samples),
+        aa.algorithm == antialias::Algorithm::MmdOriginal ? aa.originalQuality : 0};
+    if (!size.width || !size.height || FAILED(EnsureTarget(app, size, samples ? &requested : nullptr))) {
+        ready_ = false;
+        return;
+    }
     auto* device = r->device;
     if (FAILED(device->GetRenderTarget(0, &previous_)) ||
         FAILED(device->GetDepthStencilSurface(&depth_)) || FAILED(device->GetViewport(&viewport_))) {

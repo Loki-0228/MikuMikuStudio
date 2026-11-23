@@ -6,11 +6,81 @@
 
 ### 完整渲染器、后期、多视口与设备扩展
 
-现有render服务帧通知/租约不等于完整渲染器；provider注册目前只接受serializer。多视图、后期、GPU图像/互操作需复核。
+`mms.render` 提供帧通知与租约，`mms.render.dx12.postprocess` 提供原生 DX12 编辑预览及导出的有序后期。完整渲染器提供者、多视口与跨后端互操作继续跟踪。
 
 验收要求：单完整渲染器+有序后期；尺寸/颜色空间/帧号/设备代次验证；设备丢失无悬空资源；CPU不隐式GPU；DX12及BakePreview能力单独验收。
 
 依赖：ABI-06、ABI-07。任务标识：ABI-08。
+
+### DX12 编辑预览有序后期接口
+
+`mms.render.dx12.postprocess` 1.0 让插件在已有视口录制与宿主 AA 之后、HUD 和呈现之前登记后期工作。宿主按有符号优先级排队，同值沿用加载顺序。各插件分别录制 DIRECT 列表。失败列表及其本次保留项被丢弃，成功列表在同一帧提交。回调获得尺寸、BGRA 格式、帧序号、设备代次及显式的 GPU 资源保活。已使用的代次在注销、重建或退出时收到退休。视频与图片导出继续通过各自的录制接口协商。[SDK 契约](../../sdk/mms/dx12-viewport.md#编辑预览有序后期) · [宿主调度](../../src/plugins/manager.cpp) · [DX12 提交](../../src/render/d3d12_native.cpp)
+
+RTX 4070 Laptop 上经普通 Release 启动的三个免清单 DLL 校验了版本、短缓冲、线程、回调内变更拒绝和资源保留。不同优先级下两个成功回调的重叠点为蓝色，同优先级按加载顺序让同一点为红色。中间故意失败的绿色列表未更改专属像素，后续阶段仍然绘制。各插件先收到用过的设备代次退休，再停止和销毁。C 与 C++ 布局编译通过。[GPU 验收](../../build/dx12-ordered-postprocess-20261121/probe/release-verified/summary.json) · [C 布局](../../build/dx12-ordered-postprocess-20261121/abi-c.log) · [C++ 布局](../../build/dx12-ordered-postprocess-20261121/abi-cpp.log)
+
+缩窗把实际目标从 808×606 改为 564×424。同一设备代次的回调尺寸、提交顺序和像素一致。运行中注销蓝色插件后，该登记同步退休，后续帧不再调用；GPU 读回确认蓝色独占区域回到原背景。与现有视口 1.24 录制插件共存，透明 MOV 和 H.264 各编码六帧，每种完成 18 次采样，PNG 序列也通过普通菜单。1.0 预览后期的设备代次和视频导出代次没有交叉。[缩窗及注销](../../build/dx12-ordered-postprocess-20261121/probe/release-resize/summary.json) · [原导出接口回归](../../build/dx12-ordered-postprocess-20261121/alpha-kh6mm06y/verification.json)
+
+### DX12 导出有序后期接口
+
+`mms.render.dx12.postprocess` 1.1 允许插件分别选入编辑预览、视频、图片序列及单张图片。宿主锁定同一导出模式的主录制者和后期顺序。已有主录制者可以续采，有序后期只处理已收敛的帧并在读回前提交。单独参与的 1.1 后期插件也能启用原生 DX12 导出，此时宿主为每张输出帧绘制一次。后期失败终止该导出代次，当前帧不进入文件发布。[SDK 契约](../../sdk/mms/dx12-viewport.md#导出最后一次采样后的有序后期) · [宿主名单锁定](../../src/plugins/manager.cpp) · [录制及读回前提交](../../src/render/d3d12_native.cpp)
+
+独立免清单后期插件经普通菜单完成负帧 PNG、透明 MOV 和 PNG 序列。故意在首张 PNG 录制后返回失败，原文件字节保持，失败代次退休，同一进程重试成功。透明 MOV 和 PNG 序列各输出六帧，回调每帧一次且 `sampleCount=1`，解码核对了颜色、透明背景和预乘 Alpha。与 1.24 主录制者共存的两个独立后期插件，在透明 MOV 和 H.264 的各六张帧上都只运行一次，读到第三次采样已完成。重叠色块证明先后顺序，1.0 插件继续收到原来的预览帧布局。未覆盖的编码和颜色格式继续验收。[独立导出、失败与重试](../../build/dx12-ordered-export-20261121/probe/standalone-complete/summary.json) · [主录制者与两个后期阶段](../../build/dx12-ordered-export-20261121/alpha-i1iadw2_/verification.json)
+
+两个免清单插件通过普通启动验证后期阶段的设备移除。旧版在第 5 帧的首个后期回调调用 `ID3D12Device5::RemoveDevice` 后，第二个回调仍收到失效设备。新版在预览和透明 MOV 中都停止同帧剩余回调并退休失效代次。MOV 的前四帧已经编码到暂存文件，失败后保留原文件字节并清除暂存。同一进程恢复原生预览并允许再次导出，重试解码得到六帧 320×180 视频。1.0 插件的优先级、同优先级顺序及普通回调失败隔离也通过 GPU 像素回归。[旧版复现](../../build/dx12-postprocess-device-recovery-20261121/probe/baseline-mov-confirmed/summary.json) · [预览恢复](../../build/dx12-postprocess-device-recovery-20261121/probe/candidate-preview/summary.json) · [MOV 保留与重试](../../build/dx12-postprocess-device-recovery-20261121/probe/candidate-mov/summary.json) · [1.0 回归](../../build/dx12-postprocess-device-recovery-20261121/preview-regression/ordinary/summary.json)
+
+透明 MOV 普通录制窗口在已编码 16 帧时取消。宿主丢弃暂存视频并退休该代次，同一进程重新从输出帧零开始，完整写出可解码的六帧。[取消和重试](../../build/dx12-ordered-export-20261121/probe/standalone-cancel/summary.json)
+
+### D3D9On12 下 MME 预览的多重采样
+
+旧预览把偏移视口直接设在整窗多采样表面上。ToonGrass 的 MME 离屏图层在这个坐标域中合成出现重影。将目标改为场景视口大小与零原点后，保留 8× MSAA 即可恢复对齐。只关闭宿主阴影四边形或场景结束回调的抗锯齿状态无法消除错位。
+
+启用 MME 的 D3D9On12 多采样预览使用与视口同尺寸的颜色和深度表面。宿主先完整解析颜色表面，再按编辑窗口中的位置合成。2×、4×、8× 由场景目标的采样数控制，菜单切换重建该目标并复用共用设备。先期只校正坐标的构建在恢复 2× 或 4× 设置时仍会重置设备，出现首帧超时或访问冲突。[视口目标与合成](../../src/render/viewport_render_scale.cpp) · [抗锯齿设置入口](../../src/render/antialias.cpp)
+
+真实 MME 0.37 与 ToonGrass `StageNoRay.pmm` 验证 2×、4×、8× 在加载、缩窄与恢复窗口尺寸时的实际目标采样数及画面对齐，也验证窗口尺寸固定时从 8× 切到 4× 再到 2×。验收范围是当前设备上的编辑视口，录制导出及其他设备保留独立验收。见[构建及像素对照](../../build/msaa-on12-20261119/verification.json)。
+
+早期预览可能先绘制场景，再初始化旧 MME。此时重置设备仍由 D3D9 执行，Facade 会等 MME 初始化成功后才派发成对的 OnLostDevice 和 OnResetDevice。旧版用同一宿主和原版 MME 0.37 复现了 D3D9On12 导出图片时的崩溃，也复现了 DX9 恢复 2× MSAA 设置时的崩溃。
+
+新版在 ToonGrass 第 0 帧通过普通图片菜单导出 1920×1080 BMP。D3D9On12 下配置 2×、4×、8× MSAA 和 FXAA 均各导出两次，第二次在缩窄窗口后完成，时间轴位置保持。DX9 的 2× MSAA 启动与导出也通过。验证范围为本机单帧不透明输出。[回调回归、原版崩溃栈及图片证据](../../build/on12-still-20261123/verification.json)
+
+同一修复也通过 ToonGrass 的普通视频菜单。真实 MME 0.37 与基于参考头的免清单 ABI 2 探针同时加载。探针在 BeginScene 中读回 D3D9On12 的 2×、4×、8× 多采样目标，各导出四帧 256×144 无压缩 AVI。FXAA 导出时先绘制到单采样目标，再编码四帧 H.264。DX9 的 8× 无压缩 AVI 通过同一检查。在 8× AVI 中途取消，已写入的四帧可解码。同一进程改为 320×180 后重试，仍使用 8× 并完整导出四帧。旧 Facade 会在打开视频导出时进入未初始化的 OnLostDevice 并崩溃。同设置下取样仍出现两种地面阴影亮度，探针开关对照未能把差异归因到探针。画面一致性、透明输出和其他设备继续验收。[视频、实际表面与对照](../../build/on12-video-20261123/verification.json)
+
+阴影复查使用同一构建做四轮首次导出及同进程再次导出。启用 MME 后台效果准备时，两次导出首帧的全帧 RGB 平均绝对差约为 0.56 个色阶。关闭后台准备的两轮均低于 0.002。两种条件下，Facade 均正确给旧插件报告第 0 至 3 帧的秒数及非编辑状态。此前跨进程出现的较大地面阴影差异仍待定位。[重复导出及旧时钟证据](../../build/signed-effect-clocks-20261123/verification.json)
+
+### 原生渲染的有符号时间轴
+
+DX9 场景回调的 `frameSeconds`、`TIME2` 和 DX12 视口的 `TIME2` 在暂停时使用有符号帧号。持续播放时使用连续播放光标。通过免清单 SDK 插件，在普通时间轴依次检查第 15、−15、−6、3、0 帧。两种原生后端均返回正确秒数和 `ELAPSEDTIME2`，旧 `ExpGetFrameTime` 保持原 MMD 暂停帧的转换语义。[前后对照与可分发构建](../../build/signed-effect-clocks-20261123/verification.json)
+
+原生 DX9 导出使用本次录制的独立效果时钟。第一张输出帧的 `TIME` 与 `TIME2` 从导出起点取值，`ELAPSEDTIME` 固定为 1/30 秒，`ELAPSEDTIME2` 从 0 开始。场景与材质回调共享时钟；TAA 对同一输出帧的八次采样共享完整快照。免清单 SDK 插件在同进程以 256×144 和 320×180 各导出四帧 AVI，验证回调与解码结果；原生 DX12 对照通过。 [首帧、重试及采样证据](../../build/output-effect-clocks-20261123/verification.json)
+
+### DX12 视频导出接口
+
+DX12 视口 ABI 1.9 允许任意符合契约的 DX12 录制插件选择参加视频导出。宿主在首帧锁定活动录制者，后续采样沿用该录制者和设备代次。该代次完成、取消或失败时，宿主等待 GPU 后只通知本次录制者退休。[SDK 契约](../../sdk/mms/dx12-viewport.md#视频导出) · [宿主调度](../../src/plugins/manager.cpp) · [编码交接](../../src/app/record_readback.cpp)
+
+以两个免清单的公开 SDK 插件验证。标准回调插件用来核对归属，优先回调插件绘制颜色和方向标记并执行 GPU 缓冲区复制。验收检查版本协商、跨线程拒绝、采样间时间与矩阵稳定、回调登记保护、GPU 资源保活、定向退休以及取消、失败、重试、退出和旧版回退。通过普通菜单分别导出内置 H.264、系统 H.264 和无压缩 AVI，解码核对输出帧数、采样结果和图像方向。[测试插件](../../tests/plugins/dx12_video_export_probe.cpp) · [标准 Release 构建和运行证明](../../build/dx12-video-abi-official-20261119/verification.json)
+
+1.21 将每次视频采样的输出序号、采样序号、时间轴位置和场景修订开放给资源准备阶段。独立 SDK 插件实测帧准备、预处理与录制三阶段读到同一份数据。普通 H.264 和无压缩 AVI 导出各执行 18 次采样，分别输出 6 张经解码核对的帧。测试覆盖版本和表大小、预览、帧指针归属、非 UI 线程拒绝和定向退休。同一构建另用 1.8／1.9 大小的服务表复验，并通过 1.9 接口完成导出。[接口验收](../../build/dx12-video-sample-info-20261119/verification.json)
+
+独立 1.9 插件在第二张输出帧的采样中返回失败，已编码文件保留第一张完整帧。同一进程更换输出尺寸后从新代次的第 0 帧、第 0 次采样开始，正常输出 6 帧。两轮分别收到一次导出退休，GPU 标记可在退休时读回。[失败后的同进程重试](../../build/dx12-video-fail-retry-v19-20261119/retry-_5g0xwd_/verification.json)
+
+1.24 允许插件分别选入不透明视频和单视图透明 MOV。独立 SDK 插件通过三阶段查询得到同一导出模式，经普通菜单的 18 次原生 DX12 采样写出 6 帧 PNG/MOV。逐帧解码核对透明背景、预乘 Alpha 转换、标记位置与采样顺序。通过 1.9 接口退出不透明模式后，透明 MOV 保持原生 DX12，H.264 改走旧捕获。只使用旧 1.9 选入的插件和未加载插件时，透明 MOV 与 PNG 序列的相应解码像素完全一致。立体控件在本机处于禁用状态。[导出模式验收](../../build/dx12-export-mode-validation-20261119/verification.json)
+
+透明 MOV 覆盖了第二帧回调失败和录制窗口取消。两种情况下，第一帧已送入 PNG 编码器，目标文件仍保持原有字节，暂存文件清除，导出代次各退休一次。同一进程将分辨率改为 320×180 后，从新代次的输出帧 0、采样 0 开始重试，完整替换原文件。两种重试各编码 6 帧，全部 RGBA 像素一致。[透明 MOV 中断与重试](../../build/dx12-alpha-interruption-20261119/verification.json)
+
+1.25 增加图片序列的选入和模式探测。独立 SDK 插件通过普通菜单导出 BMP、JPG、PNG、DDS、DIB、PFM、HDR，每种格式完成 18 次采样并写出 6 张 258×145 图片。逐张解码确认编号、方向、顺序及 PNG 和 DDS 的 Alpha。第二张 PNG 采样期间取消，只保留第一张已发布的图片。同一进程换前缀后完成重试，第一张原文件保持原有字节。1.24 插件继续导出透明 MOV，使用它导出的 PNG 序列与无插件时逐像素一致。[图片序列 ABI 验收](../../build/dx12-image-sequence-abi-20261119/verification.json)
+
+独立 SDK 插件通过同一模式查询发现单张导出能力。普通图片菜单的七种格式和负帧 PNG 各完成三次采样，逐张解码确认 1920×1080 输出、图像方向及 Alpha。回调失败和录制窗口取消各保留原图字节并退休一次导出代次，同一进程可重新确认并替换原图。旧插件与无插件的单张 PNG 像素一致，原生 PNG 和 BMP 序列通过回归。[单张图片 ABI 验收](../../build/dx12-still-image-abi-20261119/verification.json)
+
+独立 SDK 测试插件在编辑预览和透明 MOV 的第二帧采样中分别移除进程的 DX12 设备。宿主在栅栏唤醒后复核完成值，退休失效代次并释放该设备上的宿主计算资源。两次都在同一进程重新呈现原生 DX12 预览。透明 MOV 保留原文件并删除暂存，重新导出后解码确认 320×180、6 帧及逐帧 Alpha。预览恢复后另通过普通菜单导出 6 帧 H.264。WARP 专项覆盖预先置位事件、超时及设备移除唤醒。[设备移除验收](../../build/dx12-export-device-recovery-20261119/verification.json)
+
+### DX12 逐材质接管接口
+
+独立 SDK 插件通过 `mms.render.dx12.material` 1.6 接管一个指定材质，实际 GPU 常量覆盖 CPU 对照值。非法对齐请求被拒绝。撤销接管恢复默认像素，重新接管复现之前的完整画面。五次无压缩 AVI 均来自同一进程的普通导出菜单，每次使用新的 DX12 设备代次。编辑视口同代次撤销和其他绘制通道继续验收。[逐材质 GPU 常量验收](../../build/material-gpu-probe-20261119/verification.json)
+
+### DXR 视频导出
+
+启用路径追踪插件后，普通视频导出使用编码分辨率的 DX12 离屏目标。宿主在每个输出时刻保持同一已求值场景，等插件完成该帧采样，再将读回的 BGRA 交给原有编码器。相邻输出帧即使落在同一个整数时间轴帧，也分别累积。导出使用独立设备代次，结束和取消时退休。[DX12 视口 ABI 1.9](../../sdk/mms/dx12-viewport.md#视频导出) · [离屏宿主](../../src/render/d3d12_native.cpp) · [编码交接](../../src/app/record_readback.cpp)
+
+真实 MmsPathTracing 在 RTX 4070 Laptop 的 DXR 设备上由普通菜单导出 256×144、60 FPS 的 H.264 MP4，从时间轴第 12 帧开始。六张输出帧各完成五次回调，四次请求继续采样，第五次提交结果。逐帧解码验证帧数、分辨率和像素。取消测试在第 17 张尚未收敛时停止，保留已编码的 16 张，同进程重试从输出帧零开始并正常完成。旧 SDK 构建仍能开启 DXR 预览，并按旧流程写出相同规格的视频。验证覆盖不透明单视图 MP4，其他导出格式和设备恢复继续按 REN-02 跟踪。[构建及导出记录](../../build/dxr-video-export-20261119/verification.json)
 
 ## 透明排序的对照边界
 

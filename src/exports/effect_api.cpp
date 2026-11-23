@@ -2,6 +2,7 @@
 #include "mikumikustudio/text_encoding.hpp"
 #include "mikumikustudio/ui_language.hpp"
 #include "mikumikustudio/native_mesh.hpp"
+#include "mikumikustudio/mesh_bake_cache.hpp"
 #include "mikumikustudio/legacy_mme.hpp"
 #include "mikumikustudio/legacy_mme_bootstrap.hpp"
 #include "mikumikustudio/effect_display.hpp"
@@ -189,6 +190,9 @@ thread_local CurrentObjectCache g_currentObjectCache;
 constexpr UINT kEffectEnable = 40006;
 constexpr UINT kEffectEnableEnglish = 40020;
 constexpr UINT_PTR kEffectMenuSubclass = 0x4D4D45;
+constexpr UINT kEffectEditorFinished = WM_APP + 0x542;
+constexpr UINT kOpenEffectEditor = 40005;
+constexpr UINT kApplyEffectEditor = 1005;
 
 HMENU EffectMenu(HWND window) {
     if (!IsWindow(window))
@@ -218,17 +222,73 @@ UINT EffectEnableState(HWND window) {
 
 HHOOK effectEditorHook = nullptr;
 MMDApp* effectEditorApp = nullptr;
+bool openingEffectEditor = false;
+struct EffectEditorSession {
+    HWND window = nullptr;
+    std::uint64_t scene = 0;
+    std::vector<std::uint8_t> assignments;
+    bool closed = false;
+} effectEditorSession;
 
-void TranslateEffectEditor(HWND window) {
-    if (!effectEditorApp) return;
+HMENU RecognizeEffectEditor(HWND window) {
     // Match the plugin window and its public command set, never host controls
     // or arbitrary application windows with a coincidentally similar caption.
     const HMODULE module = mikumikustudio::LegacyMmeModule();
     if (!module || reinterpret_cast<HMODULE>(GetWindowLongPtrW(window, GWLP_HINSTANCE)) != module)
-        return;
+        return nullptr;
     HMENU menu = GetMenu(window);
     if (!menu || GetMenuState(menu, 40028, MF_BYCOMMAND) == UINT(-1) ||
-        GetMenuState(menu, 40007, MF_BYCOMMAND) == UINT(-1)) return;
+        GetMenuState(menu, 40007, MF_BYCOMMAND) == UINT(-1)) return nullptr;
+    return menu;
+}
+
+bool ReadEditorAssignments(MMDApp& app, std::vector<std::uint8_t>& bytes) noexcept {
+    try { return mikumikustudio::FreezeLegacyMmeAssignments(app, bytes); }
+    catch (...) { return false; }
+}
+
+void CompareEditorAssignments(MMDApp& app, EffectEditorSession& session) noexcept {
+    if (session.assignments.empty() || app.SceneGeneration() != session.scene) return;
+    std::vector<std::uint8_t> current;
+    if (!ReadEditorAssignments(app, current) || current == session.assignments) return;
+    session.assignments.swap(current);
+    app.SceneModified() = 1;
+}
+
+void FinishEffectEditorSession() noexcept {
+    if (!effectEditorSession.closed || openingEffectEditor) return;
+    auto finished = std::move(effectEditorSession);
+    effectEditorSession = {};
+    if (effectEditorApp) CompareEditorAssignments(*effectEditorApp, finished);
+}
+
+void TrackEffectEditor(const CWPRETSTRUCT& message) {
+    if (!effectEditorApp) return;
+    if ((message.message == WM_INITDIALOG || (message.message == WM_SHOWWINDOW && message.wParam)) &&
+        RecognizeEffectEditor(message.hwnd)) {
+        FinishEffectEditorSession();
+        if (!effectEditorSession.window) {
+            std::vector<std::uint8_t> current;
+            if (ReadEditorAssignments(*effectEditorApp, current)) {
+                effectEditorSession = {message.hwnd, effectEditorApp->SceneGeneration(), std::move(current), false};
+            }
+        }
+    }
+    if (message.hwnd != effectEditorSession.window || effectEditorSession.closed) return;
+    if (message.message == WM_COMMAND && LOWORD(message.wParam) == kApplyEffectEditor) {
+        CompareEditorAssignments(*effectEditorApp, effectEditorSession);
+    } else if (message.message == WM_NCDESTROY || (message.message == WM_SHOWWINDOW && !message.wParam)) {
+        effectEditorSession.closed = true;
+        // Ending the dialog can precede MME applying its changes in the
+        // calling window procedure. Compare after that command returns.
+        PostMessageW(effectEditorApp->MainWindow(), kEffectEditorFinished, 0, 0);
+    }
+}
+
+void TranslateEffectEditor(HWND window) {
+    if (!effectEditorApp) return;
+    const auto menu = RecognizeEffectEditor(window);
+    if (!menu) return;
     mikumikustudio::InstallEffectListDisplay(window, effectEditorApp);
     if (effectEditorApp->EnglishUI() != 2) return;
     SetWindowTextW(window, L"效果文件分配");
@@ -291,12 +351,13 @@ LRESULT CALLBACK EffectEditorMessages(int code, WPARAM wp, LPARAM lp) {
     static thread_local bool translating = false;
     if (code >= 0 && !translating) {
         const auto* message = reinterpret_cast<const CWPRETSTRUCT*>(lp);
+        translating = true;
+        TrackEffectEditor(*message);
         if (message->message == WM_SHOWWINDOW || message->message == WM_INITDIALOG ||
             message->message == WM_INITMENUPOPUP || message->message == WM_NOTIFY) {
-            translating = true;
             TranslateEffectEditor(message->hwnd);
-            translating = false;
         }
+        translating = false;
     }
     return CallNextHookEx(nullptr, code, wp, lp);
 }
@@ -318,6 +379,11 @@ void RepairEffectMenu(HMENU menu) {
 
 LRESULT CALLBACK EffectMenuProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp,
                                UINT_PTR id, DWORD_PTR reference) {
+    if (message == kEffectEditorFinished) {
+        FinishEffectEditorSession();
+        return 0;
+    }
+    if (message == WM_CLOSE || message == WM_COMMAND || message == WM_DROPFILES) FinishEffectEditorSession();
     // MME recreates its popup before forwarding the language command to
     // the host, restoring the resource's default check mark even when the
     // engine is disabled. Save the actual check before that recreation.
@@ -330,10 +396,18 @@ LRESULT CALLBACK EffectMenuProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp,
             if (effectEditorHook) UnhookWindowsHookEx(effectEditorHook);
             effectEditorHook = nullptr;
             effectEditorApp = nullptr;
+            effectEditorSession = {};
         }
         RemoveWindowSubclass(hwnd, EffectMenuProc, id);
     }
+    const bool opensEffectEditor = message == WM_COMMAND && LOWORD(wp) == kOpenEffectEditor;
+    const bool alreadyOpening = openingEffectEditor;
+    if (opensEffectEditor) openingEffectEditor = true;
     const LRESULT result = DefSubclassProc(hwnd, message, wp, lp);
+    if (opensEffectEditor) {
+        openingEffectEditor = alreadyOpening;
+        FinishEffectEditorSession();
+    }
     if (languageChange) {
         HMENU menu = EffectMenu(hwnd);
         RepairEffectMenu(menu);
@@ -464,6 +538,35 @@ float* AccWorldMatrix(const mikumikustudio::mdl::AccessoryRecord& acc, float* ds
 
 namespace mikumikustudio {
 
+float EffectTimelineSeconds(MMDApp& app) noexcept {
+    if (app.PlaybackActive()) return app.PlaybackCursorSeconds();
+    return static_cast<float>(static_cast<double>(app.CurrentFrame()) / 30.0);
+}
+
+void EffectAccessoryWorldMatrix(MMDApp& app, const mdl::AccessoryRecord& accessory, float* out) {
+    d3dx::D3DXMATRIXF parent;
+    Identity(&parent);
+    const int slot = accessory.parentModel;
+    const int index = accessory.parentBone;
+    if (slot >= 0 && slot < kModelSlotCount && index >= 0) {
+        if (auto* model = app.ModelSlot(slot); model && static_cast<uint32_t>(index) < mdl::Mdl(model)->boneCount) {
+            const auto& bone = mdl::Bones(model)[index];
+            std::memcpy(&parent, bone.matInit, sizeof(parent));
+            AccWorldMatrix(accessory, out, bone.position[0], bone.position[1], bone.position[2], &parent.m[0][0]);
+            return;
+        }
+    }
+    AccWorldMatrix(accessory, out, 0.0f, 0.0f, 0.0f, &parent.m[0][0]);
+}
+
+void EffectBoneWorldMatrix(const mdl::BoneRecord& bone, float* out) {
+    d3dx::D3DXMATRIXF matrix;
+    D3dx api;
+    api.Translation(&matrix, bone.position[0], bone.position[1], bone.position[2]);
+    api.Multiply(&matrix, &matrix, reinterpret_cast<const d3dx::D3DXMATRIXF*>(bone.matInit));
+    std::memcpy(out, &matrix, sizeof(matrix));
+}
+
 // Only the seven commands on the MME main popup are translated. Command IDs,
 // checked/disabled states, separator items and third-party additions survive.
 // The native labels match MMEffect's Japanese/English menu resources 101/107.
@@ -506,8 +609,10 @@ void RefreshEffectMenuLanguage(MMDApp* app) {
     if (app == nullptr || !mikumikustudio::LegacyMmeLoaded())
         return;
     HMENU menu = EffectMenu(app->MainWindow());
-    if (menu != nullptr)
+    if (menu != nullptr) {
+        RepairEffectMenu(menu);
         LocalizeEffectMenu(menu, app->EnglishUI());
+    }
 }
 
 bool LegacyMmeEffectsDisabled(MMDApp* app) noexcept {
@@ -577,6 +682,14 @@ void NotifyEffectFileOpen(const wchar_t* path) {
     PrepareProjectEffectBytecode(*app, std::move(objects), mipFilter != 0);
 }
 
+static BOOL WINAPI CheckEffectSaveScene(const wchar_t* path, std::uint64_t generation,
+                                       std::uint64_t revision) noexcept {
+    const auto* app = g_Block;
+    if (app && app->SceneGeneration() == generation && app->SceneRevision() == revision) return TRUE;
+    runtime_log::WritePath("PMM saved; discarded stale MME save notification", path);
+    return FALSE;
+}
+
 void NotifyEffectFileSave(const wchar_t* path) {
     if (path == nullptr || *path == L'\0' || !mikumikustudio::LegacyMmeHackLoaded())
         return;
@@ -587,6 +700,16 @@ void NotifyEffectFileSave(const wchar_t* path) {
     InstallEffectPathCompatibility();
     const auto notification = EffectProjectNotificationPath(path);
     if (notification.empty()) return;
+    const auto builtin = legacy_mme_detail::builtinBridge.load();
+    if (builtin && g_Block) {
+        using QueueSave = BOOL (WINAPI*)(const wchar_t*, decltype(&CheckEffectSaveScene),
+                                        std::uint64_t, std::uint64_t) noexcept;
+        if (const auto queue = reinterpret_cast<QueueSave>(GetProcAddress(builtin, "MMSQueueMmeSaveV1"))) {
+            if (!queue(notification.c_str(), CheckEffectSaveScene, g_Block->SceneGeneration(), g_Block->SceneRevision()))
+                runtime_log::WritePath("PMM saved; could not queue MME save notification", path);
+            return;
+        }
+    }
     // MMHack watches the host's CreateFileW import for GENERIC_WRITE PMM
     // opens and queues their paths for MME. UCRT's _wsopen_s bypasses that
     // import. Preserve the completed PMM and let MME honor its live setting
@@ -596,6 +719,62 @@ void NotifyEffectFileSave(const wchar_t* path) {
                              OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (file != INVALID_HANDLE_VALUE)
         CloseHandle(file);
+}
+
+bool CanFreezeLegacyMmeAssignments(MMDApp& app) noexcept {
+    if (&app != g_Block || !plugins::LegacyMmeAssignmentWriterAvailable()) return false;
+    const auto menu = EffectMenu(app.MainWindow());
+    if (!menu) return false;
+    const auto autoSave = GetMenuState(menu, 40022, MF_BYCOMMAND);
+    if (autoSave == UINT(-1) || !(autoSave & MF_CHECKED)) return false;
+    const auto bridge = legacy_mme_detail::builtinBridge.load();
+    if (!bridge) return false;
+    using Ready = BOOL (WINAPI*)() noexcept;
+    const auto ready = reinterpret_cast<Ready>(GetProcAddress(bridge, "MMSCanCaptureMmeAssignmentsV1"));
+    if (!ready || !ready()) return false;
+    try {
+        const auto sample = plugins::LegacyMmeStatus().directory.parent_path() /
+            L"save-{00000000-0000-0000-0000-000000000000}/scene.pmm";
+        std::string encoded;
+        return text_encoding::EncodeExact(sample.c_str(), GetACP(), encoded) && encoded.size() < MAX_PATH;
+    } catch (...) { return false; }
+}
+
+bool FreezeLegacyMmeAssignments(MMDApp& app, std::vector<std::uint8_t>& bytes) {
+    if (!CanFreezeLegacyMmeAssignments(app)) return false;
+    constexpr DWORD limit = 16 * 1024 * 1024;
+    GUID id{};
+    wchar_t guid[39]{};
+    if (FAILED(CoCreateGuid(&id)) || !StringFromGUID2(id, guid, ARRAYSIZE(guid))) return false;
+    const auto directory = plugins::LegacyMmeStatus().directory.parent_path() / (std::wstring(L"save-") + guid);
+    const auto pmm = directory / L"scene.pmm";
+    const auto emm = directory / L"scene.emm";
+    // MME's serializer converts the temporary pathname to a fixed ANSI buffer.
+    std::string encoded;
+    if (!text_encoding::EncodeExact(pmm.c_str(), GetACP(), encoded) || encoded.size() >= MAX_PATH ||
+        !CreateDirectoryW(directory.c_str(), nullptr)) return false;
+    struct Scratch {
+        const std::filesystem::path& directory;
+        const std::filesystem::path& file;
+        HANDLE handle = INVALID_HANDLE_VALUE;
+        ~Scratch() {
+            if (handle != INVALID_HANDLE_VALUE) CloseHandle(handle);
+            DeleteFileW(file.c_str());
+            RemoveDirectoryW(directory.c_str());
+        }
+    } scratch{directory, emm};
+    if (!plugins::WriteLegacyMmeAssignments(pmm.c_str())) return false;
+    scratch.handle = CreateFileW(emm.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    BY_HANDLE_FILE_INFORMATION info{};
+    if (scratch.handle == INVALID_HANDLE_VALUE || !GetFileInformationByHandle(scratch.handle, &info) ||
+        (info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) ||
+        info.nFileSizeHigh || info.nFileSizeLow == 0 || info.nFileSizeLow > limit) return false;
+    std::vector<std::uint8_t> buffer(info.nFileSizeLow);
+    DWORD read = 0;
+    if (!ReadFile(scratch.handle, buffer.data(), info.nFileSizeLow, &read, nullptr) || read != info.nFileSizeLow) return false;
+    bytes.swap(buffer);
+    return true;
 }
 
 }  // namespace mikumikustudio
@@ -721,15 +900,8 @@ __declspec(dllexport) float* ExpGetPmdBoneWorldMat(float* out, int index,
     if (model != nullptr && bone >= 0 &&
         static_cast<std::uint32_t>(bone) <
             mikumikustudio::mdl::Mdl(model)->boneCount) {
-        mikumikustudio::mdl::BoneRecord& boneRec =
-            mikumikustudio::mdl::Bones(model)[bone];
-        mikumikustudio::d3dx::D3DXMATRIXF t;
-        D3dx d3;
-        d3.Translation(&t, boneRec.position[0], boneRec.position[1],
-                       boneRec.position[2]);
-        d3.Multiply(&m, &m, &t);
-        d3.Multiply(&m, &m,
-                    reinterpret_cast<const mikumikustudio::d3dx::D3DXMATRIXF*>(boneRec.matInit));
+        mikumikustudio::EffectBoneWorldMatrix(mikumikustudio::mdl::Bones(model)[bone], out);
+        return out;
     }
     std::memcpy(out, &m, 0x40);
     return out;
@@ -848,39 +1020,7 @@ __declspec(dllexport) float* ExpGetAcsWorldMat(float* out, int index) {
     std::memset(out, 0, 0x40);
     mikumikustudio::mdl::AccessoryRecord* acc = AcsByIndex(app, index);
     if (acc != nullptr) {
-        const std::int32_t parentSlot = acc->parentModel;
-        float px = 0.0f, py = 0.0f, pz = 0.0f;
-        mikumikustudio::d3dx::D3DXMATRIXF bone;
-        // Deliberate hardening: the original only tests this field for
-        // `parentModel == -1` (cmp dword ptr [r10+240h], -1 at 0x1400A19F3), then
-        // indexes the model slot array with the raw value, so an out-of-range or
-        // empty parent slot is treated as a live model. This port validates the slot
-        // against kModelSlotCount, so an unusable parent falls back to the
-        // unparented identity matrix instead of being dereferenced.
-        // Defect CB-02.
-        unsigned char* model = nullptr;
-        if (parentSlot >= 0 && parentSlot < mikumikustudio::kModelSlotCount)
-            model = app->ModelSlot(parentSlot);
-        // Deliberate hardening: the original code loads parentBone and scales it by
-        // the 0x270 bone stride before dereferencing it (0x1400A1B10,
-        // 0x1400A1B1F, 0x1400A1B2D), without comparing it against the parent
-        // model's boneCount or applying even the max(..., 0) lower clamp, so an
-        // out-of-range index reads past the end of the bone table. The port bounds
-        // the index and falls back to the unparented identity path.
-        // Defect RB-06.
-        if (model != nullptr && acc->parentBone >= 0 &&
-            static_cast<std::uint32_t>(acc->parentBone) <
-                mikumikustudio::mdl::Mdl(model)->boneCount) {
-            mikumikustudio::mdl::BoneRecord& boneRec =
-                mikumikustudio::mdl::Bones(model)[acc->parentBone];
-            px = boneRec.position[0];
-            py = boneRec.position[1];
-            pz = boneRec.position[2];
-            std::memcpy(&bone, boneRec.matInit, sizeof(bone));
-        } else {
-            Identity(&bone);
-        }
-        AccWorldMatrix(*acc, out, px, py, pz, &bone.m[0][0]);
+        mikumikustudio::EffectAccessoryWorldMatrix(*app, *acc, out);
     }
     return out;
 }
@@ -1109,19 +1249,19 @@ __declspec(dllexport) int ExpGetEnglishMode() {
 // add) divided by 30.
 __declspec(dllexport) float ExpGetFrameTime() {
     MMD_PERF_SCOPE(EffectApi);
-    MMDApp* app = mikumikustudio::g_Block;
-    if (app->state.playbackActive != 0)
-        return app->PlaybackCursorSeconds();
-    const std::int32_t frame = app->state.currentFrame;
-    // fild / fadds flt_52B9F0 (2^32) when negative / fdivl dbl_52BA68 (30.0)
-    return static_cast<float>(static_cast<double>(
-                                  static_cast<std::uint32_t>(frame)) /
-                              30.0);
+    auto& app = *mikumikustudio::g_Block;
+    if (app.PlaybackActive()) return mikumikustudio::EffectTimelineSeconds(app);
+    return static_cast<float>(static_cast<double>(static_cast<uint32_t>(app.CurrentFrame())) / 30.0);
 }
 
 }  // extern "C"
 
 // Private MMHack bridge extensions. All returned paths and resources are borrowed.
+extern "C" __declspec(dllexport) BOOL __cdecl MMSUsesBakedLegacyGeometry() {
+    auto* app = mikumikustudio::g_Block;
+    return app && mikumikustudio::native_mesh::UsesCapturedLegacyGeometry(app->ActiveRenderObject());
+}
+
 extern "C" __declspec(dllexport) void* __cdecl MMSLegacyObjectBacking(
     int kind, int index, const wchar_t** path, IUnknown** resource) {
     if (path) *path = nullptr;
@@ -1182,7 +1322,18 @@ extern "C" __declspec(dllexport) std::uint32_t __cdecl MMSGetModelNameW(
             if (model) return 0; // A truncated legacy ID collision is ambiguous.
             model = mdl::Mdl(source);
         }
-        if (!model) return 0;
+        const mdl::AccessoryRecord* accessory = nullptr;
+        if (kind == 2) {
+            for (unsigned slot = 0; slot < 255; ++slot) {
+                auto* source = app->AccessorySlot(slot);
+                if (!source) continue;
+                auto* rendered = native_mesh::RenderAccessory(source);
+                if (std::uint32_t(reinterpret_cast<std::uintptr_t>(rendered)) != id) continue;
+                if (model || accessory) return 0;
+                accessory = source;
+            }
+        }
+        if (!model && !accessory) return 0;
         const bool english = language == 2 ? UiUsesEnglishNames(app->EnglishUI()) : language != 0;
         std::wstring text;
         if (kind == 0) {
@@ -1201,7 +1352,12 @@ extern "C" __declspec(dllexport) std::uint32_t __cdecl MMSGetModelNameW(
                 text = display ? text_encoding::MaterialTextLabel(english ? alternate : preferred,
                     english ? preferred : alternate, english) : preferred;
             }
-            else {
+            else if (accessory) {
+                const auto names = mesh_bake_cache::ImportedMaterialNames(accessory);
+                if (!names || index >= names->size() || (*names)[index].empty()) return 0;
+                const auto& name = (*names)[index];
+                text = display ? text_encoding::MaterialTextLabel(name, L"", english) : name;
+            } else {
                 if (index >= model->materialCount) return 0;
                 text = display ? text_encoding::MaterialLabel(*model, index, english)
                                : text_encoding::MaterialName(*model, index, english);

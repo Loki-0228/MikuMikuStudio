@@ -1,5 +1,6 @@
 #include "mikumikustudio/mme_render_startup.hpp"
 #include "common.hpp"
+#include "../app/settings_json.hpp"
 #include <d3d9on12.h>
 #include <map>
 
@@ -10,10 +11,39 @@ BridgeSwitch bridgeSwitch = nullptr;
 DWORD startupThread = 0;
 std::map<std::string, std::string> startupErrors;
 MmsMmeOn12StatusV1 state{Header<MmsMmeOn12StatusV1>(), MMS_MME_BACKEND_D3D9ON12};
+constexpr char viewportBackendSection[] = "viewportBackend";
+bool dx9Locked = false;
+bool dx9Preferred = false;
 }
 void SelectMmeRenderBackend(bool preferDx12) noexcept {
     startupThread = GetCurrentThreadId();
-    state.requestedBackend = preferDx12 ? MMS_MME_BACKEND_D3D9ON12 : MMS_MME_BACKEND_DX9;
+    dx9Locked = !preferDx12;
+    dx9Preferred = false;
+    try {
+        Json settings;
+        system_settings::Result read;
+        if (settings_json::Read(viewportBackendSection, settings, read))
+            dx9Preferred = settings_json::Bool(settings, "preferDx9", false);
+    } catch (...) {}
+    state.requestedBackend = (dx9Locked || dx9Preferred) ? MMS_MME_BACKEND_DX9 : MMS_MME_BACKEND_D3D9ON12;
+}
+bool Dx9ViewportFallbackActive() noexcept {
+    return dx9Locked || (dx9Preferred && state.actualBackend != MMS_MME_BACKEND_D3D9ON12);
+}
+MmsResult QueryViewportBackendPreference(MmsViewportBackendPreferenceV1* out) noexcept {
+    if (!Valid(out)) return MMS_E_ARGUMENT;
+    *out = {Header<MmsViewportBackendPreferenceV1>(), dx9Locked || dx9Preferred,
+        dx9Preferred && state.actualBackend == MMS_MME_BACKEND_D3D9ON12, dx9Locked};
+    return MMS_OK;
+}
+MmsResult SetDx9ViewportPreference(bool preferDx9) noexcept {
+    if (dx9Locked) return MMS_E_UNSUPPORTED;
+    if (preferDx9 == dx9Preferred) return MMS_OK;
+    const auto body = preferDx9 ? "{\"preferDx9\":true}" : "{\"preferDx9\":false}";
+    if (system_settings::WriteSection(viewportBackendSection, body) != system_settings::Result::Ok)
+        return MMS_E_FAILED;
+    dx9Preferred = preferDx9;
+    return MMS_OK;
 }
 void ConfigureMmeRenderStartup(bool enabled, bool loaded, HMODULE bridge) noexcept {
     startupThread = GetCurrentThreadId();

@@ -481,6 +481,7 @@ void ShutdownCleanup(MMDApp* app) {
     autosave::Shutdown();
     device_lost_wait::Forget(app);
     AbortPngMovRecording(app->Recorder());
+    FinishD3D12VideoExport(app);
     image_sequence::Abort(app);
     ReleaseTransparentCapture(app);
     mmv4mms::Shutdown();

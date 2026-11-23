@@ -2,6 +2,7 @@
 #include "mikumikustudio/update_coordinator.hpp"
 #include "mikumikustudio/frame_limits.hpp"
 #include "mikumikustudio/recording_state.hpp"
+#include "mikumikustudio/image_sequence_export.hpp"
 // ===========================================================================
 // Window procedures (separate/recording windows)
 // ===========================================================================
@@ -97,7 +98,7 @@ LRESULT CALLBACK RecWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     const int choice = ShowUiMessage(app, hwnd, UiMessage::StopRecording,
                                      MB_YESNO | MB_ICONQUESTION);
     if (choice == 6 /*IDYES*/) {
-        FinishAviRecord(app);                                          // 0x464A00
+        if (!image_sequence::CancelStillCapture(app)) FinishAviRecord(app); // 0x464A00
         return 0;
     }
     return 0;

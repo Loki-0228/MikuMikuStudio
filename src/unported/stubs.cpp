@@ -16,6 +16,7 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include "mikumikustudio/image_sequence_export.hpp"
+#include "mikumikustudio/d3d12_native.hpp"
 #include "mikumikustudio/transparent_capture.hpp"
 #include "mikumikustudio/wic_mov_recorder.hpp"
 #include <Windows.h>
@@ -86,6 +87,7 @@ void FinishAviRecord(MMDApp* app, bool reachedRequestedEnd) {  // was Sub464A00
     recording_state::WindowStopGuard finishing(app, recording_state::Operation::Finish);
     if (!finishing) return;
     if (image_sequence::CancelStillCapture(app)) return;
+    FinishD3D12VideoExport(app);
     auto& s = *app;
     // Capture the start scene before the token is cleared. Direct callers
     // (token 0) finish the scene they currently see; a stale attempt keeps the

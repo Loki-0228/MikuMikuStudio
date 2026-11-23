@@ -57,7 +57,7 @@ float4 ps(Output i):SV_Target {return i.color*(options.x!=0?atlas.Sample(linearC
         Device()->CreateShaderResourceView(resource,&d,h);
     }
     void UploadHudAtlas(IDirect3DTexture9* source,Frame& f,unsigned slot,unsigned index) {
-        const unsigned descriptor=90003+slot*3+index+1;
+        const unsigned descriptor=HudTextureStart+slot*HudTexturesPerFrame+index+1;
         if(!source){HudDescriptor(TextureResource(nullptr,f),descriptor);return;}
         D3DSURFACE_DESC old{};Check12(source->GetLevelDesc(0,&old),"native HUD atlas description");
         if(old.Format!=D3DFMT_A8R8G8B8 && old.Format!=D3DFMT_X8R8G8B8)
@@ -86,7 +86,7 @@ float4 ps(Output i):SV_Target {return i.color*(options.x!=0?atlas.Sample(linearC
     }
     void PrepareHud(MMDApp* app,Frame& f,unsigned slot) {
         InitializeHud();auto& hud=hudFrames[slot];hud.draws.clear();
-        HudDescriptor(f.color.Get(),90003+slot*3);
+        HudDescriptor(f.color.Get(),HudTextureStart+slot*HudTexturesPerFrame);
         UploadHudAtlas(app->OverlayTexture(),f,slot,0);
         UploadHudAtlas(app->TextOverlayTexture(),f,slot,1);
         const float l=float(windowScene.left)-.5f,t=float(windowScene.top)-.5f;
@@ -137,7 +137,7 @@ float4 ps(Output i):SV_Target {return i.color*(options.x!=0?atlas.Sample(linearC
             commands->IASetPrimitiveTopology(draw.lines?D3D_PRIMITIVE_TOPOLOGY_LINELIST:D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
             commands->RSSetScissorRects(1,draw.sceneClip?&scene:&frame);screen[4]=draw.lines?0.f:1.f;screen[5]=float(draw.first);
             commands->SetGraphicsRoot32BitConstants(1,8,screen,0);
-            auto srv=srvs->GetGPUDescriptorHandleForHeapStart();srv.ptr+=(90003+slot*3+draw.texture)*srvStep;
+            auto srv=srvs->GetGPUDescriptorHandleForHeapStart();srv.ptr+=(HudTextureStart+slot*HudTexturesPerFrame+draw.texture)*srvStep;
             commands->SetGraphicsRootDescriptorTable(2,srv);commands->DrawInstanced(draw.count,1,0,0);
         }
         auto restore=Barrier(f.color.Get(),D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_RENDER_TARGET);

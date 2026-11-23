@@ -3,6 +3,7 @@
 #define NOMINMAX
 #include <Windows.h>
 #include "mikumikustudio/legacy_mme.hpp"
+#include "mikumikustudio/legacy_mme_bootstrap.hpp"
 #include <d3d9.h>
 #include <wrl/client.h>
 #include <algorithm>
@@ -14,7 +15,10 @@
 #include <map>
 #include <set>
 #include <unordered_map>
+#include <variant>
 #include "mikumikustudio/native_mesh.hpp"
+#include "legacy_mme_offscreen_history.hpp"
+#include "mesh_bake_geometry.hpp"
 #include "mikumikustudio/local_data_path.hpp"
 #include "../plugins/scene_resource_budget.hpp"
 #include "mikumikustudio/mmd_app.hpp"
@@ -25,11 +29,21 @@
 #include "mikumikustudio/mesh_bake_cache.hpp"
 #include "mikumikustudio/mesh_import.hpp"
 #include "mikumikustudio/effect_api.hpp"
+#include "mikumikustudio/plugin_scene.hpp"
 #include "mikumikustudio/runtime_log.hpp"
 #include "mikumikustudio/text_encoding.hpp"
-extern "C" float* ExpGetAcsWorldMat(float*,int);
 namespace mikumikustudio {float ModelOutlineDistance(MMDApp*,unsigned char*,const float[16]);}
 namespace mikumikustudio::native_mesh {
+struct LegacyAccessoryEffects {
+    template<class Char>
+    struct Snapshot {
+        std::vector<std::basic_string<Char>> rows;
+        std::basic_string<Char> offscreen;
+        legacy_mme_assignment_text::EffectObjects<Char> objects;
+    };
+    std::variant<Snapshot<char>, Snapshot<wchar_t>> snapshot;
+    legacy_mme_assignment_text::StableObjectId restored{};
+};
 namespace {
 using Microsoft::WRL::ComPtr;
 MMDApp* host=nullptr;
@@ -38,6 +52,8 @@ uint64_t generation=0;
 std::vector<deformed_mesh_capture::Mesh> bakeMeshes;
 std::string bakeError;
 std::vector<std::filesystem::path> effectSnapshots;
+constexpr UINT kAssignmentAutosave = 40022;
+thread_local HWND assignmentAutosaveCommand = nullptr;
 std::unordered_map<const void*,uint64_t> generations;
 void Log(void*,unsigned,const char* text){runtime_log::Write("Native mesh: %s",text?text:"");}
 void Redraw(void*){if(host&&host->MainWindow())InvalidateRect(host->MainWindow(),nullptr,FALSE);}
@@ -58,6 +74,7 @@ struct Proxy {
     const void* source=nullptr;
     uint64_t generation=0;
     bool active=false,accessory=false;
+    bool includesLegacyGeometry=false;
     std::unique_ptr<mdl::ModelRecord> model;
     std::vector<std::unique_ptr<mdl::ModelRecord>> retiredModels;
     std::unique_ptr<mdl::AccessoryRecord> acs;
@@ -84,8 +101,8 @@ uint64_t Generation(const void* p){auto& g=generations[p];if(!g)g=++generation;r
 void ReadVertices(IDirect3DVertexBuffer9* vb,uint32_t count,uint32_t stride,std::vector<mesh_data::Vertex>& out) {
     D3DVERTEXBUFFER_DESC desc{};Check(vb->GetDesc(&desc),"Get vertex buffer description");
     if(uint64_t(count)*stride>desc.Size||stride<32||stride>96)throw std::runtime_error("Invalid source vertex range");
-    void* data=nullptr;Check(vb->Lock(0,0,&data,D3DLOCK_READONLY),"Read source vertices");
     out.resize(count);
+    void* data=nullptr;Check(vb->Lock(0,0,&data,D3DLOCK_READONLY),"Read source vertices");
     for(uint32_t i=0;i<count;++i){auto& v=out[i];memcpy(v.position,static_cast<char*>(data)+size_t(i)*stride,stride);v.sourceVertex=i;v.edgeScale=1;}
     vb->Unlock();
 }
@@ -93,7 +110,8 @@ void ReadTriangles(IDirect3DIndexBuffer9* ib,uint32_t count,std::vector<mesh_dat
     D3DINDEXBUFFER_DESC d{};Check(ib->GetDesc(&d),"Get index buffer description");
     const uint32_t stride=d.Format==D3DFMT_INDEX32?4:2;
     if(count%3||uint64_t(count)*stride>d.Size)throw std::runtime_error("Invalid source index range");
-    void* data=nullptr;Check(ib->Lock(0,0,&data,D3DLOCK_READONLY),"Read source indices");out.resize(count/3);
+    out.resize(count/3);
+    void* data=nullptr;Check(ib->Lock(0,0,&data,D3DLOCK_READONLY),"Read source indices");
     for(uint32_t i=0;i<count;++i)out[i/3].vertex[i%3]=stride==4?static_cast<uint32_t*>(data)[i]:static_cast<uint16_t*>(data)[i];
     ib->Unlock();
 }
@@ -118,24 +136,38 @@ std::unique_ptr<Snapshot> ModelSnapshot(unsigned char* source) {
  }
  return s;
 }
-std::unique_ptr<Snapshot> AccessorySnapshot(mdl::AccessoryRecord* a) {
- auto s=std::make_unique<Snapshot>();auto& o=s->object;o.kind=1;o.visible=a->visible;o.id=reinterpret_cast<uintptr_t>(a);o.generation=Generation(a);
- mesh_data::Identity(o.world);int ordinal=0;for(int i=0;i<255;++i){if(!host->AccessorySlot(i))continue;if(host->AccessorySlot(i)==a){ExpGetAcsWorldMat(o.world,ordinal);break;}++ordinal;}
-    void* clone=nullptr;Check(d3dx::CloneMeshFvf(a->mesh,0x220|0x1,D3DFVF_XYZ|D3DFVF_NORMAL|D3DFVF_TEX1,host->Renderer()->device,&clone),"Clone accessory snapshot");
+mesh_data::Mesh ReadAccessorySourceMeshImpl(MMDApp& app, const mdl::AccessoryRecord& a, std::uint64_t limit) {
+    mesh_data::Mesh result;
+    if (!a.mesh || !app.Renderer() || !app.Renderer()->device || (a.materialCount && !a.materials))
+        throw std::runtime_error("Missing accessory mesh resources");
+    const auto vertices=d3dx::MeshMethod<DWORD(WINAPI*)(void*),5>(a.mesh)(a.mesh);
+    const auto faces=d3dx::MeshMethod<DWORD(WINAPI*)(void*),4>(a.mesh)(a.mesh);
+    const uint64_t estimate = sizeof(result) + uint64_t(vertices) * (sizeof(mesh_data::Vertex) + 32) +
+        uint64_t(faces) * (sizeof(mesh_data::Triangle) + 16) +
+        uint64_t(a.materialCount) * (sizeof(mesh_data::Material) + 2304);
+    if (estimate > limit || faces > UINT32_MAX / 3) throw std::bad_alloc();
+    void* clone=nullptr;Check(d3dx::CloneMeshFvf(a.mesh,0x220|0x1,D3DFVF_XYZ|D3DFVF_NORMAL|D3DFVF_TEX1,app.Renderer()->device,&clone),"Clone accessory snapshot");
     ComPtr<IUnknown> owner;owner.Attach(static_cast<IUnknown*>(clone));
-    const auto vertices=d3dx::MeshMethod<DWORD(WINAPI*)(void*),5>(clone)(clone);
-    const auto faces=d3dx::MeshMethod<DWORD(WINAPI*)(void*),4>(clone)(clone);
     ComPtr<IDirect3DVertexBuffer9> vb;ComPtr<IDirect3DIndexBuffer9> ib;Check(d3dx::MeshVertexBuffer(clone,&vb),"Accessory VB");Check(d3dx::MeshIndexBuffer(clone,&ib),"Accessory IB");
-    ReadVertices(vb.Get(),vertices,32,s->mesh.vertices);
-    ReadTriangles(ib.Get(),faces*3,s->mesh.triangles);
+    ReadVertices(vb.Get(),vertices,32,result.vertices);
+    ReadTriangles(ib.Get(),faces*3,result.triangles);
     if(true){DWORD* attributes=nullptr;Check(d3dx::MeshMethod<HRESULT(WINAPI*)(void*,DWORD,DWORD**),24>(clone)(clone,D3DLOCK_READONLY,&attributes),"Accessory attributes");
-        for(uint32_t i=0;i<faces;++i)s->mesh.triangles[i].material=attributes[i];d3dx::MeshMethod<HRESULT(WINAPI*)(void*),25>(clone)(clone);}
-    {s->mesh.materials.resize(a->materialCount);
-        for(uint32_t i=0;i<a->materialCount;++i){auto& b=s->mesh.materials[i];const auto& m=static_cast<const D3DMATERIAL9*>(a->materials)[i];b.key="source:"+std::to_string(i);b.name="subset"+std::to_string(i);b.value.sourceMaterial=i;
+        for(uint32_t i=0;i<faces;++i)result.triangles[i].material=attributes[i];d3dx::MeshMethod<HRESULT(WINAPI*)(void*),25>(clone)(clone);}
+    {result.materials.resize(a.materialCount);
+        const auto names = mesh_bake_cache::ImportedMaterialNames(&a);
+        for(uint32_t i=0;i<a.materialCount;++i){auto& b=result.materials[i];const auto& m=static_cast<const D3DMATERIAL9*>(a.materials)[i];b.key="source:"+std::to_string(i);b.name="subset"+std::to_string(i);b.value.sourceMaterial=i;
+            if (names && i < names->size() && !(*names)[i].empty())
+                b.nameEn = b.name = Utf8((*names)[i].c_str());
             memcpy(b.value.diffuse,&m.Diffuse,16);memcpy(b.value.ambient,&m.Ambient,12);memcpy(b.value.specular,&m.Specular,12);b.value.power=m.Power;
-            if(a->texturePaths){const auto* p=reinterpret_cast<const wchar_t*>(a->texturePaths[i]);b.texture.path=p;b.sphere.path=p+512;}
+            if(a.texturePaths){const auto* p=reinterpret_cast<const wchar_t*>(a.texturePaths[i]);b.texture.path=p;b.sphere.path=p+512;}
         }
     }
+    return result;
+}
+std::unique_ptr<Snapshot> AccessorySnapshot(mdl::AccessoryRecord* a) {
+    auto s=std::make_unique<Snapshot>();auto& o=s->object;o.kind=1;o.visible=a->visible;o.id=reinterpret_cast<uintptr_t>(a);o.generation=Generation(a);
+    EffectAccessoryWorldMatrix(*host, *a, o.world);
+    s->mesh = ReadAccessorySourceMeshImpl(*host, *a, UINT64_MAX);
     return s;
 }
 class RegistrationSceneState {
@@ -186,7 +218,7 @@ public:
         Check(device->SetViewport(&viewport),"MME registration restore viewport");
     }
 };
-void DrainEffectRegistration(IDirect3DDevice9* device){
+void DrainEffectRegistration(IDirect3DDevice9* device, int frames = 4){
     RegistrationSceneState state(device);
     struct RestorePass {
         int count=host->state.renderPassCount,pass=host->state.activeRenderPass;
@@ -194,7 +226,7 @@ void DrainEffectRegistration(IDirect3DDevice9* device){
         ~RestorePass(){host->state.renderPassCount=count;host->state.activeRenderPass=pass;host->state.activeRenderObject=object;}
     } restorePass;
     D3DMATRIX world{};Check(device->GetTransform(D3DTS_WORLD,&world),"MME registration world transform");
-    for(int i=0;i<4;++i){
+    for(int i=0;i<frames;++i){
         state.Prepare();
         Check(device->Clear(0,nullptr,D3DCLEAR_TARGET|D3DCLEAR_ZBUFFER,
             host->state.blackBackgroundEnabled?D3DCOLOR_XRGB(0,0,0):D3DCOLOR_XRGB(255,255,255),1.f,0),"MME registration Clear");
@@ -214,9 +246,30 @@ void DrainEffectRegistration(IDirect3DDevice9* device){
         Check(device->EndScene(),"MME registration EndScene");
     }
 }
-std::filesystem::path PreserveEffectAssignments(IDirect3DDevice9* device){
+void ToggleAssignmentAutosave(HWND window, const std::filesystem::path& temporarySettings) noexcept {
+    const plugins::ScopedLegacyMmeSettingsFile settings(temporarySettings.empty() ? nullptr : temporarySettings.c_str());
+    assignmentAutosaveCommand = window;
+    SendMessageW(window, WM_COMMAND, kAssignmentAutosave, 0);
+    assignmentAutosaveCommand = nullptr;
+}
+struct AssignmentScratch {
+    std::filesystem::path pmm;
+    ~AssignmentScratch() noexcept {
+        if (pmm.empty()) return;
+        try {
+            auto emm = pmm;
+            emm.replace_extension(L".emm");
+            std::error_code ignored;
+            std::filesystem::remove(emm, ignored);
+            std::filesystem::remove(pmm, ignored);
+            std::filesystem::remove(pmm.parent_path(), ignored);
+        } catch (...) { /* Temporary output cleanup is best-effort. */ }
+    }
+};
+
+std::filesystem::path PreserveEffectAssignments(IDirect3DDevice9* device, bool keepFiles = true){
     if(!mikumikustudio::LegacyMmeModule())return {};
-    const UINT state=GetMenuState(GetMenu(host->MainWindow()),40022,MF_BYCOMMAND);
+    const UINT state=GetMenuState(GetMenu(host->MainWindow()),kAssignmentAutosave,MF_BYCOMMAND);
     if(state==UINT(-1))throw std::runtime_error("Native mesh cannot preserve the current MME assignments: autosave command unavailable");
     const auto root=local_data::CacheFile(L"mme_mesh_snapshots");
     if(root.empty())throw std::runtime_error("Native mesh cannot preserve the current MME assignments: the application executable directory is unavailable");
@@ -225,18 +278,40 @@ std::filesystem::path PreserveEffectAssignments(IDirect3DDevice9* device){
     std::filesystem::path directoryPath;
     for(uint32_t attempt=0;;++attempt){directoryPath=root/(L"MMS-Mesh-"+std::to_wstring(GetCurrentProcessId())+L"-"+std::to_wstring(GetTickCount64())+L"-"+std::to_wstring(attempt));
         if(CreateDirectoryW(directoryPath.c_str(),nullptr))break;if(GetLastError()!=ERROR_ALREADY_EXISTS)throw std::runtime_error("Native mesh cannot create an MME assignment snapshot directory");}
-    const auto pmm=directoryPath/L"assignments.pmm";const auto emm=directoryPath/L"assignments.emm";
+    auto pmm=directoryPath/L"assignments.pmm";const auto emm=directoryPath/L"assignments.emm";
+    AssignmentScratch cleanup{pmm};
     {std::ofstream placeholder(pmm,std::ios::binary);placeholder<<"Native mesh assignment transfer\n";if(!placeholder)throw std::runtime_error("Native mesh cannot create an MME assignment snapshot");}
     // Use the host's existing, publicly observed PMM file notification and
     // resource-registration path. No MMEffect private exports or offsets.
     // Only this new temporary EMM is written; the user's EMM is never replaced.
-    const bool enable=(state&MF_CHECKED)==0;
-    if(enable)SendMessageW(host->MainWindow(),WM_COMMAND,40022,0);
-    struct Restore{bool enabled;~Restore(){if(enabled)SendMessageW(host->MainWindow(),WM_COMMAND,40022,0);}}restore{enable};
+    struct RestoreAutosave {
+        HWND window;
+        bool toggled = false;
+        std::filesystem::path settings;
+        ~RestoreAutosave() {
+            if (toggled) ToggleAssignmentAutosave(window, settings);
+            if (!settings.empty()) DeleteFileW(settings.c_str());
+        }
+    } restore{host->MainWindow()};
+    if ((state & MF_CHECKED) == 0) {
+        const auto& persistentSettings = plugins::LegacyMmeStatus().settingsFile;
+        if (!persistentSettings.empty()) {
+            restore.settings = directoryPath / L"temporary-mme.ini";
+            std::filesystem::copy_file(persistentSettings, restore.settings);
+        }
+        // Real MMEffect serializes its preferences on both menu commands.
+        // Keep those writes in the snapshot directory, even in another instance's presence.
+        ToggleAssignmentAutosave(restore.window, restore.settings);
+        restore.toggled = true;
+    }
+    const auto active=GetMenuState(GetMenu(host->MainWindow()),kAssignmentAutosave,MF_BYCOMMAND);
+    if(active==UINT(-1)||!(active&MF_CHECKED))throw std::runtime_error("MME assignment autosave could not be enabled");
     NotifyEffectFileSave(pmm.c_str());
     DrainEffectRegistration(device);
     if(GetFileAttributesW(emm.c_str())==INVALID_FILE_ATTRIBUTES)throw std::runtime_error("MME did not save its assignment snapshot; material replacement was skipped");
-    effectSnapshots.push_back(directoryPath);return pmm;
+    if(keepFiles)effectSnapshots.push_back(directoryPath);
+    cleanup.pmm.clear();
+    return pmm;
 }
 void FinishRegistration(IDirect3DDevice9* device,const std::filesystem::path& saved){
     if(!saved.empty()){
@@ -252,6 +327,225 @@ void FinishRegistration(IDirect3DDevice9* device,const std::filesystem::path& sa
         proxy.retiredModels.clear();proxy.retiredAccessories.clear();
     }
 }
+
+using AssignmentText = std::variant<std::string, std::wstring>;
+
+AssignmentText ReadAssignmentText(const std::filesystem::path& file) {
+    constexpr std::uintmax_t limit = 4 * 1024 * 1024;
+    const auto size = std::filesystem::file_size(file);
+    if (!size || size > limit) throw std::runtime_error("MME assignment snapshot size is invalid");
+    std::ifstream input(file, std::ios::binary);
+    std::string bytes(static_cast<std::size_t>(size), '\0');
+    if (!input.read(bytes.data(), static_cast<std::streamsize>(size)))
+        throw std::runtime_error("Cannot read the MME assignment snapshot");
+    if (bytes.compare(0, 2, "\xff\xfe") == 0) {
+        static_assert(sizeof(wchar_t) == 2, "Windows profile text is UTF-16LE");
+        if (size % sizeof(wchar_t)) throw std::runtime_error("Invalid UTF-16 MME assignment snapshot");
+        std::wstring wide(static_cast<std::size_t>(size) / sizeof(wchar_t), L'\0');
+        std::memcpy(wide.data(), bytes.data(), bytes.size());
+        return wide;
+    }
+    return bytes;
+}
+
+std::string AccessoryAssignmentKey(MMDApp& app, const mdl::AccessoryRecord& accessory) {
+    unsigned ordinal = accessory.order + 1;
+    if (accessory.order >= app.AccessoryRenderSplitOrder()) ordinal += GetPmdNum(&app);
+    return "Acs" + std::to_string(ordinal);
+}
+
+bool MatchesAssignmentPath(const std::wstring& value, const wchar_t* expected) {
+    std::filesystem::path actual(value), source(expected);
+    if (!actual.is_absolute() || !source.is_absolute()) return false;
+    return CompareStringOrdinal(actual.lexically_normal().make_preferred().c_str(), -1,
+        source.lexically_normal().make_preferred().c_str(), -1, TRUE) == CSTR_EQUAL;
+}
+
+bool MatchesAssignmentPath(const std::string& value, const wchar_t* expected) {
+    std::wstring decoded;
+    for (const auto page : text_encoding::PathDecodingOrder())
+        if (text_encoding::Decode(value.c_str(), page, decoded) && MatchesAssignmentPath(decoded, expected)) return true;
+    return false;
+}
+
+template<class Char>
+void RequireAssignmentObject(const std::basic_string<Char>& document, const std::basic_string<Char>& key,
+                             const mdl::AccessoryRecord& accessory) {
+    const auto stored = legacy_mme_assignment_text::FindObject<Char>(document, key);
+    if (!stored || !MatchesAssignmentPath(*stored, accessory.sourcePath))
+        throw std::runtime_error("MME assignment snapshot has a different accessory at this render order");
+}
+
+legacy_mme_assignment_text::StableObjectId AssignmentIdentity(const void* object) {
+    // The stable ID survives undo and redo. A new occupant of the same slot
+    // receives a different ID even if it was loaded from the same file.
+    const auto id = plugins::SceneObjectIdentity(object).id;
+    return {id.lo, id.hi};
+}
+
+template<class Char>
+legacy_mme_assignment_text::EffectObjects<Char> AssignmentObjects(MMDApp& app,
+    std::basic_string_view<Char> document) {
+    namespace text = legacy_mme_assignment_text;
+    text::EffectObjects<Char> objects;
+    const auto sections = text::detail::FindSections(document);
+    if (!sections || !sections->objects) return objects;
+    const auto add = [&](const std::string& name, const wchar_t* source, const void* record) {
+        const std::basic_string<Char> key(name.begin(), name.end());
+        const auto path = text::detail::FindObjectInRange<Char>(document, *sections->objects, key);
+        if (path && MatchesAssignmentPath(*path, source)) objects.emplace(key, AssignmentIdentity(record));
+    };
+    int accessories = 0;
+    for (int slot = 0; slot < kModelSlotCount; ++slot) {
+        const auto* item = app.AccessorySlot(slot);
+        if (!item) continue;
+        ++accessories;
+        add(AccessoryAssignmentKey(app, *item), item->sourcePath, item);
+    }
+    const int modelBase = std::min(accessories, app.AccessoryRenderSplitOrder());
+    for (int slot = 0; slot < kModelSlotCount; ++slot) {
+        const auto* record = app.ModelSlot(slot);
+        if (!record) continue;
+        const auto* item = mdl::Mdl(record);
+        add("Pmd" + std::to_string(modelBase + item->comboSelIndex), item->path, record);
+    }
+    return objects;
+}
+
+template<class Char, class Edit>
+bool ReplayAssignmentEdit(MMDApp& app, const mdl::AccessoryRecord& accessory, Edit edit) {
+    auto* device = app.Renderer()->device;
+    const AssignmentScratch saved{PreserveEffectAssignments(device, false)};
+    auto emm = saved.pmm;
+    emm.replace_extension(L".emm");
+    const auto current = ReadAssignmentText(emm);
+    const auto* document = std::get_if<std::basic_string<Char>>(&current);
+    if (!document) throw std::runtime_error("MME assignment snapshot encoding changed");
+    const auto ordinal = AccessoryAssignmentKey(app, accessory);
+    const std::basic_string<Char> key(ordinal.begin(), ordinal.end());
+    RequireAssignmentObject(*document, key, accessory);
+    const auto merged = edit(*document, key);
+    if (!merged) throw std::runtime_error("Cannot merge the retained accessory's MME assignments");
+    if (*merged == *document) return false;
+
+    const AssignmentScratch replay{saved.pmm.parent_path() / L"replay.pmm"};
+    auto replayEmm = replay.pmm;
+    replayEmm.replace_extension(L".emm");
+    std::ofstream output(replayEmm, std::ios::binary | std::ios::trunc);
+    output.write(reinterpret_cast<const char*>(merged->data()),
+        static_cast<std::streamsize>(merged->size() * sizeof(Char)));
+    output.close();
+    if (!output) throw std::runtime_error("Cannot write the merged MME assignment snapshot");
+    std::ofstream placeholder(replay.pmm, std::ios::binary);
+    placeholder.close();
+    if (!placeholder) throw std::runtime_error("Cannot create the MME assignment notification");
+    // Deliver the temporary EMM without changing the active project's effect context.
+    const HANDLE notification = CreateFileW(replay.pmm.c_str(), GENERIC_READ,
+        FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (notification == INVALID_HANDLE_VALUE)
+        throw std::runtime_error("Cannot notify MME of the merged assignment snapshot");
+    CloseHandle(notification);
+    DrainEffectRegistration(device);
+    return true;
+}
+
+bool CanSnapshotAccessoryEffects(MMDApp& app) noexcept {
+    const auto bridge = LegacyMmeHackModule();
+    // Managed original MMHack also observes PMM file notifications. Snapshot
+    // replay works on published objects and never prepares private geometry.
+    return bridge && LegacyMmeModule() &&
+        (plugins::LegacyMmeStatus().loaded || GetProcAddress(bridge, "MMSSetMmeAccessoryPreparation")) &&
+        app.Renderer() && app.Renderer()->device && !LegacyMmeEffectsDisabled(&app);
+}
+}
+
+bool ConsumeAssignmentAutosaveCommand(HWND window, WPARAM command, LPARAM detail) noexcept {
+    if (!assignmentAutosaveCommand || assignmentAutosaveCommand != window || command != kAssignmentAutosave || detail)
+        return false;
+    assignmentAutosaveCommand = nullptr;
+    return true;
+}
+
+LegacyAccessoryEffectsPtr CaptureLegacyAccessoryEffects(MMDApp& app, const mdl::AccessoryRecord& accessory) noexcept {
+    if (!CanSnapshotAccessoryEffects(app)) return {};
+    try {
+        host = &app;
+        const AssignmentScratch saved{PreserveEffectAssignments(app.Renderer()->device, false)};
+        auto emm = saved.pmm;
+        emm.replace_extension(L".emm");
+        const auto ordinal = AccessoryAssignmentKey(app, accessory);
+        auto result = std::make_shared<LegacyAccessoryEffects>();
+        std::visit([&](auto&& document) {
+            namespace text = legacy_mme_assignment_text;
+            using Char = typename std::decay_t<decltype(document)>::value_type;
+            const std::basic_string<Char> key(ordinal.begin(), ordinal.end());
+            RequireAssignmentObject(document, key, accessory);
+            auto rows = text::Capture<Char>(document, key);
+            if (!rows) throw std::runtime_error("Cannot capture the accessory's MME effect rows");
+            auto& snapshot = result->snapshot.emplace<LegacyAccessoryEffects::Snapshot<Char>>();
+            snapshot.rows = std::move(*rows);
+            if (text::HasOffscreen<Char>(document)) {
+                snapshot.objects = AssignmentObjects<Char>(app, document);
+                const auto restored = snapshot.objects.find(key);
+                if (restored != snapshot.objects.end()) {
+                    result->restored = restored->second;
+                    snapshot.offscreen = std::move(document);
+                }
+            }
+            runtime_log::Trace("MME_HISTORY capture %s rows=%zu offscreen=%d", ordinal.c_str(),
+                snapshot.rows.size(), !snapshot.offscreen.empty());
+        }, ReadAssignmentText(emm));
+        return result;
+    } catch (const std::exception& e) { runtime_log::Trace("MME_HISTORY capture failed: %s", e.what()); Log(nullptr, 2, e.what()); }
+    return {};
+}
+
+void RestoreLegacyAccessoryEffects(MMDApp& app, const mdl::AccessoryRecord& accessory,
+                                   const LegacyAccessoryEffects& captured) noexcept {
+    if (!CanSnapshotAccessoryEffects(app)) {
+        runtime_log::Trace("MME_HISTORY restore bridge unavailable disabled=%d", LegacyMmeEffectsDisabled(&app));
+        return;
+    }
+    try {
+        host = &app;
+        // Let MME observe the restored accessory before requesting its current assignments.
+        DrainEffectRegistration(app.Renderer()->device, 1);
+        std::visit([&](const auto& snapshot) {
+            namespace text = legacy_mme_assignment_text;
+            using Text = std::decay_t<decltype(snapshot.offscreen)>;
+            using Char = typename Text::value_type;
+            const bool changed = ReplayAssignmentEdit<Char>(app, accessory, [&](const Text& live, const Text& key) {
+                return text::Merge<Char>(live, key, snapshot.rows);
+            });
+            runtime_log::Trace("MME_HISTORY replay main changed=%d", changed);
+            if (snapshot.offscreen.empty()) return;
+
+            // Replaying a parent assignment can register a child pass on the
+            // next draw. Reconcile newly available passes until stable.
+            constexpr int maxPassReplays = 8;
+            for (int attempt = 0; attempt < maxPassReplays; ++attempt) {
+                const bool updated = ReplayAssignmentEdit<Char>(app, accessory, [&](const Text& live, const Text&) {
+                    return text::MergeOffscreen<Char>(snapshot.offscreen, live, snapshot.objects,
+                        AssignmentObjects<Char>(app, live), captured.restored);
+                });
+                runtime_log::Trace("MME_HISTORY replay offscreen round=%d changed=%d", attempt + 1, updated);
+                if (!updated) break;
+            }
+        }, captured.snapshot);
+    } catch (const std::exception& e) { runtime_log::Trace("MME_HISTORY replay failed: %s", e.what()); Log(nullptr, 2, e.what()); }
+}
+
+std::uint64_t MeasureLegacyAccessoryEffects(const LegacyAccessoryEffects& captured) noexcept {
+    return std::visit([](const auto& snapshot) {
+        using Text = std::decay_t<decltype(snapshot.offscreen)>;
+        using Char = typename Text::value_type;
+        using Object = typename std::decay_t<decltype(snapshot.objects)>::value_type;
+        std::uint64_t bytes = sizeof(LegacyAccessoryEffects) + snapshot.rows.capacity() * sizeof(Text) +
+            (snapshot.offscreen.capacity() + 1) * sizeof(Char) + snapshot.objects.size() * (sizeof(Object) + 4 * sizeof(void*));
+        for (const auto& row : snapshot.rows) bytes += (row.capacity() + 1) * sizeof(Char);
+        for (const auto& object : snapshot.objects) bytes += (object.first.capacity() + 1) * sizeof(Char);
+        return bytes;
+    }, captured.snapshot);
 }
 
 void Initialize(MMDApp* app){host=app;}
@@ -356,7 +650,7 @@ void ClearMeshBakeObjects(MMDApp* app,const std::vector<const void*>& objects){
         if(!changed)return;
         auto* device=app->Renderer()?app->Renderer()->device:nullptr;
         const auto saved=device?PreserveEffectAssignments(device):std::filesystem::path{};
-        for(const auto* source:objects)if(hasBake(source)){mesh_bake_cache::Forget(source);proxies.erase(source);}
+        for(const auto* source:objects)if(hasBake(source)){mesh_bake_cache::ClearBake(source);proxies.erase(source);}
         if(device)FinishRegistration(device,saved);
         app->SceneModified()=1;Redraw(nullptr);
     }catch(const std::exception& e){Log(nullptr,2,e.what());}
@@ -382,6 +676,12 @@ mdl::AccessoryRecord* RenderAccessory(mdl::AccessoryRecord* source){
         ?it->second->acs.get():source;
 }
 const void* SourceObject(const void* p){for(const auto& x:proxies)if(x.second->model.get()==p||x.second->acs.get()==p)return x.first;return p;}
+bool UsesCapturedLegacyGeometry(const void* object) noexcept {
+    if(!object)return false;
+    for(const auto& [source,proxy]:proxies)
+        if(proxy->active&&proxy->includesLegacyGeometry&&(proxy->model.get()==object||proxy->acs.get()==object))return true;
+    return false;
+}
 const wchar_t* MaterialName(uint32_t id,int material,bool english){for(auto& x:proxies){auto& p=*x.second;if(!p.active)continue;const auto address=p.accessory?reinterpret_cast<uintptr_t>(p.acs.get()):reinterpret_cast<uintptr_t>(p.model.get());
     if(uint32_t(address)==id&&material>=0&&size_t(material)<p.names.size()&&!p.names[material].empty())return (english&&!p.namesEn[material].empty()?p.namesEn:p.names)[material].c_str();}return nullptr;}
 const wchar_t* MaterialDisplayName(uint32_t id, int material, bool english) {
@@ -418,7 +718,15 @@ void Upload(Proxy& p,const mesh_data::ObjectOutput& out,const mesh_data::Object&
     const bool structureChanged=p.keys!=keys;
     p.names.resize(mesh.materialCount);p.namesEn.resize(mesh.materialCount);
     std::vector<std::array<std::wstring,3>> paths(mesh.materialCount);
-    for(uint32_t i=0;i<mesh.materialCount;++i){const auto& a=mesh.materials[i];p.names[i]=i<sourceMaterials?L"":Wide(a.name);p.namesEn[i]=i<sourceMaterials?L"":Wide(a.nameEn);
+    const auto importedNames = p.accessory ? mesh_bake_cache::ImportedMaterialNames(p.source) : nullptr;
+    for(uint32_t i=0;i<mesh.materialCount;++i){const auto& a=mesh.materials[i];
+        if (i < sourceMaterials) {
+            p.names[i] = importedNames && i < importedNames->size() ? (*importedNames)[i] : L"";
+            p.namesEn[i].clear();
+        } else {
+            p.names[i] = Wide(a.name);
+            p.namesEn[i] = Wide(a.nameEn);
+        }
         paths[i]={PrepareTexture(a.texture,out.objectId,i,0),PrepareTexture(a.sphere,out.objectId,i,1),PrepareTexture(a.toon,out.objectId,i,2)};}
     auto* device=host->Renderer()->device;
     const uint32_t vc=std::max(3u,std::max(mesh.vertexCount,mesh.vertexCapacity)),tc=std::max(1u,std::max(mesh.triangleCount,mesh.triangleCapacity));
@@ -487,10 +795,8 @@ void Upload(Proxy& p,const mesh_data::ObjectOutput& out,const mesh_data::Object&
                     // Match the existing accessory resource registration entry point.
                     void* adjacency=nullptr;void* materials=nullptr;DWORD n=0;acs.mesh=nullptr;
                     p.active=true;acs.materialCount=mesh.materialCount;
-                    const auto& anchorSource = mesh_import::kAccessoryAnchor;
                     const auto hr = mesh_import::IsSupported(a.sourcePath)
-                        ? dx.loadMeshFromXInMemory(anchorSource, sizeof(anchorSource) - 1, 0x220, device,
-                            &adjacency, &materials, nullptr, &n, &acs.mesh)
+                        ? mesh_import::LoadAccessoryAnchor(mesh.materialCount, device, &materials, &acs.mesh)
                         : dx.loadMeshFromXW(a.sourcePath, 0x220, device, &adjacency, &materials, nullptr, &n, &acs.mesh);
                     p.active=false;
                     if(adjacency)static_cast<IUnknown*>(adjacency)->Release();if(materials)static_cast<IUnknown*>(materials)->Release();Check(hr,"Native mesh accessory registration");
@@ -518,15 +824,16 @@ void Upload(Proxy& p,const mesh_data::ObjectOutput& out,const mesh_data::Object&
     }
     p.keys=std::move(keys);p.active=true;
 }
-void ApplyBakedMesh(Snapshot& snapshot,double seconds) {
-    const auto* source=reinterpret_cast<const void*>(uintptr_t(snapshot.object.id));
-    if(bakedPlaybackBlocked||!mesh_bake_cache::ActiveAt(source,seconds))return;
-    // Layer-specific archives need the removed plugin and cannot play as a native cache.
-    mesh_bake_cache::EntryInfo info;
-    if(mesh_bake_cache::Info(source,info)&&info.cutoffLayer!=mesh_bake_cache::kNoCutoffLayer)throw std::runtime_error("Layer-specific mesh caches are unavailable in MMS");
-    std::vector<deformed_mesh_capture::Mesh> samples;std::string error;
-    if(!mesh_bake_cache::Sample(source,seconds,samples,error))throw std::runtime_error(error);
-    auto& mesh=snapshot.mesh;
+std::uint32_t BakedMaterialIndex(const std::string& name) {
+    const auto marker = name.find("_material_");
+    if (marker == std::string::npos) throw std::runtime_error("Missing baked material index");
+    const auto material = std::stoul(name.substr(marker + 10));
+    if (material >= 65536) throw std::runtime_error("Baked material index is out of range");
+    return material;
+}
+
+void ApplyBakedMeshSamples(const std::vector<deformed_mesh_capture::Mesh>& samples, bool local,
+    const float* world, mesh_data::Mesh& mesh) {
     const bool patch=std::any_of(samples.begin(),samples.end(),[](const auto& m){return m.vertexPatch;});
     // Validate every source row before changing this snapshot. Missing maps in
     // old complete archives are unknown, not an implied identity mapping.
@@ -539,7 +846,7 @@ void ApplyBakedMesh(Snapshot& snapshot,double seconds) {
                 throw std::runtime_error("Baked vertex no longer exists in the source model");
     }
     d3dx::D3DXMATRIXF inverse{};
-    if(!info.importedLocal&&!d3dx::Get().inverse(&inverse,nullptr,reinterpret_cast<const d3dx::D3DXMATRIXF*>(snapshot.object.world)))throw std::runtime_error("Baked accessory has a singular transform");
+    if(!local&&!d3dx::Get().inverse(&inverse,nullptr,reinterpret_cast<const d3dx::D3DXMATRIXF*>(world)))throw std::runtime_error("Baked accessory has a singular transform");
     if(patch){
         // Source IDs are checked before any write. A malformed sample is discarded
         // with this private snapshot; the live source records remain read-only.
@@ -547,19 +854,22 @@ void ApplyBakedMesh(Snapshot& snapshot,double seconds) {
             for(size_t i=0;i<sample.positions.size();++i){
                 const auto index=sample.sourceVertices[i];if(index==UINT32_MAX)continue;
                 const auto& p=sample.positions[i];float point[3]{p[0],p[1],-p[2]},transformed[4]{};
-                d3dx::Get().vec3Transform(transformed,point,&inverse);
-                if(!std::isfinite(transformed[3])||std::abs(transformed[3])<1e-8f)throw std::runtime_error("Invalid baked vertex transform");
-                for(int c=0;c<3;++c)mesh.vertices[index].position[c]=transformed[c]/transformed[3];
+                if (local) std::copy_n(point, 3, mesh.vertices[index].position);
+                else {
+                    d3dx::Get().vec3Transform(transformed,point,&inverse);
+                    if(!std::isfinite(transformed[3])||std::abs(transformed[3])<1e-8f)throw std::runtime_error("Invalid baked vertex transform");
+                    for(int c=0;c<3;++c)mesh.vertices[index].position[c]=transformed[c]/transformed[3];
+                }
                 if(sample.normals.size()==sample.positions.size()){
                     const auto& n=sample.normals[i];const float sourceNormal[3]{n[0],n[1],-n[2]};float length=0;
                     // Normals transform with transpose(world), inverse of the
                     // inverse-transpose used while capturing object -> world.
-                    for(int r=0;r<3;++r){auto& value=mesh.vertices[index].normal[r];value=0;for(int c=0;c<3;++c)value+=snapshot.object.world[r*4+c]*sourceNormal[c];length+=value*value;}
+                    for(int r=0;r<3;++r){auto& value=mesh.vertices[index].normal[r];value=0;if(local)value=sourceNormal[r];else for(int c=0;c<3;++c)value+=world[r*4+c]*sourceNormal[c];length+=value*value;}
                     if(length>1e-16f)for(auto& value:mesh.vertices[index].normal)value/=std::sqrt(length);
                 }
             }
         }
-        mesh.revision=++generation;return;
+        return;
     }
     // Allocate once for the final mesh, before moving its source attributes.
     // MeshView and triangle indices use uint32_t even on a 64-bit host.
@@ -576,9 +886,7 @@ void ApplyBakedMesh(Snapshot& snapshot,double seconds) {
     const auto sourceVertices=std::move(mesh.vertices);
     mesh.vertices=std::move(vertices);mesh.triangles.clear();
     for(const auto& sample:samples){
-        const auto marker=sample.name.find("_material_");
-        const unsigned material=unsigned(std::stoul(sample.name.substr(marker+10)));
-        if(material>=65536)throw std::runtime_error("Baked material index is out of range");
+        const auto material = BakedMaterialIndex(sample.name);
         while(mesh.materials.size()<=material){mesh_data::Material m;m.key="baked:"+std::to_string(mesh.materials.size());m.name=m.key;m.nameEn=m.name;m.value.sourceMaterial=-1;m.value.diffuse[0]=m.value.diffuse[1]=m.value.diffuse[2]=m.value.diffuse[3]=1;m.value.flags=1;mesh.materials.push_back(std::move(m));}
         const auto base=uint32_t(mesh.vertices.size());
         for(size_t i=0;i<sample.positions.size();++i){mesh_data::Vertex v{};
@@ -591,7 +899,7 @@ void ApplyBakedMesh(Snapshot& snapshot,double seconds) {
             // Generated vertices and legacy archives without a map retain the
             // existing zero additional UVs, enabled edge and unit edge scale.
             const auto& p=sample.positions[i];float point[3]{p[0],p[1],-p[2]},transformed[4]{};
-            if (info.importedLocal) {
+            if (local) {
                 std::copy_n(point, 3, v.position);
             } else {
                 d3dx::Get().vec3Transform(transformed,point,&inverse);
@@ -600,8 +908,8 @@ void ApplyBakedMesh(Snapshot& snapshot,double seconds) {
             }
             if(sample.normals.size()==sample.positions.size()){
                 const auto& n=sample.normals[i];const float worldNormal[3]{n[0],n[1],-n[2]};
-                if (info.importedLocal) std::copy_n(worldNormal, 3, v.normal);
-                else for(int r=0;r<3;++r)for(int c=0;c<3;++c)v.normal[r]+=snapshot.object.world[r*4+c]*worldNormal[c];
+                if (local) std::copy_n(worldNormal, 3, v.normal);
+                else for(int r=0;r<3;++r)for(int c=0;c<3;++c)v.normal[r]+=world[r*4+c]*worldNormal[c];
             }
             if(i<sample.uvs.size()){v.uv[0]=sample.uvs[i][0];v.uv[1]=1-sample.uvs[i][1];}mesh.vertices.push_back(v);}
         for(size_t i=0;i<sample.indices.size();i+=3){mesh_data::Triangle triangle{{base+unsigned(sample.indices[i]),base+unsigned(sample.indices[i+2]),base+unsigned(sample.indices[i+1])},material};mesh.triangles.push_back(triangle);
@@ -610,7 +918,32 @@ void ApplyBakedMesh(Snapshot& snapshot,double seconds) {
             if(sample.normals.size()!=sample.positions.size())for(auto index:triangle.vertex)for(int k=0;k<3;++k)mesh.vertices[index].normal[k]+=n[k];}
     }
     for(auto& vertex:mesh.vertices){auto* n=vertex.normal;const float length=std::sqrt(n[0]*n[0]+n[1]*n[1]+n[2]*n[2]);if(length>0)for(int c=0;c<3;++c)n[c]/=length;}
-    mesh.revision=++generation;
+}
+
+mesh_data::Mesh ReadAccessorySourceMesh(MMDApp& app, const mdl::AccessoryRecord& accessory, std::uint64_t limit) {
+    return ReadAccessorySourceMeshImpl(app, accessory, limit);
+}
+
+static void ApplyMeshSamples(const void* source, double seconds, const float* world, mesh_data::Mesh& mesh) {
+    mesh_bake_cache::EntryInfo info;
+    if(mesh_bake_cache::InfoAt(source,seconds,info)&&info.cutoffLayer!=mesh_bake_cache::kNoCutoffLayer)
+        throw std::runtime_error("Layer-specific mesh caches are unavailable in MMS");
+    std::vector<deformed_mesh_capture::Mesh> samples;
+    std::string error;
+    if(!mesh_bake_cache::Sample(source,seconds,samples,error))throw std::runtime_error(error);
+    ApplyBakedMeshSamples(samples, info.importedLocal, world, mesh);
+}
+
+void ApplyBakedMesh(Snapshot& snapshot,double seconds) {
+    const auto* source=reinterpret_cast<const void*>(uintptr_t(snapshot.object.id));
+    if(bakedPlaybackBlocked||!mesh_bake_cache::ActiveAt(source,seconds))return;
+    ApplyMeshSamples(source, seconds, snapshot.object.world, snapshot.mesh);
+    snapshot.mesh.revision = ++generation;
+}
+
+void ReplayAccessoryMesh(const void* accessory, double seconds, const float* world, mesh_data::Mesh& mesh) {
+    ApplyMeshSamples(accessory, seconds, world, mesh);
+    mesh_data::Validate(mesh.View());
 }
 
 void Evaluate(MMDApp* app,const float world[16]){
@@ -662,32 +995,16 @@ void Evaluate(MMDApp* app,const float world[16]){
    const auto* source=reinterpret_cast<const void*>(uintptr_t(input.id));
    if(mesh_bake_cache::ActiveAt(source,seconds)){
     auto& proxy=proxies[source];if(!proxy){proxy=std::make_unique<Proxy>();proxy->source=source;proxy->generation=input.generation;proxy->accessory=input.kind==1;}
+    mesh_bake_cache::EntryInfo info;
+    proxy->includesLegacyGeometry=mesh_bake_cache::InfoAt(source,seconds,info)&&info.includesLegacyGeometry;
     mesh_data::ObjectOutput baked;baked.objectId=input.id;baked.mesh=input.mesh;baked.hidden=input.mesh.triangleCount==0;Upload(*proxy,baked,original,world);
    }
    if(!bakeCapture||!input.visible)continue;
-   const auto* mesh=&input.mesh;
-                std::string prefix;for(int i=0;i<kModelSlotCount;++i)if(app->ModelSlot(i)==source)prefix="model_"+std::to_string(i);
-                for(int i=0;i<255;++i)if(app->AccessorySlot(i)==source)prefix="accessory_"+std::to_string(i);
-                if(prefix.empty())throw std::runtime_error("Baked object was removed during sampling");
-                d3dx::D3DXMATRIXF inverseWorld{};
-                if(!d3dx::Get().inverse(&inverseWorld,nullptr,reinterpret_cast<const d3dx::D3DXMATRIXF*>(input.world)))throw std::runtime_error("Cannot bake a singular object transform");
-                const float* inverseValues=reinterpret_cast<const float*>(&inverseWorld);
-                std::map<uint32_t,deformed_mesh_capture::Mesh> parts;
-                std::map<uint32_t,std::map<uint32_t,int32_t>> remaps;
-                for(uint32_t t=0;t<mesh->triangleCount;++t){const auto& triangle=mesh->triangles[t];auto& part=parts[triangle.material];auto& remap=remaps[triangle.material];
-                    part.name=prefix+"_material_"+std::to_string(triangle.material)+"_shader_0_pass_0";
-                    const uint32_t order[]{triangle.vertex[0],triangle.vertex[2],triangle.vertex[1]};
-                    for(const auto v:order){if(v>=mesh->vertexCount)throw std::runtime_error("Invalid native mesh vertex index");auto inserted=remap.emplace(v,int32_t(remap.size()));
-                        if(inserted.second){const auto& vertex=mesh->vertices[v];float p[4]{};d3dx::Get().vec3Transform(p,vertex.position,reinterpret_cast<const d3dx::D3DXMATRIXF*>(input.world));
-                            if(!std::isfinite(p[3])||std::abs(p[3])<1e-8f)throw std::runtime_error("Invalid native mesh transform");
-                            part.positions.push_back({p[0]/p[3],p[1]/p[3],-p[2]/p[3]});part.uvs.push_back({vertex.uv[0],1-vertex.uv[1]});part.sourceVertices.push_back(vertex.sourceVertex);
-                            std::array<float,3> normal{};for(int r=0;r<3;++r)for(int c=0;c<3;++c)normal[r]+=inverseValues[r*4+c]*vertex.normal[c];
-                            const float length=std::sqrt(normal[0]*normal[0]+normal[1]*normal[1]+normal[2]*normal[2]);if(length>1e-8f)for(auto& n:normal)n/=length;normal[2]=-normal[2];part.normals.push_back(normal);}
-                        part.indices.push_back(inserted.first->second);
-                    }
-                }
-                for(auto& part:parts)bakeMeshes.push_back(std::move(part.second));
-
+   std::string prefix;
+   for(int i=0;i<kModelSlotCount;++i)if(app->ModelSlot(i)==source)prefix="model_"+std::to_string(i);
+   for(int i=0;i<255;++i)if(app->AccessorySlot(i)==source)prefix="accessory_"+std::to_string(i);
+   if(prefix.empty())throw std::runtime_error("Baked object was removed during sampling");
+   CaptureBakeGeometry(prefix,input.mesh,input.world,bakeMeshes);
   }
   FinishRegistration(device,savedAssignments);
  }catch(const std::exception& e){bakeError=e.what();for(auto& p:proxies)p.second->active=false;Log(nullptr,2,e.what());}
