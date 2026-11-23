@@ -16,7 +16,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ('install', 'probe', 'out'):
         parser.add_argument('--' + name, type=Path, required=True)
-    parser.add_argument('--entry', choices=('drop', 'window'), default='drop')
+    parser.add_argument('--entry', choices=('drop', 'window', 'plugin'), default='drop')
     args = parser.parse_args()
     root = args.out.resolve()
     root.mkdir(parents=True)
@@ -35,6 +35,10 @@ def main():
         probe = editor.wait(editor.probe, 'model import plugin')
         if args.entry == 'window':
             editor.load_model(main, model, 1)
+        elif args.entry == 'plugin':
+            (root / 'invalid.pmx').write_bytes(b'invalid model')
+            editor.verify(probe, 1)
+            editor.wait(lambda: editor.verify(probe, 2, allow_pending=True), 'complete native plugin import')
         else:
             editor.verify(probe, 12, lparam=main)
         editor.wait_for_models(main, 1, 'import PMX')
