@@ -34,6 +34,7 @@ typedef struct MmsProjectSaveRequestV1 {
 } MmsProjectSaveRequestV1;
 
 /* Register after querying mms.storage 1.1. Set base.h to {sizeof(table),1,1}.
+   With minor 0 the host calls only the V1 callbacks even for a larger table.
    captureProject supplies this plugin's usual project record. base.save is
    still used for history. Both borrow bytes with the same releaseBytes ABI.
    finished runs on the UI thread for a successful capture while its original

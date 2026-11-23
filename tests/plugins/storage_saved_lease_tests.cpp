@@ -124,6 +124,31 @@ void ProjectSaveCallbacks() {
         auto& state = *static_cast<State*>(ctx); ++state.finished; state.result = result;
         if (state.reader) CHECK(Read(*state.reader, state.receipt) == MMS_OK);
     };
+    // A larger allocation does not opt a V1.0 serializer into V1.1 callbacks.
+    auto padded = table;
+    padded.base.h.minor = 0;
+    StorageClient legacyClient;
+    legacyClient.id = "padded-legacy";
+    State legacyState;
+    padded.base.context = &legacyState;
+    MmsHandle legacyHandle = 0;
+    CHECK(store.Register(legacyClient, Text(legacyClient.id), &padded, sizeof(padded), &legacyHandle) == MMS_OK);
+    StorageSaveBatch legacyBatch;
+    StoredRecords legacyRecords;
+    CHECK(store.Capture(legacyRecords, &legacyBatch) == MMS_OK && legacyState.history == 1 &&
+          legacyState.captured == 0 && legacyState.released == 1 && legacyBatch.participants.empty());
+    store.FinishSave(legacyBatch, MMS_OK);
+    CHECK(legacyState.finished == 0 && store.Unregister(legacyClient, legacyHandle) == MMS_OK);
+
+    auto unsupported = table;
+    MmsHandle untouchedHandle = 91;
+    unsupported.base.h.minor = 2;
+    CHECK(store.Register(client, Text(client.id), &unsupported, sizeof(unsupported), &untouchedHandle) ==
+          MMS_E_ARGUMENT && untouchedHandle == 91);
+    unsupported.base.h.minor = 1;
+    unsupported.base.h.size = sizeof(MmsSerializerV1);
+    CHECK(store.Register(client, Text(client.id), &unsupported, sizeof(unsupported), &untouchedHandle) ==
+          MMS_E_ARGUMENT && untouchedHandle == 91);
     MmsHandle old = 0, replacement = 0;
     CHECK(store.Register(client, Text(client.id), &table, sizeof(base), &old) == MMS_E_ARGUMENT && !old);
     CHECK(store.Register(client, Text(client.id), &table, sizeof(table), &old) == MMS_OK);
