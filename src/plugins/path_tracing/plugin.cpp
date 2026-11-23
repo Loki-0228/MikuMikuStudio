@@ -862,6 +862,7 @@ struct Plugin {
     MmsHostV1 host;
     MmsDx12ViewportApiV1_6 viewport;
     decltype(MmsDx12ViewportApiV1_13::readMaterialStyles) readMaterialStyles = nullptr;
+    mms::sdk::RegistrationBundle menu;
     mms::sdk::CommandUi ui, settingsUi;
     EnvironmentImage environment;
     std::filesystem::path package;
@@ -875,7 +876,7 @@ struct Plugin {
     uint32_t reportedDenoiser = UINT32_MAX, reportedActiveDenoiser = UINT32_MAX;
 
     Plugin(const MmsHostV1& host, MmsDx12ViewportApiV1_6 viewport, mms::sdk::UiServices services)
-        : host(host), viewport(viewport), ui(services), settingsUi(std::move(services)) {}
+        : host(host), viewport(viewport), menu(services), ui(services), settingsUi(std::move(services)) {}
 };
 
 MmsResult MMS_CALL Record(void* context, const MmsDx12ViewportFrameV1* frame) noexcept {
@@ -1164,15 +1165,28 @@ MmsResult MMS_CALL Start(void* context) noexcept {
     auto& plugin = *static_cast<Plugin*>(context);
     const auto registered = RegisterProjectSettings(plugin);
     if (registered != MMS_OK) return registered;
+    constexpr char owner[] = "org.mmd-next.path-tracing";
+    constexpr char submenuId[] = "org.mmd-next.path-tracing.submenu";
+    MmsUiElementV1 submenu{};
+    submenu.h = Header<MmsUiElementV1>();
+    submenu.id = Text(submenuId);
+    submenu.ownerPlugin = Text(owner);
+    submenu.parentId = Text("mms.menu.plugins");
+    submenu.label = Text("路径追踪");
+    submenu.kind = MMS_UI_MENU;
+    submenu.capabilities = MMS_UI_CONTAINER | MMS_UI_MOVE | MMS_UI_HIDE;
+    if (const auto result = plugin.menu.AddElement(submenu)) return result;
+
     mms::sdk::CommandUiSpec menu;
     menu.id = "org.mmd-next.path-tracing.toggle";
-    menu.owner = "org.mmd-next.path-tracing";
+    menu.owner = owner;
     menu.label = "路径追踪预览（DXR）";
     menu.description = "切换 DX12 主视口的路径追踪预览";
     menu.context = &plugin;
     menu.getState = GetState;
     menu.invoke = Toggle;
     menu.menu.id = "org.mmd-next.path-tracing.menu";
+    menu.menu.parent = submenuId;
     const auto result = plugin.ui.Register(menu);
     if (result != MMS_OK) return result;
     menu.id = "org.mmd-next.path-tracing.settings";
@@ -1198,7 +1212,8 @@ MmsResult MMS_CALL Stop(void* context) noexcept {
     plugin.renderer = {};
     const auto result = plugin.settingsUi.Close();
     if (result != MMS_OK) return result;
-    return plugin.ui.Close();
+    if (const auto closed = plugin.ui.Close()) return closed;
+    return plugin.menu.Close();
 }
 void MMS_CALL Destroy(void* context) noexcept { delete static_cast<Plugin*>(context); }
 }

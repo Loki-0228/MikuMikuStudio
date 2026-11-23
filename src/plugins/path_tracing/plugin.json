@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "org.mmd-next.path-tracing",
   "name": "路径追踪预览",
-  "version": "0.9.1",
+  "version": "0.9.2",
   "kind": "native",
   "abi": { "major": 1, "minMinor": 0 },
   "entry": "MmsPathTracing.dll",
