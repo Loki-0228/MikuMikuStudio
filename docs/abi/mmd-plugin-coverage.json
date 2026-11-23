@@ -25,9 +25,9 @@
   "counts_by_status": {
     "待核查": 1488,
     "已验证": 2,
-    "部分实现": 500,
+    "部分实现": 502,
     "未实现": 2,
-    "仅布局核对": 122
+    "仅布局核对": 120
   },
   "items": [
     {
@@ -14026,12 +14026,14 @@
       "end_line": 1469,
       "declaration": "int bone_count;",
       "conditions": [],
-      "status": "仅布局核对",
+      "status": "部分实现",
       "layout_evidence": [
         "tests/legacy_memory_layout_tests.cpp:44: Model.boneCount; Release 编译及 legacy_memory_layout 通过"
       ],
-      "runtime_evidence": [],
-      "notes": "只验证字段偏移；不代表类型宽度、运行语义、固定地址访问或写回已兼容。"
+      "runtime_evidence": [
+        "build/ainakawari-v13-verified/probe.py 和 verification.json：免清单 AINakawari 与真实 PMM 同时运行，独立测试进程使用插件读端检查只读快照。从非空模型的偏移 12560 按四字节小端整数读取骨骼数，观察值为 1。"
+      ],
+      "notes": "已核对当前只读快照中的字段偏移和读取行为；普通插件直接访问、字段写回及其历史语义分别验收。"
     },
     {
       "id": "字段:mmp::MMDModelData::ik_count:23e16f79e2fc",
@@ -21076,15 +21078,16 @@
       "end_line": 2132,
       "declaration": "MMDModelData* model_data[255];",
       "conditions": [],
-      "status": "仅布局核对",
+      "status": "部分实现",
       "layout_evidence": [
         "tests/legacy_memory_layout_tests.cpp:27: App.modelSlots; Release 编译及 legacy_memory_layout 通过"
       ],
       "runtime_evidence": [
         "build/ordinary-scene-getter-20261119/summary.json：实际普通 Release 启动，免清单 ABI3 参考头探针三次回调读取 6 个模型，模型骨骼指针及 CPU 索引存在，跨线程访问为空，私有相机变更没有写回。保存重开后保留根身份并换用新模型视图。 此探针只检查所指数组存在，未逐元素重复校验。",
-        "build/mme-instances-20261119/legacy-mme-instances-am3qgixx/summary.json：同一冷缓存的两个普通 Release 与真实 MME 同时运行。ABI3 探针分别读到空场景和六个模型，工程进程的私有修改不泄漏，关闭空场景进程后工程 getter 仍可用。"
+        "build/mme-instances-20261119/legacy-mme-instances-am3qgixx/summary.json：同一冷缓存的两个普通 Release 与真实 MME 同时运行。ABI3 探针分别读到空场景和六个模型，工程进程的私有修改不泄漏，关闭空场景进程后工程 getter 仍可用。",
+        "build/ainakawari-v13-verified/probe.py 和 verification.json：免清单 AINakawari 与真实 PMM 同时运行，独立测试进程使用插件读端检查只读快照。快照读取 0xBE8 处的 255 个模型指针槽，得到一个非空模型。"
       ],
-      "notes": "只验证字段偏移；不代表类型宽度、运行语义、固定地址访问或写回已兼容。"
+      "notes": "已核对当前只读快照中的字段偏移和读取行为；普通插件直接访问、字段写回及其历史语义分别验收。"
     },
     {
       "id": "字段:mmp::MMDMainData::select_model:d9a629932985",

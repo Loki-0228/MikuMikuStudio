@@ -1,5 +1,11 @@
 # 工程加载、保存与失败恢复
 
+SAVE-02：真实 MME 0.37、合并版 MMDFacade 和 Release 测试宿主在独立非输入桌面完成定时备份与重叠保存。两次重开均报告 outcome=pair，重叠保存的完成消息确认 PMM、EMM、插件伴随文件全部发布。重开前后分别核对 11 和 14 个文件，哈希一致。报告见 build/mme-pair-private/mme-save-uzmel4zs/results.json。本次仅验证文件完整性。 另行启用像素断言后，首次打开基准工程时，效果开启、关闭和恢复三次均得到 0 个绿色像素，开关前后的像素哈希一致。该次在保存阶段的基准检查失败，未进入独立进程重开；证据见 build/mme-pair-private/mme-save-1t_61uy0。
+
+SAVE-02：存储服务已修复恢复数据准备完成但尚未提交时丢弃保存结束通知的问题。Release 测试 storage_saved_lease 验证原注册者只收到一次成功通知，恢复可继续提交，后续重复结束不会覆盖结果。回调内 readSaved 返回原工程的版本与字节；下一工程提交后，新读取返回新数据，回调所持旧数据在释放前仍有效。此项为存储服务级回归。
+
+SAVE-02 捕获失败回归：Release 的 plugin_abi_tests --storage-capture-only 在非输入桌面通过 379 项检查。第二个序列化器拒绝保存时，调用方上一份捕获的全部记录（含缺失插件的原始字节与版本）保持一致；重试成功后读取到更新值。配对保存磁盘恢复在同一测试中独立验证。文件符号链接夹具因 Win32 1314 跳过。日志见 build/modern/tests/storage-lease-private/capture.log。
+
 [返回功能总览](README.md)
 
 ## 当前推进范围

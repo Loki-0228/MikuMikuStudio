@@ -1,5 +1,9 @@
 # 场景求值、骨骼、网格与材质
 
+模型骨骼数的对照：旧插件快照的 MMDModelData::bone_count 和 DX9 材质服务 readObject 返回模型记录中的骨骼数。原生求值服务 describeSource 返回此次捕获的骨骼数，仅捕获表情时为 0。Release 测试 plugin_abi_evaluation_channels 覆盖骨骼、表情和双通道三种组合，并校验旧版描述结构的写入边界。DX9 路径在此项仅核对宿主源码。
+
+Release 回归：plugin_abi_evaluation_store 与 plugin_abi_evaluation_parent_state 通过。evaluation_lifecycle_tests 在私有桌面加载原生测试 DLL，通过 700 项断言，覆盖读取进行中延迟卸载、释放最后句柄后的内存计费及最终销毁。普通 CTest 本轮以 0xc0000142 退出。私有桌面运行日志位于 build/modern/tests/evaluation-lifecycle-private/result.log。
+
 [返回功能总览](README.md)
 
 ## 当前推进范围

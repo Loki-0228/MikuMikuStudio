@@ -27,6 +27,8 @@ typedef struct MmsEvaluationSourceQueryV1 {
     uint64_t maxRetainedBytes; /* Zero selects the host's default. */
     uint32_t flags, reserved; /* Both zero. */
 } MmsEvaluationSourceQueryV1;
+/* SourceInfo counts describe channels captured in this source. A morph-only
+ * capture reports zero bones even when its model has bones. */
 typedef struct MmsEvaluationSourceInfoV1 {
     MmsHeader h;
     MmsObjectRef object;

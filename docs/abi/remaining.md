@@ -16,6 +16,10 @@
 
 侧边会话「排查 MMD-AINakawari 兼容性」的结论已归入 [EDIT-02 原生动作插件验收](history.md#原生动作插件的读取与写回)。只读快照、受控写回、原生插件生成闭环分别验收。骨骼 HUD 与数值框权限的区分、撤销／重做间隙的对齐归入日常编辑与界面验收。
 
+AINakawari 0.6.0 分发兼容性已用正式 v1.3 ZIP（SHA-256 c47020e9a237363a2718bdec8afa9ffb18c8530772a5215b26ce1530b7470468）在原版插件副本上复核。v1.2 升级后保留原清单，再次安装所得文件一致，恢复后比较的 118 个文件路径及 SHA-256 全部与安装前一致。此项覆盖安装与恢复，面板和 Python Hub 联动仍待端到端验收。 在非输入桌面复测时，原生面板已创建；v1.3 的 Python Hub 在处理 --attach 时找不到传入的 MMS HWND，随后调用 _finish 并退出。证据位于 build/ainakawari-v13-verified/diagnosis/hub-stderr.log。
+
+候选启动器仅向 Python 传递复制的当前桌面句柄。隔离测试同时观测到宿主的原生面板、所属 Python 子进程的消息窗口，Python 已回写关键帧范围提示。使用真实 PMM 验证了免清单启动、读取 1 个模型和 1 根骨骼、拒绝范围外读取及释放快照。在该次运行中宿主与插件正常退出路径的宿主返回码为 0；UpdateCoordinator 的消息窗口销毁耗时 77.5 秒，退出延迟仍待修复。结果见 build/ainakawari-v13-verified/verification.json 和 host.log。同一宿主和 PMM 的无插件对照也在销毁该消息窗口时等待 29.25 秒，最终返回 0；见 build/ainakawari-v13-verified/control-host.log。v1.4 补丁独立发布了已验证的桌面继承修复，SHA-256 为 0cd84477392e8235a59334372dd031545a7ed62d9f9c21e9f75c3cc1dbbf82f0。 读端契约回归见 tests/plugins/test_ainakawari_snapshot_contract.py，覆盖扩展 V1 描述符、嵌套区间、跨相邻区间拒绝、释放后读取和拒绝不兼容描述符时归还快照。
+
 ## ABI-00 项目重置与PMM加载失败恢复
 
 来源与实现核对：[project.md](../../docs/abi/project.md)、[pmm_load_shell.cpp](../../src/io/pmm_load_shell.cpp)、[path_resolve.cpp](../../src/model/path_resolve.cpp)、[effect_paths.cpp](../../src/exports/effect_paths.cpp)。
