@@ -15,7 +15,7 @@ def text(value):
 
 VSQ_FACES = ("あ", "い", "う", "お")
 
-def pmx(include_face_row=False, include_vsq_faces=False, include_bone_row=False):
+def pmx(include_face_row=False, include_vsq_faces=False, include_bone_row=False, materials=((15, 6),)):
     # MMS's current file importer accepts PMX 2.0. The QDEF ABI record is
     # exercised separately by the C++ probe, not mislabeled as 2.1 file support.
     data = bytearray(b"PMX " + p("<f", 2.0) + bytes([8, 0, 1, 1, 1, 1, 1, 1, 1]))
@@ -34,10 +34,12 @@ def pmx(include_face_row=False, include_vsq_faces=False, include_bone_row=False)
             data += p("<4b4f", 0, 1, 2, 3, .1, .2, .3, .4)
         data += p("<f", .5)
     data += p("<i6Bi", 6, 0, 1, 2, 2, 3, 4, 1) + text("color.bmp")
-    data += p("<i", 1) + text("材质") + text("material")
-    data += p("<11fB5fbbBBB", .8, .7, .6, 1, .1, .2, .3, 8, .4, .3, .2,
-              15, 0, 0, 0, 1, .5, 0, -1, 0, 1, 0)
-    data += text("") + p("<i", 6)
+    data += p("<i", len(materials))
+    for flags, count in materials:
+        data += text("材质") + text("material")
+        data += p("<11fB5fbbBBB", .8, .7, .6, 1, .1, .2, .3, 8, .4, .3, .2,
+                  flags, 0, 0, 0, 1, .5, 0, -1, 0, 1, 0)
+        data += text("") + p("<i", count)
     data += p("<i", 4)
     for i in range(4):
         data += text("骨骼" + str(i)) + text("bone" + str(i))
@@ -76,7 +78,7 @@ def pmx(include_face_row=False, include_vsq_faces=False, include_bone_row=False)
         .5, 4.5, 0, .05, .1, .15, -1, -2, -3, 1, 2, 3, -.1, -.2, -.3, .1, .2, .3, 2, 3, 4, 5, 6, 7)
     return data
 
-def pmd(include_vsq_faces=False, include_bone_row=False, material_index_counts=(6,)):
+def pmd(include_vsq_faces=False, include_bone_row=False, material_index_counts=(6,), material_edges=None):
     fixed = lambda value, size: value.encode("cp932").ljust(size, b"\0")
     data = bytearray(b"Pmd" + p("<f", 1.) + fixed("ABI PMD", 20) + bytes(256))
     positions = [(-6, 4, 0), (-6, 16, 0), (6, 4, 0), (6, 16, 0)]
@@ -84,8 +86,10 @@ def pmd(include_vsq_faces=False, include_bone_row=False, material_index_counts=(
     for pos in positions:
         data += p("<8fHHBB", *pos, 0, 0, -1, 0, 0, 0, 0, 100, 0)
     data += p("<I6HI", 6, 0, 1, 2, 2, 1, 3, len(material_index_counts))
-    for count in material_index_counts:
-        data += p("<11fBBI", .8, .8, .8, 1, 1, 0, 0, 0, .4, .4, .4, 255, 0, count) + fixed("color.bmp", 20)
+    if material_edges is None:
+        material_edges = [0] * len(material_index_counts)
+    for count, edge in zip(material_index_counts, material_edges, strict=True):
+        data += p("<11fBBI", .8, .8, .8, 1, 1, 0, 0, 0, .4, .4, .4, 255, edge, count) + fixed("color.bmp", 20)
     data += p("<H", 1 + include_bone_row) + fixed("root", 20) + p("<HHBH3f", 65535, 0, 0, 0, 0, 0, 0)
     if include_bone_row:
         data += fixed("move", 20) + p("<HHBH3f", 0, 0, 1, 0, 0, 3, 0)

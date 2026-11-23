@@ -128,7 +128,7 @@ int main() {
         mdl::PmxVertex pmxVertices[3]{};
         std::uint16_t pmdIndices[3]{2, 1, 0};
         std::uint32_t pmxIndices[3]{1, 2, 0};
-        mdl::ModelMaterialRecord materials[1]{};
+        mdl::ModelMaterialRecord pmdMaterials[1]{}, pmxMaterials[2]{};
         mdl::BoneRecord bones[1]{};
         mdl::BoneKey keys[1]{};
         mdl::IkChain chains[1]{};
@@ -137,21 +137,27 @@ int main() {
         unsigned char active[1]{1};
         auto modelName = Text(L"模型的完整名称");
         auto boneName = Text(L"超过 Shift-JIS 短名称长度的完整骨骼名称");
-        materials[0].diffuse[0] = .25f; materials[0].diffuseMirror[0] = .5f;
-        materials[0].specular[1] = .7f; materials[0].ambient[2] = .9f;
-        materials[0].specularPower = 12; materials[0].doubleSided = 1;
-        materials[0].faceVertexCount = 3; materials[0].flags = 0x11;
-        materials[0].sphereMode = 2; materials[0].edgeColor[3] = .8f;
-        std::wcscpy(materials[0].texturePath, L"纹理.png");
-        std::wcscpy(materials[0].spherePath, L"反射.spa");
-        std::wcscpy(materials[0].toonPath, L"toon01.bmp");
+        pmdMaterials[0].diffuse[0] = .25f; pmdMaterials[0].diffuseMirror[0] = .5f;
+        pmdMaterials[0].specular[1] = .7f; pmdMaterials[0].ambient[2] = .9f;
+        pmdMaterials[0].specularPower = 12; pmdMaterials[0].doubleSided = 1;
+        pmdMaterials[0].faceVertexCount = 3;
+        pmdMaterials[0].sphereMode = 2; pmdMaterials[0].edgeColor[3] = .8f;
+        std::wcscpy(pmdMaterials[0].texturePath, L"纹理.png");
+        std::wcscpy(pmdMaterials[0].spherePath, L"反射.spa");
+        std::wcscpy(pmdMaterials[0].toonPath, L"toon01.bmp");
+        pmxMaterials[0].faceVertexCount = 3;
+        pmxMaterials[0].flags = mmp::MMDMaterialData::kFlagDoubleSided;
+        pmxMaterials[1].doubleSided = 1;
+        pmxMaterials[1].flags = mmp::MMDMaterialData::kFlagDoubleSided | mmp::MMDMaterialData::kFlagEdge;
         pmdVertices[2].position[0] = 3.25f;
         pmxVertices[1].position[2] = -7.5f;
         pmxVertices[1].additionalUvByComponent[2][1] = .6f;
         for (auto* model : {pmd.get(), pmx.get()}) {
             model->vertexCount = 3; model->indexCount = 3;
-            model->materialCount = 1; model->materials = materials;
         }
+        pmd->materialCount = 1; pmd->materials = pmdMaterials;
+        pmx->materialCount = 2; pmx->materials = pmxMaterials;
+        pmx->physicsMode = 2;
         pmd->rawVertices = pmdVertices; pmd->indices = pmdIndices;
         pmx->pmxVertices = pmxVertices; pmx->indices = pmxIndices;
         // A narrow GPU index format must NOT truncate the PMX CPU array.
@@ -183,25 +189,29 @@ int main() {
         Check(std::wcscmp(b->pmx_name_jp_utf16, L"模型的完整名称") == 0 && b->pmx_name_jp_utf16 != modelName.get(), "owned model UTF-16");
         Check(std::wcscmp(b->bone_current_data[0].name_utf16, boneName.get()) == 0 &&
               b->bone_current_data[0].name_utf16 != boneName.get(), "owned full bone UTF-16");
-        Check(a->materials != reinterpret_cast<const mmp::MMDMaterialData*>(materials), "material isolation");
+        Check(a->materials != reinterpret_cast<const mmp::MMDMaterialData*>(pmdMaterials), "material isolation");
         const auto& material = a->materials[0];
         Check(material.material.Diffuse.r == .25f && material.material.Ambient.r == .5f &&
               material.material.Specular.g == .7f && material.material.Emissive.b == .9f &&
               material.material.Power == 12, "reference D3DMATERIAL9 channels");
-        Check(material.edge_enabled == 1 && material.material_flag == 0x11 && material.sphere_mode == 2 &&
+        Check(material.edge_enabled == 1 && material.material_flag == 0 && material.sphere_mode == 2 &&
               material.face_index_count == 3 && std::wcscmp(material.texture_path, L"纹理.png") == 0,
               "reference material paths and flags");
+        Check(b->material_count == 2 && b->materials[0].edge_enabled == 0 && b->materials[0].material_flag == 0x01 &&
+              b->materials[1].edge_enabled == 1 && b->materials[1].material_flag == 0x11,
+              "PMX double-sided materials retain independent edge flags");
         const auto* copiedChains = static_cast<const mdl::IkChain*>(b->ik_chains);
         Check(copiedChains != chains && copiedChains[0].links != links && copiedChains[0].links[0] == 0 &&
               copiedChains[0].iterations == 40, "IK chain nested ownership");
         Check(b->bone_kf_valid[0] == 1 && b->bone_kf_node_indices[0] == 0, "playback cursors");
         CheckRange(snapshot, a->index_array, 3 * sizeof(std::uint32_t));
         CheckRange(snapshot, b->pmx_vertex_records, sizeof(pmxVertices));
-        CheckRange(snapshot, a->materials, sizeof(materials));
+        CheckRange(snapshot, a->materials, sizeof(pmdMaterials));
+        CheckRange(snapshot, b->materials, sizeof(pmxMaterials));
         CheckRange(snapshot, b->pmx_name_jp_utf16, (std::wcslen(modelName.get()) + 1) * sizeof(wchar_t));
         // Free source owners and overwrite stack-backed geometry after capture.
         modelName.reset(); boneName.reset(); pmx.reset(); pmd.reset(); app.reset();
-        pmdIndices[0] = 0; pmxVertices[1].position[2] = 0; materials[0].diffuse[0] = 0;
+        pmdIndices[0] = 0; pmxVertices[1].position[2] = 0; pmdMaterials[0].diffuse[0] = 0;
         Check(a->index_array[0] == 2 && a->materials[0].material.Diffuse.r == .25f &&
               static_cast<const mdl::PmxVertex*>(b->pmx_vertex_records)[1].position[2] == -7.5f &&
               std::wcscmp(b->pmx_name_jp_utf16, L"模型的完整名称") == 0, "geometry survives source retirement");

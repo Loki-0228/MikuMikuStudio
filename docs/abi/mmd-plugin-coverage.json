@@ -11113,9 +11113,11 @@
         "tests/legacy_memory_layout_tests.cpp:134: Material.doubleSided; 普通及 D3DX 分支编译通过"
       ],
       "runtime_evidence": [
-        "tests/legacy_scene_geometry_tests.cpp: PMD/PMX、所有权及参考头读取通过；StageNoRay 六模型几何快照通过"
+        "tests/legacy_scene_geometry_tests.cpp: PMD/PMX、所有权及参考头读取通过；StageNoRay 六模型几何快照通过",
+        "tests/legacy_scene_geometry_tests.cpp: PMD 描边开启且原始标志为 0，PMX 双面与描边独立；build/pmd-material-flags-20261124/legacy-geometry.log",
+        "tests/plugins/run_model_material_flags_probe.py: 免清单原生插件在普通宿主导入并重开 PMM，逐材质读取 mms.scene；build/pmd-material-flags-20261124/final/verification.json"
       ],
-      "notes": "仅受控只读快照；几何按需申请，未接通通用原生 getter 和受控写回。"
+      "notes": "旧接口提供受控只读快照，夹具分别核对描边字节和 PMX 原始标志。原生插件通过 MmsMaterialV1.flags 的 MMS_SCENE_MATERIAL_EDGE 位读取 PMD／PMX 的材质描边。旧插件现场逐字段读取和受控写回仍待验证。"
     },
     {
       "id": "字段:mmp::MMDMaterialData::edge_color:625256d216ad",
@@ -11187,9 +11189,11 @@
         "tests/legacy_memory_layout_tests.cpp:138: Material.flags; 普通及 D3DX 分支编译通过"
       ],
       "runtime_evidence": [
-        "tests/legacy_scene_geometry_tests.cpp: PMD/PMX、所有权及参考头读取通过；StageNoRay 六模型几何快照通过"
+        "tests/legacy_scene_geometry_tests.cpp: PMD/PMX、所有权及参考头读取通过；StageNoRay 六模型几何快照通过",
+        "tests/legacy_scene_geometry_tests.cpp: PMD 描边开启且原始标志为 0，PMX 双面与描边独立；build/pmd-material-flags-20261124/legacy-geometry.log",
+        "tests/plugins/run_model_material_flags_probe.py: 免清单原生插件在普通宿主导入并重开 PMM，逐材质读取 mms.scene；build/pmd-material-flags-20261124/final/verification.json"
       ],
-      "notes": "仅受控只读快照；几何按需申请，未接通通用原生 getter 和受控写回。"
+      "notes": "旧接口提供受控只读快照，PMD 的原始 material_flag 保持为零。原生 mms.scene 对 PMX 返回源标志字节；PMD 单独的描边开关映射到 0x10。mms.scene.evaluate 1.7 的 materialFlags 仍为原始字节。旧插件现场逐字段读取和受控写回仍待验证。"
     },
     {
       "id": "字段:mmp::MMDMaterialData::sphere_mode:c77b3e1eb2e5",

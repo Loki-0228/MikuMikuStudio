@@ -137,6 +137,8 @@ mms_embed_plugin_manifest(my_plugin "${CMAKE_CURRENT_SOURCE_DIR}/plugin.json")
 
 绑定通道返回一个 `MmsBindingV1`。`vertexBindings` 是 `uint32_t` 数组，逐个显示顶点指向 `bindVertices` 的索引。阶段 0 的 `morphVertices` 与 `bindVertices` 相同。SDEF 的 `sdefR0`、`sdefR1` 是相对于加权中心的偏移。QDEF 使用 `MMS_WEIGHT_QDEF`，携带四个骨骼 ID 及权重。附件的权重类型为 `MMS_WEIGHT_NONE`，骨骼 ID 和权重均为零。
 
+模型的 `MmsMaterialV1.flags` 使用 `MMS_SCENE_MATERIAL_*` 位。PMX 保留材质的原始标志字节，包括双面绘制（`0x01`）和描边（`0x10`）。PMD 只提供材质描边开关，开启时返回 `0x10`，关闭时返回零。需要判断双面的插件应单独测试 `MMS_SCENE_MATERIAL_DOUBLE_SIDED`。具体绘制回合还会根据透明度及渲染模式设置剔除状态。[材质标志定义](include/mms/scene.h)
+
 纹理记录提供 MMS 加载器保留的路径。宽、高、格式和色彩空间为零，表示尚未查询；这不代表资源尺寸为零。材质的纹理 ID 指向同一对象的纹理通道，空 ID 表示没有关联。网格、绑定和材质内容按已观察的通道检测变化，更新场景修订号；仅改变查询通道不产生新修订。工程编辑事务尚未发布，后续写入必须统一提交修订和撤销记录。
 
 物理记录是原始绑定配置。刚体 world 为初始世界矩阵，bodyToBone 将刚体世界矩阵还原为绑定骨骼世界矩阵。速度为零；inertia 是刚体局部坐标的 3×3 惯性矩阵，mode=0 的有效惯性为零，mass 保留源配置。mode 的 0、1、2 分别对应跟随骨骼、动态、动态并保留骨骼位置的原生模式。group 是碰撞组编号，collisionMask 保留宿主的碰撞掩码。

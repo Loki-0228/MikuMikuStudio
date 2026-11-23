@@ -19,6 +19,16 @@
 #define MMS_CHANNEL_DRAW_ORDER 512u
 #define MMS_OBJECT_MODEL 1u
 #define MMS_OBJECT_ACCESSORY 2u
+/* Source model draw flags reported by MmsMaterialV1.flags.
+   PMX preserves the material flag byte. PMD supplies the edge flag only. */
+#define MMS_SCENE_MATERIAL_DOUBLE_SIDED       0x01u
+#define MMS_SCENE_MATERIAL_GROUND_SHADOW      0x02u
+#define MMS_SCENE_MATERIAL_CAST_SELF_SHADOW   0x04u
+#define MMS_SCENE_MATERIAL_RECEIVE_SELF_SHADOW 0x08u
+#define MMS_SCENE_MATERIAL_EDGE               0x10u
+#define MMS_SCENE_MATERIAL_VERTEX_COLOR       0x20u
+#define MMS_SCENE_MATERIAL_POINT              0x40u
+#define MMS_SCENE_MATERIAL_LINE               0x80u
 #define MMS_SCENE_EDIT_SERVICE "mms.scene.edit"
 #define MMS_VERTEX_EDGE_DISABLED 1u
 #define MMS_WEIGHT_BDEF1 0u
@@ -142,7 +152,7 @@ typedef struct MmsMaterialV1 {
 	MmsId id, sourceId;
 	MmsString name;
 	float diffuse[4], ambient[3], specular[3], power, edgeColor[4], edgeSize;
-	uint32_t flags, sphereMode;
+	uint32_t flags, sphereMode; /* flags uses MMS_SCENE_MATERIAL_* */
 	MmsId texture, sphere, toon;
 	float textureMul[4], textureAdd[4], sphereMul[4], sphereAdd[4], toonMul[4], toonAdd[4];
 } MmsMaterialV1;

@@ -59,7 +59,7 @@ MmsResult ReadMesh(Probe& p, MmsHandle handle, MmsObjectRef object) {
     return mesh.vertices.count >= 3 && mesh.triangles.count >= 1 ? MMS_OK : p.Fail("model mesh has no indexed triangle");
 }
 
-MmsResult CheckPmdMaterialNames(Probe& p) {
+MmsResult InspectMaterials(Probe& p, bool reportFlags) {
     const MmsSceneQueryV1 query{Header<MmsSceneQueryV1>(), MMS_STAGE_BIND, MMS_SCENE_CURRENT_TIME,
         MMS_CHANNEL_MATERIALS};
     MmsSnapshotV1 snapshot{};
@@ -71,7 +71,26 @@ MmsResult CheckPmdMaterialNames(Probe& p) {
     } lease{p, snapshot.handle};
     MmsSpan objects{}, materials{};
     if (const auto status = p.scene.objects(p.scene.context, snapshot.handle, &objects)) return status;
-    if (objects.count != 1 || objects.stride != sizeof(MmsObjectV1) || !objects.data) return MMS_E_NOT_READY;
+    if (objects.count != (reportFlags ? 2u : 1u) || objects.stride != sizeof(MmsObjectV1) || !objects.data)
+        return MMS_E_NOT_READY;
+    if (reportFlags) {
+        const auto* models = static_cast<const MmsObjectV1*>(objects.data);
+        for (size_t i = 0; i < objects.count; ++i) {
+            const auto& object = models[i];
+            if (object.kind != MMS_OBJECT_MODEL || !object.sourcePath.data)
+                return p.Fail("expected loaded PMD and PMX models");
+            if (const auto r = p.scene.readChannel(p.scene.context, snapshot.handle, object.object,
+                                                    MMS_CHANNEL_MATERIALS, &materials)) return r;
+            if (!materials.data || materials.stride != sizeof(MmsMaterialV1))
+                return p.Fail("invalid material channel layout");
+            std::string line = "MODEL_MATERIAL_FLAGS\t";
+            line.append(object.sourcePath.data, object.sourcePath.bytes);
+            const auto* values = static_cast<const MmsMaterialV1*>(materials.data);
+            for (size_t j = 0; j < materials.count; ++j) line += "\t" + std::to_string(values[j].flags);
+            p.host.log(p.host.context, 1, {line.data(), line.size()});
+        }
+        return MMS_OK;
+    }
     const auto& object = *static_cast<const MmsObjectV1*>(objects.data);
     if (const auto status = p.scene.readChannel(p.scene.context, snapshot.handle, object.object, MMS_CHANNEL_MATERIALS, &materials)) return status;
     if (materials.count != 3 || materials.stride != sizeof(MmsMaterialV1) || !materials.data)
@@ -274,7 +293,7 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM action, LPARAM dat
         }
         if (action == 9) return Same(p.removed, p.b) ? MMS_OK : MMS_E_NOT_READY;
         if (action == 12) return DropSource(reinterpret_cast<HWND>(data));
-        if (action == 13) return CheckPmdMaterialNames(p);
+        if (action == 13 || action == 16) return InspectMaterials(p, action == 16);
         if (action == 14 || action == 15) return CheckMmeRows(p, reinterpret_cast<HWND>(data), action == 14);
         if (action >= 3 && action <= 8) return InspectScene(p, unsigned(action));
         return MMS_E_ARGUMENT;

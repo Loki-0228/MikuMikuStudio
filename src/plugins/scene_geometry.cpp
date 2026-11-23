@@ -123,7 +123,9 @@ MmsResult Model(SceneIdentity& ids, SceneData& data, Geometry& result, const voi
         value.name = data.Keep(Utf8(text_encoding::MaterialName(model, i, false)));
         Copy(value.diffuse, source.diffuse); Copy(value.ambient, source.ambient); Copy(value.specular, source.specular);
         value.power = source.specularPower; Copy(value.edgeColor, source.edgeColor); value.edgeSize = source.edgeSize;
-        value.flags = pmx ? source.flags : (source.doubleSided ? 1u : 0u); value.sphereMode = source.sphereMode;
+        // The legacy byte named doubleSided stores PMD's per-material edge flag.
+        value.flags = pmx ? source.flags : (source.doubleSided ? MMS_SCENE_MATERIAL_EDGE : 0u);
+        value.sphereMode = source.sphereMode;
         if (pmx && model.materialMorphPools.base) {
             const auto& base = model.materialMorphPools.base[i].channels;
             Copy(value.diffuse, base.diffuse); Copy(value.ambient, base.ambient); Copy(value.specular, base.specular);
