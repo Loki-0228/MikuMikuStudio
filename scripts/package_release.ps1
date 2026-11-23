@@ -63,12 +63,8 @@ foreach ($build in $builds) {
     New-Item -ItemType Directory -Path $stage | Out-Null
     Copy-Item -LiteralPath (Join-Path $build.Path 'Release/MikuMikuStudio.exe') -Destination $stage
     Copy-Item -LiteralPath (Join-Path $build.Path 'Release/MMDFacade.dll') -Destination $stage
-    Copy-Item -LiteralPath (Join-Path $build.Path 'Release/MMHack.dll') -Destination $stage
     $pluginRoot = Join-Path $stage 'PLUGINS'
     New-Item -ItemType Directory -Path $pluginRoot | Out-Null
-    $legacyMmdRoot = Join-Path $pluginRoot 'LEGACY'
-    New-Item -ItemType Directory -Path $legacyMmdRoot | Out-Null
-    Copy-Item -LiteralPath (Join-Path $build.Path 'Release/PLUGINS/LEGACY/MMDPlugin.dll') -Destination $legacyMmdRoot
     $cameraRoot = Join-Path $pluginRoot 'first-person-camera'
     New-Item -ItemType Directory -Path $cameraRoot | Out-Null
     foreach ($cameraFile in @('MMSFirstPersonCamera.dll', 'LICENSE', 'README.md')) {
@@ -82,6 +78,10 @@ foreach ($build in $builds) {
     [IO.File]::WriteAllText((Join-Path $pluginRoot 'config.json'), '{"schemaVersion":1,"maxDepth":2,"disabledPlugins":[]}' + "`n")
     Copy-Item -LiteralPath (Join-Path $repo 'LICENSE') -Destination $stage
     Copy-Item -LiteralPath (Join-Path $repo 'licenses') -Destination $stage -Recurse
+    Copy-Item -LiteralPath (Join-Path $repo 'third_party/native_ui/LICENSE') -Destination (Join-Path $stage 'licenses/native_ui-LICENSE.txt')
+    if ($build.Profile -eq 'full') {
+        Copy-Item -LiteralPath (Join-Path $repo 'third_party/bullet3/LICENSE.txt') -Destination (Join-Path $stage 'licenses/Bullet3-LICENSE.txt')
+    }
     [IO.File]::WriteAllText((Join-Path $stage 'RELEASE_NOTES.md'), $releaseNotes)
     $readme = @"
 # MikuMikuStudio $Version ($($build.Name))

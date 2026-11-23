@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import argparse
 import hashlib
-import json
 from pathlib import Path
 import re
+import runpy
 import shutil
 import stat
 import struct
@@ -17,14 +17,20 @@ import zipfile
 
 
 BUILD_FILES = (
-    "MikuMikuDance.exe",
+    "MikuMikuStudio.exe",
     "MMDFacade.dll",
-    "MMHack.dll",
-    "PLUGINS/LEGACY/MMDPlugin.dll",
     "PLUGINS/first-person-camera/MMSFirstPersonCamera.dll",
 )
+inspect_pe = runpy.run_path(str(Path(__file__).resolve().parents[1] / "tests/plugins/pe_audit.py"))["inspect"]
+FACADE_EXPORTS = {
+    "ExpGetPmdNum", "getHWND", "getMMDPluginVersion", "MMSRegisterLegacyEffectOwner",
+    "MMSInitializeBuiltinMme",
+}
+STANDALONE_BRIDGES = {"mmdplugin.dll", "mmhack.dll"}
 CAMERA_DIR = "PLUGINS/first-person-camera"
 EXTRA_FILES = {f"{CAMERA_DIR}/{name}": f"src/legacy_first_person/{name}" for name in ("LICENSE", "README.md")}
+EXTRA_FILES["licenses/native_ui-LICENSE.txt"] = "third_party/native_ui/LICENSE"
+EXTRA_FILES["licenses/Bullet3-LICENSE.txt"] = "third_party/bullet3/LICENSE.txt"
 # Do not copy entire directories from a development checkout.
 REPO_FILES = (
     "LICENSE",
@@ -35,18 +41,20 @@ REPO_FILES = (
     "licenses/MinHook-LICENSE.txt",
     "licenses/README.md",
     "licenses/SMAA-LICENSE.txt",
+    "licenses/ufbx-LICENSE.txt",
 )
 DEFAULT_BUILD = Path("build/cmake")
 DEFAULT_RELEASE = Path("build/release")
 DEFAULT_TEMPLATE = Path("build/packages/mms-adaptive-ui-template.zip")
-PACKAGE_FILES = frozenset((*BUILD_FILES, *REPO_FILES, *EXTRA_FILES, f"{CAMERA_DIR}/plugin.json", DEFAULT_TEMPLATE.name))
-PACKAGE_DIRS = frozenset(("PLUGINS/LEGACY", "PLUGINS", "licenses", CAMERA_DIR))
+PACKAGE_FILES = frozenset((*BUILD_FILES, *REPO_FILES, *EXTRA_FILES, DEFAULT_TEMPLATE.name))
+PACKAGE_DIRS = frozenset(("PLUGINS", "licenses", CAMERA_DIR))
 # Recognize only previous package-owned providers and camera package when rebuilding staging.
 # New output never contains these old locations, and adjacent user files still fail.
 PREVIOUS_PROVIDER_DIRS = ("PLUGINS/legacy-mmdplugin", "legacy-mmdplugin")
 PREVIOUS_CAMERA_DIR = "optional-plugins/first-person-camera"
 PREVIOUS_PACKAGE_DIRS = frozenset((*PREVIOUS_PROVIDER_DIRS, "optional-plugins", PREVIOUS_CAMERA_DIR))
 PREVIOUS_PACKAGE_FILES = frozenset(
+    ["MikuMikuDance.exe", "MMHack.dll", f"{CAMERA_DIR}/plugin.json"] +
     [f"{directory}/MMDPlugin.dll" for directory in PREVIOUS_PROVIDER_DIRS] +
     [f"{PREVIOUS_CAMERA_DIR}/{name}" for name in ("MMSFirstPersonCamera.dll", "plugin.json", "LICENSE", "README.md")])
 
@@ -99,6 +107,22 @@ def require_x64_pe(path: Path) -> None:
             raise ValueError(f"不是预期的 Windows x64 PE 文件：{path}")
 
 
+def require_combined_bridge(stage: Path) -> None:
+    for name in ("MikuMikuStudio.exe", "MMDFacade.dll"):
+        path = stage / name
+        try:
+            image = inspect_pe(path)
+        except (ValueError, struct.error) as error:
+            raise ValueError(f"无法核对 PE 导入和导出：{path}：{error}") from error
+        imports = {entry["dll"].casefold() for entry in image["imports"]}
+        if standalone := imports & STANDALONE_BRIDGES:
+            raise ValueError(f"{name} 仍依赖独立兼容 DLL：{', '.join(sorted(standalone))}")
+        if name == "MMDFacade.dll":
+            exports = {entry["name"] for entry in image["exports"] if "forwarded_to" not in entry}
+            if missing := FACADE_EXPORTS - exports:
+                raise ValueError(f"{name} 缺少合并版兼容导出：{', '.join(sorted(missing))}")
+
+
 def check_release(release: Path, force: bool) -> None:
     if is_link(release) or (release.exists() and not release.is_dir()):
         raise ValueError(f"发布路径必须是普通目录：{release}")
@@ -115,9 +139,9 @@ def check_release(release: Path, force: bool) -> None:
 
 
 def require_template(repo: Path, template: Path) -> None:
-    if not template.exists() and template == (repo / DEFAULT_TEMPLATE).resolve():
+    if template == (repo / DEFAULT_TEMPLATE).resolve():
         command = [sys.executable, str(repo / "tools/package-adaptive-ui-template.py")]
-        if template.with_suffix("").exists():
+        if template.with_suffix("").exists() or template.exists():
             command.append("--refresh")
         subprocess.run(command, check=True)
     require_file(template)
@@ -185,16 +209,7 @@ def stage_package(repo: Path, build: Path, release: Path, template: Path, force:
             shutil.copyfile(source_path, target)
             report.append(f"{file_digest(target)}  {target.stat().st_size}  {name}")
 
-        name = f"{CAMERA_DIR}/plugin.json"
-        target = stage / name
-        target.write_text(json.dumps(dict(schemaVersion=1, id="org.mikumikustudio.legacy.first-person-camera",
-            name="FirstPersonCamera (MMS)", version="1.0.0", kind="legacy_mmdplugin",
-            profile="first_person_camera_v4", entry="MMSFirstPersonCamera.dll",
-            sha256=file_digest(stage / CAMERA_DIR / "MMSFirstPersonCamera.dll"),
-            architecture="x64", minWindows="6.1.0", reloadPolicy="restart"), indent=2) + "\n", encoding="utf-8")
-        report.append(f"{file_digest(target)}  {target.stat().st_size}  {name}")
-        report.sort(key=lambda line: line.split("  ", 2)[2])
-
+        require_combined_bridge(stage)
         check_release(release, force)
         try:
             if release.exists():

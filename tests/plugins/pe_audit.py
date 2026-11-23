@@ -59,14 +59,22 @@ def inspect(path):
                 i += 1
             imports.append(dict(dll=string(name), delayed=index == 13, symbols=symbols))
     exports = []
-    rva, _ = struct.unpack_from("<II", data, directories)
+    rva, size = struct.unpack_from("<II", data, directories)
     if rva:
         base = offset(rva)
         first, functions, names, addresses, name_table, ordinals = struct.unpack_from("<IIIIII", data, base + 16)
         for i in range(names):
             name = string(struct.unpack_from("<I", data, offset(name_table + i * 4))[0])
-            ordinal = first + struct.unpack_from("<H", data, offset(ordinals + i * 2))[0]
-            exports.append(dict(name=name, ordinal=ordinal))
+            index = struct.unpack_from("<H", data, offset(ordinals + i * 2))[0]
+            if index >= functions:
+                raise ValueError(f"invalid export ordinal index in {path}: {name}")
+            entry = dict(name=name, ordinal=first + index)
+            address = struct.unpack_from("<I", data, offset(addresses + index * 4))[0]
+            if not address:
+                raise ValueError(f"missing export address in {path}: {name}")
+            if rva <= address < rva + size:
+                entry["forwarded_to"] = string(address)
+            exports.append(entry)
     return dict(path=str(path), sha256=hashlib.sha256(data).hexdigest(), architecture="x64",
                 subsystemVersion=list(struct.unpack_from("<HH", data, optional + 48)),
                 imports=imports, exports=exports)

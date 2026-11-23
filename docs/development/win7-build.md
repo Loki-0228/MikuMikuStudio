@@ -24,13 +24,13 @@ cmake --build --preset win7-x64-release --target MikuMikuStudio
 
 脚本不编译、不安装到系统，也不发布。默认读取 `build/cmake`，可用 `-BuildDirectory` 指向当前源码的另一份完整档 x64 构建。下列各项都必须存在：
 
-- 同一构建的 `Release/MikuMikuDance.exe`、`Release/MMDFacade.dll`、`Release/MMHack.dll`、`Release/PLUGINS/LEGACY/MMDPlugin.dll`。发布预备目录保留它们相对 `Release/` 的布局。缺文件时重新构建 `MikuMikuStudio` 目标；不要用旧插件 DLL 补齐。
+- 同一构建的 `Release/MikuMikuStudio.exe`、`Release/MMDFacade.dll` 和 `Release/PLUGINS/first-person-camera/MMSFirstPersonCamera.dll`。发布预备目录保留它们相对 `Release/` 的布局。`MMDFacade.dll` 包含 MMDPlugin 提供者和内置 MME 桥。第一人称相机由宿主按 DLL 标记自动发现，发布时一并复制许可和说明。缺文件时重新构建 `MikuMikuStudio` 目标。
 - 源码中的根 `LICENSE`、`PLUGINS/config.json` 和 `licenses/` 中列入清单的许可文件。
-- `mms-adaptive-ui-template.zip`。默认路径下缺少时，脚本调用项目的[模板打包器](../guides/cpp-adaptive-ui-template.md)；若 `-UiTemplateArchive` 指向另一个路径，须事先生成该源码 ZIP。
+- `mms-adaptive-ui-template.zip`。默认路径使用当前工程的[模板打包器](../guides/cpp-adaptive-ui-template.md)刷新源码包。若 `-UiTemplateArchive` 指向另一个路径，须事先生成该 ZIP。根 `LICENSE` 为本体许可，`licenses/native_ui-LICENSE.txt` 和模板包内的 `LICENSE` 为模板许可。
 
-脚本校验四个产品文件的 x64 PE 头并打印全部打包文件的 SHA-256、字节数和相对路径。校验失败不替换既有目录；`-Force` 也不覆盖含工程、日志、插件或其他非打包文件的目录。构建树、PDB、开发插件、测试产物和验证证据不入包。
+脚本校验三个产品文件的 x64 PE 头，并核对待发布的 `MMDFacade.dll` 直接导出 MMDPlugin 与内置 MME 的关键入口，同时检查 EXE 与 Facade 的普通和延迟导入。依赖独立 `MMDPlugin.dll` 或 `MMHack.dll` 的构建会在替换既有目录前被拒绝。脚本打印全部打包文件的 SHA-256、字节数和相对路径。`-Force` 保留含工程、日志或用户插件的目录，包括仍含 `PLUGINS/LEGACY` 的旧发布目录。构建树、PDB、开发插件、测试产物和验证证据不入包。
 
-此脚本不调用 `cmake --install`，不带用户提供的原版 MMEffect、原版 MMHack、D3D9 启动代理、NVIDIA 辅助 DLL，也不从系统目录复制 VC/UCRT/OpenMP 或 DirectX 运行库。旧 MME 的用户补充步骤见[安装说明](../LEGACY_MME_PACKAGES.md#安装)，运行库与实际加载另按[部署审计](../reference/win7-deployment.md)验证。当前源码内置的 MMHack 移植来源和再分发条件仍须在对外发布前确认；本目录清单与 PE 头检查不表示已取得第三方许可或通过真实 Windows、Win7、AMD 或 MME 验收。
+此脚本生成专用 ABI 发布目录。旧 MME 的安装步骤见[安装说明](../LEGACY_MME_PACKAGES.md#安装)。VC/UCRT/OpenMP 与 DirectX 运行库以及老系统实机验证见[部署审计](../reference/win7-deployment.md)。
 
 可用 `python -B tests/package_abi_release_tests.py -v` 在 Windows 或 Linux 中检验文件清单、校验值与失败保护。测试使用不可运行的 PE 文件头夹具，不生成或上传真正的发布物。
 

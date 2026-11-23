@@ -1,8 +1,10 @@
 # MMS 插件 SDK
 
+可以使用本 SDK 制作、发布和销售 MMS-ABI 插件。随插件分发 SDK 接口或封装，以及使用其他插件或素材时的商用条件，见[本体许可](../../LICENSE)。
+
 本 SDK 为 Windows x64 C ABI 1.0。宿主将 `MmsHostV1` 传给插件，插件只通过函数表访问服务。主 EXE 改名不影响入口解析。插件无需链接宿主、MMSAdapter 或 MMHack 的导入库。
 
-[`mms.scene.evaluate`](evaluation.md) 提供通道采样和独立场景帧，包含骨架、CPU 蒙皮网格与同源材质数值。[1.7 的 C 接口](include/mms/evaluation.h)追加冻结的运行时材质路径与 Toon 引用，不提供纹理像素。场景帧使用与 BIND 一致的身份及共同的句柄、额度和停止规则。旧函数前缀与创建语义保持不变。独立物理、公共动作层、最终渲染画面和原始兼容配置的生产求值服务仍未开放。
+[`mms.scene.evaluate`](evaluation.md) 提供通道采样和独立场景帧，包含骨架、CPU 蒙皮网格与同源材质数值。[1.7 的 C 接口](include/mms/evaluation.h)追加冻结的运行时材质路径与 Toon 引用，不提供纹理像素。场景帧使用与 BIND 一致的身份及共同的句柄、额度和停止规则。[独立刚体仿真](physics-simulation.md) 可使用 1.32 的冻结冲量输入，并由物理服务 1.4 生成包含刚体反馈的骨架和网格帧。公共动作层与最终渲染画面继续补齐。
 
 骨架场景的 C++17 便利封装见[求值参考](evaluation.md#c17-便利封装)。它包装相同的 C 表与句柄，并提供来源、帧的显式释放与保留操作。
 
@@ -93,9 +95,14 @@ mms_embed_plugin_manifest(my_plugin "${CMAKE_CURRENT_SOURCE_DIR}/plugin.json")
 | `mms.ui.refresh.bind` 1.0 | 本插件不可变来源、来源版本、目标绑定、只读显示准备及显示租约；工作线程发布，原刷新队列消费。 |
 | `mms.ui.refresh.state` 1.0 | 本插件已有宿主按钮及 INPUT 的文案、说明及禁用原因；INPUT 可进一步限制启用、只读与可见状态。短命 builder 单次复制，在原 STATE 阶段应用，原 LAYOUT 使用已发布文案量测。附加服务表不改变旧刷新 ABI。 |
 | `mms.scene` 1.0 | 阶段 0 的对象、骨骼、网格、绑定、刚体、关节、形状、Morph、材质和纹理路径；独立 ID、运行时代次、不可变快照及 PMM 身份保存；`mms::sdk::SceneServices`／`SceneSnapshot` C++17 封装。阶段 1–4 返回 UNSUPPORTED。 |
-| `mms.scene.evaluate` 1.0–1.7 | [冻结动作与骨架场景求值](evaluation.md)：旧通道接口采样骨骼、表情、显示及父级；1.4 独立骨架帧、1.5 同源网格与 CPU 蒙皮、1.6 材质数值、[1.7 冻结材质路径及 Toon 引用](include/mms/evaluation.h)。沿用身份与租约；不包含独立物理、纹理像素或最终渲染。 |
-| `mms.render` 1.0–1.2 | [设备代次与资源租约](render.md)：设备代次、丢失状态、设备租约；C++17 `mms::sdk::RenderServices`／`RenderLease`。1.1 提供成功呈现后的每帧回调，1.2 提供帧开始/结束阶段回调；post 处理尚未开放。 |
+| `mms.scene.edit` 1.0–1.3 | [删除附件](edit.md#附件删除)、[导入附件](edit.md#附件导入)、[删除模型并解除相关外亲](edit.md#模型删除)、[按 UTF-8 路径导入模型](edit.md#模型导入)。每次成功操作进入宿主共同历史。 |
+| `mms.scene.evaluate` 1.0–1.35 | [冻结动作与骨架场景求值](evaluation.md)提供通道采样、独立骨架帧、CPU 蒙皮网格、材质数值与引用，以及相机、骨骼和表情的登记键快照与有符号区间写回。1.16–1.20 提供相机自由曲线、相机变换和负帧场景帧。1.21–1.25 提供灯光、自阴影和重力的冻结采样及写回。1.26–1.31 提供附件冻结登记键、同源变换和自由曲线读写。1.32 开放冻结场景帧的 PMX 2.1 冲量输入，1.33 和 1.34 分别开放跨模型非负及有符号骨骼区间登记。1.35 开放冻结附件网格和放置变换。 |
+| `mms.render` 1.0–1.2 | [设备代次与资源租约](render.md)。设备代次、丢失状态和设备租约，附 C++17 `mms::sdk::RenderServices`／`RenderLease`。1.1 提供成功呈现后的每帧回调，1.2 提供帧开始和结束阶段回调。 |
+| `mms.render.dx12.postprocess` 1.0–1.1 | [原生 DX12 有序后期](dx12-viewport.md#编辑预览有序后期)。多个插件按优先级录制独立命令列表。1.1 可选入[视频、图片序列和单张导出](dx12-viewport.md#导出最后一次采样后的有序后期)，每帧在最后一次采样后运行。 |
 | `mms.render.image` 1.0 | [CPU 图像租约](render-image.md)提供不可变像素复制及映射/释放；不是 GPU 互操作或最终渲染器。 |
+| `mms.physics.backend` 1.0–1.2 | [物理求解器注册](physics-backend.md)、功能探测、场景与子步输入、结果回写、软体世界隔离及销毁。 |
+| `mms.physics.simulation` 1.0–1.6 | [独立刚体仿真](physics-simulation.md)提供固定步长、冲量和运动学输入、暂存结果、提交、丢弃与重置。1.1–1.5 逐步开放工程捕获、骨骼驱动、物理后场景求值和可登记的烘焙键。1.6 增加可查询、取消和读取结果的宿主后台刚体烘焙。 |
+| `mms.mesh.export` 1.0–1.5 | [冻结网格导出与工程缓存](mesh-export.md)支持同步和后台 ABC、取消、独立刚体预滚及物理网格输出。1.3 和 1.4 提供模型及附件的工程网格缓存候选与可撤销发布。1.5 增加私有播放世界的刚体和软体模型缓存。 |
 | `mms.settings` 1.0 | [插件全局设置](settings.md)：可选能力 `settings.global`，按清单 ID 隔离，在安装目录的 MMS 设置中进行只读复制和带基线的增量合并。C++17 `mms::sdk::SettingsServices` 调用同一服务。 |
 | `mms.storage` 1.0 | [插件工程数据](storage.md)、两阶段加载、只读保存数据租约；PMM 与插件 JSON 成对保存和中断恢复，提供者名为 `mms.serializer`。生产路径不包含新增的内部 PMM/EMM 同快照入口。 |
 | 其他服务 | 尚未接入，`queryService` 返回 NOT_FOUND。 |
@@ -128,7 +135,7 @@ mms_embed_plugin_manifest(my_plugin "${CMAKE_CURRENT_SOURCE_DIR}/plugin.json")
 
 网格通道返回一个 `MmsMeshV1`。模型顶点来自 CPU 原始记录，位置、普通 UV、附加 UV 和材质参数在副本中恢复 Morph 基准值；附件读取加载器保留的原始 D3DX 网格，锁定结束前复制数据。快照不暴露 GPU 指针。三角形用稳定材质 ID，权重用同一对象的骨骼 ID。额外 UV 按 float4 连续排列，未声明的 UV、未使用的权重和 SDEF 字段为零。
 
-绑定通道返回一个 `MmsBindingV1`。`vertexBindings` 是 `uint32_t` 数组，逐个显示顶点指向 `bindVertices` 的索引。阶段 0 的 `morphVertices` 与 `bindVertices` 相同。SDEF 的 `sdefR0`、`sdefR1` 是相对于加权中心的偏移；附件的权重类型为 `MMS_WEIGHT_NONE`，骨骼 ID 和权重均为零。ABI 可表达 QDEF，当前 MMS 文件导入器仍只接受 PMX 2.0；运行时 QDEF 记录测试不代表 PMX 2.1 文件导入已经实现。
+绑定通道返回一个 `MmsBindingV1`。`vertexBindings` 是 `uint32_t` 数组，逐个显示顶点指向 `bindVertices` 的索引。阶段 0 的 `morphVertices` 与 `bindVertices` 相同。SDEF 的 `sdefR0`、`sdefR1` 是相对于加权中心的偏移。QDEF 使用 `MMS_WEIGHT_QDEF`，携带四个骨骼 ID 及权重。附件的权重类型为 `MMS_WEIGHT_NONE`，骨骼 ID 和权重均为零。
 
 纹理记录提供 MMS 加载器保留的路径。宽、高、格式和色彩空间为零，表示尚未查询；这不代表资源尺寸为零。材质的纹理 ID 指向同一对象的纹理通道，空 ID 表示没有关联。网格、绑定和材质内容按已观察的通道检测变化，更新场景修订号；仅改变查询通道不产生新修订。工程编辑事务尚未发布，后续写入必须统一提交修订和撤销记录。
 

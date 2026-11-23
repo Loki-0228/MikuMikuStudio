@@ -1,5 +1,4 @@
 # MAINTENANCE: exercise the ABI PowerShell packager with isolated fixture files, not a Windows build.
-import hashlib
 import pathlib
 import subprocess
 import sys
@@ -18,30 +17,26 @@ def main():
     powershell, script_name = sys.argv[1:]
     script = pathlib.Path(script_name).resolve()
     source = script.parents[1]
-    provider_path = pathlib.Path("PLUGINS/LEGACY/MMDPlugin.dll")
-    provider_bytes = fake_pe(provider_path.as_posix())
     with tempfile.TemporaryDirectory(prefix="mms-abi-package-") as temporary:
         root = pathlib.Path(temporary)
         build = root / "build"
         binaries = build / "Release"
-        provider = binaries / provider_path
-        provider.parent.mkdir(parents=True)
+        binaries.mkdir(parents=True)
         (build / "CMakeCache.txt").write_text(
             f"CMAKE_HOME_DIRECTORY:INTERNAL={source.as_posix()}\n"
             "MIKUMIKUSTUDIO_PROFILE:STRING=full\n"
             "CMAKE_GENERATOR_PLATFORM:STRING=x64\n",
             encoding="utf-8",
         )
-        for name in ("MikuMikuDance.exe", "MMDFacade.dll", "MMHack.dll"):
+        for name in ("MikuMikuStudio.exe", "MMDFacade.dll"):
             (binaries / name).write_bytes(fake_pe(name))
         (binaries / "unused.dll").write_bytes(b"should not ship\n")
-        (provider.parent / "unused.pdb").write_bytes(b"should not ship\n")
         template = root / "ui-template.zip"
         with zipfile.ZipFile(template, "w") as archive:
             archive.writestr("README.md", "source-only fixture")
         release = root / "release"
         release.mkdir()
-        sentinel = release / "MikuMikuDance.exe"
+        sentinel = release / "MikuMikuStudio.exe"
         sentinel.write_text("preserve on missing input", encoding="utf-8")
         command = [
             powershell, "-NoProfile", "-NonInteractive", "-File", str(script),
@@ -50,27 +45,23 @@ def main():
         ]
 
         missing = subprocess.run(command, capture_output=True, text=True, errors="replace", check=False)
-        check(missing.returncode != 0 and "MMDPlugin.dll" in missing.stderr,
-              f"missing provider must fail explicitly: {missing.stderr}")
-        check(sentinel.is_file(), "missing provider must fail before replacing the release directory")
+        check(missing.returncode != 0 and "MMSFirstPersonCamera.dll" in missing.stderr,
+              f"missing camera must fail explicitly: {missing.stderr}")
+        check(sentinel.is_file(), "missing camera must fail before replacing the release directory")
 
-        provider.write_bytes(provider_bytes)
         camera = binaries / "PLUGINS/first-person-camera/MMSFirstPersonCamera.dll"
         camera.parent.mkdir(parents=True)
         camera.write_bytes(fake_pe(camera.name))
         result = subprocess.run(command, capture_output=True, text=True, errors="replace", check=False)
         check(result.returncode == 0, f"fixture packaging failed: {result.stderr}")
         check({item.name for item in release.iterdir()} == {
-            "MikuMikuDance.exe", "MMDFacade.dll", "MMHack.dll",
+            "MikuMikuStudio.exe", "MMDFacade.dll",
             "LICENSE", "PLUGINS", "licenses", "mms-adaptive-ui-template.zip",
         }, "unexpected top-level release contents")
-        copied = release / provider_path
-        check(copied.read_bytes() == provider_bytes, "provider copy has different bytes")
-        check({item.name for item in copied.parent.iterdir()} == {copied.name},
-              "provider directory contains other build files")
-        expected_hash = hashlib.sha256(provider_bytes).hexdigest()
-        check(f"{expected_hash}  {len(provider_bytes)}  {provider_path.as_posix()}" in result.stdout,
-              "packager must report the provider checksum and relative path")
+        check({item.name for item in (release / "PLUGINS/first-person-camera").iterdir()} == {
+            "MMSFirstPersonCamera.dll", "LICENSE", "README.md",
+        }, "the bundled camera must use its built-in discovery marker")
+        check(not list(release.rglob("MMDPlugin.dll")), "standalone provider must not ship")
         unrelated = release / "original.txt"
         unrelated.write_text("preserve unrelated user data", encoding="utf-8")
         refused = subprocess.run(command, capture_output=True, text=True, errors="replace", check=False)
@@ -78,7 +69,7 @@ def main():
               "Force must refuse a release directory containing unrelated files")
         check(unrelated.read_text(encoding="utf-8") == "preserve unrelated user data",
               "refused publication preserves unrelated files")
-    print("PASS ABI release layout, provider hash and missing-input behavior")
+    print("PASS combined facade release layout and missing-input behavior")
 
 
 if __name__ == "__main__":

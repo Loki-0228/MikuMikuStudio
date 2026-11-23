@@ -14,10 +14,13 @@ from unittest.mock import patch
 import zipfile
 
 from run_windows_abi_candidate import (
-    CTEST_CASES, HOST, MANUAL_CASES, PROVIDER, TEMPLATE, Evidence,
-    cache_values, digest, require_pe_x64, verify_package, verify_template,
+    CTEST_CASES, FACADE, MANUAL_CASES, TEMPLATE, TEMPLATE_SOURCES, Evidence,
+    cache_values, digest, require_pe_x64, verify_combined_facade, verify_package, verify_template,
 )
 from verify_candidate_export_alpha import verify
+
+
+HOST = Path("MikuMikuStudio.exe")
 
 
 class Fixture(unittest.TestCase):
@@ -39,43 +42,87 @@ class PackageTests(Fixture):
             self.root / name for name in ("release", "install", "build", "licenses"))
         self.archive = self.put(self.root / "template.zip", b"copy check")
         self.config = self.put(self.root / "config.json", b"{}")
-        self.put(self.licenses / "notice.txt", b"license")
+        self.put(self.licenses / "cmake-only.txt", b"install-only notice")
+        self.put(self.install / "licenses/cmake-only.txt", b"install-only notice")
         for tree in (self.release, self.install, self.build):
-            self.put(tree / HOST, b"host")
-            self.put(tree / PROVIDER, b"provider")
-        for tree in (self.release, self.install):
-            self.put(tree / "licenses/notice.txt", b"license")
+            for name in (HOST, FACADE, "PLUGINS/first-person-camera/MMSFirstPersonCamera.dll"):
+                self.put(tree / name, str(name).encode())
+        files = {
+            "LICENSE": "LICENSE",
+            "licenses/native_ui-LICENSE.txt": "third_party/native_ui/LICENSE",
+            "licenses/Bullet3-LICENSE.txt": "third_party/bullet3/LICENSE.txt",
+            "PLUGINS/first-person-camera/LICENSE": "src/legacy_first_person/LICENSE",
+            "PLUGINS/first-person-camera/README.md": "src/legacy_first_person/README.md",
+        }
+        for notice in ("Alembic-LICENSE.txt", "FXAA-LICENSE.txt", "Imath-LICENSE.md", "MinHook-LICENSE.txt",
+                       "README.md", "SMAA-LICENSE.txt", "ufbx-LICENSE.txt"):
+            files["licenses/" + notice] = "licenses/" + notice
+        for name, source in files.items():
+            for path in (self.root / source, self.install / name, self.release / name):
+                self.put(path, source.encode())
         self.put(self.release / TEMPLATE, self.archive.read_bytes())
+        self.put(self.release / "PLUGINS/config.json", self.config.read_bytes())
         self.put(self.install / "PLUGINS/config.json", self.config.read_bytes())
         self.put(self.install / "an-allowed-runtime.dll", b"runtime")
 
     def check(self):
         return verify_package(self.release, self.install, self.build, self.archive, self.licenses, self.config)
 
-    def test_exact_release_and_install_provider(self):
-        self.assertEqual(self.check()[PROVIDER.as_posix()]["sha256"], digest(self.build / PROVIDER))
+    def test_exact_release_and_install_facade(self):
+        facade = self.check()[FACADE.as_posix()]
+        self.assertEqual(facade["sha256"], digest(self.build / FACADE))
+        self.assertEqual(facade["copies"], [str(self.release / FACADE), str(self.install / FACADE)])
 
-    def test_no_provider_under_plugins_or_root(self):
-        for duplicate in (self.install / "PLUGINS/MMDPlugin.dll", self.install / "MMDPlugin.dll"):
-            with self.subTest(duplicate=duplicate):
-                self.put(duplicate, b"wrong")
-                with self.assertRaisesRegex(ValueError, "single private"):
-                    self.check()
-                duplicate.unlink()
+    def test_refuse_standalone_compatibility_dlls(self):
+        for tree in (self.release, self.install):
+            for name in ("PLUGINS/LEGACY/MmDPlugin.dll", "MMHack.dll"):
+                with self.subTest(tree=tree, name=name):
+                    standalone = self.put(tree / name, b"standalone")
+                    with self.assertRaisesRegex(ValueError, "standalone compatibility DLL"):
+                        self.check()
+                    standalone.unlink()
+
+    def test_refuse_facade_without_integrated_provider(self):
+        facade = self.build / FACADE
+        image = {"imports": [], "exports": [{"name": name} for name in (
+            "ExpGetPmdNum", "getHWND", "getMMDPluginVersion",
+            "MMSRegisterLegacyEffectOwner", "MMSInitializeBuiltinMme",
+        )]}
+        with patch("run_windows_abi_candidate.inspect_pe", return_value=image):
+            verify_combined_facade(facade)
+            export = image["exports"].pop(2)
+            with self.assertRaisesRegex(ValueError, "getMMDPluginVersion"):
+                verify_combined_facade(facade)
+            image["exports"].append(export)
+            image["imports"].append({"dll": "MMDPlugin.dll", "delayed": True})
+            with self.assertRaisesRegex(ValueError, "standalone compatibility DLL"):
+                verify_combined_facade(facade)
 
     def test_refuse_release_extra_or_changed_bytes(self):
         extra = self.put(self.release / "unrelated.log", b"stray")
         with self.assertRaisesRegex(ValueError, "top-level release"):
             self.check()
         extra.unlink()
-        self.put(self.release / PROVIDER, b"changed")
+        self.put(self.release / FACADE, b"changed")
         with self.assertRaisesRegex(ValueError, "SHA-256 differs"):
             self.check()
 
     def test_refuse_license_omission(self):
-        (self.install / "licenses/notice.txt").unlink()
+        (self.install / "licenses/cmake-only.txt").unlink()
         with self.assertRaisesRegex(ValueError, "license inventory"):
             self.check()
+
+    def test_match_main_template_and_third_party_licenses_to_their_sources(self):
+        for tree in (self.release, self.install):
+            for name in ("LICENSE", "licenses/native_ui-LICENSE.txt", "licenses/ufbx-LICENSE.txt",
+                         "licenses/Bullet3-LICENSE.txt", "PLUGINS/first-person-camera/LICENSE"):
+                with self.subTest(tree=tree, name=name):
+                    path = tree / name
+                    original = path.read_bytes()
+                    self.put(path, b"wrong license")
+                    with self.assertRaisesRegex(ValueError, "SHA-256 differs"):
+                        self.check()
+                    self.put(path, original)
 
     def test_cache_and_x64_header_preflight(self):
         fixture = bytearray(90)
@@ -102,14 +149,13 @@ class PackageTests(Fixture):
             cache_values(self.build, self.root)
 
     def test_template_identity_and_members(self):
-        files = {"LICENSE": b"license", "CMakeLists.txt": b"cmake", "README.md": b"readme",
-                 "third_party/native_ui/CMakeLists.txt": b"ui"}
+        files = {name: path.encode() for name, path in TEMPLATE_SOURCES.items()}
         hashes = {name: hashlib.sha256(data).hexdigest() for name, data in files.items()}
-        source = {"head": "current", "files_sha256": {"LICENSE": hashes["LICENSE"],
-                  "third_party/native_ui/CMakeLists.txt": hashes["third_party/native_ui/CMakeLists.txt"],
-                  "tools/package-adaptive-ui-template.py": "packager"}}
+        source = {"head": "current", "files_sha256": {
+            **{path: hashes[name] for name, path in TEMPLATE_SOURCES.items()},
+            "tools/package-adaptive-ui-template.py": "packager"}}
         manifest = {"schemaVersion": 1, "name": "mms-adaptive-ui-template", "binariesIncluded": False,
-                    "sourceCommit": "current", "packagerSha256": "packager", "files": hashes}
+                    "sourceCommit": "current", "baseCommit": "current", "packagerSha256": "packager", "files": hashes}
 
         def write_zip():
             with zipfile.ZipFile(self.archive, "w") as archive:

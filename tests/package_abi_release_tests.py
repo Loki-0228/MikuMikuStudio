@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import hashlib
-import json
 import importlib.util
 import os
 from pathlib import Path
@@ -19,28 +18,62 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 TOOL = ROOT / "tools/package-abi-release.py"
+PE_AUDIT = "tests/plugins/pe_audit.py"
 PRODUCT = (
-    "MikuMikuDance.exe", "MMDFacade.dll", "MMHack.dll", "PLUGINS/LEGACY/MMDPlugin.dll",
+    "MikuMikuStudio.exe", "MMDFacade.dll",
     "PLUGINS/first-person-camera/MMSFirstPersonCamera.dll",
 )
 FIXTURE_PAYLOAD = {
     "LICENSE", "PLUGINS/config.json", "licenses/Alembic-LICENSE.txt", "licenses/FXAA-LICENSE.txt",
     "licenses/Imath-LICENSE.md", "licenses/MinHook-LICENSE.txt", "licenses/README.md",
-    "licenses/SMAA-LICENSE.txt",
+    "licenses/SMAA-LICENSE.txt", "licenses/ufbx-LICENSE.txt",
 }
 CAMERA_DIR = "PLUGINS/first-person-camera"
 EXTRA = {f"{CAMERA_DIR}/{name}": f"src/legacy_first_person/{name}" for name in ("LICENSE", "README.md")}
-PACKAGE = set(PRODUCT) | FIXTURE_PAYLOAD | set(EXTRA) | {f"{CAMERA_DIR}/plugin.json", "mms-adaptive-ui-template.zip"}
+EXTRA["licenses/native_ui-LICENSE.txt"] = "third_party/native_ui/LICENSE"
+EXTRA["licenses/Bullet3-LICENSE.txt"] = "third_party/bullet3/LICENSE.txt"
+PACKAGE = set(PRODUCT) | FIXTURE_PAYLOAD | set(EXTRA) | {"mms-adaptive-ui-template.zip"}
 
 
-def fake_pe(name: str, machine: int = 0x8664, is_dll: bool | None = None) -> bytes:
-    header = bytearray(64 + 24 + 112)
+def fake_pe(name: str, machine: int = 0x8664, is_dll: bool | None = None,
+            combined: bool = True, delayed_import: str | None = None,
+            forward_provider: bool = False) -> bytes:
+    header = bytearray(1024)
+    optional = 64 + 24
+    directories = optional + 112
     header[:2] = b"MZ"
     struct.pack_into("<I", header, 60, 64)
     if is_dll is None:
         is_dll = name.endswith(".dll")
     struct.pack_into("<4sHHIIIHHH", header, 64, b"PE\0\0", machine, 0, 0, 0, 0,
-                     112, 0x2002 if is_dll else 0x0002, 0x020B)
+                     240, 0x2002 if is_dll else 0x0002, 0x020B)
+    struct.pack_into("<I", header, optional + 60, len(header))
+    struct.pack_into("<I", header, optional + 108, 16)
+    if name == "MMDFacade.dll":
+        exports = ["ExpGetPmdNum"]
+        if combined:
+            exports += ["getHWND", "getMMDPluginVersion", "MMSRegisterLegacyEffectOwner",
+                        "MMSInitializeBuiltinMme"]
+        struct.pack_into("<II", header, directories, 0x200, 0x140)
+        struct.pack_into("<IIIIII", header, 0x210, 1, len(exports), len(exports), 0x230, 0x250, 0x270)
+        end = 0x280
+        for index, symbol in enumerate(sorted(exports)):
+            address = 0x3f0
+            if forward_provider and symbol == "getMMDPluginVersion":
+                address = 0x310
+                forwarder = b"MMDPlugin.getMMDPluginVersion\0"
+                header[address:address + len(forwarder)] = forwarder
+            struct.pack_into("<I", header, 0x230 + index * 4, address)
+            struct.pack_into("<I", header, 0x250 + index * 4, end)
+            struct.pack_into("<H", header, 0x270 + index * 2, index)
+            encoded = symbol.encode() + b"\0"
+            header[end:end + len(encoded)] = encoded
+            end += len(encoded)
+    if delayed_import:
+        struct.pack_into("<II", header, directories + 13 * 8, 0x340, 64)
+        struct.pack_into("<IIIIII", header, 0x340, 1, 0x3a0, 0, 0, 0x390, 0)
+        encoded = delayed_import.encode() + b"\0"
+        header[0x3a0:0x3a0 + len(encoded)] = encoded
     return bytes(header) + f"INERT TEST FIXTURE: {name}".encode()
 
 
@@ -55,6 +88,9 @@ class PackageAbiTest(unittest.TestCase):
         self.tool = self.root / "tools" / TOOL.name
         self.tool.parent.mkdir(parents=True)
         shutil.copyfile(TOOL, self.tool)
+        audit = self.root / PE_AUDIT
+        audit.parent.mkdir(parents=True)
+        shutil.copyfile(ROOT / PE_AUDIT, audit)
         for name in FIXTURE_PAYLOAD:
             target = self.root / name
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -94,10 +130,15 @@ class PackageAbiTest(unittest.TestCase):
 
     def test_exact_files_and_hashes_with_build_and_repo_noise(self) -> None:
         for relative in ("build tree/Release/MMEffect.dll", "build tree/Release/MMSNvidiaAAFix.dll",
-                         "build tree/Release/d3dx9_43.dll", "build tree/Release/MikuMikuDance.pdb",
+                         "build tree/Release/d3dx9_43.dll", "build tree/Release/MikuMikuStudio.pdb",
+                         "build tree/Release/MMHack.dll", "build tree/Release/MikuMikuDance.exe",
+                         f"build tree/Release/{CAMERA_DIR}/plugin.json",
+                         "build tree/Release/PLUGINS/LEGACY/MMDPlugin.dll",
                          "build tree/Release/PLUGINS/LEGACY/raw-observer.dll",
                          "PLUGINS/local-dev-plugin.dll", "licenses/local-notes.txt"):
-            (self.root / relative).write_bytes(b"must not be copied")
+            path = self.root / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"must not be copied")
         result = self.run_packager()
         self.assertEqual(result.returncode, 0, result.stderr)
         actual = {path.relative_to(self.release).as_posix() for path in self.release.rglob("*")
@@ -105,12 +146,7 @@ class PackageAbiTest(unittest.TestCase):
         self.assertEqual(actual, PACKAGE)
         lines = result.stdout.splitlines()
         for name, line in zip(sorted(PACKAGE), lines, strict=False):
-            if name == f"{CAMERA_DIR}/plugin.json":
-                expected = (self.release / name).read_bytes()
-                manifest = json.loads(expected)
-                self.assertEqual(manifest['profile'], 'first_person_camera_v4')
-                self.assertEqual(manifest['sha256'], hashlib.sha256((self.release / CAMERA_DIR / manifest['entry']).read_bytes()).hexdigest())
-            elif name in EXTRA:
+            if name in EXTRA:
                 expected = (self.root / EXTRA[name]).read_bytes()
             else:
                 expected = ((self.build / "Release" / name) if name in PRODUCT
@@ -141,7 +177,7 @@ class PackageAbiTest(unittest.TestCase):
                 self.assertFalse(self.release.exists())
 
     def test_requires_x64_executable_and_dll_headers(self) -> None:
-        name = "MMHack.dll"
+        name = "MMDFacade.dll"
         for source in (fake_pe(name, machine=0x14C), fake_pe(name, is_dll=False), b"MZ"):
             with self.subTest(source=source):
                 (self.build / "Release" / name).write_bytes(source)
@@ -149,6 +185,29 @@ class PackageAbiTest(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(name, result.stderr)
                 self.assertFalse(self.release.exists())
+
+    def test_rejects_split_facade_without_replacing_previous_release(self) -> None:
+        facade = self.build / "Release/MMDFacade.dll"
+        old = self.prepare_previous_release()
+        for options in ({"combined": False}, {"forward_provider": True}):
+            with self.subTest(options=options):
+                facade.write_bytes(fake_pe(facade.name, **options))
+                result = self.run_packager("--force")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("getMMDPluginVersion", result.stderr)
+                self.assertEqual(old.read_bytes(), b"previous package placeholder")
+
+    def test_rejects_standalone_bridge_imports(self) -> None:
+        for name, dependency in (("MikuMikuStudio.exe", "MmdPlugin.dll"), ("MMDFacade.dll", "MMHack.dll")):
+            with self.subTest(name=name):
+                path = self.build / "Release" / name
+                path.write_bytes(fake_pe(name, delayed_import=dependency))
+                result = self.run_packager()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(name, result.stderr)
+                self.assertIn(dependency.casefold(), result.stderr)
+                self.assertFalse(self.release.exists())
+                path.write_bytes(fake_pe(name))
 
     def test_custom_template_must_exist_and_be_a_zip(self) -> None:
         self.template.unlink()
@@ -174,23 +233,28 @@ class PackageAbiTest(unittest.TestCase):
         result = self.run_packager(use_default_template=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual((self.release / default.name).read_bytes(), default.read_bytes())
-        default.unlink()
+        default.write_bytes(b"stale template with old license")
         result = self.run_packager("--force", use_default_template=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual((self.release / default.name).read_bytes(), default.read_bytes())
+        self.assertTrue(zipfile.is_zipfile(default))
+        default.unlink()
+        result = self.run_packager("--force", use_default_template=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(zipfile.is_zipfile(default))
 
     def test_nonempty_does_not_replace_without_force_or_if_preflight_fails(self) -> None:
         self.release.mkdir(parents=True)
-        old = self.release / "MikuMikuDance.exe"
+        old = self.release / "MikuMikuStudio.exe"
         old.write_bytes(b"previous package placeholder")
         self.assertNotEqual(self.run_packager().returncode, 0)
-        (self.build / "Release/MMHack.dll").unlink()
+        (self.build / "Release/MMDFacade.dll").unlink()
         self.assertNotEqual(self.run_packager("--force").returncode, 0)
         self.assertEqual(old.read_bytes(), b"previous package placeholder")
 
     def test_force_replaces_only_known_staging_contents(self) -> None:
         self.release.mkdir(parents=True)
-        old = self.release / "MikuMikuDance.exe"
+        old = self.release / "MikuMikuStudio.exe"
         extra = self.release / "my-project.pmm"
         old.write_bytes(b"previous package placeholder")
         extra.write_bytes(b"preserve")
@@ -206,7 +270,7 @@ class PackageAbiTest(unittest.TestCase):
         for release in (self.root, self.build, self.build / "Release"):
             with self.subTest(release=release):
                 self.assertNotEqual(self.run_packager("--force", release=release).returncode, 0)
-                self.assertTrue((self.build / "Release/MMHack.dll").is_file())
+                self.assertTrue((self.build / "Release/MMDFacade.dll").is_file())
 
     def test_force_migrates_old_layout_without_removing_user_files(self) -> None:
         previous = [self.release / directory / "MMDPlugin.dll"
@@ -217,6 +281,13 @@ class PackageAbiTest(unittest.TestCase):
             old.write_bytes(b"previous provider")
         for name in ("plugin.json", "LICENSE", "README.md"):
             (previous[-1].parent / name).write_bytes(b"previous camera metadata")
+        manifest = self.release / CAMERA_DIR / "plugin.json"
+        manifest.parent.mkdir()
+        manifest.write_bytes(b"previous bundled camera manifest")
+        old_exe = self.release / "MikuMikuDance.exe"
+        old_exe.write_bytes(b"previous executable")
+        old_hack = self.release / "MMHack.dll"
+        old_hack.write_bytes(b"previous helper")
         for old in previous:
             extra = old.parent / "user-plugin.dll"
             extra.write_bytes(b"preserve user plugin")
@@ -229,8 +300,17 @@ class PackageAbiTest(unittest.TestCase):
         for old in previous:
             self.assertFalse(old.parent.exists())
         self.assertFalse((self.release / "optional-plugins").exists())
-        provider = self.release / "PLUGINS/LEGACY/MMDPlugin.dll"
-        self.assertEqual(provider.read_bytes(), (self.build / "Release" / provider.relative_to(self.release)).read_bytes())
+        self.assertFalse(manifest.exists() or old_exe.exists() or old_hack.exists())
+        self.assertEqual((self.release / "MikuMikuStudio.exe").read_bytes(), fake_pe("MikuMikuStudio.exe"))
+        self.assertFalse((self.release / "PLUGINS/LEGACY").exists())
+
+    def test_original_mmd_directory_is_preserved(self) -> None:
+        original = self.release / "PLUGINS/LEGACY/MMDPlugin.dll"
+        original.parent.mkdir(parents=True)
+        original.write_bytes(b"original MMD installation file")
+        result = self.run_packager("--force")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(original.read_bytes(), b"original MMD installation file")
 
     def load_core(self):
         spec = importlib.util.spec_from_file_location("abi_release_fixture", TOOL)
@@ -240,7 +320,7 @@ class PackageAbiTest(unittest.TestCase):
 
     def prepare_previous_release(self) -> Path:
         self.release.mkdir(parents=True)
-        old = self.release / "MikuMikuDance.exe"
+        old = self.release / "MikuMikuStudio.exe"
         old.write_bytes(b"previous package placeholder")
         return old
 
@@ -250,7 +330,7 @@ class PackageAbiTest(unittest.TestCase):
         real_copy = shutil.copyfile
 
         def fail_after_first_file(source: Path, destination: Path) -> None:
-            if destination.name == "MMHack.dll":
+            if destination.name == "MikuMikuStudio.exe":
                 raise OSError("injected copy failure")
             real_copy(source, destination)
 
@@ -292,22 +372,22 @@ class PackageAbiTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "previous"):
                 tool.stage_package(self.root, self.build, self.release, self.template, True)
         self.assertFalse(self.release.exists())
-        backup, = self.release.parent.glob(".mms-abi-stage-*/previous/MikuMikuDance.exe")
+        backup, = self.release.parent.glob(".mms-abi-stage-*/previous/MikuMikuStudio.exe")
         self.assertEqual(backup.read_bytes(), original)
 
     def test_linked_provider_is_not_copied(self) -> None:
         runtime = self.build / "Release"
         provider = runtime / "PLUGINS/LEGACY"
         outside = self.root / "other provider"
-        provider.rename(outside)
+        outside.mkdir()
+        (outside / "MMDPlugin.dll").write_bytes(b"third-party provider")
         try:
             provider.symlink_to(outside, target_is_directory=True)
         except OSError as error:
             self.skipTest(f"directory symlinks unavailable: {error}")
         result = self.run_packager()
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn(provider.name, result.stderr)
-        self.assertFalse(self.release.exists())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((self.release / "PLUGINS/LEGACY").exists())
 
 
 if __name__ == "__main__":
