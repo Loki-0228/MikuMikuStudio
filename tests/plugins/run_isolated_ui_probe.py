@@ -2,15 +2,17 @@
 import argparse
 import ctypes as c
 from ctypes import wintypes as w
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
 import hashlib
 import json
 from pathlib import Path
 import shutil
 import subprocess
 import time
+import uuid
 
 from run_project_sync_probe import events, install, isolated_env, thread_desktop_name
+from private_ui_desktop import PrivateProcess
 
 user = c.WinDLL('user32', use_last_error=True)
 kernel = c.WinDLL('kernel32', use_last_error=True)
@@ -63,13 +65,14 @@ def owned_windows(desktop, pids):
     def inspect(hwnd, unused):
         pid = w.DWORD()
         tid = window_thread(hwnd, c.byref(pid))
-        if pid.value in pids and visible(hwnd):
+        if pids is None or (pid.value in pids and visible(hwnd)):
             name = c.create_unicode_buffer(256)
             class_name(hwnd, name, len(name))
             found.append((pid.value, tid, hwnd, name.value))
         return True
 
-    if not enumerate_windows(desktop, inspect, 0):
+    c.set_last_error(0)
+    if not enumerate_windows(desktop, inspect, 0) and c.get_last_error():
         raise c.WinError(c.get_last_error())
     return found
 
@@ -78,6 +81,36 @@ def ready(log, trace):
     if not events(log, 'ISOLATED_DIALOG') or not trace.exists():
         return False
     return 'EVENT_UI_REGISTRY' in trace.read_text(errors='replace', encoding='utf-8')
+
+
+def nested_main_window(exe, outer_name, rights):
+    names = []
+    visitor = c.WINFUNCTYPE(w.BOOL, w.LPWSTR, w.LPARAM)
+    enum = bind(user, 'EnumDesktopsW', w.BOOL, w.HANDLE, visitor, w.LPARAM)
+    station = bind(user, 'GetProcessWindowStation', w.HANDLE)
+    def collect(name, unused):
+        if name == outer_name or name.startswith('MMS_Isolated_'):
+            names.append(name)
+        return True
+    if not enum(station(), visitor(collect), 0):
+        raise c.WinError(c.get_last_error())
+    image = bind(kernel, 'QueryFullProcessImageNameW', w.BOOL, w.HANDLE, w.DWORD, w.LPWSTR, c.POINTER(w.DWORD))
+    for name in names:
+        desktop = open_desktop(name, 0, False, rights)
+        if not desktop:
+            continue
+        with handle(desktop, close_desktop):
+            for pid, tid, hwnd, cls in owned_windows(desktop, None):
+                if cls != 'Polygon Movie Maker':
+                    continue
+                process = open_process(0x1000, False, pid)
+                if not process:
+                    continue
+                with handle(process, close):
+                    path = c.create_unicode_buffer(32768)
+                    size = w.DWORD(len(path))
+                    if image(process, 0, path, c.byref(size)) and Path(path.value) == exe:
+                        return pid, name
 
 
 def run(args):
@@ -117,7 +150,7 @@ def exercise(args, root, exe, report):
         original = identity(interactive)
         report['inputDesktop'] = original[0]
         assert original == (thread_desktop_name(), True), original
-        for operation in ('close', 'cancel', 'invalid'):
+        for operation in (('nested-cancel',) if args.nested_only else ('close', 'cancel', 'invalid', 'nested-cancel')):
             current = report['current'] = dict(operation=operation, phase='launch')
             log = root / (operation + '-plugin.log')
             trace = root / (operation + '-trace.log')
@@ -126,11 +159,40 @@ def exercise(args, root, exe, report):
             command = [str(exe), '--test-ui=isolated', '--dx9']
             if operation == 'invalid':
                 command.append('--test-desktop=unrelated-test-desktop')
-            with subprocess.Popen(command, cwd=root, env=env, startupinfo=startup,
-                                  stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                  stderr=subprocess.DEVNULL) as parent:
+            with ExitStack() as resources:
+                if operation == 'nested-cancel':
+                    outer_name = 'MMS_ProbeOuter_' + uuid.uuid4().hex
+                    create = bind(user, 'CreateDesktopW', w.HANDLE, w.LPCWSTR, c.c_void_p,
+                                  c.c_void_p, w.DWORD, w.DWORD, c.c_void_p)
+                    outer = resources.enter_context(handle(create(outer_name, None, None, 0, 0x10000000, None), close_desktop))
+                    assert identity(outer) == (outer_name, False)
+                    current['outerDesktop'] = outer_name
+                    output = resources.enter_context((root / 'nested-process.log').open('wb'))
+                    parent = PrivateProcess(command, root, outer_name, output, output, env=env, windowless_launcher=True)
+                    resources.callback(parent.close)
+                else:
+                    parent = resources.enter_context(subprocess.Popen(command, cwd=root, env=env, startupinfo=startup,
+                                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                      stderr=subprocess.DEVNULL))
                 try:
                     current['launcher'] = parent.pid
+                    if operation == 'nested-cancel':
+                        deadline = time.monotonic() + 45
+                        match = nested_main_window(exe, outer_name, rights)
+                        while not match and time.monotonic() < deadline and parent.poll() is None:
+                            time.sleep(.05)
+                            match = nested_main_window(exe, outer_name, rights)
+                        assert match, 'Nested main window missing'
+                        pid, name = match
+                        current.update(child=pid, desktop=name)
+                        assert pid != parent.pid and name != outer_name
+                        assert not owned_windows(interactive, {pid, parent.pid})
+                        with handle(open_process(0x101000, False, pid), close) as child:
+                            parent.kill()
+                            parent.wait(15)
+                            assert wait(child, 15000) == 0
+                        evidence.append(dict(current, inputWindows=0))
+                        continue
                     if operation == 'invalid':
                         current['launcherExitCode'] = parent.wait(timeout=15)
                         assert current['launcherExitCode'] == 87 and not log.exists()
@@ -193,4 +255,5 @@ if __name__ == '__main__':
     for option in ('exe', 'data', 'plugin', 'output'):
         parser.add_argument('--' + option, type=Path, required=True)
     parser.add_argument('--mme', type=Path, help='Also load original MMEffect using MMDFacade.dll beside the host.')
+    parser.add_argument('--nested-only', action='store_true', help='Exercise a launcher already on a private desktop.')
     run(parser.parse_args())

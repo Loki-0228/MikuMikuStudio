@@ -126,10 +126,9 @@ DWORD Launch(int argc, wchar_t** argv) {
 }
 
 Startup Start(const wchar_t* expected, int argc, wchar_t** argv) {
+    if (!expected) return {false, Launch(argc, argv)};
     std::wstring current;
-    const bool privateDesktop = PrivateDesktopName(current);
-    if (expected && (!privateDesktop || current != expected)) return {false, ERROR_INVALID_PARAMETER};
-    if (!privateDesktop) return {false, Launch(argc, argv)};
+    if (!PrivateDesktopName(current) || current != expected) return {false, ERROR_INVALID_PARAMETER};
     // SetThreadDesktop on the main thread alone does not bind future plugin
     // threads. Reject a mismatched process before creating the first window.
     Handle worker{CreateThread(nullptr, 0, VerifyWorkerDesktop, &current, 0, nullptr)};

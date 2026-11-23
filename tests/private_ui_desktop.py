@@ -65,7 +65,8 @@ def gui_test_host(command, directory, desktop_name, env, log, *, allow_windowles
 
 class PrivateProcess:
     """Run a child with only the selected desktop and its redirected standard handles."""
-    def __init__(self, command, directory, desktop_name, stdout, stderr, *, env=None, allow_windowless_exit=False):
+    def __init__(self, command, directory, desktop_name, stdout, stderr, *, env=None, allow_windowless_exit=False,
+                 windowless_launcher=False):
         kernel = c.WinDLL('kernel32', use_last_error=True)
         def api(name, result, *params):
             fn = getattr(kernel, name); fn.restype = result; fn.argtypes = params; return fn
@@ -150,6 +151,8 @@ class PrivateProcess:
                 user.CloseDesktop(desktop)
         self.handle=info.process;self.pid=info.pid;self.tid=info.tid;self._close(info.thread)
         self.actual_desktop=None
+        if windowless_launcher:
+            return  # The launcher has no main window. Its child's plugin reports the desktop.
         user=c.WinDLL('user32',use_last_error=True)
         open_desktop=user.OpenDesktopW;open_desktop.restype=w.HANDLE
         open_desktop.argtypes=[w.LPCWSTR,w.DWORD,w.BOOL,w.DWORD]
