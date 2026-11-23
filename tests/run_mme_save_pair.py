@@ -134,19 +134,27 @@ def create_installation(root, sources, profile):
     return exe, env
 
 
-def run_phase(root, exe, env, case, phase, profile):
+def run_phase(root, exe, env, case, phase, profile, isolated=False):
     log = root / (phase + ".log")
     command = [str(exe), str(root), "1", "--mme-save-pair", phase, case]
     status = {"command": command, "log": str(log), "exitCode": None}
-    with log.open("wb") as out:
-        try:
-            result = subprocess.run(command, cwd=root, env=env, stdin=subprocess.DEVNULL,
-                                    stdout=out, stderr=subprocess.STDOUT, timeout=90,
-                                    creationflags=subprocess.CREATE_NO_WINDOW)
-            status["exitCode"] = result.returncode
-        except (OSError, subprocess.TimeoutExpired) as exc:
-            status["error"] = str(exc)
-    text = log.read_text(encoding="utf-8", errors="replace")
+    try:
+        if isolated:
+            from private_ui_desktop import private_desktop, gui_test_host
+            with private_desktop() as desktop, gui_test_host(
+                command, root, desktop, env, log, allow_windowless_exit=True
+            ) as child:
+                status["desktop"] = desktop
+                status["exitCode"] = child.wait(90)
+        else:
+            with log.open("wb") as out:
+                result = subprocess.run(command, cwd=root, env=env, stdin=subprocess.DEVNULL,
+                                        stdout=out, stderr=subprocess.STDOUT, timeout=90,
+                                        creationflags=subprocess.CREATE_NO_WINDOW)
+                status["exitCode"] = result.returncode
+    except (OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
+        status["error"] = str(exc)
+    text = log.read_text(encoding="utf-8", errors="replace") if log.exists() else ""
     status["passed"] = (status["exitCode"] == 0 and
                         f"MME_SAVE_PAIR profile={profile}" in text.splitlines() and
                         f"PASS Windows real MME save pair case={case} phase={phase}" in text.splitlines())
@@ -218,6 +226,7 @@ def main():
     parser.add_argument("--case", choices=CASES, action="append", help="run only this case; repeat as needed")
     parser.add_argument("--file-integrity-only", action="store_true",
                         help="verify file contents and PMM reopen without making a pixel assertion")
+    parser.add_argument("--private-desktop", action="store_true", help="run each phase on a separate non-input desktop")
     args = parser.parse_args()
     if os.name != "nt":
         parser.error("this test requires real x64 Windows, D3D9, and the original MME 0.37")
@@ -249,11 +258,11 @@ def main():
             exe, env = create_installation(root, sources, args.profile)
             if args.file_integrity_only:
                 env["MMS_SAVE_PAIR_FILE_INTEGRITY_ONLY"] = "1"
-            record["save"], save_log = run_phase(root, exe, env, case, "save", args.profile)
+            record["save"], save_log = run_phase(root, exe, env, case, "save", args.profile, args.private_desktop)
             before = record["beforeReopenSha256"] = evidence(root, case)
             if not record["save"]["passed"]:
                 raise ValueError("save process failed; see save.log")
-            record["reopen"], reopen_log = run_phase(root, exe, env, case, "reopen", args.profile)
+            record["reopen"], reopen_log = run_phase(root, exe, env, case, "reopen", args.profile, args.private_desktop)
             after = record["afterReopenSha256"] = evidence(root, case)
             if not record["reopen"]["passed"]:
                 raise ValueError("fresh reopen process failed; see reopen.log")
