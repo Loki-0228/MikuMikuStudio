@@ -1,0 +1,244 @@
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <Windows.h>
+#include <shlobj.h>
+#include <mms/scene.h>
+#include <cstdio>
+#include <cstring>
+#include <new>
+#include <string>
+#include <thread>
+
+#pragma comment(linker, "/EXPORT:MMSPluginGetApi")
+
+namespace {
+constexpr wchar_t WindowClass[] = L"MMSModelImportProbe";
+constexpr UINT Inspect = WM_APP + 0x69;
+template<class T> constexpr MmsHeader Header() { return {sizeof(T), 1, 0}; }
+bool Same(MmsId a, MmsId b) { return a.lo == b.lo && a.hi == b.hi; }
+bool Same(MmsObjectRef a, MmsObjectRef b) { return Same(a.id, b.id) && a.generation == b.generation; }
+
+std::wstring InputPath(bool second) {
+    wchar_t path[256]{};
+    const auto length = GetEnvironmentVariableW(second ? L"MMS_TEST_MODEL_B" : L"MMS_TEST_MODEL_A", path, 256);
+    return length && length < 256 ? std::wstring(path, length) : std::wstring{};
+}
+
+std::string Utf8(const std::wstring& path) {
+    const auto size = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, path.data(), int(path.size()), nullptr, 0, nullptr, nullptr);
+    std::string text(size, '\0');
+    if (size) WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, path.data(), int(path.size()), text.data(), size, nullptr, nullptr);
+    return text;
+}
+
+struct Probe {
+    const MmsHostV1& host;
+    MmsSceneApiV1 scene{};
+    MmsSceneEditApiV1_3 edit{};
+    MmsObjectRef a{}, b{}, output{}, frozenA{}, removed{};
+    MmsHandle frozen = 0;
+    unsigned opened = 0;
+    bool pending = false, second = false;
+    MmsResult result = MMS_E_NOT_READY;
+    HWND window = nullptr;
+    HMODULE module = nullptr;
+
+    MmsResult Fail(const char* detail) const {
+        host.log(host.context, 1, {detail, std::strlen(detail)});
+        return MMS_E_FAILED;
+    }
+};
+
+MmsResult ReadMesh(Probe& p, MmsHandle handle, MmsObjectRef object) {
+    MmsSpan meshes{};
+    if (const auto r = p.scene.readChannel(p.scene.context, handle, object, MMS_CHANNEL_MESH, &meshes)) return r;
+    if (meshes.count != 1 || meshes.stride != sizeof(MmsMeshV1) || !meshes.data) return p.Fail("model mesh missing");
+    const auto& mesh = *static_cast<const MmsMeshV1*>(meshes.data);
+    return mesh.vertices.count >= 3 && mesh.triangles.count >= 1 ? MMS_OK : p.Fail("model mesh has no indexed triangle");
+}
+
+MmsResult InspectScene(Probe& p, unsigned stage) {
+    if (p.frozen && ReadMesh(p, p.frozen, p.frozenA) != MMS_OK) return p.Fail("frozen source mesh changed");
+    if (stage == 8 && !p.opened) return MMS_E_NOT_READY;
+    const MmsSceneQueryV1 query{Header<MmsSceneQueryV1>(), MMS_STAGE_BIND, MMS_SCENE_CURRENT_TIME,
+        MMS_CHANNEL_MESH | MMS_CHANNEL_RIGIDS | MMS_CHANNEL_JOINTS | MMS_CHANNEL_DRAW_ORDER};
+    MmsSnapshotV1 view{};
+    if (const auto r = p.scene.acquire(p.scene.context, &query, &view)) return r;
+    struct Lease {
+        Probe& p;
+        MmsHandle handle;
+        ~Lease() { if (handle) p.scene.release(p.scene.context, handle); }
+    } lease{p, view.handle};
+    MmsSpan objects{};
+    if (const auto r = p.scene.objects(p.scene.context, view.handle, &objects)) return r;
+    if (stage == 3) return objects.count ? MMS_E_NOT_READY : MMS_OK;
+    if (objects.count != 1 || objects.stride != sizeof(MmsObjectV1)) return MMS_E_NOT_READY;
+    const auto& model = *static_cast<const MmsObjectV1*>(objects.data);
+    if (model.kind != MMS_OBJECT_MODEL) return p.Fail("import did not publish a model");
+    const bool second = stage >= 6;
+    const auto expectedPath = Utf8(InputPath(second));
+    if (model.sourcePath.bytes != expectedPath.size() || std::memcmp(model.sourcePath.data, expectedPath.data(), expectedPath.size()))
+        return p.Fail("import resolved a different source path");
+    if (const auto r = ReadMesh(p, view.handle, model.object)) return r;
+    MmsSpan order{};
+    if (const auto r = p.scene.readChannel(p.scene.context, view.handle, model.object, MMS_CHANNEL_DRAW_ORDER, &order)) return r;
+    if (!order.data || order.count != 1 || static_cast<const MmsDrawOrderV1*>(order.data)->slot != 0)
+        return p.Fail("single model did not occupy the original slot");
+    if (!second) {
+        MmsSpan rigids{}, joints{};
+        if (const auto r = p.scene.readChannel(p.scene.context, view.handle, model.object, MMS_CHANNEL_RIGIDS, &rigids)) return r;
+        if (const auto r = p.scene.readChannel(p.scene.context, view.handle, model.object, MMS_CHANNEL_JOINTS, &joints)) return r;
+        if (rigids.count != 2 || joints.count != 1) return p.Fail("PMX physics disappeared across import history");
+    }
+    auto& previous = second ? p.b : p.a;
+    if (stage == 4 || stage == 6) {
+        if ((p.output.generation && !Same(model.object, p.output)) || (second && Same(model.object.id, p.a.id)))
+            return p.Fail("import output or new logical identity disagrees with the scene");
+    } else if (!Same(model.object.id, previous.id) || model.object.generation == previous.generation) {
+        return p.Fail("replay/reopen did not keep the logical ID and issue a fresh runtime generation");
+    }
+    previous = model.object;
+    if (stage == 4) { p.frozenA = model.object; p.frozen = view.handle; lease.handle = 0; }
+    return MMS_OK;
+}
+
+void MMS_CALL Import(void* user) {
+    auto& p = *static_cast<Probe*>(user);
+    const auto source = Utf8(InputPath(p.second));
+    const auto directory = source.substr(0, source.find_last_of("/\\") + 1);
+    const auto rejected = [&](MmsString input, MmsResult expected) {
+        const MmsObjectRef sentinel{{3, 7}, 13};
+        auto out = sentinel;
+        return p.edit.importModel(p.edit.base.base.base.context, input, &out) == expected && Same(sentinel, out);
+    };
+    const auto rejectsFile = [&](const char* name, MmsResult expected) {
+        const auto path = directory + name;
+        return rejected({path.data(), path.size()}, expected);
+    };
+    const auto result = [&]() -> MmsResult {
+        if (source.empty() || !rejected({"relative.pmx", 12}, MMS_E_ARGUMENT) ||
+            !rejected({"\xff", 1}, MMS_E_ARGUMENT) || !rejectsFile("missing.pmx", MMS_E_NOT_FOUND) ||
+            !rejectsFile("invalid.pmx", MMS_E_ARGUMENT) || !rejectsFile("model.x", MMS_E_UNSUPPORTED))
+            return p.Fail("bad model import changed the output or reported a wrong status");
+        return p.edit.importModel(p.edit.base.base.base.context, {source.data(), source.size()}, &p.output);
+    }();
+    p.result = result;
+    p.pending = false;
+}
+
+MmsResult Queue(Probe& p, bool second, bool remove) {
+    if (p.pending) return MMS_E_CONFLICT;
+    p.second = second;
+    if (!remove) {
+        void* context = p.edit.base.base.base.context;
+        if (p.edit.importModel(context, {}, &p.output) != MMS_E_BUSY) return p.Fail("direct callback imported a model");
+        MmsResult outside = MMS_OK;
+        std::thread worker([&] { outside = p.edit.importModel(context, {}, &p.output); });
+        worker.join();
+        if (outside != MMS_E_THREAD) return p.Fail("background thread imported a model");
+    }
+    const auto run = remove ? +[](void* user) {
+        auto& p = *static_cast<Probe*>(user);
+        p.result = p.edit.base.removeModel(p.edit.base.base.base.context, p.a);
+        p.pending = false;
+    } : Import;
+    MmsHandle task{};
+    const auto status = p.host.enqueueUi(p.host.context, run, [](void* user) {
+        auto& p = *static_cast<Probe*>(user);
+        p.result = MMS_E_CANCELLED;
+        p.pending = false;
+    }, &p, &task);
+    p.pending = status == MMS_OK;
+    return status;
+}
+
+MmsResult DropSource(HWND editor) {
+    if (!IsWindow(editor) || GetWindowThreadProcessId(editor, nullptr) != GetCurrentThreadId()) return MMS_E_ARGUMENT;
+    const auto source = InputPath(false);
+    if (source.empty()) return MMS_E_ARGUMENT;
+    const auto handle = GlobalAlloc(GHND, sizeof(DROPFILES) + (source.size() + 2) * sizeof(wchar_t));
+    if (!handle) return MMS_E_MEMORY;
+    auto* drop = static_cast<DROPFILES*>(GlobalLock(handle));
+    if (!drop) { GlobalFree(handle); return MMS_E_FAILED; }
+    drop->pFiles = sizeof(DROPFILES);
+    drop->fWide = TRUE;
+    std::memcpy(drop + 1, source.data(), source.size() * sizeof(wchar_t));
+    GlobalUnlock(handle);
+    // Window procedure takes ownership of the shell block.
+    if (PostMessageW(editor, WM_DROPFILES, reinterpret_cast<WPARAM>(handle), 0)) return MMS_OK;
+    GlobalFree(handle);
+    return MMS_E_FAILED;
+}
+
+LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM action, LPARAM data) {
+    if (message == WM_NCCREATE) SetWindowLongPtrW(window, GWLP_USERDATA,
+        reinterpret_cast<LONG_PTR>(reinterpret_cast<CREATESTRUCTW*>(data)->lpCreateParams));
+    if (message != Inspect) return DefWindowProcW(window, message, action, data);
+    auto& p = *reinterpret_cast<Probe*>(GetWindowLongPtrW(window, GWLP_USERDATA));
+    try {
+        if (action == 1 || action == 10 || action == 11) return Queue(p, action == 10, action == 11);
+        if (action == 2) {
+            if (p.pending) return MMS_E_NOT_READY;
+            if (p.result != MMS_OK) {
+                char messageText[80];
+                std::snprintf(messageText, sizeof(messageText), "scene edit failed: %d", p.result);
+                return p.Fail(messageText);
+            }
+            return MMS_OK;
+        }
+        if (action == 9) return Same(p.removed, p.b) ? MMS_OK : MMS_E_NOT_READY;
+        if (action == 12) return DropSource(reinterpret_cast<HWND>(data));
+        if (action >= 3 && action <= 8) return InspectScene(p, unsigned(action));
+        return MMS_E_ARGUMENT;
+    } catch (...) { return p.Fail("model import probe threw an exception"); }
+}
+
+MmsResult MMS_CALL Create(const MmsHostV1* host, const MmsCreateInfoV1*, void** out) {
+    *out = new (std::nothrow) Probe{*host};
+    return *out ? MMS_OK : MMS_E_MEMORY;
+}
+MmsResult MMS_CALL Start(void* user) {
+    auto& p = *static_cast<Probe*>(user);
+    const auto query = [&](const char* id, unsigned minor, unsigned size, void* out) {
+        return p.host.queryService(p.host.context, {id, std::strlen(id)}, 1, minor, size, out);
+    };
+    struct Table { MmsSceneEditApiV1_3 api{}; uint64_t canary = 431; } table;
+    if (query("mms.scene", 0, sizeof(p.scene), &p.scene) != MMS_OK ||
+        query(MMS_SCENE_EDIT_SERVICE, 3, sizeof(table), &table) != MMS_OK || table.canary != 431 ||
+        table.api.base.base.base.h.minor != 3 || table.api.base.base.base.h.size != sizeof(table.api) ||
+        !table.api.importModel || !table.api.base.removeModel ||
+        query(MMS_SCENE_EDIT_SERVICE, 3, sizeof(MmsSceneEditApiV1_2), &table) != MMS_E_ARGUMENT ||
+        query(MMS_SCENE_EDIT_SERVICE, 4, sizeof(table), &table) != MMS_E_VERSION || table.canary != 431)
+        return p.Fail("scene edit table negotiation failed");
+    p.edit = table.api;
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            reinterpret_cast<LPCWSTR>(&WindowProc), &p.module)) return MMS_E_FAILED;
+    WNDCLASSW klass{};
+    klass.hInstance = p.module;
+    klass.lpfnWndProc = WindowProc;
+    klass.lpszClassName = WindowClass;
+    if (!RegisterClassW(&klass)) return MMS_E_FAILED;
+    p.window = CreateWindowExW(0, WindowClass, L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, p.module, &p);
+    if (p.window) return MMS_OK;
+    UnregisterClassW(WindowClass, p.module);
+    return MMS_E_FAILED;
+}
+void MMS_CALL Event(void* user, const MmsEventV1* event) {
+    auto& p = *static_cast<Probe*>(user);
+    if (event->kind == MMS_EVENT_PROJECT_OPENED) ++p.opened;
+    if (event->kind == MMS_EVENT_OBJECT_REMOVED) p.removed = event->object;
+}
+MmsResult MMS_CALL Stop(void* user) {
+    auto& p = *static_cast<Probe*>(user);
+    if (p.frozen) p.scene.release(p.scene.context, p.frozen);
+    if (p.window) { DestroyWindow(p.window); UnregisterClassW(WindowClass, p.module); }
+    return MMS_OK;
+}
+}
+
+extern "C" MmsResult MMS_CALL MMSPluginGetApi(uint32_t major, uint32_t minor, uint32_t bytes, MmsPluginApiV1* out) {
+    if (major != 1 || minor) return MMS_E_VERSION;
+    if (!out || bytes < sizeof(*out)) return MMS_E_ARGUMENT;
+    *out = {Header<MmsPluginApiV1>(), Create, Start, Event, Stop, [](void* user) { delete static_cast<Probe*>(user); }};
+    return MMS_OK;
+}

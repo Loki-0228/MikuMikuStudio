@@ -132,6 +132,10 @@ struct Manager::Impl {
     InputRequest* inputRequest = nullptr;
     bool forwardingEdit = false, loadAttempted = false, notifyingEdit = false;
     std::function<void()> editPublished;
+    std::function<MmsResult(MmsObjectRef)> removeSceneAccessory;
+    std::function<MmsResult(const wchar_t*, MmsObjectRef&)> importSceneAccessory;
+    std::function<MmsResult(MmsObjectRef)> removeSceneModel;
+    std::function<MmsResult(const wchar_t*, MmsObjectRef&)> importSceneModel;
     std::vector<PluginStatus> failed;
     std::mutex mutex;
     std::map<MmsHandle, std::shared_ptr<Task>> tasks;
@@ -188,7 +192,42 @@ struct Manager::Impl {
             (active == 1 && runningEditTask == &i && !registry.InCallback());
     }
     bool CanInvokeEdit() const noexcept {
-        return forwardingEdit && edits && editCallOwner && EditOrigin(*editCallOwner);
+        return forwardingEdit && editCallOwner && EditOrigin(*editCallOwner);
+    }
+    template<class F> MmsResult SceneEditCall(Instance& instance, F&& call) {
+        if (GetCurrentThreadId() != thread) return MMS_E_THREAD;
+        if (closing || instance.stopping) return MMS_E_NOT_READY;
+        if (editCallOwner || dispatchingDx12Postprocess || dx12Callback.client || selectingDx12Material ||
+            physics_solver::Busy() || (edits && (edits->InCallback() || edits->HasPending())) ||
+            !EditOrigin(instance)) return MMS_E_BUSY;
+        editCallOwner = &instance;
+        forwardingEdit = true;
+        struct Reset {
+            Impl& host;
+            ~Reset() { host.forwardingEdit = false; host.editCallOwner = nullptr; }
+        } reset{*this};
+        return call();
+    }
+    template<bool Model> static MmsResult MMS_CALL ImportSceneObject(void* context, MmsString input, MmsObjectRef* imported) {
+        return Boundary([&]() -> MmsResult {
+            if (!context || !imported) return MMS_E_ARGUMENT;
+            auto& instance = *static_cast<Instance*>(context);
+            auto& host = *instance.host;
+            return host.SceneEditCall(instance, [&]() -> MmsResult {
+                if (!input.bytes || input.bytes > 3 * 255) return MMS_E_ARGUMENT;
+                const fs::path path(Wide(String(input)));
+                if (path.native().size() >= 256 || !path.is_absolute() || !path.has_filename()) return MMS_E_ARGUMENT;
+                const auto extension = Lower(path.extension().native());
+                if constexpr (Model) {
+                    if (extension != L".pmd" && extension != L".pmx") return MMS_E_UNSUPPORTED;
+                    return host.importSceneModel(path.c_str(), *imported);
+                } else {
+                    if (extension != L".x" && extension != L".vac" && extension != L".obj" &&
+                        extension != L".fbx" && extension != L".abc") return MMS_E_UNSUPPORTED;
+                    return host.importSceneAccessory(path.c_str(), *imported);
+                }
+            });
+        });
     }
     template<class F> MmsResult EditCall(Instance& i, F&& call) {
         if (GetCurrentThreadId() != thread) return MMS_E_THREAD;
@@ -995,6 +1034,36 @@ struct Manager::Impl {
             if (const auto result = scene->Api(i.scene, api)) return result;
             std::memcpy(out, &api, sizeof(api)); return MMS_OK;
         }
+        if (id == MMS_SCENE_EDIT_SERVICE && removeSceneAccessory) {
+            MmsSceneEditApiV1 api{Header<MmsSceneEditApiV1>(), &i, [](void* context, MmsObjectRef object) {
+                return Boundary([&] {
+                    if (!context) return MMS_E_ARGUMENT;
+                    auto& instance = *static_cast<Instance*>(context);
+                    auto& host = *instance.host;
+                    return host.SceneEditCall(instance, [&] { return host.removeSceneAccessory(object); });
+                });
+            }};
+            if (importSceneAccessory && (minor == 1 || (removeSceneModel &&
+                (minor == 2 || (minor == 3 && importSceneModel))))) {
+                constexpr uint32_t sizes[] = {sizeof(MmsSceneEditApiV1), sizeof(MmsSceneEditApiV1_1),
+                    sizeof(MmsSceneEditApiV1_2), sizeof(MmsSceneEditApiV1_3)};
+                const auto size = sizes[minor];
+                if (!out || bytes < size) return MMS_E_ARGUMENT;
+                if (major != 1) return MMS_E_VERSION;
+                api.h = {size, 1, uint16_t(minor)};
+                const MmsSceneEditApiV1_3 sceneEdits{{{api, ImportSceneObject<false>}, [](void* context, MmsObjectRef object) {
+                    return Boundary([&] {
+                        if (!context) return MMS_E_ARGUMENT;
+                        auto& instance = *static_cast<Instance*>(context);
+                        auto& host = *instance.host;
+                        return host.SceneEditCall(instance, [&] { return host.removeSceneModel(object); });
+                    });
+                }}, ImportSceneObject<true>};
+                std::memcpy(out, &sceneEdits, size);
+                return MMS_OK;
+            }
+            return Table(major, minor, bytes, out, api);
+        }
         if (id == "mms.settings" && globalSettings && !i.settingsManifestId.empty()) {
             if (settingsTeardown || closing || i.stopping) return MMS_E_NOT_READY;
             return Table(major, minor, bytes, out, SettingsApi(i));
@@ -1467,6 +1536,17 @@ MmsResult Manager::DetachEditHost() noexcept { return Boundary([&] { return impl
 void Manager::SetEditPublished(std::function<void()> callback) {
     if (GetCurrentThreadId() != impl_->thread || ExecutingCallback()) throw std::invalid_argument("edit observer configuration boundary");
     impl_->editPublished = std::move(callback);
+}
+void Manager::SetSceneObjectEdit(std::function<MmsResult(MmsObjectRef)> removeAccessory,
+                                 std::function<MmsResult(const wchar_t*, MmsObjectRef&)> importAccessory,
+                                 std::function<MmsResult(MmsObjectRef)> removeModel,
+                                 std::function<MmsResult(const wchar_t*, MmsObjectRef&)> importModel) {
+    if (GetCurrentThreadId() != impl_->thread || impl_->loadAttempted || ExecutingCallback())
+        throw std::invalid_argument("scene editor configuration boundary");
+    impl_->removeSceneAccessory = std::move(removeAccessory);
+    impl_->importSceneAccessory = std::move(importAccessory);
+    impl_->removeSceneModel = std::move(removeModel);
+    impl_->importSceneModel = std::move(importModel);
 }
 bool Manager::CanInvokeEdit() const noexcept { return impl_->CanInvokeEdit(); }
 void Manager::Drain() { impl_->Drain(); }

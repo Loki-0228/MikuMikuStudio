@@ -5,6 +5,7 @@
 #include "mikumikustudio/history_physics.hpp"
 #include "mikumikustudio/key_pool.hpp"
 #include "mikumikustudio/mmd_app.hpp"
+#include "mikumikustudio/mesh_bake_cache.hpp"
 #include "mikumikustudio/model.hpp"
 #include "mikumikustudio/pmx21.hpp"
 #include "mikumikustudio/physics_scale.hpp"
@@ -129,6 +130,7 @@ struct RetainedSceneObject::Impl {
                 std::swap(owner.app.AccessoryTrackActive(owner.slot), owner.inactiveActive);
                 owner.app.AccessorySlot(owner.slot) = present ? static_cast<mdl::AccessoryRecord*>(owner.object) : nullptr;
             }
+            mesh_bake_cache::SetObjectPresent(owner.object, present);
             owner.present = present;
             owner.publishedOnce = true;
         }

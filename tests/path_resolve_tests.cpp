@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include "mikumikustudio/accessory_import.hpp"
 #include "mikumikustudio/path_workspace.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
 #include "../src/io/project_relocation.hpp"
@@ -260,6 +261,23 @@ int main() {
             "existing absolute file remains directly resolvable");
         fs::remove(file);
     }
+    const fs::path descriptorDirectory = directory / L"Scene";
+    fs::create_directory(descriptorDirectory);
+    const auto decoy = directory / L"mesh.x";
+    const auto adjacent = descriptorDirectory / L"mesh.x";
+    const auto relocated = directory / L"UserFile" / L"Accessory" / L"move.x";
+    { std::ofstream stream(decoy); stream << "unrelated current directory"; }
+    { std::ofstream stream(relocated); stream << "relocated"; }
+    wchar_t mesh[kPathFieldCapacity]{};
+    Check(!accessory_import::ResolveVacMeshPath("mesh.x", descriptorDirectory.c_str(), mesh, std::size(mesh), paths),
+          "VAC relative fallback does not take a mesh from the process current directory");
+    { std::ofstream stream(adjacent); stream << "descriptor relative"; }
+    Check(accessory_import::ResolveVacMeshPath("mesh.x", descriptorDirectory.c_str(), mesh, std::size(mesh), paths) &&
+          fs::path(mesh) == adjacent, "VAC references are relative to their descriptor");
+    Check(accessory_import::ResolveVacMeshPath(R"(Z:\Moved\UserFile\Accessory\move.x)",
+          descriptorDirectory.c_str(), mesh, std::size(mesh), paths) && fs::path(mesh) == relocated,
+          "VAC relative fallback keeps the installation UserFile relocation");
+    for (const auto& file : {decoy, adjacent, relocated, descriptorDirectory}) fs::remove(file);
     for (const auto* folder : {L"Model", L"Wave", L"Accessory"}) fs::remove(directory / L"UserFile" / folder);
     fs::remove(directory / L"UserFile"); fs::current_path(restore.previous); fs::remove(directory);
     std::printf("path_resolve_tests: %d checks, %d failures\n", checks, failures);

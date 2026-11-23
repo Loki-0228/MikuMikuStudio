@@ -74,8 +74,8 @@ bool WsOpenOk(const wchar_t* path) {
 
 }  // namespace
 
-const wchar_t* ResolveUserFilePath(PathResolutionWorkspace& workspace,
-                                   const wchar_t* path) {      // 0x4089F0
+static const wchar_t* ResolveUserFilePathImpl(PathResolutionWorkspace& workspace,
+                                            const wchar_t* path, bool allowRelativeRaw) {
     wchar_t* out = workspace.resolvedPath;
     const wchar_t* dirBase = workspace.executableDirectory;
     wchar_t tmp[256];
@@ -98,7 +98,7 @@ const wchar_t* ResolveUserFilePath(PathResolutionWorkspace& workspace,
             return out;
         }
     }
-    if (WsOpenOk(path)) {
+    if ((allowRelativeRaw || std::filesystem::path(path).is_absolute()) && WsOpenOk(path)) {
         wcscpy_s(out, 0x100, path);
         return out;
     }
@@ -137,6 +137,11 @@ const wchar_t* ResolveUserFilePath(PathResolutionWorkspace& workspace,
     }
     out[0] = L'\0';
     return out;
+}
+
+const wchar_t* ResolveUserFilePath(PathResolutionWorkspace& workspace,
+                                   const wchar_t* path) {      // 0x4089F0
+    return ResolveUserFilePathImpl(workspace, path, true);
 }
 
 template<class Visit>
@@ -190,10 +195,14 @@ bool accessory_import::ResolveVacMeshPath(const char* reference, const wchar_t* 
             wcscpy_s(output, capacity, mesh.c_str()) == 0;
     })) return true;
 
-    wchar_t legacy[kPathFieldCapacity]{};
-    if (!ResolveAnsiUserFile(nullptr, reference, legacy, std::size(legacy), workspace)) return false;
-    const auto length = GetFullPathNameW(legacy, static_cast<DWORD>(capacity), output, nullptr);
-    return length != 0 && length < capacity;
+    // The descriptor already anchored the relative attempt. Consult the
+    // project and installation roots without consulting the process CWD.
+    return VisitDecodedUserPaths(reference, capacity, [&](const std::wstring& decoded) {
+        const auto legacy = ResolveUserFilePathImpl(workspace, decoded.c_str(), false);
+        if (!*legacy) return false;
+        const auto length = GetFullPathNameW(legacy, static_cast<DWORD>(capacity), output, nullptr);
+        return length != 0 && length < capacity;
+    });
 }
 
 namespace {

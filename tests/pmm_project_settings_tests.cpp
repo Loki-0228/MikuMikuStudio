@@ -5,6 +5,7 @@
 #include "../src/plugins/native_pose_scope.hpp"
 #include "mikumikustudio/negative_frames.hpp"
 #include <MinHook.h>
+#include <commctrl.h>
 #endif
 #include "mikumikustudio/extended_names.hpp"
 #include "mikumikustudio/owned_text.hpp"
@@ -43,6 +44,8 @@
 #include "mikumikustudio/pmm_project_settings.hpp"
 #include "mikumikustudio/view_options.hpp"
 #include "mikumikustudio/bone_scale.hpp"
+#include "mikumikustudio/bone_parent_coordinates.hpp"
+#include "mikumikustudio/rotation_edit.hpp"
 #include "mikumikustudio/model.hpp"
 #include "mikumikustudio/model_order_projection.hpp"
 #include "mikumikustudio/ui_language.hpp"
@@ -533,10 +536,10 @@ void WritePmmNameBoundaryPmx(const std::filesystem::path& path,
                            const std::wstring& nativeTitle = L"Boundary",
                            const std::wstring& englishTitle = L"Boundary",
                            // PMX 2.0 bone flag word. The zero default keeps every
-                           // earlier fixture byte for byte identical; only the
-                           // duplicate-paste fixture passes real rotate/translate
-                           // flags so the loader produces movable bones.
-                           std::uint16_t boneFlags = 0) {
+                           // earlier fixture byte for byte identical.
+                           std::uint16_t boneFlags = 0, bool triangleGeometry = false,
+                           const std::vector<std::array<float, 3>>& boneOrigins = {}) {
+    Check(boneOrigins.empty() || boneOrigins.size() == names.size(), "fixture bone origin count");
     std::ofstream file(path, std::ios::binary);
     file.write("PMX ", 4);
     PutPmx(file, 2.0f);
@@ -545,15 +548,35 @@ void WritePmmNameBoundaryPmx(const std::filesystem::path& path,
     file.write(reinterpret_cast<const char*>(header), sizeof header);
     PutPmxText(file, nativeTitle); PutPmxText(file, englishTitle);
     PutPmxText(file, L""); PutPmxText(file, L"");
-    PutPmx(file, std::int32_t(0));  // vertices
-    PutPmx(file, std::int32_t(0));  // surface indices
+    PutPmx(file, std::int32_t(triangleGeometry ? 3 : 0));  // vertices
+    if (triangleGeometry) {
+        for (const auto& vertex : std::array<std::array<float, 8>, 3>{{
+                {0, 0, 0, 0, 0, 1, 0, 0}, {1, 0, 0, 0, 0, 1, 1, 0}, {0, 1, 0, 0, 0, 1, 0, 1}}}) {
+            PutPmx(file, vertex);
+            PutPmx(file, std::uint8_t(0));  // BDEF1
+            PutPmx(file, std::uint8_t(0));  // bone 0
+            PutPmx(file, 1.0f);  // edge scale
+        }
+    }
+    PutPmx(file, std::int32_t(triangleGeometry ? 3 : 0));  // surface indices
+    if (triangleGeometry) PutPmx(file, std::array<std::uint8_t, 3>{0, 1, 2});
     PutPmx(file, std::int32_t(0));  // texture table
-    PutPmx(file, std::int32_t(0));  // materials
+    PutPmx(file, std::int32_t(triangleGeometry ? 1 : 0));  // materials
+    if (triangleGeometry) {
+        PutPmxText(file, L"Triangle"); PutPmxText(file, L"Triangle");
+        PutPmx(file, std::array<float, 11>{.2f, .3f, .4f, 1, 0, 0, 0, 1, .1f, .1f, .1f});
+        PutPmx(file, std::uint8_t(1));  // draw both sides
+        PutPmx(file, std::array<float, 5>{0, 0, 0, 1, 1});  // edge color and size
+        PutPmx(file, std::array<std::uint8_t, 5>{255, 255, 0, 1, 0});  // no textures, shared toon
+        PutPmxText(file, L"");  // memo
+        PutPmx(file, std::int32_t(3));  // surface indices covered by this material
+    }
     PutPmx(file, static_cast<std::int32_t>(names.size()));  // bones
     for (std::size_t i = 0; i < names.size(); ++i) {
         PutPmxText(file, names[i]);
         PutPmxText(file, L"en");
-        PutPmx(file, float(i)); PutPmx(file, 0.0f); PutPmx(file, 0.0f);
+        const auto origin = boneOrigins.empty() ? std::array<float, 3>{float(i), 0, 0} : boneOrigins[i];
+        PutPmx(file, origin);
         PutPmx(file, static_cast<signed char>(-1));  // parent
         PutPmx(file, std::int32_t(0));               // layer
         PutPmx(file, boneFlags);                     // flags
@@ -2215,6 +2238,202 @@ void MirrorPasteRoundtrip(MMDApp& app, const std::filesystem::path& directory) {
     std::puts("PASS timeline mirror paste overwrites, inserts, undoes, redoes and reopens");
 }
 
+#if !MMD_ORIGINAL_PROFILE
+bool batchNumericDialog = false;
+bool HandleBatchNumericDialog(HWND dialog) {
+    if (!batchNumericDialog || !GetDlgItem(dialog, panel::kNumInputPosXEdit)) return false;
+    const auto edit = GetDlgItem(dialog, panel::kNumInputPosYEdit);
+    SetWindowTextA(edit, "12");
+    SendMessageA(edit, EM_SETMODIFY, TRUE, 0);
+    PostMessageW(dialog, WM_COMMAND, IDOK, 0);
+    return true;
+}
+
+LRESULT CALLBACK ChangeBatchSelectionOnReadout(HWND edit, UINT message, WPARAM wp, LPARAM lp,
+                                                UINT_PTR id, DWORD_PTR data) {
+    if (message == WM_SETTEXT) {
+        RemoveWindowSubclass(edit, ChangeBatchSelectionOnReadout, id);
+        auto& model = *reinterpret_cast<mdl::ModelRecord*>(data);
+        model.boneSelection[1] = 0;
+        model.boneSelection[2] = 1;
+    }
+    return DefSubclassProc(edit, message, wp, lp);
+}
+
+void BatchBoneNumericRoundtrip(MMDApp& app, const std::filesystem::path& directory) {
+    const auto pmx = directory / L"batch.pmx";
+    const auto pmm = directory / L"batch.pmm";
+    const std::uint16_t flags = mdl::kBoneFlagRotatable | mdl::kBoneFlagMovable | mdl::kBoneFlagVisible;
+    WritePmmNameBoundaryPmx(pmx, {L"BatchA", L"BatchB", L"Other"}, {}, L"Batch", L"Batch", flags);
+    LoadModelFile(&app, pmx.c_str(), false);
+    auto* raw = app.ModelSlot(0);
+    Check(raw && !app.CameraMode(), "load ordinary batch PMX");
+    auto& model = *mdl::Mdl(raw);
+    Check(model.boneCount == 3, "batch fixture has three editable bones");
+    rotation_edit::SetInputForTest(false);
+    app.DeltaTime() = 1.f / 30.f;
+    app.state.messageSeen = 10;
+    FrameDriver(&app);
+    app.CurrentFrame() = 21;
+    model.selectedBone = -1;
+    model.boneSelection[0] = model.boneSelection[1] = 1;
+    model.boneSelection[2] = 0;
+    model.boneTable[0].trans[0] = 2;
+    model.boneTable[1].trans[0] = 3;
+    model.boneTable[2].trans[0] = 8;
+    PostViewRefresh(&app);
+    const auto main = app.MainWindow();
+    const auto field = [&](int id) { return GetDlgItem(main, id); };
+    const auto draft = [&](int id, const char* value) {
+        const auto edit = field(id);
+        Check(edit != nullptr, "real pose edit field exists");
+        SendMessageW(edit, WM_SETFOCUS, 0, 0);
+        SetWindowTextA(edit, value);
+        SendMessageW(edit, EM_SETMODIFY, TRUE, 0);
+        return edit;
+    };
+    const auto checkX = [&](float first, float second, float other = 8) {
+        const bool match = model.boneTable[0].trans[0] == first && model.boneTable[1].trans[0] == second &&
+                           model.boneTable[2].trans[0] == other;
+        if (!match) std::printf("frame %d position X: expected (%g, %g, %g), got (%g, %g, %g)\n",
+            app.CurrentFrame(), first, second, other,
+            model.boneTable[0].trans[0], model.boneTable[1].trans[0], model.boneTable[2].trans[0]);
+        Check(match, "both selected bones change and unrelated bone stays untouched");
+    };
+    const float first = 6 - BoneParentBindOffset(raw, 0, 0), second = 6 - BoneParentBindOffset(raw, 1, 0);
+    SendMessageW(draft(panel::kReadoutPosXEdit, "6"), WM_KILLFOCUS, reinterpret_cast<WPARAM>(main), 0);
+    checkX(first, second);
+    Check(model.bonePhysicsState[0] && model.bonePhysicsState[1], "numeric focus loss marks both bones for registration");
+    SendMessageW(main, WM_COMMAND, panel::kUndoButton, 0);
+    checkX(2, 3);
+    SendMessageW(main, WM_COMMAND, panel::kRedoButton, 0);
+    checkX(first, second);
+    SendMessageW(field(panel::kReadoutPosXEdit), WM_LBUTTONDBLCLK, MK_LBUTTON, MAKELPARAM(1, 1));
+    checkX(0, 0);
+    SendMessageW(main, WM_COMMAND, panel::kUndoButton, 0);
+    checkX(first, second);
+    SendMessageW(main, WM_COMMAND, panel::kRedoButton, 0);
+    checkX(0, 0);
+    std::puts("PASS ordinary focus-loss batch and double-click position reset, undo and redo");
+
+    SendMessageW(draft(panel::kReadoutRotZEdit, "35"), WM_KILLFOCUS, reinterpret_cast<WPARAM>(main), 0);
+    Check(std::abs(model.boneTable[0].rotQuat[2]) > .2f &&
+          model.boneTable[0].rotQuat[2] == model.boneTable[1].rotQuat[2] &&
+          model.boneTable[2].rotQuat[2] == 0, "rotation input applies independently to each selected bone");
+    SendMessageW(field(panel::kReadoutRotZEdit), WM_LBUTTONDBLCLK, MK_LBUTTON, MAKELPARAM(1, 1));
+    Check(std::abs(model.boneTable[0].rotQuat[2]) < 1.e-5f && std::abs(model.boneTable[1].rotQuat[2]) < 1.e-5f,
+          "rotation double click clears the chosen axis");
+    app.state.coordinateSystem = 1;
+    SendMessageW(draft(panel::kReadoutScaleXEdit, "1.5"), WM_KILLFOCUS, reinterpret_cast<WPARAM>(main), 0);
+    std::printf("scale batch x=(%.6f, %.6f) basis=(%.6f, %.6f)\n",
+        bone_scale::Pose(raw, 0).v[0], bone_scale::Pose(raw, 1).v[0],
+        model.boneTable[0].matInit[0], model.boneTable[1].matInit[0]);
+    Check(std::abs(bone_scale::Pose(raw, 0).v[0] - 1.5f) < 1.e-4f &&
+          std::abs(bone_scale::Pose(raw, 1).v[0] - 1.5f) < 1.e-4f &&
+          bone_scale::Identity(bone_scale::Pose(raw, 2)), "scale input is batched as one action");
+    SendMessageW(field(panel::kReadoutScaleXEdit), WM_LBUTTONDBLCLK, MK_LBUTTON, MAKELPARAM(1, 1));
+    Check(std::abs(bone_scale::Pose(raw, 0).v[0] - 1.f) < 1.e-4f &&
+          std::abs(bone_scale::Pose(raw, 1).v[0] - 1.f) < 1.e-4f, "scale double click restores 1 for both bones");
+    SendMessageW(main, WM_COMMAND, panel::kUndoButton, 0);
+    Check(std::abs(bone_scale::Pose(raw, 0).v[0] - 1.5f) < 1.e-4f &&
+          std::abs(bone_scale::Pose(raw, 1).v[0] - 1.5f) < 1.e-4f, "one scale undo restores both complete matrices");
+    SendMessageW(main, WM_COMMAND, panel::kRedoButton, 0);
+    Check(std::abs(bone_scale::Pose(raw, 0).v[0] - 1.f) < 1.e-4f &&
+          std::abs(bone_scale::Pose(raw, 1).v[0] - 1.f) < 1.e-4f, "one scale redo resets both complete matrices");
+
+    const auto staleScale = draft(panel::kReadoutScaleXEdit, "2");
+    app.state.coordinateSystem = 0;
+    SendMessageW(staleScale, WM_KILLFOCUS, reinterpret_cast<WPARAM>(main), 0);
+    Check(bone_scale::Identity(bone_scale::Pose(raw, 0)) && bone_scale::Identity(bone_scale::Pose(raw, 1)),
+          "changing the scale axes discards an in-progress batch input");
+    app.state.coordinateSystem = 1;
+    const auto staleRotation = draft(panel::kReadoutRotZEdit, "35");
+    rotation_edit::SetInputForTest(true);
+    SendMessageW(staleRotation, WM_KEYDOWN, VK_RETURN, 0);
+    Check(std::abs(model.boneTable[0].rotQuat[2]) < 1.e-5f &&
+          std::abs(model.boneTable[1].rotQuat[2]) < 1.e-5f &&
+          !FindDuplicateBoneKey(raw, 0, 21) && !FindDuplicateBoneKey(raw, 1, 21),
+          "changing the rotation representation discards an in-progress batch input and its Enter");
+    rotation_edit::SetInputForTest(false);
+
+    const auto savedFlags = model.boneTable[1].flags;
+    model.boneTable[1].flags &= ~mdl::kBoneFlagMovable;
+    SendMessageW(draft(panel::kReadoutPosXEdit, "6"), WM_KILLFOCUS, reinterpret_cast<WPARAM>(main), 0);
+    checkX(first, 0);
+    SendMessageW(main, WM_COMMAND, panel::kUndoButton, 0);
+    model.boneTable[1].flags = savedFlags;
+    checkX(0, 0);
+
+    batchNumericDialog = true;
+    SendMessageW(main, WM_COMMAND, 300, 0);
+    batchNumericDialog = false;
+    Check(model.boneTable[0].trans[1] + BoneParentBindOffset(raw, 0, 1) == 12 &&
+          model.boneTable[1].trans[1] + BoneParentBindOffset(raw, 1, 1) == 12,
+          "ordinary numeric dialog changes the edited field for both bones");
+    const auto stale = draft(panel::kReadoutPosXEdit, "99");
+    model.boneSelection[1] = 0;
+    model.boneSelection[2] = 1;
+    SendMessageW(stale, WM_KILLFOCUS, reinterpret_cast<WPARAM>(main), 0);
+    checkX(0, 0);
+    model.boneSelection[1] = 1;
+    model.boneSelection[2] = 0;
+    SendMessageW(draft(panel::kReadoutPosXEdit, "invalid"), WM_KEYDOWN, VK_RETURN, 0);
+    Check(!FindDuplicateBoneKey(raw, 0, 21), "invalid Enter neither commits nor registers");
+    const auto staleEnter = draft(panel::kReadoutPosXEdit, "99");
+    model.boneSelection[1] = 0;
+    app.state.enterKeyState = 1;
+    SendMessageW(staleEnter, WM_KEYDOWN, VK_RETURN, 0);
+    checkX(0, 0);
+    Check(app.state.enterKeyState == 3 && !FindDuplicateBoneKey(raw, 0, 21),
+          "Enter consumes the shortcut when a batch draft loses its selection");
+    model.boneSelection[1] = 1;
+
+    const auto reentrantEnter = draft(panel::kReadoutPosXEdit, "6");
+    Check(SetWindowSubclass(reentrantEnter, ChangeBatchSelectionOnReadout, 1,
+                            reinterpret_cast<DWORD_PTR>(&model)), "observe the numeric readout refresh");
+    SendMessageW(reentrantEnter, WM_KEYDOWN, VK_RETURN, 0);
+    checkX(first, second);
+    Check(!model.boneSelection[1] && model.boneSelection[2], "readout refresh changed the selection");
+    Check(!FindDuplicateBoneKey(raw, 0, 21) && !FindDuplicateBoneKey(raw, 1, 21) &&
+          !FindDuplicateBoneKey(raw, 2, 21), "Enter never registers a replacement selection");
+    model.boneSelection[1] = 1;
+    model.boneSelection[2] = 0;
+    SendMessageW(draft(panel::kReadoutPosXEdit, "6"), WM_KEYDOWN, VK_RETURN, 0);
+    const auto checkKeys = [&](unsigned char* object) {
+        const auto* a = FindDuplicateBoneKey(object, 0, 21);
+        const auto* b = FindDuplicateBoneKey(object, 1, 21);
+        Check(a && b && a->position[0] == first && b->position[0] == second &&
+              !FindDuplicateBoneKey(object, 2, 21), "Enter registers only the selected tracks");
+    };
+    checkKeys(raw);
+    SendMessageW(main, WM_COMMAND, panel::kUndoButton, 0);
+    Check(!FindDuplicateBoneKey(raw, 0, 21) && !FindDuplicateBoneKey(raw, 1, 21),
+          "one undo removes both newly registered keys");
+    SendMessageW(main, WM_COMMAND, panel::kRedoButton, 0);
+    checkKeys(raw);
+
+    app.CurrentFrame() = 22;
+    const float other = model.boneTable[2].trans[0];
+    const auto resetField = draft(panel::kReadoutPosXEdit, "99");
+    SendMessageW(resetField, WM_LBUTTONDBLCLK, MK_LBUTTON, MAKELPARAM(1, 1));
+    checkX(0, 0, other);
+    SendMessageW(resetField, WM_KEYDOWN, VK_RETURN, 0);
+    const auto checkResetKeys = [](unsigned char* object) {
+        const auto* a = FindDuplicateBoneKey(object, 0, 22);
+        const auto* b = FindDuplicateBoneKey(object, 1, 22);
+        Check(a && b && a->position[0] == 0 && b->position[0] == 0 &&
+              !FindDuplicateBoneKey(object, 2, 22), "Enter after double-click registers both reset poses");
+    };
+    checkResetKeys(raw);
+    Save(app, pmm);
+    Load(app, pmm);
+    Check(app.ModelSlot(0) != nullptr, "batch PMM reloads");
+    checkKeys(app.ModelSlot(0));
+    checkResetKeys(app.ModelSlot(0));
+    std::puts("PASS ordinary batch bone position, rotation, scale, modal input, guarded Enter, history and PMM reopen");
+}
+#endif
+
 void DuplicatePasteRoundtrip(MMDApp& app, const std::filesystem::path& directory) {
     std::printf("PROFILE original=%d DUPLICATE_PASTE directory=%ls\n",
                 build_profile::original ? 1 : 0, directory.c_str());
@@ -3151,6 +3370,7 @@ int wmain(int argc, wchar_t** argv) {
         LegacyBindingMetadata();AutomaticMetadata();return 0;
     }
     const bool signedGesture=argc>=2 && wcscmp(argv[1],L"--signed-gesture-roundtrip")==0;
+    const bool globalDeleteFixture=argc>=2 && wcscmp(argv[1],L"--ordinary-global-delete-fixture")==0;
     const bool signedCursor=argc>=2 && wcscmp(argv[1],L"--signed-cursor")==0;
     const bool saveBoundaries=argc>=2 && wcscmp(argv[1],L"--save-boundaries")==0;
     const bool pmxBoundary=argc>=2 && wcscmp(argv[1],L"--pmx-boundary")==0;
@@ -3158,10 +3378,11 @@ int wmain(int argc, wchar_t** argv) {
     const bool reversibleEncoding=argc>=2 && wcscmp(argv[1],L"--reversible-encoding")==0;
     const bool pmdIdentity=argc>=2 && wcscmp(argv[1],L"--pmd-identity")==0;
     const bool duplicatePaste=argc>=2 && wcscmp(argv[1],L"--duplicate-paste-roundtrip")==0;
+    const bool batchBoneNumeric=argc>=2 && wcscmp(argv[1],L"--batch-bone-numeric")==0;
     const bool mirrorPaste=argc>=2 && wcscmp(argv[1],L"--mirror-paste-roundtrip")==0;
     const bool transparentSortMenu=argc>=2 && wcscmp(argv[1],L"--transparent-sort-menu")==0;
     const bool cameraModelTarget=argc>=2 && wcscmp(argv[1],L"--camera-model-target")==0;
-    if((signedGesture || signedCursor || saveBoundaries || pmxBoundary || measuredNames || reversibleEncoding || pmdIdentity || duplicatePaste || mirrorPaste || transparentSortMenu || cameraModelTarget) && argc!=3)return 2;
+    if((signedGesture || globalDeleteFixture || signedCursor || saveBoundaries || pmxBoundary || measuredNames || reversibleEncoding || pmdIdentity || duplicatePaste || batchBoneNumeric || mirrorPaste || transparentSortMenu || cameraModelTarget) && argc!=3)return 2;
     if (argc < 2 || argc > 4) return 2;
     const bool capacityOnly = argc == 4 && wcscmp(argv[3], L"--key-capacity") == 0;
     const bool commentsOnly = argc == 4 && wcscmp(argv[3], L"--model-comments") == 0;
@@ -3185,6 +3406,9 @@ int wmain(int argc, wchar_t** argv) {
         if(code==HCBT_ACTIVATE){
             auto window=reinterpret_cast<HWND>(wp);wchar_t cls[32]{};GetClassNameW(window,cls,32);
             if(!wcscmp(cls,L"#32770")){
+#if !MMD_ORIGINAL_PROFILE
+                if (HandleBatchNumericDialog(window)) return CallNextHookEx(nullptr,code,wp,lp);
+#endif
                 if(missingPasteWarning && missingPasteWarning->Handle(window))
                     return CallNextHookEx(nullptr,code,wp,lp);
                 if(cameraModelTargetDialog && cameraModelTargetDialog->active &&
@@ -3207,8 +3431,8 @@ int wmain(int argc, wchar_t** argv) {
     // A fresh absolute fixture directory is the only input these evidence modes
     // accept; a non-absolute or already existing directory is rejected before
     // the directory is created and before the production app is initialized.
-    if((signedGesture || pmdIdentity || duplicatePaste || mirrorPaste || transparentSortMenu || cameraModelTarget) && (!std::filesystem::path(argv[2]).is_absolute() || std::filesystem::exists(argv[2])))return 2;
-    const auto directory = std::filesystem::absolute(signedGesture || signedCursor || saveBoundaries || pmxBoundary || measuredNames || reversibleEncoding || pmdIdentity || duplicatePaste || mirrorPaste || transparentSortMenu || cameraModelTarget ? argv[2] : argv[1]);
+    if((signedGesture || globalDeleteFixture || pmdIdentity || duplicatePaste || batchBoneNumeric || mirrorPaste || transparentSortMenu || cameraModelTarget) && (!std::filesystem::path(argv[2]).is_absolute() || std::filesystem::exists(argv[2])))return 2;
+    const auto directory = std::filesystem::absolute(signedGesture || globalDeleteFixture || signedCursor || saveBoundaries || pmxBoundary || measuredNames || reversibleEncoding || pmdIdentity || duplicatePaste || batchBoneNumeric || mirrorPaste || transparentSortMenu || cameraModelTarget ? argv[2] : argv[1]);
     std::filesystem::create_directories(directory);
     const auto aaPreference = directory / L"antialias-user.ini";
     SetEnvironmentVariableW(L"MMS_ANTIALIAS_CONFIG", aaPreference.c_str());
@@ -3222,9 +3446,18 @@ int wmain(int argc, wchar_t** argv) {
     app->state = MMDAppState{}; app->InitDefaults();
     Check(InitMainWindowAndD3D(app, GetModuleHandleW(nullptr), SW_HIDE), "initialize hidden production app");
     ShowWindow(app->MainWindow(), SW_HIDE);
-    if (signedGesture) {
+    if (batchBoneNumeric) {
 #if !MMD_ORIGINAL_PROFILE
-        pmm_signed_gesture_host::Run(*app,directory);
+        BatchBoneNumericRoundtrip(*app, directory);
+#else
+        std::puts("SKIP batch bone numeric input: full profile only");
+#endif
+        ShutdownCleanup(app); delete app; g_Block = nullptr; return 0;
+    }
+    if (signedGesture || globalDeleteFixture) {
+#if !MMD_ORIGINAL_PROFILE
+        if (globalDeleteFixture) pmm_signed_gesture_host::MakeOrdinaryGlobalDeleteFixture(*app,directory);
+        else pmm_signed_gesture_host::Run(*app,directory);
 #else
         std::puts("SKIP common history gesture: full profile only");
 #endif

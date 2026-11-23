@@ -15,6 +15,7 @@
 #include "mikumikustudio/native_edit_history.hpp"
 #include "mikumikustudio/morph_curve.hpp"
 #include "mikumikustudio/panel_controls.hpp"
+#include "mikumikustudio/accessory_import.hpp"
 #include "mikumikustudio/effect_api.hpp"
 #include "mikumikustudio/legacy_mme_bootstrap.hpp"
 #include "mikumikustudio/legacy_mmd_plugin.hpp"
@@ -30,6 +31,7 @@
 #if defined(REQUIRE_MME) && defined(_WIN64)
 #include "mikumikustudio/autosave.hpp"
 #include "mikumikustudio/background_save.hpp"
+#include "mikumikustudio/legacy_mme.hpp"
 #include "mikumikustudio/local_data_path.hpp"
 #include "mikumikustudio/pmm_paths.hpp"
 #include <iterator>
@@ -2045,8 +2047,14 @@ int wmain(int argc, wchar_t** argv) {
             std::printf("menu %d %ls %u\n", i, text, GetMenuState(GetSubMenu(GetMenu(app->MainWindow()), i), 40005, MF_BYCOMMAND));
         }
         Check(GetMenuState(GetMenu(app->MainWindow()), 40005, MF_BYCOMMAND) != UINT(-1), "real MME menu is installed");
-        LoadAccessoryFile(scenePath);
+        const auto hack = GetModuleHandleW(L"MMHack.dll");
+        const auto preparation = GetProcAddress(hack, "MMSSetMmeAccessoryPreparation");
+        if (preparation)
+            Check(preparation == GetProcAddress(hack, MAKEINTRESOURCEA(25)), "private MMHack import scope ordinal");
+        if (build_profile::original) LoadAccessoryFile(scenePath);
+        else accessory_import::LoadFromEditor(scenePath);
         Check(app->AccessorySlot(0) != nullptr, "load real accessory through MMHack hooks");
+        auto* importedAccessory = app->AccessorySlot(0);
         app->GroundGridEnabled() = 0;
         const auto greenPixels = [&](bool enabled) {
             const bool current = (GetMenuState(GetMenu(app->MainWindow()), 40006, MF_BYCOMMAND) & MF_CHECKED) != 0;
@@ -2078,6 +2086,22 @@ int wmain(int argc, wchar_t** argv) {
         const auto enabled = greenPixels(true), disabled = greenPixels(false), restored = greenPixels(true);
         std::printf("legacy effect green pixels enabled=%zu disabled=%zu restored=%zu\n", enabled, disabled, restored);
         Check(enabled > disabled + 100 && restored > disabled + 100, "real FX rendering changes pixels and restores after toggle");
+        if (!build_profile::original) {
+            const auto historyCommand = [&](int id) {
+                const auto window = app->MainWindow();
+                SendMessageW(window, WM_COMMAND, MAKEWPARAM(id, BN_CLICKED),
+                             reinterpret_cast<LPARAM>(GetDlgItem(window, id)));
+            };
+            historyCommand(panel::kUndoButton);
+            Check(!app->AccessorySlot(0), "undo private MME accessory import");
+            const auto undone = greenPixels(true);
+            historyCommand(panel::kRedoButton);
+            Check(app->AccessorySlot(0) == importedAccessory, "redo restores the original MME mesh owner");
+            const auto redone = greenPixels(true);
+            std::printf("legacy accessory history green pixels undone=%zu redone=%zu\n", undone, redone);
+            Check(redone > undone + 100, "real MME draws the restored accessory's effect after redo");
+            std::puts("PASS packaged MMHack accessory import undo/redo with real MMEffect pixels");
+        }
         ResetAppState(app);
         Check(app->AccessorySlot(0) == nullptr, "MMHack accessory deletion completes");
         ShutdownCleanup(app); delete app; g_Block = nullptr;

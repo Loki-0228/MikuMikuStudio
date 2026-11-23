@@ -1099,7 +1099,7 @@ static bool LoadModelFile(unsigned char* m, HWND hwnd, const wchar_t* path,
 bool ModelLoadPMD(unsigned char* model, HWND window, const wchar_t* path, D3DRenderer* renderer,
                   int, std::uint8_t showInfo, std::uint8_t language, PhysicsScene* physics,
                   PathResolutionWorkspace& workspace) {
-    return LoadModelFile(model, window, path, renderer, false, showInfo, language, physics, workspace);
+    return LoadModelFile(model, window, path, renderer, model_import::Preparing(), showInfo, language, physics, workspace);
 }
 
 bool project_model::LoadExact(unsigned char* model, HWND window, const wchar_t* path,

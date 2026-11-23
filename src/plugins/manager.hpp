@@ -72,6 +72,10 @@ public:
     // commit/undo/redo has released its publication gate. A throwing observer
     // is logged; it cannot roll back the already committed journal.
     void SetEditPublished(std::function<void()>);
+    void SetSceneObjectEdit(std::function<MmsResult(MmsObjectRef)> removeAccessory,
+                            std::function<MmsResult(const wchar_t*, MmsObjectRef&)> importAccessory,
+                            std::function<MmsResult(MmsObjectRef)> removeModel,
+                            std::function<MmsResult(const wchar_t*, MmsObjectRef&)> importModel);
     // True only while an approved edit call enters the attached host. Keep
     // InCallback() checks for scene/project operations; this narrowly permits
     // the edit gate, not arbitrary work from a plugin callback.

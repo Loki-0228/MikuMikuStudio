@@ -15,7 +15,7 @@ class MMDApp;
 class PhysicsScene;
 namespace import_texture_cache { class Preparation; }
 namespace model_import {
-enum class Result { Ready, InvalidPath, NotReady, InvalidModel, Memory, TextureFailure };
+enum class Result { Ready, InvalidPath, NotFound, NotReady, InvalidModel, Memory, TextureFailure };
 struct Message {
     std::string textA, titleA;
     std::wstring textW, titleW;
@@ -45,6 +45,7 @@ public:
 // confirmation before publication. Existing opaque effect hooks are refused.
 Result Prepare(MMDApp&, const wchar_t* absolutePath, bool showInfo, PhysicsScene& detached,
                import_texture_cache::Preparation&, Prepared& out) noexcept;
+bool CanPrepare() noexcept;
 // Only call outside the message-free commit section, under the import operation
 // guard. A cancelled model-information dialog cancels the whole import.
 bool ShowMessages(HWND, const std::vector<Message>&);

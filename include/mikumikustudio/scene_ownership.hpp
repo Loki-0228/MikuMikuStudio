@@ -30,7 +30,7 @@ bool SceneCloseBlocked(MMDApp& app) noexcept;
 // unlike the legacy windowLayoutReady flag, and supports nested load/reset.
 class ScopedSceneMutation {
 public:
-    explicit ScopedSceneMutation(MMDApp& app);
+    explicit ScopedSceneMutation(MMDApp& app, bool resetNativeViewport = true);
     ~ScopedSceneMutation();
     ScopedSceneMutation(const ScopedSceneMutation&) = delete;
     ScopedSceneMutation& operator=(const ScopedSceneMutation&) = delete;

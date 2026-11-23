@@ -211,4 +211,20 @@ void LoadModelFile(MMDApp* app, const wchar_t* path, bool showModelInfo) { // 0x
     }
 }
 
+void LoadModelFileFromEditor(MMDApp* app, const wchar_t* path) {
+#if !MMD_ORIGINAL_PROFILE
+    MmsResult result = MMS_E_NOT_READY;
+    if (plugins::TryImportModelWithHistory(app, path, true, result)) {
+        if (result != MMS_OK && result != MMS_E_CANCELLED) {
+            const wchar_t* const messages[] = {L"モデルを読み込めませんでした。",
+                L"Could not load the model.", L"无法载入模型。"};
+            const auto language = app->EnglishUI() <= 2 ? app->EnglishUI() : 1;
+            MessageBoxW(app->MainWindow(), messages[language], L"MMD", MB_OK | MB_ICONERROR);
+        }
+        return;
+    }
+#endif
+    LoadModelFile(app, path);
+}
+
 }  // namespace mikumikustudio

@@ -57,12 +57,19 @@ Prepared& Prepared::operator=(Prepared&& other) noexcept {
     return *this;
 }
 unsigned char* Prepared::Release() noexcept { return std::exchange(model_, nullptr); }
+bool CanPrepare() noexcept { return !LegacyMmeModule() && !LegacyMmeHackLoaded(); }
 Result Prepare(MMDApp& app, const wchar_t* path, bool showInfo, PhysicsScene& detached,
                import_texture_cache::Preparation& textures, Prepared& out) noexcept {
     if (out.Object() || !Absolute(path)) return Result::InvalidPath;
     if (!app.Renderer() || !textures.IsFor(*app.Renderer()) || !detached.world || !app.Physics() ||
         &detached == app.Physics() || detached.world == app.Physics()->world ||
-        mikumikustudio::LegacyMmeModule() || mikumikustudio::LegacyMmeHackLoaded()) return Result::NotReady;
+        !CanPrepare()) return Result::NotReady;
+    const auto attributes = GetFileAttributesW(path);
+    if (attributes == INVALID_FILE_ATTRIBUTES) {
+        const auto error = GetLastError();
+        return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND ? Result::NotFound : Result::InvalidPath;
+    }
+    if (attributes & FILE_ATTRIBUTE_DIRECTORY) return Result::InvalidPath;
     try {
         Prepared next;
         next.model_ = static_cast<unsigned char*>(std::calloc(1, mdl::kSize));

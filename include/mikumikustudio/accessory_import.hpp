@@ -8,6 +8,9 @@ struct PathResolutionWorkspace;
 namespace accessory_import {
 enum class MissingFileNotice { Show, Suppress };
 
+// Shared by the accessory load button and file drops.
+void LoadFromEditor(const wchar_t* path);
+
 // Project recovery supplies its own prompt when the selected file cannot be opened.
 bool LoadObject(MMDApp* app, void* accessory, const wchar_t* path, MissingFileNotice notice);
 
@@ -24,6 +27,8 @@ bool ResolveVacMeshPath(const char* reference, const wchar_t* descriptorDirector
 
 #if !MMD_ORIGINAL_PROFILE
 #include "mikumikustudio/d3dx_dyn.hpp"
+#include <cstdint>
+#include <string>
 
 namespace mikumikustudio {
 namespace mdl { struct AccessoryRecord; struct AccessoryKey; }
@@ -31,14 +36,18 @@ namespace import_texture_cache { class Preparation; }
 namespace accessory_import {
 enum class Result { Ready, InvalidPath, NotFound, InvalidVac, InvalidMesh, NotReady, Memory, TextureFailure };
 
+// Restore the ABC carrier using the saved cache even when the source has moved.
+bool RestoreAnimatedMaterials(MMDApp& app, mdl::AccessoryRecord& record, std::uint32_t materialCount);
+
 // Owns an unpublished accessory and its registered key pool. Cancellation only
 // releases these private resources; it never touches scene slots or UI. The
 // renderer/device must outlive this object and the caller's texture preparation.
 class Prepared final {
     mdl::AccessoryRecord* object_ = nullptr;
     mdl::AccessoryKey* keys_ = nullptr;
+    bool cached_ = false;
     void Reset() noexcept;
-    friend Result Prepare(MMDApp&, const wchar_t*, import_texture_cache::Preparation&, Prepared&) noexcept;
+    friend Result Prepare(MMDApp&, const wchar_t*, import_texture_cache::Preparation&, Prepared&, int, std::string*) noexcept;
 public:
     Prepared() noexcept = default;
     ~Prepared() noexcept;
@@ -54,14 +63,16 @@ public:
 };
 
 // UI/renderer thread only, under the caller's scene-operation guard. The input
-// is an absolute X, VAC or OBJ path, at most 255 wchar_t. out must be empty. Failure
+// is an absolute X, VAC, OBJ, FBX or Alembic path, at most 255 wchar_t. out must be empty. Failure
 // leaves out empty; discard the caller's texture preparation on any failure.
 // A VAC keeps its sourcePath, resolves its mesh relative to the VAC directory,
 // and resolves textures relative to that mesh. No dialog, message dispatch,
 // working-directory/path-workspace write, slot, selection, dirty flag or effect
-// sidecar import occurs here. D3DX/device calls remain external dependencies.
+// sidecar import occurs here. The destination slot is required for animated
+// formats so their privately staged cache can encode the proper object key.
 Result Prepare(MMDApp&, const wchar_t* absolutePath,
-               import_texture_cache::Preparation&, Prepared& out) noexcept;
+               import_texture_cache::Preparation&, Prepared& out, int slot = -1,
+               std::string* diagnostic = nullptr) noexcept;
 
 namespace testing {
 // Internal CPU-test seam; normal calls use the production D3DX entry point and

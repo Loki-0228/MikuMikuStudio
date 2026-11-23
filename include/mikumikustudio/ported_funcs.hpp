@@ -100,6 +100,7 @@ void LoadSceneFile();                      // VA 0x00458F80 (.pmm)
 bool LoadSceneFile(const wchar_t* candidate);
 void LoadModelFile(MMDApp* app, const wchar_t* path,
                    bool showModelInfo = true);  // VA 0x00460430 (.pmd/.pmx)
+void LoadModelFileFromEditor(MMDApp* app, const wchar_t* path);
 void LoadAccessoryFile(const wchar_t* path);  // VA 0x00460B30 (.x)
 
 // ---- model object chain (0x460430 -> 0x4A8DC0 -> 0x4BF3E0) ---------------

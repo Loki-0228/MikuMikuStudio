@@ -85,7 +85,7 @@ ScopedSceneCloseDeferral::~ScopedSceneCloseDeferral() {
 }
 #endif
 
-ScopedSceneMutation::ScopedSceneMutation(MMDApp& app)
+ScopedSceneMutation::ScopedSceneMutation(MMDApp& app, bool resetNativeViewport)
     : app_(app), previousLayoutReady_(app.WindowLayoutReady()) {
 #if !MMD_ORIGINAL_PROFILE
     // Establish the gate before releasing device objects, which may dispatch.
@@ -93,7 +93,7 @@ ScopedSceneMutation::ScopedSceneMutation(MMDApp& app)
     app_.WindowLayoutReady() = 0;
 #endif
     InvalidateEffectCurrentObjectCache();
-    ShutdownD3D12Native();
+    if (resetNativeViewport) ShutdownD3D12Native();
 #if MMD_ORIGINAL_PROFILE
     ++app_.m_sceneMutationDepth;
     app_.WindowLayoutReady() = 0;

@@ -1,4 +1,5 @@
 #include "mikumikustudio/mesh_import.hpp"
+#include "mikumikustudio/accessory_import.hpp"
 #include "../io/project_open.hpp"
 #include "mikumikustudio/pmm_paths.hpp"
 #include "mikumikustudio/native_media.hpp"
@@ -180,11 +181,11 @@ void HandleDropFiles(HDROP hDrop) {
 #if !MMD_ORIGINAL_PROFILE
         if (mesh_import::IsObj(szFile)) {
             if (DirMenuChecked(app)) wcscpy_s(app->DirAccs(), 0x3E8, DirOf(app, szFile));
-            LoadAccessoryFile(szFile);
+            accessory_import::LoadFromEditor(szFile);
             continue;
         }
         if (mesh_import::IsSupported(szFile)) {
-            LoadAccessoryFile(szFile);
+            accessory_import::LoadFromEditor(szFile);
             continue;
         }
 #endif
@@ -208,7 +209,7 @@ void HandleDropFiles(HDROP hDrop) {
             if (DirMenuChecked(app)) {
                 wcscpy_s(app->DirModel(), 0x3E8, DirOf(app, szFile));  // 0xA0D70
             }
-            LoadModelFile(app, szFile);                               // 0x460430
+            LoadModelFileFromEditor(app, szFile);
             continue;
         }
 
@@ -253,7 +254,7 @@ void HandleDropFiles(HDROP hDrop) {
             if (DirMenuChecked(app)) {
                 wcscpy_s(app->DirAccs(), 0x3E8, DirOf(app, szFile));   // 0xA1D10
             }
-            LoadAccessoryFile(szFile);  // 0x460B30 (original LABEL_31)
+            accessory_import::LoadFromEditor(szFile);  // 0x460B30 (original LABEL_31)
             continue;
         }
 
@@ -263,7 +264,7 @@ void HandleDropFiles(HDROP hDrop) {
             if (DirMenuChecked(app)) {
                 wcscpy_s(app->DirAccs(), 0x3E8, DirOf(app, szFile));
             }
-            LoadAccessoryFile(szFile);  // 0x460B30 (original LABEL_31)
+            accessory_import::LoadFromEditor(szFile);  // 0x460B30 (original LABEL_31)
             continue;
         }
 
@@ -314,7 +315,6 @@ void HandleDropFiles(HDROP hDrop) {
                                             MB_OK);
                         } else {
                             LoadVsqFile(app, szFile);                   // 0x435FE0
-                            app->SceneModified() = 1;
                         }
                     } else {
                         // ---- .oni - OpenNI/Kinect data ----

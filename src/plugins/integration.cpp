@@ -366,6 +366,10 @@ bool PluginPrepareDeviceReset(MMDApp* app) {
     return FlushDeviceLoss(app);
 }
 void PluginNotifyObjectRemoved(MMDApp* app, const void* native) { NotifyObjectRemovedEvent(app, native); }
+void PluginNotifyRetainedObjectRemoval(MMDApp* app, const MmsObjectRef& object) {
+    if (object.id.lo || object.id.hi)
+        QueueBusinessEvent(app, MMS_EVENT_OBJECT_REMOVED, 0, nullptr, 0, object);
+}
 void PluginNotifyDpiChanged(MMDApp* app, unsigned dpi) { NotifyDpiChangedEvent(app, dpi); }
 void PluginFrameBegin(MMDApp* app) {
     if (!manager || !app || owner != app || manager->InCallback()) return;
@@ -458,6 +462,11 @@ static void InitializeRuntime(MMDApp* app, bool migrationTest) {
         }}) != MMS_OK) throw std::runtime_error("initialize property history refresh signal");
         manager->Ui().Refresh().PropertyRefresh().SetHistoryAvailable(true);
 #if !MMD_ORIGINAL_PROFILE
+        manager->SetSceneObjectEdit(
+            [app](MmsObjectRef object) { return RemoveAccessoryFromPlugin(*app, object); },
+            [app](const wchar_t* path, MmsObjectRef& object) { return ImportAccessoryFromPlugin(*app, path, object); },
+            [app](MmsObjectRef object) { return RemoveModelFromPlugin(*app, object); },
+            [app](const wchar_t* path, MmsObjectRef& object) { return ImportModelFromPlugin(*app, path, object); });
         const auto historyPreference=system_settings_ui::HistoryPreference();
         if (history->Configure(historyPreference.recordAdjustments ? SharedHistory::RecordingMode::AllOperations :
             SharedHistory::RecordingMode::ExplicitOnly,historyPreference.steps,std::uint64_t(historyPreference.memoryMiB)*1024*1024) != MMS_OK)

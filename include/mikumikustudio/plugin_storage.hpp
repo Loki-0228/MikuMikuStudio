@@ -3,6 +3,7 @@
 #include <filesystem>
 #include <memory>
 #include <string>
+struct MmsObjectRef;
 namespace mikumikustudio {
 class MMDApp;
 namespace effect_save {
@@ -58,6 +59,8 @@ void PluginNotifyDeviceRestored(MMDApp*);
 // no plugin runtime owns this application.
 bool PluginPrepareDeviceReset(MMDApp*);
 void PluginNotifyObjectRemoved(MMDApp*, const void* native);
+// A retained deletion supplies the identity captured before its publication.
+void PluginNotifyRetainedObjectRemoval(MMDApp*, const MmsObjectRef&);
 void PluginNotifyDpiChanged(MMDApp*, unsigned dpi);
 void PluginNotifyPropertyChanged(MMDApp*, const std::string& propertyId, uint64_t revision);
 void PluginFramePresented(MMDApp*);
