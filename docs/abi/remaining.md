@@ -45,6 +45,8 @@ SAVE-01／SAVE-02 已向任意原生插件开放通用工程记录的同步捕�
 
 VAL-01 的独立桌面退出仍有间歇性超时。同一 Release 的 DX9 和原生 DX12 文件菜单测试均正常退出。加测同工程重载时，纹理断言通过，宿主收到 `WM_DESTROY` 后仍可能等待超过 120 秒；旧构建也观察到超过 300 秒。主线程调用栈停在 Windows 文本服务退出阶段。原版 MMEffect 在另一独立进程重开 PMM 后正确显示三行材质并正常退出。[重载与退出耗时](../../build/scene-texture-image-20261124/project-dx9/verification.json) · [旧构建](../../build/scene-texture-image-20261124/old-version/verification.json) · [关闭调用栈](../../build/scene-texture-image-20261124/shutdown-stack.log) · [MMEffect](../../build/scene-texture-image-20261124/legacy-command-line/verification.json)
 
+同一宿主和最终探针通过启动参数打开工程后，DX9 和原生 DX12 均在同一进程内完成三次重开或重载验证。同工程的旧纹理快照返回 `MMS_E_STALE` 且保留输出哨兵，两次进程分别在关闭后 28.65 秒和 27.32 秒正常退出。公开隔离启动器搭配原版 MMEffect 时也取得了启动器和子进程各自的退出状态。[DX9](../../build/scene-texture-image-20261124/committed-project-dx9/verification.json) · [原生 DX12](../../build/scene-texture-image-20261124/committed-project-dx12/verification.json) · [隔离启动器与 MMEffect](../../build/scene-texture-image-20261124/direct-isolated-mme/verification.json)
+
 ### main同步缺口与剩余审查（SYNC-01）
 
 完整对照报告（本地证据，未随本文发布）保留main `3960481`、当时ABI HEAD与未提交工作树的49提交历史对照。A/B/C/D的当前范围以下表为准；原报告中的未实现判断不能覆盖后续修复。新增`bdf9e8f`的两项生产功能及四个测试增量已在当前工作树，源码已复核；普通超宽尺寸专项已通过，其他运行与发布说明仍待。本阶段操作证据（本地证据，未随本文发布）
