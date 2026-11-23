@@ -230,7 +230,7 @@ double AdvanceFixedPhysics(MMDApp* app, unsigned char selActive, double target, 
     if (app->NativePhysicsMode() <= 0 || !PlayWorld(app)) return target;
     PreparePlaybackPhysics(app, selActive);
     auto& clock = app->PlaybackPhysicsClock();
-    const int rate = playback_timing::PhysicsRate(app->PlaybackTiming());
+    const double rate = playback_timing::SimulationRate(app->PlaybackTiming());
     const float seconds = 1.f / rate;
     const bool cached = !app->FrameStepPlayback() && selActive == 0;
     const double previous = Cursor(app);
@@ -262,14 +262,16 @@ double AdvanceFixedPhysics(MMDApp* app, unsigned char selActive, double target, 
     }
     if (needsCheckpoint) clock.samples->Checkpoint(*app, clock.Completed(rate));
     if (cached) {
-        // Sample the available rigid-body poses independently of the real-time
-        // cursor. PlaybackPoseAdvance still evaluates the motion at the target.
+        // Evaluate animation and physics at the same presented time while the
+        // remaining fixed steps catch up to the wall clock.
         const double completed = clock.Completed(rate);
-        const double sample = bounded ? target : (std::min)(target, completed);
+        double sample = bounded ? target : (std::min)(target, completed);
         clock.visualSampleReady = clock.samples->Apply(*app, sample);
-        if (!clock.visualSampleReady && !bounded && sample != completed)
-            clock.visualSampleReady = clock.samples->Apply(*app, completed);
-        return clock.visualSampleReady ? target : previous;
+        if (!clock.visualSampleReady && !bounded && sample != completed) {
+            sample = completed;
+            clock.visualSampleReady = clock.samples->Apply(*app, sample);
+        }
+        return clock.visualSampleReady ? sample : previous;
     }
     return (bounded || app->FrameStepPlayback()) && clock.Due(target, rate) ? Cursor(app) : target;
 }

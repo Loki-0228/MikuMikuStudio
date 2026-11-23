@@ -54,7 +54,7 @@ inline void Presented(MMDApp* app) {
     row.presented = app->frameRate.presentedFrames;
     row.seconds = app->frameRate.playbackSample;
     row.step = clock.step;
-    row.completed = clock.Completed(playback_timing::PhysicsRate(app->PlaybackTiming()));
+    row.completed = clock.Completed(playback_timing::SimulationRate(app->PlaybackTiming()));
     row.ready = clock.visualSampleReady;
     row.covered = clock.samples && clock.samples->Covers(row.seconds);
     row.interpolate = app->PlaybackTiming().interpolate;

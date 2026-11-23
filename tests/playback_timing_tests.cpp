@@ -9,6 +9,7 @@
 #include "../src/window/physics_settings_controls.hpp"
 #if !MMD_ORIGINAL_PROFILE
 #include "../src/animation/native_camera_sampling.hpp"
+#include "../src/plugins/physics_solver_registry.hpp"
 #endif
 
 #include <btBulletDynamicsCommon.h>
@@ -16,6 +17,7 @@
 #include <cmath>
 #include <cstdio>
 #include <memory>
+#include <string_view>
 
 using namespace mikumikustudio;
 
@@ -30,7 +32,13 @@ void Check(bool value, const char* label) {
 }
 
 bool cancelSettings = false;
+bool resetSettings = false;
 int settingsDialogs = 0;
+int settingsEngineCount = build_profile::original ? 1 : 2;
+int pickSettingsEngine = build_profile::original ? 0 : 1;
+int initialSettingsEngine = 0;
+const wchar_t* settingsTitle = L"";
+constexpr int kEngineControl = 3706;
 LRESULT CALLBACK HideSettings(int code,WPARAM wp,LPARAM lp) {
     if (code==HCBT_CREATEWND) {
         auto* creation=reinterpret_cast<CBT_CREATEWNDW*>(lp)->lpcs;
@@ -43,8 +51,26 @@ LRESULT CALLBACK SettingsHook(int code,WPARAM wp,LPARAM lp) {
         const auto& message=*reinterpret_cast<CWPRETSTRUCT*>(lp);
         if (message.message==WM_INITDIALOG && GetDlgItem(message.hwnd,physics_settings_controls::Rate)) {
             ++settingsDialogs;
+            wchar_t title[64]{};
+            GetWindowTextW(message.hwnd,title,64);
+            Check(std::wstring_view(title)==settingsTitle,"physics settings dialog title matches the language");
             SetDlgItemTextW(message.hwnd,physics_settings_controls::Rate,L"960");
-            SetDlgItemTextW(message.hwnd,physics_settings_controls::Iterations,L"25");
+            Check(!GetDlgItem(message.hwnd,physics_settings_controls::Iterations) &&
+                  !GetDlgItem(message.hwnd,physics_settings_controls::Erp) &&
+                  !GetDlgItem(message.hwnd,physics_settings_controls::Cfm),
+                  "physics frame rate dialog hides manual solver tuning");
+            const auto engine = GetDlgItem(message.hwnd,kEngineControl);
+            Check(engine && SendMessageW(engine,CB_GETCOUNT,0,0)==settingsEngineCount,
+                  "physics engine choices are available in the physics dialog");
+            Check(SendMessageW(engine,CB_GETCURSEL,0,0)==initialSettingsEngine,
+                  "physics dialog preselects the active engine");
+            if (settingsEngineCount==3) {
+                wchar_t name[64]{};
+                SendMessageW(engine,CB_GETLBTEXT,2,reinterpret_cast<LPARAM>(name));
+                Check(std::wstring_view(name)==L"PPF-Bone","physics menu uses the provider display name");
+            }
+            if (pickSettingsEngine>=0) SendMessageW(engine,CB_SETCURSEL,pickSettingsEngine,0);
+            if (resetSettings) SendMessageW(message.hwnd,WM_COMMAND,MAKEWPARAM(107,BN_CLICKED),0);
             SendMessageW(message.hwnd,WM_COMMAND,cancelSettings?IDCANCEL:IDOK,0);
         }
     }
@@ -52,21 +78,67 @@ LRESULT CALLBACK SettingsHook(int code,WPARAM wp,LPARAM lp) {
 }
 void LiveSettingsDialog() {
     auto app=std::make_unique<MMDApp>(); app->state=MMDAppState{};
+    const auto bar=CreateMenu();
+    for (int i=0;i<6;++i) AppendMenuW(bar,MF_POPUP,reinterpret_cast<UINT_PTR>(CreatePopupMenu()),L"Menu");
+    const auto physics=GetSubMenu(bar,5);
+    AppendMenuW(physics,MF_STRING,268,L"Reset");
+    app->MainWindow()=CreateWindowExW(0,L"STATIC",L"",WS_OVERLAPPED,0,0,100,100,nullptr,bar,GetModuleHandleW(nullptr),nullptr);
+    Check(app->MainWindow()!=nullptr,"create a hidden host window with the physics menu");
     auto hide=SetWindowsHookExW(WH_CBT,HideSettings,nullptr,GetCurrentThreadId());
     auto inspect=SetWindowsHookExW(WH_CALLWNDPROCRET,SettingsHook,nullptr,GetCurrentThreadId());
     Check(hide && inspect,"install hooks on the test's own dialogs");
     for(int language:{0,1,2}) {
+        constexpr const wchar_t* titles[]{L"物理演算設定",L"Physics settings",L"物理运算设置"};
+        settingsTitle=titles[language];
         app->EnglishUI()=language; app->PlaybackTiming()=playback_timing::Settings{};
+        const auto initialEngine=build_profile::original?physics_backend::Engine::Bullet275:physics_backend::Engine::Bullet3;
+        physics_backend::Select(initialEngine);
+        playback_timing_ui::RefreshMenu(app.get());
+        wchar_t caption[64]{};
+        GetMenuStringW(physics,32925,caption,64,MF_BYCOMMAND);
+        Check(caption==std::wstring(settingsTitle)+L"…","physics menu label matches the dialog title");
         cancelSettings=true; playback_timing_ui::HandleCommand(app.get(),32925);
         Check(app->PlaybackTiming().physics.baseRateHz==60 && app->PlaybackTiming().physics.solverIterations==10,
               "Cancel preserves live physics settings");
+        Check(physics_backend::Selected()==initialEngine,"Cancel preserves the physics engine");
+        app->PlaybackTiming().physics.erp=.7f;
+        app->PlaybackTiming().physics.cfm=.01f;
+        app->PlaybackTiming().physics.solverIterations=25;
         cancelSettings=false; playback_timing_ui::HandleCommand(app.get(),32925);
         const auto& settings=app->PlaybackTiming();
-        Check(settings.physics.baseRateHz==960 && settings.physics.solverIterations==25 && !settings.followPlaybackFps,
-              "live dialog applies rate and iterations separately in every language");
+        Check(settings.physics.baseRateHz==960 && settings.physics.solverIterations==10 && !settings.followPlaybackFps &&
+              settings.physics.erp==.2f && settings.physics.cfm==0 &&
+              physics_backend::Selected()==physics_backend::Engine::Bullet275,
+              "physics dialog applies FPS and engine with automatic solver defaults in every language");
     }
+    int expectedDialogs=6;
+#if !MMD_ORIGINAL_PROFILE
+    const MmsPhysicsSolverV1 solver{{sizeof(solver),1,0},MMS_PHYSICS_CAP_SPHERE,nullptr,
+        [](void*,const MmsPhysicsSceneV1*,MmsPhysicsWorld*) -> MmsResult { return MMS_E_FAILED; },
+        [](void*,MmsPhysicsWorld,const MmsPhysicsStepV1*) -> MmsResult { return MMS_E_FAILED; },
+        [](void*,MmsPhysicsWorld) {}};
+    MmsHandle handle=0;
+    Check(physics_solver::Register(&solver,&solver,&handle,L"PPF-Bone")==MMS_OK,"register a named physics provider");
+    settingsEngineCount=3; initialSettingsEngine=1; pickSettingsEngine=2;
+    cancelSettings=true; playback_timing_ui::HandleCommand(app.get(),32925);
+    Check(physics_solver::Active()==0,"Cancel keeps the built-in backend active");
+    cancelSettings=false; playback_timing_ui::HandleCommand(app.get(),32925);
+    Check(physics_solver::Active()==handle,"OK activates the selected provider");
+    initialSettingsEngine=2; pickSettingsEngine=-1;
+    playback_timing_ui::HandleCommand(app.get(),32925);
+    Check(physics_solver::Active()==handle,"applying only a new FPS retains the provider");
+    resetSettings=true; playback_timing_ui::HandleCommand(app.get(),32925); resetSettings=false;
+    Check(physics_solver::Active()==0 && physics_backend::Selected()==physics_backend::Engine::Bullet3 &&
+          app->PlaybackTiming().physics.baseRateHz==60,"Restore defaults restores the default engine and FPS");
+    Check(physics_solver::RevokeOwner(&solver),"revoke the physics provider");
+    settingsEngineCount=2; initialSettingsEngine=0;
+    cancelSettings=true; playback_timing_ui::HandleCommand(app.get(),32925);
+    expectedDialogs+=5;
+#endif
     UnhookWindowsHookEx(inspect); UnhookWindowsHookEx(hide);
-    Check(settingsDialogs==6,"live settings dialogs complete without extra prompts");
+    Check(settingsDialogs==expectedDialogs,"physics settings dialogs complete without extra prompts");
+    DestroyWindow(app->MainWindow()); app->MainWindow()=nullptr;
+    physics_backend::Select(build_profile::original?physics_backend::Engine::Bullet275:physics_backend::Engine::Bullet3);
 }
 
 #include "physics_preview_checks.inc"
@@ -75,6 +147,7 @@ struct Result {
     btVector3 position;
     std::uint64_t steps;
     double frame;
+    btVector3 velocity;
 };
 
 void CheckRecordingStartKey(std::uint32_t frame) {
@@ -101,7 +174,7 @@ void CheckRecordingStartKey(std::uint32_t frame) {
 
 Result Simulate(int playbackFps, int outputFps, bool recording, bool noise = false,
                 bool followPlayback = false, bool pluginOwnsPhysics = false,
-                bool trackedInput = false) {
+                bool trackedInput = false, int physicsFps = 60) {
     btDefaultCollisionConfiguration config;
     btCollisionDispatcher dispatcher(&config);
     btDbvtBroadphase broadphase;
@@ -137,6 +210,7 @@ Result Simulate(int playbackFps, int outputFps, bool recording, bool noise = fal
 
     auto& timing = app->PlaybackTiming();
     timing.playbackFps = playbackFps;
+    timing.physics.baseRateHz = physicsFps;
     timing.physics.solverIterations = 23;
     timing.physics.erp = .3f;
     timing.physics.cfm = .001f;
@@ -168,12 +242,12 @@ Result Simulate(int playbackFps, int outputFps, bool recording, bool noise = fal
         PhysicsFrame(app.get(), 0);
     }
     if (!pluginOwnsPhysics) {
-        const auto tuned=bake::SolverSettings(timing.physics,playback_timing::PhysicsRate(timing));
+        const auto tuned=bake::SolverSettings(timing.physics,playback_timing::SimulationRate(timing));
         Check(world.getSolverInfo().m_erp == tuned.erp && world.getSolverInfo().m_globalCfm == tuned.cfm && world.getSolverInfo().m_numIterations == 23,
               "live native physics receives independent ERP, CFM and iteration settings");
     }
     const Result result{body.getWorldTransform().getOrigin(),
-        app->PlaybackPhysicsClock().step, app->PlaybackCursorSeconds() * 30};
+        app->PlaybackPhysicsClock().step, app->PlaybackCursorSeconds() * 30, body.getLinearVelocity()};
     app->ModelSlot(0) = nullptr;
     app->Physics() = nullptr;
     world.removeRigidBody(&body);
@@ -181,6 +255,36 @@ Result Simulate(int playbackFps, int outputFps, bool recording, bool noise = fal
 }
 
 #if !MMD_ORIGINAL_PROFILE
+void CheckPlaybackPhysicsBacklog() {
+    btDefaultCollisionConfiguration config;
+    btCollisionDispatcher dispatcher(&config);
+    btDbvtBroadphase broadphase;
+    btSequentialImpulseConstraintSolver solver;
+    DynamicsWorld world(&dispatcher,&broadphase,&solver,&config);
+    PhysicsScene scene{};
+    scene.world=&world;
+    auto app=std::make_unique<MMDApp>();
+    app->state=MMDAppState{};
+    app->Physics()=&scene;
+    app->PlaybackPhysicsMode()=1;
+    app->PlaybackActive()=1;
+    app->PlaybackEndSeconds()=1;
+    app->TimeNowLow()=100;
+    app->state.messageSeen=1;
+    auto& clock=app->PlaybackPhysicsClock();
+    clock.Reset(0);
+    DynamicsWorld::beforeStep=[](btDiscreteDynamicsWorld&) { Sleep(25); };
+    PlaybackCatchup(app.get(),0);
+    DynamicsWorld::beforeStep=nullptr;
+    Check(clock.step==1 && clock.visualSampleReady,"a slow step exhausts the catch-up time budget");
+    Check(std::abs(app->PlaybackCursorSeconds()-1.0/60)<1e-9,
+          "animation uses the available physics timestamp while catch-up is pending");
+    for (int pass=0;pass<6 && clock.step<6;++pass) PlaybackCatchup(app.get(),0);
+    Check(clock.step==6 && std::abs(app->PlaybackCursorSeconds()-.1)<1e-9,
+          "animation and physics reach the requested frame together after catch-up");
+    app->Physics()=nullptr;
+}
+
 void BridgeCaptureWindow() {
     playback_timing::PhysicsClock clock;
     clock.Reset(123.0 / playback_timing::kTimelineFps);
@@ -266,6 +370,7 @@ int main() {
 #if !MMD_ORIGINAL_PROFILE
     CheckPreviewBudget();
     CheckIdlePhysicsPreview();
+    CheckPlaybackPhysicsBacklog();
     BridgeCaptureWindow();
     CheckCameraInterpolation();
 #endif
@@ -273,28 +378,60 @@ int main() {
     Check(baseline.steps == 120 && baseline.position.y() < 99,
           "native physics advances at the independent 60 Hz rate");
     for (int playbackFps : {24, 30, 60, 120}) {
+        const auto reference=Simulate(playbackFps,30,true);
+        std::printf("PHYSICS_RATE playback=%d physics=60 steps=%llu y=%.8g vy=%.8g baseline_vy=%.8g\n",
+                    playbackFps,static_cast<unsigned long long>(reference.steps),reference.position.y(),reference.velocity.y(),baseline.velocity.y());
+        Check((reference.velocity-baseline.velocity).length()<1e-3f,
+              "physics and authored motion advance by the same simulated duration at every playback speed");
         for (int outputFps : {24, 30, 60, 120}) {
             if ((60 * outputFps) % playbackFps != 0) continue;
             for (bool recording : {false, true}) {
                 const auto result = Simulate(playbackFps, outputFps, recording);
-                Check(result.steps == baseline.steps, "fixed step count is independent of FPS");
-                Check((result.position - baseline.position).length() < 1e-5f,
+                Check(result.steps == std::uint64_t(3600/playbackFps), "physics FPS counts steps per playback second");
+                Check((result.position - reference.position).length() < 1e-5f,
                       "native rigid body reaches the same position at the same authored frame");
                 Check(std::abs(result.frame - 60) < 1e-4, "elapsed time advances the requested playback FPS");
             }
         }
     }
     const auto windy30 = Simulate(30, 30, true, true);
-    const auto windy120 = Simulate(60, 120, false, true);
+    const auto windy120 = Simulate(30, 120, false, true);
     Check((windy30.position - windy120.position).length() < 1e-5f,
-          "wind is independent of render and playback rates");
-    Check(Simulate(120, 120, true, false, true).steps == 240,
+          "wind is independent of display and output rates");
+    Check(Simulate(120, 120, true, false, true).steps == 60,
           "linked physics uses the playback FPS as its base rate");
+    for (int playbackFps : {30,60,120}) for (int outputFps : {30,60,120}) {
+        for (bool recording : {false,true}) {
+            const auto result=Simulate(playbackFps,outputFps,recording,false,false,false,false,120);
+            Check(result.steps==std::uint64_t(7200/playbackFps),
+                  "120 physics FPS uses the output/display time base independently of timeline speed");
+            const double outputFrames=60.0*outputFps/playbackFps;
+            Check(std::abs(result.steps/outputFrames-120.0/outputFps)<1e-10,
+                  "120 physics FPS gives two steps at 60 FPS and one step at 120 FPS");
+            std::printf("PHYSICS_RATE playback=%d output=%d recording=%d physics=120 steps=%llu y=%.8g vy=%.8g\n",
+                        playbackFps,outputFps,recording,static_cast<unsigned long long>(result.steps),result.position.y(),result.velocity.y());
+            Check((result.velocity-baseline.velocity).length()<1e-3f,
+                  "higher physics FPS preserves elapsed physical time");
+        }
+    }
+    // A non-integer ratio accumulates fixed ticks instead of rounding every frame.
+    for (double outputFps : {24.0,59.94,144.0,240.0}) {
+        playback_timing::Settings settings;
+        settings.playbackFps=60;settings.physics.baseRateHz=120;
+        playback_timing::PhysicsClock clock;clock.Reset(123.0/30);
+        const double rate=playback_timing::SimulationRate(settings);
+        for (int n=1;n<=1000;++n) {
+            const double target=clock.origin+n*playback_timing::Speed(settings)/outputFps;
+            while(clock.Due(target,rate))++clock.step;
+            Check(clock.step==std::uint64_t(std::floor(n*120.0/outputFps+1e-9)),
+                  "fractional output FPS retains the remaining physics time");
+        }
+    }
     const auto overridden = Simulate(60, 60, true, false, false, true);
     Check(overridden.steps == 0 && overridden.position.y() == 100.f,
           "the host leaves plugin-owned physics untouched");
     const auto tracked = Simulate(60, 60, false, false, false, false, true);
-    Check(tracked.steps == 120 && tracked.position.y() == 100.f,
+    Check(tracked.steps == 60 && tracked.position.y() == 100.f,
           "fixed catch-up keeps the tracked model's live kinematic input");
     Check(recording_state::OutputFrameCount(0, 59, 60, 60) == 60 &&
           recording_state::OutputFrameCount(0, 59, 60, 30) == 120,

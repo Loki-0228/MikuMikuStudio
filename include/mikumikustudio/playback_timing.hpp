@@ -57,6 +57,13 @@ inline int PhysicsRate(const Settings& settings) noexcept {
     return static_cast<int>(rate);
 }
 
+// The timeline always stores 30 authored frames per second. A playback FPS
+// change scales authored time, while the requested physics FPS stays per
+// playback/output second. Use the same authored delta for motion and physics.
+inline double SimulationRate(const Settings& settings) noexcept {
+    return PhysicsRate(settings) / Speed(settings);
+}
+
 // Frames at or before a reset do not prove the legacy working pose was
 // captured in the current physics run. Future frames have not been sampled.
 struct VisualBridgeWindow {
@@ -85,14 +92,14 @@ struct PhysicsClock {
 #endif
     }
 
-    double Next(int rate) const noexcept { return origin + double(step + 1) / rate; }
-    double Completed(int rate) const noexcept { return origin + double(step) / rate; }
+    double Next(double rate) const noexcept { return origin + double(step + 1) / rate; }
+    double Completed(double rate) const noexcept { return origin + double(step) / rate; }
 
     bool PresentationDue(double seconds) const noexcept {
         return seconds != lastPresentedSeconds;
     }
 
-    bool Due(double target, int rate) const noexcept {
+    bool Due(double target, double rate) const noexcept {
         const double tolerance = 2 * std::numeric_limits<double>::epsilon() * (std::max)(1.0, std::abs(target));
         return Next(rate) <= target + tolerance;
     }
@@ -102,7 +109,7 @@ struct PhysicsClock {
         lastBridgeResetSeconds_ = resetSeconds;
     }
 
-    VisualBridgeWindow VisualBridgeSamples(int rate, bool resetPending) const noexcept {
+    VisualBridgeWindow VisualBridgeSamples(double rate, bool resetPending) const noexcept {
         if (initialPosePending || resetPending || step == 0) return {};
         return {TimelineFrame(lastBridgeResetSeconds_), TimelineFrame(origin + double(step) / rate)};
     }

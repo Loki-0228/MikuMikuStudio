@@ -378,7 +378,7 @@ static void AdvancePlaybackTracks(MMDApp* app, int advance, bool modelsEnabled,
 #if !MMD_ORIGINAL_PROFILE
     if (visualOnly && physicsMode >= 2 && !s.FrameStepPlayback() && !s.RecordingWindow()) {
         bridge = s.PlaybackPhysicsClock().VisualBridgeSamples(
-            playback_timing::PhysicsRate(s.PlaybackTiming()), s.PhysicsResetPending() != 0);
+            playback_timing::SimulationRate(s.PlaybackTiming()), s.PhysicsResetPending() != 0);
     }
 #endif
 

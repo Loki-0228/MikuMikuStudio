@@ -85,7 +85,7 @@ class PhysicsSamples {
         }
         void RestoreTo() const { for (const auto& model : models) model.RestoreTo(); }
     } lower_, upper_;
-    int rate_ = 0;
+    double rate_ = 0;
     bool hasLower_ = false;
 
     static bool BlendMatrix(float out[16], const float a[16], const float b[16], float alpha) {
@@ -110,12 +110,12 @@ class PhysicsSamples {
         return true;
     }
 public:
-    void Initialize(MMDApp& app, double time, int rate) {
+    void Initialize(MMDApp& app, double time, double rate) {
         rate_ = rate;
         upper_.CaptureFrom(app, time);
         hasLower_ = false;
     }
-    bool Matches(MMDApp& app, int rate) const {
+    bool Matches(MMDApp& app, double rate) const {
         return rate == rate_ && upper_.Matches(app) && (!hasLower_ || lower_.Matches(app));
     }
     // Keep a checkpoint when catch-up yields, without retaining a distant

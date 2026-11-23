@@ -1,6 +1,7 @@
 // MAINTENANCE: regression-keep; rate compensation, CFM stability and native settings controls.
 #include "../src/window/physics_settings_controls.hpp"
 #include "../src/physics/tuned_constraint_solver.hpp"
+#include "../src/physics/playback_constraint.hpp"
 #include "mikumikustudio/dynamics_world.hpp"
 #include "mikumikustudio/playback_timing.hpp"
 #include <btBulletDynamicsCommon.h>
@@ -8,6 +9,8 @@
 #include <BulletSoftBody/btSoftBodyRigidBodyCollisionConfiguration.h>
 #endif
 #include <cstdio>
+#include <array>
+#include <type_traits>
 #include <cstdlib>
 #include <cstring>
 #include <vector>
@@ -22,7 +25,7 @@ void Check(bool ok, const char* message) {
 }
 void Parameters() {
     bake::Settings s;
-    for (int rate : {15,30,60,75,120,240,480,960}) {
+    for (double rate : {15.0,30.0,37.5,60.0,75.0,120.0,240.0,480.0,960.0}) {
         const auto tuned = bake::SolverSettings(s,rate);
         Check(std::abs(std::pow(1.0-tuned.erp,rate/10.0)-std::pow(.8,6))<1e-6,
               "automatic ERP keeps the same error decay per second");
@@ -60,6 +63,63 @@ void Parameters() {
     Check(!bake::DecodePreset(bad,decoded,error) && error==bake::SettingsError::MissingField,
           "v2 requires reference rate");
 
+}
+
+template<class Constraint>
+std::array<btTransform, 12> JointTrajectory(const bake::Settings& settings, int rate) {
+    btDefaultCollisionConfiguration config;
+    btCollisionDispatcher dispatcher(&config);
+    btDbvtBroadphase broadphase;
+    btSequentialImpulseConstraintSolver solver;
+    btDiscreteDynamicsWorld world(&dispatcher, &broadphase, &solver, &config);
+    const auto parameters = bake::SolverSettings(settings, rate);
+    world.getSolverInfo().m_erp = parameters.erp;
+    world.setGravity(btVector3(0, 0, 0));
+    btSphereShape shape(.1f);
+    btVector3 inertia;
+    shape.calculateLocalInertia(1, inertia);
+    btRigidBody anchor(0, nullptr, &shape), body(1, nullptr, &shape, inertia);
+    Constraint joint(anchor, body, btTransform::getIdentity(), btTransform::getIdentity(), true);
+    if constexpr (std::is_same_v<Constraint, PlaybackSpringConstraint>)
+        joint.SetSolverParameters(parameters.jointErp, parameters.cfm);
+    joint.setAngularLowerLimit(btVector3(0, 0, 0));
+    joint.setAngularUpperLimit(btVector3(0, 0, 0));
+    world.addRigidBody(&anchor);
+    world.addRigidBody(&body);
+    world.addConstraint(&joint, true);
+    body.setCenterOfMassTransform(btTransform(btQuaternion(btVector3(0, 0, 1), .3f), btVector3(1, 0, 0)));
+    std::array<btTransform, 12> result;
+    for (auto& transform : result) {
+        world.stepSimulation(1.f/rate, 0);
+        transform = body.getWorldTransform();
+    }
+    world.removeConstraint(&joint);
+    world.removeRigidBody(&body);
+    world.removeRigidBody(&anchor);
+    return result;
+}
+
+void DefaultJointMatchesBullet275() {
+    const auto reference = JointTrajectory<btGeneric6DofSpringConstraint>({}, 60);
+    const auto playback = JointTrajectory<PlaybackSpringConstraint>({}, 60);
+    std::printf("joint frame 1: stock position %.7f rotation %.7f, host position %.7f rotation %.7f\n",
+        reference[0].getOrigin().x(), reference[0].getRotation().getAngle(),
+        playback[0].getOrigin().x(), playback[0].getRotation().getAngle());
+    for (size_t i = 0; i < reference.size(); ++i) {
+        Check(reference[i] == playback[i], "default playback joint follows the Bullet 2.75 trajectory");
+    }
+    const auto faster = JointTrajectory<PlaybackSpringConstraint>({}, 120);
+    Check(std::abs(faster[1].getOrigin().x() - reference[0].getOrigin().x()) < 1e-5f,
+          "120 Hz joint limits retain their 60 Hz reference error decay");
+    bake::Settings custom;
+    custom.erp = .1f;
+    const auto softer = JointTrajectory<PlaybackSpringConstraint>(custom, 60);
+    Check(std::abs(softer[0].getOrigin().x() - .9f) < 1e-5f,
+          "an authored ERP still sets the joint limit correction");
+    custom.erp = .2f;
+    custom.cfm = .01f;
+    const auto compliant = bake::SolverSettings(custom, 120);
+    Check(compliant.jointErp == compliant.erp, "compliant joint uses authored ERP and CFM together");
 }
 
 class Joint final : public btGeneric6DofConstraint {
@@ -161,6 +221,7 @@ void Controls() {
 }
 }
 int main() {
+    DefaultJointMatchesBullet275();
     Parameters(); Controls();
     const float legacy=ConstraintRun(0,false), unchanged=ConstraintRun(0,true);
     Check(legacy==unchanged,"zero CFM retains the original solver result exactly");
