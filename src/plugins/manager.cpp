@@ -1801,7 +1801,13 @@ struct Manager::Impl {
         }
         if (id == "mms.scene" && scene) {
             if (!out || bytes < sizeof(MmsSceneApiV1)) return MMS_E_ARGUMENT;
-            if (major != 1 || minor > 0) return MMS_E_VERSION;
+            if (major != 1 || minor > 1) return MMS_E_VERSION;
+            if (minor == 1) {
+                if (bytes < sizeof(MmsSceneApiV1_1)) return MMS_E_ARGUMENT;
+                MmsSceneApiV1_1 api{};
+                if (const auto result = scene->Api(i.scene, api)) return result;
+                std::memcpy(out, &api, sizeof(api)); return MMS_OK;
+            }
             MmsSceneApiV1 api{};
             if (const auto result = scene->Api(i.scene, api)) return result;
             std::memcpy(out, &api, sizeof(api)); return MMS_OK;
@@ -2214,6 +2220,7 @@ struct Manager::Impl {
             }
             auto instance = std::make_unique<Instance>(); auto& i = *instance; i.host = this; i.ui = {&registry, m.id}; i.render.id = m.id; i.status = {m.id, "validated", {}, m.package};
             i.images.owner = &images;
+            i.scene.textureImages = images.SceneTextureApi(i.images);
             i.evaluation.owner = evaluations.get();
 #if !MMD_ORIGINAL_PROFILE
             if (captureSimulation) {

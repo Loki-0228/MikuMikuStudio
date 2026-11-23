@@ -174,6 +174,17 @@ typedef struct MmsSceneApiV1 {
 	MmsResult (MMS_CALL *objects)(void*, MmsHandle, MmsSpan*);
 	MmsResult (MMS_CALL *readChannel)(void*, MmsHandle, MmsObjectRef, uint32_t, MmsSpan*);
 } MmsSceneApiV1;
+typedef struct MmsSceneApiV1_1 {
+	MmsSceneApiV1 base;
+	/* UI thread. Copy the resident level-zero pixels identified by a bind
+	   snapshot's TEXTURES channel. A cache revision mismatch returns STALE.
+	   On success the caller owns an immutable mms.render.image handle. It can
+	   be mapped on a worker and released independently of the scene snapshot.
+	   Missing resources return NOT_FOUND, unsupported sources return
+	   UNSUPPORTED and a failed pixel read returns FAILED. On failure out is unchanged. */
+	MmsResult (MMS_CALL *acquireTextureImage)(void*, MmsHandle snapshot, MmsObjectRef object,
+	                                         MmsId texture, MmsHandle* out);
+} MmsSceneApiV1_1;
 typedef struct MmsSceneEditApiV1 {
 	MmsHeader h;
 	void* context;

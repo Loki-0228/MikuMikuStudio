@@ -7,7 +7,11 @@
  * No implicit UI, scene evaluation, playback, history or GPU operation occurs. */
 #define MMS_IMAGE_RGBA8 1u
 #define MMS_IMAGE_BGRA8 2u
+/* describe may return UNKNOWN for host-captured textures. createCpu requires
+ * an explicit supported color space and alpha mode. */
+#define MMS_IMAGE_COLOR_UNKNOWN 0u
 #define MMS_IMAGE_COLOR_SRGB 1u
+#define MMS_IMAGE_ALPHA_UNKNOWN 0u
 #define MMS_IMAGE_ALPHA_OPAQUE 1u
 #define MMS_IMAGE_ALPHA_STRAIGHT 2u
 #define MMS_IMAGE_ALPHA_PREMULTIPLIED 3u

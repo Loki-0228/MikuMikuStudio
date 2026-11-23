@@ -43,6 +43,8 @@ SAVE-01／SAVE-02 已向任意原生插件开放通用工程记录的同步捕�
 | DOC-01 全部需求候选逐条排重核证 | **进行中**。1843条关键词候选尚非完整逐行审读，不能等同缺陷数。 | 每项实质需求关联目标或完成证据，区分过期、提案和缺设备项。 依赖：无前置项。 |
 | SYNC-01 main功能与修复完整性 | **完整验收未结束**。原49提交映射及bdf9e8f来源保留。H264双驱动、图片序列实际菜单的完成/取消/重试/关闭阶段通过；原始兼容图片序列原帧驱动通过。图片序列操作证据（本地证据，未随本文发布） 两配置的普通同名骨骼/表情跨模型粘贴、更换剪贴板后撤销重做、两次保存重开已通过。同名粘贴与保存重开证据（本地证据，未随本文发布） 普通多模型导入名称/实际目标错配已修，两配置相机重开到模型和排序后再重开通过。模型目标修复与重开证据（本地证据，未随本文发布） 详见[功能核对](main-parity.md)。 | 全部main等价要求、已知bug与真实视觉边界保留；严格DPI、旧恢复差异、其它导出模式仍待，不把源码同步等同验收。依赖：无前置项。 |
 
+VAL-01 的独立桌面退出仍有间歇性超时。同一 Release 的 DX9 和原生 DX12 文件菜单测试均正常退出。加测同工程重载时，纹理断言通过，宿主收到 `WM_DESTROY` 后仍可能等待超过 120 秒；旧构建也观察到超过 300 秒。主线程调用栈停在 Windows 文本服务退出阶段。原版 MMEffect 在另一独立进程重开 PMM 后正确显示三行材质并正常退出。[重载与退出耗时](../../build/scene-texture-image-20261124/project-dx9/verification.json) · [旧构建](../../build/scene-texture-image-20261124/old-version/verification.json) · [关闭调用栈](../../build/scene-texture-image-20261124/shutdown-stack.log) · [MMEffect](../../build/scene-texture-image-20261124/legacy-command-line/verification.json)
+
 ### main同步缺口与剩余审查（SYNC-01）
 
 完整对照报告（本地证据，未随本文发布）保留main `3960481`、当时ABI HEAD与未提交工作树的49提交历史对照。A/B/C/D的当前范围以下表为准；原报告中的未实现判断不能覆盖后续修复。新增`bdf9e8f`的两项生产功能及四个测试增量已在当前工作树，源码已复核；普通超宽尺寸专项已通过，其他运行与发布说明仍待。本阶段操作证据（本地证据，未随本文发布）
@@ -85,7 +87,7 @@ B项证据：验收记录（本地证据，未随本文发布）。测试与生�
 
 ### 旧插件动作键池与原生 ABI 的需求映射
 
-EVAL-02／REN-01／VAL-01 的纹理读取对照参考头的 `MMDTextureCacheEntry` 与 `MMDDirect3DData::cache`。原生 `mms.scene` 通过 `CaptureBindGeometry` 和 `DescribeTextureResource` 为具名文件纹理提供第 0 级尺寸、D3D9 格式和缓存修订。免清单插件在同一进程重开 PMM、更换同尺寸文件、通过菜单重载后分别读取材质和纹理通道，并持有原快照复核。独立纹理内容租约、旧缓存指针生命周期以及旧插件写回仍待验收。[SDK 契约](../../sdk/mms/README.md) · [旧宿主对照](../../build/texture-metadata-20261124/before-complete/verification.json) · [原生宿主验收](../../build/texture-metadata-20261124/final/verification.json)
+EVAL-02／REN-01／VAL-01 的纹理读取对照参考头的 `MMDTextureCacheEntry` 与 `MMDDirect3DData::cache`。原生 `mms.scene` 通过 `CaptureBindGeometry` 和 `DescribeTextureResource` 为具名文件纹理提供第 0 级尺寸、D3D9 格式和缓存修订。免清单插件在同一进程重开 PMM、更换同尺寸文件、通过菜单重载后分别读取材质和纹理通道，并持有原快照复核。旧兼容层缓存指针的生命周期和旧插件写回仍待验收。[SDK 契约](../../sdk/mms/README.md) · [旧宿主对照](../../build/texture-metadata-20261124/before-complete/verification.json) · [原生宿主验收](../../build/texture-metadata-20261124/final/verification.json)
 
 原生 DX12 首帧呈现后也通过了这四项纹理验收。几何宿主夹具另行验证 PMD、PMX 和 X 附件的纹理引用及实际缺文件行为。PMD 和 X 保留路径与零描述，PMX 导入器清除缺失路径并返回空引用。[原生 DX12](../../build/texture-metadata-20261124/native-dx12/verification.json) · [几何宿主夹具](../../build/texture-metadata-20261124/geometry-host/report.json)
 
@@ -207,7 +209,7 @@ MME-01 的 PMD 材质名在两条接口上分别验收。原生插件通过 `mms
 | --- | --- | --- |
 | FMT-01 格式读取预览转换导出提供者 | **已纳入目标，接口待设计**。format服务仍为提案，当前提供者注册只接serializer。 | READ/INSPECT/EDIT/EXPORT/CONVERT分别声明；冻结导出和转换损失清晰。 依赖：ABI-03。 |
 | DATA-01 公共schema、专有块与未知数据保留 | **已纳入目标，接口待设计**。serializer字节不自动成为data schema/read/edit公共对象。 | 缺插件不丢数据；原字节、可重写和依赖失效分明，诊断进入事务。 依赖：ABI-03。 |
-| DATA-02 拓扑、面角UV、纹理内容和约束编辑 | **已纳入目标，接口待设计**。scene只读，无对应拓扑编辑和纹理内容租约服务。 | 稳定ID映射闭合；面角属性、未知节点保留，导出损失明确。 依赖：ABI-03。 |
+| DATA-02 拓扑、面角UV、纹理内容和约束编辑 | **部分实现**。`mms.scene` 1.1 的 `acquireTextureImage` 通过 `SceneStore`、`CopySceneTextureImage` 和 `RenderImageStore` 复制具名四通道纹理的第 0 级，向同一插件发放受预算约束的 CPU 图像租约。普通插件验证后台读、保活、重载和缺文件返回值。[接口契约](../../sdk/mms/render-image.md#读取场景纹理) · [旧宿主协商](../../build/scene-texture-image-20261124/before/verification.json) · [DX9](../../build/scene-texture-image-20261124/final-dx9/verification.json) · [原生 DX12](../../build/scene-texture-image-20261124/final-dx12/verification.json) · [模型、附件与格式夹具](../../build/scene-texture-image-20261124/geometry-formats/scratch/report.json) | 继续拓扑、面角属性和约束编辑，以及其他纹理格式与多级 mip。验证稳定 ID 映射、未知节点保留及导出损失。依赖 ABI-03。 |
 | CFG-01 旧MMV配置显式导入与无损失败恢复 | **未实现**。旧runtime通知和serializer未知字节保留均不等于新ABI配置迁移。 | VMM/VEM/EMM/EMD由对应导入器显式导入；对象预设、绑定、层和参数轨道同笔发布、保存重开。取消失败保留原文件及工程，不静默丢弃或自动加载。依赖：FMT-01、CMP-02、EDIT-02。 |
 
 本项来源：内部设计参考（未随本文发布），详细边界见[格式与配置迁移](formats.md#旧mmv配置迁移)。

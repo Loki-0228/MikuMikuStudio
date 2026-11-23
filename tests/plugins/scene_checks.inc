@@ -1,4 +1,102 @@
+#include "render_image_store.hpp"
+
+static void SceneTextureImageChecks() {
+    auto data = std::make_shared<SceneData>();
+    data->supported = MMS_CHANNEL_TEXTURES;
+    data->sceneGeneration = 4;
+    const MmsObjectRef first{{1,1},1}, second{{1,2},1};
+    const MmsId firstTexture{2,1}, secondTexture{2,2}, screenTexture{2,3};
+    const auto addObject = [&](MmsObjectRef owner, std::initializer_list<MmsId> ids) {
+        SceneData::Channels object;
+        object.object.h = Header<MmsObjectV1>();
+        object.object.object = owner;
+        std::vector<MmsTextureV1> rows;
+        for (MmsId id : ids) {
+            MmsTextureV1 row{};
+            row.h = Header<MmsTextureV1>();
+            row.id = id;
+            rows.push_back(row);
+        }
+        object.values[MMS_CHANNEL_TEXTURES] = data->Keep(std::move(rows));
+        data->objects.push_back(std::move(object));
+    };
+    addObject(first, {firstTexture, screenTexture});
+    addObject(second, {secondTexture});
+    data->virtualTextures.insert(screenTexture);
+
+    RenderImageStore images;
+    RenderImageStore::Client firstImages, secondImages;
+    firstImages.owner = secondImages.owner = &images;
+    SceneClient client, stranger;
+    const auto imageApi = client.textureImages = images.Api(firstImages);
+    const auto otherImages = stranger.textureImages = images.Api(secondImages);
+    enum class Outcome { success, errorAfterAllocation, throwAfterAllocation, emptySuccess };
+    auto outcome = Outcome::success;
+    MmsHandle produced = 0;
+    int calls = 0;
+    auto capture = [&](uint64_t generation, const MmsTextureV1& row, const MmsRenderImageApiV1& api, MmsHandle* out) -> MmsResult {
+        ++calls;
+        if (generation != 4 || !Same(row.id, firstTexture)) return MMS_E_STALE;
+        if (outcome == Outcome::emptySuccess) return MMS_OK;
+        MmsRenderImageDescV1 desc{};
+        desc.h = Header<MmsRenderImageDescV1>();
+        desc.width = desc.height = 1;
+        desc.rowStride = 4;
+        desc.format = MMS_IMAGE_BGRA8;
+        desc.colorSpace = MMS_IMAGE_COLOR_SRGB;
+        desc.alphaMode = MMS_IMAGE_ALPHA_STRAIGHT;
+        const uint8_t pixel[]{10,20,30,128};
+        if (auto status = api.createCpu(api.context, &desc, {pixel, sizeof(pixel)}, out)) return status;
+        produced = *out;
+        if (outcome == Outcome::throwAfterAllocation) throw std::runtime_error("producer failure");
+        return outcome == Outcome::errorAfterAllocation ? MMS_E_FAILED : MMS_OK;
+    };
+    auto scene = std::make_unique<SceneStore>(
+        [&](const MmsSceneQueryV1&, auto& out) { out = data; return MMS_OK; },
+        std::function<bool(MmsId)>{}, capture);
+    MmsSceneApiV1_1 api{}, other{};
+    CHECK(scene->Api(client, api) == MMS_OK && scene->Api(stranger, other) == MMS_OK);
+    MmsSceneQueryV1 query{};
+    query.h = Header<MmsSceneQueryV1>();
+    query.flags = MMS_SCENE_CURRENT_TIME;
+    query.channels = MMS_CHANNEL_TEXTURES;
+    query.objects = {&first, 1, sizeof(first), 1};
+    MmsSnapshotV1 snapshot{};
+    CHECK(api.base.acquire(api.base.context, &query, &snapshot) == MMS_OK);
+
+    MmsHandle image = 17;
+    CHECK(other.acquireTextureImage(other.base.context, snapshot.handle, first, firstTexture, &image) == MMS_E_STALE);
+    CHECK(api.acquireTextureImage(api.base.context, snapshot.handle, second, secondTexture, &image) == MMS_E_NOT_FOUND);
+    CHECK(api.acquireTextureImage(api.base.context, snapshot.handle, first, secondTexture, &image) == MMS_E_NOT_FOUND);
+    CHECK(api.acquireTextureImage(api.base.context, snapshot.handle, first, screenTexture, &image) == MMS_E_UNSUPPORTED);
+    CHECK(calls == 0 && image == 17);
+
+    MmsRenderImageInfoV1 info{};
+    for (auto failure : {Outcome::errorAfterAllocation, Outcome::throwAfterAllocation, Outcome::emptySuccess}) {
+        outcome = failure;
+        produced = 0;
+        CHECK(api.acquireTextureImage(api.base.context, snapshot.handle, first, firstTexture, &image) == MMS_E_FAILED);
+        CHECK(image == 17);
+        if (failure != Outcome::emptySuccess) {
+            CHECK(produced && imageApi.describe(imageApi.context, produced, &info) == MMS_E_NOT_FOUND);
+        }
+    }
+    outcome = Outcome::success;
+    CHECK(api.acquireTextureImage(api.base.context, snapshot.handle, first, firstTexture, &image) == MMS_OK && image == produced);
+    CHECK(otherImages.release(otherImages.context, image) == MMS_E_NOT_FOUND);
+    api.base.release(api.base.context, snapshot.handle);
+    scene.reset();
+    data.reset();
+    MmsRenderImageMapV1 mapping{};
+    CHECK(imageApi.mapRead(imageApi.context, image, &mapping) == MMS_OK);
+    CHECK(imageApi.release(imageApi.context, image) == MMS_OK);
+    const uint8_t expected[]{10,20,30,128};
+    CHECK(mapping.byteCount == sizeof(expected) && std::memcmp(mapping.pixels, expected, sizeof(expected)) == 0);
+    CHECK(imageApi.unmap(imageApi.context, mapping.mapping) == MMS_OK && !images.HasLeases(firstImages));
+}
+
 static void SceneChecks() {
+    SceneTextureImageChecks();
     SceneIdentity identities; int token = 0;
     const auto original = identities.Get(&token).object;
     const auto boneId = identities.Element(&token, MMS_CHANNEL_BONES, 0);

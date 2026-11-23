@@ -56,7 +56,7 @@ MmsRenderImageApiV1 RenderImageStore::Api(Client& client) {
     api.createCpu = [](void* context, const MmsRenderImageDescV1* desc, MmsBytes pixels, MmsHandle* out) {
         return Boundary([&] {
             auto& client = *static_cast<Client*>(context);
-            return client.owner->Create(client, desc, pixels, out);
+            return client.owner->Create(client, desc, pixels, out, false);
         });
     };
     api.describe = [](void* context, MmsHandle image, MmsRenderImageInfoV1* out) {
@@ -87,6 +87,17 @@ MmsRenderImageApiV1 RenderImageStore::Api(Client& client) {
         return Boundary([&] {
             auto& client = *static_cast<Client*>(context);
             return client.owner->Release(client, image);
+        });
+    };
+    return api;
+}
+
+MmsRenderImageApiV1 RenderImageStore::SceneTextureApi(Client& client) {
+    auto api = Api(client);
+    api.createCpu = [](void* context, const MmsRenderImageDescV1* desc, MmsBytes pixels, MmsHandle* out) {
+        return Boundary([&] {
+            auto& client = *static_cast<Client*>(context);
+            return client.owner->Create(client, desc, pixels, out, true);
         });
     };
     return api;
@@ -136,7 +147,8 @@ MmsResult RenderImageStore::Capabilities(Client& client, MmsRenderImageCapsV1* o
     return MMS_OK;
 }
 
-MmsResult RenderImageStore::Create(Client& client, const MmsRenderImageDescV1* desc, MmsBytes pixels, MmsHandle* out) {
+MmsResult RenderImageStore::Create(Client& client, const MmsRenderImageDescV1* desc, MmsBytes pixels,
+                                   MmsHandle* out, bool allowUnknownMetadata) {
     if (!out) return MMS_E_ARGUMENT;
     std::lock_guard<std::mutex> lock(mutex_);
     if (client.retired) return MMS_E_NOT_READY;
@@ -145,8 +157,11 @@ MmsResult RenderImageStore::Create(Client& client, const MmsRenderImageDescV1* d
     if (!width || !height) return MMS_E_ARGUMENT;
     // Capability limits are checked before the span so a rejected but otherwise
     // reasonable description never depends on caller-provided buffer arithmetic.
-    if (!SupportedFormat(desc->format) || !SupportedColorSpace(desc->colorSpace) ||
-        !SupportedAlpha(desc->alphaMode)) {
+    const bool validColor = SupportedColorSpace(desc->colorSpace) ||
+        (allowUnknownMetadata && desc->colorSpace == MMS_IMAGE_COLOR_UNKNOWN);
+    const bool validAlpha = SupportedAlpha(desc->alphaMode) ||
+        (allowUnknownMetadata && desc->alphaMode == MMS_IMAGE_ALPHA_UNKNOWN);
+    if (!SupportedFormat(desc->format) || !validColor || !validAlpha) {
         return MMS_E_UNSUPPORTED;
     }
     if (desc->flags) return MMS_E_ARGUMENT;

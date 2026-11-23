@@ -22,9 +22,11 @@
 
 给 `run_isolated_ui_probe.py` 追加 `--mme <原版 MMEffect.dll>` 可验证加载真实 MME 时的主窗口、插件工作线程对话框、取消回收及错误桌面退出码。运行器从 `--exe` 同目录复制 `MMDFacade.dll`。`tests/plugins/run_pmd_material_names_probe.py` 可在私有桌面导入 PMD，查看原版 MMEffect 效果分配窗口的材质行，并在新进程重开 PMM 后复核。
 
-`tests/plugins/run_geometry_probe.py <sidebar_resize_tests.exe> <新目录>` 为每个模型及附件用例创建私有桌面。夹具在创建窗口和设备前核对桌面名与输入状态，报告记录实际窗口所属的桌面。`tests/plugins/run_texture_metadata_probe.py` 通过普通 MMS 入口验证纹理重载和快照租约，追加 `--native-dx12` 会同时核对原生 DX12 的首帧呈现。
+`tests/plugins/run_geometry_probe.py <sidebar_resize_tests.exe> <新目录>` 为每个模型及附件用例创建私有桌面。夹具在创建窗口和设备前核对桌面名与输入状态，报告记录实际窗口所属的桌面。`tests/plugins/run_texture_metadata_probe.py` 通过普通 MMS 入口验证纹理重载和快照租约。追加 `--texture-images` 可检验 1.1 读取的每个像素及映射生命周期，追加 `--native-dx12` 可同时核对原生 DX12 的首帧呈现。
 
 按改动涉及的功能选择测试目标。完整清单、构建选项和运行器用法以 [tests/README.md](../../tests/README.md) 为准。
+
+纹理运行器的 `--project-fixture <texture.pmm>` 使用本探针之前保存的单模型 PMM 副本，重定位其中的模型路径，通过启动参数打开并通过文件拖放消息重开。`--local-window hidden` 只接受这条路径与 `--texture-images` 组合，检查各阶段本进程的可见窗口、激活窗口和焦点。含第三方界面或模态框的用例使用默认的独立桌面。报告分别记录内容断言和正常退出耗时，`--shutdown-timeout <秒>` 默认为 120，超过限时会使整次运行失败。
 
 1. 确认构建档、编译配置与所需测试开关。
 2. 显式构建相关测试目标。部分测试使用 `EXCLUDE_FROM_ALL`，普通构建不会生成它们。

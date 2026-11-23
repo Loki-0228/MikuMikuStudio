@@ -1,10 +1,12 @@
 #pragma once
 #include "common.hpp"
 #include <mms/scene.h>
+#include <mms/render_image.h>
 #include <atomic>
 #include <deque>
 #include <map>
 #include <mutex>
+#include <set>
 
 namespace mikumikustudio::plugins {
 struct IdLess { bool operator()(MmsId a, MmsId b) const noexcept { return a.hi < b.hi || (a.hi == b.hi && a.lo < b.lo); } };
@@ -20,7 +22,9 @@ struct SceneData {
     MmsId layer{};
     MmsTime time{0,1};
     uint64_t revision = 1, structure = 1, pose = 1, supported = 0;
+    uint64_t sceneGeneration = 0;
     std::vector<Channels> objects;
+    std::set<MmsId, IdLess> virtualTextures;
     std::deque<std::string> strings;
     std::vector<std::shared_ptr<void>> arrays;
     MmsString Keep(std::string value) { strings.push_back(std::move(value)); return Text(strings.back()); }
@@ -32,7 +36,11 @@ struct SceneData {
 class SceneStore;
 // Querying a table may coincide with worker-thread reads/releases. Atomic
 // binding removes that pointer race; it does not own or extend either object.
-struct SceneClient { std::atomic<SceneStore*> store{nullptr}; std::atomic<bool> stopping{false}; };
+struct SceneClient {
+    std::atomic<SceneStore*> store{nullptr};
+    std::atomic<bool> stopping{false};
+    MmsRenderImageApiV1 textureImages{};
+};
 class SceneStore {
     struct Lease { SceneClient* owner; std::shared_ptr<const SceneData> data; uint64_t channels; std::vector<MmsObjectV1> objects; };
     DWORD thread_ = GetCurrentThreadId();
@@ -42,13 +50,19 @@ class SceneStore {
     bool acquiring_ = false;
     std::shared_ptr<Lease> Find(SceneClient&, MmsHandle);
     MmsResult Acquire(SceneClient&, const MmsSceneQueryV1*, MmsSnapshotV1*);
+    static MmsResult Read(const Lease&, MmsObjectRef, uint32_t channel, MmsSpan&);
+    MmsResult AcquireTextureImage(SceneClient&, MmsHandle, MmsObjectRef, MmsId, MmsHandle*);
 public:
     using Capture = std::function<MmsResult(const MmsSceneQueryV1&, std::shared_ptr<const SceneData>&)>;
-    explicit SceneStore(Capture capture, std::function<bool(MmsId)> known = {}) : capture_(std::move(capture)), known_(std::move(known)) {}
+    using TextureCapture = std::function<MmsResult(uint64_t, const MmsTextureV1&, const MmsRenderImageApiV1&, MmsHandle*)>;
+    explicit SceneStore(Capture capture, std::function<bool(MmsId)> known = {}, TextureCapture texture = {})
+        : capture_(std::move(capture)), known_(std::move(known)), texture_(std::move(texture)) {}
     MmsResult Api(SceneClient&, MmsSceneApiV1&);
+    MmsResult Api(SceneClient&, MmsSceneApiV1_1&);
     bool HasLeases(SceneClient&);
 private:
     Capture capture_;
     std::function<bool(MmsId)> known_;
+    TextureCapture texture_;
 };
 }

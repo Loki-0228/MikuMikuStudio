@@ -30,14 +30,116 @@ void CheckTextureMetadata(const MmsSceneApiV1& api, MmsHandle snapshot, MmsObjec
           match->format == (width ? D3DFMT_A8R8G8B8 : D3DFMT_UNKNOWN) && (!width || match->revision),
           "texture description matches the resident resource or the unknown fallback");
 }
+void CheckTextureImage(const MmsSceneApiV1_1& scene, const MmsRenderImageApiV1& images, MmsHandle snapshot,
+                       MmsObjectRef object, MmsId texture, MmsResult expected, uint32_t width, uint32_t height,
+                       const unsigned char* firstPixel) {
+    MmsHandle image = 12345;
+    const auto result = scene.acquireTextureImage(scene.base.context, snapshot, object, texture, &image);
+    std::printf("TEXTURE_IMAGE result=%d expected=%d\n", result, expected);
+    Check(result == expected, "scene texture capture result");
+    if (result != MMS_OK) {
+        Check(image == 12345, "failed capture preserves output");
+        return;
+    }
+    MmsRenderImageInfoV1 info{};
+    MmsRenderImageMapV1 mapping{};
+    Check(images.describe(images.context, image, &info) == MMS_OK && info.width == width &&
+          info.height == height && info.format == MMS_IMAGE_BGRA8 && info.colorSpace == MMS_IMAGE_COLOR_UNKNOWN &&
+          info.alphaMode == MMS_IMAGE_ALPHA_UNKNOWN, "captured scene texture image metadata");
+    Check(images.mapRead(images.context, image, &mapping) == MMS_OK && mapping.pixels && mapping.rowStride == width * 4 &&
+          mapping.byteCount == uint64_t(height) * mapping.rowStride, "captured texture maps tightly packed rows");
+    Check(images.release(images.context, image) == MMS_OK && std::memcmp(mapping.pixels, firstPixel, 4) == 0,
+          "released image mapping retains the fixture's first BGRA pixel");
+    Check(images.unmap(images.context, mapping.mapping) == MMS_OK, "release scene texture mapping");
+}
 #include "definition_host_checks.inc"
+void CheckResidentFormats(D3DRenderer& host, const MmsRenderImageApiV1& capture, const MmsRenderImageApiV1& images) {
+    struct Case { D3DFORMAT native; uint32_t format, alpha; };
+    const Case cases[] = {
+        {D3DFMT_A8R8G8B8, MMS_IMAGE_BGRA8, MMS_IMAGE_ALPHA_UNKNOWN},
+        {D3DFMT_X8R8G8B8, MMS_IMAGE_BGRA8, MMS_IMAGE_ALPHA_OPAQUE},
+        {D3DFMT_A8B8G8R8, MMS_IMAGE_RGBA8, MMS_IMAGE_ALPHA_UNKNOWN},
+        {D3DFMT_X8B8G8R8, MMS_IMAGE_RGBA8, MMS_IMAGE_ALPHA_OPAQUE},
+        {D3DFMT_R5G6B5, 0, 0},
+    };
+    auto scratch = std::make_unique<D3DRenderer>();
+    std::array<std::wstring, std::size(cases)> names{};
+    std::array<Microsoft::WRL::ComPtr<IDirect3DTexture9>, std::size(cases)> textures{};
+    for (size_t i = 0; i < std::size(cases); ++i) {
+        Check(SUCCEEDED(host.device->CreateTexture(2, 2, 1, 0, cases[i].native, D3DPOOL_SCRATCH,
+                                                  textures[i].GetAddressOf(), nullptr)), "create private format texture");
+        names[i] = L"fixture-" + std::to_wstring(i);
+        scratch->resourcePool[i].heapBuffer = names[i].data();
+        scratch->resourcePool[i].comObject = textures[i].Get();
+    }
+    const std::array<unsigned char, 16> source{1,2,3,19,4,5,6,37,7,8,9,53,10,11,12,71};
+    for (size_t i = 0; i < std::size(cases); ++i) {
+        const auto& test = cases[i];
+        auto& texture = textures[i];
+        if (test.format) {
+            D3DLOCKED_RECT locked{};
+            Check(SUCCEEDED(texture->LockRect(0, &locked, nullptr, 0)) && locked.pBits && locked.Pitch >= 8,
+                  "lock private format texture for upload");
+            for (size_t row = 0; row < 2; ++row)
+                std::memcpy(static_cast<unsigned char*>(locked.pBits) + row * locked.Pitch, source.data() + row * 8, 8);
+            Check(SUCCEEDED(texture->UnlockRect(0)), "publish private format pixels");
+            Check(SUCCEEDED(texture->LockRect(0, &locked, nullptr, D3DLOCK_READONLY)) && locked.pBits && locked.Pitch >= 8,
+                  "read back the native format fixture");
+            for (size_t row = 0; row < 2; ++row)
+                Check(!std::memcmp(static_cast<const unsigned char*>(locked.pBits) + row * locked.Pitch,
+                                   source.data() + row * 8, 8), "source preserves channel and unused X bytes");
+            Check(SUCCEEDED(texture->UnlockRect(0)), "release fixture read lock");
+        }
+        const std::string path = Utf8(names[i]);
+        MmsTextureV1 row{};
+        row.h = Header<MmsTextureV1>();
+        row.path = Text(path);
+        D3DSURFACE_DESC level{};
+        Check(DescribeTextureResource(scratch.get(), names[i].c_str(), level, row.revision), "describe private format texture");
+        row.width = level.Width;
+        row.height = level.Height;
+        row.format = level.Format;
+        MmsHandle image = 12345;
+        const auto result = CopySceneTextureImage(scratch.get(), row, capture, &image);
+        std::printf("D3D_FORMAT native=%u image=%u alpha=%u result=%d\n", row.format, test.format, test.alpha, result);
+        if (!test.format) {
+            Check(result == MMS_E_UNSUPPORTED && image == 12345, "unsupported texture format preserves output");
+            continue;
+        }
+        Check(result == MMS_OK, "capture private four-channel texture");
+        MmsRenderImageInfoV1 info{};
+        Check(images.describe(images.context, image, &info) == MMS_OK && info.format == test.format &&
+              info.alphaMode == test.alpha && info.colorSpace == MMS_IMAGE_COLOR_UNKNOWN,
+              "CPU image reports native channel order and alpha interpretation");
+        MmsRenderImageMapV1 mapping{};
+        Check(images.mapRead(images.context, image, &mapping) == MMS_OK && mapping.rowStride == 8 &&
+              mapping.byteCount == source.size(), "mapped native format has two packed rows");
+        auto expected = source;
+        if (test.alpha == MMS_IMAGE_ALPHA_OPAQUE)
+            for (size_t a = 3; a < expected.size(); a += 4) expected[a] = 255;
+        Check(!std::memcmp(mapping.pixels, expected.data(), expected.size()), "all color and alpha bytes match");
+        Check(images.unmap(images.context, mapping.mapping) == MMS_OK &&
+              images.release(images.context, image) == MMS_OK, "release private texture image");
+    }
+    // Return the thread-local lookup index to the active renderer before destroying the fixture resources.
+    FindTextureResource(&host, names.front().c_str());
+}
 void Run(MMDApp* app) {
     wchar_t path[32768]{};GetEnvironmentVariableW(L"MMS_SCENE_TEST_MODEL",path,32768);LoadModelFile(app,path,false);
     Check(app->ModelSlot(0)!=nullptr,"load original geometry model");
     auto& model=*mdl::Mdl(app->ModelSlot(0));const bool pmx=model.physicsMode==2;
     GetEnvironmentVariableW(L"MMS_SCENE_TEST_ACCESSORY",path,32768);LoadAccessoryFile(path);
     Check(app->AccessorySlot(0)!=nullptr,"load original accessory geometry");
-    auto store=CreateSceneStore(app);SceneClient client;auto api=([&]{ MmsSceneApiV1 value{}; if (store->Api(client, value) != MMS_OK) throw std::runtime_error("scene API binding failed"); return value; }());
+    auto store = CreateSceneStore(app);
+    RenderImageStore imageStore;
+    RenderImageStore::Client imageClient;
+    imageClient.owner = &imageStore;
+    SceneClient client;
+    client.textureImages = imageStore.SceneTextureApi(imageClient);
+    const auto images = imageStore.Api(imageClient);
+    MmsSceneApiV1_1 scene{};
+    Check(store->Api(client, scene) == MMS_OK, "bind scene texture image service");
+    const auto& api = scene.base;
     MmsSceneQueryV1 query{};query.h=Header<MmsSceneQueryV1>();query.time={0,1};
     query.channels=511;
     MmsSnapshotV1 snapshot{};Check(api.acquire(api.context,&query,&snapshot)==MMS_OK,"acquire bind geometry and materials");
@@ -51,16 +153,37 @@ void Run(MMDApp* app) {
     wchar_t missingOption[2]{};
     const bool hasTextureFixture = GetEnvironmentVariableW(L"MMS_GEOMETRY_MISSING_TEXTURES", missingOption, 2) == 1;
     const bool missing = hasTextureFixture && missingOption[0] == L'1';
+    const bool screen = GetEnvironmentVariableW(L"MMS_GEOMETRY_SCREEN_TEXTURE", nullptr, 0) != 0;
+    CheckTextureImage(scene, images, snapshot.handle, object.object, {UINT64_MAX, UINT64_MAX},
+                      MMS_E_NOT_FOUND, 0, 0, nullptr);
+    const unsigned char modelPixel[] = {30, 70, 220, 255}, accessoryPixel[] = {20, 50, 80, 255};
+    if (screen) {
+        CheckResidentFormats(*app->Renderer(), client.textureImages, images);
+        CheckTextureMetadata(api, snapshot.handle, object.object, material.texture, "screen.bmp", 16, 16);
+        CheckTextureMetadata(api, snapshot.handle, accessory.object, acsMaterial.texture, "screen.bmp", 0, 0);
+        Check(!Same(material.texture, acsMaterial.texture), "same filename has distinct file and virtual texture IDs");
+        CheckTextureImage(scene, images, snapshot.handle, object.object, material.texture, MMS_OK, 16, 16, modelPixel);
+        CheckTextureImage(scene, images, snapshot.handle, accessory.object, acsMaterial.texture, MMS_E_UNSUPPORTED, 0, 0, nullptr);
+        api.release(api.context, snapshot.handle);
+        ResetAppState(app);
+        return;
+    }
     CheckTextureMetadata(api, snapshot.handle, object.object, material.texture,
                          missing ? "missing-model.bmp" : "color.bmp", missing ? 0 : 16, missing ? 0 : 16, missing && pmx);
     CheckTextureMetadata(api, snapshot.handle, accessory.object, acsMaterial.texture,
                          missing ? "missing-accessory.bmp" : hasTextureFixture ? "accessory.bmp" : "color.bmp",
                          missing ? 0 : hasTextureFixture ? 8 : 16, missing ? 0 : hasTextureFixture ? 4 : 16);
     if (missing) {
+        if (!pmx)
+            CheckTextureImage(scene, images, snapshot.handle, object.object, material.texture, MMS_E_NOT_FOUND, 0, 0, nullptr);
+        CheckTextureImage(scene, images, snapshot.handle, accessory.object, acsMaterial.texture, MMS_E_NOT_FOUND, 0, 0, nullptr);
         api.release(api.context,snapshot.handle);
         ResetAppState(app);
         return;
     }
+    CheckTextureImage(scene, images, snapshot.handle, object.object, material.texture, MMS_OK, 16, 16, modelPixel);
+    CheckTextureImage(scene, images, snapshot.handle, accessory.object, acsMaterial.texture, MMS_OK,
+                      hasTextureFixture ? 8 : 16, hasTextureFixture ? 4 : 16, hasTextureFixture ? accessoryPixel : modelPixel);
     Check(!Same(material.texture, acsMaterial.texture), "model and accessory texture slots have independent IDs");
     const auto& texture=Channel<MmsTextureV1>(api,snapshot.handle,object.object,MMS_CHANNEL_TEXTURES);
     Check(mesh.vertices.count==(pmx?5u:4u) && mesh.triangles.count==2,"original model topology counts");

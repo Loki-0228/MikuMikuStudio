@@ -4,6 +4,7 @@
 #include <commctrl.h>
 #include <shlobj.h>
 #include <mms/scene.h>
+#include <mms/render_image.h>
 #include <mms/display_names.h>
 #include <cstdio>
 #include <cstring>
@@ -41,6 +42,17 @@ struct Probe {
     MmsHandle frozen = 0;
     MmsSnapshotV1 textureSnapshot{};
     MmsId diffuseTexture{};
+    MmsSceneApiV1_1 sceneImages{};
+    MmsRenderImageApiV1 images{};
+    MmsResult sceneImageVersion = MMS_E_NOT_READY;
+    MmsObjectRef originalTextureObject{};
+    MmsId originalTexture{};
+    MmsHandle originalImage{};
+    MmsRenderImageInfoV1 originalInfo{};
+    MmsRenderImageMapV1 originalMapping{};
+    MmsHandle beforeReload{};
+    MmsObjectRef beforeReloadObject{};
+    MmsId beforeReloadTexture{};
     unsigned opened = 0;
     bool pending = false, second = false;
     MmsResult result = MMS_E_NOT_READY;
@@ -112,10 +124,132 @@ MmsResult InspectTexture(Probe& p, unsigned action, uint64_t channels) {
     if (!retained && (channels & MMS_CHANNEL_MATERIALS)) p.diffuseTexture = id;
     if (action == 17) {
         p.textureSnapshot = snapshot;
+        p.originalTextureObject = object;
+        p.originalTexture = id;
         lease.handle = 0;
     }
     p.host.log(p.host.context, 1, {line.data(), line.size()});
     return MMS_OK;
+}
+
+MmsResult LogPixels(Probe& p, const char* label, const MmsRenderImageInfoV1& info,
+                    const MmsRenderImageMapV1& mapping) {
+    if (!mapping.pixels || !mapping.mapping || mapping.rowStride != uint64_t(info.width) * 4 ||
+        mapping.rowStride != info.rowStride || mapping.byteCount != info.byteCount ||
+        mapping.byteCount != info.rowStride * info.height || mapping.byteCount > 512)
+        return p.Fail("unexpected pitched texture image in probe fixture");
+    static constexpr char hex[] = "0123456789abcdef";
+    const auto* bytes = static_cast<const unsigned char*>(mapping.pixels);
+    std::string line = std::string("SCENE_IMAGE\t") + label + "\t" + std::to_string(GetCurrentThreadId()) +
+        "\t" + std::to_string(info.width) + "\t" + std::to_string(info.height) +
+        "\t" + std::to_string(info.format) + "\t" + std::to_string(info.colorSpace) +
+        "\t" + std::to_string(info.alphaMode) + "\t" + std::to_string(mapping.rowStride) + "\t";
+    for (uint64_t i = 0; i < mapping.byteCount; ++i) {
+        line.push_back(hex[bytes[i] >> 4]);
+        line.push_back(hex[bytes[i] & 15]);
+    }
+    p.host.log(p.host.context, 1, {line.data(), line.size()});
+    return MMS_OK;
+}
+
+MmsResult ReadImage(Probe& p, MmsHandle image, const char* label, bool keepMapping) {
+    MmsRenderImageInfoV1 info{};
+    if (const auto r = p.images.describe(p.images.context, image, &info)) return r;
+    MmsRenderImageMapV1 mapping{};
+    if (const auto r = p.images.mapRead(p.images.context, image, &mapping)) return r;
+    MmsResult r = MMS_E_FAILED;
+    try { r = LogPixels(p, label, info, mapping); } catch (...) { r = MMS_E_MEMORY; }
+    if (keepMapping && r == MMS_OK) {
+        p.originalMapping = mapping;
+        p.originalInfo = info;
+        return MMS_OK;
+    }
+    const auto unmap = p.images.unmap(p.images.context, mapping.mapping);
+    return r ? r : unmap;
+}
+
+MmsResult InspectTextureImage(Probe& p, unsigned mode) {
+    const bool keep = mode == 1;
+    if (p.sceneImageVersion != MMS_OK) return p.sceneImageVersion;
+    const MmsSceneQueryV1 query{Header<MmsSceneQueryV1>(), MMS_STAGE_BIND, MMS_SCENE_CURRENT_TIME, MMS_CHANNEL_TEXTURES};
+    MmsSnapshotV1 snapshot{};
+    const auto& scene = p.sceneImages.base;
+    if (const auto r = scene.acquire(scene.context, &query, &snapshot)) return r;
+    struct Lease { const MmsSceneApiV1& api; MmsHandle handle; ~Lease() { if (handle) api.release(api.context, handle); } };
+    Lease lease{scene, snapshot.handle};
+    MmsSpan objects{};
+    if (const auto r = scene.objects(scene.context, snapshot.handle, &objects)) return r;
+    if (objects.count != 1 || objects.stride != sizeof(MmsObjectV1) || !objects.data) return MMS_E_NOT_READY;
+    const auto object = static_cast<const MmsObjectV1*>(objects.data)->object;
+    const auto capture = p.sceneImages.acquireTextureImage;
+    if (keep) {
+        if (p.originalImage) return MMS_E_CONFLICT;
+        const auto rejected = [&](MmsHandle source, MmsId id, MmsResult expected) {
+            MmsHandle sentinel = 31;
+            return capture(scene.context, source, object, id, &sentinel) == expected && sentinel == 31;
+        };
+        MmsId absent = p.diffuseTexture;
+        absent.lo ^= 1;
+        if (!rejected(snapshot.handle, absent, MMS_E_NOT_FOUND)) return p.Fail("unknown texture did not preserve output");
+        auto materialQuery = query;
+        materialQuery.channels = MMS_CHANNEL_MATERIALS;
+        MmsSnapshotV1 material{};
+        if (const auto r = scene.acquire(scene.context, &materialQuery, &material)) return r;
+        Lease materialLease{scene, material.handle};
+        if (!rejected(material.handle, p.diffuseTexture, MMS_E_NOT_READY)) return p.Fail("unrequested texture channel did not preserve output");
+        bool threadRejected = false;
+        std::thread worker([&] { threadRejected = rejected(snapshot.handle, p.diffuseTexture, MMS_E_THREAD); });
+        worker.join();
+        if (!threadRejected) return p.Fail("background texture capture did not preserve output");
+    }
+    MmsHandle image = 0;
+    if (const auto r = capture(scene.context, snapshot.handle, object, p.diffuseTexture, &image)) return r;
+    struct ImageLease {
+        const MmsRenderImageApiV1& api;
+        MmsHandle handle;
+        ~ImageLease() { if (handle) api.release(api.context, handle); }
+    } pixels{p.images, image};
+    MmsResult read = MMS_E_FAILED;
+    std::thread reader([&] {
+        try { read = ReadImage(p, image, "current", keep); } catch (...) { read = MMS_E_FAILED; }
+    });
+    reader.join();
+    if (read != MMS_OK) return read;
+    if (keep) { p.originalImage = image; pixels.handle = 0; }
+    if (mode == 2) {
+        if (p.beforeReload) return MMS_E_CONFLICT;
+        p.beforeReload = snapshot.handle;
+        p.beforeReloadObject = object;
+        p.beforeReloadTexture = p.diffuseTexture;
+        lease.handle = 0;
+    }
+    return MMS_OK;
+}
+
+MmsResult VerifyOriginalImage(Probe& p, bool finish) {
+    if (!p.originalImage || !p.originalMapping.mapping || !p.textureSnapshot.handle) return MMS_E_NOT_READY;
+    MmsHandle sentinel = 31;
+    const auto stale = p.sceneImages.acquireTextureImage(p.sceneImages.base.context, p.textureSnapshot.handle,
+        p.originalTextureObject, p.originalTexture, &sentinel);
+    if (stale != MMS_E_STALE || sentinel != 31) return p.Fail("old texture snapshot did not report stale with unchanged output");
+    if (!finish) return MMS_OK;
+    p.scene.release(p.scene.context, p.textureSnapshot.handle);
+    p.textureSnapshot = {};
+    MmsResult status = MMS_E_FAILED;
+    std::thread reader([&] {
+        try {
+            status = ReadImage(p, p.originalImage, "retained", false);
+            if (status != MMS_OK) return;
+            status = p.images.release(p.images.context, p.originalImage);
+            if (status != MMS_OK) return;
+            p.originalImage = 0;
+            status = LogPixels(p, "mapping", p.originalInfo, p.originalMapping);
+        } catch (...) { status = MMS_E_FAILED; }
+    });
+    reader.join();
+    const auto unmap = p.images.unmap(p.images.context, p.originalMapping.mapping);
+    p.originalMapping = {};
+    return status ? status : unmap;
 }
 
 MmsResult InspectMaterials(Probe& p, bool reportFlags) {
@@ -355,6 +489,18 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM action, LPARAM dat
         if (action == 13 || action == 16) return InspectMaterials(p, action == 16);
         if (action >= 17 && action <= 19) return InspectTexture(p, unsigned(action), uint64_t(data));
         if (action == 20) return p.opened >= static_cast<unsigned>(data) ? MMS_OK : MMS_E_NOT_READY;
+        if (action == 21) return p.sceneImageVersion;
+        if (action == 22) return InspectTextureImage(p, unsigned(data));
+        if (action == 23) return VerifyOriginalImage(p, data != 0);
+        if (action == 24) {
+            if (!p.beforeReload) return MMS_E_NOT_READY;
+            MmsHandle unchanged = 31;
+            const auto result = p.sceneImages.acquireTextureImage(p.sceneImages.base.context, p.beforeReload,
+                p.beforeReloadObject, p.beforeReloadTexture, &unchanged);
+            p.scene.release(p.scene.context, p.beforeReload);
+            p.beforeReload = 0;
+            return result == MMS_E_STALE && unchanged == 31 ? MMS_OK : p.Fail("same-project stale texture cache was accepted");
+        }
         if (action == 14 || action == 15) return CheckMmeRows(p, reinterpret_cast<HWND>(data), action == 14);
         if (action >= 3 && action <= 8) return InspectScene(p, unsigned(action));
         return MMS_E_ARGUMENT;
@@ -379,6 +525,20 @@ MmsResult MMS_CALL Start(void* user) {
         query(MMS_SCENE_EDIT_SERVICE, 4, sizeof(table), &table) != MMS_E_VERSION || table.canary != 431)
         return p.Fail("scene edit table negotiation failed");
     p.edit = table.api;
+    if (GetEnvironmentVariableW(L"MMS_TEST_TEXTURE_IMAGES", nullptr, 0)) {
+        struct ImageSceneTable { MmsSceneApiV1_1 api{}; uint64_t canary = 431; } extended;
+        p.sceneImageVersion = query("mms.scene", 1, sizeof(extended), &extended);
+        if (p.sceneImageVersion == MMS_OK) {
+            if (p.scene.h.size != sizeof(p.scene) || p.scene.h.minor != 0 ||
+                extended.api.base.h.size != sizeof(extended.api) || extended.api.base.h.minor != 1 ||
+                !extended.api.acquireTextureImage || extended.canary != 431 ||
+                query("mms.scene", 1, sizeof(MmsSceneApiV1), &p.sceneImages) != MMS_E_ARGUMENT ||
+                query("mms.scene", 2, sizeof(p.sceneImages), &p.sceneImages) != MMS_E_VERSION ||
+                query("mms.render.image", 0, sizeof(p.images), &p.images) != MMS_OK)
+                return p.Fail("scene texture image service negotiation failed");
+            p.sceneImages = extended.api;
+        } else if (p.sceneImageVersion != MMS_E_VERSION) return p.Fail("unexpected scene image service result");
+    }
     if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
             reinterpret_cast<LPCWSTR>(&WindowProc), &p.module)) return MMS_E_FAILED;
     WNDCLASSW klass{};
@@ -400,6 +560,9 @@ MmsResult MMS_CALL Stop(void* user) {
     auto& p = *static_cast<Probe*>(user);
     if (p.frozen) p.scene.release(p.scene.context, p.frozen);
     if (p.textureSnapshot.handle) p.scene.release(p.scene.context, p.textureSnapshot.handle);
+    if (p.beforeReload) p.scene.release(p.scene.context, p.beforeReload);
+    if (p.originalImage) p.images.release(p.images.context, p.originalImage);
+    if (p.originalMapping.mapping) p.images.unmap(p.images.context, p.originalMapping.mapping);
     if (p.window) { DestroyWindow(p.window); UnregisterClassW(WindowClass, p.module); }
     return MMS_OK;
 }

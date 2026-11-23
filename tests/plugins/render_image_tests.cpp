@@ -147,6 +147,10 @@ static bool InvalidInputs() {
         else desc.alphaMode = 99;
         CHECK(rejected(&desc, {source.data(), source.size()}, MMS_E_UNSUPPORTED));
     }
+    desc = valid; desc.colorSpace = MMS_IMAGE_COLOR_UNKNOWN;
+    CHECK(rejected(&desc, {source.data(), source.size()}, MMS_E_UNSUPPORTED));
+    desc = valid; desc.alphaMode = MMS_IMAGE_ALPHA_UNKNOWN;
+    CHECK(rejected(&desc, {source.data(), source.size()}, MMS_E_UNSUPPORTED));
     desc = valid; desc.rowStride = UINT64_MAX;
     CHECK(rejected(&desc, {source.data(), UINT64_MAX}, MMS_E_ARGUMENT));
     desc = valid; desc.height = 3; desc.rowStride = UINT64_MAX / 2 + 1;
@@ -247,8 +251,20 @@ static bool ByteBudgets() {
     std::vector<unsigned char> input(static_cast<size_t>(32 * MiB), 0x6d);
     const auto desc = Desc(4096, 2048, 4096 * 4);
     std::array<MmsHandle, 4> first{}, second{};
-    for (auto& image : first) CHECK(aa.createCpu(aa.context, &desc, {input.data(), input.size()}, &image) == MMS_OK);
+    const auto capture = store.SceneTextureApi(a);
+    auto texture = desc;
+    texture.format = MMS_IMAGE_BGRA8;
+    texture.colorSpace = MMS_IMAGE_COLOR_UNKNOWN;
+    texture.alphaMode = MMS_IMAGE_ALPHA_UNKNOWN;
+    CHECK(capture.createCpu(capture.context, &texture, {input.data(), input.size()}, &first[0]) == MMS_OK);
+    MmsRenderImageInfoV1 info{};
+    CHECK(aa.describe(aa.context, first[0], &info) == MMS_OK);
+    CHECK(info.format == MMS_IMAGE_BGRA8 && info.colorSpace == MMS_IMAGE_COLOR_UNKNOWN &&
+          info.alphaMode == MMS_IMAGE_ALPHA_UNKNOWN && info.byteCount == input.size());
+    for (size_t i = 1; i < first.size(); ++i)
+        CHECK(aa.createCpu(aa.context, &desc, {input.data(), input.size()}, &first[i]) == MMS_OK);
     MmsHandle extra = kSentinel; const auto small = Desc();
+    CHECK(capture.createCpu(capture.context, &texture, {input.data(), input.size()}, &extra) == MMS_E_MEMORY && extra == kSentinel);
     CHECK(aa.createCpu(aa.context, &small, {input.data(), 4}, &extra) == MMS_E_MEMORY && extra == kSentinel);
     MmsHandle alias = 0;
     CHECK(aa.retain(aa.context, first[0], &alias) == MMS_OK);

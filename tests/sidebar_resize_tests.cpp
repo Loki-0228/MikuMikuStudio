@@ -18,6 +18,10 @@
 #include "mikumikustudio/system_settings.hpp"
 #include "mikumikustudio/ui_scale.hpp"
 #include "ui_scale_popup_fixture.hpp"
+#include "../src/plugins/render_image_store.hpp"
+#include "../src/plugins/scene_geometry.hpp"
+#include "mikumikustudio/texture_lookup.hpp"
+#include <wrl/client.h>
 #include "mikumikustudio/update_coordinator.hpp"
 #include "mikumikustudio/ui_metrics.hpp"
 #include "mikumikustudio/isolated_test_desktop.hpp"

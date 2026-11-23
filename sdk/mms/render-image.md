@@ -4,9 +4,19 @@
 
 完整配置的生产插件运行时提供此服务；原始兼容配置不启动生产插件运行时，其专项测试用于核对构建和接口行为。清单需要非空 `capabilities`，图像插件可声明 `render.image`，并将本服务列入 `requiresServices`。
 
-此服务保存插件提供的不可变 CPU 像素，不执行场景求值、渲染、窗口呈现或工程编辑。它是后续视口输出与合成的基础，目前不能直接把图像挂到 MMS 视口。现有 `mms.render` 的设备资源登记和回调语义保持不变。
+此服务保存插件提供的不可变 CPU 像素，也管理从场景纹理捕获的 CPU 图像。两种来源共享句柄、映射和内存限额。
 
 在插件面板中显示这些图像可使用 [C++ ImagePanel](image-panel.md)，它组合本服务与原 surface 表，不增加另一套底层接口。
+
+## 读取场景纹理
+
+在 UI 线程查询 `mms.scene` 1.1（`MmsSceneApiV1_1`）和 `mms.render.image` 1.0。获取包含 `MMS_CHANNEL_TEXTURES` 的绑定阶段快照，然后将同一对象的引用和 `MmsTextureV1.id` 传给 `scene.acquireTextureImage(scene.base.context, snapshot.handle, object, texture.id, &image)`。成功后，工作线程可用 `mapRead` 读取图像、用 `unmap` 释放映射。用 `release` 释放图像句柄。映射、图像和场景快照各自独立持有数据。
+
+宿主在调用 `acquireTextureImage` 时复制具名缓存资源第 0 级像素。磁盘文件即使已被替换，尚未重载的资源仍提供原像素。此前取得的图像跨重载和工程切换保持有效。若工程代次或缓存修订已经改变，从旧场景快照再次获取图像会收到 `MMS_E_STALE`。旧插件在原 COM 对象上直接覆写像素时可能保留缓存修订号，此时新取得的图像包含覆写后的内容。
+
+支持 `A8R8G8B8`、`X8R8G8B8`、`A8B8G8R8` 和 `X8B8G8R8` 四种 D3D9 格式。映射按从上到下的紧排行保存 BGRA8 或 RGBA8，X8 的第四个字节设为 255，alpha 标为 OPAQUE。捕获不会转换色彩空间。不可从资源确定的色彩空间和 A8 的 alpha 语义分别报告 `MMS_IMAGE_COLOR_UNKNOWN` 和 `MMS_IMAGE_ALPHA_UNKNOWN`。消费方须根据材质及采样用途解释这些像素。
+
+未请求纹理通道时返回 `MMS_E_NOT_READY`。缓存缺少引用的资源时返回 `MMS_E_NOT_FOUND`。附件的虚拟屏幕或不支持的格式返回 `MMS_E_UNSUPPORTED`，设备读取失败返回 `MMS_E_FAILED`，超过图像预算返回 `MMS_E_MEMORY`。失败时输出句柄保留原值。
 
 ## 创建与读取
 

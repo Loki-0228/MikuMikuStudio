@@ -46,6 +46,8 @@ public:
     // are written here: Client::owner must already point at this store, which
     // keeps a repeated Api call race-free against background owner readers.
     MmsRenderImageApiV1 Api(Client& client);
+    // Internal capture accepts unspecified metadata from a resident texture.
+    MmsRenderImageApiV1 SceneTextureApi(Client& client);
     // Drops every image handle owned by the client. Mappings keep their pixels
     // alive so a background unmap can still use the pointer; repeatable and
     // allocation-free.
@@ -61,7 +63,8 @@ private:
         std::shared_ptr<const Payload> payload;
     };
     MmsResult Capabilities(Client& client, MmsRenderImageCapsV1* out) const;
-    MmsResult Create(Client& client, const MmsRenderImageDescV1* desc, MmsBytes pixels, MmsHandle* out);
+    MmsResult Create(Client& client, const MmsRenderImageDescV1* desc, MmsBytes pixels, MmsHandle* out,
+                     bool allowUnknownMetadata);
     MmsResult Describe(Client& client, MmsHandle image, MmsRenderImageInfoV1* out) const;
     MmsResult Retain(Client& client, MmsHandle image, MmsHandle* out);
     MmsResult MapRead(Client& client, MmsHandle image, MmsRenderImageMapV1* out);

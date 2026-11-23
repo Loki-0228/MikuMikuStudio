@@ -1705,6 +1705,7 @@ MmsResult Capture(MMDApp* app, const MmsSceneQueryV1& query, std::shared_ptr<con
     constexpr auto supported = bindGeometryChannels | bindDefinitionChannels | MMS_CHANNEL_BONES | MMS_CHANNEL_DRAW_ORDER;
     if (query.stage != MMS_STAGE_BIND || (query.channels & ~supported)) return MMS_E_UNSUPPORTED;
     auto data = std::make_shared<SceneData>();
+    data->sceneGeneration = app->SceneGeneration();
     data->time = Normalize({app->CurrentFrame(), 30}); data->supported = supported;
     if (!(query.flags & MMS_SCENE_CURRENT_TIME)) {
         const auto requestedTime = Normalize(query.time);
@@ -2320,7 +2321,12 @@ MmsResult CaptureEvaluationMeshScene(MMDApp* app, uint64_t limit,
 }
 std::shared_ptr<SceneStore> CreateSceneStore(MMDApp* app) {
     return std::make_shared<SceneStore>([app](const auto& query, auto& out) { return Capture(app, query, out); },
-        [](MmsId id) { return identities.Known(id); });
+        [](MmsId id) { return identities.Known(id); },
+        [app](uint64_t generation, const MmsTextureV1& texture, const MmsRenderImageApiV1& images, MmsHandle* out) {
+            if (!app || app->SceneMutationInProgress() || !app->WindowLayoutReady()) return MMS_E_NOT_READY;
+            if (generation != app->SceneGeneration()) return MMS_E_STALE;
+            return CopySceneTextureImage(app->Renderer(), texture, images, out);
+        });
 }
 #if !MMD_ORIGINAL_PROFILE
 MmsResult CapturePhysicsProject(MMDApp* app, uint32_t maxBodies, uint32_t maxJoints,

@@ -129,14 +129,20 @@ def main():
     from pmd_selection_fixtures import make_fixture
     from private_ui_desktop import gui_test_host, private_desktop
     report = {"binary": str(binary), "sha256": hashlib.sha256(binary.read_bytes()).hexdigest(), "cases": []}
-    for kind, missing in (("pmx", False), ("pmd", False), ("pmx", True), ("pmd", True)):
-        case = kind + ("-missing" if missing else "")
+    for kind, variant in (("pmx", ""), ("pmd", ""), ("pmx", "missing"), ("pmd", "missing"), ("pmd", "screen")):
+        missing, screen = variant == "missing", variant == "screen"
+        case = f"{kind}-{variant}" if variant else kind
         folder = output / case
         make_fixture(folder, 255, [""] * 10)
         model = folder / ("model.pmx" if kind == "pmx" else "fixture.pmd")
-        model.write_bytes((pmx if kind == "pmx" else pmd)(texture_name="missing-model.bmp" if missing else "color.bmp"))
-        (folder / "triangle.x").write_text(accessory("missing-accessory.bmp" if missing else "accessory.bmp"), encoding="ascii")
-        if not missing:
+        model_name = "missing-model.bmp" if missing else "color.bmp"
+        accessory_name = "missing-accessory.bmp" if missing else "accessory.bmp"
+        if screen:
+            model_name = accessory_name = "screen.bmp"
+            shutil.copyfile(folder / "color.bmp", folder / model_name)
+        model.write_bytes((pmx if kind == "pmx" else pmd)(texture_name=model_name))
+        (folder / "triangle.x").write_text(accessory(accessory_name), encoding="ascii")
+        if not missing and not screen:
             pixels = bytes((20, 50, 80)) * (8 * 4)
             header = p("<2sIHHI", b"BM", 54 + len(pixels), 0, 0, 54)
             header += p("<IiiHHIIiiII", 40, 8, 4, 1, 24, 0, len(pixels), 0, 0, 0, 0)
@@ -145,13 +151,18 @@ def main():
         (folder / "local").mkdir()
         shutil.copy2(binary, folder / "probe.exe")
         env = os.environ.copy()
+        if screen:
+            env["MMS_GEOMETRY_SCREEN_TEXTURE"] = "1"
+        else:
+            env.pop("MMS_GEOMETRY_SCREEN_TEXTURE", None)
         env.update(LOCALAPPDATA=str(folder / "local"), MMS_SCENE_TEST_MODEL=str(model),
                    MMS_SCENE_TEST_ACCESSORY=str(folder / "triangle.x"), MMS_GEOMETRY_MISSING_TEXTURES=str(int(missing)))
         with private_desktop() as desktop:
             command = [str(folder / "probe.exe"), "--geometry-only", "--test-ui=isolated", "--test-desktop=" + desktop]
             with gui_test_host(command, folder, desktop, env, folder / "result.log") as child:
                 status = child.wait(120)
-        report["cases"].append({"kind": kind, "missingTextures": missing, "command": command, "exitCode": status,
+        report["cases"].append({"kind": kind, "missingTextures": missing, "virtualScreen": screen,
+                                 "command": command, "exitCode": status,
                                  "verifiedDesktop": child.actual_desktop,
                                  "modelSha256": hashlib.sha256(model.read_bytes()).hexdigest()})
         print(case, (folder / "result.log").read_text(encoding="utf-8", errors="replace"))

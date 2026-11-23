@@ -7,6 +7,7 @@
 #include "mikumikustudio/texture_lookup.hpp"
 #include <cmath>
 #include <numeric>
+#include <wrl/client.h>
 #include "scene_digest.hpp"
 
 namespace mikumikustudio::plugins {
@@ -22,9 +23,12 @@ struct Geometry {
 };
 MmsId Texture(SceneIdentity& ids, SceneData& data, Geometry& result,
     const void* token, uint32_t slot, const wchar_t* path, bool fileBacked = true) {
+    // The X importer identifies the screen sampler by type and leaves its path empty.
+    if (!fileBacked && (!path || !*path)) path = L"screen.bmp";
     if (!path || !*path) return {};
     MmsTextureV1 value{}; value.h = Header<MmsTextureV1>();
     value.id = ids.Element(token, MMS_CHANNEL_TEXTURES, slot);
+    if (!fileBacked) data.virtualTextures.insert(value.id);
     value.path = data.Keep(Utf8(path)); value.revision = 1;
     D3DSURFACE_DESC level{};
     if (fileBacked && DescribeTextureResource(result.textureRenderer, path, level, value.revision)) {
@@ -218,6 +222,75 @@ MmsResult Accessory(SceneIdentity& ids, SceneData& data, Geometry& result, const
     return MMS_OK;
 }
 }
+MmsResult CopySceneTextureImage(D3DRenderer* renderer, const MmsTextureV1& snapshot,
+                                const MmsRenderImageApiV1& images, MmsHandle* out) {
+    if (!out) return MMS_E_ARGUMENT;
+    if (!renderer) return MMS_E_NOT_READY;
+    const auto path = Wide(String(snapshot.path));
+    const auto* entry = FindTextureResource(renderer, path.c_str());
+    if (texture_lookup_detail::index.generation != snapshot.revision) return MMS_E_STALE;
+    if (!entry || !entry->comObject) return MMS_E_NOT_FOUND;
+
+    Microsoft::WRL::ComPtr<IDirect3DTexture9> texture;
+    if (FAILED(entry->comObject->QueryInterface(IID_PPV_ARGS(texture.GetAddressOf())))) return MMS_E_FAILED;
+    D3DSURFACE_DESC level{};
+    if (!texture || FAILED(texture->GetLevelDesc(0, &level))) return MMS_E_FAILED;
+    if (level.Width != snapshot.width || level.Height != snapshot.height ||
+        static_cast<uint32_t>(level.Format) != snapshot.format) return MMS_E_STALE;
+
+    MmsRenderImageDescV1 desc{};
+    desc.h = Header<MmsRenderImageDescV1>();
+    desc.width = level.Width;
+    desc.height = level.Height;
+    desc.colorSpace = MMS_IMAGE_COLOR_UNKNOWN;
+    switch (level.Format) {
+    case D3DFMT_A8R8G8B8: case D3DFMT_X8R8G8B8: desc.format = MMS_IMAGE_BGRA8; break;
+    case D3DFMT_A8B8G8R8: case D3DFMT_X8B8G8R8: desc.format = MMS_IMAGE_RGBA8; break;
+    default: return MMS_E_UNSUPPORTED;
+    }
+    const bool opaque = level.Format == D3DFMT_X8R8G8B8 || level.Format == D3DFMT_X8B8G8R8;
+    desc.alphaMode = opaque ? MMS_IMAGE_ALPHA_OPAQUE : MMS_IMAGE_ALPHA_UNKNOWN;
+    MmsRenderImageCapsV1 caps{};
+    if (const auto status = images.getCapabilities(images.context, &caps)) return status;
+    const uint64_t rowBytes = uint64_t(level.Width) * 4;
+    if (!rowBytes || !level.Height) return MMS_E_FAILED;
+    if (level.Width > caps.maxWidth || level.Height > caps.maxHeight ||
+        rowBytes > caps.maxImageBytes / level.Height || rowBytes > SIZE_MAX / level.Height) return MMS_E_MEMORY;
+
+    // Only X8 requires a temporary copy: its unused byte need not contain 255.
+    std::vector<unsigned char> normalized;
+    if (opaque) normalized.resize(static_cast<size_t>(rowBytes * level.Height));
+    D3DLOCKED_RECT locked{};
+    if (FAILED(texture->LockRect(0, &locked, nullptr, D3DLOCK_READONLY))) return MMS_E_FAILED;
+    MmsHandle image = 0;
+    const auto copied = Boundary([&]() -> MmsResult {
+        if (!locked.pBits || locked.Pitch <= 0 || uint64_t(locked.Pitch) < rowBytes) return MMS_E_FAILED;
+        const uint64_t extent = uint64_t(level.Height - 1) * locked.Pitch + rowBytes;
+        if (extent > SIZE_MAX || uintptr_t(locked.pBits) > UINTPTR_MAX - (extent - 1)) return MMS_E_FAILED;
+        desc.rowStride = locked.Pitch;
+        MmsBytes pixels{locked.pBits, extent};
+        if (opaque) {
+            for (uint32_t y = 0; y < level.Height; ++y) {
+                auto* dest = normalized.data() + size_t(y * rowBytes);
+                std::memcpy(dest, static_cast<const unsigned char*>(locked.pBits) + size_t(y) * locked.Pitch,
+                            static_cast<size_t>(rowBytes));
+                for (size_t alpha = 3; alpha < rowBytes; alpha += 4) dest[alpha] = 255;
+            }
+            pixels = {normalized.data(), normalized.size()};
+            desc.rowStride = rowBytes;
+        }
+        return images.createCpu(images.context, &desc, pixels, &image);
+    });
+    const HRESULT unlocked = texture->UnlockRect(0);
+    if (copied != MMS_OK) return copied;
+    if (FAILED(unlocked)) {
+        images.release(images.context, image);
+        return MMS_E_FAILED;
+    }
+    *out = image;
+    return MMS_OK;
+}
+
 MmsResult CaptureBindGeometry(SceneIdentity& ids, SceneData& data, SceneData::Channels& record,
     const void* token, uint32_t kind, uint64_t channels, GeometryDigests& digests, D3DRenderer* renderer) {
     const bool vertices = (channels & (MMS_CHANNEL_MESH | MMS_CHANNEL_BINDING)) != 0;
