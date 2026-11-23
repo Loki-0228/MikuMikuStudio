@@ -2053,6 +2053,8 @@ endif()
 # The NVIDIA driver-setting helper is an explicit, separate download/install.
 install(TARGETS MMSNvidiaAAFix RUNTIME DESTINATION . COMPONENT NvidiaAAFix EXCLUDE_FROM_ALL)
 install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/licenses/" DESTINATION licenses)
+install(FILES LICENSE DESTINATION .)
+install(FILES third_party/native_ui/LICENSE DESTINATION licenses RENAME native_ui-LICENSE.txt)
 
 include(cmake/plugin_abi.cmake)
 add_test(NAME ui_subtree_refresh_runtime COMMAND plugin_abi_tests --subtree-refresh-only)

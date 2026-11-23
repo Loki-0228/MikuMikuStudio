@@ -1,0 +1,16 @@
+MMS 自适应 UI 模板许可 / MMS Adaptive UI Template License
+Copyright (C) MikuDanceStudio contributors.
+
+中文
+
+1. 本许可适用于项目原创的 native_ui 库以及自适应 UI 模板随附的工程、示例、测试和文档。允许使用、复制、修改及免费再发布模板源码和修改版。分发模板或含有模板代码的产品时，请附上本许可和适用的著作权声明，可放在产品的第三方声明中。
+2. 不得以模板源码本身直接盈利，包括出售原版或修改版模板、对模板收取下载费、分发费或访问费。仅改名、换包装或将示例预编译后作为模板出售，同样受此限制。
+3. 允许将模板代码（包括修改后的代码）集成到具有自身用途的产品中，并销售、授权、订阅运营这些产品或提供收费服务。可以随产品一起交付所含模板部分的源码或二进制文件。这些授权适用于应用程序、插件及其他基于模板制作的产品。
+4. 各权利人仅在有权许可的范围内授权。第三方组件、插件和素材的许可及商用条件分别适用。本模板按现状提供，在适用法律允许的范围内，权利人不提供保证，也不对因使用模板产生的损害承担责任。
+
+English
+
+1. This license covers the project's original native_ui library and the projects, examples, tests and documentation supplied with the adaptive UI template. You may use, copy, modify and redistribute the template source, with or without modifications, free of charge. Include this license and applicable copyright notices when distributing the template or a product containing its code. A product's third-party notices are a suitable location.
+2. You may not directly monetize the template source itself. This includes selling the original or modified template or charging for downloading, distributing or accessing it. The same restriction applies to selling the template under another name or in another package, or selling precompiled examples as a template.
+3. You may incorporate template code, including modified code, into products with a purpose of their own. You may sell or license those products, charge subscriptions or provide paid services using them. You may deliver the incorporated template code in source or binary form with the product. These permissions cover applications, plugins and other products made with the template.
+4. Each rights holder grants permission only for material they are entitled to license. Third-party components, plugins and assets retain their respective licenses and commercial-use conditions. The template is provided as is. To the extent permitted by applicable law, the rights holders disclaim warranties and liability for damages arising from its use.

@@ -1,63 +1,30 @@
-MikuDanceStudio License (Freeware)
-==================================
+MMS-ABI（MikuMikuStudio）本体许可
+MMS-ABI Host License / MMS-ABI 本体ライセンス
 
-This project is distributed under the same freeware terms as MikuMikuDance
-(created by Yu Higuchi), as stated in the original MikuMikuDance readme:
+著作权声明 / Copyright notice
+Copyright (C) Yu Higuchi (樋口優) / MikuDanceStudio contributors.
+各部分的著作权归各自权利人所有。下列授权限于项目权利人有权许可的部分。
 
-1. This software is free software (freeware).
-2. Copyright (C) Yu Higuchi (樋口優) / MikuDanceStudio contributors.
-   All rights reserved.
-3. You may use and redistribute this software free of charge. Selling this
-   software itself, or charging a fee for its redistribution, is prohibited.
-4. Redistribution of modified versions of this software is prohibited.
-5. The copyright of any data (models, motions, videos, images, etc.) created
-   using this software belongs to the creator of that data.
-6. This software is provided "as is", without warranty of any kind. The
-   authors are not liable for any damages arising from the use of this
-   software.
+中文
 
-Third-party components follow their respective licenses:
-- Bullet Physics: zlib license (https://github.com/bulletphysics/bullet3)
-- DirectX SDK / Windows SDK: Microsoft EULA
+1. 允许使用、复制、修改及免费再发布 MMS-ABI 本体（包括源码和可执行文件），原版和修改版均可。再发布时须保留本许可和适用的著作权声明。
+2. 无论是否修改，均不得以本体本身盈利，包括出售本体、收取下载或分发费用、向用户收费提供本体的使用权。将本体改名、重新打包或作为收费项目的一部分向用户收取本体费用，同样受此限制。
+3. 允许开发、发布和销售供 MMS-ABI 使用的插件，保留插件收入。允许为此使用公共插件 SDK，并随插件分发编译或运行所需的 SDK 接口及封装。允许将使用 MMS-ABI 制作的动画、图像、视频及其他作品商业化，包括收取制作费、发行费和授权费。插件和作品的权利归其各自权利人。
+4. 开发或使用插件、制作或发行作品时，须遵守实际使用的第三方插件及模型、动作、音乐、图像等素材各自的许可，特别是其商用条件。第三方软件及组件，包括原版 MikuMikuDance 自身的代码和资源，按各自的许可使用和分发。项目的自适应 UI 模板和原创 native_ui 库适用模板专用许可，见本体发行包的 licenses/native_ui-LICENSE.txt、模板包内的 LICENSE 或源码目录 third_party/native_ui/LICENSE。
+5. 本软件按现状提供。在适用法律允许的范围内，权利人不提供任何保证，也不对因使用本软件产生的损害承担责任。
 
---------------------------------------------------------------------------
+English
 
-MikuDanceStudio 许可条款（免费软件）
-====================================
+1. You may use, copy, modify and redistribute the MMS-ABI host, in source or executable form, with or without modifications, free of charge. Keep this license and the applicable copyright notices with redistributions. Each rights holder grants permission only for material they are entitled to license.
+2. You may not monetize the host itself, whether modified or unmodified. This includes selling it, charging for its download or distribution, or charging users for access to it. The same restriction applies to charging for the host under another name, in a repackaged edition or as part of a paid offering.
+3. You may develop, distribute and sell plugins for the host and keep the proceeds. You may use the public plugin SDK and distribute its interfaces and wrappers as needed to build or run your plugin. You may commercially exploit animations, images, videos and other works made with the host, including by charging production, distribution or licensing fees. Rights in plugins and works belong to their respective rights holders.
+4. When developing or using plugins, or making or distributing works, comply with the licenses and commercial-use conditions of the third-party plugins and assets actually used, including models, motions, music and images. Third-party software and components, including original MikuMikuDance code and assets, remain subject to their respective licenses. The adaptive UI template and the project's native_ui library have their own license at licenses/native_ui-LICENSE.txt in the host distribution, at LICENSE in the template archive, and at third_party/native_ui/LICENSE in the repository.
+5. The software is provided as is. To the extent permitted by applicable law, the rights holders disclaim warranties and liability for damages arising from its use.
 
-本工程采用与 MikuMikuDance（樋口優 制作）相同的免费软件条款，
-即原版 MikuMikuDance readme 中声明的条款：
+日本語
 
-1. 本软件为免费软件（freeware）。
-2. 著作权 (C) 樋口優（Yu Higuchi）及 MikuDanceStudio 贡献者。保留所有权利。
-3. 本软件可免费使用与再发布。禁止出售本软件本身，或以收取费用的方式再发布。
-4. 禁止再发布经过修改的本软件。
-5. 使用本软件创建的数据（模型、动作、视频、图像等）的著作权归该数据的创建者所有。
-6. 本软件按“原样”提供，不作任何担保。作者对使用本软件产生的任何损害不承担责任。
-
-第三方组件遵循各自许可：
-- Bullet Physics：zlib 许可（https://github.com/bulletphysics/bullet3）
-- DirectX SDK / Windows SDK：微软 EULA
-
---------------------------------------------------------------------------
-
-MikuDanceStudio ライセンス（フリーウェア）
-==========================================
-
-本プロジェクトは、MikuMikuDance（樋口優 制作）と同一のフリーウェア条項、
-すなわちオリジナルの MikuMikuDance readme に記載された条項の下で配布されます：
-
-1. 本ソフトウェアはフリーウェアです。
-2. 著作権 (C) 樋口優（Yu Higuchi）および MikuDanceStudio の貢献者。
-   全権利を保有します。
-3. 本ソフトウェアは無料で使用および再配布できます。本ソフトウェア自体の販売、
-   または料金を請求しての再配布は禁止します。
-4. 改造した本ソフトウェアの再配布は禁止します。
-5. 本ソフトウェアを使用して作成したデータ（モデル、モーション、動画、画像等）の
-   著作権は、そのデータの制作者に帰属します。
-6. 本ソフトウェアは「現状有姿」で提供され、いかなる保証も行いません。
-   本ソフトウェアの使用によって生じたいかなる損害に対しても、作者は責任を負いません。
-
-サードパーティコンポーネントはそれぞれのライセンスに従います：
-- Bullet Physics：zlib ライセンス（https://github.com/bulletphysics/bullet3）
-- DirectX SDK / Windows SDK：マイクロソフト EULA
+1. MMS-ABI 本体は、ソース形式、実行形式ともに使用、複製、改変でき、原版と改変版のいずれも無償で再配布できます。再配布時は本許諾文と該当する著作権表示を保持してください。各権利者の許諾は、その権利者が許諾できる部分に限られます。
+2. 改変の有無を問わず、本体そのものから収益を得ることを禁じます。販売、ダウンロード料、配布料、本体の利用料の徴収を含みます。名称変更、再パッケージ化、有料商品への同梱によって本体の対価を受け取る場合にも適用されます。
+3. 本体用のプラグインは開発、配布、販売でき、その収益を得られます。公開プラグイン SDK を利用でき、ビルドまたは実行に必要な SDK のインターフェースやラッパーをプラグインとともに配布できます。本体で制作したアニメーション、画像、動画などの作品は商用利用でき、制作、配布、ライセンス提供の対価を受け取れます。プラグインおよび作品の権利はそれぞれの権利者に帰属します。
+4. プラグインの開発・利用および作品の制作・配布に当たっては、実際に利用する第三者のプラグイン、モデル、モーション、音楽、画像などの利用許諾および商用利用条件に従ってください。原版 MikuMikuDance のコードと素材を含む第三者のソフトウェアおよびコンポーネントには各々の許諾が適用されます。自動レイアウト UI テンプレートおよび本プロジェクトの native_ui ライブラリには、本体配布物の licenses/native_ui-LICENSE.txt、テンプレート同梱の LICENSE またはソースツリーの third_party/native_ui/LICENSE が適用されます。
+5. 本ソフトウェアは現状のまま提供されます。適用法令で認められる範囲で、権利者は保証を行わず、使用により生じた損害について責任を負いません。

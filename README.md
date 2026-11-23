@@ -374,8 +374,7 @@ input fixes, crash diagnostics, and build and release organization.
 
 ### License
 
-This project is licensed under the same freeware terms as MikuMikuDance —
-see [LICENSE](LICENSE). Third-party components follow their own licenses:
+The original and modified MMS-ABI host may be redistributed free of charge. Monetizing the host itself is prohibited. Plugins and works made with the host may be sold subject to the licenses of the plugins and assets used. See the [host license](LICENSE) and the [adaptive UI template license](third_party/native_ui/LICENSE). Third-party components follow their own licenses:
 Bullet Physics (zlib), Alembic and Imath (BSD-3-Clause), MinHook (BSD-2-Clause), DirectX SDK / Windows SDK (Microsoft EULA). Export dependency notices are in [licenses](licenses/README.md).
 
 ---
@@ -601,7 +600,7 @@ ctest --test-dir build -C Release -R keyboard_input_regressions --output-on-fail
 
 ### 许可
 
-本工程采用与 MikuMikuDance 相同的免费软件条款，详见 [LICENSE](LICENSE)。
+MMS-ABI 本体的原版及修改版均可免费再发布，禁止以本体本身盈利。插件和动画作品可以商用，须遵守实际使用的插件与素材的商用条件。自适应 UI 模板允许制作和销售产品，模板源码本身须免费分发。详见[本体许可](LICENSE)和[模板许可](third_party/native_ui/LICENSE)。
 第三方组件遵循各自许可：Bullet Physics（zlib）、Alembic 与 Imath（BSD-3-Clause）、MinHook（BSD-2-Clause）、DirectX SDK / Windows SDK（微软 EULA）。新增导出依赖的许可文本见 [licenses](licenses/README.md)。
 
 ---
@@ -786,7 +785,7 @@ cmake --install build --config Release --prefix build/Release
 
 ### ライセンス
 
-本プロジェクトは MikuMikuDance と同じフリーウェア条項の下で配布されます。
+MMS-ABI 本体は原版・改変版ともに無償で再配布できます。本体自体の収益化は禁止されています。プラグインや制作した作品は、使用したプラグイン・素材の条件に従って商用利用できます。UI テンプレートで制作した製品には[テンプレートの許諾](third_party/native_ui/LICENSE)が適用されます。
 詳細は [LICENSE](LICENSE) を参照してください。サードパーティコンポーネントは
 それぞれのライセンスに従います：Bullet Physics（zlib）、
 DirectX SDK / Windows SDK（マイクロソフト EULA）。
