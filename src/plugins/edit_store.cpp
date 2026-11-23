@@ -150,6 +150,23 @@ MmsResult EditStore::JoinNative(EditClient& c, MmsHandle h, std::shared_ptr<Hist
     if (t.prepared || t.native) return MMS_E_CONFLICT;
     t.native=std::move(change); return MMS_OK;
 }
+MmsResult EditStore::StageNative(EditClient& c, MmsHandle h,
+    const std::function<MmsResult(std::shared_ptr<HistoryChange>&)>& plan) {
+    if (auto r=Ready(c)) return r;
+    auto found=transactions_.find(h);
+    if (found==transactions_.end() || found->second->owner!=&c) return MMS_E_STALE;
+    auto& t=*found->second;
+    if (t.prepared || t.native) return MMS_E_CONFLICT;
+    Busy guard(busy_);
+    if (auto r=host_.Enter()) return r;
+    HostLock lock{host_};
+    if (auto r=Current(t)) return r;
+    std::shared_ptr<HistoryChange> change;
+    if (auto r=plan(change)) return r;
+    if (auto r=Current(t)) return r;
+    t.native=std::move(change);
+    return MMS_OK;
+}
 MmsResult EditStore::Prepare(EditClient& c,MmsHandle h){
     if(auto r=Ready(c))return r;
     auto found=transactions_.find(h);if(found==transactions_.end()||found->second->owner!=&c)return MMS_E_STALE;

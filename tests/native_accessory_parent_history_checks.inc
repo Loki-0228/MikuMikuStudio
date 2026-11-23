@@ -3,8 +3,11 @@
 // global cursor/keyboard injection, source-file IO or D3D device is required.
 #include "../src/plugins/native_accessory_parent_history.hpp"
 #include "mikumikustudio/bone_combo.hpp"
+#include "mikumikustudio/negative_frames.hpp"
 #include "../src/plugins/native_global_paste.hpp"
 #include "../src/plugins/native_curve_write.hpp"
+#include "../src/animation/negative_history.hpp"
+#include "../src/animation/negative_authoring.hpp"
 namespace mikumikustudio { void InitExportPlaybackTracks(MMDApp*,double); void SampleGlobalPlaybackTracks(MMDApp*); }
 namespace accessory_parent_checks {
 using namespace plugins;
@@ -318,12 +321,16 @@ void RecordedAfterDraftAndLogicalOwnership() {
 void EvaluationReceiptsAndReset() {
     // These are real CPU evaluation entry points, not a direct invocation of
     // the provenance notifier. They do not claim visible/GPU playback testing.
-    for(unsigned evaluator=0;evaluator<3;++evaluator){
-        Scene f;NativePoseTestBinding binding(*f.app,f.history);
+    for(unsigned evaluator=0;evaluator<4;++evaluator){
+        Scene f;
+        const bool signedSeek=evaluator==3;
+        if(signedSeek)Check(negative_frames::RegisterAccessory(f.app.get(),7,-10),
+            "register a negative accessory parent before binding editing history");
+        NativePoseTestBinding binding(*f.app,f.history);
         auto* keys=f.app->AccessoryKeys(7);
         for(unsigned i=0;i<3;++i){keys[i].parentModel=i==1?1:0;keys[i].parentBone=0;}
         f.ChooseModel(1);Check(f.history.UndoCount()==1,"install one authoring receipt before actual native seek");
-        f.app->CurrentFrame()=31;
+        f.app->CurrentFrame()=signedSeek?-5:31;
         const auto revisionBefore=f.app->SceneRevision();const bool dirty=bool(f.app->SceneModified());
         const auto frame=f.app->CurrentFrame();
         if(evaluator==0)ApplyAccessoryTrack(f.app.get(),7);
@@ -341,6 +348,7 @@ void EvaluationReceiptsAndReset() {
             mdl::KeyPoolDestroy(f.app->ShadowKeys());f.app->ShadowKeys()=nullptr;
             mdl::KeyPoolDestroy(f.app->GravityKeys());f.app->GravityKeys()=nullptr;
         }
+        else if(signedSeek)negative_frames::EvaluateGlobals(f.app.get(),frame);
         else{f.app->AccessoryTrackActive(7)=1;f.app->AccessoryTrackCursor(7)=0;f.app->PlaybackCursorSeconds()=31.0/30.0;
             SampleGlobalPlaybackTracks(f.app.get());}
         Check(Pair(f,0,0)&&f.history.UndoCount()==1&&f.app->CurrentFrame()==frame&&
@@ -348,6 +356,7 @@ void EvaluationReceiptsAndReset() {
             "seek, track initialization and playback advance update actual receipt without authoring side effects");
         Check(f.history.History(false)==MMS_OK&&Pair(f,0,0)&&f.history.History(true)==MMS_OK&&Pair(f,1,0),
             "older parent journal traverses after actual native evaluator changed its live attachment");
+        if(signedSeek)negative_frames::Reset(f.app.get());
     }
     Scene f;NativePoseTestBinding binding(*f.app,f.history);
     AccessoryAttachmentHistory source;Check(source.Begin(*f.app,f.history,7)==MMS_OK,"prepare a private uninstalled domain");
@@ -562,6 +571,103 @@ void RemovalReceiptChronology(){
         if(mode==Mode::AllOperations)Check(f.history.History(true)==MMS_OK&&Pair(f,1,0),"redo later binding uses the same after-removal canonical cell");
     }
 }
+void TailHiddenParentRemoval() {
+    namespace authoring = negative_frames::authoring;
+    using Interpolation = animation_curve::Interpolation;
+    constexpr int firstFrame = -10;
+    constexpr int hiddenFrame = -5;
+    constexpr float hiddenPosition = 42.f;
+    RemovalScene f;
+    f.app->CurrentFrame() = firstFrame;
+    auto& zero = f.app->AccessoryKeys(7)[0];
+    zero.parentModel = 0;
+    zero.parentBone = 0;
+    Check(negative_frames::RegisterAccessory(f.app.get(), 7, firstFrame),
+        "register accessory tail anchor with the surviving parent");
+    NativePoseTestBinding binding(*f.app, f.history);
+
+    authoring::Track track;
+    track.family = authoring::Family::Accessory;
+    const auto point = [](int frame, double value, bool step) {
+        animation_curve::Key key;
+        key.frame = frame;
+        key.value = value;
+        key.interpolation = step ? Interpolation::Step : Interpolation::Linear;
+        return key;
+    };
+    for (unsigned i = 0; i < 12; ++i) {
+        authoring::Lane lane;
+        lane.index = i;
+        lane.track.discrete = i >= 8;
+        const double value = i == 6 || i == 7 || i == 8 ? 1. : 0.;
+        lane.track.keys.push_back(point(firstFrame, value, lane.track.discrete));
+        if (i == 0 || i == 10 || i == 11) {
+            lane.track.keys.push_back(point(hiddenFrame, i == 0 ? hiddenPosition : 1., lane.track.discrete));
+            lane.track.keys.push_back(point(-1, 0., lane.track.discrete));
+        }
+        lane.track.keys.push_back(point(0, value, lane.track.discrete));
+        track.lanes.push_back(std::move(lane));
+    }
+    std::shared_ptr<negative_frames::SelectedDeletion> tail;
+    Check(negative_frames::PlanAccessoryTailEdit(*f.app, 7, firstFrame, MMS_ACCESSORY_CURVE_AUTHORED,
+        authoring::Freeze(track), f.history.MaxBytes(), tail) == MMS_OK && tail,
+        "plan authored accessory tail participant with a hidden model and bone");
+    std::unique_ptr<SharedHistory::NativeTransaction> transaction;
+    Check(f.history.PrepareNative("author hidden accessory tail parent", tail, transaction) == MMS_OK &&
+        f.history.CommitNative(std::move(transaction)) == MMS_OK && f.history.UndoCount() == 1,
+        "publish accessory tail into the shared native history");
+    const auto seek = [&](int frame) {
+        f.app->CurrentFrame() = frame;
+        negative_frames::EvaluateGlobals(f.app.get(), frame);
+    };
+    seek(hiddenFrame);
+    Check(Pair(f, 1, 1) && f.accessory.position[0] == hiddenPosition,
+        "real negative seek reaches the hidden parent and scalar point");
+    seek(-1);
+    Check(Pair(f, 0, 0), "retire the live reference to the target before capturing its removal");
+
+    const auto originalIdentity = SceneObjectIdentity(f.second.raw());
+    CommitRemoval(f, f.owners[1]->CaptureRemoval(64 * 1024));
+    Check(!f.app->ModelSlot(1) && Pair(f, 0, 0) && f.history.UndoCount() == 2,
+        "ordinary retained model removal collects the hidden dependency while another parent is live");
+    seek(hiddenFrame);
+    Check(Pair(f, -1, 0) && f.accessory.position[0] == hiddenPosition,
+        "model removal clears only the deleted hidden parent, keeping the scalar point");
+
+    Fixture replacement;
+    f.app->ModelSlot(1) = replacement.raw();
+    const auto replacementIdentity = SceneObjectIdentity(replacement.raw());
+    Check(replacementIdentity.id.lo != originalIdentity.id.lo || replacementIdentity.id.hi != originalIdentity.id.hi,
+        "different native model receives a distinct identity in the reused slot");
+    seek(hiddenFrame);
+    Check(Pair(f, -1, 0) && f.accessory.position[0] == hiddenPosition,
+        "hidden tail parent cannot attach to a different model after slot reuse");
+    ForgetSceneObject(replacement.raw());
+    f.app->ModelSlot(1) = nullptr;
+
+    seek(-1);
+    Check(f.history.History(false) == MMS_OK && f.app->ModelSlot(1) == f.second.raw(),
+        "undo removal restores the exact retained model");
+    seek(hiddenFrame);
+    Check(Pair(f, 1, 1) && f.accessory.position[0] == hiddenPosition,
+        "undo removal restores the original hidden model and bone together");
+    Check(f.history.History(false) == MMS_OK, "undo the earlier tail transaction after restoring its hidden parent");
+    seek(hiddenFrame);
+    Check(Pair(f, 0, 0) && f.accessory.position[0] != hiddenPosition,
+        "undo tail restores legacy interpolation and surviving endpoints");
+    Check(f.history.History(true) == MMS_OK, "redo authored tail into the same retained timeline");
+    seek(hiddenFrame);
+    Check(Pair(f, 1, 1) && f.accessory.position[0] == hiddenPosition,
+        "redo tail restores the hidden attachment and scalar point");
+    Check(f.history.History(true) == MMS_OK && !f.app->ModelSlot(1),
+        "redo removal also handles a hidden parent that is now live");
+    seek(hiddenFrame);
+    Check(Pair(f, -1, 0) && f.accessory.position[0] == hiddenPosition,
+        "redo removal clears the exact hidden parent again");
+    Check(f.history.Reset() == MMS_OK, "release attachment history before resetting the signed source");
+    f.history.Collect();
+    negative_frames::Reset(f.app.get());
+}
 void LogicalRemovalDynamicActual(){
     for(bool registration:{false,true}){
         RemovalScene f;NativePoseTestBinding binding(*f.app,f.history);const auto before=AccessoryHudRead(f.accessory);
@@ -736,6 +842,7 @@ void NativeAccessoryParentHistoryChecks() {
     run("reused accessory source slot",accessory_parent_checks::ReusedAccessorySlotObservesOldReceipt);
     run("uninstalled competing handles",accessory_parent_checks::UninstalledHandlesCannotRenewPublication);
     run("model removal receipt chronology",accessory_parent_checks::RemovalReceiptChronology);
+    run("signed accessory tail hidden parent removal",accessory_parent_checks::TailHiddenParentRemoval);
     run("logical removal dynamic actual",accessory_parent_checks::LogicalRemovalDynamicActual);
     run("accessory presence canonical restore",accessory_parent_checks::AccessoryPresenceCanonicalRestore);
     run("removal admission and short tokens",accessory_parent_checks::RemovalAdmissionAndShortTokens);

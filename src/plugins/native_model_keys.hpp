@@ -61,6 +61,15 @@ MmsResult PlanSignedModelKeyDeletion(MMDApp&, unsigned modelSlot, bool automatic
 // cursor is unchanged. Signed Prepare defers negative-playhead final poses.
 MmsResult PlanSignedModelKeyMove(MMDApp&, unsigned modelSlot, int offset,
     std::shared_ptr<ModelKeyDeletion>&) noexcept;
+MmsResult PlanSignedModelBoneRange(MMDApp&, unsigned slot, int first, int last,
+    const std::vector<BoneMotionRangeTrack>&, std::shared_ptr<ModelKeyDeletion>&, uint32_t* aggregateMaximum = nullptr) noexcept;
+struct ModelBoneMotionRange {
+    unsigned slot;
+    int first, last;
+    std::vector<BoneMotionRangeTrack> tracks;
+};
+MmsResult PlanModelBoneMotionBatch(MMDApp&, SharedHistory&, const std::vector<ModelBoneMotionRange>&,
+    std::shared_ptr<HistoryChange>&) noexcept;
 // Finds redundant interior keys without writing live selection marks. The
 // detached selection, authoring and all three key families publish together.
 MmsResult PlanUnusedModelKeyDeletion(MMDApp&, unsigned modelSlot, bool automaticInterpolation,

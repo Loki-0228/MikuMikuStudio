@@ -1,6 +1,8 @@
+#include "mikumikustudio/legacy_undo_cursor.hpp"
 #include "mikumikustudio/undo_storage.hpp"
 #include "mikumikustudio/negative_frames.hpp"
 #include "../plugins/native_pose_scope.hpp"
+#include "../plugins/history_runtime.hpp"
 #include "mikumikustudio/frame_limits.hpp"
 #include "mikumikustudio/display_capacity.hpp"
 #include "mikumikustudio/key_pool.hpp"
@@ -293,7 +295,7 @@ static void SelectionStats(MMDApp* app, int x, int y, HWND hwnd) {
     app->SelectionBoxAnchorX() = x - 6;
     app->SelectionBoxAnchorY() = y - kTimelineGridTop;
 #if !MMD_ORIGINAL_PROFILE
-    if(app->TimelineSelectionChanged()&&plugins::BoundNativePoseHistory(app)) {
+    if (app->TimelineSelectionChanged() && (plugins::BoundNativePoseHistory(app) || plugins::NativeHistory(app))) {
         negative_frames::BeginDrag(app);
         PanelPaint(app);
         return;
@@ -366,6 +368,7 @@ static void SelectionStats(MMDApp* app, int x, int y, HWND hwnd) {
                     if (kf >= 0x1E)
                         kf = 0;
                     record->undoState[1] = kf;
+                    legacy_undo::MarkPublished(*record);
                     bone_scale::CaptureUndo(m);
                     auto& undo = record->undoRings[0].slots[kf];
                     undo.operation = 2;

@@ -4,9 +4,13 @@
 #if !MMD_ORIGINAL_PROFILE
 #include <array>
 #include <memory>
+#include <optional>
 #include <Windows.h>
 #include <mms/plugin.h>
-namespace mikumikustudio { class MMDApp; }
+namespace mikumikustudio { class MMDApp; namespace mdl { struct ModelRecord; }
+bool BoneScaleReadoutAt(MMDApp*, int bone, float out[3]);
+bool BonePoseChannelAllowed(const mdl::ModelRecord&, int bone, bool rotation) noexcept;
+}
 namespace mikumikustudio::plugins {
 class SharedHistory;
 // Internal modal authoring session. Begin captures values and identity without
@@ -38,6 +42,17 @@ bool TryEditBoundPoseNumeric(MMDApp*, HWND owner) noexcept;
 bool TryResetBoundBoneRotation(MMDApp*) noexcept;
 enum class NativePoseAxisKind { Position, Rotation, Scale };
 enum class NativePoseAxisSource { MainWindow, FloatingWindow };
+struct BoneBatchInput {
+    std::array<std::optional<float>, 3> position{};
+    std::array<std::optional<float>, 4> rotation{};
+    int scaleAxis = -1;
+    float scale = 1.0f;
+    bool quaternion = false;
+    bool resetPosition = false;
+};
+bool HasBoneBatch(MMDApp&) noexcept;
+int BoneReadoutIndex(const mdl::ModelRecord&) noexcept;
+MmsResult ApplyBoneBatch(MMDApp&, const BoneBatchInput&) noexcept;
 // Ordinary enhanced runtime: preserve the native per-model undo ring and
 // handle failures without falling back to the old non-atomic writer.
 bool TryResetUnboundBoneRotationAxis(MMDApp*, int axis,

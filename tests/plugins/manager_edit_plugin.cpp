@@ -22,7 +22,7 @@ struct Plugin {
     MmsHostV1 host{}; MmsUiApiV1 ui{}; MmsEditApiV1 edit{}; MmsSceneApiV1 scene{};
     std::string id; int value = 0, staged = 0, cancels = 0;
     uint64_t revision = 1, flags = 0; MmsHandle pending = 0; bool explicitRevision = false;
-    MmsSerializerV1 serializer{}; MmsHandle provider=0;
+    MmsSerializerV1 serializer{}; MmsHandle provider=0; bool rejectRestore=false;
     uint64_t providerProbeMask=0,providerProbeFlags=0;
     std::string editableId;
     MmsPropertyDescV1 editable{}; MmsHandle editableHandle=0,propertyOther=0,activeProperty=0;
@@ -117,6 +117,113 @@ MmsResult BareBegin(Plugin& p,MmsHandle& transaction){
         p.revision=snapshot.sceneRevision;p.scene.release(p.scene.context,snapshot.handle);}
     return p.edit.begin(p.edit.context,S("Property probe"),p.revision,&transaction);
 }
+MmsResult StageMotion(Plugin& p, bool failParticipant) {
+    MmsEditApiV1_1 edit{};
+    const auto queryService = p.host.queryService;
+    auto r = queryService(p.host.context, S("mms.edit"), 1, 1, sizeof(edit), &edit);
+    if (r) return r;
+    if (edit.base.h.size != sizeof(edit) || edit.base.h.minor != 1 || !edit.stageBoneMotionRange) return MMS_E_FAILED;
+    MmsEditApiV1_1 untouched{};
+    if (queryService(p.host.context, S("mms.edit"), 1, 1, sizeof(edit.base), &untouched) != MMS_E_ARGUMENT ||
+        queryService(p.host.context, S("mms.edit"), 1, UINT32_MAX, sizeof(edit), &untouched) != MMS_E_VERSION ||
+        untouched.base.h.size) return MMS_E_FAILED;
+    MmsEvaluationApiV1_8 motion{};
+    if ((r = queryService(p.host.context, S("mms.scene.evaluate"), 1, 8, sizeof(motion), &motion))) return r;
+    MmsEvaluationSourceQueryV1 query{};
+    query.h = H<MmsEvaluationSourceQueryV1>();
+    const auto& evaluation = motion.base;
+    MmsHandle source = 0;
+    if ((r = motion.createBoneMotionSource(evaluation.context, &query, &source))) return r;
+    struct Release {
+        const MmsEvaluationApiV1_7& api;
+        MmsHandle handle;
+        ~Release() { api.release(api.context, handle); }
+    } release{evaluation, source};
+    MmsBoneMotionTrackV1 track{};
+    if ((r = motion.boneMotionTrackAt(evaluation.context, source, 0, &track))) return r;
+    MmsBoneMotionKeyV1 keys[3]{};
+    if ((r = motion.readBoneMotionKeys(evaluation.context, source, track.firstKey, 1, &keys[1]))) return r;
+    if (keys[1].frame != 0) return MMS_E_FAILED;
+    keys[0] = keys[1]; keys[0].frame = -13; keys[0].position[1] = 7.25;
+    keys[2] = keys[1]; keys[2].frame = 29; keys[2].position[1] = 9.25;
+    MmsBoneMotionTrackEditV1 row{track.bone, {keys, 3, sizeof(keys[0]), 1}};
+    MmsBoneMotionReplaceV1 request{H<MmsBoneMotionReplaceV1>(), -13, 29, {&row, 1, sizeof(row), 1}};
+    if ((r = BareBegin(p, p.pending))) return r;
+    if (edit.stageBoneMotionRange(edit.base.context, p.pending + 1, source, &request) != MMS_E_STALE) return MMS_E_FAILED;
+    keys[2].flags = 0;
+    if (edit.stageBoneMotionRange(edit.base.context, p.pending, source, &request) != MMS_E_ARGUMENT) return MMS_E_FAILED;
+    keys[2].flags = keys[1].flags;
+    if ((r = edit.stageBoneMotionRange(edit.base.context, p.pending, source, &request))) return r;
+    if (edit.stageBoneMotionRange(edit.base.context, p.pending, source, &request) != MMS_E_CONFLICT) return MMS_E_FAILED;
+    if ((r = Join(p, p.pending, failParticipant))) return r;
+    return p.edit.prepare(p.edit.context, p.pending);
+}
+
+MmsResult StageMorphMotion(Plugin& p, bool failParticipant) {
+    const auto query = [&](const char* service, uint32_t minor, uint32_t bytes, void* out) {
+        return p.host.queryService(p.host.context, S(service), 1, minor, bytes, out);
+    };
+    static_assert(offsetof(MmsEditApiV1_2, stageMorphMotionRange) == sizeof(MmsEditApiV1_1));
+    MmsEditApiV1_2 edit{};
+    if (query("mms.edit", 2, sizeof(edit) - 1, &edit) != MMS_E_ARGUMENT || edit.base.base.h.size)
+        return MMS_E_FAILED;
+    auto r = query("mms.edit", 2, sizeof(edit), &edit);
+    if (r) return r;
+    const auto& base = edit.base.base;
+    if (base.h.size != sizeof(edit) || base.h.major != 1 || base.h.minor != 2 ||
+        !edit.base.stageBoneMotionRange || !edit.stageMorphMotionRange) return MMS_E_FAILED;
+
+    MmsEvaluationApiV1_11 motion{};
+    if ((r = query("mms.scene.evaluate", 11, sizeof(motion), &motion))) return r;
+    const auto& eval = motion.base.base.base.base;
+    struct Release {
+        const MmsEvaluationApiV1_7& api;
+        MmsHandle handle = 0;
+        ~Release() { if (handle) api.release(api.context, handle); }
+    } source{eval}, wrongKind{eval};
+    const MmsEvaluationSourceQueryV1 model{H<MmsEvaluationSourceQueryV1>()};
+    if ((r = motion.createMorphMotionSource(eval.context, &model, &source.handle))) return r;
+    if ((r = motion.base.base.base.createBoneMotionSource(eval.context, &model, &wrongKind.handle))) return r;
+    MmsMorphMotionTrackV1 track{};
+    if ((r = motion.morphMotionTrackAt(eval.context, source.handle, 0, &track))) return r;
+    if (track.flags & MMS_MOTION_MORPH_BASE) {
+        if ((r = motion.morphMotionTrackAt(eval.context, source.handle, 1, &track))) return r;
+    }
+    if (track.keyCount != 1) return MMS_E_FAILED;
+    MmsMorphMotionKeyV1 keys[]{
+        {H<MmsMorphMotionKeyV1>(), -13, 0, .625f, 0},
+        {H<MmsMorphMotionKeyV1>(), 0, 0, .375f, 0},
+        {H<MmsMorphMotionKeyV1>(), 29, 0, -.5f, 0}
+    };
+    MmsMorphMotionTrackEditV1 row{track.morph, {nullptr, 0, sizeof(keys[0]), 1}};
+    MmsMorphMotionReplaceV1 request{H<MmsMorphMotionReplaceV1>(), -12, -12, {&row, 1, sizeof(row), 1}};
+    if ((r = BareBegin(p, p.pending))) return r;
+    const auto stage = [&](MmsHandle tx, MmsHandle handle) {
+        return edit.stageMorphMotionRange(base.context, tx, handle, &request);
+    };
+    if (stage(p.pending + 1, source.handle) != MMS_E_STALE ||
+        stage(p.pending, wrongKind.handle) != MMS_E_UNSUPPORTED) return MMS_E_FAILED;
+    MmsResult workerResult = MMS_OK;
+    std::thread worker([&] { workerResult = stage(p.pending, source.handle); });
+    worker.join();
+    if (workerResult != MMS_E_THREAD) return MMS_E_FAILED;
+    if ((r = stage(p.pending, source.handle))) return r;
+    request.firstFrame = -13;
+    request.lastFrame = 29;
+    row.keys = {keys, 1, sizeof(keys[0]), 1};
+    if (stage(p.pending, source.handle) != MMS_E_ARGUMENT) return MMS_E_FAILED;
+    row.keys.count = 3;
+    if ((r = stage(p.pending, source.handle))) return r;
+    const MmsBoneMotionReplaceV1 boneRequest{H<MmsBoneMotionReplaceV1>()};
+    if (stage(p.pending, source.handle) != MMS_E_CONFLICT ||
+        edit.base.stageBoneMotionRange(base.context, p.pending, wrongKind.handle, &boneRequest) != MMS_E_CONFLICT)
+        return MMS_E_FAILED;
+    if ((r = eval.release(eval.context, source.handle))) return r;
+    source.handle = 0;
+    for (auto& key : keys) key.weight = 42.0f;
+    if ((r = Join(p, p.pending, failParticipant))) return r;
+    return base.prepare(base.context, p.pending);
+}
 MmsResult PropertyValue(Plugin& p,MmsHandle tx,int value){MmsValue v{};v.type=MMS_VALUE_INT;v.value.signedValue=value;
     return p.ui.stageProperty(p.ui.context,tx,S(p.editableId),{},&v);}
 MmsResult PropertyOnce(Plugin& p){
@@ -203,6 +310,11 @@ MmsResult MMS_CALL Invoke(void* context, MmsObjectRef, MmsSpan args, MmsHandle) 
     }
     if (!p.edit.begin) return MMS_E_NOT_READY;
     const std::string name = command.name;
+    if (name == "motion-prepare") return StageMotion(p, false);
+    if (name == "motion-prepare-fail") return StageMotion(p, true);
+    if (name == "morph-motion-prepare") return StageMorphMotion(p, false);
+    if (name == "morph-motion-prepare-fail") return StageMorphMotion(p, true);
+    if (name == "toggle-restore-refusal") { p.rejectRestore = !p.rejectRestore; return MMS_OK; }
     if(name=="replace-provider"){
         const auto removed=p.host.unregisterProvider(p.host.context,p.provider);if(removed)return removed;
         return p.host.registerProvider(p.host.context,S("mms.serializer"),S(p.id),&p.serializer,sizeof p.serializer,&p.provider);
@@ -290,6 +402,7 @@ MmsResult MMS_CALL Start(void* context) {
     MmsSerializerV1 serializer{H<MmsSerializerV1>(), &p};
     serializer.prepareLoad = [](void* c, MmsBytes bytes, uint32_t schema, MmsHandle* out) -> MmsResult {
         auto& p = *static_cast<Plugin*>(c); ProbeDenied(p, 128);
+        if (p.rejectRestore) return MMS_E_VERSION;
         if (schema && (schema != 1 || bytes.bytes != sizeof(int))) return MMS_E_VERSION;
         p.staged = 0; if (schema) std::memcpy(&p.staged, bytes.data, sizeof(int)); *out = 1; return MMS_OK;
     };
@@ -304,7 +417,8 @@ MmsResult MMS_CALL Start(void* context) {
     auto r = p.host.registerProvider(p.host.context, S("mms.serializer"), S(p.id), &serializer, sizeof(serializer), &handle); if (r) return r;
     p.provider=handle;
     static const char* names[] = {"once","pump-once","twice","prepare-fail","pending","prepared","throw","join-fail","finish","cancel","queue","queue-throw","undo","redo","nested","cancel-throw-pending","replace-provider","commit-pending",
-        "property-once","property-empty","property-pending","property-stage","property-try","prepare-pending","property-cancel","property-queue","property-fail-keep"};
+        "property-once","property-empty","property-pending","property-stage","property-try","prepare-pending","property-cancel","property-queue","property-fail-keep",
+        "motion-prepare","motion-prepare-fail","morph-motion-prepare","morph-motion-prepare-fail","toggle-restore-refusal"};
     p.commands = std::make_unique<Command[]>(sizeof(names) / sizeof(names[0]));
     MmsArgumentV1 arguments[2]{};
     for (auto& a : arguments) { a.h = H<MmsArgumentV1>(); a.valueType = MMS_VALUE_INT; a.minimum.type = a.maximum.type = a.defaultValue.type = MMS_VALUE_INT; a.maximum.value.signedValue = INT64_MAX; }

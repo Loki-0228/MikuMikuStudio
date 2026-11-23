@@ -13,17 +13,22 @@
 #include "native_pose_scope.hpp"
 #include "history_runtime.hpp"
 #include "scene_object_history.hpp"
+#include "../animation/negative_history.hpp"
 #include "mikumikustudio/animation_curve_editor.hpp"
 #include "mikumikustudio/autosave.hpp"
 #include "mikumikustudio/effect_api.hpp"
 #include "mikumikustudio/bake_ui_lock.hpp"
+#include "mikumikustudio/legacy_undo_cursor.hpp"
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/model.hpp"
+#include "mikumikustudio/native_mesh.hpp"
+#include "mikumikustudio/negative_frames.hpp"
 #include "mikumikustudio/model_order_projection.hpp"
 #include "mikumikustudio/physics_scene.hpp"
 #include "mikumikustudio/panel_controls.hpp"
 #include "mikumikustudio/plugin_runtime.hpp"
 #include "mikumikustudio/plugin_scene.hpp"
+#include "mikumikustudio/plugin_storage.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
 #include "mikumikustudio/runtime_log.hpp"
 #include "mikumikustudio/scene_history_ui.hpp"
@@ -35,12 +40,14 @@
 #include "mikumikustudio/update_coordinator.hpp"
 #include <commctrl.h>
 #include <commdlg.h>
+#include <algorithm>
 #include <array>
 #include <cstdio>
 #include <optional>
 #include <cwchar>
 #include <cstring>
 #include <string>
+#include <vector>
 
 namespace mikumikustudio { INT_PTR __stdcall AccessorySettingsDlgProc(HWND, UINT, WPARAM, LPARAM); }
 namespace mikumikustudio::plugins {
@@ -102,6 +109,8 @@ class Operation {
             for (auto& item : self.windows_) if (item.handle == window) item.close = true;
             return 0;
         }
+        if (message == WM_COMMAND && native_mesh::ConsumeAssignmentAutosaveCommand(window, wp, lp))
+            return DefSubclassProc(window, message, wp, lp);
         if (message == WM_COMMAND || message == WM_NOTIFY || message == WM_HSCROLL || message == WM_VSCROLL ||
             (message >= WM_KEYFIRST && message <= WM_KEYLAST) ||
             (message >= WM_MOUSEFIRST && message <= WM_MOUSELAST)) return 0;
@@ -110,6 +119,9 @@ class Operation {
     void Release() noexcept {
         // The guard remains visible through synchronous paint/enable messages.
         mutation_.reset(); uiLock_.reset(); inputGate_.reset();
+        if (restoredEffectsOwner && restoredEffects && !ClosingRequested() &&
+            SceneObjectPresent(restoredEffectsOwner, restoredAccessory))
+            native_mesh::RestoreLegacyAccessoryEffects(app, *restoredEffectsOwner, *restoredEffects);
         for (auto& item : windows_) if (IsWindow(item.handle)) {
             RemoveWindowSubclass(item.handle, Filter, kOperationSubclass);
             if (item.close) PostMessageW(item.handle, WM_CLOSE, 0, 0);
@@ -121,9 +133,17 @@ public:
     // caller. Lightweight only rejects native input and closing while a pure
     // renderer or None traversal runs: it never disables windows, changes the
     // scene-mutation depth/layout-ready flag or clears MessageSeen.
-    enum class Mode { Full, Lightweight };
+    enum class Mode { Full, KeepViewport, Lightweight };
     MMDApp& app;
     bool publishing = false;
+    MmsId restoredModel{}, restoredAccessory{}, restoredAccessoryScope{};
+    bool restoreModelSelection = false, restoredCameraMode = false;
+    std::optional<int> restoredGlobalScope;
+    bool restoreAccessorySelection = true;
+    MmsObjectRef removedObject{};
+    bool modelRemoved = false, modelRestored = false;
+    const mdl::AccessoryRecord* restoredEffectsOwner = nullptr;
+    native_mesh::LegacyAccessoryEffectsPtr restoredEffects;
     explicit Operation(MMDApp& value, Mode mode = Mode::Full) : app(value) {
         if (operation) throw std::invalid_argument("nested object operation");
         // Only MMS's command windows need an input filter. Existing modeless
@@ -139,7 +159,7 @@ public:
             if (mode == Mode::Lightweight) inputGate_.emplace();
             else {
                 uiLock_ = std::make_unique<bake::ScopedUiLock>(nullptr);
-                mutation_ = std::make_unique<ScopedSceneMutation>(app);
+                mutation_ = std::make_unique<ScopedSceneMutation>(app, mode == Mode::Full);
             }
         } catch (...) { Release(); throw; }
     }
@@ -252,6 +272,7 @@ bool RefreshUi(MMDApp& app, SharedHistory& history, const scene_history_ui::Sele
     const auto main = app.MainWindow();
     const auto previousModels = SendDlgItemMessageW(main, 436, CB_GETCOUNT, 0, 0);
     const auto previousAccessories = SendDlgItemMessageW(main, 471, CB_GETCOUNT, 0, 0);
+    const auto* previousModel = app.CameraMode() ? nullptr : app.SelectedModel();
     const auto result = scene_history_ui::RefreshObjectLists(app, selection, history.UndoCount() != 0, history.RedoCount() != 0);
     if (result != scene_history_ui::Result::Ok) {
         ScheduleUi(app);
@@ -265,8 +286,13 @@ bool RefreshUi(MMDApp& app, SharedHistory& history, const scene_history_ui::Sele
     // Deleting the edited model selects camera mode; no seek/evaluation or
     // registration handler is called. Remaining author poses/marks stay live.
     if (topologyChanged) {
+        if (!app.CameraMode() && app.SelectedModel() != previousModel) {
+            PostLoadInit(app.SelectedModel());
+            RefreshBoneModePanel(&app);
+        }
         PostModelReload2(&app);
         EnsureInterpChannelCombo(&app);
+        RefreshModelModeCommands(&app);
         SetModelExtensionMenuEnabled(&app, !app.CameraMode() && app.SelectedModel() != nullptr);
     }
     // Metadata edits keep the same object pointers/counts, but order/name
@@ -276,8 +302,10 @@ bool RefreshUi(MMDApp& app, SharedHistory& history, const scene_history_ui::Sele
     EnableMenuItem(GetMenu(main), 249, MF_BYCOMMAND |
         (SendDlgItemMessageW(main, 471, CB_GETCOUNT, 0, 0) > 0 ? MF_ENABLED : MF_GRAYED));
     AccessoryReadout(app);
-    EnableWindow(GetDlgItem(main, panel::kUndoButton), history.UndoCount() != 0);
-    EnableWindow(GetDlgItem(main, panel::kRedoButton), history.RedoCount() != 0);
+    if (!RefreshTimelineHistoryButtons(app)) {
+        EnableWindow(GetDlgItem(main, panel::kUndoButton), history.UndoCount() != 0);
+        EnableWindow(GetDlgItem(main, panel::kRedoButton), history.RedoCount() != 0);
+    }
     if (app.CurveDC()) SelectionReeval(&app);
     InvalidateRect(main, nullptr, FALSE);
     RefreshBoundPoseReadout(app);
@@ -304,15 +332,225 @@ int ResolveSelectedModel(MMDApp& app, HWND window) noexcept {
     return model_order::Resolve(order, static_cast<int>(row), SendMessageW(combo, CB_GETCOUNT, 0, 0),
         [&](std::size_t index) noexcept { return SendMessageW(combo, CB_GETITEMDATA, index, 0); });
 }
-bool TryDelete(MMDApp* app, HWND window, bool model) noexcept {
+class OrdinaryObjectMembership final : public HistoryChange {
+    struct ModelCursor { unsigned slot; legacy_undo::Receipt receipt; };
+    MMDApp& app_;
+    SharedHistory& history_;
+    const unsigned slot_;
+    const void* const object_;
+    const bool model_;
+    const SelectionToken before_;
+    const bool removesForward_;
+    const std::uint64_t scene_, epoch_, signedCursor_;
+    const std::shared_ptr<HistoryChange> membership_;
+    std::vector<ModelCursor> modelCursors_;
+    native_mesh::LegacyAccessoryEffectsPtr retainedEffects_;
+
+    bool CurrentJournal() const noexcept {
+        return NativeObjectPublicationAuthorized(&app_) && NativeHistory(&app_) == &history_ &&
+            app_.SceneGeneration() == scene_ && history_.NativeEpoch() == epoch_;
+    }
+    bool CurrentLegacyCursor() const noexcept {
+        if (negative_frames::LegacyHistoryCursor(app_) != signedCursor_) return false;
+        if (app_.CameraMode()) return true;
+        const unsigned slot = app_.SelectedModelSlot();
+        const auto* model = slot < kModelSlotCount ? mdl::Mdl(app_.ModelSlot(slot)) : nullptr;
+        if (!model) return true;
+        const auto cursor = std::find_if(modelCursors_.begin(), modelCursors_.end(),
+            [slot](const ModelCursor& entry) { return entry.slot == slot; });
+        if (cursor == modelCursors_.end()) return !model->undoDirty && !model->redoDirty;
+        return legacy_undo::Matches(*model, cursor->receipt);
+    }
+    std::uint64_t WithOverhead(std::uint64_t bytes,
+                               const native_mesh::LegacyAccessoryEffectsPtr& effects) const noexcept {
+        return resource_budget::Collector::Sum(bytes, sizeof(*this) + 4 * sizeof(void*) +
+            modelCursors_.capacity() * sizeof(ModelCursor) +
+            (effects ? native_mesh::MeasureLegacyAccessoryEffects(*effects) : 0));
+    }
+    struct Candidate final : PreparedHistoryChange {
+        OrdinaryObjectMembership& source;
+        Operation& scope;
+        const bool removing;
+        const MmsObjectRef removed;
+        std::unique_ptr<PreparedHistoryChange> membership;
+        native_mesh::LegacyAccessoryEffectsPtr effects;
+        Candidate(OrdinaryObjectMembership& owner, Operation& guard, bool remove,
+            MmsObjectRef identity, std::unique_ptr<PreparedHistoryChange> inner,
+            native_mesh::LegacyAccessoryEffectsPtr assignment)
+            : source(owner), scope(guard), removing(remove), removed(identity),
+              membership(std::move(inner)), effects(std::move(assignment)) {}
+        bool IsCurrent() const noexcept override {
+            return operation == &scope && source.CurrentJournal() &&
+                source.CurrentLegacyCursor() && membership->IsCurrent();
+        }
+        void Publish() noexcept override {
+            membership->Publish();
+            if (source.model_) {
+                if (removing) {
+                    scope.removedObject = removed;
+                    scope.modelRemoved = true;
+                    if (!source.removesForward_) {
+                        scope.restoredModel = source.before_.model;
+                        scope.restoreModelSelection = true;
+                        scope.restoredCameraMode = source.before_.cameraMode;
+                        if (source.before_.cameraMode) {
+                            scope.restoredAccessoryScope = source.before_.scopeAccessory;
+                            scope.restoredGlobalScope = source.before_.globalScope;
+                        }
+                    }
+                } else {
+                    scope.modelRestored = true;
+                    if (!source.removesForward_) {
+                        MmsObjectRef current{};
+                        if (FindSceneObjectIdentity(source.object_, current)) {
+                            scope.restoredModel = current.id;
+                            scope.restoreModelSelection = true;
+                        }
+                    } else if (!source.before_.cameraMode && SceneObjectPresent(source.object_, source.before_.model)) {
+                        scope.restoredModel = source.before_.model;
+                        scope.restoreModelSelection = true;
+                    }
+                }
+                return;
+            }
+            if (removing) {
+                source.retainedEffects_.swap(effects);
+                scope.removedObject = removed;
+                if (!source.removesForward_) {
+                    scope.restoredAccessory = source.before_.accessory;
+                    scope.restoredAccessoryScope = source.before_.scopeAccessory;
+                }
+            } else {
+                MmsObjectRef current{};
+                if (FindSceneObjectIdentity(source.object_, current)) scope.restoredAccessory = current.id;
+                if (source.removesForward_) {
+                    scope.restoreAccessorySelection = SceneObjectPresent(source.object_, source.before_.accessory);
+                    scope.restoredAccessoryScope = source.before_.scopeAccessory;
+                }
+                if (effects) {
+                    scope.restoredEffectsOwner = static_cast<const mdl::AccessoryRecord*>(source.object_);
+                    scope.restoredEffects = effects;
+                }
+            }
+        }
+        bool TargetRetainedBytes(std::uint64_t& out) const noexcept override {
+            if (!membership->TargetRetainedBytes(out)) return false;
+            out = source.WithOverhead(out, effects);
+            return true;
+        }
+    };
+
+public:
+    OrdinaryObjectMembership(MMDApp& app, SharedHistory& history, unsigned slot,
+        const void* object, bool model, SelectionToken before, bool removesForward,
+        std::shared_ptr<HistoryChange> membership)
+        : app_(app), history_(history), slot_(slot), object_(object), model_(model), before_(before), removesForward_(removesForward),
+          scene_(app.SceneGeneration()), epoch_(history.NativeEpoch()),
+          signedCursor_(negative_frames::LegacyHistoryCursor(app)), membership_(std::move(membership)) {}
+
+    MmsResult CaptureModelCursors() {
+        // The undo button may be used after changing edit modes. Compare the
+        // active private model ring at replay to the same history boundary.
+        for (unsigned slot = 0; slot < kModelSlotCount; ++slot) {
+            const auto* pointer = app_.ModelSlot(slot);
+            if (!pointer && model_ && !removesForward_ && slot == slot_)
+                pointer = static_cast<const unsigned char*>(object_);
+            const auto* model = mdl::Mdl(pointer);
+            if (!model) continue;
+            const auto receipt = legacy_undo::Capture(*model);
+            if (!receipt) return MMS_E_NOT_READY;
+            modelCursors_.push_back({slot, receipt});
+        }
+        return MMS_OK;
+    }
+    MmsResult Prepare(bool forward, std::unique_ptr<PreparedHistoryChange>& out) override {
+        out.reset();
+        if (!CurrentJournal()) return MMS_E_STALE;
+        if (!CurrentLegacyCursor()) return MMS_E_CONFLICT;
+        const bool removing = forward == removesForward_;
+        MmsObjectRef removed{};
+        const void* current = model_ ? static_cast<const void*>(app_.ModelSlot(slot_)) : app_.AccessorySlot(slot_);
+        if (removing && (current != object_ || !FindSceneObjectIdentity(object_, removed))) return MMS_E_STALE;
+        auto effects = retainedEffects_;
+        if (removing && !model_)
+            effects = native_mesh::CaptureLegacyAccessoryEffects(app_, *static_cast<const mdl::AccessoryRecord*>(object_));
+        std::unique_ptr<PreparedHistoryChange> prepared;
+        if (auto result = membership_->Prepare(forward, prepared)) return result;
+        if (!prepared) return MMS_E_FAILED;
+        auto candidate = std::make_unique<Candidate>(*this, *operation, removing, removed, std::move(prepared), std::move(effects));
+        if (!candidate->IsCurrent()) return MMS_E_STALE;
+        out = std::move(candidate);
+        return MMS_OK;
+    }
+    std::uint64_t RetainedBytes() const noexcept override { return WithOverhead(membership_->RetainedBytes(), retainedEffects_); }
+};
+
+void PublishObjectMembership(Operation& scope) noexcept {
+    const auto& identity = scope.removedObject;
+    if (scope.modelRemoved) negative_frames::ClearClipboard(&scope.app);
+    if (identity.id.lo || identity.id.hi) PluginNotifyRetainedObjectRemoval(&scope.app, identity);
+    if (identity.id.lo || identity.id.hi || scope.modelRestored ||
+        scope.restoredAccessory.lo || scope.restoredAccessory.hi)
+        InvalidateEffectCurrentObjectCache();
+}
+
+MmsResult CommitObjectRemoval(Operation& scope, SharedHistory& history, unsigned slot,
+                              bool model, bool ordinary, const SelectionToken& selection, bool deferUi = false) {
+    auto& app = scope.app;
+    auto* removedModel = model ? app.ModelSlot(slot) : nullptr;
+    const void* object = model ? static_cast<const void*>(removedModel) : app.AccessorySlot(slot);
+    auto retained = RetainSceneObject(app, model ? MMS_OBJECT_MODEL : MMS_OBJECT_ACCESSORY, slot);
+    {
+        Publication allow(scope);
+        auto change = retained->CaptureRemoval();
+        if (ordinary) {
+            auto before = selection;
+            if (!model && !SceneObjectPresent(object, before.scopeAccessory)) before.scopeAccessory = {};
+            auto removal = std::make_shared<OrdinaryObjectMembership>(
+                app, history, slot, object, model, before, true, std::move(change));
+            if (auto result = removal->CaptureModelCursors()) return result;
+            change = std::move(removal);
+        }
+        std::unique_ptr<SharedHistory::NativeTransaction> transaction;
+        if (auto result = history.PrepareNative(model ? kModelObjectDeletionHistoryLabel : kAccessoryObjectDeletionHistoryLabel,
+            std::move(change), transaction, SharedHistory::NativeIntent::ExplicitCommit)) return result;
+        if (auto result = history.CommitNative(std::move(transaction))) return result;
+    }
+    if (ordinary) {
+        DiscardOrdinaryTimelineRedo(app, app.CameraMode() ? -1 : int(app.SelectedModelSlot()));
+        if (removedModel && !app.CameraMode() && app.SelectedModelSlot() == slot) {
+            auto& record = *mdl::Mdl(removedModel);
+            record.undoState[1] = record.undoState[0];
+            record.redoDirty = 0;
+        }
+        PublishObjectMembership(scope);
+    }
+    SafeSelection(app);
+    app.SceneModified() = 1;
+    app.RecordedFrameCountByte1() = 1;
+    app.PhysicsResetPending() = 1;
+    if (deferUi) ScheduleUi(app, &selection);
+    else {
+        RefreshPublishedUi(app, history, selection);
+        if (ordinary) updates::RequestViewport(&app, false);
+    }
+    return MMS_OK;
+}
+
+bool TryDelete(MMDApp* app, HWND window, bool model, bool allowOrdinary = false) noexcept {
     if (!app) return false;
     auto* history = BoundNativePoseHistory(app);
-    if (!history) return false;
+    const bool ordinary = !history && allowOrdinary;
+    if (ordinary) history = NativeHistory(app);
+    if (!history) {
+        if (ordinary && !model) runtime_log::Write("PLUGIN_ABI accessory deletion refused: %d", MMS_E_NOT_READY);
+        return ordinary && !model;
+    }
     if (!Ready(*app) || EditorsOpen(*app) || NativeObjectUiPending(app)) return true;
     // Check callback/pending-transaction admission before displaying a modal.
-    if (history->Enter() != MMS_OK) return true;
-    history->Leave();
+    if (history->CheckNativeEdit() != MMS_OK) return true;
     const auto binding = BoundNativePoseGeneration(app);
+    const auto epoch = history->NativeEpoch();
     const auto result = Boundary([&]() -> MmsResult {
         Operation scope(*app);
         if (!ValidOrder(*app)) return MMS_E_STALE;
@@ -340,37 +578,33 @@ bool TryDelete(MMDApp* app, HWND window, bool model) noexcept {
         if (ShowUiMessage(app, window, model ? UiMessage::DeleteModelWithHistory : UiMessage::DeleteAccessoryWithHistory, flags, name.c_str()) != IDOK)
             return MMS_OK;
         if (model && ResolveSelectedModel(*app, window) != static_cast<int>(slot)) return MMS_E_STALE;
-        if (BoundNativePoseHistory(app) != history || BoundNativePoseGeneration(app) != binding) return MMS_E_STALE;
+        if ((ordinary ? NativeHistory(app) : BoundNativePoseHistory(app)) != history ||
+            BoundNativePoseGeneration(app) != binding || history->NativeEpoch() != epoch ||
+            (ordinary && scope.ClosingRequested())) return MMS_E_STALE;
         const void* current = model ? static_cast<void*>(app->ModelSlot(slot)) : static_cast<void*>(app->AccessorySlot(slot));
         if (current != pointer || !SceneObjectPresent(pointer, identity.id) ||
             SceneObjectIdentity(pointer).generation != identity.generation || EditorsOpen(*app) || !ValidOrder(*app)) return MMS_E_STALE;
-        const auto selection = CaptureSelectionToken(*app);
-        // This owner remains alive through the post-publication control calls.
-        auto retained = RetainSceneObject(*app, model ? MMS_OBJECT_MODEL : MMS_OBJECT_ACCESSORY, slot);
-        {
-            Publication allow(scope);
-            auto change = retained->CaptureRemoval();
-            std::unique_ptr<SharedHistory::NativeTransaction> transaction;
-            if (auto r = history->PrepareNative(model ? "Delete model" : "Delete accessory", std::move(change), transaction)) return r;
-            if (auto r = history->CommitNative(std::move(transaction))) return r;
-        }
-        SafeSelection(*app);
-        app->SceneModified() = 1; app->RecordedFrameCountByte1() = 1; app->PhysicsResetPending() = 1;
-        RefreshPublishedUi(*app, *history, selection);
-        return MMS_OK;
+        return CommitObjectRemoval(scope, *history, slot, model, ordinary, CaptureSelectionToken(*app));
     });
     if (result != MMS_OK) runtime_log::Write("PLUGIN_ABI object deletion refused: %d", result);
     return true;
 }
-bool TryImport(MMDApp* app, const wchar_t* path, bool model, bool showInfo) noexcept {
+bool TryImport(MMDApp* app, const wchar_t* path, bool model, bool showInfo,
+    MmsResult* ordinaryResult = nullptr, std::string* diagnostic = nullptr, MmsObjectRef* imported = nullptr) noexcept {
     if (!app) return false;
+    const bool pluginCall = imported != nullptr;
     auto* history = BoundNativePoseHistory(app);
+    const bool ordinary = ordinaryResult && (!history || pluginCall);
+    if (ordinary) history = NativeHistory(app);
     if (!history) return false;
-    if (!path || !Ready(*app) || EditorsOpen(*app) || NativeObjectUiPending(app)) return true;
-    if (history->Enter() != MMS_OK) return true;
-    history->Leave();
     const auto result = Boundary([&]() -> MmsResult {
-        Operation scope(*app);
+        if (!path) return MMS_E_ARGUMENT;
+        if (model && !model_import::CanPrepare()) return MMS_E_NOT_READY;
+        if (pluginCall && !app->WindowLayoutReady()) return MMS_E_NOT_READY;
+        if (!Ready(*app, pluginCall) || EditorsOpen(*app) || NativeObjectUiPending(app)) return MMS_E_BUSY;
+        if (const auto status = history->CheckNativeEdit()) return status;
+        // An insertion retains the existing scene objects and their GPU resources.
+        Operation scope(*app, model ? Operation::Mode::KeepViewport : Operation::Mode::Full);
         if (!ValidOrder(*app) || !app->Renderer()) return MMS_E_NOT_READY;
         unsigned slot = kModelSlotCount, count = 0;
         for (unsigned i = 0; i < kModelSlotCount; ++i) {
@@ -392,9 +626,14 @@ bool TryImport(MMDApp* app, const wchar_t* path, bool model, bool showInfo) noex
             auto privateScene = std::make_shared<history_physics::ImportScene>(*app->Physics());
             model_import::Prepared prepared;
             const auto loaded = model_import::Prepare(*app, absolute, showInfo, privateScene->Scene(), texturePreparation, prepared);
-            if (loaded != model_import::Result::Ready)
-                return loaded == model_import::Result::Memory ? MMS_E_MEMORY : MMS_E_NOT_READY;
-            if (!model_import::ShowMessages(app->MainWindow(), prepared.Messages())) return MMS_OK;
+            if (loaded != model_import::Result::Ready) {
+                if (loaded == model_import::Result::Memory) return MMS_E_MEMORY;
+                if (loaded == model_import::Result::NotFound) return MMS_E_NOT_FOUND;
+                if (loaded == model_import::Result::InvalidPath || loaded == model_import::Result::InvalidModel)
+                    return MMS_E_ARGUMENT;
+                return MMS_E_NOT_READY;
+            }
+            if (!pluginCall && !model_import::ShowMessages(app->MainWindow(), prepared.Messages())) return MMS_E_CANCELLED;
             auto& record = *mdl::Mdl(prepared.Object());
             record.comboSelIndex = record.comboSelIndex2 = static_cast<uint8_t>(count + 1);
             record.displayState = app->state.characterTransparentMode;
@@ -405,9 +644,14 @@ bool TryImport(MMDApp* app, const wchar_t* path, bool model, bool showInfo) noex
                 std::move(physics), std::move(textures), std::move(texturePublication));
         } else {
             accessory_import::Prepared prepared;
-            const auto loaded = accessory_import::Prepare(*app, absolute, texturePreparation, prepared);
-            if (loaded != accessory_import::Result::Ready)
+            const auto loaded = accessory_import::Prepare(*app, absolute, texturePreparation, prepared,
+                static_cast<int>(slot), diagnostic);
+            if (loaded != accessory_import::Result::Ready) {
+                if (loaded == accessory_import::Result::NotFound) return MMS_E_NOT_FOUND;
+                if (loaded == accessory_import::Result::InvalidPath || loaded == accessory_import::Result::InvalidVac ||
+                    loaded == accessory_import::Result::InvalidMesh) return MMS_E_ARGUMENT;
                 return loaded == accessory_import::Result::Memory ? MMS_E_MEMORY : MMS_E_NOT_READY;
+            }
             prepared.Object()->order = static_cast<uint8_t>(count);
             if (auto r = texturePreparation.Finish(textures, texturePublication)) return r;
             pointer = prepared.Object();
@@ -416,18 +660,38 @@ bool TryImport(MMDApp* app, const wchar_t* path, bool model, bool showInfo) noex
         auto selection = CaptureSelectionToken(*app);
         {
             Publication allow(scope);
+            if (ordinary) {
+                if (scope.ClosingRequested() || NativeHistory(app) != history) return MMS_E_STALE;
+                auto insertion = std::make_shared<OrdinaryObjectMembership>(
+                    *app, *history, slot, pointer, model, selection, false, std::move(change));
+                if (auto r = insertion->CaptureModelCursors()) return r;
+                change = std::move(insertion);
+            }
             std::unique_ptr<SharedHistory::NativeTransaction> transaction;
-            if (auto r = history->PrepareNative(model ? "Import model" : "Import accessory", std::move(change), transaction)) return r;
+            if (auto r = history->PrepareNative(model ? kModelObjectImportHistoryLabel : kAccessoryObjectImportHistoryLabel,
+                std::move(change), transaction, SharedHistory::NativeIntent::ExplicitCommit)) return r;
             if (auto r = history->CommitNative(std::move(transaction))) return r;
         }
-        const auto id = SceneObjectIdentity(pointer).id;
+        const auto object = SceneObjectIdentity(pointer);
+        const auto id = object.id;
         if (model) { selection.model = id; selection.cameraMode = false; app->EditMode() = ViewportEditMode::Bone; }
         else selection.accessory = id;
+        if (ordinary) {
+            DiscardOrdinaryTimelineRedo(*app, app->CameraMode() ? -1 : int(app->SelectedModelSlot()));
+            PublishObjectMembership(scope);
+        }
         app->SceneModified() = 1; app->RecordedFrameCountByte1() = 1; app->PhysicsResetPending() = 1;
-        RefreshPublishedUi(*app, *history, selection);
+        if (pluginCall) {
+            *imported = object;
+            ScheduleUi(*app, &selection);
+        } else {
+            RefreshPublishedUi(*app, *history, selection);
+        }
+        if (ordinary && (model || !pluginCall)) updates::RequestViewport(app, model);
         return MMS_OK;
     });
     if (result != MMS_OK) runtime_log::Write("PLUGIN_ABI object import refused: %d", result);
+    if (ordinaryResult) *ordinaryResult = result;
     return true;
 }
 }
@@ -441,8 +705,51 @@ void ForgetBoundObjectUi(const MMDApp* app) noexcept {
 }
 bool TryDeleteBoundModel(MMDApp* app, HWND window) noexcept { return TryDelete(app, window, true); }
 bool TryDeleteBoundAccessory(MMDApp* app, HWND window) noexcept { return TryDelete(app, window, false); }
+void DeleteAccessoryWithHistory(MMDApp* app, HWND window) noexcept { TryDelete(app, window, false, true); }
+bool TryDeleteModelWithHistory(MMDApp* app, HWND window) noexcept { return TryDelete(app, window, true, true); }
+static MmsResult RemoveObjectFromPlugin(MMDApp& app, MmsObjectRef object, bool model) noexcept {
+    if ((!object.id.lo && !object.id.hi) || !object.generation) return MMS_E_ARGUMENT;
+    auto* history = NativeHistory(&app);
+    if (!history || !app.WindowLayoutReady()) return MMS_E_NOT_READY;
+    if (!Ready(app, true) || EditorsOpen(app) || NativeObjectUiPending(&app)) return MMS_E_BUSY;
+    if (const auto result = history->CheckNativeEdit()) return result;
+    return Boundary([&]() -> MmsResult {
+        Operation scope(app);
+        if (scope.ClosingRequested() || NativeHistory(&app) != history || !ValidOrder(app)) return MMS_E_STALE;
+        for (unsigned slot = 0; slot < kModelSlotCount; ++slot) {
+            MmsObjectRef current{};
+            const void* target = model ? static_cast<const void*>(app.ModelSlot(slot)) : app.AccessorySlot(slot);
+            if (target && FindSceneObjectIdentity(target, current) &&
+                current.id.lo == object.id.lo && current.id.hi == object.id.hi && current.generation == object.generation)
+                return CommitObjectRemoval(scope, *history, slot, model, true, CaptureSelectionToken(app), true);
+        }
+        return MMS_E_STALE;
+    });
+}
+MmsResult RemoveAccessoryFromPlugin(MMDApp& app, MmsObjectRef object) noexcept { return RemoveObjectFromPlugin(app, object, false); }
+MmsResult RemoveModelFromPlugin(MMDApp& app, MmsObjectRef object) noexcept { return RemoveObjectFromPlugin(app, object, true); }
 bool TryImportBoundModel(MMDApp* app, const wchar_t* path, bool showInfo) noexcept { return TryImport(app, path, true, showInfo); }
+bool TryImportModelWithHistory(MMDApp* app, const wchar_t* path, bool showInfo, MmsResult& result) noexcept {
+    const auto* extension = path ? std::wcsrchr(path, L'.') : nullptr;
+    return extension && (!_wcsicmp(extension, L".pmd") || !_wcsicmp(extension, L".pmx")) &&
+        model_import::CanPrepare() && TryImport(app, path, true, showInfo, &result);
+}
 bool TryImportBoundAccessory(MMDApp* app, const wchar_t* path) noexcept { return TryImport(app, path, false, false); }
+MmsResult ImportAccessoryWithHistory(MMDApp* app, const wchar_t* path, std::string* diagnostic) noexcept {
+    MmsResult result = MMS_E_NOT_READY;
+    TryImport(app, path, false, false, &result, diagnostic);
+    return result;
+}
+MmsResult ImportAccessoryFromPlugin(MMDApp& app, const wchar_t* path, MmsObjectRef& imported) noexcept {
+    MmsResult result = MMS_E_NOT_READY;
+    TryImport(&app, path, false, false, &result, nullptr, &imported);
+    return result;
+}
+MmsResult ImportModelFromPlugin(MMDApp& app, const wchar_t* path, MmsObjectRef& imported) noexcept {
+    MmsResult result = MMS_E_NOT_READY;
+    TryImport(&app, path, true, false, &result, nullptr, &imported);
+    return result;
+}
 namespace {
 struct ModelSaveValidation {
     MMDApp& app;
@@ -789,6 +1096,19 @@ MmsResult RunBoundObjectHistory(MMDApp& app, SharedHistory& history, bool redo, 
             Publication allow(scope);
             if (auto result = history.History(redo)) return result;
         }
+        PublishObjectMembership(scope);
+        if (scope.restoreModelSelection) {
+            selection.model = scope.restoredModel;
+            selection.cameraMode = scope.restoredCameraMode;
+            if (scope.restoredGlobalScope) {
+                selection.globalScope = *scope.restoredGlobalScope;
+                selection.scopeAccessory = scope.restoredAccessoryScope;
+            }
+        }
+        if (scope.restoreAccessorySelection && (scope.restoredAccessory.lo || scope.restoredAccessory.hi))
+            selection.accessory = scope.restoredAccessory;
+        if (scope.restoredAccessoryScope.lo || scope.restoredAccessoryScope.hi)
+            selection.scopeAccessory = scope.restoredAccessoryScope;
         // The traversed node's frozen mask is authoritative for this refresh. The
         // preview only bounded the pre-publication capture; Last must win here so
         // an older pending All is never replaced by a later Viewport-only peek.

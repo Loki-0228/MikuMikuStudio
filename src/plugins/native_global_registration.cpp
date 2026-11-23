@@ -12,6 +12,7 @@
 #include <array>
 #include <cmath>
 #include <map>
+#include <optional>
 #include <vector>
 
 namespace mikumikustudio::plugins {
@@ -233,12 +234,14 @@ struct Parent {
 template<class K> struct Registration final:HistoryChange,std::enable_shared_from_this<Registration<K>> {
     MMDApp& app;std::uint64_t identity;std::size_t capacity;int playhead;
     std::uint32_t beforeLast,afterLast;bool published=false;std::uint64_t generation=1;
-    Pose beforePose,firstPose;GlobalKeySelection selection;curve_host::TrackAuthoring authoring;
+    Pose beforePose,firstPose;std::optional<GlobalKeySelection> selection;curve_host::TrackAuthoring authoring;
+    const bool cameraPoseEdit;
     struct Patch{std::uint32_t slot;K before,after;};std::vector<Patch> patches;
     std::vector<int> registrationFrames;
     std::vector<Parent> parents;
-    Registration(MMDApp& a):app(a),identity(mdl::KeyPoolIdentity(Pool<K>(a))),capacity(mdl::KeyPoolCapacity(Pool<K>(a))),playhead(a.CurrentFrame()),
-        beforeLast(a.LastRegisteredFrame()),afterLast(beforeLast),beforePose(ReadPose<K>(a)),firstPose(beforePose),selection(a),authoring(a,TrackKind<K>()){}
+    Registration(MMDApp& a, bool poseEdit):app(a),identity(mdl::KeyPoolIdentity(Pool<K>(a))),capacity(mdl::KeyPoolCapacity(Pool<K>(a))),playhead(a.CurrentFrame()),
+        beforeLast(a.LastRegisteredFrame()),afterLast(beforeLast),beforePose(ReadPose<K>(a)),firstPose(beforePose),
+        authoring(a,TrackKind<K>()),cameraPoseEdit(poseEdit){if (!cameraPoseEdit) selection.emplace(a);}
     bool Structure() const noexcept{
         if(mdl::KeyPoolIdentity(Pool<K>(app))!=identity||mdl::KeyPoolCapacity(Pool<K>(app))<capacity)return false;
         for(const auto& parent:parents)if(!parent.Current(app))return false;return true;
@@ -261,7 +264,7 @@ template<class K> struct Registration final:HistoryChange,std::enable_shared_fro
                 if(consumed||source->generation!=generation||!source->Structure()||source->app.CurrentFrame()!=frame||
                    !(ReadPose<K>(source->app)==before)||Pool<K>(source->app)!=pool||mdl::KeyPoolCapacity(pool)!=capacity||
                    source->app.LastRegisteredFrame()!=(forward?source->beforeLast:source->afterLast)||
-                   !growth->Current()||!selection->IsCurrent()||!curves->IsCurrent())return false;
+                   !growth->Current()||(selection&&!selection->IsCurrent())||!curves->IsCurrent())return false;
                 for(const auto& key:dependencies)if(!SameKey(key.key,pool[key.slot]))return false;
                 for(std::size_t i=0;i<source->patches.size();++i){const auto slot=source->patches[i].slot;
                     if(!SameKey(current[i],slot<capacity?pool[slot]:K{}))return false;}
@@ -269,15 +272,18 @@ template<class K> struct Registration final:HistoryChange,std::enable_shared_fro
             }catch(...){return false;}
         }
         void Publish() noexcept override {
-            if(!IsCurrent())std::terminate();growth->Publish();selection->Publish();
+            if(!IsCurrent())std::terminate();growth->Publish();if(selection)selection->Publish();
             auto* keys=Pool<K>(source->app);
             for(const auto& patch:source->patches){auto target=forward?patch.after:patch.before;
                 // The global snapshot owns marks within the original pools;
                 // this patch also owns its newly inserted slot after growth.
-                const auto mark=patch.slot<source->capacity?keys[patch.slot].selected:patch.before.selected;
-                target.selected=forward?patch.after.selected:mark;keys[patch.slot]=target;}
+                const auto selectionCapacity=source->cameraPoseEdit?capacity:source->capacity;
+                const auto mark=patch.slot<selectionCapacity?keys[patch.slot].selected:patch.before.selected;
+                target.selected=forward&&!source->cameraPoseEdit?patch.after.selected:mark;keys[patch.slot]=target;}
             curves->Publish(keys);source->app.LastRegisteredFrame()=forward?source->afterLast:source->beforeLast;
             if(!first||!(source->beforePose==source->firstPose))WritePose<K>(source->app,after);
+            if (source->cameraPoseEdit && (before.mode != after.mode || before.values[6] != after.values[6] ||
+                before.values[7] != after.values[7])) source->app.cameraProjectionRefreshPending = true;
             source->published=true;++source->generation;consumed=true;
         }
     };
@@ -297,12 +303,15 @@ template<class K> struct Registration final:HistoryChange,std::enable_shared_fro
                 if(!SameKey(live,forward?patch.before:patch.after))return MMS_E_STALE;
                 candidate->current.push_back(live);needed=(std::max)(needed,std::uint64_t(patch.slot)+1);}
             candidate->growth=std::make_unique<Growth<K>>(app,needed);
-            try{candidate->selection=selection.Prepare(forward,!published);}
+            try{if (selection) candidate->selection=selection->Prepare(forward,!published);}
             catch(const std::invalid_argument&){return MMS_E_STALE;}
             curve_host::NativeKeyView view{candidate.get(),candidate->growth->Capacity(),[](const void* p,std::uint32_t slot) noexcept ->const void*{
                 return static_cast<const Candidate*>(p)->Target(slot);}};
             candidate->curves=authoring.Prepare(view,registrationFrames,forward);
-            if(!published)candidate->after=firstPose;
+            if (!published || (cameraPoseEdit && candidate->frame == playhead && forward && candidate->before == beforePose))
+                candidate->after = firstPose;
+            else if (cameraPoseEdit && candidate->frame == playhead && !forward && candidate->before == firstPose)
+                candidate->after = beforePose;
             // Negative poses belong to the signed-key evaluator. Replaying a
             // positive-key edit must not sample an unsigned native track at a
             // negative frame or overwrite that independently evaluated pose.
@@ -325,8 +334,10 @@ template<class K> struct Registration final:HistoryChange,std::enable_shared_fro
         std::uint64_t bytes=sizeof(*this)+4*sizeof(void*);AddBytes(bytes,patches.capacity(),sizeof(Patch));
         AddBytes(bytes,parents.capacity(),sizeof(Parent));
         AddBytes(bytes,registrationFrames.capacity(),sizeof(int));
-        AddBytes(bytes,selection.RetainedBytes());AddBytes(bytes,authoring.RetainedBytes());return bytes;
+        if (selection) AddBytes(bytes,selection->RetainedBytes());
+        AddBytes(bytes,authoring.RetainedBytes());return bytes;
     }
+    bool RequiresPhysicsReset() const noexcept override { return !cameraPoseEdit; }
 };
 
 // One track family in the global-paste aggregate. Shared marks and the last
@@ -471,7 +482,8 @@ template<class K,class S,class Fill> MmsResult PlanPastePart(MMDApp& app,const s
     });
 }
 
-template<class K,class Fill> MmsResult Plan(MMDApp& app,int frame,Fill fill,const Pose* firstPose,std::shared_ptr<HistoryChange>& out) noexcept {
+template<class K,class Fill> MmsResult Plan(MMDApp& app,int frame,Fill fill,const Pose* firstPose,std::shared_ptr<HistoryChange>& out,
+                                            bool cameraPoseEdit = false) noexcept {
     out.reset();if(frame<0||frame>frame_limits::maximum)return MMS_E_ARGUMENT;
     if(app.PlaybackActive()||app.FrameStepPlayback()||app.state.recordPlaybackStartPending||app.SceneMutationInProgress())return MMS_E_NOT_READY;
     if(!mdl::KeyPoolIdentity(Pool<K>(app)))return MMS_E_NOT_READY;
@@ -481,7 +493,7 @@ template<class K,class Fill> MmsResult Plan(MMDApp& app,int frame,Fill fill,cons
         const auto chain=Chain<K>(capacity,[&](unsigned i){return keys[i];});
         std::uint32_t current=0;while(keys[current].frame<unsigned(frame)&&keys[current].next)current=keys[current].next;
         auto target=keys[current];fill(target,keys[current].frame==unsigned(frame));
-        auto change=std::make_shared<Registration<K>>(app);change->registrationFrames.push_back(frame);
+        auto change=std::make_shared<Registration<K>>(app, cameraPoseEdit);change->registrationFrames.push_back(frame);
         if(keys[current].frame==unsigned(frame)&&SameKey(target,keys[current])&&(!firstPose||*firstPose==ReadPose<K>(app))&&
             !change->authoring.HasRegistrationChanges(change->registrationFrames))return MMS_OK;
         if(firstPose)change->firstPose=*firstPose;
@@ -552,6 +564,44 @@ MmsResult PlanCameraRegistration(MMDApp& app,int frame,bool reset,std::shared_pt
         key.parentModel=pose.parentModel;key.parentBone=pose.parentBone;key.selected=1;
         if(!existing||reset){std::memset(key.interpolation,20,12);std::memset(reinterpret_cast<unsigned char*>(key.interpolation)+12,107,12);}
     },nullptr,out);
+}
+MmsResult PlanCameraPoseRegistration(MMDApp& app, const std::array<float, 8>& values, bool orthographic,
+                                     uint32_t changed, const CameraPoseParent* parent,
+                                     std::shared_ptr<HistoryChange>& out) noexcept {
+    out.reset();
+    auto pose = ReadPose<mdl::CameraKey>(app);
+    std::copy(values.begin(), values.end(), pose.values.begin());
+    pose.mode = orthographic;
+    if (parent) {
+        if (parent->model < -1) return MMS_E_ARGUMENT;
+        pose.parentModel = parent->model;
+        pose.parentBone = parent->bone;
+    }
+    const auto usableProjection = [](bool ortho, float distance) {
+        return !ortho || (distance != 0.f && std::isfinite(-2.f / distance));
+    };
+    if (!FinitePose(pose) || !usableProjection(orthographic, values[6]) || values[7] < 1 || values[7] > 179 ||
+        ((changed & 128) && std::trunc(values[7]) != values[7])) return MMS_E_ARGUMENT;
+    return Plan<mdl::CameraKey>(app, app.CurrentFrame(), [&](mdl::CameraKey& key, bool existing) {
+        const auto writes = [=](unsigned field) { return !existing || (changed & (1u << field)); };
+        for (unsigned i = 0; i < 3; ++i) {
+            if (writes(i)) key.eye[i] = values[i];
+            if (writes(i + 3)) key.target[i] = values[i + 3];
+        }
+        if (writes(6)) key.distance = values[6];
+        if (writes(7)) key.fov = int(values[7]);
+        if (writes(8)) key.perspective = static_cast<uint8_t>(pose.mode);
+        if (!usableProjection(key.perspective != 0, key.distance))
+            throw std::invalid_argument("camera key projection");
+        if (parent || !existing) {
+            key.parentModel = pose.parentModel;
+            key.parentBone = pose.parentBone;
+        }
+        if (!existing) {
+            std::memset(key.interpolation, 20, 12);
+            std::memset(reinterpret_cast<unsigned char*>(key.interpolation) + 12, 107, 12);
+        }
+    }, &pose, out, true);
 }
 MmsResult PlanLightRegistration(MMDApp& app,int frame,std::shared_ptr<HistoryChange>& out) noexcept {
     return Plan<mdl::LightKey>(app,frame,[&](mdl::LightKey& key,bool){const auto pose=ReadPose<mdl::LightKey>(app);

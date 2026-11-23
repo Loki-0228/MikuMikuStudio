@@ -48,6 +48,10 @@ struct ModelPasteSource {
     // Unicode dictionary owner index -> destination index. Resolved empty
     // tables are intentional and must never fall back to CP932 matching.
     std::vector<int> boneCurveTargets,morphCurveTargets;
+    // Force paste resolves one explicit destination. Bone force paste keeps
+    // the bone-pool cursor. Morph force paste leaves peer marks alone and
+    // advances the registered-frame extent using its own morph-pool cursor.
+    bool forceDestination=false;
 };
 enum ModelPasteFamilyMask : unsigned {ModelPasteBones=1,ModelPasteMorphs=2,ModelPasteDisplays=4,ModelPasteAll=7};
 // Internal snapshot helpers; family wrappers capture only their own source so

@@ -69,6 +69,7 @@
 #include <cstring>
 #include <limits>
 #include <optional>
+#include <vector>
 
 #include "mikumikustudio/adaptive_shadow.hpp"
 #include "mikumikustudio/mmd_app.hpp"
@@ -129,6 +130,10 @@ struct BoneReadoutDraft {
     int bone = -1;
 #if !MMD_ORIGINAL_PROFILE
     MmsObjectRef identity{};
+    std::vector<unsigned char> selection;
+    bool selectionCaptured = true;
+    std::optional<bool> quaternionInput;
+    std::optional<int> scaleCoordinates;
 #endif
 
     bool Current(MMDApp& live) const noexcept {
@@ -139,6 +144,9 @@ struct BoneReadoutDraft {
             owner != (live.FloatingWindow() ? live.FloatingWindow() : live.MainWindow()))
             return false;
 #if !MMD_ORIGINAL_PROFILE
+        if ((quaternionInput && *quaternionInput != rotation_edit::QuaternionInput()) ||
+            (scaleCoordinates && *scaleCoordinates != EffectiveCoordinateState(&live)))
+            return false;
         if (identity.id.lo || identity.id.hi) {
             MmsObjectRef current{};
             if (!plugins::FindSceneObjectIdentity(model, current) || current.id.lo != identity.id.lo ||
@@ -147,8 +155,17 @@ struct BoneReadoutDraft {
         }
 #endif
         const auto& native = *mdl::Mdl(model);
+#if !MMD_ORIGINAL_PROFILE
+        if (!selectionCaptured || (!selection.empty() ?
+            (!native.boneSelection || selection.size() != native.boneCount ||
+                !std::equal(selection.begin(), selection.end(), native.boneSelection)) :
+            plugins::HasBoneBatch(live))) return false;
+        return native.boneTable == table && plugins::BoneReadoutIndex(native) == bone &&
+            static_cast<unsigned>(bone) < native.boneCount;
+#else
         return native.boneTable == table && native.selectedBone == bone &&
             static_cast<unsigned>(bone) < native.boneCount;
+#endif
     }
 };
 
@@ -166,17 +183,30 @@ void BeginBoneReadoutDraft(MMDApp& app, HWND field, int id) {
         draft.table = native.boneTable;
         draft.bone = native.selectedBone;
 #if !MMD_ORIGINAL_PROFILE
+        draft.bone = plugins::BoneReadoutIndex(native);
         plugins::FindSceneObjectIdentity(model, draft.identity);
+        if (plugins::HasBoneBatch(app)) {
+            if (id >= panel::kReadoutRotXEdit && id <= panel::kReadoutDistEdit)
+                draft.quaternionInput = rotation_edit::QuaternionInput();
+            if (id == panel::kReadoutScaleXEdit || id == panel::kReadoutScaleYEdit || id == panel::kReadoutScaleZEdit)
+                draft.scaleCoordinates = EffectiveCoordinateState(&app);
+            try { draft.selection.assign(native.boneSelection, native.boneSelection + native.boneCount); }
+            catch (...) { draft.selectionCaptured = false; }
+        }
 #endif
     }
-    boneReadoutDraft = draft;
+    boneReadoutDraft = std::move(draft);
 }
 
-bool DiscardStaleBoneReadout(MMDApp& app, HWND field) {
+bool DiscardStaleBoneReadout(MMDApp& app, HWND field,
+                             std::optional<BoneReadoutDraft>* target = nullptr) {
     if (!boneReadoutDraft || boneReadoutDraft->field != field) return false;
-    const auto draft = *boneReadoutDraft;
+    auto draft = std::move(*boneReadoutDraft);
     boneReadoutDraft.reset();
-    if (draft.Current(app)) return false;
+    if (draft.Current(app)) {
+        if (target) target->emplace(std::move(draft));
+        return false;
+    }
     app.state.enterKeyState = 3;
     if (!SendMessageA(field, EM_GETMODIFY, 0, 0)) return true;
     SendMessageA(field, EM_SETMODIFY, FALSE, 0);
@@ -276,6 +306,41 @@ bool FindPoseNumber(HWND edit,HWND base,int& kind,int& axis) {
     for(int group=0;group<3;++group)for(int component=0;component<3;++component)
         if(edit==GetDlgItem(base,ids[group][component])){kind=group;axis=component;}
     return kind>=0;
+}
+bool FindBoneBatchNumber(MMDApp& app, HWND edit, HWND base, int& kind, int& axis) {
+    if (!plugins::HasBoneBatch(app)) return false;
+    if (rotation_edit::QuaternionInput() && edit && edit == GetDlgItem(base, panel::kReadoutDistEdit)) {
+        kind = 1;
+        axis = 3;
+        return true;
+    }
+    return FindPoseNumber(edit, base, kind, axis);
+}
+
+bool CommitBoneBatchNumber(MMDApp& app, HWND edit, int kind, int axis) {
+    if (!SendMessageA(edit, EM_GETMODIFY, 0, 0)) return true;
+    SendMessageA(edit, EM_SETMODIFY, FALSE, 0);
+    char text[256]{};
+    GetWindowTextA(edit, text, sizeof(text));
+    char* end = nullptr;
+    const double value = std::strtod(text, &end);
+    const bool consumed = end != text;
+    while (*end && std::isspace(static_cast<unsigned char>(*end))) ++end;
+    bool success = false;
+    if (consumed && !*end && GetWindowTextLengthA(edit) < sizeof(text) &&
+        std::isfinite(value) && std::abs(value) <= (std::numeric_limits<float>::max)()) {
+        plugins::BoneBatchInput input;
+        input.quaternion = rotation_edit::QuaternionInput();
+        if (kind == 0) input.position[axis] = static_cast<float>(value);
+        else if (kind == 1) input.rotation[axis] = static_cast<float>(value);
+        else {
+            input.scaleAxis = axis;
+            input.scale = static_cast<float>(value);
+        }
+        success = plugins::ApplyBoneBatch(app, input) == MMS_OK;
+    }
+    if (g_Block == &app) plugins::RefreshBoundPoseReadout(app);
+    return success;
 }
 int FindCameraNumber(HWND edit, HWND base) {
     if (!edit || !base) return -1;
@@ -451,6 +516,13 @@ void CommitEditControlTail(MMDApp* app, HWND edit) {  // was Sub44BEF0
     if (base == nullptr)
         base = app->MainWindow();
     const bool cameraMode = app->CameraMode() != 0;
+#if !MMD_ORIGINAL_PROFILE
+    int batchKind = -1, batchAxis = -1;
+    if (FindBoneBatchNumber(*app, edit, base, batchKind, batchAxis)) {
+        CommitBoneBatchNumber(*app, edit, batchKind, batchAxis);
+        return;
+    }
+#endif
     if (!cameraMode && edit && IsBoneReadout(GetDlgCtrlID(edit)) &&
         GetParent(edit) == base) {
         if (app->SelectedModelSlot() >= kModelSlotCount) return;
@@ -881,6 +953,40 @@ LRESULT CALLBACK EditSubclassProc(HWND hWnd, UINT Msg, WPARAM wParam,
     const auto windowProc = prefixMessage ? GetWindowLongPtrW(hWnd, GWLP_WNDPROC) : 0;
     const DWORD thread = prefixMessage ? GetWindowThreadProcessId(hWnd, nullptr) : 0;
 
+#if !MMD_ORIGINAL_PROFILE
+    if ((Msg == WM_KEYDOWN && wParam == VK_RETURN) || Msg == WM_LBUTTONDBLCLK ||
+        (Msg == WM_CHAR && wParam == VK_RETURN)) {
+        const HWND base = app->FloatingWindow() ? app->FloatingWindow() : app->MainWindow();
+        int kind = -1, axis = -1;
+        const bool batch = FindBoneBatchNumber(*app, hWnd, base, kind, axis);
+        const bool hasDraft = boneReadoutDraft && boneReadoutDraft->field == hWnd;
+        const bool batchDraft = hasDraft && (!boneReadoutDraft->selection.empty() ||
+                                             !boneReadoutDraft->selectionCaptured);
+        if (batch || batchDraft) {
+            if (Msg == WM_CHAR) return 0;
+            if (Msg == WM_KEYDOWN) {
+                app->state.enterKeyState = 3;
+                if ((lParam & (LPARAM(1) << 30)) != 0) return 0;
+            }
+            if (!hasDraft) BeginBoneReadoutDraft(*app, hWnd, controlId);
+            std::optional<BoneReadoutDraft> target;
+            if (DiscardStaleBoneReadout(*app, hWnd, &target) || !batch || !target) return 0;
+            if (Msg == WM_LBUTTONDBLCLK) {
+                plugins::TryResetBoundPoseAxis(app, static_cast<plugins::NativePoseAxisKind>(kind), axis);
+                if (g_Block == app && GetFocus() == hWnd) BeginBoneReadoutDraft(*app, hWnd, controlId);
+                return 0;
+            }
+            const bool success = CommitBoneBatchNumber(*app, hWnd, kind, axis);
+            if (g_Block != app) return 0;
+            app->state.enterKeyState = 3;
+            SetFocus(app->MainWindow());
+            if (success && g_Block == app && target->Current(*app) && !app->PlaybackActive() &&
+                !app->FrameStepPlayback() && !app->state.recordPlaybackStartPending)
+                SendMessageA(app->MainWindow(), WM_COMMAND, panel::kRegisterFrameButton, 0);
+            return 0;
+        }
+    }
+#endif
     if (Msg == WM_SETFOCUS) {
         BeginBoneReadoutDraft(*app, hWnd, controlId);
     } else if (Msg == WM_NCDESTROY) {
@@ -911,12 +1017,13 @@ LRESULT CALLBACK EditSubclassProc(HWND hWnd, UINT Msg, WPARAM wParam,
         boundPose = boundPose || (plugins::BoundNativePoseHistory(app) && IsShadowNumber(app,hWnd));
         boundPose = boundPose || (plugins::BoundNativePoseHistory(app) && FindMorphNumber(app,hWnd)>=0);
         boundPose = boundPose || (plugins::BoundNativePoseHistory(app) && FindAccessoryNumber(app,hWnd)>=0);
+        boundPose = boundPose || FindBoneBatchNumber(*app, hWnd, base, kind, axis);
         // Without a bound history the legacy tail would rewrite the readout
         // text and push a bone undo. A bone field whose modify flag is already
         // clear (whole-skeleton reset dropped the draft) has nothing to commit.
         // Read the flag here, before the legacy clear below consumes it. A
         // real edit keeps the flag set and keeps the original commit.
-        if(!plugins::BoundNativePoseHistory(app) && !app->CameraMode() &&
+        if(!boundPose && !plugins::BoundNativePoseHistory(app) && !app->CameraMode() &&
            FindPoseNumber(hWnd,base,kind,axis) &&
            !SendMessageA(hWnd,EM_GETMODIFY,0,0))
             shouldCommit=false;

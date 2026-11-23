@@ -122,6 +122,7 @@
 #include <Windows.h>
 
 #include <cstdint>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -134,10 +135,20 @@
 
 #include "mikumikustudio/model.hpp"
 #include "mikumikustudio/mmd_app.hpp"
+#include "mikumikustudio/frame_limits.hpp"
 #include "mikumikustudio/main_panel_layout.hpp"
 #include "mikumikustudio/bone_key_pool.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
 #include "mikumikustudio/panel_controls.hpp"
+#if !MMD_ORIGINAL_PROFILE
+#include "../plugins/history_runtime.hpp"
+#include "../plugins/legacy_scene_history.hpp"
+#include "../plugins/scene_store.hpp"
+#include "mikumikustudio/plugin_scene.hpp"
+#include "../plugins/native_history_commands.hpp"
+#include "../plugins/native_morph_keys.hpp"
+#include "../plugins/native_pose_scope.hpp"
+#endif
 
 namespace mikumikustudio {
 namespace {
@@ -258,7 +269,42 @@ void VsqMorphKey(unsigned char* model, mdl::MorphRecord* morphs, int idx,
 
 // VA 0x00435FE0 - VSQ load and auto lipsync.
 void LoadVsqFile(MMDApp* app, const wchar_t* path) {  // was Sub435FE0
+    if (!app || !path || app->CameraMode() || !SlotModel(app)) return;
     auto& s = *app;
+#if !MMD_ORIGINAL_PROFILE
+    auto* const bound = plugins::BoundNativePoseHistory(app);
+    auto* const history = bound ? bound : plugins::NativeHistory(app);
+    const auto sceneGeneration = s.SceneGeneration();
+    const auto sceneRevision = s.SceneRevision();
+    const auto binding = plugins::BoundNativePoseGeneration(app);
+    const auto modelSlot = s.SelectedModelSlot();
+    const auto* const modelAtStart = SlotModel(app);
+    const int frameAtStart = s.CurrentFrame();
+    std::uint64_t historyRevision = 0;
+    MmsObjectRef identity{};
+    std::wstring reportPath;
+    if (history) {
+        if (!plugins::OrdinaryPluginSceneEditReady(s) || history->CheckNativeEdit() != MMS_OK ||
+            history->Revision(historyRevision) != MMS_OK) return;
+        if (plugins::Boundary([&]() -> MmsResult {
+            reportPath = path;
+            const auto dot = reportPath.find_last_of(L'.');
+            if (dot == std::wstring::npos || _wcsicmp(reportPath.c_str() + dot, L".vsq")) return MMS_E_ARGUMENT;
+            identity = plugins::SceneObjectIdentity(modelAtStart);
+            return MMS_OK;
+        }) != MMS_OK) return;
+    }
+    const auto editCurrent = [&]() -> bool {
+        if (s.CameraMode() || s.SelectedModelSlot() != modelSlot || SlotModel(app) != modelAtStart ||
+            s.CurrentFrame() != frameAtStart || s.SceneGeneration() != sceneGeneration || s.SceneRevision() != sceneRevision ||
+            plugins::BoundNativePoseHistory(app) != bound || plugins::BoundNativePoseGeneration(app) != binding ||
+            (!bound && plugins::NativeHistory(app) != history) || !plugins::OrdinaryPluginSceneEditReady(s)) return false;
+        MmsObjectRef current{};
+        std::uint64_t revision = 0;
+        return plugins::FindSceneObjectIdentity(modelAtStart, current) && plugins::Same(identity, current) &&
+            history->Revision(revision) == MMS_OK && revision == historyRevision;
+    };
+#endif
     HWND hwnd = static_cast<HWND>(s.Hwnd());                       // 0xa06b8
     char line[0x100]{};      // shared fgets buffer (single buffer as binary)
     char idbuf[0x100];       // "[ID#%04d]"
@@ -285,7 +331,14 @@ void LoadVsqFile(MMDApp* app, const wchar_t* path) {  // was Sub435FE0
     // 0x436093), so a caller path lacking ".vsq" writes through address 2.
     // The port instead closes the probe handle and leaves the path unchanged.
     // Defect B3-16.
-    wchar_t* ext = const_cast<wchar_t*>(wcsstr(path, L".vsq"));
+    wchar_t* ext = nullptr;
+#if !MMD_ORIGINAL_PROFILE
+    if (history) {
+        ext = reportPath.data() + reportPath.find_last_of(L'.');
+        path = reportPath.c_str();
+    } else
+#endif
+    ext = const_cast<wchar_t*>(wcsstr(path, L".vsq"));
     if (ext == nullptr) { _close(fd); return; }
     ++ext;
     ext[0] = L't';                                                 // 0x74
@@ -803,11 +856,15 @@ void LoadVsqFile(MMDApp* app, const wchar_t* path) {  // was Sub435FE0
     fclose(out);                                                    // 0x437C41
 
     // ---- 0x437C46: face availability --------------------------------
+#if !MMD_ORIGINAL_PROFILE
+    if (history && !editCurrent()) return;
+#endif
     unsigned char* model = SlotModel(app);
+    if (!model) return;
     mdl::ModelRecord& modelRecord = *mdl::Mdl(model);
     const int faceCount = modelRecord.morphCount;
     int faceA = 0, faceI = 0, faceU = 0, faceO = 0;
-    if (faceCount <= 0) {
+    if (faceCount <= 0 || !modelRecord.morphs) {
         VsqBox(app,
                "Cannot Lipsync because this model has not facial "
                "data of 'a'!!",                                    // 0x52CFF4
@@ -872,75 +929,74 @@ void LoadVsqFile(MMDApp* app, const wchar_t* path) {  // was Sub435FE0
         faceO = i;
     }
 
-    // ---- 0x437F50: clear the keyframe mark bytes --------------------
-    mdl::BoneKey* const boneKeys = mdl::BoneKeys(model);
-    // The capacity is resolved once, outside the sweep: a per-iteration lookup
-    // would take the registry lock for every slot.
-    const int boneKeyCapacity = static_cast<int>(mdl::BoneKeyCapacity(*mdl::Mdl(model)));
-    for (int i = 0; i < boneKeyCapacity; ++i)
-        boneKeys[i].allocated = 0;
-    mdl::MorphKey* const morphKeys = mdl::MorphKeys(model);
-    const auto morphCapacity1 = mdl::MorphKeyCapacity(morphKeys);
-    for (int i = 0; i < morphCapacity1; ++i)
-        morphKeys[i].allocated = 0;
-    mdl::DisplayKey* const displayKeys = mdl::DisplayKeys(model);
-    for (std::size_t i = 0, capacity = mdl::KeyPoolCapacity(displayKeys); i < capacity; ++i)
-        displayKeys[i].allocated = 0;
-
-    // ---- 0x43813B: per-event morph keyframes ------------------------
+    if (count <= 0) return;
     for (int i = 0; i < count; ++i) {
-        VsqEvent& ev = events[i];
-        const double start = ev.start;
-        const double end = ev.end;
-        // 0x438150 (x64 0x7FF7CB4908C8): vowel=='h' 时取 ev+0x00 的首字节
-        // 写回 vowel——r12=&ev.start(+0x10)，[r12-0Ah]=vowel(+0x06)，
-        // [r12-10h]=ev+0x00，即 consonant[0]（分类轮重写后的口型 token）。
-        if (ev.vowel == 'h')
-            ev.vowel = ev.consonant[0];
-        const int f1 = -2 - static_cast<int>(start * -30.0);        // 0x52CE10
-        const int f2 = static_cast<int>(start * 30.0);              // 0x52BA68
-        const int f3 = -2 - static_cast<int>(end * -30.0);
-        const int f4 = static_cast<int>(end * 30.0);
-        if (ev.vowel == 'a') {                                      // 0x43816D
-            VsqMorphKey(model, morphs, faceA, f1, 0.0f);         // 0x52CE0C=.7
-            VsqMorphKey(model, morphs, faceA, f2, 0.7f);
-            VsqMorphKey(model, morphs, faceA, f3, 0.7f);
-            VsqMorphKey(model, morphs, faceA, f4, 0.0f);
-        } else if (ev.vowel == 'i') {                               // 0x438308
-            VsqMorphKey(model, morphs, faceI, f1, 0.0f);         // 0x52CE08=.6
-            VsqMorphKey(model, morphs, faceI, f2, 0.6f);
-            VsqMorphKey(model, morphs, faceI, f3, 0.6f);
-            VsqMorphKey(model, morphs, faceI, f4, 0.0f);
-        } else if (ev.vowel == 'u') {                               // 0x43849B
-            VsqMorphKey(model, morphs, faceU, f1, 0.0f);
-            VsqMorphKey(model, morphs, faceU, f2, 1.0f);
-            VsqMorphKey(model, morphs, faceU, f3, 1.0f);
-            VsqMorphKey(model, morphs, faceU, f4, 0.0f);
-        } else if (ev.vowel == 'e') {                               // 0x438636
-            VsqMorphKey(model, morphs, faceA, f1, 0.0f);
-            VsqMorphKey(model, morphs, faceI, f1, 0.0f);
-            VsqMorphKey(model, morphs, faceA, f2, 0.5f);         // 0x52960C
-            VsqMorphKey(model, morphs, faceI, f2, 0.3f);         // 0x52CE04
-            VsqMorphKey(model, morphs, faceA, f3, 0.5f);
-            VsqMorphKey(model, morphs, faceI, f3, 0.3f);
-            VsqMorphKey(model, morphs, faceA, f4, 0.0f);
-            VsqMorphKey(model, morphs, faceI, f4, 0.0f);
-        } else if (ev.vowel == 'o') {                               // 0x438975
-            VsqMorphKey(model, morphs, faceO, f1, 0.0f);
-            VsqMorphKey(model, morphs, faceO, f2, 1.0f);
-            VsqMorphKey(model, morphs, faceO, f3, 1.0f);
-            VsqMorphKey(model, morphs, faceO, f4, 0.0f);
+        int start = 0, end = 0;
+        if (!frame_limits::Convert(events[i].start * 30.0, start) ||
+            !frame_limits::Convert(events[i].end * 30.0, end) || start > end) return;
+    }
+    const auto emitKeys = [&](auto emit) {
+        for (int i = 0; i < count; ++i) {
+            const auto& event = events[i];
+            const auto vowel = event.vowel == 'h' ? event.consonant[0] : event.vowel;
+            const int start = static_cast<int>(event.start * 30.0);
+            const int end = static_cast<int>(event.end * 30.0);
+            const auto wave = [&](int morph, float weight) {
+                emit(morph, start - 2, 0.f);
+                emit(morph, start, weight);
+                emit(morph, end - 2, weight);
+                emit(morph, end, 0.f);
+            };
+            switch (vowel) {
+            case 'a': wave(faceA, .7f); break;
+            case 'i': wave(faceI, .6f); break;
+            case 'u': wave(faceU, 1.f); break;
+            case 'e': wave(faceA, .5f); wave(faceI, .3f); break;
+            case 'o': wave(faceO, 1.f); break;
+            }
         }
+    };
+#if !MMD_ORIGINAL_PROFILE
+    if (history) {
+        const auto committed = plugins::Boundary([&]() -> MmsResult {
+            if (!editCurrent()) return MMS_E_STALE;
+            if (auto result = history->CheckNativeEdit()) return result;
+            std::vector<plugins::RegisteredMorphKey> keys;
+            emitKeys([&](int morph, int frame, float weight) {
+                keys.push_back({unsigned(morph), frame, weight});
+            });
+            std::shared_ptr<plugins::HistoryChange> change;
+            if (auto result = plugins::PlanVsqMorphImport(s, modelSlot, keys, change)) return result;
+            if (!change) return MMS_E_NOT_FOUND;
+            if (!bound) {
+                if (auto result = plugins::GuardOrdinaryTimelineChange(s, *history, int(modelSlot), change)) return result;
+            }
+            std::unique_ptr<plugins::SharedHistory::NativeTransaction> transaction;
+            if (auto result = history->PrepareNative(plugins::kVsqMorphImportHistoryLabel, std::move(change), transaction))
+                return result;
+            return history->CommitNative(std::move(transaction));
+        });
+        if (committed != MMS_OK) return;
+        if (!bound) plugins::DiscardOrdinaryTimelineRedo(s, int(modelSlot));
+        plugins::PublishBoundPoseEdit(s, *history, false);
+    } else
+#endif
+    {
+        auto* boneKeys = mdl::BoneKeys(model);
+        for (std::size_t i = 0, capacity = mdl::BoneKeyCapacity(modelRecord); i < capacity; ++i)
+            boneKeys[i].allocated = 0;
+        auto* morphKeys = mdl::MorphKeys(model);
+        for (std::size_t i = 0, capacity = mdl::MorphKeyCapacity(morphKeys); i < capacity; ++i)
+            morphKeys[i].allocated = 0;
+        auto* displayKeys = mdl::DisplayKeys(model);
+        for (std::size_t i = 0, capacity = mdl::KeyPoolCapacity(displayKeys); i < capacity; ++i)
+            displayKeys[i].allocated = 0;
+        emitKeys([&](int morph, int frame, float weight) { VsqMorphKey(model, morphs, morph, frame, weight); });
+        s.SceneModified() = 1;
     }
 
-    // ---- 0x438B0D: frame + UI epilogue ------------------------------
-    if (count > 0) {
-        // (the original reads events+count*0x24-0x10 unconditionally)
-        const float lastEnd =
-            events[count - 1].end;
-        s.state.currentFrame =
-            static_cast<int>(lastEnd * 30.0);
-    }
+    // Preserve the native importer landing position after a successful edit.
+    s.state.currentFrame = static_cast<int>(events[count - 1].end * 30.0);
     const int frameNow = s.state.currentFrame;
     const std::uint32_t modelMax = modelRecord.maxFrame;
     if (s.LastRegisteredFrame() < modelMax)

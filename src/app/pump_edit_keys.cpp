@@ -376,7 +376,7 @@ void PumpDeleteRebuild(MMDApp* app, HWND focus, bool focusNotInPanelEdit) {
         return;
     }
 #if !MMD_ORIGINAL_PROFILE
-    if (plugins::TryDeleteBoundKeys(app, true)) return;
+    if (plugins::TryDeleteTimelineKeys(app, true)) return;
 #endif
     // Explicit timeline marks define the deletion. Only fall back to the
     // viewport's selected bones when no timeline keys are selected.

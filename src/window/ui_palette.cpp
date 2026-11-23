@@ -50,6 +50,7 @@
 #include "mikumikustudio/bottom_panel_resize.hpp"
 #include "mikumikustudio/accessory_layout.hpp"
 #include "mikumikustudio/bone_scale.hpp"
+#include "mikumikustudio/bone_edit_axes.hpp"
 #if !MMD_ORIGINAL_PROFILE
 #include "../plugins/native_pose_axis.hpp"
 #endif
@@ -119,7 +120,7 @@ char g_scaleReadoutText[64] = {};
 // Identity M therefore reads 1,1,1, and a HUD row edit of factor f along the
 // same axis reads exactly f: the same rule the edit applies, read back.
 // ===========================================================================
-bool SelectedBoneScaleReadout(MMDApp* app, float out[3]) {
+bool BoneScaleReadoutAt(MMDApp* app, int boneIdx, float out[3]) {
     if (MMD_ORIGINAL_PROFILE) return false;
     out[0] = out[1] = out[2] = 1.0f;
     if (app == nullptr || app->state.optflag[0] != 0)
@@ -127,7 +128,6 @@ bool SelectedBoneScaleReadout(MMDApp* app, float out[3]) {
     unsigned char* model = app->SelectedModel();
     if (model == nullptr)
         return false;
-    const std::int32_t boneIdx = mdl::Mdl(model)->selectedBone;
     if (boneIdx < 0 ||
         boneIdx >= static_cast<std::int32_t>(mdl::Mdl(model)->boneCount))
         return false;
@@ -164,7 +164,7 @@ bool SelectedBoneScaleReadout(MMDApp* app, float out[3]) {
             direction[axis] = 1.0f;
         } else {
             float local[16] = {};
-            BoneLocalAxes(app, local);
+            BoneLocalAxesForBone(model, boneIdx, local);
             for (int c = 0; c < 3; ++c)
                 for (int k = 0; k < 3; ++k)
                     direction[c] += local[axis * 4 + k] * current.v[k * 3 + c];
@@ -187,6 +187,16 @@ bool SelectedBoneScaleReadout(MMDApp* app, float out[3]) {
             out[axis] = static_cast<float>(after / before);
     }
     return true;
+}
+
+bool SelectedBoneScaleReadout(MMDApp* app, float out[3]) {
+    const auto* model = app && app->SelectedModelSlot() < kModelSlotCount ? app->SelectedModel() : nullptr;
+    const auto* record = mdl::Mdl(model);
+#if !MMD_ORIGINAL_PROFILE
+    return BoneScaleReadoutAt(app, record ? plugins::BoneReadoutIndex(*record) : -1, out);
+#else
+    return BoneScaleReadoutAt(app, record ? record->selectedBone : -1, out);
+#endif
 }
 
 bool SetSelectedBoneScaleAxis(MMDApp* app, int axis, float value) {

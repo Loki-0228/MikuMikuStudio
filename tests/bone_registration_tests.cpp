@@ -83,6 +83,8 @@ struct Fixture {
     }
 
     ~Fixture() {
+        // These records bypass DeleteModel, so retire the model-owned side state here.
+        bone_scale::Forget(Raw());
         for (auto& ring : model->undoRings) {
             for (auto& slot : ring.slots) {
                 mikumikustudio::undo_storage::Delete(slot.bonePose);

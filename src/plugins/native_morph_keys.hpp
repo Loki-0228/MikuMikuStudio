@@ -2,6 +2,7 @@
 #include "mikumikustudio/build_profile.hpp"
 #if !MMD_ORIGINAL_PROFILE
 #include "shared_history.hpp"
+#include <mms/evaluation.h>
 #include <vector>
 namespace mikumikustudio { class MMDApp; }
 namespace mikumikustudio::morph_curve {
@@ -25,6 +26,13 @@ using ModelDeletionOwnerVisitor = void (*)(void*, const std::shared_ptr<Retained
 // The app outlives the retained scene owner/journal. As for bone registration,
 // resident model/pool resources are budgeted separately from this record.
 MmsResult PlanMorphRegistration(MMDApp&, unsigned modelSlot, int morphIndex, int frame,
+    std::shared_ptr<HistoryChange>& out) noexcept;
+MmsResult PlanAllMorphRegistration(MMDApp&, unsigned modelSlot, std::shared_ptr<HistoryChange>& out) noexcept;
+struct RegisteredMorphKey { unsigned morph; int frame; float weight; };
+struct MorphMotionRangeTrack { unsigned morph; const MmsMorphMotionKeyV1* keys; uint32_t count; };
+MmsResult PlanMorphMotionRange(MMDApp&, SharedHistory&, unsigned modelSlot, int first, int last,
+    const std::vector<MorphMotionRangeTrack>&, std::shared_ptr<HistoryChange>& out) noexcept;
+MmsResult PlanVsqMorphImport(MMDApp&, unsigned modelSlot, const std::vector<RegisteredMorphKey>&,
     std::shared_ptr<HistoryChange>& out) noexcept;
 // Deletes only marked morph keys, with the native root/sentinel rules. Other
 // families' marks reject by default; allowOtherMarks is for a caller that

@@ -92,6 +92,8 @@ public:
     // Internal scene/UI services attach their aggregate native candidate to
     // the same transaction; this pointer never crosses the public C ABI.
     MmsResult JoinNative(EditClient&, MmsHandle, std::shared_ptr<HistoryChange>);
+    MmsResult StageNative(EditClient&, MmsHandle,
+        const std::function<MmsResult(std::shared_ptr<HistoryChange>&)>&);
     MmsResult StageProperty(EditClient&, MmsHandle,
         std::shared_ptr<const EditStageGuard>, std::function<MmsResult(PropertyStageToken&)>);
     MmsResult JoinPropertyStage(PropertyStageToken&, EditClient&,

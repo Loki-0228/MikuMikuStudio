@@ -33,7 +33,7 @@
 
 HIS-01 绑定删除、生产420作者复制及负作者结构证据保留。普通负帧跳帧与共同历史现在共用采样器，保留旧v1舍入与插值；相机复用正帧宿主算法。实际回放/跳帧逐字节一致及纯采样专项2785项、相邻198247项通过（本地证据，未随本文发布），full/original构建通过。新作者尚未生产发布；零帧作者/物理视图、保存读取、真实编辑及421/422（本地证据，未随本文发布）继续，HIS03预算、可见/设备验收与整项目标保持开放。
 
-HIS-02 部分实现：已有共同绑定下的纯负拖动使用私有预览及共同确认节点，普通未绑定路径保留原有独立历史；目标上界仍限制为 -1。真实 HWND 移动、取消、捕获丢失及释放通过，正帧/混选/跨零、可见交互和新事务保存重开仍待验证。HIS-03 的生命周期与全局预算仍待进一步核对。
+HIS-02 部分实现。普通启动和测试绑定均使用私有预览，纯正帧、纯负帧和混选可按同一偏移提交。原生相机、灯光、自阴影和重力可混选双向跨零，各自的零帧锚点固定。附件、模型轨道、自由曲线和旧式负键的跨零转换、前台交互及 HIS-03 的全局生命周期预算继续验收。[普通宿主实现及回归](#普通时间轴拖动和帧行)
 
 验收要求：有符号播放头；正负候选同笔准备/发布/撤销；从目标正帧候选取零帧基准；保留作者及选区；OOM/陈旧身份零部分写入；手势取消和释放无悬空。
 
@@ -53,9 +53,137 @@ HIS-02 部分实现：已有共同绑定下的纯负拖动使用私有预览及�
 
 定位：[共同删除协调器](../../src/plugins/native_signed_key_delete.inc)、[负键存储与求值](../../src/animation/negative_frames.cpp)、[对象历史保活](../../src/plugins/scene_object_history.cpp)、[资源计数](../../src/plugins/scene_resource_budget.cpp)、[模型seek](../../src/model/model_frame_seek.cpp)、[全局seek](../../src/app/timeline_advance.cpp)。方向目标准备方案（本地证据，未随本文发布）为历史设计；当前绑定删除已整合共享额度、保活记账去重、联合源守卫及固定发布顺序。该计数不等于HIS-03活体/剪贴板/历史全生命周期总预算，跨零paste与额外命令/视觉验收继续开放。
 
+### 普通时间轴拖动和帧行
+
+普通初始化的时间轴使用宿主共同历史。按下时保留两侧源数据和选择，移动时仅更新预览及命中位置，松开时用最后的指针位置提交一条记录。取消或捕获丢失会还原预览。相机和模型的真实 Win32 窗口夹具各使用 PMX 与 PMD，验证正负混选、同区移动、与先前删除共用撤销和重做，以及保存重开。[相机拖动](../../build/ordinary-timeline-history-20261120/ordinary-window-drag-final/report.json) · [模型拖动](../../build/ordinary-timeline-history-20261120/ordinary-window-model-drag-final-v3/report.json)
+
+命令 255–258 将非负帧位置的骨骼、表情、相机和灯光帧行插删接入同一历史。空操作、失败和负播放头下发起的帧行操作保留原有工程状态。骨骼帧行只把根记录和已有正帧记录纳入候选，首次准备与发布检查新增槽占用。默认 64 MiB 预算下，六笔连续帧行编辑在 PMX 中保留 8,538 字节，在 PMD 中保留 7,782 字节。两种格式均验证逐条撤销、重做、关键帧数据及 PMM 重开。[模型帧行](../../build/ordinary-timeline-history-20261120/ordinary-window-model-frame-lines-final/report.json) · [相机与灯光帧行](../../build/ordinary-timeline-history-20261120/ordinary-window-global-frame-lines-final/report.json) · [相机帧行数据检查](../../build/ordinary-timeline-history-20261120/camera-frame-line-payload.log)
+
+相机和灯光的帧行撤销与重做已支持负播放头。候选保存负轨代次，并用撤销前后各自的零帧姿态独立采样。有已登记负键时，使用原生零帧作为负段端点。没有负键时，使用包含自由曲线的有效零帧。零帧删除把原第一帧并入零帧，重新取样只更新仍与登记数据一致的姿态。负键数据和未登记的手工姿态均保留。普通窗口以 PMX 和 PMD 实测真实当前帧控件、四条命令、逐笔撤销重做及 PMM 重开。[实现](../../src/plugins/native_frame_lines.cpp) · [旧核心复现](../../build/negative-playhead-frame-lines-20261120/baseline-probe-v2.log) · [普通窗口验收](../../build/negative-playhead-frame-lines-20261120/verified-global-frame-lines/report.json) · [定向 CTest](../../build/negative-playhead-frame-lines-20261120/ctest.log) · [旧参考头免清单回归](../../build/legacy-scene-dispatch-ro689h5h/summary.json) · [原生 DX12 的旧版附件 1.31](../../build/negative-playhead-frame-lines-20261120/verified-release-1.31/accessory-tail-flo_ygq3/verification.json)
+
+模型骨骼和表情帧行的负播放头回放复用同一份普通宿主历史。骨骼独立取样变更两侧的零帧平移、四元数和缩放，再取样登记负轨。表情以各自的有效零帧权重取样。候选校验负轨代次，发布时把键池、缩放作者状态和派生姿态一并提交。已在实际 PMX／PMD 窗口验证 255–258、帧 1 并入零帧、保留手工姿态和登记负键，以及 PMM 重开后的负帧采样。需要刚体模式切换或 IK 预备的样本继续由既有独立求值门禁拒绝。四条相机与灯光负帧回放也通过复测。[模型窗口](../../build/model-negative-playhead-frame-lines-20261120/verified-model-frame-lines/report.json) · [全局窗口](../../build/model-negative-playhead-frame-lines-20261120/verified-global-frame-lines/report.json) · [旧核心复现](../../build/model-negative-playhead-frame-lines-20261120/baseline-probe.log)
+
+骨骼求值专项的 299 个断言及 14 项定向 CTest 通过。完整历史套件在 Bullet 模式 0 切到 3 的单次模拟步计数断言失败，旧构建单独运行同一模式也出现同样失败。旧参考头 DLL 的四项免清单检查及标准 Release 的 DX9、原生 DX12 回归通过。[骨骼求值专项](../../build/model-negative-playhead-frame-lines-20261120/bone-evaluation.log) · [CTest 结果](../../build/model-negative-playhead-frame-lines-20261120/ctest-fixture-temp.log) · [Bullet 旧版对照](../../build/model-negative-playhead-frame-lines-20261120/physics-mode-baseline.log) · [Bullet 本轮对照](../../build/model-negative-playhead-frame-lines-20261120/physics-mode-current.log) · [旧参考头派发](../../build/legacy-scene-dispatch-taysnfch/summary.json) · [Release 附件 1.31](../../build/model-negative-playhead-frame-lines-20261120/verified-release-1.31/accessory-tail-ydsx_ua9/verification.json)
+
+初版普通时间轴构建通过 13 项定向 CTest 和 4 项按 `mmd_plugin.h` 编译的旧插件免清单派发回归。最终标准 Release 通过 PMX／PMD 的 DX9 与原生 DX12 各 16 步，以及旧版附件 1.31 插件的原生 DX12 23 步。[定向 CTest](../../build/ordinary-timeline-history-20261120/ctest-final.log) · [旧参考头 DLL 派发](../../build/legacy-scene-dispatch-18hyy_99/summary.json) · [DX9 PMX](../../build/ordinary-timeline-history-20261120/verified-release-dx9/ordinary-morph-pmx-vq0lsdk9/verification.json) · [DX9 PMD](../../build/ordinary-timeline-history-20261120/verified-release-dx9/ordinary-morph-pmd-axjqhe2v/verification.json) · [DX12 PMX](../../build/ordinary-timeline-history-20261120/verified-release-dx12/ordinary-morph-pmx-ky258q32/verification.json) · [DX12 PMD](../../build/ordinary-timeline-history-20261120/verified-release-dx12/ordinary-morph-pmd-tabx1tf2/verification.json) · [附件 1.31](../../build/ordinary-timeline-history-20261120/verified-release-1.31/accessory-tail-rg1ea1em/verification.json)
+
+### 骨骼多选数值输入与登记
+
+多选骨骼后，面板位置、旋转和缩放输入以及「骨骼数值输入」对话框可编辑整批选中骨骼。对话框只应用实际改过的字段，位置按各骨骼的绑定偏移换算。双击面板数值框或使用对应轴按钮可复位，位置的本地位移与欧拉角回到零，缩放回到 1。编辑框内按回车会提交有效输入并登记所选骨骼的当前帧，双击复位后也可以直接按回车登记。位置与旋转各自遵守模型骨骼的可编辑标志。编辑期间切换旋转表示或缩放坐标系，会丢弃对应的旧输入。
+
+普通宿主用真实 PMX 覆盖失焦提交、双击复位、对话框、无主选时的多选、过期输入丢弃、逐批撤销重做及 PMM 保存重开。DX9 和原生 DX12 的启动流程复测了输入后及双击复位后的回车登记。普通启动使用本体撤销环，内部绑定的姿态编辑复用共同历史。 [验收记录](../../build/bone-batch-controls-20261122/verification.json)
+
+### 普通灯光跨零拖动
+
+普通相机模式的原生灯光单族选择通过共同事务跨零。按下时冻结两侧记录和选区，沿同轨选中键计算统一偏移，并按相邻未选键限定范围。恰落在零帧的偏移会朝起点让开，零帧根保持固定。移动中的目标仅用来绘制预览，松开时两份键池一起提交。六个原生灯光数值原样迁移，转入负轨的记录使用原生插值，在重开 PMM 后可反向移回正轨。未选键和零帧数据保留。已登记的自由曲线、零帧入边、映射范围外的原生保留字段，以及没有原生插值记录的已选负键，继续走各自的同区移动路径，跨零转换仍待实现。[正轨候选](../../src/plugins/native_global_key_delete.cpp) · [负轨与偏移](../../src/animation/negative_bound_drag.inc)
+
+普通启动的 PMX 和 PMD 隐藏 Win32 窗口通过双向拖动、落零避让、两侧固定键夹持、纯负视区绘制及命中、取消和失去捕获。每次松开只生成一条共同历史，保留选区，正负两侧分别通过 PMM 保存重开。[窗口验收](../../build/light-cross-zero-20261120/verified-light-v2/report.json) · [14 项定向 CTest](../../build/light-cross-zero-20261120/ctest.log) · [4 项旧参考头 DLL 回归](../../build/legacy-scene-dispatch-ahybtoko/summary.json) · [同区相机拖动](../../build/light-cross-zero-20261120/verified-camera-drag/report.json) · [同区模型拖动](../../build/light-cross-zero-20261120/verified-model-drag/report.json) · [原生 DX12 附件回归](../../build/light-cross-zero-20261120/verified-release-1.31/accessory-tail-t18x0rc2/verification.json)
+
+### 普通环境轨混选跨零拖动
+
+原生灯光、自阴影和重力混选后使用一个按下快照和一条历史记录。各轨的未选邻键共同约束偏移。落在任一轨零帧的偏移会朝起点避开，包括连续多个零帧冲突。正轨和负轨分别准备，跨零前验证新邻接的原生插值与重力整数差值，再一次发布。重力噪声以整数可精确表示的值迁移，保留启用位。自阴影保留模式及原生距离。转入负侧的三类键保留原生取样语义。[正轨候选](../../src/plugins/native_global_key_delete.cpp) · [负轨候选](../../src/animation/negative_frames.cpp)
+
+PMX 和 PMD 普通窗口实测三轨同时双向跨零、纯负视区三条命中表、取消和失去捕获、每次松手的一笔撤销重做，以及正负两侧的 PMM 保存重开。夹具覆盖重力噪声 16777217 和自阴影距离 1.125。原生灯光单轨及相机、模型的同区拖动继续通过。含自由曲线的参与轨、已选旧式负键，以及与其他家族同时选择的跨零转换继续跟踪。[混选验收](../../build/environment-cross-zero-20261120/verified-environment-native-range/report.json) · [灯光单轨](../../build/environment-cross-zero-20261120/verified-light-final/report.json) · [相机同区](../../build/environment-cross-zero-20261120/verified-camera-drag-final/report.json) · [模型同区](../../build/environment-cross-zero-20261120/verified-model-drag-final/report.json) · [定向 CTest](../../build/environment-cross-zero-20261120/ctest-final.log)
+
+按旧参考头编译的 DLL 通过四项免清单派发检查。最终 Release 的 DX9 和原生 DX12 均通过 PMX、PMD 的 16 步原生插件回归。首次并行验证遇到 DX9 窗口消息超时，顺序复测通过。[旧 DLL 派发](../../build/legacy-scene-dispatch-a825gn8l/summary.json) · [DX9 PMX](../../build/environment-cross-zero-20261120/verified-release-dx9-serial/ordinary-morph-pmx-yab6ws2i/verification.json) · [DX9 PMD](../../build/environment-cross-zero-20261120/verified-release-dx9-serial/ordinary-morph-pmd-mkxr0lki/verification.json) · [DX12 PMX](../../build/environment-cross-zero-20261120/verified-release-dx12/ordinary-morph-pmx-gd20l1af/verification.json) · [DX12 PMD](../../build/environment-cross-zero-20261120/verified-release-dx12/ordinary-morph-pmd-lxly9bgl/verification.json)
+
+附件 ABI 1.31 的原生 DX12 单独复测通过 23 步，覆盖普通撤销重做、另存为及 PMM 重开。首次运行在第 22 步之后的另存为遇到文件读取失败。[首次报告](../../build/environment-cross-zero-20261120/verified-release-1.31/accessory-tail-piifyr8q/verification.json) · [复测报告](../../build/environment-cross-zero-20261120/verified-release-1.31-serial/accessory-tail-qr9ehsku/verification.json)
+
+### 普通相机与环境轨混选跨零拖动
+
+相机和环境轨共用位置约束、私有预览和提交。计划保留相机的 24 个原生插值字节、固定零帧、原生单位值和目标父模型及骨骼。两侧候选准备后才交换存储，负侧的父模型与正侧记录共用历史保活记账。PMX 和 PMD 普通窗口验收了两类固定邻键、取消、每次松手的一笔撤销重做、两个不同的父骨骼、负区间小数帧采样及两侧 PMM 重开。含自由曲线及已选旧式负键仍支持原有同区拖动。[正帧实现](../../src/plugins/native_global_key_delete.cpp) · [负帧实现](../../src/animation/negative_frames.cpp) · [窗口验收](../../build/camera-cross-zero-accessory-remove-20261120/verified-camera-cross-zero-v3/report.json)
+
+同一核心通过灯光、自阴影和重力的混选回归，以及按旧参考头编译的 DLL 的四项免清单派发检查。[环境轨回归](../../build/camera-cross-zero-accessory-remove-20261120/verified-environment-regression/report.json) · [旧 DLL 派发](../../build/legacy-scene-dispatch-uitbbwgr/summary.json)
+
+### 普通模型对象导入
+
+`mms.scene.edit` 1.3 按指定的 UTF-8 路径导入 PMD 或 PMX，先在独立场景准备物理资源，再把模型和纹理一并发布。普通文件对话框及拖放共用提交入口。启用旧 MME 或 MMHack 时仍使用原窗口加载路径。一次成功导入占一条历史记录，撤销恢复原编辑选区，重做分配新的运行时代次。[SDK](../../sdk/mms/edit.md#模型导入) · [私有加载](../../src/model/model_import.cpp) · [共享历史](../../src/plugins/native_object_commands.cpp)
+
+原生 DX12 的免清单 DLL 导入带中文路径的 PMX，再导入 PMD 到同一槽位。DX9 通过窗口和拖放重复验证。三组均核对实际来源路径、菜单状态、冻结网格、刚体和关节、导入与删除的撤销顺序、源文件失效后的重做及 PMM 重开。完整历史链使用隔离测试的 256 MiB 预算，默认 64 MiB 会裁剪较早记录。[原生 DX12 插件](../../build/scene-model-import-final-20261121/plugin-dx12/model-import-9bjujdc1/verification.json) · [DX9 窗口](../../build/scene-model-import-final-20261121/window-dx9/model-import-6drll5ug/verification.json) · [DX9 拖放](../../build/scene-model-import-final-20261121/drop-dx9/model-import-s2i2dg42/verification.json)
+
+模型导入期间保留已有 DX12 设备，发布后按新几何请求刷新。原 1.20 求值探针在同一 Release 通过负帧前后外亲、IK 和实时 DX12 矩阵回归。C11 与 C++17 验证了先前版本的表前缀和新增函数位置。原生 1.0 DLL 与实际 MMEffect 0.37 通过嵌套离屏效果回归。[负帧回归](../../build/scene-model-import-final-20261121/dx12-signed/signed-dependency-4cu7b35o/verification.json) · [布局](../../build/scene-model-import-final-20261121/probe-build.log) · [旧 MME](../../build/scene-model-import-final-20261121/old-mme/summary.json)
+
+### 普通模型对象删除
+
+普通模型面板的命令 437 与 `mms.scene.edit` 1.2 的 `removeModel` 共用模型保活事务。宿主保存模型、刚体和关节，并把外亲解除与对象退役发布为一条撤销记录。普通窗口保留确认步骤。插件按当前代次定位模型，撤销恢复原逻辑 ID 并发布新代次。删除当前模型进入相机模式，撤销恢复该模型的选区。删除未选模型时保留另一模型的选区。重做重新派发带有移除前引用的事件。[SDK](../../sdk/mms/edit.md#模型删除) · [宿主事务](../../src/plugins/native_object_commands.cpp) · [绑定和物理保活](../../src/plugins/scene_object_history.cpp)
+
+真实双 PMX 工程在 DX9 与原生 DX12 通过插件删除，在 DX9 另通过普通删除按钮。回归覆盖负帧外亲、IK、原有快照继续读取、过期代次拒绝、撤销重做和 PMM 重开。刚体夹具验证两条刚体记录、弹簧关节以及关节连接的对象身份。原生 DX12 在源 PMX 无效期间完成撤销重做并验证绘制顺序及选区，恢复源后 PMM 重开通过。定向宿主测试验证物理资源版本、碰撞对象和约束的撤销及重做。[DX9 插件](../../build/scene-model-remove-abi-20261121/dx9-plugin/signed-dependency-hnobs_ws/verification.json) · [原生 DX12 插件](../../build/scene-model-remove-abi-20261121/dx12-plugin/signed-dependency-35hhtmsg/verification.json) · [DX9 窗口](../../build/scene-model-remove-abi-20261121/dx9-window/signed-dependency-20d6hr1x/verification.json) · [PMX 刚体](../../build/scene-model-remove-abi-20261121/physical-model/signed-dependency-isiqjl7r/verification.json) · [源文件失效时撤销重做](../../build/scene-model-remove-abi-20261121/source-unavailable-final/signed-dependency-q0y_zkky/verification.json) · [物理资源](../../build/scene-model-remove-abi-20261121/physics-resources.log) · [物理成员关系](../../build/scene-model-remove-abi-20261121/physics-membership.log)
+
+C11 和 C++17 核对了 1.2 布局及旧前缀。同一 Release 的 1.1 附件导入与删除回归通过，原始 1.0 DLL 和真实 MMEffect 0.37 也通过了附件嵌套离屏回归。模型的旧 MME 手工分配和离屏所有权恢复继续跟踪。 [布局检查](../../build/scene-model-remove-abi-20261121/probe-build.log) · [1.1 附件回归](../../build/scene-model-remove-abi-20261121/accessory-v1.1/accessory-delete-leih5y3b/verification.json) · [1.0 DLL 与旧 MME](../../build/scene-model-remove-abi-20261121/previous-v1-mme/summary.json)
+
+### 普通附件对象删除
+
+附件面板的删除命令 473 使用普通宿主的共同历史。确认删除后保留附件本体、关键帧池和附件曲线，撤销恢复父骨骼挂接、绘制顺序和两处选区。撤销优先处理较新的旧式负帧编辑。重做重新派发移除事件，插件收到该次移除前的对象代次。DX9 和原生 DX12 的普通 Release 配合免清单原生 DLL 通过取消、删除、交错撤销、重做及 PMM 保存重开。[普通命令](../../src/plugins/native_object_commands.cpp) · [DX9 验收](../../build/camera-cross-zero-accessory-remove-20261120/verified-accessory-dx9-v2/accessory-delete-0jq7m21b/verification.json) · [原生 DX12 验收](../../build/camera-cross-zero-accessory-remove-20261120/verified-accessory-dx12-v2/accessory-delete-8umxrb9p/verification.json)
+
+`mms.scene.edit` 1.0 的 `removeAccessory` 共用该删除事务。免清单原生 DLL 经普通启动和 UI 任务提交，DX9 验证逐笔撤销相机登记与附件删除，原生 DX12 验证删除与同槽 OBJ 导入的撤销重做。两个配置均校验移除事件、旧来源快照存续、旧代次拒绝、附件作者数据恢复和 PMM 保存重开。旧删除探针的原始 DLL 在同一 Release 上通过窗口删除回归。C11 与 C++17 验证了新表和既有表的布局。[契约](../../sdk/mms/edit.md#附件删除) · [DX9](../../build/scene-accessory-edit-abi-20261121/plugin-dx9/accessory-delete-rz437wvy/verification.json) · [原生 DX12](../../build/scene-accessory-edit-abi-20261121/plugin-dx12/accessory-delete-uejy6rmf/verification.json) · [原 DLL](../../build/scene-accessory-edit-abi-20261121/old-plugin-window/accessory-delete-ih4o3cgw/verification.json) · [ABI 构建](../../build/scene-accessory-edit-abi-20261121/probe-build.log)
+
+同一 Release 并行加载真实 MMEffect 0.37 和原生删除驱动。驱动按源路径找到未选中的第一件附件，删除后第二件仍在原选区。两次撤销后第二件继续选中。DX9 恢复同名离屏通道中的手工分配与隐藏状态，D3D9On12 同时恢复嵌套通道。新进程重开保存的 PMM 后分配继续生效，原工程 EMM 按字节保留。[DX9](../../build/scene-accessory-edit-abi-20261121/mme-plugin-dx9-final/summary.json) · [D3D9On12](../../build/scene-accessory-edit-abi-20261121/mme-plugin-on12-final/summary.json) · [窗口回归](../../build/scene-accessory-edit-abi-20261121/mme-window-regression/summary.json)
+
+### 普通附件同槽导入与撤销
+
+`mms.scene.edit` 1.1 开放同一附件导入事务。免清单原生 DLL 在普通启动中导入 X、VAC、中文文件名 OBJ、FBX 和 Alembic。各格式通过错误拒绝和输出不变、返回对象引用、同槽删除与导入的逐笔撤销、源输入失效后的重做，以及导入附件的 PMM 保存重开。Alembic 重开使用工程缓存，缓存与导入的归档字节一致，原路径文件仍无效。FBX 在重开前恢复源文件。[SDK](../../sdk/mms/edit.md#附件导入) · [X／DX9](../../build/scene-accessory-import-abi-20261121/static-x/accessory-delete-o0eg26il/verification.json) · [VAC／DX9](../../build/scene-accessory-import-abi-20261121/static-vac/accessory-delete-ipopow8k/verification.json) · [OBJ／原生 DX12](../../build/scene-accessory-import-abi-20261121/static-obj/accessory-delete-5lxcjbf5/verification.json) · [FBX／DX9](../../build/scene-accessory-import-abi-20261121/dynamic-fbx-restored/accessory-delete-9hqsnjs4/verification.json) · [Alembic／原生 DX12](../../build/scene-accessory-import-abi-20261121/dynamic-abc/accessory-delete-rvg9q4lp/verification.json)
+
+C11 和 C++17 核对了 1.0 的 24 字节前缀和 1.1 追加的入口，免清单 DLL 同时验证两版函数表协商。在本批 Release 上，上一批的原始 1.0 DLL 与真实 MMEffect 0.37 在 D3D9On12 继续通过附件删除、撤销及嵌套离屏通道恢复。[布局构建](../../build/scene-accessory-import-abi-20261121/probe-build.log) · [原 1.0 DLL 和旧 MME](../../build/scene-accessory-import-abi-20261121/previous-v1-mme/summary.json)
+
+普通窗口的附件删除是共同历史中的一个操作。撤销恢复原附件、绘制顺序、关键帧、外亲和时间轴选区，重做会再次移除附件。DX9 验证删除与相机登记按编辑顺序撤销，原生 DX12 验证同槽导入与删除各自撤销。两组均覆盖取消删除、重做和 PMM 重开。三个附件的回归验证了删除中间一项后，撤销恢复附件列表和时间轴列表的原顺序与选区，PMM 重开保留顺序。[DX9](../../build/accessory-delete-current-release-20261121/candidate-dx9/accessory-delete-g1hjn4nn/verification.json) · [原生 DX12](../../build/accessory-delete-current-release-20261121/candidate-dx12/accessory-delete-m_z0cxbm/verification.json) · [三附件顺序](../../build/accessory-delete-current-release-20261121/three-accessories-26zhmney/verification.json)
+
+普通窗口的附件载入按钮和拖放将 `.x`、`.vac`、`.obj`、`.fbx` 和 `.abc` 接入共同历史。导入事务准备独立关键帧池、纹理和对象身份，并保留对象供撤销与重做。删除 A 后在同一槽位载入 B，连续撤销先撤回 B 再恢复 A。重做使用保留的 B，移除通知包含移除当时的对象代次。启动默认地板沿用启动加载。使用内置 MMHack 时，真正的旧 MME 也走共同历史。受管原版外部 MMHack 的 X／VAC 建立记录、撤销及重做见[原版桥回归](#原版外部-mmhack-的-x-与-vac-导入历史)。[普通入口](../../src/render/accessory.cpp) · [共同历史](../../src/plugins/native_object_commands.cpp)
+
+前一版在载入 B 后撤销时仍保留 B。新版通过三个格式的真实窗口验证。测试在重做前将隔离的 B 文件改为无效内容，重做仍能恢复原 B，恢复后的 A 通过正负帧数据、选区、挂接和 PMM 重开核对。[旧版复现](../../build/accessory-slot-import-history-20261120/baseline-x-dx9/accessory-delete-b1sb7cay/verification.json) · [X／DX9](../../build/accessory-slot-import-history-20261120/verified-x-dx9/accessory-delete-zbh4q9tf/verification.json) · [VAC／DX9](../../build/accessory-slot-import-history-20261120/verified-vac-dx9/accessory-delete-z3ycjmcr/verification.json) · [OBJ／原生 DX12](../../build/accessory-slot-import-history-20261120/verified-obj-dx12/accessory-delete-knykkrkg/verification.json)
+
+三个格式也通过实际窗口拖放的连续撤销、重做及 PMM 重开。新版通过旧参考头 DLL 的四项免清单派发检查。[X 拖放／原生 DX12](../../build/accessory-slot-import-history-20261120/verified-drop-x-dx12/accessory-delete-jspfgoo_/verification.json) · [VAC 拖放／原生 DX12](../../build/accessory-slot-import-history-20261120/verified-drop-vac-dx12/accessory-delete-kn1uxhtq/verification.json) · [OBJ 拖放／DX9](../../build/accessory-slot-import-history-20261120/verified-drop-obj-dx9/accessory-delete-5wtqxahl/verification.json) · [旧 DLL 派发](../../build/legacy-scene-dispatch-5klle088/summary.json)
+
+动态 FBX 删除时将网格缓存从场景播放表转入历史，撤销时恢复同一个采样器及其变速设置。共同历史计入 ufbx 场景和最近一帧的几何缓冲。宿主窗口的删除、撤销及重做命令通过实测，源 FBX 已被替换成无效数据时仍可恢复可渲染的亚帧网格。普通 Release 同时通过 X／VAC 的 DX9 及 OBJ 的原生 DX12 同槽复用和 PMM 重开。[FBX 回归](../../build/accessory-delete-20261121/fbx-test.log) · [X／DX9](../../build/accessory-delete-20261121/verified-x-dx9/accessory-delete-hjrlyj54/verification.json) · [VAC／DX9](../../build/accessory-delete-20261121/verified-vac-dx9/accessory-delete-c7l50ncn/verification.json) · [OBJ／原生 DX12](../../build/accessory-delete-20261121/verified-obj-dx12/accessory-delete-24ucei2m/verification.json)
+
+动态 Alembic 删除也进入共同历史。撤销保留同一对象、缓存采样时间和变速设置。最后一个引用缓存的场景对象被移除时，宿主释放 Alembic SDK 播放读取器，历史只保留文件、采样元数据及已计量的对象数据。同一缓存文件在场景或历史有引用期间允许多个实例读取。撤销后，宿主通过保留的文件句柄重新打开读取流。[对象历史](../../src/plugins/scene_object_history.cpp) · [缓存所有权](../../src/io/mesh_bake_cache.cpp) · [Windows 文件重开语义](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-reopenfile)
+
+窗口测试核对了删除、撤销、重做、变速后四帧的拓扑和空网格，以及父变换和 UV。普通 DX9 Release 从文件选择器导入动画，在原 `.abc` 已失效的条件下从工程缓存启动并完成相同的删除往返，另存的缓存文件字节完全一致，再次启动可重开。独立缓存回归还覆盖模型和附件共享同一个 archive、两者都移入历史及最终释放各自绑定。普通 X 附件在最新原生 DX12 Release 通过免清单探针回归。[动态网格窗口测试](../../build/alembic-delete-20261121/import-test.log) · [普通 Release](../../build/alembic-delete-20261121/verified-release-alembic/summary.json) · [共享缓存](../../build/alembic-delete-20261121/cache-test.log) · [原生 DX12 回归](../../build/alembic-delete-20261121/verified-x-dx12/accessory-delete-r7f9psah/verification.json)
+
+动态附件导入在合并进共同历史前准备临时 Alembic 缓存或 FBX 采样器，发布时再将其接入场景。未发布的对象被释放时同时清理其缓存。撤销导入会移除对应时长，重做用保留的数据恢复原对象。默认播放、视频和图像序列范围从当前活动缓存计算。窗口回归覆盖连续导入、逆序撤销、在两份输入失效时按原顺序重做、原对象指针、变速采样及 PMM 重开。[事务准备](../../src/render/accessory.cpp) · [活动缓存范围](../../src/io/mesh_bake_cache.cpp) · [导入与变速回归](../../build/dynamic-accessory-import-20261121/import-test.log)
+
+普通 Release 在 DX9 和 DX12 启动配置均通过真实文件对话框导入 Alembic、免清单 DLL 发送 `WM_DROPFILES` 导入 FBX、两次撤销及重做和重新启动。重做时两份输入均已失效。重开 PMM 时 Alembic 从保存的缓存读取，FBX 使用已恢复的原文件。无效 Alembic 拒绝及保留重做历史由宿主测试检查，最新原生 DX12 Release 的普通 OBJ 同槽导入也通过回归。[DX9](../../build/dynamic-accessory-import-20261121/confirmed-dx9/summary.json) · [DX12 启动](../../build/dynamic-accessory-import-20261121/confirmed-dx12/summary.json) · [OBJ](../../build/dynamic-accessory-import-20261121/verified-static-obj/accessory-delete-6645ciy8/verification.json)
+
+内置 MMHack 通过私有导出 `MMSSetMmeAccessoryPreparation`（序号 25）在当前线程的附件准备阶段暂停记录借用地址、纹理输出和文件通知。实际 D3DX 资源创建、包装和引用释放照常进行。共同历史提交后，`SceneRouter` 通过 `MMSLegacyObjectBacking` 枚举已发布附件，派发真实 MMEffect 的创建与删除回调。原版外部 MMHack 尚缺少该准备契约。[宿主作用域](../../src/render/accessory.cpp) · [私有导出](../../src/legacy_mmhack/MMHack.def) · [场景回调](../../src/legacy_mmhack/scene_router.cpp)
+
+真实 MMEffect 0.37 在 DX9 和 D3D9On12 均通过 `.x` 导入撤销的像素读回，撤销后为零，重做后恢复对应的 286,146 和 286,524 个绿色像素。普通 D3D9On12 Release 使用载入对话框验证，真实 MME 保存的 EMM 在撤销后移除附件及默认 `.fx` 对应项，重做后恢复。FBX 和 Alembic 也通过普通 Release 导入、撤销、源文件失效后重做和保存。手工材质效果分配的历史恢复见[附件删除回归](#附件删除恢复旧-mme-手工分配)。[DX9](../../build/mme-accessory-history-20261121/pixel-dx9/summary.json) · [D3D9On12](../../build/mme-accessory-history-20261121/pixel-dx12/summary.json) · [实际 EMM](../../build/mme-accessory-history-20261121/ordinary-mme-on12/summary.json) · [动态附件](../../build/mme-accessory-history-20261121/ordinary-dynamic-on12/summary.json) · [桥接单测](../../build/mme-accessory-history-20261121/bridge-ctest.log)
+
+### 附件删除恢复旧 MME 手工分配
+
+普通删除先从内置 MMHack 与真实 MME 取得临时 EMM，把该附件的整件和逐材质分配及显示状态计入共同历史。撤销发布附件后，先让 MME 观察新的对象表，再按当前绘制顺序和源路径核对身份，把保留的条目合并到实时 EMM。临时通知保留原工程的效果路径上下文，也保留其他对象的现有分配。重做删除会按此时的分配重新取样。[历史入口](../../src/plugins/native_object_commands.cpp) · [MME 桥接](../../src/render/native_mesh.cpp)
+
+真实 MMEffect 0.37 通过普通窗口的删除、撤销、重做和再次撤销。D3D9On12 覆盖整件、逐材质和材质隐藏，DX9 覆盖逐材质与隐藏。验证了自动保存开、关两种设置及原工程 EMM 保留。[旧版复现](../../build/mme-manual-assignment-history-20261121/baseline-on12/summary.json) · [整件](../../build/mme-manual-assignment-history-20261121/object-final/summary.json) · [逐材质／D3D9On12](../../build/mme-manual-assignment-history-20261121/subset-final/summary.json) · [逐材质／DX9](../../build/mme-manual-assignment-history-20261121/subset-dx9-final/summary.json) · [文本合并定向检查](../../build/mme-manual-assignment-history-20261121/parser-test.log)
+
+同一条历史也保留离屏通道分配。宿主先恢复主效果，再按资源裸名、所属对象稳定 ID、材质、父通道和定义 FX 对应实时通道。附件是通道目标时只恢复该附件的分配。附件创建通道时，恢复该通道及其子通道对仍存活对象的分配和显示状态。新对象即使复用槽位或源文件，也不继承旧分配。保存的快照计入历史预算。单份 EMM 上限 4 MiB，最多解析 4096 个离屏页面，每次恢复最多重放八轮。歧义、循环和定义 FX 已更换的通道保留实时分配。同路径 FX 的内容热更新在 EMM 中没有版本标识。[合并规则](../../src/render/legacy_mme_offscreen_history.hpp) · [宿主接线](../../src/render/native_mesh.cpp)
+
+普通 Release 配合内置 MMHack 和真实 MMEffect 0.37，在 DX9 和 D3D9On12 都通过同名通道的删除、撤销、重做、再次撤销及新进程重开 PMM。D3D9On12 另覆盖由父通道手工 FX 动态注册的子通道。两次撤销均先重放父通道，再重放子通道并收敛。两种配置都核对了其他对象的现有分配以及原 EMM 字节。文本夹具另覆盖同名页换序、材质级嵌套、同槽新对象和同名资源换 FX。[旧版复现](../../build/mme-offscreen-history-20261121/baseline/summary.json) · [DX9](../../build/mme-offscreen-history-20261121/final-dx9/summary.json) · [D3D9On12](../../build/mme-offscreen-history-20261121/final-on12/summary.json) · [定向回归](../../build/mme-offscreen-history-20261121/parser.log)
+
+受管原版 MMHack 也用 PMM 文件通知对已发布对象取样和重放。旧版在撤销后重新列出附件，但主效果为 `none`，原离屏通道随之丢失。新版用原版 MMHack 和 MMEffect 0.37 在普通 DX9 窗口通过删除、撤销、重做、两层离屏通道和新进程保存重开。回归覆盖 EMM 自动保存开、关，原工程 EMM 和插件源文件逐字节保留。携带 `dx12mmepatch` 请求 D3D9On12 时，原版桥沿用宿主 DX9 回退。内置桥的 D3D9On12 独立回归通过。原版桥缺少私有附件准备契约，X／VAC 通过原版文件网格入口登记，见[原版桥回归](#原版外部-mmhack-的-x-与-vac-导入历史)。[原版基线](../../build/mme-external-accessory-20261121/baseline-dx9/summary.json) · [DX9 自动保存开](../../build/mme-external-accessory-20261121/candidate-dx9/summary.json) · [DX9 自动保存关](../../build/mme-external-accessory-20261121/final-dx9-off/summary.json) · [原版请求 On12](../../build/mme-external-accessory-20261121/external-request-on12/summary.json) · [内置桥](../../build/mme-external-accessory-20261121/builtin-regression/summary.json)
+
+### 原版外部 MMHack 的 X 与 VAC 导入历史
+
+受管原版桥也可以通过普通入口撤销 `.x` 和引用 X 网格的 `.vac` 导入。私有准备把最终 `AccessoryRecord::mesh` 地址交给已加载的 `D3DXLoadMeshFromXW`，保留桥接返回的网格包装。共同历史提交同一个对象后，真实桥在 `BeginScene` 中登记它。准备失败的候选不进入场景枚举。VAC 先查描述文件所在目录，再使用项目与安装的 `UserFile` 路径，避开进程当前目录的同名文件。[附件导入](../../src/render/accessory.cpp) · [VAC 路径](../../src/model/path_resolve.cpp)
+
+原版 MMHack 和 MMEffect 0.37 的普通 DX9 窗口测试覆盖 X 和迁移过的 VAC。纹理路径在创建网格后被拒绝，随后有效文件可占用同一槽位。撤销移除附件和真实 EMM 条目。重做在源网格和 VAC 临时失效时恢复原对象及其默认效果，恢复源文件后可在新进程重开 PMM。X 的定向夹具实际读回撤销时 0、重做时 286,146 个绿色效果像素。内置桥的普通 VAC 流程通过同版回归。[旧版缺失撤销](../../build/mme-external-import-20261121/baseline-x-confirmed/summary.json) · [X](../../build/mme-external-import-20261121/isolated-preferences-x/summary.json) · [VAC](../../build/mme-external-import-20261121/isolated-preferences-vac/summary.json) · [像素读回](../../build/mme-external-import-20261121/pixel-final/summary.json) · [内置桥](../../build/mme-external-import-20261121/isolated-preferences-builtin/summary.json) · [路径检查](../../build/mme-external-import-20261121/path.log)
+
+当自动保存处于关闭状态，历史取样的两次临时菜单切换只在当前线程访问快照目录中的偏好副本。普通窗口核对了操作前后的自动保存状态、持久 `MMEffect.ini` 字节与临时副本清理。定向真实插件夹具也保留了注入的附加配置项。原版外部桥对 OBJ、FBX 和 Alembic 的导入历史与创建回调继续验收。[偏好文件隔离](../../src/exports/effect_paths.cpp) · [快照作用域](../../src/render/native_mesh.cpp)
+
 ### 其余原生命令与生产mms.edit迁移
 
-AttachEditHost仍在migrationTest门内。散布、全部表情、ResetModelSelection等独立记录不等于完整共同历史生产接线。普通默认路径已有同名骨骼/表情跨模型粘贴、更换剪贴板后的撤销重做及两次真实PMM保存重开证据，完整与原始兼容配置通过。同名粘贴与保存重开证据（本地证据，未随本文发布） 本次未启用NativePoseTestBinding，仅补普通路径基线；不代表全部mms.edit生产接线或真实桌面验收。
+普通启动的模型时间轴通过命令 423 和 Delete 入口将选中的正负关键帧合为一笔共同历史。命令先收集两侧选区，再一起准备和发布。较新的旧负帧操作通过其历史游标优先撤销。PMX／PMD 普通宿主通过实际范围选择、表情插件写回交错撤销重做、保留区间外关键帧及 PMM 保存重开。[模型时间轴验收](../../build/ordinary-model-key-deletion-20261119/verification.json)
+
+普通启动的相机模式复用共同删除计划，覆盖相机、灯光、自阴影、重力和附件。真实 PMM 在 DX9 和原生 DX12 视口中通过按钮删除、负帧登记交错撤销、跨播放头重做及重新载入。旧 ABI 3 DLL 读回正帧记录、选区和保留关键帧，PMM 扩展验证负帧数据及选区逐字节恢复。[相机时间轴验收](../../build/ordinary-global-key-deletion-20261119/verification.json)
+
+普通初始化已将全部表情登记（229）、强制粘贴（250）及 VSQ 菜单（224）和拖放接入共同历史。提交前核对场景、目标和历史游标，成功后清理原有重做分支。模型或相机面板切换保留共同历史按钮的可用状态。PMX 和 PMD 通过普通 Release 启动，实际菜单和拖放验证正负表情登记、跨零 VSQ、交错撤销重做及 PMM 重开。DX9 和原生 DX12 下的 PMX 与 PMD 分别通过 16 步，同一模型在两种渲染路径保存的负帧关键帧记录逐字节一致。[DX9 PMX](../../build/ordinary-morph-workflow-abi-20261120/verified-dx9/ordinary-morph-pmx-1du9xzed/verification.json) · [DX9 PMD](../../build/ordinary-morph-workflow-abi-20261120/verified-dx9/ordinary-morph-pmd-y60vg36j/verification.json) · [原生 DX12 PMX](../../build/ordinary-morph-workflow-abi-20261120/verified-dx12/ordinary-morph-pmx-dq4ay9ax/verification.json) · [原生 DX12 PMD](../../build/ordinary-morph-workflow-abi-20261120/verified-dx12/ordinary-morph-pmd-w515c9xc/verification.json) · [普通强制粘贴夹具](../../build/ordinary-edit-history-20261120/force-paste-ordinary/report.json)
+
+同一份 Release 用先前构建的 1.31 附件 DLL 在原生 DX12 中通过 23 步，13 项定向 CTest 通过。[1.31 回归](../../build/ordinary-edit-history-20261120/compatibility-1.31/accessory-tail-m41674_e/verification.json) · [定向 CTest](../../build/ordinary-edit-history-20261120/ctest.log)
+
+旧模型撤销环以模型生命周期、槽号和记录代次校验回放。建立新记录或改写旧槽会更新槽代次，正常撤销重做保留原代次。普通历史用它判定较早共同记录何时可以回放。原生本地编辑开启新分支时，共同历史丢弃旧重做并推进修订。旧撤销记录和模型的二进制布局维持既有契约。独立普通窗口用 PMX 与 PMD 触发 30 次本地编辑，槽号绕回后先撤销最新的本地编辑。同一测试验证回到原槽后恢复共同记录、本机撤销按钮状态、共同与本地重做顺序及新本地分支作废旧共同重做。定向检查另覆盖模型地址复用。[普通窗口 PMX／PMD](../../build/legacy-undo-wrap-fixture-20261120/verified-fresh/report.json) · [槽代次定向检查](../../build/legacy-undo-chronology-20261120/receipt-check/verification.log) · [定向 CTest](../../build/legacy-undo-chronology-20261120/ctest.log)
+
+冻结表情探针在同一 Release 上通过 PMX 与 PMD 的 DX9 和原生 DX12 回归。旧 1.31 附件探针通过原生 DX12 回归。[DX9 PMX](../../build/legacy-undo-chronology-20261120/compatibility-ordinary-dx9/ordinary-morph-pmx-m1l0o586/verification.json) · [DX9 PMD](../../build/legacy-undo-chronology-20261120/compatibility-ordinary-dx9/ordinary-morph-pmd-89n83pyn/verification.json) · [原生 DX12 PMX](../../build/legacy-undo-chronology-20261120/compatibility-ordinary-dx12/ordinary-morph-pmx-lb24vy6q/verification.json) · [原生 DX12 PMD](../../build/legacy-undo-chronology-20261120/compatibility-ordinary-dx12/ordinary-morph-pmd-_mrucymn/verification.json) · [1.31 附件回归](../../build/legacy-undo-chronology-20261120/compatibility-1.31/accessory-tail-c5xxd7sv/verification.json)
+
+首轮窗口夹具在同一进程先重开 PMM，再用测试代码直接改模式，PMX 在面板绘制触发访问异常，PMD 在 NVIDIA 驱动退出时触发访问异常。拆成独立普通窗口验证后两例均正常退出，单独的普通 Release PMM 重开回归也正常退出。[首轮夹具日志](../../build/legacy-undo-wrap-fixture-20261120/verification.log)
+
+AttachEditHost 仍由 migrationTest 控制。其余本地和共同历史入口继续迁移。普通启动已有同名骨骼和表情跨模型粘贴、更换剪贴板后的撤销重做及真实 PMM 保存重开证据。
 
 普通时间轴复制左臂第 10 帧和右臂第 14 帧，在第 40 帧反转粘贴。右臂已有第 40 帧被镜像覆盖，左臂插入第 44 帧，中心轨道和源帧保持。位置 X、四元数 Y/Z 按预期翻转，原生插值和物理标志保留。换掉剪贴板后，一次撤销恢复覆盖前的内容并移除插入帧，一次重做恢复整次操作。真实 PMM 保存重开后，两个镜像关键帧仍正确。 完整和原始兼容 x64 Release 的隐藏 Win32/D3D9 宿主，非活动私有桌面、合成 PMX、受控选区和真实时间轴命令。main 的普通左右匹配、镜像和登记源码相同，ABI 命令另有共同历史入口和分配保护。只对照 main 源码，指定 main 程序未运行。本轮仅覆盖标准左右名称、非负帧和默认编辑路径，前台鼠标操作、重复或复杂左右名称、共同历史及负帧另有范围。 反转粘贴与重开验收（本地证据，未随本文发布）
 
@@ -75,7 +203,25 @@ AttachEditHost仍在migrationTest门内。散布、全部表情、ResetModelSele
 2. 提供可撤销的区间写回。按模型身份、动作修订、目标骨骼和帧区间验证后原子提交。区间外的键与曲线、无关骨骼、表情、IK 和外亲都保留；模型被替换、动作已修改、取消或提交失败时不改工程。整批一次撤销或重做。生产开放沿用 EDIT-02 的门禁。
 3. 通过 MMS 原生菜单打开独立窗口，复用上游 Python 生成逻辑。验收选区读取、生成、范围写回、撤销重做、保存重开和过期拒绝。确定性夹具与真实推理分别留证。
 
-目前只有源码核查。旧版 DLL 的窗口观察能力保留；原版固定地址、日文窗口自动化和内嵌面板不属于这条原生路径的验收条件。
+第一阶段已接入普通启动的 `mms.scene.evaluate` 1.8。公开 SDK 插件在标准 Release 的四次真实 PMM 打开中读回 `-7`、`15` 和 `31` 帧、选中标记及原始控制点，在一份实际模型中读取 7 个 IK 开关，并在相机模式下通过显式模型身份取得快照。后台读取、模型代次拒绝及保留句柄跨工程验证通过。受控区间写回和原生动作生成仍按第二、第三阶段验收。[SDK 契约](../../sdk/mms/evaluation.md#18-已登记骨骼动作快照) · [运行记录](../../build/bone-motion-abi-20261119/verification.json)
+
+第二阶段的非负帧区间通过 `mms.scene.evaluate` 1.9 接入普通模型编辑。公开 ABI 插件一次替换两条骨骼轨道，覆盖写入、删除、坏记录整批拒绝和过期快照拒绝。用原生撤销及重做按钮验证整笔还原及重放，随后通过普通 PMM 保存及重开读回插值、尺度和物理标记。独立曲线专项验证保留区间外没有登记为原生键的控制点。[SDK 契约](../../sdk/mms/evaluation.md#19-骨骼动作区间写回) · [标准 Release 验证](../../build/bone-motion-write-abi-20261119/verification.json)
+
+1.10 将负帧和跨零编辑接入同一撤销事务，并在 PMM 扩展中保存负键的原生插值、尺度控制点和物理标记。独立 SDK 插件在普通 Release 启动中验证负播放头、正播放头、首次插入负帧和 1.9 接口回归。验收包含坏记录整批拒绝、过期快照拒绝、整笔撤销重做，以及 PMM 保存重开。通用编辑服务、全部原生命令混合历史、负帧自由曲线持久化和真实动作生成继续验收。[SDK 契约](../../sdk/mms/evaluation.md#110-有符号骨骼动作区间写回) · [标准 Release 验证](../../build/signed-bone-write-abi-20261119/verification.json)
+
+已挂接共同历史的宿主支持 `mms.edit` 1.1。`stageBoneMotionRange` 复用 1.10 的键验证与候选计划，将有符号骨骼键和插件 serializer 状态纳入一次原子提交。独立 DLL 在 PMX 与 PMD 宿主验证准备失败、取消、相机模式下插件撤销及原生重做、PMM 保存重开。普通生产启动继续使用已开放的独立动作写回入口，`mms.edit` 的生产门禁仍待原生命令迁移。[SDK 契约](../../sdk/mms/edit.md#11-骨骼动作事务暂存) · [验证记录](../../build/motion-edit-transaction-20261119/verification.json)
+
+`mms.edit` 1.2 将 1.12 表情动作写回纳入同一暂存通道。已挂接共同历史的 PMX／PMD 宿主通过独立 SDK DLL 验证首次负帧创建、跨零提交、取消、过期候选、插件拒绝恢复、跨模式撤销重做和 PMM 重开。普通启动的 1.12 独立表情写回通过回归。[SDK 契约](../../sdk/mms/edit.md#12-表情动作事务暂存) · [验证记录](../../build/morph-edit-transaction-20261119/verification.json)
+
+跨模型骨骼区间走 `mms.scene.evaluate` 1.33 的 `replaceBoneMotionBatch` 或 1.34 的 `replaceSignedBoneMotionBatch`。`EvaluationStore` 核对整批快照归属，`ReplaceCapturedBoneMotionBatch` 校验身份、登记摘要和作者数据，`PlanModelBoneMotionBatch` 验证各模型存储互不重叠并准备单笔历史。1.34 联合准备非负键池、负帧作者数据和零帧姿态锚点，未改写的锚点只冻结相关登记轨道。场景最大登记帧由整批计算。已挂接共同历史的宿主可用 `mms.edit` 1.4 的 `stageSignedBoneMotionBatch` 暂存同一请求。[直接登记契约](../../sdk/mms/evaluation.md#134-跨模型有符号骨骼区间登记) · [暂存契约](../../sdk/mms/edit.md#14-跨模型有符号骨骼事务暂存) · [验证记录](../../build/signed-multi-model-bake-20261122/verification.json)
+
+菜单 229「登记全部表情帧」已在普通宿主完成共同历史迁移。命令验证全部表情权重，私有准备正帧键池或负帧记录，并将原生键选区变化纳入同一历史节点。真实 PMX 和 PMD 工程的菜单测试覆盖插入、覆盖、重复登记、插件事务占用、输入拒绝、交错撤销重做和 PMM 保存重开。[命令入口](../../src/window/command_file_menu.cpp#L2708) · [登记验证](../../build/all-morph-registration-20261119/verification.json)
+
+非负表情登记记录支持在负播放头撤销和重做。宿主对照当前和目标零帧，按已经登记的负帧轨道求值，只更新仍与当前登记数据一致的表情。已登记的负帧数据、当前播放头和未登记的表情草稿都保留。负帧来源在准备后新增或改动时，旧候选失效。PMX 和 PMD 的实际菜单及插件回调已验证零帧到负帧区间的插值、恰在负键上的值、草稿及 PMM 重开。生产开放依赖其余原生命令迁移。[跨播放头验收](../../build/morph-cross-sign-history-20261119/verification.json)
+
+命令 250「强制粘贴」的骨骼、表情和附件路径已接入普通宿主的共同历史。打开确认框前捕获原始剪贴板并准备目标，确认后核对对象身份、选区、播放帧和场景修订，整批加入一条历史记录。表达式强制粘贴保留骨骼及显示选区，附件按照选中的槽重定向。PMX 与 PMD 的菜单、工具栏及 Ctrl+F 实测覆盖取消、目标失效、剪贴板变化、末尾坏记录、清空剪贴板后的重做和 PMM 重开。最新核心库以普通初始化及受控初始化分别运行相同的 PMX／PMD 窗口夹具，验证非负播放头的提交、撤销重做和 PMM 重开。旧受控用例还确认了插件事务交错顺序。[普通历史夹具](../../build/ordinary-edit-history-20261120/force-paste-ordinary/report.json) · [受控宿主回归](../../build/ordinary-edit-history-20261120/force-paste-controlled/report.json)
+
+菜单 224 与 VSQ 拖放共用口型导入事务。宿主按原口型规则生成绝对帧表情键，将负帧预备键、零帧权重、正帧关键帧和选区变化一起提交。撤销与重做保留所在播放帧，按该帧的登记值重算表情并保留手动草稿。PMX 和 PMD 实测覆盖菜单文件选择取消、空输入、历史预算拒绝、与真实插件交错撤销、源文件移走后重做、受管窗口接收大写 `.VSQ` 拖放及 PMM 重开。普通 Release 已验收菜单及拖放入口，继续保留原有 `.txt` 分析输出。[DX9 PMX](../../build/ordinary-morph-workflow-abi-20261120/verified-dx9/ordinary-morph-pmx-1du9xzed/verification.json) · [DX9 PMD](../../build/ordinary-morph-workflow-abi-20261120/verified-dx9/ordinary-morph-pmd-y60vg36j/verification.json) · [此前的受控宿主验收](../../build/vsq-history-20261119/verification.json)
 
 - [CPU 几何缓存与附件历史协调](../records/abi-geometry-history-2026-10-22.md)
 - [MMS 相机修复同步到 ABI 分支](../records/abi-mms-camera-sync-2026-10-17.md)

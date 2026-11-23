@@ -89,6 +89,7 @@ void EnsureInterpChannelCombo(MMDApp* app, bool force = false);
 // of the merged select / box-select button 490, whose caption follows the
 // active mode.  Defined in src/window/localize_ui.cpp.
 void RefreshBoneModePanel(MMDApp* app);
+void RefreshModelModeCommands(MMDApp* app);
 void RefreshMenuLanguage(MMDApp* app);   // VA 0x0040B5A0
 bool CreateUIControls(MMDApp* app, HWND hwnd);  // VA 0x00466D20 phase A
 void InitFlagSubsystem(MMDApp* app);       // VA 0x00461E00

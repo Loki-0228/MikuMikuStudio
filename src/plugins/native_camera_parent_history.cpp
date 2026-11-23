@@ -1,5 +1,6 @@
 #include "native_camera_parent_history.hpp"
 #if !MMD_ORIGINAL_PROFILE
+#include "history_runtime.hpp"
 #include "native_camera_follow_ui.hpp"
 #include "native_object_commands.hpp"
 #include "native_pose_scope.hpp"
@@ -71,12 +72,17 @@ bool Ready(MMDApp& app, bool replay = false) noexcept {
 bool Selectable(const mdl::BoneRecord& bone) noexcept {
     return bone.type < mdl::BoneType::InertTip || bone.type == mdl::BoneType::FixedAxis;
 }
+SharedHistory* CameraParentHistory(MMDApp& app, bool readout) noexcept {
+    auto* bound = BoundNativePoseHistory(&app);
+    return bound || !readout ? bound : NativeHistory(&app);
+}
 // All remembered pointers are tested through the current scene membership
 // before dereferencing the model or table. Runtime generation is deliberately
 // absent here: a restored retained owner remains a valid long-term source.
 struct ParentSource {
     MMDApp& app;
     SharedHistory* const history;
+    const bool readout;
     const std::uint64_t scene, pool;
     const int slot;
     unsigned char* const raw;
@@ -85,14 +91,14 @@ struct ParentSource {
     std::shared_ptr<RetainedSceneObject> owner;
     MmsObjectRef identity{};
     explicit ParentSource(MMDApp& value, bool retain = true)
-        : app(value), history(BoundNativePoseHistory(&value)), scene(value.SceneGeneration()),
+        : app(value), history(CameraParentHistory(value, !retain)), readout(!retain), scene(value.SceneGeneration()),
           pool(mdl::KeyPoolIdentity(value.CameraKeys())), slot(value.CameraParentModel()), raw(value.ModelSlot(slot)),
           bones(mdl::Mdl(raw)->boneTable), count(mdl::Mdl(raw)->boneCount),
           owner(retain ? RetainSceneObject(value, MMS_OBJECT_MODEL, unsigned(slot)) : nullptr) {
         if (!FindSceneObjectIdentity(raw, identity)) identity = SceneObjectIdentity(raw);
     }
     bool Current() const noexcept {
-        if (BoundNativePoseHistory(&app) != history || app.SceneGeneration() != scene || !pool ||
+        if (CameraParentHistory(app, readout) != history || app.SceneGeneration() != scene || !pool ||
             mdl::KeyPoolIdentity(app.CameraKeys()) != pool || app.CameraParentModel() != slot ||
             slot < 0 || slot >= kModelSlotCount || app.ModelSlot(slot) != raw ||
             (owner && !owner->Present()) || !SceneObjectPresent(raw, identity.id)) return false;
@@ -441,6 +447,7 @@ struct ModelListWatch {
 };
 struct ModelInput {
     MMDApp& app; SharedHistory* const history;
+    const bool readout;
     const ModelValues before;
     const HWND main, models, bones, capture;
     const int frame, language;
@@ -452,12 +459,14 @@ struct ModelInput {
         MmsObjectRef identity{}; unsigned rank = 0; int first = -1; };
     std::array<Item, kModelSlotCount> items{};
     std::array<float, 19> pivot{}; bool sampled = false;
-    explicit ModelInput(MMDApp& value)
-        : app(value), history(BoundNativePoseHistory(&value)), before(ReadModelValues(value)), main(value.MainWindow()),
+    explicit ModelInput(MMDApp& value, bool readoutOnly = false)
+        : app(value), history(CameraParentHistory(value, readoutOnly)), readout(readoutOnly),
+          before(ReadModelValues(value)), main(value.MainWindow()),
           models(GetDlgItem(main, panel::kMainComboNormal)), bones(GetDlgItem(main, panel::kBoneRegisterCombo)),
           capture(GetCapture()), frame(value.CurrentFrame()), language(value.EnglishUI()),
           binding(BoundNativePoseGeneration(&value)), scene(value.SceneGeneration()),
           pool(mdl::KeyPoolIdentity(value.CameraKeys())), order(Order(value)), list(models), boneList(bones) {
+        if (!history) throw MMS_E_NOT_READY;
         if (auto r = history->Revision(revision)) throw r;
         for (unsigned i = 0; i < items.size(); ++i) if (auto* raw = app.ModelSlot(i)) {
             auto& item = items[i]; item.raw = raw; item.bones = mdl::Mdl(raw)->boneTable;
@@ -475,7 +484,7 @@ struct ModelInput {
         }
     }
     bool SourcesCurrent() const noexcept {
-        if (BoundNativePoseHistory(&app) != history || BoundNativePoseGeneration(&app) != binding ||
+        if (CameraParentHistory(app, readout) != history || BoundNativePoseGeneration(&app) != binding ||
             app.SceneGeneration() != scene || mdl::KeyPoolIdentity(app.CameraKeys()) != pool ||
             app.MainWindow() != main || !IsWindow(main) || app.EnglishUI() != language || !models || !bones ||
             GetDlgItem(main, panel::kMainComboNormal) != models || GetDlgItem(main, panel::kBoneRegisterCombo) != bones ||
@@ -552,7 +561,7 @@ struct ModelReadout {
     // Empty on the allocation-free healthy path. A rebuild owns all labels
     // and their complete text sources before the first native list write.
     std::vector<TextSource> texts;
-    explicit ModelReadout(MMDApp& app) : source(app), camera(app.CameraMode()) {
+    explicit ModelReadout(MMDApp& app) : source(app, true), camera(app.CameraMode()) {
         for (std::size_t i = 0; i < source.items.size(); ++i) if (source.items[i].raw)
             for (std::size_t j = 0; j < i; ++j) if (source.items[j].raw == source.items[i].raw) unique = false;
     }
@@ -725,7 +734,7 @@ LRESULT CALLBACK RepairProc(HWND window, UINT message, WPARAM w, LPARAM l, UINT_
     if (message == WM_TIMER && w == id) {
         KillTimer(window, id);
         auto* app = reinterpret_cast<MMDApp*>(data);
-        if (app && BoundNativePoseHistory(app) && GetDlgItem(app->MainWindow(), panel::kBoneRegisterCombo) == window)
+        if (app && CameraParentHistory(*app, true) && GetDlgItem(app->MainWindow(), panel::kBoneRegisterCombo) == window)
             RefreshBoundCameraParentBoneReadout(*app);
         return 0;
     }
@@ -946,7 +955,8 @@ MmsResult ApplyBoundCameraParentBone(MMDApp& app, std::int32_t value, bool& chan
     });
 }
 void RefreshBoundCameraParentBoneReadout(MMDApp& app) noexcept {
-    if (!BoundNativePoseHistory(&app) || reading == &app) return;
+    if (!CameraParentHistory(app, true) || reading == &app) return;
+    if (!BoundNativePoseHistory(&app) && (!app.CameraMode() || !app.WindowLayoutReady())) return;
     bake::ScopedUiInputGate input;
     struct Scope { MMDApp* previous; explicit Scope(MMDApp& a) : previous(reading) { reading = &a; } ~Scope() { reading = previous; } } scope(app);
     const auto result = Boundary([&]() -> MmsResult {

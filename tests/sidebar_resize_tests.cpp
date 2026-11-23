@@ -1992,7 +1992,48 @@ int main(int argc, char** argv) {
         edit_history_host_checks::Run(app);ShutdownCleanup(app);g_Block=nullptr;delete app;return 0;
     }
     if(argc==2 && std::string(argv[1])=="--curve-motion-only") {
-        edit_history_host_checks::Run(app,true);ShutdownCleanup(app);g_Block=nullptr;delete app;return 0;
+        edit_history_host_checks::Run(app,edit_history_host_checks::Case::CurveMotion);ShutdownCleanup(app);g_Block=nullptr;delete app;return 0;
+    }
+    if(argc==2 && std::string(argv[1])=="--motion-transaction-only") {
+        edit_history_host_checks::Run(app,edit_history_host_checks::Case::MotionTransaction);ShutdownCleanup(app);g_Block=nullptr;delete app;return 0;
+    }
+    if(argc==2 && std::string(argv[1])=="--morph-motion-transaction-only") {
+        edit_history_host_checks::Run(app,edit_history_host_checks::Case::MorphMotionTransaction);ShutdownCleanup(app);g_Block=nullptr;delete app;return 0;
+    }
+    if(argc==2 && std::string(argv[1])=="--all-morph-registration-only") {
+        edit_history_host_checks::Run(app,edit_history_host_checks::Case::AllMorphRegistration);ShutdownCleanup(app);g_Block=nullptr;delete app;return 0;
+    }
+    if(argc==2 && std::string(argv[1])=="--force-paste-only") {
+        edit_history_host_checks::Run(app,edit_history_host_checks::Case::ForcePaste);ShutdownCleanup(app);g_Block=nullptr;delete app;return 0;
+    }
+    if(argc==2 && std::string(argv[1])=="--ordinary-force-paste-only") {
+        edit_history_host_checks::Run(app,edit_history_host_checks::Case::OrdinaryForcePaste);ShutdownCleanup(app);g_Block=nullptr;delete app;return 0;
+    }
+    if(argc==2 && std::string(argv[1])=="--ordinary-legacy-undo-wrap-only") {
+        edit_history_host_checks::Run(app,edit_history_host_checks::Case::LegacyUndoWrap);ShutdownCleanup(app);g_Block=nullptr;delete app;return 0;
+    }
+    if (argc == 2) {
+        using Case = edit_history_host_checks::Case;
+        const std::pair<const char*, Case> ordinaryTimelineCases[] = {
+            {"--ordinary-timeline-drag-only", Case::OrdinaryTimelineDrag},
+            {"--ordinary-model-timeline-drag-only", Case::OrdinaryModelTimelineDrag},
+            {"--ordinary-cross-zero-light-only", Case::OrdinaryCrossZeroLight},
+            {"--ordinary-cross-zero-environment-only", Case::OrdinaryCrossZeroEnvironment},
+            {"--ordinary-cross-zero-camera-only", Case::OrdinaryCrossZeroCamera},
+            {"--ordinary-model-frame-lines-only", Case::OrdinaryModelFrameLines},
+            {"--ordinary-global-frame-lines-only", Case::OrdinaryGlobalFrameLines},
+        };
+        for (const auto& entry : ordinaryTimelineCases) {
+            if (std::strcmp(argv[1], entry.first) != 0) continue;
+            edit_history_host_checks::Run(app, entry.second);
+            ShutdownCleanup(app);
+            g_Block = nullptr;
+            delete app;
+            return 0;
+        }
+    }
+    if(argc==2 && std::string(argv[1])=="--vsq-history-only") {
+        edit_history_host_checks::Run(app,edit_history_host_checks::Case::Vsq);ShutdownCleanup(app);g_Block=nullptr;delete app;return 0;
     }
     if(argc==2 && std::string(argv[1])=="--object-history-only") {
         object_history_checks::Run(app);ShutdownCleanup(app);g_Block=nullptr;delete app;return 0;

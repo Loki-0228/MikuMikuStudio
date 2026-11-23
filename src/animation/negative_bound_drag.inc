@@ -12,11 +12,110 @@ bool DragReady(MMDApp& app, bool replay = false) noexcept {
         !app.state.accessoryEditDialogOpen && !plugins::NativeModelOutlineDialogBlocks(app) &&
         app.CurrentFrame() >= frame_limits::minimum && app.CurrentFrame() <= frame_limits::maximum;
 }
+MmsResult CaptureSignedEnvironmentMove(MMDApp& app, const State& state, std::uint64_t budget,
+    plugins::SignedEnvironmentMove& move) {
+    for (const auto& key : state.keys) {
+        if (!key.selected || key.model || !Current(app, key)) continue;
+        if (key.target == int(Global::Camera)) {
+            move.cameraTrack = true;
+            continue;
+        }
+        const int track = SignedEnvironmentIndex(app, key);
+        if (track < 0) return MMS_E_UNSUPPORTED;
+        move.tracks[track] = true;
+    }
+    if (auto status = plugins::CaptureEnvironmentTimelineRows(app, move)) return status;
+    constexpr auto cameraCost = sizeof(plugins::SignedCameraTimelineKey) + sizeof(int);
+    constexpr auto environmentCost = sizeof(plugins::SignedEnvironmentTimelineKey) + sizeof(int);
+    if (move.cameraRows.size() > budget / cameraCost) return MMS_E_MEMORY;
+    budget -= move.cameraRows.size() * cameraCost;
+    for (const auto& rows : move.rows) {
+        if (rows.size() > budget / environmentCost) return MMS_E_MEMORY;
+        budget -= rows.size() * environmentCost;
+    }
+    using Mode = authoring::Mode;
+    for (const auto& key : state.keys) {
+        if (move.cameraTrack && !key.model && key.target == int(Global::Camera) && Current(app, key)) {
+            if (budget < cameraCost) return MMS_E_MEMORY;
+            budget -= cameraCost;
+            const auto family = authoring::Family::Camera;
+            if (key.zeroIncoming || key.zeroIncomingFrom ||
+                (key.author && (key.author->FamilyKind() != family || key.author->Semantics() != Mode::Native)) ||
+                !GlobalValid(key.values, key.target)) return MMS_E_UNSUPPORTED;
+            if (!key.selected && !key.author) {
+                // Fixed legacy rows constrain the move, and stay in their original encoding.
+                move.cameraRows.push_back({key.frame, {}, {}, 0});
+            } else {
+                if (!key.author || !key.author->Native().cameraControlsPresent) return MMS_E_UNSUPPORTED;
+                plugins::SignedCameraTimelineKey row{key.frame, {}, key.author->Native().cameraControls,
+                    std::uint8_t(key.selected)};
+                std::copy_n(key.values.begin(), row.values.size(), row.values.begin());
+                if (key.selected && (!Integer(row.values[7], 0, 180) ||
+                    std::any_of(row.values.begin(), row.values.begin() + 7,
+                        [](double value) { return double(float(value)) != value; }) ||
+                    std::any_of(key.values.begin() + row.values.size(), key.values.end(),
+                        [](double value) { return value != 0; }) ||
+                    std::any_of(row.controls.begin(), row.controls.end(),
+                        [](std::uint8_t value) { return value > 127; }))) return MMS_E_UNSUPPORTED;
+                move.cameraRows.push_back(row);
+            }
+            continue;
+        }
+        const int track = SignedEnvironmentIndex(app, key);
+        if (track < 0 || !move.tracks[track]) continue;
+        const auto family = GlobalFamily(key.target);
+        if (key.zeroIncoming || key.zeroIncomingFrom ||
+            (key.author && (key.author->FamilyKind() != family || key.author->Semantics() == Mode::Authored)) ||
+            (key.selected && (!key.author || key.author->Semantics() != Mode::Native)) ||
+            !GlobalValid(key.values, key.target))
+            return MMS_E_UNSUPPORTED;
+        plugins::SignedEnvironmentTimelineKey row{key.frame, {}, std::uint8_t(key.selected)};
+        const std::size_t valueCount = family == authoring::Family::Shadow ? 2 : row.values.size();
+        if (key.selected && std::any_of(key.values.begin() + valueCount, key.values.end(),
+            [](double value) { return value != 0; })) return MMS_E_UNSUPPORTED;
+        std::copy_n(key.values.begin(), valueCount, row.values.begin());
+        // Discrete fields keep their integral precision, including 32-bit noise.
+        const unsigned firstFloat = family == authoring::Family::Shadow ? 1 : 0;
+        const unsigned endFloat = family == authoring::Family::Gravity ? 4 :
+            family == authoring::Family::Shadow ? 2 : 6;
+        for (unsigned lane = firstFloat; lane < endFloat; ++lane)
+            if (double(float(row.values[lane])) != row.values[lane]) return MMS_E_UNSUPPORTED;
+        if (budget < environmentCost) return MMS_E_MEMORY;
+        budget -= environmentCost;
+        move.rows[track].push_back(row);
+    }
+    const auto constrain = [&](auto& rows) -> MmsResult {
+        std::sort(rows.begin(), rows.end(), [](const auto& a, const auto& b) { return a.frame < b.frame; });
+        for (std::size_t i = 0; i < rows.size(); ++i) {
+            const auto& row = rows[i];
+            if (i && rows[i - 1].frame == row.frame) return MMS_E_ARGUMENT;
+            if (!row.selected) continue;
+            const std::int64_t frame = row.frame;
+            move.minOffset = (std::max)(move.minOffset, std::int64_t(frame_limits::minimum) - frame);
+            move.maxOffset = (std::min)(move.maxOffset, std::int64_t(frame_limits::maximum) - frame);
+            if (i && !rows[i - 1].selected)
+                move.minOffset = (std::max)(move.minOffset, std::int64_t(rows[i - 1].frame) + 1 - frame);
+            if (i + 1 < rows.size() && !rows[i + 1].selected)
+                move.maxOffset = (std::min)(move.maxOffset, std::int64_t(rows[i + 1].frame) - 1 - frame);
+            move.zeroOffsets.push_back(-row.frame);
+        }
+        return MMS_OK;
+    };
+    if (auto status = constrain(move.cameraRows)) return status;
+    for (auto& rows : move.rows)
+        if (auto status = constrain(rows)) return status;
+    if (move.zeroOffsets.empty()) return MMS_E_UNSUPPORTED;
+    std::sort(move.zeroOffsets.begin(), move.zeroOffsets.end());
+    move.zeroOffsets.erase(std::unique(move.zeroOffsets.begin(), move.zeroOffsets.end()), move.zeroOffsets.end());
+    return MMS_OK;
+}
+
 using DragTrack = std::tuple<unsigned char*, const void*, int, bool>;
 DragTrack TrackOf(const Key& key) { return {key.model, key.identity, key.target, key.morph}; }
 struct BoundDrag final : MoveGesture {
     MMDApp* app = nullptr;
     bool committing = false;
+    bool ordinary = false;
     uint64_t keyRevision = 0;
     plugins::SharedHistory* history = nullptr;
     uint64_t binding = 0, scene = 0, revision = 0, epoch = 0, journalRevision = 0;
@@ -28,10 +127,14 @@ struct BoundDrag final : MoveGesture {
     std::vector<Key> before, preview;
     std::unique_ptr<plugins::KeyMoveSource> nativeSource;
     std::unique_ptr<plugins::SharedHistory::NativeTransaction> transaction;
+    std::optional<plugins::SignedEnvironmentMove> environmentMove;
+    const plugins::SignedEnvironmentMove* EnvironmentMove() const noexcept override {
+        return environmentMove ? &*environmentMove : nullptr;
+    }
     bool Current(MMDApp& app, const State& state) const noexcept {
         uint64_t current = 0;
         if (!nativeSource || !nativeSource->IsCurrent()) return false;
-        if (plugins::BoundNativePoseHistory(&app) != history || plugins::BoundNativePoseGeneration(&app) != binding ||
+        if (TimelineMoveHistory(app) != history || plugins::BoundNativePoseGeneration(&app) != binding ||
             app.SceneGeneration() != scene || app.SceneRevision() != revision || app.CurrentFrame() != frame ||
             (app.CameraMode() != 0) != camera || (!camera && app.SelectedModelSlot() != slot) || GetCapture() != capture ||
             history->NativeEpoch() != epoch || history->Revision(current) != MMS_OK || current != journalRevision ||
@@ -52,7 +155,7 @@ struct BoundDrag final : MoveGesture {
     static bool CurrentKey(MMDApp& app, const Key& key) noexcept { return negative_frames::Current(app, key); }
 };
 void BeginBoundDrag(MMDApp& app, State& state) noexcept {
-    auto* history = plugins::BoundNativePoseHistory(&app);
+    auto* history = TimelineMoveHistory(app);
     if (!history) return;
     state.boundDragOwned = true;
     const auto result = plugins::Boundary([&]() -> MmsResult {
@@ -63,6 +166,7 @@ void BeginBoundDrag(MMDApp& app, State& state) noexcept {
         const auto bytes = detail::RetainedKeyBytes(state.keys);
         if (bytes > (std::min<uint64_t>)(history->MaxBytes(), 64ull * 1024 * 1024) / 3) return MMS_E_MEMORY;
         auto next = std::make_shared<BoundDrag>(); next->history = history; next->app = &app;
+        next->ordinary = !plugins::BoundNativePoseHistory(&app);
         next->keyRevision = state.keysGeneration;
         next->binding = plugins::BoundNativePoseGeneration(&app); next->scene = app.SceneGeneration();
         next->revision = app.SceneRevision(); next->epoch = history->NativeEpoch(); next->frame = app.CurrentFrame();
@@ -75,6 +179,12 @@ void BeginBoundDrag(MMDApp& app, State& state) noexcept {
         const auto captured = next->camera ? plugins::CaptureGlobalKeyMoveSource(app, allowance, next->nativeSource) :
             plugins::CaptureModelKeyMoveSource(app, next->slot, allowance, next->nativeSource);
         if (captured) return captured;
+        if (next->camera) {
+            plugins::SignedEnvironmentMove move;
+            const auto status = CaptureSignedEnvironmentMove(app, state, allowance, move);
+            if (status == MMS_OK) next->environmentMove.emplace(std::move(move));
+            else if (status != MMS_E_UNSUPPORTED) return status;
+        }
         if (!next->Current(app, state)) return MMS_E_STALE;
         state.boundDrag = std::move(next); return MMS_OK;
     });
@@ -86,12 +196,18 @@ void SampleBoundDrag(MMDApp& app, State& state, int offset) noexcept {
     const auto result = plugins::Boundary([&]() -> MmsResult {
         if (!drag || !drag->IsCurrent()) return MMS_E_STALE;
         if (auto r = drag->history->CheckNativeEdit()) return r;
-        int effective = int(std::clamp(std::int64_t(offset), state.dragMin, state.dragMax));
+        const auto* environment = drag->EnvironmentMove();
+        int effective = int(std::clamp(std::int64_t(offset), environment ? environment->minOffset : state.dragMin,
+            environment ? environment->maxOffset : state.dragMax));
+        // Frame zero is fixed. Skip offsets that put a selected key on it
+        // without treating the whole range beyond that offset as invalid.
+        if (environment) while (std::binary_search(environment->zeroOffsets.begin(), environment->zeroOffsets.end(), effective))
+            effective += effective > 0 ? -1 : 1;
         if (effective == state.dragOffset) return MMS_OK;
         std::shared_ptr<plugins::HistoryChange> change;
         const auto plan=[&](int value){return plugins::PlanSignedGestureKeyMove(app,*drag->history,value,change);};
         auto planned=effective?plan(effective):MMS_OK;
-        if(planned==MMS_E_ARGUMENT) {
+        if(planned==MMS_E_ARGUMENT && !environment) {
             // Exact-offset planners validate the monotone union of native and
             // authored-only points. Its admissible offsets form an interval
             // containing zero. Find the common nearest boundary; never clamp
@@ -116,7 +232,10 @@ void SampleBoundDrag(MMDApp& app, State& state, int offset) noexcept {
             target[item.first].frame=item.second+effective;
         }
         std::unique_ptr<plugins::SharedHistory::NativeTransaction> transaction;
-        if(auto r=drag->history->PrepareNative("Move timeline keys",change,transaction,
+        const auto label = drag->ordinary
+            ? (drag->camera ? plugins::kMoveGlobalTimelineHistoryLabel : plugins::kMoveModelTimelineHistoryLabel)
+            : "Move timeline keys";
+        if(auto r=drag->history->PrepareNative(label,change,transaction,
             plugins::SharedHistory::NativeIntent::ExplicitCommit))return r;
         if(!drag->IsCurrent())return MMS_E_STALE;
         drag->transaction=std::move(transaction);drag->preview.swap(target);state.dragOffset=effective;
@@ -136,8 +255,11 @@ void FinishBoundDrag(MMDApp& app, State& state) noexcept {
     if (!drag->committing) return;
     const auto result = drag->history->CommitNative(std::move(drag->transaction));
     drag->committing = false;
-    if (result == MMS_OK) plugins::PublishBoundHistoryEffects(app, *drag->history,
-        drag->history->LastPublicationEffects(), drag->history->LastPublicationRequiresPhysicsReset());
+    if (result == MMS_OK) {
+        if (drag->ordinary) plugins::DiscardOrdinaryTimelineRedo(app, drag->camera ? -1 : int(drag->slot));
+        plugins::PublishBoundHistoryEffects(app, *drag->history,
+            drag->history->LastPublicationEffects(), drag->history->LastPublicationRequiresPhysicsReset());
+    }
 }
 #endif
 const std::vector<Key>& DragReadout(const State& state) noexcept {

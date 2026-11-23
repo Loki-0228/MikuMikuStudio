@@ -51,6 +51,7 @@
 #include <cstdlib>
 
 #include "mikumikustudio/mmd_app.hpp"
+#include "mikumikustudio/negative_frames.hpp"
 #include "mikumikustudio/native_edit_history.hpp"
 #include "mikumikustudio/model.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
@@ -318,7 +319,8 @@ void DispatchLetterHotkeys(MMDApp* app, HWND focus) {
     bool redoHandled = false;
 #if !MMD_ORIGINAL_PROFILE
     if (focusOK && !playing && !focusInEdit && ctrl && pressed(kSlotX))
-        redoHandled = plugins::TryBoundHistoryCommand(app, true);
+        redoHandled = plugins::TryBoundHistoryCommand(app, true) ||
+            plugins::TryOrdinaryLegacySceneHistory(app, true) || negative_frames::Command(app, 401);
 #endif
     if (!redoHandled && focusOK && modelMode && !playing && !focusInEdit && pressed(kSlotX)) {
         unsigned char* model = app->SelectedModel();
@@ -346,6 +348,9 @@ void DispatchLetterHotkeys(MMDApp* app, HWND focus) {
             SelectionReeval(app);                          // 0x430510
             app->SceneModified() = 1;
             app->PhysicsResetPending() = 1;
+#if !MMD_ORIGINAL_PROFILE
+            plugins::RefreshTimelineHistoryButtons(*app);
+#endif
         } else if (!ctrl) {
             // MMS: RefreshBoneModePanel writes all four mode buttons and the
             // merged select / box-select caption from the stored mode.
@@ -358,7 +363,8 @@ void DispatchLetterHotkeys(MMDApp* app, HWND focus) {
     bool undoHandled = false;
 #if !MMD_ORIGINAL_PROFILE
     if (focusOK && !playing && !focusInEdit && ctrl && pressed(kSlotZ))
-        undoHandled = plugins::TryBoundHistoryCommand(app, false);
+        undoHandled = plugins::TryBoundHistoryCommand(app, false) ||
+            plugins::TryOrdinaryLegacySceneHistory(app, false) || negative_frames::Command(app, 400);
 #endif
     if (!undoHandled && focusOK && modelMode && !playing && !focusInEdit && pressed(kSlotZ)) {
         unsigned char* model = app->SelectedModel();
@@ -384,6 +390,9 @@ void DispatchLetterHotkeys(MMDApp* app, HWND focus) {
             SelectionReeval(app);                          // 0x430510
             app->SceneModified() = 1;
             app->PhysicsResetPending() = 1;
+#if !MMD_ORIGINAL_PROFILE
+            plugins::RefreshTimelineHistoryButtons(*app);
+#endif
         } else if (!ctrl) {
             app->EditMode() = ViewportEditMode::Light;     // 0x914 = 4
             RefreshBoneModePanel(app);

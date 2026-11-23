@@ -1,4 +1,5 @@
 #include "native_bone_registration.hpp"
+#include "mikumikustudio/legacy_undo_cursor.hpp"
 #include "native_key_move_source.hpp"
 #include "native_key_selection.hpp"
 #if !MMD_ORIGINAL_PROFILE
@@ -34,7 +35,12 @@
 namespace mikumikustudio::plugins {
 namespace {
 bool ValidateTailCursorStorage(MMDApp&,unsigned) noexcept;
-struct KeyPatch { unsigned slot; mdl::BoneKey before{}, after{}; bool data = false; };
+struct KeyPatch {
+    unsigned slot;
+    mdl::BoneKey before{}, after{};
+    bool data = false;
+    bool writeMark = false;
+};
 struct FlagPatch { unsigned slot; unsigned char before; };
 struct TailCursor { unsigned bone; std::uint32_t before; unsigned char active; };
 struct PoseValue { float position[3], rotation[4]; unsigned char dirty; };
@@ -86,6 +92,7 @@ struct RegistrationChange final : BoneKeyDeletion, std::enable_shared_from_this<
     std::vector<KeyPatch> keys;
     std::vector<unsigned> keyDependencies;
     std::vector<mdl::BoneKey> planningDependencies;
+    std::optional<std::size_t> frameLineSourceKeyCount;
     std::vector<unsigned> evaluationBones;
     std::vector<TailCursor> tailCursors;
     std::uint32_t* tailCursorTable=nullptr;
@@ -104,9 +111,17 @@ struct RegistrationChange final : BoneKeyDeletion, std::enable_shared_from_this<
     bool scaleChanged = false, curvesChanged = false;
     bool observeAuthoring = false;
     bool publishMetadata = true;
+    bool publishGlobalMaximum = true;
     bool preserveKeyMarks = false;
+    bool publishOccupancyMarks = false;
+    bool useSeekPhysics = false;
+    bool resetPhysics = true;
+    bool RequiresPhysicsReset() const noexcept override { return resetPhysics; }
     bool published = false;
     bool deletionRecord = false,moving = false;
+    bool signedRangeEdit = false;
+    bool batchMotionRange = false;
+    std::optional<legacy_undo::Receipt> ordinaryMotionCursor;
     std::vector<unsigned char> moveMarks;
     unsigned char rulePhysicsMode = 0;
     void VisitRetainedModels(void* context,ModelDeletionOwnerVisitor visit) const override {
@@ -125,6 +140,10 @@ struct RegistrationChange final : BoneKeyDeletion, std::enable_shared_from_this<
           searchBefore(mdl::Mdl(model)->searchCursor), searchAfter(searchBefore) {}
     bool Present() const noexcept {
         return lifetime->Present() && app.ModelSlot(slot) == model && SceneObjectPresent(model, lifetime->Id());
+    }
+    bool MatchesOrdinaryMotion() const noexcept {
+        return !ordinaryMotionCursor || (!app.CameraMode() && app.SelectedModelSlot() == slot &&
+            app.ModelSlot(slot) == model && legacy_undo::Matches(*mdl::Mdl(model), *ordinaryMotionCursor));
     }
     bool Structure() const noexcept {
         if (!Present()) return false;
@@ -155,6 +174,15 @@ struct RegistrationChange final : BoneKeyDeletion, std::enable_shared_from_this<
             m.displayKeys != displayPool || mdl::KeyPoolCapacity(m.displayKeys) != displayCapacity)) return false;
         for (const auto& p : poses) if (bones[p.bone].physicsDisabled != p.physics) return false;
         return true;
+    }
+    bool FrameLineSourceCurrent(const mdl::ModelRecord& m, std::size_t capacity) const noexcept {
+        if (published || !frameLineSourceKeyCount) return true;
+        if (capacity < count) return false;
+        // The already occupied rows are checked individually. A count also
+        // detects new rows, including an unlinked key in a previously empty slot.
+        const auto occupied = std::count_if(m.boneKeys + count, m.boneKeys + capacity,
+            [](const mdl::BoneKey& key) { return key.frame != 0; });
+        return std::size_t(occupied) == *frameLineSourceKeyCount;
     }
     struct Candidate final : PreparedBoneKeyDeletion {
         std::shared_ptr<RegistrationChange> source;
@@ -213,7 +241,7 @@ struct RegistrationChange final : BoneKeyDeletion, std::enable_shared_from_this<
         bool IsCurrent() const noexcept override {
             if (signedPreparation && consumed) return false;
             if (signedPoseStorage && !signedPoseStorage->IsCurrent()) return false;
-            if (!source->Structure() || !growth || !growth->IsCurrent()) return false;
+            if (!source->MatchesOrdinaryMotion() || !source->Structure() || !growth || !growth->IsCurrent()) return false;
             const auto& m = *mdl::Mdl(source->model);
             if(signedPreparation) {
                 MmsObjectRef identity{};
@@ -232,8 +260,9 @@ struct RegistrationChange final : BoneKeyDeletion, std::enable_shared_from_this<
             if (m.bonePhysicsState != dirty || m.morphKeys != morphs || m.displayKeys != displays ||
                 mdl::MorphKeyCapacity(morphs) != morphCapacity || mdl::KeyPoolCapacity(displays) != displayCapacity ||
                 (source->publishMetadata && (m.maxFrame != currentMax || m.searchCursor != currentSearch ||
-                source->app.state.lastRegisteredFrame != currentLast))) return false;
+                (source->publishGlobalMaximum && source->app.state.lastRegisteredFrame != currentLast)))) return false;
             const auto capacity = mdl::BoneKeyCapacity(m.boneKeys);
+            if (!source->FrameLineSourceCurrent(m, capacity)) return false;
             if(!source->tailCursors.empty()&&source->app.CurrentFrame()!=tailFrame)return false;
             for(std::size_t n=0;n<source->tailCursors.size();++n){const auto bone=source->tailCursors[n].bone;
                 if((source->tailCursorTable&&source->tailCursorTable[bone]!=currentTailCursors[n])||
@@ -274,7 +303,10 @@ struct RegistrationChange final : BoneKeyDeletion, std::enable_shared_from_this<
                 if (patch.data) {
                     const auto mark = m.boneKeys[patch.slot].allocated;
                     std::memcpy(&m.boneKeys[patch.slot], &target, sizeof(target));
-                    if (source->preserveKeyMarks) m.boneKeys[patch.slot].allocated = mark;
+                    const bool occupancyChanged = source->publishOccupancyMarks && patch.slot >= source->count &&
+                        bool(patch.before.frame) != bool(patch.after.frame);
+                    if (source->preserveKeyMarks && !occupancyChanged && !patch.writeMark)
+                        m.boneKeys[patch.slot].allocated = mark;
                 }
                 else m.boneKeys[patch.slot].allocated = target.allocated;
             }
@@ -291,7 +323,8 @@ struct RegistrationChange final : BoneKeyDeletion, std::enable_shared_from_this<
             if (source->publishMetadata) {
                 m.maxFrame = forward ? source->maxAfter : source->maxBefore;
                 m.searchCursor = forward ? source->searchAfter : source->searchBefore;
-                source->app.state.lastRegisteredFrame = forward ? source->lastAfter : source->lastBefore;
+                if (source->publishGlobalMaximum)
+                    source->app.state.lastRegisteredFrame = forward ? source->lastAfter : source->lastBefore;
             }
             if (scale && !scale->Publish()) std::terminate();
             if (curves && !curves->Publish()) std::terminate();
@@ -355,14 +388,23 @@ struct RegistrationChange final : BoneKeyDeletion, std::enable_shared_from_this<
             // Deletions and frame-only moves never grow a pool; the token owns its
             // cancellable visit snapshot and its small private token.
             const auto capacity=mdl::BoneKeyCapacity(m.boneKeys);
-            for(const auto& patch:keys)if(patch.slot>=capacity)return MMS_E_STALE;
+            std::uint64_t needed=capacity;
+            for(const auto& patch:keys)needed=(std::max)(needed,std::uint64_t(patch.slot)+1);
+            if(needed>capacity) {
+                if(!signedRangeEdit)return MMS_E_STALE;
+                const auto grown=mdl::BoneKeyPlanCapacity(capacity,needed);
+                if(!grown)return MMS_E_MEMORY;
+                bytes.Add(grown,sizeof(mdl::BoneKey)+1);
+                bytes.Add(256);
+            }
             bytes.Add(mdl::BoneKeyPoolGrowth::NoGrowthPreparationBytes(capacity));
             const bool evaluates=app.CurrentFrame()>=0&&!evaluationBones.empty();
             bytes.Add(bone_scale::DeletionPreparationBytes(model,forward?&scaleAfter:&scaleBefore,
                 scaleChanged||observeAuthoring,app.CurrentFrame()<0&&!evaluationBones.empty(),evaluates));
             if(curvesChanged||observeAuthoring)bytes.Add(bone_curve::DeletionPreparationBytes(model,forward?curveAfter.get():curveBefore.get()));
             if(evaluates) {
-                bytes.Add(BoneDeletionEvaluationStorageBytes(evaluationBones.size()));
+                const unsigned rigids = useSeekPhysics && app.PlaybackPhysicsMode() >= 2 ? m.rigidCount : 0;
+                bytes.Add(BoneDeletionEvaluationStorageBytes(evaluationBones.size(), rigids));
                 if(display)bytes.Add(display->SelectorPreparationBytes());
             }
             auto remaining=remainingBytes;bytes.Take(remaining);
@@ -374,7 +416,9 @@ struct RegistrationChange final : BoneKeyDeletion, std::enable_shared_from_this<
     }
     MmsResult PrepareImpl(bool forward,bool signedPreparation,const std::vector<mdl::BoneOrderEntry>* zeroSelectors,
         std::unique_ptr<PreparedBoneKeyDeletion>& out) {
-        out.reset(); if (!Structure()) return MMS_E_STALE;
+        out.reset();
+        if (!MatchesOrdinaryMotion()) return MMS_E_CONFLICT;
+        if (!Structure()) return MMS_E_STALE;
         if(signedPreparation && !zeroSelectors)for(const auto bone:evaluationBones)
             if(bone>=count || bones[bone].slotIndex>=0)return MMS_E_ARGUMENT;
         return Boundary([&]() -> MmsResult {
@@ -382,8 +426,10 @@ struct RegistrationChange final : BoneKeyDeletion, std::enable_shared_from_this<
             if(!published&&!forward)return MMS_E_STALE;
             if (publishMetadata && (m.maxFrame != (forward ? maxBefore : maxAfter) ||
                 m.searchCursor != (forward ? searchBefore : searchAfter) ||
-                app.state.lastRegisteredFrame != (forward ? lastBefore : lastAfter))) return MMS_E_STALE;
+                (publishGlobalMaximum && app.state.lastRegisteredFrame != (forward ? lastBefore : lastAfter))))
+                return MMS_E_STALE;
             const auto capacity = mdl::BoneKeyCapacity(m.boneKeys);
+            if (!FrameLineSourceCurrent(m, capacity)) return MMS_E_STALE;
             auto candidate = std::make_unique<Candidate>(shared_from_this(), forward);
             if(signedPreparation) {
                 candidate->currentKeys.reserve(keys.size());candidate->dependencyKeys.reserve(keyDependencies.size());
@@ -432,6 +478,7 @@ struct RegistrationChange final : BoneKeyDeletion, std::enable_shared_from_this<
             for (const auto& patch : keys) {
                 const auto live = patch.slot < capacity ? m.boneKeys[patch.slot] : mdl::BoneKey{};
                 if (patch.data && !SameKeyData(live, forward ? patch.before : patch.after)) return MMS_E_STALE;
+                if (!published && patch.writeMark && live.allocated != patch.before.allocated) return MMS_E_STALE;
                 candidate->currentKeys.push_back(live);
                 needed = (std::max)(needed, std::uint64_t(patch.slot) + 1);
             }
@@ -451,7 +498,10 @@ struct RegistrationChange final : BoneKeyDeletion, std::enable_shared_from_this<
             if ((scaleChanged || observeAuthoring) && !bone_scale::AuthoringState::Capture(model).Equals(forward ? scaleBefore : scaleAfter)) return MMS_E_STALE;
             if ((curvesChanged || observeAuthoring) && !bone_curve::AuthoringState::Capture(model)->Equals(forward ? *curveBefore : *curveAfter)) return MMS_E_STALE;
             if (!mdl::BoneKeyPoolGrowth::Prepare(m, needed, candidate->growth)) return MMS_E_MEMORY;
-            if(candidate->deferPose&&!evaluationBones.empty())candidate->signedPoseStorage=bone_scale::PoseStorageLease::Prepare(model);
+            const bool signedFrameLine = (batchMotionRange || (published && frameLineSourceKeyCount)) &&
+                app.CurrentFrame() < 0;
+            if ((candidate->deferPose || (signedFrameLine && !bone_scale::HasPoseStorage(model))) && !evaluationBones.empty())
+                candidate->signedPoseStorage = bone_scale::PoseStorageLease::Prepare(model);
             if (scaleChanged || observeAuthoring) candidate->scale = bone_scale::AuthoringRestore::Prepare(model,
                 forward ? scaleAfter : scaleBefore, candidate->growth->CandidateCapacity());
             if (curvesChanged || observeAuthoring) candidate->curves = bone_curve::AuthoringRestore::Prepare(model, forward ? *curveAfter : *curveBefore);
@@ -463,7 +513,8 @@ struct RegistrationChange final : BoneKeyDeletion, std::enable_shared_from_this<
                 candidate->currentTailActive.push_back(tailActiveTable?tailActiveTable[entry.bone]:0);
                 unsigned cursor=entry.bone;
                 if(!moving&&published&&candidate->tailFrame!=tailInitialFrame){
-                    if((candidate->tailFrame<0&&!signedPreparation)||candidate->tailFrame>frame_limits::maximum)return MMS_E_NOT_READY;
+                    if ((candidate->tailFrame < 0 && !signedPreparation && !batchMotionRange) ||
+                        candidate->tailFrame > frame_limits::maximum) return MMS_E_NOT_READY;
                     const auto cursorFrame=unsigned((std::max)(candidate->tailFrame,0));
                     for(std::size_t hop=0;hop<candidate->growth->CandidateCapacity();++hop){
                         const auto found=std::lower_bound(keys.begin(),keys.end(),cursor,[](const KeyPatch& patch,unsigned index){return patch.slot<index;});
@@ -498,7 +549,9 @@ struct RegistrationChange final : BoneKeyDeletion, std::enable_shared_from_this<
                     view.selectorCount=zeroSelectors?zeroSelectors->size():0;
                     for(const auto bone:evaluationBones) {
                         BoneEvaluationSample sample;
-                        if(auto result=SampleBoneEvaluation(m.boneTable[bone],bone,count,app.PlaybackPhysicsMode(),0,view,sample))return result;
+                        // The zero anchor records authored pose channels. The
+                        // live physics switch is prepared for the playhead below.
+                        if(auto result=SampleBoneEvaluation(m.boneTable[bone],bone,count,0,0,view,sample))return result;
                         candidate->zeroTargets.push_back({bone,sample});
                     }
                     view.selectors=nullptr;view.selectorCount=0;
@@ -508,7 +561,21 @@ struct RegistrationChange final : BoneKeyDeletion, std::enable_shared_from_this<
                     if (auto result = display->TargetSelectors(forward, selectors)) return result;
                     view.selectors = selectors.data(); view.selectorCount = selectors.size();
                 }
-                if (!candidate->deferPose)if (auto result = PrepareBoneEvaluation(app, slot, evaluationBones, view, candidate->evaluation)) return result;
+                if (!candidate->deferPose) {
+                    BoneEvaluationView source;
+                    const bool applySeekPhysics = useSeekPhysics && app.CurrentFrame() >= 0;
+                    if (signedFrameLine || applySeekPhysics) {
+                        source.context = m.boneKeys;
+                        source.keyCapacity = capacity;
+                        source.key = [](const void* pool, std::uint32_t index) noexcept {
+                            return static_cast<const mdl::BoneKey*>(pool) + index;
+                        };
+                        source.scale = forward ? &scaleBefore : &scaleAfter;
+                        source.curves = forward ? curveBefore.get() : curveAfter.get();
+                    }
+                    if (auto result = PrepareBoneEvaluation(app, slot, evaluationBones, view, candidate->evaluation,
+                        signedFrameLine ? &source : nullptr, applySeekPhysics ? &source : nullptr)) return result;
+                }
             }
             if (!candidate->IsCurrent()) return MMS_E_STALE;
             out = std::move(candidate); return MMS_OK;
@@ -676,7 +743,8 @@ void DeletePlannedKeys(KeyPlan& plan, const std::vector<unsigned>& selected,
 using CurveRegistrations = std::map<unsigned, std::vector<int>>;
 using CurveFrameMaps = std::map<unsigned, std::vector<std::pair<int,int>>>;
 void ReconcilePlannedCurves(const KeyPlan& plan, RegistrationChange& change, std::set<unsigned>& affected,
-    const CurveRegistrations& registrations, const CurveFrameMaps* frameMaps = nullptr, bool frameOnlyMove = false) {
+    const CurveRegistrations& registrations, const CurveFrameMaps* frameMaps = nullptr, bool frameOnlyMove = false,
+    const std::pair<int,int>* replacedRange = nullptr) {
     struct Context { const KeyPlan& plan; const bone_scale::AuthoringState& scale; } context{plan,change.scaleAfter};
     bone_curve::NativeKeyView view;view.context=&context;view.capacity=plan.capacity;
     view.key=[](const void* pointer,std::uint32_t slot) noexcept ->const mdl::BoneKey* {
@@ -703,7 +771,7 @@ void ReconcilePlannedCurves(const KeyPlan& plan, RegistrationChange& change, std
         if(frameOnlyMove) {
             if(!map)throw std::invalid_argument("missing bone move frame map");
             if(change.curveAfter->RetimeTarget(int(bone),sourceView,view,*map))affected.insert(bone);
-        } else if(change.curveAfter->ReconcileTarget(int(bone),view,registered==registrations.end()?none:registered->second,map))affected.insert(bone);
+        } else if(change.curveAfter->ReconcileTarget(int(bone),view,registered==registrations.end()?none:registered->second,map,replacedRange))affected.insert(bone);
     }
 }
 CurveFrameMaps RetainedFrameMaps(const std::map<std::pair<unsigned,unsigned>,unsigned>& winners) {
@@ -712,7 +780,8 @@ CurveFrameMaps RetainedFrameMaps(const std::map<std::pair<unsigned,unsigned>,uns
     return result;
 }
 bool FinishKeyPlan(KeyPlan& plan, RegistrationChange& change, const KeyOwners& originalOwners,
-    const CurveRegistrations& registrations = {}, const CurveFrameMaps* frameMaps = nullptr, bool frameOnlyMove = false) {
+    const CurveRegistrations& registrations = {}, const CurveFrameMaps* frameMaps = nullptr, bool frameOnlyMove = false,
+    const std::pair<int,int>* replacedRange = nullptr) {
     const auto owners = ValidateOwners(plan);
     std::set<unsigned> affected;
     const auto affect = [&](const KeyOwners& source, unsigned index) {
@@ -731,7 +800,7 @@ bool FinishKeyPlan(KeyPlan& plan, RegistrationChange& change, const KeyOwners& o
         }
         if (std::memcmp(&patch.before, &patch.after, sizeof(mdl::BoneKey))) change.keys.push_back(patch);
     }
-    ReconcilePlannedCurves(plan,change,affected,registrations,frameMaps,frameOnlyMove);
+    ReconcilePlannedCurves(plan,change,affected,registrations,frameMaps,frameOnlyMove,replacedRange);
     change.scaleChanged = !change.scaleBefore.Equals(change.scaleAfter);
     change.curvesChanged = !change.curveBefore->Equals(*change.curveAfter);
     change.keyDependencies.assign(plan.reads.begin(), plan.reads.end());
@@ -1097,7 +1166,7 @@ MmsResult PlanBoneKeyPaste(MMDApp& app,unsigned slot,bool mirror,const ModelPast
                 tailCursorChanged|=(model.boneKeyCursors&&model.boneKeyCursors[bone]!=bone)||(model.boneTrackActive&&model.boneTrackActive[bone]!=1);}}
         // Ordinary paste resets the shared cursor to the display pool even
         // when that clipboard is empty; mirror paste keeps the bone cursor.
-        if (!mirror&&!aggregate) {
+        if (!mirror&&!aggregate&&!input.forceDestination) {
             cursor = 1;
             while (cursor < change->displayCapacity && model.displayKeys[cursor].frame) ++cursor;
         }
@@ -1124,6 +1193,297 @@ MmsResult PlanBoneKeyPaste(MMDApp& app,unsigned slot,bool mirror,const ModelPast
         return MMS_OK;
     });
 }
+MmsResult PlanBoneKeyPayload(MMDApp& app, unsigned slot, const std::vector<BoneKeyPayloadEdit>& edits,
+    std::shared_ptr<HistoryChange>& out, uint32_t& registeredMaximum) noexcept {
+    out.reset();
+    registeredMaximum = 0;
+    return Boundary([&]() -> MmsResult {
+        if (!ReadyForKeyPlan(app, slot)) return MMS_E_NOT_READY;
+        const auto& model = *mdl::Mdl(app.ModelSlot(slot));
+        KeyPlan plan(model, true);
+        const auto owners = ValidateOwners(plan);
+        const mdl::BoneKey empty{};
+        for (const auto& edit : edits) {
+            if (edit.slot >= plan.capacity || plan.patches.count(edit.slot)) return MMS_E_UNSUPPORTED;
+            const auto& after = edit.after;
+            const auto live = plan.Read(edit.slot);
+            const bool fresh = !owners.count(edit.slot);
+            const bool removing = !fresh && edit.slot >= model.boneCount && !after.frame;
+            if (removing) {
+                if (!SameKeyData(live, edit.before)) return MMS_E_STALE;
+                if (after.previous || after.next || after.allocated > 1) return MMS_E_UNSUPPORTED;
+                plan.Write(edit.slot) = empty;
+                continue;
+            }
+            if (fresh) {
+                if (live.frame || live.allocated || std::memcmp(&edit.before, &empty, sizeof(empty))) return MMS_E_STALE;
+                if (!after.frame || after.allocated > 1 || after.physicsDisabled > 1) return MMS_E_ARGUMENT;
+            } else {
+                if (!SameKeyData(live, edit.before)) return MMS_E_STALE;
+                if (after.allocated != edit.before.allocated && live.allocated != edit.before.allocated)
+                    return MMS_E_STALE;
+                if ((after.allocated != edit.before.allocated && after.allocated > 1) ||
+                    (after.physicsDisabled != edit.before.physicsDisabled && after.physicsDisabled > 1))
+                    return MMS_E_ARGUMENT;
+                if (edit.slot < model.boneCount && (after.frame || after.previous != edit.before.previous))
+                    return MMS_E_UNSUPPORTED;
+            }
+            if (std::memcmp(after.reserved, edit.before.reserved, sizeof(after.reserved)))
+                return MMS_E_UNSUPPORTED;
+            for (float value : after.position) if (!std::isfinite(value)) return MMS_E_ARGUMENT;
+            double lengthSquared = 0;
+            for (float value : after.rotation) {
+                if (!std::isfinite(value)) return MMS_E_ARGUMENT;
+                lengthSquared += double(value) * value;
+            }
+            if (std::memcmp(after.rotation, edit.before.rotation, sizeof(after.rotation)) &&
+                (lengthSquared < 1e-12 || lengthSquared > 1e12)) return MMS_E_ARGUMENT;
+            for (size_t point = 0; point < sizeof(after.interpolation); ++point)
+                if (after.interpolation[point] > 127 && after.interpolation[point] != edit.before.interpolation[point])
+                    return MMS_E_ARGUMENT;
+            plan.Write(edit.slot) = after;
+            plan.patches.at(edit.slot).writeMark = !fresh && after.allocated != edit.before.allocated;
+        }
+        const auto finalOwners = ValidateOwners(plan);
+        for (const auto& [index, bone] : owners) {
+            const auto target = finalOwners.find(index);
+            if (target == finalOwners.end()) {
+                const auto patch = plan.patches.find(index);
+                if (patch == plan.patches.end() || patch->second.after.frame) return MMS_E_UNSUPPORTED;
+            } else if (target->second != bone) {
+                return MMS_E_UNSUPPORTED;
+            }
+        }
+        std::set<unsigned> affected;
+        CurveRegistrations registrations;
+        auto change = NewKeyChange(app, slot);
+        change->publishMetadata = false;
+        change->publishGlobalMaximum = false;
+        change->preserveKeyMarks = true;
+        change->publishOccupancyMarks = true;
+        change->useSeekPhysics = true;
+        uint32_t maximum = 0;
+        bool moved = false;
+        for (const auto& item : plan.patches) {
+            const auto index = item.first;
+            const auto target = finalOwners.find(index);
+            const auto source = owners.find(index);
+            if (target == finalOwners.end()) {
+                if (source == owners.end()) return MMS_E_UNSUPPORTED;
+                affected.insert(source->second);
+                change->scaleAfter.ClearKey(int(index));
+                change->publishMetadata = true;
+                change->searchAfter = (std::min)(change->searchAfter, int(index));
+                continue;
+            }
+            const auto bone = target->second;
+            affected.insert(bone);
+            const auto frame = item.second.after.frame;
+            if (source != owners.end()) {
+                if (frame != item.second.before.frame) {
+                    moved = true;
+                    maximum = (std::max)(maximum, frame);
+                }
+                continue;
+            }
+            if (!change->scaleAfter.RegisterKey(int(index), bone_scale::Sample(change->model, int(bone), frame), true))
+                return MMS_E_ARGUMENT;
+            registrations[bone].push_back(int(frame));
+            maximum = (std::max)(maximum, frame);
+        }
+        if (maximum || change->publishMetadata) {
+            change->publishMetadata = true;
+            change->maxAfter = (std::max)(change->maxBefore, maximum);
+            if (change->searchAfter >= int(model.boneCount)) {
+                auto cursor = unsigned(change->searchAfter);
+                while (cursor < plan.capacity && plan.Read(cursor).frame) ++cursor;
+                change->searchAfter = int(cursor);
+            }
+        }
+        CurveFrameMaps frameMaps;
+        if (moved) {
+            // Match retained endpoints by slot even when a move changes both
+            // the ordering and the key payload in the same callback.
+            for (const auto& [index, bone] : owners) {
+                if (affected.count(bone) && finalOwners.count(index))
+                    frameMaps[bone].push_back({int(model.boneKeys[index].frame), int(plan.Read(index).frame)});
+            }
+        }
+        if (FinishKeyPlan(plan, *change, owners, registrations, moved ? &frameMaps : nullptr)) {
+            change->resetPhysics = !change->evaluationBones.empty();
+            change->observeAuthoring = change->resetPhysics;
+            if (change->resetPhysics) CaptureRules(*change, affected);
+            registeredMaximum = maximum;
+            out = std::move(change);
+        }
+        return MMS_OK;
+    });
+}
+MmsResult SplitSignedBoneMotionRange(int first, int last, const std::vector<BoneMotionRangeTrack>& tracks,
+    std::vector<BoneMotionRangeTrack>& positive, std::vector<BoneMotionRangeTrack>& negative) noexcept {
+    return Boundary([&]() -> MmsResult {
+        if (first < frame_limits::minimum || last > frame_limits::maximum || first > last) return MMS_E_ARGUMENT;
+        std::set<unsigned> bones;
+        if (last >= 0) positive.reserve(tracks.size());
+        if (first < 0) negative.reserve(tracks.size());
+        for (const auto& track : tracks) {
+            if (!bones.insert(track.bone).second || (track.count && !track.keys)) return MMS_E_ARGUMENT;
+            int previous = first - 1;
+            uint32_t split = 0;
+            for (uint32_t i = 0; i < track.count; ++i) {
+                const auto& key = track.keys[i];
+                constexpr auto allowed = MMS_MOTION_KEY_SELECTED | MMS_MOTION_KEY_NATIVE_CONTROLS |
+                    MMS_MOTION_KEY_PHYSICS_KNOWN | MMS_MOTION_KEY_PHYSICS_DISABLED;
+                if (!Valid(&key) || key.reserved || (key.flags & ~allowed) || key.frame <= previous || key.frame > last)
+                    return MMS_E_ARGUMENT;
+                previous = key.frame;
+                if (key.frame < 0) ++split;
+            }
+            if (first < 0) negative.push_back({track.bone, track.keys, split});
+            if (last >= 0) positive.push_back({track.bone, track.count ? track.keys + split : nullptr, track.count - split});
+        }
+        return MMS_OK;
+    });
+}
+
+MmsResult PlanBoneMotionRange(MMDApp& app, unsigned slot, int first, int last,
+    const std::vector<BoneMotionRangeTrack>& tracks, std::shared_ptr<HistoryChange>& out,
+    bool signedCandidate, uint32_t* aggregateMaximum) noexcept {
+    out.reset();
+    return Boundary([&]() -> MmsResult {
+        if (!ReadyForKeyPlan(app, slot)) return MMS_E_NOT_READY;
+        if (first < 0 || last < first || last > frame_limits::maximum) return MMS_E_ARGUMENT;
+        const auto& model = *mdl::Mdl(app.ModelSlot(slot));
+        std::set<unsigned> bones;
+        for (const auto& track : tracks) {
+            if (track.bone >= model.boneCount || !bones.insert(track.bone).second ||
+                (track.count && !track.keys) || (!first && (!track.count || track.keys[0].frame))) return MMS_E_ARGUMENT;
+            int previous = first - 1;
+            for (uint32_t i = 0; i < track.count; ++i) {
+                const auto& key = track.keys[i];
+                constexpr auto required = MMS_MOTION_KEY_NATIVE_CONTROLS | MMS_MOTION_KEY_PHYSICS_KNOWN;
+                constexpr auto allowed = required | MMS_MOTION_KEY_PHYSICS_DISABLED | MMS_MOTION_KEY_SELECTED;
+                if (!Valid(&key) || key.h.minor || key.reserved || (key.flags & required) != required ||
+                    (key.flags & ~allowed) || key.frame <= previous || key.frame > last) return MMS_E_ARGUMENT;
+                previous = key.frame;
+            }
+        }
+
+        KeyPlan plan(model, true);
+        const auto owners = ValidateOwners(plan);
+        auto change = NewKeyChange(app, slot);
+        change->deletionRecord=change->signedRangeEdit=signedCandidate;
+        change->batchMotionRange = aggregateMaximum != nullptr;
+        change->publishGlobalMaximum = !change->batchMotionRange;
+        change->preserveKeyMarks = true;
+        change->publishOccupancyMarks = true;
+        change->useSeekPhysics = true;
+        unsigned freeSlot = model.boneCount;
+        std::vector<unsigned> removed;
+        for (const auto& track : tracks) {
+            const auto old = BoneTailChain(plan, track.bone);
+            std::vector<unsigned> ordered;
+            auto current = old.begin();
+            while (current != old.end() && plan.Read(*current).frame < unsigned(first)) ordered.push_back(*current++);
+            for (uint32_t i = 0; i < track.count; ++i) {
+                const auto& key = track.keys[i];
+                const unsigned frame = unsigned(key.frame);
+                while (current != old.end() && plan.Read(*current).frame < frame) removed.push_back(*current++);
+                const bool fresh = current == old.end() || plan.Read(*current).frame != frame;
+                unsigned target;
+                if (fresh) {
+                    while (uint64_t(freeSlot) < mdl::kBoneKeyCapacityLimit &&
+                           (plan.Read(freeSlot).frame || plan.Read(freeSlot).allocated)) ++freeSlot;
+                    if (uint64_t(freeSlot) >= mdl::kBoneKeyCapacityLimit) return MMS_E_MEMORY;
+                    target = freeSlot++;
+                    plan.capacity = (std::max)(plan.capacity, std::size_t(target) + 1);
+                } else target = *current++;
+
+                auto& native = plan.Write(target);
+                const auto retained = native;
+                if (fresh) native = {};
+                native.frame = frame;
+                const auto convert = [](double value) {
+                    if (!std::isfinite(value) || std::abs(value) > (std::numeric_limits<float>::max)())
+                        throw std::invalid_argument("bone motion key value");
+                    return static_cast<float>(value);
+                };
+                std::transform(std::begin(key.position), std::end(key.position), native.position, convert);
+                std::transform(std::begin(key.rotation), std::end(key.rotation), native.rotation, convert);
+                double lengthSquared = 0;
+                for (float value : native.rotation) lengthSquared += double(value) * value;
+                if ((fresh || std::memcmp(retained.rotation, native.rotation, sizeof(native.rotation))) &&
+                    (lengthSquared < 1e-12 || lengthSquared > 1e12)) return MMS_E_ARGUMENT;
+                for (size_t n = 0; n < sizeof(native.interpolation); ++n) {
+                    if (key.interpolation[n] > 127 && (fresh || key.interpolation[n] != native.interpolation[n]))
+                        return MMS_E_ARGUMENT;
+                    native.interpolation[n] = key.interpolation[n];
+                }
+                native.physicsDisabled = (key.flags & MMS_MOTION_KEY_PHYSICS_DISABLED) != 0;
+                bone_scale::Matrix scale;
+                bone_scale::Curve curve;
+                std::transform(std::begin(key.scale), std::end(key.scale), scale.v.begin(), convert);
+                std::copy_n(key.scaleInterpolation, curve.size(), curve.begin());
+                if (std::any_of(curve.begin(), curve.end(), [](uint8_t value) { return value > 127; }) ||
+                    !change->scaleAfter.RegisterKey(int(target), scale, fresh) ||
+                    !change->scaleAfter.SetKeyCurve(int(target), curve)) return MMS_E_ARGUMENT;
+                ordered.push_back(target);
+                change->maxAfter = (std::max)(change->maxAfter, frame);
+                change->lastAfter = (std::max)(change->lastAfter, frame);
+            }
+            while (current != old.end() && plan.Read(*current).frame <= unsigned(last)) removed.push_back(*current++);
+            ordered.insert(ordered.end(), current, old.end());
+            if (ordered.empty() || ordered.front() != track.bone) return MMS_E_ARGUMENT;
+            for (size_t i = 0; i < ordered.size(); ++i) {
+                auto key = plan.Read(ordered[i]);
+                const auto previous = i ? ordered[i - 1] : key.previous;
+                const auto next = i + 1 < ordered.size() ? ordered[i + 1] : 0;
+                if (key.previous != previous || key.next != next) {
+                    key.previous = previous;
+                    key.next = next;
+                    plan.Write(ordered[i]) = key;
+                }
+            }
+        }
+        for (const auto index : removed) {
+            plan.Write(index) = {};
+            change->scaleAfter.ClearKey(int(index));
+            change->searchAfter = (std::min)(change->searchAfter, int(index));
+        }
+        if (change->searchAfter >= int(model.boneCount)) {
+            auto cursor = unsigned(change->searchAfter);
+            while (cursor < plan.capacity && (plan.Read(cursor).frame || plan.Read(cursor).allocated)) ++cursor;
+            change->searchAfter = int(cursor);
+        }
+        CaptureRules(*change, bones);
+        const std::pair<int,int> range{first,last};
+        if (!FinishKeyPlan(plan, *change, owners, {}, nullptr, false, &range)) return MMS_OK;
+        if (!change->batchMotionRange && !BoundNativePoseHistory(&app)) {
+            const auto receipt = legacy_undo::Capture(model);
+            if (!receipt) return MMS_E_NOT_READY;
+            change->ordinaryMotionCursor = receipt;
+        }
+        if (model.boneKeyCursors || model.boneTrackActive) {
+            if (!ValidateTailCursorStorage(app, slot)) return MMS_E_ARGUMENT;
+            change->tailCursorTable = model.boneKeyCursors;
+            change->tailActiveTable = model.boneTrackActive;
+            change->tailInitialFrame = app.CurrentFrame();
+            for (auto bone : change->evaluationBones) {
+                const auto cursor = model.boneKeyCursors ? model.boneKeyCursors[bone] : bone;
+                if (model.boneKeyCursors && (!model.boneTrackActive || model.boneTrackActive[bone])) {
+                    const auto found = owners.find(cursor);
+                    if (found == owners.end() || found->second != bone) return MMS_E_ARGUMENT;
+                }
+                const auto active = model.boneTrackActive ? model.boneTrackActive[bone] : 0;
+                change->tailCursors.push_back({bone, cursor, static_cast<unsigned char>(active)});
+            }
+        }
+        if (aggregateMaximum) *aggregateMaximum = (std::max)(*aggregateMaximum, change->lastAfter);
+        out = std::move(change);
+        return MMS_OK;
+    });
+}
+
 MmsResult PlanBoneInterpolationEdit(MMDApp& app, unsigned slot, const BoneInterpolationOptions& options,
     std::shared_ptr<HistoryChange>& out) noexcept {
     out.reset();
@@ -1303,7 +1663,10 @@ MmsResult PlanBoneFrameLine(MMDApp& app, unsigned slot, int frame, bool insert, 
             std::memset(key.position, 0, sizeof(key.position));
             key.rotation[0] = key.rotation[1] = key.rotation[2] = 0; key.rotation[3] = 1;
         };
+        std::size_t sourceKeyCount = 0;
         for (std::size_t index=model.boneCount;index<plan.capacity;++index) {
+            if (!model.boneKeys[index].frame) continue;
+            ++sourceKeyCount;
             const auto key = plan.Read(unsigned(index));
             if (!key.frame || key.frame < unsigned(frame)) continue;
             if (owners.find(unsigned(index)) == owners.end()) return MMS_E_ARGUMENT;
@@ -1335,6 +1698,7 @@ MmsResult PlanBoneFrameLine(MMDApp& app, unsigned slot, int frame, bool insert, 
                 }
             }
         }
+        change->frameLineSourceKeyCount = sourceKeyCount;
         const auto frameMaps=RetainedFrameMaps(retained);
         if (FinishKeyPlan(plan,*change,owners,{},&frameMaps)) out = std::move(change);
         return MMS_OK;

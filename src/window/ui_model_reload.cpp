@@ -22,7 +22,7 @@
 #include "mikumikustudio/model_order_projection.hpp"
 #include "mikumikustudio/panel_controls.hpp"
 #if !MMD_ORIGINAL_PROFILE
-#include "../plugins/native_pose_scope.hpp"
+#include "../plugins/native_history_commands.hpp"
 #include "../plugins/native_model_outline_ui.hpp"
 #endif
 
@@ -235,8 +235,13 @@ void PostModelReload2(MMDApp* app) {  // 0x40D940
         viewportWindow = static_cast<HWND>(app->Hwnd());
 
     if (cameraMode) {
-        EnableWindow(MainControl(app, 400), FALSE);
-        EnableWindow(MainControl(app, 401), FALSE);
+#if !MMD_ORIGINAL_PROFILE
+        if (!plugins::RefreshTimelineHistoryButtons(*app))
+#endif
+        {
+            EnableWindow(MainControl(app, 400), FALSE);
+            EnableWindow(MainControl(app, 401), FALSE);
+        }
         if (app->EnglishUI() != 0) {
             SetUiControlText(app, MainControl(app, 407), "Btm");
             SetUiControlText(app, GetDlgItem(viewportWindow, panel::kModelEditToggle), "To model");
@@ -253,10 +258,13 @@ void PostModelReload2(MMDApp* app) {  // 0x40D940
     auto* model = app->SelectedModel();
     // undoDirty/redoDirty（x64 model+0x3558/+0x3559，0x7FF7CB447074/86）：
     // 撤消/重做按钮的开门标志。
-    EnableWindow(MainControl(app, 400),
-                 mdl::Mdl(model)->undoDirty != 0);
-    EnableWindow(MainControl(app, 401),
-                 mdl::Mdl(model)->redoDirty != 0);
+#if !MMD_ORIGINAL_PROFILE
+    if (!plugins::RefreshTimelineHistoryButtons(*app))
+#endif
+    {
+        EnableWindow(MainControl(app, 400), mdl::Mdl(model)->undoDirty != 0);
+        EnableWindow(MainControl(app, 401), mdl::Mdl(model)->redoDirty != 0);
+    }
     // MMS: 407 is the bottom view in both panels (command_control_400.cpp).
     if (app->EnglishUI() != 0) {
         SetUiControlText(app, MainControl(app, 407), "Btm");
@@ -386,6 +394,27 @@ int ResolveModelComboSelection(MMDApp* app) {
     return row;
 }
 
+void RefreshModelModeCommands(MMDApp* app) {
+    const HWND hwnd = static_cast<HWND>(app->Hwnd());
+    const HMENU menu = GetMenu(hwnd);
+    const bool modelMode = !app->CameraMode();
+    static constexpr int kModeCommands[] = {
+        0xFD, 0xD9, 0xDC, 0xDA, 0xCA, 0xCB, 0xDB, 0xDE,
+        0xFB, 0xFC,
+    };
+    const auto& clipboard = app->ClipboardCounts();
+    const bool canPasteCamera = clipboard.accessories || clipboard.lights || clipboard.shadows || clipboard.cameras || clipboard.gravity;
+    EnableMenuCommands(menu, kModeCommands, sizeof(kModeCommands) / sizeof(kModeCommands[0]),
+                       modelMode ? MF_ENABLED : MF_GRAYED);
+    EnableMenuItem(menu, 250, (modelMode ? clipboard.bones != 0 : clipboard.accessories != 0) ? MF_ENABLED : MF_GRAYED);
+    for (int id = 224; id <= 231; ++id) EnableMenuItem(menu, id, modelMode ? MF_ENABLED : MF_GRAYED);
+    for (int id = 273; id <= 275; ++id) EnableMenuItem(menu, id, modelMode ? MF_ENABLED : MF_GRAYED);
+    for (int id = 0xED; id <= 0xF2; ++id) EnableMenuItem(menu, id, modelMode ? MF_GRAYED : MF_ENABLED);
+    EnableWindow(GetDlgItem(hwnd, panel::kExpandShrinkButton), modelMode);
+    EnableWindow(GetDlgItem(hwnd, panel::kPasteButton), modelMode ? clipboard.bones || clipboard.morphs || clipboard.displays : canPasteCamera);
+    EnableWindow(GetDlgItem(hwnd, panel::kReversePasteButton), modelMode && clipboard.bones);
+}
+
 void ApplyModelComboSelection(MMDApp* app) {  // was Sub44D940, 0x44D940
     HWND hwnd = static_cast<HWND>(app->Hwnd());
     const int selection = static_cast<int>(
@@ -393,10 +422,6 @@ void ApplyModelComboSelection(MMDApp* app) {  // was Sub44D940, 0x44D940
     if (selection < 0) return;
     const int mappedSelection = selection > 0 ? FindModelSlotByComboId(app, selection) : -1;
     if (selection > 0 && mappedSelection < 0) return;
-    static constexpr int kModeCommands[] = {
-        0xFD, 0xD9, 0xDC, 0xDA, 0xCA, 0xCB, 0xDB, 0xDE,
-        0xFB, 0xFC,
-    };
 
     if (selection == 0) {
         // A PMM can start in camera mode before selecting a model row. Keep
@@ -443,30 +468,6 @@ void ApplyModelComboSelection(MMDApp* app) {  // was Sub44D940, 0x44D940
             InvalidateRect(hwnd, nullptr, FALSE);
         }
 
-        HMENU menu = GetMenu(hwnd);
-        EnableMenuCommands(menu, kModeCommands,
-                           sizeof(kModeCommands) / sizeof(kModeCommands[0]),
-                           MF_GRAYED);
-        EnableMenuItem(menu, 250,
-                       app->ClipboardCounts().accessories != 0
-                           ? MF_ENABLED
-                           : MF_GRAYED);
-        for (int id = 224; id <= 231; ++id)
-            EnableMenuItem(menu, id, MF_GRAYED);
-        for (int id = 273; id <= 275; ++id)
-            EnableMenuItem(menu, id, MF_GRAYED);
-        for (int id = 0xED; id <= 0xF2; ++id)
-            EnableMenuItem(menu, id, MF_ENABLED);
-
-        EnableWindow(GetDlgItem(hwnd, panel::kExpandShrinkButton), FALSE);
-        const bool canRegister =
-            app->ClipboardCounts().accessories != 0 ||
-            app->ClipboardCounts().lights != 0 ||
-            app->ClipboardCounts().shadows != 0 ||
-            app->ClipboardCounts().cameras != 0 ||
-            app->ClipboardCounts().gravity != 0;
-        EnableWindow(GetDlgItem(hwnd, panel::kPasteButton), canRegister ? TRUE : FALSE);
-        EnableWindow(GetDlgItem(hwnd, panel::kReversePasteButton), FALSE);
         SendMessageA(GetDlgItem(hwnd, panel::kShadowCheckbox), BM_SETCHECK, BST_UNCHECKED, 0);
         SendMessageA(GetDlgItem(hwnd, panel::kAddBlendCheckbox), BM_SETCHECK, BST_UNCHECKED, 0);
         HWND optionWindow = app->state.edgeThicknessDialog;
@@ -520,32 +521,6 @@ void ApplyModelComboSelection(MMDApp* app) {  // was Sub44D940, 0x44D940
         app->EditMode() = ViewportEditMode::Bone;
         RefreshBoneModePanel(app);
 
-        HMENU menu = GetMenu(hwnd);
-        EnableMenuCommands(menu, kModeCommands,
-                           sizeof(kModeCommands) / sizeof(kModeCommands[0]),
-                           MF_ENABLED);
-        EnableMenuItem(menu, 250,
-                       app->ClipboardCounts().bones != 0
-                           ? MF_ENABLED
-                           : MF_GRAYED);
-        for (int id = 224; id <= 231; ++id)
-            EnableMenuItem(menu, id, MF_ENABLED);
-        for (int id = 273; id <= 275; ++id)
-            EnableMenuItem(menu, id, MF_ENABLED);
-        for (int id = 0xED; id <= 0xF2; ++id)
-            EnableMenuItem(menu, id, MF_GRAYED);
-
-        EnableWindow(GetDlgItem(hwnd, panel::kExpandShrinkButton), TRUE);
-        EnableWindow(GetDlgItem(hwnd, panel::kPasteButton), FALSE);
-        const bool hasMainSelection =
-            app->ClipboardCounts().bones != 0;
-        const bool hasOtherSelection =
-            app->ClipboardCounts().morphs != 0 ||
-            app->ClipboardCounts().displays != 0;
-        EnableWindow(GetDlgItem(hwnd, panel::kPasteButton),
-                     (hasOtherSelection || hasMainSelection) ? TRUE : FALSE);
-        EnableWindow(GetDlgItem(hwnd, panel::kReversePasteButton),
-                     hasMainSelection ? TRUE : FALSE);
 
         unsigned char* model = app->SelectedModel();
         HWND optionWindow = app->state.edgeThicknessDialog;
@@ -568,13 +543,11 @@ void ApplyModelComboSelection(MMDApp* app) {  // was Sub44D940, 0x44D940
         SetModelExtensionMenuEnabled(app, model != nullptr);
     }
 
+    RefreshModelModeCommands(app);
     // A model selection must not replace the shared journal's availability
     // with the unrelated per-model legacy undo ring flags.
 #if !MMD_ORIGINAL_PROFILE
-    if (const auto* history = plugins::BoundNativePoseHistory(app)) {
-        EnableWindow(GetDlgItem(hwnd, panel::kUndoButton), history->UndoCount() != 0);
-        EnableWindow(GetDlgItem(hwnd, panel::kRedoButton), history->RedoCount() != 0);
-    } else
+    if (!plugins::RefreshTimelineHistoryButtons(*app))
 #endif
     if (app->state.optflag[0] != 0) {
         EnableWindow(GetDlgItem(hwnd, panel::kUndoButton), FALSE);

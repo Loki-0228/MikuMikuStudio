@@ -1,4 +1,5 @@
 #include "mikumikustudio/undo_storage.hpp"
+#include "mikumikustudio/legacy_undo_cursor.hpp"
 #include "mikumikustudio/main_panel_layout.hpp"
 #include "mikumikustudio/frame_limits.hpp"
 #include <algorithm>
@@ -336,6 +337,7 @@ void SavePlaybackUndoSnapshot(MMDApp* app, unsigned char* model) {
     std::uint32_t& undoIndex = state.undoState[0];
     undoIndex = (undoIndex + 1) % 30;
     state.undoState[1] = undoIndex;
+    legacy_undo::MarkPublished(state);
     bone_scale::CaptureUndo(model);
     auto& undo = state.undoRings[0].slots[undoIndex];
     undo.operation = 3;

@@ -1,4 +1,5 @@
 #include "native_key_commands.hpp"
+#include "mikumikustudio/legacy_undo_cursor.hpp"
 #if !MMD_ORIGINAL_PROFILE
 #include "native_bone_registration.hpp"
 #include "native_camera_interpolation.hpp"
@@ -12,6 +13,8 @@
 #include "../animation/negative_history.hpp"
 #include "native_global_commands.hpp"
 #include "native_history_commands.hpp"
+#include "legacy_scene_history.hpp"
+#include "history_runtime.hpp"
 #include "native_pose_scope.hpp"
 #include "mikumikustudio/animation_curve_host.hpp"
 #include "mikumikustudio/autosave.hpp"
@@ -25,6 +28,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstdlib>
+#include <set>
 
 namespace mikumikustudio::plugins {
 #include "native_signed_key_delete.inc"
@@ -65,35 +69,55 @@ MmsResult CommitKeyChange(MMDApp& app, SharedHistory& history,
     if (morphs) curve_host::NotifyModelRegistered(&app, true);
     return MMS_OK;
 }
-bool TryRegister(MMDApp* app, bool morph, unsigned lane) noexcept {
+enum class Registration { Morph, AllMorphs, Display };
+bool TryRegister(MMDApp* app, Registration kind, unsigned lane = 0) noexcept {
     if (!app) return false;
-    auto* history = BoundNativePoseHistory(app);
+    auto* const bound = BoundNativePoseHistory(app);
+    auto* history = bound;
+    if (!history && kind == Registration::AllMorphs) history = NativeHistory(app);
     if (!history) return false;
-    if (!ModelReady(*app) || (morph && lane >= 4) || history->Enter() != MMS_OK) return true;
-    history->Leave();
+    if (!ModelReady(*app) || (kind == Registration::Morph && lane >= 4) ||
+        (kind == Registration::AllMorphs && !OrdinaryPluginSceneEditReady(*app)) ||
+        history->CheckNativeEdit() != MMS_OK) return true;
     Boundary([&]() -> MmsResult {
         const auto slot = app->SelectedModelSlot();
         std::shared_ptr<HistoryChange> change;
-        const auto result = morph
-            ? PlanMorphRegistration(*app, slot, mdl::Mdl(app->ModelSlot(slot))->selectedMorphs[lane],
-                                    app->CurrentFrame(), change)
-            : PlanDisplayRegistration(*app, slot, app->CurrentFrame(), change);
+        const char* label = "Register display key";
+        MmsResult result = MMS_E_ARGUMENT;
+        switch (kind) {
+        case Registration::Morph:
+            label = "Register morph key";
+            result = PlanMorphRegistration(*app, slot, mdl::Mdl(app->ModelSlot(slot))->selectedMorphs[lane],
+                app->CurrentFrame(), change);
+            break;
+        case Registration::AllMorphs:
+            label = kAllMorphRegistrationHistoryLabel;
+            result = PlanAllMorphRegistration(*app, slot, change);
+            break;
+        case Registration::Display:
+            result = PlanDisplayRegistration(*app, slot, app->CurrentFrame(), change);
+            break;
+        }
         if (result != MMS_OK || !change) return result;
+        if (!bound) {
+            if (auto r = GuardOrdinaryTimelineChange(*app, *history, int(slot), change)) return r;
+        }
         std::unique_ptr<SharedHistory::NativeTransaction> transaction;
-        if (auto r = history->PrepareNative(morph ? "Register morph key" : "Register display key",
-                                           std::move(change), transaction)) return r;
+        if (auto r = history->PrepareNative(label, std::move(change), transaction)) return r;
         if (auto r = history->CommitNative(std::move(transaction))) return r;
+        if (!bound) DiscardOrdinaryTimelineRedo(*app, int(slot));
         // Registration records the current authored state without seeking or
         // resetting physics. Only the affected curve editor needs notification.
         PublishBoundPoseEdit(*app, *history, false);
-        if (morph) curve_host::NotifyModelRegistered(app, true);
+        if (kind != Registration::Display) curve_host::NotifyModelRegistered(app, true);
         return MMS_OK;
     });
     return true;
 }
 }
-bool TryRegisterBoundMorph(MMDApp* app, unsigned lane) noexcept { return TryRegister(app, true, lane); }
-bool TryRegisterBoundDisplay(MMDApp* app) noexcept { return TryRegister(app, false, 0); }
+bool TryRegisterBoundMorph(MMDApp* app, unsigned lane) noexcept { return TryRegister(app, Registration::Morph, lane); }
+bool TryRegisterAllBoundMorphs(MMDApp* app) noexcept { return TryRegister(app, Registration::AllMorphs); }
+bool TryRegisterBoundDisplay(MMDApp* app) noexcept { return TryRegister(app, Registration::Display); }
 bool TryApplyBoundInterpolation(MMDApp* app, HWND window, bool reset) noexcept {
     if (!app) return false;
     auto* history = BoundNativePoseHistory(app);
@@ -148,20 +172,32 @@ bool TryApplyBoundInterpolation(MMDApp* app, HWND window, bool reset) noexcept {
     });
     return true;
 }
-bool TryDeleteBoundKeys(MMDApp* app, bool selectedAtCurrentFrame) noexcept {
+bool TryDeleteTimelineKeys(MMDApp* app, bool selectedAtCurrentFrame) noexcept {
     if (!app) return false;
-    auto* history = BoundNativePoseHistory(app);
-    if (!history) return false;
     const bool global=app->CameraMode()!=0;
+    auto* bound = BoundNativePoseHistory(app);
+    auto* history = bound;
+    if (!history && (global || (app->SelectedModelSlot() < kModelSlotCount && app->SelectedModel())))
+        history = NativeHistory(app);
+    if (!history) return false;
     Boundary([&]() -> MmsResult {
         const bool automatic = !global && IsDlgButtonChecked(app->MainWindow(), panel::kPhysicsFrameCheckbox) == BST_CHECKED;
         std::shared_ptr<HistoryChange> change;
         if (auto result = PlanSignedKeyDeletion(*app, *history, automatic, selectedAtCurrentFrame, change)) return result;
         if (!change) return MMS_OK;
         std::unique_ptr<SharedHistory::NativeTransaction> transaction;
-        if (auto result = history->PrepareNative("Delete selected keys", std::move(change), transaction,
+        if (auto result = history->PrepareNative(global ? kGlobalKeyDeletionHistoryLabel : kModelKeyDeletionHistoryLabel,
+            std::move(change), transaction,
             SharedHistory::NativeIntent::ExplicitCommit)) return result;
         if (auto result = history->CommitNative(std::move(transaction))) return result;
+        if (!bound) {
+            negative_frames::DiscardLegacyRedo(*app);
+            if (!global) {
+                auto& record = *mdl::Mdl(app->SelectedModel());
+                record.undoState[1] = record.undoState[0];
+                record.redoDirty = 0;
+            }
+        }
         PublishBoundHistoryEffects(*app, *history, history->LastPublicationEffects(), history->LastPublicationRequiresPhysicsReset());
         if(global) {
             RefreshBoundGlobalReadout(*app);
@@ -174,6 +210,9 @@ bool TryDeleteBoundKeys(MMDApp* app, bool selectedAtCurrentFrame) noexcept {
         return MMS_OK;
     });
     return true;
+}
+bool TryDeleteBoundKeys(MMDApp* app, bool selectedAtCurrentFrame) noexcept {
+    return app && BoundNativePoseHistory(app) && TryDeleteTimelineKeys(app, selectedAtCurrentFrame);
 }
 bool TryDeleteUnusedBoundKeys(MMDApp* app, std::uint32_t& deleted, MmsResult& result) noexcept {
     deleted = 0; result = MMS_E_NOT_READY;

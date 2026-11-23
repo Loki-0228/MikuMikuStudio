@@ -3,6 +3,11 @@
 #include "native_key_selection.hpp"
 #if !MMD_ORIGINAL_PROFILE
 #include "native_bone_registration.hpp"
+#include "legacy_scene_history.hpp"
+#include "native_pose_scope.hpp"
+#include "history_runtime.hpp"
+#include "scene_resource_budget.hpp"
+#include "../animation/negative_history.hpp"
 #include "native_display_keys.hpp"
 #include "native_morph_keys.hpp"
 #include "native_range_scale.hpp"
@@ -13,12 +18,14 @@
 #include "mikumikustudio/clipboard_layout.hpp"
 #include "mikumikustudio/frame_limits.hpp"
 #include "mikumikustudio/key_pool.hpp"
+#include "mikumikustudio/legacy_undo_cursor.hpp"
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/model.hpp"
 #include "mikumikustudio/morph_curve.hpp"
 #include "mikumikustudio/plugin_scene.hpp"
 #include <array>
 #include <cmath>
+#include <optional>
 #include <vector>
 
 namespace mikumikustudio::plugins {
@@ -206,6 +213,9 @@ struct ModelKeyChange final : ModelKeyDeletion {
         void Publish() noexcept override {
             // Validate the entire write set once, before the first write.
             if (!IsCurrent()) std::terminate();
+            PublishValidated();
+        }
+        void PublishValidated() noexcept {
             for (const auto& part : parts) if (part) part->Publish();
             published = true;
         }
@@ -628,6 +638,252 @@ static MmsResult PlanSignedModelKeyMoveImpl(MMDApp& app,unsigned slot,int offset
         change->parts[3]=std::move(metadata);out=std::move(change);return MMS_OK;
     });
 }
+MmsResult PlanSignedModelBoneRange(MMDApp& app,unsigned slot,int first,int last,
+    const std::vector<BoneMotionRangeTrack>& tracks,std::shared_ptr<ModelKeyDeletion>& out,
+    uint32_t* aggregateMaximum) noexcept {
+    out.reset();
+    return Boundary([&]() -> MmsResult {
+        std::shared_ptr<HistoryChange> bone;
+        if(auto result=PlanBoneMotionRange(app,slot,first,last,tracks,bone,true,aggregateMaximum))return result;
+        if(!bone)return MMS_OK;
+        auto change=std::make_shared<ModelKeyChange>(app,slot);
+        change->signedDeletion=true;change->parts[0]=std::move(bone);
+        out=std::move(change);return MMS_OK;
+    });
+}
+namespace {
+struct BoneMotionBatchChange final : HistoryChange, std::enable_shared_from_this<BoneMotionBatchChange> {
+    struct Model {
+        unsigned slot;
+        unsigned char* object;
+        legacy_undo::Receipt legacyCursor;
+        std::shared_ptr<HistoryChange> keys;
+    };
+    MMDApp& app;
+    SharedHistory& history;
+    const uint64_t scene, revision, epoch;
+    const uint32_t beforeMaximum;
+    uint32_t afterMaximum;
+    std::vector<Model> models;
+    std::shared_ptr<negative_frames::SelectedDeletion> negative;
+    const uint64_t legacyNegativeCursor;
+    const bool ordinary;
+    bool published = false;
+
+    BoneMotionBatchChange(MMDApp& a, SharedHistory& h)
+        : app(a), history(h), scene(a.SceneGeneration()), revision(a.SceneRevision()), epoch(h.NativeEpoch()),
+          beforeMaximum(a.state.lastRegisteredFrame), afterMaximum(beforeMaximum),
+          legacyNegativeCursor(negative_frames::LegacyHistoryCursor(a)), ordinary(!BoundNativePoseHistory(&a)) {}
+
+    bool Current(bool forward) const noexcept {
+        return NativeHistory(&app) == &history && app.SceneGeneration() == scene && history.NativeEpoch() == epoch &&
+            (published || app.SceneRevision() == revision) && OrdinaryPluginSceneEditReady(app, published) &&
+            app.state.lastRegisteredFrame == (forward ? beforeMaximum : afterMaximum);
+    }
+
+    MmsResult CheckModel(const Model& model) const noexcept {
+        if (app.ModelSlot(model.slot) != model.object) return MMS_E_STALE;
+        if (model.legacyCursor && !legacy_undo::Matches(*mdl::Mdl(model.object), model.legacyCursor)) return MMS_E_CONFLICT;
+        return MMS_OK;
+    }
+    bool NegativeHistoryCurrent() const noexcept {
+        return !negative || !ordinary || negative_frames::LegacyHistoryCursor(app) == legacyNegativeCursor;
+    }
+
+    struct Candidate final : PreparedHistoryChange {
+        std::shared_ptr<BoneMotionBatchChange> source;
+        std::vector<Layout> layouts;
+        std::vector<std::unique_ptr<PreparedHistoryChange>> keys;
+        std::unique_ptr<negative_frames::PreparedSelectedChange> negative;
+        mutable std::optional<resource_budget::Collector> owners;
+        uint64_t bytes = 0;
+        bool forward;
+        int frame;
+        bool consumed = false;
+
+        Candidate(std::shared_ptr<BoneMotionBatchChange> s, bool f)
+            : source(std::move(s)), forward(f), frame(source->app.CurrentFrame()) {}
+
+        void VisitOwners(void* context, ModelDeletionOwnerVisitor visit) const {
+            source->negative->VisitRetainedOwners(context, visit);
+            negative->VisitRetainedOwners(context, visit);
+            for (const auto& key : keys) if (key)
+                static_cast<const PreparedModelKeyDeletion&>(*key).VisitRetainedModels(context, visit);
+        }
+
+        bool IsCurrent() const noexcept override {
+            if (consumed || frame != source->app.CurrentFrame() || !source->Current(forward) ||
+                !source->NegativeHistoryCurrent() || (negative && !negative->IsCurrent())) return false;
+            for (size_t i = 0; i < keys.size(); ++i) {
+                const auto& model = source->models[i];
+                if (source->CheckModel(model) != MMS_OK || (keys[i] && !keys[i]->IsCurrent()) ||
+                    !layouts[i].IsCurrent(*mdl::Mdl(model.object))) return false;
+            }
+            if (owners) {
+                struct Coverage { resource_budget::Collector& owners; bool current = true; } coverage{*owners};
+                VisitOwners(&coverage, [](void* opaque, const std::shared_ptr<RetainedSceneObject>& owner) {
+                    auto& state = *static_cast<Coverage*>(opaque);
+                    if (state.current) state.current = owner && owner->CoversBookkeeping(state.owners);
+                });
+                if (!coverage.current) return false;
+            }
+            return true;
+        }
+        void Publish() noexcept override {
+            if (!IsCurrent()) std::terminate();
+            // Each candidate owns disjoint native pools. Growth of a peer's
+            // pool is expected after this joint validation has succeeded.
+            for (const auto& key : keys) if (key) {
+                if (negative) static_cast<ModelKeyChange::Candidate&>(*key).PublishValidated();
+                else key->Publish();
+            }
+            if (negative) negative->Publish();
+            source->app.state.lastRegisteredFrame = forward ? source->afterMaximum : source->beforeMaximum;
+            source->published = consumed = true;
+        }
+        bool TargetRetainedBytes(uint64_t& out) const noexcept override {
+            if (!negative) return false;
+            out = bytes;
+            return true;
+        }
+    };
+
+    MmsResult Prepare(bool forward, std::unique_ptr<PreparedHistoryChange>& out) override {
+        out.reset();
+        if (!NegativeHistoryCurrent()) return MMS_E_CONFLICT;
+        if (!Current(forward)) return MMS_E_STALE;
+        return Boundary([&]() -> MmsResult {
+            const auto retained = RetainedBytes();
+            if (retained > history.MaxBytes()) return MMS_E_MEMORY;
+            constexpr auto preparationLimit = uint64_t(64ull * 1024 * 1024);
+            const auto granted = (std::min)(history.MaxBytes() - retained, preparationLimit);
+            auto remaining = granted;
+            model_delete_budget::Bytes budget;
+            budget.Add(sizeof(Candidate));
+            budget.Array<Layout>(models.size());
+            budget.Array<std::unique_ptr<PreparedHistoryChange>>(models.size());
+            for (const auto& model : models) {
+                if (auto status = CheckModel(model)) return status;
+                const auto& live = *mdl::Mdl(model.object);
+                if (!mdl::BoneKeyPoolIdentity(live.boneKeys) ||
+                    (live.morphKeys && !mdl::MorphKeyPoolIdentity(live.morphKeys)) ||
+                    (live.displayKeys && !mdl::KeyPoolIdentity(live.displayKeys))) return MMS_E_STALE;
+                Layout::Charge(app, model.slot, budget);
+            }
+            budget.Take(remaining);
+            auto candidate = std::make_unique<Candidate>(shared_from_this(), forward);
+            candidate->layouts.reserve(models.size());
+            candidate->keys.reserve(models.size());
+            for (const auto& model : models) {
+                candidate->layouts.emplace_back(*mdl::Mdl(model.object));
+                candidate->layouts.back().ValidatePeers(app, model.slot);
+                std::unique_ptr<PreparedHistoryChange> prepared;
+                if (model.keys) {
+                    if (negative) {
+                        std::unique_ptr<PreparedModelKeyDeletion> signedKeys;
+                        if (auto status = static_cast<ModelKeyDeletion&>(*model.keys).PrepareSignedBudgeted(
+                            forward, remaining, signedKeys)) return status;
+                        prepared = std::move(signedKeys);
+                    } else if (auto status = model.keys->Prepare(forward, prepared)) return status;
+                    if (!prepared) return MMS_E_FAILED;
+                }
+                candidate->keys.push_back(std::move(prepared));
+            }
+            if (negative) {
+                std::vector<negative_frames::DeletionTargets::ModelTarget> zeros;
+                model_delete_budget::Bytes zeroBytes;
+                zeroBytes.Array<negative_frames::DeletionTargets::ModelTarget>(models.size());
+                zeroBytes.Take(remaining);
+                zeros.reserve(models.size());
+                for (size_t i = 0; i < models.size(); ++i) if (candidate->keys[i])
+                    zeros.push_back({models[i].slot, static_cast<const PreparedModelKeyDeletion*>(candidate->keys[i].get())});
+                negative_frames::DeletionTargets targets;
+                targets.models = &zeros;
+                if (auto status = negative->PrepareSigned(forward, !published, targets, remaining, candidate->negative)) return status;
+                if (!candidate->negative) return MMS_E_FAILED;
+                auto& ledger = candidate->owners.emplace();
+                struct Measure { resource_budget::Collector& ledger; MmsResult status = MMS_OK; } measure{ledger};
+                const auto visit = [](void* opaque, const std::shared_ptr<RetainedSceneObject>& owner) {
+                    auto& state = *static_cast<Measure*>(opaque);
+                    if (state.status == MMS_OK) state.status = owner ? owner->MeasureBookkeeping(state.ledger) : MMS_E_STALE;
+                };
+                candidate->VisitOwners(&measure, visit);
+                if (measure.status != MMS_OK) return measure.status;
+                const auto resources = ledger.Result();
+                if (!resources.Complete()) return MMS_E_NOT_READY;
+                candidate->bytes = resource_budget::Collector::Sum(retained, resources.totalBytes);
+                const auto spent = resource_budget::Collector::Sum(granted - remaining, ledger.StorageBytes());
+                if (candidate->bytes > history.MaxBytes() ||
+                    spent > (std::min)(preparationLimit, history.MaxBytes() - candidate->bytes)) return MMS_E_MEMORY;
+            }
+            if (!candidate->IsCurrent()) return MMS_E_STALE;
+            out = std::move(candidate);
+            return MMS_OK;
+        });
+    }
+
+    uint64_t RetainedBytes() const noexcept override {
+        uint64_t bytes = sizeof(*this) + 4 * sizeof(void*) + models.capacity() * sizeof(Model);
+        if (negative) bytes = resource_budget::Collector::Sum(bytes, negative->RetainedBytes());
+        for (const auto& model : models) if (model.keys)
+            bytes = resource_budget::Collector::Sum(bytes, model.keys->RetainedBytes());
+        return bytes;
+    }
+};
+}
+
+MmsResult PlanModelBoneMotionBatch(MMDApp& app, SharedHistory& history,
+    const std::vector<ModelBoneMotionRange>& ranges, std::shared_ptr<HistoryChange>& out) noexcept {
+    out.reset();
+    return Boundary([&]() -> MmsResult {
+        auto batch = std::make_shared<BoneMotionBatchChange>(app, history);
+        batch->models.reserve(ranges.size());
+        std::array<bool, kModelSlotCount> seen{};
+        const bool signedBatch = std::any_of(ranges.begin(), ranges.end(), [](const auto& range) { return range.first < 0; });
+        std::vector<ModelBoneMotionRange> negative;
+        bool hasPositive = false;
+        for (const auto& range : ranges) {
+            if (range.slot >= seen.size() || seen[range.slot]) return MMS_E_ARGUMENT;
+            seen[range.slot] = true;
+            std::shared_ptr<HistoryChange> change;
+            if (signedBatch) {
+                std::vector<BoneMotionRangeTrack> positive, signedTracks;
+                if (auto status = SplitSignedBoneMotionRange(range.first, range.last, range.tracks, positive, signedTracks))
+                    return status;
+                if (!signedTracks.empty()) negative.push_back({range.slot, range.first, (std::min)(-1, range.last), std::move(signedTracks)});
+                if (!positive.empty()) {
+                    std::shared_ptr<ModelKeyDeletion> native;
+                    if (auto status = PlanSignedModelBoneRange(app, range.slot, (std::max)(0, range.first), range.last,
+                        positive, native, &batch->afterMaximum)) return status;
+                    change = std::move(native);
+                    hasPositive |= bool(change);
+                }
+            } else if (auto status = PlanBoneMotionRange(app, range.slot, range.first, range.last, range.tracks,
+                change, false, &batch->afterMaximum)) return status;
+            if (change || signedBatch) {
+                auto* model = app.ModelSlot(range.slot);
+                if (!model) return MMS_E_STALE;
+                legacy_undo::Receipt cursor;
+                if (!BoundNativePoseHistory(&app)) {
+                    cursor = legacy_undo::Capture(*mdl::Mdl(model));
+                    if (!cursor) return MMS_E_NOT_READY;
+                }
+                batch->models.push_back({range.slot, model, cursor, std::move(change)});
+            }
+            if (batch->RetainedBytes() > history.MaxBytes()) return MMS_E_MEMORY;
+        }
+        if (signedBatch) {
+            const auto available = history.MaxBytes() - batch->RetainedBytes();
+            if (auto status = negative_frames::PlanBoneMotionBatch(app, negative, hasPositive,
+                (std::min)(available, uint64_t(64ull * 1024 * 1024)), batch->negative)) return status;
+            if (!batch->negative) return MMS_OK;
+            if (batch->RetainedBytes() > history.MaxBytes()) return MMS_E_MEMORY;
+        }
+        if (!batch->models.empty()) out = std::move(batch);
+        return MMS_OK;
+    });
+}
+
 MmsResult PlanSignedModelKeyMove(MMDApp& app,unsigned slot,int offset,std::shared_ptr<ModelKeyDeletion>& out) noexcept {
     return PlanSignedModelKeyMoveImpl(app,slot,offset,out,false);
 }

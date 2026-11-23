@@ -1,3 +1,4 @@
+#include "mikumikustudio/legacy_undo_cursor.hpp"
 #include "mikumikustudio/undo_storage.hpp"
 #include "mikumikustudio/display_capacity.hpp"
 #include "mikumikustudio/frame_limits.hpp"
@@ -142,6 +143,7 @@
 #include "../plugins/native_morph_reset.hpp"
 #include "../plugins/native_center_offset.hpp"
 #include "../plugins/native_key_commands.hpp"
+#include "../plugins/native_key_paste.hpp"
 #include "../plugins/native_history_commands.hpp"
 #include "../plugins/native_picture_history.hpp"
 #include "../plugins/native_camera_multiply.hpp"
@@ -2182,7 +2184,6 @@ void CmdFileMenu(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notify)
                              : L"vsq\x30C7\x30FC\x30BF\x8AAD\x8FBC";  // 0x52FBDC
         if (GetUiOpenFileNameW(&ofn)) {
             LoadVsqFile(app, path);                     // 0x435FE0 VSQ load
-            app->SceneModified() = 1;
         }
         break;
     }
@@ -2503,14 +2504,20 @@ void CmdFileMenu(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notify)
                 ShowUiMessage(app, hwnd, UiMessage::NoMorphClipboard, MB_OK | topmost);
             } else if (morphTarget < 0) {
                 ShowUiMessage(app, hwnd, UiMessage::SelectMorph, MB_OK | topmost);
-            } else if (ShowUiMessage(app, hwnd, UiMessage::PasteMorph, MB_OKCANCEL | topmost) == IDOK &&
-                       ForcePasteMorphKeys(app, morphTarget)) {
-                SeekModelFrame(ActiveModel(app), app->CurrentFrame(), app->PlaybackPhysicsMode());
-                curve_host::NotifyModelRegistered(app, true);
-                PanelPaint(app);
-                SelectionReeval(app);
-                PostLanguageSweep(app);
-                PostLanguageSweep2(app);
+            } else {
+#if !MMD_ORIGINAL_PROFILE
+                if (plugins::TryForcePasteTimelineKeys(*app, hwnd, plugins::ForcePasteKind::Morph,
+                    morphTarget, MB_OKCANCEL | topmost)) break;
+#endif
+                if (ShowUiMessage(app, hwnd, UiMessage::PasteMorph, MB_OKCANCEL | topmost) == IDOK &&
+                    ForcePasteMorphKeys(app, morphTarget)) {
+                    SeekModelFrame(ActiveModel(app), app->CurrentFrame(), app->PlaybackPhysicsMode());
+                    curve_host::NotifyModelRegistered(app, true);
+                    PanelPaint(app);
+                    SelectionReeval(app);
+                    PostLanguageSweep(app);
+                    PostLanguageSweep2(app);
+                }
             }
             break;
         }
@@ -2531,6 +2538,11 @@ void CmdFileMenu(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notify)
         }
         const std::uint32_t flags =
             app->state.floatingWindow != 0 ? (MB_OKCANCEL | MB_TOPMOST) : MB_OKCANCEL;
+#if !MMD_ORIGINAL_PROFILE
+        if (targetSelected && plugins::TryForcePasteTimelineKeys(*app, MainHwnd(app),
+            isAcc ? plugins::ForcePasteKind::Accessory : plugins::ForcePasteKind::Bone,
+            isAcc ? -1 : mdl::Mdl(ActiveModel(app))->selectedBone, flags)) break;
+#endif
         if (ShowUiMessage(app, MainHwnd(app),
                           isAcc ? UiMessage::PasteAccessory : UiMessage::PasteBone, flags) != IDOK) {
             break;
@@ -2578,6 +2590,7 @@ void CmdFileMenu(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notify)
             }
             mdl::Mdl(model)->undoState[0] = static_cast<std::uint32_t>(idx);
             mdl::Mdl(model)->undoState[1] = static_cast<std::uint32_t>(idx);
+            legacy_undo::MarkPublished(*mdl::Mdl(model));
             bone_scale::CaptureUndo(model);
             mdl::UndoRecord& undo =
                 mdl::Mdl(model)->undoRings[0].slots[idx];
@@ -2706,6 +2719,9 @@ void CmdFileMenu(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notify)
     // beyond belongs to the out-of-scope 282..287 cases.)
     // ------------------------------------------------------------------
     case 229: {
+#if !MMD_ORIGINAL_PROFILE
+        if (plugins::TryRegisterAllBoundMorphs(app)) break;
+#endif
         if (app->state.optflag[0] != 0) {  // 0x2F8
             break;
         }

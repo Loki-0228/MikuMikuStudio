@@ -1,6 +1,7 @@
 #pragma once
 #include "mikumikustudio/build_profile.hpp"
 #if !MMD_ORIGINAL_PROFILE
+#include <array>
 #include "shared_history.hpp"
 namespace mikumikustudio { class MMDApp; }
 namespace mikumikustudio::plugins {
@@ -32,6 +33,11 @@ public:
 };
 MmsResult PlanCameraRegistration(MMDApp&, int frame, bool resetInterpolation,
     std::shared_ptr<HistoryChange>& out) noexcept;
+// Bits 0–7 correspond to the pose values and bit 8 to projection. An
+// explicitly supplied parent replaces the model and bone as one binding.
+struct CameraPoseParent { int model, bone; };
+MmsResult PlanCameraPoseRegistration(MMDApp&, const std::array<float, 8>&, bool orthographic,
+    uint32_t changed, const CameraPoseParent* parent, std::shared_ptr<HistoryChange>& out) noexcept;
 MmsResult PlanLightRegistration(MMDApp&, int frame,
     std::shared_ptr<HistoryChange>& out) noexcept;
 // The caller parses/clamps the slider without changing live state. The first

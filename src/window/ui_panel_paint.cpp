@@ -3,6 +3,7 @@
 #include "mikumikustudio/timeline_ruler.hpp"
 #include "mikumikustudio/morph_display_rows.hpp"
 #include <algorithm>
+#include <type_traits>
 // ===========================================================================
 // VA 0x00414610 - PanelPaint  (original: sub_414610, ~0x880 bytes)
 // ===========================================================================
@@ -146,13 +147,15 @@ void DrawBandList(MMDApp* app, HDC panel, HDC icons, Key* keys,
         return;
     const std::int32_t scroll = app->state.timelineStartFrame;
     const std::int64_t limit = std::int64_t(scroll) + rowCount;
-    if (static_cast<std::int32_t>(keys[0].frame) >= limit)
+    // Selected keys can preview before the fixed chain head.
+    const bool signedPreview = negative_frames::NativeDragOffset(app) < 0;
+    if (!signedPreview && static_cast<std::int32_t>(keys[0].frame) >= limit)
         return;
     int record = 0;
     for (;;) {
         const Key& key = keys[record];
         const auto row = PreviewFrame(app,key.frame,key.selected!=0) - scroll;
-        if (row >= 0) {
+        if (row >= 0 && row < rowCount) {
             const int x = kRowH * row + kIconLeft;
             BitBlt(panel, x, bandY, kIcon, kIcon, icons, kSheetMaskX, 0, SRCAND);
             BitBlt(panel, x, bandY, kIcon, kIcon, icons,
@@ -161,8 +164,8 @@ void DrawBandList(MMDApp* app, HDC panel, HDC icons, Key* keys,
         }
         const int next = static_cast<int>(key.next);
         record = next;
-        if (next == 0 ||
-            PreviewFrame(app,keys[next].frame,keys[next].selected!=0) >= limit)
+        if (next == 0 || (!signedPreview &&
+            PreviewFrame(app,keys[next].frame,keys[next].selected!=0) >= limit))
             return;
     }
 }

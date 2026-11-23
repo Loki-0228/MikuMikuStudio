@@ -536,6 +536,29 @@ void LockedBoneNumericOverrideChecks() {
               "locked PMX overrides and resets keep the ordinary history ordering");
     }
 }
+void PoseAxisBatchHistoryChecks() {
+    PoseNumericFixture fixture;
+    plugins::NativePoseTestBinding binding(*fixture.app, fixture.history);
+    fixture.first.m->physicsMode = 2;
+    fixture.first.selected[0] = fixture.first.selected[1] = 1;
+    fixture.first.m->selectedBone = -1;
+    for (auto& bone : fixture.first.bones) bone.flags |= mdl::kBoneFlagMovable;
+    fixture.first.bones[0].trans[0] = 2;
+    fixture.first.bones[1].trans[0] = 3;
+    const auto ring = PoseRingDigest(fixture.first);
+    PoseAxisCommand(fixture, AxisKind::Position, 0, false);
+    Check(fixture.history.UndoCount() == 1 &&
+          fixture.first.bones[0].trans[0] == 0 && fixture.first.bones[1].trans[0] == 0,
+          "one bound batch action resets both selected bones without a primary bone");
+    Check(fixture.history.History(false) == MMS_OK &&
+          fixture.first.bones[0].trans[0] == 2 && fixture.first.bones[1].trans[0] == 3,
+          "common batch undo restores both independent positions");
+    Check(fixture.history.History(true) == MMS_OK &&
+          fixture.first.bones[0].trans[0] == 0 && fixture.first.bones[1].trans[0] == 0 &&
+          PoseRingDigest(fixture.first) == ring,
+          "common batch redo restores both results using the shared journal");
+}
+
 void NativePoseAxisChecks() {
     wchar_t desktop[128]{}; DWORD desktopBytes = 0;
     Check(GetUserObjectInformationW(GetThreadDesktop(GetCurrentThreadId()), UOI_NAME,
@@ -556,4 +579,5 @@ void NativePoseAxisChecks() {
     std::puts("RUN PosePhysicsResetDraftChecks"); PosePhysicsResetDraftChecks();
     std::puts("RUN NativeAxisRotationDraftChecks"); NativeAxisRotationDraftChecks();
     std::puts("RUN NativePoseTakeoverChecks"); NativePoseTakeoverChecks();
+    std::puts("RUN PoseAxisBatchHistoryChecks"); PoseAxisBatchHistoryChecks();
 }

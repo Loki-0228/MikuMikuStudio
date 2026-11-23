@@ -199,6 +199,29 @@ struct Manager::Impl {
         auto api = edits->Api(i.edit);
         return call(api);
     }
+    template<class Request, class Stage>
+    MmsResult StageNativeMotion(Instance& i, MmsHandle transaction, MmsHandle source,
+        const Request* request, Stage stage) {
+        return EditCall(i, [&](auto&) {
+            if (!evaluations) return MMS_E_NOT_READY;
+            return edits->StageNative(i.edit, transaction, [&](auto& change) {
+                return (evaluations.get()->*stage)(i.evaluation, source, request, change);
+            });
+        });
+    }
+    template<bool Signed> static MmsResult MMS_CALL StageMotionBatch(void* context, MmsHandle transaction,
+        const MmsBoneMotionBatchV1* request) noexcept {
+        return Boundary([&] {
+            if (!context) return MMS_E_ARGUMENT;
+            auto& instance = *static_cast<Instance*>(context);
+            auto& host = *instance.host;
+            return host.EditCall(instance, [&](auto&) {
+                return host.edits->StageNative(instance.edit, transaction, [&](auto& change) {
+                    return host.evaluations->WriteMotionBatch(instance.evaluation, request, &change, Signed);
+                });
+            });
+        });
+    }
     struct PropertyGuard final : EditStageGuard {
         UiRegistry& registry;
         std::shared_ptr<PropertyRecord> record;
@@ -978,7 +1001,41 @@ struct Manager::Impl {
         }
         if (id == "mms.render.mme.on12") return Table(major, minor, bytes, out, MmeOn12Api());
         if (id == "mms.storage") return Table(major, minor, bytes, out, storage.Api(i.storage));
-        if (id == "mms.edit" && edits) return Table(major, minor, bytes, out, EditApi(i));
+        if (id == "mms.edit" && edits) {
+            if (!minor) return Table(major, minor, bytes, out, EditApi(i));
+            if (major != 1 || minor > 4 || !evaluations || !evaluations->SupportsMotionWrite() ||
+                (minor >= 2 && !evaluations->SupportsMorphMotionWrite()) ||
+                (minor >= 3 && !evaluations->SupportsBoneMotionBatch())) return MMS_E_VERSION;
+            const size_t sizes[]{0, sizeof(MmsEditApiV1_1), sizeof(MmsEditApiV1_2), sizeof(MmsEditApiV1_3), sizeof(MmsEditApiV1_4)};
+            const auto size = sizes[minor];
+            if (!out || bytes < size) return MMS_E_ARGUMENT;
+            MmsEditApiV1_4 api{};
+            auto& prior = api.base;
+            prior.base.base.base = EditApi(i);
+            prior.base.base.base.h = {uint32_t(size), 1, uint16_t(minor)};
+            prior.base.base.stageBoneMotionRange = [](void* context, MmsHandle transaction, MmsHandle source,
+                const MmsBoneMotionReplaceV1* request) {
+                return Boundary([&] {
+                    if (!context) return MMS_E_ARGUMENT;
+                    auto& instance = *static_cast<Instance*>(context);
+                    return instance.host->StageNativeMotion(instance, transaction, source, request,
+                        &EvaluationStore::StageMotion);
+                });
+            };
+            prior.base.stageMorphMotionRange = [](void* context, MmsHandle transaction, MmsHandle source,
+                const MmsMorphMotionReplaceV1* request) {
+                return Boundary([&] {
+                    if (!context) return MMS_E_ARGUMENT;
+                    auto& instance = *static_cast<Instance*>(context);
+                    return instance.host->StageNativeMotion(instance, transaction, source, request,
+                        &EvaluationStore::StageMorphMotion);
+                });
+            };
+            prior.stageBoneMotionBatch = &StageMotionBatch<false>;
+            api.stageSignedBoneMotionBatch = &StageMotionBatch<true>;
+            std::memcpy(out, &api, size);
+            return MMS_OK;
+        }
         return MMS_E_NOT_FOUND;
     }
     MmsHostV1 Host(Instance& i) {

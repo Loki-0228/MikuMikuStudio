@@ -1,3 +1,5 @@
+#include "mikumikustudio/legacy_undo_cursor.hpp"
+#include "mikumikustudio/accessory_import.hpp"
 #include "mikumikustudio/undo_storage.hpp"
 #include "mikumikustudio/key_pool.hpp"
 #include "mikumikustudio/ui_translation.hpp"
@@ -629,6 +631,7 @@ MmsResult ApplyUnboundPoseReset(MMDApp& app) {
             }
             native.undoState[0] = native.undoState[1] = nextRing;
             native.undoDirty = 1; native.redoDirty = 0;
+            legacy_undo::MarkPublished(native);
         }
         const bool publish = context.Seal(app);
         const bool replaceReadout = readout.Seal(app);
@@ -983,7 +986,7 @@ void CmdControl450(MMDApp* app, HWND hwnd, std::uint16_t id,
             CopyDirPathW(app->DirAccs(), dir);
         }
         // original thiscall: LoadAccessoryFile(app, fileBuf)
-        LoadAccessoryFile(fileBuf);
+        accessory_import::LoadFromEditor(fileBuf);
         break;
     }
 
@@ -997,8 +1000,8 @@ void CmdControl450(MMDApp* app, HWND hwnd, std::uint16_t id,
     // ------------------------------------------------------------------
     case 473: {
 #if !MMD_ORIGINAL_PROFILE
-        if (plugins::TryDeleteBoundAccessory(app, hwnd)) break;
-#endif
+        plugins::DeleteAccessoryWithHistory(app, hwnd);
+#else
         const LRESULT sel =
             SendMessageA(GetDlgItem(hwnd, panel::kAccessoryCombo), CB_GETCURSEL, 0, 0);
         std::int32_t found = -1;
@@ -1026,9 +1029,6 @@ void CmdControl450(MMDApp* app, HWND hwnd, std::uint16_t id,
         const std::int32_t oldSel = acc->order;
         // dispose the accessory blob
         if (acc != nullptr) {
-    #if !MMD_ORIGINAL_PROFILE
-        plugins::PluginNotifyObjectRemoved(app, acc);
-#endif
         DeleteAccessory(acc, 1);
         }
         curve_host::ForgetAccessory(app, found);
@@ -1105,6 +1105,7 @@ void CmdControl450(MMDApp* app, HWND hwnd, std::uint16_t id,
             SendMessageW(hwnd, WM_COMMAND, MAKEWPARAM(panel::kAccessoryCombo, CBN_SELCHANGE),
                          reinterpret_cast<LPARAM>(GetDlgItem(hwnd, panel::kAccessoryCombo)));
         }
+#endif
         break;
     }
 
@@ -1476,6 +1477,7 @@ void CmdControl450(MMDApp* app, HWND hwnd, std::uint16_t id,
         native.undoState[0] = native.undoState[1] = nextRing;
         native.undoDirty = 1;
         native.redoDirty = 0;
+        legacy_undo::MarkPublished(native);
         EnableWindow(GetDlgItem(hwnd, panel::kUndoButton), TRUE);
         EnableWindow(GetDlgItem(hwnd, panel::kRedoButton), FALSE);
         std::memset(sel, 0, static_cast<std::size_t>(boneCount));

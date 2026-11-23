@@ -216,6 +216,38 @@ void MorphRounding() {
     b.author.reset();Check(ns::Interval(Family::Morph,a,b,frame,r)&&r.values[0]>0,"legacy morph retains sub-float time information");
 }
 
+void EnvironmentTailExtremes() {
+    const double limit=(std::numeric_limits<float>::max)();
+    for(Family family:{Family::Light,Family::Gravity}){
+        Key last=Seed(family,-4),zero=Seed(family,0,true);
+        last.target=family==Family::Light?3:5;
+        last.zeroIncomingFrom=last.frame;
+        last.zeroIncoming=au::Make(family,au::Mode::Native,{});
+        last.values[0]=-limit;
+        zero.values[0]=limit;
+        const unsigned target=last.target;
+        const auto matches=[&](const Key& key){return std::uint32_t(key.target)==target;};
+        if(family==Family::Gravity){
+            last.values[4]=INT32_MIN;
+            zero.values[4]=INT32_MAX;
+        }
+        std::array<Key,1> rows{last};
+        ns::Result sampled;
+        Check(ns::Track(rows,family,-3,zero,sampled,matches)&&sampled.values[0]==F32(-limit/2),
+            "native terminal continuous fallback stays inside both representable endpoints");
+        if(family==Family::Gravity){
+            Check(sampled.values[4]==-1073741825&&sampled.values[5]==1,
+                "native terminal wide noise delta truncates before adding and keeps the upper enabled byte");
+            rows[0].values[4]=0;
+            Check(ns::Track(rows,family,-1e-9,zero,sampled,matches)&&sampled.values[4]==INT32_MAX,
+                "native terminal wide noise keeps a rounded upper step within the integer endpoint");
+            rows[0].zeroIncomingFrom=-5;
+            Check(ns::Track(rows,family,-2,zero,sampled,matches)&&sampled.values[4]==0&&sampled.values[5]==0,
+                "a moved carrier with a different anchor falls back to legacy terminal interpolation");
+        }
+    }
+}
+
 bool Discrete(Family f,unsigned i) {
     return (f==Family::Camera&&i>=8)||(f==Family::Shadow&&i==0)||
         (f==Family::Gravity&&i>=4)||(f==Family::Accessory&&i>=8);
@@ -403,6 +435,21 @@ void CameraUnitsAndTiming() {
     lane.preservedCameraIntervals={interval};b.author=Author(curves,Controls(Family::Camera));
     const double expected=10+60*double(nc::CurveTime(interval.controls,.5f,true));
     Check(ns::Interval(Family::Camera,a,b,-2.5,r)&&r.values[0]==F32(expected),"authored camera routes signed retained source time before scalar fallback");
+
+    for (unsigned i = 8; i < 11; ++i) {
+        auto& keys = curves.lanes[i].track.keys;
+        keys.resize(2);
+        keys[0].frame = -100; keys[1].frame = -1;
+        keys[0].value = 0; keys[1].value = 1;
+    }
+    const auto discrete = au::Freeze(curves);
+    const int before = -2, exact = -1;
+    Check(ns::detail::Authored(Family::Camera, *discrete, std::nextafter(-1., -2.), r.values, &before) &&
+        r.values[8] == 0 && r.values[9] == 0 && r.values[10] == 0,
+        "rational floor keeps negative authored projection and parent on the left of a rounded boundary");
+    Check(ns::detail::Authored(Family::Camera, *discrete, -1., r.values, &exact) &&
+        r.values[8] == 1 && r.values[9] == 1 && r.values[10] == 1,
+        "negative authored projection and parent switch at the exact key");
 }
 
 void TrackStepAndPhysics() {
@@ -548,7 +595,7 @@ void AllocationFree() {
 void NativeNegativeSamplingChecks() {
     using namespace negative_sampling_checks;
     Check(failAfter==-1,"negative sampling starts outside allocation injection");
-    LegacyAndNative();MorphRounding();AuthoredFamilies();BoneEulerAndBasis();
+    LegacyAndNative();MorphRounding();EnvironmentTailExtremes();AuthoredFamilies();BoneEulerAndBasis();
     CameraUnitsAndTiming();TrackStepAndPhysics();Failures();AuthoredOverflow();AllocationFree();
     Check(failAfter==-1,"negative sampling restores allocation injection");
 }

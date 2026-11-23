@@ -352,7 +352,9 @@ void SyncCameraFovControls(MMDApp* app) {
 void RefreshSelfShadowPanel(MMDApp* app) {
     if(app && app->CurrentFrame()<0) {
         const auto frame=app->CurrentFrame();app->CurrentFrame()=0;RefreshSelfShadowPanel(app);app->CurrentFrame()=frame;
-        negative_frames::EvaluateGlobals(app,frame);return;
+        negative_frames::EvaluateGlobals(app,frame);
+        SyncSelfShadowControls(app);
+        return;
     }
     if (app == nullptr)
         return;

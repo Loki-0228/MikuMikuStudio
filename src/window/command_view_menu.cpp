@@ -2071,6 +2071,64 @@ HRESULT ChooseStillImagePath(MMDApp* app, HWND owner, wchar_t* file, std::size_t
 
 #if !MMD_ORIGINAL_PROFILE
 namespace plugins {
+namespace {
+INT_PTR CALLBACK BoneBatchNumericDlgProc(HWND dialog, UINT message, WPARAM wp, LPARAM lp) {
+    if (message == WM_INITDIALOG) {
+        SetWindowLongPtrW(dialog, DWLP_USER, lp);
+        return BoneNumericInputDlgProc(dialog, message, wp, 0);
+    }
+    if (message == WM_COMMAND && LOWORD(wp) == IDOK) {
+        auto& input = *reinterpret_cast<BoneBatchInput*>(GetWindowLongPtrW(dialog, DWLP_USER));
+        constexpr int ids[]{637, 638, 639, 640, 641, 642, 644};
+        for (int i = 0; i < (input.quaternion ? 7 : 6); ++i) {
+            auto& field = i < 3 ? input.position[i] : input.rotation[i - 3];
+            const auto edit = GetDlgItem(dialog, ids[i]);
+            field.reset();
+            if (!SendMessageA(edit, EM_GETMODIFY, 0, 0)) continue;
+            float value = 0;
+            if (!ReadNumericField(dialog, ids[i], value)) return TRUE;
+            field = value;
+        }
+    }
+    return BoneNumericInputDlgProc(dialog, message, wp, lp);
+}
+
+MmsResult EditBoneBatchNumeric(MMDApp& app, HWND owner) {
+    auto* raw = app.SelectedModel();
+    const auto& record = *mdl::Mdl(raw);
+    const int index = BoneReadoutIndex(record);
+    if (index < 0 || !record.bonePhysicsState || app.PlaybackActive() ||
+        app.SceneMutationInProgress() || app.sceneRecoveryPending) return MMS_E_NOT_READY;
+    const auto* table = record.boneTable;
+    const auto& bone = table[index];
+    const auto selection = std::vector<unsigned char>(record.boneSelection, record.boneSelection + record.boneCount);
+    const auto scene = app.SceneGeneration();
+    const auto frame = app.CurrentFrame();
+    const auto slot = app.SelectedModelSlot();
+    BoneBatchInput input;
+    input.quaternion = rotation_edit::QuaternionInput();
+    for (int i = 0; i < 3; ++i) app.RotationDialogTemp(i) = bone.trans[i] + BoneParentBindOffset(raw, index, i);
+    if (input.quaternion) {
+        for (int i = 0; i < 4; ++i) app.RotationDialogTemp(3 + i) = bone.rotQuat[i];
+    } else {
+        auto& math = d3dx::Get();
+        if (!math.Load() || !math.matrixRotationQuaternion) return MMS_E_NOT_READY;
+        BoneEulerDialog angles(raw, index);
+        for (int i = 0; i < 3; ++i) app.RotationDialogTemp(3 + i) = angles.angles[i];
+    }
+    app.state.enterKeyState = 1;
+    const auto accepted = UiDialogBoxParamA(static_cast<HINSTANCE>(app.HInstance()),
+        MAKEINTRESOURCEA(app.EnglishUI() ? 0x297 : 0x288), owner, BoneBatchNumericDlgProc,
+        reinterpret_cast<LPARAM>(&input));
+    if (accepted != IDOK) return MMS_E_CANCELLED;
+    if (g_Block != &app || app.SceneGeneration() != scene || app.CurrentFrame() != frame ||
+        app.SelectedModelSlot() != slot || app.SelectedModel() != raw || !HasBoneBatch(app) ||
+        record.boneTable != table || record.boneCount != selection.size() ||
+        BoneReadoutIndex(record) != index || !std::equal(selection.begin(), selection.end(), record.boneSelection))
+        return MMS_E_STALE;
+    return ApplyBoneBatch(app, input);
+}
+}
 bool TryEditBoundPoseNumeric(MMDApp* app, HWND owner) noexcept {
     // The existing dialog uses one application temp array. Refuse recursive
     // entry while its modal pump is active rather than overwriting that array.
@@ -2078,10 +2136,12 @@ bool TryEditBoundPoseNumeric(MMDApp* app, HWND owner) noexcept {
     if (active) return true;
     if (!app) return false;
     auto* history = BoundNativePoseHistory(app);
-    if (!history) return false;
+    const bool batch = HasBoneBatch(*app);
+    if (!history && !batch) return false;
     Boundary([&]() -> MmsResult {
         if (g_Block != app) return MMS_E_NOT_READY;
         struct Guard { bool& active; explicit Guard(bool& a) : active(a) { active = true; } ~Guard() { active = false; } } guard(active);
+        if (batch) return EditBoneBatchNumeric(*app, owner);
         const auto run = [&](auto& edit, int resource, DLGPROC procedure) -> MmsResult {
             if (const auto result = edit.Begin(*app, *history)) return result;
             const auto values = edit.Values();
@@ -2276,10 +2336,9 @@ void CmdViewMenu(MMDApp* app, HWND hwnd, std::uint16_t id,
     }
 
     // ------------------------------------------------------------------
-    // 255..258 (0x0048A883/0x48A89B/0x48A8B3/0x48A8CB): open the four
-    // frame-edit dialogs: flag 0x54/0x5C/0x64/0x68 = 1, helper call,
-    // dirty 0xA0B0D = 1.  Table-driven: the four bodies are identical
-    // except for the flag index and the frame-line helper called.
+    // 255..258 (0x0048A883/0x48A89B/0x48A8B3/0x48A8CB): insert or
+    // delete a frame line in the active track family. The original profile
+    // sets the dialog flag and dirty byte even when there are no affected keys.
     // ------------------------------------------------------------------
     case 255:
     case 256:
@@ -2299,9 +2358,13 @@ void CmdViewMenu(MMDApp* app, HWND hwnd, std::uint16_t id,
         };
         for (const auto& entry : kFrameEditDialogs) {
             if (entry.id == id) {
+#if MMD_ORIGINAL_PROFILE
                 app->state.dialogFlags[entry.flagIdx] = 1;
                 entry.frameLineOp(app);
                 app->SceneModified() = 1;
+#else
+                if (entry.frameLineOp(app) > 0) app->state.dialogFlags[entry.flagIdx] = 1;
+#endif
                 return;
             }
         }
@@ -2753,6 +2816,7 @@ void CmdViewMenu(MMDApp* app, HWND hwnd, std::uint16_t id,
             CopyDirPathW(app->DirUser(), ExtractDirFromPath(directory, fileBuf, std::size(directory)));
         }
         wcscpy_s(app->CaptureSavePath(), 0x100, fileBuf);
+        app->BeginRecordingStartAttempt();
         image_sequence::BeginStill(app, image_sequence::FormatFromPath(fileBuf), overwrite);
         D3DRenderer* locale = app->Renderer();
         const std::int32_t oldW = locale->screenWidth;   // 0x1D4E4

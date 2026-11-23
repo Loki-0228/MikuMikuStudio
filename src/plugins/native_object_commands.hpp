@@ -4,6 +4,7 @@
 #include <Windows.h>
 #include <mms/plugin.h>
 #include <memory>
+#include <string>
 #include "shared_history.hpp"
 namespace mikumikustudio { class MMDApp; }
 namespace mikumikustudio::plugins {
@@ -12,8 +13,21 @@ class HistoryChange;
 // the caller must never continue into the legacy immediate-free deletion.
 bool TryDeleteBoundModel(MMDApp*, HWND) noexcept;
 bool TryDeleteBoundAccessory(MMDApp*, HWND) noexcept;
+inline constexpr char kAccessoryObjectDeletionHistoryLabel[] = "Delete accessory";
+inline constexpr char kAccessoryObjectImportHistoryLabel[] = "Import accessory";
+inline constexpr char kModelObjectDeletionHistoryLabel[] = "Delete model";
+inline constexpr char kModelObjectImportHistoryLabel[] = "Import model";
+// The modern accessory panel always uses the journal, including normal startup.
+void DeleteAccessoryWithHistory(MMDApp*, HWND) noexcept;
+bool TryDeleteModelWithHistory(MMDApp*, HWND) noexcept;
+MmsResult RemoveAccessoryFromPlugin(MMDApp&, MmsObjectRef) noexcept;
+MmsResult RemoveModelFromPlugin(MMDApp&, MmsObjectRef) noexcept;
 bool TryImportBoundModel(MMDApp*, const wchar_t*, bool showInfo) noexcept;
+bool TryImportModelWithHistory(MMDApp*, const wchar_t*, bool showInfo, MmsResult&) noexcept;
 bool TryImportBoundAccessory(MMDApp*, const wchar_t*) noexcept;
+MmsResult ImportAccessoryWithHistory(MMDApp*, const wchar_t*, std::string* diagnostic = nullptr) noexcept;
+MmsResult ImportAccessoryFromPlugin(MMDApp&, const wchar_t*, MmsObjectRef&) noexcept;
+MmsResult ImportModelFromPlugin(MMDApp&, const wchar_t*, MmsObjectRef&) noexcept;
 bool TryEditBoundAccessorySettings(MMDApp*) noexcept;
 // Full GUI save captures the source before its file dialog, with or without a
 // migration binding. A bound direct writer uses the same guarded publication.

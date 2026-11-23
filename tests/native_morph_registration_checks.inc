@@ -1,6 +1,7 @@
 // Include after native_morph_key_checks.inc; call NativeMorphRegistrationChecks().
 // Compare private plans with the actual current-value registrar, not AtIndex.
 #include "mikumikustudio/pmm_key_map.hpp"
+#include "mikumikustudio/negative_frames.hpp"
 namespace {
 void MorphRegistrationMarks(Fixture& f) {
     f.m->boneKeys[0].allocated=2;f.m->boneKeys[31].allocated=3;
@@ -228,6 +229,31 @@ void MorphRegistrationStaleChecks() {
     Check(plugins::PlanMorphRegistration(*f.app,0,1,90,change)==MMS_E_ARGUMENT&&!change&&f.first.Digest()==badHole,
         "native append with a corrupt recycled slot is safely rejected before publication");
 }
+void MorphRegistrationSignedReplayChecks() {
+    MorphKeyFixture f;
+    MorphKeySeed(f.first);
+    f.app->CurrentFrame() = 0;
+    f.first.m->morphKeys[1].value = .25f;
+    f.firstMorphs[1].value = .875f;
+    const auto change = MorphRegistrationPlan(f, 1, 0);
+    MorphRegistrationCommit(f, change);
+    f.app->CurrentFrame() = -4;
+    Check(f.history.History(false) == MMS_OK && f.firstMorphs[1].value == .25f,
+        "negative playhead without a negative track samples the restored zero baseline");
+    Check(f.history.History(true) == MMS_OK && f.firstMorphs[1].value == .875f,
+        "cross-sign redo samples the replacement zero baseline");
+    std::unique_ptr<plugins::PreparedHistoryChange> candidate;
+    Check(change->Prepare(false, candidate) == MMS_OK && candidate->IsCurrent(),
+        "prepare cross-sign replay against an absent negative source");
+    Check(negative_frames::RegisterMorph(f.first.raw(), 1, -12, .5f) && !candidate->IsCurrent(),
+        "creating the negative track invalidates the prepared replay");
+    candidate.reset();
+    Check(change->Prepare(false, candidate) == MMS_OK && candidate->IsCurrent(),
+        "prepare cross-sign replay with a registered negative track");
+    Check(negative_frames::RegisterMorph(f.first.raw(), 1, -12, .625f) && !candidate->IsCurrent(),
+        "editing the negative track invalidates the prepared replay before publication");
+    negative_frames::Reset(f.app.get());
+}
 void MorphRegistrationCrossModel() {
     MorphKeyFixture f;MorphKeySeed(f.first);MorphKeySeed(f.second);
     const auto first=MorphKeysCopy(f.first),second=MorphKeysCopy(f.second);
@@ -273,6 +299,7 @@ void NativeMorphRegistrationChecks() {
     std::puts("  morph registration: cancellable pool growth");MorphGrowthTokenChecks();
     std::puts("  morph registration: growth allocation failures and budget");MorphRegistrationGrowthAndFailures();
     std::puts("  morph registration: stale and malformed input");MorphRegistrationStaleChecks();
+    std::puts("  morph registration: signed replay and negative source generation");MorphRegistrationSignedReplayChecks();
     std::puts("  morph registration: shared cross-model ordering");MorphRegistrationCrossModel();
     std::puts("  morph registration: complete selection replay");MorphRegistrationSelectionReplay();
 }

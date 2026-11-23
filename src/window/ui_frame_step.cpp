@@ -86,7 +86,9 @@ void ApplyFrameToModels(MMDApp* app) {
 void RefreshFrameContext(MMDApp* app) {
     if(app->CurrentFrame()<0) {
         const auto frame=app->CurrentFrame();app->CurrentFrame()=0;RefreshFrameContext(app);app->CurrentFrame()=frame;
-        negative_frames::EvaluateGlobals(app,frame);return;
+        negative_frames::EvaluateGlobals(app,frame);
+        SyncSelfShadowControls(app);
+        return;
     }
     const HWND hwnd = static_cast<HWND>(app->Hwnd());
     if (app->state.optflag[0] != 0) {

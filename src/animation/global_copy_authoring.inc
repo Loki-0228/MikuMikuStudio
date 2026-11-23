@@ -133,3 +133,191 @@ bool CaptureCopyAuthoring(MMDApp& app,const std::vector<CopyAuthoringTarget>& ta
         error.assign(message,message+std::strlen(message));return false;
     }
 }
+
+namespace {
+bool EnvironmentKind(Kind kind) noexcept {
+    return kind == Kind::Light || kind == Kind::Shadow || kind == Kind::Gravity;
+}
+
+bool CaptureGlobalSampling(MMDApp& app, Kind kind, int slot, std::uint64_t limit, std::vector<Channel>& out,
+                           std::uint64_t& retainedBytes) {
+    retainedBytes = 0;
+    out.clear();
+    const auto found = states.find({&app, kind, slot});
+    if (found == states.end() || !StateIdentityCurrent(found->second, app, kind, slot) ||
+        found->second.nativeCameraTiming) return true;
+    if (kind != Kind::Camera) {
+        // Other global authoring is scalar, with no detached counterpart to
+        // callbacks that may depend on editor state or caller lifetime.
+        for (const auto* channels : {&found->second.channels, &found->second.baseline})
+            if (std::any_of(channels->begin(), channels->end(),
+                            [](const Channel& channel) { return bool(channel.sample); })) return false;
+    }
+    const auto bytes = RetainedChannelsBytes(found->second.channels);
+    if (bytes == UINT64_MAX) return false;
+    if (bytes > limit) throw std::bad_alloc();
+    std::vector<CopyAuthoring> copy;
+    std::wstring error;
+    if (!CaptureCopyAuthoring(app, {{kind, slot}}, copy, error)) return false;
+    if (copy.empty()) return true;
+    auto& channels = copy.front().channels;
+    ValidateCopyCallbacks(channels);
+    // The only allowed callback is the stateless canonical native sampler.
+    // No editor caches or live fallbacks need to survive the capture.
+    for (auto& channel : channels) decltype(channel.mmdFallback){}.swap(channel.mmdFallback);
+    retainedBytes = RetainedChannelsBytes(channels);
+    if (retainedBytes > limit) throw std::bad_alloc();
+    out = std::move(channels);
+    return true;
+}
+}
+
+bool CaptureCameraSampling(MMDApp& app, std::uint64_t limit, std::vector<Channel>& out,
+                           std::uint64_t& retainedBytes) {
+    return CaptureGlobalSampling(app, Kind::Camera, 0, limit, out, retainedBytes);
+}
+
+bool CaptureEnvironmentSampling(MMDApp& app, Kind kind, std::uint64_t limit, std::vector<Channel>& out,
+                                std::uint64_t& retainedBytes) {
+    if (!EnvironmentKind(kind)) return false;
+    return CaptureGlobalSampling(app, kind, 0, limit, out, retainedBytes);
+}
+
+bool CaptureAccessorySampling(MMDApp& app, int slot, std::uint64_t limit, std::vector<Channel>& out,
+                              std::uint64_t& retainedBytes) {
+    if (slot < 0 || slot >= 255 || !app.AccessorySlot(slot)) return false;
+    return CaptureGlobalSampling(app, Kind::Accessory, slot, limit, out, retainedBytes);
+}
+
+namespace {
+std::array<std::uint64_t, 2> GlobalAuthoringStamp(MMDApp& app, Kind kind, int slot = 0) {
+    const auto found = states.find({&app, kind, slot});
+    if (found == states.end() || !StateIdentityCurrent(found->second, app, kind, slot)) return {};
+    return {found->second.revision, AuthoringDigest(found->second)};
+}
+}
+
+std::array<std::uint64_t, 2> CameraAuthoringStamp(MMDApp& app) {
+    return GlobalAuthoringStamp(app, Kind::Camera);
+}
+
+std::array<std::uint64_t, 2> EnvironmentAuthoringStamp(MMDApp& app, Kind kind) {
+    return EnvironmentKind(kind) ? GlobalAuthoringStamp(app, kind) : std::array<std::uint64_t, 2>{};
+}
+
+std::array<std::uint64_t, 2> AccessoryAuthoringStamp(MMDApp& app, int slot) {
+    return GlobalAuthoringStamp(app, Kind::Accessory, slot);
+}
+
+namespace {
+template<class Key> size_t CountGlobalNativeKeys(const Key* pool) {
+    const auto capacity = mdl::KeyPoolCapacity(pool);
+    if (!capacity || !mdl::KeyPoolIdentity(pool) || pool[0].frame || pool[0].previous)
+        throw std::invalid_argument("unowned or invalid global track");
+    size_t used = 1;
+    for (size_t index = 0; pool[index].next; ++used) {
+        const auto next = pool[index].next;
+        if (next >= capacity || pool[next].previous != index || pool[next].frame <= pool[index].frame ||
+            pool[next].frame > frame_limits::maximum)
+            throw std::invalid_argument("invalid global track");
+        index = next;
+    }
+    return used;
+}
+
+void PrepareGlobalChannelsForEdit(MMDApp& app, Kind kind, int slot, bool useNative, std::uint64_t limit,
+                                  std::vector<Channel>& out) {
+    const auto& fields = Fields(kind);
+    if (!useNative) {
+        std::vector<Channel> channels(fields.size());
+        for (size_t i = 0; i < fields.size(); ++i) {
+            channels[i].id = fields[i].id;
+            channels[i].track.discrete = fields[i].discrete;
+        }
+        out = std::move(channels);
+        return;
+    }
+    size_t used;
+    switch (kind) {
+    case Kind::Camera: used = CountGlobalNativeKeys(app.CameraKeys()); break;
+    case Kind::Light: used = CountGlobalNativeKeys(app.LightKeys()); break;
+    case Kind::Shadow: used = CountGlobalNativeKeys(app.ShadowKeys()); break;
+    case Kind::Gravity: used = CountGlobalNativeKeys(app.GravityKeys()); break;
+    case Kind::Accessory: used = CountGlobalNativeKeys(app.AccessoryKeys(slot)); break;
+    default: throw std::invalid_argument("unsupported global track for curve replacement");
+    }
+    const auto rowCost = fields.size() * (sizeof(ac::Key) +
+        (kind == Kind::Camera ? 2 * sizeof(std::array<double, 4>) : 0));
+    if (used > limit / rowCost) throw std::bad_alloc();
+    auto channels = CopyNativeChannels(app, kind, slot);
+    if (RetainedChannelsBytes(channels) > limit) throw std::bad_alloc();
+    out = std::move(channels);
+}
+}
+
+void PrepareCameraChannelsForEdit(MMDApp& app, bool useNative, std::uint64_t limit, std::vector<Channel>& out) {
+    PrepareGlobalChannelsForEdit(app, Kind::Camera, 0, useNative, limit, out);
+}
+
+void PrepareEnvironmentChannelsForEdit(MMDApp& app, Kind kind, bool useNative, std::uint64_t limit,
+                                       std::vector<Channel>& out) {
+    if (!EnvironmentKind(kind)) throw std::invalid_argument("invalid environment track");
+    PrepareGlobalChannelsForEdit(app, kind, 0, useNative, limit, out);
+}
+
+void PrepareAccessoryChannelsForEdit(MMDApp& app, unsigned slot, bool useNative, std::uint64_t limit,
+                                     std::vector<Channel>& out) {
+    if (slot >= 255 || !app.AccessorySlot(slot)) throw std::invalid_argument("invalid accessory track");
+    PrepareGlobalChannelsForEdit(app, Kind::Accessory, static_cast<int>(slot), useNative, limit, out);
+}
+
+bool SampleCameraAuthoring(const std::vector<Channel>& channels, double frame, int floor,
+                           std::array<double,11>& values) {
+    const auto& fields = Fields(Kind::Camera);
+    if (channels.size() != values.size() || fields.size() != values.size()) return false;
+    for (std::size_t i = 0; i < channels.size(); ++i) {
+        const auto& channel = channels[i];
+        const double value = SampleValue(channel, channel.track.discrete ? double(floor) : frame);
+        if (!std::isfinite(value)) return false;
+        const double clamped = std::clamp(value, fields[i].minimum, fields[i].maximum);
+        values[i] = float(i >= 3 && i < 6 ? clamped * pi / 180 : clamped);
+    }
+    return true;
+}
+
+namespace {
+bool SampleScalarGlobalAuthoring(Kind kind, const std::vector<Channel>& channels, double frame, int floor,
+                                std::array<double,16>& values) {
+    if (!std::isfinite(frame) || frame < 0 ||
+        floor < 0 || floor > frame_limits::maximum) return false;
+    const auto& fields = Fields(kind);
+    if (channels.size() != fields.size()) return false;
+    // Scalar lanes can also use STEP segments. A rounded double must not
+    // cross a key when the rational time still belongs to the lower frame.
+    const double first = floor;
+    const double continuous = std::clamp(frame, first, std::nextafter(first + 1.0, first));
+    std::array<double,16> sampled{};
+    for (std::size_t i = 0; i < channels.size(); ++i) {
+        const auto& channel = channels[i];
+        const auto& field = fields[i];
+        if (channel.sample) return false;
+        const double value = ac::Evaluate(channel.track, field.discrete ? first : continuous).value;
+        if (!std::isfinite(value)) return false;
+        auto clamped = std::clamp(value, field.minimum, field.maximum);
+        if (kind == Kind::Accessory && i >= 3 && i < 6) clamped = clamped * pi / 180;
+        sampled[i] = field.discrete ? double(static_cast<std::int32_t>(clamped)) : double(float(clamped));
+    }
+    values = sampled;
+    return true;
+}
+}
+
+bool SampleEnvironmentAuthoring(Kind kind, const std::vector<Channel>& channels, double frame, int floor,
+                                std::array<double,16>& values) {
+    return EnvironmentKind(kind) && SampleScalarGlobalAuthoring(kind, channels, frame, floor, values);
+}
+
+bool SampleAccessoryAuthoring(const std::vector<Channel>& channels, double frame, int floor,
+                              std::array<double,16>& values) {
+    return SampleScalarGlobalAuthoring(Kind::Accessory, channels, frame, floor, values);
+}

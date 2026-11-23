@@ -1,5 +1,10 @@
 // Real hidden host, production PMM writer/reader, explicitly bound common history.
 #if !MMD_ORIGINAL_PROFILE
+#include "mikumikustudio/animation_curve_host.hpp"
+#include "mikumikustudio/bone_scale_io.hpp"
+#include "../src/animation/negative_camera_author_codec.hpp"
+#include "../src/animation/negative_environment_author_codec.hpp"
+
 namespace pmm_signed_gesture_host {
 namespace nf = negative_frames;
 template<class K> K* At(K* pool, unsigned frame) {
@@ -23,6 +28,526 @@ auto Negative(MMDApp& app) {
     const auto* row=ext::Find(document,nf::kPmmKey);
     Check(row!=nullptr,"signed gesture fixture contains negative keys");
     return row->value;
+}
+void SaveCameraSamplingFixtures(MMDApp& app, const std::filesystem::path& directory) {
+    namespace ac = animation_curve;
+    std::vector<curve_editor::Channel> channels;
+    std::wstring detail;
+    Check(curve_host::Read(app, curve_host::Kind::Camera, 0, channels, detail) &&
+          channels.size() == 11 && channels.front().id == "x", "read ordinary seed camera channels");
+    std::vector<ac::NamedTrack> payload;
+    for (const auto& lane : channels) payload.push_back({"0/0/" + lane.id, lane.track});
+    auto& x = payload.front().track.keys;
+    Check(x.size() == 3 && x[0].frame == 0 && x[1].frame == 15 && x[2].frame == 31,
+          "seed native X lane has no registration at either hidden point");
+    ac::Key peak{};
+    peak.frame = 6;
+    peak.value = 100;
+    peak.interpolation = ac::Interpolation::Linear;
+    ac::Key step = peak;
+    step.frame = 10;
+    step.value = 25;
+    step.interpolation = ac::Interpolation::Step;
+    x.insert(x.begin() + 1, {peak, step});
+
+    constexpr char record[] = "org.mikumikustudio.animation_curves.v1";
+    const auto write = [&](const wchar_t* filename) {
+        ext::Document authored;
+        std::vector<std::uint8_t> bytes;
+        std::string error;
+        Check(ac::Encode(payload, bytes, error), "encode genuine authored X lane with hidden points");
+        ext::Set(authored, record, std::move(bytes));
+        // Loading the extension attaches the exact authoring lanes while keeping
+        // the ordinary sparse camera pool; the curve editor's Write mirrors proxies.
+        curve_host::Load(app, authored);
+        Check(curve_host::HasCameraPlaybackOverride(&app) && !At(app.CameraKeys(), 6) &&
+              !At(app.CameraKeys(), 10), "hidden points are not ordinary camera registrations");
+        ext::Document roundtrip;
+        curve_host::Capture(app, roundtrip);
+        Check(ext::Find(roundtrip, record) != nullptr, "production serializer retains authored camera lanes");
+        Check(SaveSceneCopy(&app, (directory / filename).c_str()), "save authored camera PMM fixture");
+    };
+    write(L"camera-sampling-authored.pmm");
+    x[1].value = -75;
+    write(L"camera-sampling-changed.pmm");
+}
+void SaveSignedCameraAuthoredFixture(MMDApp& app, const std::filesystem::path& directory, bool withParentRig = false) {
+    namespace ac = animation_curve;
+    namespace author = nf::authoring;
+    const auto oldX = app.CameraPositionAxis(0);
+    const auto oldProjection = app.CameraPerspective();
+    app.CameraPositionAxis(0) = 2;
+    app.CameraPerspective() = 0;
+    Check(nf::RegisterGlobal(&app, nf::Global::Camera, -12), "register the left negative camera pose");
+    app.CameraPositionAxis(0) = 10;
+    app.CameraPerspective() = 1;
+    Check(nf::RegisterGlobal(&app, nf::Global::Camera, -7), "register the right negative camera pose");
+    app.CameraPositionAxis(0) = oldX;
+    app.CameraPerspective() = oldProjection;
+    struct Endpoints {
+        std::array<double, 11> left{}, right{};
+        unsigned found = 0;
+    } endpoints;
+    nf::VisitRegisteredCameraKeys(app, &endpoints, [](void* ctx, const nf::RegisteredCameraKey& key) {
+        auto& rows = *static_cast<Endpoints*>(ctx);
+        if (key.frame == -12) { rows.left = key.values; rows.found |= 1; }
+        if (key.frame == -7) { rows.right = key.values; rows.found |= 2; }
+    });
+    Check(endpoints.found == 3, "read both registered negative camera poses");
+    author::Track track{};
+    track.family = author::Family::Camera;
+    const auto key = [](int32_t frame, double value, bool discrete) {
+        ac::Key row{};
+        row.frame = frame;
+        row.value = value;
+        row.interpolation = discrete ? ac::Interpolation::Step : ac::Interpolation::Linear;
+        return row;
+    };
+    for (unsigned i = 0; i < endpoints.left.size(); ++i) {
+        author::Lane lane{};
+        lane.index = i;
+        lane.track.discrete = i >= 8;
+        lane.track.keys.push_back(key(-12, endpoints.left[i], lane.track.discrete));
+        if (i == 0) lane.track.keys.push_back(key(-10, 100, false));
+        if (i == 8) lane.track.keys.push_back(key(-9, 1, true));
+        lane.track.keys.push_back(key(-7, endpoints.right[i], lane.track.discrete));
+        track.lanes.push_back(std::move(lane));
+    }
+    const auto data = author::Make(author::Family::Camera, author::Mode::Authored, {}, author::Freeze(track));
+    const auto blob = nf::camera_author_codec::Encode(*data);
+    Check(!blob.empty() && blob.size() <= UINT32_MAX, "encode the complete negative camera author");
+
+    constexpr char record[] = "org.mikudancestudio.timeline.negative_camera_authored.v1";
+    const auto scaffold = directory / (withParentRig ? L"camera-sampling-signed-base-parent.pmm" :
+        L"camera-sampling-signed-base.pmm");
+    Check(SaveSceneCopy(&app, scaffold.c_str()), "save native signed rows through the production PMM writer");
+    ext::Document document;
+    const int fd = Open(scaffold, _O_RDONLY);
+    uint64_t standardSize = 0;
+    const auto readResult = ext::Read(fd, document, standardSize);
+    _close(fd);
+    Check(readResult == ext::ReadResult::Loaded, "read the production PMM extension with signed native rows");
+    const auto* base = ext::Find(document, nf::kPmmKey);
+    const auto read = [](const std::uint8_t* ptr) {
+        return uint32_t(ptr[0]) | (uint32_t(ptr[1]) << 8) | (uint32_t(ptr[2]) << 16) | (uint32_t(ptr[3]) << 24);
+    };
+    constexpr std::size_t stride = 164;
+    Check(base && base->value.size() >= 8 && read(base->value.data()) == 1 &&
+          read(base->value.data() + 4) * stride == base->value.size() - 8, "locate signed v1 registration rows");
+    const auto count = read(base->value.data() + 4);
+    auto destination = count;
+    for (uint32_t i = 0; i < count; ++i) {
+        const auto* row = base->value.data() + 8 + i * stride;
+        if (read(row) == 255 && read(row + 4) == 2 && read(row + 8) == 2 && read(row + 12) == uint32_t(-7))
+            destination = i;
+    }
+    Check(destination != count, "bind the hidden trajectories to the right negative camera row");
+    bone_scale_io::PrefixFingerprint crc;
+    crc.Append(base->value.data(), base->value.size());
+    std::vector<std::uint8_t> payload;
+    const auto append = [&](uint32_t value) {
+        for (unsigned i = 0; i < 4; ++i) payload.push_back(uint8_t(value >> (8 * i)));
+    };
+    append(1); append(1); append(crc.crc32()); append(destination); append(uint32_t(blob.size()));
+    payload.insert(payload.end(), blob.begin(), blob.end());
+    ext::Set(document, record, std::move(payload));
+    // Input fixture only: the editor under test must reconstruct and then save
+    // the author through its ordinary File Open and File Save paths.
+    const auto destinationPath = directory / (withParentRig ? L"camera-sampling-signed-authored-parent.pmm" :
+        L"camera-sampling-signed-authored.pmm");
+    WriteFixture(scaffold, destinationPath, standardSize, document);
+}
+void SaveSignedEnvironmentAuthorFixtures(MMDApp& app, const std::filesystem::path& directory) {
+    namespace ac = animation_curve;
+    namespace author = nf::authoring;
+    constexpr char record[] = "org.mikudancestudio.timeline.negative_environment_authored.v1";
+    constexpr std::array families{author::Family::Light, author::Family::Shadow, author::Family::Gravity};
+    constexpr uint32_t leftFrame = uint32_t(-12), rightFrame = uint32_t(-4);
+    constexpr std::size_t stride = 164;
+    const auto scaffold = directory / L"environment-signed-base.pmm";
+    Check(SaveSceneCopy(&app, scaffold.c_str()), "save signed environment fixture with positive authored lanes");
+
+    ext::Document document;
+    const int fd = Open(scaffold, _O_RDONLY);
+    uint64_t standardSize = 0;
+    const auto result = ext::Read(fd, document, standardSize);
+    _close(fd);
+    Check(result == ext::ReadResult::Loaded, "read signed environment fixture from ordinary PMM output");
+    const auto* base = ext::Find(document, nf::kPmmKey);
+    const auto read = [](const uint8_t* ptr) {
+        return uint32_t(ptr[0]) | (uint32_t(ptr[1]) << 8) | (uint32_t(ptr[2]) << 16) | (uint32_t(ptr[3]) << 24);
+    };
+    Check(base && base->value.size() >= 8 && read(base->value.data()) == 1 &&
+          uint64_t(read(base->value.data() + 4)) * stride == base->value.size() - 8,
+          "locate signed environment registration rows");
+    const auto rowCount = read(base->value.data() + 4);
+    std::array<const std::uint8_t*, families.size()> left{};
+    const auto trackIndex = [&](const std::uint8_t* row) -> std::size_t {
+        const auto target = read(row + 8);
+        if (read(row) != 255 || read(row + 4) != 2 || target < uint32_t(nf::Global::Light) ||
+            target > uint32_t(nf::Global::Gravity)) return families.size();
+        return target - uint32_t(nf::Global::Light);
+    };
+    for (uint32_t i = 0; i < rowCount; ++i) {
+        const auto* row = base->value.data() + 8 + i * stride;
+        const auto track = trackIndex(row);
+        if (track < left.size() && read(row + 12) == leftFrame) left[track] = row;
+    }
+    Check(std::all_of(left.begin(), left.end(), [](const auto* row) { return row != nullptr; }),
+          "locate all left signed environment endpoints");
+
+    const auto scalar = [](const std::uint8_t* row, unsigned index) {
+        double value;
+        std::memcpy(&value, row + 36 + index * sizeof(value), sizeof(value));
+        return value;
+    };
+    const auto makeCurve = [&](author::Family family, const std::uint8_t* start, const std::uint8_t* end) {
+        author::Track track{};
+        track.family = family;
+        for (unsigned index = 0; index < author::detail::LaneCount(family); ++index) {
+            author::Lane lane{};
+            lane.index = index;
+            lane.track.discrete = author::detail::Discrete(family, index);
+            const auto add = [&](int frame, double value) {
+                ac::Key key{};
+                key.frame = frame;
+                key.value = value;
+                key.interpolation = lane.track.discrete ? ac::Interpolation::Step : ac::Interpolation::Linear;
+                lane.track.keys.push_back(key);
+            };
+            add(-12, scalar(start, index));
+            if (family == author::Family::Light && index == 0) add(-8, 12);
+            if (family == author::Family::Shadow && index == 0) add(-7, 0);
+            if (family == author::Family::Shadow && index == 1) add(-8, .875);
+            if (family == author::Family::Gravity && index == 0) add(-8, 32);
+            if (family == author::Family::Gravity && index == 4) add(-7, 42);
+            if (family == author::Family::Gravity && index == 5) add(-7, 1);
+            add(-4, scalar(end, index));
+            track.lanes.push_back(std::move(lane));
+        }
+        return author::Freeze(track);
+    };
+
+    bone_scale_io::PrefixFingerprint crc;
+    crc.Append(base->value.data(), base->value.size());
+    std::vector<std::uint8_t> payload;
+    const auto append = [&](uint32_t value) {
+        for (unsigned i = 0; i < 4; ++i) payload.push_back(uint8_t(value >> (8 * i)));
+    };
+    constexpr uint32_t authorCount = 2 * uint32_t(families.size());
+    append(1);
+    append(authorCount);
+    append(crc.crc32());
+    uint32_t encoded = 0;
+    for (uint32_t i = 0; i < rowCount; ++i) {
+        const auto* row = base->value.data() + 8 + i * stride;
+        const auto track = trackIndex(row);
+        const auto frame = read(row + 12);
+        if (track >= families.size() || (frame != leftFrame && frame != rightFrame)) continue;
+        const auto family = families[track];
+        const auto data = frame == leftFrame ? author::Make(family, author::Mode::Native, {}) :
+            author::Make(family, author::Mode::Authored, {}, makeCurve(family, left[track], row));
+        const auto blob = nf::environment_author_codec::Encode(*data);
+        Check(!blob.empty() && blob.size() <= UINT32_MAX, "encode negative environment author mode");
+        append(i);
+        append(uint32_t(blob.size()));
+        payload.insert(payload.end(), blob.begin(), blob.end());
+        ++encoded;
+    }
+    Check(encoded == authorCount, "bind each signed environment author to its registered key");
+    ext::Set(document, record, payload);
+    WriteFixture(scaffold, directory / L"environment-signed-authored.pmm", standardSize, document);
+    payload[8] ^= 1;
+    ext::Set(document, record, std::move(payload));
+    WriteFixture(scaffold, directory / L"environment-signed-stale.pmm", standardSize, document);
+}
+
+void SaveEnvironmentMotionFixtures(MMDApp& app, const std::filesystem::path& directory, bool signedAuthors = false) {
+    namespace ac = animation_curve;
+    using Kind = curve_host::Kind;
+    nf::Reset(&app);
+    curve_host::Reset(&app);
+    const auto negative = [&](int frame, float x, float r, unsigned mode, float distance,
+                              float acceleration, int noise, bool enabled, bool onlyLight = false) {
+        app.LightDirection()[0] = x;
+        app.LightDirection()[1] = -1;
+        app.LightDirection()[2] = -2 * x;
+        app.LightColor()[0] = r;
+        app.LightColor()[1] = .25f;
+        app.LightColor()[2] = .75f;
+        app.SelfShadowMode() = int(mode);
+        app.ShadowDistance() = distance;
+        app.GravityMagnitude() = acceleration;
+        app.GravityDirection()[0] = x * .25f;
+        app.GravityDirection()[1] = -1;
+        app.GravityDirection()[2] = 0;
+        app.GravityNoise() = noise;
+        app.GravityNoiseEnabled() = enabled ? 1 : 0;
+        for (auto track : {nf::Global::Light, nf::Global::Shadow, nf::Global::Gravity}) {
+            if (!onlyLight || track == nf::Global::Light)
+                Check(nf::RegisterGlobal(&app, track, frame), "seed signed environment registration");
+        }
+    };
+    if (signedAuthors) {
+        negative(-20, -5, 0, 0, .0625f, 2, 1, true, true);
+        negative(-16, -5, 0, 0, .0625f, 2, 1, true);
+    }
+    negative(-12, -3, .125f, 1, .125f, 4, 3, false);
+    negative(-4, -1, .375f, 2, .625f, 8, 12, true);
+    const auto seed = [](auto* keys) { Seed(keys); keys[1].frame = 10; keys[2].frame = 11; };
+    seed(app.LightKeys()); seed(app.ShadowKeys()); seed(app.GravityKeys());
+    const auto positive = [&](unsigned index, float x, float r, unsigned mode, float distance,
+                              float acceleration, int noise, bool enabled) {
+        auto& light = app.LightKeys()[index];
+        light.direction[0] = x;
+        light.direction[1] = -1;
+        light.direction[2] = -2 * x;
+        light.color[0] = r;
+        light.color[1] = .25f;
+        light.color[2] = .75f;
+        auto& shadow = app.ShadowKeys()[index];
+        shadow.mode = uint8_t(mode);
+        shadow.distance = distance;
+        auto& gravity = app.GravityKeys()[index];
+        gravity.acceleration = acceleration;
+        gravity.direction[0] = x * .25f;
+        gravity.direction[1] = -1;
+        gravity.direction[2] = 0;
+        gravity.noise = noise;
+        gravity.noiseEnabled = enabled ? 1 : 0;
+    };
+    positive(0, 1, .5f, 0, .25f, 10, 7, false);
+    positive(1, 3, .625f, 1, .375f, 14, 3, false);
+    positive(2, 5, .875f, 2, .875f, 18, 10, true);
+    if (!signedAuthors)
+        Check(SaveSceneCopy(&app, (directory / L"environment-native.pmm").c_str()),
+              "save the ordinary signed environment fixture");
+
+    std::vector<ac::NamedTrack> payload;
+    for (auto kind : {Kind::Light, Kind::Shadow, Kind::Gravity}) {
+        std::vector<curve_editor::Channel> channels;
+        std::wstring detail;
+        Check(curve_host::Read(app, kind, 0, channels, detail), "read registered environment channels");
+        const auto prefix = std::to_string(unsigned(kind)) + "/0/";
+        for (const auto& lane : channels) {
+            payload.push_back({prefix + lane.id, lane.track});
+            auto& track = payload.back().track;
+            double value = 0;
+            if (kind == Kind::Light && lane.id == "x") value = 7.75;
+            else if (kind == Kind::Shadow && lane.id == "mode") value = 2;
+            else if (kind == Kind::Shadow && lane.id == "distance") value = .75;
+            else if (kind == Kind::Gravity && lane.id == "strength") value = 21.5;
+            else if (kind == Kind::Gravity && lane.id == "noise") value = 42;
+            else if (kind == Kind::Gravity && lane.id == "noiseEnabled") value = 1;
+            else continue;
+            ac::Key hidden{};
+            hidden.frame = 5;
+            hidden.value = value;
+            hidden.interpolation = track.discrete ? ac::Interpolation::Step : ac::Interpolation::Linear;
+            track.keys.insert(track.keys.begin() + 1, hidden);
+        }
+    }
+    constexpr char curveRecord[] = "org.mikumikustudio.animation_curves.v1";
+    ext::Document authored;
+    std::vector<std::uint8_t> encoded;
+    std::string error;
+    Check(ac::Encode(payload, encoded, error), "encode hidden positive environment keys");
+    ext::Set(authored, curveRecord, std::move(encoded));
+    curve_host::Load(app, authored);
+    ext::Document captured;
+    curve_host::Capture(app, captured);
+    Check(ext::Find(captured, curveRecord) && !At(app.LightKeys(), 5) &&
+          !At(app.ShadowKeys(), 5) && !At(app.GravityKeys(), 5),
+          "preserve hidden environment curves without registering their keys");
+    if (signedAuthors) SaveSignedEnvironmentAuthorFixtures(app, directory);
+    else Check(SaveSceneCopy(&app, (directory / L"environment-authored.pmm").c_str()),
+               "save the authored signed environment fixture");
+}
+void SaveAccessoryMotionFixtures(MMDApp& app, const std::filesystem::path& directory, bool world = false) {
+    namespace ac = animation_curve;
+    const auto rig = directory / L"accessory-parent-rig.pmx";
+    const std::vector<std::array<float, 3>> origins = world
+        ? std::vector<std::array<float, 3>>{{2, -3, 4}, {-5, 1, 3}} : std::vector<std::array<float, 3>>{};
+    WritePmmNameBoundaryPmx(rig, {L"AttachA", L"AttachB"}, {}, L"AccessoryParentRig", L"AccessoryParentRig",
+        std::uint16_t(kPmxRotatableBoneFlag | mdl::kBoneFlagMovable | mdl::kBoneFlagVisible), true, origins);
+    ResetAppState(&app);
+    LoadModelFile(&app, rig.c_str(), false);
+    LoadAccessoryFile((directory / L"triangle.x").c_str());
+    auto* model = mdl::Mdl(app.ModelSlot(0));
+    auto* accessory = app.AccessorySlot(0);
+    auto* keys = app.AccessoryKeys(0);
+    Check(model && model->boneCount == 2 && accessory && keys, "load real PMX and X for accessory motion fixtures");
+    Check(wcscpy_s(model->path, rig.filename().c_str()) == 0 &&
+          wcscpy_s(accessory->sourcePath, L"triangle.x") == 0, "keep fixture assets relative to the PMM");
+    if (world) {
+        auto* raw = app.ModelSlot(0);
+        constexpr float sine = 0.3826834324f, cosine = 0.9238795325f;
+        const bone_scale::Matrix scale{{1.5f, .2f, 0, 0, .75f, .3f, 0, 0, 2.0f}};
+        for (int index = 0; index < 2; ++index) {
+            auto& bone = model->boneTable[index];
+            auto& zero = model->boneKeys[index];
+            Check(zero.frame == 0, "fit accessory world parent motion to real zero registrations");
+            zero.position[0] = 7.0f - index;
+            zero.position[1] = 2.0f + index;
+            zero.position[2] = -3.0f;
+            zero.rotation[index] = sine;
+            zero.rotation[3] = cosine;
+            bone_scale::SetKey(raw, index, scale);
+            std::copy(std::begin(zero.position), std::end(zero.position), bone.trans);
+            std::copy(std::begin(zero.rotation), std::end(zero.rotation), bone.rotQuat);
+            bone.trans[0] = -11.0f - index;
+            bone.rotQuat[index] = -sine;
+            Check(bone_scale::SetPose(raw, index, scale) && nf::RegisterBone(raw, index, -8),
+                "register a nonuniform, rotated negative parent pose");
+            bone.trans[0] = -7.0f - index;
+            Check(nf::RegisterBone(raw, index, -4), "register the later negative parent pose");
+            std::copy(std::begin(zero.position), std::end(zero.position), bone.trans);
+            std::copy(std::begin(zero.rotation), std::end(zero.rotation), bone.rotQuat);
+        }
+    }
+    app.CameraMode() = 1;
+    app.CurrentFrame() = 0;
+    app.LastRegisteredFrame() = 11;
+    const auto pose = [](auto& row, float x, float rx, float scale, float opacity,
+                         int visible, int shadow, int parentModel, int parentBone) {
+        row.position[0] = x;
+        row.position[1] = 2;
+        row.position[2] = 3;
+        row.rotation[0] = rx;
+        row.rotation[1] = .25f;
+        row.rotation[2] = -.5f;
+        row.scale = scale;
+        row.opacity = opacity;
+        row.visible = std::uint8_t(visible);
+        row.shadowEnabled = std::uint8_t(shadow);
+        row.parentModel = parentModel;
+        row.parentBone = parentBone;
+    };
+    pose(*accessory, -24, -.75f, 2, .25f, 1, 0, 0, 0);
+    Check(nf::RegisterAccessory(&app, 0, -8), "register first negative attached accessory pose");
+    pose(*accessory, -8, -.25f, 4, .5f, 0, 1, -1, 0);
+    Check(nf::RegisterAccessory(&app, 0, -4), "register next negative detached accessory pose");
+    pose(*accessory, 0, 0, 1, 1, 1, 0, -1, 0);
+    pose(keys[0], 0, 0, 1, 1, 1, 0, -1, 0);
+    Seed(keys);
+    keys[1].frame = 10;
+    keys[2].frame = 11;
+    pose(keys[1], 10, .5f, 3, .5f, 0, 1, 0, 1);
+    pose(keys[2], 11, 1, 5, .25f, 1, 0, -1, 0);
+    Check(SaveSceneCopy(&app, (directory / L"accessory-motion-native.pmm").c_str()),
+          "save registered accessory fixtures with the ordinary PMM writer");
+
+    std::vector<curve_editor::Channel> channels;
+    std::wstring detail;
+    Check(curve_host::Read(app, curve_host::Kind::Accessory, 0, channels, detail) && channels.size() == 12,
+          "read fixture accessory authoring lanes from native keys");
+    std::vector<ac::NamedTrack> tracks;
+    for (auto& lane : channels) {
+        const auto insert = [&](double atFour, double atSeven) {
+            ac::Key first{}, second{};
+            first.frame = 4;
+            first.value = atFour;
+            first.interpolation = lane.track.discrete ? ac::Interpolation::Step : ac::Interpolation::Linear;
+            second = first;
+            second.frame = 7;
+            second.value = atSeven;
+            lane.track.keys.insert(lane.track.keys.begin() + 1, {first, second});
+        };
+        if (lane.id == "x") insert(40, 14);
+        if (lane.id == "rx") insert(90, 45);
+        if (lane.id == "visible") insert(0, 1);
+        if (lane.id == "shadow") insert(1, 0);
+        if (lane.id == "parentModel") insert(0, 0);
+        if (lane.id == "parentBone") insert(0, 1);
+        tracks.push_back({"4/0/" + lane.id, std::move(lane.track)});
+    }
+    std::vector<std::uint8_t> bytes;
+    std::string error;
+    ext::Document authored;
+    Check(ac::Encode(tracks, bytes, error), "encode accessory curves with hidden continuous and stepped points");
+    constexpr char curveRecord[] = "org.mikumikustudio.animation_curves.v1";
+    ext::Set(authored, curveRecord, std::move(bytes));
+    curve_host::Load(app, authored);
+    ext::Document captured;
+    curve_host::Capture(app, captured);
+    Check(ext::Find(captured, curveRecord) && !At(keys, 4) && !At(keys, 7),
+          "keep hidden accessory curves independent of registered rows");
+    Check(SaveSceneCopy(&app, (directory / L"accessory-motion-authored.pmm").c_str()),
+          "save authored accessory fixture with the ordinary PMM writer");
+
+    ResetAppState(&app);
+    Check(SaveSceneCopy(&app, (directory / L"accessory-motion-empty.pmm").c_str()), "save empty replacement fixture");
+}
+
+void MakeOrdinaryGlobalDeleteFixture(MMDApp& app, const std::filesystem::path& directory) {
+    const auto accessory = directory / L"triangle.x";
+    {
+        std::ofstream file(accessory, std::ios::binary);
+        file << "xof 0303txt 0032\n"
+                "Mesh Fixture {\n"
+                "3; 0;0;0;, 4;0;0;, 0;4;0;;\n"
+                "1; 3;0,1,2;;\n"
+                "}\n";
+        Check(bool(file), "write ordinary global deletion accessory");
+    }
+    ResetAppState(&app);
+    LoadAccessoryFile(accessory.c_str());
+    Check(app.AccessorySlot(0) && app.AccessoryKeys(0), "load real accessory for global time line");
+    app.CameraMode() = 1;
+    app.CurrentFrame() = -5;
+    app.TimelineStartFrame() = -20;
+    app.LastRegisteredFrame() = 31;
+    for (auto kind : {nf::Global::Camera, nf::Global::Light, nf::Global::Shadow, nf::Global::Gravity})
+        Check(nf::RegisterGlobal(&app, kind, -7), "seed selected negative global key");
+    Check(nf::RegisterAccessory(&app, 0, -7), "seed selected negative accessory key");
+    const auto seed = [](auto* pool) { Seed(pool); pool[1].frame = 15; };
+    seed(app.CameraKeys());
+    seed(app.LightKeys());
+    seed(app.ShadowKeys());
+    seed(app.GravityKeys());
+    seed(app.AccessoryKeys(0));
+    auto& camera = app.CameraKeys()[1];
+    camera.distance = -67;
+    camera.eye[0] = 7.25f;
+    camera.fov = 53;
+    camera.interpolation[0][0] = 12;
+    app.LightKeys()[1].color[0] = .375f;
+    app.ShadowKeys()[1].distance = .125f;
+    app.GravityKeys()[1].acceleration = 7.75f;
+    app.AccessoryKeys(0)[1].position[0] = 3.75f;
+    app.AccessoryKeys(0)[1].scale = 1.25f;
+    Check(SaveSceneCopy(&app, (directory / L"global-delete.pmm").c_str()),
+          "save ordinary PMM fixture with both signs across five tracks");
+    if (GetEnvironmentVariableW(L"MMS_TEST_CAMERA_SAMPLING_FIXTURES", nullptr, 0))
+        SaveCameraSamplingFixtures(app, directory);
+    if (GetEnvironmentVariableW(L"MMS_TEST_SIGNED_CAMERA_AUTHOR_FIXTURE", nullptr, 0))
+        SaveSignedCameraAuthoredFixture(app, directory);
+    if (GetEnvironmentVariableW(L"MMS_TEST_CAMERA_AUTHOR_PARENT_FIXTURE", nullptr, 0)) {
+        const auto rig = directory / L"camera-parent-rig.pmx";
+        WritePmmNameBoundaryPmx(rig, {L"CameraParentA", L"CameraParentB"}, {}, L"CameraParentRig", L"CameraParentRig",
+            std::uint16_t(kPmxRotatableBoneFlag | mdl::kBoneFlagMovable | mdl::kBoneFlagVisible));
+        LoadModelFile(&app, rig.c_str(), false);
+        auto* model = mdl::Mdl(app.ModelSlot(0));
+        Check(model && model->boneCount == 2 && model->boneTable && !app.ModelSlot(1),
+            "load the real two-bone camera parent rig through the production PMX loader");
+        app.CameraMode() = 1;
+        app.CurrentFrame() = -5;
+        app.CameraParentModel() = -1;
+        app.CameraParentBone() = 0;
+        // The real loader resolves an absolute path. Store the co-located
+        // asset by file name so the probe can copy the whole fixture elsewhere.
+        const std::wstring loadedPath(model->path);
+        Check(wcscpy_s(model->path, rig.filename().c_str()) == 0, "store the parent rig relative to the PMM");
+        SaveSignedCameraAuthoredFixture(app, directory, true);
+        Check(wcscpy_s(model->path, loadedPath.c_str()) == 0, "restore the loaded model path after the fixture save");
+    }
+    if (GetEnvironmentVariableW(L"MMS_TEST_ENVIRONMENT_MOTION_FIXTURE", nullptr, 0))
+        SaveEnvironmentMotionFixtures(app, directory);
+    if (GetEnvironmentVariableW(L"MMS_TEST_SIGNED_ENVIRONMENT_AUTHOR_FIXTURE", nullptr, 0))
+        SaveEnvironmentMotionFixtures(app, directory, true);
+    const bool accessoryWorld = GetEnvironmentVariableW(L"MMS_TEST_ACCESSORY_WORLD_FIXTURES", nullptr, 0) != 0;
+    if (accessoryWorld || GetEnvironmentVariableW(L"MMS_TEST_ACCESSORY_MOTION_FIXTURES", nullptr, 0))
+        SaveAccessoryMotionFixtures(app, directory, accessoryWorld);
 }
 void Models(MMDApp& app,const std::filesystem::path& directory) {
     const auto pmx=directory/L"signed-rig.pmx";

@@ -7,14 +7,111 @@
 #include "native_model_paste.hpp"
 #include "native_pose_scope.hpp"
 #include "native_history_commands.hpp"
+#include "history_runtime.hpp"
+#include "legacy_scene_history.hpp"
+#include "scene_store.hpp"
 #include "mikumikustudio/animation_curve_host.hpp"
 #include "mikumikustudio/autosave.hpp"
 #include "mikumikustudio/bake_ui_lock.hpp"
 #include "mikumikustudio/frame_clipboard.hpp"
+#include "mikumikustudio/force_paste.hpp"
+#include "mikumikustudio/key_pool.hpp"
 #include "mikumikustudio/mmd_app.hpp"
+#include "mikumikustudio/plugin_scene.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
+#include "mikumikustudio/scene_ownership.hpp"
+#include "mikumikustudio/ui_message.hpp"
 #include <array>
 namespace mikumikustudio::plugins {
+bool TryForcePasteTimelineKeys(MMDApp& app, HWND owner, ForcePasteKind kind, int target, UINT flags) noexcept {
+    auto* bound = BoundNativePoseHistory(&app);
+    auto* history = bound ? bound : NativeHistory(&app);
+    if (!history || (!bound && app.CurrentFrame() < 0)) return false;
+    Boundary([&]() -> MmsResult {
+        if (!OrdinaryPluginSceneEditReady(app)) return MMS_E_BUSY;
+        if (auto result = history->CheckNativeEdit()) return result;
+        const bool accessory = kind == ForcePasteKind::Accessory;
+        const bool morph = kind == ForcePasteKind::Morph;
+        const unsigned slot = accessory ? app.SelectedAccessorySlot() : app.SelectedModelSlot();
+        if (slot >= kModelSlotCount || (app.CameraMode() != 0) != accessory) return MMS_E_NOT_READY;
+        const auto selection = [&]() -> const void* {
+            if ((app.CameraMode() != 0) != accessory) return nullptr;
+            if (accessory) return app.SelectedAccessorySlot() == slot ? app.AccessorySlot(slot) : nullptr;
+            const auto* model = app.SelectedModelSlot() == slot ? app.ModelSlot(slot) : nullptr;
+            if (!model || target < 0) return nullptr;
+            const auto& record = *mdl::Mdl(model);
+            const bool current = morph ? ForcePasteMorphTarget(&app) == target :
+                record.selectedBone == target && unsigned(target) < record.boneCount;
+            return current ? model : nullptr;
+        };
+        const auto* object = selection();
+        if (!object) return MMS_E_NOT_READY;
+        const auto identity = SceneObjectIdentity(object);
+        const auto generation = app.SceneGeneration();
+        const auto sceneRevision = app.SceneRevision();
+        const auto binding = BoundNativePoseGeneration(&app);
+        const auto frame = app.CurrentFrame();
+        std::uint64_t revision = 0;
+        if (auto result = history->Revision(revision)) return result;
+        std::shared_ptr<HistoryChange> change;
+        if (accessory) {
+            const auto count = app.ClipboardCounts().accessories;
+            const auto* clipboard = app.AccessoryClipboard();
+            if (!count || !clipboard || count > mdl::KeyPoolLimit<mdl::AccessoryKey>() || frame < 0) return MMS_E_ARGUMENT;
+            GlobalPasteSource source;
+            source.frameOffset = unsigned(frame);
+            source.accessories.assign(clipboard, clipboard + count);
+            for (auto& record : source.accessories) record.slot = std::uint8_t(slot);
+            if (auto result = PlanGlobalKeyPaste(app, source, change)) return result;
+        } else {
+            ModelPasteSource source;
+            if (auto result = CaptureModelPasteSource(app, source, morph ? ModelPasteMorphs : ModelPasteBones)) return result;
+            source.forceDestination = true;
+            if (morph) {
+                for (auto& record : source.morphs) {
+                    record.targetResolved = true;
+                    record.targetIndex = target;
+                }
+                if (auto result = PlanMorphKeyPaste(app, slot, source, change)) return result;
+            } else {
+                for (auto& record : source.bones) {
+                    record.targetResolved = true;
+                    record.targetIndex = target;
+                }
+                if (auto result = PlanBoneKeyPaste(app, slot, false, source, change)) return result;
+            }
+        }
+        ScopedSceneCloseDeferral holdClose(app);
+        const auto message = accessory ? UiMessage::PasteAccessory : morph ? UiMessage::PasteMorph : UiMessage::PasteBone;
+        if (ShowUiMessage(&app, owner, message, flags) != IDOK || !change) return MMS_OK;
+        MmsObjectRef currentIdentity{};
+        const auto* currentHistory = bound ? BoundNativePoseHistory(&app) : NativeHistory(&app);
+        if (!OrdinaryPluginSceneEditReady(app) || currentHistory != history ||
+            BoundNativePoseGeneration(&app) != binding || app.SceneGeneration() != generation ||
+            app.SceneRevision() != sceneRevision || app.CurrentFrame() != frame || selection() != object ||
+            !FindSceneObjectIdentity(object, currentIdentity) || !Same(identity, currentIdentity)) return MMS_E_STALE;
+        std::uint64_t currentRevision = 0;
+        if (auto result = history->Revision(currentRevision)) return result;
+        if (currentRevision != revision) return MMS_E_STALE;
+        const int modelSlot = accessory ? -1 : int(slot);
+        if (!bound) {
+            if (auto result = GuardOrdinaryTimelineChange(app, *history, modelSlot, change)) return result;
+        }
+        std::unique_ptr<SharedHistory::NativeTransaction> transaction;
+        const auto label = accessory ? kForcePasteAccessoryHistoryLabel :
+            morph ? kForcePasteMorphHistoryLabel : kForcePasteBoneHistoryLabel;
+        if (auto result = history->PrepareNative(label, std::move(change), transaction)) return result;
+        if (auto result = history->CommitNative(std::move(transaction))) return result;
+        if (!bound) DiscardOrdinaryTimelineRedo(app, modelSlot);
+        PublishBoundPoseEdit(app, *history, !morph);
+        if (accessory) curve_host::NotifyRegistered(&app, curve_host::Kind::Accessory, int(slot));
+        else curve_host::NotifyModelRegistered(&app, morph);
+        SelectionReeval(&app);
+        if (app.MainWindow() && app.Renderer()) PanelPaint(&app);
+        return MMS_OK;
+    });
+    return true;
+}
 bool TryPasteBoundKeys(MMDApp* app, HWND window, bool mirror, bool* missingTrack) noexcept {
     if (!app) return false;
     auto* history = BoundNativePoseHistory(app);

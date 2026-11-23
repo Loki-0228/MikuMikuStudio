@@ -8,6 +8,9 @@
 #include "mikumikustudio/bone_scale.hpp"
 #include "mikumikustudio/bone_curve.hpp"
 #include "mikumikustudio/morph_curve.hpp"
+#include "mikumikustudio/display_capacity.hpp"
+#include "mikumikustudio/negative_frames.hpp"
+#include "mikumikustudio/legacy_undo_cursor.hpp"
 #include <shlobj.h>
 #include "../slider_readout_spy.hpp"
 #include "mikumikustudio/key_pool.hpp"
@@ -451,7 +454,234 @@ void ObjectMenuDeletion(MMDApp* app, plugins::SharedHistory& history, const MmsS
 #include "sparse_registration_host_checks.inc"
 #include "bone_curve_sync_host_checks.inc"
 #include "vmd_model_curves_host_checks.inc"
-void Run(MMDApp* app, bool curveMotionOnly = false) {
+void MotionTransaction(MMDApp& app, plugins::SharedHistory& history, int (*value)(), int (*cancels)(), bool morph = false) {
+    const auto window = app.MainWindow();
+    const auto* prepare = morph ? L"Edit probe morph-motion-prepare" : L"Edit probe motion-prepare";
+    const auto* fail = morph ? L"Edit probe morph-motion-prepare-fail" : L"Edit probe motion-prepare-fail";
+    const auto morphIndex = [](const mdl::ModelRecord& model) { return model.physicsMode == 2 ? 0u : 1u; };
+    const auto state = [&] {
+        const auto* raw = app.ModelSlot(0);
+        Check(raw != nullptr, "motion transaction model exists");
+        struct Keys { bool negative = false, positive = false, zero = false; } keys;
+        const auto& model = *mdl::Mdl(raw);
+        if (morph) {
+            const auto index = morphIndex(model);
+            Check(model.morphKeys && model.morphCount > index, "editable model morph has a native root");
+            struct Capture { unsigned index; bool& negative; } capture{index, keys.negative};
+            negative_frames::VisitRegisteredMorphKeys(app, raw, &capture,
+                [](void* context, const negative_frames::RegisteredMorphKey& key) {
+                    auto& captured = *static_cast<Capture*>(context);
+                    if (unsigned(key.morph) == captured.index && key.frame == -13 && key.weight == .625f)
+                        captured.negative = true;
+                });
+            keys.zero = model.morphKeys[index].value == .375f;
+            const auto next = model.morphKeys[index].next;
+            keys.positive = next && model.morphKeys[next].frame == 29 && model.morphKeys[next].value == -.5f;
+            return keys;
+        }
+        negative_frames::VisitRegisteredBoneKeys(app, raw, &keys,
+            [](void* context, const negative_frames::RegisteredBoneKey& key) {
+                if (key.bone == 0 && key.frame == -13 && key.values[1] == 7.25 &&
+                    key.nativeControls && key.physicsKnown) static_cast<Keys*>(context)->negative = true;
+            });
+        for (size_t slot = model.boneCount; slot < mdl::BoneKeyCapacity(model.boneKeys); ++slot) {
+            const auto& key = model.boneKeys[slot];
+            if (key.frame == 29 && key.position[1] == 9.25f) keys.positive = true;
+        }
+        return keys;
+    };
+    const auto unchanged = [&] { const auto keys = state(); return !keys.negative && !keys.positive && !keys.zero && !value() && !history.UndoCount(); };
+    const auto present = [&] { const auto keys = state(); return keys.negative && keys.positive && (!morph || keys.zero) && value() == 1; };
+    Check(unchanged(), "original signed motion and plugin state");
+    const auto cancelled = cancels();
+    Menu(&app, fail);
+    Check(unchanged() && cancels() == cancelled + 1, "participant failure discards the staged native range");
+    Menu(&app, prepare);
+    Check(unchanged() && !plugins::ResetPluginProject(&app), "prepared native and plugin data stay private and block project replacement");
+    Menu(&app, L"Edit probe cancel");
+    Check(unchanged() && cancels() == cancelled + 2, "cancel discards a prepared mixed transaction");
+    if (morph) {
+        auto& model = *mdl::Mdl(app.ModelSlot(0));
+        auto& zero = model.morphKeys[morphIndex(model)].value;
+        const auto initialWeight = zero;
+        Menu(&app, prepare);
+        zero = .875f;
+        Menu(&app, L"Edit probe commit-pending"); FlushObjectUi(&app);
+        Check(unchanged() && zero == .875f && cancels() == cancelled + 3,
+            "stale native morph candidate cancels the plugin participant before publication");
+        zero = initialWeight;
+    }
+    Menu(&app, prepare);
+    Menu(&app, L"Edit probe commit-pending"); FlushObjectUi(&app);
+    Check(present() && history.UndoCount() == 1, "one publication commits both signed keys and plugin state");
+    if (morph) {
+        app.CurrentFrame() = -4;
+        SeekModelFrame(app.ModelSlot(0), -4, app.PlaybackPhysicsMode());
+    }
+    app.CameraMode() = 1;
+    if (morph) {
+        Menu(&app, L"Edit probe toggle-restore-refusal");
+        Menu(&app, L"Edit probe undo"); FlushObjectUi(&app);
+        Check(present() && history.UndoCount() == 1 && !history.RedoCount(),
+            "serializer refusal preserves native keys, plugin state and history cursor");
+        Menu(&app, L"Edit probe toggle-restore-refusal");
+    }
+    Menu(&app, L"Edit probe undo"); FlushObjectUi(&app);
+    Check(unchanged() && history.RedoCount() == 1, "plugin undo from camera mode restores both halves");
+    SendMessageW(window, WM_COMMAND, 401, 0); FlushObjectUi(&app);
+    Check(present() && history.UndoCount() == 1 && !history.RedoCount(), "native redo restores both halves");
+    if (morph) Check(app.CurrentFrame() == -4, "signed history traversal keeps the current playhead");
+    const auto project = std::filesystem::absolute(morph ? L"morph-motion-transaction.pmm" : L"motion-transaction.pmm");
+    Check(SaveSceneCopy(&app, project.c_str()), "save mixed transaction to PMM");
+    ResetAppState(&app);
+    wcscpy_s(app.state.envFileName, project.c_str()); LoadSceneFile();
+    Check(present() && !history.UndoCount() && !history.RedoCount(), "reopen native keys and serializer data from the same project");
+    std::puts(morph ? "PASS public edit 1.2 signed morph motion and plugin state transaction" :
+                      "PASS public edit 1.1 signed motion and plugin state transaction");
+}
+void AllMorphRegistration(MMDApp& app, plugins::SharedHistory& history, int (*pluginValue)()) {
+    constexpr int positive = 17, negative = -9;
+    const auto window = app.MainWindow();
+    auto* raw = app.ModelSlot(0);
+    auto& model = *mdl::Mdl(raw);
+    const auto first = model.physicsMode == 2 ? 0u : 1u;
+    Check(model.morphs && model.morphCount > first && model.boneKeys && model.displayKeys,
+        "real model supplies morphs and timeline marks");
+    const auto weight = [](unsigned morph, int frame) { return (frame < 0 ? .5f : .125f) + .03125f * morph; };
+    const auto positiveKeys = [&](const mdl::ModelRecord& record, bool present) {
+        for (auto morph = first; morph < record.morphCount; ++morph) {
+            auto next = record.morphKeys[morph].next;
+            while (next && record.morphKeys[next].frame < positive) next = record.morphKeys[next].next;
+            const bool found = next && record.morphKeys[next].frame == positive;
+            if (found != present || (found && record.morphKeys[next].value != weight(morph, positive))) return false;
+        }
+        return true;
+    };
+    const auto signedKeys = [&] {
+        pmm_extension::Document document;
+        negative_frames::Capture(app, document);
+        const auto* data = pmm_extension::Find(document, negative_frames::kPmmKey);
+        return data ? data->value : std::vector<std::uint8_t>{};
+    };
+    const auto command = [&](unsigned id) { SendMessageW(window, WM_COMMAND, id, 0); FlushObjectUi(&app); };
+    const auto ring = model.undoState[0];
+    for (const int frame : {positive, negative}) {
+        Check(history.SetMode(frame >= 0 ? plugins::SharedHistory::RecordingMode::AllOperations :
+            plugins::SharedHistory::RecordingMode::ExplicitOnly) == MMS_OK, "change recording mode for actual menu test");
+        app.CurrentFrame() = frame;
+        model.boneKeys[0].allocated = model.displayKeys[0].allocated = model.morphKeys[first].allocated = 1;
+        for (auto morph = first; morph < model.morphCount; ++morph) model.morphs[morph].value = weight(morph, frame);
+        const auto before = signedKeys();
+        const auto undoBefore = history.UndoCount();
+        const auto unchanged = [&] {
+            return history.UndoCount() == undoBefore && model.undoState[0] == ring &&
+                positiveKeys(model, frame < 0) && signedKeys() == before && model.boneKeys[0].allocated &&
+                model.displayKeys[0].allocated && model.morphKeys[first].allocated;
+        };
+        Menu(&app, L"Edit probe prepared");
+        command(229);
+        Check(unchanged(), "pending plugin transaction blocks all-morph registration");
+        Menu(&app, L"Edit probe cancel");
+        const auto final = model.morphCount - 1;
+        model.morphs[final].value = (std::numeric_limits<float>::quiet_NaN)();
+        command(229);
+        Check(unchanged(), "invalid final weight leaves all key families and old ring untouched");
+        model.morphs[final].value = weight(final, frame);
+        command(229);
+        const auto after = signedKeys();
+        const auto committed = [&] {
+            return history.UndoCount() == undoBefore + 1 && model.undoState[0] == ring &&
+                positiveKeys(model, true) && signedKeys() == after && !model.boneKeys[0].allocated &&
+                !model.displayKeys[0].allocated && !model.morphKeys[first].allocated && app.CurrentFrame() == frame;
+        };
+        Check(committed() && (frame >= 0 ? after == before : after != before), "all morphs and native marks use one history node");
+        for (auto morph = first; morph < model.morphCount; ++morph)
+            Check(model.morphs[morph].value == weight(morph, frame), "initial registration keeps each authored weight");
+        command(229);
+        Check(committed(), "repeat of the same authored keys creates no second history node");
+        model.morphs[final].value = .875f;
+        command(229);
+        Check(history.UndoCount() == undoBefore + 2 && (frame < 0 ? signedKeys() != after : !positiveKeys(model, true)),
+            "overwrite changes one existing weight while other already marked keys remain in the batch");
+        command(400);
+        Check(committed() && model.morphs[final].value == weight(final, frame), "undo overwrite restores the previous registered weight");
+        command(229);
+        Check(committed() && history.RedoCount() == 1, "no-op registration preserves the overwritten batch for redo");
+        const auto value = pluginValue();
+        Menu(&app, L"Edit probe once");
+        Check(pluginValue() == value + 1 && history.UndoCount() == undoBefore + 2, "native and DLL edits share the chronological journal");
+        command(400);
+        Check(pluginValue() == value && committed(), "native undo restores the newer DLL edit");
+        Menu(&app, L"Edit probe undo"); FlushObjectUi(&app);
+        Check(unchanged() && history.RedoCount() == 2, "plugin undo restores all key and mark changes together");
+        command(401);
+        Check(committed() && history.RedoCount() == 1, "native redo restores the whole morph command");
+    }
+    const auto savedKeys = signedKeys();
+    constexpr int between = -3;
+    const auto seek = [&](int frame) {
+        app.CurrentFrame() = frame;
+        SeekModelFrame(raw, frame, app.PlaybackPhysicsMode());
+    };
+    const auto weights = [&] {
+        std::vector<float> result;
+        for (auto morph = first; morph < model.morphCount; ++morph) result.push_back(model.morphs[morph].value);
+        return result;
+    };
+    seek(between);
+    const auto beforeZeroChange = weights();
+    seek(0);
+    const auto zeroBefore = weights();
+    for (auto morph = first; morph < model.morphCount; ++morph) model.morphs[morph].value = .875f;
+    const auto historyBeforeZeroChange = history.UndoCount();
+    command(229);
+    Check(history.UndoCount() == historyBeforeZeroChange + 1, "zero-frame registration creates one native node");
+    seek(between);
+    const auto afterZeroChange = weights();
+    Check(beforeZeroChange != afterZeroChange, "live negative seek depends on the new zero-frame baseline");
+    Menu(&app, L"Edit probe undo"); FlushObjectUi(&app);
+    Check(history.UndoCount() == historyBeforeZeroChange && history.RedoCount() == 1 &&
+        app.CurrentFrame() == between && weights() == beforeZeroChange && signedKeys() == savedKeys,
+        "plugin undo at a negative frame restores the correct zero-relative pose without changing negative keys");
+    for (auto morph = first; morph < model.morphCount; ++morph)
+        Check(model.morphKeys[morph].value == zeroBefore[morph - first], "zero-frame undo restores each native root");
+    constexpr float draft = 1.125f;
+    model.morphs[model.morphCount - 1].value = draft;
+    auto expected = afterZeroChange;
+    expected.back() = draft;
+    command(401);
+    Check(history.UndoCount() == historyBeforeZeroChange + 1 && !history.RedoCount() &&
+        app.CurrentFrame() == between && weights() == expected && signedKeys() == savedKeys,
+        "native redo rebases clean morphs and preserves a live draft at the negative frame");
+    for (auto morph = first; morph < model.morphCount; ++morph)
+        Check(model.morphKeys[morph].value == .875f, "redo writes the active zero keys without registering the draft");
+    seek(negative);
+    const auto exact = weights();
+    command(400);
+    Check(history.UndoCount() == historyBeforeZeroChange && weights() == exact && signedKeys() == savedKeys,
+        "a signed key at the playhead keeps its exact weight when the zero frame changes");
+    command(401);
+    Check(history.UndoCount() == historyBeforeZeroChange + 1 && weights() == exact, "redo preserves the exact negative key pose");
+    const auto project = std::filesystem::absolute(L"all-morph-registration.pmm");
+    Check(SaveSceneCopy(&app, project.c_str()), "save both signs of registered facial keys to one actual PMM");
+    ResetAppState(&app);
+    wcscpy_s(app.state.envFileName, project.c_str()); LoadSceneFile();
+    auto* reopened = app.ModelSlot(0);
+    Check(reopened && positiveKeys(*mdl::Mdl(reopened), true) && signedKeys() == savedKeys && !history.UndoCount(),
+        "PMM reopen restores positive and negative facial keys and resets old history");
+    for (auto morph = first; morph < mdl::Mdl(reopened)->morphCount; ++morph)
+        Check(mdl::Mdl(reopened)->morphKeys[morph].value == .875f, "reopened PMM restores the final zero baseline");
+    std::puts("PASS all-morph menu uses one shared node on each signed side");
+}
+#include "force_paste_host_checks.inc"
+#include "ordinary_timeline_host_checks.inc"
+#include "vsq_history_host_checks.inc"
+enum class Case {
+    All, CurveMotion, MotionTransaction, MorphMotionTransaction, AllMorphRegistration, ForcePaste,
+    OrdinaryForcePaste, LegacyUndoWrap, OrdinaryTimelineDrag, OrdinaryModelTimelineDrag, OrdinaryCrossZeroLight, OrdinaryCrossZeroEnvironment,
+    OrdinaryCrossZeroCamera, OrdinaryModelFrameLines, OrdinaryGlobalFrameLines, Vsq
+};
+void Run(MMDApp* app, Case mode = Case::All) {
     using namespace plugins;
     const auto initial = GetModuleHandleW(L"manager_edit_probe.dll");
     Check(initial != nullptr, "normal startup loads the edit probe DLL");
@@ -464,6 +694,20 @@ void Run(MMDApp* app, bool curveMotionOnly = false) {
     auto* raw = app->ModelSlot(0); Check(raw != nullptr, "load real model before controlled history binding");
     auto& model = *mdl::Mdl(raw);
     Check(model.boneCount && model.bonePhysicsState && model.boneSelection, "model has editable bones");
+    if (mode == Case::OrdinaryTimelineDrag || mode == Case::OrdinaryModelTimelineDrag || mode == Case::OrdinaryCrossZeroLight ||
+        mode == Case::OrdinaryCrossZeroEnvironment || mode == Case::OrdinaryCrossZeroCamera ||
+        mode == Case::OrdinaryModelFrameLines || mode == Case::OrdinaryGlobalFrameLines) {
+        auto* history = NativeHistory(app);
+        Check(history && !BoundNativePoseHistory(app) && !history->UndoCount(),
+            "ordinary timeline uses the common journal without an explicit binding");
+        if (mode == Case::OrdinaryTimelineDrag || mode == Case::OrdinaryModelTimelineDrag)
+            ordinary_timeline_checks::Drag(*app, *history, mode == Case::OrdinaryTimelineDrag);
+        else if (mode == Case::OrdinaryCrossZeroLight) ordinary_timeline_checks::CrossZeroLight(*app, *history);
+        else if (mode == Case::OrdinaryCrossZeroEnvironment) ordinary_timeline_checks::CrossZeroEnvironment(*app, *history);
+        else if (mode == Case::OrdinaryCrossZeroCamera) ordinary_timeline_checks::CrossZeroCamera(*app, *history);
+        else ordinary_timeline_checks::FrameLines(*app, *history, mode == Case::OrdinaryGlobalFrameLines);
+        return;
+    }
     wchar_t accessoryPath[32768]{};
     Check(GetEnvironmentVariableW(L"MMS_SCENE_TEST_ACCESSORY", accessoryPath, 32768) > 0, "edit host accessory fixture supplied");
     LoadAccessoryFile(accessoryPath);
@@ -473,6 +717,14 @@ void Run(MMDApp* app, bool curveMotionOnly = false) {
     app->CameraMode() = 0; app->SelectedModelSlot() = 0; model.selectedBone = 0;
     std::memset(model.boneSelection, 0, model.boneCount); model.boneSelection[0] = 1;
     model.boneTable[0].trans[1] = 4.f; model.bonePhysicsState[0] = 1;
+    if (mode == Case::OrdinaryForcePaste || mode == Case::LegacyUndoWrap) {
+        auto* history = NativeHistory(app);
+        Check(history && !BoundNativePoseHistory(app) && !history->UndoCount(),
+            "ordinary initialization keeps the local fallback and a fresh common journal");
+        if (mode == Case::LegacyUndoWrap) OrdinaryLegacyUndoOrder(*app, *history);
+        else ForcePasteHistory(*app, *history, nullptr);
+        return;
+    }
     Shutdown();
     Check(InitializeHistoryTestRuntime(app), "explicit host binding exposes the same common journal");
     auto* history = NativeHistory(app);
@@ -484,7 +736,23 @@ void Run(MMDApp* app, bool curveMotionOnly = false) {
     auto flags = reinterpret_cast<uint64_t(*)()>(GetProcAddress(library, "GetProbeFlags"));
     auto cancels = reinterpret_cast<int(*)()>(GetProcAddress(library, "GetProbeCancels"));
     Check(value && flags && cancels && (flags() & 1) && !(flags() & 2), "controlled host negotiates edit service");
-    if(curveMotionOnly) {
+    if (mode == Case::MotionTransaction || mode == Case::MorphMotionTransaction) {
+        MotionTransaction(*app, *history, value, cancels, mode == Case::MorphMotionTransaction);
+        return;
+    }
+    if (mode == Case::AllMorphRegistration) {
+        AllMorphRegistration(*app, *history, value);
+        return;
+    }
+    if (mode == Case::ForcePaste) {
+        ForcePasteHistory(*app, *history, value);
+        return;
+    }
+    if (mode == Case::Vsq) {
+        vsq_history_probe::Run(*app, *history, value);
+        return;
+    }
+    if (mode == Case::CurveMotion) {
         curve_motion_import_host_checks::Run(app,*history);
         return;
     }

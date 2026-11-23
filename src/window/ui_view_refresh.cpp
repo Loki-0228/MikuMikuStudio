@@ -52,6 +52,7 @@
 #include "mikumikustudio/ui_control_readout.hpp"
 #if !MMD_ORIGINAL_PROFILE
 #include "../plugins/native_pose_scope.hpp"
+#include "../plugins/native_pose_axis.hpp"
 #endif
 
 namespace mikumikustudio {
@@ -205,7 +206,11 @@ void PostViewRefresh(MMDApp* app) {
     // ---- bone readout ------------------------------------------------------
     unsigned char* model = app->SelectedModel();
     const auto* native = model ? mdl::Mdl(model) : nullptr;
+#if !MMD_ORIGINAL_PROFILE
+    const auto boneIdx = native ? plugins::BoneReadoutIndex(*native) : -1;
+#else
     const auto boneIdx = native ? native->selectedBone : -1;
+#endif
     if (boneIdx < 0 || !native->boneTable || static_cast<unsigned>(boneIdx) >= native->boneCount) {
         for (int id = 0x220; id <= 0x226; ++id)
             SetReadoutText(app, GetDlgItem(hwnd, id), "-----");

@@ -1,4 +1,5 @@
 #include "../plugins/native_frame_lines.hpp"
+#include "mikumikustudio/legacy_undo_cursor.hpp"
 #include "mikumikustudio/undo_storage.hpp"
 #include "mikumikustudio/frame_limits.hpp"
 #include "mikumikustudio/key_pool.hpp"
@@ -84,6 +85,7 @@ void BeginUndoEdit(unsigned char* model, std::uint32_t frame) {
     if (cursor >= 0x1E) cursor = 0;
     mikumikustudio::mdl::Mdl(model)->undoState[0] = cursor;
     mikumikustudio::mdl::Mdl(model)->undoState[1] = cursor;
+    legacy_undo::MarkPublished(*mdl::Mdl(model));
     bone_scale::CaptureUndo(model);
     auto& undo = CurrentUndo(model);
     undo.operation = 2;
@@ -193,9 +195,8 @@ void ClearCameraKeyRecord(mdl::CameraKey& key) {
 }
 
 #if !MMD_ORIGINAL_PROFILE
-// The ordinary host still uses its original history policy. When a free curve
-// exists, share the detached frame-line plan so allocation failure cannot leave
-// native keys moved while the authored layer is still on its old frames.
+// Headless callers can retime a free curve without a journal. Use the same
+// detached plan so an allocation failure leaves both layers unchanged.
 bool TryShiftAuthoredGlobalFrameLine(MMDApp& app, bool camera, bool insert, int& affected) noexcept {
     affected = 0;
     const auto kind = camera ? curve_host::Kind::Camera : curve_host::Kind::Light;
@@ -514,8 +515,9 @@ int ShiftBoneKeysForFrameLineInsert(MMDApp* app, std::uint32_t cur) {
 
 int InsertBoneCameraFrameLine(MMDApp* app) {
 #if !MMD_ORIGINAL_PROFILE
+    if (!app || app->CurrentFrame() < 0) return 0;
     int affected = 0;
-    if (plugins::TryBoundFrameLineCommand(app, 255, affected)) return affected;
+    if (plugins::TryTimelineFrameLineCommand(app, 255, affected)) return affected;
 #endif
     const std::uint32_t cur = static_cast<std::uint32_t>(app->CurrentFrame());
 
@@ -668,8 +670,9 @@ int ShiftBoneKeysForFrameLineDelete(MMDApp* app, std::uint32_t cur,
 
 int DeleteBoneCameraFrameLine(MMDApp* app) {
 #if !MMD_ORIGINAL_PROFILE
+    if (!app || app->CurrentFrame() < 0) return 0;
     int affected = 0;
-    if (plugins::TryBoundFrameLineCommand(app, 256, affected)) return affected;
+    if (plugins::TryTimelineFrameLineCommand(app, 256, affected)) return affected;
 #endif
     const std::uint32_t cur = static_cast<std::uint32_t>(app->CurrentFrame());
 
@@ -710,8 +713,9 @@ int DeleteBoneCameraFrameLine(MMDApp* app) {
 // Returns the number of morph/light key records moved right by one frame.
 int InsertFacialLightFrameLine(MMDApp* app) {
 #if !MMD_ORIGINAL_PROFILE
+    if (!app || app->CurrentFrame() < 0) return 0;
     int affected = 0;
-    if (plugins::TryBoundFrameLineCommand(app, 257, affected)) return affected;
+    if (plugins::TryTimelineFrameLineCommand(app, 257, affected)) return affected;
 #endif
     const std::uint32_t cur = static_cast<std::uint32_t>(app->CurrentFrame());
     int changed = 0;
@@ -735,6 +739,9 @@ int InsertFacialLightFrameLine(MMDApp* app) {
     unsigned char* model = ActiveModel(app);
     if(!CanInsertFrame(mdl::MorphKeys(model),mdl::MorphKeyCapacity(mdl::MorphKeys(model)),mdl::Mdl(model)->morphCount,cur))return 0;
     changed = ShiftMorphKeysForFrameLine(app, true);
+#if !MMD_ORIGINAL_PROFILE
+    if (!changed) return 0;
+#endif
     SeekModelFrame(model, static_cast<int>(cur),
               app->PlaybackPhysicsMode());
     PanelPaint(app);
@@ -749,8 +756,9 @@ int InsertFacialLightFrameLine(MMDApp* app) {
 // from the frame line, or pulled down by one frame).
 int DeleteFacialLightFrameLine(MMDApp* app) {
 #if !MMD_ORIGINAL_PROFILE
+    if (!app || app->CurrentFrame() < 0) return 0;
     int affected = 0;
-    if (plugins::TryBoundFrameLineCommand(app, 258, affected)) return affected;
+    if (plugins::TryTimelineFrameLineCommand(app, 258, affected)) return affected;
 #endif
     const std::uint32_t cur = static_cast<std::uint32_t>(app->CurrentFrame());
     int changed = 0;
@@ -759,6 +767,9 @@ int DeleteFacialLightFrameLine(MMDApp* app) {
         // ---- facial mode: morph keys, 0x14 stride x 20000
         unsigned char* model = ActiveModel(app);
         changed = ShiftMorphKeysForFrameLine(app, false);
+#if !MMD_ORIGINAL_PROFILE
+        if (!changed) return 0;
+#endif
         SeekModelFrame(model, static_cast<int>(cur),
                   app->PlaybackPhysicsMode());
         PanelPaint(app);

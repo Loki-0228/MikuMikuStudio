@@ -85,7 +85,16 @@ void References(const MMDApp& app,CopySource& source,CopySourceKey& key) noexcep
         Parent(app,source,key.values[10]);
     } else {
         key.trackAvailable=!key.morph && key.identity==&app && key.target>=2 && key.target<=5;
-        if(key.target==2)Parent(app,source,key.values[9]);
+        if(key.target==2) {
+            Parent(app,source,key.values[9]);
+            if (key.author && key.author->Author()) {
+                // Hidden parent points can refer to a different model than
+                // the registered endpoint. Guard those owners on paste too.
+                const auto& modelLane = key.author->Author()->Data().lanes[9].track;
+                for (const auto& point : modelLane.keys)
+                    Parent(app,source,sampling::detail::GlobalBound(authoring::Family::Camera,9,point.value));
+            }
+        }
     }
     if(!key.trackAvailable)source.referencesAvailable=false;
 }

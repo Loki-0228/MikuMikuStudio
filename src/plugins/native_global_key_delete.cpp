@@ -1,4 +1,5 @@
 #include "native_global_key_delete.hpp"
+#include "native_signed_key_delete.hpp"
 #include "native_key_move_source_impl.hpp"
 #include "native_accessory_parent_history.hpp"
 #if !MMD_ORIGINAL_PROFILE
@@ -14,6 +15,7 @@
 #include <array>
 #include <cmath>
 #include <cstring>
+#include <limits>
 #include <map>
 #include <set>
 #include <stdexcept>
@@ -154,18 +156,33 @@ template<class K>std::array<double,12> NativePose(const std::vector<K>& keys,uns
     return v;
 }
 template<class K>bool Equal(K a,K b,bool marks=true)noexcept{if(!marks)a.selected=b.selected=0;return !std::memcmp(&a,&b,sizeof(K));}
-template<class K>void ValidateChain(const std::vector<K>& keys,PreparationBudget* budget=nullptr){
-    if(keys.empty())throw std::invalid_argument("curve write missing pool");
-    std::vector<unsigned char> visited;Reserve(visited,keys.size(),budget);visited.resize(keys.size());unsigned index=0,previous=0,last=0;
-    for(std::size_t hop=0;;++hop){if(index>=keys.size()||visited[index])throw std::invalid_argument("curve write cyclic keys");
+template<class K>void ValidateChain(const K* keys,std::size_t count,PreparationBudget* budget=nullptr){
+    if(!keys||!count)throw std::invalid_argument("curve write missing pool");
+    std::vector<unsigned char> visited;Reserve(visited,count,budget);visited.resize(count);unsigned index=0,previous=0,last=0;
+    for(std::size_t hop=0;;++hop){if(index>=count||visited[index])throw std::invalid_argument("curve write cyclic keys");
         const auto& key=keys[index];if(key.frame>frame_limits::maximum||(!hop&&key.frame)||(hop&&(key.frame<=last||key.previous!=previous)))throw std::invalid_argument("curve write key order");
         visited[index]=1;if(!key.next)break;previous=index;last=key.frame;index=key.next;}
-    for(std::size_t i=1;i<keys.size();++i)if(!visited[i]&&keys[i].frame)throw std::invalid_argument("curve write orphan key");
+    for(std::size_t i=1;i<count;++i)if(!visited[i]&&keys[i].frame)throw std::invalid_argument("curve write orphan key");
 }
-template<class K>void ValidateNativeFallback(const std::vector<K>& keys){
+template<class K>void ValidateChain(const std::vector<K>& keys,PreparationBudget* budget=nullptr){
+    ValidateChain(keys.data(),keys.size(),budget);
+}
+template<class K>void ValidateNativeFallback(const std::vector<K>& keys,const std::vector<K>* prior=nullptr){
+    const auto sameValue=[](K old,const K& current){
+        old.previous=current.previous;
+        old.next=current.next;
+        return Equal(old,current,false);
+    };
     unsigned index=0;
     while(keys[index].next){const auto& a=keys[index];const auto& b=keys[a.next];
-        if(b.frame-a.frame<=1){index=a.next;continue;}
+        if(b.frame-a.frame==1){
+            // Integer-frame seek skips adjacent intervals, but fractional
+            // playback reaches them. Check intervals changed by a new edit.
+            if(!prior||(a.next<prior->size()&&index<prior->size()&&
+                (*prior)[index].next==a.next&&sameValue((*prior)[index],a)&&sameValue((*prior)[a.next],b))){
+                index=a.next;continue;
+            }
+        }
         const auto difference=[](float first,float last){if(!std::isfinite(last-first))throw std::invalid_argument("curve native interpolation difference overflow");};
         if constexpr(std::is_same_v<K,mdl::LightKey>){for(unsigned i=0;i<3;++i){difference(a.direction[i],b.direction[i]);difference(a.color[i],b.color[i]);}}
         else if constexpr(std::is_same_v<K,mdl::GravityKey>){
@@ -181,7 +198,12 @@ template<class K>void ValidateNativeFallback(const std::vector<K>& keys){
                 const auto noise=std::int64_t(std::int32_t(scaled))+a.noise;
                 if(noise<INT32_MIN||noise>INT32_MAX)throw std::invalid_argument("curve native gravity noise result overflow");
             }
-        }else if constexpr(std::is_same_v<K,mdl::AccessoryKey>){difference(a.scale,b.scale);difference(a.opacity,b.opacity);}
+        }else if constexpr(std::is_same_v<K,mdl::AccessoryKey>){
+            difference(a.scale,b.scale);difference(a.opacity,b.opacity);
+            if(b.frame-a.frame==1)for(unsigned axis=0;axis<3;++axis){
+                difference(a.position[axis],b.position[axis]);difference(a.rotation[axis],b.rotation[axis]);
+            }
+        }
         index=a.next;
     }
 }
@@ -271,7 +293,9 @@ public:
 template<class K>struct FamilyDelete final:DeletePart,std::enable_shared_from_this<FamilyDelete<K>>{
     MMDApp& app;Kind kind;unsigned slot;std::uint64_t identity,generation=1;std::size_t capacity;
     int initialFrame;std::uint32_t beforeCursor;unsigned char beforeActive;
-    bool published=false,preserveSelection=false,rootReset=false,dataChanged=false,moving=false;
+    bool published=false,preserveSelection=false,rootReset=false,dataChanged=false,moving=false,registeredRange=false;
+    bool signedTimelineMove=false;
+    bool legacyCameraSlots=false;
     std::uint32_t movedLast=0;
     std::array<double,12> initialPose;
     mdl::AccessoryRecord* object=nullptr;std::shared_ptr<RetainedSceneObject> owner;std::uint64_t objectGeneration=0;
@@ -281,7 +305,13 @@ template<class K>struct FamilyDelete final:DeletePart,std::enable_shared_from_th
     std::vector<std::pair<int,int>> frameMap;
     std::vector<FrameMark> beforeMarks,afterMarks;
     std::vector<Parent> parents;
-    FamilyDelete(MMDApp& a,Kind k,unsigned s,bool fallback,const int* move=nullptr):app(a),kind(k),slot(s),
+    FamilyDelete(MMDApp& a,Kind k,unsigned s,bool fallback,const int* move=nullptr,
+                 const std::vector<CameraMotionRangeKey>* interval=nullptr,int first=0,int last=0,
+                 const std::vector<EnvironmentMotionRangeKey>* environment=nullptr,
+                 const std::vector<AccessoryMotionRangeKey>* accessory=nullptr,
+                 const std::vector<SignedEnvironmentTimelineKey>* environmentMove=nullptr,
+                 const std::vector<SignedCameraTimelineKey>* cameraMove=nullptr,
+                 const std::vector<LegacyCameraKeySlot>* cameraSlots=nullptr):app(a),kind(k),slot(s),
         identity(mdl::KeyPoolIdentity(Pool<K>(a,s))),capacity(mdl::KeyPoolCapacity(Pool<K>(a,s))),initialFrame(a.CurrentFrame()),
         beforeCursor(Cursor<K>(a,s)),beforeActive(Active<K>(a,s)),initialPose(ReadPose<K>(a,s)),
         authoring(a,k,int(s)),initialAuthoring(a,k,int(s)),original(Pool<K>(a,s),Pool<K>(a,s)+capacity),expected(original){
@@ -291,6 +321,64 @@ template<class K>struct FamilyDelete final:DeletePart,std::enable_shared_from_th
         std::vector<unsigned char> member(capacity);unsigned index=0;
         for(;;){member[index]=1;ParentKey(a,original[index],parents);if(!original[index].next)break;index=original[index].next;}
         ParentPose(initialPose,parents);
+        if constexpr(std::is_same_v<K,mdl::CameraKey>){
+            if (cameraSlots) {
+                registeredRange = legacyCameraSlots = true;
+                for (const auto& edit : *cameraSlots) {
+                    if (edit.slot >= capacity) throw std::invalid_argument("camera key slot");
+                    expected[edit.slot] = edit.target;
+                    movedLast = (std::max)(movedLast, edit.target.frame);
+                    if (!edit.slot || edit.target.frame) ParentKey(app, edit.target, parents);
+                }
+                ValidateChain(expected);
+                ValidateNativeFallback(expected);
+                CapturePatches();
+                std::uint64_t bytes = 0;
+                if (const auto result = authoring.MeasureRegisteredReplacement(View(expected), bytes))
+                    throw PreparationFailure{result};
+                return;
+            }
+            if(cameraMove){
+                registeredRange=true;
+                signedTimelineMove=true;
+                BuildCameraRange(first,last,*cameraMove);
+                CapturePatches();
+                return;
+            }
+            if(interval){
+                registeredRange=true;
+                BuildCameraRange(first,last,*interval);
+                CapturePatches();
+                std::uint64_t bytes=0;
+                if(dataChanged)if(const auto r=authoring.MeasureRegisteredReplacement(View(expected),bytes))throw PreparationFailure{r};
+                return;
+            }
+        }else if constexpr(std::is_same_v<K,mdl::AccessoryKey>){
+            if(accessory){
+                registeredRange=true;
+                BuildAccessoryRange(first,last,*accessory);
+                CapturePatches();
+                if(dataChanged&&curve_host::Has(&app,Kind::Accessory,int(slot)))
+                    throw PreparationFailure{MMS_E_UNSUPPORTED};
+                return;
+            }
+        }else{
+            if(environmentMove){
+                registeredRange=true;
+                signedTimelineMove=true;
+                BuildEnvironmentRange(first,last,*environmentMove);
+                CapturePatches();
+                return;
+            }
+            if(environment){
+                registeredRange=true;
+                BuildEnvironmentRange(first,last,*environment);
+                CapturePatches();
+                if(dataChanged)if(const auto r=authoring.CheckRegisteredEnvironmentReplacement(View(original),View(expected)))
+                    throw PreparationFailure{r};
+                return;
+            }
+        }
         std::set<int> removed;
         for(std::size_t i=0;i<capacity;++i){auto& key=expected[i];
             const bool selected=fallback?(member[i]&&key.frame==unsigned(initialFrame)):original[i].selected!=0;
@@ -322,16 +410,115 @@ template<class K>struct FamilyDelete final:DeletePart,std::enable_shared_from_th
             if(moving && target <= previousTarget) throw std::invalid_argument("global move authored collision");
             frameMap.push_back({frame,target}); previousTarget = target;
         }
-        for(std::size_t i=0;i<capacity;++i)if(!Equal(original[i],expected[i])){
-            patches.push_back({unsigned(i),original[i],expected[i]});dataChanged|=!Equal(original[i],expected[i],false);}
-        beforeMarks=CaptureFrameMarks(original.size(),[&](unsigned i)->const K&{return original[i];});
-        afterMarks=CaptureFrameMarks(expected.size(),[&](unsigned i)->const K&{return expected[i];});
+        CapturePatches();
+    }
+    void CapturePatches(){
+        for(std::size_t i=0;i<expected.size();++i){const K before=i<original.size()?original[i]:K{};
+            if(!Equal(before,expected[i])){patches.push_back({unsigned(i),before,expected[i]});dataChanged|=!Equal(before,expected[i],false);}}
+        if (!legacyCameraSlots) {
+            beforeMarks=CaptureFrameMarks(original.size(),[&](unsigned i)->const K&{return original[i];});
+            afterMarks=CaptureFrameMarks(expected.size(),[&](unsigned i)->const K&{return expected[i];});
+        }
         if(rootReset){const auto view=View(expected);auto target=authoring.PrepareRetimed(view,frameMap,true,ResetRootChannels<K>(),true);
             const auto source=authoring.PrepareRetimed(View(original),frameMap,false);
             std::array<double,12> before{},after{};
             if(target->Authored()&&(!source->Sample(0,before)||!target->Sample(0,after)))throw std::invalid_argument("deleted authored root");
             dataChanged|=before!=after;
         }
+    }
+    template<class Row,class Fill>
+    void BuildRegisteredRange(int first,int last,const std::vector<Row>& keys,Fill fill){
+        std::map<int,unsigned> slots;
+        const auto find=[&](int frame){return std::lower_bound(keys.begin(),keys.end(),frame,
+            [](const Row& key,int target){return key.frame<target;});};
+        for(unsigned i=0;;){
+            const auto next=original[i].next;
+            const int frame=int(original[i].frame);
+            if(!i||frame<first||frame>last)slots.emplace(frame,i);
+            else{
+                const auto input=find(frame);
+                if(input!=keys.end()&&input->frame==frame)slots.emplace(frame,i);
+                else expected[i]={};
+            }
+            if(!next)break;i=next;
+        }
+        unsigned free=1;
+        for(auto input=find(first);input!=keys.end()&&input->frame<=last;++input){
+            auto at=slots.find(input->frame);
+            const bool existing=at!=slots.end();
+            if(!existing){
+                while(free<expected.size()&&expected[free].frame)++free;
+                if(free==expected.size()){
+                    if(expected.size()==mdl::KeyPoolLimit<K>())throw std::bad_alloc();
+                    expected.emplace_back(K{});
+                }
+                at=slots.emplace(input->frame,free).first;
+                expected[free]={};
+            }
+            auto& key=expected[at->second];
+            key.frame=std::uint32_t(input->frame);
+            fill(key,*input,existing);
+            movedLast=(std::max)(movedLast,key.frame);
+        }
+        unsigned prior=0;
+        for(const auto& entry:slots){const auto i=entry.second;
+            if(i){expected[prior].next=i;expected[i].previous=prior;}
+            prior=i;
+        }
+        expected[prior].next=0;
+        ValidateChain(expected);
+        if constexpr(std::is_same_v<Row,EnvironmentMotionRangeKey>||std::is_same_v<Row,AccessoryMotionRangeKey>||
+            std::is_same_v<Row,SignedEnvironmentTimelineKey>)
+            ValidateNativeFallback(expected,&original);
+        else ValidateNativeFallback(expected);
+    }
+    template<class Row>
+    void BuildCameraRange(int first,int last,const std::vector<Row>& keys){
+        BuildRegisteredRange(first,last,keys,[&](K& key,const Row& input,bool existing){
+            for(unsigned i=0;i<3;++i){key.eye[i]=float(input.values[i]);key.target[i]=float(input.values[3+i]);}
+            key.distance=float(input.values[6]);key.fov=int(input.values[7]);key.perspective=std::uint8_t(input.values[8]);
+            const int model=int(input.values[9]);
+            if constexpr(std::is_same_v<Row,SignedCameraTimelineKey>){
+                key.parentBone=int(input.values[10]);
+                key.selected=input.selected;
+            }else if(!existing||key.parentModel!=-1||model!=-1)key.parentBone=int(input.values[10]);
+            key.parentModel=model;
+            std::memcpy(key.interpolation,input.controls.data(),sizeof(key.interpolation));
+            ParentKey(app,key,parents);
+        });
+    }
+    template<class Row>
+    void BuildEnvironmentRange(int first,int last,const std::vector<Row>& keys){
+        BuildRegisteredRange(first,last,keys,[](K& key,const Row& input,bool){
+            const auto& value=input.values;
+            if constexpr(std::is_same_v<K,mdl::LightKey>){
+                for(unsigned i=0;i<3;++i){key.direction[i]=float(value[i]);key.color[i]=float(value[3+i]);}
+            }else if constexpr(std::is_same_v<K,mdl::SelfShadowKey>){
+                key.mode=std::uint8_t(value[0]);key.distance=float(value[1]);
+            }else{
+                key.acceleration=float(value[0]);
+                for(unsigned i=0;i<3;++i)key.direction[i]=float(value[1+i]);
+                key.noise=std::int32_t(value[4]);key.noiseEnabled=std::uint8_t(value[5]);
+            }
+            if constexpr(std::is_same_v<Row,SignedEnvironmentTimelineKey>)key.selected=input.selected;
+        });
+    }
+    void BuildAccessoryRange(int first,int last,const std::vector<AccessoryMotionRangeKey>& keys){
+        BuildRegisteredRange(first,last,keys,[&](K& key,const AccessoryMotionRangeKey& input,bool existing){
+            const auto& value=input.values;
+            for(unsigned axis=0;axis<3;++axis){
+                key.position[axis]=float(value[axis]);
+                key.rotation[axis]=float(value[3+axis]);
+            }
+            key.scale=float(value[6]);
+            key.opacity=float(value[7]);
+            key.visible=std::uint8_t(value[8]);
+            key.shadowEnabled=std::uint8_t(value[9]);
+            const int model=int(value[10]);
+            if(!existing||key.parentModel!=-1||model!=-1)key.parentBone=int(value[11]);
+            key.parentModel=model;
+            ParentKey(app,key,parents);
+        });
     }
     static curve_host::NativeKeyView View(const std::vector<K>& keys)noexcept{
         return {&keys,keys.size(),[](const void* value,unsigned i)noexcept->const void*{
@@ -349,6 +536,7 @@ template<class K>struct FamilyDelete final:DeletePart,std::enable_shared_from_th
     struct Candidate final:PreparedDeletePart{
         std::shared_ptr<FamilyDelete> source;bool forward,consumed=false,preserveSelection=false,deferPose=false;
         std::uint64_t generation,objectGeneration=0;int frame;K* pool;std::size_t capacity;
+        K* grown=nullptr;
         std::vector<K> current,target;std::array<double,12> beforePose,afterPose,zeroPose{};
         std::uint32_t cursor,targetCursor;unsigned char active;
         std::vector<Parent> parents;std::vector<std::uint64_t> parentGenerations;
@@ -359,6 +547,7 @@ template<class K>struct FamilyDelete final:DeletePart,std::enable_shared_from_th
             Reserve(current,capacity,budget);current.assign(pool,pool+capacity);
             Reserve(target,capacity,budget);target.assign(current.begin(),current.end());
         }
+        ~Candidate()override{if(grown)mdl::KeyPoolDestroy(grown);}
         GlobalDeletionTarget ZeroTarget()const noexcept override{return {source->kind,source->slot,source->object,zeroPose};}
         void AppendRetainedObjects(GlobalDeletionObjects& objects,PreparationBudget* budget)const override{
             AppendHolder(objects,source->owner,budget);for(const auto& parent:parents)AppendHolder(objects,parent.owner,budget);
@@ -373,6 +562,7 @@ template<class K>struct FamilyDelete final:DeletePart,std::enable_shared_from_th
             return true;
         }
         void PublishOwned()noexcept override{
+            if(grown){mdl::KeyPoolCommitGrowth(Pool<K>(source->app,source->slot),grown);pool=grown;grown=nullptr;}
             for(const auto& patch:source->patches)pool[patch.slot]=target[patch.slot];
             // A later independent timeline selection is projected by frame,
             // including marks on untouched slots, after the payload exchange.
@@ -400,26 +590,68 @@ template<class K>struct FamilyDelete final:DeletePart,std::enable_shared_from_th
             candidate->deferPose=signedPreparation&&candidate->frame<0;
             if(!Finite(candidate->beforePose))return MMS_E_ARGUMENT;
             const auto& expectedSource=forward?original:expected;
-            for(std::size_t i=0;i<capacity;++i)if(!Equal(candidate->current[i],expectedSource[i],!published))return MMS_E_STALE;
+            if(registeredRange&&!published&&candidate->capacity!=capacity)return MMS_E_STALE;
+            const auto compareCount=(std::min)(candidate->capacity,registeredRange?(std::max)(capacity,expected.size()):capacity);
+            for(std::size_t i=0;i<compareCount;++i){const K from=i<expectedSource.size()?expectedSource[i]:K{};
+                if(!Equal(candidate->current[i],from,!published))return MMS_E_STALE;}
+            if(expectedSource.size()>candidate->capacity)return MMS_E_STALE;
             ValidateChain(candidate->current,budget);ValidateNativeFallback(candidate->current);
-            for(const auto& patch:patches)candidate->target[patch.slot]=forward?patch.after:patch.before;
+            if(registeredRange&&expected.size()>candidate->target.size()){
+                Reserve(candidate->target,expected.size(),budget);candidate->target.resize(expected.size());}
+            for(const auto& patch:patches) {
+                auto& target = candidate->target[patch.slot];
+                target = forward ? patch.after : patch.before;
+                // A moving slot retains any later UI selection unless the
+                // plugin wrote that mark explicitly. Freed and new slots use
+                // their recorded marks when their keys reappear.
+                if (legacyCameraSlots && (!patch.slot || (patch.before.frame && patch.after.frame)) &&
+                    patch.before.selected == patch.after.selected)
+                    target.selected = candidate->current[patch.slot].selected;
+            }
             ValidateChain(candidate->target,budget);ValidateNativeFallback(candidate->target);
-            if(published){const auto marks=CaptureFrameMarks(candidate->current.size(),[&](unsigned i)->const K&{return candidate->current[i];},budget);
+            if(published&&!legacyCameraSlots){const auto marks=CaptureFrameMarks(candidate->current.size(),[&](unsigned i)->const K&{return candidate->current[i];},budget);
                 candidate->preserveSelection=preserveSelection||marks!=(forward?beforeMarks:afterMarks);
-                if(candidate->preserveSelection){unsigned index=0;for(;;){auto& key=candidate->target[index];
-                    const auto at=std::lower_bound(marks.begin(),marks.end(),key.frame,[](const auto& mark,unsigned frame){return mark.frame<frame;});
-                    key.selected=at!=marks.end()&&at->frame==key.frame?at->selected:0;if(!key.next)break;index=key.next;}}
+                if(candidate->preserveSelection){
+                    const auto& recorded=forward?afterMarks:beforeMarks;
+                    const auto markAt=[](const auto& rows,unsigned frame) -> unsigned char {
+                        const auto at=std::lower_bound(rows.begin(),rows.end(),frame,
+                            [](const auto& mark,unsigned frame){return mark.frame<frame;});
+                        return at!=rows.end()&&at->frame==frame?at->selected:0;
+                    };
+                    for(unsigned index=0;;){
+                        auto& key=candidate->target[index];
+                        const auto movedMark=signedTimelineMove&&index?markAt(recorded,key.frame):std::uint8_t{};
+                        key.selected=movedMark?movedMark:markAt(marks,key.frame);
+                        if(!key.next)break;
+                        index=key.next;
+                    }
+                }
             }
             const auto resetChannels=rootReset?ResetRootChannels<K>():0u;
-            if(budget){
+            if(registeredRange){
                 std::uint64_t bytes=0;
-                if(const auto result=curve_host::MeasureGlobalDeletionRetimingPreparation(authoring,View(candidate->target),frameMap,forward,resetChannels,bytes,moving))return result;
-                budget->Charge(bytes);
-                if(const auto result=curve_host::MeasureGlobalDeletionRetimingPreparation(authoring,View(candidate->current),frameMap,!forward,resetChannels,bytes,moving))return result;
-                budget->Charge(bytes);
+                if(const auto r=authoring.MeasureRegisteredReplacement(View(candidate->target),bytes))return r;
+                if(budget)budget->Charge(bytes);
+                if(const auto r=authoring.MeasureRegisteredReplacement(View(candidate->current),bytes))return r;
+                if(budget)budget->Charge(bytes);
+                candidate->curves=authoring.PrepareRegisteredReplacement(View(candidate->target));
+                candidate->sourceCurves=authoring.PrepareRegisteredReplacement(View(candidate->current));
+                if(candidate->target.size()>candidate->capacity){
+                    if(budget){budget->Charge(candidate->target.size(),sizeof(K));budget->Charge(256);}
+                    candidate->grown=mdl::KeyPoolCreate<K>(candidate->target.size());
+                    std::memcpy(candidate->grown,candidate->target.data(),candidate->target.size()*sizeof(K));
+                }
+            }else{
+                if(budget){
+                    std::uint64_t bytes=0;
+                    if(const auto result=curve_host::MeasureGlobalDeletionRetimingPreparation(authoring,View(candidate->target),frameMap,forward,resetChannels,bytes,moving))return result;
+                    budget->Charge(bytes);
+                    if(const auto result=curve_host::MeasureGlobalDeletionRetimingPreparation(authoring,View(candidate->current),frameMap,!forward,resetChannels,bytes,moving))return result;
+                    budget->Charge(bytes);
+                }
+                candidate->curves=authoring.PrepareRetimed(View(candidate->target),frameMap,forward,resetChannels,!moving,moving);
+                candidate->sourceCurves=authoring.PrepareRetimed(View(candidate->current),frameMap,!forward,resetChannels,!moving,moving);
             }
-            candidate->curves=authoring.PrepareRetimed(View(candidate->target),frameMap,forward,resetChannels,!moving,moving);
-            candidate->sourceCurves=authoring.PrepareRetimed(View(candidate->current),frameMap,!forward,resetChannels,!moving,moving);
             const auto sample=[&](const auto& curves,const auto& keys,int sampleFrame){
                 if(!curves->Authored())return NativePose<K>(keys,unsigned(sampleFrame));
                 std::array<double,12> pose{};if(!curves->Sample(sampleFrame,pose))throw std::invalid_argument("deleted track sample");
@@ -444,7 +676,7 @@ template<class K>struct FamilyDelete final:DeletePart,std::enable_shared_from_th
             if(owner)candidate->objectGeneration=SceneObjectIdentity(object).generation;
             if(!candidate->IsCurrent())return MMS_E_STALE;out=std::move(candidate);return MMS_OK;
         };
-        return budget?BudgetBoundary(prepare):Boundary(prepare);
+        return budget||registeredRange?BudgetBoundary(prepare):Boundary(prepare);
     }
     bool Changed()const noexcept override{return dataChanged;}
     void AppendRetainedObjects(GlobalDeletionObjects& objects)const override{
@@ -533,6 +765,314 @@ bool FallbackRow(MMDApp& app,Kind kind,unsigned slot)noexcept{
         kind==Kind::Shadow?GlobalTimelineTrack::SelfShadow:GlobalTimelineTrack::Gravity;
     return app.GlobalTrackSelected(track)!=0;
 }
+template<class K>bool HasPositiveSelection(const K* pool) {
+    for(std::size_t i=1,capacity=mdl::KeyPoolCapacity(pool);i<capacity;++i)
+        if(pool[i].frame&&pool[i].selected)return true;
+    return false;
+}
+MmsResult CheckAccessoryTimelineSelection(MMDApp& app) {
+    for(unsigned slot=0;slot<kModelSlotCount;++slot){
+        const auto* pool=app.AccessoryKeys(slot);
+        if(!pool)continue;
+        if(!mdl::KeyPoolIdentity(pool))return MMS_E_NOT_READY;
+        if(HasPositiveSelection(pool))return MMS_E_UNSUPPORTED;
+    }
+    return MMS_OK;
+}
+
+template<std::size_t Size>bool HasReservedBytes(const std::uint8_t (&bytes)[Size]) noexcept {
+    return std::any_of(std::begin(bytes),std::end(bytes),[](std::uint8_t byte){return byte!=0;});
+}
+
+bool ExactTimelineFloat(double value) noexcept {
+    return std::isfinite(value)&&std::abs(value)<=(std::numeric_limits<float>::max)()&&double(float(value))==value;
+}
+
+bool TimelineInteger(double value,double minimum,double maximum) noexcept {
+    return value>=minimum&&value<=maximum&&std::trunc(value)==value;
+}
+
+MmsResult CheckCameraTimelineSource(MMDApp& app,const mdl::CameraKey* pool) {
+    if(!mdl::KeyPoolIdentity(pool)||!ExclusivePool<mdl::CameraKey>(app,Kind::Camera,0))return MMS_E_NOT_READY;
+    if(curve_host::Has(&app,Kind::Camera))return MMS_E_UNSUPPORTED;
+    for(std::size_t i=1,capacity=mdl::KeyPoolCapacity(pool);i<capacity;++i){
+        const auto& key=pool[i];
+        if(key.frame&&key.selected&&(key.selected>1||HasReservedBytes(key.reserved1)||HasReservedBytes(key.reserved2)))
+            return MMS_E_UNSUPPORTED;
+    }
+    return MMS_OK;
+}
+
+SignedCameraTimelineKey CaptureCameraTimelineKey(const mdl::CameraKey& key) noexcept {
+    SignedCameraTimelineKey row{int(key.frame),
+        {key.eye[0],key.eye[1],key.eye[2],key.target[0],key.target[1],key.target[2],key.distance,
+            double(key.fov),double(key.perspective),double(key.parentModel),double(key.parentBone)},
+        {},key.selected};
+    std::memcpy(row.controls.data(),key.interpolation,sizeof(key.interpolation));
+    return row;
+}
+
+bool CameraTimelineValuesFit(const SignedCameraTimelineKey& row) noexcept {
+    const auto& v=row.values;
+    if(!std::all_of(v.begin(),v.begin()+7,ExactTimelineFloat)||
+        !TimelineInteger(v[7],INT32_MIN,INT32_MAX)||!TimelineInteger(v[8],0,UINT8_MAX)||
+        !TimelineInteger(v[9],-1,kModelSlotCount-1)||!TimelineInteger(v[10],INT32_MIN,INT32_MAX))
+        return false;
+    // Only marked rows can leave the native positive pool. Their payload
+    // must fit the signed PMM camera record without reducing precision.
+    return !row.selected||(v[7]>=0&&v[7]<=180&&v[8]<=1&&v[10]>=-1&&v[10]<=frame_limits::maximum&&
+        std::all_of(row.controls.begin(),row.controls.end(),[](std::uint8_t value){return value<=127;}));
+}
+
+template<class K>MmsResult CheckEnvironmentTimelineSource(MMDApp& app,Kind kind,const K* pool) {
+    if(!mdl::KeyPoolIdentity(pool)||!ExclusivePool<K>(app,kind,0))return MMS_E_NOT_READY;
+    if(curve_host::Has(&app,kind))return MMS_E_UNSUPPORTED;
+    for(std::size_t i=1,capacity=mdl::KeyPoolCapacity(pool);i<capacity;++i){
+        const auto& key=pool[i];
+        if(!key.frame||!key.selected)continue;
+        if(key.selected>1||HasReservedBytes(key.reserved1))return MMS_E_UNSUPPORTED;
+        if constexpr(std::is_same_v<K,mdl::SelfShadowKey>)
+            if(HasReservedBytes(key.reserved0))return MMS_E_UNSUPPORTED;
+    }
+    return MMS_OK;
+}
+
+template<class K>std::array<double,6> EnvironmentTimelineValues(const K& key) noexcept {
+    if constexpr(std::is_same_v<K,mdl::LightKey>)
+        return {key.direction[0],key.direction[1],key.direction[2],key.color[0],key.color[1],key.color[2]};
+    else if constexpr(std::is_same_v<K,mdl::SelfShadowKey>)
+        return {double(key.mode),key.distance,0,0,0,0};
+    else
+        return {key.acceleration,key.direction[0],key.direction[1],key.direction[2],double(key.noise),double(key.noiseEnabled)};
+}
+
+template<class K>bool EnvironmentTimelineValuesFit(const SignedEnvironmentTimelineKey& row) noexcept {
+    const auto& v=row.values;
+    if constexpr(std::is_same_v<K,mdl::LightKey>){
+        return std::all_of(v.begin(),v.end(),ExactTimelineFloat);
+    }else if constexpr(std::is_same_v<K,mdl::SelfShadowKey>){
+        return TimelineInteger(v[0],0,row.selected?2:UINT8_MAX)&&ExactTimelineFloat(v[1])&&
+            std::all_of(v.begin()+2,v.end(),[](double value){return value==0;});
+    }else{
+        return std::all_of(v.begin(),v.begin()+4,ExactTimelineFloat)&&TimelineInteger(v[4],INT32_MIN,INT32_MAX)&&
+            TimelineInteger(v[5],0,row.selected?1:UINT8_MAX);
+    }
+}
+}
+MmsResult CaptureEnvironmentTimelineRows(MMDApp& app,SignedEnvironmentMove& out)noexcept{
+    return BudgetBoundary([&]() -> MmsResult {
+        if(const auto result=CheckAccessoryTimelineSelection(app))return result;
+        const auto* camera=app.CameraKeys();
+        if(camera&&!mdl::KeyPoolIdentity(camera))return MMS_E_NOT_READY;
+        const bool cameraTrack=out.cameraTrack||HasPositiveSelection(camera);
+        std::vector<SignedCameraTimelineKey> cameraRows;
+        if(cameraTrack){
+            if(const auto result=CheckCameraTimelineSource(app,camera))return result;
+            ValidateChain(camera,mdl::KeyPoolCapacity(camera));
+            for(unsigned slot=camera[0].next;slot;slot=camera[slot].next){
+                const auto row=CaptureCameraTimelineKey(camera[slot]);
+                if(!CameraTimelineValuesFit(row))return MMS_E_UNSUPPORTED;
+                cameraRows.push_back(row);
+            }
+        }
+        auto tracks=out.tracks;
+        EnvironmentTimelineRows rows;
+        const auto capture=[&](unsigned index,Kind kind,const auto* pool) -> MmsResult {
+            using K=std::remove_const_t<std::remove_pointer_t<decltype(pool)>>;
+            if(pool&&!mdl::KeyPoolIdentity(pool))return MMS_E_NOT_READY;
+            tracks[index]=tracks[index]||HasPositiveSelection(pool);
+            if(!tracks[index])return MMS_OK;
+            if(const auto result=CheckEnvironmentTimelineSource(app,kind,pool))return result;
+            ValidateChain(pool,mdl::KeyPoolCapacity(pool));
+            for(unsigned slot=pool[0].next;slot;slot=pool[slot].next){
+                const auto& key=pool[slot];
+                const SignedEnvironmentTimelineKey row{int(key.frame),EnvironmentTimelineValues(key),key.selected};
+                if(!EnvironmentTimelineValuesFit<K>(row))return MMS_E_UNSUPPORTED;
+                rows[index].push_back(row);
+            }
+            return MMS_OK;
+        };
+        if(const auto result=capture(0,Kind::Light,app.LightKeys()))return result;
+        if(const auto result=capture(1,Kind::Shadow,app.ShadowKeys()))return result;
+        if(const auto result=capture(2,Kind::Gravity,app.GravityKeys()))return result;
+        out.rows.swap(rows);
+        out.tracks=tracks;
+        out.cameraRows.swap(cameraRows);
+        out.cameraTrack=cameraTrack;
+        return MMS_OK;
+    });
+}
+MmsResult PlanPositiveEnvironmentTimelineMove(MMDApp& app,const EnvironmentTimelineRows& target,
+    const std::array<bool,3>& tracks,std::uint64_t byteLimit,std::shared_ptr<GlobalKeyDeletion>& out,
+    const std::vector<SignedCameraTimelineKey>* camera)noexcept{
+    out.reset();
+    return BudgetBoundary([&]() -> MmsResult {
+        if(const auto result=CheckAccessoryTimelineSelection(app))return result;
+        PreparationBudget planning{byteLimit};
+        planning.Charge(sizeof(GlobalDelete));
+        auto change=std::make_shared<GlobalDelete>(app,false);
+        const auto retain=[&](auto part){
+            if(!part->Changed())return;
+            change->targetLast=(std::max)(change->targetLast,part->movedLast);
+            part->AppendRetainedObjects(change->objects);
+            change->parts.push_back(std::move(part));
+        };
+        const auto* cameraPool=app.CameraKeys();
+        if(cameraPool&&!mdl::KeyPoolIdentity(cameraPool))return MMS_E_NOT_READY;
+        if(camera){
+            if(const auto result=CheckCameraTimelineSource(app,cameraPool))return result;
+            constexpr auto perRow=sizeof(mdl::CameraKey)*6+128;
+            planning.Charge(mdl::KeyPoolCapacity(cameraPool),perRow);
+            planning.Charge(camera->size(),perRow);
+            int previous=0;
+            for(const auto& row:*camera){
+                if(row.frame<=previous||row.frame>frame_limits::maximum||row.selected>1)return MMS_E_ARGUMENT;
+                if(!CameraTimelineValuesFit(row))return MMS_E_UNSUPPORTED;
+                previous=row.frame;
+            }
+            retain(std::make_shared<FamilyDelete<mdl::CameraKey>>(app,Kind::Camera,0,false,nullptr,nullptr,
+                1,frame_limits::maximum,nullptr,nullptr,nullptr,camera));
+        }else if(HasPositiveSelection(cameraPool)){
+            return MMS_E_UNSUPPORTED;
+        }
+        const auto add=[&](unsigned index,Kind kind,const auto* pool) -> MmsResult {
+            using K=std::remove_const_t<std::remove_pointer_t<decltype(pool)>>;
+            const auto& rows=target[index];
+            if(!tracks[index])return rows.empty()?MMS_OK:MMS_E_ARGUMENT;
+            if(const auto result=CheckEnvironmentTimelineSource(app,kind,pool))return result;
+            constexpr auto perRow=sizeof(K)*6+128;
+            planning.Charge(mdl::KeyPoolCapacity(pool),perRow);
+            planning.Charge(rows.size(),perRow);
+            int previous=0;
+            for(const auto& row:rows){
+                if(row.frame<=previous||row.frame>frame_limits::maximum||row.selected>1)return MMS_E_ARGUMENT;
+                if(!EnvironmentTimelineValuesFit<K>(row))return MMS_E_UNSUPPORTED;
+                previous=row.frame;
+            }
+            retain(std::make_shared<FamilyDelete<K>>(app,kind,0,false,nullptr,nullptr,
+                1,frame_limits::maximum,nullptr,nullptr,&rows));
+            return MMS_OK;
+        };
+        if(const auto result=add(0,Kind::Light,app.LightKeys()))return result;
+        if(const auto result=add(1,Kind::Shadow,app.ShadowKeys()))return result;
+        if(const auto result=add(2,Kind::Gravity,app.GravityKeys()))return result;
+        if(change->parts.empty())return MMS_OK;
+        change->moving=change->targetLast!=change->initialLast;
+        if(change->RetainedBytes()>byteLimit)return MMS_E_MEMORY;
+        out=std::move(change);
+        return MMS_OK;
+    });
+}
+MmsResult PlanPositiveCameraMotionRange(MMDApp& app,int first,int last,
+    const std::vector<CameraMotionRangeKey>& keys,std::uint64_t byteLimit,std::shared_ptr<GlobalKeyDeletion>& out)noexcept{
+    out.reset();
+    if(first<0||last<first||last>frame_limits::maximum)return MMS_E_ARGUMENT;
+    if(!mdl::KeyPoolIdentity(app.CameraKeys())||!ExclusivePool<mdl::CameraKey>(app,Kind::Camera,0))return MMS_E_NOT_READY;
+    const auto capacity=mdl::KeyPoolCapacity(app.CameraKeys());
+    const auto perRow=sizeof(mdl::CameraKey)*6+128;
+    if(capacity>byteLimit/perRow||keys.size()>byteLimit/perRow-capacity)return MMS_E_MEMORY;
+    return BudgetBoundary([&]()->MmsResult{
+        auto part=std::make_shared<FamilyDelete<mdl::CameraKey>>(app,Kind::Camera,0,false,nullptr,&keys,first,last);
+        if(!part->Changed())return MMS_OK;
+        auto change=std::make_shared<GlobalDelete>(app,false);
+        change->targetLast=(std::max)(change->initialLast,part->movedLast);
+        change->moving=change->targetLast!=change->initialLast;
+        part->AppendRetainedObjects(change->objects);
+        change->parts.push_back(std::move(part));out=std::move(change);return MMS_OK;
+    });
+}
+MmsResult PlanPositiveLegacyCameraSlots(MMDApp& app, const std::vector<LegacyCameraKeySlot>& slots,
+    std::uint64_t byteLimit, std::shared_ptr<GlobalKeyDeletion>& out) noexcept {
+    out.reset();
+    if (!mdl::KeyPoolIdentity(app.CameraKeys()) || !ExclusivePool<mdl::CameraKey>(app, Kind::Camera, 0))
+        return MMS_E_NOT_READY;
+    constexpr auto perRow = sizeof(mdl::CameraKey) * 6 + 128;
+    const auto capacity = mdl::KeyPoolCapacity(app.CameraKeys());
+    if (capacity > byteLimit / perRow || slots.size() > byteLimit / perRow - capacity) return MMS_E_MEMORY;
+    return BudgetBoundary([&]() -> MmsResult {
+        auto part = std::make_shared<FamilyDelete<mdl::CameraKey>>(app, Kind::Camera, 0, false,
+            nullptr, nullptr, 0, 0, nullptr, nullptr, nullptr, nullptr, &slots);
+        if (!part->Changed()) return MMS_OK;
+        auto change = std::make_shared<GlobalDelete>(app, false);
+        change->targetLast = (std::max)(change->initialLast, part->movedLast);
+        change->moving = change->targetLast != change->initialLast;
+        part->AppendRetainedObjects(change->objects);
+        change->parts.push_back(std::move(part));
+        out = std::move(change);
+        return MMS_OK;
+    });
+}
+MmsResult PlanPositiveEnvironmentMotionRange(MMDApp& app,Kind kind,int first,int last,
+    const std::vector<EnvironmentMotionRangeKey>& keys,std::uint64_t byteLimit,
+    std::shared_ptr<GlobalKeyDeletion>& out)noexcept {
+    out.reset();
+    if(first<0||last<first||last>frame_limits::maximum)return MMS_E_ARGUMENT;
+    return BudgetBoundary([&]() -> MmsResult {
+        const auto plan=[&](auto* pool) -> MmsResult {
+            using K=std::remove_pointer_t<decltype(pool)>;
+            if(!mdl::KeyPoolIdentity(pool)||!ExclusivePool<K>(app,kind,0))return MMS_E_NOT_READY;
+            const auto capacity=mdl::KeyPoolCapacity(pool);
+            const auto perRow=sizeof(K)*6+128;
+            if(capacity>byteLimit/perRow||keys.size()>byteLimit/perRow-capacity)return MMS_E_MEMORY;
+            auto part=std::make_shared<FamilyDelete<K>>(app,kind,0,false,nullptr,nullptr,first,last,&keys);
+            if(!part->Changed())return MMS_OK;
+            auto change=std::make_shared<GlobalDelete>(app,false);
+            change->targetLast=(std::max)(change->initialLast,part->movedLast);
+            change->moving=change->targetLast!=change->initialLast;
+            change->parts.push_back(std::move(part));
+            out=std::move(change);
+            return MMS_OK;
+        };
+        switch(kind){
+        case Kind::Light:return plan(app.LightKeys());
+        case Kind::Shadow:return plan(app.ShadowKeys());
+        case Kind::Gravity:return plan(app.GravityKeys());
+        default:return MMS_E_ARGUMENT;
+        }
+    });
+}
+MmsResult PlanPositiveAccessoryMotionRange(MMDApp& app,unsigned slot,int first,int last,
+    const std::vector<AccessoryMotionRangeKey>& keys,std::uint64_t byteLimit,
+    std::shared_ptr<GlobalKeyDeletion>& out)noexcept{
+    out.reset();
+    if(slot>=kModelSlotCount||first<0||last<first||last>frame_limits::maximum)return MMS_E_ARGUMENT;
+    auto* pool=app.AccessoryKeys(slot);
+    if(!app.AccessorySlot(slot)||!mdl::KeyPoolIdentity(pool)||!ExclusivePool<mdl::AccessoryKey>(app,Kind::Accessory,slot))
+        return MMS_E_NOT_READY;
+    const auto capacity=mdl::KeyPoolCapacity(pool);
+    constexpr auto perRow=sizeof(mdl::AccessoryKey)*6+128;
+    if(capacity>byteLimit/perRow||keys.size()>byteLimit/perRow-capacity)return MMS_E_MEMORY;
+    const auto integer=[](double value,double minimum,double maximum){
+        return value>=minimum&&value<=maximum&&std::trunc(value)==value;
+    };
+    int previous=frame_limits::minimum-1;
+    bool hasZero=false;
+    for(const auto& key:keys){
+        if(key.frame<=previous||key.frame>last)return MMS_E_ARGUMENT;
+        previous=key.frame;
+        if(key.frame<0)continue;
+        if(key.frame<first)return MMS_E_ARGUMENT;
+        hasZero|=key.frame==0;
+        const auto& value=key.values;
+        for(unsigned lane=0;lane<8;++lane)
+            if(!std::isfinite(value[lane])||std::abs(value[lane])>(std::numeric_limits<float>::max)())
+                return MMS_E_ARGUMENT;
+        if(!integer(value[8],0,1)||!integer(value[9],0,1)||!integer(value[10],-1,kModelSlotCount-1)||
+           !integer(value[11],value[10]==-1?-1:0,INT32_MAX))return MMS_E_ARGUMENT;
+    }
+    if(!first&&!hasZero)return MMS_E_ARGUMENT;
+    return BudgetBoundary([&]() -> MmsResult{
+        auto part=std::make_shared<FamilyDelete<mdl::AccessoryKey>>(app,Kind::Accessory,slot,false,
+            nullptr,nullptr,first,last,nullptr,&keys);
+        if(!part->Changed())return MMS_OK;
+        auto change=std::make_shared<GlobalDelete>(app,false);
+        change->targetLast=(std::max)(change->initialLast,part->movedLast);
+        change->moving=change->targetLast!=change->initialLast;
+        part->AppendRetainedObjects(change->objects);
+        change->parts.push_back(std::move(part));
+        out=std::move(change);
+        return MMS_OK;
+    });
 }
 MmsResult PlanSignedGlobalKeyDeletion(MMDApp& app,std::shared_ptr<GlobalKeyDeletion>& out,bool selectedAtCurrentFrame)noexcept{
     out.reset();if(app.PlaybackActive()||app.FrameStepPlayback()||app.state.recordPlaybackStartPending||app.SceneMutationInProgress())return MMS_E_NOT_READY;

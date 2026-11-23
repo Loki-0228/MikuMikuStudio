@@ -4,17 +4,32 @@ import json
 import os
 from pathlib import Path
 import shutil
+import struct
 import subprocess
 import sys
 from run_geometry_probe import pmd, pmx, accessory
 
 binary, plugin, output = [Path(value).resolve() for value in sys.argv[1:4]]
 case = sys.argv[4] if len(sys.argv) == 5 else "--edit-history-only"
-if case not in ("--edit-history-only", "--curve-motion-only"):
+if case not in ("--edit-history-only", "--curve-motion-only", "--motion-transaction-only", "--morph-motion-transaction-only",
+                "--all-morph-registration-only", "--force-paste-only", "--ordinary-force-paste-only",
+                "--ordinary-legacy-undo-wrap-only", "--ordinary-timeline-drag-only", "--ordinary-model-timeline-drag-only",
+                "--ordinary-cross-zero-light-only", "--ordinary-cross-zero-environment-only", "--ordinary-cross-zero-camera-only",
+                "--ordinary-model-frame-lines-only", "--ordinary-global-frame-lines-only",
+                "--vsq-history-only"):
     raise ValueError("unsupported edit host case")
 output.mkdir(exist_ok=False)
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from pmd_selection_fixtures import make_fixture
+
+def vsq(text):
+    track = b"\0\xff\x51\x03\x07\xa1\x20"
+    encoded = text.encode("ascii")
+    for i in range(0, len(encoded), 100):
+        part = b"DM:0000:" + encoded[i:i + 100]
+        track += b"\0\xff\x01" + bytes([len(part)]) + part
+    track += b"\0\xff\x2f\0"
+    return b"MThd" + struct.pack(">IHHH", 6, 0, 1, 480) + b"MTrk" + struct.pack(">I", len(track)) + track
 
 report = {"binary": str(binary), "sha256": hashlib.sha256(binary.read_bytes()).hexdigest(),
           "pluginSha256": hashlib.sha256(plugin.read_bytes()).hexdigest(), "cases": []}
@@ -22,7 +37,18 @@ for kind, filename in (("pmx", "MikuMikuDance.exe"), ("pmd", "自定义名称.ex
     root = output / kind
     make_fixture(root, 255, [""] * 10)
     model = root / ("model." + kind)
-    model.write_bytes(pmx() if kind == "pmx" else pmd())
+    has_vsq = case == "--vsq-history-only"
+    has_bone_row = case in ("--ordinary-model-timeline-drag-only", "--ordinary-cross-zero-camera-only")
+    has_face_row = case in ("--force-paste-only", "--ordinary-force-paste-only", "--ordinary-legacy-undo-wrap-only",
+                            "--ordinary-model-frame-lines-only")
+    model.write_bytes(pmx(include_face_row=has_face_row, include_vsq_faces=has_vsq, include_bone_row=has_bone_row)
+                      if kind == "pmx" else pmd(include_vsq_faces=has_vsq, include_bone_row=has_bone_row))
+    if has_vsq:
+        notes = vsq('[EventList]\n0=ID#0000\n0=ID#0001\n480=EOS\n'
+                    '[ID#0001]\nLength=480\nLyricHandle=h#00000001\n[h#00000001]\nL0="e","e",0\n')
+        (root / "lip-menu.vsq").write_bytes(notes)
+        (root / "lip-drop.VSQ").write_bytes(notes)
+        (root / "no-notes.vsq").write_bytes(vsq("[EventList]\n0=ID#0000\n480=EOS\n"))
     accessory_path = root / "triangle.x"
     accessory_path.write_text(accessory(), encoding="ascii")
     (root / "Data").mkdir()

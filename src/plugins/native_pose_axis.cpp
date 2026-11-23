@@ -9,6 +9,7 @@
 #include "mikumikustudio/autosave.hpp"
 #include "mikumikustudio/bake_ui_lock.hpp"
 #include "mikumikustudio/bone_parent_coordinates.hpp"
+#include "mikumikustudio/bone_edit_axes.hpp"
 #include "mikumikustudio/bone_rotation_readout.hpp"
 #include "mikumikustudio/d3dx_dyn.hpp"
 #include "mikumikustudio/mmd_app.hpp"
@@ -20,11 +21,13 @@
 #include "mikumikustudio/plugin_scene.hpp"
 #include "mikumikustudio/ui_control_readout.hpp"
 #include "mikumikustudio/undo_storage.hpp"
+#include "mikumikustudio/legacy_undo_cursor.hpp"
 #include "mikumikustudio/update_coordinator.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <cstdio>
+#include <vector>
 
 namespace mikumikustudio::plugins {
 namespace {
@@ -286,16 +289,16 @@ MmsResult RotationTarget(MMDApp& app, int axis, NativePoseAxisSource source,
 }
 
 MmsResult ScaleTarget(MMDApp& app, unsigned char* model, int bone, int axis,
-                      bone_scale::Matrix& target) {
+                      bone_scale::Matrix& target, float desired = 1.0f) {
     // Resolve view-axis D3DX calls and the scale readout before capture. The
     // readout may rebuild derived matrices, but does not author a pose.
     float values[3]{};
-    if (!SelectedBoneScaleReadout(&app, values) ||
+    if (!BoneScaleReadoutAt(&app, bone, values) ||
         !std::isfinite(values[axis]) || values[axis] <= 1.0e-8f)
         return MMS_E_ARGUMENT;
     const auto scale = bone_scale::Pose(model, bone);
     target = scale;
-    if (std::fabs(values[axis] - 1.0f) < 1.0e-6f) return MMS_OK;
+    if (std::fabs(values[axis] - desired) < 1.0e-6f) return MMS_OK;
     bone_scale::ApplyTransforms(model);
     const auto current = bone_scale::Linear(mdl::Bones(model)[bone].matInit);
     bone_scale::Matrix inverseScale, inverseBasis;
@@ -309,7 +312,7 @@ MmsResult ScaleTarget(MMDApp& app, unsigned char* model, int bone, int axis,
     else if (mode == 1) direction[axis] = 1.0f;
     else {
         float local[16]{};
-        BoneLocalAxes(&app, local);
+        BoneLocalAxesForBone(model, bone, local);
         for (int c = 0; c < 3; ++c)
             for (int k = 0; k < 3; ++k)
                 direction[c] += local[axis * 4 + k] * current.v[k * 3 + c];
@@ -318,7 +321,7 @@ MmsResult ScaleTarget(MMDApp& app, unsigned char* model, int bone, int axis,
     // bone_scale::Scale, with SetPose deferred until the scope has captured it.
     double lengthSquared = 0;
     for (float value : direction) lengthSquared += double(value) * value;
-    const float factor = 1.0f / values[axis];
+    const float factor = desired / values[axis];
     if (!std::isfinite(lengthSquared) || lengthSquared < 1.0e-20 ||
         !std::isfinite(factor) || factor <= 0) return MMS_E_ARGUMENT;
     bone_scale::Matrix delta;
@@ -418,6 +421,41 @@ bool RotationSlotOwnsBuffers(const mdl::ModelRecord& record, unsigned next) noex
     }
     return true;
 }
+
+MmsResult CaptureLegacyPoseUndo(MMDApp& app, unsigned char* model, const int* indices, std::size_t count) {
+    auto& record = *mdl::Mdl(model);
+    if (record.undoState[0] >= 30 || record.undoState[1] >= 30) return MMS_E_NOT_READY;
+    const unsigned next = (record.undoState[0] + 1) % 30;
+    if (!RotationSlotOwnsBuffers(record, next)) return MMS_E_NOT_READY;
+    const auto release = [](mdl::BonePoseSnapshot* value) { undo_storage::Free(value); };
+    std::unique_ptr<mdl::BonePoseSnapshot, decltype(release)> snapshot(
+        static_cast<mdl::BonePoseSnapshot*>(undo_storage::Allocate(sizeof(mdl::BonePoseSnapshot) * count)), release);
+    std::memset(snapshot.get(), 0, sizeof(mdl::BonePoseSnapshot) * count);
+    for (std::size_t i = 0; i < count; ++i) {
+        const int bone = indices[i];
+        auto& saved = snapshot.get()[i];
+        saved.boneIndex = bone;
+        std::memcpy(saved.position, record.boneTable[bone].trans, sizeof(saved.position));
+        std::memcpy(saved.rotation, record.boneTable[bone].rotQuat, sizeof(saved.rotation));
+        saved.physicsDisabled = record.bonePhysicsState[bone];
+    }
+    auto sides = bone_scale::PrepareUndoCapture(model, next);
+    if (!sides->IsCurrent()) return MMS_E_STALE;
+    sides->Publish();
+    auto& undo = record.undoRings[0].slots[next];
+    undo_storage::Free(undo.bonePose);
+    undo_storage::Free(undo.auxiliaryPose);
+    undo = {};
+    undo.operation = 1;
+    undo.dirty = static_cast<int>(count);
+    undo.frame = unsigned(app.CurrentFrame());
+    undo.bonePose = snapshot.release();
+    record.undoState[0] = record.undoState[1] = next;
+    record.undoDirty = 1;
+    record.redoDirty = 0;
+    legacy_undo::MarkPublished(record);
+    return MMS_OK;
+}
 // A negative axis denotes the whole-rotation menu command. The ordinary
 // runtime keeps the native ring; no temporary common-history binding is made.
 MmsResult ResetUnboundRotation(MMDApp& app, int axis, NativePoseAxisSource source, const float* explicitRotation = nullptr) {
@@ -458,29 +496,10 @@ MmsResult ResetUnboundRotation(MMDApp& app, int axis, NativePoseAxisSource sourc
     }
     if (!readout.Current(app)) return MMS_E_STALE;
     if (changed) {
-        const auto release = [](mdl::BonePoseSnapshot* value) { undo_storage::Free(value); };
-        std::unique_ptr<mdl::BonePoseSnapshot, decltype(release)> snapshot(
-            static_cast<mdl::BonePoseSnapshot*>(undo_storage::Allocate(sizeof(mdl::BonePoseSnapshot))), release);
-        std::memset(snapshot.get(), 0, sizeof(mdl::BonePoseSnapshot));
-        snapshot->boneIndex = bone;
-        std::memcpy(snapshot->position, record->boneTable[bone].trans, sizeof(snapshot->position));
-        std::memcpy(snapshot->rotation, record->boneTable[bone].rotQuat, sizeof(snapshot->rotation));
-        snapshot->physicsDisabled = record->bonePhysicsState[bone];
-        const unsigned next = (record->undoState[0] + 1) % 30;
-        auto sides = bone_scale::PrepareUndoCapture(model, next);
-        if (!readout.Current(app) || !PoseMenuReady(app) || !sides->IsCurrent() ||
-            !RotationSlotOwnsBuffers(*record, next)) return MMS_E_NOT_READY;
-        // All fallible work ends here. The displayed bone is captured even
-        // when it is absent from the selection used by older undo writers.
-        sides->Publish();
-        auto& undo = record->undoRings[0].slots[next];
-        undo_storage::Free(undo.bonePose); undo_storage::Free(undo.auxiliaryPose);
-        undo = {}; undo.operation = 1; undo.dirty = 1; undo.frame = unsigned(app.CurrentFrame());
-        undo.bonePose = snapshot.release();
+        if (!PoseMenuReady(app)) return MMS_E_NOT_READY;
+        if (auto status = CaptureLegacyPoseUndo(app, model, &bone, 1)) return status;
         std::memcpy(record->boneTable[bone].rotQuat, quaternion, sizeof(quaternion));
         record->bonePhysicsState[bone] = 1;
-        record->undoState[0] = record->undoState[1] = next;
-        record->undoDirty = 1; record->redoDirty = 0;
     }
     if (readout.Seal(app)) {
         bake::ScopedUiInputGate gate;
@@ -489,6 +508,137 @@ MmsResult ResetUnboundRotation(MMDApp& app, int axis, NativePoseAxisSource sourc
     }
     return MMS_OK;
 }
+}
+
+bool HasBoneBatch(MMDApp& app) noexcept {
+    if (app.CameraMode() || app.SelectedModelSlot() >= kModelSlotCount) return false;
+    const auto* model = mdl::Mdl(app.SelectedModel());
+    if (!model || !model->boneSelection || !model->boneTable) return false;
+    unsigned selected = 0;
+    for (unsigned i = 0; i < model->boneCount; ++i)
+        if (model->boneSelection[i] && ++selected == 2) return true;
+    return false;
+}
+
+int BoneReadoutIndex(const mdl::ModelRecord& model) noexcept {
+    const int active = model.selectedBone;
+    const bool hasActive = active >= 0 && unsigned(active) < model.boneCount;
+    if (hasActive && (!model.boneSelection || model.boneSelection[active])) return active;
+    int first = -1;
+    if (model.boneSelection) for (unsigned i = 0; i < model.boneCount; ++i) {
+        if (!model.boneSelection[i]) continue;
+        if (first >= 0) return first;
+        first = static_cast<int>(i);
+    }
+    return hasActive ? active : -1;
+}
+
+MmsResult ApplyBoneBatch(MMDApp& app, const BoneBatchInput& input) noexcept {
+    return Boundary([&]() -> MmsResult {
+        if (!PoseMenuReady(app) || app.sceneRecoveryPending || !HasBoneBatch(app)) return MMS_E_NOT_READY;
+        auto* history = BoundNativePoseHistory(&app);
+        if (history) if (auto status = history->CheckNativeEdit()) return status;
+        auto* raw = app.SelectedModel();
+        auto& model = *mdl::Mdl(raw);
+        if (!model.bonePhysicsState) return MMS_E_NOT_READY;
+        const auto supplied = [](const auto& values) {
+            return std::any_of(values.begin(), values.end(), [](const auto& v) { return v.has_value(); });
+        };
+        const bool editRotation = supplied(input.rotation);
+        auto& math = d3dx::Get();
+        if (editRotation && !input.quaternion &&
+            (!math.Load() || !math.matrixRotationQuaternion)) return MMS_E_NOT_READY;
+        struct Pose {
+            std::array<float, 3> position;
+            std::array<float, 4> rotation;
+        };
+        std::vector<int> indices;
+        std::vector<Pose> targets;
+        const bool editScale = input.scaleAxis >= 0;
+        if (editScale && (input.scaleAxis > 2 || input.scale <= 0 || !std::isfinite(input.scale)))
+            return MMS_E_ARGUMENT;
+        auto scaleValues = editScale ? bone_scale::PoseValues(raw) : bone_scale::Values{};
+        bool scaleChanged = false;
+        for (unsigned i = 0; i < model.boneCount; ++i) {
+            if (!model.boneSelection[i]) continue;
+            const auto& bone = model.boneTable[i];
+            Pose target;
+            std::copy_n(bone.trans, 3, target.position.begin());
+            std::copy_n(bone.rotQuat, 4, target.rotation.begin());
+            bool changed = false;
+            if (BonePoseChannelAllowed(model, i, false)) {
+                for (int axis = 0; axis < 3; ++axis) if (input.position[axis]) {
+                    const float value = input.resetPosition ? 0.f :
+                        *input.position[axis] - BoneParentBindOffset(raw, i, axis);
+                    if (!std::isfinite(value)) return MMS_E_ARGUMENT;
+                    changed |= value != target.position[axis] || PhysicsResetTakeover(app, model, i);
+                    target.position[axis] = value;
+                }
+            }
+            if (editRotation && BonePoseChannelAllowed(model, i, true)) {
+                bool different = false;
+                if (input.quaternion) {
+                    for (int axis = 0; axis < 4; ++axis) if (input.rotation[axis]) {
+                        different |= *input.rotation[axis] != target.rotation[axis];
+                        target.rotation[axis] = *input.rotation[axis];
+                    }
+                    if (different && !rotation_edit::Normalize(target.rotation.data())) return MMS_E_ARGUMENT;
+                } else {
+                    d3dx::D3DXMATRIXF matrix{};
+                    math.matrixRotationQuaternion(&matrix, bone.rotQuat);
+                    const auto order = bone_euler::Get(raw, i);
+                    auto angles = order == bone_euler::kDefault ?
+                        ui::BoneRotationDegreesFromMatrix(matrix) : bone_euler::Degrees(matrix, order);
+                    for (int axis = 0; axis < 3; ++axis) if (input.rotation[axis]) {
+                        different |= *input.rotation[axis] != angles[axis];
+                        angles[axis] = *input.rotation[axis];
+                    }
+                    if (different && !bone_euler::Compose(order, angles, target.rotation.data())) return MMS_E_ARGUMENT;
+                }
+                changed |= different || PhysicsResetTakeover(app, model, i);
+            }
+            if (editScale) {
+                bone_scale::Matrix scale;
+                if (auto status = ScaleTarget(app, raw, i, input.scaleAxis, scale, input.scale)) return status;
+                if (scale != bone_scale::Pose(raw, i)) {
+                    if (bone_scale::Identity(scale)) scaleValues.erase(i);
+                    else scaleValues.insert_or_assign(i, scale);
+                    changed = scaleChanged = true;
+                }
+            }
+            if (changed) {
+                indices.push_back(static_cast<int>(i));
+                targets.push_back(target);
+            }
+        }
+        if (indices.empty()) return MMS_OK;
+        NativePoseScope scope;
+        std::unique_ptr<bone_scale::PoseStorageLease> scaleLease;
+        if (history) {
+            if (scaleChanged) scaleLease = bone_scale::PoseStorageLease::Prepare(raw);
+            if (auto status = scope.Begin(app, *history, app.SelectedModelSlot(), "Edit selected bones")) return status;
+        } else if (auto status = CaptureLegacyPoseUndo(app, raw, indices.data(), indices.size())) return status;
+        if (scaleChanged && !bone_scale::ExchangePoseValues(raw, scaleValues)) return MMS_E_STALE;
+        for (std::size_t i = 0; i < indices.size(); ++i) {
+            auto& bone = model.boneTable[indices[i]];
+            std::copy(targets[i].position.begin(), targets[i].position.end(), bone.trans);
+            std::copy(targets[i].rotation.begin(), targets[i].rotation.end(), bone.rotQuat);
+            model.bonePhysicsState[indices[i]] = 1;
+        }
+        if (history) {
+            bool changed = false;
+            if (auto status = scope.Commit(changed)) return status;
+            if (changed) PublishBoundPoseEdit(app, *history);
+        } else {
+            app.SceneModified() = app.RecordedFrameCountByte1() = 1;
+            bake::ScopedUiInputGate gate;
+            EnableWindow(GetDlgItem(app.MainWindow(), panel::kUndoButton), TRUE);
+            EnableWindow(GetDlgItem(app.MainWindow(), panel::kRedoButton), FALSE);
+            updates::RequestViewport(&app, false);
+            if (g_Block == &app) RefreshBoundPoseReadout(app);
+        }
+        return MMS_OK;
+    });
 }
 
 void ApplyQuaternionPose(MMDApp* app, const float* quaternion) noexcept {
@@ -673,6 +823,30 @@ MmsResult BoneNumericEdit::ApplyValues(const std::array<float, 6>& values,
 bool TryResetBoundPoseAxis(MMDApp* app, NativePoseAxisKind kind, int axis,
                           NativePoseAxisSource source) noexcept {
     if (!app) return false;
+    if (HasBoneBatch(*app)) {
+        const bool quaternion = kind == NativePoseAxisKind::Rotation && rotation_edit::QuaternionInput();
+        if (axis < 0 || axis >= (quaternion ? 4 : 3)) return true;
+        BoneBatchInput input;
+        input.quaternion = quaternion;
+        int id = 0;
+        if (kind == NativePoseAxisKind::Position) {
+            input.position[axis] = 0;
+            input.resetPosition = true;
+            id = panel::kReadoutPosXEdit + axis;
+        } else if (kind == NativePoseAxisKind::Rotation) {
+            input.rotation[axis] = axis == 3 ? 1.f : 0.f;
+            id = panel::kReadoutRotXEdit + axis;
+        } else {
+            input.scaleAxis = axis;
+            constexpr int ids[]{panel::kReadoutScaleXEdit, panel::kReadoutScaleYEdit, panel::kReadoutScaleZEdit};
+            id = ids[axis];
+        }
+        const HWND owner = app->FloatingWindow() ? app->FloatingWindow() : app->MainWindow();
+        SendDlgItemMessageA(owner, id, EM_SETMODIFY, FALSE, 0);
+        ApplyBoneBatch(*app, input);
+        if (g_Block == app) RefreshBoundPoseReadout(*app);
+        return true;
+    }
     if (app->CameraMode()) {
         if (kind == NativePoseAxisKind::Position) {
             auto* history = BoundNativePoseHistory(app); if (!history) return false;

@@ -1,3 +1,4 @@
+#include "mikumikustudio/legacy_undo_cursor.hpp"
 #include "mikumikustudio/undo_storage.hpp"
 #include "mikumikustudio/negative_frames.hpp"
 #include "mikumikustudio/frame_limits.hpp"
@@ -219,6 +220,9 @@
 #include "mikumikustudio/plugin_storage.hpp"
 #include "mikumikustudio/frame_scope.hpp"
 #include "mikumikustudio/frame_clipboard.hpp"
+#include "mikumikustudio/runtime_log.hpp"
+#include "../animation/negative_history.hpp"
+#include "../plugins/common.hpp"
 #include "../plugins/native_history_commands.hpp"
 #include "../plugins/native_global_commands.hpp"
 #include "../plugins/native_object_commands.hpp"
@@ -1269,6 +1273,9 @@ static void Cmd400_Undo(MMDApp* app, HWND hwnd) {
     SelectionReeval(app);
     SetFocus(hwnd);
     app->PhysicsResetPending() = 1;
+#if !MMD_ORIGINAL_PROFILE
+    plugins::RefreshTimelineHistoryButtons(*app);
+#endif
 }
 // ------------------------------------------------------------------
 // 401 (0x004828DF): redo button 0x191 - mirror of 400 with
@@ -1307,6 +1314,9 @@ static void Cmd400_Redo(MMDApp* app, HWND hwnd) {
     SelectionReeval(app);
     SetFocus(hwnd);
     app->PhysicsResetPending() = 1;
+#if !MMD_ORIGINAL_PROFILE
+    plugins::RefreshTimelineHistoryButtons(*app);
+#endif
 }
 // ------------------------------------------------------------------
 // 408 (0x00487446): play-range edits.  When byte 0x330 != 0: clear it,
@@ -2641,6 +2651,7 @@ static void Cmd400_FrameReversePaste(MMDApp* app, HWND hwnd) {
     record.undoState[0] = next >= 0x1E ? 0 : next;
     const std::int32_t cur = record.undoState[0];
     record.undoState[1] = cur;
+    legacy_undo::MarkPublished(record);
     bone_scale::CaptureUndo(model);
     auto& undo = mikumikustudio::mdl::Mdl(model)->undoRings[0].slots[cur];
     undo.operation = 2;
@@ -2981,7 +2992,7 @@ static void Cmd400_LoadModel(MMDApp* app, HWND hwnd) {
                 fileBuf, kPathFieldCapacity);
             CopyDirPathW(app->DirModel(), dir);
         }
-        LoadModelFile(app, fileBuf);
+        LoadModelFileFromEditor(app, fileBuf);
     }
     if (!controlled) RefreshRequest(-1);
 }
@@ -3008,7 +3019,7 @@ static void Cmd400_LoadModel(MMDApp* app, HWND hwnd) {
 // ------------------------------------------------------------------
 static void Cmd400_DeleteModel(MMDApp* app, HWND hwnd) {
 #if !MMD_ORIGINAL_PROFILE
-    if (plugins::TryDeleteBoundModel(app, hwnd)) return;
+    if (plugins::TryDeleteModelWithHistory(app, hwnd)) return;
 #endif
     if (app->FrameRangeDialog() != nullptr) {
         return;  // was: break (switch exit)
@@ -3057,6 +3068,26 @@ static void Cmd400_DeleteModel(MMDApp* app, HWND hwnd) {
     const std::int32_t oldSel = record.comboSelIndex;
     const std::int32_t oldIdx = record.comboSelIndex2;
     if (model != nullptr) {
+#if !MMD_ORIGINAL_PROFILE
+        // Negative camera and model selector keys store the parent slot.
+        // Detach them before another model can reuse that slot.
+        const auto detached = plugins::Boundary([&]() -> MmsResult {
+            if (app->ModelSlot(found) != model) return MMS_E_STALE;
+            const auto change = negative_frames::CaptureModelParentRemoval(*app, {unsigned(found)}, true);
+            if (!change) return MMS_OK;
+            std::unique_ptr<plugins::PreparedHistoryChange> prepared;
+            if (const auto result = change->Prepare(true, prepared)) return result;
+            if (!prepared || !prepared->IsCurrent()) return MMS_E_STALE;
+            prepared->Publish();
+            return MMS_OK;
+        });
+        if (detached != MMS_OK) {
+            runtime_log::Write("Unable to detach negative parent bindings before model deletion: %d", detached);
+            return;
+        }
+        // The legacy side clipboard does not contain BIND generations.
+        negative_frames::ClearClipboard(app);
+#endif
         plugins::PluginNotifyObjectRemoved(app, model);
         DeleteModel(model, 1);  // model dispose (thiscall)
     }
@@ -3118,6 +3149,7 @@ static void Cmd400_DeleteModel(MMDApp* app, HWND hwnd) {
         mdl::DisplayKey* displayKeys = mdl::DisplayKeys(m);
         for (std::int32_t keyIndex = 0, poolCapacity = static_cast<std::int32_t>(mdl::KeyPoolCapacity(displayKeys)); keyIndex < poolCapacity; ++keyIndex) {
             auto* states = mdl::SelectorStates(displayKeys[keyIndex]);
+            if (!states) continue;
             const std::int32_t cnt = record.boneOrderCount;
             for (std::int32_t k = 0; k < cnt; ++k) {
                 if (states[k].modelIndex == found) {
@@ -3220,9 +3252,16 @@ void CmdControl400(MMDApp* app, HWND hwnd, std::uint16_t id,
                    std::uint16_t notify) {
     bool sharedUndo=false;
 #if !MMD_ORIGINAL_PROFILE
+    if ((id == 400 || id == 401) && plugins::TryOrdinaryLegacySceneHistory(app, id == 401)) return;
+    if (id == 423 && plugins::TryDeleteTimelineKeys(app)) return;
     sharedUndo=(id==400 || id==401) && plugins::BoundNativePoseHistory(app);
 #endif
-    if(id!=420 && !sharedUndo && negative_frames::Command(app,id,true))return;
+    if(id!=420 && !sharedUndo && negative_frames::Command(app,id,true)) {
+#if !MMD_ORIGINAL_PROFILE
+        if (id == 400 || id == 401) plugins::RefreshTimelineHistoryButtons(*app);
+#endif
+        return;
+    }
     curve_host::LegacyRegistrationBatch registrationBatch(app);
     switch (id) {
     case 400:  // undo (0x00482766) -> Cmd400_Undo
@@ -3531,9 +3570,6 @@ void CmdControl400(MMDApp* app, HWND hwnd, std::uint16_t id,
     // 423 (0x004810F8): DeleteMarkedKeyframes(app) then dirty 0xA0B0D.
     // ------------------------------------------------------------------
     case 423:
-#if !MMD_ORIGINAL_PROFILE
-        if (plugins::TryDeleteBoundKeys(app)) break;
-#endif
         DeleteMarkedKeyframes(app);
         app->SceneModified() = 1;
         // Return focus to the main window like the sibling key commands do:

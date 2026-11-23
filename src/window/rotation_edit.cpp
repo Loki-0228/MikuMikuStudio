@@ -87,6 +87,10 @@ bool CommitComponent(MMDApp* app, HWND edit) {
 }
 bool ResetComponent(MMDApp* app, int axis) {
     if (!QuaternionInput() || app->CameraMode() || axis < 0 || axis > 3) return false;
+#if !MMD_ORIGINAL_PROFILE
+    if (plugins::HasBoneBatch(*app))
+        return plugins::TryResetBoundPoseAxis(app, plugins::NativePoseAxisKind::Rotation, axis);
+#endif
     if (auto* bone = Selected(app)) {
         const HWND owner = app->FloatingWindow() ? app->FloatingWindow() : app->MainWindow();
         SendDlgItemMessageW(owner, panel::kReadoutRotXEdit + axis, EM_SETMODIFY, FALSE, 0);

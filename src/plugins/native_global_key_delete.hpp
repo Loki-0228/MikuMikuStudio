@@ -2,6 +2,8 @@
 #include "mikumikustudio/build_profile.hpp"
 #if !MMD_ORIGINAL_PROFILE
 #include "shared_history.hpp"
+#include <array>
+#include <cstdint>
 #include <utility>
 #include <vector>
 namespace mikumikustudio { class MMDApp; }
@@ -23,6 +25,13 @@ MmsResult MeasureGlobalDeletionRetimingPreparation(const TrackAuthoring&,
 }
 namespace mikumikustudio::plugins {
 class RetainedSceneObject;
+struct CameraMotionRangeKey;
+struct LegacyCameraKeySlot;
+struct EnvironmentMotionRangeKey;
+struct AccessoryMotionRangeKey {
+    int frame;
+    std::array<double,12> values;
+};
 using GlobalDeletionObjects=std::vector<std::shared_ptr<RetainedSceneObject>>;
 using GlobalDeletionOwnerVisitor=void(*)(void*,const std::shared_ptr<RetainedSceneObject>&);
 // Implemented alongside RetainedSceneObject. Read-only, allocation-free bound
@@ -103,6 +112,46 @@ MmsResult PlanSignedGlobalKeyDeletion(MMDApp&,std::shared_ptr<GlobalKeyDeletion>
 // the retained-owner and preparation-budget contract above applies unchanged.
 MmsResult PlanSignedGlobalKeyMove(MMDApp&, int offset,
     std::shared_ptr<GlobalKeyDeletion>&) noexcept;
+struct SignedEnvironmentTimelineKey {
+    int frame;
+    std::array<double, 6> values;
+    std::uint8_t selected;
+};
+struct SignedCameraTimelineKey {
+    int frame;
+    // Native position, radians, distance, FOV, perspective and parent fields.
+    std::array<double, 11> values;
+    // Native interpolation[4][6] in row-major order.
+    std::array<std::uint8_t, 24> controls;
+    std::uint8_t selected;
+};
+// Track order is light, self-shadow, gravity. Every row has a positive frame.
+using EnvironmentTimelineRows = std::array<std::vector<SignedEnvironmentTimelineKey>, 3>;
+struct SignedEnvironmentMove {
+    EnvironmentTimelineRows rows;
+    std::array<bool, 3> tracks{};
+    std::vector<SignedCameraTimelineKey> cameraRows;
+    bool cameraTrack = false;
+    std::vector<int> zeroOffsets;
+    std::int64_t minOffset = INT32_MIN;
+    std::int64_t maxOffset = INT32_MAX;
+};
+// Adds selected positive camera and environment tracks to those already marked
+// by the negative side.
+MmsResult CaptureEnvironmentTimelineRows(MMDApp&, SignedEnvironmentMove&) noexcept;
+// Each active target contains the complete positive track above its fixed root.
+// A non-null camera target participates even when it has no positive rows.
+MmsResult PlanPositiveEnvironmentTimelineMove(MMDApp&, const EnvironmentTimelineRows& target,
+    const std::array<bool, 3>& tracks, std::uint64_t byteLimit, std::shared_ptr<GlobalKeyDeletion>&,
+    const std::vector<SignedCameraTimelineKey>* camera = nullptr) noexcept;
+MmsResult PlanPositiveCameraMotionRange(MMDApp&,int first,int last,
+    const std::vector<CameraMotionRangeKey>&,std::uint64_t byteLimit,std::shared_ptr<GlobalKeyDeletion>&) noexcept;
+MmsResult PlanPositiveLegacyCameraSlots(MMDApp&, const std::vector<LegacyCameraKeySlot>&,
+    std::uint64_t byteLimit, std::shared_ptr<GlobalKeyDeletion>&) noexcept;
+MmsResult PlanPositiveEnvironmentMotionRange(MMDApp&,curve_host::Kind,int first,int last,
+    const std::vector<EnvironmentMotionRangeKey>&,std::uint64_t byteLimit,std::shared_ptr<GlobalKeyDeletion>&) noexcept;
+MmsResult PlanPositiveAccessoryMotionRange(MMDApp&,unsigned slot,int first,int last,
+    const std::vector<AccessoryMotionRangeKey>&,std::uint64_t byteLimit,std::shared_ptr<GlobalKeyDeletion>&) noexcept;
 
 }
 #endif

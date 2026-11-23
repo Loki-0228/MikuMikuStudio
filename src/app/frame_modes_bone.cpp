@@ -420,6 +420,10 @@ void ApplyLocalAxisBoneMove(MMDApp* app, unsigned char* model, int mode) {
 
 }  // namespace
 
+bool BonePoseChannelAllowed(const mdl::ModelRecord& model, int bone, bool rotation) noexcept {
+    return BoneHudAllows(model, model.boneTable[bone], rotation);
+}
+
 bool SelectedBoneHudAllows(MMDApp* app, bool rotation) noexcept {
     // The same axis cells also operate on the physics editor's own records.
     if (app->state.frameCopyDialog) return true;

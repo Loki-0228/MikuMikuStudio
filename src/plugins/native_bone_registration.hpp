@@ -3,7 +3,9 @@
 #if !MMD_ORIGINAL_PROFILE
 #include "shared_history.hpp"
 #include "mikumikustudio/bone_scale.hpp"
+#include "mikumikustudio/model.hpp"
 #include "native_bone_evaluation.hpp"
+#include <mms/evaluation.h>
 #include <new>
 namespace mikumikustudio { class MMDApp; }
 namespace mikumikustudio::bone_scale {
@@ -36,7 +38,7 @@ using ModelDeletionOwnerVisitor = void (*)(void*, const std::shared_ptr<Retained
 std::uint64_t ModelDeletionOwnerPreparationBytes(MMDApp&, unsigned modelSlot) noexcept;
 // Fixed evaluation object, sample array and sorted-index scratch only. Pose
 // map copies are charged by bone_scale::DeletionPreparationBytes.
-std::uint64_t BoneDeletionEvaluationStorageBytes(std::size_t affectedCount) noexcept;
+std::uint64_t BoneDeletionEvaluationStorageBytes(std::size_t affectedCount, unsigned rigidCount = 0) noexcept;
 namespace model_delete_budget {
 // A structured payload reservation, not allocator/process accounting. Scratch
 // is conservatively retained in the charge so sibling peaks cannot each reuse
@@ -103,6 +105,24 @@ public:
 // undo/redo prepares validate the retained record against the current scene.
 MmsResult PlanBoneRegistration(MMDApp&, unsigned modelSlot,
     const BoneRegistrationOptions&, std::shared_ptr<HistoryChange>&) noexcept;
+struct BoneKeyPayloadEdit {
+    unsigned slot;
+    mdl::BoneKey before, after;
+};
+// Overwrite, splice, retime or unlink keys through the legacy snapshot.
+// The caller publishes the greatest newly registered frame across models.
+MmsResult PlanBoneKeyPayload(MMDApp&, unsigned modelSlot, const std::vector<BoneKeyPayloadEdit>&,
+    std::shared_ptr<HistoryChange>&, uint32_t& registeredMaximum) noexcept;
+struct BoneMotionRangeTrack {
+    unsigned bone;
+    const MmsBoneMotionKeyV1* keys;
+    uint32_t count;
+};
+MmsResult SplitSignedBoneMotionRange(int first, int last, const std::vector<BoneMotionRangeTrack>&,
+    std::vector<BoneMotionRangeTrack>& positive, std::vector<BoneMotionRangeTrack>& negative) noexcept;
+MmsResult PlanBoneMotionRange(MMDApp&, unsigned modelSlot, int first, int last,
+    const std::vector<BoneMotionRangeTrack>&, std::shared_ptr<HistoryChange>&,
+    bool signedCandidate = false, uint32_t* aggregateMaximum = nullptr) noexcept;
 // Bone deletion. Auxiliary marks reject unless a model-key aggregate explicitly
 // owns the other families. An optional display record provides target parent
 // windows; publish this bone participant before that display participant. The

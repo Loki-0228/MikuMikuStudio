@@ -1,6 +1,10 @@
 #include "native_frame_lines.hpp"
 #if !MMD_ORIGINAL_PROFILE
+#include "history_runtime.hpp"
+#include "legacy_scene_history.hpp"
 #include "native_bone_registration.hpp"
+#include "native_global_commands.hpp"
+#include "../animation/negative_history.hpp"
 #include "native_morph_keys.hpp"
 #include "native_history_commands.hpp"
 #include "native_pose_scope.hpp"
@@ -13,6 +17,7 @@
 #include "mikumikustudio/bone_key_pool.hpp"
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/model.hpp"
+#include "mikumikustudio/negative_frames.hpp"
 #include "mikumikustudio/panel_controls.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
 #include "mikumikustudio/plugin_scene.hpp"
@@ -22,6 +27,7 @@
 #include <array>
 #include <cmath>
 #include <map>
+#include <optional>
 #include <vector>
 namespace mikumikustudio { void RefreshFrameLineViews(MMDApp*); }
 namespace mikumikustudio::plugins {
@@ -73,18 +79,44 @@ template<class K> Pose ReadPose(MMDApp& app) noexcept {
     return p;
 }
 template<class K> void WritePose(MMDApp& app,const Pose& p) noexcept {
-    if constexpr(std::is_same_v<K,mdl::CameraKey>){for(unsigned i=0;i<3;++i){app.CameraPositionAxis(i)=p.values[i];app.CameraRotation()[i]=p.values[i+3];}
+    if constexpr(std::is_same_v<K,mdl::CameraKey>){
+        if (app.CameraDistance() != p.values[6] || app.CameraFov() != p.values[7] || app.CameraPerspective() != p.mode)
+            app.cameraProjectionRefreshPending = true;
+        for(unsigned i=0;i<3;++i){app.CameraPositionAxis(i)=p.values[i];app.CameraRotation()[i]=p.values[i+3];}
         app.CameraDistance()=p.values[6];app.CameraFov()=p.values[7];app.CameraPerspective()=std::uint8_t(p.mode);app.CameraParentModel()=p.parentModel;app.CameraParentBone()=p.parentBone;}
     else if constexpr(std::is_same_v<K,mdl::LightKey>){for(unsigned i=0;i<3;++i){app.LightDirection()[i]=p.values[i];app.LightColor()[i]=p.values[i+3];}app.ApplyTimelineLightState();}
     else{app.ShadowDistance()=p.values[0];app.ShadowMode()=p.mode;}
 }
-template<class K> Pose CurvePose(const std::array<double,12>& v){
+template<class K> Pose PoseFromChannels(const std::array<double,12>& v, bool degrees = false){
     Pose p;
-    if constexpr(std::is_same_v<K,mdl::CameraKey>){for(unsigned i=0;i<3;++i){p.values[i]=float(v[i]);p.values[i+3]=float(v[i+3]*pi/180);}
+    if constexpr(std::is_same_v<K,mdl::CameraKey>){
+        for(unsigned i=0;i<3;++i){p.values[i]=float(v[i]);p.values[i+3]=float(degrees ? v[i+3]*pi/180 : v[i+3]);}
         p.values[6]=float(v[6]);p.values[7]=float(v[7]);p.mode=int(v[8]);p.parentModel=int(v[9]);p.parentBone=int(v[10]);}
     else if constexpr(std::is_same_v<K,mdl::LightKey>){for(unsigned i=0;i<6;++i)p.values[i]=float(v[i]);}
     else{p.mode=int(v[0]);p.values[0]=float(v[1]);}return p;
 }
+template<class K> constexpr negative_frames::Global SignedTrack() noexcept {
+    if constexpr (std::is_same_v<K, mdl::CameraKey>) return negative_frames::Global::Camera;
+    if constexpr (std::is_same_v<K, mdl::LightKey>) return negative_frames::Global::Light;
+    return negative_frames::Global::Shadow;
+}
+
+template<class K> std::array<double, 12> SignedChannels(const Pose& pose) noexcept {
+    std::array<double, 12> channels{};
+    if constexpr (std::is_same_v<K, mdl::CameraKey>) {
+        std::copy_n(pose.values.begin(), 8, channels.begin());
+        channels[8] = pose.mode;
+        channels[9] = pose.parentModel;
+        channels[10] = pose.parentBone;
+    } else if constexpr (std::is_same_v<K, mdl::LightKey>) {
+        std::copy_n(pose.values.begin(), 6, channels.begin());
+    } else {
+        channels[0] = pose.mode;
+        channels[1] = pose.values[0];
+    }
+    return channels;
+}
+
 float NativeCameraEase(const mdl::CameraKey& key,unsigned lane,float t) noexcept {
     const auto& c=key.interpolation;
     if(c[0][lane]==c[1][lane]&&c[2][lane]==c[3][lane])return t;
@@ -163,6 +195,9 @@ template<class K> struct FrameLine final : HistoryChange, std::enable_shared_fro
         std::vector<Dependency<K>> dependencies; std::vector<K> current;
         std::unique_ptr<curve_host::TrackAuthoring::Target> curves;
         std::unique_ptr<curve_host::TrackAuthoring::Target> sourceCurves;
+        std::optional<negative_frames::GlobalReplaySource> signedSource;
+        std::optional<Parent> poseParent;
+        std::uint64_t parentGeneration = 0;
         Candidate(std::shared_ptr<FrameLine> s, bool f) : source(std::move(s)), forward(f), generation(source->generation),
             frame(source->app.CurrentFrame()), pool(Pool<K>(source->app)), capacity(mdl::KeyPoolCapacity(pool)), before(ReadPose<K>(source->app)), after(before) {}
         const K* Target(unsigned slot) const noexcept {
@@ -174,6 +209,9 @@ template<class K> struct FrameLine final : HistoryChange, std::enable_shared_fro
                 !(ReadPose<K>(source->app) == before) || Pool<K>(source->app) != pool || mdl::KeyPoolCapacity(pool) != capacity ||
                 source->app.LastRegisteredFrame() != (forward ? source->beforeLast : source->afterLast) ||
                 !curves->IsCurrent() || !sourceCurves->IsCurrent()) return false;
+            if (signedSource && !signedSource->IsCurrent()) return false;
+            if (poseParent && (!poseParent->Current(source->app) ||
+                SceneObjectIdentity(poseParent->model).generation != parentGeneration)) return false;
             for (const auto& dependency : dependencies) if (!SameKey(dependency.key, pool[dependency.slot], true)) return false;
             for (std::size_t i=0;i<source->patches.size();++i) if (!SameKey(current[i], pool[source->patches[i].slot], true)) return false;
             return true;
@@ -189,7 +227,8 @@ template<class K> struct FrameLine final : HistoryChange, std::enable_shared_fro
         out.reset(); if (!Structure() || !authoring.IsCurrent() || (!published&&!forward)) return MMS_E_STALE;
         if (generation == UINT64_MAX) return MMS_E_NOT_READY;
         return Boundary([&]() -> MmsResult {
-            if (app.CurrentFrame() < 0 || app.CurrentFrame() > frame_limits::maximum || !FinitePose(ReadPose<K>(app))) return MMS_E_ARGUMENT;
+            if (app.CurrentFrame() < frame_limits::minimum || app.CurrentFrame() > frame_limits::maximum ||
+                !FinitePose(ReadPose<K>(app))) return MMS_E_ARGUMENT;
             auto candidate = std::make_unique<Candidate>(this->shared_from_this(), forward);
             candidate->dependencies = Chain<K>(candidate->capacity, [&](unsigned i) { return candidate->pool[i]; });
             if(!published){
@@ -206,16 +245,39 @@ template<class K> struct FrameLine final : HistoryChange, std::enable_shared_fro
             candidate->curves = authoring.PrepareRetimed(target,frameMap,forward);
             curve_host::NativeKeyView current{candidate->pool,candidate->capacity,[](const void* p,unsigned i) noexcept -> const void* {return static_cast<const K*>(p)+i;}};
             candidate->sourceCurves = authoring.PrepareRetimed(current,frameMap,!forward);
+            const int frame = candidate->frame;
+            if (frame < 0) candidate->signedSource.emplace(app, SignedTrack<K>());
+            const bool hasSignedKeys = candidate->signedSource && candidate->signedSource->HasRegisteredKeys();
             const auto sample = [&](const auto& curves, auto read) {
-                if (!curves->Authored()) return NativePose<K>(app.CurrentFrame(), read);
-                std::array<double,12> values{}; if (!curves->Sample(app.CurrentFrame(), values)) throw std::invalid_argument("frame line sample");
-                return CurvePose<K>(values);
+                const int at = (std::max)(frame, 0);
+                if (hasSignedKeys) {
+                    // The signed interval uses the raw native zero key. The
+                    // target view includes any merge of frame one into zero.
+                    const auto zero = SignedChannels<K>(NativePose<K>(0, read));
+                    std::array<double, 12> values{};
+                    if (!candidate->signedSource->Sample(frame, zero, values))
+                        throw std::invalid_argument("signed frame line pose");
+                    return PoseFromChannels<K>(values);
+                }
+                if (!curves->Authored()) return NativePose<K>(at, read);
+                std::array<double, 12> values{};
+                if (!curves->Sample(at, values)) throw std::invalid_argument("frame line sample");
+                return PoseFromChannels<K>(values, true);
             };
-            const auto evaluated = sample(candidate->sourceCurves,[&](unsigned i){return candidate->pool+i;});
-            // A differing live value is an unregistered authored pose. Keep it;
-            // only a value still following this track follows the retimed track.
-            if (candidate->before == evaluated) candidate->after = sample(candidate->curves,[&](unsigned i){return candidate->Target(i);});
+            const auto evaluated = sample(candidate->sourceCurves, [&](unsigned i) { return candidate->pool + i; });
+            // A draft remains owned by the editor. Re-evaluate an unchanged
+            // registered pose using the reversed or retimed zero baseline.
+            if (candidate->before == evaluated)
+                candidate->after = sample(candidate->curves, [&](unsigned i) { return candidate->Target(i); });
             if (!FinitePose(candidate->after)) return MMS_E_ARGUMENT;
+            if constexpr (std::is_same_v<K, mdl::CameraKey>) {
+                const auto& pose = candidate->after;
+                if (pose.parentModel >= 0 &&
+                    (pose.parentModel != candidate->before.parentModel || pose.parentBone != candidate->before.parentBone)) {
+                    candidate->poseParent.emplace(app, pose.parentModel, pose.parentBone);
+                    candidate->parentGeneration = SceneObjectIdentity(candidate->poseParent->model).generation;
+                }
+            }
             if (!candidate->IsCurrent()) return MMS_E_STALE;
             out = std::move(candidate); return MMS_OK;
         });
@@ -289,42 +351,84 @@ template<class K> MmsResult PlanGlobal(MMDApp& app,int frame,bool insert,std::sh
 }
 MmsResult PlanCameraFrameLine(MMDApp& app,int frame,bool insert,std::shared_ptr<HistoryChange>& out) noexcept{return PlanGlobal<mdl::CameraKey>(app,frame,insert,out);}
 MmsResult PlanLightFrameLine(MMDApp& app,int frame,bool insert,std::shared_ptr<HistoryChange>& out) noexcept{return PlanGlobal<mdl::LightKey>(app,frame,insert,out);}
-bool TryBoundFrameLineCommand(MMDApp* app,unsigned command,int& affected) noexcept {
-    if(!app)return false;auto* history=BoundNativePoseHistory(app);if(!history)return false;
-    affected=0;
-    if(command<255||command>258||app->PlaybackActive()||app->FrameStepPlayback()||app->state.recordPlaybackStartPending||
-        app->SceneMutationInProgress()||bake::UiLocked()||SceneSaveBlocksEdits()||GetCapture()||history->CheckNativeEdit()!=MMS_OK)return true;
+bool TryTimelineFrameLineCommand(MMDApp* app, unsigned command, int& affected) noexcept {
+    if (!app || command < 255 || command > 258) return false;
+    auto* bound = BoundNativePoseHistory(app);
+    auto* history = bound ? bound : NativeHistory(app);
+    if (!history) return false;
+    affected = 0;
+    const int frame = app->CurrentFrame();
+    if (frame < 0 || history->CheckNativeEdit() != MMS_OK) return true;
+    if (bound) {
+        if (app->PlaybackActive() || app->FrameStepPlayback() || app->state.recordPlaybackStartPending ||
+            app->SceneMutationInProgress() || bake::UiLocked() || SceneSaveBlocksEdits() || GetCapture()) return true;
+    } else if (!OrdinaryPluginSceneEditReady(*app)) return true;
+
     Boundary([&]() -> MmsResult {
-        const bool insert=command==255||command==257;const bool boneOrCamera=command<=256;
-        std::shared_ptr<HistoryChange> change;MmsResult result;
-        if(app->state.optflag[0])result=boneOrCamera?PlanCameraFrameLine(*app,app->CurrentFrame(),insert,change):PlanLightFrameLine(*app,app->CurrentFrame(),insert,change);
-        else if(app->SelectedModelSlot()>=kModelSlotCount||!app->SelectedModel())return MMS_E_NOT_READY;
-        else if(boneOrCamera)result=PlanBoneFrameLine(*app,app->SelectedModelSlot(),app->CurrentFrame(),insert,
-            IsDlgButtonChecked(app->MainWindow(),panel::kPhysicsFrameCheckbox)==BST_CHECKED,change);
-        else result=PlanMorphFrameLine(*app,app->SelectedModelSlot(),app->CurrentFrame(),insert,change);
-        if(result||!change)return result;
-        int changed = 0;
-        const auto count = [&](const auto* keys, std::size_t capacity, std::size_t heads) {
-            for (std::size_t i=heads;i<capacity;++i) if (keys[i].frame && keys[i].frame >= unsigned(app->CurrentFrame())) ++changed;
-        };
-        if (app->state.optflag[0]) {
-            if (boneOrCamera) count(app->CameraKeys(),mdl::KeyPoolCapacity(app->CameraKeys()),1);
-            else count(app->LightKeys(),mdl::KeyPoolCapacity(app->LightKeys()),1);
+        const bool insert = command == 255 || command == 257;
+        const bool boneOrCamera = command <= 256;
+        const bool global = app->CameraMode() != 0;
+        const auto slot = app->SelectedModelSlot();
+        if (!global && (slot >= kModelSlotCount || !app->SelectedModel())) return MMS_E_NOT_READY;
+
+        std::shared_ptr<HistoryChange> change;
+        MmsResult result;
+        if (global) {
+            result = boneOrCamera ? PlanCameraFrameLine(*app, frame, insert, change)
+                                  : PlanLightFrameLine(*app, frame, insert, change);
+        } else if (boneOrCamera) {
+            const bool smooth = IsDlgButtonChecked(app->MainWindow(), panel::kPhysicsFrameCheckbox) == BST_CHECKED;
+            result = PlanBoneFrameLine(*app, slot, frame, insert, smooth, change);
         } else {
-            const auto& model=*mdl::Mdl(app->SelectedModel());
-            if (boneOrCamera) count(model.boneKeys,mdl::BoneKeyCapacity(model.boneKeys),model.boneCount);
-            else count(model.morphKeys,mdl::MorphKeyCapacity(model.morphKeys),model.morphCount);
+            result = PlanMorphFrameLine(*app, slot, frame, insert, change);
         }
+        if (result || !change) return result;
+
+        const auto count = [&](const auto* keys, std::size_t capacity, std::size_t heads) {
+            int changed = 0;
+            for (std::size_t i = heads; i < capacity; ++i) {
+                if (keys[i].frame && keys[i].frame >= unsigned(frame)) ++changed;
+            }
+            return changed;
+        };
+        int changed;
+        if (global) {
+            const auto* camera = app->CameraKeys();
+            const auto* light = app->LightKeys();
+            changed = boneOrCamera ? count(camera, mdl::KeyPoolCapacity(camera), 1)
+                                   : count(light, mdl::KeyPoolCapacity(light), 1);
+            // A free curve can have an affected key beyond the last native row.
+            changed = (std::max)(changed, 1);
+        } else {
+            const auto& model = *mdl::Mdl(app->SelectedModel());
+            changed = boneOrCamera ? count(model.boneKeys, mdl::BoneKeyCapacity(model.boneKeys), model.boneCount)
+                                   : count(model.morphKeys, mdl::MorphKeyCapacity(model.morphKeys), model.morphCount);
+        }
+
+        const int modelSlot = global ? -1 : int(slot);
+        const char* label = insert ? "Insert frame line" : "Delete frame line";
+        if (!bound) {
+            if (auto status = GuardOrdinaryTimelineChange(*app, *history, modelSlot, change)) return status;
+            if (global) label = insert ? kInsertGlobalFrameLineHistoryLabel : kDeleteGlobalFrameLineHistoryLabel;
+            else label = insert ? kInsertModelFrameLineHistoryLabel : kDeleteModelFrameLineHistoryLabel;
+        }
+
         std::unique_ptr<SharedHistory::NativeTransaction> token;
-        if(auto r=history->PrepareNative(insert?"Insert frame line":"Delete frame line",std::move(change),token))return r;
-        if(auto r=history->CommitNative(std::move(token)))return r;
-        affected=changed;PublishBoundPoseEdit(*app,*history,false);
-        if(app->state.optflag[0])curve_host::NotifyRegistered(app,boneOrCamera?Kind::Camera:Kind::Light);
-        else curve_host::NotifyModelRegistered(app,!boneOrCamera);
+        if (auto status = history->PrepareNative(label, std::move(change), token)) return status;
+        if (auto status = history->CommitNative(std::move(token))) return status;
+        if (!bound) DiscardOrdinaryTimelineRedo(*app, modelSlot);
+        affected = changed;
+        PublishBoundPoseEdit(*app, *history, false);
+        if (global) {
+            curve_host::NotifyRegistered(app, boneOrCamera ? Kind::Camera : Kind::Light);
+            RefreshBoundGlobalReadout(*app);
+        } else curve_host::NotifyModelRegistered(app, !boneOrCamera);
         SelectionReeval(app);
-        if(app->MainWindow() && app->Renderer()) PanelPaint(app);
-        RefreshFrameLineViews(app);return MMS_OK;
-    });return true;
+        if (app->MainWindow() && app->Renderer()) PanelPaint(app);
+        RefreshFrameLineViews(app);
+        return MMS_OK;
+    });
+    return true;
 }
 }
 #endif

@@ -200,7 +200,7 @@ void Load(MMDApp& app, int fd, const std::vector<PmmModelAdaptation>& adaptedMod
     morph_curve::LoadPmm(app, loaded);
     bone_curve::LoadPmm(app, loaded);
     bone_euler::Load(app, loaded);
-    negative_frames::Load(app, loaded);
+    negative_frames::Load(app, loaded, adaptedModels);
     plugins::LoadSceneIdentity(app, loaded, adaptedModelSlots);
     std::string meshError;
     if(!mesh_bake_cache::Load(app,app.EnvFileName(),loaded,meshError,adaptedModelSlots)){
