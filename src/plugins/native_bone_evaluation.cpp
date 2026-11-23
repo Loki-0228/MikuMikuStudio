@@ -2,16 +2,21 @@
 #include "native_bone_registration.hpp"
 #include "mikumikustudio/bone_key_sampling.hpp"
 #if !MMD_ORIGINAL_PROFILE
+#include "../animation/negative_history.hpp"
+#include "../model/keyframe_common.hpp"
 #include "mikumikustudio/bone_curve.hpp"
+#include "mikumikustudio/bone_motion_snapshot.hpp"
 #include "mikumikustudio/bone_scale.hpp"
 #include "mikumikustudio/frame_limits.hpp"
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/model.hpp"
+#include "btBulletDynamicsCommon.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstring>
 #include <exception>
+#include <optional>
 
 namespace mikumikustudio::plugins {
 namespace {
@@ -79,21 +84,48 @@ struct BoneSample {
     unsigned windowStart = 0, windowEnd = 0;
     mdl::BoneOrderEntry sourceWindow{};
     Pose before, after;
+    struct SeekPhysics {
+        kfa::BoneSeekPhysics plan;
+        std::int32_t sourceArm;
+        Pose working;
+
+        Pose SourcePose(const mdl::BoneRecord& bone) const noexcept {
+            Pose pose;
+            const auto* position = plan.rearm ? bone.ikBackup : bone.ikWorkingPos;
+            const auto* rotation = plan.rearm ? bone.ikBackup + 3 : bone.ikWorkingQuat;
+            std::memcpy(pose.position.data(), position, sizeof(bone.ikWorkingPos));
+            std::memcpy(pose.rotation.data(), rotation, sizeof(bone.ikWorkingQuat));
+            return pose;
+        }
+    };
+    std::optional<SeekPhysics> seekPhysics;
 };
-MmsResult SampleNative(BoneSample& result, const Interval& interval, unsigned frame, int physicsMode) noexcept {
+MmsResult SampleNative(BoneSample& result, const mdl::BoneRecord& bone, const Interval& interval,
+    unsigned frame, int physicsMode, const Interval* source) noexcept {
     const auto& lower = interval.lower; const auto& upper = interval.upper;
     const bool terminal = !interval.upperSlot && frame > lower.frame;
     const bool exact = frame == lower.frame;
-    if (result.rigid) {
-        // Mode 3's enabled-to-disabled interval starts from simulated IK
-        // backups and arms the solver. It cannot be reduced to key sampling.
-        if (physicsMode == 3 && interval.upperSlot && lower.physicsDisabled == 0 && upper.physicsDisabled == 1)
-            return MMS_E_NOT_READY;
-        const bool notifies = terminal ? physicsMode >= 2 : physicsMode == 2 || physicsMode == 3;
-        if (notifies && result.physics != lower.physicsDisabled) return MMS_E_NOT_READY;
+    bool forceRearm = false;
+    if (source && physicsMode == 3) {
+        const bool sameArm = source->lowerSlot == interval.lowerSlot && source->upperSlot == interval.upperSlot &&
+            source->lower.frame == lower.frame && source->upper.frame == upper.frame &&
+            source->lower.physicsDisabled == 0 && source->upper.physicsDisabled == 1;
+        forceRearm = !sameArm || !bone.physicsDisabled || static_cast<unsigned>(bone.rigidIdx) > frame;
     }
+    const auto physics = kfa::PlanBoneSeekPhysics(bone, lower, interval.upperSlot ? &upper : nullptr,
+        exact, physicsMode, forceRearm);
+    Pose left = KeyPose(lower);
+    if (physics.useWorkingPose || physics.mode != bone.physicsDisabled) {
+        if (!source) return MMS_E_NOT_READY;
+        result.seekPhysics.emplace(BoneSample::SeekPhysics{physics, bone.rigidIdx, {}});
+        if (physics.useWorkingPose) {
+            left = result.seekPhysics->SourcePose(bone);
+            result.seekPhysics->working = left;
+        }
+    }
+    const auto start = physics.startFrame;
     if (terminal || exact) {
-        result.after = KeyPose(lower);
+        result.after = left;
         if (terminal && result.window && lower.frame < result.windowStart && result.windowStart <= frame)
             result.after = Pose{};
         return MMS_OK;
@@ -101,43 +133,97 @@ MmsResult SampleNative(BoneSample& result, const Interval& interval, unsigned fr
     if (!interval.upperSlot || upper.frame <= lower.frame) return MMS_E_ARGUMENT;
     if (result.window) {
         bool snap = false; unsigned reference = 0;
-        if (result.windowStart < upper.frame && lower.frame < result.windowStart) {
+        if (result.windowStart < upper.frame && start < result.windowStart) {
             snap = true; reference = result.windowStart;
-        } else if (!(upper.frame < result.windowEnd || lower.frame >= result.windowEnd)) {
+        } else if (!(upper.frame < result.windowEnd || start >= result.windowEnd)) {
             snap = true; reference = result.windowEnd;
         }
-        if (snap) { result.after = KeyPose(frame >= reference ? upper : lower); return MMS_OK; }
+        if (snap) { result.after = frame >= reference ? KeyPose(upper) : left; return MMS_OK; }
     }
-    const float time = float(frame - lower.frame) / float(int(upper.frame) - int(lower.frame));
-    SeekSlerp(lower.rotation, upper.rotation, Ease(upper, 3, time), result.after.rotation.data());
+    const float time = float(frame - start) / float(int(upper.frame) - int(start));
+    SeekSlerp(left.rotation.data(), upper.rotation, Ease(upper, 3, time), result.after.rotation.data());
     for (unsigned axis = 0; axis < 3; ++axis) {
-        const float delta = upper.position[axis] - lower.position[axis];
-        result.after.position[axis] = delta == 0 ? lower.position[axis] :
-            float(double(Ease(upper, axis, time)) * delta + double(lower.position[axis]));
+        const float delta = upper.position[axis] - left.position[axis];
+        result.after.position[axis] = delta == 0 ? left.position[axis] :
+            float(double(Ease(upper, axis, time)) * delta + double(left.position[axis]));
+    }
+    return MMS_OK;
+}
+MmsResult SampleTrack(const mdl::BoneRecord& bone, unsigned index, unsigned boneCount,
+    int physicsMode, unsigned frame, const BoneEvaluationView& view, const BoneEvaluationView* physicsSource,
+    BoneSample& sample, bone_scale::Matrix& scale) {
+    Interval interval;
+    if (!ReadInterval(view, index, boneCount, frame, interval)) return MMS_E_ARGUMENT;
+    sample.after = ReadPose(bone);
+    if (NativeType(bone.type)) {
+        if (bone.slotIndex >= 0) {
+            if (!view.selectors || std::size_t(bone.slotIndex) >= view.selectorCount) return MMS_E_ARGUMENT;
+            const auto& window = view.selectors[bone.slotIndex];
+            sample.window = true; sample.windowStart = window.windowStart; sample.windowEnd = window.windowEnd;
+        }
+        Interval original;
+        if (physicsSource && bone.hasRigidBody && physicsMode >= 2) {
+            if (!ReadInterval(*physicsSource, index, boneCount, frame, original)) return MMS_E_ARGUMENT;
+        } else {
+            physicsSource = nullptr;
+        }
+        if (const auto status = SampleNative(sample, bone, interval, frame, physicsMode,
+            physicsSource ? &original : nullptr)) return status;
+        sample.writePose = true;
+    }
+    scale = view.scale->Key(int(interval.lowerSlot));
+    if (interval.upperSlot) {
+        const float time = float(std::clamp((double(frame) - interval.lower.frame) /
+            double(interval.upper.frame - interval.lower.frame), 0.0, 1.0));
+        scale = bone_scale::Interpolate(scale, view.scale->Key(int(interval.upperSlot)),
+            bone_scale::CurveTime(view.scale->KeyCurve(int(interval.upperSlot)), time));
+    }
+    sample.writePose |= view.curves->Sample(int(index), frame, interval.nativeHash,
+        sample.after.position.data(), sample.after.rotation.data(), scale);
+    if (!bone_scale::Valid(scale)) return MMS_E_ARGUMENT;
+    if (sample.writePose) {
+        for (float value : sample.after.position) if (!std::isfinite(value)) return MMS_E_ARGUMENT;
+        for (float value : sample.after.rotation) if (!std::isfinite(value)) return MMS_E_ARGUMENT;
     }
     return MMS_OK;
 }
 class Evaluation final : public PreparedHistoryChange {
 public:
+    struct RigidSource {
+        unsigned slot;
+        btRigidBody* body;
+        int bone, flags;
+        unsigned char mode, fixed, mixed;
+        bool IsCurrent(const mdl::RigidRecord& live) const noexcept {
+            return body == live.body && bone == live.boneIndex && mode == live.mode &&
+                fixed == live.staticFlag && mixed == live.kinematicFlag && (!body || body->getCollisionFlags() == flags);
+        }
+    };
     MMDApp& app;
     unsigned slot;
     unsigned char* model;
     mdl::BoneRecord* bones;
     unsigned char* dirty;
     void* order;
+    const mdl::RigidRecord* rigids;
     unsigned count, orderCount;
+    unsigned rigidCount;
     int frame, physicsMode;
     bool published = false;
     std::vector<BoneSample> samples;
+    std::vector<RigidSource> rigidSources;
     bone_scale::Values beforeScale, afterScale;
+    std::optional<negative_frames::BoneReplaySource> signedSource;
     Evaluation(MMDApp& owner, unsigned modelSlot) : app(owner), slot(modelSlot), model(app.ModelSlot(slot)),
         bones(mdl::Mdl(model)->boneTable), dirty(mdl::Mdl(model)->bonePhysicsState),
-        order(mdl::Mdl(model)->boneOrderTable), count(mdl::Mdl(model)->boneCount),
-        orderCount(mdl::Mdl(model)->boneOrderCount), frame(app.CurrentFrame()), physicsMode(app.PlaybackPhysicsMode()),
+        order(mdl::Mdl(model)->boneOrderTable), rigids(mdl::Mdl(model)->rigidTable), count(mdl::Mdl(model)->boneCount),
+        orderCount(mdl::Mdl(model)->boneOrderCount), rigidCount(mdl::Mdl(model)->rigidCount),
+        frame(app.CurrentFrame()), physicsMode(app.PlaybackPhysicsMode()),
         beforeScale(bone_scale::PoseValues(model)), afterScale(beforeScale) {}
     bool IsCurrent() const noexcept override {
         if (published || app.ModelSlot(slot) != model || app.CurrentFrame() != frame || app.PlaybackPhysicsMode() != physicsMode)
             return false;
+        if (signedSource && !signedSource->IsCurrent()) return false;
         const auto& current = *mdl::Mdl(model);
         if (current.boneTable != bones || current.boneCount != count || current.bonePhysicsState != dirty ||
             current.boneOrderTable != order || current.boneOrderCount != orderCount ||
@@ -150,27 +236,39 @@ public:
                 const auto& window = static_cast<const mdl::BoneOrderEntry*>(order)[sample.selector];
                 if (std::memcmp(&window, &sample.sourceWindow, sizeof(window))) return false;
             }
+            if (const auto& physics = sample.seekPhysics) {
+                if (current.rigidTable != rigids || current.rigidCount != rigidCount) return false;
+                if (physics->plan.useWorkingPose && (bone.rigidIdx != physics->sourceArm ||
+                    !SamePose(physics->SourcePose(bone), physics->working))) return false;
+            }
         }
+        for (const auto& source : rigidSources)
+            if (!source.IsCurrent(rigids[source.slot])) return false;
         return true;
     }
     void Publish() noexcept override {
         if (!IsCurrent()) std::terminate();
         if (!bone_scale::ExchangePoseValues(model, afterScale)) std::terminate();
-        for (const auto& sample : samples) if (sample.writePose) {
+        for (const auto& sample : samples) {
             auto& bone = bones[sample.index];
-            std::memcpy(bone.trans, sample.after.position.data(), sizeof(bone.trans));
-            std::memcpy(bone.rotQuat, sample.after.rotation.data(), sizeof(bone.rotQuat));
+            if (sample.seekPhysics)
+                kfa::ApplyBoneSeekPhysics(model, int(sample.index), bone, sample.seekPhysics->plan);
+            if (sample.writePose) {
+                std::memcpy(bone.trans, sample.after.position.data(), sizeof(bone.trans));
+                std::memcpy(bone.rotQuat, sample.after.rotation.data(), sizeof(bone.rotQuat));
+            }
         }
         published = true;
     }
 };
 }
-std::uint64_t BoneDeletionEvaluationStorageBytes(std::size_t count) noexcept {
+std::uint64_t BoneDeletionEvaluationStorageBytes(std::size_t count, unsigned rigidCount) noexcept {
     try {
         model_delete_budget::Bytes bytes;
         bytes.Add(sizeof(Evaluation));
         bytes.Array<BoneSample>(count);
         bytes.Array<unsigned>(count);
+        bytes.Array<Evaluation::RigidSource>(rigidCount);
         return bytes.value;
     }catch(...){return UINT64_MAX;}
 }
@@ -181,51 +279,31 @@ MmsResult SampleBoneEvaluation(const mdl::BoneRecord& bone, unsigned index,
         boneCount > view.keyCapacity || index >= boneCount || sampleFrame < 0 || sampleFrame > frame_limits::maximum)
         return MMS_E_ARGUMENT;
     return Boundary([&]() -> MmsResult {
-        Interval interval;
-        if (!ReadInterval(view, index, boneCount, unsigned(sampleFrame), interval)) return MMS_E_ARGUMENT;
         BoneSample sample;
-        sample.rigid = bone.hasRigidBody; sample.physics = bone.physicsDisabled;
-        sample.after = ReadPose(bone);
-        if (NativeType(bone.type)) {
-            if (bone.slotIndex >= 0) {
-                if (!view.selectors || std::size_t(bone.slotIndex) >= view.selectorCount) return MMS_E_ARGUMENT;
-                const auto& window = view.selectors[bone.slotIndex];
-                sample.window = true; sample.windowStart = window.windowStart; sample.windowEnd = window.windowEnd;
-            }
-            if (const auto status = SampleNative(sample, interval, unsigned(sampleFrame), physicsMode)) return status;
-            sample.writePose = true;
-        }
-        auto scale = view.scale->Key(int(interval.lowerSlot));
-        if (interval.upperSlot) {
-            const float time = float(std::clamp((double(sampleFrame) - interval.lower.frame) /
-                double(interval.upper.frame - interval.lower.frame), 0.0, 1.0));
-            scale = bone_scale::Interpolate(scale, view.scale->Key(int(interval.upperSlot)),
-                bone_scale::CurveTime(view.scale->KeyCurve(int(interval.upperSlot)), time));
-        }
-        sample.writePose |= view.curves->Sample(int(index), sampleFrame, interval.nativeHash,
-            sample.after.position.data(), sample.after.rotation.data(), scale);
-        if (!bone_scale::Valid(scale)) return MMS_E_ARGUMENT;
-        if (sample.writePose) {
-            for (float value : sample.after.position) if (!std::isfinite(value)) return MMS_E_ARGUMENT;
-            for (float value : sample.after.rotation) if (!std::isfinite(value)) return MMS_E_ARGUMENT;
-        }
         BoneEvaluationSample result;
+        if (auto status = SampleTrack(bone, index, boneCount, physicsMode, unsigned(sampleFrame), view,
+            nullptr, sample, result.scale)) return status;
         result.position = sample.after.position; result.rotation = sample.after.rotation;
-        result.scale = scale; result.writePose = sample.writePose;
+        result.writePose = sample.writePose;
         out = result;
         return MMS_OK;
     });
 }
 MmsResult PrepareBoneEvaluation(MMDApp& app, unsigned slot, const std::vector<unsigned>& affected,
-    const BoneEvaluationView& view, std::unique_ptr<PreparedHistoryChange>& out) noexcept {
+    const BoneEvaluationView& view, std::unique_ptr<PreparedHistoryChange>& out,
+    const BoneEvaluationView* frameLineSource, const BoneEvaluationView* physicsSource) noexcept {
     out.reset();
+    const int frame = app.CurrentFrame();
     if (slot >= kModelSlotCount || !app.ModelSlot(slot) || !view.key || !view.scale || !view.curves ||
-        view.keyCapacity > std::size_t(INT32_MAX) || app.CurrentFrame() < 0 || app.CurrentFrame() > frame_limits::maximum)
-        return MMS_E_ARGUMENT;
+        view.keyCapacity > std::size_t(INT32_MAX) || frame < frame_limits::minimum || frame > frame_limits::maximum ||
+        (frame < 0 && !frameLineSource) || (physicsSource && (frame < 0 || !physicsSource->key ||
+            !physicsSource->scale || physicsSource->keyCapacity > std::size_t(INT32_MAX)))) return MMS_E_ARGUMENT;
     const auto& model = *mdl::Mdl(app.ModelSlot(slot));
-    if (!model.boneTable || !model.bonePhysicsState || model.boneCount > view.keyCapacity) return MMS_E_ARGUMENT;
+    if (!model.boneTable || !model.bonePhysicsState || model.boneCount > view.keyCapacity ||
+        (physicsSource && model.boneCount > physicsSource->keyCapacity)) return MMS_E_ARGUMENT;
     return Boundary([&]() -> MmsResult {
         auto candidate = std::make_unique<Evaluation>(app, slot);
+        if (frame < 0) candidate->signedSource.emplace(app);
         auto indices = affected;
         std::sort(indices.begin(), indices.end());
         indices.erase(std::unique(indices.begin(), indices.end()), indices.end());
@@ -251,14 +329,55 @@ MmsResult PrepareBoneEvaluation(MMDApp& app, unsigned slot, const std::vector<un
                     }
                 }
                 BoneEvaluationSample result;
-                if (const auto status = SampleBoneEvaluation(bone, index, model.boneCount, candidate->physicsMode,
-                    candidate->frame, target, result)) return status;
-                sample.after.position = result.position; sample.after.rotation = result.rotation;
-                sample.writePose = result.writePose;
-                if (bone_scale::Identity(result.scale)) candidate->afterScale.erase(int(index));
-                else candidate->afterScale[int(index)] = result.scale;
+                if (auto status = SampleTrack(bone, index, model.boneCount, candidate->physicsMode,
+                    unsigned((std::max)(frame, 0)), target, physicsSource, sample, result.scale)) return status;
+                result.position = sample.after.position; result.rotation = sample.after.rotation;
+                result.writePose = sample.writePose;
+                sample.writePose = false;
+                if (sample.seekPhysics && model.rigidCount && !model.rigidTable) return MMS_E_NOT_READY;
+                bool update = true;
+                if (candidate->signedSource) {
+                    auto source = *frameLineSource;
+                    // These samples hit the exact zero keys for the same selector.
+                    source.selectors = target.selectors;
+                    source.selectorCount = target.selectorCount;
+                    BoneEvaluationSample currentZero;
+                    if (const auto status = SampleBoneEvaluation(bone, index, model.boneCount, candidate->physicsMode,
+                        0, source, currentZero)) return status;
+
+                    BoneMotionSample registered{currentZero.position, currentZero.rotation, currentZero.scale};
+                    BoneMotionSample retimed{result.position, result.rotation, result.scale};
+                    bool signedRows = false;
+                    if (!candidate->signedSource->Sample(candidate->model, index, frame, registered, signedRows) ||
+                        !candidate->signedSource->Sample(candidate->model, index, frame, retimed, signedRows))
+                        return MMS_E_ARGUMENT;
+                    update = SamePose(sample.before, {registered.position, registered.rotation}) &&
+                        bone_scale::Pose(candidate->model, int(index)) == registered.scale;
+                    result.position = retimed.position;
+                    result.rotation = retimed.rotation;
+                    result.scale = retimed.scale;
+                    result.writePose |= signedRows;
+                }
+                if (update) {
+                    sample.after.position = result.position;
+                    sample.after.rotation = result.rotation;
+                    sample.writePose = result.writePose;
+                    if (bone_scale::Identity(result.scale)) candidate->afterScale.erase(int(index));
+                    else candidate->afterScale[int(index)] = result.scale;
+                }
             }
             candidate->samples.push_back(sample);
+        }
+        if (std::any_of(candidate->samples.begin(), candidate->samples.end(), [](const BoneSample& sample) {
+            return sample.seekPhysics && sample.seekPhysics->plan.mode != sample.physics;
+        })) {
+            candidate->rigidSources.reserve(candidate->rigidCount);
+            for (unsigned i = 0; i < candidate->rigidCount; ++i) {
+                const auto& rigid = candidate->rigids[i];
+                const auto body = static_cast<btRigidBody*>(rigid.body);
+                candidate->rigidSources.push_back({i, body, rigid.boneIndex, body ? body->getCollisionFlags() : 0,
+                    rigid.mode, rigid.staticFlag, rigid.kinematicFlag});
+            }
         }
         if (!candidate->afterScale.empty() && !bone_scale::HasPoseStorage(candidate->model)) return MMS_E_NOT_READY;
         if (!candidate->IsCurrent()) return MMS_E_STALE;

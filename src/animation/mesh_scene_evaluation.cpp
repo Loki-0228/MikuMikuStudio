@@ -1,7 +1,6 @@
 #include "mikumikustudio/mesh_scene_evaluation.hpp"
 #if !MMD_ORIGINAL_PROFILE
 #include "mikumikustudio/mesh_definition_snapshot.hpp"
-#include "mikumikustudio/morph_curve.hpp"
 #include "mikumikustudio/morph_definition_snapshot.hpp"
 #include "mikumikustudio/morph_evaluation.hpp"
 #include "mikumikustudio/model.hpp"
@@ -66,7 +65,6 @@ struct MeshSceneSource::Impl {
     struct Entry {
         std::unique_ptr<MeshDefinitionSnapshot> mesh;
         std::unique_ptr<MorphDefinitionSnapshot> morph;
-        std::unique_ptr<morph_curve::SamplingState> weights;
         std::vector<MeshSceneMaterial> materials;
         std::vector<MeshSceneMaterialReferences> references;
         std::unique_ptr<MeshSceneToonTableReferences> toonTable;
@@ -122,8 +120,6 @@ std::unique_ptr<MeshSceneSource> MeshSceneSource::CaptureImpl(
         Charge(bytes, 1, entry.mesh->RetainedBytes(), limit);
         entry.morph = MorphDefinitionSnapshot::Capture(models[i].model, limit - bytes);
         Charge(bytes, 1, entry.morph->RetainedBytes(), limit);
-        entry.weights = morph_curve::SamplingState::Capture(models[i].model, limit - bytes);
-        Charge(bytes, 1, entry.weights->RetainedBytes(), limit);
         if (materialsEnabled) {
             const auto& model = *mdl::Mdl(models[i].model);
             if (model.materialCount && !model.materials)
@@ -151,7 +147,7 @@ std::unique_ptr<MeshSceneSource> MeshSceneSource::CaptureImpl(
         if (entry.mesh->VertexCount() != entry.morph->VertexCount() ||
             entry.mesh->BoneCount() != entry.morph->BoneCount() ||
             entry.mesh->PhysicsMode() != entry.morph->PhysicsMode() ||
-            entry.morph->MorphCount() != entry.weights->MorphCount())
+            entry.morph->MorphCount() != value.bones->MorphCount(i))
             throw std::invalid_argument("mesh scene incompatible capture");
     }
     value.bytes = bytes;
@@ -181,7 +177,8 @@ bool MeshSceneSource::ModelAt(std::uint32_t index, BoneSceneModelInfo& out) cons
 
 std::unique_ptr<MeshSceneFrame> MeshSceneSource::EvaluateAt(
     const EvaluationTime& time, const BoneTransformContext& context,
-    std::uint64_t retainedLimit, std::uint64_t workspaceLimit) const {
+    std::uint64_t retainedLimit, std::uint64_t workspaceLimit,
+    const std::vector<BoneScenePhysicsSeed>* physics) const {
     std::uint64_t retained = 0;
     const auto count = ModelCount();
     Charge(retained, 1, sizeof(MeshSceneFrame) + sizeof(MeshSceneFrame::Impl), retainedLimit);
@@ -200,18 +197,18 @@ std::unique_ptr<MeshSceneFrame> MeshSceneSource::EvaluateAt(
     if (out.materialsEnabled)
         Charge(retained, out.materials.capacity() - count,
                sizeof(std::vector<MeshSceneMaterial>), retainedLimit);
-    out.bones = impl_->bones->EvaluateAt(time, context, retainedLimit - retained, workspaceLimit);
+    out.bones = impl_->bones->EvaluateAt(time, context, retainedLimit - retained, workspaceLimit, physics);
     Charge(retained, 1, out.bones->RetainedBytes(), retainedLimit);
     for (std::uint32_t i = 0; i < count; ++i) {
         const auto& entry = impl_->models[i];
-        const auto weightCount = entry.weights->MorphCount();
+        const auto weightCount = entry.morph->MorphCount();
         std::uint64_t workspace = 0;
         Charge(workspace, 1, sizeof(std::vector<float>), workspaceLimit);
         Charge(workspace, weightCount, sizeof(float), workspaceLimit);
         std::vector<float> weights(weightCount);
         Charge(workspace, weights.capacity() - weightCount, sizeof(float), workspaceLimit);
         for (std::uint32_t j = 0; j < weightCount; ++j)
-            if (!entry.weights->Sample(static_cast<int>(j), time.Frame(), weights[j]))
+            if (!impl_->bones->SampleMorphWeight(i, j, time, weights[j]))
                 throw std::overflow_error("mesh scene morph weight");
         auto morph = MorphEvaluationFrame::Evaluate(*entry.morph,
             weights.empty() ? nullptr : weights.data(), weightCount, workspaceLimit - workspace);

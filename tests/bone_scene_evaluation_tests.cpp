@@ -195,6 +195,13 @@ ExpectedScene Native(const Scene& scene,int time,bool wronglyFinishEachModel=fal
         for(unsigned b=0;b<result[i].bones.size();++b)std::memcpy(result[i].bones[b].rigid.data(),model.bones[b].matInit,64);
         bs::ApplyTransforms(model.raw());
         for(unsigned b=0;b<result[i].bones.size();++b){auto& pose=result[i].bones[b];std::memcpy(pose.scaled.data(),model.bones[b].matInit,64);
+            // The frozen flag comes from the registered key. SeekModelFrame
+            // runs this pose oracle with physics notifications disabled.
+            const auto* keys = model.record->boneKeys;
+            unsigned key = b;
+            while (keys[key].next && keys[keys[key].next].frame <= static_cast<unsigned>(time))
+                key = keys[key].next;
+            pose.physicsDisabled = keys[key].physicsDisabled != 0;
             for(unsigned c=0;c<3;++c){double value=pose.scaled[12+c];for(unsigned k=0;k<3;++k)value+=double(model.bones[b].position[k])*pose.scaled[k*4+c];pose.jointPosition[c]=float(value);}}
     }
     return result;
@@ -217,7 +224,8 @@ bool Matches(const SceneFrame& frame,const ExpectedScene& expected,double time,c
     for(unsigned i=0;i<expected.size();++i){BoneSceneModelInfo info{};if(!frame.ModelAt(i,info)||!SameInfo(info,infos[i]))return false;
         const auto* child=frame.ModelFrame(i);if(!child||child->BoneCount()!=expected[i].bones.size()||child->Visibility()!=expected[i].visibility||child->Frame()!=time)return false;
         for(unsigned b=0;b<expected[i].bones.size();++b){Pose actual;if(!child->BoneAt(b,actual))return false;const auto& e=expected[i].bones[b];
-            if(!Bits(actual.rigid,e.rigid)||!Bits(actual.scaled,e.scaled)||!Bits(actual.attachment,e.attachment))return false;
+            if(!Bits(actual.rigid,e.rigid)||!Bits(actual.scaled,e.scaled)||!Bits(actual.attachment,e.attachment)||
+               actual.physicsDisabled!=e.physicsDisabled)return false;
             for(unsigned c=0;c<3;++c)if(!std::isfinite(actual.jointPosition[c])||std::abs(double(actual.jointPosition[c])-e.jointPosition[c])>2e-5)return false;}
     }
     return true;

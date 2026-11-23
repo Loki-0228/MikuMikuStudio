@@ -2,6 +2,7 @@
 #if !MMD_ORIGINAL_PROFILE
 
 #include "mikumikustudio/morph_definition_snapshot.hpp"
+#include "mikumikustudio/pmx21_morph.hpp"
 
 #include <algorithm>
 #include <array>
@@ -390,6 +391,7 @@ void AccumMaterialMorph(std::vector<MorphMaterialEvaluation>& materials,
 }  // namespace
 
 struct MorphEvaluationFrame::Impl {
+    std::vector<pmx21::ImpulseApplication> impulses;
     std::uint8_t physicsMode = 0;
     std::vector<PositionEntry> positions;
     std::array<std::vector<UvEntry>, 5> uvs;
@@ -403,7 +405,8 @@ MorphEvaluationFrame::~MorphEvaluationFrame() = default;
 
 std::unique_ptr<MorphEvaluationFrame> MorphEvaluationFrame::Evaluate(
     const MorphDefinitionSnapshot& definitions, const float* weights,
-    std::uint32_t weightCount, std::uint64_t maxRetainedBytes) {
+    std::uint32_t weightCount, std::uint64_t maxRetainedBytes,
+    std::optional<std::uint64_t> maxImpulseBytes) {
     const std::uint32_t morphCount = definitions.MorphCount();
     if (weightCount != morphCount)
         throw std::invalid_argument("morph evaluation weight count");
@@ -426,16 +429,15 @@ std::unique_ptr<MorphEvaluationFrame> MorphEvaluationFrame::Evaluate(
 
     // The bone work pool exists whenever any bone morph owns entries; it spans
     // every bone and is not sized by entry count.
-    bool boneMorphEntries = false;
+    bool boneMorphEntries = false, hasFlips = false;
     if (pmx) {
         for (std::uint32_t morph = 0; morph < morphCount; ++morph) {
             MorphDefinition definition{};
             if (!definitions.MorphAt(morph, definition))
                 throw std::invalid_argument("morph evaluation definition");
-            if (definition.type == 2 && definition.boneCount != 0) {
-                boneMorphEntries = true;
-                break;
-            }
+            boneMorphEntries |= definition.type == 2 && definition.boneCount != 0;
+            hasFlips |= definition.type == 9;
+            if (boneMorphEntries && hasFlips) break;
         }
     }
     const std::uint32_t boneCount =
@@ -455,6 +457,32 @@ std::unique_ptr<MorphEvaluationFrame> MorphEvaluationFrame::Evaluate(
            maxRetainedBytes);
     Charge(minimum, materialCount, sizeof(MorphMaterialEvaluation),
            maxRetainedBytes);
+
+    // A flip scene needs private mutable weights during accumulation. Reserve
+    // that scratch against the same evaluation limit without retaining it.
+    std::vector<float> resolvedWeights;
+    if (hasFlips) {
+        std::uint64_t scratch = 0;
+        Charge(scratch, 1, sizeof(resolvedWeights), maxRetainedBytes - minimum);
+        Charge(scratch, weightCount, sizeof(float), maxRetainedBytes - minimum);
+        resolvedWeights.assign(weights, weights + weightCount);
+        Charge(scratch, resolvedWeights.capacity() - weightCount, sizeof(float), maxRetainedBytes - minimum);
+        maxRetainedBytes -= scratch;
+        pmx21::ResolveFlipWeights(resolvedWeights.data(), static_cast<int>(morphCount),
+            [&](int index) {
+                MorphDefinition definition{};
+                if (!definitions.MorphAt(index, definition))
+                    throw std::invalid_argument("morph evaluation flip definition");
+                return pmx21::MorphLinks{definition.type, static_cast<int>(definition.groupCount)};
+            },
+            [&](int morph, int entry) {
+                mdl::PmxGroupMorphEntry value{};
+                if (!definitions.GroupAt(morph, entry, value))
+                    throw std::invalid_argument("morph evaluation flip entry");
+                return value;
+            });
+        weights = resolvedWeights.data();
+    }
 
     // Nothing is published until every stage has succeeded; a throw destroys
     // the frame and every retained buffer.
@@ -516,6 +544,7 @@ std::unique_ptr<MorphEvaluationFrame> MorphEvaluationFrame::Evaluate(
         }
         switch (definition.type) {
         case 0:
+        case 9:
             for (std::uint32_t entry = 0; entry < definition.groupCount;
                  ++entry) {
                 mdl::PmxGroupMorphEntry value{};
@@ -576,6 +605,23 @@ std::unique_ptr<MorphEvaluationFrame> MorphEvaluationFrame::Evaluate(
     InitializeBones(impl.bones);
     InitializeMaterials(impl.materials, definitions);
 
+    const auto appendImpulses = [&](std::uint32_t morph, const MorphDefinition& definition, float weight) {
+        if (!maxImpulseBytes || weight == 0.0f || !std::isfinite(weight)) return;
+        const auto limit = (std::min)(*maxImpulseBytes, maxRetainedBytes - minimum);
+        auto& commands = impl.impulses;
+        for (std::uint32_t offset = 0; offset < definition.impulseCount; ++offset) {
+            pmx21::Impulse entry{};
+            if (!definitions.ImpulseAt(morph, offset, entry))
+                throw std::invalid_argument("morph evaluation impulse entry");
+            if (entry.rigid < 0) continue;
+            std::uint64_t bytes = 0;
+            Charge(bytes, commands.size() + 1, sizeof(pmx21::ImpulseApplication), limit);
+            commands.push_back({entry, weight});
+            bytes = 0;
+            Charge(bytes, commands.capacity(), sizeof(pmx21::ImpulseApplication), limit);
+        }
+    };
+
     // ---- accumulate in native morph order ---------------------------------
     if (!pmx) {
         for (std::uint32_t morph = 1; morph < morphCount; ++morph) {
@@ -631,6 +677,8 @@ std::unique_ptr<MorphEvaluationFrame> MorphEvaluationFrame::Evaluate(
                         const float groupWeight = weight * reference.weight;
                         AccumMaterialMorph(impl.materials, definitions,
                                            targetIndex, target, groupWeight);
+                    } else if (target.type == 10) {
+                        appendImpulses(targetIndex, target, weight * reference.weight);
                     }
                 }
                 break;
@@ -641,6 +689,9 @@ std::unique_ptr<MorphEvaluationFrame> MorphEvaluationFrame::Evaluate(
             case 2:
                 AccumBoneMorph(impl.bones, definitions, morph, definition,
                                weight);
+                break;
+            case 10:
+                appendImpulses(morph, definition, weight);
                 break;
             case 3:
             case 4:
@@ -706,6 +757,7 @@ std::unique_ptr<MorphEvaluationFrame> MorphEvaluationFrame::Evaluate(
            sizeof(mdl::BoneMorphOffsetRecord), maxRetainedBytes);
     Charge(retained, static_cast<std::uint64_t>(impl.materials.capacity()),
            sizeof(MorphMaterialEvaluation), maxRetainedBytes);
+    Charge(retained, impl.impulses.capacity(), sizeof(pmx21::ImpulseApplication), maxRetainedBytes);
     impl.bytes = retained;
     return frame;
 }
@@ -716,6 +768,15 @@ std::uint8_t MorphEvaluationFrame::PhysicsMode() const noexcept {
 
 std::uint64_t MorphEvaluationFrame::RetainedBytes() const noexcept {
     return impl_ ? impl_->bytes : 0;
+}
+
+std::vector<pmx21::ImpulseApplication> MorphEvaluationFrame::TakeImpulses() noexcept {
+    std::vector<pmx21::ImpulseApplication> commands;
+    if (impl_) {
+        commands.swap(impl_->impulses);
+        impl_->bytes -= commands.capacity() * sizeof(pmx21::ImpulseApplication);
+    }
+    return commands;
 }
 
 std::uint32_t MorphEvaluationFrame::PositionCount() const noexcept {

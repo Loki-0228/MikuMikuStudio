@@ -255,6 +255,15 @@ void TestStepAndLinear() {
     CheckNear(ac::Evaluate(stepped, 10.0).value, 5.0, 0.0, "a step interval lands exactly on the key value");
     CheckNear(ac::Evaluate(stepped, 10.0).derivative, 0.0, 0.0, "a step interval has no slope");
     CheckNear(ac::Evaluate(stepped, 5.0).derivative, 0.0, 0.0, "the step interval carries no slope");
+    ac::Track acrossZero;
+    acrossZero.keys = {MakeKey(-2, 1.0), MakeKey(0, 5.0, 0.0, 0.0, 1.0 / 3.0, 1.0 / 3.0,
+                                                ac::Interpolation::Step)};
+    const double beforeZero = std::nextafter(0.0, -1.0);
+    CheckNear(ac::Evaluate(acrossZero, beforeZero).value, 1.0, 0.0, "scalar step holds immediately before zero");
+    acrossZero.discrete = true;
+    acrossZero.keys.back().interpolation = ac::Interpolation::Linear;
+    CheckNear(ac::Evaluate(acrossZero, beforeZero).value, 1.0, 0.0, "discrete track holds immediately before zero");
+    CheckNear(ac::Evaluate(acrossZero, 0.0).value, 5.0, 0.0, "discrete track switches at zero");
 
     ac::Track discrete = stepped;
     discrete.discrete = true;

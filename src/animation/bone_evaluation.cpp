@@ -11,6 +11,7 @@
 #include "mikumikustudio/morph_curve.hpp"
 #include "mikumikustudio/morph_definition_snapshot.hpp"
 #include "mikumikustudio/morph_evaluation.hpp"
+#include "negative_model_sampling.hpp"
 
 #include <algorithm>
 #include <array>
@@ -114,6 +115,8 @@ std::uint64_t ScaleNodeBytes() {
 
 struct BoneEvaluationFrame::Impl {
     std::vector<BoneEvaluationPose> poses;
+    std::vector<pmx21::ImpulseApplication> impulses;
+    std::vector<BonePhysicsBakePose> bakePoses;
     double frame = 0.0;
     std::uint8_t visible = 0;
     std::uint64_t bytes = 0;
@@ -145,13 +148,44 @@ bool BoneEvaluationFrame::BoneAt(std::uint32_t bone,
     return true;
 }
 
+bool BoneEvaluationFrame::PhysicsBakePoseAt(std::uint32_t bone,
+                                         BonePhysicsBakePose& out) const noexcept {
+    if (!impl_) return false;
+    const auto& keys = impl_->bakePoses;
+    const auto found = std::lower_bound(keys.begin(), keys.end(), bone,
+        [](const BonePhysicsBakePose& sample, std::uint32_t index) { return sample.bone < index; });
+    if (found == keys.end() || found->bone != bone) return false;
+    out = *found;
+    return true;
+}
+
+std::uint32_t BoneEvaluationFrame::ImpulseCount() const noexcept {
+    return impl_ ? static_cast<std::uint32_t>(impl_->impulses.size()) : 0;
+}
+
+bool BoneEvaluationFrame::ImpulseAt(std::uint32_t index, pmx21::ImpulseApplication& out) const noexcept {
+    if (!impl_ || index >= impl_->impulses.size()) return false;
+    out = impl_->impulses[index];
+    return true;
+}
+
 struct BoneEvaluationSource::Impl {
     std::unique_ptr<BoneDefinitionSnapshot> definitions;
     std::unique_ptr<BoneMotionSnapshot> motion;
     std::unique_ptr<DisplayMotionSnapshot> display;
     std::unique_ptr<MorphDefinitionSnapshot> morphDefinitions;
     std::unique_ptr<morph_curve::SamplingState> morphWeights;
+    std::unique_ptr<negative_frames::ModelSamplingState> negative;
     std::uint64_t bytes = 0;
+
+    bool SampleMorphWeight(int morph, const EvaluationTime& time, float& out) const noexcept {
+        const double frame = time.Frame();
+        float weight = 0.0f;
+        if (!morphWeights->Sample(morph, (std::max)(0.0, frame), weight)) return false;
+        if (frame < 0 && negative && !negative->SampleMorph(morph, frame, weight)) return false;
+        out = weight;
+        return true;
+    }
 };
 
 BoneEvaluationSource::BoneEvaluationSource() = default;
@@ -290,7 +324,7 @@ struct BoneEvaluationWorkspace {
     // target bone stay in place, so the native world pass reads that model's
     // private matExtra directly (including self references and cycles).
     void PrepareSelectorsRaw(const BoneEvaluationSource& source,
-                             std::uint32_t selectionFrame);
+                             const EvaluationTime& time);
 
     // Selector entry mapping for the explicit-dependency wrapper: the caller's
     // target still becomes the compact proxy at slot zero.
@@ -300,14 +334,16 @@ struct BoneEvaluationWorkspace {
         const std::int32_t* dependencyForSelector);
 
     // Frozen morph weights, native morph evaluation and the bone-offset table.
-    void PrepareMorphs(const BoneEvaluationSource& source, double sampleFrame,
-                       Workspace& workspace);
+    void PrepareMorphs(const BoneEvaluationSource& source, const EvaluationTime& time,
+                       Workspace& workspace, std::uint64_t frameLimit);
 
     // One complete phase for this model: one native pose preparation, every
     // actual layer in ascending order, then an immediate copy of the phase's
     // native attachment. Keeps accumulated matrices across phases.
     void RunPhase(int phase, unsigned char* const* slots,
-                  const BoneTransformContext& context);
+                  const BoneTransformContext& context, int physicsMode = 0);
+    void CapturePhysicsBakePoses(Workspace& workspace, std::uint64_t& sceneBytes,
+                                 std::uint64_t limit);
 
     // Rigid basis, complete scale, joint position, visibility and the finite
     // checks. Runs only after every phase of every model has completed.
@@ -356,6 +392,10 @@ void BoneEvaluationWorkspace::Prepare(
     const DisplayMotionSnapshot& display = *source.impl_->display;
     const MorphDefinitionSnapshot& morphDefinitions =
         *source.impl_->morphDefinitions;
+    // Native signed seek evaluates ordinary motion at zero, then overlays
+    // each registered negative row before the transform and IK passes.
+    const auto nativeTime = time.Frame() < 0 ? EvaluationTime{} : time;
+    const auto* negative = time.Frame() < 0 ? source.impl_->negative.get() : nullptr;
 
     const std::uint32_t boneCount = definitions.BoneCount();
     const std::uint32_t ikCount = definitions.IkCount();
@@ -439,7 +479,7 @@ void BoneEvaluationWorkspace::Prepare(
         // Local channels are continuous in Frame(), but native key selection,
         // physicsDisabled and the selector window use the exact discrete frame.
         const BoneMotionStatus motionStatus =
-            motion.PrepareKinematicChannelsAt(static_cast<int>(index), time,
+            motion.PrepareKinematicChannelsAt(static_cast<int>(index), nativeTime,
                                               display, sample);
         // With a validated capture, a legal frame and a valid bone index an
         // InvalidSample can only mean nonfinite interpolation arithmetic.
@@ -447,6 +487,8 @@ void BoneEvaluationWorkspace::Prepare(
             throw std::overflow_error("bone evaluation motion sample overflow");
         if (motionStatus != BoneMotionStatus::Ok)
             throw std::invalid_argument("bone evaluation motion sample");
+        if (negative && !negative->SampleBone(static_cast<int>(index), time.Frame(), sample))
+            throw std::overflow_error("negative bone evaluation sample");
         std::memcpy(bone.trans, sample.position.data(), sizeof(bone.trans));
         std::memcpy(bone.rotQuat, sample.rotation.data(),
                     sizeof(bone.rotQuat));
@@ -478,9 +520,10 @@ void BoneEvaluationWorkspace::Prepare(
         // IK enable switches are discrete tracks: never sample them with the
         // continuous frame, which may round across the key boundary.
         if (display.SampleIk(static_cast<int>(index),
-                             static_cast<double>(time.DiscreteFrame()),
+                             static_cast<double>(nativeTime.DiscreteFrame()),
                              enabled) != DisplayMotionStatus::Ok)
             throw std::invalid_argument("bone evaluation IK enable sample");
+        if (negative) negative->SampleIk(static_cast<int>(index), time.SignedDiscreteFrame(), enabled);
         chain.enabled = enabled;
         std::vector<std::uint16_t>& links = chainLinks[index];
         ResizeCharged(links, definition.linkCount, workspace);
@@ -495,10 +538,12 @@ void BoneEvaluationWorkspace::Prepare(
 }
 
 void BoneEvaluationWorkspace::PrepareSelectorsRaw(
-    const BoneEvaluationSource& source, std::uint32_t selectionFrame) {
+    const BoneEvaluationSource& source, const EvaluationTime& time) {
     const BoneDefinitionSnapshot& definitions = *source.impl_->definitions;
     const DisplayMotionSnapshot& display = *source.impl_->display;
     const std::uint32_t selectorCount = definitions.SelectorCount();
+    const auto signedFrame = time.SignedDiscreteFrame();
+    const double selectionFrame = (std::max)(0, signedFrame);
 
     // Raw captured slots are kept verbatim; scene evaluation wires the actual
     // private model workspaces into the slot table instead of a proxy.
@@ -506,9 +551,11 @@ void BoneEvaluationWorkspace::PrepareSelectorsRaw(
         DisplaySelectorSample sample{};
         // External-parent selection is discrete, so sample the exact frame.
         if (display.SampleSelector(static_cast<int>(index),
-                                   static_cast<double>(selectionFrame),
+                                   selectionFrame,
                                    sample) != DisplayMotionStatus::Ok)
             throw std::invalid_argument("bone scene selector sample");
+        if (signedFrame < 0 && source.impl_->negative)
+            source.impl_->negative->SampleSelector(static_cast<int>(index), signedFrame, sample);
         std::int32_t definitionBone = 0;
         if (!definitions.SelectorBone(index, definitionBone))
             throw std::invalid_argument("bone evaluation selector definition");
@@ -568,11 +615,10 @@ void BoneEvaluationWorkspace::PrepareSelectorsDependency(
 }
 
 void BoneEvaluationWorkspace::PrepareMorphs(
-    const BoneEvaluationSource& source, double sampleFrame,
-    Workspace& workspace) {
+    const BoneEvaluationSource& source, const EvaluationTime& time,
+    Workspace& workspace, std::uint64_t frameLimit) {
     const MorphDefinitionSnapshot& morphDefinitions =
         *source.impl_->morphDefinitions;
-    const morph_curve::SamplingState& morphWeights = *source.impl_->morphWeights;
     const std::uint8_t physicsMode = source.impl_->definitions->PhysicsMode();
 
     // ---- frozen morph weights and native morph evaluation ------------------
@@ -584,14 +630,14 @@ void BoneEvaluationWorkspace::PrepareMorphs(
         // Capture keeps one frame-zero head per track, and the index and frame
         // are already validated, so a false sample means a nonfinite
         // interpolation result rather than malformed input.
-        if (!morphWeights.Sample(static_cast<int>(morph), sampleFrame, weight))
+        if (!source.impl_->SampleMorphWeight(static_cast<int>(morph), time, weight))
             throw std::overflow_error("bone evaluation morph weight overflow");
         weights[morph] = weight;
     }
     std::unique_ptr<MorphEvaluationFrame> morphFrame =
         MorphEvaluationFrame::Evaluate(
             morphDefinitions, morphCount != 0 ? weights.data() : nullptr,
-            morphCount, workspace.Remaining());
+            morphCount, workspace.Remaining(), frameLimit - frame->impl_->bytes);
     workspace.Charge(1, morphFrame->RetainedBytes());
     if (morphFrame->PhysicsMode() != physicsMode)
         throw std::invalid_argument("bone evaluation morph physics mode");
@@ -602,6 +648,9 @@ void BoneEvaluationWorkspace::PrepareMorphs(
     for (std::uint32_t bone = 0; bone < morphBoneCount; ++bone)
         if (!morphFrame->BoneAt(bone, morphOffsets[bone]))
             throw std::invalid_argument("bone evaluation morph bone");
+    frame->impl_->impulses = morphFrame->TakeImpulses();
+    Charge(frame->impl_->bytes, frame->impl_->impulses.capacity(),
+           sizeof(pmx21::ImpulseApplication), frameLimit);
     morphFrame.reset();
     model->boneMorphCount = static_cast<std::int32_t>(morphBoneCount);
     model->boneMorphTable =
@@ -610,11 +659,11 @@ void BoneEvaluationWorkspace::PrepareMorphs(
 
 void BoneEvaluationWorkspace::RunPhase(
     int phase, unsigned char* const* slots,
-    const BoneTransformContext& context) {
-    BonePreparePosePrivate(*model, 0, context);
+    const BoneTransformContext& context, int physicsMode) {
+    BonePreparePosePrivate(*model, physicsMode, context);
     for (const int layer : layers)
         BoneFrameTransformPrivate(
-            *model, static_cast<unsigned char>(phase), layer, slots, 0,
+            *model, static_cast<unsigned char>(phase), layer, slots, physicsMode,
             context);
     // The attachment of this complete phase is published immediately; the
     // next phase keeps the accumulated matrices instead of resetting them.
@@ -622,6 +671,31 @@ void BoneEvaluationWorkspace::RunPhase(
         std::memcpy(frame->impl_->poses[bone].attachment[phase].data(),
                     bones[bone].matExtra,
                     sizeof(frame->impl_->poses[bone].attachment[phase]));
+}
+
+void BoneEvaluationWorkspace::CapturePhysicsBakePoses(Workspace& workspace,
+    std::uint64_t& sceneBytes, std::uint64_t limit) {
+    const auto applied = [](const mdl::BoneRecord& bone) { return bone.hasRigidBody != 0; };
+    const auto count = static_cast<std::size_t>(std::count_if(bones.begin(), bones.end(), applied));
+    if (count == 0) return;
+    const auto before = sceneBytes;
+    Charge(sceneBytes, count, sizeof(BonePhysicsBakePose), limit);
+    auto& poses = frame->impl_->bakePoses;
+    ResizeCharged(poses, count, workspace);
+    Charge(sceneBytes, poses.capacity() - count, sizeof(BonePhysicsBakePose), limit);
+    frame->impl_->bytes += sceneBytes - before;
+    std::size_t next = 0;
+    for (std::uint32_t index = 0; index < model->boneCount; ++index) {
+        const auto& bone = bones[index];
+        if (!applied(bone)) continue;
+        auto& pose = poses[next++];
+        pose.bone = index;
+        // Use the same key channels as the native offline physics bake.
+        std::copy_n(bone.ikBackup, 3, pose.position.begin());
+        std::copy_n(bone.ikBackup + 3, 4, pose.rotation.begin());
+        const auto scale = scalePose.find(static_cast<int>(index));
+        if (scale != scalePose.end()) pose.scale = scale->second;
+    }
 }
 
 void BoneEvaluationWorkspace::Finalize(const BoneEvaluationSource& source,
@@ -646,6 +720,7 @@ void BoneEvaluationWorkspace::Finalize(const BoneEvaluationSource& source,
         BoneEvaluationPose& pose = out.poses[bone];
         pose.rigid = rigid[bone];
         pose.scaled = scaled[bone];
+        pose.physicsDisabled = bones[bone].physicsDisabled != 0;
         // Row-vector affine transform of the rest position. The accumulation
         // is double and the stored result is float, matching the native frame
         // oracle to the published test tolerance.
@@ -661,9 +736,12 @@ void BoneEvaluationWorkspace::Finalize(const BoneEvaluationSource& source,
     std::uint8_t visible = 0;
     // Visibility is a discrete display track; the frame metadata above stays
     // continuous, but the switch itself uses the exact discrete frame.
-    if (display.SampleVisibility(static_cast<double>(time.DiscreteFrame()),
+    const auto signedFrame = time.SignedDiscreteFrame();
+    if (display.SampleVisibility((std::max)(0, signedFrame),
                                  visible) != DisplayMotionStatus::Ok)
         throw std::invalid_argument("bone evaluation visibility sample");
+    if (signedFrame < 0 && source.impl_->negative)
+        source.impl_->negative->SampleVisibility(signedFrame, visible);
     out.visible = visible;
 
     // Only completed results are checked for nonfinite arithmetic.
@@ -705,6 +783,8 @@ std::unique_ptr<BoneEvaluationFrame> BoneEvaluationSource::EvaluateAt(
     if (!impl_ || !impl_->definitions || !impl_->motion || !impl_->display ||
         !impl_->morphDefinitions || !impl_->morphWeights)
         throw std::invalid_argument("bone evaluation source is empty");
+    if (time.Frame() < 0)
+        throw std::invalid_argument("negative time requires a signed scene source");
 
     const BoneDefinitionSnapshot& definitions = *impl_->definitions;
 
@@ -812,7 +892,7 @@ std::unique_ptr<BoneEvaluationFrame> BoneEvaluationSource::EvaluateAt(
         slots[0] = reinterpret_cast<unsigned char*>(proxy.get());
     }
 
-    evaluation.PrepareMorphs(*this, time.Frame(), workspace);
+    evaluation.PrepareMorphs(*this, time, workspace, maxRetainedBytes);
 
     // ---- two native sweeps, one prepare per phase --------------------------
     for (int phase = 0; phase < 2; ++phase) {
@@ -877,6 +957,7 @@ struct BoneSceneSource::Impl {
     };
     std::vector<Entry> models;
     std::uint64_t bytes = 0;
+    bool signedMotion = true;
 };
 
 BoneSceneSource::BoneSceneSource() = default;
@@ -935,6 +1016,15 @@ std::unique_ptr<BoneSceneSource> BoneSceneSource::Capture(
         std::unique_ptr<BoneEvaluationSource> child =
             BoneEvaluationSource::Capture(input.model, limit - retained);
         Charge(retained, 1, child->RetainedBytes(), limit);
+        if (input.signedOwner) {
+            child->impl_->negative = negative_frames::ModelSamplingState::Capture(
+                *input.signedOwner, input.model, limit - retained);
+            if (const auto* negative = child->impl_->negative.get()) {
+                const auto bytes = negative->RetainedBytes();
+                Charge(retained, 1, bytes, limit);
+                child->impl_->bytes += bytes;
+            }
+        } else value.signedMotion = false;
         Impl::Entry& entry = value.models[index];
         entry.info.slot = input.slot;
         entry.info.calculationOrder =
@@ -948,6 +1038,14 @@ std::unique_ptr<BoneSceneSource> BoneSceneSource::Capture(
     // keys, must name one of the captured raw slots and an existing target
     // bone. Cycles across models and self references are legal; only dangling
     // references are rejected.
+    auto parentExists = [&](int model, int bone) {
+        // Keep the two native sentinel states distinct even though neither
+        // requires a target. The transform pass handles them differently.
+        if (model == -1 || model == -2) return true;
+        if (model < 0 || model >= kModelSlotCount || bone < 0) return false;
+        const int target = slotToInput[model];
+        return target >= 0 && static_cast<std::uint32_t>(bone) < value.models[target].info.boneCount;
+    };
     for (std::uint32_t index = 0; index < count; ++index) {
         const Impl::Entry& entry = value.models[index];
         const DisplayMotionSnapshot& display = *entry.source->impl_->display;
@@ -963,26 +1061,14 @@ std::unique_ptr<BoneSceneSource> BoneSceneSource::Capture(
                                            sample) != DisplayMotionStatus::Ok)
                     throw std::invalid_argument(
                         "bone scene selector sample");
-                // -1 is an inactive reference; -2 is the native ground
-                // external parent. Both need no captured target and keep
-                // their raw value: ResolveBoneWorld takes different paths
-                // for them, so they must not be normalized to each other.
-                if (sample.modelIndex == -1 || sample.modelIndex == -2)
-                    continue;
-                if (sample.modelIndex < -2 ||
-                    sample.modelIndex >= kModelSlotCount)
-                    throw std::invalid_argument(
-                        "bone scene selector model");
-                const int target = slotToInput[sample.modelIndex];
-                if (target < 0)
-                    throw std::invalid_argument(
-                        "bone scene selector slot");
-                if (sample.boneIndex < 0 ||
-                    static_cast<std::uint32_t>(sample.boneIndex) >=
-                        value.models[target].info.boneCount)
-                    throw std::invalid_argument(
-                        "bone scene selector bone");
+                if (!parentExists(sample.modelIndex, sample.boneIndex))
+                    throw std::invalid_argument("bone scene selector target");
             }
+        }
+        if (const auto* negative = entry.source->impl_->negative.get()) {
+            if (!negative->ParentTargetsValid(&parentExists, [](void* context, int model, int bone) {
+                return (*static_cast<decltype(parentExists)*>(context))(model, bone);
+            })) throw std::invalid_argument("negative bone scene selector target");
         }
     }
 
@@ -1005,6 +1091,17 @@ bool BoneSceneSource::ModelAt(std::uint32_t index,
     return true;
 }
 
+std::uint32_t BoneSceneSource::MorphCount(std::uint32_t model) const noexcept {
+    if (!impl_ || model >= impl_->models.size()) return 0;
+    return impl_->models[model].source->impl_->morphWeights->MorphCount();
+}
+
+bool BoneSceneSource::SampleMorphWeight(std::uint32_t model, std::uint32_t morph,
+    const EvaluationTime& time, float& out) const noexcept {
+    if (morph >= MorphCount(model) || (time.Frame() < 0 && !impl_->signedMotion)) return false;
+    return impl_->models[model].source->impl_->SampleMorphWeight(static_cast<int>(morph), time, out);
+}
+
 std::unique_ptr<BoneSceneFrame> BoneSceneSource::Evaluate(
     double frame, const BoneTransformContext& context,
     std::uint64_t maxRetainedBytes,
@@ -1020,8 +1117,11 @@ std::unique_ptr<BoneSceneFrame> BoneSceneSource::Evaluate(
 std::unique_ptr<BoneSceneFrame> BoneSceneSource::EvaluateAt(
     const EvaluationTime& time, const BoneTransformContext& context,
     std::uint64_t maxRetainedBytes,
-    std::uint64_t maxWorkspaceBytes) const {
+    std::uint64_t maxWorkspaceBytes,
+    const std::vector<BoneScenePhysicsSeed>* physics) const {
     if (!impl_) throw std::invalid_argument("bone scene source is empty");
+    if (time.Frame() < 0 && !impl_->signedMotion)
+        throw std::invalid_argument("negative time requires a signed scene source");
 
     const std::uint32_t count =
         static_cast<std::uint32_t>(impl_->models.size());
@@ -1072,14 +1172,12 @@ std::unique_ptr<BoneSceneFrame> BoneSceneSource::EvaluateAt(
     // frame consumes the remaining scene retained budget one by one.
     for (std::uint32_t index = 0; index < count; ++index) {
         const Impl::Entry& entry = impl_->models[index];
-        const std::uint64_t frameBytes = workspaces[index].CreateFrame(
-            time.Frame(), entry.info.boneCount, maxRetainedBytes - retained,
-            workspace);
-        Charge(retained, 1, frameBytes, maxRetainedBytes);
+        const auto childLimit = maxRetainedBytes - retained;
+        workspaces[index].CreateFrame(time.Frame(), entry.info.boneCount, childLimit, workspace);
         workspaces[index].Prepare(*entry.source, time, workspace);
-        workspaces[index].PrepareSelectorsRaw(*entry.source,
-                                              time.DiscreteFrame());
-        workspaces[index].PrepareMorphs(*entry.source, time.Frame(), workspace);
+        workspaces[index].PrepareSelectorsRaw(*entry.source, time);
+        workspaces[index].PrepareMorphs(*entry.source, time, workspace, childLimit);
+        Charge(retained, 1, workspaces[index].frame->RetainedBytes(), maxRetainedBytes);
         slots[entry.info.slot] =
             reinterpret_cast<unsigned char*>(workspaces[index].model.get());
     }
@@ -1099,12 +1197,50 @@ std::unique_ptr<BoneSceneFrame> BoneSceneSource::EvaluateAt(
     // cycle rejection or per-model completion is attempted: self and cyclic
     // parent reads observe the target's current private matExtra.
     for (int phase = 0; phase < 2; ++phase) {
+        int physicsMode = 0;
+        if (phase == 1 && physics && !physics->empty()) {
+            physicsMode = 2; // Honor the discrete registered physics-disable flag.
+            struct Installed {
+                uint32_t model;
+                const BoneScenePhysicsSeed* seed;
+            };
+            std::vector<Installed> installed;
+            ResizeCharged(installed, physics->size(), workspace);
+            std::size_t active = 0;
+            for (uint32_t model = 0; model < count; ++model)
+                for (auto& bone : workspaces[model].bones) bone.hasRigidBody = 0;
+            for (const auto& seed : *physics) {
+                const auto found = std::find_if(impl_->models.begin(), impl_->models.end(), [&](const auto& entry) {
+                    const auto& id = entry.info.identity;
+                    return id.lo == seed.model.lo && id.hi == seed.model.hi && id.generation == seed.model.generation;
+                });
+                if (found == impl_->models.end() || seed.bone >= found->info.boneCount ||
+                    (seed.mode != 1 && seed.mode != 2))
+                    throw std::invalid_argument("bone scene physics seed");
+                const auto index = static_cast<uint32_t>(found - impl_->models.begin());
+                auto& bone = workspaces[index].bones[seed.bone];
+                if (bone.physicsDisabled) continue;
+                RequireFinite(seed.world.data(), seed.world.size(), "bone scene physics seed");
+                std::copy(seed.world.begin(), seed.world.end(), bone.matInit);
+                bone.hasRigidBody = 1;
+                installed[active++] = {index, &seed};
+            }
+            // Native readback installs every world seed first, then rebuilds
+            // locals in rigid record order (also when two bodies share a bone).
+            for (std::size_t i = 0; i < active; ++i) {
+                const auto& binding = installed[i];
+                BonePhysicsReadbackPrivate(*workspaces[binding.model].model,
+                    static_cast<int>(binding.seed->bone), binding.seed->mode, context);
+            }
+            for (std::uint32_t model = 0; model < count; ++model)
+                workspaces[model].CapturePhysicsBakePoses(workspace, retained, maxRetainedBytes);
+        }
         for (const std::uint32_t index : order) {
             const BoneSceneModelInfo& info = impl_->models[index].info;
             if (info.calculationOrder >
                 static_cast<std::uint32_t>(kModelSlotCount))
                 continue;  // out of the native host's reachable order range
-            workspaces[index].RunPhase(phase, slots.data(), context);
+            workspaces[index].RunPhase(phase, slots.data(), context, physicsMode);
         }
     }
 

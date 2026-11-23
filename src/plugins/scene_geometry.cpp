@@ -1,6 +1,7 @@
 #include "scene_geometry.hpp"
 #include "mikumikustudio/model.hpp"
 #include "mikumikustudio/accessory_layout.hpp"
+#include "mikumikustudio/mesh_bake_cache.hpp"
 #include "mikumikustudio/d3dx_mesh.hpp"
 #include "mikumikustudio/text_encoding.hpp"
 #include <cmath>
@@ -186,9 +187,11 @@ MmsResult Accessory(SceneIdentity& ids, SceneData& data, Geometry& result, const
     }
     if (needMaterials) {
         if (source.materialCount && !source.materials) return MMS_E_NOT_READY;
+        const auto names = mesh_bake_cache::ImportedMaterialNames(token);
         for (uint32_t i = 0; i < source.materialCount; ++i) {
             const auto& material = static_cast<const D3DMATERIAL9*>(source.materials)[i]; auto value = Material(ids, token, i);
-            value.name = data.Keep("subset" + std::to_string(i));
+            value.name = data.Keep(names && i < names->size() && !(*names)[i].empty()
+                ? Utf8((*names)[i]) : "subset" + std::to_string(i));
             std::memcpy(value.diffuse, &material.Diffuse, 16); std::memcpy(value.ambient, &material.Ambient, 12);
             std::memcpy(value.specular, &material.Specular, 12); value.power = material.Power;
             if (source.texturePaths) {

@@ -1,8 +1,10 @@
 // Frozen evaluation ABI: ownership, quotas, immutable reads and admitted calls.
 #include "evaluation_store.hpp"
+#include "mikumikustudio/frame_limits.hpp"
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
@@ -10,6 +12,7 @@
 #include <limits>
 #include <new>
 #include <thread>
+#include <utility>
 
 static thread_local int failAfter = -1;
 void* operator new(std::size_t bytes) {
@@ -467,10 +470,664 @@ static void ExceptionsAndAllocationAtomicity() {
     CHECK(success && api.release(api.context, source) == MMS_OK && !store.HasLeases(client));
 }
 
+static void CameraMotionWriteAdmission() {
+    unsigned writes = 0;
+    std::function<void()> nested;
+    EvaluationStore store([](const auto& query, uint32_t channel, uint64_t, auto& output) {
+        if (channel == MMS_EVALUATION_CAP_BONE_CHANNELS) {
+            output = Data(query);
+        } else {
+            auto motion = std::make_shared<CameraMotionData>();
+            motion->keys.resize(1);
+            motion->info.keyCount = 1;
+            motion->info.sceneGeneration = 42;
+            auto data = std::make_shared<EvaluationData>();
+            data->channels = channel;
+            data->cameraMotion = std::move(motion);
+            output = std::move(data);
+        }
+        return MMS_OK;
+    }, MMS_EVALUATION_CAP_BONE_CHANNELS | kEvaluationCameraMotion, {}, {}, {}, {}, {}, {},
+        [&](const CameraMotionData& source, const MmsCameraMotionReplaceV1& edit) {
+            ++writes;
+            CHECK(source.info.sceneGeneration == 42 && source.keys.size() == 1);
+            CHECK(edit.firstFrame == -4 && edit.lastFrame == -2 && !edit.keys.count);
+            nested();
+            return MMS_E_STALE;
+        });
+    EvaluationStore::Client client, foreign;
+    const auto prefix = Bind(store, client);
+    Bind(store, foreign);
+    const auto api = store.Api114(client), other = store.Api114(foreign);
+    const auto& header = api.base.base.base.base.base.base.base.h;
+    CHECK(header.major == 1 && header.minor == 14 && header.size == sizeof(api));
+    CHECK(store.SupportsCameraMotionWrite());
+    const auto model = Create(prefix);
+    const MmsEvaluationSceneQueryV1 query{Header<MmsEvaluationSceneQueryV1>(), 0, 0, 0};
+    MmsHandle camera = 0;
+    CHECK(api.base.createCameraMotionSource(prefix.context, &query, &camera) == MMS_OK);
+    const MmsCameraMotionReplaceV1 edit{Header<MmsCameraMotionReplaceV1>(), -4, -2,
+        {nullptr, 0, sizeof(MmsCameraMotionKeyV1), 1}};
+    CHECK(api.replaceSignedCameraMotionRange(prefix.context, model, &edit) == MMS_E_UNSUPPORTED);
+    CHECK(other.replaceSignedCameraMotionRange(&foreign, camera, &edit) == MMS_E_NOT_FOUND);
+    auto invalid = edit;
+    ++invalid.keys.stride;
+    CHECK(api.replaceSignedCameraMotionRange(prefix.context, camera, &invalid) == MMS_E_ARGUMENT);
+    invalid = edit;
+    ++invalid.keys.count;
+    CHECK(api.replaceSignedCameraMotionRange(prefix.context, camera, &invalid) == MMS_E_ARGUMENT);
+    MmsResult workerResult = MMS_OK;
+    std::thread worker([&] { workerResult = api.replaceSignedCameraMotionRange(prefix.context, camera, &edit); });
+    worker.join();
+    CHECK(workerResult == MMS_E_THREAD && !writes);
+    nested = [&] {
+        CHECK(api.replaceSignedCameraMotionRange(prefix.context, camera, &edit) == MMS_E_BUSY);
+        CHECK(prefix.release(prefix.context, camera) == MMS_OK);
+        CHECK(store.HasLeases(client));
+    };
+    CHECK(api.replaceSignedCameraMotionRange(prefix.context, camera, &edit) == MMS_E_STALE && writes == 1);
+    CHECK(api.replaceSignedCameraMotionRange(prefix.context, camera, &edit) == MMS_E_NOT_FOUND);
+    CHECK(prefix.release(prefix.context, model) == MMS_OK && !store.HasLeases(client));
+}
+
+static void CameraMotionSampleAdmission() {
+    namespace frames = mikumikustudio::frame_limits;
+    bool useOverride = false;
+    unsigned authorEdits = 0;
+    unsigned positiveEdits = 0;
+    EvaluationStore store([&](const auto& query, uint32_t channel, uint64_t, auto& out) {
+        if (channel != kEvaluationCameraMotion) { out = Data(query); return MMS_OK; }
+        auto motion = std::make_shared<CameraMotionData>();
+        motion->withAuthors = query.flags == kCaptureCameraSampling;
+        motion->playbackCurveOverride = useOverride;
+        motion->keys.resize(4);
+        motion->info.keyCount = 4;
+        const int32_t frames[]{-2, -1, 0, 1};
+        for (unsigned i = 0; i < 4; ++i) {
+            auto& key = motion->keys[i];
+            key.frame = frames[i]; key.position[0] = double(i) * 10;
+            key.orthographic = i & 1;
+            key.fovDegrees = 45;
+        }
+        motion->keys[2].flags = MMS_MOTION_KEY_NATIVE_CONTROLS;
+        motion->keys[3].flags = MMS_MOTION_KEY_NATIVE_CONTROLS;
+        motion->keys[3].parentKind = MMS_CAMERA_MOTION_PARENT_BONE;
+        motion->keys[3].parentModel = {{17, 18}, 7};
+        motion->keys[3].parentBone = {51, 52};
+        if (query.flags == kCaptureCameraSampling && useOverride) {
+            motion->sampleAuthors = [](int32_t left, int32_t right, double frame,
+                int32_t floor, MmsCameraMotionSampleV1& out) {
+                CHECK(left == -2 && right == -1 && floor == -2 && frame == -1.5);
+                out.position[0] = 135;
+                return MMS_OK;
+            };
+        }
+        auto result = std::make_shared<EvaluationData>();
+        result->channels = channel;
+        result->cameraMotion = std::move(motion);
+        out = std::move(result);
+        return MMS_OK;
+    }, kEvaluationCameraMotion | MMS_EVALUATION_CAP_BONE_CHANNELS, {}, {}, {}, {}, {}, {},
+        [](const CameraMotionData&, const MmsCameraMotionReplaceV1&) { return MMS_E_UNSUPPORTED; },
+        [&](const CameraMotionData& motion, const MmsCameraCurveReplaceV1& edit) {
+            ++authorEdits;
+            CHECK(motion.withAuthors && edit.edits.count == 1);
+            return MMS_E_CONFLICT;
+        }, [&](const CameraMotionData& motion, const MmsPositiveCameraCurvesV1& edit) {
+            ++positiveEdits;
+            CHECK(motion.withAuthors && edit.flags == MMS_CAMERA_CURVE_REMOVE);
+            return MMS_E_CONFLICT;
+        });
+    EvaluationStore::Client client, foreign;
+    const auto prefix = Bind(store, client);
+    Bind(store, foreign);
+    const auto api = store.Api115(client), other = store.Api115(foreign);
+    const auto& h = api.base.base.base.base.base.base.base.base.h;
+    CHECK(h.minor == 15 && h.size == sizeof(api));
+    const MmsEvaluationSceneQueryV1 query{Header<MmsEvaluationSceneQueryV1>(), 0, 0, 0};
+    const auto capture = [&] {
+        MmsHandle source = 0;
+        CHECK(api.base.base.createCameraMotionSource(prefix.context, &query, &source) == MMS_OK);
+        return source;
+    };
+    const auto source = capture();
+    MmsCameraMotionSampleV1 result{};
+    const auto sample = [&](MmsTime t) { return api.sampleCameraMotion(prefix.context, source, t, &result); };
+    // Old adjacent negative keys still interpolate. Negative -> zero does
+    // likewise, even though the native zero registration owns controls.
+    CHECK(sample({-3,60}) == MMS_OK && result.position[0] == 5 && result.orthographic == 0);
+    CHECK(sample({-1,60}) == MMS_OK && result.position[0] == 15 && result.orthographic == 1);
+    CHECK(sample({INT64_MIN, UINT64_MAX}) == MMS_OK && result.position[0] == 0);
+    CHECK(sample({0,1}) == MMS_OK && result.position[0] == 20 && result.orthographic == 0);
+    constexpr uint64_t denominator = 18000000000000000001ULL;
+    CHECK(sample({600000000000000000LL, denominator}) == MMS_OK &&
+        result.position[0] == 20 && result.parentKind == MMS_CAMERA_MOTION_PARENT_NONE);
+    CHECK(sample({1,30}) == MMS_OK && result.position[0] == 30 && result.orthographic == 1 &&
+        result.parentKind == MMS_CAMERA_MOTION_PARENT_BONE && result.parentBone.lo == 51);
+    CHECK(sample({frames::maximum,30}) == MMS_OK && result.position[0] == 30);
+    CHECK(sample({frames::minimum,30}) == MMS_OK && result.position[0] == 0);
+    const auto before = result;
+    CHECK(sample({int64_t(frames::maximum) * 10 + 1,300}) == MMS_E_ARGUMENT);
+    CHECK(sample({int64_t(frames::minimum) * 10 - 1,300}) == MMS_E_ARGUMENT);
+    CHECK(sample({0,0}) == MMS_E_ARGUMENT);
+    CHECK(other.sampleCameraMotion(&foreign, source, {0,1}, &result) == MMS_E_NOT_FOUND);
+    const auto model = Create(prefix);
+    CHECK(api.sampleCameraMotion(prefix.context, model, {0,1}, &result) == MMS_E_UNSUPPORTED);
+    useOverride = true;
+    const auto authored = capture();
+    CHECK(api.sampleCameraMotion(prefix.context, authored, {0,1}, &result) == MMS_E_UNSUPPORTED);
+    CHECK(std::memcmp(&before, &result, sizeof(result)) == 0);
+    const auto extended = store.Api116(client);
+    CHECK(extended.base.base.base.base.base.base.base.base.base.h.minor == 16);
+    auto invalidQuery = query;
+    invalidQuery.flags = kCaptureCameraSampling; // The internal flag is never public.
+    MmsHandle curves = 9182;
+    CHECK(extended.createCameraSamplingSource(prefix.context, &invalidQuery, &curves) == MMS_E_ARGUMENT && curves == 9182);
+    CHECK(extended.createCameraSamplingSource(prefix.context, &query, &curves) == MMS_OK && curves != 9182);
+    CHECK(api.sampleCameraMotion(prefix.context, curves, {-1,20}, &result) == MMS_OK &&
+        result.h.size == sizeof(result) && result.position[0] == 135);
+    CHECK(store.SupportsCameraCurveWrite());
+    const auto editApi = store.Api117(client), foreignEdit = store.Api117(foreign);
+    MmsCameraCurveEditV1 row{};
+    const MmsCameraCurveReplaceV1 edit{Header<MmsCameraCurveReplaceV1>(), {&row, 1, sizeof(row), 1}};
+    CHECK(editApi.replaceNegativeCameraMotionCurves(prefix.context, authored, &edit) == MMS_E_UNSUPPORTED);
+    CHECK(foreignEdit.replaceNegativeCameraMotionCurves(&foreign, curves, &edit) == MMS_E_NOT_FOUND);
+    auto invalid = edit;
+    ++invalid.edits.stride;
+    CHECK(editApi.replaceNegativeCameraMotionCurves(prefix.context, curves, &invalid) == MMS_E_ARGUMENT);
+    MmsResult crossThread = MMS_OK;
+    std::thread worker([&] { crossThread = editApi.replaceNegativeCameraMotionCurves(prefix.context, curves, &edit); });
+    worker.join();
+    CHECK(crossThread == MMS_E_THREAD && authorEdits == 0);
+    CHECK(editApi.replaceNegativeCameraMotionCurves(prefix.context, curves, &edit) == MMS_E_CONFLICT && authorEdits == 1);
+    CHECK(api.sampleCameraMotion(prefix.context, curves, {-1,20}, &result) == MMS_OK && result.position[0] == 135);
+    CHECK(store.SupportsPositiveCameraCurveWrite());
+    const auto positive = store.Api118(client), positiveForeign = store.Api118(foreign);
+    MmsPositiveCameraCurvesV1 reset{Header<MmsPositiveCameraCurvesV1>(),MMS_CAMERA_CURVE_REMOVE,0,
+        {nullptr,0,sizeof(MmsCameraCurveLaneV1),1},{nullptr,0,sizeof(MmsCameraCurveParentPointV1),1}};
+    CHECK(positive.replacePositiveCameraMotionCurves(prefix.context, authored, &reset) == MMS_E_UNSUPPORTED);
+    CHECK(positiveForeign.replacePositiveCameraMotionCurves(&foreign, curves, &reset) == MMS_E_NOT_FOUND);
+    reset.reserved = 1;
+    CHECK(positive.replacePositiveCameraMotionCurves(prefix.context, curves, &reset) == MMS_E_ARGUMENT);
+    reset.reserved = 0;
+    CHECK(positive.replacePositiveCameraMotionCurves(prefix.context, curves, &reset) == MMS_E_CONFLICT && positiveEdits == 1);
+    CHECK(prefix.release(prefix.context, curves) == MMS_OK);
+    CHECK(prefix.release(prefix.context, authored) == MMS_OK);
+    CHECK(prefix.release(prefix.context, model) == MMS_OK);
+    CHECK(prefix.release(prefix.context, source) == MMS_OK);
+}
+
+static void CameraTransformAdmission() {
+    struct SceneFixture {
+        uint64_t hostRevision = 59, sceneGeneration = 42, sceneRevision = 17;
+        MmsObjectRef model = object;
+        MmsId bone = secondBone;
+        std::array<float, 16> scaled{0, 2, 0, 0, -3, 0, 0, 0, 0, 0, 4, 0, 19, 23, 29, 1};
+        uint32_t reserved = 0;
+    };
+    constexpr SceneFixture original{};
+    auto nextScene = original;
+    EvaluationStore store([&](const auto& query, uint32_t channel, uint64_t, auto& out) {
+        if (channel != kEvaluationCameraMotion) { out = Data(query); return MMS_OK; }
+        auto motion = std::make_shared<CameraMotionData>();
+        motion->info.sceneGeneration = original.sceneGeneration;
+        motion->info.sceneRevision = original.sceneRevision;
+        for (const int frame : {-4, -2, 0, 5, 8}) {
+            MmsCameraMotionKeyV1 key{};
+            key.frame = frame;
+            key.position[0] = 2; key.position[1] = -3; key.position[2] = -4;
+            for (double& angle : key.rotation) angle = 1.5707963267948966;
+            key.distance = -31;
+            key.fovDegrees = 37;
+            key.orthographic = 1;
+            if (frame == -2 || frame == 5) {
+                key.parentKind = MMS_CAMERA_MOTION_PARENT_BONE;
+                key.parentModel = object;
+                key.parentBone = secondBone;
+            } else if (frame == 8) {
+                key.parentKind = MMS_CAMERA_MOTION_PARENT_UNRESOLVED;
+            }
+            motion->keys.push_back(key);
+        }
+        motion->info.keyCount = static_cast<uint32_t>(motion->keys.size());
+        auto data = std::make_shared<EvaluationData>();
+        data->channels = channel;
+        data->hostRevision = original.hostRevision;
+        data->cameraMotion = std::move(motion);
+        out = std::move(data);
+        return MMS_OK;
+    }, kEvaluationCameraMotion | MMS_EVALUATION_CAP_BONE_CHANNELS,
+        [&](const auto&, uint64_t, auto& out) {
+            const auto fixture = nextScene;
+            auto models = std::make_shared<EvaluationSceneModels>();
+            models->push_back({fixture.model, {firstBone, fixture.bone}});
+            auto source = std::make_shared<EvaluationSceneSourceData>();
+            source->models = models;
+            source->hostRevision = fixture.hostRevision;
+            source->sceneGeneration = fixture.sceneGeneration;
+            source->sceneRevision = fixture.sceneRevision;
+            source->retainedBytes = 4096;
+            source->evaluate = [models, fixture](const auto&, uint64_t, uint64_t, auto& result) {
+                auto frame = std::make_shared<EvaluationSceneFrameData>();
+                frame->models = models;
+                frame->visibility = {1};
+                frame->retainedBytes = 4096;
+                frame->sample = [fixture](uint32_t model, uint32_t bone, MmsEvaluationScenePoseV1& pose) {
+                    CHECK(model == 0 && bone == 1);
+                    pose = {};
+                    for (unsigned i = 0; i < 16; ++i) {
+                        pose.rigid[i] = i % 5 == 0 ? 1.f : 0.f;
+                        pose.scaled[i] = fixture.scaled[i];
+                    }
+                    pose.jointPosition[0] = 5;
+                    pose.jointPosition[1] = 7;
+                    pose.jointPosition[2] = 11;
+                    pose.reserved = fixture.reserved;
+                    return MMS_OK;
+                };
+                result = std::move(frame);
+                return MMS_OK;
+            };
+            out = std::move(source);
+            return MMS_OK;
+        });
+    EvaluationStore::Client client, other;
+    const auto prefix = Bind(store, client);
+    Bind(store, other);
+    const auto cameraApi = store.Api113(client);
+    const auto sceneApi = store.Api14(client), otherSceneApi = store.Api14(other);
+    const auto api = store.Api119(client), otherApi = store.Api119(other);
+    const auto& header = api.base.base.base.base.base.base.base.base.base.base.base.base.h;
+    CHECK(header.size == sizeof(api) && header.major == 1 && header.minor == 19);
+    const MmsEvaluationSceneQueryV1 query{Header<MmsEvaluationSceneQueryV1>(), 0, 0, 0};
+    MmsHandle camera = sentinel;
+    CHECK(cameraApi.createCameraMotionSource(prefix.context, &query, &camera) == MMS_OK && camera != sentinel);
+    const auto frameAt = [&](const MmsEvaluationApiV1_4& scene, MmsTime time) {
+        MmsHandle source = sentinel, frame = sentinel;
+        CHECK(scene.createSceneSource(scene.context, &query, &source) == MMS_OK && source != sentinel);
+        const MmsEvaluationFrameQueryV1 eval{Header<MmsEvaluationFrameQueryV1>(), source, time, 0, 0, 0, 0};
+        CHECK(scene.evaluateFrame(scene.context, &eval, &frame) == MMS_OK && frame != sentinel);
+        CHECK(scene.release(scene.context, source) == MMS_OK);
+        return frame;
+    };
+    const MmsTime boundTime{1, 6};
+    const auto bound = frameAt(sceneApi, {5, 30});
+    const auto unbound = frameAt(sceneApi, {0, 30});
+    const auto foreign = frameAt(otherSceneApi, boundTime);
+    const auto matrixMatches = [](const double (&matrix)[16], const std::array<double, 16>& expected) {
+        for (unsigned i = 0; i < 16; ++i)
+            CHECK(std::abs(matrix[i] - expected[i]) < 1e-5);
+    };
+    MmsCameraTransformV1 transform{};
+    MmsResult workerStatus = MMS_E_FAILED;
+    std::thread worker([&] {
+        workerStatus = api.sampleCameraTransform(prefix.context, camera, bound, boundTime, &transform);
+    });
+    worker.join();
+    CHECK(workerStatus == MMS_OK && HeaderOk(transform) && HeaderOk(transform.local));
+    CHECK(transform.local.parentKind == MMS_CAMERA_MOTION_PARENT_BONE &&
+        Same(transform.local.parentModel, object) && Same(transform.local.parentBone, secondBone));
+    CHECK(transform.local.orthographic == 1 && transform.local.fovDegrees == 37 && transform.local.distance == -31);
+    // Three quarter-turns in Y-X-Z order, multiplied after the transpose of
+    // the scaled bone basis. The skinning translation is not the joint pivot.
+    matrixMatches(transform.worldToView, {0, 0, -3, 0, -2, 0, 0, 0, 0, 4, 0, 0, 12, -41, 19, 1});
+    matrixMatches(transform.viewToWorld, {0, -.5, 0, 0, 0, 0, .25, 0, -1. / 3., 0, 0, 0, 19. / 3., 6, 10.25, 1});
+    for (const MmsHandle frame : {MmsHandle(0), unbound}) {
+        CHECK(api.sampleCameraTransform(prefix.context, camera, frame, {0, 1}, &transform) == MMS_OK);
+        CHECK(transform.local.parentKind == MMS_CAMERA_MOTION_PARENT_NONE);
+        matrixMatches(transform.worldToView, {-1, 0, 0, 0, 0, 0, 1, 0, 0, 1, 0, 0, 2, 4, 34, 1});
+        matrixMatches(transform.viewToWorld, {-1, 0, 0, 0, 0, 0, 1, 0, 0, 1, 0, 0, 2, -34, -4, 1});
+    }
+    CHECK(api.sampleCameraTransform(prefix.context, camera, 0, {-3, 30}, &transform) == MMS_OK &&
+        transform.local.parentKind == MMS_CAMERA_MOTION_PARENT_NONE);
+
+    const auto reject = [&](MmsHandle cameraSource, MmsHandle frame, MmsTime time, MmsResult expected) {
+        auto output = Poison<MmsCameraTransformV1>();
+        CHECK(api.sampleCameraTransform(prefix.context, cameraSource, frame, time, &output) == expected &&
+            Unchanged(output));
+    };
+    reject(camera, 0, boundTime, MMS_E_NOT_READY);
+    reject(camera, 0, {-2, 30}, MMS_E_UNSUPPORTED);
+    reject(camera, 0, {8, 30}, MMS_E_NOT_FOUND);
+    reject(camera, bound, {1, 0}, MMS_E_ARGUMENT);
+    reject(camera, unbound, boundTime, MMS_E_ARGUMENT);
+    reject(camera, foreign, boundTime, MMS_E_NOT_FOUND);
+    reject(camera, camera, boundTime, MMS_E_UNSUPPORTED);
+    reject(bound, bound, boundTime, MMS_E_UNSUPPORTED);
+    reject(sentinel, bound, boundTime, MMS_E_NOT_FOUND);
+    auto foreignResult = Poison<MmsCameraTransformV1>();
+    CHECK(otherApi.sampleCameraTransform(&other, camera, foreign, boundTime, &foreignResult) == MMS_E_NOT_FOUND &&
+        Unchanged(foreignResult));
+    CHECK(api.sampleCameraTransform(prefix.context, camera, bound, boundTime, nullptr) == MMS_E_ARGUMENT);
+
+    const auto rejectScene = [&](const SceneFixture& fixture, MmsResult expected) {
+        nextScene = fixture;
+        const auto frame = frameAt(sceneApi, boundTime);
+        reject(camera, frame, boundTime, expected);
+        CHECK(prefix.release(prefix.context, frame) == MMS_OK);
+    };
+    auto altered = original;
+    ++altered.sceneGeneration; rejectScene(altered, MMS_E_STALE);
+    altered = original;
+    ++altered.sceneRevision; rejectScene(altered, MMS_E_STALE);
+    altered = original;
+    ++altered.hostRevision; rejectScene(altered, MMS_E_STALE);
+    altered = original;
+    ++altered.model.generation; rejectScene(altered, MMS_E_NOT_FOUND);
+    altered = original;
+    altered.bone = {999, 77}; rejectScene(altered, MMS_E_NOT_FOUND);
+    altered = original;
+    altered.reserved = 1; rejectScene(altered, MMS_E_FAILED);
+    altered = original;
+    altered.scaled[1] = std::numeric_limits<float>::quiet_NaN(); rejectScene(altered, MMS_E_FAILED);
+    altered = original;
+    altered.scaled[1] = 0; rejectScene(altered, MMS_E_UNSUPPORTED);
+
+    CHECK(prefix.release(prefix.context, bound) == MMS_OK);
+    reject(camera, bound, boundTime, MMS_E_NOT_FOUND);
+    CHECK(prefix.release(prefix.context, unbound) == MMS_OK);
+    CHECK(prefix.release(prefix.context, camera) == MMS_OK);
+    CHECK(otherSceneApi.release(otherSceneApi.context, foreign) == MMS_OK);
+    CHECK(!store.HasLeases(client) && !store.HasLeases(other));
+}
+
+static void SignedSceneAdmission() {
+    constexpr uint64_t sceneGeneration = 12, sceneRevision = 34, hostRevision = 56;
+    constexpr uint64_t fixtureBytes = 4096;
+    unsigned signedCaptures = 0;
+    uint64_t captureLimit = 0;
+    float liveValue = 14;
+    const auto capture = [&](std::shared_ptr<const EvaluationSceneSourceData>& out) {
+        auto models = std::make_shared<EvaluationSceneModels>();
+        models->push_back({object, {firstBone}});
+        auto source = std::make_shared<EvaluationSceneSourceData>();
+        source->models = models;
+        source->hostRevision = hostRevision;
+        source->sceneGeneration = sceneGeneration;
+        source->sceneRevision = sceneRevision;
+        source->retainedBytes = fixtureBytes;
+        source->evaluate = [models, frozenValue = liveValue](const auto& time, uint64_t, uint64_t, auto& result) {
+            auto frame = std::make_shared<EvaluationSceneFrameData>();
+            frame->models = models;
+            frame->visibility = {static_cast<uint8_t>(time.SignedDiscreteFrame() < -1)};
+            frame->retainedBytes = fixtureBytes;
+            frame->sample = [time, frozenValue](uint32_t, uint32_t, MmsEvaluationScenePoseV1& pose) {
+                pose = {};
+                for (unsigned axis = 0; axis < 16; axis += 5) pose.scaled[axis] = 1;
+                pose.jointPosition[0] = static_cast<float>(time.SignedDiscreteFrame());
+                // A float frame alone could not distinguish these sides.
+                pose.jointPosition[1] = time.Frame() < -1 ? 1.0f : 0.0f;
+                pose.jointPosition[2] = frozenValue;
+                return MMS_OK;
+            };
+            result = std::move(frame);
+            return MMS_OK;
+        };
+        out = std::move(source);
+        return MMS_OK;
+    };
+    EvaluationStore store([&](const auto&, uint32_t channel, uint64_t, auto& out) {
+        auto motion = std::make_shared<CameraMotionData>();
+        motion->info.sceneGeneration = sceneGeneration;
+        motion->info.sceneRevision = sceneRevision;
+        for (const int frame : {-10, 0}) {
+            MmsCameraMotionKeyV1 key{};
+            key.frame = frame; key.fovDegrees = 45; key.distance = -20;
+            key.parentKind = MMS_CAMERA_MOTION_PARENT_BONE;
+            key.parentModel = object; key.parentBone = firstBone;
+            motion->keys.push_back(key);
+        }
+        motion->info.keyCount = static_cast<uint32_t>(motion->keys.size());
+        auto data = std::make_shared<EvaluationData>();
+        data->channels = channel; data->hostRevision = hostRevision;
+        data->cameraMotion = std::move(motion);
+        out = std::move(data);
+        return MMS_OK;
+    }, kEvaluationCameraMotion, [&](const auto&, uint64_t, auto& out) { return capture(out); },
+        {}, {}, {}, {}, {}, {}, {}, {}, [&](uint32_t kind, uint64_t budget, auto& out) {
+            ++signedCaptures;
+            captureLimit = budget;
+            if (kind != MMS_EVALUATION_SIGNED_SCENE_SKELETON) return MMS_E_UNSUPPORTED;
+            return capture(out);
+        });
+    EvaluationStore::Client client, other;
+    Bind(store, client); Bind(store, other);
+    const auto scene = store.Api14(client);
+    const auto api = store.Api120(client), foreign = store.Api120(other);
+    const auto cameraApi = store.Api113(client);
+    const auto context = scene.context;
+    const auto& header = api.base.base.base.base.base.base.base.base.base.base.base.base.base.h;
+    CHECK(header.size == sizeof(api) && header.major == 1 && header.minor == 20);
+    MmsEvaluationSignedSceneQueryV1 query{Header<MmsEvaluationSignedSceneQueryV1>(), 0,
+        MMS_EVALUATION_SIGNED_SCENE_SKELETON, 0};
+    MmsHandle signedSource = sentinel, legacySource = sentinel, camera = sentinel;
+    const MmsEvaluationSceneQueryV1 legacyQuery{Header<MmsEvaluationSceneQueryV1>(), 0, 0, 0};
+    CHECK(scene.createSceneSource(context, &legacyQuery, &legacySource) == MMS_OK);
+    CHECK(cameraApi.createCameraMotionSource(context, &legacyQuery, &camera) == MMS_OK);
+    auto badCapture = query;
+    badCapture.kind = MMS_EVALUATION_SIGNED_SCENE_REFERENCES + 1;
+    CHECK(api.createSignedSceneSource(context, &badCapture, &signedSource) == MMS_E_ARGUMENT && signedSource == sentinel);
+    badCapture = query;
+    badCapture.reserved = 1;
+    CHECK(api.createSignedSceneSource(context, &badCapture, &signedSource) == MMS_E_ARGUMENT && signedSource == sentinel);
+    badCapture = query;
+    badCapture.maxRetainedBytes = 64 * MiB + 1;
+    CHECK(api.createSignedSceneSource(context, &badCapture, &signedSource) == MMS_E_ARGUMENT && signedSource == sentinel);
+    MmsResult workerStatus = MMS_OK;
+    std::thread workerCapture([&] { workerStatus = api.createSignedSceneSource(context, &query, &signedSource); });
+    workerCapture.join();
+    CHECK(workerStatus == MMS_E_THREAD && signedSource == sentinel && signedCaptures == 0);
+    badCapture.maxRetainedBytes = fixtureBytes;
+    CHECK(api.createSignedSceneSource(context, &badCapture, &signedSource) == MMS_E_MEMORY && signedSource == sentinel);
+    CHECK(signedCaptures == 1 && captureLimit == fixtureBytes && client.active == 0);
+    CHECK(api.createSignedSceneSource(context, &query, &signedSource) == MMS_OK && signedSource != sentinel);
+    CHECK(signedCaptures == 2 && captureLimit == 64 * MiB);
+    liveValue = 99;
+    MmsEvaluationFrameQueryV1 request{Header<MmsEvaluationFrameQueryV1>(), signedSource, {-2, 60}, 0, 0, 0, 0};
+    MmsHandle rejected = sentinel;
+    CHECK(scene.evaluateFrame(context, &request, &rejected) == MMS_E_ARGUMENT && rejected == sentinel);
+    CHECK(foreign.evaluateSignedFrame(&other, &request, &rejected) == MMS_E_NOT_FOUND && rejected == sentinel);
+    auto invalid = request;
+    invalid.source = legacySource;
+    CHECK(api.evaluateSignedFrame(context, &invalid, &rejected) == MMS_E_UNSUPPORTED && rejected == sentinel);
+    invalid.time = {0, 1};
+    CHECK(api.evaluateSignedFrame(context, &invalid, &rejected) == MMS_E_UNSUPPORTED && rejected == sentinel);
+    invalid = request;
+    invalid.time.denominator = 0;
+    CHECK(api.evaluateSignedFrame(context, &invalid, &rejected) == MMS_E_ARGUMENT && rejected == sentinel);
+    invalid.time = {int64_t(mikumikustudio::frame_limits::minimum) * 10 - 1, 300};
+    CHECK(api.evaluateSignedFrame(context, &invalid, &rejected) == MMS_E_ARGUMENT && rejected == sentinel);
+    invalid = request;
+    invalid.maxWorkspaceBytes = fixtureBytes;
+    CHECK(api.evaluateSignedFrame(context, &invalid, &rejected) == MMS_E_MEMORY && rejected == sentinel);
+    CHECK(client.active == 0 && client.workspaceBytes == 0);
+
+    MmsHandle exact = sentinel;
+    std::thread evaluate([&] { workerStatus = api.evaluateSignedFrame(context, &request, &exact); });
+    evaluate.join();
+    CHECK(workerStatus == MMS_OK && exact != sentinel);
+    auto info = Poison<MmsEvaluationFrameInfoV1>();
+    CHECK(scene.describeFrame(context, exact, &info) == MMS_OK && HeaderOk(info));
+    CHECK(info.time.numerator == -1 && info.time.denominator == 30 && info.hostRevision == hostRevision);
+    MmsCameraTransformV1 view{};
+    CHECK(api.base.sampleCameraTransform(context, camera, exact, {-1, 30}, &view) == MMS_OK);
+    CHECK(view.local.parentKind == MMS_CAMERA_MOTION_PARENT_BONE && view.worldToView[12] == 1 &&
+        view.viewToWorld[12] == -1 && view.viewToWorld[14] == 14);
+
+    // This near-boundary time rounds to frame -1 before the signed exact-side correction.
+    request.time = {-10000000000000001ll, 300000000000000000ull};
+    MmsHandle before = sentinel;
+    CHECK(api.evaluateSignedFrame(context, &request, &before) == MMS_OK && before != sentinel);
+    request.time = {0, 1};
+    MmsHandle zero = sentinel;
+    CHECK(scene.evaluateFrame(context, &request, &zero) == MMS_OK && zero != sentinel);
+    CHECK(scene.release(context, signedSource) == MMS_OK);
+    auto model = Poison<MmsEvaluationSceneModelV1>();
+    auto pose = Poison<MmsEvaluationScenePoseV1>();
+    CHECK(scene.frameModelAt(context, before, 0, &model) == MMS_OK && model.visibility == 1);
+    CHECK(scene.readBonePose(context, before, 0, 0, &pose) == MMS_OK && HeaderOk(pose) &&
+        Same(pose.bone, firstBone) && pose.jointPosition[0] == -2 && pose.jointPosition[1] == 1 &&
+        pose.jointPosition[2] == 14);
+    CHECK(scene.frameModelAt(context, exact, 0, &model) == MMS_OK && model.visibility == 0);
+    CHECK(scene.readBonePose(context, zero, 0, 0, &pose) == MMS_OK && pose.jointPosition[0] == 0 &&
+        pose.jointPosition[2] == 14);
+    for (const MmsHandle handle : {legacySource, camera, exact, before, zero})
+        CHECK(scene.release(context, handle) == MMS_OK);
+    CHECK(!store.HasLeases(client) && !store.HasLeases(other));
+}
+
+static void EnvironmentMotionAdmission() {
+    enum class CaptureFault { None, Unsorted, NoZero, KeyFlags, KeyHeader, KeyValue, TrackMask, NoSampler };
+    CaptureFault fault = CaptureFault::None;
+    unsigned captures = 0;
+    uint64_t captureBudget = 0;
+    constexpr uint64_t hostBytes = 1024;
+    EvaluationStore store([&](const auto& query, uint32_t channel, uint64_t limit, auto& out) {
+        if (channel != kEvaluationEnvironmentMotion) { out = Data(query); return MMS_OK; }
+        ++captures;
+        captureBudget = limit;
+        auto motion = std::make_shared<EnvironmentMotionData>();
+        motion->info.sceneGeneration = 41;
+        motion->info.sceneRevision = 17;
+        motion->info.authoredTracks = 1u << MMS_ENVIRONMENT_LIGHT;
+        for (uint32_t track = 0; track < motion->keys.size(); ++track) {
+            for (const int frame : {-5, 0}) {
+                MmsEnvironmentMotionKeyV1 key{};
+                key.h = Header<MmsEnvironmentMotionKeyV1>();
+                key.frame = frame;
+                if (track == MMS_ENVIRONMENT_LIGHT) {
+                    key.value.light = {{1, 2, 3}, {.1f, .2f, .3f}};
+                    if (frame < 0) key.flags = MMS_MOTION_KEY_SELECTED | MMS_ENVIRONMENT_KEY_AUTHORED;
+                } else if (track == MMS_ENVIRONMENT_SHADOW) {
+                    key.value.shadow = {.5f, 2};
+                } else {
+                    key.value.gravity = {{0, -1, 0}, 9.8f, 11, 1};
+                }
+                motion->keys[track].push_back(key);
+            }
+        }
+        if (fault != CaptureFault::NoSampler) {
+            motion->sample = [](const auto& keys, const auto& time, uint32_t flags, auto& out) {
+                out.light = keys[MMS_ENVIRONMENT_LIGHT].front().value.light;
+                out.light.direction[0] = float(time.Frame());
+                out.shadow = {flags ? .75f : .25f, 2};
+                out.gravity = keys[MMS_ENVIRONMENT_GRAVITY].front().value.gravity;
+                out.gravity.noise = time.SignedDiscreteFrame();
+                if (time.Frame() == 1.) {
+                    out.gravity.acceleration = std::numeric_limits<float>::infinity();
+                } else if (time.Frame() == 2.) {
+                    return MMS_E_CANCELLED;
+                }
+                return MMS_OK;
+            };
+        }
+        auto& light = motion->keys[MMS_ENVIRONMENT_LIGHT];
+        switch (fault) {
+        case CaptureFault::Unsorted: std::swap(light[0], light[1]); break;
+        case CaptureFault::NoZero: light.pop_back(); break;
+        case CaptureFault::KeyFlags: light[0].flags |= 0x80000000u; break;
+        case CaptureFault::KeyHeader: light[0].h.size = 0; break;
+        case CaptureFault::KeyValue: motion->keys[MMS_ENVIRONMENT_SHADOW][0].value.shadow.mode = 3; break;
+        case CaptureFault::TrackMask: motion->info.authoredTracks |= 8u; break;
+        default: break;
+        }
+        auto data = std::make_shared<EvaluationData>();
+        data->channels = channel;
+        data->retainedBytes = hostBytes;
+        data->environmentMotion = std::move(motion);
+        out = std::move(data);
+        return MMS_OK;
+    }, MMS_EVALUATION_CAP_BONE_CHANNELS | kEvaluationEnvironmentMotion);
+    EvaluationStore::Client client, other;
+    const auto prefix = Bind(store, client);
+    Bind(store, other);
+    const auto api = store.Api121(client), foreign = store.Api121(other);
+    const auto& header = api.base.base.base.base.base.base.base.base.base.base.base.base.base.base.h;
+    CHECK(header.size == sizeof(api) && header.major == 1 && header.minor == 21);
+    const auto context = prefix.context;
+    const MmsEvaluationSceneQueryV1 query{Header<MmsEvaluationSceneQueryV1>(), 0, 0, 0};
+    auto invalid = query;
+    invalid.flags = 1;
+    MmsHandle rejected = sentinel;
+    CHECK(api.createEnvironmentMotionSource(context, &invalid, &rejected) == MMS_E_ARGUMENT && rejected == sentinel);
+    invalid = query;
+    invalid.reserved = 1;
+    CHECK(api.createEnvironmentMotionSource(context, &invalid, &rejected) == MMS_E_ARGUMENT && rejected == sentinel);
+    invalid = query;
+    invalid.maxRetainedBytes = 64 * MiB + 1;
+    CHECK(api.createEnvironmentMotionSource(context, &invalid, &rejected) == MMS_E_ARGUMENT && rejected == sentinel);
+    MmsResult workerStatus = MMS_E_FAILED;
+    std::thread workerCapture([&] { workerStatus = api.createEnvironmentMotionSource(context, &query, &rejected); });
+    workerCapture.join();
+    CHECK(workerStatus == MMS_E_THREAD && rejected == sentinel && captures == 0);
+    for (const auto malformed : {CaptureFault::Unsorted, CaptureFault::NoZero, CaptureFault::KeyFlags,
+            CaptureFault::KeyHeader, CaptureFault::KeyValue, CaptureFault::TrackMask, CaptureFault::NoSampler}) {
+        fault = malformed;
+        CHECK(api.createEnvironmentMotionSource(context, &query, &rejected) == MMS_E_FAILED && rejected == sentinel);
+        CHECK(!store.HasLeases(client));
+    }
+    fault = CaptureFault::None;
+    invalid.maxRetainedBytes = hostBytes;
+    CHECK(api.createEnvironmentMotionSource(context, &invalid, &rejected) == MMS_E_MEMORY && rejected == sentinel);
+    CHECK(captureBudget == hostBytes && !store.HasLeases(client));
+
+    MmsHandle source = sentinel;
+    CHECK(api.createEnvironmentMotionSource(context, &query, &source) == MMS_OK && source != sentinel);
+    CHECK(captureBudget == 64 * MiB);
+    auto info = Poison<MmsEnvironmentMotionInfoV1>();
+    CHECK(foreign.describeEnvironmentMotion(&other, source, &info) == MMS_E_NOT_FOUND && Unchanged(info));
+    CHECK(api.describeEnvironmentMotion(context, source, &info) == MMS_OK && HeaderOk(info));
+    CHECK(info.captureId && info.sceneGeneration == 41 && info.sceneRevision == 17 && info.retainedBytes > hostBytes);
+    CHECK(info.keyCounts[0] == 2 && info.keyCounts[1] == 2 && info.keyCounts[2] == 2 && info.authoredTracks == 1u);
+    auto rows = Poison<std::array<MmsEnvironmentMotionKeyV1, 2>>();
+    CHECK(foreign.readEnvironmentMotionKeys(&other, source, MMS_ENVIRONMENT_LIGHT, 0, 2, rows.data()) == MMS_E_NOT_FOUND &&
+        Unchanged(rows));
+    CHECK(api.readEnvironmentMotionKeys(context, source, 3, 0, 2, rows.data()) == MMS_E_ARGUMENT && Unchanged(rows));
+    CHECK(api.readEnvironmentMotionKeys(context, source, MMS_ENVIRONMENT_SHADOW, 1, 2, rows.data()) == MMS_E_ARGUMENT &&
+        Unchanged(rows));
+    CHECK(api.readEnvironmentMotionKeys(context, source, MMS_ENVIRONMENT_GRAVITY, 2, 0, nullptr) == MMS_OK);
+    CHECK(api.readEnvironmentMotionKeys(context, source, MMS_ENVIRONMENT_LIGHT, 0, 2, rows.data()) == MMS_OK &&
+        HeaderOk(rows[0]) && HeaderOk(rows[1]));
+    CHECK(rows[0].frame == -5 && rows[0].flags == (MMS_MOTION_KEY_SELECTED | MMS_ENVIRONMENT_KEY_AUTHORED) &&
+        rows[0].value.light.color[2] == .3f && rows[1].frame == 0 && !rows[1].flags);
+
+    const auto unrelated = Create(prefix);
+    auto sample = Poison<MmsEnvironmentMotionSampleV1>();
+    CHECK(api.sampleEnvironmentMotion(context, unrelated, {0, 1}, 0, &sample) == MMS_E_UNSUPPORTED && Unchanged(sample));
+    CHECK(foreign.sampleEnvironmentMotion(&other, source, {0, 1}, 0, &sample) == MMS_E_NOT_FOUND && Unchanged(sample));
+    const MmsEvaluationFrameQueryV1 frame{Header<MmsEvaluationFrameQueryV1>(), source, {-5, 30}, 0, 0, 0, 0};
+    CHECK(api.base.evaluateSignedFrame(context, &frame, &rejected) == MMS_E_UNSUPPORTED && rejected == sentinel);
+    CHECK(api.sampleEnvironmentMotion(context, source, {1, 0}, 0, &sample) == MMS_E_ARGUMENT && Unchanged(sample));
+    CHECK(api.sampleEnvironmentMotion(context, source, {0, 1}, 2, &sample) == MMS_E_ARGUMENT && Unchanged(sample));
+    CHECK(api.sampleEnvironmentMotion(context, source, {1, 30}, 0, &sample) == MMS_E_FAILED && Unchanged(sample));
+    CHECK(api.sampleEnvironmentMotion(context, source, {2, 30}, 0, &sample) == MMS_E_CANCELLED && Unchanged(sample));
+    MmsHandle retained = sentinel;
+    CHECK(prefix.retain(context, source, &retained) == MMS_OK && retained != sentinel);
+    CHECK(prefix.release(context, source) == MMS_OK);
+    std::thread worker([&] {
+        workerStatus = api.sampleEnvironmentMotion(context, retained, {-11, 60},
+            MMS_ENVIRONMENT_INTERPOLATE_ADJACENT_SHADOW, &sample);
+    });
+    worker.join();
+    CHECK(workerStatus == MMS_OK && HeaderOk(sample) && sample.light.direction[0] == -5.5f &&
+        sample.shadow.distance == .75f && sample.gravity.noise == -6);
+    CHECK(api.sampleEnvironmentMotion(context, retained, {-50000000000000001ll, 300000000000000000ull},
+        0, &sample) == MMS_OK && sample.light.direction[0] == -5.f && sample.shadow.distance == .25f &&
+        sample.gravity.noise == -6);
+    CHECK(api.sampleEnvironmentMotion(context, retained, {-5, 30}, 0, &sample) == MMS_OK && sample.gravity.noise == -5);
+    store.Retire(client);
+    sample = Poison<MmsEnvironmentMotionSampleV1>();
+    CHECK(api.sampleEnvironmentMotion(context, retained, {0, 1}, 0, &sample) == MMS_E_NOT_READY && Unchanged(sample));
+    CHECK(prefix.release(context, retained) == MMS_OK && prefix.release(context, unrelated) == MMS_OK);
+    CHECK(!store.HasLeases(client) && !store.HasLeases(other));
+}
+
 int main() {
     BasicAndIsolation(); InvalidInputs(); UnsupportedBones(); InvalidCapturedData(); Quotas();
     AdmittedReadAndRetirement(); CaptureReentryAndRetirement(); ParallelReadsAndQueries();
     NoAllocationReadsAndRetainedRetirement(); ExactRationalTime(); ConcurrentLastReferenceSettlement();
-    ExceptionsAndAllocationAtomicity();
+    ExceptionsAndAllocationAtomicity(); CameraMotionWriteAdmission(); CameraMotionSampleAdmission();
+    CameraTransformAdmission();
+    SignedSceneAdmission(); EnvironmentMotionAdmission();
     std::printf("PASS %u evaluation store checks\n", checks); return 0;
 }

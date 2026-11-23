@@ -110,10 +110,7 @@ void Run(MMDApp* app) {
     };
 
     if (pmx) {
-        for (const unsigned type : {9u, 10u, 255u}) {
-            const auto label = std::string("PMX unsupported type ") + std::to_string(type);
-            runCase(label.c_str(), MMS_E_UNSUPPORTED, [=](auto&, auto& morph) { morph.type = uint8_t(type); });
-        }
+        runCase("PMX unsupported type 255", MMS_E_UNSUPPORTED, [](auto&, auto& morph) { morph.type = 255; });
     } else {
         runCase("PMD inactive type 255 remains capturable", MMS_OK, [](auto&, auto& morph) {
             morph.type = 255;

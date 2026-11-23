@@ -2,6 +2,7 @@
 #if !MMD_ORIGINAL_PROFILE
 
 #include "mikumikustudio/model.hpp"
+#include "mikumikustudio/pmx21_morph.hpp"
 
 #include <array>
 #include <cmath>
@@ -22,7 +23,7 @@ constexpr std::uint8_t kNoMorphTable = 0xFFu;
 // report kind 1 because their loader fills only the vertex table; their raw
 // type/panel bytes are still retained in the MorphDefinition itself.
 struct MorphEntryTable {
-    std::uint8_t kind = kNoMorphTable;  // PMX type 0..8, 1 for PMD vertex
+    std::uint8_t kind = kNoMorphTable;  // PMX types, 0 also used for flips, 1 for PMD vertex
     std::uint32_t count = 0;
     std::uint64_t offset = 0;  // first entry in the matching flat table
 };
@@ -92,7 +93,7 @@ bool ValidSigned(std::int32_t index, std::uint64_t count) noexcept {
 // Reads only the header fields of the one active table. Inactive PMX counts
 // and pointers are not read, and impulse payloads are never sized by guesswork.
 ActiveTable SourceActive(const mdl::MorphRecord& morph, bool pmx) {
-    if (morph.impulseEntries != nullptr || morph.impulse2Entries != nullptr)
+    if (morph.impulseEntries || (morph.impulse2Entries && (!pmx || morph.type != 10)))
         throw std::invalid_argument(
             "morph definition snapshot unsupported impulse payload");
     ActiveTable table;
@@ -105,13 +106,15 @@ ActiveTable SourceActive(const mdl::MorphRecord& morph, bool pmx) {
         table.entries = morph.vertexEntries;
     } else {
         const std::uint8_t type = morph.type;
-        if (type > 8)
+        if (type > 10)
             throw std::invalid_argument(
                 "morph definition snapshot unsupported morph type");
         table.kind = type;
         std::int32_t count = 0;
         switch (type) {
         case 0:
+        case 9:
+            table.kind = 0;
             count = morph.groupCount;
             table.entries = morph.groupEntries;
             break;
@@ -126,6 +129,10 @@ ActiveTable SourceActive(const mdl::MorphRecord& morph, bool pmx) {
         case 8:
             count = morph.materialCount;
             table.entries = morph.materialEntries;
+            break;
+        case 10:
+            count = morph.offsetCount;
+            table.entries = morph.impulse2Entries;
             break;
         default: {
             const std::size_t family =
@@ -156,6 +163,7 @@ struct MorphDefinitionSnapshot::Impl {
     std::vector<mdl::PmxGroupMorphEntry> groupEntries;
     std::vector<mdl::PmxUvMorphEntry> uvEntries;
     std::vector<mdl::PmxMaterialMorphEntry> materialEntries;
+    std::vector<pmx21::Impulse> impulseEntries;
     std::vector<mdl::PmdVertexMorphEntry> baseVertexEntries;
     std::array<std::vector<mdl::PmxUvMorphEntry>, 5> baseUvEntries;
     std::vector<mdl::MaterialMorphChannels> baseMaterialEntries;
@@ -249,6 +257,7 @@ std::unique_ptr<MorphDefinitionSnapshot> MorphDefinitionSnapshot::Capture(
     std::uint64_t groupTotal = 0;
     std::uint64_t uvTotal = 0;
     std::uint64_t materialTotal = 0;
+    std::uint64_t impulseTotal = 0;
     for (std::uint64_t index = 0; index < morphCount; ++index) {
         const ActiveTable active =
             SourceActive(morphs[static_cast<std::size_t>(index)], pmx);
@@ -265,6 +274,9 @@ std::unique_ptr<MorphDefinitionSnapshot> MorphDefinitionSnapshot::Capture(
         case 8:
             materialTotal = AddCount(materialTotal, active.count);
             break;
+        case 10:
+            impulseTotal = AddCount(impulseTotal, active.count);
+            break;
         default:
             uvTotal = AddCount(uvTotal, active.count);
             break;
@@ -276,12 +288,14 @@ std::unique_ptr<MorphDefinitionSnapshot> MorphDefinitionSnapshot::Capture(
     Charge(minimum, groupTotal, sizeof(mdl::PmxGroupMorphEntry), limit);
     Charge(minimum, uvTotal, sizeof(mdl::PmxUvMorphEntry), limit);
     Charge(minimum, materialTotal, sizeof(mdl::PmxMaterialMorphEntry), limit);
+    Charge(minimum, impulseTotal, sizeof(pmx21::Impulse), limit);
 
     EnsureSize(vertexTotal);
     EnsureSize(boneTotal);
     EnsureSize(groupTotal);
     EnsureSize(uvTotal);
     EnsureSize(materialTotal);
+    EnsureSize(impulseTotal);
 
     auto result = std::unique_ptr<MorphDefinitionSnapshot>(
         new MorphDefinitionSnapshot);
@@ -303,6 +317,7 @@ std::unique_ptr<MorphDefinitionSnapshot> MorphDefinitionSnapshot::Capture(
     value.groupEntries.resize(static_cast<std::size_t>(groupTotal));
     value.uvEntries.resize(static_cast<std::size_t>(uvTotal));
     value.materialEntries.resize(static_cast<std::size_t>(materialTotal));
+    value.impulseEntries.resize(static_cast<std::size_t>(impulseTotal));
     value.baseVertexEntries.resize(
         static_cast<std::size_t>(baseMorphCount));
     if (pmx) {
@@ -364,6 +379,7 @@ std::unique_ptr<MorphDefinitionSnapshot> MorphDefinitionSnapshot::Capture(
     std::uint64_t groupOffset = 0;
     std::uint64_t uvOffset = 0;
     std::uint64_t materialOffset = 0;
+    std::size_t impulseOffset = 0;
     for (std::uint64_t index = 0; index < morphCount; ++index) {
         const std::size_t slot = static_cast<std::size_t>(index);
         const mdl::MorphRecord& sourceMorph = morphs[slot];
@@ -466,6 +482,19 @@ std::unique_ptr<MorphDefinitionSnapshot> MorphDefinitionSnapshot::Capture(
             materialOffset += active.count;
             break;
         }
+        case 10: {
+            definition.impulseCount = active.count;
+            table.offset = impulseOffset;
+            const auto* entries = static_cast<const pmx21::Impulse*>(active.entries);
+            for (std::uint32_t entry = 0; entry < active.count; ++entry) {
+                const auto& offset = entries[entry];
+                if (!(offset.rigid == -1 || ValidSigned(offset.rigid, model.rigidCount)) ||
+                    offset.local > 1 || !Finite(offset.velocity, 3) || !Finite(offset.torque, 3))
+                    throw std::invalid_argument("morph definition snapshot impulse entry");
+                value.impulseEntries[impulseOffset++] = offset;
+            }
+            break;
+        }
         default: {
             const std::size_t family =
                 static_cast<std::size_t>(active.kind - 3);
@@ -518,6 +547,7 @@ std::unique_ptr<MorphDefinitionSnapshot> MorphDefinitionSnapshot::Capture(
     Charge(retained,
            static_cast<std::uint64_t>(value.materialEntries.capacity()),
            sizeof(mdl::PmxMaterialMorphEntry), limit);
+    Charge(retained, value.impulseEntries.capacity(), sizeof(pmx21::Impulse), limit);
     Charge(retained,
            static_cast<std::uint64_t>(value.baseVertexEntries.capacity()),
            sizeof(mdl::PmdVertexMorphEntry), limit);
@@ -534,6 +564,15 @@ std::unique_ptr<MorphDefinitionSnapshot> MorphDefinitionSnapshot::Capture(
 
 std::uint32_t MorphDefinitionSnapshot::MorphCount() const noexcept {
     return impl_ ? static_cast<std::uint32_t>(impl_->morphs.size()) : 0;
+}
+
+bool MorphDefinitionSnapshot::ImpulseAt(std::uint32_t morph, std::uint32_t entry,
+                                       pmx21::Impulse& out) const noexcept {
+    if (!impl_ || morph >= impl_->tables.size()) return false;
+    const auto& table = impl_->tables[morph];
+    if (table.kind != 10 || entry >= table.count) return false;
+    out = impl_->impulseEntries[static_cast<std::size_t>(table.offset) + entry];
+    return true;
 }
 
 std::uint32_t MorphDefinitionSnapshot::VertexCount() const noexcept {

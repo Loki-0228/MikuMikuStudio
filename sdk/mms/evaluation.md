@@ -1,14 +1,14 @@
 # 冻结动作与骨架场景求值
 
-`mms.scene.evaluate` 1.6 提供已注册通道采样、独立骨架场景帧、同源网格及材质数值读取。[C 接口表](include/mms/evaluation.h)保留 1.0 至 1.5 的函数。插件在 UI 线程通过 `MmsHostV1::queryService` 查询，随后可以缓存返回的函数表。
+`mms.scene.evaluate` 提供相机、骨骼和表情登记键快照及有符号区间写回、通道采样、独立骨架场景帧、同源网格和材质读取。插件在 UI 线程通过 `MmsHostV1::queryService` 查询并缓存函数表。[C 接口表](include/mms/evaluation.h)
 
-完整配置的生产插件运行时开放此服务，当前通道能力掩码为 `7`。`MMD_ORIGINAL_PROFILE` 配置的 `CreateEvaluationStore` 工厂返回空对象，未开放此服务。插件以服务查询及对应能力函数的结果判断可用性，不能仅根据 SDK 头文件判断。
+完整配置的生产插件运行时开放此服务。1.0–1.25 的通道能力掩码为 `7`。1.26 的能力查询另有 `MMS_EVALUATION_CAP_ACCESSORY_MOTION`，对应专用创建函数 `createAccessoryMotionSource`。1.27 增加 `MMS_EVALUATION_CAP_ACCESSORY_TRANSFORM`，1.28 增加 `MMS_EVALUATION_CAP_ACCESSORY_MOTION_WRITE`，1.29 增加 `MMS_EVALUATION_CAP_ACCESSORY_CURVE_WRITE`，1.30 增加 `MMS_EVALUATION_CAP_ACCESSORY_POSITIVE_CURVE_WRITE`，1.31 增加 `MMS_EVALUATION_CAP_ACCESSORY_TAIL_CURVE_WRITE`，1.32 增加 `MMS_EVALUATION_CAP_IMPULSE_INPUTS`。`MMD_ORIGINAL_PROFILE` 配置的 `CreateEvaluationStore` 工厂返回空对象，未开放此服务。插件以服务查询和相应能力函数的结果判断功能可用性。
 
 ## 求值范围
 
 一次 `createSource` 冻结一个模型的已注册骨骼通道，包括原生关键帧及其插值、MMS 自由曲线、尺度关键帧及其插值。未注册的当前编辑姿态不属于采样内容。创建和采样均不移动播放头，不覆盖编辑姿态，不推进物理，也不写入工程或撤销历史。
 
-`sampleBone` 返回层级变换之前的局部通道，尚未叠加 IK、表情、动作层或物理。1.4 场景帧另行求值骨架；服务不声明 `MMS_STAGE_ANIMATED` 支持。附件、相机、灯光和其他非模型对象不在当前捕获范围内。
+`sampleBone` 返回层级变换之前的局部通道，尚未叠加 IK、表情、动作层或物理。1.4 场景帧另行求值模型骨架。相机登记键使用 1.13 的专用快照入口。
 
 1.1 的 `createSourceChannels` 可选择骨骼通道、表情权重，或同时选择两者。表情结果是已注册的直接权重，包括原生关键帧与 MMS 自由曲线。结果保留负数和超过 `1` 的有限权重，不夹取到 `[0, 1]`。该表情权重采样入口不展开 group 或 flip，也不计算顶点、骨骼、UV、材质或其他表情形变；1.4 骨架场景帧会另行合成骨骼表情。当前未注册的表情编辑值不参与采样。本次扩展不改变 VMD 格式、插值协议或标记策略。
 
@@ -29,10 +29,294 @@
 | `1, 4` | `MmsEvaluationApiV1_4` | 232 | `size = 232, major = 1, minor = 4` |
 | `1, 5` | `MmsEvaluationApiV1_5` | 288 | `size = 288, major = 1, minor = 5` |
 | `1, 6` | `MmsEvaluationApiV1_6` | 320 | `size = 320, major = 1, minor = 6` |
+| `1, 7` | `MmsEvaluationApiV1_7` | 352 | `size = 352, major = 1, minor = 7` |
+| `1, 8` | `MmsEvaluationApiV1_8` | 392 | `size = 392, major = 1, minor = 8` |
+| `1, 9` | `MmsEvaluationApiV1_9` | 400 | `size = 400, major = 1, minor = 9` |
+| `1, 10` | `MmsEvaluationApiV1_10` | 408 | `size = 408, major = 1, minor = 10` |
+| `1, 11` | `MmsEvaluationApiV1_11` | 440 | `size = 440, major = 1, minor = 11` |
+| `1, 12` | `MmsEvaluationApiV1_12` | 448 | `size = 448, major = 1, minor = 12` |
+| `1, 13` | `MmsEvaluationApiV1_13` | 472 | `size = 472, major = 1, minor = 13` |
+| `1, 14` | `MmsEvaluationApiV1_14` | 480 | `size = 480, major = 1, minor = 14` |
+| `1, 15` | `MmsEvaluationApiV1_15` | 488 | `size = 488, major = 1, minor = 15` |
+| `1, 16` | `MmsEvaluationApiV1_16` | 496 | `size = 496, major = 1, minor = 16` |
+| `1, 17` | `MmsEvaluationApiV1_17` | 504 | `size = 504, major = 1, minor = 17` |
+| `1, 18` | `MmsEvaluationApiV1_18` | 512 | `size = 512, major = 1, minor = 18` |
+| `1, 19` | `MmsEvaluationApiV1_19` | 520 | `size = 520, major = 1, minor = 19` |
+| `1, 20` | `MmsEvaluationApiV1_20` | 536 | `size = 536, major = 1, minor = 20` |
+| `1, 21` | `MmsEvaluationApiV1_21` | 568 | `size = 568, major = 1, minor = 21` |
+| `1, 22` | `MmsEvaluationApiV1_22` | 576 | `size = 576, major = 1, minor = 22` |
+| `1, 23` | `MmsEvaluationApiV1_23` | 584 | `size = 584, major = 1, minor = 23` |
+| `1, 24` | `MmsEvaluationApiV1_24` | 592 | `size = 592, major = 1, minor = 24` |
+| `1, 25` | `MmsEvaluationApiV1_25` | 608 | `size = 608, major = 1, minor = 25` |
+| `1, 26` | `MmsEvaluationApiV1_26` | 640 | `size = 640, major = 1, minor = 26` |
+| `1, 27` | `MmsEvaluationApiV1_27` | 648 | `size = 648, major = 1, minor = 27` |
+| `1, 28` | `MmsEvaluationApiV1_28` | 656 | `size = 656, major = 1, minor = 28` |
+| `1, 29` | `MmsEvaluationApiV1_29` | 664 | `size = 664, major = 1, minor = 29` |
+| `1, 30` | `MmsEvaluationApiV1_30` | 672 | `size = 672, major = 1, minor = 30` |
+| `1, 31` | `MmsEvaluationApiV1_31` | 688 | `size = 688, major = 1, minor = 31` |
+| `1, 32` | `MmsEvaluationApiV1_32` | 704 | `size = 704, major = 1, minor = 32` |
+| `1, 33` | `MmsEvaluationApiV1_33` | 712 | `size = 712, major = 1, minor = 33` |
+| `1, 34` | `MmsEvaluationApiV1_34` | 720 | `size = 720, major = 1, minor = 34` |
+| `1, 35` | `MmsEvaluationApiV1_35` | 768 | `size = 768, major = 1, minor = 35` |
 
-每个新版本保留前一版本的全部函数，所有版本共用 `context` 和句柄。返回的 `context` 属于当前插件实例，调用方原样传给表内函数。表版本不等于通道能力；插件应分别通过 `getCapabilities`、`getSceneCapabilities`、`getMeshCapabilities` 和 `getMaterialCapabilities` 查询能力。查询缓冲区小于所请求表的大小时返回 `MMS_E_ARGUMENT`，不会降级写入旧表。主版本不匹配或次版本大于 `6` 时返回 `MMS_E_VERSION`。失败保留输出缓冲区，成功只写所请求版本的表。
+每个新版本保留前一版本的全部函数，所有版本共用 `context` 和句柄。返回的 `context` 属于当前插件实例，调用方原样传给表内函数。表版本和能力函数共同决定可用的能力。查询缓冲区小于所请求表的大小时返回 `MMS_E_ARGUMENT`。主版本不匹配或次版本不受支持时返回 `MMS_E_VERSION`。失败保留输出缓冲区，成功只写所请求版本的表。
 
 在插件清单中声明 `capabilities: ["scene.evaluate"]`。若插件必须依赖此服务，在 `requiresServices` 中增加 `{"id":"mms.scene.evaluate","major":1,"minMinor":0}`。必须调用表情入口的插件将 `minMinor` 设为 `1`，必须调用显示或 IK 入口的插件设为 `2`。需要区分地面与继承父级的插件设为 `3`，需要独立骨架场景帧的插件设为 `4`。其他清单字段沿用 [SDK 入门](README.md) 的约定。可选功能不应把此服务声明为必需，应在查询失败后关闭对应功能。
+
+## 1.35 冻结附件网格帧
+
+查询 `mms.scene.evaluate` 1.35 和 `MMS_EVALUATION_CAP_ACCESSORY_MESH`。在 UI 线程以 `mms.scene` 返回的附件身份调用 `createAccessoryMeshSource`，捕获原始附件几何、已登记动作、外亲和当前网格缓存绑定。来源也可用于 1.26 的动作读取和 1.27 的变换采样。已取得的来源和帧随句柄生命周期保留，切换工程或移除对象后仍可读取。
+
+`sampleAccessoryMesh` 可在工作线程以有符号有理秒数生成附件网格帧。存在外亲时传入同代、同修订且时间相同的 `sceneFrame`，时间以约分后的分数比较。附带的 `placement` 沿用 1.27 的行向量矩阵和缩放约定。`MMS_ACCESSORY_MESH_VISIBLE` 表示该时刻附件可见且含有三角形。
+
+`describeAccessoryMeshFrame` 返回冻结的顶点、索引和材质段数量。三个批量读取入口每次最多 4096 行。顶点使用左手附件局部坐标，附加 UV 填零，材质段按原附件材质编号排列。支持原始网格、导入的 Alembic、动态 FBX 和有区间的原生附件缓存。世界空间缓存点在采样时用附件矩阵转换回局部空间，要求矩阵可逆。拓扑可随时间变化，区间外恢复原网格。
+
+问询源和网格帧的 `maxRetainedBytes` 分别限制保留量，零使用服务上限。失败保留输出，含有旧效果层的缓存返回 `MMS_E_UNSUPPORTED`。插件通过基础表的 `retain` 和 `release` 管理来源与帧。
+
+## 1.34 跨模型有符号骨骼区间登记
+
+查询 `mms.scene.evaluate` 1.34 和 `MMS_EVALUATION_CAP_SIGNED_BONE_MOTION_BATCH`，用 `replaceSignedBoneMotionBatch` 提交 `MmsBoneMotionBatchV1`。快照归属、输入寿命、轨道顺序和整批额度沿用 1.33。每个模型可以独立选择纯负帧、跨零或非负区间。跨零或从零开始的区间要求每条目标轨道提交零帧键。纯负帧区间以已有零帧键作为右端基准。负键支持 [1.10 的原生或线性插值及物理字段](#110-有符号骨骼动作区间写回)。
+
+宿主一次准备负帧作者数据、非负登记键和当前播放位置所需的姿态。提交、撤销和重做同时更新全部目标模型，原生键及负帧作者数据随 PMM 保存。坏键、过期来源和预算不足在发布前拒绝整批。1.33 的 `replaceBoneMotionBatch` 继续接受非负区间。显式事务使用 [`mms.edit` 1.4](edit.md#14-跨模型有符号骨骼事务暂存)。
+
+## 1.33 跨模型骨骼区间登记
+
+`replaceBoneMotionBatch` 使用 `MmsBoneMotionBatchV1` 提交多个模型的登记区间。查询 1.33 的函数表和 `MMS_EVALUATION_CAP_BONE_MOTION_BATCH` 探测支持。`models` 填写 `MmsBoneMotionBatchModelV1` 的布局大小和 `recordVersion = 1`。每行包含调用方所有的骨骼动作快照句柄及该模型的非负区间。模型通过快照的对象身份和代次解析，可以在相机模式调用。当前选中的模型与播放头位置保留。
+
+区间、控制点、帧零及选区规则沿用 1.9。每个模型最多一行，总计最多 128 个模型、65,536 条轨道和 65,536 个键。各行可以使用不同的首尾帧。宿主在写入前检查全部快照及键，并一次发布各模型的关键帧和场景最大登记帧。准备失败时所有模型保持原状。成功写入进入一条宿主撤销记录，并随 PMM 保存。无变化的请求成功返回，保留历史。
+
+输入数组只在调用期间借用。调用必须在宿主 UI 线程的场景空闲点执行。区间可直接使用 [物理烘焙骨骼键](physics-simulation.md#15-读取可登记的刚体烘焙骨骼键)。需要与插件的其他参与者共用显式事务时，查询 [`mms.edit` 1.3](edit.md#13-跨模型骨骼事务暂存)。
+
+## 1.32 冻结冲量表情输入
+
+查询 1.32 和 `MMS_EVALUATION_CAP_IMPULSE_INPUTS`。使用本插件拥有的骨架、网格或材质场景帧句柄，并按 `frameModelAt` 的模型编号调用 `frameImpulseCount` 和 `frameImpulseAt`。这两个入口可在工作线程读取，失败保留输出。无有效指令的模型返回数量零。
+
+每条指令包含 PMX 模型内刚体编号、原始线冲量及角冲量、有效权重和标记。顺序与本体播放的同一模型一致。按表情顺序处理直接输入、应用翻转后的权重，并按组的条目顺序展开一层。零权重和未绑定项跳过，重复刚体的指令保持原顺序。数值保留有限的负权重和超过 1 的权重。
+
+`MMS_EVALUATION_IMPULSE_LOCAL` 要求求解器以应用时的刚体朝向旋转加权冲量。`MMS_EVALUATION_IMPULSE_RESET` 清除刚体线速度、角速度、力和力矩累加项。消费方在同一物理子步中按原顺序处理，按实际参与情况跳过静态、运动学或停用刚体。场景帧仍然返回物理前的骨骼及几何结果。读取这些输入不会推进仿真或改变播放头。指令数据计入场景帧及工作区额度。
+
+## 1.31 最后一个负帧键到零帧的附件曲线
+
+插件查询 1.31 与 `MMS_EVALUATION_CAP_ACCESSORY_TAIL_CURVE_WRITE`。`describeAccessoryTail` 返回冻结来源的末负帧号与该区间的有效插值模式。没有负帧登记时，描述返回零帧与旧版模式。工作线程可使用已持有的来源读取此信息。
+
+- 在空闲相机模式的 UI 线程调用 `replaceAccessoryTailCurves`，使用本插件捕获的当前附件来源。模式及端点由宿主校验，已变更的轨道要求重新捕获。成功的曲线替换或清除进入普通撤销重做，并随 PMM 保存。
+- 作者模式 `MMS_ACCESSORY_CURVE_AUTHORED` 复用 1.29 的十条标量通道和阶跃外亲序列，各自从末负帧开始并在零帧结束。标量点和外亲点合计最多 65,536 个。外亲使用场景中的模型代次和骨骼 BIND ID。
+- 原生模式 `MMS_ACCESSORY_CURVE_NATIVE` 选择附件原生插值。旧版模式 `MMS_ACCESSORY_CURVE_LEGACY` 清除区间覆盖。两种模式使用两个有类型的空跨度。无负帧登记时，原生和作者模式返回 `MMS_E_NOT_FOUND`。
+- 区间覆盖仅对两个端点之间生效。精确端点仍沿用各自轨道的登记采样，已有登记键和相邻自由曲线继续独立保存。覆盖跟随提交时的末负帧登记键。插入更晚的负帧键时，原绑定暂时停用。锚点帧号保持原样时，暂时停用的覆盖也随 PMM 保存。重开后撤除更晚的负帧键，原绑定可再次生效。移动锚点不会平移曲线。
+- 冻结来源始终返回捕获时的状态。C++17 插件可通过 `EvaluationAccessoryMotionServices::QueryTail` 协商，并调用 `EvaluationAccessoryMotionSource::DescribeTail` 与 `ReplaceTailCurves`。
+
+## 1.30 附件非负帧自由曲线写回
+
+插件从 `mms.scene.evaluate` 1.30 查询 `MMS_EVALUATION_CAP_ACCESSORY_POSITIVE_CURVE_WRITE`，并以当前附件来源调用 `replacePositiveAccessoryMotionCurves`。写回在空闲相机模式的 UI 线程执行。十条标量通道沿用 1.29 的顺序和单位，外亲使用阶跃的模型代次及骨骼 BIND ID。每条标量通道和外亲序列均从零帧开始，可以各自结束于不同帧。合计最多 65,536 个点。所有帧点的并集写入原生登记镜像。
+
+`MMS_ACCESSORY_POSITIVE_CURVE_REMOVE` 使用两段空的有类型跨度，清除自由曲线覆盖并保留当前原生登记镜像。替换和移除共用普通撤销重做及 PMM 保存。已有负帧登记与自由曲线保持原样。末负帧到零帧的原生与旧版插值采用原生零帧数据。该区间的独立覆盖见 1.31。无负帧登记的轨道在负时刻取有效零帧。已捕获来源继续返回编辑前的样本。C++17 插件可用 `QueryPositiveCurveWrite`、`ReplacePositiveCurves` 和 `RemovePositiveCurves`。
+
+## 1.29 负帧附件自由曲线写回
+
+查询 1.29 和 `MMS_EVALUATION_CAP_ACCESSORY_CURVE_WRITE`，并以当前附件来源调用 `replaceNegativeAccessoryMotionCurves`。每条编辑指定现有负帧登记键，编辑按目的帧严格升序排列。请求最多包含 256 个目的帧和合计 65,536 个标量与外亲点。整批编辑进入一笔共同历史。宿主在空闲相机模式的 UI 线程接受写入，既有冻结快照继续提供原来的样本。
+
+自由曲线模式要求十条标量通道及一条外亲点序列。标量顺序为位置 XYZ、旋转 XYZ、缩放、不透明度、可见、投影。旋转值用弧度，斜率用弧度每帧。可见和投影用 0 或 1 的阶跃。外亲点用模型对象代次及骨骼 BIND ID；无外亲时两个标识均为零。各条通道及外亲序列覆盖前一登记帧到目的帧，首个负帧登记只能使用该帧上的单点。曲线沿用附件编辑器的数值范围，例如缩放为 `[0.000001, 1000000]`。
+
+自由曲线更新目的帧登记值。原生与旧版模式使用空的有类型标量和外亲跨度，保留当前登记值。普通保存把负帧附件作者数据写到独立 PMM 扩展。扩展过期或损坏时恢复原有登记键和选区。普通撤销重做同步恢复登记值、模式及作者数据。C++17 入口为 `EvaluationAccessoryMotionServices::QueryCurveWrite` 与 `EvaluationAccessoryMotionSource::ReplaceNegativeCurves`。
+
+## 1.28 附件登记键区间写回
+
+`replaceAccessoryMotionRange` 接收当前附件来源，替换有符号闭区间内的登记值。请求及每个键与局部姿态均使用 `1, 0` 头。键的类型为 `MmsAccessoryMotionKeyV1`，帧号严格递增，至多 `MMS_MOTION_MAX_KEYS_PER_WRITE` 条。包含零帧的区间必须提供零帧键。排除零帧的区间可用空的有类型 `MmsSpan` 删除登记。现有键选择按帧保留，输入的 `MMS_MOTION_KEY_SELECTED` 作为元数据接受，新键以未选中状态加入。
+
+通过 `mms.scene` 的当前模型代次和骨骼 BIND ID 指定外亲。无外亲时模型和骨骼标识均置零。未解析的外亲不可写入。位置与局部旋转、缩放和不透明度须为有限值，不透明度范围为 `[0, 1]`，可见与投影开关为 `0` 或 `1`。
+
+写回限定在空闲相机模式的 UI 线程。宿主校验附件代次与轨道内容，已修改的同一轨道返回 `MMS_E_STALE`。有正帧自由曲线时，改变其原生登记镜像的请求返回 `MMS_E_UNSUPPORTED`。负帧的自由曲线端点及进入该端点的前驱同样受保护。满足这些条件的整笔修改进入一次共同历史，可通过普通撤销重做以及保存 PMM 后重开验证。既有冻结来源可继续读取；插件需要再次捕获来读取新状态或继续写入。
+
+C++17 插件可通过 `EvaluationAccessoryMotionServices::QueryWrite` 协商并调用 `EvaluationAccessoryMotionSource::ReplaceRange`。
+
+## 1.27 附件世界变换
+
+`sampleAccessoryTransform` 返回 1.26 的局部样本和 4×4 附件世界矩阵。它沿用附件渲染的行主序、行向量和左手坐标约定。计算顺序为缩放（存储倍率 × 10）、Z／X／Y 旋转和局部平移。有外亲时再乘骨骼绑定位置的平移及求值骨骼的刚性变形矩阵。零倍率和负倍率均可求值。
+
+有外亲时将附件源与同一场景代次、场景修订和宿主修订的求值帧配对。帧的有理时间须相同，等价分数可以配对。负帧下使用 1.20 的有符号场景帧。无外亲可传空帧句柄。若传入帧，宿主仍校验来源与时间。无帧的骨骼外亲返回 `MMS_E_NOT_READY`，未解析或帧中缺少的外亲返回 `MMS_E_NOT_FOUND`，混用不同来源修订返回 `MMS_E_STALE`，时间不一致返回 `MMS_E_ARGUMENT`。失败时保留调用方输出。插件可在工作线程对保留的来源和帧继续求值，即使主工程已切换。骨骼继承所给场景帧的求值范围，其独立捕获不推进现场物理仿真。
+
+C++17 插件可用 `EvaluationAccessoryMotionServices::QueryTransform` 协商版本，并调用来源的 `SampleTransform`。
+
+## 1.26 附件局部动作快照
+
+`createAccessoryMotionSource` 在 UI 线程根据 `mms.scene` 提供的附件对象 ID 和代次捕获附件动作。查询头为 `1, 0`，`flags` 与 `reserved` 均置零。捕获使用现有的单源、每插件与全局保留预算。通过旧表的 `retain` 和 `release` 管理同一来源。`describeAccessoryMotion` 返回冻结时的场景代次、修订、登记键数量、捕获 ID 和保留字节数。
+
+`readAccessoryMotionKeys` 按有符号帧号升序读取严格索引区间，包含零帧及捕获时的登记键选择标记。每次可读取至多 `MMS_MOTION_MAX_KEYS_PER_READ` 条。区间长度为零时输出数组可为空。自由曲线的隐藏点通过采样求值，登记键枚举以时间轴登记为准。
+
+`sampleAccessoryMotion` 接受 30 fps 基准的有符号有理数秒。输出含局部位置、XYZ 欧拉弧度、缩放倍率、存储的不透明度、可见和阴影开关。原生非负帧采用普通 30 fps 的变换阶跃及缩放、不透明度插值。MMS 自由曲线以捕获内容求值。负帧沿用负帧轨的端点与区间模式，末负帧到零帧的采样采用冻结时的区间覆盖或旧版插值。附件没有负帧键时，负时刻采样取有效零帧值。精确有理边界决定可见、阴影和外亲等离散状态的切换。
+
+外亲状态标明无外亲、已解析到骨骼、或未解析。已解析时返回捕获时的模型 ID、代次和骨骼 BIND ID。返回的姿态在该外亲空间内，可用于读取和分析局部动作。世界矩阵通过 1.27 读取，登记键通过 1.28 写回。插件自定义的任意采样回调尚待开放。
+
+描述、枚举与采样可在工作线程执行。插件持有快照后，普通编辑、删除、同槽对象复用及工程更换均不会改变其结果。C++17 插件可通过 `EvaluationAccessoryMotionServices` 和 `EvaluationAccessoryMotionSource` 使用此版本。
+
+## 1.25 最后一个负帧键到零帧的环境曲线
+
+通过 `describeEnvironmentTail` 从冻结来源读取指定轨道的区间起点和插值模式。没有负帧登记键时返回起点 0 与旧版模式。该读取可从工作线程调用。C++17 插件可以用 `QueryTail` 协商、用 `DescribeTail` 读取。
+
+- 在空闲相机模式的 UI 线程调用 `replaceEnvironmentTailCurves` 或 C++17 的 `ReplaceTailCurves`。每次编辑一条轨道，并接入共同历史。其来源代次及目标轨道的内容须与当前工程匹配。同样的写入不新增撤销项。
+- 作者模式复用 1.23 的全通道规则。每条通道必须从当前最后一个负帧登记键开始并在零帧结束。曲线只对严格介于两个端点的时间生效。精确的负帧登记点和零帧分别由原轨道求值，允许这段曲线的端点值与原有求值不同。原生模式使用负帧原生插值，旧版模式清除覆盖。两种模式都传入有类型的空通道跨度。
+- 作者模式和原生模式要求至少一个负帧登记键。覆盖绑定到提交时的末尾负帧键。插入更晚的负帧键会暂时停用旧绑定，恢复原末键可重新启用。移动末键不会平移曲线。可用旧版模式清除该轨道的绑定。
+- 写回不修改原生零键、负帧登记值或其他曲线。宿主将覆盖及其绑定随 PMM 保存。已捕获来源保留捕获时的模式与采样。
+
+## 1.24 非负环境曲线写回
+
+`replacePositiveEnvironmentCurves` 替换灯光、自阴影或重力的一条完整非负曲线轨道。使用本插件捕获的环境来源，在空闲相机模式的 UI 线程提交。C++17 调用入口为 `QueryPositiveCurveWrite`、`ReplacePositiveCurves` 和 `RemovePositiveCurves`。
+
+- 提交 1.23 所定义的全部通道。每条通道从零帧开始，最多提交 65536 个曲线点。不同通道可使用不同帧点。原生登记表使用所有帧点的并集，并在各登记帧保存所有通道的求值。仍存在的登记帧沿用选区和原生附加字段。
+- 提交 `MMS_ENVIRONMENT_CURVE_REMOVE` 与计数为零、步长为 `sizeof(MmsEnvironmentCurveLaneV1)`、记录版本为 1 的跨度，清除自由曲线并保留当前原生登记表。当前没有自由曲线时，这项操作不新增撤销记录。
+- 已捕获的来源保持可读。写回或移除只校验目标轨道及工程代次。有符号登记及负帧作者数据保持原样。正帧写入更新原生零键时，末负帧到零帧的原生或旧版插值会使用更新后的零键。
+- 写入走宿主共同历史，支持撤销、重做和 PMM 保存重开。正轨写入和撤销可以在负帧播放头执行。
+
+## 1.23 负帧环境曲线写回
+
+用 `replaceNegativeEnvironmentCurves` 在空闲相机模式的 UI 线程写入灯光、自阴影或重力曲线。每次请求使用本插件的 1.21 环境来源句柄，提交一条轨道的一组有序负帧登记键。请求内所有修改共同提交或撤销。C++17 插件可用 `EvaluationEnvironmentMotionServices::QueryCurveWrite` 协商，再从捕获来源调用 `ReplaceNegativeCurves`。
+
+- 每个编辑项指定一个已登记的负帧键，曲线覆盖前一登记键到该键的进入区间。该轨的首个负帧键可提交逐通道单点。1.24 和 1.25 分别提供非负曲线及零帧前导区间的独立操作。
+- `MMS_ENVIRONMENT_CURVE_AUTHORED` 要求提供完整通道，按灯光方向 XYZ 与 RGB、自阴影模式与距离、重力加速度与方向 XYZ、噪声量和噪声开关的顺序填写。各通道按帧号严格递增，并包含区间首尾。隐藏点可以使用阶跃、线性或贝塞尔插值。自阴影模式、重力噪声量和开关是整数阶跃通道。权重范围为 `[0.0001, 0.9999]`，相邻句柄权重之和至多为 `0.9999`。
+- 作者模式将端点同步到登记值，用于后续原生和旧版插值段。`MMS_ENVIRONMENT_CURVE_NATIVE` 与 `MMS_ENVIRONMENT_CURVE_LEGACY` 切换进入区间的插值规则，保留当前登记值。切换时传入计数为零、步长为 `sizeof(MmsEnvironmentCurveLaneV1)`、记录版本为 1 的跨度。
+- 每次最多编辑 256 个登记键及 65536 个曲线点。目标轨道的登记值或作者状态变化后需重新捕获。选区变化不使来源失效，其他轨道的变化允许继续使用原来源。旧来源始终可读，写入无变化时不新增撤销项。已提交的曲线和插值模式跟随 PMM 保存。
+
+## 1.22 环境轨道登记键写回
+
+协商 1.22 后，`replaceEnvironmentMotionRange` 可以在一次共同历史事务中替换灯光、自阴影或重力的一段登记键。使用本插件的环境来源句柄，在空闲的相机模式下从 UI 线程提交。C++17 插件可用 `EvaluationEnvironmentMotionServices::QueryWrite` 协商，再从捕获的来源调用 `ReplaceRange`。
+
+- 区间包含首尾，接受负帧和非负帧。输入行按帧号严格递增。区间内省略的键会删除，区间外的键保留。包含零帧时必须提供零帧行。区间完全位于零帧一侧时，空记录可删除该区间。
+- 轨道参数确定联合体成员。方向、RGB、距离和加速度必须为有限值，自阴影模式为 0–2，距离为 0–1，重力噪声开关为 0 或 1。新形成的原生区间必须适合宿主插值。记录头为 1.0，跨度记录版本为 1。选中标记作为读取元数据接受，原有登记键沿用原有选中状态，新键默认未选中。曲线覆盖标记由宿主生成。
+- 写入检查工程代次以及目标轨道的登记值与作者状态。目标变化返回 `MMS_E_STALE`，可重新捕获后再写。其他轨道的编辑允许复用原来源。旧来源一直可读，写入无实际变化时不新增撤销项。
+- 登记键替换会保留独立作者数据。会改变现有作者曲线的提交返回 `MMS_E_UNSUPPORTED`。要改变自由曲线本身，需要对应的曲线写入能力。输入无效或准备失败时，正负两侧都保持原值。
+
+## 1.21 冻结灯光、自阴影和重力轨道
+
+通过 `createEnvironmentMotionSource` 在 UI 线程同时冻结三条登记轨道及可采样的自由曲线。调用 `describeEnvironmentMotion` 查询场景代次、修订、实际占用及各轨登记键数量。调用 `readEnvironmentMotionKeys` 读取指定轨道的有符号顺序登记键，包括零键、选中状态和自由曲线覆盖标记。键记录的联合体成员由轨道参数决定。自由曲线的隐藏点参与求值，登记键枚举只返回登记数据。C++17 提供 `EvaluationEnvironmentMotionServices` 和 `EvaluationEnvironmentMotionSource`。
+
+- `sampleEnvironmentMotion` 在一个 30 fps 有符号有理时刻返回灯光方向和 RGB、自阴影模式和距离、重力方向、加速度、整数噪声及开关。结果是时间轴原始数值。求值不推进物理，不构造灯光矩阵或阴影贴图，也不读取未登记的面板草稿。
+- 默认使用冻结轨道的播放规则。非负原生灯光线性插值，重力噪声按整数截断插值，噪声开关和自阴影模式取前键并在登记边界切换。自阴影距离默认保持前键。传入 `MMS_ENVIRONMENT_INTERPOLATE_ADJACENT_SHADOW` 可在相邻的非负原生键之间插值距离，适用于宿主启用子帧插值的情形。该选项不改写自由曲线或负帧区间。
+- 正向作者曲线按各自的连续或阶跃轨道求值。负帧区间沿用宿主负帧插值。没有 1.25 零帧覆盖时，末负帧区间接入原生零键。无负帧登记的轨道在负时间保持有效零帧值。原生重力的模式按播放规则解析，面板逐帧定位时可能显示下一登记键的开关。
+- 描述、分页读取、采样及句柄的保留和释放可在工作线程调用。捕获遵循现有每来源、每插件和全局预算。输入失败不写出新句柄，读取和采样失败保持输出原样。PMM 重开或后续编辑不会改变旧来源。
+
+## 1.20 有符号时间的冻结场景求值
+
+在 UI 线程调用 `createSignedSceneSource` 冻结同一场景的正负帧模型数据。24 字节的 `MmsEvaluationSignedSceneQueryV1` 使用 `kind` 选择骨架、网格、材质或材质引用，分别沿用 1.4 至 1.7 对应来源的读取接口。C++17 插件用 `EvaluationSignedSceneServices::Query` 协商并按来源类型调用 `Capture`。
+
+- `evaluateSignedFrame` 接收本插件的有符号场景来源和 `MmsEvaluationFrameQueryV1`，可从工作线程调用。时间使用有符号有理秒，原生时间轴为 30 帧每秒。负帧的离散状态使用精确帧下界，连续通道用有理时间转换求值，紧邻键的分数会保持在正确一侧。冻结来源和结果通过原有 `retain`／`release` 管理。保存、重开、删除模型及历史操作不改变已获取的来源或帧。
+- 负帧从冻结的零帧运动开始叠加原生、旧版和作者自由曲线骨骼与表情，使用负帧登记的可见性、IK 开关及外亲身份。骨骼、CPU 蒙皮顶点和材质使用同一份表情权重。绑定到真实模型的外亲必须指向捕获场景中有效骨骼。地面与继承外亲分别保留。求解仍按原有骨架顺序，实时物理不参与。
+- 旧 `evaluateFrame` 仍只接受非负时间。若调用 `evaluateSignedFrame` 时传入旧来源，返回 `MMS_E_UNSUPPORTED`。无效查询、超额预算、未拥有的句柄沿用已有错误和输出原样规则。正帧仍按已冻结的原有轨道求值。
+- 1.19 的 `sampleCameraTransform` 可使用新接口生成的同一负帧，求值有外亲的负时间相机。相机和骨架仍需同一场景与历史修订，且时间须严格等价。
+
+## 1.19 冻结相机世界与视图变换
+
+查询 1.19。在同一场景修订中从 UI 线程捕获相机和骨架场景来源。需要自由曲线时用 `createCameraSamplingSource`。对绑定骨骼的相机，先在同一个有理时刻调用 `evaluateFrame`，再将相机来源和该帧交给 `sampleCameraTransform`。两步可在工作线程完成。C++17 提供 `QueryTransform` 和 `SampleTransform`。
+
+- 结果含本地相机通道及一对互逆的 4×4 双精度矩阵 `worldToView` 和 `viewToWorld`。使用左手坐标系、行优先存储和行向量，世界空间眼点位于 `viewToWorld[12..14]`。相机 XYZ、欧拉角与 FOV 等本地数值仍可直接读取。
+- 有外亲时，枢轴取该骨骼经尺度求值后的关节位置。按照实际渲染顺序，将骨骼尺度矩阵的 3×3 转置乘到相机 Y、X、Z 旋转之前，相机 XYZ 是相对于该视图的眼点偏移。无外亲时以相机 XYZ 为枢轴，并沿视图 Z 轴应用登记距离。矩阵仅使用冻结的时间轴输入。视口投影、编辑偏移、临时外亲抑制和实时物理不参与。
+- 无外亲可传零帧句柄，并可在负时间采样。传入帧句柄时须来自同一插件，以及相同的场景代次、场景修订、历史修订和有理时间。等价分数可配对。正负帧相机覆盖仍沿用来源各自的采样语义。工程重开后，可继续用旧相机和旧骨架帧配对。
+- 有外亲却无帧返回 `MMS_E_NOT_READY`，负时间有外亲而无有符号骨架帧时返回 `MMS_E_UNSUPPORTED`。来源修订不匹配返回 `MMS_E_STALE`，帧时刻不匹配返回 `MMS_E_ARGUMENT`，外亲身份无法解析、缺失或句柄不属于调用插件时返回 `MMS_E_NOT_FOUND`。无法稳定求逆的变换返回 `MMS_E_UNSUPPORTED`。失败保留输出，采样不触碰实时场景、播放头或历史。
+
+## 1.18 非负帧相机自由曲线写回
+
+在相机模式下，从 UI 线程调用 `replacePositiveCameraMotionCurves`，使用本插件最新的 `createCameraSamplingSource` 来源。C++17 可用 `QueryPositiveCurveEditing` 和 `ReplacePositiveCurves`。旧表和负帧写入入口仍可用。
+
+- `MmsPositiveCameraCurvesV1` 为 64 字节，`reserved` 置零。以 `flags=0` 提交全部 9 条数值轨和 1 条 BIND 外亲阶跃轨；角度单位、控点和上限沿用 1.17。各轨独立从零帧开始，末帧可不同；末帧后保持该轨最后的值。正交距离在正交区间内必须保持有效。
+- 这是整条非负相机轨的替换。和宿主曲线编辑器一样，各轨保留各自的点和插值，帧号的并集同步成原生登记键。原有登记选择按帧号保留，新帧默认未选中。负帧登记和负帧作者本身不改变；若零帧基准变化，尾负帧到零之间的过渡会相应变化。
+- `MMS_CAMERA_CURVE_REMOVE` 和两个空 span 可清除非负曲线覆盖，同时保留目前的原生登记、选区和插值字节。整个操作可普通撤销、重做和随 PMM 保存。失败不可留下部分修改，原样提交不新增历史；旧快照继续可读，实际改动后须重新捕获才能写入。
+
+## 1.17 负帧相机自由曲线写回
+
+在相机编辑模式下，从 UI 线程调用 `replaceNegativeCameraMotionCurves`。来源须是当前场景中本插件通过 `createCameraSamplingSource` 创建的自有快照。C++17 可用 `EvaluationCameraMotionServices::QueryAuthoredEditing` 和 `EvaluationCameraMotionSource::ReplaceNegativeCurves`。
+
+- 每条编辑指定一个**已有**的负帧相机登记键；条目按帧号严格递增。该登记键拥有通向它的采样区间。替换作者同时同步登记键的终点姿态，保留原选区，曲线中的中间点不成为额外登记键。曲线不会改写相邻作者。正帧曲线另行处理。
+- 提交 9 条数值轨，按 X、Y、Z、RX、RY、RZ、距离、FOV、正交排序，另提交一条外亲阶跃轨。每轨键时间为绝对帧，严格递增且末键必须是指定的负帧登记键。旋转和旋转斜率分别以弧度和弧度/帧表示；FOV 用度。插值属于右键，支持线性、阶跃和带斜率与权重的贝塞尔。正交只接受值 0、1 和阶跃；正交区间的距离必须保持非零，宿主会检查贝塞尔曲线的中间极值。外亲使用当前 BIND 的模型与骨骼身份（或 NONE、全零身份）。
+- `MMS_CAMERA_CURVE_REMOVE` 使用空轨道，移除现有自由曲线并保留登记终点、选区及原有原生控制点；没有原生控制点时恢复线性。空 span 也需填写对应记录大小和版本 1。一次最多 256 个目标、合计 65,536 个数值和外亲点。同一批全部成功或全不生效。
+- 整批是一个历史记录，普通撤销和重做可恢复作者与终点；PMM 保存隐藏曲线点。原样提交不增加历史。真实修改后，旧快照可继续采样但不可用于写入；只出现在隐藏点上的外亲也受当前身份检查。保存重开后，持久的模型和骨骼 ID 保持不变，但外亲输入须重新获取当前场景的模型代次。此版不把 PMM 私有格式、内部模型槽或骨骼序号暴露给插件。
+
+## 1.16 冻结相机自由曲线采样
+
+按 1.16 查询服务后，在 UI 线程调用 `createCameraSamplingSource`，再用继承的 `sampleCameraMotion` 采样。C++17 可用 `EvaluationCameraMotionServices::QueryAuthoredSampling` 后调用 `Capture`。场景查询的 `flags` 和 `reserved` 仍须为零。旧入口 `createCameraMotionSource` 的语义与预算保持不变。
+
+新来源冻结相机自身的自由曲线、原生控制与保形区间。正帧按各通道独立的隐藏点和插值求值；正交模式和外亲以准确的有理时间作阶跃切换。负帧区间沿用宿主的目标键规则，有曲线的目标负键使用自己的曲线。尾负键到零帧仍以原生零帧为线性端点，零帧起则用正向曲线。保留的来源不引用实时编辑器或模型槽，重载后仍可在工作线程取样。
+
+冻结曲线和外亲身份占用调用方的 `maxRetainedBytes` 额度；超额返回 `MMS_E_MEMORY`，不写出句柄。不可冻结的回调返回 `MMS_E_UNSUPPORTED`。采样仍只返回本地通道和外亲身份；不求目标骨骼的世界姿态，也不提供自由曲线写回。
+
+PMM 可保存已存在的负帧相机自由曲线。宿主重新打开工程后，新来源仍可采样这些曲线；旧读取器可继续读取原格式的负帧登记键。若附加曲线记录损坏或不再匹配登记键，宿主忽略整份附加记录并继续加载登记键。
+
+## 1.15 冻结相机登记轨道采样
+
+UI 线程用 `createCameraMotionSource` 捕获轨道；`sampleCameraMotion` 可在工作线程调用。依赖该能力的插件可声明 `minMinor: 15`，也可在初始化时自行协商。C++17 插件可用 `EvaluationCameraMotionServices::QuerySampling` 和 `EvaluationCameraMotionSource::Sample`。采样只依赖该插件自己的快照；工程切换或后续编辑不会改变已捕获的结果，宿主播放头、场景和历史也不会改变。
+
+- `MmsTime` 是有符号有理秒，以每秒 30 帧转换。分母必须非零，输入须落在 `[-2147483646, 2147483646]` 帧。轨道区间外保持最近端点。等价分数得到同一结果，正交标记和 BIND 外亲身份准确到键的有理边界。
+- 同一开放区间内使用左键的正交标记和外亲身份。连续值按右键的原生控制点插值，欧拉旋转三轴共用一路。相邻原生键在右键准确命中前保持左键，跟随普通时间轴的切换规则。旧负键无原生控制时使用线性插值；尾负键到零帧也使用线性插值。值以宿主的浮点精度计算，再以 `double` 返回。
+- `MmsCameraMotionSampleV1` 为 120 字节，只返回本地相机通道（欧拉弧度、FOV 度）、投影模式和冻结的外亲身份，不应用外亲姿态、视口变换或交互预览设置。包含实际生效的相机自由曲线的来源返回 `MMS_E_UNSUPPORTED`；原有登记键读取仍可用。失败保留调用方输出。
+
+## 1.14 有符号相机登记键区间写回
+
+在相机编辑模式下，从 UI 线程调用 `replaceSignedCameraMotionRange`，提交同一插件实例的相机动作快照和 `MmsCameraMotionReplaceV1`。依赖写入的插件可声明 `minMinor: 14`。C++17 插件可用 `EvaluationCameraMotionServices::QueryWritable` 和 `EvaluationCameraMotionSource::ReplaceRange`。同时兼容只读宿主的插件可另行协商 1.13。
+
+- 区间包含首尾。提交的键必须位于区间内，并按有符号帧号严格递增。宿主删除区间内省略的登记键。区间包含零时必须提供零帧。清空非零区间时将 `keys.count` 置零，`stride` 和 `recordVersion` 仍填写 `sizeof(MmsCameraMotionKeyV1)` 和 `1`。每次最多提交 `MMS_MOTION_MAX_KEYS_PER_WRITE` 条。
+- 同帧替换沿用宿主的选中标记，新键初始未选中。快照的 `SELECTED` 和 `CAMERA_MOTION_KEY_CURVE_OVERRIDE` 标志不参与写入。视野角度范围为 `1` 到 `179` 度，非负帧要求整数。正交键距离换算成宿主精度后须非零，并能得到有限的投影比例。原生控制点每项为 `0` 到 `127`，非负帧必须提供。负帧可清除 `NATIVE_CONTROLS` 标志并将控制点置零，使用线性插值。外亲使用当前场景的 BIND 身份，或传入无外亲和全零身份。写入不接受 `UNRESOLVED`；若宿主无法保留历史中的原外亲身份，替换返回 `MMS_E_ARGUMENT`，请先在编辑器中修复失效绑定再捕获。
+- 变更以一个历史记录提交，可整体撤销、重做及保存到 PMM。负帧原生控制点随 PMM 扩展保存。快照保持只读，登记数据变化或工程切换后须重新捕获再提交。相同的键原样写回不新增历史，也不使快照失效。涉及自由曲线的登记键写入可返回 `MMS_E_UNSUPPORTED`，宿主保留现有曲线。
+
+`MmsCameraMotionReplaceV1` 为 40 字节。
+
+## 1.13 已登记相机键快照
+
+用 `createCameraMotionSource` 在 UI 线程捕获工程唯一的相机轨道。`MmsEvaluationSceneQueryV1` 的标志和保留字段置零。模型编辑模式也可捕获。`describeCameraMotion` 提供场景代次、修订、播放帧、相机编辑模式和登记键数。窗口和播放帧保持原位。依赖此能力的清单可声明 `minMinor: 13`。
+
+- `readCameraMotionKeys` 按有符号帧号升序返回登记键，包括负帧和零帧基准。每批最多 `MMS_MOTION_MAX_KEYS_PER_READ` 条，范围无效时保留调用方缓冲区。使用 `retain`、`release` 管理自有句柄。读和引用计数可在工作线程调用，工程切换后原快照仍保留捕获时的键和身份。
+- 相机位置、弧度制欧拉旋转、距离、角度制 FOV、正交和选中状态按捕获时的登记值返回。`MMS_MOTION_KEY_NATIVE_CONTROLS` 标记随键保存的四行六列控制点。没有原生控制点的旧负帧将该字段置零。相机曲线覆盖由快照或负键的 `CURVE_OVERRIDE` 标志报告，后续曲线接口可为这类轨道补充逐通道曲线。
+- 已解析的外亲使用 BIND 的模型和骨骼身份。`MMS_CAMERA_MOTION_PARENT_NONE` 表示没有外亲。`MMS_CAMERA_MOTION_PARENT_UNRESOLVED` 表示源键有外亲引用，但捕获时无法解析，输出身份置零。
+
+`MmsCameraMotionInfoV1` 为 56 字节，`MmsCameraMotionKeyV1` 为 152 字节。C++17 插件可使用 `EvaluationCameraMotionServices` 和 `EvaluationCameraMotionSource` 管理版本协商、分批读取和句柄所有权。[C++ 封装](include/mms/cpp/evaluation.hpp)
+
+## 1.12 有符号表情动作区间写回
+
+普通启动下通过 `replaceSignedMorphMotionRange` 将编辑模型的已登记表情关键帧写入宿主历史。请从 UI 线程提交 1.11 的自有表情动作快照和 `MmsMorphMotionReplaceV1`。依赖该能力的清单可声明 `minMinor: 12`。
+
+- 区间包含首尾，支持负帧及跨零。每个表情 ID 只提交一条轨道，键按有符号帧号严格递增。区间内省略的键会删除。区间包含零时，每条轨道均须提交零帧基准。PMD 基础表情只供读取。
+- 权重接受浮点数的有限值。保留帧沿用宿主现有选中标记，新键初始未选中。输入标记仅允许 `MMS_MOTION_KEY_SELECTED` 并由宿主忽略。轨道数及所有输入键总数分别受 `MMS_MOTION_MAX_KEYS_PER_WRITE` 限制。
+- 宿主原子提交整个批次，成功后使用同一次撤销、重做和 PMM 保存。宿主保留原有表情自由曲线。触及含负帧自定义曲线的表情轨道且会改变其负帧登记数据时，返回 `MMS_E_UNSUPPORTED`。空操作保留重做分支。
+- 快照可继续读取。登记键已有变化，或工程重载导致对象代次失效时，重新写入须先捕获新快照。普通编辑器优先撤销在插件提交之后进入原生撤销环的操作。
+
+## 1.11 已登记表情动作快照
+
+普通启动下查询 `MmsEvaluationApiV1_11`，并在 UI 线程调用 `createMorphMotionSource`。请求可指定模型在 BIND 中的对象身份，也可将对象置零，捕获当前处于编辑模式的模型。依赖该能力的清单可声明 `minMinor: 11`。快照使用原有额度、`retain` 和 `release`，后台可描述和读取。工程重载后，已持有的快照保留原身份、播放头和数据。
+
+- `describeMorphMotion` 提供有符号播放帧、当前编辑模型标记，以及眉、眼、口、其他四个选择器的 BIND 表情 ID。未设置的选择器返回零 ID。
+- `morphMotionTrackAt` 按模型源顺序返回轨道。轨道 ID 可与 `mms.scene` 的 `MMS_CHANNEL_MORPHS` 关联显示名。一个表情在任意显示组中被选中时，轨道设置 `MMS_MOTION_MORPH_SELECTED`。PMD 基础表情轨道带 `MMS_MOTION_MORPH_BASE`，键数为零。
+- `readMorphMotionKeys` 从轨道的 `firstKey` 读取 `keyCount` 个按有符号帧号升序排列的记录。记录包含零帧基准、登记权重及 `MMS_MOTION_KEY_SELECTED` 标记。批量调用上限为 `MMS_MOTION_MAX_KEYS_PER_READ`，无效范围保留输出。需要自由曲线上的权重时，继续使用 1.1 的 `sampleMorph`。
+
+Windows x64 的信息、轨道、关键帧结构分别为 128、40、24 字节。跨工程持有旧代次时可以读取原数据，使用该代次重新捕获会返回 `MMS_E_STALE`。
+
+## 1.10 有符号骨骼动作区间写回
+
+需要写入负帧、跨零区间或在负播放帧提交时，查询 1.10 并调用 `replaceSignedBoneMotionRange`。依赖此功能的插件将 `minMinor` 设为 `10`。沿用 1.9 的请求结构、快照身份校验、轨道及键顺序和批量额度。写入区间包含首尾，越过宿主支持范围时报错。区间包含零帧时，每条目标轨道都必须提交零帧。播放头可以位于区间内外，提交、撤销及重做保留当前播放位置。
+
+非负键依照 1.9 提交原生插值和物理标记。负键可以提交旧式线性记录，或通过 `MMS_MOTION_KEY_NATIVE_CONTROLS` 提交原生插值及尺度控制点。需要写入已知物理状态时同时设置 `MMS_MOTION_KEY_PHYSICS_KNOWN`，用 `MMS_MOTION_KEY_PHYSICS_DISABLED` 表示禁用物理。负键的原生字段由 PMM 扩展保存，旧负帧的基本数据仍由既有 PMM 扩展读取。自由曲线作者身份参与写回冲突检查，公开记录可写入的插值种类限于本节定义的两种。
+
+跨零编辑验证并准备两侧的候选后一次发布，使用同一个宿主撤销节点。范围内外的选择及非目标轨道遵循 1.9 的规则。`replaceBoneMotionRange` 继续使用 1.9 的非负区间和非负播放头合同。
+
+需要让骨骼区间和插件私有状态共用一次事务时，在支持 `mms.edit` 1.1 的宿主使用 [`stageBoneMotionRange`](edit.md#11-骨骼动作事务暂存)。
+
+## 1.9 骨骼动作区间写回
+
+在模型编辑模式且播放头位于非负帧时，插件可用当前模型的 `createBoneMotionSource` 句柄调用 `replaceBoneMotionRange`。UI 线程同步完成整笔调用。宿主检查对象 ID、运行时代次、场景修订、登记键内容和自由曲线作者状态。播放位置及选区本身不参与登记键的内容比较。模型切换、保存或播放等事务占用编辑入口时，宿主拒绝提交。
+
+`MmsBoneMotionReplaceV1` 指定包含首尾的非负帧范围。`tracks` 按骨骼 ID 指定目标，每个目标只出现一次。`keys` 按帧号递增，必须提供原生插值及物理标记。两个 span 均填写结构的实际步幅和 `recordVersion = 1`。空 `keys` 删除目标范围的原生登记键。范围包含帧零时，每条目标轨道都必须提交帧零记录。每次批量提交最多 `MMS_MOTION_MAX_KEYS_PER_WRITE` 条键，借入数组仅在本次调用中使用。
+
+同帧仍存在的键沿用现有选中标记，新键初始未选中。保留范围外的原生键和自由曲线控制点以及其他轨道。宿主准备完整候选后再发布整批结果，无变化的请求不新增撤销节点。一次成功发布可经模型编辑的撤销或重做一次遍历。
+
+当非负播放位置的骨骼姿态可由登记键求值时，区间写回会一并更新受影响骨骼的实时刚体状态。物理模式 2 应用当前帧的开关，模式 3 使用当前物理备份建立由开启转为停用的插值起点。已有未登记姿态继续保留。使用 1.10 提交非负区间且播放头也位于非负帧时，沿用这一行为。
+
+## 1.8 已登记骨骼动作快照
+
+在 UI 线程调用 `createBoneMotionSource`。传入 BIND 场景提供的模型身份和代次可描述指定模型，零身份和零代次选择当前模型编辑模式下的模型。没有当前编辑模型时返回 `MMS_E_NOT_FOUND`，已失效的已知模型身份返回 `MMS_E_STALE`。沿用现有来源的句柄、停止及内存额度规则。必须依赖此入口的插件在 `requiresServices` 中请求次版本 `8`。
+
+`describeBoneMotion` 返回有符号播放帧、模型身份、当前骨骼、场景修订及数据范围。`boneMotionTrackAt` 返回与 BIND 相同的骨骼 ID、骨骼选中标志，以及该轨道在键数组中的连续范围。范围包含原生零帧和实际登记的有符号关键帧，轨道内以帧号升序排列。`boneMotionIkAt` 读取捕获时的实时 IK 开关及控制骨骼 ID。模型切换或后续编辑后，已保留的句柄继续读取原始内容。
+
+`readBoneMotionKeys` 每次最多复制 `MMS_MOTION_MAX_KEYS_PER_READ` 条记录。允许在范围末尾以空指针读取零条，失败时保留调用方输出。记录给出平移、`x,y,z,w` 四元数和行主序 3×3 尺度矩阵。原生插值保留原字节顺序，尺度插值按 `x1,y1,x2,y2` 排列。旧负帧记录可能没有原生控制点或物理标记，调用方应检查对应的 `MMS_MOTION_KEY_*` 标志。选中标志来自时间轴。批量读取可在后台线程执行，停止插件前应完成读取并释放句柄。
+
+`registeredKeyDigest` 是按骨骼身份、轨道长度与登记键内容计算的 SHA-256，可比较同一模型身份的登记键。播放帧、各类选区和实时 IK 开关不参与哈希。1.8 的范围是只读登记键和当前编辑上下文，历史 IK 与外亲仍用 1.2 的采样入口。`sceneRevision` 是捕获时的宿主元数据。自由曲线隐藏点、动作层和受控写回各有后续验收项。
+
+[C++17 封装](include/mms/cpp/evaluation.hpp)提供 `EvaluationBoneMotionServices::Query`、`Capture` 和 `EvaluationBoneMotionSource`。来源支持 `Info`、`TrackAt`、`ReadKeys`、`IkAt`、`Retain` 与显式 `Release`。旧采样来源和动作快照共用保留及释放入口，各自使用对应的读取函数。
 
 ## 1.5 同源网格
 
@@ -42,9 +326,9 @@
 
 每次读取的 `count` 不得超过能力返回的 `maxItemsPerRead`（当前 4096），也不得越过范围。零长度读取允许空输出指针和 `first` 等于元素数量；它仍校验句柄、模型和范围。读取完整成功才写入调用方数组，失败保留全部输出；宿主不返回内部数组指针。未启用的附加 UV 通道填零。后台线程可读取或求值；插件停止前应等待工作结束并释放句柄。
 
-**拓扑属于来源，变形顶点属于帧。** 帧能在来源释放或原模型删除后独立读取，但不能用帧句柄读取拓扑；插件需要拓扑时应保留同一个来源句柄，或先复制数据。旧 1.4 骨架来源和帧的网格读取返回 `MMS_E_UNSUPPORTED`。不支持的权重类型（包括当前未实现的 QDEF）明确拒绝捕获。
+**拓扑属于来源，变形顶点属于帧。** 帧能在来源释放或原模型删除后独立读取，但不能用帧句柄读取拓扑；插件需要拓扑时应保留同一个来源句柄，或先复制数据。旧 1.4 骨架来源和帧的网格读取返回 `MMS_E_UNSUPPORTED`。CPU 网格求值支持 BDEF1／2／4、SDEF 和 QDEF，未知权重类型明确拒绝捕获。
 
-当前结果不包含材质表情后的最终材质、纹理、相机、物理模拟或最终渲染图像，也不构成 PMX 2.1 支持。额度为保留数据和受控工作区的限制，不是进程峰值内存的硬上限。
+普通网格帧返回物理前的形变几何。需要结合独立刚体域时，可用 [`evaluatePoseFrame`](physics-simulation.md#14-求值物理后的骨架和蒙皮网格) 生成物理后的网格帧。材质和纹理引用由材质接口读取，相机由相机接口读取。额度限制保留数据和受控工作区，进程峰值内存可能更高。
 
 C++17 插件可通过 `mms/cpp/evaluation.hpp` 使用同一组 C 句柄：`EvaluationMeshServices::Query` 显式查询 1.5，`Capture` 创建 `EvaluationMeshSource`，再调用 `MeshInfo`、`ReadIndices`、`ReadMaterials`、`ReadBindVertices` 或 `Evaluate`。`EvaluationMeshFrame::ReadVertices` 读取帧顶点。批量方法使用 `std::vector`，失败保留原有内容；来源和帧支持 `Retain`、显式 `Release` 和移动构造。不要让服务上下文先于仍存活的包装对象销毁，也不要让同一包装对象的释放与读取并发。
 
@@ -184,7 +468,7 @@ C++17 的 `EvaluationMaterialServices`、`EvaluationMaterialSource` 和 `Evaluat
 
 该阶段提供无物理模拟的骨架求值：局部动作、骨骼表情、层级、IK、外亲和尺度。模型按原生顺序执行全场物理前和物理后两轮，并从确定的加载初值开始。刚体历史、网格蒙皮、附件、相机、灯光、渲染器和多视口不属于此帧。不能把它称为完整场景渲染结果，也不能假定它与连续物理播放的历史状态相同。
 
-当前骨架来源不支持 PMX 翻转表情、冲量表情或其他类型大于 8 的表情，也不读取未知冲量载荷。模型中存在这些数据时，`createSceneSource` 返回 `MMS_E_UNSUPPORTED`，不会发布来源，即使该表情的当前权重为零。MMS 本体的 PMX 加载器当前只接受 2.0 版本，原生加载及蒙皮路径尚未完整支持 QDEF；骨架帧接口不能作为 PMX 2.1 或 QDEF 支持的证明。
+冻结骨架和网格来源支持 PMX 2.1 翻转表情。与本体播放一致，求值按模型顺序处理表情，组表情可驱动翻转，命中的翻转项替换目标的求值权重。骨骼、顶点、UV 和材质求值使用解析后的权重，`sampleMorph` 继续返回轨道采样值。含冲量表情的模型也可捕获，并通过 1.32 读取它的冻结输入。未知表情类型仍返回 `MMS_E_UNSUPPORTED`。完整配置的本体加载器接受 PMX 2.0 和 2.1。
 
 首先调用 `getSceneCapabilities`。`flags` 中的 `MMS_EVALUATION_SCENE_SKELETON` 表示宿主提供此功能；查询 1.4 表成功不代表该标志一定存在。原始兼容产品不开放生产求值服务。`reserved` 和所有请求的 `flags`、`reserved` 必须为零。
 

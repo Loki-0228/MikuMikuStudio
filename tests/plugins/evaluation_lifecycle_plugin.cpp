@@ -28,7 +28,7 @@ bool Negotiate() {
         return state.host.queryService(state.host.context, Text("mms.scene.evaluate"), major, minor, bytes, &buffer.table);
     };
     if (query(2, 0, 152) != MMS_E_VERSION || std::memcmp(&buffer, &before, sizeof(buffer))) return false;
-    if (query(1, 8, sizeof(buffer.table)) != MMS_E_VERSION || std::memcmp(&buffer, &before, sizeof(buffer))) return false;
+    if (query(1, UINT32_MAX, sizeof(buffer.table)) != MMS_E_VERSION || std::memcmp(&buffer, &before, sizeof(buffer))) return false;
     if (query(1, 7, sizeof(MmsEvaluationApiV1_7)-1) != MMS_E_ARGUMENT || std::memcmp(&buffer, &before, sizeof(buffer))) return false;
     if (query(1, 6, sizeof(MmsEvaluationApiV1_5)) != MMS_E_ARGUMENT || std::memcmp(&buffer, &before, sizeof(buffer))) return false;
     if (query(1, 6, sizeof(MmsEvaluationApiV1_6)-1) != MMS_E_ARGUMENT || std::memcmp(&buffer, &before, sizeof(buffer))) return false;

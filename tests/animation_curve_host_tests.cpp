@@ -9,6 +9,8 @@
 #include "mikumikustudio/ported_funcs.hpp"
 #include "mikumikustudio/viewport_bounds.hpp"
 #include "mikumikustudio/window_dpi_scope.hpp"
+#include "../src/plugins/native_global_key_delete.hpp"
+#include "../src/plugins/native_signed_key_delete.hpp"
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
@@ -659,6 +661,104 @@ void CheckInvalidContext() {
 }
 }
 }
+static void CheckBoundedEnvironmentMirror() {
+    using curve_host::Kind;
+    namespace ac = animation_curve;
+    auto app = std::make_unique<MMDApp>();
+    ::new (static_cast<void*>(&app->state)) MMDAppState{};
+    auto*& pool = app->LightKeys();
+    pool = mdl::KeyPoolCreate<mdl::LightKey>(8);
+    pool[0].next = 1;
+    pool[1].frame = 2;
+    pool[1].selected = 1;
+    pool[1].reserved1[0] = 0xab;
+
+    std::vector<curve_editor::Channel> channels;
+    curve_host::PrepareEnvironmentChannelsForEdit(*app, Kind::Light, false, 1024 * 1024, channels);
+    for (auto& channel : channels) {
+        ac::Key zero{};
+        zero.value = .25;
+        channel.track.keys.push_back(zero);
+    }
+    auto green = channels[4].track.keys.front();
+    green.frame = 2;
+    channels[4].track.keys.push_back(green);
+    auto& red = channels[3].track.keys;
+    red.front().outSlope = 5;
+    auto last = red.front();
+    last.frame = 4;
+    last.inSlope = -5;
+    last.interpolation = ac::Interpolation::Bezier;
+    red.push_back(last);
+    Check(ac::Evaluate(channels[3].track, 2).value > 1,
+          "mirror fixture has an overshoot at another channel's registration");
+
+    curve_host::AuthoredReplacement change(*app, Kind::Light, 0, channels, false, true);
+    const auto target = change.TargetKeys();
+    Check(change.Changed() && target.capacity == 3, "public environment mirror uses the lane union");
+    const auto* entry = static_cast<const mdl::LightKey*>(target.key(target.context, 1));
+    Check(entry && entry->frame == 2 && entry->color[0] == 1 &&
+          entry->reserved1[0] == 0xab && entry->selected == 1,
+          "public environment mirror clamps samples and keeps existing native metadata");
+    mdl::KeyPoolDestroy(pool);
+}
+
+static void CheckEnvironmentReplacementBetweenAuthoredIntervals() {
+    namespace ac = animation_curve;
+    using Kind = curve_host::Kind;
+    auto app = std::make_unique<MMDApp>();
+    ::new (static_cast<void*>(&app->state)) MMDAppState{};
+    auto* keys = mdl::KeyPoolCreate<mdl::LightKey>(6);
+    app->LightKeys() = keys;
+    constexpr unsigned frames[]{0, 10, 20, 40, 50, 60};
+    for (unsigned i = 0; i < 6; ++i) {
+        keys[i].frame = frames[i];
+        keys[i].previous = i ? i - 1 : 0;
+        keys[i].next = i < 5 ? i + 1 : 0;
+        keys[i].direction[0] = float(frames[i]);
+    }
+
+    std::wstring detail;
+    std::vector<curve_editor::Channel> channels;
+    Check(curve_host::Read(*app, Kind::Light, 0, channels, detail), "read seeded environment track");
+    auto hidden = channels[0].track.keys[2];
+    hidden.frame = 30;
+    hidden.value = 31.5;
+    channels[0].track.keys.insert(channels[0].track.keys.begin() + 3, hidden);
+    std::vector<ac::NamedTrack> tracks;
+    for (const auto& lane : channels)
+        tracks.push_back({std::to_string(unsigned(Kind::Light)) + "/0/" + lane.id, lane.track});
+    pmm_extension::Document authored;
+    std::string error;
+    std::vector<std::uint8_t> bytes;
+    Check(ac::Encode(tracks, bytes, error), "encode hidden environment interval");
+    pmm_extension::Set(authored, "org.mikumikustudio.animation_curves.v1", std::move(bytes));
+    curve_host::Load(*app, authored);
+
+    std::vector<plugins::EnvironmentMotionRangeKey> rows{
+        {10, {11}}, {20, {20}}, {40, {40}}, {50, {51}}};
+    std::shared_ptr<plugins::GlobalKeyDeletion> change;
+    constexpr std::uint64_t budget = 2 * 1024 * 1024;
+    Check(plugins::PlanPositiveEnvironmentMotionRange(*app, Kind::Light, 10, 50, rows,
+        budget, change) == MMS_OK && change, "plan native edits around a disjoint authored interval");
+    for (bool forward : {true, false, true}) {
+        std::unique_ptr<plugins::PreparedHistoryChange> publication;
+        Check(change->Prepare(forward, publication) == MMS_OK && publication->IsCurrent(),
+            "prepare registered environment history direction");
+        publication->Publish();
+        Check(app->LightKeys()[1].direction[0] == (forward ? 11.0f : 10.0f) &&
+            app->LightKeys()[4].direction[0] == (forward ? 51.0f : 50.0f), "publish both native edits");
+        Check(curve_host::Read(*app, Kind::Light, 0, channels, detail) &&
+            channels[0].track.keys.size() == 7 &&
+            ac::Evaluate(channels[0].track, 30).value == 31.5, "preserve the exact hidden sample");
+    }
+    rows[1].values[0] = 21;
+    Check(plugins::PlanPositiveEnvironmentMotionRange(*app, Kind::Light, 10, 50, rows,
+        budget, change) == MMS_E_UNSUPPORTED && !change && app->LightKeys()[2].direction[0] == 20,
+        "refuse a native endpoint change that intersects the exact authored interval");
+    curve_host::Reset(app.get());
+    mdl::KeyPoolDestroy(app->LightKeys());
+}
 int main(){
     std::set_terminate([]() noexcept {
         std::fprintf(stderr,"TERMINATE animation curve host failAfter=%ld failures=%u\n",failAfter,allocationFailures);
@@ -672,6 +772,8 @@ int main(){
     stage("PMM adapted parents without native interpolation");pmm_parent_checks::CheckLoad(true);
     stage("PMM parent adaptation allocation failures");pmm_parent_checks::CheckAllocationFailure();
     stage("PMM invalid adaptation context");pmm_parent_checks::CheckInvalidContext();
+    stage("bounded environment mirror");CheckBoundedEnvironmentMirror();
+    stage("disjoint environment authoring");CheckEnvironmentReplacementBetweenAuthoredIntervals();
     stage("native camera speed");CheckLongCameraSpeed();
     stage("crossed camera endpoints");
     CheckCrossedCameraEndpoints();

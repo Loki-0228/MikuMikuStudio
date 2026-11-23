@@ -291,9 +291,49 @@ void MissingStaleAndDeferred() {
     invalid.Same(source);
     source.record->boneKeys[last].next = oldNext; intact.Same(source);
 }
+void ReconcileKeepsOutsideAuthoring() {
+    Model source;
+    const auto authored = Tracks();
+    Write(source, authored);
+    const SourceState intact(source);
+    const auto last = source.Slot(20);
+    struct Draft { const Model& source; std::vector<mdl::BoneKey> keys; } draft{source, {}};
+    const auto* live = source.record->boneKeys;
+    draft.keys.assign(live, live + mdl::BoneKeyCapacity(live));
+    draft.keys[0].next = last;
+    draft.keys[last].previous = 0;
+    const bc::NativeKeyView view{&draft, draft.keys.size(),
+        [](const void* context, uint32_t slot) noexcept -> const mdl::BoneKey* {
+            return &static_cast<const Draft*>(context)->keys[slot];
+        }, [](const void* context, uint32_t slot, bone_scale::Matrix& scale, bone_scale::Curve& controls) noexcept {
+            const auto* model = static_cast<const Draft*>(context)->source.raw();
+            scale = bone_scale::Key(model, int(slot));
+            controls = bone_scale::KeyCurve(model, int(slot));
+            return true;
+        }};
+    auto edit = Author::Capture(source.raw());
+    Check(edit->Replace(0, authored, view), "build private native view with hidden frame nine");
+    draft.keys[last].position[0] = 14;
+    const std::pair<int,int> interval{20, 20};
+    Check(edit->ReconcileTarget(0, view, {}, nullptr, &interval), "reconcile private range");
+    bc::Tracks after;
+    Check(edit->Read(0, after) && after[0].keys.back().frame == 20 && after[0].keys.back().value == 14,
+        "replaced frame takes the new native position");
+    for (std::size_t lane = 0; lane < authored.size(); ++lane) {
+        Check(after[lane].keys.size() == authored[lane].keys.size(), "range keeps sparse rows outside the edit");
+        for (std::size_t i = 0; i + 1 < authored[lane].keys.size(); ++i) {
+            const auto& a = authored[lane].keys[i];
+            const auto& b = after[lane].keys[i];
+            Check(a.frame == b.frame && a.value == b.value && a.inSlope == b.inSlope && a.outSlope == b.outSlope &&
+                a.inWeight == b.inWeight && a.outWeight == b.outWeight &&
+                a.interpolation == b.interpolation && a.tangent == b.tangent, "outside authored knot remains exact");
+        }
+    }
+    intact.Same(source);
+}
 }
 int main() {
-    LifetimeAndConcurrency(); PendingNativeAndBudget(); MissingStaleAndDeferred();
+    LifetimeAndConcurrency(); PendingNativeAndBudget(); MissingStaleAndDeferred(); ReconcileKeepsOutsideAuthoring();
     std::printf("PASS %u frozen bone curve sampling checks\n", checks);
     return 0;
 }

@@ -27,6 +27,39 @@ struct CopyAuthoring {
 // Failure clears out and sets error; allocation failure propagates to the caller.
 bool CaptureCopyAuthoring(MMDApp&, const std::vector<CopyAuthoringTarget>&,
                           std::vector<CopyAuthoring>& out, std::wstring& error);
+// Read-only camera capture and sampling with the same bounds and canonical
+// timing as the editor. With no active authoring, channels remain empty.
+bool CaptureCameraSampling(MMDApp&, std::uint64_t limit, std::vector<curve_editor::Channel>&,
+                           std::uint64_t& retainedBytes);
+std::array<std::uint64_t, 2> CameraAuthoringStamp(MMDApp&);
+void PrepareCameraChannelsForEdit(MMDApp&, bool useNative, std::uint64_t limit, std::vector<curve_editor::Channel>&);
+bool SampleCameraAuthoring(const std::vector<curve_editor::Channel>&, double frame, int floor,
+                           std::array<double,11>& values);
+// Freeze positive Light, Shadow or Gravity authoring without syncing live
+// state. Empty channels mean the caller should sample native registrations.
+bool CaptureEnvironmentSampling(MMDApp&, Kind, std::uint64_t limit, std::vector<curve_editor::Channel>&,
+                                std::uint64_t& retainedBytes);
+std::array<std::uint64_t, 2> EnvironmentAuthoringStamp(MMDApp&, Kind);
+std::array<std::uint64_t, 2> AccessoryAuthoringStamp(MMDApp&, int slot);
+void PrepareEnvironmentChannelsForEdit(MMDApp&, Kind, bool useNative, std::uint64_t limit,
+                                       std::vector<curve_editor::Channel>&);
+void PrepareAccessoryChannelsForEdit(MMDApp&, unsigned slot, bool useNative, std::uint64_t limit,
+                                     std::vector<curve_editor::Channel>&);
+// Values use the native field order, including integral mode and noise.
+bool SampleEnvironmentAuthoring(Kind, const std::vector<curve_editor::Channel>&, double frame, int floor,
+                                std::array<double,16>& values);
+// Freeze the author of one accessory without referencing the editor or playhead.
+// An empty result means the caller should sample the native registration chain.
+bool CaptureAccessorySampling(MMDApp&, int slot, std::uint64_t limit, std::vector<curve_editor::Channel>&,
+                              std::uint64_t& retainedBytes);
+// Native field order. Rotation is returned in radians and discrete lanes use the exact frame floor.
+bool SampleAccessoryAuthoring(const std::vector<curve_editor::Channel>&, double frame, int floor,
+                              std::array<double,16>& values);
+// Used by persisted signed camera authoring as well as positive tracks.
+bool RemapPmmParentTracks(const MMDApp&, const animation_curve::Track& models,
+                         const animation_curve::Track& bones, const std::vector<PmmModelAdaptation>&,
+                         animation_curve::Track& mappedBones);
+double RemapPmmParentBone(const MMDApp&, const std::vector<PmmModelAdaptation>&, double model, double bone) noexcept;
 #endif
 bool Read(MMDApp&, Kind, int slot, std::vector<curve_editor::Channel>&, std::wstring&);
 bool Write(MMDApp&, Kind, int slot, const std::vector<curve_editor::Channel>&, std::wstring&);
@@ -309,7 +342,8 @@ class AuthoredReplacement {
     struct Impl;
     std::shared_ptr<Impl> impl_;
 public:
-    AuthoredReplacement(MMDApp&,Kind,int slot,const std::vector<curve_editor::Channel>&);
+    AuthoredReplacement(MMDApp&,Kind,int slot,const std::vector<curve_editor::Channel>&,
+                        bool restoreNative = false,bool forceAuthored = false);
     ~AuthoredReplacement();
     bool Changed() const noexcept;
     bool IsCurrent() const noexcept;
@@ -403,7 +437,18 @@ public:
     // frame, even if the shared native row already has identical payload.
     // No authoring means false. Invalid frames or a stale record throw.
     bool HasRegistrationChanges(const std::vector<int>& explicitlyRegisteredFrames) const;
+    // Refuse a native key change that overlaps independent scalar authoring
+    // on an affected lane. The chain views are already validated by the
+    // replacement planner and are only borrowed while making this check.
+    std::int32_t CheckRegisteredEnvironmentReplacement(const NativeKeyView& before,const NativeKeyView& after) const noexcept;
+    // Charge target and reconciliation storage for registered-key edits. A
+    // camera author that owns timing must be edited through its curve API.
+    std::int32_t MeasureRegisteredReplacement(const NativeKeyView&,std::uint64_t& bytes) const noexcept;
+    std::unique_ptr<Target> PrepareRegisteredReplacement(const NativeKeyView&) const;
     std::uint64_t RetainedBytes() const noexcept;
+private:
+    std::unique_ptr<Target> PrepareRegistration(const NativeKeyView&,const std::vector<int>& frames,
+        bool forward,bool preserveScalarLanes) const;
 };
 #endif
 }

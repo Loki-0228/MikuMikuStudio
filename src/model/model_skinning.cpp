@@ -41,6 +41,8 @@
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/model.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
+#include "mikumikustudio/scene_sampling.hpp"
+#include "mikumikustudio/bone_scale.hpp"
 
 namespace mikumikustudio {
 namespace {
@@ -888,6 +890,36 @@ bool UpdateCachedOutline(MMDApp* app, unsigned char* model, float distance,
 }  // namespace
 
 #if !MMD_ORIGINAL_PROFILE
+bool scene_sampling::SkinPlaybackModel(unsigned char* model, std::vector<mdl::SkinnedVertexBase>& vertices) {
+    const auto& record = *mdl::Mdl(model);
+    const bool pmx = record.physicsMode == 2;
+    auto& math = d3dx::Get();
+    if (!mdl::Bones(model) || !math.Load() || !math.quatFromMatrix || !math.matrixRotationQuaternion ||
+        (pmx ? !record.pmxVertices || !record.materials : !record.rawVertices)) return false;
+
+    bone_scale::ApplyTransforms(model);
+    struct Restore {
+        unsigned char* model;
+        ~Restore() { bone_scale::RestoreTransforms(model); }
+    } restore{model};
+    std::vector<affine::BoneAux> aux;
+    std::vector<mdl::EdgeVertex> edges(record.vertexCount);
+    vertices.resize(record.vertexCount);
+    if (pmx) {
+        ApplyPmxVertexMorphs(model);
+        BuildPmxBoneAux(mdl::Bones(model), record.boneCount, math, aux);
+        std::vector<mdl::SkinnedVertex<0>> skinned(record.vertexCount);
+        SkinPmx<0>(model, 0, false, aux, edges.data(), skinned.data());
+        pmx21::WriteSoftVertices(model, skinned.data(), sizeof(skinned[0]), edges.data(), 0);
+        for (unsigned i = 0; i < record.vertexCount; ++i) vertices[i] = skinned[i].base;
+    } else {
+        ApplyPmdVertexMorphs(model);
+        BuildPmdBoneAux(mdl::Bones(model), record.boneCount, aux);
+        SkinPmd(model, 0, aux, edges.data(), vertices.data());
+    }
+    return true;
+}
+
 void pmx21::RefreshVertexMorphs(unsigned char* model) {
     const auto& record = *mdl::Mdl(model);
     ApplyPmxVertexMorphRange(record.pmxVertices, LiveVertexMorphs(record, true), 0, record.vertexCount);

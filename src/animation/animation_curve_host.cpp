@@ -20,6 +20,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <set>
@@ -364,7 +365,7 @@ void ForceRegistrationFrames(State& state,const std::vector<Channel>& native,con
         }),baseline.end());
     }
 }
-void Reconcile(State&s,const std::vector<Channel>&native){
+void Reconcile(State&s,const std::vector<Channel>&native,bool preserveScalarLanes=false){
     if(Same(s.baseline,native))return;
     if (s.nativeCameraTiming) {
         // The author owns only editor metadata. A native value edit also
@@ -395,6 +396,8 @@ void Reconcile(State&s,const std::vector<Channel>&native){
         if(!s.channels[c].preservedCameraIntervals.empty())previousChannel=s.channels[c];
         auto& keys=s.channels[c].track.keys;const auto& old=s.baseline[c].track.keys;
         const auto& fresh=native[c].track.keys;
+        if(preserveScalarLanes&&std::equal(old.begin(),old.end(),fresh.begin(),fresh.end(),
+            [](const auto& first,const auto& last){return Same(first,last);}))continue;
         keys.erase(std::remove_if(keys.begin(),keys.end(),[&](const auto&k){
             auto before=std::lower_bound(old.begin(),old.end(),k.frame,[](const auto&a,int f){return a.frame<f;});
             auto after=std::lower_bound(fresh.begin(),fresh.end(),k.frame,[](const auto&a,int f){return a.frame<f;});
@@ -436,6 +439,7 @@ void Reconcile(State&s,const std::vector<Channel>&native){
             }
         }
         ac::UpdateAutomatic(s.channels[c].track);
+        if(preserveScalarLanes)continue;
         // Metadata is indexed by interval; remap it by both endpoint frames
         // so independent authored keys cannot inherit another native interval.
         auto&channel=s.channels[c];
@@ -511,16 +515,31 @@ struct PoolTransaction {
         restore(address,before);release(after);
     }
 };
-template<class K> std::vector<K> MirroredRecords(const K* previous,const std::vector<Channel>&channels,const std::set<int>&frames){
+template<class K> std::vector<K> MirroredRecords(const K* previous,const std::vector<Channel>&channels,const std::set<int>&frames,
+    const std::vector<Field>* clampedFields=nullptr){
     // Curve values and native timeline selection are independent. Rebuilding
     // the pool must not turn a handle edit into a selection of the whole track.
     std::set<std::uint32_t> selected;
     for(std::size_t i=0,capacity=mdl::KeyPoolCapacity(previous);i<capacity;++i)
         if((i==0||previous[i].frame!=0)&&previous[i].selected)selected.insert(previous[i].frame);
     std::vector<K> records; records.reserve(frames.size());
+    const auto* source=previous;
     for(int frame:frames){
         K key{};key.frame=uint32_t(frame);key.selected=selected.count(key.frame)!=0;
-        for(size_t c=0;c<channels.size();++c)Put(key,c,SampleValue(channels[c],frame));
+        if(clampedFields){
+            while(source->frame<key.frame&&source->next)source=previous+source->next;
+            if(source->frame==key.frame)key=*source;
+        }
+        for(size_t c=0;c<channels.size();++c){
+            const double sample=SampleValue(channels[c],frame);
+            if(!clampedFields){
+                Put(key,c,sample);
+            }else{
+                if(!std::isfinite(sample))throw std::invalid_argument("invalid mirrored scalar sample");
+                const auto& field=(*clampedFields)[c];
+                Put(key,c,std::clamp(sample,field.minimum,field.maximum));
+            }
+        }
         records.push_back(key);
     }
     for(size_t i=0;i<records.size();++i){records[i].previous=uint32_t(i?i-1:0);records[i].next=uint32_t(i+1<records.size()?i+1:0);}
@@ -1077,22 +1096,15 @@ double RemappedParentBone(const MMDApp& app, const PmmParentRemaps& remaps,
 // A parent-model change can change the mapped bone without a parent-bone key.
 // Sweep both original step tracks once. Never sample a partially remapped copy
 // or apply one model's mapping to the result of another model's mapping.
-void RemapPmmParents(const MMDApp& app, Kind kind, std::vector<Channel>& channels,
-                     const PmmParentRemaps& remaps) {
-    if (kind != Kind::Camera && kind != Kind::Accessory) return;
-    const std::size_t modelChannel = kind == Kind::Camera ? 9 : 10;
-    const std::size_t boneChannel = modelChannel + 1;
-    if (channels.size() <= boneChannel) throw std::runtime_error("PMM parent channels");
-    const auto& models = channels[modelChannel].track;
-    const auto& bones = channels[boneChannel].track;
+bool RemapParentKeys(const MMDApp& app, const ac::Track& models, const ac::Track& bones,
+                     const PmmParentRemaps& remaps, std::vector<ac::Key>& mapped) {
     if (!models.discrete || !bones.discrete || models.keys.empty() || bones.keys.empty())
         throw std::runtime_error("PMM parent step tracks");
     const bool affected = std::any_of(models.keys.begin(), models.keys.end(), [&](const auto& key) {
         return key.value >= 0 && key.value < double(remaps.size()) && remaps[std::size_t(key.value)];
     });
-    if (!affected) return;
+    if (!affected) return false;
 
-    std::vector<ac::Key> mapped;
     if (models.keys.size() > mapped.max_size() - bones.keys.size())
         throw std::runtime_error("PMM parent key count");
     mapped.reserve(models.keys.size() + bones.keys.size());
@@ -1116,17 +1128,53 @@ void RemapPmmParents(const MMDApp& app, Kind kind, std::vector<Channel>& channel
                 // do not affect a step track, but the curve codec validates them.
                 key.inWeight = bones.keys[b].inWeight;
                 key.outWeight = bones.keys[b - 1].outWeight;
-            } else if (!mapped.empty() && mapped.back().outWeight + key.inWeight > .9999) {
+            } else if (b == bones.keys.size() && !mapped.empty() && mapped.back().outWeight + key.inWeight > .9999) {
                 // The former terminal out-handle had no interval or bound on
                 // its sum. Only that previously unused handle needs adjustment.
                 mapped.back().outWeight = 1.0 / 3.0;
             }
         }
+        if (!mapped.empty() && mapped.back().outWeight + key.inWeight > .9999) {
+            // A model key before the first bone key introduces a previously
+            // absent interval. Its handles are immaterial for discrete values.
+            mapped.back().outWeight = key.inWeight = 1.0 / 3.0;
+        }
         mapped.push_back(key);
     }
-    channels[boneChannel].track.keys.swap(mapped);
+    return true;
+}
+void RemapPmmParents(const MMDApp& app, Kind kind, std::vector<Channel>& channels,
+                     const PmmParentRemaps& remaps) {
+    if (kind != Kind::Camera && kind != Kind::Accessory) return;
+    const std::size_t modelChannel = kind == Kind::Camera ? 9 : 10;
+    const std::size_t boneChannel = modelChannel + 1;
+    if (channels.size() <= boneChannel) throw std::runtime_error("PMM parent channels");
+    std::vector<ac::Key> mapped;
+    if (RemapParentKeys(app, channels[modelChannel].track, channels[boneChannel].track, remaps, mapped))
+        channels[boneChannel].track.keys.swap(mapped);
 }
 }
+#if !MMD_ORIGINAL_PROFILE
+bool RemapPmmParentTracks(const MMDApp& app, const ac::Track& models, const ac::Track& bones,
+    const std::vector<PmmModelAdaptation>& adaptations, ac::Track& mappedBones) {
+    std::vector<ac::Key> mapped;
+    if (adaptations.empty() || !RemapParentKeys(app,models,bones,ParentRemaps(adaptations),mapped)) return false;
+    mappedBones.discrete = true;
+    mappedBones.keys = std::move(mapped);
+    return true;
+}
+double RemapPmmParentBone(const MMDApp& app, const std::vector<PmmModelAdaptation>& adaptations,
+    double model, double bone) noexcept {
+    if (model<0 || model>=255) return bone;
+    const auto it=std::find_if(adaptations.begin(),adaptations.end(),[&](const auto& mapping) {
+        return mapping.remapBones && mapping.slot==model;
+    });
+    if(it==adaptations.end())return bone;
+    PmmParentRemaps remaps{};
+    remaps[size_t(model)]=&*it;
+    return RemappedParentBone(app,remaps,model,bone);
+}
+#endif
 void Load(MMDApp&app,const pmm_extension::Document&doc,
           const std::vector<PmmModelAdaptation>& adaptations){
     const auto parentRemaps = ParentRemaps(adaptations);
@@ -1588,16 +1636,20 @@ struct AuthoredReplacement::Impl {
         default:return {&accessory,accessory.size(),[](const void* p,unsigned i)noexcept->const void*{const auto& v=*static_cast<const std::vector<mdl::AccessoryKey>*>(p);return i<v.size()?&v[i]:nullptr;}};
         }
     }
-    Impl(MMDApp& a,Kind k,int s,const std::vector<Channel>& input):app(a),kind(k),slot(s),address(&a,k,s),
+    Impl(MMDApp& a,Kind k,int s,const std::vector<Channel>& input,bool restoreNative,bool forceAuthored):app(a),kind(k),slot(s),address(&a,k,s),
         poolIdentity(TrackPoolIdentity(a,k,s)),object(k==Kind::Accessory?Identity(a,k,s):nullptr){
         if(int(k)<0||int(k)>4||!poolIdentity||!Identity(a,k,s))throw std::invalid_argument("unowned curve replacement");
+        const bool scalar=EnvironmentKind(k)||k==Kind::Accessory;
+        if(restoreNative&&k!=Kind::Camera&&!scalar)throw std::invalid_argument("native curve reset kind");
+        if(forceAuthored&&!scalar)throw std::invalid_argument("scalar curve replacement kind");
         const auto& fields=Fields(k);if(input.size()!=fields.size())throw std::invalid_argument("curve replacement channels");
         std::set<int> frames{0};std::string error;
         after.channels=input;
         for(std::size_t c=0;c<input.size();++c){const auto& channel=input[c];const auto& track=channel.track;
             if(channel.id!=fields[c].id||track.discrete!=fields[c].discrete||track.keys.empty()||track.keys.front().frame!=0||
                !ac::Validate(track,error))throw std::invalid_argument("curve replacement data");
-            for(const auto& key:track.keys){if(key.frame>frame_limits::maximum||key.value<fields[c].minimum||key.value>fields[c].maximum||
+            for(const auto& key:track.keys){if(key.frame>frame_limits::maximum||
+                (!(restoreNative&&scalar)&&(key.value<fields[c].minimum||key.value>fields[c].maximum))||
                 (fields[c].discrete&&std::floor(key.value)!=key.value))throw std::invalid_argument("curve replacement value");frames.insert(key.frame);}
             PrunePreserved(after.channels[c]);
         }
@@ -1608,8 +1660,25 @@ struct AuthoredReplacement::Impl {
             beforePresent=true;before=found->second;initialRevision=found->second.revision;initialDigest=AuthoringDigest(found->second);
             State detached=before;Reconcile(detached,native);effectiveBefore=std::move(detached.channels);after.author=before.author;
         }else effectiveBefore=native;
+        if(restoreNative){
+            // Reset only authoring. Preserve native registration and fields
+            // exactly, including storage slot and unused bytes.
+            const auto copy=[](auto& target,const auto* pool){target.assign(pool,pool+mdl::KeyPoolCapacity(pool));};
+            switch(k){
+            case Kind::Camera:copy(camera,a.CameraKeys());break;
+            case Kind::Light:copy(light,a.LightKeys());break;
+            case Kind::Shadow:copy(shadow,a.ShadowKeys());break;
+            case Kind::Gravity:copy(gravity,a.GravityKeys());break;
+            case Kind::Accessory:copy(accessory,a.AccessoryKeys(s));break;
+            default:throw std::invalid_argument("native curve reset kind");
+            }
+            afterPresent=false;
+            after.nativeCameraTiming=true;
+            changed=beforePresent&&!before.nativeCameraTiming;
+            return;
+        }
         const auto& previous=effectiveBefore;
-        changed=!Same(previous,after.channels);
+        changed=(forceAuthored&&!beforePresent)||!Same(previous,after.channels);
         if(!changed)for(std::size_t c=0;c<previous.size()&&!changed;++c){
             changed=previous[c].sample.target_type()!=after.channels[c].sample.target_type()||
                 previous[c].controlGeometry!=after.channels[c].controlGeometry||
@@ -1617,12 +1686,13 @@ struct AuthoredReplacement::Impl {
             for(std::size_t i=0;i<previous[c].track.keys.size()&&!changed;++i)
                 changed=previous[c].track.keys[i].tangent!=after.channels[c].track.keys[i].tangent;
         }
+        const auto* scalarMirror=forceAuthored?&fields:nullptr;
         switch(k){
         case Kind::Camera:camera=MirroredRecords(a.CameraKeys(),after.channels,frames);MirrorCameraControls(camera.data(),camera.size(),after.channels);break;
-        case Kind::Light:light=MirroredRecords(a.LightKeys(),after.channels,frames);break;
-        case Kind::Shadow:shadow=MirroredRecords(a.ShadowKeys(),after.channels,frames);break;
-        case Kind::Gravity:gravity=MirroredRecords(a.GravityKeys(),after.channels,frames);break;
-        case Kind::Accessory:accessory=MirroredRecords(a.AccessoryKeys(s),after.channels,frames);break;
+        case Kind::Light:light=MirroredRecords(a.LightKeys(),after.channels,frames,scalarMirror);break;
+        case Kind::Shadow:shadow=MirroredRecords(a.ShadowKeys(),after.channels,frames,scalarMirror);break;
+        case Kind::Gravity:gravity=MirroredRecords(a.GravityKeys(),after.channels,frames,scalarMirror);break;
+        case Kind::Accessory:accessory=MirroredRecords(a.AccessoryKeys(s),after.channels,frames,scalarMirror);break;
         }
         after.baseline=TargetChannels(View(),k);
         after.nativeCameraTiming=k==Kind::Camera&&NativeCameraOnly(after.channels,after.baseline);
@@ -1666,7 +1736,8 @@ struct AuthoredReplacement::Target::Impl {
         return current==previous&&(!current||(current->revision==revision&&AuthoringDigest(*current)==digest));
     }
 };
-AuthoredReplacement::AuthoredReplacement(MMDApp& app,Kind kind,int slot,const std::vector<Channel>& channels):impl_(std::make_shared<Impl>(app,kind,slot,channels)){}
+AuthoredReplacement::AuthoredReplacement(MMDApp& app,Kind kind,int slot,const std::vector<Channel>& channels,
+    bool restoreNative,bool forceAuthored):impl_(std::make_shared<Impl>(app,kind,slot,channels,restoreNative,forceAuthored)){}
 AuthoredReplacement::~AuthoredReplacement()=default;
 bool AuthoredReplacement::Changed() const noexcept{return impl_->changed;}
 bool AuthoredReplacement::IsCurrent() const noexcept{return impl_->Matches(!impl_->forwardState);}
@@ -1765,6 +1836,13 @@ bool TrackAuthoring::HasRegistrationChanges(const std::vector<int>& frames) cons
     return impl_->authored&&MissingRegistrationFrame(impl_->seed,frames);
 }
 std::unique_ptr<TrackAuthoring::Target> TrackAuthoring::Prepare(const NativeKeyView& view,const std::vector<int>& frames,bool forward) const {
+    return PrepareRegistration(view,frames,forward,false);
+}
+std::unique_ptr<TrackAuthoring::Target> TrackAuthoring::PrepareRegisteredReplacement(const NativeKeyView& view) const {
+    return PrepareRegistration(view,{},true,impl_->kind!=Kind::Camera);
+}
+std::unique_ptr<TrackAuthoring::Target> TrackAuthoring::PrepareRegistration(const NativeKeyView& view,
+    const std::vector<int>& frames,bool forward,bool preserveScalarLanes) const {
     ValidateRegistrationFrames(frames);
     if(!impl_->Current())throw std::invalid_argument("changed authoring track");
     auto candidate=std::make_unique<Target::Impl>(impl_);candidate->identity=Identity(impl_->app,impl_->kind,impl_->slot);
@@ -1776,7 +1854,7 @@ std::unique_ptr<TrackAuthoring::Target> TrackAuthoring::Prepare(const NativeKeyV
     if(impl_->authored){
         State target=impl_->seed;
         if(forward)ForceRegistrationFrames(target,candidate->native,frames);
-        Reconcile(target,candidate->native);target.revision=NextAuthoringRevision();target.fingerprint=0;
+        Reconcile(target,candidate->native,preserveScalarLanes);target.revision=NextAuthoringRevision();target.fingerprint=0;
         decltype(states) pending;pending.emplace(impl_->address,std::move(target));candidate->target=pending.extract(pending.begin());
     }
     return std::unique_ptr<Target>(new Target(std::move(candidate)));
@@ -2085,6 +2163,148 @@ template<class K>bool CountDeletionNative(const NativeKeyView& view,std::size_t&
     return false;
 }
 }
+MmsResult TrackAuthoring::CheckRegisteredEnvironmentReplacement(const NativeKeyView& before,
+    const NativeKeyView& after) const noexcept {
+    const auto& source=*impl_;
+    if(source.kind!=Kind::Light&&source.kind!=Kind::Shadow&&source.kind!=Kind::Gravity)return MMS_E_ARGUMENT;
+    if(!source.Current())return MMS_E_STALE;
+    if(!source.authored||source.seed.nativeCameraTiming)return MMS_OK;
+    const auto& channels=source.seed.channels;
+    const auto& baseline=source.seed.baseline;
+    const auto& fields=Fields(source.kind);
+    if(channels.size()!=fields.size()||baseline.size()!=channels.size())return MMS_E_ARGUMENT;
+    const auto at=[](const auto& keys,int frame){
+        return std::lower_bound(keys.begin(),keys.end(),frame,[](const ac::Key& key,int target){return key.frame<target;});
+    };
+    const auto overlapsAuthor=[&](const auto& keys,const auto& known,int first,int last){
+        auto point=at(keys,first);
+        if(point!=keys.begin())--point;
+        for(;point!=keys.end();++point){
+            const int a=point==keys.begin()?0:std::prev(point)->frame;
+            const int b=std::next(point)==keys.end()?frame_limits::maximum:std::next(point)->frame;
+            if(a>=last)break;
+            if(b<=first)continue;
+            const auto original=at(known,point->frame);
+            if(original!=known.end()&&Same(*original,*point)&&original->tangent==point->tangent)continue;
+            return true;
+        }
+        for(auto native=at(known,first);native!=known.end()&&native->frame<=last;++native){
+            const auto authored=at(keys,native->frame);
+            if(authored==keys.end()||authored->frame!=native->frame)return true;
+        }
+        return false;
+    };
+    const auto check=[&](auto row) -> MmsResult {
+        using K=decltype(row);
+        const auto next=[](const NativeKeyView& view,const K* key){
+            return key->next?static_cast<const K*>(view.key(view.context,key->next)):nullptr;
+        };
+        const auto frame=[](const K* key){
+            return key?int(key->frame):frame_limits::maximum;
+        };
+        for(std::size_t lane=0;lane<channels.size();++lane){
+            const auto& channel=channels[lane];
+            const auto& native=baseline[lane];
+            if(channel.sample||native.sample||!channel.preservedCameraIntervals.empty())return MMS_E_UNSUPPORTED;
+            const auto& keys=channel.track.keys;
+            const auto& known=native.track.keys;
+            if(keys.empty())return MMS_E_ARGUMENT;
+            auto* old=static_cast<const K*>(before.key(before.context,0));
+            auto* target=static_cast<const K*>(after.key(after.context,0));
+            int priorOld=0,priorTarget=0,first=-1,last=-1;
+            while(old||target){
+                const int current=(std::min)(frame(old),frame(target));
+                const bool fromOld=old&&frame(old)==current;
+                const bool fromTarget=target&&frame(target)==current;
+                const auto* laterOld=fromOld?next(before,old):old;
+                const auto* laterTarget=fromTarget?next(after,target):target;
+                if(!fromOld||!fromTarget||Value(*old,lane)!=Value(*target,lane)){
+                    if(known.empty()||!channel.nativeControls.empty()||!channel.controlGeometry.empty())
+                        return MMS_E_UNSUPPORTED;
+                    if(fromTarget){
+                        const double value=Value(*target,lane);
+                        if(value<fields[lane].minimum||value>fields[lane].maximum)return MMS_E_UNSUPPORTED;
+                    }
+                    // Each changed value affects only this lane. Insertions
+                    // and removals change the key topology for every lane.
+                    const int left=(std::min)(priorOld,priorTarget);
+                    const int right=(std::max)(frame(laterOld),frame(laterTarget));
+                    if(first<0||left>last){
+                        if(first>=0&&overlapsAuthor(keys,known,first,last))return MMS_E_UNSUPPORTED;
+                        first=left;
+                    }
+                    last=right;
+                }
+                if(fromOld)priorOld=current;
+                if(fromTarget)priorTarget=current;
+                old=laterOld;
+                target=laterTarget;
+            }
+            if(first>=0&&overlapsAuthor(keys,known,first,last))return MMS_E_UNSUPPORTED;
+        }
+        return MMS_OK;
+    };
+    switch(source.kind){
+    case Kind::Light:return check(mdl::LightKey{});
+    case Kind::Shadow:return check(mdl::SelfShadowKey{});
+    case Kind::Gravity:return check(mdl::GravityKey{});
+    default:return MMS_E_ARGUMENT;
+    }
+}
+MmsResult TrackAuthoring::MeasureRegisteredReplacement(const NativeKeyView& view,
+    std::uint64_t& bytes) const noexcept {
+    try {
+        const auto& source=*impl_;
+        if(!source.Current())return MMS_E_STALE;
+        const bool camera=source.kind==Kind::Camera;
+        if(camera&&source.authored&&!source.seed.nativeCameraTiming)return MMS_E_UNSUPPORTED;
+        std::size_t count=0,width=0;
+        const auto measure=[&](auto key){
+            width=sizeof(key);
+            return CountDeletionNative<decltype(key)>(view,count);
+        };
+        switch(source.kind){
+        case Kind::Camera:if(!measure(mdl::CameraKey{}))return MMS_E_ARGUMENT;break;
+        case Kind::Light:if(!measure(mdl::LightKey{}))return MMS_E_ARGUMENT;break;
+        case Kind::Shadow:if(!measure(mdl::SelfShadowKey{}))return MMS_E_ARGUMENT;break;
+        case Kind::Gravity:if(!measure(mdl::GravityKey{}))return MMS_E_ARGUMENT;break;
+        case Kind::Accessory:if(!measure(mdl::AccessoryKey{}))return MMS_E_ARGUMENT;break;
+        default:return MMS_E_ARGUMENT;
+        }
+        DeletionRetimeBytes native;
+        const auto& fields=Fields(source.kind);
+        native.Add(fields.size(),sizeof(Channel));
+        for(const auto& field:fields) {
+            native.Add(2*(std::strlen(field.id)+1)+sizeof(std::string));
+            native.Growing(count,sizeof(ac::Key));
+        }
+        if(camera){
+            native.Add(count,8*2*sizeof(std::array<double,4>));
+            native.Add(3,2*sizeof("camera/rotation")+sizeof(std::string));
+        }
+        DeletionRetimeBytes total;
+        total.Add(sizeof(Target)+sizeof(Target::Impl));
+        total.Add(native.value);
+        total.Growing(count,width);
+        if(source.authored) {
+            const auto seed=RetainedStateBytes(source.seed);
+            if(seed==UINT64_MAX)return MMS_E_NOT_READY;
+            total.Add(2,seed); // Initial State copy and copied channel metadata.
+            total.Add(2,native.value); // Reconciled channel and baseline copies.
+            if(!camera)for(const auto& channel:source.seed.channels){
+                const auto merged=plugins::resource_budget::Collector::Sum(channel.track.keys.size(),count);
+                total.Growing(merged,sizeof(ac::Key));
+                total.Growing(merged,2*sizeof(std::array<double,4>));
+            }
+            total.Nodes<decltype(states)::value_type>(1);
+        }
+        bytes=total.value;return MMS_OK;
+    }catch(const std::bad_alloc&){return MMS_E_MEMORY;}
+    catch(const std::length_error&){return MMS_E_MEMORY;}
+    catch(const std::invalid_argument&){return MMS_E_ARGUMENT;}
+    catch(...){return MMS_E_FAILED;}
+}
+
 MmsResult MeasureGlobalDeletionRetimingPreparation(const TrackAuthoring& authoring,
     const NativeKeyView& view,const std::vector<std::pair<int,int>>& frameMap,
     bool forward,std::uint32_t resetRootChannels,std::uint64_t& bytes,bool keepAllFrames) noexcept {

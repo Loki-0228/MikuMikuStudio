@@ -101,5 +101,26 @@ void IndependentIntegerOracle(){
     }
     CHECK(accepted>1000&&rejected>1000);
 }
+void SignedBoundaries() {
+    EvaluationTime value;
+    CHECK(EvaluationTime::FromSignedSeconds(-7,20,value) && value.Frame()==-10.5 && value.SignedDiscreteFrame()==-11);
+    CHECK(EvaluationTime::FromSignedSeconds(-1,UINT64_MAX,value) && value.Frame()<0 && value.SignedDiscreteFrame()==-1);
+    constexpr auto frame=-9007199254740992ll;
+    constexpr auto exact=270215977642229760ull;
+    CHECK(EvaluationTime::FromSignedSeconds(frame,exact+1,value) &&
+        value.Frame()>-1 && value.Frame()<0 && value.SignedDiscreteFrame()==-1);
+    CHECK(EvaluationTime::FromSignedSeconds(frame,exact,value) && value.Frame()==-1 && value.SignedDiscreteFrame()==-1);
+    CHECK(EvaluationTime::FromSignedSeconds(frame,exact-1,value) &&
+        value.Frame()<-1 && value.Frame()>-2 && value.SignedDiscreteFrame()==-2);
+    CHECK(EvaluationTime::FromSignedSeconds(INT64_MIN,UINT64_MAX,value) &&
+        value.Frame()<-15 && value.SignedDiscreteFrame()==-16);
+    constexpr auto min=mikumikustudio::frame_limits::minimum;
+    CHECK(EvaluationTime::FromSignedSeconds(min,30,value) && value.Frame()==min && value.SignedDiscreteFrame()==min);
+    const auto before=value;
+    CHECK(!EvaluationTime::FromSignedSeconds(-2147483646000000001ll,30000000000ull,value) && Same(value,before));
+    CHECK(!EvaluationTime::FromSignedSeconds(INT64_MIN,1,value) && Same(value,before));
+    CHECK(!EvaluationTime::FromSignedSeconds(0,0,value) && Same(value,before));
+    CHECK(!EvaluationTime::FromSeconds(-1,30,value) && Same(value,before));
 }
-int main(){FrameInputs();RationalBoundaries();IndependentIntegerOracle();std::printf("PASS %u evaluation time checks\n",checks);return 0;}
+}
+int main(){FrameInputs();RationalBoundaries();IndependentIntegerOracle();SignedBoundaries();std::printf("PASS %u evaluation time checks\n",checks);return 0;}

@@ -1,4 +1,5 @@
 #include "mikumikustudio/sequence_scatter.hpp"
+#include "mikumikustudio/legacy_undo_cursor.hpp"
 #include "mikumikustudio/undo_storage.hpp"
 #include "../plugins/scene_resource_budget.hpp"
 #include "mikumikustudio/native_edit_history.hpp"
@@ -398,6 +399,7 @@ bool Apply(MMDApp& app, const Source& source, const Plan& plan, std::string& err
             entry.auxiliaryPose = side == 0 ? before.release() : after.release();
         }
         m.undoState[0] = m.undoState[1] = ring; m.undoDirty = 1; m.redoDirty = 0;
+        legacy_undo::MarkPublished(m);
         EnableWindow(GetDlgItem(app.MainWindow(), panel::kUndoButton), TRUE);
         EnableWindow(GetDlgItem(app.MainWindow(), panel::kRedoButton), FALSE);
         app.LastRegisteredFrame() = std::max(app.LastRegisteredFrame(), m.maxFrame);

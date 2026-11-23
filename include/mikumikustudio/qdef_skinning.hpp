@@ -35,10 +35,10 @@ inline bool QdefRotation(const float* matrix, const BoneAux& aux, float rotation
 // Dual-quaternion blend, following PE's hemisphere alignment and normalized
 // rigid transform. Extend PE's diagonal scale blend to the host's polar
 // stretch so nonuniform scale/shear use the same normal contract as SDEF.
-template<class MatrixAt>
+template<class BoneAt>
 inline void SkinQdef(const float position[3], const float normal[3],
                      const std::int32_t indices[4], const float weights[4],
-                     int boneCount, MatrixAt matrixAt, const BoneAux* aux,
+                     int boneCount, BoneAt boneAt,
                      float outPosition[3], float outNormal[3]) {
     float real[4]{}, dual[4]{}, reference[4]{}, stretch[9]{};
     bool haveReference = false;
@@ -47,20 +47,20 @@ inline void SkinQdef(const float position[3], const float normal[3],
         const int bone = indices[i];
         const float weight = weights[i];
         if (bone < 0 || bone >= boneCount || weight == 0 || !std::isfinite(weight)) continue;
+        const BoneRef source = boneAt(bone);
         float rotation[4];
-        if (!QdefRotation(matrixAt(bone),aux[bone],rotation)) continue;
+        if (!QdefRotation(source.matrix, *source.aux, rotation)) continue;
         if (!haveReference) { std::memcpy(reference, rotation, sizeof reference); haveReference = true; }
         float dot = 0;
         for (int c = 0; c < 4; ++c) dot += reference[c]*rotation[c];
         const float signedWeight = dot < 0 ? -weight : weight;
-        const float* source = matrixAt(bone);
-        const float translation[4] = {source[12], source[13], source[14], 0};
+        const float translation[4] = {source.matrix[12], source.matrix[13], source.matrix[14], 0};
         float d[4]; QdefMultiply(d, translation, rotation);
         for (int c = 0; c < 4; ++c) {
             real[c] += signedWeight*rotation[c];
             dual[c] += signedWeight*0.5f*d[c];
         }
-        for (int c = 0; c < 9; ++c) stretch[c] += weight*aux[bone].stretch[c];
+        for (int c = 0; c < 9; ++c) stretch[c] += weight*source.aux->stretch[c];
         total += weight;
     }
     float length = 0;
@@ -88,6 +88,15 @@ inline void SkinQdef(const float position[3], const float normal[3],
     float norm = 0;
     for (int c = 0; c < 3; ++c) norm += outNormal[c]*outNormal[c];
     if (norm > 1e-12f) for (int c = 0; c < 3; ++c) outNormal[c] /= std::sqrt(norm);
+}
+
+template<class MatrixAt>
+inline void SkinQdef(const float position[3], const float normal[3],
+                     const std::int32_t indices[4], const float weights[4],
+                     int boneCount, MatrixAt matrixAt, const BoneAux* aux,
+                     float outPosition[3], float outNormal[3]) {
+    SkinQdef(position, normal, indices, weights, boneCount,
+        [&](int bone) { return BoneRef{matrixAt(bone), &aux[bone]}; }, outPosition, outNormal);
 }
 
 } // namespace mikumikustudio::affine

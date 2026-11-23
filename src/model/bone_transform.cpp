@@ -1424,8 +1424,8 @@ void RunFivePhases(D3& d3, unsigned char* m, unsigned char afterPhysics,
 }  // namespace
 
 // ---- independent CPU math context ----------------------------------------
-// Owns one DLL reference plus a private, immutable table of the eight CPU
-// entry points the five passes use.  No graphics device, no global d3dx
+// Owns one DLL reference plus a private, immutable table of CPU entry points
+// for pose evaluation and readback. No graphics device, no global d3dx
 // table and no host IAT hook is involved.
 struct BoneTransformContext::Impl {
     HMODULE module = nullptr;
@@ -1453,6 +1453,8 @@ std::shared_ptr<const BoneTransformContext> BoneTransformContext::Create() {
         GetProcAddress(module, "D3DXMatrixRotationZ"));
     api.multiply = reinterpret_cast<d3dx::FnMatrixOp2>(
         GetProcAddress(module, "D3DXMatrixMultiply"));
+    api.inverse = reinterpret_cast<d3dx::FnMatrixInverse>(
+        GetProcAddress(module, "D3DXMatrixInverse"));
     api.quatFromMatrix = reinterpret_cast<d3dx::FnVecQuat>(
         GetProcAddress(module, "D3DXQuaternionRotationMatrix"));
     api.vec3Normalize = reinterpret_cast<d3dx::FnVec3Normalize>(
@@ -1461,10 +1463,9 @@ std::shared_ptr<const BoneTransformContext> BoneTransformContext::Create() {
         GetProcAddress(module, "D3DXQuaternionMultiply"));
     api.matrixRotationQuaternion = reinterpret_cast<d3dx::FnMatrixQuat>(
         GetProcAddress(module, "D3DXMatrixRotationQuaternion"));
-    // Translation stays local (D3::translation), so the table is complete
-    // with these eight entries and the context has no fallback backend.
+    // Translation stays local. The context has no fallback backend.
     if (api.rotX == nullptr || api.rotY == nullptr || api.rotZ == nullptr ||
-        api.multiply == nullptr || api.quatFromMatrix == nullptr ||
+        api.multiply == nullptr || api.inverse == nullptr || api.quatFromMatrix == nullptr ||
         api.vec3Normalize == nullptr || api.quatMultiply == nullptr ||
         api.matrixRotationQuaternion == nullptr)
         return nullptr;  // ~Impl frees the DLL reference
@@ -1485,6 +1486,20 @@ void BoneTransformContext::QuaternionFromMatrix(float out[4], const float matrix
 
 void BoneTransformContext::MatrixFromQuaternion(float out[16], const float quaternion[4]) const noexcept {
     impl_->api.matrixRotationQuaternion(reinterpret_cast<d3dx::D3DXMATRIXF*>(out), quaternion);
+}
+
+void BoneTransformContext::MultiplyMatrix(float out[16], const float left[16], const float right[16]) const noexcept {
+    impl_->api.multiply(reinterpret_cast<d3dx::D3DXMATRIXF*>(out),
+        reinterpret_cast<const d3dx::D3DXMATRIXF*>(left), reinterpret_cast<const d3dx::D3DXMATRIXF*>(right));
+}
+
+bool BoneTransformContext::InvertMatrix(float out[16], const float matrix[16]) const noexcept {
+    return impl_->api.inverse(reinterpret_cast<d3dx::D3DXMATRIXF*>(out), nullptr,
+        reinterpret_cast<const d3dx::D3DXMATRIXF*>(matrix)) != nullptr;
+}
+
+void BoneTransformContext::MultiplyQuaternion(float out[4], const float left[4], const float right[4]) const noexcept {
+    impl_->api.quatMultiply(out, left, right);
 }
 
 void ArmBoneTransformIkProbe() {

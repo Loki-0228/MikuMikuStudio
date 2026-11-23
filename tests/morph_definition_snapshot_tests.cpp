@@ -257,7 +257,7 @@ void InvalidDefinitions() {
     Invalid([](Model& m) { m.record->boneCount = UINT32_MAX; });
     Invalid([](Model& m) { m.record->materialCount = UINT32_MAX; });
     Invalid([](Model& m) { m.record->pmxAdditionalUvCount = 5; });
-    for (uint8_t type : {uint8_t(9), uint8_t(10), uint8_t(255)}) Invalid([&](Model& m) { m.morphs[0].type = type; });
+    for (uint8_t type : {uint8_t(10), uint8_t(255)}) Invalid([&](Model& m) { m.morphs[0].type = type; });
     for (uint8_t mode : {uint8_t(0), uint8_t(1), uint8_t(2)}) {
         Invalid([&](Model& m) { if (mode != 2) m.Pmd(mode); m.morphs[3].impulseEntries = Unreadable<unsigned char>(); });
         Invalid([&](Model& m) { if (mode != 2) m.Pmd(mode); m.morphs[3].impulse2Entries = Unreadable<unsigned char>(); });

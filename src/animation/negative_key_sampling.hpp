@@ -4,6 +4,7 @@
 #include "mikumikustudio/bone_key_sampling.hpp"
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 namespace mikumikustudio::negative_frames::sampling {
 using Family = authoring::Family;
@@ -75,6 +76,12 @@ inline bool Native(Family family,const Key& a,const Key& b,double frame,Values& 
     const double span=double(b.frame)-double(a.frame),offset=frame-double(a.frame),t=offset/span;
     const float fraction=float(offset)/float(span);
     const auto& native=b.author->Native();
+    const bool terminal=b.frame==0&&(family==Family::Light||family==Family::Gravity)&&
+        b.author==negative_frames::detail::ActiveZeroIncoming(a,family);
+    const auto wideBlend=[](float from,float to,double u) noexcept {
+        const double start=from,end=to;
+        return float(std::clamp(start+(end-start)*u,(std::min)(start,end),(std::max)(start,end)));
+    };
     switch(family) {
     case Family::Bone: {
         if(!native.boneControlsPresent||!native.scaleControlsPresent)return false;
@@ -103,18 +110,35 @@ inline bool Native(Family family,const Key& a,const Key& b,double frame,Values& 
         }
         break;
     case Family::Light:
-        for(unsigned i=0;i<6;++i)out[i]=float(double(float(b.values[i])-float(a.values[i]))*t+a.values[i]);
+        for(unsigned i=0;i<6;++i){
+            const float first=float(a.values[i]),last=float(b.values[i]);
+            const double value=double(last-first)*t+a.values[i];
+            out[i]=terminal&&(!std::isfinite(value)||std::abs(value)>(std::numeric_limits<float>::max)())
+                ?wideBlend(first,last,t):float(value);
+        }
         break;
     case Family::Shadow:break; // Native shadow distance is stepped, unlike v1 negative data.
     case Family::Gravity: {
-        for(unsigned i=0;i<4;++i)out[i]=(float(b.values[i])-float(a.values[i]))*fraction+float(a.values[i]);
+        for(unsigned i=0;i<4;++i){
+            const float first=float(a.values[i]),last=float(b.values[i]);
+            const auto value=(last-first)*fraction+first;
+            out[i]=terminal&&!std::isfinite(value)?wideBlend(first,last,fraction):value;
+        }
         if(a.values[4]<INT32_MIN||a.values[4]>INT32_MAX||b.values[4]<INT32_MIN||b.values[4]>INT32_MAX||
             std::trunc(a.values[4])!=a.values[4]||std::trunc(b.values[4])!=b.values[4])return false;
-        const auto delta=std::int64_t(b.values[4])-std::int64_t(a.values[4]);
-        if(delta<INT32_MIN||delta>INT32_MAX)return false;
+        const auto start=std::int64_t(a.values[4]),delta=std::int64_t(b.values[4])-start;
+        const bool narrowDelta=delta>=INT32_MIN&&delta<=INT32_MAX;
+        if(!narrowDelta&&!terminal)return false;
         const float scaled=fraction*float(delta);
-        if(!std::isfinite(scaled)||double(scaled)<INT32_MIN||double(scaled)>INT32_MAX)return false;
-        const auto noise=std::int64_t(std::int32_t(scaled))+std::int64_t(a.values[4]);
+        const bool narrowStep=narrowDelta&&std::isfinite(scaled)&&double(scaled)>=INT32_MIN&&double(scaled)<=INT32_MAX;
+        auto noise=narrowStep?start+std::int32_t(scaled):std::int64_t(INT32_MAX)+1;
+        if(terminal&&(noise<INT32_MIN||noise>INT32_MAX)){
+            // Either endpoint can be edited independently of the stored
+            // terminal mode. Widen only when the original native delta or
+            // rounded step is unusable, and still truncate before adding.
+            // The interior fraction is in [0,1] and |delta| fits uint32.
+            noise=start+std::int64_t(double(fraction)*double(delta));
+        }
         if(noise<INT32_MIN||noise>INT32_MAX)return false;
         out[4]=double(noise);out[5]=b.values[5];break; // Native upper-key mode selection.
     }
@@ -146,18 +170,20 @@ inline double GlobalBound(Family family,unsigned lane,double value) noexcept {
     }
     return std::clamp(value,low,high);
 }
-inline bool Authored(Family family,const authoring::Curves& curves,double frame,Values& out) noexcept {
+inline bool Authored(Family family,const authoring::Curves& curves,double frame,Values& out,
+                     const int* exactDiscreteFrame = nullptr) noexcept {
 #if MMD_ORIGINAL_PROFILE
     // The original profile does not link the free-curve engine or produce
     // authored negative rows. Refuse unsupported data instead of borrowing a
     // linear fallback or pulling full-profile authoring into that build.
-    (void)family;(void)curves;(void)frame;(void)out;return false;
+    (void)family;(void)curves;(void)frame;(void)out;(void)exactDiscreteFrame;return false;
 #else
     const auto& data=curves.Data();
     std::array<double,12> sampled{};
     for(const auto& lane:data.lanes) {
-        const auto result=lane.nativeCameraTiming?native_camera_sampling::Sample(lane,frame,true):
-            animation_curve::Evaluate(lane.track,frame);
+        const double at=lane.track.discrete&&exactDiscreteFrame?double(*exactDiscreteFrame):frame;
+        const auto result=lane.nativeCameraTiming?native_camera_sampling::Sample(lane,at,true):
+            animation_curve::Evaluate(lane.track,at);
         if(!std::isfinite(result.value))return false;
         sampled[lane.index]=result.value;
     }
@@ -217,6 +243,14 @@ inline bool Interval(Family family,const Key& a,const Key& b,double frame,Result
     if(!detail::Finite(result.values))return false;
     out=result;return true;
 }
+inline bool ZeroInterval(Family family,const Key& previous,const Key& zero,double frame,Result& out) noexcept {
+    if(auto author=negative_frames::detail::ActiveZeroIncoming(previous,family)){
+        auto tail=zero;
+        tail.author=std::move(author);
+        return Interval(family,previous,tail,frame,out);
+    }
+    return Interval(family,previous,zero,frame,out);
+}
 template<class Keys,class Predicate>
 bool Track(const Keys& keys,Family family,double frame,const Key& zero,Result& out,Predicate matches) noexcept {
     if(!detail::Frame(frame)||frame>=0||zero.frame!=0)return false;
@@ -229,7 +263,8 @@ bool Track(const Keys& keys,Family family,double frame,const Key& zero,Result& o
     if(!first)return Point(family,zero,out);
     if(!previous)return Point(family,*first,out);
     if(frame==previous->frame)return Point(family,*previous,out);
-    return Interval(family,*previous,next?*next:zero,frame,out);
+    if(next)return Interval(family,*previous,*next,frame,out);
+    return ZeroInterval(family,*previous,zero,frame,out);
 }
 // Display/IK/selector rows are discrete and have no authoring::Family. Keep
 // their exact stored integer values; they do not share morph/bone math.

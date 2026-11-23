@@ -89,7 +89,8 @@ public:
     // escapes. Workspace limit is conservative accounting, not a heap cap.
     std::unique_ptr<MeshSceneFrame> EvaluateAt(const EvaluationTime&,
         const BoneTransformContext&, std::uint64_t maxRetainedBytes = 512ull * 1024 * 1024,
-        std::uint64_t maxWorkspaceBytes = 512ull * 1024 * 1024) const;
+        std::uint64_t maxWorkspaceBytes = 512ull * 1024 * 1024,
+        const std::vector<BoneScenePhysicsSeed>* physics = nullptr) const;
 };
 }
 #endif

@@ -168,8 +168,8 @@ void Run(MMDApp* app) {
     if (model.physicsMode == 2) {
         auto& type = model.morphs[vertexMorph].type;
         const auto savedType = type;
-        for (const uint8_t unsupported : {uint8_t(9), uint8_t(10)}) {
-            type = unsupported;
+        {
+            type = 255;
             bool rejected = false;
             try { auto invalid = MorphDefinitionSnapshot::Capture(raw); }
             catch (const std::invalid_argument&) { rejected = true; }

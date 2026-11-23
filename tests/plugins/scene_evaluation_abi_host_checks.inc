@@ -116,10 +116,10 @@ void Run(MMDApp* app) {
     {
         auto& vertex=mdl::Mdl(app->ModelSlot(0))->pmxVertices[0];const auto savedType=vertex.weightType;
         MmsHandle rejected=0x123456;MmsResult status=MMS_E_FAILED;
-        try {vertex.weightType=static_cast<mdl::PmxWeightType>(4);status=meshApi.createMeshSceneSource(meshApi.context,&query,&rejected);}
+        try {vertex.weightType=static_cast<mdl::PmxWeightType>(197);status=meshApi.createMeshSceneSource(meshApi.context,&query,&rejected);}
         catch(...) {vertex.weightType=savedType;throw;}
         vertex.weightType=savedType;
-        Check(status==MMS_E_UNSUPPORTED&&rejected==0x123456,"runtime QDEF injection is rejected without publishing a mesh source");
+        Check(status==MMS_E_UNSUPPORTED&&rejected==0x123456,"unknown weight type is rejected without publishing a mesh source");
     }
     auto& future=mdl::Mdl(app->ModelSlot(0))->displayKeys[2].selectorStates[0];const auto savedFuture=future;
     for(const auto invalid:{mdl::BoneReference{99,0},mdl::BoneReference{1,100000}}){future=invalid;MmsHandle rejected=0x123456;

@@ -88,6 +88,18 @@ const float kQuatClamp = 0.999999f;
 
 }  // namespace
 
+void kfa::ApplyBoneSeekPhysics(unsigned char* model, int index, mdl::BoneRecord& bone,
+    const BoneSeekPhysics& plan) noexcept {
+    if (bone.physicsDisabled != plan.mode) {
+        NotifyBonePhysicsMode(model, index, plan.mode);
+        bone.physicsDisabled = plan.mode;
+    }
+    if (plan.rearm) {
+        bone.rigidIdx = static_cast<std::int32_t>(plan.startFrame);
+        MirrorBackupsToWorking(&bone);
+    }
+}
+
 // ---- VA 0x004B4260 --------------------------------------------------------
 int SeekModelFrame(unsigned char* model, int frameArg, int physicsMode) {  // was Sub4B4260
     if(frameArg<0) {
@@ -218,12 +230,8 @@ int SeekModelFrame(unsigned char* model, int frameArg, int physicsMode) {  // wa
                         bone->rotQuat[c] = rec.rotation[c];
                     for (int c = 0; c < 3; ++c)
                         bone->trans[c] = rec.position[c];
-                    const unsigned char mode = rec.physicsDisabled;
-                    if (bone->hasRigidBody != 0 && bone->physicsDisabled != mode &&
-                        physicsMode >= 2) {
-                        NotifyBonePhysicsMode(m, b, mode);  // 0x4B4D23
-                        bone->physicsDisabled = rec.physicsDisabled;
-                    }
+                    kfa::ApplyBoneSeekPhysics(m, b, *bone,
+                        kfa::PlanBoneSeekPhysics(*bone, rec, nullptr, false, physicsMode));
                     const int selIdx = bone->slotIndex;
                     if (selIdx >= 0) {
                         const mdl::BoneOrderEntry& window =
@@ -261,42 +269,11 @@ int SeekModelFrame(unsigned char* model, int frameArg, int physicsMode) {  // wa
             if (curFrame == frameU32) {
                 // exact hit (0x4B4AD8): copy verbatim
                 CopyBoneKeyVerbatim(bone, rec);
-                if (bone->hasRigidBody != 0) {  // 0x4B4B37
-                    if (physicsMode != 3) {
-                        const unsigned char mode = rec.physicsDisabled;
-                        if (bone->physicsDisabled != mode && physicsMode == 2) {
-                            NotifyBonePhysicsMode(m, b, mode);  // 0x4B4E67
-                            bone->physicsDisabled = rec.physicsDisabled;
-                        }
-                        result = b + 1;
-                        continue;
-                    }
-                    const int nextIdx = static_cast<int>(rec.next);
-                    const unsigned char mode = rec.physicsDisabled;
-                    if (nextIdx <= 0) {
-                        if (bone->physicsDisabled != mode)
-                            NotifyBonePhysicsMode(m, b, mode);  // 0x4B4E1D
-                        bone->physicsDisabled = rec.physicsDisabled;
-                        result = b + 1;
-                        continue;
-                    }
-                    const mdl::BoneKey& nrec = keys[nextIdx];
-                    if (nrec.physicsDisabled != 1 || mode != 0) {
-                        if (bone->physicsDisabled != mode)
-                            NotifyBonePhysicsMode(m, b, mode);  // 0x4B4DE7
-                        bone->physicsDisabled = rec.physicsDisabled;
-                        result = b + 1;
-                        continue;
-                    }
-                    // arm the interpolation for the upcoming segment
-                    // (0x4B4B91): working copies AND current pose from the
-                    // backups
-                    if (bone->physicsDisabled == 0) NotifyBonePhysicsMode(m, b, 1);
-                    bone->physicsDisabled = 1;
-                    bone->rigidIdx = static_cast<std::int32_t>(curFrame);
-                    MirrorBackupsToWorking(bone);
-                    MirrorBackupsToCurrent(bone);
-                }
+                const int nextIdx = static_cast<int>(rec.next);
+                const auto* next = physicsMode == 3 && bone->hasRigidBody && nextIdx > 0 ? &keys[nextIdx] : nullptr;
+                const auto physics = kfa::PlanBoneSeekPhysics(*bone, rec, next, true, physicsMode);
+                kfa::ApplyBoneSeekPhysics(m, b, *bone, physics);
+                if (physics.useWorkingPose) MirrorBackupsToCurrent(bone);
                 result = b + 1;
                 continue;
             }
@@ -310,45 +287,12 @@ int SeekModelFrame(unsigned char* model, int frameArg, int physicsMode) {  // wa
             float pq[4] = {prevRec.rotation[0], prevRec.rotation[1],
                            prevRec.rotation[2], prevRec.rotation[3]};
 
-            if (bone->hasRigidBody != 0) {  // 0x4B4E88
-                if (physicsMode == 3) {
-                    if (rec.physicsDisabled == 1 &&
-                        prevRec.physicsDisabled == 0) {
-                        // mid-interpolation segment (0x4B4EBF)
-                        const std::uint32_t start =
-                            static_cast<std::uint32_t>(bone->rigidIdx);
-                        if (start >= curFrame || start < prevFrame) {
-                            // stale arm -> re-arm from the backups (0x4B4EDA)
-                            if (bone->physicsDisabled == 0) NotifyBonePhysicsMode(m, b, 1);
-                            bone->physicsDisabled = 1;
-                            bone->rigidIdx = static_cast<std::int32_t>(prevFrame);
-                            MirrorBackupsToWorking(bone);
-                        }
-                        if (bone->physicsDisabled == 0) NotifyBonePhysicsMode(m, b, 1);
-                        bone->physicsDisabled = 1;
-                        // blend from the armed working copies (0x4B4FC4)
-                        pq[0] = bone->ikWorkingQuat[0];
-                        pq[1] = bone->ikWorkingQuat[1];
-                        pq[2] = bone->ikWorkingQuat[2];
-                        pq[3] = bone->ikWorkingQuat[3];
-                        ppos[0] = bone->ikWorkingPos[0];
-                        ppos[1] = bone->ikWorkingPos[1];
-                        ppos[2] = bone->ikWorkingPos[2];
-                        prevFrame = static_cast<std::uint32_t>(
-                            bone->rigidIdx);
-                    } else {
-                        const unsigned char pmode = prevRec.physicsDisabled;
-                        if (bone->physicsDisabled != pmode)
-                            NotifyBonePhysicsMode(m, b, pmode);  // 0x4B5022
-                        bone->physicsDisabled = prevRec.physicsDisabled;
-                    }
-                } else {
-                    const unsigned char pmode = prevRec.physicsDisabled;
-                    if (bone->physicsDisabled != pmode && physicsMode == 2) {
-                        NotifyBonePhysicsMode(m, b, pmode);  // 0x4B50B0
-                        bone->physicsDisabled = prevRec.physicsDisabled;
-                    }
-                }
+            const auto physics = kfa::PlanBoneSeekPhysics(*bone, prevRec, &rec, false, physicsMode);
+            kfa::ApplyBoneSeekPhysics(m, b, *bone, physics);
+            if (physics.useWorkingPose) {
+                std::memcpy(pq, bone->ikWorkingQuat, sizeof(pq));
+                std::memcpy(ppos, bone->ikWorkingPos, sizeof(ppos));
+                prevFrame = physics.startFrame;
             }
 
             // selector window (0x4B5190): the snap reference is carried by

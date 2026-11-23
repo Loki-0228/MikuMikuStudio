@@ -89,8 +89,8 @@ static MmsEvaluationSourceInfoV1_2 Describe(const MmsEvaluationApiV1_2& api, Mms
 static void CapabilityNegotiationAndMasks() {
     EvaluationStore::CaptureChannels capture = [](const auto& query, uint32_t mask, uint64_t, auto& out) { out = Data(query, mask); return MMS_OK; };
     CHECK(Throws<std::invalid_argument>([&] { EvaluationStore invalid(capture, 0); }));
-    CHECK(Throws<std::invalid_argument>([&] { EvaluationStore invalid(capture, 8); }));
-    CHECK(Throws<std::invalid_argument>([&] { EvaluationStore invalid(capture, 15); }));
+    CHECK(Throws<std::invalid_argument>([&] { EvaluationStore invalid(capture, 0x80000000u); }));
+    CHECK(Throws<std::invalid_argument>([&] { EvaluationStore invalid(capture, 0x80000007u); }));
     {
         EvaluationStore legacy(EvaluationStore::Capture([](const auto& query, uint64_t, auto& out) { out = Data(query, boneMask); return MMS_OK; }));
         EvaluationStore::Client client; const auto api = Bind(legacy, client); MmsEvaluationCapsV1 caps{};

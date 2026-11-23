@@ -174,6 +174,35 @@ inline void MirrorBackupsToCurrent(mikumikustudio::mdl::BoneRecord* bone) {
         bone->trans[c] = bone->ikBackup[c];
 }
 
+struct BoneSeekPhysics {
+    unsigned char mode;
+    std::uint32_t startFrame;
+    bool useWorkingPose = false;
+    bool rearm = false;
+};
+
+// Plan the rigid-body and IK arm updates shared by timeline seek and
+// transactional sampling. Force rearming when an edit enters a new segment.
+inline BoneSeekPhysics PlanBoneSeekPhysics(const mdl::BoneRecord& bone,
+    const mdl::BoneKey& lower, const mdl::BoneKey* upper, bool exact, int physicsMode,
+    bool forceRearm = false) noexcept {
+    BoneSeekPhysics result{bone.physicsDisabled, lower.frame};
+    if (!bone.hasRigidBody || physicsMode < 2) return result;
+    if (physicsMode == 3 && upper && lower.physicsDisabled == 0 && upper->physicsDisabled == 1) {
+        result.mode = 1;
+        result.useWorkingPose = true;
+        const auto start = static_cast<std::uint32_t>(bone.rigidIdx);
+        result.rearm = exact || forceRearm || start < lower.frame || start >= upper->frame;
+        if (!result.rearm) result.startFrame = start;
+    } else if (physicsMode == 2 || physicsMode == 3 || (!exact && !upper)) {
+        result.mode = lower.physicsDisabled;
+    }
+    return result;
+}
+
+void ApplyBoneSeekPhysics(unsigned char* model, int index, mdl::BoneRecord&,
+    const BoneSeekPhysics&) noexcept;
+
 }  // namespace kfa
 }  // namespace mikumikustudio
 

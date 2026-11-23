@@ -17,6 +17,8 @@ namespace bone_curve {
 using Tracks = std::array<animation_curve::Track, 9>;
 bool Read(const unsigned char* model, int bone, Tracks& out);
 bool Has(const unsigned char* model, int bone);
+// Inspect ownership without reconciling the curve against native keys.
+bool HasAuthoredTrack(const unsigned char* model, int bone) noexcept;
 bool Write(unsigned char* model, int bone, const Tracks&, std::string& error);
 // Project value handles to the standard byte lane when its axes agree.
 bone_scale::Curve MirrorRate(const Tracks&, int start, int end, int lane, bone_scale::Curve fallback);
@@ -160,7 +162,8 @@ public:
     // Invalid ownership/view/frames throw; failure leaves this snapshot intact.
     bool ReconcileTarget(int bone, const NativeKeyView&,
         const std::vector<int>& explicitlyRegisteredFrames = {},
-        const std::vector<std::pair<int,int>>* frameMap = nullptr);
+        const std::vector<std::pair<int,int>>* frameMap = nullptr,
+        const std::pair<int,int>* replacedRange = nullptr);
     // Frame-only retiming against complete source/target native mirrors. The
     // map covers every native row, keeps zero and is strictly increasing.
     // Authored-only rows stay fixed and participate in collision validation;

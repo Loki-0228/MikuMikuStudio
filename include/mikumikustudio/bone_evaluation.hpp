@@ -9,6 +9,7 @@
 #include <memory>
 
 namespace mikumikustudio {
+namespace pmx21 { struct ImpulseApplication; }
 class BoneTransformContext;
 class BoneSceneSource;
 namespace detail { struct BoneEvaluationWorkspace; }
@@ -28,6 +29,14 @@ struct BoneEvaluationPose {
     // Native matExtra after each complete layer sweep, before display scale.
     std::array<bone_scale::Transform, 2> attachment{};
     std::array<float, 3> jointPosition{}; // rest position transformed by scaled
+    bool physicsDisabled = false;
+};
+
+struct BonePhysicsBakePose {
+    std::uint32_t bone = 0;
+    std::array<float, 3> position{};
+    std::array<float, 4> rotation{};
+    bone_scale::Matrix scale;
 };
 
 class BoneEvaluationSource;
@@ -48,6 +57,9 @@ public:
     // Concurrent allocation-free reads; invalid index leaves out unchanged.
     // No source, model, context or dependency needs to outlive the result.
     bool BoneAt(std::uint32_t bone, BoneEvaluationPose& out) const noexcept;
+    bool PhysicsBakePoseAt(std::uint32_t bone, BonePhysicsBakePose& out) const noexcept;
+    std::uint32_t ImpulseCount() const noexcept;
+    bool ImpulseAt(std::uint32_t index, pmx21::ImpulseApplication& out) const noexcept;
 };
 
 class BoneEvaluationSource final {

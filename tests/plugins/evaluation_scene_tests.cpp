@@ -929,6 +929,7 @@ static void FailedMeshCaptureDestroyOutsideMutex(){
     CHECK(state->nested==MMS_E_BUSY&&state->nestedHandle==sentinel&&control->captures==1);
     CHECK(status==MMS_E_CANCELLED&&out==sentinel&&client.handles==0&&client.active==0&&client.bytes==0&&!store.HasLeases(client));
 }
-int main(){try{TablesAndCapabilities();EnumerationTimeAndLifetime();AdmissionAndKinds();BadHostPayloads();SharedBudgetsAndFaults();SourceAndFrameInFlight();ParallelWorkspaceBudgets();FailedLegacyCaptureKeepsLeaseDuringDestruction();MeshPublicContracts();MeshReadInFlight();MeshDestroyOutsideMutex();LegacySceneDestroyOutsideMutex();FailedMeshCaptureDestroyOutsideMutex();MaterialPublicContracts();MaterialReadInFlight();ReferencePublicContracts();ReferenceReadInFlight();
+#include "mesh_export_job_checks.inc"
+int main(){try{TablesAndCapabilities();EnumerationTimeAndLifetime();AdmissionAndKinds();BadHostPayloads();SharedBudgetsAndFaults();SourceAndFrameInFlight();ParallelWorkspaceBudgets();FailedLegacyCaptureKeepsLeaseDuringDestruction();MeshPublicContracts();MeshReadInFlight();MeshDestroyOutsideMutex();LegacySceneDestroyOutsideMutex();FailedMeshCaptureDestroyOutsideMutex();MaterialPublicContracts();MaterialReadInFlight();ReferencePublicContracts();ReferenceReadInFlight();mesh_export_job_checks::Run();
     std::printf("PASS %u mock evaluation scene checks\n",checks);return 0;
 }catch(const std::exception& error){failAfter=-1;std::fprintf(stderr,"FAIL %s unexpected exception: %s\n",section,error.what());return 1;}}

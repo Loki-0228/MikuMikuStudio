@@ -51,7 +51,7 @@ MmsResult SampleBoneEvaluation(const mdl::BoneRecord& bone, unsigned boneIndex,
 // Evaluate affected, clean bones at app.CurrentFrame() each time an edit, undo
 // or redo is prepared. A nonzero bonePhysicsState byte preserves that bone's
 // unregistered position, rotation and scale. Other bones, morphs, display/IK
-// state, legacy rings and physics switches are never written.
+// selectors and legacy rings are never written.
 //
 // The enclosing record retains the scene/model and validates all native key
 // and side-table inputs. Prepare the scale AuthoringRestore first: its storage
@@ -61,10 +61,14 @@ MmsResult SampleBoneEvaluation(const mdl::BoneRecord& bone, unsigned boneIndex,
 // IsCurrent checks frame, pose and source selector metadata,
 // never the key pool or authoring revision that those earlier writes change.
 // Publish is one-shot, allocation-free and must follow successful validation.
-// Physics mode changes and mode-3 IK arming return MMS_E_NOT_READY; no solver
-// setter or whole-model seek is called. Malformed tracks return MMS_E_ARGUMENT.
+// Ordinary nonnegative key edits may supply the live source view to enable
+// the same rigid switches and mode-3 working poses as timeline seek. Other
+// callers still refuse these stateful changes. No whole-model seek is called.
+// On negative frame-line replay, frameLineSource provides the original live
+// zero view. Both views are sampled at zero before evaluating the signed track.
 MmsResult PrepareBoneEvaluation(MMDApp&, unsigned modelSlot,
     const std::vector<unsigned>& affectedBones, const BoneEvaluationView&,
-    std::unique_ptr<PreparedHistoryChange>&) noexcept;
+    std::unique_ptr<PreparedHistoryChange>&, const BoneEvaluationView* frameLineSource = nullptr,
+    const BoneEvaluationView* physicsSource = nullptr) noexcept;
 }
 #endif

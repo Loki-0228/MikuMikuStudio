@@ -113,13 +113,9 @@ double SolveBezierTime(double x1, double x2, double u) {
 // Samples the interval [start, end] at normalised time u, which the caller
 // derived from the frame.  Endpoints are answered exactly so that keys always
 // evaluate to their stored value.
-Sample SampleInterval(bool discrete, const Key &start, const Key &end, double u) {
-    const Interpolation interpolation = discrete ? Interpolation::Step : end.interpolation;
-    if (interpolation == Interpolation::Step) {
-        return u >= 1.0 ? Sample{end.value, 0.0} : Sample{start.value, 0.0};
-    }
+Sample SampleInterval(const Key &start, const Key &end, double u) {
     const double span = FrameSpan(start, end);
-    if (interpolation == Interpolation::Linear) {
+    if (end.interpolation == Interpolation::Linear) {
         const double slope = SecantSlope(start, end);
         if (u <= 0.0) return Sample{start.value, slope};
         if (u >= 1.0) return Sample{end.value, slope};
@@ -407,8 +403,12 @@ Sample Evaluate(const Track &track, double frame) {
     const Key &end = keys[index];
     const double span = FrameSpan(start, end);
     if (!(span > 0.0)) return Sample{end.value, 0.0};
+    // Normalizing time can round very small negative offsets before a cut to
+    // the interval endpoint. Decide step ownership in absolute frame space.
+    if (track.discrete || end.interpolation == Interpolation::Step)
+        return Sample{frame < double(end.frame) ? start.value : end.value, 0.0};
     const double u = (frame - static_cast<double>(start.frame)) / span;
-    return SampleInterval(track.discrete, start, end, u);
+    return SampleInterval(start, end, u);
 }
 
 void UpdateAutomatic(Track &track) {

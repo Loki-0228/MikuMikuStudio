@@ -62,6 +62,7 @@ struct Geometry {
             x.uv[0]=d.uv[0]=float(i)*.125f;x.uv[1]=d.uv[1]=float(i)*.25f;
             for(unsigned u=0;u<uvCount;++u)for(unsigned k=0;k<4;++k)x.additionalUvByComponent[k][u]=float(i+10*u+k)*.125f;
             x.materialIndex=0;x.edgeScale=1;x.hasPmxEdgeData=1;x.weightType=static_cast<mdl::PmxWeightType>(i%4);
+            if(i==4 || i==7)x.weightType=mdl::PmxWeightType::qdef;
             x.bone[0]=0;x.bone[1]=i==3?-1:1;x.bone[2]=i==6?999:2;x.bone[3]=3;
             x.weight[0]=i==2?-.25f:.375f;x.weight[1]=.125f;x.weight[2]=.5f;x.weight[3]=.75f;
             x.sdef.center[0]=.25f;x.sdef.center[1]=-.5f;x.sdef.r0Offset[0]=.75f;x.sdef.r1Offset[2]=-.375f;

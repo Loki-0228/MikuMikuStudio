@@ -3,6 +3,7 @@
 #include <set>
 
 namespace mikumikustudio::plugins {
+namespace { constexpr uint64_t SceneChannels = 511u | MMS_CHANNEL_DRAW_ORDER; }
 MmsTime Normalize(MmsTime t) {
     if (!t.denominator) throw std::invalid_argument("zero time denominator");
     const uint64_t magnitude = t.numerator < 0 ? uint64_t(-(t.numerator + 1)) + 1 : uint64_t(t.numerator);
@@ -27,7 +28,7 @@ MmsResult SceneStore::Acquire(SceneClient& client, const MmsSceneQueryV1* query,
     if (client.stopping) return MMS_E_NOT_READY;
     if (acquiring_) return MMS_E_BUSY;
     if (!Valid(query) || !out || (query->flags & ~MMS_SCENE_CURRENT_TIME) || query->stage > MMS_STAGE_LAYER ||
-        (query->channels & ~uint64_t(511)) || (query->stage == MMS_STAGE_LAYER ? Empty(query->layerId) : !Empty(query->layerId))) return MMS_E_ARGUMENT;
+        (query->channels & ~SceneChannels) || (query->stage == MMS_STAGE_LAYER ? Empty(query->layerId) : !Empty(query->layerId))) return MMS_E_ARGUMENT;
     const bool currentTime = (query->flags & MMS_SCENE_CURRENT_TIME) != 0;
     const auto time = currentTime ? MmsTime{} : Normalize(query->time);
     const auto& span = query->objects;
@@ -79,7 +80,7 @@ MmsResult SceneStore::Api(SceneClient& client, MmsSceneApiV1& out) {
     }); };
     api.readChannel = [](void* p, MmsHandle h, MmsObjectRef object, uint32_t channel, MmsSpan* out) { return Boundary([&]() -> MmsResult {
         auto& c = *static_cast<SceneClient*>(p);
-        if (!out || !channel || (channel & (channel - 1)) || (channel & ~511u)) return MMS_E_ARGUMENT;
+        if (!out || !channel || (channel & (channel - 1)) || (channel & ~SceneChannels)) return MMS_E_ARGUMENT;
         auto* s=c.store.load(std::memory_order_acquire); if (!s) return MMS_E_NOT_READY;
         auto lease = s->Find(c, h); if (!lease) return MMS_E_STALE;
         if (!(lease->channels & channel)) return MMS_E_NOT_READY;

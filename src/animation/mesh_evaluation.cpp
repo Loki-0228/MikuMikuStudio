@@ -4,6 +4,7 @@
 #include "mikumikustudio/bone_evaluation.hpp"
 #include "mikumikustudio/mesh_definition_snapshot.hpp"
 #include "mikumikustudio/morph_evaluation.hpp"
+#include "mikumikustudio/qdef_skinning.hpp"
 #include <cmath>
 #include <cstring>
 #include <stdexcept>
@@ -156,6 +157,11 @@ std::unique_ptr<MeshEvaluationFrame> MeshEvaluationFrame::Evaluate(
             affine::SkinSdefPrivate(refs[0], refs[1], source.weights[0],
                 source.position.data(), source.normal.data(), source.sdefCenter.data(),
                 source.sdefR0Offset.data(), source.sdefR1Offset.data(), context, skinned);
+            break;
+        case MeshBindingType::Qdef:
+            affine::SkinQdef(source.position.data(), source.normal.data(), source.bones.data(),
+                source.weights.data(), static_cast<int>(boneCount),
+                [&](int bone) { return Bone(work, bone); }, skinned.position, skinned.normal);
             break;
         default: throw MeshDefinitionUnsupported();
         }

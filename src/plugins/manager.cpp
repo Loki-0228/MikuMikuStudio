@@ -536,6 +536,21 @@ struct Manager::Impl {
     MmsResult Query(Instance& i, MmsString name, uint32_t major, uint32_t minor, uint32_t bytes, void* out) {
         if (GetCurrentThreadId() != thread) return MMS_E_THREAD;
         const auto id = String(name);
+        if (id == MMS_MESH_EXPORT_SERVICE && evaluations && evaluations->SupportsMeshExport()) {
+            if (closing || i.stopping.load()) return MMS_E_NOT_READY;
+#if !MMD_ORIGINAL_PROFILE
+            if (minor == 5 && i.evaluation.simulation && evaluations->SupportsPlaybackProjectCache())
+                return Table(major, 0, bytes, out, evaluations->MeshExportApi15(i.evaluation));
+            if (minor == 4 && i.evaluation.simulation && evaluations->SupportsAccessoryProjectCache())
+                return Table(major, 0, bytes, out, evaluations->MeshExportApi14(i.evaluation));
+            if (minor == 3 && i.evaluation.simulation && evaluations->SupportsProjectMeshCache())
+                return Table(major, 0, bytes, out, evaluations->MeshExportApi13(i.evaluation));
+            if (minor == 2 && i.evaluation.simulation)
+                return Table(major, 0, bytes, out, evaluations->MeshExportApi12(i.evaluation));
+#endif
+            if (minor == 1) return Table(major, 0, bytes, out, evaluations->MeshExportApi11(i.evaluation));
+            return Table(major, minor, bytes, out, evaluations->MeshExportApi(i.evaluation));
+        }
         if (id == "mms.ui.catalog") {
             if (closing || i.stopping.load()) return MMS_E_NOT_READY;
             return Table(major, minor, bytes, out, registry.Catalog().Api(i.ui));
@@ -734,6 +749,178 @@ struct Manager::Impl {
         }
         if (id == "mms.scene.evaluate" && evaluations) {
             if (closing || i.stopping.load()) return MMS_E_NOT_READY;
+            if (minor == MMS_EVALUATION_SERVICE_VERSION_1_35) {
+                if (major != 1 || !evaluations->SupportsAccessoryMesh() ||
+                    !evaluations->SupportsAccessoryTailCurveWrite() || !evaluations->SupportsBoneMotionBatch())
+                    return MMS_E_VERSION;
+                if (!out || bytes < sizeof(MmsEvaluationApiV1_35)) return MMS_E_ARGUMENT;
+                const auto api = evaluations->Api135(i.evaluation);
+                std::memcpy(out, &api, sizeof(api)); return MMS_OK;
+            }
+            if (minor == MMS_EVALUATION_SERVICE_VERSION_1_34) {
+                if (major != 1 || !evaluations->SupportsAccessoryTailCurveWrite() ||
+                    !evaluations->SupportsBoneMotionBatch()) return MMS_E_VERSION;
+                if (!out || bytes < sizeof(MmsEvaluationApiV1_34)) return MMS_E_ARGUMENT;
+                const auto api = evaluations->Api134(i.evaluation);
+                std::memcpy(out, &api, sizeof(api)); return MMS_OK;
+            }
+            if (minor == MMS_EVALUATION_SERVICE_VERSION_1_33) {
+                if (major != 1 || !evaluations->SupportsAccessoryTailCurveWrite() ||
+                    !evaluations->SupportsBoneMotionBatch()) return MMS_E_VERSION;
+                if (!out || bytes < sizeof(MmsEvaluationApiV1_33)) return MMS_E_ARGUMENT;
+                const auto api = evaluations->Api133(i.evaluation);
+                std::memcpy(out, &api, sizeof(api)); return MMS_OK;
+            }
+            if (minor == MMS_EVALUATION_SERVICE_VERSION_1_32) {
+                if (major != 1 || !evaluations->SupportsAccessoryTailCurveWrite()) return MMS_E_VERSION;
+                if (!out || bytes < sizeof(MmsEvaluationApiV1_32)) return MMS_E_ARGUMENT;
+                const auto api = evaluations->Api132(i.evaluation);
+                std::memcpy(out, &api, sizeof(api)); return MMS_OK;
+            }
+            if (minor == MMS_EVALUATION_SERVICE_VERSION_1_31) {
+                if (major != 1 || !evaluations->SupportsAccessoryTailCurveWrite()) return MMS_E_VERSION;
+                if (!out || bytes < sizeof(MmsEvaluationApiV1_31)) return MMS_E_ARGUMENT;
+                const auto api = evaluations->Api131(i.evaluation);
+                std::memcpy(out, &api, sizeof(api)); return MMS_OK;
+            }
+            if (minor == MMS_EVALUATION_SERVICE_VERSION_1_30) {
+                if (major != 1 || !evaluations->SupportsPositiveAccessoryCurveWrite()) return MMS_E_VERSION;
+                if (!out || bytes < sizeof(MmsEvaluationApiV1_30)) return MMS_E_ARGUMENT;
+                const auto api = evaluations->Api130(i.evaluation);
+                std::memcpy(out, &api, sizeof(api)); return MMS_OK;
+            }
+            if (minor == MMS_EVALUATION_SERVICE_VERSION_1_29) {
+                if (major != 1 || !evaluations->SupportsAccessoryCurveWrite()) return MMS_E_VERSION;
+                if (!out || bytes < sizeof(MmsEvaluationApiV1_29)) return MMS_E_ARGUMENT;
+                const auto api = evaluations->Api129(i.evaluation);
+                std::memcpy(out, &api, sizeof(api)); return MMS_OK;
+            }
+            if (minor == MMS_EVALUATION_SERVICE_VERSION_1_28) {
+                if (major != 1 || !evaluations->SupportsAccessoryMotionWrite()) return MMS_E_VERSION;
+                if (!out || bytes < sizeof(MmsEvaluationApiV1_28)) return MMS_E_ARGUMENT;
+                const auto api = evaluations->Api128(i.evaluation);
+                std::memcpy(out, &api, sizeof(api)); return MMS_OK;
+            }
+            if (minor == MMS_EVALUATION_SERVICE_VERSION_1_27) {
+                if (major != 1 || !evaluations->SupportsAccessoryMotion()) return MMS_E_VERSION;
+                if (!out || bytes < sizeof(MmsEvaluationApiV1_27)) return MMS_E_ARGUMENT;
+                const auto api = evaluations->Api127(i.evaluation);
+                std::memcpy(out, &api, sizeof(api)); return MMS_OK;
+            }
+            if (minor == MMS_EVALUATION_SERVICE_VERSION_1_26) {
+                if (major != 1 || !evaluations->SupportsAccessoryMotion()) return MMS_E_VERSION;
+                if (!out || bytes < sizeof(MmsEvaluationApiV1_26)) return MMS_E_ARGUMENT;
+                const auto api = evaluations->Api126(i.evaluation);
+                std::memcpy(out, &api, sizeof(api)); return MMS_OK;
+            }
+            if (minor == 25) {
+                if (major != 1 || !evaluations->SupportsEnvironmentTail()) return MMS_E_VERSION;
+                if (!out || bytes < sizeof(MmsEvaluationApiV1_25)) return MMS_E_ARGUMENT;
+                const auto api = evaluations->Api125(i.evaluation);
+                std::memcpy(out, &api, sizeof(api)); return MMS_OK;
+            }
+            if (minor == 24) {
+                if (major != 1 || !evaluations->SupportsPositiveEnvironmentCurveWrite()) return MMS_E_VERSION;
+                if (!out || bytes < sizeof(MmsEvaluationApiV1_24)) return MMS_E_ARGUMENT;
+                const auto api = evaluations->Api124(i.evaluation);
+                std::memcpy(out, &api, sizeof(api)); return MMS_OK;
+            }
+            if (minor == 23) {
+                if (major != 1 || !evaluations->SupportsEnvironmentCurveWrite()) return MMS_E_VERSION;
+                if (!out || bytes < sizeof(MmsEvaluationApiV1_23)) return MMS_E_ARGUMENT;
+                const auto api = evaluations->Api123(i.evaluation);
+                std::memcpy(out, &api, sizeof(api)); return MMS_OK;
+            }
+            if (minor == 22) {
+                if (major != 1 || !evaluations->SupportsEnvironmentMotionWrite()) return MMS_E_VERSION;
+                if (!out || bytes < sizeof(MmsEvaluationApiV1_22)) return MMS_E_ARGUMENT;
+                const auto api = evaluations->Api122(i.evaluation);
+                std::memcpy(out, &api, sizeof(api)); return MMS_OK;
+            }
+            if (minor == 21) {
+                if (major != 1 || !evaluations->SupportsEnvironmentMotion()) return MMS_E_VERSION;
+                if (!out || bytes < sizeof(MmsEvaluationApiV1_21)) return MMS_E_ARGUMENT;
+                const auto api = evaluations->Api121(i.evaluation);
+                std::memcpy(out, &api, sizeof(api)); return MMS_OK;
+            }
+            if (minor == 20) {
+                if (major != 1 || !evaluations->SupportsSignedScene()) return MMS_E_VERSION;
+                if (!out || bytes < sizeof(MmsEvaluationApiV1_20)) return MMS_E_ARGUMENT;
+                const auto api = evaluations->Api120(i.evaluation);
+                std::memcpy(out, &api, sizeof(api)); return MMS_OK;
+            }
+            if (minor == 19) {
+                if (major != 1 || !evaluations->SupportsCameraTransform()) return MMS_E_VERSION;
+                if (!out || bytes < sizeof(MmsEvaluationApiV1_19)) return MMS_E_ARGUMENT;
+                const auto api = evaluations->Api119(i.evaluation);
+                std::memcpy(out, &api, sizeof(api)); return MMS_OK;
+            }
+            if (minor == 18) {
+                if (major != 1 || !evaluations->SupportsPositiveCameraCurveWrite()) return MMS_E_VERSION;
+                if (!out || bytes < sizeof(MmsEvaluationApiV1_18)) return MMS_E_ARGUMENT;
+                const auto api = evaluations->Api118(i.evaluation);
+                std::memcpy(out, &api, sizeof(api)); return MMS_OK;
+            }
+            if (minor == 17) {
+                if (major != 1 || !evaluations->SupportsCameraCurveWrite()) return MMS_E_VERSION;
+                if (!out || bytes < sizeof(MmsEvaluationApiV1_17)) return MMS_E_ARGUMENT;
+                const auto api = evaluations->Api117(i.evaluation);
+                std::memcpy(out, &api, sizeof(api)); return MMS_OK;
+            }
+            if (minor == 16) {
+                if (major != 1 || !evaluations->SupportsCameraMotionWrite()) return MMS_E_VERSION;
+                if (!out || bytes < sizeof(MmsEvaluationApiV1_16)) return MMS_E_ARGUMENT;
+                const auto api = evaluations->Api116(i.evaluation);
+                std::memcpy(out, &api, sizeof(api)); return MMS_OK;
+            }
+            if (minor == 15) {
+                if (major != 1 || !evaluations->SupportsCameraMotionWrite()) return MMS_E_VERSION;
+                if (!out || bytes < sizeof(MmsEvaluationApiV1_15)) return MMS_E_ARGUMENT;
+                const auto api = evaluations->Api115(i.evaluation);
+                std::memcpy(out, &api, sizeof(api)); return MMS_OK;
+            }
+            if (minor == 14) {
+                if (major != 1 || !evaluations->SupportsCameraMotionWrite()) return MMS_E_VERSION;
+                if (!out || bytes < sizeof(MmsEvaluationApiV1_14)) return MMS_E_ARGUMENT;
+                const auto api = evaluations->Api114(i.evaluation);
+                std::memcpy(out, &api, sizeof(api)); return MMS_OK;
+            }
+            if (minor == 13) {
+                if (major != 1 || !evaluations->SupportsCameraMotion()) return MMS_E_VERSION;
+                if (!out || bytes < sizeof(MmsEvaluationApiV1_13)) return MMS_E_ARGUMENT;
+                const auto api = evaluations->Api113(i.evaluation);
+                std::memcpy(out, &api, sizeof(api)); return MMS_OK;
+            }
+            if (minor == 12) {
+                if (major != 1) return MMS_E_VERSION;
+                if (!out || bytes < sizeof(MmsEvaluationApiV1_12)) return MMS_E_ARGUMENT;
+                const auto api = evaluations->Api112(i.evaluation);
+                std::memcpy(out, &api, sizeof(api)); return MMS_OK;
+            }
+            if (minor == 11) {
+                if (major != 1) return MMS_E_VERSION;
+                if (!out || bytes < sizeof(MmsEvaluationApiV1_11)) return MMS_E_ARGUMENT;
+                const auto api = evaluations->Api111(i.evaluation);
+                std::memcpy(out, &api, sizeof(api)); return MMS_OK;
+            }
+            if (minor == 10) {
+                if (major != 1) return MMS_E_VERSION;
+                if (!out || bytes < sizeof(MmsEvaluationApiV1_10)) return MMS_E_ARGUMENT;
+                const auto api = evaluations->Api110(i.evaluation);
+                std::memcpy(out, &api, sizeof(api)); return MMS_OK;
+            }
+            if (minor == 9) {
+                if (major != 1) return MMS_E_VERSION;
+                if (!out || bytes < sizeof(MmsEvaluationApiV1_9)) return MMS_E_ARGUMENT;
+                const auto api = evaluations->Api19(i.evaluation);
+                std::memcpy(out, &api, sizeof(api)); return MMS_OK;
+            }
+            if (minor == 8) {
+                if (major != 1) return MMS_E_VERSION;
+                if (!out || bytes < sizeof(MmsEvaluationApiV1_8)) return MMS_E_ARGUMENT;
+                const auto api = evaluations->Api18(i.evaluation);
+                std::memcpy(out, &api, sizeof(api)); return MMS_OK;
+            }
             if (minor == 7) {
                 if (major != 1) return MMS_E_VERSION;
                 if (!out || bytes < sizeof(MmsEvaluationApiV1_7)) return MMS_E_ARGUMENT;

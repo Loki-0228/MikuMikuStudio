@@ -7,7 +7,7 @@ namespace mdl { struct ModelRecord; }
 
 // Internal CPU math lease for independent bone workspaces. Create at a safe
 // host boundary, then share the immutable context with evaluation tasks.
-// The DLL reference and all eight math exports outlive every retained lease.
+// The DLL reference and private math exports outlive every retained lease.
 class BoneTransformContext final {
 public:
     // Returns null when the D3DX CPU backend is unavailable or incomplete.
@@ -19,11 +19,15 @@ public:
     BoneTransformContext& operator=(const BoneTransformContext&) = delete;
 
     // Direct calls through this context's retained CPU exports. The caller
-    // supplies nonnull, nonoverlapping arrays and keeps the context alive.
+    // supplies valid arrays and keeps the context alive. Matrix and quaternion
+    // multiplication allow output to alias an input.
     // No global math lookup, scratch storage or allocation; concurrent calls
     // may share a const context with independent output buffers.
     void QuaternionFromMatrix(float out[4], const float matrix[16]) const noexcept;
     void MatrixFromQuaternion(float out[16], const float quaternion[4]) const noexcept;
+    void MultiplyMatrix(float out[16], const float left[16], const float right[16]) const noexcept;
+    bool InvertMatrix(float out[16], const float matrix[16]) const noexcept;
+    void MultiplyQuaternion(float out[4], const float left[4], const float right[4]) const noexcept;
 
 private:
     struct Impl;
@@ -61,5 +65,8 @@ void BoneFrameTransformPrivate(
 // No allocations, global math tables or caches; a context lease must be held.
 void BonePreparePosePrivate(mdl::ModelRecord& ownedModel, int physicsMode,
                             const BoneTransformContext& context);
+// Shared native readback after all dynamic world seeds in this model are installed.
+void BonePhysicsReadbackPrivate(mdl::ModelRecord&, int bone, unsigned mode,
+    const BoneTransformContext&);
 
 }  // namespace mikumikustudio

@@ -230,6 +230,36 @@ void NativeParity() {
     Parity([](Model& m) { std::swap(m.boneOffsets[0], m.boneOffsets[1]); std::swap(m.vertexOffsets[0], m.vertexOffsets[2]); }, mixed);
     for (const Weights& weights : {Weights{}, grouped, mixed}) Parity([](Model& m) { m.Pmd(); }, weights);
 }
+void FlipParity() {
+    const auto configure = [](Model& m) {
+        m.lateRefs = {{{1, .625f}, {2, .375f}, {8, .25f}}};
+        m.morphs[12].type = 9;
+        m.morphs[12].groupCount = 3;
+        m.morphs[12].groupEntries = m.lateRefs.data();
+    };
+    for (float direct : {-1.f, 0.f, .249f, .25f, .499f, .5f, .75f, 1.f, 2.f}) {
+        Weights weights{};
+        weights[1] = .125f;
+        weights[2] = .25f;
+        weights[8] = .5f;
+        weights[12] = direct;
+        Parity(configure, weights);
+        weights[0] = .76f; // The earlier group can also drive this flip.
+        Parity(configure, weights);
+    }
+    Model source;
+    configure(source);
+    Weights weights{};
+    weights[12] = .5f;
+    auto definitions = Definitions::Capture(source.raw());
+    source.lateRefs[1] = {1, .25f};
+    auto frame = Frame::Evaluate(*definitions, weights.data(), 13);
+    mdl::PmxGroupMorphEntry frozen{};
+    CHECK(definitions->GroupAt(12, 1, frozen) && frozen.morphIndex == 2 && frozen.weight == .375f);
+    CHECK(Throws<std::length_error>([&] {
+        Frame::Evaluate(*definitions, weights.data(), 13, frame->RetainedBytes());
+    }));
+}
 void HandCalculatedContracts() {
     Model source;
     // Three independent multiplicative applications with weight .5 and delta
@@ -303,6 +333,49 @@ void InvalidInputsAndMissingBases() {
     Model missingOne; missingOne.record->morph0Count = 1; // Restores 7, but entry 2 still needs a base.
     auto partial = Definitions::Capture(missingOne.raw());
     CHECK(Throws<std::invalid_argument>([&] { Frame::Evaluate(*partial, weights.data(), 13); }));
+}
+void ImpulseInputs() {
+    Model source;
+    pmx21::Impulse offsets[]{{0, 1, {2, -4, 1}, {0, 3, 0}},
+                            {0, 0, {}, {}}, {-1, 0, {1, 0, 0}, {}}};
+    auto& impulse = source.morphs[12];
+    impulse.type = 10;
+    impulse.offsetCount = 3;
+    impulse.impulse2Entries = reinterpret_cast<unsigned char*>(offsets);
+    source.record->rigidCount = 1;
+    auto definitions = Definitions::Capture(source.raw());
+    const auto definitionBytes = definitions->RetainedBytes();
+    CHECK(Throws<std::length_error>([&] { Definitions::Capture(source.raw(), definitionBytes - 1); }));
+    pmx21::Impulse read{};
+    CHECK(definitions->ImpulseAt(12, 0, read) && read.velocity[1] == -4 && read.local == 1);
+    CHECK(!definitions->ImpulseAt(12, 3, read) && read.velocity[1] == -4);
+    offsets[0].rigid = 1;
+    CHECK(Throws<std::invalid_argument>([&] { Definitions::Capture(source.raw()); }));
+    offsets[0].rigid = 0;
+    offsets[0].velocity[1] = std::numeric_limits<float>::infinity();
+    CHECK(Throws<std::invalid_argument>([&] { Definitions::Capture(source.raw()); }));
+
+    Weights weights{};
+    weights[0] = -.5f;   // earlyRefs also references morph 12 with scale 1.
+    weights[12] = .75f;
+    const auto ordinary = Frame::Evaluate(*definitions, weights.data(), 13);
+    const auto bytes = sizeof(pmx21::ImpulseApplication) * 4;
+    CHECK(Throws<std::length_error>([&] { Frame::Evaluate(*definitions, weights.data(), 13, 65536, bytes - 1); }));
+    // The main workspace cap also covers the impulse commands.
+    CHECK(Throws<std::length_error>([&] {
+        Frame::Evaluate(*definitions, weights.data(), 13, ordinary->RetainedBytes(), bytes);
+    }));
+    auto frame = Frame::Evaluate(*definitions, weights.data(), 13, 65536, bytes);
+    const auto paid = frame->RetainedBytes();
+    auto commands = frame->TakeImpulses();
+    CHECK(commands.size() == 4 && frame->RetainedBytes() == paid - bytes);
+    for (unsigned i = 0; i < commands.size(); ++i) {
+        const auto& command = commands[i];
+        CHECK(command.entry.rigid == 0 && command.weight == (i < 2 ? -.5f : .75f));
+        CHECK(command.entry.ResetsMotion() == (i % 2 != 0));
+        CHECK(command.entry.local == (i % 2 == 0));
+        if (i % 2 == 0) CHECK(command.entry.velocity[1] == -4 && command.entry.torque[1] == 3);
+    }
 }
 void OverflowContracts() {
     const float huge = (std::numeric_limits<float>::max)();
@@ -379,7 +452,7 @@ void IndependenceLifetimeAndConcurrency() {
 }
 int main() {
     try {
-        NativeParity(); HandCalculatedContracts(); ReadBoundsAndSparse(); InvalidInputsAndMissingBases();
+        NativeParity(); FlipParity(); ImpulseInputs(); HandCalculatedContracts(); ReadBoundsAndSparse(); InvalidInputsAndMissingBases();
         OverflowContracts(); BudgetsAndFaults(); IndependenceLifetimeAndConcurrency();
         std::printf("PASS %u morph evaluation checks\n", checks); return 0;
     } catch (const std::exception& error) {

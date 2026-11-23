@@ -392,6 +392,11 @@ bool Has(const unsigned char* model, int bone) {
     try{return Current(model,bone)!=nullptr;}
     catch(const std::bad_alloc&){return false;} // Keep the author; drawing may use the native fallback.
 }
+bool HasAuthoredTrack(const unsigned char* model, int bone) noexcept {
+    const auto found = states.find(model);
+    return model && found != states.end() && found->second.identity == mdl::Mdl(model)->boneTable &&
+        found->second.curves.find(bone) != found->second.curves.end();
+}
 bool QuaternionInterpolation(const unsigned char* model, int bone) {
     const auto* entry=Current(model,bone);return entry && entry->quaternionInterpolation;
 }
@@ -846,7 +851,7 @@ bool AuthoringState::Replace(int bone,const Tracks& tracks,const NativeKeyView& 
     impl_->storedIdentity=impl_->bones;return true;
 }
 bool AuthoringState::ReconcileTarget(int bone,const NativeKeyView& view,const std::vector<int>& registrations,
-    const std::vector<std::pair<int,int>>* frameMap) {
+    const std::vector<std::pair<int,int>>* frameMap,const std::pair<int,int>* replacedRange) {
     if(!impl_||!impl_->SameOwner(impl_->model)||bone<0||unsigned(bone)>=impl_->boneCount)
         throw std::invalid_argument("bone curve target owner");
     for(int frame:registrations)if(frame<0||frame>frame_limits::maximum)throw std::invalid_argument("bone curve registration frame");
@@ -859,6 +864,24 @@ bool AuthoringState::ReconcileTarget(int bone,const NativeKeyView& view,const st
     const auto hash=SnapshotHash(native);Entry next=found->second;
     next.registrations.insert(registrations.begin(),registrations.end());
     if(!ReconcileSnapshot(next,hash,std::move(native),frameMap))throw std::invalid_argument("bone curve target reconciliation");
+    if(replacedRange) {
+        const auto [first,last]=*replacedRange;
+        for(std::size_t i=0;i<next.tracks.size();++i) {
+            const auto& old=found->second.tracks[i].keys;
+            auto& track=next.tracks[i];
+            const auto& fresh=track.keys;
+            const auto firstAt=[&](const auto& keys) {return std::lower_bound(keys.begin(),keys.end(),first,
+                [](const ac::Key& key,int frame){return key.frame<frame;});};
+            const auto afterLast=[&](const auto& keys) {return std::upper_bound(keys.begin(),keys.end(),last,
+                [](int frame,const ac::Key& key){return frame<key.frame;});};
+            std::vector<ac::Key> merged(old.begin(),firstAt(old));
+            merged.insert(merged.end(),firstAt(fresh),afterLast(fresh));
+            merged.insert(merged.end(),afterLast(old),old.end());
+            track.keys.swap(merged);
+            std::string error;
+            if(!ac::Validate(track,error))throw std::invalid_argument("bone curve range boundary: "+error);
+        }
+    }
     const bool changed=!SameEntry(next,found->second);SwapEntry(found->second,next);return changed;
 }
 bool AuthoringState::RetimeTarget(int bone,const NativeKeyView& source,const NativeKeyView& target,
