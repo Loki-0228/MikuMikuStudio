@@ -231,7 +231,7 @@ def exercise(args, root, exe, report):
                         current['phase'] = operation
                         started = time.monotonic()
                         if operation == 'close':
-                            if args.device_reset:
+                            for reset_index in range(2 if args.device_reset else 0):
                                 before = trace.stat().st_size
                                 observer_offset = observer_log.stat().st_size if observer_log.exists() else 0
                                 if not post(hwnd, 0x111, 290, 0):
@@ -256,9 +256,15 @@ def exercise(args, root, exe, report):
                                             if args.legacy_observer:
                                                 lines = observer_log.read_bytes()[observer_offset:].decode().splitlines()
                                                 callbacks = [line.split('\t') for line in lines if line.startswith(('1100\t', '1101\t'))]
-                                                assert [(row[1], row[3]) for row in callbacks] == [('00000000', 'Reset'), ('00000000', 'PostReset')], callbacks
+                                                dimensions = resets[0].split('size=', 1)[1].split()[0]
+                                                assert [(row[0], row[1], row[3]) for row in callbacks] == [
+                                                    ('1100', '00000000', dimensions), ('1101', '00000000', dimensions)], callbacks
                                                 assert all(int(row[2]) == tid for row in callbacks), callbacks
-                                                report['legacyObserverReset'] = callbacks
+                                                report['legacyObserverReset'] = [row[:3] + [name] for row, name in
+                                                                                 zip(callbacks, ('Reset', 'PostReset'))]
+                                            report.setdefault('deviceResetPasses', []).append(dict(
+                                                iteration=reset_index + 1, result=resets[0], orderedEvents=markers,
+                                                legacyCallbacks=callbacks if args.legacy_observer else []))
                                             break
                                     if parent.poll() is not None or time.monotonic() >= deadline:
                                         raise RuntimeError('Missing device reset after view command 290')
