@@ -98,7 +98,7 @@ void LifecycleAndThread() {
 }
 
 void ProjectSaveCallbacks() {
-    struct State { int captured = 0, released = 0, history = 0, finished = 0; MmsResult result = MMS_OK; };
+    struct State { int captured = 0, released = 0, history = 0, finished = 0; MmsResult result = MMS_OK; const MmsStorageApiV1* reader = nullptr; Result receipt; };
     State state;
     StorageStore store;
     StorageClient client;
@@ -122,6 +122,7 @@ void ProjectSaveCallbacks() {
     };
     table.finished = [](void* ctx, const MmsProjectSaveRequestV1*, MmsResult result) {
         auto& state = *static_cast<State*>(ctx); ++state.finished; state.result = result;
+        if (state.reader) CHECK(Read(*state.reader, state.receipt) == MMS_OK);
     };
     MmsHandle old = 0, replacement = 0;
     CHECK(store.Register(client, Text(client.id), &table, sizeof(base), &old) == MMS_E_ARGUMENT && !old);
@@ -153,12 +154,29 @@ void ProjectSaveCallbacks() {
     CHECK(state.finished == 2 && state.result == MMS_E_FAILED && state.released == 4);
     CHECK(store.Unregister(other, rejecting) == MMS_OK);
     CHECK(store.Capture(records, &pending) == MMS_OK);
-    CHECK(store.PrepareRestore({}) == MMS_OK);
+    StoredRecords baseline{{client.id, {7, {0x31}}}};
+    store.Saved(baseline);
+    const auto api = store.Api(client);
+    state.reader = &api;
+    CHECK(store.Prepare({{client.id, {8, {0x42}}}}) == MMS_OK);
     store.FinishSave(pending, MMS_OK);
     CHECK(state.finished == 3 && state.result == MMS_OK && pending.participants.empty());
+    CHECK(state.receipt.schema == 7 && state.receipt.bytes.bytes == 1 &&
+          static_cast<const unsigned char*>(state.receipt.bytes.data)[0] == 0x31);
     CHECK(store.Commit());
+    Result adopted;
+    CHECK(Read(api, adopted) == MMS_OK && adopted.schema == 8 && adopted.bytes.bytes == 1 &&
+          static_cast<const unsigned char*>(adopted.bytes.data)[0] == 0x42);
+    CHECK(state.receipt.bytes.bytes == 1 && static_cast<const unsigned char*>(state.receipt.bytes.data)[0] == 0x31);
+    api.releaseSaved(api.context, adopted.lease);
+    api.releaseSaved(api.context, state.receipt.lease);
+    CHECK(!store.HasLeases(client));
     store.FinishSave(pending, MMS_E_FAILED);
     CHECK(state.finished == 3);
+    state.reader = nullptr;
+    CHECK(store.Capture(records, &pending) == MMS_OK && store.PrepareRestore({}) == MMS_OK);
+    store.FinishSave(pending, MMS_OK);
+    CHECK(state.finished == 4 && state.result == MMS_OK && store.Commit());
 }
 
 void RealByteQuota() {
