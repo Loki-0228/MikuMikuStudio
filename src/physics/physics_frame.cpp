@@ -81,6 +81,7 @@
 #include <cstdio>
 #include <cstring>
 #include <cstdlib>
+#include <vector>
 
 #include "btBulletDynamicsCommon.h"
 
@@ -284,6 +285,29 @@ inline float& F32R(unsigned char* p, std::size_t off) {
     return *reinterpret_cast<float*>(p + off);
 }
 
+#if defined(MIKUMIKUSTUDIO_D3DX_STATIC_IMPORTS)
+// The import slots already dispatch to the current MME hooks. Rigid sync
+// and readback only need one entry per operation.
+D3DXMATRIXF* D3dxRotX(D3DXMATRIXF* o, float a) { return d3dx::D3DXMatrixRotationX(o, a); }
+D3DXMATRIXF* D3dxRotY(D3DXMATRIXF* o, float a) { return d3dx::D3DXMatrixRotationY(o, a); }
+D3DXMATRIXF* D3dxRotZ(D3DXMATRIXF* o, float a) { return d3dx::D3DXMatrixRotationZ(o, a); }
+D3DXMATRIXF* D3dxMul(D3DXMATRIXF* o, const D3DXMATRIXF* a, const D3DXMATRIXF* b) {
+    return d3dx::D3DXMatrixMultiply(o, a, b);
+}
+float* D3dxVec3Normalize(float o[3], const float* src) { return d3dx::D3DXVec3Normalize(o, src); }
+D3DXMATRIXF* D3dxTranslation(D3DXMATRIXF* o, float x, float y, float z) {
+    return d3dx::D3DXMatrixTranslation(o, x, y, z);
+}
+D3DXMATRIXF* D3dxInverse(D3DXMATRIXF* o, const D3DXMATRIXF* m) {
+    return d3dx::D3DXMatrixInverse(o, nullptr, m);
+}
+float* D3dxQuatFromMatrix(float out[4], const D3DXMATRIXF* m) {
+    return d3dx::D3DXQuaternionRotationMatrix(out, m);
+}
+float* D3dxQuatMul(float out[4], const float a[4], const float b[4]) {
+    return d3dx::D3DXQuaternionMultiply(out, a, b);
+}
+#else
 D3DXMATRIXF* D3dxRotX(D3DXMATRIXF* o, float a) {
     auto* api = &d3dx::Get();
     if (api->Load() && api->rotX) return api->rotX(o, a);
@@ -355,6 +379,7 @@ float* D3dxQuatMul(float out[4], const float a[4], const float b[4]) {
     QuatMul(out, a, b);
     return out;
 }
+#endif
 }  // namespace
 }  // namespace
 
@@ -903,6 +928,15 @@ void ModelPhysicsReadback(unsigned char* m) {
     for (int i = 0; i < rcount; ++i) RecoverBodyState(m, rigids[i]);
 
     // ---- part 1: joint overstretch clamp ------------------------------
+    // Pre-convert all rigid-body transforms to matrices once so the joint
+    // loop (875 joints × 2 bodies) reuses the cached values instead of
+    // calling TransformToMatrix 1750 times (only 635 unique bodies exist).
+    std::vector<float> bodyMats(static_cast<std::size_t>(rcount) * 16);
+    for (int i = 0; i < rcount; ++i) {
+        btRigidBody* body = BodyOf(rigids[i]);
+        if (body) TransformToMatrix(&bodyMats[16 * i], body->getWorldTransform());
+    }
+
     for (int j = 0; j < jcount; ++j) {
         const mdl::JointRecord& joint = joints[j];
         if (joint.constraint < 0) continue;
@@ -915,8 +949,8 @@ void ModelPhysicsReadback(unsigned char* m) {
         if (bodyA == nullptr || bodyB == nullptr)
             continue;                                       // port guard
         float ma[16], mb[16];
-        TransformToMatrix(ma, bodyA->getWorldTransform());
-        TransformToMatrix(mb, bodyB->getWorldTransform());
+        std::memcpy(ma, &bodyMats[16 * ra], sizeof(ma));
+        std::memcpy(mb, &bodyMats[16 * rb], sizeof(mb));
         // Original 0x4B26B5 / x64 0x7FF7CB4E3660..0x7FF7CB4E36D9: d2 =
         // ((dy*dy + dx*dx) + dz*dz) and everything downstream runs single
         // precision - sqrtf, the (dist - limit) comiss, divss limit/dist
@@ -1121,9 +1155,32 @@ static void RunPhysicsFrame(MMDApp* app, unsigned char selActive, float timeline
         if (auto* native = dynamic_cast<DynamicsWorld*>(world))
             native->SetRateCompensation(simulationRate);
 #endif
-        for (int i = 0; i < world->getNumConstraints(); ++i)
-            if (auto* joint = dynamic_cast<PlaybackSpringConstraint*>(world->getConstraint(i)))
+        // Cache the list of PlaybackSpringConstraint pointers so we avoid
+        // 875 dynamic_cast calls every frame.  The list is rebuilt only when
+        // the constraint count or the world pointer changes (model load/unload).
+        static btDiscreteDynamicsWorld* cachedSpringWorld = nullptr;
+        static int cachedSpringCount = -1;
+        static std::vector<PlaybackSpringConstraint*> cachedSprings;
+        if (cachedSpringWorld != world ||
+            cachedSpringCount != world->getNumConstraints()) {
+            cachedSprings.clear();
+            for (int i = 0; i < world->getNumConstraints(); ++i)
+                if (auto* joint = dynamic_cast<PlaybackSpringConstraint*>(
+                        world->getConstraint(i)))
+                    cachedSprings.push_back(joint);
+            cachedSpringWorld = world;
+            cachedSpringCount = world->getNumConstraints();
+        }
+        // Skip writes when tuning values match those set last frame.
+        static btScalar prevJointErp = -1, prevSpringCfm = -1;
+        const bool tuningChanged =
+            tuned.jointErp != prevJointErp || tuned.cfm != prevSpringCfm;
+        if (tuningChanged) {
+            prevJointErp = tuned.jointErp;
+            prevSpringCfm = tuned.cfm;
+            for (auto* joint : cachedSprings)
                 joint->SetSolverParameters(tuned.jointErp, tuned.cfm);
+        }
     }
     const auto windRandom = [&] {
         return timeline ? s.PlaybackPhysicsClock().NextWindRandom() : std::rand();

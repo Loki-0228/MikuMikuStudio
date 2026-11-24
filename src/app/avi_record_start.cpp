@@ -29,6 +29,7 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include "mikumikustudio/image_sequence_export.hpp"
+#include "mikumikustudio/test_window_mode.hpp"
 #include "mikumikustudio/negative_frames.hpp"
 #include "mikumikustudio/default_effect.hpp"
 #include "mikumikustudio/wic_mov_recorder.hpp"
@@ -493,8 +494,9 @@ int recording_state::ResolvePhysicsStart(const MMDApp* app, int requested) {
     return earliest < 0 ? (std::min)(requested, earliest) : requested;
 }
 
-bool recording_state::CheckEffectReady(MMDApp* app) {
+bool recording_state::CheckEffectReady(MMDApp* app, bool stillImage) {
     if (DefaultEffectReadyForCapture(app)) return true;
+    if (stillImage && test_window_mode::LogStillFailure("self-shadow shader pending", E_PENDING)) return false;
     MessageBoxW(app->MainWindow(), image_sequence::Text(app,
         L"自阴影着色器正在编译，导出尚未开始。请稍后重试。",
         L"The self-shadow shader is compiling. Please try exporting again shortly.",

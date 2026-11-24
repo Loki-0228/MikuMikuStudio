@@ -19,12 +19,17 @@ class PhysicsSamples {
     template<class T> static void Restore(const std::vector<T>& data, T* out) {
         if (out && !data.empty()) std::copy(data.begin(), data.end(), out);
     }
+    struct MatrixParts {
+        float rotation[4], stretch[9];
+        bool ready = false;
+    };
     struct ModelSample {
         int slot = 0;
         mdl::ModelRecord* model = nullptr;
         mdl::BoneRecord* boneTable = nullptr;
         mdl::BoneKey* boneKeys = nullptr;
         std::vector<mdl::BoneRecord> bones;
+        mutable std::vector<MatrixParts> matrixParts;
         std::vector<mdl::MorphRecord> morphs;
         std::vector<mdl::BoneMorphOffsetRecord> boneMorphs;
         std::vector<mdl::IkChain> ik;
@@ -37,6 +42,7 @@ class PhysicsSamples {
         void CaptureFrom(int index, mdl::ModelRecord& m) {
             slot = index; model = &m; boneTable = m.boneTable; boneKeys = m.boneKeys;
             Capture(bones, m.boneTable, m.boneCount);
+            matrixParts.clear();
             Capture(morphs, m.morphs, m.morphCount);
             Capture(boneMorphs, m.boneMorphTable, m.boneMorphCount);
             Capture(ik, m.ikChains, m.ikChainCount);
@@ -47,6 +53,19 @@ class PhysicsSamples {
             Capture(morphActive, m.morphTrackActive, m.morphCount);
             displayCursor = m.displayKeyCursor; displayActive = m.displayTrackActive;
             visible = m.loadComplete;
+        }
+        const MatrixParts* PartsForBone(std::size_t index) const {
+            // Exact endpoint frames and bones driven only by animation need no decomposition.
+            if (matrixParts.empty()) matrixParts.resize(bones.size());
+            auto& parts = matrixParts[index];
+            if (!parts.ready) {
+                const float* matrix = bones[index].matExtra;
+                float linear[9];
+                for (int r = 0; r < 3; ++r)
+                    std::copy_n(matrix + r * 4, 3, linear + r * 3);
+                parts.ready = affine::PolarDecompose(linear, parts.stretch, parts.rotation);
+            }
+            return parts.ready ? &parts : nullptr;
         }
         bool Matches(MMDApp& app) const {
             const auto* m = mdl::Mdl(app.ModelSlot(slot));
@@ -88,23 +107,23 @@ class PhysicsSamples {
     double rate_ = 0;
     bool hasLower_ = false;
 
-    static bool BlendMatrix(float out[16], const float a[16], const float b[16], float alpha) {
-        float qa[4], qb[4], q[4], stretchA[9], stretchB[9], linearA[9], linearB[9], rotation[9];
-        for (int r = 0; r < 3; ++r) for (int c = 0; c < 3; ++c) {
-            linearA[r * 3 + c] = a[r * 4 + c]; linearB[r * 3 + c] = b[r * 4 + c];
-        }
-        if (!affine::PolarDecompose(linearA, stretchA, qa) ||
-            !affine::PolarDecompose(linearB, stretchB, qb)) {
-            return false;
-        }
-        affine::BlendSdefQuaternions(q, qa, qb, alpha);
+    static bool BlendMatrix(float out[16], const ModelSample& from, const ModelSample& to,
+                            std::size_t index, float alpha) {
+        const auto* left = from.PartsForBone(index);
+        if (!left) return false;
+        const auto* right = to.PartsForBone(index);
+        if (!right) return false;
+        const float* a = from.bones[index].matExtra;
+        const float* b = to.bones[index].matExtra;
+        float q[4], rotation[9];
+        affine::BlendSdefQuaternions(q, left->rotation, right->rotation, alpha);
         affine::RotationMatrixFromQuaternion(q, rotation);
         std::memcpy(out, a, sizeof(float) * 16);
         for (int r = 0; r < 3; ++r) for (int c = 0; c < 3; ++c) {
             out[r * 4 + c] = 0;
             for (int k = 0; k < 3; ++k)
-                out[r * 4 + c] += (stretchA[r * 3 + k] * (1 - alpha) +
-                    stretchB[r * 3 + k] * alpha) * rotation[k * 3 + c];
+                out[r * 4 + c] += (left->stretch[r * 3 + k] * (1 - alpha) +
+                    right->stretch[r * 3 + k] * alpha) * rotation[k * 3 + c];
         }
         for (int c = 0; c < 3; ++c) out[12 + c] = a[12 + c] * (1 - alpha) + b[12 + c] * alpha;
         return true;
@@ -150,7 +169,7 @@ public:
                 for (int c = 0; c < 3; ++c)
                     bone.ikBackup[c] = from.ikBackup[c] * (1 - alpha) + to.ikBackup[c] * alpha;
                 affine::BlendSdefQuaternions(bone.ikBackup + 3, from.ikBackup + 3, to.ikBackup + 3, alpha);
-                if (!BlendMatrix(bone.matExtra, from.matExtra, to.matExtra, alpha)) return false;
+                if (!BlendMatrix(bone.matExtra, a, b, i, alpha)) return false;
             }
         }
         return true;

@@ -381,6 +381,7 @@ int main() {
             Write(output/(L"saving-"+std::to_wstring(language)+L".rgb"),first);
         }
         CheckImportBudgetWarning(app, reference, client);
+        std::puts("undo budget warning PASS: localized strip, save priority and scene lifetime");
         Require(!IsWindowVisible(window),"host remained hidden");
         Require(checkedOwner->Shutdown(),"checked owner shuts down without retained resources");
         delete checkedOwner; checkedOwner=nullptr;

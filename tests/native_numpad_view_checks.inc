@@ -27,7 +27,7 @@ NumpadView NumpadOracle(NumpadView view,unsigned mask,bool cameraLike,CameraAtta
 }
 struct NumpadFixture:PoseNumericFixture {
     HWND previousFocus=GetFocus();
-    NumpadFixture(){app->CameraKeys()=mdl::KeyPoolCreate<mdl::CameraKey>(4);
+    explicit NumpadFixture(HWND parent=nullptr):PoseNumericFixture(parent){app->CameraKeys()=mdl::KeyPoolCreate<mdl::CameraKey>(4);
         for(unsigned index=0;index<3;++index){auto& key=app->CameraKeys()[index];key.frame=index==0?0:index==1?12:31;key.previous=index?index-1:0;key.next=index<2?index+1:0;
             key.parentModel=-1;key.distance=-33.f-float(index)*7;key.fov=37+int(index)*13;key.perspective=std::uint8_t(index%2);
             for(unsigned axis=0;axis<3;++axis){key.eye[axis]=float(index*3+axis)*.317f;key.target[axis]=float(index+axis)*.1234567f;}

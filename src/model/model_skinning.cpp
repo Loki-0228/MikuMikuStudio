@@ -1280,7 +1280,7 @@ bool PrepareGpuModelInput(MMDApp* app,unsigned char* model,const float world[16]
         if(pmx) ApplyPmxVertexMorphs(model); else ApplyPmdVertexMorphs(model);
     }
     out.parameters={PmdEdgeDistance(app,model,world),app->state.selfShadowEnabled!=0,!pmx};
-    out.vertices.resize(m.vertexCount); out.bones.resize(m.boneCount); out.materials.resize(m.materialCount);
+    out.bones.resize(m.boneCount); out.materials.resize(m.materialCount);
     if (preparedBones && MatchesGpuBoneMatrices(model, *preparedBones)) {
         out.bones = *preparedBones;
     } else {
@@ -1302,6 +1302,7 @@ bool PrepareGpuModelInput(MMDApp* app,unsigned char* model,const float world[16]
         material.pmd=!pmx;material.opaqueEdge=out.parameters.opaqueEdge;
     }
     if(!geometry)return true;
+    out.vertices.resize(m.vertexCount);
     if (!PackGpuVertices(m.vertexCount, m.materialCount, m.pmxAdditionalUvCount,
                          pmx ? nullptr : m.rawVertices, pmx ? m.pmxVertices : nullptr,
                          out.vertices.data())) return false;

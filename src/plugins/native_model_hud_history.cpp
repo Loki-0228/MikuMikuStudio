@@ -322,7 +322,10 @@ bool HandleModelHudMessage(MMDApp& app,HWND owner,UINT message,WPARAM wp,LPARAM 
         CancelModelHudGesture(app);RefreshBoundPoseReadout(app);return message==WM_KEYDOWN;}
     if(message==WM_LBUTTONUP&&gesture->owner==owner){const auto source=gesture->change;const int operation=source->operation;
         if(AllowModelHudPreview(app,operation)){
-            POINT point{};if(owner&&GetCursorPos(&point)&&ScreenToClient(owner,&point)){
+            // The in-place trackball never warps the cursor. Sample the release
+            // event itself, even if another mouse move has already been queued.
+            POINT point{static_cast<short>(LOWORD(lp)),static_cast<short>(HIWORD(lp))};
+            if((app.boneTrackballDrag && operation==5) || (owner&&GetCursorPos(&point)&&ScreenToClient(owner,&point))){
                 app.MouseX()=point.x;app.MouseY()=point.y;app.ShiftModifierState()=(wp&MK_SHIFT)?3:0;app.CtrlModifierState()=(wp&MK_CONTROL)?3:0;
                 if(operation<=5)ModeRotate(&app,operation-3);
                 else if(operation==6)ModeScale(&app);

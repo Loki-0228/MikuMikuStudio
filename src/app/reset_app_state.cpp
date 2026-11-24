@@ -505,6 +505,8 @@ bool ResetAppState(MMDApp* app) {
     app->CameraPositionAxis(1) = 10.0f;
     app->CameraPositionAxis(2) = 0.0f;
     app->state.v32c = 0;
+    app->panOrbitEnabled = false;
+    CheckDlgButton(hwnd, panel::kPanOrbitCheckbox, BST_UNCHECKED);
     app->CameraReferenceMode() = CameraAttachmentReference::None;
     SendMessageA(GetDlgItem(hwnd, panel::kCameraRefModelCheckbox), BM_SETCHECK, BST_UNCHECKED, 0);
     SendMessageA(GetDlgItem(hwnd, panel::kCameraRefBoneCheckbox), BM_SETCHECK, BST_UNCHECKED, 0);

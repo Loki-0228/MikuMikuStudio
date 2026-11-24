@@ -221,6 +221,16 @@ void PreparePlaybackPhysics(MMDApp* app, unsigned char selActive) {
     app->state.gravityNoiseTimer = 0;
     AdvancePlaybackPhysicsTracks(app);
     StepPlaybackPhysics(app, selActive, 0.f);
+    const auto& timing = app->PlaybackTiming();
+    if (app->state.recordPlaybackStartPending && app->FrameStepPlayback() && app->Recorder() && app->Recorder()->aviMux &&
+        app->NativePhysicsMode() == 2 && !app->ExportPhysicsStartEnabled() &&
+        app->state.recordSavedFrame == 0 && app->AviRecordStartFrame() == 0 &&
+        timing.playbackFps == playback_timing::kTimelineFps && playback_timing::PhysicsRate(timing) == 60 &&
+        (app->AviRecordFps() == 30.f || app->AviRecordFps() == 60.f)) {
+        // Original AVI readback from frame zero includes the final 60 Hz
+        // settle tick. Its inputs still belong to the starting pose.
+        StepPlaybackPhysics(app, selActive, 1.f / 60.f);
+    }
     clock.initialPosePending = false;
     Cursor(app) = target;
 }
@@ -239,6 +249,11 @@ double AdvanceFixedPhysics(MMDApp* app, unsigned char selActive, double target, 
         if (!clock.samples || !clock.samples->Matches(*app, rate)) {
             clock.samples = std::make_shared<playback_timing::PhysicsSamples>();
             clock.samples->Initialize(*app, clock.Completed(rate), rate);
+        } else if (target <= clock.Completed(rate) && !clock.Due(target, rate) &&
+                   clock.samples->Apply(*app, target)) {
+            // Apply restored the displayed pose. The next fixed step restores
+            // the solver endpoint before evaluating its animation tracks.
+            return target;
         }
         clock.samples->RestoreSimulation();
     }

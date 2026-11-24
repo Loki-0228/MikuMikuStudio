@@ -66,6 +66,8 @@ class BoneEvaluationSource final {
     struct Impl;
     std::unique_ptr<Impl> impl_;
     BoneEvaluationSource();
+    static std::unique_ptr<BoneEvaluationSource> CaptureWithIkPreference(
+        const unsigned char* model, std::uint64_t limit, bool ikPolesEnabled);
     friend class BoneSceneSource;
     friend struct detail::BoneEvaluationWorkspace;
 public:

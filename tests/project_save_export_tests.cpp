@@ -2,6 +2,7 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include "mikumikustudio/mmd_app.hpp"
+#include "mikumikustudio/isolated_test_desktop.hpp"
 #include "mikumikustudio/autosave.hpp"
 #include "mikumikustudio/save_naming.hpp"
 #include "mikumikustudio/background_save.hpp"
@@ -577,7 +578,7 @@ void AsyncTests(MMDApp* app) {
     Check(deferredCloses == 1, "successful save resumes one close request");
     deferredCloses = 0;
     ResetEvent(entered); ResetEvent(release);
-    options.afterWrite = [] { return false; };
+    options.afterWrite = [](bool) { return false; };
     expectError = true;
     Check(background_save::Request(app, snapshotPath.c_str(), options), "start failing pending-close save");
     Check(WaitForSingleObject(entered, 5000) == WAIT_OBJECT_0, "failing worker reached gate");
@@ -1343,6 +1344,8 @@ int wmain(int argc, wchar_t** argv) {
         backupSceneStatusOnly || cacheSaveChecks || prepublication,
         "isolated artifact directory required");
     if (cacheSaveChecks) VerifySaveDesktop();
+    if (const auto* desktop = _wgetenv(L"MMS_MODEL_LOAD_VIEW_DESKTOP"))
+        Check(isolated_test_desktop::Start(desktop, argc, argv).runHere, "verify model view test desktop");
     root = fs::absolute(argv[1]).lexically_normal();
     if (prepublication) {
         std::ifstream marker(root.parent_path() / L"owned-save-crash-fixture.txt", std::ios::binary);

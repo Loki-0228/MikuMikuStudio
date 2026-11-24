@@ -1171,7 +1171,7 @@ struct Manager::Impl {
 #if MMD_ENABLE_DX12
         if (id == MMS_DX12_MATERIAL_SERVICE) {
             if (closing || i.stopping) return MMS_E_NOT_READY;
-            if (major != 1 || minor > MMS_DX12_MATERIAL_GEOMETRY_PIXEL_CENTER_MINOR) return MMS_E_VERSION;
+            if (major != 1 || minor > MMS_DX12_MATERIAL_EXTENDED_SCRIPT_MINOR) return MMS_E_VERSION;
             const auto setLegacy = [](void* context, MmsDx12MaterialSelectV1 select, void* user) -> MmsResult {
                 return SetDx12MaterialSelector(context, select, user, 0);
             };
@@ -1236,6 +1236,10 @@ struct Manager::Impl {
                 [](void* context, MmsDx12MaterialSelectV1 select, void* user) -> MmsResult {
                     return SetDx12MaterialSelector(context, select, user, MMS_DX12_MATERIAL_MME_MODULATION_MINOR);
                 }};
+            const MmsDx12MaterialApiV1_20 extendedScript{mmeModulation,
+                [](void* context, MmsDx12MaterialSelectV1 select, void* user) -> MmsResult {
+                    return SetDx12MaterialSelector(context, select, user, MMS_DX12_MATERIAL_EXTENDED_SCRIPT_MINOR);
+                }};
             const auto size = minor == MMS_DX12_MATERIAL_PROGRAM_MINOR ? sizeof(extended) :
                 minor == MMS_DX12_MATERIAL_SCRIPT_MINOR ? sizeof(script) :
                 minor == MMS_DX12_MATERIAL_UNIFORMS_MINOR ? sizeof(uniforms) :
@@ -1246,15 +1250,16 @@ struct Manager::Impl {
                 minor == MMS_DX12_MATERIAL_EDGE_COLOR_MINOR ? sizeof(edgeColor) :
                 minor == MMS_DX12_MATERIAL_GROUND_SHADOW_COLOR_MINOR ? sizeof(groundShadow) :
                 minor == MMS_DX12_MATERIAL_MME_COLORS_MINOR ? sizeof(mmeColors) :
-                minor == MMS_DX12_MATERIAL_MME_COUNTS_MINOR ? sizeof(mmeCounts) : sizeof(mmeModulation);
+                minor == MMS_DX12_MATERIAL_MME_COUNTS_MINOR ? sizeof(mmeCounts) :
+                minor < MMS_DX12_MATERIAL_EXTENDED_SCRIPT_MINOR ? sizeof(mmeModulation) : sizeof(extendedScript);
             if (!out || bytes < size) return MMS_E_ARGUMENT;
-            std::memcpy(out, &mmeModulation, size);
+            std::memcpy(out, &extendedScript, size);
             *static_cast<MmsHeader*>(out) = {static_cast<uint32_t>(size), 1, static_cast<uint16_t>(minor)};
             return MMS_OK;
         }
         if (id == MMS_DX12_VIEWPORT_SERVICE) {
             if (closing || i.stopping) return MMS_E_NOT_READY;
-            if (major != 1 || minor > MMS_DX12_VIEWPORT_FIXED_STATE_MINOR) return MMS_E_VERSION;
+            if (major != 1 || minor > MMS_DX12_VIEWPORT_MME_LIGHT_CAPTURE_MINOR) return MMS_E_VERSION;
             const bool projectPreview = minor >= MMS_DX12_VIEWPORT_PROJECT_PREVIEW_MINOR;
             const uint32_t size = minor >= MMS_DX12_VIEWPORT_MAIN_STENCIL_MINOR ? sizeof(MmsDx12ViewportApiV1_32) :
                 minor >= MMS_DX12_VIEWPORT_DRAW_MATERIALS_MINOR ? sizeof(MmsDx12ViewportApiV1_26) :
@@ -1396,6 +1401,7 @@ struct Manager::Impl {
                     return MMS_OK;
                 }};
             const MmsDx12ViewportApiV1_15 offscreenTargets{sceneState,
+                minor >= MMS_DX12_VIEWPORT_EXTENDED_SCRIPT_MINOR ? MMS_DX12_OFFSCREEN_PASS_EXTENDED_SCRIPT_CARRIER_MINOR :
                 minor >= MMS_DX12_VIEWPORT_MME_MODULATION_MINOR ? MMS_DX12_OFFSCREEN_PASS_MME_MODULATION_CARRIER_MINOR :
                 minor >= MMS_DX12_VIEWPORT_MME_COUNTS_MINOR ? MMS_DX12_OFFSCREEN_PASS_MME_COUNTS_CARRIER_MINOR :
                 minor >= MMS_DX12_VIEWPORT_MME_COLORS_MINOR ? MMS_DX12_OFFSCREEN_PASS_MME_COLORS_MINOR :
@@ -2693,9 +2699,15 @@ ID3D12PipelineState* Manager::SelectDx12Material(const MmsDx12MaterialDrawV1& dr
         MmsDx12MaterialDrawV1_9 ground{};
         MmsDx12MaterialDrawV1_10 mmeColors{};
         MmsDx12MaterialDrawV1_11 mmeCounts{};
+        MmsDx12MaterialDrawV1_12 mmeModulation{};
         const auto* request = &draw;
         if (draw.h.minor > client->dx12MaterialMinor) {
-            if (client->dx12MaterialMinor >= MMS_DX12_MATERIAL_MME_COUNTS_MINOR && draw.h.size >= sizeof(mmeCounts)) {
+            if (client->dx12MaterialMinor >= MMS_DX12_MATERIAL_MME_MODULATION_MINOR && draw.h.size >= sizeof(mmeModulation)) {
+                mmeModulation = reinterpret_cast<const MmsDx12MaterialDrawV1_12&>(draw);
+                auto& base = mmeModulation.counts.colors.ground.outline.material.geometry.drawState.uniforms.script.program.base;
+                base.h = {sizeof(mmeModulation), 1, MMS_DX12_MATERIAL_MME_MODULATION_MINOR};
+                request = &base;
+            } else if (client->dx12MaterialMinor >= MMS_DX12_MATERIAL_MME_COUNTS_MINOR && draw.h.size >= sizeof(mmeCounts)) {
                 mmeCounts = reinterpret_cast<const MmsDx12MaterialDrawV1_11&>(draw);
                 auto& base = mmeCounts.colors.ground.outline.material.geometry.drawState.uniforms.script.program.base;
                 base.h = {sizeof(mmeCounts), 1, MMS_DX12_MATERIAL_MME_COUNTS_MINOR};

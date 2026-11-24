@@ -7,6 +7,7 @@
 #include "mikumikustudio/mmd_app.hpp"
 #include <btBulletDynamicsCommon.h>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
 #include <io.h>
@@ -61,9 +62,19 @@ struct World {
     World(){scene.world=&world;world.setGravity(btVector3(0,0,0));}
 };
 std::unique_ptr<mdl::ModelRecord> Load(World& world,const Bytes& bytes,unsigned char language=0,HWND owner=nullptr,bool success=true){
-    wchar_t temp[MAX_PATH]{},path[MAX_PATH]{};GetTempPathW(MAX_PATH,temp);GetTempFileNameW(temp,L"jnt",0,path);
-    int fd=_wopen(path,_O_BINARY|_O_WRONLY|_O_TRUNC);_write(fd,bytes.data(),unsigned(bytes.size()));_close(fd);
-    fd=_wopen(path,_O_BINARY|_O_RDONLY);_lseek(fd,3,SEEK_SET);
+    wchar_t path[MAX_PATH]{};
+    if (!GetTempFileNameW(L".", L"jnt", 0, path)) {
+        std::fprintf(stderr, "Cannot create PMX fixture in the test directory (error %lu)\n", GetLastError());
+        std::exit(1);
+    }
+    const int fd = _wopen(path, _O_BINARY | _O_RDWR | _O_TRUNC);
+    if (fd < 0 || _write(fd, bytes.data(), unsigned(bytes.size())) != int(bytes.size()) ||
+        _lseek(fd, 3, SEEK_SET) != 3) {
+        std::perror("Cannot prepare PMX fixture");
+        if (fd >= 0) _close(fd);
+        DeleteFileW(path);
+        std::exit(1);
+    }
     auto model=std::make_unique<mdl::ModelRecord>();model->scenePtr=&world.scene;model->hwnd=owner;
     PathResolutionWorkspace paths{};
     Check(LoadPMX(reinterpret_cast<unsigned char*>(model.get()),nullptr,0,language,paths,fd)==success,"real PMX load result");

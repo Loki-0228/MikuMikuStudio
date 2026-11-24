@@ -1,3 +1,4 @@
+#include "mikumikustudio/viewport_corner_settings.hpp"
 #if !MMD_ORIGINAL_PROFILE
 // Included after the internal scene oracle and evaluation plugin helpers.
 namespace scene_evaluation_abi_probe {
@@ -82,6 +83,60 @@ bool FrameMatches(const MmsEvaluationApiV1_4& api,MmsHandle frame,const PublicMo
         }
     }return true;
 }
+void FrozenIkPreference(MMDApp* app, const MmsEvaluationApiV1_4& api) {
+    auto& model=*mdl::Mdl(app->ModelSlot(1));
+    auto* bones=model.boneTable;
+    const auto originalChain=model.ikChains[0];
+    const std::array<mdl::BoneRecord,3> saved{bones[1],bones[2],bones[4]};
+    std::uint16_t links[]{2,1};
+    model.ikChains[0].links=links;
+    model.ikChains[0].linkCount=2;
+    model.ikChains[0].targetBone=4;
+    model.ikChains[0].iterations=24;
+    for (const int i : {1,2,4}) {
+        bones[i].parent=i==1 ? 0 : i==2 ? 1 : 2;
+        bones[i].type=i==4 ? mdl::BoneType::Effector : mdl::BoneType::UnderIk;
+        bones[i].slotIndex=-1;
+        bones[i].twistEnable=0;
+        bones[i].flags &= ~(mdl::kBoneFlagAfterPhysics|mdl::kBoneFlagFixedAxis);
+        bones[i].position[1]=i==1 ? 2.f : i==2 ? 1.f : 0.f;
+        bones[i].position[2]=i==2 ? -.1f : 0.f;
+    }
+    const auto keyIndex=model.boneCount+2;
+    auto& key=model.boneKeys[keyIndex];
+    const auto savedKey=key;
+    key.rotation[0]=key.rotation[2]=0;
+    key.rotation[1]=std::sin(.45f); key.rotation[3]=std::cos(.45f);
+    const bool initial=viewport_corner_settings::LegIkPoleEnabled();
+    MmsEvaluationSceneQueryV1 query{}; query.h=Header<MmsEvaluationSceneQueryV1>();
+    MmsHandle off{},on{};
+    Check(viewport_corner_settings::SetLegIkPoleEnabled(false) &&
+          api.createSceneSource(api.context,&query,&off)==MMS_OK,"capture public source with FK poles disabled");
+    Check(viewport_corner_settings::SetLegIkPoleEnabled(true) &&
+          api.createSceneSource(api.context,&query,&on)==MMS_OK,"capture public source with FK poles enabled");
+    const auto sample=[&](MmsHandle source, std::array<float,3>& result) {
+        MmsEvaluationFrameQueryV1 q{}; q.h=Header<MmsEvaluationFrameQueryV1>(); q.source=source; q.time={10,30};
+        MmsHandle frame{}; MmsEvaluationScenePoseV1 pose{};
+        if (api.evaluateFrame(api.context,&q,&frame)!=MMS_OK) return false;
+        const auto read=api.readBonePose(api.context,frame,1,2,&pose);
+        std::copy_n(pose.jointPosition,3,result.begin());
+        return api.release(api.context,frame)==MMS_OK && read==MMS_OK;
+    };
+    std::array<float,3> offPosition{},onPosition{};
+    Check(sample(off,offPosition) && sample(on,onPosition) &&
+          !SameFloat(offPosition.data(),onPosition.data(),3),"public scene snapshots retain different authored bend directions");
+    Check(viewport_corner_settings::SetLegIkPoleEnabled(false),"change live IK preference after capture");
+    bool stable=false;
+    std::thread reader([&] {
+        std::array<float,3> a{},b{};
+        stable=sample(on,a) && sample(off,b) && a==onPosition && b==offPosition;
+    });
+    reader.join();
+    Check(stable,"worker evaluates both captured IK policies after the live preference changes");
+    Check(api.release(api.context,off)==MMS_OK && api.release(api.context,on)==MMS_OK,"release both public IK sources");
+    Check(viewport_corner_settings::SetLegIkPoleEnabled(initial),"restore isolated test preference");
+    model.ikChains[0]=originalChain; bones[1]=saved[0]; bones[2]=saved[1]; bones[4]=saved[2]; key=savedKey;
+}
 void Run(MMDApp* app) {
     using Getter=MmsResult(MMS_CALL*)(MmsEvaluationApiV1_4*);
     const auto module=GetModuleHandleW(L"mms_evaluation_host_probe.dll");const auto getter=reinterpret_cast<Getter>(GetProcAddress(module,"MmsEvaluationHostGetApi14"));
@@ -97,6 +152,7 @@ void Run(MMDApp* app) {
     wchar_t path[32768]{},target[32768]{};Check(GetEnvironmentVariableW(L"MMS_SCENE_TEST_MODEL",path,32768)&&GetEnvironmentVariableW(L"MMS_SCENE_TEST_TARGET_MODEL",target,32768),"real PMX fixtures supplied");
     const auto load=[&]{LoadModelFile(app,path,false);LoadModelFile(app,target,false);LoadModelFile(app,path,false);Check(app->ModelSlot(0)&&app->ModelSlot(1)&&app->ModelSlot(2),"load three actual models");Seed(app);
         mdl::Mdl(app->ModelSlot(1))->displayKeys[1].visible=197;};load();
+    FrozenIkPreference(app,api);
     const auto expected=NativeAt(app,10);
     auto& targetModel=*mdl::Mdl(app->ModelSlot(1));const auto key=targetModel.boneCount+3*2;const auto originalKey=targetModel.boneKeys[key];
     targetModel.boneKeys[key].position[0]+=1.75f;const auto changedExpected=NativeAt(app,10);targetModel.boneKeys[key]=originalKey;

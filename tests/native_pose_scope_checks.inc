@@ -20,7 +20,7 @@ struct PoseNumericFixture {
     plugins::StorageStore storage;
     plugins::SharedHistory history{storage};
     MMDApp* previous=g_Block;
-    PoseNumericFixture() {
+    explicit PoseNumericFixture(HWND parent=nullptr) {
         // MMDApp's native constructor intentionally leaves state untouched.
         // Value-initialize in place, without a large stack temporary.
         ::new(static_cast<void*>(&app->state)) MMDAppState{};
@@ -40,8 +40,8 @@ struct PoseNumericFixture {
             for(auto& bone:f->bones)for(int n=0;n<4;++n)bone.matInit[n*5]=1;
             plugins::SceneObjectIdentity(f->raw());
         }
-        app->MainWindow()=CreateWindowExA(0,"STATIC","native pose numeric test",WS_OVERLAPPED,
-            0,0,360,120,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
+        app->MainWindow()=CreateWindowExA(0,"STATIC","native pose numeric test",parent?WS_CHILD:WS_OVERLAPPED,
+            0,0,360,120,parent,nullptr,GetModuleHandleW(nullptr),nullptr);
         Check(app->MainWindow()!=nullptr,"hidden numeric test parent created");
         for(int id:{panel::kReadoutPosXEdit,panel::kReadoutPosYEdit,panel::kReadoutPosZEdit,
             panel::kReadoutRotXEdit,panel::kReadoutRotYEdit,panel::kReadoutRotZEdit,

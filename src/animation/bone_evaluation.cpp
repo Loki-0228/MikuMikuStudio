@@ -5,6 +5,7 @@
 #include "mikumikustudio/bone_definition_snapshot.hpp"
 #include "mikumikustudio/bone_motion_snapshot.hpp"
 #include "mikumikustudio/bone_transform_context.hpp"
+#include "mikumikustudio/viewport_corner_settings.hpp"
 #include "mikumikustudio/display_motion_snapshot.hpp"
 #include "mikumikustudio/frame_limits.hpp"
 #include "mikumikustudio/model.hpp"
@@ -171,6 +172,7 @@ bool BoneEvaluationFrame::ImpulseAt(std::uint32_t index, pmx21::ImpulseApplicati
 }
 
 struct BoneEvaluationSource::Impl {
+    bool ikPolesEnabled = false;
     std::unique_ptr<BoneDefinitionSnapshot> definitions;
     std::unique_ptr<BoneMotionSnapshot> motion;
     std::unique_ptr<DisplayMotionSnapshot> display;
@@ -194,6 +196,11 @@ BoneEvaluationSource::~BoneEvaluationSource() = default;
 
 std::unique_ptr<BoneEvaluationSource> BoneEvaluationSource::Capture(
     const unsigned char* model, std::uint64_t limit) {
+    return CaptureWithIkPreference(model,limit,viewport_corner_settings::LegIkPoleEnabled());
+}
+
+std::unique_ptr<BoneEvaluationSource> BoneEvaluationSource::CaptureWithIkPreference(
+    const unsigned char* model, std::uint64_t limit, bool ikPolesEnabled) {
     if (model == nullptr)
         throw std::invalid_argument("bone evaluation source model");
 
@@ -209,6 +216,7 @@ std::unique_ptr<BoneEvaluationSource> BoneEvaluationSource::Capture(
     result->impl_ = std::make_unique<Impl>();
     Impl& value = *result->impl_;
 
+    value.ikPolesEnabled = ikPolesEnabled;
     value.definitions =
         BoneDefinitionSnapshot::Capture(model, limit - retained);
     Charge(retained, 1, value.definitions->RetainedBytes(), limit);
@@ -297,6 +305,7 @@ namespace detail {
 // single-source wrapper and every model of a scene sweep, so the five native
 // phases, pose preparation and scale finalization have exactly one copy.
 struct BoneEvaluationWorkspace {
+    bool ikPolesEnabled = false;
     std::unique_ptr<mdl::ModelRecord> model;
     std::vector<mdl::BoneRecord> bones;
     std::vector<mdl::IkChain> chains;
@@ -388,6 +397,7 @@ std::uint64_t BoneEvaluationWorkspace::CreateFrame(
 void BoneEvaluationWorkspace::Prepare(
     const BoneEvaluationSource& source, const EvaluationTime& time,
     Workspace& workspace) {
+    ikPolesEnabled = source.impl_->ikPolesEnabled;
     const BoneDefinitionSnapshot& definitions = *source.impl_->definitions;
     const BoneMotionSnapshot& motion = *source.impl_->motion;
     const DisplayMotionSnapshot& display = *source.impl_->display;
@@ -665,7 +675,7 @@ void BoneEvaluationWorkspace::RunPhase(
     for (const int layer : layers)
         BoneFrameTransformPrivate(
             *model, static_cast<unsigned char>(phase), layer, slots, physicsMode,
-            context);
+            context, ikPolesEnabled);
     // The attachment of this complete phase is published immediately; the
     // next phase keeps the accumulated matrices instead of resetting them.
     for (std::uint32_t bone = 0; bone < bones.size(); ++bone)
@@ -1007,6 +1017,7 @@ std::unique_ptr<BoneSceneSource> BoneSceneSource::Capture(
     result->impl_ = std::make_unique<Impl>();
     Impl& value = *result->impl_;
     Charge(retained, count, sizeof(Impl::Entry), limit);
+    const bool ikPolesEnabled = viewport_corner_settings::LegIkPoleEnabled();
     value.models.resize(count);
     if (value.models.capacity() > count)
         Charge(retained, value.models.capacity() - count,
@@ -1015,7 +1026,7 @@ std::unique_ptr<BoneSceneSource> BoneSceneSource::Capture(
     for (std::uint32_t index = 0; index < count; ++index) {
         const BoneSceneModelInput& input = models[index];
         std::unique_ptr<BoneEvaluationSource> child =
-            BoneEvaluationSource::Capture(input.model, limit - retained);
+            BoneEvaluationSource::CaptureWithIkPreference(input.model, limit - retained, ikPolesEnabled);
         Charge(retained, 1, child->RetainedBytes(), limit);
         if (input.signedOwner) {
             child->impl_->negative = negative_frames::ModelSamplingState::Capture(

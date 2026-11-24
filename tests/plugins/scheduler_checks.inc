@@ -426,8 +426,15 @@ void CheckViewportVertexPreparation(MMDApp* app) {
 }
 
 unsigned playbackRetryCalls = 0;
+bool simulateSlowPresent = false;
 bool PretendPlaybackSampleHeld(MMDApp*) { return true; }
-void CountPlaybackRetry(MMDApp*) { ++playbackRetryCalls; }
+void CountPlaybackRetry(MMDApp* app) {
+    ++playbackRetryCalls;
+    if (simulateSlowPresent) {
+        Sleep(25);
+        ++app->frameRate.presentedFrames;
+    }
+}
 
 void CheckEarlyPlaybackWake(MMDApp* app) {
     Hook(&D3D12PlaybackSampleHeld, &PretendPlaybackSampleHeld);
@@ -451,14 +458,28 @@ void CheckEarlyPlaybackWake(MMDApp* app) {
         next = updates::WaitMilliseconds(app);
     }
     Check(next >= 25 && next < 100, "sample the deadline before the normal playback tick");
+    const auto active = app->PlaybackActive();
+    app->PlaybackActive() = 1;
     const auto calls = playbackRetryCalls;
     std::thread worker([wake] { wake.Post(); });
     worker.join();
+    updates::WaitForWork(app);
     MSG packet{};
     while (PeekMessageW(&packet, wake.window, 0, 0, PM_REMOVE)) DispatchMessageW(&packet);
     updates::SafePoint(app);
     Check(playbackRetryCalls == calls + 1 && updates::WaitMilliseconds(app) <= next,
           "a completed viewport sample runs early without moving the regular deadline");
+
+    app->FpsLimit() = 100;
+    const auto before = app->frameRate.presentedFrames;
+    const auto deadline = GetTickCount64() + 600;
+    simulateSlowPresent = true;
+    while (app->frameRate.presentedFrames == before && GetTickCount64() < deadline) Tick(app);
+    simulateSlowPresent = false;
+    Check(app->frameRate.presentedFrames == before + 1 && updates::WaitMilliseconds(app) == 0,
+          "a completed 25 ms frame at 100 FPS is eligible again at the next pump");
+    app->frameRate.presentedFrames = before;
+    app->PlaybackActive() = active;
 
     app->PlaybackTiming().displayFollowsPlaybackFps = follow;
     app->FpsLimit() = cap;

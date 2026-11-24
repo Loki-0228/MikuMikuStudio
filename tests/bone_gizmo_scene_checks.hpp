@@ -44,6 +44,7 @@ void* ObserveRayEffectCompilation() {
 }
 
 struct BoneGizmoObservation {
+    DWORD axisColor{};
     bool enabled = false;
     unsigned triangles = 0;
     BoneGizmoScreenVertex last[2][3]{};
@@ -99,9 +100,9 @@ HRESULT WINAPI ObserveBoneGizmoDraw(IDirect3DDevice9* device,
     if (fvf != (D3DFVF_XYZRHW | D3DFVF_DIFFUSE)) return result;
     const auto* triangle = static_cast<const BoneGizmoScreenVertex*>(vertices);
     for (int i = 0; i < 3; ++i)
-        if (triangle[i].color != 0xFFFFE000u) return result;
-    // The preview ends with its yellow origin square, two triangles. Other
-    // yellow preview strokes precede it; normal sprite/text batches use VB draws.
+        if (triangle[i].color != boneGizmoObservation.axisColor) return result;
+    // The preview ends with its axis-colored origin square, two triangles. Other
+    // axis-colored preview strokes precede it; normal sprite/text batches use VB draws.
     std::memcpy(boneGizmoObservation.last[0], boneGizmoObservation.last[1],
         sizeof(boneGizmoObservation.last[0]));
     std::memcpy(boneGizmoObservation.last[1], triangle,
@@ -238,7 +239,7 @@ void CheckBoneGizmoScene(MMDApp* app, void* rayCompiler) {
                         const D3DVIEWPORT9 viewport{DWORD(display.left), DWORD(display.top),
                             DWORD(display.right - display.left), DWORD(display.bottom - display.top), 0, 1};
                         Check(SUCCEEDED(device->SetViewport(&viewport)), "set inset gizmo viewport");
-                        // Global Y is side-on in this view and its yellow
+                        // Global Y is side-on in this view and its green
                         // stroke extends beyond the selected bone sprite.
                         const bool checkPixels = rayCompiler && inset == 0 && angle == 0 &&
                             coordinate == 1 && kind == 1;
@@ -258,6 +259,7 @@ void CheckBoneGizmoScene(MMDApp* app, void* rayCompiler) {
                         }
                         app->ViewportToolOperation() = static_cast<ViewportToolAction>(actions[kind]);
                         boneGizmoObservation = {};
+                        boneGizmoObservation.axisColor = 0xff000000u | (0xff0000u >> (8 * coordinate));
                         boneGizmoObservation.enabled = true;
                         app->state.messageSeen = 10;
                         // FrameDriver would replace the deliberately selected HUD hover.
@@ -274,7 +276,7 @@ void CheckBoneGizmoScene(MMDApp* app, void* rayCompiler) {
                         const float expectedSide = 4.0f * boneGizmoObservation.pixelScale;
                         Check(std::fabs(right - left - expectedSide) < .01f &&
                             std::fabs(bottom - top - expectedSide) < .01f,
-                            "last yellow triangles are the bone-origin square");
+                            "last axis-colored triangles are the bone-origin square");
                         const auto& render = boneGizmoObservation.viewport;
                         const float scaleX = float(render.right - render.left) / (display.right - display.left);
                         const float scaleY = float(render.bottom - render.top) / (display.bottom - display.top);
@@ -293,23 +295,23 @@ void CheckBoneGizmoScene(MMDApp* app, void* rayCompiler) {
                         if (checkPixels) {
                             const auto after = ReadGizmoPixels(presentationDevice.Get(), sample);
                             std::size_t revealed = 0, changed = 0;
-                            DWORD nearestYellow = 0;
+                            DWORD nearestGreen = 0;
                             int nearestDistance = 1000;
                             for (std::size_t i = 0; i < after.size(); ++i) {
                                 const DWORD rgb = after[i] & 0xFFFFFF;
                                 if (rgb == (before[i] & 0xFFFFFF)) continue;
                                 ++changed;
-                                if (rgb == 0xFFE000) ++revealed;
-                                const int distance = 255 - int(rgb >> 16) +
-                                    std::abs(int((rgb >> 8) & 255) - 224) + int(rgb & 255);
+                                if (rgb == 0x00FF00) ++revealed;
+                                const int distance = int(rgb >> 16) +
+                                    std::abs(int((rgb >> 8) & 255) - 255) + int(rgb & 255);
                                 if (distance < nearestDistance) {
                                     nearestDistance = distance;
-                                    nearestYellow = rgb;
+                                    nearestGreen = rgb;
                                 }
                             }
-                            std::printf("RAY GIZMO scale=%g newly yellow=%zu changed=%zu nearest=%06lX\n",
-                                percent, revealed, changed, static_cast<unsigned long>(nearestYellow));
-                            Check(revealed > 0, "yellow axis reaches the completed Ray preview");
+                            std::printf("RAY GIZMO scale=%g newly green=%zu changed=%zu nearest=%06lX\n",
+                                percent, revealed, changed, static_cast<unsigned long>(nearestGreen));
+                            Check(revealed > 0, "green axis reaches the completed Ray preview");
                             ++pixelCases;
                         }
                         ++cases;

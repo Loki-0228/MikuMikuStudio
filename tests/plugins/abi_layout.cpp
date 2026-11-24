@@ -35,6 +35,10 @@ static_assert(std::is_same_v<decltype(MmsDx9MaterialApiV1_5::setBackgroundRecord
     MmsResult (MMS_CALL *)(void*, MmsDx9BackgroundRecordV1, void*)>);
 static_assert(sizeof(MmsDx12MaterialApiV1_12) == 128 &&
     offsetof(MmsDx12MaterialApiV1_12, setMmeModulationSelector) == sizeof(MmsDx12MaterialApiV1_11));
+static_assert(offsetof(MmsDx12MaterialApiV1_20, setExtendedScriptSelector) == sizeof(MmsDx12MaterialApiV1_12));
+static_assert(offsetof(MmsDx12MaterialDrawV1_20, submitExtended) == sizeof(MmsDx12MaterialDrawV1_12));
+static_assert(offsetof(MmsDx12OffscreenDrawV1_20, submitExtended) == sizeof(MmsDx12OffscreenDrawV1_12));
+static_assert(std::is_same_v<MmsDx12GeometrySubmitExtendedV1, decltype(MmsDx12GeometryGpuUniformsV1::submit)>);
 static_assert(offsetof(MmsDx12ViewportApiV1_32, requestMainStencil) == sizeof(MmsDx12ViewportApiV1_26));
 static_assert(sizeof(MmsPhysicsSimulationCapsV1) == 40 && sizeof(MmsPhysicsSimulationConfigV1) == 40);
 static_assert(sizeof(MmsPhysicsSimulationDriveV1) == 104 && offsetof(MmsPhysicsSimulationDriveV1, world) == 40);
@@ -70,6 +74,10 @@ static_assert(std::is_standard_layout_v<MmsDx12PostprocessFrameV1> && std::is_tr
 static_assert(offsetof(MmsDx12ViewportApiV1_26, readDrawMaterialCounts) == sizeof(MmsDx12ViewportApiV1_25));
 static_assert(offsetof(MmsDx12ObjectValueV1_3, colors) == 0);
 static_assert(offsetof(MmsDx12ObjectValueV1_3, mmeFlags) == sizeof(MmsDx12ObjectValueV1_2));
+static_assert(offsetof(MmsDx12SceneTurnContextsV1, base) == 0);
+static_assert(offsetof(MmsDx12SceneTurnContextsV1, beforeGeometry) == sizeof(MmsDx12ObjectValueV1));
+static_assert(offsetof(MmsDx12SceneTurnContextsV1, afterGeometry) == sizeof(MmsDx12ObjectValueV1) + sizeof(void*));
+static_assert(sizeof(MmsDx12SceneTurnContextsV1) == sizeof(MmsDx12ObjectValueV1) + 2 * sizeof(void*));
 #include <mms/refresh.h>
 #include <mms/refresh_binding.h>
 #include <mms/refresh_state.h>

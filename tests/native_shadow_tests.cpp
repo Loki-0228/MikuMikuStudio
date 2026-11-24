@@ -351,6 +351,9 @@ void CheckUnifiedVisibleShadowBox() {
             else {outside.maximum[axis]=expectedWorld.minimum[axis]-1;outside.minimum[axis]=outside.maximum[axis]-1;}
             if(VisibleShadowLightBounds(outside,clip.data(),full.data()).Valid())
                 throw std::runtime_error("an off-screen object enlarged visible receiver coverage");
+            if(FitVisibleShadowObjects(full,{scene,outside},clip.data()) != fitted ||
+               FitVisibleShadowObjects(full,{outside,scene},clip.data()) != fitted)
+                throw std::runtime_error("base shadow-map coverage depended on off-screen object order");
         }
     }
     std::puts("PASS unified visible box: six clip planes, projection offsets, square fit and off-screen casters");

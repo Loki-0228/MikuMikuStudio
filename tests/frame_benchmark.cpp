@@ -28,6 +28,7 @@
 #include "mikumikustudio/adaptive_shadow.hpp"
 #include "mikumikustudio/shadow_filter.hpp"
 #include "mikumikustudio/panel_controls.hpp"
+#include "mikumikustudio/physics_backend.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
 #include "mikumikustudio/texture_prepare_cache.hpp"
 #include "mikumikustudio/model.hpp"
@@ -179,6 +180,7 @@ struct Options {
     int warmup = 30;
     int samples = 150;
     int playbackSeconds = 0;
+    bool bullet275 = false;
     int viewportWidth = 0;
     int viewportHeight = 0;
     bool viewportGiven = false;
@@ -256,6 +258,8 @@ int ParseOptions(int argc, wchar_t** argv, Options& options) {
         const auto setMode = [&]() { modeSeen = true; };
         if (wcscmp(arg, L"--native") == 0) {
             options.native = true; setMode();
+        } else if (wcscmp(arg, L"--bullet275") == 0) {
+            options.bullet275 = true;
         } else if (wcscmp(arg, L"--playback-seconds") == 0) {
             long seconds = 0;
             if (!ParseLong(value(arg), seconds) || seconds < 1 || seconds > 300) return kExitUsage;
@@ -1242,6 +1246,7 @@ int wmain(int argc, wchar_t** argv) {
     initializingApp=false;
     if (!initOk) return kExitInit;
     ShowWindow(app->MainWindow(), SW_HIDE);
+    if (options.bullet275) physics_backend::Select(physics_backend::Engine::Bullet275);
 #ifdef REQUIRE_MME
     if (!GetModuleHandleW(L"MMEffect.dll")) return kExitMme;
     std::puts("MME loaded");
@@ -1436,6 +1441,10 @@ int wmain(int argc, wchar_t** argv) {
     // Recorded so a run can state whether the scene has any physics at all:
     // the sample model used for the layout checks has none.
     std::printf("physics=rigid_bodies=%u joints=%u\n",rigidBodies,joints);
+    if (options.bullet275) {
+        if (physics_backend::Selected() != physics_backend::Engine::Bullet275) return kExitScene;
+        std::printf("physics_backend=bullet275 playback_physics_mode=%d\n", app->PlaybackPhysicsMode());
+    }
     // A requested copy that never reached a slot is a hard failure: a short
     // scene would silently report the cost of fewer models.
     if (options.copiesGiven && static_cast<int>(models) < copies) {
@@ -1589,19 +1598,34 @@ int wmain(int argc, wchar_t** argv) {
     unsigned viewportMismatches = 0;
     // Reinstalled before every render: a device reset inside the frame would
     // otherwise put the window-derived viewport and aspect back.
+    LONG viewportX = 0, viewportY = 0;
+    if (options.playbackSeconds && requestedWidth && !build_profile::original) {
+        // Editor playback presents into the panel's client rectangle. A
+        // capture viewport at (0, 0) overlaps the sidebar and is rejected.
+        const auto window = app->MainWindow();
+        if (!SetWindowPos(window, nullptr, 0, 0, requestedWidth + app->SidebarWidth() + 160,
+            requestedHeight + 420, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE)) return kExitViewport;
+        RefreshMainWindowViewport(app);
+        const RECT available = FramePresentationRect(app);
+        if (available.right - available.left < requestedWidth || available.bottom - available.top < requestedHeight)
+            return kExitViewport;
+        viewportX = available.left + (available.right - available.left - requestedWidth) / 2;
+        viewportY = available.top + (available.bottom - available.top - requestedHeight) / 2;
+        std::printf("playback_viewport=%ld,%ld %dx%d\n", viewportX, viewportY, requestedWidth, requestedHeight);
+    }
     const auto installViewport = [&] {
         if (requestedWidth == 0) return;
         // Presentation margins use the host rectangle, not the D3D viewport.
         // Keep both in sync so the hidden window's sidebar margins cannot
         // paint a black rectangle over an explicit benchmark viewport.
-        app->ViewportRect() = {0, 0, requestedWidth, requestedHeight};
+        app->ViewportRect() = {viewportX, viewportY, viewportX + requestedWidth, viewportY + requestedHeight};
         D3DRenderer* renderer = app->Renderer();
         if (renderer != nullptr)
             renderer->aspectRatio = static_cast<float>(requestedWidth) /
                                     static_cast<float>(requestedHeight);
         D3DVIEWPORT9 requested{};
-        requested.X = 0;
-        requested.Y = 0;
+        requested.X = static_cast<DWORD>(viewportX);
+        requested.Y = static_cast<DWORD>(viewportY);
         requested.Width = static_cast<DWORD>(requestedWidth);
         requested.Height = static_cast<DWORD>(requestedHeight);
         requested.MinZ = 0.0f;
@@ -1800,7 +1824,14 @@ int wmain(int argc, wchar_t** argv) {
         if (!options.json || options.native || options.skinOnly || options.loadOnly ||
             options.copiesGiven || options.layoutGiven || options.output || options.orbitDegrees != 0)
             return kExitUsage;
-        const int result = playback_benchmark::Run(app, options.playbackSeconds, options.json,
+        installViewport();
+        if (requestedWidth) {
+            D3DVIEWPORT9 actual{};
+            if (FAILED(device->GetViewport(&actual)) || actual.X != DWORD(viewportX) || actual.Y != DWORD(viewportY) ||
+                actual.Width != DWORD(requestedWidth) || actual.Height != DWORD(requestedHeight) ||
+                !FrameViewportRenderable(app)) return kExitViewport;
+        }
+        const int result = playback_benchmark::Run(app, options.playbackSeconds, options.json, options.bullet275,
             [&] { installViewport(); installSelfShadow(); });
         query->Release();
         ResetAppState(app); ShutdownCleanup(app); delete app; g_Block = nullptr;

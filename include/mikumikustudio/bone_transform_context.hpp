@@ -36,7 +36,7 @@ private:
 
     friend void BoneFrameTransformPrivate(
         mdl::ModelRecord&, unsigned char, int, unsigned char* const*, int,
-        const BoneTransformContext&);
+        const BoneTransformContext&, bool);
     friend void BonePreparePosePrivate(
         mdl::ModelRecord&, int, const BoneTransformContext&);
 };
@@ -52,7 +52,7 @@ private:
 void BoneFrameTransformPrivate(
     mdl::ModelRecord& ownedModel, unsigned char afterPhysics, int layer,
     unsigned char* const* ownedModelSlots, int physicsMode,
-    const BoneTransformContext& context);
+    const BoneTransformContext& context, bool ikPolesEnabled = false);
 
 // Reset every bone's physicsOffset/physicsQuat from its registered local pose
 // or supplied ikBackup, then compose the model's bone-morph offsets in native

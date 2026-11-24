@@ -2,6 +2,13 @@
 #include <mms/mesh_export.h>
 #include <mms/dx9_material.h>
 #include <mms/dx12_material.h>
+_Static_assert(MMS_DX12_VIEWPORT_LIGHT_MATRICES_MINOR == 36 && MMS_DX12_OBJECT_LIGHT == 3 &&
+    sizeof(MmsDx12ObjectValueV1) == 80 && offsetof(MmsDx12ObjectValueV1, values) == 8 &&
+    offsetof(MmsDx12ObjectValueV1, flags) == 72, "DX12 light matrix query uses the existing object value");
+_Static_assert(MMS_DX12_VIEWPORT_MME_LIGHT_CAPTURE_MINOR == 37 && MMS_DX12_OBJECT_MME_LIGHT_CAPTURE == 6 &&
+    sizeof(MmsDx12MmeLightCaptureV1) == 224 && offsetof(MmsDx12MmeLightCaptureV1, beginWorld) == 80 &&
+    offsetof(MmsDx12MmeLightCaptureV1, cameraView) == 144 && offsetof(MmsDx12MmeLightCaptureV1, lightDirection) == 208,
+    "DX12 MME light capture layout");
 _Static_assert(sizeof(MmsDx9MaterialApiV1_5) == 32 &&
     offsetof(MmsDx9MaterialApiV1_5, setBackgroundRecorder) == 24, "DX9 background service");
 _Static_assert(sizeof(MmsDx9BackgroundDrawV1) == 64 &&
@@ -16,8 +23,15 @@ _Static_assert(sizeof(MmsDx9SceneFrameV1_6) == 248 &&
     offsetof(MmsDx9SceneFrameV1_6, readMaterialName) == 240, "DX9 material name callback payload");
 _Static_assert(sizeof(MmsDx12MaterialApiV1_12) == 128 &&
     offsetof(MmsDx12MaterialApiV1_12, setMmeModulationSelector) == 120, "DX12 modulation service");
+_Static_assert(offsetof(MmsDx12MaterialApiV1_20, setExtendedScriptSelector) == sizeof(MmsDx12MaterialApiV1_12) &&
+    sizeof(MmsDx12MaterialApiV1_20) == 136, "DX12 extended script selector service");
+_Static_assert(offsetof(MmsDx12MaterialDrawV1_20, submitExtended) == sizeof(MmsDx12MaterialDrawV1_12) &&
+    offsetof(MmsDx12OffscreenDrawV1_20, submitExtended) == sizeof(MmsDx12OffscreenDrawV1_12), "DX12 extended script draws");
 _Static_assert(offsetof(MmsDx12ViewportApiV1_32, requestMainStencil) == sizeof(MmsDx12ViewportApiV1_26),
     "DX12 stencil service prefix");
+_Static_assert(sizeof(MmsDx12SceneTurnContextsV1) == 96 &&
+    offsetof(MmsDx12SceneTurnContextsV1, beforeGeometry) == 80 &&
+    offsetof(MmsDx12SceneTurnContextsV1, afterGeometry) == 88, "DX12 scene turn callback contexts");
 _Static_assert(sizeof(MmsAlembicExportV1) == 80 && offsetof(MmsAlembicExportV1, firstFrame) == 56, "Alembic export request");
 _Static_assert(sizeof(MmsMeshExportCallbacksV1) == 32 && offsetof(MmsMeshExportCallbacksV1, frame) == 24, "mesh export callbacks");
 _Static_assert(sizeof(MmsMeshExportApiV1) == 32 && offsetof(MmsMeshExportApiV1, writeAlembic) == 24, "mesh export C table");

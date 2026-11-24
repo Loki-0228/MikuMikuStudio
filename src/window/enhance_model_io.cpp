@@ -14,6 +14,7 @@
 #include "playback_timing_ui.hpp"
 #include "mikumikustudio/sequence_scatter.hpp"
 #include "viewport_corner_menu.hpp"
+#include "mikumikustudio/system_settings_ui.hpp"
 #include "mikumikustudio/ui_scale.hpp"
 #include "enhanced_model_save.hpp"
 #if !MMD_ORIGINAL_PROFILE
@@ -1568,6 +1569,7 @@ void RefreshMenuLanguage(MMDApp* app) {  // was Sub40B5A0, VA 0x0040B5A0
     RefreshTransparentSortPrecisionMenu(app);
     // Refresh the Help menu's corner label along with the interface language.
     viewport_corner_menu::EnsureItem(app);
+    system_settings_ui::EnsureItem(app);
     ui_scale::RefreshMenu(app);
     rotation_edit::RefreshMenu(app);
     autosave::RefreshMenu(app);

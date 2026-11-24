@@ -5,6 +5,7 @@
 #include "mikumikustudio/recording_state.hpp"
 #include "mikumikustudio/frame_rate.hpp"
 #include "mikumikustudio/globals.hpp"
+#include "../src/app/playback_physics_samples.hpp"
 #include "../src/window/playback_timing_ui.hpp"
 #include "../src/window/physics_settings_controls.hpp"
 #if !MMD_ORIGINAL_PROFILE
@@ -255,6 +256,68 @@ Result Simulate(int playbackFps, int outputFps, bool recording, bool noise = fal
 }
 
 #if !MMD_ORIGINAL_PROFILE
+void CheckAviPhysicsStart() {
+    btDefaultCollisionConfiguration config;
+    btCollisionDispatcher dispatcher(&config);
+    btDbvtBroadphase broadphase;
+    btSequentialImpulseConstraintSolver solver;
+    DynamicsWorld world(&dispatcher, &broadphase, &solver, &config);
+    PhysicsScene scene{};
+    scene.world = &world;
+    auto app = std::make_unique<MMDApp>();
+    app->state = MMDAppState{};
+    app->Physics() = &scene;
+    app->PlaybackActive() = 1;
+    app->PlaybackPhysicsMode() = 2;
+    app->FrameStepPlayback() = 1;
+    app->state.recordPlaybackStartPending = 1;
+    app->AviRecordFps() = 30.f;
+    // The production DirectShow graph supplies this marker only for AVI.
+    DShowRecorder recorder{};
+    recorder.aviMux = reinterpret_cast<IBaseFilter*>(&scene);
+    app->Recorder() = &recorder;
+    static int ticks;
+    DynamicsWorld::beforeStep = [](btDiscreteDynamicsWorld&) { ++ticks; };
+    const auto checkStart = [&](int expectedTicks, const char* label) {
+        auto& clock = app->PlaybackPhysicsClock();
+        clock.Reset(double(app->AviRecordStartFrame()) / playback_timing::kTimelineFps);
+        app->PlaybackCursorSeconds() = clock.origin;
+        ticks = 0;
+        PreparePlaybackPhysics(app.get(), 0);
+        PreparePlaybackPhysics(app.get(), 0);
+        Check(ticks == expectedTicks && clock.step == 0 && app->PlaybackCursorSeconds() == clock.origin, label);
+    };
+    checkStart(1, "ordinary AVI settles once at frame zero");
+    app->AviRecordStartFrame() = 10;
+    app->state.recordSavedFrame = 10;
+    checkStart(0, "nonzero ranges keep their explicit timeline origin");
+    app->AviRecordStartFrame() = 0;
+    checkStart(0, "a different editing frame does not contribute its settle tick");
+    app->state.recordSavedFrame = 0;
+    app->AviRecordFps() = 60.f;
+    checkStart(1, "60 FPS AVI uses the same starting pose");
+    app->AviRecordFps() = 120.f;
+    checkStart(0, "sub-tick output keeps its fixed-step origin");
+    app->AviRecordFps() = 30.f;
+    app->ExportPhysicsStartEnabled() = true;
+    checkStart(0, "explicit physics start keeps its exact time");
+    app->ExportPhysicsStartEnabled() = false;
+    app->PlaybackTiming().physics.baseRateHz = 120;
+    checkStart(0, "custom physics rate keeps its fixed-step origin");
+    app->PlaybackTiming().physics.baseRateHz = 60;
+    app->PlaybackPhysicsMode() = 3;
+    checkStart(0, "trace mode keeps its exact recording start");
+    app->PlaybackPhysicsMode() = 2;
+    app->Recorder()->aviMux = nullptr;
+    checkStart(0, "MP4, MOV and image sequences keep their exact recording start");
+    app->FrameStepPlayback() = 0;
+    app->state.recordPlaybackStartPending = 0;
+    checkStart(0, "ordinary playback starts at its exact authored time");
+    DynamicsWorld::beforeStep = nullptr;
+    app->Recorder() = nullptr;
+    app->Physics() = nullptr;
+}
+
 void CheckPlaybackPhysicsBacklog() {
     btDefaultCollisionConfiguration config;
     btCollisionDispatcher dispatcher(&config);
@@ -331,6 +394,38 @@ void CheckCameraInterpolation() {
 
 #include "playback_bone_interpolation_checks.inc"
 
+void CheckPhysicsSampleStretch() {
+    auto app = std::make_unique<MMDApp>();
+    app->state = MMDAppState{};
+    auto model = std::make_unique<mdl::ModelRecord>();
+    mdl::BoneRecord bone{};
+    model->boneTable = &bone;
+    model->boneCount = 1;
+    app->ModelSlot(0) = reinterpret_cast<unsigned char*>(model.get());
+    app->PlaybackPhysicsMode() = 1;
+    bone.hasRigidBody = 1;
+    bone.ikBackup[6] = 1;
+    bone.matExtra[0] = bone.matExtra[5] = bone.matExtra[10] = bone.matExtra[15] = 1;
+    playback_timing::PhysicsSamples samples;
+    samples.Initialize(*app, 0, 60);
+    bone.matExtra[0] = 3;
+    samples.Complete(*app, 1);
+    Check(samples.Apply(*app, .25) && bone.matExtra[0] == 1.5f &&
+          samples.Apply(*app, .75) && bone.matExtra[0] == 2.5f,
+          "fractional displays reuse the captured stretch endpoints");
+    bone.matExtra[0] = 7;
+    samples.Complete(*app, 2);
+    Check(samples.Apply(*app, 1.5) && bone.matExtra[0] == 5,
+          "a completed step blends the old upper stretch with the new sample");
+    bone.matExtra[0] = 9;
+    samples.Checkpoint(*app, 3);
+    bone.matExtra[0] = 0;
+    samples.Complete(*app, 4);
+    Check(!samples.Apply(*app, 3.5), "a singular replacement endpoint rejects interpolation");
+    Check(samples.Apply(*app, 4) && bone.matExtra[0] == 0, "an exact endpoint restores its original matrix");
+    app->ModelSlot(0) = nullptr;
+}
+
 void CheckCompletedPresentation() {
     auto app = std::make_unique<MMDApp>();
     app->state = MMDAppState{};
@@ -366,8 +461,10 @@ int main() {
     CheckRecordingStartKey(31);
     CheckRecordingStartKey(123);
     CheckBonePlaybackInterpolation();
+    CheckPhysicsSampleStretch();
     CheckCompletedPresentation();
 #if !MMD_ORIGINAL_PROFILE
+    CheckAviPhysicsStart();
     CheckPreviewBudget();
     CheckIdlePhysicsPreview();
     CheckPlaybackPhysicsBacklog();

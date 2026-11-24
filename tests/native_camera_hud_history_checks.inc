@@ -21,7 +21,7 @@ void HudFixtureGeometry(MMDApp& app) {
         "CPU HUD fixture meets production viewport admission before hit testing or cursor placement");
 }
 struct CameraHudFixture:NumpadFixture {
-    CameraHudFixture() {
+    explicit CameraHudFixture(HWND parent=nullptr):NumpadFixture(parent) {
         app->RenderWidth()=1280;app->RenderHeight()=720;
         Check(SetWindowPos(app->MainWindow(),nullptr,0,0,800,600,SWP_NOZORDER|SWP_NOACTIVATE)!=FALSE,
             "size the hidden HUD-only fixture without changing the shared numeric or numpad fixtures");

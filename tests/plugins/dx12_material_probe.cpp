@@ -9,6 +9,7 @@
 #include <map>
 #include <new>
 #include <tuple>
+#include <vector>
 
 namespace {
 using Microsoft::WRL::ComPtr;
@@ -45,6 +46,8 @@ struct Plugin {
     MmsDx12MaterialApiV1 material{};
     MmsDx12MaterialApiV1_6 gpuMaterial{};
     MmsDx12ViewportApiV1_9 viewport{};
+    MmsDx12ViewportApiV1_14 sceneState{};
+    bool carrier = false;
     ComPtr<ID3DBlob> pixelShader;
     using Key = std::tuple<UINT, UINT, D3D12_CULL_MODE, D3D12_FILL_MODE, D3D12_BLEND>;
     std::map<Key, ComPtr<ID3D12PipelineState>> pipelines;
@@ -189,6 +192,111 @@ MmsResult MMS_CALL RecordVideo(void* value, const MmsDx12ViewportFrameV1* frame)
     return MMS_OK;
 }
 
+MmsResult MMS_CALL SelectExtended(void* value, const MmsDx12MaterialDrawV1* draw, ID3D12PipelineState**) {
+    auto& plugin = *static_cast<Plugin*>(value);
+    const bool legacy = plugin.mode == 1;
+    if (draw->h.size != (legacy ? sizeof(MmsDx12MaterialDrawV1_12) : sizeof(MmsDx12MaterialDrawV1_20)) ||
+        draw->h.minor != (legacy ? MMS_DX12_MATERIAL_MME_MODULATION_MINOR : MMS_DX12_MATERIAL_EXTENDED_SCRIPT_MINOR)) {
+        plugin.Log("extended script probe got the wrong material payload");
+        return MMS_E_FAILED;
+    }
+    const auto& original = reinterpret_cast<const MmsDx12MaterialDrawV1_12*>(draw)->counts.colors.ground.outline.material.geometry;
+    const auto& script = original.drawState.uniforms.script;
+    if (script.program.program.mode != MMS_DX12_GEOMETRY_OBJECT &&
+        script.program.program.mode != MMS_DX12_GEOMETRY_OBJECT_SS) return MMS_E_NOT_FOUND;
+    const auto context = script.program.program.context;
+    MmsDx12GeometryCommandV1 clear{};
+    clear.op = MMS_DX12_GEOMETRY_SCRIPT_CLEAR_COLOR;
+    clear.colorCount = 1;
+    clear.colors[0] = script.script.colors[0];
+    clear.color[3] = 1;
+    constexpr uint32_t count = 259;
+    std::vector<MmsDx12GeometryCommandV1> commands(count, clear);
+    if (script.script.submit(context, commands.data(), count) != MMS_E_ARGUMENT ||
+        original.gpu.submit(context, commands.data(), nullptr, nullptr, count) != MMS_E_ARGUMENT) return MMS_E_FAILED;
+    if (legacy) {
+        clear.color[0] = 1;
+        if (script.script.submit(context, &clear, 1) != MMS_OK) return MMS_E_FAILED;
+    } else {
+        const auto submit = reinterpret_cast<const MmsDx12MaterialDrawV1_20*>(draw)->submitExtended;
+        if (!submit) return MMS_E_FAILED;
+        commands.back().colorCount = 0;
+        if (submit(context, commands.data(), nullptr, nullptr, count) != MMS_E_ARGUMENT) return MMS_E_FAILED;
+        commands.back().colorCount = 1;
+        if (!plugin.logged) {
+            constexpr uint32_t groups = D3D12_MAX_SHADER_VISIBLE_SAMPLER_HEAP_SIZE / MMS_DX12_GEOMETRY_SAMPLERS + 1;
+            ComPtr<ID3D12PipelineState> pipeline;
+            if (FAILED(draw->device->CreateGraphicsPipelineState(draw->pipeline, IID_PPV_ARGS(&pipeline)))) return MMS_E_FAILED;
+            auto action = clear;
+            action.op = MMS_DX12_GEOMETRY_SCRIPT_DRAW;
+            action.pipeline = pipeline.Get();
+            std::vector<MmsDx12GeometryCommandV1> draws(groups, action);
+            std::vector<D3D12_SAMPLER_DESC> samplers(groups);
+            std::vector<MmsDx12GeometryUniformDataV1> uniforms(groups);
+            for (uint32_t i = 0; i < groups; ++i) {
+                auto& sampler = samplers[i];
+                sampler.Filter = D3D12_FILTER_MIN_MAG_MIP_POINT;
+                sampler.AddressU = sampler.AddressV = sampler.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+                sampler.ComparisonFunc = D3D12_COMPARISON_FUNC_ALWAYS;
+                sampler.MaxAnisotropy = 1;
+                sampler.MinLOD = i / 32.f;
+                sampler.MaxLOD = 16.f;
+                uniforms[i].samplerMasks[1] = 1;
+                uniforms[i].samplers[1] = &sampler;
+            }
+            if (submit(context, draws.data(), uniforms.data(), nullptr, groups) != MMS_E_MEMORY) return MMS_E_FAILED;
+        }
+        commands.back().color[1] = 1;
+        if (submit(context, commands.data(), nullptr, nullptr, count) != MMS_OK ||
+            script.script.submit(context, &clear, 1) != MMS_E_BUSY ||
+            submit(context, nullptr, nullptr, nullptr, 0) != MMS_E_BUSY) return MMS_E_FAILED;
+    }
+    if (!plugin.logged) {
+        plugin.Log(legacy ? "retained 1.12 payload and 256-command limit" :
+            "extended script accepted 259 commands after invalid tail; second submissions rejected");
+        plugin.logged = true;
+    }
+    return MMS_OK;
+}
+
+MmsResult MMS_CALL SelectOffscreen(void*, const MmsDx12OffscreenDrawV1* draw, ID3D12PipelineState**) {
+    if (draw->h.minor != MMS_DX12_MATERIAL_EXTENDED_SCRIPT_MINOR || draw->h.size != sizeof(MmsDx12OffscreenDrawV1_20))
+        return MMS_E_FAILED;
+    const auto& request = *reinterpret_cast<const MmsDx12OffscreenDrawV1_20*>(draw);
+    const auto& script = request.modulation.counts.colors.ground.outline.material.geometry.drawState.uniforms.script;
+    if (script.program.program.mode != MMS_DX12_GEOMETRY_OBJECT &&
+        script.program.program.mode != MMS_DX12_GEOMETRY_OBJECT_SS) return MMS_E_NOT_FOUND;
+    MmsDx12GeometryCommandV1 clear{};
+    clear.op = MMS_DX12_GEOMETRY_SCRIPT_CLEAR_COLOR;
+    clear.colorCount = 1;
+    clear.colors[0] = script.script.colors[0];
+    clear.color[3] = 1;
+    std::vector<MmsDx12GeometryCommandV1> commands(259, clear);
+    commands.back().color[2] = 1;
+    return request.submitExtended(script.program.program.context, commands.data(), nullptr, nullptr,
+                                  static_cast<uint32_t>(commands.size()));
+}
+
+MmsResult MMS_CALL ReplayExtended(void* value, const MmsDx12ViewportFrameV1* frame) {
+    auto& plugin = *static_cast<Plugin*>(value);
+    auto& replay = *reinterpret_cast<const MmsDx12ViewportFrameV1_7*>(frame);
+    MmsDx12SceneStateV1 state{};
+    if (!replay.recordOffscreen || plugin.sceneState.readSceneState(plugin.material.context, frame, &state) != MMS_OK) return MMS_E_FAILED;
+    MmsDx12OffscreenPassV1_7 pass{};
+    auto& scene = pass.attachments;
+    scene.targets.h = Header<MmsDx12SceneTargetsV1>();
+    scene.targets.colorCount = 1;
+    scene.targets.colors[0] = state.color;
+    scene.targets.depth = state.depth;
+    scene.clearDepth = 1;
+    scene.base = {{plugin.carrier ? sizeof(pass) : sizeof(scene), 1,
+        plugin.carrier ? MMS_DX12_OFFSCREEN_PASS_EXTENDED_SCRIPT_CARRIER_MINOR : MMS_DX12_OFFSCREEN_PASS_EXTENDED_SCRIPT_MINOR},
+        state.color.width, state.color.height, state.color.format, state.depth.format, state.color.view, state.depth.view, SelectOffscreen, nullptr};
+    pass.objectKind = MMS_DX12_OBJECT_ACCESSORY;
+    pass.objectSlot = 0;
+    return replay.recordOffscreen(replay.offscreen, &scene.base);
+}
+
 void MMS_CALL RetireVideo(void* value, uint64_t generation) {
     auto& plugin = *static_cast<Plugin*>(value);
     if (generation == plugin.generation) {
@@ -254,6 +362,38 @@ MmsResult MMS_CALL Create(const MmsHostV1* host, const MmsCreateInfoV1*, void** 
 }
 MmsResult MMS_CALL Start(void* value) {
     auto& plugin = *static_cast<Plugin*>(value);
+    wchar_t version[16]{};
+    if (GetEnvironmentVariableW(L"MMS_TEST_DX12_EXTENDED_SCRIPT", version, 16)) {
+        plugin.mode = wcscmp(version, L"legacy") == 0 ? 1 : 2;
+        MmsDx12MaterialApiV1_20 service{};
+        MmsDx12ViewportApiV1_32 viewport;
+        if (plugin.host->queryService(plugin.host->context, Text(MMS_DX12_VIEWPORT_SERVICE), 1,
+                MMS_DX12_VIEWPORT_EXTENDED_SCRIPT_MINOR, sizeof(viewport), &viewport) != MMS_OK ||
+            viewport.drawMaterials.imageSequence.videoModes.textureModulation.framePrepare.videoSample.assignments.assets
+                .postprocess.carriers.outputs.offscreen.offscreenPassMinor != MMS_DX12_OFFSCREEN_PASS_EXTENDED_SCRIPT_CARRIER_MINOR)
+            return MMS_E_FAILED;
+        if (wcscmp(version, L"offscreen") == 0 || wcscmp(version, L"carrier") == 0) {
+            auto& carriers = viewport.drawMaterials.imageSequence.videoModes.textureModulation.framePrepare.videoSample.assignments.assets.postprocess.carriers;
+            plugin.sceneState = carriers.outputs.offscreen.state;
+            auto& pre = plugin.sceneState.styles.targets.timing.preprocess;
+            auto& base = pre.preview.viewport.preview.live.project.base;
+            plugin.carrier = wcscmp(version, L"carrier") == 0;
+            if (base.setCallbacks(base.context, RecordVideo, RetireVideo, &plugin) != MMS_OK) return MMS_E_FAILED;
+            if (plugin.carrier && carriers.setObjectCarrierFilter(base.context,
+                [](void*, const wchar_t*, const MmsDx12SceneObjectV1* objects, uint32_t count, uint8_t* consumed) -> MmsResult {
+                    for (uint32_t i = 0; i < count; ++i)
+                        if (objects[i].kind == MMS_DX12_OBJECT_ACCESSORY && objects[i].slot == 0)
+                            consumed[i] = MMS_DX12_CARRIER_CONSUME | MMS_DX12_CARRIER_KEEP_GEOMETRY;
+                    return MMS_OK;
+                }, &plugin) != MMS_OK) return MMS_E_FAILED;
+            return pre.setPreprocess(base.context, ReplayExtended, &plugin);
+        }
+        const auto minor = plugin.mode == 1 ? MMS_DX12_MATERIAL_GEOMETRY_PIXEL_CENTER_MINOR : MMS_DX12_MATERIAL_EXTENDED_SCRIPT_MINOR;
+        if (plugin.host->queryService(plugin.host->context, Text(MMS_DX12_MATERIAL_SERVICE), 1, minor, sizeof(service), &service) != MMS_OK)
+            return MMS_E_FAILED;
+        const auto select = plugin.mode == 1 ? service.modulation.setMmeModulationSelector : service.setExtendedScriptSelector;
+        return select(plugin.material.context, SelectExtended, &plugin);
+    }
     plugin.reject = GetEnvironmentVariableW(L"MMS_TEST_DX12_MATERIAL_REJECT", nullptr, 0) != 0;
     plugin.gpuProbe = GetEnvironmentVariableW(L"MMS_TEST_DX12_MATERIAL_GPU", nullptr, 0) != 0;
     const char* source = plugin.gpuProbe ? uniformShader : shader;

@@ -66,6 +66,7 @@
 #include "mikumikustudio/ported_funcs.hpp"
 #include "mikumikustudio/panel_controls.hpp"
 #include "mikumikustudio/runtime_log.hpp"
+#include "mikumikustudio/test_window_mode.hpp"
 #include "mikumikustudio/ui_metrics.hpp"
 #include "mikumikustudio/update_coordinator.hpp"
 #include "frame_state_dump.hpp"
@@ -323,6 +324,10 @@ void TimelineAdvance(MMDApp* app) {
         ~FinishStill() {
             CleanupStillCapture(app);
             if (notify && FAILED(result)) {
+                if (test_window_mode::LogStillFailure("encode or publish image", result)) {
+                    if (!retained.empty()) runtime_log::WritePath("retained still", retained.c_str());
+                    return;
+                }
                 const bool collision = result == HRESULT_FROM_WIN32(ERROR_FILE_EXISTS) ||
                     result == HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS) ||
                     result == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
