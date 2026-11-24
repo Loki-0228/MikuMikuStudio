@@ -1,5 +1,13 @@
 # ABI 剩余需求与目标清单
 
+EVAL-02／VAL-01：完整配置下，宿主与独立 CPU 骨骼求值均支持显式开启 FK 驱动的 IK 极向量。匿名多节链、跳过中间骨、无父根骨、末端位置和物理约束的宿主级数值回归通过 2,824 项；设置窗口的默认关闭与显式启用经隔离桌面验证。详情见[求值记录](evaluation.md)。真实插件经 mms.scene.evaluate 1.4 分别捕获开、关两份快照，切换偏好后在工作线程复算，所测关节位置各自保持一致。证据见 build/modern/ik-frozen-addec4108a174a13ac185299809d3cdf/result.log。
+
+VAL-01 关闭顺序实验：将更新协调器消息窗口延后到主循环退出时销毁，同一工程的原生插件关闭阶段改为耗时 28.753 秒，随后协调器窗口在同一毫秒内销毁，总关闭时间 28.867 秒。延后销毁没有消除等待，已恢复原关闭顺序。[实验日志](../../build/background-fatal-20261124/deferred-close-dx9/host.log) · [工程重载结果](../../build/background-fatal-20261124/deferred-close-dx9/verification.json)
+
+VAL-01 消息窗口销毁对照：同一 DX9 Release 和 PMM 重载用例中，计时器已停止，`DestroyWindow(state.wake)` 单次调用耗时 27.745 秒。测试驱动另外分派已投递的窗口消息后，此调用仍耗时 39.499 秒。两次退出码均为 0。此实验未能消除延迟，保留原驱动行为。[原驱动日志](../../build/background-fatal-20261124/wake-close-dx9/host.log) · [对照日志](../../build/background-fatal-20261124/wake-message-pump-dx9/host.log)
+
+VAL-01 退出诊断补测：DX9 普通宿主在独立桌面重载同一 PMM 后以代码 0 退出，关闭用时 28.835 秒。其中 28.634 秒位于旧插件停止之后、更新协调器关闭返回之前。原生插件和自动保存随后在 6 毫秒内完成关闭。仍需验证历史上超过 120 秒的情况是否同因。[关闭阶段日志](../../build/background-fatal-20261124/diagnose-close-dx9/host.log) · [运行记录](../../build/background-fatal-20261124/diagnose-close-dx9/verification.json)
+
 执行顺序与44项默认优先级见[需求执行顺序与优先级](execution-priorities.md)；完成状态仍以本清单及最新证据为准。
 
 [返回功能总览](README.md)
@@ -124,6 +132,7 @@ MME-01 的 PMD 材质名在两条接口上分别验收。原生插件通过 `mms
 | ANI-01／EDIT-02 | [`MmsEvaluationApiV1_18`](../../sdk/mms/include/mms/evaluation.h) → `ReplaceCapturedPositiveCameraCurves` → `PlanPositiveCameraCurveWrite` | 免清单探针在普通启动验证了从负播放头写入非负稀疏曲线、原样重放、原生登记镜像、菜单撤销重做、清除覆盖和 PMM 重开。[验收](../../build/camera-positive-curve-edit-abi-20261120/verification.json) | 输入使用 BIND；真实骨骼的非负自由曲线写入和跨服务混合提交仍待验收 |
 | EVAL-02 | 参考头 `CameraKeyFrameData` 外亲 → [`MmsEvaluationApiV1_19`](../../sdk/mms/include/mms/evaluation.h) → `EvaluationStore::SampleCameraTransform` | 免清单独立插件普通启动验证真实 PMX 的平移、旋转、非均匀缩放外亲及正反矩阵，并验证无外亲负时间、后台调用、PMM 重开和跨代拒绝。[验收](../../build/camera-world-transform-abi-20261120/verification.json) | 负时间外亲见 1.20 |
 | EVAL-02／ANI-01 | MMS 负帧模型轨道 → [`MmsEvaluationApiV1_20`](../../sdk/mms/include/mms/evaluation.h) → `ModelSamplingState` 与 `BoneSceneSource::EvaluateAt` | 免清单 DLL 普通启动通过四种来源、真实 PMX 骨骼和骨骼／顶点／材质表情、可见性阶跃、负帧相机外亲及 PMM 重开。双 PMX 实测跨模型外亲、真实 IK 的负帧边界、后台求值及重开。[场景验收](../../build/signed-scene-evaluation-abi-20261120/verification.json) · [双模型验收](../../build/signed-dependency-abi-20261120/verification.json) | 其他非模型对象见 EVAL-02 |
+| EDIT-01／HIS-03 | 模型删除确认框 → `native_object_commands.cpp` → `CommitObjectRemoval` | 同宿主隔离桌面 D3D9 对照：旧实现弹窗时场景修改深度为一，656640 个标记像素全部未重绘。修复后取消和确定两次弹窗期间主窗口均禁用，场景修改深度均为零；视口重绘覆盖全部 656640 个标记像素。取消保留模型，确定删除后普通撤销恢复模型。[修复前](../../build/delete-modal-present/delete-confirm-xc65kwln/probe.log) · [修复后与撤销](../../build/delete-modal-present/delete-confirm-cnr3tobu/probe.log) | 原生 DX12 仍需像素读回验证；附件删除共用入口，尚需独立渲染验收。 |
 | EVAL-02／EDIT-01／HIS-03 | `CaptureObjectsRemovalBindings`／普通模型删除 → `CaptureModelParentRemoval` | 普通启动删除真实 PMX 后，负帧相机和存活模型解除对应外亲，旧快照保留。双 PMX 工程通过目标删除、IK 保留、实际同槽复用和保存。定向回归覆盖共同历史恢复原作者及直接删除时清理私有历史中的失效引用。[相机验收](../../build/camera-curve-bind-abi-20261120/verification.json) · [双模型验收](../../build/signed-dependency-abi-20261120/verification.json) · [定向回归](../../build/signed-dependency-abi-20261120/negative-parent-removal.log) | 其他轨道的外亲清理继续跟踪 |
 | EVAL-02／ANI-01 | 参考头的 `LightKeyFrameData`、`ShadowKeyFrameData`、`GravityKeyFrameData` → [`MmsEvaluationApiV1_21`](../../sdk/mms/include/mms/evaluation.h) → `CaptureEnvironmentMotion` | 普通启动的免清单 DLL 枚举正负帧登记键，验证原生与作者曲线、精确阶跃、后台读取及 PMM 重开。[验收](../../build/environment-motion-abi-20261120/verification.json) | 附件采样继续跟踪 |
 | ANI-01／EDIT-01 | 三类环境登记键 → [`MmsEvaluationApiV1_22`](../../sdk/mms/include/mms/evaluation.h) → `ReplaceCapturedEnvironmentMotion`／`PlanSignedEnvironmentMotionRange` → 共同历史及 PMM | DX9 和原生 DX12 普通启动验证跨零写入、普通撤销重做、自阴影控件同步、目标轨道失效判断、自由曲线保留及 PMM 重开。[DX9](../../build/environment-motion-write-abi-20261120/verification.json) · [DX12](../../build/environment-motion-write-abi-20261120/verification-dx12.json) | 旧插件直接键池写回单独核对 |
