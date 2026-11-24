@@ -44,6 +44,7 @@
 
 - [骨骼位置读数与数值输入的原版口径（2026-11-24）](abi-bone-position-readout-2026-11-24.md)
 - [PMM 无效保存探针的 Capture 重载修复（2026-11-24）](abi-pmm-invalid-save-probe-2026-11-24.md)
+- [资源生成步骤的 rc 临时目录修复（2026-11-24）](abi-build-resource-generation-2026-11-24.md)
 - [视口与编辑控件记录](interface/controls.md)
 - [语言、名称与界面编码记录](interface/languages.md)
 

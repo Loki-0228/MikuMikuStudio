@@ -27,10 +27,12 @@ import argparse
 import glob
 import os
 import re
+import shutil
 import struct
 import subprocess
 import sys
 import tempfile
+import uuid
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RES = os.path.join(ROOT, "res")
@@ -58,17 +60,37 @@ def find_rcexe(override=None):
     return max(hits)[1] if hits else None
 
 
+def scratch_directory():
+    """Create a unique scratch directory rc.exe can write in.
+
+    tempfile.mkdtemp() gives the directory a private DACL (current CPython
+    on Windows).  In sandboxed shells child tools run with a restricted
+    token that the private DACL does not cover, so rc.exe cannot create its
+    output there and the resource-generation step fails with RC1109 for
+    every build that runs it.  Create the directory through os.makedirs()
+    instead: the ordinary inherited ACL keeps it writable, and the caller
+    removes it.
+    """
+    path = os.path.join(tempfile.gettempdir(), "dialog_rc_" + uuid.uuid4().hex)
+    os.makedirs(path)
+    return path
+
+
 def compile_res(rc_path, rcexe):
     """Compile one .rc with rc.exe /r and return the .res bytes."""
-    work = tempfile.mkdtemp(prefix="dialog_rc_")
-    out = os.path.join(work, "out.res")
-    r = subprocess.run([rcexe, "/r", "/nologo", "/fo", out, rc_path],
-                       capture_output=True)
-    if r.returncode != 0:
-        sys.stderr.write(r.stdout.decode("mbcs", "replace"))
-        sys.stderr.write(r.stderr.decode("mbcs", "replace"))
-        raise RuntimeError(f"rc.exe failed on {rc_path} (exit {r.returncode})")
-    return open(out, "rb").read()
+    work = scratch_directory()
+    try:
+        out = os.path.join(work, "out.res")
+        r = subprocess.run([rcexe, "/r", "/nologo", "/fo", out, rc_path],
+                           capture_output=True)
+        if r.returncode != 0:
+            sys.stderr.write(r.stdout.decode("mbcs", "replace"))
+            sys.stderr.write(r.stderr.decode("mbcs", "replace"))
+            raise RuntimeError(f"rc.exe failed on {rc_path} (exit {r.returncode})")
+        with open(out, "rb") as compiled:
+            return compiled.read()
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
 
 
 def parse_res(data):
