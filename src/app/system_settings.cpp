@@ -311,6 +311,51 @@ PluginResult Store::CompareMergePlugin(std::string_view manifestId, std::string_
     } catch (...) { return PluginResult::Io; }
 }
 
+Result Store::Transfer(const std::filesystem::path& external, bool importing, ValidateSection validate) const noexcept {
+    try {
+        if (external.empty() || path_.empty() || !path_.is_absolute()) return Result::Invalid;
+        const auto targetName = std::filesystem::weakly_canonical(external).wstring();
+        const auto liveName = std::filesystem::weakly_canonical(path_).wstring();
+        const std::wstring lockName = liveName + L".lock";
+        std::error_code error;
+        if (CompareStringOrdinal(targetName.c_str(), -1, liveName.c_str(), -1, TRUE) == CSTR_EQUAL ||
+            CompareStringOrdinal(targetName.c_str(), -1, lockName.c_str(), -1, TRUE) == CSTR_EQUAL ||
+            std::filesystem::equivalent(path_, external, error) ||
+            std::filesystem::equivalent(lockName, external, error)) return Result::Invalid;
+        std::filesystem::create_directories(path_.parent_path());
+        Lock lock;
+        const auto held = lock.Acquire(path_.wstring() + L".lock");
+        if (held != Result::Ok) return held;
+        Json root;
+        const auto loaded = Load(importing ? external : path_, root);
+        if (loaded == Result::Missing && !importing)
+            root = Json::Parse("{\"schemaVersion\":1,\"sections\":{}}");
+        else if (loaded != Result::Ok) return loaded;
+        const auto& sections = root.At("sections").object;
+        if (importing && validate)
+            for (const auto& [name, section] : sections)
+                if (!validate(name, Serialize(section))) return Result::Invalid;
+        const auto registry = sections.find(plugin_settings_merge::detail::Section);
+        if (registry != sections.end()) {
+            for (const auto& entry : registry->second.object) {
+                if (Serialize(entry.second).size() > MaximumPluginBytes) return Result::Invalid;
+                const Json* current = nullptr;
+                if (plugin_settings_merge::Lookup(root, entry.first, current) !=
+                    plugin_settings_merge::Result::Ready) return Result::Invalid;
+            }
+        }
+        const auto& target = importing ? path_ : external;
+        if (importing) {
+            Json previous;
+            const Result live = Load(path_, previous);
+            if (live != Result::Ok && live != Result::Missing) return live;
+        }
+        const auto bytes = Serialize(root) + '\n';
+        if (bytes.size() > MaximumBytes) return Result::Invalid;
+        return Save(target, bytes, std::filesystem::exists(target));
+    } catch (...) { return Result::Io; }
+}
+
 std::filesystem::path Path() { return local_data::File(L"settings.json"); }
 Result ReadSection(std::string_view name, std::string& output) noexcept {
     try { return Store(Path()).ReadSection(name, output); } catch (...) { return Result::Io; }

@@ -14,6 +14,11 @@ enum class PluginResult { Ok, Missing, Invalid, Busy, Io, Conflict, Corrupt, Lim
 class Store {
 public:
     explicit Store(std::filesystem::path path) : path_(std::move(path)) {}
+    // Copy a complete validated settings document. Import replaces all sections
+    // under the same lock as per-section writes. Export preserves an old file on failure.
+    using ValidateSection = bool (*)(std::string_view name, std::string_view json);
+    Result Transfer(const std::filesystem::path& external, bool importing,
+        ValidateSection validate = nullptr) const noexcept;
     Result ReadSection(std::string_view name, std::string& output) const noexcept;
     Result WriteSection(std::string_view name, std::string_view object) const noexcept;
     // Nonempty object mapping section names to objects. Validate every entry,

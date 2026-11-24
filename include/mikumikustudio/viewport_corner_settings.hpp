@@ -15,7 +15,15 @@
 #include "mikumikustudio/viewport_tool_layout.hpp"
 
 namespace mikumikustudio {
+class MMDApp;
 namespace viewport_corner_settings {
+bool LegIkPoleEnabled() noexcept;
+bool SetLegIkPoleEnabled(bool enabled) noexcept;
+int GuideOpacity();
+void PreviewGuideOpacity(int percent);
+bool SaveGuideOpacity();
+void Reload();
+void ShowGuideOpacityDialog(MMDApp* app, HWND parent);
 
 using Corner = viewport_tool_layout::Corner;
 

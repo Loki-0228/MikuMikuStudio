@@ -8,6 +8,8 @@
 #include <array>
 #include <atomic>
 #include <cmath>
+#include <filesystem>
+#include "mikumikustudio/viewport_corner_settings.hpp"
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -116,7 +118,7 @@ void RunLegacy(Fixture& f, int physicsMode = 0) {
     for (const auto step : steps) BoneFrameTransform(f.raw(), step.after, step.layer, f.slots.data(), physicsMode);
 }
 void RunPrivate(Fixture& f, const BoneTransformContext& context, int physicsMode = 0) {
-    for (const auto step : steps) BoneFrameTransformPrivate(*f.model, step.after, step.layer, f.slots.data(), physicsMode, context);
+    for (const auto step : steps) BoneFrameTransformPrivate(*f.model, step.after, step.layer, f.slots.data(), physicsMode, context, viewport_corner_settings::LegIkPoleEnabled());
 }
 template<class Configure> Bones Pair(const BoneTransformContext& context, const char* label, Configure&& configure, int physicsMode = 0, bool expectMotion = true) {
     currentCase = label; Fixture legacy, owned, disabled; configure(legacy); configure(owned); configure(disabled); disabled.chain.enabled = 0;
@@ -164,6 +166,119 @@ void NativeParity(const BoneTransformContext& context) {
     });
     Pair(context, "selector minus one global fallback", [](Fixture& f) { f.selectors[0].linkedModel = 0; f.bones[9].slotIndex = 1; });
 }
+#if !MMD_ORIGINAL_PROFILE
+void LegPoleChecks(const BoneTransformContext& context, bool testSwitch) {
+    using Point = std::array<float,3>;
+    const auto position = [](const mdl::BoneRecord& bone) {
+        Point p{};
+        for (int i = 0; i < 3; ++i)
+            p[i] = bone.matInit[12+i] + bone.position[0]*bone.matInit[i] +
+                   bone.position[1]*bone.matInit[4+i] + bone.position[2]*bone.matInit[8+i];
+        return p;
+    };
+    const auto minus = [](Point a, Point b) { for (int i=0;i<3;++i) a[i]-=b[i]; return a; };
+    const auto dot = [](Point a, Point b) { return a[0]*b[0]+a[1]*b[1]+a[2]*b[2]; };
+    const auto distance = [&](Point a, Point b) { const auto d=minus(a,b); return std::sqrt(dot(d,d)); };
+    const auto run = [&](bool named, float yaw, unsigned rigid=0, int physics=0, bool constrainedHip=false, bool live=false, bool straight=false) {
+        Fixture f;
+        if (named) std::memcpy(f.bones[2].nameEn,"Left Knee",10);
+        f.bones[1].position[1]=2;
+        f.bones[1].physicsQuat[1]=std::sin(yaw/2);
+        f.bones[1].physicsQuat[3]=std::cos(yaw/2);
+        f.bones[1].hasRigidBody=rigid;
+        if (constrainedHip) f.bones[1].flags |= mdl::kBoneFlagFixedAxis;
+        f.bones[2].position[1]=1;
+        f.bones[2].position[2]=-.07f;
+        f.bones[2].twistEnable=1;
+        f.bones[2].ikLimitMin[0]=-2.9f;
+        f.bones[2].ikLimitMax[0]=-.01f;
+        f.bones[3].position[1]=0;
+        f.bones[4].position[0]=.2f; f.bones[4].position[1]=.4f; f.bones[4].position[2]=.1f;
+        f.chain.iterations=32;
+        if (straight) {
+            f.bones[2].position[2]=0;
+            f.bones[4].position[0]=f.bones[4].position[1]=f.bones[4].position[2]=0;
+            std::fill_n(f.bones[4].physicsOffset,3,0.f);
+        }
+        if (live) RunLegacy(f,physics);
+        else RunPrivate(f,context,physics);
+        return f.bones;
+    };
+    currentCase="thigh-driven virtual pole";
+    if (!testSwitch) return;  // Only the isolated fixture may persist test preferences.
+    const auto settings = std::filesystem::path(viewport_corner_settings::SettingsPath());
+    CHECK(settings.is_absolute() && !std::filesystem::exists(settings) &&
+          std::filesystem::is_regular_file(settings.parent_path().parent_path() / "leg-pole-test.fixture"));
+    for (const float yaw : {-.9f, .8f}) {
+        CHECK(viewport_corner_settings::SetLegIkPoleEnabled(false));
+        const auto control=run(false,yaw), rigid=run(false,yaw,1,1), constrained=run(false,yaw,0,0,true);
+        CHECK(viewport_corner_settings::SetLegIkPoleEnabled(true));
+        const auto pole=run(false,yaw);
+        CHECK(SameMutable(pole,run(true,yaw)));
+        CHECK(SameMutable(rigid,run(false,yaw,1,1)));
+        CHECK(SameMutable(constrained,run(false,yaw,0,0,true)));
+        const Point hip=position(pole[1]),knee=position(pole[2]),ankle=position(pole[3]);
+        CHECK(distance(hip,position(control[1])) < 2e-5f && distance(ankle,position(control[3])) < 2e-5f);
+        CHECK(distance(knee,position(control[2])) > 1e-3f);
+        CHECK(SameMutable(pole,run(true,yaw,0,0,false,true)));
+        std::printf("leg pole yaw=%+.2f ankleDelta=%.8g kneeDelta=%.8g\n", yaw,
+            distance(ankle,position(control[3])),distance(knee,position(control[2])));
+        CHECK(std::memcmp(pole[2].matLocal,control[2].matLocal,sizeof(pole[2].matLocal)) == 0);
+        const Point axis=minus(ankle,hip);
+        const auto project = [&](Point v) {
+            const float along=dot(axis,v)/dot(axis,axis);
+            for (int i=0;i<3;++i) v[i]-=along*axis[i];
+            return v;
+        };
+        const Point actual=project(minus(knee,hip)), desired=project({-std::sin(yaw),0,-std::cos(yaw)});
+        CHECK(dot(actual,desired)/std::sqrt(dot(actual,actual)*dot(desired,desired)) > .9999f);
+    }
+    const auto multi = [&](int driver, bool live, bool skipMiddle, bool rootless=false) {
+        Fixture f;
+        if (rootless) f.bones[1].parent=-1;
+        f.links={3,2,1};
+        f.chain.linkCount=3;
+        if (skipMiddle) { f.links[1]=1; f.chain.linkCount=2; }
+        f.chain.targetBone=5;
+        f.chain.iterations=32;
+        f.bones[3].type=mdl::BoneType::UnderIk;
+        f.bones[3].position[2]=-.23f;
+        f.bones[5]=f.bones[3];
+        f.bones[5].parent=3;
+        f.bones[5].type=mdl::BoneType::Effector;
+        f.bones[5].position[1]=4;
+        f.bones[5].position[2]=.1f;
+        for (int i=1;i<=2;++i) if (driver==i || driver==0) {
+            f.bones[i].physicsQuat[1]=std::sin(.32f);
+            f.bones[i].physicsQuat[3]=std::cos(.32f);
+        }
+        if (live) RunLegacy(f); else RunPrivate(f,context);
+        return f.bones;
+    };
+    for (const int driver : {1,2,0}) {
+        CHECK(viewport_corner_settings::SetLegIkPoleEnabled(false));
+        const auto original=multi(driver,false,false);
+        CHECK(viewport_corner_settings::SetLegIkPoleEnabled(true));
+        const auto posed=multi(driver,false,false);
+        CHECK(distance(position(posed[5]),position(original[5])) < 2e-5f);
+        const int anchor=driver==2 ? 2 : 1;
+        CHECK(distance(position(posed[anchor]),position(original[anchor])) < 2e-5f);
+        CHECK(distance(position(posed[anchor+1]),position(original[anchor+1])) > 1e-3f);
+        CHECK(SameMutable(posed,multi(driver,true,false)));
+    }
+
+    for (const bool rootless : {false,true}) {
+        const bool skip=!rootless;
+        CHECK(viewport_corner_settings::SetLegIkPoleEnabled(false));
+        const auto control=multi(1,false,skip,rootless);
+        CHECK(viewport_corner_settings::SetLegIkPoleEnabled(true));
+        const auto posed=multi(1,false,skip,rootless);
+        CHECK(distance(position(posed[5]),position(control[5])) < 2e-5f);
+        CHECK(distance(position(posed[2]),position(control[2])) > 1e-3f);
+    }
+
+}
+#endif
 void PhysicsGates(const BoneTransformContext& context) {
     struct Case { int mode; uint8_t rigid, disabled; bool motion, copies; };
     const Case cases[]{{0,1,0,true,true}, {1,1,1,false,false}, {2,1,0,false,false}, {2,1,1,true,true}, {3,1,1,true,true}, {3,2,0,true,true}};
@@ -251,9 +366,12 @@ void ConcurrentWorkspaces(const std::shared_ptr<const BoneTransformContext>& con
     CHECK(errors == 0 && Same(sharedExternal.externalBones, externalBefore) && Same(*sharedExternal.external, *externalModelBefore));
 }
 }
-int main() {
+int main(int argc, char** argv) {
     try {
         const auto context = BoneTransformContext::Create(); CHECK(bool(context));
+#if !MMD_ORIGINAL_PROFILE
+        LegPoleChecks(*context,argc==2 && std::strcmp(argv[1],"--test-leg-pole-switch")==0);
+#endif
         NativeParity(*context); PhysicsGates(*context); ConcurrentWorkspaces(context);
         // No legacy calibration or worker may run while the global table is poisoned.
         GlobalApiIsolation(context);

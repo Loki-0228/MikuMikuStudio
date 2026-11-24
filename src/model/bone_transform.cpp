@@ -1,3 +1,4 @@
+#include <vector>
 // ===========================================================================
 // VA 0x00493A60 - BoneFrameTransform  (original: sub_493A60, 0x364D bytes)
 // ===========================================================================
@@ -67,6 +68,8 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <string_view>
+#include "mikumikustudio/viewport_corner_settings.hpp"
 #include <utility>
 
 #include "mikumikustudio/d3dx_dyn.hpp"
@@ -210,29 +213,23 @@ bool IsKnee(const mdl::BoneRecord& bone) {
 }
 
 // ---- D3 backend adapter ---------------------------------------------------
-// Legacy evaluation reads the mutable global d3dx table and refreshes it via
-// Load() on every math call: MME rewrites the exe's IAT right after the first
-// Direct3DCreate9, so cached entry points would bypass its hooks.  A private
-// workspace passes its frozen, fully resolved table instead and never touches
-// the global table.
+// Refresh the host IAT once per synchronous bone-layer evaluation. The five
+// math passes neither create a D3D device nor pump messages. The next layer
+// picks up any hooks installed between evaluations. Private workspaces supply
+// their own resolved table.
 struct D3 {
-    d3dx::Api* legacyApi = nullptr;
-    const d3dx::Api* frozenApi = nullptr;
+    const d3dx::Api* api = nullptr;
 
-    D3() : legacyApi(&d3dx::Get()) {}
-    explicit D3(const d3dx::Api* frozen) : frozenApi(frozen) {}
-
-    const d3dx::Api* Resolve() {
-        if (frozenApi != nullptr)
-            return frozenApi;
-        return legacyApi->Load() ? legacyApi : nullptr;
+    D3() {
+        auto& host = d3dx::Get();
+        if (host.Load()) api = &host;
     }
+    explicit D3(const d3dx::Api* frozen) : api(frozen) {}
 
     void rotX(D3DXMATRIXF* o, float a) { ElemRot(o, a, 0, true); }
     void rotY(D3DXMATRIXF* o, float a) { ElemRot(o, a, 1, true); }
     void rotZ(D3DXMATRIXF* o, float a) { ElemRot(o, a, 2, true); }
     void mul(D3DXMATRIXF* o, const D3DXMATRIXF* a, const D3DXMATRIXF* b) {
-        const d3dx::Api* api = Resolve();
         if (api != nullptr) {
             api->multiply(o, const_cast<D3DXMATRIXF*>(a),
                           const_cast<D3DXMATRIXF*>(b));
@@ -257,7 +254,6 @@ struct D3 {
         o->m[3][3] = 1.0f;
     }
     void quatFromMatrix(float out[4], const D3DXMATRIXF* m) {
-        const d3dx::Api* api = Resolve();
         if (api != nullptr && api->quatFromMatrix != nullptr) {
             api->quatFromMatrix(out, const_cast<D3DXMATRIXF*>(m));
             return;
@@ -287,7 +283,6 @@ struct D3 {
 
 private:
     void ElemRot(D3DXMATRIXF* o, float a, int axis, bool) {
-        const d3dx::Api* api = Resolve();
         bool done = false;
         if (axis == 0 && api != nullptr && api->rotX != nullptr) { api->rotX(o, a); done = true; }
         if (axis == 1 && api != nullptr && api->rotY != nullptr) { api->rotY(o, a); done = true; }
@@ -328,7 +323,7 @@ void MatRotQuatFallback(D3DXMATRIXF* out, const float q[4]) {
 }
 
 void MatRotQuat(D3& d3, D3DXMATRIXF* out, const float q[4]) {
-    const d3dx::Api* api = d3.Resolve();
+    const d3dx::Api* api = d3.api;
     if (api != nullptr && api->matrixRotationQuaternion != nullptr)
         api->matrixRotationQuaternion(out, q);
     else
@@ -336,7 +331,7 @@ void MatRotQuat(D3& d3, D3DXMATRIXF* out, const float q[4]) {
 }
 
 void Vec3Norm(D3& d3, float out[3], const float in[3]) {
-    const d3dx::Api* api = d3.Resolve();
+    const d3dx::Api* api = d3.api;
     if (api != nullptr && api->vec3Normalize != nullptr) {
         api->vec3Normalize(out, in);
         return;
@@ -354,7 +349,7 @@ void Vec3Norm(D3& d3, float out[3], const float in[3]) {
 
 // D3DXQuaternionMultiply semantics: out = q2 * q1.
 void QuatMul(D3& d3, float out[4], const float q1[4], const float q2[4]) {
-    const d3dx::Api* api = d3.Resolve();
+    const d3dx::Api* api = d3.api;
     if (api != nullptr && api->quatMultiply != nullptr) {
         api->quatMultiply(out, q1, q2);
         return;
@@ -863,12 +858,14 @@ void BoneTransform_WorldPass(D3& d3, mdl::BoneRecord* boneRecords,
 // +20 angle}; PMX limit planes, PMD axis projection and the knee hinge
 // flip per the file header.  The floating-point sequence is ported
 // verbatim (x87 fidelity notes included) - do not reorder.
+#include "leg_ik_pole.inc"
+
 void BoneTransform_CcdIk(D3& d3, unsigned char* m,
                          mdl::BoneRecord* boneRecords, int boneCount,
                          mdl::IkChain* iks,
                          int ikCount, unsigned char afterPhysics,
                          int layer, int physicsMode, bool pmx2,
-                         bool allowDiagnostics) {
+                         bool allowDiagnostics, bool ikPolesEnabled) {
     for (int ci = 0; ci < ikCount; ++ci) {
         mdl::IkChain& ik = iks[ci];
         // Deliberate hardening: the original loads the chain's file-supplied
@@ -1280,6 +1277,9 @@ void BoneTransform_CcdIk(D3& d3, unsigned char* m,
                 break;
             ++iter;
         }
+#if !MMD_ORIGINAL_PROFILE
+        if (ikPolesEnabled) ApplyIkPoles(d3, ik, boneRecords, boneCount, physicsMode, pmx2);
+#endif
     }
 }
 
@@ -1394,7 +1394,7 @@ void BoneTransform_PostIkPass(D3& d3, mdl::BoneRecord* boneRecords,
 // writes trace files.
 void RunFivePhases(D3& d3, unsigned char* m, unsigned char afterPhysics,
                    int layer, unsigned char* const* modelSlots,
-                   int physicsMode, bool allowDiagnostics) {
+                   int physicsMode, bool allowDiagnostics, bool ikPolesEnabled) {
     mdl::ModelRecord& model = *mdl::Mdl(m);
     const int boneCount = static_cast<int>(model.boneCount);
     mdl::BoneRecord* boneRecords = model.boneTable;
@@ -1415,7 +1415,7 @@ void RunFivePhases(D3& d3, unsigned char* m, unsigned char afterPhysics,
                             physicsMode);                            // C 0x49455F
     BoneTransform_CcdIk(d3, m, boneRecords, boneCount, iks, ikCount,
                         afterPhysics, layer, physicsMode, pmx2,
-                        allowDiagnostics);                            // D 0x494A56
+                        allowDiagnostics, ikPolesEnabled);                            // D 0x494A56
     BoneTransform_PostIkPass(d3, boneRecords, boneCount, extTable,
                              modelSlots, afterPhysics, layer,
                              physicsMode);                           // E 0x496881
@@ -1514,8 +1514,13 @@ void BoneFrameTransform(unsigned char* m, unsigned char afterPhysics,
                         int physicsMode) {                             // 0x493A60
     D3 d3;
     bone_scale::RestoreTransforms(m);
+#if MMD_ORIGINAL_PROFILE
+    constexpr bool ikPolesEnabled = false;
+#else
+    const bool ikPolesEnabled = viewport_corner_settings::LegIkPoleEnabled();
+#endif
     RunFivePhases(d3, m, afterPhysics, layer, modelSlots, physicsMode,
-                  /*allowDiagnostics=*/true);
+                  /*allowDiagnostics=*/true, ikPolesEnabled);
 }
 
 // Independent workspace entry: no RestoreTransforms, no global scale state,
@@ -1524,11 +1529,11 @@ void BoneFrameTransformPrivate(mdl::ModelRecord& ownedModel,
                                unsigned char afterPhysics, int layer,
                                unsigned char* const* ownedModelSlots,
                                int physicsMode,
-                               const BoneTransformContext& context) {
+                               const BoneTransformContext& context, bool ikPolesEnabled) {
     D3 d3(&context.impl_->api);
     RunFivePhases(d3, reinterpret_cast<unsigned char*>(&ownedModel),
                   afterPhysics, layer, ownedModelSlots, physicsMode,
-                  /*allowDiagnostics=*/false);
+                  /*allowDiagnostics=*/false, ikPolesEnabled);
 }
 
 // Independent pose preparation: the same shared loop as the legacy entry, with

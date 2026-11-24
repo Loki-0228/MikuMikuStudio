@@ -10,6 +10,7 @@
 #endif
 #include <Windows.h>
 #include <algorithm>
+#include "settings_center.inc"
 #include <stdexcept>
 
 namespace mikumikustudio::system_settings_ui {
@@ -166,10 +167,21 @@ void EnsureItem(MMDApp* app) {
         const auto label=Text(app,L"系统设置…",L"System settings…",L"システム設定…");
         if(GetMenuState(popup,kCommand,MF_BYCOMMAND)==UINT(-1))InsertMenuW(popup,201,MF_BYCOMMAND|MF_STRING,kCommand,label);
         else ModifyMenuW(popup,kCommand,MF_BYCOMMAND|MF_STRING,kCommand,label);
+#if !MMD_ORIGINAL_PROFILE
+        const auto center = Text(app,L"设置…",L"Settings…",L"設定…");
+        if(GetMenuState(popup,kCenterCommand,MF_BYCOMMAND)==UINT(-1)) InsertMenuW(popup,201,MF_BYCOMMAND|MF_STRING,kCenterCommand,center);
+        else ModifyMenuW(popup,kCenterCommand,MF_BYCOMMAND|MF_STRING,kCenterCommand,center);
+#endif
         break;
     }
 }
 bool HandleCommand(MMDApp* app,unsigned command) {
+#if !MMD_ORIGINAL_PROFILE
+    if (command == kCenterCommand && app) {
+        if (!GetCapture()) ShowSettingsCenter(app);
+        return true;
+    }
+#endif
     if(command!=kCommand||!app)return false;
     if(GetCapture())return true;
     State state{app,HistoryPreference()};

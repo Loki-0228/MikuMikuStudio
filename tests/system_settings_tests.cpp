@@ -180,6 +180,22 @@ int wmain(int argc, wchar_t** argv) {
     fs::create_directories(root);
     const auto path = root / L"data" / L"settings.json";
     settings::Store store(path);
+    {
+        const auto live = root / L"transfer" / L"settings.json";
+        const auto archive = root / L"saved.json";
+        settings::Store portable(live);
+        Check(portable.Transfer(archive, false) == Result::Ok, "export default settings before first edit");
+        Check(portable.WriteSection("ui", "{\"v\":2}") == Result::Ok, "seed complete-settings transfer");
+        Check(portable.CompareMergePlugin("demo.fixture", "", "{\"p\":3}") == PluginResult::Ok, "seed plugin preferences");
+        Check(portable.Transfer(archive, false) == Result::Ok, "export all sections including plugin preferences");
+        const auto snapshot = Bytes(live);
+        Check(portable.WriteSection("temporary", "{\"discard\":true}") == Result::Ok &&
+              portable.Transfer(archive, true) == Result::Ok && Bytes(live) == snapshot,
+              "restore exact document and remove preferences absent from export");
+        Put(archive, "{\"schemaVersion\":2,\"sections\":{}}");
+        Check(portable.Transfer(archive, true) == Result::Invalid && Bytes(live) == snapshot, "invalid import is atomic");
+        Check(portable.Transfer(live, false) == Result::Invalid, "reject self export");
+    }
     std::string output = "unchanged";
     Check(store.ReadSection("ui", output) == Result::Missing && output == "unchanged", "missing read preserves output");
     Check(!fs::exists(path.parent_path()), "missing read does not create data folder");

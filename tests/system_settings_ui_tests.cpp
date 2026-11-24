@@ -6,6 +6,7 @@
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/system_settings.hpp"
 #include "mikumikustudio/system_settings_ui.hpp"
+#include "mikumikustudio/shortcut_settings.hpp"
 #include "mikumikustudio/background_picture_source.hpp"
 #include "../src/app/settings_json.hpp"
 #include "../src/plugins/history_runtime.hpp"
@@ -229,11 +230,98 @@ struct Driver {
     }
 };
 Driver* Driver::active = nullptr;
+int shortcutClicks;
+LRESULT CALLBACK ShortcutOwner(HWND window,UINT message,WPARAM wp,LPARAM lp,UINT_PTR,DWORD_PTR) {
+    if(message==WM_COMMAND && LOWORD(wp)==402 && HIWORD(wp)==BN_CLICKED) ++shortcutClicks;
+    return DefSubclassProc(window,message,wp,lp);
+}
+bool saveShortcutEdit = false;
+unsigned editorTicks = 0;
+VOID CALLBACK EditShortcut(HWND, UINT, UINT_PTR timer, DWORD) {
+    Check(++editorTicks < 150, "shortcut editor opens within timeout");
+    HWND dialog = nullptr;
+    EnumThreadWindows(GetCurrentThreadId(), [](HWND candidate, LPARAM out) -> BOOL {
+        if (GetWindow(candidate,GW_OWNER)!=owner || !GetDlgItem(candidate,101) || !GetDlgItem(candidate,102)) return TRUE;
+        *reinterpret_cast<HWND*>(out)=candidate;
+        return FALSE;
+    },reinterpret_cast<LPARAM>(&dialog));
+    if (!dialog) return;
+    KillTimer(nullptr,timer);
+    const auto actions = GetDlgItem(dialog,101);
+    Check(!IsWindowVisible(dialog) && SendMessageW(actions,CB_GETCOUNT,0,0) == 7,
+          "real hidden editor lists six view actions and reserved guide");
+    SendMessageW(actions,CB_SETCURSEL,6,0);
+    SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(101,CBN_SELCHANGE),reinterpret_cast<LPARAM>(actions));
+    Check(SendDlgItemMessageW(dialog,102,HKM_GETHOTKEY,0,0) == VK_F7,
+          "switching actions presents the imported guide chord");
+    SendDlgItemMessageW(dialog,102,HKM_SETHOTKEY,VK_F6,0);
+    Check(PostMessageW(dialog,WM_COMMAND,saveShortcutEdit ? IDOK : IDCANCEL,0)!=FALSE,
+          "queue editor confirmation through its modal message loop");
+}
+void ShortcutChecks(const fs::path& directory) {
+    const auto profile=directory/L"exported-shortcuts.json";
+    Check(shortcut_settings::TransferFile(profile,false),"export default registry");
+    auto exported=plugins::Json::Parse(plugins::ReadFile(profile));
+    const auto& defaults=exported.At("bindings");
+    Check(defaults.At("viewport.toggleAxisGuide").UInt()==MAKEWORD(VK_F9,HOTKEYF_CONTROL) &&
+          defaults.At("view.front").UInt()==0,"reserved chord and optional view shortcuts exported");
+    Check(!shortcut_settings::ValidSection(R"({"view.front":632})"),"reserved default blocks duplicate Ctrl+F9");
+    Check(!shortcut_settings::ValidSection(R"({"view.front":583})"),"existing Ctrl+G is unavailable");
+    Check(!shortcut_settings::ValidSection(R"({"view.front":"118"})"),"incorrect type rejected");
+    Check(system_settings::WriteSection("shortcuts",R"({"futureField":{"preserve":42}})")==system_settings::Result::Ok,
+          "seed a forward-compatible section member");
+    auto write=[&](const char* json) {
+        std::ofstream stream(profile,std::ios::binary|std::ios::trunc);stream<<json;stream.close();Check(stream.good(),"write input profile");
+    };
+    write(R"({"format":"mms-shortcuts","version":1,"bindings":{"view.front":119,"viewport.toggleAxisGuide":118}})");
+    Check(shortcut_settings::TransferFile(profile,true),"import two distinct assignments");
+    Check(Section("shortcuts").At("futureField").At("preserve").UInt()==42,"preserve unknown local members");
+    auto before=Bytes();
+    write(R"({"format":"mms-shortcuts","version":1,"bindings":{"view.front":119,"view.back":119}})");
+    Check(!shortcut_settings::TransferFile(profile,true) && Bytes()==before,"conflicting import preserves all settings");
+    Check(!shortcut_settings::TransferFile(settingsPath,false) && Bytes()==before,"cannot overwrite live settings by exporting a profile");
+    Check(shortcut_settings::TransferFile(profile,false) && shortcut_settings::TransferFile(profile,true),"export and reimport current assignments");
+    auto view=std::make_unique<MMDApp>();view->Hwnd()=CreateWindowExW(0,L"STATIC",L"",0,0,0,50,50,HWND_MESSAGE,nullptr,nullptr,nullptr);
+    HWND window=view->MainWindow();
+    Check(window && SetWindowSubclass(window,ShortcutOwner,1,0),"hidden owner observes actual commands");
+    HWND front=CreateWindowExW(0,L"BUTTON",L"",WS_CHILD|BS_PUSHBUTTON,0,0,12,12,window,reinterpret_cast<HMENU>(402),nullptr,nullptr);
+    Check(front!=nullptr,"actual view command target exists");
+    BYTE saved[256]{},test[256]{};Check(GetKeyboardState(saved) && SetKeyboardState(test),"thread-local keyboard modifiers");
+    MSG msg{};msg.hwnd=window;msg.message=WM_KEYDOWN;msg.wParam=VK_F7;
+    Check(!shortcut_settings::Handle(view.get(),msg) && !shortcutClicks,"reserved action is neither consumed nor executed");
+    msg.wParam=VK_F8;Check(shortcut_settings::Handle(view.get(),msg) && shortcutClicks==1,"configured view action dispatches its button once");
+    msg.lParam=(1LL<<30);Check(!shortcut_settings::Handle(view.get(),msg) && shortcutClicks==1,"key repeat does not issue another command");
+    msg.lParam=0;EnableWindow(front,FALSE);Check(!shortcut_settings::Handle(view.get(),msg),"disabled action stays unavailable");
+    Check(SetKeyboardState(saved)!=FALSE,"restore only the test thread keyboard state");
+    owner=window;
+    const auto guard=SetWindowsHookExW(WH_CBT,Guard,nullptr,GetCurrentThreadId());
+    Check(guard!=nullptr,"guard the real shortcut editor against activation");
+    for (bool save : {false,true}) {
+        saveShortcutEdit=save;editorTicks=0;
+        auto timer=SetTimer(nullptr,0,30,EditShortcut);
+        Check(timer!=0,"schedule editor input on test thread");
+        std::printf("shortcut editor begin save=%d\n",save);
+        shortcut_settings::Show(view.get(),window);
+        std::printf("shortcut editor closed save=%d\n",save);
+        KillTimer(nullptr,timer);
+        Check(Section("shortcuts").At("viewport.toggleAxisGuide").UInt()==(save ? VK_F6 : VK_F7),
+              "save persists the edit and cancel discards it");
+        std::printf("shortcut editor verified save=%d\n",save);
+    }
+    UnhookWindowsHookEx(guard);
+    std::puts("shortcut editor guard removed");
+    RemoveWindowSubclass(window,ShortcutOwner,1);
+    DestroyWindow(window);
+    std::printf("PASS shortcuts %u checks\n",checks);
 }
 
+}
+
+#include "settings_center_checks.inc"
 int wmain(int argc, wchar_t** argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
-    Check(argc == 3 && !std::wcscmp(argv[1], L"--isolated"), "explicit isolated EXE directory is required");
+    const bool shortcuts=argc==3 && !std::wcscmp(argv[1],L"--shortcuts");
+    Check(argc == 3 && (shortcuts || !std::wcscmp(argv[1], L"--isolated")), "explicit isolated EXE directory is required");
     wchar_t module[32768]{};
     const auto length = GetModuleFileNameW(nullptr, module, 32768);
     Check(length && length < 32768, "resolve actual test executable");
@@ -242,6 +330,7 @@ int wmain(int argc, wchar_t** argv) {
     settingsPath = system_settings::Path();
     Check(settingsPath == directory / L"data" / L"settings.json" && !fs::exists(settingsPath.parent_path()),
           "refuse any preexisting data before creating isolated settings");
+    if(shortcuts){ShortcutChecks(directory);return 0;}
     Check(system_settings::WriteSection("history", "{\"recordAdjustments\":false,\"steps\":32,\"memoryMiB\":64,\"futureHistory\":{\"keep\":17}}") == system_settings::Result::Ok &&
           system_settings::WriteSection("resources", "{\"backgroundPictureSourcesMiB\":128,\"futureResource\":{\"keep\":23}}") == system_settings::Result::Ok &&
           system_settings::WriteSection("settingsUiSentinel", "{\"keep\":31}") == system_settings::Result::Ok,
@@ -273,6 +362,7 @@ int wmain(int argc, wchar_t** argv) {
           "exercise actual no-runtime settings path without a renderer or fabricated history");
     HHOOK hook = SetWindowsHookExW(WH_CBT, Guard, nullptr, GetCurrentThreadId());
     Check(hook != nullptr, "install current-thread hidden modal guard");
+    SettingsCenterChecks();
     for (const auto scenario : {Scenario{true, true, 37, 96, 48}, Scenario{false, false, 9, 32, 256},
                                Scenario{false, true, 7, 32, 16}, Scenario{true, true, 41, 128, 4096},
                                Scenario{false, true, 11, 48, 32, L"15"}, Scenario{true, true, 19, 80, 64, L"4097"},

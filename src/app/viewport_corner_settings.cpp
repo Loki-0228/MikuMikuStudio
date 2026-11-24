@@ -18,6 +18,8 @@
 #include <Windows.h>
 
 #include <mutex>
+#include <atomic>
+#include <algorithm>
 #include <string>
 
 #include "mikumikustudio/viewport_corner_settings.hpp"
@@ -183,6 +185,64 @@ bool SaveTo(const std::wstring& path, Corner corner) {
         return false;
     }
     return true;
+}
+
+namespace {
+bool ReadLegIkPoleEnabled() noexcept {
+    try {
+        std::string section;
+        if (system_settings::ReadSection("viewport", section) == system_settings::Result::Ok)
+            return settings_json::Bool(settings_json::Object(section), "legIkPoleEnabled", false);
+    } catch (...) {}
+    return false;
+}
+
+std::atomic<bool>& LegIkPoleValue() noexcept {
+    static std::atomic<bool> enabled{ReadLegIkPoleEnabled()};
+    return enabled;
+}
+
+int ReadGuideOpacity() {
+    std::string body;
+    if (system_settings::ReadSection("viewport", body) == system_settings::Result::Ok) try {
+        const auto value = settings_json::UInt(settings_json::Object(body), "guideOpacity", 100);
+        if (value <= 100) return static_cast<int>(value);
+    } catch (...) {}
+    return 100;
+}
+std::atomic<int>& GuideOpacityValue() {
+    static std::atomic<int> opacity{ReadGuideOpacity()};
+    return opacity;
+}
+}
+bool LegIkPoleEnabled() noexcept {
+    return LegIkPoleValue().load(std::memory_order_relaxed);
+}
+
+bool SetLegIkPoleEnabled(bool enabled) noexcept {
+    if (system_settings::WriteSection("viewport", enabled
+        ? "{\"legIkPoleEnabled\":true}" : "{\"legIkPoleEnabled\":false}") != system_settings::Result::Ok)
+        return false;
+    LegIkPoleValue().store(enabled, std::memory_order_relaxed);
+    return true;
+}
+
+int GuideOpacity() { return GuideOpacityValue().load(std::memory_order_relaxed); }
+void PreviewGuideOpacity(int percent) {
+    GuideOpacityValue().store(std::clamp(percent, 0, 100), std::memory_order_relaxed);
+}
+void Reload() {
+    {
+        std::lock_guard<std::mutex> guard(g_mutex);
+        g_loaded = false;
+        g_corner = viewport_tool_layout::kDefaultCorner;
+    }
+    PreviewGuideOpacity(ReadGuideOpacity());
+    LegIkPoleValue().store(ReadLegIkPoleEnabled(), std::memory_order_relaxed);
+}
+bool SaveGuideOpacity() {
+    return system_settings::WriteSection("viewport", "{\"guideOpacity\":" +
+        std::to_string(GuideOpacity()) + "}") == system_settings::Result::Ok;
 }
 
 Corner Current() {
