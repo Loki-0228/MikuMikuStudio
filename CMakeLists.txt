@@ -1428,6 +1428,17 @@ elseif(MIKUMIKUSTUDIO_PROFILE STREQUAL "mmd932")
     message(FATAL_ERROR "The mmd932 profile requires Python to generate its isolated resources")
 else()
     set(MIKUMIKUSTUDIO_RESOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/res")
+    # The committed res/gen_resources*.res are only a fallback. They are not
+    # regenerated here, so dialogs added to res/templates/dialog/dialogs.rc
+    # after the last refresh (automatic backup settings, shortcut editor,
+    # interface scale, cache manager, ...) are missing from the executable and
+    # their commands would open nothing.
+    message(WARNING
+        "Python 3 was not found (or find_package(Python3) is disabled): "
+        "linking the committed res/gen_resources*.res. Those files are stale "
+        "against res/templates and dialogs newer than the last refresh will be "
+        "missing. Install Python 3 and reconfigure, or run "
+        "scripts/gen_resources.py gen and commit the refreshed files.")
 endif()
 if (CMAKE_SIZEOF_VOID_P EQUAL 8)
     # x64 build embeds the original x64 manifest (amd64 dependencies) -

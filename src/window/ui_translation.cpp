@@ -251,19 +251,59 @@ void LocalizeChineseDialog(MMDApp* app, HWND dialog) {
     }, reinterpret_cast<LPARAM>(app));
 }
 
+bool DialogTemplatePresentA(HINSTANCE instance, LPCSTR name) noexcept {
+    return instance != nullptr && name != nullptr &&
+        FindResourceA(instance, name, MAKEINTRESOURCEA(5 /* RT_DIALOG */)) != nullptr;
+}
+bool DialogTemplatePresentW(HINSTANCE instance, LPCWSTR name) noexcept {
+    return instance != nullptr && name != nullptr &&
+        FindResourceW(instance, name, MAKEINTRESOURCEW(5 /* RT_DIALOG */)) != nullptr;
+}
+// A dialog template only exists when the resource bundle that carries it is
+// embedded. Builds that skip the generated bundle (for example a CMake
+// configure without Python) still start, but every dialog from
+// res/templates/dialog is absent and the command would silently do nothing.
+// Report the missing resource instead of leaving the user without feedback.
+void ReportMissingDialog(HWND owner, int id) noexcept {
+    const int language = g_Block ? static_cast<int>(g_Block->EnglishUI()) : 1;
+    const wchar_t *format = language == 2
+        ? L"这个程序缺少对话框资源 %d，因此无法打开该窗口。请使用最新生成的资源重新构建。"
+        : language == 1
+        ? L"This build is missing dialog resource %d, so the window cannot open. Rebuild with freshly generated resources."
+        : L"このビルドにはダイアログリソース %d がないため、ウィンドウを開けません。最新のリソースで再ビルドしてください。";
+    wchar_t text[256]{};
+    _snwprintf_s(text, _countof(text), _TRUNCATE, format, id);
+    MessageBoxW(owner, text, L"MMS", MB_OK | MB_ICONWARNING);
+}
 HWND CreateUiDialogParamA(HINSTANCE instance, LPCSTR name, HWND owner, DLGPROC proc, LPARAM parameter) {
+    if (!DialogTemplatePresentA(instance, name)) {
+        ReportMissingDialog(owner, IS_INTRESOURCE(name) ? static_cast<int>(reinterpret_cast<INT_PTR>(name)) : 0);
+        return nullptr;
+    }
     DialogInit init{proc, parameter};
     return CreateDialogParamA(instance, name, owner, LocalizedDialogProc, reinterpret_cast<LPARAM>(&init));
 }
 HWND CreateUiDialogParamW(HINSTANCE instance, LPCWSTR name, HWND owner, DLGPROC proc, LPARAM parameter) {
+    if (!DialogTemplatePresentW(instance, name)) {
+        ReportMissingDialog(owner, IS_INTRESOURCE(name) ? static_cast<int>(reinterpret_cast<INT_PTR>(name)) : 0);
+        return nullptr;
+    }
     DialogInit init{proc, parameter};
     return CreateDialogParamW(instance, name, owner, LocalizedDialogProc, reinterpret_cast<LPARAM>(&init));
 }
 INT_PTR UiDialogBoxParamA(HINSTANCE instance, LPCSTR name, HWND owner, DLGPROC proc, LPARAM parameter) {
+    if (!DialogTemplatePresentA(instance, name)) {
+        ReportMissingDialog(owner, IS_INTRESOURCE(name) ? static_cast<int>(reinterpret_cast<INT_PTR>(name)) : 0);
+        return -1;
+    }
     DialogInit init{proc, parameter};
     return DialogBoxParamA(instance, name, owner, LocalizedDialogProc, reinterpret_cast<LPARAM>(&init));
 }
 INT_PTR UiDialogBoxParamW(HINSTANCE instance, LPCWSTR name, HWND owner, DLGPROC proc, LPARAM parameter) {
+    if (!DialogTemplatePresentW(instance, name)) {
+        ReportMissingDialog(owner, IS_INTRESOURCE(name) ? static_cast<int>(reinterpret_cast<INT_PTR>(name)) : 0);
+        return -1;
+    }
     DialogInit init{proc, parameter};
     return DialogBoxParamW(instance, name, owner, LocalizedDialogProc, reinterpret_cast<LPARAM>(&init));
 }
