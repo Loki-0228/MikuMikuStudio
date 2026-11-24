@@ -130,13 +130,19 @@ ExpectedInvalidSaveDialog::~ExpectedInvalidSaveDialog() {
 }
 
 #if !MMD_ORIGINAL_PROFILE
-using InvalidSaveCapture = MmsResult(__fastcall*)(plugins::StorageStore*, plugins::StoredRecords&);
+// StorageStore::Capture is overloaded. The production save path always calls
+// the batch form (ProjectSave passes its destination batch, or nullptr), and
+// the single-argument form only delegates to it, so the probe observes the
+// batch overload.
+using InvalidSaveCapture = MmsResult(__fastcall*)(plugins::StorageStore*, plugins::StoredRecords&,
+                                                  plugins::StorageSaveBatch*);
 InvalidSaveCapture originalInvalidSaveCapture = nullptr;
 decltype(&ShowWindow) originalInvalidSaveShowWindow = nullptr;
 unsigned invalidSaveCaptureCalls = 0;
-MmsResult __fastcall ObserveInvalidSaveCapture(plugins::StorageStore* store, plugins::StoredRecords& records) {
+MmsResult __fastcall ObserveInvalidSaveCapture(plugins::StorageStore* store, plugins::StoredRecords& records,
+                                               plugins::StorageSaveBatch* batch) {
     ++invalidSaveCaptureCalls;
-    return originalInvalidSaveCapture(store, records);
+    return originalInvalidSaveCapture(store, records, batch);
 }
 BOOL WINAPI HideInvalidSaveDialog(HWND window, int command) {
     const bool expected = IsExpectedInvalidSaveWindow(window);
@@ -148,7 +154,8 @@ struct InvalidSaveCaptureProbe {
     InvalidSaveCaptureProbe() {
         const auto status = MH_Initialize();
         Check(status == MH_OK || status == MH_ERROR_ALREADY_INITIALIZED, "initialize invalid-save capture observation");
-        auto method = &plugins::StorageStore::Capture;
+        auto method = static_cast<MmsResult (plugins::StorageStore::*)(plugins::StoredRecords&,
+            plugins::StorageSaveBatch*)>(&plugins::StorageStore::Capture);
         static_assert(sizeof(method) == sizeof(capture), "single-inheritance serializer capture member address");
         std::memcpy(&capture, &method, sizeof(method));
         Check(MH_CreateHook(capture, &ObserveInvalidSaveCapture, reinterpret_cast<void**>(&originalInvalidSaveCapture)) == MH_OK &&

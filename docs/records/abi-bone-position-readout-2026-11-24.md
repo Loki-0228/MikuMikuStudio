@@ -38,4 +38,4 @@
 ## 尚未覆盖
 
 - 未做真实模型的人工窗口视觉复测。本轮证据来自隐藏窗口断言与静态反汇编核对。
-- `pmm_project_settings_tests` 的完整目标当前不能直接重建：`tests/pmm_invalid_save_checks.hpp:151` 以 `&plugins::StorageStore::Capture` 取成员地址时，与 [storage_store.hpp](../../src/plugins/storage_store.hpp) 的两个 `Capture` 重载歧义。该问题与本轮无关；验收时仅临时消歧后运行，已立即还原。
+- `pmm_project_settings_tests` 的完整目标在本轮时不能直接重建：`tests/pmm_invalid_save_checks.hpp:151` 以 `&plugins::StorageStore::Capture` 取成员地址时，与 [storage_store.hpp](../../src/plugins/storage_store.hpp) 的两个 `Capture` 重载歧义。该问题与本轮无关，已在[后续修复](abi-pmm-invalid-save-probe-2026-11-24.md)中关闭。
