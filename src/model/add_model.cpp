@@ -33,6 +33,7 @@
 #include "../plugins/native_object_commands.hpp"
 
 namespace mikumikustudio {
+void RebuildModelModePanelForImport(MMDApp* app);
 namespace {
 
 #include "model_labels.inc"  // GENERATED (kMsgModelLimitJp / kTitleAddModelJp)
@@ -133,7 +134,7 @@ void LoadModelFile(MMDApp* app, const wchar_t* path, bool showModelInfo) { // 0x
         mikumikustudio::mdl::Mdl(model)->displayState = app->state.characterTransparentMode;
 
         if (app->state.optflag[0] != 0) {
-            RebuildModelModePanel(app);                                   // 0x44D610
+            RebuildModelModePanelForImport(app);                                   // 0x44D610
             app->state.optflag[0] = 0;
             PostLanguageSweep(app);                           // 0x42F1E0
             PostModelReload2(app);                            // 0x40D940
@@ -178,29 +179,11 @@ void LoadModelFile(MMDApp* app, const wchar_t* path, bool showModelInfo) { // 0x
         SetModelExtensionMenuEnabled(app, mii.fState == MFS_ENABLED);
         DrawMenuBar(hwnd);
 
-        EnableWindow(GetDlgItem(hwnd, panel::kPasteButton), 0);
-        if (app->ClipboardCounts().morphs != 0 ||
-            app->ClipboardCounts().displays != 0) {
-            EnableWindow(GetDlgItem(hwnd, panel::kPasteButton), 1);
-            if (app->ClipboardCounts().bones != 0) {
-                EnableWindow(GetDlgItem(hwnd, panel::kReversePasteButton), 1);
-                PostLanguageSweep2(app);                      // 0x40D070
-                return;
-            }
-        } else if (app->ClipboardCounts().bones != 0) {
-            EnableWindow(GetDlgItem(hwnd, panel::kPasteButton), 1);
-            EnableWindow(GetDlgItem(hwnd, panel::kReversePasteButton), 1);
-            PostLanguageSweep2(app);                          // 0x40D070
-            return;
-        }
-        EnableWindow(GetDlgItem(hwnd, panel::kReversePasteButton), 0);
-        // A programmatic CB_SETCURSEL does not notify the regular model
-        // selection path. Run it once after registration so the first loaded
-        // model receives the same post-load and panel setup as a user-selected
-        // model, then paint the refreshed controls before returning to the UI.
-        ApplyModelComboSelection(app);
-        RedrawWindow(hwnd, nullptr, nullptr,
-                     RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+        const auto& clipboard = app->ClipboardCounts();
+        EnableWindow(GetDlgItem(hwnd, panel::kPasteButton),
+                     clipboard.bones || clipboard.morphs || clipboard.displays);
+        EnableWindow(GetDlgItem(hwnd, panel::kReversePasteButton), clipboard.bones != 0);
+        PostLanguageSweep2(app);
     } else {
         void* oldModel = app->ModelSlot(slot);
         if (oldModel != nullptr) {

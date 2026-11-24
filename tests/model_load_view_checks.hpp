@@ -30,17 +30,27 @@ inline void CheckModelLoadView(mikumikustudio::MMDApp* app, const wchar_t* model
             }
         return result;
     };
-    state("before-load");
+    HandleWindowSize(app);
+    const auto cameraPanel = state("before-load");
+    const float previousOffsetX = app->ViewOffsetX();
+    const float previousOffsetY = app->ViewOffsetY();
+    const float previousDistance = app->CameraDistance();
+    app->state.coordinateSystem = 2;
     LoadModelFile(app, modelPath, false);
     Check(app->SelectedModel() != nullptr, "load model for view consistency check");
+    Check(app->CameraMode() == 0 && app->state.coordinateSystem == 0,
+          "first model enters the model panel and resets camera coordinates");
+    Check(app->ViewOffsetX() == previousOffsetX && app->ViewOffsetY() == previousOffsetY &&
+          app->CameraDistance() == previousDistance, "untracked import keeps free-view pan and distance");
     const auto initial = state("after-load");
-    const auto unchanged = [&](const char* label) {
+    const auto matches = [&](const char* label, const std::array<float,32>& expected) {
         const auto current = state(label);
         bool equal = true;
         for (std::size_t i = 0; i < initial.size(); ++i)
-            equal = equal && std::isfinite(current[i]) && std::abs(initial[i] - current[i]) < 0.0001f;
+            equal = equal && std::isfinite(current[i]) && std::abs(expected[i] - current[i]) < 0.0001f;
         Check(equal, label);
     };
+    const auto unchanged = [&](const char* label) { matches(label, initial); };
     for (int i = 0; i < 3; ++i) { app->state.messageSeen = 1; FrameDriver(app); }
     unchanged("after-frames");
     PostViewRefresh(app); unchanged("after-panel-refresh");
@@ -52,8 +62,22 @@ inline void CheckModelLoadView(mikumikustudio::MMDApp* app, const wchar_t* model
     HWND combo = GetDlgItem(app->MainWindow(), panel::kMainComboModel);
     const auto modelRow = app->MainModelComboSelection();
     SendMessageW(combo, CB_SETCURSEL, 0, 0); ApplyModelComboSelection(app);
-    unchanged("camera-panel");
+    matches("camera-panel",cameraPanel);
     SendMessageW(combo, CB_SETCURSEL, modelRow, 0); ApplyModelComboSelection(app);
-    unchanged("model-panel-again");
+    matches("model-panel-again",cameraPanel);
+    const auto first = app->SelectedModel();
+    app->state.coordinateSystem = 2;
+    LoadModelFile(app, modelPath, false);
+    Check(app->SelectedModel() && app->SelectedModel() != first && app->state.coordinateSystem == 2,
+          "second import selects the new model without entering the model panel twice");
+    SendMessageW(combo, CB_SETCURSEL, 0, 0);
+    ApplyModelComboSelection(app);
+    app->state.followCameraEnabled = 1;
+    app->ViewOffsetX() = 3.25f;
+    app->ViewOffsetY() = -4.5f;
+    LoadModelFile(app, modelPath, false);
+    Check(app->CameraMode() == 0 && app->SelectedModelSlot() == 2 &&
+          app->ViewOffsetX() == 0.0f && app->ViewOffsetY() == 0.0f,
+          "import from tracked camera panel clears both free-view pan offsets");
     Check(!IsWindowVisible(app->MainWindow()), "view consistency probe stays hidden");
 }
