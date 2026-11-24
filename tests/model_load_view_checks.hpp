@@ -162,6 +162,124 @@ inline void CheckEditorModelLoadView(mikumikustudio::MMDApp* app, const wchar_t*
 
     Check(!IsWindowVisible(app->MainWindow()), "editor import probe stays hidden");
 }
+
+// Deleting the model being edited must return to the camera panel and put the
+// camera key's angle back in the viewport. The ordinary history path publishes
+// the object lists itself, so the legacy 437 -> ApplyModelComboSelection(0) ->
+// RebuildCameraModePanel sequence never ran: the panel published camera mode
+// while the viewport kept the deleted model's free-view yaw, distance and pan
+// offsets. The reference framing is captured from the camera panel before the
+// import; every later step compares world x view against it.
+inline void CheckDeletedModelView(mikumikustudio::MMDApp* app, const wchar_t* modelPath) {
+    using namespace mikumikustudio;
+    app->EnglishUI() = kUiEnglish;
+    app->state.followCameraEnabled = 0;
+    const auto import = [&] {
+        MmsResult result = MMS_E_FAILED;
+        Check(plugins::TryImportModelWithHistory(app, modelPath, false, result),
+              "the ordinary history handles the model import");
+        Check(result == MMS_OK, "the ordinary history commits the model import");
+    };
+    const auto remove = [&] {
+        expectError = true;  // the deletion confirmation is the only expected message
+        const bool handled = plugins::TryDeleteModelWithHistory(app, app->MainWindow());
+        expectError = false;
+        Check(handled, "the delete command handles the model removal");
+    };
+    const auto modelCount = [&] {
+        unsigned count = 0;
+        for (unsigned slot = 0; slot < kModelSlotCount; ++slot)
+            count += app->ModelSlot(slot) != nullptr;
+        return count;
+    };
+    Check(app->CameraMode() && modelCount() == 0, "start in the empty camera panel");
+    app->CurrentFrame() = 0;
+    auto* cameraKeys = app->CameraKeys();
+    Check(cameraKeys != nullptr && cameraKeys[0].frame == 0, "frame zero owns the camera key");
+    // A camera angle distinct from every free view this probe sets below.
+    cameraKeys[0].target[0] = 0.30f;
+    cameraKeys[0].target[1] = -0.15f;
+    cameraKeys[0].target[2] = 0.05f;
+    cameraKeys[0].distance = -61.25f;
+    cameraKeys[0].eye[0] = 2.5f;
+    cameraKeys[0].eye[1] = 9.0f;
+    cameraKeys[0].eye[2] = -3.5f;
+    ReloadModels(app);
+    HandleWindowSize(app);
+    const auto cameraPanel = CaptureViewState(app, "deleted-camera-panel");
+
+    import();
+    Check(!app->CameraMode() && app->SelectedModel() != nullptr, "the import enters the model panel");
+    const auto firstSlot = static_cast<unsigned>(app->SelectedModelSlot());
+    // Rotate and pan the model free view the way the right/middle drags do.
+    app->CameraYaw() = cameraKeys[0].target[0] + 0.9f;
+    app->CameraPitch() = cameraKeys[0].target[1] - 0.4f;
+    app->CameraRoll() = 0.15f;
+    app->ViewOffsetX() = 12.5f;
+    app->ViewOffsetY() = -7.25f;
+    app->CameraDistance() = -23.0f;
+    Check(!SameFraming(cameraPanel, CaptureViewState(app, "deleted-free-view")),
+          "the moved model free view differs from the camera angle");
+    remove();
+    Check(app->ModelSlot(firstSlot) == nullptr, "the deletion removes the edited model");
+    Check(app->CameraMode(), "deleting the edited model returns to the camera panel");
+    Check(app->EditMode() == ViewportEditMode::None, "the returned camera panel has no edit mode");
+    Check(SameFraming(cameraPanel, CaptureViewState(app, "deleted-camera-restored")),
+          "deleting the edited model restores the camera key's view");
+    Check(app->ViewOffsetX() == 0.0f && app->ViewOffsetY() == 0.0f &&
+          app->CameraAttachmentTransformSuppressed() == 0,
+          "the returned camera panel clears the free-view eye and attachment suppression");
+    Check(std::abs(app->CameraDistance() - cameraKeys[0].distance) < 0.0001f &&
+          std::abs(app->CameraRotation()[0] - cameraKeys[0].target[0]) < 0.0001f &&
+          std::abs(app->CameraRotation()[1] - cameraKeys[0].target[1]) < 0.0001f &&
+          std::abs(app->CameraRotation()[2] - cameraKeys[0].target[2]) < 0.0001f &&
+          std::abs(app->CameraPositionX() - cameraKeys[0].eye[0]) < 0.0001f &&
+          std::abs(app->CameraPositionY() - cameraKeys[0].eye[1]) < 0.0001f &&
+          std::abs(app->CameraPositionZ() - cameraKeys[0].eye[2]) < 0.0001f,
+          "the returned camera panel is the evaluated camera key");
+    const auto main = app->MainWindow();
+    Check(static_cast<int>(SendDlgItemMessageW(main, panel::kInterpCurveCombo, CB_GETCOUNT, 0, 0)) == 7,
+          "the interpolation channel list returns to the camera layout");
+    Check(static_cast<int>(SendDlgItemMessageW(main, panel::kMainComboModel, CB_GETCOUNT, 0, 0)) == 1 &&
+          static_cast<int>(SendDlgItemMessageW(main, panel::kMainComboModel, CB_GETCURSEL, 0, 0)) == 0,
+          "combo 436 lists only the camera row and selects it");
+    Check(static_cast<int>(SendDlgItemMessageW(main, panel::kRegisterScopeCombo, CB_GETCOUNT, 0, 0)) == 4,
+          "the frame scope combo lists the four global rows");
+    Check(static_cast<int>(SendDlgItemMessageW(main, panel::kIkChainCombo, CB_GETCOUNT, 0, 0)) == 0,
+          "the model-mode IK chain selector is cleared");
+    Check(IsDlgButtonChecked(main, panel::kModelVisibleCheckbox) == BST_UNCHECKED &&
+          IsDlgButtonChecked(main, panel::kShadowCheckbox) == BST_UNCHECKED &&
+          IsDlgButtonChecked(main, panel::kAddBlendCheckbox) == BST_UNCHECKED,
+          "the model-mode toggles are cleared");
+
+    // The same transition must hold when another model stays in the scene:
+    // deleting the edited model selects the camera row, not the other model.
+    import();
+    Check(!app->CameraMode() && app->SelectedModel() != nullptr,
+          "the first of two imports enters the model panel");
+    const auto keptSlot = static_cast<unsigned>(app->SelectedModelSlot());
+    import();
+    Check(!app->CameraMode() && app->SelectedModel() != nullptr &&
+          static_cast<unsigned>(app->SelectedModelSlot()) != keptSlot,
+          "the second of two imports selects the new model");
+    const auto secondSlot = static_cast<unsigned>(app->SelectedModelSlot());
+    app->CameraYaw() = cameraKeys[0].target[0] - 0.7f;
+    app->ViewOffsetX() = -9.5f;
+    app->CameraDistance() = -31.0f;
+    remove();
+    std::printf("DELETED_VIEW kept=%u removed=%u count=%u camera=%u\n",
+        keptSlot, secondSlot, modelCount(), unsigned(app->CameraMode()));
+    Check(app->ModelSlot(secondSlot) == nullptr && modelCount() == 1 &&
+          app->ModelSlot(keptSlot) != nullptr,
+          "only the edited model leaves when another remains");
+    Check(app->CameraMode(), "deleting the edited model returns to the camera panel with another model present");
+    Check(SameFraming(cameraPanel, CaptureViewState(app, "deleted-camera-restored-two")),
+          "the camera key's view is restored with another model present");
+    Check(static_cast<int>(SendDlgItemMessageW(main, panel::kMainComboModel, CB_GETCOUNT, 0, 0)) == 2 &&
+          static_cast<int>(SendDlgItemMessageW(main, panel::kMainComboModel, CB_GETCURSEL, 0, 0)) == 0,
+          "combo 436 keeps the camera row selected after the model count changes");
+    Check(!IsWindowVisible(app->MainWindow()), "deleted model view probe stays hidden");
+}
 #endif
 
 inline void CheckModelLoadView(mikumikustudio::MMDApp* app, const wchar_t* modelPath) {

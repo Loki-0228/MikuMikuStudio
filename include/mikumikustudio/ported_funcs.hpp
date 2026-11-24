@@ -239,6 +239,12 @@ void RebuildModelModePanel(MMDApp*);     // was Sub44D610, VA 0x0044D610
 // the caller has already published the model panel state; null resolves it now.
 void RebuildModelModePanelForImport(MMDApp*, const float* cameraPanelFocus = nullptr);
 void RebuildCameraModePanel(MMDApp*);    // was Sub44D780, VA 0x0044D780
+// The ordinary history refresh publishes the object lists itself, so a removal
+// that leaves the model panel never runs ApplyModelComboSelection's camera
+// branch. This replays it: reset the mode-scoped selectors, then let the camera
+// key at the current frame own the viewport again. No original VA (MMS addition
+// for the history path).
+void EnterCameraModePanelFromTopology(MMDApp*);
 void ApplyModelComboSelection(MMDApp*);  // was Sub44D940, VA 0x0044D940
 int ResolveModelComboSelection(MMDApp*);
 

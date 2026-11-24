@@ -307,6 +307,16 @@ bool RefreshUi(MMDApp& app, SharedHistory& history, SelectionToken& token) {
         app.MainModelComboSelection() = 0;
         app.EditMode() = ViewportEditMode::None;
     }
+    // A removal that takes the edited model away returns the panel to camera
+    // mode. The legacy 437 handler reaches the camera view through
+    // ApplyModelComboSelection(0) -> RebuildCameraModePanel, but this refresh
+    // publishes the lists itself and never runs that branch. Replay it: the
+    // camera key at the current frame must own the viewport again, instead of
+    // the deleted model's free-view yaw, distance and pan offsets staying put.
+    // The token holds the mode captured before the removal; SafeSelection has
+    // already repaired CameraMode by the time this refresh runs.
+    if (!token.cameraMode && app.CameraMode() != 0)
+        EnterCameraModePanelFromTopology(&app);
     // A later readout failure retries the lists, but must not reapply the camera key.
     if (importedModelPanel) {
         token.enterImportedModelPanel = false;

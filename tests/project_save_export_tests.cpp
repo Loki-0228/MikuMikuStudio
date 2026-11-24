@@ -1332,7 +1332,8 @@ int wmain(int argc, wchar_t** argv) {
     std::puts("SAVE_TEST phase=start");
     const auto* editorModelPath = _wgetenv(L"MMS_EDITOR_MODEL_LOAD_VIEW_TEST");
     const auto* importPanelPath = _wgetenv(L"MMS_IMPORT_PANEL_TEST");
-    if (editorModelPath || importPanelPath) {
+    const auto* deleteModelViewPath = _wgetenv(L"MMS_DELETE_MODEL_VIEW_TEST");
+    if (editorModelPath || importPanelPath || deleteModelViewPath) {
         Check(!build_profile::original, "editor history import requires a modern build");
         constexpr size_t prefix = _countof(isolated_test_desktop::childOption) - 1;
         const bool child = argc == 3 && !wcsncmp(argv[1], isolated_test_desktop::childOption, prefix);
@@ -1442,6 +1443,12 @@ int wmain(int argc, wchar_t** argv) {
         import_panel_checks::Run(app, importPanelPath);
         ShutdownCleanup(app); g_Block = nullptr; delete app; UnhookWindowsHookEx(hook);
         std::printf("PASS import panel mode switch checks=%u\n", checks);
+        return 0;
+    }
+    if (deleteModelViewPath) {
+        CheckDeletedModelView(app, deleteModelViewPath);
+        ShutdownCleanup(app); g_Block = nullptr; delete app; UnhookWindowsHookEx(hook);
+        std::printf("PASS deleted model view checks=%u\n", checks);
         return 0;
     }
 #endif

@@ -399,6 +399,30 @@ void RebuildCameraModePanel(MMDApp* app) {  // was Sub44D780, 0x44D780
     ApplyCurrentCameraView(app);
 }
 
+void EnterCameraModePanelFromTopology(MMDApp* app) {
+    // The ordinary history path publishes the object lists itself, so the
+    // model-mode branch of ApplyModelComboSelection never runs. When a
+    // removal takes the edited model away, the panel list reports the
+    // camera mode but the viewport still holds the model free view: its
+    // yaw/pitch, distance and pan offsets are the fields the camera key
+    // should own. Replay the branch that a click on the camera row (combo
+    // 436) would run, without touching the lists this refresh just built.
+    HWND hwnd = static_cast<HWND>(app->Hwnd());
+    // The model-mode controls are reset before the panel rebuild, exactly
+    // like the original branch: the IK chain selector and the model-visible
+    // toggle. RebuildCameraModePanel rewrites the interpolation channel list.
+    SendDlgItemMessageW(hwnd, panel::kIkChainCombo, CB_RESETCONTENT, 0, 0);
+    SendDlgItemMessageW(hwnd, panel::kModelVisibleCheckbox, BM_SETCHECK,
+                        BST_UNCHECKED, 0);
+    RebuildCameraModePanel(app);
+    // The original branch clears the model-mode toggles after the rebuild.
+    SendDlgItemMessageW(hwnd, panel::kShadowCheckbox, BM_SETCHECK,
+                        BST_UNCHECKED, 0);
+    SendDlgItemMessageW(hwnd, panel::kAddBlendCheckbox, BM_SETCHECK,
+                        BST_UNCHECKED, 0);
+    SetModelExtensionMenuEnabled(app, false);
+}
+
 int ResolveModelComboSelection(MMDApp* app) {
     if (!app) return 0;
     const auto order = model_order::Project<kModelSlotCount>([&](std::size_t slot) noexcept {
