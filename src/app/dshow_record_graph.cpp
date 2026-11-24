@@ -72,6 +72,7 @@
 #include "mikumikustudio/ui_language.hpp"
 #include "mikumikustudio/wave_audio_context.hpp"
 #include "mmdxshow.hpp"
+#include "video_pixels.hpp"
 
 namespace mikumikustudio {
 
@@ -138,23 +139,29 @@ void DeleteEnumeratedMediaType(AM_MEDIA_TYPE* type) {
 
 using EnumeratedMediaType = std::unique_ptr<AM_MEDIA_TYPE, decltype(&DeleteEnumeratedMediaType)>;
 
-EnumeratedMediaType SelectRgb32CompressorInput(IPin* source, IPin* compressor) {
+EnumeratedMediaType SelectCompressorInput(IPin* source, IPin* compressor) {
     EnumeratedMediaType type(nullptr, DeleteEnumeratedMediaType);
     IEnumMediaTypes* types = nullptr;
-    if (source == nullptr || compressor == nullptr || FAILED(source->EnumMediaTypes(&types)))
+    if (!source || !compressor || FAILED(source->EnumMediaTypes(&types)))
         return type;
-
     AM_MEDIA_TYPE* preferred = nullptr;
     const HRESULT hr = types->Next(1, &preferred, nullptr);
     types->Release();
     type.reset(preferred);
     if (hr == S_OK && type && type->subtype == kSubtypeArgb32 &&
-        compressor->QueryAccept(type.get()) != S_OK) {
-        // Both subtypes use the same 32-bit DIB bytes. Ut Video's non-alpha
-        // variants can accept RGB32 even when they reject ARGB32.
-        type->subtype = MEDIASUBTYPE_RGB32;
-        if (compressor->QueryAccept(type.get()) == S_OK)
-            return type;
+        type->pbFormat && type->cbFormat == sizeof(VIDEOINFOHEADER)) {
+        if (compressor->QueryAccept(type.get()) == S_OK) return type;
+        auto& header = *reinterpret_cast<VIDEOINFOHEADER*>(type->pbFormat);
+        const auto original = header;
+        const GUID choices[] = {MEDIASUBTYPE_RGB32, MEDIASUBTYPE_RGB24,
+            dshow_pixels::Subtype(dshow_pixels::yuy2), dshow_pixels::Subtype(dshow_pixels::nv12),
+            dshow_pixels::Subtype(dshow_pixels::yv24), dshow_pixels::Subtype(dshow_pixels::p210),
+            dshow_pixels::Subtype(dshow_pixels::p010),dshow_pixels::Subtype(dshow_pixels::b64a)};
+        for (const auto& choice : choices) {
+            header = original;
+            if (dshow_pixels::Format(*type,choice) && compressor->QueryAccept(type.get()) == S_OK)
+                return type;
+        }
     }
     type.reset();
     return type;
@@ -258,7 +265,7 @@ IPin* FindOutputPin(DShowRecorder* /*rec*/, IBaseFilter* filter, int skip) {
 // bind fails; the success path releases them too (the original left them
 // dangling, see "port-added" below).
 // =========================================================================//
-void BindSelectedCompressor(DShowRecorder* rec) {
+static void BindCompressor(DShowRecorder* rec, bool* bt709) {
     ReleaseCom(rec->compressor);
     ReleaseCom(rec->compressorDialogs);
     int idx = rec->selectedCodec;
@@ -297,6 +304,16 @@ void BindSelectedCompressor(DShowRecorder* rec) {
     if (mon != nullptr) {
         // Port-added: a failed BindToObject must leave this[0] null so the
         // caller can report the missing encoder instead of recording raw AVI.
+        if (bt709) {
+            IPropertyBag* bag = nullptr;
+            if (SUCCEEDED(mon->BindToStorage(nullptr,nullptr,IID_IPropertyBag,reinterpret_cast<void**>(&bag)))) {
+                VARIANT name{}; name.vt=VT_BSTR;
+                if (SUCCEEDED(bag->Read(L"FriendlyName",&name,nullptr)) && name.vt==VT_BSTR && name.bstrVal)
+                    *bt709 = wcsstr(name.bstrVal,L"709") != nullptr;
+                VariantClear(&name);
+                bag->Release();
+            }
+        }
         const HRESULT hr = mon->BindToObject(
             nullptr, nullptr, IID_IBaseFilter,
             reinterpret_cast<void**>(&rec->compressor));
@@ -323,6 +340,8 @@ void BindSelectedCompressor(DShowRecorder* rec) {
 // byte-exact from 0x529880) and CB_SETCURSELs it.  Returns the "AVI Raw"
 // row index (saved by the dialog to app+0xA0CD8).
 // =========================================================================//
+void BindSelectedCompressor(DShowRecorder* rec) { BindCompressor(rec,nullptr); }
+
 int FillCodecCombo(DShowRecorder* rec, HWND hCombo, char english) {
     SendMessageA(hCombo, CB_RESETCONTENT, 0, 0);
 #if MMD_ORIGINAL_PROFILE
@@ -701,8 +720,9 @@ bool BuildRecordingGraph(DShowRecorder* rec, HWND hwnd, unsigned char english,
     // before the mux and the writer create the output file, so an encoder
     // that is missing or can no longer be bound fails the export instead of
     // silently replacing the previous file with a raw AVI.
+    bool bt709 = false;
     if (rec->selectedCodec >= 0) {
-        BindSelectedCompressor(rec);                             // 0x409B3E
+        BindCompressor(rec,&bt709);                             // 0x409B3E
         if (rec->compressor == nullptr) {
             MessageBoxW(hwnd, SelectedCompressorUnavailableText(uiLanguage),
                         L"DirectShow", MB_OK | MB_ICONERROR);
@@ -753,6 +773,7 @@ bool BuildRecordingGraph(DShowRecorder* rec, HWND hwnd, unsigned char english,
         TeardownDShowGraph(rec);
         return false;
     }
+    static_cast<CPushSourceDIBSq*>(source)->m_pPin->m_yuvBt709 = bt709;
     rec->framePush = push;
     float ver = 0.0f;
     HRESULT hr = push->GetRate(&ver);                            // GetRate
@@ -783,7 +804,7 @@ bool BuildRecordingGraph(DShowRecorder* rec, HWND hwnd, unsigned char english,
     rec->sourceOutput = FindOutputPin(rec, source, 0);
     if (comp != nullptr)
         rec->compressorInput = FindInputPin(rec, comp, 0);
-    const auto rgb32 = SelectRgb32CompressorInput(rec->sourceOutput, rec->compressorInput);
+    const auto compressorType = SelectCompressorInput(rec->sourceOutput, rec->compressorInput);
 
     // 3: SampleGrabber with the video media type
     if (CoCreateInstance(kClsidSampleGrabber, nullptr, CLSCTX_INPROC_SERVER,
@@ -809,8 +830,8 @@ bool BuildRecordingGraph(DShowRecorder* rec, HWND hwnd, unsigned char english,
         mt.bFixedSizeSamples = TRUE;
         mt.lSampleSize = 1;
         mt.majortype = MEDIATYPE_Video;                          // "vids"
-        if (rgb32)
-            mt.subtype = rgb32->subtype;
+        if (compressorType)
+            mt.subtype = compressorType->subtype;
         else if (comp != nullptr || forceArgb != 0)
             mt.subtype = kSubtypeArgb32;                         // 0x53CEE0
         else
@@ -878,7 +899,7 @@ bool BuildRecordingGraph(DShowRecorder* rec, HWND hwnd, unsigned char english,
     IPin* compOut = rec->compressorOutput;
     IPin* muxIn = rec->muxVideoInput;
 
-    hr = rgb32 ? graph->ConnectDirect(srcOut, grabIn, rgb32.get())
+    hr = compressorType ? graph->ConnectDirect(srcOut, grabIn, compressorType.get())
                : graph->Connect(srcOut, grabIn);
     if (FAILED(hr)) {
         MessageBoxA(hwnd, english
@@ -888,12 +909,17 @@ bool BuildRecordingGraph(DShowRecorder* rec, HWND hwnd, unsigned char english,
         return false;
     }
     if (comp != nullptr) {
-        hr = rgb32 ? graph->ConnectDirect(grabOut, compIn, rgb32.get())
+        hr = compressorType ? graph->ConnectDirect(grabOut, compIn, compressorType.get())
                    : graph->Connect(grabOut, compIn);
         if (FAILED(hr)) {
-            MessageBoxA(hwnd, english
-                        ? "Could not connect pVideoOut to CompressorIn."
-                        : JP_COMP_IN, "DirectShow", 0);
+            const auto* bitmap = static_cast<const BITMAPINFOHEADER*>(config);
+            const wchar_t* format = uiLanguage == kUiChinese
+                ? L"所选视频编码器未能连接输入流（%ld × %ld）。\nDirectShow HRESULT 0x%08lX"
+                : english ? L"Could not connect the input stream to the selected video encoder (%ld × %ld).\nDirectShow HRESULT 0x%08lX"
+                          : L"選択した映像エンコーダーに入力ストリームを接続できません（%ld × %ld）。\nDirectShow HRESULT 0x%08lX";
+            wchar_t message[256];
+            swprintf_s(message, format, bitmap->biWidth, bitmap->biHeight, static_cast<unsigned long>(hr));
+            MessageBoxW(hwnd, message, L"DirectShow", MB_OK | MB_ICONERROR);
             TeardownDShowGraph(rec);
             return false;
         }

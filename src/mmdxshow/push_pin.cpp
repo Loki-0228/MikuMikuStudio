@@ -86,6 +86,7 @@
 // =============================================================================
 
 #include "mmdxshow.hpp"
+#include "video_pixels.hpp"
 
 #include <amvideo.h>  // VIDEOINFOHEADER
 #include <string.h>   // memcpy / memset
@@ -534,13 +535,25 @@ HRESULT CPushPinDIBSq::FillBuffer(IMediaSample* pSample)
 
     WriteFlag(m_bFrameReady, 0);
 
-    LONG cbCopy = (LONG)PushBIH(this)->biSizeImage; // *(VIH+0x44)
-    if ((ULONG)cbCopy >= (ULONG)cbSample)           // cmp/jb (unsigned)
-        cbCopy = cbSample;
-
-    memcpy(pDst, m_pFrameBits, (size_t)cbCopy);     // src = pin+0x5B4
-
+    const auto* input = PushBIH(this);
+    const auto* output = m_mt.pbFormat && m_mt.cbFormat == sizeof(VIDEOINFOHEADER)
+        ? &reinterpret_cast<const VIDEOINFOHEADER*>(m_mt.pbFormat)->bmiHeader : input;
+    bool copied = false;
+    if (input && output && pDst && m_pFrameBits && cbSample >= 0 &&
+        static_cast<DWORD>(cbSample) >= output->biSizeImage) {
+        if (input->biCompression == output->biCompression && input->biBitCount == output->biBitCount) {
+            std::memcpy(pDst, m_pFrameBits, output->biSizeImage);
+            copied = true;
+        } else {
+            copied = dshow_pixels::Convert(*input,*output,static_cast<const BYTE*>(m_pFrameBits),pDst,
+                cbSample,m_yuvBt709);
+        }
+    }
     WriteFlag(m_bFrameAck, ReadFlag(m_bStreamEnded) == 0);
+    if (!copied || FAILED(pSample->SetActualDataLength(static_cast<LONG>(output->biSizeImage)))) {
+        ::LeaveCriticalSection(&m_csRender);
+        return E_FAIL;
+    }
 
     // rtStart = frameNumber * AvgTimePerFrame (64-bit, count sign-extended)
     REFERENCE_TIME rtStart =
@@ -632,12 +645,8 @@ HRESULT CPushPinDIBSq::CheckMediaType(const AM_MEDIA_TYPE* pmt)
     MMDxShow_InitMediaType(&mt);
 
     const HRESULT hr = GetMediaType1(&mt);
-    if (SUCCEEDED(hr) && mt.cbFormat == sizeof(VIDEOINFOHEADER) &&
-        pmt->subtype == kSubtypeRGB32) {
-        const auto& bitmap = reinterpret_cast<const VIDEOINFOHEADER*>(mt.pbFormat)->bmiHeader;
-        if (bitmap.biBitCount == 32 && bitmap.biCompression == BI_RGB)
-            mt.subtype = kSubtypeRGB32;
-    }
+    if (SUCCEEDED(hr) && mt.subtype != pmt->subtype)
+        dshow_pixels::Format(mt,pmt->subtype);
     const BOOL bSame = SUCCEEDED(hr) && MtIsEqual_10004DD0(&mt, pmt);
 
     MMDxShow_FreeMediaType(&mt);
@@ -683,7 +692,9 @@ HRESULT CPushPinDIBSq::DecideBufferSize(IMemAllocator* pAlloc,
 
     pProps->cBuffers = 1;
 
-    LONG cbFrame = (LONG)PushBIH(this)->biSizeImage;  // *(VIH+0x44)
+    LONG cbFrame = m_mt.pbFormat && m_mt.cbFormat == sizeof(VIDEOINFOHEADER)
+        ? static_cast<LONG>(reinterpret_cast<const VIDEOINFOHEADER*>(m_mt.pbFormat)->bmiHeader.biSizeImage)
+        : static_cast<LONG>(PushBIH(this)->biSizeImage);
     if ((ULONG)cbFrame > (ULONG)pProps->cbBuffer)
         pProps->cbBuffer = cbFrame;
 

@@ -2,7 +2,9 @@
 #include <initguid.h>
 #include "../src/mmdxshow/mmdxshow.hpp"
 #include <amvideo.h>
-#include <uuids.h>
+#include "../src/mmdxshow/video_pixels.hpp"
+#include <array>
+
 #include <cstdio>
 #include <cstdlib>
 #include <limits>
@@ -58,7 +60,39 @@ static void DeliveryFailure(IClassFactory* factory, HRESULT refusal) {
     push->Release(); filter->Release();
 }
 
+static void NegotiatedSamples() {
+    using namespace dshow_pixels;
+    // Positive RGB DIB height stores the bottom (blue) row first.
+    const std::array<DWORD, 4> frame{0xff0000ff, 0xff0000ff, 0xffff0000, 0xffff0000};
+    for (const auto code : {yuy2,nv12,yv24,p010,p210,b64a}) {
+        VIDEOINFOHEADER header{};
+        auto& in = header.bmiHeader;
+        in.biSize = sizeof(in); in.biWidth = in.biHeight = 2;
+        in.biPlanes = 1; in.biBitCount = 32; in.biSizeImage = 16;
+        const auto source = in;
+        AM_MEDIA_TYPE mt{}; mt.formattype = FORMAT_VideoInfo; mt.cbFormat = sizeof(header);
+        mt.pbFormat = reinterpret_cast<BYTE*>(&header);
+        Check(Format(mt,Subtype(code)) && mt.lSampleSize==in.biSizeImage,"negotiate exact converted sample size");
+        for (bool hd : {false,true}) {
+            std::array<BYTE,34> out{};out.fill(0xf1);
+            Check(!Convert(source,in,reinterpret_cast<const BYTE*>(frame.data()),out.data()+1,in.biSizeImage-1,hd) && out[1]==0xf1,
+                  "reject a short sample without touching the allocator");
+            Check(Convert(source,in,reinterpret_cast<const BYTE*>(frame.data()),out.data()+1,in.biSizeImage,hd) &&
+                  out[0]==0xf1 && out[1+in.biSizeImage]==0xf1,"write only negotiated samples");
+            if (code==p010 || code==p210) {
+                WORD y;std::memcpy(&y,out.data()+1,2);
+                Check((y&63)==0 && (y>>6)==(hd?250:326),"ten-bit red luma matches selected matrix");
+            } else if(code==b64a) {
+                Check(out[1]==255 && out[3]==255 && !out[5] && !out[7],"big-endian ARGB begins with top red row");
+            } else {
+                Check(out[1]==(hd?63:81),"eight-bit red luma matches selected matrix");
+            }
+        }
+    }
+}
+
 int wmain(int argc, wchar_t** argv) {
+    NegotiatedSamples();
     Check(argc == 2, "MMDxShow DLL path supplied");
     CoInitialize(nullptr);
     HMODULE dll = LoadLibraryW(argv[1]);
