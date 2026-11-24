@@ -2982,7 +2982,6 @@ struct Native {
         const bool asyncBones = prepareOnWorker && !app->state.depthDeviceEnabled &&
             (holdPlayback || (paused && app->NativePhysicsMode() != 3));
         const bool bonesReady = !asyncBones || bonePreparation.Poll(*app, preparedBones);
-        Resize(app,video);
         const bool viewportPass = video ? videoViewportPass : plugins::HasDx12ViewportPass();
         const bool selectMaterial = plugins::HasDx12MaterialSelectors();
         if (viewportPass || selectMaterial) ReadViewportObjects(*app);
@@ -3005,6 +3004,15 @@ struct Native {
         pendingPlaybackSample = holdPlayback && !ready ? ViewportPlaybackSample::Capture(*app)
                                                        : ViewportPlaybackSample{};
         if (!ready) return false;
+        // Resize only once this frame really renders and presents. A layout
+        // change (model/panel switch, window resize) changes the presentation
+        // rectangle; Resize() then recreates the swapchain and blanks the flip
+        // child until the next Present. With asynchronous preparation a deferred
+        // frame could leave that blank -- an unpainted window showing black,
+        // because the GDI painter never covers the presentation rectangle -- for
+        // hundreds of milliseconds. Deferring the resize together with the frame
+        // keeps the previously presented image on screen instead.
+        Resize(app,video);
         frameLight = app->SceneLight();
         const bool editing = !video && !app->PlaybackActive();
         const float timeline = video ? static_cast<float>(video->timelineSeconds) : EffectTimelineSeconds(*app);
@@ -3697,6 +3705,24 @@ bool enabled=false;
 bool validationEnabled=false;
 bool previewRecoveryPending = false;
 std::unique_ptr<Native> native;
+// The editor window never paints the presentation rectangle with GDI
+// (HandleWindowPaint excludes it), so the D3D12 preview's child windows hold
+// the only image there. A scene mutation that tears the preview down exposes
+// the unpainted window background (black) until a replacement preview has
+// created its device and presented again. Remember that one legacy frame still
+// has to be presented so the next eligible frame can draw the D3D9 scene before
+// the preview is rebuilt.
+bool previewFallbackFrame = false;
+// A scene mutation runs as one synchronous command with rendering suppressed.
+// Destroying the preview there would leave the presentation rectangle black for
+// the whole command; defer the teardown to the next interactive render, which
+// follows it with a legacy frame.
+bool previewTeardownDeferred = false;
+void ReleaseNativeRenderer() {
+    previewTeardownDeferred = false;
+    if (native && native->viewportPresented) previewFallbackFrame = true;
+    native.reset();
+}
 std::string status="disabled";
 struct VideoSession {
     MMDApp* app = nullptr;
@@ -3765,7 +3791,17 @@ bool WaitD3D12Native(){
     try{native->WaitAll();return true;}
     catch(const std::exception& e){status=e.what();return false;}
 }
-void ShutdownD3D12Native(){native.reset();}
+void ShutdownD3D12Native(){
+    // Scene mutations suppress frames until they finish, so the last presented
+    // preview frame must stay visible through the mutation. The deferred
+    // teardown runs on the next interactive render, before the replacement
+    // legacy frame is drawn.
+    if (native && g_Block && g_Block->SceneMutationInProgress()) {
+        previewTeardownDeferred = true;
+        return;
+    }
+    ReleaseNativeRenderer();
+}
 void QuiesceD3D12Postprocess() noexcept { if (native) native->QuiescePostprocess(); }
 bool D3D12VideoExportActive(MMDApp* app) noexcept {
     return videoSession.mode != 0 && videoSession.Matches(app);
@@ -3896,9 +3932,27 @@ bool DeferBusyD3D12Viewport() {
 D3D12ViewportResult RenderD3D12Viewport(MMDApp* app, const float world[16], bool interactive) {
     using Result = D3D12ViewportResult;
     if(!enabled || plugins::Dx9ViewportFallbackActive() || !FrameViewportRenderable(app))return Result::Unavailable;
+    // A scene mutation defers the preview teardown until frames run again.
+    // Complete it here, in the first frame after the mutation, so the legacy
+    // fallback below fills the presentation rectangle in the same frame.
+    if (previewTeardownDeferred) {
+        previewTeardownDeferred = false;
+        ReleaseNativeRenderer();
+    }
+    // A preview torn down by a scene mutation left no image in the editor
+    // presentation rectangle. Present one legacy frame before paying for a
+    // replacement device and its pipelines; the caller falls through to the
+    // D3D9 editor path on Unavailable. Only an interactive editor frame takes
+    // the grant: direct renderer callers (tests, bake/export hand-offs) ask for
+    // the preview itself and must not silently receive a D3D9 frame.
+    if (interactive && !native && previewFallbackFrame) {
+        previewFallbackFrame = false;
+        runtime_log::Trace("DX12 viewport fallback frame after preview teardown");
+        return Result::Unavailable;
+    }
     try {
         const auto fallback=[&](const char* reason) {
-            native.reset();
+            ReleaseNativeRenderer();
             status=reason;
             return Result::Unavailable;
         };
@@ -3919,7 +3973,7 @@ D3D12ViewportResult RenderD3D12Viewport(MMDApp* app, const float world[16], bool
         const bool retry = removed && !previewRecoveryPending;
         runtime_log::Write("D3D12 native fallback: %s", status.c_str());
         runtime_log::Trace("D3D12 native viewport failed: %s", status.c_str());
-        native.reset();
+        ReleaseNativeRenderer();
         previewRecoveryPending = retry;
         if (retry) {
             runtime_log::Trace("D3D12 native viewport recovery queued after device removal");

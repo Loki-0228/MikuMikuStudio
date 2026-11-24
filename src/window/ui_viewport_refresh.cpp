@@ -166,6 +166,11 @@ struct EditorRefreshCompletion {
     ~EditorRefreshCompletion() {
         if (!editor) return;
         FrameEditorViewportRefreshed(app);
+        // A scene mutation suppresses frames until it ends, so hiding the
+        // preview children now would expose the unpainted window background
+        // with no frame able to fill it. The mutation republishes the final
+        // layout and the next present repositions the children.
+        if (app->SceneMutationInProgress()) return;
         const HWND floating = app->FloatingWindow();
         const bool useFloating = floating && !app->FullscreenMode();
         const RECT frame = FramePresentationRect(app);
