@@ -299,10 +299,15 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
     if (nvidia_antialias_menu::HandleMessage(app, msg, wParam, lParam)) return 0;
     if (HandleBottomPanelResize(app, msg, wParam, lParam)) return msg == WM_SETCURSOR ? TRUE : 0;
     if (msg == WM_INITMENU) { plugin_menu::Refresh(app); plugins::Refresh(app); }
-    const HMENU displayedHelp = msg == WM_INITMENUPOPUP ? system_settings_ui::DisplayedHelpPopup() : nullptr;
+    // Opening a submenu of the displayed Help popup must leave that popup as it
+    // was drawn. Restoring its parked settings rows here re-lays the visible
+    // menu out in its long form before the submenu appears.
+    const bool helpSubmenu = msg == WM_INITMENUPOPUP &&
+        system_settings_ui::IsDisplayedHelpSubmenu(reinterpret_cast<HMENU>(wParam));
     if (msg == WM_UNINITMENUPOPUP) system_settings_ui::RestoreHelpPopup(reinterpret_cast<HMENU>(wParam));
-    if (msg == WM_EXITMENULOOP || msg == WM_INITMENUPOPUP) system_settings_ui::RestoreHelpPopup();
-    if (msg == WM_INITMENUPOPUP) {
+    if (msg == WM_EXITMENULOOP || (msg == WM_INITMENUPOPUP && !helpSubmenu))
+        system_settings_ui::RestoreHelpPopup();
+    if (msg == WM_INITMENUPOPUP && !helpSubmenu) {
         // Menu state can survive a programmatic model/panel change. Resolve
         // availability from the current selection whenever a popup opens.
         SetModelExtensionMenuEnabled(app,
@@ -329,9 +334,9 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         cache_manager_ui::RefreshMenu(app);
 #endif
     }
-    if (msg == WM_INITMENUPOPUP) {
+    if (msg == WM_INITMENUPOPUP && !helpSubmenu) {
         autosave::RefreshMenu(app);
-        system_settings_ui::PrepareHelpPopup(app, displayedHelp ? displayedHelp : reinterpret_cast<HMENU>(wParam));
+        system_settings_ui::PrepareHelpPopup(app, reinterpret_cast<HMENU>(wParam));
     }
     if (msg == WM_NCPAINT || msg == WM_NCACTIVATE || msg == WM_SETTEXT || msg == WM_EXITMENULOOP) {
         const auto result = DefWindowProcW(hwnd, msg, wParam, lParam);

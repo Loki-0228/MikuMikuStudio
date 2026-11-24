@@ -13,6 +13,9 @@ HistoryPreferences HistoryPreference() noexcept;
 bool RecordAdjustmentsPreference() noexcept;
 constexpr unsigned kCenterCommand = 32823;
 HMENU DisplayedHelpPopup();
+// True when `popup` is one of the submenus that is showing inside the parked
+// Help popup. Such an initialization must leave the displayed popup untouched.
+bool IsDisplayedHelpSubmenu(HMENU);
 void PrepareHelpPopup(MMDApp*, HMENU);
 void RestoreHelpPopup(HMENU = nullptr);
 void EnsureItem(MMDApp*);

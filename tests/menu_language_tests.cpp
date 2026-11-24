@@ -17,6 +17,7 @@
 #include <Windows.h>
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
+#include "mikumikustudio/system_settings_ui.hpp"
 #include "mikumikustudio/model.hpp"
 #include "mikumikustudio/ui_language.hpp"
 #include <cstdio>
@@ -254,6 +255,13 @@ int RunResource(const wchar_t* resourceName) {
     // state behind. Opening Help must use the current mode and selected model.
     auto model = std::make_unique<mdl::ModelRecord>();
     MMDApp* previousApp = g_Block;g_Block = &app;
+    // Opening Help parks the host settings rows. The checks below read rows from
+    // the native popup, so close it again once the opening state was applied;
+    // the parked rows return on close.
+    const auto closeHelpPopup = [&]() {
+        MainWndProc(window, WM_UNINITMENUPOPUP, reinterpret_cast<WPARAM>(helpPopup), 0);
+        MainWndProc(window, WM_EXITMENULOOP, 0, 0);
+    };
     const auto extensionDisabled = [&]() {
         for(int i=0;i<GetMenuItemCount(helpPopup);++i){
             HMENU child=GetSubMenu(helpPopup,i);
@@ -279,6 +287,7 @@ int RunResource(const wchar_t* resourceName) {
                 EnableMenuItem(helpPopup, 310, MF_BYCOMMAND | MF_GRAYED);
                 EnableMenuItem(helpPopup, 311, MF_BYCOMMAND | MF_GRAYED);
                 MainWndProc(window, WM_INITMENUPOPUP, reinterpret_cast<WPARAM>(helpPopup), 0);
+                closeHelpPopup();
                 Check((GetMenuState(helpPopup, 310, MF_BYCOMMAND) & (MF_GRAYED | MF_DISABLED)) == 0,
                       "opening Help restores the model-language preference");
                 const auto state = GetMenuState(helpPopup, 311, MF_BYCOMMAND);
@@ -290,14 +299,49 @@ int RunResource(const wchar_t* resourceName) {
         }
         SetModelExtensionMenuEnabled(&app,false);
         MainWndProc(window,WM_INITMENUPOPUP,reinterpret_cast<WPARAM>(helpPopup),0);
+        closeHelpPopup();
         Check(!extensionDisabled(),"opening Help enables model extension for the current model");
         app.CameraMode()=1;SetModelExtensionMenuEnabled(&app,true);
         MainWndProc(window,WM_INITMENUPOPUP,reinterpret_cast<WPARAM>(helpPopup),0);
+        closeHelpPopup();
         Check(extensionDisabled(),"camera mode disables model extension");
         app.CameraMode()=0;app.ModelSlot(0)=nullptr;SetModelExtensionMenuEnabled(&app,true);
         MainWndProc(window,WM_INITMENUPOPUP,reinterpret_cast<WPARAM>(helpPopup),0);
+        closeHelpPopup();
         Check(extensionDisabled(),"model extension is disabled without a selected model");
     }
+
+    // Regression: hovering one of the Help popup's submenus sends another
+    // WM_INITMENUPOPUP. The parked settings rows must stay parked for it; a
+    // restore here re-laid the visible menu out in its long form before the
+    // submenu appeared.
+    MainWndProc(window, WM_INITMENUPOPUP, reinterpret_cast<WPARAM>(helpPopup), 0);
+    const int parkedCount = GetMenuItemCount(helpPopup);
+    Check(parkedCount > 0 && GetMenuState(helpPopup, 301, MF_BYCOMMAND) == UINT(-1) &&
+          GetMenuState(helpPopup, system_settings_ui::kCommand, MF_BYCOMMAND) == UINT(-1),
+          "opening Help parks the settings rows before the popup is drawn");
+    HMENU enhancePopup = nullptr;
+    for (int i = 0; i < parkedCount && enhancePopup == nullptr; ++i) {
+        HMENU child = GetSubMenu(helpPopup, i);
+        for (int j = 0; child != nullptr && j < GetMenuItemCount(child); ++j)
+            if (GetMenuItemID(child, UINT(j)) == 259) { enhancePopup = child; break; }
+    }
+    Check(enhancePopup != nullptr, "the enhance-model submenu stays reachable while Help is parked");
+    if (enhancePopup != nullptr) {
+        MainWndProc(window, WM_INITMENUPOPUP, reinterpret_cast<WPARAM>(enhancePopup), 0);
+        Check(GetMenuItemCount(helpPopup) == parkedCount &&
+              GetMenuState(helpPopup, 301, MF_BYCOMMAND) == UINT(-1) &&
+              GetMenuState(helpPopup, system_settings_ui::kCommand, MF_BYCOMMAND) == UINT(-1),
+              "opening a Help submenu leaves the parked popup untouched");
+        MainWndProc(window, WM_UNINITMENUPOPUP, reinterpret_cast<WPARAM>(enhancePopup), 0);
+        Check(GetMenuItemCount(helpPopup) == parkedCount,
+              "closing a Help submenu leaves the parked popup untouched");
+    }
+    MainWndProc(window, WM_UNINITMENUPOPUP, reinterpret_cast<WPARAM>(helpPopup), 0);
+    MainWndProc(window, WM_EXITMENULOOP, 0, 0);
+    Check(GetMenuState(helpPopup, 301, MF_BYCOMMAND) != UINT(-1) &&
+          GetMenuState(helpPopup, system_settings_ui::kCommand, MF_BYCOMMAND) != UINT(-1),
+          "closing Help restores the parked settings rows");
     g_Block=previousApp;
 
     if (failures == 0)

@@ -107,6 +107,17 @@ void SettingsCenterChecks() {
     InsertMenuItemW(help,1,TRUE,&item);
     AppendMenuW(help,MF_STRING,201,L"About");
     AppendMenuW(help,MF_STRING,25001,L"Plugin command");
+    // A submenu that is not one of the parked settings rows stays on display,
+    // so its initialization can be told apart from the Help popup's own.
+    HMENU shownChild = CreatePopupMenu();
+    AppendMenuW(shownChild,MF_STRING,25002,L"Nested command");
+    HMENU shown = CreatePopupMenu();
+    AppendMenuW(shown,MF_POPUP,reinterpret_cast<UINT_PTR>(shownChild),L"Nested");
+    MENUITEMINFOW shownItem{sizeof shownItem};
+    shownItem.fMask = MIIM_STRING | MIIM_SUBMENU;
+    shownItem.dwTypeData = const_cast<wchar_t*>(L"Displayed submenu");
+    shownItem.hSubMenu = shown;
+    InsertMenuItemW(help,2,TRUE,&shownItem);
     AppendMenuW(bar,MF_POPUP,reinterpret_cast<UINT_PTR>(help),L"Help");
     SetMenu(main,bar);
     system_settings_ui::EnsureItem(app.get());
@@ -116,7 +127,15 @@ void SettingsCenterChecks() {
           GetMenuState(help,301,MF_BYCOMMAND) == UINT(-1) && GetMenuState(help,32000,MF_BYCOMMAND) == UINT(-1) &&
           GetMenuState(help,201,MF_BYCOMMAND) != UINT(-1) && GetMenuState(help,25001,MF_BYCOMMAND) != UINT(-1),
           "Help presents one settings entry and preserves About and third-party commands");
+    Check(system_settings_ui::IsDisplayedHelpSubmenu(shown) &&
+          system_settings_ui::IsDisplayedHelpSubmenu(shownChild) &&
+          !system_settings_ui::IsDisplayedHelpSubmenu(help) &&
+          !system_settings_ui::IsDisplayedHelpSubmenu(hardware) &&
+          !system_settings_ui::IsDisplayedHelpSubmenu(nullptr),
+          "only submenus still attached to the parked Help popup count as displayed");
     system_settings_ui::RestoreHelpPopup(help);
+    Check(!system_settings_ui::IsDisplayedHelpSubmenu(shown),
+          "restored Help popup no longer reports displayed submenus");
     Check(GetMenuItemCount(help) == count && (GetMenuState(help,301,MF_BYCOMMAND) & MF_CHECKED) &&
           GetSubMenu(help,1) == hardware, "native settings restore check state, order and exact submenu");
     HHOOK observer = SetWindowsHookExW(WH_CALLWNDPROCRET,InspectCenter,nullptr,GetCurrentThreadId());

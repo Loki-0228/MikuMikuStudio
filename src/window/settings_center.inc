@@ -103,6 +103,18 @@ bool ReadItem(HMENU menu, int index, ParkedItem& row) {
     return true;
 }
 
+// Whether `popup` is a descendant submenu of `root`. Only the popups that are
+// still attached count; parked items are no longer reachable from the menu.
+bool PopupInside(HMENU root, HMENU popup) {
+    const int count = GetMenuItemCount(root);
+    for (int i = 0; i < count; ++i) {
+        const HMENU child = GetSubMenu(root, i);
+        if (!child) continue;
+        if (child == popup || PopupInside(child, popup)) return true;
+    }
+    return false;
+}
+
 struct CenterState {
     MMDApp* app;
     int page = General;
@@ -322,6 +334,10 @@ void ShowSettingsCenter(MMDApp* app) {
 // Legacy integrations query native command state, including while no menu is
 // visible. Park only host-owned settings during display of the Help popup.
 HMENU DisplayedHelpPopup() { return parkedMenu; }
+bool IsDisplayedHelpSubmenu(HMENU popup) {
+    if (!parkedMenu || !popup || popup == parkedMenu || !IsMenu(parkedMenu)) return false;
+    return PopupInside(parkedMenu, popup);
+}
 void RestoreHelpPopup(HMENU popup) {
     if (!parkedMenu || (popup && popup != parkedMenu)) return;
     if (IsMenu(parkedMenu)) {
@@ -335,6 +351,9 @@ void RestoreHelpPopup(HMENU popup) {
 }
 void PrepareHelpPopup(MMDApp* app, HMENU popup) {
     if (!app || popup != Help(app) || !popup) return;
+    // The popup is already parked and on display. Restoring and re-parking it
+    // here would re-lay the visible menu out in its long form first.
+    if (parkedMenu == popup) return;
     RestoreHelpPopup();
     const int count = GetMenuItemCount(popup);
     parked.reserve(count);
@@ -353,6 +372,7 @@ void PrepareHelpPopup(MMDApp* app, HMENU popup) {
 }
 #else
 HMENU DisplayedHelpPopup() { return nullptr; }
+bool IsDisplayedHelpSubmenu(HMENU) { return false; }
 void RestoreHelpPopup(HMENU) {}
 void PrepareHelpPopup(MMDApp*, HMENU) {}
 #endif
