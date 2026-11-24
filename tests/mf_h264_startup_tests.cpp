@@ -518,7 +518,9 @@ void H264VbrExport(const std::filesystem::path& root, bool hd) {
 }
 }
 int main(int argc,char** argv) {
-    const bool systemEncoder = argc == 3 && std::string(argv[1]) == "--system-encoder";
+    const bool issue56 = argc == 3 && std::string_view(argv[1]) == "--issue56";
+    const bool oddEncoder = argc == 3 && std::string_view(argv[1]) == "--odd-encoder";
+    const bool systemEncoder = issue56 || oddEncoder || (argc == 3 && std::string_view(argv[1]) == "--system-encoder");
     if (systemEncoder) {
         std::setvbuf(stdout, nullptr, _IONBF, 0);
         std::puts("system-encoder: initializing COM and Media Foundation");
@@ -534,7 +536,9 @@ int main(int argc,char** argv) {
         return 0;
     }
     if (systemEncoder) {
-        RunSystemEncoderCheck(std::filesystem::absolute(argv[2]));
+        const int width = issue56 ? 2576 : oddEncoder ? 639 : 640;
+        const int height = issue56 ? 1449 : oddEncoder ? 359 : 360;
+        RunSystemEncoderCheck(std::filesystem::absolute(argv[2]), width, height);
         MFShutdown();
         CoUninitialize();
         return 0;
@@ -544,9 +548,11 @@ int main(int argc,char** argv) {
         probe_storage::Run(std::filesystem::path(argv[2]));
         MFShutdown();CoUninitialize();std::printf("h264 probe storage: %d checks passed\n",checks);return 0;
     }
+    CheckOddH264Padding();
     H264InputOrientation();
     if(argc==3&&std::string(argv[1])=="--orientation"){
         H264EncodedOrientation(std::filesystem::absolute(argv[2]));
+        H264EncodedOrientation(std::filesystem::absolute(argv[2]) / L"odd", true);
         MFShutdown();CoUninitialize();std::printf("h264 orientation: %d checks passed\n",checks);return 0;
     }
     Check(MH_Initialize()==MH_OK,"hooks initialized");

@@ -9,6 +9,24 @@ std::vector<unsigned char> BottomUpQuadrants(int width,int height) {
     }
     return pixels;
 }
+void CheckOddH264Padding() {
+    for (int height : {5, 6}) for (int width : {7, 8}) {
+        const int codedWidth = CodedExtent(width), codedHeight = CodedExtent(height);
+        std::vector<unsigned char> source(width * height * 4);
+        for (size_t i = 0; i < source.size(); ++i) source[i] = static_cast<unsigned char>(i);
+        std::vector<unsigned char> expected(codedWidth * codedHeight * 4), rgb(expected.size());
+        for (int y = 0; y < codedHeight; ++y) for (int x = 0; x < codedWidth; ++x) {
+            const auto* pixel = source.data() + ((height - 1 - std::min(y, height - 1)) * width + std::min(x, width - 1)) * 4;
+            std::memcpy(expected.data() + ((codedHeight - 1 - y) * codedWidth + x) * 4, pixel, 4);
+        }
+        CopyPaddedBgra(source.data(), width, height, rgb.data());
+        Check(rgb == expected, "RGB32 pads right and bottom edges without scaling, cropping or flipping");
+        std::vector<unsigned char> nv12(codedWidth * codedHeight * 3 / 2), control(nv12.size());
+        ConvertBgraToNv12(source.data(), width, height, nv12.data());
+        ConvertBgraToNv12(expected.data(), codedWidth, codedHeight, control.data());
+        Check(nv12 == control, "NV12 odd-source conversion matches the edge-extended reference");
+    }
+}
 void H264InputOrientation() {
     constexpr int width=8,height=8;
     const auto pixels=BottomUpQuadrants(width,height);
@@ -35,10 +53,12 @@ void H264InputOrientation() {
         gRecordings.erase(&recorder);captureFrame=false;
     }
 }
-void H264EncodedOrientation(const std::filesystem::path& root) {
+void H264EncodedOrientation(const std::filesystem::path& root, bool odd = false) {
     std::filesystem::create_directories(root);
     constexpr int width=128,height=96;
-    const auto pixels=BottomUpQuadrants(width,height);
+    const int renderWidth = odd ? width - 1 : width;
+    const int renderHeight = odd ? height - 1 : height;
+    const auto pixels=BottomUpQuadrants(renderWidth,renderHeight);
     for(bool nv12:{false,true}){
         const auto path=root/(nv12?L"nv12-input.mp4":L"rgb32-input.mp4");
         Check(!std::filesystem::exists(path),"encode only fresh owned output files");
@@ -51,7 +71,7 @@ void H264EncodedOrientation(const std::filesystem::path& root) {
         DShowRecorder recorder{};
         const auto encode = [&] {
             auto recording=std::make_unique<Recording>();
-            recording->width=width;recording->height=height;recording->frameBytes=pixels.size();
+            recording->width=renderWidth;recording->height=renderHeight;recording->frameBytes=pixels.size();
             recording->frameDuration=333333;recording->nv12Input=nv12;
             // Use software encoding for both the RGB32 and NV12 input paths.
             Check(SUCCEEDED(PrepareRecordingOutput(*recording,path.c_str(),nullptr,nullptr)), "reserve a real temporary MP4");

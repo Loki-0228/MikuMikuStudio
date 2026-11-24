@@ -8,7 +8,7 @@ namespace mikumikustudio { class MMDApp; }
 
 namespace mikumikustudio::recording_state {
 
-bool CheckEffectReady(MMDApp* app);
+bool CheckEffectReady(MMDApp* app, bool stillImage = false);
 void RestoreFullscreenEditor(MMDApp* app);
 int ResolvePhysicsStart(const MMDApp* app, int requested);
 

@@ -39,7 +39,9 @@ bool StartBuiltInH264Recording(DShowRecorder* recorder, const wchar_t* path,
 void ResetH264HardwareEncoderState();
 bool IsBuiltInH264Recording(const DShowRecorder* recorder);
 // Packed bottom-up BGRA, matching the shared AVI/MOV readback buffer.
-// The NV12 hardware path converts it to top-down planes before submission.
+// Supply exactly the requested render dimensions, including odd extents. MPEG
+// 4:2:0 input extends the right and bottom edges to an even coded frame.
+// The NV12 hardware path converts the result to top-down planes.
 bool WriteBuiltInH264Frame(DShowRecorder* recorder, const void* bgra,
                            std::size_t bytes);
 // Return the first encoding error as an HRESULT for the restored editor to show.

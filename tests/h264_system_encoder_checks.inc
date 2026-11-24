@@ -160,7 +160,7 @@ HRESULT OpenWithControlledHardwareFailure(IMFSinkWriter** writer, const wchar_t*
     return realEncoderOpen(writer, path, hardware, width, height, fps, bitrate, nv12, stream);
 }
 
-void RunSystemEncoderCheck(const std::filesystem::path& root) {
+void RunSystemEncoderCheck(const std::filesystem::path& root, int width, int height) {
     Check(std::filesystem::create_directory(root), "use a fresh owned output directory");
     const auto hardware = EnumerateH264Hardware(false);
     EnumerateH264Hardware(true);
@@ -168,8 +168,6 @@ void RunSystemEncoderCheck(const std::filesystem::path& root) {
     Hook(MessageBoxW, ObserveEncoderNotice);
     Check(MH_EnableHook(MH_ALL_HOOKS) == MH_OK, "intercept modal notices in the test process");
 
-    constexpr int width = 640;
-    constexpr int height = 360;
     constexpr int frameCount = 5;
     for (const auto& [mode, filename, system] : {
         std::tuple{"software", L"software.mp4", false},

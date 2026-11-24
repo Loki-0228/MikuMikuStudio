@@ -638,19 +638,40 @@ void FpsToRatio(float fps, std::uint32_t& numerator, std::uint32_t& denominator)
 // colour-conversion path. The shared DirectShow readback buffer stores the
 // bottom scanline first; NV12 requires top-down rows in both planes. RGB32
 // keeps its existing negative stride and must not be flipped a second time.
+// 4:2:0 encoders need even dimensions; source readback retains its original stride.
+constexpr int CodedExtent(int extent) { return extent + (extent & 1); }
+
+void CopyPaddedBgra(const unsigned char* source, int width, int height, unsigned char* target) {
+    const auto rowBytes = static_cast<std::size_t>(width) * 4;
+    const auto pitch = static_cast<std::size_t>(CodedExtent(width)) * 4;
+    if (!(width & 1) && !(height & 1)) {
+        std::memcpy(target, source, rowBytes * height);
+        return;
+    }
+    // Both buffers are bottom-up: a duplicate bottom line goes before row zero.
+    for (int y = 0; y < CodedExtent(height); ++y) {
+        const auto* row = source + std::max(0, y - (height & 1)) * rowBytes;
+        auto* out = target + y * pitch;
+        std::memcpy(out, row, rowBytes);
+        if (width & 1) std::memcpy(out + rowBytes, row + rowBytes - 4, 4);
+    }
+}
+
 void ConvertBgraToNv12(const unsigned char* bgra, int width, int height,
                        unsigned char* nv12) {
-    const std::size_t pixelCount = static_cast<std::size_t>(width) * height;
+    const int pitch = CodedExtent(width);
+    const int lines = CodedExtent(height);
+    const std::size_t pixelCount = static_cast<std::size_t>(pitch) * lines;
     const std::size_t rowBytes = static_cast<std::size_t>(width) * 4;
     unsigned char* luma = nv12;
     unsigned char* chroma = nv12 + pixelCount;
     const auto clampTo = [](int value, int low, int high) {
         return static_cast<unsigned char>(std::clamp(value, low, high));
     };
-    for (int y = 0; y < height; ++y) {
+    for (int y = 0; y < lines; ++y) {
         const unsigned char* source =
-            bgra + static_cast<std::size_t>(height - 1 - y) * rowBytes;
-        unsigned char* destination = luma + static_cast<std::size_t>(y) * width;
+            bgra + static_cast<std::size_t>(std::max(0, height - 1 - y)) * rowBytes;
+        unsigned char* destination = luma + static_cast<std::size_t>(y) * pitch;
         for (int x = 0; x < width; ++x) {
             const int b = source[x * 4 + 0];
             const int g = source[x * 4 + 1];
@@ -658,13 +679,14 @@ void ConvertBgraToNv12(const unsigned char* bgra, int width, int height,
             const int full = (54 * r + 183 * g + 19 * b + 128) >> 8;
             destination[x] = clampTo(16 + ((219 * full + 128) >> 8), 16, 235);
         }
+        if (pitch != width) destination[width] = destination[width - 1];
     }
-    for (int y = 0; y < height; y += 2) {
+    for (int y = 0; y < lines; y += 2) {
         const unsigned char* row0 =
-            bgra + static_cast<std::size_t>(height - 1 - y) * rowBytes;
-        const unsigned char* row1 = row0 - rowBytes;
+            bgra + static_cast<std::size_t>(std::max(0, height - 1 - y)) * rowBytes;
+        const unsigned char* row1 = y + 1 < height ? row0 - rowBytes : row0;
         unsigned char* destination =
-            chroma + static_cast<std::size_t>(y / 2) * width;
+            chroma + static_cast<std::size_t>(y / 2) * pitch;
         for (int x = 0; x < width; x += 2) {
             int b = 0;
             int g = 0;
@@ -672,7 +694,7 @@ void ConvertBgraToNv12(const unsigned char* bgra, int width, int height,
             for (int dy = 0; dy < 2; ++dy) {
                 const unsigned char* row = dy == 0 ? row0 : row1;
                 for (int dx = 0; dx < 2; ++dx) {
-                    const unsigned char* pixel = row + (x + dx) * 4;
+                    const unsigned char* pixel = row + std::min(x + dx, width - 1) * 4;
                     b += pixel[0];
                     g += pixel[1];
                     r += pixel[2];
@@ -870,10 +892,9 @@ bool CreateEncoderProbe(bool system, std::int32_t width, std::int32_t height,
                         float fps, std::uint32_t averageBitrate,
                         EncoderProbe& probe) {
     CloseEncoderProbe(probe);
-    width &= ~1;
-    height &= ~1;
-    if (width < 2) width = 2;
-    if (height < 2) height = 2;
+    if (width > 16384 || height > 16384) return false;
+    width = CodedExtent(std::max(2, width));
+    height = CodedExtent(std::max(2, height));
     if (!std::isfinite(fps) || fps <= 0.0f) fps = 30.0f;
 
     const std::filesystem::path probeDirectory =
@@ -1381,7 +1402,9 @@ bool ShowH264EncoderSettingsDialog(void* ownerWindow,
     // enumerate the encoder it selects, so the rows below are the options of
     // the encoder the export will actually use.
     EncoderProbe probe;
-    const UINT32 suggestedBitrate = ResolveH264AverageBitrate(0, exportWidth, exportHeight, exportFps);
+    const int codedWidth = CodedExtent(std::clamp(exportWidth, 2, 16384));
+    const int codedHeight = CodedExtent(std::clamp(exportHeight, 2, 16384));
+    const UINT32 suggestedBitrate = ResolveH264AverageBitrate(0, codedWidth, codedHeight, exportFps);
     const UINT32 probeBitrate = averageBitrate == 0 ? suggestedBitrate : averageBitrate;
     bool probed = false;
     if (enableSystemEncoders && !g_hardwareEncoderUnsafe) {
@@ -1834,12 +1857,13 @@ bool StartBuiltInH264Recording(DShowRecorder* recorder, const wchar_t* path,
                                const recording_output_path::Selection* approved,
                                bool* destinationChanged) {
     if (destinationChanged) *destinationChanged = false;
-    if (recorder == nullptr || path == nullptr || *path == L'\0' || width <= 0 || height <= 0 ||
-        width > 16384 || height > 16384 || (width & 1) != 0 ||
-        (height & 1) != 0 || !std::isfinite(fps) || fps <= 0.0f)
+    if (recorder == nullptr || path == nullptr || *path == L'\0' || width < 2 || height < 2 ||
+        width > 16384 || height > 16384 || !std::isfinite(fps) || fps <= 0.0f)
         return false;
 
-    averageBitrate = ResolveH264AverageBitrate(averageBitrate, width, height, fps);
+    const int codedWidth = CodedExtent(width);
+    const int codedHeight = CodedExtent(height);
+    averageBitrate = ResolveH264AverageBitrate(averageBitrate, codedWidth, codedHeight, fps);
 
     auto recording = std::make_unique<Recording>();
     recording->owner = static_cast<HWND>(ownerWindow);
@@ -1892,7 +1916,7 @@ bool StartBuiltInH264Recording(DShowRecorder* recorder, const wchar_t* path,
     }
     bool hardwareActive = enableSystemEncoders && !g_hardwareEncoderUnsafe;
     ApplyResult settings;
-    hr = StartH264SinkWriterGuarded(recording.get(), recording->temporary.c_str(), width, height, fps,
+    hr = StartH264SinkWriterGuarded(recording.get(), recording->temporary.c_str(), codedWidth, codedHeight, fps,
                                   audio, hardwareActive, averageBitrate, settings);
     if (FAILED(hr) && hardwareActive) {
         g_hardwareEncoderUnsafe = true;
@@ -1901,7 +1925,7 @@ bool StartBuiltInH264Recording(DShowRecorder* recorder, const wchar_t* path,
         recording->videoStream = 0;
         recording->audioStream = 0;
         settings = ApplyResult{};
-        hr = StartH264SinkWriterGuarded(recording.get(), recording->temporary.c_str(), width, height, fps,
+        hr = StartH264SinkWriterGuarded(recording.get(), recording->temporary.c_str(), codedWidth, codedHeight, fps,
                                       audio, false, averageBitrate, settings);
         if (SUCCEEDED(hr))
             ReportHardwareFallbackOnce(recording->owner, recording->uiLanguage);
@@ -1933,9 +1957,8 @@ bool WriteBuiltInH264Frame(DShowRecorder* recorder, const void* bgra,
 
     IMFMediaBuffer* buffer = nullptr;
     IMFSample* sample = nullptr;
-    const std::uint64_t sampleBytes = recording.nv12Input
-        ? std::uint64_t(recording.width) * recording.height * 3 / 2
-        : recording.frameBytes;
+    const auto codedPixels = std::uint64_t(CodedExtent(recording.width)) * CodedExtent(recording.height);
+    const std::uint64_t sampleBytes = recording.nv12Input ? codedPixels * 3 / 2 : codedPixels * 4;
     HRESULT hr = MFCreateMemoryBuffer(static_cast<DWORD>(sampleBytes), &buffer);
     BYTE* destination = nullptr;
     DWORD maximum = 0;
@@ -1949,7 +1972,7 @@ bool WriteBuiltInH264Frame(DShowRecorder* recorder, const void* bgra,
                               recording.width, recording.height,
                               destination);
         } else {
-            memcpy(destination, bgra, bytes);
+            CopyPaddedBgra(static_cast<const unsigned char*>(bgra), recording.width, recording.height, destination);
         }
         buffer->Unlock();
         hr = buffer->SetCurrentLength(static_cast<DWORD>(sampleBytes));
