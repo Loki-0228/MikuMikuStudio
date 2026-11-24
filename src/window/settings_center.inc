@@ -9,7 +9,7 @@ namespace mikumikustudio::system_settings_ui {
 #if !MMD_ORIGINAL_PROFILE
 namespace {
 enum Page { General, Viewport, Hardware, Keyboard, Configuration, PageCount };
-constexpr int navId = 601, firstButton = 620;
+constexpr int navId = 601, firstButton = 620, catalogList = 60012;
 constexpr UINT guideOpacity = 60001, keysEdit = 60002, keysImport = 60003,
     keysExport = 60004, settingsImport = 60005, settingsExport = 60006, legIkPole = 60007;
 
@@ -75,13 +75,41 @@ struct CenterState {
     MMDApp* app;
     int page = General;
     std::vector<Row> rows;
+    HWND catalog = nullptr;
 };
 void AddRow(CenterState& state, UINT id, Caption caption) {
     state.rows.push_back({id, nullptr, 0, Local(state.app, caption)});
 }
+// The keyboard page lists the complete map: the rebindable actions first and
+// then the shortcuts the legacy input pump consumes, so the page never looks
+// like it only covers a handful of commands.
+LONG FillShortcutCatalog(HWND dlg, CenterState& state) {
+    RECT bounds{115, 10, 359, 116};
+    MapDialogRect(dlg, &bounds);
+    state.catalog = CreateWindowExW(0, L"LISTBOX", L"",
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL | WS_HSCROLL | WS_BORDER | LBS_NOINTEGRALHEIGHT,
+        bounds.left, bounds.top, bounds.right - bounds.left, bounds.bottom - bounds.top, dlg,
+        reinterpret_cast<HMENU>(INT_PTR(catalogList)), GetModuleHandleW(nullptr), nullptr);
+    SendMessageW(state.catalog, WM_SETFONT, SendMessageW(dlg, WM_GETFONT, 0, 0), FALSE);
+    const int language = state.app->EnglishUI();
+    const auto add = [&](const std::wstring& text) {
+        SendMessageW(state.catalog, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(text.c_str()));
+    };
+    add(Local(state.app, {L"── 可修改的快捷键 ──", L"── Editable shortcuts ──", L"── 変更できるショートカット ──"}));
+    for (size_t i = 0; i < shortcut_settings::EditableActions().size(); ++i)
+        add(shortcut_settings::EditableText(i, language));
+    add(L"");
+    add(Local(state.app, {L"── 固定快捷键（只读） ──", L"── Fixed shortcuts (read-only) ──",
+        L"── 固定ショートカット（読み取り専用） ──"}));
+    for (size_t i = 0; i < shortcut_settings::FixedShortcuts().size(); ++i)
+        add(shortcut_settings::FixedText(i, language));
+    SendMessageW(state.catalog, LB_SETHORIZONTALEXTENT, 900, 0);
+    return 124;
+}
 void RefreshPage(HWND dlg, CenterState& state) {
     for (size_t i = 0; i < state.rows.size(); ++i) DestroyWindow(GetDlgItem(dlg, firstButton + static_cast<int>(i)));
     state.rows.clear();
+    if (state.catalog) { DestroyWindow(state.catalog); state.catalog = nullptr; }
     HMENU help = Help(state.app);
     for (int i = 0; i < GetMenuItemCount(help); ++i) {
         ParkedItem item;
@@ -104,9 +132,10 @@ void RefreshPage(HWND dlg, CenterState& state) {
         AddRow(state, settingsImport, {L"导入所有设置…", L"Import all settings…", L"すべての設定を読み込む…"});
         AddRow(state, settingsExport, {L"导出所有设置…", L"Export all settings…", L"すべての設定を書き出す…"});
     }
+    const LONG firstY = state.page == Keyboard ? FillShortcutCatalog(dlg, state) : 10;
     for (size_t i = 0; i < state.rows.size(); ++i) {
         const Row& row = state.rows[i];
-        const LONG y = 10 + static_cast<LONG>(i) * 24;
+        const LONG y = firstY + static_cast<LONG>(i) * 24;
         RECT bounds{115, y, 359, y + 20};
         MapDialogRect(dlg, &bounds);
         HWND button = CreateWindowExW(0, L"BUTTON", row.text.c_str(), WS_CHILD | WS_VISIBLE | WS_TABSTOP |
@@ -152,6 +181,7 @@ INT_PTR CALLBACK CenterProcedure(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
             SetWindowLongPtrW(dlg, DWLP_USER, lp);
             SetWindowTextW(dlg, Local(state->app, title));
             SetDlgItemTextW(dlg, IDCANCEL, Local(state->app, {L"关闭", L"Close", L"閉じる"}));
+            state->catalog = nullptr;
             for (const auto page : pages) SendDlgItemMessageW(dlg,navId,LB_ADDSTRING,0,reinterpret_cast<LPARAM>(Local(state->app,page)));
             SendDlgItemMessageW(dlg,navId,LB_SETCURSEL,state->page,0);
             RefreshPage(dlg,*state);
@@ -202,6 +232,7 @@ void ShowSettingsCenter(MMDApp* app) {
             CenterProcedure, reinterpret_cast<LPARAM>(&state));
         if (command <= 0) break;
         state.rows.clear();
+        state.catalog = nullptr;
         SendMessageW(app->MainWindow(), WM_COMMAND, command, 0);
     }
 }

@@ -28,7 +28,23 @@ LRESULT CALLBACK InspectCenter(int code, WPARAM wp, LPARAM lp) {
                     Check(!viewport_corner_settings::LegIkPoleEnabled(), "disable IK poles through settings");
                 }
                 if (page == 2) Check(wcsstr(caption,L"Processors") != nullptr, "hardware retains the processor submenu");
-                if (page == 3) Check(GetDlgItem(dialog,622) && wcsstr(caption,L"shortcuts"), "shortcuts has edit, import and export buttons");
+                if (page == 3) {
+                    Check(GetDlgItem(dialog,622) && wcsstr(caption,L"shortcuts"), "shortcuts has edit, import and export buttons");
+                    const HWND catalog = GetDlgItem(dialog, 60012);
+                    Check(catalog != nullptr, "shortcuts page lists the complete catalog");
+                    const LRESULT count = SendMessageW(catalog, LB_GETCOUNT, 0, 0);
+                    Check(count == static_cast<LRESULT>(2 + shortcut_settings::EditableActions().size() + 1 +
+                                                       shortcut_settings::FixedShortcuts().size()),
+                          "catalog lists every editable and fixed shortcut");
+                    bool hasUndo = false, hasEditableHeader = false;
+                    for (LRESULT row = 0; row < count; ++row) {
+                        wchar_t text[512]{};
+                        SendMessageW(catalog, LB_GETTEXT, row, reinterpret_cast<LPARAM>(text));
+                        if (row == 0 && wcsstr(text, L"Editable")) hasEditableHeader = true;
+                        if (wcsstr(text, L"Ctrl+Z")) hasUndo = true;
+                    }
+                    Check(hasEditableHeader && hasUndo, "catalog separates editable rows and names the fixed undo chord");
+                }
                 if (page == 4) Check(GetDlgItem(dialog,621) && wcsstr(caption,L"Import all"), "all-settings transfer has both buttons");
             }
             PostMessageW(dialog, WM_CLOSE, 0, 0);

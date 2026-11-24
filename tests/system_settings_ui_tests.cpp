@@ -248,12 +248,13 @@ VOID CALLBACK EditShortcut(HWND, UINT, UINT_PTR timer, DWORD) {
     if (!dialog) return;
     KillTimer(nullptr,timer);
     const auto actions = GetDlgItem(dialog,101);
-    Check(!IsWindowVisible(dialog) && SendMessageW(actions,CB_GETCOUNT,0,0) == 7,
-          "real hidden editor lists six view actions and reserved guide");
-    SendMessageW(actions,CB_SETCURSEL,6,0);
-    SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(101,CBN_SELCHANGE),reinterpret_cast<LPARAM>(actions));
+    Check(!IsWindowVisible(dialog) &&
+          SendMessageW(actions,LB_GETCOUNT,0,0) == static_cast<LRESULT>(shortcut_settings::EditableActions().size()),
+          "real hidden editor lists every rebindable action");
+    SendMessageW(actions,LB_SETCURSEL,6,0);
+    SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(101,LBN_SELCHANGE),reinterpret_cast<LPARAM>(actions));
     Check(SendDlgItemMessageW(dialog,102,HKM_GETHOTKEY,0,0) == VK_F7,
-          "switching actions presents the imported guide chord");
+          "switching actions presents the imported chord");
     SendDlgItemMessageW(dialog,102,HKM_SETHOTKEY,VK_F6,0);
     Check(PostMessageW(dialog,WM_COMMAND,saveShortcutEdit ? IDOK : IDCANCEL,0)!=FALSE,
           "queue editor confirmation through its modal message loop");
@@ -263,9 +264,19 @@ void ShortcutChecks(const fs::path& directory) {
     Check(shortcut_settings::TransferFile(profile,false),"export default registry");
     auto exported=plugins::Json::Parse(plugins::ReadFile(profile));
     const auto& defaults=exported.At("bindings");
-    Check(defaults.At("viewport.toggleAxisGuide").UInt()==MAKEWORD(VK_F9,HOTKEYF_CONTROL) &&
-          defaults.At("view.front").UInt()==0,"reserved chord and optional view shortcuts exported");
-    Check(!shortcut_settings::ValidSection(R"({"view.front":632})"),"reserved default blocks duplicate Ctrl+F9");
+    Check(defaults.object.size()==shortcut_settings::EditableActions().size() &&
+          defaults.At("view.front").UInt()==0 && defaults.At("view.axis").UInt()==0 &&
+          defaults.At("edit.undo").UInt()==0,"every catalog action is exported unbound by default");
+    Check(shortcut_settings::EditableActions().size() >= 28 &&
+          shortcut_settings::FixedShortcuts().size() >= 44,"settings expose the complete keyboard map");
+    Check(shortcut_settings::EditableActions()[6].command == 557 &&
+          std::string(shortcut_settings::EditableActions()[6].id) == "view.axis",
+          "axis action targets the real axis control");
+    Check(!shortcut_settings::FixedShortcuts().empty() &&
+          std::wstring(shortcut_settings::FixedText(21,1)).find(L"Ctrl+Z") != std::wstring::npos,
+          "read-only rows include the fixed undo chord");
+    Check(shortcut_settings::ValidSection(R"({"view.front":632})"),"a single function-key binding is accepted");
+    Check(!shortcut_settings::ValidSection(R"({"view.front":632,"view.back":632})"),"duplicate Ctrl+F9 rejected");
     Check(!shortcut_settings::ValidSection(R"({"view.front":583})"),"existing Ctrl+G is unavailable");
     Check(!shortcut_settings::ValidSection(R"({"view.front":"118"})"),"incorrect type rejected");
     Check(system_settings::WriteSection("shortcuts",R"({"futureField":{"preserve":42}})")==system_settings::Result::Ok,
@@ -273,7 +284,7 @@ void ShortcutChecks(const fs::path& directory) {
     auto write=[&](const char* json) {
         std::ofstream stream(profile,std::ios::binary|std::ios::trunc);stream<<json;stream.close();Check(stream.good(),"write input profile");
     };
-    write(R"({"format":"mms-shortcuts","version":1,"bindings":{"view.front":119,"viewport.toggleAxisGuide":118}})");
+    write(R"({"format":"mms-shortcuts","version":1,"bindings":{"view.front":119,"view.axis":118}})");
     Check(shortcut_settings::TransferFile(profile,true),"import two distinct assignments");
     Check(Section("shortcuts").At("futureField").At("preserve").UInt()==42,"preserve unknown local members");
     auto before=Bytes();
@@ -288,7 +299,7 @@ void ShortcutChecks(const fs::path& directory) {
     Check(front!=nullptr,"actual view command target exists");
     BYTE saved[256]{},test[256]{};Check(GetKeyboardState(saved) && SetKeyboardState(test),"thread-local keyboard modifiers");
     MSG msg{};msg.hwnd=window;msg.message=WM_KEYDOWN;msg.wParam=VK_F7;
-    Check(!shortcut_settings::Handle(view.get(),msg) && !shortcutClicks,"reserved action is neither consumed nor executed");
+    Check(!shortcut_settings::Handle(view.get(),msg) && !shortcutClicks,"unavailable action is neither consumed nor executed");
     msg.wParam=VK_F8;Check(shortcut_settings::Handle(view.get(),msg) && shortcutClicks==1,"configured view action dispatches its button once");
     msg.lParam=(1LL<<30);Check(!shortcut_settings::Handle(view.get(),msg) && shortcutClicks==1,"key repeat does not issue another command");
     msg.lParam=0;EnableWindow(front,FALSE);Check(!shortcut_settings::Handle(view.get(),msg),"disabled action stays unavailable");
@@ -304,7 +315,7 @@ void ShortcutChecks(const fs::path& directory) {
         shortcut_settings::Show(view.get(),window);
         std::printf("shortcut editor closed save=%d\n",save);
         KillTimer(nullptr,timer);
-        Check(Section("shortcuts").At("viewport.toggleAxisGuide").UInt()==(save ? VK_F6 : VK_F7),
+        Check(Section("shortcuts").At("view.axis").UInt()==(save ? VK_F6 : VK_F7),
               "save persists the edit and cancel discards it");
         std::printf("shortcut editor verified save=%d\n",save);
     }

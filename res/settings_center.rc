@@ -8,3 +8,19 @@ BEGIN
     LISTBOX 601, 8, 10, 100, 180, LBS_NOTIFY | WS_TABSTOP | WS_BORDER | WS_VSCROLL
     PUSHBUTTON "Close", IDCANCEL, 295, 197, 64, 17
 END
+
+// Shortcut editor. Uses the dialog font like the other settings windows so
+// rows, hotkey field and buttons scale together with the interface scale.
+9282 DIALOGEX 0, 0, 346, 254
+STYLE DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Keyboard shortcuts"
+FONT 9, "Segoe UI"
+BEGIN
+    LTEXT "", 110, 8, 8, 120, 13
+    LISTBOX 101, 8, 23, 330, 148, LBS_NOTIFY | WS_VSCROLL | WS_BORDER | LBS_NOINTEGRALHEIGHT | WS_TABSTOP
+    LTEXT "", 111, 8, 179, 58, 13
+    CONTROL "", 102, "msctls_hotkey32", WS_TABSTOP | WS_BORDER, 68, 177, 120, 15
+    LTEXT "", 112, 8, 198, 330, 30
+    DEFPUSHBUTTON "", IDOK, 232, 232, 48, 15
+    PUSHBUTTON "", IDCANCEL, 290, 232, 48, 15
+END

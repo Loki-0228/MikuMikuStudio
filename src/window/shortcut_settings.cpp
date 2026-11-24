@@ -1,48 +1,168 @@
 #include "mikumikustudio/shortcut_settings.hpp"
 #include "mikumikustudio/mmd_app.hpp"
+#include "mikumikustudio/ui_translation.hpp"
 #include "mikumikustudio/system_settings.hpp"
 #include "../app/settings_json.hpp"
 #include <commctrl.h>
 #include <commdlg.h>
+#include <algorithm>
 #include <array>
+#include <iterator>
 #include <optional>
 #include <fstream>
 #include <stdexcept>
 
 namespace mikumikustudio::shortcut_settings {
 namespace {
-struct Entry {
-    const char *id;
-    int command;
-    const wchar_t *labels[3];
+constexpr int kDialogResource = 9282;
+// Languages follow MMDApp::EnglishUI(): 0 Japanese, 1 English, 2 Chinese.
+constexpr const wchar_t *kUnset[3] = {L"未設定", L"Not set", L"未设置"};
+constexpr const wchar_t *kViewGroup[3] = {L"表示", L"View", L"视图"};
+constexpr const wchar_t *kTimelineGroup[3] = {L"タイムライン", L"Timeline", L"时间轴"};
+constexpr const wchar_t *kKeyGroup[3] = {L"キーフレーム", L"Keyframes", L"关键帧"};
+constexpr const wchar_t *kBoneGroup[3] = {L"ボーン", L"Bones", L"骨骼"};
+constexpr const wchar_t *kLetterGroup[3] = {L"文字キー", L"Letter keys", L"字母键"};
+constexpr const wchar_t *kEditGroup[3] = {L"編集キー", L"Edit keys", L"编辑键"};
+constexpr const wchar_t *kNumpadGroup[3] = {L"テンキー", L"Numpad", L"小键盘"};
+constexpr const wchar_t *kOtherGroup[3] = {L"その他", L"Other", L"其他"};
+
+// Every entry names a real main-window control: Handle() clicks it, so the
+// action behaves exactly like the user pressing that button. Only function
+// keys are offered because the letter, arrow, Delete, Enter and numpad
+// chords are polled by the legacy input pump in src/app/frame_modes.cpp and
+// cannot be suppressed by consuming a WM_KEYDOWN (see FixedShortcuts()).
+constexpr EditableAction kActions[] = {
+    {"view.front", 402, {L"表示", L"View", L"视图"}, {L"正面", L"Front view", L"正面"}},
+    {"view.back", 403, {L"表示", L"View", L"视图"}, {L"背面", L"Back view", L"背面"}},
+    {"view.top", 404, {L"表示", L"View", L"视图"}, {L"上面", L"Top view", L"上面"}},
+    {"view.left", 405, {L"表示", L"View", L"视图"}, {L"左面", L"Left view", L"左面"}},
+    {"view.right", 406, {L"表示", L"View", L"视图"}, {L"右面", L"Right view", L"右面"}},
+    {"view.bottom", 407, {L"表示", L"View", L"视图"}, {L"下面", L"Bottom view", L"下面"}},
+    {"view.axis", 557, {L"表示", L"View", L"视图"}, {L"座標軸の表示", L"Axis visibility", L"坐标轴显示"}},
+    {"edit.undo", 400, {L"タイムライン", L"Timeline", L"时间轴"}, {L"元に戻す", L"Undo", L"撤销"}},
+    {"edit.redo", 401, {L"タイムライン", L"Timeline", L"时间轴"}, {L"やり直し", L"Redo", L"重做"}},
+    {"timeline.play", 408, {L"タイムライン", L"Timeline", L"时间轴"}, {L"再生・停止", L"Play / stop", L"播放/停止"}},
+    {"timeline.prevFrame", 418, {L"タイムライン", L"Timeline", L"时间轴"}, {L"前のフレーム", L"Previous frame", L"上一帧"}},
+    {"timeline.nextFrame", 419, {L"タイムライン", L"Timeline", L"时间轴"}, {L"次のフレーム", L"Next frame", L"下一帧"}},
+    {"timeline.prevKey", 533, {L"タイムライン", L"Timeline", L"时间轴"}, {L"前のキーフレーム", L"Previous keyframe", L"上一关键帧"}},
+    {"timeline.nextKey", 532, {L"タイムライン", L"Timeline", L"时间轴"}, {L"次のキーフレーム", L"Next keyframe", L"下一关键帧"}},
+    {"timeline.firstFrame", 558, {L"タイムライン", L"Timeline", L"时间轴"}, {L"先頭フレーム", L"First frame", L"起始帧"}},
+    {"timeline.lastFrame", 559, {L"タイムライン", L"Timeline", L"时间轴"}, {L"最終フレーム", L"Last frame", L"结束帧"}},
+    {"key.rangeSelect", 415, {L"キーフレーム", L"Keyframes", L"关键帧"}, {L"範囲選択", L"Range select", L"范围选择"}},
+    {"key.vSelect", 416, {L"キーフレーム", L"Keyframes", L"关键帧"}, {L"縦選択", L"V-select", L"纵选择"}},
+    {"key.copy", 420, {L"キーフレーム", L"Keyframes", L"关键帧"}, {L"コピー", L"Copy", L"复制"}},
+    {"key.paste", 421, {L"キーフレーム", L"Keyframes", L"关键帧"}, {L"ペースト", L"Paste", L"粘贴"}},
+    {"key.reversePaste", 422, {L"キーフレーム", L"Keyframes", L"关键帧"}, {L"反転ペースト", L"Reverse paste", L"反转粘贴"}},
+    {"key.delete", 423, {L"キーフレーム", L"Keyframes", L"关键帧"}, {L"キーの削除", L"Delete keyframes", L"删除关键帧"}},
+    {"key.rangeScale", 424, {L"キーフレーム", L"Keyframes", L"关键帧"}, {L"拡大縮小", L"Scale range", L"帧区间缩放"}},
+    {"bone.selectAll", 494, {L"ボーン", L"Bones", L"骨骼"}, {L"全て選択", L"Select all", L"全选骨骼"}},
+    {"bone.selectUnregistered", 501, {L"ボーン", L"Bones", L"骨骼"}, {L"未登録を選択", L"Select unregistered", L"选择未登记骨骼"}},
+    {"bone.register", 500, {L"ボーン", L"Bones", L"骨骼"}, {L"登録", L"Register", L"登记关键帧"}},
+    {"bone.reset", 495, {L"ボーン", L"Bones", L"骨骼"}, {L"初期化", L"Reset", L"重置骨骼"}},
+    {"bone.copy", 496, {L"ボーン", L"Bones", L"骨骼"}, {L"コピー", L"Copy", L"复制骨骼帧"}},
+    {"bone.paste", 497, {L"ボーン", L"Bones", L"骨骼"}, {L"ペースト", L"Paste", L"粘贴骨骼帧"}},
+    {"bone.reversePaste", 498, {L"ボーン", L"Bones", L"骨骼"}, {L"反転ペースト", L"Reverse paste", L"反转粘贴骨骼帧"}},
 };
-constexpr Entry commands[]{
-    {"view.front", 402, {L"正面", L"Front view", L"正面"}},
-    {"view.back", 403, {L"背面", L"Back view", L"背面"}},
-    {"view.top", 404, {L"上面", L"Top view", L"上面"}},
-    {"view.left", 405, {L"左面", L"Left view", L"左面"}},
-    {"view.right", 406, {L"右面", L"Right view", L"右面"}},
-    {"view.bottom", 407, {L"下面", L"Bottom view", L"下面"}},
-    {"viewport.toggleAxisGuide",
-     0,
-     {L"显示／隐藏坐标轴辅助线（已预留）", L"Show / hide axis guide (reserved)", L"軸ガイド表示切替（予約）"}}};
-using Bindings = std::array<WORD, std::size(commands)>;
-using Result = system_settings::Result;
-constexpr Bindings defaults{0, 0, 0, 0, 0, 0, MAKEWORD(VK_F9, HOTKEYF_CONTROL)};
+
+// Read-only rows. Each chord is consumed before or outside shortcut_settings:
+// the polling pump (letters, arrows, Delete, Enter, Tab, numpad), the window
+// procedure (Alt+Enter, Esc), a menu command reachable from a letter chord,
+// or a plugin. They are shown so the settings page lists the whole map; they
+// are not persisted.
+constexpr FixedShortcut kFixed[] = {
+    {{L"文字キー", L"Letter keys", L"字母键"}, {L"背景の黒化", L"Black background", L"黑色背景开关"}, {L"B", L"B", L"B"}},
+    {{L"文字キー", L"Letter keys", L"字母键"}, {L"ペースト", L"Paste", L"粘贴"}, {L"Ctrl+V", L"Ctrl+V", L"Ctrl+V"}},
+    {{L"文字キー", L"Letter keys", L"字母键"}, {L"モデル非表示", L"Character non-display", L"模型非显示"}, {L"Shift+V", L"Shift+V", L"Shift+V"}},
+    {{L"文字キー", L"Letter keys", L"字母键"}, {L"半透明化", L"Character transparent", L"半透明化"}, {L"V", L"V", L"V"}},
+    {{L"文字キー", L"Letter keys", L"字母键"}, {L"コピー", L"Copy", L"复制帧"}, {L"Ctrl+C", L"Ctrl+C", L"Ctrl+C"}},
+    {{L"文字キー", L"Letter keys", L"字母键"}, {L"ボーン選択切替", L"Bone selection toggle", L"骨骼选择模式切换"}, {L"C", L"C", L"C"}},
+    {{L"文字キー", L"Letter keys", L"字母键"}, {L"全ての表情フレーム登録", L"Register all facial frames", L"登记全部表情帧"}, {L"H", L"H", L"H"}},
+    {{L"文字キー", L"Letter keys", L"字母键"}, {L"空フレーム挿入（ボーン/カメラ）", L"Insert frame line (bone/camera)", L"插入帧列（骨骼/相机）"}, {L"I", L"I", L"I"}},
+    {{L"文字キー", L"Letter keys", L"字母键"}, {L"列フレーム削除（ボーン/カメラ）", L"Delete frame line (bone/camera)", L"删除帧列（骨骼/相机）"}, {L"K", L"K", L"K"}},
+    {{L"文字キー", L"Letter keys", L"字母键"}, {L"空フレーム挿入（表情/照明）", L"Insert frame line (facial/light)", L"插入帧列（表情/照明）"}, {L"U", L"U", L"U"}},
+    {{L"文字キー", L"Letter keys", L"字母键"}, {L"列フレーム削除（表情/照明）", L"Delete frame line (facial/light)", L"删除帧列（表情/照明）"}, {L"J", L"J", L"J"}},
+    {{L"文字キー", L"Letter keys", L"字母键"}, {L"指定フレームへ", L"Go to frame", L"跳到指定帧"}, {L"G", L"G", L"G"}},
+    {{L"文字キー", L"Letter keys", L"字母键"}, {L"セルフ影合成", L"Self-shadow composition", L"自身阴影合成"}, {L"Shift+G", L"Shift+G", L"Shift+G"}},
+    {{L"文字キー", L"Letter keys", L"字母键"}, {L"高精度影の案内", L"Fine shadow notice", L"精细阴影提示"}, {L"Ctrl+G", L"Ctrl+G", L"Ctrl+G"}},
+    {{L"文字キー", L"Letter keys", L"字母键"}, {L"変換チャンネル切替", L"Switch transform channel", L"切换变换通道"}, {L"L", L"L", L"L"}},
+    {{L"文字キー", L"Letter keys", L"字母键"}, {L"上書き保存", L"Save", L"保存"}, {L"Ctrl+S", L"Ctrl+S", L"Ctrl+S"}},
+    {{L"文字キー", L"Letter keys", L"字母键"}, {L"未登録ボーンを選択", L"Select unregistered bones", L"选择未登记骨骼"}, {L"S", L"S", L"S"}},
+    {{L"文字キー", L"Letter keys", L"字母键"}, {L"再生・停止", L"Play / stop", L"播放/停止"}, {L"P", L"P", L"P"}},
+    {{L"文字キー", L"Letter keys", L"字母键"}, {L"別フレームへペースト", L"Paste to specified frame", L"粘贴到指定帧"}, {L"F", L"F", L"F"}},
+    {{L"文字キー", L"Letter keys", L"字母键"}, {L"やり直し", L"Redo", L"重做"}, {L"Ctrl+X", L"Ctrl+X", L"Ctrl+X"}},
+    {{L"文字キー", L"Letter keys", L"字母键"}, {L"カメラモード", L"Camera mode", L"相机编辑模式"}, {L"X", L"X", L"X"}},
+    {{L"文字キー", L"Letter keys", L"字母键"}, {L"元に戻す", L"Undo", L"撤销"}, {L"Ctrl+Z", L"Ctrl+Z", L"Ctrl+Z"}},
+    {{L"文字キー", L"Letter keys", L"字母键"}, {L"照明モード", L"Light mode", L"照明编辑模式"}, {L"Z", L"Z", L"Z"}},
+    {{L"文字キー", L"Letter keys", L"字母键"}, {L"全て選択", L"Select all bones", L"全选骨骼"}, {L"A", L"A", L"A"}},
+    {{L"文字キー", L"Letter keys", L"字母键"}, {L"中心位置バイアス", L"Apply center position bias", L"中心位置偏移"}, {L"D", L"D", L"D"}},
+    {{L"文字キー", L"Letter keys", L"字母键"}, {L"ボーンフレーム位置角度補正", L"Multiply bone frame", L"骨骼帧位置角度补正"}, {L"R", L"R", L"R"}},
+    {{L"編集キー", L"Edit keys", L"编辑键"}, {L"前のフレーム", L"Previous frame", L"上一帧"}, {L"←", L"←", L"←"}},
+    {{L"編集キー", L"Edit keys", L"编辑键"}, {L"次のフレーム", L"Next frame", L"下一帧"}, {L"→", L"→", L"→"}},
+    {{L"編集キー", L"Edit keys", L"编辑键"}, {L"前のキーフレーム", L"Previous keyframe", L"上一关键帧"}, {L"Ctrl+←", L"Ctrl+←", L"Ctrl+←"}},
+    {{L"編集キー", L"Edit keys", L"编辑键"}, {L"次のキーフレーム", L"Next keyframe", L"下一关键帧"}, {L"Ctrl+→", L"Ctrl+→", L"Ctrl+→"}},
+    {{L"編集キー", L"Edit keys", L"编辑键"}, {L"前の編集対象", L"Previous edit target", L"上一个编辑目标"}, {L"↑", L"↑", L"↑"}},
+    {{L"編集キー", L"Edit keys", L"编辑键"}, {L"次の編集対象", L"Next edit target", L"下一个编辑目标"}, {L"↓", L"↓", L"↓"}},
+    {{L"編集キー", L"Edit keys", L"编辑键"}, {L"キーの削除", L"Delete selected keyframes", L"删除选中关键帧"}, {L"Delete", L"Delete", L"Delete"}},
+    {{L"編集キー", L"Edit keys", L"编辑键"}, {L"キー登録", L"Register keyframe", L"登记关键帧"}, {L"Enter", L"Enter", L"Enter"}},
+    {{L"編集キー", L"Edit keys", L"编辑键"}, {L"パネルのフォーカス移動", L"Move panel focus", L"切换面板焦点"}, {L"Tab", L"Tab", L"Tab"}},
+    {{L"編集キー", L"Edit keys", L"编辑键"}, {L"逆方向へフォーカス移動", L"Move focus backwards", L"反向切换焦点"}, {L"Shift+Tab", L"Shift+Tab", L"Shift+Tab"}},
+    {{L"編集キー", L"Edit keys", L"编辑键"}, {L"自動補間の切替", L"Toggle automatic interpolation", L"切换自动插值"}, {L"]", L"]", L"]"}},
+    {{L"編集キー", L"Edit keys", L"编辑键"}, {L"全画面解除・録画終了", L"Leave fullscreen / stop recording", L"退出全屏／结束录制"}, {L"Esc", L"Esc", L"Esc"}},
+    {{L"テンキー", L"Numpad", L"小键盘"}, {L"正面プリセット", L"Front view preset", L"正面视角预设"}, {L"テンキー2", L"Numpad 2", L"小键盘2"}},
+    {{L"テンキー", L"Numpad", L"小键盘"}, {L"ヨー +90°", L"Yaw +90°", L"偏航 +90°"}, {L"テンキー4", L"Numpad 4", L"小键盘4"}},
+    {{L"テンキー", L"Numpad", L"小键盘"}, {L"ヨー −90°", L"Yaw -90°", L"偏航 −90°"}, {L"テンキー6", L"Numpad 6", L"小键盘6"}},
+    {{L"テンキー", L"Numpad", L"小键盘"}, {L"ヨー 180°", L"Yaw 180°", L"偏航 180°"}, {L"テンキー8", L"Numpad 8", L"小键盘8"}},
+    {{L"テンキー", L"Numpad", L"小键盘"}, {L"上面図", L"Top view", L"顶视图"}, {L"テンキー5", L"Numpad 5", L"小键盘5"}},
+    {{L"テンキー", L"Numpad", L"小键盘"}, {L"ローアングル", L"Low angle view", L"近地视角"}, {L"テンキー1", L"Numpad 1", L"小键盘1"}},
+    {{L"テンキー", L"Numpad", L"小键盘"}, {L"視点リセット", L"Reset view", L"视角重置"}, {L"テンキー0", L"Numpad 0", L"小键盘0"}},
+    {{L"その他", L"Other", L"其他"}, {L"フルスクリーン", L"Fullscreen", L"全屏切换"}, {L"Alt+Enter", L"Alt+Enter", L"Alt+Enter"}},
+    {{L"その他", L"Other", L"其他"}, {L"MMV エフェクト有効化（プラグイン）", L"MMV effect toggle (plugin)", L"MMV 效果启用（插件）"}, {L"Ctrl+Shift+E", L"Ctrl+Shift+E", L"Ctrl+Shift+E"}},
+    {{L"その他", L"Other", L"其他"}, {L"曲線エディタのショートカット（エディタ内の説明を参照）", L"Curve editor keys (see the editor's own help)", L"曲线编辑器快捷键（见编辑器内说明）"}, {L"—", L"—", L"—"}},
+};
+
+constexpr std::size_t kActionCount = std::size(kActions);
+constexpr const wchar_t *kShortcutTitle[3] = {L"ショートカット設定", L"Keyboard shortcuts", L"快捷键设置"};
+constexpr const wchar_t *kShortcutCaption[3] = {L"ショートカット", L"Shortcuts", L"快捷键"};
+constexpr const wchar_t *kHintText[3] = {
+    L"F1～F24 と Ctrl・Shift を組み合わせられます。Backspace で解除。文字キー・方向キー・Delete・Enter などは固定で、ここでは変更できません。",
+    L"Use F1–F24 with optional Ctrl or Shift; Backspace clears. Letter keys, arrows, Delete and Enter are fixed shortcuts and cannot be changed here.",
+    L"只能使用 F1～F24，可加 Ctrl 或 Shift，退格键清除。字母键、方向键、Delete、Enter 等是固定快捷键，不能在这里修改。"};
+constexpr const wchar_t *kActionLabel[3] = {L"動作(&A)", L"&Action", L"操作(&A)"};
+constexpr const wchar_t *kKeyLabel[3] = {L"キー(&K)", L"Shor&tcut", L"快捷键(&K)"};
+constexpr const wchar_t *kSaveText[3] = {L"保存", L"Save", L"保存"};
+constexpr const wchar_t *kCancelText[3] = {L"キャンセル", L"Cancel", L"取消"};
+constexpr const wchar_t *kInvalidText[3] = {
+    L"このキーは使用中か、設定できません。F1～F24（Ctrl・Shift 可）だけを使えます。",
+    L"This key is in use or unsupported. Use only F1–F24 with optional Ctrl or Shift.",
+    L"此组合已占用或不受支持。只能使用 F1～F24（可加 Ctrl 或 Shift）。"};
+constexpr const wchar_t *kReadFailure[3] = {
+    L"ショートカット設定を開けません。", L"Could not open keyboard settings.", L"无法读取快捷键设置。"};
+constexpr const wchar_t *kWriteFailure[3] = {
+    L"保存できません。設定を開き直してください。", L"Could not save. Reopen settings and try again.",
+    L"保存失败。请重新打开设置后重试。"};
+constexpr const wchar_t *kOpenGroup[3] = {L"変更できるショートカット", L"Editable shortcuts", L"可修改的快捷键"};
+constexpr const wchar_t *kFixedGroup[3] = {L"固定ショートカット", L"Fixed shortcuts", L"固定快捷键"};
+
+int Language(int value) { return value < 0 ? 0 : value > 2 ? 2 : value; }
+const wchar_t *Local(const wchar_t *const texts[3], int language) {
+    return texts[Language(language)];
+}
+
+using Bindings = std::vector<WORD>;
 struct Config {
-    Bindings bindings = defaults;
+    Bindings bindings = Bindings(kActionCount, 0);
     std::optional<std::string> original;
 };
 std::optional<Bindings> cached;
-const wchar_t *Label(int lang, const wchar_t *zh, const wchar_t *en, const wchar_t *ja) {
-    return lang == 2 ? zh : lang == 1 ? en : ja;
+Bindings Defaults() { return Bindings(kActionCount, 0); }
+
+void Error(HWND owner, int language, const wchar_t *const texts[3]) {
+    MessageBoxW(owner, Local(texts, language), Local(kShortcutCaption, language), MB_OK | MB_ICONWARNING);
 }
-void Error(HWND owner, int lang, const wchar_t *zh, const wchar_t *en, const wchar_t *ja) {
-    MessageBoxW(owner, Label(lang, zh, en, ja), Label(lang, L"快捷键", L"Shortcuts", L"ショートカット"),
-                MB_OK | MB_ICONWARNING);
-}
+
 // Letter keys and the numeric keypad are polled independently by the legacy
-// input pump. Its handlers cannot be suppressed by consuming a WM_KEYDOWN.
+// input pump. Its handlers cannot be suppressed by consuming a WM_KEYDOWN,
+// so only function keys (plus Ctrl/Shift) are offered for rebinding.
 bool Supported(unsigned chord) {
     if (!chord)
         return true;
@@ -50,12 +170,13 @@ bool Supported(unsigned chord) {
     return chord <= 0xffff && !(HIBYTE(chord) & ~(HOTKEYF_SHIFT | HOTKEYF_CONTROL)) && key >= VK_F1 &&
            key <= VK_F24 && !(key == VK_F10 && !HIBYTE(chord));
 }
+
 Bindings Decode(const plugins::Json &obj) {
     if (obj.kind != plugins::Json::Object)
         throw std::invalid_argument("bindings");
-    Bindings result = defaults;
-    for (size_t i = 0; i < result.size(); ++i) {
-        const auto it = obj.object.find(commands[i].id);
+    Bindings result = Defaults();
+    for (std::size_t i = 0; i < result.size(); ++i) {
+        const auto it = obj.object.find(kActions[i].id);
         if (it == obj.object.end())
             continue;
         const auto value = it->second.UInt();
@@ -63,8 +184,8 @@ Bindings Decode(const plugins::Json &obj) {
             throw std::invalid_argument("key");
         result[i] = static_cast<WORD>(value);
     }
-    for (size_t i = 0; i < result.size(); ++i)
-        for (size_t j = 0; j < i; ++j)
+    for (std::size_t i = 0; i < result.size(); ++i)
+        for (std::size_t j = 0; j < i; ++j)
             if (result[i] && result[i] == result[j])
                 throw std::invalid_argument("duplicate");
     return result;
@@ -72,16 +193,16 @@ Bindings Decode(const plugins::Json &obj) {
 Config Read() {
     std::string text;
     const auto status = system_settings::ReadSection("shortcuts", text);
-    if (status == Result::Missing)
+    if (status == system_settings::Result::Missing)
         return {};
-    if (status != Result::Ok)
+    if (status != system_settings::Result::Ok)
         throw std::runtime_error("read");
     return {Decode(plugins::Json::Parse(text)), text};
 }
 std::string Encode(const Config &config) {
     auto obj = plugins::Json::Parse(config.original.value_or("{}"));
-    for (size_t i = 0; i < config.bindings.size(); ++i)
-        obj.object[commands[i].id] = plugins::Json::Parse(std::to_string(config.bindings[i]));
+    for (std::size_t i = 0; i < config.bindings.size(); ++i)
+        obj.object[kActions[i].id] = plugins::Json::Parse(std::to_string(config.bindings[i]));
     return settings_json::Serialize(obj);
 }
 void Save(const Config &config, const plugins::Json *imported = nullptr) {
@@ -92,50 +213,79 @@ void Save(const Config &config, const plugins::Json *imported = nullptr) {
     }
     const auto result = system_settings::CompareExchangeSection(
         "shortcuts", config.original ? &*config.original : nullptr, settings_json::Serialize(object));
-    if (result != Result::Ok)
+    if (result != system_settings::Result::Ok)
         throw std::runtime_error("write");
     cached = config.bindings;
 }
+// Bindings shown outside the editor. A broken settings file must not keep the
+// list from opening; the rows simply show "not set".
+const Bindings &DisplayBindings() {
+    if (!cached) {
+        try {
+            cached = Read().bindings;
+        } catch (...) {
+            cached = Defaults();
+        }
+    }
+    return *cached;
+}
+std::wstring RowText(const wchar_t *const group[3], const wchar_t *const label[3], const wchar_t *keys,
+                     int language) {
+    std::wstring text = Local(group, language);
+    text += L" · ";
+    text += Local(label, language);
+    text += L"    ";
+    text += keys;
+    return text;
+}
+std::wstring BindingText(unsigned chord, int language) {
+    return chord ? ChordText(chord) : Local(kUnset, language);
+}
+void FillList(HWND list, int language, const Bindings &bindings) {
+    for (std::size_t i = 0; i < kActionCount; ++i)
+        SendMessageW(list, LB_ADDSTRING, 0,
+            reinterpret_cast<LPARAM>(
+                RowText(kActions[i].group, kActions[i].label, BindingText(bindings[i], language).c_str(), language)
+                    .c_str()));
+    // A listbox copies item text before returning; the temporary above can die.
+}
+void ReplaceRow(HWND list, int index, const wchar_t *text) {
+    const LRESULT selected = SendMessageW(list, LB_GETCURSEL, 0, 0);
+    std::wstring copy = text ? text : L"";
+    SendMessageW(list, LB_DELETESTRING, index, 0);
+    SendMessageW(list, LB_INSERTSTRING, index, reinterpret_cast<LPARAM>(copy.c_str()));
+    SendMessageW(list, LB_SETCURSEL, selected, 0);
+}
 
 struct Editor {
-    int lang;
+    int language;
     Config config;
     int selected = 0;
 };
-constexpr int actions = 101, binding = 102;
+constexpr int actionsId = 101, bindingId = 102;
 INT_PTR CALLBACK Dialog(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     auto *s = reinterpret_cast<Editor *>(GetWindowLongPtrW(w, DWLP_USER));
     if (msg == WM_INITDIALOG) {
         s = reinterpret_cast<Editor *>(lp);
         SetWindowLongPtrW(w, DWLP_USER, reinterpret_cast<LONG_PTR>(s));
-        const int l = s->lang;
-        SetWindowTextW(w, Label(l, L"快捷键设置", L"Keyboard shortcuts", L"ショートカット設定"));
-        auto add = [&](const wchar_t *cls, const wchar_t *caption, DWORD style, int id, int x, int y, int width,
-                       int height) {
-            RECT rect{x, y, x + width, y + height};
-            MapDialogRect(w, &rect);
-            auto control = CreateWindowExW(0, cls, caption, WS_CHILD | WS_VISIBLE | style, rect.left, rect.top,
-                                           rect.right - rect.left, rect.bottom - rect.top, w,
-                                           reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),
-                                           GetModuleHandleW(nullptr), nullptr);
-            SendMessageW(control, WM_SETFONT, reinterpret_cast<WPARAM>(GetStockObject(DEFAULT_GUI_FONT)), TRUE);
-            return control;
-        };
-        add(L"STATIC", Label(l, L"操作(&A)", L"&Action", L"操作(&A)"), 0, -1, 8, 9, 50, 13);
-        auto combo = add(L"COMBOBOX", L"", WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST, actions, 60, 7, 185, 135);
-        for (const auto &cmd : commands)
-            SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(cmd.labels[l == 2 ? 0 : l == 1 ? 1 : 2]));
-        SendMessageW(combo, CB_SETCURSEL, 0, 0);
-        add(L"STATIC", Label(l, L"快捷键(&K)", L"Shor&tcut", L"キー(&K)"), 0, -1, 8, 33, 50, 13);
-        auto hotkey = add(HOTKEY_CLASSW, L"", WS_TABSTOP | WS_BORDER, binding, 60, 31, 185, 16);
+        const int l = s->language;
+        SetWindowTextW(w, Local(kShortcutTitle, l));
+        SetDlgItemTextW(w, 110, Local(kActionLabel, l));
+        SetDlgItemTextW(w, 111, Local(kKeyLabel, l));
+        SetDlgItemTextW(w, 112, Local(kHintText, l));
+        SetDlgItemTextW(w, IDOK, Local(kSaveText, l));
+        SetDlgItemTextW(w, IDCANCEL, Local(kCancelText, l));
+        const auto list = GetDlgItem(w, actionsId);
+        const auto hotkey = GetDlgItem(w, bindingId);
+        const auto font = reinterpret_cast<HFONT>(SendMessageW(w, WM_GETFONT, 0, 0));
+        if (font) {
+            SendMessageW(list, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
+            SendMessageW(hotkey, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
+        }
+        FillList(list, l, s->config.bindings);
+        SendMessageW(list, LB_SETCURSEL, 0, 0);
         SendMessageW(hotkey, HKM_SETHOTKEY, s->config.bindings[0], 0);
-        add(L"STATIC",
-            Label(l, L"支持 F1～F24，可组合 Ctrl、Shift。退格清除。",
-                  L"Use F1–F24 with optional Ctrl or Shift. Backspace clears.",
-                  L"F1～F24 と Ctrl・Shift を組み合わせられます。Backspace で解除。"),
-            0, -1, 8, 55, 237, 25);
-        add(L"BUTTON", Label(l, L"保存", L"Save", L"保存"), WS_TABSTOP | BS_DEFPUSHBUTTON, IDOK, 140, 87, 48, 15);
-        add(L"BUTTON", Label(l, L"取消", L"Cancel", L"キャンセル"), WS_TABSTOP, IDCANCEL, 196, 87, 49, 15);
+        SetFocus(list);
         return TRUE;
     }
     if (!s)
@@ -146,32 +296,37 @@ INT_PTR CALLBACK Dialog(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     }
     if (msg != WM_COMMAND)
         return FALSE;
-    const bool switching = LOWORD(wp) == actions && HIWORD(wp) == CBN_SELCHANGE;
+    const bool switching = LOWORD(wp) == actionsId && HIWORD(wp) == LBN_SELCHANGE;
     if (!switching && LOWORD(wp) != IDOK)
         return FALSE;
-    const auto key = static_cast<WORD>(SendDlgItemMessageW(w, binding, HKM_GETHOTKEY, 0, 0));
+    const auto key = static_cast<WORD>(SendDlgItemMessageW(w, bindingId, HKM_GETHOTKEY, 0, 0));
     bool valid = Supported(key);
-    for (size_t i = 0; i < s->config.bindings.size(); ++i)
-        if (i != static_cast<size_t>(s->selected) && key && s->config.bindings[i] == key)
+    for (std::size_t i = 0; i < s->config.bindings.size(); ++i)
+        if (i != static_cast<std::size_t>(s->selected) && key && s->config.bindings[i] == key)
             valid = false;
     if (!valid) {
-        Error(w, s->lang, L"此组合已占用或不受支持。", L"This shortcut is in use or unsupported.",
-              L"このキーは使用中か、設定できません。");
-        SendDlgItemMessageW(w, actions, CB_SETCURSEL, s->selected, 0);
-        SetFocus(GetDlgItem(w, binding));
+        Error(w, s->language, kInvalidText);
+        SendDlgItemMessageW(w, actionsId, LB_SETCURSEL, s->selected, 0);
+        SetFocus(GetDlgItem(w, bindingId));
         return TRUE;
     }
-    s->config.bindings[s->selected] = key;
+    const int previous = s->selected;
+    s->config.bindings[previous] = key;
+    ReplaceRow(GetDlgItem(w, actionsId), previous,
+               RowText(kActions[previous].group, kActions[previous].label, BindingText(key, s->language).c_str(),
+                       s->language)
+                   .c_str());
     if (switching) {
-        s->selected = static_cast<int>(SendDlgItemMessageW(w, actions, CB_GETCURSEL, 0, 0));
-        SendDlgItemMessageW(w, binding, HKM_SETHOTKEY, s->config.bindings[s->selected], 0);
+        s->selected = static_cast<int>(SendDlgItemMessageW(w, actionsId, LB_GETCURSEL, 0, 0));
+        if (s->selected < 0)
+            s->selected = previous;
+        SendDlgItemMessageW(w, bindingId, HKM_SETHOTKEY, s->config.bindings[s->selected], 0);
     } else {
         try {
             Save(s->config);
             EndDialog(w, IDOK);
         } catch (...) {
-            Error(w, s->lang, L"保存失败。请重新打开设置后重试。",
-                  L"Could not save. Reopen settings and try again.", L"保存できません。設定を開き直してください。");
+            Error(w, s->language, kWriteFailure);
         }
     }
     return TRUE;
@@ -192,10 +347,46 @@ void ExportFile(const std::filesystem::path &target, const std::string &text) {
         throw;
     }
 }
+} // namespace
+
+const std::vector<EditableAction> &EditableActions() {
+    static const std::vector<EditableAction> table(std::begin(kActions), std::end(kActions));
+    return table;
 }
-void Reload() {
-    cached.reset();
+const std::vector<FixedShortcut> &FixedShortcuts() {
+    static const std::vector<FixedShortcut> table(std::begin(kFixed), std::end(kFixed));
+    return table;
 }
+std::wstring ChordText(unsigned chord) {
+    if (!chord)
+        return {};
+    std::wstring text;
+    if (HIBYTE(chord) & HOTKEYF_CONTROL)
+        text += L"Ctrl+";
+    if (HIBYTE(chord) & HOTKEYF_SHIFT)
+        text += L"Shift+";
+    const unsigned key = LOBYTE(chord);
+    if (key >= VK_F1 && key <= VK_F24) {
+        text += L"F";
+        text += std::to_wstring(key - VK_F1 + 1);
+    } else {
+        text += static_cast<wchar_t>(key);
+    }
+    return text;
+}
+std::wstring EditableText(std::size_t index, int language) {
+    if (index >= kActionCount)
+        return {};
+    return RowText(kActions[index].group, kActions[index].label,
+                   BindingText(DisplayBindings()[index], language).c_str(), language);
+}
+std::wstring FixedText(std::size_t index, int language) {
+    const auto &rows = FixedShortcuts();
+    if (index >= rows.size())
+        return {};
+    return RowText(rows[index].group, rows[index].label, Local(rows[index].keys, language), language);
+}
+void Reload() { cached.reset(); }
 bool ValidSection(std::string_view json) {
     try {
         Decode(plugins::Json::Parse(json));
@@ -209,19 +400,11 @@ void Show(MMDApp *app, HWND owner) {
         Editor state{app->EnglishUI(), Read()};
         INITCOMMONCONTROLSEX controls{sizeof(controls), ICC_HOTKEY_CLASS};
         InitCommonControlsEx(&controls);
-        struct {
-            DLGTEMPLATE dialog;
-            WORD menu, cls, title;
-        } layout{};
-        layout.dialog.style = WS_POPUP | WS_CAPTION | WS_SYSMENU | DS_MODALFRAME | DS_CENTER;
-        layout.dialog.cx = 254;
-        layout.dialog.cy = 110;
-        if (DialogBoxIndirectParamW(GetModuleHandleW(nullptr), &layout.dialog, owner, Dialog,
-                                    reinterpret_cast<LPARAM>(&state)) == -1)
+        if (UiDialogBoxParamW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(kDialogResource), owner, Dialog,
+                              reinterpret_cast<LPARAM>(&state)) == -1)
             throw std::runtime_error("dialog");
     } catch (...) {
-        Error(owner, app->EnglishUI(), L"无法读取快捷键设置。", L"Could not open keyboard settings.",
-              L"ショートカット設定を開けません。");
+        Error(owner, app->EnglishUI(), kReadFailure);
     }
 }
 void Transfer(MMDApp *app, HWND owner, bool importing) {
@@ -239,9 +422,7 @@ void Transfer(MMDApp *app, HWND owner, bool importing) {
     if (!(importing ? GetOpenFileNameW(&file) : GetSaveFileNameW(&file)))
         return;
     if (!TransferFile(path, importing))
-        Error(owner, l, L"配置读写失败。请检查文件格式、按键冲突及写入权限。",
-              L"Transfer failed. Check the file format, shortcut conflicts and write access.",
-              L"入出力できません。形式・キーの重複・アクセス権を確認してください。");
+        Error(owner, l, importing ? kReadFailure : kWriteFailure);
 }
 bool TransferFile(const std::filesystem::path &path, bool importing) {
     try {
@@ -288,10 +469,10 @@ bool Handle(MMDApp *app, const MSG &msg) {
     if (GetKeyState(VK_SHIFT) & 0x8000)
         mods |= HOTKEYF_SHIFT;
     const auto chord = MAKEWORD(msg.wParam, mods);
-    for (size_t i = 0; i < cached->size(); ++i) {
-        if ((*cached)[i] != chord || !commands[i].command)
+    for (std::size_t i = 0; i < cached->size(); ++i) {
+        if ((*cached)[i] != chord)
             continue;
-        auto button = GetDlgItem(main, commands[i].command);
+        auto button = GetDlgItem(main, kActions[i].command);
         if (!button || !IsWindowEnabled(button))
             return false;
         SendMessageW(button, BM_CLICK, 0, 0);
@@ -299,4 +480,4 @@ bool Handle(MMDApp *app, const MSG &msg) {
     }
     return false;
 }
-}
+} // namespace mikumikustudio::shortcut_settings
