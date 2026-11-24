@@ -1329,6 +1329,17 @@ void PrepublicationSaveTest(MMDApp* app, const std::wstring& mode) {
 int wmain(int argc, wchar_t** argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     std::puts("SAVE_TEST phase=start");
+    const auto* editorModelPath = _wgetenv(L"MMS_EDITOR_MODEL_LOAD_VIEW_TEST");
+    if (editorModelPath) {
+        Check(!build_profile::original, "editor history import requires a modern build");
+        constexpr size_t prefix = _countof(isolated_test_desktop::childOption) - 1;
+        const bool child = argc == 3 && !wcsncmp(argv[1], isolated_test_desktop::childOption, prefix);
+        Check(child || argc == 2, "supply only the editor import artifact directory");
+        const auto startup = isolated_test_desktop::Start(child ? argv[1] + prefix : nullptr, argc, argv);
+        if (!startup.runHere) return static_cast<int>(startup.exitCode);
+        --argc;
+        ++argv;
+    }
     const bool numberedOnly = argc == 3 && std::wstring(argv[2]) == L"--numbered-only";
     const bool saveAsGenerationOnly = argc == 3 && std::wstring(argv[2]) == L"--save-as-generation-only";
     const bool saveCaptureCloseOnly = argc == 3 && std::wstring(argv[2]) == L"--save-capture-close-only";
@@ -1418,6 +1429,14 @@ int wmain(int argc, wchar_t** argv) {
         ShutdownCleanup(app); g_Block = nullptr; delete app; UnhookWindowsHookEx(hook);
         std::printf("PASS numbered save checks=%u\n", checks); return 0;
     }
+#if !MMD_ORIGINAL_PROFILE
+    if (editorModelPath) {
+        CheckEditorModelLoadView(app, editorModelPath);
+        ShutdownCleanup(app); g_Block = nullptr; delete app; UnhookWindowsHookEx(hook);
+        std::printf("PASS ordinary editor model import checks=%u\n", checks);
+        return 0;
+    }
+#endif
     if (const auto* modelPath = _wgetenv(L"MMS_MODEL_LOAD_VIEW_TEST"); modelPath && !cacheSaveChecks) {
         CheckModelLoadView(app, modelPath);
         ShutdownCleanup(app); g_Block = nullptr; delete app; UnhookWindowsHookEx(hook);

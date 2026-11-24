@@ -1,7 +1,53 @@
 #pragma once
 #include "mikumikustudio/model.hpp"
+#if !MMD_ORIGINAL_PROFILE
+#include "../src/plugins/native_object_commands.hpp"
+#endif
 #include <array>
 #include <cmath>
+
+#if !MMD_ORIGINAL_PROFILE
+inline void CheckEditorModelLoadView(mikumikustudio::MMDApp* app, const wchar_t* modelPath) {
+    using namespace mikumikustudio;
+    const auto import = [&] {
+        MmsResult result = MMS_E_FAILED;
+        Check(plugins::TryImportModelWithHistory(app, modelPath, false, result),
+              "ordinary editor history handles the model import");
+        if (result != MMS_OK) std::printf("Editor import result=%d\n", int(result));
+        Check(result == MMS_OK, "ordinary editor history commits the model import");
+    };
+    Check(app->CameraMode() && !app->ModelSlot(0), "start in the empty camera panel");
+    app->state.followCameraEnabled = 0;
+    app->ViewOffsetX() = 3.25f;
+    app->ViewOffsetY() = -4.5f;
+    app->CameraDistance() = -61.25f;
+    app->state.coordinateSystem = 2;
+    import();
+    Check(!app->CameraMode() && app->SelectedModelSlot() == 0 && app->SelectedModel() &&
+          app->state.coordinateSystem == 0, "first editor import enters the model panel");
+    Check(app->ViewOffsetX() == 3.25f && app->ViewOffsetY() == -4.5f &&
+          app->CameraDistance() == -61.25f, "untracked editor import preserves pan and distance");
+
+    const auto first = app->ModelSlot(0);
+    app->state.coordinateSystem = 2;
+    import();
+    Check(!app->CameraMode() && app->SelectedModelSlot() == 1 && app->SelectedModel() &&
+          app->SelectedModel() != first && app->ModelSlot(0) == first && app->state.coordinateSystem == 2,
+          "second editor import selects the new model and preserves model coordinates");
+
+    SendDlgItemMessageW(app->MainWindow(), panel::kMainComboModel, CB_SETCURSEL, 0, 0);
+    ApplyModelComboSelection(app);
+    Check(app->CameraMode(), "switch to the camera panel before tracked import");
+    app->state.followCameraEnabled = 1;
+    app->ViewOffsetX() = -2.5f;
+    app->ViewOffsetY() = 6.75f;
+    import();
+    Check(!app->CameraMode() && app->SelectedModelSlot() == 2 && app->SelectedModel() &&
+          app->ViewOffsetX() == 0 && app->ViewOffsetY() == 0,
+          "tracked editor import selects the model and clears both pan offsets");
+    Check(!IsWindowVisible(app->MainWindow()), "editor import probe stays hidden");
+}
+#endif
 
 inline void CheckModelLoadView(mikumikustudio::MMDApp* app, const wchar_t* modelPath) {
     using namespace mikumikustudio;
