@@ -729,7 +729,15 @@ bool TryImport(MMDApp* app, const wchar_t* path, bool model, bool showInfo,
             if (admission == MMS_OK)
                 admission = history->PrepareNative(label, std::move(change), transaction,
                     SharedHistory::NativeIntent::ExplicitCommit, editorModel ? &budget : nullptr);
-            const bool withoutUndo = editorModel && (budget.limitBytes || admission == MMS_E_UNSUPPORTED || admission == MMS_E_NOT_READY);
+            // A failure to retain the undo record must never refuse a model that
+            // the private loader and the live publication can still present.
+            // The byte budget always reports limitBytes; preparation can also
+            // fail on its own native allocation or capacity check and report
+            // MMS_E_MEMORY without a budget. Both drop the undo entry, keep the
+            // earlier journal and publish the import unrecorded.
+            const bool withoutUndo = editorModel && admission != MMS_OK &&
+                (budget.limitBytes != 0 || admission == MMS_E_UNSUPPORTED ||
+                 admission == MMS_E_NOT_READY || admission == MMS_E_MEMORY);
             if (withoutUndo) {
                 warnAboutBudget = budget.limitBytes != 0;
                 if (scope.ClosingRequested() || (ordinary && NativeHistory(app) != history)) return MMS_E_STALE;

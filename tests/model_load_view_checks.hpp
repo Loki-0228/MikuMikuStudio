@@ -1,6 +1,7 @@
 #pragma once
 #include "mikumikustudio/model.hpp"
 #if !MMD_ORIGINAL_PROFILE
+#include "../src/plugins/history_runtime.hpp"
 #include "../src/plugins/native_object_commands.hpp"
 #endif
 #include <array>
@@ -95,6 +96,27 @@ inline void CheckEditorModelLoadView(mikumikustudio::MMDApp* app, const wchar_t*
     Check(!app->CameraMode() && app->SelectedModelSlot() == 2 && app->SelectedModel() &&
           app->ViewOffsetX() == 0 && app->ViewOffsetY() == 0,
           "tracked editor import selects the model and clears both pan offsets");
+    // The journal must never refuse a model the private loader could prepare:
+    // when the undo record does not fit, the same publication is retried as an
+    // unrecorded edit. Earlier undo steps survive and no new step is added.
+    if (auto* journal = plugins::NativeHistory(app)) {
+        using plugins::SharedHistory;
+        constexpr uint64_t kTinyBudget = 1024ull * 1024;
+        Check(journal->Configure(SharedHistory::RecordingMode::ExplicitOnly, 32, kTinyBudget) == MMS_OK,
+              "shrink the undo budget below one imported model");
+        const auto undoBefore = journal->UndoCount();
+        MmsResult overBudget = MMS_E_FAILED;
+        Check(plugins::TryImportModelWithHistory(app, modelPath, false, overBudget),
+              "the editor still handles an import the journal cannot record");
+        if (overBudget != MMS_OK) std::printf("Over-budget editor import result=%d\n", static_cast<int>(overBudget));
+        Check(overBudget == MMS_OK, "an import larger than the undo budget still loads");
+        Check(journal->UndoCount() == undoBefore, "an over-budget import adds no undo step");
+        Check(journal->Configure(SharedHistory::RecordingMode::ExplicitOnly, 32, 256ull * 1024 * 1024) == MMS_OK,
+              "restore the undo budget after the over-budget import");
+    } else {
+        Check(false, "the ordinary editor import owns a shared history journal");
+    }
+
     Check(!IsWindowVisible(app->MainWindow()), "editor import probe stays hidden");
 }
 #endif
