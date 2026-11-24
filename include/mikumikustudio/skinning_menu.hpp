@@ -5,7 +5,8 @@ namespace mikumikustudio {
 class MMDApp;
 
 // The single 运算器 / Processors / 演算器 entry under Help. The host-wide main
-// renderer, vertex and cloth compute roles are present.
+// renderer and vertex compute roles are present.  Physics is CPU-only, so no
+// soft-body compute device is offered.
 // Every choice only updates installation-local data/settings.json through
 // processor::SaveRequested.  Nothing here changes a device in the running
 // process; a change starts on the next launch.
@@ -25,10 +26,6 @@ constexpr unsigned kSkinningAdapterLimit = 128;
 constexpr unsigned kRendererAutomaticId = 33000;
 constexpr unsigned kRendererAdapterFirstId = 33001;
 constexpr unsigned kRendererAdapterLimit = 128;
-constexpr unsigned kClothAutomaticId = 33200;
-constexpr unsigned kClothCpuId = 33201;
-constexpr unsigned kClothAdapterFirstId = 33202;
-constexpr unsigned kClothAdapterLimit = 128;
 
 // MMV role: 33400..33529.
 constexpr unsigned kMmvFollowRendererId = 33400;

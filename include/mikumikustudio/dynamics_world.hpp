@@ -50,10 +50,6 @@ public:
     physics_preview::Budget previewBudget;
     using StepHook = void (*)(btDiscreteDynamicsWorld&);
     inline static StepHook beforeStep = nullptr;
-    using SoftBodySolver = bool (*)(btSoftBody&);
-    inline static SoftBodySolver solveSoftBody = nullptr;
-    using ClusterSolver = bool (*)(btAlignedObjectArray<btSoftBody*>&);
-    inline static ClusterSolver solveClusters = nullptr;
     void SetRateCompensation(double rate) noexcept {
         softStepRatio_ = rate > 0 ? 60.0 / rate : 1.0;
     }

@@ -68,7 +68,6 @@
 #include "mme_effect_clock.hpp"
 #include "d3d12_fence_wait.hpp"
 #include "mikumikustudio/skinning_backend.hpp"
-#include "mikumikustudio/soft_body_compute.hpp"
 #include "ground_geometry.hpp"
 #include "d3d12_viewport_bones.hpp"
 #include "d3d12_viewport_indices.hpp"
@@ -933,7 +932,6 @@ struct Native {
         if (auto* device = Device(); device && FAILED(device->GetDeviceRemovedReason())) {
             // D3D12CreateDevice cannot replace an adapter's removed device while references remain.
             skinning::RetireD3D12Device(device);
-            soft_compute::RetireD3D12Device(device);
         }
         swap.Reset();
         if(window)DestroyWindow(window);

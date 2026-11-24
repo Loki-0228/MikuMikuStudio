@@ -1,6 +1,6 @@
 # 测试保留与清理说明
 
-`pmx21_tests` 是完整档的 PMX 2.1 导入、QDEF、Flip／冲量、关节、软体及材质像素回归；使用自有隐藏 D3D9 设备和生成夹具。启用 `MIKUMIKUSTUDIO_BUILD_EFFECT_TESTS` 后显式构建，运行同名 CTest。`--topology-only` 比较稀疏拓扑与原始 Bullet；现代档还检查 x64 碰撞缓存唯一性。`--model <PMX绝对路径> [--gpu|--auto]` 只读诊断真实模型的初始化与三步物理，默认 CPU，不改写用户文件或设置。现代 DX12 档另提供 `cloth_compute_tests`，使用真实 GPU 对照软体约束、跨软体接触、簇冲量与节点分配、CPU 回退；`--benchmark` 运行合成大网格 ABBA 对比。参考实现、生命周期和验收边界见 [PMX 2.1 原生支持](../docs/development/pmx21.md)。
+`pmx21_tests` 是完整档的 PMX 2.1 导入、QDEF、Flip／冲量、关节、软体及材质像素回归；使用自有隐藏 D3D9 设备和生成夹具。启用 `MIKUMIKUSTUDIO_BUILD_EFFECT_TESTS` 后显式构建，运行同名 CTest。`--topology-only` 比较稀疏拓扑与原始 Bullet；现代档还检查 x64 碰撞缓存唯一性。`--model <PMX绝对路径>` 只读诊断真实模型的初始化与三步物理，物理固定使用 CPU，不改写用户文件或设置。GPU 软体计算设备与 `cloth_compute_tests` 已随 GPU 物理路径移除；软体、簇迭代与接触全部在 CPU 求解。参考实现、生命周期和验收边界见 [PMX 2.1 原生支持](../docs/development/pmx21.md)。
 
 `workspace_layout_preview_tests` 验证 UI-08 宿主临时让位的 CPU 核心：只把显式授权的面板移到同根预留空槽，整批替换或拒绝，空计划／取消／失效后以当前宿主布局为准；覆盖固定面板、旧代次、其他所有者和相交的宿主操作。运行 `make -C linux check`，或在 Windows 构建该独立目标后运行 CTest `workspace_layout_preview`。不加载 DLL、不写设置、不移动真实窗口，也不代表 UI-08 产品前台验收。
 

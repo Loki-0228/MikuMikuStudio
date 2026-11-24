@@ -10,7 +10,6 @@
 #include "mikumikustudio/d3dx_dyn.hpp"
 #include "mikumikustudio/dynamics_world.hpp"
 #include "mikumikustudio/d3d12_skinning.hpp"
-#include "mikumikustudio/soft_body_compute.hpp"
 #include "btBulletDynamicsCommon.h"
 #include "BulletSoftBody/btSoftRigidDynamicsWorld.h"
 #include "BulletSoftBody/btSoftBodyInternals.h"
@@ -42,7 +41,6 @@ struct SoftBody {
     std::vector<btVector3> bakedAnchorOffsets;
     std::vector<unsigned> pins, vertices;
     std::unique_ptr<btSoftBody> body;
-    std::unique_ptr<soft_compute::State> compute;
     bool initialized = false;
 };
 struct State {
@@ -56,16 +54,6 @@ struct State {
 };
 // Loading, physics, and disposal run on the model owner thread.
 std::unordered_map<const unsigned char*, std::unique_ptr<State>> states;
-
-bool SolveSoftBody(btSoftBody& body) {
-    for(auto& entry:states)for(auto& soft:entry.second->soft)
-        if(soft.body.get()==&body && soft.compute)
-            return soft.compute->Solve(body,processor::ResolvedCloth());
-    return false;
-}
-bool SolveClusters(btAlignedObjectArray<btSoftBody*>& bodies) {
-    return soft_compute::SolveClusters(bodies,processor::ResolvedCloth());
-}
 
 void BeforeStep(btDiscreteDynamicsWorld& world) {
     for (auto& entry : states) {
@@ -181,7 +169,6 @@ bool CreateSoftBody(mdl::ModelRecord& model, SoftBody& soft, btSoftRigidDynamics
     body->updateNormals();
     world.addSoftBody(body.get(), static_cast<short>(1u << soft.group), static_cast<short>(~soft.mask));
     soft.body = std::move(body);
-    soft.compute = std::make_unique<soft_compute::State>();
     return true;
 }
 
@@ -278,8 +265,6 @@ bool ReadSoftBodies(unsigned char* m, fileio::SequentialFileReader& reader, std:
     // imports parse in a temporary world which must never be retained here.
     states[m] = std::move(state);
     DynamicsWorld::beforeStep = BeforeStep;
-    DynamicsWorld::solveSoftBody = SolveSoftBody;
-    DynamicsWorld::solveClusters = SolveClusters;
     return true;
 }
 
@@ -391,7 +376,6 @@ void MeasureResources(const unsigned char* model, plugins::resource_budget::Coll
         out.Vector(soft.bakedAnchorOffsets);
         out.Vector(soft.anchors); out.Vector(soft.pins); out.Vector(soft.vertices);
         if (!soft.body) continue;
-        if (soft.compute) soft.compute->Measure(out);
         const auto& body = *soft.body; out.Array(&body, 1);
         out.Array(static_cast<const btSoftBodyCollisionShape*>(body.getCollisionShape()), 1);
         array(body.m_cfg.m_vsequence); array(body.m_cfg.m_psequence); array(body.m_cfg.m_dsequence);
@@ -421,7 +405,7 @@ void SuspendSoftBodies(unsigned char* model) noexcept {
     auto& state = *found->second;
     for (auto& soft : state.soft) {
         if (state.world && soft.body) state.world->removeCollisionObject(soft.body.get());
-        soft.compute.reset();soft.body.reset(); soft.initialized = false; soft.vertices.clear();
+        soft.body.reset(); soft.initialized = false; soft.vertices.clear();
     }
     if (state.world) state.world->getWorldInfo().m_sparsesdf.Reset();
     state.world = nullptr;

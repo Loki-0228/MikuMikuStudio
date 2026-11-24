@@ -207,8 +207,8 @@ int main(int argc, char** argv) {
             MENUITEMINFOW stale{sizeof stale}; stale.fMask=MIIM_SUBMENU;
             Check(!GetMenuItemInfoW(GetSubMenu(menu,2),kSkinningMenuId,FALSE,&stale), "View no longer holds the entry");
             HMENU level2[2]{GetSubMenu(popup,0),GetSubMenu(popup,1)};
-            Check(level2[0]&&level2[1]&&GetSubMenu(popup,2)&&GetMenuItemCount(popup)==6,
-                  "only host processor roles are shown without a loaded MMV DLL");
+            Check(level2[0]&&level2[1]&&!GetSubMenu(popup,2)&&GetMenuItemCount(popup)==5,
+                  "only the renderer and vertex processor roles are shown (physics is CPU-only)");
             for(int round=0;round<5;++round) {
                 SendMessageW(window,WM_INITMENUPOPUP,reinterpret_cast<WPARAM>(popup),MAKELPARAM(0,TRUE));
                 RefreshSkinningMenu(app.get());
@@ -651,9 +651,9 @@ int main(int argc, char** argv) {
         Check(GetMenuStringW(view,kSkinningMenuId,label,256,MF_BYCOMMAND)>0, "processor caption");
         Check(std::wcscmp(label,L"运算器")==0, "Chinese processor caption");
         Check(std::wcsstr(label,L"蒙皮")==nullptr, "no skinning wording in the caption");
-        Check(GetMenuItemCount(popup)>=3, "three host processor role submenus");
-        const wchar_t* names[3]={L"主渲染设备",L"顶点计算设备",L"软体计算设备"};
-        for(unsigned role=0;role<3;++role) {
+        Check(GetMenuItemCount(popup)>=2, "two host processor role submenus");
+        const wchar_t* names[2]={L"主渲染设备",L"顶点计算设备"};
+        for(unsigned role=0;role<2;++role) {
             HMENU sub=GetSubMenu(popup,role);
             Check(sub!=nullptr, "role submenu is a popup");
             Check(GetMenuStringW(popup,role,label,256,MF_BYPOSITION)>0 &&
@@ -856,7 +856,7 @@ int main(int argc, char** argv) {
                   std::wcscmp(label,L"主渲染设备")==0, "Chinese renderer submenu");
             Check(GetMenuStringW(popup,1,label,128,MF_BYPOSITION)>0 &&
                   std::wcscmp(label,L"顶点计算设备")==0, "Chinese vertex submenu");
-            Check(GetMenuItemCount(popup)==6, "Chinese processor menu includes cloth role");
+            Check(GetMenuItemCount(popup)==5, "Chinese processor menu has two roles and two status lines");
         } else if(language==1) {
             Check(std::wcscmp(label,L"Processors")==0, "English display menu label");
             Check(GetMenuStringW(popup,1,label,128,MF_BYPOSITION)>0 &&

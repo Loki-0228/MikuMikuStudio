@@ -135,7 +135,7 @@ endif()
 add_library(mikumikustudio_graphics_runtime STATIC src/render/graphics_runtime.cpp)
 target_include_directories(mikumikustudio_graphics_runtime PUBLIC include)
 
-add_library(mikumikustudio_d3d12 STATIC src/render/d3d12_skinning.cpp src/render/d3d12_cloth.cpp)
+add_library(mikumikustudio_d3d12 STATIC src/render/d3d12_skinning.cpp)
 target_include_directories(mikumikustudio_d3d12 PUBLIC include)
 target_link_libraries(mikumikustudio_d3d12 PUBLIC mikumikustudio_graphics_runtime)
 if (MIKUMIKUSTUDIO_ENABLE_DX12)
@@ -513,7 +513,6 @@ add_library(mikumikustudio_core STATIC
     src/model/pmx_load.cpp
     src/physics/pmx21.cpp
     src/physics/physics_backend.cpp
-    src/physics/soft_body_compute.cpp
     src/model/add_model.cpp
     src/model/model_query_gaps.cpp
     src/model/model_dispose.cpp
@@ -1250,9 +1249,6 @@ if (MIKUMIKUSTUDIO_BUILD_EFFECT_TESTS)
     set(pmx21_physics_tests)
     if (NOT MIKUMIKUSTUDIO_PROFILE STREQUAL "mmd932")
         list(APPEND pmx21_physics_tests pmx21_tests)
-        if(MIKUMIKUSTUDIO_ENABLE_DX12)
-            list(APPEND pmx21_physics_tests cloth_compute_tests)
-        endif()
     endif()
     foreach (physics_test physics_pose_tests pmx_joint_tests ${pmx21_physics_tests} physics_bake_settings_tests physics_tuning_tests physics_scale_tests affine_collision_shape_tests)
         add_executable(${physics_test} EXCLUDE_FROM_ALL tests/${physics_test}.cpp)

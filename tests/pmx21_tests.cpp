@@ -18,7 +18,6 @@
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/skinning_backend.hpp"
 #include "mikumikustudio/d3d12_skinning.hpp"
-#include "mikumikustudio/soft_body_compute.hpp"
 #include "mikumikustudio/scene_sampling.hpp"
 #include "../src/plugins/scene_resource_budget.hpp"
 #include "../src/physics/soft_body_topology.hpp"
@@ -434,20 +433,6 @@ int wmain(int argc, wchar_t** argv) {
             const auto& body=*host.world.getSoftBodyArray()[i];
             std::printf("body=%d nodes=%d links=%d faces=%d clusters=%d\n",i,body.m_nodes.size(),body.m_links.size(),body.m_faces.size(),body.m_clusters.size());
         }
-        static std::unordered_map<btSoftBody*,soft_compute::State> states;
-        static processor::Selection choice{processor::Mode::Cpu};
-        if (argc >= 4 && !std::wcscmp(argv[3],L"--gpu")) {
-            const auto adapters=gpu::EnumerateAdapters();
-            if (adapters.empty()) return 4;
-            choice={processor::Mode::Adapter,adapters[0].id,adapters[0].name};
-        } else if(argc >= 4 && !std::wcscmp(argv[3],L"--auto")) choice={processor::Mode::Automatic};
-        DynamicsWorld::solveSoftBody=[](btSoftBody& body) {
-            const auto start=std::chrono::steady_clock::now();
-            if (!states[&body].Solve(body,choice)) body.solveConstraints();
-            const double ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
-            std::printf("model solve nodes=%d contacts=%d ms=%.3f\n",body.m_nodes.size(),body.m_scontacts.size()+body.m_rcontacts.size(),ms);
-            return true;
-        };
         static double collisionMs[3]{};
         static unsigned collisionCalls[3]{};
         host.dispatcher.setNearCallback([](btBroadphasePair& pair,btCollisionDispatcher& dispatcher,const btDispatcherInfo& info) {
@@ -483,9 +468,7 @@ int wmain(int argc, wchar_t** argv) {
             }
             std::printf("model phase=step frame=%d ms=%.3f contacts=%u\n",frame,elapsed(start),contacts);
         }
-        const auto& status=soft_compute::GetStatus();
-        std::printf("model cpu_steps=%llu gpu_steps=%llu detail=%s failures=%d\n",status.cpuSteps,status.gpuSteps,status.detail.c_str(),failures);
-        DynamicsWorld::solveSoftBody=nullptr; states.clear();
+        std::printf("model failures=%d\n",failures);
         return failures ? 1 : 0;
     }
     Topology();

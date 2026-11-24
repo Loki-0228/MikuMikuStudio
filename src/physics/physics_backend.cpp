@@ -621,9 +621,10 @@ void DynamicsWorld::internalSingleStepSimulation(btScalar dt) {
         if (softWorld) softWorld->Reset();
         runtime_log::Trace("PHYSICS external soft solver rejected a step, using native constraints");
     }
-    if (soft.size() && (embeddedSolverOnly_ || !solveClusters || !solveClusters(soft))) btSoftBody::solveClusters(soft);
-    for (int i = 0; i < soft.size(); ++i)
-        if (embeddedSolverOnly_ || !solveSoftBody || !solveSoftBody(*soft[i])) soft[i]->solveConstraints();
+    // Physics is CPU-only: soft bodies always use Bullet's own constraint
+    // solver.  No device backend is dispatched from this path.
+    if (soft.size()) btSoftBody::solveClusters(soft);
+    for (int i = 0; i < soft.size(); ++i) soft[i]->solveConstraints();
     for (int i = 0; i < soft.size(); ++i) soft[i]->defaultCollisionHandler(soft[i]);
     updateSoftBodies();
 }

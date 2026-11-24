@@ -8,6 +8,7 @@
 - [PMX joint 校验与物理姿态安全（2026-09-25）](#record-physics-joint-pose-safety)
 - [重复父骨骼缩放造成刚体形变](#record-repeated-rigid-scale-fix)
 - [PMM 初始帧关闭物理的加载修复](#record-pmm-initial-physics)
+- [物理全部回到 CPU、移除 GPU 软体求解（2026-11-24）](#record-physics-cpu-only)
 
 <a id="record-physics-joint-pose-safety"></a>
 ## PMX joint 校验与物理姿态安全（2026-09-25）
@@ -275,3 +276,42 @@ RTX 4070 Laptop GPU、1280×720，每次预热 60 帧、采样 300 帧。两场�
 CPU 渲染目标回读中，物理 PMM 的前后图像逐像素相同。角色的最大通道差为 31，但各通道平均差均小于 0.00036；基线自身重复图像的最大差同为 31，平均差更大。原始图像和差异数据均保留。
 
 首个样本在含生产 MME 代理 DLL 的目录中初始化崩溃，未进入加载场景，保留于 `comparison-01` 并排除。正式基准按原有非 MME 测试模式，在双方独立的 `benchmark-runtime` 中运行；未以该测试宣称第三方 MME 的性能。32 次有效采样全部保留，没有按耗时排除异常高值。原始清单、JSON、日志与回读图像位于 `comparison-02`，图像差异为 `image-differences.json`。
+
+
+<a id="record-physics-cpu-only"></a>
+## 物理全部回到 CPU、移除 GPU 软体求解（2026-11-24）
+
+需求：Bullet 物理走 GPU 的收益过低，刚体与 PMX 2.1 软体统一在 CPU 求解；同时 A 卡用户报告的物理表现与本机不一致，需要消除设备相关的物理差异。
+
+**结论。** 刚体、关节与 PMX 2.1 软体全部在宿主进程内由 Bullet 2.75／Bullet 3 CPU 求解，工程中不再有 GPU 物理路径。顶点蒙皮、MMV 与渲染计算的设备选择不受影响；物理结果不再随显卡型号或驱动变化。
+
+**移除内容。**
+
+| 文件 | 改动 |
+| --- | --- |
+| `src/render/d3d12_cloth.cpp`、`include/mikumikustudio/d3d12_cloth.hpp`、`src/render/d3d12_cloth_shader.inc` | 删除 D3D12 软体簇求解器及其计算着色器。 |
+| `src/physics/soft_body_compute.cpp`、`include/mikumikustudio/soft_body_compute.hpp` | 删除软体 GPU 适配、设备测速、运行时选择与回退状态。 |
+| `include/mikumikustudio/dynamics_world.hpp` | 删除 `solveSoftBody`／`solveClusters` 求解钩子；`beforeStep`（冲量 morph）保留。 |
+| `src/physics/physics_backend.cpp` | 软体固定调用 `btSoftBody::solveClusters` 与各软体的 `solveConstraints`；外部求解器插件路径不变。 |
+| `src/physics/pmx21.cpp` | 不再创建软体计算状态、不安装求解钩子；软体仍由 Bullet 软刚体世界求解。 |
+| `include/mikumikustudio/processor_settings.hpp`、`src/render/processor_settings.cpp` | 删除 `processor::Role::Cloth`、`Configuration::cloth` 与 `ResolvedCloth()`；旧设置的 `cloth` 键在读取时忽略。 |
+| `include/mikumikustudio/skinning_menu.hpp`、`src/window/skinning_menu.cpp` | 删除“软体计算设备”子菜单、相关状态行与 33200 段命令号。运算器菜单只保留主渲染设备与顶点计算设备。 |
+| `src/render/d3d12_native.cpp` | 删除设备丢失时对软体计算设备的退休调用。 |
+| `CMakeLists.txt` | `mikumikustudio_d3d12` 不再编译 `d3d12_cloth.cpp`，core 不再编译 `soft_body_compute.cpp`；删除 `cloth_compute_tests` 目标。 |
+| `tests/pmx21_tests.cpp` | 删除 `--gpu`／`--auto` 选项与 GPU 求解钩子；`--model` 只跑 CPU 物理。 |
+| `tests/processor_settings_tests.cpp`、`tests/skinning_backend_tests.cpp` | 改为两项运算器角色与新的菜单项数。 |
+| `tests/README.md`、`docs/development/pmx21.md` | 删除 GPU 软体设备、`cloth_compute_tests` 及 GPU 性能说明。 |
+
+**兼容性。** 旧 `data/settings.json` 的 `cloth` 条目被忽略，下一次保存不再写出；`processor::Configuration` 字段减少，宿主与 SDK 的其余物理 ABI（刚体、关节、软体求解器插件）未变。
+
+**验证。**
+
+- 构建：core、`pmx21_tests`、`processor_settings_tests`、`skinning_backend_tests`、`physics_backend_tests` Release 构建通过，无编译错误。
+- `pmx21_tests`：退出码 0，`soft_topology_failures=0`、`pmx21_failures=0`；软体夹具的初始化、三步物理、固定点、锚点、删除与恢复全部走 CPU。
+- `processor_settings_tests`：退出码 0，100 项检查通过（默认值、角色约束、保存重载、冻结生效、分辨率回退、陈旧 LUID 重绑）。
+- `physics_backend_tests`：两种 CTest 模式均退出码 0，覆盖 Bullet 3／2.75 CPU 选择、外部求解器协商与回退、软体世界隔离与批量拒绝。
+- `skinning_backend_tests --menu-only`：退出码 0，运算器菜单只剩主渲染设备与顶点计算设备，命令号与语言切换通过。
+- `skinning_backend_tests` 的硬件 GPU 蒙皮用例在本机仍报一条与本次改动无关的既有失败（`missing explicit adapter fails`：本机 D3D12 枚举把 `UINT64_MAX` 当作 WARP 标记，初始化未按预期失败）；GPU 蒙皮代码未在本次改动范围内，物理已不经过该路径。
+- 代码检索：`soft_compute`、`soft_body_compute`、`d3d12_cloth`、`ResolvedCloth`、`Role::Cloth`、`cloth_compute_tests` 在 `src`、`include`、`tests`、`CMakeLists.txt` 中均无残留引用。
+
+**边界。** `mms.physics.backend` 的外部求解器插件仍由第三方提供并自行选择后端；宿主只校验写回结果，不把插件实现变成内置 GPU 物理。`skinning_backend_tests` 的硬件失败、第三方插件与实机 A 卡对比不在本次验证范围内。
