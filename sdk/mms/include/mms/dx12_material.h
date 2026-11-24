@@ -33,6 +33,7 @@
 #define MMS_DX12_MATERIAL_FIXED_TRANSFORMS_MINOR 18u
 /* Same table as 1.18, with LEGACY_PIXEL_CENTER on indexed geometry draws. */
 #define MMS_DX12_MATERIAL_GEOMETRY_PIXEL_CENTER_MINOR 19u
+#define MMS_DX12_MATERIAL_EXTENDED_SCRIPT_MINOR 20u
 #define MMS_DX12_MATERIAL_SOURCE_VERTEX_REGISTER 62u
 
 #pragma pack(push, 8)
@@ -105,6 +106,11 @@ typedef struct MmsDx12MaterialDrawV1_12 {
     MmsDx12MaterialDrawV1_11 counts;
     MmsDx12MmeTextureModulationV1 mmeModulation;
 } MmsDx12MaterialDrawV1_12;
+
+typedef struct MmsDx12MaterialDrawV1_20 {
+    MmsDx12MaterialDrawV1_12 modulation;
+    MmsDx12GeometrySubmitExtendedV1 submitExtended;
+} MmsDx12MaterialDrawV1_20;
 
 /* On MMS_OK, transfer one reference to a pipeline created on draw->device.
    Preserve the supplied root layout, blend, raster, depth and target state.
@@ -179,6 +185,10 @@ typedef struct MmsDx12MaterialApiV1_12 {
     MmsDx12MaterialApiV1_11 counts;
     MmsResult (MMS_CALL *setMmeModulationSelector)(void*, MmsDx12MaterialSelectV1, void*);
 } MmsDx12MaterialApiV1_12;
+typedef struct MmsDx12MaterialApiV1_20 {
+    MmsDx12MaterialApiV1_12 modulation;
+    MmsResult (MMS_CALL *setExtendedScriptSelector)(void*, MmsDx12MaterialSelectV1, void*);
+} MmsDx12MaterialApiV1_20;
 #pragma pack(pop)
 
 #endif

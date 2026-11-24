@@ -988,7 +988,7 @@ set_target_properties(background_picture_policy_tests PROPERTIES RUNTIME_OUTPUT_
 add_test(NAME background_picture_policy COMMAND background_picture_policy_tests)
 
 if (NOT MIKUMIKUSTUDIO_PROFILE STREQUAL "mmd932")
-    add_executable(system_settings_ui_tests EXCLUDE_FROM_ALL tests/system_settings_ui_tests.cpp)
+    add_executable(system_settings_ui_tests EXCLUDE_FROM_ALL tests/system_settings_ui_tests.cpp res/settings_center.rc)
     target_link_libraries(system_settings_ui_tests PRIVATE mikumikustudio_core winmm dsound)
     target_compile_features(system_settings_ui_tests PRIVATE cxx_std_17)
     target_link_options(system_settings_ui_tests PRIVATE /SUBSYSTEM:CONSOLE,6.01 /DEBUG:NONE)

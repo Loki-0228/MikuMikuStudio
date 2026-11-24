@@ -503,7 +503,9 @@ add_library(mikumikustudio_core STATIC
     src/app/viewport_corner_settings.cpp
     src/window/viewport_corner_menu.cpp
     src/window/ui_scale.cpp
+    src/window/guide_opacity_dialog.cpp
     src/window/system_settings_ui.cpp
+    src/window/shortcut_settings.cpp
     src/window/ui_language_settings.cpp
     src/window/rotation_edit.cpp
     src/window/bone_euler_order.cpp
@@ -599,7 +601,7 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 8 AND NOT MIKUMIKUSTUDIO_PROFILE STREQUAL "mmd932")
     target_sources(mikumikustudio_core PRIVATE src/plugins/legacy_memory_bridge.cpp)
 endif()
 if(MIKUMIKUSTUDIO_PROFILE STREQUAL "full")
-    target_sources(mikumikustudio_core PRIVATE src/animation/model_motion_bake.cpp
+    target_sources(mikumikustudio_core PRIVATE src/animation/model_motion_bake.cpp src/animation/bake_fbx.cpp
         src/animation/motion_reduction.cpp src/animation/kinematic_bake.cpp src/io/legacy_bake_vmd.cpp)
     target_sources(mikumikustudio_core PRIVATE src/window/offscreen_gdi_surface.cpp src/window/offscreen_gdi_runtime.cpp)
 endif()
@@ -1667,7 +1669,7 @@ if (MIKUMIKUSTUDIO_BUILD_UI_TESTS)
     set_target_properties(vpd_scale_io_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/$<CONFIG>")
     add_test(NAME vpd_scale_io_tests COMMAND vpd_scale_io_tests)
 
-    add_executable(viewport_corner_layout_tests EXCLUDE_FROM_ALL tests/viewport_corner_layout_tests.cpp)
+    add_executable(viewport_corner_layout_tests EXCLUDE_FROM_ALL tests/viewport_corner_layout_tests.cpp res/MMD.rc)
     target_link_libraries(viewport_corner_layout_tests PRIVATE mikumikustudio_core winmm dsound)
     set_target_properties(viewport_corner_layout_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/$<CONFIG>")
     add_test(NAME viewport_corner_layout_tests COMMAND viewport_corner_layout_tests)
@@ -2247,6 +2249,9 @@ if(MIKUMIKUSTUDIO_PROFILE STREQUAL "mmd932" AND MIKUMIKUSTUDIO_BUILD_UI_TESTS)
 endif()
 
 if(MIKUMIKUSTUDIO_BUILD_UI_TESTS)
+    add_executable(dshow_utvideo_graph_tests EXCLUDE_FROM_ALL tests/dshow_utvideo_graph_tests.cpp)
+    target_link_libraries(dshow_utvideo_graph_tests PRIVATE mikumikustudio_core winmm dsound)
+    set_target_properties(dshow_utvideo_graph_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/$<CONFIG>")
     add_executable(recording_editor_view_tests EXCLUDE_FROM_ALL tests/recording_editor_view_tests.cpp
         res/MMD.rc ${MIKUMIKUSTUDIO_GEN_RES} exports/MikuMikuDance.def)
     target_link_options(recording_editor_view_tests PRIVATE "/MANIFEST:NO" "${MIKUMIKUSTUDIO_GEN_RES}" /DEBUG:NONE)

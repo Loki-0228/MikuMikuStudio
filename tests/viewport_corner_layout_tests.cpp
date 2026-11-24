@@ -21,6 +21,8 @@
 #define NOMINMAX
 #include <Windows.h>
 #include <d3d9.h>
+#include "mikumikustudio/d3d9_resource_pool.hpp"
+#include <commctrl.h>
 
 #include <algorithm>
 #include <cmath>
@@ -88,6 +90,11 @@ constexpr float kScales[] = {1.0f, 1.5f, 2.0f};
 
 // ---- 1) 角落->锚点映射 ---------------------------------------------------
 void MappingChecks() {
+    static_assert(layout::GuideColor(0xFFFF0000u, 100) == 0xFFFF0000u);
+    static_assert(layout::GuideColor(0xFF00FF00u, 50) == 0x8000FF00u);
+    static_assert(layout::GuideColor(0xFF0000FFu, 0) == 0x000000FFu);
+    static_assert(layout::GuideColor(0x700000FFu, 50) == 0x380000FFu);
+
     struct Case { int left, top, right, bottom; };
     const Case views[] = {{0, 0, 1280, 720}, {100, 50, 1500, 950},
                           {-40, 20, 600, 400}};
@@ -98,8 +105,8 @@ void MappingChecks() {
                 const layout::Anchor a = layout::Make(view, scale, corner);
                 if (corner == Corner::BottomRight) {
                     Check(a.x == static_cast<float>(view.right) &&
-                              a.y == static_cast<float>(view.bottom),
-                          "bottom-right anchor keeps the original numbers");
+                              a.ScaleY(10.0f) == static_cast<float>(view.bottom) - 10.0f * scale,
+                          "bottom-right scale row retains the screen edge margin");
                 }
                 const float margin = 10.0f * scale;
                 const bool leftSide = corner == Corner::TopLeft || corner == Corner::BottomLeft;
@@ -107,7 +114,7 @@ void MappingChecks() {
                 const float left = a.X(leftSide ? 130.0f : 170.0f);
                 const float right = a.X(leftSide ? -30.0f : 10.0f);
                 const float top = a.Y(topSide ? 120.0f : 167.0f);
-                const float bottom = a.Y(topSide ? -37.0f : 10.0f);
+                const float bottom = topSide ? a.CoordHitBottom() : a.ScaleY(10.0f);
                 const bool rightSide = corner == Corner::TopRight ||
                                        corner == Corner::BottomRight;
                 const bool bottomSide = corner == Corner::BottomLeft ||
@@ -166,7 +173,7 @@ void ArrangeTestScene(MMDApp& app, const RECT& client) {
 }
 
 float ExpectedHudScale(const RECT& view, int percent) {
-    return std::min({percent / 100.0f, (view.right - view.left) / 360.0f, (view.bottom - view.top) / 177.0f});
+    return std::min({percent / 100.0f, (view.right - view.left) / 360.0f, (view.bottom - view.top) / mikumikustudio::viewport_tool_layout::kBlockHeightUnits});
 }
 
 void DrawChecks(HWND window, IDirect3DDevice9* device, int percent) {
@@ -185,8 +192,8 @@ void DrawChecks(HWND window, IDirect3DDevice9* device, int percent) {
     app->RenderHeight() = client.bottom;
 
     IDirect3DVertexBuffer9* vb = nullptr;
-    Check(SUCCEEDED(device->CreateVertexBuffer(0x445C0, D3DUSAGE_WRITEONLY,
-                                               0, D3DPOOL_MANAGED, &vb,
+    Check(SUCCEEDED(device->CreateVertexBuffer(0x445C0, 0,
+                                               0, D3DPOOL_DEFAULT, &vb,
                                                nullptr)),
           "allocate the HUD sprite batch");
     if (vb == nullptr)
@@ -200,8 +207,8 @@ void DrawChecks(HWND window, IDirect3DDevice9* device, int percent) {
     app->FramesPerSecond() = 60;
     ArrangeTestScene(*app, client);
 
-    Check(SUCCEEDED(device->CreateVertexBuffer(0x6D60, D3DUSAGE_WRITEONLY,
-        0, D3DPOOL_MANAGED, &app->OverlayVertices(), nullptr)), "allocate caption batch");
+    Check(SUCCEEDED(device->CreateVertexBuffer(0x6D60, 0,
+        0, D3DPOOL_DEFAULT, &app->OverlayVertices(), nullptr)), "allocate caption batch");
     Check(mikumikustudio::InitSceneFontTexture(app.get()), "build caption atlas");
 
     for (Corner corner : kCorners) {
@@ -247,12 +254,14 @@ void DrawChecks(HWND window, IDirect3DDevice9* device, int percent) {
             Check(HasQuad(quads, {a.X(130.0f), a.Y(80.0f), a.X(10.0f),
                                   a.Y(50.0f)}),
                   "move row quad sits at the docked anchor");
+            Check(NearlyEqual(a.ScaleY(40.0f) - a.Y(50.0f), 30.0f * scale),
+                  "scale and move bands are separated by a full cell height");
             // 缩放行四格：x0 = X(170-40*col)，y 40..10。
             for (int col = 0; col < 4; ++col) {
                 const bool leftSide = corner == Corner::TopLeft || corner == Corner::BottomLeft;
                 const float left = col == 0 ? (leftSide ? 10.0f : 170.0f) : 170.0f - 40.0f * col;
-                Check(HasQuad(quads, {a.X(left), a.Y(40.0f),
-                                      a.X(left - 40.0f), a.Y(10.0f),
+                Check(HasQuad(quads, {a.X(left), a.ScaleY(40.0f),
+                                      a.X(left - 40.0f), a.ScaleY(10.0f),
                                       0.001953125f + 0.078125f * col}),
                       "scale row cell sits at the docked anchor");
             }
@@ -280,7 +289,7 @@ void DrawChecks(HWND window, IDirect3DDevice9* device, int percent) {
                 const bool topSide = corner == Corner::TopLeft || corner == Corner::TopRight;
                 Check(NearlyEqual((left + right) * 0.5f, a.X(70.0f)) &&
                       NearlyEqual((top + bottom) * 0.5f,
-                          topSide ? view.top + 150.0f * scale : view.bottom - 150.0f * scale),
+                          a.CoordDrawTop() + 15.0f * scale),
                       "caption vertices follow top/bottom docking without overlap");
             } else {
                 Check(false, "read back the complete caption vertex batch");
@@ -342,6 +351,17 @@ void HitChecks(HWND window, IDirect3DDevice9* device, int percent) {
             const layout::Anchor a = layout::Make(view, scale, corner);
             app->ModelSlot(0) = reinterpret_cast<unsigned char*>(model.get());
             app->SetSelectedModelSlot(0);
+            app->CameraMode() = 0;
+            app->EditMode() = mikumikustudio::ViewportEditMode::Camera;
+            bone.flags = mikumikustudio::mdl::kBoneFlagRotatable;
+            app->ViewportToolCenterX() = (view.left + view.right) / 2;
+            app->ViewportToolCenterY() = (view.top + view.bottom) / 2;
+            for (int x : {-16, 16}) for (int y : {-16, 16}) {
+                app->MouseX() = app->ViewportToolCenterX() + x;
+                app->MouseY() = app->ViewportToolCenterY() + y;
+                Check(mikumikustudio::ViewportToolAtPointForTest(app.get()) == 5, "each open quadrant accepts a trackball press");
+            }
+            app->EditMode() = mikumikustudio::ViewportEditMode::Bone;
             for (const Row& row : rows) {
                 const int x = static_cast<int>(a.X(
                     static_cast<float>(row.xUnits)));
@@ -371,7 +391,7 @@ void HitChecks(HWND window, IDirect3DDevice9* device, int percent) {
             app->MouseX() = app->PreviousMouseX() =
                 static_cast<int>(a.X(70.0f));
             app->MouseY() = app->PreviousMouseY() =
-                static_cast<int>(a.Y(corner == Corner::TopLeft || corner == Corner::TopRight ? -20.0f : 145.0f));
+                static_cast<int>((a.CoordHitTop() + a.CoordHitBottom()) * 0.5f);
             Check(mikumikustudio::HandleViewportToolPress(app.get()),
                   "coordinate strip answers a press at every corner");
             Check(app->state.coordinateSystem == 1,
@@ -382,7 +402,7 @@ void HitChecks(HWND window, IDirect3DDevice9* device, int percent) {
             app->MouseX() = app->PreviousMouseX() =
                 static_cast<int>(a.X(110.0f));
             app->MouseY() = app->PreviousMouseY() =
-                static_cast<int>(a.Y(25.0f));
+                static_cast<int>(a.ScaleY(25.0f));
             Check(mikumikustudio::ViewportToolAtPointForTest(app.get()) == 0,
                   "scale row stays inert while bone scaling is disabled");
             // Real enabled scale operations must still address uniform/X/Y/Z
@@ -396,7 +416,7 @@ void HitChecks(HWND window, IDirect3DDevice9* device, int percent) {
                 const float units = column == 0 ? (leftSide ? -10.0f : 150.0f)
                                                 : 150.0f - 40.0f * column;
                 app->MouseX() = app->PreviousMouseX() = static_cast<int>(a.X(units));
-                app->MouseY() = app->PreviousMouseY() = static_cast<int>(a.Y(25.0f));
+                app->MouseY() = app->PreviousMouseY() = static_cast<int>(a.ScaleY(25.0f));
                 Check(mikumikustudio::ViewportToolAtPointForTest(app.get()) == 22 + column,
                       "enabled scale cell retains its own axis operation");
             }
@@ -479,7 +499,51 @@ void SettingsChecks() {
 
 }  // namespace
 
+namespace {
+struct GuideDialogCheck { bool save, observed; } guideDialogCheck;
+void CALLBACK GuideDialogTimer(HWND, UINT, UINT_PTR, DWORD) {
+    if (guideDialogCheck.observed) return;
+    HWND dialog = nullptr;
+    EnumThreadWindows(GetCurrentThreadId(), [](HWND candidate, LPARAM out) -> BOOL {
+        if (!GetDlgItem(candidate, 104) || !GetDlgItem(candidate, 102)) return TRUE;
+        *reinterpret_cast<HWND*>(out) = candidate;
+        return FALSE;
+    }, reinterpret_cast<LPARAM>(&dialog));
+    if (!dialog) return;
+    const HWND slider = GetDlgItem(dialog, 102);
+    SendMessageW(slider, TBM_SETPOS, TRUE, 42);
+    SendMessageW(dialog, WM_HSCROLL, TB_THUMBTRACK, reinterpret_cast<LPARAM>(slider));
+    Check(settings::GuideOpacity() == 42 && GetDlgItemInt(dialog, 103, nullptr, FALSE) == 42,
+          "slider previews opacity and updates numeric input");
+    SetDlgItemTextW(dialog, 103, L"68");
+    Check(settings::GuideOpacity() == 68 && SendMessageW(slider, TBM_GETPOS, 0, 0) == 68,
+          "numeric input previews opacity and updates slider");
+    guideDialogCheck.observed = true;
+    PostMessageW(dialog, WM_COMMAND, guideDialogCheck.save ? IDOK : IDCANCEL, 0);
+}
+int VerifyGuideDialog() {
+    auto app = std::make_unique<mikumikustudio::MMDApp>();
+    INITCOMMONCONTROLSEX controls{sizeof(controls), ICC_BAR_CLASSES};
+    if (!InitCommonControlsEx(&controls)) return 1;
+    const int initial = settings::GuideOpacity();
+    const auto timer = SetTimer(nullptr, 0, 40, GuideDialogTimer);
+    if (!timer) return 1;
+    for (const bool save : {false, true}) {
+        guideDialogCheck = {save, false};
+        settings::ShowGuideOpacityDialog(app.get(), nullptr);
+        Check(guideDialogCheck.observed, "open the real guide settings resource");
+        Check(settings::GuideOpacity() == (save ? 68 : initial),
+              "Cancel restores the previous value and OK retains the edited value");
+    }
+    KillTimer(nullptr, timer);
+    settings::PreviewGuideOpacity(10);
+    settings::Reload();
+    Check(settings::GuideOpacity() == 68, "reload saved opacity from central settings");
+    return g_failures == 0 ? 0 : 1;
+}
+}
 int main(int argc, char** argv) {
+    if (argc == 2 && std::strcmp(argv[1], "--check-guide-dialog") == 0) return VerifyGuideDialog();
     int percent = 100;
     if (argc == 3 && std::strcmp(argv[1], "--expect-ui-percent") == 0) {
         percent = std::atoi(argv[2]);
@@ -502,10 +566,21 @@ int main(int argc, char** argv) {
     pp.BackBufferHeight = 720;
     pp.BackBufferFormat = D3DFMT_A8R8G8B8;
     IDirect3DDevice9* device = nullptr;
-    Check(SUCCEEDED(d3d->CreateDevice(0, D3DDEVTYPE_HAL, window,
-                                      D3DCREATE_SOFTWARE_VERTEXPROCESSING,
-                                      &pp, &device)),
-          "create a real GPU device");
+    const auto requested = pp;
+    HRESULT created = d3d ? d3d->CreateDevice(0, D3DDEVTYPE_HAL, window,
+        D3DCREATE_SOFTWARE_VERTEXPROCESSING, &pp, &device) : E_FAIL;
+    if (FAILED(created)) {
+        // Some WDDM drivers only permit an Ex swap chain on a non-input desktop.
+        IDirect3D9Ex* ex = nullptr;
+        if (SUCCEEDED(Direct3DCreate9Ex(D3D_SDK_VERSION, &ex))) {
+            pp = requested;
+            created = ex->CreateDevice(0, D3DDEVTYPE_HAL, window,
+                D3DCREATE_HARDWARE_VERTEXPROCESSING, &pp, &device);
+            if (SUCCEEDED(created)) mikumikustudio::isolatedExDevice.store(device);
+            ex->Release();
+        }
+    }
+    Check(SUCCEEDED(created), "create a real GPU device");
     if (device != nullptr) {
         for (const int dpi : {96, 120, 144, 168, 192}) {
             // Resize the hidden window in logical pixels without changing
@@ -519,6 +594,7 @@ int main(int argc, char** argv) {
             HitChecks(window, device, percent);
         }
     }
+    mikumikustudio::isolatedExDevice.store(nullptr);
     if (device != nullptr) device->Release();
     if (d3d != nullptr) d3d->Release();
     if (window != nullptr) DestroyWindow(window);

@@ -474,7 +474,7 @@ C++17 的 `EvaluationMaterialServices`、`EvaluationMaterialSource` 和 `Evaluat
 
 | 函数 | 行为 |
 | --- | --- |
-| `createSceneSource(context, query, out)` | UI 安全点捕获完整模型集合；成功返回独立来源句柄 |
+| `createSceneSource(context, query, out)` | 在 UI 安全点捕获完整模型集合及本次求值使用的 FK 驱动 IK 极向量设置，成功时返回独立来源句柄 |
 | `describeSceneSource(context, source, out)` | 返回捕获 ID、宿主历史元数据、模型数量和计费量 |
 | `sceneModelAt(context, source, index, out)` | 按捕获顺序枚举模型身份及骨骼数量 |
 | `sceneBoneAt(context, source, modelIndex, boneIndex, out)` | 枚举与 BIND 快照一致的骨骼 ID |
@@ -482,6 +482,8 @@ C++17 的 `EvaluationMaterialServices`、`EvaluationMaterialSource` 和 `Evaluat
 | `describeFrame(context, frame, out)` | 返回来源捕获 ID、帧 ID、规范化有理时间及计费量 |
 | `frameModelAt(context, frame, index, out)` | 返回冻结模型身份、骨骼数及注册的原始可见字节 |
 | `readBonePose(context, frame, modelIndex, boneIndex, out)` | 按帧内序号复制该骨骼的计算结果 |
+
+同一来源内的所有模型使用捕获时的 IK 极向量设置。逐帧导出时可复用该来源调用 `evaluateFrame`。即使用户在两帧之间切换设置，后台任务仍按捕获时的设置求值。需要采用新设置时，在 UI 安全点重新调用 `createSceneSource`。
 
 `MmsEvaluationSceneModelV1::flags` 在来源枚举时为零；帧枚举时包含 `MMS_EVALUATION_SCENE_VISIBILITY_VALID`，`visibility` 是原始注册字节扩展为整数，不是规范化布尔值。标准 PMM 保存会将该字段写成 `0` 或 `1`；重载后的新来源读取标准值，之前的帧仍保留其捕获值。模型和骨骼序号只在对应捕获内有效。若要关联其他服务，使用返回的对象身份与骨骼 ID。
 

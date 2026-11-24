@@ -918,9 +918,7 @@ INT_PTR __stdcall AviOutDlgProc(HWND hDlg, UINT msg, WPARAM wParam,
             const auto width = ReadIntFromEdit(hDlg, panel::kAviWidthEdit);
             const auto height = ReadIntFromEdit(hDlg, panel::kAviHeightEdit);
             const bool dimensionsValid =
-                width >= 2 && height >= 2 && width <= 16384 && height <= 16384 &&
-                ((codecKind != kBuiltInH264Codec && codecKind != kSystemH264Codec) ||
-                 ((width & 1) == 0 && (height & 1) == 0));
+                width >= 2 && height >= 2 && width <= 16384 && height <= 16384;
 #if !MMD_ORIGINAL_PROFILE
             if (codecKind == kNativePngMovCodec && stereo) {
                 MessageBoxW(hDlg, L"透明 MOV 输出暂不支持 3D Vision。请关闭该选项。", L"MOV export", MB_OK | MB_ICONWARNING);
@@ -1001,8 +999,8 @@ INT_PTR __stdcall AviOutDlgProc(HWND hDlg, UINT msg, WPARAM wParam,
                             L"AVI export", MB_OK | MB_ICONWARNING);
 #else
                 MessageBoxW(hDlg,
-                    L"分辨率必须在 2 到 16384 之间；MP4/H.264 的宽高必须为偶数。\n"
-                    L"Resolution must be between 2 and 16384; MP4/H.264 requires even dimensions.",
+                    L"分辨率必须在 2 到 16384 之间。\n"
+                    L"Resolution must be between 2 and 16384.",
                     L"导出设置 / Export settings", MB_OK | MB_ICONWARNING);
 #endif
             } else if (app->EnglishUI() != 0) {

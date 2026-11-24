@@ -424,6 +424,7 @@ FrameFocusSource ResolveFrameFocus(MMDApp* app, int referenceMode, float focus[3
 // Moves the eye by R(focus_old - focus_new), so changing the frame's orbit pivot
 // keeps the rendered image in place: the same correction the reference-mode
 // re-anchor performs, and which the camera/model panel switch also uses.
+void CenterOrbitOnPannedView(MMDApp* app);
 void CarryEyeForFocusChange(MMDApp* app, const float focusOld[3],
                             const float focusNew[3]);
 bool UseEffectModelRenderer(MMDApp*);            // gate at VA 0x0046DD9A

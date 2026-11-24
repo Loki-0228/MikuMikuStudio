@@ -1,3 +1,4 @@
+#include "mikumikustudio/shortcut_settings.hpp"
 #include "mikumikustudio/autosave.hpp"
 #include "mikumikustudio/error_dialogs.hpp"
 #include "mikumikustudio/plugin_menu.hpp"
@@ -37,6 +38,7 @@
 #include "mikumikustudio/physics_backend.hpp"
 #include "mikumikustudio/runtime_log.hpp"
 #include "mikumikustudio/isolated_test_desktop.hpp"
+#include "mikumikustudio/test_window_mode.hpp"
 #include "mikumikustudio/ui_metrics.hpp"
 #include "mikumikustudio/update_coordinator.hpp"
 #include "mikumikustudio/build_profile.hpp"
@@ -75,6 +77,7 @@ struct TestWindowMode {
         else if (wcscmp(mode, L"taskbar") == 0) show = SW_SHOWMINNOACTIVE;
         else return false;
         hook = SetWindowsHookExW(WH_CBT, KeepTestWindowInactive, nullptr, GetCurrentThreadId());
+        mikumikustudio::test_window_mode::background = hook != nullptr;
         return hook != nullptr;
     }
 };
@@ -248,6 +251,11 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
                 continue;
             }
             if (plugins::HandleDialogMessage(&msg)) continue;
+#if !MMD_ORIGINAL_PROFILE
+            if (msg.message == WM_KEYDOWN && !bake::UiLocked() &&
+                !plugins::OwnsPropertyInput(msg.hwnd) && shortcut_settings::Handle(app,msg))
+                continue;
+#endif
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
             if (pumpStats != nullptr) ++statsMsgs;
@@ -255,7 +263,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
             if (!build_profile::original) {
                 queuedMessages = 0;
                 updates::SafePoint(app);
-                MsgWaitForMultipleObjectsEx(0, nullptr, updates::WaitMilliseconds(app), QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+                updates::WaitForWork(app);
                 continue;
             }
             autosave::Tick(app, GetTickCount64());

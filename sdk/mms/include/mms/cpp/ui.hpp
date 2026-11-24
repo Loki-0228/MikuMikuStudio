@@ -439,6 +439,7 @@ struct CommandUiSpec {
     // Applies to toolbar button/group hints only. Menus retain the C ABI's
     // registration order. A nonzero value overrides hints.order.
     std::int32_t order = 0;
+    MmsSpan arguments{};
 };
 
 class CommandUi {
@@ -483,7 +484,7 @@ public:
         command.info.h = Header<MmsCommandDescV1>();
         command.info.id = Text(spec.id); command.info.ownerPlugin = Text(spec.owner);
         command.info.label = Text(spec.label); command.info.description = Text(spec.description);
-        command.info.flags = spec.flags; command.context = spec.context;
+        command.info.arguments = spec.arguments; command.info.flags = spec.flags; command.context = spec.context;
         command.getState = spec.getState; command.invoke = spec.invoke;
         if (const auto result = registrations_.AddCommand(command, &command_)) return Fail(result);
 

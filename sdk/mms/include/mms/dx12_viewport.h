@@ -43,6 +43,12 @@
 #define MMS_DX12_VIEWPORT_MAIN_STENCIL_MINOR 32u
 /* Uses the 1.32 table and adds the fixed state readObject query. */
 #define MMS_DX12_VIEWPORT_FIXED_STATE_MINOR 33u
+#define MMS_DX12_VIEWPORT_EXTENDED_SCRIPT_MINOR 34u
+/* Uses the 1.32 table and adds borrowed scene-turn contexts to readObject. */
+#define MMS_DX12_VIEWPORT_SCENE_TURN_MINOR 35u
+/* Adds the device-space light direction and the current shadow map transform to readObject. */
+#define MMS_DX12_VIEWPORT_LIGHT_MATRICES_MINOR 36u
+#define MMS_DX12_VIEWPORT_MME_LIGHT_CAPTURE_MINOR 37u
 #define MMS_DX12_VIEWPORT_VIDEO_EXPORT_MAX_SAMPLES 256u
 #define MMS_DX12_VIEWPORT_MATERIAL_ALPHA 1u
 /* For an accessory, the material identity's modelSlot is the accessory slot. */
@@ -52,6 +58,8 @@
 typedef struct MmsDx12ViewportFrameV1 {
     MmsHeader h;
     uint64_t deviceGeneration;
+    /* width and height describe the render target in pixels. During video
+       export, encoder-specific padding is applied after rendering. */
     uint32_t slot, width, height;
     ID3D12Device* device;
     ID3D12GraphicsCommandList* commands;
@@ -195,10 +203,17 @@ typedef struct MmsDx12ViewportFrameV1_7 {
 
 #define MMS_DX12_OBJECT_MODEL 1u
 #define MMS_DX12_OBJECT_ACCESSORY 2u
-/* A light query uses slot 0, bone -1 and item Diffuse, Ambient or Specular. */
+/* Light queries use slot 0 and bone -1. Diffuse, Ambient and Specular return
+   RGBA. Direction returns the direction installed for the frame's geometry in
+   values[0..2]. ShadowViewProjection returns a row-major transform from scene
+   coordinates to the native shadow map clip space (zero when disabled). */
 #define MMS_DX12_OBJECT_LIGHT 3u
 /* Scene object array index, null item, bone -1, and a MmsDx12SceneFixedStateV1. */
 #define MMS_DX12_OBJECT_SCENE_FIXED_STATE 4u
+/* Slot 0, null item, bone -1, and a MmsDx12SceneTurnContextsV1. */
+#define MMS_DX12_OBJECT_SCENE_TURN_CONTEXTS 5u
+/* Slot 0, null item, bone -1, and a MmsDx12MmeLightCaptureV1. */
+#define MMS_DX12_OBJECT_MME_LIGHT_CAPTURE 6u
 #define MMS_DX12_OBJECT_VISIBLE 1u
 #define MMS_DX12_OBJECT_MATRIX 1u
 #define MMS_DX12_OBJECT_MME_MATERIAL 2u
@@ -222,6 +237,15 @@ typedef struct MmsDx12ObjectValueV1 {
     uint32_t flags, reserved;
 } MmsDx12ObjectValueV1;
 
+/* Inputs captured by MME's first tracked indexed draw. base.values is the
+   stock effect's row-major light view-projection after its draw-specific
+   accessory transform. The ZPlot accessory path cancels that transform.
+   base.flags has MMS_DX12_OBJECT_MATRIX when a capture is available. */
+typedef struct MmsDx12MmeLightCaptureV1 {
+    MmsDx12ObjectValueV1 base;
+    float beginWorld[16], cameraView[16], lightDirection[4];
+} MmsDx12MmeLightCaptureV1;
+
 /* Fixed-function state at the carrier's first eligible geometry draw.
    base.values holds diffuse, ambient, specular, and emissive RGBA.
    world is the row-major device WORLD transform. */
@@ -230,6 +254,15 @@ typedef struct MmsDx12SceneFixedStateV1 {
     float lightAmbient[4];
     float world[16];
 } MmsDx12SceneFixedStateV1;
+
+/* Offscreen scene scripts run their own preprocess, geometry and postprocess
+   inside the calling viewport callback. Pass these contexts to recordOffscreen
+   and readObject on copies of the frame, only within that callback. */
+typedef struct MmsDx12SceneTurnContextsV1 {
+    MmsDx12ObjectValueV1 base;
+    void* beforeGeometry;
+    void* afterGeometry;
+} MmsDx12SceneTurnContextsV1;
 
 /* Null or empty item requests the object transform. A nonnegative bone
    overrides item and addresses a native model bone directly. Matrix values
@@ -398,6 +431,13 @@ typedef struct MmsDx12GeometryGpuUniformsV1 {
     uint64_t frameSerial;
 } MmsDx12GeometryGpuUniformsV1;
 
+/* Same data and single successful submission contract as gpu.submit.
+   This entry accepts scripts beyond the legacy 256-command limit. The host
+   validates the entire sequence before drawing. Uniforms and patches may
+   be null; patches require uniforms. Use the geometry program context. */
+typedef MmsResult (MMS_CALL *MmsDx12GeometrySubmitExtendedV1)(void*, const MmsDx12GeometryCommandV1*,
+    const MmsDx12GeometryUniformDataV1*, const MmsDx12GeometryUniformPatchesV1*, uint32_t);
+
 typedef struct MmsDx12OffscreenDrawV1_3 {
     MmsDx12OffscreenDrawV1_2 script;
     MmsDx12GeometryUniformsV1 uniforms;
@@ -481,6 +521,11 @@ typedef struct MmsDx12OffscreenDrawV1_12 {
     MmsDx12MmeTextureModulationV1 mmeModulation;
 } MmsDx12OffscreenDrawV1_12;
 
+typedef struct MmsDx12OffscreenDrawV1_20 {
+    MmsDx12OffscreenDrawV1_12 modulation;
+    MmsDx12GeometrySubmitExtendedV1 submitExtended;
+} MmsDx12OffscreenDrawV1_20;
+
 /* On an opted-in video callback all samples with the same outputFrame
    address one evaluated scene. outputFrame and sampleIndex start at zero.
    Set requestNextFrame to request another sample before encoding. */
@@ -559,6 +604,8 @@ typedef struct MmsDx12SceneTargetsV1 {
 #define MMS_DX12_OFFSCREEN_PASS_MME_COUNTS_CARRIER_MINOR 16u
 #define MMS_DX12_OFFSCREEN_PASS_MME_MODULATION_MINOR 17u
 #define MMS_DX12_OFFSCREEN_PASS_MME_MODULATION_CARRIER_MINOR 18u
+#define MMS_DX12_OFFSCREEN_PASS_EXTENDED_SCRIPT_MINOR 19u
+#define MMS_DX12_OFFSCREEN_PASS_EXTENDED_SCRIPT_CARRIER_MINOR 20u
 /* Fully resolved attachments for an offscreen geometry replay. Slot 0 and
    depth must be present and match the base fields. The caller owns the clear
    and transitions to RENDER_TARGET and DEPTH_WRITE, including auxiliary slots.

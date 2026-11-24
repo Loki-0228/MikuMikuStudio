@@ -287,6 +287,7 @@
 #include "../plugins/native_history_commands.hpp"
 #include "../plugins/native_object_commands.hpp"
 #include "mikumikustudio/runtime_log.hpp"
+#include "mikumikustudio/test_window_mode.hpp"
 #endif
 #include "mikumikustudio/ui_language.hpp"
 #include "mikumikustudio/plugin_storage.hpp"
@@ -2802,7 +2803,8 @@ void CmdViewMenu(MMDApp* app, HWND hwnd, std::uint16_t id,
         const HRESULT picked = ChooseStillImagePath(app, hwnd, fileBuf, std::size(fileBuf), overwrite);
         if (!canStart()) return;
         if (FAILED(picked)) {
-            if (picked != HRESULT_FROM_WIN32(ERROR_CANCELLED))
+            if (picked != HRESULT_FROM_WIN32(ERROR_CANCELLED) &&
+                !test_window_mode::LogStillFailure("choose output path", picked))
                 MessageBoxW(hwnd, image_sequence::Text(app,
                     L"无法选择图片保存路径。请重试，或选择较短的路径。",
                     L"Could not select the image output path. Please retry or choose a shorter path.",
@@ -2810,7 +2812,7 @@ void CmdViewMenu(MMDApp* app, HWND hwnd, std::uint16_t id,
                     L"MMS", MB_OK | MB_ICONWARNING);
             return;
         }
-        if (app->SelfShadowMode() > 0 && !recording_state::CheckEffectReady(app)) return;
+        if (app->SelfShadowMode() > 0 && !recording_state::CheckEffectReady(app, true)) return;
         if ((GetMenuState(GetMenu(hwnd), 0x12D, 0) & 8) != 0) {
             wchar_t directory[kPathFieldCapacity]{};
             CopyDirPathW(app->DirUser(), ExtractDirFromPath(directory, fileBuf, std::size(directory)));
@@ -2838,6 +2840,7 @@ void CmdViewMenu(MMDApp* app, HWND hwnd, std::uint16_t id,
             locale->screenHeight = renderH;                        // 0x1D4E8
             if (!PostDeviceReset(app)) {  // 0x440DB0
                 image_sequence::CancelStillCapture(app);
+                if (test_window_mode::LogStillFailure("reset output device", E_FAIL)) return;
                 MessageBoxW(hwnd, image_sequence::Text(app,
                     L"无法创建图片导出目标，本次导出已取消。",
                     L"Could not create the image export target. Export was canceled.",
@@ -2864,14 +2867,20 @@ void CmdViewMenu(MMDApp* app, HWND hwnd, std::uint16_t id,
             nullptr);
         app->RecordingWindow() = recWnd;                    // 0xA0D24
         if (recWnd == nullptr) {
+            const DWORD windowError = GetLastError();
             image_sequence::CancelStillCapture(app);
+            if (test_window_mode::LogStillFailure("create capture window", windowError ? HRESULT_FROM_WIN32(windowError) : E_FAIL)) return;
             LegacyUiMessageBoxA(hwnd, "CreateWindow failed",
                         english ? "create main window" : kCaptionCreateWndJp,
                         MB_TOPMOST);
             return;
         }
-        ShowWindow(recWnd, SW_SHOW);
-        UpdateWindow(recWnd);
+        if (test_window_mode::background) {
+            runtime_log::Trace("TEST_UI still preview hidden hwnd=%p frame=%d", recWnd, app->CurrentFrame());
+        } else {
+            ShowWindow(recWnd, SW_SHOW);
+            UpdateWindow(recWnd);
+        }
         if (locale->multisampleAvailable == 0 && !image_sequence::Transparent(app) &&
             !EnsureCaptureRenderTarget(app, true)) {
             CancelExportAfterCaptureTargetFailure(app);
