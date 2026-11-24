@@ -5,7 +5,7 @@
 
 namespace mikumikustudio { class MMDApp; }
 namespace mikumikustudio::model_motion_bake {
-enum class Mode { Resample, Reduce, FkToIk, IkToFk, LegacyFile };
+enum class Mode { Resample, Reduce, FkToIk, IkToFk, LegacyFile, FbxFile };
 struct Request {
     Mode mode = Mode::Reduce;
     int first = 0, last = 0;

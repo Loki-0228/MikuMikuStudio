@@ -1,5 +1,6 @@
 #define NOMINMAX
 #include "mikumikustudio/model_motion_bake.hpp"
+#include "bake_fbx.hpp"
 #include "mikumikustudio/kinematic_bake.hpp"
 #include "mikumikustudio/display_motion_snapshot.hpp"
 #include "mikumikustudio/bone_key_pool.hpp"
@@ -385,12 +386,17 @@ Result Run(MMDApp& app,const Request& req,const Progress& progress,const std::fu
         auto* raw=app.SelectedModel();
         if(!raw||app.CameraMode()||req.first<0||req.last<req.first||req.last>frame_limits::maximum||
             (req.bones.empty()&&(req.mode!=Mode::LegacyFile||req.morphs.empty()))||
-            (req.mode==Mode::LegacyFile&&!req.destination))throw std::invalid_argument("invalid request");
+            ((req.mode==Mode::LegacyFile||req.mode==Mode::FbxFile)&&!req.destination))throw std::invalid_argument("invalid request");
         if(req.mode==Mode::LegacyFile&&req.last-req.first>frame_limits::legacyMaximum)
             throw Failure{Text(app,L"所选区间超过旧版 MMD 的帧范围。",L"The clip exceeds the original MMD frame limit.",L"選択範囲が旧 MMD のフレーム上限を超えています。")};
         Source source{app,req,progress,raw,*mdl::Mdl(raw)};
         for(int bone:req.bones)if(bone<0||unsigned(bone)>=source.model.boneCount)throw std::invalid_argument("invalid bone");
         source.Tick(req.first);
+        if(req.mode==Mode::FbxFile){
+            ExportFbx(app,req,result,[&](int f){source.Tick(f);});
+            result.success=true;
+            return result;
+        }
         if(!req.bones.empty()){
             source.motion=BoneMotionSnapshot::Capture(raw);
             if(!source.motion)throw std::runtime_error("invalid bone motion snapshot");

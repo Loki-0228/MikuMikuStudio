@@ -1,5 +1,8 @@
 #include "mikumikustudio/model_motion_bake.hpp"
+#include "mikumikustudio/bone_evaluation.hpp"
+#include "mikumikustudio/bone_transform_context.hpp"
 #include <fstream>
+#include "../third_party/ufbx/ufbx.h"
 #include "mikumikustudio/display_motion_snapshot.hpp"
 #include "mikumikustudio/bake_ui_lock.hpp"
 
@@ -119,6 +122,108 @@ struct Scene : PoseNumericFixture {
     }
 };
 
+// Compare ufbx's decoded world transforms against the independent MMS
+// evaluator. No expectation is computed from the FBX writer's decomposition.
+void FbxWorldTransforms(bool leafOnly, bool collapseZ=false) {
+    Scene f;
+    plugins::NativePoseTestBinding bound(*f.app, f.history);
+    auto* model = f.first.raw();
+    f.records[1].parent = 0;
+    f.records[2].parent = 1;
+    f.records[1].position[0] = 2;
+    f.records[2].position[0] = 3;
+    f.records[2].position[1] = 1;
+    auto& keys = f.first.m->boneKeys;
+    for (unsigned i = 0; i < 2; ++i) {
+        keys[3+i] = keys[i];
+        keys[3+i].frame = 4;
+        keys[3+i].previous = i;
+        keys[3+i].next = 0;
+        keys[i].next = 3+i;
+    }
+    keys[3].position[0] = 3;
+    keys[3].position[1] = -2;
+    keys[4].rotation[2] = std::sin(.58f);
+    keys[4].rotation[3] = std::cos(.58f);
+    bone_scale::Matrix initial, final;
+    initial.v[0] = 1.6f;
+    initial.v[4] = .8f;
+    final.v[0] = 2.2f;
+    final.v[4] = .55f;
+    final.v[8] = 1.3f;
+    if (collapseZ) initial.v[8]=final.v[8]=0;
+    bone_scale::SetKey(model,0,initial);
+    bone_scale::SetKey(model,3,final);
+    const auto source = BoneEvaluationSource::Capture(model);
+    const auto context = BoneTransformContext::Create();
+    Check(source && context, "capture the independent MMS skeleton and animation evaluator");
+    const auto before = RegistrationKeys(f.first);
+    recording_output_path::Selection destination;
+    const auto path = std::filesystem::current_path() /
+        (L"motion-scale-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()) + L".fbx");
+    Check(recording_output_path::ReadSelection(path.c_str(),destination) == ERROR_SUCCESS && !destination.existing,
+          "select a fresh FBX destination");
+    bake::Request request;
+    request.mode = bake::Mode::FbxFile;
+    request.first = leafOnly ? 2 : 0;
+    request.last = 4;
+    request.bones = leafOnly ? std::vector<int>{2} : std::vector<int>{0,1,2};
+    request.destination = &destination;
+    f.Apply(request);
+    Check(f.history.UndoCount()==0 && SameRegistrationKeys(f.first,before) && f.app->CurrentFrame()==3,
+          "FBX export preserves the live pose, key records and timeline");
+    std::ifstream input(path,std::ios::binary);
+    const std::string bytes((std::istreambuf_iterator<char>(input)),{});
+    ufbx_error error{};
+    using ScenePtr = std::unique_ptr<ufbx_scene,decltype(&ufbx_free_scene)>;
+    ScenePtr file(ufbx_load_memory(bytes.data(),bytes.size(),nullptr,&error),ufbx_free_scene);
+    Check(file && file->anim_stacks.count == 1, "ufbx independently parses one animation stack");
+    const ufbx_anim* anim = file->anim_stacks.data[0]->anim;
+    double peakError = 0;
+    for (int frame=request.first; frame<=request.last; ++frame) {
+        const auto reference = source->Evaluate(frame,*context);
+        ScenePtr decoded(ufbx_evaluate_scene(file.get(),anim,(frame-request.first)/30.0,nullptr,&error),ufbx_free_scene);
+        Check(reference && decoded,"sample FBX and MMS at the same timeline position");
+        for (int index=0; index<3; ++index) {
+            const ufbx_node* node = ufbx_find_node(decoded.get(),f.records[index].name);
+            BoneEvaluationPose expected{};
+            Check(node && reference->BoneAt(index,expected),"resolve the named joint in both skeletons");
+            if (index>0 && frame==request.first) {
+                const ufbx_node* parent=ufbx_find_node(decoded.get(),f.records[index-1].name);
+                const ufbx_node* ancestor=node->parent;
+                while (ancestor && ancestor!=parent) ancestor=ancestor->parent;
+                Check(parent && ancestor==parent,"FBX skeleton preserves ancestry through affine helper nodes");
+            }
+            for (int col=0; col<4; ++col) for (int row=0; row<3; ++row) {
+                const double want = col==3 ? expected.jointPosition[row] : expected.scaled[col*4+row];
+                const double actual = node->node_to_world.cols[col].v[row];
+                const double delta = std::abs(actual-want);
+                if (!(delta<2e-4)) std::fprintf(stderr,"FBX frame=%d bone=%d col=%d row=%d expected=%g actual=%g\n",frame,index,col,row,want,actual);
+                Check(delta<2e-4,"decoded FBX world matrix matches native rotation, scale and joint position");
+                peakError = (std::max)(peakError,delta);
+            }
+            if (!collapseZ && frame==4 && index==1) {
+                const auto& m = expected.scaled;
+                // MMS applies inherited scale before local rotation. With a diagonal parent world
+                // matrix, the FBX child local linear block must be childWorld * inverse(parentWorld).
+                // A simple TRS decomposition loses this local shear even though each world basis is orthogonal.
+                BoneEvaluationPose parent{};
+                Check(reference->BoneAt(0,parent),"read native parent scale for the shear check");
+                double localDot=0;
+                for (int axis=0; axis<3; ++axis) {
+                    const double scale=parent.scaled[axis*5];
+                    localDot += double(m[axis])*m[4+axis]/(scale*scale);
+                }
+                Check(std::abs(localDot)>.05,"nonuniform parent and rotated child require local shear with normal inheritance");
+            }
+        }
+    }
+    std::printf("FBX round trip: frames %d..%d, leaf only=%d, 3 joints, max world matrix error %.8g\n",
+                request.first,request.last,leafOnly,peakError);
+    input.close();
+    Check(std::filesystem::remove(path),"remove the owned FBX regression output");
+}
+
 void LegacyScaleChoice() {
     Scene f;
     auto& key=f.first.m->boneKeys[0];
@@ -175,6 +280,9 @@ void OrdinaryHistory() {
 
 void Run() {
     LegacyScaleChoice();
+    FbxWorldTransforms(false);
+    FbxWorldTransforms(true);
+    FbxWorldTransforms(false,true);
     {
         Scene f;
         plugins::NativePoseTestBinding bound(*f.app, f.history);
