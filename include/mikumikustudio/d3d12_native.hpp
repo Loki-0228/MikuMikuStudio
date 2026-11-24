@@ -27,6 +27,13 @@ bool ReadD3D12CaptureSurface(MMDApp*, IDirect3DSurface9*, int width, int height,
 void FinishD3D12VideoExport(MMDApp*) noexcept;
 void InvalidateD3D12MaterialPreview() noexcept;
 void ShutdownD3D12Native();
+// Keep the preview device, pipelines and textures while another renderer owns
+// the main window; ResumeD3D12Native is unnecessary because the next eligible
+// frame resumes inside RenderD3D12Viewport.
+void SuspendD3D12Native();
+// Wait for submitted frames and drop the identity-derived caches only, keeping
+// the device and pipelines for the next model frame.
+void ForgetD3D12Model();
 const char* D3D12NativeStatus();
 bool WaitD3D12Native();
 // Explicit test-only readback, never called by the production frame loop.

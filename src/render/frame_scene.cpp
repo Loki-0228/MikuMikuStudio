@@ -677,7 +677,11 @@ void RenderFrameScene(MMDApp* app) {
             return;
         }
     }
-    ShutdownD3D12Native();
+    // The frame could not use the native preview (recording window, floating
+    // or fullscreen mode, bake capture, legacy viewport). Park the renderer
+    // instead of destroying it; the next eligible frame resumes on the same
+    // device without re-creating pipelines and textures.
+    SuspendD3D12Native();
     if (!build_profile::original && !app->RecordingWindow() && !app->FullscreenMode()) {
         // Legacy callbacks and the host draw against the same editor scene
         // rectangle. Private targets may install their own viewport below.

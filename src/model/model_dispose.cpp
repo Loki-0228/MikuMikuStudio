@@ -154,7 +154,10 @@ static void DisposeModelResources(unsigned char* m, bool published) {
     bone_scale::Forget(m);
     morph_curve::Forget(m);
     skinning::ForgetModel(m);
-    if (published) ShutdownD3D12Native();
+    // Keep the native preview device and pipelines; only its identity-derived
+    // textures and index cache depend on this model. A full shutdown here made
+    // every deletion rebuild the renderer and briefly drop the effect layer.
+    if (published) ForgetD3D12Model();
     mdl::ModelRecord& model = *mdl::Mdl(m);
     void* scene = model.scenePtr;
 

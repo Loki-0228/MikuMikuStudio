@@ -189,6 +189,7 @@ struct Native {
     HWND window=nullptr;
     RECT windowFrame{}, windowScene{};
     bool viewportPresented = false;
+    bool presentationSuspended = false;
     ComPtr<IDXGISwapChain3> swap;
     ComPtr<ID3D12DescriptorHeap> rtvs,dsvs,srvs;
     ComPtr<ID3D12RootSignature> drawRoot;
@@ -943,6 +944,25 @@ struct Native {
         Check12(WaitD3D12Fence(Device(), fence.Get(), value, event, 10000), "native graphics fence");
     }
     void WaitAll(){for(auto& f:frames)Wait(f.done);}
+    // Another renderer (recording/floating/fullscreen or a bake capture) owns
+    // the main window while this preview is parked. Keep the device, pipelines
+    // and uploaded textures: hiding the child windows is enough to reveal the
+    // D3D9 fallback, and the next eligible frame resumes without rebuilding.
+    void SuspendPresentation() {
+        if (presentationSuspended) return;
+        try { WaitAll(); } catch (...) {}
+        if (window) ShowWindow(window, SW_HIDE);
+        if (presentationWindow) ShowWindow(presentationWindow, SW_HIDE);
+        presentationSuspended = true;
+    }
+    void ResumePresentation() {
+        if (!presentationSuspended) return;
+        presentationSuspended = false;
+        aaSamples = 0;
+        viewportScene.valid = false;
+        if (window) ShowWindow(window, SW_SHOWNOACTIVATE);
+        if (presentationWindow) ShowWindow(presentationWindow, SW_SHOWNOACTIVATE);
+    }
     void QuiescePostprocess() noexcept {
         if (std::none_of(frames.begin(), frames.end(), [](const auto& frame) { return !frame.postprocessLists.empty(); }))
             return;
@@ -3800,6 +3820,22 @@ void ShutdownD3D12Native(){
     }
     ReleaseNativeRenderer();
 }
+void SuspendD3D12Native(){
+    // Temporary fallbacks (recording window, floating/fullscreen preview,
+    // bake capture) must not destroy the preview device: rebuilding its
+    // pipelines and textures after the export finishes re-renders the whole
+    // scene. Hide the presentation children and keep every cache instead.
+    if (native) native->SuspendPresentation();
+}
+void ForgetD3D12Model(){
+    if (!native) return;
+    // The deleted model's GPU buffers may still be referenced by submitted
+    // frames; wait once, then let the next frame rebuild the identity-derived
+    // textures and index cache while the device and pipelines stay alive.
+    try { native->WaitAll(); } catch (...) {}
+    native->aaSamples = 0;
+    native->viewportScene.valid = false;
+}
 void QuiesceD3D12Postprocess() noexcept { if (native) native->QuiescePostprocess(); }
 bool D3D12VideoExportActive(MMDApp* app) noexcept {
     return videoSession.mode != 0 && videoSession.Matches(app);
@@ -3842,7 +3878,9 @@ D3D12VideoSample RenderD3D12VideoSample(MMDApp* app, const float world[16]) {
             if (plugins::BeginDx12VideoExport(renderer->generation, videoSession.mode) != MMS_OK)
                 throw std::runtime_error("DX12 video viewport recorder is unavailable");
             renderer->videoExportLease = true;
-            ShutdownD3D12Native();
+            // The export renderer owns a separate device. Leaving the preview
+            // renderer alive keeps its pipelines and textures for the frame
+            // after the export window closes.
             renderer->Initialize(nullptr, false);
             videoSession.renderer = std::move(renderer);
         }
@@ -3958,6 +3996,9 @@ D3D12ViewportResult RenderD3D12Viewport(MMDApp* app, const float world[16], bool
         if(legacy_mmd_plugin::RequiresD3D9Rendering())return fallback("D3D9 fallback: original Effekseer");
         if(app->RecordingWindow()||app->FloatingWindow()||app->FullscreenMode())
             return fallback("D3D9 fallback: recording/floating/fullscreen");
+        // A parked preview (recording/floating/fullscreen or bake capture)
+        // resumes on the same device and keeps its compiled pipelines.
+        if (native) native->ResumePresentation();
         if(!native){native=std::make_unique<Native>();native->Initialize(app->MainWindow(),validationEnabled);}
         const bool nonblocking = interactive && !native->captureEnabled;
         if (nonblocking && DeferBusyD3D12Viewport()) return Result::Deferred;
@@ -4009,6 +4050,8 @@ bool ReadD3D12VideoFrame(MMDApp*, void*, std::size_t, std::size_t) noexcept {ret
 void FinishD3D12VideoExport(MMDApp*) noexcept {}
 void InvalidateD3D12MaterialPreview() noexcept {}
 void ShutdownD3D12Native() {}
+void SuspendD3D12Native() {}
+void ForgetD3D12Model() {}
 void QuiesceD3D12Postprocess() noexcept {}
 bool ValidateD3D12Native(const wchar_t*) {return false;}
 const char* D3D12NativeStatus() {return status;}
