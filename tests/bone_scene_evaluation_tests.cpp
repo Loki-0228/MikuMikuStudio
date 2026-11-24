@@ -7,6 +7,8 @@
 #include "mikumikustudio/bone_key_pool.hpp"
 #include "mikumikustudio/frame_limits.hpp"
 #include "mikumikustudio/key_pool.hpp"
+#include "mikumikustudio/kinematic_bake.hpp"
+#include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/model.hpp"
 #include "mikumikustudio/morph_curve.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
@@ -465,7 +467,74 @@ void ExactSceneTime(const BoneTransformContext& context){
     frozen.reset();math.reset();for(auto& reader:readers)reader.join();CHECK(failures==0);
     CHECK(retained->Frame()==12&&ExactSceneNear(*retained,*expected));
 }
+void KinematicBakeRoundTrip() {
+    using namespace kinematic_bake;
+    currentCase = "IK and FK key conversion replay through native model seek";
+    Model model;
+    auto app = std::make_unique<MMDApp>();
+    std::memset(&app->state, 0, sizeof app->state);
+    app->SetSelectedModelSlot(7);
+    app->ModelSlot(7) = model.raw();
+    // Move the controller's parent, bend the FK knee and apply a rotating
+    // bone morph to a solved link. All three affect generated local values.
+    model.record->boneKeys[0].rotation[2] = .38268343f;
+    model.record->boneKeys[0].rotation[3] = .9238795f;
+    model.record->boneKeys[2].rotation[0] = -.25881905f;
+    model.record->boneKeys[2].rotation[3] = .96592583f;
+    model.boneMorphs[0].boneIndex = 1;
+    model.enabled[1][0] = 0;
+    State before(model);
+    std::unique_ptr<Sampler> sampler;
+    CHECK(Sampler::Create(*app, Direction::FkToIk, {9}, sampler) == Error::NoChains && !sampler);
+    CHECK(Sampler::Create(*app, Direction::FkToIk, {-1}, sampler) == Error::InvalidRig && !sampler);
+    for (const auto direction : {Direction::FkToIk, Direction::IkToFk}) {
+        CHECK(Sampler::Create(*app, direction, {3}, sampler) == Error::None);
+        CHECK(sampler->Chains() == std::vector<int>{0});
+        const bool toIk = direction == Direction::FkToIk;
+        const std::vector<int> expectedBones = toIk ? std::vector<int>{4} : std::vector<int>{1,2};
+        CHECK(sampler->Bones() == expectedBones);
+        for (int frame : {0,20}) {
+            std::vector<BoneMotionSample> values;
+            CHECK(sampler->Sample(frame, values) == Error::None && values.size() == expectedBones.size());
+            Model reference, converted;
+            MirrorFresh(model, reference);
+            MirrorFresh(model, converted);
+            if (toIk) for (auto& flags : reference.enabled) flags[0] = 0;
+            for (auto& flags : converted.enabled) flags[0] = toIk;
+            for (std::size_t i = 0; i < values.size(); ++i) {
+                const auto slot = expectedBones[i] + (frame == 20 ? 10 : 0);
+                auto& key = converted.record->boneKeys[slot];
+                std::copy(values[i].position.begin(), values[i].position.end(), key.position);
+                std::copy(values[i].rotation.begin(), values[i].rotation.end(), key.rotation);
+                CHECK(values[i].physicsDisabled == bool(key.physicsDisabled));
+            }
+            for (auto* pose : {&reference, &converted}) {
+                unsigned char* slots[]{pose->raw()};
+                SeekModelFrame(pose->raw(), frame, 0);
+                for (unsigned char phase : {0,1}) {
+                    ModelApplyMorphs(pose->raw());
+                    SetPhysicsMode(pose->raw(), phase, slots, 0);
+                }
+            }
+            for (int bone : {1,2,3}) {
+                for (int element = 0; element < 16; ++element)
+                    CHECK(std::abs(reference.bones[bone].matInit[element] -
+                                   converted.bones[bone].matInit[element]) < .0007f);
+            }
+            if (toIk) {
+                auto joint = [&](int bone, int col) {
+                    const auto& b = converted.bones[bone];
+                    float p = b.matInit[12+col];
+                    for (int row = 0; row < 3; ++row) p += b.position[row]*b.matInit[4*row+col];
+                    return p;
+                };
+                for (int axis = 0; axis < 3; ++axis) CHECK(std::abs(joint(3,axis)-joint(4,axis)) < .0001f);
+            }
+        }
+    }
+    before.Check(model);
 }
-int main(){try{const auto context=BoneTransformContext::Create();CHECK(bool(context));SceneSweeps(*context);CyclesAndFutureKeys(*context);GroundSelectors(*context);SelfLocalDependency(*context);InvalidInputs(*context);BudgetsAndAllocation(*context);LifetimeAndConcurrency();Empty(*context);ExactSceneTime(*context);
+}
+int main(){try{const auto context=BoneTransformContext::Create();CHECK(bool(context));SceneSweeps(*context);CyclesAndFutureKeys(*context);GroundSelectors(*context);SelfLocalDependency(*context);InvalidInputs(*context);BudgetsAndAllocation(*context);LifetimeAndConcurrency();Empty(*context);ExactSceneTime(*context);KinematicBakeRoundTrip();
     std::printf("PASS %u bone scene evaluation checks\n",checks);return 0;
 }catch(const std::exception& error){failAfter=-1;std::fprintf(stderr,"FAIL %s unexpected exception: %s\n",currentCase,error.what());return 1;}}

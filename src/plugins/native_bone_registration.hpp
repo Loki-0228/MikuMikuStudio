@@ -3,6 +3,7 @@
 #if !MMD_ORIGINAL_PROFILE
 #include "shared_history.hpp"
 #include "mikumikustudio/bone_scale.hpp"
+#include "mikumikustudio/bone_curve.hpp"
 #include "mikumikustudio/model.hpp"
 #include "native_bone_evaluation.hpp"
 #include <mms/evaluation.h>
@@ -117,12 +118,15 @@ struct BoneMotionRangeTrack {
     unsigned bone;
     const MmsBoneMotionKeyV1* keys;
     uint32_t count;
+    // Optional full sparse author accompanying a native bake mirror.
+    const bone_curve::Tracks* bakedAuthor = nullptr;
 };
 MmsResult SplitSignedBoneMotionRange(int first, int last, const std::vector<BoneMotionRangeTrack>&,
     std::vector<BoneMotionRangeTrack>& positive, std::vector<BoneMotionRangeTrack>& negative) noexcept;
 MmsResult PlanBoneMotionRange(MMDApp&, unsigned modelSlot, int first, int last,
     const std::vector<BoneMotionRangeTrack>&, std::shared_ptr<HistoryChange>&,
-    bool signedCandidate = false, uint32_t* aggregateMaximum = nullptr) noexcept;
+    bool signedCandidate = false, uint32_t* aggregateMaximum = nullptr,
+    const unsigned* bakeDisplayExtent = nullptr) noexcept;
 // Bone deletion. Auxiliary marks reject unless a model-key aggregate explicitly
 // owns the other families. An optional display record provides target parent
 // windows; publish this bone participant before that display participant. The

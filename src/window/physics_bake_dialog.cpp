@@ -8,6 +8,8 @@
 #include <CommCtrl.h>
 #include <CommDlg.h>
 #include "mikumikustudio/physics_bake.hpp"
+#include "mikumikustudio/model_motion_bake.hpp"
+#include "../io/vmd_save_output.hpp"
 #include "mikumikustudio/alembic_export.hpp"
 #include "mikumikustudio/bake_ui_lock.hpp"
 #include "mikumikustudio/mesh_bake_cache.hpp"
@@ -19,6 +21,7 @@
 #include <array>
 #include <cmath>
 #include <charconv>
+#include <cstring>
 #include <cwchar>
 #include <map>
 #include <memory>
@@ -30,7 +33,9 @@ namespace {
 constexpr int Start=100,End=101,Last=102,Keys=104,Selected=105,Presets=106,Advanced=107,Details=108,
     Bar=109,Status=110,Name=126,Save=127,Load=128,
     ClearCurrent=130,ClearAll=131,ClearNote=132,Info=133,
-    Step=140,Channels=141,ChannelSummary=142,Preview=145,
+    Step=140,Channels=141,ChannelSummary=142,Preview=145,ModeList=170,StepLabel=171,
+    PositionTolerance=172,RotationTolerance=173,ScaleTolerance=174,
+    PositionLabel=175,RotationLabel=176,ScaleLabel=177,OmitLegacyScale=178,
     GroupList=160,FieldList=161,FieldAll=162,FieldNone=163,ChannelNote=164,GroupLabel=165,GroupAll=167;
 enum class BakeKind { Keyframes, Physics };
 constexpr int OptionsRow(BakeKind kind) { return kind==BakeKind::Physics?152:66; }
@@ -44,10 +49,18 @@ struct Context {
     HWND tooltip{};std::map<int,std::wstring> tips;
     std::vector<channel_bake::Group> groups;
     int shown=-1;
+    model_motion_bake::Mode mode=model_motion_bake::Mode::Resample;
 };
 void EnableInputs(HWND d,Context& c,bool enabled);
 bool IsPhysics(const Context& c) { return c.kind==BakeKind::Physics; }
 bool IsModel(const Context& c) { return c.request.channelScope==channel_bake::Scope::Model; }
+using MotionMode=model_motion_bake::Mode;
+bool HasModes(const Context& c){return !IsPhysics(c)&&IsModel(c);}
+bool UsesTolerance(const Context& c){return c.mode==MotionMode::Reduce||c.mode==MotionMode::LegacyFile;}
+bool VisibleGroup(const Context& c,const channel_bake::Group& group){
+    return c.mode==MotionMode::Resample||group.kind==channel_bake::Kind::Bones||
+        (c.mode==MotionMode::LegacyFile&&group.kind==channel_bake::Kind::Morph);
+}
 const wchar_t* Text(const Context& c,const wchar_t* zh,const wchar_t* en,const wchar_t* ja) {
     return c.app->EnglishUI()==kUiChinese?zh:c.app->EnglishUI()==kUiEnglish?en:ja;
 }
@@ -135,7 +148,9 @@ void SetIncluded(Context& c,const channel_bake::Group& group,bool on) {
 void RefreshChannels(HWND d,Context& c) {
     const bool scenePhysicsOnly=IsPhysics(c)&&!IsModel(c)&&!c.sceneKeyframes;
     if(scenePhysicsOnly){Set(d,ChannelSummary,L"");return;}
-    Set(d,ChannelSummary,channel_bake::Summary(*c.app,c.request.channelScope,c.groups,c.request.channels));
+    auto groups=c.groups;
+    groups.erase(std::remove_if(groups.begin(),groups.end(),[&](const auto& g){return !VisibleGroup(c,g);}),groups.end());
+    Set(d,ChannelSummary,channel_bake::Summary(*c.app,c.request.channelScope,groups,c.request.channels));
 }
 // The field list of the shown entry, and the write-back of both lists into the
 // request.  Selecting an entry includes it; the field list is its
@@ -292,19 +307,40 @@ void InitMain(HWND d,Context& c) {
             :Text(c,L"同时重采样场景通道",L"Also resample scene channels",L"シーンチャンネルも再サンプリング"),
             WS_TABSTOP|BS_AUTOCHECKBOX,Keys,12,130,353,16);
     }
-    const int y=OptionsRow(c.kind);
-    Control(d,L"STATIC",ScopeNote(c),0,Info,12,IsPhysics(c)?111:43,353,16);
-    Label(d,Text(c,L"步长",L"Step",L"ステップ"),12,y+4,42);
+    const int y=OptionsRow(c.kind)+(HasModes(c)?18:0);
+    const int extra=HasModes(c)?20:0;
+    if(HasModes(c)){
+        Label(d,Text(c,L"烘焙模式",L"Bake mode",L"焼き込み方法"),12,42,76);
+        Control(d,L"COMBOBOX",L"",WS_TABSTOP|CBS_DROPDOWNLIST|WS_VSCROLL,ModeList,91,38,274,103);
+        for(const auto* title:{Text(c,L"等间隔重采样",L"Fixed-step resampling",L"等間隔で再サンプリング"),
+            Text(c,L"动作减帧（保留原曲线格式）",L"Reduce motion keys (preserve format)",L"モーション間引き（形式を保持）"),
+            L"FK → IK",L"IK → FK",Text(c,L"导出标准 VMD 0002…",L"Export standard VMD 0002…",L"標準 VMD 0002 に出力…")})
+            SendDlgItemMessageW(d,ModeList,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(title));
+        SendDlgItemMessageW(d,ModeList,CB_SETCURSEL,0,0);
+        Control(d,L"STATIC",Text(c,L"位移误差",L"Position error",L"移動誤差"),0,PositionLabel,12,y+30,61,14);
+        Control(d,L"EDIT",L"0.01",WS_TABSTOP|ES_AUTOHSCROLL,PositionTolerance,75,y+26,45,16);
+        Control(d,L"STATIC",Text(c,L"旋转误差 (°)",L"Angle error (°)",L"角度誤差 (°)"),0,RotationLabel,129,y+30,70,14);
+        Control(d,L"EDIT",L"0.25",WS_TABSTOP|ES_AUTOHSCROLL,RotationTolerance,201,y+26,43,16);
+        Control(d,L"STATIC",Text(c,L"缩放误差",L"Scale error",L"倍率誤差"),0,ScaleLabel,253,y+30,61,14);
+        Control(d,L"EDIT",L"0.001",WS_TABSTOP|ES_AUTOHSCROLL,ScaleTolerance,317,y+26,48,16);
+        Control(d,L"BUTTON",Text(c,L"忽略缩放／剪切",L"Omit scale/shear",L"スケール等を省略"),
+            WS_TABSTOP|BS_AUTOCHECKBOX,OmitLegacyScale,253,y+26,112,16);
+        Tip(d,c,OmitLegacyScale,Text(c,L"仅写入骨骼的局部位移和旋转。依赖缩放的子骨骼可能出现在不同位置。",
+            L"Write local translation and rotation. Children of scaled bones may move differently.",
+            L"ローカル移動と回転のみ出力します。スケールを受ける子ボーンの位置が変わる場合があります。"));
+    }
+    Control(d,L"STATIC",ScopeNote(c),0,Info,12,HasModes(c)?62:IsPhysics(c)?111:43,353,16);
+    Control(d,L"STATIC",Text(c,L"步长",L"Step",L"ステップ"),0,StepLabel,12,y+4,42,12);
     Control(d,L"EDIT",L"",WS_TABSTOP|ES_AUTOHSCROLL,Step,56,y+1,52,18);
     Control(d,L"BUTTON",Text(c,L"通道…",L"Channels…",L"チャンネル…"),WS_TABSTOP|BS_PUSHBUTTON,Channels,120,y,110,22);
     if(IsModel(c))Control(d,L"BUTTON",Text(c,L"骨骼范围…",L"Bone scope…",L"ボーンの範囲…"),
         WS_TABSTOP|BS_PUSHBUTTON,Details,240,y,125,22);
-    Control(d,L"STATIC",L"",SS_LEFT,ChannelSummary,12,y+28,353,16);
-    Control(d,L"STATIC",L"",SS_LEFT,Status,12,y+50,353,14);
-    HWND bar=Control(d,PROGRESS_CLASSW,L"",0,Bar,12,y+66,353,10);
+    Control(d,L"STATIC",L"",SS_LEFT,ChannelSummary,12,y+28+extra,353,16);
+    Control(d,L"STATIC",L"",SS_LEFT,Status,12,y+50+extra,353,14);
+    HWND bar=Control(d,PROGRESS_CLASSW,L"",0,Bar,12,y+66+extra,353,10);
     ShowWindow(bar,SW_HIDE);
-    Control(d,L"BUTTON",Text(c,L"开始烧录",L"Start baking",L"焼き込み開始"),WS_TABSTOP|BS_DEFPUSHBUTTON,IDOK,181,y+86,96,23);
-    Control(d,L"BUTTON",Text(c,L"取消",L"Cancel",L"キャンセル"),WS_TABSTOP|BS_PUSHBUTTON,IDCANCEL,287,y+86,78,23);
+    Control(d,L"BUTTON",Text(c,L"开始烧录",L"Start baking",L"焼き込み開始"),WS_TABSTOP|BS_DEFPUSHBUTTON,IDOK,181,y+86+extra,96,23);
+    Control(d,L"BUTTON",Text(c,L"取消",L"Cancel",L"キャンセル"),WS_TABSTOP|BS_PUSHBUTTON,IDCANCEL,287,y+86+extra,78,23);
     Set(d,Start,std::to_wstring(c.request.firstFrame));Set(d,End,std::to_wstring(c.request.lastFrame));
     Set(d,Step,std::to_wstring(c.request.step));
     Tip(d,c,Step,Text(c,L"每隔多少帧记录一个关键帧，最小为 1。",L"Frames between recorded keys, at least 1.",L"キーを記録する間隔（最小 1）。"));
@@ -376,17 +412,125 @@ void EnableInputs(HWND d,Context& c,bool enabled) {
     enable(Keys,IsModel(c)||!c.groups.empty());
     enable(Details,BonesGroup(c.groups)!=nullptr);
     enable(Channels,!c.groups.empty()&&(!IsPhysics(c)||IsModel(c)||c.sceneKeyframes));
+    if(HasModes(c)){
+        enable(ModeList,true);
+        const bool step=c.mode==MotionMode::Resample;
+        const int y=OptionsRow(c.kind)+18;
+        const int extra=UsesTolerance(c)?20:0;
+        const auto move=[&](int id,int x,int top){
+            RECT r{0,0,x,top};MapDialogRect(d,&r);
+            SetWindowPos(GetDlgItem(d,id),nullptr,r.right,r.bottom,0,0,SWP_NOZORDER|SWP_NOSIZE|SWP_NOACTIVATE);
+        };
+        move(Channels,step?120:12,y);move(Details,step?240:132,y);
+        const int footer=(!step&&enabled)?y+50+extra:y+86+extra;
+        move(ChannelSummary,12,y+28+extra);move(Status,12,y+50+extra);move(Bar,12,y+66+extra);
+        ShowWindow(GetDlgItem(d,Status),!step&&enabled?SW_HIDE:SW_SHOW);
+        move(IDOK,181,footer);move(IDCANCEL,287,footer);
+        RECT client{},window{},size{0,0,0,footer+32};
+        MapDialogRect(d,&size);GetWindowRect(d,&window);GetClientRect(d,&client);
+        SetWindowPos(d,nullptr,0,0,window.right-window.left,window.bottom-window.top-client.bottom+size.bottom,
+            SWP_NOZORDER|SWP_NOMOVE|SWP_NOACTIVATE);
+        for(int id:{StepLabel,Step})ShowWindow(GetDlgItem(d,id),step?SW_SHOW:SW_HIDE);
+        for(int id:{PositionLabel,PositionTolerance,RotationLabel,RotationTolerance,ScaleLabel,ScaleTolerance}){
+            const bool shown=UsesTolerance(c)&&((id!=ScaleLabel&&id!=ScaleTolerance)||c.mode==MotionMode::Reduce);
+            ShowWindow(GetDlgItem(d,id),shown?SW_SHOW:SW_HIDE);enable(id,shown);
+        }
+        const bool legacy=c.mode==MotionMode::LegacyFile;
+        ShowWindow(GetDlgItem(d,OmitLegacyScale),legacy?SW_SHOW:SW_HIDE);enable(OmitLegacyScale,legacy);
+        const wchar_t* note=ScopeNote(c);
+        switch(c.mode){
+        case MotionMode::Reduce: note=Text(c,L"按骨骼原格式减帧，误差按整数帧检查。",L"Uses each bone’s curve format. Errors are checked at integer frames.",L"各ボーンの形式を保ち、整数フレームの誤差を確認します。");break;
+        case MotionMode::FkToIk:note=Text(c,L"选择链节、末端或 IK 骨。记录控制骨位置并启用对应 IK。",L"Select a link, tip or IK bone. Keys the controller and enables its chain.",L"リンク・先端・IK ボーンを選択。制御位置を記録し IK を有効化します。");break;
+        case MotionMode::IkToFk:note=Text(c,L"选择链节、末端或 IK 骨。记录解算姿态并关闭对应 IK。",L"Select a link, tip or IK bone. Keys the solved pose and disables its chain.",L"リンク・先端・IK ボーンを選択。解いた姿勢を記録し IK を無効化します。");break;
+        case MotionMode::LegacyFile: note=Text(c,L"所选骨骼、表情及显示／IK 另存为 VMD，起始帧对应文件第 0 帧。",L"Exports selected bones, morphs and visibility/IK. Start becomes frame 0.",L"選択ボーン・モーフと表示・IK を出力。開始を 0 フレームにします。");break;
+        default:break;
+        }
+        Set(d,Info,note);
+        Set(d,IDOK,c.mode==MotionMode::LegacyFile?Text(c,L"导出 VMD…",L"Export VMD…",L"VMD に出力…"):Text(c,L"开始烧录",L"Start baking",L"焼き込み開始"));
+    }
 }
 const wchar_t* BakeError(Context& c,Error e){switch(e){
     case Error::NoBones:return Text(c,L"没有可烧录的骨骼。请检查模型、所选骨骼及烧录选项。",L"No bones to bake. Check the model, bone selection, and bake options.",L"焼き込むボーンがありません。モデル、選択と設定を確認してください。");
     case Error::Capacity:return Text(c,L"关键帧数量超过模型容量。请缩短范围或减少目标骨骼。",L"The model's keyframe capacity would be exceeded. Reduce the range or target bones.",L"キーフレーム数が上限を超えます。範囲またはボーン数を減らしてください。");
     case Error::Allocation:return Text(c,L"内存不足，未写入任何烧录结果。",L"Not enough memory. No baked keys were written.",L"メモリが不足しています。結果は記録されていません。");
     default:return Text(c,L"无法完成烧录。请检查模型与参数。原动作和物理状态未更改。",L"Baking failed. Check the model and settings. The original motion and physics state were not changed.",L"焼き込みに失敗しました。モデルと設定を確認してください。元の動作と物理状態は変更されていません。");}}
+bool ReadTolerance(HWND d,int id,double& result){
+    char text[64]{};
+    if(GetWindowTextLengthW(GetDlgItem(d,id))>=int(sizeof text))return false;
+    GetDlgItemTextA(d,id,text,sizeof text);
+    const auto end=text+std::strlen(text);
+    const auto parsed=std::from_chars(text,end,result);
+    return parsed.ec==std::errc{}&&parsed.ptr==end&&std::isfinite(result)&&result>0;
+}
+void RunMotion(HWND d,Context& c){
+    model_motion_bake::Request req;
+    req.mode=c.mode;req.first=c.request.firstFrame;req.last=c.request.lastFrame;
+    req.omitLegacyScale=c.mode==MotionMode::LegacyFile&&IsDlgButtonChecked(d,OmitLegacyScale)==BST_CHECKED;
+    if(UsesTolerance(c)&&(!ReadTolerance(d,PositionTolerance,req.tolerance.position)||
+        !ReadTolerance(d,RotationTolerance,req.tolerance.angleDegrees)||
+        (c.mode==MotionMode::Reduce&&!ReadTolerance(d,ScaleTolerance,req.tolerance.scale)))){
+        ErrorBox(d,c,Text(c,L"误差须为正数。",L"Enter a positive value for each tolerance.",L"誤差には正の値を入力してください。"));return;
+    }
+    std::wstring message;
+    if(auto* bones=BonesGroup(c.groups);bones&&GroupIncluded(c,*bones)){
+        DeriveBoneScope(c,*bones);
+        if(channel_bake::ResolveBones(*c.app,c.request.channels,req.bones,message)!=channel_bake::Error::None){
+            ErrorBox(d,c,message.c_str());return;
+        }
+    }
+    if(c.mode==MotionMode::LegacyFile)for(const auto& group:c.groups)
+        if(group.kind==channel_bake::Kind::Morph&&GroupIncluded(c,group))req.morphs.push_back(group.slot);
+    if(req.bones.empty()&&req.morphs.empty()){
+        ErrorBox(d,c,Text(c,L"请在「通道」中选择要烘焙的目标。",L"Select the tracks to bake under Channels.",L"チャンネルで対象を選択してください。"));return;
+    }
+    recording_output_path::Selection destination;
+    if(c.mode==MotionMode::LegacyFile){
+        wchar_t path[32768]{};
+        OPENFILENAMEW picker{sizeof(picker)};picker.hwndOwner=d;picker.lpstrFile=path;picker.nMaxFile=DWORD(std::size(path));
+        picker.lpstrFilter=L"Vocaloid Motion Data (*.vmd)\0*.vmd\0";picker.lpstrDefExt=L"vmd";
+        picker.Flags=OFN_PATHMUSTEXIST|OFN_NOCHANGEDIR|OFN_EXPLORER;
+        if(!GetSaveFileNameW(&picker)||!vmd_save::ConfirmDestination(d,path,c.app->EnglishUI(),destination))return;
+        req.destination=&destination;
+    }else{
+        auto note=std::wstring(Text(c,L"将改写当前模型的目标关键帧，范围 ",L"Replace the affected model keys in frames ",L"対象のモデルキーを書き換えます。範囲 "))+std::to_wstring(req.first)+L" – "+std::to_wstring(req.last);
+        if(MessageBoxW(d,note.c_str(),MainTitle(c),MB_OKCANCEL|MB_ICONQUESTION)!=IDOK)return;
+    }
+    c.running=true;c.cancel=false;EnableInputs(d,c,false);ShowWindow(GetDlgItem(d,Bar),SW_SHOW);
+    model_motion_bake::Result result;
+    try{
+        auto lock=std::make_unique<ScopedUiLock>(d);
+        auto lastUpdate=GetTickCount64();
+        result=model_motion_bake::Run(*c.app,req,[&](int frame,int){
+            const auto now=GetTickCount64();
+            if(now-lastUpdate<40&&!c.cancel)return true;
+            lastUpdate=now;SendDlgItemMessageW(d,Bar,PBM_SETRANGE32,req.first,req.last);
+            SendDlgItemMessageW(d,Bar,PBM_SETPOS,frame,0);
+            Set(d,Status,std::to_wstring(frame)+L" / "+std::to_wstring(req.last));
+            MSG msg{};
+            while(PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)){
+                if(msg.message==WM_QUIT){c.cancel=true;PostQuitMessage(int(msg.wParam));break;}
+                if(!IsDialogMessageW(d,&msg)){TranslateMessage(&msg);DispatchMessageW(&msg);}
+            }
+            return !c.cancel;
+        },[&]{lock.reset();});
+    }catch(...){result.message=BakeError(c,Error::Allocation);}
+    c.running=false;EnableInputs(d,c,true);ShowWindow(GetDlgItem(d,Bar),SW_HIDE);
+    if(result.cancelled){Set(d,Info,Text(c,L"已取消，原动作保留。",L"Cancelled. Original motion preserved.",L"キャンセルしました。元のモーションを保持しました。"));return;}
+    if(!result.success){ErrorBox(d,c,result.message.c_str());return;}
+    if(c.mode!=MotionMode::LegacyFile){
+        SeekSelectedModelToCurrentFrame(c.app);InvalidateRect(c.app->MainWindow(),nullptr,FALSE);
+    }
+    const auto summary=std::wstring(c.mode==MotionMode::LegacyFile||
+        Text(c,L"已完成。区间骨骼键数  ",L"Complete. Bone keys in range  ",L"完了。範囲内のボーンキー数  "))+
+        std::to_wstring(result.before)+L" → "+std::to_wstring(result.after);
+    MessageBoxW(d,summary.c_str(),MainTitle(c),MB_OK|MB_ICONINFORMATION);EndDialog(d,IDOK);
+}
 void Run(HWND d,Context& c) {
     c.request.keepLayerEffects=false;
     if(!Integer(d,Start,c.request.firstFrame)||!Integer(d,End,c.request.lastFrame)||c.request.firstFrame>c.request.lastFrame) {
         ErrorBox(d,c,Text(c,L"起止帧须为有效的非负整数，起始帧不能大于结束帧。",L"Use valid nonnegative frame numbers, with start no later than end.",L"有効な非負のフレーム番号を入力し、開始を終了以前にしてください。"));return;
     }
+    if(HasModes(c)&&c.mode!=MotionMode::Resample){RunMotion(d,c);return;}
     if(!Integer(d,Step,c.request.step)||c.request.step<1||c.request.step>frame_limits::maximum){
         ErrorBox(d,c,Text(c,L"步长须为有效的正整数。",L"Use a valid positive integer step.",L"ステップは有効な正の整数を入力してください。"));return;
     }
@@ -607,7 +751,16 @@ INT_PTR CALLBACK Proc(HWND d,UINT msg,WPARAM wp,LPARAM lp) {
             if(id==IDOK){Settings settings;if(ReadSettings(d,*c,settings)){c->request.settings=settings;EndDialog(d,IDOK);}return TRUE;}
         }else if(c->details){if(id==IDOK){c->request.selectedOnly=IsDlgButtonChecked(d,Selected)==BST_CHECKED;EndDialog(d,IDOK);return TRUE;}}
         else {
-            if(id==Last){Set(d,End,std::to_wstring(channel_bake::SceneLastFrame(*c->app)));return TRUE;}
+            if(id==ModeList&&code==CBN_SELCHANGE&&HasModes(*c)){
+                const auto index=SendDlgItemMessageW(d,ModeList,CB_GETCURSEL,0,0);
+                if(index>=0&&index<=int(MotionMode::LegacyFile))c->mode=MotionMode(index);
+                RefreshChannels(d,*c);Set(d,Status,L"");EnableInputs(d,*c,true);return TRUE;
+            }
+            if(id==Last){
+                const int end=c->mode==MotionMode::Resample?channel_bake::SceneLastFrame(*c->app):
+                    channel_bake::LastFrame(*c->app,channel_bake::Scope::Model);
+                Set(d,End,std::to_wstring(end));return TRUE;
+            }
             if(id==Keys&&code==BN_CLICKED&&IsPhysics(*c)){
                 if(!IsModel(*c))c->sceneKeyframes=IsDlgButtonChecked(d,Keys)==BST_CHECKED;
                 RefreshChannels(d,*c);
@@ -632,6 +785,7 @@ INT_PTR CALLBACK Proc(HWND d,UINT msg,WPARAM wp,LPARAM lp) {
             }
             if(id==Channels&&IsWindowEnabled(GetDlgItem(d,Channels))){
                 Context child;child.app=c->app;child.request=c->request;child.kind=c->kind;child.channels=true;child.groups=c->groups;
+                child.groups.erase(std::remove_if(child.groups.begin(),child.groups.end(),[&](const auto& g){return !VisibleGroup(*c,g);}),child.groups.end());
                 if(Dialog(d,child,330)==IDOK){c->request=child.request;RefreshChannels(d,*c);}
                 return TRUE;
             }
@@ -766,7 +920,7 @@ void ShowBakeDialog(MMDApp* app,BakeKind kind) {
     channel_bake::DefaultSelection(*app,c.request.channelScope,c.groups,c.request.channels);
     c.request.keyframes=IsModel(c)&&!c.request.physics;
     c.request.step=1;
-    Dialog(app->MainWindow(),c,MainHeight(kind));
+    Dialog(app->MainWindow(),c,MainHeight(kind)+(HasModes(c)?18:0));
 }
 }
 bool CanBake(MMDApp* app){return CanOpenBake(app,BakeKind::Keyframes);}

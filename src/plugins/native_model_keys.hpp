@@ -68,6 +68,9 @@ struct ModelBoneMotionRange {
     int first, last;
     std::vector<BoneMotionRangeTrack> tracks;
 };
+MmsResult PlanModelMotionBake(MMDApp&, unsigned slot, int first, int last,
+    const std::vector<BoneMotionRangeTrack>&,const ModelPasteSource& switches,
+    std::shared_ptr<HistoryChange>&) noexcept;
 MmsResult PlanModelBoneMotionBatch(MMDApp&, SharedHistory&, const std::vector<ModelBoneMotionRange>&,
     std::shared_ptr<HistoryChange>&) noexcept;
 // Finds redundant interior keys without writing live selection marks. The

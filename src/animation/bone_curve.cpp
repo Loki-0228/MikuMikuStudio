@@ -426,6 +426,13 @@ static void SampleRotation(const RotationTracks& tracks, double frame, float* ou
 void SampleQuaternion(const Tracks& tracks, double frame, float* out) {
     SampleRotation(RotationTracks{&tracks[3],&tracks[4],&tracks[5]},frame,out);
 }
+void SampleAuthoredPose(const Tracks& tracks,bool quaternion,double frame,float* position,float* rotation,bone_scale::Matrix& scale) {
+    for(int axis=0;axis<3;++axis)position[axis]=float(ac::Evaluate(tracks[axis],frame).value);
+    if(quaternion)SampleQuaternion(tracks,frame,rotation);
+    else Quaternion(RotationTracks{&tracks[3],&tracks[4],&tracks[5]},frame,rotation);
+    scale=Scale(tracks,frame,scale);
+}
+std::array<double,3> EulerNear(const float* rotation,const std::array<double,3>& reference){return Angles(rotation,reference);}
 double SampleQuaternionAngle(const Tracks& tracks, double frame, int axis, const ac::Track* edited) {
     RotationTracks rotation{&tracks[3],&tracks[4],&tracks[5]};
     if(edited)rotation[axis]=edited;
@@ -488,6 +495,17 @@ bone_scale::Curve MirrorRate(const Tracks& tracks, int start, int end, int lane,
     }
     return result.value_or(fallback);
 }
+bone_scale::Curve MirrorTiming(const Tracks& tracks, int previousFrame, bool existing,
+                              mdl::BoneKey& key, bone_scale::Curve scaleCurve) {
+    if(previousFrame<0)return scaleCurve;
+    for(int lane=0;lane<4;++lane){
+        auto rate=bone_scale::LinearCurve();
+        if(existing)for(int k=0;k<4;++k)rate[k]=key.interpolation[lane+k*4];
+        rate=MirrorRate(tracks,previousFrame,int(key.frame),lane,rate);
+        for(int k=0;k<4;++k)key.interpolation[lane+k*4]=rate[k];
+    }
+    return MirrorRate(tracks,previousFrame,int(key.frame),4,scaleCurve);
+}
 bool Write(unsigned char* model, int bone, const Tracks& tracks, std::string& error) {
     error.clear();
     std::vector<unsigned> oldSlots;
@@ -544,15 +562,7 @@ bool Write(unsigned char* model, int bone, const Tracks& tracks, std::string& er
             auto scaleCurve=bone_scale::LinearCurve();
             const bool existing=pool[oldSlots[at]].frame==unsigned(frame);
             if(existing)scaleCurve=bone_scale::KeyCurve(model,int(oldSlots[at]));
-            if(!keys.empty()){
-                for(int lane=0;lane<4;++lane){
-                    auto rate=bone_scale::LinearCurve();
-                    if(existing)for(int k=0;k<4;++k)rate[k]=key.interpolation[lane+k*4];
-                    rate=MirrorRate(tracks,int(keys.back().frame),frame,lane,rate);
-                    for(int k=0;k<4;++k)key.interpolation[lane+k*4]=rate[k];
-                }
-                scaleCurve=MirrorRate(tracks,int(keys.back().frame),frame,4,scaleCurve);
-            }
+            scaleCurve=MirrorTiming(tracks,keys.empty()?-1:int(keys.back().frame),existing,key,scaleCurve);
             auto scale=Scale(tracks,frame,bone_scale::Sample(model,bone,frame));
             if(!bone_scale::Valid(scale)){error="Invalid bone scale.";return false;}
             scaleState.keys[int(slots[keys.size()])]=scale;
@@ -739,16 +749,6 @@ std::uint64_t SnapshotHash(const std::vector<NativeKey>& native) noexcept {
 }
 }
 namespace {
-// One copy of the free-curve arithmetic for live authoring and detached
-// sampling. Results are written directly, so AuthoringState::Sample keeps its
-// existing publication semantics; a caller that publishes only finite values
-// evaluates into locals first.
-void SampleTracks(const Tracks& tracks,bool quaternion,double frame,float position[3],float rotation[4],bone_scale::Matrix& scale) {
-    for(int channel=0;channel<3;++channel)position[channel]=float(ac::Evaluate(tracks[channel],frame).value);
-    if(quaternion)SampleQuaternion(tracks,frame,rotation);
-    else Quaternion(tracks,frame,rotation);
-    scale=Scale(tracks,frame,scale);
-}
 // Saturating retained-byte arithmetic shared by the capture budget and the
 // charge reported by RetainedBytes.
 void AddRetainedBytes(std::uint64_t& total,std::uint64_t count,std::uint64_t stride) noexcept {
@@ -926,7 +926,7 @@ bool AuthoringState::RetimeTarget(int bone,const NativeKeyView& source,const Nat
     next.nativeHash=SnapshotHash(after);next.baseline=std::move(after);next.registrations.clear();
     const bool changed=!SameEntry(next,found->second);SwapEntry(next,found->second);return changed;
 }
-bool ReadDetached(const unsigned char* model,int bone,Tracks& out) {
+bool ReadDetached(const unsigned char* model,int bone,Tracks& out,bool* quaternion) {
     if(!model||bone<0||unsigned(bone)>=mdl::Mdl(model)->boneCount)return false;
     const auto state=states.find(model);if(state==states.end()||state->second.identity!=mdl::Mdl(model)->boneTable)return false;
     const auto authored=state->second.curves.find(bone);if(authored==state->second.curves.end())return false;
@@ -943,6 +943,7 @@ bool ReadDetached(const unsigned char* model,int bone,Tracks& out) {
         matrix=bone_scale::Key(model,int(slot));curve=bone_scale::KeyCurve(model,int(slot));return true;};
     auto native=SnapshotTarget(view,bone,mdl::Mdl(model)->boneCount);const auto hash=SnapshotHash(native);
     if(!ReconcileSnapshot(next,hash,std::move(native)))throw std::invalid_argument("detached bone curve reconciliation");
+    if(quaternion)*quaternion=next.quaternionInterpolation;
     out=std::move(next.tracks);return true;
 }
 bool CaptureCopyAuthoring(const unsigned char* model,const std::vector<int>& selectedBones,
@@ -992,22 +993,33 @@ bool DecodeVmdTracks(const unsigned char* model,const std::uint8_t* data,std::si
             const auto owner=std::from_chars(item.id.data()+5,item.id.data()+lane,source);
             const auto parsed=std::from_chars(item.id.data()+lane+1,item.id.data()+channelEnd,channel);
             if(owner.ec!=std::errc{}||owner.ptr!=item.id.data()+lane||parsed.ec!=std::errc{}||parsed.ptr!=item.id.data()+channelEnd||
-                source>=targets->size()||channel<0||channel>=9)continue;
+                source>=targets->size()||channel<0||channel>9)continue;
             const int target=(*targets)[source];if(target>=0)byIndex.emplace(std::make_pair(target,channel),&item.track);
         }else byName.emplace(item.id.substr(lane+1),&item.track);
     }
     std::vector<VmdTrackImport> prepared;
     for(unsigned bone=0;bone<record.boneCount;++bone){Tracks tracks;bool complete=true;
-        for(int c=0;c<9;++c){const ac::Track* source=nullptr;
-            if(targets){const auto found=byIndex.find({int(bone),c});if(found!=byIndex.end())source=found->second;}
-            else{auto id=StableId(model,int(bone),c);id.erase(0,id.find('/',5)+1);const auto found=byName.find(id);if(found!=byName.end())source=found->second;}
+        const auto findLane = [&](int channel) -> const ac::Track* {
+            if(targets){
+                const auto found=byIndex.find({int(bone),channel});
+                return found==byIndex.end()?nullptr:found->second;
+            }
+            const auto id=StableId(model,int(bone),channel);
+            const auto found=byName.find(id.substr(id.find('/',5)+1));
+            return found==byName.end()?nullptr:found->second;
+        };
+        for(int c=0;c<9;++c){const auto* source=findLane(c);
             if(!source){complete=false;break;}tracks[c]=*source;
             for(auto& key:tracks[c].keys){if(key.frame<0||key.frame>frame_limits::maximum-offset){error="Bone curve frame is out of range.";return false;}key.frame+=offset;}
             if(tracks[c].keys.empty()){error="Empty bone curve.";return false;}
             if(tracks[c].keys.front().frame>0){auto anchor=tracks[c].keys.front();anchor.frame=0;anchor.inSlope=anchor.outSlope=0;
                 tracks[c].keys.front().interpolation=ac::Interpolation::Step;tracks[c].keys.insert(tracks[c].keys.begin(),anchor);}
         }
-        if(complete)prepared.push_back({int(bone),std::move(tracks)});
+        if(complete){
+            const auto* mode=findLane(9);
+            const bool quaternion=mode&&mode->keys.size()==1&&mode->keys.front().value==1;
+            prepared.push_back({int(bone),std::move(tracks),quaternion});
+        }
     }
     out.swap(prepared);return true;
 }
@@ -1017,7 +1029,7 @@ bool AuthoringState::Sample(int bone,double frame,std::uint64_t targetNativeHash
         !position||!rotation||!targetNativeHash||impl_->storedIdentity!=impl_->bones)return false;
     const auto found=impl_->curves.find(bone);
     if(found==impl_->curves.end()||found->second.nativeHash!=targetNativeHash)return false;
-    SampleTracks(found->second.tracks,found->second.quaternionInterpolation,frame,position,rotation,scale);return true;
+    SampleAuthoredPose(found->second.tracks,found->second.quaternionInterpolation,frame,position,rotation,scale);return true;
 }
 std::uint64_t AuthoringState::RetainedBytes() const noexcept {
     std::uint64_t bytes=sizeof(*this);if(!impl_)return bytes;
@@ -1105,7 +1117,7 @@ bool SamplingState::Sample(int bone,double frame,float position[3],float rotatio
     float sampledPosition[3];
     float sampledRotation[4];
     bone_scale::Matrix sampledScale=scale;
-    SampleTracks(found->second.tracks,found->second.quaternionInterpolation,frame,sampledPosition,sampledRotation,sampledScale);
+    SampleAuthoredPose(found->second.tracks,found->second.quaternionInterpolation,frame,sampledPosition,sampledRotation,sampledScale);
     for(int channel=0;channel<3;++channel)if(!std::isfinite(sampledPosition[channel]))return false;
     for(int channel=0;channel<4;++channel)if(!std::isfinite(sampledRotation[channel]))return false;
     for(int component=0;component<9;++component)if(!std::isfinite(sampledScale.v[component]))return false;

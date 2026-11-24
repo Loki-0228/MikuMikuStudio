@@ -5,6 +5,7 @@
 
 namespace mikumikustudio {
 class MMDApp;
+namespace detail { struct KinematicBakeProbe; }
 // Copy of the host object identity (MmsId lo/hi and generation), not a new
 // identity registry. The trusted host supplies identities at its UI safe point.
 struct BoneSceneIdentity {
@@ -91,6 +92,13 @@ public:
         std::uint64_t maxRetainedBytes = 256ull * 1024 * 1024,
         std::uint64_t maxWorkspaceBytes = 512ull * 1024 * 1024,
         const std::vector<BoneScenePhysicsSeed>* physics = nullptr) const;
+    // Evaluate one proposed change to FK keys and IK switches on private data.
+    void EvaluateKinematicAt(const EvaluationTime&, const BoneTransformContext&,
+                             const detail::KinematicBakeProbe&) const;
+private:
+    std::unique_ptr<BoneSceneFrame> EvaluateImpl(const EvaluationTime&, const BoneTransformContext&,
+        std::uint64_t maxRetainedBytes, std::uint64_t maxWorkspaceBytes,
+        const std::vector<BoneScenePhysicsSeed>*, const detail::KinematicBakeProbe*) const;
 };
 }
 #endif

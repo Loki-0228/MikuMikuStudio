@@ -1047,6 +1047,26 @@ MmsResult CaptureModelPasteSource(MMDApp& app,ModelPasteSource& out,unsigned fam
     if(auto result=ValidateModelPasteSource(source,families))return result;
     out=std::move(source);return MMS_OK;
 }
+MmsResult PlanModelMotionBake(MMDApp& app,unsigned slot,int first,int last,
+    const std::vector<BoneMotionRangeTrack>& bones,const ModelPasteSource& switches,
+    std::shared_ptr<HistoryChange>& out) noexcept {
+    out.reset();
+    return Boundary([&]() -> MmsResult {
+        ModelPasteFamilyResult display;
+        if(!switches.displays.empty()){
+            std::shared_ptr<HistoryChange> part;
+            if(auto status=PlanDisplayKeyPaste(app,slot,switches,part,&display))return status;
+        }
+        std::shared_ptr<HistoryChange> bone;
+        const unsigned extent=display.dataChanged?display.maxFrame:0;
+        if(auto status=PlanBoneMotionRange(app,slot,first,last,bones,bone,false,nullptr,&extent))return status;
+        if(!display.dataChanged){out=std::move(bone);return MMS_OK;}
+        auto combined=std::make_shared<ModelPasteChange>(app,slot);
+        combined->parts[0]=std::move(bone);
+        combined->parts[2]=std::move(display.change);
+        out=std::move(combined);return MMS_OK;
+    });
+}
 MmsResult PlanModelKeyPaste(MMDApp& app,unsigned slot,std::shared_ptr<HistoryChange>& out) noexcept {
     out.reset();
     if(slot>=kModelSlotCount||!app.ModelSlot(slot)||app.PlaybackActive()||app.FrameStepPlayback()||

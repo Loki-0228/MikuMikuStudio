@@ -230,7 +230,7 @@ bool TryOrdinaryLegacySceneHistory(MMDApp* app, bool redo) noexcept {
         return RunBoundObjectHistory(*app, *history, redo) != MMS_E_CONFLICT;
     const bool modelFrameLine = *label == kInsertModelFrameLineHistoryLabel || *label == kDeleteModelFrameLineHistoryLabel;
     const bool globalFrameLine = *label == kInsertGlobalFrameLineHistoryLabel || *label == kDeleteGlobalFrameLineHistoryLabel;
-    const bool modelTimeline = modelFrameLine || *label == kBoneMotionRangeHistoryLabel || *label == kMorphMotionRangeHistoryLabel ||
+    const bool modelTimeline = modelFrameLine || *label == kModelMotionBakeHistoryLabel || *label == kBoneMotionRangeHistoryLabel || *label == kMorphMotionRangeHistoryLabel ||
         *label == kModelKeyDeletionHistoryLabel || *label == kAllMorphRegistrationHistoryLabel ||
         *label == kVsqMorphImportHistoryLabel || *label == kForcePasteBoneHistoryLabel || *label == kForcePasteMorphHistoryLabel ||
         *label == kMoveModelTimelineHistoryLabel;

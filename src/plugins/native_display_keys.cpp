@@ -194,7 +194,7 @@ struct DisplayDeletion final : DisplayKeyDeletion,std::enable_shared_from_this<D
     };
     std::vector<PasteReference> pasteReferences;
     std::vector<Patch> patches;
-    bool registration=false,paste=false,aggregatePaste=false,publishedOnce=false;
+    bool registration=false,paste=false,aggregatePaste=false,publishedOnce=false,bakeSwitches=false;
     bool preserveInitialState=false;std::uint64_t generation=1;
     unsigned registeredSlot=0;
     std::vector<unsigned char> boneMarks,morphMarks,displayMarks;
@@ -470,7 +470,9 @@ struct DisplayDeletion final : DisplayKeyDeletion,std::enable_shared_from_this<D
             for(const auto& patch:source->patches) {
                 const auto mark=m.displayKeys[patch.slot].allocated;
                 (forward?patch.after:patch.before).Publish(m.displayKeys[patch.slot]);
-                if(source->aggregatePaste||source->moving)m.displayKeys[patch.slot].allocated=mark;
+                const bool newSwitch=source->bakeSwitches&&patch.slot&&
+                    bool(patch.before.value.frame)!=bool(patch.after.value.frame);
+                if(!newSwitch&&(source->aggregatePaste||source->moving))m.displayKeys[patch.slot].allocated=mark;
             }
             if(publishState) {
                 m.loadComplete=after.visible;
@@ -963,6 +965,7 @@ MmsResult PlanDisplayKeyPaste(MMDApp& app,unsigned slot,const ModelPasteSource& 
         const auto capacity=mdl::KeyPoolCapacity(model.displayKeys);
         auto change=std::make_shared<DisplayDeletion>(app,slot,aggregate==nullptr);
         change->registration=aggregate==nullptr;change->paste=true;change->aggregatePaste=aggregate!=nullptr;
+        change->bakeSwitches=input.bakeIkSwitches;
         change->maxBefore=change->maxAfter=model.maxFrame;
         change->lastBefore=change->lastAfter=app.state.lastRegisteredFrame;
         change->searchBefore=model.searchCursor;
@@ -1053,6 +1056,10 @@ MmsResult PlanDisplayKeyPaste(MMDApp& app,unsigned slot,const ModelPasteSource& 
                 target.frame=frame;change->maxAfter=(std::max)(change->maxAfter,frame);
             }
             auto& target=write(destination);target.value.visible=source.visible;target.value.allocated=1;
+            if(input.bakeIkSwitches&&currentValue.frame!=frame&&model.boneOrderCount){
+                const unsigned previous=currentValue.frame<frame?current:currentValue.previous;
+                target.parents=write(previous).parents;
+            }
             pastedSlots.insert(destination);
             for(unsigned i=0;i<ikNames.size();++i)for(unsigned entry=0;entry<source.ik.size();++entry)
                 if(source.ikTargetsResolved?source.ikTargets[entry]==model.ikChains[i].boneIndex:

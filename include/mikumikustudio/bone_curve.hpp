@@ -22,11 +22,15 @@ bool HasAuthoredTrack(const unsigned char* model, int bone) noexcept;
 bool Write(unsigned char* model, int bone, const Tracks&, std::string& error);
 // Project value handles to the standard byte lane when its axes agree.
 bone_scale::Curve MirrorRate(const Tracks&, int start, int end, int lane, bone_scale::Curve fallback);
+bone_scale::Curve MirrorTiming(const Tracks&, int previousFrame, bool existing, mdl::BoneKey&,
+                              bone_scale::Curve scaleCurve);
 bool QuaternionInterpolation(const unsigned char* model, int bone);
 bool SetQuaternionInterpolation(unsigned char* model, int bone, bool enabled);
 // Shortest-path slerp between the union of authored rotation key times.
 // The original Euler tracks remain intact for switching back.
 void SampleQuaternion(const Tracks&, double frame, float* out);
+void SampleAuthoredPose(const Tracks&, bool quaternion, double frame,float* position,float* rotation,bone_scale::Matrix&);
+std::array<double,3> EulerNear(const float* rotation,const std::array<double,3>& reference);
 double SampleQuaternionAngle(const Tracks&, double frame, int axis, const animation_curve::Track* edited = nullptr);
 // Merge native edits into authored tracks without discarding unrelated curves.
 void Synchronize(const unsigned char* model);
@@ -84,7 +88,7 @@ bool DrawPreview(MMDApp&);
 class AuthoringRestore;
 // Canonical read for a shared-history host. Reconciliation is performed on a
 // detached author snapshot, never on live authoring or legacy undo rings.
-bool ReadDetached(const unsigned char* model, int bone, Tracks& out);
+bool ReadDetached(const unsigned char* model, int bone, Tracks& out, bool* quaternion = nullptr);
 struct CopyAuthoring { int bone; Tracks tracks; };
 // Capture only owned authors for the requested bones, in first-occurrence
 // order. All nine lanes retain their complete absolute-frame keys and handles;
@@ -97,7 +101,7 @@ struct CopyAuthoring { int bone; Tracks tracks; };
 // The caller retains the model and serializes capture with source edits.
 bool CaptureCopyAuthoring(const unsigned char* model,const std::vector<int>& selectedBones,
     std::vector<CopyAuthoring>& out,std::string& error);
-struct VmdTrackImport { int bone = -1; Tracks tracks; };
+struct VmdTrackImport { int bone = -1; Tracks tracks; bool quaternionInterpolation = false; };
 bool ValidateFreeTracks(const Tracks&,std::string& error);
 // Decode and resolve one complete MMSBCRV1 block without importing native keys
 // or changing authoring. Explicit targets index the source dictionary; an

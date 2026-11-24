@@ -12,6 +12,7 @@
 #include "mikumikustudio/morph_definition_snapshot.hpp"
 #include "mikumikustudio/morph_evaluation.hpp"
 #include "negative_model_sampling.hpp"
+#include "kinematic_bake_probe.hpp"
 
 #include <algorithm>
 #include <array>
@@ -1119,6 +1120,19 @@ std::unique_ptr<BoneSceneFrame> BoneSceneSource::EvaluateAt(
     std::uint64_t maxRetainedBytes,
     std::uint64_t maxWorkspaceBytes,
     const std::vector<BoneScenePhysicsSeed>* physics) const {
+    return EvaluateImpl(time, context, maxRetainedBytes, maxWorkspaceBytes, physics, nullptr);
+}
+
+void BoneSceneSource::EvaluateKinematicAt(const EvaluationTime& time, const BoneTransformContext& context,
+                                         const detail::KinematicBakeProbe& probe) const {
+    if (probe.modelIndex >= ModelCount()) throw std::invalid_argument("kinematic bake model");
+    EvaluateImpl(time, context, 256ull * 1024 * 1024, 512ull * 1024 * 1024, nullptr, &probe);
+}
+
+std::unique_ptr<BoneSceneFrame> BoneSceneSource::EvaluateImpl(
+    const EvaluationTime& time, const BoneTransformContext& context,
+    std::uint64_t maxRetainedBytes, std::uint64_t maxWorkspaceBytes,
+    const std::vector<BoneScenePhysicsSeed>* physics, const detail::KinematicBakeProbe* probe) const {
     if (!impl_) throw std::invalid_argument("bone scene source is empty");
     if (time.Frame() < 0 && !impl_->signedMotion)
         throw std::invalid_argument("negative time requires a signed scene source");
@@ -1177,6 +1191,7 @@ std::unique_ptr<BoneSceneFrame> BoneSceneSource::EvaluateAt(
         workspaces[index].Prepare(*entry.source, time, workspace);
         workspaces[index].PrepareSelectorsRaw(*entry.source, time);
         workspaces[index].PrepareMorphs(*entry.source, time, workspace, childLimit);
+        if (probe && probe->modelIndex == index) probe->prepare(*workspaces[index].model);
         Charge(retained, 1, workspaces[index].frame->RetainedBytes(), maxRetainedBytes);
         slots[entry.info.slot] =
             reinterpret_cast<unsigned char*>(workspaces[index].model.get());
@@ -1249,6 +1264,10 @@ std::unique_ptr<BoneSceneFrame> BoneSceneSource::EvaluateAt(
     for (std::uint32_t index = 0; index < count; ++index)
         workspaces[index].Finalize(*impl_->models[index].source, time,
                                    workspace);
+    if (probe) {
+        const auto& target = workspaces[probe->modelIndex];
+        probe->read(*target.model, target.scalePose);
+    }
 
     // Publish only fully completed child frames.
     for (std::uint32_t index = 0; index < count; ++index) {

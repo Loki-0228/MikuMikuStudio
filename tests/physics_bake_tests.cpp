@@ -6,6 +6,7 @@
 // `--capacity` runs the runtime bone-key pool acceptance without a scene;
 // `--warnings` checks native routes with and without the fixture MMV layer API;
 // `--scene-physics` also checks detached free-curve copying in the ABI profile;
+// `--kinematic-motion <model> <motion.vmd>` replays both conversions on an actual rig.
 // `--capacity-scene <model.pmx> <output-directory>` runs the scene integration
 // with a bone-key pool grown past the original capacity.
 #define NOMINMAX
@@ -23,6 +24,7 @@
 #include "mikumikustudio/ported_funcs.hpp"
 #include "mikumikustudio/ui_language.hpp"
 #if !MMD_ORIGINAL_PROFILE
+#include "mikumikustudio/kinematic_bake.hpp"
 #include "../src/physics/playback_constraint.hpp"
 #include "../src/plugins/physics_solver_registry.hpp"
 #endif
@@ -46,7 +48,7 @@ namespace mikumikustudio {
 void StepFrame(MMDApp* app, bool forward);
 }
 namespace {
-int failures=0,dialogs=0,language=0;bool inspect=false,inspectPhysics=false;std::filesystem::path images;MMDApp* inspectApp=nullptr;
+int failures=0,dialogs=0,language=0;bool inspect=false,inspectPhysics=false,loadingRigMotion=false;std::filesystem::path images;MMDApp* inspectApp=nullptr;
 // One real bake is driven through the hidden dialog to observe the interface
 // lock while Compute holds it.  `runBakeStep` is set by the progress bar
 // subclass below, which is entered from inside that lock.
@@ -68,6 +70,7 @@ void Capture(HWND window,const wchar_t* suffix){
     if(images.empty())return;RECT r{};GetClientRect(window,&r);RECT button{};GetWindowRect(GetDlgItem(window,IDOK),&button);MapWindowPoints(nullptr,window,reinterpret_cast<POINT*>(&button),2);Check(button.bottom<=r.bottom&&button.right<=r.right,"dialog buttons fit client area");HDC source=GetDC(window),dc=CreateCompatibleDC(source);
     BITMAPINFO bi{};bi.bmiHeader={sizeof(BITMAPINFOHEADER),r.right,-r.bottom,1,32,BI_RGB};void* pixels=nullptr;
     HBITMAP bmp=CreateDIBSection(source,&bi,DIB_RGB_COLORS,&pixels,nullptr,0);auto old=SelectObject(dc,bmp);
+    FillRect(dc,&r,GetSysColorBrush(COLOR_3DFACE));
     RECT outer{};GetWindowRect(window,&outer);POINT origin{};ClientToScreen(window,&origin);SetViewportOrgEx(dc,outer.left-origin.x,outer.top-origin.y,nullptr);
     SendMessageW(window,WM_PRINT,reinterpret_cast<WPARAM>(dc),PRF_CLIENT|PRF_CHILDREN|PRF_ERASEBKGND);
     BITMAPFILEHEADER header{};header.bfType=0x4D42;header.bfOffBits=sizeof header+sizeof(BITMAPINFOHEADER);header.bfSize=header.bfOffBits+r.right*r.bottom*4;
@@ -115,6 +118,13 @@ LRESULT CALLBACK BakeStepHook(HWND window,UINT message,WPARAM wp,LPARAM lp){
 LRESULT CALLBACK DialogHook(int code,WPARAM wp,LPARAM lp){
     if(code>=0){const auto& m=*reinterpret_cast<CWPRETSTRUCT*>(lp);if(m.message==WM_INITDIALOG){
         wchar_t cls[32]{};GetClassNameW(m.hwnd,cls,32);
+        if(loadingRigMotion&&!wcscmp(cls,L"#32770")){
+            wchar_t message[512]{};GetDlgItemTextW(m.hwnd,65535,message,512);
+            if(wcsstr(message,L"matching")&&wcsstr(message,L"Continue?")){
+                EndDialog(m.hwnd,GetDlgItem(m.hwnd,IDYES)?IDYES:IDOK);
+                return CallNextHookEx(nullptr,code,wp,lp);
+            }
+        }
         if(inspectAllChannels&&!wcscmp(cls,L"#32770")){
             if(GetDlgItem(m.hwnd,160)){
                 RECT client{};GetClientRect(m.hwnd,&client);
@@ -262,6 +272,22 @@ LRESULT CALLBACK DialogHook(int code,WPARAM wp,LPARAM lp){
                     ReleaseDC(label,dc);
                 }else Check(false,"dialog label provides a paint DC");
                 Capture(m.hwnd,inspectPhysics?L"-physics":L"-keyframes");
+                if(!inspectPhysics){
+                    HWND modes=GetDlgItem(m.hwnd,170);
+                    Check(modes&&SendMessageW(modes,CB_GETCOUNT,0,0)>=5,"model keyframe baking offers resampling, reduction, both conversions and standard VMD export");
+                    for(int mode:{1,2,3,4,0}){
+                        SendMessageW(modes,CB_SETCURSEL,mode,0);
+                        SendMessageW(m.hwnd,WM_COMMAND,MAKEWPARAM(170,CBN_SELCHANGE),LPARAM(modes));
+                        wchar_t choice[128]{};
+                        Check(SendMessageW(modes,CB_GETCURSEL,0,0)==mode&&GetWindowTextW(modes,choice,128)>0,
+                            "selected bake mode has a visible caption");
+                        const auto shown=[&](int id){return (GetWindowLongPtrW(GetDlgItem(m.hwnd,id),GWL_STYLE)&WS_VISIBLE)!=0;};
+                        Check(shown(140)==(mode==0)&&shown(172)==(mode==1||mode==4)&&shown(174)==(mode==1)&&shown(178)==(mode==4),
+                            "mode shows only its sampling or error controls");
+                        if(mode==1||mode==4)Check(rectOf(172).bottom<rectOf(142).top,"tolerances fit above the channel summary");
+                        if(mode==1)Capture(m.hwnd,L"-motion-reduction");
+                    }
+                }
                 if(inspectPhysics)SendMessageW(m.hwnd,WM_COMMAND,107,0);
                 EndDialog(m.hwnd,IDCANCEL);
             }else if(inspect && GetDlgItem(m.hwnd,132)){
@@ -1467,6 +1493,44 @@ void GrowPoolForCapacity(MMDApp* app){
     std::printf("capacity scene: pool grown to %zu slots, key bone=%u frame=%u slot=%zu nameable=%d\n",
                 mdl::BoneKeyCapacity(m),bone,frame,bigSlot,nameable?1:0);
 }
+#if !MMD_ORIGINAL_PROFILE
+void KinematicMotion(const wchar_t* modelPath,const wchar_t* motionPath){
+    auto app=std::make_unique<MMDApp>();app->state=MMDAppState{};app->InitDefaults();g_Block=app.get();
+    if(!InitMainWindowAndD3D(app.get(),GetModuleHandleW(nullptr),SW_HIDE)){
+        Check(false,"initialize hidden motion host");g_Block=nullptr;return;
+    }
+    ShowWindow(app->MainWindow(),SW_HIDE);
+    LoadModelFile(app.get(),modelPath,false);
+    app->SelectedModelSlot()=0;app->CameraMode()=0;
+    if(auto* raw=app->SelectedModel()){
+        app->EnglishUI()=1;loadingRigMotion=true;LoadVmdFile(motionPath);loadingRigMotion=false;
+        const auto& model=*mdl::Mdl(raw);
+        Check(model.ikChainCount>0&&model.maxFrame>0,"load a moving character with IK chains");
+        std::vector<int> controllers;
+        for(unsigned i=0;i<model.ikChainCount;++i)if(model.ikChains[i].linkCount)
+            controllers.push_back(model.ikChains[i].boneIndex);
+        for(auto direction:{kinematic_bake::Direction::FkToIk,kinematic_bake::Direction::IkToFk}){
+            std::unique_ptr<kinematic_bake::Sampler> sampler;
+            const auto created=kinematic_bake::Sampler::Create(*app,direction,controllers,sampler);
+            Check(created==kinematic_bake::Error::None,"capture the PMD/PMX skeleton and motion");
+            if(!sampler)continue;
+            const int last=int(model.maxFrame);int verified=0;
+            for(int frame=0;frame<=last;++frame){
+                std::vector<BoneMotionSample> pose;
+                const auto result=sampler->Sample(frame,pose);
+                if(result!=kinematic_bake::Error::None){
+                    std::printf("motion direction=%d frame=%d error=%d\n",int(direction),frame,int(result));
+                    Check(false,"replay the converted joints with the production solver");break;
+                }
+                ++verified;
+            }
+            std::printf("motion direction=%d chains=%zu verified=%d/%d frames\n",
+                int(direction),sampler->Chains().size(),verified,last+1);
+        }
+    }else Check(false,"load supplied character model");
+    ShutdownCleanup(app.get());g_Block=nullptr;
+}
+#endif
 void Scene(const wchar_t* source,const std::filesystem::path& output){
     auto app=std::make_unique<MMDApp>();app->state=MMDAppState{};app->InitDefaults();g_Block=app.get();
     Check(InitMainWindowAndD3D(app.get(),GetModuleHandleW(nullptr),SW_HIDE),"initialize hidden production renderer");ShowWindow(app->MainWindow(),SW_HIDE);
@@ -1759,6 +1823,9 @@ int wmain(int argc,wchar_t** argv){
         ScenePhysicsUnit();
     }
     else if(argc==2&&!wcscmp(argv[1],L"--capacity"))CapacityMode();
+#if !MMD_ORIGINAL_PROFILE
+    else if(argc==4&&!wcscmp(argv[1],L"--kinematic-motion"))KinematicMotion(argv[2],argv[3]);
+#endif
     else if(argc==2&&!wcscmp(argv[1],L"--warnings"))WarningLogic();
     else if(argc==4&&!wcscmp(argv[1],L"--capacity-scene")){growCapacity=true;Scene(argv[2],argv[3]);}
     else if(argc==3&&!wcscmp(argv[1],L"--ui")){images=argv[2];std::filesystem::create_directories(images);Unit();}

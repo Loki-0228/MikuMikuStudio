@@ -4,6 +4,7 @@
 #include "shared_history.hpp"
 #include "mikumikustudio/bone_scale.hpp"
 #include "mikumikustudio/clipboard_layout.hpp"
+#include "mikumikustudio/model.hpp"
 #include <vector>
 namespace mikumikustudio { class MMDApp; }
 namespace mikumikustudio::plugins {
@@ -52,6 +53,9 @@ struct ModelPasteSource {
     // the bone-pool cursor. Morph force paste leaves peer marks alone and
     // advances the registered-frame extent using its own morph-pool cursor.
     bool forceDestination=false;
+    // In-model IK bake. Inserted display rows inherit parent slots by index
+    // and newly created switches are selected with their baked bone keys.
+    bool bakeIkSwitches=false;
 };
 enum ModelPasteFamilyMask : unsigned {ModelPasteBones=1,ModelPasteMorphs=2,ModelPasteDisplays=4,ModelPasteAll=7};
 // Internal snapshot helpers; family wrappers capture only their own source so

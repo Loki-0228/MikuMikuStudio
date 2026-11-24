@@ -529,8 +529,15 @@ void CrossModelJournal(){
 #include "native_camera_sampling_checks.inc"
 #include "native_negative_seek_parity_checks.inc"
 #include "native_negative_sampling_checks.inc"
+#include "model_motion_bake_checks.inc"
 int main(int argc,char** argv){
     std::setvbuf(stdout,nullptr,_IONBF,0);
+    if(argc==2&&!std::strcmp(argv[1],"--model-motion-ordinary-only")) {
+        model_motion_bake_checks::OrdinaryHistory();std::printf("PASS ordinary model motion bake: %u checks\n",checks);return 0;
+    }
+    if(argc==2&&!std::strcmp(argv[1],"--model-motion-bake-only")) {
+        model_motion_bake_checks::Run();std::printf("PASS model motion bake: %u checks\n",checks);return 0;
+    }
     if(argc==2&&!std::strcmp(argv[1],"--negative-sampling-only")) {
         NativeNegativeSamplingChecks();std::printf("PASS negative sampling: %u checks\n",checks);return 0;
     }
@@ -1389,6 +1396,7 @@ int main(int argc,char** argv){
     run("NativeCenterOffsetChecks",NativeCenterOffsetChecks);
     run("NativeMorphVmdCurvesChecks",NativeMorphVmdCurvesChecks);
     run("NativeBoneVmdCurvesChecks",NativeBoneVmdCurvesChecks);
+    run("ModelMotionBakeChecks",model_motion_bake_checks::Run);
     run("NativeModelVmdCurvesChecks",NativeModelVmdCurvesChecks);
     run("NativeCameraFollowChecks",NativeCameraFollowChecks);
     run("NativeCameraParentHistoryChecks",NativeCameraParentHistoryChecks);

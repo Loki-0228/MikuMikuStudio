@@ -742,9 +742,10 @@ void DeletePlannedKeys(KeyPlan& plan, const std::vector<unsigned>& selected,
 }
 using CurveRegistrations = std::map<unsigned, std::vector<int>>;
 using CurveFrameMaps = std::map<unsigned, std::vector<std::pair<int,int>>>;
+using BakedAuthors = std::map<unsigned, const bone_curve::Tracks*>;
 void ReconcilePlannedCurves(const KeyPlan& plan, RegistrationChange& change, std::set<unsigned>& affected,
     const CurveRegistrations& registrations, const CurveFrameMaps* frameMaps = nullptr, bool frameOnlyMove = false,
-    const std::pair<int,int>* replacedRange = nullptr) {
+    const std::pair<int,int>* replacedRange = nullptr, const BakedAuthors* authors = nullptr) {
     struct Context { const KeyPlan& plan; const bone_scale::AuthoringState& scale; } context{plan,change.scaleAfter};
     bone_curve::NativeKeyView view;view.context=&context;view.capacity=plan.capacity;
     view.key=[](const void* pointer,std::uint32_t slot) noexcept ->const mdl::BoneKey* {
@@ -762,9 +763,17 @@ void ReconcilePlannedCurves(const KeyPlan& plan, RegistrationChange& change, std
     Context originalContext{frameOnlyMove?*original:plan,change.scaleBefore};
     auto sourceView=view;sourceView.context=&originalContext;
     auto targets=affected;for(const auto& entry:registrations)targets.insert(entry.first);
+    if(authors)for(const auto& entry:*authors)targets.insert(entry.first);
     const std::vector<int> none;
     const std::vector<std::pair<int,int>> emptyMap;
     for(const auto bone:targets){
+        if(authors){
+            const auto found=authors->find(bone);
+            if(found!=authors->end()){
+                if(change.curveAfter->Replace(int(bone),*found->second,view))affected.insert(bone);
+                continue;
+            }
+        }
         const auto registered=registrations.find(bone);
         const auto mapped=frameMaps?frameMaps->find(bone):CurveFrameMaps::const_iterator{};
         const auto* map=frameMaps?(mapped==frameMaps->end()?&emptyMap:&mapped->second):nullptr;
@@ -781,7 +790,7 @@ CurveFrameMaps RetainedFrameMaps(const std::map<std::pair<unsigned,unsigned>,uns
 }
 bool FinishKeyPlan(KeyPlan& plan, RegistrationChange& change, const KeyOwners& originalOwners,
     const CurveRegistrations& registrations = {}, const CurveFrameMaps* frameMaps = nullptr, bool frameOnlyMove = false,
-    const std::pair<int,int>* replacedRange = nullptr) {
+    const std::pair<int,int>* replacedRange = nullptr, const BakedAuthors* authors = nullptr) {
     const auto owners = ValidateOwners(plan);
     std::set<unsigned> affected;
     const auto affect = [&](const KeyOwners& source, unsigned index) {
@@ -800,7 +809,7 @@ bool FinishKeyPlan(KeyPlan& plan, RegistrationChange& change, const KeyOwners& o
         }
         if (std::memcmp(&patch.before, &patch.after, sizeof(mdl::BoneKey))) change.keys.push_back(patch);
     }
-    ReconcilePlannedCurves(plan,change,affected,registrations,frameMaps,frameOnlyMove,replacedRange);
+    ReconcilePlannedCurves(plan,change,affected,registrations,frameMaps,frameOnlyMove,replacedRange,authors);
     change.scaleChanged = !change.scaleBefore.Equals(change.scaleAfter);
     change.curvesChanged = !change.curveBefore->Equals(*change.curveAfter);
     change.keyDependencies.assign(plan.reads.begin(), plan.reads.end());
@@ -963,21 +972,25 @@ bool MirrorBoneTail(KeyPlan& plan,bone_scale::AuthoringState& scale,bone_curve::
     while(slots.size()<frames.size()){
         if(plan.capacity>=mdl::kBoneKeyCapacityLimit)throw std::bad_alloc();slots.push_back(unsigned(plan.capacity++));}
     std::size_t at=0,n=0;
+    int previousFrame=-1;
     for(int frame:frames){while(at+1<original.size()&&original[at+1].frame<=unsigned(frame))++at;
         auto key=original[at];key.frame=unsigned(frame);key.allocated=1;key.previous=n?slots[n-1]:0;key.next=n+1<frames.size()?slots[n+1]:0;
         for(unsigned c=0;c<3;++c)key.position[c]=float(animation_curve::Evaluate(imported.tracks[c],frame).value);
         BoneTailQuaternion(imported.tracks,frame,key.rotation);
-        for(unsigned lane=0;lane<4;++lane)for(unsigned c=0;c<4;++c)key.interpolation[lane+4*c]=c<2?20:107;
+        const bool existing=original[at].frame==unsigned(frame);
+        const auto rate=bone_curve::MirrorTiming(imported.tracks,previousFrame,existing,key,
+            existing?controls[at]:bone_scale::LinearCurve());
         auto matrix=matrices[at];
         if(at+1<original.size()){const float time=float(std::clamp((double(frame)-original[at].frame)/double(original[at+1].frame-original[at].frame),0.0,1.0));
             matrix=bone_scale::Interpolate(matrix,matrices[at+1],bone_scale::CurveTime(controls[at+1],time));}
         matrix=BoneTailScale(imported.tracks,frame,matrix);
         if(!bone_scale::Valid(matrix)){error="Invalid bone scale.";return false;}
-        if(!scale.SetKey(int(slots[n]),matrix)||!scale.SetKeyCurve(int(slots[n]),bone_scale::LinearCurve()))throw std::invalid_argument("bone tail scale storage");
-        plan.Write(slots[n])=key;marks.insert(slots[n]);++n;
+        if(!scale.SetKey(int(slots[n]),matrix)||!scale.SetKeyCurve(int(slots[n]),rate))throw std::invalid_argument("bone tail scale storage");
+        plan.Write(slots[n])=key;marks.insert(slots[n]);++n;previousFrame=frame;
     }
     for(std::size_t index=frames.size();index<oldSlots.size();++index){plan.Write(oldSlots[index])={};scale.ClearKey(int(oldSlots[index]));}
     const BoneTailView view{plan,scale};curves.Replace(imported.bone,imported.tracks,view.View());
+    curves.SetQuaternionInterpolation(imported.bone,imported.quaternionInterpolation);
     maximum=(std::max)(maximum,unsigned(*frames.rbegin()));return true;
 }
 struct BoneTailResult {bool applied=false,skipped=false;std::set<unsigned> bones;};
@@ -1348,7 +1361,7 @@ MmsResult SplitSignedBoneMotionRange(int first, int last, const std::vector<Bone
 
 MmsResult PlanBoneMotionRange(MMDApp& app, unsigned slot, int first, int last,
     const std::vector<BoneMotionRangeTrack>& tracks, std::shared_ptr<HistoryChange>& out,
-    bool signedCandidate, uint32_t* aggregateMaximum) noexcept {
+    bool signedCandidate, uint32_t* aggregateMaximum, const unsigned* bakeDisplayExtent) noexcept {
     out.reset();
     return Boundary([&]() -> MmsResult {
         if (!ReadyForKeyPlan(app, slot)) return MMS_E_NOT_READY;
@@ -1402,6 +1415,7 @@ MmsResult PlanBoneMotionRange(MMDApp& app, unsigned slot, int first, int last,
                 auto& native = plan.Write(target);
                 const auto retained = native;
                 if (fresh) native = {};
+                if(fresh&&bakeDisplayExtent)native.allocated=1;
                 native.frame = frame;
                 const auto convert = [](double value) {
                     if (!std::isfinite(value) || std::abs(value) > (std::numeric_limits<float>::max)())
@@ -1457,7 +1471,14 @@ MmsResult PlanBoneMotionRange(MMDApp& app, unsigned slot, int first, int last,
         }
         CaptureRules(*change, bones);
         const std::pair<int,int> range{first,last};
-        if (!FinishKeyPlan(plan, *change, owners, {}, nullptr, false, &range)) return MMS_OK;
+        BakedAuthors authors;
+        for(const auto& track:tracks)if(track.bakedAuthor)authors.emplace(track.bone,track.bakedAuthor);
+        const bool changed=FinishKeyPlan(plan,*change,owners,{},nullptr,false,&range,authors.empty()?nullptr:&authors);
+        if(!changed&&(!bakeDisplayExtent||*bakeDisplayExtent<=change->maxBefore))return MMS_OK;
+        if(bakeDisplayExtent){
+            change->maxAfter=(std::max)(change->maxAfter,*bakeDisplayExtent);
+            change->lastAfter=(std::max)(change->lastAfter,*bakeDisplayExtent);
+        }
         if (!change->batchMotionRange && !BoundNativePoseHistory(&app)) {
             const auto receipt = legacy_undo::Capture(model);
             if (!receipt) return MMS_E_NOT_READY;

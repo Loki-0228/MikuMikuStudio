@@ -105,6 +105,28 @@ void BoneVmdCurveParity(){
     }
 }
 void BoneVmdCurveMapping(){
+    for (bool dictionary : {false, true}) {
+        BoneVmdFixture f;
+        const auto tracks = BoneVmdTracks();
+        auto source = f.Source({{0, tracks}});
+        std::vector<animation_curve::NamedTrack> named;
+        BoneVmdAppend(named, f.first.bones[0].name, 0, tracks);
+        animation_curve::Track mode;
+        mode.keys.emplace_back().value = 1;
+        named.push_back({BoneVmdId(f.first.bones[0].name, 0, 9), mode});
+        source.boneCurveBlock = BoneVmdBlock(named);
+        source.curveTargetsResolved = dictionary;
+        if (dictionary) source.boneCurveTargets = {0};
+        f.Commit(f.Plan(source));
+        Check(bone_curve::QuaternionInterpolation(f.first.raw(), 0),
+              "MMSBCRV1 restores quaternion mode via both raw names and dictionary targets");
+        Check(f.history.History(false) == MMS_OK && f.history.History(true) == MMS_OK &&
+              bone_curve::QuaternionInterpolation(f.first.raw(), 0), "VMD history retains quaternion mode");
+        auto euler = f.Source({{0, tracks}});
+        f.Commit(f.Plan(euler));
+        Check(!bone_curve::QuaternionInterpolation(f.first.raw(), 0),
+              "an older nine-lane VMD resets a previously quaternion-authored bone to Euler mode");
+    }
     {
         BoneVmdFixture f;std::memcpy(f.first.bones[1].name,f.first.bones[0].name,20);std::memcpy(f.second.bones[1].name,f.second.bones[0].name,20);
         auto source=f.Source({{0,BoneVmdTracks()}},0,false);f.Oracle(source);f.Commit(f.Plan(source));f.Same(0);f.Same(1);
