@@ -1,10 +1,33 @@
 #pragma once
+
+#include <cstdint>
+
 class btDiscreteDynamicsWorld;
+
 namespace mikumikustudio::physics_backend {
 enum class Engine { Bullet3, Bullet275 };
+
+// Attributes of the host time base, forwarded to an external solver that
+// advertises MMS_PHYSICS_CAP_STEP_TIMING. They let one solver keep a single
+// behaviour across playback frame rates: one wall-clock second carries
+// timelineSpeed authored seconds dispatched as stepRateHz solver steps, while
+// the host calibrates ERP/CFM and soft damping at referenceRateHz. The step
+// record's own seconds stay authored (30 fps timeline) seconds, so
+// seconds / timelineSpeed == 1 / stepRateHz.
+struct StepTiming {
+    float timelineSpeed = 1.f;
+    std::uint32_t stepRateHz = 60;
+    std::uint32_t referenceRateHz = 60;
+    // Wall-clock seconds one playback catch-up pass may spend on physics.
+    // Zero for offline simulation or callers without a frame budget.
+    float frameBudgetSeconds = 0.f;
+};
+
 void Select(Engine engine);
 Engine Selected();
 const wchar_t* Name();
-bool Step(btDiscreteDynamicsWorld& world,float seconds);
+bool Step(btDiscreteDynamicsWorld& world, float seconds, const StepTiming& timing);
+// Pre-1.3 call: the solver sees the default timing (1, 60, 60).
+bool Step(btDiscreteDynamicsWorld& world, float seconds);
 void Release(btDiscreteDynamicsWorld& world);
 }

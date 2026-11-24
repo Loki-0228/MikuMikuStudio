@@ -260,7 +260,9 @@ double AdvanceFixedPhysics(MMDApp* app, unsigned char selActive, double target, 
     // A suspended real-time window may be many frames behind. Keep the next
     // step pending across pumps instead of skipping solver input samples.
     unsigned budget = app->FrameStepPlayback() && !bounded ? UINT_MAX : 8192;
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(8);
+    const auto deadline = std::chrono::steady_clock::now() +
+        std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+            std::chrono::duration<double>(playback_timing::kPhysicsCatchUpBudgetSeconds));
     const double epsilon = 4 * std::numeric_limits<double>::epsilon() * (std::max)(1.0, std::abs(target));
     bool needsCheckpoint = false;
     while (budget-- && (clock.Due(target, rate) || (cached && clock.Completed(rate) < target - epsilon))) {

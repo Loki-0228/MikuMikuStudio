@@ -315,3 +315,74 @@ CPU 渲染目标回读中，物理 PMM 的前后图像逐像素相同。角色�
 - 代码检索：`soft_compute`、`soft_body_compute`、`d3d12_cloth`、`ResolvedCloth`、`Role::Cloth`、`cloth_compute_tests` 在 `src`、`include`、`tests`、`CMakeLists.txt` 中均无残留引用。
 
 **边界。** `mms.physics.backend` 的外部求解器插件仍由第三方提供并自行选择后端；宿主只校验写回结果，不把插件实现变成内置 GPU 物理。`skinning_backend_tests` 的硬件失败、第三方插件与实机 A 卡对比不在本次验证范围内。
+
+<a id="record-physics-step-timing"></a>
+## 外部物理后端的步进时序与播放帧率一致性（2026-11-25）
+
+需求：PPF-Bone 作为 MMS 外部物理后端时，播放帧率设置变化后物理行为和开销不一致，重场景下播放时间轴还会明显慢于设定；希望补齐导致帧率不同步的接口缺口，并为播放帧率变化后的行为一致性增加可选属性。
+
+**原因。** 两件事需要分开处理。
+
+1. 外部求解器拿不到播放时间基准。宿主计时器把 30 FPS 时间轴作为作者时间：播放帧率改变时，每播放秒派发的物理步数不变，但每步的 `seconds` 从 1/60 变成 1/30、2/30。内置 Bullet 路径按 `parameterReferenceRateHz` 换算 ERP、CFM 与软体逐步阻尼，外部求解器只收到单步的 `seconds`、ERP、CFM 和迭代数，无法区分"用户提高物理帧率"与"用户提高播放速度"，也不能按参考率归一速率相关参数。PPF 的内部子步按作者步长自适应，播放帧率改变时子步数与每墙钟秒的开销一起变化。
+2. 求解器吞吐与宿主每帧追赶预算的交互。真实 Release 宿主加旧 PPF DLL 的隐藏窗口探针显示：46 刚体场景两种引擎都按设定速率播放；181 刚体、301 刚体场景求解变慢后，宿主 `playback_catchup.cpp` 的每帧 8 ms 追赶预算跑不完应走的固定步，游标被钳到已完成的物理时刻，时间轴随之减速。301 刚体、播放 30 FPS 时 PPF 呈现 26.0 帧/秒、游标 0.42–0.47 倍实时、5 秒结束滞后 2.51 秒，内置引擎为 32.5 帧/秒、0.43–0.50 倍、滞后 1.87 秒。把物理帧率从 60 降到 30（步数减半）后 PPF 滞后降到 0.49 秒、游标回到 0.85 倍，确认时间轴减速来自每帧步进量而非时间轴算术。
+
+**接口改动。** `mms.physics.backend` 增加次版本 1.3 与可选能力位。
+
+- `MMS_PHYSICS_BACKEND_TIMING_MINOR`（3）：宿主在服务表 `h.minor` 中回显 1.3。
+- `MMS_PHYSICS_CAP_STEP_TIMING`：求解器注册时声明后，`step` 收到扩展记录 `MmsPhysicsStepV1_1`（64 字节，头部 `{sizeof, 1, 1}`）；未声明的求解器继续收到原 1.0 记录（48 字节，`minor` 0）。
+- 扩展字段：`timelineSpeed`（每播放秒对应的作者秒数，30 FPS 播放为 1、60 FPS 为 2）、`stepRateHz`（每播放秒派发的步数，只在修改物理帧率时变化）、`referenceRateHz`（宿主校准速率相关参数所用的参考率，默认 60）、`frameBudgetSeconds`（宿主单个 FrameDriver 追赶段允许物理使用的墙钟秒数，当前 0.008，离线为 0）。墙钟步长为 `seconds / timelineSpeed`，作者步率为 `stepRateHz / timelineSpeed`。
+
+**宿主实现。** `physics_backend::StepTiming` 由 `DynamicsWorld` 保存并在内部子步传给 `physics_backend::Step`；`physics_frame.cpp` 在设置求解器参数的位置按播放/定帧、空闲预览两条路径填入时间轴速度、步率、参考率与追赶预算，`physics_bake.cpp` 的离线世界副本使用作者速度 1、自身步率与 0 预算。播放追赶预算与 `playback_catchup.cpp` 的截止时间共用 `playback_timing::kPhysicsCatchUpBudgetSeconds`，避免两处数值漂移。注册表记录求解器能力，只有声明时序能力的求解器才构造扩展记录，其余求解器在 `physics_solver::World::Step` 中被降级为精确的 1.0 记录。物理求解器服务允许请求到 1.3，旧版本请求继续返回原有表。
+
+**PPF-Bone 接入。** 插件先请求 1.3，失败回退 1.0；只有宿主支持 1.3 时才声明能力位。`rigid_world.cpp` 校验扩展记录（`minor >= 1`、`size >= 64`、速度为正、两个频率在 1–1000），非法记录退回旧路径。子步先按 `referenceRateHz` 归一，使默认设置下内部 `dt` 恒为 1/60 作者秒；再用最近步的墙钟耗时 EMA 计算实时预算：单步可用墙钟取 `min(1 / stepRateHz, frameBudgetSeconds)`，`nPace = clamp(floor(0.85 * 单步预算 / 每子步成本), 1, 8)`，最终子步取归一值与预算上限的较小值。取较小值的原因：60 FPS 播放时一步覆盖 1/30 作者秒，天然比 30 FPS 播放的一步贵，而宿主每个追赶段只给 8 ms，仅按 `1 / stepRateHz`（16.6 ms）设预算不足。`stepRateHz` 与播放帧率无关，因此求解器饱和时每墙钟秒的开销不再随播放帧率变化；预算下限为 1 子步，单个子步本身超预算时仍会滞后。
+
+**改动清单。**
+
+| 文件 | 改动 |
+| --- | --- |
+| `sdk/mms/include/mms/physics_backend.h` | 新增 1.3 服务次版本、可选能力位与 `MmsPhysicsStepV1_1`，静态断言 64 字节与字段偏移。 |
+| `sdk/mms/physics-backend.md`、`sdk/mms/README.md`、`docs/abi/compute.md` | 记录协商方式、字段语义、换算公式、向后兼容与离线路径取值。 |
+| `src/plugins/manager.cpp` | 物理后端服务接受 `minor <= 3`。 |
+| `src/plugins/physics_solver_registry.*` | 注册时保存能力位；`WantsStepTiming()`；扩展记录的派发与非声明求解器的 1.0 降级。 |
+| `include/mikumikustudio/physics_backend.hpp`、`include/mikumikustudio/dynamics_world.hpp` | `StepTiming` 类型、三参 `Step`、`DynamicsWorld` 成员与传递；两参 `Step` 保留默认值。 |
+| `src/physics/physics_backend.cpp` | 外部求解器调用按能力选择 1.0/1.1 记录，实际步进仍是宿主固定子步。 |
+| `src/physics/physics_frame.cpp`、`src/physics/physics_bake.cpp` | 各步进路径填入时间轴速度、步率、参考率与帧预算（离线为 0）。 |
+| `tests/physics_backend_tests.cpp`、`tests/playback_timing_tests.cpp` | 旧求解器仍收 1.0 记录；时序求解器逐字段收到 24/30/60/120 FPS 的时间基准；校验 `seconds / timelineSpeed == 1 / stepRateHz`、参考率与帧预算透传、空闲预览取值。 |
+| `include/mikumikustudio/playback_timing.hpp`、`src/app/playback_catchup.cpp` | 追赶预算提取为 `kPhysicsCatchUpBudgetSeconds`，截止时间与 ABI 字段共用同一数值。 |
+| `tests/plugins/physics_solver_fixture.cpp` | 协商预期更新到 1.3（1.4 与 2.0 仍拒绝）。 |
+| `MMS-ABI-integration/CMakeLists.txt` | `physics_backend_tests` 补链 `winmm dsound`，与同目录其它宿主测试一致。 |
+| `PPF-Bone/mms/plugin.cpp`、`rigid_world.cpp`、`rigid_world.hpp`、`smoke_test.cpp`、`README.md` | 1.3 协商、扩展记录校验、参考率归一、实时子步预算与对应的 fixture/文档。 |
+
+**验证。**
+
+- 宿主 `physics_backend_tests` 两种模式、`playback_timing_tests` 均退出码 0。新增断言覆盖：无能力位求解器收到 `h.size == 48`、`minor == 0`；声明能力的求解器收到 `h.size == 64`、`minor == 1` 且四个字段逐值相等；24/30/60/120 FPS 的时间轴速度与 60/120 Hz 步率满足墙钟不变式；参考率 48 与 8 ms 帧预算透传；空闲预览使用时间轴速度 1、自适应步率与 8 ms 预算。
+- PPF `mms_ppf_smoke` 退出码 0：同一作者时长在 `timelineSpeed = 1`（60 × 1/60）与 `timelineSpeed = 2`（30 × 1/30）下终点偏差 0，未声明能力的旧步进对照偏差 1.962；单步预算取 `min(1 / stepRateHz, frameBudgetSeconds)`、0.85 系数、EMA、下限与上限由纯函数边界断言覆盖；帧预算越界的扩展记录会整条回退旧路径；旧 1.0 宿主协商与能力断言保留。
+- 真实 Release 宿主（隐藏窗口、DX9 离屏、`mms.render` Present 探针 + 宿主导出的播放游标）对比新旧构建的重场景数据见下方实测小节。
+- 构建方式限制：本会话沙箱中 ninja 构建模式会在执行子命令后挂起，PPF 插件改用 `ninja -f build-Release.ninja -n -v` 取出待执行边并在 VsDevCmd x64 环境中按相同 flags 执行；宿主仍用 MSBuild/CMake 构建。标准 `cmake --build` 需在正常环境复跑确认。
+
+**边界。** 8 ms 每帧追赶预算本身没有改动：预算耗尽时宿主仍会把播放游标钳到已完成的物理时刻，所以单个 host step 仍超预算的重场景会慢于设定帧率，降低物理帧率、减少刚体或换用更高性能求解器仍是当前替代做法；本次只是把该预算作为可选字段告知求解器，让求解器有机会把单步压到预算内。真实宿主验收只覆盖 DX9 离屏窗口、5 秒短播和本机三种场景；DX12、MME、多秒长播、音画同步与真实 GPU 负载未测。PPF 的重场景数据来自宿主叠加生成的重模型，不是用户的原始场景。时序功能是可选协议，旧宿主与未声明能力的求解器行为不变。
+
+**实测。** 真实 Release 宿主，隐藏窗口 DX9 离屏，5 秒播放，探针经 `mms.render` Present 回调和宿主导出的播放游标逐帧取值；物理帧率取默认 60，播放帧率 30/60。旧版本指只有参考率归一、没有实时子步预算与帧预算的 PPF DLL；新版本包含两者。跨轮机器负载有变化，因此结论以同场景同负载对照组和重复次数为准。
+
+| 场景（刚体/关节） | 引擎与版本 | 播放 FPS | presented 帧/秒 | 游标速率（末段） | 5 秒结束滞后 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 46 / 27 | 内置 Bullet3 | 30 | 58.8 | 1.000 | -0.02 s |
+| 46 / 27 | PPF 旧 / 新 | 30 | 58.8 / 58.8 | 1.001 / 1.000 | -0.01 / -0.03 s |
+| 181 / 108 | 内置 Bullet3 | 30 | 58.4–58.9 | 1.000 | -0.12 s |
+| 181 / 108 | PPF 旧 | 30 | 46.3 | 瞬时 1.5 后回落 | +0.13 s |
+| 181 / 108 | PPF 新 | 30 | 57.9–58.2 | 1.001 | -0.05 s |
+| 181 / 108 | PPF 新 | 60 | 53.7（无帧预算）/ 57.8（有帧预算） | 1.99 | -0.15 s |
+| 301 / 196 | 内置 Bullet3 | 30 | 41.7–50.9 | 0.43–0.50（重负载下） | +0.96–1.87 s |
+| 301 / 196 | PPF 旧 | 30 | 26.0 | 0.42–0.47 | +2.51 s |
+| 301 / 196 | PPF 新 | 30 | 50.3 / 49.9（干净负载） | 1.00 | -0.08 / -0.10 s |
+| 301 / 196 | PPF 新 | 60 | 47.4–47.5（有帧预算）；同负载旧构建 42.1 | 1.53–1.59（要求 2.0）；同负载旧构建 1.48 | +1.79–1.85 s；同负载旧构建 +2.64 s |
+
+解释：
+
+- 181 刚体场景，参考率归一与实时预算把 PPF 从 46.3 帧/秒、瞬时滞后 0.63 秒提升到 58 帧/秒、跟随墙钟；60 FPS 播放相对 30 FPS 的呈现成本差从约 7% 降到约 0.6%，说明每墙钟秒的开销基本不再随播放帧率变化。
+- 301 刚体场景，旧构建在播放 30 FPS 时时间轴只有约 0.42–0.47 倍实时；加入参考率归一与实时子步预算后，干净负载下恢复到 50 帧/秒、游标速率 1.00、结束滞后约 0.1 秒。播放 60 FPS 时仍然滞后：宿主每追赶段只做约 1 个固定步，而 60 FPS 播放需要约 1.24 步/帧，PPF 单个 host step 仍超过 8 ms 预算。同负载旧构建对照为 42.1 帧/秒、结束滞后 2.64 秒，新构建可见改善但未治愈该极端场景。
+- 46 刚体场景两版本一致，回归通过。
+
+证据：`build/physics-step-timing-20261125/`（report.json、SUMMARY.md、逐 run 的 probe.csv/host.log 与探针源码；本地运行证据，未随本文发布）。探针与复现脚本不依赖仓库构建产物。同一时段另有并行工作流在 `build/modern` 编译测试，301/181 场景的跨轮比较已用同负载重跑校正。
+
+

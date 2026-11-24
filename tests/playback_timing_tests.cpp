@@ -16,8 +16,10 @@
 #include <btBulletDynamicsCommon.h>
 #include <array>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <memory>
+#include <new>
 #include <string_view>
 
 using namespace mikumikustudio;
@@ -175,7 +177,8 @@ void CheckRecordingStartKey(std::uint32_t frame) {
 
 Result Simulate(int playbackFps, int outputFps, bool recording, bool noise = false,
                 bool followPlayback = false, bool pluginOwnsPhysics = false,
-                bool trackedInput = false, int physicsFps = 60) {
+                bool trackedInput = false, int physicsFps = 60, bool idlePreview = false,
+                int referenceRateHz = 60) {
     btDefaultCollisionConfiguration config;
     btCollisionDispatcher dispatcher(&config);
     btDbvtBroadphase broadphase;
@@ -215,6 +218,7 @@ Result Simulate(int playbackFps, int outputFps, bool recording, bool noise = fal
     timing.physics.solverIterations = 23;
     timing.physics.erp = .3f;
     timing.physics.cfm = .001f;
+    timing.physics.parameterReferenceRateHz = referenceRateHz;
     timing.followPlaybackFps = followPlayback;
     app->PlaybackPhysicsClock().Reset(0);
     if (trackedInput) {
@@ -225,7 +229,7 @@ Result Simulate(int playbackFps, int outputFps, bool recording, bool noise = fal
     }
     app->PlaybackPhysicsMode() = 1;
     app->NativePhysicsOverridden() = pluginOwnsPhysics;
-    app->PlaybackActive() = 1;
+    app->PlaybackActive() = idlePreview ? 0 : 1;
     app->GravityY() = -1;
     app->GravityMagnitude() = 9.8f;
     app->GravityNoiseEnabled() = noise;
@@ -234,7 +238,7 @@ Result Simulate(int playbackFps, int outputFps, bool recording, bool noise = fal
     app->PlaybackEndSeconds() = 10;
     app->AviRecordEndFrame() = 300;
     app->AviRecordFps() = static_cast<float>(outputFps);
-    app->FrameStepPlayback() = recording;
+    app->FrameStepPlayback() = recording && !idlePreview;
     const int samples = 60 * outputFps / playbackFps;
     for (int i = 1; i <= samples; ++i) {
         app->TimeNowLow() = static_cast<unsigned>(std::lround(i * 1000.0 / outputFps));
@@ -242,7 +246,7 @@ Result Simulate(int playbackFps, int outputFps, bool recording, bool noise = fal
         PlaybackCatchup(app.get(), trackedInput ? 1 : 0);
         PhysicsFrame(app.get(), 0);
     }
-    if (!pluginOwnsPhysics) {
+    if (!pluginOwnsPhysics && !idlePreview) {
         const auto tuned=bake::SolverSettings(timing.physics,playback_timing::SimulationRate(timing));
         Check(world.getSolverInfo().m_erp == tuned.erp && world.getSolverInfo().m_globalCfm == tuned.cfm && world.getSolverInfo().m_numIterations == 23,
               "live native physics receives independent ERP, CFM and iteration settings");
@@ -316,6 +320,93 @@ void CheckAviPhysicsStart() {
     DynamicsWorld::beforeStep = nullptr;
     app->Recorder() = nullptr;
     app->Physics() = nullptr;
+}
+
+// A solver that negotiates MMS_PHYSICS_CAP_STEP_TIMING. It records the last
+// extended step record and publishes the input pose unchanged, so the playback
+// checks only measure what the host sends.
+struct ExternalTimingProbe {
+    float timelineSpeed = 0.f, seconds = 0.f, frameBudgetSeconds = 0.f;
+    std::uint32_t stepRateHz = 0, referenceRateHz = 0;
+    unsigned steps = 0, created = 0;
+    MmsPhysicsSolverV1 Api() {
+        return {{sizeof(MmsPhysicsSolverV1), 1, 0},
+            MMS_PHYSICS_CAP_SPHERE | MMS_PHYSICS_CAP_STEP_TIMING, this,
+            [](void* user, const MmsPhysicsSceneV1* scene, MmsPhysicsWorld* out) -> MmsResult {
+                auto& probe = *static_cast<ExternalTimingProbe*>(user);
+                if (!scene || scene->h.size != sizeof(*scene) || scene->bodyCount != 1 || scene->jointCount)
+                    return MMS_E_ARGUMENT;
+                const auto count = new (std::nothrow) std::uint32_t(scene->bodyCount);
+                if (!count) return MMS_E_MEMORY;
+                *out = reinterpret_cast<MmsPhysicsWorld>(count);
+                ++probe.created;
+                return MMS_OK;
+            }, [](void* user, MmsPhysicsWorld world, const MmsPhysicsStepV1* step) -> MmsResult {
+                auto& probe = *static_cast<ExternalTimingProbe*>(user);
+                if (step->h.size != sizeof(MmsPhysicsStepV1_1) || step->h.major != 1 ||
+                    step->h.minor != 1 || step->stateCount != *reinterpret_cast<std::uint32_t*>(world)) {
+                    Check(false, "external solver receives the 1.3 step record for its scene");
+                    return MMS_E_FAILED;
+                }
+                const auto& extended = *reinterpret_cast<const MmsPhysicsStepV1_1*>(step);
+                probe.timelineSpeed = extended.timelineSpeed;
+                probe.stepRateHz = extended.stepRateHz;
+                probe.referenceRateHz = extended.referenceRateHz;
+                probe.frameBudgetSeconds = extended.frameBudgetSeconds;
+                probe.seconds = extended.base.seconds;
+                ++probe.steps;
+                for (std::uint32_t i = 0; i < step->stateCount; ++i) step->output[i] = step->input[i];
+                return MMS_OK;
+            }, [](void*, MmsPhysicsWorld world) { delete reinterpret_cast<std::uint32_t*>(world); }};
+    }
+};
+
+void CheckExternalStepTiming() {
+    physics_backend::Select(physics_backend::Engine::Bullet275);
+    ExternalTimingProbe probe;
+    const auto api = probe.Api();
+    MmsHandle handle = 0;
+    Check(physics_solver::Register(&probe, &api, &handle) == MMS_OK &&
+          physics_solver::Select(&probe, handle) == MMS_OK,
+          "register and activate a timing-aware external solver");
+    if (physics_solver::Active() == handle) {
+        // Playback keeps the physics rate per playback second while the
+        // authored speed follows the playback frame rate.
+        for (int playbackFps : {24, 30, 60, 120}) {
+            playback_timing::Settings settings;
+            settings.playbackFps = playbackFps;
+            probe.steps = 0;
+            Simulate(playbackFps, 30, true);
+            const auto expectedSpeed = static_cast<float>(playback_timing::Speed(settings));
+            const auto expectedRate = static_cast<std::uint32_t>(playback_timing::PhysicsRate(settings));
+            Check(probe.steps >= 1 && probe.timelineSpeed == expectedSpeed &&
+                  probe.stepRateHz == expectedRate && probe.referenceRateHz == 60 &&
+                  probe.frameBudgetSeconds ==
+                      static_cast<float>(playback_timing::kPhysicsCatchUpBudgetSeconds),
+                  "external solver receives the playback timeline attributes");
+            Check(std::abs(probe.seconds / probe.timelineSpeed - 1.f / float(probe.stepRateHz)) <=
+                  1e-4f * (1.f + 1.f / float(probe.stepRateHz)),
+                  "external solver wall step matches the dispatched physics rate");
+        }
+        // The parameter calibration reference rate is forwarded unchanged.
+        probe.steps = 0;
+        Simulate(60, 30, true, false, false, false, false, 60, false, 48);
+        Check(probe.steps >= 1 && probe.timelineSpeed == 2.f && probe.stepRateHz == 60 &&
+              probe.referenceRateHz == 48 &&
+              probe.frameBudgetSeconds ==
+                  static_cast<float>(playback_timing::kPhysicsCatchUpBudgetSeconds),
+              "external solver receives the calibrated parameter reference rate");
+        // Idle preview runs at authored speed with its planned step rate.
+        probe.steps = 0;
+        Simulate(30, 30, false, false, false, false, false, 240, true, 48);
+        Check(probe.steps >= 1 && probe.timelineSpeed == 1.f && probe.referenceRateHz == 48 &&
+              probe.stepRateHz >= 60 && probe.stepRateHz <= 240 &&
+              probe.frameBudgetSeconds ==
+                  static_cast<float>(playback_timing::kPhysicsCatchUpBudgetSeconds),
+              "idle preview forwards its planned rate at authored speed");
+    }
+    Check(physics_solver::RevokeOwner(&probe), "retire the external timing solver");
+    physics_backend::Select(physics_backend::Engine::Bullet3);
 }
 
 void CheckPlaybackPhysicsBacklog() {
@@ -470,6 +561,7 @@ int main() {
     CheckPlaybackPhysicsBacklog();
     BridgeCaptureWindow();
     CheckCameraInterpolation();
+    CheckExternalStepTiming();
 #endif
     const auto baseline = Simulate(30, 30, true);
     Check(baseline.steps == 120 && baseline.position.y() < 99,

@@ -17,6 +17,11 @@ inline constexpr int kTimelineFps = 30;
 inline constexpr int kMinPlaybackFps = 1;
 inline constexpr int kMaxPlaybackFps = 240;
 
+// Wall-clock seconds one FrameDriver catch-up pass may spend on physics. A
+// solver slower than this leaves the remaining fixed steps to the next pass,
+// which is reported to external solvers as their per-step frame budget.
+inline constexpr double kPhysicsCatchUpBudgetSeconds = .008;
+
 struct Settings {
     int playbackFps = kTimelineFps;
     bake::Settings physics;

@@ -15,7 +15,13 @@ struct WorldRetirement;
 class World {
 public:
     bool Available() const noexcept { return handle_ != nullptr; }
+    // True when the solver advertised MMS_PHYSICS_CAP_STEP_TIMING when it
+    // registered; the host then offers MmsPhysicsStepV1_1 records.
+    bool WantsStepTiming() const noexcept;
     bool Step(const MmsPhysicsStepV1&) const noexcept;
+    // Delivers the extended record to a timing-aware solver, and exactly the
+    // 1.0 record (48-byte header, minor 0) to every other solver.
+    bool Step(const MmsPhysicsStepV1_1&) const noexcept;
     bool HasSoftStep() const noexcept;
     bool StepSoft(const MmsPhysicsSoftStepV1&) const noexcept;
     void Reset() noexcept;

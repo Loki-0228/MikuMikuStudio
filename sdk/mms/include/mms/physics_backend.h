@@ -19,8 +19,11 @@
 #define MMS_PHYSICS_CAP_KINEMATIC (UINT64_C(1) << 4)
 #define MMS_PHYSICS_CAP_SPRING_6DOF (UINT64_C(1) << 5)
 #define MMS_PHYSICS_CAP_SOFT_BODY (UINT64_C(1) << 6)
+/* Optional: the solver reads the extended fields of MmsPhysicsStepV1_1. */
+#define MMS_PHYSICS_CAP_STEP_TIMING (UINT64_C(1) << 7)
 #define MMS_PHYSICS_BACKEND_SOFT_MINOR 1u
 #define MMS_PHYSICS_BACKEND_SOFT_WORLD_MINOR 2u
+#define MMS_PHYSICS_BACKEND_TIMING_MINOR 3u
 
 typedef struct MmsPhysicsWorldOpaque* MmsPhysicsWorld;
 
@@ -62,6 +65,29 @@ typedef struct MmsPhysicsStepV1 {
     const MmsPhysicsStateV1* input;
     MmsPhysicsStateV1* output;
 } MmsPhysicsStepV1;
+
+/* Service 1.3: when the solver advertises MMS_PHYSICS_CAP_STEP_TIMING the
+   host passes this record to step with h = {sizeof(MmsPhysicsStepV1_1), 1, 1};
+   the base fields stay identical to MmsPhysicsStepV1. MMS_PHYSICS_CAP_STEP_TIMING
+   is not a scene requirement and does not change the create contract.
+   The timing attributes let a solver keep its behavior equal when the playback
+   frame rate changes: the authored step is `base.seconds` (30 fps timeline
+   seconds), one wall-clock second carries `timelineSpeed` authored seconds and
+   `stepRateHz` solver steps, so the wall step is base.seconds / timelineSpeed
+   and the authored step rate is stepRateHz / timelineSpeed. Normalize
+   rate-dependent constants and internal substeps to referenceRateHz, the rate
+   the host calibrates its own ERP/CFM and soft damping to (60 by default).
+   frameBudgetSeconds is the wall-clock time one host catch-up pass may spend
+   on physics (currently 8 ms). A solver whose step costs more than that cannot
+   keep the playback clock on the wall time; size the step to fit it when it is
+   non-zero. It is zero for offline simulation, where no frame budget exists. */
+typedef struct MmsPhysicsStepV1_1 {
+    MmsPhysicsStepV1 base;
+    float timelineSpeed;    /* Authored seconds per playback/output second. */
+    uint32_t stepRateHz;    /* Steps per playback/output second (physics rate). */
+    uint32_t referenceRateHz; /* Authored steps per authored second (60 default). */
+    float frameBudgetSeconds; /* Host per-frame physics budget; 0 offline. */
+} MmsPhysicsStepV1_1;
 
 typedef struct MmsPhysicsSolverV1 {
     MmsHeader h;
@@ -154,6 +180,9 @@ static_assert(sizeof(MmsPhysicsBodyV1) == 88 && offsetof(MmsPhysicsBodyV1, colli
 static_assert(sizeof(MmsPhysicsStateV1) == 120 && offsetof(MmsPhysicsStateV1, force) == 96);
 static_assert(sizeof(MmsPhysicsJointV1) == 288 && offsetof(MmsPhysicsJointV1, springEnabled) == 192);
 static_assert(sizeof(MmsPhysicsSceneV1) == 40 && sizeof(MmsPhysicsStepV1) == 48);
+static_assert(sizeof(MmsPhysicsStepV1_1) == 64 && offsetof(MmsPhysicsStepV1_1, timelineSpeed) == 48 &&
+    offsetof(MmsPhysicsStepV1_1, stepRateHz) == 52 && offsetof(MmsPhysicsStepV1_1, referenceRateHz) == 56 &&
+    offsetof(MmsPhysicsStepV1_1, frameBudgetSeconds) == 60);
 static_assert(sizeof(MmsPhysicsSolverV1) == 48 && sizeof(MmsPhysicsSolverInfoV1) == 24);
 static_assert(sizeof(MmsPhysicsSolverV1_1) == 56 && sizeof(MmsPhysicsSoftStepV1) == 104);
 static_assert(sizeof(MmsPhysicsSolverV1_2) == 56 && offsetof(MmsPhysicsSolverV1_2, stepSoftWorld) == 48);

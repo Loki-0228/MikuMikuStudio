@@ -229,7 +229,7 @@ struct Session {
         }
         return true;
     }
-    bool StepExternal(const Bullet3Step& step) {
+    bool StepExternal(const Bullet3Step& step, const StepTiming& timing) {
         if (!external || !external->Available()) {
             uint64_t required = joints.empty() ? 0 : MMS_PHYSICS_CAP_SPRING_6DOF;
             for (const auto& body : bodies) {
@@ -246,7 +246,18 @@ struct Session {
         std::fill(output.begin(), output.end(), Bullet3State{});
         const MmsPhysicsStepV1 request{{sizeof(MmsPhysicsStepV1), 1, 0}, step.stateCount,
             step.solverIterations, step.seconds, step.erp, step.cfm, 0, input.data(), output.data()};
-        if (external->Step(request) && ValidateOutput(true)) return true;
+        // Only a solver that advertised MMS_PHYSICS_CAP_STEP_TIMING may
+        // observe the 1.3 record; everyone else keeps the exact 1.0 call.
+        bool stepped = false;
+        if (external->WantsStepTiming()) {
+            MmsPhysicsStepV1_1 extended{request, timing.timelineSpeed, timing.stepRateHz,
+                timing.referenceRateHz, timing.frameBudgetSeconds};
+            extended.base.h = {sizeof(MmsPhysicsStepV1_1), 1, 1};
+            stepped = external->Step(extended);
+        } else {
+            stepped = external->Step(request);
+        }
+        if (stepped && ValidateOutput(true)) return true;
         external.reset();
         if (!warnedExternal) {
             runtime_log::Trace("PHYSICS external solver %llu rejected its step result",
@@ -255,7 +266,8 @@ struct Session {
         }
         return false;
     }
-    bool Step(btDiscreteDynamicsWorld& world, float seconds, MmsHandle selectedProvider, bool useBullet3) {
+    bool Step(btDiscreteDynamicsWorld& world, float seconds, const StepTiming& timing,
+              MmsHandle selectedProvider, bool useBullet3) {
         std::vector<Bullet3Body> descriptors;
         std::vector<Bullet3Joint> constraints;
         if (!Gather(world,descriptors,constraints)) {
@@ -275,7 +287,7 @@ struct Session {
             joints=std::move(constraints);
         }
         if (native.empty()) {
-            if (hasSoftBodies && physics_solver::HasWorldSoftSolver()) StepExternal(Bullet3Step{});
+            if (hasSoftBodies && physics_solver::HasWorldSoftSolver()) StepExternal(Bullet3Step{}, timing);
             else external.reset();
             return true;
         }
@@ -287,7 +299,7 @@ struct Session {
         step.cfm=world.getSolverInfo().m_globalCfm;
         step.jointLimits = jointLimits.data();
         step.hostKinematicVelocities = true;
-        const bool externalResult = provider && StepExternal(step);
+        const bool externalResult = provider && StepExternal(step, timing);
         if (externalResult) {
             ResetEmbedded();
         } else {
@@ -588,7 +600,7 @@ void DynamicsWorld::internalSingleStepSimulation(btScalar dt) {
         bool active;
         ~RestoreDamping() { if (active) for (int i = 0; i < bodies.size(); ++i) bodies[i]->m_cfg.kDP = damping[i]; }
     } restore{soft, savedDamping_, compensate};
-    const bool externalRigid = !embeddedSolverOnly_ && physics_backend::Step(*this, dt);
+    const bool externalRigid = !embeddedSolverOnly_ && physics_backend::Step(*this, dt, stepTiming_);
     std::shared_ptr<physics_solver::World> softWorld;
     if (externalRigid && soft.size()) {
         const auto session = physics_backend::sessions.find(this);
@@ -641,10 +653,11 @@ void Select(Engine engine) {
 }
 Engine Selected() { return selected; }
 const wchar_t* Name() { return selected==Engine::Bullet3?L"Bullet3":L"Bullet 2.75"; }
-bool Step(btDiscreteDynamicsWorld& world,float seconds) {
+bool Step(btDiscreteDynamicsWorld& world,float seconds,const StepTiming& timing) {
 #if MMD_ORIGINAL_PROFILE
     (void)world;
     (void)seconds;
+    (void)timing;
     return false;
 #else
     if (physics_solver::Busy() || !std::isfinite(seconds) || seconds <= 0.f) return false;
@@ -653,8 +666,11 @@ bool Step(btDiscreteDynamicsWorld& world,float seconds) {
     if (!provider && !useBullet3) return false;
     auto& session=sessions[&world];
     if (!session) session=std::make_unique<Session>();
-    return session->Step(world, seconds, provider, useBullet3);
+    return session->Step(world, seconds, timing, provider, useBullet3);
 #endif
+}
+bool Step(btDiscreteDynamicsWorld& world,float seconds) {
+    return Step(world, seconds, StepTiming{});
 }
 void Release(btDiscreteDynamicsWorld& world) {
 #if !MMD_ORIGINAL_PROFILE

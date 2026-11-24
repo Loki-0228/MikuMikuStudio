@@ -200,6 +200,8 @@ struct SolverProbe {
                       "provider cannot revoke itself during a step");
                 Check(step->h.major == 1 && step->stateCount == *reinterpret_cast<uint32_t*>(world) &&
                       step->seconds == 1.f/120.f && step->solverIterations != 0, "fixed-step layout");
+                Check(step->h.size == sizeof(MmsPhysicsStepV1) && step->h.minor == 0,
+                      "a solver without the timing capability still receives the 1.0 step record");
                 for (uint32_t i = 0; i < step->stateCount; ++i) {
                     step->output[i] = step->input[i];
                     if (!probe.onlyFirstDynamic || !i) {
@@ -237,6 +239,101 @@ struct SolverProbe {
             }};
     }
 };
+// A solver that negotiates the optional 1.3 timing attributes. Every step
+// checks the extended record against the values the host should send.
+struct TimingProbe {
+    unsigned created = 0, stepped = 0, destroyed = 0;
+    pb::StepTiming expected{};
+    MmsPhysicsSolverV1 Api() {
+        return {{sizeof(MmsPhysicsSolverV1), 1, 0},
+            MMS_PHYSICS_CAP_SPHERE | MMS_PHYSICS_CAP_STEP_TIMING, this,
+            [](void* user, const MmsPhysicsSceneV1* scene, MmsPhysicsWorld* out) -> MmsResult {
+                auto& probe = *static_cast<TimingProbe*>(user);
+                Check(ps::Busy() && scene->h.size == sizeof(*scene) && scene->bodyCount == 1 &&
+                      !scene->jointCount, "timing solver receives the borrowed scene");
+                const auto count = new (std::nothrow) uint32_t(scene->bodyCount);
+                if (!count) return MMS_E_MEMORY;
+                *out = reinterpret_cast<MmsPhysicsWorld>(count);
+                ++probe.created;
+                return MMS_OK;
+            }, [](void* user, MmsPhysicsWorld world, const MmsPhysicsStepV1* step) -> MmsResult {
+                auto& probe = *static_cast<TimingProbe*>(user);
+                Check(step->h.major == 1 && step->stateCount == *reinterpret_cast<uint32_t*>(world),
+                      "timing step addresses the scene body");
+                Check(step->h.size == sizeof(MmsPhysicsStepV1_1) &&
+                      step->h.major == 1 && step->h.minor == 1,
+                      "a timing-capable solver receives the 1.1 step record");
+                if (step->h.size == sizeof(MmsPhysicsStepV1_1)) {
+                    const auto& extended = *reinterpret_cast<const MmsPhysicsStepV1_1*>(step);
+                    Check(extended.timelineSpeed == probe.expected.timelineSpeed &&
+                          extended.stepRateHz == probe.expected.stepRateHz &&
+                          extended.referenceRateHz == probe.expected.referenceRateHz &&
+                          extended.frameBudgetSeconds == probe.expected.frameBudgetSeconds,
+                          "the host forwards the active step timing");
+                    const float wallStep = extended.base.seconds / extended.timelineSpeed;
+                    Check(std::abs(wallStep - 1.f / float(extended.stepRateHz)) <=
+                          1e-5f * (1.f + 1.f / float(extended.stepRateHz)),
+                          "authored step divided by the timeline speed is one wall step");
+                }
+                for (uint32_t i = 0; i < step->stateCount; ++i) step->output[i] = step->input[i];
+                ++probe.stepped;
+                return MMS_OK;
+            }, [](void* user, MmsPhysicsWorld world) {
+                auto& probe = *static_cast<TimingProbe*>(user);
+                Check(ps::Busy(), "timing solver destroy callback is guarded");
+                ++probe.destroyed;
+                delete reinterpret_cast<uint32_t*>(world);
+            }};
+    }
+};
+void CheckStepTiming() {
+    pb::Select(pb::Engine::Bullet275);
+    TimingProbe provider;
+    auto api = provider.Api();
+    MmsHandle handle = 0;
+    Check(ps::Register(&provider, &api, &handle) == MMS_OK && ps::Select(&provider, handle) == MMS_OK,
+          "register and activate a timing-aware solver");
+    MmsPhysicsSolverInfoV1 info{{sizeof(info), 1, 0}};
+    Check(ps::Query(&provider, handle, &info) == MMS_OK &&
+          (info.capabilities & MMS_PHYSICS_CAP_STEP_TIMING) != 0,
+          "the timing capability is reported to the host");
+    Fixture scene;
+    // Every playback frame rate keeps the same authored step per wall step:
+    // 24, 30, 60 and 120 fps dispatch the rates below.
+    struct Case { float speed; uint32_t rate, reference; float budget; };
+    for (const auto item : {Case{24.f / 30.f, 60, 60, 0.f}, Case{1.f, 60, 60, .008f},
+                            Case{2.f, 60, 48, .008f}, Case{4.f, 120, 60, 0.f}}) {
+        const pb::StepTiming timing{item.speed, item.rate, item.reference, item.budget};
+        scene.world.SetStepTiming(timing);
+        provider.expected = timing;
+        const float authoredStep = item.speed / float(item.rate);
+        Check(scene.world.stepSimulation(authoredStep, 1, authoredStep) == 1,
+              "a host world step carries the member step timing");
+    }
+    Check(provider.stepped == 4 && provider.created == 1,
+          "one provider world serves every timing case");
+    // A direct call supplies its own timing; the two-argument call keeps the
+    // pre-1.3 defaults (1, 60, 60) so existing callers are unchanged.
+    const pb::StepTiming recorded{2.f, 120, 48, .008f};
+    provider.expected = recorded;
+    Check(pb::Step(scene.world, 2.f / 120.f, recorded), "a direct step forwards its timing");
+    provider.expected = pb::StepTiming{};
+    Check(pb::Step(scene.world, 1.f / 60.f), "the legacy step keeps the default timing");
+    // A solver that did not negotiate the capability keeps receiving the exact
+    // 1.0 record even when its host world carries timing.
+    SolverProbe legacy;
+    const auto legacyApi = legacy.Api();
+    MmsHandle legacyHandle = 0;
+    Check(ps::Register(&legacy, &legacyApi, &legacyHandle) == MMS_OK &&
+          ps::Select(&legacy, legacyHandle) == MMS_OK, "activate a legacy solver");
+    Fixture legacyScene;
+    legacyScene.world.SetStepTiming({2.f, 240, 48});
+    Check(legacyScene.world.stepSimulation(1.f / 120.f, 1, 1.f / 120.f) == 1 && legacy.stepped == 1,
+          "a legacy solver steps through the host world without the extended record");
+    Check(ps::RevokeOwner(&legacy) && ps::RevokeOwner(&provider), "retire the timing probes");
+    Check(provider.created == provider.destroyed, "every timing world was retired");
+    std::puts("PASS optional step-timing record, header and wall-step invariant");
+}
 void CheckExternalSolver() {
     pb::Select(pb::Engine::Bullet275);
     SolverProbe provider;
@@ -655,6 +752,7 @@ int wmain(int argc, wchar_t** argv) {
     }
     std::puts("PASS live animation velocities, contact ERP and 6DOF stop ERP on both backends");
     CheckCompatibilityFallback();
+    CheckStepTiming();
     CheckExternalSolver();
     CheckHostDrivenBodyPoses();
     CheckSolverWorldRetirement();

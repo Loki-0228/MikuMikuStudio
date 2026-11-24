@@ -15,7 +15,9 @@ MmsResult MMS_CALL Create(const MmsHostV1* host, const MmsCreateInfoV1*, void** 
     constexpr MmsString service{name, sizeof(name) - 1};
     const auto bytes = sizeof(solver->service);
     if (host->queryService(host->context, service, 2, 0, bytes, &solver->service) != MMS_E_VERSION ||
-        host->queryService(host->context, service, 1, 3, bytes, &solver->service) != MMS_E_VERSION ||
+        host->queryService(host->context, service, 1, 4, bytes, &solver->service) != MMS_E_VERSION ||
+        host->queryService(host->context, service, 1, 3, bytes, &solver->service) != MMS_OK ||
+        solver->service.h.minor != 3 ||
         host->queryService(host->context, service, 1, 2, bytes, &solver->service) != MMS_OK ||
         solver->service.h.minor != 2 ||
         host->queryService(host->context, service, 1, 1, bytes, &solver->service) != MMS_OK ||

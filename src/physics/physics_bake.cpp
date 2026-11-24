@@ -163,6 +163,22 @@ struct WorldCopy {
         world.getSolverInfo().m_numIterations = tuned.solverIterations;
 #if !MMD_ORIGINAL_PROFILE
         world.SetRateCompensation(rate);
+        {
+            // Offline copies step at authored speed with the requested rate.
+            // A playback copy is corrected by RunPhysicsFrame on every step;
+            // setting the same values here keeps direct steps before the first
+            // sampled frame on the same time base.
+            physics_backend::StepTiming stepTiming;
+            stepTiming.referenceRateHz = static_cast<std::uint32_t>(playback
+                ? app.PlaybackTiming().physics.parameterReferenceRateHz
+                : settings.parameterReferenceRateHz);
+            stepTiming.timelineSpeed = playback
+                ? static_cast<float>(playback_timing::Speed(app.PlaybackTiming())) : 1.f;
+            stepTiming.stepRateHz = playback
+                ? static_cast<std::uint32_t>(playback_timing::PhysicsRate(app.PlaybackTiming()))
+                : static_cast<std::uint32_t>(rate);
+            world.SetStepTiming(stepTiming);
+        }
 #endif
         world.setGravity(original.getGravity()); world.ResetLocalTime();
         for (int i=0;i<original.getNumCollisionObjects();++i) {

@@ -1152,8 +1152,33 @@ static void RunPhysicsFrame(MMDApp* app, unsigned char selActive, float timeline
         solver.m_globalCfm = tuned.cfm;
         solver.m_numIterations = tuned.solverIterations;
 #if !MMD_ORIGINAL_PROFILE
-        if (auto* native = dynamic_cast<DynamicsWorld*>(world))
+        if (auto* native = dynamic_cast<DynamicsWorld*>(world)) {
             native->SetRateCompensation(simulationRate);
+            // External solvers receive the same time base as the built-in
+            // path: authored seconds per output second, steps per output
+            // second and the rate the host calibrated ERP/CFM and soft
+            // damping to. The authored step stays 1 / SimulationRate.
+            physics_backend::StepTiming stepTiming;
+            stepTiming.referenceRateHz =
+                static_cast<std::uint32_t>(timing.physics.parameterReferenceRateHz);
+            if (timeline) {
+                stepTiming.timelineSpeed = static_cast<float>(playback_timing::Speed(timing));
+                stepTiming.stepRateHz =
+                    static_cast<std::uint32_t>(playback_timing::PhysicsRate(timing));
+                stepTiming.frameBudgetSeconds =
+                    static_cast<float>(playback_timing::kPhysicsCatchUpBudgetSeconds);
+            } else {
+                // Idle preview plans its own step rate; plain idle uses the
+                // requested physics rate. Both run at authored speed. Only the
+                // preview loop is a per-frame catch-up budget.
+                stepTiming.timelineSpeed = 1.f;
+                const long rate = std::lround(preview ? previewPlan.rate : simulationRate);
+                stepTiming.stepRateHz = static_cast<std::uint32_t>((std::max)(1L, rate));
+                stepTiming.frameBudgetSeconds = preview
+                    ? static_cast<float>(playback_timing::kPhysicsCatchUpBudgetSeconds) : 0.f;
+            }
+            native->SetStepTiming(stepTiming);
+        }
 #endif
         // Cache PlaybackSpringConstraint pointers so we avoid 875 dynamic_cast
         // calls every frame.  The list is rebuilt only when the constraint

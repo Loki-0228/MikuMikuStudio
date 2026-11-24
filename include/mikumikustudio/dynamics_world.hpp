@@ -53,6 +53,8 @@ public:
     void SetRateCompensation(double rate) noexcept {
         softStepRatio_ = rate > 0 ? 60.0 / rate : 1.0;
     }
+    physics_backend::StepTiming StepTiming() const noexcept { return stepTiming_; }
+    void SetStepTiming(const physics_backend::StepTiming& timing) noexcept { stepTiming_ = timing; }
     void UseEmbeddedSolver() noexcept { embeddedSolverOnly_ = true; }
     void SetGround(btRigidBody* ground, SoftGroundDispatcher& dispatcher) noexcept {
         softGroundDispatcher_ = &dispatcher;
@@ -146,6 +148,7 @@ private:
     std::map<btSoftBody*, SoftGroundContact> softGround_;
     SoftGroundDispatcher* softGroundDispatcher_ = nullptr;
     double softStepRatio_ = 1.0;
+    physics_backend::StepTiming stepTiming_;
     bool embeddedSolverOnly_ = false;
     std::vector<btScalar> savedDamping_;
 #endif

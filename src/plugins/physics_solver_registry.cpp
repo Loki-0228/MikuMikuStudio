@@ -8,6 +8,7 @@ namespace mikumikustudio::physics_solver {
 struct Registration {
     const void* owner;
     MmsPhysicsSolverV1 api;
+    uint64_t capabilities = 0;
     decltype(MmsPhysicsSolverV1_1::stepSoft) stepSoft = nullptr;
     decltype(MmsPhysicsSolverV1_2::stepSoftWorld) stepSoftWorld = nullptr;
     std::wstring name;
@@ -78,8 +79,21 @@ void World::Reset() noexcept {
     const auto handle = std::exchange(handle_, nullptr);
     if (handle) Invoke([&] { registration_->api.destroy(registration_->api.user, handle); return MMS_OK; });
 }
+bool World::WantsStepTiming() const noexcept {
+    return handle_ && (registration_->capabilities & MMS_PHYSICS_CAP_STEP_TIMING) != 0;
+}
 bool World::Step(const MmsPhysicsStepV1& step) const noexcept {
     return handle_ && Invoke([&] { return registration_->api.step(registration_->api.user, handle_, &step); }) == MMS_OK;
+}
+bool World::Step(const MmsPhysicsStepV1_1& extended) const noexcept {
+    if (!handle_) return false;
+    if (WantsStepTiming())
+        return Invoke([&] { return registration_->api.step(registration_->api.user, handle_, &extended.base); }) == MMS_OK;
+    // The solver never negotiated the capability. Give it the exact 1.0 record
+    // it expects instead of the 1.3 header around the same base fields.
+    MmsPhysicsStepV1 legacy = extended.base;
+    legacy.h = {sizeof(MmsPhysicsStepV1), 1, 0};
+    return Invoke([&] { return registration_->api.step(registration_->api.user, handle_, &legacy); }) == MMS_OK;
 }
 bool World::HasSoftStep() const noexcept {
     return handle_ && registration_->stepSoftWorld;
@@ -112,6 +126,7 @@ MmsResult Register(const void* owner, const MmsPhysicsSolverV1* table, MmsHandle
         auto entry = std::make_shared<Registration>();
         entry->owner = owner;
         entry->api = *table;
+        entry->capabilities = table->capabilities;
         entry->stepSoft = stepSoft;
         entry->stepSoftWorld = stepSoftWorld;
         entry->name = name;
@@ -125,7 +140,7 @@ MmsResult Query(const void* owner, MmsHandle handle, MmsPhysicsSolverInfoV1* out
     if (out->h.major != 1 || out->h.minor != 0) return MMS_E_VERSION;
     const auto* registration = Find(owner, handle);
     if (!registration) return MMS_E_NOT_FOUND;
-    *out = {{sizeof(*out), 1, 0}, registration->api.capabilities, active == handle, 0};
+    *out = {{sizeof(*out), 1, 0}, registration->capabilities, active == handle, 0};
     return MMS_OK;
 }
 MmsResult Select(const void* owner, MmsHandle handle) noexcept {
@@ -193,7 +208,7 @@ void SelectBuiltIn() noexcept {
 std::shared_ptr<World> Create(MmsHandle handle, const MmsPhysicsSceneV1& scene, uint64_t required) {
     if (busy || !handle || handle != active) return {};
     const auto provider = registrations.find(handle)->second;
-    if ((provider->api.capabilities & required) != required) return {};
+    if ((provider->capabilities & required) != required) return {};
     auto world = std::shared_ptr<World>(new World(provider), WorldRetirement::Enqueue);
     auto& instances = provider->worlds;
     instances.erase(std::remove_if(instances.begin(), instances.end(),
