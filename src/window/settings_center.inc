@@ -9,7 +9,7 @@ namespace mikumikustudio::system_settings_ui {
 #if !MMD_ORIGINAL_PROFILE
 namespace {
 enum Page { General, Viewport, Hardware, Keyboard, Configuration, PageCount };
-constexpr int navId = 601, firstButton = 620, catalogList = 60012;
+constexpr int navId = 601, subNavId = 60013, firstButton = 620, catalogList = 60012;
 constexpr UINT guideOpacity = 60001, keysEdit = 60002, keysImport = 60003,
     keysExport = 60004, settingsImport = 60005, settingsExport = 60006, legIkPole = 60007;
 
@@ -24,11 +24,28 @@ constexpr Caption pages[] = {
 };
 constexpr Caption title{L"设置", L"Settings", L"設定"};
 
+// Second-level categories. A page with a single category shows its rows in
+// the detail column directly; a page with two or more adds the middle column.
+struct CategoryNames { Caption names[4]; int count; };
+constexpr CategoryNames categories[PageCount] = {
+    {{{L"语言", L"Language", L"言語"},
+      {L"窗口与文件", L"Window and files", L"ウィンドウとファイル"},
+      {L"撤销与备份", L"Undo and backup", L"履歴とバックアップ"}}, 3},
+    {{{L"视图操作", L"View operation", L"ビュー操作"},
+      {L"显示与缩放", L"Display and zoom", L"表示と拡大"},
+      {L"编辑", L"Editing", L"編集"}}, 3},
+    {{{L"渲染设备", L"Rendering device", L"描画デバイス"}}, 1},
+    {{{L"快捷键一览", L"Shortcut list", L"ショートカット一覧"},
+      {L"导入与导出", L"Import and export", L"読み込みと書き出し"}}, 2},
+    {{{L"设置文件", L"Settings file", L"設定ファイル"}}, 1},
+};
+
 struct Row {
     UINT command;
     HMENU submenu;
     UINT flags;
     std::wstring text;
+    int category;
 };
 HMENU Help(MMDApp* app) {
     HMENU bar = GetMenu(app->MainWindow());
@@ -45,6 +62,21 @@ int Group(UINT id, HMENU submenu) {
     case 32810: case 32817: case 32819: case 32820: return Viewport;
     case 34920: case 34921: return Hardware;
     default: return -1;
+    }
+}
+// Which second-level category a row belongs to. The ids are unique across
+// pages, so one switch covers menu-derived and page-specific rows alike.
+int CategoryOf(UINT id) {
+    switch (id) {
+    case 260: case 310: case 311: return 0;             // General: language
+    case 281: case 301: return 1;                       // General: window and files
+    case kCommand: case 32813: return 2;                // General: undo and backup
+    case 32819: case 32820: case 32810: return 0;       // Viewport: view operation
+    case 32817: case guideOpacity: return 1;            // Viewport: display and zoom
+    case legIkPole: return 2;                           // Viewport: editing
+    case keysEdit: return 0;                            // Keyboard: shortcut list
+    case keysImport: case keysExport: return 1;         // Keyboard: import and export
+    default: return 0;
     }
 }
 
@@ -74,17 +106,26 @@ bool ReadItem(HMENU menu, int index, ParkedItem& row) {
 struct CenterState {
     MMDApp* app;
     int page = General;
+    int category = 0;
+    size_t buttons = 0;
     std::vector<Row> rows;
     HWND catalog = nullptr;
+    HWND subnav = nullptr;
 };
-void AddRow(CenterState& state, UINT id, Caption caption) {
-    state.rows.push_back({id, nullptr, 0, Local(state.app, caption)});
+void AddRow(CenterState& state, UINT id, Caption caption, int category) {
+    state.rows.push_back({id, nullptr, 0, Local(state.app, caption), category});
+}
+std::vector<const Row*> VisibleRows(const CenterState& state) {
+    std::vector<const Row*> visible;
+    for (const Row& row : state.rows)
+        if (row.category == state.category) visible.push_back(&row);
+    return visible;
 }
 // The keyboard page lists the complete map: the rebindable actions first and
 // then the shortcuts the legacy input pump consumes, so the page never looks
 // like it only covers a handful of commands.
-LONG FillShortcutCatalog(HWND dlg, CenterState& state) {
-    RECT bounds{115, 10, 359, 116};
+LONG FillShortcutCatalog(HWND dlg, CenterState& state, LONG left, LONG width) {
+    RECT bounds{left, 10, left + width, 150};
     MapDialogRect(dlg, &bounds);
     state.catalog = CreateWindowExW(0, L"LISTBOX", L"",
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL | WS_HSCROLL | WS_BORDER | LBS_NOINTEGRALHEIGHT,
@@ -104,12 +145,16 @@ LONG FillShortcutCatalog(HWND dlg, CenterState& state) {
     for (size_t i = 0; i < shortcut_settings::FixedShortcuts().size(); ++i)
         add(shortcut_settings::FixedText(i, language));
     SendMessageW(state.catalog, LB_SETHORIZONTALEXTENT, 900, 0);
-    return 124;
+    return 160;
 }
 void RefreshPage(HWND dlg, CenterState& state) {
-    for (size_t i = 0; i < state.rows.size(); ++i) DestroyWindow(GetDlgItem(dlg, firstButton + static_cast<int>(i)));
+    for (size_t i = 0; i < state.buttons; ++i) DestroyWindow(GetDlgItem(dlg, firstButton + static_cast<int>(i)));
+    state.buttons = 0;
     state.rows.clear();
     if (state.catalog) { DestroyWindow(state.catalog); state.catalog = nullptr; }
+    if (state.subnav) { DestroyWindow(state.subnav); state.subnav = nullptr; }
+    const int categoryCount = categories[state.page].count;
+    if (state.category >= categoryCount) state.category = 0;
     HMENU help = Help(state.app);
     for (int i = 0; i < GetMenuItemCount(help); ++i) {
         ParkedItem item;
@@ -117,34 +162,58 @@ void RefreshPage(HWND dlg, CenterState& state) {
         if (item.item.wID == kCommand)
             item.label = Local(state.app, {L"撤销历史与资源预算…", L"Undo history and resource budgets…", L"履歴とリソース上限…"});
         if (item.item.fState & MFS_CHECKED) item.label.insert(0, L"✓ ");
-        state.rows.push_back({item.item.wID, item.item.hSubMenu, item.item.fState, item.label});
+        state.rows.push_back({item.item.wID, item.item.hSubMenu, item.item.fState, item.label,
+            CategoryOf(item.item.wID)});
     }
     if (state.page == Viewport) {
-        AddRow(state, guideOpacity, {L"操作轴辅助线不透明度…", L"Axis guide opacity…", L"軸ガイドの不透明度…"});
-        AddRow(state, legIkPole, {L"用 FK 旋转控制 IK 极向量", L"Control IK pole vectors with FK rotation", L"FK 回転で IK ポールベクトルを制御する"});
+        AddRow(state, guideOpacity, {L"操作轴辅助线不透明度…", L"Axis guide opacity…", L"軸ガイドの不透明度…"}, 1);
+        AddRow(state, legIkPole, {L"用 FK 旋转控制 IK 极向量", L"Control IK pole vectors with FK rotation",
+            L"FK 回転で IK ポールベクトルを制御する"}, 2);
     }
     if (state.page == Keyboard) {
-        AddRow(state, keysEdit, {L"设置快捷键…", L"Configure shortcuts…", L"ショートカットを設定…"});
-        AddRow(state, keysImport, {L"导入快捷键配置…", L"Import shortcuts…", L"ショートカットを読み込む…"});
-        AddRow(state, keysExport, {L"导出快捷键配置…", L"Export shortcuts…", L"ショートカットを書き出す…"});
+        AddRow(state, keysEdit, {L"设置快捷键…", L"Configure shortcuts…", L"ショートカットを設定…"}, 0);
+        AddRow(state, keysImport, {L"导入快捷键配置…", L"Import shortcuts…", L"ショートカットを読み込む…"}, 1);
+        AddRow(state, keysExport, {L"导出快捷键配置…", L"Export shortcuts…", L"ショートカットを書き出す…"}, 1);
     }
     if (state.page == Configuration) {
-        AddRow(state, settingsImport, {L"导入所有设置…", L"Import all settings…", L"すべての設定を読み込む…"});
-        AddRow(state, settingsExport, {L"导出所有设置…", L"Export all settings…", L"すべての設定を書き出す…"});
+        AddRow(state, settingsImport, {L"导入所有设置…", L"Import all settings…", L"すべての設定を読み込む…"}, 0);
+        AddRow(state, settingsExport, {L"导出所有设置…", L"Export all settings…", L"すべての設定を書き出す…"}, 0);
     }
-    const LONG firstY = state.page == Keyboard ? FillShortcutCatalog(dlg, state) : 10;
-    for (size_t i = 0; i < state.rows.size(); ++i) {
-        const Row& row = state.rows[i];
+    LONG detailLeft = 116;
+    constexpr LONG detailRight = 552;
+    if (categoryCount > 1) {
+        RECT bounds{114, 10, 218, 206};
+        MapDialogRect(dlg, &bounds);
+        state.subnav = CreateWindowExW(0, L"LISTBOX", L"",
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL | WS_BORDER | LBS_NOTIFY,
+            bounds.left, bounds.top, bounds.right - bounds.left, bounds.bottom - bounds.top, dlg,
+            reinterpret_cast<HMENU>(INT_PTR(subNavId)), GetModuleHandleW(nullptr), nullptr);
+        SendMessageW(state.subnav, WM_SETFONT, SendMessageW(dlg, WM_GETFONT, 0, 0), FALSE);
+        for (int i = 0; i < categoryCount; ++i) {
+            const wchar_t* name = Local(state.app, categories[state.page].names[i]);
+            SendMessageW(state.subnav, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(name));
+        }
+        SendMessageW(state.subnav, LB_SETCURSEL, state.category, 0);
+        detailLeft = 226;
+    }
+    LONG firstY = 10;
+    if (state.page == Keyboard && state.category == 0)
+        firstY = FillShortcutCatalog(dlg, state, detailLeft, detailRight - detailLeft);
+    const auto visible = VisibleRows(state);
+    for (size_t i = 0; i < visible.size(); ++i) {
+        const Row& row = *visible[i];
         const LONG y = firstY + static_cast<LONG>(i) * 24;
-        RECT bounds{115, y, 359, y + 20};
+        RECT bounds{detailLeft, y, detailRight, y + 20};
         MapDialogRect(dlg, &bounds);
         HWND button = CreateWindowExW(0, L"BUTTON", row.text.c_str(), WS_CHILD | WS_VISIBLE | WS_TABSTOP |
-            (row.command == legIkPole ? BS_AUTOCHECKBOX : BS_PUSHBUTTON), bounds.left, bounds.top, bounds.right-bounds.left, bounds.bottom-bounds.top,
-            dlg, reinterpret_cast<HMENU>(INT_PTR(firstButton + i)), GetModuleHandleW(nullptr), nullptr);
+            (row.command == legIkPole ? BS_AUTOCHECKBOX : BS_PUSHBUTTON), bounds.left, bounds.top,
+            bounds.right - bounds.left, bounds.bottom - bounds.top, dlg,
+            reinterpret_cast<HMENU>(INT_PTR(firstButton + i)), GetModuleHandleW(nullptr), nullptr);
         SendMessageW(button, WM_SETFONT, SendMessageW(dlg, WM_GETFONT, 0, 0), FALSE);
         if (row.command == legIkPole)
             SendMessageW(button, BM_SETCHECK, viewport_corner_settings::LegIkPoleEnabled() ? BST_CHECKED : BST_UNCHECKED, 0);
         EnableWindow(button, !(row.flags & MFS_DISABLED));
+        state.buttons = i + 1;
     }
 }
 void TransferAll(HWND dlg, CenterState& state, bool importing) {
@@ -182,6 +251,8 @@ INT_PTR CALLBACK CenterProcedure(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
             SetWindowTextW(dlg, Local(state->app, title));
             SetDlgItemTextW(dlg, IDCANCEL, Local(state->app, {L"关闭", L"Close", L"閉じる"}));
             state->catalog = nullptr;
+            state->subnav = nullptr;
+            state->buttons = 0;
             for (const auto page : pages) SendDlgItemMessageW(dlg,navId,LB_ADDSTRING,0,reinterpret_cast<LPARAM>(Local(state->app,page)));
             SendDlgItemMessageW(dlg,navId,LB_SETCURSEL,state->page,0);
             RefreshPage(dlg,*state);
@@ -192,11 +263,19 @@ INT_PTR CALLBACK CenterProcedure(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
         const int id = LOWORD(wp);
         if (id == navId && HIWORD(wp) == LBN_SELCHANGE) {
             state->page = static_cast<int>(SendDlgItemMessageW(dlg,navId,LB_GETCURSEL,0,0));
+            state->category = 0;
             RefreshPage(dlg,*state);
             return TRUE;
         }
-        if (id < firstButton || id - firstButton >= static_cast<int>(state->rows.size()) || HIWORD(wp) != BN_CLICKED) return FALSE;
-        const Row row = state->rows[id-firstButton];
+        if (id == subNavId && HIWORD(wp) == LBN_SELCHANGE) {
+            const LRESULT selected = SendDlgItemMessageW(dlg,subNavId,LB_GETCURSEL,0,0);
+            state->category = selected < 0 ? 0 : static_cast<int>(selected);
+            RefreshPage(dlg,*state);
+            return TRUE;
+        }
+        const auto visible = VisibleRows(*state);
+        if (id < firstButton || id - firstButton >= static_cast<int>(visible.size()) || HIWORD(wp) != BN_CLICKED) return FALSE;
+        const Row row = *visible[id-firstButton];
         if (row.submenu) {
             RECT rect{};
             GetWindowRect(GetDlgItem(dlg,id), &rect);
@@ -232,7 +311,9 @@ void ShowSettingsCenter(MMDApp* app) {
             CenterProcedure, reinterpret_cast<LPARAM>(&state));
         if (command <= 0) break;
         state.rows.clear();
+        state.buttons = 0;
         state.catalog = nullptr;
+        state.subnav = nullptr;
         SendMessageW(app->MainWindow(), WM_COMMAND, command, 0);
     }
 }
