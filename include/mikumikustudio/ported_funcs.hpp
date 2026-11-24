@@ -234,6 +234,10 @@ void FillPanelBottom(HDC, int left, int top, int right, int bottom,
 void PostModelReload2(MMDApp*);                       // VA 0x0040D940 (ported)
 void ApplyCurrentCameraView(MMDApp*);                  // use the current camera key as the viewport
 void RebuildModelModePanel(MMDApp*);     // was Sub44D610, VA 0x0044D610
+// Shift the free-view eye so an imported model lands in the framing the
+// camera panel showed.  cameraPanelFocus is the pre-import camera pivot when
+// the caller has already published the model panel state; null resolves it now.
+void RebuildModelModePanelForImport(MMDApp*, const float* cameraPanelFocus = nullptr);
 void RebuildCameraModePanel(MMDApp*);    // was Sub44D780, VA 0x0044D780
 void ApplyModelComboSelection(MMDApp*);  // was Sub44D940, VA 0x0044D940
 int ResolveModelComboSelection(MMDApp*);

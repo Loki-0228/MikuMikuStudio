@@ -9,6 +9,7 @@
 #include <commctrl.h>
 #include <d3d9.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdint>
 #include <cstdlib>
@@ -279,15 +280,22 @@ void PostModelReload2(MMDApp* app) {  // 0x40D940
     ShowWindow(GetDlgItem(viewportWindow, panel::kReadoutDistEdit), SW_HIDE);
 }
 
-static void EnterModelModePanel(MMDApp* app, bool importingModel) {
+static void EnterModelModePanel(MMDApp* app, bool importingModel,
+                               const float* cameraPanelFocus = nullptr) {
     // Preserve the free view across a pivot change. With Track enabled,
     // keep the evaluated camera view instead of restoring free-view offsets.
     const float eyeOldX = app->ViewOffsetX();
     const float eyeOldY = app->ViewOffsetY();
     const float eyeOldDistance = app->CameraDistance();
     float focusOld[3] = {0.0f, 0.0f, 0.0f};
-    if (!importingModel)
+    if (importingModel && cameraPanelFocus != nullptr) {
+        // A plugin import has already published the model panel state, so the
+        // camera pivot it left cannot be resolved here any more; the caller
+        // captured it from the camera panel before publishing.
+        std::copy_n(cameraPanelFocus, 3, focusOld);
+    } else {
         ResolveFrameFocus(app, static_cast<int>(app->CameraReferenceMode()), focusOld);
+    }
     app->state.optflag[0] = 0;
     HWND combo = MainControl(app, 433);
     SendMessageA(combo, CB_DELETESTRING, 5, 0);
@@ -324,13 +332,14 @@ static void EnterModelModePanel(MMDApp* app, bool importingModel) {
 
     // Keep the camera panel's live light, including edits not registered as keys.
     app->ApplyTimelineLightState();
-    app->Renderer()->device->SetLight(0, &app->SceneLight());
-
-    if (importingModel)
-        return;
+    if (auto* renderer = app->Renderer(); renderer && renderer->device)
+        renderer->device->SetLight(0, &app->SceneLight());
 
     // Tracking uses the camera target already applied by the world transform.
     // Only the free view needs compensation for a change of orbit pivot.
+    // A model import is the same pivot change as the panel switch: the first
+    // model's import must leave the rendered view where the camera panel had
+    // it, exactly like the original keeps the framing when the model appears.
     if (app->state.followCameraEnabled != 0) {
         ApplyCurrentCameraView(app);
     } else {
@@ -347,8 +356,8 @@ void RebuildModelModePanel(MMDApp* app) {
     EnterModelModePanel(app, false);
 }
 
-void RebuildModelModePanelForImport(MMDApp* app) {
-    EnterModelModePanel(app, true);
+void RebuildModelModePanelForImport(MMDApp* app, const float* cameraPanelFocus) {
+    EnterModelModePanel(app, true, cameraPanelFocus);
 }
 
 void RebuildCameraModePanel(MMDApp* app) {  // was Sub44D780, 0x44D780

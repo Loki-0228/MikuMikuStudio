@@ -33,7 +33,6 @@
 #include "../plugins/native_object_commands.hpp"
 
 namespace mikumikustudio {
-void RebuildModelModePanelForImport(MMDApp* app);
 namespace {
 
 #include "model_labels.inc"  // GENERATED (kMsgModelLimitJp / kTitleAddModelJp)

@@ -6,6 +6,47 @@
 #include <array>
 #include <cmath>
 
+// World x view composite plus projection, exactly as the viewport receives
+// them. SetupFrameWorldTransform is the read-only frame builder, so comparing
+// this composite compares what the user actually sees.
+inline std::array<float, 32> CaptureViewState(mikumikustudio::MMDApp* app, const char* label) {
+    using namespace mikumikustudio;
+    float focus[3]{};
+    ResolveFrameFocus(app, static_cast<int>(app->CameraReferenceMode()), focus);
+    SetupFrameWorldTransform(app);
+    D3DMATRIX world{}, view{}, projection{};
+    auto* device = app->Renderer()->device;
+    device->GetTransform(D3DTS_WORLD, &world);
+    device->GetTransform(D3DTS_VIEW, &view);
+    device->GetTransform(D3DTS_PROJECTION, &projection);
+    const auto rect = app->ViewportRect();
+    std::printf("LOAD_VIEW %s mode=%u track=%u reference=%d camera=%.5f,%.5f,%.5f eye=%.5f,%.5f,%.5f focus=%.5f,%.5f,%.5f worldY=%.5f viewY=%.5f aspect=%.5f projection=%.5f,%.5f rect=%ld,%ld,%ld,%ld\n",
+        label, unsigned(app->CameraMode()), unsigned(app->state.followCameraEnabled),
+        int(app->CameraReferenceMode()), app->CameraPositionX(), app->CameraPositionY(), app->CameraPositionZ(),
+        app->ViewOffsetX(), app->ViewOffsetY(), app->CameraDistance(), focus[0], focus[1], focus[2],
+        world._42, view._42, app->Renderer()->aspectRatio, projection._11, projection._22,
+        rect.left, rect.top, rect.right, rect.bottom);
+    std::array<float, 32> result{};
+    for (int row = 0; row < 4; ++row)
+        for (int column = 0; column < 4; ++column) {
+            for (int k = 0; k < 4; ++k)
+                result[row * 4 + column] += world.m[row][k] * view.m[k][column];
+            result[16 + row * 4 + column] = projection.m[row][column];
+        }
+    return result;
+}
+
+// The rendered framing is the world x view composite; the projection may
+// change with the panel layout without moving the image.
+inline bool SameFraming(const std::array<float, 32>& expected,
+                        const std::array<float, 32>& current,
+                        float tolerance = 0.0001f) {
+    for (std::size_t i = 0; i < 16; ++i)
+        if (!std::isfinite(current[i]) || std::abs(expected[i] - current[i]) > tolerance)
+            return false;
+    return true;
+}
+
 #if !MMD_ORIGINAL_PROFILE
 inline void CheckEditorModelLoadView(mikumikustudio::MMDApp* app, const wchar_t* modelPath) {
     using namespace mikumikustudio;
@@ -22,11 +63,20 @@ inline void CheckEditorModelLoadView(mikumikustudio::MMDApp* app, const wchar_t*
     app->ViewOffsetY() = -4.5f;
     app->CameraDistance() = -61.25f;
     app->state.coordinateSystem = 2;
+    HandleWindowSize(app);
+    const auto cameraPanel = CaptureViewState(app, "editor-camera-before");
+    const float cameraX = app->CameraPositionX();
+    const float cameraY = app->CameraPositionY();
+    const float cameraZ = app->CameraPositionZ();
     import();
     Check(!app->CameraMode() && app->SelectedModelSlot() == 0 && app->SelectedModel() &&
           app->state.coordinateSystem == 0, "first editor import enters the model panel");
-    Check(app->ViewOffsetX() == 3.25f && app->ViewOffsetY() == -4.5f &&
-          app->CameraDistance() == -61.25f, "untracked editor import preserves pan and distance");
+    Check(SameFraming(cameraPanel, CaptureViewState(app, "editor-after-import")),
+          "the first editor import keeps the framing the camera panel showed");
+    Check(std::abs(app->ViewOffsetX() - (3.25f + cameraX)) < 0.0001f &&
+          std::abs(app->ViewOffsetY() - (-4.5f + cameraY)) < 0.0001f &&
+          std::abs(app->CameraDistance() - (-61.25f + cameraZ)) < 0.0001f,
+          "the first editor import carries the free-view eye onto the model pivot");
 
     const auto first = app->ModelSlot(0);
     app->state.coordinateSystem = 2;
@@ -51,43 +101,26 @@ inline void CheckEditorModelLoadView(mikumikustudio::MMDApp* app, const wchar_t*
 
 inline void CheckModelLoadView(mikumikustudio::MMDApp* app, const wchar_t* modelPath) {
     using namespace mikumikustudio;
-    const auto state = [&](const char* label) {
-        float focus[3]{};
-        ResolveFrameFocus(app, static_cast<int>(app->CameraReferenceMode()), focus);
-        SetupFrameWorldTransform(app);
-        D3DMATRIX world{}, view{}, projection{};
-        auto* device = app->Renderer()->device;
-        device->GetTransform(D3DTS_WORLD, &world);
-        device->GetTransform(D3DTS_VIEW, &view);
-        device->GetTransform(D3DTS_PROJECTION, &projection);
-        const auto rect = app->ViewportRect();
-        std::printf("LOAD_VIEW %s mode=%u track=%u reference=%d camera=%.5f,%.5f,%.5f eye=%.5f,%.5f,%.5f focus=%.5f,%.5f,%.5f worldY=%.5f viewY=%.5f aspect=%.5f projection=%.5f,%.5f rect=%ld,%ld,%ld,%ld\n",
-            label, unsigned(app->CameraMode()), unsigned(app->state.followCameraEnabled),
-            int(app->CameraReferenceMode()), app->CameraPositionX(), app->CameraPositionY(), app->CameraPositionZ(),
-            app->ViewOffsetX(), app->ViewOffsetY(), app->CameraDistance(), focus[0], focus[1], focus[2],
-            world._42, view._42, app->Renderer()->aspectRatio, projection._11, projection._22,
-            rect.left, rect.top, rect.right, rect.bottom);
-        std::array<float, 32> result{};
-        for (int row = 0; row < 4; ++row)
-            for (int column = 0; column < 4; ++column) {
-                for (int k = 0; k < 4; ++k)
-                    result[row * 4 + column] += world.m[row][k] * view.m[k][column];
-                result[16 + row * 4 + column] = projection.m[row][column];
-            }
-        return result;
-    };
+    const auto state = [&](const char* label) { return CaptureViewState(app, label); };
     HandleWindowSize(app);
     const auto cameraPanel = state("before-load");
     const float previousOffsetX = app->ViewOffsetX();
     const float previousOffsetY = app->ViewOffsetY();
     const float previousDistance = app->CameraDistance();
+    const float cameraX = app->CameraPositionX();
+    const float cameraY = app->CameraPositionY();
+    const float cameraZ = app->CameraPositionZ();
     app->state.coordinateSystem = 2;
     LoadModelFile(app, modelPath, false);
     Check(app->SelectedModel() != nullptr, "load model for view consistency check");
     Check(app->CameraMode() == 0 && app->state.coordinateSystem == 0,
           "first model enters the model panel and resets camera coordinates");
-    Check(app->ViewOffsetX() == previousOffsetX && app->ViewOffsetY() == previousOffsetY &&
-          app->CameraDistance() == previousDistance, "untracked import keeps free-view pan and distance");
+    Check(SameFraming(cameraPanel, state("after-load")),
+          "untracked import keeps the framing the camera panel showed");
+    Check(std::abs(app->ViewOffsetX() - (previousOffsetX + cameraX)) < 0.0001f &&
+          std::abs(app->ViewOffsetY() - (previousOffsetY + cameraY)) < 0.0001f &&
+          std::abs(app->CameraDistance() - (previousDistance + cameraZ)) < 0.0001f,
+          "untracked import carries the free-view eye onto the model pivot");
     const auto initial = state("after-load");
     const auto matches = [&](const char* label, const std::array<float,32>& expected) {
         const auto current = state(label);
