@@ -556,7 +556,8 @@ bool TryDelete(MMDApp* app, HWND window, bool model, bool allowOrdinary = false)
     const auto binding = BoundNativePoseGeneration(app);
     const auto epoch = history->NativeEpoch();
     const auto result = Boundary([&]() -> MmsResult {
-        Operation scope(*app);
+        // The scene remains renderable while the user considers the deletion.
+        Operation scope(*app, Operation::Mode::Lightweight);
         if (!ValidOrder(*app)) return MMS_E_STALE;
         for (int id : {436, 471, 449, 474, 450, 475, 434})
             if (!GetDlgItem(app->MainWindow(), id)) return MMS_E_NOT_READY;
@@ -588,6 +589,7 @@ bool TryDelete(MMDApp* app, HWND window, bool model, bool allowOrdinary = false)
         const void* current = model ? static_cast<void*>(app->ModelSlot(slot)) : static_cast<void*>(app->AccessorySlot(slot));
         if (current != pointer || !SceneObjectPresent(pointer, identity.id) ||
             SceneObjectIdentity(pointer).generation != identity.generation || EditorsOpen(*app) || !ValidOrder(*app)) return MMS_E_STALE;
+        PromoteOperationFull(scope);
         return CommitObjectRemoval(scope, *history, slot, model, ordinary, CaptureSelectionToken(*app));
     });
     if (result != MMS_OK) runtime_log::Write("PLUGIN_ABI object deletion refused: %d", result);

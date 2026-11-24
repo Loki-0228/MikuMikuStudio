@@ -532,6 +532,11 @@ void CrossModelJournal(){
 #include "model_motion_bake_checks.inc"
 int main(int argc,char** argv){
     std::setvbuf(stdout,nullptr,_IONBF,0);
+    if(argc==2&&!std::strcmp(argv[1],"--object-command-only")) {
+        NativeObjectCommandChecks();
+        std::printf("PASS native object commands: %u checks\n",checks);
+        return 0;
+    }
     if(argc==2&&!std::strcmp(argv[1],"--model-motion-ordinary-only")) {
         model_motion_bake_checks::OrdinaryHistory();std::printf("PASS ordinary model motion bake: %u checks\n",checks);return 0;
     }
@@ -1068,6 +1073,10 @@ int main(int argc,char** argv){
     if(argc==2&&!std::strcmp(argv[1],"--accessory-hud-only")) {
         run("NativeAccessoryHudHistoryChecks",NativeAccessoryHudHistoryChecks);
         std::printf("PASS native accessory HUD: %u checks\n",checks);return 0;
+    }
+    if(argc==2&&!std::strcmp(argv[1],"--trackball-only")) {
+        run("ModelHudTrackballPress",ModelHudTrackballPress);
+        std::printf("PASS native trackball: %u checks\n",checks);return 0;
     }
     if(argc==2&&!std::strcmp(argv[1],"--model-hud-only")) {
         run("NativeModelHudHistoryChecks",NativeModelHudHistoryChecks);

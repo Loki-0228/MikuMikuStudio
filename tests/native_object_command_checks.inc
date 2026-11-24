@@ -134,6 +134,8 @@ struct ObjectModalProbe {
                 Check(plugins::NativeObjectOperationActive(self.fixture.app.get()) &&
                     !plugins::NativeObjectPublicationAuthorized(self.fixture.app.get()),
                     "confirmation runs under operation guard without publication permission");
+                Check(!self.fixture.app->SceneMutationInProgress(),
+                    "the viewport remains available until deletion is confirmed");
                 if (self.reenter) {
                     const auto count = self.fixture.commands;
                     SendMessageW(self.fixture.app->MainWindow(), WM_COMMAND, 437, 0);
