@@ -618,6 +618,29 @@ bool BoneRotationParameters(MMDApp* app, unsigned char* model, int sel, int mode
         axis[0] = matWorld[0] * ax + matWorld[2] * az;
         axis[1] = matWorld[4] * ax + matWorld[6] * az;
         axis[2] = matWorld[8] * ax + matWorld[10] * az;
+    } else if (mode == 3 && app->boneTrackballDrag) {
+        // Project onto a sphere near the center and its tangent hyperboloid outside.
+        const auto project = [&](int x, int y, double p[3]) {
+            p[0] = (double(x) - app->ViewportToolDragOriginX()) / 35.0;
+            p[1] = (app->ViewportToolDragOriginY() - double(y)) / 35.0;
+            const double r2 = p[0]*p[0] + p[1]*p[1];
+            // The MMS camera looks along +Z. The near hemisphere faces the eye.
+            p[2] = r2 <= 0.5 ? -std::sqrt(1-r2) : -0.5/std::sqrt(r2);
+        };
+        double a[3], b[3];
+        project(app->PreviousMouseX(), app->PreviousMouseY(), a);
+        project(app->MouseX(), app->MouseY(), b);
+        const double x = a[1]*b[2]-a[2]*b[1], y = a[2]*b[0]-a[0]*b[2], z = a[0]*b[1]-a[1]*b[0];
+        const double length = std::sqrt(x*x+y*y+z*z);
+        if (length < 1e-10) return false;
+        ang = scaleOf(static_cast<float>(0.5 * std::atan2(length, a[0]*b[0]+a[1]*b[1]+a[2]*b[2])));
+        const double roll=app->CameraRoll(), pitch=app->CameraPitch(), yaw=app->CameraYaw();
+        const double rx=x*std::cos(roll)+y*std::sin(roll), ry=y*std::cos(roll)-x*std::sin(roll);
+        const double wy=ry*std::cos(pitch)+z*std::sin(pitch), rz=z*std::cos(pitch)-ry*std::sin(pitch);
+        const double wx=rx*std::cos(yaw)-rz*std::sin(yaw), wz=rz*std::cos(yaw)+rx*std::sin(yaw);
+        for (int i=0; i<3; ++i)
+            axis[i] = static_cast<float>((matWorld[4*i]*wx + matWorld[4*i+1]*wy + matWorld[4*i+2]*wz)/length);
+        Vec3Normalize(axis);
     } else if (mode == 3) {
         const double angCurRad = std::atan2(
             static_cast<double>(app->state.mouseX - app->state.dragOriginX),
@@ -692,6 +715,7 @@ bool BoneRotationParameters(MMDApp* app, unsigned char* model, int sel, int mode
     }
 
     {
+        const float dragAxis[] = {axis[0], axis[1], axis[2]};
         // ---- bone edit ------------------------------------------------------
         if ((bone.flags & mdl::kBoneFlagFixedAxis) ==
                 mdl::kBoneFlagFixedAxis &&
@@ -710,6 +734,13 @@ bool BoneRotationParameters(MMDApp* app, unsigned char* model, int sel, int mode
                 axis[1] = p.position[1] - bone.position[1];
                 axis[2] = p.position[2] - bone.position[2];
                 Vec3Normalize(axis);
+            }
+            if (mode == 3 && app->boneTrackballDrag) {
+                // Extract the twist of this arcball delta about the authored axis.
+                // A perpendicular drag has zero twist; reversing the drag reverses it.
+                Vec3Normalize(axis);
+                const float projection = axis[0]*dragAxis[0] + axis[1]*dragAxis[1] + axis[2]*dragAxis[2];
+                ang = std::atan2(projection * std::sin(ang), std::cos(ang));
             }
         }
         // View axes, direct-mode bases and authored fixed axes can have a

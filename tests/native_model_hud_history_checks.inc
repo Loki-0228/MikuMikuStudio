@@ -28,7 +28,7 @@ void ModelHudWrite(Fixture& f,const ModelHudPose& value){for(unsigned b=0;b<2;++
     std::memcpy(f.bones[b].rotQuat,value.bones[b].data()+3,4*sizeof(float));}f.dirty=value.dirty;auto scale=value.scale;Check(bone_scale::ExchangePoseValues(f.raw(),scale),"restore test model HUD pose in its existing storage");}
 struct ModelHudFixture:CameraHudFixture{
     std::unique_ptr<D3DRenderer> renderer=std::make_unique<D3DRenderer>();
-    ModelHudFixture(){Branch(2,CameraAttachmentReference::SelectedBone);app->CameraParentModel()=-1;app->EditMode()=ViewportEditMode::Bone;
+    explicit ModelHudFixture(HWND parent=nullptr):CameraHudFixture(parent){Branch(2,CameraAttachmentReference::SelectedBone);app->CameraParentModel()=-1;app->EditMode()=ViewportEditMode::Bone;
         app->Renderer()=renderer.get();renderer->screenWidth=800;renderer->screenHeight=600;renderer->viewScale=1.25f;
         app->RenderWidth()=1280;app->RenderHeight()=720;app->state.selectedClipW=3.75f;app->CameraPerspective()=1;
         first.selected={1,1};first.m->physicsMode=2;
@@ -84,6 +84,11 @@ void ModelHudMathAndHistory(){
         if(coordinate==0&&modifier==0&&mode==Mode::AllOperations){std::printf("TRACE model HUD math operation=%d\n",operation);std::fflush(stdout);}
         const bool trace=operation==3&&coordinate==0&&modifier==0;
         ModelHudFixture f,oracle;f.app->state.coordinateSystem=oracle.app->state.coordinateSystem=coordinate;
+        if (operation == 5 && coordinate == 1) {
+            f.app->boneTrackballDrag = oracle.app->boneTrackballDrag = true;
+            f.app->ViewportToolDragOriginX() = oracle.app->ViewportToolDragOriginX() = 88;
+            f.app->ViewportToolDragOriginY() = oracle.app->ViewportToolDragOriginY() = 88;
+        }
         // Ordinary HUD operations must also work when no scale side entry has
         // ever existed. Scale operations exercise nonidentity pose separately.
         if(operation>=22){bone_scale::SetPose(f.first.raw(),0,Scale(1.125f));bone_scale::SetPose(oracle.first.raw(),0,Scale(1.125f));
@@ -371,6 +376,40 @@ struct ModelHudReleaseWindow{
             f.app->LeftMouseButtonState()=3;f.app->state.a06B5=1;
         }return CallWindowProcA(proc,hwnd,message,wp,lp);}
 };
+void ModelHudTrackballPress() {
+    ModelHudFixture f(HWND_MESSAGE);
+    ModelHudReleaseWindow window(f);
+    window.cursorValid=false;
+    plugins::NativePoseTestBinding binding(*f.app,f.history);
+    f.history.SetMode(plugins::SharedHistory::RecordingMode::AllOperations);
+    const auto owner=f.app->MainWindow();
+    f.app->ViewportRect()=FrameOverlayRect(f.app.get());
+    f.app->ViewportToolCenterX()=350; f.app->ViewportToolCenterY()=220;
+    f.app->EditMode()=ViewportEditMode::Camera;
+    for (int sx : {-1,1}) for (int sy : {-1,1}) {
+        const auto historyBefore=f.history.UndoCount();
+        const POINT start{350+sx*13,220+sy*13};
+        const auto before=ModelHudRead(f.first);
+        f.app->PreviousMouseX()=9; f.app->PreviousMouseY()=17;
+        SendMessageW(owner,WM_LBUTTONDOWN,0,MAKELPARAM(start.x,start.y));
+        Check(f.app->boneTrackballDrag && plugins::ModelHudGestureActive(*f.app) &&
+              f.app->PreviousMouseX()==start.x && f.app->PreviousMouseY()==start.y &&
+              GetCapture()==owner,"quadrant press captures the model arcball at the event coordinates");
+        SendMessageW(owner,WM_LBUTTONUP,0,MAKELPARAM(start.x+5,start.y+2));
+        const auto after=ModelHudRead(f.first);
+        Check(!f.app->boneTrackballDrag && !plugins::ModelHudGestureActive(*f.app) &&
+              GetCapture()!=owner && f.app->EditMode()==ViewportEditMode::Camera &&
+              !ModelHudSame(before,after) && f.history.UndoCount()==historyBefore+1,
+              "release without a move message applies the final arcball sample and ends capture");
+        Check(f.history.History(false)==MMS_OK && ModelHudSame(before,ModelHudRead(f.first)) &&
+              f.history.History(true)==MMS_OK && ModelHudSame(after,ModelHudRead(f.first)),
+              "quadrant rotation undoes and redoes the captured pose exactly once");
+        SendMessageW(owner,WM_LBUTTONDOWN,0,MAKELPARAM(start.x,start.y));
+        SendMessageW(owner,WM_LBUTTONUP,0,MAKELPARAM(start.x,start.y));
+        Check(f.history.UndoCount()==historyBefore+1 && ModelHudSame(after,ModelHudRead(f.first)),
+              "click without arcball travel leaves history unchanged");
+    }
+}
 void ModelHudRealPress(){
     using Mode=plugins::SharedHistory::RecordingMode;
     for(auto mode:{Mode::AllOperations,Mode::ExplicitOnly})for(int operation:{3,4,5,6,7,8,9,12,22,23,26,27,28,29}){
@@ -439,4 +478,4 @@ void ModelHudRealReleaseAndReentry(){
     }
 }
 }
-void NativeModelHudHistoryChecks(){ModelHudMathAndHistory();ModelHudForeignAndCancellation();ModelHudSelectionAxesAndAuthors();ModelHudIdentityFailureAndRedo();ModelHudNetZeroAndLease();ModelHudMultiJointHistory();ModelHudTailReferenceAdmission();ModelHudRealPress();ModelHudRealReleaseAndReentry();}
+void NativeModelHudHistoryChecks(){ModelHudMathAndHistory();ModelHudForeignAndCancellation();ModelHudSelectionAxesAndAuthors();ModelHudIdentityFailureAndRedo();ModelHudNetZeroAndLease();ModelHudMultiJointHistory();ModelHudTailReferenceAdmission();ModelHudTrackballPress();ModelHudRealPress();ModelHudRealReleaseAndReentry();}

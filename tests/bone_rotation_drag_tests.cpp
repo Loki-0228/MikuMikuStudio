@@ -405,6 +405,33 @@ void MultiSelectionUndo(bool pmx) {
         }
 }
 
+void TrackballRotation(bool pmx) {
+    Fixture f(pmx);
+    auto& app=*f.app;
+    app.CameraYaw()=app.CameraRoll()=app.CameraPitch()=0;
+    app.boneTrackballDrag=true;
+    app.InteractionDragMode()=static_cast<ViewportDragMode>(3);
+    app.ViewportToolDragOriginX()=app.ViewportToolDragOriginY()=200;
+    auto sample=[&](int ax,int ay,int bx,int by){
+        app.PreviousMouseX()=200+ax;app.PreviousMouseY()=200+ay;
+        app.MouseX()=200+bx;app.MouseY()=200+by;
+        BoneEditModes(&app);
+    };
+    const float halfAngle=0.5f*std::asin(.6f);
+    const float right[]={0,-std::sin(halfAngle),0,std::cos(halfAngle)};
+    const float down[]={-std::sin(halfAngle),0,0,std::cos(halfAngle)};
+    const float neutral[]={0,0,0,1};
+    sample(0,0,21,0);
+    Check(Near(f.bone.rotQuat,right,4), "front hemisphere follows a rightward drag through the physical 36.87 degree arc");
+    sample(21,0,0,0);Check(Near(f.bone.rotQuat,neutral,4),"opposite arcball samples cancel");
+    sample(0,0,0,21);Check(Near(f.bone.rotQuat,down,4),"downward trackball follows vertical handle sign");
+    sample(0,21,0,0);
+    f.bone.type=mdl::BoneType::FixedAxis;f.bone.flags|=mdl::kBoneFlagFixedAxis;
+    f.bone.axis[1]=2;f.bone.tailBone=1;f.bones[1].position[1]=1;f.model->boneCount=2;
+    sample(0,0,0,21);Check(Near(f.bone.rotQuat,neutral,4),"perpendicular arcball motion has zero fixed-axis twist");
+    sample(0,0,21,0);Check(Near(f.bone.rotQuat,right,4),"fixed-axis twist preserves the rotation sign");
+    sample(21,0,0,0);Check(Near(f.bone.rotQuat,neutral,4),"reverse fixed-axis arcball returns exactly to its starting pose");
+}
 void RecoveryAndGuards(bool pmx) {
     std::printf("BOUNDARIES format=%s\n", pmx ? "PMX" : "PMD");
     const float huge = std::numeric_limits<float>::max() / 4;
@@ -787,6 +814,7 @@ int main() {
             for (int coordinates = 0; coordinates != 3; ++coordinates) Stress(pmx, mode, coordinates);
             Stress(pmx, mode, 0, true);
         }
+        if (!MMD_ORIGINAL_PROFILE) TrackballRotation(pmx);
         SelectedRoots(pmx); RecoveryAndGuards(pmx);
         MultiSelectionRotations(pmx); MixedSelectionRotations(pmx); MultiSelectionUndo(pmx);
         HudAxisQueries(pmx); HudParentAxisQueries(pmx);

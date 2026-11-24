@@ -1849,6 +1849,9 @@ private:
     playback_timing::PhysicsClock m_playbackPhysicsClock;
 public:
     bone_selection_drag::State boneSelectionDrag;
+    bool panOrbitEnabled = false;
+    bool boneTrackballDrag = false;
+    float panOrbitFocus[3]{};
 };
 
 static_assert(sizeof(MMDApp) >= sizeof(MMDAppState),
