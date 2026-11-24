@@ -42,7 +42,6 @@ std::vector<DWORD> Draw(MMDApp* app, RECT* area = nullptr) {
     const RECT available{0, 0, static_cast<LONG>(size.Width), static_cast<LONG>(size.Height)};
     const auto viewport = app->ViewportRect();
     Check(IntersectRect(area, &viewport, &available) != FALSE, "read pixels only inside the rendered viewport");
-    InflateRect(area, -(area->right - area->left) / 4, -(area->bottom - area->top) / 4);
     return ReadGizmoPixels(app->Renderer()->device, *area);
 }
 
@@ -334,7 +333,20 @@ void Run(MMDApp* app, const fs::path& root, std::wstring_view phase, std::wstrin
             const auto revision = app->SceneRevision();
             {
                 TimerGate gate(lockPath);
+                // Exercise providers that cannot snapshot assignments while retaining real MME notifications.
+                auto* capability = reinterpret_cast<void*>(&CanFreezeLegacyMmeAssignments);
+                const bool simulateUnavailable = (guardOnly || delayed) && CanFreezeLegacyMmeAssignments(*app);
+                if (guardOnly || delayed)
+                    std::printf("MME_SAVE_PAIR snapshot-unavailable=%s\n", simulateUnavailable ? "simulated" : "observed");
+                if (simulateUnavailable) {
+                    const auto unavailable = +[](MMDApp&) noexcept { return false; };
+                    Check(MH_CreateHook(capability, reinterpret_cast<void*>(unavailable), nullptr) == MH_OK &&
+                          MH_EnableHook(capability) == MH_OK, "simulate unavailable legacy snapshot support");
+                }
                 WithoutRendering([&] { autosave::Tick(app, due + 120000); });
+                if (simulateUnavailable)
+                    Check(MH_DisableHook(capability) == MH_OK && MH_RemoveHook(capability) == MH_OK,
+                          "restore snapshot support after synchronous capture");
                 Check(SceneSaveInProgress() && WaitForSingleObject(gate.reached, 10000) == WAIT_OBJECT_0 &&
                       absent(target), "capture the one-model FOV-61 scene and park its real timer worker");
                 if (overlap) {

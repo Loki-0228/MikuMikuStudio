@@ -102,7 +102,7 @@ def create_installation(root, sources, profile):
     for name in ("Projects", "backups", "Data", "tmp", "local", "roaming"):
         (root / name).mkdir()
     for name in ("first.pmx", "second.pmx", "third.pmx"):
-        (root / "Projects" / name).write_bytes(fixture())
+        (root / "Projects" / name).write_bytes(fixture(material_color=(0, 0, 1)))
     (root / "Projects/green.fx").write_text(GREEN_EFFECT, encoding="ascii")
     (root / "Data/mmconfig.ini").write_text("40\n40\n1000\n740\n0\n640\n480\n250\n1\n", encoding="ascii")
     (root / "mme-save-pair.fixture").write_text(profile + "\n", encoding="ascii")

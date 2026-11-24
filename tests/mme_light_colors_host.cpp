@@ -1,6 +1,7 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <Windows.h>
+#include <d3d12sdklayers.h>
 #include <cstdio>
 #include <cstdlib>
 #include <cwchar>
@@ -12,6 +13,7 @@
 #include "mikumikustudio/default_effect.hpp"
 #include "mikumikustudio/d3dx_dyn.hpp"
 #include "mikumikustudio/frame_presentation.hpp"
+#include "mikumikustudio/graphics_runtime.hpp"
 #include "mikumikustudio/globals.hpp"
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/mme_render_startup.hpp"
@@ -20,6 +22,11 @@
 #include "mikumikustudio/ported_funcs.hpp"
 #include "mikumikustudio/processor_settings.hpp"
 #include "mikumikustudio/runtime_log.hpp"
+
+extern "C" {
+__declspec(dllexport) DWORD NvOptimusEnablement = 1;
+__declspec(dllexport) DWORD AmdPowerXpressRequestHighPerformance = 1;
+}
 
 namespace {
 
@@ -287,6 +294,12 @@ int wmain(int argc, wchar_t** argv)
         return 2;
 
     runtime_log::Initialize();
+    // Adapter discovery creates D3D12 devices before the capture renderer starts.
+    if (dx12) {
+        Microsoft::WRL::ComPtr<ID3D12Debug> debug;
+        if (FAILED(graphics_runtime::GetDebugInterface(IID_PPV_ARGS(&debug)))) return 5;
+        debug->EnableDebugLayer();
+    }
     std::wstring error;
     if (!processor::Initialize(error)) return 3;
     auto app = std::make_unique<MMDApp>();

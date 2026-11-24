@@ -9,7 +9,7 @@ def text(value):
     return struct.pack('<i', len(data)) + data
 
 
-def fixture(alpha_order=False):
+def fixture(alpha_order=False, *, material_color=(1, 1, 1)):
     data = bytearray(b'PMX ' + struct.pack('<f', 2.0) + bytes([8, 0, 0, 1, 1, 1, 1, 1, 1]))
     for name in ('表示モデル', 'Display Model', '', ''):
         data += text(name)
@@ -21,7 +21,9 @@ def fixture(alpha_order=False):
     data += struct.pack('<ii', 0, len(materials))  # textures, materials
     for native, english, alpha in materials:
         data += text(native) + text(english)
-        color = (1, 0, 0) if alpha_order and alpha < 1 else (0, 0, 1) if alpha_order else (1, 1, 1)
+        color = material_color
+        if alpha_order:
+            color = (1, 0, 0) if alpha < 1 else (0, 0, 1)
         data += struct.pack('<11fB5fbbBBB', *color, alpha, 0, 0, 0, 1, *color,
                             15, 0, 0, 0, 1, 0, -1, -1, 0, 1, 0)
         data += text('') + struct.pack('<i', 3)
