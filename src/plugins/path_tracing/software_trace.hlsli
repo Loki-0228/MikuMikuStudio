@@ -88,6 +88,8 @@ bool TraceBvh(float3 origin, float3 direction, float nearest, float length, uint
             if (mode == softwareVisibility &&
                 SkipSmoothShadowHit(correction, tri.material, tri.primitive, bary, distance, direction))
                 continue;
+            if (mode == softwareVisibility && !(materials[tri.material].shadowFlags & materialCastsSelfShadow))
+                continue;
             float opacity = Opacity(tri.material, tri.primitive, bary);
             if (mode == softwareVisibility)
             {

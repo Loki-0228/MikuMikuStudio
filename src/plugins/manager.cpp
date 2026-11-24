@@ -131,6 +131,7 @@ struct Manager::Impl {
         const MmsDx12EffectClocksV1* clocks = nullptr;
         const Dx12SceneTargetSink* targets = nullptr;
         const MmsSpan* styles = nullptr;
+        const MmsSpan* materialShadows = nullptr;
         const MmsDx12SceneTargetsV1* outputs = nullptr;
         const MmsSpan* postprocessImages = nullptr;
         const MmsDx12VideoSampleInfoV1* video = nullptr;
@@ -761,10 +762,10 @@ struct Manager::Impl {
     MmsResult InvokeViewport(Instance* client, MmsDx12ViewportRecordV1 record, void* user,
         const MmsDx12ViewportFrameV1& frame, const MmsDx12EffectClocksV1& clocks,
         const Dx12SceneTargetSink* targets = nullptr, const MmsSpan* styles = nullptr,
-        const MmsDx12SceneTargetsV1* outputs = nullptr, const MmsSpan* postprocessImages = nullptr,
-        const MmsDx12VideoSampleInfoV1* video = nullptr) noexcept {
+        const MmsSpan* materialShadows = nullptr, const MmsDx12SceneTargetsV1* outputs = nullptr,
+        const MmsSpan* postprocessImages = nullptr, const MmsDx12VideoSampleInfoV1* video = nullptr) noexcept {
         const auto previous = dx12Callback;
-        dx12Callback = {client, &frame, &clocks, targets, styles, outputs, postprocessImages, video};
+        dx12Callback = {client, &frame, &clocks, targets, styles, materialShadows, outputs, postprocessImages, video};
         if (video) dx12Video.called = true;
         ++active;
         const auto result = Boundary([&] { return record(user, &frame); });
@@ -1259,9 +1260,10 @@ struct Manager::Impl {
         }
         if (id == MMS_DX12_VIEWPORT_SERVICE) {
             if (closing || i.stopping) return MMS_E_NOT_READY;
-            if (major != 1 || minor > MMS_DX12_VIEWPORT_MME_LIGHT_CAPTURE_MINOR) return MMS_E_VERSION;
+            if (major != 1 || minor > MMS_DX12_VIEWPORT_MATERIAL_SHADOWS_MINOR) return MMS_E_VERSION;
             const bool projectPreview = minor >= MMS_DX12_VIEWPORT_PROJECT_PREVIEW_MINOR;
-            const uint32_t size = minor >= MMS_DX12_VIEWPORT_MAIN_STENCIL_MINOR ? sizeof(MmsDx12ViewportApiV1_32) :
+            const uint32_t size = minor >= MMS_DX12_VIEWPORT_MATERIAL_SHADOWS_MINOR ? sizeof(MmsDx12ViewportApiV1_38) :
+                minor >= MMS_DX12_VIEWPORT_MAIN_STENCIL_MINOR ? sizeof(MmsDx12ViewportApiV1_32) :
                 minor >= MMS_DX12_VIEWPORT_DRAW_MATERIALS_MINOR ? sizeof(MmsDx12ViewportApiV1_26) :
                 minor == MMS_DX12_VIEWPORT_IMAGE_SEQUENCE_MINOR ? sizeof(MmsDx12ViewportApiV1_25) :
                 minor == MMS_DX12_VIEWPORT_VIDEO_MODES_MINOR ? sizeof(MmsDx12ViewportApiV1_24) :
@@ -1567,7 +1569,19 @@ struct Manager::Impl {
                         !callback.targets->requestMainStencil) return MMS_E_NOT_READY;
                     return callback.targets->requestMainStencil(callback.targets->context);
                 }};
-            std::memcpy(out, &mainStencil, size);
+            const MmsDx12ViewportApiV1_38 materialShadows{mainStencil,
+                [](void* context, const MmsDx12ViewportFrameV1* frame, MmsSpan* out) -> MmsResult {
+                    if (!frame || !out) return MMS_E_ARGUMENT;
+                    const auto& client = *static_cast<Instance*>(context);
+                    const auto& host = *client.host;
+                    if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                    const auto& callback = host.dx12Callback;
+                    if (callback.client != &client || callback.frame != frame || !callback.materialShadows)
+                        return MMS_E_NOT_READY;
+                    *out = *callback.materialShadows;
+                    return MMS_OK;
+                }};
+            std::memcpy(out, &materialShadows, size);
             return MMS_OK;
         }
 #endif
@@ -2555,8 +2569,9 @@ bool Manager::RecordDx9Scene(MmsDx9SceneFrameV1_6& payload, uint32_t phase) noex
     return false;
 }
 MmsResult Manager::RecordDx12ViewportPass(const MmsDx12ViewportFrameV1& frame,
-    const MmsDx12EffectClocksV1& clocks, const MmsSpan& styles, const MmsDx12SceneTargetsV1& outputs,
-    const MmsSpan& postprocessImages, const MmsDx12VideoSampleInfoV1* sample) noexcept {
+    const MmsDx12EffectClocksV1& clocks, const MmsSpan& styles, const MmsSpan& materialShadows,
+    const MmsDx12SceneTargetsV1& outputs, const MmsSpan& postprocessImages,
+    const MmsDx12VideoSampleInfoV1* sample) noexcept {
     if (!HasDx12ViewportPass()) return MMS_E_NOT_READY;
     auto& host = *impl_;
     auto* client = host.ActiveViewportPass();
@@ -2566,7 +2581,7 @@ MmsResult Manager::RecordDx12ViewportPass(const MmsDx12ViewportFrameV1& frame,
         client = video.owner;
     }
     return host.InvokeViewport(client, client->dx12Record, client->dx12User, frame, clocks, nullptr, &styles,
-        &outputs, &postprocessImages, sample);
+        &materialShadows, &outputs, &postprocessImages, sample);
 }
 MmsResult Manager::RecordDx12ViewportPreprocess(const MmsDx12ViewportFrameV1& frame,
     const MmsDx12EffectClocksV1& clocks, const Dx12SceneTargetSink* targets,
@@ -2581,7 +2596,7 @@ MmsResult Manager::RecordDx12ViewportPreprocess(const MmsDx12ViewportFrameV1& fr
     }
     if (!client->dx12Preprocess) return MMS_E_NOT_FOUND;
     return host.InvokeViewport(client, client->dx12Preprocess, client->dx12PreprocessUser, frame, clocks, targets,
-        nullptr, nullptr, nullptr, sample);
+        nullptr, nullptr, nullptr, nullptr, sample);
 }
 bool Manager::HasDx12FramePrepare(bool video) const noexcept {
     if (!HasDx12ViewportPass()) return false;
@@ -2601,7 +2616,7 @@ MmsResult Manager::PrepareDx12ViewportFrame(const MmsDx12ViewportFrameV1& frame,
     }
     if (!client->dx12FramePrepare) return MMS_E_NOT_FOUND;
     return host.InvokeViewport(client, client->dx12FramePrepare, client->dx12FramePrepareUser, frame, clocks, targets,
-        nullptr, nullptr, nullptr, sample);
+        nullptr, nullptr, nullptr, nullptr, sample);
 }
 void Manager::RetireDx12Viewport(uint64_t generation) noexcept {
     auto& host = *impl_;

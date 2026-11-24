@@ -1309,9 +1309,11 @@ void ReadDx12Carriers(const wchar_t* project, const MmsDx12SceneObjectV1* object
     if (manager) manager->ReadDx12Carriers(project, objects, count, consumed);
 }
 std::int32_t RecordDx12ViewportPass(const MmsDx12ViewportFrameV1& frame,
-    const MmsDx12EffectClocksV1& clocks, const MmsSpan& styles, const MmsDx12SceneTargetsV1& outputs,
-    const MmsSpan& postprocessImages, const MmsDx12VideoSampleInfoV1* video) noexcept {
-    return manager ? manager->RecordDx12ViewportPass(frame, clocks, styles, outputs, postprocessImages, video) : MMS_E_NOT_READY;
+    const MmsDx12EffectClocksV1& clocks, const MmsSpan& styles, const MmsSpan& materialShadows,
+    const MmsDx12SceneTargetsV1& outputs, const MmsSpan& postprocessImages,
+    const MmsDx12VideoSampleInfoV1* video) noexcept {
+    return manager ? manager->RecordDx12ViewportPass(frame, clocks, styles, materialShadows, outputs,
+        postprocessImages, video) : MMS_E_NOT_READY;
 }
 std::int32_t RecordDx12ViewportPreprocess(const MmsDx12ViewportFrameV1& frame,
     const MmsDx12EffectClocksV1& clocks, const Dx12SceneTargetSink* targets,

@@ -150,3 +150,8 @@ C++17 插件可从源码 SDK 的 [`mms/cpp/dx12_viewport.hpp`](include/mms/cpp/d
 1.23 的 `readCarrierTextureModulations` 在帧准备与预处理中返回按场景对象排列的纹理调制快照。每项是一个 `MmsDx12TextureModulationV1`，包含首个可绘制主体材质的基础纹理与球面纹理加算、乘算 RGBA 值。附件和无可用材质的模型提供中性值。回合版本 10 和 11 分别给场景几何重放、载体几何重放的选择器提供逐材质调制值。
 
 帧准备回调中的 `commands` 和 `recordOffscreen` 为空。场景目标切换、几何回放和图像批次提交仍在预处理阶段进行。回调和借入数据在调用期间有效，视频导出期间遵守当前录制者的锁定规则。
+## 材质自阴影
+
+服务 1.38 的 `readMaterialShadows` 在视口录制回调或视频帧录制回调内读取只读的自阴影参与数组。返回的 `MmsSpan` 逐项对应帧的 `materials`，`recordVersion` 为 1，`stride` 为 `sizeof(MmsDx12ViewportMaterialShadowV1)`。每项 `flags` 由 `MMS_DX12_VIEWPORT_MATERIAL_RECEIVES_SELF_SHADOW` 与 `MMS_DX12_VIEWPORT_MATERIAL_CASTS_SELF_SHADOW` 组成，取值来自原版 DX12 自阴影贴图使用的同一组 MMD 材质标志：启用了投射标志的材质进入阴影贴图，启用了接收标志的材质才会被该贴图压暗。PMD 模型与配件两个位都置位。
+
+路径追踪类渲染器可按这些位决定光线阴影的接收与投射：不接收自阴影的材质（动漫模型的脸和眼通常这样设置）不会被头发或睫毛投下的主光阴影压暗，保持模型作者在 MMD 中设计的外观；不投射自阴影的材质（例如透明叠加层）也不会挡住直射光。1.38 之前的宿主不提供该数组，读取失败时插件应保留原有阴影行为。

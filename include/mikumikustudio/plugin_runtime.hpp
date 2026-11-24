@@ -51,8 +51,8 @@ std::int32_t BeginDx12VideoExport(std::uint64_t deviceGeneration, std::uint32_t 
 void EndDx12VideoExport(std::uint64_t deviceGeneration) noexcept;
 void ReadDx12Carriers(const wchar_t* project, const MmsDx12SceneObjectV1*, std::uint32_t, std::uint8_t*) noexcept;
 std::int32_t RecordDx12ViewportPass(const MmsDx12ViewportFrameV1&, const MmsDx12EffectClocksV1&,
-    const MmsSpan&, const MmsDx12SceneTargetsV1&, const MmsSpan& postprocessImages,
-    const MmsDx12VideoSampleInfoV1*) noexcept;
+    const MmsSpan&, const MmsSpan& materialShadows, const MmsDx12SceneTargetsV1&,
+    const MmsSpan& postprocessImages, const MmsDx12VideoSampleInfoV1*) noexcept;
 struct Dx12SceneTargetSink {
     void* context;
     std::int32_t (*set)(void*, const MmsDx12SceneTargetsV1&);

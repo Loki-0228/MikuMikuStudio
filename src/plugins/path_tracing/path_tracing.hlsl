@@ -43,7 +43,12 @@ struct Material
     uint opaque, scatteringColor;
     uint toonTexture, sphereTexture, sphereMode, uv2Offset;
     uint layerGroup, alphaObject;
+    // MMS_DX12_VIEWPORT_MATERIAL_*_SELF_SHADOW from the host material flags.
+    uint shadowFlags;
 };
+
+static const uint materialReceivesSelfShadow = 1u;
+static const uint materialCastsSelfShadow = 2u;
 
 #ifndef SOFTWARE_TRACE
 RaytracingAccelerationStructure scene : register(t0);
@@ -398,6 +403,9 @@ float Visibility(float3 origin, float3 direction, float distance, ShadowCorrecti
         float2 bary = query.CandidateTriangleBarycentrics();
         if (SkipSmoothShadowHit(correction, geometry, primitive, bary, query.CandidateTriangleRayT(), direction))
             continue;
+        // A material the model excludes from its self-shadow map is not a
+        // blocker either; its geometry still shades and receives normally.
+        if (!(materials[geometry].shadowFlags & materialCastsSelfShadow)) continue;
         if (materials[geometry].opaque) return 0;
         transmission *= 1 - Opacity(geometry, primitive, bary);
         if (transmission <= 1.0 / 255.0) return 0;
@@ -561,6 +569,12 @@ float TerminatorWeight(Surface surface, float3 direction, float shadingCosine)
 float LitCosine(Surface surface, float3 direction)
 {
     float cosine = saturate(dot(surface.normal, direction));
+    // Materials outside the MMD self-shadow map have no shadow terminator to
+    // soften. Correcting one there would zero the light of low-poly facets
+    // whose geometric normal turns away while the smooth normal still faces
+    // the light, which is what painted dark triangles on noses and lips.
+    if (!(materials[surface.material].shadowFlags & materialReceivesSelfShadow))
+        return cosine;
     if (surface.shadowRange > 0)
         return cosine * smoothstep(-0.42, -0.28, dot(surface.geometric, direction));
     return cosine * TerminatorWeight(surface, direction, cosine);
@@ -574,6 +588,10 @@ float3 OffsetSurface(Surface surface, float3 direction)
 
 float SurfaceVisibility(Surface surface, float3 direction, float distance)
 {
+    // The model's own renderer leaves materials without the MMD receive flag
+    // unshadowed (faces and eyes usually opt out to keep their toon bands
+    // clean). Ray-traced self shadow must follow the same material decision.
+    if (!(materials[surface.material].shadowFlags & materialReceivesSelfShadow)) return 1;
     float3 origin = OffsetSurface(surface, direction);
     ShadowCorrection correction = (ShadowCorrection)0;
     // Keep the opaque fast path away from the local geometric horizon.

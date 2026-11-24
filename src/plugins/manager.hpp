@@ -143,8 +143,8 @@ public:
     bool RecordDx9Scene(MmsDx9SceneFrameV1_6&, uint32_t phase) noexcept;
     bool HandleDx12EditorMessage(MSG* message) noexcept;
     MmsResult RecordDx12ViewportPass(const MmsDx12ViewportFrameV1&, const MmsDx12EffectClocksV1&,
-        const MmsSpan&, const MmsDx12SceneTargetsV1&, const MmsSpan& postprocessImages,
-        const MmsDx12VideoSampleInfoV1*) noexcept;
+        const MmsSpan&, const MmsSpan& materialShadows, const MmsDx12SceneTargetsV1&,
+        const MmsSpan& postprocessImages, const MmsDx12VideoSampleInfoV1*) noexcept;
     MmsResult RecordDx12ViewportPreprocess(const MmsDx12ViewportFrameV1&, const MmsDx12EffectClocksV1&,
         const Dx12SceneTargetSink*, const MmsDx12VideoSampleInfoV1*) noexcept;
     MmsResult PrepareDx12ViewportFrame(const MmsDx12ViewportFrameV1&, const MmsDx12EffectClocksV1&,

@@ -55,8 +55,9 @@ struct Material {
     uint32_t opaque, scatteringColor;
     uint32_t toonTexture, sphereTexture, sphereMode, uv2Offset;
     uint32_t layerGroup, alphaObject;
+    uint32_t shadowFlags;
 };
-static_assert(sizeof(Material) == 104);
+static_assert(sizeof(Material) == 108);
 
 struct GpuLight {
     XMFLOAT3 position;
@@ -161,7 +162,8 @@ constexpr UINT descriptorCount = lightDescriptorBase + 4;
 bool PrepareMaterials(ID3D12Device* device, const MmsDx12ViewportFrameV1_1& frame, Slot& slot,
                       std::vector<D3D12_RAYTRACING_GEOMETRY_DESC>& geometry,
                       const MmsDx12ViewportMaterialIdentityV1* identities,
-                      const MaterialOverrides* overrides, const MmsDx12ViewportMaterialStyleV1* styles) {
+                      const MaterialOverrides* overrides, const MmsDx12ViewportMaterialStyleV1* styles,
+                      const MmsDx12ViewportMaterialShadowV1* shadows) {
     if (!frame.materials || !frame.materialCount || frame.materialCount > maxMaterials) return false;
     if (!slot.textures) {
         D3D12_DESCRIPTOR_HEAP_DESC desc{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, descriptorCount,
@@ -227,6 +229,10 @@ bool PrepareMaterials(ID3D12Device* device, const MmsDx12ViewportFrameV1_1& fram
         Material material{};
         material.firstIndex = source.firstIndex;
         material.layerGroup = layerGroups[i];
+        // Hosts before the material-shadow minor keep the previous behavior:
+        // every material both receives and casts ray-traced direct shadows.
+        material.shadowFlags = shadows ? shadows[i].flags :
+            (MMS_DX12_VIEWPORT_MATERIAL_RECEIVES_SELF_SHADOW | MMS_DX12_VIEWPORT_MATERIAL_CASTS_SELF_SHADOW);
         std::copy_n(source.diffuse, 4, material.diffuse);
         if (identities && overrides && identities[i].modelPath && *identities[i].modelPath) {
             const auto& identity = identities[i];
@@ -688,6 +694,7 @@ struct Renderer {
                      const std::vector<SceneLight>* lights = nullptr,
                      const MmsDx12ViewportFrameV1_8* sceneFrame = nullptr,
                      const MmsDx12ViewportMaterialStyleV1* styles = nullptr,
+                     const MmsDx12ViewportMaterialShadowV1* shadows = nullptr,
                      uint32_t previewDenoiser = SpatialDenoiser, const std::filesystem::path* ngxPath = nullptr) {
         const auto& lighting = viewport.lighting;
         const auto& extended = lighting.geometry;
@@ -753,7 +760,7 @@ struct Renderer {
 
         auto& slot = slots[frame.slot];
         std::vector<D3D12_RAYTRACING_GEOMETRY_DESC> geometry;
-        if (!PrepareMaterials(device.Get(), extended, slot, geometry, identities, overrides, styles)) return MMS_E_ARGUMENT;
+        if (!PrepareMaterials(device.Get(), extended, slot, geometry, identities, overrides, styles, shadows)) return MMS_E_ARGUMENT;
         values.settings.reserved = UploadLights(device.Get(), slot, lights, sceneFrame);
 #ifdef MMS_WITH_NGX
         if (tryRr) {
@@ -864,6 +871,7 @@ struct Plugin {
     MmsHostV1 host;
     MmsDx12ViewportApiV1_6 viewport;
     decltype(MmsDx12ViewportApiV1_13::readMaterialStyles) readMaterialStyles = nullptr;
+    decltype(MmsDx12ViewportApiV1_38::readMaterialShadows) readMaterialShadows = nullptr;
     mms::sdk::RegistrationBundle menu;
     mms::sdk::CommandUi ui, settingsUi;
     EnvironmentImage environment;
@@ -921,6 +929,13 @@ MmsResult MMS_CALL Record(void* context, const MmsDx12ViewportFrameV1* frame) no
             styles.count == extended.materialCount && styles.stride == sizeof(MmsDx12ViewportMaterialStyleV1) &&
             styles.recordVersion == 1)
             materialStyles = static_cast<const MmsDx12ViewportMaterialStyleV1*>(styles.data);
+        MmsSpan shadowSpan{};
+        const MmsDx12ViewportMaterialShadowV1* materialShadows = nullptr;
+        if (plugin.readMaterialShadows &&
+            plugin.readMaterialShadows(plugin.viewport.live.project.base.context, frame, &shadowSpan) == MMS_OK &&
+            shadowSpan.count == extended.materialCount && shadowSpan.stride == sizeof(MmsDx12ViewportMaterialShadowV1) &&
+            shadowSpan.recordVersion == 1)
+            materialShadows = static_cast<const MmsDx12ViewportMaterialShadowV1*>(shadowSpan.data);
         if (!video && UpdateMaterialCatalog(plugin.catalog, extendedViewport.materialIdentities, extended.materials,
                                              extended.materialCount, materialStyles) && plugin.dialog)
             plugin.dialog->MaterialCatalogChanged();
@@ -939,8 +954,8 @@ MmsResult MMS_CALL Record(void* context, const MmsDx12ViewportFrameV1* frame) no
                                   renderer.accumulatedFrames >= settings.accumulationFrames;
         const auto result = renderer.Record(viewport, plugin.environment, settings.render, settings.accumulationFrames,
                                             extendedViewport.materialIdentities, &settings.materials, &settings.lights,
-                                            sceneFrame, materialStyles, video ? SpatialDenoiser : settings.previewDenoiser,
-                                            &plugin.package);
+                                            sceneFrame, materialStyles, materialShadows,
+                                            video ? SpatialDenoiser : settings.previewDenoiser, &plugin.package);
         if (!video && (plugin.reportedDenoiser != settings.previewDenoiser ||
                        plugin.reportedActiveDenoiser != renderer.activeDenoiser)) {
             plugin.reportedDenoiser = settings.previewDenoiser;
@@ -1143,6 +1158,13 @@ MmsResult MMS_CALL Create(const MmsHostV1* host, const MmsCreateInfoV1* info, vo
     if (host->queryService(host->context, Text(MMS_DX12_VIEWPORT_SERVICE), 1,
                            MMS_DX12_VIEWPORT_MATERIAL_STYLES_MINOR, sizeof(styles), &styles) == MMS_OK)
         plugin->readMaterialStyles = styles.readMaterialStyles;
+    // The nested 1.x tables exceed MSVC's aggregate initializer depth, so clear
+    // the storage in place instead of using an empty braced initializer.
+    MmsDx12ViewportApiV1_38 shadows;
+    std::memset(&shadows, 0, sizeof(shadows));
+    if (host->queryService(host->context, Text(MMS_DX12_VIEWPORT_SERVICE), 1,
+                           MMS_DX12_VIEWPORT_MATERIAL_SHADOWS_MINOR, sizeof(shadows), &shadows) == MMS_OK)
+        plugin->readMaterialShadows = shadows.readMaterialShadows;
     if (video.setVideoExportEnabled) {
         result = video.setVideoExportEnabled(viewport.live.project.base.context, 1);
         if (result != MMS_OK) return result;

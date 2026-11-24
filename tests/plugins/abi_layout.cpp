@@ -40,6 +40,13 @@ static_assert(offsetof(MmsDx12MaterialDrawV1_20, submitExtended) == sizeof(MmsDx
 static_assert(offsetof(MmsDx12OffscreenDrawV1_20, submitExtended) == sizeof(MmsDx12OffscreenDrawV1_12));
 static_assert(std::is_same_v<MmsDx12GeometrySubmitExtendedV1, decltype(MmsDx12GeometryGpuUniformsV1::submit)>);
 static_assert(offsetof(MmsDx12ViewportApiV1_32, requestMainStencil) == sizeof(MmsDx12ViewportApiV1_26));
+static_assert(MMS_DX12_VIEWPORT_MATERIAL_SHADOWS_MINOR == 38 &&
+    sizeof(MmsDx12ViewportMaterialShadowV1) == 4 &&
+    MMS_DX12_VIEWPORT_MATERIAL_RECEIVES_SELF_SHADOW == 1 && MMS_DX12_VIEWPORT_MATERIAL_CASTS_SELF_SHADOW == 2);
+static_assert(offsetof(MmsDx12ViewportApiV1_38, readMaterialShadows) == sizeof(MmsDx12ViewportApiV1_32) &&
+    sizeof(MmsDx12ViewportApiV1_38) == sizeof(MmsDx12ViewportApiV1_32) + sizeof(void*) &&
+    std::is_same_v<decltype(MmsDx12ViewportApiV1_38::readMaterialShadows),
+        MmsResult (MMS_CALL *)(void*, const MmsDx12ViewportFrameV1*, MmsSpan*)>);
 static_assert(sizeof(MmsPhysicsSimulationCapsV1) == 40 && sizeof(MmsPhysicsSimulationConfigV1) == 40);
 static_assert(sizeof(MmsPhysicsSimulationDriveV1) == 104 && offsetof(MmsPhysicsSimulationDriveV1, world) == 40);
 static_assert(sizeof(MmsPhysicsSimulationImpulseV1) == 40 && offsetof(MmsPhysicsSimulationImpulseV1, weight) == 12);

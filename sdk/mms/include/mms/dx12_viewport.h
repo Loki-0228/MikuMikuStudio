@@ -49,10 +49,18 @@
 /* Adds the device-space light direction and the current shadow map transform to readObject. */
 #define MMS_DX12_VIEWPORT_LIGHT_MATRICES_MINOR 36u
 #define MMS_DX12_VIEWPORT_MME_LIGHT_CAPTURE_MINOR 37u
+/* Adds MmsDx12ViewportApiV1_38::readMaterialShadows: the MMD self-shadow flags
+   of every frame material, so a renderer can match the model's own shadow
+   participation instead of shadowing every material. */
+#define MMS_DX12_VIEWPORT_MATERIAL_SHADOWS_MINOR 38u
 #define MMS_DX12_VIEWPORT_VIDEO_EXPORT_MAX_SAMPLES 256u
 #define MMS_DX12_VIEWPORT_MATERIAL_ALPHA 1u
 /* For an accessory, the material identity's modelSlot is the accessory slot. */
 #define MMS_DX12_VIEWPORT_MATERIAL_ACCESSORY 2u
+/* MmsDx12ViewportMaterialShadowV1 flags. MMD materials carry a per-material
+   self-shadow pair; PMD materials and accessories report both bits. */
+#define MMS_DX12_VIEWPORT_MATERIAL_RECEIVES_SELF_SHADOW 1u
+#define MMS_DX12_VIEWPORT_MATERIAL_CASTS_SELF_SHADOW 2u
 
 #pragma pack(push, 8)
 typedef struct MmsDx12ViewportFrameV1 {
@@ -817,6 +825,20 @@ typedef struct MmsDx12ViewportApiV1_32 {
        can still select its own scene targets through setSceneTargets. */
     MmsResult (MMS_CALL *requestMainStencil)(void*, const MmsDx12ViewportFrameV1*);
 } MmsDx12ViewportApiV1_32;
+
+/* The legacy MMD self-shadow participation of one frame material. */
+typedef struct MmsDx12ViewportMaterialShadowV1 {
+    uint32_t flags; /* MMS_DX12_VIEWPORT_MATERIAL_RECEIVES_SELF_SHADOW, ..._CASTS_... */
+} MmsDx12ViewportMaterialShadowV1;
+
+typedef struct MmsDx12ViewportApiV1_38 {
+    MmsDx12ViewportApiV1_32 mainStencil;
+    /* During the viewport record callback, returns a borrowed, read-only span
+       of MmsDx12ViewportMaterialShadowV1 parallel to the frame materials,
+       recordVersion 1. A host that reports this minor sets MMD material
+       semantics for PMX models; PMD models and accessories report both bits. */
+    MmsResult (MMS_CALL *readMaterialShadows)(void*, const MmsDx12ViewportFrameV1*, MmsSpan*);
+} MmsDx12ViewportApiV1_38;
 #pragma pack(pop)
 
 #endif
