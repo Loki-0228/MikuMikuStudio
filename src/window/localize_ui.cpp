@@ -47,6 +47,11 @@ struct TextEntry { int id; const char* en; const wchar_t* zh; };
 // English texts in original call order (0x441AD0 EN branch).  The zh column
 // is the port's Simplified-Chinese translation, cross-checked against both
 // the EN literal and the JP creation string in ui_controls.inc.
+//
+// 580 is the one caption MMS rewords.  The original "Pan" / パン toggle makes
+// the camera orbit around the eye, so the checkbox now reads as the viewpoint
+// ("Eye" / 視点 / 视点).  "Viewpoint" states it better but does not fit the
+// 42 px checkbox the original sized for "Pan".
 constexpr TextEntry kEnTexts[] = {
     {400, "Undo", L"\u64a4\u6d88"}, {401, "Redo", L"\u91cd\u505a"},
     {418, "<", L"<"}, {419, ">", L">"}, {429, "Current", L"\u5f53\u524d"},
@@ -70,7 +75,7 @@ constexpr TextEntry kEnTexts[] = {
     {404, "Top", L"\u4e0a\u9762"}, {405, "Left", L"\u5de6\u9762"},
     {406, "Right", L"\u53f3\u9762"}, {407, "Btm", L"\u4e0b\u9762"},
     {408, "Play", L"\u64ad\u653e"}, {535, "Track", L"\u8ffd\u8e2a"},
-    {412, "Model", L"\u6a21\u578b"}, {580, "Pan", L"平移"}, {531, "Bone", L"\u9aa8\u9abc"},
+    {412, "Model", L"\u6a21\u578b"}, {580, "Eye", L"\u89c6\u70b9"}, {531, "Bone", L"\u9aa8\u9abc"},
     {490, "Select", L"\u9009\u62e9"}, {493, "Rotate", L"\u65cb\u8f6c"},
     {492, "Move", L"\u79fb\u52a8"},
     {491, MMD_ORIGINAL_PROFILE ? "Box-sel" : "Scale", MMD_ORIGINAL_PROFILE ? L"框选" : L"\u7f29\u653e"},
@@ -151,7 +156,7 @@ constexpr JpCaptionFix kJpCaptionFixes[] = {
     {491, MMD_ORIGINAL_PROFILE ? L"BOX選択" : L"\u62e1\u5927\u7e2e\u5c0f"},
     {570, L"\u30b9\u30b1\u30fc\u30eb"},  // スケール  bottom readout
     {412, L"\u30e2\u30c7\u30eb"},        // モデル    view reference: model (MMS)
-    {580, L"パン"},
+    {580, L"\u8996\u70b9"},              // 視点      viewpoint (MMS: was パン)
     {531, L"\u30dc\u30fc\u30f3"},        // ボーン    view reference: bone (MMS)
 };
 

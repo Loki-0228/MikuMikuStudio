@@ -329,6 +329,14 @@ void CaptionRegression() {
           "the Chinese captions are unchanged");
     std::puts("PASS bone-operation panel captions 494/501 and shadow toggle 562");
 
+    // 580 - the view panel's pan toggle is named after the point it orbits:
+    // "Eye" / 視点 / 视点.  The original MMD caption was "Pan" / パン.
+    Check(UiControlCaption(panel::kPanOrbitCheckbox, kUiJapanese) == std::wstring(L"\u8996\u70b9") &&
+              UiControlCaption(panel::kPanOrbitCheckbox, kUiEnglish) == std::wstring(L"Eye") &&
+              UiControlCaption(panel::kPanOrbitCheckbox, kUiChinese) == std::wstring(L"\u89c6\u70b9"),
+          "the viewpoint toggle 580 keeps its name in every UI language");
+    std::puts("PASS viewpoint toggle 580 reads as the viewpoint in JP/EN/CHS");
+
     // Every control of the bone-operation panel (option band 4 of
     // HandleWindowSize: the select/rotate/move group, the keyframe buttons and
     // the two column toggles) carries a caption in all three languages.
