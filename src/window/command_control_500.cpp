@@ -621,6 +621,13 @@ void CmdControl500(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notif
 
     // ---- 531: physics checkbox 0x213 -------------------------------------
     case 531: {  // 0x47FA92
+        if (app->panOrbitEnabled) {
+            const float origin[3]{};
+            if (!app->CameraMode() && !app->state.followCameraEnabled)
+                CarryEyeForFocusChange(app, app->panOrbitFocus, origin);
+            app->panOrbitEnabled = false;
+            CheckDlgButton(hwnd, panel::kPanOrbitCheckbox, BST_UNCHECKED);
+        }
         // Checked: mode byte 0x340 = 2, uncheck 0x19C, then
         // ApplyCameraReferenceModeChange(app, old mode) unless display mode
         // (0x2F8).
@@ -810,6 +817,21 @@ void CmdControl500(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notif
 
     // ---- 556: checkbox 0x22C (quality / BM_GETCHECK probe control) ------
 #if !MMD_ORIGINAL_PROFILE
+    case panel::kPanOrbitCheckbox: {
+        float previous[3], next[3];
+        ResolveFrameFocus(app, static_cast<int>(app->CameraReferenceMode()), previous);
+        app->panOrbitEnabled = IsDlgButtonChecked(hwnd, panel::kPanOrbitCheckbox) == BST_CHECKED;
+        app->CameraReferenceMode() = CameraAttachmentReference::None;
+        if (app->panOrbitEnabled)
+            std::copy_n(previous, 3, app->panOrbitFocus);
+        CheckDlgButton(hwnd, panel::kCameraRefModelCheckbox, BST_UNCHECKED);
+        CheckDlgButton(hwnd, panel::kCameraRefBoneCheckbox, BST_UNCHECKED);
+        ResolveFrameFocus(app, 0, next);
+        CarryEyeForFocusChange(app, previous, next);
+        CenterOrbitOnPannedView(app);
+        PostViewRefresh(app);
+        break;
+    }
     case panel::kShadowFilterCheckbox: {
         app->ShadowFilterEnhanced() = SendMessageW(GetDlgItem(hwnd, panel::kShadowFilterCheckbox),
             BM_GETCHECK, 0, 0) == BST_CHECKED;

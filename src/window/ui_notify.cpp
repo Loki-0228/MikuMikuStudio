@@ -620,7 +620,7 @@ void InstallPanelCheckboxPaint(HWND control) {
         return;
     const int id = GetDlgCtrlID(control);
     if (id != panel::kCameraRefModelCheckbox &&
-        id != panel::kCameraRefBoneCheckbox &&
+        id != panel::kCameraRefBoneCheckbox && id != panel::kPanOrbitCheckbox &&
         id != panel::kAdaptiveShadowCheckbox && id != panel::kShadowFilterCheckbox)
         return;
     SetWindowSubclass(control, WhiteReferenceCheckboxProc,

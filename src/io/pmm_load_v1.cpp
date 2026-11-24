@@ -1294,6 +1294,8 @@ static void LoadSceneV1_ConfigBlock(PmmV1LoadContext& ctx, int fd
         unsigned char b = 0;
         Rd(fd, &b, 1);                                           // 0x45C779
         s->state.cameraReferenceMode = b;
+        s->panOrbitEnabled = false;
+        CheckDlgButton(main, panel::kPanOrbitCheckbox, BST_UNCHECKED);
         SendMessageA(GetDlgItem(main, panel::kCameraRefModelCheckbox), BM_SETCHECK,
                      b == 1 ? 1 : 0, 0);
         SendMessageA(GetDlgItem(main, panel::kCameraRefBoneCheckbox), BM_SETCHECK,

@@ -84,6 +84,7 @@ void Check(bool ok, const char* what) {
 }
 
 #include "bone_gizmo_scene_checks.hpp"
+#include "model_delete_prompt_viewport_checks.inc"
 #if defined(REQUIRE_MME) && defined(_WIN64)
 #include "mme_save_pair_checks.inc"
 #endif
@@ -644,6 +645,20 @@ void CheckViewTools(MMDApp* app) {
     app->CameraPitch() = app->CameraYaw() = app->CameraRoll() = 0.f;
     app->ViewOffsetX() = 3.f; app->ViewOffsetY() = 12.f; app->CameraDistance() = -70.f;
     // Deliberately separate the first bone from the named center bone.
+#if !MMD_ORIGINAL_PROFILE
+    const auto panCheckbox = GetDlgItem(window, panel::kPanOrbitCheckbox);
+    SendMessageW(panCheckbox, BM_CLICK, 0, 0);
+    float panFocus[3]{};
+    app->CameraYaw() = 0.75f;
+    ResolveFrameFocus(app, 0, panFocus);
+    Check(app->panOrbitEnabled && std::fabs(panFocus[0] - 3.f) < 1e-4f &&
+          std::fabs(panFocus[1] - 12.f) < 1e-4f && app->ViewOffsetX() == 0 &&
+          app->ViewOffsetY() == 0, "rotation preserves the panned world pivot");
+    app->CameraYaw() = 0;
+    SendMessageW(panCheckbox, BM_CLICK, 0, 0);
+    Check(!app->panOrbitEnabled && std::fabs(app->ViewOffsetX() - 3.f) < 1e-4f &&
+          std::fabs(app->ViewOffsetY() - 12.f) < 1e-4f, "leaving pan orbit preserves the view");
+#endif
     auto* root = &model->boneTable[0];
     auto savedRoot = *root;
     std::fill(root->matInit, root->matInit + 16, 0.f);
@@ -1862,6 +1877,13 @@ int wmain(int argc, wchar_t** argv) {
     const bool legacyProbe = facadeProbe || (argc > 3 && std::wcscmp(argv[3], L"--legacy-package") == 0);
     const bool rayGizmo = argc > 3 && std::wcscmp(argv[3], L"--bone-gizmo-ray") == 0;
     const bool savePair = argc > 3 && std::wcscmp(argv[3], L"--mme-save-pair") == 0;
+    const bool panOrbit = argc > 3 && std::wcscmp(argv[3], L"--pan-orbit") == 0;
+    const bool deletePrompt = argc > 3 && std::wcscmp(argv[3], L"--delete-prompt-view") == 0;
+    if ((panOrbit || deletePrompt) && argc == 5) {
+        constexpr auto& prefix = isolated_test_desktop::childOption;
+        if (std::wcsncmp(argv[4], prefix, _countof(prefix)-1) != 0 ||
+            !isolated_test_desktop::Start(argv[4]+_countof(prefix)-1, 0, nullptr).runHere) return 2;
+    }
     if (savePair) {
 #if defined(REQUIRE_MME) && defined(_WIN64)
         if (argc == 7) {
@@ -1921,6 +1943,39 @@ int wmain(int argc, wchar_t** argv) {
         return 3;
     }
     ShowWindow(app->MainWindow(), SW_HIDE);
+    if (deletePrompt) {
+        delete_prompt_viewport::Run(app,scenePath);
+        ShutdownCleanup(app); delete app; g_Block = nullptr;
+        return 0;
+    }
+    if (panOrbit) {
+        LoadModelFile(app, scenePath, false);
+        Check(app->SelectedModel() && !app->CameraMode(), "load model in model editing mode");
+        app->state.followCameraEnabled = 0;
+        app->CameraPitch() = app->CameraYaw() = app->CameraRoll() = 0;
+        app->CameraReferenceMode() = CameraAttachmentReference::None;
+        app->ViewOffsetX() = 3; app->ViewOffsetY() = 12;
+        HWND checkbox = GetDlgItem(app->MainWindow(), panel::kPanOrbitCheckbox);
+        SendMessageW(checkbox, BM_CLICK, 0, 0);
+        float focus[3]{};
+        app->CameraYaw() = 0.75f;
+        ResolveFrameFocus(app, 0, focus);
+        Check(app->panOrbitEnabled && std::fabs(focus[0]-3) < 1e-4f && std::fabs(focus[1]-12) < 1e-4f,
+              "orbit about the point at the center of the panned model view");
+        app->ViewportInputActive() = 1; app->state.middleMouseButtonState = 3;
+        app->PreviousMouseX() = app->PreviousMouseY() = 0;
+        app->MouseX() = 20; app->MouseY() = 10;
+        ConsumeMiddleButtonPan(app);
+        float moved[3]{}; ResolveFrameFocus(app, 0, moved);
+        Check(std::fabs(moved[2]-focus[2]) > 0.1f && app->ViewOffsetX() == 0 && app->ViewOffsetY() == 0,
+              "middle drag in rotated model view moves pivot in world depth");
+        SendMessageW(GetDlgItem(app->MainWindow(), panel::kCameraRefModelCheckbox), BM_CLICK, 0, 0);
+        Check(!app->panOrbitEnabled && app->CameraReferenceMode() == CameraAttachmentReference::ModelRoot &&
+              SendMessageW(checkbox, BM_GETCHECK, 0, 0) == BST_UNCHECKED, "model reference replaces pan orbit");
+        ShutdownCleanup(app); delete app; g_Block = nullptr;
+        std::puts("PASS model pan orbit checkbox, rotation, middle drag and reference switch");
+        return 0;
+    }
     if (facadeProbe) {
         if (sendInput) {
             UnhookWindowsHookEx(cameraLoadHook); cameraLoadHook = nullptr;

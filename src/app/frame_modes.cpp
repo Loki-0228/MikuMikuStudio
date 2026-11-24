@@ -287,8 +287,8 @@ int ViewportToolAtPoint(MMDApp* app) {
         const float rotateBottom = hud.y - 90.0f * scale;
         const float moveTop = hud.y - 80.0f * scale;
         const float moveBottom = hud.y - 50.0f * scale;
-        const float scaleTop = hud.y - 40.0f * scale;
-        const float scaleBottom = hud.y - 10.0f * scale;
+        const float scaleTop = hud.ScaleY(40.0f);
+        const float scaleBottom = hud.ScaleY(10.0f);
         int column = -1;
         if (fx > x0 && fx < x1)
             column = 0;
@@ -353,6 +353,10 @@ int ViewportToolAtPoint(MMDApp* app) {
                 const int radius2 = px * px + py * py;
                 if (radius2 > 1225 && radius2 < 2025)
                     operation = 5;
+#if !MMD_ORIGINAL_PROFILE
+                else if (radius2 < 1225 && std::abs(px) >= 7 && std::abs(py) >= 7)
+                    operation = 5;
+#endif
             }
         } else if (operation == 0 &&
                    app->EditMode() == ViewportEditMode::Light && SelectedBoneHudAllows(app, false)) {
@@ -485,7 +489,7 @@ void RestoreViewportToolCursor(MMDApp* app, int operation) {
         point.y = panels.TopY(-12);
     } else if (operation >= 22 && operation <= 25) {
         point.x = static_cast<int>(hud.ScaleCenterX(operation - 22));
-        point.y = hud.y - static_cast<int>(25.0f * scale);
+        point.y = static_cast<int>(hud.ScaleY(25.0f));
     } else {
         const int column = operation == 9 || operation == 12 ||
                            operation == 15 || operation == 18 ? 0
@@ -772,6 +776,11 @@ void DragBackground(MMDApp* app, bool zoom, int dx, int dy) {
 
 void BeginOrEndViewportToolDrag(MMDApp* app, int operation) {
 #if !MMD_ORIGINAL_PROFILE
+    if (app->LeftMouseButtonState() == 1) {
+        const double x = double(app->MouseX()) - app->ViewportToolCenterX();
+        const double y = double(app->MouseY()) - app->ViewportToolCenterY();
+        app->boneTrackballDrag = operation == 5 && x*x + y*y < 35*35 && std::abs(x) >= 7 && std::abs(y) >= 7;
+    }
     ScopedSceneCloseDeferral close(*app);
     if (plugins::BoundPhysicsModelDraft(app)) {
         if (app->LeftMouseButtonState() == 1) {
@@ -866,6 +875,10 @@ void BeginOrEndViewportToolDrag(MMDApp* app, int operation) {
             if (operation == 5) {
                 app->ViewportToolDragOriginX() = app->ViewportToolCenterX();
                 app->ViewportToolDragOriginY() = app->ViewportToolCenterY();
+                if (app->boneTrackballDrag) {
+                    app->PreviousMouseX() = app->MouseX();
+                    app->PreviousMouseY() = app->MouseY();
+                }
             }
             if (operation <= 8) {
                 app->EditMode() = ViewportEditMode::ToolDrag;
@@ -928,7 +941,7 @@ void BeginOrEndViewportToolDrag(MMDApp* app, int operation) {
         }
         if(plugins::ModelHudGestureActive(*app)){
             const WPARAM modifiers=(app->ShiftModifierActive()?MK_SHIFT:0)|(app->CtrlModifierActive()?MK_CONTROL:0);
-            plugins::HandleModelHudMessage(*app,ViewportWindow(app),WM_LBUTTONUP,modifiers,0);
+            plugins::HandleModelHudMessage(*app,ViewportWindow(app),WM_LBUTTONUP,modifiers,MAKELPARAM(app->MouseX(),app->MouseY()));
             return;
         }
         auto* hudHistory = plugins::BoundNativePoseHistory(app);
@@ -939,6 +952,7 @@ void BeginOrEndViewportToolDrag(MMDApp* app, int operation) {
         const auto hudResult = modelHud ? plugins::EndModelHudGesture(*app,hudChanged) : accessoryHud ? plugins::EndAccessoryHudGesture(*app, hudChanged) :
             hud ? plugins::EndCameraHudGesture(*app, hudChanged) : MMS_OK;
 #endif
+        app->boneTrackballDrag = false;
         app->PendingTimelineSelectionRow() = TimelineSelectionRow::None;;
         const int viewOperation =
             static_cast<int>(app->ViewToolDragOperation());
@@ -1072,6 +1086,7 @@ void FinishCameraHudInteraction(MMDApp* app) noexcept {
     g_viewportPressHandled = false;
 }
 void FinishModelHudInteraction(MMDApp* app,int operation,int editMode) noexcept {
+    app->boneTrackballDrag = false;
     if(static_cast<int>(app->ViewToolDragOperation())==operation&&
         ((operation>=9&&operation<=14)||(operation>=22&&operation<=25)))RestoreViewportToolCursor(app,operation);
     if(app->EditMode()==ViewportEditMode::ToolDrag)app->EditMode()=static_cast<ViewportEditMode>(editMode);
@@ -1441,6 +1456,7 @@ void MouseInteractionBegin(MMDApp* app) {
             else {
                 app->ViewOffsetX() -= static_cast<float>(dx) * DragScale(app);
                 app->ViewOffsetY() += static_cast<float>(dy) * DragScale(app);
+                CenterOrbitOnPannedView(app);
             }
             ViewRefreshGate(app);
         }
@@ -1799,6 +1815,23 @@ void CarryEyeForFocusChange(MMDApp* app, const float focusOld[3],
     app->ViewOffsetX() -= tOld.m[3][0] - tNew.m[3][0];
     app->ViewOffsetY() -= tOld.m[3][1] - tNew.m[3][1];
     app->CameraDistance() -= tOld.m[3][2] - tNew.m[3][2];
+}
+
+void CenterOrbitOnPannedView(MMDApp* app) {
+    if (!app->panOrbitEnabled || app->CameraMode() || app->state.followCameraEnabled) return;
+    auto& api = d3dx::Get();
+    if (!(api.Load() && api.rotX && api.rotY && api.rotZ && api.multiply)) return;
+    d3dx::D3DXMATRIXF pitch{}, rotation{}, roll{};
+    api.rotY(&rotation, app->CameraYaw());
+    api.rotX(&pitch, app->CameraPitch());
+    api.multiply(&rotation, &rotation, &pitch);
+    api.rotZ(&roll, app->CameraRoll());
+    api.multiply(&rotation, &rotation, &roll);
+    // Convert the screen-plane offset back to world space using the transpose.
+    for (int i = 0; i < 3; ++i)
+        app->panOrbitFocus[i] += rotation.m[i][0] * app->ViewOffsetX() +
+                                 rotation.m[i][1] * app->ViewOffsetY();
+    app->ViewOffsetX() = app->ViewOffsetY() = 0;
 }
 
 void ApplyCameraReferenceModeChange(MMDApp* app, int oldMode) {

@@ -201,6 +201,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
     const bool replayClose = msg == kSceneCloseReplayMessage;
     const bool closeRequest = replayClose || msg == WM_CLOSE || (msg == WM_SYSCOMMAND && (wParam & 0xfff0) == SC_CLOSE);
     if (msg == WM_NCDESTROY) {
+        system_settings_ui::RestoreHelpPopup();
         if (negative_frames::BoundDragActive(app)) negative_frames::CancelDrag(app);
         s.deferredSceneMainClose = nullptr;
         s.sceneMainClosePosted = false;
@@ -298,6 +299,9 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
     if (nvidia_antialias_menu::HandleMessage(app, msg, wParam, lParam)) return 0;
     if (HandleBottomPanelResize(app, msg, wParam, lParam)) return msg == WM_SETCURSOR ? TRUE : 0;
     if (msg == WM_INITMENU) { plugin_menu::Refresh(app); plugins::Refresh(app); }
+    const HMENU displayedHelp = msg == WM_INITMENUPOPUP ? system_settings_ui::DisplayedHelpPopup() : nullptr;
+    if (msg == WM_UNINITMENUPOPUP) system_settings_ui::RestoreHelpPopup(reinterpret_cast<HMENU>(wParam));
+    if (msg == WM_EXITMENULOOP || msg == WM_INITMENUPOPUP) system_settings_ui::RestoreHelpPopup();
     if (msg == WM_INITMENUPOPUP) {
         // Menu state can survive a programmatic model/panel change. Resolve
         // availability from the current selection whenever a popup opens.
@@ -325,7 +329,10 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         cache_manager_ui::RefreshMenu(app);
 #endif
     }
-    if (msg == WM_INITMENUPOPUP) autosave::RefreshMenu(app);
+    if (msg == WM_INITMENUPOPUP) {
+        autosave::RefreshMenu(app);
+        system_settings_ui::PrepareHelpPopup(app, displayedHelp ? displayedHelp : reinterpret_cast<HMENU>(wParam));
+    }
     if (msg == WM_NCPAINT || msg == WM_NCACTIVATE || msg == WM_SETTEXT || msg == WM_EXITMENULOOP) {
         const auto result = DefWindowProcW(hwnd, msg, wParam, lParam);
         autosave::PaintMenuWarning(app);
@@ -423,9 +430,13 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         case WM_DESTROY: {
             runtime_log::Trace("WM_DESTROY begin");
             legacy_mmd_plugin::Stop();
+            runtime_log::Trace("WM_DESTROY legacy plugins stopped");
             updates::Shutdown(app);
+            runtime_log::Trace("WM_DESTROY updates stopped");
             plugins::Shutdown();
+            runtime_log::Trace("WM_DESTROY native plugins stopped");
             autosave::Shutdown();
+            runtime_log::Trace("WM_DESTROY autosave stopped");
             runtime_log::Write("WM_DESTROY begin (window is closing)");
             WINDOWPLACEMENT wndpl;
             wndpl.length = sizeof(wndpl);
@@ -606,7 +617,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         const HWND control = reinterpret_cast<HWND>(lParam);
         const int controlId = GetDlgCtrlID(control);
         if (controlId == panel::kCameraRefModelCheckbox ||
-            controlId == panel::kCameraRefBoneCheckbox ||
+            controlId == panel::kCameraRefBoneCheckbox || controlId == panel::kPanOrbitCheckbox ||
             controlId == panel::kAdaptiveShadowCheckbox || controlId == panel::kShadowFilterCheckbox)
             return HandleCtlColor(control, reinterpret_cast<HDC>(wParam));
         if (PaintBottomControlBackground(control, reinterpret_cast<HDC>(wParam)))

@@ -175,7 +175,7 @@ LRESULT HandleCtlColor(HWND control, HDC dc) {
         return reinterpret_cast<LRESULT>(GetStockObject(NULL_BRUSH));
     }
     if (controlId == panel::kCameraRefModelCheckbox ||
-        controlId == panel::kCameraRefBoneCheckbox) {
+        controlId == panel::kCameraRefBoneCheckbox || controlId == panel::kPanOrbitCheckbox) {
         SetBkMode(dc, TRANSPARENT);
         SetTextColor(dc, RGB(app->UiTextRed(), app->UiTextGreen(), app->UiTextBlue()));
         return reinterpret_cast<LRESULT>(GetStockObject(NULL_BRUSH));

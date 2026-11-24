@@ -107,6 +107,9 @@ inline constexpr ControlSpec kControls[] = {
   {410, nullptr, "EDIT", nullptr, "" /*0x529679*/, 0x50000081, 0x20000, {0, 482}, {0, 75}, 50, 14, false},  // line 4463
   {411, nullptr, "BUTTON", nullptr, "" /*0x529679*/, 0x50000003, 0x0, {0, 477}, {0, 27}, 60, 14, false},  // line 4487
   {412, nullptr, "BUTTON", nullptr, "model" /*MMS: captioned checkbox, was 0x529679 ""*/, 0x50000003, 0x0, {0, 477}, {0, 50}, 60, 14, false},  // line 4511
+#if !MMD_ORIGINAL_PROFILE
+  {580, nullptr, "BUTTON", nullptr, "Pan", 0x50000003, 0, {0, 550}, {0, 50}, 42, 14, false},
+#endif
   {531, nullptr, "BUTTON", nullptr, "bone" /*MMS: captioned checkbox, was 0x529679 ""*/, 0x50000003, 0x0, {0, 500}, {0, 50}, 60, 14, false},  // line 4535
   {413, nullptr, "BUTTON", nullptr, "" /*0x529679*/, 0x50000003, 0x0, {0, 477}, {0, 50}, 60, 14, false},  // line 4559
   {414, nullptr, "BUTTON", nullptr, "" /*0x529679*/, 0x50000003, 0x0, {0, 477}, {0, 50}, 60, 14, false},  // line 4583

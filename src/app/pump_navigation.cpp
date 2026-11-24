@@ -435,6 +435,7 @@ void ConsumeMiddleButtonPan(MMDApp* app) {
                 static_cast<float>(dy) * scale;                 // 0x30C
             app->ViewOffsetX() = app->ViewOffsetX() -
                 static_cast<float>(dx) * scale;                 // 0x308
+            CenterOrbitOnPannedView(app);
             if (BoneEditPathActive(app) &&                      // 0x44DA78..
                 !EnterBoneEditRefresh(app, /*hold=*/true, WM_MBUTTONDOWN))
                 return;                                        // 0x44DAC8..

@@ -3334,6 +3334,13 @@ void CmdControl400(MMDApp* app, HWND hwnd, std::uint16_t id,
     // byte 0x2F8 == 0.
     // ------------------------------------------------------------------
     case 412: {
+        if (app->panOrbitEnabled) {
+            const float origin[3]{};
+            if (!app->CameraMode() && !app->state.followCameraEnabled)
+                CarryEyeForFocusChange(app, app->panOrbitFocus, origin);
+            app->panOrbitEnabled = false;
+            CheckDlgButton(hwnd, panel::kPanOrbitCheckbox, BST_UNCHECKED);
+        }
         const LRESULT checked =
             SendMessageA(GetDlgItem(hwnd, panel::kCameraRefModelCheckbox), BM_GETCHECK, 0, 0);
         const int prev = static_cast<int>(app->CameraReferenceMode());

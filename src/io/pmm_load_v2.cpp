@@ -2386,6 +2386,8 @@ static void LoadSceneV2_ConfigBlock(PmmV2LoadContext& ctx, int fd
         // The v1 loader assigns the same field at pmm_load_v1.cpp:1217; this
         // assignment was missing here (defect CR-001).
         s->state.cameraReferenceMode = b;
+        s->panOrbitEnabled = false;
+        CheckDlgButton(main, panel::kPanOrbitCheckbox, BST_UNCHECKED);
         if (b == 1) {
             SendMessageA(GetDlgItem(main, panel::kCameraRefModelCheckbox), BM_SETCHECK, 1, 0);
             SendMessageA(GetDlgItem(main, panel::kCameraRefBoneCheckbox), BM_SETCHECK, 0, 0);

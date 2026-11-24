@@ -200,6 +200,7 @@ constexpr int kSelfShadowRangeSlider = 560;  // 0x230 self-shadow range trackbar
 constexpr int kSelfShadowRangeEdit = 561;    // 0x231 self-shadow range edit
 constexpr int kAdaptiveShadowCheckbox = 578;
 constexpr int kShadowFilterCheckbox = 579;
+constexpr int kPanOrbitCheckbox = 580;
 constexpr int kEditOffCheckbox = 562;        // 0x232 camera/light/acc edit OFF (EN "off")
 constexpr int kEditMode1Checkbox = 563;      // 0x233 EN "mode1" (checked at init)
 constexpr int kEditMode2Checkbox = 564;      // 0x234 EN "mode2"

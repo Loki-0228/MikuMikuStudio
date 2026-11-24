@@ -388,6 +388,7 @@ void HandleWindowSize(MMDApp* app) {
     // caption is clickable too.
     MoveCtrl(hwnd, 412, 890 - bandXBase2, bottom - 99, 56, 14);
     MoveCtrl(hwnd, 531, 950 - bandXBase2, bottom - 99, 50, 14);
+    MoveCtrl(hwnd, panel::kPanOrbitCheckbox, 1000 - bandXBase2, bottom - 99, 42, 14);
     MoveCtrl(hwnd, 413, 952 - bandXBase2, bottom - 19, 13, 13);
     MoveCtrl(hwnd, 414, 888 - bandXBase2, bottom - 19, 13, 13);
 #if !MMD_ORIGINAL_PROFILE

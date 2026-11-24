@@ -170,6 +170,7 @@ void PostModelReload2(MMDApp* app) {  // 0x40D940
     const bool cameraMode =
         app->state.optflag[0] != 0;
 #if !MMD_ORIGINAL_PROFILE
+    EnableWindow(MainControl(app, panel::kPanOrbitCheckbox), !cameraMode);
     ShowWindow(MainControl(app, panel::kAdaptiveShadowCheckbox),
         cameraMode && app->state.optflag[6] != 0 ? SW_SHOWNORMAL : SW_HIDE);
     ShowWindow(MainControl(app, panel::kShadowFilterCheckbox),
@@ -278,19 +279,23 @@ void PostModelReload2(MMDApp* app) {  // 0x40D940
     ShowWindow(GetDlgItem(viewportWindow, panel::kReadoutDistEdit), SW_HIDE);
 }
 
-void RebuildModelModePanel(MMDApp* app) {  // was Sub44D610, 0x44D610
+static void EnterModelModePanel(MMDApp* app, bool importingModel) {
     // Preserve the free view across a pivot change. With Track enabled,
     // keep the evaluated camera view instead of restoring free-view offsets.
     const float eyeOldX = app->ViewOffsetX();
     const float eyeOldY = app->ViewOffsetY();
     const float eyeOldDistance = app->CameraDistance();
     float focusOld[3] = {0.0f, 0.0f, 0.0f};
-    ResolveFrameFocus(app, static_cast<int>(app->CameraReferenceMode()), focusOld);
+    if (!importingModel)
+        ResolveFrameFocus(app, static_cast<int>(app->CameraReferenceMode()), focusOld);
     app->state.optflag[0] = 0;
     HWND combo = MainControl(app, 433);
     SendMessageA(combo, CB_DELETESTRING, 5, 0);
     SendMessageA(combo, CB_DELETESTRING, 4, 0);
     SendMessageA(combo, CB_SETCURSEL, 3, 0);
+
+    if (importingModel && app->state.coordinateSystem == 2)
+        app->state.coordinateSystem = 0;
 
     if (app->state.followCameraEnabled != 0) {
         // Keep the camera target values while the panel changes from camera
@@ -298,6 +303,10 @@ void RebuildModelModePanel(MMDApp* app) {  // was Sub44D610, 0x44D610
         // first model frame use the origin and produces a visible jump when
         // switching back from the camera view. PostModelReload below
         // re-anchors the retained values to the tracked bone.
+        if (importingModel) {
+            app->ViewOffsetX() = 0.0f;
+            app->ViewOffsetY() = 0.0f;
+        }
         ReloadModels(app);
         RefreshLightPanel(app);
         RefreshSelfShadowPanel(app);
@@ -317,6 +326,9 @@ void RebuildModelModePanel(MMDApp* app) {  // was Sub44D610, 0x44D610
     app->ApplyTimelineLightState();
     app->Renderer()->device->SetLight(0, &app->SceneLight());
 
+    if (importingModel)
+        return;
+
     // Tracking uses the camera target already applied by the world transform.
     // Only the free view needs compensation for a change of orbit pivot.
     if (app->state.followCameraEnabled != 0) {
@@ -329,6 +341,14 @@ void RebuildModelModePanel(MMDApp* app) {  // was Sub44D610, 0x44D610
         ResolveFrameFocus(app, static_cast<int>(app->CameraReferenceMode()), focusNew);
         CarryEyeForFocusChange(app, focusOld, focusNew);
     }
+}
+
+void RebuildModelModePanel(MMDApp* app) {
+    EnterModelModePanel(app, false);
+}
+
+void RebuildModelModePanelForImport(MMDApp* app) {
+    EnterModelModePanel(app, true);
 }
 
 void RebuildCameraModePanel(MMDApp* app) {  // was Sub44D780, 0x44D780
