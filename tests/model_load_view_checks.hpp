@@ -3,6 +3,7 @@
 #if !MMD_ORIGINAL_PROFILE
 #include "../src/plugins/history_runtime.hpp"
 #include "../src/plugins/native_object_commands.hpp"
+#include "mikumikustudio/background_save.hpp"
 #endif
 #include <array>
 #include <cmath>
@@ -115,6 +116,48 @@ inline void CheckEditorModelLoadView(mikumikustudio::MMDApp* app, const wchar_t*
               "restore the undo budget after the over-budget import");
     } else {
         Check(false, "the ordinary editor import owns a shared history journal");
+    }
+
+    // Deleting a model whose removal record does not fit the journal must not
+    // be refused either: the removal is published unrecorded and the status
+    // strip reports that it cannot be undone.
+    if (auto* journal = plugins::NativeHistory(app)) {
+        using plugins::SharedHistory;
+        Check(app->SelectedModel() != nullptr, "a model is selected before the over-budget delete");
+        const auto slot = static_cast<unsigned>(app->SelectedModelSlot());
+        constexpr uint64_t kTinyBudget = 1024ull * 1024;
+        Check(journal->Configure(SharedHistory::RecordingMode::ExplicitOnly, 32, kTinyBudget) == MMS_OK,
+              "shrink the undo budget below one deleted model");
+        const auto undoBefore = journal->UndoCount();
+        const auto language = app->EnglishUI();
+        app->EnglishUI() = kUiChinese;
+        expectError = true;  // the deletion confirmation is the only expected message
+        const bool handled = plugins::TryDeleteModelWithHistory(app, app->MainWindow());
+        expectError = false;
+        Check(handled, "the delete command handles an over-budget model");
+        Check(app->ModelSlot(slot) == nullptr, "a model larger than the undo budget is still deleted");
+        Check(app->CameraMode(), "deleting the edited over-budget model returns to the camera panel");
+        Check(journal->UndoCount() == undoBefore, "an over-budget deletion adds no undo step");
+        Check(std::wstring(background_save::StatusText(app)) == L"删除无法撤销（超出撤销预算）",
+              "an over-budget deletion reports that it cannot be undone");
+        app->EnglishUI() = language;
+        Check(journal->Configure(SharedHistory::RecordingMode::ExplicitOnly, 32, 256ull * 1024 * 1024) == MMS_OK,
+              "restore the undo budget after the over-budget delete");
+    }
+
+    // A removal that fits the journal keeps its undo step and replays it.
+    if (auto* journal = plugins::NativeHistory(app)) {
+        SendDlgItemMessageW(app->MainWindow(), panel::kMainComboModel, CB_SETCURSEL, 1, 0);
+        ApplyModelComboSelection(app);
+        Check(app->SelectedModel() != nullptr, "select a model for the recorded delete");
+        const auto slot = static_cast<unsigned>(app->SelectedModelSlot());
+        const auto undoBefore = journal->UndoCount();
+        expectError = true;
+        Check(plugins::TryDeleteModelWithHistory(app, app->MainWindow()),
+              "the delete command handles a recorded removal");
+        expectError = false;
+        Check(app->ModelSlot(slot) == nullptr, "a recorded deletion removes the model");
+        Check(journal->UndoCount() == undoBefore + 1, "a recorded deletion adds one undo step");
     }
 
     Check(!IsWindowVisible(app->MainWindow()), "editor import probe stays hidden");

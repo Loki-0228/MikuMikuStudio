@@ -545,26 +545,58 @@ void PublishObjectMembership(Operation& scope) noexcept {
 }
 
 MmsResult CommitObjectRemoval(Operation& scope, SharedHistory& history, unsigned slot,
-                              bool model, bool ordinary, const SelectionToken& selection, bool deferUi = false) {
+                              bool model, bool ordinary, const SelectionToken& selection,
+                              bool deferUi = false, bool allowUnrecorded = false) {
     auto& app = scope.app;
     auto* removedModel = model ? app.ModelSlot(slot) : nullptr;
     const void* object = model ? static_cast<const void*>(removedModel) : app.AccessorySlot(slot);
+    const auto removedIdentity = SceneObjectIdentity(object);
     auto retained = RetainSceneObject(app, model ? MMS_OBJECT_MODEL : MMS_OBJECT_ACCESSORY, slot);
+    bool warnAboutBudget = false;
+    bool withoutUndo = false;
     {
         Publication allow(scope);
         auto change = retained->CaptureRemoval();
+        const auto unrecordedRemoval = allowUnrecorded ? change : nullptr;
+        MmsResult admission = MMS_OK;
         if (ordinary) {
             auto before = selection;
             if (!model && !SceneObjectPresent(object, before.scopeAccessory)) before.scopeAccessory = {};
             auto removal = std::make_shared<OrdinaryObjectMembership>(
                 app, history, slot, object, model, before, true, std::move(change));
-            if (auto result = removal->CaptureModelCursors()) return result;
+            admission = removal->CaptureModelCursors();
             change = std::move(removal);
         }
+        const auto label = model ? kModelObjectDeletionHistoryLabel : kAccessoryObjectDeletionHistoryLabel;
         std::unique_ptr<SharedHistory::NativeTransaction> transaction;
-        if (auto result = history.PrepareNative(model ? kModelObjectDeletionHistoryLabel : kAccessoryObjectDeletionHistoryLabel,
-            std::move(change), transaction, SharedHistory::NativeIntent::ExplicitCommit)) return result;
+        SharedHistory::BudgetExceeded budget;
+        if (admission == MMS_OK)
+            admission = history.PrepareNative(label, std::move(change), transaction,
+                SharedHistory::NativeIntent::ExplicitCommit, allowUnrecorded ? &budget : nullptr);
+        // A removal whose undo record cannot be retained must still leave the
+        // scene. Publish it as an unrecorded edit, exactly like an oversized
+        // import: the byte budget reports limitBytes, while preparation can
+        // also fail on its own native allocation or capacity check with
+        // MMS_E_MEMORY and no budget figure.
+        withoutUndo = allowUnrecorded && admission != MMS_OK &&
+            (budget.limitBytes != 0 || admission == MMS_E_UNSUPPORTED ||
+             admission == MMS_E_NOT_READY || admission == MMS_E_MEMORY);
+        if (withoutUndo) {
+            warnAboutBudget = budget.limitBytes != 0;
+            admission = history.PrepareNative(label, unrecordedRemoval, transaction,
+                SharedHistory::NativeIntent::UnrecordedEdit);
+        }
+        if (admission != MMS_OK) return admission;
         if (auto result = history.CommitNative(std::move(transaction))) return result;
+        if (withoutUndo) {
+            // The membership participant was dropped with the undo record, so
+            // record the removal facts its Publish would have written before
+            // any notification observes the new scene.
+            scope.removedObject = removedIdentity;
+            scope.modelRemoved = model;
+            runtime_log::Write("OBJECT_DELETE without undo: history bytes required=%llu limit=%llu",
+                budget.requiredBytes, budget.limitBytes);
+        }
     }
     if (ordinary) {
         DiscardOrdinaryTimelineRedo(app, app.CameraMode() ? -1 : int(app.SelectedModelSlot()));
@@ -584,6 +616,7 @@ MmsResult CommitObjectRemoval(Operation& scope, SharedHistory& history, unsigned
         RefreshPublishedUi(app, history, selection);
         if (ordinary) updates::RequestViewport(&app, false);
     }
+    if (warnAboutBudget) background_save::SetStatus(&app, background_save::Status::ModelDeleteUndoBudgetExceeded);
     return MMS_OK;
 }
 
@@ -636,7 +669,8 @@ bool TryDelete(MMDApp* app, HWND window, bool model, bool allowOrdinary = false)
         if (current != pointer || !SceneObjectPresent(pointer, identity.id) ||
             SceneObjectIdentity(pointer).generation != identity.generation || EditorsOpen(*app) || !ValidOrder(*app)) return MMS_E_STALE;
         PromoteOperationFull(scope);
-        return CommitObjectRemoval(scope, *history, slot, model, ordinary, CaptureSelectionToken(*app));
+        return CommitObjectRemoval(scope, *history, slot, model, ordinary, CaptureSelectionToken(*app),
+            false, ordinary);
     });
     if (result != MMS_OK) runtime_log::Write("PLUGIN_ABI object deletion refused: %d", result);
     return true;

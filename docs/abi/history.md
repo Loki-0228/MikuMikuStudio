@@ -105,7 +105,7 @@ PMX 和 PMD 普通窗口实测三轨同时双向跨零、纯负视区三条命�
 
 ### 普通模型对象删除
 
-普通模型面板的命令 437 与 `mms.scene.edit` 1.2 的 `removeModel` 共用模型保活事务。宿主保存模型、刚体和关节，并把外亲解除与对象退役发布为一条撤销记录。普通窗口保留确认步骤。插件按当前代次定位模型，撤销恢复原逻辑 ID 并发布新代次。删除当前模型进入相机模式，撤销恢复该模型的选区。删除未选模型时保留另一模型的选区。重做重新派发带有移除前引用的事件。[SDK](../../sdk/mms/edit.md#模型删除) · [宿主事务](../../src/plugins/native_object_commands.cpp) · [绑定和物理保活](../../src/plugins/scene_object_history.cpp)
+普通模型面板的命令 437 与 `mms.scene.edit` 1.2 的 `removeModel` 共用模型保活事务。宿主保存模型、刚体和关节，并把外亲解除与对象退役发布为一条撤销记录。普通窗口保留确认步骤。插件按当前代次定位模型，撤销恢复原逻辑 ID 并发布新代次。删除当前模型进入相机模式，撤销恢复该模型的选区。删除未选模型时保留另一模型的选区。重做重新派发带有移除前引用的事件。删除的模型超出历史预算时宿主仍执行删除：这次移除不占撤销记录，状态条提示“删除无法撤销（超出撤销预算）”。[SDK](../../sdk/mms/edit.md#模型删除) · [宿主事务](../../src/plugins/native_object_commands.cpp) · [绑定和物理保活](../../src/plugins/scene_object_history.cpp)
 
 真实双 PMX 工程在 DX9 与原生 DX12 通过插件删除，在 DX9 另通过普通删除按钮。回归覆盖负帧外亲、IK、原有快照继续读取、过期代次拒绝、撤销重做和 PMM 重开。刚体夹具验证两条刚体记录、弹簧关节以及关节连接的对象身份。原生 DX12 在源 PMX 无效期间完成撤销重做并验证绘制顺序及选区，恢复源后 PMM 重开通过。定向宿主测试验证物理资源版本、碰撞对象和约束的撤销及重做。[DX9 插件](../../build/scene-model-remove-abi-20261121/dx9-plugin/signed-dependency-hnobs_ws/verification.json) · [原生 DX12 插件](../../build/scene-model-remove-abi-20261121/dx12-plugin/signed-dependency-35hhtmsg/verification.json) · [DX9 窗口](../../build/scene-model-remove-abi-20261121/dx9-window/signed-dependency-20d6hr1x/verification.json) · [PMX 刚体](../../build/scene-model-remove-abi-20261121/physical-model/signed-dependency-isiqjl7r/verification.json) · [源文件失效时撤销重做](../../build/scene-model-remove-abi-20261121/source-unavailable-final/signed-dependency-q0y_zkky/verification.json) · [物理资源](../../build/scene-model-remove-abi-20261121/physics-resources.log) · [物理成员关系](../../build/scene-model-remove-abi-20261121/physics-membership.log)
 

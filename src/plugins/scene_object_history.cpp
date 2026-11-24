@@ -384,6 +384,22 @@ std::shared_ptr<HistoryChange> RetainedSceneObject::CaptureRemovalImpl(const Obj
                 out = std::move(next); return MMS_OK;
             });
         }
+        MmsResult PrepareInitial(SharedHistory&, bool retain,
+            std::unique_ptr<PreparedHistoryChange>& out) override {
+            if (retain) return Prepare(true, out);
+            // The live publication still validates presence and bindings; only
+            // the optional undo record needs the complete native measurement.
+            // This lets an oversized object leave the scene when its resources
+            // cannot be measured or retained.
+            return Boundary([&]() -> MmsResult {
+                auto next = std::make_unique<Candidate>();
+                next->presence = RetainedSceneObject::PreparePresenceBatch(objects, false, nullptr);
+                if (auto r = bindings->Prepare(true, next->bindings)) return r;
+                next->measured = false;
+                next->bytes = 0;
+                out = std::move(next); return MMS_OK;
+            });
+        }
         uint64_t RetainedBytes() const noexcept override { return bytes; }
     };
     auto next = std::make_shared<Change>();

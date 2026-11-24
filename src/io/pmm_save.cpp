@@ -1758,7 +1758,8 @@ std::unique_ptr<Job> job;
 Status currentStatus = Status::Saved;
 ULONGLONG statusUntil = 0;
 std::uint64_t statusGeneration = 0;
-std::optional<std::uint64_t> pendingImportWarning;
+struct PendingUndoWarning { Status status; std::uint64_t generation; };
+std::optional<PendingUndoWarning> pendingUndoWarning;
 std::atomic<bool> backupOverwriting{false};
 
 void Repaint(MMDApp* app) {
@@ -1806,13 +1807,17 @@ void Finish(MMDApp* app) {
 }
 
 void SetStatus(MMDApp* app, Status value, bool persistent) {
-    if (value == Status::ModelImportUndoBudgetExceeded && app) {
+    const bool undoBudgetWarning = value == Status::ModelImportUndoBudgetExceeded ||
+        value == Status::ModelDeleteUndoBudgetExceeded;
+    if (undoBudgetWarning && app) {
+        const bool importWarningVisible = currentStatus == Status::ModelImportUndoBudgetExceeded;
+        const bool deleteWarningVisible = currentStatus == Status::ModelDeleteUndoBudgetExceeded;
         if (statusGeneration == app->SceneGeneration() && statusUntil > GetTickCount64() &&
-            currentStatus != Status::ModelImportUndoBudgetExceeded) {
-            pendingImportWarning = statusGeneration;
+            !importWarningVisible && !deleteWarningVisible) {
+            pendingUndoWarning = PendingUndoWarning{value, statusGeneration};
             return;
         }
-        pendingImportWarning.reset();
+        pendingUndoWarning.reset();
     }
     currentStatus = value;
     statusGeneration = app ? app->SceneGeneration() : 0;
@@ -1867,7 +1872,9 @@ const wchar_t* StatusText(MMDApp* app) {
          L"PMM backed up. EMM not updated. Cleanup incomplete.",
          L"PMM 已备份，EMM 未更新，旧备份未清完。"},
         {L"読込の取り消し不可（履歴容量超過）", L"Import can't be undone (undo budget exceeded)",
-         L"导入无法撤销（超出撤销预算）"}
+         L"导入无法撤销（超出撤销预算）"},
+        {L"削除の取り消し不可（履歴容量超過）", L"Delete can't be undone (undo budget exceeded)",
+         L"删除无法撤销（超出撤销预算）"}
     };
     return text[static_cast<unsigned>(currentStatus)][app->EnglishUI() <= 2 ? app->EnglishUI() : 1];
 }
@@ -1939,11 +1946,13 @@ bool HandleMessage(MMDApp* app, UINT message, WPARAM wp) {
         (statusGeneration != app->SceneGeneration() || GetTickCount64() >= statusUntil ||
          currentStatus == Status::Busy || currentStatus == Status::WaitingToClose)) {
         statusUntil = 0;
-        if (pendingImportWarning == app->SceneGeneration()) {
-            SetStatus(app, Status::ModelImportUndoBudgetExceeded);
+        if (pendingUndoWarning && pendingUndoWarning->generation == app->SceneGeneration()) {
+            const auto status = pendingUndoWarning->status;
+            pendingUndoWarning.reset();
+            SetStatus(app, status);
             return true;
         }
-        pendingImportWarning.reset();
+        pendingUndoWarning.reset();
         KillTimer(app->MainWindow(), kStatusTimer);
         Repaint(app);
     }
@@ -1963,7 +1972,7 @@ void Shutdown(MMDApp* app) {
     saveBlocksEdits.store(false);
     saveInProgress.store(false);
     if (app && app->MainWindow()) KillTimer(app->MainWindow(), kStatusTimer);
-    pendingImportWarning.reset();
+    pendingUndoWarning.reset();
     statusUntil = 0;
 }
 bool DeferClose(MMDApp* app) {
