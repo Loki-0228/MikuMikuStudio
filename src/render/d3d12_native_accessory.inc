@@ -143,7 +143,7 @@
         }
         const auto vertexCount = static_cast<unsigned>(mesh.vertices.size());
         vertexBase += vertexCount;
-        if (!carrierOnly) AddShadowVertices(base, vertexCount);
+        hasShadowGeometry |= vertexCount && !carrierOnly;
 
         const auto* materials = static_cast<const D3DMATERIAL9*>(accessory.materials);
         for (unsigned i = 0; i < mesh.subsets.size(); ++i) {

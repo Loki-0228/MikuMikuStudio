@@ -432,20 +432,19 @@ Create9ExProc SystemCreate9Ex(HMODULE& module) {
     return proc;
 }
 
-// D3D9 ordinals with their 9Ex LUIDs.  IDirect3D9Ex is used only as the LUID
-// oracle; a LUID is trusted only after both interfaces report the same full
-// identity for that ordinal (no same-ordinal assumption).  The main device
-// stays on the Direct3DCreate9 path.
-std::vector<AdapterEntry> EnumerateD3d9(IDirect3D9* d3d) {
+// An Ex factory that created the device owns its adapter ordinals and LUIDs.
+// For a legacy factory, verify the full identity before using a system Ex LUID.
+std::vector<AdapterEntry> EnumerateD3d9(IDirect3D9* d3d, IDirect3D9Ex* createdFactory = nullptr) {
     std::vector<AdapterEntry> table;
     if (d3d == nullptr) return table;
-    ComPtr<IDirect3D9Ex> ex;
+    ComPtr<IDirect3D9Ex> ex = createdFactory;
     HMODULE oracleModule = nullptr;
-    const Create9ExProc create9ex = SystemCreate9Ex(oracleModule);
-    if (create9ex == nullptr ||
-        FAILED(create9ex(D3D_SDK_VERSION, ex.GetAddressOf()))) {
-        runtime_log::Write("PROCESSOR: Direct3DCreate9Ex unavailable; adapter LUIDs unknown");
-        ex.Reset();
+    if (!ex) {
+        const Create9ExProc create9ex = SystemCreate9Ex(oracleModule);
+        if (create9ex == nullptr || FAILED(create9ex(D3D_SDK_VERSION, ex.GetAddressOf()))) {
+            runtime_log::Write("PROCESSOR: Direct3DCreate9Ex unavailable; adapter LUIDs unknown");
+            ex.Reset();
+        }
     }
     const auto ranks = DxgiPerformanceRanks();
     const UINT count = d3d->GetAdapterCount();
@@ -459,8 +458,8 @@ std::vector<AdapterEntry> EnumerateD3d9(IDirect3D9* d3d) {
                           identifier.SubSysId, identifier.Revision};
         if (ex) {
             D3DADAPTER_IDENTIFIER9 twin{};
-            if (SUCCEEDED(ex->GetAdapterIdentifier(ordinal, 0, &twin)) &&
-                SameIdentifier(identifier, twin)) {
+            if (createdFactory || (SUCCEEDED(ex->GetAdapterIdentifier(ordinal, 0, &twin)) &&
+                                   SameIdentifier(identifier, twin))) {
                 LUID luid{};
                 if (SUCCEEDED(ex->GetAdapterLUID(ordinal, &luid)))
                     entry.adapterId = PackLuid(luid);
@@ -855,6 +854,21 @@ const std::vector<AdapterEntry>& ComputeAdapters() {
         computeEnumerated = true;
     }
     return computeAdapters;
+}
+
+void RecordCreatedExAdapter(IDirect3D9Ex* factory, unsigned ordinal) {
+    rendererAdapters = EnumerateD3d9(factory, factory);
+    const auto found = std::find_if(rendererAdapters.begin(), rendererAdapters.end(),
+        [ordinal](const AdapterEntry& entry) { return entry.ordinal == ordinal; });
+    const AdapterEntry unknown{};
+    const auto& adapter = found == rendererAdapters.end() ? unknown : *found;
+    actualRenderer.adapterOrdinal = ordinal;
+    actualRenderer.adapterId = adapter.adapterId;
+    actualRenderer.adapterName = adapter.adapterName;
+    actualRenderer.identity = adapter.identity;
+    runtime_log::Trace("PROCESSOR created D3D9Ex adapter: ordinal=%u id=%016llx name=%ls",
+                       ordinal, static_cast<unsigned long long>(actualRenderer.adapterId),
+                       actualRenderer.adapterName.c_str());
 }
 
 void RecordDeviceResult(bool success, bool softwareRasterizer,

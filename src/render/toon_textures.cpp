@@ -104,7 +104,7 @@ bool InitToonTextures(MMDApp* app) {
         return false;
     if (FAILED(d3dx->fromMemEx(device, data, size,
                                 static_cast<UINT>(-1), static_cast<UINT>(-1),
-                                1, 0, D3DFMT_UNKNOWN, SceneResourcePool(device),
+                                1, LockableTextureUsage(device), D3DFMT_UNKNOWN, SceneResourcePool(device),
                                 static_cast<DWORD>(-1), static_cast<DWORD>(-1),
                                 0, nullptr, nullptr, &tex0)))
         return false;

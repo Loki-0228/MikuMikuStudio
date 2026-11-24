@@ -768,7 +768,7 @@ void PrepareFrameSpriteOverlay(MMDApp* app) {
         {
             for (int column = 0; column < 4; ++column) {
                 const float x0 = hud.X(hud.ScaleLeftUnits(column));
-                const float y0 = bottom - scale * 40.0f;
+                const float y0 = hud.ScaleY(40.0f);
                 const float u0 = 0.001953125f + 0.078125f * column;
                 const float u1 = u0 + 0.078125f;
                 append(x0, y0, x0 + scale * 40.0f, y0 + scale * 30.0f,
@@ -814,7 +814,7 @@ void PrepareFrameSpriteOverlay(MMDApp* app) {
         if (scaleEnabled && operation >= 22 && operation <= 25) {
             const int column = operation - 22;
             const float x0 = hud.X(hud.ScaleLeftUnits(column));
-            const float y0 = bottom - scale * 40.0f;
+            const float y0 = hud.ScaleY(40.0f);
             const float u0 = 0.001953125f + 0.078125f * column;
             append(x0, y0, x0 + scale * 40.0f, y0 + scale * 30.0f,
                    u0, 0.841796875f, u0 + 0.078125f, 0.8984375f);

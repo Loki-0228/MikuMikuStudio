@@ -11,6 +11,7 @@
 #define NOMINMAX
 #include <Windows.h>
 #include <d3d9.h>
+#include "mikumikustudio/viewport_corner_settings.hpp"
 
 #include <algorithm>
 #include <array>
@@ -938,7 +939,9 @@ void DrawBoneScaleHandles(MMDApp* app, IDirect3DDevice9* device,
     device->SetRenderState(D3DRS_ZENABLE, FALSE);
     device->SetFVF(D3DFVF_XYZRHW | D3DFVF_DIFFUSE);
     device->SetTexture(0, nullptr);
-    const auto vertex = [](float x, float y, D3DCOLOR color) {
+    const int guideOpacity = viewport_corner_settings::GuideOpacity();
+    const auto vertex = [guideOpacity](float x, float y, D3DCOLOR color) {
+        color = viewport_tool_layout::GuideColor(color, guideOpacity);
         return ScreenHandleVertex{x, y, 0.0f, 1.0f, color};
     };
     const auto drawLine = [&](float x0, float y0, float x1, float y1,
@@ -986,11 +989,10 @@ void DrawBoneScaleHandles(MMDApp* app, IDirect3DDevice9* device,
     // Their orientation follows the rotated coordinate basis, but perspective
     // can no longer turn a line into a thin 3D sheet or cull an axis end-on.
     // The handle under the pointer - or the one the hovered HUD scale cell
-    // drives - is painted in the HUD's yellow highlight with a heavier stroke,
+    // drives - is painted in its HUD axis color with a heavier stroke,
     // as the rotate/move rows light their axis.
     const bone_scale::gizmo::Highlight lit =
         bone_scale::gizmo::HighlightOf(app);
-    constexpr D3DCOLOR kHighlight = 0xFFFFE000u;
     const auto drawBoldLine = [&](float x0, float y0, float x1, float y1,
                                   D3DCOLOR color) {
         const float length = std::hypot(x1 - x0, y1 - y0);
@@ -1021,7 +1023,7 @@ void DrawBoneScaleHandles(MMDApp* app, IDirect3DDevice9* device,
             continue;
         if (lit.axis[axis])
             drawBoldLine(originX, originY, geometry.endX[axis],
-                         geometry.endY[axis], kHighlight);
+                         geometry.endY[axis], kScaleAxisColor[axis]);
         else
             drawLine(originX, originY, geometry.endX[axis],
                      geometry.endY[axis], kScaleAxisColor[axis]);
@@ -1029,7 +1031,7 @@ void DrawBoneScaleHandles(MMDApp* app, IDirect3DDevice9* device,
     for (int axis = 0; axis < 3; ++axis)
         drawSquare(geometry.tipX[axis], geometry.tipY[axis], geometry.half,
                    screenDirection[axis][0], screenDirection[axis][1],
-                   lit.axis[axis] ? kHighlight : kScaleAxisColor[axis]);
+                   kScaleAxisColor[axis]);
 
     device->SetRenderState(D3DRS_LIGHTING, previousLighting);
     device->SetRenderState(D3DRS_ALPHABLENDENABLE, previousBlend);
@@ -1043,7 +1045,7 @@ void DrawBoneScaleHandles(MMDApp* app, IDirect3DDevice9* device,
 // ---- MMS addition: single-axis preview of a hovered HUD cell ---------------
 // Hovering (or dragging) one of the nine rotate / move / scale X/Y/Z cells of
 // the viewport HUD shows only the axis that cell drives on the selected bone,
-// in the HUD's yellow highlight with a black outline: a ring around the axis
+// in the HUD axis color with a black outline: a ring around the axis
 // for rotate, an arrow along it for move, and a rod ending in a square for
 // scale.  All three follow the local / global / view caption: the HUD scale
 // row is a three-mode tool, unlike the 缩放 edit mode's view-only handles.
@@ -1337,14 +1339,17 @@ void DrawHudAxisPreview(MMDApp* app, IDirect3DDevice9* device,
     device->SetFVF(D3DFVF_XYZRHW | D3DFVF_DIFFUSE);
     device->SetTexture(0, nullptr);
 
-    const D3DCOLOR kYellow = secondary ? 0xC0FFE000u : 0xFFFFE000u;
+    const D3DCOLOR axisRgb = kScaleAxisColor[axis] & 0x00FFFFFFu;
+    const D3DCOLOR axisColor = (secondary ? 0xC0000000u : 0xFF000000u) | axisRgb;
     const D3DCOLOR kOutline = secondary ? 0xC0000000u : 0xFF000000u;
     // Bounded stack storage: no allocation may throw after render-state changes.
     // A complete 64-segment ring, sector, arrows and origin fit in one batch.
     std::array<ScreenHandleVertex, 1026> triangles;
     std::size_t triangleVertices = 0;
     bool directTriangle = false;
-    const auto vertex = [](float x, float y, D3DCOLOR color) {
+    const int guideOpacity = viewport_corner_settings::GuideOpacity();
+    const auto vertex = [guideOpacity](float x, float y, D3DCOLOR color) {
+        color = viewport_tool_layout::GuideColor(color, guideOpacity);
         return ScreenHandleVertex{x, y, 0.0f, 1.0f, color};
     };
     const auto triangle = [&](float x0, float y0, float x1, float y1,
@@ -1525,7 +1530,7 @@ void DrawHudAxisPreview(MMDApp* app, IDirect3DDevice9* device,
                         ringPoint(start + sweep * static_cast<float>(i) / steps,
                                   &x, &y);
                         triangle(originX, originY, previousX, previousY, x, y,
-                                 0x70FFE000u);
+                                 (0x70000000u | axisRgb));
                         previousX = x;
                         previousY = y;
                     }
@@ -1539,12 +1544,12 @@ void DrawHudAxisPreview(MMDApp* app, IDirect3DDevice9* device,
                 stroke(originX, originY, startX, startY, 1.0f * pixel,
                        0xFFFFFFFFu);
                 stroke(originX, originY, endX, endY, line + edge, kOutline);
-                stroke(originX, originY, endX, endY, line, kYellow);
+                stroke(originX, originY, endX, endY, line, axisColor);
             }
         }
         for (int pass = 0; pass < 2; ++pass) {
             const float half = pass == 0 ? line + edge : line;
-            const D3DCOLOR color = pass == 0 ? kOutline : kYellow;
+            const D3DCOLOR color = pass == 0 ? kOutline : axisColor;
             for (int i = 0; i < kSegments; ++i)
                 stroke(ring[i][0], ring[i][1], ring[i + 1][0], ring[i + 1][1],
                        half, color);
@@ -1576,13 +1581,13 @@ void DrawHudAxisPreview(MMDApp* app, IDirect3DDevice9* device,
             };
             const float headScale = secondary ? 0.65f : 1.0f;
             head(9.0f * pixel * headScale, kOutline);
-            head(6.5f * pixel * headScale, kYellow);
+            head(6.5f * pixel * headScale, axisColor);
         }
     } else if (endOn) {
         // Move / scale along an axis that points at the camera: a marker on
         // the origin instead of a rod with no direction.
         square(originX, originY, 7.0f * pixel, kOutline);
-        square(originX, originY, 5.0f * pixel, kYellow);
+        square(originX, originY, 5.0f * pixel, axisColor);
     } else {
         const float dx = axisX / axisLength;
         const float dy = axisY / axisLength;
@@ -1602,14 +1607,14 @@ void DrawHudAxisPreview(MMDApp* app, IDirect3DDevice9* device,
                      baseX - dx * pixel - nx * (wing + 2.0f * pixel),
                      baseY - dy * pixel - ny * (wing + 2.0f * pixel),
                      kOutline);
-            stroke(originX, originY, baseX, baseY, line, kYellow);
+            stroke(originX, originY, baseX, baseY, line, axisColor);
             triangle(tipX, tipY, baseX + nx * wing, baseY + ny * wing,
-                     baseX - nx * wing, baseY - ny * wing, kYellow);
+                     baseX - nx * wing, baseY - ny * wing, axisColor);
         } else {
             stroke(originX, originY, tipX, tipY, line + edge, kOutline);
-            stroke(originX, originY, tipX, tipY, line, kYellow);
+            stroke(originX, originY, tipX, tipY, line, axisColor);
             square(tipX, tipY, 7.0f * pixel, kOutline);
-            square(tipX, tipY, 5.0f * pixel, kYellow);
+            square(tipX, tipY, 5.0f * pixel, axisColor);
         }
     }
     // The bone origin, so the preview reads as attached to the bone.
@@ -1621,7 +1626,7 @@ void DrawHudAxisPreview(MMDApp* app, IDirect3DDevice9* device,
     // Keep the two origin triangles separate: the production scene observer
     // uses these final draws to verify the bone anchor at every render scale.
     directTriangle = true;
-    square(originX, originY, 2.0f * pixel, 0xFFFFE000u);
+    square(originX, originY, 2.0f * pixel, axisColor);
 
     device->SetRenderState(D3DRS_LIGHTING, previousLighting);
     device->SetRenderState(D3DRS_ALPHABLENDENABLE, previousBlend);
@@ -1853,6 +1858,10 @@ FrameFocusSource ResolveFrameFocus(MMDApp* app, int referenceMode,
     focus[0] = focus[1] = focus[2] = 0.0f;
     const bool cameraView = CameraTrackView(app);
     const bool attachedView = cameraView && app->CameraParentModel() >= 0;
+    if (!cameraView && referenceMode == 0 && app->panOrbitEnabled) {
+        std::copy_n(app->panOrbitFocus, 3, focus);
+        return FrameFocusSource::ModelReference;
+    }
     if (!cameraView && referenceMode != 0) {
         const auto* model = mdl::Mdl(app->SelectedModel());
         if (model && model->boneTable && model->boneCount > 0) {

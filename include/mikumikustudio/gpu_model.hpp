@@ -27,7 +27,9 @@ private:
     std::unique_ptr<Impl> impl_;
 };
 void RebaseGpuVertex(gpu::Vertex&, unsigned boneCount, unsigned boneBase, unsigned materialBase);
-// Applies vertex/UV morphs then packs the GPU inputs; performs no CPU skinning.
+// Applies vertex/UV morphs and packs the GPU inputs. With geometry=false,
+// only parameters, bones and materials are refreshed. The existing vertex
+// vector retains its size and contents for callers reusing packed geometry.
 bool PrepareGpuModelInput(MMDApp*, unsigned char*, const float world[16], GpuModelInput&,
                           bool geometry = true, const std::vector<gpu::Bone>* preparedBones = nullptr);
 }

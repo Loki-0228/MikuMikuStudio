@@ -4,6 +4,8 @@
 #include "mikumikustudio/build_profile.hpp"
 #include "mikumikustudio/d3d12_native.hpp"
 #include "mikumikustudio/frame_presentation.hpp"
+#include "mikumikustudio/image_sequence_export.hpp"
+#include "mikumikustudio/test_window_mode.hpp"
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/menu_command_ids.hpp"
 #include "mikumikustudio/panel_controls.hpp"
@@ -24,6 +26,7 @@ constexpr UINT kPlaybackViewportReady = WM_APP + 0x74;
 struct State {
     MMDApp* app = nullptr;
     HWND wake = nullptr;
+    HANDLE playbackTimer = nullptr;
     native_ui::UpdateCoordinator queue;
     uint64_t generation = 0, geometry = 1, nextTick = 0;
     uint64_t previousTick = 0;
@@ -53,7 +56,7 @@ uint64_t Now() {
 
 bool Exporting(MMDApp* app) {
     return app->RecordingWindow() && (app->FrameStepPlayback() || app->state.recordPlaybackStartPending ||
-        D3D12StillExportRequested(app));
+        D3D12StillExportRequested(app) || (test_window_mode::background && image_sequence::StillActive(app)));
 }
 bool Displayable(MMDApp* app) {
     HWND window = app->FloatingWindow() ? app->FloatingWindow() : app->MainWindow();
@@ -103,6 +106,11 @@ bool Initialize(MMDApp* app) {
     state.wake = CreateWindowExW(0, wc.lpszClassName, L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, wc.hInstance, nullptr);
     if (!state.wake) return false;
     if (!SetTimer(state.wake, 1, 16, nullptr)) { DestroyWindow(state.wake); state.wake = nullptr; return false; }
+    // CREATE_WAITABLE_TIMER_HIGH_RESOLUTION is hidden when compiling for
+    // Windows 7. Older systems can still use the message wait timeout.
+    constexpr DWORD highResolution = 0x00000002;
+    state.playbackTimer = CreateWaitableTimerExW(nullptr, nullptr, highResolution,
+        TIMER_MODIFY_STATE | SYNCHRONIZE);
     state.app = app; ++state.generation; state.geometry = 1;
     state.previousTick = state.nextTick = Now();
     app->TimeNowLow() = DWORD(state.previousTick); app->TimeNowHigh() = DWORD(state.previousTick >> 32);
@@ -112,9 +120,15 @@ bool Initialize(MMDApp* app) {
 void Shutdown(MMDApp* app) {
     if (state.app != app || !app) return;
     state.app = nullptr; state.queue.Forget(1);
+    if (state.playbackTimer) CloseHandle(std::exchange(state.playbackTimer, nullptr));
     HWND window = state.wake; state.wake = nullptr;
     state.posted = state.sizeMove = state.playbackViewportReady = state.legacyViewportRetry = false;
-    if (window) { KillTimer(window, 1); DestroyWindow(window); }
+    if (window) {
+        KillTimer(window, 1);
+        runtime_log::Trace("UpdateCoordinator destroying wake window");
+        DestroyWindow(window);
+        runtime_log::Trace("UpdateCoordinator wake window destroyed");
+    }
 }
 bool Running() { return state.frame || state.draining; }
 bool RepaintOnly() { return state.repaintOnly; }
@@ -252,6 +266,11 @@ void SafePoint(MMDApp* app) {
         if (!finishingPlayback || completed >= state.nextTick) {
             const auto lateness = completed >= state.nextTick ? (completed - state.nextTick) % period : 0;
             state.nextTick = completed + period - lateness;
+            // A completed playback frame may already have used its entire
+            // display interval. Admit the next frame on the next message pump.
+            if (app->PlaybackActive() && !app->FrameStepPlayback() && !app->RecordingWindow() &&
+                app->frameRate.presentedFrames != presentedBefore && completed - tick >= period)
+                state.nextTick = completed;
         }
         if (device_lost_wait::Pending(app) || (state.repaintOnly && app->frameRate.presentedFrames == presentedBefore))
             return native_ui::UpdateOutcome{native_ui::UpdateResult::Retry, 0, state.nextTick};
@@ -267,5 +286,21 @@ DWORD WaitMilliseconds(MMDApp* app) {
     uint64_t next = deadline ? std::min(state.nextTick, *deadline) : state.nextTick;
     uint64_t now = Now();
     return DWORD(std::min<uint64_t>(100, next > now ? next - now : 0));
+}
+
+void WaitForWork(MMDApp* app) {
+    const DWORD delay = WaitMilliseconds(app);
+    // A message wait with a short timeout can round up to a full Windows
+    // timer tick. During playback, wake for either input or the frame deadline.
+    if (delay && delay < 100 && state.playbackTimer && app && app->PlaybackActive() &&
+        !app->FrameStepPlayback() && !app->RecordingWindow()) {
+        LARGE_INTEGER due{};
+        due.QuadPart = -static_cast<LONGLONG>(delay) * 10000;
+        if (SetWaitableTimer(state.playbackTimer, &due, 0, nullptr, nullptr, FALSE)) {
+            MsgWaitForMultipleObjectsEx(1, &state.playbackTimer, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+            return;
+        }
+    }
+    MsgWaitForMultipleObjectsEx(0, nullptr, delay, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
 }
 }

@@ -20,6 +20,7 @@
 #include <Windows.h>
 #include <d3d9.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <cstdint>
@@ -122,6 +123,37 @@ inline void DumpCreateDeviceFailure(const D3DPRESENT_PARAMETERS&,
 inline void DumpEffectStatus(bool, int, int, int, int, D3DRenderer*) {}
 #endif
 
+void SelectPresentationFormats(IDirect3D9& factory, UINT adapter, D3DPRESENT_PARAMETERS& pp) {
+    const auto type = D3DDEVTYPE_HAL;
+    const auto display = D3DFMT_X8R8G8B8;
+    pp.BackBufferFormat = SUCCEEDED(factory.CheckDeviceType(adapter, type, display, D3DFMT_A8R8G8B8, pp.Windowed))
+        ? D3DFMT_A8R8G8B8 : D3DFMT_X8R8G8B8;
+    pp.AutoDepthStencilFormat = D3DFMT_D16;
+    for (auto depth : {D3DFMT_D24S8, D3DFMT_D24X8}) {
+        if (SUCCEEDED(factory.CheckDepthStencilMatch(adapter, type, display, pp.BackBufferFormat, depth))) {
+            pp.AutoDepthStencilFormat = depth;
+            break;
+        }
+    }
+    pp.SwapEffect = D3DSWAPEFFECT_COPY;
+    pp.MultiSampleType = D3DMULTISAMPLE_NONE;
+    pp.MultiSampleQuality = 0;
+    for (auto samples : {D3DMULTISAMPLE_8_SAMPLES, D3DMULTISAMPLE_4_SAMPLES,
+                         D3DMULTISAMPLE_2_SAMPLES, D3DMULTISAMPLE_NONMASKABLE}) {
+        DWORD colorLevels = 0, depthLevels = 0;
+        if (SUCCEEDED(factory.CheckDeviceMultiSampleType(adapter, type, pp.BackBufferFormat,
+                          pp.Windowed, samples, &colorLevels)) &&
+            SUCCEEDED(factory.CheckDeviceMultiSampleType(adapter, type, pp.AutoDepthStencilFormat,
+                          pp.Windowed, samples, &depthLevels))) {
+            const DWORD levels = (std::min)(colorLevels, depthLevels);
+            pp.SwapEffect = D3DSWAPEFFECT_DISCARD;
+            pp.MultiSampleType = samples;
+            pp.MultiSampleQuality = levels ? levels - 1 : 0;
+            break;
+        }
+    }
+}
+
 // WDDM can reject a legacy windowed swap chain on a non-input desktop while
 // accepting an Ex device on the same hardware. If MME owns device creation,
 // the fallback must go through its bridge as well.
@@ -133,7 +165,10 @@ bool TryIsolatedDevice(IDirect3D9*& factory, D3DRenderer& renderer, UINT adapter
     if (LegacyMmeLoaded()) {
         const auto bridge = LegacyMmeHackModule();
         if (bridge) wrap = reinterpret_cast<WrapFactory>(GetProcAddress(bridge, "MMSWrapIsolatedMmeFactoryV1"));
-        if (!wrap) return false;
+        if (!wrap) {
+            runtime_log::Write("Isolated D3D9Ex fallback unavailable: active MME bridge lacks MMSWrapIsolatedMmeFactoryV1");
+            return false;
+        }
     }
     const auto module = GetModuleHandleW(L"d3d9.dll");
     const auto create = module ? reinterpret_cast<decltype(&Direct3DCreate9Ex)>(
@@ -143,6 +178,9 @@ bool TryIsolatedDevice(IDirect3D9*& factory, D3DRenderer& renderer, UINT adapter
     IDirect3D9* replacement = wrap ? wrap(ex) : ex;
     if (!replacement) { ex->Release(); return false; }
     auto candidate = preferred;
+    // A factory on the non-input desktop may reject formats supported by
+    // the Ex factory that will actually create the device.
+    SelectPresentationFormats(*replacement, adapter, candidate);
     const auto createDevice = [&] {
         candidate.Flags = 0;
         candidate.SwapEffect = D3DSWAPEFFECT_DISCARD;
@@ -151,16 +189,24 @@ bool TryIsolatedDevice(IDirect3D9*& factory, D3DRenderer& renderer, UINT adapter
     };
     auto result = createDevice();
     if (FAILED(result)) {
+        candidate = preferred;
+        result = createDevice();
+    }
+    if (FAILED(result)) {
         candidate = pp;
         result = createDevice();
     }
-    runtime_log::Trace("TEST_UI isolated D3D9Ex CreateDevice=0x%08lx", static_cast<unsigned long>(result));
+    runtime_log::Trace("TEST_UI isolated D3D9Ex CreateDevice=0x%08lx color=%u depth=%u samples=%u quality=%lu",
+        static_cast<unsigned long>(result), unsigned(candidate.BackBufferFormat),
+        unsigned(candidate.AutoDepthStencilFormat), unsigned(candidate.MultiSampleType), candidate.MultiSampleQuality);
     if (FAILED(result)) { replacement->Release(); return false; }
     factory->Release();
     renderer.d3d9 = factory = replacement;
+    processor::RecordCreatedExAdapter(ex, adapter);
     isolatedExDevice.store(renderer.device, std::memory_order_relaxed);
     renderer.presentParameters = pp = candidate;
     renderer.backbufferFormat = candidate.BackBufferFormat;
+    renderer.d3dInitialized = candidate.AutoDepthStencilFormat == D3DFMT_D24S8;
     renderer.multisampleAvailable = candidate.MultiSampleType != D3DMULTISAMPLE_NONE;
     return true;
 }
@@ -217,85 +263,19 @@ bool InitD3D(MMDApp* app, HWND hwnd, bool english, HMODULE hModule) {
     if (processor::ActualRenderer().fellBack)
         runtime_log::Write("D3D9 renderer adapter fallback: %ls",
                            processorError.c_str());
-    r->backbufferFormat = static_cast<D3DFORMAT>(21);
-    if (FAILED(d3d->CheckDeviceType(adapterOrdinal, D3DDEVTYPE_HAL,
-                                    D3DFMT_X8R8G8B8 /*22*/,
-                                    D3DFMT_A8R8G8B8 /*21*/, TRUE)))
-        r->backbufferFormat = static_cast<D3DFORMAT>(22);
-
-    // depth format ladder: D24S8(75) -> D24X8(77) -> D16(80)
-    const D3DFORMAT bbFmt = r->backbufferFormat;
-    r->presentParameters.AutoDepthStencilFormat =
-        static_cast<D3DFORMAT>(75);
-    if (FAILED(d3d->CheckDepthStencilMatch(
-            adapterOrdinal, D3DDEVTYPE_HAL, D3DFMT_X8R8G8B8,
-            bbFmt, D3DFMT_D24S8))) {
-        r->d3dInitialized = 0;
-        r->presentParameters.AutoDepthStencilFormat =
-            static_cast<D3DFORMAT>(77);
-        if (FAILED(d3d->CheckDepthStencilMatch(
-                adapterOrdinal, D3DDEVTYPE_HAL, D3DFMT_X8R8G8B8,
-                bbFmt, D3DFMT_D24X8)))
-            r->presentParameters.AutoDepthStencilFormat =
-                static_cast<D3DFORMAT>(80);
-    }
-
-    // presentation parameters (fields land on the object layout exactly)
-    D3DPRESENT_PARAMETERS pp;
-    std::memset(&pp, 0, sizeof(pp));
+    D3DPRESENT_PARAMETERS pp{};
     pp.BackBufferWidth = r->screenWidth;
     pp.BackBufferHeight = r->screenHeight;
-    pp.BackBufferFormat = bbFmt;
     pp.BackBufferCount = 1;
-    pp.SwapEffect = D3DSWAPEFFECT_DISCARD /*1*/;
     pp.hDeviceWindow = hwnd;
     pp.Windowed = TRUE;
     pp.EnableAutoDepthStencil = TRUE;
-    pp.AutoDepthStencilFormat = r->presentParameters.AutoDepthStencilFormat;
-    pp.PresentationInterval = 0x80000000;   // D3DPRESENT_INTERVAL_IMMEDIATE
-
-    // multisample ladder 8 -> 4 -> 2 -> 1 (both depth-format candidates)
-    DWORD quality = 0;
-    auto msProbe = [&](D3DFORMAT fmt, DWORD type) {
-        DWORD q = 0;
-        return SUCCEEDED(d3d->CheckDeviceMultiSampleType(
-                   adapterOrdinal, D3DDEVTYPE_HAL, fmt, TRUE,
-                   static_cast<D3DMULTISAMPLE_TYPE>(type), &q))
-                   ? (q, true)
-                   : false;
-    };
-    const D3DFORMAT fmt128 = r->backbufferFormat;
-    const D3DFORMAT fmt100 = r->presentParameters.AutoDepthStencilFormat;
-    if (msProbe(fmt128, 8) && SUCCEEDED(d3d->CheckDeviceMultiSampleType(
-            adapterOrdinal, D3DDEVTYPE_HAL, fmt100, TRUE, D3DMULTISAMPLE_8_SAMPLES, &quality))) {
-        pp.MultiSampleType = D3DMULTISAMPLE_8_SAMPLES;
-    } else if (msProbe(fmt128, 4) &&
-               SUCCEEDED(d3d->CheckDeviceMultiSampleType(
-                   adapterOrdinal, D3DDEVTYPE_HAL, fmt100, TRUE,
-                   D3DMULTISAMPLE_4_SAMPLES, &quality))) {
-        pp.MultiSampleType = D3DMULTISAMPLE_4_SAMPLES;
-    } else if (msProbe(fmt128, 2) &&
-               SUCCEEDED(d3d->CheckDeviceMultiSampleType(
-                   adapterOrdinal, D3DDEVTYPE_HAL, fmt100, TRUE,
-                   D3DMULTISAMPLE_2_SAMPLES, &quality))) {
-        pp.MultiSampleType = D3DMULTISAMPLE_2_SAMPLES;
-    } else if (msProbe(fmt128, 1) &&
-               SUCCEEDED(d3d->CheckDeviceMultiSampleType(
-                   adapterOrdinal, D3DDEVTYPE_HAL, fmt100, TRUE,
-                   D3DMULTISAMPLE_NONMASKABLE, &quality))) {
-        pp.MultiSampleType = D3DMULTISAMPLE_NONMASKABLE;
-    } else {
-        pp.SwapEffect = static_cast<D3DSWAPEFFECT>(3);
-        pp.MultiSampleType = D3DMULTISAMPLE_NONE;
-        pp.MultiSampleQuality = 0;
-        r->multisampleAvailable = 0;
-    }
-    if (pp.MultiSampleType != D3DMULTISAMPLE_NONE) {
-        pp.MultiSampleQuality = quality ? quality - 1 : 0;
-        r->multisampleAvailable = 1;
-    }
-    // mirror into the object (later code reads the embedded copy)
+    pp.PresentationInterval = D3DPRESENT_INTERVAL_IMMEDIATE;
+    SelectPresentationFormats(*d3d, adapterOrdinal, pp);
     r->presentParameters = pp;
+    r->backbufferFormat = pp.BackBufferFormat;
+    r->d3dInitialized = pp.AutoDepthStencilFormat == D3DFMT_D24S8;
+    r->multisampleAvailable = pp.MultiSampleType != D3DMULTISAMPLE_NONE;
     const auto preferred = pp;
 
     // CreateDevice ladder: HAL/64 fmt22, HAL/64 fmt21, (soft flags) HAL/64,

@@ -1,8 +1,8 @@
     // All shadow work consumes the same skinned GPU buffer as the visible pass.
-    // Each swap-chain slot owns its bounds, depth map and descriptors until fenced.
+    // Each swap-chain slot owns its shadow targets and descriptors until fenced.
     struct ShadowFrame {
-        ComPtr<ID3D12Resource> depth, color, bounds, reset;
-        unsigned size=0;
+        ComPtr<ID3D12Resource> depth, color;
+        unsigned size = 0;
     };
     std::array<ShadowFrame,3> shadowFrames;
     int lastShadowMode=-1;
@@ -13,9 +13,65 @@
     ComPtr<ID3DBlob> zplotVertexShader, zplotPixelShader;
     std::array<float,16> shadowProjection{},shadowToNative{};
     struct ShadowConstants {float projection[16];unsigned count;float padding[3];};
+    static constexpr auto shadowRead = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+    ComPtr<ID3D12Resource> shadowFitBounds;
+
+#include "d3d12_native_shadow_coverage.inc"
+
+    void AllocateShadowTargets(unsigned slot, unsigned requested, bool zplot) {
+        auto& shadow = shadowFrames[slot];
+        if (shadow.size == requested && (!zplot || shadow.color)) return;
+        D3D12_HEAP_PROPERTIES heap{};
+        heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+        for (unsigned size = requested;; size /= 2) {
+            if (shadow.size == size && (!zplot || shadow.color)) return;
+            D3D12_RESOURCE_DESC desc{};
+            desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+            desc.Width = desc.Height = size;
+            desc.DepthOrArraySize = desc.MipLevels = desc.SampleDesc.Count = 1;
+            desc.Format = DXGI_FORMAT_R32_TYPELESS;
+            desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
+            D3D12_CLEAR_VALUE clear{};
+            clear.Format = DXGI_FORMAT_D32_FLOAT;
+            clear.DepthStencil.Depth = 1.f;
+            ComPtr<ID3D12Resource> depth, color;
+            HRESULT hr = S_OK;
+            if (size == shadow.size) depth = shadow.depth;
+            else hr = Device()->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc,
+                shadowRead, &clear, IID_PPV_ARGS(&depth));
+            if (SUCCEEDED(hr) && zplot) {
+                desc.Format = DXGI_FORMAT_R32_FLOAT;
+                desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+                clear = {DXGI_FORMAT_R32_FLOAT, {1,1,1,1}};
+                hr = Device()->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc,
+                    shadowRead, &clear, IID_PPV_ARGS(&color));
+            }
+            if (hr == E_OUTOFMEMORY && size > 512) continue;
+            Check12(hr, "allocate native shadow targets");
+            shadow.depth = std::move(depth);
+            shadow.color = std::move(color);
+            shadow.size = size;
+            D3D12_DEPTH_STENCIL_VIEW_DESC view{};
+            view.Format = DXGI_FORMAT_D32_FLOAT;
+            view.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2D;
+            auto dsv = dsvs->GetCPUDescriptorHandleForHeapStart();
+            dsv.ptr += (slot + 3) * Device()->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_DSV);
+            Device()->CreateDepthStencilView(shadow.depth.Get(), &view, dsv);
+            if (zplot) {
+                auto rtv = rtvs->GetCPUDescriptorHandleForHeapStart();
+                rtv.ptr += (10 + slot) * rtvStep;
+                Device()->CreateRenderTargetView(shadow.color.Get(), nullptr, rtv);
+            }
+            return;
+        }
+    }
 
     void InitializeShadow() {
         if(shadowBoundsPso)return;
+        // Material ABI t6 describes a second fit after the b0 projection.
+        // Coverage is already fitted, so this immutable box gives identity.
+        constexpr uint32_t neutral[]{0x80000000u,0x80000000u,0xbf000000u,0x80000000u,0x80000000u,0xbf000000u};
+        Upload(shadowFitBounds, neutral, sizeof(neutral));
         D3D12_ROOT_PARAMETER rp[3]{};
         rp[0].ParameterType=D3D12_ROOT_PARAMETER_TYPE_SRV;
         rp[1].ParameterType=D3D12_ROOT_PARAMETER_TYPE_UAV;
@@ -132,38 +188,11 @@
         InitializeShadow();
         auto& shadow = shadowFrames[slot];
         const bool zplot = enabled && plugins::HasDx12MaterialSelectors(MMS_DX12_MATERIAL_ZPLOT_MINOR);
-        const unsigned size = enabled ? ShadowQualityMapSize(app.ShadowDistance(), app.ShadowResolutionLimit()) : 1;
-        const auto dsvStep=Device()->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_DSV);
-        auto dsv=dsvs->GetCPUDescriptorHandleForHeapStart();dsv.ptr+=(slot+3)*dsvStep;
-        bool fresh=shadow.size!=size;
-        if(fresh) {
-            shadow.depth.Reset();
-            shadow.color.Reset();
-            shadow.size = size;
-            D3D12_HEAP_PROPERTIES hp{};hp.Type=D3D12_HEAP_TYPE_DEFAULT;
-            D3D12_RESOURCE_DESC d{};d.Dimension=D3D12_RESOURCE_DIMENSION_TEXTURE2D;
-            d.Width=d.Height=size;d.DepthOrArraySize=d.MipLevels=1;d.SampleDesc.Count=1;
-            d.Format=DXGI_FORMAT_R32_TYPELESS;d.Flags=D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
-            D3D12_CLEAR_VALUE clear{};clear.Format=DXGI_FORMAT_D32_FLOAT;clear.DepthStencil.Depth=1;
-            Check12(Device()->CreateCommittedResource(&hp,D3D12_HEAP_FLAG_NONE,&d,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
-                &clear,IID_PPV_ARGS(&shadow.depth)),"native shadow depth");
-            D3D12_DEPTH_STENCIL_VIEW_DESC view{};view.Format=DXGI_FORMAT_D32_FLOAT;view.ViewDimension=D3D12_DSV_DIMENSION_TEXTURE2D;
-            Device()->CreateDepthStencilView(shadow.depth.Get(),&view,dsv);
-        }
-        constexpr auto shadowRead = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+        const unsigned size = shadow.size;
+        auto dsv = dsvs->GetCPUDescriptorHandleForHeapStart();
+        dsv.ptr += (slot + 3) * Device()->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_DSV);
         auto rtv = rtvs->GetCPUDescriptorHandleForHeapStart();
         rtv.ptr += (10 + slot) * rtvStep;
-        if (zplot && !shadow.color) {
-            D3D12_HEAP_PROPERTIES heap{};
-            heap.Type = D3D12_HEAP_TYPE_DEFAULT;
-            auto desc = shadow.depth->GetDesc();
-            desc.Format = DXGI_FORMAT_R32_FLOAT;
-            desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
-            D3D12_CLEAR_VALUE clear{DXGI_FORMAT_R32_FLOAT, {1, 1, 1, 1}};
-            Check12(Device()->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, shadowRead, &clear,
-                IID_PPV_ARGS(&shadow.color)), "native ZPlot color");
-            Device()->CreateRenderTargetView(shadow.color.Get(), nullptr, rtv);
-        }
         D3D12_SHADER_RESOURCE_VIEW_DESC srv{};
         srv.Format = DXGI_FORMAT_R32_FLOAT;
         srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
@@ -172,11 +201,6 @@
         auto handle = srvs->GetCPUDescriptorHandleForHeapStart();
         handle.ptr += (90000 + slot) * srvStep;
         Device()->CreateShaderResourceView(zplot ? shadow.color.Get() : shadow.depth.Get(), &srv, handle);
-        Buffer(shadow.bounds,24,D3D12_HEAP_TYPE_DEFAULT,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE|D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
-            D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
-        const unsigned reset[]={~0u,~0u,~0u,0,0,0};Upload(shadow.reset,reset,sizeof reset);
-        const float origin[3]{};
-        shadowProjection=NativeShadowProjection(origin,app.LightDirection(),.1f,1);
         const auto native=NativeShadowComparisonProjection(app.LightDirection(),app.SelfShadowMode());
         d3dx::D3DXMATRIXF inverse{};auto& api=d3dx::Get();
         api.inverse(&inverse,nullptr,reinterpret_cast<const d3dx::D3DXMATRIXF*>(shadowProjection.data()));
@@ -185,22 +209,7 @@
         auto b=Barrier(shadow.depth.Get(), shadowRead, D3D12_RESOURCE_STATE_DEPTH_WRITE);
         f.list->ResourceBarrier(1,&b);f.list->ClearDepthStencilView(dsv,D3D12_CLEAR_FLAG_DEPTH,1,0,0,nullptr);
         if(enabled) {
-            auto bounds=Barrier(shadow.bounds.Get(),D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE|D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_COPY_DEST);
-            f.list->ResourceBarrier(1,&bounds);f.list->CopyBufferRegion(shadow.bounds.Get(),0,shadow.reset.Get(),0,24);
-            bounds=Barrier(shadow.bounds.Get(),D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-            f.list->ResourceBarrier(1,&bounds);
             ShadowConstants c{};memcpy(c.projection,shadowProjection.data(),64);
-            f.list->SetPipelineState(shadowBoundsPso.Get());f.list->SetComputeRootSignature(shadowBoundsRoot.Get());
-            f.list->SetComputeRootUnorderedAccessView(1,shadow.bounds->GetGPUVirtualAddress());
-            const auto vertices = skin.OutputResource(ticket)->GetGPUVirtualAddress();
-            for (const auto& range : shadowVertices) {
-                c.count = range.count;
-                f.list->SetComputeRootShaderResourceView(0, vertices + uint64_t(range.first) * sizeof(gpu::Output));
-                f.list->SetComputeRoot32BitConstants(2, 20, &c, 0);
-                f.list->Dispatch((range.count + 127) / 128, 1, 1);
-            }
-            bounds=Barrier(shadow.bounds.Get(),D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE|D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
-            f.list->ResourceBarrier(1,&bounds);
             if (zplot) {
                 auto colorBarrier = Barrier(shadow.color.Get(), shadowRead, D3D12_RESOURCE_STATE_RENDER_TARGET);
                 f.list->ResourceBarrier(1, &colorBarrier);
@@ -221,7 +230,7 @@
             f.list->RSSetViewports(1,&vp);f.list->RSSetScissorRects(1,&rect);
             f.list->SetGraphicsRootSignature(shadowRoot.Get());
             f.list->SetGraphicsRootShaderResourceView(0,skin.OutputResource(ticket)->GetGPUVirtualAddress());
-            f.list->SetGraphicsRootShaderResourceView(1,shadow.bounds->GetGPUVirtualAddress());
+            f.list->SetGraphicsRootShaderResourceView(1,shadowFitBounds->GetGPUVirtualAddress());
             f.list->SetGraphicsRoot32BitConstants(2,20,&c,0);
             D3D12_INDEX_BUFFER_VIEW ib{f.indices->GetGPUVirtualAddress(),UINT(indices.size()*4),DXGI_FORMAT_R32_UINT};
             f.list->IASetIndexBuffer(&ib);f.list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -236,5 +245,5 @@
         auto srv=srvs->GetGPUDescriptorHandleForHeapStart();
         srv.ptr += uint64_t(writing ? NullShadowSrv : 90000 + slot) * srvStep;
         commands->SetGraphicsRootDescriptorTable(4,srv);
-        commands->SetGraphicsRootShaderResourceView(5,shadowFrames[slot].bounds->GetGPUVirtualAddress());
+        commands->SetGraphicsRootShaderResourceView(5,shadowFitBounds->GetGPUVirtualAddress());
     }

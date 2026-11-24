@@ -4,7 +4,7 @@
 //
 // 绘制、命中和光标归位共用同一布局。XYZ 的轴向顺序始终保持不变。
 // 左侧停靠时等比缩放位于 XYZ 右侧；上方停靠时坐标条位于缩放行下方。
-// 右下角保持原始布局。units 是距 XYZ 行右下锚点的 HUD 单位距离。
+// units 是距 XYZ 旋转／移动行右下锚点的 HUD 单位距离。
 // ===========================================================================
 #include <Windows.h>
 
@@ -22,12 +22,21 @@ enum class Corner : int {
 
 inline constexpr Corner kDefaultCorner = Corner::BottomRight;
 
+// Opacity is a percentage from the settings slider. Preserve the independent
+// alpha of outlines, translucent sectors and secondary selected bones.
+constexpr DWORD GuideColor(DWORD argb, unsigned opacity) {
+    return (argb & 0x00FFFFFFu) | ((((argb >> 24) * opacity + 50) / 100) << 24);
+}
+
+
 // 操作柄块的外廓（HUD 单位，乘 scale 后是设备像素）。
-// Kx 最大 170（等比缩放格的左缘）、Ky 最大 167（坐标条命中带顶缘），
+// Kx 最大 170（等比缩放格的左缘），纵向包含缩放行与移动行之间的间隔，
 // 两贴边再留 kEdgeMarginUnits 的白边。
 inline constexpr float kBlockWidthUnits = 180.0f;   // 170 + 10
-inline constexpr float kBlockHeightUnits = 177.0f;  // 167 + 10
+inline constexpr float kBlockHeightUnits = 197.0f;  // 167 + 20 + 10
 inline constexpr float kEdgeMarginUnits = 10.0f;
+
+inline constexpr float kScaleRowSeparation = 20.0f;
 
 struct Anchor {
     float x;      // 等价于现状的 view.right
@@ -46,9 +55,10 @@ struct Anchor {
                            : 170.0f - 40.0f * column;
     }
     float ScaleCenterX(int column) const { return X(ScaleLeftUnits(column) - 20.0f); }
-    float CoordDrawTop() const { return Y(topSide ? -5.0f : 165.0f); }
-    float CoordHitTop() const { return Y(topSide ? -3.0f : 167.0f); }
-    float CoordHitBottom() const { return Y(topSide ? -37.0f : 125.0f); }
+    float ScaleY(float units) const { return Y(units - kScaleRowSeparation); }
+    float CoordDrawTop() const { return Y(topSide ? -5.0f - kScaleRowSeparation : 165.0f); }
+    float CoordHitTop() const { return Y(topSide ? -3.0f - kScaleRowSeparation : 167.0f); }
+    float CoordHitBottom() const { return Y(topSide ? -37.0f - kScaleRowSeparation : 125.0f); }
 };
 
 // scale 非法时回退 1.0，与 frame_modes.cpp 的 ViewportScale 同规。
@@ -68,7 +78,7 @@ inline Anchor Make(const RECT& view, float scale, Corner corner) {
         ? static_cast<float>(view.right)
         : static_cast<float>(view.left) + 140.0f * s;
     anchor.y = bottomSide
-        ? static_cast<float>(view.bottom)
+        ? static_cast<float>(view.bottom) - kScaleRowSeparation * s
         : static_cast<float>(view.top) + 130.0f * s;
     anchor.scale = s;
     anchor.leftSide = !rightSide;
@@ -86,7 +96,7 @@ inline float AnchorBottom(const RECT& view, float scale, Corner corner) {
 }
 
 // ---- 操作柄各元素的 HUD 单位常量（绘制与命中共用的唯一真源） ----------
-// 数值与移植现状一一对应：右下角停靠时换算结果与旧代码逐点相等。
+// 缩放行经 ScaleY 换算，其他行使用 Y。
 
 // 旋转行（操作 9..11 / 18..20）与位移行（12..14 / 15..17）。
 inline constexpr float kRotateRowTopUnits = 120.0f;     // 命中开区间 (120, 90)

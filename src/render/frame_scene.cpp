@@ -46,6 +46,7 @@
 #include "mikumikustudio/effect_api.hpp"
 #include "mikumikustudio/default_effect.hpp"
 #include "mikumikustudio/runtime_log.hpp"
+#include "mikumikustudio/test_window_mode.hpp"
 #include "mikumikustudio/shadow_filter.hpp"
 #include "mikumikustudio/model_vertex_cache.hpp"
 #include "mme_effect_clock.hpp"
@@ -659,6 +660,7 @@ void RenderFrameScene(MMDApp* app) {
         }
         if (video == D3D12VideoSample::Failed) {
             if (!image_sequence::CancelStillCapture(app)) FinishAviRecord(app);
+            if (still && test_window_mode::LogStillFailure("render DX12 sample", E_FAIL)) return;
             MessageBoxW(app->MainWindow(), image_sequence::Text(app,
                 L"DX12 渲染失败，导出已停止。", L"DX12 rendering failed. Export stopped.",
                 L"DX12 の描画に失敗したため、出力を中止しました。"), L"MMS", MB_OK | MB_ICONERROR);
@@ -701,6 +703,7 @@ void RenderFrameScene(MMDApp* app) {
     if (!transparentFrame.Ready()) {
         if (!image_sequence::CancelStillCapture(app)) FinishAviRecord(app);
         app->state.timelineAdvanceDue=app->state.timelineAdvanceRequested=0;
+        if (still && test_window_mode::LogStillFailure("prepare transparent capture", E_FAIL)) return;
         MessageBoxW(static_cast<HWND>(app->Hwnd()), image_sequence::Text(app,
             L"无法创建透明背景的渲染目标，本次导出已取消。",
             L"Could not create a transparent render target. Export was canceled.",

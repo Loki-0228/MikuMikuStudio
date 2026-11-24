@@ -302,12 +302,7 @@ std::array<float, 16> UpdateAdaptiveShadowMap(MMDApp* app, const float frame[16]
     }
     Matrix worldClip{};
     api.multiply(&worldClip,&worldView,&cameraProjection);
-    NativeShadowBounds visible;
-    for(const auto& object:objects) {
-        const auto clipped=VisibleShadowLightBounds(object,&worldClip.m[0][0],lightProjection.data());
-        if(clipped.Valid()){visible.Include(clipped.minimum.data());visible.Include(clipped.maximum.data());}
-    }
-    lightProjection=FitVisibleShadowBox(lightProjection,visible);
+    lightProjection=FitVisibleShadowObjects(lightProjection,objects,&worldClip.m[0][0]);
     Matrix inverseShadow{},toNative{};
     for(int axis=0;axis<4;++axis)toNative.m[axis][axis]=1;
     if(api.inverse(&inverseShadow,nullptr,reinterpret_cast<const Matrix*>(lightProjection.data())))
@@ -349,13 +344,12 @@ std::array<float, 16> UpdateAdaptiveShadowMap(MMDApp* app, const float frame[16]
     const auto blendStart=[](const CameraShadowRegion& region,float fraction) {
         return region.farDepth-(region.farDepth-region.nearDepth)*fraction;
     };
-    const float coverageWidth=2.f/MinimumShadowScale(lightProjection,scene);
     // Preserve the slider's native world-space density in the full-picture
     // map. A smaller screen-based budget exposed visibly coarse far shadows
     // before the first transition even began. The actual density may still be
     // lower when the coverage box exceeds the device's maximum texture size.
     const float coverageDensity=density;
-    unsigned size=ShadowTextureSizeForDensity(coverageWidth,coverageDensity,maximum);
+    unsigned size=ShadowCoverageMapSize(lightProjection,scene,coverageDensity,maximum);
     const bool reuse=r->hdrTexture && r->shadowSurface && r->shadowDepthSurface &&
         unsigned(r->renderTargetWidth)==size && unsigned(r->renderTargetHeight)==size;
     if(!reuse) {

@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <vector>
 #include "mikumikustudio/native_shadow_projection.hpp"
 
 namespace mikumikustudio {
@@ -127,6 +128,23 @@ inline unsigned ShadowTextureSizeForDensity(float width,float density,unsigned m
     // Two spare texels let the final world grid snap without clipping the
     // requested box or subtly lowering an otherwise attainable reference.
     return ShadowSizeForDensity(width+2.f/density,density,512u,maximum);
+}
+inline std::array<float, 16> FitVisibleShadowObjects(const std::array<float, 16>& coverage,
+    const std::vector<NativeShadowBounds>& objects, const float worldClip[16]) {
+    NativeShadowBounds visible;
+    for (const auto& object : objects) {
+        const auto clipped = VisibleShadowLightBounds(object, worldClip, coverage.data());
+        if (clipped.Valid()) {
+            visible.Include(clipped.minimum.data());
+            visible.Include(clipped.maximum.data());
+        }
+    }
+    return FitVisibleShadowBox(coverage, visible);
+}
+
+inline unsigned ShadowCoverageMapSize(const std::array<float, 16>& coverage,
+    const NativeShadowBounds& scene, float density, unsigned maximum) {
+    return ShadowTextureSizeForDensity(2.f / MinimumShadowScale(coverage, scene), density, maximum);
 }
 // Fade over the interval between adjacent camera-depth regions, instead of
 // holding a level until the last 35% of its box. Allocation demand is separate.

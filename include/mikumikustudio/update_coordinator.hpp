@@ -13,6 +13,7 @@ bool Initialize(MMDApp*);
 void Shutdown(MMDApp*);
 void SafePoint(MMDApp*);
 DWORD WaitMilliseconds(MMDApp*);
+void WaitForWork(MMDApp*);
 void RequestViewport(MMDApp*, bool geometryChanged = false);
 void RetryLegacyViewport(MMDApp*) noexcept;
 struct ViewportWorkWake {

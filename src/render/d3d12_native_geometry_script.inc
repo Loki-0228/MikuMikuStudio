@@ -135,13 +135,15 @@
         commands->RSSetScissorRects(1, &rect);
     }
 
+    static bool SameScriptInputs(const ScriptInputs& a, const ScriptInputs& b) {
+        return std::equal(a.begin(), a.end(), b.begin(), [](const auto& a, const auto& b) {
+            return a.resource == b.resource && a.format == b.format && a.componentMapping == b.componentMapping;
+        });
+    }
+
     void BindScriptInputs(Frame& frame, unsigned slot, ID3D12GraphicsCommandList* commands,
                           const ScriptInputs& inputs) {
-        const auto match = [&](const ScriptInputs& group) {
-            return std::equal(group.begin(), group.end(), inputs.begin(), [](const auto& a, const auto& b) {
-                return a.resource == b.resource && a.format == b.format && a.componentMapping == b.componentMapping;
-            });
-        };
+        const auto match = [&](const ScriptInputs& group) { return SameScriptInputs(group, inputs); };
         const auto found = std::find_if(frame.scriptInputs.begin(), frame.scriptInputs.end(), match);
         const unsigned group = static_cast<unsigned>(found - frame.scriptInputs.begin());
         const auto offset = group * static_cast<unsigned>(std::size(inputs));
@@ -199,6 +201,59 @@
         commands->SetDescriptorHeaps(2, heaps);
     }
 
+    ScriptSamplers ResolveScriptSamplers(const ScriptBindings* bindings, unsigned stage) const {
+        auto states = defaultSamplers;
+        if (bindings) for (unsigned s = 0; s < states.size(); ++s)
+            if (bindings->samplerMasks[stage] & (1u << s)) states[s] = bindings->samplers[stage][s];
+        return states;
+    }
+
+    bool ScriptDescriptorsFit(const Frame& frame, const MmsDx12GeometryCommandV1* ops,
+                              const std::vector<ScriptBindings>& bindings) const {
+        const auto descriptorsUsed = frame.scriptInputs.size() * MMS_DX12_GEOMETRY_EXTENDED_INPUTS + frame.scriptMipDescriptors;
+        constexpr size_t samplerGroups = D3D12_MAX_SHADER_VISIBLE_SAMPLER_HEAP_SIZE / MMS_DX12_GEOMETRY_SAMPLERS;
+        const auto count = bindings.size();
+        if (count == 0 || (descriptorsUsed + count * (MMS_DX12_GEOMETRY_EXTENDED_INPUTS + 4 * D3D12_REQ_MIP_LEVELS) <=
+                ScriptDescriptorsPerFrame && frame.scriptSamplers.size() + 1 + 2 * count <= samplerGroups)) return true;
+        auto used = descriptorsUsed;
+        std::vector<const ScriptInputs*> newInputs;
+        std::vector<ScriptSamplers> newSamplers;
+        std::vector<ID3D12Resource*> newMips;
+        for (size_t i = 0; i < count; ++i) {
+            const auto& op = ops[i];
+            if (op.pipeline) {
+                const auto& binding = bindings[i];
+                const auto same = [&](const ScriptInputs& other) { return SameScriptInputs(other, binding.inputs); };
+                if (std::none_of(frame.scriptInputs.begin(), frame.scriptInputs.end(), same) &&
+                    std::none_of(newInputs.begin(), newInputs.end(), [&](const auto* other) { return same(*other); })) {
+                    newInputs.push_back(&binding.inputs);
+                    used += MMS_DX12_GEOMETRY_EXTENDED_INPUTS;
+                }
+                if (frame.scriptSamplers.empty() && newSamplers.empty()) newSamplers.push_back(defaultSamplers);
+                for (unsigned stage = 0; stage < 2; ++stage) {
+                    if (!binding.samplerMasks[stage]) continue;
+                    const auto states = ResolveScriptSamplers(&binding, stage);
+                    const auto match = [&](const ScriptSamplers& other) {
+                        return std::memcmp(states.data(), other.data(), sizeof(states)) == 0;
+                    };
+                    if (std::none_of(frame.scriptSamplers.begin(), frame.scriptSamplers.end(), match) &&
+                        std::none_of(newSamplers.begin(), newSamplers.end(), match)) newSamplers.push_back(states);
+                }
+                if (frame.scriptSamplers.size() + newSamplers.size() > samplerGroups) return false;
+            }
+            const auto autoMips = (op.op & MMS_DX12_GEOMETRY_SCRIPT_AUTO_MIPS_MASK) >> MMS_DX12_GEOMETRY_SCRIPT_AUTO_MIPS_SHIFT;
+            for (unsigned slot = 0; slot < op.colorCount; ++slot) {
+                if (!(autoMips & (1u << slot))) continue;
+                auto* resource = op.colors[slot].resource;
+                if (frame.scriptMipViews.count(resource) || std::find(newMips.begin(), newMips.end(), resource) != newMips.end()) continue;
+                newMips.push_back(resource);
+                used += resource->GetDesc().MipLevels - 1;
+            }
+            if (used > ScriptDescriptorsPerFrame) return false;
+        }
+        return true;
+    }
+
     void BindScriptSamplers(Frame& frame, ID3D12GraphicsCommandList* commands, unsigned stage,
                             const ScriptBindings* bindings = nullptr) {
         const auto mask = bindings ? bindings->samplerMasks[stage] : 0u;
@@ -207,12 +262,8 @@
                 frame.scriptSamplerHeap->GetGPUDescriptorHandleForHeapStart());
             return;
         }
-        auto states = defaultSamplers;
-        if (mask) {
-            if (frame.scriptSamplers.empty()) BindScriptSamplers(frame, commands, stage);
-            for (unsigned s = 0; s < states.size(); ++s)
-                if (mask & (1u << s)) states[s] = bindings->samplers[stage][s];
-        }
+        const auto states = ResolveScriptSamplers(bindings, stage);
+        if (mask && frame.scriptSamplers.empty()) BindScriptSamplers(frame, commands, stage);
         const auto match = [&](const ScriptSamplers& existing) {
             return std::memcmp(existing.data(), states.data(), sizeof(states)) == 0;
         };

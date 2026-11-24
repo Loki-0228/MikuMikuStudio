@@ -16,6 +16,7 @@
 #include "mikumikustudio/ported_funcs.hpp"
 #include "mikumikustudio/image_sequence_export.hpp"
 #include "mikumikustudio/runtime_log.hpp"
+#include "mikumikustudio/test_window_mode.hpp"
 
 namespace mikumikustudio {
 namespace {
@@ -75,7 +76,9 @@ bool EnsureCaptureRenderTarget(MMDApp* app, bool rebindExisting) {
 }
 
 void CancelExportAfterCaptureTargetFailure(MMDApp* app) {
+    const bool still = image_sequence::StillActive(app);
     FinishAviRecord(app);
+    if (still && test_window_mode::LogStillFailure("prepare capture surface", E_FAIL)) return;
     MessageBoxW(app->MainWindow(), image_sequence::Text(app,
         L"无法准备导出渲染目标，本次导出已取消。",
         L"Could not prepare the export render target. Export was canceled.",

@@ -9,6 +9,7 @@
 #include <climits>
 
 #include "mikumikustudio/frame_presentation.hpp"
+#include "mikumikustudio/viewport_tool_layout.hpp"
 #include "mikumikustudio/frame_rate.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
 #include "mikumikustudio/build_profile.hpp"
@@ -288,7 +289,7 @@ float FrameOverlayScale(MMDApp* app) {
     const float requested = app->RecordingWindow() ? 1.0f : ui_scale::Percent() / 100.0f;
     // Keep the FPS and operation block inside the available presentation area.
     return frameWidth > 0 && frameHeight > 0
-        ? std::min({requested, frameWidth / 360.0f, frameHeight / 177.0f}) : 1.0f;
+        ? std::min({requested, frameWidth / 360.0f, frameHeight / mikumikustudio::viewport_tool_layout::kBlockHeightUnits}) : 1.0f;
 }
 
 void FillFramePresentationMargins(MMDApp* app, IDirect3DDevice9* device) {

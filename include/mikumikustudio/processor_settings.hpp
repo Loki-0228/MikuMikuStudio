@@ -35,9 +35,9 @@
 //
 // The main D3D9 device is still created through the original Direct3DCreate9
 // path so MME keeps observing its D3DX imports; only the adapter ordinal is
-// chosen here.  IDirect3D9Ex is used solely as the LUID oracle, and a 9Ex
-// LUID is trusted only after the two interfaces report the same full
-// identity for that ordinal.
+// chosen here. A separate Ex factory supplies LUIDs after both interfaces
+// report the same full identity. An Ex device created on a private desktop
+// supplies its LUID from its own factory.
 //
 // InitD3D reports what it actually created through RecordDeviceResult: a REF
 // (software rasterizer) success is reported as the CPU mode so a
@@ -52,6 +52,7 @@
 #include <vector>
 
 struct IDirect3D9;
+struct IDirect3D9Ex;
 
 namespace mikumikustudio {
 namespace processor {
@@ -217,6 +218,8 @@ const std::vector<AdapterEntry>& ComputeAdapters();
 // creation failure detail.
 void RecordDeviceResult(bool success, bool softwareRasterizer,
                         const std::wstring& error);
+// Refresh adapter identities when a different factory actually created the device.
+void RecordCreatedExAdapter(IDirect3D9Ex* factory, unsigned ordinal);
 
 // Pure resolution used by ResolveRenderer / Initialize and by tests: match
 // `choice` against `adapters`.  Binding a concrete adapter REQUIRES the saved

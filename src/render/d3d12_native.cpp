@@ -38,6 +38,7 @@
 #include <d3d12sdklayers.h>
 #include <dxgi1_6.h>
 #include <d3dcompiler.h>
+#include <exception>
 #include <mms/cpp/dx9_toon_color.hpp>
 #include <mms/dx12_material.h>
 #include <mms/dx12_depth.hpp>
@@ -250,6 +251,7 @@ struct Native {
         StencilAttachment projectedDepth, mainStencil;
         bool offscreenConstantsReady = false, offscreenProjectedConstantsReady = false;
         D3D12_GPU_VIRTUAL_ADDRESS geometrySource = 0;
+        std::array<float, 16> fittedShadowMatrix{};
         ComPtr<ID3D12CommandAllocator> allocator, assetAllocator;
         ComPtr<ID3D12GraphicsCommandList> list;
         ComPtr<ID3D12GraphicsCommandList> effectList, presentList, assetList;
@@ -286,10 +288,13 @@ struct Native {
             uint8_t* bytes = nullptr;
         };
         std::vector<UniformPage> scriptUniformPages;
+        std::exception_ptr scriptRecordingError;
+        bool recordingOffscreen = false;
         size_t scriptUniformCursor = 0;
         bool assetListOpen = false;
         uint64_t renderSerial = 0;
         void ClearRetained() noexcept {
+            scriptRecordingError = nullptr;
             scriptUniformCursor = 0;
             assetListOpen = false;
             offscreenConstantsReady = offscreenProjectedConstantsReady = false;
@@ -425,6 +430,7 @@ struct Native {
         return shaderPass ? MMS_DX12_GEOMETRY_OBJECT_SS : MMS_DX12_GEOMETRY_OBJECT;
     }
     struct AccessoryMesh {
+        NativeShadowBounds shadowBounds;
         ComPtr<IUnknown> source;
         std::vector<gpu::Vertex> vertices;
         std::vector<std::vector<uint32_t>> subsets;
@@ -443,8 +449,12 @@ struct Native {
     GpuModelInput packed,one;
     std::vector<unsigned> indices;
     std::vector<Draw> draws;
-    struct VertexRange { unsigned first, count; };
-    std::vector<VertexRange> shadowVertices;
+    struct VertexRange {
+        unsigned first, count;
+        bool operator==(const VertexRange& other) const { return first == other.first && count == other.count; }
+    };
+    std::vector<VertexRange> shadowModelRanges;
+    bool hasShadowGeometry = false;
     std::vector<MmsDx12ViewportMaterialV1> viewportMaterials;
     std::vector<MmsDx12ViewportMaterialStyleV1> viewportMaterialStyles;
     std::vector<MmsDx12SceneObjectV1> viewportObjects;
@@ -524,6 +534,7 @@ struct Native {
         MmsDx12TextureModulationV1 retained = neutralModulation;
         MmsDx12MmeTextureModulationV1 sceneModulation{neutralModulation, 0};
         MmsMmeDrawCountsV1 sceneCounts{};
+        bool vertexCountCaptured = false;
         MmsMmeMaterialColorsV1 sceneColors{};
         D3DMATERIAL9 sceneFixedMaterial{};
         D3DCOLORVALUE sceneFixedAmbient{};
@@ -539,6 +550,7 @@ struct Native {
             retained = neutralModulation;
             sceneModulation = {neutralModulation, 0};
             sceneCounts = {};
+            vertexCountCaptured = false;
             sceneColorFrame = UINT64_MAX;
             lateAccessoryShader = false;
         }
@@ -598,7 +610,7 @@ struct Native {
     std::optional<GroundShadow> GroundProjection(MMDApp& app, const D3DMATRIX& view) const {
         if (!GroundProjectionEnabled(app) ||
             std::none_of(draws.begin(), draws.end(), [](const Draw& draw) {
-                return draw.count && draw.castsGroundShadow && !draw.carrierOnly;
+                return draw.count && draw.castsGroundShadow;
             }))
             return std::nullopt;
 
@@ -620,8 +632,8 @@ struct Native {
         shadow.constantsByDraw.resize(draws.size());
         for (unsigned i = 0; i < draws.size(); ++i) {
             const auto& draw = draws[i];
-            if (!draw.count || !draw.castsGroundShadow || draw.carrierOnly) continue;
-            if (draw.accessory) shadow.accessoryDraws.push_back(i);
+            if (!draw.count || !draw.castsGroundShadow) continue;
+            if (draw.accessory && !draw.carrierOnly) shadow.accessoryDraws.push_back(i);
             auto& index = objectConstants[(draw.accessory ? kModelSlotCount : 0) + draw.modelSlot];
             if (!index) {
                 shadow.constantSources.push_back(i);
@@ -1367,6 +1379,8 @@ struct Native {
         static bool Elide(uint8_t flags) { return flags == MMS_DX12_CARRIER_CONSUME; }
     };
 
+#include "d3d12_native_carrier_records.inc"
+
     struct MmeMaterialFlags {
         bool accessory, textured, additive, shader;
         unsigned sphereMode;
@@ -1420,7 +1434,6 @@ struct Native {
                     }
                     if (first == accessory.materialCount) continue;
                 }
-                cache.sceneCounts.vertexCount = int32_t(d3dx::MeshMethod<DWORD(WINAPI*)(void*), 5>(mesh)(mesh));
                 cache.sceneModulation.useModelShaderModulation = 0;
                 cache.lateAccessoryShader = false;
                 const bool shader = shaderFrame && accessory.shadowEnabled;
@@ -1472,7 +1485,6 @@ struct Native {
                 FindTexture(&app, material.spherePath, &sphereAlpha);
                 if (!baseAlpha && !sphereAlpha) { first = i; opaque = true; }
             }
-            cache.sceneCounts.vertexCount = int32_t(model.vertexCount);
             const bool shader = shaderFrame && model.toonFlag;
             cache.sceneModulation.useModelShaderModulation = 0;
             MaterialMaps maps;
@@ -1584,13 +1596,6 @@ struct Native {
         return inputs;
     }
 
-    void AddShadowVertices(unsigned first, unsigned count) {
-        if (!count) return;
-        if (!shadowVertices.empty() && shadowVertices.back().first + shadowVertices.back().count == first)
-            shadowVertices.back().count += count;
-        else shadowVertices.push_back({first, count});
-    }
-
     static MmsDx12TextureModulationV1 TextureModulation(unsigned char* model, unsigned material) {
         if (mdl::Mdl(model)->physicsMode != 2 || !mdl::MaterialMorphAdd(model) || !mdl::MaterialMorphMul(model))
             return neutralModulation;
@@ -1610,7 +1615,8 @@ struct Native {
                 const ViewportIndexPreparation::Topology* topology, const CarrierSlots& carriers,
                 GatherInputs& inputs, bool geometry, bool preparedVertices, double seconds) {
         packed.bones.clear();packed.materials.clear();indices.clear();draws.clear();
-        shadowVertices.clear();
+        shadowModelRanges.clear();
+        hasShadowGeometry = false;
         packed.parameters={0,false,false,true};
         simulatedGeometry = inputs.simulated;
         if (geometry) {
@@ -1639,7 +1645,10 @@ struct Native {
                 throw std::runtime_error("Native model has an unsupported skinning type");
             const unsigned base=vertexBase,boneBase=unsigned(packed.bones.size()),materialBase=unsigned(packed.materials.size());
             vertexBase+=m.vertexCount;
-            if (!(carriers.models[slot] & MMS_DX12_CARRIER_CONSUME)) AddShadowVertices(base, m.vertexCount);
+            if (m.vertexCount && m.indexCount && !app->ModelNonDisplayMode()) {
+                shadowModelRanges.push_back({base, m.vertexCount});
+            }
+            hasShadowGeometry |= m.vertexCount && !(carriers.models[slot] & MMS_DX12_CARRIER_CONSUME);
             if (packVertices) for (auto vertex : one.vertices) {
                 RebaseGpuVertex(vertex, unsigned(one.bones.size()), boneBase, materialBase);
                 packed.vertices.push_back(vertex);
@@ -1936,14 +1945,22 @@ struct Native {
         static MmsResult MMS_CALL SubmitGpuUniforms(void* context, const MmsDx12GeometryCommandV1* commands,
             const MmsDx12GeometryUniformDataV1* uniforms, const MmsDx12GeometryUniformPatchesV1* patches,
             uint32_t count) noexcept {
-            if (!context || (count && !commands) || (patches && !uniforms) || count > 256) return MMS_E_ARGUMENT;
+            if (count > 256) return MMS_E_ARGUMENT;
+            return SubmitExtended(context, commands, uniforms, patches, count);
+        }
+
+        static MmsResult MMS_CALL SubmitExtended(void* context, const MmsDx12GeometryCommandV1* commands,
+            const MmsDx12GeometryUniformDataV1* uniforms, const MmsDx12GeometryUniformPatchesV1* patches,
+            uint32_t count) noexcept {
+            if (!context || (count && !commands) || (patches && !uniforms)) return MMS_E_ARGUMENT;
             auto& batch = *static_cast<GeometryBatch*>(context);
             if (batch.ready) return MMS_E_BUSY;
             try {
-                batch.bindings.clear();
-                batch.bindings.resize(count);
+                auto bindings = std::move(batch.bindings);
+                bindings.clear();
+                if (count <= 256) bindings.reserve(count);
                 for (uint32_t i = 0; i < count; ++i) {
-                    auto& binding = batch.bindings[i];
+                    auto& binding = bindings.emplace_back();
                     std::copy(std::begin(commands[i].inputs), std::end(commands[i].inputs), binding.inputs.begin());
                     if (uniforms && uniforms[i].extraInputCount) {
                         const auto& supplemental = uniforms[i];
@@ -1960,6 +1977,8 @@ struct Native {
                     const void* data[]{uniforms[i].vertex, uniforms[i].pixel};
                     const uint32_t sizes[]{uniforms[i].vertexBytes, uniforms[i].pixelBytes};
                     for (unsigned stage = 0; stage < 2; ++stage) {
+                        if (sizes[stage] && (!data[stage] || !commands[i].pipeline ||
+                            sizes[stage] > MMS_DX12_GEOMETRY_UNIFORM_BYTES || sizes[stage] % 16)) return MMS_E_ARGUMENT;
                         if (patches && patches[i].counts[stage]) {
                             const auto patchCount = patches[i].counts[stage];
                             const auto* stagePatches = patches[i].stages[stage];
@@ -1997,17 +2016,20 @@ struct Native {
                             }
                         }
                         if (!sizes[stage]) continue;
-                        if (!data[stage] || !commands[i].pipeline || sizes[stage] > MMS_DX12_GEOMETRY_UNIFORM_BYTES ||
-                            sizes[stage] % 16) return MMS_E_ARGUMENT;
                         const auto* bytes = static_cast<const uint8_t*>(data[stage]);
                         binding.uniforms[stage].assign(bytes, bytes + sizes[stage]);
                     }
                 }
+                if (batch.uploadOwner && batch.uploadFrame &&
+                    !batch.uploadOwner->ScriptDescriptorsFit(*batch.uploadFrame, commands, bindings)) return MMS_E_MEMORY;
                 if (count) batch.commands.assign(commands, commands + count);
                 else batch.commands.clear();
+                batch.bindings = std::move(bindings);
                 batch.scripted = batch.ready = true;
                 return MMS_OK;
-            } catch (...) { return MMS_E_FAILED; }
+            } catch (const std::bad_alloc&) { return MMS_E_MEMORY; }
+            catch (const std::length_error&) { return MMS_E_MEMORY; }
+            catch (...) { return MMS_E_FAILED; }
         }
 
         static MmsResult MMS_CALL SubmitScript(void* context, const MmsDx12GeometryCommandV1* commands,
@@ -2073,13 +2095,15 @@ struct Native {
     ComPtr<ID3D12PipelineState> SelectMaterial(MMDApp& app, GeometryBatch& batch, const Draw& draw,
         const D3D12_GRAPHICS_PIPELINE_STATE_DESC& desc, uint32_t mode, uint32_t flags,
         const GroundShadow* shadow = nullptr) {
-        MmsDx12MaterialDrawV1_12 snapshot{};
+        MmsDx12MaterialDrawV1_20 payload{};
+        payload.submitExtended = GeometryBatch::SubmitExtended;
+        auto& snapshot = payload.modulation;
         auto& extended = snapshot.counts.colors.ground;
         auto& outline = extended.outline;
         auto& request = outline.material.geometry.drawState;
         auto& material = request.uniforms.script.program;
         auto& base = material.base;
-        const MmsHeader header{sizeof(snapshot), 1, MMS_DX12_MATERIAL_MME_MODULATION_MINOR};
+        const MmsHeader header{sizeof(payload), 1, MMS_DX12_MATERIAL_EXTENDED_SCRIPT_MINOR};
         base = {header, generation,
             Device(), app.EnvFileName(), MaterialIdentity(app, draw), MaterialData(draw, shadow), &desc,
             flags, 0};
@@ -2120,7 +2144,13 @@ struct Native {
             commands->DrawIndexedInstanced(draw.count, 1, draw.first, 0, 0);
         };
         if (batch.ready && batch.scripted) {
-            RecordGeometryScript(frame, slot, commands, draw, hostConstants, batch.script, batch.commands, batch.bindings);
+            try {
+                RecordGeometryScript(frame, slot, commands, draw, hostConstants, batch.script, batch.commands, batch.bindings);
+            } catch (...) {
+                // An offscreen callback can only return an MMS error. Do not submit its partially recorded list.
+                frame.scriptRecordingError = std::current_exception();
+                throw;
+            }
         } else if (batch.ready) {
             for (auto& pipeline : batch.pipelines) {
                 frame.materialPipelines.push_back(std::move(pipeline));
@@ -2144,12 +2174,20 @@ struct Native {
         Frame& frame;
         ID3D12Resource* vertices;
         unsigned slot;
-        bool recording = false;
         const MmsDx12ViewportFrameV1_8* scene = nullptr;
         const D3DMATRIX* worldViewProjection = nullptr;
         const D3DMATRIX* worldView = nullptr;
         bool selfShadow = false;
         const GroundShadow* projected = nullptr;
+        bool beforeSceneGeometry = false;
+        OffscreenReplay* afterNestedGeometry = nullptr;
+
+        const CarrierDrawRecord* CarrierRecord(bool accessory, unsigned objectSlot) const {
+            const auto& records = native.carrierRecords;
+            const auto& record = records.objects[(accessory ? kModelSlotCount : 0) + objectSlot];
+            if (record.draw == SIZE_MAX || (beforeSceneGeometry && record.order >= records.firstStandardDraw)) return nullptr;
+            return &record;
+        }
     };
 
     void DescribeViewportMaterials(MMDApp& app) {
@@ -2271,6 +2309,24 @@ struct Native {
         result->flags = result->reserved = 0;
         const std::wstring_view name = item ? item : L"";
         try {
+            if (kind == MMS_DX12_OBJECT_MME_LIGHT_CAPTURE) {
+                if (slot || !name.empty() || bone != -1 || result->h.size < sizeof(MmsDx12MmeLightCaptureV1))
+                    return MMS_E_ARGUMENT;
+                const auto header = result->h;
+                auto& capture = reinterpret_cast<MmsDx12MmeLightCaptureV1&>(*result);
+                capture = replay.native.mmeLightCapture;
+                capture.base.h = header;
+                return MMS_OK;
+            }
+            if (kind == MMS_DX12_OBJECT_SCENE_TURN_CONTEXTS) {
+                if (slot || !name.empty() || bone != -1 || result->h.size < sizeof(MmsDx12SceneTurnContextsV1))
+                    return MMS_E_ARGUMENT;
+                if (!replay.afterNestedGeometry) return MMS_E_NOT_READY;
+                auto& scopes = reinterpret_cast<MmsDx12SceneTurnContextsV1&>(*result);
+                scopes.beforeGeometry = context;
+                scopes.afterGeometry = replay.afterNestedGeometry;
+                return MMS_OK;
+            }
             if (name.empty() && bone == -1 && result->h.minor >= MMS_DX12_OBJECT_MME_MATERIAL_MINOR &&
                 result->h.size >= sizeof(MmsDx12ObjectValueV1_1)) {
                 const bool model = kind == MMS_DX12_OBJECT_MODEL && slot < kModelSlotCount;
@@ -2282,7 +2338,17 @@ struct Native {
                     value.counts = snapshot.sceneCounts;
                     value.modulation = snapshot.sceneModulation;
                     result->flags |= MMS_DX12_OBJECT_MME_MATERIAL;
-                    if (snapshot.sceneColorFrame == replay.native.renderSerial) {
+                    const bool captured = snapshot.sceneColorFrame == replay.native.renderSerial &&
+                                          replay.CarrierRecord(accessory, slot) != nullptr;
+                    if (!captured) {
+                        value.modulation = {neutralModulation, 0};
+                        if (result->h.minor >= MMS_DX12_OBJECT_MME_FLAGS_MINOR &&
+                            result->h.size >= sizeof(MmsDx12ObjectValueV1_3)) {
+                            reinterpret_cast<MmsDx12ObjectValueV1_3&>(*result).mmeFlags = 0;
+                            result->flags |= MMS_DX12_OBJECT_MME_FLAGS;
+                        }
+                    }
+                    if (captured) {
                         if (result->h.minor >= MMS_DX12_OBJECT_MME_COLORS_MINOR &&
                             result->h.size >= sizeof(MmsDx12ObjectValueV1_2)) {
                             reinterpret_cast<MmsDx12ObjectValueV1_2&>(*result).mmeColors = snapshot.sceneColors;
@@ -2298,6 +2364,16 @@ struct Native {
             }
             if (kind == MMS_DX12_OBJECT_LIGHT && slot == 0 && bone == -1) {
                 const auto& light = app.SceneLight();
+                if (name == L"Direction") {
+                    std::copy_n(&replay.native.frameLight.Direction.x, 3, result->values);
+                    result->values[3] = 0;
+                    return MMS_OK;
+                }
+                if (name == L"ShadowViewProjection") {
+                    std::copy_n(replay.frame.fittedShadowMatrix.data(), 16, result->values);
+                    result->flags = MMS_DX12_OBJECT_MATRIX;
+                    return MMS_OK;
+                }
                 const auto* color = name == L"Diffuse" ? &light.Diffuse : name == L"Ambient" ? &light.Ambient :
                     name == L"Specular" ? &light.Specular : nullptr;
                 if (!color) return MMS_E_NOT_FOUND;
@@ -2311,7 +2387,8 @@ struct Native {
                 const auto& object = replay.scene->objects[slot];
                 const bool accessory = object.kind == MMS_DX12_OBJECT_ACCESSORY;
                 const auto& carrier = replay.native.mmeObjectModulation[(accessory ? kModelSlotCount : 0) + object.slot];
-                if (carrier.sceneColorFrame != replay.native.renderSerial) return MMS_E_NOT_FOUND;
+                if (carrier.sceneColorFrame != replay.native.renderSerial || !replay.CarrierRecord(accessory, object.slot))
+                    return MMS_E_NOT_FOUND;
                 auto& snapshot = reinterpret_cast<MmsDx12SceneFixedStateV1&>(*result);
                 std::memcpy(snapshot.lightAmbient, &carrier.sceneFixedAmbient, sizeof(snapshot.lightAmbient));
                 static_assert(sizeof(result->values) == offsetof(D3DMATERIAL9, Power));
@@ -2393,7 +2470,8 @@ struct Native {
             pass->h.minor == MMS_DX12_OFFSCREEN_PASS_GPU_CARRIER_MINOR ||
             pass->h.minor == MMS_DX12_OFFSCREEN_PASS_TEXTURE_MODULATION_CARRIER_MINOR ||
             pass->h.minor == MMS_DX12_OFFSCREEN_PASS_MME_COUNTS_CARRIER_MINOR ||
-            pass->h.minor == MMS_DX12_OFFSCREEN_PASS_MME_MODULATION_CARRIER_MINOR) {
+            pass->h.minor == MMS_DX12_OFFSCREEN_PASS_MME_MODULATION_CARRIER_MINOR ||
+            pass->h.minor == MMS_DX12_OFFSCREEN_PASS_EXTENDED_SCRIPT_CARRIER_MINOR) {
             if (pass->h.size < sizeof(MmsDx12OffscreenPassV1_7)) return MMS_E_ARGUMENT;
             carrier = reinterpret_cast<const MmsDx12OffscreenPassV1_7*>(pass);
             if ((carrier->objectKind != MMS_DX12_OBJECT_MODEL && carrier->objectKind != MMS_DX12_OBJECT_ACCESSORY) ||
@@ -2417,11 +2495,11 @@ struct Native {
             if (SceneTargetSelection::Set(&validate, targets) != MMS_OK) return MMS_E_ARGUMENT;
             extended->targets = validate.active;
         } else if (pass->depthFormat != DXGI_FORMAT_D32_FLOAT) return MMS_E_ARGUMENT;
-        if (replay.recording) return MMS_E_BUSY;
+        if (replay.frame.recordingOffscreen) return MMS_E_BUSY;
         if (!replay.vertices) return MMS_OK;
         if (!replay.scene || !replay.worldViewProjection || !replay.worldView) return MMS_E_NOT_READY;
-        replay.recording = true;
-        struct Guard { bool& recording; ~Guard() { recording = false; } } guard{replay.recording};
+        replay.frame.recordingOffscreen = true;
+        struct Guard { bool& recording; ~Guard() { recording = false; } } guard{replay.frame.recordingOffscreen};
         try { return replay.native.DrawOffscreen(replay, *pass, extended ? &*extended : nullptr, carrier); }
         catch (...) { return MMS_E_FAILED; }
     }
@@ -2481,64 +2559,75 @@ struct Native {
             batch.script.clearColor[3] = batch.script.clearDepth = 1.f;
         }
         const bool shadows = replay.selfShadow;
+        const auto* projected = pass.h.minor >= MMS_DX12_OFFSCREEN_PASS_SHADOW_MINOR ? replay.projected : nullptr;
+        const auto prepareProjected = [&] {
+            if (frame.offscreenProjectedConstantsReady) return;
+            UploadGroundConstants(frame.offscreenProjectedConstants,
+                GeometryConstants(replay.app, *replay.worldViewProjection, *replay.worldView,
+                    replay.scene->world, replay.scene->view, replay.scene->projection,
+                    pass.width, pass.height, shadows), *projected);
+            frame.offscreenProjectedConstantsReady = true;
+        };
         if (carrier) {
             const bool accessory = carrier->objectKind == MMS_DX12_OBJECT_ACCESSORY;
-            const auto found = std::find_if(draws.begin(), draws.end(), [&](const Draw& draw) {
-                return draw.carrierOnly && draw.accessory == accessory && draw.modelSlot == carrier->objectSlot &&
-                    draw.count && draw.materialAmbient[3] > 0;
-            });
-            if (found == draws.end()) return MMS_OK;
-            const auto& draw = *found;
+            const auto* record = replay.CarrierRecord(accessory, carrier->objectSlot);
+            if (!record) return MMS_OK;
+            const auto& draw = draws[record->draw];
             const unsigned pipelineIndex = (draw.twoSided ? 1 : 0) + (draw.additive ? 3 : 0);
             const auto& pipeline = SceneGeometryPipeline(pipelineIndex, extended->targets).desc;
-            const auto mode = BodyEffectMode(draw, shadows);
-            MmsDx12OffscreenDrawV1_12 snapshot{};
+            const auto mode = record->mode;
+            const auto* shadow = mode == MMS_DX12_GEOMETRY_SHADOW ? projected : nullptr;
+            const bool edge = mode == MMS_DX12_GEOMETRY_EDGE;
+            MmsDx12OffscreenDrawV1_20 payload{};
+            auto& snapshot = payload.modulation;
             auto& native = snapshot.counts.colors.ground.outline.material;
             auto& item = native.geometry.drawState.uniforms;
             item.script.program.base = {{sizeof(item), 1, MMS_DX12_MATERIAL_UNIFORMS_MINOR},
-                MaterialIdentity(replay.app, draw), MaterialData(draw), &pipeline,
+                MaterialIdentity(replay.app, draw), MaterialData(draw, shadow), &pipeline,
                 MMS_DX12_OFFSCREEN_SCENE_TARGETS | (draw.alpha ? MMS_DX12_OFFSCREEN_TRANSPARENT : 0u), 0};
             item.script.program.program = batch.Program(replay.app, draw, mode);
             item.script.script = batch.script;
             item.uniforms = UniformContext(replay.app);
             if (pass.h.minor >= MMS_DX12_OFFSCREEN_PASS_GPU_CARRIER_MINOR) {
                 item.script.program.base.h = {sizeof(native.geometry), 1, MMS_DX12_MATERIAL_GPU_UNIFORMS_MINOR};
-                native.geometry.drawState.state = IdentityDrawState();
-                native.geometry.gpu = GpuUniformContext(batch, draw, false);
+                native.geometry.drawState.state = shadow ? shadow->DrawState(pipeline.DSVFormat) : IdentityDrawState();
+                native.geometry.gpu = GpuUniformContext(batch, draw, shadow != nullptr);
                 if (pass.h.minor >= MMS_DX12_OFFSCREEN_PASS_TEXTURE_MODULATION_CARRIER_MINOR) {
                     item.script.program.base.h = {sizeof(native), 1, MMS_DX12_MATERIAL_TEXTURE_MODULATION_MINOR};
                     native.modulation = draw.modulation;
                 }
                 if (pass.h.minor >= MMS_DX12_OFFSCREEN_PASS_MME_COUNTS_CARRIER_MINOR) {
                     item.script.program.base.h = {sizeof(snapshot.counts), 1, MMS_DX12_MATERIAL_MME_COUNTS_MINOR};
-                    snapshot.counts.colors.mmeColors = ReadMmeMaterialColors(replay.app, draw, mode, nullptr);
-                    snapshot.counts.counts = draw.counts;
+                    auto& ground = snapshot.counts.colors.ground;
+                    std::copy_n(draw.fxEdgeColor, 4, ground.outline.edgeColor);
+                    if (shadow) ReadGroundShadowColor(draw, *shadow, ground.groundShadowColor);
+                    snapshot.counts.colors.mmeColors = ReadMmeMaterialColors(replay.app, draw, mode, shadow);
+                    snapshot.counts.counts = mmeObjectModulation[(accessory ? kModelSlotCount : 0) + draw.modelSlot].sceneCounts;
                 }
-                if (pass.h.minor == MMS_DX12_OFFSCREEN_PASS_MME_MODULATION_CARRIER_MINOR) {
+                if (pass.h.minor >= MMS_DX12_OFFSCREEN_PASS_MME_MODULATION_CARRIER_MINOR) {
                     item.script.program.base.h = {sizeof(snapshot), 1, MMS_DX12_MATERIAL_MME_MODULATION_MINOR};
                     snapshot.mmeModulation = CaptureMmeModulation(draw, mode);
+                }
+                if (pass.h.minor == MMS_DX12_OFFSCREEN_PASS_EXTENDED_SCRIPT_CARRIER_MINOR) {
+                    item.script.program.base.h = {sizeof(payload), 1, MMS_DX12_MATERIAL_EXTENDED_SCRIPT_MINOR};
+                    payload.submitExtended = GeometryBatch::SubmitExtended;
                 }
             }
             ComPtr<ID3D12PipelineState> replacement;
             const auto selected = pass.select(pass.user, &item.script.program.base, replacement.GetAddressOf());
             if (selected == MMS_E_NOT_FOUND && !batch.ready) return MMS_OK;
             if (selected != MMS_OK || (bool(replacement) == batch.ready)) return MMS_E_FAILED;
-            const auto constants = frame.offscreenConstants->GetGPUVirtualAddress() +
-                (found - draws.begin()) * 2 * constantStride;
-            BindDrawTextures(commands, draw, replay.slot, false);
+            if (shadow) prepareProjected();
+            const auto constants = shadow ? frame.offscreenProjectedConstants->GetGPUVirtualAddress() +
+                shadow->constantsByDraw[record->draw] * constantStride : frame.offscreenConstants->GetGPUVirtualAddress() +
+                (record->draw * 2 + unsigned(edge)) * constantStride;
+            BindDrawTextures(commands, draw, replay.slot, shadow != nullptr);
             DrawMaterialGeometry(frame, replay.slot, commands, draw, batch, constants, std::move(replacement), nullptr);
             return MMS_OK;
         }
-        const auto* projected = pass.h.minor >= MMS_DX12_OFFSCREEN_PASS_SHADOW_MINOR ? replay.projected : nullptr;
         const ScenePipeline* groundPipeline = nullptr;
         if (projected) {
-            if (!frame.offscreenProjectedConstantsReady) {
-                UploadGroundConstants(frame.offscreenProjectedConstants,
-                    GeometryConstants(replay.app, *replay.worldViewProjection, *replay.worldView,
-                        replay.scene->world, replay.scene->view, replay.scene->projection,
-                        pass.width, pass.height, shadows), *projected);
-                frame.offscreenProjectedConstantsReady = true;
-            }
+            prepareProjected();
             groundPipeline = &GroundShadowPipeline(SceneGeometryPipeline(1, extended->targets).desc, projected->blend, true);
         }
         const int accessorySplit = replay.app.AccessoryRenderSplitOrder();
@@ -2566,7 +2655,8 @@ struct Native {
                 }
                 const auto mode = ground ? MMS_DX12_GEOMETRY_SHADOW : edge ? MMS_DX12_GEOMETRY_EDGE :
                     BodyEffectMode(draw, shadows);
-                MmsDx12OffscreenDrawV1_12 snapshot{};
+                MmsDx12OffscreenDrawV1_20 payload{};
+                auto& snapshot = payload.modulation;
                 auto& extendedDraw = snapshot.counts.colors.ground;
                 auto& outline = extendedDraw.outline;
                 auto& native = outline.material;
@@ -2607,6 +2697,10 @@ struct Native {
                     if (pass.h.minor >= MMS_DX12_OFFSCREEN_PASS_MME_MODULATION_MINOR) {
                         request.h = {sizeof(snapshot), 1, MMS_DX12_MATERIAL_MME_MODULATION_MINOR};
                         snapshot.mmeModulation = CaptureMmeModulation(draw, mode);
+                    }
+                    if (pass.h.minor >= MMS_DX12_OFFSCREEN_PASS_EXTENDED_SCRIPT_MINOR) {
+                        request.h = {sizeof(payload), 1, MMS_DX12_MATERIAL_EXTENDED_SCRIPT_MINOR};
+                        payload.submitExtended = GeometryBatch::SubmitExtended;
                     }
                 } else if (ground) {
                     request.h = {sizeof(item), 1, MMS_DX12_MATERIAL_DRAW_STATE_MINOR};
@@ -2974,6 +3068,8 @@ struct Native {
         }
         const bool selfShadow=(app->PlaybackActive() || app->UsesViewportTool()) &&
             app->state.selfShadowEnabled && app->SelfShadowMode()>0;
+        const bool shadowGeometry = geometry && selfShadow && hasShadowGeometry;
+        PrepareShadowCoverage(*app, f, slot, ticket, shadowGeometry, world, view, projection);
         const auto projected = GroundProjection(*app, view);
         if (projected) for (unsigned i = 0; i < 3; ++i)
             Descriptor(nullptr, f, ProjectedTextureStart + slot * 3 + i);
@@ -3007,8 +3103,12 @@ struct Native {
                 SceneTargetSelection::ReadCarrierTextureModulations, SceneTargetSelection::ReadDrawMaterialCounts};
             pluginUsed |= plugins::PrepareDx12ViewportFrame(base, effectClocks, &targets, sampleInfo) == MMS_OK;
         }
-        if (viewportPass) CaptureSceneCarriers(*app, carriers);
-        PrepareShadow(*app, f, slot, ticket, geometry && selfShadow && !shadowVertices.empty(),
+        if (viewportPass) {
+            CaptureSceneCarriers(*app, carriers);
+            CaptureCarrierDrawRecords(*app, shadowGeometry);
+            CaptureMmeLight(*app, f, world, view);
+        }
+        PrepareShadow(*app, f, slot, ticket, shadowGeometry,
             world, view, projection, wvp, wv);
         auto& aa=aaFrames[slot];
         auto& previous=aaFrames[aaSamples?aaLastSlot:slot];
@@ -3064,8 +3164,11 @@ struct Native {
             auto& base = preprocess.replay.preview.accumulation.lighting.geometry.base;
             base.commands = f.list.Get(); base.depth = preprocessDepth; base.colorRtv = viewportRtv;
             if (geometry) SetViewportGeometry(preprocess.replay.preview, f, ticket);
-            OffscreenReplay preprocessScene{*this, *app, f, base.vertices, slot, false, &preprocess, &motionWvp, &wv, selfShadow,
-                projected ? &*projected : nullptr};
+            OffscreenReplay preprocessScene{*this, *app, f, base.vertices, slot, &preprocess, &motionWvp, &wv, selfShadow,
+                projected ? &*projected : nullptr, true};
+            auto completedTurn = preprocessScene;
+            completedTurn.beforeSceneGeometry = false;
+            preprocessScene.afterNestedGeometry = &completedTurn;
             preprocess.replay.offscreen = &preprocessScene;
             preprocess.replay.recordOffscreen = RecordOffscreen;
             sceneSelection.hostColor = f.color.Get();
@@ -3350,7 +3453,7 @@ struct Native {
             }
             uint32_t requestNextFrame = 0;
             viewport.requestNextFrame = &requestNextFrame;
-            OffscreenReplay replay{*this, *app, f, frame.vertices, slot, false, &sceneViewport, &motionWvp, &wv, selfShadow,
+            OffscreenReplay replay{*this, *app, f, frame.vertices, slot, &sceneViewport, &motionWvp, &wv, selfShadow,
                 projected ? &*projected : nullptr};
             offscreenViewport.offscreen = &replay;
             offscreenViewport.recordOffscreen = RecordOffscreen;
@@ -3469,6 +3572,7 @@ struct Native {
             Check12(f.timestampList->Close(), "native GPU timing marker close");
             lists.insert(lists.begin(), f.timestampList.Get());
         }
+        if (f.scriptRecordingError) std::rethrow_exception(f.scriptRecordingError);
         skin.Queue()->ExecuteCommandLists(static_cast<UINT>(lists.size()), lists.data());
         const bool retained = !geometry || skin.RetainForQueuedGraphics(ticket);
         // The preview admission fence also covers the skinning slot's reuse
