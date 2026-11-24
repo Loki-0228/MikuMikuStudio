@@ -1155,19 +1155,23 @@ static void RunPhysicsFrame(MMDApp* app, unsigned char selActive, float timeline
         if (auto* native = dynamic_cast<DynamicsWorld*>(world))
             native->SetRateCompensation(simulationRate);
 #endif
-        // Cache the list of PlaybackSpringConstraint pointers so we avoid
-        // 875 dynamic_cast calls every frame.  The list is rebuilt only when
-        // the constraint count or the world pointer changes (model load/unload).
+        // Cache PlaybackSpringConstraint pointers so we avoid 875 dynamic_cast
+        // calls every frame.  The list is rebuilt only when the constraint
+        // count or the world pointer changes (model load/unload).
+        // cachedJointSprings contains only constraints with at least one
+        // spring axis enabled; SetSolverParameters is spring-specific tuning
+        // and has no effect on pure-limit joints.
         static btDiscreteDynamicsWorld* cachedSpringWorld = nullptr;
         static int cachedSpringCount = -1;
-        static std::vector<PlaybackSpringConstraint*> cachedSprings;
+        static std::vector<PlaybackSpringConstraint*> cachedJointSprings;
         if (cachedSpringWorld != world ||
             cachedSpringCount != world->getNumConstraints()) {
-            cachedSprings.clear();
+            cachedJointSprings.clear();
             for (int i = 0; i < world->getNumConstraints(); ++i)
                 if (auto* joint = dynamic_cast<PlaybackSpringConstraint*>(
                         world->getConstraint(i)))
-                    cachedSprings.push_back(joint);
+                    if (joint->HasAnySprings())
+                        cachedJointSprings.push_back(joint);
             cachedSpringWorld = world;
             cachedSpringCount = world->getNumConstraints();
         }
@@ -1178,7 +1182,7 @@ static void RunPhysicsFrame(MMDApp* app, unsigned char selActive, float timeline
         if (tuningChanged) {
             prevJointErp = tuned.jointErp;
             prevSpringCfm = tuned.cfm;
-            for (auto* joint : cachedSprings)
+            for (auto* joint : cachedJointSprings)
                 joint->SetSolverParameters(tuned.jointErp, tuned.cfm);
         }
     }

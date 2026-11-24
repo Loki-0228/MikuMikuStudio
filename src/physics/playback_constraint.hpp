@@ -27,6 +27,14 @@ public:
         getTranslationalLimitMotor()->m_restitution = jointErp;
         cfm_ = cfm;
     }
+    // Returns true when at least one spring axis is enabled.  Used by the
+    // per-frame solver-parameter loop to skip joints that carry no spring
+    // force, so their ERP and CFM stay at the global solver defaults.
+    bool HasAnySprings() const noexcept {
+        for (int axis = 0; axis < 6; ++axis)
+            if (m_springEnabled[axis]) return true;
+        return false;
+    }
     bool SpringEnabled(int axis) const noexcept { return m_springEnabled[axis]; }
     float SpringStiffness(int axis) const noexcept { return m_springStiffness[axis]; }
     float SpringDamping(int axis) const noexcept { return m_springDamping[axis]; }
