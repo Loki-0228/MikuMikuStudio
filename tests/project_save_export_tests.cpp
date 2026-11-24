@@ -1326,11 +1326,13 @@ void PrepublicationSaveTest(MMDApp* app, const std::wstring& mode) {
 }
 }
 #include "model_load_view_checks.hpp"
+#include "import_panel_checks.inc"
 int wmain(int argc, wchar_t** argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     std::puts("SAVE_TEST phase=start");
     const auto* editorModelPath = _wgetenv(L"MMS_EDITOR_MODEL_LOAD_VIEW_TEST");
-    if (editorModelPath) {
+    const auto* importPanelPath = _wgetenv(L"MMS_IMPORT_PANEL_TEST");
+    if (editorModelPath || importPanelPath) {
         Check(!build_profile::original, "editor history import requires a modern build");
         constexpr size_t prefix = _countof(isolated_test_desktop::childOption) - 1;
         const bool child = argc == 3 && !wcsncmp(argv[1], isolated_test_desktop::childOption, prefix);
@@ -1434,6 +1436,12 @@ int wmain(int argc, wchar_t** argv) {
         CheckEditorModelLoadView(app, editorModelPath);
         ShutdownCleanup(app); g_Block = nullptr; delete app; UnhookWindowsHookEx(hook);
         std::printf("PASS ordinary editor model import checks=%u\n", checks);
+        return 0;
+    }
+    if (importPanelPath) {
+        import_panel_checks::Run(app, importPanelPath);
+        ShutdownCleanup(app); g_Block = nullptr; delete app; UnhookWindowsHookEx(hook);
+        std::printf("PASS import panel mode switch checks=%u\n", checks);
         return 0;
     }
 #endif

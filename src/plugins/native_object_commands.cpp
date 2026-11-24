@@ -62,6 +62,7 @@ thread_local MMDApp* pendingUi = nullptr;
 struct SelectionToken {
     MmsId model{}, accessory{}, scopeAccessory{};
     bool cameraMode = true;
+    bool enterImportedModelPanel = false;
     int globalScope = 0;
 };
 thread_local SelectionToken pendingSelection;
@@ -269,17 +270,49 @@ void AccessoryReadout(MMDApp& app) {
         if (!SendMessageW(edit, EM_GETMODIFY, 0, 0)) SetWindowTextA(edit, text);
     }
 }
-bool RefreshUi(MMDApp& app, SharedHistory& history, const scene_history_ui::Selection& selection) {
+bool RefreshUi(MMDApp& app, SharedHistory& history, SelectionToken& token) {
+    const auto selection = ResolveSelection(app, token);
     const auto main = app.MainWindow();
     const auto previousModels = SendDlgItemMessageW(main, 436, CB_GETCOUNT, 0, 0);
     const auto previousAccessories = SendDlgItemMessageW(main, 471, CB_GETCOUNT, 0, 0);
     const bool wasCameraMode = app.CameraMode() != 0;
     const auto* previousModel = wasCameraMode ? nullptr : app.SelectedModel();
+    // This refresh is the editor import that must switch the camera panel into
+    // the model panel. The legacy LoadModelFile body runs the same transition
+    // by hand (RebuildModelModePanelForImport + PostLanguageSweep + ...); the
+    // history path publishes the state, so it has to reproduce every step here.
+    // The token is consumed below, so remember the request first.
+    const bool importedModelPanel = token.enterImportedModelPanel;
+    // A successful import rebuilds the model panel below, but RefreshObjectLists
+    // has already published the model-mode state by then, so the camera pivot
+    // that the panel switch must compensate for has to be captured first.
+    float importedPanelFocus[3] = {0.0f, 0.0f, 0.0f};
+    bool hasImportedPanelFocus = false;
+    if (importedModelPanel && app.CameraMode()) {
+        ResolveFrameFocus(&app, static_cast<int>(app.CameraReferenceMode()), importedPanelFocus);
+        hasImportedPanelFocus = true;
+    }
     const auto result = scene_history_ui::RefreshObjectLists(app, selection, history.UndoCount() != 0, history.RedoCount() != 0);
     if (result != scene_history_ui::Result::Ok) {
         ScheduleUi(app);
         runtime_log::Write("PLUGIN_ABI object list refresh pending: %d", static_cast<int>(result));
         return false;
+    }
+    // The panel writers below (and the paint paths they invalidate) read the
+    // selected model once the list reports model mode; a published list that
+    // lost its model would fault there. Repair that pair before any panel write.
+    if (!app.CameraMode() && app.SelectedModel() == nullptr) {
+        app.CameraMode() = 1;
+        app.SetSelectedModelSlot(0);
+        app.MainModelComboSelection() = 0;
+        app.EditMode() = ViewportEditMode::None;
+    }
+    // A later readout failure retries the lists, but must not reapply the camera key.
+    if (importedModelPanel) {
+        token.enterImportedModelPanel = false;
+        if (selection.model && !app.CameraMode() && app.SelectedModel() == selection.model)
+            RebuildModelModePanelForImport(&app,
+                hasImportedPanelFocus ? importedPanelFocus : nullptr);
     }
     const bool modelCountChanged = previousModels != SendDlgItemMessageW(main, 436, CB_GETCOUNT, 0, 0);
     const bool modeChanged = wasCameraMode != bool(app.CameraMode());
@@ -292,6 +325,12 @@ bool RefreshUi(MMDApp& app, SharedHistory& history, const scene_history_ui::Sele
         if (!app.CameraMode() && app.SelectedModel() != previousModel) {
             PostLoadInit(app.SelectedModel());
             RefreshBoneModePanel(&app);
+            // The legacy LoadModelFile body leaves the model panel's shadow
+            // toggle checked after a load. PostLoadInit echoes the record's
+            // toon flag instead, so an ordinary import would otherwise land on
+            // a different panel state than the reference transition.
+            if (importedModelPanel && app.SelectedModel() != nullptr)
+                SendMessageA(GetDlgItem(main, panel::kShadowCheckbox), BM_SETCHECK, 1, 0);
         }
         PostModelReload2(&app);
         EnsureInterpChannelCombo(&app);
@@ -302,7 +341,14 @@ bool RefreshUi(MMDApp& app, SharedHistory& history, const scene_history_ui::Sele
     // Metadata edits keep the same object pointers/counts, but order/name
     // changes invalidate the cached timeline labels and row-to-slot mapping.
     // Rebuild only the camera-mode list; this path never seeks or evaluates.
-    if (app.CameraMode() && app.Renderer() && app.PanelDC()) PostLanguageSweep(&app);
+    // The editor import additionally has to paint the model display tree once,
+    // which is what the legacy LoadModelFile body does right after it switches
+    // panels. Without it the list keeps the camera rows while the rest of the
+    // panel already reports model mode.
+    const bool paintImportedModelList =
+        importedModelPanel && !app.CameraMode() && app.SelectedModel() != nullptr;
+    if (app.Renderer() && app.PanelDC() && (app.CameraMode() || paintImportedModelList))
+        PostLanguageSweep(&app);
     EnableMenuItem(GetMenu(main), 249, MF_BYCOMMAND |
         (SendDlgItemMessageW(main, 471, CB_GETCOUNT, 0, 0) > 0 ? MF_ENABLED : MF_GRAYED));
     AccessoryReadout(app);
@@ -320,8 +366,8 @@ bool RefreshUi(MMDApp& app, SharedHistory& history, const scene_history_ui::Sele
     if (audioReady && pendingUi == &app) { pendingUi = nullptr; hasPendingSelection = false; }
     return audioReady;
 }
-bool RefreshPublishedUi(MMDApp& app, SharedHistory& history, const SelectionToken& selection) noexcept {
-    const auto result = Boundary([&]() -> MmsResult { return RefreshUi(app, history, ResolveSelection(app, selection)) ? MMS_OK : MMS_E_FAILED; });
+bool RefreshPublishedUi(MMDApp& app, SharedHistory& history, SelectionToken selection) noexcept {
+    const auto result = Boundary([&]() -> MmsResult { return RefreshUi(app, history, selection) ? MMS_OK : MMS_E_FAILED; });
     if (result != MMS_OK) ScheduleUi(app, &selection);
     return result == MMS_OK;
 }
@@ -664,10 +710,10 @@ bool TryImport(MMDApp* app, const wchar_t* path, bool model, bool showInfo,
             change = RetainedSceneObject::ImportAccessory(*app, slot, prepared, std::move(textures), std::move(texturePublication));
         }
         auto selection = CaptureSelectionToken(*app);
+        const bool editorModel = model && ordinaryResult && !pluginCall;
         bool warnAboutBudget = false;
         {
             Publication allow(scope);
-            const bool editorModel = model && ordinaryResult && !pluginCall;
             const auto unrecordedImport = editorModel ? change : nullptr;
             MmsResult admission = MMS_OK;
             if (ordinary) {
@@ -699,6 +745,7 @@ bool TryImport(MMDApp* app, const wchar_t* path, bool model, bool showInfo,
         }
         const auto object = SceneObjectIdentity(pointer);
         const auto id = object.id;
+        selection.enterImportedModelPanel = editorModel && selection.cameraMode;
         if (model) { selection.model = id; selection.cameraMode = false; app->EditMode() = ViewportEditMode::Bone; }
         else selection.accessory = id;
         if (ordinary) {

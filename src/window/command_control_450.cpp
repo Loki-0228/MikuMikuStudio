@@ -129,7 +129,6 @@
 #include <string_view>
 #include "mikumikustudio/autosave.hpp"
 #include "mikumikustudio/bake_ui_lock.hpp"
-#include "mikumikustudio/bone_parent_coordinates.hpp"
 #include "mikumikustudio/native_edit_history.hpp"
 #include "mikumikustudio/plugin_scene.hpp"
 #include "mikumikustudio/plugin_storage.hpp"
@@ -372,10 +371,11 @@ struct PoseResetReadout {
         std::memcpy(position.data(), bones[bone].trans, sizeof(position));
         std::memcpy(rotation.data(), bones[bone].rotQuat, sizeof(rotation));
         scale = bone_scale::Pose(model, bone);
+        // The reset target is the zero animation displacement (original
+        // parity), so the replacement captions echo exactly what
+        // PostViewRefresh shows after the commit.
         for (int axis = 0; axis < 3; ++axis) {
-            const float offset = BoneParentBindOffset(model, bone, axis);
-            if (!std::isfinite(offset)) return MMS_E_ARGUMENT;
-            sprintf_s(text[axis].data(), text[axis].size(), "%1.2f", double(offset));
+            sprintf_s(text[axis].data(), text[axis].size(), "%1.2f", 0.0);
             sprintf_s(text[axis + 3].data(), text[axis + 3].size(), "%1.1f", 0.0);
             sprintf_s(text[axis + 6].data(), text[axis + 6].size(), "%1.2f", 1.0);
         }
@@ -738,6 +738,20 @@ void CmdControl450(MMDApp* app, HWND hwnd, std::uint16_t id,
     if (id >= 494 && id <= 498 &&
         (app->SelectedModelSlot() >= kModelSlotCount || ActiveModel(app) == nullptr))
         return;
+    // The four bone-mode buttons (490..493) write the model panel's mode row
+    // and then refresh the panel/list readouts. A stale model panel without a
+    // selected model - the state an interrupted import or delete publication
+    // leaves behind - would make that refresh and the following paint
+    // dereference a null model. That null dereference is the reported crash on
+    // the merged select button, so restore the camera panel the window is
+    // actually showing before any mode write.
+    if (id >= 490 && id <= 493 &&
+        (app->SelectedModelSlot() >= kModelSlotCount || ActiveModel(app) == nullptr)) {
+        app->CameraMode() = 1;
+        app->EditMode() = ViewportEditMode::None;
+        RefreshBoneModePanel(app);
+        return;
+    }
 #if !MMD_ORIGINAL_PROFILE
     if(id==495||id==497||id==498)if(auto* history=plugins::BoundNativePoseHistory(app)) {
         ApplyBoundPoseCommand(*app,*history,id);return;
