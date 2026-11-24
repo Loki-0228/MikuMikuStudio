@@ -27,6 +27,10 @@ bool ReadD3D12CaptureSurface(MMDApp*, IDirect3DSurface9*, int width, int height,
 void FinishD3D12VideoExport(MMDApp*) noexcept;
 void InvalidateD3D12MaterialPreview() noexcept;
 void ShutdownD3D12Native();
+// Whether the native DX12 preview can present in this process. The viewport
+// backend switch is disabled when this is false, so a machine without a usable
+// D3D12 device cannot offer an unavailable backend.
+bool D3D12NativeAvailable();
 // Keep the preview device, pipelines and textures while another renderer owns
 // the main window; ResumeD3D12Native is unnecessary because the next eligible
 // frame resumes inside RenderD3D12Viewport.

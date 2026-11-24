@@ -457,6 +457,7 @@ struct Native {
     bool hasShadowGeometry = false;
     std::vector<MmsDx12ViewportMaterialV1> viewportMaterials;
     std::vector<MmsDx12ViewportMaterialStyleV1> viewportMaterialStyles;
+    std::vector<MmsDx12ViewportMaterialShadowV1> viewportMaterialShadows;
     std::vector<MmsDx12SceneObjectV1> viewportObjects;
     std::vector<uint32_t> viewportAssignmentMaterialCounts;
     std::vector<uint32_t> viewportDrawMaterialCounts;
@@ -2211,15 +2212,21 @@ struct Native {
     void DescribeViewportMaterials(MMDApp& app) {
         viewportMaterials.clear();
         viewportMaterialStyles.clear();
+        viewportMaterialShadows.clear();
         viewportMaterialIdentities.clear();
         viewportMaterials.reserve(draws.size());
         viewportMaterialStyles.reserve(draws.size());
+        viewportMaterialShadows.reserve(draws.size());
         viewportMaterialIdentities.reserve(draws.size());
         for (const auto& draw : draws) {
             if (!draw.count || draw.carrierOnly) continue;
             viewportMaterials.push_back(MaterialData(draw));
             viewportMaterialStyles.push_back({draw.toonTexture, draw.sphereTexture, draw.sphereMode,
                 offsetof(gpu::Output, additionalUv)});
+            // The same MMD material flags the native shadow map obeys, so a
+            // plugin can stop shadowing materials the model author excluded.
+            viewportMaterialShadows.push_back({(draw.receivesShadow ? MMS_DX12_VIEWPORT_MATERIAL_RECEIVES_SELF_SHADOW : 0u) |
+                (draw.castsShadow ? MMS_DX12_VIEWPORT_MATERIAL_CASTS_SELF_SHADOW : 0u)});
             viewportMaterialIdentities.push_back(MaterialIdentity(app, draw));
         }
     }
@@ -3176,6 +3183,7 @@ struct Native {
             else {
                 viewportMaterials.clear();
                 viewportMaterialStyles.clear();
+                viewportMaterialShadows.clear();
                 viewportMaterialIdentities.clear();
             }
             auto* preprocessDepth = f.depth.Get();
@@ -3492,6 +3500,8 @@ struct Native {
             pluginUsed = true;
             const MmsSpan styles{viewportMaterialStyles.data(), viewportMaterialStyles.size(),
                 sizeof(MmsDx12ViewportMaterialStyleV1), 1};
+            const MmsSpan materialShadows{viewportMaterialShadows.data(), viewportMaterialShadows.size(),
+                sizeof(MmsDx12ViewportMaterialShadowV1), 1};
             auto outputs = sceneTargets;
             outputs.h = {sizeof(outputs), 1, 0};
             if (!outputs.colorCount) outputs.colorCount = 1;
@@ -3507,7 +3517,8 @@ struct Native {
             }
             const auto& images = sceneSelection.postprocessImages;
             const MmsSpan postprocessImages{images.data(), images.size(), sizeof(MmsDx12PostprocessImageV1), 1};
-            const auto result = plugins::RecordDx12ViewportPass(frame, effectClocks, styles, outputs, postprocessImages, sampleInfo);
+            const auto result = plugins::RecordDx12ViewportPass(frame, effectClocks, styles, materialShadows,
+                outputs, postprocessImages, sampleInfo);
             Check12(Device()->GetDeviceRemovedReason(), "native viewport device removed during callback");
             const auto closed = f.effectList->Close();
             const bool postprocessed = result == MMS_OK && SUCCEEDED(closed);
@@ -3809,6 +3820,12 @@ bool WaitD3D12Native(){
     try{native->WaitAll();return true;}
     catch(const std::exception& e){status=e.what();return false;}
 }
+bool D3D12NativeAvailable(){
+    // A rejected device, an ineligible adapter or a forced D3D9 viewport means
+    // the DX12 preview cannot present; do not offer the backend switch.
+    return enabled && !plugins::Dx9ViewportFallbackActive() &&
+        !legacy_mmd_plugin::RequiresD3D9Rendering();
+}
 void ShutdownD3D12Native(){
     // Scene mutations suppress frames until they finish, so the last presented
     // preview frame must stay visible through the mutation. The deferred
@@ -4052,6 +4069,7 @@ void InvalidateD3D12MaterialPreview() noexcept {}
 void ShutdownD3D12Native() {}
 void SuspendD3D12Native() {}
 void ForgetD3D12Model() {}
+bool D3D12NativeAvailable() { return false; }
 void QuiesceD3D12Postprocess() noexcept {}
 bool ValidateD3D12Native(const wchar_t*) {return false;}
 const char* D3D12NativeStatus() {return status;}

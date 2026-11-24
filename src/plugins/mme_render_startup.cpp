@@ -1,4 +1,5 @@
 #include "mikumikustudio/mme_render_startup.hpp"
+#include "mikumikustudio/d3d12_native.hpp"
 #include "common.hpp"
 #include "../app/settings_json.hpp"
 #include <d3d9on12.h>
@@ -32,8 +33,13 @@ bool Dx9ViewportFallbackActive() noexcept {
 }
 MmsResult QueryViewportBackendPreference(MmsViewportBackendPreferenceV1* out) noexcept {
     if (!Valid(out)) return MMS_E_ARGUMENT;
+    // Lock the switch when this process has no usable native DX12 preview, so
+    // the assignment window greys out "切换到 DX12".  The struct layout stays
+    // unchanged for plugins built against the current SDK.
+    const bool dx12Available = mikumikustudio::D3D12NativeAvailable();
     *out = {Header<MmsViewportBackendPreferenceV1>(), dx9Locked || dx9Preferred,
-        dx9Preferred && state.actualBackend == MMS_MME_BACKEND_D3D9ON12, dx9Locked};
+        dx9Preferred && state.actualBackend == MMS_MME_BACKEND_D3D9ON12,
+        static_cast<uint32_t>(dx9Locked || !dx12Available)};
     return MMS_OK;
 }
 MmsResult SetDx9ViewportPreference(bool preferDx9) noexcept {
