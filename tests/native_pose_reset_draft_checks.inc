@@ -47,10 +47,11 @@ struct PoseResetDraftPanel {
         for (int i = 0; i < 9; ++i) if (!Text(Field(i), "99.25") || !Modified(Field(i))) return false;
         return true;
     }
-    void Expected(bool parented) const {
-        const char* positions[3] = {"3.00", "4.00", "5.00"};
-        for (int i = 0; i < 9; ++i) Check(Text(Field(i), i < 3 ? (parented ? positions[i] : "0.00") : i < 6 ? "0.0" : "1.00") && !Modified(Field(i)),
-            "495 publishes zero local pose plus independent parent bind offsets and unit scale to all nine cleared drafts");
+    void Expected(bool /*parented*/) const {
+        // Original parity: the reset target is the zero animation displacement,
+        // so every position caption is 0.00 regardless of the parent bind offset.
+        for (int i = 0; i < 9; ++i) Check(Text(Field(i), i < 3 ? "0.00" : i < 6 ? "0.0" : "1.00") && !Modified(Field(i)),
+            "495 publishes the zero animation displacement and unit scale to all nine cleared drafts");
         Check(Text(unrelated, "unrelated pending") && Modified(unrelated), "495 leaves unrelated input and its draft authorization intact");
     }
 };

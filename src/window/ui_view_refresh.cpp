@@ -47,7 +47,6 @@
 #include "mikumikustudio/frame_presentation.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
 #include "mikumikustudio/model.hpp"
-#include "mikumikustudio/bone_parent_coordinates.hpp"
 #include "mikumikustudio/panel_controls.hpp"
 #include "mikumikustudio/ui_control_readout.hpp"
 #if !MMD_ORIGINAL_PROFILE
@@ -256,11 +255,14 @@ void PostViewRefresh(MMDApp* app) {
         display = reinterpret_cast<const float*>(bone->trans);  // +0x144/+0x148
         quat = reinterpret_cast<const float*>(bone->rotQuat);
     }
-    sprintf_s(text, 0x100, "%1.2f", static_cast<double>(display[0] + BoneParentBindOffset(model,boneIdx,0)));
+    // Original parity: the three position boxes show the animation displacement
+    // (bone->trans) alone.  They must not add the parent bind offset: an unmoved
+    // bone has to read 0.00 exactly like the original editor.
+    sprintf_s(text, 0x100, "%1.2f", static_cast<double>(display[0]));
     SetReadoutText(app, GetDlgItem(hwnd, panel::kReadoutPosXEdit), text);
-    sprintf_s(text, 0x100, "%1.2f", static_cast<double>(display[1] + BoneParentBindOffset(model,boneIdx,1)));
+    sprintf_s(text, 0x100, "%1.2f", static_cast<double>(display[1]));
     SetReadoutText(app, GetDlgItem(hwnd, panel::kReadoutPosYEdit), text);
-    sprintf_s(text, 0x100, "%1.2f", static_cast<double>(display[2] + BoneParentBindOffset(model,boneIdx,2)));
+    sprintf_s(text, 0x100, "%1.2f", static_cast<double>(display[2]));
     SetReadoutText(app, GetDlgItem(hwnd, panel::kReadoutPosZEdit), text);
 
     // The original code hard-imports D3DXMatrixRotationQuaternion and calls it

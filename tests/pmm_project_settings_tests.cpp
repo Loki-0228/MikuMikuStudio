@@ -44,7 +44,6 @@
 #include "mikumikustudio/pmm_project_settings.hpp"
 #include "mikumikustudio/view_options.hpp"
 #include "mikumikustudio/bone_scale.hpp"
-#include "mikumikustudio/bone_parent_coordinates.hpp"
 #include "mikumikustudio/rotation_edit.hpp"
 #include "mikumikustudio/model.hpp"
 #include "mikumikustudio/model_order_projection.hpp"
@@ -2300,7 +2299,7 @@ void BatchBoneNumericRoundtrip(MMDApp& app, const std::filesystem::path& directo
             model.boneTable[0].trans[0], model.boneTable[1].trans[0], model.boneTable[2].trans[0]);
         Check(match, "both selected bones change and unrelated bone stays untouched");
     };
-    const float first = 6 - BoneParentBindOffset(raw, 0, 0), second = 6 - BoneParentBindOffset(raw, 1, 0);
+    const float first = 6, second = 6;
     SendMessageW(draft(panel::kReadoutPosXEdit, "6"), WM_KILLFOCUS, reinterpret_cast<WPARAM>(main), 0);
     checkX(first, second);
     Check(model.bonePhysicsState[0] && model.bonePhysicsState[1], "numeric focus loss marks both bones for registration");
@@ -2367,8 +2366,8 @@ void BatchBoneNumericRoundtrip(MMDApp& app, const std::filesystem::path& directo
     batchNumericDialog = true;
     SendMessageW(main, WM_COMMAND, 300, 0);
     batchNumericDialog = false;
-    Check(model.boneTable[0].trans[1] + BoneParentBindOffset(raw, 0, 1) == 12 &&
-          model.boneTable[1].trans[1] + BoneParentBindOffset(raw, 1, 1) == 12,
+    Check(model.boneTable[0].trans[1] == 12 &&
+          model.boneTable[1].trans[1] == 12,
           "ordinary numeric dialog changes the edited field for both bones");
     const auto stale = draft(panel::kReadoutPosXEdit, "99");
     model.boneSelection[1] = 0;

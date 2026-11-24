@@ -1,6 +1,5 @@
 // Hidden full-window regression: PMM camera mode retains a loaded model target;
 // rotation-only bones accept and reset a modified numeric translation draft.
-#include "mikumikustudio/bone_parent_coordinates.hpp"
 #include "mikumikustudio/background_save.hpp"
 #include "../src/plugins/native_pose_scope.hpp"
 void CheckModelEditControls(mikumikustudio::MMDApp* app, const wchar_t* directory) {
@@ -94,7 +93,7 @@ void CheckModelEditControls(mikumikustudio::MMDApp* app, const wchar_t* director
     for (int axis = 0; axis < 3; ++axis) {
         const auto edit = GetDlgItem(app->MainWindow(), panel::kReadoutPosXEdit + axis);
         char input[64]{};
-        std::snprintf(input, sizeof(input), "%.6f", BoneParentBindOffset(model, bone, axis) + 2.5f);
+        std::snprintf(input, sizeof(input), "%.6f", 2.5f);
         SetWindowTextA(edit, input);
         SendMessageW(edit, EM_SETMODIFY, TRUE, 0);
         CommitEditControlTail(app, edit);

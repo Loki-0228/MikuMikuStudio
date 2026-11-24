@@ -8,7 +8,6 @@
 #include "mikumikustudio/bone_scale.hpp"
 #include "mikumikustudio/autosave.hpp"
 #include "mikumikustudio/bake_ui_lock.hpp"
-#include "mikumikustudio/bone_parent_coordinates.hpp"
 #include "mikumikustudio/bone_edit_axes.hpp"
 #include "mikumikustudio/bone_rotation_readout.hpp"
 #include "mikumikustudio/d3dx_dyn.hpp"
@@ -54,7 +53,7 @@ void ReplacePositionDraft(MMDApp& app, int axis) noexcept {
         const auto* edited = record->bonePhysicsState;
         const float* display = (edited == nullptr || edited[record->selectedBone] == 0) &&
             app.PlaybackPhysicsMode() == 3 && bone.hasRigidBody ? bone.ikBackup : bone.trans;
-        value = display[axis] + BoneParentBindOffset(model, record->selectedBone, axis);
+        value = display[axis];
     }
     if (!std::isfinite(value)) return;
     const HWND owner = app.FloatingWindow() ? app.FloatingWindow() : app.MainWindow();
@@ -569,7 +568,7 @@ MmsResult ApplyBoneBatch(MMDApp& app, const BoneBatchInput& input) noexcept {
             if (BonePoseChannelAllowed(model, i, false)) {
                 for (int axis = 0; axis < 3; ++axis) if (input.position[axis]) {
                     const float value = input.resetPosition ? 0.f :
-                        *input.position[axis] - BoneParentBindOffset(raw, i, axis);
+                        *input.position[axis];
                     if (!std::isfinite(value)) return MMS_E_ARGUMENT;
                     changed |= value != target.position[axis] || PhysicsResetTakeover(app, model, i);
                     target.position[axis] = value;
@@ -672,7 +671,7 @@ struct BoneNumericEdit::Impl {
     mdl::BoneRecord* bones = nullptr;
     unsigned char* flags = nullptr;
     unsigned char dirty = 0;
-    std::array<float, 3> position{}, offset{};
+    std::array<float, 3> position{};
     std::array<float, 4> rotation{};
     std::array<float, 6> values{};
     bool quaternionInput = false;
@@ -696,8 +695,6 @@ struct BoneNumericEdit::Impl {
             std::memcmp(bones[bone].trans, position.data(), sizeof(position)) ||
             std::memcmp(bones[bone].rotQuat, rotation.data(), sizeof(rotation)) ||
             bone_scale::Pose(model, bone) != scale) return false;
-        for (int axis = 0; axis < 3; ++axis)
-            if (BoneParentBindOffset(model, bone, axis) != offset[axis]) return false;
         return true;
     }
 };
@@ -744,10 +741,7 @@ MmsResult BoneNumericEdit::Begin(MMDApp& app, SharedHistory& history, bool quate
             y = std::atan2(matrix.m[2][0], matrix.m[2][2]);
             z = std::atan2(matrix.m[0][1], matrix.m[1][1]);
         } else y = std::atan2(-matrix.m[0][2], matrix.m[0][0]);
-        for (int axis = 0; axis < 3; ++axis) {
-            next->offset[axis] = BoneParentBindOffset(next->model, next->bone, axis);
-            next->values[axis] = next->position[axis] + next->offset[axis];
-        }
+        for (int axis = 0; axis < 3; ++axis) next->values[axis] = next->position[axis];
         next->values[3] = x * toDegrees; next->values[4] = -y * toDegrees; next->values[5] = -z * toDegrees;
         for (float value : next->values) if (!std::isfinite(value)) return MMS_E_ARGUMENT;
         impl_ = std::move(next); return MMS_OK;
@@ -780,7 +774,7 @@ MmsResult BoneNumericEdit::ApplyValues(const std::array<float, 6>& values,
         // Preserve untouched components exactly, including the original
         // quaternion when the dialog's Euler values were not edited.
         for (int axis = 0; axis < 3; ++axis) if (values[axis] != session->values[axis])
-            position[axis] = values[axis] - session->offset[axis];
+            position[axis] = values[axis];
         if ((quaternion && !order) != session->quaternionInput) return MMS_E_ARGUMENT;
         if (quaternion) {
             std::copy_n(quaternion, rotation.size(), rotation.begin());

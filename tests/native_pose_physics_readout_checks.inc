@@ -37,11 +37,14 @@ bool PhysicsFieldText(HWND owner, int id, const char* expected) {
     return field && GetWindowTextA(field, actual, sizeof actual) >= 0 && !std::strcmp(actual, expected);
 }
 void PhysicsReadoutExpected(PositionDraftPanel& panel, bool authored, bool resetX = false) {
-    const char* authoredPosition[3] = {resetX ? "3.00" : "4.25", "1.50", "8.75"};
-    const char* backupPosition[3] = {"24.50", "26.25", "-18.50"};
+    // Original parity: the position boxes show the pose source's animation
+    // displacement alone; the fixture's child-minus-parent bind offset is not
+    // part of the caption.
+    const char* authoredPosition[3] = {resetX ? "0.00" : "1.25", "-2.50", "3.75"};
+    const char* backupPosition[3] = {"21.50", "22.25", "-23.50"};
     for (int axis = 0; axis < 3; ++axis)
         Check(panel.Text(axis, authored ? authoredPosition[axis] : backupPosition[axis]),
-            "real inspector position EDIT uses the selected pose source plus the parent bind offset");
+            "real inspector position EDIT shows the selected pose source's animation displacement");
     Check(PhysicsFieldText(panel.owner, panel::kReadoutRotXEdit, authored ? "30.0" : "-50.0") &&
         PhysicsFieldText(panel.owner, panel::kReadoutRotYEdit, "0.0") &&
         PhysicsFieldText(panel.owner, panel::kReadoutRotZEdit, "0.0"),
@@ -137,8 +140,8 @@ void PosePhysicsScaledResetDraftChecks() {
         panel.Draft(0, "123.75"); panel.Reset(0);
         const auto count = mode == Mode::AllOperations ? 1u : 0u;
         Check(f.first.bones[1].trans[0] == 0 && f.first.dirty[1] == 1 &&
-            panel.Text(0, "3.00") && !SendMessageA(panel.Field(0), EM_GETMODIFY, 0, 0),
-            "physics reset draft uses authored bind-relative zero even when the real pending-scale guard prevents a later full readout refresh");
+            panel.Text(0, "0.00") && !SendMessageA(panel.Field(0), EM_GETMODIFY, 0, 0),
+            "physics reset draft uses the zero animation displacement even when the real pending-scale guard prevents a later full readout refresh");
         Check(PhysicsFieldText(panel.owner, panel::kReadoutRotXEdit, "guarded rotation") &&
             f.app->BoneRotationEditDegreesX() == 123.5f && !bone_scale::TransformsApplied(f.first.raw()) &&
             bone_scale::Pose(f.first.raw(), 1) == Scale(2),
@@ -150,7 +153,7 @@ void PosePhysicsScaledResetDraftChecks() {
         Check(GetFocus() == panel.owner && GetFocus() != panel.Field(0),
             "pending-scale reset test actually moves native focus away from the draft field");
         f.history.Revision(after);
-        Check(f.first.bones[1].trans[0] == 0 && f.first.dirty[1] == 1 && panel.Text(0, "3.00") &&
+        Check(f.first.bones[1].trans[0] == 0 && f.first.dirty[1] == 1 && panel.Text(0, "0.00") &&
             f.history.UndoCount() == count && f.history.RedoCount() == 0 && revision == after,
             "actual focus loss cannot reapply the typed value or backup position or publish another history revision");
         if (count) {
@@ -187,8 +190,8 @@ void PosePhysicsResetDraftChecks() {
         panel.Draft(0, "123.75"); panel.Reset(0);
         const auto count = mode == Mode::AllOperations ? 1u : 0u;
         Check(f.first.bones[1].trans[0] == 0 && f.first.dirty[1] == 1 &&
-            panel.Text(0, "3.00") && !SendMessageA(panel.Field(0), EM_GETMODIFY, 0, 0),
-            "successful physical-bone reset immediately replaces the pending draft with authored bind-relative position, not old IK backup");
+            panel.Text(0, "0.00") && !SendMessageA(panel.Field(0), EM_GETMODIFY, 0, 0),
+            "successful physical-bone reset immediately replaces the pending draft with the authored zero displacement, not old IK backup");
         Check(f.history.UndoCount() == count && f.history.RedoCount() == 0,
             "physics draft reset follows all-operations or explicit-only history policy");
         panel.LoseFocus();

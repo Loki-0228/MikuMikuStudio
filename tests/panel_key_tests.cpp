@@ -50,7 +50,6 @@
 #include "mikumikustudio/model.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
 #include "mikumikustudio/panel_controls.hpp"
-#include "mikumikustudio/bone_parent_coordinates.hpp"
 #include "mikumikustudio/bone_scale.hpp"
 #include "mikumikustudio/undo_storage.hpp"
 
@@ -506,11 +505,18 @@ void BoneTranslationReset() {
             app->OriginalEditProc() = reinterpret_cast<WNDPROC>(
                 GetWindowLongPtrA(edit, GWLP_WNDPROC));
             InstallControlSubclass(app.get(), edit, editId);
-            const float baseline = BoneParentBindOffset(f.bytes, 1, axis);
+            // Original parity: the position readout shows the animation
+            // displacement alone.  The fixture's child bone has a non-zero
+            // parent bind offset, which must not leak into the caption.
+            const float bindOffset = f.bones[1].position[axis] - f.bones[0].position[axis];
+            const float baseline = 0.f;
             PostViewRefresh(app.get());
             char shown[32]{};
             GetWindowTextA(edit, shown, sizeof(shown));
-            Check(std::atof(shown) == baseline, "unmoved bone displays its bind coordinate");
+            Check(std::fabs(bindOffset) > 1.f,
+                  "readout regression fixture keeps a non-zero parent bind offset");
+            Check(std::atof(shown) == baseline,
+                  "default-pose readout shows the zero animation displacement, not the parent bind offset");
             for (int commitMode : {0, 1, 2, 3}) {
                 if (commitMode == 3) {
                     f.bones[1].trans[axis] = -1.25f;
@@ -541,7 +547,7 @@ void BoneTranslationReset() {
                       "reset adds one undo step after any native button focus-loss commit");
                 GetWindowTextA(edit, shown, sizeof(shown));
                 Check(std::atof(shown) == baseline,
-                      "reset restores the original bind coordinate readout");
+                      "reset restores the zero animation displacement readout");
                 UndoModelEdit(f.bytes, &app->CurrentFrame(), 0);
                 Check(f.bones[1].trans[axis] == (commitMode == 3 ? -1.25f : 2.5f),
                       "undo restores the actual pre-reset displacement");

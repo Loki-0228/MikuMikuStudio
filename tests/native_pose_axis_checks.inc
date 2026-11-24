@@ -357,6 +357,7 @@ void PoseAxisPendingDraftChecks() {
                 f.app->CameraPositionAxis(axis) = 2.5f; f.app->CameraDistance() = -45; f.app->CameraFov() = 45;
                 f.app->CameraParentModel() = -1;
             } else {
+                // A non-zero parent bind offset must not leak into the caption.
                 f.first.m->selectedBone = 1; f.first.bones[1].parent = 0;
                 f.first.bones[0].position[axis] = 2; f.first.bones[1].position[axis] = 5;
                 f.first.bones[1].trans[axis] = 2.5f;
@@ -364,14 +365,14 @@ void PoseAxisPendingDraftChecks() {
             const std::vector<mdl::BoneKey> sourceKeys(f.first.m->boneKeys,
                 f.first.m->boneKeys + mdl::BoneKeyCapacity(f.first.m->boneKeys));
             const auto ring = PoseRingDigest(f.first);
-            const char* expected = camera ? "0.00" : "3.00";
+            const char* expected = "0.00";
             const int other = (axis + 1) % 3;
             SetWindowTextA(panel.Field(other), "unrelated pending"); SendMessageA(panel.Field(other), EM_SETMODIFY, TRUE, 0);
             panel.Draft(axis, "123.75"); panel.Reset(axis);
             Check((camera ? f.app->CameraPositionAxis(axis) : f.first.bones[1].trans[axis]) == 0 &&
                 panel.Text(axis, expected) && !SendMessageA(panel.Field(axis), EM_GETMODIFY, 0, 0) &&
                 panel.Text(other, "unrelated pending") && SendMessageA(panel.Field(other), EM_GETMODIFY, 0, 0),
-                "successful actual main/separate reset discards only its focused coordinate draft and echoes the native bind or camera coordinate");
+                "successful actual main/separate reset discards only its focused coordinate draft and echoes the zero displacement or camera coordinate");
             const auto count = mode == Mode::AllOperations ? 1u : 0u;
             Check(f.history.UndoCount() == count && mdl::BoneKeyCapacity(f.first.m->boneKeys) == sourceKeys.size() &&
                 !std::memcmp(f.first.m->boneKeys, sourceKeys.data(), sourceKeys.size() * sizeof(mdl::BoneKey)) && PoseRingDigest(f.first) == ring,

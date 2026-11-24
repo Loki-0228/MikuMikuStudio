@@ -14,13 +14,15 @@ void NumericPoseHistoryChecks() {
     Check(edit.Begin(*f.app, f.history) == MMS_OK && edit.Begin(*f.app, f.history) == MMS_E_BUSY,
         "numeric session captures once without owning the journal gate");
     const auto original = edit.Values();
-    Check(original[0] == 10 && original[1] == 11 && original[2] == 12,
-        "numeric dialog exposes local coordinates relative to parent bind pose");
+    // Original parity: the dialog carries the animation displacement alone.
+    // The fixture's child-minus-parent bind offset (3,4,5) stays out of it.
+    Check(original[0] == 7 && original[1] == 8 && original[2] == 9,
+        "numeric dialog exposes the animation displacement without the parent bind offset");
     Check(f.history.Enter() == MMS_OK, "numeric session allows other work during modal input"); f.history.Leave();
     auto input = original; input[0] = 15; input[5] = 90;
     Check(edit.Apply(input) == MMS_OK && edit.Apply(input) == MMS_E_NOT_READY && f.history.UndoCount() == 1,
         "numeric pose publishes one step and consumes the session");
-    Check(f.first.bones[1].trans[0] == 12 && f.first.bones[1].trans[1] == before.trans[1] &&
+    Check(f.first.bones[1].trans[0] == 15 && f.first.bones[1].trans[1] == before.trans[1] &&
         f.first.bones[1].trans[2] == before.trans[2] && f.first.dirty[1] == 1 &&
         bone_scale::Pose(f.first.raw(), 1) == Scale(3), "numeric input converts only changed coordinates and preserves pose scale");
     d3dx::D3DXMATRIXF matrix{}; d3dx::Get().matrixRotationQuaternion(&matrix, f.first.bones[1].rotQuat);
@@ -92,6 +94,31 @@ void NumericEulerOrderChecks() {
     Check(euler::Get(f.first.raw(), 0) == euler::Order::YZX && euler::Get(f.first.raw(), 1) == euler::kDefault,
         "PMM extension retains individual bone rotation orders");
     euler::Reset();
+}
+void NumericDefaultReadoutChecks() {
+    // Original parity: at the default pose the three position boxes read 0.00
+    // even when the bone's bind position differs from its parent's.  A
+    // bind-relative readout would show the (3,4,5) offset here.
+    PoseNumericFixture f;
+    plugins::NativePoseTestBinding binding(*f.app, f.history);
+    f.first.m->selectedBone = 1;
+    f.first.bones[1].parent = 0;
+    f.first.selected[0] = 0;
+    f.first.selected[1] = 1;
+    for (int axis = 0; axis < 3; ++axis) {
+        f.first.bones[0].position[axis] = float(axis + 2);
+        f.first.bones[1].position[axis] = float(axis + 5);
+        f.first.bones[1].trans[axis] = 0;
+    }
+    f.first.dirty[1] = 0;
+    f.app->PlaybackPhysicsMode() = 0;
+    PostViewRefresh(f.app.get());
+    for (int axis = 0; axis < 3; ++axis) {
+        char shown[32]{};
+        GetWindowTextA(f.Edit(panel::kReadoutPosXEdit + axis), shown, sizeof(shown));
+        Check(std::strcmp(shown, "0.00") == 0,
+            "default-pose position readout is the zero animation displacement, not the parent bind offset");
+    }
 }
 void NumericPoseNoopChecks() {
     PoseNumericFixture f; plugins::NativePoseTestBinding binding(*f.app, f.history);
@@ -171,5 +198,5 @@ void NumericPoseFailureChecks() {
 }
 }
 void NativePoseNumericChecks() {
-    NumericPoseHistoryChecks(); NumericQuaternionHistoryChecks(); NumericEulerOrderChecks(); NumericPoseNoopChecks(); NumericPoseStaleChecks(); NumericPoseFailureChecks();
+    NumericPoseHistoryChecks(); NumericQuaternionHistoryChecks(); NumericEulerOrderChecks(); NumericDefaultReadoutChecks(); NumericPoseNoopChecks(); NumericPoseStaleChecks(); NumericPoseFailureChecks();
 }

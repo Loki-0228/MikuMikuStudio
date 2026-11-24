@@ -107,11 +107,11 @@ void TakeoverSuccessChecks() {
                     Check(!RotationDraftPanel::Modified(field) && f.app->SceneModified() && f.app->RecordedFrameCountByte1(),
                         "successful physical takeover cancels the targeted draft and publishes project dirty state");
                     if (kind == 0) {
-                        // PhysicsReadoutRig's child-minus-parent bind offsets
-                        // are independently known; backup values differ.
-                        const char* positions[3] = {"3.00", "4.00", "5.00"};
+                        // PhysicsReadoutRig's child-minus-parent bind offset
+                        // stays out of the caption; the backup values differ.
+                        const char* positions[3] = {"0.00", "0.00", "0.00"};
                         Check(panel.base.Text(axis, positions[axis]),
-                            "zero-author position takeover displays its authored bind offset rather than the physical backup");
+                            "zero-author position takeover displays the zero animation displacement rather than the physical backup");
                     } else {
                         const auto degrees = RotationDraftQuaternionDegrees(expectedRotation.data());
                         Check(PoseAxisReadDegrees(*f.app) == degrees,

@@ -266,7 +266,6 @@
 #include "mikumikustudio/ported_funcs.hpp"
 #include "mikumikustudio/ui_translation.hpp"
 #include "mikumikustudio/model.hpp"
-#include "mikumikustudio/bone_parent_coordinates.hpp"
 #include "mikumikustudio/bone_key_pool.hpp"
 #include "mikumikustudio/panel_controls.hpp"
 #include "mikumikustudio/pmm_extension.hpp"
@@ -2108,7 +2107,8 @@ MmsResult EditBoneBatchNumeric(MMDApp& app, HWND owner) {
     const auto slot = app.SelectedModelSlot();
     BoneBatchInput input;
     input.quaternion = rotation_edit::QuaternionInput();
-    for (int i = 0; i < 3; ++i) app.RotationDialogTemp(i) = bone.trans[i] + BoneParentBindOffset(raw, index, i);
+    // Original parity: the dialog carries the animation displacement alone.
+    for (int i = 0; i < 3; ++i) app.RotationDialogTemp(i) = bone.trans[i];
     if (input.quaternion) {
         for (int i = 0; i < 4; ++i) app.RotationDialogTemp(3 + i) = bone.rotQuat[i];
     } else {
@@ -3413,9 +3413,7 @@ void CmdViewMenu(MMDApp* app, HWND hwnd, std::uint16_t id,
         } else {
             y=std::atan2(-matrix.m[0][2],matrix.m[0][0]);
         }
-        const float values[]={bone->trans[0]+BoneParentBindOffset(model,boneIndex,0),
-            bone->trans[1]+BoneParentBindOffset(model,boneIndex,1),
-            bone->trans[2]+BoneParentBindOffset(model,boneIndex,2),
+        const float values[]={bone->trans[0],bone->trans[1],bone->trans[2],
             x*toDegrees,-y*toDegrees,-z*toDegrees};
         for(int i=0;i<6;++i) app->RotationDialogTemp(i)=std::isfinite(values[i])?values[i]:0.0f;
         if(rotation_edit::QuaternionInput())for(int i=0;i<4;++i)app->RotationDialogTemp(3+i)=bone->rotQuat[i];
@@ -3432,8 +3430,7 @@ void CmdViewMenu(MMDApp* app, HWND hwnd, std::uint16_t id,
                 mdl::Mdl(model)->selectedBone != boneIndex) return;
             float position[3];
             for (int i = 0; i < 3; ++i) {
-                const float input = app->RotationDialogTemp(i);
-                position[i] = input == values[i] ? bone->trans[i] : input - BoneParentBindOffset(model, boneIndex, i);
+                position[i] = app->RotationDialogTemp(i);
                 if (!std::isfinite(position[i])) return;
             }
             const bool changedPose = std::memcmp(position, bone->trans, sizeof position) ||
@@ -3451,7 +3448,7 @@ void CmdViewMenu(MMDApp* app, HWND hwnd, std::uint16_t id,
             return;
         }
         PushBoneEditUndo(app);
-        for(int i=0;i<3;++i) bone->trans[i]=app->RotationDialogTemp(i)-BoneParentBindOffset(model,boneIndex,i);
+        for(int i=0;i<3;++i) bone->trans[i]=app->RotationDialogTemp(i);
         if(rotation_edit::QuaternionInput()) {
             for(int i=0;i<4;++i)bone->rotQuat[i]=app->RotationDialogTemp(3+i);
             if(mdl::Mdl(model)->bonePhysicsState)mdl::Mdl(model)->bonePhysicsState[boneIndex]=1;

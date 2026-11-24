@@ -75,7 +75,6 @@
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
 #include "mikumikustudio/model.hpp"
-#include "mikumikustudio/bone_parent_coordinates.hpp"
 #include "mikumikustudio/accessory_layout.hpp"
 #include "mikumikustudio/d3dx_dyn.hpp"
 #include "mikumikustudio/panel_controls.hpp"
@@ -257,7 +256,7 @@ MmsResult ApplyBoundPoseNumber(MMDApp& app,plugins::SharedHistory& history,int k
         if(!native.boneTable||!native.bonePhysicsState||selected<0||std::uint32_t(selected)>=native.boneCount)return MMS_E_NOT_READY;
         auto& bone=native.boneTable[selected];float position=0,rotation[4]{};
         if(kind==0) {
-            position=value-BoneParentBindOffset(model,selected,axis);
+            position=value;
             if(!std::isfinite(position))return MMS_E_ARGUMENT;
             if(position==bone.trans[axis])return MMS_OK;
         } else if(kind==1) {
@@ -572,7 +571,7 @@ void CommitEditControlTail(MMDApp* app, HWND edit) {  // was Sub44BEF0
             const int sel = mikumikustudio::mdl::Mdl(model)->selectedBone;
             if (sel >= 0) {
                 PushBoneEditUndo(app);
-                mikumikustudio::mdl::Bones(model)[sel].trans[0] = static_cast<float>(v) - BoneParentBindOffset(model,sel,0);
+                mikumikustudio::mdl::Bones(model)[sel].trans[0] = static_cast<float>(v);
                 mikumikustudio::mdl::Mdl(model)->bonePhysicsState[sel] = 1;
             }
             PostViewRefresh(app);
@@ -592,7 +591,7 @@ void CommitEditControlTail(MMDApp* app, HWND edit) {  // was Sub44BEF0
             const int sel = mikumikustudio::mdl::Mdl(model)->selectedBone;
             if (sel >= 0) {
                 PushBoneEditUndo(app);
-                mikumikustudio::mdl::Bones(model)[sel].trans[1] = static_cast<float>(v) - BoneParentBindOffset(model,sel,1);
+                mikumikustudio::mdl::Bones(model)[sel].trans[1] = static_cast<float>(v);
                 mikumikustudio::mdl::Mdl(model)->bonePhysicsState[sel] = 1;
             }
             PostViewRefresh(app);
@@ -612,7 +611,7 @@ void CommitEditControlTail(MMDApp* app, HWND edit) {  // was Sub44BEF0
             const int sel = mikumikustudio::mdl::Mdl(model)->selectedBone;
             if (sel >= 0) {
                 PushBoneEditUndo(app);
-                mikumikustudio::mdl::Bones(model)[sel].trans[2] = static_cast<float>(v) - BoneParentBindOffset(model,sel,2);
+                mikumikustudio::mdl::Bones(model)[sel].trans[2] = static_cast<float>(v);
                 mikumikustudio::mdl::Mdl(model)->bonePhysicsState[sel] = 1;
             }
             PostViewRefresh(app);
