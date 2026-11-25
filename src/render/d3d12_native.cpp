@@ -1220,6 +1220,7 @@ struct Native {
         allocatedSampleIndex=sampleIndex;
         aaSamples=0;
         for(auto& f:frames){f.ClearRetained();f.display.Reset();f.color.Reset();f.depth.Reset();f.multisampleColor.Reset();f.resolvedDepth.Reset();}
+        hudMsaaColor.Reset();
         if (swap) Check12(swap->ResizeBuffers(3,dw,dh,DXGI_FORMAT_B8G8R8A8_UNORM,0),"native resize");
         width=w;height=h;displayWidth=dw;displayHeight=dh;
         for(unsigned i=0;i<3;++i){auto& f=frames[i];
@@ -3578,7 +3579,7 @@ struct Native {
             present = f.postprocessTail.Get();
             lists.push_back(present);
         }
-        if (!video) DrawHud(present,f,slot);
+        if (!video) DrawHud(app,present,f,slot);
         const bool timingCapture = timed && !video && !TimingCaptureDirectory().empty();
         if (timingCapture) present->EndQuery(timestampHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, timingIndex + 3);
         if(captureEnabled || (video && finished) || timingCapture){

@@ -24,6 +24,11 @@ float4 ps(Output i):SV_Target {return i.color*(options.x!=0?atlas.Sample(linearC
     std::array<HudFrame,3> hudFrames;
     ComPtr<ID3D12RootSignature> hudRoot;
     std::array<ComPtr<ID3D12PipelineState>,2> hudPso;
+    std::array<std::array<ComPtr<ID3D12PipelineState>,2>,4> hudPsoMsaa;
+    // One display-sized HUD target is enough: every frame submits to the same
+    // graphics queue, so a later frame cannot overwrite it while an earlier
+    // HUD pass is still reading it.
+    ComPtr<ID3D12Resource> hudMsaaColor;
 
     void InitializeHud() {
         if(hudRoot)return;
@@ -48,6 +53,13 @@ float4 ps(Output i):SV_Target {return i.color*(options.x!=0?atlas.Sample(linearC
         blend.RenderTargetWriteMask=D3D12_COLOR_WRITE_ENABLE_ALL;
         for(unsigned i=0;i<2;++i){p.PrimitiveTopologyType=i?D3D12_PRIMITIVE_TOPOLOGY_TYPE_LINE:D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
             Check12(Device()->CreateGraphicsPipelineState(&p,IID_PPV_ARGS(&hudPso[i])),"native HUD PSO");}
+        for(unsigned level=1;level<4;++level) {
+            D3D12_FEATURE_DATA_MULTISAMPLE_QUALITY_LEVELS quality{DXGI_FORMAT_B8G8R8A8_UNORM,1u<<level,D3D12_MULTISAMPLE_QUALITY_LEVELS_FLAG_NONE,0};
+            if(FAILED(Device()->CheckFeatureSupport(D3D12_FEATURE_MULTISAMPLE_QUALITY_LEVELS,&quality,sizeof quality))||!quality.NumQualityLevels)continue;
+            p.SampleDesc.Count=1u<<level;
+            for(unsigned i=0;i<2;++i){p.PrimitiveTopologyType=i?D3D12_PRIMITIVE_TOPOLOGY_TYPE_LINE:D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+                Check12(Device()->CreateGraphicsPipelineState(&p,IID_PPV_ARGS(&hudPsoMsaa[level][i])),"native HUD multisample PSO");}
+        }
     }
     void HudDescriptor(ID3D12Resource* resource,unsigned slot) {
         D3D12_SHADER_RESOURCE_VIEW_DESC d{};d.Format=resource->GetDesc().Format;
@@ -117,14 +129,39 @@ float4 ps(Output i):SV_Target {return i.color*(options.x!=0?atlas.Sample(linearC
         append(app->OverlayVertices(),0,app->TextOverlayPrimitiveCount()*3,2,false,false);
         Upload(hud.vertices,vertices.data(),vertices.size()*sizeof(HudVertex));
     }
-    void DrawHud(ID3D12GraphicsCommandList* commands,Frame& f,unsigned slot) {
+    void DrawHud(MMDApp* app,ID3D12GraphicsCommandList* commands,Frame& f,unsigned slot) {
         auto& hud=hudFrames[slot];
-        D3D12_RESOURCE_BARRIER begin[]={Barrier(f.color.Get(),D3D12_RESOURCE_STATE_RENDER_TARGET,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE),
-            Barrier(f.display.Get(),D3D12_RESOURCE_STATE_PRESENT,D3D12_RESOURCE_STATE_RENDER_TARGET)};
-        commands->ResourceBarrier(2,begin);
-        auto rtv=rtvs->GetCPUDescriptorHandleForHeapStart();rtv.ptr+=(slot+6)*rtvStep;
-        const float black[4]={0,0,0,1};commands->ClearRenderTargetView(rtv,black,0,nullptr);
-        commands->OMSetRenderTargets(1,&rtv,FALSE,nullptr);
+        // D3D9 draws this batch into a multisampled back buffer, so the bone
+        // markers and guide lines keep coverage antialiasing in every AA mode.
+        // The DXGI swap chain buffer is always single-sample, so draw the same
+        // HUD pass into a 4x target and resolve it into the swap chain. The
+        // sample count does not follow the scene algorithm on purpose: the HUD
+        // sits on display pixels, and its result must not change with AA mode.
+        const unsigned hudLevel=app->antialiasing.enabled?2u:0u;
+        const bool msaa=hudLevel&&hudPsoMsaa[hudLevel][0];
+        if(msaa&&!hudMsaaColor) {
+            D3D12_HEAP_PROPERTIES heap{};heap.Type=D3D12_HEAP_TYPE_DEFAULT;
+            D3D12_RESOURCE_DESC d{};d.Dimension=D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+            d.Width=displayWidth;d.Height=displayHeight;d.DepthOrArraySize=1;d.MipLevels=1;
+            d.Format=DXGI_FORMAT_B8G8R8A8_UNORM;d.SampleDesc.Count=1u<<hudLevel;
+            d.Flags=D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+            D3D12_CLEAR_VALUE clear{};clear.Format=d.Format;clear.Color[3]=1;
+            Check12(Device()->CreateCommittedResource(&heap,D3D12_HEAP_FLAG_NONE,&d,D3D12_RESOURCE_STATE_RENDER_TARGET,&clear,IID_PPV_ARGS(&hudMsaaColor)),"native HUD multisample color");
+            auto handle=rtvs->GetCPUDescriptorHandleForHeapStart();handle.ptr+=10*rtvStep;
+            Device()->CreateRenderTargetView(hudMsaaColor.Get(),nullptr,handle);
+        }
+        auto colorBarrier=Barrier(f.color.Get(),D3D12_RESOURCE_STATE_RENDER_TARGET,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+        commands->ResourceBarrier(1,&colorBarrier);
+        D3D12_CPU_DESCRIPTOR_HANDLE target=rtvs->GetCPUDescriptorHandleForHeapStart();
+        if(msaa) {
+            target.ptr+=10*rtvStep;
+        } else {
+            D3D12_RESOURCE_BARRIER present=Barrier(f.display.Get(),D3D12_RESOURCE_STATE_PRESENT,D3D12_RESOURCE_STATE_RENDER_TARGET);
+            commands->ResourceBarrier(1,&present);
+            target.ptr+=(slot+6)*rtvStep;
+        }
+        const float black[4]={0,0,0,1};commands->ClearRenderTargetView(target,black,0,nullptr);
+        commands->OMSetRenderTargets(1,&target,FALSE,nullptr);
         D3D12_VIEWPORT vp{0,0,float(displayWidth),float(displayHeight),0,1};commands->RSSetViewports(1,&vp);
         ID3D12DescriptorHeap* heaps[]={srvs.Get()};commands->SetDescriptorHeaps(1,heaps);
         commands->SetGraphicsRootSignature(hudRoot.Get());commands->SetGraphicsRootShaderResourceView(0,hud.vertices->GetGPUVirtualAddress());
@@ -133,26 +170,38 @@ float4 ps(Output i):SV_Target {return i.color*(options.x!=0?atlas.Sample(linearC
         const D3D12_RECT scene{windowScene.left-windowFrame.left,windowScene.top-windowFrame.top,
             windowScene.right-windowFrame.left,windowScene.bottom-windowFrame.top};
         for(const auto& draw:hud.draws) {
-            commands->SetPipelineState(hudPso[draw.lines?1:0].Get());
+            commands->SetPipelineState(msaa?hudPsoMsaa[hudLevel][draw.lines?1:0].Get():hudPso[draw.lines?1:0].Get());
             commands->IASetPrimitiveTopology(draw.lines?D3D_PRIMITIVE_TOPOLOGY_LINELIST:D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
             commands->RSSetScissorRects(1,draw.sceneClip?&scene:&frame);screen[4]=draw.lines?0.f:1.f;screen[5]=float(draw.first);
             commands->SetGraphicsRoot32BitConstants(1,8,screen,0);
             auto srv=srvs->GetGPUDescriptorHandleForHeapStart();srv.ptr+=(HudTextureStart+slot*HudTexturesPerFrame+draw.texture)*srvStep;
             commands->SetGraphicsRootDescriptorTable(2,srv);commands->DrawInstanced(draw.count,1,0,0);
         }
-        auto restore=Barrier(f.color.Get(),D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_RENDER_TARGET);
-        commands->ResourceBarrier(1,&restore);
+        auto restoreColor=Barrier(f.color.Get(),D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_RENDER_TARGET);
+        commands->ResourceBarrier(1,&restoreColor);
+        if(msaa) {
+            D3D12_RESOURCE_BARRIER resolve[]={Barrier(hudMsaaColor.Get(),D3D12_RESOURCE_STATE_RENDER_TARGET,D3D12_RESOURCE_STATE_RESOLVE_SOURCE),
+                Barrier(f.display.Get(),D3D12_RESOURCE_STATE_PRESENT,D3D12_RESOURCE_STATE_RESOLVE_DEST)};
+            commands->ResourceBarrier(2,resolve);
+            commands->ResolveSubresource(f.display.Get(),0,hudMsaaColor.Get(),0,DXGI_FORMAT_B8G8R8A8_UNORM);
+            resolve[0]=Barrier(hudMsaaColor.Get(),D3D12_RESOURCE_STATE_RESOLVE_SOURCE,D3D12_RESOURCE_STATE_RENDER_TARGET);
+            resolve[1]=Barrier(f.display.Get(),D3D12_RESOURCE_STATE_RESOLVE_DEST,D3D12_RESOURCE_STATE_PRESENT);
+            commands->ResourceBarrier(2,resolve);
+        }
         if(captureEnabled) {
             D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint{};UINT64 total;auto desc=f.display->GetDesc();
             Device()->GetCopyableFootprints(&desc,0,1,0,&footprint,nullptr,nullptr,&total);
             Buffer(f.displayCapture,total,D3D12_HEAP_TYPE_READBACK,D3D12_RESOURCE_STATE_COPY_DEST);
-            auto b=Barrier(f.display.Get(),D3D12_RESOURCE_STATE_RENDER_TARGET,D3D12_RESOURCE_STATE_COPY_SOURCE);commands->ResourceBarrier(1,&b);
+            auto b=Barrier(f.display.Get(),msaa?D3D12_RESOURCE_STATE_PRESENT:D3D12_RESOURCE_STATE_RENDER_TARGET,D3D12_RESOURCE_STATE_COPY_SOURCE);commands->ResourceBarrier(1,&b);
             D3D12_TEXTURE_COPY_LOCATION src{};src.pResource=f.display.Get();src.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
             D3D12_TEXTURE_COPY_LOCATION dst{};dst.pResource=f.displayCapture.Get();dst.Type=D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;dst.PlacedFootprint=footprint;
             commands->CopyTextureRegion(&dst,0,0,0,&src,nullptr);
-            restore=Barrier(f.display.Get(),D3D12_RESOURCE_STATE_COPY_SOURCE,D3D12_RESOURCE_STATE_PRESENT);
-        }else restore=Barrier(f.display.Get(),D3D12_RESOURCE_STATE_RENDER_TARGET,D3D12_RESOURCE_STATE_PRESENT);
-        commands->ResourceBarrier(1,&restore);
+            auto restore=Barrier(f.display.Get(),D3D12_RESOURCE_STATE_COPY_SOURCE,D3D12_RESOURCE_STATE_PRESENT);
+            commands->ResourceBarrier(1,&restore);
+        } else if(!msaa) {
+            auto restore=Barrier(f.display.Get(),D3D12_RESOURCE_STATE_RENDER_TARGET,D3D12_RESOURCE_STATE_PRESENT);
+            commands->ResourceBarrier(1,&restore);
+        }
     }
     void ValidateHud(const wchar_t* scenePath,Frame& frame) {
         const std::wstring path=std::wstring(scenePath)+L".hud.bmp";
