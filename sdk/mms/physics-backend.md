@@ -64,3 +64,64 @@
 
 兼容性：需要兼容旧宿主的求解器可以在收到 `MMS_E_VERSION` 后请求 1.2、1.1 或 1.0，并按对应版本注册。宿主不会向未声明时序能力的求解器传扩展记录，也不需要求解器在 `plugin.json` 中提高最低次版本。
 
+## 1.4 引擎专属物理设置
+
+请求 1.4 时继续使用 `MmsPhysicsBackendApiV1`，返回表的 `h.minor` 为 1.4。求解器可注册 `MmsPhysicsSolverWithSettingsV1` 表并在 `base.capabilities` 声明 `MMS_PHYSICS_CAP_ENGINE_SETTINGS`，把自己的引擎参数交给宿主的物理运算设置对话框渲染和保存。
+
+```c
+typedef struct MmsPhysicsSolverWithSettingsV1 {
+    MmsPhysicsSolverV1 base;
+    const char* (MMS_CALL *settingsSchema)(void* user);
+    MmsResult (MMS_CALL *applySettings)(void* user, const char* json);
+} MmsPhysicsSolverWithSettingsV1;
+```
+
+注册时把 `base.h` 设为 `{sizeof(MmsPhysicsSolverWithSettingsV1), 1, 4}`。该表只追加设置回调，不替代软体表：1.4 注册表不能同时携带 `stepSoft`/`stepSoftWorld`；声明能力位与提供两个回调必须同时成立，否则宿主返回 `MMS_E_ARGUMENT`。该能力不是场景能力，不参与创建前的形状与关节检查，旧宿主会忽略这一位。
+
+`settingsSchema` 返回一份 UTF-8 JSON 文档，指针在整个注册生命期内保持有效；返回 NULL 表示该引擎没有自己的设置。宿主在每次打开设置对话框前复制该文档（上限 64 KiB）。`applySettings` 接收 UTF-8 JSON 对象文本；NULL 或空字符串表示恢复引擎默认值。宿主在求解器第一次创建世界之前和用户确认设置对话框时调用它；返回非 `MMS_OK` 时宿主保留之前生效的设置并拒绝关闭对话框。
+
+### 设置文档格式
+
+```json
+{
+  "schemaVersion": 1,
+  "items": [
+    {
+      "id": "computeDevice",
+      "kind": "enum",
+      "label": {"zh": "计算设备", "en": "Compute device", "ja": "計算デバイス"},
+      "default": "cpu",
+      "options": [
+        {"value": "cpu", "label": {"zh": "CPU", "en": "CPU", "ja": "CPU"}},
+        {"value": "cuda", "label": {"zh": "CUDA", "en": "CUDA", "ja": "CUDA"}, "available": false}
+      ]
+    },
+    {"id": "maxSubsteps", "kind": "int",
+     "label": {"zh": "最大子步", "en": "Maximum substeps", "ja": "最大サブステップ"},
+     "default": 8, "min": 1, "max": 8}
+  ]
+}
+```
+
+| 字段 | 含义 |
+| --- | --- |
+| `schemaVersion` | 固定为 1。 |
+| `items` | 控件列表，最多 64 项，按给定顺序显示。 |
+| `items[].id` | 设置键名，1–64 字节，可用字符为字母、数字、`.`、`_`、`-`，全局唯一；值对象只使用这些键。 |
+| `items[].kind` | `enum`、`int`、`float` 或 `bool`。 |
+| `items[].label` | 三语标签对象，至少一个语言非空；宿主按界面语言选取，缺失的语言回退到 `en`。 |
+| `items[].default` | 默认值。`enum` 为可用选项的 `value`，`int`/`float` 为数字，`bool` 为布尔值。 |
+| `items[].min`/`max` | 仅 `int`/`float` 使用，可省略；整数的边界必须是整数。 |
+| `items[].options` | 仅 `enum` 使用，1–128 项。`value` 是值对象里的字符串；`label` 与 `items[].label` 同格式，可省略并用 `value` 代替；`available: false` 的选项在宿主对话框中显示为不可选，默认值不能是这类选项；可选 `note` 为三语说明。 |
+
+宿主忽略未知字段以便向前兼容，但拒绝未知 `kind`、重复 `id`、非法默认值和超过上限的文档；被拒绝的 schema 不会显示控件，物理引擎仍可正常使用。
+
+### 宿主行为与持久化
+
+- 宿主在“物理运算设置”对话框的物理帧率行下方渲染这些控件：`enum` 为下拉框（不可用选项灰显）、`int`/`float` 为单行输入框（按 `min`/`max` 校验，浮点须为有限数）、`bool` 为复选框；显示时对话框随控件数量增高，切回内置引擎时恢复原高度。取消对话框不应用也不保存。
+- 确认对话框时宿主先调用 `applySettings`，成功后再把值对象写入宿主设置文件；任一步失败都会弹出提示并保持对话框打开。
+- 值对象示例：`{"computeDevice":"cpu","maxSubsteps":8}`。宿主只发送 schema 中的 `id`，并先在自身侧归一化：缺项补默认值，类型或范围非法的值、以及选了不可用选项的值都回退到默认值。每个引擎的值上限 64 KiB。
+- 持久化位置为程序目录旁的 `data/settings.json`，节名为 `physicsEngineSettings`，键为求解器的显示名称；宿主在启动后第一次为该求解器创建世界之前读取并归一化这些值，再通过 `applySettings` 下发，所以上一会话选过的引擎不需要打开对话框就能恢复参数。没有记录时下发 schema 默认值；求解器显示名称改变后旧记录不再匹配，按默认值处理。
+- 设置文件不可读或损坏时宿主不回写，按默认值继续；该文件与其它宿主设置共用原子保存和进程锁。
+
+兼容性：需要兼容旧宿主的求解器可以在收到 `MMS_E_VERSION` 后请求 1.3、1.2、1.1 或 1.0，并按对应版本注册 1.0/1.1/1.2 求解器表。宿主不会向未声明能力的求解器调用 `settingsSchema`/`applySettings`。

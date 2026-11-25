@@ -1,6 +1,8 @@
 #include "physics_solver_registry.hpp"
+#include "common.hpp"
 #include <algorithm>
 #include <map>
+#include <stdexcept>
 #include <utility>
 #include <vector>
 
@@ -11,6 +13,8 @@ struct Registration {
     uint64_t capabilities = 0;
     decltype(MmsPhysicsSolverV1_1::stepSoft) stepSoft = nullptr;
     decltype(MmsPhysicsSolverV1_2::stepSoftWorld) stepSoftWorld = nullptr;
+    decltype(MmsPhysicsSolverWithSettingsV1::settingsSchema) settingsSchema = nullptr;
+    decltype(MmsPhysicsSolverWithSettingsV1::applySettings) applySettings = nullptr;
     std::wstring name;
     std::vector<std::weak_ptr<World>> worlds;
 
@@ -108,19 +112,32 @@ MmsResult Register(const void* owner, const MmsPhysicsSolverV1* table, MmsHandle
     *out = 0;
     if (busy) return MMS_E_BUSY;
     if (!owner || !table || table->h.size < sizeof(*table)) return MMS_E_ARGUMENT;
-    if (table->h.major != 1 || table->h.minor > MMS_PHYSICS_BACKEND_SOFT_WORLD_MINOR) return MMS_E_VERSION;
+    if (table->h.major != 1) return MMS_E_VERSION;
+    // Registering the engine-settings table (service 1.4) is independent of the
+    // soft-body table; 1.3 had no table of its own.
+    const auto minor = table->h.minor;
+    if (minor != 0 && minor != MMS_PHYSICS_BACKEND_SOFT_MINOR &&
+        minor != MMS_PHYSICS_BACKEND_SOFT_WORLD_MINOR &&
+        minor != MMS_PHYSICS_BACKEND_SETTINGS_MINOR) return MMS_E_VERSION;
     if (!table->create || !table->step || !table->destroy) return MMS_E_ARGUMENT;
     decltype(MmsPhysicsSolverV1_1::stepSoft) stepSoft = nullptr;
     decltype(MmsPhysicsSolverV1_2::stepSoftWorld) stepSoftWorld = nullptr;
-    if (table->h.minor == MMS_PHYSICS_BACKEND_SOFT_MINOR) {
+    decltype(MmsPhysicsSolverWithSettingsV1::settingsSchema) settingsSchema = nullptr;
+    decltype(MmsPhysicsSolverWithSettingsV1::applySettings) applySettings = nullptr;
+    if (minor == MMS_PHYSICS_BACKEND_SOFT_MINOR) {
         if (table->h.size < sizeof(MmsPhysicsSolverV1_1)) return MMS_E_ARGUMENT;
         stepSoft = reinterpret_cast<const MmsPhysicsSolverV1_1*>(table)->stepSoft;
-    }
-    if (table->h.minor == MMS_PHYSICS_BACKEND_SOFT_WORLD_MINOR) {
+    } else if (minor == MMS_PHYSICS_BACKEND_SOFT_WORLD_MINOR) {
         if (table->h.size < sizeof(MmsPhysicsSolverV1_2)) return MMS_E_ARGUMENT;
         stepSoftWorld = reinterpret_cast<const MmsPhysicsSolverV1_2*>(table)->stepSoftWorld;
+    } else if (minor == MMS_PHYSICS_BACKEND_SETTINGS_MINOR) {
+        if (table->h.size < sizeof(MmsPhysicsSolverWithSettingsV1)) return MMS_E_ARGUMENT;
+        const auto* settings = reinterpret_cast<const MmsPhysicsSolverWithSettingsV1*>(table);
+        settingsSchema = settings->settingsSchema;
+        applySettings = settings->applySettings;
     }
     if (bool(table->capabilities & MMS_PHYSICS_CAP_SOFT_BODY) != (stepSoft || stepSoftWorld)) return MMS_E_ARGUMENT;
+    if (bool(table->capabilities & MMS_PHYSICS_CAP_ENGINE_SETTINGS) != (settingsSchema && applySettings)) return MMS_E_ARGUMENT;
     if (next == 0) return MMS_E_BUSY;
     try {
         auto entry = std::make_shared<Registration>();
@@ -129,6 +146,8 @@ MmsResult Register(const void* owner, const MmsPhysicsSolverV1* table, MmsHandle
         entry->capabilities = table->capabilities;
         entry->stepSoft = stepSoft;
         entry->stepSoftWorld = stepSoftWorld;
+        entry->settingsSchema = settingsSchema;
+        entry->applySettings = applySettings;
         entry->name = name;
         registrations.emplace(next, std::move(entry));
         *out = next++;
@@ -194,6 +213,49 @@ bool StepStatelessSoft(const MmsPhysicsSoftStepV1& step) noexcept {
     if (busy || found == registrations.end() || !found->second->stepSoft) return false;
     const auto registration = found->second;
     return Invoke([&] { return registration->stepSoft(registration->api.user, &step); }) == MMS_OK;
+}
+bool HasEngineSettings(MmsHandle handle) noexcept {
+    const auto found = registrations.find(handle);
+    return !busy && found != registrations.end() && found->second->settingsSchema &&
+        found->second->applySettings;
+}
+std::string EngineNameUtf8(MmsHandle handle) {
+    const auto found = registrations.find(handle);
+    if (found == registrations.end() || found->second->name.empty()) return {};
+    try { return plugins::Utf8(found->second->name); } catch (...) { return {}; }
+}
+std::string EngineSettingsSchemaJson(MmsHandle handle) {
+    if (busy) return {};
+    const auto found = registrations.find(handle);
+    if (found == registrations.end() || !found->second->settingsSchema) return {};
+    const auto registration = found->second;
+    std::string output;
+    const auto result = Invoke([&] {
+        const char* schema = registration->settingsSchema(registration->api.user);
+        if (!schema) return MMS_OK;
+        // The pointer stays valid for the solver's lifetime, but it is a bare C
+        // string: copy it within a bound instead of trusting an unknown length.
+        constexpr std::size_t limit = 64 * 1024;
+        std::size_t size = 0;
+        while (size < limit && schema[size]) ++size;
+        if (size == limit) throw std::invalid_argument("engine settings schema exceeds the limit");
+        output.assign(schema, size);
+        return MMS_OK;
+    });
+    return result == MMS_OK ? std::move(output) : std::string();
+}
+MmsResult ApplyEngineSettings(MmsHandle handle, std::string_view json) noexcept {
+    if (busy) return MMS_E_BUSY;
+    const auto found = registrations.find(handle);
+    if (found == registrations.end() || !found->second->applySettings) return MMS_E_NOT_FOUND;
+    if (json.size() > 64 * 1024) return MMS_E_ARGUMENT;
+    const auto registration = found->second;
+    try {
+        std::string text(json);
+        return Invoke([&] {
+            return registration->applySettings(registration->api.user, text.empty() ? nullptr : text.c_str());
+        });
+    } catch (...) { return MMS_E_FAILED; }
 }
 std::vector<SolverChoice> Choices() {
     std::vector<SolverChoice> choices;

@@ -48,6 +48,18 @@ MmsResult Unregister(const void* owner, MmsHandle) noexcept;
 bool RevokeOwner(const void* owner) noexcept;
 bool Busy() noexcept;
 MmsHandle Active() noexcept;
+// Engine-specific settings (service 1.4). Solvers that registered an
+// MmsPhysicsSolverWithSettingsV1 table and advertised
+// MMS_PHYSICS_CAP_ENGINE_SETTINGS expose a schema document and accept a values
+// object before their first world creation.
+bool HasEngineSettings(MmsHandle) noexcept;
+// UTF-8 display name of the registration; empty for an unnamed solver.
+std::string EngineNameUtf8(MmsHandle);
+// Copy of the solver's UTF-8 schema document; empty when the solver has none.
+std::string EngineSettingsSchemaJson(MmsHandle);
+// Calls applySettings(user, json). Empty json passes NULL and resets the
+// solver to its defaults. Returns MMS_E_BUSY inside another solver callback.
+MmsResult ApplyEngineSettings(MmsHandle, std::string_view json) noexcept;
 bool HasStatelessSoftSolver() noexcept;
 bool HasWorldSoftSolver() noexcept;
 bool StepStatelessSoft(const MmsPhysicsSoftStepV1&) noexcept;

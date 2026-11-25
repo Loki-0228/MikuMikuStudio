@@ -2,20 +2,27 @@
 #define NOMINMAX
 #include "mikumikustudio/physics_backend.hpp"
 #include "../src/physics/bullet3_api.hpp"
+#include "../src/physics/physics_engine_settings.hpp"
 #include "../src/physics/playback_constraint.hpp"
+#include "../src/plugins/common.hpp"
 #include "../src/plugins/physics_solver_registry.hpp"
 #include "../src/plugins/manager.hpp"
 #include "../src/plugins/evaluation_store.hpp"
 #include "../src/plugins/physics_simulation.hpp"
 #include "mikumikustudio/dynamics_world.hpp"
+#include "mikumikustudio/system_settings.hpp"
 #include "BulletSoftBody/btSoftBodyRigidBodyCollisionConfiguration.h"
 #include "btBulletDynamicsCommon.h"
 #include "BulletDynamics/Dynamics/btActionInterface.h"
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <limits>
 #include <new>
+#include <string>
 #include <utility>
 
 namespace pb=mikumikustudio::physics_backend;
@@ -604,6 +611,116 @@ void CheckSoftSolverWorlds() {
     softOnly.world.addRigidBody(&softOnly.body);
     std::puts("PASS world-aware soft solver isolation, soft-only worlds, rejected writeback and 1.1 compatibility");
 }
+constexpr const char* kEngineSettingsSchema = R"({
+  "schemaVersion": 1,
+  "items": [
+    {"id": "limit", "kind": "int",
+     "label": {"zh": "\u9650\u5236", "en": "Limit", "ja": "\u4e0a\u9650"},
+     "default": 8, "min": 1, "max": 8},
+    {"id": "device", "kind": "enum",
+     "label": {"zh": "\u8bbe\u5907", "en": "Device", "ja": "\u30c7\u30d0\u30a4\u30b9"},
+     "default": "cpu",
+     "options": [
+       {"value": "cpu", "label": {"zh": "CPU", "en": "CPU", "ja": "CPU"}},
+       {"value": "cuda", "label": {"zh": "CUDA", "en": "CUDA", "ja": "CUDA"}, "available": false}
+     ]}
+  ]
+})";
+
+struct EngineSettingsProbe {
+    std::string schema;
+    std::string lastJson;
+    unsigned applies = 0, created = 0;
+    bool appliedBeforeCreate = false;
+
+    MmsPhysicsSolverWithSettingsV1 Api() {
+        return {{{sizeof(MmsPhysicsSolverWithSettingsV1), 1, MMS_PHYSICS_BACKEND_SETTINGS_MINOR},
+                MMS_PHYSICS_CAP_SPHERE | MMS_PHYSICS_CAP_ENGINE_SETTINGS, this,
+                [](void* user, const MmsPhysicsSceneV1* scene, MmsPhysicsWorld* out) -> MmsResult {
+                    auto& probe = *static_cast<EngineSettingsProbe*>(user);
+                    probe.appliedBeforeCreate = probe.applies != 0;
+                    ++probe.created;
+                    const auto count = new (std::nothrow) uint32_t(scene->bodyCount);
+                    if (!count) return MMS_E_MEMORY;
+                    *out = reinterpret_cast<MmsPhysicsWorld>(count);
+                    return MMS_OK;
+                }, [](void*, MmsPhysicsWorld world, const MmsPhysicsStepV1* step) -> MmsResult {
+                    for (uint32_t i = 0; i < step->stateCount; ++i) step->output[i] = step->input[i];
+                    (void)world;
+                    return MMS_OK;
+                }, [](void*, MmsPhysicsWorld world) {
+                    delete reinterpret_cast<uint32_t*>(world);
+                }},
+            [](void* user) -> const char* {
+                return static_cast<EngineSettingsProbe*>(user)->schema.c_str();
+            },
+            [](void* user, const char* json) -> MmsResult {
+                auto& probe = *static_cast<EngineSettingsProbe*>(user);
+                ++probe.applies;
+                probe.lastJson = json ? json : "";
+                return MMS_OK;
+            }};
+    }
+};
+
+void CheckEngineSettingsBeforeCreate() {
+    namespace fs = std::filesystem;
+    namespace engine = mikumikustudio::physics_engine_settings;
+    const auto settingsFile = mikumikustudio::system_settings::Path();
+    std::error_code ignored;
+    const bool existed = fs::exists(settingsFile, ignored);
+    std::string before;
+    if (existed) {
+        std::ifstream input(settingsFile, std::ios::binary);
+        before.assign(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
+    }
+    const auto engineWide = L"engine-settings-probe-" + std::to_wstring(GetCurrentProcessId());
+    const auto engineKey = mikumikustudio::plugins::Utf8(engineWide);
+    pb::Select(pb::Engine::Bullet275);
+    {
+        EngineSettingsProbe probe;
+        probe.schema = kEngineSettingsSchema;
+        auto api = probe.Api();
+        MmsHandle handle = 0;
+        Check(ps::Register(&probe, &api.base, &handle, engineWide) == MMS_OK &&
+              ps::Select(&probe, handle) == MMS_OK,
+              "register a solver with engine-specific settings");
+        Check(ps::HasEngineSettings(handle) &&
+              ps::EngineSettingsSchemaJson(handle) == probe.schema,
+              "the host reads the solver schema before creating a world");
+        Check(engine::SavePersisted(engineKey, R"({"device":"cpu","limit":4})"),
+              "seed persisted engine settings");
+        Fixture scene;
+        Check(pb::Step(scene.world, 1.f / 60.f), "a host step creates the settings-capable world");
+        Check(probe.applies == 1 && probe.created == 1 && probe.appliedBeforeCreate,
+              "persisted engine settings are applied before the first world creation");
+        Check(probe.lastJson == R"({"device":"cpu","limit":4})",
+              "the solver receives the normalized persisted values");
+        ps::RevokeOwner(&probe);
+    }
+    {
+        EngineSettingsProbe probe;
+        probe.schema = kEngineSettingsSchema;
+        auto api = probe.Api();
+        MmsHandle handle = 0;
+        const auto other = engineWide + L"-defaults";
+        Check(ps::Register(&probe, &api.base, &handle, other) == MMS_OK &&
+              ps::Select(&probe, handle) == MMS_OK,
+              "register a second solver without persisted values");
+        Fixture scene;
+        Check(pb::Step(scene.world, 1.f / 60.f), "the second host step creates its world");
+        Check(probe.appliedBeforeCreate && probe.lastJson == R"({"device":"cpu","limit":8})",
+              "the schema defaults reach a solver without persisted values");
+        ps::RevokeOwner(&probe);
+    }
+    if (existed) {
+        std::ofstream output(settingsFile, std::ios::binary | std::ios::trunc);
+        output.write(before.data(), static_cast<std::streamsize>(before.size()));
+    } else {
+        fs::remove(settingsFile, ignored);
+    }
+    std::puts("PASS engine-specific settings applied before the first world creation");
+}
 void CheckPluginSolver(const wchar_t* fixture, const wchar_t* root) {
     namespace fs = std::filesystem;
     using mikumikustudio::plugins::Manager;
@@ -621,6 +738,11 @@ void CheckPluginSolver(const wchar_t* fixture, const wchar_t* root) {
     const auto choices = ps::Choices();
     Check(choices.size() == 1 && choices[0].handle == ps::Active() && !choices[0].name.empty(),
           "loaded solver has a selectable name in the host");
+    const auto pluginSchema = ps::EngineSettingsSchemaJson(choices[0].handle);
+    Check(ps::HasEngineSettings(choices[0].handle) &&
+          pluginSchema.find("\"device\"") != std::string::npos &&
+          pluginSchema.find("\"substeps\"") != std::string::npos,
+          "loaded solver publishes its engine-specific settings schema");
     pb::Select(pb::Engine::Bullet275);
     Check(ps::Active() == 0 && ps::SelectFromHost(choices[0].handle) == MMS_OK,
           "the host can switch back to a registered solver without restarting the plugin");
@@ -630,6 +752,8 @@ void CheckPluginSolver(const wchar_t* fixture, const wchar_t* root) {
           otherScene.body.getWorldTransform().getOrigin().y() == 17.f &&
           scene.body.getWorldTransform().getOrigin().y() == 17.f,
           "a second host world has independent state in the loaded solver");
+    Check(ps::ApplyEngineSettings(choices[0].handle, R"({"device":"cpu","substeps":4})") == MMS_OK,
+          "the host can update the loaded solver's engine settings");
     Check(manager.Stop() && ps::Active() == 0 && !GetModuleHandleW(entry.filename().c_str()),
           "unload retires worlds before Stop and frees the plugin");
     Check(ps::Choices().empty() && ps::SelectFromHost(choices[0].handle) == MMS_E_NOT_FOUND,
@@ -759,6 +883,7 @@ int wmain(int argc, wchar_t** argv) {
     CheckSoftSolverWorlds();
     CheckFrozenKinematicScale();
     CheckFrozenBoneSeedFlag();
+    CheckEngineSettingsBeforeCreate();
     if (argc == 3) CheckPluginSolver(argv[1], argv[2]);
     std::puts("PASS native CPU physics backend selection");
 }

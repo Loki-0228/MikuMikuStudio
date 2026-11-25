@@ -7,6 +7,7 @@
 
 #if !MMD_ORIGINAL_PROFILE
 #include "bullet3_api.hpp"
+#include "physics_engine_settings.hpp"
 #include "physics_world_snapshot.hpp"
 #include "../plugins/physics_solver_registry.hpp"
 #include "mikumikustudio/dynamics_world.hpp"
@@ -59,6 +60,8 @@ bool KeepsHostPose(const Bullet3State& input, const Bullet3State& output) {
 struct Session {
     void* engine=nullptr;
     MmsHandle provider = 0;
+    // Set once the persisted engine settings were offered to this provider.
+    MmsHandle settingsApplied = 0;
     std::shared_ptr<physics_solver::World> external;
     std::vector<btRigidBody*> native, boundNative;
     std::vector<Bullet3Body> bodies;
@@ -239,6 +242,17 @@ struct Session {
             const MmsPhysicsSceneV1 scene{{sizeof(MmsPhysicsSceneV1), 1, 0},
                 static_cast<uint32_t>(bodies.size()), static_cast<uint32_t>(joints.size()),
                 bodies.data(), input.data(), joints.data()};
+            if (provider && settingsApplied != provider) {
+                // Engine-specific settings are per registration. Offer the
+                // persisted values once, before the solver's first world, so a
+                // plugin selected in an earlier session starts configured
+                // without opening the settings dialog.
+                const auto applied = physics_engine_settings::ApplyPersisted(provider);
+                if (applied != MMS_OK)
+                    runtime_log::Trace("PHYSICS external solver %llu rejected persisted engine settings (%d)",
+                                       static_cast<unsigned long long>(provider), int(applied));
+                settingsApplied = provider;
+            }
             external = physics_solver::Create(provider, scene, required);
             if (!external) return false;
         }

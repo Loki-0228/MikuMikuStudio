@@ -6,6 +6,7 @@
 #include "mikumikustudio/frame_rate.hpp"
 #include "mikumikustudio/globals.hpp"
 #include "../src/app/playback_physics_samples.hpp"
+#include "../src/physics/physics_engine_settings.hpp"
 #include "../src/window/playback_timing_ui.hpp"
 #include "../src/window/physics_settings_controls.hpp"
 #if !MMD_ORIGINAL_PROFILE
@@ -13,13 +14,19 @@
 #include "../src/plugins/physics_solver_registry.hpp"
 #endif
 
+#include "mikumikustudio/system_settings.hpp"
+
 #include <btBulletDynamicsCommon.h>
 #include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <memory>
 #include <new>
+#include <string>
 #include <string_view>
 
 using namespace mikumikustudio;
@@ -143,6 +150,159 @@ void LiveSettingsDialog() {
     DestroyWindow(app->MainWindow()); app->MainWindow()=nullptr;
     physics_backend::Select(build_profile::original?physics_backend::Engine::Bullet275:physics_backend::Engine::Bullet3);
 }
+
+#if !MMD_ORIGINAL_PROFILE
+// A physics solver that advertises engine-specific settings. The dialog test
+// checks the rendered controls, the values sent on OK and their persistence.
+struct DialogSettingsProbe {
+    std::string schema;
+    std::string lastJson;
+    unsigned applies = 0;
+
+    MmsPhysicsSolverWithSettingsV1 Api() {
+        return {{{sizeof(MmsPhysicsSolverWithSettingsV1), 1, MMS_PHYSICS_BACKEND_SETTINGS_MINOR},
+                MMS_PHYSICS_CAP_SPHERE | MMS_PHYSICS_CAP_ENGINE_SETTINGS, this,
+                [](void*, const MmsPhysicsSceneV1*, MmsPhysicsWorld*) -> MmsResult {
+                    return MMS_E_FAILED;
+                }, [](void*, MmsPhysicsWorld, const MmsPhysicsStepV1*) -> MmsResult {
+                    return MMS_E_FAILED;
+                }, [](void*, MmsPhysicsWorld) {}},
+            [](void* user) -> const char* {
+                return static_cast<DialogSettingsProbe*>(user)->schema.c_str();
+            },
+            [](void* user, const char* json) -> MmsResult {
+                auto& probe = *static_cast<DialogSettingsProbe*>(user);
+                ++probe.applies;
+                probe.lastJson = json ? json : "";
+                return MMS_OK;
+            }};
+    }
+};
+
+constexpr const char* kDialogEngineSchema = R"({
+  "schemaVersion": 1,
+  "items": [
+    {"id": "limit", "kind": "int", "label": {"en": "Substeps"}, "default": 8, "min": 1, "max": 8},
+    {"id": "device", "kind": "enum", "label": {"en": "Device"}, "default": "cpu",
+     "options": [
+       {"value": "cpu", "label": {"en": "CPU"}},
+       {"value": "cuda", "label": {"en": "CUDA"}, "available": false}
+     ]}
+  ]
+})";
+
+int engineSettingsDialogs = 0;
+LRESULT CALLBACK EngineSettingsHook(int code, WPARAM wp, LPARAM lp) {
+    if (code < 0) return CallNextHookEx(nullptr, code, wp, lp);
+    const auto& message = *reinterpret_cast<CWPRETSTRUCT*>(lp);
+    if (message.message != WM_INITDIALOG || !GetDlgItem(message.hwnd, physics_settings_controls::Rate))
+        return CallNextHookEx(nullptr, code, wp, lp);
+    ++engineSettingsDialogs;
+    constexpr int base = playback_timing_ui::kEngineSettingsControlBase;
+    const auto engine = GetDlgItem(message.hwnd, kEngineControl);
+    Check(SendMessageW(engine, CB_GETCOUNT, 0, 0) == 3,
+          "engine settings dialog lists the settings-capable provider");
+    RECT plain{};
+    GetClientRect(message.hwnd, &plain);
+    SendMessageW(engine, CB_SETCURSEL, 2, 0);
+    SendMessageW(message.hwnd, WM_COMMAND, MAKEWPARAM(kEngineControl, CBN_SELCHANGE),
+        reinterpret_cast<LPARAM>(engine));
+    const auto limitControl = GetDlgItem(message.hwnd, base);
+    const auto deviceControl = GetDlgItem(message.hwnd, base + 1);
+    Check(limitControl != nullptr && deviceControl != nullptr,
+          "engine settings controls render for a schema-aware engine");
+    Check(SendMessageW(deviceControl, CB_GETCOUNT, 0, 0) == 2 &&
+          SendMessageW(deviceControl, CB_GETITEMDATA, 1, 0) == 0,
+          "unavailable enum options are listed and marked unavailable");
+    char seeded[16]{};
+    GetDlgItemTextA(message.hwnd, base, seeded, static_cast<int>(sizeof seeded));
+    Check(std::string_view(seeded) == "4", "the dialog starts from the persisted value");
+    RECT expanded{};
+    GetClientRect(message.hwnd, &expanded);
+    Check(expanded.bottom > plain.bottom, "the dialog grows when engine settings are shown");
+    SendMessageW(engine, CB_SETCURSEL, 0, 0);
+    SendMessageW(message.hwnd, WM_COMMAND, MAKEWPARAM(kEngineControl, CBN_SELCHANGE),
+        reinterpret_cast<LPARAM>(engine));
+    Check(GetDlgItem(message.hwnd, base) == nullptr,
+          "switching to a built-in engine removes the settings controls");
+    RECT restored{};
+    GetClientRect(message.hwnd, &restored);
+    Check(restored.bottom == plain.bottom, "the dialog height is restored for a built-in engine");
+    SendMessageW(engine, CB_SETCURSEL, 2, 0);
+    SendMessageW(message.hwnd, WM_COMMAND, MAKEWPARAM(kEngineControl, CBN_SELCHANGE),
+        reinterpret_cast<LPARAM>(engine));
+    SetDlgItemTextA(message.hwnd, base, "6");
+    SendMessageW(message.hwnd, WM_COMMAND, MAKEWPARAM(IDOK, BN_CLICKED), 0);
+    return CallNextHookEx(nullptr, code, wp, lp);
+}
+
+struct SettingsFileSnapshot {
+    std::filesystem::path path = mikumikustudio::system_settings::Path();
+    bool existed = false;
+    std::string bytes;
+    SettingsFileSnapshot() {
+        std::error_code ignored;
+        existed = std::filesystem::exists(path, ignored);
+        if (!existed) return;
+        std::ifstream input(path, std::ios::binary);
+        bytes.assign(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
+    }
+    ~SettingsFileSnapshot() {
+        std::error_code ignored;
+        if (!existed) {
+            std::filesystem::remove(path, ignored);
+            return;
+        }
+        std::ofstream output(path, std::ios::binary | std::ios::trunc);
+        output.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+    }
+};
+
+void EngineSettingsDialog() {
+    SettingsFileSnapshot snapshot;
+    DialogSettingsProbe probe;
+    probe.schema = kDialogEngineSchema;
+    auto api = probe.Api();
+    MmsHandle handle = 0;
+    Check(physics_solver::Register(&probe, &api.base, &handle, L"PPF-Settings") == MMS_OK,
+          "register the settings-capable provider for the dialog");
+    Check(physics_engine_settings::SavePersisted("PPF-Settings",
+              R"({"device":"cpu","limit":4})"),
+          "seed persisted settings for the dialog");
+    auto app = std::make_unique<MMDApp>();
+    app->state = MMDAppState{};
+    const auto bar = CreateMenu();
+    for (int i = 0; i < 6; ++i)
+        AppendMenuW(bar, MF_POPUP, reinterpret_cast<UINT_PTR>(CreatePopupMenu()), L"Menu");
+    const auto physics = GetSubMenu(bar, 5);
+    AppendMenuW(physics, MF_STRING, 268, L"Reset");
+    app->MainWindow() = CreateWindowExW(0, L"STATIC", L"", WS_OVERLAPPED, 0, 0, 100, 100,
+        nullptr, bar, GetModuleHandleW(nullptr), nullptr);
+    Check(app->MainWindow() != nullptr, "create a hidden host window for the engine settings dialog");
+    auto hide = SetWindowsHookExW(WH_CBT, HideSettings, nullptr, GetCurrentThreadId());
+    auto inspect = SetWindowsHookExW(WH_CALLWNDPROCRET, EngineSettingsHook, nullptr,
+        GetCurrentThreadId());
+    Check(hide && inspect, "install hooks on the engine settings dialog");
+    app->EnglishUI() = 1;
+    app->PlaybackTiming() = playback_timing::Settings{};
+    physics_backend::Select(physics_backend::Engine::Bullet3);
+    playback_timing_ui::RefreshMenu(app.get());
+    playback_timing_ui::HandleCommand(app.get(), 32925);
+    Check(engineSettingsDialogs == 1, "the engine settings dialog opened once");
+    Check(probe.applies == 1 && probe.lastJson == R"({"device":"cpu","limit":6})",
+          "confirming the dialog applies the edited engine settings");
+    Check(physics_solver::Active() == handle, "confirming the dialog activates the provider");
+    Check(physics_engine_settings::LoadPersisted("PPF-Settings") ==
+              R"({"device":"cpu","limit":6})",
+          "confirming the dialog persists the edited engine settings");
+    UnhookWindowsHookEx(inspect);
+    UnhookWindowsHookEx(hide);
+    DestroyWindow(app->MainWindow());
+    app->MainWindow() = nullptr;
+    physics_backend::Select(physics_backend::Engine::Bullet3);
+    Check(physics_solver::RevokeOwner(&probe), "revoke the dialog settings provider");
+}
+#endif
 
 #include "physics_preview_checks.inc"
 
@@ -627,6 +787,7 @@ int main() {
     CheckPhysicsSampleStretch();
     CheckCompletedPresentation();
 #if !MMD_ORIGINAL_PROFILE
+    EngineSettingsDialog();
     CheckAviPhysicsStart();
     CheckPreviewBudget();
     CheckIdlePhysicsPreview();

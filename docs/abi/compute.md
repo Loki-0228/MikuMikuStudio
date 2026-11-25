@@ -56,6 +56,8 @@
 
 1.3 起外部求解器可以声明 `MMS_PHYSICS_CAP_STEP_TIMING`，在每次子步收到时间轴速度、每播放秒步率与参数参考率。宿主和原生 Bullet 路径共用同一换算，求解器可按参考率归一化速率相关参数，使更改播放帧率时的行为一致；未声明的求解器继续收到 1.0 记录。[SDK 契约](../../sdk/mms/physics-backend.md#13-可选的步进时序属性)
 
+1.4 起求解器可以声明 `MMS_PHYSICS_CAP_ENGINE_SETTINGS` 并提供 `MmsPhysicsSolverWithSettingsV1`：宿主在物理运算设置对话框的帧率行下方渲染引擎自己的 enum/int/float/bool 控件（三语标签、不可用选项灰显），确认时先调用 `applySettings` 再成功才写文件；每个引擎的值按显示名称保存在 `data/settings.json` 的 `physicsEngineSettings` 节，并在该求解器第一次创建世界之前下发，因此上一会话选过的引擎无需打开对话框。schema 非法时不显示控件、按默认设置继续；未声明能力的求解器行为不变。[SDK 契约](../../sdk/mms/physics-backend.md#14-引擎专属物理设置)
+
 ### 软体求解器世界生命周期
 
 `mms.physics.backend` 1.2 提供 `stepSoftWorld`，在相同的不透明句柄下派发混合场景的刚体和软体子步。仅有软体时可创建零刚体的世界。无效软体输出整批回退，失败的世界销毁并在下一子步按需重建。旧版 1.0 刚体与 1.1 无句柄软体回调已回归。[SDK 契约](../../sdk/mms/physics-backend.md#12-按世界隔离的软体步进)

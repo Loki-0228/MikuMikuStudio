@@ -170,6 +170,7 @@ python tests/run_mme_save_pair.py --profile full --host build/cmake/tests/mme/Re
 | `playback_complete_frame_tests.cpp` | 可选隐藏生产宿主回归，参数为 `<模型.pmx> <动作.vmd>`。以模拟 600 Hz 调用推进至 660 帧，检查完整物理采样区间、600–660 帧的中间姿态、有限矩阵和重复时间戳不提交／不计 FPS。使用外部资产，不打包或改写模型、动作；不作为渲染吞吐基准。 |
 | `bake_playback_tests.cpp` | 隐藏生产宿主加载 PMX，实际烘焙 0–500 帧，比较总长 3845 帧工程的区间内外及边界。参数为 `<模型.pmx> <keyframes\|physics> [播放物理模式 0–2] [scale]`；`scale` 添加一条缩放测试轨道。记录 CPU/GPU 等待耗时和逐帧骨骼矩阵摘要；`MMS_BAKE_PROFILE_ONE_MODE=1` 只测模型编辑面板。原模型不改写。 |
 | `physics_bake_settings_tests.cpp` | Bullet 默认值、严格 UTF-8 JSON、数值边界、Unicode、格式错误、原子保存及失败保护。 |
+| `physics_engine_settings_tests.cpp` | 物理后端 1.4 引擎专属设置：schema 的四种控件与非法文档拒绝、默认值与非法值归一化、按引擎持久化往返及损坏文件保护、1.4 求解器表的表头/能力位/回调校验、`applySettings` 文本与 NULL 语义、回调重入 busy 保护，以及创建世界前的持久化下发。 |
 | `bone_registration_tests.cpp` | 骨骼选择、重叠骨骼点击轮选、登记、首帧保护、移动、撤销/重做和跳帧。`--pick-cycle` 单独运行 PMD、PMX 在主视口与独立视口中的轮选回归。 |
 | `window_interaction_tests.cpp` | 窗口消息、鼠标/选择行为。 |
 | `pmm_reload_tests.cpp` | PMM 重载与状态恢复。 |

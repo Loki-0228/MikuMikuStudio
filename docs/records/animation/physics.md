@@ -9,6 +9,7 @@
 - [重复父骨骼缩放造成刚体形变](#record-repeated-rigid-scale-fix)
 - [PMM 初始帧关闭物理的加载修复](#record-pmm-initial-physics)
 - [物理全部回到 CPU、移除 GPU 软体求解（2026-11-24）](#record-physics-cpu-only)
+- [物理引擎专属设置（2026-11-25）](#record-physics-engine-settings)
 
 <a id="record-physics-joint-pose-safety"></a>
 ## PMX joint 校验与物理姿态安全（2026-09-25）
@@ -425,5 +426,40 @@ CPU 渲染目标回读中，物理 PMM 的前后图像逐像素相同。角色�
 
 **边界。** 丢步不补算，过载时物理轨迹与完整计算不同，动态刚体相对动画会逐渐落后；只在实时播放发生，录制、导出与烘焙按 ABI 的 0 预算完整计算。丢步量由每帧预算与求解器速度决定，降低物理帧率或减少刚体可降低触发频率。单子步仍超预算时实时呈现帧率继续下降但时间轴保持。宿主与 PPF 都不暴露实际执行步数计数，验收以呈现帧率和游标为准。
 
+<a id="record-physics-engine-settings"></a>
+## 物理引擎专属设置（2026-11-25）
 
+需求：外部物理求解器常有自己的参数（计算设备、内部子步数、精度或后端开关等），此前只能由插件自己保存和编辑。要把这些参数放进宿主“物理运算设置”对话框，与内置引擎的帧率设置同处一个面板，按引擎分别记住，并在下一次启动后、求解器第一次创建世界之前恢复。
 
+**接口（1.4）。** `sdk/mms/include/mms/physics_backend.h` 已由 SDK 负责人先行提交：新增 `MMS_PHYSICS_CAP_ENGINE_SETTINGS`（1<<8）、`MMS_PHYSICS_BACKEND_SETTINGS_MINOR`（4）与 `MmsPhysicsSolverWithSettingsV1`（`MmsPhysicsSolverV1 base` + `settingsSchema` + `applySettings`，64 字节，表头 `{sizeof, 1, 4}`）。能力位与两个回调必须同时出现；该表只追加设置回调，不能与软体表混用。schema 为 UTF-8 JSON（`schemaVersion` 1 与 `items` 列表），值对象只含 schema 里的 `id`。`applySettings` 在第一次创建世界之前和用户确认设置对话框时调用，NULL/空字符串表示恢复默认；非 `MMS_OK` 时宿主保留上一次设置并拒绝关闭对话框。
+
+**宿主实现。** `src/plugins/manager.cpp` 的物理后端服务接受请求到 1.4。注册表识别 `h.minor == 4` 的求解器表并保存两个设置回调，新增 `HasEngineSettings`、`EngineSettingsSchemaJson`（带 64 KiB 上限复制）、`EngineNameUtf8` 与 `ApplyEngineSettings`（busy/异常边界与其它插件回调一致）；能力位与回调齐全性不符时注册返回 `MMS_E_ARGUMENT`，未知表版本返回 `MMS_E_VERSION`（1.3 没有自己的求解器表）。新增 `src/physics/physics_engine_settings.*` 负责 schema 解析与校验、值对象归一化（未知 id 丢弃、缺项补默认、非法或不可用值回退默认）、JSON 序列化、按引擎持久化，以及创建世界前的下发入口。
+
+**对话框。** `src/window/playback_timing_ui.cpp` 在“物理运算设置”的物理帧率行下方按 schema 顺序创建控件：`enum` 为下拉框，不可用选项用灰字绘制并在确认时拒绝；`int`/`float` 为单行输入框，按 `min`/`max` 与有限性校验；`bool` 为复选框。显示控件时按行数加高并下移“恢复默认/确定/取消”，切回内置引擎时销毁控件并恢复原高度；标签按界面语言取 `zh`/`en`/`ja`，缺失语言回退英文。打开对话框时用持久化值（没有则默认值）填充；确认时先 `applySettings`，成功后写设置文件，失败弹框并保持对话框打开；取消不应用也不保存。
+
+**持久化。** 沿用宿主普通设置位置程序目录旁的 `data/settings.json`（`system_settings::Store` 的原子保存与进程锁）：节名 `physicsEngineSettings`，每个引擎显示名称一个对象成员，值对象上限 64 KiB。`src/physics/physics_backend.cpp` 在会话第一次为某求解器创建外部世界之前读取并归一化该引擎的持久化值，通过 `applySettings` 下发，成功后不再重复；没有记录时下发 schema 默认值。求解器未声明能力、schema 为空或非法时宿主不显示控件、不写持久化，仍按原路径步进。
+
+**改动清单。**
+
+| 文件 | 改动 |
+| --- | --- |
+| `sdk/mms/physics-backend.md`、`sdk/mms/README.md`、`docs/abi/compute.md` | 1.4 服务与能力位、设置文档格式、宿主渲染/应用/持久化与回退说明。 |
+| `src/plugins/manager.cpp` | 物理后端服务接受 `minor <= 4`。 |
+| `src/plugins/physics_solver_registry.hpp`、`.cpp` | 接受 `h.minor == 4` 求解器表，保存设置回调；能力位/回调校验；`HasEngineSettings`、`EngineNameUtf8`、`EngineSettingsSchemaJson`、`ApplyEngineSettings`。 |
+| `src/physics/physics_engine_settings.hpp`、`.cpp` | 新增。schema 解析与严格校验、值归一化与序列化、按引擎持久化（含显式存储路径的测试入口）、`ApplyPersisted`。 |
+| `src/physics/physics_backend.cpp` | 为某引擎第一次创建外部世界前应用持久化设置（每个会话一次）。 |
+| `src/window/playback_timing_ui.hpp`、`.cpp` | 引擎设置控件的创建/绘制/校验/加高与恢复、确认时应用与持久化、引擎切换重建。 |
+| `tests/physics_engine_settings_tests.cpp` | 新增。schema 正反例、默认值/归一化/序列化、按引擎持久化往返与损坏保护、1.4 注册表版本与能力校验、回调 busy 保护、创建前下发。 |
+| `tests/physics_backend_tests.cpp` | 内存探针验证持久化值在第一次 `create` 之前送达；插件路径验证加载的求解器暴露 schema 且可应用设置。 |
+| `tests/playback_timing_tests.cpp` | 对话框回归：引擎设置控件出现、不可用选项、初始值来自持久化、加高与恢复、确认后应用并持久化。 |
+| `tests/plugins/physics_solver_fixture.cpp` | 协商预期推进到 1.4；注册设置表并在 `Stop` 里要求 `applySettings` 先于 `create`。 |
+| `tests/README.md`、`CMakeLists.txt` | 新测试登记与构建目标。 |
+
+**验证。**
+
+- `physics_engine_settings_tests` 退出码 0：覆盖 4 类控件的 schema、未知 kind/重复 id/非法默认值/超限文档拒绝、默认值与非法值归一化、临时设置文件的按引擎往返与损坏文件不回写、1.4 表头/能力位/回调校验、`applySettings` 收到逐字节相同的文本、空文本以 NULL 恢复默认、回调内重入返回 `MMS_E_BUSY`、创建前下发持久化值。
+- `physics_backend_tests` 两种模式退出码 0：新增 `PASS engine-specific settings applied before the first world creation`；插件模式加载 1.4 fixture 后 `PASS native solver plugin service, normal step and unload` 仍通过。
+- `playback_timing_tests` 退出码 0：新增对话框用例在隐藏窗口内驱动真实控件完成切换、校验与确认，现有物理设置对话框三语回归不变。
+- 未做真实外部引擎（PPF-Bone）联调：本记录只覆盖宿主侧与内存/免清单 fixture；插件侧的 schema 实现与真实参数效果由插件仓库另行验收。
+
+**边界。** schema 只描述宿主可渲染的四类标量控件，不含分组、文件路径、依赖其它控件的可见性等更复杂的表单；未知字段被忽略而不是报错，插件升级 schema 新增字段时旧宿主按缺省处理。持久化以显示名称为键，显示名称改变后旧值不再匹配并按默认值处理。设置文件损坏时宿主不回写也不显示旧值，按默认值继续。对话框把插件控件放在帧率行下方，插件控件超过约十项时对话框会明显增高，未做滚动区域。

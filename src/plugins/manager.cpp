@@ -1146,7 +1146,7 @@ struct Manager::Impl {
         }
         if (id == MMS_PHYSICS_BACKEND_SERVICE) {
             if (closing || i.stopping) return MMS_E_NOT_READY;
-            if (minor > MMS_PHYSICS_BACKEND_TIMING_MINOR) return MMS_E_VERSION;
+            if (minor > MMS_PHYSICS_BACKEND_SETTINGS_MINOR) return MMS_E_VERSION;
             const MmsPhysicsBackendApiV1 api{{sizeof(MmsPhysicsBackendApiV1), 1, static_cast<uint16_t>(minor)}, &i,
                 [](void* context, const MmsPhysicsSolverV1* solver, MmsHandle* result) -> MmsResult {
                     auto& client = *static_cast<Instance*>(context);

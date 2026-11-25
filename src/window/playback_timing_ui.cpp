@@ -1,5 +1,7 @@
 #include "playback_timing_ui.hpp"
 #include "physics_settings_controls.hpp"
+#include "../physics/physics_engine_settings.hpp"
+#include "../plugins/json.hpp"
 #include "../plugins/physics_solver_registry.hpp"
 
 #define WIN32_LEAN_AND_MEAN
@@ -49,6 +51,16 @@ const wchar_t* Tr(const MMDApp& app, Text text) {
 
 constexpr Text kPlaybackTitle{L"播放帧率", L"Playback frame rate", L"再生フレームレート"};
 constexpr Text kPhysicsTitle{L"物理运算设置", L"Physics settings", L"物理演算設定"};
+constexpr Text kEngineOptionUnavailable{L"该选项在当前物理引擎中不可用。",
+    L"That option is unavailable for this physics engine.", L"このオプションは現在の物理エンジンでは使用できません。"};
+constexpr Text kEngineInvalidNumber{L"物理引擎设置含有无效或超出范围的数字。",
+    L"A physics engine setting has an invalid or out-of-range number.", L"物理エンジン設定に無効または範囲外の数値があります。"};
+constexpr Text kEngineApplyFailed{L"物理引擎拒绝了这些设置，之前的设置保持不变。",
+    L"The physics engine rejected these settings; the previous settings remain unchanged.",
+    L"物理エンジンがこれらの設定を拒否しました。以前の設定を維持します。"};
+constexpr Text kEngineSaveFailed{L"设置已应用到本次会话，但无法写入本地配置文件。",
+    L"The settings were applied but could not be saved to the local configuration file.",
+    L"設定は今回のセッションに適用されましたが、ローカル設定ファイルに保存できませんでした。"};
 
 bool SettingsAvailable(MMDApp& app) {
     return !app.PlaybackActive() && !app.RecordingWindow();
@@ -79,10 +91,18 @@ struct Dialog {
         physics_backend::Engine builtin{};
         MmsHandle solver = 0;
     };
+    struct EngineControl {
+        const physics_engine_settings::Item* item = nullptr;
+        HWND label = nullptr;
+        HWND control = nullptr;
+        int id = 0;
+    };
     MMDApp& app;
     bool physics;
     physics_settings_controls::Editor controls;
     std::vector<EngineChoice> engines;
+    physics_engine_settings::Schema engineSchema;
+    std::vector<EngineControl> engineControls;
 };
 
 void FillEngines(HWND window, Dialog& dialog) {
@@ -106,14 +126,15 @@ void FillEngines(HWND window, Dialog& dialog) {
     }
 }
 
-void Control(HWND dialog, const wchar_t* type, const wchar_t* text, DWORD style,
-             int id, int x, int y, int width, int height, DWORD exStyle = 0) {
+HWND Control(HWND dialog, const wchar_t* type, const wchar_t* text, DWORD style,
+            int id, int x, int y, int width, int height, DWORD exStyle = 0) {
     RECT rect{x, y, x + width, y + height};
     MapDialogRect(dialog, &rect);
     const HWND control = CreateWindowExW(exStyle, type, text, WS_CHILD | WS_VISIBLE | style,
         rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top, dialog,
         reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), GetModuleHandleW(nullptr), nullptr);
     SendMessageW(control, WM_SETFONT, SendMessageW(dialog, WM_GETFONT, 0, 0), FALSE);
+    return control;
 }
 
 void Edit(HWND dialog, int id, const wchar_t* label, const wchar_t* value, int y, bool integer) {
@@ -121,6 +142,248 @@ void Edit(HWND dialog, int id, const wchar_t* label, const wchar_t* value, int y
     Control(dialog, L"EDIT", value, WS_TABSTOP | ES_AUTOHSCROLL | (integer ? ES_NUMBER : 0),
             id, 149, y, 61, 14, WS_EX_CLIENTEDGE);
     SendDlgItemMessageW(dialog, id, EM_SETLIMITTEXT, 32, 0);
+}
+
+// ---- engine-specific physics settings (physics backend service 1.4) ------
+
+std::wstring LabelText(const physics_engine_settings::Localized& text, int language) {
+    return physics_engine_settings::Pick(text, language);
+}
+
+std::wstring NumberText(double value) {
+    wchar_t text[64]{};
+    swprintf(text, std::size(text), L"%.9g", value);
+    return text;
+}
+
+plugins::Json NumberJson(std::string text) {
+    plugins::Json value;
+    value.kind = plugins::Json::Number;
+    value.text = std::move(text);
+    return value;
+}
+
+bool DrawEngineOption(const DRAWITEMSTRUCT& item) {
+    if (item.CtlType != ODT_COMBOBOX || !item.hwndItem) return false;
+    const bool available = SendMessageW(item.hwndItem, CB_GETITEMDATA,
+        static_cast<WPARAM>(item.itemID), 0) != 0;
+    wchar_t text[512]{};
+    SendMessageW(item.hwndItem, CB_GETLBTEXT, static_cast<WPARAM>(item.itemID),
+        reinterpret_cast<LPARAM>(text));
+    const bool selected = (item.itemState & ODS_SELECTED) != 0;
+    FillRect(item.hDC, &item.rcItem, GetSysColorBrush(selected ? COLOR_HIGHLIGHT : COLOR_WINDOW));
+    SetBkMode(item.hDC, TRANSPARENT);
+    SetTextColor(item.hDC, GetSysColor(selected ? COLOR_HIGHLIGHTTEXT
+        : available ? COLOR_WINDOWTEXT : COLOR_GRAYTEXT));
+    RECT rect = item.rcItem;
+    rect.left += 4;
+    DrawTextW(item.hDC, text, -1, &rect, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    if (item.itemState & ODS_FOCUS) DrawFocusRect(item.hDC, &item.rcItem);
+    return true;
+}
+
+void ClearEngineControls(Dialog& dialog) {
+    for (const auto& control : dialog.engineControls) {
+        if (control.label) DestroyWindow(control.label);
+        if (control.control) DestroyWindow(control.control);
+    }
+    dialog.engineControls.clear();
+    dialog.engineSchema = {};
+}
+
+void MovePhysicsButtons(HWND window, int y) {
+    const auto move = [&](int id, int x) {
+        HWND control = GetDlgItem(window, id);
+        if (!control) return;
+        RECT rect{x, y, x + 50, y + 15};
+        MapDialogRect(window, &rect);
+        MoveWindow(control, rect.left, rect.top, rect.right - rect.left,
+            rect.bottom - rect.top, TRUE);
+    };
+    move(kResetPhysics, 10);
+    move(IDOK, 262);
+    move(IDCANCEL, 320);
+}
+
+void ResizePhysicsDialog(HWND window, int height) {
+    if (height <= 0) return;
+    RECT client{};
+    GetClientRect(window, &client);
+    RECT target{0, 0, 380, height};
+    MapDialogRect(window, &target);
+    RECT outer{};
+    GetWindowRect(window, &outer);
+    const int frame = (outer.bottom - outer.top) - client.bottom;
+    SetWindowPos(window, nullptr, 0, 0, outer.right - outer.left, target.bottom + frame,
+        SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
+void RebuildEngineControls(HWND window, Dialog& dialog) {
+    ClearEngineControls(dialog);
+    const int index = static_cast<int>(SendDlgItemMessageW(window, kEngine, CB_GETCURSEL, 0, 0));
+    int rows = 0;
+    if (index >= 0 && static_cast<std::size_t>(index) < dialog.engines.size()) {
+        const auto solver = dialog.engines[static_cast<std::size_t>(index)].solver;
+        if (solver) {
+            const auto schemaJson = physics_solver::EngineSettingsSchemaJson(solver);
+            std::string parseError;
+            if (!schemaJson.empty() &&
+                physics_engine_settings::ParseSchema(schemaJson, dialog.engineSchema, parseError)) {
+                const auto engine = physics_solver::EngineNameUtf8(solver);
+                const auto persisted = engine.empty() ? std::string()
+                    : physics_engine_settings::LoadPersisted(engine);
+                plugins::Json values;
+                bool repaired = false;
+                physics_engine_settings::ParseValues(dialog.engineSchema, persisted, values, repaired);
+                const int language = dialog.app.EnglishUI();
+                for (std::size_t i = 0; i < dialog.engineSchema.items.size(); ++i) {
+                    const auto& item = dialog.engineSchema.items[i];
+                    const auto found = values.object.find(item.id);
+                    if (found == values.object.end()) continue;
+                    const auto& value = found->second;
+                    Dialog::EngineControl control;
+                    control.item = &item;
+                    control.id = kEngineSettingsControlBase + static_cast<int>(i);
+                    const int y = 138 + static_cast<int>(i) * 20;
+                    auto label = LabelText(item.label, language);
+                    if (item.kind == physics_engine_settings::Kind::Int ||
+                        item.kind == physics_engine_settings::Kind::Float) {
+                        if (item.hasMinimum || item.hasMaximum) {
+                            label += L" (";
+                            if (item.hasMinimum) label += NumberText(item.minimum);
+                            label += L"\u2013";
+                            if (item.hasMaximum) label += NumberText(item.maximum);
+                            label += L")";
+                        }
+                    }
+                    control.label = Control(window, L"STATIC", label.c_str(), SS_LEFT, -1,
+                        10, y + 2, 135, 14);
+                    switch (item.kind) {
+                    case physics_engine_settings::Kind::Enum: {
+                        control.control = Control(window, L"COMBOBOX", L"",
+                            WS_TABSTOP | CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS | WS_VSCROLL,
+                            control.id, 149, y, 207, 120);
+                        int selection = 0;
+                        for (std::size_t option = 0; option < item.options.size(); ++option) {
+                            const auto optionText = LabelText(item.options[option].label, language);
+                            const auto added = SendMessageW(control.control, CB_ADDSTRING, 0,
+                                reinterpret_cast<LPARAM>(optionText.c_str()));
+                            if (added < 0) continue;
+                            SendMessageW(control.control, CB_SETITEMDATA, added,
+                                item.options[option].available ? 1 : 0);
+                            if (item.options[option].value == value.text)
+                                selection = static_cast<int>(added);
+                        }
+                        SendMessageW(control.control, CB_SETCURSEL, selection, 0);
+                        break;
+                    }
+                    case physics_engine_settings::Kind::Int: {
+                        const auto initial = plugins::Wide(value.text);
+                        control.control = Control(window, L"EDIT", initial.c_str(),
+                            WS_TABSTOP | ES_AUTOHSCROLL | ES_NUMBER, control.id, 149, y, 100, 15,
+                            WS_EX_CLIENTEDGE);
+                        SendDlgItemMessageW(window, control.id, EM_SETLIMITTEXT, 16, 0);
+                        break;
+                    }
+                    case physics_engine_settings::Kind::Float: {
+                        const auto initial = plugins::Wide(value.text);
+                        control.control = Control(window, L"EDIT", initial.c_str(),
+                            WS_TABSTOP | ES_AUTOHSCROLL, control.id, 149, y, 100, 15,
+                            WS_EX_CLIENTEDGE);
+                        SendDlgItemMessageW(window, control.id, EM_SETLIMITTEXT, 32, 0);
+                        break;
+                    }
+                    case physics_engine_settings::Kind::Bool:
+                        control.control = Control(window, L"BUTTON", L"",
+                            WS_TABSTOP | BS_AUTOCHECKBOX, control.id, 149, y, 20, 15);
+                        SendMessageW(control.control, BM_SETCHECK,
+                            value.text == "true" ? BST_CHECKED : BST_UNCHECKED, 0);
+                        break;
+                    }
+                    dialog.engineControls.push_back(control);
+                    ++rows;
+                }
+            }
+        }
+    }
+    const int buttons = rows ? 138 + rows * 20 + 4 : 145;
+    MovePhysicsButtons(window, buttons);
+    ResizePhysicsDialog(window, buttons + 26);
+}
+
+bool ReadEngineValues(HWND window, Dialog& dialog, std::string& valuesJson,
+                      std::wstring& error) {
+    plugins::Json values;
+    values.kind = plugins::Json::Object;
+    for (const auto& control : dialog.engineControls) {
+        const auto& item = *control.item;
+        plugins::Json parsed;
+        switch (item.kind) {
+        case physics_engine_settings::Kind::Enum: {
+            const int selected = static_cast<int>(SendDlgItemMessageW(window, control.id,
+                CB_GETCURSEL, 0, 0));
+            if (selected < 0 || static_cast<std::size_t>(selected) >= item.options.size() ||
+                SendDlgItemMessageW(window, control.id, CB_GETITEMDATA, selected, 0) == 0) {
+                error = Tr(dialog.app, kEngineOptionUnavailable);
+                return false;
+            }
+            parsed.kind = plugins::Json::StringValue;
+            parsed.text = item.options[static_cast<std::size_t>(selected)].value;
+            break;
+        }
+        case physics_engine_settings::Kind::Int: {
+            char text[34]{};
+            GetDlgItemTextA(window, control.id, text, static_cast<int>(std::size(text)));
+            int value = 0;
+            if (!frame_limits::Parse(text, value) ||
+                (item.hasMinimum && double(value) < item.minimum) ||
+                (item.hasMaximum && double(value) > item.maximum)) {
+                error = Tr(dialog.app, kEngineInvalidNumber);
+                return false;
+            }
+            parsed = NumberJson(std::to_string(value));
+            break;
+        }
+        case physics_engine_settings::Kind::Float: {
+            wchar_t text[64]{};
+            GetDlgItemTextW(window, control.id, text, static_cast<int>(std::size(text)));
+            const auto locale = _create_locale(LC_NUMERIC, "C");
+            if (!locale) {
+                error = Tr(dialog.app, kEngineInvalidNumber);
+                return false;
+            }
+            wchar_t* end = nullptr;
+            const double value = _wcstod_l(text, &end, locale);
+            _free_locale(locale);
+            if (end == text || *end != 0 || !std::isfinite(value) ||
+                (item.hasMinimum && value < item.minimum) ||
+                (item.hasMaximum && value > item.maximum)) {
+                error = Tr(dialog.app, kEngineInvalidNumber);
+                return false;
+            }
+            char buffer[64];
+            const auto formatted = std::to_chars(buffer, buffer + sizeof buffer, value);
+            if (formatted.ec != std::errc()) {
+                error = Tr(dialog.app, kEngineInvalidNumber);
+                return false;
+            }
+            parsed = NumberJson(std::string(buffer, formatted.ptr));
+            break;
+        }
+        case physics_engine_settings::Kind::Bool:
+            parsed.kind = plugins::Json::Boolean;
+            parsed.text = SendDlgItemMessageW(window, control.id, BM_GETCHECK, 0, 0) == BST_CHECKED
+                ? "true" : "false";
+            break;
+        }
+        values.object.emplace(item.id, std::move(parsed));
+    }
+    valuesJson = physics_engine_settings::SerializeValues(values);
+    if (valuesJson.empty()) {
+        error = Tr(dialog.app, kEngineInvalidNumber);
+        return false;
+    }
+    return true;
 }
 
 bool ReadInteger(HWND dialog, int id, int minimum, int maximum, int& value) {
@@ -173,6 +436,30 @@ bool Apply(HWND window, Dialog& dialog) {
     } else {
         physics_backend::Select(engine.builtin);
     }
+    if (engine.solver) {
+        std::string valuesJson;
+        std::wstring engineError;
+        if (!ReadEngineValues(window, dialog, valuesJson, engineError)) {
+            MessageBoxW(window, engineError.c_str(), Tr(dialog.app, kPhysicsTitle),
+                MB_OK | MB_ICONWARNING);
+            return false;
+        }
+        if (physics_solver::HasEngineSettings(engine.solver)) {
+            const auto applied = physics_solver::ApplyEngineSettings(engine.solver,
+                dialog.engineControls.empty() ? std::string_view{} : std::string_view(valuesJson));
+            if (applied != MMS_OK) {
+                MessageBoxW(window, Tr(dialog.app, kEngineApplyFailed),
+                    Tr(dialog.app, kPhysicsTitle), MB_OK | MB_ICONWARNING);
+                return false;
+            }
+            const auto name = physics_solver::EngineNameUtf8(engine.solver);
+            if (!name.empty() && !physics_engine_settings::SavePersisted(name, valuesJson)) {
+                MessageBoxW(window, Tr(dialog.app, kEngineSaveFailed),
+                    Tr(dialog.app, kPhysicsTitle), MB_OK | MB_ICONWARNING);
+                return false;
+            }
+        }
+    }
     settings = std::move(proposed);
     return true;
 }
@@ -205,6 +492,7 @@ void Init(HWND window, Dialog& dialog) {
     Control(window, L"BUTTON", Tr(app, {L"取消", L"Cancel", L"キャンセル"}),
             WS_TABSTOP | BS_PUSHBUTTON, IDCANCEL, dialog.physics ? 320 : 160, buttonY, 50, 15);
     SendMessageW(window, DM_SETDEFID, IDOK, 0);
+    if (dialog.physics) RebuildEngineControls(window, dialog);
 }
 
 INT_PTR CALLBACK DialogProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam) {
@@ -215,6 +503,10 @@ INT_PTR CALLBACK DialogProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
     }
     auto* dialog = reinterpret_cast<Dialog*>(GetWindowLongPtrW(window, DWLP_USER));
     if (!dialog) return FALSE;
+    if (dialog->physics && message == WM_DRAWITEM && lParam) {
+        const auto& item = *reinterpret_cast<const DRAWITEMSTRUCT*>(lParam);
+        if (item.CtlType == ODT_COMBOBOX) return DrawEngineOption(item) ? TRUE : FALSE;
+    }
     if (dialog->physics && dialog->controls.Handle(message,wParam,lParam)) return TRUE;
     if (message != WM_COMMAND) return FALSE;
     switch (LOWORD(wParam)) {
@@ -228,6 +520,11 @@ INT_PTR CALLBACK DialogProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
         if (!dialog->physics || HIWORD(wParam) != BN_CLICKED) return FALSE;
         dialog->controls.Set(bake::Settings{});
         SendDlgItemMessageW(window,kEngine,CB_SETCURSEL,0,0);
+        RebuildEngineControls(window, *dialog);
+        return TRUE;
+    case kEngine:
+        if (!dialog->physics || HIWORD(wParam) != CBN_SELCHANGE) return FALSE;
+        RebuildEngineControls(window, *dialog);
         return TRUE;
     default:
         return FALSE;
