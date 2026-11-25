@@ -11,6 +11,7 @@
 - [物理全部回到 CPU、移除 GPU 软体求解（2026-11-24）](#record-physics-cpu-only)
 - [物理引擎专属设置（2026-11-25）](#record-physics-engine-settings)
 - [物理后端网格派生凸包：宿主侧（2026-11-25）](#record-physics-mesh-hulls)
+- [PPF 完整求解器迁移可行性（2026-11-25）](#record-physics-ppf-solver-migration)
 
 <a id="record-physics-joint-pose-safety"></a>
 ## PMX joint 校验与物理姿态安全（2026-09-25）
@@ -512,3 +513,19 @@ CPU 渲染目标回读中，物理 PMM 的前后图像逐像素相同。角色�
 - 未做真实模型与真实外部求解器的运行期验收：本记录只有合成 PMX/PMD 顶点与免清单 fixture；PPF 插件尚未消费凸包，实际接触/稳定效果留待迁移 phase 2。
 
 **边界。** 凸包按静止姿态顶点构建，对大幅蒙皮变形（裙摆、长发）可能偏保守或偏大；宿主不做凸包简化（凸包由插件构造），只给点云，因此点数上限直接决定插件侧构造成本。离线批量烘焙目前回退解析形状。多帧之间模型和刚体指针变化时，世界重建会重新采集；若插件在帧外重建世界，会得到空凸包。跨进程/线程没有新增同步：发布数据是 UI 线程上的线程局部状态，只在宿主步进路径内可见。
+
+
+<a id="record-physics-ppf-solver-migration"></a>
+## PPF 完整求解器迁移可行性（2026-11-25）
+
+用户要求把 MMS 的 PPF 物理后端改为「网格派生凸包 + 完整 PPF 求解器」。网格凸包部分已落地并验收：ABI 1.5（`MMS_PHYSICS_CAP_MESH_HULLS`、`MmsPhysicsSceneV1_1`）由宿主从真实模型顶点生成 body-local 点云（PMX 权重 >= 0.5、PMD weightPercent >= 50），插件用 `btConvexHullShape` 构建接触形状；点云超过 32 点时经 `btShapeHull` 简化到 <= 64 顶点，`feature`/`radius` 仍取原始点云。宿主提交 `759246a`、插件提交 `d3ff050`/`260c0de`/`5a96f34`（诊断钩子默认关闭）。插件内 A/B 计时显示简化把每子步接触耗时降低 3.4-4.2 倍，301 体 presented 约 +3~4 fps，46 体无回归。
+
+完整求解器迁移的结论来自官方 Windows CPU/CUDA 运行时（solver-2026.11.24，421 MB 运行包）的无头驱动实测：
+
+- **吞吐**：真实 40 体刚性凸包场景，PDRD 面路线 CPU 80.9 ms/帧、CUDA 46.3 ms/帧；tet 实体路线 659/157 ms/帧。toy 场景 9.3/12.6 ms/帧。MMS 实时预算 8 ms/step，需靠掉步保时间线。
+- **逐步输入**：free-run 可产出 latest frame 但没有逐步输入注入 API；held 模式单步往返 94-107 ms/step，12 体 update->下一帧 41 ms。要 60 Hz 级交互，solver 侧需新增共享内存 step IPC；估算 Rust 1,200-1,800 行、单人 2-4 周（file sidecar 过渡 300-500 行、3-5 天，无真正握手）。
+- **硬关节**：D6 v7 weld/hinge 与 V5 hard hinge 在 CPU/CUDA 均 `G2_HARD_INVERSE_FAILED`。根因在 `driver/step.rs` 把 hard-active 路径的 PCG 容差钳到 `min(cg_tol, 1e-8)`，实际残差停滞在 1.0e-7~2.0e-8；geometry transport 误差 2.98e-9，payload/root 均被接受。上游已移除硬关节新建入口，修复需 solver 侧预条件/容差改造，非小改动。
+- **6DOF 弹簧**：soft ball anchor 只有各向同性线刚度 + 单角度刚度/阻尼/max_angle；V4 有 per-axis compliant 角通道但没有 per-axis 线刚度/equilibrium；MMS 的 6DOF 弹簧只能近似。
+- **运行时**：421 MB 双后端包，含便携 Python/服务；且 CPU/CUDA 需按后端设置 `CARGO_TARGET_DIR`/`PPF_BACKEND` 或分进程启动。
+
+**结论。** 现有发布版完整 PPF 求解器不能作为 MMS 实时物理后端的等价替换：硬关节不可用、无逐 step 输入通道、6DOF 语义缺口、真实多体吞吐远高于实时预算。可接受的降级方案是「软关节 + streaming/掉步」或先做离线烘焙桥接，但两者都不满足完整语义。要达成原目标，需先在上游 solver 完成 step IPC 与硬关节/6DOF 改造；这是按周计的上游工程，必须由用户决定是否投入。当前实时后端继续使用本地 CPU 插件（网格凸包 + 简化）；证据在 `.tmp-ppf-solver-spike/` 与 `.tmp-ppf-playback-repro/`，本记录不随发布包分发。
