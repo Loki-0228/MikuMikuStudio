@@ -267,11 +267,12 @@ void CheckViewportBonePreparation(MMDApp* app) {
     bone.matInit[0] = bone.matInit[5] = bone.matInit[10] = bone.matInit[15] = 1.f;
     app->ModelSlot(slot) = reinterpret_cast<unsigned char*>(model.get());
 
-    Check(!preparation.Poll(*app, pose) && !pose, "queue the copied viewport pose without waiting");
+    Check(preparation.Poll(*app, pose) && !pose,
+          "queue the copied viewport pose and present this frame without it");
     bone.matInit[0] = 1.5f;
     bone.matInit[12] = 3.f;
     const auto deadline = GetTickCount64() + 1500;
-    while (!preparation.Poll(*app, pose) && GetTickCount64() < deadline) Sleep(1);
+    while ((!preparation.Poll(*app, pose) || !pose) && GetTickCount64() < deadline) Sleep(1);
     Check(pose && pose->models[slot].size() == 1, "publish the finished viewport pose");
     const auto& ready = pose->models[slot].front();
     gpu::Bone expected{};
@@ -287,10 +288,11 @@ void CheckViewportBonePreparation(MMDApp* app) {
     Check(preparation.Poll(*app, cached) && cached == pose, "reuse the current packed bones");
 
     bone.matInit[12] = 7.f;
-    Check(!preparation.Poll(*app, cached), "queue another independent snapshot");
+    Check(preparation.Poll(*app, cached) && !cached,
+          "a stale pose never defers the frame and is packed synchronously");
     app->ModelSlot(slot) = saved;
     model.reset();
-    std::puts("PASS viewport bone preparation rejects stale poses and survives model removal");
+    std::puts("PASS viewport bone preparation never defers a frame and survives model removal");
 }
 
 void CheckViewportIndexPreparation() {

@@ -3005,8 +3005,10 @@ struct Native {
         preparationWorker.SetCompletion(wake.window ? std::function<void()>([wake] { wake.Post(); }) : nullptr);
         const bool paused = !app->PlaybackActive();
         const ViewportBonePreparation::Pose* preparedBones = nullptr;
-        const bool asyncBones = prepareOnWorker && !app->state.depthDeviceEnabled &&
-            (holdPlayback || (paused && app->NativePhysicsMode() != 3));
+        // The snapshot is an optimisation the frame never waits for (see
+        // ViewportBonePreparation::Poll), so every interactive frame may try to
+        // reuse one - including paused frames whose physics pose keeps moving.
+        const bool asyncBones = prepareOnWorker && !app->state.depthDeviceEnabled;
         const bool bonesReady = !asyncBones || bonePreparation.Poll(*app, preparedBones);
         const bool viewportPass = video ? videoViewportPass : plugins::HasDx12ViewportPass();
         const bool selectMaterial = plugins::HasDx12MaterialSelectors();

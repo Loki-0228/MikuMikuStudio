@@ -26,7 +26,10 @@ constexpr UINT kPlaybackViewportReady = WM_APP + 0x74;
 struct State {
     MMDApp* app = nullptr;
     HWND wake = nullptr;
-    HANDLE playbackTimer = nullptr;
+    // High-resolution waitable timer used for every short frame wait, not
+    // just playback: a message timeout alone rounds up to the system timer
+    // tick (15.6 ms by default).
+    HANDLE waitTimer = nullptr;
     native_ui::UpdateCoordinator queue;
     uint64_t generation = 0, geometry = 1, nextTick = 0;
     uint64_t previousTick = 0;
@@ -109,7 +112,7 @@ bool Initialize(MMDApp* app) {
     // CREATE_WAITABLE_TIMER_HIGH_RESOLUTION is hidden when compiling for
     // Windows 7. Older systems can still use the message wait timeout.
     constexpr DWORD highResolution = 0x00000002;
-    state.playbackTimer = CreateWaitableTimerExW(nullptr, nullptr, highResolution,
+    state.waitTimer = CreateWaitableTimerExW(nullptr, nullptr, highResolution,
         TIMER_MODIFY_STATE | SYNCHRONIZE);
     state.app = app; ++state.generation; state.geometry = 1;
     state.previousTick = state.nextTick = Now();
@@ -120,7 +123,7 @@ bool Initialize(MMDApp* app) {
 void Shutdown(MMDApp* app) {
     if (state.app != app || !app) return;
     state.app = nullptr; state.queue.Forget(1);
-    if (state.playbackTimer) CloseHandle(std::exchange(state.playbackTimer, nullptr));
+    if (state.waitTimer) CloseHandle(std::exchange(state.waitTimer, nullptr));
     HWND window = state.wake; state.wake = nullptr;
     state.posted = state.sizeMove = state.playbackViewportReady = state.legacyViewportRetry = false;
     if (window) {
@@ -290,14 +293,16 @@ DWORD WaitMilliseconds(MMDApp* app) {
 
 void WaitForWork(MMDApp* app) {
     const DWORD delay = WaitMilliseconds(app);
-    // A message wait with a short timeout can round up to a full Windows
-    // timer tick. During playback, wake for either input or the frame deadline.
-    if (delay && delay < 100 && state.playbackTimer && app && app->PlaybackActive() &&
-        !app->FrameStepPlayback() && !app->RecordingWindow()) {
+    // A message wait with a short timeout rounds up to the next system timer
+    // tick (15.6 ms by default). That is what capped an idle viewport at one
+    // third of its possible rate once a frame found its slot more than once
+    // per tick. The high-resolution waitable timer wakes at the requested
+    // deadline for editor frames as well as playback.
+    if (delay && delay < 100 && state.waitTimer) {
         LARGE_INTEGER due{};
         due.QuadPart = -static_cast<LONGLONG>(delay) * 10000;
-        if (SetWaitableTimer(state.playbackTimer, &due, 0, nullptr, nullptr, FALSE)) {
-            MsgWaitForMultipleObjectsEx(1, &state.playbackTimer, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+        if (SetWaitableTimer(state.waitTimer, &due, 0, nullptr, nullptr, FALSE)) {
+            MsgWaitForMultipleObjectsEx(1, &state.waitTimer, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
             return;
         }
     }
