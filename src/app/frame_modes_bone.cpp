@@ -9,6 +9,10 @@
 //   mode 3 : view-plane rotation - the delta of atan2(dx,dy) between the
 //            drag origin->previous and origin->current mouse vectors,
 //            wrapped to +-6.28 rad
+//            MMS: a press in the open quadrants of the rotate cursor (between
+//            the ring and the centre, off both bars) starts the movement-driven
+//            free rotation instead - the pointer delta picks the axis and the
+//            angle, so it does not depend on where the cursor was grabbed
 //   modes 4/5/6 : around the selected bone's local axes (columns of the
 //            bone matrix at +0xB4 in "direct" mode app+650676==1, else the
 //            basis built by 0x40E670)
@@ -619,28 +623,41 @@ bool BoneRotationParameters(MMDApp* app, unsigned char* model, int sel, int mode
         axis[1] = matWorld[4] * ax + matWorld[6] * az;
         axis[2] = matWorld[8] * ax + matWorld[10] * az;
     } else if (mode == 3 && app->boneTrackballDrag) {
-        // Project onto a sphere near the center and its tangent hyperboloid outside.
-        const auto project = [&](int x, int y, double p[3]) {
-            p[0] = (double(x) - app->ViewportToolDragOriginX()) / 35.0;
-            p[1] = (app->ViewportToolDragOriginY() - double(y)) / 35.0;
-            const double r2 = p[0]*p[0] + p[1]*p[1];
-            // The MMS camera looks along +Z. The near hemisphere faces the eye.
-            p[2] = r2 <= 0.5 ? -std::sqrt(1-r2) : -0.5/std::sqrt(r2);
-        };
-        double a[3], b[3];
-        project(app->PreviousMouseX(), app->PreviousMouseY(), a);
-        project(app->MouseX(), app->MouseY(), b);
-        const double x = a[1]*b[2]-a[2]*b[1], y = a[2]*b[0]-a[0]*b[2], z = a[0]*b[1]-a[1]*b[0];
-        const double length = std::sqrt(x*x+y*y+z*z);
-        if (length < 1e-10) return false;
-        ang = scaleOf(static_cast<float>(0.5 * std::atan2(length, a[0]*b[0]+a[1]*b[1]+a[2]*b[2])));
-        const double roll=app->CameraRoll(), pitch=app->CameraPitch(), yaw=app->CameraYaw();
-        const double rx=x*std::cos(roll)+y*std::sin(roll), ry=y*std::cos(roll)-x*std::sin(roll);
-        const double wy=ry*std::cos(pitch)+z*std::sin(pitch), rz=z*std::cos(pitch)-ry*std::sin(pitch);
-        const double wx=rx*std::cos(yaw)-rz*std::sin(yaw), wz=rz*std::cos(yaw)+rx*std::sin(yaw);
-        for (int i=0; i<3; ++i)
-            axis[i] = static_cast<float>((matWorld[4*i]*wx + matWorld[4*i+1]*wy + matWorld[4*i+2]*wz)/length);
-        Vec3Normalize(axis);
+        // MMS: the pointer's movement alone decides the rotation.  The drag
+        // vector picks the axis perpendicular to it inside the camera plane and
+        // its length sets the angle, with the same 0.005 rad per pixel and the
+        // same sign convention as the rotate handles.  The same drag therefore
+        // turns the same way wherever it grabs the cursor, and a straight drag
+        // keeps turning for as long as the pointer keeps moving.  The previous
+        // arcball projected the cursor onto a sphere around the gadget's centre
+        // instead: its axis slid with the grab point, and its rate decayed to
+        // nothing once the pointer left that sphere, so a straight drag stalled
+        // near a quarter turn.
+        const double dx =
+            static_cast<double>(app->state.mouseX - app->state.previousMouseX);
+        const double dy =
+            static_cast<double>(app->state.mouseY - app->state.previousMouseY);
+        const double distance = std::sqrt(dx * dx + dy * dy);
+        if (!(distance > 0.0))
+            return false;
+        ang = scaleOf(static_cast<float>(distance * kAngBase));
+        float screenRight[3], screenUp[3];
+        ViewWorldAxis(app, 0, screenRight);
+        ViewWorldAxis(app, 1, screenUp);
+        // Screen-up movement turns about the camera's right axis, screen-right
+        // movement about its negative up axis (the bar handles' signs).
+        const float cameraX = static_cast<float>(-dy / distance);
+        const float cameraY = static_cast<float>(-dx / distance);
+        const float worldAxis[3] = {
+            screenRight[0] * cameraX + screenUp[0] * cameraY,
+            screenRight[1] * cameraX + screenUp[1] * cameraY,
+            screenRight[2] * cameraX + screenUp[2] * cameraY};
+        axis[0] = matWorld[0] * worldAxis[0] + matWorld[1] * worldAxis[1] +
+                  matWorld[2] * worldAxis[2];
+        axis[1] = matWorld[4] * worldAxis[0] + matWorld[5] * worldAxis[1] +
+                  matWorld[6] * worldAxis[2];
+        axis[2] = matWorld[8] * worldAxis[0] + matWorld[9] * worldAxis[1] +
+                  matWorld[10] * worldAxis[2];
     } else if (mode == 3) {
         const double angCurRad = std::atan2(
             static_cast<double>(app->state.mouseX - app->state.dragOriginX),

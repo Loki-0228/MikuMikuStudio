@@ -489,3 +489,24 @@ ASan 使用独立 `build-asan`，MSVC `/fsanitize=address`、`MIKUDANCESTUDIO_DI
 - 未覆盖：穿透边缘的观感需要用户复测，建议用 `tests\洛希极限\洛天依洛希极限_横向关节改名.pmx` 在「表示→半透明显示」下检查边缘。
 
 还原方法：`git checkout -- src/render/model_renderers.cpp tests/model_alpha_occlusion_tests.cpp CMakeLists.txt docs/records/development/user-reports.md`。
+
+<a id="record-user-test-fixes-2026-11-26续十七旋转光标四象限的拖拽改由鼠标位移决定"></a>
+### （续十七）：旋转光标四象限的拖拽改由鼠标位移决定
+
+用户报告：拖拽骨骼旋转光标（绿色圆环 + 十字）时，旋转方向随抓取点变化——在同一光标的四个象限各往上拖，转轴和方向都不一样；而且从右上角笔直往上拖，转到一定角度就停住，不能继续。
+
+| 现象 | 根因 | 处理 |
+| --- | --- | --- |
+| 四个象限拖同一方向，转出来的轴不一样 | `6157039` 给圆环内部的四个空象限接入了 arcball：把按下点与当前点投到以光标中心为球心的球面上，转轴取两向量的叉积。转轴因此由抓取点在球面上的位置决定，换一个象限就换一根轴。 | `BoneRotationParameters` 的 `mode 3` arcball 分支改成「位移决定旋转」：拖动向量在相机平面内决定转轴（垂直于拖动方向），拖动长度按 0.005 rad/px 决定角度，不再读抓取点、也不再投影到球面。同一段拖动在光标的任何位置都得到同一个旋转。 |
+| 斜拖到一定程度后转不动 | 同一段球面投影在半径 35 像素以外换成双曲面（Bell trackball）：指针离球心越远，叉积越接近径向，每像素的转角按 1/r 衰减，总转角收敛到一个有限值。 | 随上一条一起移除；角度只取本帧位移长度，不再有收敛项。 |
+| 圆环上的直线拖动也会停，左右两侧方向相反 | 圆环本身没改，仍是 MMD 原版的 atan2 转盘：角度取自「拖拽原点→鼠标」的幅角差，指针越过光标中心正上方后幅角饱和在 90°，因此转到一定角度就停；在中心左右两侧拖同一方向旋转方向相反。 | 本次保留。它是光标上唯一的「绕视线轴旋转」入口。要一并改，把 `src/app/frame_modes.cpp` 里 `boneTrackballDrag` 的赋值从「象限内」改成 `operation == 5` 即可，代价是光标上不再有绕视线轴旋转。 |
+
+验证与范围：
+
+- `bone_rotation_drag_tests`（`FreeRotationDrag`，替代原来的 `TrackballRotation`）741 项通过、0 失败。新增断言：上拖绕相机右轴、右拖绕相机负上轴，均为 0.005 rad/px；正反拖动精确回到起始姿态；同一段拖动在四个象限抓取得到逐位相同的四元数；600 像素直拖转过 90° 而不收敛；两次半程拖动复合等于一次全程拖动；固定轴骨骼垂直拖动无扭转、横向拖动按投影角扭转。
+- 应用目标与 `native_edit_history_tests` 重建 0 error，`build\modern\Release\MikuMikuStudio.exe` 已重新链接。
+- `native_edit_history_tests --bone-motion-only` 与 `--model-hud-only` 各有一项既有失败（`seed redo before transform no-op checks`、`begin model HUD with selected-child/fixed-axis/direct-axis/applied-scale/free-author source`）；撤掉本次改动、重建同两个目标后同样失败，与本次改动无关。
+- 未覆盖：真实鼠标手感需要用户复测。按下命中区（圆环 35..45 像素、四象限）与 `boneTrackballDrag` 的设置逻辑未改，本次只改 `mode 3` 的数学；隐藏窗口测试不能替代真实桌面拖拽。
+
+还原方法：`git checkout -- src/app/frame_modes_bone.cpp tests/bone_rotation_drag_tests.cpp docs/records/development/user-reports.md`。
+

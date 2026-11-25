@@ -405,32 +405,89 @@ void MultiSelectionUndo(bool pmx) {
         }
 }
 
-void TrackballRotation(bool pmx) {
-    Fixture f(pmx);
-    auto& app=*f.app;
-    app.CameraYaw()=app.CameraRoll()=app.CameraPitch()=0;
-    app.boneTrackballDrag=true;
-    app.InteractionDragMode()=static_cast<ViewportDragMode>(3);
-    app.ViewportToolDragOriginX()=app.ViewportToolDragOriginY()=200;
-    auto sample=[&](int ax,int ay,int bx,int by){
-        app.PreviousMouseX()=200+ax;app.PreviousMouseY()=200+ay;
-        app.MouseX()=200+bx;app.MouseY()=200+by;
+void FreeRotationDrag(bool pmx) {
+    // A press in the cursor's four open quadrants turns the bone from the
+    // pointer's movement alone: the drag vector picks the axis and its length
+    // the angle (0.005 rad per pixel, the bar handles' gain and signs).  The
+    // earlier grab-based trackball made the axis depend on where the cursor
+    // was caught and its rate decay to nothing outside the sphere, so a
+    // straight drag stalled near a quarter turn.
+    constexpr float kPixelAngle = 0.005f;
+    const auto setup = [](Fixture& f) {
+        auto& app = *f.app;
+        app.CameraYaw() = app.CameraRoll() = app.CameraPitch() = 0;
+        app.boneTrackballDrag = true;
+        app.InteractionDragMode() = static_cast<ViewportDragMode>(3);
+        app.ViewportToolDragOriginX() = app.ViewportToolDragOriginY() = 200;
+    };
+    const auto sample = [](Fixture& f, int ax, int ay, int bx, int by) {
+        auto& app = *f.app;
+        app.PreviousMouseX() = 200 + ax; app.PreviousMouseY() = 200 + ay;
+        app.MouseX() = 200 + bx; app.MouseY() = 200 + by;
         BoneEditModes(&app);
     };
-    const float halfAngle=0.5f*std::asin(.6f);
-    const float right[]={0,-std::sin(halfAngle),0,std::cos(halfAngle)};
-    const float down[]={-std::sin(halfAngle),0,0,std::cos(halfAngle)};
-    const float neutral[]={0,0,0,1};
-    sample(0,0,21,0);
-    Check(Near(f.bone.rotQuat,right,4), "front hemisphere follows a rightward drag through the physical 36.87 degree arc");
-    sample(21,0,0,0);Check(Near(f.bone.rotQuat,neutral,4),"opposite arcball samples cancel");
-    sample(0,0,0,21);Check(Near(f.bone.rotQuat,down,4),"downward trackball follows vertical handle sign");
-    sample(0,21,0,0);
-    f.bone.type=mdl::BoneType::FixedAxis;f.bone.flags|=mdl::kBoneFlagFixedAxis;
-    f.bone.axis[1]=2;f.bone.tailBone=1;f.bones[1].position[1]=1;f.model->boneCount=2;
-    sample(0,0,0,21);Check(Near(f.bone.rotQuat,neutral,4),"perpendicular arcball motion has zero fixed-axis twist");
-    sample(0,0,21,0);Check(Near(f.bone.rotQuat,right,4),"fixed-axis twist preserves the rotation sign");
-    sample(21,0,0,0);Check(Near(f.bone.rotQuat,neutral,4),"reverse fixed-axis arcball returns exactly to its starting pose");
+    const float neutral[] = {0, 0, 0, 1};
+    const float arc = 21.0f * kPixelAngle;
+    const float up[] = {std::sin(arc), 0, 0, std::cos(arc)};
+    const float right[] = {0, -std::sin(arc), 0, std::cos(arc)};
+    {
+        Fixture f(pmx); setup(f); sample(f, 0, 0, 0, -21);
+        Check(Near(f.bone.rotQuat, up, 4),
+              "an upward drag turns about the camera's right axis at 0.005 rad per pixel");
+    }
+    {
+        Fixture f(pmx); setup(f); sample(f, 0, 0, 21, 0);
+        Check(Near(f.bone.rotQuat, right, 4),
+              "a rightward drag turns about the camera's negative up axis");
+    }
+    {
+        Fixture f(pmx); setup(f);
+        sample(f, 0, 0, 0, -21); sample(f, 0, -21, 0, 0);
+        Check(Near(f.bone.rotQuat, neutral, 4), "an opposite drag returns exactly to the starting pose");
+    }
+    {
+        // The reported failure: the same drag caught in different quadrants.
+        bool same = true;
+        for (int ox : {-18, 18}) for (int oy : {-18, 18}) {
+            Fixture f(pmx); setup(f);
+            f.app->ViewportToolDragOriginX() = 200 + ox;
+            f.app->ViewportToolDragOriginY() = 200 + oy;
+            sample(f, ox, oy, ox, oy - 21);
+            same &= Near(f.bone.rotQuat, up, 4);
+        }
+        Check(same, "the same drag turns identically from every quadrant of the rotate cursor");
+    }
+    {
+        Fixture f(pmx); setup(f); sample(f, 0, 300, 0, -300);
+        const float a = 600.0f * kPixelAngle;
+        const float expected[] = {std::sin(a), 0, 0, std::cos(a)};
+        Check(Near(f.bone.rotQuat, expected, 4) && a > 1.5707964f,
+              "a long straight drag keeps turning past a quarter turn instead of stalling");
+    }
+    {
+        Fixture f(pmx); setup(f); sample(f, 0, 0, 0, -600);
+        Fixture g(pmx); setup(g); sample(g, 0, 0, 0, -300); sample(g, 0, -300, 0, -600);
+        Check(Near(f.bone.rotQuat, g.bone.rotQuat, 4, .00001),
+              "two half drags compose into the single long drag's rotation");
+    }
+    {
+        Fixture f(pmx); setup(f);
+        f.bone.type = mdl::BoneType::FixedAxis; f.bone.flags |= mdl::kBoneFlagFixedAxis;
+        f.bone.axis[1] = 2; f.bone.tailBone = 1; f.bones[1].position[1] = 1;
+        f.model->boneCount = 2;
+        sample(f, 0, 0, 0, 21);
+        Check(Near(f.bone.rotQuat, neutral, 4),
+              "a drag perpendicular to the authored fixed axis has no twist");
+    }
+    {
+        Fixture f(pmx); setup(f);
+        f.bone.type = mdl::BoneType::FixedAxis; f.bone.flags |= mdl::kBoneFlagFixedAxis;
+        f.bone.axis[1] = 2; f.bone.tailBone = 1; f.bones[1].position[1] = 1;
+        f.model->boneCount = 2;
+        sample(f, 0, 0, 21, 0);
+        Check(Near(f.bone.rotQuat, right, 4),
+              "a drag across the authored fixed axis twists by the projected angle");
+    }
 }
 void RecoveryAndGuards(bool pmx) {
     std::printf("BOUNDARIES format=%s\n", pmx ? "PMX" : "PMD");
@@ -814,7 +871,7 @@ int main() {
             for (int coordinates = 0; coordinates != 3; ++coordinates) Stress(pmx, mode, coordinates);
             Stress(pmx, mode, 0, true);
         }
-        if (!MMD_ORIGINAL_PROFILE) TrackballRotation(pmx);
+        if (!MMD_ORIGINAL_PROFILE) FreeRotationDrag(pmx);
         SelectedRoots(pmx); RecoveryAndGuards(pmx);
         MultiSelectionRotations(pmx); MixedSelectionRotations(pmx); MultiSelectionUndo(pmx);
         HudAxisQueries(pmx); HudParentAxisQueries(pmx);
