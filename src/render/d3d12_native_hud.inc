@@ -131,14 +131,28 @@ float4 ps(Output i):SV_Target {return i.color*(options.x!=0?atlas.Sample(linearC
     }
     void DrawHud(MMDApp* app,ID3D12GraphicsCommandList* commands,Frame& f,unsigned slot) {
         auto& hud=hudFrames[slot];
-        // D3D9 draws this batch into a multisampled back buffer, so the bone
-        // markers and guide lines keep coverage antialiasing in every AA mode.
-        // The DXGI swap chain buffer is always single-sample, so draw the same
-        // HUD pass into a 4x target and resolve it into the swap chain. The
-        // sample count does not follow the scene algorithm on purpose: the HUD
-        // sits on display pixels, and its result must not change with AA mode.
-        const unsigned hudLevel=app->antialiasing.enabled?2u:0u;
-        const bool msaa=hudLevel&&hudPsoMsaa[hudLevel][0];
+        // D3D9 draws this batch into the multisampled back buffer it shares
+        // with the scene, so the bone markers and guide lines keep coverage
+        // antialiasing. The DXGI swap chain buffer is always single-sample, so
+        // draw the same HUD pass into a target with the scene's sample count
+        // and resolve it into the swap chain: 8x for a MmdOriginal session at
+        // 8x, 4x for post-process AA (the scene is single-sample there), and
+        // single-sample when AA is off, like the original's unsampled buffer.
+        unsigned hudLevel=sampleIndex?sampleIndex:(app->antialiasing.enabled?2u:0u);
+        while(hudLevel&&!hudPsoMsaa[hudLevel][0])--hudLevel;
+        const bool msaa=hudLevel!=0;
+        static const bool hudTrace = [] {
+            char value[2]{};
+            return GetEnvironmentVariableA("MIKUMIKUSTUDIO_TRACE_HUD_AA", value, sizeof value) > 0 && value[0] != '0';
+        }();
+        if (hudTrace) {
+            static LONG hudTraceCount = 0;
+            if ((InterlockedIncrement(&hudTraceCount) % 60) == 1)
+                runtime_log::Trace("HUDAA enabled=%d algorithm=%u original=%u sceneSamples=%u hudLevel=%u msaa=%d display=%ux%u draws=%u",
+                    int(app->antialiasing.enabled), unsigned(app->antialiasing.algorithm),
+                    app->antialiasing.originalSamples, sampleIndex, hudLevel, int(msaa),
+                    displayWidth, displayHeight, unsigned(hud.draws.size()));
+        }
         if(msaa&&!hudMsaaColor) {
             D3D12_HEAP_PROPERTIES heap{};heap.Type=D3D12_HEAP_TYPE_DEFAULT;
             D3D12_RESOURCE_DESC d{};d.Dimension=D3D12_RESOURCE_DIMENSION_TEXTURE2D;
