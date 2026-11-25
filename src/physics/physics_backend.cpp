@@ -7,6 +7,8 @@
 
 #if !MMD_ORIGINAL_PROFILE
 #include "bullet3_api.hpp"
+#include "mesh_hull.hpp"
+#include "mesh_hull_source.hpp"
 #include "physics_engine_settings.hpp"
 #include "physics_world_snapshot.hpp"
 #include "../plugins/physics_solver_registry.hpp"
@@ -56,6 +58,47 @@ bool KeepsHostPose(const Bullet3State& input, const Bullet3State& output) {
         }
     }
     return true;
+}
+// Builds the per-body point clouds for a solver that advertised
+// MMS_PHYSICS_CAP_MESH_HULLS. The published models and the captured body
+// arrays are matched by Bullet body pointer; each point is transformed into
+// the body-local space of the scene's initial state.
+void BuildBodyHulls(const std::vector<Bullet3Body>& bodies,
+                    const std::vector<Bullet3State>& states,
+                    const std::vector<btRigidBody*>& native,
+                    std::vector<mesh_hull::Hull>& hulls) {
+    const auto& published = mesh_hull_source::Published();
+    if (published.empty() || native.empty()) return;
+    std::unordered_map<const btRigidBody*, std::uint32_t> indices;
+    indices.reserve(native.size());
+    for (std::uint32_t i = 0; i < native.size(); ++i) indices.emplace(native[i], i);
+    std::vector<std::vector<mesh_hull::RigidCandidate>> candidates(published.size());
+    std::vector<mesh_hull::ModelInput> models;
+    models.reserve(published.size());
+    for (std::size_t model = 0; model < published.size(); ++model) {
+        const auto& source = published[model];
+        auto& list = candidates[model];
+        list.reserve(source.rigidCount);
+        for (std::uint32_t rigid = 0; rigid < source.rigidCount; ++rigid) {
+            const auto& binding = source.rigids[rigid];
+            if (!binding.body) continue;
+            const auto found = indices.find(binding.body);
+            if (found == indices.end()) continue;
+            const auto index = found->second;
+            if (bodies[index].shape == MMS_PHYSICS_SHAPE_PLANE) continue;
+            mesh_hull::RigidCandidate candidate;
+            candidate.bodyIndex = index;
+            candidate.shape = bodies[index].shape;
+            candidate.boneIndex = binding.boneIndex;
+            for (int value = 0; value < 16; ++value)
+                candidate.initialWorld[value] = states[index].world[value];
+            list.push_back(candidate);
+        }
+        if (list.empty()) continue;
+        models.push_back({source.format, source.vertices, source.vertexCount, source.boneCount,
+                          list.data(), static_cast<std::uint32_t>(list.size())});
+    }
+    mesh_hull::BuildHulls(models.data(), models.size(), mesh_hull::Limits{}, hulls);
 }
 struct Session {
     void* engine=nullptr;
@@ -239,9 +282,23 @@ struct Session {
                 required |= UINT64_C(1) << body.shape;
                 if (body.motion == Bullet3Kinematic) required |= MMS_PHYSICS_CAP_KINEMATIC;
             }
-            const MmsPhysicsSceneV1 scene{{sizeof(MmsPhysicsSceneV1), 1, 0},
+            const MmsPhysicsSceneV1 baseScene{{sizeof(MmsPhysicsSceneV1), 1, 0},
                 static_cast<uint32_t>(bodies.size()), static_cast<uint32_t>(joints.size()),
                 bodies.data(), input.data(), joints.data()};
+            // Only a solver that advertised MMS_PHYSICS_CAP_MESH_HULLS may
+            // observe the extended create scene; every other solver keeps the
+            // exact 1.0 scene and its analytic primitives.
+            const bool meshHulls = physics_solver::WantsMeshHulls(provider);
+            std::vector<mesh_hull::Hull> hulls;
+            std::vector<MmsPhysicsBodyHullV1> hullEntries;
+            if (meshHulls) {
+                BuildBodyHulls(bodies, input, native, hulls);
+                hullEntries.reserve(hulls.size());
+                for (const auto& hull : hulls)
+                    hullEntries.push_back({hull.bodyIndex,
+                        static_cast<std::uint32_t>(hull.points.size() / 3),
+                        hull.points.data()});
+            }
             if (provider && settingsApplied != provider) {
                 // Engine-specific settings are per registration. Offer the
                 // persisted values once, before the solver's first world, so a
@@ -253,7 +310,15 @@ struct Session {
                                        static_cast<unsigned long long>(provider), int(applied));
                 settingsApplied = provider;
             }
-            external = physics_solver::Create(provider, scene, required);
+            if (meshHulls) {
+                MmsPhysicsSceneV1_1 extended{baseScene,
+                    static_cast<std::uint32_t>(hullEntries.size()),
+                    hullEntries.empty() ? nullptr : hullEntries.data()};
+                extended.base.h = {sizeof(MmsPhysicsSceneV1_1), 1, 1};
+                external = physics_solver::Create(provider, extended, required);
+            } else {
+                external = physics_solver::Create(provider, baseScene, required);
+            }
             if (!external) return false;
         }
         if (!step.stateCount) return true;

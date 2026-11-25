@@ -125,3 +125,32 @@ typedef struct MmsPhysicsSolverWithSettingsV1 {
 - 设置文件不可读或损坏时宿主不回写，按默认值继续；该文件与其它宿主设置共用原子保存和进程锁。
 
 兼容性：需要兼容旧宿主的求解器可以在收到 `MMS_E_VERSION` 后请求 1.3、1.2、1.1 或 1.0，并按对应版本注册 1.0/1.1/1.2 求解器表。宿主不会向未声明能力的求解器调用 `settingsSchema`/`applySettings`。
+
+## 1.5 可选的网格派生凸包
+
+请求 1.5 时继续使用 `MmsPhysicsBackendApiV1`，返回表的 `h.minor` 为 1.5。求解器在 `MmsPhysicsSolverV1::capabilities` 中设置 `MMS_PHYSICS_CAP_MESH_HULLS` 后，`create` 收到扩展场景 `MmsPhysicsSceneV1_1`：头部为 `{sizeof(MmsPhysicsSceneV1_1), 1, 1}`（56 字节），基字段与 1.0 相同。未声明该位的求解器继续收到 `MmsPhysicsSceneV1`（40 字节，`h.minor` 0）。该能力不是场景能力，不参与创建前的形状与关节检查；它不新增求解器表，注册表仍使用 1.0/1.1/1.2/1.4 的既有表。
+
+```c
+typedef struct MmsPhysicsBodyHullV1 {
+    uint32_t bodyIndex;
+    uint32_t pointCount;
+    const float* points; /* pointCount * 3 floats. */
+} MmsPhysicsBodyHullV1;
+
+typedef struct MmsPhysicsSceneV1_1 {
+    MmsPhysicsSceneV1 base;
+    uint32_t hullCount;
+    const MmsPhysicsBodyHullV1* hulls;
+} MmsPhysicsSceneV1_1;
+```
+
+- `bodyIndex` 是基场景 `bodies`/`initialStates` 数组的下标。每个身体最多出现一次。
+- `points` 是该身体在**基场景初始状态的体坐标空间**中的顶点：宿主取模型静止网格顶点（PMX/PMD 的未蒙皮位置），按骨骼权重归属到刚体，再用该身体 `initialStates[].world` 的逆变换到体坐标。插件收到的初始世界矩阵与这些点使用同一份状态，可直接用其逆变换回世界空间。
+- `pointCount` 为 0 的条目不会发送。未出现在 `hulls` 中的身体保持基场景的解析形状（球/盒/Y 轴胶囊/平面）；平面刚体不会获得凸包，继续使用解析平面。
+- 指针只在 `create` 调用期间有效，插件必须复制需要的点。扩展场景与 1.0 场景的回写、ID 校验和生命周期规则相同。
+
+**宿主的点云构造。** 只使用当前帧仍在宿主场景中的模型网格：每个绑定到 Bullet 刚体的 rigid 记录按主导骨骼规则筛选顶点——PMX 顶点在四个权重中有 `>= 0.5` 的槽指向该骨骼时归入，PMD 顶点在 `weightPercent >= 50` 时归入 `bone[0]`、否则归入 `bone[1]`；骨骼索引必须落在模型骨骼表内。只统计有限位置。宿主按 2048 点/身体、262144 点/整体为上限做确定性等距采样；少于 4 个有限点、所有点重合或共线、或初始世界矩阵不可逆的身体不生成凸包，保持解析形状。凸包使用模型的静止姿态顶点，不包含蒙皮变形后的当前姿态。
+
+**回退。** 未声明能力的求解器永远收到 1.0 场景。声明能力但本次创建没有可用的活动模型网格（例如离线烘焙的独立世界副本、没有绑定刚体的模型，或世界在同一帧之外重建）时，宿主发送 `hullCount = 0` 的 1.5 场景，身体保持解析形状。求解器应检查 `h.size` 后使用基字段，并在 `hullCount` 为 0 时退回自身的原始形状路径；旧宿主不声明该能力，也不会发送扩展场景。
+
+兼容性：需要兼容旧宿主的求解器可以在收到 `MMS_E_VERSION` 后请求 1.4、1.3、1.2、1.1 或 1.0，并按对应版本注册。声明网格凸包能力不会提高 `plugin.json` 的最低次版本要求。

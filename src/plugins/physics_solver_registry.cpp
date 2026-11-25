@@ -257,6 +257,11 @@ MmsResult ApplyEngineSettings(MmsHandle handle, std::string_view json) noexcept 
         });
     } catch (...) { return MMS_E_FAILED; }
 }
+bool WantsMeshHulls(MmsHandle handle) noexcept {
+    const auto found = registrations.find(handle);
+    return !busy && found != registrations.end() &&
+        (found->second->capabilities & MMS_PHYSICS_CAP_MESH_HULLS) != 0;
+}
 std::vector<SolverChoice> Choices() {
     std::vector<SolverChoice> choices;
     choices.reserve(registrations.size());
@@ -267,8 +272,9 @@ std::vector<SolverChoice> Choices() {
 void SelectBuiltIn() noexcept {
     SelectFromHost(0);
 }
-std::shared_ptr<World> Create(MmsHandle handle, const MmsPhysicsSceneV1& scene, uint64_t required) {
-    if (busy || !handle || handle != active) return {};
+std::shared_ptr<World> World::CreateScene(MmsHandle handle, const MmsPhysicsSceneV1* scene,
+                                            uint64_t required) noexcept {
+    if (busy || !handle || !scene || handle != active) return {};
     const auto provider = registrations.find(handle)->second;
     if ((provider->capabilities & required) != required) return {};
     auto world = std::shared_ptr<World>(new World(provider), WorldRetirement::Enqueue);
@@ -276,8 +282,14 @@ std::shared_ptr<World> Create(MmsHandle handle, const MmsPhysicsSceneV1& scene, 
     instances.erase(std::remove_if(instances.begin(), instances.end(),
         [](const auto& item) { return item.expired(); }), instances.end());
     instances.emplace_back(world);
-    if (Invoke([&] { return provider->api.create(provider->api.user, &scene, &world->handle_); }) != MMS_OK ||
+    if (Invoke([&] { return provider->api.create(provider->api.user, scene, &world->handle_); }) != MMS_OK ||
         !world->handle_) return {};
     return world;
+}
+std::shared_ptr<World> Create(MmsHandle handle, const MmsPhysicsSceneV1& scene, uint64_t required) {
+    return World::CreateScene(handle, &scene, required);
+}
+std::shared_ptr<World> Create(MmsHandle handle, const MmsPhysicsSceneV1_1& scene, uint64_t required) {
+    return World::CreateScene(handle, reinterpret_cast<const MmsPhysicsSceneV1*>(&scene), required);
 }
 }

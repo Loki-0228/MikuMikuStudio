@@ -100,7 +100,7 @@ mms_embed_plugin_manifest(my_plugin "${CMAKE_CURRENT_SOURCE_DIR}/plugin.json")
 | `mms.render` 1.0–1.2 | [设备代次与资源租约](render.md)。设备代次、丢失状态和设备租约，附 C++17 `mms::sdk::RenderServices`／`RenderLease`。1.1 提供成功呈现后的每帧回调，1.2 提供帧开始和结束阶段回调。 |
 | `mms.render.dx12.postprocess` 1.0–1.1 | [原生 DX12 有序后期](dx12-viewport.md#编辑预览有序后期)。多个插件按优先级录制独立命令列表。1.1 可选入[视频、图片序列和单张导出](dx12-viewport.md#导出最后一次采样后的有序后期)，每帧在最后一次采样后运行。 |
 | `mms.render.image` 1.0 | [CPU 图像租约](render-image.md)提供不可变像素复制及映射/释放；不是 GPU 互操作或最终渲染器。 |
-| `mms.physics.backend` 1.0–1.4 | [物理求解器注册](physics-backend.md)、功能探测、场景与子步输入、结果回写、软体世界隔离及销毁；1.3 追加可选的步进时序属性（时间轴速度、步率、参数参考率），1.4 追加引擎专属设置 schema 的渲染、应用与按引擎持久化。 |
+| `mms.physics.backend` 1.0–1.5 | [物理求解器注册](physics-backend.md)、功能探测、场景与子步输入、结果回写、软体世界隔离及销毁；1.3 追加可选的步进时序属性（时间轴速度、步率、参数参考率），1.4 追加引擎专属设置 schema 的渲染、应用与按引擎持久化，1.5 追加可选的 create 场景网格派生凸包点云。 |
 | `mms.physics.simulation` 1.0–1.6 | [独立刚体仿真](physics-simulation.md)提供固定步长、冲量和运动学输入、暂存结果、提交、丢弃与重置。1.1–1.5 逐步开放工程捕获、骨骼驱动、物理后场景求值和可登记的烘焙键。1.6 增加可查询、取消和读取结果的宿主后台刚体烘焙。 |
 | `mms.mesh.export` 1.0–1.5 | [冻结网格导出与工程缓存](mesh-export.md)支持同步和后台 ABC、取消、独立刚体预滚及物理网格输出。1.3 和 1.4 提供模型及附件的工程网格缓存候选与可撤销发布。1.5 增加私有播放世界的刚体和软体模型缓存。 |
 | `mms.settings` 1.0 | [插件全局设置](settings.md)：可选能力 `settings.global`，按清单 ID 隔离，在安装目录的 MMS 设置中进行只读复制和带基线的增量合并。C++17 `mms::sdk::SettingsServices` 调用同一服务。 |

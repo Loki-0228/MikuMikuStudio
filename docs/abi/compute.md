@@ -58,6 +58,8 @@
 
 1.4 起求解器可以声明 `MMS_PHYSICS_CAP_ENGINE_SETTINGS` 并提供 `MmsPhysicsSolverWithSettingsV1`：宿主在物理运算设置对话框的帧率行下方渲染引擎自己的 enum/int/float/bool 控件（三语标签、不可用选项灰显），确认时先调用 `applySettings` 再成功才写文件；每个引擎的值按显示名称保存在 `data/settings.json` 的 `physicsEngineSettings` 节，并在该求解器第一次创建世界之前下发，因此上一会话选过的引擎无需打开对话框。schema 非法时不显示控件、按默认设置继续；未声明能力的求解器行为不变。[SDK 契约](../../sdk/mms/physics-backend.md#14-引擎专属物理设置)
 
+1.5 起求解器可以声明 `MMS_PHYSICS_CAP_MESH_HULLS`，`create` 收到 `MmsPhysicsSceneV1_1`：每个绑定刚体的身体附带由模型静止网格按主导骨骼权重归集的体坐标凸包点云，平面刚体与退化点云保持解析形状。宿主按 2048 点/身体、262144 点/整体确定性采样，凸包只在宿主帧内创建世界时附带；未声明能力的求解器、离线独立世界和帧外重建仍收到 1.0 场景或 `hullCount = 0` 的扩展场景。[SDK 契约](../../sdk/mms/physics-backend.md#15-可选的网格派生凸包)
+
 ### 软体求解器世界生命周期
 
 `mms.physics.backend` 1.2 提供 `stepSoftWorld`，在相同的不透明句柄下派发混合场景的刚体和软体子步。仅有软体时可创建零刚体的世界。无效软体输出整批回退，失败的世界销毁并在下一子步按需重建。旧版 1.0 刚体与 1.1 无句柄软体回调已回归。[SDK 契约](../../sdk/mms/physics-backend.md#12-按世界隔离的软体步进)

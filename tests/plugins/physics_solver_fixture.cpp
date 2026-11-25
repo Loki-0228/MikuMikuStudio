@@ -6,7 +6,7 @@ namespace {
 struct Solver {
     MmsPhysicsBackendApiV1 service{};
     MmsHandle registration = 0;
-    unsigned worlds = 0, steps = 0, applies = 0;
+    unsigned worlds = 0, steps = 0, applies = 0, hullCreates = 0, hullPoints = 0;
     bool appliedBeforeCreate = false;
     std::string schema;
     std::string applied;
@@ -19,7 +19,9 @@ MmsResult MMS_CALL Create(const MmsHostV1* host, const MmsCreateInfoV1*, void** 
     constexpr MmsString service{name, sizeof(name) - 1};
     const auto bytes = sizeof(solver->service);
     if (host->queryService(host->context, service, 2, 0, bytes, &solver->service) != MMS_E_VERSION ||
-        host->queryService(host->context, service, 1, 5, bytes, &solver->service) != MMS_E_VERSION ||
+        host->queryService(host->context, service, 1, 6, bytes, &solver->service) != MMS_E_VERSION ||
+        host->queryService(host->context, service, 1, 5, bytes, &solver->service) != MMS_OK ||
+        solver->service.h.minor != 5 ||
         host->queryService(host->context, service, 1, 4, bytes, &solver->service) != MMS_OK ||
         solver->service.h.minor != 4 ||
         host->queryService(host->context, service, 1, 3, bytes, &solver->service) != MMS_OK ||
@@ -51,13 +53,29 @@ MmsResult MMS_CALL Start(void* user) {
     solver.schema = schema;
     const MmsPhysicsSolverWithSettingsV1 table{
         {{sizeof(MmsPhysicsSolverWithSettingsV1), 1, MMS_PHYSICS_BACKEND_SETTINGS_MINOR},
-            MMS_PHYSICS_CAP_SPHERE | MMS_PHYSICS_CAP_ENGINE_SETTINGS, user,
+            MMS_PHYSICS_CAP_SPHERE | MMS_PHYSICS_CAP_ENGINE_SETTINGS |
+                MMS_PHYSICS_CAP_MESH_HULLS, user,
             [](void* context, const MmsPhysicsSceneV1* scene, MmsPhysicsWorld* out) -> MmsResult {
                 auto& solver = *static_cast<Solver*>(context);
                 if (scene->h.major != 1 || scene->bodyCount != 1 || scene->jointCount ||
                     scene->bodies[0].shape != MMS_PHYSICS_SHAPE_SPHERE ||
                     scene->initialStates[0].id != 1)
                     return MMS_E_ARGUMENT;
+                // A solver that advertised the mesh-hull capability must
+                // receive the extended create scene with the body hull.
+                if (scene->h.size != sizeof(MmsPhysicsSceneV1_1) || scene->h.minor != 1)
+                    return MMS_E_ARGUMENT;
+                const auto* extended = reinterpret_cast<const MmsPhysicsSceneV1_1*>(scene);
+                if (extended->hullCount != 1 || !extended->hulls ||
+                    extended->hulls[0].bodyIndex != 0 || extended->hulls[0].pointCount < 4 ||
+                    !extended->hulls[0].points)
+                    return MMS_E_ARGUMENT;
+                for (uint32_t point = 0; point < extended->hulls[0].pointCount * 3; ++point) {
+                    const float value = extended->hulls[0].points[point];
+                    if (!(value == value) || value > 1e9f || value < -1e9f) return MMS_E_ARGUMENT;
+                }
+                ++solver.hullCreates;
+                solver.hullPoints = extended->hulls[0].pointCount;
                 const auto body = new (std::nothrow) uint64_t(scene->bodies[0].id);
                 if (!body) return MMS_E_MEMORY;
                 *out = reinterpret_cast<MmsPhysicsWorld>(body);
@@ -100,7 +118,8 @@ void MMS_CALL Event(void*, const MmsEventV1*) {}
 MmsResult MMS_CALL Stop(void* user) {
     const auto& solver = *static_cast<Solver*>(user);
     return solver.worlds == 0 && solver.steps >= 1 && solver.applies >= 1 &&
-        solver.appliedBeforeCreate ? MMS_OK : MMS_E_FAILED;
+        solver.appliedBeforeCreate && solver.hullCreates >= 1 && solver.hullPoints >= 4
+        ? MMS_OK : MMS_E_FAILED;
 }
 void MMS_CALL Destroy(void* user) { delete static_cast<Solver*>(user); }
 }

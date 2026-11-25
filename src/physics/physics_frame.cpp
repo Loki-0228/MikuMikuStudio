@@ -81,6 +81,7 @@
 #include <cstdio>
 #include <cstring>
 #include <cstdlib>
+#include <optional>
 #include <vector>
 
 #include "btBulletDynamicsCommon.h"
@@ -93,6 +94,10 @@
 #include "mikumikustudio/ported_funcs.hpp"
 #include "../app/frame_state_dump.hpp"
 #include "playback_constraint.hpp"
+#if !MMD_ORIGINAL_PROFILE
+#include "../plugins/physics_solver_registry.hpp"
+#include "mesh_hull_source.hpp"
+#endif
 
 namespace mikumikustudio {
 
@@ -1125,6 +1130,21 @@ static void RunPhysicsFrame(MMDApp* app, unsigned char selActive, float timeline
     btDiscreteDynamicsWorld* world = scene->world;   // slot 64 / 0x40
     if (world == nullptr)
         return;
+#if !MMD_ORIGINAL_PROFILE
+    // Publish the live model meshes while an external solver that can build
+    // mesh-derived hulls is active. The scope restores the previous set when
+    // this frame returns; the pointed-to model storage is owned by the app.
+    std::optional<mesh_hull_source::ModelSet> liveHullModels;
+    std::optional<mesh_hull_source::Scope> liveHullScope;
+    if (physics_solver::WantsMeshHulls(physics_solver::Active())) {
+        const mdl::ModelRecord* records[kModelSlotCount]{};
+        std::size_t recordCount = 0;
+        for (int slot = 0; slot < kModelSlotCount; ++slot)
+            if (auto* raw = app->ModelSlot(slot)) records[recordCount++] = mdl::Mdl(raw);
+        liveHullModels.emplace(mesh_hull_source::Build(records, recordCount));
+        liveHullScope.emplace(liveHullModels->models);
+    }
+#endif
     const int count = s.NativePhysicsMode();
     const auto& timing = s.PlaybackTiming();
     double simulationRate = timeline ? playback_timing::SimulationRate(timing)

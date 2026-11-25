@@ -10,6 +10,7 @@
 - [PMM 初始帧关闭物理的加载修复](#record-pmm-initial-physics)
 - [物理全部回到 CPU、移除 GPU 软体求解（2026-11-24）](#record-physics-cpu-only)
 - [物理引擎专属设置（2026-11-25）](#record-physics-engine-settings)
+- [物理后端网格派生凸包：宿主侧（2026-11-25）](#record-physics-mesh-hulls)
 
 <a id="record-physics-joint-pose-safety"></a>
 ## PMX joint 校验与物理姿态安全（2026-09-25）
@@ -465,3 +466,49 @@ CPU 渲染目标回读中，物理 PMM 的前后图像逐像素相同。角色�
 - 未做真实外部引擎（PPF-Bone）联调：本记录只覆盖宿主侧与内存/免清单 fixture；插件侧的 schema 实现与真实参数效果由插件仓库另行验收。
 
 **边界。** schema 只描述宿主可渲染的四类标量控件，不含分组、文件路径、依赖其它控件的可见性等更复杂的表单；未知字段被忽略而不是报错，插件升级 schema 新增字段时旧宿主按缺省处理。持久化以显示名称为键，显示名称改变后旧值不再匹配并按默认值处理。设置文件损坏时宿主不回写也不显示旧值，按默认值继续。对话框把插件控件放在帧率行下方，插件控件超过约十项时对话框会明显增高，未做滚动区域。
+
+<a id="record-physics-mesh-hulls"></a>
+## 物理后端网格派生凸包：宿主侧（2026-11-25）
+
+需求：外部物理求解器目前只拿到解析形状（球/盒/Y 轴胶囊/平面）。模型的实际轮廓由蒙皮网格决定，解析形状与可见网格的偏差让接触和堆叠不自然。迁移分两步：先由宿主采集每个刚体对应的网格点云并通过 ABI 下发，插件侧再据此构造凸包。本记录只覆盖宿主的 phase 1；PPF 插件仍使用解析形状，尚未接入。
+
+**接口（1.5）。** `def5c83` 已提交到 SDK：`MMS_PHYSICS_CAP_MESH_HULLS`（1<<9）、`MMS_PHYSICS_BACKEND_MESH_MINOR`（5）、`MmsPhysicsBodyHullV1`（bodyIndex/pointCount/points，16 字节）与 `MmsPhysicsSceneV1_1`（基场景 + hullCount/hulls，56 字节，表头 `{56,1,1}`）。能力位不是场景需求，不参与创建前检查；1.5 没有新的求解器表，插件继续注册 1.0/1.1/1.2/1.4 的既有表。点云是身体在基场景初始状态下的体坐标空间坐标：宿主拿模型静止顶点、按骨骼权重归属刚体，再用该身体 `initialStates[].world` 的逆变换到体坐标；数组只在 `create` 期间借用。
+
+**宿主实现。** 新增 `src/physics/mesh_hull.*` 纯提取函数：按 rigid 候选筛选顶点（PMX 权重 `>= 0.5` 的槽命中骨骼；PMD `weightPercent >= 50` 归 `bone[0]`，否则归 `bone[1]`；骨骼索引须在模型骨骼表内），只取有限位置，按 2048 点/身体与 262144 点/整体做确定性等距采样，剔除少于 4 点、全部重合/共线或初始矩阵不可逆的身体。新增 `src/physics/mesh_hull_source.*` 保存当前发布的一帧模型描述：`RunPhysicsFrame` 在世界有效后若选中求解器声明了网格凸包能力，就把 `app.ModelSlot` 的模型记录（顶点数组、rigid 与 Bullet 刚体指针）发布为作用域数据，帧返回时恢复前一份；发布只保存借用指针，不复制网格。`physics_backend.cpp` 在 `Session::StepExternal` 构造 create 场景时，按 Bullet 刚体指针把发布的 rigid 匹配到 `Session::native` 的捕获下标，从本次 `Gather` 的 `input[].world` 取初始矩阵，调用提取函数生成 `MmsPhysicsBodyHullV1` 数组；只有声明能力的注册才构造 `MmsPhysicsSceneV1_1`，其余保持原 1.0 场景。注册表新增 `WantsMeshHulls` 与扩展 create 重载，`manager.cpp` 接受服务请求到 1.5。
+
+**回退决定（精确行为）。**
+
+1. 未声明 `MMS_PHYSICS_CAP_MESH_HULLS` 的求解器始终收到 `MmsPhysicsSceneV1`（40 字节，minor 0），测试探针里的回归断言保留。
+2. 声明能力但构造时没有发布模型（直接调用 `physics_backend::Step` 的测试路径、帧外重建、或刚体未绑定到活动模型）→ 发送 `hullCount = 0` 的 1.5 场景，求解器按解析形状处理。
+3. 平面刚体永不生成凸包，保持解析平面；球/盒/Y 轴胶囊在点云可用时由插件决定是否替换。
+4. 每个身体最多 2048 点、整体最多 262144 点；超出时按固定步长等距采样，剩余预算不足 4 点的身体直接省略（保持解析形状）。采样只依赖输入顺序，同样输入得到同样点云。
+5. 少于 4 个有限点、所有点重合、共线、初始世界矩阵奇异或含非有限值的身体省略；任意顶点位置非有限时该顶点不参与。
+6. 凸包使用模型静止姿态顶点（PMX 顶点/PMD 原始顶点位置），不做蒙皮变形；只使用当前帧 `app.ModelSlot` 里、且 rigid 的 Bullet 刚体指针出现在该世界捕获数组中的模型。多模型或同一身体被多个 rigid 引用时每个身体最多一条记录。
+7. 离线烘焙的批量世界副本直接循环 `stepSimulation`、不经过 `RunPhysicsFrame`，因此该路径得到 `hullCount = 0`；播放烘焙的私有世界通过 `RunPhysicsFrame` 步进，`app.ModelSlot` 临时指向副本模型，凸包使用这些副本的网格与刚体。
+8. 凸包数组与点云只在 `create` 调用期间有效，世界重建时按当前帧重新采集；求解器不得保存指针。
+
+**改动清单。**
+
+| 文件 | 改动 |
+| --- | --- |
+| `sdk/mms/physics-backend.md`、`sdk/mms/README.md`、`docs/abi/compute.md` | 1.5 能力位、扩展场景、点云空间、构造与回退规则。 |
+| `src/plugins/manager.cpp` | 物理后端服务接受 `minor <= 5`。 |
+| `src/plugins/physics_solver_registry.hpp`、`.cpp` | `WantsMeshHulls`；接受 `MmsPhysicsSceneV1_1` 的 `Create` 重载。 |
+| `src/physics/mesh_hull.hpp`、`.cpp` | 新增。顶点归属规则、仿射逆变换、采样上限、退化剔除与体坐标点云提取。 |
+| `src/physics/mesh_hull_source.hpp`、`.cpp` | 新增。一帧内的模型/刚体绑定发布与作用域恢复、模型记录到描述符的收集。 |
+| `src/physics/physics_frame.cpp` | 声明能力的求解器激活时发布当前帧模型。 |
+| `src/physics/physics_backend.cpp` | 扩展 create 场景：刚体匹配、初始矩阵逆变换、凸包条目与 1.0/1.5 分支。 |
+| `tests/mesh_hull_tests.cpp` | 新增。PMX/PMD 权重阈值、体坐标映射、平面/退化/非有限/奇异剔除、两级上限、重复身体、模型描述符构建与矩阵求逆。 |
+| `tests/physics_backend_tests.cpp` | 1.5 探针断言扩展场景与体坐标点云；无网格时的空凸包回退；无能力求解器仍收 1.0 场景；插件 fixture 路径附带合成网格并断言 1.5 场景。 |
+| `tests/plugins/physics_solver_fixture.cpp` | 协商 1.5、能力位，`create` 校验 1.5 场景与点云，`Stop` 要求收到网格凸包。 |
+| `CMakeLists.txt`、`tests/README.md` | 新源文件与 `mesh_hull_tests` 目标、测试登记。 |
+
+**验证。**
+
+- `mesh_hull_tests` 退出码 0：`mesh hull failures=0`。
+- `physics_backend_tests` 普通模式与插件 fixture 模式退出码 0：新增 `PASS mesh-hull create scene, body-local points and legacy fallback` 与 `PASS native solver plugin service, mesh-hull create and unload`；既有物理后端断言全部保留。
+- `physics_engine_settings_tests`、`playback_timing_tests` 退出码 0，1.3/1.4 回归不受影响。
+- `ctest -R "mesh_hull_extraction|physics_backend_selection|physics_backend_plugin|physics_engine_settings"` 全部通过。
+- 未做真实模型与真实外部求解器的运行期验收：本记录只有合成 PMX/PMD 顶点与免清单 fixture；PPF 插件尚未消费凸包，实际接触/稳定效果留待迁移 phase 2。
+
+**边界。** 凸包按静止姿态顶点构建，对大幅蒙皮变形（裙摆、长发）可能偏保守或偏大；宿主不做凸包简化（凸包由插件构造），只给点云，因此点数上限直接决定插件侧构造成本。离线批量烘焙目前回退解析形状。多帧之间模型和刚体指针变化时，世界重建会重新采集；若插件在帧外重建世界，会得到空凸包。跨进程/线程没有新增同步：发布数据是 UI 线程上的线程局部状态，只在宿主步进路径内可见。

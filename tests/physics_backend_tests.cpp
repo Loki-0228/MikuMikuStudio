@@ -2,9 +2,11 @@
 #define NOMINMAX
 #include "mikumikustudio/physics_backend.hpp"
 #include "../src/physics/bullet3_api.hpp"
+#include "../src/physics/mesh_hull_source.hpp"
 #include "../src/physics/physics_engine_settings.hpp"
 #include "../src/physics/playback_constraint.hpp"
 #include "../src/plugins/common.hpp"
+#include "mikumikustudio/subrecord_layout.hpp"
 #include "../src/plugins/physics_solver_registry.hpp"
 #include "../src/plugins/manager.hpp"
 #include "../src/plugins/evaluation_store.hpp"
@@ -24,9 +26,13 @@
 #include <new>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace pb=mikumikustudio::physics_backend;
 namespace ps=mikumikustudio::physics_solver;
+namespace mdl=mikumikustudio::mdl;
+namespace mesh_hull=mikumikustudio::mesh_hull;
+namespace mesh_hull_source=mikumikustudio::mesh_hull_source;
 void Check(bool ok,const char* message) {
     if (!ok) { std::fprintf(stderr,"FAIL %s\n",message); std::exit(1); }
 }
@@ -340,6 +346,116 @@ void CheckStepTiming() {
     Check(ps::RevokeOwner(&legacy) && ps::RevokeOwner(&provider), "retire the timing probes");
     Check(provider.created == provider.destroyed, "every timing world was retired");
     std::puts("PASS optional step-timing record, header and wall-step invariant");
+}
+// A solver that negotiates the optional 1.5 mesh-hull extension.
+struct MeshHullProbe {
+    unsigned created = 0;
+    bool expectHulls = true;
+    uint32_t hullCount = 0, bodyIndex = 0, pointCount = 0;
+    float firstPoint[3]{};
+
+    MmsPhysicsSolverV1 Api() {
+        return {{sizeof(MmsPhysicsSolverV1), 1, 0},
+            MMS_PHYSICS_CAP_SPHERE | MMS_PHYSICS_CAP_MESH_HULLS, this,
+            [](void* user, const MmsPhysicsSceneV1* scene, MmsPhysicsWorld* out) -> MmsResult {
+                auto& probe = *static_cast<MeshHullProbe*>(user);
+                Check(ps::Busy() && scene->h.major == 1 &&
+                      scene->h.size == sizeof(MmsPhysicsSceneV1_1) && scene->h.minor == 1,
+                      "mesh-hull solver receives the 1.5 create scene");
+                const auto* extended = reinterpret_cast<const MmsPhysicsSceneV1_1*>(scene);
+                probe.hullCount = extended->hullCount;
+                if (probe.expectHulls) {
+                    Check(extended->hullCount == 1 && extended->hulls &&
+                          extended->hulls[0].bodyIndex == 0 &&
+                          extended->hulls[0].pointCount == 8 && extended->hulls[0].points,
+                          "mesh-hull solver receives one body-local point cloud");
+                    if (extended->hullCount == 1) {
+                        probe.bodyIndex = extended->hulls[0].bodyIndex;
+                        probe.pointCount = extended->hulls[0].pointCount;
+                        for (int axis = 0; axis < 3; ++axis)
+                            probe.firstPoint[axis] = extended->hulls[0].points[axis];
+                    }
+                } else {
+                    Check(extended->hullCount == 0,
+                          "a mesh-hull solver without live meshes keeps the analytic primitives");
+                }
+                const auto count = new (std::nothrow) uint32_t(scene->bodyCount);
+                if (!count) return MMS_E_MEMORY;
+                *out = reinterpret_cast<MmsPhysicsWorld>(count);
+                ++probe.created;
+                return MMS_OK;
+            }, [](void*, MmsPhysicsWorld world, const MmsPhysicsStepV1* step) -> MmsResult {
+                for (uint32_t i = 0; i < step->stateCount; ++i) step->output[i] = step->input[i];
+                (void)world;
+                return MMS_OK;
+            }, [](void*, MmsPhysicsWorld world) {
+                delete reinterpret_cast<uint32_t*>(world);
+            }};
+    }
+};
+
+void CheckMeshHullScene() {
+    pb::Select(pb::Engine::Bullet275);
+    // Synthetic cube in model space; every vertex is weighted to bone 0.
+    std::vector<mdl::PmdVertex> vertices(8);
+    for (int corner = 0; corner < 8; ++corner) {
+        auto& vertex = vertices[corner];
+        vertex = mdl::PmdVertex{};
+        vertex.position[0] = (corner & 1) ? 1.f : -1.f;
+        vertex.position[1] = (corner & 2) ? 1.f : -1.f;
+        vertex.position[2] = (corner & 4) ? 1.f : -1.f;
+        vertex.bone[0] = 0;
+        vertex.bone[1] = -1;
+        vertex.weightPercent = 100;
+    }
+    Fixture scene;
+    mesh_hull_source::RigidBinding binding{&scene.body, 0};
+    std::vector<mesh_hull_source::Model> models{{
+        mesh_hull::VertexFormat::Pmd, vertices.data(), 8, 1, &binding, 1}};
+    {
+        mesh_hull_source::Scope scope(models);
+        MeshHullProbe probe;
+        auto api = probe.Api();
+        MmsHandle handle = 0;
+        Check(ps::Register(&probe, &api, &handle) == MMS_OK && ps::Select(&probe, handle) == MMS_OK,
+              "register and activate a mesh-hull solver");
+        Check(pb::Step(scene.world, 1.f / 60.f), "mesh-hull solver creates a world");
+        Check(probe.created == 1 && probe.hullCount == 1 && probe.bodyIndex == 0 &&
+              probe.pointCount == 8, "the host sends the body-local hull point cloud");
+        Check(std::abs(probe.firstPoint[0] + 1.f) < 1e-4f &&
+              std::abs(probe.firstPoint[1] + 11.f) < 1e-4f &&
+              std::abs(probe.firstPoint[2] + 1.f) < 1e-4f,
+              "hull points are expressed in the captured initial body space");
+        ps::RevokeOwner(&probe);
+    }
+    {
+        MeshHullProbe empty;
+        empty.expectHulls = false;
+        auto api = empty.Api();
+        MmsHandle handle = 0;
+        Check(ps::Register(&empty, &api, &handle) == MMS_OK && ps::Select(&empty, handle) == MMS_OK,
+              "register a mesh-hull solver without live meshes");
+        Fixture fresh;
+        Check(pb::Step(fresh.world, 1.f / 60.f), "a mesh-hull solver still creates a world");
+        Check(empty.created == 1 && empty.hullCount == 0,
+              "without published meshes the solver keeps analytic primitives");
+        ps::RevokeOwner(&empty);
+    }
+    {
+        // The host must not send the extended scene to a solver that did not
+        // negotiate the capability, even while meshes are published.
+        mesh_hull_source::Scope scope(models);
+        SolverProbe legacy;
+        auto api = legacy.Api();
+        MmsHandle handle = 0;
+        Check(ps::Register(&legacy, &api, &handle) == MMS_OK && ps::Select(&legacy, handle) == MMS_OK,
+              "register a solver without the mesh-hull capability");
+        Fixture legacyScene;
+        Check(pb::Step(legacyScene.world, 1.f / 120.f) && legacy.created == 1 &&
+              legacy.stepped == 1, "a legacy solver keeps the 1.0 create scene");
+        ps::RevokeOwner(&legacy);
+    }
+    std::puts("PASS mesh-hull create scene, body-local points and legacy fallback");
 }
 void CheckExternalSolver() {
     pb::Select(pb::Engine::Bullet275);
@@ -743,6 +859,24 @@ void CheckPluginSolver(const wchar_t* fixture, const wchar_t* root) {
           pluginSchema.find("\"device\"") != std::string::npos &&
           pluginSchema.find("\"substeps\"") != std::string::npos,
           "loaded solver publishes its engine-specific settings schema");
+    // Publish a synthetic mesh for both fixture bodies so the loaded 1.5
+    // solver can build the body-local hulls the host passes to create.
+    std::vector<mdl::PmdVertex> hullVertices(8);
+    for (int corner = 0; corner < 8; ++corner) {
+        auto& vertex = hullVertices[corner];
+        vertex = mdl::PmdVertex{};
+        vertex.position[0] = (corner & 1) ? 1.f : -1.f;
+        vertex.position[1] = (corner & 2) ? 1.f : -1.f;
+        vertex.position[2] = (corner & 4) ? 1.f : -1.f;
+        vertex.bone[0] = 0;
+        vertex.bone[1] = -1;
+        vertex.weightPercent = 100;
+    }
+    mesh_hull_source::RigidBinding hullBindings[2] = {
+        {&scene.body, 0}, {&otherScene.body, 0}};
+    std::vector<mesh_hull_source::Model> hullModels{{mesh_hull::VertexFormat::Pmd,
+        hullVertices.data(), 8, 1, hullBindings, 2}};
+    mesh_hull_source::Scope hullScope(hullModels);
     pb::Select(pb::Engine::Bullet275);
     Check(ps::Active() == 0 && ps::SelectFromHost(choices[0].handle) == MMS_OK,
           "the host can switch back to a registered solver without restarting the plugin");
@@ -758,7 +892,7 @@ void CheckPluginSolver(const wchar_t* fixture, const wchar_t* root) {
           "unload retires worlds before Stop and frees the plugin");
     Check(ps::Choices().empty() && ps::SelectFromHost(choices[0].handle) == MMS_E_NOT_FOUND,
           "unloaded providers disappear and old menu choices cannot select them");
-    std::puts("PASS native solver plugin service, normal step and unload");
+    std::puts("PASS native solver plugin service, mesh-hull create and unload");
 }
 void CheckFrozenKinematicScale() {
     namespace simulation = mikumikustudio::physics_simulation;
@@ -883,6 +1017,7 @@ int wmain(int argc, wchar_t** argv) {
     CheckSoftSolverWorlds();
     CheckFrozenKinematicScale();
     CheckFrozenBoneSeedFlag();
+    CheckMeshHullScene();
     CheckEngineSettingsBeforeCreate();
     if (argc == 3) CheckPluginSolver(argv[1], argv[2]);
     std::puts("PASS native CPU physics backend selection");

@@ -514,6 +514,8 @@ add_library(mikumikustudio_core STATIC
     src/physics/pmx21.cpp
     src/physics/physics_backend.cpp
     src/physics/physics_engine_settings.cpp
+    src/physics/mesh_hull.cpp
+    src/physics/mesh_hull_source.cpp
     src/model/add_model.cpp
     src/model/model_query_gaps.cpp
     src/model/model_dispose.cpp
@@ -929,6 +931,10 @@ if(TARGET mms_bullet3)
     target_link_libraries(physics_engine_settings_tests PRIVATE mikumikustudio_core winmm dsound)
     set_target_properties(physics_engine_settings_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/$<CONFIG>")
     add_test(NAME physics_engine_settings COMMAND physics_engine_settings_tests)
+    add_executable(mesh_hull_tests EXCLUDE_FROM_ALL tests/mesh_hull_tests.cpp)
+    target_link_libraries(mesh_hull_tests PRIVATE mikumikustudio_core)
+    set_target_properties(mesh_hull_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/$<CONFIG>")
+    add_test(NAME mesh_hull_extraction COMMAND mesh_hull_tests)
     add_test(NAME physics_backend_plugin
         COMMAND physics_backend_tests "$<TARGET_FILE:physics_solver_fixture>" "${CMAKE_CURRENT_BINARY_DIR}/tests")
 endif()

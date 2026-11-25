@@ -27,10 +27,12 @@ public:
     void Reset() noexcept;
 private:
     friend std::shared_ptr<World> Create(MmsHandle, const MmsPhysicsSceneV1&, uint64_t);
+    friend std::shared_ptr<World> Create(MmsHandle, const MmsPhysicsSceneV1_1&, uint64_t);
     friend struct Registration;
     friend struct WorldRetirement;
     explicit World(std::shared_ptr<Registration>);
     ~World();
+    static std::shared_ptr<World> CreateScene(MmsHandle, const MmsPhysicsSceneV1*, uint64_t) noexcept;
     std::shared_ptr<Registration> registration_;
     MmsPhysicsWorld handle_ = nullptr;
     World* nextRetired_ = nullptr;
@@ -60,6 +62,9 @@ std::string EngineSettingsSchemaJson(MmsHandle);
 // Calls applySettings(user, json). Empty json passes NULL and resets the
 // solver to its defaults. Returns MMS_E_BUSY inside another solver callback.
 MmsResult ApplyEngineSettings(MmsHandle, std::string_view json) noexcept;
+// True when the registration advertised MMS_PHYSICS_CAP_MESH_HULLS; the host
+// then sends MmsPhysicsSceneV1_1 to create.
+bool WantsMeshHulls(MmsHandle) noexcept;
 bool HasStatelessSoftSolver() noexcept;
 bool HasWorldSoftSolver() noexcept;
 bool StepStatelessSoft(const MmsPhysicsSoftStepV1&) noexcept;
@@ -67,4 +72,7 @@ std::vector<SolverChoice> Choices();
 MmsResult SelectFromHost(MmsHandle) noexcept;
 void SelectBuiltIn() noexcept;
 std::shared_ptr<World> Create(MmsHandle, const MmsPhysicsSceneV1&, uint64_t required);
+// Extended create scene (service 1.5). The solver observes the header through
+// the base pointer and must read it before using the hull fields.
+std::shared_ptr<World> Create(MmsHandle, const MmsPhysicsSceneV1_1&, uint64_t required);
 }
