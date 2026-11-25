@@ -4,6 +4,10 @@
         ComPtr<ID3D12Resource> depth, color;
         unsigned size = 0;
     };
+    // RTV slot 10 belongs to the HUD; each swap-chain slot's ZPlot colour
+    // target takes the next one so the two passes cannot overwrite each
+    // other's descriptor.
+    static constexpr unsigned kShadowRtvStart = 11;
     std::array<ShadowFrame,3> shadowFrames;
     int lastShadowMode=-1;
     ComPtr<ID3D12RootSignature> shadowRoot,shadowBoundsRoot;
@@ -59,7 +63,7 @@
             Device()->CreateDepthStencilView(shadow.depth.Get(), &view, dsv);
             if (zplot) {
                 auto rtv = rtvs->GetCPUDescriptorHandleForHeapStart();
-                rtv.ptr += (10 + slot) * rtvStep;
+                rtv.ptr += (kShadowRtvStart + slot) * rtvStep;
                 Device()->CreateRenderTargetView(shadow.color.Get(), nullptr, rtv);
             }
             return;
@@ -192,7 +196,7 @@
         auto dsv = dsvs->GetCPUDescriptorHandleForHeapStart();
         dsv.ptr += (slot + 3) * Device()->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_DSV);
         auto rtv = rtvs->GetCPUDescriptorHandleForHeapStart();
-        rtv.ptr += (10 + slot) * rtvStep;
+        rtv.ptr += (kShadowRtvStart + slot) * rtvStep;
         D3D12_SHADER_RESOURCE_VIEW_DESC srv{};
         srv.Format = DXGI_FORMAT_R32_FLOAT;
         srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
