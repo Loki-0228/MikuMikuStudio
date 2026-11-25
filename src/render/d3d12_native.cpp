@@ -239,7 +239,9 @@ struct Native {
     static constexpr unsigned NullShadowSrv = ProjectedTextureStart + 9;
     static constexpr unsigned HudTextureStart = NullShadowSrv + 1;
     static constexpr unsigned HudTexturesPerFrame = 3;
-    static constexpr unsigned ScriptDescriptorStart = HudTextureStart + HudTexturesPerFrame * 3;
+    // One SRV after the three per-frame HUD sets samples the supersampled overlay.
+    static constexpr unsigned HudOverlaySrv = HudTextureStart + HudTexturesPerFrame * 3;
+    static constexpr unsigned ScriptDescriptorStart = HudOverlaySrv + 1;
     static constexpr unsigned ScriptDescriptorsPerFrame = 1024 * MMS_DX12_GEOMETRY_EXTENDED_INPUTS;
     struct StencilAttachment {
         ComPtr<ID3D12Resource> resource;
@@ -1224,7 +1226,7 @@ struct Native {
         allocatedSampleIndex=sampleIndex;
         aaSamples=0;
         for(auto& f:frames){f.ClearRetained();f.display.Reset();f.color.Reset();f.depth.Reset();f.multisampleColor.Reset();f.resolvedDepth.Reset();}
-        hudMsaaColor.Reset();
+        hudOverlay.Reset();hudOverlayWidth=hudOverlayHeight=0;
         if (swap) Check12(swap->ResizeBuffers(3,dw,dh,DXGI_FORMAT_B8G8R8A8_UNORM,0),"native resize");
         width=w;height=h;displayWidth=dw;displayHeight=dh;
         for(unsigned i=0;i<3;++i){auto& f=frames[i];
