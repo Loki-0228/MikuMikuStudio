@@ -337,6 +337,8 @@ CPU 渲染目标回读中，物理 PMM 的前后图像逐像素相同。角色�
 
 **PPF-Bone 接入。** 插件先请求 1.3，失败回退 1.0；只有宿主支持 1.3 时才声明能力位。`rigid_world.cpp` 校验扩展记录（`minor >= 1`、`size >= 64`、速度为正、两个频率在 1–1000），非法记录退回旧路径。子步先按 `referenceRateHz` 归一，使默认设置下内部 `dt` 恒为 1/60 作者秒；再用最近步的墙钟耗时 EMA 计算实时预算：单步可用墙钟取 `min(1 / stepRateHz, frameBudgetSeconds)`，`nPace = clamp(floor(0.85 * 单步预算 / 每子步成本), 1, 8)`，最终子步取归一值与预算上限的较小值。取较小值的原因：60 FPS 播放时一步覆盖 1/30 作者秒，天然比 30 FPS 播放的一步贵，而宿主每个追赶段只给 8 ms，仅按 `1 / stepRateHz`（16.6 ms）设预算不足。`stepRateHz` 与播放帧率无关，因此求解器饱和时每墙钟秒的开销不再随播放帧率变化；预算下限为 1 子步，单个子步本身超预算时仍会滞后。
 
+**验证（2026-11-25 实机）。** 新宿主 exe `E489D05B…`（PPF DLL `7469997D…`）隐藏窗口启动后，用命令 `32925` 打开“物理运算设置”，引擎下拉含 `Bullet 3`、`Bullet 2.75`、`PPF-Bone`；选中 `PPF-Bone` 后出现 `计算设备` 下拉（id 4000，CPU 可选、CUDA 灰显不可选）与 `最大内部子步 (1–8)` 输入框（id 4001，默认 8）。持久化值 `{"maxSubsteps":4}` 使对话框显示 4，改为 2 并确定后 `data/settings.json` 的 `physicsEngineSettings.PPF-Bone` 为 `{"computeDevice":"cpu","maxSubsteps":2}` 且其余节保留；写入 `{"computeDevice":"cuda","maxSubsteps":99}` 时读出即修复为 CPU/8，确定后归一化。46 体 PPF 场景 30 FPS 播放呈现 58.77 帧/秒、游标 1.00、结束滞后 +0.000 秒、派生 59.9 步/墙钟秒，in_sync。宿主单测 `physics_engine_settings_tests`、`physics_backend_tests`（含插件 fixture 模式）、`playback_timing_tests` 均 exit 0；PPF `mms_ppf_smoke` exit 0。证据：`build/physics-engine-settings-20261125/`（report.json、SUMMARY.md、对话框截图与探针数据；本地运行证据，未随本文发布）。
+
 **改动清单。**
 
 | 文件 | 改动 |
