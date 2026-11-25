@@ -21,9 +21,13 @@
 #define MMS_PHYSICS_CAP_SOFT_BODY (UINT64_C(1) << 6)
 /* Optional: the solver reads the extended fields of MmsPhysicsStepV1_1. */
 #define MMS_PHYSICS_CAP_STEP_TIMING (UINT64_C(1) << 7)
+/* Optional: the solver exposes engine-specific settings through
+   MmsPhysicsSolverWithSettingsV1. */
+#define MMS_PHYSICS_CAP_ENGINE_SETTINGS (UINT64_C(1) << 8)
 #define MMS_PHYSICS_BACKEND_SOFT_MINOR 1u
 #define MMS_PHYSICS_BACKEND_SOFT_WORLD_MINOR 2u
 #define MMS_PHYSICS_BACKEND_TIMING_MINOR 3u
+#define MMS_PHYSICS_BACKEND_SETTINGS_MINOR 4u
 
 typedef struct MmsPhysicsWorldOpaque* MmsPhysicsWorld;
 
@@ -160,6 +164,27 @@ typedef struct MmsPhysicsSolverV1_2 {
     MmsResult (MMS_CALL *stepSoftWorld)(void* user, MmsPhysicsWorld world, const MmsPhysicsSoftStepV1*);
 } MmsPhysicsSolverV1_2;
 
+/* Register via service 1.4 (h.minor == MMS_PHYSICS_BACKEND_SETTINGS_MINOR),
+   passing &base with h sized to this table, and set
+   MMS_PHYSICS_CAP_ENGINE_SETTINGS in base.capabilities. The host renders the
+   engine's own settings in the physics settings panel and persists them per
+   engine. This table is independent of the soft-body table: a solver may use
+   either, both, or neither.
+   settingsSchema returns a UTF-8 JSON document that stays valid for the
+   solver's lifetime; NULL means the engine has no own settings. The document
+   is an object with "items": a list of controls the host renders and sends
+   back in applySettings. See physics-backend.md for the accepted keys.
+   applySettings receives a JSON object with the persisted values before the
+   first create and again whenever the user confirms the settings panel. NULL
+   or an empty string resets the engine to its defaults; invalid JSON or an
+   unsupported value returns MMS_E_ARGUMENT and leaves the previous settings
+   in effect. */
+typedef struct MmsPhysicsSolverWithSettingsV1 {
+    MmsPhysicsSolverV1 base;
+    const char* (MMS_CALL *settingsSchema)(void* user);
+    MmsResult (MMS_CALL *applySettings)(void* user, const char* json);
+} MmsPhysicsSolverWithSettingsV1;
+
 typedef struct MmsPhysicsSolverInfoV1 {
     MmsHeader h;
     uint64_t capabilities;
@@ -188,6 +213,9 @@ static_assert(sizeof(MmsPhysicsStepV1_1) == 64 && offsetof(MmsPhysicsStepV1_1, t
 static_assert(sizeof(MmsPhysicsSolverV1) == 48 && sizeof(MmsPhysicsSolverInfoV1) == 24);
 static_assert(sizeof(MmsPhysicsSolverV1_1) == 56 && sizeof(MmsPhysicsSoftStepV1) == 104);
 static_assert(sizeof(MmsPhysicsSolverV1_2) == 56 && offsetof(MmsPhysicsSolverV1_2, stepSoftWorld) == 48);
+static_assert(sizeof(MmsPhysicsSolverWithSettingsV1) == 64 &&
+    offsetof(MmsPhysicsSolverWithSettingsV1, settingsSchema) == 48 &&
+    offsetof(MmsPhysicsSolverWithSettingsV1, applySettings) == 56);
 static_assert(sizeof(MmsPhysicsBackendApiV1) == 48);
 #endif
 #endif
