@@ -53,4 +53,13 @@ int main() {
     fps={};fps.Tick(8);fps.Begin();
     Check(!fps.Present(true)&&fps.presentedFrames==0,"recording reset excludes offline/prewarm frames");
     Check(!fps.Tick(7.5)&&fps.epoch==7.5&&fps.frames==0,"clock restart cannot produce a negative or huge rate");
+    // A cap can place one present just outside the one-second window. The
+    // original engine reports 30 and 60 for those counts; a 30 fps cap must
+    // never read 29.
+    fps={};fps.Tick(10);
+    for(int i=0;i<29;++i){fps.Begin();fps.Complete();fps.Present(true);}
+    Check(fps.Tick(11)&&fps.rate==30,"a 30 fps cap reports 30 when one present falls outside the window");
+    fps={};fps.Tick(12);
+    for(int i=0;i<59;++i){fps.Begin();fps.Complete();fps.Present(true);}
+    Check(fps.Tick(13)&&fps.rate==60,"a 60 fps cap reports 60 when one present falls outside the window");
 }

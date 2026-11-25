@@ -25,6 +25,13 @@ struct State {
         elapsed = now - epoch;
         if (elapsed < 1) return false;
         rate = int(double(frames) / elapsed + .5);
+        // The original engine reports 30 and 60 for the two cap-adjacent
+        // counts: a one-second window that opens between two presents leaves
+        // the last one out, so a 30 fps cap would read 29. Keep the same
+        // convention as the original's one-second counter (frame_driver's
+        // MMD_ORIGINAL_PROFILE branch snaps 29/59 the same way).
+        if (rate == 29) rate = 30;
+        if (rate == 59) rate = 60;
         epoch = now; elapsed = 0; frames = 0;
         return true;
     }

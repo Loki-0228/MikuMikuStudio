@@ -33,6 +33,7 @@ struct State {
     native_ui::UpdateCoordinator queue;
     uint64_t generation = 0, geometry = 1, nextTick = 0;
     uint64_t previousTick = 0;
+    double periodRemainder = 0.0;
     unsigned messageDepth = 0;
     bool playbackViewportReady = false, legacyViewportRetry = false;
     bool draining = false, frame = false, posted = false, sizeMove = false, repaintOnly = false;
@@ -71,12 +72,11 @@ bool Blocked(MMDApp* app) {
         app->SceneMutationInProgress() || !app->WindowLayoutReady() ||
         bake::UiLocked() || plugins::InCallback() || device_lost_wait::Active();
 }
-DWORD Period(MMDApp* app) {
-    if (Exporting(app)) return 1;
+double FramePeriod(MMDApp* app) {
+    if (Exporting(app)) return 1.0;
     float fps = app->EffectiveDisplayFps();
     if (!std::isfinite(fps) || fps < 1) fps = 60;
-    // Round up: a requested limit must not become a higher refresh rate.
-    return std::clamp<DWORD>(DWORD(std::ceil(1000.0 / fps)), 1, 1000);
+    return 1000.0 / static_cast<double>(fps);
 }
 void Wake() {
     if (!state.posted && state.wake) state.posted = PostMessageW(state.wake, kWake, 0, 0) != FALSE;
@@ -259,7 +259,22 @@ void SafePoint(MMDApp* app) {
         runtime_log::SetPhase("message loop");
         if (state.app != app) return native_ui::UpdateOutcome{native_ui::UpdateResult::Done, request.flags};
         runtime_log::Heartbeat(app->CurrentFrame());
-        const auto period = Period(app);
+        // The slot is fractional (30 fps = 33.33 ms). Rounding every slot up
+        // to 34 ms held a 30 fps cap at 29 fps and a 60 fps cap at 59, so the
+        // remainder is carried between frames: the long-run cadence equals
+        // the requested rate while no single slot exceeds it by a whole tick.
+        const double exactPeriod = FramePeriod(app);
+        uint64_t period = static_cast<uint64_t>(exactPeriod);
+        if (period < 1) {
+            period = 1;
+            state.periodRemainder = 0.0;
+        } else {
+            state.periodRemainder += exactPeriod - static_cast<double>(period);
+            if (state.periodRemainder >= 1.0) {
+                ++period;
+                state.periodRemainder -= 1.0;
+            }
+        }
         // Skip missed slots without moving the cadence after a late wake.
         // Rebasing each tick on a coarse Windows timeout can alternate between
         // one and two timer quanta even when the frame itself is fast.
