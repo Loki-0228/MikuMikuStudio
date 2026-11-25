@@ -24,10 +24,13 @@
 /* Optional: the solver exposes engine-specific settings through
    MmsPhysicsSolverWithSettingsV1. */
 #define MMS_PHYSICS_CAP_ENGINE_SETTINGS (UINT64_C(1) << 8)
+/* Optional: create may receive MmsPhysicsSceneV1_1 with per-body hull points. */
+#define MMS_PHYSICS_CAP_MESH_HULLS (UINT64_C(1) << 9)
 #define MMS_PHYSICS_BACKEND_SOFT_MINOR 1u
 #define MMS_PHYSICS_BACKEND_SOFT_WORLD_MINOR 2u
 #define MMS_PHYSICS_BACKEND_TIMING_MINOR 3u
 #define MMS_PHYSICS_BACKEND_SETTINGS_MINOR 4u
+#define MMS_PHYSICS_BACKEND_MESH_MINOR 5u
 
 typedef struct MmsPhysicsWorldOpaque* MmsPhysicsWorld;
 
@@ -94,6 +97,26 @@ typedef struct MmsPhysicsStepV1_1 {
     uint32_t referenceRateHz; /* Authored steps per authored second (60 default). */
     float frameBudgetSeconds; /* Host per-frame physics budget; 0 offline. */
 } MmsPhysicsStepV1_1;
+
+/* Optional create-scene extension (service 1.5). A solver that advertises
+   MMS_PHYSICS_CAP_MESH_HULLS receives a scene whose header is
+   {sizeof(MmsPhysicsSceneV1_1), 1, 1}; the base fields are unchanged. Each
+   hull entry names a body index from the base scene and carries that body's
+   collision points in the body-local space of the scene's initial state.
+   pointCount 0 means the body keeps its primitive shape (plane entries stay
+   analytic and are normally omitted). The host owns the arrays for the
+   duration of create only. */
+typedef struct MmsPhysicsBodyHullV1 {
+    uint32_t bodyIndex;
+    uint32_t pointCount;
+    const float* points; /* pointCount * 3 floats. */
+} MmsPhysicsBodyHullV1;
+
+typedef struct MmsPhysicsSceneV1_1 {
+    MmsPhysicsSceneV1 base;
+    uint32_t hullCount;
+    const MmsPhysicsBodyHullV1* hulls;
+} MmsPhysicsSceneV1_1;
 
 typedef struct MmsPhysicsSolverV1 {
     MmsHeader h;
@@ -207,6 +230,11 @@ static_assert(sizeof(MmsPhysicsBodyV1) == 88 && offsetof(MmsPhysicsBodyV1, colli
 static_assert(sizeof(MmsPhysicsStateV1) == 120 && offsetof(MmsPhysicsStateV1, force) == 96);
 static_assert(sizeof(MmsPhysicsJointV1) == 288 && offsetof(MmsPhysicsJointV1, springEnabled) == 192);
 static_assert(sizeof(MmsPhysicsSceneV1) == 40 && sizeof(MmsPhysicsStepV1) == 48);
+static_assert(sizeof(MmsPhysicsBodyHullV1) == 16 &&
+    offsetof(MmsPhysicsBodyHullV1, points) == 8);
+static_assert(sizeof(MmsPhysicsSceneV1_1) == 56 &&
+    offsetof(MmsPhysicsSceneV1_1, hullCount) == 40 &&
+    offsetof(MmsPhysicsSceneV1_1, hulls) == 48);
 static_assert(sizeof(MmsPhysicsStepV1_1) == 64 && offsetof(MmsPhysicsStepV1_1, timelineSpeed) == 48 &&
     offsetof(MmsPhysicsStepV1_1, stepRateHz) == 52 && offsetof(MmsPhysicsStepV1_1, referenceRateHz) == 56 &&
     offsetof(MmsPhysicsStepV1_1, frameBudgetSeconds) == 60);
