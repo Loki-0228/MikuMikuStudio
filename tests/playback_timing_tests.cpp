@@ -376,7 +376,7 @@ void CheckExternalStepTiming() {
             playback_timing::Settings settings;
             settings.playbackFps = playbackFps;
             probe.steps = 0;
-            Simulate(playbackFps, 30, true);
+            Simulate(playbackFps, 30, false);
             const auto expectedSpeed = static_cast<float>(playback_timing::Speed(settings));
             const auto expectedRate = static_cast<std::uint32_t>(playback_timing::PhysicsRate(settings));
             Check(probe.steps >= 1 && probe.timelineSpeed == expectedSpeed &&
@@ -388,9 +388,15 @@ void CheckExternalStepTiming() {
                   1e-4f * (1.f + 1.f / float(probe.stepRateHz)),
                   "external solver wall step matches the dispatched physics rate");
         }
+        // Frame-step recording is a full-computation path: no per-frame budget.
+        probe.steps = 0;
+        Simulate(60, 30, true);
+        Check(probe.steps >= 1 && probe.timelineSpeed == 2.f &&
+              probe.frameBudgetSeconds == 0.f,
+              "frame-step recording passes a zero frame budget for full computation");
         // The parameter calibration reference rate is forwarded unchanged.
         probe.steps = 0;
-        Simulate(60, 30, true, false, false, false, false, 60, false, 48);
+        Simulate(60, 30, false, false, false, false, false, 60, false, 48);
         Check(probe.steps >= 1 && probe.timelineSpeed == 2.f && probe.stepRateHz == 60 &&
               probe.referenceRateHz == 48 &&
               probe.frameBudgetSeconds ==
@@ -409,7 +415,7 @@ void CheckExternalStepTiming() {
     physics_backend::Select(physics_backend::Engine::Bullet3);
 }
 
-void CheckPlaybackPhysicsBacklog() {
+void CheckRealtimePlaybackDropsSteps() {
     btDefaultCollisionConfiguration config;
     btCollisionDispatcher dispatcher(&config);
     btDbvtBroadphase broadphase;
@@ -427,15 +433,81 @@ void CheckPlaybackPhysicsBacklog() {
     app->state.messageSeen=1;
     auto& clock=app->PlaybackPhysicsClock();
     clock.Reset(0);
+    // One solver step takes longer than the whole catch-up budget: the pass
+    // computes what fits and drops the rest instead of slowing the timeline.
     DynamicsWorld::beforeStep=[](btDiscreteDynamicsWorld&) { Sleep(25); };
     PlaybackCatchup(app.get(),0);
     DynamicsWorld::beforeStep=nullptr;
-    Check(clock.step==1 && clock.visualSampleReady,"a slow step exhausts the catch-up time budget");
-    Check(std::abs(app->PlaybackCursorSeconds()-1.0/60)<1e-9,
-          "animation uses the available physics timestamp while catch-up is pending");
-    for (int pass=0;pass<6 && clock.step<6;++pass) PlaybackCatchup(app.get(),0);
+    Check(clock.step==6 && clock.visualSampleReady,
+          "a slow real-time pass drops the fixed steps that do not fit the budget");
+    Check(std::abs(app->PlaybackCursorSeconds()-.1)<1e-9,
+          "real-time playback keeps the wall-clock target instead of slowing the timeline");
+    // The dropped interval is behind the clock; the next pass must not replay it
+    // and must present the same wall-clock target without stepping.
+    PlaybackCatchup(app.get(),0);
     Check(clock.step==6 && std::abs(app->PlaybackCursorSeconds()-.1)<1e-9,
-          "animation and physics reach the requested frame together after catch-up");
+          "a dropped physics interval is not replayed by the next pass");
+    app->Physics()=nullptr;
+}
+
+// Baking and recording must not drop steps: their schedules cover every fixed
+// step at the authored rate regardless of the real-time frame budget.
+void CheckRecordingPrerollKeepsSteps() {
+    btDefaultCollisionConfiguration config;
+    btCollisionDispatcher dispatcher(&config);
+    btDbvtBroadphase broadphase;
+    btSequentialImpulseConstraintSolver solver;
+    DynamicsWorld world(&dispatcher,&broadphase,&solver,&config);
+    PhysicsScene scene{};
+    scene.world=&world;
+    auto app=std::make_unique<MMDApp>();
+    app->state=MMDAppState{};
+    app->Physics()=&scene;
+    app->PlaybackPhysicsMode()=1;
+    app->PlaybackActive()=1;
+    app->PlaybackEndSeconds()=1;
+    app->state.messageSeen=1;
+    auto& clock=app->PlaybackPhysicsClock();
+    clock.Reset(0);
+    constexpr double target=3.0/60.0;
+    DynamicsWorld::beforeStep=[](btDiscreteDynamicsWorld&) { Sleep(25); };
+    bool done=false;
+    for (int pump=0;pump<8 && !done;++pump) done=AdvanceRecordingPhysicsPreroll(app.get(),target);
+    DynamicsWorld::beforeStep=nullptr;
+    Check(done && clock.step==3 && std::abs(app->PlaybackCursorSeconds()-target)<1e-9,
+          "recording preroll computes every fixed step across pumps");
+    app->Physics()=nullptr;
+}
+
+// Frame-step playback (AVI and image sequence recording) has no frame budget:
+// every due fixed step is computed even when one step is slower than a frame.
+void CheckFrameStepPlaybackKeepsSteps() {
+    btDefaultCollisionConfiguration config;
+    btCollisionDispatcher dispatcher(&config);
+    btDbvtBroadphase broadphase;
+    btSequentialImpulseConstraintSolver solver;
+    DynamicsWorld world(&dispatcher,&broadphase,&solver,&config);
+    PhysicsScene scene{};
+    scene.world=&world;
+    auto app=std::make_unique<MMDApp>();
+    app->state=MMDAppState{};
+    app->Physics()=&scene;
+    app->PlaybackPhysicsMode()=1;
+    app->PlaybackActive()=1;
+    app->FrameStepPlayback()=1;
+    app->PlaybackEndSeconds()=10;
+    app->AviRecordStartFrame()=0;
+    app->AviRecordEndFrame()=2;
+    app->AviRecordFps()=30.f;
+    app->state.messageSeen=1;
+    auto& clock=app->PlaybackPhysicsClock();
+    clock.Reset(0);
+    DynamicsWorld::beforeStep=[](btDiscreteDynamicsWorld&) { Sleep(25); };
+    PlaybackCatchup(app.get(),0);
+    PlaybackCatchup(app.get(),0);
+    DynamicsWorld::beforeStep=nullptr;
+    Check(clock.step==4 && std::abs(app->PlaybackCursorSeconds()-2.0/30.0)<1e-9,
+          "frame-step playback computes every fixed step despite slow solver steps");
     app->Physics()=nullptr;
 }
 
@@ -558,7 +630,9 @@ int main() {
     CheckAviPhysicsStart();
     CheckPreviewBudget();
     CheckIdlePhysicsPreview();
-    CheckPlaybackPhysicsBacklog();
+    CheckRealtimePlaybackDropsSteps();
+    CheckRecordingPrerollKeepsSteps();
+    CheckFrameStepPlaybackKeepsSteps();
     BridgeCaptureWindow();
     CheckCameraInterpolation();
     CheckExternalStepTiming();

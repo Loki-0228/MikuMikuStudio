@@ -1165,8 +1165,11 @@ static void RunPhysicsFrame(MMDApp* app, unsigned char selActive, float timeline
                 stepTiming.timelineSpeed = static_cast<float>(playback_timing::Speed(timing));
                 stepTiming.stepRateHz =
                     static_cast<std::uint32_t>(playback_timing::PhysicsRate(timing));
-                stepTiming.frameBudgetSeconds =
-                    static_cast<float>(playback_timing::kPhysicsCatchUpBudgetSeconds);
+                // Only real-time playback is under a per-frame budget. Frame-step
+                // recording and image sequence export compute every fixed step,
+                // so their solvers must not trade internal substeps for speed.
+                stepTiming.frameBudgetSeconds = s.FrameStepPlayback()
+                    ? 0.f : static_cast<float>(playback_timing::kPhysicsCatchUpBudgetSeconds);
             } else {
                 // Idle preview plans its own step rate; plain idle uses the
                 // requested physics rate. Both run at authored speed. Only the

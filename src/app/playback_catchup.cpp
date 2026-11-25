@@ -257,8 +257,9 @@ double AdvanceFixedPhysics(MMDApp* app, unsigned char selActive, double target, 
         }
         clock.samples->RestoreSimulation();
     }
-    // A suspended real-time window may be many frames behind. Keep the next
-    // step pending across pumps instead of skipping solver input samples.
+    // Recording preroll may span several pumps; keep its remaining fixed steps
+    // pending instead of skipping solver input samples. Real-time playback is
+    // handled after the loop by dropping the steps it cannot finish in time.
     unsigned budget = app->FrameStepPlayback() && !bounded ? UINT_MAX : 8192;
     const auto deadline = std::chrono::steady_clock::now() +
         std::chrono::duration_cast<std::chrono::steady_clock::duration>(
@@ -278,19 +279,36 @@ double AdvanceFixedPhysics(MMDApp* app, unsigned char selActive, double target, 
         if ((cached || bounded) && std::chrono::steady_clock::now() >= deadline) break;
     }
     if (needsCheckpoint) clock.samples->Checkpoint(*app, clock.Completed(rate));
+    if (bounded) {
+        // Recording preroll computes every fixed step. Return the completed time
+        // so the caller keeps the remaining steps pending for the next pump
+        // instead of treating the wall target as already sampled.
+        return clock.Completed(rate);
+    }
     if (cached) {
-        // Evaluate animation and physics at the same presented time while the
-        // remaining fixed steps catch up to the wall clock.
-        const double completed = clock.Completed(rate);
-        double sample = bounded ? target : (std::min)(target, completed);
+        double completed = clock.Completed(rate);
+        if (completed < target - epsilon) {
+            // Real-time playback follows the wall clock. When the solver cannot
+            // finish the due fixed steps inside one catch-up budget, drop them
+            // and keep presenting: the frame rate falls to what the solver can
+            // sustain while the timeline stays on time. Recording and baking use
+            // their own full-rate paths and never see the dropped steps.
+            const auto dropped = static_cast<std::uint64_t>(
+                std::ceil((target - completed) * rate - epsilon * rate));
+            clock.step += dropped;
+            completed = clock.Completed(rate);
+            clock.samples->Initialize(*app, completed, rate);
+        }
+        // Evaluate animation and physics at the same presented time.
+        double sample = (std::min)(target, completed);
         clock.visualSampleReady = clock.samples->Apply(*app, sample);
-        if (!clock.visualSampleReady && !bounded && sample != completed) {
+        if (!clock.visualSampleReady && sample != completed) {
             sample = completed;
             clock.visualSampleReady = clock.samples->Apply(*app, sample);
         }
         return clock.visualSampleReady ? sample : previous;
     }
-    return (bounded || app->FrameStepPlayback()) && clock.Due(target, rate) ? Cursor(app) : target;
+    return app->FrameStepPlayback() && clock.Due(target, rate) ? Cursor(app) : target;
 }
 }
 

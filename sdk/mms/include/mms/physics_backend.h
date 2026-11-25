@@ -80,7 +80,9 @@ typedef struct MmsPhysicsStepV1 {
    frameBudgetSeconds is the wall-clock time one host catch-up pass may spend
    on physics (currently 8 ms). A solver whose step costs more than that cannot
    keep the playback clock on the wall time; size the step to fit it when it is
-   non-zero. It is zero for offline simulation, where no frame budget exists. */
+   non-zero. It is zero on every full-computation path: offline simulation,
+   frame-step recording, image sequence export and other non-real-time work.
+   Zero therefore means "no per-frame budget": compute the step in full. */
 typedef struct MmsPhysicsStepV1_1 {
     MmsPhysicsStepV1 base;
     float timelineSpeed;    /* Authored seconds per playback/output second. */
