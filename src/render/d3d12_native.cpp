@@ -495,6 +495,9 @@ struct Native {
     ViewportBonePreparation bonePreparation{preparationWorker};
     ViewportIndexPreparation indexPreparation{preparationWorker};
     ViewportVertexPreparation vertexPreparation{preparationWorker};
+    // True when the previous interactive frame already had to rebuild the
+    // geometry, i.e. a burst of edits rather than a single isolated edit.
+    bool rebuiltGeometryLastFrame = false;
     ViewportPlaybackSample pendingPlaybackSample;
     bool lastSorted=false;
     gpu::Ticket lastTicket{};
@@ -3030,10 +3033,13 @@ struct Native {
             scene.patches != vertexPatches || scene.accessorySamples != accessorySampleRevisions || !geometryRevision;
         bool preparedVertices = false;
         bool verticesReady = true;
+        const bool editFrame = paused && !holdPlayback;
         if (prepareOnWorker && rebuildGeometry && (holdPlayback || (paused && !scene.simulated)))
-            verticesReady = vertexPreparation.Poll(*app, indexSources, scene.stamp, preparedVertices);
+            verticesReady = vertexPreparation.Poll(*app, indexSources, scene.stamp, preparedVertices,
+                                                   editFrame, editFrame && !rebuiltGeometryLastFrame);
         else
             vertexPreparation.DiscardCompleted();
+        rebuiltGeometryLastFrame = rebuildGeometry;
         const bool ready = bonesReady && indicesReady && verticesReady;
         pendingPlaybackSample = holdPlayback && !ready ? ViewportPlaybackSample::Capture(*app)
                                                        : ViewportPlaybackSample{};

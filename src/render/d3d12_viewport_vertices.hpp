@@ -10,17 +10,33 @@ public:
 
     // Pending work owns only CPU copies. A model removed or changed while
     // the worker runs is never a target for those results.
+    //
+    // `editing` marks an interactive editor frame that is not playing back.
+    // `deferAllowed` lets that frame wait one frame for a prepared copy: a
+    // single edit may defer, because the copy arrives on the next frame. A
+    // burst of edits - a morph-slider drag - changes the geometry stamp every
+    // frame, so every copy is obsolete before it can be published. Deferring
+    // there dropped most of the frames of the drag; those frames render on the
+    // render thread instead.
     bool Poll(MMDApp& app, const std::vector<ViewportModelIndices>& models,
-              const std::vector<std::uint64_t>& stamp, bool& prepared) {
+              const std::vector<std::uint64_t>& stamp, bool& prepared,
+              bool editing, bool deferAllowed) {
         prepared = false;
         if (models.empty()) {
             DiscardCompleted();
             return true;
         }
         if (pending_) {
-            if (!pending_->ready.load(std::memory_order_acquire)) return false;
-            if (pending_->generation == app.SceneGeneration() && pending_->stamp == stamp &&
-                Matches(app, models, *pending_)) {
+            const bool current = pending_->generation == app.SceneGeneration() &&
+                                 pending_->stamp == stamp && Matches(app, models, *pending_);
+            if (!pending_->ready.load(std::memory_order_acquire)) {
+                // Playback and a single deferred edit wait for a copy that still
+                // matches. A copy for an older stamp can never be published, and
+                // waiting for it during an edit burst stalls every frame.
+                if (current) return deferAllowed || !editing ? false : true;
+                return editing;
+            }
+            if (current) {
                 if (pending_->built) {
                     misses_ = 0;
                     prepared = true;
@@ -31,11 +47,22 @@ public:
                 return true;
             }
             pending_.reset();
-            // Fast edits still get a frame if both prepared versions expired.
-            if (++misses_ == 2) {
+            if (editing) {
+                if (!deferAllowed) {
+                    misses_ = 0;
+                    return true;
+                }
+            } else if (++misses_ == 2) {
+                // Fast playback edits still get a frame if both prepared
+                // versions expired.
                 misses_ = 0;
                 return true;
             }
+        }
+        if (editing && !deferAllowed) {
+            // Queue nothing the next frame cannot use.
+            misses_ = 0;
+            return true;
         }
 
         auto next = std::make_shared<Scene>();

@@ -11,6 +11,7 @@
 - [StageNoRay 缩小预览后的 GPU 绘制耗时](#record-stage-no-ray-gpu-timing)
 - [StageNoRay 模型计算优化](#record-stage-no-ray-performance)
 - [Stage.pmm 的 MME 预览缩放与阴影范围优化](#record-mme-preview-performance)
+- [连续表情编辑的视口帧产出](#record-editor-vertex-frame)
 
 <a id="record-mme-shadow-policy"></a>
 ## 移除 MME 固定阴影的专用缩放
@@ -442,3 +443,45 @@ GPU 区间从第一次场景 Clear 开始，到 HUD 完成结束。模型准备�
 
 正式程序：`build/Release/MikuMikuDance.exe`。
 本地原始日志：`.local/artifacts/mme-preview-20261015/` 下的 `abba-*`、`final-menu-*` 和 `final-stage-targets`。
+
+<a id="record-editor-vertex-frame"></a>
+## 连续表情编辑的视口帧产出
+
+2026-11-27 修复：暂停编辑时连续拖动表情滑块，原生 DX12 视口会丢掉大多数帧。`ViewportVertexPreparation` 按提交那一刻的几何 stamp 生成顶点副本；滑块每帧改变表情权重，stamp 随之变化，副本未就绪时 `Poll` 返回 false，`Native::Render` 跳过该帧。副本完成后又与当前 stamp 不符，只有连续两次过期才由兜底路径画出一帧。现在单次编辑仍等待一帧；连续编辑（前一帧也在重建几何）改为在渲染线程直接打包并呈递。
+
+### 复现与计数
+
+场景由 `tests/UserFile/Model/Miku_Hatsune_Ver2.pmd` 生成，一份和四份模型各存为 PMM。窗口隐藏并移到 `(-12000, -12000)`，原生 DX12 视口，视口 950×730。脚本按每秒 120 次向宿主发送 `TBM_SETPOS` 加 `WM_HSCROLL(TB_THUMBTRACK)`，每次把滑块位置改动 1%；依次为空闲 3 秒、拖拽 6 秒、空闲 3 秒、拖拽 6 秒、空闲 3 秒。
+
+旧版临时计数（`MMS_DX12_FRAME_DIAG=1`，提交前已移除）：一份模型拖拽 6 秒发起 289 次渲染，其中 180 次停在顶点准备（62%），实际呈递 106 帧，约 17.7 帧/秒。
+
+### 前后对照
+
+两份二进制在同一工作树构建，唯一差异为本次修改。每段拖拽 6 秒，按段内呈递帧数除以段长计算。
+
+| 场景 | 旧版拖拽 | 修复后拖拽 | 修复后空闲 |
+| --- | ---: | ---: | ---: |
+| 一份模型 | 20.0 / 20.0 帧/秒 | 54.2 / 57.3 帧/秒 | 59.0～60.0 帧/秒 |
+| 四份模型 | 16.7 / 16.5 帧/秒 | 32.2 / 30.2 帧/秒 | 54.0～56.0 帧/秒 |
+
+四份模型场景的拖拽仍低于空闲：每帧都要在渲染线程重新打包约四份模型的顶点，收益受这部分 CPU 工作限制，但不再连续丢帧。两次拖拽的差值（32.2 与 30.2）说明该组波动明显，本表只用于确认丢帧消失，不作为固定倍率。
+
+DX9 视口不经过这条顶点准备路径。同一份模型在同一脚本下为 55.6 / 51.8 帧/秒，与改动前的 57.7 / 59.8 帧/秒处于同一波动范围。
+
+### 播放对照
+
+同一工程（四份模型）、内置 Bullet 3、30 帧/秒播放、5 秒采样：手头 11-25 构建 54.6 帧/秒，本构建 54.0 帧/秒（−1.1%，同日交替运行）。播放帧仍走原来的等待分支，本次没有改动该路径；这组对照只用于确认播放没有明显变化。
+
+### 测量方法与限制
+
+- DX9 视口用探针插件在 `mms.render` 的呈递回调中记录 QPC，按段统计呈递次数；DX12 视口用 `MMS_DX12_GPU_TIMING=1` 的 `dx12-gpu-frame` 行计帧。
+- 每次拖拽均为 720 次通知。单次通知耗时包含等待渲染的时间，不能当作处理成本。
+- 测试机为 NVIDIA GeForce RTX 4070 Laptop GPU，窗口不可见；这些数值不代表可见窗口下的播放或导出帧率，也没有测量 AMD 实机。
+
+### 回归
+
+Release 下通过 `plugin_abi_render_callbacks`、`plugin_abi_render_images`、`small_viewport_bounds` 和 `native_shadow_tests`。
+
+正式程序：`build/modern/Release/MikuMikuStudio.exe`，SHA-256 `5d02ffce478a8a0fc4acfbaf81202e3a63610d802f8e5c8e8659e5e4dc2011cc`。
+旧版对照程序：同一工作树去掉本次修改后构建，SHA-256 `0d24a40f1e0d3c83a258100267d39705cdbccae4cb8da4fa1683200aa27771d`。
+本地原始记录：`.local/artifacts/morph-drag-viewport-20261127/`。
