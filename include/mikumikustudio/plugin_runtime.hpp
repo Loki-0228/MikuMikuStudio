@@ -1,6 +1,7 @@
 #pragma once
 #include <cstdint>
 #include <d3d9.h>
+#include <dxgicommon.h>
 struct tagMSG;
 struct MmsDx12ViewportFrameV1;
 struct MmsDx12VideoSampleInfoV1;
@@ -64,6 +65,7 @@ struct Dx12SceneTargetSink {
     std::int32_t (*readCarrierTextureModulations)(void*, MmsSpan*) = nullptr;
     std::int32_t (*readDrawMaterialCounts)(void*, MmsSpan*) = nullptr;
     std::int32_t (*requestMainStencil)(void*) = nullptr;
+    DXGI_SAMPLE_DESC sceneSamples{};
 };
 std::int32_t RecordDx12ViewportPreprocess(const MmsDx12ViewportFrameV1&, const MmsDx12EffectClocksV1&,
     const Dx12SceneTargetSink*, const MmsDx12VideoSampleInfoV1*) noexcept;

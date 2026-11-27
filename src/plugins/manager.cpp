@@ -1260,9 +1260,10 @@ struct Manager::Impl {
         }
         if (id == MMS_DX12_VIEWPORT_SERVICE) {
             if (closing || i.stopping) return MMS_E_NOT_READY;
-            if (major != 1 || minor > MMS_DX12_VIEWPORT_MATERIAL_SHADOWS_MINOR) return MMS_E_VERSION;
+            if (major != 1 || minor > MMS_DX12_VIEWPORT_SCENE_SAMPLES_MINOR) return MMS_E_VERSION;
             const bool projectPreview = minor >= MMS_DX12_VIEWPORT_PROJECT_PREVIEW_MINOR;
-            const uint32_t size = minor >= MMS_DX12_VIEWPORT_MATERIAL_SHADOWS_MINOR ? sizeof(MmsDx12ViewportApiV1_38) :
+            const uint32_t size = minor >= MMS_DX12_VIEWPORT_SCENE_SAMPLES_MINOR ? sizeof(MmsDx12ViewportApiV1_39) :
+                minor >= MMS_DX12_VIEWPORT_MATERIAL_SHADOWS_MINOR ? sizeof(MmsDx12ViewportApiV1_38) :
                 minor >= MMS_DX12_VIEWPORT_MAIN_STENCIL_MINOR ? sizeof(MmsDx12ViewportApiV1_32) :
                 minor >= MMS_DX12_VIEWPORT_DRAW_MATERIALS_MINOR ? sizeof(MmsDx12ViewportApiV1_26) :
                 minor == MMS_DX12_VIEWPORT_IMAGE_SEQUENCE_MINOR ? sizeof(MmsDx12ViewportApiV1_25) :
@@ -1581,7 +1582,19 @@ struct Manager::Impl {
                     *out = *callback.materialShadows;
                     return MMS_OK;
                 }};
-            std::memcpy(out, &materialShadows, size);
+            const MmsDx12ViewportApiV1_39 sceneSamples{materialShadows,
+                [](void* context, const MmsDx12ViewportFrameV1* frame, DXGI_SAMPLE_DESC* out) -> MmsResult {
+                    if (!frame || !out) return MMS_E_ARGUMENT;
+                    const auto& client = *static_cast<Instance*>(context);
+                    const auto& host = *client.host;
+                    if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                    const auto& callback = host.dx12Callback;
+                    if (callback.client != &client || callback.frame != frame || !callback.targets ||
+                        !callback.targets->sceneSamples.Count) return MMS_E_NOT_READY;
+                    *out = callback.targets->sceneSamples;
+                    return MMS_OK;
+                }};
+            std::memcpy(out, &sceneSamples, size);
             return MMS_OK;
         }
 #endif

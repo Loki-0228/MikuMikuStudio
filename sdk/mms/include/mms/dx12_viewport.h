@@ -53,6 +53,7 @@
    of every frame material, so a renderer can match the model's own shadow
    participation instead of shadowing every material. */
 #define MMS_DX12_VIEWPORT_MATERIAL_SHADOWS_MINOR 38u
+#define MMS_DX12_VIEWPORT_SCENE_SAMPLES_MINOR 39u
 #define MMS_DX12_VIEWPORT_VIDEO_EXPORT_MAX_SAMPLES 256u
 #define MMS_DX12_VIEWPORT_MATERIAL_ALPHA 1u
 /* For an accessory, the material identity's modelSlot is the accessory slot. */
@@ -839,6 +840,13 @@ typedef struct MmsDx12ViewportApiV1_38 {
        semantics for PMX models; PMD models and accessories report both bits. */
     MmsResult (MMS_CALL *readMaterialShadows)(void*, const MmsDx12ViewportFrameV1*, MmsSpan*);
 } MmsDx12ViewportApiV1_38;
+typedef struct MmsDx12ViewportApiV1_39 {
+    MmsDx12ViewportApiV1_38 shadows;
+    /* Prepare and preprocess only. The effective sample count and quality of
+       the host's main geometry attachments before any plugin redirection.
+       The attachment views borrowed by readSceneState may be resolved. */
+    MmsResult (MMS_CALL *readSceneSamples)(void*, const MmsDx12ViewportFrameV1*, DXGI_SAMPLE_DESC*);
+} MmsDx12ViewportApiV1_39;
 #pragma pack(pop)
 
 #endif

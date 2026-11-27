@@ -3148,7 +3148,8 @@ struct Native {
             preparation.frame = &f;
             const plugins::Dx12SceneTargetSink targets{&preparation, nullptr, initial, nullptr,
                 SceneTargetSelection::ReadAssetCommands, SceneTargetSelection::ReadAssignmentMaterialCounts,
-                SceneTargetSelection::ReadCarrierTextureModulations, SceneTargetSelection::ReadDrawMaterialCounts};
+                SceneTargetSelection::ReadCarrierTextureModulations, SceneTargetSelection::ReadDrawMaterialCounts,
+                nullptr, f.depth->GetDesc().SampleDesc};
             pluginUsed |= plugins::PrepareDx12ViewportFrame(base, effectClocks, &targets, sampleInfo) == MMS_OK;
         }
         if (viewportPass) {
@@ -3233,7 +3234,8 @@ struct Native {
             const plugins::Dx12SceneTargetSink targets{&sceneSelection, SceneTargetSelection::Set, initial,
                 SceneTargetSelection::SetPostprocessImages, SceneTargetSelection::ReadAssetCommands,
                 SceneTargetSelection::ReadAssignmentMaterialCounts, SceneTargetSelection::ReadCarrierTextureModulations,
-                SceneTargetSelection::ReadDrawMaterialCounts, SceneTargetSelection::RequestMainStencil};
+                SceneTargetSelection::ReadDrawMaterialCounts, SceneTargetSelection::RequestMainStencil,
+                f.depth->GetDesc().SampleDesc};
             const auto result = plugins::RecordDx12ViewportPreprocess(base, effectClocks, &targets, sampleInfo);
             pluginUsed |= result == MMS_OK;
             if (result != MMS_OK) {

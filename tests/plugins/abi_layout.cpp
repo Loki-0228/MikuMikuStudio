@@ -47,6 +47,12 @@ static_assert(offsetof(MmsDx12ViewportApiV1_38, readMaterialShadows) == sizeof(M
     sizeof(MmsDx12ViewportApiV1_38) == sizeof(MmsDx12ViewportApiV1_32) + sizeof(void*) &&
     std::is_same_v<decltype(MmsDx12ViewportApiV1_38::readMaterialShadows),
         MmsResult (MMS_CALL *)(void*, const MmsDx12ViewportFrameV1*, MmsSpan*)>);
+static_assert(MMS_DX12_VIEWPORT_SCENE_SAMPLES_MINOR == 39 && sizeof(DXGI_SAMPLE_DESC) == 8 &&
+    offsetof(MmsDx12ViewportApiV1_39, shadows) == 0 &&
+    offsetof(MmsDx12ViewportApiV1_39, readSceneSamples) == sizeof(MmsDx12ViewportApiV1_38) &&
+    sizeof(MmsDx12ViewportApiV1_39) == sizeof(MmsDx12ViewportApiV1_38) + sizeof(void*) &&
+    std::is_same_v<decltype(MmsDx12ViewportApiV1_39::readSceneSamples),
+        MmsResult (MMS_CALL *)(void*, const MmsDx12ViewportFrameV1*, DXGI_SAMPLE_DESC*)>);
 static_assert(sizeof(MmsPhysicsSimulationCapsV1) == 40 && sizeof(MmsPhysicsSimulationConfigV1) == 40);
 static_assert(sizeof(MmsPhysicsSimulationDriveV1) == 104 && offsetof(MmsPhysicsSimulationDriveV1, world) == 40);
 static_assert(sizeof(MmsPhysicsSimulationImpulseV1) == 40 && offsetof(MmsPhysicsSimulationImpulseV1, weight) == 12);

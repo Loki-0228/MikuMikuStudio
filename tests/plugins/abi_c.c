@@ -15,6 +15,11 @@ _Static_assert(MMS_DX12_VIEWPORT_MATERIAL_SHADOWS_MINOR == 38 &&
     offsetof(MmsDx12ViewportApiV1_38, readMaterialShadows) == sizeof(MmsDx12ViewportApiV1_32) &&
     sizeof(MmsDx12ViewportApiV1_38) == sizeof(MmsDx12ViewportApiV1_32) + sizeof(void*),
     "DX12 material self-shadow query");
+_Static_assert(MMS_DX12_VIEWPORT_SCENE_SAMPLES_MINOR == 39 && sizeof(DXGI_SAMPLE_DESC) == 8 &&
+    offsetof(MmsDx12ViewportApiV1_39, shadows) == 0 &&
+    offsetof(MmsDx12ViewportApiV1_39, readSceneSamples) == sizeof(MmsDx12ViewportApiV1_38) &&
+    sizeof(MmsDx12ViewportApiV1_39) == sizeof(MmsDx12ViewportApiV1_38) + sizeof(void*),
+    "DX12 main scene multisampling query");
 _Static_assert(sizeof(MmsDx9MaterialApiV1_5) == 32 &&
     offsetof(MmsDx9MaterialApiV1_5, setBackgroundRecorder) == 24, "DX9 background service");
 _Static_assert(sizeof(MmsDx9BackgroundDrawV1) == 64 &&
