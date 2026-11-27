@@ -3836,10 +3836,8 @@ bool WaitD3D12Native(){
     catch(const std::exception& e){status=e.what();return false;}
 }
 bool D3D12NativeAvailable(){
-    // A rejected device, an ineligible adapter or a forced D3D9 viewport means
-    // the DX12 preview cannot present; do not offer the backend switch.
-    return enabled && !plugins::Dx9ViewportFallbackActive() &&
-        !legacy_mmd_plugin::RequiresD3D9Rendering();
+    // A saved DX9 preference still allows the user to switch back to DX12.
+    return enabled && !legacy_mmd_plugin::RequiresD3D9Rendering();
 }
 void ShutdownD3D12Native(){
     // Scene mutations suppress frames until they finish, so the last presented
