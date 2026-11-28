@@ -34,6 +34,9 @@
 #define NOMINMAX
 #include <Windows.h>
 #include <d3d9.h>
+#if defined(MMD_ENABLE_DX12) && MMD_ENABLE_DX12
+#include "classic_msaa_resolve.hpp"
+#endif
 #include "mikumikustudio/ui_metrics.hpp"
 
 #include <cstdint>
@@ -113,6 +116,9 @@ bool PostDeviceReset(MMDApp* app) {
     // resources or issue rendering calls until a later reset succeeds.
     if (FAILED(reset))
         return false;
+#if defined(MMD_ENABLE_DX12) && MMD_ENABLE_DX12
+    classic_msaa::resetGeneration.fetch_add(1, std::memory_order_relaxed);
+#endif
 
     InitRenderStates(app);                                        // 0x406E90
 

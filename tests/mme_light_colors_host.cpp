@@ -272,6 +272,7 @@ int wmain(int argc, wchar_t** argv)
     const bool depthCarrier = renderProject && argc == 7 && wcscmp(argv[6], L"depth-carrier") == 0;
     const bool firstFrame = renderProject && argc == 7 && wcscmp(argv[6], L"first-frame") == 0;
     const bool captureSequence = renderProject && argc == 7 && wcscmp(argv[6], L"sequence") == 0;
+    const bool retryMsaa = renderProject && argc == 7 && wcscmp(argv[6], L"retry-msaa") == 0;
     const bool switchBackend = renderProject && argc == 7 && wcscmp(argv[6], L"switch") == 0;
     const bool switchBackground = renderProject && argc == 7 && wcscmp(argv[6], L"background-switch") == 0;
     const bool zeroAccessory = renderProject && argc == 7 && wcscmp(argv[6], L"zero-accessory") == 0;
@@ -286,10 +287,10 @@ int wmain(int argc, wchar_t** argv)
     const bool testBackground = GetEnvironmentVariableW(L"MMS_TEST_DX9_BACKGROUND", nullptr, 0) != 0;
     if (renderProject && ((!dx12 && wcscmp(argv[4], L"dx9") != 0) ||
                           (!shader && wcscmp(argv[5], L"fixed") != 0))) return 2;
-    if (switchBackend && (!dx12 || shader)) return 2;
+    if ((switchBackend || retryMsaa) && (!dx12 || shader)) return 2;
     if (switchBackground && (dx12 || shader)) return 2;
     if (testDevice && (dx12 || shader)) return 2;
-    if (renderProject && argc == 7 && !switchBackend && !switchBackground && !testDevice && !((groundFirst || firstFrame || captureSequence || zeroAccessory) ? !shader :
+    if (renderProject && argc == 7 && !switchBackend && !retryMsaa && !switchBackground && !testDevice && !((groundFirst || firstFrame || captureSequence || zeroAccessory) ? !shader :
         shader && (depthCarrier || modulationTransition || (zplot && !dx12))))
         return 2;
 
@@ -412,6 +413,23 @@ int wmain(int argc, wchar_t** argv)
         if (saved) {
             renderFrames(1, false);
             saved = capture(L"-retry");
+        }
+    } else if (retryMsaa) {
+        auto* assets = app->Renderer()->device;
+        const auto output = std::filesystem::path(argv[3]);
+        const auto first = output.parent_path() / (output.stem().wstring() + L"-busy" + output.extension().wstring());
+        // Leave a caller-owned scene open during the first DX12 frame. The
+        // calibration must defer and must not consume the caller's EndScene.
+        if (SUCCEEDED(assets->BeginScene())) {
+            renderFrames(4, true);
+            saved = SUCCEEDED(assets->EndScene()) && Capture(*app, true, first.c_str());
+        }
+        if (saved) {
+            saved = PostDeviceReset(app.get()) && app->Renderer()->device == assets;
+            if (saved) {
+                renderFrames(4, true);
+                saved = Capture(*app, true, argv[3]);
+            }
         }
     } else if (captureSequence) {
         const auto output = std::filesystem::path(argv[3]);

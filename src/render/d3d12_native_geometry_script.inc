@@ -18,7 +18,9 @@
         if (surface.view.ptr < start || (surface.view.ptr - start) % stride ||
             (surface.view.ptr - start) / stride >= heap.NumDescriptors) return false;
         const auto desc = surface.resource->GetDesc();
-        const bool compatibleFormat = desc.Format == surface.format || (depth
+        const bool bgraView = !depth && desc.Format == DXGI_FORMAT_B8G8R8A8_TYPELESS &&
+            (surface.format == DXGI_FORMAT_B8G8R8A8_UNORM || surface.format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB);
+        const bool compatibleFormat = desc.Format == surface.format || bgraView || (depth
             ? desc.Format == mms::dx12::GetDepthFormats(surface.format).resource
             : surface.format == mms::dx12::SrgbViewFormat(desc.Format) && mms::dx12::SupportsSrgbViewCast(device));
         UINT face = 0;

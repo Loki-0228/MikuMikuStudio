@@ -6,6 +6,7 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include "mme_material_colors.hpp"
+#include "classic_msaa_resolve.hpp"
 #include "mikumikustudio/d3d12_native.hpp"
 #include "mikumikustudio/effect_api.hpp"
 #include "mikumikustudio/frame_presentation.hpp"
@@ -50,6 +51,7 @@
 #include <array>
 #include <bitset>
 #include <cmath>
+#include <chrono>
 #include <cstring>
 #include <map>
 #include <stdexcept>
@@ -320,6 +322,11 @@ struct Native {
         }
     };
     std::array<Frame,3> frames;
+    ComPtr<ID3D12Resource> resolvedDisplayColor;
+    IDirect3DDevice9* measuredAssetDevice = nullptr;
+    uint64_t measuredAdapterId = 0, measuredResetGeneration = 0;
+    std::array<std::optional<bool>,4> displayResolveModes;
+    bool useSrgbResolve = false;
     ComPtr<ID3D12QueryHeap> timestampHeap;
     UINT64 timestampFrequency = 0;
 
@@ -1188,6 +1195,32 @@ struct Native {
             Check12(Device()->CreateCommandList(0,D3D12_COMMAND_LIST_TYPE_DIRECT,f.allocator.Get(),nullptr,IID_PPV_ARGS(&f.list)),"native commands");
             Check12(f.list->Close(),"native initial close");}
     }
+    bool UseSrgbDisplayResolve(IDirect3DDevice9* assetDevice) {
+        if (!sampleIndex) return false;
+        const auto luid = Device()->GetAdapterLuid();
+        const auto id = (uint64_t(uint32_t(luid.HighPart)) << 32) | luid.LowPart;
+        const auto& renderer = processor::ActualRenderer();
+        if (!assetDevice || cpuRequested || LegacyMmeLoaded() || id != renderer.adapterId || renderer.failed ||
+            renderer.softwareDevice || plugins::MmeOn12Attempting() ||
+            plugins::MmeRenderStatus().actualBackend == MMS_MME_BACKEND_D3D9ON12) return false;
+        auto& mode = displayResolveModes[sampleIndex];
+        if (mode.has_value()) return *mode;
+        const UINT samples = 1u << sampleIndex;
+        D3D12_FEATURE_DATA_FORMAT_SUPPORT support{DXGI_FORMAT_B8G8R8A8_UNORM_SRGB};
+        D3D12_FEATURE_DATA_MULTISAMPLE_QUALITY_LEVELS quality{support.Format, samples, D3D12_MULTISAMPLE_QUALITY_LEVELS_FLAG_NONE, 0};
+        if (FAILED(Device()->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &support, sizeof(support))) ||
+            !(support.Support1 & D3D12_FORMAT_SUPPORT1_MULTISAMPLE_RESOLVE) ||
+            FAILED(Device()->CheckFeatureSupport(D3D12_FEATURE_MULTISAMPLE_QUALITY_LEVELS, &quality, sizeof(quality))) ||
+            !quality.NumQualityLevels) return false;
+        const auto start = std::chrono::steady_clock::now();
+        const int midpoint = classic_msaa::MeasureMidpoint(assetDevice, renderer.adapterOrdinal, static_cast<D3DMULTISAMPLE_TYPE>(samples));
+        if (midpoint >= 186 && midpoint <= 189) mode = true;
+        if (midpoint >= 126 && midpoint <= 129) mode = false;
+        const auto us = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count();
+        runtime_log::Trace("DX12 main MSAA resolve luid=%016llx samples=%u midpoint=%d srgb=%d calibrationUs=%lld",
+            static_cast<unsigned long long>(id), samples, midpoint, mode.value_or(false), static_cast<long long>(us));
+        return mode.value_or(false);
+    }
     void Resize(MMDApp* app, const VideoSampleInput* video) {
         const RECT rect=app->ViewportRect();
         const RECT frame=video ? RECT{} : FramePresentationRect(app);
@@ -1225,10 +1258,25 @@ struct Native {
         sampleIndex=samples>=8?3:samples>=4?2:samples>=2?1:0;
         while(sampleIndex&&!drawPso[sampleIndex*12])--sampleIndex;
         const unsigned dw=unsigned(frame.right-frame.left),dh=unsigned(frame.bottom-frame.top);
-        if(w==width&&h==height&&dw==displayWidth&&dh==displayHeight&&sampleIndex==allocatedSampleIndex)return;WaitAll();
+        const bool resize = w!=width || h!=height || dw!=displayWidth || dh!=displayHeight || sampleIndex!=allocatedSampleIndex;
+        auto* assetDevice = app->Renderer()->device;
+        const auto adapterId = processor::ActualRenderer().adapterId;
+        const auto reset = classic_msaa::resetGeneration.load(std::memory_order_relaxed);
+        if (assetDevice != measuredAssetDevice || adapterId != measuredAdapterId || reset != measuredResetGeneration) {
+            measuredAssetDevice = assetDevice;
+            measuredAdapterId = adapterId;
+            measuredResetGeneration = reset;
+            displayResolveModes = {};
+        } else if (!resize) return;
+        // Retry an indeterminate measurement only at a target or device boundary.
+        const bool srgb = UseSrgbDisplayResolve(assetDevice);
+        if (!resize && srgb == useSrgbResolve) return;
+        useSrgbResolve = srgb;
+        WaitAll();
         allocatedSampleIndex=sampleIndex;
         aaSamples=0;
         for(auto& f:frames){f.ClearRetained();f.display.Reset();f.color.Reset();f.depth.Reset();f.multisampleColor.Reset();f.resolvedDepth.Reset();}
+        resolvedDisplayColor.Reset();
         hudOverlay.Reset();hudOverlayWidth=hudOverlayHeight=0;
         if (swap) Check12(swap->ResizeBuffers(3,dw,dh,DXGI_FORMAT_B8G8R8A8_UNORM,0),"native resize");
         width=w;height=h;displayWidth=dw;displayHeight=dh;
@@ -1256,10 +1304,23 @@ struct Native {
             view.Format=DXGI_FORMAT_D32_FLOAT;view.ViewDimension=sampleIndex?D3D12_DSV_DIMENSION_TEXTURE2DMS:D3D12_DSV_DIMENSION_TEXTURE2D;
             Device()->CreateDepthStencilView(f.depth.Get(),&view,dsv);
             if(sampleIndex) {
-                d.Format=DXGI_FORMAT_B8G8R8A8_UNORM;d.Flags=D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
-                D3D12_CLEAR_VALUE colorClear{};colorClear.Format=d.Format;colorClear.Color[3]=1;
+                if (i == 0 && useSrgbResolve) {
+                    auto resolveDesc=colorDesc;
+                    resolveDesc.Format=DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;resolveDesc.Flags=D3D12_RESOURCE_FLAG_NONE;
+                    const HRESULT hr=Device()->CreateCommittedResource(&hp,D3D12_HEAP_FLAG_NONE,&resolveDesc,D3D12_RESOURCE_STATE_RESOLVE_DEST,
+                        nullptr,IID_PPV_ARGS(&resolvedDisplayColor));
+                    if (FAILED(hr)) {
+                        useSrgbResolve=false;
+                        runtime_log::Trace("DX12 main MSAA sRGB target unavailable hr=0x%08lX",hr);
+                    }
+                }
+                // Geometry writes display bytes through an UNORM RTV in both resolve modes.
+                d.Format=useSrgbResolve?DXGI_FORMAT_B8G8R8A8_TYPELESS:DXGI_FORMAT_B8G8R8A8_UNORM;d.Flags=D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+                D3D12_CLEAR_VALUE colorClear{};colorClear.Format=DXGI_FORMAT_B8G8R8A8_UNORM;colorClear.Color[3]=1;
                 Check12(Device()->CreateCommittedResource(&hp,D3D12_HEAP_FLAG_NONE,&d,D3D12_RESOURCE_STATE_RENDER_TARGET,&colorClear,IID_PPV_ARGS(&f.multisampleColor)),"native multisample color");
-                rtv.ptr+=3*rtvStep;Device()->CreateRenderTargetView(f.multisampleColor.Get(),nullptr,rtv);
+                D3D12_RENDER_TARGET_VIEW_DESC msaaView{};
+                msaaView.Format=colorClear.Format;msaaView.ViewDimension=D3D12_RTV_DIMENSION_TEXTURE2DMS;
+                rtv.ptr+=3*rtvStep;Device()->CreateRenderTargetView(f.multisampleColor.Get(),&msaaView,rtv);
             }
         }
     }
@@ -3447,10 +3508,20 @@ struct Native {
             }else aa.vertexCount=0;
         }
         if (sampleIndex && !redirected) {
+            const bool srgb = resolvedDisplayColor != nullptr;
             D3D12_RESOURCE_BARRIER resolve[]={Barrier(f.multisampleColor.Get(),D3D12_RESOURCE_STATE_RENDER_TARGET,D3D12_RESOURCE_STATE_RESOLVE_SOURCE),
-                Barrier(f.color.Get(),D3D12_RESOURCE_STATE_RENDER_TARGET,D3D12_RESOURCE_STATE_RESOLVE_DEST)};
+                Barrier(f.color.Get(),D3D12_RESOURCE_STATE_RENDER_TARGET,srgb?D3D12_RESOURCE_STATE_COPY_DEST:D3D12_RESOURCE_STATE_RESOLVE_DEST)};
             f.list->ResourceBarrier(2,resolve);
-            f.list->ResolveSubresource(f.color.Get(),0,f.multisampleColor.Get(),0,DXGI_FORMAT_B8G8R8A8_UNORM);
+            f.list->ResolveSubresource(srgb?resolvedDisplayColor.Get():f.color.Get(),0,f.multisampleColor.Get(),0,
+                srgb?DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:DXGI_FORMAT_B8G8R8A8_UNORM);
+            if (srgb) {
+                // Keep the public scene color typed UNORM for existing viewport consumers.
+                auto copy=Barrier(resolvedDisplayColor.Get(),D3D12_RESOURCE_STATE_RESOLVE_DEST,D3D12_RESOURCE_STATE_COPY_SOURCE);
+                f.list->ResourceBarrier(1,&copy);
+                f.list->CopyResource(f.color.Get(),resolvedDisplayColor.Get());
+                std::swap(copy.Transition.StateBefore,copy.Transition.StateAfter);
+                f.list->ResourceBarrier(1,&copy);
+            }
             for(auto& transition:resolve)std::swap(transition.Transition.StateBefore,transition.Transition.StateAfter);
             f.list->ResourceBarrier(2,resolve);
             rtv.ptr-=3*rtvStep;
