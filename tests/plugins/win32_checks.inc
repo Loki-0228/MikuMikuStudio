@@ -19,7 +19,13 @@ static void Win32HostChecks() {
     native_ui::PanelBuffer buffer; HDC memory = buffer.Begin(dc, 20, 30, 96, RGB(11, 22, 33)); CHECK(memory != nullptr);
     CHECK(GetPixel(memory, 5, 5) == RGB(11, 22, 33)); HBITMAP bitmap = buffer.Bitmap();
     SetPixel(memory, 5, 5, RGB(99, 88, 77)); CHECK(buffer.Begin(dc, 20, 30, 96, RGB(11, 22, 33)) == memory && buffer.Bitmap() == bitmap && GetPixel(memory, 5, 5) == RGB(99, 88, 77));
-    CHECK(buffer.Copy(dc, {-10, -10, 10, 10}));
+    native_ui::PanelBuffer destination;
+    const COLORREF untouched = RGB(43, 54, 65);
+    HDC target = destination.Begin(dc, 20, 30, 96, untouched); CHECK(target != nullptr);
+    CHECK(buffer.Copy(target, {-10, -10, 10, 10}));
+    CHECK(GetPixel(target, 0, 0) == RGB(11, 22, 33));
+    CHECK(GetPixel(target, 5, 5) == RGB(99, 88, 77));
+    CHECK(GetPixel(target, 10, 9) == untouched && GetPixel(target, 9, 10) == untouched);
     CHECK(buffer.Begin(dc, 20, 30, 144, RGB(11, 22, 33)) != nullptr && GetPixel(buffer.Begin(dc, 20, 30, 144, RGB(11, 22, 33)), 5, 5) == RGB(11, 22, 33));
     CHECK(buffer.Begin(dc, -1, 30, 144, RGB(0, 0, 0)) == nullptr);
     memory = buffer.BeginResizable(dc, 200, 220, 96, RGB(11, 22, 33)); CHECK(memory);
