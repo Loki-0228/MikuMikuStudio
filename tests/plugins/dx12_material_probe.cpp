@@ -276,8 +276,10 @@ MmsResult MMS_CALL SelectPointMip(void* value, const MmsDx12MaterialDrawV1* draw
     MmsDx12GeometryCommandV1 action{};
     action.op = MMS_DX12_GEOMETRY_SCRIPT_DRAW;
     action.pipeline = pipeline.Get();
-    action.colorCount = 1;
-    action.colors[0] = draw->script.colors[0];
+    action.colorCount = draw->pipeline->NumRenderTargets;
+    if (action.colorCount > std::size(action.colors)) return MMS_E_FAILED;
+    std::copy_n(draw->script.colors,action.colorCount,action.colors);
+    action.depth = draw->script.depth;
     D3D12_SAMPLER_DESC sampler{};
     sampler.AddressU = sampler.AddressV = sampler.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
     sampler.MaxAnisotropy = 8;
