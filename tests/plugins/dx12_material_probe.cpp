@@ -41,7 +41,10 @@ constexpr UINT setMode = WM_APP + 74;
 template <class T> constexpr MmsHeader Header() { return {sizeof(T), 1, 0}; }
 MmsString Text(const char* value) { return {value, std::strlen(value)}; }
 
+#include "dx12_raster_targets_probe.inc"
+
 struct Plugin {
+    RasterTargetProbe raster;
     const MmsHostV1* host = nullptr;
     MmsDx12MaterialApiV1 material{};
     MmsDx12ViewportApiV1 viewport{};
@@ -354,6 +357,8 @@ MmsResult MMS_CALL Create(const MmsHostV1* host, const MmsCreateInfoV1*, void** 
 MmsResult MMS_CALL Start(void* value) {
     auto& plugin = *static_cast<Plugin*>(value);
     wchar_t version[16]{};
+    if (GetEnvironmentVariableW(L"MMS_TEST_DX12_RASTER_TARGETS", version, 16))
+        return plugin.raster.Start(*plugin.host, plugin.material, version);
     if (GetEnvironmentVariableW(L"MMS_TEST_DX12_EXTENDED_SCRIPT", version, 16)) {
         plugin.mode = wcscmp(version, L"legacy") == 0 ? 1 : 2;
         if (plugin.host->queryService(plugin.host->context, Text(MMS_DX12_VIEWPORT_SERVICE), 1,
