@@ -292,15 +292,25 @@ MmsResult MMS_CALL SelectPointMip(void* value, const MmsDx12MaterialDrawV1* draw
         sampler.Filter = filter;
         return draw->submitExtended(draw->program.context,&action,&uniforms,nullptr,1);
     };
+    const auto references = [&] {
+        pipeline->AddRef();
+        return pipeline->Release();
+    };
+    const auto baseline = references();
     if (submit(static_cast<D3D12_FILTER>(0x56)) != MMS_E_ARGUMENT ||
         submit(D3D12_FILTER_COMPARISON_ANISOTROPIC) != MMS_E_ARGUMENT) return MMS_E_FAILED;
+    if (references() != baseline) return MMS_E_FAILED;
     const bool expect = available && !plugin.reject;
     const auto result = submit(D3D12_FILTER_MIN_MAG_ANISOTROPIC_MIP_POINT);
     if (result != (expect ? MMS_OK : MMS_E_ARGUMENT)) return MMS_E_FAILED;
     if (!expect && submit(D3D12_FILTER_ANISOTROPIC) != MMS_OK) return MMS_E_FAILED;
+    const auto retained = references();
+    if (!plugin.reject && retained != baseline + 1) return MMS_E_FAILED;
     if (submit(D3D12_FILTER_ANISOTROPIC) != MMS_E_BUSY) return MMS_E_FAILED;
     char message[120]{};
     std::snprintf(message,sizeof(message),"point-mip geometry PASS OPTIONS19=%d accepted=%d reserved rejected",available,expect);
+    plugin.Log(message);
+    std::snprintf(message,sizeof(message),"geometry script PSO references before=%lu after=%lu",baseline,retained);
     plugin.Log(message);
     plugin.logged = true;
     return MMS_OK;
