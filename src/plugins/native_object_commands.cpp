@@ -745,7 +745,7 @@ bool TryImport(MMDApp* app, const wchar_t* path, bool model, bool showInfo,
         if (!Ready(*app, pluginCall) || EditorsOpen(*app) || NativeObjectUiPending(app)) return MMS_E_BUSY;
         if (const auto status = history->CheckNativeEdit()) return status;
         // An insertion retains the existing scene objects and their GPU resources.
-        Operation scope(*app, model ? Operation::Mode::KeepViewport : Operation::Mode::Full);
+        Operation scope(*app, Operation::Mode::KeepViewport);
         if (!ValidOrder(*app) || !app->Renderer()) return MMS_E_NOT_READY;
         unsigned slot = kModelSlotCount, count = 0;
         for (unsigned i = 0; i < kModelSlotCount; ++i) {
