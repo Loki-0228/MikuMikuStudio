@@ -21,6 +21,9 @@ static_assert(sizeof(MmsAccessoryProjectMeshCacheRequestV1) == 64 && offsetof(Mm
 #include <mms/dx12_sampler_defaults.h>
 #include <mms/dx9_material.h>
 #include <type_traits>
+static_assert(std::is_same_v<decltype(MmsDx12SamplerSnapshotApiV1::readCurrent),
+    MmsResult (MMS_CALL *)(void*, uint32_t, uint32_t, MmsDx12SamplerDefaultsV1*)>);
+static_assert(sizeof(MmsDx12SamplerSnapshotApiV1) == 24);
 static_assert(std::is_same_v<decltype(MmsDx12SamplerDefaultsApiV1::readDefaults),
     MmsResult (MMS_CALL *)(void*, const MmsDx12ViewportFrameV1*, uint32_t, uint32_t, MmsDx12SamplerDefaultsV1*)>);
 static_assert(sizeof(MmsDx12SamplerDefaultsApiV1) == 24 && sizeof(MmsDx12SamplerDefaultsV1) == 24);

@@ -18,6 +18,7 @@ struct MmsDx12PostprocessFrameV1;
 struct ID3D12PipelineState;
 
 namespace mikumikustudio::physics_simulation { struct ProjectCapture; }
+namespace mikumikustudio { struct SamplerDefaults; }
 namespace mikumikustudio::plugins {
 struct Dx12SceneTargetSink;
 struct Dx12PostprocessCommandSink;
@@ -134,6 +135,8 @@ public:
     void EndDx12VideoExport(uint64_t generation) noexcept;
     void ReadDx12Carriers(const wchar_t* project, const MmsDx12SceneObjectV1*, std::uint32_t, std::uint8_t*) noexcept;
     void SetDx12ViewportProjectChanged(std::function<bool(bool)> callback);
+    // The application's device snapshot outlives this manager and is updated on its UI thread.
+    void SetSamplerSnapshot(const SamplerDefaults*) noexcept;
     void SetViewportBackendControl(std::function<MmsResult(bool)> callback);
     bool HasDx9MaterialRecorder() const noexcept;
     bool RecordDx9Material(MmsDx9MaterialDrawV1&) noexcept;

@@ -31,6 +31,22 @@ namespace {
 constexpr uint32_t kDx12VideoExportModes = MMS_DX12_VIDEO_EXPORT_OPAQUE | MMS_DX12_VIDEO_EXPORT_ALPHA |
     MMS_DX12_VIDEO_EXPORT_IMAGE_SEQUENCE_OPAQUE | MMS_DX12_VIDEO_EXPORT_IMAGE_SEQUENCE_ALPHA |
     MMS_DX12_VIDEO_EXPORT_STILL_OPAQUE | MMS_DX12_VIDEO_EXPORT_STILL_ALPHA;
+#if MMD_ENABLE_DX12
+MmsResult ValidateSamplerSlot(uint32_t stage, uint32_t slot, const MmsDx12SamplerDefaultsV1* out) noexcept {
+    if (!out || out->h.size < sizeof(*out)) return MMS_E_ARGUMENT;
+    if (out->h.major != 1 || out->h.minor != 0) return MMS_E_VERSION;
+    if (stage > MMS_DX12_SAMPLER_STAGE_VERTEX ||
+        slot >= (stage == MMS_DX12_SAMPLER_STAGE_PIXEL ? 16u : 4u)) return MMS_E_ARGUMENT;
+    return MMS_OK;
+}
+MmsResult CopySamplerSlot(const SamplerDefaults& defaults, uint32_t stage, uint32_t slot,
+                          MmsDx12SamplerDefaultsV1* out) noexcept {
+    const auto& value = stage == MMS_DX12_SAMPLER_STAGE_PIXEL ? defaults.pixel[slot] : defaults.vertex[slot];
+    if (!value.ready) return MMS_E_NOT_READY;
+    *out = {Header<MmsDx12SamplerDefaultsV1>(), value.minFilter, value.magFilter, value.mipFilter, value.maxAnisotropy};
+    return MMS_OK;
+}
+#endif
 }
 
 struct Manager::Impl {
@@ -140,6 +156,7 @@ struct Manager::Impl {
         const MmsDx12VideoSampleInfoV1* video = nullptr;
     } dx12Callback;
     std::function<bool(bool)> dx12ViewportProjectChanged;
+    const SamplerDefaults* samplerSnapshot = nullptr;
     std::function<MmsResult(bool)> setViewportBackend;
     HWND dx12EditorWindow = nullptr;
     Instance* dx12EditorOwner = nullptr;
@@ -1048,27 +1065,36 @@ struct Manager::Impl {
         }
 #endif
 #if MMD_ENABLE_DX12
+        if (id == MMS_DX12_SAMPLER_SNAPSHOT_SERVICE) {
+            if (closing || i.stopping) return MMS_E_NOT_READY;
+            const MmsDx12SamplerSnapshotApiV1 api{Header<MmsDx12SamplerSnapshotApiV1>(), &i,
+                [](void* context, uint32_t stage, uint32_t slot, MmsDx12SamplerDefaultsV1* out) -> MmsResult {
+                    if (!context) return MMS_E_ARGUMENT;
+                    const auto& client = *static_cast<Instance*>(context);
+                    const auto& host = *client.host;
+                    if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                    const auto valid = ValidateSamplerSlot(stage, slot, out);
+                    if (valid != MMS_OK) return valid;
+                    if (host.closing || client.stopping || !host.samplerSnapshot) return MMS_E_NOT_READY;
+                    return CopySamplerSlot(*host.samplerSnapshot, stage, slot, out);
+                }};
+            return Table(major, minor, bytes, out, api);
+        }
         if (id == MMS_DX12_SAMPLER_DEFAULTS_SERVICE) {
             if (closing || i.stopping) return MMS_E_NOT_READY;
             const MmsDx12SamplerDefaultsApiV1 api{Header<MmsDx12SamplerDefaultsApiV1>(), &i,
                 [](void* context, const MmsDx12ViewportFrameV1* frame, uint32_t stage, uint32_t slot,
                    MmsDx12SamplerDefaultsV1* out) -> MmsResult {
-                    if (!context || !frame || !out || out->h.size < sizeof(*out)) return MMS_E_ARGUMENT;
-                    if (out->h.major != 1 || out->h.minor != 0) return MMS_E_VERSION;
-                    if (stage > MMS_DX12_SAMPLER_STAGE_VERTEX ||
-                        slot >= (stage == MMS_DX12_SAMPLER_STAGE_PIXEL ? 16u : 4u)) return MMS_E_ARGUMENT;
+                    if (!context || !frame) return MMS_E_ARGUMENT;
+                    const auto valid = ValidateSamplerSlot(stage, slot, out);
+                    if (valid != MMS_OK) return valid;
                     const auto& client = *static_cast<Instance*>(context);
                     const auto& host = *client.host;
                     if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
                     const auto& callback = host.dx12Callback;
                     if (host.closing || client.stopping || callback.client != &client || callback.frame != frame ||
                         !callback.targets || !callback.targets->samplerDefaults) return MMS_E_NOT_READY;
-                    const auto& defaults = *callback.targets->samplerDefaults;
-                    const auto& value = stage == MMS_DX12_SAMPLER_STAGE_PIXEL ? defaults.pixel[slot] : defaults.vertex[slot];
-                    if (!value.ready) return MMS_E_NOT_READY;
-                    *out = {Header<MmsDx12SamplerDefaultsV1>(), value.minFilter, value.magFilter, value.mipFilter,
-                            value.maxAnisotropy};
-                    return MMS_OK;
+                    return CopySamplerSlot(*callback.targets->samplerDefaults, stage, slot, out);
                 }};
             return Table(major, minor, bytes, out, api);
         }
@@ -2001,6 +2027,9 @@ bool Manager::HandleDx12EditorMessage(MSG* message) noexcept {
     const HWND window = impl_->dx12EditorWindow;
     return window && !impl_->closing && message && IsWindow(window) &&
         (message->hwnd == window || IsChild(window, message->hwnd)) && IsDialogMessageW(window, message);
+}
+void Manager::SetSamplerSnapshot(const SamplerDefaults* snapshot) noexcept {
+    impl_->samplerSnapshot = snapshot;
 }
 void Manager::SetDx12ViewportProjectChanged(std::function<bool(bool)> callback) {
     if (GetCurrentThreadId() != impl_->thread || ExecutingCallback()) throw std::invalid_argument("viewport configuration boundary");

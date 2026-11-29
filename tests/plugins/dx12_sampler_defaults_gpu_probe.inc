@@ -1,6 +1,7 @@
 struct SamplerDefaultsProbe {
     const MmsHostV1* host = nullptr;
     MmsDx12SamplerDefaultsApiV1 service{};
+    MmsDx12SamplerSnapshotApiV1 snapshot{};
     MmsDx12ViewportApiV1 viewport{};
     std::array<MmsDx12SamplerDefaultsV1,20> last{};
     bool reported = false;
@@ -15,6 +16,11 @@ struct SamplerDefaultsProbe {
             if (p.service.readDefaults(p.service.context,frame,stage,slot,&v) != MMS_OK) {
                 p.host->log(p.host->context,3,Text("sampler defaults unavailable for native frame"));
                 return MMS_E_FAILED;
+            }
+            if (p.snapshot.readCurrent) {
+                MmsDx12SamplerDefaultsV1 current{Header<MmsDx12SamplerDefaultsV1>()};
+                if (p.snapshot.readCurrent(p.snapshot.context,stage,slot,&current) != MMS_OK ||
+                    std::memcmp(&current,&v,sizeof(v)) != 0) return MMS_E_FAILED;
             }
         }
         if (!p.reported || std::memcmp(values.data(),p.last.data(),sizeof(values))) {
@@ -34,6 +40,22 @@ struct SamplerDefaultsProbe {
     }
     MmsResult Start(const MmsHostV1& h, bool absent) {
         host = &h;
+        wchar_t expected[16]{};
+        if (GetEnvironmentVariableW(L"MMS_TEST_DX12_SAMPLER_SNAPSHOT_PROBE",expected,16)) {
+            const auto status = h.queryService(h.context,Text(MMS_DX12_SAMPLER_SNAPSHOT_SERVICE),1,0,sizeof(snapshot),&snapshot);
+            if (wcscmp(expected,L"absent") == 0) {
+                if (status != MMS_E_NOT_FOUND || snapshot.readCurrent) return MMS_E_FAILED;
+                h.log(h.context,1,Text("sampler snapshot optional service absent"));
+            } else {
+                MmsDx12SamplerDefaultsV1 initial{Header<MmsDx12SamplerDefaultsV1>()};
+                if (status != MMS_OK || !snapshot.readCurrent ||
+                    snapshot.readCurrent(snapshot.context,0,1,&initial) != MMS_OK) return MMS_E_FAILED;
+                char message[120]{};
+                std::snprintf(message,sizeof(message),"sampler snapshot at plugin start PS1 = %u/%u/%u/%u",
+                    initial.minFilter,initial.magFilter,initial.mipFilter,initial.maxAnisotropy);
+                h.log(h.context,1,Text(message));
+            }
+        }
         const auto result = h.queryService(h.context,Text(MMS_DX12_SAMPLER_DEFAULTS_SERVICE),1,0,sizeof(service),&service);
         if (absent) {
             if (result != MMS_E_NOT_FOUND) return MMS_E_FAILED;

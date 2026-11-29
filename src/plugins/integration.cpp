@@ -911,6 +911,9 @@ static void InitializeRuntime(MMDApp* app, bool migrationTest) {
         std::wstring module(32768, 0); auto n = GetModuleFileNameW(nullptr, module.data(), DWORD(module.size())); if (!n || n >= module.size()) throw std::runtime_error("process path unavailable"); module.resize(n);
         manager = std::make_unique<Manager>(data, LogMessage, [window = app->MainWindow()] { PostMessageW(window, kRefresh, 0, 0); },
             false, CreateSceneStore(app), true, CreateEvaluationStore(app), system_settings::Path());
+#if MMD_ENABLE_DX12
+        manager->SetSamplerSnapshot(&app->samplerDefaults);
+#endif
 #if !MMD_ORIGINAL_PROFILE
         manager->SetPhysicsProjectCapture([app](uint32_t bodies, uint32_t joints, physics_simulation::ProjectCapture& out) {
             if (owner != app || closing) return MMS_E_NOT_READY;

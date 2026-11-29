@@ -4,6 +4,8 @@
 #include <mms/dx12_material.h>
 #include <mms/dx12_depth_transfer.h>
 #include <mms/dx12_sampler_defaults.h>
+_Static_assert(sizeof(MmsDx12SamplerSnapshotApiV1) == 24 && offsetof(MmsDx12SamplerSnapshotApiV1, readCurrent) == 16,
+    "sampler snapshot callback layout");
 _Static_assert(sizeof(MmsDx12SamplerDefaultsApiV1) == 24 && offsetof(MmsDx12SamplerDefaultsApiV1, readDefaults) == 16,
     "sampler defaults callback layout");
 _Static_assert(sizeof(MmsDx12SamplerDefaultsV1) == 24 && offsetof(MmsDx12SamplerDefaultsV1, minFilter) == 8 &&
