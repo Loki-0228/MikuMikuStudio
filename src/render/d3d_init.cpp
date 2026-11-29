@@ -162,6 +162,36 @@ bool TryIsolatedDevice(IDirect3D9*& factory, D3DRenderer& renderer, UINT adapter
                        const D3DPRESENT_PARAMETERS& preferred, D3DPRESENT_PARAMETERS& pp) {
     if (!isolated_test_desktop::active) return false;
     const bool on12 = plugins::MmeOn12Attempting();
+    wchar_t enabled[2]{};
+    if (!on12 && LegacyMmeLoaded() &&
+        GetEnvironmentVariableW(L"MMS_TEST_CLASSIC_DX9_EXPORT", enabled, 2) == 1 && enabled[0] == L'1') {
+        using MakeFactory = IDirect3D9* (WINAPI*)(HWND);
+        const auto bridge = LegacyMmeHackModule();
+        const auto make = bridge ? reinterpret_cast<MakeFactory>(
+            GetProcAddress(bridge, "MMSCreateIsolatedClassicFactory")) : nullptr;
+        auto* classic = make ? make(window) : nullptr;
+        if (!classic) return false;
+        auto options = preferred;
+        SelectPresentationFormats(*classic, adapter, options);
+        const auto hr = classic->CreateDevice(adapter, D3DDEVTYPE_HAL, window,
+            D3DCREATE_HARDWARE_VERTEXPROCESSING, &options, &renderer.device);
+        runtime_log::Trace("TEST_UI non-input desktop native classic DX9 export device hr=%08lx", static_cast<unsigned long>(hr));
+        if (FAILED(hr)) {
+            classic->Release();
+            return false;
+        }
+        D3DADAPTER_IDENTIFIER9 actual{};
+        if (SUCCEEDED(classic->GetAdapterIdentifier(adapter, 0, &actual)))
+            runtime_log::Trace("TEST_UI classic DX9 adapter=%s vendor=%04x device=%04x ordinal=%u",
+                               actual.Description, actual.VendorId, actual.DeviceId, adapter);
+        factory->Release();
+        renderer.d3d9 = factory = classic;
+        renderer.presentParameters = pp = options;
+        renderer.backbufferFormat = options.BackBufferFormat;
+        renderer.d3dInitialized = options.AutoDepthStencilFormat == D3DFMT_D24S8;
+        renderer.multisampleAvailable = options.MultiSampleType != D3DMULTISAMPLE_NONE;
+        return true;
+    }
     using WrapFactory = IDirect3D9* (WINAPI*)(IDirect3D9*);
     WrapFactory wrap = nullptr;
     if (on12 || LegacyMmeLoaded()) {

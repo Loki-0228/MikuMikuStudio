@@ -1,3 +1,5 @@
+#include "mikumikustudio/isolated_test_desktop.hpp"
+#include "mikumikustudio/runtime_log.hpp"
 #include "mikumikustudio/background_save.hpp"
 #include "mikumikustudio/legacy_mmd_plugin.hpp"
 #include "mikumikustudio/legacy_playback_map.hpp"
@@ -335,10 +337,33 @@ void DisposeRenderSubsystem(D3DRenderer* sub) {
     ReleaseSlot(sub->backbufferSurface);  // +120120
     ReleaseSlot(sub->captureSurface);     // +120116
     ReleaseSlot(sub->lineVertexBuffer);            // +120052
-    ReleaseSlot(sub->device);             // +120032
-    ReleaseSlot(sub->d3d9);               // +120028  0x406CE8
-
-    ReleaseTexturePool(*sub);             // 0x406CF3
+    // The stock teardown drops the device before this texture pool. Preserve the
+    // last reference until the owning thread can release it in isolated export.
+    using FinishClassic = BOOL (WINAPI*)(IDirect3D9*, BOOL, HRESULT*, ULONG*);
+    wchar_t setting[2]{};
+    const bool requested = isolated_test_desktop::active &&
+        GetEnvironmentVariableW(L"MMS_TEST_CLASSIC_DX9_EXPORT", setting, 2) == 1 && setting[0] == L'1';
+    const HMODULE facade = requested ? GetModuleHandleW(L"MMDFacade.dll") : nullptr;
+    auto finish = facade ? reinterpret_cast<FinishClassic>(GetProcAddress(facade, "MMSFinishIsolatedClassicFactory")) : nullptr;
+    HRESULT actualPresent = E_PENDING;
+    ULONG presents = 0;
+    if (finish && sub->device && finish(sub->d3d9, FALSE, &actualPresent, &presents)) {
+        ReleaseTexturePool(*sub);
+        auto* factory = sub->d3d9;
+        ULONG deviceRefs = sub->device->Release();
+        sub->device = nullptr;
+        ULONG factoryRefs = factory->Release();
+        sub->d3d9 = nullptr;
+        // A third-party object may retain the raw factory. Stop the private
+        // export worker even in that case, after the render subsystem is gone.
+        const BOOL stopped = factoryRefs ? finish(factory, TRUE, nullptr, nullptr) : FALSE;
+        runtime_log::Trace("TEST_UI classic export shutdown deviceRefs=%lu factoryRefs=%lu lateStop=%d lastPresent=%08lx presents=%lu",
+                           deviceRefs, factoryRefs, static_cast<int>(stopped), static_cast<unsigned long>(actualPresent), presents);
+    } else {
+        ReleaseSlot(sub->device);
+        ReleaseSlot(sub->d3d9);
+        ReleaseTexturePool(*sub);
+    }
 
     if (sub->stereoEnabled != 0)         // +120166  0x406D23
         NvapiStereoDestroyHandle(sub->stereoHandle);  // +120020  0x406D32

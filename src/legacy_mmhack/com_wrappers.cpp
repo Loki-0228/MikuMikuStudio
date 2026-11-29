@@ -33,7 +33,9 @@ Direct3DWrapper::Direct3DWrapper(IDirect3D9* value, Runtime& owner) : original_(
 Direct3DWrapper::~Direct3DWrapper() { runtime_.direct3d_wrappers.erase(original_); }
 ULONG STDMETHODCALLTYPE Direct3DWrapper::Release() {
   // 0x180003e40: the final native reference removes the identity-cache entry.
+  const bool isolated = mme_isolated::owner && mme_isolated::owner->factory == original_;
   const ULONG remaining = original_->Release();
+  if (isolated && !remaining) delete std::exchange(mme_isolated::owner, nullptr);
   if (remaining == 0) delete this;
   return remaining;
 }
@@ -43,7 +45,10 @@ HRESULT STDMETHODCALLTYPE Direct3DWrapper::CreateDevice(UINT adapter, D3DDEVTYPE
     HWND current = focus;
     while (current) { runtime_.state.main_window = current; current = reinterpret_cast<HWND>(GetWindowLongPtrW(current, GWLP_HWNDPARENT)); }
   }
-  const auto result = original_->CreateDevice(adapter, type, focus, behavior & ~D3DCREATE_PUREDEVICE, presentation, output);
+  behavior &= ~D3DCREATE_PUREDEVICE;
+  const auto result = mme_isolated::owner && mme_isolated::owner->factory == original_
+      ? mme_isolated::owner->create(adapter, type, focus, behavior, presentation, output)
+      : original_->CreateDevice(adapter, type, focus, behavior, presentation, output);
   runtime_.state.reset_window = presentation && presentation->hDeviceWindow ? presentation->hDeviceWindow : focus;
   if (result == S_OK && output && *output) *output = runtime_.wrap(*output);
   return result;
@@ -67,7 +72,9 @@ ULONG STDMETHODCALLTYPE DeviceWrapper::ReleaseBody() {
   if (remaining == 1 || local_references_ == 0) {
     presenter_.Reset();
     router_.cleanup();                 // 0x180001db0, before the retained Release
-    remaining = original_->Release();
+    remaining = mme_isolated::owns(original_)
+        ? mme_isolated::owner->releaseRetained(original_, remaining)
+        : original_->Release();
     delete this;                       // 0x180001c90, including identity-cache erase
   }
   return remaining;
@@ -83,6 +90,14 @@ HRESULT STDMETHODCALLTYPE DeviceWrapper::ResetBody(D3DPRESENT_PARAMETERS* presen
 }
 HRESULT STDMETHODCALLTYPE DeviceWrapper::PresentBody(const RECT* source, const RECT* destination, HWND window, const RGNDATA* dirty) {
   runtime_.state.drawn_window = window ? window : runtime_.state.reset_window;
+  if (mme_isolated::owns(original_)) {
+    auto& owner = *mme_isolated::owner;
+    // MMS normally overrides the target HWND when presenting its viewport.
+    // Preserve real D3D9 status for the offscreen export swap chain.
+    owner.lastPresent = original_->Present(nullptr, nullptr, nullptr, dirty);
+    ++owner.presents;
+    return owner.lastPresent;
+  }
   const bool interactive = runtime_.host.editor_viewport_present &&
       runtime_.host.editor_viewport_present(this, window, source, destination);
   return presenter_.Present(original_, source, destination, window, dirty, interactive,

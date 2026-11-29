@@ -1,4 +1,7 @@
 #include "d3dx_hooks.hpp"
+#ifdef MMS_COMBINED_LEGACY_BRIDGE
+#include "isolated_classic_device.hpp"
+#endif
 #include "scene_router.hpp"
 #include <filesystem>
 #include <vector>
@@ -12,6 +15,26 @@ extern "C" BOOL WINAPI MMSSetMmeAccessoryPreparation(BOOL enabled) {
   return mme_re::mmhack::set_accessory_preparation(enabled);
 }
 #ifdef MMS_COMBINED_LEGACY_BRIDGE
+extern "C" __declspec(dllexport) BOOL WINAPI MMSFinishIsolatedClassicFactory(IDirect3D9* wrapped, BOOL close, HRESULT* present, ULONG* count) noexcept {
+    if (!mme_isolated::owner || mme_isolated::owner->wrapped != wrapped) return FALSE;
+    if (present) *present = mme_isolated::owner->lastPresent;
+    if (count) *count = mme_isolated::owner->presents;
+    if (close) delete std::exchange(mme_isolated::owner, nullptr);
+    return TRUE;
+}
+extern "C" __declspec(dllexport) IDirect3D9* WINAPI MMSCreateIsolatedClassicFactory(HWND window) noexcept {
+    if (mme_isolated::owner) return nullptr;
+    try {
+        auto candidate = std::make_unique<mme_isolated::Owner>();
+        if (!candidate->start(window)) return nullptr;
+        auto* wrapped = mme_re::mmhack::runtime().wrap(candidate->factory);
+        if (!wrapped || wrapped == candidate->factory) return nullptr;
+        candidate->wrapped = wrapped;
+        candidate->transferFactory();
+        mme_isolated::owner = candidate.release();
+        return wrapped;
+    } catch (...) { return nullptr; }
+}
 // On success the wrapper takes ownership of the caller's factory reference.
 // Device creation then follows the same MME path as the ordinary DX9 factory.
 extern "C" IDirect3D9* WINAPI MMSWrapIsolatedMmeFactoryV1(IDirect3D9* factory) noexcept {

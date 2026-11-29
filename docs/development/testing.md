@@ -14,6 +14,10 @@
 
 测试只涉及插件启动、窗口或退出时，可在启动宿主的环境中设置 `MMS_TEST_DISABLE_IME=1`。宿主核实 `--test-ui=isolated` 的桌面后，在创建首个窗口前关闭当前 UI 线程的输入法。这样可以避免 Windows 文本服务在非输入桌面退出时等待 COM 激活。验证输入法组合文本时请使用默认环境。
 
+在独立桌面验证原版 MME 的静止图像导出时，可在该次测试的环境中设置 `MMS_TEST_CLASSIC_DX9_EXPORT=1`，以 `--test-ui=isolated --dx9` 启动。宿主优先走常规设备创建。WDDM 拒绝创建且原版 MME 已加载时，MMDFacade 才启用经典 D3D9 备用设备。效果回调和窗口均在私有桌面，设备创建线程在输入桌面上禁止创建和激活窗口。渲染与读回使用私有桌面的隐藏交换链。查看 trace 中的 `lastPresent`、`presents` 及资源释放计数；驱动报告遮挡时，静止图像只验证 GPU 渲染和导出。
+
+构建 `isolated_classic_device_probe` 后，运行 `python tests/plugins/run_isolated_classic_device_probe.py <探针.exe> <输出目录>` 可验证两次经典设备创建与释放、Reset 前后的 MANAGED 纹理和像素，并核查输入桌面窗口。
+
 即使调用进程已经在非输入桌面，单独传入 `--test-ui=isolated` 也会创建新的私有桌面和受作业对象管理的子进程。要在运行器创建的桌面上直接执行 MMS，须显式传入 `--test-desktop=<桌面名>`。嵌套启动的[旧版对照](../../build/background-fatal-20261124/nested-main-final-old/verification.json)和[新版回归](../../build/background-fatal-20261124/nested-main-final-new/verification.json)按 EXE 路径核对主窗口的进程与桌面。
 
 自建桌面的运行器通过 `GetUserObjectInformationW(UOI_IO)` 确认桌面未接收输入后，启动隔离宿主时应省略 `STARTF_USESHOWWINDOW`。传入 `SW_HIDE` 会使先于主窗口创建的插件对话框也被隐藏。

@@ -1,3 +1,4 @@
+#include "isolated_classic_device.hpp"
 #include "scene_router.hpp"
 #include "light_matrix.hpp"
 #include "material_parser.hpp"
@@ -278,7 +279,7 @@ HRESULT SceneRouter::reset(D3DPRESENT_PARAMETERS* presentation, HostApi::ResetTr
   // The native device may reset then, before MME owns any device resources.
   const bool notify = initialized_ && callbacks_.lost_device && callbacks_.reset_device;
   if (notify) callbacks_.lost_device(device_);
-  const auto result = device_->Reset(presentation);
+  const auto result = mme_isolated::reset(device_, presentation);
   // Original calls OnResetDevice even when Reset failed.
   if (notify) {
     const HRESULT effect_result = callbacks_.reset_device(device_);

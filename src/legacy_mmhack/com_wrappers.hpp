@@ -1,5 +1,6 @@
 // Generated from standard Microsoft COM declarations. Behavioral overrides are hand-written.
 #pragma once
+#include "isolated_classic_device.hpp"
 #include "runtime.hpp"
 #include "../plugins/legacy_device_dispatch.hpp"
 #include "scene_router.hpp"
@@ -73,7 +74,7 @@ private:
   // Original slot 2: 0x180001d50
   ULONG STDMETHODCALLTYPE ReleaseBody();
   // Original slot 3: 0x180003e90
-  HRESULT STDMETHODCALLTYPE TestCooperativeLevelBody() { return original_->TestCooperativeLevel(); }
+  HRESULT STDMETHODCALLTYPE TestCooperativeLevelBody() { return mme_isolated::cooperative(original_); }
   // Original slot 4: 0x1800019e0
   UINT STDMETHODCALLTYPE GetAvailableTextureMemBody() { return original_->GetAvailableTextureMem(); }
   // Original slot 5: 0x180003ea0

@@ -2167,6 +2167,10 @@ if (MIKUMIKUSTUDIO_BUILD_EFFECT_TESTS)
     add_test(NAME transparent_policy_regressions COMMAND transparent_policy_tests)
 endif()
 
+add_executable(isolated_classic_device_probe EXCLUDE_FROM_ALL tests/plugins/isolated_classic_device_probe.cpp)
+target_link_libraries(isolated_classic_device_probe PRIVATE user32 d3d9)
+set_target_properties(isolated_classic_device_probe PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/$<CONFIG>")
+
 add_executable(mmv4mms_menu_tests EXCLUDE_FROM_ALL tests/mmv4mms_menu_tests.cpp)
 target_link_libraries(mmv4mms_menu_tests PRIVATE mikumikustudio_core winmm dsound)
 set_target_properties(mmv4mms_menu_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/$<CONFIG>")
