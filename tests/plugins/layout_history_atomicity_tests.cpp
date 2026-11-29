@@ -36,7 +36,7 @@ struct Fixture {
     }};
     UiClient client{&registry, "example.layout_atomicity"};
     MmsUiApiV1 api = registry.Api(client);
-    MmsUiLayoutApiV1_1 history = registry.LayoutHistoryApi(client);
+    MmsUiLayoutApiV1 history = registry.LayoutApi(client);
     std::string hidden, visible;
     Fixture() {
         MmsCommandDescV1 command{};

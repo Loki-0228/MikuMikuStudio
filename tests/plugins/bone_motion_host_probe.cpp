@@ -22,11 +22,11 @@ bool Same(MmsObjectRef a, MmsObjectRef b) { return Same(a.id, b.id) && a.generat
 
 struct Probe {
     const MmsHostV1* host;
-    MmsEvaluationApiV1_8 motion{};
-    MmsEvaluationApiV1_9 writer{};
-    MmsEvaluationApiV1_10 signedWriter{};
-    MmsEvaluationApiV1_11 morphMotion{};
-    MmsEvaluationApiV1_12 morphWriter{};
+    MmsEvaluationApiV1 motion{};
+    MmsEvaluationApiV1 writer{};
+    MmsEvaluationApiV1 signedWriter{};
+    MmsEvaluationApiV1 morphMotion{};
+    MmsEvaluationApiV1 morphWriter{};
     MmsSceneApiV1 scene{};
     bool signedFixture=false, firstNegative=false;
     bool livePhysics=false;
@@ -44,7 +44,7 @@ struct Probe {
 };
 
 struct Lease {
-    const MmsEvaluationApiV1_7& api;
+    const MmsEvaluationApiV1& api;
     MmsHandle value = 0;
     ~Lease() { if (value) api.release(api.context, value); }
 };
@@ -59,7 +59,7 @@ struct MotionRows {
 };
 bool ReadRows(Probe& p, Lease& source, MotionRows& rows) {
     const auto& api = p.motion;
-    auto* ctx = api.base.context;
+    auto* ctx = api.context;
     const MmsEvaluationSourceQueryV1 query{Header<MmsEvaluationSourceQueryV1>()};
     if (api.createBoneMotionSource(ctx, &query, &source.value) != MMS_OK ||
         api.describeBoneMotion(ctx, source.value, &rows.info) != MMS_OK || rows.info.trackCount < 2) return false;
@@ -249,23 +249,23 @@ bool ReadMorphWriteRows(Probe& p, Lease& lease, MorphWriteRows& out, bool change
 
 MmsResult MorphWriteCommand(Probe& p, WPARAM action) {
     const auto& writer = p.morphWriter;
-    const auto& base = writer.base.base.base.base.base;
+    const auto& base = writer.base;
     auto* ctx = base.context;
     if (action == 8 || action == 11 || action == 12) {
         // Both fixture vowel tracks have an untouched endpoint at frame 15.
         Lease deleted{base};
         const MmsEvaluationSourceQueryV1 query{Header<MmsEvaluationSourceQueryV1>()};
         MmsMorphMotionInfoV1 info{};
-        if (auto result = writer.base.createMorphMotionSource(ctx, &query, &deleted.value)) return result;
-        if (auto result = writer.base.describeMorphMotion(ctx, deleted.value, &info)) return result;
+        if (auto result = writer.createMorphMotionSource(ctx, &query, &deleted.value)) return result;
+        if (auto result = writer.describeMorphMotion(ctx, deleted.value, &info)) return result;
         unsigned endpoints = 0, legacyRegistered = 0;
         for (uint32_t i = 0; i < info.trackCount; ++i) {
             MmsMorphMotionTrackV1 track{};
-            if (auto result = writer.base.morphMotionTrackAt(ctx, deleted.value, i, &track)) return result;
+            if (auto result = writer.morphMotionTrackAt(ctx, deleted.value, i, &track)) return result;
             if (track.flags & MMS_MOTION_MORPH_BASE) continue;
             MmsMorphMotionKeyV1 keys[3]{};
             if (!track.keyCount || track.keyCount > 3 ||
-                writer.base.readMorphMotionKeys(ctx, deleted.value, track.firstKey, track.keyCount, keys) != MMS_OK)
+                writer.readMorphMotionKeys(ctx, deleted.value, track.firstKey, track.keyCount, keys) != MMS_OK)
                 return MMS_E_FAILED;
             unsigned root = 0;
             if (action == 12 && keys[0].frame == -4) {
@@ -287,8 +287,8 @@ MmsResult MorphWriteCommand(Probe& p, WPARAM action) {
         Lease lease{base};
         const MmsEvaluationSourceQueryV1 query{Header<MmsEvaluationSourceQueryV1>()};
         MmsMorphMotionInfoV1 info{};
-        if (auto result = writer.base.createMorphMotionSource(ctx, &query, &lease.value)) return result;
-        if (auto result = writer.base.describeMorphMotion(ctx, lease.value, &info)) return result;
+        if (auto result = writer.createMorphMotionSource(ctx, &query, &lease.value)) return result;
+        if (auto result = writer.describeMorphMotion(ctx, lease.value, &info)) return result;
         return info.playheadFrame;
     }
     if (action == 4) {
@@ -351,7 +351,7 @@ MmsResult MorphWriteCommand(Probe& p, WPARAM action) {
         written.keys[0][1].flags != original.keys[0][1].flags ||
         written.keys[1][1].flags != original.keys[1][1].flags) return MMS_E_FAILED;
     MmsMorphMotionKeyV1 old{};
-    if (writer.base.readMorphMotionKeys(ctx, source.value, original.tracks[0].firstKey, 1, &old) != MMS_OK ||
+    if (writer.readMorphMotionKeys(ctx, source.value, original.tracks[0].firstKey, 1, &old) != MMS_OK ||
         old.frame != -2 || old.weight != 0) return MMS_E_FAILED;
     p.replacedMorph = rows[0].morph;
     if (const auto result = base.retain(ctx, source.value, &p.held); result != MMS_OK) return result;
@@ -398,10 +398,10 @@ LRESULT CALLBACK WriteProbeProc(HWND window, UINT message, WPARAM action, LPARAM
             const MmsBoneMotionTrackEditV1 row{p.replacedBone, {&p.replacementKey, 1, sizeof(p.replacementKey), 1}};
             if(p.signedFixture) {
                 const MmsBoneMotionReplaceV1 signedEdit{Header<MmsBoneMotionReplaceV1>(),-9,-9,{&row,1,sizeof(row),1}};
-                return p.signedWriter.replaceSignedBoneMotionRange(p.motion.base.context,p.held,&signedEdit)==MMS_E_STALE?MMS_OK:MMS_E_FAILED;
+                return p.signedWriter.replaceSignedBoneMotionRange(p.motion.context,p.held,&signedEdit)==MMS_E_STALE?MMS_OK:MMS_E_FAILED;
             }
             const MmsBoneMotionReplaceV1 edit{Header<MmsBoneMotionReplaceV1>(), 12, 25, {&row, 1, sizeof(row), 1}};
-            return p.writer.replaceBoneMotionRange(p.motion.base.context, p.held, &edit) == MMS_E_STALE ? MMS_OK : MMS_E_FAILED;
+            return p.writer.replaceBoneMotionRange(p.motion.context, p.held, &edit) == MMS_E_STALE ? MMS_OK : MMS_E_FAILED;
         }
         Lease source{p.motion.base};
         MotionRows rows;
@@ -422,46 +422,46 @@ MmsResult MMS_CALL Start(void* state) {
     const auto query = [&](uint32_t major, uint32_t minor, uint32_t bytes, void* out) {
         return p.host->queryService(p.host->context, Text("mms.scene.evaluate"), major, minor, bytes, out);
     };
-    static_assert(offsetof(MmsEvaluationApiV1_8, createBoneMotionSource) == sizeof(MmsEvaluationApiV1_7));
+    static_assert(offsetof(MmsEvaluationApiV1, createBoneMotionSource) == sizeof(MmsEvaluationApiV1));
     static_assert(sizeof(MmsBoneMotionKeyV1) == 168);
-    struct Previous { MmsEvaluationApiV1_7 table{}; uint64_t marker = 0x1fcc96a; } old;
+    struct Previous { MmsEvaluationApiV1 table{}; uint64_t marker = 0x1fcc96a; } old;
     if (query(1, UINT32_MAX, sizeof(old.table), &old.table) != MMS_E_VERSION ||
         query(1, 8, sizeof(old.table), &old.table) != MMS_E_ARGUMENT || old.table.h.size ||
         query(1, 7, sizeof(old.table), &old.table) != MMS_OK || old.table.h.minor != 7 ||
         old.marker != 0x1fcc96a || query(1, 8, sizeof(p.motion), &p.motion) != MMS_OK ||
-        p.motion.base.h.minor != 8 || p.motion.base.h.size != sizeof(p.motion)) return MMS_E_FAILED;
+        p.motion.h.minor != 8 || p.motion.h.size != sizeof(p.motion)) return MMS_E_FAILED;
     MmsEvaluationCapsV1 caps{};
     if (old.table.getCapabilities(old.table.context, &caps) != MMS_OK || caps.flags != 7) return MMS_E_FAILED;
     if (p.host->queryService(p.host->context, Text("mms.scene"), 1, 0, sizeof(p.scene), &p.scene) != MMS_OK)
         return MMS_E_FAILED;
     if (GetEnvironmentVariableW(L"MMS_TEST_MORPH_MOTION", nullptr, 0)) {
-        static_assert(offsetof(MmsEvaluationApiV1_11, createMorphMotionSource) == sizeof(MmsEvaluationApiV1_10));
+        static_assert(offsetof(MmsEvaluationApiV1, createMorphMotionSource) == sizeof(MmsEvaluationApiV1));
         if (query(1, 11, sizeof(p.morphMotion) - 1, &p.morphMotion) != MMS_E_ARGUMENT ||
-            p.morphMotion.base.base.base.base.h.size ||
+            p.morphMotion.h.size ||
             query(1, 11, sizeof(p.morphMotion), &p.morphMotion) != MMS_OK ||
-            p.morphMotion.base.base.base.base.h.minor != 11 ||
-            p.morphMotion.base.base.base.base.h.size != sizeof(p.morphMotion)) return MMS_E_FAILED;
+            p.morphMotion.h.minor != 11 ||
+            p.morphMotion.h.size != sizeof(p.morphMotion)) return MMS_E_FAILED;
     }
     const bool morphWrite = GetEnvironmentVariableW(L"MMS_TEST_MORPH_MOTION_WRITE", nullptr, 0) != 0;
     const bool boneWrite = GetEnvironmentVariableW(L"MMS_TEST_MOTION_WRITE", nullptr, 0) != 0;
     if (morphWrite) {
-        static_assert(offsetof(MmsEvaluationApiV1_12, replaceSignedMorphMotionRange) == sizeof(MmsEvaluationApiV1_11));
+        static_assert(offsetof(MmsEvaluationApiV1, replaceSignedMorphMotionRange) == sizeof(MmsEvaluationApiV1));
         if (query(1, 12, sizeof(p.morphWriter) - 1, &p.morphWriter) != MMS_E_ARGUMENT ||
-            p.morphWriter.base.base.base.base.base.h.size ||
+            p.morphWriter.h.size ||
             query(1, 12, sizeof(p.morphWriter), &p.morphWriter) != MMS_OK ||
-            p.morphWriter.base.base.base.base.base.h.minor != 12 ||
-            p.morphWriter.base.base.base.base.base.h.size != sizeof(p.morphWriter)) return MMS_E_FAILED;
+            p.morphWriter.h.minor != 12 ||
+            p.morphWriter.h.size != sizeof(p.morphWriter)) return MMS_E_FAILED;
     }
     if (boneWrite) {
-        static_assert(offsetof(MmsEvaluationApiV1_9, replaceBoneMotionRange) == sizeof(MmsEvaluationApiV1_8));
-        if (query(1, 9, sizeof(p.writer), &p.writer) != MMS_OK || p.writer.base.base.h.minor != 9)
+        static_assert(offsetof(MmsEvaluationApiV1, replaceBoneMotionRange) == sizeof(MmsEvaluationApiV1));
+        if (query(1, 9, sizeof(p.writer), &p.writer) != MMS_OK || p.writer.h.minor != 9)
             return MMS_E_FAILED;
         p.signedFixture=GetEnvironmentVariableW(L"MMS_TEST_MOTION_SIGNED",nullptr,0)!=0;
         p.firstNegative=GetEnvironmentVariableW(L"MMS_TEST_MOTION_FRESH",nullptr,0)!=0;
         p.livePhysics=GetEnvironmentVariableW(L"MMS_TEST_MOTION_LIVE_PHYSICS",nullptr,0)!=0;
-        static_assert(offsetof(MmsEvaluationApiV1_10,replaceSignedBoneMotionRange)==sizeof(MmsEvaluationApiV1_9));
+        static_assert(offsetof(MmsEvaluationApiV1,replaceSignedBoneMotionRange)==sizeof(MmsEvaluationApiV1));
         if((p.signedFixture || p.livePhysics)&&(query(1,10,sizeof(p.signedWriter),&p.signedWriter)!=MMS_OK||
-           p.signedWriter.base.base.base.h.minor!=10||p.signedWriter.base.base.base.h.size!=sizeof(p.signedWriter)))return MMS_E_FAILED;
+           p.signedWriter.h.minor!=10||p.signedWriter.h.size!=sizeof(p.signedWriter)))return MMS_E_FAILED;
     }
     if (boneWrite || morphWrite) {
         if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
@@ -492,7 +492,7 @@ const char* Inspect(Probe& p, bool signedFixture, int expectedFrame) {
     const auto* objects = static_cast<const MmsObjectV1*>(rows.data);
     MmsObjectRef object{};
     const auto& api = p.motion;
-    auto* ctx = api.base.context;
+    auto* ctx = api.context;
     MmsEvaluationSourceQueryV1 capture{Header<MmsEvaluationSourceQueryV1>()};
     Lease active{api.base};
     const auto activeResult = api.createBoneMotionSource(ctx, &capture, &active.value);
@@ -524,7 +524,7 @@ const char* Inspect(Probe& p, bool signedFixture, int expectedFrame) {
         MmsHandle refused = 0x78;
         if (api.createBoneMotionSource(ctx, &stale, &refused) != MMS_E_STALE || refused != 0x78)
             return "stale model generation";
-        if (api.base.release(ctx, p.held) != MMS_OK) return "release previous source";
+        if (api.release(ctx, p.held) != MMS_OK) return "release previous source";
         p.held = 0;
     }
 
@@ -532,13 +532,13 @@ const char* Inspect(Probe& p, bool signedFixture, int expectedFrame) {
     capture.maxRetainedBytes = 1;
     MmsHandle refused = 0x78;
     if (api.createBoneMotionSource(ctx, &capture, &refused) != MMS_E_MEMORY || refused != 0x78 ||
-        api.base.createSourceChannels(ctx, &capture, 8, &refused) != MMS_E_ARGUMENT || refused != 0x78)
+        api.createSourceChannels(ctx, &capture, 8, &refused) != MMS_E_ARGUMENT || refused != 0x78)
         return "budget or legacy channel validation";
     capture.maxRetainedBytes = 0;
     Lease source{api.base};
     if (api.createBoneMotionSource(ctx, &capture, &source.value) != MMS_OK) return "capture authored tracks";
     MmsEvaluationSourceInfoV1 sampledInfo{};
-    if (api.base.describeSource(ctx, source.value, &sampledInfo) != MMS_E_UNSUPPORTED || sampledInfo.h.size)
+    if (api.describeSource(ctx, source.value, &sampledInfo) != MMS_E_UNSUPPORTED || sampledInfo.h.size)
         return "legacy sampling description refuses a motion source";
     MmsBoneMotionInfoV1 info{};
     if (api.describeBoneMotion(ctx, source.value, &info) != MMS_OK || !Same(info.object, object) ||
@@ -595,7 +595,7 @@ const char* Inspect(Probe& p, bool signedFixture, int expectedFrame) {
         return "bounded reads preserve caller output";
     if (signedFixture && info.keyCount > MMS_MOTION_MAX_KEYS_PER_READ) return "fixture key count";
     if (signedFixture) {
-        if (api.base.retain(ctx, source.value, &p.held) != MMS_OK) return "retain owned source";
+        if (api.retain(ctx, source.value, &p.held) != MMS_OK) return "retain owned source";
         p.initial = info;
         p.heldKeys.resize(info.keyCount);
         bool worker = false;
@@ -616,7 +616,7 @@ const char* Inspect(Probe& p, bool signedFixture, int expectedFrame) {
 
 const char* InspectMorphMotion(Probe& p) {
     const auto& api = p.morphMotion;
-    const auto& base = api.base.base.base.base;
+    const auto& base = api.base;
     auto* ctx = base.context;
     const MmsSceneQueryV1 query{Header<MmsSceneQueryV1>(), MMS_STAGE_BIND,
         MMS_SCENE_CURRENT_TIME, MMS_CHANNEL_MORPHS};
@@ -656,7 +656,7 @@ const char* InspectMorphMotion(Probe& p) {
     MmsEvaluationSourceInfoV1 incompatible{};
     MmsBoneMotionInfoV1 boneInfo{};
     if (base.describeSource(ctx, source.value, &incompatible) != MMS_E_UNSUPPORTED || incompatible.h.size ||
-        api.base.base.base.describeBoneMotion(ctx, source.value, &boneInfo) != MMS_E_UNSUPPORTED || boneInfo.h.size)
+        api.describeBoneMotion(ctx, source.value, &boneInfo) != MMS_E_UNSUPPORTED || boneInfo.h.size)
         return "reject mismatched source types";
     if (api.describeMorphMotion(ctx, source.value, &info) != MMS_OK || !Same(capture.object, info.object) ||
         info.trackCount != morphs.count || !info.captureId || !info.retainedBytes ||
@@ -770,7 +770,7 @@ MmsResult MMS_CALL Stop(void* state) {
         p.testWindow = nullptr;
     }
     if (!p.held) return MMS_OK;
-    const auto result = p.motion.base.release(p.motion.base.context, p.held);
+    const auto result = p.motion.release(p.motion.context, p.held);
     if (result == MMS_OK) p.held = 0;
     return result;
 }

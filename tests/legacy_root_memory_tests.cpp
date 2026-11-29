@@ -37,8 +37,10 @@ LIGHT_FIELD(phi, Phi)
 // Keep a regression guard for the alignment defect, rather than only testing
 // same-offset scalars. A direct copy of host bytes must fail these tests.
 static_assert(offsetof(Reference, camera_pos) != offsetof(MMDAppState, cameraPosX));
+static_assert(offsetof(Reference, character_transparency) != offsetof(MMDAppState, characterTransparentMode));
 
 namespace {
+constexpr size_t kScalarCount = 61;
 void Check(bool valid, const char* message) { if (!valid) throw std::runtime_error(message); }
 const Reference& View(const plugins::LegacySceneMemory& snapshot) {
     const auto& info = snapshot.Descriptor();
@@ -52,7 +54,7 @@ void CheckValues(const plugins::LegacySceneMemory& snapshot, const std::vector<d
     Check(static_cast<double>(view.reference) == expected.at(field++), #reference " readback");
 #include "legacy_root_fields.inc"
 #undef MMS_LEGACY_ROOT_FIELD
-    Check(field == 50, "all scalar readbacks exercised");
+    Check(field == kScalarCount, "all scalar readbacks exercised");
     Check(std::memcmp(&view.light, &light, sizeof(light)) == 0, "external light readback");
     Check(view.grid_vb == nullptr && view.grid_ib == nullptr && view.physics_manager == nullptr,
           "unsupported host pointers leaked");
@@ -121,7 +123,7 @@ int main() {
         const mmp::MMDLight9 zero{};
         Check(std::memcmp(&View(omitted).light, &zero, sizeof(zero)) == 0,
               "missing light synthesized from unrelated padding");
-        std::cout << "48 scalar mappings and complete light: reference readback, bool normalization, "
+        std::cout << kScalarCount << " scalar mappings and complete light: reference readback, bool normalization, "
                      "source lifetime and write isolation passed (4 flag patterns)\n";
         return 0;
     } catch (const std::exception& e) { std::cerr << e.what() << '\n'; return 1; }

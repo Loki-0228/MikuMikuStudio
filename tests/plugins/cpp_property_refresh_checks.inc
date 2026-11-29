@@ -163,7 +163,7 @@ static void Negotiation() {
     static_assert(sizeof(MmsUiPropertyRefreshCapabilitiesV1) == 32);
     static_assert(sizeof(MmsUiPropertyRefreshSubscriptionDescV1) == 88);
     static_assert(sizeof(MmsUiPropertyRefreshSubscriptionStateV1) == 120);
-    static_assert(sizeof(MmsUiPropertyRefreshApiV1) == 64);
+    static_assert(sizeof(MmsUiPropertyRefreshApiV1) == 88);
     static_assert(!std::is_copy_constructible_v<sdk::PropertyRefreshSubscription>);
     static_assert(!std::is_copy_assignable_v<sdk::PropertyRefreshSubscription>);
     static_assert(std::is_nothrow_move_constructible_v<sdk::PropertyRefreshSubscription>);

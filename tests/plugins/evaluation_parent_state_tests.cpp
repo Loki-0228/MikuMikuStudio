@@ -26,7 +26,7 @@ template<class T>static T Poison(){T value;std::memset(&value,0xa5,sizeof(value)
 template<class T>static bool Unchanged(const T& value){const auto before=Poison<T>();return !std::memcmp(&value,&before,sizeof(value));}
 template<class T>static bool HeaderOk(const T& value,unsigned minor=0){return value.h.size==sizeof(value)&&value.h.major==1&&value.h.minor==minor;}
 static MmsEvaluationSourceQueryV1 Query(uint64_t budget=0){return {Header<MmsEvaluationSourceQueryV1>(),object,budget,0,0};}
-static MmsEvaluationApiV1_3 Bind(EvaluationStore& store,EvaluationStore::Client& client){client.owner=&store;return store.Api13(client);}
+static MmsEvaluationApiV1 Bind(EvaluationStore& store,EvaluationStore::Client& client){client.owner=&store;return store.Api(client);}
 static MmsParentStateV1 State(double frame){
     MmsParentStateV1 out{};out.h=Header<MmsParentStateV1>();
     if(frame<10)out.windowEnd=10;
@@ -51,18 +51,18 @@ static std::shared_ptr<EvaluationData> Data(const MmsEvaluationSourceQueryV1& qu
     }
     return data;
 }
-static MmsHandle Create(const MmsEvaluationApiV1_3& api,uint32_t mask=display,uint64_t budget=0){
+static MmsHandle Create(const MmsEvaluationApiV1& api,uint32_t mask=display,uint64_t budget=0){
     const auto query=Query(budget);MmsHandle handle=sentinel;
     CHECK(api.createSourceChannels(api.context,&query,mask,&handle)==MMS_OK&&handle&&handle!=sentinel);return handle;
 }
-static MmsEvaluationSourceInfoV1_2 Describe(const MmsEvaluationApiV1_3& api,MmsHandle source){
-    auto info=Poison<MmsEvaluationSourceInfoV1_2>();CHECK(api.describeSourceDisplay(api.context,source,&info)==MMS_OK&&HeaderOk(info,2));return info;
+static MmsEvaluationSourceInfoV1 Describe(const MmsEvaluationApiV1& api,MmsHandle source){
+    auto info=Poison<MmsEvaluationSourceInfoV1>();CHECK(api.describeSourceDisplay(api.context,source,&info)==MMS_OK&&HeaderOk(info));return info;
 }
 static bool SameState(const MmsParentStateV1& a,const MmsParentStateV1& b){return HeaderOk(a)&&Same(a.target,b.target)&&Same(a.bone,b.bone)&&a.kind==b.kind&&a.windowStart==b.windowStart&&a.windowEnd==b.windowEnd&&!a.reserved;}
 static void PrefixesKindsAndAdapters(){
     section="all old function prefixes and three native parent kinds";
-    static_assert(sizeof(MmsParentStateV1)==64&&sizeof(MmsEvaluationApiV1_3)==160);
-    static_assert(offsetof(MmsEvaluationApiV1_3,sampleParentState)==sizeof(MmsEvaluationApiV1_2));
+    static_assert(sizeof(MmsParentStateV1)==64&&sizeof(MmsEvaluationApiV1)==768);
+    static_assert(offsetof(MmsEvaluationApiV1,sampleParentState)==152);
     unsigned canonicalCalls=0,legacyCalls=0;
     for(unsigned factory=0;factory<3;++factory){
         EvaluationStore store(EvaluationStore::CaptureChannels([&](const auto& query,uint32_t mask,uint64_t,auto& out){
@@ -74,8 +74,8 @@ static void PrefixesKindsAndAdapters(){
             }
             out=data;return MMS_OK;
         }),7);
-        EvaluationStore::Client client;const auto api=Bind(store,client);const auto old=store.Api(client);const auto mid=store.Api11(client);const auto prior=store.Api12(client);
-        CHECK(HeaderOk(api,3)&&HeaderOk(old)&&HeaderOk(mid,1)&&HeaderOk(prior,2));
+        EvaluationStore::Client client;const auto api=Bind(store,client);const auto old=store.Api(client);const auto mid=store.Api(client);const auto prior=store.Api(client);
+        CHECK(HeaderOk(api)&&HeaderOk(old)&&HeaderOk(mid)&&HeaderOk(prior));
         const auto prefix=[&](const auto& value){return !std::memcmp(reinterpret_cast<const char*>(&api)+sizeof(MmsHeader),reinterpret_cast<const char*>(&value)+sizeof(MmsHeader),sizeof(value)-sizeof(MmsHeader));};
         CHECK(prefix(old)&&prefix(mid)&&prefix(prior)&&api.sampleParentState);
         const auto handle=Create(api);const auto info=Describe(api,handle);CHECK(info.selectorCount==2&&info.flags==display&&info.boneCount==0&&info.morphCount==0&&info.ikCount==0);
@@ -191,7 +191,7 @@ static void BudgetsAndFailures(){
     section="same parent payload accounting across both API versions and aliases";
     uint64_t bytes=4096;
     EvaluationStore store(EvaluationStore::CaptureChannels([&](const auto& query,uint32_t mask,uint64_t,auto& out){auto data=Data(query,mask);data->retainedBytes=bytes;out=data;return MMS_OK;}),display);
-    EvaluationStore::Client client;const auto api=Bind(store,client);const auto old=store.Api12(client);const auto handle=Create(api);const auto info=Describe(api,handle);
+    EvaluationStore::Client client;const auto api=Bind(store,client);const auto old=store.Api(client);const auto handle=Create(api);const auto info=Describe(api,handle);
     CHECK(info.retainedBytes>=bytes&&client.bytes==info.retainedBytes);
     auto query=Query(info.retainedBytes-1);MmsHandle rejected=sentinel;CHECK(api.createSourceChannels(api.context,&query,display,&rejected)==MMS_E_MEMORY&&rejected==sentinel);
     const auto exact=Create(api,display,info.retainedBytes);CHECK(Describe(api,exact).retainedBytes==info.retainedBytes);CHECK(api.release(api.context,exact)==MMS_OK);
@@ -249,7 +249,7 @@ static void ConcurrentReads(){
     EvaluationStore store(EvaluationStore::CaptureChannels([](const auto& query,uint32_t mask,uint64_t,auto& out){out=Data(query,mask);return MMS_OK;}),display);
     EvaluationStore::Client client;const auto api=Bind(store,client);const auto handle=Create(api);const auto charged=client.bytes;std::atomic<unsigned> failed{0};std::array<std::thread,4> workers;
     try{for(unsigned i=0;i<4;++i)workers[i]=std::thread([&,i]{try{for(unsigned n=0;n<60;++n){MmsHandle alias=0;if(api.retain(api.context,handle,&alias)!=MMS_OK){++failed;continue;}
-        const auto table=store.Api13(client);MmsParentStateV1 state{};MmsParentSelectionV1 old{};
+        const auto table=store.Api(client);MmsParentStateV1 state{};MmsParentSelectionV1 old{};
         const auto status=table.sampleParentState(table.context,alias,i%2,{5,6},&state);const auto legacy=table.sampleParent(table.context,alias,i%2,{1,2},&old);
         if(status!=MMS_OK||legacy!=MMS_OK||!SameState(state,State(25))||old.target.generation!=target.generation||table.context!=api.context||table.sampleParentState!=api.sampleParentState)++failed;
         if(api.release(api.context,alias)!=MMS_OK)++failed;

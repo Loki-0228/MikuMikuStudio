@@ -282,12 +282,6 @@ struct Session {
                 required |= UINT64_C(1) << body.shape;
                 if (body.motion == Bullet3Kinematic) required |= MMS_PHYSICS_CAP_KINEMATIC;
             }
-            const MmsPhysicsSceneV1 baseScene{{sizeof(MmsPhysicsSceneV1), 1, 0},
-                static_cast<uint32_t>(bodies.size()), static_cast<uint32_t>(joints.size()),
-                bodies.data(), input.data(), joints.data()};
-            // Only a solver that advertised MMS_PHYSICS_CAP_MESH_HULLS may
-            // observe the extended create scene; every other solver keeps the
-            // exact 1.0 scene and its analytic primitives.
             const bool meshHulls = physics_solver::WantsMeshHulls(provider);
             std::vector<mesh_hull::Hull> hulls;
             std::vector<MmsPhysicsBodyHullV1> hullEntries;
@@ -300,42 +294,26 @@ struct Session {
                         hull.points.data()});
             }
             if (provider && settingsApplied != provider) {
-                // Engine-specific settings are per registration. Offer the
-                // persisted values once, before the solver's first world, so a
-                // plugin selected in an earlier session starts configured
-                // without opening the settings dialog.
                 const auto applied = physics_engine_settings::ApplyPersisted(provider);
                 if (applied != MMS_OK)
                     runtime_log::Trace("PHYSICS external solver %llu rejected persisted engine settings (%d)",
                                        static_cast<unsigned long long>(provider), int(applied));
                 settingsApplied = provider;
             }
-            if (meshHulls) {
-                MmsPhysicsSceneV1_1 extended{baseScene,
-                    static_cast<std::uint32_t>(hullEntries.size()),
-                    hullEntries.empty() ? nullptr : hullEntries.data()};
-                extended.base.h = {sizeof(MmsPhysicsSceneV1_1), 1, 1};
-                external = physics_solver::Create(provider, extended, required);
-            } else {
-                external = physics_solver::Create(provider, baseScene, required);
-            }
+            const MmsPhysicsSceneV1 scene{{sizeof(MmsPhysicsSceneV1), 1, 0},
+                static_cast<uint32_t>(bodies.size()), static_cast<uint32_t>(joints.size()),
+                bodies.data(), input.data(), joints.data(),
+                meshHulls ? static_cast<std::uint32_t>(hullEntries.size()) : 0u,
+                (meshHulls && !hullEntries.empty()) ? hullEntries.data() : nullptr};
+            external = physics_solver::Create(provider, scene, required);
             if (!external) return false;
         }
         if (!step.stateCount) return true;
         std::fill(output.begin(), output.end(), Bullet3State{});
         const MmsPhysicsStepV1 request{{sizeof(MmsPhysicsStepV1), 1, 0}, step.stateCount,
-            step.solverIterations, step.seconds, step.erp, step.cfm, 0, input.data(), output.data()};
-        // Only a solver that advertised MMS_PHYSICS_CAP_STEP_TIMING may
-        // observe the 1.3 record; everyone else keeps the exact 1.0 call.
-        bool stepped = false;
-        if (external->WantsStepTiming()) {
-            MmsPhysicsStepV1_1 extended{request, timing.timelineSpeed, timing.stepRateHz,
-                timing.referenceRateHz, timing.frameBudgetSeconds};
-            extended.base.h = {sizeof(MmsPhysicsStepV1_1), 1, 1};
-            stepped = external->Step(extended);
-        } else {
-            stepped = external->Step(request);
-        }
+            step.solverIterations, step.seconds, step.erp, step.cfm, 0, input.data(), output.data(),
+            timing.timelineSpeed, timing.stepRateHz, timing.referenceRateHz, timing.frameBudgetSeconds};
+        const bool stepped = external->Step(request);
         if (stepped && ValidateOutput(true)) return true;
         external.reset();
         if (!warnedExternal) {

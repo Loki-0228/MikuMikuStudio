@@ -21,11 +21,16 @@
 #include "mikumikustudio/legacy_mme_bootstrap.hpp"
 #include "mikumikustudio/legacy_mmd_plugin.hpp"
 #include "mikumikustudio/frame_presentation.hpp"
+#include "mikumikustudio/update_coordinator.hpp"
 #include "mikumikustudio/text_encoding.hpp"
 #include "mikumikustudio/d3dx_dyn.hpp"
 #include "mikumikustudio/mmv4mms.hpp"
 #include "mikumikustudio/antialias.hpp"
 #include "mikumikustudio/d3d12_native.hpp"
+#include "mikumikustudio/viewport_presentation_windows.hpp"
+#include "mikumikustudio/processor_settings.hpp"
+#include "mikumikustudio/graphics_runtime.hpp"
+#include <d3d12sdklayers.h>
 #include "mikumikustudio/viewport_render_scale.hpp"
 #include <MinHook.h>
 #include "mikumikustudio/build_profile.hpp"
@@ -84,6 +89,7 @@ void Check(bool ok, const char* what) {
 }
 
 #include "bone_gizmo_scene_checks.hpp"
+#include "dx12_delete_prompt_viewport_checks.inc"
 #include "model_delete_prompt_viewport_checks.inc"
 #if defined(REQUIRE_MME) && defined(_WIN64)
 #include "mme_save_pair_checks.inc"
@@ -1879,10 +1885,19 @@ int wmain(int argc, wchar_t** argv) {
     const bool savePair = argc > 3 && std::wcscmp(argv[3], L"--mme-save-pair") == 0;
     const bool panOrbit = argc > 3 && std::wcscmp(argv[3], L"--pan-orbit") == 0;
     const bool deletePrompt = argc > 3 && std::wcscmp(argv[3], L"--delete-prompt-view") == 0;
-    if ((panOrbit || deletePrompt) && argc == 5) {
+    const bool dx12DeletePrompt = argc > 3 && std::wcscmp(argv[3], L"--dx12-delete-prompt-view") == 0;
+    if (dx12DeletePrompt && argc != 5) return 2;
+    if ((panOrbit || deletePrompt || dx12DeletePrompt) && argc == 5) {
         constexpr auto& prefix = isolated_test_desktop::childOption;
         if (std::wcsncmp(argv[4], prefix, _countof(prefix)-1) != 0 ||
             !isolated_test_desktop::Start(argv[4]+_countof(prefix)-1, 0, nullptr).runHere) return 2;
+    }
+    if (dx12DeletePrompt) {
+        // The capture validator requires the debug layer before device enumeration.
+        Microsoft::WRL::ComPtr<ID3D12Debug> debug;
+        Check(SUCCEEDED(graphics_runtime::GetDebugInterface(IID_PPV_ARGS(&debug))),
+              "initialize the D3D12 capture validator before graphics startup");
+        debug->EnableDebugLayer();
     }
     if (savePair) {
 #if defined(REQUIRE_MME) && defined(_WIN64)
@@ -1943,8 +1958,8 @@ int wmain(int argc, wchar_t** argv) {
         return 3;
     }
     ShowWindow(app->MainWindow(), SW_HIDE);
-    if (deletePrompt) {
-        delete_prompt_viewport::Run(app,scenePath);
+    if (deletePrompt || dx12DeletePrompt) {
+        delete_prompt_viewport::Run(app,scenePath,dx12DeletePrompt);
         ShutdownCleanup(app); delete app; g_Block = nullptr;
         return 0;
     }

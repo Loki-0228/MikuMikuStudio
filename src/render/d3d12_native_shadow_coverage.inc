@@ -100,7 +100,7 @@
     void PrepareShadowCoverage(MMDApp& app, Frame& frame, unsigned slot, const gpu::Ticket& ticket,
         bool enabled, const float world[16], const D3DMATRIX& view, const D3DMATRIX& projection) {
         InitializeShadow();
-        const bool zplot = enabled && plugins::HasDx12MaterialSelectors(MMS_DX12_MATERIAL_ZPLOT_MINOR);
+        const bool zplot = enabled && plugins::HasDx12MaterialSelectors();
         if (!enabled) {
             frame.fittedShadowMatrix = {};
             const float origin[3]{};

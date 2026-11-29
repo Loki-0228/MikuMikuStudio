@@ -1,5 +1,6 @@
 #include "manifest.hpp"
 #include "json.hpp"
+#include "mikumikustudio/win32_file_path.hpp"
 
 #include <chrono>
 #include <cstdlib>
@@ -17,9 +18,34 @@ struct Installation {
     fs::path root = fs::temp_directory_path() / (L"mms-auto-" + std::to_wstring(GetCurrentProcessId()) +
         L"-" + std::to_wstring(GetTickCount64()) + L"-" + std::to_wstring(++serial));
     Installation() { Check(fs::create_directory(root), "isolated installation already exists"); }
-    ~Installation() { std::error_code error; fs::remove_all(root, error); }
+    ~Installation() { std::error_code error; fs::remove_all(mikumikustudio::win32_file_path::Extended(root), error); }
 };
 unsigned Installation::serial = 0;
+
+void LongPackage(const fs::path& source, const fs::path& dependency) {
+    using mikumikustudio::win32_file_path::Extended;
+    Installation install;
+    const auto root = install.root / std::wstring(120, L'a') / std::wstring(120, L'b');
+    const auto plugins = root / L"PLUGINS";
+    const auto package = plugins / L"LEGACY/third-party";
+    const auto entry = package / source.filename();
+    const auto adjacent = package / dependency.filename();
+    const auto cache = root / L"cache/plugins/legacy-discovery.json";
+    Check(entry.native().size() > MAX_PATH && cache.native().size() > MAX_PATH, "deep installation required");
+    Check(fs::create_directories(Extended(package)), "create unique long package");
+    fs::copy_file(source, Extended(entry));
+    fs::copy_file(dependency, Extended(adjacent));
+    for (bool warm : {false, true}) {
+        const auto found = Discover(plugins);
+        Check(found.errors.empty() && found.diagnostics.empty() && found.packages.size() == 1, "deep legacy plugin discovery");
+        const auto& m = found.packages.front();
+        Check(m.entry == entry && m.package == package && m.legacyProfile == "mmd_plugin_auto" &&
+            m.nativeDependencies == std::vector<fs::path>{adjacent}, "deep legacy entry/dependency identity");
+        Check(found.cachedDlls == (warm ? 2 : 0) && found.inspectedDlls == (warm ? 0 : 2), "deep discovery cache roundtrip");
+    }
+    std::cout << "PASS deep legacy source " << entry.native().size() << ", dependency " << adjacent.native().size()
+              << ", discovery cache " << cache.native().size() << " UTF-16 units, cold and warm\n";
+}
 
 struct Handle {
     HANDLE value = INVALID_HANDLE_VALUE;
@@ -99,6 +125,10 @@ void ConcurrentCacheReadWrite(const fs::path& legacyDll) {
 }
 int wmain(int argc, wchar_t** argv) {
     try {
+        if (argc == 4 && std::wstring_view(argv[1]) == L"--long-package") {
+            LongPackage(argv[2], argv[3]);
+            return 0;
+        }
         if (argc == 3 && std::wstring_view(argv[1]) == L"--cache-contention-only") {
             ConcurrentCacheReadWrite(argv[2]);
             return 0;

@@ -6,12 +6,12 @@
 
 namespace {
 struct ReferenceFake : MaterialFake {
-    MmsEvaluationApiV1_7 reference{};
+    MmsEvaluationApiV1 reference{};
     unsigned referenceCalls=0,tableCalls=0;
     int fault=0;
     MmsResult referenceResult=MMS_OK;
     ReferenceFake() {
-        std::memcpy(&reference,&material,sizeof(material));reference.h={sizeof(reference),1,7};
+        std::memcpy(&reference,&material,sizeof(material));reference.h={sizeof(reference),1,0};
         reference.getReferenceCapabilities=Caps17;reference.createReferenceSceneSource=Create17;
         reference.readMaterialReferences=Read17;reference.readToonTable=Table17;
     }
@@ -58,8 +58,8 @@ void CheckApi(const Api& api,uint16_t minor,const HostApi& hostApi){
 template<class Material,class HostApi>
 void CheckMaterialViews(const Material& material,const HostApi& hostApi){
     const auto& mesh=material.Mesh();
-    CheckApi(material.api(),6,hostApi);
-    CheckApi(mesh.api(),5,hostApi);
+    CheckApi(material.api(),0,hostApi);
+    CheckApi(mesh.api(),0,hostApi);
     CHECK(material.get()&&mesh.get()==material.get());
     CHECK(material.api().materialAt==hostApi.materialAt&&material.api().readFrameMaterials==hostApi.readFrameMaterials);
     CHECK(mesh.api().readBonePose==hostApi.readBonePose&&mesh.api().readMeshVertices==hostApi.readMeshVertices);
@@ -72,13 +72,13 @@ void PrefixViews(){
     CHECK(sdk::EvaluationReferenceServices::Query(fake.ReferenceHost(),referenceService)==MMS_OK);
     sdk::EvaluationReferenceSource source,retained;
     CHECK(referenceService.Capture(source)==MMS_OK);
-    CheckApi(source.api(),7,referenceTable);
+    CheckApi(source.api(),0,referenceTable);
     CheckMaterialViews(source.Material(),referenceTable);
     CHECK(source.get()==source.Material().get());
     CHECK(source.Retain(retained)==MMS_OK&&retained.get()!=source.get());
     sdk::EvaluationReferenceSource moved(std::move(retained));
     CHECK(!retained&&!retained.get());
-    CheckApi(moved.api(),7,referenceTable);
+    CheckApi(moved.api(),0,referenceTable);
     CheckMaterialViews(moved.Material(),referenceTable);
     CHECK(moved.get()==moved.Material().get());
     sdk::EvaluationMaterialFrame frame,retainedFrame;
@@ -92,7 +92,7 @@ void PrefixViews(){
     CHECK(retainedFrame.ReadMaterials(0,1,1,materials)==MMS_OK&&materials.size()==1&&materials[0].index==1);
     CHECK(retainedFrame.Mesh().ReadVertices(0,1,1,vertices)==MMS_OK&&vertices.size()==1&&vertices[0].position[0]==11.f);
     CHECK(retainedFrame.Release()==MMS_OK&&fake.Live()==0);
-    CheckApi(referenceService.api(),7,referenceTable);
+    CheckApi(referenceService.api(),0,referenceTable);
     CHECK(Same(referenceService.api().h,referenceTable.h)&&Same(fake.reference.h,referenceTable.h));
 
     stage="material prefix views";
@@ -107,7 +107,7 @@ void PrefixViews(){
     const auto handle=frame.detach();
     CHECK(handle&&!frame&&detachedApi.release(detachedApi.context,handle)==MMS_OK);
     CHECK(materialSource.Release()==MMS_OK&&fake.Live()==0);
-    CheckApi(materialService.api(),6,materialTable);
+    CheckApi(materialService.api(),0,materialTable);
     CHECK(Same(materialService.api().h,materialTable.h)&&Same(fake.material.h,materialTable.h));
 }
 
@@ -129,27 +129,27 @@ void CheckCompatibleQuery(const MmsHostV1& host,Api& hostApi,uint16_t minor){
 
 void CompatibleQueries(){
     stage="compatible queries";ReferenceFake fake;
-    CheckCompatibleQuery<sdk::EvaluationServices,sdk::EvaluationSceneSource>(fake.Host(),fake.table,4);
-    CheckCompatibleQuery<sdk::EvaluationMeshServices,sdk::EvaluationMeshSource>(fake.MeshHost(),fake.mesh,5);
-    CheckCompatibleQuery<sdk::EvaluationMaterialServices,sdk::EvaluationMaterialSource>(fake.MaterialHost(),fake.material,6);
-    CheckCompatibleQuery<sdk::EvaluationReferenceServices,sdk::EvaluationReferenceSource>(fake.ReferenceHost(),fake.reference,7);
+    CheckCompatibleQuery<sdk::EvaluationServices,sdk::EvaluationSceneSource>(fake.Host(),fake.table,0);
+    CheckCompatibleQuery<sdk::EvaluationMeshServices,sdk::EvaluationMeshSource>(fake.MeshHost(),fake.mesh,0);
+    CheckCompatibleQuery<sdk::EvaluationMaterialServices,sdk::EvaluationMaterialSource>(fake.MaterialHost(),fake.material,0);
+    CheckCompatibleQuery<sdk::EvaluationReferenceServices,sdk::EvaluationReferenceSource>(fake.ReferenceHost(),fake.reference,0);
     CHECK(fake.Live()==0);
 }
 
 void InternalLeasePrefix(){
-    // Mesh wrappers store a separate 1.4 lease table without exposing it via api().
+    // Mesh wrappers keep the unified 1.0 API table without altering api().
     stage="internal lease prefix";MeshFake fake;
-    CheckApi(sdk::evaluation_detail::Prefix(fake.mesh),4,fake.mesh);
+    CheckApi(fake.mesh,0,fake.mesh);
 }
 
 void SignedSceneSdk() {
     stage = "signed scene SDK";
     struct SignedFake : ReferenceFake {
-        MmsEvaluationApiV1_20 signedScene{};
+        MmsEvaluationApiV1 signedScene{};
         uint32_t kind = UINT32_MAX;
     } fake;
     std::memcpy(&fake.signedScene, &fake.reference, sizeof(fake.reference));
-    *reinterpret_cast<MmsHeader*>(&fake.signedScene) = {sizeof(fake.signedScene), 1, 20};
+    *reinterpret_cast<MmsHeader*>(&fake.signedScene) = {sizeof(fake.signedScene), 1, 0};
     fake.signedScene.createSignedSceneSource = [](void* context, const MmsEvaluationSignedSceneQueryV1* query,
         MmsHandle* out) {
         auto& state = *static_cast<SignedFake*>(context);
@@ -169,7 +169,7 @@ void SignedSceneSdk() {
     host.queryService = [](void* context, MmsString name, uint32_t major, uint32_t minor, uint32_t bytes, void* out) {
         auto& state = *static_cast<SignedFake*>(context);
         CHECK(name.bytes == 18 && !std::memcmp(name.data, "mms.scene.evaluate", 18));
-        CHECK(major == 1 && minor == 20 && bytes == sizeof(state.signedScene));
+        CHECK(major == 1 && minor == 0 && bytes == sizeof(state.signedScene));
         std::memcpy(out, &state.signedScene, bytes);
         return MMS_OK;
     };
@@ -211,21 +211,21 @@ void SignedSceneSdk() {
 void EnvironmentMotionSdk() {
     stage = "environment motion SDK";
     struct EnvironmentFake : Fake {
-        MmsEvaluationApiV1_21 table21;
-        MmsEvaluationApiV1_22 table22;
-        MmsEvaluationApiV1_23 table23;
-        MmsEvaluationApiV1_24 table24;
-        MmsEvaluationApiV1_25 table25;
+        MmsEvaluationApiV1 table21;
+        MmsEvaluationApiV1 table22;
+        MmsEvaluationApiV1 table23;
+        MmsEvaluationApiV1 table24;
+        MmsEvaluationApiV1 table25;
         MmsEnvironmentMotionSampleV1 sample{};
         MmsEnvironmentTailInfoV1 tail{H<MmsEnvironmentTailInfoV1>(), MMS_ENVIRONMENT_SHADOW,
             MMS_ENVIRONMENT_CURVE_LEGACY, 0, 0};
         unsigned writes = 0, curveWrites = 0, positiveWrites = 0, positiveRemovals = 0;
         unsigned tailWrites = 0, tailModeChanges = 0;
-        bool supportsCurveWrite = true, supportsPositiveCurveWrite = true, supportsTail = true;
+        bool queryRejectsVersion = false;
     } fake;
     std::memset(&fake.table21, 0, sizeof(fake.table21));
     std::memcpy(&fake.table21, &fake.table, sizeof(fake.table));
-    *reinterpret_cast<MmsHeader*>(&fake.table21) = {sizeof(fake.table21), 1, 21};
+    fake.table21.h = H<MmsEvaluationApiV1>();
     fake.table21.createEnvironmentMotionSource = Fake::Create;
     fake.table21.describeEnvironmentMotion = [](void* context, MmsHandle handle, MmsEnvironmentMotionInfoV1* out) {
         CHECK(Fake::Self(context).Find(handle) && Same(out->h, H<MmsEnvironmentMotionInfoV1>()));
@@ -249,8 +249,8 @@ void EnvironmentMotionSdk() {
         *out = state.sample;
         return MMS_OK;
     };
-    fake.table22.base = fake.table21;
-    *reinterpret_cast<MmsHeader*>(&fake.table22) = {sizeof(fake.table22), 1, 22};
+    fake.table22 = fake.table21;
+    fake.table22.h = H<MmsEvaluationApiV1>();
     fake.table22.replaceEnvironmentMotionRange = [](void* context, MmsHandle handle,
         const MmsEnvironmentMotionReplaceV1* edit) {
         auto& state = *static_cast<EnvironmentFake*>(context);
@@ -263,8 +263,8 @@ void EnvironmentMotionSdk() {
         ++state.writes;
         return MMS_E_STALE;
     };
-    fake.table23.base = fake.table22;
-    *reinterpret_cast<MmsHeader*>(&fake.table23) = {sizeof(fake.table23), 1, 23};
+    fake.table23 = fake.table22;
+    fake.table23.h = H<MmsEvaluationApiV1>();
     fake.table23.replaceNegativeEnvironmentCurves = [](void* context, MmsHandle handle,
         const MmsEnvironmentCurveReplaceV1* request) {
         auto& state = *static_cast<EnvironmentFake*>(context);
@@ -285,8 +285,8 @@ void EnvironmentMotionSdk() {
             points[1].value == .25 && points[1].inSlope == .5);
         return ++state.curveWrites == 1 ? MMS_E_STALE : MMS_OK;
     };
-    fake.table24.base = fake.table23;
-    *reinterpret_cast<MmsHeader*>(&fake.table24) = {sizeof(fake.table24), 1, 24};
+    fake.table24 = fake.table23;
+    fake.table24.h = H<MmsEvaluationApiV1>();
     fake.table24.replacePositiveEnvironmentCurves = [](void* context, MmsHandle handle,
         const MmsPositiveEnvironmentCurvesV1* request) {
         auto& state = *static_cast<EnvironmentFake*>(context);
@@ -309,8 +309,8 @@ void EnvironmentMotionSdk() {
             points[1].value == .125 && points[1].outWeight == .25);
         return ++state.positiveWrites == 1 ? MMS_E_STALE : MMS_OK;
     };
-    fake.table25.base = fake.table24;
-    *reinterpret_cast<MmsHeader*>(&fake.table25) = {sizeof(fake.table25), 1, 25};
+    fake.table25 = fake.table24;
+    fake.table25.h = H<MmsEvaluationApiV1>();
     fake.table25.describeEnvironmentTail = [](void* context, MmsHandle handle, uint32_t track,
         MmsEnvironmentTailInfoV1* out) {
         auto& state = *static_cast<EnvironmentFake*>(context);
@@ -342,26 +342,9 @@ void EnvironmentMotionSdk() {
     host.queryService = [](void* context, MmsString name, uint32_t major, uint32_t minor, uint32_t bytes, void* out) {
         const auto& state = *static_cast<EnvironmentFake*>(context);
         CHECK(name.bytes == 18 && !std::memcmp(name.data, "mms.scene.evaluate", 18));
-        CHECK(major == 1);
-        if (minor == 21) {
-            CHECK(bytes == sizeof(state.table21));
-            std::memcpy(out, &state.table21, bytes);
-        } else if (minor == 22) {
-            CHECK(bytes == sizeof(state.table22));
-            std::memcpy(out, &state.table22, bytes);
-        } else if (minor == 23) {
-            CHECK(bytes == sizeof(state.table23));
-            if (!state.supportsCurveWrite) return MMS_E_VERSION;
-            std::memcpy(out, &state.table23, bytes);
-        } else if (minor == 24) {
-            CHECK(bytes == sizeof(state.table24));
-            if (!state.supportsPositiveCurveWrite) return MMS_E_VERSION;
-            std::memcpy(out, &state.table24, bytes);
-        } else {
-            CHECK(minor == 25 && bytes == sizeof(state.table25));
-            if (!state.supportsTail) return MMS_E_VERSION;
-            std::memcpy(out, &state.table25, bytes);
-        }
+        CHECK(major == 1 && minor == 0 && bytes == sizeof(state.table25));
+        if (state.queryRejectsVersion) return MMS_E_VERSION;
+        std::memcpy(out, &state.table25, bytes);
         return MMS_OK;
     };
     sdk::EvaluationEnvironmentMotionServices service;
@@ -387,25 +370,18 @@ void EnvironmentMotionSdk() {
     fake.sample.gravity.noiseEnabled = 2;
     CHECK(retained.Sample({-7, 20}, sample, MMS_ENVIRONMENT_INTERPOLATE_ADJACENT_SHADOW) == MMS_E_FAILED &&
         sample.gravity.noise == -13 && sample.gravity.noiseEnabled == 0);
-    CHECK(retained.ReplaceRange(MMS_ENVIRONMENT_SHADOW, -4, 0, keys) == MMS_E_UNSUPPORTED && !fake.writes);
-    CHECK(retained.ReplaceNegativeCurves(MMS_ENVIRONMENT_SHADOW, nullptr, 0) == MMS_E_UNSUPPORTED && !fake.curveWrites);
     CHECK(retained.Release() == MMS_OK && !fake.Live());
     CHECK(sdk::EvaluationEnvironmentMotionServices::QueryWrite(host, service) == MMS_OK);
     CHECK(service.Capture(source) == MMS_OK && source.Retain(retained) == MMS_OK && source.Release() == MMS_OK);
     CHECK(retained.ReplaceRange(MMS_ENVIRONMENT_SHADOW, -4, 0, keys) == MMS_E_STALE && fake.writes == 1);
-    fake.supportsCurveWrite = false;
+    fake.queryRejectsVersion = true;
     CHECK(sdk::EvaluationEnvironmentMotionServices::QueryCurveWrite(host, service) == MMS_E_VERSION);
-    CHECK(service.Capture(source) == MMS_OK && source.ReplaceRange(MMS_ENVIRONMENT_SHADOW, -4, 0, keys) == MMS_E_STALE);
-    CHECK(source.ReplaceNegativeCurves(MMS_ENVIRONMENT_SHADOW, nullptr, 0) == MMS_E_UNSUPPORTED &&
-        source.Release() == MMS_OK && !fake.curveWrites);
-
-    fake.supportsCurveWrite = true;
-    const auto curveWrite = fake.table23.replaceNegativeEnvironmentCurves;
-    fake.table23.replaceNegativeEnvironmentCurves = nullptr;
+    fake.queryRejectsVersion = false;
+    const auto curveWrite = fake.table25.replaceNegativeEnvironmentCurves;
+    fake.table25.replaceNegativeEnvironmentCurves = nullptr;
     CHECK(sdk::EvaluationEnvironmentMotionServices::QueryCurveWrite(host, service) == MMS_E_UNSUPPORTED);
-    fake.table23.replaceNegativeEnvironmentCurves = curveWrite;
+    fake.table25.replaceNegativeEnvironmentCurves = curveWrite;
     CHECK(sdk::EvaluationEnvironmentMotionServices::QueryCurveWrite(host, service) == MMS_OK);
-    CHECK(retained.ReplaceNegativeCurves(MMS_ENVIRONMENT_SHADOW, nullptr, 0) == MMS_E_UNSUPPORTED && !fake.curveWrites);
     CHECK(retained.Release() == MMS_OK && !fake.Live());
     CHECK(retained.ReplaceRange(MMS_ENVIRONMENT_SHADOW, -4, 0, keys) == MMS_E_NOT_READY);
 
@@ -423,7 +399,7 @@ void EnvironmentMotionSdk() {
     CHECK(source.ReplaceNegativeCurves(MMS_ENVIRONMENT_SHADOW, &edit, 1) == MMS_E_NOT_READY);
     CHECK(service.Capture(source) == MMS_OK && source.Retain(retained) == MMS_OK && source.Release() == MMS_OK);
     const auto handle = retained.handle();
-    CHECK(retained.ReplaceRange(MMS_ENVIRONMENT_SHADOW, -4, 0, keys) == MMS_E_STALE && fake.writes == 3);
+    CHECK(retained.ReplaceRange(MMS_ENVIRONMENT_SHADOW, -4, 0, keys) == MMS_E_STALE && fake.writes == 2);
     CHECK(retained.ReplaceNegativeCurves(MMS_ENVIRONMENT_SHADOW, &edit, 1) == MMS_E_STALE &&
         retained.handle() == handle && fake.Live() == 1);
     CHECK(retained.ReplaceNegativeCurves(MMS_ENVIRONMENT_SHADOW, &edit, 1) == MMS_OK &&
@@ -439,31 +415,25 @@ void EnvironmentMotionSdk() {
     const MmsEnvironmentCurveLaneV1 positiveLanes[]{
         {H<MmsEnvironmentCurveLaneV1>(), 0, 0, {positiveModes, 2, sizeof(MmsEnvironmentCurvePointV1), 1}},
         {H<MmsEnvironmentCurveLaneV1>(), 1, 0, {positiveDistances, 2, sizeof(MmsEnvironmentCurvePointV1), 1}}};
-    CHECK(retained.ReplacePositiveCurves(MMS_ENVIRONMENT_SHADOW, positiveLanes, 2) == MMS_E_UNSUPPORTED);
-    CHECK(retained.RemovePositiveCurves(MMS_ENVIRONMENT_SHADOW) == MMS_E_UNSUPPORTED);
     CHECK(source.RemovePositiveCurves(MMS_ENVIRONMENT_SHADOW) == MMS_E_NOT_READY);
-    fake.supportsPositiveCurveWrite = false;
+    fake.queryRejectsVersion = true;
     CHECK(sdk::EvaluationEnvironmentMotionServices::QueryPositiveCurveWrite(host, service) == MMS_E_VERSION);
-    CHECK(service.Capture(source) == MMS_OK && source.ReplaceNegativeCurves(MMS_ENVIRONMENT_SHADOW, &edit, 1) == MMS_OK);
-    CHECK(source.RemovePositiveCurves(MMS_ENVIRONMENT_SHADOW) == MMS_E_UNSUPPORTED && source.Release() == MMS_OK);
-    fake.supportsPositiveCurveWrite = true;
-    const auto positiveWrite = fake.table24.replacePositiveEnvironmentCurves;
-    fake.table24.replacePositiveEnvironmentCurves = nullptr;
+    fake.queryRejectsVersion = false;
+    const auto positiveWrite = fake.table25.replacePositiveEnvironmentCurves;
+    fake.table25.replacePositiveEnvironmentCurves = nullptr;
     CHECK(sdk::EvaluationEnvironmentMotionServices::QueryPositiveCurveWrite(host, service) == MMS_E_UNSUPPORTED);
-    fake.table24.replacePositiveEnvironmentCurves = positiveWrite;
-    auto& header24 = *reinterpret_cast<MmsHeader*>(&fake.table24);
-    header24.size = sizeof(fake.table23);
+    fake.table25.replacePositiveEnvironmentCurves = positiveWrite;
+    auto& header25 = *reinterpret_cast<MmsHeader*>(&fake.table25);
+    header25.size = sizeof(fake.table25) - 1;
     CHECK(sdk::EvaluationEnvironmentMotionServices::QueryPositiveCurveWrite(host, service) == MMS_E_VERSION);
-    header24.size = sizeof(fake.table24);
+    header25.size = sizeof(fake.table25);
     CHECK(sdk::EvaluationEnvironmentMotionServices::QueryPositiveCurveWrite(host, service) == MMS_OK);
-    CHECK(retained.RemovePositiveCurves(MMS_ENVIRONMENT_SHADOW) == MMS_E_UNSUPPORTED &&
-        !fake.positiveWrites && !fake.positiveRemovals);
     CHECK(retained.Release() == MMS_OK && !fake.Live());
 
     CHECK(service.Capture(source) == MMS_OK && source.Retain(retained) == MMS_OK && source.Release() == MMS_OK);
     const auto positiveHandle = retained.handle();
-    CHECK(retained.ReplaceRange(MMS_ENVIRONMENT_SHADOW, -4, 0, keys) == MMS_E_STALE && fake.writes == 4);
-    CHECK(retained.ReplaceNegativeCurves(MMS_ENVIRONMENT_SHADOW, &edit, 1) == MMS_OK && fake.curveWrites == 4);
+    CHECK(retained.ReplaceRange(MMS_ENVIRONMENT_SHADOW, -4, 0, keys) == MMS_E_STALE && fake.writes == 3);
+    CHECK(retained.ReplaceNegativeCurves(MMS_ENVIRONMENT_SHADOW, &edit, 1) == MMS_OK && fake.curveWrites == 3);
     CHECK(retained.ReplacePositiveCurves(MMS_ENVIRONMENT_SHADOW, positiveLanes, 2) == MMS_E_STALE &&
         retained.handle() == positiveHandle && fake.Live() == 1);
     CHECK(retained.ReplacePositiveCurves(MMS_ENVIRONMENT_SHADOW, positiveLanes, 2) == MMS_OK && fake.positiveWrites == 2);
@@ -472,21 +442,15 @@ void EnvironmentMotionSdk() {
 
     stage = "environment tail SDK";
     MmsEnvironmentTailInfoV1 tail = Poison<MmsEnvironmentTailInfoV1>();
-    CHECK(retained.DescribeTail(MMS_ENVIRONMENT_SHADOW, tail) == MMS_E_UNSUPPORTED && Unchanged(tail));
-    CHECK(retained.ReplaceTailCurves(MMS_ENVIRONMENT_SHADOW, MMS_ENVIRONMENT_CURVE_LEGACY) == MMS_E_UNSUPPORTED);
     CHECK(source.DescribeTail(MMS_ENVIRONMENT_SHADOW, tail) == MMS_E_NOT_READY && Unchanged(tail));
-    fake.supportsTail = false;
+    fake.queryRejectsVersion = true;
     CHECK(sdk::EvaluationEnvironmentMotionServices::QueryTail(host, service) == MMS_E_VERSION);
-    CHECK(service.Capture(source) == MMS_OK && source.RemovePositiveCurves(MMS_ENVIRONMENT_SHADOW) == MMS_OK);
-    CHECK(source.DescribeTail(MMS_ENVIRONMENT_SHADOW, tail) == MMS_E_UNSUPPORTED &&
-        source.Release() == MMS_OK && Unchanged(tail));
-    fake.supportsTail = true;
+    fake.queryRejectsVersion = false;
     const auto describeTail = fake.table25.describeEnvironmentTail;
     fake.table25.describeEnvironmentTail = nullptr;
     CHECK(sdk::EvaluationEnvironmentMotionServices::QueryTail(host, service) == MMS_E_UNSUPPORTED);
     fake.table25.describeEnvironmentTail = describeTail;
     CHECK(sdk::EvaluationEnvironmentMotionServices::QueryTail(host, service) == MMS_OK);
-    CHECK(retained.DescribeTail(MMS_ENVIRONMENT_SHADOW, tail) == MMS_E_UNSUPPORTED && Unchanged(tail));
     CHECK(retained.Release() == MMS_OK && !fake.Live());
 
     CHECK(service.Capture(source) == MMS_OK && source.Retain(retained) == MMS_OK && source.Release() == MMS_OK);
@@ -518,8 +482,8 @@ void EnvironmentMotionSdk() {
         {H<MmsEnvironmentCurveLaneV1>(), 0, 0, {tailModes, 2, sizeof(MmsEnvironmentCurvePointV1), 1}},
         {H<MmsEnvironmentCurveLaneV1>(), 1, 0, {tailDistances, 2, sizeof(MmsEnvironmentCurvePointV1), 1}}};
     const auto tailHandle = retained.handle();
-    CHECK(retained.ReplaceRange(MMS_ENVIRONMENT_SHADOW, -4, 0, keys) == MMS_E_STALE && fake.writes == 5);
-    CHECK(retained.ReplaceNegativeCurves(MMS_ENVIRONMENT_SHADOW, &edit, 1) == MMS_OK && fake.curveWrites == 5);
+    CHECK(retained.ReplaceRange(MMS_ENVIRONMENT_SHADOW, -4, 0, keys) == MMS_E_STALE && fake.writes == 4);
+    CHECK(retained.ReplaceNegativeCurves(MMS_ENVIRONMENT_SHADOW, &edit, 1) == MMS_OK && fake.curveWrites == 4);
     CHECK(retained.ReplacePositiveCurves(MMS_ENVIRONMENT_SHADOW, positiveLanes, 2) == MMS_OK && fake.positiveWrites == 3);
     CHECK(retained.ReplaceTailCurves(MMS_ENVIRONMENT_SHADOW, MMS_ENVIRONMENT_CURVE_AUTHORED, tailLanes, 2) ==
         MMS_E_STALE && retained.handle() == tailHandle && fake.Live() == 1);
@@ -536,7 +500,7 @@ void EnvironmentMotionSdk() {
 void References(){
     stage="reference sdk";ReferenceFake fake;sdk::EvaluationReferenceServices service;
     CHECK(sdk::EvaluationReferenceServices::Query(fake.ReferenceHost(),service)==MMS_OK&&service.ready());
-    CHECK(fake.queryMajor==1&&fake.queryMinor==7&&fake.queryBytes==sizeof(MmsEvaluationApiV1_7)&&fake.queriedName);
+    CHECK(fake.queryMajor==1&&fake.queryMinor==0&&fake.queryBytes==sizeof(MmsEvaluationApiV1)&&fake.queriedName);
     MmsEvaluationReferenceCapsV1 caps{};CHECK(service.Capabilities(caps)==MMS_OK&&caps.flags==MMS_EVALUATION_REFERENCE_CAP_RUNTIME_FIELDS);
     auto badCaps=Poison<MmsEvaluationReferenceCapsV1>();fake.fault=1;CHECK(service.Capabilities(badCaps)==MMS_E_FAILED&&Unchanged(badCaps));fake.fault=0;
     sdk::EvaluationReferenceSource source;CHECK(service.Capture(source,1234)==MMS_OK&&source.get());
@@ -544,15 +508,15 @@ void References(){
     // Borrowed C tables describe their own prefix, with the same callbacks and
     // context as a direct C query for that version and the same source handle.
     CheckApiTable(source.api(),fake.reference);
-    CheckApiTable(source.Material().api(),fake.material);
-    CheckApiTable(source.Material().Mesh().api(),fake.mesh);
+    CheckApiTable(source.Material().api(),fake.reference);
+    CheckApiTable(source.Material().Mesh().api(),fake.reference);
     MmsEvaluationMaterialIdV1 id{};
     const auto& material=source.Material().api();
     CHECK(material.materialAt(material.context,source.get(),0,1,&id)==MMS_OK&&id.material.hi==201);
     sdk::EvaluationMaterialFrame frame;
     CHECK(source.Material().Evaluate({1,2},frame)==MMS_OK&&frame.Mesh().get()==frame.get());
-    CheckApiTable(frame.api(),fake.material);
-    CheckApiTable(frame.Mesh().api(),fake.mesh);
+    CheckApiTable(frame.api(),fake.reference);
+    CheckApiTable(frame.Mesh().api(),fake.reference);
     std::vector<MmsEvaluationMaterialV1> values;
     CHECK(frame.ReadMaterials(0,1,1,values)==MMS_OK&&values.size()==1&&values[0].material.hi==201);
     CHECK(frame.Release()==MMS_OK);
@@ -565,25 +529,25 @@ void References(){
     for(int fault:{10,11}){fake.fault=fault;CHECK(source.ReadToonTable(0,poisonTable)==(fault==10?MMS_E_VERSION:MMS_E_FAILED)&&Unchanged(poisonTable));}
     fake.fault=0;fake.referenceResult=MMS_E_CANCELLED;CHECK(source.ReadMaterialReferences(0,1,poisonRefs)==MMS_E_CANCELLED&&Unchanged(poisonRefs));fake.referenceResult=MMS_OK;
     sdk::EvaluationReferenceSource retained;CHECK(source.Retain(retained)==MMS_OK&&retained.get()!=source.get());
-    CheckApiTable(retained.Material().api(),fake.material);
-    CheckApiTable(retained.Material().Mesh().api(),fake.mesh);
+    CheckApiTable(retained.Material().api(),fake.reference);
+    CheckApiTable(retained.Material().Mesh().api(),fake.reference);
     CHECK(source.Retain(retained)==MMS_E_BUSY);
     const auto original=source.get();fake.results[Release]=MMS_E_BUSY;CHECK(source.Release()==MMS_E_BUSY&&source.get()==original);
     fake.results[Release]=MMS_OK;CHECK(source.Release()==MMS_OK&&!source);
     CHECK(retained.ReadToonTable(0,table)==MMS_OK&&retained.Release()==MMS_OK&&fake.Live()==0);
     sdk::EvaluationReferenceServices preserved=service;fake.queryResult=MMS_E_VERSION;
     CHECK(sdk::EvaluationReferenceServices::Query(fake.ReferenceHost(),preserved)==MMS_E_VERSION&&preserved.ready());
-    Fake old;sdk::EvaluationReferenceServices absent;CHECK(sdk::EvaluationReferenceServices::Query(old.Host(),absent)==MMS_E_VERSION&&!absent.ready());
+    Fake old;sdk::EvaluationReferenceServices absent;CHECK(sdk::EvaluationReferenceServices::Query(old.Host(),absent)==MMS_E_UNSUPPORTED&&!absent.ready());
 }
 
 struct BoneMotionFake : ReferenceFake {
-    MmsEvaluationApiV1_8 motion{};
+    MmsEvaluationApiV1 motion{};
     MmsEvaluationSourceQueryV1 motionQuery{};
     unsigned keyReads=0;
 
     BoneMotionFake() {
-        motion.base=reference;
-        motion.base.h={sizeof(motion),1,8};
+        motion=reference;
+        motion.h={sizeof(motion),1,0};
         motion.createBoneMotionSource=CreateMotion;
         motion.describeBoneMotion=Info;
         motion.boneMotionTrackAt=Track;
@@ -678,17 +642,17 @@ void BoneMotion(){
     static_assert(std::is_nothrow_move_constructible_v<decltype(source)>);
     CHECK(!service.ready() && service.Capture(source)==MMS_E_NOT_READY);
     CHECK(sdk::EvaluationBoneMotionServices::Query(fake.MotionHost(),service)==MMS_OK && service.ready());
-    CHECK(fake.queryMajor==1 && fake.queryMinor==8 && fake.queryBytes==sizeof(fake.motion) && fake.queriedName);
+    CHECK(fake.queryMajor==1 && fake.queryMinor==0 && fake.queryBytes==sizeof(fake.motion) && fake.queriedName);
     CHECK(Same(service.api(),fake.motion));
     const auto advertised=MmsHeader{sizeof(fake.motion)+8,1,9};
-    fake.motion.base.h=advertised;
+    fake.motion.h=advertised;
     CHECK(sdk::EvaluationBoneMotionServices::Query(fake.MotionHost(),service)==MMS_OK);
-    CHECK(service.api().base.h.size==sizeof(fake.motion) && service.api().base.h.minor==8 && Same(fake.motion.base.h,advertised));
+    CHECK(service.api().h.size==sizeof(fake.motion) && service.api().h.minor==0 && Same(fake.motion.h,advertised));
     const auto negotiated=service.api();
     fake.motion.boneMotionIkAt=nullptr;
     CHECK(sdk::EvaluationBoneMotionServices::Query(fake.MotionHost(),service)==MMS_E_UNSUPPORTED && Same(service.api(),negotiated));
     Fake older;
-    CHECK(sdk::EvaluationBoneMotionServices::Query(older.Host(),service)==MMS_E_VERSION && Same(service.api(),negotiated));
+    CHECK(sdk::EvaluationBoneMotionServices::Query(older.Host(),service)==MMS_E_UNSUPPORTED && Same(service.api(),negotiated));
 
     const MmsObjectRef selected{{17,71},4};
     fake.results[Capture]=MMS_E_CANCELLED;
@@ -750,7 +714,7 @@ void BoneMotion(){
     CHECK(moved.Release()==MMS_OK && !moved && moved.Info(info)==MMS_E_NOT_READY);
     std::thread worker([&]{CHECK(held.ReadKeys(0,2,keys)==MMS_OK && preserved());});
     worker.join();
-    const auto leaseApi=held.api().base;
+    const auto leaseApi=held.api();
     const auto detached=held.detach();
     CHECK(!held && detached && leaseApi.release(leaseApi.context,detached)==MMS_OK && fake.Live()==0);
     {
@@ -762,8 +726,8 @@ void BoneMotion(){
 void CameraMotionSdk() {
     stage = "camera motion sampling and editing SDK";
     struct CameraHost : Fake {
-        MmsEvaluationApiV1_19 camera{};
-        uint16_t available = 13;
+        MmsEvaluationApiV1 camera{};
+        bool allowVersion = true;
         unsigned edits = 0, samples = 0, nativeCaptures = 0, authoredCaptures = 0, curveWrites = 0;
         MmsResult sampleResult = MMS_OK, authoredResult = MMS_OK, curveResult = MMS_OK;
         MmsCameraMotionSampleV1 sample{};
@@ -775,11 +739,11 @@ void CameraMotionSdk() {
         unsigned transforms = 0;
     } fake;
     std::memcpy(&fake.camera, &fake.table, sizeof(fake.table));
-    auto& positiveTable = fake.camera.base;
-    auto& negativeTable = positiveTable.base;
-    auto& authoredTable = negativeTable.base;
-    auto& samplingTable = authoredTable.base;
-    auto& keyTable = samplingTable.base.base;
+    auto& positiveTable = fake.camera;
+    auto& negativeTable = positiveTable;
+    auto& authoredTable = negativeTable;
+    auto& samplingTable = authoredTable;
+    auto& keyTable = samplingTable;
     keyTable.createCameraMotionSource = [](void* context, const MmsEvaluationSceneQueryV1* query, MmsHandle* out) {
         ++static_cast<CameraHost*>(context)->nativeCaptures;
         return Fake::Create(context, query, out);
@@ -788,7 +752,7 @@ void CameraMotionSdk() {
     keyTable.readCameraMotionKeys = [](void*, MmsHandle, uint32_t, uint32_t, MmsCameraMotionKeyV1*) {
         return MMS_E_UNSUPPORTED;
     };
-    samplingTable.base.replaceSignedCameraMotionRange = [](void* context, MmsHandle handle, const MmsCameraMotionReplaceV1* edit) {
+    samplingTable.replaceSignedCameraMotionRange = [](void* context, MmsHandle handle, const MmsCameraMotionReplaceV1* edit) {
         auto& host = *static_cast<CameraHost*>(context);
         CHECK(host.Find(handle) && edit && Same(edit->h, H<MmsCameraMotionReplaceV1>()));
         CHECK(edit->firstFrame == -12 && edit->lastFrame == -4 && !edit->keys.data && !edit->keys.count);
@@ -847,38 +811,28 @@ void CameraMotionSdk() {
     auto host = fake.Host();
     host.queryService = [](void* context, MmsString name, uint32_t major, uint32_t minor, uint32_t bytes, void* out) {
         auto& state = *static_cast<CameraHost*>(context);
-        CHECK(major == 1 && name.bytes == 18 && !std::memcmp(name.data, "mms.scene.evaluate", 18));
-        CHECK(minor >= 13 && minor <= 19);
-        CHECK(bytes == (minor == 13 ? sizeof(MmsEvaluationApiV1_13) : minor == 14 ? sizeof(MmsEvaluationApiV1_14) :
-            minor == 15 ? sizeof(MmsEvaluationApiV1_15) : minor == 16 ? sizeof(MmsEvaluationApiV1_16) :
-            minor == 17 ? sizeof(MmsEvaluationApiV1_17) : minor == 18 ? sizeof(MmsEvaluationApiV1_18) :
-            sizeof(MmsEvaluationApiV1_19)));
-        if (minor > state.available) return MMS_E_VERSION;
+        CHECK(major == 1 && minor == 0 && bytes == sizeof(state.camera) && name.bytes == 18 &&
+            !std::memcmp(name.data, "mms.scene.evaluate", 18));
+        if (!state.allowVersion) return MMS_E_VERSION;
         std::memcpy(out, &state.camera, bytes);
-        *static_cast<MmsHeader*>(out) = state.available >= 18 ? MmsHeader{state.available == 18 ?
-            sizeof(MmsEvaluationApiV1_18) : sizeof(state.camera), 1, state.available} :
-            MmsHeader{bytes, 1, uint16_t(minor)};
+        *static_cast<MmsHeader*>(out) = MmsHeader{sizeof(state.camera), 1, 0};
         return MMS_OK;
     };
     sdk::EvaluationCameraMotionServices service;
-    sdk::EvaluationCameraMotionSource readOnly, writable, source, retained;
+    sdk::EvaluationCameraMotionSource writable, source, retained;
     constexpr MmsTime time{-11, 60};
     auto out = Poison<MmsCameraMotionSampleV1>();
-    CHECK(sdk::EvaluationCameraMotionServices::Query(host, service) == MMS_OK);
+    fake.allowVersion = false;
+    CHECK(sdk::EvaluationCameraMotionServices::Query(host, service) == MMS_E_VERSION);
     CHECK(sdk::EvaluationCameraMotionServices::QueryWritable(host, service) == MMS_E_VERSION);
     CHECK(sdk::EvaluationCameraMotionServices::QuerySampling(host, service) == MMS_E_VERSION);
-    CHECK(service.Capture(readOnly) == MMS_OK && readOnly.ReplaceRange(-12, -4, nullptr, 0) == MMS_E_UNSUPPORTED);
-    CHECK(readOnly.Sample(time, out) == MMS_E_UNSUPPORTED && Unchanged(out));
-    fake.available = 14;
+    fake.allowVersion = true;
     CHECK(sdk::EvaluationCameraMotionServices::QueryWritable(host, service) == MMS_OK);
-    CHECK(sdk::EvaluationCameraMotionServices::QuerySampling(host, service) == MMS_E_VERSION);
-    CHECK(service.Capture(writable) == MMS_OK && writable.Sample(time, out) == MMS_E_UNSUPPORTED && Unchanged(out));
+    CHECK(service.Capture(writable) == MMS_OK);
     CHECK(writable.ReplaceRange(-12, -4, nullptr, 0) == MMS_E_STALE && fake.edits == 1);
     CHECK(fake.samples == 0);
 
-    fake.available = 15;
     CHECK(sdk::EvaluationCameraMotionServices::QuerySampling(host, service) == MMS_OK);
-    CHECK(sdk::EvaluationCameraMotionServices::QueryAuthoredSampling(host, service) == MMS_E_VERSION);
     const auto savedSample = samplingTable.sampleCameraMotion;
     samplingTable.sampleCameraMotion = nullptr;
     CHECK(sdk::EvaluationCameraMotionServices::QuerySampling(host, service) == MMS_E_UNSUPPORTED);
@@ -922,34 +876,29 @@ void CameraMotionSdk() {
         fake.sample.parentBone = {};
         CHECK(retained.Sample(time, out) == MMS_OK && Same(out, fake.sample));
     }
-    CHECK(readOnly.Release() == MMS_OK && writable.Release() == MMS_OK && retained.Release() == MMS_OK && !fake.Live());
-    CHECK(fake.nativeCaptures == 3 && fake.authoredCaptures == 0);
+    CHECK(writable.Release() == MMS_OK && retained.Release() == MMS_OK && !fake.Live());
+    CHECK(fake.nativeCaptures == 2 && fake.authoredCaptures == 0);
 
-    fake.available = 16;
     CHECK(sdk::EvaluationCameraMotionServices::QueryAuthoredSampling(host, service) == MMS_OK);
-    CHECK(sdk::EvaluationCameraMotionServices::QueryAuthoredEditing(host, service) == MMS_E_VERSION);
     const auto savedCreate = authoredTable.createCameraSamplingSource;
     authoredTable.createCameraSamplingSource = nullptr;
     CHECK(sdk::EvaluationCameraMotionServices::QueryAuthoredSampling(host, service) == MMS_E_UNSUPPORTED);
     authoredTable.createCameraSamplingSource = savedCreate;
     fake.authoredResult = MMS_E_MEMORY;
     CHECK(service.Capture(source, 4096) == MMS_E_MEMORY && !source && fake.Live() == 0);
-    CHECK(fake.nativeCaptures == 3 && fake.authoredCaptures == 1);
+    CHECK(fake.nativeCaptures == 2 && fake.authoredCaptures == 1);
     fake.authoredResult = MMS_OK;
     CHECK(service.Capture(source, 4096) == MMS_OK && source.Retain(retained) == MMS_OK && source.Release() == MMS_OK);
-    CHECK(retained.ReplaceNegativeCurves(nullptr, 0) == MMS_E_UNSUPPORTED && fake.curveWrites == 0);
-    CHECK(fake.nativeCaptures == 3 && fake.authoredCaptures == 2);
+    CHECK(fake.nativeCaptures == 2 && fake.authoredCaptures == 2);
     std::thread authoredWorker([&] { workerResult = retained.Sample(time, out); });
     authoredWorker.join();
     CHECK(workerResult == MMS_OK && Same(out, fake.sample) && retained.Release() == MMS_OK);
 
     CHECK(sdk::EvaluationCameraMotionServices::QuerySampling(host, service) == MMS_OK);
     CHECK(service.Capture(source) == MMS_OK && source.Sample(time, out) == MMS_OK && source.Release() == MMS_OK);
-    CHECK(fake.nativeCaptures == 4 && fake.authoredCaptures == 2 && !fake.Live());
+    CHECK(fake.nativeCaptures == 3 && fake.authoredCaptures == 2 && !fake.Live());
 
-    fake.available = 17;
     CHECK(sdk::EvaluationCameraMotionServices::QueryAuthoredEditing(host, service) == MMS_OK);
-    CHECK(sdk::EvaluationCameraMotionServices::QueryPositiveCurveEditing(host, service) == MMS_E_VERSION);
     const auto savedReplace = negativeTable.replaceNegativeCameraMotionCurves;
     negativeTable.replaceNegativeCameraMotionCurves = nullptr;
     CHECK(sdk::EvaluationCameraMotionServices::QueryAuthoredEditing(host, service) == MMS_E_UNSUPPORTED);
@@ -965,7 +914,6 @@ void CameraMotionSdk() {
     };
     fake.expectedEdits = edits;
     CHECK(source.ReplaceNegativeCurves(edits, 2) == MMS_E_NOT_READY);
-    CHECK(retained.ReplacePositiveCurves(positive) == MMS_E_UNSUPPORTED && fake.positiveWrites == 0);
     const auto lease = retained.handle();
     fake.curveResult = MMS_E_STALE;
     CHECK(retained.ReplaceNegativeCurves(edits, 2) == MMS_E_STALE && retained.handle() == lease && fake.Live() == 1);
@@ -978,12 +926,10 @@ void CameraMotionSdk() {
 
     CHECK(sdk::EvaluationCameraMotionServices::QueryAuthoredSampling(host, service) == MMS_OK);
     CHECK(service.Capture(source, 4096) == MMS_OK && source.Sample(time, out) == MMS_OK);
-    CHECK(source.ReplaceNegativeCurves(edits, 2) == MMS_E_UNSUPPORTED && source.Release() == MMS_OK);
-    CHECK(fake.nativeCaptures == 4 && fake.authoredCaptures == 4 && fake.curveWrites == 2 && !fake.Live());
+    CHECK(source.Release() == MMS_OK);
+    CHECK(fake.nativeCaptures == 3 && fake.authoredCaptures == 4 && fake.curveWrites == 2 && !fake.Live());
 
-    fake.available = 18;
     CHECK(sdk::EvaluationCameraMotionServices::QueryPositiveCurveEditing(host, service) == MMS_OK);
-    CHECK(sdk::EvaluationCameraMotionServices::QueryTransform(host, service) == MMS_E_VERSION);
     const auto savedPositive = positiveTable.replacePositiveCameraMotionCurves;
     positiveTable.replacePositiveCameraMotionCurves = nullptr;
     CHECK(sdk::EvaluationCameraMotionServices::QueryPositiveCurveEditing(host, service) == MMS_E_UNSUPPORTED);
@@ -1003,15 +949,11 @@ void CameraMotionSdk() {
 
     CHECK(sdk::EvaluationCameraMotionServices::QueryAuthoredEditing(host, service) == MMS_OK);
     CHECK(service.Capture(source, 4096) == MMS_OK && source.ReplaceNegativeCurves(edits, 2) == MMS_OK);
-    CHECK(source.ReplacePositiveCurves(positive) == MMS_E_UNSUPPORTED && source.Release() == MMS_OK);
-    CHECK(fake.nativeCaptures == 4 && fake.authoredCaptures == 6 && fake.curveWrites == 4 && fake.positiveWrites == 2 && !fake.Live());
-
-    fake.available = 19;
-    CHECK(sdk::EvaluationCameraMotionServices::QueryPositiveCurveEditing(host, service) == MMS_OK);
-    CHECK(service.Capture(source, 4096) == MMS_OK);
-    auto transform = Poison<MmsCameraTransformV1>();
-    CHECK(source.SampleTransform(time, transform) == MMS_E_UNSUPPORTED && Unchanged(transform));
     CHECK(source.Release() == MMS_OK);
+    CHECK(fake.nativeCaptures == 3 && fake.authoredCaptures == 6 && fake.curveWrites == 4 && fake.positiveWrites == 2 && !fake.Live());
+
+    auto transform = Poison<MmsCameraTransformV1>();
+    CHECK(source.SampleTransform(time, transform) == MMS_E_NOT_READY && Unchanged(transform));
     const auto savedTransform = fake.camera.sampleCameraTransform;
     fake.camera.sampleCameraTransform = nullptr;
     CHECK(sdk::EvaluationCameraMotionServices::QueryTransform(host, service) == MMS_E_UNSUPPORTED);
@@ -1039,7 +981,7 @@ static_assert(std::is_nothrow_move_constructible_v<sdk::EvaluationAccessoryMotio
 void AccessoryMotionSdk() {
     stage = "accessory motion SDK";
     struct AccessoryFake : Fake {
-        MmsEvaluationApiV1_31 table31;
+        MmsEvaluationApiV1 table31;
         MmsObjectRef object{{11, 12}, 13};
         MmsAccessoryMotionPoseV1 pose{};
         MmsAccessoryTransformV1 world{};
@@ -1057,25 +999,20 @@ void AccessoryMotionSdk() {
         unsigned tailWrites = 0;
         int32_t firstEditedFrame = 0, lastEditedFrame = 0;
         std::vector<MmsAccessoryMotionKeyV1> submittedKeys;
-        uint32_t reportedFlags = MMS_EVALUATION_CAP_ACCESSORY_MOTION, lastQueryMinor = 0;
-        uint16_t version = 26;
+        uint32_t reportedFlags = MMS_EVALUATION_CAP_ACCESSORY_MOTION;
+        uint16_t version = 1;
         int keyFault = 0;
     } fake;
     std::memset(&fake.table31, 0, sizeof(fake.table31));
-    auto& positiveTable = fake.table31.base;
-    auto& negativeTable = positiveTable.base;
-    auto& rangeTable = negativeTable.base;
-    auto& transformTable = rangeTable.base;
-    auto& accessory = transformTable.base;
+    auto& positiveTable = fake.table31;
+    auto& negativeTable = positiveTable;
+    auto& rangeTable = negativeTable;
+    auto& transformTable = rangeTable;
+    auto& accessory = transformTable;
     fake.table.getCapabilities = [](void* context, MmsEvaluationCapsV1* out) {
         auto& state = *static_cast<AccessoryFake*>(context);
         CHECK(Same(out->h, H<MmsEvaluationCapsV1>()));
         out->flags = state.reportedFlags;
-        if (state.lastQueryMinor < 27) out->flags &= ~MMS_EVALUATION_CAP_ACCESSORY_TRANSFORM;
-        if (state.lastQueryMinor < 28) out->flags &= ~MMS_EVALUATION_CAP_ACCESSORY_MOTION_WRITE;
-        if (state.lastQueryMinor < 29) out->flags &= ~MMS_EVALUATION_CAP_ACCESSORY_CURVE_WRITE;
-        if (state.lastQueryMinor < 30) out->flags &= ~MMS_EVALUATION_CAP_ACCESSORY_POSITIVE_CURVE_WRITE;
-        if (state.lastQueryMinor < 31) out->flags &= ~MMS_EVALUATION_CAP_ACCESSORY_TAIL_CURVE_WRITE;
         state.HeaderFault(Caps, *out);
         return state.Touch(Caps);
     };
@@ -1200,14 +1137,9 @@ void AccessoryMotionSdk() {
         void* out) -> MmsResult {
         auto& state = *static_cast<AccessoryFake*>(context);
         CHECK(name.bytes == 18 && !std::memcmp(name.data, "mms.scene.evaluate", 18));
-        CHECK(major == 1 && minor >= 26 && minor <= 31 && out);
-        CHECK(bytes == (minor == 26 ? sizeof(MmsEvaluationApiV1_26) :
-            minor == 27 ? sizeof(MmsEvaluationApiV1_27) : minor == 28 ? sizeof(MmsEvaluationApiV1_28) :
-            minor == 29 ? sizeof(MmsEvaluationApiV1_29) : minor == 30 ? sizeof(MmsEvaluationApiV1_30) :
-            sizeof(MmsEvaluationApiV1_31)));
-        if (state.version < minor) return MMS_E_VERSION;
-        state.lastQueryMinor = minor;
-        const MmsHeader header{bytes, 1, static_cast<uint16_t>(minor)};
+        CHECK(major == 1 && minor == 0 && bytes == sizeof(MmsEvaluationApiV1) && out);
+        if (state.version == 0) return MMS_E_VERSION;
+        const MmsHeader header{bytes, 1, 0};
         std::memcpy(out, &state.table31, bytes);
         std::memcpy(out, &header, sizeof(header));
         return MMS_OK;
@@ -1224,14 +1156,14 @@ void AccessoryMotionSdk() {
     sdk::EvaluationAccessoryMotionServices service;
     sdk::EvaluationAccessoryMotionSource source, other;
     CHECK(service.Capture(source, fake.object, 4096) == MMS_E_NOT_READY);
-    fake.version = 25;
+    fake.version = 0;
     CHECK(sdk::EvaluationAccessoryMotionServices::Query(host, service) == MMS_E_VERSION && !service.ready());
-    fake.version = 26;
+    fake.version = 1;
     fake.reportedFlags = 0;
     CHECK(sdk::EvaluationAccessoryMotionServices::Query(host, service) == MMS_E_UNSUPPORTED && !service.ready());
     fake.reportedFlags = MMS_EVALUATION_CAP_ACCESSORY_MOTION;
     CHECK(sdk::EvaluationAccessoryMotionServices::Query(host, service) == MMS_OK && service.ready());
-    CHECK(sdk::EvaluationAccessoryMotionServices::QueryTransform(host, service) == MMS_E_VERSION && service.ready());
+    CHECK(sdk::EvaluationAccessoryMotionServices::QueryTransform(host, service) == MMS_E_UNSUPPORTED && service.ready());
     const auto sampleCallback = accessory.sampleAccessoryMotion;
     accessory.sampleAccessoryMotion = nullptr;
     CHECK(sdk::EvaluationAccessoryMotionServices::Query(host, service) == MMS_E_UNSUPPORTED && service.ready());
@@ -1287,7 +1219,6 @@ void AccessoryMotionSdk() {
     CHECK(moved.Release() == MMS_OK && !moved && !fake.Live());
 
     stage = "accessory world transform SDK";
-    fake.version = 27;
     CHECK(sdk::EvaluationAccessoryMotionServices::QueryTransform(host, service) == MMS_E_UNSUPPORTED && service.ready());
     fake.reportedFlags |= MMS_EVALUATION_CAP_ACCESSORY_TRANSFORM;
     const auto transformCallback = transformTable.sampleAccessoryTransform;
@@ -1296,10 +1227,6 @@ void AccessoryMotionSdk() {
     transformTable.sampleAccessoryTransform = transformCallback;
     auto transform = Poison<MmsAccessoryTransformV1>();
     CHECK(source.SampleTransform(time, transform) == MMS_E_NOT_READY && Unchanged(transform));
-    CHECK(sdk::EvaluationAccessoryMotionServices::Query(host, service) == MMS_OK);
-    CHECK(service.Capture(source, fake.object, 4096) == MMS_OK);
-    CHECK(source.SampleTransform(time, transform) == MMS_E_UNSUPPORTED && Unchanged(transform) && !fake.worldCalls);
-    CHECK(source.Release() == MMS_OK);
     CHECK(sdk::EvaluationAccessoryMotionServices::QueryTransform(host, service) == MMS_OK);
     CHECK(service.Capture(source, fake.object, 4096) == MMS_OK);
     CHECK(source.Retain(other) == MMS_OK && source.Release() == MMS_OK);
@@ -1350,8 +1277,6 @@ void AccessoryMotionSdk() {
     CHECK(frame.Release() == MMS_OK && scene.Release() == MMS_OK && worldSource.Release() == MMS_OK && !fake.Live());
 
     stage = "accessory motion write SDK";
-    CHECK(sdk::EvaluationAccessoryMotionServices::QueryWrite(host, service) == MMS_E_VERSION && service.ready());
-    fake.version = 28;
     CHECK(sdk::EvaluationAccessoryMotionServices::QueryWrite(host, service) == MMS_E_UNSUPPORTED && service.ready());
     fake.reportedFlags |= MMS_EVALUATION_CAP_ACCESSORY_MOTION_WRITE;
     const auto writeCallback = rangeTable.replaceAccessoryMotionRange;
@@ -1359,9 +1284,6 @@ void AccessoryMotionSdk() {
     CHECK(sdk::EvaluationAccessoryMotionServices::QueryWrite(host, service) == MMS_E_UNSUPPORTED && service.ready());
     rangeTable.replaceAccessoryMotionRange = writeCallback;
     CHECK(source.ReplaceRange(-8, -1, nullptr, 0) == MMS_E_NOT_READY);
-    CHECK(service.Capture(source, fake.object, 4096) == MMS_OK);
-    CHECK(source.ReplaceRange(-8, -1, nullptr, 0) == MMS_E_UNSUPPORTED && source);
-    CHECK(!fake.writeCalls && source.Release() == MMS_OK);
     CHECK(sdk::EvaluationAccessoryMotionServices::QueryWrite(host, service) == MMS_OK);
     CHECK(service.Capture(source, fake.object, 4096) == MMS_OK);
     CHECK(source.Retain(other) == MMS_OK && source.Release() == MMS_OK);
@@ -1399,14 +1321,10 @@ void AccessoryMotionSdk() {
     CHECK(writer.Release() == MMS_OK && !fake.Live());
 
     stage = "negative accessory curve write SDK";
-    CHECK(sdk::EvaluationAccessoryMotionServices::QueryCurveWrite(host, service) == MMS_E_VERSION && service.ready());
-    fake.version = 29;
     CHECK(sdk::EvaluationAccessoryMotionServices::QueryCurveWrite(host, service) == MMS_E_UNSUPPORTED && service.ready());
     fake.reportedFlags |= MMS_EVALUATION_CAP_ACCESSORY_CURVE_WRITE;
     const MmsAccessoryCurveEditV1 native{H<MmsAccessoryCurveEditV1>(),-8,MMS_ACCESSORY_CURVE_NATIVE,
         {nullptr,0,sizeof(MmsEnvironmentCurveLaneV1),1},{nullptr,0,sizeof(MmsCameraCurveParentPointV1),1}};
-    CHECK(service.Capture(source, fake.object, 4096) == MMS_OK);
-    CHECK(source.ReplaceNegativeCurves(&native, 1) == MMS_E_UNSUPPORTED && source.Release() == MMS_OK);
     CHECK(sdk::EvaluationAccessoryMotionServices::QueryCurveWrite(host, service) == MMS_OK);
     CHECK(service.Capture(source, fake.object, 4096) == MMS_OK);
     CHECK(source.ReplaceNegativeCurves(nullptr, 1) == MMS_E_ARGUMENT);
@@ -1421,9 +1339,6 @@ void AccessoryMotionSdk() {
 
     stage = "positive accessory curve write SDK";
     CHECK(source.RemovePositiveCurves() == MMS_E_NOT_READY);
-    CHECK(sdk::EvaluationAccessoryMotionServices::QueryPositiveCurveWrite(host, service) == MMS_E_VERSION &&
-        service.ready());
-    fake.version = 30;
     CHECK(sdk::EvaluationAccessoryMotionServices::QueryPositiveCurveWrite(host, service) == MMS_E_UNSUPPORTED &&
         service.ready());
     fake.reportedFlags |= MMS_EVALUATION_CAP_ACCESSORY_POSITIVE_CURVE_WRITE;
@@ -1432,8 +1347,6 @@ void AccessoryMotionSdk() {
     CHECK(sdk::EvaluationAccessoryMotionServices::QueryPositiveCurveWrite(host, service) == MMS_E_UNSUPPORTED &&
         service.ready());
     positiveTable.replacePositiveAccessoryMotionCurves = positiveCallback;
-    CHECK(service.Capture(source, fake.object, 4096) == MMS_OK);
-    CHECK(source.RemovePositiveCurves() == MMS_E_UNSUPPORTED && source.Release() == MMS_OK);
     CHECK(sdk::EvaluationAccessoryMotionServices::QueryPositiveCurveWrite(host, service) == MMS_OK);
     CHECK(service.Capture(source, fake.object, 4096) == MMS_OK);
     CHECK(source.Retain(other) == MMS_OK && source.Release() == MMS_OK);
@@ -1484,8 +1397,6 @@ void AccessoryMotionSdk() {
     auto tail = Poison<MmsAccessoryTailInfoV1>();
     CHECK(source.DescribeTail(tail) == MMS_E_NOT_READY && Unchanged(tail));
     CHECK(source.ReplaceTailCurves(MMS_ACCESSORY_CURVE_LEGACY) == MMS_E_NOT_READY);
-    CHECK(sdk::EvaluationAccessoryMotionServices::QueryTail(host, service) == MMS_E_VERSION && service.ready());
-    fake.version = 31;
     CHECK(sdk::EvaluationAccessoryMotionServices::QueryTail(host, service) == MMS_E_UNSUPPORTED && service.ready());
     fake.reportedFlags |= MMS_EVALUATION_CAP_ACCESSORY_TAIL_CURVE_WRITE;
     const auto describeTail = fake.table31.describeAccessoryTail;
@@ -1496,11 +1407,7 @@ void AccessoryMotionSdk() {
     fake.table31.replaceAccessoryTailCurves = nullptr;
     CHECK(sdk::EvaluationAccessoryMotionServices::QueryTail(host, service) == MMS_E_UNSUPPORTED);
     fake.table31.replaceAccessoryTailCurves = replaceTail;
-    CHECK(service.Capture(source, fake.object, 4096) == MMS_OK);
-    CHECK(source.DescribeTail(tail) == MMS_E_UNSUPPORTED && Unchanged(tail));
-    CHECK(source.ReplaceTailCurves(MMS_ACCESSORY_CURVE_NATIVE) == MMS_E_UNSUPPORTED);
-    CHECK(sdk::EvaluationAccessoryMotionServices::QueryTail(host, service) == MMS_OK && fake.lastQueryMinor == 31);
-    CHECK(source.DescribeTail(tail) == MMS_E_UNSUPPORTED && source.Release() == MMS_OK && Unchanged(tail));
+    CHECK(sdk::EvaluationAccessoryMotionServices::QueryTail(host, service) == MMS_OK);
     CHECK(service.Capture(source, fake.object, 4096) == MMS_OK);
     CHECK(source.Retain(other) == MMS_OK && source.Release() == MMS_OK);
     sdk::EvaluationAccessoryMotionSource tailWriter(std::move(other));

@@ -627,43 +627,41 @@ bool RecordDx9Scene(MMDApp* app, IDirect3DDevice9* device, uint32_t phase) noexc
     if (!manager->HasDx9SceneRecorder(phase)) return false;
     try {
         CollectDx9FrameObjects(*app);
-        MmsDx9SceneFrameV1_6 payload{};
-        auto& snapshot = payload.effect.lifecycle;
-        auto& frame = snapshot.timing.frame;
+        MmsDx9SceneFrameV1 frame{};
         const auto& clocks = Dx9EffectClocks(*app);
-        frame = {Header<MmsDx9SceneFrameV1>(), device, app->EnvFileName(),
-            deviceGeneration, dx9FrameSerial, dx9Objects.data(), dx9ObjectVisibility.data(),
-            static_cast<uint32_t>(dx9Objects.size()), clocks[2]};
+        frame.h = Header<MmsDx9SceneFrameV1>();
+        frame.device = device;
+        frame.projectPath = app->EnvFileName();
+        frame.deviceGeneration = deviceGeneration;
+        frame.frameSerial = dx9FrameSerial;
+        frame.objects = dx9Objects.data();
+        frame.visible = dx9ObjectVisibility.data();
+        frame.objectCount = static_cast<uint32_t>(dx9Objects.size());
+        frame.frameSeconds = clocks[2];
         std::copy_n(app->LightDirection(), 3, frame.lightDirection);
         std::memcpy(frame.lightViewProjection, &app->LightViewProjection(), sizeof(frame.lightViewProjection));
         frame.clearColor = dx9FrameClearColor;
-        frame.h.minor = phase == MMS_DX9_SCENE_CAPTURE_CARRIERS ? MMS_DX9_SCENE_CARRIER_CAPTURE_MINOR :
-            MMS_DX9_SCENE_FRAME_CAPTURE_MINOR;
         const bool lifecycle = manager->HasDx9SceneRecorder(MMS_DX9_SCENE_GEOMETRY_BEGIN);
         int requested = app->state.renderPassCount;
         if (lifecycle) {
-            // ID3DXEffect derives from IUnknown. MMS keeps the D3DX headers out of the host build.
-            payload.effect.inputs = {app, reinterpret_cast<IUnknown*>(app->Renderer()->effect),
+            frame.inputs = {app, reinterpret_cast<IUnknown*>(app->Renderer()->effect),
                 !app->PlaybackActive(), UiUsesEnglishNames(app->EnglishUI()),
                 ReadDx9EffectObject, ReadDx9EffectMaterial, ReadDx9EffectBone, ReadDx9EffectMorph};
-            payload.readMaterialName = ReadDx9MaterialName;
-            frame.h = {sizeof(snapshot), 1, MMS_DX9_SCENE_FRAME_LIFECYCLE_MINOR};
-            snapshot.remainingGeometryReplays = static_cast<uint32_t>((std::max)(requested, 0));
+            frame.readMaterialName = ReadDx9MaterialName;
+            frame.remainingGeometryReplays = static_cast<uint32_t>((std::max)(requested, 0));
             if (captureFrame) {
-                snapshot.replayContext = &requested;
-                snapshot.setGeometryReplays = [](void* context, uint32_t count) -> MmsResult {
+                frame.replayContext = &requested;
+                frame.setGeometryReplays = [](void* context, uint32_t count) -> MmsResult {
                     if (!context || count > static_cast<uint32_t>((std::numeric_limits<int>::max)()))
                         return MMS_E_ARGUMENT;
                     *static_cast<int*>(context) = static_cast<int>(count);
                     return MMS_OK;
                 };
             }
-        } else if (captureFrame) {
-            frame.h = {sizeof(snapshot.timing), 1, MMS_DX9_SCENE_CLOCKS_MINOR};
         }
         if (captureFrame || lifecycle)
-            std::copy_n(clocks.data(), 4, snapshot.timing.clocks);
-        const auto accepted = manager->RecordDx9Scene(payload, phase);
+            std::copy_n(clocks.data(), 4, frame.clocks);
+        const auto accepted = manager->RecordDx9Scene(frame, phase);
         if (accepted && lifecycle && captureFrame) app->state.renderPassCount = requested;
         return accepted;
     } catch (...) { return false; }
@@ -684,7 +682,7 @@ static std::optional<int32_t> ReadDx9MmeVertexCount(IDirect3DDevice9& device, co
     return static_cast<int32_t>(desc.Size / stride);
 }
 
-static void CaptureDx9MmeFlags(MmsDx9MaterialDrawV1_8& draw, IDirect3DDevice9& device,
+static void CaptureDx9MmeFlags(MmsDx9MaterialDrawV1& draw, IDirect3DDevice9& device,
                               void* effect, bool shader, bool accessory, bool object) {
     draw.baseTextureStage = draw.sphereTextureStage = UINT32_MAX;
     DWORD blend = D3DBLEND_INVSRCALPHA;
@@ -782,48 +780,46 @@ bool RecordDx9Material(MMDApp* app, IDirect3DDevice9* device, HRESULT (*submit)(
             HRESULT result = S_OK;
             bool issued = false;
         } state{submit, context};
-        MmsDx9MaterialDrawV1_9 snapshot{};
-        auto& colors = snapshot.flags.colors;
-        auto& depth = colors.depth;
-        auto& extended = depth.authored;
-        auto& shader = extended.shader;
-        auto& outline = shader.outline;
-        auto& draw = outline.draw;
-        draw = {Header<MmsDx9MaterialDrawV1>(), device, app->EnvFileName(),
-            deviceGeneration, dx9FrameSerial, dx9Objects.data(), static_cast<uint32_t>(dx9Objects.size()),
-            index, static_cast<uint32_t>(subset), mode, Dx9EffectClocks(*app)[2]};
-        draw.h.minor = 2;
+        MmsDx9MaterialDrawV1 draw{};
+        draw.h = Header<MmsDx9MaterialDrawV1>();
+        draw.device = device;
+        draw.projectPath = app->EnvFileName();
+        draw.deviceGeneration = deviceGeneration;
+        draw.frameSerial = dx9FrameSerial;
+        draw.objects = dx9Objects.data();
+        draw.objectCount = static_cast<uint32_t>(dx9Objects.size());
+        draw.objectIndex = index;
+        draw.subset = static_cast<uint32_t>(subset);
+        draw.mode = mode;
+        draw.frameSeconds = Dx9EffectClocks(*app)[2];
         if (edgeColor && mode == MMS_DX9_DRAW_EDGE) {
-            draw.h = {sizeof(outline), 1, MMS_DX9_MATERIAL_EDGE_COLOR_MINOR};
-            std::copy_n(edgeColor, 4, outline.edgeColor);
-            colors.hasHostEdgeColor = 1;
+            std::copy_n(edgeColor, 4, draw.edgeColor);
+            draw.hasHostEdgeColor = 1;
         }
         if (mode == MMS_DX9_DRAW_OBJECT_SS || mode == MMS_DX9_DRAW_ZPLOT) {
-            draw.h = {sizeof(extended), 1, MMS_DX9_MATERIAL_AUTHORED_COLOR_MINOR};
-            std::fill_n(shader.toonColor, 4, 1.f);
+            std::fill_n(draw.toonColor, 4, 1.f);
             if (dx9Objects[index].kind == MMS_OBJECT_MODEL) {
                 auto* model = static_cast<unsigned char*>(app->state.activeRenderObject);
                 if (static_cast<unsigned>(subset) < mdl::Mdl(model)->materialCount)
-                    std::memcpy(&extended.material, &mdl::Materials(model)[subset], sizeof(extended.material));
+                    std::memcpy(&draw.material, &mdl::Materials(model)[subset], sizeof(draw.material));
                 if (pass == AccessoryRenderPass::Effect) {
-                    std::fill_n(shader.toonColor, 4, 0.f);
+                    std::fill_n(draw.toonColor, 4, 0.f);
                     if (auto* effect = app->Renderer()->effect) {
                         using GetValue = HRESULT(WINAPI*)(void*, const char*, void*, UINT);
-                        d3dx::EffectMethod<GetValue, 21>(effect)(effect, "ToonColor", shader.toonColor,
-                            sizeof(shader.toonColor));
+                        d3dx::EffectMethod<GetValue, 21>(effect)(effect, "ToonColor", draw.toonColor,
+                            sizeof(draw.toonColor));
                     }
                 }
             } else {
                 const auto& accessory = *mdl::Accessory(app->state.activeRenderObject);
                 if (accessory.materials && static_cast<unsigned>(subset) < accessory.materialCount)
-                    extended.material = static_cast<const D3DMATERIAL9*>(accessory.materials)[subset];
+                    draw.material = static_cast<const D3DMATERIAL9*>(accessory.materials)[subset];
             }
-            shader.specularPower = extended.material.Power;
+            draw.specularPower = draw.material.Power;
         }
         if (mode == MMS_DX9_DRAW_ZPLOT) {
-            draw.h = {sizeof(depth), 1, MMS_DX9_MATERIAL_ZPLOT_DRAW_MINOR};
-            if (zplotObjectWorld) depth.objectWorld = *zplotObjectWorld;
-            else for (unsigned i = 0; i < 4; ++i) depth.objectWorld.m[i][i] = 1.f;
+            if (zplotObjectWorld) draw.objectWorld = *zplotObjectWorld;
+            else for (unsigned i = 0; i < 4; ++i) draw.objectWorld.m[i][i] = 1.f;
         }
         Microsoft::WRL::ComPtr<IDirect3DVertexShader9> vertexShader;
         device->GetVertexShader(&vertexShader);
@@ -834,27 +830,27 @@ bool RecordDx9Material(MMDApp* app, IDirect3DDevice9* device, HRESULT (*submit)(
         if (!cached.vertexCount) cached.vertexCount = ReadDx9MmeVertexCount(*device, geometry);
         const auto subsetCount = accessory ? mdl::Accessory(app->state.activeRenderObject)->materialCount :
             mdl::Mdl(static_cast<unsigned char*>(app->state.activeRenderObject))->materialCount;
-        snapshot.counts = {cached.vertexCount.value_or(0), static_cast<int32_t>(subsetCount)};
-        CaptureDx9MmeFlags(snapshot.flags, *device, effect, vertexShader != nullptr, accessory, mode <= MMS_DX9_DRAW_OBJECT_SS);
+        draw.counts = {cached.vertexCount.value_or(0), static_cast<int32_t>(subsetCount)};
+        CaptureDx9MmeFlags(draw, *device, effect, vertexShader != nullptr, accessory, mode <= MMS_DX9_DRAW_OBJECT_SS);
         if (vertexShader && effect) {
             using GetValue = HRESULT(WINAPI*)(void*, const char*, void*, UINT);
             const auto read = d3dx::EffectMethod<GetValue, 21>(effect);
-            read(effect, "EgColor", colors.mmeColors.egColor, sizeof(colors.mmeColors.egColor));
-            read(effect, "SpcColor", colors.mmeColors.spcColor, sizeof(colors.mmeColors.spcColor));
-            read(effect, "DifColor", colors.mmeColors.difColor, sizeof(colors.mmeColors.difColor));
+            read(effect, "EgColor", draw.mmeColors.egColor, sizeof(draw.mmeColors.egColor));
+            read(effect, "SpcColor", draw.mmeColors.spcColor, sizeof(draw.mmeColors.spcColor));
+            read(effect, "DifColor", draw.mmeColors.difColor, sizeof(draw.mmeColors.difColor));
             constexpr const char* names[]{"TexCAdd", "TexCMul", "SphCAdd", "SphCMul"};
             std::memset(cached.modulation, 0, sizeof(cached.modulation));
             for (unsigned i = 0; i < std::size(names); ++i)
                 read(effect, names[i], cached.modulation[i], sizeof(cached.modulation[i]));
-            snapshot.useModelShaderModulation = !accessory;
+            draw.useModelShaderModulation = !accessory;
         } else {
             D3DMATERIAL9 material{};
             D3DLIGHT9 light{};
             device->GetMaterial(&material);
             device->GetLight(0, &light);
-            colors.mmeColors = ComposeMmeFixedColors(material, light, accessory);
+            draw.mmeColors = ComposeMmeFixedColors(material, light, accessory);
         }
-        std::memcpy(snapshot.textureModulation, cached.modulation, sizeof(snapshot.textureModulation));
+        std::memcpy(draw.textureModulation, cached.modulation, sizeof(draw.textureModulation));
         draw.clearColor = dx9FrameClearColor;
         draw.geometry = &geometry;
         std::copy_n(app->LightDirection(), 3, draw.lightDirection);
@@ -868,7 +864,7 @@ bool RecordDx9Material(MMDApp* app, IDirect3DDevice9* device, HRESULT (*submit)(
             if (SUCCEEDED(state.result)) state.result = current;
             return current;
         };
-        const bool handled = manager->RecordDx9Material(snapshot);
+        const bool handled = manager->RecordDx9Material(draw);
         result = state.result;
         return captureOnly || handled || state.issued;
     } catch (...) { return captureOnly; }
@@ -1329,7 +1325,7 @@ void RetireDx12Viewport(std::uint64_t generation) noexcept {
     if (manager) manager->RetireDx12Viewport(generation);
 }
 bool HasDx12Postprocess(uint32_t exportMode) noexcept { return manager && manager->HasDx12Postprocess(exportMode); }
-MmsResult RecordDx12Postprocess(MmsDx12PostprocessFrameV1_1 frame, const Dx12PostprocessCommandSink& sink) noexcept {
+MmsResult RecordDx12Postprocess(MmsDx12PostprocessFrameV1 frame, const Dx12PostprocessCommandSink& sink) noexcept {
     return manager ? manager->RecordDx12Postprocess(frame, sink) : MMS_E_NOT_READY;
 }
 void RetireDx12Postprocess(std::uint64_t generation) noexcept {

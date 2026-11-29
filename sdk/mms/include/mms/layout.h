@@ -47,15 +47,8 @@ typedef struct MmsUiLayoutHistoryInfoV1 {
 	uint32_t undoDepth, redoDepth;
 	uint64_t preferencesRevision;
 } MmsUiLayoutHistoryInfoV1;
+/* Unified V1.0 layout service table (includes history undo/redo). */
 typedef struct MmsUiLayoutApiV1 {
-	MmsHeader h;
-	void* context;
-	MmsResult (MMS_CALL *setDefaultHints)(void*, MmsString, const MmsUiLayoutHintsV1*);
-	MmsResult (MMS_CALL *acquireSnapshot)(void*, MmsUiLayoutSnapshotV1*);
-	void (MMS_CALL *releaseSnapshot)(void*, MmsHandle);
-	MmsResult (MMS_CALL *stageHints)(void*, MmsHandle, MmsString, uint64_t, const MmsUiLayoutHintsV1*);
-} MmsUiLayoutApiV1;
-typedef struct MmsUiLayoutApiV1_1 {
 	MmsHeader h;
 	void* context;
 	MmsResult (MMS_CALL *setDefaultHints)(void*, MmsString, const MmsUiLayoutHintsV1*);
@@ -65,14 +58,13 @@ typedef struct MmsUiLayoutApiV1_1 {
 	MmsResult (MMS_CALL *queryHistory)(void*, MmsUiLayoutHistoryInfoV1*);
 	MmsResult (MMS_CALL *undo)(void*);
 	MmsResult (MMS_CALL *redo)(void*);
-} MmsUiLayoutApiV1_1;
+} MmsUiLayoutApiV1;
 #pragma pack(pop)
 #ifdef __cplusplus
 static_assert(sizeof(MmsUiLayoutHintsV1) == 96, "MMS layout hints");
 static_assert(sizeof(MmsUiLayoutItemV1) == 248, "MMS layout item");
 static_assert(sizeof(MmsUiLayoutSnapshotV1) == 56, "MMS layout snapshot");
-static_assert(sizeof(MmsUiLayoutApiV1) == 48, "MMS layout service");
 static_assert(sizeof(MmsUiLayoutHistoryInfoV1) == 40, "MMS layout history info");
-static_assert(sizeof(MmsUiLayoutApiV1_1) == 72, "MMS layout history service");
+static_assert(sizeof(MmsUiLayoutApiV1) == 72, "MMS layout service");
 #endif
 #endif

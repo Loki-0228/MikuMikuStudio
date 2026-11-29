@@ -1,8 +1,8 @@
 MmsResult QueryTail(Probe& p) {
-    using Latest = MmsEvaluationApiV1_31;
-    static_assert(offsetof(Latest, describeAccessoryTail) == sizeof(MmsEvaluationApiV1_30));
+    using Latest = MmsEvaluationApiV1;
+    static_assert(offsetof(Latest, describeAccessoryTail) == sizeof(MmsEvaluationApiV1));
     static_assert(offsetof(Latest, replaceAccessoryTailCurves) == 680 && sizeof(Latest) == 688);
-    struct Previous { MmsEvaluationApiV1_30 api; uint64_t guard = 91; } previous;
+    struct Previous { MmsEvaluationApiV1 api; uint64_t guard = 91; } previous;
     const auto query = [&](uint16_t minor, uint32_t bytes, void* out) {
         return p.host->queryService(p.host->context, EvaluationService, 1, minor, bytes, out);
     };
@@ -11,11 +11,11 @@ MmsResult QueryTail(Probe& p) {
         query(31, sizeof(p.tail), &p.tail) != MMS_OK || !p.tail.describeAccessoryTail ||
         !p.tail.replaceAccessoryTailCurves)
         return p.Fail("accessory tail negotiation did not preserve the guarded 1.30 prefix");
-    MmsEvaluationApiV1_4 latest{}, old{};
+    MmsEvaluationApiV1 latest{}, old{};
     std::memcpy(&latest, &p.tail, sizeof(latest));
     std::memcpy(&old, &previous.api, sizeof(old));
     MmsEvaluationCapsV1 caps{}, oldCaps{};
-    if (latest.h.size != sizeof(p.tail) || latest.h.minor != 31 || latest.context != p.base.context ||
+    if (latest.h.size != sizeof(p.tail) || latest.h.minor != 31 || latest.context != p.context ||
         latest.getCapabilities(latest.context, &caps) != MMS_OK || old.getCapabilities(old.context, &oldCaps) != MMS_OK ||
         (caps.flags ^ oldCaps.flags) != MMS_EVALUATION_CAP_ACCESSORY_TAIL_CURVE_WRITE ||
         !(caps.flags & MMS_EVALUATION_CAP_ACCESSORY_TAIL_CURVE_WRITE))
@@ -65,7 +65,7 @@ struct TailEdit {
 };
 
 MmsResult WriteTail(const Probe& p, MmsHandle source, const MmsAccessoryTailEditV1& request) {
-    return p.tail.replaceAccessoryTailCurves(p.base.context, source, &request);
+    return p.tail.replaceAccessoryTailCurves(p.context, source, &request);
 }
 
 bool TailInfoMatches(const MmsAccessoryTailInfoV1& info, uint32_t mode, int frame) {
@@ -74,7 +74,7 @@ bool TailInfoMatches(const MmsAccessoryTailInfoV1& info, uint32_t mode, int fram
 
 MmsResult DescribeTail(const Probe& p, MmsHandle source, uint32_t mode, int first) {
     MmsAccessoryTailInfoV1 info{};
-    if (const auto status = p.tail.describeAccessoryTail(p.base.context, source, &info)) return status;
+    if (const auto status = p.tail.describeAccessoryTail(p.context, source, &info)) return status;
     if (TailInfoMatches(info, mode, first)) return MMS_OK;
     char message[210];
     std::snprintf(message, sizeof(message), "accessory tail info first=%d mode=%u, expected first=%d mode=%u",
@@ -116,13 +116,13 @@ MmsResult ReadAndCheckRegistered(const Probe& p, MmsHandle source, const SceneOb
         {10, MMS_MOTION_KEY_SELECTED, {10, .5, 3, .5, 0, 1, 1}},
         {11, 0, {11, 1, 5, .25, 1, 0, -1}},
     }};
-    if (const auto status = p.api.describeAccessoryMotion(p.base.context, source, &info)) return status;
+    if (const auto status = p.api.describeAccessoryMotion(p.context, source, &info)) return status;
     const auto count = uint32_t(first == 0 ? 3 : first == -1 ? 6 : 5);
     if (!HeaderValid<MmsAccessoryMotionSourceInfoV1>(info.h) || !Equal(info.object, objects.accessory) ||
         info.keyCount != count || !info.captureId || !info.sceneGeneration)
         return p.Fail("accessory tail changed registered count or captured identity");
     std::array<MmsAccessoryMotionKeyV1, keys.size()> rows{};
-    if (const auto status = p.api.readAccessoryMotionKeys(p.base.context, source, 0, count, rows.data())) return status;
+    if (const auto status = p.api.readAccessoryMotionKeys(p.context, source, 0, count, rows.data())) return status;
     size_t index = 0;
     for (const auto& key : keys) {
         if ((first == 0 && key.frame < 0) || (first != -1 && key.frame == -1)) continue;
@@ -208,12 +208,12 @@ MmsResult RejectTail(Probe& p) {
     const auto before = canary;
     MmsResult read = MMS_E_FAILED, write = MMS_OK;
     std::thread worker([&] {
-        read = p.tail.describeAccessoryTail(p.base.context, p.original.handle, &workerInfo);
+        read = p.tail.describeAccessoryTail(p.context, p.original.handle, &workerInfo);
         write = WriteTail(p, p.original.handle, edit.request);
     });
     worker.join();
     if (read != MMS_OK || write != MMS_E_THREAD || !TailInfoMatches(workerInfo, MMS_ACCESSORY_CURVE_LEGACY, -4) ||
-        p.tail.describeAccessoryTail(p.base.context, 0, &canary) == MMS_OK ||
+        p.tail.describeAccessoryTail(p.context, 0, &canary) == MMS_OK ||
         std::memcmp(&before, &canary, sizeof(canary)))
         return p.Fail("accessory tail worker read/write or failure output contract failed");
     Lease fresh{p.base};
@@ -234,7 +234,7 @@ MmsResult ChangeTailTopology(const Probe& p, MmsHandle source, bool insert) {
             MMS_ACCESSORY_MOTION_PARENT_NONE, 0, {}, {}}};
     const MmsAccessoryMotionReplaceV1 edit{Header<MmsAccessoryMotionReplaceV1>(), -1, -1,
         Span(insert ? &key : nullptr, insert ? 1u : 0u)};
-    return p.tail.base.base.base.replaceAccessoryMotionRange(p.base.context, source, &edit);
+    return p.tail.replaceAccessoryMotionRange(p.context, source, &edit);
 }
 
 MmsResult CheckTailStage(Probe& p, unsigned stage) {
@@ -259,7 +259,7 @@ MmsResult CheckTailStage(Probe& p, unsigned stage) {
             return p.Fail("older accessory source accepted an actual tail edit");
         if (const auto status = source.Close()) return status;
         if (const auto status = p.Capture(objects.accessory, source.handle)) return status;
-        if (stage == 2 && p.base.retain(p.base.context, source.handle, &p.authoredTail.handle) != MMS_OK)
+        if (stage == 2 && p.retain(p.context, source.handle, &p.authoredTail.handle) != MMS_OK)
             return p.Fail("could not retain the authored tail across project reload");
     } else if (stage == 9 || stage == 10 || stage == 20 || stage == 22) {
         if (const auto status = ChangeTailTopology(p, source.handle, stage == 9 || stage == 20)) return status;

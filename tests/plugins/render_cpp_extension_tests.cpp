@@ -19,7 +19,7 @@ struct Host {
     MmsRenderFrameCallbackV1 frameCallback = nullptr;
     MmsRenderPhaseCallbackV1 phaseCallback = nullptr;
     void *frameContext = nullptr, *phaseContext = nullptr;
-    MmsRenderApiV1_2 api{};
+    MmsRenderApiV1 api{};
     MmsHostV1 host{};
     Host() {
         api.h = {sizeof(api), 1, 0}; api.context = this;
@@ -37,12 +37,11 @@ struct Host {
         host.h = {sizeof(host), 1, 0}; host.context = this;
         host.queryService = [](void* c, MmsString name, uint32_t major, uint32_t minor, uint32_t size, void* out) -> MmsResult {
             auto& h = *static_cast<Host*>(c);
-            if (std::string_view(name.data, size_t(name.bytes)) != "mms.render" || major != 1 || minor > 2) return MMS_E_NOT_FOUND;
-            if (h.old && minor != 0) return MMS_E_VERSION;
-            const size_t need = minor == 2 ? sizeof(MmsRenderApiV1_2) : minor == 1 ? sizeof(MmsRenderApiV1_1) : sizeof(MmsRenderApiV1);
+            if (std::string_view(name.data, size_t(name.bytes)) != "mms.render" || major != 1 || minor != 0) return MMS_E_VERSION;
+            const size_t need = sizeof(MmsRenderApiV1);
             if (!out || size < need) return MMS_E_ARGUMENT;
             auto api = h.api; api.h.size = static_cast<uint32_t>(need);
-            if (h.badHeader && minor) api.h.size = sizeof(MmsHeader);
+            if (h.badHeader) api.h.size = sizeof(MmsHeader);
             if (h.incomplete) api.clearPhaseCallback = nullptr;
             std::memcpy(out, &api, need); return MMS_OK;
         };
@@ -55,17 +54,19 @@ struct ViewportHost {
         MmsDx12ViewportRetireV1 retire = nullptr;
         void* user = nullptr;
     } standard, preview;
-    MmsDx12ViewportApiV1_9 table{};
+    MmsDx12ViewportApiV1 table{};
     MmsHostV1 host{};
     MmsResult queryResult = MMS_OK, mutationResult = MMS_OK;
     unsigned standardChanges = 0, previewChanges = 0, modeChanges = 0;
     std::uint32_t exportEnabled = 0;
     bool queried = false;
 
-    MmsDx12ViewportApiV1& Base() { return table.viewport.preview.live.project.base; }
+    MmsDx12ViewportApiV1& Base() { return table; }
 
     ViewportHost() {
-        Base() = {{sizeof(table), 1, MMS_DX12_VIEWPORT_VIDEO_EXPORT_MINOR}, this,
+        table.h = {sizeof(table), 1, 0};
+        table.context = this;
+        table.setCallbacks =
             [](void* context, MmsDx12ViewportRecordV1 record, MmsDx12ViewportRetireV1 retire, void* user) -> MmsResult {
                 auto& f = *static_cast<ViewportHost*>(context);
                 ++f.standardChanges;
@@ -73,9 +74,9 @@ struct ViewportHost {
                 if (f.preview.record) return MMS_E_BUSY;
                 f.standard = {record, retire, user};
                 return MMS_OK;
-            }};
-        table.viewport.preview.setPreviewCallbacks = [](void* context, MmsDx12ViewportRecordV1 record,
-                                                         MmsDx12ViewportRetireV1 retire, void* user) -> MmsResult {
+            };
+        table.setPreviewCallbacks = [](void* context, MmsDx12ViewportRecordV1 record,
+                                       MmsDx12ViewportRetireV1 retire, void* user) -> MmsResult {
             auto& f = *static_cast<ViewportHost*>(context);
             ++f.previewChanges;
             if (f.mutationResult != MMS_OK) return f.mutationResult;
@@ -97,7 +98,7 @@ struct ViewportHost {
                                void* out) -> MmsResult {
             auto& f = *static_cast<ViewportHost*>(context);
             f.queried = std::string_view(name.data, size_t(name.bytes)) == MMS_DX12_VIEWPORT_SERVICE &&
-                major == 1 && minor == MMS_DX12_VIEWPORT_VIDEO_EXPORT_MINOR && size == sizeof(f.table);
+                major == 1 && minor == 0 && size == sizeof(f.table);
             if (!f.queried || !out) return MMS_E_ARGUMENT;
             std::memcpy(out, &f.table, sizeof(f.table));
             return f.queryResult;
@@ -106,18 +107,18 @@ struct ViewportHost {
 };
 
 struct VideoFrame {
-    MmsDx12ViewportFrameV1_9 frame{};
+    MmsDx12ViewportFrameV1 frame{};
     std::uint32_t request = 0;
-    MmsDx12ViewportFrameV1_3& Accumulation() { return frame.scene.replay.preview.accumulation; }
-    MmsDx12ViewportFrameV1& Base() { return Accumulation().lighting.geometry.base; }
+    MmsDx12ViewportFrameV1& Accumulation() { return frame; }
+    MmsDx12ViewportFrameV1& Base() { return frame; }
     VideoFrame() {
-        auto& base = Base();
-        base.h = {sizeof(frame), 1, MMS_DX12_VIEWPORT_VIDEO_EXPORT_MINOR};
-        base.deviceGeneration = 17;
-        base.width = 1920;
-        base.height = 960;
-        Accumulation().sceneRevision = 73;
-        Accumulation().requestNextFrame = &request;
+        frame.h = {sizeof(frame), 1, 0};
+        frame.deviceGeneration = 17;
+        frame.width = 1920;
+        frame.height = 960;
+        frame.sceneRevision = 73;
+        frame.requestNextFrame = &request;
+        frame.isVideoExport = 1;
         frame.timelineFrame = -7;
         frame.timelineSeconds = -0.22;
     }
@@ -158,19 +159,15 @@ void CheckVideoNegotiation() {
     old.queryResult = MMS_E_NOT_FOUND;
     Check(Dx12ViewportVideoServices::Query(old.host, service) == MMS_E_NOT_FOUND && !service.ready());
     old.queryResult = MMS_OK;
-    old.Base().h = {sizeof(MmsDx12ViewportApiV1_7), 1, MMS_DX12_VIEWPORT_SCENE_OBJECTS_MINOR};
+    old.Base().h = {sizeof(old.table) - 8, 1, 0};
     Check(Dx12ViewportVideoServices::Query(old.host, service) == MMS_E_VERSION && !service.ready());
     old.Base().h.size = sizeof(old.table);
-    Check(Dx12ViewportVideoServices::Query(old.host, service) == MMS_E_VERSION && !service.ready());
-    old.Base().h.minor = MMS_DX12_VIEWPORT_VIDEO_EXPORT_MINOR;
     old.Base().h.major = 2;
     Check(Dx12ViewportVideoServices::Query(old.host, service) == MMS_E_VERSION && !service.ready());
     ViewportHost current;
-    current.Base().h = {sizeof(MmsDx12ViewportApiV1_11), 1, MMS_DX12_VIEWPORT_EFFECT_CLOCKS_MINOR};
     Check(Dx12ViewportVideoServices::Query(current.host, service) == MMS_OK && current.queried && service.ready());
-    const auto& base = service.api().viewport.preview.live.project.base;
-    Check(base.h.size == sizeof(current.table) && base.h.minor == MMS_DX12_VIEWPORT_VIDEO_EXPORT_MINOR &&
-        base.context == &current && current.Base().h.minor == MMS_DX12_VIEWPORT_EFFECT_CLOCKS_MINOR);
+    const auto& base = service.api();
+    Check(base.h.size == sizeof(current.table) && base.h.minor == 0 && base.context == &current);
     auto invalidHost = old.host;
     invalidHost.h.size = 0;
     Check(Dx12ViewportVideoServices::Query(invalidHost, service) == MMS_E_VERSION && service.ready());
@@ -181,7 +178,7 @@ void CheckVideoNegotiation() {
     broken.table.setVideoExportEnabled = nullptr;
     Check(Dx12ViewportVideoServices::Query(broken.host, service) == MMS_E_UNSUPPORTED && service.ready() && base.context == &current);
     broken.table.setVideoExportEnabled = current.table.setVideoExportEnabled;
-    broken.table.viewport.preview.setPreviewCallbacks = nullptr;
+    broken.table.setPreviewCallbacks = nullptr;
     Check(Dx12ViewportVideoServices::Query(broken.host, service) == MMS_E_UNSUPPORTED && base.context == &current);
 }
 
@@ -245,10 +242,10 @@ void CheckVideoSampleMismatch() {
     base.h.major = 2;
     rejects(&base, MMS_E_VERSION);
     base.h.major = 1;
-    base.h.minor = MMS_DX12_VIEWPORT_SCENE_OBJECTS_MINOR;
+    base.isVideoExport = 0;
     rejects(&base, MMS_E_UNSUPPORTED);
-    base.h.minor = MMS_DX12_VIEWPORT_VIDEO_EXPORT_MINOR;
-    base.h.size = sizeof(MmsDx12ViewportFrameV1_8);
+    base.isVideoExport = 1;
+    base.h.size = sizeof(frame.frame) - 8;
     rejects(&base, MMS_E_VERSION);
     base.h.size = sizeof(frame.frame);
     frame.Accumulation().requestNextFrame = nullptr;
@@ -277,15 +274,12 @@ void CheckVideoSampleMismatch() {
     Check(Service::SetNextSampleRequested(&base, true) == MMS_E_ARGUMENT && frame.request == 0);
     Check(Service::SetNextSampleRequested(&base, false) == MMS_OK && frame.request == 0);
     Check(Service::ReadSample(&base, sample) == MMS_OK && sample.sampleIndex == frame.frame.sampleIndex && !sample.nextSampleRequested);
-    base.h.minor = MMS_DX12_VIEWPORT_PREPROCESS_MINOR;
-    Check(Service::ReadSample(&base, sample) == MMS_OK);
 }
 }
 int main() {
     try {
         using namespace mms::sdk;
         Host h; RenderServices s; Check(RenderServices::Query(h.host, s) == MMS_OK);
-        Check(s.SetFrameCallback(nullptr, nullptr) == MMS_E_NOT_READY);
         Check(s.RequireFrame() == MMS_OK && s.RequirePhase() == MMS_OK);
         auto frame = +[](void*, const MmsRenderInfoV1*) {};
         auto phase = +[](void*, const MmsRenderInfoV1*, uint32_t) {};
@@ -303,13 +297,10 @@ int main() {
         Check(a.TransferFrom(a) == MMS_OK && a.get() == 1);
         h.failRelease = false; Check(a.TransferFrom(b) == MMS_OK && a.get() == 2 && !b.valid());
         Check(a.Release() == MMS_OK && !a.valid());
-        Host old; old.old = true; RenderServices basic;
-        Check(RenderServices::Query(old.host, basic) == MMS_OK && basic.RequirePhase() == MMS_E_VERSION);
         Host broken; broken.incomplete = true; RenderServices partial;
         Check(RenderServices::Query(broken.host, partial) == MMS_OK && partial.RequirePhase() == MMS_E_UNSUPPORTED);
         Host bad; bad.badHeader = true; RenderServices rejected;
-        Check(RenderServices::Query(bad.host, rejected) == MMS_OK && rejected.RequireFrame() == MMS_E_VERSION);
-        Check(rejected.RequirePhase() == MMS_E_VERSION);
+        Check(RenderServices::Query(bad.host, rejected) == MMS_E_VERSION);
         CheckVideoNegotiation();
         CheckVideoRecorder();
         CheckVideoSampleMismatch();

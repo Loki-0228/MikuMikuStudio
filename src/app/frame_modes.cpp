@@ -776,11 +776,8 @@ void DragBackground(MMDApp* app, bool zoom, int dx, int dy) {
 
 void BeginOrEndViewportToolDrag(MMDApp* app, int operation) {
 #if !MMD_ORIGINAL_PROFILE
-    if (app->LeftMouseButtonState() == 1) {
-        const double x = double(app->MouseX()) - app->ViewportToolCenterX();
-        const double y = double(app->MouseY()) - app->ViewportToolCenterY();
-        app->boneTrackballDrag = operation == 5 && x*x + y*y < 35*35 && std::abs(x) >= 7 && std::abs(y) >= 7;
-    }
+    if (app->LeftMouseButtonState() == 1)
+        app->boneTrackballDrag.reset();
     ScopedSceneCloseDeferral close(*app);
     if (plugins::BoundPhysicsModelDraft(app)) {
         if (app->LeftMouseButtonState() == 1) {
@@ -875,10 +872,15 @@ void BeginOrEndViewportToolDrag(MMDApp* app, int operation) {
             if (operation == 5) {
                 app->ViewportToolDragOriginX() = app->ViewportToolCenterX();
                 app->ViewportToolDragOriginY() = app->ViewportToolCenterY();
-                if (app->boneTrackballDrag) {
+#if !MMD_ORIGINAL_PROFILE
+                const double x = double(app->MouseX()) - app->ViewportToolCenterX();
+                const double y = double(app->MouseY()) - app->ViewportToolCenterY();
+                if (x*x + y*y < 35*35 && std::abs(x) >= 7 && std::abs(y) >= 7) {
+                    BeginBoneTrackballDrag(app);
                     app->PreviousMouseX() = app->MouseX();
                     app->PreviousMouseY() = app->MouseY();
                 }
+#endif
             }
             if (operation <= 8) {
                 app->EditMode() = ViewportEditMode::ToolDrag;
@@ -952,7 +954,7 @@ void BeginOrEndViewportToolDrag(MMDApp* app, int operation) {
         const auto hudResult = modelHud ? plugins::EndModelHudGesture(*app,hudChanged) : accessoryHud ? plugins::EndAccessoryHudGesture(*app, hudChanged) :
             hud ? plugins::EndCameraHudGesture(*app, hudChanged) : MMS_OK;
 #endif
-        app->boneTrackballDrag = false;
+        app->boneTrackballDrag.reset();
         app->PendingTimelineSelectionRow() = TimelineSelectionRow::None;;
         const int viewOperation =
             static_cast<int>(app->ViewToolDragOperation());
@@ -1086,7 +1088,7 @@ void FinishCameraHudInteraction(MMDApp* app) noexcept {
     g_viewportPressHandled = false;
 }
 void FinishModelHudInteraction(MMDApp* app,int operation,int editMode) noexcept {
-    app->boneTrackballDrag = false;
+    app->boneTrackballDrag.reset();
     if(static_cast<int>(app->ViewToolDragOperation())==operation&&
         ((operation>=9&&operation<=14)||(operation>=22&&operation<=25)))RestoreViewportToolCursor(app,operation);
     if(app->EditMode()==ViewportEditMode::ToolDrag)app->EditMode()=static_cast<ViewportEditMode>(editMode);

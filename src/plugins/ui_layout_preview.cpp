@@ -68,26 +68,22 @@ template<class T> MmsResult InputRecord(MmsSpan span, size_t index, T& value, ui
 }
 }
 
-MmsUiLayoutSessionApiV1 UiRegistry::LayoutSessionApi(UiClient& client, uint32_t minor) {
-    if (minor > 1) return {};
-    MmsUiLayoutSessionApiV1 api{}; api.h = Header<MmsUiLayoutSessionApiV1>(); api.h.minor = static_cast<uint16_t>(minor); api.context = &client;
+MmsUiLayoutSessionApiV1 UiRegistry::LayoutSessionApi(UiClient& client) {
+    MmsUiLayoutSessionApiV1 api{}; api.h = Header<MmsUiLayoutSessionApiV1>(); api.context = &client;
 #define SESSION_CALL(...) return Boundary([&]() -> MmsResult { \
     auto* client = static_cast<UiClient*>(context); \
     if (!client || !client->registry) return MMS_E_ARGUMENT; \
     auto& registry = *client->registry; \
     if (const auto result = registry.Check(*client)) return result; \
     __VA_ARGS__; })
-    static const auto capabilities = [](void* context, MmsUiLayoutSessionCapsV1* out, uint32_t mounts) -> MmsResult {
+    api.queryCapabilities = [](void* context, MmsUiLayoutSessionCapsV1* out) -> MmsResult {
         SESSION_CALL(
             if (const auto result = OutputHeader(out)) return result;
-            const MmsUiLayoutSessionCapsV1 value{Header<MmsUiLayoutSessionCapsV1>(), 7, mounts, 64, 32, 256, 0};
-            *out = value; return MMS_OK;
+            *out = {Header<MmsUiLayoutSessionCapsV1>(), 15, HostLayoutAll, 64, 32, 256, 0};
+            return MMS_OK;
         );
     };
-    api.queryCapabilities = minor
-        ? +[](void* context, MmsUiLayoutSessionCapsV1* out) -> MmsResult { return capabilities(context, out, HostLayoutAll); }
-        : +[](void* context, MmsUiLayoutSessionCapsV1* out) -> MmsResult { return capabilities(context, out, 15); };
-    static const auto queryTarget = [](void* context, MmsHandle handle, MmsUiLayoutSessionTargetInfoV1* out, uint32_t mounts) -> MmsResult {
+    api.queryTarget = [](void* context, MmsHandle handle, MmsUiLayoutSessionTargetInfoV1* out) -> MmsResult {
         SESSION_CALL(
             if (const auto result = OutputHeader(out)) return result;
             const auto found = FindElement(registry.elements, handle);
@@ -95,54 +91,48 @@ MmsUiLayoutSessionApiV1 UiRegistry::LayoutSessionApi(UiClient& client, uint32_t 
             const auto& element = found->second;
             if (!SameText(element.desc.ownerPlugin, Text(client->id))) return MMS_E_ARGUMENT;
             const auto mount = PreviewMount(element, registry.elements);
-            if (!(mount & mounts)) return MMS_E_UNSUPPORTED;
+            if (!mount) return MMS_E_UNSUPPORTED;
             const auto caps = element.desc.capabilities;
             const uint32_t fields = ((caps & MMS_UI_HIDE) ? PreviewVisible : 0u) |
-                ((caps & MMS_UI_RESIZE) ? PreviewSize : 0u) | ((caps & MMS_UI_LAYOUT) ? PreviewOrder : 0u);
+                ((caps & MMS_UI_RESIZE) ? PreviewSize : 0u) | ((caps & MMS_UI_LAYOUT) ? PreviewOrder : 0u) |
+                ((mount != HostLayoutWorkspace && (caps & MMS_UI_MOVE)) ? PreviewParent : 0u);
             if (!fields) return MMS_E_UNSUPPORTED;
-            const MmsUiLayoutSessionTargetInfoV1 value{Header<MmsUiLayoutSessionTargetInfoV1>(), handle, fields, mount};
-            *out = value; return MMS_OK;
+            *out = {Header<MmsUiLayoutSessionTargetInfoV1>(), handle, fields, mount}; return MMS_OK;
         );
     };
-    api.queryTarget = minor
-        ? +[](void* context, MmsHandle handle, MmsUiLayoutSessionTargetInfoV1* out) -> MmsResult { return queryTarget(context, handle, out, HostLayoutAll); }
-        : +[](void* context, MmsHandle handle, MmsUiLayoutSessionTargetInfoV1* out) -> MmsResult { return queryTarget(context, handle, out, 15); };
-    static const auto begin = [](void* context, MmsSpan targets, MmsHandle* out, uint32_t mounts) -> MmsResult {
+    api.begin = [](void* context, MmsSpan input, MmsHandle* out) -> MmsResult {
         SESSION_CALL(
             if (const auto result = registry.Check(*client, true)) return result;
             if (!out) return MMS_E_ARGUMENT;
-            if (const auto result = InputSpan<MmsUiLayoutSessionTargetV1>(targets)) return result;
-            std::vector<LayoutPreviewValue> values; values.reserve(size_t(targets.count));
-            for (size_t i = 0; i < targets.count; ++i) {
+            if (const auto result = InputSpan<MmsUiLayoutSessionTargetV1>(input)) return result;
+            std::vector<LayoutPreviewValue> values; values.reserve(size_t(input.count));
+            for (size_t index = 0; index < input.count; ++index) {
                 MmsUiLayoutSessionTargetV1 target{};
-                if (const auto result = InputRecord(targets, i, target)) return result;
-                if (target.reserved || !target.fields || (target.fields & ~7u)) return MMS_E_ARGUMENT;
-                const auto found = FindElement(registry.elements, target.element);
-                if (found != registry.elements.end() && (PreviewMount(found->second, registry.elements) & ~mounts))
-                    return MMS_E_UNSUPPORTED;
-                values.push_back({target.element, target.fields});
+                if (const auto result = InputRecord(input, index, target)) return result;
+                if (target.reserved || !target.fields || (target.fields & ~15u) ||
+                    ((target.fields & PreviewParent) ? !target.parent : target.parent != 0)) return MMS_E_ARGUMENT;
+                LayoutPreviewValue value{}; value.element = target.element; value.fields = target.fields; value.parent = target.parent;
+                values.push_back(value);
             }
             MmsHandle handle = 0;
             if (const auto result = registry.BeginLayoutPreview(*client, values, handle)) return result;
             *out = handle; return MMS_OK;
         );
     };
-    api.begin = minor
-        ? +[](void* context, MmsSpan targets, MmsHandle* out) -> MmsResult { return begin(context, targets, out, HostLayoutAll); }
-        : +[](void* context, MmsSpan targets, MmsHandle* out) -> MmsResult { return begin(context, targets, out, 15); };
     api.apply = [](void* context, MmsHandle handle, uint64_t revision, MmsSpan input) -> MmsResult {
         SESSION_CALL(
             if (const auto result = registry.Check(*client, true)) return result;
             if (const auto result = InputSpan<MmsUiLayoutSessionValueV1>(input)) return result;
             std::vector<LayoutPreviewValue> values; values.reserve(size_t(input.count));
-            for (size_t i = 0; i < input.count; ++i) {
+            for (size_t index = 0; index < input.count; ++index) {
                 MmsUiLayoutSessionValueV1 value{};
-                if (const auto result = InputRecord(input, i, value)) return result;
-                if (value.reserved || !value.fields || (value.fields & ~7u) || value.visible > 1 ||
+                if (const auto result = InputRecord(input, index, value)) return result;
+                if (value.reserved || !value.fields || (value.fields & ~15u) || value.visible > 1 ||
                     (!(value.fields & PreviewVisible) && value.visible) ||
                     (!(value.fields & PreviewSize) && (value.width != 0 || value.height != 0)) ||
-                    (!(value.fields & PreviewOrder) && value.order)) return MMS_E_ARGUMENT;
-                values.push_back({value.element, value.fields, value.visible != 0, value.width, value.height, value.order});
+                    (!(value.fields & PreviewOrder) && value.order) ||
+                    ((value.fields & PreviewParent) ? !value.parent : value.parent != 0)) return MMS_E_ARGUMENT;
+                values.push_back({value.element, value.fields, value.visible != 0, value.width, value.height, value.order, value.parent});
             }
             return registry.ApplyLayoutPreview(*client, handle, revision, values);
         );
@@ -161,7 +151,8 @@ MmsUiLayoutSessionApiV1 UiRegistry::LayoutSessionApi(UiClient& client, uint32_t 
             *out = value; return MMS_OK;
         );
     };
-    api.queryClaim = [](void* context, MmsHandle handle, uint64_t revision, uint32_t index, MmsUiLayoutSessionTargetV1* out) -> MmsResult {
+    api.queryClaim = [](void* context, MmsHandle handle, uint64_t revision, uint32_t index,
+        MmsUiLayoutSessionTargetV1* out) -> MmsResult {
         SESSION_CALL(
             if (const auto result = OutputHeader(out)) return result;
             const auto found = registry.layoutPreviews_.find(handle);
@@ -170,9 +161,9 @@ MmsUiLayoutSessionApiV1 UiRegistry::LayoutSessionApi(UiClient& client, uint32_t 
             if (session.info.revision != revision) return MMS_E_STALE;
             if (index >= session.values.size()) return MMS_E_ARGUMENT;
             const auto& claim = session.values[index];
-            if (session.info.state == LayoutPreviewState::Active && (claim.fields & PreviewParent)) return MMS_E_UNSUPPORTED;
-            const MmsUiLayoutSessionTargetV1 value{Header<MmsUiLayoutSessionTargetV1>(), claim.element,
-                session.info.state == LayoutPreviewState::Active ? claim.fields : 0u, 0};
+            const auto fields = session.info.state == LayoutPreviewState::Active ? claim.fields : 0u;
+            MmsUiLayoutSessionTargetV1 value{}; value.h = Header<MmsUiLayoutSessionTargetV1>();
+            value.element = claim.element; value.fields = fields; value.parent = (fields & PreviewParent) ? claim.parent : 0;
             *out = value; return MMS_OK;
         );
     };
@@ -185,99 +176,12 @@ MmsUiLayoutSessionApiV1 UiRegistry::LayoutSessionApi(UiClient& client, uint32_t 
     api.release = [](void* context, MmsHandle handle) -> MmsResult {
         SESSION_CALL(return registry.ReleaseLayoutPreview(*client, handle));
     };
+    api.queryCapabilitiesEx = api.queryCapabilities;
+    api.queryTargetEx = api.queryTarget;
+    api.beginEx = api.begin;
+    api.applyEx = api.apply;
+    api.queryClaimEx = api.queryClaim;
 #undef SESSION_CALL
-    return api;
-}
-
-MmsUiLayoutSessionApiV1_2 UiRegistry::LayoutSessionApi12(UiClient& client) {
-    MmsUiLayoutSessionApiV1_2 api{};
-    const auto prefix = LayoutSessionApi(client, 1);
-    std::memcpy(&api, &prefix, sizeof(prefix));
-    api.h = Header<MmsUiLayoutSessionApiV1_2>(); api.h.minor = 2;
-#define SESSION_EX_CALL(...) return Boundary([&]() -> MmsResult { \
-    auto* client = static_cast<UiClient*>(context); \
-    if (!client || !client->registry) return MMS_E_ARGUMENT; \
-    auto& registry = *client->registry; \
-    if (const auto result = registry.Check(*client)) return result; \
-    __VA_ARGS__; })
-    api.queryCapabilitiesEx = [](void* context, MmsUiLayoutSessionCapsV1* out) -> MmsResult {
-        SESSION_EX_CALL(
-            if (const auto result = OutputHeader(out)) return result;
-            *out = {Header<MmsUiLayoutSessionCapsV1>(), 15, HostLayoutAll, 64, 32, 256, 0};
-            return MMS_OK;
-        );
-    };
-    api.queryTargetEx = [](void* context, MmsHandle handle, MmsUiLayoutSessionTargetInfoV1* out) -> MmsResult {
-        SESSION_EX_CALL(
-            if (const auto result = OutputHeader(out)) return result;
-            const auto found = FindElement(registry.elements, handle);
-            if (found == registry.elements.end()) return MMS_E_NOT_FOUND;
-            const auto& element = found->second;
-            if (!SameText(element.desc.ownerPlugin, Text(client->id))) return MMS_E_ARGUMENT;
-            const auto mount = PreviewMount(element, registry.elements);
-            if (!mount) return MMS_E_UNSUPPORTED;
-            const auto caps = element.desc.capabilities;
-            const uint32_t fields = ((caps & MMS_UI_HIDE) ? PreviewVisible : 0u) |
-                ((caps & MMS_UI_RESIZE) ? PreviewSize : 0u) | ((caps & MMS_UI_LAYOUT) ? PreviewOrder : 0u) |
-                ((mount != HostLayoutWorkspace && (caps & MMS_UI_MOVE)) ? PreviewParent : 0u);
-            if (!fields) return MMS_E_UNSUPPORTED;
-            *out = {Header<MmsUiLayoutSessionTargetInfoV1>(), handle, fields, mount}; return MMS_OK;
-        );
-    };
-    api.beginEx = [](void* context, MmsSpan input, MmsHandle* out) -> MmsResult {
-        SESSION_EX_CALL(
-            if (const auto result = registry.Check(*client, true)) return result;
-            if (!out) return MMS_E_ARGUMENT;
-            if (const auto result = InputSpan<MmsUiLayoutSessionTargetV1_2>(input, 2)) return result;
-            std::vector<LayoutPreviewValue> values; values.reserve(size_t(input.count));
-            for (size_t index = 0; index < input.count; ++index) {
-                MmsUiLayoutSessionTargetV1_2 target{};
-                if (const auto result = InputRecord(input, index, target, 2)) return result;
-                if (target.reserved || !target.fields || (target.fields & ~15u) ||
-                    ((target.fields & PreviewParent) ? !target.parent : target.parent != 0)) return MMS_E_ARGUMENT;
-                LayoutPreviewValue value{}; value.element = target.element; value.fields = target.fields; value.parent = target.parent;
-                values.push_back(value);
-            }
-            MmsHandle handle = 0;
-            if (const auto result = registry.BeginLayoutPreview(*client, values, handle)) return result;
-            *out = handle; return MMS_OK;
-        );
-    };
-    api.applyEx = [](void* context, MmsHandle handle, uint64_t revision, MmsSpan input) -> MmsResult {
-        SESSION_EX_CALL(
-            if (const auto result = registry.Check(*client, true)) return result;
-            if (const auto result = InputSpan<MmsUiLayoutSessionValueV1_2>(input, 2)) return result;
-            std::vector<LayoutPreviewValue> values; values.reserve(size_t(input.count));
-            for (size_t index = 0; index < input.count; ++index) {
-                MmsUiLayoutSessionValueV1_2 value{};
-                if (const auto result = InputRecord(input, index, value, 2)) return result;
-                if (value.reserved || !value.fields || (value.fields & ~15u) || value.visible > 1 ||
-                    (!(value.fields & PreviewVisible) && value.visible) ||
-                    (!(value.fields & PreviewSize) && (value.width != 0 || value.height != 0)) ||
-                    (!(value.fields & PreviewOrder) && value.order) ||
-                    ((value.fields & PreviewParent) ? !value.parent : value.parent != 0)) return MMS_E_ARGUMENT;
-                values.push_back({value.element, value.fields, value.visible != 0, value.width, value.height, value.order, value.parent});
-            }
-            return registry.ApplyLayoutPreview(*client, handle, revision, values);
-        );
-    };
-    api.queryClaimEx = [](void* context, MmsHandle handle, uint64_t revision, uint32_t index,
-        MmsUiLayoutSessionTargetV1_2* out) -> MmsResult {
-        SESSION_EX_CALL(
-            if (const auto result = OutputHeader(out, 2)) return result;
-            const auto found = registry.layoutPreviews_.find(handle);
-            if (found == registry.layoutPreviews_.end() || found->second.owner != client) return MMS_E_NOT_FOUND;
-            const auto& session = found->second;
-            if (session.info.revision != revision) return MMS_E_STALE;
-            if (index >= session.values.size()) return MMS_E_ARGUMENT;
-            const auto& claim = session.values[index];
-            const auto fields = session.info.state == LayoutPreviewState::Active ? claim.fields : 0u;
-            MmsUiLayoutSessionTargetV1_2 value{}; value.h = Header<MmsUiLayoutSessionTargetV1_2>(); value.h.minor = 2;
-            value.element = claim.element; value.fields = fields; value.parent = (fields & PreviewParent) ? claim.parent : 0;
-            *out = value; return MMS_OK;
-        );
-    };
-#undef SESSION_EX_CALL
     return api;
 }
 

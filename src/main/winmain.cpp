@@ -25,6 +25,7 @@
 #include <Windows.h>
 #include <timeapi.h>   // timeGetTime (excluded by WIN32_LEAN_AND_MEAN)
 #include <shellapi.h>
+#include <imm.h>
 #include <new>
 
 #include <cstdint>
@@ -112,6 +113,13 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
         try {
             const auto startup = isolated_test_desktop::Start(expectedDesktop, argc, argv);
             if (!startup.runHere) { LocalFree(argv); return static_cast<int>(startup.exitCode); }
+            wchar_t disableIme[2]{};
+            if (GetEnvironmentVariableW(L"MMS_TEST_DISABLE_IME", disableIme, 2) == 1 && disableIme[0] == L'1') {
+                if (!ImmDisableIME(GetCurrentThreadId())) {
+                    LocalFree(argv);
+                    return ERROR_FUNCTION_FAILED;
+                }
+            }
         } catch (const std::bad_alloc&) { LocalFree(argv); return ERROR_NOT_ENOUGH_MEMORY; }
     } else if (expectedDesktop) { LocalFree(argv); return ERROR_INVALID_PARAMETER; }
     if (testMode && !testWindows.Select(testMode, nShowCmd)) { LocalFree(argv); return ERROR_INVALID_PARAMETER; }

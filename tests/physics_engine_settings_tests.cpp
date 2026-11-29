@@ -210,12 +210,13 @@ struct Probe {
     unsigned applies = 0;
     bool busyInsideApply = false;
 
-    MmsPhysicsSolverWithSettingsV1 Api() {
-        return {{{sizeof(MmsPhysicsSolverWithSettingsV1), 1, MMS_PHYSICS_BACKEND_SETTINGS_MINOR},
+    MmsPhysicsSolverV1 Api() {
+        return {{sizeof(MmsPhysicsSolverV1), 1, 0},
                 MMS_PHYSICS_CAP_SPHERE | MMS_PHYSICS_CAP_ENGINE_SETTINGS, this,
                 [](void*, const MmsPhysicsSceneV1*, MmsPhysicsWorld*) -> MmsResult { return MMS_E_FAILED; },
                 [](void*, MmsPhysicsWorld, const MmsPhysicsStepV1*) -> MmsResult { return MMS_E_FAILED; },
-                [](void*, MmsPhysicsWorld) {}},
+                [](void*, MmsPhysicsWorld) {},
+                nullptr,
             [](void* user) -> const char* {
                 return static_cast<Probe*>(user)->schema.c_str();
             },
@@ -236,31 +237,31 @@ void CheckRegistryTables() {
     auto api = probe.Api();
     MmsHandle handle = 0;
     auto shortTable = api;
-    shortTable.base.h.size = sizeof(MmsPhysicsSolverV1);
-    Check(ps::Register(&probe, &shortTable.base, &handle) == MMS_E_ARGUMENT && !handle,
+    shortTable.h.size = sizeof(MmsPhysicsSolverV1) - 8;
+    Check(ps::Register(&probe, &shortTable, &handle) == MMS_E_ARGUMENT && !handle,
         "an undersized engine-settings table is rejected");
     auto noCapability = api;
-    noCapability.base.capabilities = MMS_PHYSICS_CAP_SPHERE;
-    Check(ps::Register(&probe, &noCapability.base, &handle) == MMS_E_ARGUMENT && !handle,
+    noCapability.capabilities = MMS_PHYSICS_CAP_SPHERE;
+    Check(ps::Register(&probe, &noCapability, &handle) == MMS_E_ARGUMENT && !handle,
         "settings callbacks require the capability bit");
     auto noApply = api;
     noApply.applySettings = nullptr;
-    Check(ps::Register(&probe, &noApply.base, &handle) == MMS_E_ARGUMENT && !handle,
+    Check(ps::Register(&probe, &noApply, &handle) == MMS_E_ARGUMENT && !handle,
         "the capability bit requires both callbacks");
     auto missingCapability = api;
-    missingCapability.base.capabilities = MMS_PHYSICS_CAP_SPHERE;
+    missingCapability.capabilities = MMS_PHYSICS_CAP_SPHERE;
     missingCapability.settingsSchema = nullptr;
     missingCapability.applySettings = nullptr;
-    Check(ps::Register(&probe, &missingCapability.base, &handle) == MMS_OK && handle != 0,
+    Check(ps::Register(&probe, &missingCapability, &handle) == MMS_OK && handle != 0,
         "a table without settings callbacks still registers");
     {
         Probe plain;
         auto plainApi = plain.Api();
-        plainApi.base.capabilities = MMS_PHYSICS_CAP_SPHERE;
+        plainApi.capabilities = MMS_PHYSICS_CAP_SPHERE;
         plainApi.settingsSchema = nullptr;
         plainApi.applySettings = nullptr;
         MmsHandle plainHandle = 0;
-        Check(ps::Register(&plain, &plainApi.base, &plainHandle) == MMS_OK &&
+        Check(ps::Register(&plain, &plainApi, &plainHandle) == MMS_OK &&
               !ps::HasEngineSettings(plainHandle) && ps::EngineSettingsSchemaJson(plainHandle).empty(),
             "a solver without the capability exposes no schema");
         Check(ps::ApplyEngineSettings(plainHandle, "{}") == MMS_E_NOT_FOUND,
@@ -269,19 +270,13 @@ void CheckRegistryTables() {
     }
     ps::RevokeOwner(&probe);
 
-    // 1.3 had no solver table of its own; 1.4 and unknown minors are the only
-    // remaining version gates.
     auto future = api;
-    future.base.h.minor = MMS_PHYSICS_BACKEND_SETTINGS_MINOR + 1;
-    Check(ps::Register(&probe, &future.base, &handle) == MMS_E_VERSION && !handle,
+    future.h.minor = 1;
+    Check(ps::Register(&probe, &future, &handle) == MMS_E_VERSION && !handle,
         "an unknown solver table version is rejected");
-    auto noTable13 = api;
-    noTable13.base.h.minor = MMS_PHYSICS_BACKEND_TIMING_MINOR;
-    Check(ps::Register(&probe, &noTable13.base, &handle) == MMS_E_VERSION && !handle,
-        "service 1.3 has no solver table of its own");
 
-    Check(ps::Register(&probe, &api.base, &handle) == MMS_OK && handle != 0,
-        "a service 1.4 solver table registers");
+    Check(ps::Register(&probe, &api, &handle) == MMS_OK && handle != 0,
+        "a unified 1.0 solver table registers");
     MmsPhysicsSolverInfoV1 info{{sizeof(info), 1, 0}};
     Check(ps::Query(&probe, handle, &info) == MMS_OK &&
           (info.capabilities & MMS_PHYSICS_CAP_ENGINE_SETTINGS) != 0,
@@ -317,7 +312,7 @@ void CheckApplyPersisted() {
     probe.schema = kSchema;
     auto api = probe.Api();
     MmsHandle handle = 0;
-    Check(ps::Register(&probe, &api.base, &handle) == MMS_OK, "named probe registers");
+    Check(ps::Register(&probe, &api, &handle) == MMS_OK, "named probe registers");
     Check(pes::ApplyPersistedAt(file, handle) == MMS_OK &&
           probe.lastJson == kDefaults && probe.applies == 1,
         "a solver without persisted values receives the schema defaults");
@@ -329,7 +324,7 @@ void CheckApplyPersisted() {
     named.schema = kSchema;
     auto namedApi = named.Api();
     MmsHandle namedHandle = 0;
-    Check(ps::Register(&named, &namedApi.base, &namedHandle, L"engine-settings-probe") == MMS_OK,
+    Check(ps::Register(&named, &namedApi, &namedHandle, L"engine-settings-probe") == MMS_OK,
         "named probe registers with a display name");
     Check(pes::ApplyPersistedAt(file, namedHandle) == MMS_OK &&
           named.lastJson ==
@@ -342,11 +337,11 @@ void CheckApplyPersisted() {
     Probe plain;
     plain.schema = "";
     auto plainApi = plain.Api();
-    plainApi.base.capabilities = MMS_PHYSICS_CAP_SPHERE;
+    plainApi.capabilities = MMS_PHYSICS_CAP_SPHERE;
     plainApi.settingsSchema = nullptr;
     plainApi.applySettings = nullptr;
     MmsHandle plainHandle = 0;
-    Check(ps::Register(&plain, &plainApi.base, &plainHandle) == MMS_OK,
+    Check(ps::Register(&plain, &plainApi, &plainHandle) == MMS_OK,
         "a solver without engine settings registers");
     Check(pes::ApplyPersistedAt(TestFile(L"unused-engine-settings.json"), plainHandle) == MMS_OK &&
           plain.applies == 0,

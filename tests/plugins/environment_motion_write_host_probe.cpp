@@ -24,7 +24,7 @@ constexpr std::array<int32_t, 3> NewFrames{-6, 0, 8};
 constexpr std::array<MmsTime, 3> SampleTimes{{{-4, 30}, {0, 1}, {5, 30}}};
 
 struct Lease {
-    explicit Lease(const MmsEvaluationApiV1_4& table) : api(table) {}
+    explicit Lease(const MmsEvaluationApiV1& table) : api(table) {}
     ~Lease() { Close(); }
     Lease(const Lease&) = delete;
     Lease& operator=(const Lease&) = delete;
@@ -34,7 +34,7 @@ struct Lease {
         if (result == MMS_OK) handle = 0;
         return result;
     }
-    const MmsEvaluationApiV1_4& api;
+    const MmsEvaluationApiV1& api;
     MmsHandle handle = 0;
 };
 
@@ -48,8 +48,8 @@ struct Snapshot {
 struct Probe {
     explicit Probe(const MmsHostV1* api) : host(api), native(scene), authored(scene), tip(scene) {}
     const MmsHostV1* host;
-    MmsEvaluationApiV1_4 scene{};
-    MmsEvaluationApiV1_22 environment;
+    MmsEvaluationApiV1 scene{};
+    MmsEvaluationApiV1 environment;
     Lease native, authored, tip;
     std::array<Snapshot, 5> history;
     Snapshot authoredOriginal;
@@ -68,23 +68,23 @@ struct Probe {
     }
     MmsResult Capture(Lease& lease) const {
         const MmsEvaluationSceneQueryV1 query{Header<MmsEvaluationSceneQueryV1>(), 0, 0, 0};
-        return environment.base.createEnvironmentMotionSource(scene.context, &query, &lease.handle);
+        return environment.createEnvironmentMotionSource(scene.context, &query, &lease.handle);
     }
     MmsResult Read(const Lease& lease, Snapshot& snapshot) const {
-        if (const auto status = environment.base.describeEnvironmentMotion(scene.context, lease.handle, &snapshot.info))
+        if (const auto status = environment.describeEnvironmentMotion(scene.context, lease.handle, &snapshot.info))
             return status;
         for (uint32_t track = 0; track < snapshot.tracks.size(); ++track) {
             auto& rows = snapshot.tracks[track];
             const auto count = snapshot.info.keyCounts[track];
             if (count > 32) return Fail("environment test found an unexpected number of registrations");
             rows.resize(count);
-            if (const auto status = environment.base.readEnvironmentMotionKeys(scene.context, lease.handle, track,
+            if (const auto status = environment.readEnvironmentMotionKeys(scene.context, lease.handle, track,
                     0, count, rows.data())) return status;
         }
         return MMS_OK;
     }
     MmsResult Sample(const Lease& lease, MmsTime time, MmsEnvironmentMotionSampleV1& sample) const {
-        return environment.base.sampleEnvironmentMotion(scene.context, lease.handle, time, 0, &sample);
+        return environment.sampleEnvironmentMotion(scene.context, lease.handle, time, 0, &sample);
     }
     MmsResult Replace(const Lease& lease, const MmsEnvironmentMotionReplaceV1& edit) const {
         return environment.replaceEnvironmentMotionRange(scene.context, lease.handle, &edit);
@@ -456,12 +456,12 @@ MmsResult MMS_CALL Create(const MmsHostV1* host, const MmsCreateInfoV1*, void** 
 }
 
 MmsResult MMS_CALL Start(void* state) {
-    static_assert(offsetof(MmsEvaluationApiV1_22, replaceEnvironmentMotionRange) == sizeof(MmsEvaluationApiV1_21));
+    static_assert(offsetof(MmsEvaluationApiV1, replaceEnvironmentMotionRange) == sizeof(MmsEvaluationApiV1));
     auto& p = *static_cast<Probe*>(state);
     const auto query = [&](uint32_t minor, uint32_t bytes, void* out) {
         return p.host->queryService(p.host->context, Service, 1, minor, bytes, out);
     };
-    struct Previous { MmsEvaluationApiV1_21 api; uint64_t guard = Canary; } previous;
+    struct Previous { MmsEvaluationApiV1 api; uint64_t guard = Canary; } previous;
     if (query(21, sizeof(previous.api), &previous) != MMS_OK || previous.guard != Canary)
         return p.Fail("environment 1.21 prefix negotiation");
     std::array<unsigned char, sizeof(Previous)> original{};
@@ -469,8 +469,8 @@ MmsResult MMS_CALL Start(void* state) {
     if (query(22, sizeof(previous.api), &previous) != MMS_E_ARGUMENT ||
         std::memcmp(original.data(), &previous, sizeof(previous)) || query(4, sizeof(p.scene), &p.scene) != MMS_OK ||
         query(22, sizeof(p.environment), &p.environment) != MMS_OK || !p.scene.release ||
-        !p.environment.base.createEnvironmentMotionSource || !p.environment.base.describeEnvironmentMotion ||
-        !p.environment.base.readEnvironmentMotionKeys || !p.environment.base.sampleEnvironmentMotion ||
+        !p.environment.createEnvironmentMotionSource || !p.environment.describeEnvironmentMotion ||
+        !p.environment.readEnvironmentMotionKeys || !p.environment.sampleEnvironmentMotion ||
         !p.environment.replaceEnvironmentMotionRange)
         return p.Fail("environment 1.22 sized negotiation or old table canary");
     if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,

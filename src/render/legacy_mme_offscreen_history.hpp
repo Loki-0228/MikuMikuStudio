@@ -6,12 +6,18 @@
 #include <cstdint>
 #include <limits>
 #include <map>
+#include <set>
 #include <tuple>
 #include <utility>
 
 namespace mikumikustudio::native_mesh::legacy_mme_assignment_text {
 
 using StableObjectId = std::pair<std::uint64_t, std::uint64_t>;
+
+struct OffscreenRegistration {
+    std::size_t matched = 0;
+    bool awaiting = false;
+};
 
 template<class Char>
 using EffectObjects = std::map<std::basic_string<Char>, StableObjectId>;
@@ -91,6 +97,7 @@ struct Page {
     Range body;
     std::optional<Owner<Char>> owner;
     std::size_t identity = 0;
+    View<Char> definition;
 };
 
 template<class Char>
@@ -172,6 +179,8 @@ struct Identity {
     std::size_t liveCount = 0;
     std::size_t capturedIndex = 0;
     bool matched = false;
+    std::size_t liveIndex = 0;
+    bool required = false;
 };
 
 template<class Char>
@@ -187,6 +196,13 @@ struct Definition {
 
 template<class Char>
 using Definitions = std::map<std::pair<View<Char>, std::int32_t>, Definition<Char>>;
+
+template<class Char>
+void RequestDefinition(Definitions<Char>& scope, const Owner<Char>& owner) {
+    if (owner.parent.empty()) scope.try_emplace({{}, -1});
+    scope.try_emplace({owner.object, -1});
+    if (owner.material >= 0) scope.try_emplace({owner.object, owner.material});
+}
 
 template<class Char>
 void ReadDefinitions(View<Char> document, Range body, Definitions<Char>& definitions) {
@@ -240,16 +256,13 @@ void Identify(View<Char> text, Document<Char>& document, const ObjectLookup<Char
         if (page.owner->parent.empty()) {
             if (document.ambiguousMain) continue;
             queue.push_back(i);
-            definitions[ownerScope].try_emplace({{}, -1});
         } else {
             const auto parent = byName.find(page.owner->parent);
             if (parent == byName.end() || parent->second == noParent) continue;
             ownerScope = parent->second;
             children[ownerScope].push_back(i);
         }
-        auto& scope = definitions[ownerScope];
-        scope.try_emplace({page.owner->object, -1});
-        if (page.owner->material >= 0) scope.try_emplace({page.owner->object, page.owner->material});
+        RequestDefinition(definitions[ownerScope], *page.owner);
     }
     if (document.main) ReadDefinitions(text, *document.main, definitions[noParent]);
     for (std::size_t i = 0; i < pages.size(); ++i) ReadDefinitions(text, pages[i].body, definitions[i]);
@@ -265,6 +278,7 @@ void Identify(View<Char> text, Document<Char>& document, const ObjectLookup<Char
         const auto parent = parentScope == noParent ? 0 : pages[parentScope].identity;
         const auto source = DefinitionPath(definitions[parentScope], *page.owner);
         if (!source) continue;
+        page.definition = *source;
         // A page with the same resource name can be declared by a different FX.
         // Wait for its parent's saved binding to become active before merging it.
         const auto key = std::make_tuple(ResourceBase(page.name), *object, page.owner->material, parent, *source);
@@ -277,6 +291,7 @@ void Identify(View<Char> text, Document<Char>& document, const ObjectLookup<Char
             identity.capturedIndex = pageIndex;
         } else {
             ++identity.liveCount;
+            identity.liveIndex = pageIndex;
         }
         queue.insert(queue.end(), children[pageIndex].begin(), children[pageIndex].end());
     }
@@ -296,6 +311,66 @@ std::optional<Row<Char>> AssignmentRow(View<Char> line) {
     const auto key = name.substr(0, keyLength);
     if (!detail::ObjectKey(key) || !detail::EffectSuffix(name.substr(keyLength))) return std::nullopt;
     return Row<Char>{key, line.substr(keyLength)};
+}
+
+template<class Char>
+bool AwaitingRegistration(View<Char> captured, View<Char> live, const Document<Char>& savedPages,
+                          const Document<Char>& livePages, const ObjectLookup<Char>& savedObjects,
+                          const ObjectLookup<Char>& currentObjects, StableObjectId restored,
+                          std::vector<Identity>& identities, std::size_t& matchedRequired) {
+    const auto savedKey = savedObjects.Key(restored);
+    for (const auto& page : savedPages.pages) {
+        if (!page.identity) continue;
+        auto& id = identities[page.identity];
+        if (id.capturedCount != 1) continue;
+        id.required = id.ownedByRestored;
+        for (auto pos = page.body.begin; !id.required && pos < page.body.end;) {
+            const auto line = detail::ReadLine(captured, pos);
+            id.required = detail::MatchEffectRow(line.text, savedKey).has_value();
+            pos = line.next;
+        }
+    }
+    // An external parent can carry a descendant that targets the restored model.
+    for (std::size_t i = identities.size(); i-- > 1;)
+        if (identities[i].required) identities[identities[i].parent].required = true;
+
+    struct Candidate { Owner<Char> owner; View<Char> definition; };
+    struct Scope { Definitions<Char> definitions; std::vector<Candidate> candidates; };
+    std::map<std::size_t, Scope> scopes;
+    const auto mainScope = livePages.pages.size();
+    std::set<std::tuple<View<Char>, View<Char>, std::int32_t, View<Char>>> unresolvedPages;
+    for (const auto& page : livePages.pages)
+        if (!page.identity && page.owner)
+            unresolvedPages.emplace(ResourceBase(page.name), page.owner->object, page.owner->material, page.owner->parent);
+    for (const auto& id : identities) {
+        if (!id.required || id.capturedCount != 1) continue;
+        if (id.matched) ++matchedRequired;
+        if (id.liveCount || !identities[id.parent].matched) continue;
+        const auto& saved = savedPages.pages[id.capturedIndex];
+        const auto source = saved.definition;
+        // Implicit defaults do not identify a specific FX that must declare a page.
+        if (source.empty() || detail::Equal(source, std::string_view("none")) ||
+            detail::Equal(source, std::string_view("hide")) || detail::Equal(source, std::string_view("default")) ||
+            detail::Equal(source, std::string_view("main_default"))) continue;
+        auto owner = *saved.owner;
+        const auto stable = savedObjects.Id(owner.object);
+        if (!stable) continue;
+        owner.object = currentObjects.Key(*stable);
+        if (owner.object.empty()) continue;
+        if (!id.parent && (!livePages.main || livePages.ambiguousMain)) continue;
+        const auto scopeIndex = id.parent ? identities[id.parent].liveIndex : mainScope;
+        owner.parent = id.parent ? livePages.pages[scopeIndex].name : View<Char>{};
+        if (unresolvedPages.count({ResourceBase(saved.name), owner.object, owner.material, owner.parent})) continue;
+        auto& scope = scopes[scopeIndex];
+        RequestDefinition(scope.definitions, owner);
+        scope.candidates.push_back({owner, source});
+    }
+    for (auto& [index, scope] : scopes) {
+        ReadDefinitions(live, index == mainScope ? *livePages.main : livePages.pages[index].body, scope.definitions);
+        for (const auto& candidate : scope.candidates)
+            if (DefinitionPath(scope.definitions, candidate.owner) == candidate.definition) return true;
+    }
+    return false;
 }
 
 template<class Char>
@@ -385,15 +460,16 @@ std::optional<std::basic_string<Char>> MergeOffscreen(std::basic_string_view<Cha
                                                     std::basic_string_view<Char> live,
                                                     const EffectObjects<Char>& capturedObjects,
                                                     const EffectObjects<Char>& liveObjects,
-                                                    StableObjectId restored) {
+                                                    StableObjectId restored, OffscreenRegistration* progress = nullptr) {
     using namespace offscreen_detail;
+    if (progress) *progress = {};
     if (captured.size() > kMaxDocumentBytes / sizeof(Char) || live.size() > kMaxDocumentBytes / sizeof(Char))
         return std::nullopt;
 
     auto savedPages = ParsePages(captured);
     auto livePages = ParsePages(live);
     if (!savedPages || !livePages) return std::nullopt;
-    if (savedPages->pages.empty() || livePages->pages.empty()) return std::basic_string<Char>(live);
+    if (savedPages->pages.empty()) return std::basic_string<Char>(live);
 
     const ObjectLookup<Char> savedObjects(capturedObjects), currentObjects(liveObjects);
     if (savedObjects.Key(restored).empty() || currentObjects.Key(restored).empty())
@@ -410,6 +486,9 @@ std::optional<std::basic_string<Char>> MergeOffscreen(std::basic_string_view<Cha
         auto& value = identities[i];
         value.matched = value.capturedCount == 1 && value.liveCount == 1 && identities[value.parent].matched;
     }
+    if (progress)
+        progress->awaiting = AwaitingRegistration(captured, live, *savedPages, *livePages, savedObjects,
+                                                  currentObjects, restored, identities, progress->matched);
 
     std::basic_string<Char> output;
     std::size_t cursor = 0;

@@ -459,20 +459,10 @@ MmsUiPropertyRefreshApiV1 UiPropertyRefresh::Api(RefreshClient& client) {
     api.notify = [](void* p, const MmsUiPropertyRefV1* ref) { PROPERTY_CALL(return o.store->Notify(o, ref)); };
     api.query = [](void* p, MmsHandle h, MmsUiPropertyRefreshSubscriptionStateV1* out) { PROPERTY_CALL(return o.store->Query(o, h, out)); };
     api.unsubscribe = [](void* p, MmsHandle h) { PROPERTY_CALL(return o.store->Unsubscribe(o, h)); };
+    api.getScopedCapabilities = [](void* p, MmsUiPropertyRefreshScopedCapabilitiesV1* out) { PROPERTY_CALL(return o.store->ScopedCapabilities(o, out)); };
+    api.subscribeScoped = [](void* p, const MmsUiPropertyRefreshScopedSubscriptionDescV1* desc, MmsHandle* out) { PROPERTY_CALL(return o.store->SubscribeScoped(o, desc, out)); };
+    api.queryScoped = [](void* p, MmsHandle h, MmsUiPropertyRefreshScopedSubscriptionStateV1* out) { PROPERTY_CALL(return o.store->QueryScoped(o, h, out)); };
 #undef PROPERTY_CALL
-    return api;
-}
-MmsUiPropertyRefreshApiV1_1 UiPropertyRefresh::ScopedApi(RefreshClient& client) {
-    const auto legacy = Api(client); MmsUiPropertyRefreshApiV1_1 api{}; api.h = {sizeof(api), 1, 1}; api.context = legacy.context;
-    api.getCapabilities = legacy.getCapabilities; api.getPropertyRef = legacy.getPropertyRef; api.subscribe = legacy.subscribe;
-    api.notify = legacy.notify; api.query = legacy.query; api.unsubscribe = legacy.unsubscribe;
-#define SCOPED_PROPERTY_CALL(body) auto& o = *static_cast<Impl::Owner*>(p); o.client->inFlight.fetch_add(1); \
-    struct Guard { RefreshClient& client; ~Guard() { client.inFlight.fetch_sub(1); } } guard{*o.client}; \
-    return Boundary([&]() -> MmsResult { body; })
-    api.getScopedCapabilities = [](void* p, MmsUiPropertyRefreshScopedCapabilitiesV1* out) { SCOPED_PROPERTY_CALL(return o.store->ScopedCapabilities(o, out)); };
-    api.subscribeScoped = [](void* p, const MmsUiPropertyRefreshScopedSubscriptionDescV1* desc, MmsHandle* out) { SCOPED_PROPERTY_CALL(return o.store->SubscribeScoped(o, desc, out)); };
-    api.queryScoped = [](void* p, MmsHandle h, MmsUiPropertyRefreshScopedSubscriptionStateV1* out) { SCOPED_PROPERTY_CALL(return o.store->QueryScoped(o, h, out)); };
-#undef SCOPED_PROPERTY_CALL
     return api;
 }
 void UiPropertyRefresh::SetHistoryAvailable(bool available) {

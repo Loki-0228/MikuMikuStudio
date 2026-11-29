@@ -2157,6 +2157,9 @@ bool LoadPMX(unsigned char* m, D3DRenderer* sub, std::uint8_t showInfo,
         operator new(sizeof(*mdl::BoneKeyIndices(m)) * model.boneCount));
     mdl::MorphKeyIndices(m) = static_cast<std::uint32_t*>(
         operator new(sizeof(*mdl::MorphKeyIndices(m)) * model.morphCount));
+    // Tracks have no timeline row until the display tree is built.
+    std::memset(model.boneKeyIndices, 0, sizeof(*model.boneKeyIndices) * model.boneCount);
+    std::memset(model.morphKeyIndices, 0, sizeof(*model.morphKeyIndices) * model.morphCount);
     // Deliberate hardening: the original code fills interpolation defaults for
     // the file's bone count at 0x1400B22F5 without comparing it against the fixed
     // 0x2255100-byte bone key pool, so a larger count writes past the pool. The

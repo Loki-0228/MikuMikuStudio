@@ -4,9 +4,9 @@ namespace evaluation_display_host_checks {
 void Run(MMDApp* app, bool requireIk = false) {
     using namespace mikumikustudio::plugins;
     const auto module = GetModuleHandleW(L"mms_evaluation_host_probe.dll");
-    using Getter = MmsResult(MMS_CALL*)(MmsEvaluationApiV1_2*);
+    using Getter = MmsResult(MMS_CALL*)(MmsEvaluationApiV1*);
     const auto getter = reinterpret_cast<Getter>(GetProcAddress(module, "MmsEvaluationHostGetApi12"));
-    MmsEvaluationApiV1_2 api{};
+    MmsEvaluationApiV1 api{};
     Check(getter && getter(&api) == MMS_OK, "production plugin negotiates evaluation1.2");
     MmsEvaluationCapsV1 caps{};
     Check(api.getCapabilities(api.context, &caps) == MMS_OK && caps.flags == 7, "production host supports all registered channels");
@@ -93,7 +93,7 @@ void Run(MMDApp* app, bool requireIk = false) {
     MmsHandle display = 0, combined = 0;
     Check(api.createSourceChannels(api.context, &query, 4, &display) == MMS_OK &&
         api.createSourceChannels(api.context, &query, 7, &combined) == MMS_OK, "capture display-only and combined production sources");
-    MmsEvaluationSourceInfoV1_2 info{}; MmsEvaluationSelectorV1 selector{};
+    MmsEvaluationSourceInfoV1 info{}; MmsEvaluationSelectorV1 selector{};
     Check(api.describeSourceDisplay(api.context, display, &info) == MMS_OK && info.flags == 4 &&
         !info.boneCount && !info.morphCount && info.ikCount == model.ikChainCount && info.selectorCount == model.boneOrderCount,
         "display-only retains descriptors without capturing bone or morph motion");

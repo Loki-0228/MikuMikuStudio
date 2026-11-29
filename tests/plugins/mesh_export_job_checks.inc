@@ -29,34 +29,34 @@ static void Run() {
     EvaluationStore store(ChannelCapture(), 1, SceneCapture(control), MeshSceneCapture(control),
         {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, Open);
     a.owner = b.owner = &store;
-    const auto meshA = store.Api15(a), meshB = store.Api15(b);
-    const auto apiA = store.MeshExportApi11(a), apiB = store.MeshExportApi11(b);
-    const auto ctxA = apiA.base.context, ctxB = apiB.base.context;
+    const auto meshA = store.Api(a), meshB = store.Api(b);
+    const auto apiA = store.MeshExportApi(a), apiB = store.MeshExportApi(b);
+    const auto ctxA = apiA.context, ctxB = apiB.context;
     const auto path = (fs::temp_directory_path() / (L"mms-export-job-" + std::to_wstring(GetCurrentProcessId()) +
         L"-" + std::to_wstring(GetTickCount64()) + L".abc")).u8string();
-    const auto capture = [&](const MmsEvaluationApiV1_5& mesh) {
+    const auto capture = [&](const MmsEvaluationApiV1& mesh) {
         MmsHandle handle = 0;
         const auto query = SceneQuery();
         CHECK(mesh.createMeshSceneSource(mesh.context, &query, &handle) == MMS_OK);
         return handle;
     };
-    const auto submit = [&](const MmsMeshExportApiV1_1& api, MmsHandle source) {
+    const auto submit = [&](const MmsMeshExportApiV1& api, MmsHandle source) {
         uint32_t index = 0;
         auto destination = path;
         const MmsAlembicExportV1 request{Header<MmsAlembicExportV1>(), source, {destination.data(), destination.size()},
             {&index, 1, sizeof(index), 1}, 0, 1, 30, 0, 0};
         MmsHandle job = 0;
-        CHECK(api.submitAlembic(api.base.context, &request, &job) == MMS_OK && job != source);
+        CHECK(api.submitAlembic(api.context, &request, &job) == MMS_OK && job != source);
         std::fill(destination.begin(), destination.end(), 'X');
         index = UINT32_MAX;
         return job;
     };
-    const auto query = [](const MmsMeshExportApiV1_1& api, MmsHandle job) {
+    const auto query = [](const MmsMeshExportApiV1& api, MmsHandle job) {
         MmsMeshExportJobInfoV1 value{};
-        CHECK(api.queryJob(api.base.context, job, &value) == MMS_OK && HeaderOk(value));
+        CHECK(api.queryJob(api.context, job, &value) == MMS_OK && HeaderOk(value));
         return value;
     };
-    const auto terminal = [&](const MmsMeshExportApiV1_1& api, MmsHandle job) {
+    const auto terminal = [&](const MmsMeshExportApiV1& api, MmsHandle job) {
         const auto deadline = GetTickCount64() + 5000;
         for (;;) {
             const auto value = query(api, job);

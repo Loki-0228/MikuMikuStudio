@@ -11,15 +11,12 @@
 
 namespace {
 using Microsoft::WRL::ComPtr;
-static_assert(offsetof(MmsDx12ViewportFrameV1_9, outputFrame) == sizeof(MmsDx12ViewportFrameV1_8));
-static_assert(offsetof(MmsDx12ViewportApiV1_9, setVideoExportEnabled) == sizeof(MmsDx12ViewportApiV1_7));
-
 constexpr uint32_t gpuMarker = 0xca93a569;
 MmsString Text(const char* text) { return {text, std::strlen(text)}; }
 
 struct Plugin {
     const MmsHostV1* host = nullptr;
-    MmsDx12ViewportApiV1_9 api{};
+    MmsDx12ViewportApiV1 api{};
     mms::sdk::Dx12ViewportVideoServices videoServices;
     bool observer = false;
     wchar_t mode[16]{};
@@ -32,7 +29,7 @@ struct Plugin {
     ComPtr<ID3D12Resource> readback;
 
     bool Mode(const wchar_t* value) const { return std::wcscmp(mode, value) == 0; }
-    MmsDx12ViewportApiV1& Base() { return api.viewport.preview.live.project.base; }
+    MmsDx12ViewportApiV1& Base() { return api; }
     void Log(const char* text) const { host->log(host->context, 1, Text(text)); }
 };
 
@@ -66,16 +63,14 @@ bool CopyMarker(Plugin& plugin, const MmsDx12ViewportFrameV1& frame) {
 
 MmsResult MMS_CALL Record(void* state, const MmsDx12ViewportFrameV1* frame) {
     auto& plugin = *static_cast<Plugin*>(state);
-    if (frame->h.major != 1) return MMS_E_FAILED;
-    if (frame->h.minor == MMS_DX12_VIEWPORT_SCENE_OBJECTS_MINOR)
-        return frame->h.size == sizeof(MmsDx12ViewportFrameV1_8) ? MMS_OK : MMS_E_FAILED;
+    if (frame->h.major != 1 || frame->h.minor != 0 || frame->h.size != sizeof(MmsDx12ViewportFrameV1)) return MMS_E_FAILED;
+    if (!frame->isVideoExport) return MMS_OK;
     if (plugin.observer) { plugin.Log("video ABI observer unexpectedly received a video frame"); return MMS_E_FAILED; }
-    if (frame->h.minor != MMS_DX12_VIEWPORT_VIDEO_EXPORT_MINOR || frame->h.size != sizeof(MmsDx12ViewportFrameV1_9) ||
-        !frame->deviceGeneration || !frame->device || !frame->commands || !frame->color || !frame->depth ||
+    if (!frame->deviceGeneration || !frame->device || !frame->commands || !frame->color || !frame->depth ||
         !frame->colorRtv.ptr || !frame->lifetime || !frame->retain) return MMS_E_FAILED;
 
-    const auto& video = *reinterpret_cast<const MmsDx12ViewportFrameV1_9*>(frame);
-    const auto& accumulation = video.scene.replay.preview.accumulation;
+    const auto& video = *frame;
+    const auto& accumulation = *frame;
     mms::sdk::Dx12ViewportVideoSample sample{};
     if (plugin.videoServices.ReadSample(frame, sample) != MMS_OK || sample.nextSampleRequested ||
         sample.outputFrame != video.outputFrame || sample.sampleIndex != video.sampleIndex ||
@@ -85,14 +80,14 @@ MmsResult MMS_CALL Record(void* state, const MmsDx12ViewportFrameV1* frame) {
     const auto desc = frame->color->GetDesc();
     if (!accumulation.requestNextFrame || *accumulation.requestNextFrame ||
         !std::isfinite(video.timelineSeconds) || frame->width != desc.Width || frame->height != desc.Height ||
-        desc.SampleDesc.Count != 1 || !video.scene.readObject ||
-        !std::isfinite(video.scene.projection[0]) || !video.scene.projection[0]) return MMS_E_FAILED;
+        desc.SampleDesc.Count != 1 || !video.readObject ||
+        !std::isfinite(video.projection[0]) || !video.projection[0]) return MMS_E_FAILED;
 
     auto& base = plugin.Base();
     using mms::sdk::Dx12ViewportRecorderSlot;
     if (plugin.videoServices.ClearRecorder(Dx12ViewportRecorderSlot::Standard) != MMS_E_BUSY ||
         plugin.videoServices.ClearRecorder(Dx12ViewportRecorderSlot::PriorityPreview) != MMS_E_BUSY ||
-        plugin.api.viewport.setCarrierFilter(base.context, nullptr, nullptr) != MMS_E_BUSY ||
+        plugin.api.setCarrierFilter(base.context, nullptr, nullptr) != MMS_E_BUSY ||
         plugin.videoServices.SetVideoExportEnabled(false) != MMS_E_BUSY) return MMS_E_FAILED;
 
     if (!plugin.generation) {
@@ -192,22 +187,16 @@ MmsResult MMS_CALL Start(void* state) {
     const auto service = Text(MMS_DX12_VIEWPORT_SERVICE);
     unsigned char unchanged[sizeof(plugin.api)]{};
     unsigned char rejected[sizeof(plugin.api)]{};
-    struct Previous {
-        MmsDx12ViewportApiV1_7 api{};
-        uint64_t canary = 0x33f02ac1;
-    } previous;
     const auto query = [&](uint32_t major, uint32_t minor, uint32_t bytes, void* value) {
         return host.queryService(host.context, service, major, minor, bytes, value);
     };
     if (query(2, 0, sizeof(rejected), rejected) != MMS_E_VERSION ||
-        query(1, UINT32_MAX, sizeof(rejected), rejected) != MMS_E_VERSION ||
-        query(1, 9, sizeof(rejected) - 1, rejected) != MMS_E_ARGUMENT ||
+        query(1, 1, sizeof(rejected), rejected) != MMS_E_VERSION ||
+        query(1, 0, sizeof(rejected) - 1, rejected) != MMS_E_ARGUMENT ||
         std::memcmp(rejected, unchanged, sizeof(rejected)) ||
-        query(1, 8, sizeof(previous.api), &previous.api) != MMS_OK ||
-        previous.api.preview.live.project.base.h.minor != 8 || previous.canary != 0x33f02ac1 ||
-        query(1, 9, sizeof(plugin.api), &plugin.api) != MMS_OK) return MMS_E_FAILED;
+        query(1, 0, sizeof(plugin.api), &plugin.api) != MMS_OK) return MMS_E_FAILED;
     auto& base = plugin.Base();
-    if (base.h.major != 1 || base.h.minor != 9 || base.h.size != sizeof(plugin.api) ||
+    if (base.h.major != 1 || base.h.minor != 0 || base.h.size != sizeof(plugin.api) ||
         plugin.api.setVideoExportEnabled(base.context, 2) != MMS_E_ARGUMENT ||
         mms::sdk::Dx12ViewportVideoServices::Query(host, plugin.videoServices) != MMS_OK) return MMS_E_FAILED;
     MmsResult workerResult = MMS_OK;

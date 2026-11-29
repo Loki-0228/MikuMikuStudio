@@ -538,967 +538,21 @@ EvaluationStore::~EvaluationStore() {
     meshWorker_.join();
 }
 
-MmsEvaluationApiV1 EvaluationStore::Api(Client& client) {
-    // The caller binds Client::owner before publication. Api only builds the
-    // table and never mutates client state, so repeated queries remain safe
-    // against workers that are already reading the owner.
-    MmsEvaluationApiV1 api{Header<MmsEvaluationApiV1>(), &client};
-    api.getCapabilities = [](void* context, MmsEvaluationCapsV1* out) {
-        return Gateway([&] {
-            if (!context) return MMS_E_ARGUMENT;
-            auto& client = *static_cast<Client*>(context);
-            if (!client.owner) return MMS_E_ARGUMENT;
-            return client.owner->Capabilities(client, out);
-        });
-    };
-    api.createSource = [](void* context, const MmsEvaluationSourceQueryV1* query, MmsHandle* out) {
-        return Gateway([&] {
-            if (!context) return MMS_E_ARGUMENT;
-            auto& client = *static_cast<Client*>(context);
-            if (!client.owner) return MMS_E_ARGUMENT;
-            return client.owner->Create(client, query, out);
-        });
-    };
-    api.describeSource = [](void* context, MmsHandle source, MmsEvaluationSourceInfoV1* out) {
-        return Gateway([&] {
-            if (!context) return MMS_E_ARGUMENT;
-            auto& client = *static_cast<Client*>(context);
-            if (!client.owner) return MMS_E_ARGUMENT;
-            return client.owner->Describe(client, source, out);
-        });
-    };
-    api.boneAt = [](void* context, MmsHandle source, uint32_t index, MmsEvaluationBoneV1* out) {
-        return Gateway([&] {
-            if (!context) return MMS_E_ARGUMENT;
-            auto& client = *static_cast<Client*>(context);
-            if (!client.owner) return MMS_E_ARGUMENT;
-            return client.owner->BoneAt(client, source, index, out);
-        });
-    };
-    api.sampleBone = [](void* context, MmsHandle source, MmsId bone, MmsTime time, MmsBoneChannelsV1* out) {
-        return Gateway([&] {
-            if (!context) return MMS_E_ARGUMENT;
-            auto& client = *static_cast<Client*>(context);
-            if (!client.owner) return MMS_E_ARGUMENT;
-            return client.owner->Sample(client, source, bone, time, out);
-        });
-    };
-    api.retain = [](void* context, MmsHandle source, MmsHandle* out) {
-        return Gateway([&] {
-            if (!context) return MMS_E_ARGUMENT;
-            auto& client = *static_cast<Client*>(context);
-            if (!client.owner) return MMS_E_ARGUMENT;
-            return client.owner->Retain(client, source, out);
-        });
-    };
-    api.release = [](void* context, MmsHandle source) {
-        return Gateway([&] {
-            if (!context) return MMS_E_ARGUMENT;
-            auto& client = *static_cast<Client*>(context);
-            if (!client.owner) return MMS_E_ARGUMENT;
-            return client.owner->Release(client, source);
-        });
-    };
-    return api;
-}
-
-MmsEvaluationApiV1_1 EvaluationStore::Api11(Client& client) {
-    // The first seven entries are the frozen V1 table, so the appended morph
-    // operations extend one lease system rather than starting another. Only
-    // the header version differs; Api11 still never writes Client::owner.
-    const MmsEvaluationApiV1 base = Api(client);
-    MmsEvaluationApiV1_1 api{};
-    api.h = MmsHeader{sizeof(MmsEvaluationApiV1_1), 1, 1};
-    api.context = base.context;
-    api.getCapabilities = base.getCapabilities;
-    api.createSource = base.createSource;
-    api.describeSource = base.describeSource;
-    api.boneAt = base.boneAt;
-    api.sampleBone = base.sampleBone;
-    api.retain = base.retain;
-    api.release = base.release;
-    api.createSourceChannels = [](void* context, const MmsEvaluationSourceQueryV1* query, uint32_t channels, MmsHandle* out) {
-        return Gateway([&] {
-            if (!context) return MMS_E_ARGUMENT;
-            auto& client = *static_cast<Client*>(context);
-            if (!client.owner) return MMS_E_ARGUMENT;
-            return client.owner->CreateChannels(client, query, channels, out);
-        });
-    };
-    api.describeSourceChannels = [](void* context, MmsHandle source, MmsEvaluationSourceInfoV1_1* out) {
-        return Gateway([&] {
-            if (!context) return MMS_E_ARGUMENT;
-            auto& client = *static_cast<Client*>(context);
-            if (!client.owner) return MMS_E_ARGUMENT;
-            return client.owner->DescribeChannels(client, source, out);
-        });
-    };
-    api.morphAt = [](void* context, MmsHandle source, uint32_t index, MmsEvaluationMorphV1* out) {
-        return Gateway([&] {
-            if (!context) return MMS_E_ARGUMENT;
-            auto& client = *static_cast<Client*>(context);
-            if (!client.owner) return MMS_E_ARGUMENT;
-            return client.owner->MorphAt(client, source, index, out);
-        });
-    };
-    api.sampleMorph = [](void* context, MmsHandle source, MmsId morph, MmsTime time, MmsMorphWeightV1* out) {
-        return Gateway([&] {
-            if (!context) return MMS_E_ARGUMENT;
-            auto& client = *static_cast<Client*>(context);
-            if (!client.owner) return MMS_E_ARGUMENT;
-            return client.owner->SampleMorph(client, source, morph, time, out);
-        });
-    };
-    return api;
-}
-
-MmsEvaluationApiV1_2 EvaluationStore::Api12(Client& client) {
-    // The first eleven entries are the frozen V1.1 table, so the display
-    // operations extend one lease system rather than starting another. Only
-    // the header version differs; Api12 still never writes Client::owner.
-    const MmsEvaluationApiV1_1 base = Api11(client);
-    MmsEvaluationApiV1_2 api{};
-    api.h = MmsHeader{sizeof(MmsEvaluationApiV1_2), 1, 2};
-    api.context = base.context;
-    api.getCapabilities = base.getCapabilities;
-    api.createSource = base.createSource;
-    api.describeSource = base.describeSource;
-    api.boneAt = base.boneAt;
-    api.sampleBone = base.sampleBone;
-    api.retain = base.retain;
-    api.release = base.release;
-    api.createSourceChannels = base.createSourceChannels;
-    api.describeSourceChannels = base.describeSourceChannels;
-    api.morphAt = base.morphAt;
-    api.sampleMorph = base.sampleMorph;
-    api.describeSourceDisplay = [](void* context, MmsHandle source, MmsEvaluationSourceInfoV1_2* out) {
-        return Gateway([&] {
-            if (!context) return MMS_E_ARGUMENT;
-            auto& client = *static_cast<Client*>(context);
-            if (!client.owner) return MMS_E_ARGUMENT;
-            return client.owner->DescribeDisplay(client, source, out);
-        });
-    };
-    api.ikAt = [](void* context, MmsHandle source, uint32_t index, MmsEvaluationIkV1* out) {
-        return Gateway([&] {
-            if (!context) return MMS_E_ARGUMENT;
-            auto& client = *static_cast<Client*>(context);
-            if (!client.owner) return MMS_E_ARGUMENT;
-            return client.owner->IkAt(client, source, index, out);
-        });
-    };
-    api.selectorAt = [](void* context, MmsHandle source, uint32_t index, MmsEvaluationSelectorV1* out) {
-        return Gateway([&] {
-            if (!context) return MMS_E_ARGUMENT;
-            auto& client = *static_cast<Client*>(context);
-            if (!client.owner) return MMS_E_ARGUMENT;
-            return client.owner->SelectorAt(client, source, index, out);
-        });
-    };
-    api.sampleVisibility = [](void* context, MmsHandle source, MmsTime time, MmsDisplayStateV1* out) {
-        return Gateway([&] {
-            if (!context) return MMS_E_ARGUMENT;
-            auto& client = *static_cast<Client*>(context);
-            if (!client.owner) return MMS_E_ARGUMENT;
-            return client.owner->SampleVisibility(client, source, time, out);
-        });
-    };
-    api.sampleIk = [](void* context, MmsHandle source, uint32_t index, MmsTime time, MmsIkStateV1* out) {
-        return Gateway([&] {
-            if (!context) return MMS_E_ARGUMENT;
-            auto& client = *static_cast<Client*>(context);
-            if (!client.owner) return MMS_E_ARGUMENT;
-            return client.owner->SampleIk(client, source, index, time, out);
-        });
-    };
-    api.sampleParent = [](void* context, MmsHandle source, uint32_t index, MmsTime time, MmsParentSelectionV1* out) {
-        return Gateway([&] {
-            if (!context) return MMS_E_ARGUMENT;
-            auto& client = *static_cast<Client*>(context);
-            if (!client.owner) return MMS_E_ARGUMENT;
-            return client.owner->SampleParent(client, source, index, time, out);
-        });
-    };
-    return api;
-}
-
-MmsEvaluationApiV1_3 EvaluationStore::Api13(Client& client) {
-    // The first seventeen entries are the frozen V1.2 table, so the appended
-    // parent-state sampler extends the same lease system. Only the header
-    // version differs; Api13 still never writes Client::owner.
-    static_assert(offsetof(MmsEvaluationApiV1_3, sampleParentState) == sizeof(MmsEvaluationApiV1_2),
-        "evaluation 1.3 appends the parent-state sampler to the 1.2 prefix");
-    const MmsEvaluationApiV1_2 base = Api12(client);
-    MmsEvaluationApiV1_3 api{};
-    api.h = MmsHeader{sizeof(MmsEvaluationApiV1_3), 1, 3};
-    api.context = base.context;
-    api.getCapabilities = base.getCapabilities;
-    api.createSource = base.createSource;
-    api.describeSource = base.describeSource;
-    api.boneAt = base.boneAt;
-    api.sampleBone = base.sampleBone;
-    api.retain = base.retain;
-    api.release = base.release;
-    api.createSourceChannels = base.createSourceChannels;
-    api.describeSourceChannels = base.describeSourceChannels;
-    api.morphAt = base.morphAt;
-    api.sampleMorph = base.sampleMorph;
-    api.describeSourceDisplay = base.describeSourceDisplay;
-    api.ikAt = base.ikAt;
-    api.selectorAt = base.selectorAt;
-    api.sampleVisibility = base.sampleVisibility;
-    api.sampleIk = base.sampleIk;
-    api.sampleParent = base.sampleParent;
-    api.sampleParentState = [](void* context, MmsHandle source, uint32_t index, MmsTime time, MmsParentStateV1* out) {
-        return Gateway([&] {
-            if (!context) return MMS_E_ARGUMENT;
-            auto& client = *static_cast<Client*>(context);
-            if (!client.owner) return MMS_E_ARGUMENT;
-            return client.owner->SampleParentState(client, source, index, time, out);
-        });
-    };
-    return api;
-}
-
-MmsEvaluationApiV1_4 EvaluationStore::Api14(Client& client) {
-    static_assert(offsetof(MmsEvaluationApiV1_4, getSceneCapabilities) == sizeof(MmsEvaluationApiV1_3),
-        "evaluation 1.4 preserves the complete 1.3 prefix");
-    static_assert(sizeof(MmsEvaluationApiV1_4) == sizeof(MmsEvaluationApiV1_3) + 9 * sizeof(void*),
-        "evaluation 1.4 appends exactly nine functions");
-    const auto base = Api13(client);
-    MmsEvaluationApiV1_4 api{};
-    api.h = MmsHeader{sizeof(MmsEvaluationApiV1_4), 1, 4};
-#define MMS_EVALUATION_COPY_PREFIX(field) \
-    static_assert(offsetof(MmsEvaluationApiV1_4, field) == offsetof(MmsEvaluationApiV1_3, field), \
-        "evaluation prefix field moved"); api.field = base.field
-    MMS_EVALUATION_COPY_PREFIX(context);
-    MMS_EVALUATION_COPY_PREFIX(getCapabilities);
-    MMS_EVALUATION_COPY_PREFIX(createSource);
-    MMS_EVALUATION_COPY_PREFIX(describeSource);
-    MMS_EVALUATION_COPY_PREFIX(boneAt);
-    MMS_EVALUATION_COPY_PREFIX(sampleBone);
-    MMS_EVALUATION_COPY_PREFIX(retain);
-    MMS_EVALUATION_COPY_PREFIX(release);
-    MMS_EVALUATION_COPY_PREFIX(createSourceChannels);
-    MMS_EVALUATION_COPY_PREFIX(describeSourceChannels);
-    MMS_EVALUATION_COPY_PREFIX(morphAt);
-    MMS_EVALUATION_COPY_PREFIX(sampleMorph);
-    MMS_EVALUATION_COPY_PREFIX(describeSourceDisplay);
-    MMS_EVALUATION_COPY_PREFIX(ikAt);
-    MMS_EVALUATION_COPY_PREFIX(selectorAt);
-    MMS_EVALUATION_COPY_PREFIX(sampleVisibility);
-    MMS_EVALUATION_COPY_PREFIX(sampleIk);
-    MMS_EVALUATION_COPY_PREFIX(sampleParent);
-    MMS_EVALUATION_COPY_PREFIX(sampleParentState);
-#undef MMS_EVALUATION_COPY_PREFIX
-    api.getSceneCapabilities = [](void* context, MmsEvaluationSceneCapsV1* out) {
-        return Gateway([&] {
-            if (!context) return MMS_E_ARGUMENT;
-            auto& client = *static_cast<Client*>(context);
-            if (!client.owner) return MMS_E_ARGUMENT;
-            return client.owner->SceneCapabilities(client, out);
-        });
-    };
-    api.createSceneSource = [](void* context, const MmsEvaluationSceneQueryV1* query, MmsHandle* out) {
-        return Gateway([&] {
-            if (!context) return MMS_E_ARGUMENT;
-            auto& client = *static_cast<Client*>(context);
-            if (!client.owner) return MMS_E_ARGUMENT;
-            return client.owner->CreateScene(client, query, out);
-        });
-    };
-    api.describeSceneSource = [](void* context, MmsHandle source, MmsEvaluationSceneInfoV1* out) {
-        return Gateway([&] {
-            if (!context) return MMS_E_ARGUMENT;
-            auto& client = *static_cast<Client*>(context);
-            if (!client.owner) return MMS_E_ARGUMENT;
-            return client.owner->DescribeScene(client, source, out);
-        });
-    };
-    api.sceneModelAt = [](void* context, MmsHandle source, uint32_t index, MmsEvaluationSceneModelV1* out) {
-        return Gateway([&] {
-            if (!context) return MMS_E_ARGUMENT;
-            auto& client = *static_cast<Client*>(context);
-            if (!client.owner) return MMS_E_ARGUMENT;
-            return client.owner->SceneModelAt(client, source, index, out);
-        });
-    };
-    api.sceneBoneAt = [](void* context, MmsHandle source, uint32_t model, uint32_t bone, MmsEvaluationSceneBoneV1* out) {
-        return Gateway([&] {
-            if (!context) return MMS_E_ARGUMENT;
-            auto& client = *static_cast<Client*>(context);
-            if (!client.owner) return MMS_E_ARGUMENT;
-            return client.owner->SceneBoneAt(client, source, model, bone, out);
-        });
-    };
-    api.evaluateFrame = [](void* context, const MmsEvaluationFrameQueryV1* query, MmsHandle* out) {
-        return Gateway([&] {
-            if (!context) return MMS_E_ARGUMENT;
-            auto& client = *static_cast<Client*>(context);
-            if (!client.owner) return MMS_E_ARGUMENT;
-            return client.owner->EvaluateFrame(client, query, out);
-        });
-    };
-    api.describeFrame = [](void* context, MmsHandle frame, MmsEvaluationFrameInfoV1* out) {
-        return Gateway([&] {
-            if (!context) return MMS_E_ARGUMENT;
-            auto& client = *static_cast<Client*>(context);
-            if (!client.owner) return MMS_E_ARGUMENT;
-            return client.owner->DescribeFrame(client, frame, out);
-        });
-    };
-    api.frameModelAt = [](void* context, MmsHandle frame, uint32_t index, MmsEvaluationSceneModelV1* out) {
-        return Gateway([&] {
-            if (!context) return MMS_E_ARGUMENT;
-            auto& client = *static_cast<Client*>(context);
-            if (!client.owner) return MMS_E_ARGUMENT;
-            return client.owner->FrameModelAt(client, frame, index, out);
-        });
-    };
-    api.readBonePose = [](void* context, MmsHandle frame, uint32_t model, uint32_t bone, MmsEvaluationScenePoseV1* out) {
-        return Gateway([&] {
-            if (!context) return MMS_E_ARGUMENT;
-            auto& client = *static_cast<Client*>(context);
-            if (!client.owner) return MMS_E_ARGUMENT;
-            return client.owner->ReadBonePose(client, frame, model, bone, out);
-        });
-    };
-    return api;
-}
-
-MmsEvaluationApiV1_5 EvaluationStore::Api15(Client& client) {
-    const auto base = Api14(client);
-    MmsEvaluationApiV1_5 api{};
-    static_assert(offsetof(MmsEvaluationApiV1_5, getMeshCapabilities) == sizeof(MmsEvaluationApiV1_4), "evaluation 1.4 prefix");
-    std::memcpy(&api, &base, sizeof(base));
-    api.h = MmsHeader{sizeof(api), 1, 5};
-    api.getMeshCapabilities = [](void* ctx, MmsEvaluationMeshCapsV1* out) {
-        return Gateway([&] { if (!ctx) return MMS_E_ARGUMENT; auto& c=*static_cast<Client*>(ctx); return c.owner ? c.owner->MeshCapabilities(c,out) : MMS_E_ARGUMENT; });
-    };
-    api.createMeshSceneSource = [](void* ctx,const MmsEvaluationSceneQueryV1* q,MmsHandle* out) {
-        return Gateway([&] { if (!ctx) return MMS_E_ARGUMENT; auto& c=*static_cast<Client*>(ctx); return c.owner ? c.owner->CreateScene(c,q,out,true) : MMS_E_ARGUMENT; });
-    };
-    api.describeMesh = [](void* ctx,MmsHandle h,uint32_t m,MmsEvaluationMeshInfoV1* out) {
-        return Gateway([&] { if (!ctx) return MMS_E_ARGUMENT; auto& c=*static_cast<Client*>(ctx); return c.owner ? c.owner->DescribeMesh(c,h,m,out) : MMS_E_ARGUMENT; });
-    };
-    api.readMeshIndices = [](void* ctx,MmsHandle h,uint32_t m,uint32_t first,uint32_t count,uint32_t* out) {
-        return Gateway([&] { if (!ctx) return MMS_E_ARGUMENT; auto& c=*static_cast<Client*>(ctx); return c.owner ? c.owner->ReadMesh(c,h,m,first,count,out,0) : MMS_E_ARGUMENT; });
-    };
-    api.readMeshMaterials = [](void* ctx,MmsHandle h,uint32_t m,uint32_t first,uint32_t count,MmsEvaluationMeshMaterialV1* out) {
-        return Gateway([&] { if (!ctx) return MMS_E_ARGUMENT; auto& c=*static_cast<Client*>(ctx); return c.owner ? c.owner->ReadMesh(c,h,m,first,count,out,1) : MMS_E_ARGUMENT; });
-    };
-    api.readMeshBindVertices = [](void* ctx,MmsHandle h,uint32_t m,uint32_t first,uint32_t count,MmsEvaluationMeshVertexV1* out) {
-        return Gateway([&] { if (!ctx) return MMS_E_ARGUMENT; auto& c=*static_cast<Client*>(ctx); return c.owner ? c.owner->ReadMesh(c,h,m,first,count,out,2) : MMS_E_ARGUMENT; });
-    };
-    api.readMeshVertices = [](void* ctx,MmsHandle h,uint32_t m,uint32_t first,uint32_t count,MmsEvaluationMeshVertexV1* out) {
-        return Gateway([&] { if (!ctx) return MMS_E_ARGUMENT; auto& c=*static_cast<Client*>(ctx); return c.owner ? c.owner->ReadMesh(c,h,m,first,count,out,3) : MMS_E_ARGUMENT; });
-    };
-    return api;
-}
-
-MmsEvaluationApiV1_6 EvaluationStore::Api16(Client& client) {
-    const auto base=Api15(client); MmsEvaluationApiV1_6 api{};
-    static_assert(offsetof(MmsEvaluationApiV1_6,getMaterialCapabilities)==sizeof(base), "evaluation 1.5 prefix");
-    std::memcpy(&api,&base,sizeof(base)); api.h=MmsHeader{sizeof(api),1,6};
-    api.getMaterialCapabilities=[](void* ctx,MmsEvaluationMaterialCapsV1* out) {
-        return Gateway([&] {if(!ctx)return MMS_E_ARGUMENT;auto& c=*static_cast<Client*>(ctx);return c.owner?c.owner->MaterialCapabilities(c,out):MMS_E_ARGUMENT;});
-    };
-    api.createMaterialSceneSource=[](void* ctx,const MmsEvaluationSceneQueryV1* q,MmsHandle* out) {
-        return Gateway([&] {if(!ctx)return MMS_E_ARGUMENT;auto& c=*static_cast<Client*>(ctx);return c.owner?c.owner->CreateScene(c,q,out,2):MMS_E_ARGUMENT;});
-    };
-    api.materialAt=[](void* ctx,MmsHandle h,uint32_t model,uint32_t index,MmsEvaluationMaterialIdV1* out) {
-        return Gateway([&] {if(!ctx)return MMS_E_ARGUMENT;auto& c=*static_cast<Client*>(ctx);return c.owner?c.owner->MaterialAt(c,h,model,index,out):MMS_E_ARGUMENT;});
-    };
-    api.readFrameMaterials=[](void* ctx,MmsHandle h,uint32_t model,uint32_t first,uint32_t count,MmsEvaluationMaterialV1* out) {
-        return Gateway([&] {if(!ctx)return MMS_E_ARGUMENT;auto& c=*static_cast<Client*>(ctx);return c.owner?c.owner->ReadMesh(c,h,model,first,count,out,4):MMS_E_ARGUMENT;});
-    };
-    return api;
-}
-
-MmsEvaluationApiV1_7 EvaluationStore::Api17(Client& client) {
-    const auto base=Api16(client); MmsEvaluationApiV1_7 api{};
-    static_assert(offsetof(MmsEvaluationApiV1_7,getReferenceCapabilities)==sizeof(base), "evaluation 1.6 prefix");
-    std::memcpy(&api,&base,sizeof(base)); api.h=MmsHeader{sizeof(api),1,7};
-    api.getReferenceCapabilities=[](void* ctx,MmsEvaluationReferenceCapsV1* out) { return Gateway([&]{if(!ctx)return MMS_E_ARGUMENT;auto& c=*static_cast<Client*>(ctx);return c.owner?c.owner->ReferenceCapabilities(c,out):MMS_E_ARGUMENT;}); };
-    api.createReferenceSceneSource=[](void* ctx,const MmsEvaluationSceneQueryV1* q,MmsHandle* out) { return Gateway([&]{if(!ctx)return MMS_E_ARGUMENT;auto& c=*static_cast<Client*>(ctx);return c.owner?c.owner->CreateScene(c,q,out,3):MMS_E_ARGUMENT;}); };
-    api.readMaterialReferences=[](void* ctx,MmsHandle h,uint32_t model,uint32_t index,MmsEvaluationMaterialReferencesV1* out) { return Gateway([&]{if(!ctx)return MMS_E_ARGUMENT;auto& c=*static_cast<Client*>(ctx);return c.owner?c.owner->ReadReference(c,h,model,index,out,false):MMS_E_ARGUMENT;}); };
-    api.readToonTable=[](void* ctx,MmsHandle h,uint32_t model,MmsEvaluationToonTableV1* out) { return Gateway([&]{if(!ctx)return MMS_E_ARGUMENT;auto& c=*static_cast<Client*>(ctx);return c.owner?c.owner->ReadReference(c,h,model,0,out,true):MMS_E_ARGUMENT;}); };
-    return api;
-}
-
-MmsEvaluationApiV1_8 EvaluationStore::Api18(Client& client) {
-    MmsEvaluationApiV1_8 api{};
-    api.base = Api17(client);
-    api.base.h = {sizeof(api), 1, 8};
-    api.createBoneMotionSource = [](void* context, const MmsEvaluationSourceQueryV1* query, MmsHandle* out) {
-        return Gateway([&] {
-            auto* client = static_cast<Client*>(context);
-            return client && client->owner ? client->owner->CreateChannels(*client, query, kEvaluationBoneMotion, out, true)
-                                           : MMS_E_ARGUMENT;
-        });
-    };
-    api.describeBoneMotion = [](void* context, MmsHandle handle, MmsBoneMotionInfoV1* out) {
-        return Gateway([&] {
-            auto* client = static_cast<Client*>(context);
-            return client && client->owner ? client->owner->ReadMotion(*client, handle, MotionRecord::Info, 0, 1, out)
-                                           : MMS_E_ARGUMENT;
-        });
-    };
-    api.boneMotionTrackAt = [](void* context, MmsHandle handle, uint32_t index, MmsBoneMotionTrackV1* out) {
-        return Gateway([&] {
-            auto* client = static_cast<Client*>(context);
-            return client && client->owner ? client->owner->ReadMotion(*client, handle, MotionRecord::Track, index, 1, out)
-                                           : MMS_E_ARGUMENT;
-        });
-    };
-    api.readBoneMotionKeys = [](void* context, MmsHandle handle, uint32_t first, uint32_t count, MmsBoneMotionKeyV1* out) {
-        return Gateway([&] {
-            auto* client = static_cast<Client*>(context);
-            return client && client->owner ? client->owner->ReadMotion(*client, handle, MotionRecord::Keys, first, count, out)
-                                           : MMS_E_ARGUMENT;
-        });
-    };
-    api.boneMotionIkAt = [](void* context, MmsHandle handle, uint32_t index, MmsBoneMotionIkV1* out) {
-        return Gateway([&] {
-            auto* client = static_cast<Client*>(context);
-            return client && client->owner ? client->owner->ReadMotion(*client, handle, MotionRecord::Ik, index, 1, out)
-                                           : MMS_E_ARGUMENT;
-        });
-    };
-    return api;
-}
-
-MmsEvaluationApiV1_9 EvaluationStore::Api19(Client& client) {
-    MmsEvaluationApiV1_9 api{};
-    api.base = Api18(client);
-    api.base.base.h = {sizeof(api), 1, 9};
-    api.replaceBoneMotionRange = [](void* context, MmsHandle handle, const MmsBoneMotionReplaceV1* edit) {
-        return Gateway([&] {
-            auto* client = static_cast<Client*>(context);
-            return client && client->owner ? client->owner->ReplaceMotion(*client, handle, edit) : MMS_E_ARGUMENT;
-        });
-    };
-    return api;
-}
-
-MmsEvaluationApiV1_10 EvaluationStore::Api110(Client& client) {
-    MmsEvaluationApiV1_10 api{};
-    api.base = Api19(client);
-    api.base.base.base.h = {sizeof(api), 1, 10};
-    api.replaceSignedBoneMotionRange = [](void* context, MmsHandle handle, const MmsBoneMotionReplaceV1* edit) {
-        return Gateway([&] {
-            auto* client = static_cast<Client*>(context);
-            return client && client->owner ? client->owner->ReplaceMotion(*client, handle, edit, true) : MMS_E_ARGUMENT;
-        });
-    };
-    return api;
-}
-
-MmsEvaluationApiV1_11 EvaluationStore::Api111(Client& client) {
-    MmsEvaluationApiV1_11 api{};
-    api.base = Api110(client);
-    api.base.base.base.base.h = {sizeof(api), 1, 11};
-    api.createMorphMotionSource = [](void* context, const MmsEvaluationSourceQueryV1* query, MmsHandle* out) {
-        return Gateway([&] {
-            auto* client = static_cast<Client*>(context);
-            return client && client->owner ? client->owner->CreateChannels(*client, query, kEvaluationMorphMotion, out, true)
-                                           : MMS_E_ARGUMENT;
-        });
-    };
-    api.describeMorphMotion = [](void* context, MmsHandle handle, MmsMorphMotionInfoV1* out) {
-        return Gateway([&] {
-            auto* client = static_cast<Client*>(context);
-            return client && client->owner ? client->owner->ReadMorphMotion(*client, handle, MotionRecord::Info, 0, 1, out)
-                                           : MMS_E_ARGUMENT;
-        });
-    };
-    api.morphMotionTrackAt = [](void* context, MmsHandle handle, uint32_t index, MmsMorphMotionTrackV1* out) {
-        return Gateway([&] {
-            auto* client = static_cast<Client*>(context);
-            return client && client->owner ? client->owner->ReadMorphMotion(*client, handle, MotionRecord::Track, index, 1, out)
-                                           : MMS_E_ARGUMENT;
-        });
-    };
-    api.readMorphMotionKeys = [](void* context, MmsHandle handle, uint32_t first, uint32_t count, MmsMorphMotionKeyV1* out) {
-        return Gateway([&] {
-            auto* client = static_cast<Client*>(context);
-            return client && client->owner ? client->owner->ReadMorphMotion(*client, handle, MotionRecord::Keys, first, count, out)
-                                           : MMS_E_ARGUMENT;
-        });
-    };
-    return api;
-}
-
-MmsEvaluationApiV1_12 EvaluationStore::Api112(Client& client) {
-    MmsEvaluationApiV1_12 api{};
-    api.base = Api111(client);
-    api.base.base.base.base.base.h = {sizeof(api), 1, 12};
-    api.replaceSignedMorphMotionRange = [](void* context, MmsHandle handle, const MmsMorphMotionReplaceV1* edit) {
-        return Gateway([&] {
-            auto* client = static_cast<Client*>(context);
-            return client && client->owner ? client->owner->ReplaceMorphRange(*client, handle, edit) : MMS_E_ARGUMENT;
-        });
-    };
-    return api;
-}
-
-MmsEvaluationApiV1_13 EvaluationStore::Api113(Client& client) {
-    MmsEvaluationApiV1_13 api{};
-    api.base = Api112(client);
-    api.base.base.base.base.base.base.h = {sizeof(api), 1, 13};
-    api.createCameraMotionSource = [](void* context, const MmsEvaluationSceneQueryV1* query, MmsHandle* out) {
-        return Gateway([&] {
-            auto* client = static_cast<Client*>(context);
-            if (!client || !client->owner) return MMS_E_ARGUMENT;
-            if (GetCurrentThreadId() != client->owner->thread_) return MMS_E_THREAD;
-            if (!Valid(query)) return MMS_E_ARGUMENT;
-            const MmsEvaluationSourceQueryV1 request{Header<MmsEvaluationSourceQueryV1>(), {},
-                query->maxRetainedBytes, query->flags, query->reserved};
-            return client->owner->CreateChannels(*client, &request, kEvaluationCameraMotion, out, true);
-        });
-    };
-    api.describeCameraMotion = [](void* context, MmsHandle handle, MmsCameraMotionInfoV1* out) {
-        return Gateway([&] {
-            auto* client = static_cast<Client*>(context);
-            return client && client->owner ? client->owner->ReadCameraMotion(*client, handle, MotionRecord::Info, 0, 1, out)
-                                           : MMS_E_ARGUMENT;
-        });
-    };
-    api.readCameraMotionKeys = [](void* context, MmsHandle handle, uint32_t first, uint32_t count, MmsCameraMotionKeyV1* out) {
-        return Gateway([&] {
-            auto* client = static_cast<Client*>(context);
-            return client && client->owner ? client->owner->ReadCameraMotion(*client, handle, MotionRecord::Keys, first, count, out)
-                                           : MMS_E_ARGUMENT;
-        });
-    };
-    return api;
-}
-
-MmsEvaluationApiV1_14 EvaluationStore::Api114(Client& client) {
-    MmsEvaluationApiV1_14 api{};
-    api.base = Api113(client);
-    api.base.base.base.base.base.base.base.h = {sizeof(api), 1, 14};
-    api.replaceSignedCameraMotionRange = [](void* context, MmsHandle handle, const MmsCameraMotionReplaceV1* edit) {
-        return Gateway([&] {
-            auto* client = static_cast<Client*>(context);
-            return client && client->owner ? client->owner->ReplaceCameraRange(*client, handle, edit) : MMS_E_ARGUMENT;
-        });
-    };
-    return api;
-}
-
-MmsEvaluationApiV1_15 EvaluationStore::Api115(Client& client) {
-    MmsEvaluationApiV1_15 api{};
-    api.base = Api114(client);
-    api.base.base.base.base.base.base.base.base.h = {sizeof(api), 1, 15};
-    api.sampleCameraMotion = [](void* context, MmsHandle handle, MmsTime time, MmsCameraMotionSampleV1* out) {
-        return Gateway([&] {
-            auto* client = static_cast<Client*>(context);
-            return client && client->owner ? client->owner->SampleCameraMotion(*client, handle, time, out) : MMS_E_ARGUMENT;
-        });
-    };
-    return api;
-}
-
-MmsEvaluationApiV1_16 EvaluationStore::Api116(Client& client) {
-    MmsEvaluationApiV1_16 api{};
-    api.base = Api115(client);
-    api.base.base.base.base.base.base.base.base.base.h = {sizeof(api), 1, 16};
-    api.createCameraSamplingSource = [](void* context, const MmsEvaluationSceneQueryV1* query, MmsHandle* out) {
-        return Gateway([&] {
-            auto* client = static_cast<Client*>(context);
-            if (!client || !client->owner) return MMS_E_ARGUMENT;
-            if (GetCurrentThreadId() != client->owner->thread_) return MMS_E_THREAD;
-            if (!Valid(query)) return MMS_E_ARGUMENT;
-            const MmsEvaluationSourceQueryV1 request{Header<MmsEvaluationSourceQueryV1>(), {},
-                query->maxRetainedBytes, query->flags, query->reserved};
-            return client->owner->CreateChannels(*client, &request, kEvaluationCameraMotion, out, true, kCaptureCameraSampling);
-        });
-    };
-    return api;
-}
-
-MmsEvaluationApiV1_17 EvaluationStore::Api117(Client& client) {
-    MmsEvaluationApiV1_17 api{};
-    api.base = Api116(client);
-    api.base.base.base.base.base.base.base.base.base.base.h = {sizeof(api), 1, 17};
-    api.replaceNegativeCameraMotionCurves = [](void* context, MmsHandle handle, const MmsCameraCurveReplaceV1* edit) {
-        return Gateway([&] {
-            auto* client = static_cast<Client*>(context);
-            return client && client->owner ? client->owner->ReplaceNegativeCameraCurves(*client, handle, edit) : MMS_E_ARGUMENT;
-        });
-    };
-    return api;
-}
-
-MmsEvaluationApiV1_18 EvaluationStore::Api118(Client& client) {
-    MmsEvaluationApiV1_18 api{};
-    api.base = Api117(client);
-    api.base.base.base.base.base.base.base.base.base.base.base.h = {sizeof(api), 1, 18};
-    api.replacePositiveCameraMotionCurves = [](void* context, MmsHandle handle, const MmsPositiveCameraCurvesV1* edit) {
-        return Gateway([&] {
-            auto* client = static_cast<Client*>(context);
-            return client && client->owner ? client->owner->ReplacePositiveCameraTrack(*client, handle, edit) : MMS_E_ARGUMENT;
-        });
-    };
-    return api;
-}
-
-MmsEvaluationApiV1_19 EvaluationStore::Api119(Client& client) {
-    MmsEvaluationApiV1_19 api{};
-    api.base = Api118(client);
-    api.base.base.base.base.base.base.base.base.base.base.base.base.h = {sizeof(api), 1, 19};
-    api.sampleCameraTransform = [](void* context, MmsHandle camera, MmsHandle frame, MmsTime time,
-        MmsCameraTransformV1* out) {
-        return Gateway([&] {
-            auto* client = static_cast<Client*>(context);
-            return client && client->owner ? client->owner->SampleCameraTransform(*client, camera, frame, time, out) : MMS_E_ARGUMENT;
-        });
-    };
-    return api;
-}
-
-MmsEvaluationApiV1_20 EvaluationStore::Api120(Client& client) {
-    MmsEvaluationApiV1_20 api{};
-    api.base = Api119(client);
-    api.base.base.base.base.base.base.base.base.base.base.base.base.base.h = {sizeof(api), 1, 20};
-    api.createSignedSceneSource = [](void* context, const MmsEvaluationSignedSceneQueryV1* query, MmsHandle* out) {
-        return Gateway([&]() -> MmsResult {
-            auto* client = static_cast<Client*>(context);
-            if (!client || !client->owner) return MMS_E_ARGUMENT;
-            if (GetCurrentThreadId() != client->owner->thread_) return MMS_E_THREAD;
-            if (!Valid(query) || query->reserved) return MMS_E_ARGUMENT;
-            const MmsEvaluationSceneQueryV1 request{Header<MmsEvaluationSceneQueryV1>(), query->maxRetainedBytes, 0, 0};
-            return client->owner->CreateScene(*client, &request, out, query->kind, true);
-        });
-    };
-    api.evaluateSignedFrame = [](void* context, const MmsEvaluationFrameQueryV1* query, MmsHandle* out) {
-        return Gateway([&] {
-            auto* client = static_cast<Client*>(context);
-            return client && client->owner ? client->owner->EvaluateFrame(*client, query, out, true) : MMS_E_ARGUMENT;
-        });
-    };
-    return api;
-}
-
-MmsEvaluationApiV1_21 EvaluationStore::Api121(Client& client) {
-    MmsEvaluationApiV1_21 api;
-    api.base = Api120(client);
-    api.base.base.base.base.base.base.base.base.base.base.base.base.base.base.h = {sizeof(api), 1, 21};
-    api.createEnvironmentMotionSource = [](void* context, const MmsEvaluationSceneQueryV1* query, MmsHandle* out) {
-        return Gateway([&]() -> MmsResult {
-            auto* client = static_cast<Client*>(context);
-            if (!client || !client->owner) return MMS_E_ARGUMENT;
-            if (GetCurrentThreadId() != client->owner->thread_) return MMS_E_THREAD;
-            if (!Valid(query)) return MMS_E_ARGUMENT;
-            const MmsEvaluationSourceQueryV1 request{Header<MmsEvaluationSourceQueryV1>(), {},
-                query->maxRetainedBytes, query->flags, query->reserved};
-            return client->owner->CreateChannels(*client, &request, kEvaluationEnvironmentMotion, out, true);
-        });
-    };
-    api.describeEnvironmentMotion = [](void* context, MmsHandle source, MmsEnvironmentMotionInfoV1* out) {
-        return Gateway([&] {
-            auto* client = static_cast<Client*>(context);
-            return client && client->owner
-                ? client->owner->ReadEnvironmentMotion(*client, source, MotionRecord::Info, 0, 0, 1, out)
-                : MMS_E_ARGUMENT;
-        });
-    };
-    api.readEnvironmentMotionKeys = [](void* context, MmsHandle source, uint32_t track, uint32_t first,
-        uint32_t count, MmsEnvironmentMotionKeyV1* out) {
-        return Gateway([&] {
-            auto* client = static_cast<Client*>(context);
-            return client && client->owner
-                ? client->owner->ReadEnvironmentMotion(*client, source, MotionRecord::Keys, track, first, count, out)
-                : MMS_E_ARGUMENT;
-        });
-    };
-    api.sampleEnvironmentMotion = [](void* context, MmsHandle source, MmsTime time, uint32_t flags,
-        MmsEnvironmentMotionSampleV1* out) {
-        return Gateway([&] {
-            auto* client = static_cast<Client*>(context);
-            return client && client->owner
-                ? client->owner->SampleEnvironmentMotion(*client, source, time, flags, out) : MMS_E_ARGUMENT;
-        });
-    };
-    return api;
-}
-
-MmsEvaluationApiV1_22 EvaluationStore::Api122(Client& client) {
-    MmsEvaluationApiV1_22 api;
-    api.base = Api121(client);
-    api.base.base.base.base.base.base.base.base.base.base.base.base.base.base.base.h = {sizeof(api), 1, 22};
-    api.replaceEnvironmentMotionRange = [](void* context, MmsHandle source, const MmsEnvironmentMotionReplaceV1* edit) {
-        return Gateway([&] {
-            auto* client = static_cast<Client*>(context);
-            return client && client->owner
-                ? client->owner->ReplaceEnvironmentRange(*client, source, edit) : MMS_E_ARGUMENT;
-        });
-    };
-    return api;
-}
-
-MmsEvaluationApiV1_23 EvaluationStore::Api123(Client& client) {
-    MmsEvaluationApiV1_23 api;
-    api.base = Api122(client);
-    api.base.base.base.base.base.base.base.base.base.base.base.base.base.base.base.base.h = {sizeof(api), 1, 23};
-    api.replaceNegativeEnvironmentCurves = [](void* context, MmsHandle source, const MmsEnvironmentCurveReplaceV1* edit) {
-        return Gateway([&] {
-            auto* client = static_cast<Client*>(context);
-            return client && client->owner
-                ? client->owner->ReplaceNegativeEnvironmentCurves(*client, source, edit) : MMS_E_ARGUMENT;
-        });
-    };
-    return api;
-}
-
-MmsEvaluationApiV1_24 EvaluationStore::Api124(Client& client) {
-    MmsEvaluationApiV1_24 api;
-    api.base = Api123(client);
-    api.base.base.base.base.base.base.base.base.base.base.base.base.base.base.base.base.base.h = {sizeof(api), 1, 24};
-    api.replacePositiveEnvironmentCurves = [](void* context, MmsHandle source, const MmsPositiveEnvironmentCurvesV1* edit) {
-        return Gateway([&] {
-            auto* client = static_cast<Client*>(context);
-            return client && client->owner
-                ? client->owner->ReplacePositiveEnvironmentTrack(*client, source, edit) : MMS_E_ARGUMENT;
-        });
-    };
-    return api;
-}
-
-MmsEvaluationApiV1_25 EvaluationStore::Api125(Client& client) {
-    MmsEvaluationApiV1_25 api;
-    api.base = Api124(client);
-    api.base.base.base.base.base.base.base.base.base.base.base.base.base.base.base.base.base.base.h = {sizeof(api), 1, 25};
-    api.describeEnvironmentTail = [](void* context, MmsHandle source, uint32_t track, MmsEnvironmentTailInfoV1* out) {
-        return Gateway([&] {
-            auto* client = static_cast<Client*>(context);
-            return client && client->owner
-                ? client->owner->ReadEnvironmentMotion(*client, source, MotionRecord::EnvironmentTail, track, 0, 1, out)
-                : MMS_E_ARGUMENT;
-        });
-    };
-    api.replaceEnvironmentTailCurves = [](void* context, MmsHandle source, const MmsEnvironmentTailEditV1* edit) {
-        return Gateway([&] {
-            auto* client = static_cast<Client*>(context);
-            return client && client->owner
-                ? client->owner->ReplaceEnvironmentTailCurves(*client, source, edit) : MMS_E_ARGUMENT;
-        });
-    };
-    return api;
-}
-
-template<uint16_t Minor>
-MmsResult MMS_CALL EvaluationStore::AccessoryCapabilities(void* context, MmsEvaluationCapsV1* out) {
+MmsResult MMS_CALL EvaluationStore::UnifiedCapabilities(void* context, MmsEvaluationCapsV1* out) {
     return Gateway([&] {
         auto* client = static_cast<Client*>(context);
         if (!client || !client->owner) return MMS_E_ARGUMENT;
         const auto& store = *client->owner;
         uint32_t extra = 0;
-        if (store.SupportsAccessoryMotion()) extra |= MMS_EVALUATION_CAP_ACCESSORY_MOTION;
-        if constexpr (Minor >= 27)
-            if (store.SupportsAccessoryMotion()) extra |= MMS_EVALUATION_CAP_ACCESSORY_TRANSFORM;
-        if constexpr (Minor >= 28)
-            if (store.SupportsAccessoryMotionWrite()) extra |= MMS_EVALUATION_CAP_ACCESSORY_MOTION_WRITE;
-        if constexpr (Minor >= 29)
-            if (store.SupportsAccessoryCurveWrite()) extra |= MMS_EVALUATION_CAP_ACCESSORY_CURVE_WRITE;
-        if constexpr (Minor >= 30)
-            if (store.SupportsPositiveAccessoryCurveWrite()) extra |= MMS_EVALUATION_CAP_ACCESSORY_POSITIVE_CURVE_WRITE;
-        if constexpr (Minor >= 31)
-            if (store.SupportsAccessoryTailCurveWrite()) extra |= MMS_EVALUATION_CAP_ACCESSORY_TAIL_CURVE_WRITE;
-        if constexpr (Minor >= 32)
-            if (store.SupportsAccessoryTailCurveWrite()) extra |= MMS_EVALUATION_CAP_IMPULSE_INPUTS;
-        if constexpr (Minor >= 33)
-            if (store.SupportsBoneMotionBatch()) extra |= MMS_EVALUATION_CAP_BONE_MOTION_BATCH;
-        if constexpr (Minor >= 34)
-            if (store.SupportsBoneMotionBatch()) extra |= MMS_EVALUATION_CAP_SIGNED_BONE_MOTION_BATCH;
-        if constexpr (Minor >= 35)
-            if (store.SupportsAccessoryMesh()) extra |= MMS_EVALUATION_CAP_ACCESSORY_MESH;
+        if (store.SupportsAccessoryMotion()) extra |= MMS_EVALUATION_CAP_ACCESSORY_MOTION | MMS_EVALUATION_CAP_ACCESSORY_TRANSFORM;
+        if (store.SupportsAccessoryMotionWrite()) extra |= MMS_EVALUATION_CAP_ACCESSORY_MOTION_WRITE;
+        if (store.SupportsAccessoryCurveWrite()) extra |= MMS_EVALUATION_CAP_ACCESSORY_CURVE_WRITE;
+        if (store.SupportsPositiveAccessoryCurveWrite()) extra |= MMS_EVALUATION_CAP_ACCESSORY_POSITIVE_CURVE_WRITE;
+        if (store.SupportsAccessoryTailCurveWrite()) extra |= MMS_EVALUATION_CAP_ACCESSORY_TAIL_CURVE_WRITE | MMS_EVALUATION_CAP_IMPULSE_INPUTS;
+        if (store.SupportsBoneMotionBatch()) extra |= MMS_EVALUATION_CAP_BONE_MOTION_BATCH | MMS_EVALUATION_CAP_SIGNED_BONE_MOTION_BATCH;
+        if (store.SupportsAccessoryMesh()) extra |= MMS_EVALUATION_CAP_ACCESSORY_MESH;
         return client->owner->Capabilities(*client, out, extra);
     });
-}
-
-MmsEvaluationApiV1_26 EvaluationStore::Api126(Client& client) {
-    MmsEvaluationApiV1_26 api;
-    api.base = Api125(client);
-    auto& prefix = api.base.base.base.base.base.base.base.base.base.base.base.base.base.base.base.base.base.base.base;
-    prefix.h = {sizeof(api), 1, MMS_EVALUATION_SERVICE_VERSION_1_26};
-    prefix.getCapabilities = AccessoryCapabilities<26>;
-    api.createAccessoryMotionSource = [](void* context, const MmsEvaluationSourceQueryV1* query, MmsHandle* out) {
-        return Gateway([&] {
-            auto* client = static_cast<Client*>(context);
-            return client && client->owner
-                ? client->owner->CreateChannels(*client, query, kEvaluationAccessoryMotion, out, true) : MMS_E_ARGUMENT;
-        });
-    };
-    api.describeAccessoryMotion = [](void* context, MmsHandle source, MmsAccessoryMotionSourceInfoV1* out) {
-        return Gateway([&] {
-            auto* client = static_cast<Client*>(context);
-            return client && client->owner
-                ? client->owner->ReadAccessoryMotion(*client, source, MotionRecord::Info, 0, 1, out) : MMS_E_ARGUMENT;
-        });
-    };
-    api.readAccessoryMotionKeys = [](void* context, MmsHandle source, uint32_t first, uint32_t count,
-        MmsAccessoryMotionKeyV1* out) {
-        return Gateway([&] {
-            auto* client = static_cast<Client*>(context);
-            return client && client->owner
-                ? client->owner->ReadAccessoryMotion(*client, source, MotionRecord::Keys, first, count, out) : MMS_E_ARGUMENT;
-        });
-    };
-    api.sampleAccessoryMotion = [](void* context, MmsHandle source, MmsTime time, MmsAccessoryMotionPoseV1* out) {
-        return Gateway([&] {
-            auto* client = static_cast<Client*>(context);
-            return client && client->owner
-                ? client->owner->SampleAccessoryMotion(*client, source, time, out) : MMS_E_ARGUMENT;
-        });
-    };
-    return api;
-}
-
-MmsEvaluationApiV1_27 EvaluationStore::Api127(Client& client) {
-    MmsEvaluationApiV1_27 api;
-    api.base = Api126(client);
-    auto& prefix = api.base.base.base.base.base.base.base.base.base.base.base.base.base.base.base.base.base.base.base.base;
-    prefix.h = {sizeof(api), 1, MMS_EVALUATION_SERVICE_VERSION_1_27};
-    prefix.getCapabilities = AccessoryCapabilities<27>;
-    api.sampleAccessoryTransform = [](void* context, MmsHandle accessory, MmsHandle frame, MmsTime time,
-        MmsAccessoryTransformV1* out) {
-        return Gateway([&] {
-            auto* client = static_cast<Client*>(context);
-            return client && client->owner
-                ? client->owner->SampleAccessoryTransform(*client, accessory, frame, time, out) : MMS_E_ARGUMENT;
-        });
-    };
-    return api;
-}
-
-MmsEvaluationApiV1_28 EvaluationStore::Api128(Client& client) {
-    MmsEvaluationApiV1_28 api;
-    api.base = Api127(client);
-    auto& prefix = api.base.base.base.base.base.base.base.base.base.base.base.base.base.base.base.base.base.base.base.base.base;
-    prefix.h = {sizeof(api), 1, MMS_EVALUATION_SERVICE_VERSION_1_28};
-    prefix.getCapabilities = AccessoryCapabilities<28>;
-    api.replaceAccessoryMotionRange = [](void* context, MmsHandle source, const MmsAccessoryMotionReplaceV1* edit) {
-        return Gateway([&] {
-            auto* client = static_cast<Client*>(context);
-            return client && client->owner
-                ? client->owner->ReplaceAccessoryRange(*client, source, edit) : MMS_E_ARGUMENT;
-        });
-    };
-    return api;
-}
-
-MmsEvaluationApiV1_29 EvaluationStore::Api129(Client& client) {
-    MmsEvaluationApiV1_29 api;
-    api.base = Api128(client);
-    auto& prefix = api.base.base.base.base.base.base.base.base.base.base.base.base.base.base.base.base.base.base.base.base.base.base;
-    prefix.h = {sizeof(api), 1, MMS_EVALUATION_SERVICE_VERSION_1_29};
-    prefix.getCapabilities = AccessoryCapabilities<29>;
-    api.replaceNegativeAccessoryMotionCurves = [](void* context, MmsHandle source, const MmsAccessoryCurveReplaceV1* edit) {
-        return Gateway([&] {
-            auto* client = static_cast<Client*>(context);
-            return client && client->owner
-                ? client->owner->ReplaceNegativeAccessoryCurves(*client, source, edit) : MMS_E_ARGUMENT;
-        });
-    };
-    return api;
-}
-
-MmsEvaluationApiV1_30 EvaluationStore::Api130(Client& client) {
-    MmsEvaluationApiV1_30 api;
-    api.base = Api129(client);
-    auto& prefix = api.base.base.base.base.base.base.base.base.base.base.base.base.base.base.base.base.base.base.base.base.base.base.base;
-    prefix.h = {sizeof(api), 1, MMS_EVALUATION_SERVICE_VERSION_1_30};
-    prefix.getCapabilities = AccessoryCapabilities<30>;
-    api.replacePositiveAccessoryMotionCurves = [](void* context, MmsHandle source, const MmsPositiveAccessoryCurvesV1* edit) {
-        return Gateway([&] {
-            auto* client = static_cast<Client*>(context);
-            return client && client->owner
-                ? client->owner->ReplacePositiveAccessoryTrack(*client, source, edit) : MMS_E_ARGUMENT;
-        });
-    };
-    return api;
-}
-
-MmsEvaluationApiV1_31 EvaluationStore::Api131(Client& client) {
-    MmsEvaluationApiV1_31 api;
-    api.base = Api130(client);
-    auto& prefix = api.base.base.base.base.base.base.base.base.base.base.base.base.base.base.base.base.base.base.base.base.base.base.base.base;
-    prefix.h = {sizeof(api), 1, MMS_EVALUATION_SERVICE_VERSION_1_31};
-    prefix.getCapabilities = AccessoryCapabilities<31>;
-    api.describeAccessoryTail = [](void* context, MmsHandle source, MmsAccessoryTailInfoV1* out) {
-        return Gateway([&] {
-            auto* client = static_cast<Client*>(context);
-            return client && client->owner
-                ? client->owner->ReadAccessoryMotion(*client, source, MotionRecord::AccessoryTail, 0, 1, out)
-                : MMS_E_ARGUMENT;
-        });
-    };
-    api.replaceAccessoryTailCurves = [](void* context, MmsHandle source, const MmsAccessoryTailEditV1* edit) {
-        return Gateway([&] {
-            auto* client = static_cast<Client*>(context);
-            return client && client->owner
-                ? client->owner->ReplaceAccessoryTailCurves(*client, source, edit) : MMS_E_ARGUMENT;
-        });
-    };
-    return api;
-}
-
-MmsEvaluationApiV1_32 EvaluationStore::Api132(Client& client) {
-    MmsEvaluationApiV1_32 api;
-    api.base = Api131(client);
-    auto& prefix = api.base.base.base.base.base.base.base.base.base.base.base.base.base.base.base.base.base.base.base.base.base.base.base.base.base;
-    prefix.h = {sizeof(api), 1, MMS_EVALUATION_SERVICE_VERSION_1_32};
-    prefix.getCapabilities = AccessoryCapabilities<32>;
-    api.frameImpulseCount = [](void* context, MmsHandle frame, uint32_t model, uint32_t* out) {
-        return Gateway([&] {
-            auto* client = static_cast<Client*>(context);
-            return client && client->owner && out
-                ? client->owner->FrameImpulse(*client, frame, model, 0, nullptr, out) : MMS_E_ARGUMENT;
-        });
-    };
-    api.frameImpulseAt = [](void* context, MmsHandle frame, uint32_t model, uint32_t index,
-                            MmsEvaluationImpulseV1* out) {
-        return Gateway([&] {
-            auto* client = static_cast<Client*>(context);
-            return client && client->owner && out
-                ? client->owner->FrameImpulse(*client, frame, model, index, out, nullptr) : MMS_E_ARGUMENT;
-        });
-    };
-    return api;
-}
-
-MmsEvaluationApiV1_33 EvaluationStore::Api133(Client& client) {
-    MmsEvaluationApiV1_33 api;
-    api.base = Api132(client);
-    auto& base = api.base;
-    auto& prefix = base.base.base.base.base.base.base.base.base.base.base.base.base.base.base.base.base.base.base.base.base.base.base.base.base.base;
-    prefix.h = {sizeof(api), 1, MMS_EVALUATION_SERVICE_VERSION_1_33};
-    prefix.getCapabilities = AccessoryCapabilities<33>;
-    api.replaceBoneMotionBatch = [](void* context, const MmsBoneMotionBatchV1* request) {
-        return Gateway([&] {
-            auto* client = static_cast<Client*>(context);
-            return client && client->owner ? client->owner->WriteMotionBatch(*client, request, nullptr) : MMS_E_ARGUMENT;
-        });
-    };
-    return api;
-}
-
-MmsEvaluationApiV1_34 EvaluationStore::Api134(Client& client) {
-    MmsEvaluationApiV1_34 api;
-    api.base = Api133(client);
-    auto& base = api.base.base;
-    auto& prefix = base.base.base.base.base.base.base.base.base.base.base.base.base.base.base.base.base.base.base.base.base.base.base.base.base.base;
-    prefix.h = {sizeof(api), 1, MMS_EVALUATION_SERVICE_VERSION_1_34};
-    prefix.getCapabilities = AccessoryCapabilities<34>;
-    api.replaceSignedBoneMotionBatch = [](void* context, const MmsBoneMotionBatchV1* request) {
-        return Gateway([&] {
-            auto* client = static_cast<Client*>(context);
-            return client && client->owner ? client->owner->WriteMotionBatch(*client, request, nullptr, true) : MMS_E_ARGUMENT;
-        });
-    };
-    return api;
 }
 
 template<class Row> MmsResult EvaluationStore::ReadAccessoryMesh(Client& client, MmsHandle frame, uint32_t first,
@@ -1516,51 +570,553 @@ template<class Row> MmsResult EvaluationStore::ReadAccessoryMesh(Client& client,
     return MMS_OK;
 }
 
-MmsEvaluationApiV1_35 EvaluationStore::Api135(Client& client) {
-    MmsEvaluationApiV1_35 api;
-    api.base = Api134(client);
-    auto& base = api.base.base.base;
-    auto& prefix = base.base.base.base.base.base.base.base.base.base.base.base.base.base.base.base.base.base.base.base.base.base.base.base.base.base;
-    prefix.h = {sizeof(api), 1, MMS_EVALUATION_SERVICE_VERSION_1_35};
-    prefix.getCapabilities = AccessoryCapabilities<35>;
+MmsEvaluationApiV1 EvaluationStore::Api(Client& client) {
+    MmsEvaluationApiV1 api{};
+    api.h = Header<MmsEvaluationApiV1>();
+    api.context = &client;
+    api.getCapabilities = UnifiedCapabilities;
+    api.createSource = [](void* context, const MmsEvaluationSourceQueryV1* query, MmsHandle* out) {
+        return Gateway([&] {
+            auto* c = static_cast<Client*>(context);
+            return c && c->owner ? c->owner->Create(*c, query, out) : MMS_E_ARGUMENT;
+        });
+    };
+    api.describeSource = [](void* context, MmsHandle source, MmsEvaluationSourceInfoV1* out) {
+        return Gateway([&] {
+            auto* c = static_cast<Client*>(context);
+            return c && c->owner ? c->owner->Describe(*c, source, out) : MMS_E_ARGUMENT;
+        });
+    };
+    api.boneAt = [](void* context, MmsHandle source, uint32_t index, MmsEvaluationBoneV1* out) {
+        return Gateway([&] {
+            auto* c = static_cast<Client*>(context);
+            return c && c->owner ? c->owner->BoneAt(*c, source, index, out) : MMS_E_ARGUMENT;
+        });
+    };
+    api.sampleBone = [](void* context, MmsHandle source, MmsId bone, MmsTime time, MmsBoneChannelsV1* out) {
+        return Gateway([&] {
+            auto* c = static_cast<Client*>(context);
+            return c && c->owner ? c->owner->Sample(*c, source, bone, time, out) : MMS_E_ARGUMENT;
+        });
+    };
+    api.retain = [](void* context, MmsHandle source, MmsHandle* out) {
+        return Gateway([&] {
+            auto* c = static_cast<Client*>(context);
+            return c && c->owner ? c->owner->Retain(*c, source, out) : MMS_E_ARGUMENT;
+        });
+    };
+    api.release = [](void* context, MmsHandle source) {
+        return Gateway([&] {
+            auto* c = static_cast<Client*>(context);
+            return c && c->owner ? c->owner->Release(*c, source) : MMS_E_ARGUMENT;
+        });
+    };
+    api.createSourceChannels = [](void* context, const MmsEvaluationSourceQueryV1* query, uint32_t channels, MmsHandle* out) {
+        return Gateway([&] {
+            auto* c = static_cast<Client*>(context);
+            return c && c->owner ? c->owner->CreateChannels(*c, query, channels, out) : MMS_E_ARGUMENT;
+        });
+    };
+    api.describeSourceChannels = [](void* context, MmsHandle source, MmsEvaluationSourceInfoV1* out) {
+        return Gateway([&] {
+            auto* c = static_cast<Client*>(context);
+            return c && c->owner ? c->owner->DescribeChannels(*c, source, out) : MMS_E_ARGUMENT;
+        });
+    };
+    api.morphAt = [](void* context, MmsHandle source, uint32_t index, MmsEvaluationMorphV1* out) {
+        return Gateway([&] {
+            auto* c = static_cast<Client*>(context);
+            return c && c->owner ? c->owner->MorphAt(*c, source, index, out) : MMS_E_ARGUMENT;
+        });
+    };
+    api.sampleMorph = [](void* context, MmsHandle source, MmsId morph, MmsTime time, MmsMorphWeightV1* out) {
+        return Gateway([&] {
+            auto* c = static_cast<Client*>(context);
+            return c && c->owner ? c->owner->SampleMorph(*c, source, morph, time, out) : MMS_E_ARGUMENT;
+        });
+    };
+    api.describeSourceDisplay = [](void* context, MmsHandle source, MmsEvaluationSourceInfoV1* out) {
+        return Gateway([&] {
+            auto* c = static_cast<Client*>(context);
+            return c && c->owner ? c->owner->DescribeDisplay(*c, source, out) : MMS_E_ARGUMENT;
+        });
+    };
+    api.ikAt = [](void* context, MmsHandle source, uint32_t index, MmsEvaluationIkV1* out) {
+        return Gateway([&] {
+            auto* c = static_cast<Client*>(context);
+            return c && c->owner ? c->owner->IkAt(*c, source, index, out) : MMS_E_ARGUMENT;
+        });
+    };
+    api.selectorAt = [](void* context, MmsHandle source, uint32_t index, MmsEvaluationSelectorV1* out) {
+        return Gateway([&] {
+            auto* c = static_cast<Client*>(context);
+            return c && c->owner ? c->owner->SelectorAt(*c, source, index, out) : MMS_E_ARGUMENT;
+        });
+    };
+    api.sampleVisibility = [](void* context, MmsHandle source, MmsTime time, MmsDisplayStateV1* out) {
+        return Gateway([&] {
+            auto* c = static_cast<Client*>(context);
+            return c && c->owner ? c->owner->SampleVisibility(*c, source, time, out) : MMS_E_ARGUMENT;
+        });
+    };
+    api.sampleIk = [](void* context, MmsHandle source, uint32_t index, MmsTime time, MmsIkStateV1* out) {
+        return Gateway([&] {
+            auto* c = static_cast<Client*>(context);
+            return c && c->owner ? c->owner->SampleIk(*c, source, index, time, out) : MMS_E_ARGUMENT;
+        });
+    };
+    api.sampleParent = [](void* context, MmsHandle source, uint32_t index, MmsTime time, MmsParentSelectionV1* out) {
+        return Gateway([&] {
+            auto* c = static_cast<Client*>(context);
+            return c && c->owner ? c->owner->SampleParent(*c, source, index, time, out) : MMS_E_ARGUMENT;
+        });
+    };
+    api.sampleParentState = [](void* context, MmsHandle source, uint32_t index, MmsTime time, MmsParentStateV1* out) {
+        return Gateway([&] {
+            auto* c = static_cast<Client*>(context);
+            return c && c->owner ? c->owner->SampleParentState(*c, source, index, time, out) : MMS_E_ARGUMENT;
+        });
+    };
+    api.getSceneCapabilities = [](void* context, MmsEvaluationSceneCapsV1* out) {
+        return Gateway([&] {
+            auto* c = static_cast<Client*>(context);
+            return c && c->owner ? c->owner->SceneCapabilities(*c, out) : MMS_E_ARGUMENT;
+        });
+    };
+    api.createSceneSource = [](void* context, const MmsEvaluationSceneQueryV1* query, MmsHandle* out) {
+        return Gateway([&] {
+            auto* c = static_cast<Client*>(context);
+            return c && c->owner ? c->owner->CreateScene(*c, query, out) : MMS_E_ARGUMENT;
+        });
+    };
+    api.describeSceneSource = [](void* context, MmsHandle source, MmsEvaluationSceneInfoV1* out) {
+        return Gateway([&] {
+            auto* c = static_cast<Client*>(context);
+            return c && c->owner ? c->owner->DescribeScene(*c, source, out) : MMS_E_ARGUMENT;
+        });
+    };
+    api.sceneModelAt = [](void* context, MmsHandle source, uint32_t index, MmsEvaluationSceneModelV1* out) {
+        return Gateway([&] {
+            auto* c = static_cast<Client*>(context);
+            return c && c->owner ? c->owner->SceneModelAt(*c, source, index, out) : MMS_E_ARGUMENT;
+        });
+    };
+    api.sceneBoneAt = [](void* context, MmsHandle source, uint32_t model, uint32_t bone, MmsEvaluationSceneBoneV1* out) {
+        return Gateway([&] {
+            auto* c = static_cast<Client*>(context);
+            return c && c->owner ? c->owner->SceneBoneAt(*c, source, model, bone, out) : MMS_E_ARGUMENT;
+        });
+    };
+    api.evaluateFrame = [](void* context, const MmsEvaluationFrameQueryV1* query, MmsHandle* out) {
+        return Gateway([&] {
+            auto* c = static_cast<Client*>(context);
+            return c && c->owner ? c->owner->EvaluateFrame(*c, query, out) : MMS_E_ARGUMENT;
+        });
+    };
+    api.describeFrame = [](void* context, MmsHandle frame, MmsEvaluationFrameInfoV1* out) {
+        return Gateway([&] {
+            auto* c = static_cast<Client*>(context);
+            return c && c->owner ? c->owner->DescribeFrame(*c, frame, out) : MMS_E_ARGUMENT;
+        });
+    };
+    api.frameModelAt = [](void* context, MmsHandle frame, uint32_t index, MmsEvaluationSceneModelV1* out) {
+        return Gateway([&] {
+            auto* c = static_cast<Client*>(context);
+            return c && c->owner ? c->owner->FrameModelAt(*c, frame, index, out) : MMS_E_ARGUMENT;
+        });
+    };
+    api.readBonePose = [](void* context, MmsHandle frame, uint32_t model, uint32_t bone, MmsEvaluationScenePoseV1* out) {
+        return Gateway([&] {
+            auto* c = static_cast<Client*>(context);
+            return c && c->owner ? c->owner->ReadBonePose(*c, frame, model, bone, out) : MMS_E_ARGUMENT;
+        });
+    };
+    api.getMeshCapabilities = [](void* ctx, MmsEvaluationMeshCapsV1* out) {
+        return Gateway([&] { if (!ctx) return MMS_E_ARGUMENT; auto& c = *static_cast<Client*>(ctx); return c.owner ? c.owner->MeshCapabilities(c, out) : MMS_E_ARGUMENT; });
+    };
+    api.createMeshSceneSource = [](void* ctx, const MmsEvaluationSceneQueryV1* q, MmsHandle* out) {
+        return Gateway([&] { if (!ctx) return MMS_E_ARGUMENT; auto& c = *static_cast<Client*>(ctx); return c.owner ? c.owner->CreateScene(c, q, out, true) : MMS_E_ARGUMENT; });
+    };
+    api.describeMesh = [](void* ctx, MmsHandle h, uint32_t m, MmsEvaluationMeshInfoV1* out) {
+        return Gateway([&] { if (!ctx) return MMS_E_ARGUMENT; auto& c = *static_cast<Client*>(ctx); return c.owner ? c.owner->DescribeMesh(c, h, m, out) : MMS_E_ARGUMENT; });
+    };
+    api.readMeshIndices = [](void* ctx, MmsHandle h, uint32_t m, uint32_t first, uint32_t count, uint32_t* out) {
+        return Gateway([&] { if (!ctx) return MMS_E_ARGUMENT; auto& c = *static_cast<Client*>(ctx); return c.owner ? c.owner->ReadMesh(c, h, m, first, count, out, 0) : MMS_E_ARGUMENT; });
+    };
+    api.readMeshMaterials = [](void* ctx, MmsHandle h, uint32_t m, uint32_t first, uint32_t count, MmsEvaluationMeshMaterialV1* out) {
+        return Gateway([&] { if (!ctx) return MMS_E_ARGUMENT; auto& c = *static_cast<Client*>(ctx); return c.owner ? c.owner->ReadMesh(c, h, m, first, count, out, 1) : MMS_E_ARGUMENT; });
+    };
+    api.readMeshBindVertices = [](void* ctx, MmsHandle h, uint32_t m, uint32_t first, uint32_t count, MmsEvaluationMeshVertexV1* out) {
+        return Gateway([&] { if (!ctx) return MMS_E_ARGUMENT; auto& c = *static_cast<Client*>(ctx); return c.owner ? c.owner->ReadMesh(c, h, m, first, count, out, 2) : MMS_E_ARGUMENT; });
+    };
+    api.readMeshVertices = [](void* ctx, MmsHandle h, uint32_t m, uint32_t first, uint32_t count, MmsEvaluationMeshVertexV1* out) {
+        return Gateway([&] { if (!ctx) return MMS_E_ARGUMENT; auto& c = *static_cast<Client*>(ctx); return c.owner ? c.owner->ReadMesh(c, h, m, first, count, out, 3) : MMS_E_ARGUMENT; });
+    };
+    api.getMaterialCapabilities = [](void* ctx, MmsEvaluationMaterialCapsV1* out) {
+        return Gateway([&] { if (!ctx) return MMS_E_ARGUMENT; auto& c = *static_cast<Client*>(ctx); return c.owner ? c.owner->MaterialCapabilities(c, out) : MMS_E_ARGUMENT; });
+    };
+    api.createMaterialSceneSource = [](void* ctx, const MmsEvaluationSceneQueryV1* q, MmsHandle* out) {
+        return Gateway([&] { if (!ctx) return MMS_E_ARGUMENT; auto& c = *static_cast<Client*>(ctx); return c.owner ? c.owner->CreateScene(c, q, out, 2) : MMS_E_ARGUMENT; });
+    };
+    api.materialAt = [](void* ctx, MmsHandle h, uint32_t model, uint32_t index, MmsEvaluationMaterialIdV1* out) {
+        return Gateway([&] { if (!ctx) return MMS_E_ARGUMENT; auto& c = *static_cast<Client*>(ctx); return c.owner ? c.owner->MaterialAt(c, h, model, index, out) : MMS_E_ARGUMENT; });
+    };
+    api.readFrameMaterials = [](void* ctx, MmsHandle h, uint32_t model, uint32_t first, uint32_t count, MmsEvaluationMaterialV1* out) {
+        return Gateway([&] { if (!ctx) return MMS_E_ARGUMENT; auto& c = *static_cast<Client*>(ctx); return c.owner ? c.owner->ReadMesh(c, h, model, first, count, out, 4) : MMS_E_ARGUMENT; });
+    };
+    api.getReferenceCapabilities = [](void* ctx, MmsEvaluationReferenceCapsV1* out) {
+        return Gateway([&] { if (!ctx) return MMS_E_ARGUMENT; auto& c = *static_cast<Client*>(ctx); return c.owner ? c.owner->ReferenceCapabilities(c, out) : MMS_E_ARGUMENT; });
+    };
+    api.createReferenceSceneSource = [](void* ctx, const MmsEvaluationSceneQueryV1* q, MmsHandle* out) {
+        return Gateway([&] { if (!ctx) return MMS_E_ARGUMENT; auto& c = *static_cast<Client*>(ctx); return c.owner ? c.owner->CreateScene(c, q, out, 3) : MMS_E_ARGUMENT; });
+    };
+    api.readMaterialReferences = [](void* ctx, MmsHandle h, uint32_t model, uint32_t index, MmsEvaluationMaterialReferencesV1* out) {
+        return Gateway([&] { if (!ctx) return MMS_E_ARGUMENT; auto& c = *static_cast<Client*>(ctx); return c.owner ? c.owner->ReadReference(c, h, model, index, out, false) : MMS_E_ARGUMENT; });
+    };
+    api.readToonTable = [](void* ctx, MmsHandle h, uint32_t model, MmsEvaluationToonTableV1* out) {
+        return Gateway([&] { if (!ctx) return MMS_E_ARGUMENT; auto& c = *static_cast<Client*>(ctx); return c.owner ? c.owner->ReadReference(c, h, model, 0, out, true) : MMS_E_ARGUMENT; });
+    };
+    api.createBoneMotionSource = [](void* context, const MmsEvaluationSourceQueryV1* query, MmsHandle* out) {
+        return Gateway([&] {
+            auto* c = static_cast<Client*>(context);
+            return c && c->owner ? c->owner->CreateChannels(*c, query, kEvaluationBoneMotion, out, true) : MMS_E_ARGUMENT;
+        });
+    };
+    api.describeBoneMotion = [](void* context, MmsHandle handle, MmsBoneMotionInfoV1* out) {
+        return Gateway([&] {
+            auto* c = static_cast<Client*>(context);
+            return c && c->owner ? c->owner->ReadMotion(*c, handle, MotionRecord::Info, 0, 1, out) : MMS_E_ARGUMENT;
+        });
+    };
+    api.boneMotionTrackAt = [](void* context, MmsHandle handle, uint32_t index, MmsBoneMotionTrackV1* out) {
+        return Gateway([&] {
+            auto* c = static_cast<Client*>(context);
+            return c && c->owner ? c->owner->ReadMotion(*c, handle, MotionRecord::Track, index, 1, out) : MMS_E_ARGUMENT;
+        });
+    };
+    api.readBoneMotionKeys = [](void* context, MmsHandle handle, uint32_t first, uint32_t count, MmsBoneMotionKeyV1* out) {
+        return Gateway([&] {
+            auto* c = static_cast<Client*>(context);
+            return c && c->owner ? c->owner->ReadMotion(*c, handle, MotionRecord::Keys, first, count, out) : MMS_E_ARGUMENT;
+        });
+    };
+    api.boneMotionIkAt = [](void* context, MmsHandle handle, uint32_t index, MmsBoneMotionIkV1* out) {
+        return Gateway([&] {
+            auto* c = static_cast<Client*>(context);
+            return c && c->owner ? c->owner->ReadMotion(*c, handle, MotionRecord::Ik, index, 1, out) : MMS_E_ARGUMENT;
+        });
+    };
+    api.replaceBoneMotionRange = [](void* context, MmsHandle handle, const MmsBoneMotionReplaceV1* edit) {
+        return Gateway([&] {
+            auto* c = static_cast<Client*>(context);
+            return c && c->owner ? c->owner->ReplaceMotion(*c, handle, edit) : MMS_E_ARGUMENT;
+        });
+    };
+    api.replaceSignedBoneMotionRange = [](void* context, MmsHandle handle, const MmsBoneMotionReplaceV1* edit) {
+        return Gateway([&] {
+            auto* c = static_cast<Client*>(context);
+            return c && c->owner ? c->owner->ReplaceMotion(*c, handle, edit, true) : MMS_E_ARGUMENT;
+        });
+    };
+    api.createMorphMotionSource = [](void* context, const MmsEvaluationSourceQueryV1* query, MmsHandle* out) {
+        return Gateway([&] {
+            auto* c = static_cast<Client*>(context);
+            return c && c->owner ? c->owner->CreateChannels(*c, query, kEvaluationMorphMotion, out, true) : MMS_E_ARGUMENT;
+        });
+    };
+    api.describeMorphMotion = [](void* context, MmsHandle handle, MmsMorphMotionInfoV1* out) {
+        return Gateway([&] {
+            auto* c = static_cast<Client*>(context);
+            return c && c->owner ? c->owner->ReadMorphMotion(*c, handle, MotionRecord::Info, 0, 1, out) : MMS_E_ARGUMENT;
+        });
+    };
+    api.morphMotionTrackAt = [](void* context, MmsHandle handle, uint32_t index, MmsMorphMotionTrackV1* out) {
+        return Gateway([&] {
+            auto* c = static_cast<Client*>(context);
+            return c && c->owner ? c->owner->ReadMorphMotion(*c, handle, MotionRecord::Track, index, 1, out) : MMS_E_ARGUMENT;
+        });
+    };
+    api.readMorphMotionKeys = [](void* context, MmsHandle handle, uint32_t first, uint32_t count, MmsMorphMotionKeyV1* out) {
+        return Gateway([&] {
+            auto* c = static_cast<Client*>(context);
+            return c && c->owner ? c->owner->ReadMorphMotion(*c, handle, MotionRecord::Keys, first, count, out) : MMS_E_ARGUMENT;
+        });
+    };
+    api.replaceSignedMorphMotionRange = [](void* context, MmsHandle handle, const MmsMorphMotionReplaceV1* edit) {
+        return Gateway([&] {
+            auto* c = static_cast<Client*>(context);
+            return c && c->owner ? c->owner->ReplaceMorphRange(*c, handle, edit) : MMS_E_ARGUMENT;
+        });
+    };
+    api.createCameraMotionSource = [](void* context, const MmsEvaluationSceneQueryV1* query, MmsHandle* out) {
+        return Gateway([&] {
+            auto* c = static_cast<Client*>(context);
+            if (!c || !c->owner) return MMS_E_ARGUMENT;
+            if (GetCurrentThreadId() != c->owner->thread_) return MMS_E_THREAD;
+            if (!Valid(query)) return MMS_E_ARGUMENT;
+            const MmsEvaluationSourceQueryV1 request{Header<MmsEvaluationSourceQueryV1>(), {},
+                query->maxRetainedBytes, query->flags, query->reserved};
+            return c->owner->CreateChannels(*c, &request, kEvaluationCameraMotion, out, true);
+        });
+    };
+    api.describeCameraMotion = [](void* context, MmsHandle handle, MmsCameraMotionInfoV1* out) {
+        return Gateway([&] {
+            auto* c = static_cast<Client*>(context);
+            return c && c->owner ? c->owner->ReadCameraMotion(*c, handle, MotionRecord::Info, 0, 1, out) : MMS_E_ARGUMENT;
+        });
+    };
+    api.readCameraMotionKeys = [](void* context, MmsHandle handle, uint32_t first, uint32_t count, MmsCameraMotionKeyV1* out) {
+        return Gateway([&] {
+            auto* c = static_cast<Client*>(context);
+            return c && c->owner ? c->owner->ReadCameraMotion(*c, handle, MotionRecord::Keys, first, count, out) : MMS_E_ARGUMENT;
+        });
+    };
+    api.replaceSignedCameraMotionRange = [](void* context, MmsHandle handle, const MmsCameraMotionReplaceV1* edit) {
+        return Gateway([&] {
+            auto* c = static_cast<Client*>(context);
+            return c && c->owner ? c->owner->ReplaceCameraRange(*c, handle, edit) : MMS_E_ARGUMENT;
+        });
+    };
+    api.sampleCameraMotion = [](void* context, MmsHandle handle, MmsTime time, MmsCameraMotionSampleV1* out) {
+        return Gateway([&] {
+            auto* c = static_cast<Client*>(context);
+            return c && c->owner ? c->owner->SampleCameraMotion(*c, handle, time, out) : MMS_E_ARGUMENT;
+        });
+    };
+    api.createCameraSamplingSource = [](void* context, const MmsEvaluationSceneQueryV1* query, MmsHandle* out) {
+        return Gateway([&] {
+            auto* c = static_cast<Client*>(context);
+            if (!c || !c->owner) return MMS_E_ARGUMENT;
+            if (GetCurrentThreadId() != c->owner->thread_) return MMS_E_THREAD;
+            if (!Valid(query)) return MMS_E_ARGUMENT;
+            const MmsEvaluationSourceQueryV1 request{Header<MmsEvaluationSourceQueryV1>(), {},
+                query->maxRetainedBytes, query->flags, query->reserved};
+            return c->owner->CreateChannels(*c, &request, kEvaluationCameraMotion, out, true, kCaptureCameraSampling);
+        });
+    };
+    api.replaceNegativeCameraMotionCurves = [](void* context, MmsHandle handle, const MmsCameraCurveReplaceV1* edit) {
+        return Gateway([&] {
+            auto* c = static_cast<Client*>(context);
+            return c && c->owner ? c->owner->ReplaceNegativeCameraCurves(*c, handle, edit) : MMS_E_ARGUMENT;
+        });
+    };
+    api.replacePositiveCameraMotionCurves = [](void* context, MmsHandle handle, const MmsPositiveCameraCurvesV1* edit) {
+        return Gateway([&] {
+            auto* c = static_cast<Client*>(context);
+            return c && c->owner ? c->owner->ReplacePositiveCameraTrack(*c, handle, edit) : MMS_E_ARGUMENT;
+        });
+    };
+    api.sampleCameraTransform = [](void* context, MmsHandle camera, MmsHandle frame, MmsTime time, MmsCameraTransformV1* out) {
+        return Gateway([&] {
+            auto* c = static_cast<Client*>(context);
+            return c && c->owner ? c->owner->SampleCameraTransform(*c, camera, frame, time, out) : MMS_E_ARGUMENT;
+        });
+    };
+    api.createSignedSceneSource = [](void* context, const MmsEvaluationSignedSceneQueryV1* query, MmsHandle* out) {
+        return Gateway([&]() -> MmsResult {
+            auto* c = static_cast<Client*>(context);
+            if (!c || !c->owner) return MMS_E_ARGUMENT;
+            if (GetCurrentThreadId() != c->owner->thread_) return MMS_E_THREAD;
+            if (!Valid(query) || query->reserved) return MMS_E_ARGUMENT;
+            const MmsEvaluationSceneQueryV1 request{Header<MmsEvaluationSceneQueryV1>(), query->maxRetainedBytes, 0, 0};
+            return c->owner->CreateScene(*c, &request, out, query->kind, true);
+        });
+    };
+    api.evaluateSignedFrame = [](void* context, const MmsEvaluationFrameQueryV1* query, MmsHandle* out) {
+        return Gateway([&] {
+            auto* c = static_cast<Client*>(context);
+            return c && c->owner ? c->owner->EvaluateFrame(*c, query, out, true) : MMS_E_ARGUMENT;
+        });
+    };
+    api.createEnvironmentMotionSource = [](void* context, const MmsEvaluationSceneQueryV1* query, MmsHandle* out) {
+        return Gateway([&]() -> MmsResult {
+            auto* c = static_cast<Client*>(context);
+            if (!c || !c->owner) return MMS_E_ARGUMENT;
+            if (GetCurrentThreadId() != c->owner->thread_) return MMS_E_THREAD;
+            if (!Valid(query)) return MMS_E_ARGUMENT;
+            const MmsEvaluationSourceQueryV1 request{Header<MmsEvaluationSourceQueryV1>(), {},
+                query->maxRetainedBytes, query->flags, query->reserved};
+            return c->owner->CreateChannels(*c, &request, kEvaluationEnvironmentMotion, out, true);
+        });
+    };
+    api.describeEnvironmentMotion = [](void* context, MmsHandle source, MmsEnvironmentMotionInfoV1* out) {
+        return Gateway([&] {
+            auto* c = static_cast<Client*>(context);
+            return c && c->owner
+                ? c->owner->ReadEnvironmentMotion(*c, source, MotionRecord::Info, 0, 0, 1, out) : MMS_E_ARGUMENT;
+        });
+    };
+    api.readEnvironmentMotionKeys = [](void* context, MmsHandle source, uint32_t track, uint32_t first,
+        uint32_t count, MmsEnvironmentMotionKeyV1* out) {
+        return Gateway([&] {
+            auto* c = static_cast<Client*>(context);
+            return c && c->owner
+                ? c->owner->ReadEnvironmentMotion(*c, source, MotionRecord::Keys, track, first, count, out) : MMS_E_ARGUMENT;
+        });
+    };
+    api.sampleEnvironmentMotion = [](void* context, MmsHandle source, MmsTime time, uint32_t flags,
+        MmsEnvironmentMotionSampleV1* out) {
+        return Gateway([&] {
+            auto* c = static_cast<Client*>(context);
+            return c && c->owner
+                ? c->owner->SampleEnvironmentMotion(*c, source, time, flags, out) : MMS_E_ARGUMENT;
+        });
+    };
+    api.replaceEnvironmentMotionRange = [](void* context, MmsHandle source, const MmsEnvironmentMotionReplaceV1* edit) {
+        return Gateway([&] {
+            auto* c = static_cast<Client*>(context);
+            return c && c->owner ? c->owner->ReplaceEnvironmentRange(*c, source, edit) : MMS_E_ARGUMENT;
+        });
+    };
+    api.replaceNegativeEnvironmentCurves = [](void* context, MmsHandle source, const MmsEnvironmentCurveReplaceV1* edit) {
+        return Gateway([&] {
+            auto* c = static_cast<Client*>(context);
+            return c && c->owner ? c->owner->ReplaceNegativeEnvironmentCurves(*c, source, edit) : MMS_E_ARGUMENT;
+        });
+    };
+    api.replacePositiveEnvironmentCurves = [](void* context, MmsHandle source, const MmsPositiveEnvironmentCurvesV1* edit) {
+        return Gateway([&] {
+            auto* c = static_cast<Client*>(context);
+            return c && c->owner ? c->owner->ReplacePositiveEnvironmentTrack(*c, source, edit) : MMS_E_ARGUMENT;
+        });
+    };
+    api.describeEnvironmentTail = [](void* context, MmsHandle source, uint32_t track, MmsEnvironmentTailInfoV1* out) {
+        return Gateway([&] {
+            auto* c = static_cast<Client*>(context);
+            return c && c->owner
+                ? c->owner->ReadEnvironmentMotion(*c, source, MotionRecord::EnvironmentTail, track, 0, 1, out) : MMS_E_ARGUMENT;
+        });
+    };
+    api.replaceEnvironmentTailCurves = [](void* context, MmsHandle source, const MmsEnvironmentTailEditV1* edit) {
+        return Gateway([&] {
+            auto* c = static_cast<Client*>(context);
+            return c && c->owner ? c->owner->ReplaceEnvironmentTailCurves(*c, source, edit) : MMS_E_ARGUMENT;
+        });
+    };
+    api.createAccessoryMotionSource = [](void* context, const MmsEvaluationSourceQueryV1* query, MmsHandle* out) {
+        return Gateway([&] {
+            auto* c = static_cast<Client*>(context);
+            return c && c->owner
+                ? c->owner->CreateChannels(*c, query, kEvaluationAccessoryMotion, out, true) : MMS_E_ARGUMENT;
+        });
+    };
+    api.describeAccessoryMotion = [](void* context, MmsHandle source, MmsAccessoryMotionSourceInfoV1* out) {
+        return Gateway([&] {
+            auto* c = static_cast<Client*>(context);
+            return c && c->owner
+                ? c->owner->ReadAccessoryMotion(*c, source, MotionRecord::Info, 0, 1, out) : MMS_E_ARGUMENT;
+        });
+    };
+    api.readAccessoryMotionKeys = [](void* context, MmsHandle source, uint32_t first, uint32_t count,
+        MmsAccessoryMotionKeyV1* out) {
+        return Gateway([&] {
+            auto* c = static_cast<Client*>(context);
+            return c && c->owner
+                ? c->owner->ReadAccessoryMotion(*c, source, MotionRecord::Keys, first, count, out) : MMS_E_ARGUMENT;
+        });
+    };
+    api.sampleAccessoryMotion = [](void* context, MmsHandle source, MmsTime time, MmsAccessoryMotionPoseV1* out) {
+        return Gateway([&] {
+            auto* c = static_cast<Client*>(context);
+            return c && c->owner ? c->owner->SampleAccessoryMotion(*c, source, time, out) : MMS_E_ARGUMENT;
+        });
+    };
+    api.sampleAccessoryTransform = [](void* context, MmsHandle accessory, MmsHandle frame, MmsTime time,
+        MmsAccessoryTransformV1* out) {
+        return Gateway([&] {
+            auto* c = static_cast<Client*>(context);
+            return c && c->owner ? c->owner->SampleAccessoryTransform(*c, accessory, frame, time, out) : MMS_E_ARGUMENT;
+        });
+    };
+    api.replaceAccessoryMotionRange = [](void* context, MmsHandle source, const MmsAccessoryMotionReplaceV1* edit) {
+        return Gateway([&] {
+            auto* c = static_cast<Client*>(context);
+            return c && c->owner ? c->owner->ReplaceAccessoryRange(*c, source, edit) : MMS_E_ARGUMENT;
+        });
+    };
+    api.replaceNegativeAccessoryMotionCurves = [](void* context, MmsHandle source, const MmsAccessoryCurveReplaceV1* edit) {
+        return Gateway([&] {
+            auto* c = static_cast<Client*>(context);
+            return c && c->owner ? c->owner->ReplaceNegativeAccessoryCurves(*c, source, edit) : MMS_E_ARGUMENT;
+        });
+    };
+    api.replacePositiveAccessoryMotionCurves = [](void* context, MmsHandle source, const MmsPositiveAccessoryCurvesV1* edit) {
+        return Gateway([&] {
+            auto* c = static_cast<Client*>(context);
+            return c && c->owner ? c->owner->ReplacePositiveAccessoryTrack(*c, source, edit) : MMS_E_ARGUMENT;
+        });
+    };
+    api.describeAccessoryTail = [](void* context, MmsHandle source, MmsAccessoryTailInfoV1* out) {
+        return Gateway([&] {
+            auto* c = static_cast<Client*>(context);
+            return c && c->owner
+                ? c->owner->ReadAccessoryMotion(*c, source, MotionRecord::AccessoryTail, 0, 1, out) : MMS_E_ARGUMENT;
+        });
+    };
+    api.replaceAccessoryTailCurves = [](void* context, MmsHandle source, const MmsAccessoryTailEditV1* edit) {
+        return Gateway([&] {
+            auto* c = static_cast<Client*>(context);
+            return c && c->owner ? c->owner->ReplaceAccessoryTailCurves(*c, source, edit) : MMS_E_ARGUMENT;
+        });
+    };
+    api.frameImpulseCount = [](void* context, MmsHandle frame, uint32_t model, uint32_t* out) {
+        return Gateway([&] {
+            auto* c = static_cast<Client*>(context);
+            return c && c->owner && out ? c->owner->FrameImpulse(*c, frame, model, 0, nullptr, out) : MMS_E_ARGUMENT;
+        });
+    };
+    api.frameImpulseAt = [](void* context, MmsHandle frame, uint32_t model, uint32_t index, MmsEvaluationImpulseV1* out) {
+        return Gateway([&] {
+            auto* c = static_cast<Client*>(context);
+            return c && c->owner && out ? c->owner->FrameImpulse(*c, frame, model, index, out, nullptr) : MMS_E_ARGUMENT;
+        });
+    };
+    api.replaceBoneMotionBatch = [](void* context, const MmsBoneMotionBatchV1* request) {
+        return Gateway([&] {
+            auto* c = static_cast<Client*>(context);
+            return c && c->owner ? c->owner->WriteMotionBatch(*c, request, nullptr) : MMS_E_ARGUMENT;
+        });
+    };
+    api.replaceSignedBoneMotionBatch = [](void* context, const MmsBoneMotionBatchV1* request) {
+        return Gateway([&] {
+            auto* c = static_cast<Client*>(context);
+            return c && c->owner ? c->owner->WriteMotionBatch(*c, request, nullptr, true) : MMS_E_ARGUMENT;
+        });
+    };
     api.createAccessoryMeshSource = [](void* ctx, const MmsEvaluationSourceQueryV1* query, MmsHandle* out) {
         return Gateway([&] {
-            auto* client = static_cast<Client*>(ctx);
-            return client && client->owner ? client->owner->CreateChannels(*client, query,
-                kEvaluationAccessoryMotion, out, true, kCaptureAccessoryMesh) : MMS_E_ARGUMENT;
+            auto* c = static_cast<Client*>(ctx);
+            return c && c->owner ? c->owner->CreateChannels(*c, query, kEvaluationAccessoryMotion, out, true, kCaptureAccessoryMesh) : MMS_E_ARGUMENT;
         });
     };
     api.sampleAccessoryMesh = [](void* ctx, const MmsAccessoryMeshSampleQueryV1* query, MmsHandle* out) {
         return Gateway([&] {
-            auto* client = static_cast<Client*>(ctx);
-            return client && client->owner ? client->owner->SampleAccessoryMesh(*client, query, out) : MMS_E_ARGUMENT;
+            auto* c = static_cast<Client*>(ctx);
+            return c && c->owner ? c->owner->SampleAccessoryMesh(*c, query, out) : MMS_E_ARGUMENT;
         });
     };
     api.describeAccessoryMeshFrame = [](void* ctx, MmsHandle frame, MmsAccessoryMeshFrameInfoV1* out) {
         return Gateway([&] {
-            auto* client = static_cast<Client*>(ctx);
-            return client && client->owner ? client->owner->DescribeAccessoryMeshFrame(*client, frame, out) : MMS_E_ARGUMENT;
+            auto* c = static_cast<Client*>(ctx);
+            return c && c->owner ? c->owner->DescribeAccessoryMeshFrame(*c, frame, out) : MMS_E_ARGUMENT;
         });
     };
     api.readAccessoryMeshVertices = [](void* ctx, MmsHandle frame, uint32_t first, uint32_t count, MmsEvaluationMeshVertexV1* out) {
         return Gateway([&] {
-            auto* client = static_cast<Client*>(ctx);
-            return client && client->owner ? client->owner->ReadAccessoryMesh(*client, frame, first, count, out,
-                &AccessoryMeshFrameData::vertices) : MMS_E_ARGUMENT;
+            auto* c = static_cast<Client*>(ctx);
+            return c && c->owner ? c->owner->ReadAccessoryMesh(*c, frame, first, count, out, &AccessoryMeshFrameData::vertices) : MMS_E_ARGUMENT;
         });
     };
     api.readAccessoryMeshIndices = [](void* ctx, MmsHandle frame, uint32_t first, uint32_t count, uint32_t* out) {
         return Gateway([&] {
-            auto* client = static_cast<Client*>(ctx);
-            return client && client->owner ? client->owner->ReadAccessoryMesh(*client, frame, first, count, out,
-                &AccessoryMeshFrameData::indices) : MMS_E_ARGUMENT;
+            auto* c = static_cast<Client*>(ctx);
+            return c && c->owner ? c->owner->ReadAccessoryMesh(*c, frame, first, count, out, &AccessoryMeshFrameData::indices) : MMS_E_ARGUMENT;
         });
     };
     api.readAccessoryMeshMaterials = [](void* ctx, MmsHandle frame, uint32_t first, uint32_t count, MmsEvaluationMeshMaterialV1* out) {
         return Gateway([&] {
-            auto* client = static_cast<Client*>(ctx);
-            return client && client->owner ? client->owner->ReadAccessoryMesh(*client, frame, first, count, out,
-                &AccessoryMeshFrameData::materials) : MMS_E_ARGUMENT;
+            auto* c = static_cast<Client*>(ctx);
+            return c && c->owner ? c->owner->ReadAccessoryMesh(*c, frame, first, count, out, &AccessoryMeshFrameData::materials) : MMS_E_ARGUMENT;
         });
     };
     return api;
@@ -2105,56 +1661,20 @@ MmsResult EvaluationStore::Describe(Client& client, MmsHandle source, MmsEvaluat
     info.retainedBytes = payload.bytes;
     info.boneCount = payload.boneCount;
     info.flags = payload.flags;
-    *out = info;
-    return MMS_OK;
-}
-
-MmsResult EvaluationStore::DescribeChannels(Client& client, MmsHandle source, MmsEvaluationSourceInfoV1_1* out) {
-    if (!out) return MMS_E_ARGUMENT;
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (client.retired) return MMS_E_NOT_READY;
-    const auto found = sources_.find(source);
-    if (found == sources_.end() || found->second.owner != &client) return MMS_E_NOT_FOUND;
-    const Payload& payload = *found->second.data;
-    if (payload.kind != Payload::Kind::Channels || (payload.flags & ~kSampleChannels)) return MMS_E_UNSUPPORTED;
-    MmsEvaluationSourceInfoV1_1 info{};
-    info.h = MmsHeader{sizeof(MmsEvaluationSourceInfoV1_1), 1, 1};
-    info.object = payload.object;
-    info.captureId = payload.captureId;
-    info.hostRevision = payload.hostRevision;
-    info.retainedBytes = payload.bytes;
-    info.boneCount = payload.boneCount;
-    info.flags = payload.flags;
-    info.morphCount = payload.morphCount;
-    info.reserved = 0;
-    *out = info;
-    return MMS_OK;
-}
-
-MmsResult EvaluationStore::DescribeDisplay(Client& client, MmsHandle source, MmsEvaluationSourceInfoV1_2* out) {
-    if (!out) return MMS_E_ARGUMENT;
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (client.retired) return MMS_E_NOT_READY;
-    const auto found = sources_.find(source);
-    if (found == sources_.end() || found->second.owner != &client) return MMS_E_NOT_FOUND;
-    const Payload& payload = *found->second.data;
-    if (payload.kind != Payload::Kind::Channels || (payload.flags & ~kSampleChannels)) return MMS_E_UNSUPPORTED;
-    // The V1.2 description keeps the V1.1 fields and appends the two display
-    // counts, so one capture is described through every table version.
-    MmsEvaluationSourceInfoV1_2 info{};
-    info.h = MmsHeader{sizeof(MmsEvaluationSourceInfoV1_2), 1, 2};
-    info.object = payload.object;
-    info.captureId = payload.captureId;
-    info.hostRevision = payload.hostRevision;
-    info.retainedBytes = payload.bytes;
-    info.boneCount = payload.boneCount;
-    info.flags = payload.flags;
     info.morphCount = payload.morphCount;
     info.reserved = 0;
     info.ikCount = payload.ikCount;
     info.selectorCount = payload.selectorCount;
     *out = info;
     return MMS_OK;
+}
+
+MmsResult EvaluationStore::DescribeChannels(Client& client, MmsHandle source, MmsEvaluationSourceInfoV1* out) {
+    return Describe(client, source, out);
+}
+
+MmsResult EvaluationStore::DescribeDisplay(Client& client, MmsHandle source, MmsEvaluationSourceInfoV1* out) {
+    return Describe(client, source, out);
 }
 
 MmsResult EvaluationStore::ReadMotion(Client& client, MmsHandle source, MotionRecord kind,
@@ -3186,15 +2706,36 @@ MmsResult MMS_CALL EvaluationStore::MeshExportCapabilities(void* context, MmsMes
 }
 
 MmsMeshExportApiV1 EvaluationStore::MeshExportApi(Client& client) noexcept {
-    return {Header<MmsMeshExportApiV1>(), &client, &MeshExportCapabilities<0>,
-        [](void* context, const MmsAlembicExportV1* query, const MmsMeshExportCallbacksV1* callbacks,
-            MmsMeshExportResultV1* out) -> MmsResult {
-            return Gateway([&]() -> MmsResult {
-                if (!context) return MMS_E_ARGUMENT;
-                auto& client = *static_cast<Client*>(context);
-                return client.owner ? client.owner->ExportAlembic(client, query, callbacks, out) : MMS_E_ARGUMENT;
-            });
-        }};
+    MmsMeshExportApiV1 api{};
+    api.h = Header<MmsMeshExportApiV1>();
+    api.context = &client;
+    api.getCapabilities = &MeshExportCapabilities<
+        MMS_MESH_EXPORT_JOBS
+#if !MMD_ORIGINAL_PROFILE
+        | MMS_MESH_EXPORT_PHYSICS_JOBS | MMS_MESH_EXPORT_PROJECT_CACHE |
+        MMS_MESH_EXPORT_ACCESSORY_CACHE | MMS_MESH_EXPORT_PLAYBACK_CACHE
+#endif
+    >;
+    api.writeAlembic = [](void* context, const MmsAlembicExportV1* query, const MmsMeshExportCallbacksV1* callbacks,
+        MmsMeshExportResultV1* out) -> MmsResult {
+        return Gateway([&]() -> MmsResult {
+            if (!context) return MMS_E_ARGUMENT;
+            auto& client = *static_cast<Client*>(context);
+            return client.owner ? client.owner->ExportAlembic(client, query, callbacks, out) : MMS_E_ARGUMENT;
+        });
+    };
+    api.submitAlembic = &MeshJobCall<&EvaluationStore::SubmitMeshJob>;
+    api.queryJob = &MeshJobCall<&EvaluationStore::QueryMeshJob>;
+    api.cancelJob = &MeshJobCall<&EvaluationStore::CancelMeshJob>;
+    api.releaseJob = &MeshJobCall<&EvaluationStore::ReleaseMeshJob>;
+#if !MMD_ORIGINAL_PROFILE
+    api.submitPhysicsAlembic = &MeshJobCall<&EvaluationStore::SubmitPhysicsMeshJob>;
+    api.submitProjectCache = &MeshJobCall<&EvaluationStore::SubmitProjectMeshCache>;
+    api.publishProjectCache = &MeshJobCall<&EvaluationStore::PublishProjectMeshCache>;
+    api.submitAccessoryProjectCache = &MeshJobCall<&EvaluationStore::SubmitAccessoryProjectMeshCache>;
+    api.preparePlaybackProjectCache = &MeshJobCall<&EvaluationStore::PreparePlaybackProjectMeshCache>;
+#endif
+    return api;
 }
 
 template<auto Method, class... Args>
@@ -3206,57 +2747,16 @@ MmsResult MMS_CALL EvaluationStore::MeshJobCall(void* context, Args... args) noe
     });
 }
 
-MmsMeshExportApiV1_1 EvaluationStore::MeshExportApi11(Client& client) noexcept {
-    auto base = MeshExportApi(client);
-    base.h = {sizeof(MmsMeshExportApiV1_1), 1, 1};
-    base.getCapabilities = &MeshExportCapabilities<MMS_MESH_EXPORT_JOBS>;
-    return {base, &MeshJobCall<&EvaluationStore::SubmitMeshJob>, &MeshJobCall<&EvaluationStore::QueryMeshJob>,
-        &MeshJobCall<&EvaluationStore::CancelMeshJob>, &MeshJobCall<&EvaluationStore::ReleaseMeshJob>};
-}
-
 MmsResult EvaluationStore::SubmitMeshJob(Client& client, const MmsAlembicExportV1* query, MmsHandle* out) {
     return EnqueueMeshJob(client, query, out, nullptr);
 }
 
 #if !MMD_ORIGINAL_PROFILE
-MmsMeshExportApiV1_2 EvaluationStore::MeshExportApi12(Client& client) noexcept {
-    auto base = MeshExportApi11(client);
-    base.base.h = {sizeof(MmsMeshExportApiV1_2), 1, 2};
-    base.base.getCapabilities = &MeshExportCapabilities<MMS_MESH_EXPORT_JOBS | MMS_MESH_EXPORT_PHYSICS_JOBS>;
-    return {base, &MeshJobCall<&EvaluationStore::SubmitPhysicsMeshJob>};
-}
-
 MmsResult EvaluationStore::SubmitPhysicsMeshJob(Client& client, const MmsSimulatedAlembicExportV1* query, MmsHandle* out) {
     if (GetCurrentThreadId() != thread_) return MMS_E_THREAD;
     if (!Valid(query)) return MMS_E_ARGUMENT;
     if (!client.simulation || !client.simulationOwner) return MMS_E_UNSUPPORTED;
     return EnqueueMeshJob(client, &query->exportRequest, out, query);
-}
-
-MmsMeshExportApiV1_3 EvaluationStore::MeshExportApi13(Client& client) noexcept {
-    auto base = MeshExportApi12(client);
-    base.base.base.h = {sizeof(MmsMeshExportApiV1_3), 1, 3};
-    base.base.base.getCapabilities = &MeshExportCapabilities<
-        MMS_MESH_EXPORT_JOBS | MMS_MESH_EXPORT_PHYSICS_JOBS | MMS_MESH_EXPORT_PROJECT_CACHE>;
-    return {base, &MeshJobCall<&EvaluationStore::SubmitProjectMeshCache>, &MeshJobCall<&EvaluationStore::PublishProjectMeshCache>};
-}
-
-MmsMeshExportApiV1_4 EvaluationStore::MeshExportApi14(Client& client) noexcept {
-    auto api = MeshExportApi13(client);
-    auto& base = api.base.base.base;
-    base.h = {sizeof(MmsMeshExportApiV1_4), 1, 4};
-    base.getCapabilities = &MeshExportCapabilities<MMS_MESH_EXPORT_JOBS | MMS_MESH_EXPORT_PHYSICS_JOBS |
-        MMS_MESH_EXPORT_PROJECT_CACHE | MMS_MESH_EXPORT_ACCESSORY_CACHE>;
-    return {api, &MeshJobCall<&EvaluationStore::SubmitAccessoryProjectMeshCache>};
-}
-
-MmsMeshExportApiV1_5 EvaluationStore::MeshExportApi15(Client& client) noexcept {
-    auto api = MeshExportApi14(client);
-    auto& base = api.base.base.base.base;
-    base.h = {sizeof(MmsMeshExportApiV1_5), 1, 5};
-    base.getCapabilities = &MeshExportCapabilities<MMS_MESH_EXPORT_JOBS | MMS_MESH_EXPORT_PHYSICS_JOBS |
-        MMS_MESH_EXPORT_PROJECT_CACHE | MMS_MESH_EXPORT_ACCESSORY_CACHE | MMS_MESH_EXPORT_PLAYBACK_CACHE>;
-    return {api, &MeshJobCall<&EvaluationStore::PreparePlaybackProjectMeshCache>};
 }
 
 MmsResult EvaluationStore::PreparePlaybackProjectMeshCache(Client& client,

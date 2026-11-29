@@ -85,6 +85,31 @@ MmsResult SceneStore::Api(SceneClient& client, MmsSceneApiV1& out) {
         auto lease = s->Find(c, h); if (!lease) return MMS_E_STALE;
         return Read(*lease, object, channel, *out);
     }); };
+    if (texture_ && client.textureImages.createCpu && client.textureImages.release &&
+        client.textureImages.getCapabilities) {
+        api.acquireTextureImage = [](void* context, MmsHandle snapshot, MmsObjectRef object, MmsId texture, MmsHandle* image) {
+            return Boundary([&]() -> MmsResult {
+                auto& client = *static_cast<SceneClient*>(context);
+                auto* store = client.store.load(std::memory_order_acquire);
+                return store ? store->AcquireTextureImage(client, snapshot, object, texture, image) : MMS_E_NOT_READY;
+            });
+        };
+    }
+    if (editorFlags_) {
+        api.readEditorFlags = [](void* context, MmsSceneEditorFlagsV1* out) {
+            return Boundary([&]() -> MmsResult {
+                if (!context || !Valid(out)) return MMS_E_ARGUMENT;
+                auto& client = *static_cast<SceneClient*>(context);
+                auto* store = client.store.load(std::memory_order_acquire);
+                if (!store || client.stopping) return MMS_E_NOT_READY;
+                if (GetCurrentThreadId() != store->thread_) return MMS_E_THREAD;
+                MmsSceneEditorFlagsV1 flags{Header<MmsSceneEditorFlagsV1>()};
+                if (const auto result = store->editorFlags_(flags)) return result;
+                *out = flags;
+                return MMS_OK;
+            });
+        };
+    }
     out = api; return MMS_OK;
 }
 
@@ -127,23 +152,6 @@ MmsResult SceneStore::AcquireTextureImage(SceneClient& client, MmsHandle snapsho
     }
     if (!image) return MMS_E_FAILED;
     *out = image;
-    return MMS_OK;
-}
-
-MmsResult SceneStore::Api(SceneClient& client, MmsSceneApiV1_1& out) {
-    if (!texture_ || !client.textureImages.createCpu || !client.textureImages.release ||
-        !client.textureImages.getCapabilities) return MMS_E_UNSUPPORTED;
-    MmsSceneApiV1_1 api{};
-    if (const auto result = Api(client, api.base)) return result;
-    api.base.h = {sizeof(api), 1, 1};
-    api.acquireTextureImage = [](void* context, MmsHandle snapshot, MmsObjectRef object, MmsId texture, MmsHandle* image) {
-        return Boundary([&]() -> MmsResult {
-            auto& client = *static_cast<SceneClient*>(context);
-            auto* store = client.store.load(std::memory_order_acquire);
-            return store ? store->AcquireTextureImage(client, snapshot, object, texture, image) : MMS_E_NOT_READY;
-        });
-    };
-    out = api;
     return MMS_OK;
 }
 }

@@ -1986,6 +1986,7 @@ endif()
 
 target_link_libraries(MikuMikuStudio PRIVATE
     mikumikustudio_core
+    imm32      # isolated UI test input method control
     winmm      # timeGetTime - main loop timing
     dsound     # original timeline/audio subsystem initialization (0x4C2470)
     user32

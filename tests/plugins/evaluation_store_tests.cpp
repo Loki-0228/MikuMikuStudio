@@ -498,14 +498,14 @@ static void CameraMotionWriteAdmission() {
     EvaluationStore::Client client, foreign;
     const auto prefix = Bind(store, client);
     Bind(store, foreign);
-    const auto api = store.Api114(client), other = store.Api114(foreign);
-    const auto& header = api.base.base.base.base.base.base.base.h;
-    CHECK(header.major == 1 && header.minor == 14 && header.size == sizeof(api));
+    const auto api = store.Api(client), other = store.Api(foreign);
+    const auto& header = api.h;
+    CHECK(header.major == 1 && header.minor == 0 && header.size == sizeof(api));
     CHECK(store.SupportsCameraMotionWrite());
     const auto model = Create(prefix);
     const MmsEvaluationSceneQueryV1 query{Header<MmsEvaluationSceneQueryV1>(), 0, 0, 0};
     MmsHandle camera = 0;
-    CHECK(api.base.createCameraMotionSource(prefix.context, &query, &camera) == MMS_OK);
+    CHECK(api.createCameraMotionSource(prefix.context, &query, &camera) == MMS_OK);
     const MmsCameraMotionReplaceV1 edit{Header<MmsCameraMotionReplaceV1>(), -4, -2,
         {nullptr, 0, sizeof(MmsCameraMotionKeyV1), 1}};
     CHECK(api.replaceSignedCameraMotionRange(prefix.context, model, &edit) == MMS_E_UNSUPPORTED);
@@ -581,13 +581,13 @@ static void CameraMotionSampleAdmission() {
     EvaluationStore::Client client, foreign;
     const auto prefix = Bind(store, client);
     Bind(store, foreign);
-    const auto api = store.Api115(client), other = store.Api115(foreign);
-    const auto& h = api.base.base.base.base.base.base.base.base.h;
-    CHECK(h.minor == 15 && h.size == sizeof(api));
+    const auto api = store.Api(client), other = store.Api(foreign);
+    const auto& h = api.h;
+    CHECK(h.minor == 0 && h.size == sizeof(api));
     const MmsEvaluationSceneQueryV1 query{Header<MmsEvaluationSceneQueryV1>(), 0, 0, 0};
     const auto capture = [&] {
         MmsHandle source = 0;
-        CHECK(api.base.base.createCameraMotionSource(prefix.context, &query, &source) == MMS_OK);
+        CHECK(api.createCameraMotionSource(prefix.context, &query, &source) == MMS_OK);
         return source;
     };
     const auto source = capture();
@@ -617,8 +617,8 @@ static void CameraMotionSampleAdmission() {
     const auto authored = capture();
     CHECK(api.sampleCameraMotion(prefix.context, authored, {0,1}, &result) == MMS_E_UNSUPPORTED);
     CHECK(std::memcmp(&before, &result, sizeof(result)) == 0);
-    const auto extended = store.Api116(client);
-    CHECK(extended.base.base.base.base.base.base.base.base.base.h.minor == 16);
+    const auto extended = store.Api(client);
+    CHECK(extended.h.minor == 0);
     auto invalidQuery = query;
     invalidQuery.flags = kCaptureCameraSampling; // The internal flag is never public.
     MmsHandle curves = 9182;
@@ -627,7 +627,7 @@ static void CameraMotionSampleAdmission() {
     CHECK(api.sampleCameraMotion(prefix.context, curves, {-1,20}, &result) == MMS_OK &&
         result.h.size == sizeof(result) && result.position[0] == 135);
     CHECK(store.SupportsCameraCurveWrite());
-    const auto editApi = store.Api117(client), foreignEdit = store.Api117(foreign);
+    const auto editApi = store.Api(client), foreignEdit = store.Api(foreign);
     MmsCameraCurveEditV1 row{};
     const MmsCameraCurveReplaceV1 edit{Header<MmsCameraCurveReplaceV1>(), {&row, 1, sizeof(row), 1}};
     CHECK(editApi.replaceNegativeCameraMotionCurves(prefix.context, authored, &edit) == MMS_E_UNSUPPORTED);
@@ -642,7 +642,7 @@ static void CameraMotionSampleAdmission() {
     CHECK(editApi.replaceNegativeCameraMotionCurves(prefix.context, curves, &edit) == MMS_E_CONFLICT && authorEdits == 1);
     CHECK(api.sampleCameraMotion(prefix.context, curves, {-1,20}, &result) == MMS_OK && result.position[0] == 135);
     CHECK(store.SupportsPositiveCameraCurveWrite());
-    const auto positive = store.Api118(client), positiveForeign = store.Api118(foreign);
+    const auto positive = store.Api(client), positiveForeign = store.Api(foreign);
     MmsPositiveCameraCurvesV1 reset{Header<MmsPositiveCameraCurvesV1>(),MMS_CAMERA_CURVE_REMOVE,0,
         {nullptr,0,sizeof(MmsCameraCurveLaneV1),1},{nullptr,0,sizeof(MmsCameraCurveParentPointV1),1}};
     CHECK(positive.replacePositiveCameraMotionCurves(prefix.context, authored, &reset) == MMS_E_UNSUPPORTED);
@@ -734,15 +734,15 @@ static void CameraTransformAdmission() {
     EvaluationStore::Client client, other;
     const auto prefix = Bind(store, client);
     Bind(store, other);
-    const auto cameraApi = store.Api113(client);
-    const auto sceneApi = store.Api14(client), otherSceneApi = store.Api14(other);
-    const auto api = store.Api119(client), otherApi = store.Api119(other);
-    const auto& header = api.base.base.base.base.base.base.base.base.base.base.base.base.h;
-    CHECK(header.size == sizeof(api) && header.major == 1 && header.minor == 19);
+    const auto cameraApi = store.Api(client);
+    const auto sceneApi = store.Api(client), otherSceneApi = store.Api(other);
+    const auto api = store.Api(client), otherApi = store.Api(other);
+    const auto& header = api.h;
+    CHECK(header.size == sizeof(api) && header.major == 1 && header.minor == 0);
     const MmsEvaluationSceneQueryV1 query{Header<MmsEvaluationSceneQueryV1>(), 0, 0, 0};
     MmsHandle camera = sentinel;
     CHECK(cameraApi.createCameraMotionSource(prefix.context, &query, &camera) == MMS_OK && camera != sentinel);
-    const auto frameAt = [&](const MmsEvaluationApiV1_4& scene, MmsTime time) {
+    const auto frameAt = [&](const MmsEvaluationApiV1& scene, MmsTime time) {
         MmsHandle source = sentinel, frame = sentinel;
         CHECK(scene.createSceneSource(scene.context, &query, &source) == MMS_OK && source != sentinel);
         const MmsEvaluationFrameQueryV1 eval{Header<MmsEvaluationFrameQueryV1>(), source, time, 0, 0, 0, 0};
@@ -892,12 +892,12 @@ static void SignedSceneAdmission() {
         });
     EvaluationStore::Client client, other;
     Bind(store, client); Bind(store, other);
-    const auto scene = store.Api14(client);
-    const auto api = store.Api120(client), foreign = store.Api120(other);
-    const auto cameraApi = store.Api113(client);
+    const auto scene = store.Api(client);
+    const auto api = store.Api(client), foreign = store.Api(other);
+    const auto cameraApi = store.Api(client);
     const auto context = scene.context;
-    const auto& header = api.base.base.base.base.base.base.base.base.base.base.base.base.base.h;
-    CHECK(header.size == sizeof(api) && header.major == 1 && header.minor == 20);
+    const auto& header = api.h;
+    CHECK(header.size == sizeof(api) && header.major == 1 && header.minor == 0);
     MmsEvaluationSignedSceneQueryV1 query{Header<MmsEvaluationSignedSceneQueryV1>(), 0,
         MMS_EVALUATION_SIGNED_SCENE_SKELETON, 0};
     MmsHandle signedSource = sentinel, legacySource = sentinel, camera = sentinel;
@@ -950,7 +950,7 @@ static void SignedSceneAdmission() {
     CHECK(scene.describeFrame(context, exact, &info) == MMS_OK && HeaderOk(info));
     CHECK(info.time.numerator == -1 && info.time.denominator == 30 && info.hostRevision == hostRevision);
     MmsCameraTransformV1 view{};
-    CHECK(api.base.sampleCameraTransform(context, camera, exact, {-1, 30}, &view) == MMS_OK);
+    CHECK(api.sampleCameraTransform(context, camera, exact, {-1, 30}, &view) == MMS_OK);
     CHECK(view.local.parentKind == MMS_CAMERA_MOTION_PARENT_BONE && view.worldToView[12] == 1 &&
         view.viewToWorld[12] == -1 && view.viewToWorld[14] == 14);
 
@@ -1041,9 +1041,9 @@ static void EnvironmentMotionAdmission() {
     EvaluationStore::Client client, other;
     const auto prefix = Bind(store, client);
     Bind(store, other);
-    const auto api = store.Api121(client), foreign = store.Api121(other);
-    const auto& header = api.base.base.base.base.base.base.base.base.base.base.base.base.base.base.h;
-    CHECK(header.size == sizeof(api) && header.major == 1 && header.minor == 21);
+    const auto api = store.Api(client), foreign = store.Api(other);
+    const auto& header = api.h;
+    CHECK(header.size == sizeof(api) && header.major == 1 && header.minor == 0);
     const auto context = prefix.context;
     const MmsEvaluationSceneQueryV1 query{Header<MmsEvaluationSceneQueryV1>(), 0, 0, 0};
     auto invalid = query;
@@ -1096,7 +1096,7 @@ static void EnvironmentMotionAdmission() {
     CHECK(api.sampleEnvironmentMotion(context, unrelated, {0, 1}, 0, &sample) == MMS_E_UNSUPPORTED && Unchanged(sample));
     CHECK(foreign.sampleEnvironmentMotion(&other, source, {0, 1}, 0, &sample) == MMS_E_NOT_FOUND && Unchanged(sample));
     const MmsEvaluationFrameQueryV1 frame{Header<MmsEvaluationFrameQueryV1>(), source, {-5, 30}, 0, 0, 0, 0};
-    CHECK(api.base.evaluateSignedFrame(context, &frame, &rejected) == MMS_E_UNSUPPORTED && rejected == sentinel);
+    CHECK(api.evaluateSignedFrame(context, &frame, &rejected) == MMS_E_UNSUPPORTED && rejected == sentinel);
     CHECK(api.sampleEnvironmentMotion(context, source, {1, 0}, 0, &sample) == MMS_E_ARGUMENT && Unchanged(sample));
     CHECK(api.sampleEnvironmentMotion(context, source, {0, 1}, 2, &sample) == MMS_E_ARGUMENT && Unchanged(sample));
     CHECK(api.sampleEnvironmentMotion(context, source, {1, 30}, 0, &sample) == MMS_E_FAILED && Unchanged(sample));

@@ -19,7 +19,7 @@ void operator delete(void* p)noexcept{std::free(p);}void operator delete[](void*
 void operator delete(void* p,std::size_t)noexcept{std::free(p);}void operator delete[](void* p,std::size_t)noexcept{std::free(p);}
 using namespace mikumikustudio::plugins;
 using mikumikustudio::EvaluationTime;
-using Api=MmsEvaluationApiV1_4;
+using Api=MmsEvaluationApiV1;
 static unsigned checks=0;static const char* section="setup";
 #define CHECK(x) do{++checks;if(!(x)){std::fprintf(stderr,"FAIL %s line %d: %s\n",section,__LINE__,#x);std::exit(1);}}while(false)
 static constexpr uint64_t MiB=1024ull*1024;
@@ -31,7 +31,7 @@ template<class T>static bool Unchanged(const T& v){const auto p=Poison<T>();retu
 template<class T>static bool HeaderOk(const T& v,unsigned minor=0){return v.h.size==sizeof(v)&&v.h.major==1&&v.h.minor==minor;}
 static MmsEvaluationSceneQueryV1 SceneQuery(uint64_t bytes=0){return {Header<MmsEvaluationSceneQueryV1>(),bytes,0,0};}
 static MmsEvaluationFrameQueryV1 FrameQuery(MmsHandle source,MmsTime time={1,4},uint64_t bytes=0,uint64_t workspace=0){return {Header<MmsEvaluationFrameQueryV1>(),source,time,bytes,workspace,0,0};}
-static Api Bind(EvaluationStore& store,EvaluationStore::Client& client){client.owner=&store;return store.Api14(client);}
+static Api Bind(EvaluationStore& store,EvaluationStore::Client& client){client.owner=&store;return store.Api(client);}
 struct Gate{
     HANDLE ready=CreateEventW(nullptr,TRUE,FALSE,nullptr),proceed=CreateEventW(nullptr,TRUE,FALSE,nullptr);
     std::atomic<unsigned> entered{0};unsigned expected=1;
@@ -262,17 +262,17 @@ static bool PoseMatches(const MmsEvaluationScenePoseV1& actual,double time,uint6
 }
 static void TablesAndCapabilities(){
     section="1.4 ABI prefix and explicit capability discovery";
-    static_assert(sizeof(Api)==232&&sizeof(MmsEvaluationSceneCapsV1)==72&&sizeof(MmsEvaluationSceneQueryV1)==24);
+    static_assert(sizeof(Api)==768&&sizeof(MmsEvaluationSceneCapsV1)==72&&sizeof(MmsEvaluationSceneQueryV1)==24);
     static_assert(sizeof(MmsEvaluationSceneInfoV1)==40&&sizeof(MmsEvaluationSceneModelV1)==48&&sizeof(MmsEvaluationSceneBoneV1)==32);
     static_assert(sizeof(MmsEvaluationFrameQueryV1)==56&&sizeof(MmsEvaluationFrameInfoV1)==64&&sizeof(MmsEvaluationScenePoseV1)==296);
-    static_assert(offsetof(Api,getSceneCapabilities)==sizeof(MmsEvaluationApiV1_3));
+    static_assert(offsetof(Api,getSceneCapabilities)==160);
     static_assert(std::is_same_v<decltype(Api::evaluateFrame),MmsResult(MMS_CALL*)(void*,const MmsEvaluationFrameQueryV1*,MmsHandle*)>);
     static_assert(std::is_same_v<decltype(Api::readBonePose),MmsResult(MMS_CALL*)(void*,MmsHandle,uint32_t,uint32_t,MmsEvaluationScenePoseV1*)>);
     EvaluationStore unsupported(ChannelCapture(),1);EvaluationStore::Client c;const auto absent=Bind(unsupported,c);MmsEvaluationSceneCapsV1 caps{};
     CHECK(absent.getSceneCapabilities(absent.context,&caps)==MMS_OK&&HeaderOk(caps)&&caps.flags==0);const auto query=SceneQuery();MmsHandle out=sentinel;
     CHECK(absent.createSceneSource(absent.context,&query,&out)==MMS_E_UNSUPPORTED&&out==sentinel);
-    auto control=std::make_shared<Control>();auto store=Store(control);EvaluationStore::Client client;const auto api=Bind(*store,client);const auto old=store->Api13(client);
-    CHECK(HeaderOk(api,4)&&!std::memcmp(reinterpret_cast<const char*>(&api)+sizeof(MmsHeader),reinterpret_cast<const char*>(&old)+sizeof(MmsHeader),sizeof(old)-sizeof(MmsHeader)));
+    auto control=std::make_shared<Control>();auto store=Store(control);EvaluationStore::Client client;const auto api=Bind(*store,client);const auto old=store->Api(client);
+    CHECK(HeaderOk(api,0)&&!std::memcmp(reinterpret_cast<const char*>(&api)+sizeof(MmsHeader),reinterpret_cast<const char*>(&old)+sizeof(MmsHeader),sizeof(old)-sizeof(MmsHeader)));
     CHECK(api.getSceneCapabilities(api.context,&caps)==MMS_OK&&HeaderOk(caps)&&caps.flags==MMS_EVALUATION_SCENE_SKELETON&&!caps.reserved);
     CHECK(caps.maxSourceBytes==64*MiB&&caps.maxFrameBytes==64*MiB&&caps.maxClientBytes==128*MiB&&caps.maxTotalBytes==256*MiB);
     CHECK(caps.maxWorkspaceBytes==128*MiB&&caps.maxClientWorkspaceBytes==256*MiB&&caps.maxTotalWorkspaceBytes==512*MiB);
@@ -501,7 +501,7 @@ static void MeshPublicContracts(){
     auto control=std::make_shared<Control>();
     EvaluationStore store(ChannelCapture(),1,SceneCapture(control),MeshSceneCapture(control));
     EvaluationStore::Client client,foreign;client.owner=foreign.owner=&store;
-    const auto api=store.Api15(client),other=store.Api15(foreign);const auto old=store.Api14(client);
+    const auto api=store.Api(client),other=store.Api(foreign);const auto old=store.Api(client);
     CHECK(api.h.major==1&&api.h.minor==5&&api.h.size==sizeof(api));
     CHECK(!std::memcmp(reinterpret_cast<const char*>(&api)+sizeof(MmsHeader),reinterpret_cast<const char*>(&old)+sizeof(MmsHeader),sizeof(old)-sizeof(MmsHeader)));
     MmsEvaluationMeshCapsV1 caps{};CHECK(api.getMeshCapabilities(api.context,&caps)==MMS_OK&&HeaderOk(caps));
@@ -577,7 +577,7 @@ static void MaterialPublicContracts(){
     auto control=std::make_shared<Control>();
     EvaluationStore store(ChannelCapture(),1,SceneCapture(control),MeshSceneCapture(control),MaterialSceneCapture(control));
     EvaluationStore::Client client,foreign;client.owner=foreign.owner=&store;
-    const auto api=store.Api16(client),other=store.Api16(foreign);const auto old=store.Api15(client);
+    const auto api=store.Api(client),other=store.Api(foreign);const auto old=store.Api(client);
     CHECK(api.h.major==1&&api.h.minor==6&&api.h.size==sizeof(api));
     CHECK(!std::memcmp(reinterpret_cast<const char*>(&api)+sizeof(MmsHeader),reinterpret_cast<const char*>(&old)+sizeof(MmsHeader),sizeof(old)-sizeof(MmsHeader)));
     MmsEvaluationMaterialCapsV1 caps{};CHECK(api.getMaterialCapabilities(api.context,&caps)==MMS_OK&&HeaderOk(caps));
@@ -653,7 +653,7 @@ static void MaterialReadInFlight(){
     auto control=std::make_shared<Control>();control->materialGate=std::make_shared<Gate>();const auto gate=control->materialGate;
     CHECK(gate->ready&&gate->proceed);
     EvaluationStore store(ChannelCapture(),1,SceneCapture(control),MeshSceneCapture(control),MaterialSceneCapture(control));
-    EvaluationStore::Client client;client.owner=&store;const auto api=store.Api16(client);const auto query=SceneQuery();
+    EvaluationStore::Client client;client.owner=&store;const auto api=store.Api(client);const auto query=SceneQuery();
     MmsHandle source=0,frame=0;CHECK(api.createMaterialSceneSource(api.context,&query,&source)==MMS_OK);
     auto frameQuery=FrameQuery(source);CHECK(api.evaluateFrame(api.context,&frameQuery,&frame)==MMS_OK);
     CHECK(api.release(api.context,source)==MMS_OK);const auto bytes=client.bytes;
@@ -671,14 +671,14 @@ static void ReferencePublicContracts(){
     auto control=std::make_shared<Control>();
     EvaluationStore store(ChannelCapture(),1,SceneCapture(control),MeshSceneCapture(control),MaterialSceneCapture(control),ReferenceSceneCapture(control));
     EvaluationStore::Client client,foreign;client.owner=foreign.owner=&store;
-    const auto api=store.Api17(client),other=store.Api17(foreign);const auto old=store.Api16(client);
+    const auto api=store.Api(client),other=store.Api(foreign);const auto old=store.Api(client);
     CHECK(api.h.major==1&&api.h.minor==7&&api.h.size==sizeof(api));
     CHECK(!std::memcmp(reinterpret_cast<const char*>(&api)+sizeof(MmsHeader),reinterpret_cast<const char*>(&old)+sizeof(MmsHeader),sizeof(old)-sizeof(MmsHeader)));
     MmsEvaluationReferenceCapsV1 caps{};
     CHECK(api.getReferenceCapabilities(api.context,&caps)==MMS_OK&&HeaderOk(caps)&&caps.flags==MMS_EVALUATION_REFERENCE_CAP_RUNTIME_FIELDS&&!caps.reserved);
     CHECK(api.getReferenceCapabilities(api.context,nullptr)==MMS_E_ARGUMENT);
     EvaluationStore noReferences(ChannelCapture(),1,SceneCapture(control),MeshSceneCapture(control),MaterialSceneCapture(control));
-    EvaluationStore::Client unsupported;unsupported.owner=&noReferences;const auto missing=noReferences.Api17(unsupported);
+    EvaluationStore::Client unsupported;unsupported.owner=&noReferences;const auto missing=noReferences.Api(unsupported);
     MmsEvaluationReferenceCapsV1 emptyCaps{};CHECK(missing.getReferenceCapabilities(missing.context,&emptyCaps)==MMS_OK&&emptyCaps.flags==0);
     const auto query=SceneQuery();MmsHandle rejected=sentinel;
     CHECK(missing.createReferenceSceneSource(missing.context,&query,&rejected)==MMS_E_UNSUPPORTED&&rejected==sentinel);
@@ -736,7 +736,7 @@ static void ReferenceReadInFlight(){
     auto control=std::make_shared<Control>();control->referenceGate=std::make_shared<Gate>();const auto gate=control->referenceGate;
     CHECK(gate->ready&&gate->proceed);
     EvaluationStore store(ChannelCapture(),1,SceneCapture(control),MeshSceneCapture(control),MaterialSceneCapture(control),ReferenceSceneCapture(control));
-    EvaluationStore::Client client;client.owner=&store;const auto api=store.Api17(client);const auto query=SceneQuery();
+    EvaluationStore::Client client;client.owner=&store;const auto api=store.Api(client);const auto query=SceneQuery();
     MmsHandle source=sentinel;CHECK(api.createReferenceSceneSource(api.context,&query,&source)==MMS_OK);
     const auto bytes=client.bytes;MmsEvaluationMaterialReferencesV1 value{};MmsEvaluationToonTableV1 table{};MmsResult result=MMS_E_FAILED;Workers workers{gate,{}};
     workers.threads[0]=std::thread([&]{result=tableRead?api.readToonTable(api.context,source,0,&table):api.readMaterialReferences(api.context,source,0,0,&value);});
@@ -752,7 +752,7 @@ static void MeshReadInFlight(){
     section="1.5 admitted source and frame reads survive release and retirement";
     for(bool frameRead:{false,true}){
         auto control=std::make_shared<Control>();control->meshGate=std::make_shared<Gate>();const auto gate=control->meshGate;CHECK(gate->ready&&gate->proceed);
-        EvaluationStore store(ChannelCapture(),1,SceneCapture(control),MeshSceneCapture(control));EvaluationStore::Client client;client.owner=&store;const auto api=store.Api15(client);
+        EvaluationStore store(ChannelCapture(),1,SceneCapture(control),MeshSceneCapture(control));EvaluationStore::Client client;client.owner=&store;const auto api=store.Api(client);
         const auto query=SceneQuery();MmsHandle source=0;CHECK(api.createMeshSceneSource(api.context,&query,&source)==MMS_OK);
         MmsHandle handle=source;
         if(frameRead){const auto q=FrameQuery(source);handle=0;CHECK(api.evaluateFrame(api.context,&q,&handle)==MMS_OK);CHECK(api.release(api.context,source)==MMS_OK);}
@@ -801,7 +801,7 @@ static void MeshDestroyOutsideMutex(){
             }
             out=source;return MMS_OK;
         };
-        EvaluationStore store(ChannelCapture(),1,SceneCapture(control),wrapped);EvaluationStore::Client client;client.owner=&store;const auto api=store.Api15(client);
+        EvaluationStore store(ChannelCapture(),1,SceneCapture(control),wrapped);EvaluationStore::Client client;client.owner=&store;const auto api=store.Api(client);
         const auto query=SceneQuery();MmsHandle source=0;CHECK(api.createMeshSceneSource(api.context,&query,&source)==MMS_OK);
         MmsHandle handle=source;
         if(frameRead){const auto q=FrameQuery(source);handle=0;CHECK(api.evaluateFrame(api.context,&q,&handle)==MMS_OK);CHECK(api.release(api.context,source)==MMS_OK);}
@@ -892,7 +892,7 @@ static void FailedMeshCaptureDestroyOutsideMutex(){
     struct Handshake {
         HANDLE entered=CreateEventW(nullptr,TRUE,FALSE,nullptr),observed=CreateEventW(nullptr,TRUE,FALSE,nullptr);
         std::atomic<bool> destructorTimedOut{false},observerTimedOut{false},observerQuery{false};
-        MmsEvaluationApiV1_5 api{};MmsResult nested=MMS_E_FAILED;MmsHandle nestedHandle=sentinel;
+        MmsEvaluationApiV1 api{};MmsResult nested=MMS_E_FAILED;MmsHandle nestedHandle=sentinel;
         ~Handshake(){if(entered)CloseHandle(entered);if(observed)CloseHandle(observed);}
     };
     struct HostResource {
@@ -915,7 +915,7 @@ static void FailedMeshCaptureDestroyOutsideMutex(){
         source->meshIndex=[resource,inner](uint32_t model,uint32_t index,uint32_t& value){return inner(model,index,value);};
         out=source;return MMS_E_CANCELLED;
     };
-    EvaluationStore store(ChannelCapture(),1,SceneCapture(control),wrapped);EvaluationStore::Client client;client.owner=&store;state->api=store.Api15(client);
+    EvaluationStore store(ChannelCapture(),1,SceneCapture(control),wrapped);EvaluationStore::Client client;client.owner=&store;state->api=store.Api(client);
     std::atomic<bool> observerLease{false},observerAdmission{false};
     std::thread observer([&]{
         if(WaitForSingleObject(state->entered,10000)!=WAIT_OBJECT_0)state->observerTimedOut=true;

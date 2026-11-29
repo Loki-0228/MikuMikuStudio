@@ -11,7 +11,7 @@ constexpr auto kEffekseer = "2a7cf3d9afce099228168a1529589f48b5a232befa24cbaa4ab
 constexpr auto kUtility = "c778de083c77a6850b56f98ac8f056d0e8c104c833f24aea420d4715a87612c5";
 constexpr size_t kCacheLimit = 16 * 1024 * 1024;
 bool Plain(const fs::path& path) {
-    auto a = GetFileAttributesW(path.c_str());
+    auto a = GetFileAttributesW(win32_file_path::Extended(path).c_str());
     return a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_REPARSE_POINT);
 }
 void CheckParents(fs::path path) {
@@ -58,7 +58,7 @@ public:
 };
 struct File {
     HANDLE handle;
-    explicit File(const fs::path& path) : handle(CreateFileW(path.c_str(), GENERIC_READ,
+    explicit File(const fs::path& path) : handle(CreateFileW(win32_file_path::Extended(path).c_str(), GENERIC_READ,
         FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr)) {
         if (handle == INVALID_HANDLE_VALUE) throw std::runtime_error("cannot inspect plugin file");
     }
@@ -136,13 +136,13 @@ LegacyDiscovery::LegacyDiscovery(const fs::path& root, Discovery& result, bool u
     if (!useCache) return;
     cache_ = root.parent_path() / L"cache/plugins/legacy-discovery.json";
     try {
-        if (!fs::exists(cache_)) return;
+        if (!fs::exists(win32_file_path::Extended(cache_))) return;
         std::string bytes;
         {
             // Replace-existing on Windows can fail while another scanner has
             // the old JSON open. Lock only the shared file I/O, not scanning.
             DiscoveryCacheLock lock(cache_.parent_path());
-            if (!fs::exists(cache_)) return;
+            if (!fs::exists(win32_file_path::Extended(cache_))) return;
             PackageFile(cache_.parent_path(), "legacy-discovery.json");
             bytes = ReadFile(win32_file_path::Extended(cache_), kCacheLimit);
         }
@@ -203,7 +203,7 @@ void LegacyDiscovery::Save() noexcept {
     try {
         auto parent = root_.parent_path(); CheckParents(parent);
         for (const auto* part : {L"cache", L"plugins"}) {
-            parent /= part; fs::create_directory(parent); CheckParents(parent);
+            parent /= part; fs::create_directory(win32_file_path::Extended(parent)); CheckParents(parent);
         }
         std::string json = "{\"schemaVersion\":3,\"root\":" + JsonQuote(Utf8(Lower(root_.native()))) + ",\"files\":[";
         bool comma = false;
@@ -216,7 +216,7 @@ void LegacyDiscovery::Save() noexcept {
         json += "]}\n";
         if (json.size() > kCacheLimit) throw std::runtime_error("discovery cache size limit");
         DiscoveryCacheLock lock(parent);
-        if (fs::exists(cache_)) {
+        if (fs::exists(win32_file_path::Extended(cache_))) {
             PackageFile(parent, "legacy-discovery.json");
             if (result_.inspectedDlls == 0 && previous_.size() == current_.size()) return;
         }

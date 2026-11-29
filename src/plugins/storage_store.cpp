@@ -83,17 +83,11 @@ MmsResult StorageStore::Register(StorageClient& client, MmsString name, const vo
     if (client.stopping) return MMS_E_NOT_READY;
     if (!out || !data || bytes < sizeof(MmsSerializerV1)) return MMS_E_ARGUMENT;
     const auto& table = *static_cast<const MmsSerializerV1*>(data);
-    if (table.h.major != 1 || table.h.minor > 1 || table.h.size < sizeof(table) || table.h.size > bytes ||
+    if (table.h.major != 1 || table.h.minor != 0 || table.h.size < sizeof(table) || table.h.size > bytes ||
         !table.prepareLoad || !table.commitLoad || !table.cancelLoad || !table.save || !table.releaseBytes ||
+        (bool(table.captureProject) != bool(table.finished)) ||
         String(name) != client.id || !ValidId(client.id)) return MMS_E_ARGUMENT;
     Provider provider{&client, table};
-    if (table.h.minor == 1) {
-        if (table.h.size < sizeof(MmsSerializerV1_1)) return MMS_E_ARGUMENT;
-        const auto& ext = *static_cast<const MmsSerializerV1_1*>(data);
-        if (!ext.captureProject || !ext.finished) return MMS_E_ARGUMENT;
-        provider.captureProject = ext.captureProject;
-        provider.finished = ext.finished;
-    }
     for (auto& [h, p] : providers_) if (p.owner->id == client.id) return MMS_E_CONFLICT;
     // Restore retained state before accepting a late provider. Allocate its map
     // node before the irreversible commit; a failure leaves the data retained.
@@ -145,11 +139,11 @@ MmsResult StorageStore::Capture(StoredRecords& out, StorageSaveBatch* batch) {
         for (const auto& [h, p] : providers_) {
             if (p.owner->stopping) return MMS_E_NOT_READY;
             MmsBytes bytes{}; uint32_t schema = 0; MmsHandle lease = 0;
-            auto r = Boundary([&] { return batch && p.captureProject ?
-                p.captureProject(p.table.context, &request, &bytes, &schema, &lease) :
+            auto r = Boundary([&] { return batch && p.table.captureProject ?
+                p.table.captureProject(p.table.context, &request, &bytes, &schema, &lease) :
                 p.table.save(p.table.context, &bytes, &schema, &lease); });
             if (r) return r;
-            if (batch && p.finished) batch->participants.push_back(h);
+            if (batch && p.table.finished) batch->participants.push_back(h);
             // Once save succeeds release exactly once, even if copying throws.
             const auto copied = Boundary([&] { result[p.owner->id] = Copy(bytes, schema); return MMS_OK; });
             const auto released = Boundary([&] { p.table.releaseBytes(p.table.context, lease); return MMS_OK; });
@@ -171,7 +165,7 @@ void StorageStore::FinishSave(StorageSaveBatch& batch, MmsResult result) noexcep
         const auto it = providers_.find(h);
         if (it == providers_.end() || it->second.owner->stopping) continue;
         const auto& p = it->second;
-        Boundary([&] { p.finished(p.table.context, &request, result); return MMS_OK; });
+        Boundary([&] { p.table.finished(p.table.context, &request, result); return MMS_OK; });
     }
 }
 void StorageStore::CancelCandidates() noexcept {

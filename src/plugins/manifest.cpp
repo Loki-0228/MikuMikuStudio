@@ -1,13 +1,20 @@
 #include "manifest.hpp"
 #include "legacy_discovery.hpp"
 #include "loader_win32.hpp"
+#include "mikumikustudio/win32_file_path.hpp"
 #include <charconv>
 #include <iterator>
 
 namespace mikumikustudio::plugins {
 namespace {
+using win32_file_path::Extended;
+using win32_file_path::Ordinary;
+fs::path AbsolutePackagePath(const fs::path& path) {
+    const auto ordinary = Ordinary(path.native());
+    return (ordinary.is_absolute() ? ordinary : fs::absolute(ordinary)).lexically_normal();
+}
 void CheckId(const std::string& id) { if (!ValidId(id) || id == "mms" || id.rfind("mms.", 0) == 0) throw std::invalid_argument("invalid plugin ID: " + id); }
-bool Plain(const fs::path& p) { auto a = GetFileAttributesW(p.c_str()); return a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_REPARSE_POINT); }
+bool Plain(const fs::path& p) { auto a = GetFileAttributesW(Extended(p).c_str()); return a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_REPARSE_POINT); }
 void Unknown(const Json& j, std::initializer_list<const char*> known, const Log& log) {
     for (const auto& [key, value] : j.object)
         if (std::find(known.begin(), known.end(), key) == known.end() && log) log("ignored unknown field: " + key);
@@ -28,7 +35,7 @@ fs::path PackageFile(const fs::path& root, std::string_view relative) {
     if (relative.empty() || relative.find(':') != std::string_view::npos || relative.find('\0') != std::string_view::npos)
         throw std::invalid_argument("invalid package path");
     fs::path rel(Wide(relative)); if (rel.is_absolute() || rel.has_root_path()) throw std::invalid_argument("absolute package path");
-    fs::path current = fs::absolute(root).lexically_normal();
+    fs::path current = AbsolutePackagePath(root);
     // Check ancestors too: a regular package below a junction is still outside
     // the declared discovery tree. Do not canonicalize through that junction.
     for (fs::path p = current; !p.empty();) {
@@ -41,21 +48,22 @@ fs::path PackageFile(const fs::path& root, std::string_view relative) {
             throw std::invalid_argument("non-canonical package path");
         current /= part; if (!Plain(current)) throw std::invalid_argument("missing file or reparse point: " + Utf8(current.native()));
     }
-    if (!fs::is_regular_file(current)) throw std::invalid_argument("entry is not a file"); return current;
+    if (!fs::is_regular_file(Extended(current))) throw std::invalid_argument("entry is not a file"); return current;
 }
 fs::path LegacyComponentFile(const fs::path& install, std::string_view name) {
     if (!install.is_absolute()) throw std::invalid_argument("component installation path must be absolute");
-    if (fs::exists(install / Wide(name))) return PackageFile(install, name);
-    const auto root = install / L"PLUGINS";
+    if (fs::exists(Extended(install / Wide(name)))) return PackageFile(install, name);
+    const auto absoluteInstall = AbsolutePackagePath(install);
+    const auto root = absoluteInstall / L"PLUGINS";
     std::vector<fs::path> found;
     size_t count = 0;
-    if (fs::exists(root)) {
+    if (fs::exists(Extended(root))) {
         if (!Plain(root)) throw std::invalid_argument("invalid component root");
-        for (fs::recursive_directory_iterator it(root), end; it != end; ++it) {
+        for (fs::recursive_directory_iterator it(Extended(root)), end; it != end; ++it) {
             if (++count > 32768 || it.depth() > 64) throw std::invalid_argument("component discovery limit");
             if (!Plain(it->path())) { it.disable_recursion_pending(); continue; }
             if (Lower(it->path().filename().native()) == Lower(Wide(name)))
-                found.push_back(PackageFile(install, Utf8(it->path().lexically_relative(install).native())));
+                found.push_back(PackageFile(absoluteInstall, Utf8(Ordinary(it->path().native()).lexically_relative(absoluteInstall).native())));
         }
     }
     if (found.size() != 1) throw std::invalid_argument(std::string(name) +
@@ -63,12 +71,12 @@ fs::path LegacyComponentFile(const fs::path& install, std::string_view name) {
     return found.front();
 }
 Manifest ReadManifest(const fs::path& file, const Log& log) {
-    const auto absolute = fs::absolute(file).lexically_normal();
+    const auto absolute = AbsolutePackagePath(file);
     PackageFile(absolute.parent_path(), Utf8(absolute.filename().native()));
-    return ParseManifest(file, Json::Parse(ReadFile(file)), log);
+    return ParseManifest(absolute, Json::Parse(ReadFile(Extended(absolute))), log);
 }
 Manifest ParseManifest(const fs::path& file, const Json& j, const Log& log) {
-    Manifest m; m.file = fs::absolute(file).lexically_normal(); m.package = m.file.parent_path();
+    Manifest m; m.file = AbsolutePackagePath(file); m.package = m.file.parent_path();
     PackageFile(m.package, Utf8(m.file.filename().native()));
     if (j.At("schemaVersion").UInt() != 1) throw std::invalid_argument("unsupported manifest schema");
     m.id = j.At("id").String(); CheckId(m.id); m.name = j.At("name").String();
@@ -169,14 +177,14 @@ Manifest ParseManifest(const fs::path& file, const Json& j, const Log& log) {
     return m;
 }
 Discovery Discover(const fs::path& directory, bool useCache) {
-    Discovery result; const fs::path root = fs::absolute(directory).lexically_normal();
+    Discovery result; const fs::path root = AbsolutePackagePath(directory);
     auto log = [&](const std::string& s) { result.diagnostics.push_back(s); };
     auto fail = [&](const std::string& s) { log(s); result.errors.push_back(s); };
-    if (!fs::exists(root)) return result;
+    if (!fs::exists(Extended(root))) return result;
     if (!Plain(root)) { fail("plugin root is a reparse point or unreadable"); return result; }
     const auto config = root / L"config.json";
-    if (fs::exists(config)) try {
-        PackageFile(root, "config.json"); auto j = Json::Parse(ReadFile(config)); DiscoveryConfig c;
+    if (fs::exists(Extended(config))) try {
+        PackageFile(root, "config.json"); auto j = Json::Parse(ReadFile(Extended(config))); DiscoveryConfig c;
         if (j.At("schemaVersion").UInt() != 1) throw std::invalid_argument("unsupported config schema");
         c.maxDepth = j.At("maxDepth").UInt();
         if (c.maxDepth > 64) throw std::invalid_argument("maxDepth exceeds 64");
@@ -189,15 +197,15 @@ Discovery Discover(const fs::path& directory, bool useCache) {
     size_t visited = 0;
     std::function<void(const fs::path&, uint32_t, bool)> scan = [&](const fs::path& dir, uint32_t depth, bool legacy) {
         if (++visited > 32768) throw std::runtime_error("discovery directory limit");
-        if ((depth || legacy) && GetFileAttributesW((dir / L"plugin.json").c_str()) != INVALID_FILE_ATTRIBUTES) {
+        if ((depth || legacy) && GetFileAttributesW(Extended(dir / L"plugin.json").c_str()) != INVALID_FILE_ATTRIBUTES) {
             try { result.packages.push_back(ReadManifest(dir / L"plugin.json", log)); }
             catch (const std::exception& e) { fail(Utf8((dir / L"plugin.json").native()) + ": " + e.what()); } return;
         }
         std::vector<fs::path> children;
         std::error_code ec;
-        for (fs::directory_iterator it(dir, fs::directory_options::skip_permission_denied, ec), end; it != end; it.increment(ec)) {
+        for (fs::directory_iterator it(Extended(dir), fs::directory_options::skip_permission_denied, ec), end; it != end; it.increment(ec)) {
             if (ec) { fail("directory read failed: " + Utf8(dir.native())); break; }
-            children.push_back(it->path());
+            children.push_back(dir / it->path().filename());
         }
         std::sort(children.begin(), children.end(), [](const auto& a, const auto& b) { return Lower(a.native()) < Lower(b.native()); });
         // Flat manifests take precedence over auto detection too. If one is
@@ -213,7 +221,7 @@ Discovery Discover(const fs::path& directory, bool useCache) {
         }
         for (const auto& p : children) {
             if (!Plain(p)) continue;
-            if (fs::is_directory(p)) {
+            if (fs::is_directory(Extended(p))) {
                 // LEGACY is an explicit namespace, with its own depth origin.
                 // Standard factory exports also identify legacy DLLs in ordinary folders.
                 if (!legacy && !depth && Lower(p.filename().native()) == L"legacy") scan(p, 0, true);

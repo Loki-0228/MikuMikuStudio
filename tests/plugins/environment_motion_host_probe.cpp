@@ -24,7 +24,7 @@ constexpr MmsTime BeforePositiveCut{11 * Large - 1, 30 * Large};
 constexpr MmsTime BeforeAuthoredCut{5 * Large - 1, 30 * Large};
 
 struct Lease {
-    explicit Lease(const MmsEvaluationApiV1_4& table) : api(table) {}
+    explicit Lease(const MmsEvaluationApiV1& table) : api(table) {}
     ~Lease() { Close(); }
     Lease(const Lease&) = delete;
     Lease& operator=(const Lease&) = delete;
@@ -34,15 +34,15 @@ struct Lease {
         if (result == MMS_OK) handle = 0;
         return result;
     }
-    const MmsEvaluationApiV1_4& api;
+    const MmsEvaluationApiV1& api;
     MmsHandle handle = 0;
 };
 
 struct Probe {
     explicit Probe(const MmsHostV1* api) : host(api), native(scene), authored(scene) {}
     const MmsHostV1* host;
-    MmsEvaluationApiV1_4 scene{};
-    MmsEvaluationApiV1_21 environment;
+    MmsEvaluationApiV1 scene{};
+    MmsEvaluationApiV1 environment;
     Lease native, authored;
     MmsEnvironmentMotionInfoV1 nativeInfo{}, authoredInfo{};
     MmsEnvironmentMotionSampleV1 nativeHiddenFrame{}, authoredHiddenFrame{};
@@ -267,11 +267,11 @@ MmsResult MMS_CALL Create(const MmsHostV1* host, const MmsCreateInfoV1*, void** 
 
 MmsResult MMS_CALL Start(void* state) {
     auto& p = *static_cast<Probe*>(state);
-    static_assert(offsetof(MmsEvaluationApiV1_21, createEnvironmentMotionSource) == sizeof(MmsEvaluationApiV1_20));
+    static_assert(offsetof(MmsEvaluationApiV1, createEnvironmentMotionSource) == sizeof(MmsEvaluationApiV1));
     const auto query = [&](uint32_t minor, uint32_t bytes, void* out) {
         return p.host->queryService(p.host->context, Service, 1, minor, bytes, out);
     };
-    struct Previous { MmsEvaluationApiV1_20 api{}; uint64_t canary = Canary; } previous;
+    struct Previous { MmsEvaluationApiV1 api{}; uint64_t canary = Canary; } previous;
     if (query(20, sizeof(previous), &previous) != MMS_OK || previous.canary != Canary ||
         query(21, sizeof(previous.api), &previous) != MMS_E_ARGUMENT || previous.canary != Canary ||
         query(4, sizeof(p.scene), &p.scene) != MMS_OK ||

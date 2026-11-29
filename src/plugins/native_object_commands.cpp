@@ -59,11 +59,34 @@ class Operation;
 void PromoteOperationFull(Operation&);
 thread_local Operation* operation = nullptr;
 thread_local MMDApp* pendingUi = nullptr;
+// Entering the camera panel replaces these live model-view values with the
+// evaluated camera key. The model's orbit pivot is resolved from its own bones.
+struct ModelFreeView {
+    std::array<float, 3> rotation;
+    float offsetX, offsetY, distance, fov;
+    std::uint8_t perspective;
+
+    explicit ModelFreeView(MMDApp& app) noexcept
+        : rotation{app.CameraPitch(), app.CameraYaw(), app.CameraRoll()},
+          offsetX(app.ViewOffsetX()), offsetY(app.ViewOffsetY()),
+          distance(app.CameraDistance()), fov(app.CameraFov()), perspective(app.CameraPerspective()) {}
+
+    void Restore(MMDApp& app) const noexcept {
+        std::copy(rotation.begin(), rotation.end(), app.CameraRotation());
+        app.ViewOffsetX() = offsetX;
+        app.ViewOffsetY() = offsetY;
+        app.CameraDistance() = distance;
+        app.CameraFov() = fov;
+        app.CameraPerspective() = perspective;
+        app.cameraProjectionRefreshPending = true;
+    }
+};
 struct SelectionToken {
     MmsId model{}, accessory{}, scopeAccessory{};
     bool cameraMode = true;
     bool enterImportedModelPanel = false;
     int globalScope = 0;
+    std::optional<ModelFreeView> modelFreeView;
 };
 thread_local SelectionToken pendingSelection;
 thread_local bool hasPendingSelection = false;
@@ -121,9 +144,12 @@ class Operation {
     void Release() noexcept {
         // The guard remains visible through synchronous paint/enable messages.
         mutation_.reset(); uiLock_.reset(); inputGate_.reset();
-        if (restoredEffectsOwner && restoredEffects && !ClosingRequested() &&
-            SceneObjectPresent(restoredEffectsOwner, restoredAccessory))
-            native_mesh::RestoreLegacyAccessoryEffects(app, *restoredEffectsOwner, *restoredEffects);
+        if (!ClosingRequested()) {
+            if (effectsCaptureFailed)
+                background_save::SetStatus(&app, background_save::Status::HistoryEffectCaptureFailed);
+            else if (restoredEffects && !native_mesh::RestoreLegacyObjectEffects(app, *restoredEffects))
+                background_save::SetStatus(&app, background_save::Status::HistoryEffectRestoreFailed);
+        }
         for (auto& item : windows_) if (IsWindow(item.handle)) {
             RemoveWindowSubclass(item.handle, Filter, kOperationSubclass);
             if (item.close) PostMessageW(item.handle, WM_CLOSE, 0, 0);
@@ -140,12 +166,13 @@ public:
     bool publishing = false;
     MmsId restoredModel{}, restoredAccessory{}, restoredAccessoryScope{};
     bool restoreModelSelection = false, restoredCameraMode = false;
+    std::optional<ModelFreeView> restoredModelView;
     std::optional<int> restoredGlobalScope;
     bool restoreAccessorySelection = true;
     MmsObjectRef removedObject{};
     bool modelRemoved = false, modelRestored = false;
-    const mdl::AccessoryRecord* restoredEffectsOwner = nullptr;
-    native_mesh::LegacyAccessoryEffectsPtr restoredEffects;
+    bool effectsCaptureFailed = false;
+    native_mesh::LegacyObjectEffectsPtr restoredEffects;
     explicit Operation(MMDApp& value, Mode mode = Mode::Full) : app(value) {
         if (operation) throw std::invalid_argument("nested object operation");
         // Only MMS's command windows need an input filter. Existing modeless
@@ -326,13 +353,14 @@ bool RefreshUi(MMDApp& app, SharedHistory& history, SelectionToken& token) {
     }
     const bool modelCountChanged = previousModels != SendDlgItemMessageW(main, 436, CB_GETCOUNT, 0, 0);
     const bool modeChanged = wasCameraMode != bool(app.CameraMode());
+    const bool modelChanged = !app.CameraMode() && app.SelectedModel() != previousModel;
     const bool topologyChanged = pendingUi == &app || modelCountChanged ||
         previousAccessories != SendDlgItemMessageW(main, 471, CB_GETCOUNT, 0, 0) ||
-        modeChanged;
+        modeChanged || modelChanged;
     // Deleting the edited model selects camera mode; no seek/evaluation or
     // registration handler is called. Remaining author poses/marks stay live.
     if (topologyChanged) {
-        if (!app.CameraMode() && app.SelectedModel() != previousModel) {
+        if (modelChanged) {
             PostLoadInit(app.SelectedModel());
             RefreshBoneModePanel(&app);
             // The legacy LoadModelFile body leaves the model panel's shadow
@@ -348,17 +376,16 @@ bool RefreshUi(MMDApp& app, SharedHistory& history, SelectionToken& token) {
         SetModelExtensionMenuEnabled(&app, !app.CameraMode() && app.SelectedModel() != nullptr);
         if (modeChanged || modelCountChanged) HandleWindowSize(&app);
     }
-    // Metadata edits keep the same object pointers/counts, but order/name
-    // changes invalidate the cached timeline labels and row-to-slot mapping.
-    // Rebuild only the camera-mode list; this path never seeks or evaluates.
-    // The editor import additionally has to paint the model display tree once,
-    // which is what the legacy LoadModelFile body does right after it switches
-    // panels. Without it the list keeps the camera rows while the rest of the
-    // panel already reports model mode.
-    const bool paintImportedModelList =
-        importedModelPanel && !app.CameraMode() && app.SelectedModel() != nullptr;
-    if (app.Renderer() && app.PanelDC() && (app.CameraMode() || paintImportedModelList))
+    // A second import changes the selected model while staying in model mode.
+    // Build its timeline rows as well as refreshing camera-mode object labels.
+    if (app.Renderer() && app.PanelDC() && (app.CameraMode() || importedModelPanel || modelChanged))
         PostLanguageSweep(&app);
+    if (token.modelFreeView) {
+        if (!app.CameraMode() && !app.state.followCameraEnabled &&
+            selection.model && app.SelectedModel() == selection.model)
+            token.modelFreeView->Restore(app);
+        token.modelFreeView.reset();
+    }
     EnableMenuItem(GetMenu(main), 249, MF_BYCOMMAND |
         (SendDlgItemMessageW(main, 471, CB_GETCOUNT, 0, 0) > 0 ? MF_ENABLED : MF_GRAYED));
     AccessoryReadout(app);
@@ -399,12 +426,12 @@ class OrdinaryObjectMembership final : public HistoryChange {
     const unsigned slot_;
     const void* const object_;
     const bool model_;
-    const SelectionToken before_;
+    SelectionToken before_;
     const bool removesForward_;
     const std::uint64_t scene_, epoch_, signedCursor_;
     const std::shared_ptr<HistoryChange> membership_;
     std::vector<ModelCursor> modelCursors_;
-    native_mesh::LegacyAccessoryEffectsPtr retainedEffects_;
+    native_mesh::LegacyObjectEffectsPtr retainedEffects_;
 
     bool CurrentJournal() const noexcept {
         return NativeObjectPublicationAuthorized(&app_) && NativeHistory(&app_) == &history_ &&
@@ -422,10 +449,10 @@ class OrdinaryObjectMembership final : public HistoryChange {
         return legacy_undo::Matches(*model, cursor->receipt);
     }
     std::uint64_t WithOverhead(std::uint64_t bytes,
-                               const native_mesh::LegacyAccessoryEffectsPtr& effects) const noexcept {
+                               const native_mesh::LegacyObjectEffectsPtr& effects) const noexcept {
         return resource_budget::Collector::Sum(bytes, sizeof(*this) + 4 * sizeof(void*) +
             modelCursors_.capacity() * sizeof(ModelCursor) +
-            (effects ? native_mesh::MeasureLegacyAccessoryEffects(*effects) : 0));
+            (effects ? native_mesh::MeasureLegacyObjectEffects(*effects) : 0));
     }
     struct Candidate final : PreparedHistoryChange {
         OrdinaryObjectMembership& source;
@@ -433,10 +460,10 @@ class OrdinaryObjectMembership final : public HistoryChange {
         const bool removing;
         const MmsObjectRef removed;
         std::unique_ptr<PreparedHistoryChange> membership;
-        native_mesh::LegacyAccessoryEffectsPtr effects;
+        native_mesh::LegacyObjectEffectsPtr effects;
         Candidate(OrdinaryObjectMembership& owner, Operation& guard, bool remove,
             MmsObjectRef identity, std::unique_ptr<PreparedHistoryChange> inner,
-            native_mesh::LegacyAccessoryEffectsPtr assignment)
+            native_mesh::LegacyObjectEffectsPtr assignment)
             : source(owner), scope(guard), removing(remove), removed(identity),
               membership(std::move(inner)), effects(std::move(assignment)) {}
         bool IsCurrent() const noexcept override {
@@ -444,10 +471,21 @@ class OrdinaryObjectMembership final : public HistoryChange {
                 source.CurrentLegacyCursor() && membership->IsCurrent();
         }
         void Publish() noexcept override {
+            if (removing && source.model_ && source.removesForward_) {
+                auto& app = source.app_;
+                source.before_.modelFreeView.reset();
+                if (!app.CameraMode() && !app.state.followCameraEnabled && app.SelectedModel() == source.object_)
+                    source.before_.modelFreeView.emplace(app);
+            }
             membership->Publish();
+            if (removing) {
+                source.retainedEffects_.swap(effects);
+                scope.removedObject = removed;
+            } else if (effects) {
+                scope.restoredEffects = effects;
+            }
             if (source.model_) {
                 if (removing) {
-                    scope.removedObject = removed;
                     scope.modelRemoved = true;
                     if (!source.removesForward_) {
                         scope.restoredModel = source.before_.model;
@@ -469,13 +507,12 @@ class OrdinaryObjectMembership final : public HistoryChange {
                     } else if (!source.before_.cameraMode && SceneObjectPresent(source.object_, source.before_.model)) {
                         scope.restoredModel = source.before_.model;
                         scope.restoreModelSelection = true;
+                        scope.restoredModelView = source.before_.modelFreeView;
                     }
                 }
                 return;
             }
             if (removing) {
-                source.retainedEffects_.swap(effects);
-                scope.removedObject = removed;
                 if (!source.removesForward_) {
                     scope.restoredAccessory = source.before_.accessory;
                     scope.restoredAccessoryScope = source.before_.scopeAccessory;
@@ -486,10 +523,6 @@ class OrdinaryObjectMembership final : public HistoryChange {
                 if (source.removesForward_) {
                     scope.restoreAccessorySelection = SceneObjectPresent(source.object_, source.before_.accessory);
                     scope.restoredAccessoryScope = source.before_.scopeAccessory;
-                }
-                if (effects) {
-                    scope.restoredEffectsOwner = static_cast<const mdl::AccessoryRecord*>(source.object_);
-                    scope.restoredEffects = effects;
                 }
             }
         }
@@ -532,8 +565,15 @@ public:
         const void* current = model_ ? static_cast<const void*>(app_.ModelSlot(slot_)) : app_.AccessorySlot(slot_);
         if (removing && (current != object_ || !FindSceneObjectIdentity(object_, removed))) return MMS_E_STALE;
         auto effects = retainedEffects_;
-        if (removing && !model_)
-            effects = native_mesh::CaptureLegacyAccessoryEffects(app_, *static_cast<const mdl::AccessoryRecord*>(object_));
+        if (removing) {
+            const bool captured = model_
+                ? native_mesh::CaptureLegacyObjectEffects(app_, *static_cast<const mdl::ModelRecord*>(object_), effects)
+                : native_mesh::CaptureLegacyObjectEffects(app_, *static_cast<const mdl::AccessoryRecord*>(object_), effects);
+            if (!captured) {
+                operation->effectsCaptureFailed = true;
+                return MMS_E_FAILED;
+            }
+        }
         std::unique_ptr<PreparedHistoryChange> prepared;
         if (auto result = membership_->Prepare(forward, prepared)) return result;
         if (!prepared) return MMS_E_FAILED;
@@ -675,6 +715,11 @@ bool TryDelete(MMDApp* app, HWND window, bool model, bool allowOrdinary = false)
         if ((ordinary ? NativeHistory(app) : BoundNativePoseHistory(app)) != history ||
             BoundNativePoseGeneration(app) != binding || history->NativeEpoch() != epoch ||
             (ordinary && scope.ClosingRequested())) return MMS_E_STALE;
+        if (!model) {
+            const auto row = SendDlgItemMessageW(window, panel::kAccessoryCombo, CB_GETCURSEL, 0, 0);
+            const auto* accessory = app->AccessorySlot(slot);
+            if (!accessory || row == CB_ERR || row != accessory->order) return MMS_E_STALE;
+        }
         const void* current = model ? static_cast<void*>(app->ModelSlot(slot)) : static_cast<void*>(app->AccessorySlot(slot));
         if (current != pointer || !SceneObjectPresent(pointer, identity.id) ||
             SceneObjectIdentity(pointer).generation != identity.generation || EditorsOpen(*app) || !ValidOrder(*app)) return MMS_E_STALE;
@@ -1225,6 +1270,7 @@ MmsResult RunBoundObjectHistory(MMDApp& app, SharedHistory& history, bool redo, 
         if (scope.restoreModelSelection) {
             selection.model = scope.restoredModel;
             selection.cameraMode = scope.restoredCameraMode;
+            selection.modelFreeView = scope.restoredModelView;
             if (scope.restoredGlobalScope) {
                 selection.globalScope = *scope.restoredGlobalScope;
                 selection.scopeAccessory = scope.restoredAccessoryScope;

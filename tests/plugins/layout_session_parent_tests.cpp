@@ -12,17 +12,17 @@ template<class T> MmsSpan Span(const T* p,size_t n=1){return {p,n,sizeof(T),2};}
 template<class T> T Ex(){T v{};v.h=Header<T>();v.h.minor=2;return v;}
 template<class T> T Sentinel(){T v;std::memset(&v,0x5a,sizeof(v));v.h=Header<T>();return v;}
 template<class T> bool Same(const T& a,const T& b){return !std::memcmp(&a,&b,sizeof(T));}
-MmsUiLayoutSessionTargetV1_2 Target(MmsHandle element,MmsHandle parent,uint32_t fields=PreviewParent){
-    auto v=Ex<MmsUiLayoutSessionTargetV1_2>();v.element=element;v.parent=parent;v.fields=fields;return v;
+MmsUiLayoutSessionTargetV1 Target(MmsHandle element,MmsHandle parent,uint32_t fields=PreviewParent){
+    auto v=Ex<MmsUiLayoutSessionTargetV1>();v.element=element;v.parent=parent;v.fields=fields;return v;
 }
-MmsUiLayoutSessionValueV1_2 Value(MmsHandle element,MmsHandle parent,uint32_t fields=PreviewParent){
-    auto v=Ex<MmsUiLayoutSessionValueV1_2>();v.element=element;v.parent=parent;v.fields=fields;return v;
+MmsUiLayoutSessionValueV1 Value(MmsHandle element,MmsHandle parent,uint32_t fields=PreviewParent){
+    auto v=Ex<MmsUiLayoutSessionValueV1>();v.element=element;v.parent=parent;v.fields=fields;return v;
 }
 struct Fixture {
     UiRegistry registry;
     UiClient owner{&registry,"p"},other{&registry,"q"};
     MmsUiApiV1 ui=registry.Api(owner);
-    MmsUiLayoutSessionApiV1_2 api=registry.LayoutSessionApi12(owner),foreign=registry.LayoutSessionApi12(other);
+    MmsUiLayoutSessionApiV1 api=registry.LayoutSessionApi(owner),foreign=registry.LayoutSessionApi(other);
     MmsUiLayoutSessionApiV1 old=registry.LayoutSessionApi(owner,0);
     MmsHandle a=0,b=0,item=0,foreignGroup=0,limited=0,root=0,otherRoot=0,panel=0;
     Fixture(){
@@ -48,7 +48,7 @@ struct Fixture {
         e.ownerPlugin=Text(c.id);e.kind=kind;e.capabilities=caps|(kind==MMS_UI_GROUP?MMS_UI_CONTAINER:0);
         MmsHandle h=0;CHECK(table.registerElement(table.context,&e,&h)==MMS_OK);return h;
     }
-    MmsHandle Begin(const MmsUiLayoutSessionTargetV1_2& target){MmsHandle h=0;CHECK(api.beginEx(api.context,Span(&target),&h)==MMS_OK&&h);return h;}
+    MmsHandle Begin(const MmsUiLayoutSessionTargetV1& target){MmsHandle h=0;CHECK(api.beginEx(api.context,Span(&target),&h)==MMS_OK&&h);return h;}
     MmsUiLayoutSessionInfoV1 Info(MmsHandle h){MmsUiLayoutSessionInfoV1 i{};i.h=Header<MmsUiLayoutSessionInfoV1>();CHECK(old.query(old.context,h,&i)==MMS_OK);return i;}
     std::string Parent(){return String(registry.EffectiveParent(registry.elements.at("p.item")));}
     void MoveSaved(){
@@ -69,7 +69,7 @@ void CapabilitiesAndIdentity(){
     CHECK(f.api.queryTargetEx(f.api.context,f.panel,&info)==MMS_OK&&info.fields==7&&info.mount==16);
     const auto saved=f.registry.ExportPreferences();const auto target=Target(f.item,f.b);const auto h=f.Begin(target);
     CHECK(f.Parent()=="p.a"&&f.registry.ExportPreferences()==saved);
-    auto claim=Ex<MmsUiLayoutSessionTargetV1_2>();CHECK(f.api.queryClaimEx(f.api.context,h,1,0,&claim)==MMS_OK&&claim.parent==f.b&&claim.fields==PreviewParent);
+    auto claim=Ex<MmsUiLayoutSessionTargetV1>();CHECK(f.api.queryClaimEx(f.api.context,h,1,0,&claim)==MMS_OK&&claim.parent==f.b&&claim.fields==PreviewParent);
     auto oldClaim=Sentinel<MmsUiLayoutSessionTargetV1>();const auto untouched=oldClaim;
     CHECK(f.old.queryClaim(f.old.context,h,1,0,&oldClaim)==MMS_E_UNSUPPORTED&&Same(oldClaim,untouched));
     auto value=Value(f.item,f.b);CHECK(f.api.applyEx(f.api.context,h,1,Span(&value))==MMS_OK&&f.Parent()=="p.b"&&f.registry.ExportPreferences()==saved);
@@ -80,7 +80,7 @@ void CapabilitiesAndIdentity(){
     CHECK(f.api.queryClaimEx(f.api.context,h,f.Info(h).revision,0,&claim)==MMS_OK&&!claim.fields&&!claim.parent);
     CHECK(f.old.release(f.old.context,h)==MMS_OK);
     const auto commit=f.Begin(target);CHECK(f.api.applyEx(f.api.context,commit,1,Span(&value))==MMS_OK);
-    auto history=f.registry.LayoutHistoryApi(f.owner);MmsUiLayoutHistoryInfoV1 prior{};prior.h=Header<MmsUiLayoutHistoryInfoV1>();
+    auto history=f.registry.LayoutApi(f.owner);MmsUiLayoutHistoryInfoV1 prior{};prior.h=Header<MmsUiLayoutHistoryInfoV1>();
     CHECK(history.queryHistory(history.context,&prior)==MMS_OK);
     CHECK(f.old.commit(f.old.context,commit,f.Info(commit).revision)==MMS_OK&&f.Parent()=="p.b");
     MmsUiLayoutHistoryInfoV1 after{};after.h=Header<MmsUiLayoutHistoryInfoV1>();CHECK(history.queryHistory(history.context,&after)==MMS_OK&&after.undoDepth==prior.undoDepth+1);
@@ -98,7 +98,7 @@ void CapabilitiesAndIdentity(){
 }
 void MalformedRecords(){
     Fixture f;const auto base=Target(f.item,f.b);const auto saved=f.registry.ExportPreferences();const auto revision=f.registry.Revision();
-    const auto reject=[&](const MmsUiLayoutSessionTargetV1_2& target,MmsSpan span,MmsResult expected){
+    const auto reject=[&](const MmsUiLayoutSessionTargetV1& target,MmsSpan span,MmsResult expected){
         span.data=&target;MmsHandle out=919;CHECK(f.api.beginEx(f.api.context,span,&out)==expected&&out==919);
         CHECK(f.registry.Revision()==revision&&f.registry.ExportPreferences()==saved&&f.Parent()=="p.a");
     };
@@ -115,7 +115,7 @@ void MalformedRecords(){
         case 5:v.reserved=1;break;case 6:v.parent=0;break;case 7:v.fields=PreviewVisible;break;case 8:v.visible=1;break;
         case 9:v.width=1;break;case 10:v.height=1;break;case 11:v.order=1;break;case 12:v.fields=16;break;}
         CHECK(f.api.applyEx(f.api.context,h,1,s)==expected&&f.Info(h).revision==1&&f.Parent()=="p.a");}
-    auto claim=Ex<MmsUiLayoutSessionTargetV1_2>();claim.element=919;claim.parent=919;
+    auto claim=Ex<MmsUiLayoutSessionTargetV1>();claim.element=919;claim.parent=919;
     for(unsigned i=0;i<5;++i){auto output=claim;auto rev=uint64_t(1);auto index=uint32_t(0);auto expected=MMS_E_VERSION;
         switch(i){case 0:output.h.minor=0;break;case 1:output.h.major=2;break;case 2:--output.h.size;expected=MMS_E_ARGUMENT;break;
         case 3:rev=0;expected=MMS_E_STALE;break;case 4:index=1;expected=MMS_E_ARGUMENT;break;}
@@ -133,7 +133,7 @@ void PermissionsAndLifecycle(){
     auto target=Target(f.item,f.b,PreviewParent|PreviewVisible);const auto h=f.Begin(target);auto value=Value(f.item,f.b,target.fields);value.visible=1;
     auto foreignTarget=Target(f.item,f.b);MmsHandle untouched=919;
     CHECK(f.foreign.beginEx(f.foreign.context,Span(&foreignTarget),&untouched)==MMS_E_ARGUMENT&&untouched==919);
-    auto claim=Ex<MmsUiLayoutSessionTargetV1_2>();const auto empty=claim;
+    auto claim=Ex<MmsUiLayoutSessionTargetV1>();const auto empty=claim;
     CHECK(f.foreign.queryClaimEx(f.foreign.context,h,1,0,&claim)==MMS_E_NOT_FOUND&&Same(claim,empty));
     CHECK(f.api.applyEx(f.api.context,h,1,Span(&value))==MMS_OK);
     MmsUiLayoutSessionValueV1 incomplete{};incomplete.h=Header<MmsUiLayoutSessionValueV1>();incomplete.element=f.item;incomplete.fields=PreviewVisible;
@@ -151,10 +151,10 @@ void PermissionsAndLifecycle(){
     CHECK(f.api.queryClaimEx(f.api.context,h,stopped.revision,0,&claim)==MMS_OK&&!claim.parent);
     CHECK(f.old.rollback(f.old.context,h,stopped.revision)==MMS_OK&&f.old.release(f.old.context,h)==MMS_OK);
     f.owner.stopping=false;
-    MmsUiLayoutSessionTargetV1_2 cycle[]{Target(f.a,f.b),Target(f.b,f.a)};
+    MmsUiLayoutSessionTargetV1 cycle[]{Target(f.a,f.b),Target(f.b,f.a)};
     CHECK(f.api.beginEx(f.api.context,Span(cycle,2),&untouched)==MMS_E_ARGUMENT&&untouched==919);
     const auto active=f.Begin(Target(f.item,f.b));const auto rev=f.Info(active).revision;
-    MmsResult a=0,b=0,c=0;auto output=Ex<MmsUiLayoutSessionTargetV1_2>();const auto initial=output;
+    MmsResult a=0,b=0,c=0;auto output=Ex<MmsUiLayoutSessionTargetV1>();const auto initial=output;
     std::thread wrong([&]{a=f.api.queryClaimEx(f.api.context,active,rev,0,&output);
         b=f.api.applyEx(f.api.context,active,rev,Span(&value));c=f.api.rollback(f.api.context,active,rev);});wrong.join();
     CHECK(a==MMS_E_THREAD&&b==MMS_E_THREAD&&c==MMS_E_THREAD&&Same(output,initial)&&f.Info(active).revision==rev);
@@ -186,7 +186,7 @@ void ParentClaimSurvivesRegistryRebuilds(){
         }
         const auto info=f.Info(session);
         CHECK(info.state==MMS_LAYOUT_SESSION_ACTIVE&&info.revision==revision&&!info.reasons&&info.activeTargetCount==1);
-        auto claim=Ex<MmsUiLayoutSessionTargetV1_2>();
+        auto claim=Ex<MmsUiLayoutSessionTargetV1>();
         CHECK(f.api.queryClaimEx(f.api.context,session,revision,0,&claim)==MMS_OK&&claim.fields==PreviewParent&&claim.parent==savedGroup);
         CHECK(f.Parent()==(rebuild==0?"p.a":"p.saved-group")&&String(f.registry.elements.at("p.item").desc.parentId)=="p.a");
         if(rebuild==0) CHECK(f.api.applyEx(f.api.context,session,1,Span(&value))==MMS_OK);
@@ -219,7 +219,7 @@ void ParentClaimTracksActualDependencyChanges(){
             auto description=f.registry.elements.at("p.item").desc;
             CHECK(f.ui.updateElement(f.ui.context,f.item,&description)==MMS_OK&&f.registry.elements.at("p.item").handle==f.item);
         }
-        const auto info=f.Info(session);auto claim=Ex<MmsUiLayoutSessionTargetV1_2>();
+        const auto info=f.Info(session);auto claim=Ex<MmsUiLayoutSessionTargetV1>();
         CHECK(info.revision>2&&info.reasons==(change==0?MMS_LAYOUT_SESSION_PERSISTENT_EDIT:MMS_LAYOUT_SESSION_TARGET_CHANGED));
         CHECK(f.api.queryClaimEx(f.api.context,session,info.revision,0,&claim)==MMS_OK&&!claim.parent&&f.Parent()=="p.a");
         if(change<3){

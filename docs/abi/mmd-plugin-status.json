@@ -1351,9 +1351,10 @@
       "build/ordinary-bone-history-20261119/verification.json：真实 MME 与免清单 ABI3 参考头探针通过普通启动骨骼姿态事务及双开隔离。",
       "build/ordinary-bone-key-history-20261119/verification.json：实际 Release、真实 MME 与免清单 ABI3 探针的已有关键帧直接编辑回归。",
       "build/ordinary-bone-key-insert-20261119/verification.json：实际 Release 的 DX9/真实 MME 插入回归、原 getter ABI3 探针及原生双键追加单元测试。",
-      "build/ordinary-bone-key-restructure-20261119/verification.json：普通 Release、真实 MME、免清单 ABI3 探针及键池重排和回收单元测试。"
+      "build/ordinary-bone-key-restructure-20261119/verification.json：普通 Release、真实 MME、免清单 ABI3 探针及键池重排和回收单元测试。",
+      "build/view-flags/vf-83nfvk89/verification.json：最终普通 Release 同时加载真实 MMEffect 0.37 与两种 ABI 探针。11 个编辑器开关的初值、切换值与恢复值在原始 getter、原生快照标志位和界面中一致。"
     ],
-    "notes": "普通 Release 启动已由实际旧插件加载器接入按需读取的私有 CPU 场景视图。免清单参考头 ABI3 探针验证普通窗口回调、跨线程拒绝、私有写入隔离、同根及 PMM 重开后的模型对象更换。旧插件工厂、启动、窗口、输入、设备、Effect 和退役使用同一会话生命周期，普通启动实际获取主要覆盖窗口回调。普通启动按次调用 getter 更新模型视图；仅缓存裸指针且不再次调用时没有刷新保证。不可读阶段普通通知仍分发，getter 返回空。该模式未发布附件网格 COM，普通共同历史及受控写回仍待接入。已有共同历史迁移绑定保留已验证的写回、撤销重做及网格读取。固定地址重定向仅支持普通 GetModuleHandleW 导入及已识别的 LEA/MOV/ADD 形态，晚加载、延迟导入、其他编译形态和真实第三方原始 getter 和普通事务多实例写回仍需验证。 普通启动灯光方向与环境色的受控写回已通过自有菜单回调验证。 普通启动的模型模式自有菜单命令也已验证骨骼位移和四元数受控写回。 普通启动模型模式已验证通过原始入口直接编辑已有骨骼键。 普通启动已验证通过原接口插入键池容量内的骨骼关键帧。 普通启动同一事务的已有正帧移动与删除已通过 DX9 双开、撤销重做和 PMM 保存重开。"
+    "notes": "普通 Release 通过旧插件加载器在宿主线程的回调中按需提供私有 CPU 场景视图。回调首次取得 getter 时刷新，后续回调应重新获取；异线程、场景不可读或已退役时返回空。普通回调的私有写入会被丢弃。若有原生共同历史，插件处理自有菜单命令时可以提交获支持的字段：相机模式包括灯光方向、环境色 RGB、相机姿态、外亲和相机键，模型模式包括骨骼姿态和骨骼键。在规划器认可的字段、键池与链接范围内支持撤销重做；混入不支持的改动会整笔拒绝。普通场景视图不发布附件网格 COM 接口，显式迁移会话另有验证范围。免清单 ABI3 参考头探针覆盖读取、受控写回、PMM 保存重开及指定路径的双实例隔离。固定地址入口仍受支持的 x64 导入与指令形式限制；其他编译形态、延迟导入、不同第三方原始 getter 及完整字段契约仍待验证。"
   },
   "函数:mmp::HookEffectQueryInterface:aa7db9711395": {
     "status": "部分实现",
@@ -7027,5 +7028,126 @@
       "build/ordinary-bone-key-restructure-20261119/verification.json：普通 Release、真实 MME、免清单 ABI3 探针及键池重排和回收单元测试。"
     ],
     "notes": "真实工程验证普通 Release 接受同事务中的插入和删除占用声明。getter 按有效链重建占用状态，移动保持占用，删除释放占用，撤销重做和重开后状态正确。独立改写占用表待处理。"
+  },
+  "字段:mmp::MMDMainData::ground_shadow_enabled:45e94d207a9d": {
+    "status": "部分实现",
+    "layout_evidence": [
+      "src/plugins/legacy_root_fields.inc：MMDAppState::groundShadowEnabled → x64 MMDMainData::ground_shadow_enabled（0x13E8，bool）。tests/legacy_root_memory_tests.cpp 使用参考头断言偏移和类型。"
+    ],
+    "runtime_evidence": [
+      "build/legacy-view-flags-20261128/root-read.log：参考头夹具读回 61 个标量及灯光对象，覆盖布尔源字节 0、1、2、255。",
+      "build/view-flags/vf-83nfvk89/verification.json：最终普通 Release 同时加载 MMEffect 0.37、免清单 ABI3 探针和原生 ABI 探针。ground_shadow_enabled 的旧 getter、原生快照标志位和界面在初始、切换、恢复阶段均为 1、0、1。"
+    ],
+    "notes": "普通回调可从私有 CPU 视图读取宿主开关的布尔值。直接修改快照中的此字段不属于旧插件共同历史的受控写回范围。"
+  },
+  "字段:mmp::MMDMainData::character_transparency:990a8ccc295d": {
+    "status": "部分实现",
+    "layout_evidence": [
+      "src/plugins/legacy_root_fields.inc：MMDAppState::characterTransparentMode → x64 MMDMainData::character_transparency（0x9FA72，bool）。tests/legacy_root_memory_tests.cpp 使用参考头断言偏移和类型。"
+    ],
+    "runtime_evidence": [
+      "build/legacy-view-flags-20261128/root-read.log：参考头夹具读回 61 个标量及灯光对象，覆盖布尔源字节 0、1、2、255。",
+      "build/view-flags/vf-83nfvk89/verification.json：最终普通 Release 同时加载 MMEffect 0.37、免清单 ABI3 探针和原生 ABI 探针。character_transparency 的旧 getter、原生快照标志位和界面在初始、切换、恢复阶段均为 0、1、0。"
+    ],
+    "notes": "普通回调可从私有 CPU 视图读取宿主开关的布尔值。直接修改快照中的此字段不属于旧插件共同历史的受控写回范围。"
+  },
+  "字段:mmp::MMDMainData::camera_light_tracking:dbdd0f906729": {
+    "status": "部分实现",
+    "layout_evidence": [
+      "src/plugins/legacy_root_fields.inc：MMDAppState::followCameraEnabled → x64 MMDMainData::camera_light_tracking（0x9FCA0，bool）。tests/legacy_root_memory_tests.cpp 使用参考头断言偏移和类型。"
+    ],
+    "runtime_evidence": [
+      "build/legacy-view-flags-20261128/root-read.log：参考头夹具读回 61 个标量及灯光对象，覆盖布尔源字节 0、1、2、255。",
+      "build/view-flags/vf-83nfvk89/verification.json：最终普通 Release 同时加载 MMEffect 0.37、免清单 ABI3 探针和原生 ABI 探针。camera_light_tracking 的旧 getter、原生快照标志位和界面在初始、切换、恢复阶段均为 0、1、0。"
+    ],
+    "notes": "普通回调可从私有 CPU 视图读取宿主开关的布尔值。直接修改快照中的此字段不属于旧插件共同历史的受控写回范围。"
+  },
+  "字段:mmp::MMDMainData::play_from_current_frame:e3d40b14e0cb": {
+    "status": "部分实现",
+    "layout_evidence": [
+      "src/plugins/legacy_root_fields.inc：MMDAppState::playbackStartsAtCurrentFrame → x64 MMDMainData::play_from_current_frame（0x9FCA1，bool）。tests/legacy_root_memory_tests.cpp 使用参考头断言偏移和类型。"
+    ],
+    "runtime_evidence": [
+      "build/legacy-view-flags-20261128/root-read.log：参考头夹具读回 61 个标量及灯光对象，覆盖布尔源字节 0、1、2、255。",
+      "build/view-flags/vf-83nfvk89/verification.json：最终普通 Release 同时加载 MMEffect 0.37、免清单 ABI3 探针和原生 ABI 探针。play_from_current_frame 的旧 getter、原生快照标志位和界面在初始、切换、恢复阶段均为 0、1、0。"
+    ],
+    "notes": "普通回调可从私有 CPU 视图读取宿主开关的布尔值。直接修改快照中的此字段不属于旧插件共同历史的受控写回范围。"
+  },
+  "字段:mmp::MMDMainData::ground_shadow_transparency:baafff507af8": {
+    "status": "部分实现",
+    "layout_evidence": [
+      "src/plugins/legacy_root_fields.inc：MMDAppState::projectedShadowBlendEnabled → x64 MMDMainData::ground_shadow_transparency（0x9FCA2，bool）。tests/legacy_root_memory_tests.cpp 使用参考头断言偏移和类型。"
+    ],
+    "runtime_evidence": [
+      "build/legacy-view-flags-20261128/root-read.log：参考头夹具读回 61 个标量及灯光对象，覆盖布尔源字节 0、1、2、255。",
+      "build/view-flags/vf-83nfvk89/verification.json：最终普通 Release 同时加载 MMEffect 0.37、免清单 ABI3 探针和原生 ABI 探针。ground_shadow_transparency 的旧 getter、原生快照标志位和界面在初始、切换、恢复阶段均为 1、0、1。"
+    ],
+    "notes": "普通回调可从私有 CPU 视图读取宿主开关的布尔值。直接修改快照中的此字段不属于旧插件共同历史的受控写回范围。"
+  },
+  "字段:mmp::MMDMainData::self_shadow_enabled:6339cb5c1a1b": {
+    "status": "部分实现",
+    "layout_evidence": [
+      "src/plugins/legacy_root_fields.inc：MMDAppState::selfShadowEnabled → x64 MMDMainData::self_shadow_enabled（0xA10F8，bool）。tests/legacy_root_memory_tests.cpp 使用参考头断言偏移和类型。"
+    ],
+    "runtime_evidence": [
+      "build/legacy-view-flags-20261128/root-read.log：参考头夹具读回 61 个标量及灯光对象，覆盖布尔源字节 0、1、2、255。",
+      "build/view-flags/vf-83nfvk89/verification.json：最终普通 Release 同时加载 MMEffect 0.37、免清单 ABI3 探针和原生 ABI 探针。self_shadow_enabled 的旧 getter、原生快照标志位和界面在初始、切换、恢复阶段均为 1、0、1。"
+    ],
+    "notes": "普通回调可从私有 CPU 视图读取宿主开关的布尔值。直接修改快照中的此字段不属于旧插件共同历史的受控写回范围。"
+  },
+  "字段:mmp::MMDMainData::black_background:95c703505766": {
+    "status": "部分实现",
+    "layout_evidence": [
+      "src/plugins/legacy_root_fields.inc：MMDAppState::blackBackgroundEnabled → x64 MMDMainData::black_background（0xA1104，bool）。tests/legacy_root_memory_tests.cpp 使用参考头断言偏移和类型。"
+    ],
+    "runtime_evidence": [
+      "build/legacy-view-flags-20261128/root-read.log：参考头夹具读回 61 个标量及灯光对象，覆盖布尔源字节 0、1、2、255。",
+      "build/view-flags/vf-83nfvk89/verification.json：最终普通 Release 同时加载 MMEffect 0.37、免清单 ABI3 探针和原生 ABI 探针。black_background 的旧 getter、原生快照标志位和界面在初始、切换、恢复阶段均为 0、1、0。"
+    ],
+    "notes": "普通回调可从私有 CPU 视图读取宿主开关的布尔值。直接修改快照中的此字段不属于旧插件共同历史的受控写回范围。"
+  },
+  "字段:mmp::MMDMainData::character_hidden:5d0bbd14ca1f": {
+    "status": "部分实现",
+    "layout_evidence": [
+      "src/plugins/legacy_root_fields.inc：MMDAppState::modelNonDisplayMode → x64 MMDMainData::character_hidden（0xA1105，bool）。tests/legacy_root_memory_tests.cpp 使用参考头断言偏移和类型。"
+    ],
+    "runtime_evidence": [
+      "build/legacy-view-flags-20261128/root-read.log：参考头夹具读回 61 个标量及灯光对象，覆盖布尔源字节 0、1、2、255。",
+      "build/view-flags/vf-83nfvk89/verification.json：最终普通 Release 同时加载 MMEffect 0.37、免清单 ABI3 探针和原生 ABI 探针。character_hidden 的旧 getter、原生快照标志位和界面在初始、切换、恢复阶段均为 0、1、0。"
+    ],
+    "notes": "普通回调可从私有 CPU 视图读取宿主开关的布尔值。直接修改快照中的此字段不属于旧插件共同历史的受控写回范围。"
+  },
+  "字段:mmp::MMDMainData::menu_11c_flag:9cc59a0f6b54": {
+    "status": "部分实现",
+    "layout_evidence": [
+      "src/plugins/legacy_root_fields.inc：MMDAppState::wavPlaysOnFrameMove → x64 MMDMainData::menu_11c_flag（0xA1106，bool）。tests/legacy_root_memory_tests.cpp 使用参考头断言偏移和类型。"
+    ],
+    "runtime_evidence": [
+      "build/legacy-view-flags-20261128/root-read.log：参考头夹具读回 61 个标量及灯光对象，覆盖布尔源字节 0、1、2、255。",
+      "build/view-flags/vf-83nfvk89/verification.json：最终普通 Release 同时加载 MMEffect 0.37、免清单 ABI3 探针和原生 ABI 探针。menu_11c_flag 的旧 getter、原生快照标志位和界面在初始、切换、恢复阶段均为 0、1、0。"
+    ],
+    "notes": "普通回调可从私有 CPU 视图读取宿主开关的布尔值。直接修改快照中的此字段不属于旧插件共同历史的受控写回范围。"
+  },
+  "字段:mmp::MMDMainData::menu_11d_flag:a86fc4f4e728": {
+    "status": "部分实现",
+    "layout_evidence": [
+      "src/plugins/legacy_root_fields.inc：MMDAppState::floorVisible → x64 MMDMainData::menu_11d_flag（0xA1107，bool）。tests/legacy_root_memory_tests.cpp 使用参考头断言偏移和类型。"
+    ],
+    "runtime_evidence": [
+      "build/legacy-view-flags-20261128/root-read.log：参考头夹具读回 61 个标量及灯光对象，覆盖布尔源字节 0、1、2、255。",
+      "build/view-flags/vf-83nfvk89/verification.json：最终普通 Release 同时加载 MMEffect 0.37、免清单 ABI3 探针和原生 ABI 探针。menu_11d_flag 的旧 getter、原生快照标志位和界面在初始、切换、恢复阶段均为 1、0、1。"
+    ],
+    "notes": "普通回调可从私有 CPU 视图读取宿主开关的布尔值。直接修改快照中的此字段不属于旧插件共同历史的受控写回范围。"
+  },
+  "字段:mmp::MMDMainData::show_wireframe:f20ad75ebaeb": {
+    "status": "部分实现",
+    "layout_evidence": [
+      "src/plugins/legacy_root_fields.inc：MMDAppState::wireframeRenderingEnabled → x64 MMDMainData::show_wireframe（0xA1154，bool）。tests/legacy_root_memory_tests.cpp 使用参考头断言偏移和类型。"
+    ],
+    "runtime_evidence": [
+      "build/legacy-view-flags-20261128/root-read.log：参考头夹具读回 61 个标量及灯光对象，覆盖布尔源字节 0、1、2、255。",
+      "build/view-flags/vf-83nfvk89/verification.json：最终普通 Release 同时加载 MMEffect 0.37、免清单 ABI3 探针和原生 ABI 探针。show_wireframe 的旧 getter、原生快照标志位和界面在初始、切换、恢复阶段均为 0、1、0。"
+    ],
+    "notes": "普通回调可从私有 CPU 视图读取宿主开关的布尔值。直接修改快照中的此字段不属于旧插件共同历史的受控写回范围。"
   }
 }

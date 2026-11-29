@@ -112,7 +112,7 @@ struct Fixture {
     UiClient owner{&registry,ownerId};
     MmsUiApiV1 ui = registry.Api(owner);
     MmsUiLayoutApiV1 layout = registry.LayoutApi(owner);
-    MmsUiLayoutApiV1_1 history = registry.LayoutHistoryApi(owner);
+    MmsUiLayoutApiV1 history = registry.LayoutApi(owner);
     std::unique_ptr<NativeUi> native;
     std::array<MmsHandle,2> buttons{};
     std::array<HWND,2> controls{};

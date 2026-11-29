@@ -62,21 +62,22 @@ class DependencyEditor(SignedSceneEditor):
     def model_count(self, main):
         return self.send(self.combo(main, 436), 0x146) - 1
 
-    def wait_for_models(self, main, count, label):
-        def ready():
-            for hwnd, kind, title in self.windows():
-                if kind != '#32770' or title not in ('Model Infomation', 'モデル情報', '模型信息'):
-                    continue
-                if not self.api.IsWindowVisible(hwnd):
-                    continue
-                button = self.api.GetDlgItem(hwnd, 1)
-                if not button:
-                    raise RuntimeError('model information dialog had no OK button')
-                self.post(button, 0xf5)
-                return False
-            return self.model_count(main) == count
+    def dismiss_model_information(self):
+        for hwnd, kind, title in self.windows():
+            if kind != '#32770' or title not in ('Model Infomation', 'モデル情報', '模型信息'):
+                continue
+            if not self.api.IsWindowVisible(hwnd):
+                continue
+            button = self.api.GetDlgItem(hwnd, 1)
+            if not button:
+                raise RuntimeError('model information dialog had no OK button')
+            self.post(button, 0xf5)
+            return True
+        return False
 
-        self.wait(ready, label, timeout=20)
+    def wait_for_models(self, main, count, label):
+        self.wait(lambda: not self.dismiss_model_information() and self.model_count(main) == count,
+                  label, timeout=20)
 
     def load_model(self, main, path, count):
         self.post(main, 0x111, 435)

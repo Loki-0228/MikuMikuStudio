@@ -17,7 +17,7 @@ struct Plugin;
 struct Context { Plugin* owner = nullptr; unsigned index = 0; };
 struct Plugin {
     MmsHostV1 host{}; MmsUiApiV1 ui{}; MmsUiRefreshDependencyApiV1 graph{};
-    MmsUiPropertyRefreshApiV1 legacy{}; MmsUiPropertyRefreshApiV1_1 properties{};
+    MmsUiPropertyRefreshApiV1 legacy{}; MmsUiPropertyRefreshApiV1 properties{};
     MmsUiRefreshStateContentApiV1 content{};
     RefreshServices refresh; DataServices data; DataSource source; std::array<DataBinding, 3> bindings;
     std::array<std::atomic<int64_t>, 3> values{};
@@ -140,12 +140,12 @@ MmsResult MMS_CALL Create(const MmsHostV1* host, const MmsCreateInfoV1* info, vo
         if ((result = host->queryService(host->context, Text("mms.ui.refresh.dependencies"), 1, 0, sizeof(p->graph), &p->graph))) return result;
         if ((result = host->queryService(host->context, Text("mms.ui.refresh.state"), 1, 0, sizeof(p->content), &p->content))) return result;
         if ((result = host->queryService(host->context, Text("mms.ui.refresh.property"), 1, 0, sizeof(p->legacy), &p->legacy))) return result;
-        if ((result = host->queryService(host->context, Text("mms.ui.refresh.property"), 1, 1, sizeof(p->properties), &p->properties))) return result;
+        if ((result = host->queryService(host->context, Text("mms.ui.refresh.property"), 1, 0, sizeof(p->properties), &p->properties))) return result;
         s.oldSize = p->legacy.h.size; s.oldMinor = p->legacy.h.minor; s.newSize = p->properties.h.size; s.newMinor = p->properties.h.minor;
         s.oldCaps.h = Header<MmsUiPropertyRefreshCapabilitiesV1>(); if ((result = p->legacy.getCapabilities(p->legacy.context, &s.oldCaps))) return result;
         s.capabilities.h = Header<MmsUiPropertyRefreshScopedCapabilitiesV1>(); if ((result = p->properties.getScopedCapabilities(p->properties.context, &s.capabilities))) return result;
-        MmsUiPropertyRefreshApiV1_1 unchanged{}; std::memset(&unchanged, 0x5a, sizeof(unchanged)); const auto before = unchanged;
-        s.shortQuery = host->queryService(host->context, Text("mms.ui.refresh.property"), 1, 1, sizeof(p->legacy), &unchanged);
+        MmsUiPropertyRefreshApiV1 unchanged{}; std::memset(&unchanged, 0x5a, sizeof(unchanged)); const auto before = unchanged;
+        s.shortQuery = host->queryService(host->context, Text("mms.ui.refresh.property"), 1, 0, sizeof(p->legacy), &unchanged);
         s.negotiationPreserved = !std::memcmp(&unchanged, &before, sizeof(unchanged)); MmsEditApiV1 edit{};
         s.editQuery = host->queryService(host->context, Text("mms.edit"), 1, 0, sizeof(edit), &edit);
         current = p.get(); *out = p.release(); return MMS_OK;

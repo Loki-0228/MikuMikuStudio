@@ -136,24 +136,23 @@
         commands->IASetIndexBuffer(&index);
         commands->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 
-        MmsDx12ViewportFrameV1_8 scene{};
+        MmsDx12ViewportFrameV1 scene{};
         OffscreenReplay context{*this, app, frame, nullptr, slot};
-        auto& base = scene.replay.preview.accumulation.lighting.geometry.base;
-        base.h = {sizeof(scene), 1, MMS_DX12_VIEWPORT_SCENE_OBJECTS_MINOR};
-        base.color = color.resource;
-        base.depth = depth.resource;
-        base.colorRtv = color.view;
-        base.width = color.width;
-        base.height = color.height;
-        std::copy_n(app.LightDirection(), 3, base.lightDirection);
-        std::memcpy(base.worldViewProjection, &wvp, sizeof(base.worldViewProjection));
+        scene.h = {sizeof(scene), 1, 0};
+        scene.color = color.resource;
+        scene.depth = depth.resource;
+        scene.colorRtv = color.view;
+        scene.width = color.width;
+        scene.height = color.height;
+        std::copy_n(app.LightDirection(), 3, scene.lightDirection);
+        std::memcpy(scene.worldViewProjection, &wvp, sizeof(scene.worldViewProjection));
         std::memcpy(scene.world, world, sizeof(scene.world));
         std::memcpy(scene.view, &view, sizeof(scene.view));
         std::memcpy(scene.projection, &projection, sizeof(scene.projection));
         scene.objects = viewportObjects.data();
         scene.objectCount = static_cast<uint32_t>(viewportObjects.size());
         scene.readObject = ReadViewportObject;
-        scene.replay.offscreen = &context;
+        scene.offscreen = &context;
 
         GeometryBatch batch{Device()};
         batch.uploadOwner = this;
@@ -191,7 +190,7 @@
                        const D3DMATRIX& wvp, const D3DMATRIX& wv) {
         InitializeShadow();
         auto& shadow = shadowFrames[slot];
-        const bool zplot = enabled && plugins::HasDx12MaterialSelectors(MMS_DX12_MATERIAL_ZPLOT_MINOR);
+        const bool zplot = enabled && plugins::HasDx12MaterialSelectors();
         const unsigned size = shadow.size;
         auto dsv = dsvs->GetCPUDescriptorHandleForHeapStart();
         dsv.ptr += (slot + 3) * Device()->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_DSV);

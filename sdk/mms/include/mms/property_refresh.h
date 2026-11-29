@@ -47,16 +47,6 @@ typedef struct MmsUiPropertyRefreshSubscriptionStateV1 {
    Read-only refresh callbacks cannot notify or mutate subscriptions. Ordinary
    commands may notify. FOLLOW_HISTORY is available only when advertised.
    Failed calls leave caller outputs unchanged. Retired identities are STALE. */
-typedef struct MmsUiPropertyRefreshApiV1 {
-    MmsHeader h;
-    void* context;
-    MmsResult (MMS_CALL *getCapabilities)(void*, MmsUiPropertyRefreshCapabilitiesV1*);
-    MmsResult (MMS_CALL *getPropertyRef)(void*, MmsHandle, MmsUiPropertyRefV1*);
-    MmsResult (MMS_CALL *subscribe)(void*, const MmsUiPropertyRefreshSubscriptionDescV1*, MmsHandle*);
-    MmsResult (MMS_CALL *notify)(void*, const MmsUiPropertyRefV1*);
-    MmsResult (MMS_CALL *query)(void*, MmsHandle, MmsUiPropertyRefreshSubscriptionStateV1*);
-    MmsResult (MMS_CALL *unsubscribe)(void*, MmsHandle);
-} MmsUiPropertyRefreshApiV1;
 typedef struct MmsUiPropertyRefreshScopedCapabilitiesV1 {
     MmsHeader h;
     uint32_t maxSubscriptionsPerPlugin, supportedKinds, supportedFlags, flags;
@@ -81,18 +71,8 @@ typedef struct MmsUiPropertyRefreshScopedSubscriptionStateV1 {
     uint32_t scope, kinds, flags, reservedTail0;
     uint64_t workGeneration, submittedWorkGeneration, completedWorkGeneration, submittedDependencyRevision, reservedTail;
 } MmsUiPropertyRefreshScopedSubscriptionStateV1;
-/* queryService("mms.ui.refresh.property", 1, 1, ...). The 1.0 API prefix and
-   all 1.0 callback structures retain their original layouts and behavior.
-   Property notifications may drive an independent original seed. SUBTREE
-   and DEPENDENTS use one original composite refresh ticket; DEPENDENTS always
-   excludes the seed. Each member prefers its explicit DATA binding, otherwise
-   an original native INPUT is reread at consumption. Notification/history
-   sequences are not immutable property snapshots. Accepted explicit-source
-   cohorts survive later publications; relevant graph/binding changes may
-   invalidate them. workGeneration distinguishes retries at one sequence.
-   SELF delegates to 1.0 and requires the INPUT's original property. New and
-   old query/unsubscribe callbacks share subscription handles. */
-typedef struct MmsUiPropertyRefreshApiV1_1 {
+/* Unified V1.0 property refresh service table (includes scoped operations). */
+typedef struct MmsUiPropertyRefreshApiV1 {
     MmsHeader h;
     void* context;
     MmsResult (MMS_CALL *getCapabilities)(void*, MmsUiPropertyRefreshCapabilitiesV1*);
@@ -104,17 +84,16 @@ typedef struct MmsUiPropertyRefreshApiV1_1 {
     MmsResult (MMS_CALL *getScopedCapabilities)(void*, MmsUiPropertyRefreshScopedCapabilitiesV1*);
     MmsResult (MMS_CALL *subscribeScoped)(void*, const MmsUiPropertyRefreshScopedSubscriptionDescV1*, MmsHandle*);
     MmsResult (MMS_CALL *queryScoped)(void*, MmsHandle, MmsUiPropertyRefreshScopedSubscriptionStateV1*);
-} MmsUiPropertyRefreshApiV1_1;
+} MmsUiPropertyRefreshApiV1;
 #pragma pack(pop)
 #ifdef __cplusplus
 static_assert(sizeof(MmsUiPropertyRefV1) == 32, "MMS property reference");
 static_assert(sizeof(MmsUiPropertyRefreshCapabilitiesV1) == 32, "MMS property refresh capabilities");
 static_assert(sizeof(MmsUiPropertyRefreshSubscriptionDescV1) == 88, "MMS property refresh descriptor");
 static_assert(sizeof(MmsUiPropertyRefreshSubscriptionStateV1) == 120, "MMS property refresh state");
-static_assert(sizeof(MmsUiPropertyRefreshApiV1) == 64, "MMS property refresh API");
 static_assert(sizeof(MmsUiPropertyRefreshScopedCapabilitiesV1) == 40, "MMS scoped property refresh capabilities");
 static_assert(sizeof(MmsUiPropertyRefreshScopedSubscriptionDescV1) == 96, "MMS scoped property refresh descriptor");
 static_assert(sizeof(MmsUiPropertyRefreshScopedSubscriptionStateV1) == 176, "MMS scoped property refresh state");
-static_assert(sizeof(MmsUiPropertyRefreshApiV1_1) == 88, "MMS scoped property refresh API");
+static_assert(sizeof(MmsUiPropertyRefreshApiV1) == 88, "MMS property refresh API");
 #endif
 #endif

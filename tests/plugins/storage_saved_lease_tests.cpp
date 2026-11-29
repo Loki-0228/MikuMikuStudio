@@ -103,17 +103,16 @@ void ProjectSaveCallbacks() {
     StorageStore store;
     StorageClient client;
     client.id = "fixture";
-    MmsSerializerV1_1 table{};
-    auto& base = table.base;
-    base.h = {sizeof(table), 1, 1};
-    base.context = &state;
-    base.prepareLoad = [](void*, MmsBytes, uint32_t, MmsHandle* h) { *h = 1; return MMS_OK; };
-    base.commitLoad = base.cancelLoad = [](void*, MmsHandle) {};
-    base.save = [](void* ctx, MmsBytes* data, uint32_t* schema, MmsHandle* h) {
+    MmsSerializerV1 table{};
+    table.h = {sizeof(table), 1, 0};
+    table.context = &state;
+    table.prepareLoad = [](void*, MmsBytes, uint32_t, MmsHandle* h) { *h = 1; return MMS_OK; };
+    table.commitLoad = table.cancelLoad = [](void*, MmsHandle) {};
+    table.save = [](void* ctx, MmsBytes* data, uint32_t* schema, MmsHandle* h) {
         ++static_cast<State*>(ctx)->history;
         *data = {}; *schema = 1; *h = 2; return MMS_OK;
     };
-    base.releaseBytes = [](void* ctx, MmsHandle h) { CHECK(h == 2); ++static_cast<State*>(ctx)->released; };
+    table.releaseBytes = [](void* ctx, MmsHandle h) { CHECK(h == 2); ++static_cast<State*>(ctx)->released; };
     table.captureProject = [](void* ctx, const MmsProjectSaveRequestV1* request, MmsBytes* bytes, uint32_t* schema, MmsHandle* h) {
         CHECK(request->requestId && request->kind == MMS_PROJECT_SAVE_COPY && request->sceneGeneration == 17);
         CHECK(std::wstring(request->projectPath) == L"X:\\copy.pmm");
@@ -124,15 +123,15 @@ void ProjectSaveCallbacks() {
         auto& state = *static_cast<State*>(ctx); ++state.finished; state.result = result;
         if (state.reader) CHECK(Read(*state.reader, state.receipt) == MMS_OK);
     };
-    // A larger allocation does not opt a V1.0 serializer into V1.1 callbacks.
-    auto padded = table;
-    padded.base.h.minor = 0;
+    auto basicOnly = table;
+    basicOnly.captureProject = nullptr;
+    basicOnly.finished = nullptr;
     StorageClient legacyClient;
-    legacyClient.id = "padded-legacy";
+    legacyClient.id = "basic-serializer";
     State legacyState;
-    padded.base.context = &legacyState;
+    basicOnly.context = &legacyState;
     MmsHandle legacyHandle = 0;
-    CHECK(store.Register(legacyClient, Text(legacyClient.id), &padded, sizeof(padded), &legacyHandle) == MMS_OK);
+    CHECK(store.Register(legacyClient, Text(legacyClient.id), &basicOnly, sizeof(basicOnly), &legacyHandle) == MMS_OK);
     StorageSaveBatch legacyBatch;
     StoredRecords legacyRecords;
     CHECK(store.Capture(legacyRecords, &legacyBatch) == MMS_OK && legacyState.history == 1 &&
@@ -142,15 +141,15 @@ void ProjectSaveCallbacks() {
 
     auto unsupported = table;
     MmsHandle untouchedHandle = 91;
-    unsupported.base.h.minor = 2;
+    unsupported.h.minor = 1;
     CHECK(store.Register(client, Text(client.id), &unsupported, sizeof(unsupported), &untouchedHandle) ==
           MMS_E_ARGUMENT && untouchedHandle == 91);
-    unsupported.base.h.minor = 1;
-    unsupported.base.h.size = sizeof(MmsSerializerV1);
+    unsupported.h.minor = 0;
+    unsupported.h.size = sizeof(MmsSerializerV1) - 8;
     CHECK(store.Register(client, Text(client.id), &unsupported, sizeof(unsupported), &untouchedHandle) ==
           MMS_E_ARGUMENT && untouchedHandle == 91);
     MmsHandle old = 0, replacement = 0;
-    CHECK(store.Register(client, Text(client.id), &table, sizeof(base), &old) == MMS_E_ARGUMENT && !old);
+    CHECK(store.Register(client, Text(client.id), &table, sizeof(table) - 8, &old) == MMS_E_ARGUMENT && !old);
     CHECK(store.Register(client, Text(client.id), &table, sizeof(table), &old) == MMS_OK);
     StoredRecords records;
     CHECK(store.Capture(records) == MMS_OK && state.history == 1 && !state.captured && records.at(client.id).schema == 1);

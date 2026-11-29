@@ -30,11 +30,11 @@ void CheckTextureMetadata(const MmsSceneApiV1& api, MmsHandle snapshot, MmsObjec
           match->format == (width ? D3DFMT_A8R8G8B8 : D3DFMT_UNKNOWN) && (!width || match->revision),
           "texture description matches the resident resource or the unknown fallback");
 }
-void CheckTextureImage(const MmsSceneApiV1_1& scene, const MmsRenderImageApiV1& images, MmsHandle snapshot,
+void CheckTextureImage(const MmsSceneApiV1& scene, const MmsRenderImageApiV1& images, MmsHandle snapshot,
                        MmsObjectRef object, MmsId texture, MmsResult expected, uint32_t width, uint32_t height,
                        const unsigned char* firstPixel) {
     MmsHandle image = 12345;
-    const auto result = scene.acquireTextureImage(scene.base.context, snapshot, object, texture, &image);
+    const auto result = scene.acquireTextureImage(scene.context, snapshot, object, texture, &image);
     std::printf("TEXTURE_IMAGE result=%d expected=%d\n", result, expected);
     Check(result == expected, "scene texture capture result");
     if (result != MMS_OK) {
@@ -137,9 +137,9 @@ void Run(MMDApp* app) {
     SceneClient client;
     client.textureImages = imageStore.SceneTextureApi(imageClient);
     const auto images = imageStore.Api(imageClient);
-    MmsSceneApiV1_1 scene{};
+    MmsSceneApiV1 scene{};
     Check(store->Api(client, scene) == MMS_OK, "bind scene texture image service");
-    const auto& api = scene.base;
+    const auto& api = scene;
     MmsSceneQueryV1 query{};query.h=Header<MmsSceneQueryV1>();query.time={0,1};
     query.channels=511;
     MmsSnapshotV1 snapshot{};Check(api.acquire(api.context,&query,&snapshot)==MMS_OK,"acquire bind geometry and materials");

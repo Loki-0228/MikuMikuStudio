@@ -54,7 +54,7 @@ static void SceneTextureImageChecks() {
     auto scene = std::make_unique<SceneStore>(
         [&](const MmsSceneQueryV1&, auto& out) { out = data; return MMS_OK; },
         std::function<bool(MmsId)>{}, capture);
-    MmsSceneApiV1_1 api{}, other{};
+    MmsSceneApiV1 api{}, other{};
     CHECK(scene->Api(client, api) == MMS_OK && scene->Api(stranger, other) == MMS_OK);
     MmsSceneQueryV1 query{};
     query.h = Header<MmsSceneQueryV1>();
@@ -62,29 +62,29 @@ static void SceneTextureImageChecks() {
     query.channels = MMS_CHANNEL_TEXTURES;
     query.objects = {&first, 1, sizeof(first), 1};
     MmsSnapshotV1 snapshot{};
-    CHECK(api.base.acquire(api.base.context, &query, &snapshot) == MMS_OK);
+    CHECK(api.acquire(api.context, &query, &snapshot) == MMS_OK);
 
     MmsHandle image = 17;
-    CHECK(other.acquireTextureImage(other.base.context, snapshot.handle, first, firstTexture, &image) == MMS_E_STALE);
-    CHECK(api.acquireTextureImage(api.base.context, snapshot.handle, second, secondTexture, &image) == MMS_E_NOT_FOUND);
-    CHECK(api.acquireTextureImage(api.base.context, snapshot.handle, first, secondTexture, &image) == MMS_E_NOT_FOUND);
-    CHECK(api.acquireTextureImage(api.base.context, snapshot.handle, first, screenTexture, &image) == MMS_E_UNSUPPORTED);
+    CHECK(other.acquireTextureImage(other.context, snapshot.handle, first, firstTexture, &image) == MMS_E_STALE);
+    CHECK(api.acquireTextureImage(api.context, snapshot.handle, second, secondTexture, &image) == MMS_E_NOT_FOUND);
+    CHECK(api.acquireTextureImage(api.context, snapshot.handle, first, secondTexture, &image) == MMS_E_NOT_FOUND);
+    CHECK(api.acquireTextureImage(api.context, snapshot.handle, first, screenTexture, &image) == MMS_E_UNSUPPORTED);
     CHECK(calls == 0 && image == 17);
 
     MmsRenderImageInfoV1 info{};
     for (auto failure : {Outcome::errorAfterAllocation, Outcome::throwAfterAllocation, Outcome::emptySuccess}) {
         outcome = failure;
         produced = 0;
-        CHECK(api.acquireTextureImage(api.base.context, snapshot.handle, first, firstTexture, &image) == MMS_E_FAILED);
+        CHECK(api.acquireTextureImage(api.context, snapshot.handle, first, firstTexture, &image) == MMS_E_FAILED);
         CHECK(image == 17);
         if (failure != Outcome::emptySuccess) {
             CHECK(produced && imageApi.describe(imageApi.context, produced, &info) == MMS_E_NOT_FOUND);
         }
     }
     outcome = Outcome::success;
-    CHECK(api.acquireTextureImage(api.base.context, snapshot.handle, first, firstTexture, &image) == MMS_OK && image == produced);
+    CHECK(api.acquireTextureImage(api.context, snapshot.handle, first, firstTexture, &image) == MMS_OK && image == produced);
     CHECK(otherImages.release(otherImages.context, image) == MMS_E_NOT_FOUND);
-    api.base.release(api.base.context, snapshot.handle);
+    api.release(api.context, snapshot.handle);
     scene.reset();
     data.reset();
     MmsRenderImageMapV1 mapping{};
@@ -95,8 +95,66 @@ static void SceneTextureImageChecks() {
     CHECK(imageApi.unmap(imageApi.context, mapping.mapping) == MMS_OK && !images.HasLeases(firstImages));
 }
 
+static void SceneEditorFlagChecks() {
+    RenderImageStore images;
+    RenderImageStore::Client imageClient;
+    imageClient.owner = &images;
+    SceneClient client;
+    client.textureImages = images.SceneTextureApi(imageClient);
+    int snapshots = 0, reads = 0;
+    const SceneStore::Capture sceneCapture = [&](const auto&, auto&) { ++snapshots; return MMS_E_FAILED; };
+    const SceneStore::TextureCapture textureCapture = [](auto, const auto&, const auto&, auto*) { return MMS_E_FAILED; };
+    MmsSceneApiV1 api{};
+    SceneStore older(sceneCapture, {}, textureCapture);
+    CHECK(older.Api(client, api) == MMS_OK && !api.readEditorFlags);
+
+    uint64_t enabled = MMS_SCENE_EDITOR_GROUND_SHADOW;
+    MmsResult status = MMS_OK;
+    constexpr uint64_t known = MMS_SCENE_EDITOR_GROUND_SHADOW | MMS_SCENE_EDITOR_WIREFRAME;
+    SceneStore store(sceneCapture, {}, textureCapture, [&](MmsSceneEditorFlagsV1& flags) {
+        ++reads;
+        flags.known = known;
+        flags.enabled = enabled;
+        return status;
+    });
+    CHECK(store.Api(client, api) == MMS_OK && api.h.size == sizeof(api) &&
+        api.h.major == 1 && api.h.minor == 0 && api.acquireTextureImage && api.readEditorFlags);
+    auto* context = api.context;
+    struct Extended { MmsSceneEditorFlagsV1 flags; uint64_t canary; };
+    Extended result{{{sizeof(Extended), 1, 0}, 0, 0}, 0x76543210};
+    CHECK(api.readEditorFlags(context, &result.flags) == MMS_OK);
+    CHECK(result.flags.known == known && result.flags.enabled == MMS_SCENE_EDITOR_GROUND_SHADOW);
+    enabled = MMS_SCENE_EDITOR_WIREFRAME;
+    CHECK(api.readEditorFlags(context, &result.flags) == MMS_OK && result.flags.enabled == enabled);
+    CHECK(reads == 2 && snapshots == 0 && !store.HasLeases(client) && result.canary == 0x76543210);
+
+    const MmsSceneEditorFlagsV1 marker{Header<MmsSceneEditorFlagsV1>(), 531, 122};
+    auto flags = marker;
+    status = MMS_E_NOT_READY;
+    CHECK(api.readEditorFlags(context, &flags) == MMS_E_NOT_READY && reads == 3);
+    CHECK(std::memcmp(&flags, &marker, sizeof(flags)) == 0);
+    CHECK(api.readEditorFlags(context, nullptr) == MMS_E_ARGUMENT && api.readEditorFlags(nullptr, &flags) == MMS_E_ARGUMENT);
+    for (MmsHeader invalid : {MmsHeader{sizeof(flags)-1,1,0}, MmsHeader{sizeof(flags),2,0}, MmsHeader{sizeof(flags),1,1}}) {
+        flags.h = invalid;
+        const auto before = flags;
+        CHECK(api.readEditorFlags(context, &flags) == MMS_E_ARGUMENT && std::memcmp(&flags, &before, sizeof(flags)) == 0);
+    }
+    flags = marker;
+    MmsResult workerResult = MMS_OK;
+    std::thread worker([&] { workerResult = api.readEditorFlags(context, &flags); });
+    worker.join();
+    CHECK(workerResult == MMS_E_THREAD);
+    client.stopping = true;
+    CHECK(api.readEditorFlags(context, &flags) == MMS_E_NOT_READY);
+    client.stopping = false;
+    client.store = nullptr;
+    CHECK(api.readEditorFlags(context, &flags) == MMS_E_NOT_READY);
+    CHECK(reads == 3 && std::memcmp(&flags, &marker, sizeof(flags)) == 0 && snapshots == 0);
+}
+
 static void SceneChecks() {
     SceneTextureImageChecks();
+    SceneEditorFlagChecks();
     SceneIdentity identities; int token = 0;
     const auto original = identities.Get(&token).object;
     const auto boneId = identities.Element(&token, MMS_CHANNEL_BONES, 0);

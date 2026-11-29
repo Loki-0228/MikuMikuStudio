@@ -1,10 +1,10 @@
-    bool TryRecordRr(const MmsDx12ViewportFrameV1_3& viewport,
-                     const MmsDx12ViewportFrameV1_8& scene, const MmsDx12ViewportFrameV1_1& extended,
+    bool TryRecordRr(const MmsDx12ViewportFrameV1& viewport,
+                     const MmsDx12ViewportFrameV1& scene, const MmsDx12ViewportFrameV1& extended,
                      Slot& slot, const std::vector<D3D12_RAYTRACING_GEOMETRY_DESC>& geometry,
                      const Constants& values, const XMFLOAT4X4& wvp,
                      const MmsDx12ViewportMaterialIdentityV1* identities, const std::filesystem::path& runtime,
                      uint32_t accumulationLimit) {
-        const auto& frame = extended.base;
+        const auto& frame = extended;
         rrStage = "check RR availability";
         if (!rrTracePso || rrUnavailable || !identities) return false;
         auto* commands = frame.commands;

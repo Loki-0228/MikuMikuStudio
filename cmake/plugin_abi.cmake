@@ -631,6 +631,10 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 8)
             target_compile_options(legacy_scene_dispatch_fixture PRIVATE /utf-8)
             target_link_options(legacy_scene_dispatch_fixture PRIVATE /NODEFAULTLIB:MMDPlugin)
             target_link_libraries(legacy_scene_dispatch_fixture PRIVATE native_auto_dependency mms_legacy_mmd_provider)
+            add_dependencies(legacy_auto_discovery_tests legacy_scene_dispatch_fixture)
+            add_test(NAME legacy_long_package_discovery COMMAND legacy_auto_discovery_tests --long-package
+                "$<TARGET_FILE:legacy_scene_dispatch_fixture>" "$<TARGET_FILE:native_auto_dependency>")
+            set_tests_properties(legacy_long_package_discovery PROPERTIES TIMEOUT 30)
             get_target_property(_legacy_dispatch_options legacy_scene_dispatch_fixture COMPILE_OPTIONS)
             list(REMOVE_ITEM _legacy_dispatch_options /Zc:offsetof-)
             set_property(TARGET legacy_scene_dispatch_fixture PROPERTY COMPILE_OPTIONS "${_legacy_dispatch_options}")
@@ -759,12 +763,15 @@ foreach(variant plain embedded)
 endforeach()
 mms_embed_plugin_manifest(native_auto_embedded "${CMAKE_CURRENT_SOURCE_DIR}/tests/plugins/native_auto_manifest.json")
 add_executable(native_auto_tests EXCLUDE_FROM_ALL tests/plugins/native_auto_tests.cpp)
+target_sources(native_auto_tests PRIVATE src/render/d3d12_native.cpp)
+target_compile_definitions(native_auto_tests PRIVATE MMD_ENABLE_DX12=0)
 target_include_directories(native_auto_tests PRIVATE src/plugins)
 target_link_libraries(native_auto_tests PRIVATE mms_plugin_runtime)
 set_target_properties(native_auto_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/$<CONFIG>")
 add_dependencies(native_auto_tests native_auto_plain native_auto_embedded)
 add_test(NAME native_manifestless_plugins COMMAND native_auto_tests "${CMAKE_BINARY_DIR}/native-auto-tests"
-    "$<TARGET_FILE:native_auto_plain>" "$<TARGET_FILE:native_auto_embedded>" "$<TARGET_FILE:native_auto_dependency>")
+    "$<TARGET_FILE:native_auto_plain>" "$<TARGET_FILE:native_auto_embedded>" "$<TARGET_FILE:native_auto_dependency>"
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/plugins/native_auto_manifest.json")
 target_include_directories(evaluation_time_tests PRIVATE include)
 target_compile_features(evaluation_time_tests PRIVATE cxx_std_17)
 target_link_options(evaluation_time_tests PRIVATE /SUBSYSTEM:CONSOLE,6.01 /DEBUG:NONE)
@@ -773,6 +780,10 @@ add_test(NAME evaluation_time_exact COMMAND evaluation_time_tests)
 set_tests_properties(evaluation_time_exact PROPERTIES TIMEOUT 60)
 
 add_executable(plugin_abi_tests EXCLUDE_FROM_ALL tests/plugins/runtime_tests.cpp tests/plugins/abi_layout.cpp)
+# The contract runner has no viewport. Use the renderer's existing disabled implementation.
+target_sources(plugin_abi_tests PRIVATE src/render/d3d12_native.cpp)
+target_compile_definitions(plugin_abi_tests PRIVATE MMD_ENABLE_DX12=0)
+add_test(NAME scene_read_contract COMMAND plugin_abi_tests --scene-only)
 if(Python3_Interpreter_FOUND)
     add_test(NAME plugin_abi_storage_capture COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_storage_capture.py" $<TARGET_FILE:plugin_abi_tests>)
@@ -803,6 +814,9 @@ target_link_options(evaluation_store_tests PRIVATE /SUBSYSTEM:CONSOLE,6.01 /DEBU
 set_target_properties(evaluation_store_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/$<CONFIG>")
 add_test(NAME plugin_abi_evaluation_store COMMAND evaluation_store_tests)
 
+add_library(model_import_host_probe MODULE EXCLUDE_FROM_ALL tests/plugins/model_import_host_probe.cpp)
+target_include_directories(model_import_host_probe PRIVATE sdk/mms/include)
+target_compile_features(model_import_host_probe PRIVATE cxx_std_17)
 add_library(bone_motion_host_probe MODULE EXCLUDE_FROM_ALL tests/plugins/bone_motion_host_probe.cpp)
 target_include_directories(bone_motion_host_probe PRIVATE sdk/mms/include)
 target_compile_features(bone_motion_host_probe PRIVATE cxx_std_17)
@@ -1404,6 +1418,15 @@ set_target_properties(system_import_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "$
 add_dependencies(system_import_tests legacy_sxs_fixture mms_legacy_mmd_provider mms_legacy_observer_exports_missing)
 add_test(NAME legacy_system_imports COMMAND system_import_tests
     "$<TARGET_FILE:mms_legacy_mmd_provider>" "$<TARGET_FILE:legacy_sxs_fixture>" "$<TARGET_FILE:mms_legacy_observer_exports_missing>")
+
+add_executable(loader_long_path_tests EXCLUDE_FROM_ALL tests/plugins/loader_long_path_tests.cpp)
+target_include_directories(loader_long_path_tests PRIVATE src/plugins)
+target_link_libraries(loader_long_path_tests PRIVATE mms_plugin_runtime)
+set_target_properties(loader_long_path_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/$<CONFIG>")
+add_dependencies(loader_long_path_tests native_auto_plain legacy_sxs_fixture)
+add_test(NAME plugin_loader_long_paths COMMAND loader_long_path_tests "${CMAKE_BINARY_DIR}/loader-path-tests"
+    "$<TARGET_FILE:native_auto_plain>" "$<TARGET_FILE:native_auto_dependency>" "$<TARGET_FILE:legacy_sxs_fixture>")
+set_tests_properties(plugin_loader_long_paths PROPERTIES TIMEOUT 45)
 
 add_executable(legacy_reset_profile_tests EXCLUDE_FROM_ALL tests/plugins/legacy_reset_profile_tests.cpp)
 target_include_directories(legacy_reset_profile_tests PRIVATE src/plugins)

@@ -11,6 +11,7 @@
 #include "mikumikustudio/frame_presentation.hpp"
 #include "mikumikustudio/viewport_tool_layout.hpp"
 #include "mikumikustudio/frame_rate.hpp"
+#include "mikumikustudio/update_coordinator.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
 #include "mikumikustudio/build_profile.hpp"
 #include "mikumikustudio/viewport_render_scale.hpp"
@@ -181,13 +182,26 @@ bool PresentViewportPreview(MMDApp* app) {
     app->MessageSeen() = 1;
     app->DeltaTime() = 0;
     frame_rate::Tick(app);
+    const auto presentedBefore = app->frameRate.presentedFrames;
     PrepareFrameTextOverlay(app);
     RenderFrameScene(app);
     app->MessageSeen() = previous;
     app->DeltaTime() = delta;
+    // Native DX12 presents inside RenderFrameScene. A deferred or failed frame
+    // also leaves ready clear, but does not advance the presentation count.
+    if (!build_profile::original && !app->RecordingWindow() && !app->frameRate.ready)
+        return app->frameRate.presentedFrames != presentedBefore;
     const RECT rect = FramePresentationRect(app);
-    const bool presented = SUCCEEDED(legacy_mmd_plugin::Present(renderer->device, &rect, &rect,
-        app->FloatingWindow() ? app->FloatingWindow() : app->MainWindow(), nullptr));
+    const HWND window = app->FloatingWindow() ? app->FloatingWindow() : app->MainWindow();
+    HRESULT result;
+    if (app->FullscreenMode() && !app->RecordingWindow())
+        result = legacy_mmd_plugin::Present(renderer->device, nullptr, nullptr, nullptr, nullptr);
+    else if (!build_profile::original && updates::Running() && !app->RecordingWindow())
+        result = legacy_mmd_plugin::PresentEditorViewport(renderer->device, rect, window);
+    else
+        result = legacy_mmd_plugin::Present(renderer->device, &rect, &rect, window, nullptr);
+    if (result == D3DERR_WASSTILLDRAWING) updates::RetryLegacyViewport(app);
+    const bool presented = SUCCEEDED(result);
     frame_rate::Presented(app, presented);
     return presented;
 }

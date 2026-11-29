@@ -36,7 +36,7 @@
 
 namespace mikumikustudio {float ModelOutlineDistance(MMDApp*,unsigned char*,const float[16]);}
 namespace mikumikustudio::native_mesh {
-struct LegacyAccessoryEffects {
+struct LegacyObjectEffects {
     template<class Char>
     struct Snapshot {
         std::vector<std::basic_string<Char>> rows;
@@ -45,6 +45,7 @@ struct LegacyAccessoryEffects {
     };
     std::variant<Snapshot<char>, Snapshot<wchar_t>> snapshot;
     legacy_mme_assignment_text::StableObjectId restored{};
+    bool model = false;
 };
 namespace {
 using Microsoft::WRL::ComPtr;
@@ -356,6 +357,35 @@ std::string AccessoryAssignmentKey(MMDApp& app, const mdl::AccessoryRecord& acce
     return "Acs" + std::to_string(ordinal);
 }
 
+std::string ModelAssignmentKey(int precedingAccessories, const mdl::ModelRecord& model) {
+    return "Pmd" + std::to_string(precedingAccessories + model.comboSelIndex);
+}
+
+struct AssignmentTarget {
+    std::string key;
+    const wchar_t* path;
+};
+
+AssignmentTarget ResolveAssignmentTarget(MMDApp& app, const LegacyObjectEffects& effects) {
+    const MmsId id{effects.restored.first, effects.restored.second};
+    int accessories = 0;
+    const mdl::ModelRecord* model = nullptr;
+    for (int slot = 0; slot < kModelSlotCount; ++slot) {
+        if (const auto* item = app.AccessorySlot(slot)) {
+            if (!effects.model && plugins::SceneObjectPresent(item, id))
+                return {AccessoryAssignmentKey(app, *item), item->sourcePath};
+            ++accessories;
+        }
+        if (effects.model) {
+            const auto* item = app.ModelSlot(slot);
+            if (item && plugins::SceneObjectPresent(item, id)) model = mdl::Mdl(item);
+        }
+    }
+    if (model)
+        return {ModelAssignmentKey(std::min(accessories, app.AccessoryRenderSplitOrder()), *model), model->path};
+    throw std::runtime_error("The retained MME assignment object is absent");
+}
+
 bool MatchesAssignmentPath(const std::wstring& value, const wchar_t* expected) {
     std::filesystem::path actual(value), source(expected);
     if (!actual.is_absolute() || !source.is_absolute()) return false;
@@ -372,10 +402,10 @@ bool MatchesAssignmentPath(const std::string& value, const wchar_t* expected) {
 
 template<class Char>
 void RequireAssignmentObject(const std::basic_string<Char>& document, const std::basic_string<Char>& key,
-                             const mdl::AccessoryRecord& accessory) {
+                             const wchar_t* path) {
     const auto stored = legacy_mme_assignment_text::FindObject<Char>(document, key);
-    if (!stored || !MatchesAssignmentPath(*stored, accessory.sourcePath))
-        throw std::runtime_error("MME assignment snapshot has a different accessory at this render order");
+    if (!stored || !MatchesAssignmentPath(*stored, path))
+        throw std::runtime_error("MME assignment snapshot has a different object at this render order");
 }
 
 legacy_mme_assignment_text::StableObjectId AssignmentIdentity(const void* object) {
@@ -409,13 +439,13 @@ legacy_mme_assignment_text::EffectObjects<Char> AssignmentObjects(MMDApp& app,
         const auto* record = app.ModelSlot(slot);
         if (!record) continue;
         const auto* item = mdl::Mdl(record);
-        add("Pmd" + std::to_string(modelBase + item->comboSelIndex), item->path, record);
+        add(ModelAssignmentKey(modelBase, *item), item->path, record);
     }
     return objects;
 }
 
 template<class Char, class Edit>
-bool ReplayAssignmentEdit(MMDApp& app, const mdl::AccessoryRecord& accessory, Edit edit) {
+bool ReplayAssignmentEdit(MMDApp& app, const LegacyObjectEffects& effects, Edit edit) {
     auto* device = app.Renderer()->device;
     const AssignmentScratch saved{PreserveEffectAssignments(device, false)};
     auto emm = saved.pmm;
@@ -423,11 +453,11 @@ bool ReplayAssignmentEdit(MMDApp& app, const mdl::AccessoryRecord& accessory, Ed
     const auto current = ReadAssignmentText(emm);
     const auto* document = std::get_if<std::basic_string<Char>>(&current);
     if (!document) throw std::runtime_error("MME assignment snapshot encoding changed");
-    const auto ordinal = AccessoryAssignmentKey(app, accessory);
-    const std::basic_string<Char> key(ordinal.begin(), ordinal.end());
-    RequireAssignmentObject(*document, key, accessory);
+    const auto target = ResolveAssignmentTarget(app, effects);
+    const std::basic_string<Char> key(target.key.begin(), target.key.end());
+    RequireAssignmentObject(*document, key, target.path);
     const auto merged = edit(*document, key);
-    if (!merged) throw std::runtime_error("Cannot merge the retained accessory's MME assignments");
+    if (!merged) throw std::runtime_error("Cannot merge the retained object's MME assignments");
     if (*merged == *document) return false;
 
     const AssignmentScratch replay{saved.pmm.parent_path() / L"replay.pmm"};
@@ -451,13 +481,13 @@ bool ReplayAssignmentEdit(MMDApp& app, const mdl::AccessoryRecord& accessory, Ed
     return true;
 }
 
-bool CanSnapshotAccessoryEffects(MMDApp& app) noexcept {
+bool CanSnapshotObjectEffects(MMDApp& app) noexcept {
     const auto bridge = LegacyMmeHackModule();
     // Managed original MMHack also observes PMM file notifications. Snapshot
     // replay works on published objects and never prepares private geometry.
     return bridge && LegacyMmeModule() &&
         (plugins::LegacyMmeStatus().loaded || GetProcAddress(bridge, "MMSSetMmeAccessoryPreparation")) &&
-        app.Renderer() && app.Renderer()->device && !LegacyMmeEffectsDisabled(&app);
+        app.Renderer() && app.Renderer()->device;
 }
 }
 
@@ -468,81 +498,110 @@ bool ConsumeAssignmentAutosaveCommand(HWND window, WPARAM command, LPARAM detail
     return true;
 }
 
-LegacyAccessoryEffectsPtr CaptureLegacyAccessoryEffects(MMDApp& app, const mdl::AccessoryRecord& accessory) noexcept {
-    if (!CanSnapshotAccessoryEffects(app)) return {};
+static bool CaptureObjectEffects(MMDApp& app, const void* object, bool model, LegacyObjectEffectsPtr& out) noexcept {
+    out.reset();
+    // MMEffect keeps its assignments and saves EMM files while its display switch is off.
+    if (!LegacyMmeLoaded()) return true;
     try {
+        if (!CanSnapshotObjectEffects(app))
+            throw std::runtime_error("Active MME cannot snapshot assignments without its bridge and D3D9 device");
         host = &app;
         const AssignmentScratch saved{PreserveEffectAssignments(app.Renderer()->device, false)};
         auto emm = saved.pmm;
         emm.replace_extension(L".emm");
-        const auto ordinal = AccessoryAssignmentKey(app, accessory);
-        auto result = std::make_shared<LegacyAccessoryEffects>();
+        auto result = std::make_shared<LegacyObjectEffects>();
+        result->restored = AssignmentIdentity(object);
+        result->model = model;
+        const auto target = ResolveAssignmentTarget(app, *result);
         std::visit([&](auto&& document) {
             namespace text = legacy_mme_assignment_text;
             using Char = typename std::decay_t<decltype(document)>::value_type;
-            const std::basic_string<Char> key(ordinal.begin(), ordinal.end());
-            RequireAssignmentObject(document, key, accessory);
+            const std::basic_string<Char> key(target.key.begin(), target.key.end());
+            RequireAssignmentObject(document, key, target.path);
             auto rows = text::Capture<Char>(document, key);
-            if (!rows) throw std::runtime_error("Cannot capture the accessory's MME effect rows");
-            auto& snapshot = result->snapshot.emplace<LegacyAccessoryEffects::Snapshot<Char>>();
+            // A matching object with no explicit rows is a valid default assignment.
+            if (!rows) throw std::runtime_error("Cannot capture the object's MME effect rows");
+            auto& snapshot = result->snapshot.emplace<LegacyObjectEffects::Snapshot<Char>>();
             snapshot.rows = std::move(*rows);
             if (text::HasOffscreen<Char>(document)) {
                 snapshot.objects = AssignmentObjects<Char>(app, document);
-                const auto restored = snapshot.objects.find(key);
-                if (restored != snapshot.objects.end()) {
-                    result->restored = restored->second;
-                    snapshot.offscreen = std::move(document);
-                }
+                snapshot.offscreen = std::move(document);
             }
-            runtime_log::Trace("MME_HISTORY capture %s rows=%zu offscreen=%d", ordinal.c_str(),
+            runtime_log::Trace("MME_HISTORY capture %s rows=%zu offscreen=%d", target.key.c_str(),
                 snapshot.rows.size(), !snapshot.offscreen.empty());
         }, ReadAssignmentText(emm));
-        return result;
+        out = std::move(result);
+        return true;
     } catch (const std::exception& e) { runtime_log::Trace("MME_HISTORY capture failed: %s", e.what()); Log(nullptr, 2, e.what()); }
-    return {};
+    return false;
 }
 
-void RestoreLegacyAccessoryEffects(MMDApp& app, const mdl::AccessoryRecord& accessory,
-                                   const LegacyAccessoryEffects& captured) noexcept {
-    if (!CanSnapshotAccessoryEffects(app)) {
+bool CaptureLegacyObjectEffects(MMDApp& app, const mdl::AccessoryRecord& accessory, LegacyObjectEffectsPtr& out) noexcept {
+    return CaptureObjectEffects(app, &accessory, false, out);
+}
+
+bool CaptureLegacyObjectEffects(MMDApp& app, const mdl::ModelRecord& model, LegacyObjectEffectsPtr& out) noexcept {
+    return CaptureObjectEffects(app, &model, true, out);
+}
+
+bool RestoreLegacyObjectEffects(MMDApp& app, const LegacyObjectEffects& captured) noexcept {
+    if (!CanSnapshotObjectEffects(app)) {
         runtime_log::Trace("MME_HISTORY restore bridge unavailable disabled=%d", LegacyMmeEffectsDisabled(&app));
-        return;
+        return false;
     }
     try {
         host = &app;
-        // Let MME observe the restored accessory before requesting its current assignments.
+        // Let MME observe the restored object before requesting its current assignments.
         DrainEffectRegistration(app.Renderer()->device, 1);
         std::visit([&](const auto& snapshot) {
             namespace text = legacy_mme_assignment_text;
             using Text = std::decay_t<decltype(snapshot.offscreen)>;
             using Char = typename Text::value_type;
-            const bool changed = ReplayAssignmentEdit<Char>(app, accessory, [&](const Text& live, const Text& key) {
+            const bool changed = ReplayAssignmentEdit<Char>(app, captured, [&](const Text& live, const Text& key) {
                 return text::Merge<Char>(live, key, snapshot.rows);
             });
             runtime_log::Trace("MME_HISTORY replay main changed=%d", changed);
             if (snapshot.offscreen.empty()) return;
 
-            // Replaying a parent assignment can register a child pass on the
-            // next draw. Reconcile newly available passes until stable.
-            constexpr int maxPassReplays = 8;
-            for (int attempt = 0; attempt < maxPassReplays; ++attempt) {
-                const bool updated = ReplayAssignmentEdit<Char>(app, accessory, [&](const Text& live, const Text&) {
-                    return text::MergeOffscreen<Char>(snapshot.offscreen, live, snapshot.objects,
-                        AssignmentObjects<Char>(app, live), captured.restored);
+            // The EMM is saved before registration draws. A new page may first
+            // appear in the next snapshot even when this one needs no row edits.
+            constexpr unsigned maxStalledRounds = 8;
+            unsigned stalled = 0;
+            std::size_t mostMatched = 0;
+            for (unsigned round = 1; ; ++round) {
+                text::OffscreenRegistration progress;
+                const bool updated = ReplayAssignmentEdit<Char>(app, captured, [&](const Text& live, const Text&) {
+                    auto merged = text::MergeOffscreen<Char>(snapshot.offscreen, live, snapshot.objects,
+                        AssignmentObjects<Char>(app, live), captured.restored, &progress);
+                    if (progress.matched > mostMatched) {
+                        mostMatched = progress.matched;
+                        stalled = 0;
+                    } else if (merged && (progress.awaiting || *merged != live)) {
+                        if (stalled == maxStalledRounds) {
+                            if (progress.awaiting)
+                                throw std::runtime_error("The restored MME effect did not register its expected offscreen page");
+                            throw std::runtime_error("Restored MME offscreen assignments did not settle");
+                        }
+                        ++stalled;
+                    }
+                    return merged;
                 });
-                runtime_log::Trace("MME_HISTORY replay offscreen round=%d changed=%d", attempt + 1, updated);
-                if (!updated) break;
+                runtime_log::Trace("MME_HISTORY replay offscreen round=%u changed=%d waiting=%d matched=%zu",
+                    round, updated, progress.awaiting, progress.matched);
+                if (!updated && !progress.awaiting) break;
             }
         }, captured.snapshot);
+        return true;
     } catch (const std::exception& e) { runtime_log::Trace("MME_HISTORY replay failed: %s", e.what()); Log(nullptr, 2, e.what()); }
+    return false;
 }
 
-std::uint64_t MeasureLegacyAccessoryEffects(const LegacyAccessoryEffects& captured) noexcept {
+std::uint64_t MeasureLegacyObjectEffects(const LegacyObjectEffects& captured) noexcept {
     return std::visit([](const auto& snapshot) {
         using Text = std::decay_t<decltype(snapshot.offscreen)>;
         using Char = typename Text::value_type;
         using Object = typename std::decay_t<decltype(snapshot.objects)>::value_type;
-        std::uint64_t bytes = sizeof(LegacyAccessoryEffects) + snapshot.rows.capacity() * sizeof(Text) +
+        std::uint64_t bytes = sizeof(LegacyObjectEffects) + snapshot.rows.capacity() * sizeof(Text) +
             (snapshot.offscreen.capacity() + 1) * sizeof(Char) + snapshot.objects.size() * (sizeof(Object) + 4 * sizeof(void*));
         for (const auto& row : snapshot.rows) bytes += (row.capacity() + 1) * sizeof(Char);
         for (const auto& object : snapshot.objects) bytes += (object.first.capacity() + 1) * sizeof(Char);

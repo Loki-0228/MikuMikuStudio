@@ -24,8 +24,6 @@ class StorageStore {
     struct Provider {
         StorageClient* owner;
         MmsSerializerV1 table;
-        decltype(MmsSerializerV1_1::captureProject) captureProject;
-        decltype(MmsSerializerV1_1::finished) finished;
     };
     struct Lease { StorageClient* owner; std::shared_ptr<const StoredData> data; };
     struct Candidate { MmsSerializerV1 table; MmsHandle value; };

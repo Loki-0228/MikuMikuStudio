@@ -1,8 +1,8 @@
 MmsResult QueryRange(Probe& p) {
-    static_assert(offsetof(MmsEvaluationApiV1_28, replaceAccessoryMotionRange) == sizeof(MmsEvaluationApiV1_27));
-    static_assert(sizeof(MmsEvaluationApiV1_28) == 656);
+    static_assert(offsetof(MmsEvaluationApiV1, replaceAccessoryMotionRange) == sizeof(MmsEvaluationApiV1));
+    static_assert(sizeof(MmsEvaluationApiV1) == 656);
     static_assert(sizeof(MmsAccessoryMotionReplaceV1) == 40);
-    struct Previous { MmsEvaluationApiV1_27 api; uint64_t canary = 91; } previous;
+    struct Previous { MmsEvaluationApiV1 api; uint64_t canary = 91; } previous;
     const auto query = [&](uint16_t minor, uint32_t bytes, void* out) {
         return p.host->queryService(p.host->context, EvaluationService, 1, minor, bytes, out);
     };
@@ -10,11 +10,11 @@ MmsResult QueryRange(Probe& p) {
         query(28, sizeof(previous.api), &previous) != MMS_E_ARGUMENT || previous.canary != 91 ||
         query(28, sizeof(p.range), &p.range) != MMS_OK || !p.range.replaceAccessoryMotionRange)
         return p.Fail("accessory 1.28 negotiation changed a previous table or did not install the write callback");
-    MmsEvaluationApiV1_4 newest{}, old{};
+    MmsEvaluationApiV1 newest{}, old{};
     std::memcpy(&newest, &p.range, sizeof(newest));
     std::memcpy(&old, &previous.api, sizeof(old));
     MmsEvaluationCapsV1 caps{}, oldCaps{};
-    if (newest.h.size != sizeof(p.range) || newest.h.minor != 28 || newest.context != p.base.context ||
+    if (newest.h.size != sizeof(p.range) || newest.h.minor != 28 || newest.context != p.context ||
         newest.getCapabilities(newest.context, &caps) != MMS_OK ||
         old.getCapabilities(old.context, &oldCaps) != MMS_OK ||
         (caps.flags ^ oldCaps.flags) != MMS_EVALUATION_CAP_ACCESSORY_MOTION_WRITE ||
@@ -50,7 +50,7 @@ MmsResult WriteRange(const Probe& p, MmsHandle source, int first, int last,
     const MmsAccessoryMotionKeyV1* keys = nullptr, size_t count = 0) {
     const MmsAccessoryMotionReplaceV1 edit{Header<MmsAccessoryMotionReplaceV1>(), first, last,
         {keys, count, sizeof(MmsAccessoryMotionKeyV1), 1}};
-    return p.range.replaceAccessoryMotionRange(p.base.context, source, &edit);
+    return p.range.replaceAccessoryMotionRange(p.context, source, &edit);
 }
 
 void RangeStatus(const Probe& p, const char* label, MmsResult actual, MmsResult expected) {
@@ -66,11 +66,11 @@ MmsResult Fresh(const Probe& p, Lease& source, SceneObjects& objects) {
 
 MmsResult ConfirmEdited(const Probe& p, MmsHandle source, const SceneObjects& objects, bool deleted) {
     MmsAccessoryMotionSourceInfoV1 info{};
-    if (const auto status = p.api.describeAccessoryMotion(p.base.context, source, &info)) return status;
+    if (const auto status = p.api.describeAccessoryMotion(p.context, source, &info)) return status;
     const auto count = uint32_t(EditedKeys.size()) - uint32_t(deleted);
     if (info.keyCount != count || !Equal(info.object, objects.accessory)) return p.Fail("edited key count or object identity changed");
     std::array<MmsAccessoryMotionKeyV1, EditedKeys.size()> rows{};
-    if (const auto status = p.api.readAccessoryMotionKeys(p.base.context, source, 0, count, rows.data())) return status;
+    if (const auto status = p.api.readAccessoryMotionKeys(p.context, source, 0, count, rows.data())) return status;
     size_t index = 0;
     for (const auto& expected : EditedKeys) {
         if (deleted && expected.frame == -6) continue;

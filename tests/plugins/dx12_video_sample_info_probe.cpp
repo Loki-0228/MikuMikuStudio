@@ -7,10 +7,7 @@
 #include <new>
 #include <thread>
 
-static_assert(offsetof(MmsDx12ViewportApiV1_21, readVideoSampleInfo) == sizeof(MmsDx12ViewportApiV1_20));
 static_assert(sizeof(MmsDx12VideoSampleInfoV1) == 32);
-static_assert(offsetof(MmsDx12ViewportApiV1_24, setVideoExportModes) == sizeof(MmsDx12ViewportApiV1_23));
-static_assert(offsetof(MmsDx12ViewportApiV1_25, getVideoExportModes) == sizeof(MmsDx12ViewportApiV1_24));
 
 namespace {
 MmsString Text(const char* value) { return {value, std::strlen(value)}; }
@@ -30,7 +27,7 @@ constexpr uint32_t AlphaModes = MMS_DX12_VIDEO_EXPORT_ALPHA | MMS_DX12_VIDEO_EXP
 
 struct Probe {
     const MmsHostV1* host;
-    MmsDx12ViewportApiV1_21 api;
+    MmsDx12ViewportApiV1 api;
     MmsDx12VideoSampleInfoV1 early{};
     MmsDx12VideoSampleInfoV1 prepared{};
     uint64_t generation = 0;
@@ -43,15 +40,13 @@ struct Probe {
     bool pending = false;
     bool expectEarly = false, earlyPending = false;
     bool preview[3]{};
-    decltype(MmsDx12ViewportApiV1_24::setVideoExportModes) setModes = nullptr;
-    decltype(MmsDx12ViewportApiV1_24::readVideoExportMode) readMode = nullptr;
+    decltype(MmsDx12ViewportApiV1::setVideoExportModes) setModes = nullptr;
+    decltype(MmsDx12ViewportApiV1::readVideoExportMode) readMode = nullptr;
     uint32_t earlyMode = 0, exportMode = 0;
 
     explicit Probe(const MmsHostV1* value) : host(value) { std::memset(&api, 0, sizeof(api)); }
-    const MmsDx12ViewportApiV1_10& PreprocessApi() const {
-        return api.assignments.assets.postprocess.carriers.outputs.offscreen.state.styles.targets.timing.preprocess;
-    }
-    const MmsDx12ViewportApiV1& Base() const { return PreprocessApi().preview.viewport.preview.live.project.base; }
+    const MmsDx12ViewportApiV1& PreprocessApi() const { return api; }
+    const MmsDx12ViewportApiV1& Base() const { return api; }
     void Log(const char* text) const { host->log(host->context, 1, Text(text)); }
     void LogGeneration(const char* action) const {
         char line[96]{};
@@ -96,7 +91,7 @@ struct Probe {
 
 MmsResult MMS_CALL Prepare(void* user, const MmsDx12ViewportFrameV1* frame) {
     auto& probe = *static_cast<Probe*>(user);
-    if (frame->h.minor != MMS_DX12_VIEWPORT_SCENE_OBJECTS_MINOR || frame->h.size != sizeof(MmsDx12ViewportFrameV1_8))
+    if (frame->h.minor != 0 || frame->h.size != sizeof(MmsDx12ViewportFrameV1))
         return MMS_E_FAILED;
     MmsDx12VideoSampleInfoV1 info{};
     const auto read = probe.Read(frame, info);
@@ -110,7 +105,7 @@ MmsResult MMS_CALL Prepare(void* user, const MmsDx12ViewportFrameV1* frame) {
 
 MmsResult MMS_CALL Preprocess(void* user, const MmsDx12ViewportFrameV1* frame) {
     auto& probe = *static_cast<Probe*>(user);
-    if (frame->h.minor != MMS_DX12_VIEWPORT_SCENE_OBJECTS_MINOR || frame->h.size != sizeof(MmsDx12ViewportFrameV1_8))
+    if (frame->h.minor != 0 || frame->h.size != sizeof(MmsDx12ViewportFrameV1))
         return MMS_E_FAILED;
     MmsDx12VideoSampleInfoV1 info{};
     const auto read = probe.Read(frame, info);
@@ -152,7 +147,9 @@ MmsResult MMS_CALL Preprocess(void* user, const MmsDx12ViewportFrameV1* frame) {
 
 MmsResult MMS_CALL Record(void* user, const MmsDx12ViewportFrameV1* frame) {
     auto& probe = *static_cast<Probe*>(user);
-    if (frame->h.minor == MMS_DX12_VIEWPORT_SCENE_OBJECTS_MINOR) {
+    if (frame->h.minor != 0 || frame->h.size != sizeof(MmsDx12ViewportFrameV1))
+        return MMS_E_FAILED;
+    if (!frame->isVideoExport) {
         const auto result = probe.Preview(*frame, 2);
         if (result != MMS_OK || !probe.removePreview) return result;
         if (!probe.removedGeneration && ++probe.previewSamples == 2) return probe.RemoveDevice(*frame);
@@ -163,10 +160,8 @@ MmsResult MMS_CALL Record(void* user, const MmsDx12ViewportFrameV1* frame) {
         }
         return MMS_OK;
     }
-    if (frame->h.minor != MMS_DX12_VIEWPORT_VIDEO_EXPORT_MINOR || frame->h.size != sizeof(MmsDx12ViewportFrameV1_9))
-        return MMS_E_FAILED;
-    const auto& video = *reinterpret_cast<const MmsDx12ViewportFrameV1_9*>(frame);
-    const auto& accumulation = video.scene.replay.preview.accumulation;
+    const auto& video = *frame;
+    const auto& accumulation = *frame;
     MmsDx12VideoSampleInfoV1 info{};
     uint32_t mode = 0;
     if (!probe.pending || frame->deviceGeneration != probe.generation || probe.Read(frame, info) != MMS_OK ||
@@ -258,19 +253,18 @@ MmsResult MMS_CALL Create(const MmsHostV1* host, const MmsCreateInfoV1*, void** 
 MmsResult MMS_CALL Start(void* user) {
     auto& probe = *static_cast<Probe*>(user);
     const auto& host = *probe.host;
-    constexpr auto minor = MMS_DX12_VIEWPORT_VIDEO_SAMPLE_INFO_MINOR;
     const auto query = [&](uint32_t version, uint32_t size, void* out) {
         return host.queryService(host.context, Text(MMS_DX12_VIEWPORT_SERVICE), 1, version, size, out);
     };
     const unsigned char empty[sizeof(probe.api)]{};
-    if (query(minor, sizeof(probe.api) - 1, &probe.api) != MMS_E_ARGUMENT ||
-        std::memcmp(&probe.api, empty, sizeof(empty)) || query(minor, sizeof(probe.api), &probe.api) != MMS_OK ||
-        probe.Base().h.minor != minor || probe.Base().h.size != sizeof(probe.api) || !probe.api.readVideoSampleInfo)
+    if (query(0, sizeof(probe.api) - 1, &probe.api) != MMS_E_ARGUMENT ||
+        std::memcmp(&probe.api, empty, sizeof(empty)) || query(0, sizeof(probe.api), &probe.api) != MMS_OK ||
+        probe.Base().h.minor != 0 || probe.Base().h.size != sizeof(probe.api) || !probe.api.readVideoSampleInfo)
         return MMS_E_FAILED;
     const auto& base = probe.Base();
-    if (probe.PreprocessApi().setPreprocess(base.context, Preprocess, &probe) != MMS_OK ||
+    if (probe.api.setPreprocess(base.context, Preprocess, &probe) != MMS_OK ||
         base.setCallbacks(base.context, Record, Retire, &probe) != MMS_OK ||
-        probe.PreprocessApi().preview.setVideoExportEnabled(base.context, 1) != MMS_OK) return MMS_E_FAILED;
+        probe.api.setVideoExportEnabled(base.context, 1) != MMS_OK) return MMS_E_FAILED;
     wchar_t exercise[32]{};
     GetEnvironmentVariableW(L"MMS_TEST_DX12_VIDEO_MODE", exercise, ARRAYSIZE(exercise));
     const bool alphaOnly = wcscmp(exercise, L"alpha-only") == 0;
@@ -284,41 +278,35 @@ MmsResult MMS_CALL Start(void* user) {
     if (wcscmp(exercise, L"alpha-cancel") == 0 || wcscmp(exercise, L"sequence-cancel") == 0 || stillCancel)
         probe.interruption = Interruption::Cancel;
     if (sequence || still) {
-        MmsDx12ViewportApiV1_25 sequenceApi;
-        if (query(MMS_DX12_VIEWPORT_IMAGE_SEQUENCE_MINOR, sizeof(sequenceApi), &sequenceApi) != MMS_OK ||
-            !sequenceApi.getVideoExportModes ||
-            !sequenceApi.videoModes.setVideoExportModes || !sequenceApi.videoModes.readVideoExportMode)
+        if (!probe.api.getVideoExportModes ||
+            !probe.api.setVideoExportModes || !probe.api.readVideoExportMode)
             return MMS_E_FAILED;
-        probe.setModes = sequenceApi.videoModes.setVideoExportModes;
-        probe.readMode = sequenceApi.videoModes.readVideoExportMode;
+        probe.setModes = probe.api.setVideoExportModes;
+        probe.readMode = probe.api.readVideoExportMode;
         MmsDx12VideoExportModesV1 modes{};
         const auto requested = still ? StillModes : SequenceModes;
         const auto required = VideoModes | SequenceModes | requested;
-        if (sequenceApi.getVideoExportModes(base.context, &modes) != MMS_OK || (modes.supported & required) != required ||
+        if (probe.api.getVideoExportModes(base.context, &modes) != MMS_OK || (modes.supported & required) != required ||
             modes.enabled != MMS_DX12_VIDEO_EXPORT_OPAQUE || probe.setModes(base.context, requested) != MMS_OK ||
-            sequenceApi.getVideoExportModes(base.context, &modes) != MMS_OK || modes.enabled != requested)
+            probe.api.getVideoExportModes(base.context, &modes) != MMS_OK || modes.enabled != requested)
             return MMS_E_FAILED;
         probe.Log(still ? "video sample info still image enabled" : "video sample info image sequence enabled");
     } else if (alphaOnly || wcscmp(exercise, L"alpha") == 0 || probe.interruption != Interruption::None) {
-        MmsDx12ViewportApiV1_24 modes;
-        if (query(MMS_DX12_VIEWPORT_VIDEO_MODES_MINOR, sizeof(modes), &modes) != MMS_OK ||
-            !modes.setVideoExportModes || !modes.readVideoExportMode ||
-            modes.setVideoExportModes(base.context, UINT32_MAX) != MMS_E_ARGUMENT ||
-            modes.setVideoExportModes(base.context, MMS_DX12_VIDEO_EXPORT_ALPHA | MMS_DX12_VIDEO_EXPORT_OPAQUE) != MMS_OK)
+        if (!probe.api.setVideoExportModes || !probe.api.readVideoExportMode ||
+            probe.api.setVideoExportModes(base.context, UINT32_MAX) != MMS_E_ARGUMENT ||
+            probe.api.setVideoExportModes(base.context, MMS_DX12_VIDEO_EXPORT_ALPHA | MMS_DX12_VIDEO_EXPORT_OPAQUE) != MMS_OK)
             return MMS_E_FAILED;
-        if (alphaOnly && probe.PreprocessApi().preview.setVideoExportEnabled(base.context, 0) != MMS_OK)
+        if (alphaOnly && probe.api.setVideoExportEnabled(base.context, 0) != MMS_OK)
             return MMS_E_FAILED;
-        probe.setModes = modes.setVideoExportModes;
-        probe.readMode = modes.readVideoExportMode;
+        probe.setModes = probe.api.setVideoExportModes;
+        probe.readMode = probe.api.readVideoExportMode;
         probe.Log("video sample info alpha enabled");
     }
-    MmsDx12ViewportApiV1_22 prepareApi;
-    const auto prepare = query(MMS_DX12_VIEWPORT_FRAME_PREPARE_MINOR, sizeof(prepareApi), &prepareApi);
-    if (prepare == MMS_OK) {
-        if (!prepareApi.setFramePrepare || prepareApi.setFramePrepare(base.context, Prepare, &probe) != MMS_OK)
+    if (probe.api.setFramePrepare) {
+        if (probe.api.setFramePrepare(base.context, Prepare, &probe) != MMS_OK)
             return MMS_E_FAILED;
         probe.expectEarly = true;
-    } else if (prepare != MMS_E_VERSION) return prepare;
+    }
     const MmsDx12ViewportFrameV1 placeholder{};
     MmsDx12VideoSampleInfoV1 info{};
     if (probe.Read(&placeholder, info) != MMS_E_NOT_READY || !Same(info, {})) return MMS_E_FAILED;

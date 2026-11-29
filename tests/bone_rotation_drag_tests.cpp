@@ -413,17 +413,18 @@ void FreeRotationDrag(bool pmx) {
     // was caught and its rate decay to nothing outside the sphere, so a
     // straight drag stalled near a quarter turn.
     constexpr float kPixelAngle = 0.005f;
-    const auto setup = [](Fixture& f) {
+    const auto press = [](Fixture& f, int x = 0, int y = 0) {
         auto& app = *f.app;
         app.CameraYaw() = app.CameraRoll() = app.CameraPitch() = 0;
-        app.boneTrackballDrag = true;
         app.InteractionDragMode() = static_cast<ViewportDragMode>(3);
         app.ViewportToolDragOriginX() = app.ViewportToolDragOriginY() = 200;
+        app.MouseX() = 200 + x; app.MouseY() = 200 + y;
+        BeginBoneTrackballDrag(&app);
     };
-    const auto sample = [](Fixture& f, int ax, int ay, int bx, int by) {
+    const auto sample = [](Fixture& f, int x, int y) {
         auto& app = *f.app;
-        app.PreviousMouseX() = 200 + ax; app.PreviousMouseY() = 200 + ay;
-        app.MouseX() = 200 + bx; app.MouseY() = 200 + by;
+        app.PreviousMouseX() = app.MouseX(); app.PreviousMouseY() = app.MouseY();
+        app.MouseX() = 200 + x; app.MouseY() = 200 + y;
         BoneEditModes(&app);
     };
     const float neutral[] = {0, 0, 0, 1};
@@ -431,62 +432,142 @@ void FreeRotationDrag(bool pmx) {
     const float up[] = {std::sin(arc), 0, 0, std::cos(arc)};
     const float right[] = {0, -std::sin(arc), 0, std::cos(arc)};
     {
-        Fixture f(pmx); setup(f); sample(f, 0, 0, 0, -21);
+        Fixture f(pmx); press(f); sample(f, 0, -21);
         Check(Near(f.bone.rotQuat, up, 4),
               "an upward drag turns about the camera's right axis at 0.005 rad per pixel");
     }
     {
-        Fixture f(pmx); setup(f); sample(f, 0, 0, 21, 0);
+        Fixture f(pmx); press(f); sample(f, 21, 0);
         Check(Near(f.bone.rotQuat, right, 4),
               "a rightward drag turns about the camera's negative up axis");
     }
     {
-        Fixture f(pmx); setup(f);
-        sample(f, 0, 0, 0, -21); sample(f, 0, -21, 0, 0);
+        Fixture f(pmx); press(f);
+        sample(f, 0, -21); sample(f, 0, 0);
         Check(Near(f.bone.rotQuat, neutral, 4), "an opposite drag returns exactly to the starting pose");
     }
     {
         // The reported failure: the same drag caught in different quadrants.
         bool same = true;
         for (int ox : {-18, 18}) for (int oy : {-18, 18}) {
-            Fixture f(pmx); setup(f);
-            f.app->ViewportToolDragOriginX() = 200 + ox;
-            f.app->ViewportToolDragOriginY() = 200 + oy;
-            sample(f, ox, oy, ox, oy - 21);
+            Fixture f(pmx); press(f, ox, oy);
+            sample(f, ox, oy - 21);
             same &= Near(f.bone.rotQuat, up, 4);
         }
         Check(same, "the same drag turns identically from every quadrant of the rotate cursor");
     }
     {
-        Fixture f(pmx); setup(f); sample(f, 0, 300, 0, -300);
+        Fixture f(pmx); press(f, 16, 16); sample(f, 16, -584);
         const float a = 600.0f * kPixelAngle;
         const float expected[] = {std::sin(a), 0, 0, std::cos(a)};
         Check(Near(f.bone.rotQuat, expected, 4) && a > 1.5707964f,
               "a long straight drag keeps turning past a quarter turn instead of stalling");
     }
     {
-        Fixture f(pmx); setup(f); sample(f, 0, 0, 0, -600);
-        Fixture g(pmx); setup(g); sample(g, 0, 0, 0, -300); sample(g, 0, -300, 0, -600);
+        Fixture f(pmx); press(f); sample(f, 0, -600);
+        Fixture g(pmx); press(g); sample(g, 0, -300); sample(g, 0, -600);
         Check(Near(f.bone.rotQuat, g.bone.rotQuat, 4, .00001),
               "two half drags compose into the single long drag's rotation");
     }
-    {
-        Fixture f(pmx); setup(f);
+    const auto fixYAxis = [](Fixture& f) {
         f.bone.type = mdl::BoneType::FixedAxis; f.bone.flags |= mdl::kBoneFlagFixedAxis;
         f.bone.axis[1] = 2; f.bone.tailBone = 1; f.bones[1].position[1] = 1;
         f.model->boneCount = 2;
-        sample(f, 0, 0, 0, 21);
+    };
+    {
+        Fixture f(pmx); fixYAxis(f);
+        press(f); sample(f, 0, 21);
         Check(Near(f.bone.rotQuat, neutral, 4),
               "a drag perpendicular to the authored fixed axis has no twist");
     }
     {
-        Fixture f(pmx); setup(f);
-        f.bone.type = mdl::BoneType::FixedAxis; f.bone.flags |= mdl::kBoneFlagFixedAxis;
-        f.bone.axis[1] = 2; f.bone.tailBone = 1; f.bones[1].position[1] = 1;
-        f.model->boneCount = 2;
-        sample(f, 0, 0, 21, 0);
+        Fixture f(pmx); fixYAxis(f);
+        press(f); sample(f, 21, 0);
         Check(Near(f.bone.rotQuat, right, 4),
               "a drag across the authored fixed axis twists by the projected angle");
+    }
+    for (int vertical : {314, 400}) {
+        Fixture f(pmx), direct(pmx);
+        fixYAxis(f); fixYAxis(direct);
+        press(f, 16, 16); press(direct, 16, 16);
+        sample(f, 16, 16 + vertical);
+        Check(Length(f.bone.rotQuat, 3) < .000002,
+              "a long perpendicular drag leaves the fixed-axis bone at its starting orientation");
+        sample(f, 17, 16 + vertical); sample(direct, 17, 16);
+        const float onePixel[] = {0, -std::sin(kPixelAngle), 0, std::cos(kPixelAngle)};
+        Check(Near(direct.bone.rotQuat, onePixel, 4, .000002) &&
+              Near(f.bone.rotQuat, direct.bone.rotQuat, 4, .000002),
+              "a horizontal pixel has the same fixed-axis twist after a long perpendicular drag");
+    }
+    {
+        Fixture f(pmx); press(f, 18, -15);
+        int x = 58;
+        sample(f, x, -15);
+        float expectedPixels = 40;
+        const struct { int ctrl, shift; float gain; } speeds[] = {
+            {3, 0, .1f}, {0, 3, 5.f}, {0, 0, 1.f}
+        };
+        for (const auto& speed : speeds) {
+            float before[4];
+            std::memcpy(before, f.bone.rotQuat, sizeof(before));
+            f.app->CtrlModifierState() = speed.ctrl;
+            f.app->ShiftModifierState() = speed.shift;
+            sample(f, x, -15);
+            Check(Near(f.bone.rotQuat, before, 4, .000002),
+                  "switching free-rotation sensitivity at a stationary pointer preserves its pose");
+            x += 10;
+            sample(f, x, -15);
+            expectedPixels += 10 * speed.gain;
+            const float angle = expectedPixels * kPixelAngle;
+            const float expected[] = {0, -std::sin(angle), 0, std::cos(angle)};
+            Check(Near(f.bone.rotQuat, expected, 4, .000002),
+                  "each sensitivity applies only to the pointer motion following its change");
+        }
+    }
+    {
+        Fixture f(pmx);
+        f.bone.rotQuat[2] = .6f; f.bone.rotQuat[3] = .8f;
+        const auto initial = f.bone;
+        press(f, 18, -15);
+        bool restores = true, turns = true;
+        for (int lap = 0; lap < 6; ++lap) {
+            for (int step = 1; step <= 48; ++step) {
+                const double angle = step * (2 * 3.141592653589793 / 48);
+                sample(f, 18 + static_cast<int>(std::lround(53 * (std::cos(angle) - 1))),
+                          -15 + static_cast<int>(std::lround(53 * std::sin(angle))));
+                if (step == 24) turns &= !Near(f.bone.rotQuat, initial.rotQuat, 4);
+            }
+            restores &= Near(f.bone.rotQuat, initial.rotQuat, 4, .000002);
+        }
+        Check(turns && restores, "every off-centre circle restores the initial non-identity pose");
+    }
+    {
+        Fixture direct(pmx), detour(pmx);
+        for (auto* f : {&direct, &detour}) {
+            FingerPose(*f, 3, 0, false, false);
+            f->bones[1].type = mdl::BoneType::Move;
+            if (pmx) f->bones[1].flags |= mdl::kBoneFlagMovable;
+            f->bones[2].parent = 0;
+            f->Evaluate();
+            press(*f, -17, 14);
+        }
+        const auto orbitStart = direct.bones[1], childStart = direct.bones[2];
+        sample(direct, 73, -41);
+        sample(detour, -68, 92); detour.Evaluate();
+        sample(detour, 96, 43); detour.Evaluate();
+        sample(detour, 73, -41);
+        bool same = true;
+        for (unsigned i = 0; i < 4; ++i)
+            same &= Near(direct.bones[i].rotQuat, detour.bones[i].rotQuat, 4, .000002) &&
+                    Near(direct.bones[i].trans, detour.bones[i].trans, 3, .000002);
+        Check(same && !Near(direct.bones[1].trans, orbitStart.trans, 3) &&
+              !Near(direct.bones[2].rotQuat, childStart.rotQuat, 4),
+              "different paths to one pixel give the same root orbit and selected child's rotation after parent reevaluation");
+        detour.Evaluate(); sample(detour, -17, 14);
+        Check(Near(detour.bones[1].trans, orbitStart.trans, 3, .000002) &&
+              Near(detour.bones[1].rotQuat, orbitStart.rotQuat, 4, .000002) &&
+              Near(detour.bones[2].rotQuat, childStart.rotQuat, 4, .000002),
+              "returning to the press restores the orbiting root and the selected child's local pose");
     }
 }
 void RecoveryAndGuards(bool pmx) {

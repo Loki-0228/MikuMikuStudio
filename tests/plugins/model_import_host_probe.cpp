@@ -37,12 +37,12 @@ std::string Utf8(const std::wstring& path) {
 struct Probe {
     const MmsHostV1& host;
     MmsSceneApiV1 scene{};
-    MmsSceneEditApiV1_3 edit{};
+    MmsSceneEditApiV1 edit{};
     MmsObjectRef a{}, b{}, output{}, frozenA{}, removed{};
     MmsHandle frozen = 0;
     MmsSnapshotV1 textureSnapshot{};
     MmsId diffuseTexture{};
-    MmsSceneApiV1_1 sceneImages{};
+    MmsSceneApiV1 sceneImages{};
     MmsRenderImageApiV1 images{};
     MmsResult sceneImageVersion = MMS_E_NOT_READY;
     MmsObjectRef originalTextureObject{};
@@ -229,7 +229,7 @@ MmsResult InspectTextureImage(Probe& p, unsigned mode) {
 MmsResult VerifyOriginalImage(Probe& p, bool finish) {
     if (!p.originalImage || !p.originalMapping.mapping || !p.textureSnapshot.handle) return MMS_E_NOT_READY;
     MmsHandle sentinel = 31;
-    const auto stale = p.sceneImages.acquireTextureImage(p.sceneImages.base.context, p.textureSnapshot.handle,
+    const auto stale = p.sceneImages.acquireTextureImage(p.sceneImages.context, p.textureSnapshot.handle,
         p.originalTextureObject, p.originalTexture, &sentinel);
     if (stale != MMS_E_STALE || sentinel != 31) return p.Fail("old texture snapshot did not report stale with unchanged output");
     if (!finish) return MMS_OK;
@@ -407,7 +407,7 @@ void MMS_CALL Import(void* user) {
     const auto rejected = [&](MmsString input, MmsResult expected) {
         const MmsObjectRef sentinel{{3, 7}, 13};
         auto out = sentinel;
-        return p.edit.importModel(p.edit.base.base.base.context, input, &out) == expected && Same(sentinel, out);
+        return p.edit.importModel(p.edit.context, input, &out) == expected && Same(sentinel, out);
     };
     const auto rejectsFile = [&](const char* name, MmsResult expected) {
         const auto path = directory + name;
@@ -418,7 +418,7 @@ void MMS_CALL Import(void* user) {
             !rejected({"\xff", 1}, MMS_E_ARGUMENT) || !rejectsFile("missing.pmx", MMS_E_NOT_FOUND) ||
             !rejectsFile("invalid.pmx", MMS_E_ARGUMENT) || !rejectsFile("model.x", MMS_E_UNSUPPORTED))
             return p.Fail("bad model import changed the output or reported a wrong status");
-        return p.edit.importModel(p.edit.base.base.base.context, {source.data(), source.size()}, &p.output);
+        return p.edit.importModel(p.edit.context, {source.data(), source.size()}, &p.output);
     }();
     p.result = result;
     p.pending = false;
@@ -428,7 +428,7 @@ MmsResult Queue(Probe& p, bool second, bool remove) {
     if (p.pending) return MMS_E_CONFLICT;
     p.second = second;
     if (!remove) {
-        void* context = p.edit.base.base.base.context;
+        void* context = p.edit.context;
         if (p.edit.importModel(context, {}, &p.output) != MMS_E_BUSY) return p.Fail("direct callback imported a model");
         MmsResult outside = MMS_OK;
         std::thread worker([&] { outside = p.edit.importModel(context, {}, &p.output); });
@@ -437,7 +437,7 @@ MmsResult Queue(Probe& p, bool second, bool remove) {
     }
     const auto run = remove ? +[](void* user) {
         auto& p = *static_cast<Probe*>(user);
-        p.result = p.edit.base.removeModel(p.edit.base.base.base.context, p.a);
+        p.result = p.edit.removeModel(p.edit.context, p.a);
         p.pending = false;
     } : Import;
     MmsHandle task{};
@@ -448,6 +448,35 @@ MmsResult Queue(Probe& p, bool second, bool remove) {
     }, &p, &task);
     p.pending = status == MMS_OK;
     return status;
+}
+
+MmsResult QueueRemovalByPath(Probe& p) {
+    if (p.pending) return MMS_E_CONFLICT;
+    const auto path = Utf8(InputPath(false));
+    if (path.empty()) return MMS_E_ARGUMENT;
+    const MmsSceneQueryV1 query{Header<MmsSceneQueryV1>(), MMS_STAGE_BIND, MMS_SCENE_CURRENT_TIME, MMS_CHANNEL_DRAW_ORDER};
+    MmsSnapshotV1 view{};
+    if (const auto status = p.scene.acquire(p.scene.context, &query, &view)) return status;
+    MmsObjectRef target{};
+    unsigned matches = 0;
+    MmsSpan objects{};
+    const auto status = p.scene.objects(p.scene.context, view.handle, &objects);
+    if (status == MMS_OK && objects.stride == sizeof(MmsObjectV1)) {
+        const auto* entries = static_cast<const MmsObjectV1*>(objects.data);
+        for (size_t i = 0; i < objects.count; ++i) {
+            const auto& entry = entries[i];
+            if (entry.kind == MMS_OBJECT_MODEL && entry.sourcePath.bytes == path.size() &&
+                std::memcmp(entry.sourcePath.data, path.data(), path.size()) == 0) {
+                target = entry.object;
+                ++matches;
+            }
+        }
+    }
+    p.scene.release(p.scene.context, view.handle);
+    if (status != MMS_OK) return status;
+    if (matches != 1) return p.Fail("expected a unique model matching the removal path");
+    p.a = target;
+    return Queue(p, false, true);
 }
 
 MmsResult DropSource(HWND editor) {
@@ -474,6 +503,27 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM action, LPARAM dat
     if (message != Inspect) return DefWindowProcW(window, message, action, data);
     auto& p = *reinterpret_cast<Probe*>(GetWindowLongPtrW(window, GWLP_USERDATA));
     try {
+        if (action == 25) {
+            struct { MmsSceneApiV1 api{}; uint64_t guard = 431; } table;
+            const auto result = p.host.queryService(p.host.context, {"mms.scene", 9}, 1, 0, sizeof(table), &table);
+            if (result != MMS_OK) return result;
+            const auto& base = table.api.base;
+            if (table.guard != 431 || base.h.size != sizeof(table.api) || base.h.minor != 2 ||
+                !table.api.readEditorFlags || !table.api.acquireTextureImage || !base.acquire)
+                return p.Fail("invalid mms.scene 1.2 table");
+            MmsSceneEditorFlagsV1 flags{};
+            flags.h = Header<MmsSceneEditorFlagsV1>();
+            if (const auto status = table.api.readEditorFlags(base.context, &flags)) return status;
+            constexpr uint64_t expected = MMS_SCENE_EDITOR_GROUND_SHADOW | MMS_SCENE_EDITOR_CHARACTER_TRANSPARENCY |
+                MMS_SCENE_EDITOR_CAMERA_LIGHT_TRACKING | MMS_SCENE_EDITOR_PLAY_FROM_CURRENT_FRAME |
+                MMS_SCENE_EDITOR_GROUND_SHADOW_TRANSPARENCY | MMS_SCENE_EDITOR_SELF_SHADOW |
+                MMS_SCENE_EDITOR_BLACK_BACKGROUND | MMS_SCENE_EDITOR_CHARACTER_HIDDEN |
+                MMS_SCENE_EDITOR_WAV_ON_FRAME_MOVE | MMS_SCENE_EDITOR_FLOOR_VISIBLE | MMS_SCENE_EDITOR_WIREFRAME;
+            if ((flags.known & expected) != expected || (flags.enabled & ~flags.known) != 0)
+                return p.Fail("editor flags capability mask mismatch");
+            return static_cast<LRESULT>(flags.enabled & expected);
+        }
+        if (action == 26) return QueueRemovalByPath(p);
         if (action == 1 || action == 10 || action == 11) return Queue(p, action == 10, action == 11);
         if (action == 2) {
             if (p.pending) return MMS_E_NOT_READY;
@@ -495,7 +545,7 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM action, LPARAM dat
         if (action == 24) {
             if (!p.beforeReload) return MMS_E_NOT_READY;
             MmsHandle unchanged = 31;
-            const auto result = p.sceneImages.acquireTextureImage(p.sceneImages.base.context, p.beforeReload,
+            const auto result = p.sceneImages.acquireTextureImage(p.sceneImages.context, p.beforeReload,
                 p.beforeReloadObject, p.beforeReloadTexture, &unchanged);
             p.scene.release(p.scene.context, p.beforeReload);
             p.beforeReload = 0;
@@ -516,24 +566,24 @@ MmsResult MMS_CALL Start(void* user) {
     const auto query = [&](const char* id, unsigned minor, unsigned size, void* out) {
         return p.host.queryService(p.host.context, {id, std::strlen(id)}, 1, minor, size, out);
     };
-    struct Table { MmsSceneEditApiV1_3 api{}; uint64_t canary = 431; } table;
+    struct Table { MmsSceneEditApiV1 api{}; uint64_t canary = 431; } table;
     if (query("mms.scene", 0, sizeof(p.scene), &p.scene) != MMS_OK ||
         query(MMS_SCENE_EDIT_SERVICE, 3, sizeof(table), &table) != MMS_OK || table.canary != 431 ||
-        table.api.base.base.base.h.minor != 3 || table.api.base.base.base.h.size != sizeof(table.api) ||
-        !table.api.importModel || !table.api.base.removeModel ||
-        query(MMS_SCENE_EDIT_SERVICE, 3, sizeof(MmsSceneEditApiV1_2), &table) != MMS_E_ARGUMENT ||
+        table.api.h.minor != 3 || table.api.h.size != sizeof(table.api) ||
+        !table.api.importModel || !table.api.removeModel ||
+        query(MMS_SCENE_EDIT_SERVICE, 3, sizeof(MmsSceneEditApiV1), &table) != MMS_E_ARGUMENT ||
         query(MMS_SCENE_EDIT_SERVICE, 4, sizeof(table), &table) != MMS_E_VERSION || table.canary != 431)
         return p.Fail("scene edit table negotiation failed");
     p.edit = table.api;
     if (GetEnvironmentVariableW(L"MMS_TEST_TEXTURE_IMAGES", nullptr, 0)) {
-        struct ImageSceneTable { MmsSceneApiV1_1 api{}; uint64_t canary = 431; } extended;
+        struct ImageSceneTable { MmsSceneApiV1 api{}; uint64_t canary = 431; } extended;
         p.sceneImageVersion = query("mms.scene", 1, sizeof(extended), &extended);
         if (p.sceneImageVersion == MMS_OK) {
             if (p.scene.h.size != sizeof(p.scene) || p.scene.h.minor != 0 ||
-                extended.api.base.h.size != sizeof(extended.api) || extended.api.base.h.minor != 1 ||
+                extended.api.h.size != sizeof(extended.api) || extended.api.h.minor != 1 ||
                 !extended.api.acquireTextureImage || extended.canary != 431 ||
                 query("mms.scene", 1, sizeof(MmsSceneApiV1), &p.sceneImages) != MMS_E_ARGUMENT ||
-                query("mms.scene", 2, sizeof(p.sceneImages), &p.sceneImages) != MMS_E_VERSION ||
+                query("mms.scene", 3, sizeof(p.sceneImages), &p.sceneImages) != MMS_E_VERSION ||
                 query("mms.render.image", 0, sizeof(p.images), &p.images) != MMS_OK)
                 return p.Fail("scene texture image service negotiation failed");
             p.sceneImages = extended.api;

@@ -2,6 +2,7 @@
 // Uses owned native models, the original unbound math as oracle, and actual
 // hidden Win32 EDIT/MicWndProc messages. No D3D device is created.
 #include "../src/plugins/native_model_hud_history.hpp"
+#include "mikumikustudio/bone_edit_axes.hpp"
 #include "mikumikustudio/bone_scale_gizmo.hpp"
 #include "mikumikustudio/d3d_wrapper.hpp"
 #include "mikumikustudio/frame_presentation.hpp"
@@ -85,9 +86,10 @@ void ModelHudMathAndHistory(){
         const bool trace=operation==3&&coordinate==0&&modifier==0;
         ModelHudFixture f,oracle;f.app->state.coordinateSystem=oracle.app->state.coordinateSystem=coordinate;
         if (operation == 5 && coordinate == 1) {
-            f.app->boneTrackballDrag = oracle.app->boneTrackballDrag = true;
-            f.app->ViewportToolDragOriginX() = oracle.app->ViewportToolDragOriginX() = 88;
-            f.app->ViewportToolDragOriginY() = oracle.app->ViewportToolDragOriginY() = 88;
+            for (auto* app : {f.app.get(), oracle.app.get()}) {
+                app->MouseX() = app->MouseY() = 100;
+                BeginBoneTrackballDrag(app);
+            }
         }
         // Ordinary HUD operations must also work when no scale side entry has
         // ever existed. Scale operations exercise nonidentity pose separately.
@@ -168,7 +170,14 @@ void ModelHudSelectionAxesAndAuthors(){
         const auto before=ModelHudRead(f.first);const auto keys=RegistrationKeys(f.first);const auto ring=PoseRingDigest(f.first);
         const auto author=bone_curve::AuthoringState::Capture(f.first.raw());const auto scaleAuthor=bone_scale::AuthoringState::Capture(f.first.raw());
         plugins::NativePoseTestBinding binding(*f.app,f.history);
-        Check(plugins::BeginModelHudGesture(*f.app,f.history,nullptr,operation)==MMS_OK,"begin model HUD with selected-child/fixed-axis/direct-axis/applied-scale/free-author source");
+        const auto begin = plugins::BeginModelHudGesture(*f.app,f.history,nullptr,operation);
+        if (variant == 3 && operation == 12) {
+            Check(begin == MMS_E_NOT_READY && !plugins::ModelHudGestureActive(*f.app) &&
+                  ModelHudSame(before, ModelHudRead(f.first)) && !f.history.UndoCount(),
+                  "a PMD IK link rejects a translation handle before editing the pose");
+            continue;
+        }
+        Check(begin==MMS_OK,"begin model HUD with selected-child/fixed-axis/direct-axis/applied-scale/free-author source");
         ModelHudNativeSample(*oracle.app,operation,9,-11);Check(ModelHudBoundSample(*f.app,operation,9,-11)==MMS_OK&&ModelHudSame(ModelHudRead(f.first),ModelHudRead(oracle.first)),
             "model HUD preserves actual selected-root filtering, authored fixed axes, direct mode and once-applied scale cache math");
         bool changed=false;Check(plugins::EndModelHudGesture(*f.app,changed)==MMS_OK,"complete actual selected-root or fixed-axis model HUD");
@@ -409,6 +418,44 @@ void ModelHudTrackballPress() {
         Check(f.history.UndoCount()==historyBefore+1 && ModelHudSame(after,ModelHudRead(f.first)),
               "click without arcball travel leaves history unchanged");
     }
+
+    Check(f.history.History(false)==MMS_OK, "leave a quadrant rotation available for redo");
+    const auto before = ModelHudRead(f.first);
+    const auto undoBefore = f.history.UndoCount();
+    const auto redoBefore = f.history.RedoCount();
+    const POINT start{363,233};
+    SendMessageW(owner, WM_LBUTTONDOWN, 0, MAKELPARAM(start.x, start.y));
+    SendMessageW(owner, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(-7, -11));
+    Check(f.app->MouseX() == -7 && f.app->MouseY() == -11,
+          "captured free rotation keeps signed coordinates outside the detached viewport");
+    ModeRotate(f.app.get(), 2);
+    const POINT loop[] = {{34,14}, {48,48}, {34,82}, {0,96}, {-34,82}, {-48,48}, {-34,14}};
+    bool rotated = false, orbited = false;
+    for (const auto& offset : loop) {
+        SendMessageW(owner, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(start.x+offset.x, start.y+offset.y));
+        ModeRotate(f.app.get(), 2);
+        f.app->PreviousMouseX() = f.app->MouseX();
+        f.app->PreviousMouseY() = f.app->MouseY();
+        rotated |= std::memcmp(f.first.bones[0].rotQuat, before.bones[0].data()+3, 4*sizeof(float)) != 0;
+        orbited |= std::memcmp(f.first.bones[1].trans, before.bones[1].data(), 3*sizeof(float)) != 0;
+    }
+    Check(rotated && orbited, "loop previews rotate the active bone and orbit the selected movable root");
+    SendMessageW(owner, WM_LBUTTONUP, 0, MAKELPARAM(start.x, start.y));
+    Check(ModelHudSame(before, ModelHudRead(f.first)) && f.history.UndoCount()==undoBefore &&
+          f.history.RedoCount()==redoBefore && !plugins::ModelHudGestureActive(*f.app) && GetCapture()!=owner,
+          "releasing a free-rotation loop at the press point restores both poses exactly and preserves undo and redo");
+
+    SendMessageW(owner, WM_LBUTTONDOWN, 0, MAKELPARAM(start.x, start.y));
+    Check(f.app->boneTrackballDrag && plugins::ModelHudGestureActive(*f.app),
+          "begin free rotation before an external edit to the active bone");
+    const float foreignRotation[] = {.6f, 0, 0, .8f};
+    std::memcpy(f.first.bones[0].rotQuat, foreignRotation, sizeof(foreignRotation));
+    const auto foreignPose = ModelHudRead(f.first);
+    SendMessageW(owner, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(start.x+34, start.y+14));
+    ModeRotate(f.app.get(), 2);
+    Check(ModelHudSame(foreignPose, ModelHudRead(f.first)) && !plugins::ModelHudGestureActive(*f.app) &&
+          GetCapture()!=owner && f.history.UndoCount()==undoBefore && f.history.RedoCount()==redoBefore,
+          "the first drag sample cancels on an external rotation and preserves both pose and history");
 }
 void ModelHudRealPress(){
     using Mode=plugins::SharedHistory::RecordingMode;
@@ -424,7 +471,7 @@ void ModelHudRealPress(){
             if(operation<=8){point={350,220};if(operation==3)point.x+=20;else if(operation==4)point.y+=20;else if(operation==5)point.x+=40;
                 else if(operation==6)point.x+=50;else if(operation==7)point.y-=50;}
             else if(operation<22){point.x=LONG(hud.x-110.f*hud.scale);point.y=LONG(hud.y-(operation==9?105.f:65.f)*hud.scale);}
-            else if(operation<=25){point.x=LONG(hud.ScaleCenterX(operation-22));point.y=LONG(hud.y-25.f*hud.scale);}
+            else if(operation<=25){point.x=LONG(hud.ScaleCenterX(operation-22));point.y=LONG(hud.ScaleY(viewport_tool_layout::kScaleCenterYUnits));}
             else{const auto& geometry=bone_scale::gizmo::Published(f.app.get());if(operation==29){point.x=75;point.y=75;}
                 else{point.x=LONG(geometry.tipX[operation-26]);point.y=LONG(geometry.tipY[operation-26]);}}
             f.app->MouseX()=point.x;f.app->MouseY()=point.y;Check(ViewportToolAtPointForTest(f.app.get())==operation,"real model HUD press hits its displayed row, ring, move handle or published scale gizmo");

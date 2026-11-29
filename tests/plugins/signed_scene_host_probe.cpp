@@ -25,7 +25,7 @@ constexpr double RotationY = .7071067811865475244;
 constexpr std::array<double, 3> Eye{2, -3, -17}, Angles{.25, -.5, .375};
 
 struct Lease {
-    explicit Lease(const MmsEvaluationApiV1_4& table) : api(table) {}
+    explicit Lease(const MmsEvaluationApiV1& table) : api(table) {}
     Lease(const Lease&) = delete;
     Lease& operator=(const Lease&) = delete;
     ~Lease() { Close(); }
@@ -35,21 +35,21 @@ struct Lease {
         if (result == MMS_OK) handle = 0;
         return result;
     }
-    const MmsEvaluationApiV1_4& api;
+    const MmsEvaluationApiV1& api;
     MmsHandle handle = 0;
 };
 
 struct Probe {
     explicit Probe(const MmsHostV1* host) : host(host), retainedSource(scene), retainedFrame(scene), retainedCamera(scene) {}
     const MmsHostV1* host;
-    MmsEvaluationApiV1_4 scene{};
-    MmsEvaluationApiV1_7 mesh{};
-    MmsEvaluationApiV1_10 boneEdit{};
-    MmsEvaluationApiV1_12 morphEdit{};
-    MmsEvaluationApiV1_14 cameraEdit{};
-    MmsEvaluationApiV1_16 cameraSampling{};
-    MmsEvaluationApiV1_19 transform{};
-    MmsEvaluationApiV1_20 signedScene{};
+    MmsEvaluationApiV1 scene{};
+    MmsEvaluationApiV1 mesh{};
+    MmsEvaluationApiV1 boneEdit{};
+    MmsEvaluationApiV1 morphEdit{};
+    MmsEvaluationApiV1 cameraEdit{};
+    MmsEvaluationApiV1 cameraSampling{};
+    MmsEvaluationApiV1 transform{};
+    MmsEvaluationApiV1 signedScene{};
     Lease retainedSource, retainedFrame, retainedCamera;
     MmsCameraTransformV1 retainedTransform{};
     MmsEvaluationMeshVertexV1 retainedVertex{};
@@ -93,7 +93,7 @@ bool Near(double a, double b, double tolerance = 2e-5) { return std::abs(a - b) 
 
 MmsResult SeedBone(Probe& p) {
     Lease source{p.scene};
-    const auto& api = p.boneEdit.base.base;
+    const auto& api = p.boneEdit.base;
     const MmsEvaluationSourceQueryV1 query{Header<MmsEvaluationSourceQueryV1>(), {}, 0, 0, 0};
     if (const auto result = api.createBoneMotionSource(p.Context(), &query, &source.handle); result != MMS_OK) return result;
     MmsBoneMotionInfoV1 info{};
@@ -160,10 +160,10 @@ MmsResult SeedMorphs(Probe& p) {
 MmsResult SeedCamera(Probe& p) {
     Lease source{p.scene};
     const MmsEvaluationSceneQueryV1 query{Header<MmsEvaluationSceneQueryV1>(), 0, 0, 0};
-    if (const auto result = p.cameraEdit.base.createCameraMotionSource(p.Context(), &query, &source.handle);
+    if (const auto result = p.cameraEdit.createCameraMotionSource(p.Context(), &query, &source.handle);
         result != MMS_OK) return result;
     MmsCameraMotionInfoV1 info{};
-    if (p.cameraEdit.base.describeCameraMotion(p.Context(), source.handle, &info) != MMS_OK ||
+    if (p.cameraEdit.describeCameraMotion(p.Context(), source.handle, &info) != MMS_OK ||
         !(info.flags & MMS_CAMERA_MOTION_ACTIVE_CAMERA) || !p.parent.generation)
         return p.Fail("signed scene expected camera editing mode after selecting its ordinary combo row");
     MmsCameraMotionKeyV1 key{};
@@ -388,12 +388,12 @@ MmsResult MMS_CALL Create(const MmsHostV1* host, const MmsCreateInfoV1*, void** 
 
 MmsResult MMS_CALL Start(void* state) {
     auto& p = *static_cast<Probe*>(state);
-    static_assert(offsetof(MmsEvaluationApiV1_20, createSignedSceneSource) == sizeof(MmsEvaluationApiV1_19));
-    static_assert(sizeof(MmsEvaluationApiV1_20) == 536 && sizeof(MmsEvaluationSignedSceneQueryV1) == 24);
+    static_assert(offsetof(MmsEvaluationApiV1, createSignedSceneSource) == sizeof(MmsEvaluationApiV1));
+    static_assert(sizeof(MmsEvaluationApiV1) == 536 && sizeof(MmsEvaluationSignedSceneQueryV1) == 24);
     const auto query = [&](uint32_t minor, uint32_t bytes, void* out) {
         return p.host->queryService(p.host->context, Service, 1, minor, bytes, out);
     };
-    struct Previous { MmsEvaluationApiV1_19 api{}; uint64_t canary = Canary; } previous;
+    struct Previous { MmsEvaluationApiV1 api{}; uint64_t canary = Canary; } previous;
     if (query(19, sizeof(previous), &previous) != MMS_OK || previous.canary != Canary ||
         !previous.api.sampleCameraTransform ||
         query(20, sizeof(previous.api), &previous) != MMS_E_ARGUMENT || previous.canary != Canary ||

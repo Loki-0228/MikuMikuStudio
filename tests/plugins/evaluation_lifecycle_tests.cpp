@@ -196,14 +196,14 @@ static fs::path Package(const fs::path& plugins, const fs::path& fixture, const 
 }
 struct Probe {
     MmsEvaluationApiV1 api{};
-    MmsEvaluationApiV1_1 api11{};
-    MmsEvaluationApiV1_2 api12{};
-    MmsEvaluationApiV1_3 api13{};
+    MmsEvaluationApiV1 api11{};
+    MmsEvaluationApiV1 api12{};
+    MmsEvaluationApiV1 api13{};
     MmsHandle source = 0;
     MmsResult(MMS_CALL* query)(MmsEvaluationApiV1*) = nullptr;
-    MmsResult(MMS_CALL* query11)(MmsEvaluationApiV1_1*) = nullptr;
-    MmsResult(MMS_CALL* query12)(MmsEvaluationApiV1_2*) = nullptr;
-    MmsResult(MMS_CALL* query13)(MmsEvaluationApiV1_3*) = nullptr;
+    MmsResult(MMS_CALL* query11)(MmsEvaluationApiV1*) = nullptr;
+    MmsResult(MMS_CALL* query12)(MmsEvaluationApiV1*) = nullptr;
+    MmsResult(MMS_CALL* query13)(MmsEvaluationApiV1*) = nullptr;
     MmsResult(MMS_CALL* parentState)(uint32_t, MmsTime, MmsParentStateV1*) = nullptr;
     MmsResult(MMS_CALL* parentLegacy)(uint32_t, MmsTime, MmsParentSelectionV1*) = nullptr;
     MmsResult(MMS_CALL* release)() = nullptr;
@@ -214,13 +214,13 @@ struct Probe {
         const auto get = reinterpret_cast<Get>(GetProcAddress(module, "MmsEvaluationTestGet"));
         query = reinterpret_cast<decltype(query)>(GetProcAddress(module, "MmsEvaluationTestQuery"));
         query11 = reinterpret_cast<decltype(query11)>(GetProcAddress(module, "MmsEvaluationTestQuery11"));
-        using Get11 = MmsResult(MMS_CALL*)(MmsEvaluationApiV1_1*);
+        using Get11 = MmsResult(MMS_CALL*)(MmsEvaluationApiV1*);
         const auto get11 = reinterpret_cast<Get11>(GetProcAddress(module, "MmsEvaluationTestGet11"));
         query12 = reinterpret_cast<decltype(query12)>(GetProcAddress(module, "MmsEvaluationTestQuery12"));
-        using Get12 = MmsResult(MMS_CALL*)(MmsEvaluationApiV1_2*);
+        using Get12 = MmsResult(MMS_CALL*)(MmsEvaluationApiV1*);
         const auto get12 = reinterpret_cast<Get12>(GetProcAddress(module, "MmsEvaluationTestGet12"));
         query13 = reinterpret_cast<decltype(query13)>(GetProcAddress(module, "MmsEvaluationTestQuery13"));
-        using Get13 = MmsResult(MMS_CALL*)(MmsEvaluationApiV1_3*);
+        using Get13 = MmsResult(MMS_CALL*)(MmsEvaluationApiV1*);
         const auto get13 = reinterpret_cast<Get13>(GetProcAddress(module, "MmsEvaluationTestGet13"));
         parentState = reinterpret_cast<decltype(parentState)>(GetProcAddress(module, "MmsEvaluationTestParentState"));
         parentLegacy = reinterpret_cast<decltype(parentLegacy)>(GetProcAddress(module, "MmsEvaluationTestParentLegacy"));
@@ -255,13 +255,13 @@ static void LiveReads(const Probe& probe, uint32_t expectedChannels = 7) {
     auto api = probe.api;
     MmsEvaluationApiV1 repeated{}; CHECK(probe.query(&repeated) == MMS_OK);
     CHECK(repeated.context == api.context && repeated.sampleBone == api.sampleBone);
-    MmsEvaluationApiV1_1 repeated11{}; CHECK(probe.query11(&repeated11) == MMS_OK);
+    MmsEvaluationApiV1 repeated11{}; CHECK(probe.query11(&repeated11) == MMS_OK);
     CHECK(repeated11.h.size == 104 && repeated11.h.major == 1 && repeated11.h.minor == 1 &&
         repeated11.context == api.context && repeated11.sampleMorph == probe.api11.sampleMorph);
-    MmsEvaluationApiV1_2 repeated12{}; CHECK(probe.query12(&repeated12) == MMS_OK);
+    MmsEvaluationApiV1 repeated12{}; CHECK(probe.query12(&repeated12) == MMS_OK);
     CHECK(repeated12.h.size == 152 && repeated12.h.major == 1 && repeated12.h.minor == 2 &&
         repeated12.context == api.context && repeated12.sampleParent == probe.api12.sampleParent);
-    MmsEvaluationApiV1_3 repeated13{}; CHECK(probe.query13(&repeated13) == MMS_OK);
+    MmsEvaluationApiV1 repeated13{}; CHECK(probe.query13(&repeated13) == MMS_OK);
     CHECK(repeated13.h.size == 160 && repeated13.h.major == 1 && repeated13.h.minor == 3 &&
         repeated13.context == api.context && repeated13.sampleParentState == probe.api13.sampleParentState);
     const auto read = [&]() {
@@ -274,7 +274,7 @@ static void LiveReads(const Probe& probe, uint32_t expectedChannels = 7) {
             api.sampleBone(api.context, probe.source, bone.id, {1, 2}, &sample) || !ValidSample(sample) ||
             api.retain(api.context, probe.source, &retained) || !retained || retained == probe.source) return false;
         if (api.release(api.context, retained) != MMS_OK) return false;
-        MmsEvaluationSourceInfoV1_1 full{};
+        MmsEvaluationSourceInfoV1 full{};
         if (probe.api11.describeSourceChannels(api.context, probe.source, &full) || full.captureId != info.captureId ||
             full.hostRevision != 77 || full.boneCount != 1 || full.morphCount != (legacy ? 0u : 1u) || full.flags != expectedChannels) return false;
         if (!legacy) {
@@ -285,7 +285,7 @@ static void LiveReads(const Probe& probe, uint32_t expectedChannels = 7) {
                 probe.api11.sampleMorph(api.context, probe.source, morph.id, {0, 1}, &weight) || weight.value != -2 ||
                 weight.h.size != sizeof(weight) || weight.h.major != 1 || weight.h.minor != 0 || weight.reserved) return false;
         }
-        MmsEvaluationSourceInfoV1_2 displayInfo{};
+        MmsEvaluationSourceInfoV1 displayInfo{};
         const bool display = (expectedChannels & MMS_EVALUATION_CAP_DISPLAY) != 0;
         if (probe.api12.describeSourceDisplay(api.context, probe.source, &displayInfo) ||
             displayInfo.h.size != 80 || displayInfo.h.major != 1 || displayInfo.h.minor != 2 ||
@@ -336,7 +336,7 @@ static void LiveReads(const Probe& probe, uint32_t expectedChannels = 7) {
     const MmsEvaluationSourceQueryV1 boneQuery{Header<MmsEvaluationSourceQueryV1>(), {{11, 22}, 1}, 0, 0, 0};
     MmsHandle boneOnly = 0;
     CHECK(api.createSource(api.context, &boneQuery, &boneOnly) == MMS_OK && boneOnly);
-    MmsEvaluationSourceInfoV1_1 boneInfo{};
+    MmsEvaluationSourceInfoV1 boneInfo{};
     CHECK(probe.api11.describeSourceChannels(api.context, boneOnly, &boneInfo) == MMS_OK &&
         boneInfo.flags == MMS_EVALUATION_CAP_BONE_CHANNELS && boneInfo.boneCount == 1 && boneInfo.morphCount == 0);
     MmsMorphWeightV1 absent; std::memset(&absent, 0x5a, sizeof(absent)); const auto oldAbsent = absent;
@@ -374,15 +374,15 @@ static void Retired(const Probe& probe, uint32_t supportedChannels = 7) {
     MmsEvaluationApiV1 table; std::memset(&table, 0x5a, sizeof(table)); const auto oldTable = table;
     CHECK(probe.query(&table) == MMS_E_NOT_READY && !std::memcmp(&table, &oldTable, sizeof(table)));
     CHECK(probe.api11.createSourceChannels(api.context, &query, supportedChannels, &out) == MMS_E_NOT_READY && out == 123);
-    MmsEvaluationSourceInfoV1_1 full; std::memset(&full, 0x5a, sizeof(full)); const auto oldFull = full;
+    MmsEvaluationSourceInfoV1 full; std::memset(&full, 0x5a, sizeof(full)); const auto oldFull = full;
     CHECK(probe.api11.describeSourceChannels(api.context, probe.source, &full) == MMS_E_NOT_READY && !std::memcmp(&full, &oldFull, sizeof(full)));
     MmsEvaluationMorphV1 morph; std::memset(&morph, 0x5a, sizeof(morph)); const auto oldMorph = morph;
     CHECK(probe.api11.morphAt(api.context, probe.source, 0, &morph) == MMS_E_NOT_READY && !std::memcmp(&morph, &oldMorph, sizeof(morph)));
     MmsMorphWeightV1 weight; std::memset(&weight, 0x5a, sizeof(weight)); const auto oldWeight = weight;
     CHECK(probe.api11.sampleMorph(api.context, probe.source, {55, 66}, {1, 2}, &weight) == MMS_E_NOT_READY && !std::memcmp(&weight, &oldWeight, sizeof(weight)));
-    MmsEvaluationApiV1_1 table11; std::memset(&table11, 0x5a, sizeof(table11)); const auto oldTable11 = table11;
+    MmsEvaluationApiV1 table11; std::memset(&table11, 0x5a, sizeof(table11)); const auto oldTable11 = table11;
     CHECK(probe.query11(&table11) == MMS_E_NOT_READY && !std::memcmp(&table11, &oldTable11, sizeof(table11)));
-    MmsEvaluationSourceInfoV1_2 info12; std::memset(&info12, 0x5a, sizeof(info12)); const auto oldInfo12 = info12;
+    MmsEvaluationSourceInfoV1 info12; std::memset(&info12, 0x5a, sizeof(info12)); const auto oldInfo12 = info12;
     CHECK(probe.api12.describeSourceDisplay(api.context, probe.source, &info12) == MMS_E_NOT_READY && !std::memcmp(&info12, &oldInfo12, sizeof(info12)));
     MmsEvaluationIkV1 ik; std::memset(&ik, 0x5a, sizeof(ik)); const auto oldIk = ik;
     CHECK(probe.api12.ikAt(api.context, probe.source, 0, &ik) == MMS_E_NOT_READY && !std::memcmp(&ik, &oldIk, sizeof(ik)));
@@ -394,11 +394,11 @@ static void Retired(const Probe& probe, uint32_t supportedChannels = 7) {
     CHECK(probe.api12.sampleIk(api.context, probe.source, 0, {1, 2}, &enabled) == MMS_E_NOT_READY && !std::memcmp(&enabled, &oldEnabled, sizeof(enabled)));
     MmsParentSelectionV1 parent; std::memset(&parent, 0x5a, sizeof(parent)); const auto oldParent = parent;
     CHECK(probe.api12.sampleParent(api.context, probe.source, 0, {1, 2}, &parent) == MMS_E_NOT_READY && !std::memcmp(&parent, &oldParent, sizeof(parent)));
-    MmsEvaluationApiV1_2 table12; std::memset(&table12, 0x5a, sizeof(table12)); const auto oldTable12 = table12;
+    MmsEvaluationApiV1 table12; std::memset(&table12, 0x5a, sizeof(table12)); const auto oldTable12 = table12;
     CHECK(probe.query12(&table12) == MMS_E_NOT_READY && !std::memcmp(&table12, &oldTable12, sizeof(table12)));
     MmsParentStateV1 state; std::memset(&state, 0x5a, sizeof(state)); const auto oldState = state;
     CHECK(probe.parentState(0, {1, 1}, &state) == MMS_E_NOT_READY && !std::memcmp(&state, &oldState, sizeof(state)));
-    MmsEvaluationApiV1_3 table13; std::memset(&table13, 0x5a, sizeof(table13)); const auto oldTable13 = table13;
+    MmsEvaluationApiV1 table13; std::memset(&table13, 0x5a, sizeof(table13)); const auto oldTable13 = table13;
     CHECK(probe.query13(&table13) == MMS_E_NOT_READY && !std::memcmp(&table13, &oldTable13, sizeof(table13)));
 }
 static void RunCase(const fs::path& root, const fs::path& fixture, const std::string& mode) {
@@ -499,13 +499,13 @@ static void SceneInFlight(const fs::path& root,const fs::path& fixture) {
     auto gate=std::make_shared<Gate>();CHECK(gate->entered&&gate->proceed);auto store=Store(gate,GateKind::Scene);std::vector<std::string> logs;
     Manager manager(base/"data",[&](const auto& s){logs.push_back(s);},{},false,{},false,store);manager.Load(base/"PLUGINS");Probe probe(dll);
     const auto module=GetModuleHandleW(dll.c_str());CHECK(module);
-    using Get14=MmsResult(MMS_CALL*)(MmsEvaluationApiV1_4*);
+    using Get14=MmsResult(MMS_CALL*)(MmsEvaluationApiV1*);
     using Create=MmsResult(MMS_CALL*)(const MmsEvaluationSceneQueryV1*,MmsHandle*);
     using Evaluate=MmsResult(MMS_CALL*)(const MmsEvaluationFrameQueryV1*,MmsHandle*);
     const auto get=reinterpret_cast<Get14>(GetProcAddress(module,"MmsEvaluationTestGet14"));
     const auto create=reinterpret_cast<Create>(GetProcAddress(module,"MmsEvaluationTestSceneCreate"));
     const auto evaluate=reinterpret_cast<Evaluate>(GetProcAddress(module,"MmsEvaluationTestSceneEvaluate"));
-    MmsEvaluationApiV1_4 api{};MmsEvaluationSceneQueryV1 query{};query.h=Header<MmsEvaluationSceneQueryV1>();MmsHandle source=0;
+    MmsEvaluationApiV1 api{};MmsEvaluationSceneQueryV1 query{};query.h=Header<MmsEvaluationSceneQueryV1>();MmsHandle source=0;
     CHECK(get&&create&&evaluate&&get(&api)==MMS_OK&&create(&query,&source)==MMS_OK);
     MmsEvaluationFrameQueryV1 request{};request.h=Header<MmsEvaluationFrameQueryV1>();request.source=source;request.time={1,2};
     MmsHandle frame=0x123456;MmsResult result=MMS_E_FAILED;
@@ -526,7 +526,7 @@ static void MeshInFlight(const fs::path& root,const fs::path& fixture,GateKind k
     auto store=Store(gate,kind);std::vector<std::string> logs;
     Manager manager(base/"data",[&](const auto& s){logs.push_back(s);},{},false,{},false,store);manager.Load(base/"PLUGINS");Probe probe(dll);
     const auto module=GetModuleHandleW(dll.c_str());CHECK(module);
-    using Get=MmsResult(MMS_CALL*)(MmsEvaluationApiV1_5*);
+    using Get=MmsResult(MMS_CALL*)(MmsEvaluationApiV1*);
     using Create=MmsResult(MMS_CALL*)(const MmsEvaluationSceneQueryV1*,MmsHandle*);
     using Evaluate=MmsResult(MMS_CALL*)(const MmsEvaluationFrameQueryV1*,MmsHandle*);
     using Indices=MmsResult(MMS_CALL*)(MmsHandle,uint32_t*);
@@ -536,7 +536,7 @@ static void MeshInFlight(const fs::path& root,const fs::path& fixture,GateKind k
     const auto evaluate=reinterpret_cast<Evaluate>(GetProcAddress(module,"MmsEvaluationTestSceneEvaluate"));
     const auto indices=reinterpret_cast<Indices>(GetProcAddress(module,"MmsEvaluationTestMeshIndices"));
     const auto vertices=reinterpret_cast<Vertices>(GetProcAddress(module,"MmsEvaluationTestMeshVertices"));
-    MmsEvaluationApiV1_5 api{};MmsEvaluationSceneQueryV1 query{};query.h=Header<MmsEvaluationSceneQueryV1>();MmsHandle source=0;
+    MmsEvaluationApiV1 api{};MmsEvaluationSceneQueryV1 query{};query.h=Header<MmsEvaluationSceneQueryV1>();MmsHandle source=0;
     CHECK(get&&create&&evaluate&&indices&&vertices&&get(&api)==MMS_OK&&create(&query,&source)==MMS_OK);
     auto* client=static_cast<EvaluationStore::Client*>(api.context);CHECK(client&&client->owner==store.get());
     MmsHandle handle=source;
@@ -568,7 +568,7 @@ static void MaterialInFlight(const fs::path& root,const fs::path& fixture) {
     auto store=Store(gate,GateKind::MaterialFrame);std::vector<std::string> logs;
     Manager manager(base/"data",[&](const auto& s){logs.push_back(s);},{},false,{},false,store);manager.Load(base/"PLUGINS");Probe probe(dll);
     const auto module=GetModuleHandleW(dll.c_str());CHECK(module);
-    using Get=MmsResult(MMS_CALL*)(MmsEvaluationApiV1_6*);
+    using Get=MmsResult(MMS_CALL*)(MmsEvaluationApiV1*);
     using Create=MmsResult(MMS_CALL*)(const MmsEvaluationSceneQueryV1*,MmsHandle*);
     using Evaluate=MmsResult(MMS_CALL*)(const MmsEvaluationFrameQueryV1*,MmsHandle*);
     using Read=MmsResult(MMS_CALL*)(MmsHandle,MmsEvaluationMaterialV1*);
@@ -576,7 +576,7 @@ static void MaterialInFlight(const fs::path& root,const fs::path& fixture) {
     const auto create=reinterpret_cast<Create>(GetProcAddress(module,"MmsEvaluationTestMaterialCreate"));
     const auto evaluate=reinterpret_cast<Evaluate>(GetProcAddress(module,"MmsEvaluationTestSceneEvaluate"));
     const auto read=reinterpret_cast<Read>(GetProcAddress(module,"MmsEvaluationTestMaterialRead"));
-    MmsEvaluationApiV1_6 api{};MmsEvaluationSceneQueryV1 query{};query.h=Header<MmsEvaluationSceneQueryV1>();MmsHandle source=0;
+    MmsEvaluationApiV1 api{};MmsEvaluationSceneQueryV1 query{};query.h=Header<MmsEvaluationSceneQueryV1>();MmsHandle source=0;
     CHECK(get&&create&&evaluate&&read&&get(&api)==MMS_OK&&create(&query,&source)==MMS_OK);
     auto* client=static_cast<EvaluationStore::Client*>(api.context);CHECK(client&&client->owner==store.get());
     MmsEvaluationMaterialIdV1 materialId{};CHECK(api.materialAt(api.context,source,0,0,&materialId)==MMS_OK);
@@ -610,7 +610,7 @@ static void ReferenceInFlight(const fs::path& root,const fs::path& fixture) {
     auto store=Store(gate,GateKind::ReferenceSource);std::vector<std::string> logs;
     Manager manager(base/"data",[&](const auto& s){logs.push_back(s);},{},false,{},false,store);manager.Load(base/"PLUGINS");Probe probe(dll);
     const auto module=GetModuleHandleW(dll.c_str());CHECK(module);
-    using Get=MmsResult(MMS_CALL*)(MmsEvaluationApiV1_7*);
+    using Get=MmsResult(MMS_CALL*)(MmsEvaluationApiV1*);
     using Create=MmsResult(MMS_CALL*)(const MmsEvaluationSceneQueryV1*,MmsHandle*);
     using Read=MmsResult(MMS_CALL*)(MmsHandle,MmsEvaluationMaterialReferencesV1*);
     using Toon=MmsResult(MMS_CALL*)(MmsHandle,MmsEvaluationToonTableV1*);
@@ -618,7 +618,7 @@ static void ReferenceInFlight(const fs::path& root,const fs::path& fixture) {
     const auto create=reinterpret_cast<Create>(GetProcAddress(module,"MmsEvaluationTestReferenceCreate"));
     const auto read=reinterpret_cast<Read>(GetProcAddress(module,"MmsEvaluationTestReferenceRead"));
     const auto toon=reinterpret_cast<Toon>(GetProcAddress(module,"MmsEvaluationTestReferenceToon"));
-    MmsEvaluationApiV1_7 api{};MmsEvaluationSceneQueryV1 query{};query.h=Header<MmsEvaluationSceneQueryV1>();MmsHandle source=0;
+    MmsEvaluationApiV1 api{};MmsEvaluationSceneQueryV1 query{};query.h=Header<MmsEvaluationSceneQueryV1>();MmsHandle source=0;
     CHECK(get&&create&&read&&toon&&get(&api)==MMS_OK&&create(&query,&source)==MMS_OK&&source);
     MmsEvaluationReferenceCapsV1 caps{};CHECK(api.getReferenceCapabilities(api.context,&caps)==MMS_OK && (caps.flags&MMS_EVALUATION_REFERENCE_CAP_RUNTIME_FIELDS));
     MmsEvaluationToonTableV1 table{};CHECK(toon(source,&table)==MMS_OK&&table.modelDirectory[0]=='D'&&table.fileNames[9][99]==0x81);

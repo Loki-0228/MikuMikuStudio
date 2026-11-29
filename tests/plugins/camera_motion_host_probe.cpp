@@ -20,7 +20,7 @@ constexpr MmsString Service{"mms.scene.evaluate", 18};
 struct Probe {
     const MmsHostV1* host;
     EvaluationCameraMotionServices camera;
-    MmsEvaluationApiV1_13 abi{};
+    MmsEvaluationApiV1 abi{};
     MmsSceneApiV1 scene{};
     EvaluationCameraMotionSource retained;
     MmsCameraMotionInfoV1 original{};
@@ -52,7 +52,7 @@ MmsResult InspectCamera(Probe& p, WPARAM stage) {
     std::vector<MmsCameraMotionKeyV1> keys;
     if (source.Describe(info) != MMS_OK || source.ReadKeys(0, info.keyCount, keys) != MMS_OK || keys.empty())
         return MMS_E_FAILED;
-    const auto& base = p.abi.base.base.base.base.base.base;
+    const auto& base = p.abi.base;
     switch (stage) {
     case 1: {
         if (keys.size() != 4 || info.playheadFrame != -5 || !(info.flags & MMS_CAMERA_MOTION_ACTIVE_CAMERA) ||
@@ -129,14 +129,14 @@ MmsResult MMS_CALL Create(const MmsHostV1* host, const MmsCreateInfoV1*, void** 
 }
 MmsResult MMS_CALL Start(void* state) {
     auto& p = *static_cast<Probe*>(state);
-    static_assert(offsetof(MmsEvaluationApiV1_13, createCameraMotionSource) == sizeof(MmsEvaluationApiV1_12));
+    static_assert(offsetof(MmsEvaluationApiV1, createCameraMotionSource) == sizeof(MmsEvaluationApiV1));
     static_assert(sizeof(MmsCameraMotionInfoV1) == 56 && sizeof(MmsCameraMotionKeyV1) == 152);
     const auto query = [&](uint32_t minor, uint32_t bytes, void* out) {
         return p.host->queryService(p.host->context, Service, 1, minor, bytes, out);
     };
-    struct Previous { MmsEvaluationApiV1_12 api{}; uint64_t canary = 87; } previous;
+    struct Previous { MmsEvaluationApiV1 api{}; uint64_t canary = 87; } previous;
     if (query(12, sizeof(previous), &previous) != MMS_OK || previous.canary != 87 ||
-        previous.api.base.base.base.base.base.h.size != sizeof(previous.api) ||
+        previous.api.h.size != sizeof(previous.api) ||
         query(13, sizeof(previous.api), &previous) != MMS_E_ARGUMENT || previous.canary != 87 ||
         query(13, sizeof(p.abi), &p.abi) != MMS_OK || EvaluationCameraMotionServices::Query(*p.host, p.camera) != MMS_OK ||
         p.host->queryService(p.host->context, {"mms.scene", 9}, 1, 0, sizeof(p.scene), &p.scene) != MMS_OK)

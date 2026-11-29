@@ -30,7 +30,7 @@ static void MMS_CALL ThrowFrame(void*,const MmsRenderInfoV1*) { throw 7; }
 static void MMS_CALL ThrowPhase(void*,const MmsRenderInfoV1*,uint32_t) { throw 9; }
 static bool IndependentCallbacks() {
     RenderService service; RenderService::Client c; c.id="callback.test"; Seen seen;
-    auto api=service.Api12(c);
+    auto api=service.Api(c);
     CHECK(api.setFrameCallback(api.context,Frame,&seen)==MMS_OK);
     CHECK(api.setPhaseCallback(api.context,Phase,&seen)==MMS_OK);
     service.FrameBegin(); service.FramePresented(640,480,21); service.FrameEnd();
@@ -52,7 +52,7 @@ static bool IndependentCallbacks() {
 }
 static bool AllocationAndExceptions() {
     RenderService service; RenderService::Client a,b; a.id="first"; b.id="second"; Seen first,second;
-    auto aa=service.Api12(a),bb=service.Api12(b);
+    auto aa=service.Api(a),bb=service.Api(b);
     CHECK(aa.setFrameCallback(aa.context,Frame,&first)==MMS_OK);
     CHECK(bb.setFrameCallback(bb.context,Frame,&second)==MMS_OK);
     CHECK(aa.setPhaseCallback(aa.context,Phase,&first)==MMS_OK);
@@ -74,7 +74,7 @@ static bool AllocationAndExceptions() {
 }
 static bool FailedRegistration(bool phase) {
     RenderService service; RenderService::Client target,fillers[256]; target.id="target";
-    auto api=service.Api12(target); api.clearFrameCallback(api.context); api.clearPhaseCallback(api.context);
+    auto api=service.Api(target); api.clearFrameCallback(api.context); api.clearPhaseCallback(api.context);
     // Find an actual capacity boundary rather than assuming a library's vector
     // growth factor. Successful attempts are cleared before adding a filler.
     Seen seen; MmsResult r=MMS_OK;
@@ -96,7 +96,7 @@ static bool FailedRegistration(bool phase) {
 }
 static bool Retirement() {
     RenderService service; RenderService::Client c; c.id="retired"; Seen seen;
-    auto api=service.Api12(c);
+    auto api=service.Api(c);
     CHECK(api.setFrameCallback(api.context,Frame,&seen)==MMS_OK);
     CHECK(api.setPhaseCallback(api.context,Phase,&seen)==MMS_OK);
     MmsRenderLeaseDescV1 desc{Header<MmsRenderLeaseDescV1>(),Text(c.id),Released,&seen,MMS_RENDER_LEASE_DEVICE,0};
@@ -208,7 +208,7 @@ static void MMS_CALL LoseInsideFrame(void* p,const MmsRenderInfoV1*) {
 }
 static bool DeferredCallbackLoss() {
     RenderService service; RenderService::Client c; c.id="deferred"; Seen seen;
-    auto api=service.Api11(c); DeferredLoss deferred{&service,&seen};
+    auto api=service.Api(c); DeferredLoss deferred{&service,&seen};
     MmsRenderLeaseDescV1 desc{Header<MmsRenderLeaseDescV1>(),Text(c.id),Released,&seen,MMS_RENDER_LEASE_DEVICE,0};
     MmsHandle lease=0;
     CHECK(api.acquireLease(api.context,&desc,&lease)==MMS_OK);

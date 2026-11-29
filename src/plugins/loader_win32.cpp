@@ -1,5 +1,6 @@
 #include "loader_win32.hpp"
 #include "original_camera_memory.hpp"
+#include "mikumikustudio/win32_file_path.hpp"
 #include <bcrypt.h>
 #include <fstream>
 #include <set>
@@ -47,7 +48,7 @@ class Pe {
         return 0;
     }
 public:
-    explicit Pe(const fs::path& file): bytes_(ReadFile(file, 256u * 1024u * 1024u)) {
+    explicit Pe(const fs::path& file): bytes_(ReadFile(win32_file_path::Extended(file), 256u * 1024u * 1024u)) {
         auto dos = Read<IMAGE_DOS_HEADER>(0); if (dos.e_magic != IMAGE_DOS_SIGNATURE || dos.e_lfanew < 0) throw std::invalid_argument("invalid DOS header");
         nt_ = Read<IMAGE_NT_HEADERS64>(size_t(dos.e_lfanew));
         if (nt_.Signature != IMAGE_NT_SIGNATURE || nt_.FileHeader.Machine != IMAGE_FILE_MACHINE_AMD64 ||
@@ -139,7 +140,9 @@ public:
 };
 fs::path ModulePath(HMODULE module) {
     std::wstring value(32768, 0); const DWORD n = GetModuleFileNameW(module, value.data(), DWORD(value.size()));
-    if (!n || n >= value.size()) throw std::runtime_error("cannot identify loaded module"); value.resize(n); return value;
+    if (!n || n >= value.size()) throw std::runtime_error("cannot identify loaded module");
+    value.resize(n);
+    return win32_file_path::Ordinary(std::move(value));
 }
 bool ApiSet(const std::string& s) { return s.rfind("api-ms-", 0) == 0 || s.rfind("ext-ms-", 0) == 0; }
 fs::path DefaultSystemImport(const fs::path& system, const std::wstring& name) {
@@ -252,7 +255,8 @@ std::string Sha256(const fs::path& path) {
     if (BCryptGetProperty(state.algorithm, BCRYPT_OBJECT_LENGTH, reinterpret_cast<PUCHAR>(&size), sizeof(size), &copied, 0) < 0) throw std::runtime_error("SHA-256 object size");
     state.object.resize(size);
     if (BCryptCreateHash(state.algorithm, &state.hash, state.object.data(), size, nullptr, 0, 0) < 0) throw std::runtime_error("SHA-256 create");
-    std::ifstream input(path, std::ios::binary); if (!input) throw std::runtime_error("hash open failed");
+    std::ifstream input(fs::path(win32_file_path::Extended(path)), std::ios::binary);
+    if (!input) throw std::runtime_error("hash open failed");
     char buffer[65536]; while (input.read(buffer, sizeof(buffer)) || input.gcount())
         if (BCryptHashData(state.hash, reinterpret_cast<PUCHAR>(buffer), ULONG(input.gcount()), 0) < 0) throw std::runtime_error("SHA-256 update");
     if (!input.eof()) throw std::runtime_error("hash read failed");
@@ -306,7 +310,8 @@ LoadedPackage NativeLoader::Load(const Manifest& manifest, const Log& log, const
     locked.values.reserve(declared.size());
     for (const auto& [name, path] : declared) {
         verifyPath(path);
-        HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        HANDLE h = CreateFileW(win32_file_path::Extended(path).c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+            OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
         if (h == INVALID_HANDLE_VALUE) throw std::runtime_error("cannot hold plugin binary for verification: " + Utf8(path.native()));
         locked.values.push_back(h);
     }
@@ -366,7 +371,17 @@ LoadedPackage NativeLoader::Load(const Manifest& manifest, const Log& log, const
         auto module = std::make_shared<LoadedModule>(); module->path = path; module->hash = hash;
         DWORD flags = safeSearch_ ? (system ? LOAD_LIBRARY_SEARCH_SYSTEM32 : LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32) : LOAD_WITH_ALTERED_SEARCH_PATH;
         module->handle = LoadLibraryExW(path.c_str(), nullptr, flags);
-        if (!module->handle) throw std::runtime_error("LoadLibraryEx failed " + std::to_string(GetLastError()) + ": " + Utf8(path.native()));
+        if (!module->handle) {
+            DWORD error = GetLastError();
+            // The loader can report a length error even if the DLL itself fits MAX_PATH.
+            if (error == ERROR_FILENAME_EXCED_RANGE) {
+                const auto extended = win32_file_path::Extended(path);
+                module->handle = LoadLibraryExW(extended.c_str(), nullptr, flags);
+                if (!module->handle) error = GetLastError();
+            }
+            if (!module->handle)
+                throw std::runtime_error("LoadLibraryEx failed " + std::to_string(error) + ": " + Utf8(path.native()));
+        }
         if (!SamePath(ModulePath(module->handle), path)) throw std::runtime_error("loaded module path differs from preflight");
         if (Sha256(path) != hash) throw std::runtime_error("DLL changed while loading");
         result.modules.push_back(module); modules_[key] = module;

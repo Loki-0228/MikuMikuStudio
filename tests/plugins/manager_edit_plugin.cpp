@@ -118,24 +118,24 @@ MmsResult BareBegin(Plugin& p,MmsHandle& transaction){
     return p.edit.begin(p.edit.context,S("Property probe"),p.revision,&transaction);
 }
 MmsResult StageMotion(Plugin& p, bool failParticipant) {
-    MmsEditApiV1_1 edit{};
+    MmsEditApiV1 edit{};
     const auto queryService = p.host.queryService;
-    auto r = queryService(p.host.context, S("mms.edit"), 1, 1, sizeof(edit), &edit);
+    auto r = queryService(p.host.context, S("mms.edit"), 1, 0, sizeof(edit), &edit);
     if (r) return r;
-    if (edit.base.h.size != sizeof(edit) || edit.base.h.minor != 1 || !edit.stageBoneMotionRange) return MMS_E_FAILED;
-    MmsEditApiV1_1 untouched{};
-    if (queryService(p.host.context, S("mms.edit"), 1, 1, sizeof(edit.base), &untouched) != MMS_E_ARGUMENT ||
+    if (edit.h.size != sizeof(edit) || edit.h.minor != 0 || !edit.stageBoneMotionRange) return MMS_E_FAILED;
+    MmsEditApiV1 untouched{};
+    if (queryService(p.host.context, S("mms.edit"), 1, 0, sizeof(edit) - 1, &untouched) != MMS_E_ARGUMENT ||
         queryService(p.host.context, S("mms.edit"), 1, UINT32_MAX, sizeof(edit), &untouched) != MMS_E_VERSION ||
-        untouched.base.h.size) return MMS_E_FAILED;
-    MmsEvaluationApiV1_8 motion{};
-    if ((r = queryService(p.host.context, S("mms.scene.evaluate"), 1, 8, sizeof(motion), &motion))) return r;
+        untouched.h.size) return MMS_E_FAILED;
+    MmsEvaluationApiV1 motion{};
+    if ((r = queryService(p.host.context, S("mms.scene.evaluate"), 1, 0, sizeof(motion), &motion))) return r;
     MmsEvaluationSourceQueryV1 query{};
     query.h = H<MmsEvaluationSourceQueryV1>();
-    const auto& evaluation = motion.base;
+    const auto& evaluation = motion;
     MmsHandle source = 0;
     if ((r = motion.createBoneMotionSource(evaluation.context, &query, &source))) return r;
     struct Release {
-        const MmsEvaluationApiV1_7& api;
+        const MmsEvaluationApiV1& api;
         MmsHandle handle;
         ~Release() { api.release(api.context, handle); }
     } release{evaluation, source};
@@ -149,12 +149,12 @@ MmsResult StageMotion(Plugin& p, bool failParticipant) {
     MmsBoneMotionTrackEditV1 row{track.bone, {keys, 3, sizeof(keys[0]), 1}};
     MmsBoneMotionReplaceV1 request{H<MmsBoneMotionReplaceV1>(), -13, 29, {&row, 1, sizeof(row), 1}};
     if ((r = BareBegin(p, p.pending))) return r;
-    if (edit.stageBoneMotionRange(edit.base.context, p.pending + 1, source, &request) != MMS_E_STALE) return MMS_E_FAILED;
+    if (edit.stageBoneMotionRange(edit.context, p.pending + 1, source, &request) != MMS_E_STALE) return MMS_E_FAILED;
     keys[2].flags = 0;
-    if (edit.stageBoneMotionRange(edit.base.context, p.pending, source, &request) != MMS_E_ARGUMENT) return MMS_E_FAILED;
+    if (edit.stageBoneMotionRange(edit.context, p.pending, source, &request) != MMS_E_ARGUMENT) return MMS_E_FAILED;
     keys[2].flags = keys[1].flags;
-    if ((r = edit.stageBoneMotionRange(edit.base.context, p.pending, source, &request))) return r;
-    if (edit.stageBoneMotionRange(edit.base.context, p.pending, source, &request) != MMS_E_CONFLICT) return MMS_E_FAILED;
+    if ((r = edit.stageBoneMotionRange(edit.context, p.pending, source, &request))) return r;
+    if (edit.stageBoneMotionRange(edit.context, p.pending, source, &request) != MMS_E_CONFLICT) return MMS_E_FAILED;
     if ((r = Join(p, p.pending, failParticipant))) return r;
     return p.edit.prepare(p.edit.context, p.pending);
 }
@@ -163,27 +163,26 @@ MmsResult StageMorphMotion(Plugin& p, bool failParticipant) {
     const auto query = [&](const char* service, uint32_t minor, uint32_t bytes, void* out) {
         return p.host.queryService(p.host.context, S(service), 1, minor, bytes, out);
     };
-    static_assert(offsetof(MmsEditApiV1_2, stageMorphMotionRange) == sizeof(MmsEditApiV1_1));
-    MmsEditApiV1_2 edit{};
-    if (query("mms.edit", 2, sizeof(edit) - 1, &edit) != MMS_E_ARGUMENT || edit.base.base.h.size)
+    MmsEditApiV1 edit{};
+    if (query("mms.edit", 0, sizeof(edit) - 1, &edit) != MMS_E_ARGUMENT || edit.h.size)
         return MMS_E_FAILED;
-    auto r = query("mms.edit", 2, sizeof(edit), &edit);
+    auto r = query("mms.edit", 0, sizeof(edit), &edit);
     if (r) return r;
-    const auto& base = edit.base.base;
-    if (base.h.size != sizeof(edit) || base.h.major != 1 || base.h.minor != 2 ||
-        !edit.base.stageBoneMotionRange || !edit.stageMorphMotionRange) return MMS_E_FAILED;
+    const auto& base = edit;
+    if (base.h.size != sizeof(edit) || base.h.major != 1 || base.h.minor != 0 ||
+        !edit.stageBoneMotionRange || !edit.stageMorphMotionRange) return MMS_E_FAILED;
 
-    MmsEvaluationApiV1_11 motion{};
-    if ((r = query("mms.scene.evaluate", 11, sizeof(motion), &motion))) return r;
-    const auto& eval = motion.base.base.base.base;
+    MmsEvaluationApiV1 motion{};
+    if ((r = query("mms.scene.evaluate", 0, sizeof(motion), &motion))) return r;
+    const auto& eval = motion;
     struct Release {
-        const MmsEvaluationApiV1_7& api;
+        const MmsEvaluationApiV1& api;
         MmsHandle handle = 0;
         ~Release() { if (handle) api.release(api.context, handle); }
     } source{eval}, wrongKind{eval};
     const MmsEvaluationSourceQueryV1 model{H<MmsEvaluationSourceQueryV1>()};
     if ((r = motion.createMorphMotionSource(eval.context, &model, &source.handle))) return r;
-    if ((r = motion.base.base.base.createBoneMotionSource(eval.context, &model, &wrongKind.handle))) return r;
+    if ((r = motion.createBoneMotionSource(eval.context, &model, &wrongKind.handle))) return r;
     MmsMorphMotionTrackV1 track{};
     if ((r = motion.morphMotionTrackAt(eval.context, source.handle, 0, &track))) return r;
     if (track.flags & MMS_MOTION_MORPH_BASE) {
@@ -216,7 +215,7 @@ MmsResult StageMorphMotion(Plugin& p, bool failParticipant) {
     if ((r = stage(p.pending, source.handle))) return r;
     const MmsBoneMotionReplaceV1 boneRequest{H<MmsBoneMotionReplaceV1>()};
     if (stage(p.pending, source.handle) != MMS_E_CONFLICT ||
-        edit.base.stageBoneMotionRange(base.context, p.pending, wrongKind.handle, &boneRequest) != MMS_E_CONFLICT)
+        edit.stageBoneMotionRange(base.context, p.pending, wrongKind.handle, &boneRequest) != MMS_E_CONFLICT)
         return MMS_E_FAILED;
     if ((r = eval.release(eval.context, source.handle))) return r;
     source.handle = 0;

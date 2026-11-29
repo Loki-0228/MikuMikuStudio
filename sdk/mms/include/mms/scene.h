@@ -19,6 +19,18 @@
 #define MMS_CHANNEL_DRAW_ORDER 512u
 #define MMS_OBJECT_MODEL 1u
 #define MMS_OBJECT_ACCESSORY 2u
+/* Live editor switches reported by mms.scene 1.2. */
+#define MMS_SCENE_EDITOR_GROUND_SHADOW              (UINT64_C(1) << 0)
+#define MMS_SCENE_EDITOR_CHARACTER_TRANSPARENCY     (UINT64_C(1) << 1)
+#define MMS_SCENE_EDITOR_CAMERA_LIGHT_TRACKING      (UINT64_C(1) << 2)
+#define MMS_SCENE_EDITOR_PLAY_FROM_CURRENT_FRAME    (UINT64_C(1) << 3)
+#define MMS_SCENE_EDITOR_GROUND_SHADOW_TRANSPARENCY (UINT64_C(1) << 4)
+#define MMS_SCENE_EDITOR_SELF_SHADOW                (UINT64_C(1) << 5)
+#define MMS_SCENE_EDITOR_BLACK_BACKGROUND           (UINT64_C(1) << 6)
+#define MMS_SCENE_EDITOR_CHARACTER_HIDDEN           (UINT64_C(1) << 7)
+#define MMS_SCENE_EDITOR_WAV_ON_FRAME_MOVE          (UINT64_C(1) << 8)
+#define MMS_SCENE_EDITOR_FLOOR_VISIBLE              (UINT64_C(1) << 9)
+#define MMS_SCENE_EDITOR_WIREFRAME                  (UINT64_C(1) << 10)
 /* Source model draw flags reported by MmsMaterialV1.flags.
    PMX preserves the material flag byte. PMD supplies the edge flag only. */
 #define MMS_SCENE_MATERIAL_DOUBLE_SIDED       0x01u
@@ -166,6 +178,12 @@ typedef struct MmsTextureV1 {
 	/* Opaque cache generation. Other entries may invalidate it as well. */
 	uint64_t revision;
 } MmsTextureV1;
+typedef struct MmsSceneEditorFlagsV1 {
+	MmsHeader h;
+	/* An enabled bit is meaningful when its known bit is set. */
+	uint64_t known, enabled;
+} MmsSceneEditorFlagsV1;
+/* Unified V1.0 scene service table. */
 typedef struct MmsSceneApiV1 {
 	MmsHeader h;
 	void* context;
@@ -173,9 +191,6 @@ typedef struct MmsSceneApiV1 {
 	void (MMS_CALL *release)(void*, MmsHandle);
 	MmsResult (MMS_CALL *objects)(void*, MmsHandle, MmsSpan*);
 	MmsResult (MMS_CALL *readChannel)(void*, MmsHandle, MmsObjectRef, uint32_t, MmsSpan*);
-} MmsSceneApiV1;
-typedef struct MmsSceneApiV1_1 {
-	MmsSceneApiV1 base;
 	/* UI thread. Copy the resident level-zero pixels identified by a bind
 	   snapshot's TEXTURES channel. A cache revision mismatch returns STALE.
 	   On success the caller owns an immutable mms.render.image handle. It can
@@ -184,7 +199,11 @@ typedef struct MmsSceneApiV1_1 {
 	   UNSUPPORTED and a failed pixel read returns FAILED. On failure out is unchanged. */
 	MmsResult (MMS_CALL *acquireTextureImage)(void*, MmsHandle snapshot, MmsObjectRef object,
 	                                         MmsId texture, MmsHandle* out);
-} MmsSceneApiV1_1;
+	/* UI thread. Initialize out->h to {sizeof(*out), 1, 0}. Reads current
+	   editor switches without acquiring a snapshot. Failure leaves out unchanged. */
+	MmsResult (MMS_CALL *readEditorFlags)(void*, MmsSceneEditorFlagsV1* out);
+} MmsSceneApiV1;
+/* Unified V1.0 scene edit service table. */
 typedef struct MmsSceneEditApiV1 {
 	MmsHeader h;
 	void* context;
@@ -193,25 +212,16 @@ typedef struct MmsSceneEditApiV1 {
 	   Does not display a confirmation dialog. Fetch a fresh reference after
 	   Undo. Models are outside this method's domain. */
 	MmsResult (MMS_CALL *removeAccessory)(void*, MmsObjectRef);
-} MmsSceneEditApiV1;
-typedef struct MmsSceneEditApiV1_1 {
-	MmsSceneEditApiV1 base;
 	/* Same UI dispatch rules as removeAccessory. The length-delimited UTF-8
 	   absolute path is borrowed for this call. A successful import creates one
 	   host undo step and writes the new live reference. Failure leaves it unchanged. */
 	MmsResult (MMS_CALL *importAccessory)(void*, MmsString absolutePath, MmsObjectRef* imported);
-} MmsSceneEditApiV1_1;
-typedef struct MmsSceneEditApiV1_2 {
-	MmsSceneEditApiV1_1 base;
 	/* Same UI dispatch rules as removeAccessory. Removes one live model and
 	   detaches its dependent scene bindings in one host undo step. */
 	MmsResult (MMS_CALL *removeModel)(void*, MmsObjectRef);
-} MmsSceneEditApiV1_2;
-typedef struct MmsSceneEditApiV1_3 {
-	MmsSceneEditApiV1_2 base;
 	/* Same path and UI dispatch rules as importAccessory, for PMD and PMX.
 	   Successful import writes the model's live reference. Failure leaves it unchanged. */
 	MmsResult (MMS_CALL *importModel)(void*, MmsString absolutePath, MmsObjectRef* imported);
-} MmsSceneEditApiV1_3;
+} MmsSceneEditApiV1;
 #pragma pack(pop)
 #endif

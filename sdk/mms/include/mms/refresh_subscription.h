@@ -41,14 +41,6 @@ typedef struct MmsUiRefreshSubscriptionStateV1 {
    true while a version is waiting for submission or its ticket is unfinished.
    completedRevision advances only on successful completion of all requested
    phases. Invalid or retired handles return STALE without changing output. */
-typedef struct MmsUiRefreshSubscriptionApiV1 {
-    MmsHeader h;
-    void* context;
-    MmsResult (MMS_CALL *getCapabilities)(void*, MmsUiRefreshSubscriptionCapabilitiesV1*);
-    MmsResult (MMS_CALL *subscribe)(void*, const MmsUiRefreshSubscriptionDescV1*, MmsHandle*);
-    MmsResult (MMS_CALL *query)(void*, MmsHandle, MmsUiRefreshSubscriptionStateV1*);
-    MmsResult (MMS_CALL *unsubscribe)(void*, MmsHandle);
-} MmsUiRefreshSubscriptionApiV1;
 typedef struct MmsUiRefreshScopedSubscriptionDescV1 {
     MmsHeader h;
     MmsHandle binding;
@@ -69,18 +61,8 @@ typedef struct MmsUiRefreshScopedSubscriptionStateV1 {
     uint32_t waitingFor, flags;
     uint64_t reservedTail;
 } MmsUiRefreshScopedSubscriptionStateV1;
-/* queryService("mms.ui.refresh.subscribe", 1, 1, ...). The 1.0 prefix and
-   callback structures remain unchanged. The trigger is a real DATA binding;
-   seed names the original retained UI object to expand at the UI safe point.
-   DEPENDENTS always excludes the seed. The trigger target participates only
-   when it is actually reachable. One composite ticket retains the exact trigger
-   revision and the simultaneously captured member-source cohort. Pending
-   publications may merge; accepted cohorts do not change. workGeneration
-   distinguishes graph/binding/source recovery at the same trigger revision.
-   Scoped SELF requires seed to be the trigger binding's target. queryScoped
-   accepts legacy handles; the legacy query/unsubscribe also accept scoped
-   handles. Reserved fields and flags must be zero. */
-typedef struct MmsUiRefreshSubscriptionApiV1_1 {
+/* Unified V1.0 refresh subscription service table (includes scoped operations). */
+typedef struct MmsUiRefreshSubscriptionApiV1 {
     MmsHeader h;
     void* context;
     MmsResult (MMS_CALL *getCapabilities)(void*, MmsUiRefreshSubscriptionCapabilitiesV1*);
@@ -89,15 +71,14 @@ typedef struct MmsUiRefreshSubscriptionApiV1_1 {
     MmsResult (MMS_CALL *unsubscribe)(void*, MmsHandle);
     MmsResult (MMS_CALL *subscribeScoped)(void*, const MmsUiRefreshScopedSubscriptionDescV1*, MmsHandle*);
     MmsResult (MMS_CALL *queryScoped)(void*, MmsHandle, MmsUiRefreshScopedSubscriptionStateV1*);
-} MmsUiRefreshSubscriptionApiV1_1;
+} MmsUiRefreshSubscriptionApiV1;
 #pragma pack(pop)
 #ifdef __cplusplus
 static_assert(sizeof(MmsUiRefreshSubscriptionCapabilitiesV1) == 32, "MMS refresh subscription capabilities");
 static_assert(sizeof(MmsUiRefreshSubscriptionDescV1) == 32, "MMS refresh subscription descriptor");
 static_assert(sizeof(MmsUiRefreshSubscriptionStateV1) == 72, "MMS refresh subscription state");
-static_assert(sizeof(MmsUiRefreshSubscriptionApiV1) == 48, "MMS refresh subscription API");
 static_assert(sizeof(MmsUiRefreshScopedSubscriptionDescV1) == 80, "MMS scoped refresh subscription descriptor");
 static_assert(sizeof(MmsUiRefreshScopedSubscriptionStateV1) == 160, "MMS scoped refresh subscription state");
-static_assert(sizeof(MmsUiRefreshSubscriptionApiV1_1) == 64, "MMS scoped refresh subscription API");
+static_assert(sizeof(MmsUiRefreshSubscriptionApiV1) == 64, "MMS refresh subscription API");
 #endif
 #endif

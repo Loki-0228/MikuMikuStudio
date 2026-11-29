@@ -3,10 +3,10 @@ constexpr MmsTime NegativeTime{-6, 30};
 constexpr std::array<std::array<double, 3>, 2> RestOrigins{{{2, -3, 4}, {-5, 1, 3}}};
 
 MmsResult QueryWorld(Probe& p) {
-    static_assert(offsetof(MmsEvaluationApiV1_27, sampleAccessoryTransform) == sizeof(MmsEvaluationApiV1_26));
-    static_assert(sizeof(MmsEvaluationApiV1_27) == 648);
+    static_assert(offsetof(MmsEvaluationApiV1, sampleAccessoryTransform) == sizeof(MmsEvaluationApiV1));
+    static_assert(sizeof(MmsEvaluationApiV1) == 648);
     static_assert(sizeof(MmsAccessoryTransformV1) == 168);
-    struct Previous { MmsEvaluationApiV1_26 api; uint64_t canary = 97; } old;
+    struct Previous { MmsEvaluationApiV1 api; uint64_t canary = 97; } old;
     const auto query = [&](uint16_t minor, uint32_t bytes, void* out) {
         return p.host->queryService(p.host->context, EvaluationService, 1, minor, bytes, out);
     };
@@ -15,11 +15,11 @@ MmsResult QueryWorld(Probe& p) {
         query(20, sizeof(p.signedScene), &p.signedScene) != MMS_OK || !p.signedScene.evaluateSignedFrame ||
         !p.signedScene.createSignedSceneSource || query(27, sizeof(p.world), &p.world) != MMS_OK ||
         !p.world.sampleAccessoryTransform) return p.Fail("accessory world negotiation or old table boundary failed");
-    MmsEvaluationApiV1_4 newest{}, previous{};
+    MmsEvaluationApiV1 newest{}, previous{};
     std::memcpy(&newest, &p.world, sizeof(newest));
     std::memcpy(&previous, &old.api, sizeof(previous));
     MmsEvaluationCapsV1 caps{}, oldCaps{};
-    if (newest.h.size != sizeof(p.world) || newest.h.minor != 27 || newest.context != p.base.context ||
+    if (newest.h.size != sizeof(p.world) || newest.h.minor != 27 || newest.context != p.context ||
         newest.getCapabilities(newest.context, &caps) != MMS_OK ||
         previous.getCapabilities(previous.context, &oldCaps) != MMS_OK ||
         (caps.flags ^ oldCaps.flags) != MMS_EVALUATION_CAP_ACCESSORY_TRANSFORM ||
@@ -32,12 +32,12 @@ MmsResult QueryWorld(Probe& p) {
 MmsResult CaptureRig(const Probe& p, Lease& rig) {
     const MmsEvaluationSignedSceneQueryV1 query{Header<MmsEvaluationSignedSceneQueryV1>(), 0,
         MMS_EVALUATION_SIGNED_SCENE_SKELETON, 0};
-    return p.signedScene.createSignedSceneSource(p.base.context, &query, &rig.handle);
+    return p.signedScene.createSignedSceneSource(p.context, &query, &rig.handle);
 }
 
 MmsResult EvaluateRig(const Probe& p, MmsHandle rig, MmsTime time, Lease& frame) {
     const MmsEvaluationFrameQueryV1 query{Header<MmsEvaluationFrameQueryV1>(), rig, time, 0, 0, 0, 0};
-    return p.signedScene.evaluateSignedFrame(p.base.context, &query, &frame.handle);
+    return p.signedScene.evaluateSignedFrame(p.context, &query, &frame.handle);
 }
 
 using Point = std::array<double, 3>;
@@ -93,10 +93,10 @@ bool CloseMatrix(const float* actual, const Matrix& expected) {
 
 MmsResult CheckWorld(const Probe& p, MmsHandle source, MmsHandle frame, MmsTime time,
     const SceneObjects& objects, int parent, MmsAccessoryTransformV1& out) {
-    if (const auto status = p.world.sampleAccessoryTransform(p.base.context, source, frame, time, &out))
+    if (const auto status = p.world.sampleAccessoryTransform(p.context, source, frame, time, &out))
         return status;
     MmsAccessoryMotionPoseV1 local{};
-    if (const auto status = p.api.sampleAccessoryMotion(p.base.context, source, time, &local)) return status;
+    if (const auto status = p.api.sampleAccessoryMotion(p.context, source, time, &local)) return status;
     if (!HeaderValid<MmsAccessoryTransformV1>(out.h) ||
         !HeaderValid<MmsAccessoryMotionPoseV1>(out.local.h) ||
         std::memcmp(&local, &out.local, sizeof(local)))
@@ -112,8 +112,8 @@ MmsResult CheckWorld(const Probe& p, MmsHandle source, MmsHandle frame, MmsTime 
         return p.Fail("accessory world resolved the wrong frozen parent");
     MmsEvaluationSceneModelV1 model{};
     MmsEvaluationScenePoseV1 pose{};
-    if (const auto status = p.base.frameModelAt(p.base.context, frame, 0, &model)) return status;
-    if (const auto status = p.base.readBonePose(p.base.context, frame, 0, uint32_t(parent), &pose)) return status;
+    if (const auto status = p.frameModelAt(p.context, frame, 0, &model)) return status;
+    if (const auto status = p.readBonePose(p.context, frame, 0, uint32_t(parent), &pose)) return status;
     if (!Equal(model.object, local.parentModel) || !Equal(pose.bone, local.parentBone))
         return p.Fail("the frozen parent frame did not identify the fixture's parent bone");
     if (CloseMatrix(out.localToWorld, ExpectedWorld(local, parent, pose.scaled)))
@@ -127,7 +127,7 @@ bool WorldFailure(const Probe& p, MmsHandle source, MmsHandle frame, MmsTime tim
     MmsAccessoryTransformV1 value{};
     value.localToWorld[0] = 987;
     const auto before = value;
-    const auto result = p.world.sampleAccessoryTransform(p.base.context, source, frame, time, &value);
+    const auto result = p.world.sampleAccessoryTransform(p.context, source, frame, time, &value);
     if (result == expected && !std::memcmp(&before, &value, sizeof(value))) return true;
     char message[200];
     std::snprintf(message, sizeof(message), "accessory world failure status %d expected %d, or touched caller output",

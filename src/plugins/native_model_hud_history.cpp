@@ -292,6 +292,11 @@ MmsResult ApplyModelHudSample(MMDApp& app,int operation)noexcept{
     const auto result=Boundary([&]()->MmsResult{
         auto& active=*gesture;active.draft->Run(*source);if(!active.Current())return MMS_E_STALE;
         bool changed=false,scaleChanged=false;for(unsigned i=0;i<source->count;++i){const auto fields=Difference(active.draft->before[i],active.draft->after[i]);
+            // A press-relative preview can only replace an unclaimed channel
+            // if it still contains the value from mouse-down.
+            if (operation == 5 && app.boneTrackballDrag &&
+                (fields & ~source->masks[i] & Difference(source->before[i], active.draft->before[i])))
+                return MMS_E_STALE;
             changed|=bool(fields&kGeometry);scaleChanged|=bool(fields&kScale);}
         if(!changed)return MMS_OK;
         if(scaleChanged){auto scale=bone_scale::PoseValues(active.draft->Raw());if(!active.Current())return MMS_E_STALE;

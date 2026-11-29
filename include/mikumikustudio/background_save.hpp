@@ -23,7 +23,8 @@ enum class Status { Saving, BackingUp, Busy, Saved, BackedUp, Overwritten,
                     Failed, BackupFailed, Full, WaitingToClose, BackupCleanupIncomplete, EffectSaveSkipped,
                     EffectSavePending, EffectSaveNewerEdits, EffectBackupPending, EffectCaptureFailed,
                     EffectBackupPendingCleanupIncomplete, EffectBackupSkipped, EffectBackupSkippedCleanupIncomplete,
-                    ModelImportUndoBudgetExceeded, ModelDeleteUndoBudgetExceeded };
+                    ModelImportUndoBudgetExceeded, ModelDeleteUndoBudgetExceeded,
+                    HistoryEffectCaptureFailed, HistoryEffectRestoreFailed };
 inline constexpr UINT kComplete = WM_APP + 0x537;
 inline constexpr UINT_PTR kStatusTimer = 0x4d535356;
 // Success means accepted, not yet on disk. The destination is captured here.

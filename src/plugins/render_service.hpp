@@ -35,8 +35,6 @@ public:
     void FramePresented(uint32_t width, uint32_t height, uint32_t format) noexcept;
     void DeviceRestored(uint64_t generation) noexcept;
     MmsRenderApiV1 Api(Client& client);
-    MmsRenderApiV1_1 Api11(Client& client);
-    MmsRenderApiV1_2 Api12(Client& client);
     void FrameBegin() noexcept;
     void FrameEnd() noexcept;
     // Called before the plugin is stopped; release callbacks are not invoked

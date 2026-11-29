@@ -580,22 +580,13 @@ MmsUiRefreshSubscriptionApiV1 UiRefreshBindings::SubscriptionApi(RefreshClient& 
     auto owner = impl_->For(client);
     MmsUiRefreshSubscriptionApiV1 api{}; api.h = Header<MmsUiRefreshSubscriptionApiV1>(); api.context = owner.get();
 #define SUBSCRIPTION_CALL(body) auto& o = *static_cast<Impl::Owner*>(p); Impl::Flight flight(o); return Boundary([&]() -> MmsResult { body; })
-    api.getCapabilities = [](void* p, MmsUiRefreshSubscriptionCapabilitiesV1* out) { SUBSCRIPTION_CALL(return o.host->SubscriptionCaps(o, out)); };
+    api.getCapabilities = [](void* p, MmsUiRefreshSubscriptionCapabilitiesV1* out) { SUBSCRIPTION_CALL(return o.host->SubscriptionCaps(o, out, true)); };
     api.subscribe = [](void* p, const MmsUiRefreshSubscriptionDescV1* desc, MmsHandle* out) { SUBSCRIPTION_CALL(return o.host->Subscribe(o, desc, out)); };
     api.query = [](void* p, MmsHandle h, MmsUiRefreshSubscriptionStateV1* out) { SUBSCRIPTION_CALL(return o.host->QuerySubscription(o, h, out)); };
     api.unsubscribe = [](void* p, MmsHandle h) { SUBSCRIPTION_CALL(return o.host->Unsubscribe(o, h)); };
+    api.subscribeScoped = [](void* p, const MmsUiRefreshScopedSubscriptionDescV1* desc, MmsHandle* out) { SUBSCRIPTION_CALL(return o.host->SubscribeScoped(o, desc, out)); };
+    api.queryScoped = [](void* p, MmsHandle handle, MmsUiRefreshScopedSubscriptionStateV1* out) { SUBSCRIPTION_CALL(return o.host->QueryScoped(o, handle, out)); };
 #undef SUBSCRIPTION_CALL
-    return api;
-}
-MmsUiRefreshSubscriptionApiV1_1 UiRefreshBindings::ScopedSubscriptionApi(RefreshClient& client) {
-    const auto legacy = SubscriptionApi(client);
-    MmsUiRefreshSubscriptionApiV1_1 api{}; api.h = {sizeof(api), 1, 1}; api.context = legacy.context;
-    api.subscribe = legacy.subscribe; api.query = legacy.query; api.unsubscribe = legacy.unsubscribe;
-#define SCOPED_CALL(body) auto& o = *static_cast<Impl::Owner*>(p); Impl::Flight flight(o); return Boundary([&]() -> MmsResult { body; })
-    api.getCapabilities = [](void* p, MmsUiRefreshSubscriptionCapabilitiesV1* out) { SCOPED_CALL(return o.host->SubscriptionCaps(o, out, true)); };
-    api.subscribeScoped = [](void* p, const MmsUiRefreshScopedSubscriptionDescV1* desc, MmsHandle* out) { SCOPED_CALL(return o.host->SubscribeScoped(o, desc, out)); };
-    api.queryScoped = [](void* p, MmsHandle handle, MmsUiRefreshScopedSubscriptionStateV1* out) { SCOPED_CALL(return o.host->QueryScoped(o, handle, out)); };
-#undef SCOPED_CALL
     return api;
 }
 bool UiRefreshBindings::TakeSubscription(MmsHandle after, SubscriptionWork& out) noexcept {

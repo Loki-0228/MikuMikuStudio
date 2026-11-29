@@ -19,17 +19,7 @@ MmsResult MMS_CALL Create(const MmsHostV1* host, const MmsCreateInfoV1*, void** 
     constexpr MmsString service{name, sizeof(name) - 1};
     const auto bytes = sizeof(solver->service);
     if (host->queryService(host->context, service, 2, 0, bytes, &solver->service) != MMS_E_VERSION ||
-        host->queryService(host->context, service, 1, 6, bytes, &solver->service) != MMS_E_VERSION ||
-        host->queryService(host->context, service, 1, 5, bytes, &solver->service) != MMS_OK ||
-        solver->service.h.minor != 5 ||
-        host->queryService(host->context, service, 1, 4, bytes, &solver->service) != MMS_OK ||
-        solver->service.h.minor != 4 ||
-        host->queryService(host->context, service, 1, 3, bytes, &solver->service) != MMS_OK ||
-        solver->service.h.minor != 3 ||
-        host->queryService(host->context, service, 1, 2, bytes, &solver->service) != MMS_OK ||
-        solver->service.h.minor != 2 ||
-        host->queryService(host->context, service, 1, 1, bytes, &solver->service) != MMS_OK ||
-        solver->service.h.minor != 1 ||
+        host->queryService(host->context, service, 1, 1, bytes, &solver->service) != MMS_E_VERSION ||
         host->queryService(host->context, service, 1, 0, bytes, &solver->service) != MMS_OK ||
         solver->service.h.size != bytes || solver->service.h.major != 1 || solver->service.h.minor != 0) {
         delete solver;
@@ -51,31 +41,27 @@ MmsResult MMS_CALL Start(void* user) {
         "\"label\":{\"zh\":\"子步\",\"en\":\"Substeps\",\"ja\":\"サブステップ\"},"
         "\"default\":2,\"min\":1,\"max\":8}]}";
     solver.schema = schema;
-    const MmsPhysicsSolverWithSettingsV1 table{
-        {{sizeof(MmsPhysicsSolverWithSettingsV1), 1, MMS_PHYSICS_BACKEND_SETTINGS_MINOR},
+    const MmsPhysicsSolverV1 table{
+        {sizeof(MmsPhysicsSolverV1), 1, 0},
             MMS_PHYSICS_CAP_SPHERE | MMS_PHYSICS_CAP_ENGINE_SETTINGS |
                 MMS_PHYSICS_CAP_MESH_HULLS, user,
             [](void* context, const MmsPhysicsSceneV1* scene, MmsPhysicsWorld* out) -> MmsResult {
                 auto& solver = *static_cast<Solver*>(context);
-                if (scene->h.major != 1 || scene->bodyCount != 1 || scene->jointCount ||
+                if (scene->h.major != 1 || scene->h.minor != 0 || scene->h.size != sizeof(MmsPhysicsSceneV1) ||
+                    scene->bodyCount != 1 || scene->jointCount ||
                     scene->bodies[0].shape != MMS_PHYSICS_SHAPE_SPHERE ||
                     scene->initialStates[0].id != 1)
                     return MMS_E_ARGUMENT;
-                // A solver that advertised the mesh-hull capability must
-                // receive the extended create scene with the body hull.
-                if (scene->h.size != sizeof(MmsPhysicsSceneV1_1) || scene->h.minor != 1)
+                if (scene->hullCount != 1 || !scene->hulls ||
+                    scene->hulls[0].bodyIndex != 0 || scene->hulls[0].pointCount < 4 ||
+                    !scene->hulls[0].points)
                     return MMS_E_ARGUMENT;
-                const auto* extended = reinterpret_cast<const MmsPhysicsSceneV1_1*>(scene);
-                if (extended->hullCount != 1 || !extended->hulls ||
-                    extended->hulls[0].bodyIndex != 0 || extended->hulls[0].pointCount < 4 ||
-                    !extended->hulls[0].points)
-                    return MMS_E_ARGUMENT;
-                for (uint32_t point = 0; point < extended->hulls[0].pointCount * 3; ++point) {
-                    const float value = extended->hulls[0].points[point];
+                for (uint32_t point = 0; point < scene->hulls[0].pointCount * 3; ++point) {
+                    const float value = scene->hulls[0].points[point];
                     if (!(value == value) || value > 1e9f || value < -1e9f) return MMS_E_ARGUMENT;
                 }
                 ++solver.hullCreates;
-                solver.hullPoints = extended->hulls[0].pointCount;
+                solver.hullPoints = scene->hulls[0].pointCount;
                 const auto body = new (std::nothrow) uint64_t(scene->bodies[0].id);
                 if (!body) return MMS_E_MEMORY;
                 *out = reinterpret_cast<MmsPhysicsWorld>(body);
@@ -96,7 +82,8 @@ MmsResult MMS_CALL Start(void* user) {
             }, [](void* context, MmsPhysicsWorld world) {
                 --static_cast<Solver*>(context)->worlds;
                 delete reinterpret_cast<uint64_t*>(world);
-            }},
+            },
+            nullptr,
         [](void* user) -> const char* {
             return static_cast<Solver*>(user)->schema.c_str();
         },
@@ -107,11 +94,11 @@ MmsResult MMS_CALL Start(void* user) {
             return MMS_OK;
         }};
     auto& service = solver.service;
-    if (service.registerSolver(service.context, &table.base, &solver.registration) != MMS_OK)
+    if (service.registerSolver(service.context, &table, &solver.registration) != MMS_OK)
         return MMS_E_FAILED;
     MmsPhysicsSolverInfoV1 info{{sizeof(info), 1, 0}};
     if (service.querySolver(service.context, solver.registration, &info) != MMS_OK ||
-        info.active || info.capabilities != table.base.capabilities) return MMS_E_FAILED;
+        info.active || info.capabilities != table.capabilities) return MMS_E_FAILED;
     return service.selectSolver(service.context, solver.registration);
 }
 void MMS_CALL Event(void*, const MmsEventV1*) {}

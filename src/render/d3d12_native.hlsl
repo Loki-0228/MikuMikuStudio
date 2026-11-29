@@ -8,11 +8,27 @@ StructuredBuffer<uint> shadowBounds : register(t6);
 SamplerState linearWrap : register(s0);
 SamplerState linearClamp : register(s1);
 cbuffer Draw : register(b0) {
-    row_major float4x4 worldViewProjection,worldView;
-    float4 lightDirection,lightColor,materialAmbient,emissive,specular,outlineViewport,flags;
-    row_major float4x4 previousWorldViewProjection,motionWorldViewProjection,previousWorldView;
-    row_major float4x4 shadowProjection,shadowToNative;
-    float4 toonColor,lightSpecular,lighting;
+    row_major float4x4 worldViewProjection : packoffset(c0);
+    row_major float4x4 worldView : packoffset(c4);
+    float4 lightDirection : packoffset(c8);
+    float4 lightColor : packoffset(c9);
+    float4 materialAmbient : packoffset(c10);
+    float4 emissive : packoffset(c11);
+    float4 specular : packoffset(c12);
+    float4 outlineViewport : packoffset(c13);
+    float4 flags : packoffset(c14);
+    row_major float4x4 previousWorldViewProjection : packoffset(c15);
+    row_major float4x4 motionWorldViewProjection : packoffset(c19);
+    row_major float4x4 previousWorldView : packoffset(c23);
+    row_major float4x4 shadowProjection : packoffset(c27);
+    row_major float4x4 shadowToNative : packoffset(c31);
+    float4 toonColor : packoffset(c35);
+    float4 lightSpecular : packoffset(c36);
+    float4 lighting : packoffset(c37);
+    uint halfTransparentModel : packoffset(c42.w);
+    float isAccessory : packoffset(c48.w);
+    float4 sphereMultiply : packoffset(c62);
+    float4 sphereAdd : packoffset(c63);
 };
 // Ordered float keys allow min/max reduction of the current skinned vertices.
 uint orderedFloat(float v) { uint b=asuint(v);return (b&0x80000000)?~b:(b^0x80000000); }
@@ -91,7 +107,7 @@ Pixel ps(MmsDx12GeometryVaryings i) {
     float amount=dot(normal,-direction)*.5+.5;
     float3 toon=toonMap.Sample(linearClamp,float2(.5,1-saturate(amount))).rgb;
     const float4 textureColor = diffuseMap.Sample(linearWrap, i.uv);
-    const float alpha = textureColor.a * materialAmbient.a;
+    float alpha = textureColor.a * materialAmbient.a;
     // DX9 clamps material ambient + emissive before texture modulation in both paths.
     float3 color = saturate(materialAmbient.rgb * lightColor.rgb + emissive.rgb) * textureColor.rgb;
     float visibility=1;
@@ -99,10 +115,17 @@ Pixel ps(MmsDx12GeometryVaryings i) {
         visibility=min(saturate(dot(normal,-direction)*3),lighting.y!=0?shadowVisibility(i.shadowPosition):1);
     } else color*=toon;
     if(flags.y!=0) {
-        float2 uv=flags.y==3 ? i.additionalUv.xy : float2(normal.x*.5+.5,.5-normal.y*.5);
-        float3 sphere=sphereMap.Sample(linearWrap,uv).rgb;
-        color=flags.y==2 ? color+sphere : color*sphere;
+        // DX9 generates model sphere coordinates per vertex, before interpolation.
+        float2 sphereNormal = isAccessory ? normal.xy : i.normal.xy;
+        float2 uv = flags.y == 3 ? i.additionalUv.xy : sphereNormal * float2(.5, -.5) + .5;
+        float4 sphere = sphereMap.Sample(linearWrap, uv);
+        float weight = sphereMultiply.a + sphereAdd.a;
+        float3 tinted = sphere.rgb * sphereMultiply.rgb + sphereAdd.rgb;
+        color = flags.y == 2 ? color + tinted * weight : color * lerp(1, tinted, weight);
+        // Both the additive and multiplicative model stages modulate coverage.
+        if (!isAccessory) alpha *= sphere.a;
     }
+    if (halfTransparentModel) alpha = .5;
     float power=specular.w==0?.1:specular.w;
     float3 highlight=saturate(specular.rgb*lightSpecular.rgb*pow(saturate(dot(normal,normalize(-direction+normalize(i.eye)))),power));
     if(lighting.x!=0) color=color*lerp(toonColor.rgb,1,visibility)+highlight*visibility;

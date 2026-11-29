@@ -31,14 +31,14 @@ template<class T>bool Unchanged(const T& out){const auto before=Poison<T>();retu
 enum Op{Query,Caps,Capture,SourceInfo,SourceModel,SourceBone,Evaluate,FrameInfo,FrameModel,Read,Retain,Release,Count};
 struct Fake {
     struct Slot{MmsHandle handle=0;bool frame=false;uint64_t capture=0,frameId=0;MmsTime time{0,1};};
-    MmsEvaluationApiV1_4 table{};std::array<Slot,128> slots{};
+    MmsEvaluationApiV1 table{};std::array<Slot,128> slots{};
     std::array<unsigned,Count> calls{};std::array<MmsResult,Count> results{};std::array<int,Count> throws{},bad{};
     std::thread::id ui=std::this_thread::get_id();uint64_t identity=0,next=100,serial=1;
     uint32_t queryMajor=0,queryMinor=0,queryBytes=0,supported=MMS_EVALUATION_SCENE_SKELETON;
     bool queriedName=false;MmsEvaluationSceneQueryV1 captureQuery{};MmsEvaluationFrameQueryV1 frameQuery{};
     MmsHandle lastIssued=0,lastReleased=0;static constexpr MmsHandle illegal=0xfedcba9876543210ull;
     explicit Fake(uint64_t id=0):identity(id){
-        table.h={sizeof(table),1,4};table.context=this;
+        table.h={sizeof(table),1,0};table.context=this;
         table.getCapabilities=[](void*,MmsEvaluationCapsV1*){return MMS_E_UNSUPPORTED;};
         table.createSource=[](void*,const MmsEvaluationSourceQueryV1*,MmsHandle*){return MMS_E_UNSUPPORTED;};
         table.describeSource=[](void*,MmsHandle,MmsEvaluationSourceInfoV1*){return MMS_E_UNSUPPORTED;};
@@ -46,10 +46,10 @@ struct Fake {
         table.sampleBone=[](void*,MmsHandle,MmsId,MmsTime,MmsBoneChannelsV1*){return MMS_E_UNSUPPORTED;};
         table.retain=DoRetain;table.release=DoRelease;
         table.createSourceChannels=[](void*,const MmsEvaluationSourceQueryV1*,uint32_t,MmsHandle*){return MMS_E_UNSUPPORTED;};
-        table.describeSourceChannels=[](void*,MmsHandle,MmsEvaluationSourceInfoV1_1*){return MMS_E_UNSUPPORTED;};
+        table.describeSourceChannels=[](void*,MmsHandle,MmsEvaluationSourceInfoV1*){return MMS_E_UNSUPPORTED;};
         table.morphAt=[](void*,MmsHandle,uint32_t,MmsEvaluationMorphV1*){return MMS_E_UNSUPPORTED;};
         table.sampleMorph=[](void*,MmsHandle,MmsId,MmsTime,MmsMorphWeightV1*){return MMS_E_UNSUPPORTED;};
-        table.describeSourceDisplay=[](void*,MmsHandle,MmsEvaluationSourceInfoV1_2*){return MMS_E_UNSUPPORTED;};
+        table.describeSourceDisplay=[](void*,MmsHandle,MmsEvaluationSourceInfoV1*){return MMS_E_UNSUPPORTED;};
         table.ikAt=[](void*,MmsHandle,uint32_t,MmsEvaluationIkV1*){return MMS_E_UNSUPPORTED;};
         table.selectorAt=[](void*,MmsHandle,uint32_t,MmsEvaluationSelectorV1*){return MMS_E_UNSUPPORTED;};
         table.sampleVisibility=[](void*,MmsHandle,MmsTime,MmsDisplayStateV1*){return MMS_E_UNSUPPORTED;};
@@ -137,7 +137,7 @@ static_assert(noexcept(std::declval<sdk::EvaluationSceneFrame&>().Release()));
 
 void Negotiation(){
     stage="negotiation";Fake a(1000),b(2000);auto service=Service(a);const auto original=service.api();
-    CHECK(a.queriedName&&a.queryMajor==1&&a.queryMinor==4&&a.queryBytes==sizeof(MmsEvaluationApiV1_4));
+    CHECK(a.queriedName&&a.queryMajor==1&&a.queryMinor==0&&a.queryBytes==sizeof(MmsEvaluationApiV1));
     auto host=b.Host();host.h.size=0;CHECK(sdk::EvaluationServices::Query(host,service)==MMS_E_VERSION);CHECK(Same(service.api(),original));
     host=b.Host();host.h.major=2;CHECK(sdk::EvaluationServices::Query(host,service)==MMS_E_VERSION);CHECK(Same(service.api(),original));
     host=b.Host();host.queryService=nullptr;CHECK(sdk::EvaluationServices::Query(host,service)==MMS_E_ARGUMENT);CHECK(Same(service.api(),original));
@@ -148,10 +148,11 @@ void Negotiation(){
     const auto valid=b.table;
     b.table.h.size=sizeof(b.table)-1;CHECK(sdk::EvaluationServices::Query(b.Host(),service)==MMS_E_VERSION);CHECK(Same(service.api(),original));
     b.table=valid;b.table.h.major=2;CHECK(sdk::EvaluationServices::Query(b.Host(),service)==MMS_E_VERSION);
-    b.table=valid;b.table.h.minor=3;CHECK(sdk::EvaluationServices::Query(b.Host(),service)==MMS_E_VERSION);
-    using Remove=void(*)(MmsEvaluationApiV1_4&);
+    b.table=valid;b.table.h.minor=3;CHECK(sdk::EvaluationServices::Query(b.Host(),service)==MMS_OK);CHECK(service.api().h.minor==0);
+    const auto updated=service.api();
+    using Remove=void(*)(MmsEvaluationApiV1&);
     const Remove remove[]={
-#define MISSING(member) [](MmsEvaluationApiV1_4& table){table.member=nullptr;}
+#define MISSING(member) [](MmsEvaluationApiV1& table){table.member=nullptr;}
         MISSING(getCapabilities),MISSING(createSource),MISSING(describeSource),MISSING(boneAt),MISSING(sampleBone),MISSING(retain),MISSING(release),
         MISSING(createSourceChannels),MISSING(describeSourceChannels),MISSING(morphAt),MISSING(sampleMorph),MISSING(describeSourceDisplay),
         MISSING(ikAt),MISSING(selectorAt),MISSING(sampleVisibility),MISSING(sampleIk),MISSING(sampleParent),MISSING(sampleParentState),
@@ -159,7 +160,7 @@ void Negotiation(){
         MISSING(evaluateFrame),MISSING(describeFrame),MISSING(frameModelAt),MISSING(readBonePose)
 #undef MISSING
     };
-    for(auto erase:remove){b.table=valid;erase(b.table);CHECK(sdk::EvaluationServices::Query(b.Host(),service)==MMS_E_UNSUPPORTED);CHECK(Same(service.api(),original));}
+    for(auto erase:remove){b.table=valid;erase(b.table);CHECK(sdk::EvaluationServices::Query(b.Host(),service)==MMS_E_UNSUPPORTED);CHECK(Same(service.api(),updated));}
     b.table=valid;b.table.h.minor=5;b.table.h.size+=8;CHECK(sdk::EvaluationServices::Query(b.Host(),service)==MMS_OK);CHECK(service.api().context==&b);
     MmsEvaluationSceneCapsV1 caps{};CHECK(service.Capabilities(caps)==MMS_OK);CHECK(caps.flags==MMS_EVALUATION_SCENE_SKELETON&&caps.maxWorkspaceBytes==128);
     b.supported=0;CHECK(service.Capabilities(caps)==MMS_OK);CHECK(caps.flags==0);sdk::EvaluationSceneSource absent;
@@ -281,7 +282,7 @@ void ReleaseAndTransfer(){
     {sdk::EvaluationSceneSource owner;CHECK(service.Capture(owner)==MMS_OK);abandoned=owner.get();fake.results[Release]=MMS_E_BUSY;}
     CHECK(fake.calls[Release]==beforeFailure+1&&fake.Find(abandoned));fake.results[Release]=MMS_OK;
     CHECK(Fake::DoRelease(&fake,abandoned)==MMS_OK); // Destructor tries once, without an invisible retry registry.
-    MmsHandle detached=0;MmsEvaluationApiV1_4 detachedTable{};const auto beforeDetach=fake.calls[Release];
+    MmsHandle detached=0;MmsEvaluationApiV1 detachedTable{};const auto beforeDetach=fake.calls[Release];
     {sdk::EvaluationSceneSource owner;CHECK(service.Capture(owner)==MMS_OK);detachedTable=owner.api();detached=owner.detach();CHECK(!owner&&owner.api().context==nullptr);}
     CHECK(detached&&fake.calls[Release]==beforeDetach&&fake.Find(detached));CHECK(detachedTable.release(detachedTable.context,detached)==MMS_OK);
     sdk::EvaluationSceneSource frameSource;CHECK(service.Capture(frameSource)==MMS_OK);sdk::EvaluationSceneFrame frame;CHECK(frameSource.Evaluate({0,1},frame)==MMS_OK);
@@ -303,12 +304,12 @@ void ThreadAuthority(){
 
 struct MeshFake : Fake {
     enum MeshOp {MeshCaps,MeshInfo,Indices,Materials,BindVertices,Vertices,MeshOpCount};
-    MmsEvaluationApiV1_5 mesh{};
+    MmsEvaluationApiV1 mesh{};
     std::array<MmsResult,MeshOpCount> meshResults{};
     std::array<unsigned,MeshOpCount> meshCalls{};
     int fault=0;MmsResult queryResult=MMS_OK;
     MeshFake(){
-        std::memcpy(&mesh,&table,sizeof(table));mesh.h={sizeof(mesh),1,5};
+        std::memcpy(&mesh,&table,sizeof(table));mesh.h={sizeof(mesh),1,0};
         mesh.getMeshCapabilities=Caps15;mesh.createMeshSceneSource=Create15;
         mesh.describeMesh=Info15;mesh.readMeshIndices=Indices15;mesh.readMeshMaterials=Materials15;
         mesh.readMeshBindVertices=Bind15;mesh.readMeshVertices=Vertices15;
@@ -359,7 +360,7 @@ static_assert(!std::is_move_assignable_v<sdk::EvaluationMeshSource> && !std::is_
 void MeshSdk(){
     stage="mesh sdk";MeshFake fake;sdk::EvaluationMeshServices service;
     CHECK(sdk::EvaluationMeshServices::Query(fake.MeshHost(),service)==MMS_OK&&service.ready());
-    CHECK(fake.queryMajor==1&&fake.queryMinor==5&&fake.queryBytes==sizeof(MmsEvaluationApiV1_5)&&fake.queriedName);
+    CHECK(fake.queryMajor==1&&fake.queryMinor==0&&fake.queryBytes==sizeof(MmsEvaluationApiV1)&&fake.queriedName);
     MmsEvaluationMeshCapsV1 caps{};CHECK(service.Capabilities(caps)==MMS_OK&&caps.maxItemsPerRead==4&&caps.flags==3);
     sdk::EvaluationMeshSource source;CHECK(service.Capture(source)==MMS_OK&&source.get()!=0);
     MmsEvaluationMeshInfoV1 info{};CHECK(source.MeshInfo(0,info)==MMS_OK&&info.vertexCount==4&&info.indexCount==6&&info.additionalUvCount==1);
@@ -395,15 +396,15 @@ void MeshSdk(){
     CHECK(movedFrame.Release()==MMS_OK&&retainedFrame.Release()==MMS_OK&&fake.Live()==0);
     sdk::EvaluationMeshServices preserved=service;fake.queryResult=MMS_E_UNSUPPORTED;
     CHECK(sdk::EvaluationMeshServices::Query(fake.MeshHost(),preserved)==MMS_E_UNSUPPORTED&&preserved.ready()&&preserved.api().context==service.api().context);
-    Fake oldHost;sdk::EvaluationMeshServices missing;CHECK(sdk::EvaluationMeshServices::Query(oldHost.Host(),missing)==MMS_E_VERSION&&!missing.ready());
+    Fake oldHost;sdk::EvaluationMeshServices missing;CHECK(sdk::EvaluationMeshServices::Query(oldHost.Host(),missing)==MMS_E_UNSUPPORTED&&!missing.ready());
 }
 
 struct MaterialFake : MeshFake {
-    MmsEvaluationApiV1_6 material{};
+    MmsEvaluationApiV1 material{};
     MmsResult capsResult=MMS_OK,idResult=MMS_OK,readResult=MMS_OK;
     int materialFault=0;unsigned materialCapsCalls=0,materialIdCalls=0,materialReadCalls=0;
     MaterialFake(){
-        std::memcpy(&material,&mesh,sizeof(mesh));material.h={sizeof(material),1,6};
+        std::memcpy(&material,&mesh,sizeof(mesh));material.h={sizeof(material),1,0};
         material.getMaterialCapabilities=Caps16;material.createMaterialSceneSource=Create16;
         material.materialAt=At16;material.readFrameMaterials=Read16;
     }
@@ -443,19 +444,18 @@ static_assert(!std::is_move_assignable_v<sdk::EvaluationMaterialSource> && !std:
 void MaterialSdk(){
     stage="material sdk";MaterialFake fake;sdk::EvaluationMaterialServices service;
     CHECK(sdk::EvaluationMaterialServices::Query(fake.MaterialHost(),service)==MMS_OK&&service.ready());
-    CHECK(fake.queryMajor==1&&fake.queryMinor==6&&fake.queryBytes==sizeof(MmsEvaluationApiV1_6)&&fake.queriedName);
+    CHECK(fake.queryMajor==1&&fake.queryMinor==0&&fake.queryBytes==sizeof(MmsEvaluationApiV1)&&fake.queriedName);
     MmsEvaluationMaterialCapsV1 caps{};CHECK(service.Capabilities(caps)==MMS_OK&&caps.flags==7&&caps.maxItemsPerRead==4);
     sdk::EvaluationMaterialSource source;CHECK(service.Capture(source,1234)==MMS_OK&&source.get());
     CHECK(fake.captureQuery.maxRetainedBytes==1234&&source.Mesh().get()==source.get());
     CheckApiTable(source.api(),fake.material);
-    CheckApiTable(source.Mesh().api(),fake.mesh);
-    CheckApiTable(sdk::evaluation_detail::Prefix(source.Mesh().api()),fake.table);
+    CheckApiTable(source.Mesh().api(),fake.material);
     MmsEvaluationMaterialIdV1 id{};CHECK(source.MaterialAt(0,1,id)==MMS_OK&&id.index==1&&id.material.lo==100&&id.material.hi==201);
     MmsEvaluationMeshInfoV1 info{};CHECK(source.Mesh().MeshInfo(0,info)==MMS_OK&&info.materialCount==2);
     std::vector<uint32_t> indices;CHECK(source.Mesh().ReadIndices(0,0,3,indices)==MMS_OK&&indices==std::vector<uint32_t>({0,1,2}));
     sdk::EvaluationMaterialFrame frame;CHECK(source.Evaluate({1,2},frame)==MMS_OK&&frame.Mesh().get()==frame.get());
     CheckApiTable(frame.api(),fake.material);
-    CheckApiTable(frame.Mesh().api(),fake.mesh);
+    CheckApiTable(frame.Mesh().api(),fake.material);
     MmsEvaluationScenePoseV1 pose{};CHECK(frame.Mesh().ReadBonePose(0,0,pose)==MMS_OK);
     std::vector<MmsEvaluationMaterialV1> values;CHECK(frame.ReadMaterials(0,0,2,values)==MMS_OK&&values.size()==2);
     CHECK(values[1].index==1&&values[1].material.hi==201&&values[1].flags==MMS_EVALUATION_MATERIAL_FORMAT_PMX&&values[1].nativeDiffuse[0]==1.5f);
@@ -483,7 +483,7 @@ void MaterialSdk(){
     sdk::EvaluationMaterialServices preserved=service;fake.queryResult=MMS_E_VERSION;
     CHECK(sdk::EvaluationMaterialServices::Query(fake.MaterialHost(),preserved)==MMS_E_VERSION&&preserved.ready()&&preserved.api().context==service.api().context);
     fake.queryResult=MMS_OK;sdk::EvaluationMeshServices fallback;CHECK(sdk::EvaluationMeshServices::Query(fake.MeshHost(),fallback)==MMS_OK&&fallback.ready());
-    Fake oldHost;sdk::EvaluationMaterialServices absent;CHECK(sdk::EvaluationMaterialServices::Query(oldHost.Host(),absent)==MMS_E_VERSION&&!absent.ready());
+    Fake oldHost;sdk::EvaluationMaterialServices absent;CHECK(sdk::EvaluationMaterialServices::Query(oldHost.Host(),absent)==MMS_E_UNSUPPORTED&&!absent.ready());
 }
 } // namespace
 int main(){

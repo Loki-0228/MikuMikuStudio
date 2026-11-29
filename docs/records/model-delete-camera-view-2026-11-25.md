@@ -57,7 +57,7 @@
 | 编号 | 发现 | 状态 |
 | --- | --- | --- |
 | P1 | 删除附件 473 的历史路径没有重放 legacy 尾段（`command_control_450.cpp:1015-1124`）：缺 `RebuildCameraModePanel`（重采样相机键、刷新灯光/自阴影/重力/附件跟踪）、`PostModelReload2`、`GlobalTrackSelected(Camera)=0`、`RefreshRequest(-1)`、`PostLanguageSweep2` 与 combo 471 的 `CBN_SELCHANGE` 重同步。用户可见：时间轴轨道高亮与相机面板状态不跟随；legacy 会丢弃未注册的相机编辑，是否要复刻需要决定 | 未修，待决策 |
-| P2 | 撤销删除模型 / 重做模型导入回到模型面板时，只做 `PostLoadInit`/`RefreshBoneModePanel`/`PostModelReload2`，没有重放 `EnterModelModePanel`：缺 `CarryEyeForFocusChange` 取景补偿（撤销后画面按相机枢轴跳）、灯光/自阴影/重力/附件轨道刷新，重做导入也不经过 `enterImportedModelPanel`。原版 MMD 不能撤销模型删除（实测撤销按钮禁用），所以这不算与本体不一致，属 MMS 新增能力内部的不一致 | 未修，建议后续 |
+| P2 | MMS 撤销删除当前编辑模型时需要恢复删除前的自由视角。重做模型导入时的面板切换，以及灯光、自阴影、重力和附件轨道的刷新需另行验证。原版 MMD 的删除操作不可撤销。 | 2026-11-28 已修复撤销删除时的自由视角。每次实际移除正在编辑的模型时记录旋转、平移、距离、视野和投影模式，重新选中该模型后恢复。普通 DX12 启动验证两轮撤销均还原删前画面，D3D9 后缓冲中两轮模型轮廓也完全重合。[DX12 实测](../../build/model-view-history-20261128/after/delete-view-qofgixjc/summary.json) · [D3D9 实测](../../build/model-view-history-20261128/device-dx9/delete-confirm-yf5aih2l/model/probe.log) · [相机键与重做前视角](../../build/model-view-history-20261128/matrix.log) |
 | P3 | 删除模型路径仍缺 legacy `ApplyModelComboSelection` 末尾的 `PostLanguageSweep2`（只影响上下面板带失效，不改变取景）；相机模式下 `mainModelComboSelection` 恒写 0（`scene_history_ui.cpp`），legacy `ResolveModelComboSelection` 会保留记住行，影响之后从相机切回模型的默认选中行，影响低 | 已修主体，余项未修 |
 | P4 | 普通导入路径未启用菜单 0x120/0x121（模型描画順/計算順），legacy `add_model.cpp` 有；需实机确认菜单是否保持灰色 | 未修，待确认 |
 

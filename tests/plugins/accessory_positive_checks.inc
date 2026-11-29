@@ -1,8 +1,8 @@
 MmsResult QueryPositiveAuthoring(Probe& p) {
-    static_assert(offsetof(MmsEvaluationApiV1_30, replacePositiveAccessoryMotionCurves) ==
-        sizeof(MmsEvaluationApiV1_29));
-    static_assert(sizeof(MmsEvaluationApiV1_30) == 672);
-    struct Previous { MmsEvaluationApiV1_29 api; uint64_t canary = 91; } previous;
+    static_assert(offsetof(MmsEvaluationApiV1, replacePositiveAccessoryMotionCurves) ==
+        sizeof(MmsEvaluationApiV1));
+    static_assert(sizeof(MmsEvaluationApiV1) == 672);
+    struct Previous { MmsEvaluationApiV1 api; uint64_t canary = 91; } previous;
     const auto query = [&](uint16_t minor, uint32_t bytes, void* out) {
         return p.host->queryService(p.host->context, EvaluationService, 1, minor, bytes, out);
     };
@@ -10,11 +10,11 @@ MmsResult QueryPositiveAuthoring(Probe& p) {
         query(30, sizeof(previous.api), &previous) != MMS_E_ARGUMENT || previous.canary != 91 ||
         query(30, sizeof(p.authoring), &p.authoring) != MMS_OK || !p.authoring.replacePositiveAccessoryMotionCurves)
         return p.Fail("accessory positive negotiation did not protect 1.29 or install 1.30");
-    MmsEvaluationApiV1_4 newest{}, old{};
+    MmsEvaluationApiV1 newest{}, old{};
     std::memcpy(&newest, &p.authoring, sizeof(newest));
     std::memcpy(&old, &previous.api, sizeof(old));
     MmsEvaluationCapsV1 caps{}, oldCaps{};
-    if (newest.h.size != sizeof(p.authoring) || newest.h.minor != 30 || newest.context != p.base.context ||
+    if (newest.h.size != sizeof(p.authoring) || newest.h.minor != 30 || newest.context != p.context ||
         newest.getCapabilities(newest.context, &caps) != MMS_OK || old.getCapabilities(old.context, &oldCaps) != MMS_OK ||
         (caps.flags ^ oldCaps.flags) != MMS_EVALUATION_CAP_ACCESSORY_POSITIVE_CURVE_WRITE ||
         !(caps.flags & MMS_EVALUATION_CAP_ACCESSORY_POSITIVE_CURVE_WRITE))
@@ -63,7 +63,7 @@ struct PositiveEdit {
 };
 
 MmsResult WritePositive(const Probe& p, MmsHandle source, const MmsPositiveAccessoryCurvesV1& request) {
-    return p.authoring.replacePositiveAccessoryMotionCurves(p.base.context, source, &request);
+    return p.authoring.replacePositiveAccessoryMotionCurves(p.context, source, &request);
 }
 
 MmsResult CheckLivePosition(const Probe& p, float expected) {
@@ -125,11 +125,11 @@ MmsResult CheckEditedPositive(const Probe& p, MmsHandle source, const SceneObjec
     const auto exact = [&](size_t index) { return authored ? expected[index] : raw(index); };
     const size_t skip = signedRows ? 0 : 2;
     MmsAccessoryMotionSourceInfoV1 info{};
-    if (const auto status = p.api.describeAccessoryMotion(p.base.context, source, &info)) return status;
+    if (const auto status = p.api.describeAccessoryMotion(p.context, source, &info)) return status;
     if (!HeaderValid<MmsAccessoryMotionSourceInfoV1>(info.h) || !Equal(info.object, objects.accessory) ||
         info.keyCount != frames.size() - skip) return p.Fail("accessory native registration mirror is not the lane frame union");
     std::array<MmsAccessoryMotionKeyV1, frames.size()> rows{};
-    if (const auto status = p.api.readAccessoryMotionKeys(p.base.context, source, 0, info.keyCount, rows.data())) return status;
+    if (const auto status = p.api.readAccessoryMotionKeys(p.context, source, 0, info.keyCount, rows.data())) return status;
     for (size_t i = skip; i < frames.size(); ++i) {
         const auto& row = rows[i - skip];
         const auto flags = frames[i] < 0 || frames[i] == 10 ? MMS_MOTION_KEY_SELECTED : 0u;
@@ -158,7 +158,7 @@ MmsResult RejectPositive(Probe& p) {
     if (const auto status = p.ReadScene(p.first, false)) return status;
     if (const auto status = p.Capture(p.first.accessory, p.original.handle)) return status;
     if (const auto status = CheckOriginalPositive(p, p.original.handle, p.first)) return status;
-    if (const auto status = p.api.describeAccessoryMotion(p.base.context, p.original.handle, &p.originalInfo)) return status;
+    if (const auto status = p.api.describeAccessoryMotion(p.context, p.original.handle, &p.originalInfo)) return status;
     if (const auto status = CheckLivePosition(p, -5)) return status;
     PositiveEdit edit(p.first);
     auto rejected = [&](MmsResult expected, const char* label) {
@@ -189,7 +189,7 @@ MmsResult RejectPositive(Probe& p) {
     Lease current{p.base};
     if (const auto status = p.Capture(p.first.accessory, current.handle)) return status;
     MmsAccessoryMotionSourceInfoV1 untouched{};
-    if (const auto status = p.api.describeAccessoryMotion(p.base.context, current.handle, &untouched)) return status;
+    if (const auto status = p.api.describeAccessoryMotion(p.context, current.handle, &untouched)) return status;
     if (untouched.sceneRevision != p.originalInfo.sceneRevision)
         return p.Fail("rejected accessory edit changed the current scene revision");
     if (const auto status = CheckOriginalPositive(p, current.handle, p.first)) return status;
@@ -220,7 +220,7 @@ MmsResult CheckPositiveStage(Probe& p, unsigned stage) {
             return p.Fail("replaying a replacement using its old accessory source was not rejected");
         if (const auto status = source.Close()) return status;
         if (const auto status = p.Capture(objects.accessory, source.handle)) return status;
-        if (stage == 2 && p.base.retain(p.base.context, source.handle, &p.authoredPositive.handle) != MMS_OK)
+        if (stage == 2 && p.retain(p.context, source.handle, &p.authoredPositive.handle) != MMS_OK)
             return p.Fail("could not retain the edited accessory track for later scene replacement");
     } else if (stage == 3 || stage == 10 || stage == 13) {
         const auto remove = PositiveEdit::Remove();

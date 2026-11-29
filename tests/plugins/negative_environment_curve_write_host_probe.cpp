@@ -23,7 +23,7 @@ constexpr uint64_t Canary = UINT64_C(0x19f3c7fdaabd98a1);
 constexpr int64_t Large = INT64_C(1) << 56;
 
 struct Lease {
-    explicit Lease(const MmsEvaluationApiV1_4& table) : api(table) {}
+    explicit Lease(const MmsEvaluationApiV1& table) : api(table) {}
     ~Lease() { Close(); }
     Lease(const Lease&) = delete;
     Lease& operator=(const Lease&) = delete;
@@ -33,22 +33,22 @@ struct Lease {
         if (!status) handle = 0;
         return status;
     }
-    const MmsEvaluationApiV1_4& api;
+    const MmsEvaluationApiV1& api;
     MmsHandle handle = 0;
 };
 
 struct Probe {
     explicit Probe(const MmsHostV1* api) : host(api), original(scene), savedSource(scene) {}
     const MmsHostV1* host;
-    MmsEvaluationApiV1_4 scene{};
-    MmsEvaluationApiV1_23 curves;
+    MmsEvaluationApiV1 scene{};
+    MmsEvaluationApiV1 curves;
     Lease original, savedSource;
     MmsEnvironmentMotionInfoV1 originalInfo{}, savedInfo{};
     HWND window = nullptr;
     HMODULE module = nullptr;
     unsigned opened = 0, saved = 0, committed = 0;
 
-    const MmsEvaluationApiV1_21& Read() const { return curves.base.base; }
+    const MmsEvaluationApiV1& Read() const { return curves.base; }
     void Log(const char* text) const { host->log(host->context, 1, {text, std::strlen(text)}); }
     MmsResult Fail(const char* text, MmsResult status = MMS_E_FAILED) const {
         char line[288];
@@ -326,14 +326,14 @@ MmsResult MMS_CALL Create(const MmsHostV1* host, const MmsCreateInfoV1*, void** 
 }
 
 MmsResult MMS_CALL Start(void* state) {
-    static_assert(offsetof(MmsEvaluationApiV1_23, replaceNegativeEnvironmentCurves) == sizeof(MmsEvaluationApiV1_22));
+    static_assert(offsetof(MmsEvaluationApiV1, replaceNegativeEnvironmentCurves) == sizeof(MmsEvaluationApiV1));
     static_assert(sizeof(MmsEnvironmentCurvePointV1) == 56 && sizeof(MmsEnvironmentCurveLaneV1) == 40 &&
                   sizeof(MmsEnvironmentCurveEditV1) == 40 && sizeof(MmsEnvironmentCurveReplaceV1) == 40);
     auto& p = *static_cast<Probe*>(state);
     const auto query = [&](uint32_t minor, uint32_t bytes, void* out) {
         return p.host->queryService(p.host->context, Service, 1, minor, bytes, out);
     };
-    struct Previous { MmsEvaluationApiV1_22 api; uint64_t guard = Canary; } previous;
+    struct Previous { MmsEvaluationApiV1 api; uint64_t guard = Canary; } previous;
     if (query(22, sizeof(previous.api), &previous) != MMS_OK || previous.guard != Canary)
         return p.Fail("environment 1.22 sized prefix negotiation failed");
     std::array<unsigned char, sizeof(previous)> before{};

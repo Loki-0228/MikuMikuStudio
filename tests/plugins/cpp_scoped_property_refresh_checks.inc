@@ -42,7 +42,7 @@ struct Host {
     const MmsHandle prefix, property, seed;
     MmsHandle next;
     MmsHostV1 host{};
-    MmsUiPropertyRefreshApiV1_1 table{};
+    MmsUiPropertyRefreshApiV1 table{};
     MmsUiPropertyRefreshApiV1 legacy{};
     MmsUiRefreshApiV1 refresh{};
     MmsUiPropertyRefreshScopedSubscriptionDescV1 last{};
@@ -199,7 +199,7 @@ struct Host {
 };
 
 static void NegotiationAndEmpty() {
-    static_assert(sizeof(MmsUiPropertyRefreshApiV1) == 64 && sizeof(MmsUiPropertyRefreshApiV1_1) == 88);
+    static_assert(sizeof(MmsUiPropertyRefreshApiV1) == 88);
     static_assert(sizeof(MmsUiPropertyRefreshScopedCapabilitiesV1) == 40 && sizeof(MmsUiPropertyRefreshScopedSubscriptionDescV1) == 96 &&
         sizeof(MmsUiPropertyRefreshScopedSubscriptionStateV1) == 176);
     static_assert(!std::is_copy_constructible_v<sdk::ScopedPropertyRefreshSubscription> && !std::is_copy_assignable_v<sdk::ScopedPropertyRefreshSubscription>);

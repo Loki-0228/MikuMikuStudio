@@ -1440,12 +1440,125 @@ void AccessoryOffscreenAssignmentHistoryText() {
           "leave a same-name pass from a different defining FX as edited");
 }
 
+void ModelAssignmentHistoryText() {
+    namespace assignment = mikumikustudio::native_mesh::legacy_mme_assignment_text;
+    const assignment::StableObjectId model{7, 1}, twin{7, 2}, replacement{7, 3}, accessory{7, 4};
+    const assignment::EffectObjects<wchar_t> oldIds{{L"Acs1", accessory}, {L"Pmd2", model}, {L"Pmd3", twin}};
+    const assignment::EffectObjects<wchar_t> liveIds{
+        {L"Pmd1", twin}, {L"Pmd2", replacement}, {L"Pmd3", model}, {L"Acs4", accessory}};
+    const std::wstring old = L"[Object]\nAcs1=light.x\nPmd2=tree.pmx\nPmd3=tree.pmx\n"
+        L"[Effect]\nPmd2=body.fx\nPmd2[1]=\u679d.fx\nPmd2[1].show=false\nPmd3=twin.fx\nAcs1=light.fx\n"
+        L"[Effect@Map]\nOwner=Pmd2[1]\nAcs1[0]=shadow.fx\nPmd3=branch.fx\n"
+        L"[Effect@Map(1)]\nOwner=Acs1\nPmd2[2]=target.fx\nPmd3=old-twin.fx\n";
+    const std::wstring objects = L"\ufeff[Object]\nPmd1=tree.pmx\nPmd2=tree.pmx\nPmd3=tree.pmx\nAcs4=light.x\n";
+    const std::wstring pages =
+        L"[Effect@Map]\nOwner=Acs4\nPmd3[2]=none\nPmd1=edited-twin.fx\n"
+        L"[Effect@Map(1)]\nOwner=Pmd3[1]\nAcs4[0]=none\nPmd1=none\nPmd2=new-object.fx\n";
+    const std::wstring live = objects + L"[Effect]\nPmd1=edited.fx\nPmd2=new.fx\n"
+        L"Pmd3=none\nPmd3[0].show=true\nAcs4=light.fx\n" + pages;
+    const std::wstring expectedMain = objects + L"[Effect]\nPmd1=edited.fx\nPmd2=new.fx\n"
+        L"Pmd3=body.fx\nPmd3[1]=\u679d.fx\nPmd3[1].show=false\nAcs4=light.fx\n";
+
+    const auto rows = assignment::Capture<wchar_t>(old, L"Pmd2");
+    Check(rows && rows->size() == 3, "capture the model, material FX and hidden subset");
+    const auto main = assignment::Merge<wchar_t>(live, L"Pmd3", *rows);
+    Check(main == expectedMain + pages, "restore only the renumbered model among three instances of the same PMX");
+
+    const auto merged = assignment::MergeOffscreen<wchar_t>(old, *main, oldIds, liveIds, model);
+    Check(merged == expectedMain +
+        L"[Effect@Map]\nOwner=Acs4\nPmd3[2]=target.fx\nPmd1=edited-twin.fx\n"
+        L"[Effect@Map(1)]\nOwner=Pmd3[1]\nAcs4[0]=shadow.fx\nPmd1=branch.fx\nPmd2=new-object.fx\n",
+        "resolve swapped page names by model material or accessory owner and rebase only their retained targets");
+    auto withoutModel = liveIds;
+    withoutModel.erase(L"Pmd3");
+    Check(assignment::MergeOffscreen<wchar_t>(old, live, oldIds, withoutModel, model) == live,
+          "a replacement at the saved ordinal and a same-source twin cannot stand in for the absent model");
+}
+
+void ModelOffscreenRegistrationHistoryText() {
+    namespace assignment = mikumikustudio::native_mesh::legacy_mme_assignment_text;
+    const assignment::StableObjectId model{8, 1}, neighbor{8, 2};
+    const assignment::EffectObjects<char> oldIds{{"Pmd1", model}, {"Pmd2", neighbor}};
+    const assignment::EffectObjects<char> liveIds{{"Pmd3", model}, {"Pmd4", neighbor}};
+    const std::string before = "[Effect]\nPmd1[0]=root.fx\nPmd2=neighbor.fx\n"
+        "[Effect@Layer]\nOwner=Pmd1[0]\nPmd2[1]=child.fx\n"
+        "[Effect@Leaf]\nOwner=Pmd2[1]@Layer\nPmd1[1].show=false\n";
+    const std::string main = "[Effect]\nPmd3[0]=root.fx\nPmd4=neighbor.fx\n";
+    const std::string layer = "[Effect@Layer(1)]\nOwner=Pmd3[0]\nPmd4[1]=child.fx\n";
+    const std::string leaf = "[Effect@Leaf(2)]\nOwner=Pmd4[1]@Layer(1)\nPmd3[1].show=false\n";
+
+    const auto check = [&](const std::string& saved, const std::string& live,
+                           const assignment::EffectObjects<char>& currentIds, bool expected, const char* why) {
+        assignment::OffscreenRegistration progress{0, !expected};
+        const auto merged = assignment::MergeOffscreen<char>(saved, live, oldIds, currentIds, model, &progress);
+        Check(merged == live && progress.awaiting == expected, why);
+    };
+    check(before, main, liveIds, true, "wait for a restored PMX material's root page before the first registration");
+    check(before, main + layer, liveIds, true, "wait for a child page declared by the restored parent material binding");
+    check(before, main + layer + leaf, liveIds, false, "finish when both renumbered levels and their rows are present");
+    check(before, "[Effect]\nPmd3[0]=different.fx\nPmd4=neighbor.fx\n", liveIds, false,
+          "a different defining material effect cannot register the saved root");
+    check(before, main + layer + "[Effect@Layer(2)]\nOwner=Pmd3[0]\nPmd4[1]=child.fx\n", liveIds, false,
+          "two live pages with the same structural owner make the parent and its descendants ambiguous");
+    check(before, main + layer + layer, liveIds, false,
+          "duplicate live headings cannot be resolved by waiting for registration");
+    const assignment::EffectObjects<char> onlyModel{{"Pmd3", model}};
+    check(before, "[Effect]\nPmd3[0]=root.fx\n[Effect@Layer]\nOwner=Pmd3[0]\n", onlyModel, false,
+          "the child belonging to a retired model cannot register");
+    check("[Effect]\nPmd2=neighbor.fx\n[Effect@Other]\nOwner=Pmd2\nPmd2.show=false\n", main, liveIds, false,
+          "an absent neighboring page without a captured row for the restored PMX needs no registration");
+    check("[Effect]\nPmd2=neighbor.fx\n[Effect@Other]\nOwner=Pmd2\nPmd1[0].show=false\n", main, liveIds, true,
+          "wait for an external owner's page with a hidden material on the restored PMX");
+    check("[Effect]\nPmd1[0]=none\n[Effect@Unpinned]\nOwner=Pmd1[0]\nPmd2.show=false\n",
+          "[Effect]\nPmd3[0]=none\n", liveIds, false, "an implicit FX cannot prove a missing page will register");
+    check("[Effect]\nPmd1[0]=main_default\n[Effect@Unpinned]\nOwner=Pmd1[0]\nPmd2.show=false\n",
+          "[Effect]\nPmd3[0]=main_default\n", liveIds, false, "main_default is not a declaring FX path");
+}
+
+void DeepModelOffscreenHistoryText() {
+    namespace assignment = mikumikustudio::native_mesh::legacy_mme_assignment_text;
+    const assignment::StableObjectId model{9, 1};
+    const assignment::EffectObjects<char> oldIds{{"Pmd1", model}}, liveIds{{"Pmd5", model}};
+    constexpr std::size_t depth = 12;
+    const auto page = [](std::size_t level, const std::string& owner) {
+        const auto parent = level ? "@Layer" + std::to_string(level - 1) : std::string{};
+        return "[Effect@Layer" + std::to_string(level) + "]\nOwner=" + owner + "[1]" + parent + "\n";
+    };
+    const auto row = [depth](std::size_t level, const std::string& owner) {
+        if (level + 1 == depth) return owner + "[1].show=false\n";
+        return owner + "[1]=layer" + std::to_string(level + 1) + ".fx\n";
+    };
+    std::string saved = "[Effect]\nPmd1[1]=layer0.fx\n";
+    for (std::size_t level = 0; level < depth; ++level)
+        saved += page(level, "Pmd1") + row(level, "Pmd1");
+
+    std::string live = "[Effect]\nPmd5[1]=layer0.fx\n";
+    assignment::OffscreenRegistration progress;
+    const auto merge = [&] { return assignment::MergeOffscreen<char>(saved, live, oldIds, liveIds, model, &progress); };
+    for (std::size_t level = 0; level < depth; ++level) {
+        const auto pending = merge();
+        Check(pending == live && progress.awaiting && progress.matched == level,
+              "restored material is ready for its next registration round");
+        live += page(level, "Pmd5");
+        const auto changed = merge();
+        live += row(level, "Pmd5");
+        Check(changed == live && progress.matched == level + 1,
+              "each newly registered page receives the saved binding that defines its child");
+    }
+    const auto done = merge();
+    Check(done == live && !progress.awaiting && progress.matched == depth,
+          "twelve registered model material passes converge after restoring the final hidden row");
+}
+
 int main(int argc, char** argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     const auto root = ExecutableDirectory(); const auto cwd = fs::current_path();
     Check(!GetModuleHandleW(L"MMEffect.dll") && !GetModuleHandleW(L"MMHack.dll"), "no third-party MME module loaded");
     AccessoryAssignmentHistoryText();
     AccessoryOffscreenAssignmentHistoryText();
+    ModelAssignmentHistoryText();
+    ModelOffscreenRegistrationHistoryText();
+    DeepModelOffscreenHistoryText();
     if (argc == 2 && std::strcmp(argv[1], "--assignment-history-text") == 0) {
         std::printf("PASS MME assignment history text: %u checks\n", checks);
         return 0;

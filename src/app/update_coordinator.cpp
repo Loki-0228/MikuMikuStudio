@@ -6,6 +6,7 @@
 #include "mikumikustudio/frame_presentation.hpp"
 #include "mikumikustudio/image_sequence_export.hpp"
 #include "mikumikustudio/test_window_mode.hpp"
+#include "mikumikustudio/ui_message.hpp"
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/menu_command_ids.hpp"
 #include "mikumikustudio/panel_controls.hpp"
@@ -36,6 +37,7 @@ struct State {
     double periodRemainder = 0.0;
     unsigned messageDepth = 0;
     bool playbackViewportReady = false, legacyViewportRetry = false;
+    bool deletePromptRepaint = false;
     bool draining = false, frame = false, posted = false, sizeMove = false, repaintOnly = false;
 } state;
 
@@ -81,6 +83,23 @@ double FramePeriod(MMDApp* app) {
 void Wake() {
     if (!state.posted && state.wake) state.posted = PostMessageW(state.wake, kWake, 0, 0) != FALSE;
 }
+void RepaintDeletePrompt() {
+    auto* app = state.app;
+    if (!state.deletePromptRepaint || !app || Running()) return;
+    const HWND dialog = ActiveDeleteConfirmation(app);
+    // HCBT_ACTIVATE can queue the first repaint before MessageBox shows the window.
+    if (dialog && IsWindow(dialog) && (!IsWindowVisible(dialog) || !IsWindowEnabled(dialog))) return;
+    state.deletePromptRepaint = false;
+    if (!dialog || !IsWindow(dialog) || !Displayable(app) || !app->WindowLayoutReady() || app->RecordingWindow() ||
+        app->SceneMutationInProgress() || app->sceneRecoveryPending || plugins::InCallback() ||
+        device_lost_wait::Active()) return;
+
+    // MessageBox owns the pump and disables the editor. Repaint exposed pixels
+    // without advancing playback, running autosave or dispatching queued edits.
+    FrameScope frame;
+    if (!PresentViewportPreview(app) && (D3D12ViewportNeedsRetry() || state.legacyViewportRetry))
+        state.deletePromptRepaint = true; // retry on the next timer tick
+}
 LRESULT CALLBACK WakeProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
     if (message == kPlaybackViewportReady) {
         if (hwnd == state.wake && wp == static_cast<WPARAM>(state.generation)) {
@@ -91,6 +110,7 @@ LRESULT CALLBACK WakeProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
     }
     if (message == kWake || message == WM_TIMER) {
         if (message == kWake) state.posted = false;
+        RepaintDeletePrompt();
         // The outer pump handles ordinary wakes after processing queued input.
         // During native move/size, the OS owns the pump.
         if (state.sizeMove) SafePoint(state.app);
@@ -126,11 +146,16 @@ void Shutdown(MMDApp* app) {
     if (state.waitTimer) CloseHandle(std::exchange(state.waitTimer, nullptr));
     HWND window = state.wake; state.wake = nullptr;
     state.posted = state.sizeMove = state.playbackViewportReady = state.legacyViewportRetry = false;
+    state.deletePromptRepaint = false;
     if (window) {
         KillTimer(window, 1);
         runtime_log::Trace("UpdateCoordinator destroying wake window");
-        DestroyWindow(window);
-        runtime_log::Trace("UpdateCoordinator wake window destroyed");
+        const auto started = Now();
+        const BOOL destroyed = DestroyWindow(window);
+        const DWORD error = destroyed ? ERROR_SUCCESS : GetLastError();
+        const auto elapsed = Now() - started;
+        runtime_log::Trace("UpdateCoordinator wake window destroyed=%d elapsed_ms=%llu error=%lu",
+                           destroyed, static_cast<unsigned long long>(elapsed), error);
     }
 }
 bool Running() { return state.frame || state.draining; }
@@ -142,6 +167,7 @@ FrameScope::~FrameScope() { if (entered_) state.frame = false; }
 
 void RequestViewport(MMDApp* app, bool geometryChanged) {
     if (build_profile::original || !app || state.app != app) return;
+    if (ActiveDeleteConfirmation(app)) state.deletePromptRepaint = true;
     if (geometryChanged) ++state.geometry;
     state.queue.Request({1, state.generation, state.geometry, state.nextTick, native_ui::RenderDirty | native_ui::PresentDirty});
     Wake();

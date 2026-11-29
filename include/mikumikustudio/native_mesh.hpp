@@ -8,7 +8,7 @@
 
 namespace mikumikustudio {
 class MMDApp;
-namespace mdl { struct AccessoryRecord; }
+namespace mdl { struct AccessoryRecord; struct ModelRecord; }
 namespace native_mesh {
 void Initialize(MMDApp*);
 void Shutdown();
@@ -27,11 +27,12 @@ bool UsesCapturedLegacyGeometry(const void* renderObject) noexcept;
 const wchar_t* MaterialName(uint32_t objectId, int material, bool english);
 const wchar_t* MaterialDisplayName(uint32_t objectId, int material, bool english);
 bool DisableMeshEffects(MMDApp*, const std::vector<const void*>& objects, std::string& error);
-struct LegacyAccessoryEffects;
-using LegacyAccessoryEffectsPtr = std::shared_ptr<const LegacyAccessoryEffects>;
-LegacyAccessoryEffectsPtr CaptureLegacyAccessoryEffects(MMDApp&, const mdl::AccessoryRecord&) noexcept;
-void RestoreLegacyAccessoryEffects(MMDApp&, const mdl::AccessoryRecord&, const LegacyAccessoryEffects&) noexcept;
-std::uint64_t MeasureLegacyAccessoryEffects(const LegacyAccessoryEffects&) noexcept;
+struct LegacyObjectEffects;
+using LegacyObjectEffectsPtr = std::shared_ptr<const LegacyObjectEffects>;
+bool CaptureLegacyObjectEffects(MMDApp&, const mdl::AccessoryRecord&, LegacyObjectEffectsPtr& out) noexcept;
+bool CaptureLegacyObjectEffects(MMDApp&, const mdl::ModelRecord&, LegacyObjectEffectsPtr& out) noexcept;
+bool RestoreLegacyObjectEffects(MMDApp&, const LegacyObjectEffects&) noexcept;
+std::uint64_t MeasureLegacyObjectEffects(const LegacyObjectEffects&) noexcept;
 bool ConsumeAssignmentAutosaveCommand(HWND, WPARAM, LPARAM) noexcept;
 void ClearMeshBake(MMDApp*, bool selectedOnly);
 void ClearMeshBakeObjects(MMDApp*, const std::vector<const void*>&);

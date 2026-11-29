@@ -40,7 +40,7 @@ template<class T> static T Poison() { T value; std::memset(&value, 0xa5, sizeof(
 template<class T> static bool Unchanged(const T& value) { const auto before = Poison<T>(); return !std::memcmp(&value, &before, sizeof(value)); }
 template<class T> static bool HeaderOk(const T& value, unsigned minor = 0) { return value.h.size == sizeof(T) && value.h.major == 1 && value.h.minor == minor; }
 static MmsEvaluationSourceQueryV1 Query(uint64_t budget = 0) { return {Header<MmsEvaluationSourceQueryV1>(), object, budget, 0, 0}; }
-static MmsEvaluationApiV1_1 Bind(EvaluationStore& store, EvaluationStore::Client& client) { client.owner = &store; return store.Api11(client); }
+static MmsEvaluationApiV1 Bind(EvaluationStore& store, EvaluationStore::Client& client) { client.owner = &store; return store.Api(client); }
 static MmsBoneChannelsV1 BoneValue(float origin, uint32_t index, double frame) {
     MmsBoneChannelsV1 value{}; value.h = Header<MmsBoneChannelsV1>();
     value.position[0] = origin; value.position[1] = float(frame); value.position[2] = float(index);
@@ -66,14 +66,14 @@ static std::shared_ptr<EvaluationData> Data(const MmsEvaluationSourceQueryV1& qu
     }
     return data;
 }
-static MmsHandle Create(const MmsEvaluationApiV1_1& api, uint32_t channels = both, uint64_t budget = 0) {
+static MmsHandle Create(const MmsEvaluationApiV1& api, uint32_t channels = both, uint64_t budget = 0) {
     const auto query = Query(budget); MmsHandle handle = sentinel;
     CHECK(api.createSourceChannels(api.context, &query, channels, &handle) == MMS_OK && handle && handle != sentinel);
     return handle;
 }
-static MmsEvaluationSourceInfoV1_1 Describe(const MmsEvaluationApiV1_1& api, MmsHandle source) {
-    auto info = Poison<MmsEvaluationSourceInfoV1_1>();
-    CHECK(api.describeSourceChannels(api.context, source, &info) == MMS_OK && HeaderOk(info, 1));
+static MmsEvaluationSourceInfoV1 Describe(const MmsEvaluationApiV1& api, MmsHandle source) {
+    auto info = Poison<MmsEvaluationSourceInfoV1>();
+    CHECK(api.describeSourceChannels(api.context, source, &info) == MMS_OK && HeaderOk(info));
     CHECK(!info.reserved); return info;
 }
 
@@ -84,7 +84,7 @@ static void ChannelSelectionAndLegacyPrefix() {
         out = Data(query, channels, 8192, liveOrigin); return MMS_OK;
     }));
     EvaluationStore::Client client; const auto api = Bind(store, client); const auto legacy = store.Api(client);
-    CHECK(HeaderOk(api, 1) && HeaderOk(legacy) && api.context == legacy.context);
+    CHECK(HeaderOk(api) && HeaderOk(legacy) && api.context == legacy.context);
     MmsEvaluationCapsV1 caps{}; CHECK(api.getCapabilities(api.context, &caps) == MMS_OK && HeaderOk(caps) && caps.flags == both);
     CHECK(legacy.getCapabilities(legacy.context, &caps) == MMS_OK && caps.flags == both);
     MmsEvaluationApiV1 prefix{}; std::memcpy(&prefix, &api, sizeof(prefix));
@@ -101,7 +101,7 @@ static void ChannelSelectionAndLegacyPrefix() {
         // mixed source. Its existing fields keep their original offsets.
         struct Guard { MmsEvaluationSourceInfoV1 info; std::array<unsigned char, 24> tail; } guarded;
         std::memset(&guarded, 0xa5, sizeof(guarded));
-        CHECK(sizeof(guarded.info) == 64 && sizeof(info) == 72);
+        CHECK(sizeof(guarded.info) == 80 && sizeof(info) == 80);
         CHECK(prefix.describeSource(prefix.context, source, &guarded.info) == MMS_OK && HeaderOk(guarded.info));
         for (auto byte : guarded.tail) CHECK(byte == 0xa5);
         CHECK(guarded.info.captureId == info.captureId && guarded.info.boneCount == info.boneCount &&
@@ -194,7 +194,7 @@ static void InvalidInputsAndOwnership() {
     CHECK(api.describeSourceChannels(api.context, source, nullptr) == MMS_E_ARGUMENT);
     CHECK(api.morphAt(api.context, source, 0, nullptr) == MMS_E_ARGUMENT);
     CHECK(api.sampleMorph(api.context, source, MorphId(0), {0, 1}, nullptr) == MMS_E_ARGUMENT);
-    auto info = Poison<MmsEvaluationSourceInfoV1_1>(); auto morph = Poison<MmsEvaluationMorphV1>(); auto weight = Poison<MmsMorphWeightV1>();
+    auto info = Poison<MmsEvaluationSourceInfoV1>(); auto morph = Poison<MmsEvaluationMorphV1>(); auto weight = Poison<MmsMorphWeightV1>();
     CHECK(other.describeSourceChannels(other.context, source, &info) == MMS_E_NOT_FOUND && Unchanged(info));
     CHECK(other.morphAt(other.context, source, 0, &morph) == MMS_E_NOT_FOUND && Unchanged(morph));
     CHECK(other.sampleMorph(other.context, source, MorphId(0), {0, 1}, &weight) == MMS_E_NOT_FOUND && Unchanged(weight));
@@ -352,7 +352,7 @@ static void RetireWithBothChannelsInFlight() {
         std::thread morphWorker([&] { morphResult = api.sampleMorph(api.context, source, MorphId(0), {1, 4}, &weight); });
         CHECK(gate.Wait()); store.Retire(client);
         CHECK(api.release(api.context, source) == MMS_OK && store.HasLeases(client) && client.bytes != 0);
-        auto desc = Poison<MmsEvaluationMorphV1>(); auto refused = Poison<MmsMorphWeightV1>(); auto info = Poison<MmsEvaluationSourceInfoV1_1>();
+        auto desc = Poison<MmsEvaluationMorphV1>(); auto refused = Poison<MmsMorphWeightV1>(); auto info = Poison<MmsEvaluationSourceInfoV1>();
         MmsHandle created = sentinel; const auto query = Query();
         CHECK(api.createSourceChannels(api.context, &query, both, &created) == MMS_E_NOT_READY && created == sentinel);
         CHECK(api.describeSourceChannels(api.context, source, &info) == MMS_E_NOT_READY && Unchanged(info));
@@ -370,7 +370,7 @@ static void ParallelMixedReads() {
     const auto before = Describe(api, source); std::atomic<unsigned> failures{0}; std::array<std::thread, 4> workers;
     for (auto& worker : workers) worker = std::thread([&] {
         for (unsigned repeat = 0; repeat < 300; ++repeat) {
-            MmsHandle retained = 0; MmsEvaluationSourceInfoV1_1 info{}; MmsBoneChannelsV1 pose{}; MmsMorphWeightV1 weight{};
+            MmsHandle retained = 0; MmsEvaluationSourceInfoV1 info{}; MmsBoneChannelsV1 pose{}; MmsMorphWeightV1 weight{};
             if (api.retain(api.context, source, &retained) != MMS_OK) { ++failures; continue; }
             if (api.describeSourceChannels(api.context, retained, &info) != MMS_OK || info.captureId != before.captureId || info.flags != both ||
                 api.sampleBone(api.context, retained, boneId, {1, 4}, &pose) != MMS_OK || pose.position[1] != 7.5f ||
@@ -379,7 +379,7 @@ static void ParallelMixedReads() {
         }
     });
     for (unsigned repeat = 0; repeat < 1000; ++repeat) {
-        const auto again = store.Api11(client); CHECK(HeaderOk(again, 1) && again.context == api.context && client.owner == &store);
+        const auto again = store.Api(client); CHECK(HeaderOk(again) && again.context == api.context && client.owner == &store);
     }
     for (auto& worker : workers) worker.join();
     CHECK(failures == 0 && api.release(api.context, source) == MMS_OK && client.bytes == 0 && client.active == 0 && !store.HasLeases(client));

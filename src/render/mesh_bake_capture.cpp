@@ -183,7 +183,7 @@ FrameCapture::FrameCapture(MMDApp& app, bool projectBake, bool selectedOnly, boo
         return;
     }
     const bool legacy = LegacyMmeLoaded();
-    if (!legacy && D3D12NativeEligible(&app) && plugins::HasDx12MaterialSelectors(1))
+    if (!legacy && D3D12NativeEligible(&app) && plugins::HasDx12MaterialSelectors())
         throw std::runtime_error("The active DX12 geometry program has no mesh readback for baking");
     if (!projectBake || (legacy && !layerBake))
         provider_ = std::make_unique<DrawCapture>(app, selectedOnly, legacy && projectBake);

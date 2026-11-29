@@ -273,19 +273,18 @@ struct TimingProbe {
                 auto& probe = *static_cast<TimingProbe*>(user);
                 Check(step->h.major == 1 && step->stateCount == *reinterpret_cast<uint32_t*>(world),
                       "timing step addresses the scene body");
-                Check(step->h.size == sizeof(MmsPhysicsStepV1_1) &&
-                      step->h.major == 1 && step->h.minor == 1,
-                      "a timing-capable solver receives the 1.1 step record");
-                if (step->h.size == sizeof(MmsPhysicsStepV1_1)) {
-                    const auto& extended = *reinterpret_cast<const MmsPhysicsStepV1_1*>(step);
-                    Check(extended.timelineSpeed == probe.expected.timelineSpeed &&
-                          extended.stepRateHz == probe.expected.stepRateHz &&
-                          extended.referenceRateHz == probe.expected.referenceRateHz &&
-                          extended.frameBudgetSeconds == probe.expected.frameBudgetSeconds,
+                Check(step->h.size == sizeof(MmsPhysicsStepV1) &&
+                      step->h.major == 1 && step->h.minor == 0,
+                      "a timing-capable solver receives the unified 1.0 step record");
+                if (step->h.size == sizeof(MmsPhysicsStepV1)) {
+                    Check(step->timelineSpeed == probe.expected.timelineSpeed &&
+                          step->stepRateHz == probe.expected.stepRateHz &&
+                          step->referenceRateHz == probe.expected.referenceRateHz &&
+                          step->frameBudgetSeconds == probe.expected.frameBudgetSeconds,
                           "the host forwards the active step timing");
-                    const float wallStep = extended.base.seconds / extended.timelineSpeed;
-                    Check(std::abs(wallStep - 1.f / float(extended.stepRateHz)) <=
-                          1e-5f * (1.f + 1.f / float(extended.stepRateHz)),
+                    const float wallStep = step->seconds / step->timelineSpeed;
+                    Check(std::abs(wallStep - 1.f / float(step->stepRateHz)) <=
+                          1e-5f * (1.f + 1.f / float(step->stepRateHz)),
                           "authored step divided by the timeline speed is one wall step");
                 }
                 for (uint32_t i = 0; i < step->stateCount; ++i) step->output[i] = step->input[i];
@@ -360,23 +359,22 @@ struct MeshHullProbe {
             [](void* user, const MmsPhysicsSceneV1* scene, MmsPhysicsWorld* out) -> MmsResult {
                 auto& probe = *static_cast<MeshHullProbe*>(user);
                 Check(ps::Busy() && scene->h.major == 1 &&
-                      scene->h.size == sizeof(MmsPhysicsSceneV1_1) && scene->h.minor == 1,
-                      "mesh-hull solver receives the 1.5 create scene");
-                const auto* extended = reinterpret_cast<const MmsPhysicsSceneV1_1*>(scene);
-                probe.hullCount = extended->hullCount;
+                      scene->h.size == sizeof(MmsPhysicsSceneV1) && scene->h.minor == 0,
+                      "mesh-hull solver receives the unified 1.0 create scene");
+                probe.hullCount = scene->hullCount;
                 if (probe.expectHulls) {
-                    Check(extended->hullCount == 1 && extended->hulls &&
-                          extended->hulls[0].bodyIndex == 0 &&
-                          extended->hulls[0].pointCount == 8 && extended->hulls[0].points,
+                    Check(scene->hullCount == 1 && scene->hulls &&
+                          scene->hulls[0].bodyIndex == 0 &&
+                          scene->hulls[0].pointCount == 8 && scene->hulls[0].points,
                           "mesh-hull solver receives one body-local point cloud");
-                    if (extended->hullCount == 1) {
-                        probe.bodyIndex = extended->hulls[0].bodyIndex;
-                        probe.pointCount = extended->hulls[0].pointCount;
+                    if (scene->hullCount == 1) {
+                        probe.bodyIndex = scene->hulls[0].bodyIndex;
+                        probe.pointCount = scene->hulls[0].pointCount;
                         for (int axis = 0; axis < 3; ++axis)
-                            probe.firstPoint[axis] = extended->hulls[0].points[axis];
+                            probe.firstPoint[axis] = scene->hulls[0].points[axis];
                     }
                 } else {
-                    Check(extended->hullCount == 0,
+                    Check(scene->hullCount == 0,
                           "a mesh-hull solver without live meshes keeps the analytic primitives");
                 }
                 const auto count = new (std::nothrow) uint32_t(scene->bodyCount);
@@ -617,8 +615,8 @@ struct SoftWorldProbe {
     };
     unsigned created = 0, destroyed = 0, rigidSteps = 0, softSteps = 0;
     bool reject = false;
-    MmsPhysicsSolverV1_2 Api() {
-        return {{{sizeof(MmsPhysicsSolverV1_2), 1, 2},
+    MmsPhysicsSolverV1 Api() {
+        return {{sizeof(MmsPhysicsSolverV1), 1, 0},
             MMS_PHYSICS_CAP_SPHERE | MMS_PHYSICS_CAP_SOFT_BODY, this,
             [](void* user, const MmsPhysicsSceneV1* scene, MmsPhysicsWorld* out) -> MmsResult {
                 auto& probe = *static_cast<SoftWorldProbe*>(user);
@@ -642,7 +640,7 @@ struct SoftWorldProbe {
                 Check(ps::Busy(), "world soft solver destroy is guarded");
                 ++static_cast<SoftWorldProbe*>(user)->destroyed;
                 delete reinterpret_cast<Instance*>(world);
-            }},
+            },
             [](void* user, MmsPhysicsWorld world, const MmsPhysicsSoftStepV1* step) -> MmsResult {
                 auto& probe = *static_cast<SoftWorldProbe*>(user);
                 auto& instance = *reinterpret_cast<Instance*>(world);
@@ -663,7 +661,7 @@ struct SoftWorldProbe {
                 step->positions[1].position[0] += probe.reject ? 100.f : .02f;
                 if (probe.reject) step->positions[0].position[0] += 1.f;
                 return MMS_OK;
-            }};
+            }, nullptr, nullptr};
     }
 };
 void CheckSoftSolverWorlds() {
@@ -674,15 +672,15 @@ void CheckSoftSolverWorlds() {
     SoftFixture mixedCloth(mixed.world, -5), separateCloth(softOnly.world, 5);
     auto api = probe.Api();
     MmsHandle handle = 0;
-    api.base.h.size = sizeof(MmsPhysicsSolverV1);
-    Check(ps::Register(&probe, &api.base, &handle) == MMS_E_ARGUMENT && !handle,
+    api.h.size = sizeof(MmsPhysicsSolverV1) - 8;
+    Check(ps::Register(&probe, &api, &handle) == MMS_E_ARGUMENT && !handle,
           "reject an undersized world-aware solver table");
-    api.base.h.size = sizeof(api);
+    api.h.size = sizeof(api);
     auto noCallback = api;
     noCallback.stepSoftWorld = nullptr;
-    Check(ps::Register(&probe, &noCallback.base, &handle) == MMS_E_ARGUMENT && !handle,
+    Check(ps::Register(&probe, &noCallback, &handle) == MMS_E_ARGUMENT && !handle,
           "a world-aware solver advertising soft bodies must provide the function");
-    Check(ps::Register(&probe, &api.base, &handle) == MMS_OK && ps::Select(&probe, handle) == MMS_OK,
+    Check(ps::Register(&probe, &api, &handle) == MMS_OK && ps::Select(&probe, handle) == MMS_OK,
           "register and activate a world-aware soft solver");
     constexpr float dt = 1.f / 120.f;
     mixed.world.stepSimulation(dt, 1, dt);
@@ -709,23 +707,8 @@ void CheckSoftSolverWorlds() {
           "fallback recreates only the rejected world");
     Check(ps::RevokeOwner(&probe) && probe.destroyed == probe.created,
           "unload destroys world-aware soft instances before retiring the provider");
-
-    unsigned statelessSteps = 0;
-    const MmsPhysicsSolverV1_1 stateless{{{sizeof(stateless), 1, 1},
-        MMS_PHYSICS_CAP_SOFT_BODY, &statelessSteps, api.base.create, api.base.step, api.base.destroy},
-        [](void* user, const MmsPhysicsSoftStepV1* step) -> MmsResult {
-            ++*static_cast<unsigned*>(user);
-            for (uint32_t i = 0; i < step->nodeCount; ++i)
-                for (int axis = 0; axis < 3; ++axis)
-                    step->positions[i].position[axis] = step->nodes[i].predicted[axis];
-            return MMS_OK;
-        }};
-    Check(ps::Register(&statelessSteps, &stateless.base, &handle) == MMS_OK &&
-          ps::Select(&statelessSteps, handle) == MMS_OK, "1.1 stateless solver still registers");
-    softOnly.world.stepSimulation(dt, 1, dt);
-    Check(statelessSteps == 1 && ps::RevokeOwner(&statelessSteps), "1.1 still steps without a rigid world");
     softOnly.world.addRigidBody(&softOnly.body);
-    std::puts("PASS world-aware soft solver isolation, soft-only worlds, rejected writeback and 1.1 compatibility");
+    std::puts("PASS world-aware soft solver isolation, soft-only worlds and rejected writeback");
 }
 constexpr const char* kEngineSettingsSchema = R"({
   "schemaVersion": 1,
@@ -749,8 +732,8 @@ struct EngineSettingsProbe {
     unsigned applies = 0, created = 0;
     bool appliedBeforeCreate = false;
 
-    MmsPhysicsSolverWithSettingsV1 Api() {
-        return {{{sizeof(MmsPhysicsSolverWithSettingsV1), 1, MMS_PHYSICS_BACKEND_SETTINGS_MINOR},
+    MmsPhysicsSolverV1 Api() {
+        return {{sizeof(MmsPhysicsSolverV1), 1, 0},
                 MMS_PHYSICS_CAP_SPHERE | MMS_PHYSICS_CAP_ENGINE_SETTINGS, this,
                 [](void* user, const MmsPhysicsSceneV1* scene, MmsPhysicsWorld* out) -> MmsResult {
                     auto& probe = *static_cast<EngineSettingsProbe*>(user);
@@ -766,7 +749,8 @@ struct EngineSettingsProbe {
                     return MMS_OK;
                 }, [](void*, MmsPhysicsWorld world) {
                     delete reinterpret_cast<uint32_t*>(world);
-                }},
+                },
+                nullptr,
             [](void* user) -> const char* {
                 return static_cast<EngineSettingsProbe*>(user)->schema.c_str();
             },
@@ -798,7 +782,7 @@ void CheckEngineSettingsBeforeCreate() {
         probe.schema = kEngineSettingsSchema;
         auto api = probe.Api();
         MmsHandle handle = 0;
-        Check(ps::Register(&probe, &api.base, &handle, engineWide) == MMS_OK &&
+        Check(ps::Register(&probe, &api, &handle, engineWide) == MMS_OK &&
               ps::Select(&probe, handle) == MMS_OK,
               "register a solver with engine-specific settings");
         Check(ps::HasEngineSettings(handle) &&
@@ -820,7 +804,7 @@ void CheckEngineSettingsBeforeCreate() {
         auto api = probe.Api();
         MmsHandle handle = 0;
         const auto other = engineWide + L"-defaults";
-        Check(ps::Register(&probe, &api.base, &handle, other) == MMS_OK &&
+        Check(ps::Register(&probe, &api, &handle, other) == MMS_OK &&
               ps::Select(&probe, handle) == MMS_OK,
               "register a second solver without persisted values");
         Fixture scene;

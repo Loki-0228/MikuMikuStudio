@@ -1874,7 +1874,13 @@ const wchar_t* StatusText(MMDApp* app) {
         {L"読込の取り消し不可（履歴容量超過）", L"Import can't be undone (undo budget exceeded)",
          L"导入无法撤销（超出撤销预算）"},
         {L"削除の取り消し不可（履歴容量超過）", L"Delete can't be undone (undo budget exceeded)",
-         L"删除无法撤销（超出撤销预算）"}
+         L"删除无法撤销（超出撤销预算）"},
+        {L"MME のエフェクト割り当てを読み取れないため、操作を中止しました。",
+         L"Operation cancelled because MME effect assignments could not be read.",
+         L"无法读取 MME 效果分配，操作已取消。"},
+        {L"オブジェクトは復元されましたが、MME のエフェクト割り当てを復元できませんでした。",
+         L"Object restored. MME effect assignments could not be restored.",
+         L"对象已恢复，MME 效果分配恢复失败。"}
     };
     return text[static_cast<unsigned>(currentStatus)][app->EnglishUI() <= 2 ? app->EnglishUI() : 1];
 }

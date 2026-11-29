@@ -439,8 +439,8 @@ extern "C" MmsResult MMS_CALL ProbeLayoutParentRoundtrip(uint32_t* steps){
         if(!steps)return MMS_E_ARGUMENT;*steps=0;
         if(!current||!parentObserver)return MMS_E_NOT_READY;
         auto& p=*current;if(p.sdkLayoutSession)return MMS_E_BUSY;
-        MmsUiLayoutSessionApiV1_2 api{};
-        if(const auto r=p.host.queryService(p.host.context,S("mms.ui.layout.session"),1,2,sizeof(api),&api))return r;
+        MmsUiLayoutSessionApiV1 api{};
+        if(const auto r=p.host.queryService(p.host.context,S("mms.ui.layout.session"),1,0,sizeof(api),&api))return r;
         if(api.h.size!=sizeof(api)||api.h.major!=1||api.h.minor!=2||!api.queryCapabilitiesEx||
             !api.queryTargetEx||!api.beginEx||!api.applyEx||!api.queryClaimEx)return MMS_E_FAILED;
         MmsUiLayoutSessionApiV1 old[2]{};
@@ -454,11 +454,11 @@ extern "C" MmsResult MMS_CALL ProbeLayoutParentRoundtrip(uint32_t* steps){
             if(old[minor].h.size!=88||old[minor].h.minor!=minor||old[minor].context!=api.context||
                 old[minor].queryCapabilities(old[minor].context,&caps)||caps.fields!=7||caps.mounts!=(minor?31u:15u))return MMS_E_FAILED;
         }
-        MmsUiLayoutSessionApiV1_2 shortTable;std::memset(&shortTable,0x6b,sizeof(shortTable));
+        MmsUiLayoutSessionApiV1 shortTable;std::memset(&shortTable,0x6b,sizeof(shortTable));
         const auto sentinel=shortTable;
         for(uint32_t bytes:{88u,127u})if(p.host.queryService(p.host.context,S("mms.ui.layout.session"),1,2,bytes,&shortTable)!=MMS_E_ARGUMENT||
             std::memcmp(&shortTable,&sentinel,sizeof(shortTable)))return MMS_E_FAILED;
-        if(p.host.queryService(p.host.context,S("mms.ui.layout.session"),1,3,sizeof(shortTable),&shortTable)!=MMS_E_VERSION||
+        if(p.host.queryService(p.host.context,S("mms.ui.layout.session"),1,0,sizeof(shortTable),&shortTable)!=MMS_E_VERSION||
             std::memcmp(&shortTable,&sentinel,sizeof(shortTable))||
             p.host.queryService(p.host.context,S("mms.ui.layout.session"),2,2,sizeof(shortTable),&shortTable)!=MMS_E_VERSION||
             std::memcmp(&shortTable,&sentinel,sizeof(shortTable)))return MMS_E_FAILED;
@@ -466,10 +466,10 @@ extern "C" MmsResult MMS_CALL ProbeLayoutParentRoundtrip(uint32_t* steps){
         if(api.queryCapabilities(api.context,&caps)||caps.fields!=7||caps.mounts!=31||
             api.queryCapabilitiesEx(api.context,&caps)||caps.fields!=15||caps.mounts!=31)return MMS_E_FAILED;
         *steps|=1;
-        MmsUiLayoutApiV1_1 history{};
-        if(const auto r=p.host.queryService(p.host.context,S("mms.ui.layout"),1,1,sizeof(history),&history))return r;
+        MmsUiLayoutApiV1 history{};
+        if(const auto r=p.host.queryService(p.host.context,S("mms.ui.layout"),1,0,sizeof(history),&history))return r;
         MmsHandle groups[2]{},button=0,session=0;
-        struct Cleanup{Plugin& p;MmsUiLayoutSessionApiV1_2& api;MmsHandle* groups;MmsHandle& button;MmsHandle& session;
+        struct Cleanup{Plugin& p;MmsUiLayoutSessionApiV1& api;MmsHandle* groups;MmsHandle& button;MmsHandle& session;
             ~Cleanup(){if(p.sdkLayoutSession){MmsUiLayoutSessionInfoV1 info{};if(!p.sdkLayoutSession.Query(info))p.sdkLayoutSession.Close();}
                 if(session){MmsUiLayoutSessionInfoV1 info{};info.h=Header<MmsUiLayoutSessionInfoV1>();
                     if(!api.query(api.context,session,&info)&&info.state==MMS_LAYOUT_SESSION_ACTIVE)api.rollback(api.context,session,info.revision);
@@ -495,9 +495,9 @@ extern "C" MmsResult MMS_CALL ProbeLayoutParentRoundtrip(uint32_t* steps){
         if(const auto r=observe(0))return r;
         MmsUiLayoutSessionTargetInfoV1 targetInfo{};targetInfo.h=Header<MmsUiLayoutSessionTargetInfoV1>();
         if(api.queryTargetEx(api.context,button,&targetInfo)||!(targetInfo.fields&MMS_LAYOUT_SESSION_PARENT)||targetInfo.mount!=1)return MMS_E_FAILED;
-        MmsUiLayoutSessionTargetV1_2 target{};target.h={sizeof(target),1,2};target.element=button;
+        MmsUiLayoutSessionTargetV1 target{};target.h={sizeof(target),1,2};target.element=button;
         target.fields=MMS_LAYOUT_SESSION_PARENT;target.parent=groups[1];
-        MmsUiLayoutSessionValueV1_2 value{};value.h={sizeof(value),1,2};value.element=button;value.fields=target.fields;value.parent=target.parent;
+        MmsUiLayoutSessionValueV1 value{};value.h={sizeof(value),1,2};value.element=button;value.fields=target.fields;value.parent=target.parent;
         MmsUiLayoutSessionInfoV1 info{};info.h=Header<MmsUiLayoutSessionInfoV1>();
         const auto beginApply=[&]()->MmsResult{
             if(const auto r=api.beginEx(api.context,{&target,1,sizeof(target),2},&session))return r;
@@ -514,7 +514,7 @@ extern "C" MmsResult MMS_CALL ProbeLayoutParentRoundtrip(uint32_t* steps){
         if(const auto r=observe(1))return r;
         if(const auto r=old[0].rollback(old[0].context,session,info.revision))return r;
         if(const auto r=api.query(api.context,session,&info))return r;
-        MmsUiLayoutSessionTargetV1_2 exClaim{};exClaim.h={sizeof(exClaim),1,2};
+        MmsUiLayoutSessionTargetV1 exClaim{};exClaim.h={sizeof(exClaim),1,2};
         if(api.queryClaimEx(api.context,session,info.revision,0,&exClaim)||exClaim.element!=button||exClaim.fields||exClaim.parent)return MMS_E_FAILED;
         if(const auto r=old[1].release(old[1].context,session))return r;session=0;
         if(const auto r=observe(2))return r;*steps|=2;

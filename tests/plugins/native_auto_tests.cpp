@@ -1,4 +1,5 @@
 #include "manager.hpp"
+#include "mikumikustudio/win32_file_path.hpp"
 #include <fstream>
 #include <cstdio>
 using namespace mikumikustudio::plugins;
@@ -13,14 +14,43 @@ void LoadAndInvoke(const fs::path& root, const std::string& id) {
     CHECK(manager.Ui().commands.count(id + ".ping") == 1);
     UiClient caller{&manager.Ui(), "test.caller"};
     const auto api = manager.Ui().Api(caller); const auto command = id + ".ping";
+    SetEnvironmentVariableW(L"MMS_NATIVE_AUTO_INVOKED", nullptr);
     CHECK(api.invoke(api.context, Text(command), {}, {}) == MMS_OK);
     CHECK(GetEnvironmentVariableW(L"MMS_NATIVE_AUTO_INVOKED", nullptr, 0) != 0);
     CHECK(manager.Stop() && manager.Ui().commands.empty());
 }
+void LongPackage(const fs::path& root, const fs::path& plain, const fs::path& embedded,
+        const fs::path& dependency, const fs::path& manifest) {
+    using mikumikustudio::win32_file_path::Extended;
+    const auto plugins = root / L"PLUGINS";
+    const auto package = plugins / std::wstring(120, L'p') / std::wstring(120, L'q');
+    const auto entry = package / L"original-name.dll";
+    const auto adjacent = package / L"native_auto_dependency.dll";
+    CHECK(entry.native().size() > MAX_PATH && fs::create_directories(Extended(package)));
+    fs::copy_file(dependency, Extended(adjacent));
+    for (const auto& binary : {plain, embedded}) {
+        fs::copy_file(binary, Extended(entry), fs::copy_options::overwrite_existing);
+        const auto found = Discover(plugins);
+        CHECK(found.errors.empty() && found.packages.size() == 1);
+        const auto& m = found.packages.front();
+        CHECK(m.entry == entry && m.package == package && m.nativeDependencies == std::vector<fs::path>{adjacent});
+        CHECK(binary == embedded ? m.id == "org.example.embedded-native" : m.id.rfind("auto.native.", 0) == 0);
+        LoadAndInvoke(root, m.id);
+        CHECK(!GetModuleHandleW(entry.filename().c_str()) && !GetModuleHandleW(adjacent.filename().c_str()));
+    }
+    fs::copy_file(manifest, Extended(package / L"plugin.json"));
+    const auto declared = Discover(plugins);
+    CHECK(declared.errors.empty() && declared.packages.size() == 1);
+    const auto& m = declared.packages.front();
+    CHECK(m.file == package / L"plugin.json" && m.entry == entry && m.nativeDependencies == std::vector<fs::path>{adjacent});
+    LoadAndInvoke(root, m.id);
+    std::printf("PASS %zu-character native entry, %zu-character dependency, raw/embedded/external packages\n",
+        entry.native().size(), adjacent.native().size());
+}
 }
 int wmain(int argc, wchar_t** argv) {
     try {
-        CHECK(argc == 5);
+        CHECK(argc == 5 || argc == 6);
         const auto base = fs::absolute(argv[1]) / (L"native-auto-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()));
         CHECK(fs::create_directories(base));
         for (bool embedded : {false, true}) {
@@ -57,6 +87,7 @@ int wmain(int argc, wchar_t** argv) {
             fs::copy_file(moved / L"native_auto_dependency.dll", root / L"PLUGINS/duplicate/native_auto_dependency.dll");
             CHECK(Resolve(Discover(root / L"PLUGINS"), {}).empty());
         }
+        if (argc == 6) LongPackage(base / L"long", argv[2], argv[3], argv[4], argv[5]);
         std::puts("PASS raw native DLL discovery, embedded metadata, dependency, UI registration and teardown");
         return 0;
     } catch (const std::exception& error) { std::fprintf(stderr, "FAIL %s\n", error.what()); return 1; }

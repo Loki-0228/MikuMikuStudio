@@ -43,8 +43,13 @@ void LayoutViewportPanels(MMDApp* app);  // VA 0x0040CAC0, was Sub40CAC0
 // "auto-hide armed" bytes once the pointer crosses the hide margins, and
 // raises the moved-flag for the frame driver (drag threshold 50px).
 // was Sub428FF0
-int FilterSeparateWindowMouseMove(MMDApp* app, unsigned short x, unsigned short y) {
+int FilterSeparateWindowMouseMove(MMDApp* app, int x, int y) {
     if (OwnsCenteredViewportDrag(app)) return 0;
+    if (app->boneTrackballDrag) {
+        // Captured trackball drags may cross the top or left client edge.
+        x = static_cast<std::int16_t>(x);
+        y = static_cast<std::int16_t>(y);
+    }
     auto& s = *app;
     if (s.state.a06B5 != 0) {          // 0x428FF6
         // original: (int)(sub1D574+120048 /*viewScale, render scale*/ *

@@ -15,19 +15,13 @@ struct WorldRetirement;
 class World {
 public:
     bool Available() const noexcept { return handle_ != nullptr; }
-    // True when the solver advertised MMS_PHYSICS_CAP_STEP_TIMING when it
-    // registered; the host then offers MmsPhysicsStepV1_1 records.
     bool WantsStepTiming() const noexcept;
     bool Step(const MmsPhysicsStepV1&) const noexcept;
-    // Delivers the extended record to a timing-aware solver, and exactly the
-    // 1.0 record (48-byte header, minor 0) to every other solver.
-    bool Step(const MmsPhysicsStepV1_1&) const noexcept;
     bool HasSoftStep() const noexcept;
     bool StepSoft(const MmsPhysicsSoftStepV1&) const noexcept;
     void Reset() noexcept;
 private:
     friend std::shared_ptr<World> Create(MmsHandle, const MmsPhysicsSceneV1&, uint64_t);
-    friend std::shared_ptr<World> Create(MmsHandle, const MmsPhysicsSceneV1_1&, uint64_t);
     friend struct Registration;
     friend struct WorldRetirement;
     explicit World(std::shared_ptr<Registration>);
@@ -63,7 +57,7 @@ std::string EngineSettingsSchemaJson(MmsHandle);
 // solver to its defaults. Returns MMS_E_BUSY inside another solver callback.
 MmsResult ApplyEngineSettings(MmsHandle, std::string_view json) noexcept;
 // True when the registration advertised MMS_PHYSICS_CAP_MESH_HULLS; the host
-// then sends MmsPhysicsSceneV1_1 to create.
+// then populates meshHulls on MmsPhysicsSceneV1 passed to create.
 bool WantsMeshHulls(MmsHandle) noexcept;
 bool HasStatelessSoftSolver() noexcept;
 bool HasWorldSoftSolver() noexcept;
@@ -72,7 +66,4 @@ std::vector<SolverChoice> Choices();
 MmsResult SelectFromHost(MmsHandle) noexcept;
 void SelectBuiltIn() noexcept;
 std::shared_ptr<World> Create(MmsHandle, const MmsPhysicsSceneV1&, uint64_t required);
-// Extended create scene (service 1.5). The solver observes the header through
-// the base pointer and must read it before using the hull fields.
-std::shared_ptr<World> Create(MmsHandle, const MmsPhysicsSceneV1_1&, uint64_t required);
 }

@@ -6,13 +6,15 @@ import json
 from pathlib import Path
 import shutil
 import struct
-import subprocess
+import sys
 import tempfile
 
 from run_accessory_motion_probe import AccessoryEditor
 from run_camera_motion_write_probe import digest, isolated_env
 from run_geometry_probe import pmd
 from run_signed_dependency_probe import DependencyEditor, write_rig
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from private_ui_desktop import gui_test_host, private_desktop
 
 
 class ModelImportEditor(DependencyEditor):
@@ -30,7 +32,7 @@ def main():
     args.out.mkdir(parents=True, exist_ok=True)
     case = Path(tempfile.mkdtemp(prefix='model-import-', dir=args.out.resolve()))
     print(case, flush=True)
-    for name in ('MikuMikuStudio.exe', 'MMDFacade.dll', 'MMHack.dll'):
+    for name in ('MikuMikuStudio.exe', 'MMDFacade.dll'):
         shutil.copy2(args.install / name, case)
     (case / 'data').mkdir()
     # Both whole-model resources remain in history during the slot-reuse test.
@@ -54,10 +56,25 @@ def main():
     trace = case / 'host.log'
     host = case / 'MikuMikuStudio.exe'
     env = dict(isolated_env(case), MMS_TEST_MODEL_A=str(model), MMS_TEST_MODEL_B=str(replacement),
-               MIKUMIKUSTUDIO_TRACE_FILE=str(trace))
+               MMS_TEST_DISABLE_IME='1', MIKUMIKUSTUDIO_TRACE_FILE=str(trace))
     report = {'passed': False, 'hostSha256': digest(host), 'probeSha256': digest(plugin), 'entry': args.entry,
               'renderer': 'dx12' if args.dx12 else 'dx9', 'historyMiB': 256, 'steps': []}
-    process = subprocess.Popen([str(host), '--dx12' if args.dx12 else '--dx9'], cwd=case, env=env)
+    try:
+        with private_desktop() as desktop:
+            command = [str(host), '--test-ui=isolated', '--test-desktop=' + desktop,
+                       '--dx12' if args.dx12 else '--dx9']
+            with gui_test_host(command, case, desktop, env, case / 'process.log') as process:
+                report.update(desktop=process.actual_desktop, pid=process.pid)
+                exercise_history(args, case, model, replacement, trace, process, report)
+    except Exception as error:
+        report.update(passed=False, error=repr(error))
+    finally:
+        (case / 'verification.json').write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
+        print(json.dumps(report), flush=True)
+    return 0 if report['passed'] else 1
+
+
+def exercise_history(args, case, model, replacement, trace, process, report):
     editor = ModelImportEditor(process)
     editor.api.GetMenu.argtypes = [wintypes.HWND]
     editor.api.GetMenu.restype = wintypes.HMENU
@@ -80,7 +97,6 @@ def main():
     try:
         window = editor.wait(lambda: next((hwnd for hwnd, kind, _ in editor.windows()
                                            if kind == 'Polygon Movie Maker'), None), 'ordinary empty startup')
-        editor.api.SetWindowPos(window, None, -12000, -12000, 1080, 760, 0x54)
         probe = editor.wait(editor.probe, 'discover native model import probe')
         step(3, 'ordinary empty scene before import')
         if args.entry == 'plugin':
@@ -133,17 +149,11 @@ def main():
         step(8, 'save and reopen the replacement with the same logical ID and a new generation')
         report['projectSha256'] = digest(project)
         editor.post(window, 0x10)
-        report['exitCode'] = process.wait(timeout=20)
+        # Wait for native window teardown on the isolated desktop as well as plugin shutdown.
+        report['exitCode'] = process.wait(timeout=60)
         report['passed'] = report['exitCode'] == 0
     except Exception as error:
         report.update(error=repr(error), windows=editor.windows())
-    finally:
-        if process.poll() is None:
-            process.terminate()
-            process.wait(timeout=10)
-        (case / 'verification.json').write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
-        print(json.dumps(report), flush=True)
-    return 0 if report['passed'] else 1
 
 
 if __name__ == '__main__':

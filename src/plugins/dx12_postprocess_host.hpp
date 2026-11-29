@@ -10,7 +10,7 @@ struct Dx12PostprocessCommandSink {
     bool (*finish)(void*, bool recorded) noexcept;
 };
 bool HasDx12Postprocess(uint32_t exportMode = 0) noexcept;
-MmsResult RecordDx12Postprocess(MmsDx12PostprocessFrameV1_1, const Dx12PostprocessCommandSink&) noexcept;
+MmsResult RecordDx12Postprocess(MmsDx12PostprocessFrameV1, const Dx12PostprocessCommandSink&) noexcept;
 void RetireDx12Postprocess(uint64_t deviceGeneration) noexcept;
 }
 }

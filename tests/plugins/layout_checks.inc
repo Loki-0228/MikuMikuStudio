@@ -158,7 +158,7 @@ static void LayoutServiceChecks() {
         MmsLayoutOpV1 op{}; op.h = Header<MmsLayoutOpV1>(); op.operation = MMS_LAYOUT_MOVE; op.elementId = S("example.layout.c"); op.parentId = e.parentId; op.beforeId = S("example.layout.a"); op.expectedGeneration = registry.elements.at("example.layout.c").desc.generation;
         CHECK(api.applyLayout(api.context, transaction, &op) == MMS_OK); CHECK(api.commitLayout(api.context, transaction) == MMS_OK);
         CHECK(registry.elements.at("example.layout.c").effectiveHints.order < registry.elements.at("example.layout.a").effectiveHints.order);
-        auto history = registry.LayoutHistoryApi(c);
+        auto history = registry.LayoutApi(c);
         MmsUiLayoutHistoryInfoV1 historyInfo{}; historyInfo.h = Header<MmsUiLayoutHistoryInfoV1>();
         CHECK(history.queryHistory(history.context, &historyInfo) == MMS_OK && historyInfo.canUndo == 1 && historyInfo.canRedo == 0 && historyInfo.undoDepth >= 1);
         const std::string committedPreferences = registry.ExportPreferences();

@@ -1,4 +1,6 @@
 #include "mikumikustudio/ui_message.hpp"
+#include "mikumikustudio/update_coordinator.hpp"
+#include "mikumikustudio/viewport_presentation_windows.hpp"
 #include "mikumikustudio/ui_language.hpp"
 #include "mikumikustudio/ui_scale.hpp"
 #include "mikumikustudio/ui_translation.hpp"
@@ -133,8 +135,19 @@ struct ButtonScope {
     unsigned char language;
     bool translated = false;
     ButtonScope* previous;
+    MMDApp* previewApp = nullptr;
+    HWND dialog = nullptr;
+    HWND previewChild = nullptr;
 };
 thread_local ButtonScope* active = nullptr;
+
+LRESULT CALLBACK DeleteViewportPaint(HWND window, UINT message, WPARAM wp, LPARAM lp,
+                                   UINT_PTR, DWORD_PTR data) {
+    auto* app = reinterpret_cast<MMDApp*>(data);
+    if (message == WM_PAINT && GetUpdateRect(window, nullptr, FALSE))
+        updates::RequestViewport(app);
+    return DefSubclassProc(window, message, wp, lp);
+}
 
 struct ProjectModelPrompt {
     unsigned char language;
@@ -359,6 +372,22 @@ LRESULT CALLBACK TranslateButtons(int code, WPARAM wp, LPARAM lp) {
         GetClassNameW(dialog, cls, 32);
         if (std::wcscmp(cls, L"#32770") == 0 && GetWindow(dialog, GW_OWNER) == active->owner) {
             active->translated = true;
+            active->dialog = dialog;
+            if (auto* app = active->previewApp) {
+                // WS_CLIPCHILDREN keeps damage to a GPU child out of the
+                // editor's WM_PAINT. Listen to the visible presentation surface.
+                const HWND parent = app->FloatingWindow() ? app->FloatingWindow() : app->MainWindow();
+                for (const auto* name : {viewport_presentation_windows::kNativeScene,
+                                         viewport_presentation_windows::kOn12Scene}) {
+                    HWND child = FindWindowExW(parent, nullptr, name, nullptr);
+                    if (child && IsWindowVisible(child) && SetWindowSubclass(child, DeleteViewportPaint,
+                            reinterpret_cast<UINT_PTR>(active), reinterpret_cast<DWORD_PTR>(app))) {
+                        active->previewChild = child;
+                        break;
+                    }
+                }
+                updates::RequestViewport(app);
+            }
             struct Button { int id; const wchar_t* text[3]; };
             static constexpr Button buttons[] = {
                 {IDOK, {L"OK", L"OK", L"确定"}},
@@ -427,6 +456,10 @@ ProjectEffectAction SelectProjectEffectReplacement(MMDApp& app, HWND owner,
     return ProjectEffectAction::Replace;
 }
 
+HWND ActiveDeleteConfirmation(MMDApp* app) noexcept {
+    return active && active->previewApp == app ? active->dialog : nullptr;
+}
+
 int ShowUiMessage(MMDApp* app, HWND owner, UiMessage message, UINT flags,
                   const wchar_t* detail) {
     const unsigned char language = app && app->EnglishUI() <= kUiChinese
@@ -437,9 +470,14 @@ int ShowUiMessage(MMDApp* app, HWND owner, UiMessage message, UINT flags,
     std::wstring body = text.body;
     if (detail && *detail) { body += L"\n\n"; body += detail; }
     ButtonScope scope{owner, language, false, active};
+    if (message == UiMessage::DeleteModel || message == UiMessage::DeleteModelWithHistory ||
+        message == UiMessage::DeleteAccessory || message == UiMessage::DeleteAccessoryWithHistory)
+        scope.previewApp = app;
     active = &scope;
     HHOOK hook = SetWindowsHookExW(WH_CBT, TranslateButtons, nullptr, GetCurrentThreadId());
     const int result = MessageBoxW(owner, body.c_str(), text.title, flags);
+    if (scope.previewChild)
+        RemoveWindowSubclass(scope.previewChild, DeleteViewportPaint, reinterpret_cast<UINT_PTR>(&scope));
     if (hook) UnhookWindowsHookEx(hook);
     active = scope.previous;
     return result;

@@ -5,9 +5,9 @@ void Run(MMDApp* app) {
     using namespace mikumikustudio::plugins;
     const auto module = GetModuleHandleW(L"mms_evaluation_host_probe.dll");
     Check(module != nullptr, "production runtime loads evaluation1.1 probe");
-    using Getter = MmsResult(MMS_CALL*)(MmsEvaluationApiV1_1*);
+    using Getter = MmsResult(MMS_CALL*)(MmsEvaluationApiV1*);
     const auto getter = reinterpret_cast<Getter>(GetProcAddress(module, "MmsEvaluationHostGetApi11"));
-    MmsEvaluationApiV1_1 api{};
+    MmsEvaluationApiV1 api{};
     Check(getter && getter(&api) == MMS_OK && api.h.minor == 1, "real plugin receives evaluation1.1 table");
     MmsEvaluationCapsV1 caps{};
     Check(api.getCapabilities(api.context, &caps) == MMS_OK && (caps.flags & 3) == 3, "production host advertises bone and morph channels");
@@ -45,7 +45,7 @@ void Run(MMDApp* app) {
     Check(api.createSourceChannels(api.context, &query, 3, &combined) == MMS_OK, "capture both channels in one public source");
     Check(api.createSourceChannels(api.context, &query, 2, &onlyMorph) == MMS_OK, "capture morph-only source");
     Check(api.createSource(api.context, &query, &legacy) == MMS_OK, "legacy prefix still captures only bones");
-    MmsEvaluationSourceInfoV1_1 info{};
+    MmsEvaluationSourceInfoV1 info{};
     Check(api.describeSourceChannels(api.context, combined, &info) == MMS_OK && info.flags == 3 &&
         info.boneCount == model.boneCount && info.morphCount == model.morphCount && info.h.minor == 1,
         "combined source describes both channel counts");

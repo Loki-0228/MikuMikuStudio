@@ -20,7 +20,7 @@ constexpr int64_t Large = INT64_C(1) << 56;
 constexpr MmsTime BeforeCut{-7 * Large - 1, 30 * Large};
 
 struct Lease {
-    explicit Lease(const MmsEvaluationApiV1_4& table) : api(table) {}
+    explicit Lease(const MmsEvaluationApiV1& table) : api(table) {}
     ~Lease() { Close(); }
     Lease(const Lease&) = delete;
     Lease& operator=(const Lease&) = delete;
@@ -30,16 +30,16 @@ struct Lease {
         if (!status) handle = 0;
         return status;
     }
-    const MmsEvaluationApiV1_4& api;
+    const MmsEvaluationApiV1& api;
     MmsHandle handle = 0;
 };
 
 struct Probe {
     explicit Probe(const MmsHostV1* api) : host(api), original(scene) {}
     const MmsHostV1* host;
-    MmsEvaluationApiV1_4 scene{};
-    MmsEvaluationApiV1_21 read;
-    MmsEvaluationApiV1_22 write;
+    MmsEvaluationApiV1 scene{};
+    MmsEvaluationApiV1 read;
+    MmsEvaluationApiV1 write;
     Lease original;
     MmsEnvironmentMotionInfoV1 originalInfo{};
     HWND window = nullptr;

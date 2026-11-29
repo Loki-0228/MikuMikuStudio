@@ -14,7 +14,7 @@ struct MmsDx12EffectClocksV1;
 struct MmsDx12SceneTargetsV1;
 struct MmsDx12SceneObjectV1;
 struct MmsDx12MaterialDrawV1;
-struct MmsDx12PostprocessFrameV1_1;
+struct MmsDx12PostprocessFrameV1;
 struct ID3D12PipelineState;
 
 namespace mikumikustudio::physics_simulation { struct ProjectCapture; }
@@ -136,11 +136,11 @@ public:
     void SetDx12ViewportProjectChanged(std::function<bool(bool)> callback);
     void SetViewportBackendControl(std::function<MmsResult(bool)> callback);
     bool HasDx9MaterialRecorder() const noexcept;
-    bool RecordDx9Material(MmsDx9MaterialDrawV1_9&) noexcept;
+    bool RecordDx9Material(MmsDx9MaterialDrawV1&) noexcept;
     bool RecordDx9Background(const MmsDx9BackgroundDrawV1&) noexcept;
     bool RecordDx9Clear(const MmsDx9ClearV1&) noexcept;
     bool HasDx9SceneRecorder(uint32_t phase) const noexcept;
-    bool RecordDx9Scene(MmsDx9SceneFrameV1_6&, uint32_t phase) noexcept;
+    bool RecordDx9Scene(MmsDx9SceneFrameV1&, uint32_t phase) noexcept;
     bool HandleDx12EditorMessage(MSG* message) noexcept;
     MmsResult RecordDx12ViewportPass(const MmsDx12ViewportFrameV1&, const MmsDx12EffectClocksV1&,
         const MmsSpan&, const MmsSpan& materialShadows, const MmsDx12SceneTargetsV1&,
@@ -151,7 +151,7 @@ public:
         const Dx12SceneTargetSink*, const MmsDx12VideoSampleInfoV1*) noexcept;
     void RetireDx12Viewport(uint64_t) noexcept;
     bool HasDx12Postprocess(uint32_t exportMode) const noexcept;
-    MmsResult RecordDx12Postprocess(MmsDx12PostprocessFrameV1_1, const Dx12PostprocessCommandSink&) noexcept;
+    MmsResult RecordDx12Postprocess(MmsDx12PostprocessFrameV1, const Dx12PostprocessCommandSink&) noexcept;
     void RetireDx12Postprocess(uint64_t) noexcept;
     void SetDx12MaterialRedraw(std::function<bool()> callback);
     bool HasDx12MaterialSelectors(std::uint32_t minimumMinor = 0) const noexcept;

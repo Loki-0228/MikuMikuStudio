@@ -61,8 +61,8 @@ struct SoftwareBvh {
         }
     }
 
-    MmsResult Record(ID3D12Device* device, const MmsDx12ViewportFrameV1_1& viewport, Slot& slot, uint64_t revision) {
-        const auto& frame = viewport.base;
+    MmsResult Record(ID3D12Device* device, const MmsDx12ViewportFrameV1& viewport, Slot& slot, uint64_t revision) {
+        const auto& frame = viewport;
         const UINT count = frame.indexCount / 3;
         if (!count || count > UINT_MAX / 12 || frame.vertexCount > UINT_MAX / frame.vertexStride) return MMS_E_ARGUMENT;
         UINT padded = leafSize;

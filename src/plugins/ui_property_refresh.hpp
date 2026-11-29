@@ -19,7 +19,6 @@ public:
     ~UiPropertyRefresh();
     MmsResult BindClient(RefreshClient&, UiClient&);
     MmsUiPropertyRefreshApiV1 Api(RefreshClient&);
-    MmsUiPropertyRefreshApiV1_1 ScopedApi(RefreshClient&);
     void SetHistoryAvailable(bool);
     // Trusted producer signal only. The host posts its existing UI wake;
     // Drain consumes this atomic marker before taking subscription work.

@@ -7,6 +7,7 @@
 #endif
 #include <array>
 #include <cmath>
+#include <cstring>
 
 // World x view composite plus projection, exactly as the viewport receives
 // them. SetupFrameWorldTransform is the read-only frame builder, so comparing
@@ -168,8 +169,8 @@ inline void CheckEditorModelLoadView(mikumikustudio::MMDApp* app, const wchar_t*
 // the object lists itself, so the legacy 437 -> ApplyModelComboSelection(0) ->
 // RebuildCameraModePanel sequence never ran: the panel published camera mode
 // while the viewport kept the deleted model's free-view yaw, distance and pan
-// offsets. The reference framing is captured from the camera panel before the
-// import; every later step compares world x view against it.
+// offsets. Deletion and redo must show the camera key; each undo must recover
+// the free view that was active immediately before the corresponding removal.
 inline void CheckDeletedModelView(mikumikustudio::MMDApp* app, const wchar_t* modelPath) {
     using namespace mikumikustudio;
     app->EnglishUI() = kUiEnglish;
@@ -201,12 +202,30 @@ inline void CheckDeletedModelView(mikumikustudio::MMDApp* app, const wchar_t* mo
     cameraKeys[0].target[1] = -0.15f;
     cameraKeys[0].target[2] = 0.05f;
     cameraKeys[0].distance = -61.25f;
+    cameraKeys[0].fov = 39;
+    cameraKeys[0].perspective = 0;
     cameraKeys[0].eye[0] = 2.5f;
     cameraKeys[0].eye[1] = 9.0f;
     cameraKeys[0].eye[2] = -3.5f;
     ReloadModels(app);
     HandleWindowSize(app);
     const auto cameraPanel = CaptureViewState(app, "deleted-camera-panel");
+    const auto checkProjection = [](const std::array<float, 32>& expected, const std::array<float, 32>& actual) {
+        for (size_t i = 16; i < actual.size(); ++i)
+            Check(std::isfinite(actual[i]) && std::abs(expected[i] - actual[i]) < 0.0001f,
+                  "the viewport's projection matrix matches the pre-transition view");
+    };
+    const auto authoredKey = cameraKeys[0];
+    const auto checkCameraKey = [&] {
+        const auto& key = app->CameraKeys()[0];
+        Check(key.distance == authoredKey.distance && key.fov == authoredKey.fov &&
+              key.perspective == authoredKey.perspective && key.parentModel == authoredKey.parentModel &&
+              key.parentBone == authoredKey.parentBone &&
+              std::memcmp(key.eye, authoredKey.eye, sizeof key.eye) == 0 &&
+              std::memcmp(key.target, authoredKey.target, sizeof key.target) == 0 &&
+              std::memcmp(key.interpolation, authoredKey.interpolation, sizeof key.interpolation) == 0,
+              "model deletion history preserves the authored camera key");
+    };
 
     import();
     Check(!app->CameraMode() && app->SelectedModel() != nullptr, "the import enters the model panel");
@@ -218,14 +237,19 @@ inline void CheckDeletedModelView(mikumikustudio::MMDApp* app, const wchar_t* mo
     app->ViewOffsetX() = 12.5f;
     app->ViewOffsetY() = -7.25f;
     app->CameraDistance() = -23.0f;
-    Check(!SameFraming(cameraPanel, CaptureViewState(app, "deleted-free-view")),
-          "the moved model free view differs from the camera angle");
+    app->CameraFov() = 52.0f;
+    app->CameraPerspective() = 1;
+    const auto freeView = CaptureViewState(app, "deleted-free-view");
+    Check(!SameFraming(cameraPanel, freeView), "the moved model free view differs from the camera angle");
+    Check(freeView[31] == 1.0f && cameraPanel[31] == 0.0f,
+          "the model editor is orthographic and the camera key is perspective");
     remove();
     Check(app->ModelSlot(firstSlot) == nullptr, "the deletion removes the edited model");
     Check(app->CameraMode(), "deleting the edited model returns to the camera panel");
     Check(app->EditMode() == ViewportEditMode::None, "the returned camera panel has no edit mode");
-    Check(SameFraming(cameraPanel, CaptureViewState(app, "deleted-camera-restored")),
-          "deleting the edited model restores the camera key's view");
+    const auto afterDelete = CaptureViewState(app, "deleted-camera-restored");
+    Check(SameFraming(cameraPanel, afterDelete), "deleting the edited model restores the camera key's view");
+    checkProjection(cameraPanel, afterDelete);
     Check(app->ViewOffsetX() == 0.0f && app->ViewOffsetY() == 0.0f &&
           app->CameraAttachmentTransformSuppressed() == 0,
           "the returned camera panel clears the free-view eye and attachment suppression");
@@ -251,12 +275,41 @@ inline void CheckDeletedModelView(mikumikustudio::MMDApp* app, const wchar_t* mo
           IsDlgButtonChecked(main, panel::kShadowCheckbox) == BST_UNCHECKED &&
           IsDlgButtonChecked(main, panel::kAddBlendCheckbox) == BST_UNCHECKED,
           "the model-mode toggles are cleared");
+    checkCameraKey();
+
+    const auto undoToModel = [&](const std::array<float, 32>& expected, float fov, bool orthographic) {
+        SendMessageW(main, WM_COMMAND, panel::kUndoButton, 0);
+        Check(!app->CameraMode() && app->SelectedModel() &&
+              static_cast<unsigned>(app->SelectedModelSlot()) == firstSlot,
+              "undo returns to the deleted model's editor");
+        const auto restored = CaptureViewState(app, "deleted-undo-free-view");
+        Check(SameFraming(expected, restored),
+              "undo restores the model editor's pan, rotation and distance");
+        Check(app->CameraFov() == fov && (app->CameraPerspective() != 0) == orthographic,
+              "undo restores the editor's field of view and projection mode");
+        checkProjection(expected, restored);
+        checkCameraKey();
+    };
+    undoToModel(freeView, 52.0f, true);
+    app->CameraYaw() += 0.3f;
+    app->ViewOffsetY() += 3.0f;
+    app->CameraFov() = 68.0f;
+    app->CameraPerspective() = 0;
+    const auto beforeRedo = CaptureViewState(app, "deleted-free-view-before-redo");
+    Check(!SameFraming(freeView, beforeRedo) && beforeRedo[31] == 0.0f &&
+          std::abs(beforeRedo[21] - cameraPanel[21]) > 0.01f,
+          "before redo the editor uses a new angle and a different perspective field of view");
+    SendMessageW(main, WM_COMMAND, panel::kRedoButton, 0);
+    const auto afterRedo = CaptureViewState(app, "deleted-redo-camera");
+    Check(app->CameraMode() && !app->ModelSlot(firstSlot) &&
+          SameFraming(cameraPanel, afterRedo),
+          "redo deletes the model and displays the camera key again");
+    checkProjection(cameraPanel, afterRedo);
+    checkCameraKey();
+    undoToModel(beforeRedo, 68.0f, false);
 
     // The same transition must hold when another model stays in the scene:
     // deleting the edited model selects the camera row, not the other model.
-    import();
-    Check(!app->CameraMode() && app->SelectedModel() != nullptr,
-          "the first of two imports enters the model panel");
     const auto keptSlot = static_cast<unsigned>(app->SelectedModelSlot());
     import();
     Check(!app->CameraMode() && app->SelectedModel() != nullptr &&
@@ -278,6 +331,12 @@ inline void CheckDeletedModelView(mikumikustudio::MMDApp* app, const wchar_t* mo
     Check(static_cast<int>(SendDlgItemMessageW(main, panel::kMainComboModel, CB_GETCOUNT, 0, 0)) == 2 &&
           static_cast<int>(SendDlgItemMessageW(main, panel::kMainComboModel, CB_GETCURSEL, 0, 0)) == 0,
           "combo 436 keeps the camera row selected after the model count changes");
+    app->CurrentFrame() = 17;
+    SendMessageW(main, WM_COMMAND, panel::kUndoButton, 0);
+    Check(app->CurrentFrame() == 17 && app->ModelSlot(keptSlot) &&
+          app->SelectedModel() && static_cast<unsigned>(app->SelectedModelSlot()) == secondSlot,
+          "undo after moving the playhead restores the model at the current frame");
+    checkCameraKey();
     Check(!IsWindowVisible(app->MainWindow()), "deleted model view probe stays hidden");
 }
 #endif

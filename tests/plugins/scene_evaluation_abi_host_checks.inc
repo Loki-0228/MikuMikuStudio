@@ -19,7 +19,7 @@ bool PublicVertexMatches(const MmsEvaluationMeshVertexV1& a,const MeshDefinition
     for(unsigned u=0;u<4;++u)if(std::memcmp(a.additionalUv+4*u,b.additionalUv[u].data(),16))return false;
     return true;
 }
-bool PublicMeshFrameMatches(const MmsEvaluationApiV1_5& api,MmsHandle frame,const SceneMeshes& expected) {
+bool PublicMeshFrameMatches(const MmsEvaluationApiV1& api,MmsHandle frame,const SceneMeshes& expected) {
     for(uint32_t slot=0;slot<3;++slot){unsigned row=0;while(kSlots[row]!=slot)++row;
         const auto& want=expected[row];std::vector<MmsEvaluationMeshVertexV1> vertices(want.count);
         if(api.readMeshVertices(api.context,frame,slot,0,want.count,vertices.data())!=MMS_OK)return false;
@@ -31,7 +31,7 @@ bool PublicMeshFrameMatches(const MmsEvaluationApiV1_5& api,MmsHandle frame,cons
         }
     }return true;
 }
-void SourceGeometryMatches(MMDApp* app,const MmsEvaluationApiV1_5& api,MmsHandle source,const PublicModels& models) {
+void SourceGeometryMatches(MMDApp* app,const MmsEvaluationApiV1& api,MmsHandle source,const PublicModels& models) {
     for(uint32_t slot=0;slot<3;++slot){auto* raw=app->ModelSlot(slot);auto snapshot=MeshDefinitionSnapshot::Capture(raw);
         MmsEvaluationMeshInfoV1 info{};Check(api.describeMesh(api.context,source,slot,&info)==MMS_OK&&Same(info.object,models[slot].object)&&
             info.vertexCount==snapshot->VertexCount()&&info.indexCount==snapshot->IndexCount()&&info.materialCount==snapshot->MaterialCount()&&
@@ -49,7 +49,7 @@ void SourceGeometryMatches(MMDApp* app,const MmsEvaluationApiV1_5& api,MmsHandle
         Check(api.readMeshIndices(api.context,source,slot,info.indexCount,0,nullptr)==MMS_OK,"empty read at endpoint accepts null buffer");
     }
 }
-PublicModels Identities(MMDApp* app,const MmsEvaluationApiV1_4& api,MmsHandle source) {
+PublicModels Identities(MMDApp* app,const MmsEvaluationApiV1& api,MmsHandle source) {
     auto store=CreateSceneStore(app);SceneClient client;auto scene=([&]{ MmsSceneApiV1 value{}; if (store->Api(client, value) != MMS_OK) throw std::runtime_error("scene API binding failed"); return value; }());
     MmsSceneQueryV1 query{};query.h=Header<MmsSceneQueryV1>();query.stage=MMS_STAGE_BIND;query.flags=MMS_SCENE_CURRENT_TIME;query.channels=MMS_CHANNEL_BONES;
     MmsSnapshotV1 bind{};MmsSpan objects{};Check(scene.acquire(scene.context,&query,&bind)==MMS_OK&&scene.objects(scene.context,bind.handle,&objects)==MMS_OK&&objects.count==3,"BIND snapshot publishes three actual models");
@@ -65,7 +65,7 @@ PublicModels Identities(MMDApp* app,const MmsEvaluationApiV1_4& api,MmsHandle so
     }
     scene.release(scene.context,bind.handle);return result;
 }
-bool FrameMatches(const MmsEvaluationApiV1_4& api,MmsHandle frame,const PublicModels& models,const ScenePoses& expected,MmsTime time={1,3},uint32_t targetVisibility=197) {
+bool FrameMatches(const MmsEvaluationApiV1& api,MmsHandle frame,const PublicModels& models,const ScenePoses& expected,MmsTime time={1,3},uint32_t targetVisibility=197) {
     MmsEvaluationFrameInfoV1 info{};
     if(api.describeFrame(api.context,frame,&info)!=MMS_OK||info.modelCount!=3||info.time.numerator!=time.numerator||info.time.denominator!=time.denominator)return false;
     for(uint32_t slot=0;slot<3;++slot){
@@ -83,7 +83,7 @@ bool FrameMatches(const MmsEvaluationApiV1_4& api,MmsHandle frame,const PublicMo
         }
     }return true;
 }
-void FrozenIkPreference(MMDApp* app, const MmsEvaluationApiV1_4& api) {
+void FrozenIkPreference(MMDApp* app, const MmsEvaluationApiV1& api) {
     auto& model=*mdl::Mdl(app->ModelSlot(1));
     auto* bones=model.boneTable;
     const auto originalChain=model.ikChains[0];
@@ -138,13 +138,13 @@ void FrozenIkPreference(MMDApp* app, const MmsEvaluationApiV1_4& api) {
     model.ikChains[0]=originalChain; bones[1]=saved[0]; bones[2]=saved[1]; bones[4]=saved[2]; key=savedKey;
 }
 void Run(MMDApp* app) {
-    using Getter=MmsResult(MMS_CALL*)(MmsEvaluationApiV1_4*);
+    using Getter=MmsResult(MMS_CALL*)(MmsEvaluationApiV1*);
     const auto module=GetModuleHandleW(L"mms_evaluation_host_probe.dll");const auto getter=reinterpret_cast<Getter>(GetProcAddress(module,"MmsEvaluationHostGetApi14"));
-    MmsEvaluationApiV1_4 api{};Check(getter&&getter(&api)==MMS_OK,"real plugin negotiates evaluation 1.4");
-    using Getter15=MmsResult(MMS_CALL*)(MmsEvaluationApiV1_5*);
-    const auto getter15=reinterpret_cast<Getter15>(GetProcAddress(module,"MmsEvaluationHostGetApi15"));MmsEvaluationApiV1_5 meshApi{};
+    MmsEvaluationApiV1 api{};Check(getter&&getter(&api)==MMS_OK,"real plugin negotiates evaluation 1.4");
+    using Getter15=MmsResult(MMS_CALL*)(MmsEvaluationApiV1*);
+    const auto getter15=reinterpret_cast<Getter15>(GetProcAddress(module,"MmsEvaluationHostGetApi15"));MmsEvaluationApiV1 meshApi{};
     Check(getter15&&getter15(&meshApi)==MMS_OK,"real plugin negotiates evaluation 1.5 through manager");
-    Check(std::memcmp(&api.context,&meshApi.context,sizeof(api)-offsetof(MmsEvaluationApiV1_4,context))==0,"negotiated 1.5 retains the exact 1.4 function prefix");
+    Check(std::memcmp(&api.context,&meshApi.context,sizeof(api)-offsetof(MmsEvaluationApiV1,context))==0,"negotiated 1.5 retains the exact 1.4 function prefix");
     MmsEvaluationMeshCapsV1 meshCaps{};Check(meshApi.getMeshCapabilities(meshApi.context,&meshCaps)==MMS_OK&&
         (meshCaps.flags&(MMS_EVALUATION_MESH_TOPOLOGY|MMS_EVALUATION_MESH_CPU_VERTICES))==(MMS_EVALUATION_MESH_TOPOLOGY|MMS_EVALUATION_MESH_CPU_VERTICES)&&
         meshCaps.maxItemsPerRead>=5,"production reports real frozen mesh capabilities");

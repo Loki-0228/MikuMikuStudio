@@ -11,8 +11,7 @@
 //            wrapped to +-6.28 rad
 //            MMS: a press in the open quadrants of the rotate cursor (between
 //            the ring and the centre, off both bars) starts the movement-driven
-//            free rotation instead - the pointer delta picks the axis and the
-//            angle, so it does not depend on where the cursor was grabbed
+//            free rotation from the pose and cursor position at mouse-down
 //   modes 4/5/6 : around the selected bone's local axes (columns of the
 //            bone matrix at +0xB4 in "direct" mode app+650676==1, else the
 //            basis built by 0x40E670)
@@ -43,10 +42,12 @@
 #define NOMINMAX
 #include <Windows.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <map>
 #include "../plugins/native_model_physics.hpp"
 
 #include "mikumikustudio/d3dx_dyn.hpp"
@@ -57,6 +58,20 @@
 #include "mikumikustudio/ported_funcs.hpp"
 
 namespace mikumikustudio {
+struct BoneTrackballDrag {
+    struct Pose {
+        float rotation[4], translation[3], worldPoint[3];
+        float screenRight[3], screenUp[3]; // parent-local axes at mouse-down
+        bool rotate, orbit;
+        unsigned char dirty;
+    };
+    std::map<int, Pose> poses;
+    unsigned slot, count;
+    int selected, lastX, lastY;
+    const mdl::BoneKey* keys;
+    double dx = 0, dy = 0;
+};
+
 #if !MMD_ORIGINAL_PROFILE
 namespace plugins { void PhysicsDraftFieldFilled(MMDApp*, HWND); }
 #endif
@@ -572,6 +587,45 @@ void ViewWorldAxis(MMDApp* app, int axis, float out[3]) {
         out[2] /= length;
     }
 }
+
+void BeginBoneTrackballDrag(MMDApp* app) {
+    app->boneTrackballDrag.reset();
+    auto* model = CurrentModel(app);
+    if (!model) return;
+    const auto& record = *mdl::Mdl(model);
+    const int active = record.selectedBone;
+    if (!record.boneTable || active < 0 || unsigned(active) >= record.boneCount) return;
+
+    auto drag = std::make_shared<BoneTrackballDrag>();
+    drag->slot = app->SelectedModelSlot();
+    drag->count = record.boneCount;
+    drag->selected = active;
+    drag->keys = record.boneKeys;
+    drag->lastX = app->MouseX();
+    drag->lastY = app->MouseY();
+    float right[3], up[3];
+    ViewWorldAxis(app, 0, right);
+    ViewWorldAxis(app, 1, up);
+    for (unsigned i = 0; i < record.boneCount; ++i) {
+        if (i != unsigned(active) && (!record.boneSelection || !record.boneSelection[i])) continue;
+        const auto& bone = record.boneTable[i];
+        const bool orbit = IsSelectedRoot(model, i, true);
+        const bool rotate = BoneHudAllows(record, bone, true) &&
+            (i == unsigned(active) || orbit || BoneRotatesInPlace(bone.type));
+        if (!orbit && !rotate) continue;
+        auto& pose = drag->poses[i];
+        pose.rotate = rotate;
+        pose.orbit = orbit;
+        pose.dirty = record.bonePhysicsState ? record.bonePhysicsState[i] : 0;
+        std::memcpy(pose.rotation, bone.rotQuat, sizeof(pose.rotation));
+        std::memcpy(pose.translation, bone.trans, sizeof(pose.translation));
+        BoneWorldPoint(bone, pose.worldPoint);
+        WorldAxisToParentLocal(bone, right, pose.screenRight);
+        WorldAxisToParentLocal(bone, up, pose.screenUp);
+    }
+    app->boneTrackballDrag = std::move(drag);
+}
+
 namespace {
 // Compute from the target bone without changing the active selection or
 // evaluating the hierarchy mid-drag. Every joint sees the same starting pose.
@@ -623,41 +677,16 @@ bool BoneRotationParameters(MMDApp* app, unsigned char* model, int sel, int mode
         axis[1] = matWorld[4] * ax + matWorld[6] * az;
         axis[2] = matWorld[8] * ax + matWorld[10] * az;
     } else if (mode == 3 && app->boneTrackballDrag) {
-        // MMS: the pointer's movement alone decides the rotation.  The drag
-        // vector picks the axis perpendicular to it inside the camera plane and
-        // its length sets the angle, with the same 0.005 rad per pixel and the
-        // same sign convention as the rotate handles.  The same drag therefore
-        // turns the same way wherever it grabs the cursor, and a straight drag
-        // keeps turning for as long as the pointer keeps moving.  The previous
-        // arcball projected the cursor onto a sphere around the gadget's centre
-        // instead: its axis slid with the grab point, and its rate decayed to
-        // nothing once the pointer left that sphere, so a straight drag stalled
-        // near a quarter turn.
-        const double dx =
-            static_cast<double>(app->state.mouseX - app->state.previousMouseX);
-        const double dy =
-            static_cast<double>(app->state.mouseY - app->state.previousMouseY);
-        const double distance = std::sqrt(dx * dx + dy * dy);
-        if (!(distance > 0.0))
+        const auto& drag = *app->boneTrackballDrag;
+        const auto pose = drag.poses.find(sel);
+        const double distance = std::hypot(drag.dx, drag.dy);
+        if (pose == drag.poses.end() || distance == 0)
             return false;
-        ang = scaleOf(static_cast<float>(distance * kAngBase));
-        float screenRight[3], screenUp[3];
-        ViewWorldAxis(app, 0, screenRight);
-        ViewWorldAxis(app, 1, screenUp);
-        // Screen-up movement turns about the camera's right axis, screen-right
-        // movement about its negative up axis (the bar handles' signs).
-        const float cameraX = static_cast<float>(-dy / distance);
-        const float cameraY = static_cast<float>(-dx / distance);
-        const float worldAxis[3] = {
-            screenRight[0] * cameraX + screenUp[0] * cameraY,
-            screenRight[1] * cameraX + screenUp[1] * cameraY,
-            screenRight[2] * cameraX + screenUp[2] * cameraY};
-        axis[0] = matWorld[0] * worldAxis[0] + matWorld[1] * worldAxis[1] +
-                  matWorld[2] * worldAxis[2];
-        axis[1] = matWorld[4] * worldAxis[0] + matWorld[5] * worldAxis[1] +
-                  matWorld[6] * worldAxis[2];
-        axis[2] = matWorld[8] * worldAxis[0] + matWorld[9] * worldAxis[1] +
-                  matWorld[10] * worldAxis[2];
+        ang = static_cast<float>(distance * kAngBase);
+        const float cameraX = static_cast<float>(-drag.dy / distance);
+        const float cameraY = static_cast<float>(-drag.dx / distance);
+        for (unsigned k = 0; k < 3; ++k)
+            axis[k] = pose->second.screenRight[k] * cameraX + pose->second.screenUp[k] * cameraY;
     } else if (mode == 3) {
         const double angCurRad = std::atan2(
             static_cast<double>(app->state.mouseX - app->state.dragOriginX),
@@ -753,11 +782,14 @@ bool BoneRotationParameters(MMDApp* app, unsigned char* model, int sel, int mode
                 Vec3Normalize(axis);
             }
             if (mode == 3 && app->boneTrackballDrag) {
-                // Extract the twist of this arcball delta about the authored axis.
-                // A perpendicular drag has zero twist; reversing the drag reverses it.
+                // Only travel along the allowed rotation contributes, even
+                // after a long drag perpendicular to the fixed axis.
                 Vec3Normalize(axis);
-                const float projection = axis[0]*dragAxis[0] + axis[1]*dragAxis[1] + axis[2]*dragAxis[2];
-                ang = std::atan2(projection * std::sin(ang), std::cos(ang));
+                const double length = std::hypot(double(dragAxis[0]), double(dragAxis[1]), double(dragAxis[2]));
+                if (!std::isfinite(length) || length == 0) return false;
+                const double projection = axis[0]*double(dragAxis[0]) + axis[1]*double(dragAxis[1]) +
+                                          axis[2]*double(dragAxis[2]);
+                ang *= static_cast<float>(std::clamp(projection / length, -1.0, 1.0));
             }
         }
         // View axes, direct-mode bases and authored fixed axes can have a
@@ -862,6 +894,27 @@ void BoneEditModes(MMDApp* app) {
         return;
     }
 
+    auto* drag = mode == 3 ? app->boneTrackballDrag.get() : nullptr;
+    if (drag) {
+        if (drag->slot != app->SelectedModelSlot() || drag->selected != sel ||
+            drag->count != record->boneCount || drag->keys != record->boneKeys) return;
+        if (app->MouseX() == drag->lastX && app->MouseY() == drag->lastY) return;
+        // Accumulate pointer travel in the screen plane so a change of gain
+        // applies only to new movement. Compose the resulting rotation once.
+        const double gain = app->ShiftModifierState() == 3 ? kCoarse :
+                            app->CtrlModifierState() == 3 ? kFine : 1.0;
+        drag->dx += (double(app->MouseX()) - drag->lastX) * gain;
+        drag->dy += (double(app->MouseY()) - drag->lastY) * gain;
+        drag->lastX = app->MouseX();
+        drag->lastY = app->MouseY();
+        for (const auto& [index, pose] : drag->poses) {
+            if (pose.rotate) std::memcpy(bones[index].rotQuat, pose.rotation, sizeof(pose.rotation));
+            if (pose.orbit) std::memcpy(bones[index].trans, pose.translation, sizeof(pose.translation));
+            if (record->bonePhysicsState) record->bonePhysicsState[index] = pose.dirty;
+        }
+        if (drag->dx == 0 && drag->dy == 0) return;
+    }
+
     float dq[4]{};
     if (ApplyBoneRotation(app, model, sel, mode, dq)) {
         const mdl::BoneRecord& bone = bones[sel];
@@ -871,17 +924,22 @@ void BoneEditModes(MMDApp* app) {
         // Selected children inherit this movement through their parents.
         {
             float piv[3]{};
-            BoneWorldPoint(bone, piv);
+            if (drag) std::memcpy(piv, drag->poses.at(sel).worldPoint, sizeof(piv));
+            else BoneWorldPoint(bone, piv);
             const float invq[4] = {-dq[0], -dq[1], -dq[2], dq[3]};
             const int n = mikumikustudio::mdl::Mdl(model)->boneCount;
             for (int i = 0; i < n; ++i) {
                 mdl::BoneRecord& ch = bones[i];
                 if (!IsSelectedRoot(model, i, true))
                     continue;
+                float point[3]{};
+                if (drag) {
+                    const auto start = drag->poses.find(i);
+                    if (start == drag->poses.end() || !start->second.orbit) continue;
+                    std::memcpy(point, start->second.worldPoint, sizeof(point));
+                } else BoneWorldPoint(ch, point);
                 if (dirty != nullptr)
                     dirty[i] = 1;                    // t4 mark (0x476FB2)
-                float point[3]{};
-                BoneWorldPoint(ch, point);
                 const float off[4] = {
                     point[0] - piv[0], point[1] - piv[1], point[2] - piv[2],
                     0.0f};

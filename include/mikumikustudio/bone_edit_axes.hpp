@@ -5,6 +5,8 @@
 namespace mikumikustudio {
 class MMDApp;
 
+void BeginBoneTrackballDrag(MMDApp* app);
+
 // Retire presentation-only sector state when its scene or gesture changes.
 void ResetBoneHudPreview(const MMDApp* app) noexcept;
 // Capture the pre-edit baseline without requiring a paint before the first sample.

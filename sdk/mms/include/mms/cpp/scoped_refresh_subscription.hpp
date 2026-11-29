@@ -17,7 +17,7 @@ template<class T> bool ScopedSubscriptionValueValid(const T& value) noexcept {
 class ScopedRefreshSubscriptionServices;
 
 class ScopedRefreshSubscription {
-    MmsUiRefreshSubscriptionApiV1_1 api_{};
+    MmsUiRefreshSubscriptionApiV1 api_{};
     MmsHandle handle_ = 0;
     std::thread::id thread_{};
     friend class ScopedRefreshSubscriptionServices;
@@ -70,7 +70,7 @@ public:
 };
 
 class ScopedRefreshSubscriptionServices {
-    MmsUiRefreshSubscriptionApiV1_1 api_{};
+    MmsUiRefreshSubscriptionApiV1 api_{};
     std::thread::id thread_{};
     bool ready_ = false;
     MmsResult SubscribeScope(MmsHandle binding, const MmsUiTargetRefV1& seed, std::uint32_t scope,
@@ -98,17 +98,15 @@ class ScopedRefreshSubscriptionServices {
         return SubscribeScope(binding, target.target, scope, kinds, out);
     }
 public:
-    // UI-thread negotiation requires the actual 1.1 table. Never fall back to
-    // 1.0 and infer scoped support from a service name or a larger buffer.
     static MmsResult Query(const MmsHostV1& host, ScopedRefreshSubscriptionServices& out) noexcept {
         if (host.h.size < sizeof(host) || host.h.major != 1) return MMS_E_VERSION;
         if (!host.queryService) return MMS_E_ARGUMENT;
         return detail::Call([&]() -> MmsResult {
-            MmsUiRefreshSubscriptionApiV1_1 table{};
+            MmsUiRefreshSubscriptionApiV1 table{};
             const auto result = host.queryService(host.context, Text("mms.ui.refresh.subscribe"),
-                1, 1, static_cast<std::uint32_t>(sizeof(table)), &table);
+                1, 0, static_cast<std::uint32_t>(sizeof(table)), &table);
             if (result) return result;
-            if (table.h.size < sizeof(table) || table.h.major != 1 || table.h.minor < 1) return MMS_E_VERSION;
+            if (table.h.size < sizeof(table) || table.h.major != 1 || table.h.minor != 0) return MMS_E_VERSION;
             if (!table.getCapabilities || !table.subscribe || !table.query || !table.unsubscribe ||
                 !table.subscribeScoped || !table.queryScoped) return MMS_E_UNSUPPORTED;
             ScopedRefreshSubscriptionServices candidate;
@@ -117,7 +115,7 @@ public:
         });
     }
     bool ready() const noexcept { return ready_; }
-    const MmsUiRefreshSubscriptionApiV1_1& api() const noexcept { return api_; }
+    const MmsUiRefreshSubscriptionApiV1& api() const noexcept { return api_; }
     MmsResult CheckThread() const noexcept {
         if (!ready_) return MMS_E_NOT_READY;
         return thread_ == std::this_thread::get_id() ? MMS_OK : MMS_E_THREAD;

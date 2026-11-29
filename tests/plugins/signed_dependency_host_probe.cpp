@@ -35,7 +35,7 @@ bool Named(MmsString value, const char* expected) {
 bool Near(float a, float b) { return std::abs(a - b) < 2e-3f; }
 
 struct Lease {
-    explicit Lease(const MmsEvaluationApiV1_4& api) : api(api) {}
+    explicit Lease(const MmsEvaluationApiV1& api) : api(api) {}
     Lease(const Lease&) = delete;
     Lease& operator=(const Lease&) = delete;
     ~Lease() { Close(); }
@@ -45,7 +45,7 @@ struct Lease {
         if (result == MMS_OK) handle = 0;
         return result;
     }
-    const MmsEvaluationApiV1_4& api;
+    const MmsEvaluationApiV1& api;
     MmsHandle handle = 0;
 };
 
@@ -69,12 +69,12 @@ struct Poses {
 struct Probe {
     explicit Probe(const MmsHostV1* host) : host(host), savedSource(scene), savedFrame(scene) {}
     const MmsHostV1* host;
-    MmsEvaluationApiV1_4 scene{};
-    MmsEvaluationApiV1_10 boneEdit{};
-    MmsEvaluationApiV1_20 signedScene{};
+    MmsEvaluationApiV1 scene{};
+    MmsEvaluationApiV1 boneEdit{};
+    MmsEvaluationApiV1 signedScene{};
     MmsSceneApiV1 bind{};
-    MmsSceneEditApiV1_2 edit{};
-    MmsDx12ViewportApiV1_10 viewport{};
+    MmsSceneEditApiV1 edit{};
+    MmsDx12ViewportApiV1 viewport{};
     Lease savedSource, savedFrame;
     Models initial{}, reopened{}, restored{};
     std::array<MmsObjectRef, 2> removed{};
@@ -167,7 +167,7 @@ struct Probe {
 MmsResult SeedDriver(Probe& p, MmsObjectRef expected, const Point& position) {
     Lease source{p.scene};
     const MmsEvaluationSourceQueryV1 query{Header<MmsEvaluationSourceQueryV1>(), {}, 0, 0, 0};
-    const auto& api = p.boneEdit.base.base;
+    const auto& api = p.boneEdit.base;
     if (const auto status = api.createBoneMotionSource(p.scene.context, &query, &source.handle); status != MMS_OK)
         return status;
     MmsBoneMotionInfoV1 info{};
@@ -214,7 +214,7 @@ MmsResult InspectSigned(Probe& p) {
     const MmsEvaluationSourceQueryV1 query{Header<MmsEvaluationSourceQueryV1>(), p.initial.follower, 0, 0, 0};
     if (auto result = p.scene.createSourceChannels(p.scene.context, &query, MMS_EVALUATION_CAP_DISPLAY,
             &display.handle); result != MMS_OK) return result;
-    MmsEvaluationSourceInfoV1_2 info{};
+    MmsEvaluationSourceInfoV1 info{};
     MmsEvaluationSelectorV1 selector{};
     if (p.scene.describeSourceDisplay(p.scene.context, display.handle, &info) != MMS_OK || info.ikCount != 1 ||
         p.scene.selectorAt(p.scene.context, display.handle, 0, &selector) != MMS_OK ||
@@ -341,7 +341,7 @@ MmsResult QueueModelRemoval(Probe& p, bool stale) {
     const auto& edit = p.edit;
     if (!edit.removeModel) return p.Fail("model removal service is missing");
     if (p.removalPending) return MMS_E_CONFLICT;
-    void* context = edit.base.base.context;
+    void* context = edit.context;
     if (!stale) {
         if (edit.removeModel(context, p.reopened.driver) != MMS_E_BUSY)
             return p.Fail("model removal admitted an arbitrary UI callback");
@@ -353,17 +353,17 @@ MmsResult QueueModelRemoval(Probe& p, bool stale) {
     const auto run = stale ? +[](void* context) {
         auto& p = *static_cast<Probe*>(context);
         p.removalPending = false;
-        p.removalStatus = p.edit.removeModel(p.edit.base.base.context, p.reopened.driver) == MMS_E_STALE
+        p.removalStatus = p.edit.removeModel(p.edit.context, p.reopened.driver) == MMS_E_STALE
             ? MMS_OK : p.Fail("model removal admitted an old restored generation");
     } : +[](void* context) {
         auto& p = *static_cast<Probe*>(context);
         p.removalPending = false;
         const auto& edit = p.edit;
-        if (edit.removeModel(edit.base.base.context, {}) != MMS_E_ARGUMENT) {
+        if (edit.removeModel(edit.context, {}) != MMS_E_ARGUMENT) {
             p.removalStatus = p.Fail("model removal admitted an invalid reference");
             return;
         }
-        p.removalStatus = edit.removeModel(edit.base.base.context, p.reopened.driver);
+        p.removalStatus = edit.removeModel(edit.context, p.reopened.driver);
     };
     MmsHandle task{};
     const auto result = p.host->enqueueUi(p.host->context, run, [](void* context) {
@@ -407,24 +407,25 @@ MmsResult CheckRemovalEvent(Probe& p, unsigned count) {
 
 MmsResult MMS_CALL ObserveViewport(void* state, const MmsDx12ViewportFrameV1* prefix) {
     auto& p = *static_cast<Probe*>(state);
-    if (!p.timeline || !prefix || prefix->h.major != 1 || prefix->h.minor < MMS_DX12_VIEWPORT_SCENE_OBJECTS_MINOR ||
-        prefix->h.size < sizeof(MmsDx12ViewportFrameV1_8)) return MMS_E_UNSUPPORTED;
+    if (!p.timeline || !prefix || prefix->h.major != 1 || prefix->h.size < sizeof(MmsDx12ViewportFrameV1))
+        return MMS_E_UNSUPPORTED;
     wchar_t text[16]{};
     GetWindowTextW(p.timeline, text, static_cast<int>(std::size(text)));
     const bool enabled = std::wcscmp(text, L"-6") == 0;
     if (!enabled && std::wcscmp(text, L"-12") != 0) return MMS_E_UNSUPPORTED;
-    const auto& frame = *reinterpret_cast<const MmsDx12ViewportFrameV1_8*>(prefix);
+    const auto& frame = *prefix;
     const unsigned index = enabled ? 1u : 0u;
     bool driver = false, follower = false;
-    if (!frame.readObject || !frame.replay.offscreen || (frame.objectCount && !frame.objects)) return MMS_E_UNSUPPORTED;
+    if (!frame.readObject || !frame.offscreen || (frame.objectCount && !frame.objects)) return MMS_E_UNSUPPORTED;
     for (uint32_t i = 0; i < frame.objectCount; ++i) {
         const auto& object = frame.objects[i];
         if (object.kind != MMS_DX12_OBJECT_MODEL || !object.sourcePath) continue;
         const auto* slash = std::wcsrchr(object.sourcePath, L'\\');
         const auto* name = slash ? slash + 1 : object.sourcePath;
         const auto read = [&](int32_t bone, Point& point) {
-            MmsDx12ObjectValueV1 value{Header<MmsDx12ObjectValueV1>(), {}, 0, 0};
-            if (frame.readObject(frame.replay.offscreen, object.kind, object.slot, nullptr, bone, &value) != MMS_OK ||
+            MmsDx12ObjectValueV1 value{};
+            value.h = Header<MmsDx12ObjectValueV1>();
+            if (frame.readObject(frame.offscreen, object.kind, object.slot, nullptr, bone, &value) != MMS_OK ||
                 !(value.flags & MMS_DX12_OBJECT_MATRIX)) return false;
             std::copy_n(value.values + 12, point.size(), point.begin());
             return true;
@@ -494,18 +495,18 @@ MmsResult MMS_CALL Start(void* state) {
     const auto removeRequested = GetEnvironmentVariableW(L"MMS_PROBE_UNDOABLE_MODEL_REMOVAL", nullptr, 0) != 0;
     p.checkPhysics = GetEnvironmentVariableW(L"MMS_PROBE_MODEL_RIGIDS", nullptr, 0) != 0;
     if (removeRequested) {
-        struct Table { MmsSceneEditApiV1_2 api{}; uint64_t canary = 93; } table;
+        struct Table { MmsSceneEditApiV1 api{}; uint64_t canary = 93; } table;
         if (query(MMS_SCENE_EDIT_SERVICE, 2, sizeof(table), &table) != MMS_OK || table.canary != 93 || !table.api.removeModel ||
             query(MMS_SCENE_EDIT_SERVICE, 4, sizeof(table), &table) != MMS_E_VERSION ||
-            query(MMS_SCENE_EDIT_SERVICE, 2, sizeof(MmsSceneEditApiV1_1), &table) != MMS_E_ARGUMENT ||
-            table.api.base.base.h.size != sizeof(table.api) || table.api.base.base.h.major != 1 ||
-            table.api.base.base.h.minor != 2 || table.canary != 93)
+            query(MMS_SCENE_EDIT_SERVICE, 2, sizeof(MmsSceneEditApiV1), &table) != MMS_E_ARGUMENT ||
+            table.api.h.size != sizeof(table.api) || table.api.h.major != 1 ||
+            table.api.h.minor != 2 || table.canary != 93)
             return p.Fail("model removal service negotiation failed");
         p.edit = table.api;
     }
     const bool observeDx12 = GetEnvironmentVariableW(L"MMS_PROBE_SIGNED_DEPENDENCY_DX12", nullptr, 0) != 0;
-    const auto& viewport = p.viewport.preview.viewport.preview.live.project.base;
-    if (observeDx12 && (query(MMS_DX12_VIEWPORT_SERVICE, 10, sizeof(p.viewport), &p.viewport) != MMS_OK ||
+    const auto& viewport = p.viewport;
+    if (observeDx12 && (query(MMS_DX12_VIEWPORT_SERVICE, 0, sizeof(p.viewport), &p.viewport) != MMS_OK ||
         !p.viewport.setPreprocess || !viewport.setCallbacks))
         return p.Fail("signed dependency could not negotiate DX12 live observation");
     if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,

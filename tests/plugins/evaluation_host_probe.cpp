@@ -4,13 +4,13 @@
 #pragma comment(linker, "/EXPORT:MMSPluginGetApi")
 namespace {
 MmsEvaluationApiV1 api{};
-MmsEvaluationApiV1_1 api11{};
-MmsEvaluationApiV1_2 api12{};
-MmsEvaluationApiV1_3 api13{};
-MmsEvaluationApiV1_4 api14{};
-MmsEvaluationApiV1_5 api15{};
-MmsEvaluationApiV1_6 api16{};
-MmsEvaluationApiV1_7 api17{};
+MmsEvaluationApiV1 api11{};
+MmsEvaluationApiV1 api12{};
+MmsEvaluationApiV1 api13{};
+MmsEvaluationApiV1 api14{};
+MmsEvaluationApiV1 api15{};
+MmsEvaluationApiV1 api16{};
+MmsEvaluationApiV1 api17{};
 mms::sdk::EvaluationServices sdkServices;
 mms::sdk::EvaluationMeshServices sdkMeshServices;
 mms::sdk::EvaluationMaterialServices sdkMaterialServices;
@@ -58,31 +58,31 @@ extern "C" __declspec(dllexport) MmsResult MMS_CALL MmsEvaluationHostGetApi(MmsE
     if (!out || !api.context) return MMS_E_NOT_READY;
     *out = api; return MMS_OK;
 }
-extern "C" __declspec(dllexport) MmsResult MMS_CALL MmsEvaluationHostGetApi11(MmsEvaluationApiV1_1* out) {
+extern "C" __declspec(dllexport) MmsResult MMS_CALL MmsEvaluationHostGetApi11(MmsEvaluationApiV1* out) {
     if (!out || !api11.context) return MMS_E_NOT_READY;
     *out = api11; return MMS_OK;
 }
-extern "C" __declspec(dllexport) MmsResult MMS_CALL MmsEvaluationHostGetApi12(MmsEvaluationApiV1_2* out) {
+extern "C" __declspec(dllexport) MmsResult MMS_CALL MmsEvaluationHostGetApi12(MmsEvaluationApiV1* out) {
     if (!out || !api12.context) return MMS_E_NOT_READY;
     *out = api12; return MMS_OK;
 }
-extern "C" __declspec(dllexport) MmsResult MMS_CALL MmsEvaluationHostGetApi13(MmsEvaluationApiV1_3* out) {
+extern "C" __declspec(dllexport) MmsResult MMS_CALL MmsEvaluationHostGetApi13(MmsEvaluationApiV1* out) {
     if (!out || !api13.context) return MMS_E_NOT_READY;
     *out = api13; return MMS_OK;
 }
-extern "C" __declspec(dllexport) MmsResult MMS_CALL MmsEvaluationHostGetApi14(MmsEvaluationApiV1_4* out) {
+extern "C" __declspec(dllexport) MmsResult MMS_CALL MmsEvaluationHostGetApi14(MmsEvaluationApiV1* out) {
     if (!out || !api14.context) return MMS_E_NOT_READY;
     *out = api14; return MMS_OK;
 }
-extern "C" __declspec(dllexport) MmsResult MMS_CALL MmsEvaluationHostGetApi15(MmsEvaluationApiV1_5* out) {
+extern "C" __declspec(dllexport) MmsResult MMS_CALL MmsEvaluationHostGetApi15(MmsEvaluationApiV1* out) {
     if (!out || !api15.context) return MMS_E_NOT_READY;
     *out = api15; return MMS_OK;
 }
-extern "C" __declspec(dllexport) MmsResult MMS_CALL MmsEvaluationHostGetApi16(MmsEvaluationApiV1_6* out) {
+extern "C" __declspec(dllexport) MmsResult MMS_CALL MmsEvaluationHostGetApi16(MmsEvaluationApiV1* out) {
     if (!out || !api16.context) return MMS_E_NOT_READY;
     *out = api16; return MMS_OK;
 }
-extern "C" __declspec(dllexport) MmsResult MMS_CALL MmsEvaluationHostGetApi17(MmsEvaluationApiV1_7* out) {
+extern "C" __declspec(dllexport) MmsResult MMS_CALL MmsEvaluationHostGetApi17(MmsEvaluationApiV1* out) {
     if (!out || !api17.context) return MMS_E_NOT_READY;
     *out = api17; return MMS_OK;
 }

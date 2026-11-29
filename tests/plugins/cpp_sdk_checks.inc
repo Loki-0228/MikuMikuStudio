@@ -19,7 +19,7 @@ struct Host {
     MmsUiLayoutApiV1 rawLayout = registry.LayoutApi(client), layout{};
     MmsHostV1 host{};
     MmsRenderApiV1 render{};
-    MmsUiLayoutApiV1_1 layoutHistory{};
+    MmsUiLayoutApiV1 layoutHistory{};
     MmsSceneApiV1 scene{};
     MmsSceneQueryV1 lastSceneQuery{};
     unsigned sceneQueries = 0, sceneAcquires = 0, sceneReleases = 0, sceneObjects = 0, sceneChannels = 0;
@@ -114,7 +114,7 @@ struct Host {
             ++static_cast<Host*>(p)->sceneChannels; if (!out) return MMS_E_ARGUMENT;
             *out = {nullptr, 1, 192}; return MMS_OK;
         };
-        layoutHistory.h = sdk::Header<MmsUiLayoutApiV1_1>(); layoutHistory.context = this;
+        layoutHistory.h = sdk::Header<MmsUiLayoutApiV1>(); layoutHistory.context = this;
         historyInfo.h = sdk::Header<MmsUiLayoutHistoryInfoV1>();
         historyInfo.canUndo = historyInfo.canRedo = 1; historyInfo.undoDepth = 2; historyInfo.redoDepth = 1;
         layoutHistory.setDefaultHints = [](void*, MmsString, const MmsUiLayoutHintsV1*) -> MmsResult { return MMS_OK; };
@@ -169,7 +169,7 @@ struct Host {
                 std::memcpy(out, &value, sizeof(value)); return MMS_OK;
             }
             if (id == "mms.ui.layout" && minor == 1) {
-                ++x.historyQueries; x.historyArguments = x.historyArguments && bytes == sizeof(MmsUiLayoutApiV1_1) && out != nullptr;
+                ++x.historyQueries; x.historyArguments = x.historyArguments && bytes == sizeof(MmsUiLayoutApiV1) && out != nullptr;
                 if (x.historyResult) return x.historyResult;
                 auto value = x.layoutHistory;
                 if (x.missingHistoryFunction) value.queryHistory = nullptr;

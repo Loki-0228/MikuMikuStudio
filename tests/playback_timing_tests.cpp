@@ -159,14 +159,15 @@ struct DialogSettingsProbe {
     std::string lastJson;
     unsigned applies = 0;
 
-    MmsPhysicsSolverWithSettingsV1 Api() {
-        return {{{sizeof(MmsPhysicsSolverWithSettingsV1), 1, MMS_PHYSICS_BACKEND_SETTINGS_MINOR},
+    MmsPhysicsSolverV1 Api() {
+        return {{sizeof(MmsPhysicsSolverV1), 1, 0},
                 MMS_PHYSICS_CAP_SPHERE | MMS_PHYSICS_CAP_ENGINE_SETTINGS, this,
                 [](void*, const MmsPhysicsSceneV1*, MmsPhysicsWorld*) -> MmsResult {
                     return MMS_E_FAILED;
                 }, [](void*, MmsPhysicsWorld, const MmsPhysicsStepV1*) -> MmsResult {
                     return MMS_E_FAILED;
-                }, [](void*, MmsPhysicsWorld) {}},
+                }, [](void*, MmsPhysicsWorld) {},
+                nullptr,
             [](void* user) -> const char* {
                 return static_cast<DialogSettingsProbe*>(user)->schema.c_str();
             },
@@ -264,7 +265,7 @@ void EngineSettingsDialog() {
     probe.schema = kDialogEngineSchema;
     auto api = probe.Api();
     MmsHandle handle = 0;
-    Check(physics_solver::Register(&probe, &api.base, &handle, L"PPF-Settings") == MMS_OK,
+    Check(physics_solver::Register(&probe, &api, &handle, L"PPF-Settings") == MMS_OK,
           "register the settings-capable provider for the dialog");
     Check(physics_engine_settings::SavePersisted("PPF-Settings",
               R"({"device":"cpu","limit":4})"),
@@ -503,17 +504,16 @@ struct ExternalTimingProbe {
                 return MMS_OK;
             }, [](void* user, MmsPhysicsWorld world, const MmsPhysicsStepV1* step) -> MmsResult {
                 auto& probe = *static_cast<ExternalTimingProbe*>(user);
-                if (step->h.size != sizeof(MmsPhysicsStepV1_1) || step->h.major != 1 ||
-                    step->h.minor != 1 || step->stateCount != *reinterpret_cast<std::uint32_t*>(world)) {
-                    Check(false, "external solver receives the 1.3 step record for its scene");
+                if (step->h.size != sizeof(MmsPhysicsStepV1) || step->h.major != 1 ||
+                    step->h.minor != 0 || step->stateCount != *reinterpret_cast<std::uint32_t*>(world)) {
+                    Check(false, "external solver receives the unified 1.0 step record for its scene");
                     return MMS_E_FAILED;
                 }
-                const auto& extended = *reinterpret_cast<const MmsPhysicsStepV1_1*>(step);
-                probe.timelineSpeed = extended.timelineSpeed;
-                probe.stepRateHz = extended.stepRateHz;
-                probe.referenceRateHz = extended.referenceRateHz;
-                probe.frameBudgetSeconds = extended.frameBudgetSeconds;
-                probe.seconds = extended.base.seconds;
+                probe.timelineSpeed = step->timelineSpeed;
+                probe.stepRateHz = step->stepRateHz;
+                probe.referenceRateHz = step->referenceRateHz;
+                probe.frameBudgetSeconds = step->frameBudgetSeconds;
+                probe.seconds = step->seconds;
                 ++probe.steps;
                 for (std::uint32_t i = 0; i < step->stateCount; ++i) step->output[i] = step->input[i];
                 return MMS_OK;

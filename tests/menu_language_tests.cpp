@@ -117,7 +117,7 @@ int RunResource(const wchar_t* resourceName) {
         {viewPopup, 221, L"显示地面阴影(&S)", L"Display ground shadow(&S)", L"地面影表示(&S)"},
         {viewPopup, 248, L"地面阴影亮度(&X)", L"Ground shadow color(&X)", L"地面影色設定(&X)"},
         {viewPopup, 254, L"透明地面阴影(&T)", L"Transparent ground shadow(&T)", L"地面影色透明化(&T)"},
-        {viewPopup, 214, L"模型半透明(V键)", L"Character transparent mode(V_key)", L"半透明化(Vｷｰ)"},
+        {viewPopup, 214, L"模型半透明", L"Character transparent mode(V_key)", L"半透明化(Vｷｰ)"},
         {viewPopup, 283, L"隐藏模型(&A)", L"Character Non-display mode(&A)", L"モデル非表示(&A)"},
         {viewPopup, 253, L"描边粗细(&E)", L"Thickness of edge line(&E)", L"エッジ太さ(&E)"},
         {viewPopup, 286, L"描边颜色(&B)", L"Edge line color(&B)", L"エッジ色(&B)"},

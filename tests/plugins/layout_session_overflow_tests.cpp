@@ -69,7 +69,7 @@ struct Fixture {
     UiClient owner{&registry,"example.sessionoverflow"};
     MmsUiApiV1 ui=registry.Api(owner);
     MmsUiLayoutApiV1 layout=registry.LayoutApi(owner);
-    MmsUiLayoutApiV1_1 history=registry.LayoutHistoryApi(owner);
+    MmsUiLayoutApiV1 history=registry.LayoutApi(owner);
     MmsUiLayoutSessionApiV1 session=registry.LayoutSessionApi(owner);
     std::unique_ptr<NativeUi> native;
     std::array<MmsHandle,3> elements{},commands{};

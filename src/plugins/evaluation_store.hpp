@@ -214,41 +214,6 @@ public:
     EvaluationStore(const EvaluationStore&) = delete;
     EvaluationStore& operator=(const EvaluationStore&) = delete;
     MmsEvaluationApiV1 Api(Client&);
-    MmsEvaluationApiV1_1 Api11(Client&);
-    MmsEvaluationApiV1_2 Api12(Client&);
-    MmsEvaluationApiV1_3 Api13(Client&);
-    MmsEvaluationApiV1_4 Api14(Client&);
-    MmsEvaluationApiV1_5 Api15(Client&);
-    MmsEvaluationApiV1_6 Api16(Client&);
-    MmsEvaluationApiV1_7 Api17(Client&);
-    MmsEvaluationApiV1_8 Api18(Client&);
-    MmsEvaluationApiV1_9 Api19(Client&);
-    MmsEvaluationApiV1_10 Api110(Client&);
-    MmsEvaluationApiV1_11 Api111(Client&);
-    MmsEvaluationApiV1_12 Api112(Client&);
-    MmsEvaluationApiV1_13 Api113(Client&);
-    MmsEvaluationApiV1_14 Api114(Client&);
-    MmsEvaluationApiV1_15 Api115(Client&);
-    MmsEvaluationApiV1_16 Api116(Client&);
-    MmsEvaluationApiV1_17 Api117(Client&);
-    MmsEvaluationApiV1_18 Api118(Client&);
-    MmsEvaluationApiV1_19 Api119(Client&);
-    MmsEvaluationApiV1_20 Api120(Client&);
-    MmsEvaluationApiV1_21 Api121(Client&);
-    MmsEvaluationApiV1_22 Api122(Client&);
-    MmsEvaluationApiV1_23 Api123(Client&);
-    MmsEvaluationApiV1_24 Api124(Client&);
-    MmsEvaluationApiV1_25 Api125(Client&);
-    MmsEvaluationApiV1_26 Api126(Client&);
-    MmsEvaluationApiV1_27 Api127(Client&);
-    MmsEvaluationApiV1_28 Api128(Client&);
-    MmsEvaluationApiV1_29 Api129(Client&);
-    MmsEvaluationApiV1_30 Api130(Client&);
-    MmsEvaluationApiV1_31 Api131(Client&);
-    MmsEvaluationApiV1_32 Api132(Client&);
-    MmsEvaluationApiV1_33 Api133(Client&);
-    MmsEvaluationApiV1_34 Api134(Client&);
-    MmsEvaluationApiV1_35 Api135(Client&);
     bool SupportsAccessoryMesh() const noexcept { return accessoryMesh_ && SupportsAccessoryMotion(); }
     // Trusted host visitor: must not retain the frame, reenter the store or call plugin code.
     MmsResult UsePhysicsFrame(Client&, MmsHandle, uint64_t generation, uint64_t revision,
@@ -298,11 +263,6 @@ public:
     }
     bool SupportsPlaybackProjectCache() const noexcept { return SupportsAccessoryProjectCache() && bool(samplePlaybackCache_); }
     MmsMeshExportApiV1 MeshExportApi(Client&) noexcept;
-    MmsMeshExportApiV1_1 MeshExportApi11(Client&) noexcept;
-    MmsMeshExportApiV1_2 MeshExportApi12(Client&) noexcept;
-    MmsMeshExportApiV1_3 MeshExportApi13(Client&) noexcept;
-    MmsMeshExportApiV1_4 MeshExportApi14(Client&) noexcept;
-    MmsMeshExportApiV1_5 MeshExportApi15(Client&) noexcept;
     MmsResult WriteMotionBatch(Client&, const MmsBoneMotionBatchV1*, std::shared_ptr<HistoryChange>*, bool signedRange = false);
     MmsResult StageMotion(Client& client, MmsHandle source, const MmsBoneMotionReplaceV1* edit,
         std::shared_ptr<HistoryChange>& out) { return ReplaceMotion(client, source, edit, true, &out); }
@@ -356,7 +316,7 @@ private:
     uint64_t totalWorkspaceBytes_ = 0;
     bool acquiring_ = false;
     MmsResult Capabilities(Client&, MmsEvaluationCapsV1*, uint32_t extra = 0);
-    template<uint16_t Minor> static MmsResult MMS_CALL AccessoryCapabilities(void*, MmsEvaluationCapsV1*);
+    static MmsResult MMS_CALL UnifiedCapabilities(void*, MmsEvaluationCapsV1*);
     MmsResult Create(Client&, const MmsEvaluationSourceQueryV1*, MmsHandle*);
     MmsResult CreateChannels(Client&, const MmsEvaluationSourceQueryV1*, uint32_t, MmsHandle*,
         bool motion = false, uint32_t captureFlags = 0);
@@ -396,12 +356,12 @@ private:
     MmsResult ReplacePositiveCameraTrack(Client&, MmsHandle, const MmsPositiveCameraCurvesV1*);
     template<class Write> MmsResult WriteMotion(Client&, MmsHandle, uint32_t channel, Write&&);
     MmsResult Describe(Client&, MmsHandle, MmsEvaluationSourceInfoV1*);
-    MmsResult DescribeChannels(Client&, MmsHandle, MmsEvaluationSourceInfoV1_1*);
+    MmsResult DescribeChannels(Client&, MmsHandle, MmsEvaluationSourceInfoV1*);
     MmsResult BoneAt(Client&, MmsHandle, uint32_t, MmsEvaluationBoneV1*);
     MmsResult MorphAt(Client&, MmsHandle, uint32_t, MmsEvaluationMorphV1*);
     MmsResult Sample(Client&, MmsHandle, MmsId, MmsTime, MmsBoneChannelsV1*);
     MmsResult SampleMorph(Client&, MmsHandle, MmsId, MmsTime, MmsMorphWeightV1*);
-    MmsResult DescribeDisplay(Client&, MmsHandle, MmsEvaluationSourceInfoV1_2*);
+    MmsResult DescribeDisplay(Client&, MmsHandle, MmsEvaluationSourceInfoV1*);
     MmsResult IkAt(Client&, MmsHandle, uint32_t, MmsEvaluationIkV1*);
     MmsResult SelectorAt(Client&, MmsHandle, uint32_t, MmsEvaluationSelectorV1*);
     MmsResult SampleVisibility(Client&, MmsHandle, MmsTime, MmsDisplayStateV1*);

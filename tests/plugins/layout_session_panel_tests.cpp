@@ -56,7 +56,7 @@ struct Fixture {
     MmsUiApiV1 ui=registry.Api(owner);
     MmsUiSurfaceApiV1 surfaces=registry.SurfaceApi(owner);
     MmsUiLayoutSessionApiV1 api=registry.LayoutSessionApi(owner,1);
-    MmsUiLayoutApiV1_1 history=registry.LayoutHistoryApi(owner);
+    MmsUiLayoutApiV1 history=registry.LayoutApi(owner);
     std::array<Factory,3> factories;
     std::array<MmsHandle,3> panel{},surface{};
     std::array<int32_t,3> initialOrder{};

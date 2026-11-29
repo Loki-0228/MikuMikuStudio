@@ -159,7 +159,7 @@ constexpr UINT descriptorCount = rrDescriptorBase + RrImageCount;
 constexpr UINT descriptorCount = lightDescriptorBase + 4;
 #endif
 
-bool PrepareMaterials(ID3D12Device* device, const MmsDx12ViewportFrameV1_1& frame, Slot& slot,
+bool PrepareMaterials(ID3D12Device* device, const MmsDx12ViewportFrameV1& frame, Slot& slot,
                       std::vector<D3D12_RAYTRACING_GEOMETRY_DESC>& geometry,
                       const MmsDx12ViewportMaterialIdentityV1* identities,
                       const MaterialOverrides* overrides, const MmsDx12ViewportMaterialStyleV1* styles,
@@ -178,7 +178,7 @@ bool PrepareMaterials(ID3D12Device* device, const MmsDx12ViewportFrameV1_1& fram
     textureDesc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
     textureDesc.Texture2D.MipLevels = 1;
     device->CreateShaderResourceView(nullptr, &textureDesc, {start});
-    const auto& base = frame.base;
+    const auto& base = frame;
     const auto vertexAddress = base.vertices->GetGPUVirtualAddress();
     const auto indexAddress = base.indices->GetGPUVirtualAddress();
     struct TextureEntry { uint32_t index; bool linear; };
@@ -303,7 +303,7 @@ bool PrepareMaterials(ID3D12Device* device, const MmsDx12ViewportFrameV1_1& fram
     return true;
 }
 
-void ApplyController(SceneLight& light, XMFLOAT4X4& transform, const MmsDx12ViewportFrameV1_8* sceneFrame) {
+void ApplyController(SceneLight& light, XMFLOAT4X4& transform, const MmsDx12ViewportFrameV1* sceneFrame) {
     if (!sceneFrame || !sceneFrame->readObject || !sceneFrame->objects || light.controller.empty()) return;
     const auto matches = [&](const MmsDx12SceneObjectV1& object) {
         if (object.kind != MMS_DX12_OBJECT_MODEL || !object.sourcePath) return false;
@@ -318,7 +318,7 @@ void ApplyController(SceneLight& light, XMFLOAT4X4& transform, const MmsDx12View
     const auto read = [&](const wchar_t* name, int32_t bone, MmsDx12ObjectValueV1& value) {
         value = {};
         value.h = Header<MmsDx12ObjectValueV1>();
-        return sceneFrame->readObject(sceneFrame->replay.offscreen, found->kind, found->slot, name, bone, &value) == MMS_OK;
+        return sceneFrame->readObject(sceneFrame->offscreen, found->kind, found->slot, name, bone, &value) == MMS_OK;
     };
     MmsDx12ObjectValueV1 value;
     if (!read(controllerBoneName, -1, value) || !(value.flags & MMS_DX12_OBJECT_MATRIX) ||
@@ -342,7 +342,7 @@ void ApplyController(SceneLight& light, XMFLOAT4X4& transform, const MmsDx12View
 }
 
 uint32_t UploadLights(ID3D12Device* device, Slot& slot, const std::vector<SceneLight>* source,
-                      const MmsDx12ViewportFrameV1_8* sceneFrame) {
+                      const MmsDx12ViewportFrameV1* sceneFrame) {
     std::vector<GpuLight> gpu;
     std::vector<float> profiles;
     std::map<const IesSamples*, uint32_t> offsets;
@@ -687,18 +687,18 @@ struct Renderer {
         return MMS_OK;
     }
 
-    MmsResult Record(const MmsDx12ViewportFrameV1_3& viewport, const EnvironmentImage& hdr,
+    MmsResult Record(const MmsDx12ViewportFrameV1& frame, const EnvironmentImage& hdr,
                      Settings settings, uint32_t accumulationLimit,
                      const MmsDx12ViewportMaterialIdentityV1* identities = nullptr,
                      const MaterialOverrides* overrides = nullptr,
                      const std::vector<SceneLight>* lights = nullptr,
-                     const MmsDx12ViewportFrameV1_8* sceneFrame = nullptr,
+                     const MmsDx12ViewportFrameV1* sceneFrame = nullptr,
                      const MmsDx12ViewportMaterialStyleV1* styles = nullptr,
                      const MmsDx12ViewportMaterialShadowV1* shadows = nullptr,
                      uint32_t previewDenoiser = SpatialDenoiser, const std::filesystem::path* ngxPath = nullptr) {
-        const auto& lighting = viewport.lighting;
-        const auto& extended = lighting.geometry;
-        const auto& frame = extended.base;
+        const auto& viewport = frame;
+        const auto& lighting = frame;
+        const auto& extended = frame;
         LimitQuality(settings, accumulationLimit);
         const uint64_t revision = accumulationLimit > 1 ? viewport.sceneRevision : 0;
         Constants values{};
@@ -869,9 +869,7 @@ struct Renderer {
 
 struct Plugin {
     MmsHostV1 host;
-    MmsDx12ViewportApiV1_6 viewport;
-    decltype(MmsDx12ViewportApiV1_13::readMaterialStyles) readMaterialStyles = nullptr;
-    decltype(MmsDx12ViewportApiV1_38::readMaterialShadows) readMaterialShadows = nullptr;
+    MmsDx12ViewportApiV1 viewport;
     mms::sdk::RegistrationBundle menu;
     mms::sdk::CommandUi ui, settingsUi;
     EnvironmentImage environment;
@@ -885,18 +883,16 @@ struct Plugin {
     bool enabled = false;
     uint32_t reportedDenoiser = UINT32_MAX, reportedActiveDenoiser = UINT32_MAX;
 
-    Plugin(const MmsHostV1& host, MmsDx12ViewportApiV1_6 viewport, mms::sdk::UiServices services)
+    Plugin(const MmsHostV1& host, MmsDx12ViewportApiV1 viewport, mms::sdk::UiServices services)
         : host(host), viewport(viewport), menu(services), ui(services), settingsUi(std::move(services)) {}
 };
 
 MmsResult MMS_CALL Record(void* context, const MmsDx12ViewportFrameV1* frame) noexcept {
     auto& plugin = *static_cast<Plugin*>(context);
     auto& renderer = plugin.renderer;
-    if (!frame || frame->h.size < sizeof(MmsDx12ViewportFrameV1_4) || frame->h.major != 1 ||
-        frame->h.minor < MMS_DX12_VIEWPORT_PROJECT_PREVIEW_MINOR)
+    if (!frame || frame->h.size < sizeof(MmsDx12ViewportFrameV1) || frame->h.major != 1)
         return MMS_E_NOT_READY;
-    const bool video = frame->h.minor >= MMS_DX12_VIEWPORT_VIDEO_EXPORT_MINOR &&
-        frame->h.size >= sizeof(MmsDx12ViewportFrameV1_9);
+    const bool video = frame->isVideoExport != 0;
     if (!frame->device || !frame->commands || !frame->retain || !frame->width || !frame->height ||
         !frame->vertices || !frame->indices || frame->vertexCount < 3 || frame->vertexStride < 12 ||
         frame->indexCount < 3 || frame->indexCount % 3) {
@@ -906,15 +902,10 @@ MmsResult MMS_CALL Record(void* context, const MmsDx12ViewportFrameV1* frame) no
         }
         return MMS_E_NOT_READY;
     }
-    const auto* sceneFrame = frame->h.minor >= MMS_DX12_VIEWPORT_SCENE_OBJECTS_MINOR &&
-        frame->h.size >= sizeof(MmsDx12ViewportFrameV1_8) ? reinterpret_cast<const MmsDx12ViewportFrameV1_8*>(frame) : nullptr;
+    const auto* sceneFrame = frame;
     const auto& settings = !video && plugin.preview ? *plugin.preview : plugin.project;
-    const auto& extendedViewport = *reinterpret_cast<const MmsDx12ViewportFrameV1_4*>(frame);
-    const auto& viewport = extendedViewport.accumulation;
-    const auto& lighting = viewport.lighting;
-    const auto& extended = lighting.geometry;
-    if (extended.normalOffset > frame->vertexStride - 12 || extended.uvOffset > frame->vertexStride - 8 ||
-        (extended.normalOffset | extended.uvOffset | frame->vertexStride) % 4)
+    if (frame->normalOffset > frame->vertexStride - 12 || frame->uvOffset > frame->vertexStride - 8 ||
+        (frame->normalOffset | frame->uvOffset | frame->vertexStride) % 4)
         return MMS_E_ARGUMENT;
     if (renderer.generation != frame->deviceGeneration) {
         renderer = {};
@@ -924,20 +915,20 @@ MmsResult MMS_CALL Record(void* context, const MmsDx12ViewportFrameV1* frame) no
     try {
         MmsSpan styles{};
         const MmsDx12ViewportMaterialStyleV1* materialStyles = nullptr;
-        if (plugin.readMaterialStyles &&
-            plugin.readMaterialStyles(plugin.viewport.live.project.base.context, frame, &styles) == MMS_OK &&
-            styles.count == extended.materialCount && styles.stride == sizeof(MmsDx12ViewportMaterialStyleV1) &&
+        if (plugin.viewport.readMaterialStyles &&
+            plugin.viewport.readMaterialStyles(plugin.viewport.context, frame, &styles) == MMS_OK &&
+            styles.count == frame->materialCount && styles.stride == sizeof(MmsDx12ViewportMaterialStyleV1) &&
             styles.recordVersion == 1)
             materialStyles = static_cast<const MmsDx12ViewportMaterialStyleV1*>(styles.data);
         MmsSpan shadowSpan{};
         const MmsDx12ViewportMaterialShadowV1* materialShadows = nullptr;
-        if (plugin.readMaterialShadows &&
-            plugin.readMaterialShadows(plugin.viewport.live.project.base.context, frame, &shadowSpan) == MMS_OK &&
-            shadowSpan.count == extended.materialCount && shadowSpan.stride == sizeof(MmsDx12ViewportMaterialShadowV1) &&
+        if (plugin.viewport.readMaterialShadows &&
+            plugin.viewport.readMaterialShadows(plugin.viewport.context, frame, &shadowSpan) == MMS_OK &&
+            shadowSpan.count == frame->materialCount && shadowSpan.stride == sizeof(MmsDx12ViewportMaterialShadowV1) &&
             shadowSpan.recordVersion == 1)
             materialShadows = static_cast<const MmsDx12ViewportMaterialShadowV1*>(shadowSpan.data);
-        if (!video && UpdateMaterialCatalog(plugin.catalog, extendedViewport.materialIdentities, extended.materials,
-                                             extended.materialCount, materialStyles) && plugin.dialog)
+        if (!video && UpdateMaterialCatalog(plugin.catalog, frame->materialIdentities, frame->materials,
+                                             frame->materialCount, materialStyles) && plugin.dialog)
             plugin.dialog->MaterialCatalogChanged();
         if (!renderer.device) {
             wchar_t forced[2]{};
@@ -950,10 +941,10 @@ MmsResult MMS_CALL Record(void* context, const MmsDx12ViewportFrameV1* frame) no
             }
             plugin.host.log(plugin.host.context, 1, Text(renderer.software ? "路径追踪后端：DX12 Compute" : "路径追踪后端：DXR 1.1"));
         }
-        const bool wasConverged = renderer.historyRevision == viewport.sceneRevision &&
+        const bool wasConverged = renderer.historyRevision == frame->sceneRevision &&
                                   renderer.accumulatedFrames >= settings.accumulationFrames;
-        const auto result = renderer.Record(viewport, plugin.environment, settings.render, settings.accumulationFrames,
-                                            extendedViewport.materialIdentities, &settings.materials, &settings.lights,
+        const auto result = renderer.Record(*frame, plugin.environment, settings.render, settings.accumulationFrames,
+                                            frame->materialIdentities, &settings.materials, &settings.lights,
                                             sceneFrame, materialStyles, materialShadows,
                                             video ? SpatialDenoiser : settings.previewDenoiser, &plugin.package);
         if (!video && (plugin.reportedDenoiser != settings.previewDenoiser ||
@@ -982,13 +973,13 @@ MmsResult MMS_CALL Record(void* context, const MmsDx12ViewportFrameV1* frame) no
         }
         if (result == MMS_OK && !renderer.reported) {
             renderer.reported = true;
-            const auto textured = std::count_if(extended.materials, extended.materials + extended.materialCount,
+            const auto textured = std::count_if(frame->materials, frame->materials + frame->materialCount,
                 [](const MmsDx12ViewportMaterialV1& material) { return material.diffuseTexture != nullptr; });
             char message[192];
             std::snprintf(message, sizeof(message),
                 "DXR 路径追踪已录制首帧 materials=%u textured=%u denoise=%u light=(%.3f,%.3f,%.3f)",
-                extended.materialCount, static_cast<unsigned>(textured), settings.render.denoisePasses,
-                lighting.lightColor[0], lighting.lightColor[1], lighting.lightColor[2]);
+                frame->materialCount, static_cast<unsigned>(textured), settings.render.denoisePasses,
+                frame->lightColor[0], frame->lightColor[1], frame->lightColor[2]);
             plugin.host.log(plugin.host.context, 1, Text(message));
         }
         if (result == MMS_OK && !wasConverged && renderer.accumulatedFrames >= settings.accumulationFrames) {
@@ -1037,7 +1028,7 @@ MmsResult RegisterProjectSettings(Plugin& plugin) {
             std::unique_ptr<ProjectSettings> state(reinterpret_cast<ProjectSettings*>(candidate));
             plugin.project = std::move(*state);
             if (plugin.dialog) plugin.dialog->Close();
-            plugin.viewport.live.setEditorWindow(plugin.viewport.live.project.base.context, nullptr);
+            plugin.viewport.setEditorWindow(plugin.viewport.context, nullptr);
             plugin.preview.reset();
             plugin.catalog.clear();
             InvalidatePreview(plugin);
@@ -1067,29 +1058,29 @@ MmsResult MMS_CALL OpenSettings(void* context, MmsObjectRef, MmsSpan args, MmsHa
     }
     try {
         auto dialog = std::make_unique<SettingsDialog>(plugin.project, plugin.defaults, plugin.catalog,
-            plugin.readMaterialStyles != nullptr, &plugin,
+            plugin.viewport.readMaterialStyles != nullptr, &plugin,
             [](void* context, const ProjectSettings& draft) {
                 auto& plugin = *static_cast<Plugin*>(context);
                 plugin.preview = draft;
                 InvalidatePreview(plugin);
-                plugin.viewport.live.requestRedraw(plugin.viewport.live.project.base.context);
+                plugin.viewport.requestRedraw(plugin.viewport.context);
             }, [](void* context, const ProjectSettings* draft) {
                 auto& plugin = *static_cast<Plugin*>(context);
-                auto* service = plugin.viewport.live.project.base.context;
+                auto* service = plugin.viewport.context;
                 if (draft && EncodeProject(*draft) != EncodeProject(plugin.project)) {
                     ProjectSettings next = *draft;
-                    if (plugin.viewport.live.project.projectChanged(service) != MMS_OK) return false;
+                    if (plugin.viewport.projectChanged(service) != MMS_OK) return false;
                     plugin.project = std::move(next);
                 }
                 plugin.preview.reset();
                 InvalidatePreview(plugin);
-                plugin.viewport.live.setEditorWindow(service, nullptr);
-                plugin.viewport.live.requestRedraw(service);
+                plugin.viewport.setEditorWindow(service, nullptr);
+                plugin.viewport.requestRedraw(service);
                 return true;
             });
         const HWND window = dialog->Show(GetActiveWindow());
         if (!window) return MMS_E_FAILED;
-        const auto result = plugin.viewport.live.setEditorWindow(plugin.viewport.live.project.base.context, window);
+        const auto result = plugin.viewport.setEditorWindow(plugin.viewport.context, window);
         if (result == MMS_OK) plugin.dialog = std::move(dialog);
         return result;
     } catch (...) { return MMS_E_FAILED; }
@@ -1117,7 +1108,7 @@ MmsResult MMS_CALL Toggle(void* context, MmsObjectRef, MmsSpan args, MmsHandle t
     if (args.count || transaction) return MMS_E_ARGUMENT;
     auto& plugin = *static_cast<Plugin*>(context);
     const bool enable = !plugin.enabled;
-    const auto result = plugin.viewport.setPreviewCallbacks(plugin.viewport.live.project.base.context, enable ? Record : nullptr,
+    const auto result = plugin.viewport.setPreviewCallbacks(plugin.viewport.context, enable ? Record : nullptr,
                                                      enable ? Retire : nullptr, enable ? &plugin : nullptr);
     if (result == MMS_OK) {
         plugin.enabled = enable;
@@ -1137,36 +1128,19 @@ MmsResult MMS_CALL Create(const MmsHostV1* host, const MmsCreateInfoV1* info, vo
         !host->queryService || !host->log)
         return MMS_E_ARGUMENT;
     if (host->h.major != 1 || info->h.major != 1) return MMS_E_VERSION;
-    MmsDx12ViewportApiV1_9 video{};
+    MmsDx12ViewportApiV1 viewport{};
     auto result = host->queryService(host->context, Text(MMS_DX12_VIEWPORT_SERVICE),
-                                    1, MMS_DX12_VIEWPORT_VIDEO_EXPORT_MINOR, sizeof(video), &video);
-    auto viewport = video.viewport.preview;
-    if (result != MMS_OK) {
-        video = {};
-        result = host->queryService(host->context, Text(MMS_DX12_VIEWPORT_SERVICE),
-                                    1, MMS_DX12_VIEWPORT_PRIORITY_PREVIEW_MINOR, sizeof(viewport), &viewport);
-    }
+                                    1, 0, sizeof(viewport), &viewport);
     if (result != MMS_OK) return result;
-    if (!viewport.setPreviewCallbacks || !viewport.live.project.projectChanged ||
-        !viewport.live.requestRedraw || !viewport.live.setEditorWindow || !host->registerProvider || !host->unregisterProvider) return MMS_E_UNSUPPORTED;
+    if (!viewport.setPreviewCallbacks || !viewport.projectChanged ||
+        !viewport.requestRedraw || !viewport.setEditorWindow || !host->registerProvider || !host->unregisterProvider) return MMS_E_UNSUPPORTED;
     mms::sdk::UiServices services;
     result = mms::sdk::UiServices::Query(*host, services);
     if (result != MMS_OK) return result;
     auto plugin = std::unique_ptr<Plugin>(new (std::nothrow) Plugin(*host, viewport, std::move(services)));
     if (!plugin) return MMS_E_MEMORY;
-    MmsDx12ViewportApiV1_13 styles{};
-    if (host->queryService(host->context, Text(MMS_DX12_VIEWPORT_SERVICE), 1,
-                           MMS_DX12_VIEWPORT_MATERIAL_STYLES_MINOR, sizeof(styles), &styles) == MMS_OK)
-        plugin->readMaterialStyles = styles.readMaterialStyles;
-    // The nested 1.x tables exceed MSVC's aggregate initializer depth, so clear
-    // the storage in place instead of using an empty braced initializer.
-    MmsDx12ViewportApiV1_38 shadows;
-    std::memset(&shadows, 0, sizeof(shadows));
-    if (host->queryService(host->context, Text(MMS_DX12_VIEWPORT_SERVICE), 1,
-                           MMS_DX12_VIEWPORT_MATERIAL_SHADOWS_MINOR, sizeof(shadows), &shadows) == MMS_OK)
-        plugin->readMaterialShadows = shadows.readMaterialShadows;
-    if (video.setVideoExportEnabled) {
-        result = video.setVideoExportEnabled(viewport.live.project.base.context, 1);
+    if (viewport.setVideoExportEnabled) {
+        result = viewport.setVideoExportEnabled(viewport.context, 1);
         if (result != MMS_OK) return result;
     }
     try {
@@ -1227,7 +1201,7 @@ MmsResult MMS_CALL Stop(void* context) noexcept {
     auto& plugin = *static_cast<Plugin*>(context);
     plugin.dialog.reset();
     plugin.preview.reset();
-    plugin.viewport.live.setEditorWindow(plugin.viewport.live.project.base.context, nullptr);
+    plugin.viewport.setEditorWindow(plugin.viewport.context, nullptr);
     if (plugin.serializer) {
         const auto result = plugin.host.unregisterProvider(plugin.host.context, plugin.serializer);
         if (result != MMS_OK) return result;

@@ -219,6 +219,8 @@ enum class CameraAttachmentReference : std::uint8_t {
     SelectedBone = 2,
 };
 
+struct BoneTrackballDrag;
+
 class MMDApp {
 public:
     MMDApp();                                // VA 0x0042AE60
@@ -1850,7 +1852,7 @@ private:
 public:
     bone_selection_drag::State boneSelectionDrag;
     bool panOrbitEnabled = false;
-    bool boneTrackballDrag = false;
+    std::shared_ptr<BoneTrackballDrag> boneTrackballDrag;
     float panOrbitFocus[3]{};
 };
 

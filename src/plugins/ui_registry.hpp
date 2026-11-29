@@ -214,9 +214,7 @@ public:
     UiCatalog& Catalog() noexcept { return *catalog_; }
     MmsUiSurfaceApiV1 SurfaceApi(UiClient&);
     MmsUiLayoutApiV1 LayoutApi(UiClient&);
-    MmsUiLayoutApiV1_1 LayoutHistoryApi(UiClient&);
-    MmsUiLayoutSessionApiV1 LayoutSessionApi(UiClient&, uint32_t minor = 0);
-    MmsUiLayoutSessionApiV1_2 LayoutSessionApi12(UiClient&);
+    MmsUiLayoutSessionApiV1 LayoutSessionApi(UiClient&);
     EffectiveElementLayout EffectiveLayout(const ElementRecord&) const noexcept;
     // Borrowed registration-arena text, valid until the next registry mutation.
     MmsString EffectiveParent(const ElementRecord&) const noexcept;

@@ -62,8 +62,6 @@ public:
 class RenderServices {
     MmsHostV1 host_{};
     MmsRenderApiV1 render_{};
-    MmsRenderApiV1_1 frame_{};
-    MmsRenderApiV1_2 phase_{};
     bool ready_ = false;
 
     template<class T> MmsResult QueryTable(std::string_view name, T& table, std::uint32_t minor = 0) const noexcept {
@@ -123,42 +121,29 @@ public:
             return result;
         });
     }
-    // Optional extensions are queried explicitly so 1.0-only hosts remain usable.
     MmsResult RequireFrame() noexcept {
         if (!ready_) return MMS_E_NOT_READY;
-        if (frame_.setFrameCallback && frame_.clearFrameCallback) return MMS_OK;
-        MmsRenderApiV1_1 candidate{};
-        const auto result = QueryTable("mms.render", candidate, 1);
-        if (result != MMS_OK) return result;
-        if (!candidate.setFrameCallback || !candidate.clearFrameCallback) return MMS_E_UNSUPPORTED;
-        frame_ = candidate;
-        return MMS_OK;
+        return (render_.setFrameCallback && render_.clearFrameCallback) ? MMS_OK : MMS_E_UNSUPPORTED;
     }
     MmsResult RequirePhase() noexcept {
         if (!ready_) return MMS_E_NOT_READY;
-        if (phase_.setPhaseCallback && phase_.clearPhaseCallback) return MMS_OK;
-        MmsRenderApiV1_2 candidate{};
-        const auto result = QueryTable("mms.render", candidate, 2);
-        if (result != MMS_OK) return result;
-        if (!candidate.setPhaseCallback || !candidate.clearPhaseCallback) return MMS_E_UNSUPPORTED;
-        phase_ = candidate;
-        return MMS_OK;
+        return (render_.setPhaseCallback && render_.clearPhaseCallback) ? MMS_OK : MMS_E_UNSUPPORTED;
     }
     MmsResult SetFrameCallback(MmsRenderFrameCallbackV1 callback, void* context) const noexcept {
-        if (!frame_.setFrameCallback) return MMS_E_NOT_READY;
-        return render_detail::Call([&] { return frame_.setFrameCallback(frame_.context, callback, context); });
+        if (!ready_ || !render_.setFrameCallback) return MMS_E_NOT_READY;
+        return render_detail::Call([&] { return render_.setFrameCallback(render_.context, callback, context); });
     }
     MmsResult ClearFrameCallback() const noexcept {
-        if (!frame_.clearFrameCallback) return MMS_E_NOT_READY;
-        return render_detail::Call([&] { frame_.clearFrameCallback(frame_.context); return MMS_OK; });
+        if (!ready_ || !render_.clearFrameCallback) return MMS_E_NOT_READY;
+        return render_detail::Call([&] { render_.clearFrameCallback(render_.context); return MMS_OK; });
     }
     MmsResult SetPhaseCallback(MmsRenderPhaseCallbackV1 callback, void* context) const noexcept {
-        if (!phase_.setPhaseCallback) return MMS_E_NOT_READY;
-        return render_detail::Call([&] { return phase_.setPhaseCallback(phase_.context, callback, context); });
+        if (!ready_ || !render_.setPhaseCallback) return MMS_E_NOT_READY;
+        return render_detail::Call([&] { return render_.setPhaseCallback(render_.context, callback, context); });
     }
     MmsResult ClearPhaseCallback() const noexcept {
-        if (!phase_.clearPhaseCallback) return MMS_E_NOT_READY;
-        return render_detail::Call([&] { phase_.clearPhaseCallback(phase_.context); return MMS_OK; });
+        if (!ready_ || !render_.clearPhaseCallback) return MMS_E_NOT_READY;
+        return render_detail::Call([&] { render_.clearPhaseCallback(render_.context); return MMS_OK; });
     }
 };
 } // namespace mms::sdk

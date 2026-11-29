@@ -12,9 +12,13 @@
 
 直接运行 `MikuMikuStudio.exe --test-ui=isolated` 即可。启动进程创建独立桌面，等待实际 MMS 子进程并传回退出码。终止启动进程时，Windows 作业对象会回收其子进程。已有独立桌面的自动化运行器可通过 `tests/private_ui_desktop.py` 取得实际窗口的进程 ID、主线程 ID 和桌面名，并传入 `--test-desktop=<桌面名>` 核对归属。宿主在创建界面前同时核对主线程和新线程；桌面不符时返回 87。测试始终通过指定桌面上的窗口句柄发送消息。
 
+测试只涉及插件启动、窗口或退出时，可在启动宿主的环境中设置 `MMS_TEST_DISABLE_IME=1`。宿主核实 `--test-ui=isolated` 的桌面后，在创建首个窗口前关闭当前 UI 线程的输入法。这样可以避免 Windows 文本服务在非输入桌面退出时等待 COM 激活。验证输入法组合文本时请使用默认环境。
+
 即使调用进程已经在非输入桌面，单独传入 `--test-ui=isolated` 也会创建新的私有桌面和受作业对象管理的子进程。要在运行器创建的桌面上直接执行 MMS，须显式传入 `--test-desktop=<桌面名>`。嵌套启动的[旧版对照](../../build/background-fatal-20261124/nested-main-final-old/verification.json)和[新版回归](../../build/background-fatal-20261124/nested-main-final-new/verification.json)按 EXE 路径核对主窗口的进程与桌面。
 
 自建桌面的运行器通过 `GetUserObjectInformationW(UOI_IO)` 确认桌面未接收输入后，启动隔离宿主时应省略 `STARTF_USESHOWWINDOW`。传入 `SW_HIDE` 会使先于主窗口创建的插件对话框也被隐藏。
+
+在隔离桌面验证 `dx12mmepatch` 时，常规 D3D9On12 创建失败后，宿主会尝试系统的 `Direct3DCreate9On12Ex`。测试应检查启动日志中的 `MME_BACKEND D3D12 active via D3D9On12`，该记录表示宿主已从实际设备取得底层 D3D12 设备。[设备创建](../../src/render/d3d_init.cpp) · [真实 MMEffect 双模型回归](../../build/model-mme-history-20261128/release-on12/mme-model-dcjipqvv/result.json)
 
 在 `hidden` 和 `taskbar` 模式下，宿主将启动错误及致命错误写入诊断日志。窗口控件或 D3D 创建设备失败返回 1，进入 `runtime_log::Fatal` 的启动失败返回 `0xE0000004`。日志默认位于程序旁的 `cache/logs/error-*.log`，也支持设置中的诊断目录。需要观察错误框、文件选择器或第三方插件界面时使用 `isolated`。
 

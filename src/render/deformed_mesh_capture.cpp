@@ -4,6 +4,8 @@
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/native_mesh.hpp"
 #include "mikumikustudio/d3dx_dyn.hpp"
+#include "mikumikustudio/isolated_test_desktop.hpp"
+#include "mikumikustudio/runtime_log.hpp"
 #include <d3d9.h>
 #include <wrl/client.h>
 #include <algorithm>
@@ -43,9 +45,10 @@ struct Hooks {
     HWND window{};
     ComPtr<IDirect3D9> factory;
     ComPtr<IDirect3DDevice9> probe;
+    Hooks() = default;
     explicit Hooks(MMDApp& app);
     void Unhook() noexcept;
-    ~Hooks(){Unhook();probe.Reset();factory.Reset();if(window)DestroyWindow(window);if(library)FreeLibrary(library);}
+    ~Hooks(){if(installed)Unhook();probe.Reset();factory.Reset();if(window)DestroyWindow(window);if(library)FreeLibrary(library);}
 };
 State* active=nullptr;
 struct ObserverRegistration { DrawObserver* value=nullptr;DWORD thread=0; };
@@ -227,7 +230,7 @@ void UnsupportedDraw(IDirect3DDevice9* device,D3DPRIMITIVETYPE type,UINT count) 
 HRESULT WINAPI HookDraw(IDirect3DDevice9* d,D3DPRIMITIVETYPE t,UINT start,UINT count){UnsupportedDraw(d,t,count);return fallbackDraw(d,t,start,count);}
 HRESULT WINAPI HookUp(IDirect3DDevice9* d,D3DPRIMITIVETYPE t,UINT count,const void* p,UINT stride){UnsupportedDraw(d,t,count);return fallbackUp(d,t,count,p,stride);}
 HRESULT WINAPI HookIndexedUp(IDirect3DDevice9* d,D3DPRIMITIVETYPE t,UINT min,UINT vertices,UINT count,const void* indices,D3DFORMAT format,const void* p,UINT stride){UnsupportedDraw(d,t,count);return fallbackIndexedUp(d,t,min,vertices,count,indices,format,p,stride);}
-Hooks::Hooks(MMDApp& app) {
+Hooks::Hooks(MMDApp& app) : Hooks() {
         // MME also wraps Surface::GetDevice. Resolve native implementation
         // addresses from a private device created by the system runtime.
         wchar_t system[MAX_PATH]{};GetSystemDirectoryW(system,MAX_PATH);
@@ -237,9 +240,30 @@ Hooks::Hooks(MMDApp& app) {
         factory.Attach(create?create(D3D_SDK_VERSION):nullptr);
         if(!factory)throw std::runtime_error("Cannot initialize geometry capture");
         window=CreateWindowExW(0,L"STATIC",L"Geometry export",WS_POPUP,0,0,8,8,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
+        if (!window) throw std::runtime_error("Cannot create native geometry capture window");
         D3DDEVICE_CREATION_PARAMETERS cp{};Check(app.Renderer()->device->GetCreationParameters(&cp),"Cannot read the renderer device settings");
         D3DPRESENT_PARAMETERS pp{};pp.Windowed=TRUE;pp.SwapEffect=D3DSWAPEFFECT_DISCARD;pp.hDeviceWindow=window;pp.BackBufferWidth=pp.BackBufferHeight=8;pp.BackBufferFormat=D3DFMT_X8R8G8B8;
-        Check(factory->CreateDevice(cp.AdapterOrdinal,cp.DeviceType,window,cp.BehaviorFlags,&pp,&probe),"Cannot initialize native geometry capture");
+        const auto createProbe = [&](IDirect3D9& d3d) {
+            auto parameters = pp;
+            return d3d.CreateDevice(cp.AdapterOrdinal, cp.DeviceType, window, cp.BehaviorFlags,
+                                    &parameters, probe.ReleaseAndGetAddressOf());
+        };
+        HRESULT result = createProbe(*factory.Get());
+        if (FAILED(result) && isolated_test_desktop::active) {
+            // Match the host on non-input desktops which only accept an Ex device.
+            const HRESULT legacyResult = result;
+            const auto createEx = reinterpret_cast<decltype(&Direct3DCreate9Ex)>(
+                GetProcAddress(library, "Direct3DCreate9Ex"));
+            ComPtr<IDirect3D9Ex> ex;
+            result = createEx ? createEx(D3D_SDK_VERSION, ex.GetAddressOf()) : E_NOINTERFACE;
+            if (SUCCEEDED(result)) {
+                result = createProbe(*ex.Get());
+                if (SUCCEEDED(result)) factory.Attach(ex.Detach());
+            }
+            runtime_log::Trace("TEST_UI isolated geometry probe: D3D9=0x%08lx D3D9Ex=0x%08lx",
+                static_cast<unsigned long>(legacyResult), static_cast<unsigned long>(result));
+        }
+        Check(result, "Cannot initialize native geometry capture");
         auto table=*reinterpret_cast<void***>(probe.Get());
         const auto initialized=MH_Initialize();
         if(initialized!=MH_OK&&initialized!=MH_ERROR_ALREADY_INITIALIZED)throw std::runtime_error("Cannot initialize geometry draw capture");

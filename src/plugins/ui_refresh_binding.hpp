@@ -48,7 +48,6 @@ public:
     void SetHooks(Hooks);
     MmsUiRefreshBindingApiV1 Api(RefreshClient&);
     MmsUiRefreshSubscriptionApiV1 SubscriptionApi(RefreshClient&);
-    MmsUiRefreshSubscriptionApiV1_1 ScopedSubscriptionApi(RefreshClient&);
     using SubscriptionWork = UiRefreshSubscriptionWork;
     enum SubscriptionRetryEvent : uint32_t {
         RetryQueueCapacity = 1, RetryTargetPublication = 2,

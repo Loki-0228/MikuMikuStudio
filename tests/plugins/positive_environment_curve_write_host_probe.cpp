@@ -29,7 +29,7 @@ constexpr std::array<MmsTime, 12> Times{{
 }};
 
 struct Lease {
-    explicit Lease(const MmsEvaluationApiV1_4& table) : api(table) {}
+    explicit Lease(const MmsEvaluationApiV1& table) : api(table) {}
     ~Lease() { Close(); }
     Lease(const Lease&) = delete;
     Lease& operator=(const Lease&) = delete;
@@ -39,7 +39,7 @@ struct Lease {
         if (!status) handle = 0;
         return status;
     }
-    const MmsEvaluationApiV1_4& api;
+    const MmsEvaluationApiV1& api;
     MmsHandle handle = 0;
 };
 
@@ -47,8 +47,8 @@ using Keys = std::array<std::vector<MmsEnvironmentMotionKeyV1>, 3>;
 struct Probe {
     explicit Probe(const MmsHostV1* api) : host(api), original(scene), authored(scene) {}
     const MmsHostV1* host;
-    MmsEvaluationApiV1_4 scene{};
-    MmsEvaluationApiV1_24 curves;
+    MmsEvaluationApiV1 scene{};
+    MmsEvaluationApiV1 curves;
     Lease original, authored;
     MmsEnvironmentMotionInfoV1 originalInfo{}, authoredInfo{};
     Keys originalKeys;
@@ -57,7 +57,7 @@ struct Probe {
     HMODULE module = nullptr;
     unsigned opened = 0, saved = 0, writes = 0;
 
-    const MmsEvaluationApiV1_21& Read() const { return curves.base.base.base; }
+    const MmsEvaluationApiV1& Read() const { return curves.base; }
     void Log(const char* text) const { host->log(host->context, 1, {text, std::strlen(text)}); }
     MmsResult Fail(const char* text, MmsResult status = MMS_E_FAILED) const {
         char line[248];
@@ -383,7 +383,7 @@ MmsResult VerifyEmptySignedTrack(Probe& p, unsigned stage) {
     if (stage == 30) {
         const MmsEnvironmentMotionReplaceV1 erase{Header<MmsEnvironmentMotionReplaceV1>(), -20, -4,
             MMS_ENVIRONMENT_LIGHT, 0, Span<MmsEnvironmentMotionKeyV1>(nullptr, 0)};
-        status = p.curves.base.base.replaceEnvironmentMotionRange(p.scene.context, fresh.handle, &erase);
+        status = p.curves.replaceEnvironmentMotionRange(p.scene.context, fresh.handle, &erase);
     } else {
         const Input input{MMS_ENVIRONMENT_LIGHT};
         status = p.Apply(fresh, stage == 31 ? input.Request() : Remove(MMS_ENVIRONMENT_LIGHT));
@@ -422,13 +422,13 @@ MmsResult MMS_CALL Create(const MmsHostV1* host, const MmsCreateInfoV1*, void** 
 }
 
 MmsResult MMS_CALL Start(void* state) {
-    static_assert(offsetof(MmsEvaluationApiV1_24, replacePositiveEnvironmentCurves) == sizeof(MmsEvaluationApiV1_23));
+    static_assert(offsetof(MmsEvaluationApiV1, replacePositiveEnvironmentCurves) == sizeof(MmsEvaluationApiV1));
     static_assert(sizeof(MmsPositiveEnvironmentCurvesV1) == 40);
     auto& p = *static_cast<Probe*>(state);
     const auto query = [&](uint32_t minor, uint32_t bytes, void* out) {
         return p.host->queryService(p.host->context, Service, 1, minor, bytes, out);
     };
-    struct Previous { MmsEvaluationApiV1_23 api; uint64_t guard = Canary; } previous;
+    struct Previous { MmsEvaluationApiV1 api; uint64_t guard = Canary; } previous;
     if (query(23, sizeof(previous.api), &previous) != MMS_OK || previous.guard != Canary)
         return p.Fail("environment 1.23 sized prefix negotiation failed");
     std::array<unsigned char, sizeof(previous)> before{};
@@ -436,7 +436,7 @@ MmsResult MMS_CALL Start(void* state) {
     if (query(24, sizeof(previous.api), &previous) != MMS_E_ARGUMENT ||
         std::memcmp(before.data(), &previous, sizeof(previous)) || query(4, sizeof(p.scene), &p.scene) != MMS_OK ||
         query(24, sizeof(p.curves), &p.curves) != MMS_OK || !p.curves.replacePositiveEnvironmentCurves || !p.scene.release ||
-        !p.curves.base.base.replaceEnvironmentMotionRange ||
+        !p.curves.replaceEnvironmentMotionRange ||
         !p.Read().createEnvironmentMotionSource || !p.Read().describeEnvironmentMotion || !p.Read().readEnvironmentMotionKeys ||
         !p.Read().sampleEnvironmentMotion) return p.Fail("environment 1.24 sized negotiation or old-table canary failed");
     if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,

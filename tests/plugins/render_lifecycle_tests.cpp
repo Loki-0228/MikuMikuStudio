@@ -157,7 +157,7 @@ static void ReentryCase(const fs::path& root, const fs::path& fixture,
     manager.Load(package.parent_path());
     CHECK(Count(logs, "FRAME_CALLBACK_REGISTERED") == 1);
     CHECK(GetModuleHandleW(dll.c_str()) != nullptr);
-    const auto api = manager.Render().Api12(observer);
+    const auto api = manager.Render().Api(observer);
     if (mode == "frame") {
         CHECK(api.setFrameCallback(api.context, StopFromFrame, &probe) == MMS_OK);
         manager.Render().FramePresented(640, 480, 21);

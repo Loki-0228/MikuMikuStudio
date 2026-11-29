@@ -16,6 +16,7 @@ constexpr UINT lightProbe = WM_APP + 0x518, lightCommand = 0x8620;
 constexpr UINT boneProbe = WM_APP + 0x519, boneCommand = 0x8623;
 constexpr UINT globalKeyProbe = WM_APP + 0x51a;
 constexpr UINT cameraProbe = WM_APP + 0x51b, cameraCommand = 0x8626;
+constexpr UINT viewFlagProbe = WM_APP + 0x51c;
 mmp::MMDMainData* cached = nullptr;
 mmp::BoneCurrentData* cachedBones = nullptr;
 void Event(int event, const void* value = nullptr) {
@@ -284,6 +285,26 @@ struct OrdinaryGetterPlugin final : MMDPluginDLL3 {
         return {true, 0x731};
     }
     std::pair<bool, LRESULT> WndProc(HWND, UINT message, WPARAM command, LPARAM) override {
+        if (message == viewFlagProbe) {
+            const auto* root = Root();
+            if (!root) return {true, 0x710};
+            bool value;
+            switch (command) {
+            case 282: value = root->black_background; break;
+            case 287: value = root->show_wireframe; break;
+            case 283: value = root->character_hidden; break;
+            case 284: value = root->menu_11c_flag; break;
+            case 254: value = root->ground_shadow_transparency; break;
+            case 214: value = root->character_transparency; break;
+            case 247: value = root->camera_light_tracking; break;
+            case 414: value = root->play_from_current_frame; break;
+            case 279: value = root->self_shadow_enabled; break;
+            case 285: value = root->menu_11d_flag; break;
+            case 221: value = root->ground_shadow_enabled; break;
+            default: return {true, 0x710};
+            }
+            return {true, 0x740 + value};
+        }
         if (cameraPose && (message == cameraProbe || (message == WM_COMMAND &&
             LOWORD(command) >= cameraCommand && LOWORD(command) <= cameraCommand + 4)))
             return CameraPose(message, command);

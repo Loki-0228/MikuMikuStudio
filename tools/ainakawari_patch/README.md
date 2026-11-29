@@ -1,7 +1,9 @@
-# MMS / AI Nakawari 兼容补丁 v1.4
+# MMS / AI Nakawari 兼容补丁 v1.4.1
 
 适用于 Windows x64、MMD-AINakawari 0.6.0 和 MMS ABI 集成版。
 本包包含 MMS 程序更新、适配后的插件启动 DLL、Python 兼容模块及安装/恢复脚本，不包含 AI 模型、Python 运行库或完整插件。
+
+v1.4.1 修复恢复原版时遇到文件占用导致部分文件已恢复的问题。恢复失败时，安装器会回滚本次已处理的文件，解除占用后可再次执行 `--restore`。
 
 v1.4 的原生启动器让 Python Hub 继承 MMS 窗口线程所在的桌面，支持非输入桌面上的面板与宿主通信。
 

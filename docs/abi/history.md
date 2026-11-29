@@ -105,11 +105,41 @@ PMX 和 PMD 普通窗口实测三轨同时双向跨零、纯负视区三条命�
 
 ### 普通模型对象删除
 
+在自由视角下删除正在编辑的模型时，宿主记下该视角，再显示当前帧的相机。撤销后重新选中模型且相机跟随仍关闭时，宿主恢复旋转、平移、距离、视野和投影模式。重做时重新记录当时的自由视角。此操作保留相机关键帧及当前帧号。[投影和相机键回归](../../build/model-view-history-20261128/matrix.log) · [分发包实测](../../build/model-view-history-20261128/distribution/delete-view-6sq15t82/summary.json) · [硬件 DX12 交换链](../../build/model-view-history-20261128/device-dx12/delete-confirm-l6lbr1ie/model/probe.log) · [WARP 交换链](../../build/model-view-history-20261128/device-warp/delete-confirm-ir5gukxr/model/probe.log)
+
 普通模型面板的命令 437 与 `mms.scene.edit` 1.2 的 `removeModel` 共用模型保活事务。宿主保存模型、刚体和关节，并把外亲解除与对象退役发布为一条撤销记录。普通窗口保留确认步骤。插件按当前代次定位模型，撤销恢复原逻辑 ID 并发布新代次。删除当前模型进入相机模式，撤销恢复该模型的选区。删除未选模型时保留另一模型的选区。重做重新派发带有移除前引用的事件。删除的模型超出历史预算时宿主仍执行删除：这次移除不占撤销记录，状态条提示“删除无法撤销（超出撤销预算）”。[SDK](../../sdk/mms/edit.md#模型删除) · [宿主事务](../../src/plugins/native_object_commands.cpp) · [绑定和物理保活](../../src/plugins/scene_object_history.cpp)
 
 真实双 PMX 工程在 DX9 与原生 DX12 通过插件删除，在 DX9 另通过普通删除按钮。回归覆盖负帧外亲、IK、原有快照继续读取、过期代次拒绝、撤销重做和 PMM 重开。刚体夹具验证两条刚体记录、弹簧关节以及关节连接的对象身份。原生 DX12 在源 PMX 无效期间完成撤销重做并验证绘制顺序及选区，恢复源后 PMM 重开通过。定向宿主测试验证物理资源版本、碰撞对象和约束的撤销及重做。[DX9 插件](../../build/scene-model-remove-abi-20261121/dx9-plugin/signed-dependency-hnobs_ws/verification.json) · [原生 DX12 插件](../../build/scene-model-remove-abi-20261121/dx12-plugin/signed-dependency-35hhtmsg/verification.json) · [DX9 窗口](../../build/scene-model-remove-abi-20261121/dx9-window/signed-dependency-20d6hr1x/verification.json) · [PMX 刚体](../../build/scene-model-remove-abi-20261121/physical-model/signed-dependency-isiqjl7r/verification.json) · [源文件失效时撤销重做](../../build/scene-model-remove-abi-20261121/source-unavailable-final/signed-dependency-q0y_zkky/verification.json) · [物理资源](../../build/scene-model-remove-abi-20261121/physics-resources.log) · [物理成员关系](../../build/scene-model-remove-abi-20261121/physics-membership.log)
 
-C11 和 C++17 核对了 1.2 布局及旧前缀。同一 Release 的 1.1 附件导入与删除回归通过，原始 1.0 DLL 和真实 MMEffect 0.37 也通过了附件嵌套离屏回归。模型的旧 MME 手工分配和离屏所有权恢复继续跟踪。 [布局检查](../../build/scene-model-remove-abi-20261121/probe-build.log) · [1.1 附件回归](../../build/scene-model-remove-abi-20261121/accessory-v1.1/accessory-delete-leih5y3b/verification.json) · [1.0 DLL 与旧 MME](../../build/scene-model-remove-abi-20261121/previous-v1-mme/summary.json)
+C11 和 C++17 核对了 1.2 布局及旧前缀。同一 Release 的 1.1 附件导入与删除回归通过，原始 1.0 DLL 和真实 MMEffect 0.37 也通过了附件嵌套离屏回归。[布局检查](../../build/scene-model-remove-abi-20261121/probe-build.log) · [1.1 附件回归](../../build/scene-model-remove-abi-20261121/accessory-v1.1/accessory-delete-leih5y3b/verification.json) · [1.0 DLL 与旧 MME](../../build/scene-model-remove-abi-20261121/previous-v1-mme/summary.json)
+
+### 模型删除恢复旧 MME 手工分配
+
+HIS-03／EDIT-01。MMEffect 0.37 的 EMM 用当前绘制顺序构成的 `PmdN` 标记模型。普通模型历史在移除前捕获该模型的整件效果、各材质的 FX 和显示状态。重新发布模型后，宿主用稳定对象 ID 找到当前编号，核对 EMM 中的源文件，只向实时分配表合并该对象的条目。快照大小计入历史预算。启用 MME 时若无法读取快照，宿主取消此次操作并显示原因。[模型事务](../../src/plugins/native_object_commands.cpp) · [MME 分配读写](../../src/render/native_mesh.cpp)
+
+普通 DX9 宿主通过原版“效果分配”窗口给两份 PMX 分配不同的效果。旧版撤销后第一份模型只剩 `none`。修复后，两轮撤销以及新进程重开 PMM 均恢复整件 FX、材质 0 的 FX 和材质 1 的隐藏标记。第一份模型缺席期间更改的第二份模型 FX 也保留。另一次测试在独立安装副本内阻止快照写入，确认操作保留模型、选区和效果，恢复可写后可正常删除。[旧版对照](../../build/model-mme-history-20261128/before/mme-model-bt3fab5b/result.json) · [DX9 普通窗口与失败重试](../../build/model-mme-history-20261128/verified/mme-model-tvhj23_d/result.json)
+
+同一分发包在 D3D9On12 上通过上述双模型流程和快照失败后重试。两次启动均确认实际使用 D3D9On12，编辑进程和重新打开工程的进程均正常退出。在显式 DX9 上，原生插件调用 `mms.scene.edit.removeModel` 删除未选中的模型。此时关闭 MME 显示，撤销仍保留效果映射，重新打开显示及重开工程后分配正确。两份模型引用同一个 PMX 文件时，撤销也只恢复被删除的实例，保留另一实例在此期间修改的 FX。[D3D9On12 窗口与重开](../../build/model-mme-history-20261128/release-on12/mme-model-dcjipqvv/result.json) · [DX9 原生插件与显示开关](../../build/model-mme-history-20261128/native-disabled/mme-model-svya3l3k/result.json) · [同源双实例](../../build/model-mme-history-20261128/same-source/switch-xeb42gah/result.json)
+
+同一包在 RTX 4070 Laptop 的原生 DX12 上加载蓝色 PMX。删除确认框打开期间、取消后及两次撤销后的场景采样均与初始画面逐像素一致，比较区域共 228803 个像素，含 5178 个模型像素。确认和重做后模型像素数均为零。附件在显式 DX9 及 D3D9On12 上也通过了两轮撤销和新进程重开。[模型画面对比](../../build/model-mme-history-20261128/viewport-serial/delete-view-jcvawers/summary.json) · [附件 DX9](../../build/model-mme-history-20261128/mme-accessory-wa913vow/results.json) · [附件 D3D9On12](../../build/model-mme-history-20261128/mme-accessory-ax3zcw3u/results.json) · [分发包及六组运行报告](../../build/model-mme-history-20261128/verification.json)
+
+另取共享 `build/modern/Release` 中的宿主 `f72e472d` 运行同样的删除确认及撤销像素测试，结果与冻结宿主 `78fed055` 一致。上述六组完整回归及 ZIP 文件校验对应冻结宿主。[共享 Release 画面对比](../../build/model-mme-history-20261128/shared-release-viewport/delete-view-tmbtt5eo/summary.json)
+
+UTF-16 分配表的定向测试覆盖混合模型和附件重新编号、模型材质拥有的同名离屏通道，以及缺席稳定 ID。[文本回归](../../build/model-mme-history-20261128/assignment-text.log)
+
+#### 模型材质拥有的嵌套离屏通道
+
+原版 MMEffect 0.37 在模型 A 的材质 0 上创建第一层通道，后续每层由该通道里模型 B 的 FX 创建。旧分发版 `78fed055` 能恢复两层，并在新进程中重开。相同入口增加到十二层后，删除前最后一层实际保存了 `leaf.fx`，撤销后只出现九层。第九层里模型 B 的效果从 `branch10.fx` 变成 `none`，宿主记录第八轮重放后中止。[旧版两层](../../build/model-mme-nested-20261128/model/nested-ms16_z6d/result.json) · [旧版十二层](../../build/model-mme-nested-20261128/model/nested-nyyic__r/result.json)
+
+回归脚本在隔离桌面操作原版插件的“效果分配”窗口。`--depth 12` 逐层设置实际 FX，并通过 MMS 的“另存为”读取原版插件写出的每一级所有者和材质绑定。默认经模型面板删除，加上 `--remove-probe` 后由免清单的原生 DLL 删除未选模型。`--on12` 传入补丁 DLL，脚本核对设备确认日志后才继续。[运行脚本](../../tests/plugins/run_model_mme_nested_history.py)
+
+分发宿主 `6d1fcb05` 在普通 DX9 模型面板通过了十二层测试。实际导出的通道数依次为删除前 12、删除后 0、撤销后 12、重做后 0、再次撤销后 12、新进程重开后 12。每次恢复时均逐层比对所有者和 FX，保留模型 B 在模型 A 缺席期间改用的 `changed.fx`。[普通 DX9 报告](../../build/model-mme-nested-20261128/model/release-dx9/nested-irpxj1bs/result.json)
+
+使用同一分发包和既有原生探针 DLL，`mms.scene.edit.removeModel` 删除未选模型，保留模型 B 的选区。编辑及重开进程均确认使用 D3D9On12；两个进程正常退出，十二层分配在同样的六个阶段通过核对。此修复位于两种删除入口共用的宿主历史实现，公开 ABI 版本保持不变。独立的原生 DX12 普通窗口回归也验证了删除确认框、取消及两次撤销时画面逐像素一致。[原生插件与真实 MME](../../build/model-mme-nested-20261128/model/release-on12/nested-i883hj5w/result.json) · [DX12 窗口](../../build/model-mme-nested-20261128/viewport/delete-view-vlnuhgq3/summary.json)
+
+画面回归取普通 DX9 撤销后已重开的 PMM 和 EMM 副本，用诊断 FX 将每一层的采样传给上一层，再经原版 MMEffect 的实际绘制和 MMS 的图片导出得到两张 1920×1080 BMP。只改变第十二层的输出色，分别得到 RGB(49,123,201) 和 RGB(208,111,29)。两张图在同一 16×16 区域各有 256 个像素命中对应颜色，全图各有 123553 个命中，均无另一种标记色。这项画面验证对应 DX9。[删除前对照](../../build/model-mme-nested-20261128/model/leaf-render-efdgxsqk/verification.json) · [撤销并重开后的图片验证](../../build/model-mme-nested-20261128/model/leaf-render-iglzuba5/verification.json) · [分发包与本轮验收](../../build/model-mme-nested-20261128/verification.json)
+
+若在模型删除期间原地改写 `root.fx`，使其不再声明原通道，撤销仍能恢复模型和主表中的 FX 路径。宿主在有限轮次内结束等待，在状态栏提示“对象已恢复，MME 效果分配恢复失败。”此时保存的 EMM 无该通道及其叶节点分配。旧版同一情形下仍显示“保存完成”。[旧版对照](../../build/model-mme-nested-20261128/unavailable/silent-g6a8bdk5/report.json) · [新版回归](../../build/model-mme-nested-20261128/unavailable/diagnose-rqprc_cn/report.json) · [新版状态栏](../../build/model-mme-nested-20261128/unavailable/diagnose-rqprc_cn/after-undo-status.png)
 
 ### 普通附件对象删除
 
@@ -153,7 +183,7 @@ C11 和 C++17 核对了 1.0 的 24 字节前缀和 1.1 追加的入口，免清�
 
 真实 MMEffect 0.37 通过普通窗口的删除、撤销、重做和再次撤销。D3D9On12 覆盖整件、逐材质和材质隐藏，DX9 覆盖逐材质与隐藏。验证了自动保存开、关两种设置及原工程 EMM 保留。[旧版复现](../../build/mme-manual-assignment-history-20261121/baseline-on12/summary.json) · [整件](../../build/mme-manual-assignment-history-20261121/object-final/summary.json) · [逐材质／D3D9On12](../../build/mme-manual-assignment-history-20261121/subset-final/summary.json) · [逐材质／DX9](../../build/mme-manual-assignment-history-20261121/subset-dx9-final/summary.json) · [文本合并定向检查](../../build/mme-manual-assignment-history-20261121/parser-test.log)
 
-同一条历史也保留离屏通道分配。宿主先恢复主效果，再按资源裸名、所属对象稳定 ID、材质、父通道和定义 FX 对应实时通道。附件是通道目标时只恢复该附件的分配。附件创建通道时，恢复该通道及其子通道对仍存活对象的分配和显示状态。新对象即使复用槽位或源文件，也不继承旧分配。保存的快照计入历史预算。单份 EMM 上限 4 MiB，最多解析 4096 个离屏页面，每次恢复最多重放八轮。歧义、循环和定义 FX 已更换的通道保留实时分配。同路径 FX 的内容热更新在 EMM 中没有版本标识。[合并规则](../../src/render/legacy_mme_offscreen_history.hpp) · [宿主接线](../../src/render/native_mesh.cpp)
+同一条历史也保留离屏通道分配。宿主先恢复主效果，再按资源裸名、所属对象稳定 ID、材质、父通道和定义 FX 对应实时通道。附件是通道目标时只恢复该附件的分配。附件创建通道时，恢复该通道及其子通道对仍存活对象的分配和显示状态。新对象即使复用槽位或源文件，也不继承旧分配。保存的快照计入历史预算。单份 EMM 上限 4 MiB，最多解析 4096 个离屏页面。原版 MME 保存分配表后才处理本轮的登记绘制，因此已恢复的 FX 明确声明的通道可能在下一份分配表才出现。宿主根据稳定对象 ID、材质、父通道及定义 FX 核对相关页面。每次匹配到更多页面，就重新计数；连续八轮没有新增匹配且仍有缺页或分配差异时，再核对一次并报告恢复失败。歧义、循环和定义 FX 已更换的通道保留实时分配。同路径 FX 的内容热更新在 EMM 中没有版本标识。[合并规则](../../src/render/legacy_mme_offscreen_history.hpp) · [宿主接线](../../src/render/native_mesh.cpp)
 
 普通 Release 配合内置 MMHack 和真实 MMEffect 0.37，在 DX9 和 D3D9On12 都通过同名通道的删除、撤销、重做、再次撤销及新进程重开 PMM。D3D9On12 另覆盖由父通道手工 FX 动态注册的子通道。两次撤销均先重放父通道，再重放子通道并收敛。两种配置都核对了其他对象的现有分配以及原 EMM 字节。文本夹具另覆盖同名页换序、材质级嵌套、同槽新对象和同名资源换 FX。[旧版复现](../../build/mme-offscreen-history-20261121/baseline/summary.json) · [DX9](../../build/mme-offscreen-history-20261121/final-dx9/summary.json) · [D3D9On12](../../build/mme-offscreen-history-20261121/final-on12/summary.json) · [定向回归](../../build/mme-offscreen-history-20261121/parser.log)
 

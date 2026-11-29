@@ -473,6 +473,11 @@ static void LifecycleChecks(const fs::path& root, const fs::path& fixture) {
 int wmain(int argc, wchar_t** argv) {
     const fs::path root = fs::temp_directory_path() / (L"mms-abi-contract-" + std::to_wstring(GetCurrentProcessId()));
     try {
+        if (argc == 2 && std::wstring(argv[1]) == L"--scene-only") {
+            SceneChecks();
+            std::cout << checks << " scene checks passed\n";
+            return 0;
+        }
         if (argc == 2 && std::wstring(argv[1]) == L"--version-stage-cleanup-identity-only")
             return version_storage_crash::RunStageCleanupIdentityCase();
         if (argc == 2 && std::wstring(argv[1]) == L"--version-prepublication-cleanup-only")

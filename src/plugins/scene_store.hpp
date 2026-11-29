@@ -55,14 +55,17 @@ class SceneStore {
 public:
     using Capture = std::function<MmsResult(const MmsSceneQueryV1&, std::shared_ptr<const SceneData>&)>;
     using TextureCapture = std::function<MmsResult(uint64_t, const MmsTextureV1&, const MmsRenderImageApiV1&, MmsHandle*)>;
-    explicit SceneStore(Capture capture, std::function<bool(MmsId)> known = {}, TextureCapture texture = {})
-        : capture_(std::move(capture)), known_(std::move(known)), texture_(std::move(texture)) {}
+    using EditorFlagCapture = std::function<MmsResult(MmsSceneEditorFlagsV1&)>;
+    explicit SceneStore(Capture capture, std::function<bool(MmsId)> known = {}, TextureCapture texture = {},
+                        EditorFlagCapture editorFlags = {})
+        : capture_(std::move(capture)), known_(std::move(known)), texture_(std::move(texture)),
+          editorFlags_(std::move(editorFlags)) {}
     MmsResult Api(SceneClient&, MmsSceneApiV1&);
-    MmsResult Api(SceneClient&, MmsSceneApiV1_1&);
     bool HasLeases(SceneClient&);
 private:
     Capture capture_;
     std::function<bool(MmsId)> known_;
     TextureCapture texture_;
+    EditorFlagCapture editorFlags_;
 };
 }

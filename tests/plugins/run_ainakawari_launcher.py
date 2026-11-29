@@ -26,7 +26,7 @@ callback = c.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
 instance = f"mms_patch_test_{os.getpid()}"
 env = os.environ.copy()
 env.update(LOCALAPPDATA=str(fixture / "LauncherLocal"), APPDATA=str(fixture / "LauncherRoaming"),
-           AINAKAWARI_INSTANCE=instance, MIKUMIKUSTUDIO_TRACE_FILE=str(fixture / "ainakawari-launcher-trace.log"))
+           MMS_TEST_DISABLE_IME="1", AINAKAWARI_INSTANCE=instance, MIKUMIKUSTUDIO_TRACE_FILE=str(fixture / "ainakawari-launcher-trace.log"))
 with ExitStack() as stack:
     desktop = stack.enter_context(private_desktop())
     command = [str(fixture / "MikuMikuStudio.exe"), "--dx9", "--test-ui=isolated", "--test-desktop=" + desktop]
@@ -64,9 +64,22 @@ with ExitStack() as stack:
             time.sleep(.2)
         else:
             raise RuntimeError(f"Launcher did not start native panel and Python hub: panel={panel} hub={hub} children={list(children)}")
-        u.PostMessageW(main, 0x10, 0, 0)
+        hub_process = children[owner.value]
+        closing = time.monotonic()
+        if not u.PostMessageW(main, 0x10, 0, 0):
+            raise RuntimeError("Could not post WM_CLOSE to the isolated host")
         process.wait(timeout=90)
         assert process.poll() == 0
+        host_closed = time.monotonic()
+        # Keep the retained Process identity: a reused PID is not this hub.
+        # Cleanup in finally must never count as a successful plugin unload.
+        try:
+            hub_process.wait(timeout=15)
+        except psutil.TimeoutExpired as error:
+            raise RuntimeError("The isolated Python hub survived host shutdown") from error
+        print({"host_close_seconds": round(host_closed - closing, 3),
+               "hub_wait_after_host_seconds": round(time.monotonic() - host_closed, 3),
+               "hub_exited_without_cleanup": True}, flush=True)
     finally:
         for child in children.values():
             try:

@@ -271,7 +271,7 @@ void WorkspaceVersionsAndAdmission() {
 void WorkspaceSharedHandlesAndTakeover() {
     Fixture f;const auto panel=f.Panel(f.owner,"example.session.panel");auto api=f.registry.LayoutSessionApi(f.owner,1);
     const auto saved=f.registry.ExportPreferences();const auto baseline=f.registry.EffectiveLayout(f.registry.elements.at("example.session.panel"));
-    auto history=f.registry.LayoutHistoryApi(f.owner);MmsUiLayoutHistoryInfoV1 oldHistory{};oldHistory.h=Header<MmsUiLayoutHistoryInfoV1>();
+    auto history=f.registry.LayoutApi(f.owner);MmsUiLayoutHistoryInfoV1 oldHistory{};oldHistory.h=Header<MmsUiLayoutHistoryInfoV1>();
     CHECK(history.queryHistory(history.context,&oldHistory)==MMS_OK);
     auto target=Target(panel,7);MmsHandle handle=0;
     CHECK(api.begin(api.context,Span(&target),&handle)==MMS_OK&&!f.registry.HasLayoutPreviewFields(panel,7));

@@ -119,6 +119,24 @@ void RoundTrip() {
     }
 }
 void Rejection() {
+    bool Reference::* const editorFlags[] = {
+        &Reference::ground_shadow_enabled, &Reference::character_transparency,
+        &Reference::camera_light_tracking, &Reference::play_from_current_frame,
+        &Reference::ground_shadow_transparency, &Reference::self_shadow_enabled,
+        &Reference::black_background, &Reference::character_hidden, &Reference::menu_11c_flag,
+        &Reference::menu_11d_flag, &Reference::show_wireframe
+    };
+    for (auto field : editorFlags) {
+        Scene f;
+        f.Root().camera_pos.x = 9;
+        f.Root().*field = true;
+        std::shared_ptr<HistoryChange> change;
+        Check(f.Plan(change) == MMS_E_UNSUPPORTED && !change && f.history.UndoCount() == 0,
+              "mixed camera and read-only editor flag edit was admitted");
+        f.Refresh();
+        Check(f.Root().camera_pos.x == 1 && !(f.Root().*field),
+              "rejected edit changed the camera or editor flag");
+    }
     for (int kind = 0; kind < 10; ++kind) {
         Scene f; f.Root().camera_pos.x = 9;
         if (kind == 0) ++f.Root().now_frame;

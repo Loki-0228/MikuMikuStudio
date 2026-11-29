@@ -1,5 +1,6 @@
 #include "manifest.hpp"
 #include "loader_win32.hpp"
+#include "mikumikustudio/win32_file_path.hpp"
 #include <optional>
 
 namespace mikumikustudio::plugins {
@@ -9,7 +10,7 @@ std::optional<std::string> EmbeddedManifest(const fs::path& file) {
     struct Mapping {
         HMODULE handle;
         ~Mapping() { if (handle) FreeLibrary(handle); }
-    } mapping{LoadLibraryExW(file.c_str(), nullptr,
+    } mapping{LoadLibraryExW(win32_file_path::Extended(file).c_str(), nullptr,
         LOAD_LIBRARY_AS_DATAFILE_EXCLUSIVE | LOAD_LIBRARY_AS_IMAGE_RESOURCE)};
     if (!mapping.handle) throw std::runtime_error("cannot read embedded native metadata");
     const auto resource = FindResourceW(mapping.handle, L"MMS_PLUGIN_MANIFEST_V1", MAKEINTRESOURCEW(10));
@@ -55,7 +56,7 @@ void AdjacentDependencies(Manifest& manifest) {
             if (lower.rfind(L"api-ms-", 0) == 0 || lower.rfind(L"ext-ms-", 0) == 0 ||
                 fs::is_regular_file(system / lower) || visited.count(lower)) continue;
             const auto adjacent = manifest.package / Wide(name);
-            if (!fs::exists(adjacent)) continue; // Loader reports missing dependencies before executing code.
+            if (!fs::exists(win32_file_path::Extended(adjacent))) continue; // Loader reports missing dependencies before executing code.
             const auto checked = PackageFile(manifest.package, name);
             manifest.nativeDependencies.push_back(checked);
             visit(checked);

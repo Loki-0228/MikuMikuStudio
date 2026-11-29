@@ -648,6 +648,15 @@ void TimelineSelectionAndRegisterClicks() {
         Check(!f.keys[first[0]].allocated && !f.keys[last[0]].allocated,
               "box excludes the root row above it");
     };
+    // An out-of-range bone row would index the first row of the next frame.
+    rows = {200, static_cast<std::uint32_t>(-200), 199, static_cast<std::uint32_t>(-198)};
+    f.keys[first[3]].allocated = 1;
+    PanelPaint(app.get());
+    Check(app->state.rowHitBone[200 * 11] == 0,
+          "out-of-range expanded and collapsed bone rows leave the next frame untouched");
+    Check(app->state.rowHitBone[200 * 10 + 199] == first[2] &&
+              app->state.rowHitBone[200 * 10 + 198] == -1,
+          "last bone row and selected collapsed row keep their hit entries");
     // Include all frame-zero heads in a mixed selection and drag both ways.
     // Heads must remain at zero even when the operation center is not bone 0.
     f.model->displayRootBone = 3;
@@ -1688,6 +1697,11 @@ void AuxiliaryUndoPoolGrowth() {
 }
 
 int main(int argc, char** argv) {
+    if (argc > 1 && std::strcmp(argv[1], "--timeline-selection") == 0) {
+        TimelineSelectionAndRegisterClicks();
+        std::puts("Timeline selection regressions passed");
+        return 0;
+    }
     if (argc > 1 && std::strcmp(argv[1], "--auxiliary-undo") == 0) { AuxiliaryRegistrationUndo(); AuxiliaryUndoPoolGrowth(); return 0; }
     if (argc > 1 && std::strcmp(argv[1], "--movement-only") == 0) {
         SelectedBoneMovement();

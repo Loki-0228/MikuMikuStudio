@@ -27,7 +27,7 @@ constexpr std::array<MmsTime, 12> Times{{
 }};
 
 struct Lease {
-    explicit Lease(const MmsEvaluationApiV1_4& table) : api(table) {}
+    explicit Lease(const MmsEvaluationApiV1& table) : api(table) {}
     ~Lease() { Close(); }
     Lease(const Lease&) = delete;
     Lease& operator=(const Lease&) = delete;
@@ -37,7 +37,7 @@ struct Lease {
         if (!status) handle = 0;
         return status;
     }
-    const MmsEvaluationApiV1_4& api;
+    const MmsEvaluationApiV1& api;
     MmsHandle handle = 0;
 };
 
@@ -45,8 +45,8 @@ using Keys = std::array<std::vector<MmsEnvironmentMotionKeyV1>, 3>;
 struct Probe {
     explicit Probe(const MmsHostV1* api) : host(api), original(scene), authored(scene) {}
     const MmsHostV1* host;
-    MmsEvaluationApiV1_4 scene{};
-    MmsEvaluationApiV1_25 curves;
+    MmsEvaluationApiV1 scene{};
+    MmsEvaluationApiV1 curves;
     Lease original, authored;
     Keys originalKeys;
     MmsEnvironmentMotionInfoV1 originalInfo{}, authoredInfo{};
@@ -55,8 +55,8 @@ struct Probe {
     HMODULE module = nullptr;
     unsigned opened = 0, saved = 0, writes = 0;
 
-    const MmsEvaluationApiV1_21& Read() const { return curves.base.base.base.base; }
-    const MmsEvaluationApiV1_22& Range() const { return curves.base.base.base; }
+    const MmsEvaluationApiV1& Read() const { return curves.base; }
+    const MmsEvaluationApiV1& Range() const { return curves.base; }
     void Log(const char* text) const { host->log(host->context, 1, {text, std::strlen(text)}); }
     MmsResult Fail(const char* text, MmsResult status = MMS_E_FAILED) const {
         char line[250];
@@ -390,14 +390,14 @@ MmsResult MMS_CALL Create(const MmsHostV1* host, const MmsCreateInfoV1*, void** 
 }
 
 MmsResult MMS_CALL Start(void* state) {
-    static_assert(sizeof(MmsEvaluationApiV1_25) == 608);
-    static_assert(offsetof(MmsEvaluationApiV1_25, describeEnvironmentTail) == sizeof(MmsEvaluationApiV1_24));
+    static_assert(sizeof(MmsEvaluationApiV1) == 608);
+    static_assert(offsetof(MmsEvaluationApiV1, describeEnvironmentTail) == sizeof(MmsEvaluationApiV1));
     static_assert(sizeof(MmsEnvironmentTailInfoV1) == 24 && sizeof(MmsEnvironmentTailEditV1) == 40);
     auto& p = *static_cast<Probe*>(state);
     const auto query = [&](uint32_t minor, uint32_t bytes, void* out) {
         return p.host->queryService(p.host->context, Service, 1, minor, bytes, out);
     };
-    struct Previous { MmsEvaluationApiV1_24 api; uint64_t guard = Canary; } previous;
+    struct Previous { MmsEvaluationApiV1 api; uint64_t guard = Canary; } previous;
     if (query(24, sizeof(previous.api), &previous) != MMS_OK || previous.guard != Canary)
         return p.Fail("environment 1.24 negotiation did not preserve the prefix canary");
     std::array<unsigned char, sizeof(previous)> before{};

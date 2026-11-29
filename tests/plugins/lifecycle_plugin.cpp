@@ -26,7 +26,6 @@ struct Plugin { MmsHostV1 host; MmsUiApiV1 ui{}; MmsUiSurfaceApiV1 surface{}; Mm
     MmsHandle propertyGroup = 0; std::array<MmsHandle, 4> propertyButtons{};
     int stops = 0, projectValue = 0, candidateValue = 0, capturedValue = 0;
     MmsHandle renderLease = 0; uint64_t renderGeneration = 0;
-    MmsRenderApiV1_1 render11{}; MmsRenderApiV1_2 render12{};
     unsigned frameCallbacks = 0, phaseBegins = 0, phaseEnds = 0; };
 static bool PropertiesMode(const Plugin* p) { return p->id == "org.example.gui-properties-panel"; }
 static Plugin* refreshProbe = nullptr;
@@ -250,17 +249,11 @@ static MmsResult InitRender(Plugin* p) {
     if (result) { Log(p, "RENDER_SERVICE_MISSING"); return MMS_OK; }
     renderProbeApi = p->render;
     if (RenderInfo(p, "RENDER_INFO") != MMS_OK) return MMS_OK;
-    MmsRenderApiV1_1 render11{};
-    if (p->host.queryService(p->host.context, S("mms.render"), 1, 1, sizeof(render11), &render11) == MMS_OK &&
-        render11.setFrameCallback && render11.clearFrameCallback) {
-        p->render11 = render11;
-        if (p->render11.setFrameCallback(p->render11.context, FrameCallback, p) == MMS_OK) Log(p, "FRAME_CALLBACK_REGISTERED");
+    if (p->render.setFrameCallback && p->render.clearFrameCallback) {
+        if (p->render.setFrameCallback(p->render.context, FrameCallback, p) == MMS_OK) Log(p, "FRAME_CALLBACK_REGISTERED");
     }
-    MmsRenderApiV1_2 render12{};
-    if (p->host.queryService(p->host.context, S("mms.render"), 1, 2, sizeof(render12), &render12) == MMS_OK &&
-        render12.setPhaseCallback && render12.clearPhaseCallback) {
-        p->render12 = render12;
-        if (p->render12.setPhaseCallback(p->render12.context, PhaseCallback, p) == MMS_OK) Log(p, "FRAME_PHASE_REGISTERED");
+    if (p->render.setPhaseCallback && p->render.clearPhaseCallback) {
+        if (p->render.setPhaseCallback(p->render.context, PhaseCallback, p) == MMS_OK) Log(p, "FRAME_PHASE_REGISTERED");
     }
     AcquireRenderLease(p);
     return MMS_OK;
@@ -347,16 +340,16 @@ static MmsResult RegisterSerializer(Plugin* p){
     };
     s.releaseBytes=[](void* context,MmsHandle){Log(static_cast<Plugin*>(context),"SERIALIZER_RELEASE");};
     if (p->id.find("sync-storage") != std::string::npos) {
-        MmsStorageApiV1_1 api{};
+        MmsStorageApiV1 api{};
         auto query = [&](uint32_t minor, uint32_t size) {
             return p->host.queryService(p->host.context,S("mms.storage"),1,minor,size,&api);
         };
-        if (query(2,sizeof(api)) != MMS_E_VERSION || query(1,sizeof(api.base)) != MMS_E_ARGUMENT ||
-            query(1,sizeof(api)) != MMS_OK || api.base.h.minor != 1 ||
-            api.base.h.size != sizeof(api) || api.maxSerializerMinor < 1) return MMS_E_VERSION;
-        p->storage = api.base;
-        MmsSerializerV1_1 ext{s};
-        ext.base.h = {sizeof(ext),1,1};
+        if (query(1,sizeof(api)) != MMS_E_VERSION || query(0,sizeof(api) - 8) != MMS_E_ARGUMENT ||
+            query(0,sizeof(api)) != MMS_OK || api.h.minor != 0 ||
+            api.h.size != sizeof(api)) return MMS_E_VERSION;
+        p->storage = api;
+        MmsSerializerV1 ext = s;
+        ext.h = {sizeof(ext),1,0};
         ext.captureProject = [](void* ctx,const MmsProjectSaveRequestV1* req,MmsBytes* bytes,uint32_t* schema,MmsHandle* lease)->MmsResult {
             auto* p = static_cast<Plugin*>(ctx);
             if (!req || req->h.size != sizeof(*req) || !req->requestId || !req->sceneGeneration ||
@@ -399,7 +392,7 @@ static MmsResult RegisterSerializer(Plugin* p){
 }
 static bool CheckLayoutNegotiation(const MmsHostV1& host) {
     const auto name = S("mms.ui.layout");
-    alignas(MmsUiLayoutApiV1_1) unsigned char buffer[sizeof(MmsUiLayoutApiV1_1)];
+    alignas(MmsUiLayoutApiV1) unsigned char buffer[sizeof(MmsUiLayoutApiV1)];
     unsigned char original[sizeof(buffer)];
     std::memset(original, 0x5a, sizeof(original));
     std::memcpy(buffer, original, sizeof(buffer));
@@ -411,7 +404,7 @@ static bool CheckLayoutNegotiation(const MmsHostV1& host) {
         !rejected(1, 2, sizeof(buffer), MMS_E_VERSION) ||
         !rejected(1, 0, sizeof(MmsUiLayoutApiV1) - 1, MMS_E_ARGUMENT) ||
         !rejected(1, 1, sizeof(MmsUiLayoutApiV1), MMS_E_ARGUMENT) ||
-        !rejected(1, 1, sizeof(MmsUiLayoutApiV1_1) - 1, MMS_E_ARGUMENT)) return false;
+        !rejected(1, 1, sizeof(MmsUiLayoutApiV1) - 1, MMS_E_ARGUMENT)) return false;
 
     MmsUiLayoutApiV1 base{};
     if (host.queryService(host.context, name, 1, 0, sizeof(buffer), buffer) != MMS_OK ||
@@ -420,7 +413,7 @@ static bool CheckLayoutNegotiation(const MmsHostV1& host) {
     if (base.h.size != 48 || base.h.major != 1 || base.h.minor != 0 ||
         !base.context || !base.setDefaultHints || !base.stageHints || !base.acquireSnapshot || !base.releaseSnapshot) return false;
 
-    MmsUiLayoutApiV1_1 history{};
+    MmsUiLayoutApiV1 history{};
     if (host.queryService(host.context, name, 1, 1, sizeof(history), &history) != MMS_OK ||
         history.h.size != 72 || history.h.major != 1 || history.h.minor != 1 ||
         history.context != base.context || history.setDefaultHints != base.setDefaultHints ||

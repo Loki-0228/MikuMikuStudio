@@ -51,7 +51,7 @@ bool Equal(MmsObjectRef a, MmsObjectRef b) { return Equal(a.id, b.id) && a.gener
 [[maybe_unused]] bool Near(float actual, double expected) { return std::abs(double(actual) - expected) <= .00002; }
 
 struct Lease {
-    explicit Lease(const MmsEvaluationApiV1_4& api) : api(api) {}
+    explicit Lease(const MmsEvaluationApiV1& api) : api(api) {}
     ~Lease() { Close(); }
     Lease(const Lease&) = delete;
     Lease& operator=(const Lease&) = delete;
@@ -61,7 +61,7 @@ struct Lease {
         if (result == MMS_OK) handle = 0;
         return result;
     }
-    const MmsEvaluationApiV1_4& api;
+    const MmsEvaluationApiV1& api;
     MmsHandle handle = 0;
 };
 
@@ -86,29 +86,29 @@ struct Probe {
     {}
     const MmsHostV1* host;
     MmsSceneApiV1 scene{};
-    MmsEvaluationApiV1_4 base{};
-    MmsEvaluationApiV1_26 api;
+    MmsEvaluationApiV1 base{};
+    MmsEvaluationApiV1 api;
     Lease original;
     SceneObjects first{};
     MmsAccessoryMotionSourceInfoV1 originalInfo{};
 #ifdef MMS_ACCESSORY_WORLD_PROBE
-    MmsEvaluationApiV1_20 signedScene;
-    MmsEvaluationApiV1_27 world;
+    MmsEvaluationApiV1 signedScene;
+    MmsEvaluationApiV1 world;
     Lease rig, positive, negative;
     MmsAccessoryTransformV1 firstPositive{}, firstNegative{};
     bool liveMatrixPending[2]{};
 #elif defined(MMS_ACCESSORY_RANGE_PROBE)
-    MmsEvaluationApiV1_28 range;
+    MmsEvaluationApiV1 range;
     Lease edited;
     SceneObjects authored{};
 #elif defined(MMS_ACCESSORY_AUTHOR_PROBE)
-    MmsEvaluationApiV1_29 authoring;
+    MmsEvaluationApiV1 authoring;
     Lease authoredNegative;
 #elif defined(MMS_ACCESSORY_POSITIVE_PROBE)
-    MmsEvaluationApiV1_30 authoring;
+    MmsEvaluationApiV1 authoring;
     Lease authoredPositive;
 #elif defined(MMS_ACCESSORY_TAIL_PROBE)
-    MmsEvaluationApiV1_31 tail;
+    MmsEvaluationApiV1 tail;
     Lease authoredTail;
 #endif
     HWND window = nullptr;
@@ -119,7 +119,7 @@ struct Probe {
     std::array<MmsObjectRef, 4> removed{};
     unsigned removedCount = 0;
     MmsSceneEditApiV1 sceneEdit{};
-    MmsSceneEditApiV1_1 sceneImport{};
+    MmsSceneEditApiV1 sceneImport{};
     MmsObjectRef imported{};
     MmsResult removalTaskResult = MMS_E_NOT_READY;
     bool removalTaskPending = false;
@@ -186,7 +186,7 @@ bool Matches(const SceneObjects& objects, const MmsAccessoryMotionPoseV1& pose, 
 
 MmsResult CheckSample(const Probe& p, MmsHandle source, const SceneObjects& objects, MmsTime time, ExpectedPose expected) {
     MmsAccessoryMotionPoseV1 pose{};
-    if (const auto result = p.api.sampleAccessoryMotion(p.base.context, source, time, &pose)) return result;
+    if (const auto result = p.api.sampleAccessoryMotion(p.context, source, time, &pose)) return result;
     if (Matches(objects, pose, expected)) return MMS_OK;
     char message[320];
     std::snprintf(message, sizeof(message),
@@ -207,12 +207,12 @@ MmsResult CheckFrozen(const Probe& p, MmsHandle source, const SceneObjects& obje
         {-24, -.75, 2, .25, 1, 0, 0}, {-8, -.25, 4, .5, 0, 1, -1}, {0, 0, 1, 1, 1, 0, -1},
         {10, .5, 3, .5, 0, 1, 1}, {11, 1, 5, .25, 1, 0, -1},
     }};
-    if (const auto result = p.api.describeAccessoryMotion(p.base.context, source, &info)) return result;
+    if (const auto result = p.api.describeAccessoryMotion(p.context, source, &info)) return result;
     if (!HeaderValid<MmsAccessoryMotionSourceInfoV1>(info.h) || !Equal(info.object, objects.accessory) ||
         !info.captureId || !info.sceneGeneration || !info.retainedBytes || info.keyCount != frames.size() || info.flags)
         return p.Fail("accessory source info changed its identity, charge, or registered key count");
     std::array<MmsAccessoryMotionKeyV1, frames.size()> rows{};
-    if (const auto status = p.api.readAccessoryMotionKeys(p.base.context, source, 0, uint32_t(rows.size()), rows.data()))
+    if (const auto status = p.api.readAccessoryMotionKeys(p.context, source, 0, uint32_t(rows.size()), rows.data()))
         return status;
     for (size_t i = 0; i < rows.size(); ++i) {
         if (!HeaderValid<MmsAccessoryMotionKeyV1>(rows[i].h) || rows[i].frame != frames[i] || rows[i].flags != flags[i] ||
@@ -227,7 +227,7 @@ MmsResult CheckFrozen(const Probe& p, MmsHandle source, const SceneObjects& obje
     }
     MmsAccessoryMotionKeyV1 selected{};
     const auto read = p.api.readAccessoryMotionKeys;
-    if (read(p.base.context, source, 3, 1, &selected) != MMS_OK || selected.frame != 10 ||
+    if (read(p.context, source, 3, 1, &selected) != MMS_OK || selected.frame != 10 ||
         !Matches(objects, selected.pose, expected[3])) return p.Fail("accessory paging changed a row");
     if (const auto status = CheckSample(p, source, objects, {-9, 30}, expected[0])) return status;
     if (const auto status = CheckSample(p, source, objects, {-6, 30}, {-16, -.5, 3, .375, 1, 0, 0})) return status;
@@ -254,7 +254,7 @@ MmsResult CheckInitial(Probe& p) {
     if (const auto status = p.ReadScene(p.first, false)) return status;
     Lease source{p.base};
     if (const auto status = p.Capture(p.first.accessory, source.handle)) return status;
-    if (const auto status = p.base.retain(p.base.context, source.handle, &p.original.handle)) return status;
+    if (const auto status = p.retain(p.context, source.handle, &p.original.handle)) return status;
     if (const auto status = source.Close()) return status;
     if (const auto status = CheckFrozen(p, p.original.handle, p.first, true, p.originalInfo)) return status;
     p.Log("accessory motion 1.26 verified signed registration, hidden curves, rational cuts and BIND parents");
@@ -270,9 +270,9 @@ MmsResult CheckInitial(Probe& p) {
     MmsAccessoryMotionKeyV1 key{};
     key.frame = 1234;
     const auto keyBefore = key;
-    if (p.api.sampleAccessoryMotion(p.base.context, p.original.handle, {1, 0}, &pose) != MMS_E_ARGUMENT ||
+    if (p.api.sampleAccessoryMotion(p.context, p.original.handle, {1, 0}, &pose) != MMS_E_ARGUMENT ||
         std::memcmp(&pose, &poseBefore, sizeof(pose)) ||
-        p.api.readAccessoryMotionKeys(p.base.context, p.original.handle, p.originalInfo.keyCount, 1, &key) != MMS_E_ARGUMENT ||
+        p.api.readAccessoryMotionKeys(p.context, p.original.handle, p.originalInfo.keyCount, 1, &key) != MMS_E_ARGUMENT ||
         std::memcmp(&key, &keyBefore, sizeof(key))) return p.Fail("accessory read failure touched its caller output");
 
     MmsResult worker = MMS_E_FAILED, capture = MMS_E_FAILED;
@@ -410,20 +410,20 @@ MmsResult MMS_CALL Create(const MmsHostV1* host, const MmsCreateInfoV1*, void** 
 
 MmsResult MMS_CALL Start(void* state) {
     auto& p = *static_cast<Probe*>(state);
-    static_assert(offsetof(MmsEvaluationApiV1_26, createAccessoryMotionSource) == sizeof(MmsEvaluationApiV1_25));
-    static_assert(sizeof(MmsEvaluationApiV1_26) == 640);
+    static_assert(offsetof(MmsEvaluationApiV1, createAccessoryMotionSource) == sizeof(MmsEvaluationApiV1));
+    static_assert(sizeof(MmsEvaluationApiV1) == 640);
     const auto query = [&](MmsString service, uint32_t minor, uint32_t bytes, void* out) {
         return p.host->queryService(p.host->context, service, 1, minor, bytes, out);
     };
-    struct Previous { MmsEvaluationApiV1_25 api; uint64_t canary = 73; } previous;
+    struct Previous { MmsEvaluationApiV1 api; uint64_t canary = 73; } previous;
     if (query(EvaluationService, 25, sizeof(previous), &previous) != MMS_OK || previous.canary != 73 ||
-        query(EvaluationService, MMS_EVALUATION_SERVICE_VERSION_1_26, sizeof(previous.api), &previous) != MMS_E_ARGUMENT ||
-        previous.canary != 73 || query(EvaluationService, 4, sizeof(p.base), &p.base) != MMS_OK ||
-        query(EvaluationService, MMS_EVALUATION_SERVICE_VERSION_1_26, sizeof(p.api), &p.api) != MMS_OK ||
+        query(EvaluationService, 0u, sizeof(previous.api), &previous) != MMS_E_ARGUMENT ||
+        previous.canary != 73 || query(EvaluationService, 4, sizeof(p.base), &p) != MMS_OK ||
+        query(EvaluationService, 0u, sizeof(p.api), &p.api) != MMS_OK ||
         query(SceneService, 0, sizeof(p.scene), &p.scene) != MMS_OK || !p.api.createAccessoryMotionSource ||
         !p.api.describeAccessoryMotion || !p.api.readAccessoryMotionKeys || !p.api.sampleAccessoryMotion)
         return p.Fail("accessory probe could not negotiate retained 1.25 and new 1.26 service layouts");
-    MmsEvaluationApiV1_4 newestPrefix{}, previousPrefix{};
+    MmsEvaluationApiV1 newestPrefix{}, previousPrefix{};
     std::memcpy(&newestPrefix, &p.api, sizeof(newestPrefix));
     std::memcpy(&previousPrefix, &previous.api, sizeof(previousPrefix));
     MmsEvaluationCapsV1 caps{}, oldCaps{};
@@ -451,12 +451,12 @@ MmsResult MMS_CALL Start(void* state) {
             query(service, 0, sizeof(table.api) - 1, &table) != MMS_E_ARGUMENT || table.canary != 91)
             return p.Fail("attachment removal service negotiation failed");
         p.sceneEdit = table.api;
-        struct Extended { MmsSceneEditApiV1_1 api{}; uint64_t canary = 95; } extended;
+        struct Extended { MmsSceneEditApiV1 api{}; uint64_t canary = 95; } extended;
         const auto imported = query(service, 1, sizeof(extended), &extended);
         if (imported != MMS_E_VERSION) {
-            const auto h = extended.api.base.h;
+            const auto h = extended.api.h;
             if (imported != MMS_OK || extended.canary != 95 || h.size != sizeof(extended.api) || h.major != 1 || h.minor != 1 ||
-                !extended.api.importAccessory || extended.api.base.removeAccessory != p.sceneEdit.removeAccessory ||
+                !extended.api.importAccessory || extended.api.removeAccessory != p.sceneEdit.removeAccessory ||
                 query(service, 1, sizeof(MmsSceneEditApiV1), &extended) != MMS_E_ARGUMENT || extended.canary != 95)
                 return p.Fail("attachment import service negotiation failed");
             p.sceneImport = extended.api;

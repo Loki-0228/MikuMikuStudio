@@ -383,12 +383,16 @@ void HandleWindowSize(MMDApp* app) {
     MoveCtrl(hwnd, 409, 888 - bandXBase2, bottom - 36, 50, 14);
     MoveCtrl(hwnd, 410, 952 - bandXBase2, bottom - 36, 50, 14);
     MoveCtrl(hwnd, 411, 952 - bandXBase2, bottom - 58, 13, 13);
-    // MMS: the model / bone references are checkboxes carrying their own
-    // captions (they were 13x13 boxes with labels painted beside them), so the
-    // caption is clickable too.
-    MoveCtrl(hwnd, 412, 890 - bandXBase2, bottom - 99, 56, 14);
-    MoveCtrl(hwnd, 531, 950 - bandXBase2, bottom - 99, 50, 14);
-    MoveCtrl(hwnd, panel::kPanOrbitCheckbox, 1000 - bandXBase2, bottom - 99, 42, 14);
+#if MMD_ORIGINAL_PROFILE
+    MoveCtrl(hwnd, panel::kCameraRefModelCheckbox, 890 - bandXBase2, bottom - 99, 56, 14);
+    MoveCtrl(hwnd, panel::kCameraRefBoneCheckbox, 950 - bandXBase2, bottom - 99, 50, 14);
+#else
+    const int referenceLeft = 887 - bandXBase2;
+    constexpr int referenceStep = 54;
+    MoveCtrl(hwnd, panel::kCameraRefModelCheckbox, referenceLeft, bottom - 99, referenceStep, 14);
+    MoveCtrl(hwnd, panel::kCameraRefBoneCheckbox, referenceLeft + referenceStep, bottom - 99, referenceStep, 14);
+    MoveCtrl(hwnd, panel::kPanOrbitCheckbox, referenceLeft + 2 * referenceStep, bottom - 99, 46, 14);
+#endif
     MoveCtrl(hwnd, 413, 952 - bandXBase2, bottom - 19, 13, 13);
     MoveCtrl(hwnd, 414, 888 - bandXBase2, bottom - 19, 13, 13);
 #if !MMD_ORIGINAL_PROFILE

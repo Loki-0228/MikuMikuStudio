@@ -1081,6 +1081,8 @@ static bool LoadModelFile(unsigned char* m, HWND hwnd, const wchar_t* path,
             operator new(sizeof(*mdl::BoneKeyIndices(m)) * boneCount));
         mdl::MorphKeyIndices(m) = static_cast<std::uint32_t*>(
             operator new(sizeof(*mdl::MorphKeyIndices(m)) * model.morphCount));
+        std::memset(model.boneKeyIndices, 0, sizeof(*model.boneKeyIndices) * boneCount);
+        std::memset(model.morphKeyIndices, 0, sizeof(*model.morphKeyIndices) * model.morphCount);
         for (std::uint32_t i = 0; i < boneCount; ++i) {
             mdl::BoneKey& row = mdl::BoneKeys(m)[i];
             for (int k = 0; k < 4; ++k) {

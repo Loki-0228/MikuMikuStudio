@@ -1,7 +1,7 @@
 MmsResult QueryAuthoring(Probe& p) {
-    static_assert(offsetof(MmsEvaluationApiV1_29, replaceNegativeAccessoryMotionCurves) == sizeof(MmsEvaluationApiV1_28));
-    static_assert(sizeof(MmsEvaluationApiV1_29) == 664);
-    struct Previous { MmsEvaluationApiV1_28 api; uint64_t canary = 91; } previous;
+    static_assert(offsetof(MmsEvaluationApiV1, replaceNegativeAccessoryMotionCurves) == sizeof(MmsEvaluationApiV1));
+    static_assert(sizeof(MmsEvaluationApiV1) == 664);
+    struct Previous { MmsEvaluationApiV1 api; uint64_t canary = 91; } previous;
     const auto query = [&](uint16_t minor, uint32_t bytes, void* out) {
         return p.host->queryService(p.host->context, EvaluationService, 1, minor, bytes, out);
     };
@@ -9,11 +9,11 @@ MmsResult QueryAuthoring(Probe& p) {
         query(29, sizeof(previous.api), &previous) != MMS_E_ARGUMENT || previous.canary != 91 ||
         query(29, sizeof(p.authoring), &p.authoring) != MMS_OK || !p.authoring.replaceNegativeAccessoryMotionCurves)
         return p.Fail("accessory author negotiation did not protect the 1.28 prefix or install 1.29");
-    MmsEvaluationApiV1_4 newest{}, old{};
+    MmsEvaluationApiV1 newest{}, old{};
     std::memcpy(&newest, &p.authoring, sizeof(newest));
     std::memcpy(&old, &previous.api, sizeof(old));
     MmsEvaluationCapsV1 caps{}, oldCaps{};
-    if (newest.h.size != sizeof(p.authoring) || newest.h.minor != 29 || newest.context != p.base.context ||
+    if (newest.h.size != sizeof(p.authoring) || newest.h.minor != 29 || newest.context != p.context ||
         newest.getCapabilities(newest.context, &caps) != MMS_OK ||
         old.getCapabilities(old.context, &oldCaps) != MMS_OK ||
         (caps.flags ^ oldCaps.flags) != MMS_EVALUATION_CAP_ACCESSORY_CURVE_WRITE ||
@@ -66,7 +66,7 @@ struct AuthoringEdit {
 
 MmsResult WriteAuthoring(const Probe& p, MmsHandle source, const MmsAccessoryCurveEditV1* rows, size_t count) {
     const MmsAccessoryCurveReplaceV1 request{Header<MmsAccessoryCurveReplaceV1>(), Span(rows, count)};
-    return p.authoring.replaceNegativeAccessoryMotionCurves(p.base.context, source, &request);
+    return p.authoring.replaceNegativeAccessoryMotionCurves(p.context, source, &request);
 }
 
 MmsResult CheckMode(const Probe& p, MmsHandle source, const SceneObjects& objects, uint32_t mode) {
@@ -75,7 +75,7 @@ MmsResult CheckMode(const Probe& p, MmsHandle source, const SceneObjects& object
     constexpr ExpectedPose native{-24, -.75, 3, .375, 1, 0, 0};
     constexpr ExpectedPose legacy{-17, -.25, 3, .375, 1, 0, 0};
     MmsAccessoryMotionKeyV1 row{};
-    if (const auto status = p.api.readAccessoryMotionKeys(p.base.context, source, 1, 1, &row)) return status;
+    if (const auto status = p.api.readAccessoryMotionKeys(p.context, source, 1, 1, &row)) return status;
     if (!HeaderValid<MmsAccessoryMotionKeyV1>(row.h) || row.frame != -4 ||
         row.flags != MMS_MOTION_KEY_SELECTED || !Matches(objects, row.pose, endpoint))
         return p.Fail("accessory author edit did not update the selected registered endpoint");

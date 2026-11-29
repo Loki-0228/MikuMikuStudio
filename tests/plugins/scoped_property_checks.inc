@@ -4,7 +4,7 @@
 
 namespace scoped_property_checks {
 struct Fixture : property_refresh_checks::Fixture {
-    MmsUiPropertyRefreshApiV1_1 scoped = notifications.ScopedApi(client);
+    MmsUiPropertyRefreshApiV1 scoped = notifications.Api(client);
     MmsUiRefreshDependencyApiV1 graph = queue.DependencyApi(client);
     MmsHandle trigger = 0, subscription = 0;
     MmsUiPropertyRefV1 triggerRef{};
@@ -497,7 +497,7 @@ void ReadOnlyValidationAndLifecycle() {
     bad = f.Desc(); bad.seed.instanceGeneration++; CHECK(f.scoped.subscribeScoped(f.scoped.context, &bad, &out) == MMS_E_STALE && out == 913);
     bad = f.Desc(); bad.kinds = MMS_UI_REFRESH_REPAINT; CHECK(f.scoped.subscribeScoped(f.scoped.context, &bad, &out) == MMS_E_ARGUMENT && out == 913);
     bad = f.Desc(); bad.reservedTail = 1; CHECK(f.scoped.subscribeScoped(f.scoped.context, &bad, &out) == MMS_E_ARGUMENT && out == 913);
-    auto foreign = f.notifications.ScopedApi(f.other); bad = f.Desc(); CHECK(foreign.subscribeScoped(foreign.context, &bad, &out) != MMS_OK && out == 913);
+    auto foreign = f.notifications.Api(f.other); bad = f.Desc(); CHECK(foreign.subscribeScoped(foreign.context, &bad, &out) != MMS_OK && out == 913);
     f.onRead = [&](unsigned) {
         CHECK(f.scoped.notify(f.scoped.context, &f.triggerRef) == MMS_E_BUSY);
         MmsResult result = MMS_OK; std::thread t([&] { result = f.scoped.notify(f.scoped.context, &f.triggerRef); }); t.join(); CHECK(result == MMS_E_BUSY);
@@ -541,7 +541,7 @@ void NativeHistoryAndDraft() {
     for (uint32_t scope : {MMS_UI_REFRESH_SUBTREE, MMS_UI_REFRESH_DEPENDENTS}) {
         input_state_content_checks::Fixture f(true, false, true);
         auto& store = f.queue.PropertyRefresh(); CHECK(store.BindClient(f.client, f.data.owner) == MMS_OK);
-        auto api = store.ScopedApi(f.client); MmsUiPropertyRefV1 ref{}; ref.h = Header<MmsUiPropertyRefV1>();
+        auto api = store.Api(f.client); MmsUiPropertyRefV1 ref{}; ref.h = Header<MmsUiPropertyRefV1>();
         CHECK(api.getPropertyRef(api.context, f.data.property, &ref) == MMS_OK); store.SetHistoryAvailable(true);
         CHECK(f.history.SetPublicationSignal({&store, [](void* p, uint64_t revision) noexcept {
             auto& store = *static_cast<UiPropertyRefresh*>(p); store.NotifyHistory(revision); store.HistoryWakeResult(true);

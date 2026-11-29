@@ -4,7 +4,7 @@
 
 namespace scoped_subscription_checks {
 struct Fixture : ui_refresh_dependency_checks::Fixture {
-    MmsUiRefreshSubscriptionApiV1_1 subscriptions = queue.Bindings().ScopedSubscriptionApi(client);
+    MmsUiRefreshSubscriptionApiV1 subscriptions = queue.Bindings().SubscriptionApi(client);
     MmsHandle trigger = 0, triggerBinding = 0, subscription = 0;
     HWND triggerWindow = nullptr;
     unsigned triggerPrepares = 0;
@@ -450,7 +450,7 @@ void OrderedCompositeAndThreads() {
     CHECK(f.Status().completedWorkGeneration > before.completedWorkGeneration);
     const auto desc = f.Desc(); MmsHandle output = 0x9988;
     CHECK(f.subscriptions.subscribeScoped(f.subscriptions.context, &desc, &output) == MMS_E_CONFLICT && output == 0x9988);
-    auto alias = f.queue.Bindings().ScopedSubscriptionApi(f.other);
+    auto alias = f.queue.Bindings().SubscriptionApi(f.other);
     CHECK(alias.subscribeScoped(alias.context, &desc, &output) != MMS_OK && output == 0x9988);
     MmsResult add = MMS_OK, remove = MMS_OK, capabilities = MMS_OK, query = MMS_E_FAILED;
     std::thread worker([&] {

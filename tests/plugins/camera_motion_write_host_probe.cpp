@@ -32,12 +32,12 @@ struct ParentRig {
 };
 struct Probe {
     const MmsHostV1* host;
-    MmsEvaluationApiV1_13 read{};
-    MmsEvaluationApiV1_14 write{};
-    MmsEvaluationApiV1_15 evaluate{};
-    MmsEvaluationApiV1_16 authored{};
-    MmsEvaluationApiV1_17 curveEdit{};
-    MmsEvaluationApiV1_18 positiveEdit{};
+    MmsEvaluationApiV1 read{};
+    MmsEvaluationApiV1 write{};
+    MmsEvaluationApiV1 evaluate{};
+    MmsEvaluationApiV1 authored{};
+    MmsEvaluationApiV1 curveEdit{};
+    MmsEvaluationApiV1 positiveEdit{};
     Snapshot original, edited;
     MmsHandle source = 0;
     ParentRig rig{};
@@ -47,7 +47,7 @@ struct Probe {
     HMODULE module = nullptr;
     HWND window = nullptr;
 
-    const MmsEvaluationApiV1_7& Base() const { return read.base.base.base.base.base.base; }
+    const MmsEvaluationApiV1& Base() const { return read.base; }
     void* Context() const { return Base().context; }
     void Log(const char* text) const { host->log(host->context, 1, {text, std::strlen(text)}); }
     MmsResult Fail(const char* message, MmsResult actual = MMS_E_FAILED) const {
@@ -64,7 +64,7 @@ struct Probe {
     }
     MmsResult Capture(MmsHandle& handle) const {
         MmsEvaluationSceneQueryV1 query{Header<MmsEvaluationSceneQueryV1>()};
-        return write.base.createCameraMotionSource(Context(), &query, &handle);
+        return write.createCameraMotionSource(Context(), &query, &handle);
     }
     MmsResult CaptureSampling(MmsHandle& handle, uint64_t bound = 0) const {
         if (!authored.createCameraSamplingSource) return MMS_E_VERSION;
@@ -415,7 +415,7 @@ constexpr MmsTime InteriorStep{17, 60}; // frame 8.5
 constexpr MmsTime BeforeZero{-7, 60}; // frame -3.5
 MmsResult ExpectX(const Probe& p, MmsHandle source, MmsTime time, double expected, const char* scenario) {
     MmsCameraMotionSampleV1 pose{};
-    const auto result = p.authored.base.sampleCameraMotion(p.Context(), source, time, &pose);
+    const auto result = p.authored.sampleCameraMotion(p.Context(), source, time, &pose);
     if (result != MMS_OK || !Identical(pose.h, Header<MmsCameraMotionSampleV1>()) || pose.position[0] != expected) {
         char detail[200];
         std::snprintf(detail, sizeof(detail), "%s (X %.9g, expected %.9g)", scenario, pose.position[0], expected);
@@ -463,7 +463,7 @@ MmsResult PrepareAuthored(Probe& p) {
     MmsResult sampleStatus = MMS_E_FAILED;
     MmsResult createStatus = MMS_E_FAILED;
     std::thread worker([&] {
-        sampleStatus = p.authored.base.sampleCameraMotion(p.Context(), frozen.handle, InteriorStep, &workerPose);
+        sampleStatus = p.authored.sampleCameraMotion(p.Context(), frozen.handle, InteriorStep, &workerPose);
         createStatus = p.CaptureSampling(guarded);
     });
     worker.join();
@@ -505,7 +505,7 @@ MmsResult VerifySignedAuthorSamples(const Probe& p, MmsHandle source) {
     constexpr int64_t fine = 10000000000000000LL;
     for (const auto time : {MmsTime{-19, 60}, MmsTime{-9 * fine - 1, 30 * fine}, MmsTime{-3, 10}}) {
         MmsCameraMotionSampleV1 pose{};
-        const auto status = p.authored.base.sampleCameraMotion(p.Context(), source, time, &pose);
+        const auto status = p.authored.sampleCameraMotion(p.Context(), source, time, &pose);
         const uint32_t expected = time.denominator == 10 ? 1u : 0u;
         if (status != MMS_OK || pose.orthographic != expected)
             return p.Fail("unregistered negative projection key switches exactly at its rational time", status);
@@ -1203,11 +1203,11 @@ MmsResult MMS_CALL Create(const MmsHostV1* host, const MmsCreateInfoV1*, void** 
     return *out ? MMS_OK : MMS_E_MEMORY;
 }
 MmsResult MMS_CALL Start(void* state) {
-    static_assert(offsetof(MmsEvaluationApiV1_14, replaceSignedCameraMotionRange) == sizeof(MmsEvaluationApiV1_13));
-    static_assert(offsetof(MmsEvaluationApiV1_15, sampleCameraMotion) == sizeof(MmsEvaluationApiV1_14));
-    static_assert(offsetof(MmsEvaluationApiV1_16, createCameraSamplingSource) == sizeof(MmsEvaluationApiV1_15));
-    static_assert(offsetof(MmsEvaluationApiV1_17, replaceNegativeCameraMotionCurves) == sizeof(MmsEvaluationApiV1_16));
-    static_assert(offsetof(MmsEvaluationApiV1_18, replacePositiveCameraMotionCurves) == sizeof(MmsEvaluationApiV1_17));
+    static_assert(offsetof(MmsEvaluationApiV1, replaceSignedCameraMotionRange) == sizeof(MmsEvaluationApiV1));
+    static_assert(offsetof(MmsEvaluationApiV1, sampleCameraMotion) == sizeof(MmsEvaluationApiV1));
+    static_assert(offsetof(MmsEvaluationApiV1, createCameraSamplingSource) == sizeof(MmsEvaluationApiV1));
+    static_assert(offsetof(MmsEvaluationApiV1, replaceNegativeCameraMotionCurves) == sizeof(MmsEvaluationApiV1));
+    static_assert(offsetof(MmsEvaluationApiV1, replacePositiveCameraMotionCurves) == sizeof(MmsEvaluationApiV1));
     static_assert(sizeof(MmsCameraMotionReplaceV1) == 40 && sizeof(MmsCameraMotionKeyV1) == 152);
     static_assert(sizeof(MmsCameraMotionSampleV1) == 120);
     static_assert(sizeof(MmsCameraCurvePointV1) == 56 && sizeof(MmsCameraCurveLaneV1) == 40 &&
@@ -1215,20 +1215,20 @@ MmsResult MMS_CALL Start(void* state) {
                   sizeof(MmsCameraCurveReplaceV1) == 32);
     static_assert(sizeof(MmsPositiveCameraCurvesV1) == 64);
     auto& p = *static_cast<Probe*>(state);
-    struct PreviousTable { MmsEvaluationApiV1_13 table{}; uint64_t guard = 0x4c425881; } legacy;
+    struct PreviousTable { MmsEvaluationApiV1 table{}; uint64_t guard = 0x4c425881; } legacy;
     const auto query = [&](uint32_t minor, uint32_t size, void* out) {
         return p.host->queryService(p.host->context, Service, 1, minor, size, out);
     };
     if (query(13, sizeof(legacy.table), &legacy.table) != MMS_OK || legacy.guard != 0x4c425881)
         return p.Fail("1.13 sized query must preserve suffix");
-    struct PreviousWrite { MmsEvaluationApiV1_14 table{}; uint64_t guard = 0x8e512534; } previous;
+    struct PreviousWrite { MmsEvaluationApiV1 table{}; uint64_t guard = 0x8e512534; } previous;
     if (query(14, sizeof(legacy.table), &legacy.table) != MMS_E_ARGUMENT || legacy.guard != 0x4c425881 ||
         query(14, sizeof(previous.table), &previous.table) != MMS_OK ||
         previous.guard != 0x8e512534 || !previous.table.replaceSignedCameraMotionRange)
         return p.Fail("1.14 version and table size");
     std::array<unsigned char, sizeof(previous)> guardedBytes{};
     std::memcpy(guardedBytes.data(), &previous, sizeof(previous));
-    struct PreviousSample { MmsEvaluationApiV1_15 table{}; uint64_t guard = 0xd41ae234; } samplePrefix;
+    struct PreviousSample { MmsEvaluationApiV1 table{}; uint64_t guard = 0xd41ae234; } samplePrefix;
     if (query(15, sizeof(previous.table), &previous.table) != MMS_E_ARGUMENT ||
         std::memcmp(guardedBytes.data(), &previous, sizeof(previous)) ||
         query(15, sizeof(samplePrefix.table), &samplePrefix.table) != MMS_OK ||
@@ -1238,8 +1238,8 @@ MmsResult MMS_CALL Start(void* state) {
     if (version16 != MMS_E_VERSION) {
         std::array<unsigned char, sizeof(samplePrefix)> guardedSample{};
         std::memcpy(guardedSample.data(), &samplePrefix, sizeof(samplePrefix));
-        const auto& authoredHeader = p.authored.base.base.base.base.base.base.base.base.base.h;
-        if (version16 != MMS_OK || !p.authored.createCameraSamplingSource || !p.authored.base.sampleCameraMotion ||
+        const auto& authoredHeader = p.authored.h;
+        if (version16 != MMS_OK || !p.authored.createCameraSamplingSource || !p.authored.sampleCameraMotion ||
             authoredHeader.minor != 16 || authoredHeader.size != sizeof(p.authored) ||
             query(16, sizeof(samplePrefix.table), &samplePrefix.table) != MMS_E_ARGUMENT ||
             std::memcmp(guardedSample.data(), &samplePrefix, sizeof(samplePrefix)))
@@ -1247,10 +1247,10 @@ MmsResult MMS_CALL Start(void* state) {
     }
     const auto version17 = query(17, sizeof(p.curveEdit), &p.curveEdit);
     if (version17 != MMS_E_VERSION) {
-        struct SamplingPrefix { MmsEvaluationApiV1_16 table; uint64_t guard; } prefix{p.authored, 0xa49d90e4};
+        struct SamplingPrefix { MmsEvaluationApiV1 table; uint64_t guard; } prefix{p.authored, 0xa49d90e4};
         std::array<unsigned char, sizeof(prefix)> saved{};
         std::memcpy(saved.data(), &prefix, sizeof(prefix));
-        const auto& header = p.curveEdit.base.base.base.base.base.base.base.base.base.base.h;
+        const auto& header = p.curveEdit.h;
         if (version16 != MMS_OK || version17 != MMS_OK ||
             !p.curveEdit.replaceNegativeCameraMotionCurves || header.minor != 17 || header.size != sizeof(p.curveEdit) ||
             query(17, sizeof(prefix.table), &prefix.table) != MMS_E_ARGUMENT ||
@@ -1259,10 +1259,10 @@ MmsResult MMS_CALL Start(void* state) {
     }
     const auto version18 = query(18, sizeof(p.positiveEdit), &p.positiveEdit);
     if (version18 != MMS_E_VERSION) {
-        struct EditorPrefix { MmsEvaluationApiV1_17 table; uint64_t guard; } prefix{p.curveEdit, 0x72090c11};
+        struct EditorPrefix { MmsEvaluationApiV1 table; uint64_t guard; } prefix{p.curveEdit, 0x72090c11};
         std::array<unsigned char, sizeof(prefix)> saved{};
         std::memcpy(saved.data(), &prefix, sizeof(prefix));
-        const auto& header = p.positiveEdit.base.base.base.base.base.base.base.base.base.base.base.h;
+        const auto& header = p.positiveEdit.h;
         if (version17 != MMS_OK || version18 != MMS_OK ||
             !p.positiveEdit.replacePositiveCameraMotionCurves || header.minor != 18 || header.size != sizeof(p.positiveEdit) ||
             query(18, sizeof(prefix.table), &prefix.table) != MMS_E_ARGUMENT ||
@@ -1273,10 +1273,10 @@ MmsResult MMS_CALL Start(void* state) {
     p.write = previous.table;
     p.evaluate = samplePrefix.table;
     if (p.Base().h.size != sizeof(p.read) || p.Base().h.minor != 13 ||
-        p.write.base.base.base.base.base.base.base.h.minor != 14 ||
-        p.write.base.base.base.base.base.base.base.h.size != sizeof(p.write) ||
-        p.evaluate.base.base.base.base.base.base.base.base.h.minor != 15 ||
-        p.evaluate.base.base.base.base.base.base.base.base.h.size != sizeof(p.evaluate))
+        p.write.h.minor != 14 ||
+        p.write.h.size != sizeof(p.write) ||
+        p.evaluate.h.minor != 15 ||
+        p.evaluate.h.size != sizeof(p.evaluate))
         return p.Fail("negotiated table headers");
     if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                             reinterpret_cast<LPCWSTR>(&WindowProc), &p.module)) return MMS_E_FAILED;

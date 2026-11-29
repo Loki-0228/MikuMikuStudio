@@ -2326,6 +2326,26 @@ std::shared_ptr<SceneStore> CreateSceneStore(MMDApp* app) {
             if (!app || app->SceneMutationInProgress() || !app->WindowLayoutReady()) return MMS_E_NOT_READY;
             if (generation != app->SceneGeneration()) return MMS_E_STALE;
             return CopySceneTextureImage(app->Renderer(), texture, images, out);
+        }, [app](MmsSceneEditorFlagsV1& flags) {
+            if (!app || app->SceneMutationInProgress() || !app->WindowLayoutReady() || app->sceneRecoveryPending)
+                return MMS_E_NOT_READY;
+            const auto& s = app->state;
+            const auto set = [&](uint64_t bit, bool enabled) {
+                flags.known |= bit;
+                if (enabled) flags.enabled |= bit;
+            };
+            set(MMS_SCENE_EDITOR_GROUND_SHADOW, s.groundShadowEnabled != 0);
+            set(MMS_SCENE_EDITOR_CHARACTER_TRANSPARENCY, s.characterTransparentMode != 0);
+            set(MMS_SCENE_EDITOR_CAMERA_LIGHT_TRACKING, s.followCameraEnabled != 0);
+            set(MMS_SCENE_EDITOR_PLAY_FROM_CURRENT_FRAME, s.playbackStartsAtCurrentFrame != 0);
+            set(MMS_SCENE_EDITOR_GROUND_SHADOW_TRANSPARENCY, s.projectedShadowBlendEnabled != 0);
+            set(MMS_SCENE_EDITOR_SELF_SHADOW, s.selfShadowEnabled != 0);
+            set(MMS_SCENE_EDITOR_BLACK_BACKGROUND, s.blackBackgroundEnabled != 0);
+            set(MMS_SCENE_EDITOR_CHARACTER_HIDDEN, s.modelNonDisplayMode != 0);
+            set(MMS_SCENE_EDITOR_WAV_ON_FRAME_MOVE, s.wavPlaysOnFrameMove != 0);
+            set(MMS_SCENE_EDITOR_FLOOR_VISIBLE, s.floorVisible != 0);
+            set(MMS_SCENE_EDITOR_WIREFRAME, s.wireframeRenderingEnabled != 0);
+            return MMS_OK;
         });
 }
 #if !MMD_ORIGINAL_PROFILE

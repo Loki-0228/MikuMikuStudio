@@ -22,8 +22,8 @@ bool Same(MmsId a, MmsId b) { return a.lo == b.lo && a.hi == b.hi; }
 struct Probe {
     const MmsHostV1* host = nullptr;
     MmsSceneApiV1 scene{};
-    MmsEvaluationApiV1_11 motion{};
-    MmsEvaluationApiV1_4 base{};
+    MmsEvaluationApiV1 motion{};
+    MmsEvaluationApiV1 base{};
     HWND window = nullptr;
     HMODULE module = nullptr;
 };
@@ -60,12 +60,12 @@ MmsResult ExportMotion(const Probe& probe, unsigned sequence) {
     const auto* defs = static_cast<const MmsMorphV1*>(names.data);
 
     struct MotionLease {
-        const MmsEvaluationApiV1_4& api;
+        const MmsEvaluationApiV1& api;
         MmsHandle handle = 0;
         ~MotionLease() { if (handle) api.release(api.context, handle); }
     } motionLease{probe.base};
     const MmsEvaluationSourceQueryV1 request{Header<MmsEvaluationSourceQueryV1>(), model.object, 0, 0, 0};
-    void* ctx = probe.base.context;
+    void* ctx = probe.context;
     if (auto result = probe.motion.createMorphMotionSource(ctx, &request, &motionLease.handle))
         return fail("ordinary morph probe: capture of the registered morphs failed", result);
     MmsMorphMotionInfoV1 info{};
@@ -148,7 +148,7 @@ MmsResult MMS_CALL Start(void* state) {
     const auto& host = *probe.host;
     constexpr MmsString scene{"mms.scene", 9}, evaluation{"mms.scene.evaluate", 18};
     if (auto status = host.queryService(host.context, scene, 1, 0, sizeof(probe.scene), &probe.scene)) return status;
-    if (auto status = host.queryService(host.context, evaluation, 1, 4, sizeof(probe.base), &probe.base)) return status;
+    if (auto status = host.queryService(host.context, evaluation, 1, 4, sizeof(probe.base), &probe)) return status;
     if (auto status = host.queryService(host.context, evaluation, 1, 11, sizeof(probe.motion), &probe.motion)) return status;
     if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
             reinterpret_cast<LPCWSTR>(&WindowProc), &probe.module)) return MMS_E_FAILED;

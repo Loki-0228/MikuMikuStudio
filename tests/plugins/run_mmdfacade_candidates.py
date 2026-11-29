@@ -27,19 +27,19 @@ def write_json(path, value):
     path.write_text(json.dumps(value, indent=2, ensure_ascii=False), encoding='utf-8')
 
 
-def modules(process):
+def modules(process_handle):
     api = c.WinDLL('psapi', use_last_error=True)
     api.EnumProcessModulesEx.argtypes = [w.HANDLE, c.POINTER(w.HMODULE), w.DWORD, c.POINTER(w.DWORD), w.DWORD]
     api.GetModuleFileNameExW.argtypes = [w.HANDLE, w.HMODULE, w.LPWSTR, w.DWORD]
     handles, needed = (w.HMODULE * 4096)(), w.DWORD()
-    if not api.EnumProcessModulesEx(int(process._handle), handles, c.sizeof(handles), c.byref(needed), 3):
+    if not api.EnumProcessModulesEx(int(process_handle), handles, c.sizeof(handles), c.byref(needed), 3):
         raise c.WinError(c.get_last_error())
     if needed.value > c.sizeof(handles):
         raise RuntimeError('module inventory overflow')
     result = []
     for handle in handles[:needed.value // c.sizeof(w.HMODULE)]:
         path = c.create_unicode_buffer(32768)
-        if not api.GetModuleFileNameExW(int(process._handle), handle, path, len(path)):
+        if not api.GetModuleFileNameExW(int(process_handle), handle, path, len(path)):
             raise c.WinError(c.get_last_error())
         result.append(path.value)
     return result
@@ -108,7 +108,7 @@ def run_case(args, directory, layout, name, mode):
                 titles.append(title.value)
             if 'MMDUtility' not in titles:
                 raise RuntimeError('control observer menu absent')
-            paths = modules(process)
+            paths = modules(process._handle)
             write_json(directory / 'modules.json', paths)
             mapped = [p for p in paths if Path(p).name.lower() == args.candidate.name.lower()]
             accepting = args.accept and mode == 'enabled'

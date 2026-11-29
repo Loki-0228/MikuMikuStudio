@@ -484,9 +484,9 @@ void PanelPaint(MMDApp* app) {
                 const mdl::DisplayKey& key = displayKeys[record];
                 const auto row =
                     PreviewFrame(app,key.frame,key.allocated!=0) - scroll;
-                if (row >= 0) {
+                if (row >= 0 && row < rows) {
                     const int link = mdl::Mdl(model)->boneListSelLine;
-                    if (link != 0) {
+                    if (link > 0 && link < 200) {
                         const int x = kRowH * row + kIconLeft;
                         const int y = kBandH * link + 17;
                         BitBlt(panel, x, y, kIcon, kIcon, icons, kSheetMaskX, 0, SRCAND);
@@ -521,7 +521,7 @@ void PanelPaint(MMDApp* app) {
                     mdl::MorphKey& key = morphList[rec];
                     const auto row =
                         PreviewFrame(app,key.frame,key.allocated!=0) - scroll;
-                    if (row >= 0) {
+                    if (row >= 0 && row < rows) {
                         if (morphRows.Any(head, [](int) { return true; })) {
                             // Resolve selection once for the shared key. A row
                             // outside the box must not undo another row's hit.
@@ -594,20 +594,22 @@ void PanelPaint(MMDApp* app) {
         // IK list (model+0x26E0, 60-byte records) - 0x41557A..0x415C6B
         const std::int32_t ikCnt =
             static_cast<std::int32_t>(mdl::Mdl(model)->boneCount);
-        if (ikCnt > 0) {
+        const std::uint32_t* ikLinks = mdl::Mdl(model)->boneKeyIndices;
+        if (ikCnt > 0 && ikLinks) {
             mdl::BoneKey* ikList = mdl::BoneKeys(model);
             mdl::BoneRecord* bones = mdl::Bones(model);
-            std::uint32_t* ikLinks = mdl::Mdl(model)->boneKeyIndices;
             std::int32_t* mapIk = app->state.rowHitBone;  // old name kMapIk
             for (int head = 0; head < ikCnt; ++head) {    // chain-head index (x)
                 if (static_cast<std::int32_t>(ikList[head].frame) >= limit)
+                    continue;
+                const auto link = static_cast<std::int32_t>(ikLinks[head]);
+                if (link <= -200 || link >= 200)
                     continue;
                 int rec = head;
                 for (;;) {
                     mdl::BoneKey& key = ikList[rec];
                     const auto row = PreviewFrame(app,key.frame,key.allocated!=0) - scroll;
-                    if (row >= 0) {
-                        const int link = ikLinks[head];
+                    if (row >= 0 && row < rows) {
                         if (link != 0 ||
                             head == mdl::Mdl(model)->displayRootBone) {
                             // visibility flag (+56) maintenance (0x415631..0x4156CB)

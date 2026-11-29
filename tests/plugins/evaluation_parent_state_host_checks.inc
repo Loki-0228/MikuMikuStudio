@@ -41,7 +41,7 @@ struct Proof {
     explicit Proof(MMDApp* owner):app(owner){for(unsigned i=0;i<2;++i){models[i]=std::make_unique<bone_evaluation_probe::Proof>(app,app->ModelSlot(i));payloads[i]=Bytes(*mdl::Mdl(app->ModelSlot(i)));}}
     void Verify()const{for(unsigned i=0;i<2;++i){models[i]->Verify();Check(payloads[i]==Bytes(*mdl::Mdl(app->ModelSlot(i))),"parent-state sampling preserves all four deep display payloads");}}
 };
-bool Read(const MmsEvaluationApiV1_3& api,const MmsEvaluationApiV1_2& old,MmsHandle source,const Identities& ids,unsigned local) {
+bool Read(const MmsEvaluationApiV1& api,const MmsEvaluationApiV1& old,MmsHandle source,const Identities& ids,unsigned local) {
     struct Case {MmsTime time;uint32_t kind,start,end;};
     const Case cases[]={
         {{0,1},MMS_EVALUATION_PARENT_INHERIT,0,4},
@@ -83,11 +83,11 @@ bool Read(const MmsEvaluationApiV1_3& api,const MmsEvaluationApiV1_2& old,MmsHan
 }
 void Run(MMDApp* app) {
     using namespace mikumikustudio::plugins;
-    using Getter13=MmsResult(MMS_CALL*)(MmsEvaluationApiV1_3*);using Getter12=MmsResult(MMS_CALL*)(MmsEvaluationApiV1_2*);
+    using Getter13=MmsResult(MMS_CALL*)(MmsEvaluationApiV1*);using Getter12=MmsResult(MMS_CALL*)(MmsEvaluationApiV1*);
     const auto module=GetModuleHandleW(L"mms_evaluation_host_probe.dll");
     const auto get13=reinterpret_cast<Getter13>(GetProcAddress(module,"MmsEvaluationHostGetApi13"));
     const auto get12=reinterpret_cast<Getter12>(GetProcAddress(module,"MmsEvaluationHostGetApi12"));
-    MmsEvaluationApiV1_3 api{};MmsEvaluationApiV1_2 oldApi{};
+    MmsEvaluationApiV1 api{};MmsEvaluationApiV1 oldApi{};
     Check(get13&&get12&&get13(&api)==MMS_OK&&get12(&oldApi)==MMS_OK&&api.sampleParentState,"real DLL negotiates both evaluate 1.3 and 1.2");
     wchar_t path[32768]{};const auto length=GetEnvironmentVariableW(L"MMS_SCENE_TEST_MODEL",path,32768);Check(length&&length<32768,"parent-state fixture supplied");
     unsigned local=0;
@@ -106,7 +106,7 @@ void Run(MMDApp* app) {
         Check(api.createSourceChannels(api.context,&query,4,&display)==MMS_OK&&api.createSourceChannels(api.context,&query,7,&combined)==MMS_OK,
             "future ground references capture successfully without target identities");
         Check(Read(api,oldApi,display,ids,local)&&Read(api,oldApi,combined,ids,local),"new states and old contract preserve exact registered windows and identities");
-        MmsHandle retained=0;MmsEvaluationSourceInfoV1_2 originalInfo{},retainedInfo{};
+        MmsHandle retained=0;MmsEvaluationSourceInfoV1 originalInfo{},retainedInfo{};
         Check(oldApi.retain(oldApi.context,display,&retained)==MMS_OK &&
             api.describeSourceDisplay(api.context,display,&originalInfo)==MMS_OK &&
             oldApi.describeSourceDisplay(oldApi.context,retained,&retainedInfo)==MMS_OK &&

@@ -8,30 +8,30 @@ MmsString Text(const char* text) { return {text, std::strlen(text)}; }
 struct State {
     MmsHostV1 host{};
     MmsEvaluationApiV1 api{};
-    MmsEvaluationApiV1_1 api11{};
-    MmsEvaluationApiV1_2 api12{};
-    MmsEvaluationApiV1_3 api13{};
-    MmsEvaluationApiV1_4 api14{};
-    MmsEvaluationApiV1_5 api15{};
-    MmsEvaluationApiV1_6 api16{};
-    MmsEvaluationApiV1_7 api17{};
+    MmsEvaluationApiV1 api11{};
+    MmsEvaluationApiV1 api12{};
+    MmsEvaluationApiV1 api13{};
+    MmsEvaluationApiV1 api14{};
+    MmsEvaluationApiV1 api15{};
+    MmsEvaluationApiV1 api16{};
+    MmsEvaluationApiV1 api17{};
     MmsHandle source = 0;
     uint32_t stops = 0;
     bool holdOk = false;
 } state;
 void Log(const char* text) { state.host.log(state.host.context, 1, Text(text)); }
 bool Negotiate() {
-    static_assert(sizeof(MmsEvaluationApiV1) == 72 && sizeof(MmsEvaluationApiV1_1) == 104 && sizeof(MmsEvaluationApiV1_2) == 152 && sizeof(MmsEvaluationApiV1_3) == 160 && sizeof(MmsEvaluationApiV1_4) == 232);
-    struct Buffer { MmsEvaluationApiV1_7 table; uint64_t guard; } buffer;
+    static_assert(sizeof(MmsEvaluationApiV1) == 72 && sizeof(MmsEvaluationApiV1) == 104 && sizeof(MmsEvaluationApiV1) == 152 && sizeof(MmsEvaluationApiV1) == 160 && sizeof(MmsEvaluationApiV1) == 232);
+    struct Buffer { MmsEvaluationApiV1 table; uint64_t guard; } buffer;
     std::memset(&buffer, 0x5a, sizeof(buffer)); const auto before = buffer;
     const auto query = [&](uint32_t major, uint32_t minor, uint32_t bytes) {
         return state.host.queryService(state.host.context, Text("mms.scene.evaluate"), major, minor, bytes, &buffer.table);
     };
     if (query(2, 0, 152) != MMS_E_VERSION || std::memcmp(&buffer, &before, sizeof(buffer))) return false;
     if (query(1, UINT32_MAX, sizeof(buffer.table)) != MMS_E_VERSION || std::memcmp(&buffer, &before, sizeof(buffer))) return false;
-    if (query(1, 7, sizeof(MmsEvaluationApiV1_7)-1) != MMS_E_ARGUMENT || std::memcmp(&buffer, &before, sizeof(buffer))) return false;
-    if (query(1, 6, sizeof(MmsEvaluationApiV1_5)) != MMS_E_ARGUMENT || std::memcmp(&buffer, &before, sizeof(buffer))) return false;
-    if (query(1, 6, sizeof(MmsEvaluationApiV1_6)-1) != MMS_E_ARGUMENT || std::memcmp(&buffer, &before, sizeof(buffer))) return false;
+    if (query(1, 7, sizeof(MmsEvaluationApiV1)-1) != MMS_E_ARGUMENT || std::memcmp(&buffer, &before, sizeof(buffer))) return false;
+    if (query(1, 6, sizeof(MmsEvaluationApiV1)) != MMS_E_ARGUMENT || std::memcmp(&buffer, &before, sizeof(buffer))) return false;
+    if (query(1, 6, sizeof(MmsEvaluationApiV1)-1) != MMS_E_ARGUMENT || std::memcmp(&buffer, &before, sizeof(buffer))) return false;
     if (query(1, 5, 232) != MMS_E_ARGUMENT || std::memcmp(&buffer, &before, sizeof(buffer))) return false;
     if (query(1, 4, 160) != MMS_E_ARGUMENT || std::memcmp(&buffer, &before, sizeof(buffer))) return false;
     if (query(1, 4, 231) != MMS_E_ARGUMENT || std::memcmp(&buffer, &before, sizeof(buffer))) return false;
@@ -55,7 +55,7 @@ bool Negotiate() {
     buffer = before;
     if (query(1, 1, 104) != MMS_OK) return false;
     if (std::memcmp(reinterpret_cast<const char*>(&buffer) + 104, reinterpret_cast<const char*>(&before) + 104, sizeof(buffer) - 104)) return false;
-    MmsEvaluationApiV1_1 extended{}; std::memcpy(&extended, &buffer.table, sizeof(extended));
+    MmsEvaluationApiV1 extended{}; std::memcpy(&extended, &buffer.table, sizeof(extended));
     if (extended.h.size != 104 || extended.h.major != 1 || extended.h.minor != 1 ||
         extended.context != out.context || extended.getCapabilities != out.getCapabilities ||
         extended.createSource != out.createSource || extended.describeSource != out.describeSource ||
@@ -66,7 +66,7 @@ bool Negotiate() {
     buffer = before;
     if (query(1, 2, 152) != MMS_OK) return false;
     if (std::memcmp(reinterpret_cast<const char*>(&buffer) + 152, reinterpret_cast<const char*>(&before) + 152, sizeof(buffer) - 152)) return false;
-    MmsEvaluationApiV1_2 display{}; std::memcpy(&display, &buffer.table, sizeof(display));
+    MmsEvaluationApiV1 display{}; std::memcpy(&display, &buffer.table, sizeof(display));
     if (display.h.size != 152 || display.h.major != 1 || display.h.minor != 2 ||
         display.context != extended.context || display.getCapabilities != extended.getCapabilities ||
         display.createSource != extended.createSource || display.describeSource != extended.describeSource ||
@@ -80,7 +80,7 @@ bool Negotiate() {
     buffer = before;
     if (query(1, 3, 160) != MMS_OK ||
         std::memcmp(reinterpret_cast<const char*>(&buffer) + 160, reinterpret_cast<const char*>(&before) + 160, sizeof(buffer) - 160)) return false;
-    MmsEvaluationApiV1_3 parent{}; std::memcpy(&parent, &buffer.table, sizeof(parent));
+    MmsEvaluationApiV1 parent{}; std::memcpy(&parent, &buffer.table, sizeof(parent));
     if (parent.h.size != 160 || parent.h.major != 1 || parent.h.minor != 3 || !parent.sampleParentState) return false;
     // The complete 1.2 context/function-pointer prefix must remain identical.
     if (std::memcmp(reinterpret_cast<const char*>(&parent) + sizeof(MmsHeader),
@@ -89,7 +89,7 @@ bool Negotiate() {
     state.api13 = parent;
     buffer = before;
     if (query(1, 4, 232) != MMS_OK || std::memcmp(reinterpret_cast<const char*>(&buffer) + 232, reinterpret_cast<const char*>(&before) + 232, sizeof(buffer) - 232)) return false;
-    MmsEvaluationApiV1_4 scene{};std::memcpy(&scene,&buffer.table,sizeof(scene));
+    MmsEvaluationApiV1 scene{};std::memcpy(&scene,&buffer.table,sizeof(scene));
     if (scene.h.size != 232 || scene.h.major != 1 || scene.h.minor != 4 ||
         std::memcmp(reinterpret_cast<const char*>(&scene) + sizeof(MmsHeader),
                     reinterpret_cast<const char*>(&parent) + sizeof(MmsHeader),
@@ -99,22 +99,22 @@ bool Negotiate() {
         !scene.frameModelAt || !scene.readBonePose) return false;
     state.api14 = scene;
     buffer=before;
-    if(query(1,5,sizeof(MmsEvaluationApiV1_5))!=MMS_OK||
-        std::memcmp(reinterpret_cast<const char*>(&buffer)+sizeof(MmsEvaluationApiV1_5),reinterpret_cast<const char*>(&before)+sizeof(MmsEvaluationApiV1_5),sizeof(buffer)-sizeof(MmsEvaluationApiV1_5)))return false;
-    MmsEvaluationApiV1_5 mesh{};std::memcpy(&mesh,&buffer.table,sizeof(mesh));
+    if(query(1,5,sizeof(MmsEvaluationApiV1))!=MMS_OK||
+        std::memcmp(reinterpret_cast<const char*>(&buffer)+sizeof(MmsEvaluationApiV1),reinterpret_cast<const char*>(&before)+sizeof(MmsEvaluationApiV1),sizeof(buffer)-sizeof(MmsEvaluationApiV1)))return false;
+    MmsEvaluationApiV1 mesh{};std::memcpy(&mesh,&buffer.table,sizeof(mesh));
     if(mesh.h.size!=sizeof(mesh)||mesh.h.major!=1||mesh.h.minor!=5||
         std::memcmp(reinterpret_cast<const char*>(&mesh)+sizeof(MmsHeader),reinterpret_cast<const char*>(&scene)+sizeof(MmsHeader),sizeof(scene)-sizeof(MmsHeader))||
         !mesh.getMeshCapabilities||!mesh.createMeshSceneSource||!mesh.describeMesh||!mesh.readMeshIndices||!mesh.readMeshMaterials||!mesh.readMeshBindVertices||!mesh.readMeshVertices)return false;
     state.api15=mesh;
     buffer=before;
-    if(query(1,6,sizeof(MmsEvaluationApiV1_6))!=MMS_OK||std::memcmp(reinterpret_cast<const char*>(&buffer)+sizeof(MmsEvaluationApiV1_6),reinterpret_cast<const char*>(&before)+sizeof(MmsEvaluationApiV1_6),sizeof(buffer)-sizeof(MmsEvaluationApiV1_6)))return false;
-    MmsEvaluationApiV1_6 material{};std::memcpy(&material,&buffer.table,sizeof(material));
+    if(query(1,6,sizeof(MmsEvaluationApiV1))!=MMS_OK||std::memcmp(reinterpret_cast<const char*>(&buffer)+sizeof(MmsEvaluationApiV1),reinterpret_cast<const char*>(&before)+sizeof(MmsEvaluationApiV1),sizeof(buffer)-sizeof(MmsEvaluationApiV1)))return false;
+    MmsEvaluationApiV1 material{};std::memcpy(&material,&buffer.table,sizeof(material));
     if(material.h.size!=sizeof(material)||material.h.major!=1||material.h.minor!=6||
         std::memcmp(reinterpret_cast<const char*>(&material)+sizeof(MmsHeader),reinterpret_cast<const char*>(&mesh)+sizeof(MmsHeader),sizeof(mesh)-sizeof(MmsHeader))||
         !material.getMaterialCapabilities||!material.createMaterialSceneSource||!material.materialAt||!material.readFrameMaterials)return false;
     state.api16=material;
     buffer=before;
-    if(query(1,7,sizeof(MmsEvaluationApiV1_7))!=MMS_OK||buffer.guard!=before.guard)return false;
+    if(query(1,7,sizeof(MmsEvaluationApiV1))!=MMS_OK||buffer.guard!=before.guard)return false;
     const auto reference=buffer.table;
     if(reference.h.size!=sizeof(reference)||reference.h.major!=1||reference.h.minor!=7||
         std::memcmp(reinterpret_cast<const char*>(&reference)+sizeof(MmsHeader),reinterpret_cast<const char*>(&material)+sizeof(MmsHeader),sizeof(material)-sizeof(MmsHeader))||
@@ -156,25 +156,25 @@ extern "C" __declspec(dllexport) MmsResult MMS_CALL MmsEvaluationTestGet(MmsEval
 extern "C" __declspec(dllexport) MmsResult MMS_CALL MmsEvaluationTestQuery(MmsEvaluationApiV1* out) {
     return state.host.queryService(state.host.context, Text("mms.scene.evaluate"), 1, 0, sizeof(*out), out);
 }
-extern "C" __declspec(dllexport) MmsResult MMS_CALL MmsEvaluationTestGet11(MmsEvaluationApiV1_1* out) {
+extern "C" __declspec(dllexport) MmsResult MMS_CALL MmsEvaluationTestGet11(MmsEvaluationApiV1* out) {
     if (!out) return MMS_E_ARGUMENT;
     *out = state.api11; return MMS_OK;
 }
-extern "C" __declspec(dllexport) MmsResult MMS_CALL MmsEvaluationTestQuery11(MmsEvaluationApiV1_1* out) {
-    return state.host.queryService(state.host.context, Text("mms.scene.evaluate"), 1, 1, sizeof(*out), out);
+extern "C" __declspec(dllexport) MmsResult MMS_CALL MmsEvaluationTestQuery11(MmsEvaluationApiV1* out) {
+    return state.host.queryService(state.host.context, Text("mms.scene.evaluate"), 1, 0, sizeof(*out), out);
 }
-extern "C" __declspec(dllexport) MmsResult MMS_CALL MmsEvaluationTestGet12(MmsEvaluationApiV1_2* out) {
+extern "C" __declspec(dllexport) MmsResult MMS_CALL MmsEvaluationTestGet12(MmsEvaluationApiV1* out) {
     if (!out) return MMS_E_ARGUMENT;
     *out = state.api12; return MMS_OK;
 }
-extern "C" __declspec(dllexport) MmsResult MMS_CALL MmsEvaluationTestQuery12(MmsEvaluationApiV1_2* out) {
-    return state.host.queryService(state.host.context, Text("mms.scene.evaluate"), 1, 2, sizeof(*out), out);
+extern "C" __declspec(dllexport) MmsResult MMS_CALL MmsEvaluationTestQuery12(MmsEvaluationApiV1* out) {
+    return state.host.queryService(state.host.context, Text("mms.scene.evaluate"), 1, 0, sizeof(*out), out);
 }
-extern "C" __declspec(dllexport) MmsResult MMS_CALL MmsEvaluationTestGet13(MmsEvaluationApiV1_3* out) {
+extern "C" __declspec(dllexport) MmsResult MMS_CALL MmsEvaluationTestGet13(MmsEvaluationApiV1* out) {
     if (!out) return MMS_E_ARGUMENT;
     *out = state.api13; return MMS_OK;
 }
-extern "C" __declspec(dllexport) MmsResult MMS_CALL MmsEvaluationTestGet14(MmsEvaluationApiV1_4* out) {
+extern "C" __declspec(dllexport) MmsResult MMS_CALL MmsEvaluationTestGet14(MmsEvaluationApiV1* out) {
     if (!out) return MMS_E_ARGUMENT;
     *out = state.api14; return MMS_OK;
 }
@@ -184,7 +184,7 @@ extern "C" __declspec(dllexport) MmsResult MMS_CALL MmsEvaluationTestSceneCreate
 extern "C" __declspec(dllexport) MmsResult MMS_CALL MmsEvaluationTestSceneEvaluate(const MmsEvaluationFrameQueryV1* query, MmsHandle* out) {
     return state.api14.evaluateFrame(state.api14.context, query, out);
 }
-extern "C" __declspec(dllexport) MmsResult MMS_CALL MmsEvaluationTestGet15(MmsEvaluationApiV1_5* out) {
+extern "C" __declspec(dllexport) MmsResult MMS_CALL MmsEvaluationTestGet15(MmsEvaluationApiV1* out) {
     if(!out)return MMS_E_ARGUMENT;*out=state.api15;return MMS_OK;
 }
 extern "C" __declspec(dllexport) MmsResult MMS_CALL MmsEvaluationTestMeshCreate(const MmsEvaluationSceneQueryV1* query,MmsHandle* out) {
@@ -196,7 +196,7 @@ extern "C" __declspec(dllexport) MmsResult MMS_CALL MmsEvaluationTestMeshIndices
 extern "C" __declspec(dllexport) MmsResult MMS_CALL MmsEvaluationTestMeshVertices(MmsHandle frame,MmsEvaluationMeshVertexV1* out) {
     return state.api15.readMeshVertices(state.api15.context,frame,0,0,2,out);
 }
-extern "C" __declspec(dllexport) MmsResult MMS_CALL MmsEvaluationTestGet16(MmsEvaluationApiV1_6* out) {
+extern "C" __declspec(dllexport) MmsResult MMS_CALL MmsEvaluationTestGet16(MmsEvaluationApiV1* out) {
     if(!out)return MMS_E_ARGUMENT;*out=state.api16;return MMS_OK;
 }
 extern "C" __declspec(dllexport) MmsResult MMS_CALL MmsEvaluationTestMaterialCreate(const MmsEvaluationSceneQueryV1* query,MmsHandle* out) {
@@ -205,7 +205,7 @@ extern "C" __declspec(dllexport) MmsResult MMS_CALL MmsEvaluationTestMaterialCre
 extern "C" __declspec(dllexport) MmsResult MMS_CALL MmsEvaluationTestMaterialRead(MmsHandle frame,MmsEvaluationMaterialV1* out) {
     return state.api16.readFrameMaterials(state.api16.context,frame,0,0,1,out);
 }
-extern "C" __declspec(dllexport) MmsResult MMS_CALL MmsEvaluationTestGet17(MmsEvaluationApiV1_7* out) {
+extern "C" __declspec(dllexport) MmsResult MMS_CALL MmsEvaluationTestGet17(MmsEvaluationApiV1* out) {
     if(!out)return MMS_E_ARGUMENT;*out=state.api17;return MMS_OK;
 }
 extern "C" __declspec(dllexport) MmsResult MMS_CALL MmsEvaluationTestReferenceCreate(const MmsEvaluationSceneQueryV1* query,MmsHandle* out) {
@@ -217,8 +217,8 @@ extern "C" __declspec(dllexport) MmsResult MMS_CALL MmsEvaluationTestReferenceRe
 extern "C" __declspec(dllexport) MmsResult MMS_CALL MmsEvaluationTestReferenceToon(MmsHandle source,MmsEvaluationToonTableV1* out) {
     return state.api17.readToonTable(state.api17.context,source,0,out);
 }
-extern "C" __declspec(dllexport) MmsResult MMS_CALL MmsEvaluationTestQuery13(MmsEvaluationApiV1_3* out) {
-    return state.host.queryService(state.host.context, Text("mms.scene.evaluate"), 1, 3, sizeof(*out), out);
+extern "C" __declspec(dllexport) MmsResult MMS_CALL MmsEvaluationTestQuery13(MmsEvaluationApiV1* out) {
+    return state.host.queryService(state.host.context, Text("mms.scene.evaluate"), 1, 0, sizeof(*out), out);
 }
 extern "C" __declspec(dllexport) MmsResult MMS_CALL MmsEvaluationTestParentState(uint32_t index, MmsTime time, MmsParentStateV1* out) {
     return state.api13.sampleParentState(state.api13.context, state.source, index, time, out);

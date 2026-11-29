@@ -39,7 +39,7 @@ struct Fixture {
     UiRegistry registry{[this] { ++notifications; if (onChanged) onChanged(); }};
     UiClient owner{&registry,"example.preview"}, other{&registry,"example.foreign"};
     MmsUiApiV1 api = registry.Api(owner);
-    MmsUiLayoutApiV1_1 history = registry.LayoutHistoryApi(owner);
+    MmsUiLayoutApiV1 history = registry.LayoutApi(owner);
     MmsHandle group = 0, first = 0, second = 0, foreign = 0;
     Fixture() {
         RegisterCommand(owner,"example.preview.run");

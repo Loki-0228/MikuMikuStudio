@@ -1518,15 +1518,6 @@ MmsUiLayoutApiV1 UiRegistry::LayoutApi(UiClient& client) {
     a.stageHints = [](void* p, MmsHandle t, MmsString id, uint64_t g, const MmsUiLayoutHintsV1* h) { return Boundary([&] { auto& c = *static_cast<UiClient*>(p); return c.registry->StageHints(c, t, id, g, h); }); };
     a.acquireSnapshot = [](void* p, MmsUiLayoutSnapshotV1* out) { return Boundary([&] { auto& c = *static_cast<UiClient*>(p); return c.registry->LayoutSnapshot(c, out); }); };
     a.releaseSnapshot = [](void* p, MmsHandle h) { auto& c = *static_cast<UiClient*>(p); c.registry->Release(c, h, 4); };
-    return a;
-}
-MmsUiLayoutApiV1_1 UiRegistry::LayoutHistoryApi(UiClient& client) {
-    const auto base = LayoutApi(client);
-    MmsUiLayoutApiV1_1 a{}; a.h = MmsHeader{sizeof(MmsUiLayoutApiV1_1), 1, 1}; a.context = &client;
-    a.setDefaultHints = base.setDefaultHints;
-    a.stageHints = base.stageHints;
-    a.acquireSnapshot = base.acquireSnapshot;
-    a.releaseSnapshot = base.releaseSnapshot;
     a.queryHistory = [](void* p, MmsUiLayoutHistoryInfoV1* out) { return Boundary([&]() -> MmsResult {
         auto& c = *static_cast<UiClient*>(p); auto& r = *c.registry; auto check = r.Check(c); if (check) return check;
         if (!out) return MMS_E_ARGUMENT; return r.LayoutHistoryInfo(*out); }); };

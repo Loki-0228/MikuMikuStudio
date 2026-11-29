@@ -20,6 +20,8 @@ enum class UiMessage {
 // Fixed application text only. A Unicode name may be appended verbatim.
 int ShowUiMessage(MMDApp* app, HWND owner, UiMessage message, UINT flags,
                   const wchar_t* detail = nullptr);
+// The coordinator may repaint the unchanged scene inside this modal loop.
+HWND ActiveDeleteConfirmation(MMDApp* app) noexcept;
 
 enum class ProjectModelIssue { MissingFile, StructureMismatch, MissingAccessory, MissingV1Model };
 inline constexpr INT_PTR kLocateProjectEffect = 6;

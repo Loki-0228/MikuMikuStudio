@@ -54,6 +54,25 @@ class InstallationTest(unittest.TestCase):
             self.assertEqual((self.package / name).read_bytes(), data)
         self.assertFalse((self.package / "app/mmd_ainakawari/mms_memory.py").exists())
 
+    def test_failed_restore_preserves_installed_patch_and_can_be_retried(self):
+        patch.install(self.package, PAYLOAD)
+        app = self.package / "app/mmd_ainakawari"
+        installed = {p: p.read_bytes() for p in app.iterdir()}
+        real_replace = patch.replace
+
+        def refuse_original_reader(path, data):
+            if path == app / "mmd_memory.py" and data != installed[path]:
+                raise PermissionError("fixture reader file lock")
+            real_replace(path, data)
+
+        with mock.patch.object(patch, "replace", side_effect=refuse_original_reader):
+            with self.assertRaises(PermissionError):
+                patch.install(self.package, PAYLOAD, restore=True)
+        self.assertEqual({p: p.read_bytes() for p in app.iterdir()}, installed)
+        patch.install(self.package, PAYLOAD, restore=True)
+        self.assertEqual({str(p.relative_to(self.package)): p.read_bytes() for p in app.iterdir()},
+                         self.original)
+
     def test_changed_user_file_prevents_all_restores(self):
         patch.install(self.package, PAYLOAD)
         target = self.package / "app/mmd_ainakawari/mmd_memory.py"

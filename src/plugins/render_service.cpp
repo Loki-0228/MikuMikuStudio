@@ -118,39 +118,17 @@ MmsRenderApiV1 RenderService::Api(Client& client) {
     api.releaseLease = [](void* context, MmsHandle lease) {
         return Boundary([&] { return static_cast<Client*>(context)->owner->Release(*static_cast<Client*>(context), lease); });
     };
-    return api;
-}
-MmsRenderApiV1_2 RenderService::Api12(Client& client) {
-    const auto base = Api11(client);
-    MmsRenderApiV1_2 api{};
-    api.h = Header<MmsRenderApiV1_2>();
-    api.context = &client;
-    api.query = base.query;
-    api.acquireLease = base.acquireLease;
-    api.releaseLease = base.releaseLease;
-    api.setFrameCallback = base.setFrameCallback;
-    api.clearFrameCallback = base.clearFrameCallback;
-    api.setPhaseCallback = [](void* context, MmsRenderPhaseCallbackV1 callback, void* user) -> MmsResult {
-        return Boundary([&] { auto* client = static_cast<Client*>(context); if (client->retired) return MMS_E_NOT_READY; client->owner->SetPhaseCallback(*client, callback, user); return MMS_OK; });
-    };
-    api.clearPhaseCallback = [](void* context) {
-        auto* client = static_cast<Client*>(context); client->owner->ClearPhaseCallback(*client);
-    };
-    return api;
-}
-MmsRenderApiV1_1 RenderService::Api11(Client& client) {
-    const auto base = Api(client);
-    MmsRenderApiV1_1 api{};
-    api.h = Header<MmsRenderApiV1_1>();
-    api.context = &client;
-    api.query = base.query;
-    api.acquireLease = base.acquireLease;
-    api.releaseLease = base.releaseLease;
     api.setFrameCallback = [](void* context, MmsRenderFrameCallbackV1 callback, void* user) -> MmsResult {
         return Boundary([&] { auto* client = static_cast<Client*>(context); if (client->retired) return MMS_E_NOT_READY; client->owner->SetFrameCallback(*client, callback, user); return MMS_OK; });
     };
     api.clearFrameCallback = [](void* context) {
         static_cast<Client*>(context)->owner->ClearFrameCallback(*static_cast<Client*>(context));
+    };
+    api.setPhaseCallback = [](void* context, MmsRenderPhaseCallbackV1 callback, void* user) -> MmsResult {
+        return Boundary([&] { auto* client = static_cast<Client*>(context); if (client->retired) return MMS_E_NOT_READY; client->owner->SetPhaseCallback(*client, callback, user); return MMS_OK; });
+    };
+    api.clearPhaseCallback = [](void* context) {
+        auto* client = static_cast<Client*>(context); client->owner->ClearPhaseCallback(*client);
     };
     return api;
 }

@@ -43,25 +43,36 @@ def install(package, payload, restore=False, host=False):
     manifest = backup / "files.json"
     if restore:
         record = json.loads(manifest.read_text(encoding="utf-8"))
-        # Check everything before restoring anything, preserving later edits.
+        # Read and verify both versions before touching any installed file.
+        installed = {}
+        originals = {}
         for name, info in record.items():
             target = package / name
             if not target.is_relative_to(package) or ".." in Path(name).parts:
                 raise RuntimeError("Invalid backup path")
-            if not target.exists() or digest(target.read_bytes()) != info["installed"]:
+            current = target.read_bytes() if target.is_file() else None
+            if current is None or digest(current) != info["installed"]:
                 raise RuntimeError(f"Patched file changed; preserve it before restoring: {target}")
-            if info["original"] and digest(backup_file(backup, name).read_bytes()) != info["original"]:
+            original = backup_file(backup, name).read_bytes() if info["original"] else None
+            if original is not None and digest(original) != info["original"]:
                 raise RuntimeError(f"Backup checksum mismatch: {name}")
-        for name, info in record.items():
-            target = package / name
-            if info["original"]:
-                original = backup_file(backup, name).read_bytes()
-                if digest(original) != info["original"]:
-                    raise RuntimeError(f"Backup checksum mismatch: {name}")
-                replace(target, original)
-            else:
-                target.unlink()
-        manifest.replace(backup / "restored-files.json")
+            installed[target] = current
+            originals[target] = original
+        restored = []
+        try:
+            for target, original in originals.items():
+                if original == installed[target]:
+                    continue
+                if original is None:
+                    target.unlink()
+                else:
+                    replace(target, original)
+                restored.append(target)
+            manifest.replace(backup / "restored-files.json")
+        except BaseException:
+            for target in reversed(restored):
+                replace(target, installed[target])
+            raise
         return
     if manifest.exists():
         record = json.loads(manifest.read_text(encoding="utf-8"))

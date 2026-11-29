@@ -37,11 +37,11 @@ MmsResult MMS_CALL Material(void* opaque, const MmsDx9MaterialDrawV1* draw)
     if (!probe.active || draw->frameSerial != probe.frame)
         return probe.Fail("DX9 lifecycle invalid material callback");
     if (probe.background) {
-        if (draw->h.major != 1 || draw->h.minor != MMS_DX9_MATERIAL_MME_COUNTS_MINOR ||
-            draw->h.size != sizeof(MmsDx9MaterialDrawV1_9) || !draw->geometry ||
+        if (draw->h.major != 1 || draw->h.minor != 0 ||
+            draw->h.size != sizeof(MmsDx9MaterialDrawV1) || !draw->geometry ||
             !draw->objects || draw->objectIndex >= draw->objectCount)
-            return probe.Fail("DX9 material 1.5 payload mismatch");
-        const auto& counts = reinterpret_cast<const MmsDx9MaterialDrawV1_9&>(*draw).counts;
+            return probe.Fail("DX9 material 1.0 payload mismatch");
+        const auto& counts = draw->counts;
         const auto kind = draw->objects[draw->objectIndex].kind;
         if (kind == MMS_OBJECT_MODEL ? counts.vertexCount != 8 || counts.subsetCount != 2 :
             kind != MMS_OBJECT_ACCESSORY || counts.vertexCount != 4 || counts.subsetCount != 1)
@@ -106,13 +106,9 @@ MmsResult MMS_CALL Clear(void* opaque, const MmsDx9ClearV1* clear)
 MmsResult MMS_CALL Scene(void* opaque, const MmsDx9SceneFrameV1* frame, uint32_t phase)
 {
     auto& probe = *static_cast<Probe*>(opaque);
-    const auto minor = probe.materialNames ? MMS_DX9_SCENE_MATERIAL_NAMES_MINOR :
-        probe.effectInputs ? MMS_DX9_SCENE_EFFECT_INPUTS_MINOR : MMS_DX9_SCENE_FRAME_LIFECYCLE_MINOR;
-    const auto size = probe.materialNames ? sizeof(MmsDx9SceneFrameV1_6) :
-        probe.effectInputs ? sizeof(MmsDx9SceneFrameV1_5) : sizeof(MmsDx9SceneFrameV1_4);
-    if (frame->h.minor != minor || frame->h.size != size)
+    if (frame->h.minor != 0 || frame->h.size != sizeof(MmsDx9SceneFrameV1))
         return probe.Fail("DX9 lifecycle missing frame payload");
-    const auto& state = reinterpret_cast<const MmsDx9SceneFrameV1_4&>(*frame);
+    const auto& state = *frame;
     if (phase == MMS_DX9_SCENE_CAPTURE_FRAME) {
         if (probe.clear) {
             if (!probe.primaryClears) return probe.Fail("DX9 primary clear was not sent before frame capture");
@@ -120,18 +116,17 @@ MmsResult MMS_CALL Scene(void* opaque, const MmsDx9SceneFrameV1* frame, uint32_t
             probe.Log(1, "DX9 clear callback consumed primary clear before frame capture");
         }
         if (probe.materialNames && !probe.declined) {
-            const auto& names = reinterpret_cast<const MmsDx9SceneFrameV1_6&>(*frame);
-            if (!names.readMaterialName) return probe.Fail("DX9 material name reader missing");
+            if (!frame->readMaterialName) return probe.Fail("DX9 material name reader missing");
             bool found = false;
             for (uint32_t i = 0; i < frame->objectCount; ++i) {
                 if (frame->objects[i].kind != MMS_OBJECT_MODEL) continue;
-                const auto context = names.effect.inputs.context;
+                const auto context = frame->inputs.context;
                 const wchar_t* name = nullptr;
-                if (names.readMaterialName(context, i, 0, 0, &name) != MMS_OK || !name ||
+                if (frame->readMaterialName(context, i, 0, 0, &name) != MMS_OK || !name ||
                     std::wcscmp(name, L"material0") ||
-                    names.readMaterialName(context, i, 0, 1, &name) != MMS_OK || !name ||
+                    frame->readMaterialName(context, i, 0, 1, &name) != MMS_OK || !name ||
                     std::wcscmp(name, L"Material0") ||
-                    names.readMaterialName(context, i, UINT32_MAX, 0, &name) != MMS_E_NOT_FOUND || name)
+                    frame->readMaterialName(context, i, UINT32_MAX, 0, &name) != MMS_E_NOT_FOUND || name)
                     return probe.Fail("DX9 material name read failed");
                 found = true;
             }
@@ -189,46 +184,36 @@ MmsResult MMS_CALL Start(void* opaque)
 {
     auto& probe = *static_cast<Probe*>(opaque);
     const auto& host = probe.host;
-    MmsDx9SceneApiV1_5 extended{};
-    auto& scene = extended.effect.lifecycle;
-    MmsDx9MaterialApiV1_6 clearApi{};
-    auto& material = clearApi.background;
+    MmsDx9SceneApiV1 scene{};
+    MmsDx9MaterialApiV1 material{};
     probe.materialNames = GetEnvironmentVariableW(L"MMS_TEST_DX9_NAMES", nullptr, 0) != 0;
     probe.effectInputs = probe.materialNames || GetEnvironmentVariableW(L"MMS_TEST_DX9_EFFECT_INPUTS", nullptr, 0) != 0;
     probe.background = GetEnvironmentVariableW(L"MMS_TEST_DX9_BACKGROUND", nullptr, 0) != 0;
     probe.clear = GetEnvironmentVariableW(L"MMS_TEST_DX9_CLEAR", nullptr, 0) != 0;
-    const auto minor = probe.materialNames ? MMS_DX9_SCENE_MATERIAL_NAMES_SERVICE_MINOR :
-        probe.effectInputs ? MMS_DX9_SCENE_EFFECT_INPUTS_SERVICE_MINOR : MMS_DX9_SCENE_FRAME_LIFECYCLE_SERVICE_MINOR;
-    const auto size = probe.materialNames ? sizeof(extended) : probe.effectInputs ? sizeof(extended.effect) : sizeof(scene);
     constexpr char sceneService[] = MMS_DX9_SCENE_SERVICE, materialService[] = MMS_DX9_MATERIAL_SERVICE;
-    const auto materialMinor = probe.clear ? MMS_DX9_MATERIAL_CLEAR_SERVICE_MINOR :
-        probe.background ? MMS_DX9_MATERIAL_BACKGROUND_SERVICE_MINOR :
-        MMS_DX9_MATERIAL_ZPLOT_SERVICE_MINOR;
-    const auto materialSize = probe.clear ? sizeof(clearApi) : probe.background ? sizeof(material) : sizeof(material.base);
     if (host.queryService(host.context, {sceneService, sizeof(sceneService) - 1}, 1,
-            minor, static_cast<uint32_t>(size), &extended) != MMS_OK ||
+            0, static_cast<uint32_t>(sizeof(scene)), &scene) != MMS_OK ||
         host.queryService(host.context, {materialService, sizeof(materialService) - 1}, 1,
-            materialMinor, static_cast<uint32_t>(materialSize), &clearApi) != MMS_OK)
+            0, static_cast<uint32_t>(sizeof(material)), &material) != MMS_OK)
         return MMS_E_UNSUPPORTED;
-    const auto& base = scene.carriers.frame.base;
-    if (base.setRecorder(base.context, Scene, &probe) != MMS_OK ||
-        material.base.setRecorder(material.base.context, Material, &probe) != MMS_OK)
+    if (scene.setRecorder(scene.context, Scene, &probe) != MMS_OK ||
+        material.setRecorder(material.context, Material, &probe) != MMS_OK)
         return MMS_E_FAILED;
     if (probe.background) {
-        if (material.base.h.major != 1 || material.base.h.minor != materialMinor ||
-            material.base.h.size != materialSize || !material.setBackgroundRecorder ||
+        if (material.h.major != 1 || material.h.minor != 0 ||
+            material.h.size != sizeof(material) || !material.setBackgroundRecorder ||
             host.queryService(host.context, {materialService, sizeof(materialService) - 1}, 1,
-                materialMinor, sizeof(material.base), &material.base) != MMS_E_ARGUMENT ||
-            material.setBackgroundRecorder(material.base.context, Background, &probe) != MMS_OK)
+                0, sizeof(material) - 8, &material) != MMS_E_ARGUMENT ||
+            material.setBackgroundRecorder(material.context, Background, &probe) != MMS_OK)
             return probe.Fail("DX9 background service layout mismatch");
     }
-    if (probe.clear && (material.base.h.minor != materialMinor || material.base.h.size != sizeof(clearApi) ||
-        !clearApi.setClearRecorder || clearApi.setClearRecorder(material.base.context, Clear, &probe) != MMS_OK))
+    if (probe.clear && (material.h.minor != 0 || material.h.size != sizeof(material) ||
+        !material.setClearRecorder || material.setClearRecorder(material.context, Clear, &probe) != MMS_OK))
         return probe.Fail("DX9 clear service layout mismatch");
-    if (const auto result = scene.setFrameLifecycle(base.context, 1); result != MMS_OK) return result;
+    if (const auto result = scene.setFrameLifecycle(scene.context, 1); result != MMS_OK) return result;
     if (!probe.effectInputs) return MMS_OK;
-    if (const auto result = extended.effect.setEffectInputs(base.context, 1); result != MMS_OK) return result;
-    return probe.materialNames ? extended.setMaterialNames(base.context, 1) : MMS_OK;
+    if (const auto result = scene.setEffectInputs(scene.context, 1); result != MMS_OK) return result;
+    return probe.materialNames ? scene.setMaterialNames(scene.context, 1) : MMS_OK;
 }
 
 void MMS_CALL Event(void*, const MmsEventV1*) {}

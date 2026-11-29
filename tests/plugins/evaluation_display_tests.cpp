@@ -40,7 +40,7 @@ template<class T> static bool Unchanged(const T& value) { const auto expected = 
 template<class T> static bool HeaderOk(const T& value, unsigned minor = 0) { return value.h.size == sizeof(T) && value.h.major == 1 && value.h.minor == minor; }
 template<class E, class F> static bool Throws(F&& call) { try { call(); } catch (const E&) { return true; } catch (...) {} return false; }
 static MmsEvaluationSourceQueryV1 Query(uint64_t budget = 0) { return {Header<MmsEvaluationSourceQueryV1>(), object, budget, 0, 0}; }
-static MmsEvaluationApiV1_2 Bind(EvaluationStore& store, EvaluationStore::Client& client) { client.owner = &store; return store.Api12(client); }
+static MmsEvaluationApiV1 Bind(EvaluationStore& store, EvaluationStore::Client& client) { client.owner = &store; return store.Api(client); }
 static MmsBoneChannelsV1 Bone(double frame) {
     MmsBoneChannelsV1 value{}; value.h = Header<MmsBoneChannelsV1>(); value.position[0] = float(frame);
     value.rotation[3] = 1; value.scale[0] = value.scale[4] = value.scale[8] = 1; return value;
@@ -77,13 +77,13 @@ static std::shared_ptr<EvaluationData> Data(const MmsEvaluationSourceQueryV1& qu
     }
     return data;
 }
-static MmsHandle Create(const MmsEvaluationApiV1_2& api, uint32_t mask = allMask, uint64_t budget = 0) {
+static MmsHandle Create(const MmsEvaluationApiV1& api, uint32_t mask = allMask, uint64_t budget = 0) {
     const auto query = Query(budget); MmsHandle handle = sentinel;
     CHECK(api.createSourceChannels(api.context, &query, mask, &handle) == MMS_OK && handle && handle != sentinel); return handle;
 }
-static MmsEvaluationSourceInfoV1_2 Describe(const MmsEvaluationApiV1_2& api, MmsHandle source) {
-    auto info = Poison<MmsEvaluationSourceInfoV1_2>();
-    CHECK(api.describeSourceDisplay(api.context, source, &info) == MMS_OK && HeaderOk(info, 2) && !info.reserved); return info;
+static MmsEvaluationSourceInfoV1 Describe(const MmsEvaluationApiV1& api, MmsHandle source) {
+    auto info = Poison<MmsEvaluationSourceInfoV1>();
+    CHECK(api.describeSourceDisplay(api.context, source, &info) == MMS_OK && HeaderOk(info) && !info.reserved); return info;
 }
 
 static void CapabilityNegotiationAndMasks() {
@@ -113,7 +113,7 @@ static void CapabilityNegotiationAndMasks() {
             CHECK(mask == expectedMask && limit && limit <= 64 * MiB); ++calls; out = Data(query, mask); return MMS_OK;
         }), supported);
         EvaluationStore::Client client; const auto api = Bind(store, client);
-        CHECK(HeaderOk(api, 2) && sizeof(api) == 152); MmsEvaluationCapsV1 caps{};
+        CHECK(HeaderOk(api) && sizeof(api) == 768); MmsEvaluationCapsV1 caps{};
         CHECK(api.getCapabilities(api.context, &caps) == MMS_OK && HeaderOk(caps) && caps.flags == supported);
         const auto query = Query();
         for (uint32_t mask = 1; mask <= allMask; ++mask) {
@@ -141,9 +141,9 @@ static void PrefixesAndDisplayRecords() {
         CHECK(mask == expectedMask); out = Data(query, mask, 8192, generation); return MMS_OK;
     }), allMask);
     EvaluationStore::Client client; const auto api = Bind(store, client);
-    const auto old = store.Api(client); const auto mid = store.Api11(client);
-    CHECK(HeaderOk(old) && HeaderOk(mid, 1) && old.context == api.context && mid.context == api.context);
-    MmsEvaluationApiV1 prefix0{}; MmsEvaluationApiV1_1 prefix1{};
+    const auto old = store.Api(client); const auto mid = store.Api(client);
+    CHECK(HeaderOk(old) && HeaderOk(mid) && old.context == api.context && mid.context == api.context);
+    MmsEvaluationApiV1 prefix0{}; MmsEvaluationApiV1 prefix1{};
     std::memcpy(&prefix0, &api, sizeof(prefix0)); std::memcpy(&prefix1, &api, sizeof(prefix1));
     const auto query = Query(); MmsHandle first = 0, second = 0;
     CHECK(prefix0.createSource(prefix0.context, &query, &first) == MMS_OK && Describe(api, first).flags == boneMask);
@@ -152,11 +152,11 @@ static void PrefixesAndDisplayRecords() {
     for (uint32_t mask : {displayMask, allMask}) {
         expectedMask = mask; const auto source = Create(api, mask); const auto full = Describe(api, source);
         struct OldGuard { MmsEvaluationSourceInfoV1 info; std::array<uint8_t, 32> tail; } oldGuard;
-        struct MidGuard { MmsEvaluationSourceInfoV1_1 info; std::array<uint8_t, 32> tail; } midGuard;
+        struct MidGuard { MmsEvaluationSourceInfoV1 info; std::array<uint8_t, 32> tail; } midGuard;
         std::memset(&oldGuard, 0xa5, sizeof(oldGuard)); std::memset(&midGuard, 0xa5, sizeof(midGuard));
-        CHECK(sizeof(oldGuard.info) == 64 && sizeof(midGuard.info) == 72);
+        CHECK(sizeof(oldGuard.info) == 80 && sizeof(midGuard.info) == 80);
         CHECK(prefix0.describeSource(prefix0.context, source, &oldGuard.info) == MMS_OK && HeaderOk(oldGuard.info));
-        CHECK(prefix1.describeSourceChannels(prefix1.context, source, &midGuard.info) == MMS_OK && HeaderOk(midGuard.info, 1));
+        CHECK(prefix1.describeSourceChannels(prefix1.context, source, &midGuard.info) == MMS_OK && HeaderOk(midGuard.info));
         for (auto byte : oldGuard.tail) CHECK(byte == 0xa5); for (auto byte : midGuard.tail) CHECK(byte == 0xa5);
         CHECK(oldGuard.info.captureId == full.captureId && midGuard.info.captureId == full.captureId && oldGuard.info.flags == mask &&
             midGuard.info.flags == mask && midGuard.info.retainedBytes == full.retainedBytes && midGuard.info.reserved == 0);
@@ -196,8 +196,8 @@ static void UnsupportedEmptyAndForeign() {
     }), allMask);
     EvaluationStore::Client a, b; const auto api = Bind(store, a), foreign = Bind(store, b);
     auto ik = Poison<MmsEvaluationIkV1>(); auto selector = Poison<MmsEvaluationSelectorV1>(); auto visibility = Poison<MmsDisplayStateV1>();
-    auto enabled = Poison<MmsIkStateV1>(); auto parent = Poison<MmsParentSelectionV1>(); auto info = Poison<MmsEvaluationSourceInfoV1_2>();
-    const auto checkRejected = [&](const MmsEvaluationApiV1_2& table, MmsHandle source, MmsResult result) {
+    auto enabled = Poison<MmsIkStateV1>(); auto parent = Poison<MmsParentSelectionV1>(); auto info = Poison<MmsEvaluationSourceInfoV1>();
+    const auto checkRejected = [&](const MmsEvaluationApiV1& table, MmsHandle source, MmsResult result) {
         CHECK(table.ikAt(table.context, source, 0, &ik) == result && Unchanged(ik));
         CHECK(table.selectorAt(table.context, source, 0, &selector) == result && Unchanged(selector));
         CHECK(table.sampleVisibility(table.context, source, {0, 1}, &visibility) == result && Unchanged(visibility));
@@ -415,7 +415,7 @@ static void RetireWithAllSamplersInFlight() {
         } catch (...) { gate.Open(); for (auto& worker : workers) if (worker.joinable()) worker.join(); throw; }
         CHECK(gate.Wait()); store.Retire(client);
         CHECK(api.release(api.context, source) == MMS_OK && store.HasLeases(client) && client.bytes != 0);
-        auto out = Poison<MmsEvaluationSourceInfoV1_2>(); auto v = Poison<MmsDisplayStateV1>(); auto i = Poison<MmsIkStateV1>(); auto p = Poison<MmsParentSelectionV1>();
+        auto out = Poison<MmsEvaluationSourceInfoV1>(); auto v = Poison<MmsDisplayStateV1>(); auto i = Poison<MmsIkStateV1>(); auto p = Poison<MmsParentSelectionV1>();
         auto ikDesc = Poison<MmsEvaluationIkV1>(); auto selector = Poison<MmsEvaluationSelectorV1>();
         CHECK(api.describeSourceDisplay(api.context, source, &out) == MMS_E_NOT_READY && Unchanged(out));
         CHECK(api.ikAt(api.context, source, 0, &ikDesc) == MMS_E_NOT_READY && Unchanged(ikDesc));
@@ -437,7 +437,7 @@ static void ConcurrentDisplayReads() {
     try {
         for (auto& worker : workers) worker = std::thread([&] {
             for (unsigned repeat = 0; repeat < 250; ++repeat) {
-                MmsHandle retained = 0; MmsEvaluationSourceInfoV1_2 info{}; MmsDisplayStateV1 visible{}; MmsIkStateV1 ik{}; MmsParentSelectionV1 parent{};
+                MmsHandle retained = 0; MmsEvaluationSourceInfoV1 info{}; MmsDisplayStateV1 visible{}; MmsIkStateV1 ik{}; MmsParentSelectionV1 parent{};
                 if (api.retain(api.context, source, &retained) != MMS_OK) { ++failures; continue; }
                 if (api.describeSourceDisplay(api.context, retained, &info) != MMS_OK || info.captureId != original.captureId ||
                     api.sampleVisibility(api.context, retained, {1, 3}, &visible) != MMS_OK || visible.visible != 255 ||
@@ -448,7 +448,7 @@ static void ConcurrentDisplayReads() {
         });
     } catch (...) { for (auto& worker : workers) if (worker.joinable()) worker.join(); throw; }
     for (unsigned repeat = 0; repeat < 1000; ++repeat) {
-        const auto again = store.Api12(client); CHECK(HeaderOk(again, 2) && again.context == api.context && client.owner == &store);
+        const auto again = store.Api(client); CHECK(HeaderOk(again) && again.context == api.context && client.owner == &store);
     }
     for (auto& worker : workers) worker.join();
     CHECK(failures == 0 && api.release(api.context, source) == MMS_OK && client.bytes == 0 && client.active == 0 && !store.HasLeases(client));
