@@ -110,8 +110,6 @@ Pixel ps(MmsDx12GeometryVaryings i) {
     if (flags.x == 1) {clip(i.edgeColor.a-1./255.);return result(i,i.edgeColor);}
     float3 normal=normalize(i.normal);
     float3 direction=normalize(mul(float4(lightDirection.xyz,0),worldView).xyz);
-    float amount=dot(normal,-direction)*.5+.5;
-    float3 toon=toonMap.Sample(linearClamp,float2(.5,1-saturate(amount))).rgb;
     const float4 textureColor = diffuseMap.Sample(linearWrap, i.uv);
     float alpha = textureColor.a * materialAmbient.a;
     // DX9 clamps material ambient + emissive before texture modulation in both paths.
@@ -119,7 +117,18 @@ Pixel ps(MmsDx12GeometryVaryings i) {
     float visibility=1;
     if(lighting.x!=0) {
         visibility=min(saturate(dot(normal,-direction)*3),lighting.y!=0?shadowVisibility(i.shadowPosition):1);
-    } else color*=toon;
+    } else {
+        float3 towardLight = -direction;
+        float2 toonUv = float2(.5, .5 - .5 * dot(normal, towardLight));
+        if (!isAccessory) {
+            // DX9 transforms the camera-space vertex normal into both toon coordinates.
+            // Its affine transform commutes with interpolation, normalizing again does not.
+            float3 up = any(towardLight.xz != 0) ? float3(0, 1, 0) : float3(0, 0, -1);
+            float3 horizontal = normalize(cross(up, towardLight));
+            toonUv = .5 + .5 * float2(dot(i.normal, horizontal), -dot(i.normal, towardLight));
+        }
+        color *= toonMap.Sample(linearClamp, toonUv).rgb;
+    }
     if(flags.y!=0) {
         // DX9 generates model sphere coordinates per vertex, before interpolation.
         float2 sphereNormal = isAccessory ? normal.xy : i.normal.xy;

@@ -16,7 +16,8 @@ def text(value):
     return struct.pack('<i', len(data)) + data
 
 
-def fixture(path, large=False, receiver_flags=13, caster_flags=13, edge_size=0.):
+def fixture(path, large=False, receiver_flags=13, caster_flags=13, edge_size=0.,
+            receiver_normals=None, toon_texture=None):
     data = bytearray(b'PMX ' + struct.pack('<f', 2.) + bytes([8, 0, 0, 1, 1, 1, 1, 1, 1]))
     for value in ('shadow-casters-without-outlines', '', '', ''):
         data += text(value)
@@ -25,16 +26,24 @@ def fixture(path, large=False, receiver_flags=13, caster_flags=13, edge_size=0.)
                 (-2, 10, -3), (2, 10, -3), (2, 14, -3), (-2, 14, -3))
     if large:
         vertices = tuple((x*40, (y-10)*40+10, z) for x, y, z in vertices)
-    for x, y, z in vertices:
-        data += struct.pack('<8fBBf', x, y, z, 0, 0, -1, 0, 0, 0, 0, 1)
+    if receiver_normals is not None and len(receiver_normals) != 4:
+        raise ValueError('The receiver needs one normal for each of its four vertices')
+    for i, (x, y, z) in enumerate(vertices):
+        normal = receiver_normals[i] if i < 4 and receiver_normals is not None else (0, 0, -1)
+        data += struct.pack('<8fBBf', x, y, z, *normal, 0, 0, 0, 0, 1)
     data += struct.pack('<i', 12) + bytes([0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7])
-    data += struct.pack('<ii', 0, 2)
+    data += struct.pack('<i', int(toon_texture is not None))
+    if toon_texture is not None:
+        data += text(toon_texture)
+    data += struct.pack('<i', 2)
     for name, color in [('receiver', (.6, .6, .6)), ('caster', (.2, .3, .6))]:
         data += text(name) + text(name)
         # Default PMX flags are double-sided, cast and receive, with no outline.
+        external_toon = name == 'receiver' and toon_texture is not None
         data += struct.pack('<11fB5fbbBBB', *color, 1, 0, 0, 0, 0, .1, .1, .1,
                             receiver_flags if name == 'receiver' else caster_flags,
-                            0, 0, 0, 1, edge_size, -1, -1, 0, 1, 2)
+                            0, 0, 0, 1, edge_size, -1, -1, 0,
+                            0 if external_toon else 1, 0 if external_toon else 2)
         data += text('') + struct.pack('<i', 6)
     data += struct.pack('<i', 1) + text('center') + text('center')
     data += struct.pack('<3fbiH3f', 0, 0, 0, -1, 0, 26, 0, 0, 0) + struct.pack('<4i', 0, 0, 0, 0)
