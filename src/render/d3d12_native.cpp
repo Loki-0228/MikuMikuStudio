@@ -237,6 +237,7 @@ struct Native {
         uint32_t destinationOffset, bytes;
     };
     struct ScriptBindings {
+        ComPtr<ID3D12PipelineState> pipeline;
         std::array<std::vector<uint8_t>, 2> uniforms;
         std::array<std::vector<ScriptUniformPatch>, 2> uniformPatches;
         ScriptInputs inputs;
@@ -2142,6 +2143,8 @@ struct Native {
                     }
                     if (!ValidateScriptCommand(batch.device, batch.script, commands[i], binding.inputs))
                         return MMS_E_ARGUMENT;
+                    // The submitting plugin may release its PSO when this callback returns.
+                    binding.pipeline = commands[i].pipeline;
                     if (!uniforms) continue;
                     if (uniforms[i].register0Stages & ~3u) return MMS_E_ARGUMENT;
                     binding.register0Stages = uniforms[i].register0Stages;

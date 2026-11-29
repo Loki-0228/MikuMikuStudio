@@ -484,7 +484,7 @@
     void RecordGeometryScript(Frame& frame, unsigned slot, ID3D12GraphicsCommandList* commands, const Draw& draw,
         D3D12_GPU_VIRTUAL_ADDRESS hostConstants, const MmsDx12GeometryScriptV1& script,
         const std::vector<MmsDx12GeometryCommandV1>& operations,
-        const std::vector<ScriptBindings>& bindings) {
+        std::vector<ScriptBindings>& bindings) {
         if (operations.empty()) return;
         for (size_t index = 0; index < operations.size(); ++index) {
             const auto& action = operations[index];
@@ -520,7 +520,7 @@
             }
             const unsigned width = action.colors[0].width, height = action.colors[0].height;
             if (action.pipeline) {
-                frame.materialPipelines.emplace_back(action.pipeline);
+                frame.materialPipelines.push_back(std::move(bindings[index].pipeline));
                 const auto& inputs = bindings[index].inputs;
                 BindScriptInputs(frame, slot, commands, inputs);
                 for (const auto& input : inputs) {
