@@ -418,7 +418,7 @@ void UnrelatedStructurePreservesParkedConsumer() {
 }
 void ProtocolAndIndependentTrigger() {
     Fixture f; f.StraightGraph(); const auto registry = f.registry.Revision(), preferences = f.registry.PreferencesRevision();
-    CHECK(f.changes.h.size == 64 && f.changes.h.minor == 0 && f.scoped.h.size == 88 && f.scoped.h.minor == 1);
+    CHECK(f.changes.h.size == sizeof(f.changes) && f.changes.h.minor == 0 && f.scoped.h.size == sizeof(f.scoped) && f.scoped.h.minor == 0);
     MmsUiPropertyRefreshScopedCapabilitiesV1 caps{}; caps.h = Header<MmsUiPropertyRefreshScopedCapabilitiesV1>();
     CHECK(f.scoped.getScopedCapabilities(f.scoped.context, &caps) == MMS_OK && caps.maxSubscriptionsPerPlugin == 128);
     CHECK(caps.supportedScopes == 7 && caps.supportedKinds == 15 && !caps.supportedFlags && !caps.flags && !caps.reserved && !caps.reservedTail);

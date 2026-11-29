@@ -429,11 +429,8 @@ void UnrelatedStructurePreservesParkedConsumer() {
 }
 void OrderedCompositeAndThreads() {
     Fixture f; f.Diamond(); const auto revision = f.registry.Revision(), preferences = f.registry.PreferencesRevision();
-    CHECK(f.subscriptions.h.size == 64 && f.subscriptions.h.major == 1 && f.subscriptions.h.minor == 1);
-    MmsUiRefreshSubscriptionCapabilitiesV1 oldCaps{}, caps{}; oldCaps.h = caps.h = Header<MmsUiRefreshSubscriptionCapabilitiesV1>();
-    const auto old = f.queue.Bindings().SubscriptionApi(f.client);
-    CHECK(old.h.size == 48 && old.h.minor == 0 && old.getCapabilities(old.context, &oldCaps) == MMS_OK);
-    CHECK(oldCaps.supportedScopes == MMS_UI_REFRESH_SELF);
+    CHECK(f.subscriptions.h.size == sizeof(f.subscriptions) && f.subscriptions.h.major == 1 && f.subscriptions.h.minor == 0);
+    MmsUiRefreshSubscriptionCapabilitiesV1 caps{}; caps.h = Header<MmsUiRefreshSubscriptionCapabilitiesV1>();
     CHECK(f.subscriptions.getCapabilities(f.subscriptions.context, &caps) == MMS_OK && caps.maxSubscriptionsPerPlugin == 128);
     CHECK(caps.supportedScopes == (MMS_UI_REFRESH_SELF | MMS_UI_REFRESH_SUBTREE | MMS_UI_REFRESH_DEPENDENTS));
     CHECK(!f.queue.Bindings().HasBinding(f.client, f.Target(f.group).target));
@@ -462,9 +459,9 @@ void OrderedCompositeAndThreads() {
     }); worker.join();
     CHECK(add == MMS_E_THREAD && remove == MMS_E_THREAD && capabilities == MMS_E_THREAD && query == MMS_OK && output == 0x9988);
     MmsUiRefreshSubscriptionStateV1 base{}; base.h = Header<MmsUiRefreshSubscriptionStateV1>();
-    CHECK(old.query(old.context, f.subscription, &base) == MMS_OK && base.binding == f.triggerBinding && base.completedRevision == 2);
+    CHECK(f.subscriptions.query(f.subscriptions.context, f.subscription, &base) == MMS_OK && base.binding == f.triggerBinding && base.completedRevision == 2);
     CHECK(f.registry.Revision() == revision && f.registry.PreferencesRevision() == preferences);
-    CHECK(old.unsubscribe(old.context, f.subscription) == MMS_OK); f.Stale();
+    CHECK(f.subscriptions.unsubscribe(f.subscriptions.context, f.subscription) == MMS_OK); f.Stale();
 }
 void AcceptedCohortSurvivesLaterPublications() {
     Fixture f; f.StraightGraph(); const auto repaint = f.Request(f.Target(f.trigger));

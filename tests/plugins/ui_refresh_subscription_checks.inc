@@ -247,7 +247,8 @@ static void WaitingForFirstPublicationAndValidation() {
     MmsUiDataBindingDescV1 binding{Header<MmsUiDataBindingDescV1>(), x.Target().target, x.source, nullptr, nullptr, 4096, 0, 0};
     CHECK(x.data.bind(x.data.context, &binding, &x.binding) == MMS_OK);
     MmsUiRefreshSubscriptionCapabilitiesV1 caps{}; caps.h = Header<MmsUiRefreshSubscriptionCapabilitiesV1>();
-    CHECK(x.subscriptions.getCapabilities(x.subscriptions.context, &caps) == MMS_OK && caps.maxSubscriptionsPerPlugin == 128 && caps.supportedKinds == 15 && caps.supportedScopes == MMS_UI_REFRESH_SELF);
+    CHECK(x.subscriptions.getCapabilities(x.subscriptions.context, &caps) == MMS_OK && caps.maxSubscriptionsPerPlugin == 128 && caps.supportedKinds == 15 &&
+          caps.supportedScopes == (MMS_UI_REFRESH_SELF | MMS_UI_REFRESH_SUBTREE | MMS_UI_REFRESH_DEPENDENTS));
     CHECK(!caps.flags && !caps.reserved[0] && !caps.reserved[1]);
     auto desc = x.Desc(); MmsHandle unchanged = 556;
     desc.flags = 1; CHECK(x.subscriptions.subscribe(x.subscriptions.context, &desc, &unchanged) == MMS_E_ARGUMENT && unchanged == 556);

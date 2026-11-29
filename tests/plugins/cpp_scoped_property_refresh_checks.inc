@@ -57,7 +57,7 @@ struct Host {
     uint32_t targetScopes = scopes, features = 0, legacyFeatures = MMS_UI_PROPERTY_REFRESH_FOLLOW_HISTORY;
     explicit Host(MmsHandle value = UINT64_C(0x1a00000000000000))
         : prefix(value), property(value + 11), seed(value + 29), next(value + 101) {
-        table.h = {sizeof(table), 1, 1}; table.context = this;
+        table.h = {sizeof(table), 1, 0}; table.context = this;
         table.getCapabilities = BaseCaps; table.getPropertyRef = Ref; table.subscribe = LegacySubscribe;
         table.notify = Notify; table.query = BaseState; table.unsubscribe = Unsubscribe;
         table.getScopedCapabilities = Caps; table.subscribeScoped = Subscribe; table.queryScoped = State;
@@ -85,16 +85,16 @@ struct Host {
     static MmsResult MMS_CALL Query(void* p, MmsString id, uint32_t major, uint32_t minor, uint32_t bytes, void* out) {
         auto& x = *static_cast<Host*>(p); if (!x.Ui()) return MMS_E_THREAD;
         if (TextIs(id, "mms.ui.refresh.property")) {
-            if (minor == 0) {
-                ++x.legacyQueries; x.arguments &= major == 1 && bytes == sizeof(x.legacy) && out;
+            if (x.legacyOnly) {
+                ++x.legacyQueries; x.arguments &= major == 1 && minor == 0 && bytes == sizeof(x.legacy) && out;
                 if (!out || bytes != sizeof(x.legacy)) return MMS_E_ARGUMENT;
                 std::memcpy(out, &x.legacy, sizeof(x.legacy)); return MMS_OK;
             }
-            ++x.queries; x.arguments &= major == 1 && minor == 1 && bytes == sizeof(x.table) && out;
+            ++x.queries; x.arguments &= major == 1 && minor == 0 && bytes == sizeof(x.table) && out;
             if (!out || bytes != sizeof(x.table)) return MMS_E_ARGUMENT;
             std::memcpy(out, &x.table, sizeof(x.table));
             if (const auto result = x.queryFault.Finish()) return result;
-            return x.legacyOnly ? MMS_E_VERSION : MMS_OK;
+            return MMS_OK;
         }
         if (TextIs(id, "mms.ui.refresh")) {
             ++x.refreshQueries; x.arguments &= major == 1 && minor == 0 && bytes == sizeof(x.refresh) && out;
@@ -221,8 +221,8 @@ static void NegotiationAndEmpty() {
     CHECK(owner.BaseState(base) == MMS_E_NOT_READY && Same(base, oldBase));
     CHECK(owner.Release() == MMS_OK && !owner.detach());
     b.legacyOnly = true;
-    CHECK(sdk::ScopedPropertyRefreshServices::Query(b.host, service) == MMS_E_VERSION && Same(service.api(), original) && b.queries == 1 && !b.legacyQueries);
-    sdk::PropertyRefreshServices legacy; CHECK(sdk::PropertyRefreshServices::Query(b.host, legacy) == MMS_OK && legacy.ready() && b.legacyQueries == 1); b.legacyOnly = false;
+    CHECK(sdk::ScopedPropertyRefreshServices::Query(b.host, service) == MMS_E_UNSUPPORTED && Same(service.api(), original) && !b.queries && b.legacyQueries == 1);
+    sdk::PropertyRefreshServices legacy; CHECK(sdk::PropertyRefreshServices::Query(b.host, legacy) == MMS_OK && legacy.ready() && b.legacyQueries == 2); b.legacyOnly = false;
     for (const auto error : {MMS_E_NOT_FOUND, MMS_E_VERSION, MMS_E_NOT_READY, MMS_E_FAILED}) {
         b.queryFault.result = error; CHECK(sdk::ScopedPropertyRefreshServices::Query(b.host, service) == error && Same(service.api(), original));
     }
@@ -234,7 +234,7 @@ static void NegotiationAndEmpty() {
     host = b.host; host.queryService = nullptr; CHECK(sdk::ScopedPropertyRefreshServices::Query(host, service) == MMS_E_ARGUMENT && Same(service.api(), original)); CHECK(b.queries == calls);
     const auto table = b.table;
     for (unsigned invalid = 0; invalid != 3; ++invalid) {
-        b.table = table; if (invalid == 0) --b.table.h.size; if (invalid == 1) b.table.h.major = 2; if (invalid == 2) b.table.h.minor = 0;
+        b.table = table; if (invalid == 0) --b.table.h.size; if (invalid == 1) b.table.h.major = 2; if (invalid == 2) b.table.h.minor = 1;
         CHECK(sdk::ScopedPropertyRefreshServices::Query(b.host, service) == MMS_E_VERSION && Same(service.api(), original));
     }
     for (unsigned field = 0; field != 9; ++field) {
@@ -246,8 +246,8 @@ static void NegotiationAndEmpty() {
         if (field == 8) b.table.queryScoped = nullptr;
         CHECK(sdk::ScopedPropertyRefreshServices::Query(b.host, service) == MMS_E_UNSUPPORTED && Same(service.api(), original));
     }
-    b.table = table; b.table.h.size += 32; b.table.h.minor = 3; host = b.host; host.h.size += 16; host.h.minor = 4;
-    CHECK(sdk::ScopedPropertyRefreshServices::Query(host, empty) == MMS_OK && empty.api().context == &b && empty.api().h.minor == 3);
+    b.table = table; b.table.h.size += 32; host = b.host; host.h.size += 16; host.h.minor = 4;
+    CHECK(sdk::ScopedPropertyRefreshServices::Query(host, empty) == MMS_OK && empty.api().context == &b && empty.api().h.minor == 0);
     CHECK(service.api().context == &a && service.CheckThread() == MMS_OK && a.arguments && b.arguments && !a.unexpected && !b.unexpected);
 }
 

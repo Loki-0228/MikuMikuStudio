@@ -19,7 +19,6 @@ struct Host {
     MmsUiLayoutApiV1 rawLayout = registry.LayoutApi(client), layout{};
     MmsHostV1 host{};
     MmsRenderApiV1 render{};
-    MmsUiLayoutApiV1 layoutHistory{};
     MmsSceneApiV1 scene{};
     MmsSceneQueryV1 lastSceneQuery{};
     unsigned sceneQueries = 0, sceneAcquires = 0, sceneReleases = 0, sceneObjects = 0, sceneChannels = 0;
@@ -27,10 +26,7 @@ struct Host {
     MmsResult sceneResult = MMS_OK;
     bool missingSceneFunction = false;
     MmsUiLayoutHistoryInfoV1 historyInfo{};
-    unsigned historyQueries = 0, historyInfoCalls = 0, historyUndo = 0, historyRedo = 0;
-    bool historyArguments = true;
-    MmsResult historyResult = MMS_OK;
-    bool missingHistoryFunction = false;
+    unsigned historyInfoCalls = 0, historyUndo = 0, historyRedo = 0;
     MmsRenderInfoV1 renderInfo{};
     unsigned queries = 0, surfaceQueries = 0, layoutQueries = 0;
     unsigned renderQueries = 0, acquireCalls = 0, releaseCalls = 0;
@@ -114,20 +110,15 @@ struct Host {
             ++static_cast<Host*>(p)->sceneChannels; if (!out) return MMS_E_ARGUMENT;
             *out = {nullptr, 1, 192}; return MMS_OK;
         };
-        layoutHistory.h = sdk::Header<MmsUiLayoutApiV1>(); layoutHistory.context = this;
         historyInfo.h = sdk::Header<MmsUiLayoutHistoryInfoV1>();
         historyInfo.canUndo = historyInfo.canRedo = 1; historyInfo.undoDepth = 2; historyInfo.redoDepth = 1;
-        layoutHistory.setDefaultHints = [](void*, MmsString, const MmsUiLayoutHintsV1*) -> MmsResult { return MMS_OK; };
-        layoutHistory.acquireSnapshot = [](void*, MmsUiLayoutSnapshotV1*) -> MmsResult { return MMS_E_NOT_READY; };
-        layoutHistory.releaseSnapshot = [](void*, MmsHandle) {};
-        layoutHistory.stageHints = [](void*, MmsHandle, MmsString, uint64_t, const MmsUiLayoutHintsV1*) -> MmsResult { return MMS_OK; };
-        layoutHistory.queryHistory = [](void* p, MmsUiLayoutHistoryInfoV1* out) -> MmsResult {
+        layout.queryHistory = [](void* p, MmsUiLayoutHistoryInfoV1* out) -> MmsResult {
             auto& x = *static_cast<Host*>(p); ++x.historyInfoCalls;
             if (!out) return MMS_E_ARGUMENT;
             *out = x.historyInfo; return MMS_OK;
         };
-        layoutHistory.undo = [](void* p) -> MmsResult { auto& x = *static_cast<Host*>(p); ++x.historyUndo; return MMS_OK; };
-        layoutHistory.redo = [](void* p) -> MmsResult { auto& x = *static_cast<Host*>(p); ++x.historyRedo; return MMS_OK; };
+        layout.undo = [](void* p) -> MmsResult { auto& x = *static_cast<Host*>(p); ++x.historyUndo; return MMS_OK; };
+        layout.redo = [](void* p) -> MmsResult { auto& x = *static_cast<Host*>(p); ++x.historyRedo; return MMS_OK; };
         render.h = sdk::Header<MmsRenderApiV1>(); render.context = this;
         renderInfo.h = sdk::Header<MmsRenderInfoV1>(); renderInfo.deviceGeneration = 3; renderInfo.width = 640; renderInfo.height = 480;
         render.query = [](void* p, MmsRenderInfoV1* out) -> MmsResult {
@@ -166,13 +157,6 @@ struct Host {
                 if (x.sceneResult) return x.sceneResult;
                 auto value = x.scene;
                 if (x.missingSceneFunction) value.acquire = nullptr;
-                std::memcpy(out, &value, sizeof(value)); return MMS_OK;
-            }
-            if (id == "mms.ui.layout" && minor == 1) {
-                ++x.historyQueries; x.historyArguments = x.historyArguments && bytes == sizeof(MmsUiLayoutApiV1) && out != nullptr;
-                if (x.historyResult) return x.historyResult;
-                auto value = x.layoutHistory;
-                if (x.missingHistoryFunction) value.queryHistory = nullptr;
                 std::memcpy(out, &value, sizeof(value)); return MMS_OK;
             }
             if (id == "mms.ui.layout") {
@@ -537,7 +521,7 @@ static void LayoutHistorySdkChecks() {
     sdk::LayoutHistoryServices history;
     CHECK(!history.ready());
     CHECK(sdk::LayoutHistoryServices::Query(x.host, history) == MMS_OK && history.ready());
-    CHECK(x.historyQueries == 1 && x.historyArguments);
+    CHECK(x.layoutQueries == 1 && x.queryArguments);
     MmsUiLayoutHistoryInfoV1 info{};
     CHECK(history.Info(info) == MMS_OK && x.historyInfoCalls == 1 &&
           info.canUndo == 1 && info.canRedo == 1 && info.undoDepth == 2 && info.redoDepth == 1);
@@ -546,11 +530,12 @@ static void LayoutHistorySdkChecks() {
     MmsHostV1 noService = x.host; noService.queryService = nullptr;
     sdk::LayoutHistoryServices missing;
     CHECK(sdk::LayoutHistoryServices::Query(noService, missing) == MMS_E_ARGUMENT && !missing.ready());
-    x.missingHistoryFunction = true;
+    const auto queryHistory = x.layout.queryHistory;
+    x.layout.queryHistory = nullptr;
     sdk::LayoutHistoryServices incomplete;
     CHECK(sdk::LayoutHistoryServices::Query(x.host, incomplete) == MMS_E_UNSUPPORTED && !incomplete.ready());
-    x.missingHistoryFunction = false;
-    x.historyResult = MMS_E_VERSION;
+    x.layout.queryHistory = queryHistory;
+    x.layoutResult = MMS_E_VERSION;
     sdk::LayoutHistoryServices oldHost;
     CHECK(sdk::LayoutHistoryServices::Query(x.host, oldHost) == MMS_E_VERSION && !oldHost.ready());
     std::cout << "cpp layout history sdk PASS\n";

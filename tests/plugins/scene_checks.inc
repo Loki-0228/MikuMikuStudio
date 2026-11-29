@@ -106,7 +106,9 @@ static void SceneEditorFlagChecks() {
     const SceneStore::TextureCapture textureCapture = [](auto, const auto&, const auto&, auto*) { return MMS_E_FAILED; };
     MmsSceneApiV1 api{};
     SceneStore older(sceneCapture, {}, textureCapture);
-    CHECK(older.Api(client, api) == MMS_OK && !api.readEditorFlags);
+    SceneClient olderClient;
+    olderClient.textureImages = client.textureImages;
+    CHECK(older.Api(olderClient, api) == MMS_OK && !api.readEditorFlags);
 
     uint64_t enabled = MMS_SCENE_EDITOR_GROUND_SHADOW;
     MmsResult status = MMS_OK;

@@ -392,7 +392,7 @@ static MmsResult RegisterSerializer(Plugin* p){
 }
 static bool CheckLayoutNegotiation(const MmsHostV1& host) {
     const auto name = S("mms.ui.layout");
-    alignas(MmsUiLayoutApiV1) unsigned char buffer[sizeof(MmsUiLayoutApiV1)];
+    alignas(MmsUiLayoutApiV1) unsigned char buffer[sizeof(MmsUiLayoutApiV1) + 8];
     unsigned char original[sizeof(buffer)];
     std::memset(original, 0x5a, sizeof(original));
     std::memcpy(buffer, original, sizeof(buffer));
@@ -403,27 +403,21 @@ static bool CheckLayoutNegotiation(const MmsHostV1& host) {
     if (!rejected(2, 1, sizeof(buffer), MMS_E_VERSION) ||
         !rejected(1, 2, sizeof(buffer), MMS_E_VERSION) ||
         !rejected(1, 0, sizeof(MmsUiLayoutApiV1) - 1, MMS_E_ARGUMENT) ||
-        !rejected(1, 1, sizeof(MmsUiLayoutApiV1), MMS_E_ARGUMENT) ||
+        !rejected(1, 1, sizeof(MmsUiLayoutApiV1), MMS_E_VERSION) ||
         !rejected(1, 1, sizeof(MmsUiLayoutApiV1) - 1, MMS_E_ARGUMENT)) return false;
 
     MmsUiLayoutApiV1 base{};
     if (host.queryService(host.context, name, 1, 0, sizeof(buffer), buffer) != MMS_OK ||
         std::memcmp(buffer + sizeof(base), original + sizeof(base), sizeof(buffer) - sizeof(base))) return false;
     std::memcpy(&base, buffer, sizeof(base));
-    if (base.h.size != 48 || base.h.major != 1 || base.h.minor != 0 ||
-        !base.context || !base.setDefaultHints || !base.stageHints || !base.acquireSnapshot || !base.releaseSnapshot) return false;
-
-    MmsUiLayoutApiV1 history{};
-    if (host.queryService(host.context, name, 1, 1, sizeof(history), &history) != MMS_OK ||
-        history.h.size != 72 || history.h.major != 1 || history.h.minor != 1 ||
-        history.context != base.context || history.setDefaultHints != base.setDefaultHints ||
-        history.stageHints != base.stageHints || history.acquireSnapshot != base.acquireSnapshot ||
-        history.releaseSnapshot != base.releaseSnapshot || !history.queryHistory || !history.undo || !history.redo) return false;
+    if (base.h.size != sizeof(base) || base.h.major != 1 || base.h.minor != 0 ||
+        !base.context || !base.setDefaultHints || !base.stageHints || !base.acquireSnapshot ||
+        !base.releaseSnapshot || !base.queryHistory || !base.undo || !base.redo) return false;
 
     MmsUiLayoutHistoryInfoV1 info{};
     info.h = H<MmsUiLayoutHistoryInfoV1>();
-    return history.queryHistory(history.context, &info) == MMS_OK &&
-        info.h.size == 40 && info.h.major == 1 && info.h.minor == 0;
+    return base.queryHistory(base.context, &info) == MMS_OK &&
+        info.h.size == sizeof(info) && info.h.major == 1 && info.h.minor == 0;
 }
 static MmsResult MMS_CALL Create(const MmsHostV1* host, const MmsCreateInfoV1* info, void** out) {
     *out = nullptr; auto* p = new Plugin{*host}; p->id.assign(info->pluginId.data, size_t(info->pluginId.bytes));
