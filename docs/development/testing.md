@@ -14,6 +14,10 @@
 
 测试只涉及插件启动、窗口或退出时，可在启动宿主的环境中设置 `MMS_TEST_DISABLE_IME=1`。宿主核实 `--test-ui=isolated` 的桌面后，在创建首个窗口前关闭当前 UI 线程的输入法。Windows 文本服务仍可能在销毁窗口或释放 COM 时等待。验证正常退出时，需等到实际宿主进程返回退出码 0。若已超时，请保留 trace 和等待栈。验证输入法组合文本时请使用默认环境。
 
+在 Windows 10 及以上，使用 `tests/private_ui_desktop.py` 的 Python 测试可在运行器环境中将 `MMS_TEST_TEXT_SERVICE_DIR` 设为本次取证目录（需安装 `pywin32`）。每个非输入桌面会先启动专用文本服务助手，核对其进程、线程、桌面及初始化回执，再启动被测程序。原有用例仍需通过 `WM_CLOSE` 关闭 MMS 并核实其实际退出码。
+
+每次会话的 `session.json` 记录助手退出方式 `graceful` 或 `job_termination`。助手收到停止请求后若仍在等待系统文本服务，运行器通过助手专属的 Windows 作业对象回收它，并检查作业活动进程归零、独立桌面已释放。`helper_exit` 是助手退出码，MMS 的退出回执见各用例报告。
+
 在独立桌面验证原版 MME 的静止图像导出时，可在该次测试的环境中设置 `MMS_TEST_CLASSIC_DX9_EXPORT=1`，以 `--test-ui=isolated --dx9` 启动。宿主优先走常规设备创建。WDDM 拒绝创建且原版 MME 已加载时，MMDFacade 才启用经典 D3D9 备用设备。效果回调和窗口均在私有桌面，设备创建线程在输入桌面上禁止创建和激活窗口。渲染与读回使用私有桌面的隐藏交换链。查看 trace 中的 `lastPresent`、`presents` 及资源释放计数；驱动报告遮挡时，静止图像只验证 GPU 渲染和导出。
 
 构建 `isolated_classic_device_probe` 后，运行 `python tests/plugins/run_isolated_classic_device_probe.py <探针.exe> <输出目录>` 可验证两次经典设备创建与释放、Reset 前后的 MANAGED 纹理和像素，并核查输入桌面窗口。

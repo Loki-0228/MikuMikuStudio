@@ -24,6 +24,18 @@ def thread_desktop_name():
 
 @contextmanager
 def private_desktop():
+    output = os.environ.get('MMS_TEST_TEXT_SERVICE_DIR')
+    if output:
+        from private_text_service import text_service_desktop
+        session = text_service_desktop(Path(output) / uuid.uuid4().hex)
+    else:
+        session = _runner_desktop()
+    with session as name:
+        yield name
+
+
+@contextmanager
+def _runner_desktop():
     """Bind only this runner thread. The desktop is never selected for input."""
     user = c.WinDLL('user32', use_last_error=True)
     user.CreateDesktopW.argtypes = [w.LPCWSTR, c.c_void_p, c.c_void_p, w.DWORD, w.DWORD, c.c_void_p]
@@ -66,7 +78,7 @@ def gui_test_host(command, directory, desktop_name, env, log, *, allow_windowles
 class PrivateProcess:
     """Run a child with only the selected desktop and its redirected standard handles."""
     def __init__(self, command, directory, desktop_name, stdout, stderr, *, env=None, allow_windowless_exit=False,
-                 windowless_launcher=False):
+                 windowless_launcher=False, job=None):
         kernel = c.WinDLL('kernel32', use_last_error=True)
         def api(name, result, *params):
             fn = getattr(kernel, name); fn.restype = result; fn.argtypes = params; return fn
@@ -130,13 +142,19 @@ class PrivateProcess:
                 start.startup.stdin, start.startup.stdout, start.startup.stderr = std_handles
                 selected = (w.HANDLE * 4)(desktop, *std_handles)
                 size = c.c_size_t()
-                initialize(None, 1, 0, c.byref(size))
+                attribute_count = 2 if job is not None else 1
+                initialize(None, attribute_count, 0, c.byref(size))
                 attributes = c.create_string_buffer(size.value)
-                if not initialize(attributes, 1, 0, c.byref(size)):
+                if not initialize(attributes, attribute_count, 0, c.byref(size)):
                     raise c.WinError(c.get_last_error())
                 start.attributes = c.addressof(attributes)
                 if not update(attributes, 0, 0x20002, selected, c.sizeof(selected), None, None):
                     raise c.WinError(c.get_last_error())
+                if job is not None:
+                    # Assign the helper during creation, before it can run or start children.
+                    jobs = (w.HANDLE * 1)(int(job))
+                    if not update(attributes, 0, 0x2000D, jobs, c.sizeof(jobs), None, None):
+                        raise c.WinError(c.get_last_error())
                 line=c.create_unicode_buffer(subprocess.list2cmdline(command))
                 block = None
                 if env is not None:
