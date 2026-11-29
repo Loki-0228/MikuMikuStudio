@@ -160,6 +160,8 @@ C++17 插件可从源码 SDK 的 [`mms/cpp/dx12_viewport.hpp`](include/mms/cpp/d
 
 深度和模板在不同采样数之间的转换规则由独立可选服务提供。参见[深度与模板采样转换](dx12-depth-transfer.md)。
 
+帧准备和预处理回调也可读取每个像素或顶点采样槽的过滤默认值。参见[获取宿主采样器默认值](dx12-sampler-defaults.md)。
+
 ## 材质自阴影
 
 服务 1.38 的 `readMaterialShadows` 在视口录制回调或视频帧录制回调内读取只读的自阴影参与数组。返回的 `MmsSpan` 逐项对应帧的 `materials`，`recordVersion` 为 1，`stride` 为 `sizeof(MmsDx12ViewportMaterialShadowV1)`。每项 `flags` 由 `MMS_DX12_VIEWPORT_MATERIAL_RECEIVES_SELF_SHADOW` 与 `MMS_DX12_VIEWPORT_MATERIAL_CASTS_SELF_SHADOW` 组成，取值来自原版 DX12 自阴影贴图使用的同一组 MMD 材质标志：启用了投射标志的材质进入阴影贴图，启用了接收标志的材质才会被该贴图压暗。PMD 模型与配件两个位都置位。

@@ -17,6 +17,8 @@
 #include <mms/dx12_viewport.h>
 #include <mms/dx12_depth.hpp>
 #include <mms/dx12_depth_transfer.h>
+#include <mms/dx12_sampler_defaults.h>
+#include "mikumikustudio/sampler_defaults.hpp"
 #include "mikumikustudio/plugin_runtime.hpp"
 #include <mms/dx12_material.h>
 #include <wrl/client.h>
@@ -1046,6 +1048,30 @@ struct Manager::Impl {
         }
 #endif
 #if MMD_ENABLE_DX12
+        if (id == MMS_DX12_SAMPLER_DEFAULTS_SERVICE) {
+            if (closing || i.stopping) return MMS_E_NOT_READY;
+            const MmsDx12SamplerDefaultsApiV1 api{Header<MmsDx12SamplerDefaultsApiV1>(), &i,
+                [](void* context, const MmsDx12ViewportFrameV1* frame, uint32_t stage, uint32_t slot,
+                   MmsDx12SamplerDefaultsV1* out) -> MmsResult {
+                    if (!context || !frame || !out || out->h.size < sizeof(*out)) return MMS_E_ARGUMENT;
+                    if (out->h.major != 1 || out->h.minor != 0) return MMS_E_VERSION;
+                    if (stage > MMS_DX12_SAMPLER_STAGE_VERTEX ||
+                        slot >= (stage == MMS_DX12_SAMPLER_STAGE_PIXEL ? 16u : 4u)) return MMS_E_ARGUMENT;
+                    const auto& client = *static_cast<Instance*>(context);
+                    const auto& host = *client.host;
+                    if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                    const auto& callback = host.dx12Callback;
+                    if (host.closing || client.stopping || callback.client != &client || callback.frame != frame ||
+                        !callback.targets || !callback.targets->samplerDefaults) return MMS_E_NOT_READY;
+                    const auto& defaults = *callback.targets->samplerDefaults;
+                    const auto& value = stage == MMS_DX12_SAMPLER_STAGE_PIXEL ? defaults.pixel[slot] : defaults.vertex[slot];
+                    if (!value.ready) return MMS_E_NOT_READY;
+                    *out = {Header<MmsDx12SamplerDefaultsV1>(), value.minFilter, value.magFilter, value.mipFilter,
+                            value.maxAnisotropy};
+                    return MMS_OK;
+                }};
+            return Table(major, minor, bytes, out, api);
+        }
         if (id == MMS_DX12_DEPTH_TRANSFER_SERVICE) {
             if (closing || i.stopping) return MMS_E_NOT_READY;
             const MmsDx12DepthTransferApiV1 api{Header<MmsDx12DepthTransferApiV1>(), &i,

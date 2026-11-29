@@ -19,6 +19,7 @@ struct MmsDx9GeometryV1;
 struct ID3D12PipelineState;
 namespace mikumikustudio {
 class MMDApp;
+struct SamplerDefaults;
 namespace plugins {
 void Initialize(MMDApp*);
 void Shutdown();
@@ -69,6 +70,7 @@ struct Dx12SceneTargetSink {
     std::int32_t (*requestMainStencil)(void*) = nullptr;
     DXGI_SAMPLE_DESC sceneSamples{};
     std::int32_t (*readDepthTransfer)(void*, DXGI_FORMAT, DXGI_SAMPLE_DESC, MmsDx12DepthTransferV1*) = nullptr;
+    const SamplerDefaults* samplerDefaults = nullptr;
 };
 std::int32_t RecordDx12ViewportPreprocess(const MmsDx12ViewportFrameV1&, const MmsDx12EffectClocksV1&,
     const Dx12SceneTargetSink*, const MmsDx12VideoSampleInfoV1*) noexcept;

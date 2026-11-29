@@ -3,6 +3,12 @@
 #include <mms/dx9_material.h>
 #include <mms/dx12_material.h>
 #include <mms/dx12_depth_transfer.h>
+#include <mms/dx12_sampler_defaults.h>
+_Static_assert(sizeof(MmsDx12SamplerDefaultsApiV1) == 24 && offsetof(MmsDx12SamplerDefaultsApiV1, readDefaults) == 16,
+    "sampler defaults callback layout");
+_Static_assert(sizeof(MmsDx12SamplerDefaultsV1) == 24 && offsetof(MmsDx12SamplerDefaultsV1, minFilter) == 8 &&
+    offsetof(MmsDx12SamplerDefaultsV1, magFilter) == 12 && offsetof(MmsDx12SamplerDefaultsV1, mipFilter) == 16 &&
+    offsetof(MmsDx12SamplerDefaultsV1, maxAnisotropy) == 20, "sampler defaults fields");
 _Static_assert(sizeof(MmsDx12DepthTransferApiV1) == 24 && offsetof(MmsDx12DepthTransferApiV1, readPolicy) == 16,
     "optional depth transfer service");
 _Static_assert(sizeof(MmsDx12DepthTransferV1) == 32 && offsetof(MmsDx12DepthTransferV1, depthExpand) == 8 &&

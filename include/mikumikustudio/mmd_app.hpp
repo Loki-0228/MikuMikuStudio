@@ -34,6 +34,7 @@
 #include "mikumikustudio/accessory_layout.hpp"
 #include "mikumikustudio/clipboard_layout.hpp"
 #include "mikumikustudio/d3d_wrapper.hpp"
+#include "mikumikustudio/sampler_defaults.hpp"
 #include "mikumikustudio/dshow_recorder.hpp"
 #include "mikumikustudio/global_key_layout.hpp"
 #include "mikumikustudio/physics_scene.hpp"
@@ -1854,6 +1855,7 @@ public:
     bool panOrbitEnabled = false;
     std::shared_ptr<BoneTrackballDrag> boneTrackballDrag;
     float panOrbitFocus[3]{};
+    SamplerDefaults samplerDefaults;
 };
 
 static_assert(sizeof(MMDApp) >= sizeof(MMDAppState),

@@ -466,7 +466,7 @@ void CmdLoadAvi(MMDApp*);                         // 0xD5 -> 0x00433250
 
 // ---- D3D subsystem (phase 5) -----------------------------------------------
 bool InitD3D(MMDApp* app, HWND hwnd, bool english, HMODULE hModule); // 0x00408020
-void InitRenderStates(MMDApp*);                   // VA 0x00406E90
+void InitRenderStates(MMDApp*, bool freshDevice = false); // VA 0x00406E90
 bool ProbeStereo3D(void* device, void* arg20);    // VA 0x004CB430
 void UpdateFrameStereo(MMDApp* app);              // VA 0x0046DC75
 int NvapiInitChain();                             // VA 0x004C6940 (0/-1/-2)

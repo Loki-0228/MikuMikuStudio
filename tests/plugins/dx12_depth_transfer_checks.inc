@@ -1,6 +1,3 @@
-// A real loaded DLL negotiates both tables. Only the renderer policy measurement is supplied by the test.
-using TestServiceQuery = MmsResult (MMS_CALL *)(const char*, uint32_t, uint32_t, uint32_t, void*);
-
 struct DepthTransferRead {
     MmsDx12DepthTransferApiV1 reader{};
     MmsDx12DepthTransferV1* output = nullptr;
@@ -20,7 +17,7 @@ struct DepthTransferRead {
     }
 };
 
-static void DepthTransferCase(const fs::path& base, const fs::path& fixture, bool absent) {
+static void ViewportServiceCase(const fs::path& base, const fs::path& fixture, bool absent, bool sampler) {
     fs::path dlls[2];
     for (unsigned i = 0; i < 2; ++i) {
         const auto package = base / "PLUGINS" / std::to_string(i);
@@ -46,6 +43,12 @@ static void DepthTransferCase(const fs::path& base, const fs::path& fixture, boo
     }
     MmsDx12ViewportApiV1 vp{};
     const auto existing = query[0](MMS_DX12_VIEWPORT_SERVICE, 1, 0, sizeof(vp), &vp);
+    if (sampler) {
+        CHECK(existing == MMS_OK || (absent && existing == MMS_E_NOT_FOUND));
+        SamplerDefaultsCase(manager, query, vp, absent);
+        CHECK(manager.Stop());
+        return;
+    }
     struct GuardedTable { MmsDx12DepthTransferApiV1 api; uint64_t guard; } table{{}, UINT64_C(0x68e123abef)};
     const auto pristine = table;
     const auto negotiate = [&](uint32_t major, uint32_t minor, uint32_t bytes) {

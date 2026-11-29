@@ -104,6 +104,7 @@ bool PostDeviceReset(MMDApp* app) {
     if (device == nullptr)
         return false;
     ui_metrics::Add(ui_metrics::Reset);
+    app->samplerDefaults = {};
     const HRESULT reset = legacy_mmd_plugin::ResetDevice(device, &r->presentParameters);
     runtime_log::Write("DEVICE_RESET size=%ux%u hr=0x%08lX",
         r->presentParameters.BackBufferWidth, r->presentParameters.BackBufferHeight,
@@ -120,7 +121,7 @@ bool PostDeviceReset(MMDApp* app) {
     classic_msaa::resetGeneration.fetch_add(1, std::memory_order_relaxed);
 #endif
 
-    InitRenderStates(app);                                        // 0x406E90
+    InitRenderStates(app, true);                                  // 0x406E90
 
     const HWND hwnd = static_cast<HWND>(app->state.hwnd);
     const HMENU menu = app->FullscreenMode() != 0 ? app->state.savedMenu : GetMenu(hwnd);

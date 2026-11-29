@@ -256,6 +256,7 @@ bool TryIsolatedDevice(IDirect3D9*& factory, D3DRenderer& renderer, UINT adapter
 }  // namespace
 
 bool InitD3D(MMDApp* app, HWND hwnd, bool english, HMODULE hModule) {
+    app->samplerDefaults = {};
     D3DRenderer* r = app->Renderer();                               // 657092
     if (r == nullptr)
         return false;
@@ -498,7 +499,7 @@ bool InitD3D(MMDApp* app, HWND hwnd, bool english, HMODULE hModule) {
                              reinterpret_cast<const D3DMATRIX*>(&proj));
     }
 
-    InitRenderStates(app);                                         // 0x406E90
+    InitRenderStates(app, true);                                   // 0x406E90
 
     r->viewScale = 1.0f;
     device->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO,

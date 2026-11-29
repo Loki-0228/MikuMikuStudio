@@ -44,9 +44,20 @@ IDirect3DDevice9* DeviceOf(MMDApp* app) {
     return sub->device;
 }
 
+#if MMD_ENABLE_DX12
+SamplerFilterDefaults ReadSampler(IDirect3DDevice9& device, DWORD slot) {
+    DWORD min = 0, mag = 0, mip = 0, maxAniso = 0;
+    if (FAILED(device.GetSamplerState(slot, D3DSAMP_MINFILTER, &min)) ||
+        FAILED(device.GetSamplerState(slot, D3DSAMP_MAGFILTER, &mag)) ||
+        FAILED(device.GetSamplerState(slot, D3DSAMP_MIPFILTER, &mip)) ||
+        FAILED(device.GetSamplerState(slot, D3DSAMP_MAXANISOTROPY, &maxAniso))) return {};
+    return {min, mag, mip, maxAniso, true};
+}
+#endif
+
 }  // namespace
 
-void InitRenderStates(MMDApp* app) {
+void InitRenderStates(MMDApp* app, bool freshDevice) {
     IDirect3DDevice9* dev = DeviceOf(app);
     if (dev == nullptr)
         return;
@@ -85,6 +96,18 @@ void InitRenderStates(MMDApp* app) {
             dev->SetSamplerState(s, D3DSAMP_MAXANISOTROPY, 1);            // (s,10,1)
         }
     }
+
+#if MMD_ENABLE_DX12
+    // Only the first three pixel slots were rewritten when filtering was toggled.
+    // Preserve the original defaults of all other slots across draws by effects.
+    auto& defaults = app->samplerDefaults;
+    const auto pixelCount = freshDevice ? defaults.pixel.size() : 3u;
+    for (DWORD s = 0; s < pixelCount; ++s) defaults.pixel[s] = ReadSampler(*dev, s);
+    if (freshDevice) {
+        for (DWORD s = 0; s < defaults.vertex.size(); ++s)
+            defaults.vertex[s] = ReadSampler(*dev, D3DVERTEXTEXTURESAMPLER0 + s);
+    }
+#endif
 
     // half-texel matrix for stages 1/2 (D3DTS_TEXTURE1=17, D3DTS_TEXTURE2=18)
     D3DMATRIX halfTexel = {

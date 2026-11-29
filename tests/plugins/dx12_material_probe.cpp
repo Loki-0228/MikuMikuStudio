@@ -2,9 +2,11 @@
 #define NOMINMAX
 #include <mms/dx12_material.h>
 #include <mms/dx12_depth_transfer.h>
+#include <mms/dx12_sampler_defaults.h>
 #include <d3dcompiler.h>
 #include <wrl/client.h>
 #include <algorithm>
+#include <array>
 #include <cstdio>
 #include <cstring>
 #include <map>
@@ -44,10 +46,12 @@ MmsString Text(const char* value) { return {value, std::strlen(value)}; }
 
 #include "dx12_raster_targets_probe.inc"
 #include "dx12_depth_transfer_gpu_probe.inc"
+#include "dx12_sampler_defaults_gpu_probe.inc"
 
 struct Plugin {
     RasterTargetProbe raster;
     DepthTransferGpuProbe depthTransfer;
+    SamplerDefaultsProbe samplers;
     const MmsHostV1* host = nullptr;
     MmsDx12MaterialApiV1 material{};
     MmsDx12ViewportApiV1 viewport{};
@@ -360,6 +364,8 @@ MmsResult MMS_CALL Create(const MmsHostV1* host, const MmsCreateInfoV1*, void** 
 MmsResult MMS_CALL Start(void* value) {
     auto& plugin = *static_cast<Plugin*>(value);
     wchar_t version[16]{};
+    if (GetEnvironmentVariableW(L"MMS_TEST_DX12_SAMPLER_DEFAULTS_PROBE", version, 16))
+        return plugin.samplers.Start(*plugin.host, wcscmp(version, L"absent") == 0);
     if (GetEnvironmentVariableW(L"MMS_TEST_DX12_DEPTH_TRANSFER_PROBE", version, 16))
         return plugin.depthTransfer.Start(*plugin.host, wcscmp(version, L"absent") == 0);
     if (GetEnvironmentVariableW(L"MMS_TEST_DX12_RASTER_TARGETS", version, 16))
