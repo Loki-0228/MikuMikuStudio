@@ -3265,6 +3265,15 @@ struct Native {
         }
         const auto& sceneTargets = sceneSelection.active;
         const bool redirected = sceneTargets.colorCount != 0;
+        const auto drawWidth = redirected ? sceneTargets.colors[0].width : width;
+        const auto drawHeight = redirected ? sceneTargets.colors[0].height : height;
+        bool stockViewport = false;
+        const auto setStockViewport = [&](bool stock) {
+            if (stockViewport != stock) {
+                SetScriptViewport(f.list.Get(), drawWidth, drawHeight, stock ? .5f : 0.f);
+                stockViewport = stock;
+            }
+        };
         const bool mainStencil = !redirected && sceneSelection.mainStencil;
         MmsDx12GeometrySurfaceV1 mainDepth{f.depth.Get(), dsvs.Get(), dsv,
             DXGI_FORMAT_D32_FLOAT, width, height, {1u << sampleIndex, 0}};
@@ -3277,6 +3286,7 @@ struct Native {
             f.list->OMSetRenderTargets(1, &rtv, FALSE, &mainDepth.view);
         }
         if(app->GroundGridEnabled()){
+            setStockViewport(true);
             auto* grid = redirected ? SceneGeometryPipeline(12, sceneTargets).pso.Get() :
                 mainStencil ? MainStencilPipeline(static_cast<unsigned>(drawPipelines.size()) + pipelineIndex, mainDepth).pso.Get() :
                 gridPso[pipelineIndex].Get();
@@ -3288,8 +3298,6 @@ struct Native {
             f.list->DrawInstanced(static_cast<UINT>(kGroundGrid.size()),1,0,0);
         }
         if (geometry) {
-            const auto drawWidth = redirected ? sceneTargets.colors[0].width : width;
-            const auto drawHeight = redirected ? sceneTargets.colors[0].height : height;
             auto value = GeometryConstants(*app, wvp, wv, world, &view._11, &projection._11,
                 drawWidth, drawHeight, selfShadow);
             value.flags[2] = motionValid ? 1.f : 0.f;
@@ -3380,6 +3388,7 @@ struct Native {
                     f.list->OMSetRenderTargets(aaEnabled ? 3 : 1, colors, FALSE, &depth.view);
                     SetScriptViewport(f.list.Get(), width, height);
                 }
+                stockViewport = false;
                 bindGeometry();
             };
             const int accessorySplit = app->AccessoryRenderSplitOrder();
@@ -3426,11 +3435,15 @@ struct Native {
                         (i * 2 + unsigned(edge)) * constantStride;
                     BindDrawTextures(f.list.Get(), draw, slot, ground);
                     if (ground) f.list->OMSetStencilRef(desc.DepthStencilState.StencilEnable ? 2 : 0);
+                    // Stock MMD geometry uses the DX9 integer pixel center. Plugins
+                    // select their own convention for each submitted pass.
+                    setStockViewport(!batch.ready && !replacement);
                     DrawMaterialGeometry(f, slot, f.list.Get(), draw, batch, hostConstants, std::move(replacement), fallback);
                     if (ground) f.list->OMSetStencilRef(0);
                 }
             }
         }
+        setStockViewport(false);
         if (sceneTransitions) {
             for (unsigned i = 0; i < sceneTransitions; ++i)
                 std::swap(sceneBarriers[i].Transition.StateBefore, sceneBarriers[i].Transition.StateAfter);
