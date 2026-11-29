@@ -100,7 +100,13 @@ Pixel result(MmsDx12GeometryVaryings i,float4 color) {
     return o;
 }
 Pixel ps(MmsDx12GeometryVaryings i) {
-    if (flags.x >= 2) return result(i, materialAmbient);
+    if (flags.x >= 2) {
+        // The model edge stream supplies diffuse alpha; its white PNG 114
+        // texture modulates that alpha. Accessories use the material directly.
+        float alpha = flags.x == 2 ? i.edgeColor.a * (166.0 / 255.0) : materialAmbient.a;
+        clip(alpha - 1.0 / 255.0);
+        return result(i, float4(saturate(materialAmbient.rgb * lightColor.rgb), alpha));
+    }
     if (flags.x == 1) {clip(i.edgeColor.a-1./255.);return result(i,i.edgeColor);}
     float3 normal=normalize(i.normal);
     float3 direction=normalize(mul(float4(lightDirection.xyz,0),worldView).xyz);
