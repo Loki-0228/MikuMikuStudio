@@ -83,6 +83,14 @@
 namespace mikumikustudio {
 namespace {
 using Microsoft::WRL::ComPtr;
+constexpr bool ScriptFilterSupported(D3D12_FILTER filter, bool anisoPointMip) noexcept {
+    return (static_cast<unsigned>(filter) & ~0x15u) == 0 || filter == D3D12_FILTER_ANISOTROPIC ||
+        (filter == D3D12_FILTER_MIN_MAG_ANISOTROPIC_MIP_POINT && anisoPointMip);
+}
+static_assert(!ScriptFilterSupported(D3D12_FILTER_MIN_MAG_ANISOTROPIC_MIP_POINT, false) &&
+    ScriptFilterSupported(D3D12_FILTER_MIN_MAG_ANISOTROPIC_MIP_POINT, true) &&
+    ScriptFilterSupported(D3D12_FILTER_ANISOTROPIC, false) &&
+    !ScriptFilterSupported(static_cast<D3D12_FILTER>(0x56), true));
 constexpr D3D12_RESOURCE_STATES kSceneIndices = D3D12_RESOURCE_STATE_INDEX_BUFFER |
     D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
 
@@ -188,6 +196,7 @@ float4 ps(Varyings input) : SV_Target { return float4(input.color, 1); }
 
 struct Native {
     gpu::Skinning skin;
+    bool anisoPointMipSupported = false;
     HWND presentationWindow=nullptr;
     HWND window=nullptr;
     RECT windowFrame{}, windowScene{};
@@ -1034,6 +1043,9 @@ struct Native {
             throw std::runtime_error("native preview unavailable: the main render device has no verified LUID");
         if(!skin.Initialize(validation, cpuRequested ? gpu::kWarpAdapterId : renderer.adapterId))
             throw std::runtime_error(skin.Error());
+        D3D12_FEATURE_DATA_D3D12_OPTIONS19 options19{};
+        anisoPointMipSupported = SUCCEEDED(Device()->CheckFeatureSupport(
+            D3D12_FEATURE_D3D12_OPTIONS19, &options19, sizeof(options19))) && options19.AnisoFilterWithPointMipSupported;
         D3D12_FEATURE_DATA_D3D12_OPTIONS5 features{};
         const HRESULT options = Device()->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS5, &features, sizeof(features));
         runtime_log::Trace("DX12 viewport generation=%llu adapter=%ls raytracingTier=%u optionsHr=0x%08lX",
@@ -2072,6 +2084,7 @@ struct Native {
 
     struct GeometryBatch {
         ID3D12Device* device;
+        bool anisoPointMipSupported;
         bool ready = false, scripted = false;
         MmsDx12GeometryScriptV1 script{};
         std::vector<ComPtr<ID3D12PipelineState>> pipelines;
@@ -2169,7 +2182,7 @@ struct Native {
                             for (unsigned s = 0; s < MMS_DX12_GEOMETRY_SAMPLERS; ++s) {
                                 if ((mask & (1u << s)) == 0) continue;
                                 const auto& state = uniforms[i].samplers[stage][s];
-                                if (!ValidScriptSampler(state)) return MMS_E_ARGUMENT;
+                                if (!ValidScriptSampler(state, batch.anisoPointMipSupported)) return MMS_E_ARGUMENT;
                                 binding.samplers[stage][s] = state;
                             }
                         }
@@ -2682,7 +2695,7 @@ struct Native {
             static_cast<UINT>(indices.size() * sizeof(uint32_t)), DXGI_FORMAT_R32_UINT};
         commands->IASetIndexBuffer(&index);
         commands->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-        GeometryBatch batch{Device()};
+        GeometryBatch batch{Device(), anisoPointMipSupported};
         batch.uploadOwner = this;
         batch.uploadFrame = &frame;
         batch.script.submit = GeometryBatch::SubmitScript;
@@ -3382,7 +3395,7 @@ struct Native {
             };
             bindGeometry();
             if (selectMaterial) f.materialPipelines.reserve(draws.size());
-            GeometryBatch batch{Device()};
+            GeometryBatch batch{Device(), anisoPointMipSupported};
             batch.uploadOwner = this;
             batch.uploadFrame = &f;
             MmsDx12ViewportFrameV1 materialScene{};

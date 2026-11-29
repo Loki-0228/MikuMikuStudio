@@ -263,6 +263,47 @@ MmsResult MMS_CALL SelectExtended(void* value, const MmsDx12MaterialDrawV1* draw
     return MMS_OK;
 }
 
+MmsResult MMS_CALL SelectPointMip(void* value, const MmsDx12MaterialDrawV1* draw, ID3D12PipelineState**) {
+    auto& plugin = *static_cast<Plugin*>(value);
+    if (plugin.logged || !draw->submitExtended ||
+        (draw->program.mode != MMS_DX12_GEOMETRY_OBJECT && draw->program.mode != MMS_DX12_GEOMETRY_OBJECT_SS))
+        return MMS_E_NOT_FOUND;
+    D3D12_FEATURE_DATA_D3D12_OPTIONS19 caps{};
+    const bool available = SUCCEEDED(draw->device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS19, &caps,
+        sizeof(caps))) && caps.AnisoFilterWithPointMipSupported;
+    ComPtr<ID3D12PipelineState> pipeline;
+    if (FAILED(draw->device->CreateGraphicsPipelineState(draw->pipeline,IID_PPV_ARGS(&pipeline)))) return MMS_E_FAILED;
+    MmsDx12GeometryCommandV1 action{};
+    action.op = MMS_DX12_GEOMETRY_SCRIPT_DRAW;
+    action.pipeline = pipeline.Get();
+    action.colorCount = 1;
+    action.colors[0] = draw->script.colors[0];
+    D3D12_SAMPLER_DESC sampler{};
+    sampler.AddressU = sampler.AddressV = sampler.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+    sampler.MaxAnisotropy = 8;
+    sampler.MaxLOD = 16;
+    sampler.ComparisonFunc = D3D12_COMPARISON_FUNC_ALWAYS;
+    MmsDx12GeometryUniformDataV1 uniforms{};
+    uniforms.samplerMasks[1] = 1;
+    uniforms.samplers[1] = &sampler;
+    const auto submit = [&](D3D12_FILTER filter) {
+        sampler.Filter = filter;
+        return draw->submitExtended(draw->program.context,&action,&uniforms,nullptr,1);
+    };
+    if (submit(static_cast<D3D12_FILTER>(0x56)) != MMS_E_ARGUMENT ||
+        submit(D3D12_FILTER_COMPARISON_ANISOTROPIC) != MMS_E_ARGUMENT) return MMS_E_FAILED;
+    const bool expect = available && !plugin.reject;
+    const auto result = submit(D3D12_FILTER_MIN_MAG_ANISOTROPIC_MIP_POINT);
+    if (result != (expect ? MMS_OK : MMS_E_ARGUMENT)) return MMS_E_FAILED;
+    if (!expect && submit(D3D12_FILTER_ANISOTROPIC) != MMS_OK) return MMS_E_FAILED;
+    if (submit(D3D12_FILTER_ANISOTROPIC) != MMS_E_BUSY) return MMS_E_FAILED;
+    char message[120]{};
+    std::snprintf(message,sizeof(message),"point-mip geometry PASS OPTIONS19=%d accepted=%d reserved rejected",available,expect);
+    plugin.Log(message);
+    plugin.logged = true;
+    return MMS_OK;
+}
+
 MmsResult MMS_CALL SelectOffscreen(void*, const MmsDx12OffscreenDrawV1* draw, ID3D12PipelineState**) {
     if (draw->h.minor != 0 || draw->h.size != sizeof(MmsDx12OffscreenDrawV1))
         return MMS_E_FAILED;
@@ -364,6 +405,10 @@ MmsResult MMS_CALL Create(const MmsHostV1* host, const MmsCreateInfoV1*, void** 
 MmsResult MMS_CALL Start(void* value) {
     auto& plugin = *static_cast<Plugin*>(value);
     wchar_t version[16]{};
+    if (GetEnvironmentVariableW(L"MMS_TEST_DX12_POINT_MIP_PROBE", version, 16)) {
+        plugin.reject = wcscmp(version,L"legacy")==0;
+        return plugin.material.setSelector(plugin.material.context, SelectPointMip, &plugin);
+    }
     if (GetEnvironmentVariableW(L"MMS_TEST_DX12_SAMPLER_DEFAULTS_PROBE", version, 16))
         return plugin.samplers.Start(*plugin.host, wcscmp(version, L"absent") == 0);
     if (GetEnvironmentVariableW(L"MMS_TEST_DX12_DEPTH_TRANSFER_PROBE", version, 16))

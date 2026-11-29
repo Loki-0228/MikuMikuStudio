@@ -189,14 +189,11 @@
         commands->SetGraphicsRootDescriptorTable(7, gpu);
     }
 
-    static bool ValidScriptSampler(const D3D12_SAMPLER_DESC& state) {
+    static bool ValidScriptSampler(const D3D12_SAMPLER_DESC& state, bool anisoPointMip) {
         const auto address = [](D3D12_TEXTURE_ADDRESS_MODE mode) {
             return mode >= D3D12_TEXTURE_ADDRESS_MODE_WRAP && mode <= D3D12_TEXTURE_ADDRESS_MODE_MIRROR_ONCE;
         };
-        const auto basicFilter = [](D3D12_FILTER filter) {
-            return (static_cast<unsigned>(filter) & ~0x15u) == 0;
-        };
-        return (basicFilter(state.Filter) || state.Filter == D3D12_FILTER_ANISOTROPIC) &&
+        return ScriptFilterSupported(state.Filter, anisoPointMip) &&
             address(state.AddressU) && address(state.AddressV) && address(state.AddressW) &&
             state.MaxAnisotropy >= 1 && state.MaxAnisotropy <= 16 &&
             std::isfinite(state.MipLODBias) && std::isfinite(state.MinLOD) && std::isfinite(state.MaxLOD) &&
