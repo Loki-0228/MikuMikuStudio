@@ -1,6 +1,7 @@
 // Exercise render retirement through the real Manager and a loaded DLL. The
 // lifecycle fixture deliberately leaves its render callbacks/lease registered.
 #include "manager.hpp"
+#include "mikumikustudio/d3d12_native.hpp"
 #include <Windows.h>
 #include <algorithm>
 #include <cstdio>
@@ -12,6 +13,8 @@
 #include <vector>
 
 namespace fs = std::filesystem;
+// The lifecycle fixture has a plugin manager and no native viewport device.
+namespace mikumikustudio { bool D3D12NativeAvailable() { return false; } }
 using namespace mikumikustudio::plugins;
 static unsigned checks = 0;
 #define CHECK(x) do { ++checks; if (!(x)) throw std::runtime_error(std::string(__FILE__) + ":" + std::to_string(__LINE__) + " " #x); } while (false)
