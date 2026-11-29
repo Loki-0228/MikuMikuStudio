@@ -31,7 +31,8 @@ def run(install, out):
     invalid = work / 'invalid.vac'
     invalid.write_text('Missing mesh\nnot-present.x\n1\n0,0,0\n0,0,0\n', encoding='ascii')
     trace = work / 'mms.trace'
-    env = dict(isolated_env(work), MIKUMIKUSTUDIO_TRACE_FILE=str(trace), MMS_DX12_GPU_TIMING='1')
+    env = dict(isolated_env(work), MIKUMIKUSTUDIO_TRACE_FILE=str(trace), MMS_DX12_GPU_TIMING='1',
+               MMS_TEST_DISABLE_IME='1')
     report = {'host': digest(exe), 'steps': [], 'passed': False}
 
     def log():
