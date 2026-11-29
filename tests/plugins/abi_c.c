@@ -2,6 +2,9 @@
 #include <mms/mesh_export.h>
 #include <mms/dx9_material.h>
 #include <mms/dx12_material.h>
+_Static_assert(offsetof(MmsDx12ViewportFrameV1, rasterFlags) == offsetof(MmsDx12ViewportFrameV1, reserved2) &&
+    MMS_DX12_RASTER_MULTISAMPLE_TARGETS == 1 && MMS_DX12_RASTER_SRGB_RESOLVE == 2,
+    "DX12 raster capabilities in the existing frame");
 _Static_assert(MMS_DX12_OBJECT_LIGHT == 3 &&
     offsetof(MmsDx12ObjectValueV1, values) == 8 &&
     offsetof(MmsDx12ObjectValueV1, flags) == 72, "DX12 unified object value");

@@ -137,6 +137,7 @@
         commands->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 
         MmsDx12ViewportFrameV1 scene{};
+        scene.rasterFlags = RasterFlags();
         OffscreenReplay context{*this, app, frame, nullptr, slot};
         scene.h = {sizeof(scene), 1, 0};
         scene.color = color.resource;

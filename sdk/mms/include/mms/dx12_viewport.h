@@ -12,6 +12,8 @@
 #define MMS_DX12_VIEWPORT_MATERIAL_ACCESSORY 2u
 #define MMS_DX12_VIEWPORT_MATERIAL_RECEIVES_SELF_SHADOW 1u
 #define MMS_DX12_VIEWPORT_MATERIAL_CASTS_SELF_SHADOW 2u
+#define MMS_DX12_RASTER_MULTISAMPLE_TARGETS 1u /* setSceneTargets and recordOffscreen accept matching MSAA attachments */
+#define MMS_DX12_RASTER_SRGB_RESOLVE 2u /* active legacy 8-bit color resolve uses the sRGB transfer function */
 
 #define MMS_DX12_OFFSCREEN_TRANSPARENT 1u
 #define MMS_DX12_OFFSCREEN_SCENE_TARGETS 2u
@@ -305,7 +307,10 @@ typedef struct MmsDx12ViewportFrameV1 {
     const MmsDx12ViewportMaterialV1* materials;
     uint32_t materialCount, normalOffset, uvOffset, reserved;
     float lightColor[3];
-    uint32_t reserved2;
+    union {
+        uint32_t rasterFlags;
+        uint32_t reserved2;
+    };
     float unjitteredWorldViewProjection[16];
     uint64_t sceneRevision;
     uint32_t* requestNextFrame;

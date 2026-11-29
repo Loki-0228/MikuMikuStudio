@@ -205,9 +205,9 @@ struct Native {
         D3D12_GRAPHICS_PIPELINE_STATE_DESC desc;
         ComPtr<ID3D12PipelineState> pso;
     };
-    std::map<std::tuple<unsigned, unsigned, std::array<DXGI_FORMAT, 4>, DXGI_FORMAT>, ScenePipeline> scenePipelines;
+    std::map<std::tuple<unsigned, unsigned, std::array<DXGI_FORMAT, 4>, DXGI_FORMAT, UINT, UINT>, ScenePipeline> scenePipelines;
     std::map<unsigned, ScenePipeline> mainStencilPipelines;
-    std::map<std::tuple<unsigned, std::array<DXGI_FORMAT, 4>, DXGI_FORMAT, unsigned, bool, bool>, ScenePipeline> projectedPipelines;
+    std::map<std::tuple<unsigned, std::array<DXGI_FORMAT, 4>, DXGI_FORMAT, UINT, UINT, bool, bool>, ScenePipeline> projectedPipelines;
     ComPtr<ID3D12RootSignature> gridRoot;
     std::array<ComPtr<ID3D12PipelineState>,5> gridPso;
     unsigned sampleIndex=0, allocatedSampleIndex=~0u;
@@ -252,6 +252,7 @@ struct Native {
     struct Frame {
         ComPtr<ID3D12Resource> display,displayCapture,color,depth,multisampleColor,resolvedDepth,sourceIndices,indices,constants,capture,sortKeys;
         ComPtr<ID3D12Resource> offscreenConstants, projectedConstants, offscreenProjectedConstants;
+        ComPtr<ID3D12Resource> fallbackSceneResolve;
         StencilAttachment projectedDepth, mainStencil;
         bool offscreenConstantsReady = false, offscreenProjectedConstantsReady = false;
         D3D12_GPU_VIRTUAL_ADDRESS geometrySource = 0;
@@ -1062,9 +1063,8 @@ struct Native {
         }
         // RTV slots: 0-2 scene colours, 3-5 scene multisample colours,
         // 6-8 swap-chain buffers, 9 null, 10 HUD target, 11-13 shadow ZPlot
-        // targets. The shadow pass used to start at 10 and overwrote the HUD
-        // target once the HUD got its own multisampled/overlay target.
-        D3D12_DESCRIPTOR_HEAP_DESC hd{};hd.Type=D3D12_DESCRIPTOR_HEAP_TYPE_RTV;hd.NumDescriptors=14;
+        // targets, 14 multisample null.
+        D3D12_DESCRIPTOR_HEAP_DESC hd{};hd.Type=D3D12_DESCRIPTOR_HEAP_TYPE_RTV;hd.NumDescriptors=15;
         Check12(Device()->CreateDescriptorHeap(&hd,IID_PPV_ARGS(&rtvs)),"native RTV heap");
         hd.Type=D3D12_DESCRIPTOR_HEAP_TYPE_DSV;hd.NumDescriptors=9;Check12(Device()->CreateDescriptorHeap(&hd,IID_PPV_ARGS(&dsvs)),"native DSV heap");
         hd.Type=D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;hd.NumDescriptors=ScriptDescriptorStart+ScriptDescriptorsPerFrame*3;hd.Flags=D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
@@ -1073,8 +1073,9 @@ struct Native {
         rtvStep=Device()->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
         D3D12_RENDER_TARGET_VIEW_DESC nullRtv{};
         nullRtv.Format=DXGI_FORMAT_R8G8B8A8_UNORM;nullRtv.ViewDimension=D3D12_RTV_DIMENSION_TEXTURE2D;
-        auto nullHandle=rtvs->GetCPUDescriptorHandleForHeapStart();nullHandle.ptr+=9*rtvStep;
-        Device()->CreateRenderTargetView(nullptr,&nullRtv,nullHandle);
+        Device()->CreateRenderTargetView(nullptr, &nullRtv, NullColorView(1));
+        nullRtv.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2DMS;
+        Device()->CreateRenderTargetView(nullptr, &nullRtv, NullColorView(2));
         srvStep=Device()->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
         D3D12_SHADER_RESOURCE_VIEW_DESC nullShadow{};
         nullShadow.Format = DXGI_FORMAT_R32_FLOAT;
@@ -2879,7 +2880,7 @@ struct Native {
                     continue;
                 }
                 if ((!color.resource && i != 0) || !ValidateScriptSurface(self.device, color, self.baseColor, false) ||
-                    color.samples.Count != 1 || color.samples.Quality ||
+                    color.samples.Count != first.samples.Count || color.samples.Quality != first.samples.Quality ||
                     color.width != first.width || color.height != first.height) return MMS_E_ARGUMENT;
                 if (self.hostColor && color.resource == self.hostColor &&
                     (i || color.view.ptr != self.baseColor.view.ptr)) return MMS_E_ARGUMENT;
@@ -2889,7 +2890,7 @@ struct Native {
             }
             const auto& depth = candidate.depth;
             if (!ValidateScriptSurface(self.device, depth, self.baseDepth, true) ||
-                depth.samples.Count != 1 || depth.samples.Quality ||
+                depth.samples.Count != first.samples.Count || depth.samples.Quality != first.samples.Quality ||
                 depth.width < first.width || depth.height < first.height) return MMS_E_ARGUMENT;
             if (std::any_of(self.postprocessImages.begin(), self.postprocessImages.end(),
                 [&](const auto& image) { return Contains(candidate, image.resource); })) return MMS_E_ARGUMENT;
@@ -2905,7 +2906,8 @@ struct Native {
         constexpr unsigned Grid = 12;
         std::array<DXGI_FORMAT, 4> formats{};
         for (unsigned i = 0; i < targets.colorCount; ++i) formats[i] = targets.colors[i].format;
-        const auto key = std::make_tuple(index, targets.colorCount, formats, targets.depth.format);
+        const auto samples = targets.colors[0].samples;
+        const auto key = std::make_tuple(index, targets.colorCount, formats, targets.depth.format, samples.Count, samples.Quality);
         if (const auto found = scenePipelines.find(key); found != scenePipelines.end()) return found->second;
         ScenePipeline result{index == Grid ? gridPipeline : drawPipelines[index], {}};
         if (index != Grid) {
@@ -2916,6 +2918,7 @@ struct Native {
         std::fill(std::begin(result.desc.RTVFormats), std::end(result.desc.RTVFormats), DXGI_FORMAT_UNKNOWN);
         std::copy_n(formats.begin(), targets.colorCount, result.desc.RTVFormats);
         result.desc.DSVFormat = targets.depth.format;
+        result.desc.SampleDesc = samples;
         for (unsigned i = 1; i < targets.colorCount; ++i) {
             result.desc.BlendState.RenderTarget[i] = result.desc.BlendState.RenderTarget[0];
             if (formats[i] == DXGI_FORMAT_UNKNOWN)
@@ -2944,7 +2947,8 @@ struct Native {
     const ScenePipeline& GroundShadowPipeline(const D3D12_GRAPHICS_PIPELINE_STATE_DESC& base, bool blend, bool redirected) {
         std::array<DXGI_FORMAT, 4> formats{};
         std::copy_n(base.RTVFormats, base.NumRenderTargets, formats.begin());
-        const auto key = std::make_tuple(base.NumRenderTargets, formats, base.DSVFormat, base.SampleDesc.Count, blend, redirected);
+        const auto key = std::make_tuple(base.NumRenderTargets, formats, base.DSVFormat,
+            base.SampleDesc.Count, base.SampleDesc.Quality, blend, redirected);
         if (const auto found = projectedPipelines.find(key); found != projectedPipelines.end()) return found->second;
 
         ScenePipeline result{base, {}};
@@ -2965,10 +2969,15 @@ struct Native {
         return projectedPipelines.emplace(key, std::move(result)).first->second;
     }
 
+    D3D12_CPU_DESCRIPTOR_HANDLE NullColorView(UINT samples) const {
+        auto handle = rtvs->GetCPUDescriptorHandleForHeapStart();
+        handle.ptr += (samples > 1 ? 14u : 9u) * rtvStep;
+        return handle;
+    }
+
     void BindSceneTargetViews(ID3D12GraphicsCommandList* commands, const MmsDx12SceneTargetsV1& targets) {
         std::array<D3D12_CPU_DESCRIPTOR_HANDLE, 4> handles{};
-        auto nullView = rtvs->GetCPUDescriptorHandleForHeapStart();
-        nullView.ptr += 9 * rtvStep;
+        const auto nullView = NullColorView(targets.colors[0].samples.Count);
         for (unsigned i = 0; i < targets.colorCount; ++i)
             handles[i] = targets.colors[i].view.ptr ? targets.colors[i].view : nullView;
         commands->OMSetRenderTargets(targets.colorCount, handles.data(), FALSE, &targets.depth.view);
@@ -2996,11 +3005,16 @@ struct Native {
         return barriers;
     }
 
+    uint32_t RasterFlags() const noexcept {
+        return MMS_DX12_RASTER_MULTISAMPLE_TARGETS | (useSrgbResolve ? MMS_DX12_RASTER_SRGB_RESOLVE : 0u);
+    }
+
     void DescribeViewportSnapshot(MmsDx12ViewportFrameV1& scene, MMDApp& app, Frame& frame, unsigned slot,
                                   const float world[16], const D3DMATRIX& view, const D3DMATRIX& projection,
                                   const D3DMATRIX& wvp) {
         scene.h = {sizeof(scene), 1, 0};
         scene.deviceGeneration = generation;
+        scene.rasterFlags = RasterFlags();
         scene.device = Device(); scene.slot = slot; scene.width = width; scene.height = height;
         scene.color = frame.color.Get(); scene.projectPath = app.EnvFileName();
         scene.lifetime = &frame; scene.retain = Frame::Retain;
@@ -3328,6 +3342,7 @@ struct Native {
             OffscreenReplay materialContext{*this, *app, f, nullptr, slot};
             if (selectMaterial) {
                 materialScene.h = {sizeof(materialScene), 1, 0};
+                materialScene.rasterFlags = RasterFlags();
                 materialScene.objects = viewportObjects.data();
                 materialScene.objectCount = static_cast<uint32_t>(viewportObjects.size());
                 materialScene.readObject = ReadViewportObject;
@@ -3501,6 +3516,7 @@ struct Native {
             Check12(f.list->Close(), "native scene close");
             OpenList(f, f.effectList);
             MmsDx12ViewportFrameV1 frame{};
+            frame.rasterFlags = RasterFlags();
             frame.h = {sizeof(frame), 1, 0};
             frame.deviceGeneration = generation;
             frame.slot = slot; frame.width = width; frame.height = height;

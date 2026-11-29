@@ -254,12 +254,46 @@ void PresentSceneColor(ID3D12GraphicsCommandList* list, unsigned slot,
                        const MmsDx12GeometrySurfaceV1& color, D3D12_CPU_DESCRIPTOR_HANDLE viewportRtv) {
     constexpr auto shaderRead = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
     auto* viewport = frames[slot].color.Get();
-    const auto desc = color.resource->GetDesc();
+    auto* texture = color.resource;
+    auto desc = texture->GetDesc();
     const auto subresource = ScriptColorSubresource(Device(), color);
     const bool face = subresource != D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+    if (desc.SampleDesc.Count > 1) {
+        // A plug-in may decline postprocessing after rendering into an MSAA target.
+        // Restore its input state and present the resolved image through the usual path.
+        const bool typeless = desc.Format == DXGI_FORMAT_B8G8R8A8_TYPELESS ||
+            desc.Format == DXGI_FORMAT_R8G8B8A8_TYPELESS || desc.Format == DXGI_FORMAT_B8G8R8X8_TYPELESS;
+        const auto format = typeless
+            ? (useSrgbResolve ? mms::dx12::SrgbViewFormat(color.format) : color.format)
+            : desc.Format;
+        D3D12_FEATURE_DATA_FORMAT_SUPPORT support{format};
+        if (FAILED(Device()->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &support, sizeof(support))) ||
+            !(support.Support1 & D3D12_FORMAT_SUPPORT1_MULTISAMPLE_RESOLVE)) return;
+        auto& resolved = frames[slot].fallbackSceneResolve;
+        const auto cached = resolved ? resolved->GetDesc() : D3D12_RESOURCE_DESC{};
+        if (cached.Width != desc.Width || cached.Height != desc.Height || cached.Format != desc.Format) {
+            auto single = desc;
+            single.Alignment = 0;
+            single.SampleDesc = {1, 0};
+            single.Flags = D3D12_RESOURCE_FLAG_NONE;
+            D3D12_HEAP_PROPERTIES heap{};
+            heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+            Check12(Device()->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &single, shaderRead, nullptr,
+                IID_PPV_ARGS(resolved.ReleaseAndGetAddressOf())), "native scene fallback resolve");
+        }
+        D3D12_RESOURCE_BARRIER transitions[] = {
+            Barrier(texture, shaderRead, D3D12_RESOURCE_STATE_RESOLVE_SOURCE),
+            Barrier(resolved.Get(), shaderRead, D3D12_RESOURCE_STATE_RESOLVE_DEST)};
+        list->ResourceBarrier(2, transitions);
+        list->ResolveSubresource(resolved.Get(), 0, texture, 0, format);
+        for (auto& barrier : transitions) std::swap(barrier.Transition.StateBefore, barrier.Transition.StateAfter);
+        list->ResourceBarrier(2, transitions);
+        texture = resolved.Get();
+        desc = texture->GetDesc();
+    }
     if (!face && desc.MipLevels == 1 && color.format == viewport->GetDesc().Format &&
         color.width == width && color.height == height) {
-        AaCopyResource(list, viewport, color.resource, D3D12_RESOURCE_STATE_RENDER_TARGET, shaderRead);
+        AaCopyResource(list, viewport, texture, D3D12_RESOURCE_STATE_RENDER_TARGET, shaderRead);
         return;
     }
 
@@ -284,7 +318,7 @@ void PresentSceneColor(ID3D12GraphicsCommandList* list, unsigned slot,
         view.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
         view.Texture2D.MipLevels = 1;
     }
-    Device()->CreateShaderResourceView(color.resource, &view, cpu);
+    Device()->CreateShaderResourceView(texture, &view, cpu);
     auto gpu = aaSrvs->GetGPUDescriptorHandleForHeapStart();
     gpu.ptr += descriptor * srvStep;
 

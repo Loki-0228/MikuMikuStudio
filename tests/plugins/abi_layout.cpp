@@ -19,6 +19,9 @@ static_assert(sizeof(MmsAccessoryProjectMeshCacheRequestV1) == 64 && offsetof(Mm
 #include <mms/dx12_material.h>
 #include <mms/dx9_material.h>
 #include <type_traits>
+static_assert(offsetof(MmsDx12ViewportFrameV1, rasterFlags) == offsetof(MmsDx12ViewportFrameV1, reserved2) &&
+    sizeof(MmsDx12ViewportFrameV1::rasterFlags) == sizeof(uint32_t) &&
+    MMS_DX12_RASTER_MULTISAMPLE_TARGETS == 1 && MMS_DX12_RASTER_SRGB_RESOLVE == 2);
 static_assert(sizeof(MmsDx9MaterialApiV1) == 40 &&
     offsetof(MmsDx9MaterialApiV1, setBackgroundRecorder) == 24 &&
     offsetof(MmsDx9MaterialApiV1, setClearRecorder) == 32);
