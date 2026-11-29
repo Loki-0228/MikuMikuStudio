@@ -158,6 +158,8 @@ C++17 插件可从源码 SDK 的 [`mms/cpp/dx12_viewport.hpp`](include/mms/cpp/d
 
 帧内的 `rasterFlags` 沿用原 `reserved2` 的四个字节。旧宿主将该字段置零。宿主标记 `MMS_DX12_RASTER_MULTISAMPLE_TARGETS` 时，插件可向 `setSceneTargets` 或带显式附件的 `recordOffscreen` 提交多重采样表面。所有已绑定的颜色附件须有相同的宽和高，深度附件须覆盖整个颜色附件。颜色与深度附件须使用相同的采样数及质量等级。选择器收到的 PSO 描述采用这组附件的实际采样描述。插件在读取多重采样颜色前负责解析。宿主标记 `MMS_DX12_RASTER_SRGB_RESOLVE` 时，其兼容模式在解析支持 sRGB 视图的八位颜色时使用 sRGB 传递函数。
 
+深度和模板在不同采样数之间的转换规则由独立可选服务提供。参见[深度与模板采样转换](dx12-depth-transfer.md)。
+
 ## 材质自阴影
 
 服务 1.38 的 `readMaterialShadows` 在视口录制回调或视频帧录制回调内读取只读的自阴影参与数组。返回的 `MmsSpan` 逐项对应帧的 `materials`，`recordVersion` 为 1，`stride` 为 `sizeof(MmsDx12ViewportMaterialShadowV1)`。每项 `flags` 由 `MMS_DX12_VIEWPORT_MATERIAL_RECEIVES_SELF_SHADOW` 与 `MMS_DX12_VIEWPORT_MATERIAL_CASTS_SELF_SHADOW` 组成，取值来自原版 DX12 自阴影贴图使用的同一组 MMD 材质标志：启用了投射标志的材质进入阴影贴图，启用了接收标志的材质才会被该贴图压暗。PMD 模型与配件两个位都置位。

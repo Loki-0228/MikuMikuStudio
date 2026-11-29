@@ -2,6 +2,13 @@
 #include <mms/mesh_export.h>
 #include <mms/dx9_material.h>
 #include <mms/dx12_material.h>
+#include <mms/dx12_depth_transfer.h>
+_Static_assert(sizeof(MmsDx12DepthTransferApiV1) == 24 && offsetof(MmsDx12DepthTransferApiV1, readPolicy) == 16,
+    "optional depth transfer service");
+_Static_assert(sizeof(MmsDx12DepthTransferV1) == 32 && offsetof(MmsDx12DepthTransferV1, depthExpand) == 8 &&
+    offsetof(MmsDx12DepthTransferV1, stencilExpand) == 12 && offsetof(MmsDx12DepthTransferV1, depthResolve) == 16 &&
+    offsetof(MmsDx12DepthTransferV1, depthSample) == 20 && offsetof(MmsDx12DepthTransferV1, stencilResolve) == 24 &&
+    offsetof(MmsDx12DepthTransferV1, stencilSample) == 28, "depth and stencil transfer fields");
 _Static_assert(offsetof(MmsDx12ViewportFrameV1, rasterFlags) == offsetof(MmsDx12ViewportFrameV1, reserved2) &&
     MMS_DX12_RASTER_MULTISAMPLE_TARGETS == 1 && MMS_DX12_RASTER_SRGB_RESOLVE == 2,
     "DX12 raster capabilities in the existing frame");

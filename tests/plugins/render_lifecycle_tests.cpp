@@ -2,6 +2,9 @@
 // lifecycle fixture deliberately leaves its render callbacks/lease registered.
 #include "manager.hpp"
 #include "mikumikustudio/d3d12_native.hpp"
+#include "mikumikustudio/plugin_runtime.hpp"
+#include <mms/dx12_depth_transfer.h>
+#include <thread>
 #include <Windows.h>
 #include <algorithm>
 #include <cstdio>
@@ -192,9 +195,13 @@ static void ReentryCase(const fs::path& root, const fs::path& fixture,
     CHECK(GetModuleHandleW(dll.c_str()) == nullptr);
     std::cout << "reentry-" << mode << " PASS\n";
 }
+#include "dx12_depth_transfer_checks.inc"
+
 int wmain(int argc, wchar_t** argv) {
-    if (argc != 3) {
-        std::fprintf(stderr, "usage: render_lifecycle_tests <output-parent> <lifecycle.dll>\n");
+    const bool depth = argc == 4 && std::wstring(argv[3]) == L"--depth-transfer";
+    const bool absent = argc == 4 && std::wstring(argv[3]) == L"--depth-transfer-absent";
+    if (argc != 3 && !depth && !absent) {
+        std::fprintf(stderr, "usage: render_lifecycle_tests <output-parent> <lifecycle.dll> [--depth-transfer|--depth-transfer-absent]\n");
         return 2;
     }
     try {
@@ -206,6 +213,11 @@ int wmain(int argc, wchar_t** argv) {
         CHECK(SetEnvironmentVariableW(L"MMS_ABI_PROBE_LOG", nullptr));
         const auto fixture = fs::absolute(argv[2]);
         CHECK(fs::is_regular_file(fixture));
+        if (depth || absent) {
+            DepthTransferCase(root, fixture, absent);
+            std::cout << "DX12 depth transfer PASS checks=" << checks << '\n';
+            return 0;
+        }
         LifecycleCase(root, fixture, "normal");
         LifecycleCase(root, fixture, "failstart");
         LifecycleCase(root, fixture, "busy");

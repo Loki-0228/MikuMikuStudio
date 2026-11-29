@@ -15,6 +15,8 @@
 #include "physics_simulation.hpp"
 #endif
 #include <mms/dx12_viewport.h>
+#include <mms/dx12_depth.hpp>
+#include <mms/dx12_depth_transfer.h>
 #include "mikumikustudio/plugin_runtime.hpp"
 #include <mms/dx12_material.h>
 #include <wrl/client.h>
@@ -1044,6 +1046,30 @@ struct Manager::Impl {
         }
 #endif
 #if MMD_ENABLE_DX12
+        if (id == MMS_DX12_DEPTH_TRANSFER_SERVICE) {
+            if (closing || i.stopping) return MMS_E_NOT_READY;
+            const MmsDx12DepthTransferApiV1 api{Header<MmsDx12DepthTransferApiV1>(), &i,
+                [](void* context, const MmsDx12ViewportFrameV1* frame, DXGI_FORMAT format,
+                   DXGI_SAMPLE_DESC samples, MmsDx12DepthTransferV1* out) -> MmsResult {
+                    if (!context || !frame || !out || out->h.size < sizeof(*out)) return MMS_E_ARGUMENT;
+                    if (out->h.major != 1 || out->h.minor != 0) return MMS_E_VERSION;
+                    if (format == DXGI_FORMAT_UNKNOWN || mms::dx12::GetDepthFormats(format).dsv != format ||
+                        samples.Count < 2 || samples.Count > D3D12_MAX_MULTISAMPLE_SAMPLE_COUNT) return MMS_E_ARGUMENT;
+                    const auto& client = *static_cast<Instance*>(context);
+                    const auto& host = *client.host;
+                    if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                    const auto& callback = host.dx12Callback;
+                    if (host.closing || client.stopping || callback.client != &client || callback.frame != frame ||
+                        !callback.targets || !callback.targets->readDepthTransfer) return MMS_E_NOT_READY;
+                    MmsDx12DepthTransferV1 policy{Header<MmsDx12DepthTransferV1>()};
+                    const auto result = Boundary([&] {
+                        return callback.targets->readDepthTransfer(callback.targets->context, format, samples, &policy);
+                    });
+                    if (result == MMS_OK) *out = policy;
+                    return result;
+                }};
+            return Table(major, minor, bytes, out, api);
+        }
         if (id == MMS_DX12_MATERIAL_SERVICE) {
             if (closing || i.stopping) return MMS_E_NOT_READY;
             if (major != 1 || minor != 0) return MMS_E_VERSION;

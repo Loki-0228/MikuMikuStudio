@@ -2,8 +2,10 @@
 #include <cstdint>
 #include <d3d9.h>
 #include <dxgicommon.h>
+#include <dxgiformat.h>
 struct tagMSG;
 struct MmsDx12ViewportFrameV1;
+struct MmsDx12DepthTransferV1;
 struct MmsDx12VideoSampleInfoV1;
 struct MmsSpan;
 struct MmsDx12EffectClocksV1;
@@ -66,6 +68,7 @@ struct Dx12SceneTargetSink {
     std::int32_t (*readDrawMaterialCounts)(void*, MmsSpan*) = nullptr;
     std::int32_t (*requestMainStencil)(void*) = nullptr;
     DXGI_SAMPLE_DESC sceneSamples{};
+    std::int32_t (*readDepthTransfer)(void*, DXGI_FORMAT, DXGI_SAMPLE_DESC, MmsDx12DepthTransferV1*) = nullptr;
 };
 std::int32_t RecordDx12ViewportPreprocess(const MmsDx12ViewportFrameV1&, const MmsDx12EffectClocksV1&,
     const Dx12SceneTargetSink*, const MmsDx12VideoSampleInfoV1*) noexcept;

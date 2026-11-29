@@ -17,8 +17,16 @@ static_assert(sizeof(MmsAccessoryProjectMeshCacheRequestV1) == 64 && offsetof(Mm
 #include <mms/dx12_viewport.h>
 #include <mms/dx12_postprocess.h>
 #include <mms/dx12_material.h>
+#include <mms/dx12_depth_transfer.h>
 #include <mms/dx9_material.h>
 #include <type_traits>
+static_assert(sizeof(MmsDx12DepthTransferV1) == 32 && sizeof(MmsDx12DepthTransferApiV1) == 24 &&
+    offsetof(MmsDx12DepthTransferApiV1, readPolicy) == 16);
+static_assert(std::is_same_v<decltype(MmsDx12DepthTransferApiV1::readPolicy),
+    MmsResult (MMS_CALL *)(void*, const MmsDx12ViewportFrameV1*, DXGI_FORMAT, DXGI_SAMPLE_DESC, MmsDx12DepthTransferV1*)>);
+static_assert(MMS_DX12_DEPTH_TRANSFER_UNKNOWN == 0 && MMS_DX12_DEPTH_TRANSFER_COPY_SAMPLE == 1 &&
+    MMS_DX12_DEPTH_TRANSFER_KEEP == 2 && MMS_DX12_DEPTH_TRANSFER_UNSUPPORTED == 3 &&
+    MMS_DX12_DEPTH_TRANSFER_AVERAGE == 4 && MMS_DX12_DEPTH_TRANSFER_MIN == 5 && MMS_DX12_DEPTH_TRANSFER_MAX == 6);
 static_assert(offsetof(MmsDx12ViewportFrameV1, rasterFlags) == offsetof(MmsDx12ViewportFrameV1, reserved2) &&
     sizeof(MmsDx12ViewportFrameV1::rasterFlags) == sizeof(uint32_t) &&
     MMS_DX12_RASTER_MULTISAMPLE_TARGETS == 1 && MMS_DX12_RASTER_SRGB_RESOLVE == 2);

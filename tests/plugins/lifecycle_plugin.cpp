@@ -55,6 +55,12 @@ extern "C" __declspec(dllexport) MmsResult MMS_CALL MmsTestGetRenderApi(MmsRende
     *out = renderProbeApi;
     return MMS_OK;
 }
+extern "C" __declspec(dllexport) MmsResult MMS_CALL MmsTestQueryService(
+    const char* name, uint32_t major, uint32_t minor, uint32_t bytes, void* out) {
+    if (!lifecycleProbe || !name) return MMS_E_NOT_READY;
+    const auto& host = lifecycleProbe->host;
+    return host.queryService(host.context, S(name), major, minor, bytes, out);
+}
 extern "C" __declspec(dllexport) void MMS_CALL MmsTestSetRenderReentryHook(RenderReentryHook hook, void* context) {
     renderReentryHook = hook;
     renderReentryContext = context;
