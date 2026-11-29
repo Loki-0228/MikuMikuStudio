@@ -7,6 +7,7 @@
 #define NOMINMAX
 #include "mme_material_colors.hpp"
 #include "classic_msaa_resolve.hpp"
+#include "classic_depth_transfer.hpp"
 #include "mikumikustudio/d3d12_native.hpp"
 #include "mikumikustudio/effect_api.hpp"
 #include "mikumikustudio/frame_presentation.hpp"
@@ -327,6 +328,7 @@ struct Native {
     IDirect3DDevice9* measuredAssetDevice = nullptr;
     uint64_t measuredAdapterId = 0, measuredResetGeneration = 0;
     std::array<std::optional<bool>,4> displayResolveModes;
+    std::map<std::tuple<DXGI_FORMAT, UINT, UINT>, std::optional<MmsDx12DepthTransferV1>> depthTransferModes;
     bool useSrgbResolve = false;
     ComPtr<ID3D12QueryHeap> timestampHeap;
     UINT64 timestampFrequency = 0;
@@ -1205,14 +1207,46 @@ struct Native {
             Check12(Device()->CreateCommandList(0,D3D12_COMMAND_LIST_TYPE_DIRECT,f.allocator.Get(),nullptr,IID_PPV_ARGS(&f.list)),"native commands");
             Check12(f.list->Close(),"native initial close");}
     }
-    bool UseSrgbDisplayResolve(IDirect3DDevice9* assetDevice) {
-        if (!sampleIndex) return false;
+    bool CanMeasureClassicTransfer(IDirect3DDevice9* assetDevice) {
         const auto luid = Device()->GetAdapterLuid();
         const auto id = (uint64_t(uint32_t(luid.HighPart)) << 32) | luid.LowPart;
         const auto& renderer = processor::ActualRenderer();
-        if (!assetDevice || cpuRequested || LegacyMmeLoaded() || id != renderer.adapterId || renderer.failed ||
-            renderer.softwareDevice || plugins::MmeOn12Attempting() ||
-            plugins::MmeRenderStatus().actualBackend == MMS_MME_BACKEND_D3D9ON12) return false;
+        return assetDevice && !cpuRequested && !LegacyMmeLoaded() && id == renderer.adapterId && !renderer.failed &&
+            !renderer.softwareDevice && !plugins::MmeOn12Attempting() &&
+            plugins::MmeRenderStatus().actualBackend != MMS_MME_BACKEND_D3D9ON12;
+    }
+    MmsResult ReadClassicDepthTransfer(DXGI_FORMAT format, DXGI_SAMPLE_DESC samples, MmsDx12DepthTransferV1* out) {
+        if (!CanMeasureClassicTransfer(measuredAssetDevice)) return MMS_E_NOT_READY;
+        if (samples.Count != 2 && samples.Count != 4 && samples.Count != 8) return MMS_E_UNSUPPORTED;
+        D3DFORMAT classicFormat;
+        switch (format) {
+        case DXGI_FORMAT_D16_UNORM: classicFormat = D3DFMT_D16; break;
+        case DXGI_FORMAT_D24_UNORM_S8_UINT: classicFormat = D3DFMT_D24S8; break;
+        case DXGI_FORMAT_D32_FLOAT: classicFormat = D3DFMT_D32F_LOCKABLE; break;
+        case DXGI_FORMAT_D32_FLOAT_S8X24_UINT: classicFormat = D3DFMT_D24FS8; break;
+        default: return MMS_E_UNSUPPORTED;
+        }
+        const auto key = std::make_tuple(format, samples.Count, samples.Quality);
+        auto found = depthTransferModes.find(key);
+        if (found == depthTransferModes.end()) {
+            D3D12_FEATURE_DATA_MULTISAMPLE_QUALITY_LEVELS caps{format, samples.Count, D3D12_MULTISAMPLE_QUALITY_LEVELS_FLAG_NONE};
+            if (FAILED(Device()->CheckFeatureSupport(D3D12_FEATURE_MULTISAMPLE_QUALITY_LEVELS, &caps, sizeof(caps))) ||
+                samples.Quality >= caps.NumQualityLevels) return MMS_E_UNSUPPORTED;
+            MmsDx12DepthTransferV1 policy{{sizeof(MmsDx12DepthTransferV1), 1, 0}};
+            const bool measured = classic_msaa::MeasureDepthTransfer(measuredAssetDevice, processor::ActualRenderer().adapterOrdinal,
+                classicFormat, static_cast<D3DMULTISAMPLE_TYPE>(samples.Count), samples.Quality, policy);
+            found = depthTransferModes.emplace(key, measured ? std::optional{policy} : std::nullopt).first;
+            runtime_log::Trace("DX12 depth transfer format=%u samples=%u quality=%u measured=%d expand=%u/%u resolve=%u[%u]/%u[%u]",
+                static_cast<unsigned>(format), samples.Count, samples.Quality, measured, policy.depthExpand, policy.stencilExpand,
+                policy.depthResolve, policy.depthSample, policy.stencilResolve, policy.stencilSample);
+        }
+        if (!found->second) return MMS_E_NOT_READY;
+        *out = *found->second;
+        return MMS_OK;
+    }
+    bool UseSrgbDisplayResolve(IDirect3DDevice9* assetDevice) {
+        if (!sampleIndex || !CanMeasureClassicTransfer(assetDevice)) return false;
+        const auto& renderer = processor::ActualRenderer();
         auto& mode = displayResolveModes[sampleIndex];
         if (mode.has_value()) return *mode;
         const UINT samples = 1u << sampleIndex;
@@ -1228,7 +1262,7 @@ struct Native {
         if (midpoint >= 126 && midpoint <= 129) mode = false;
         const auto us = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count();
         runtime_log::Trace("DX12 main MSAA resolve luid=%016llx samples=%u midpoint=%d srgb=%d calibrationUs=%lld",
-            static_cast<unsigned long long>(id), samples, midpoint, mode.value_or(false), static_cast<long long>(us));
+            static_cast<unsigned long long>(renderer.adapterId), samples, midpoint, mode.value_or(false), static_cast<long long>(us));
         return mode.value_or(false);
     }
     void Resize(MMDApp* app, const VideoSampleInput* video) {
@@ -1277,7 +1311,14 @@ struct Native {
             measuredAdapterId = adapterId;
             measuredResetGeneration = reset;
             displayResolveModes = {};
+            depthTransferModes.clear();
         } else if (!resize) return;
+        else {
+            for (auto it = depthTransferModes.begin(); it != depthTransferModes.end();) {
+                if (!it->second) it = depthTransferModes.erase(it);
+                else ++it;
+            }
+        }
         // Retry an indeterminate measurement only at a target or device boundary.
         const bool srgb = UseSrgbDisplayResolve(assetDevice);
         if (!resize && srgb == useSrgbResolve) return;
@@ -2783,6 +2824,12 @@ struct Native {
         Frame* frame = nullptr;
         bool mainStencil = false;
 
+        static MmsResult ReadDepthTransfer(void* context, DXGI_FORMAT format, DXGI_SAMPLE_DESC samples,
+                                          MmsDx12DepthTransferV1* out) {
+            auto* native = static_cast<SceneTargetSelection*>(context)->native;
+            return native ? native->ReadClassicDepthTransfer(format, samples, out) : MMS_E_NOT_READY;
+        }
+
         static MmsResult RequestMainStencil(void* context) noexcept {
             auto& self = *static_cast<SceneTargetSelection*>(context);
             if (!self.native || !self.native->sampleIndex) return MMS_E_UNSUPPORTED;
@@ -3171,7 +3218,7 @@ struct Native {
             const plugins::Dx12SceneTargetSink targets{&preparation, nullptr, initial, nullptr,
                 SceneTargetSelection::ReadAssetCommands, SceneTargetSelection::ReadAssignmentMaterialCounts,
                 SceneTargetSelection::ReadCarrierTextureModulations, SceneTargetSelection::ReadDrawMaterialCounts,
-                nullptr, f.depth->GetDesc().SampleDesc};
+                nullptr, f.depth->GetDesc().SampleDesc, SceneTargetSelection::ReadDepthTransfer};
             pluginUsed |= plugins::PrepareDx12ViewportFrame(prepare, effectClocks, &targets, sampleInfo) == MMS_OK;
         }
         if (viewportPass) {
@@ -3256,7 +3303,7 @@ struct Native {
                 SceneTargetSelection::SetPostprocessImages, SceneTargetSelection::ReadAssetCommands,
                 SceneTargetSelection::ReadAssignmentMaterialCounts, SceneTargetSelection::ReadCarrierTextureModulations,
                 SceneTargetSelection::ReadDrawMaterialCounts, SceneTargetSelection::RequestMainStencil,
-                f.depth->GetDesc().SampleDesc};
+                f.depth->GetDesc().SampleDesc, SceneTargetSelection::ReadDepthTransfer};
             const auto result = plugins::RecordDx12ViewportPreprocess(preprocess, effectClocks, &targets, sampleInfo);
             pluginUsed |= result == MMS_OK;
             if (result != MMS_OK) {
