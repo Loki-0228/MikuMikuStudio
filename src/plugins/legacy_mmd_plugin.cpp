@@ -21,6 +21,7 @@
 #include "original_camera_memory.hpp"
 #if !MMD_ORIGINAL_PROFILE
 #include "legacy_scene_session.hpp"
+#include "legacy_effect_worker_scene.hpp"
 #include "history_runtime.hpp"
 #include "legacy_main_data_binding.hpp"
 #include "native_pose_scope.hpp"
@@ -218,6 +219,9 @@ struct Session {
     std::unique_ptr<plugins::OriginalCameraMemory> originalCamera;
 #if !MMD_ORIGINAL_PROFILE
     std::vector<std::shared_ptr<plugins::LegacyMainDataBinding>> sceneBindings;
+    const DWORD ownerThread = GetCurrentThreadId();
+    std::shared_ptr<EffectWorkerScenes> workerScenes;
+    EffectWorkerScenes::Package workerPackage;
     std::shared_ptr<void> abandonedSceneStorage;
 #endif
     void* object = nullptr;
@@ -327,6 +331,7 @@ struct Host {
     uint64_t cameraRevision = 0;
 #if !MMD_ORIGINAL_PROFILE
     std::shared_ptr<plugins::LegacySceneSession> scene;
+    std::shared_ptr<EffectWorkerScenes> workerScenes = std::make_shared<EffectWorkerScenes>();
     plugins::SharedHistory* sceneHistory = nullptr;
     std::map<HMODULE, std::weak_ptr<plugins::LegacyMainDataBinding>> sceneModules;
     plugins::HistoryEffects sceneEffects = plugins::HistoryEffects::None;
@@ -340,6 +345,10 @@ thread_local unsigned effectBodyDepth = 0;
 void FlushSceneEffects(Host&) noexcept;
 void MakeIdle(Host& current) noexcept {
     FlushSceneEffects(current);
+#if !MMD_ORIGINAL_PROFILE
+    if (!current.stopRequested && current.scene)
+        current.workerScenes->PublishHostChanges(*current.app, *current.scene);
+#endif
     current.busy = false;
     if (current.effectWakePending) {
         current.effectWakePending = false;
@@ -399,6 +408,17 @@ void FlushSceneEffects(Host& current) noexcept {
 #if !MMD_ORIGINAL_PROFILE
 bool __cdecl BeginEffectScene(void*, void**) noexcept;
 bool __cdecl EndEffectScene(void*, bool) noexcept;
+void __cdecl PrepareEffectWorkerScene(void* token) noexcept {
+    // The provider can also install on a foreign thread. Only a verified
+    // package of the current UI host may publish a new scene generation.
+    auto* current = host;
+    if (!current || !current->scene || current->stopRequested) return;
+    const auto found = std::find_if(current->packages.begin(), current->packages.end(),
+        [token](const auto& package) { return package.get() == token; });
+    if (found == current->packages.end() || !*found || (*found)->retiring) return;
+    if (!current->workerScenes->Publish(*current->app, *current->scene))
+        Log("Effect worker scene unavailable during hook installation");
+}
 #endif
 void BindSceneModules(Host& host, Session& package, const plugins::Manifest& manifest) {
 #if !MMD_ORIGINAL_PROFILE
@@ -417,7 +437,8 @@ void BindSceneModules(Host& host, Session& package, const plugins::Manifest& man
         }
         package.sceneBindings.push_back(std::move(binding));
     }
-    if (package.provider && !package.effectHooks.SetCallbackBoundary(BeginEffectScene, EndEffectScene))
+    package.workerScenes = host.workerScenes;
+    if (package.provider && !package.effectHooks.SetCallbackBoundary(BeginEffectScene, EndEffectScene, PrepareEffectWorkerScene))
         throw std::runtime_error("cannot bind legacy Effect scene callback boundary");
 #else
     (void)host; (void)package; (void)manifest;
@@ -444,7 +465,7 @@ public:
     SceneCall(const SceneCall&) = delete;
     SceneCall& operator=(const SceneCall&) = delete;
     bool Ready() const noexcept { return ready_; }
-    bool Finish(bool accept = true, bool handled = true) noexcept {
+    bool Finish(bool accept = true, bool handled = true, bool publishWorkerDraft = false) noexcept {
         if (ended_) return false;
         ended_ = true;
 #if !MMD_ORIGINAL_PROFILE
@@ -455,6 +476,12 @@ public:
                 current_.sceneEffects = current_.sceneEffects | outcome.effects;
                 current_.scenePhysics |= outcome.physicsReset;
             }
+            // A private edit is visible only after the outer End commits. A
+            // worker invoked immediately after this callback must see that
+            // edit even when no other UI Effect method is called first.
+            if (!current_.stopRequested && ((outcome.committed && current_.workerScenes->Tracking()) ||
+                (publishWorkerDraft && accept && !outcome.result && outcome.finishedOuterCallback)))
+                current_.workerScenes->Publish(*current_.app, *current_.scene);
             if (outcome.result && accept) {
                 runtime_log::Write("LEGACY_MMD scene callback writeback failed: %d (committed=%d)", outcome.result, outcome.committed);
                 runtime_log::Trace("LEGACY_MMD scene callback writeback failed: %d (committed=%d)", outcome.result, outcome.committed);
@@ -486,31 +513,59 @@ struct EffectSceneDispatch {
         }
     }
 };
-struct EffectSceneFrame {
+struct EffectBoundaryFrame {
+    virtual ~EffectBoundaryFrame() = default;
+    virtual bool Finish(bool accept) noexcept = 0;
+};
+struct EffectSceneFrame : EffectBoundaryFrame {
     EffectSceneDispatch dispatch;
     EffectCallbackScope compiler;
     SceneCall scene;
     EffectSceneFrame(Host& current, Session& package) : dispatch(current, package), scene(current) {}
+    bool Finish(bool accept) noexcept override {
+        const auto& current = dispatch.current;
+        return scene.Finish(accept, true, current.effectSceneDepth == 1 && current.workerScenes->HasReaders());
+    }
+};
+struct WorkerEffectFrame : EffectBoundaryFrame {
+    EffectWorkerScenes::Scope scope;
+    explicit WorkerEffectFrame(Session& package) : scope(*package.workerScenes, package.workerPackage, package.sceneBindings) {}
+    bool Finish(bool accept) noexcept override {
+        const bool valid = scope.Finish(accept);
+        if (accept && !valid) Log("Effect worker scene write or unavailable view rejected; retiring callback owner");
+        return valid;
+    }
 };
 bool __cdecl BeginEffectScene(void* token, void** cookie) noexcept {
-    if (!cookie) return false;
+    if (!cookie || !token) return false;
     *cookie = nullptr;
-    // Host is thread-local. Never dereference a package token on a foreign
-    // thread, after host shutdown, or before checking current membership.
+    // Invocation has already pinned the installer's and callback's packages.
+    // Worker code reads only immutable package bindings and its private view.
+    auto& package = *static_cast<Session*>(token);
+    if (GetCurrentThreadId() != package.ownerThread) {
+        try {
+            *cookie = static_cast<EffectBoundaryFrame*>(new WorkerEffectFrame(package));
+            return true;
+        } catch (...) { Log("Effect worker callback could not refresh its cached scene"); return false; }
+    }
     auto* current = host;
     if (!current || !current->scene || current->stopRequested || current->publishingSceneEffects) return false;
     const auto found = std::find_if(current->packages.begin(), current->packages.end(),
         [token](const auto& package) { return package.get() == token; });
     if (found == current->packages.end() || !*found || (*found)->retiring || (*found)->effectHooks.PendingNow()) return false;
     try {
+        // The method may itself start and join a worker. Such a worker needs
+        // the state on entry; the outer Finish publishes any subsequent edit.
+        if (!current->effectSceneDepth && current->workerScenes->HasReaders())
+            current->workerScenes->Publish(*current->app, *current->scene);
         auto frame = std::make_unique<EffectSceneFrame>(*current, **found);
         if (!frame->scene.Ready()) return false;
-        *cookie = frame.release(); return true;
+        *cookie = static_cast<EffectBoundaryFrame*>(frame.release()); return true;
     } catch (...) { return false; }
 }
 bool __cdecl EndEffectScene(void* cookie, bool accept) noexcept {
-    std::unique_ptr<EffectSceneFrame> frame(static_cast<EffectSceneFrame*>(cookie));
-    return frame && frame->scene.Finish(accept);
+    std::unique_ptr<EffectBoundaryFrame> frame(static_cast<EffectBoundaryFrame*>(cookie));
+    return frame && frame->Finish(accept);
 }
 #endif
 bool ExplicitSceneCommand(UINT message, WPARAM parameter) noexcept {
@@ -765,7 +820,15 @@ LRESULT CALLBACK ObserveMainWindow(HWND window, UINT message, WPARAM wp, LPARAM 
         if (host && host->window == window) host->windowSubclass = false;
         publicWindow.store(nullptr);
     }
-    return result.first ? result.second : DefSubclassProc(window, message, wp, lp);
+    const auto value = result.first ? result.second : DefSubclassProc(window, message, wp, lp);
+#if !MMD_ORIGINAL_PROFILE
+    // Native open/new/navigation executes in the underlying window procedure,
+    // after DispatchWindow has returned. It can also stop/destroy this host.
+    if (auto* current = host; current && current->window == window && current->windowSubclass &&
+        !current->busy && !current->stopRequested && current->scene)
+        current->workerScenes->PublishHostChanges(*current->app, *current->scene);
+#endif
+    return value;
 }
 
 LRESULT CALLBACK ObserveMessage(int code, WPARAM sent, LPARAM data) {
@@ -882,6 +945,11 @@ HRESULT CompileEffectFile(EffectFileArguments& arguments, EffectFileBody body, v
     };
     if (std::none_of(current->packages.begin(), current->packages.end(), eligible)) return body(arguments, context);
     const auto incomingError = GetLastError();
+#if !MMD_ORIGINAL_PROFILE
+    // A legacy provider can first install a method from a worker. Prepare its
+    // initial CPU snapshot at the UI compile boundary as well as installation.
+    if (current->scene) current->workerScenes->Publish(*current->app, *current->scene);
+#endif
     DWORD compilerError = incomingError;
     HRESULT result = E_FAIL;
     {
@@ -938,6 +1006,10 @@ HRESULT CompileEffectFile(EffectFileArguments& arguments, EffectFileBody body, v
         }
         compilerError = GetLastError();
         dispatchCallbacks(true);
+#if !MMD_ORIGINAL_PROFILE
+        if (!current->stopRequested && current->uiDepth == 1 && current->scene && current->workerScenes->HasReaders())
+            current->workerScenes->Publish(*current->app, *current->scene);
+#endif
         // Scope destruction follows the compiler and all post callbacks, so
         // pointers supplied by a stopped/retired plugin cannot dangle mid-call.
     }
@@ -1266,7 +1338,9 @@ void device_dispatch::Dispatch(IDirect3DDevice9* device, Invocation& invocation)
         else invocation.body(invocation.frame);
         return;
     }
+#if !MMD_ORIGINAL_PROFILE
     const ScopedSceneCloseDeferral deferClose(*current->app);
+#endif
     const UiDispatchScope dispatch(*current);
     struct DrawScope {
         bool previous = materialDraw;
@@ -1435,7 +1509,9 @@ bool HandleInput(HWND window, UINT message, WPARAM key, LPARAM data) noexcept {
     auto* current = host;
     if (!current || current->busy || current->stopRequested ||
         (window != current->window && window != current->app->FloatingWindow())) return false;
+#if !MMD_ORIGINAL_PROFILE
     const ScopedSceneCloseDeferral deferClose(*current->app);
+#endif
     bool consumed = false;
     current->busy = true;
     for (auto& package : current->packages) {

@@ -23,6 +23,7 @@ struct Owner {
     bool retiring = false;
     mikumikustudio::legacy_mmd_plugin::EffectHookOwner::BeginCallback begin = nullptr;
     mikumikustudio::legacy_mmd_plugin::EffectHookOwner::EndCallback end = nullptr;
+    mikumikustudio::legacy_mmd_plugin::EffectHookOwner::PrepareCallback prepare = nullptr;
 };
 struct Replacement {
     std::shared_ptr<Owner> owner;
@@ -224,6 +225,17 @@ extern "C" __declspec(dllexport) bool __cdecl MMSSetLegacyEffectOwnerCallbacks(v
     return true;
 }
 
+extern "C" __declspec(dllexport) bool __cdecl MMSSetLegacyEffectWorkerPreparation(void* token,
+        mikumikustudio::legacy_mmd_plugin::EffectHookOwner::PrepareCallback prepare) {
+    auto& state = State();
+    std::lock_guard<std::mutex> lock(state.mutex);
+    const auto found = state.owners.find(token);
+    if (!prepare || found == state.owners.end() || found->second->calls ||
+        found->second->retiring || found->second->prepare) return false;
+    found->second->prepare = prepare;
+    return true;
+}
+
 extern "C" __declspec(dllexport) void* __cdecl MMSInstallLegacyEffectHook(
         ID3DXEffect* effect, unsigned index, void* function, const void* caller) {
     // Releasing a superseded function's last module lease can run DLL detach.
@@ -232,6 +244,19 @@ extern "C" __declspec(dllexport) void* __cdecl MMSInstallLegacyEffectHook(
     try {
         if (!effect || index >= 79) return nullptr;
         const auto callerModule = ModuleAt(caller);
+        std::shared_ptr<Owner> installing;
+        mikumikustudio::legacy_mmd_plugin::EffectHookOwner::PrepareCallback prepare = nullptr;
+        {
+            auto& state = State();
+            std::lock_guard<std::mutex> lock(state.mutex);
+            const auto entry = state.modules.find(callerModule);
+            if (entry == state.modules.end() || entry->second->retiring) return nullptr;
+            installing = entry->second;
+            prepare = installing->prepare;
+        }
+        // The host may capture substantial scene data. No provider registry
+        // lock is held, and publication below rechecks this exact owner.
+        if (prepare && function) prepare(installing->token);
         auto** table = *reinterpret_cast<void***>(effect);
         if (!table || (reinterpret_cast<uintptr_t>(table) % alignof(void*))) return nullptr;
         // Image-backed shared vtables have a retainable lifetime independent
@@ -254,7 +279,7 @@ extern "C" __declspec(dllexport) void* __cdecl MMSInstallLegacyEffectHook(
         auto& state = State();
         std::lock_guard<std::mutex> lock(state.mutex);
         const auto owner = state.modules.find(callerModule);
-        if (owner == state.modules.end() || owner->second->retiring) return nullptr;
+        if (owner == state.modules.end() || owner->second != installing || owner->second->retiring) return nullptr;
         replacement->owner = owner->second;
         if (const auto codeOwner = state.modules.find(replacement->module); codeOwner != state.modules.end()) {
             if (codeOwner->second->retiring) return nullptr;

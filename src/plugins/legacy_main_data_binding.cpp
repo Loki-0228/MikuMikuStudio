@@ -179,6 +179,30 @@ std::mutex& LegacyMainDataBinding::State::mutex = *new std::mutex;
 std::map<uintptr_t, std::shared_ptr<LegacyMainDataBinding::State>>& LegacyMainDataBinding::State::bindings =
     *new std::map<uintptr_t, std::shared_ptr<LegacyMainDataBinding::State>>;
 
+struct LegacyMainDataBinding::WorkerScope::AnchorStorage { Anchor anchor; };
+thread_local LegacyMainDataBinding::WorkerScope* LegacyMainDataBinding::WorkerScope::top_ = nullptr;
+LegacyMainDataBinding::WorkerScope::WorkerScope(const std::vector<std::shared_ptr<LegacyMainDataBinding>>& bindings,
+                                               std::function<void*()> resolve)
+    : bindings_(bindings), resolve_(std::move(resolve)), previous_(top_) { top_ = this; }
+LegacyMainDataBinding::WorkerScope::~WorkerScope() { top_ = previous_; }
+HMODULE LegacyMainDataBinding::WorkerScope::Lookup(const State& state) noexcept {
+    for (auto* scope = top_; scope; scope = scope->previous_) {
+        const auto& bindings = scope->bindings_;
+        if (std::none_of(bindings.begin(), bindings.end(), [&](const auto& b) { return b->state_.get() == &state; })) continue;
+        try {
+            if (!scope->anchor_) {
+                void* root = scope->resolve_();
+                if (!root) break;
+                auto storage = std::make_unique<AnchorStorage>();
+                storage->anchor.Set(root);
+                scope->anchor_ = std::move(storage);
+            }
+            return static_cast<HMODULE>(scope->anchor_->anchor.base);
+        } catch (...) { break; }
+    }
+    return static_cast<HMODULE>(state.unavailable.base);
+}
+
 __declspec(noinline) HMODULE WINAPI LegacyMainDataBinding::ModuleHandle(LPCWSTR name, void* opaque, const void* caller) {
     struct LastError {
         DWORD value = 0;
@@ -212,9 +236,18 @@ __declspec(noinline) HMODULE WINAPI LegacyMainDataBinding::ModuleHandle(LPCWSTR 
     const auto result = target(query);
     lastError.value = GetLastError(); lastError.valid = true;
     if (name || result != state->executable || !state->Getter(caller)) return result;
+    if (state->thread != GetCurrentThreadId()) {
+        {
+            std::lock_guard<std::mutex> lock(State::mutex);
+            if (state->retired) return static_cast<HMODULE>(state->unavailable.base);
+        }
+        const auto view = WorkerScope::Lookup(*state);
+        std::lock_guard<std::mutex> lock(State::mutex);
+        return state->retired ? static_cast<HMODULE>(state->unavailable.base) : view;
+    }
     {
         std::lock_guard<std::mutex> lock(State::mutex);
-        if (state->retired || state->thread != GetCurrentThreadId() || state->resolving)
+        if (state->retired || state->resolving)
             return static_cast<HMODULE>(state->unavailable.base);
         if (!state->resolver) return static_cast<HMODULE>(state->active.base);
         resolver = state->resolver;

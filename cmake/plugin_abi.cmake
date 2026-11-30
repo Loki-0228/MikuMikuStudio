@@ -1455,6 +1455,20 @@ foreach(abi 1 2 3 4)
         LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/plugins/callbacks/$<CONFIG>"
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/plugins/callbacks/$<CONFIG>")
 endforeach()
+# The reference header asserts offsets of reference-to-array members. Use
+# MSVC's default intrinsic for this TU, as in legacy_memory_layout_tests.
+# Build one object per CRT so each fixture keeps its original runtime.
+foreach(_runtime mt md)
+    set(_worker_scene legacy_callback_worker_scene_${_runtime})
+    add_library(${_worker_scene} OBJECT EXCLUDE_FROM_ALL tests/plugins/legacy_callback_worker_scene.cpp)
+    target_include_directories(${_worker_scene} PRIVATE third_party/dxsdk-d3dx/include)
+    get_target_property(_worker_options ${_worker_scene} COMPILE_OPTIONS)
+    list(REMOVE_ITEM _worker_options /Zc:offsetof-)
+    set_property(TARGET ${_worker_scene} PROPERTY COMPILE_OPTIONS "${_worker_options}")
+endforeach()
+set_property(TARGET legacy_callback_worker_scene_mt PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+target_sources(legacy_callback_fixture_v4 PRIVATE $<TARGET_OBJECTS:legacy_callback_worker_scene_mt>)
+target_link_options(legacy_callback_fixture_v4 PRIVATE /NODEFAULTLIB:MMDPlugin)
 get_target_property(_legacy_abi1_options legacy_callback_fixture_v1 COMPILE_OPTIONS)
 list(REMOVE_ITEM _legacy_abi1_options /Zc:offsetof-)
 set_property(TARGET legacy_callback_fixture_v1 PROPERTY COMPILE_OPTIONS "${_legacy_abi1_options}")
@@ -1474,9 +1488,13 @@ target_include_directories(legacy_callback_tests PRIVATE third_party/dxsdk-d3dx/
 target_link_libraries(legacy_callback_tests PRIVATE mikumikustudio_core d3d9 winmm dsound)
 set_target_properties(legacy_callback_tests PROPERTIES ENABLE_EXPORTS ON
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/$<CONFIG>")
+target_sources(legacy_callback_fixture_array4 PRIVATE $<TARGET_OBJECTS:legacy_callback_worker_scene_mt>)
+target_link_options(legacy_callback_fixture_array4 PRIVATE /NODEFAULTLIB:MMDPlugin)
 add_dependencies(legacy_callback_tests legacy_callback_fixture_v1 legacy_callback_fixture_v2 legacy_callback_fixture_v3 legacy_callback_fixture_v4
     legacy_callback_fixture_array3 legacy_callback_fixture_array4 MMDFacade)
 add_library(legacy_auto_multi_fixture MODULE EXCLUDE_FROM_ALL tests/plugins/legacy_callback_fixture.cpp)
+target_sources(legacy_auto_multi_fixture PRIVATE $<TARGET_OBJECTS:legacy_callback_worker_scene_md>)
+target_link_options(legacy_auto_multi_fixture PRIVATE /NODEFAULTLIB:MMDPlugin)
 target_compile_definitions(legacy_auto_multi_fixture PRIVATE MMD_TEST_ABI=4 MMD_TEST_AUTO_DEP=1)
 target_compile_options(legacy_auto_multi_fixture PRIVATE /utf-8)
 target_include_directories(legacy_auto_multi_fixture PRIVATE third_party/dxsdk-d3dx/include)

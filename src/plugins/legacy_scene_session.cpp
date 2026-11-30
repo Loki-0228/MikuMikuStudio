@@ -151,6 +151,16 @@ LegacySceneSession::LegacySceneSession(MMDApp& app, Capture capture)
     : impl_(std::make_unique<Impl>(app, nullptr, std::move(capture))) {}
 LegacySceneSession::~LegacySceneSession() = default;
 bool LegacySceneSession::UsesHistory() const noexcept { return impl_->history && !impl_->ordinary; }
+std::shared_ptr<const LegacySceneMemory> LegacySceneSession::FreezeWorkerScene() const {
+    auto& s = *impl_;
+    if (!s.Thread() || s.retiring || !s.Bound() || !s.Readable()) return {};
+    auto snapshot = CaptureScene(s.app, false);
+    if (s.retiring || !s.Bound() || !s.Readable() ||
+        snapshot->Descriptor().sceneGeneration != s.app.SceneGeneration() ||
+        snapshot->Descriptor().sceneRevision != s.app.SceneRevision() ||
+        snapshot->Root().currentFrame != s.app.CurrentFrame()) return {};
+    return snapshot;
+}
 MmsResult LegacySceneSession::Begin(SharedHistory::NativeIntent intent) noexcept {
     auto& s = *impl_;
     if (!s.Thread()) return MMS_E_THREAD;
@@ -210,6 +220,7 @@ LegacySceneSession::Result LegacySceneSession::End(bool accept, bool handled) no
     if (s.phase != Impl::Phase::Callback || !s.depth) { outcome.result = MMS_E_NOT_READY; return outcome; }
     if (!accept && !s.failure) s.failure = MMS_E_FAILED;
     if (--s.depth) { outcome.result = s.failure; return outcome; }
+    outcome.finishedOuterCallback = true;
     s.phase = Impl::Phase::Finishing;
     if (!s.writable || (s.ordinary && (!s.captured || !handled))) {
         // The consumer sees a private C++ view. Legacy writes cannot leak to

@@ -5,6 +5,7 @@
 #include <Windows.h>
 #include <memory>
 #include <functional>
+#include <vector>
 
 namespace mikumikustudio::plugins {
 // Binds the reference header's inline GetModuleHandleW(nullptr)+0x1445F8
@@ -31,7 +32,8 @@ public:
     // Publication is confined to the constructing (scene-owner) thread.
     // Root and all published allocations must outlive their publication. A
     // null root closes access before a scene replacement or plugin teardown.
-    // Other threads always observe a valid anchor containing a null root.
+    // A worker sees a null root unless its current Effect callback explicitly
+    // supplies a private view for this module.
     void Publish(void* root);
     // Lazy acquisition runs only for a recognized getter on the owner thread,
     // outside the import registry lock. The returned owner keeps the published
@@ -43,6 +45,24 @@ public:
     // not synchronize cached plugin pointers, validate writes, or commit them.
     using Resolver = std::function<std::shared_ptr<void>()>;
     void SetResolver(Resolver);
+    // Expose only the current package's imports while an Effect callback
+    // owns its worker projection. Nested scopes restore the previous grants.
+    class WorkerScope {
+        friend class LegacyMainDataBinding;
+        struct AnchorStorage;
+        std::unique_ptr<AnchorStorage> anchor_;
+        const std::vector<std::shared_ptr<LegacyMainDataBinding>>& bindings_;
+        std::function<void*()> resolve_;
+        WorkerScope* previous_;
+        static thread_local WorkerScope* top_;
+        static HMODULE Lookup(const State& state) noexcept;
+    public:
+        WorkerScope(const std::vector<std::shared_ptr<LegacyMainDataBinding>>& bindings,
+                    std::function<void*()> resolve);
+        ~WorkerScope();
+        WorkerScope(const WorkerScope&) = delete;
+        WorkerScope& operator=(const WorkerScope&) = delete;
+    };
 
     // Restores only this binding's imports; never overwrites a later hook.
     // In-flight acquisition or forwarding defers unbinding: false requires a retry after

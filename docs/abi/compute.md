@@ -22,6 +22,12 @@
 
 1.6 的 `Store::SubmitBake` 复制独立域状态并保留同源骨骼场景，由宿主工作线程跑固定子步，通过 `readBakeTracks` 和 `readBakeKeys` 返回可登记的骨骼键。普通 DX9 和原生 DX12 分别验证已提交与暂存状态起步、60 Hz 子步、跨零四帧、双模型八键与同步结果逐字节一致。运行中取消无可读结果，正常退出在插件停止前回收作业。产出按既有 1.34 事务写入，撤销、重做及 PMM 重开通过。[SDK 契约](../../sdk/mms/physics-simulation.md#16-宿主后台刚体烘焙) · [运行与二进制回归](../../build/physics-bake-jobs-20261122/verification.json)
 
+### 关键帧烧录中的骨骼 FBX 导出
+
+编辑模型时，「烘焙 → 关键帧烧录」提供「导出 FBX（保留原曲线）」和「导出 FBX（逐帧烘焙）」。两种模式均包含所选骨骼及其祖先，导出起始帧对应文件第 0 帧。原曲线模式按轴保留关键帧时间、阶梯、线性和加权贝塞尔插值，原生 VMD 的合法交叉或相接时间手柄也直接转换。截取曲线中段时，导出器按 de Casteljau 在边界拆分曲线。文件内的切线权重精度为万分之一。
+
+多轴四元数插值、外亲、IK、派生祖先或父级非均匀缩放造成的剪切可能需要按帧求值；不可编码的垂直切线和中点退化的非线性时间控制也逐帧回退。完成窗口显示使用逐帧烘焙的通道数。IK 后变化的父骨与普通旁支通过求值世界矩阵恢复局部变换，整模型外亲只按导出范围内生效的状态判断。FBX 骨骼导出使用宿主的动画场景求值器；要包含动态物理模拟的结果，可以先将模拟烘焙为关键帧。[源曲线转换](../../src/animation/bake_fbx_source.cpp) · [FBX 读回测试](../../tests/model_motion_fbx_curve_checks.inc) · [取消与文件替换回归](../../tests/model_motion_fbx_publication_checks.inc) · [验收记录](../../build/fbx-source-curves-20261130/verification.json)
+
 ### 冻结模型网格的 ABC 导出
 
 `mms.mesh.export` 1.0 通过 `EvaluationStore::ExportAlembic` 消费同一冻结网格来源的场景帧，逐样本写入 Ogawa。调用方可以让宿主采样，也可提供独立刚体域求值产生的帧。发布前支持取消和目的文件校验。DX9 与原生 DX12 普通启动的免清单插件验证单模型及双模型、跨零 60 fps 七个样本，重新读取 ABC 对照顶点、法线、UV、三角拓扑、材质面集、身份与物理位移。菜单原生导出、工程网格缓存及 PMM 重开也通过回归。[SDK 契约](../../sdk/mms/mesh-export.md) · [运行证据](../../build/mesh-export-abi-20261122/verification.json)
@@ -72,9 +78,32 @@
 
 正式SDK搜索未见compute/binding/bake/animation领域完整头；先对照内部能力，不能只补空函数表。
 
-验收要求：Codex先形成版本/依赖设计；CPU变形器、骨骼绑定写回、刚体关节、跨对象域、参数轨道、层缓存、取消烘焙、几何导出逐项有真实示例与拒绝原子性。
+验收要求：先形成版本/依赖设计；CPU变形器、骨骼绑定写回、刚体关节、跨对象域、参数轨道、层缓存、取消烘焙、几何导出逐项有真实示例与拒绝原子性。
 
 依赖：ABI-03、ABI-06。任务标识：ABI-07。
+
+#### 减负与零搬运 ABI 完善方案（对照旧 `MMV4MMS` 卡顿瓶颈）
+
+**问题根因（旧 `MMV4MMS` 桥接与当前 ABI 缺口）**：
+
+1. **每帧 GPU → CPU → CPU → GPU 全链路搬运**：旧桥在 [renderer.inl](../../src/mmv4mms/renderer.inl) 每帧执行两次全量快照（`queryInputDemand` 与正式帧各扫一遍），在 [host.cpp](../../src/mmv4mms/host.cpp) 锁宿主 DX9 `vertexBuffer` 拷回 CPU 并重建索引，同时每材质 `LockRect` 读回共享 Toon 转成浮点数组；插件侧因缺少细粒度版本号每帧执行两次全量 `memcmp` 与深拷贝，再打包上传回插件自建 DX9 缓冲；启用 DX12 Compute 形变时还需在独立 `ID3D12Device` 上 `UploadScene`/`UploadMesh` 后同步 `ReadMesh` 回读 CPU。
+2. **DX12 同设备变形只能只读、不能回喂**：[d3d12_native.cpp](../../src/render/d3d12_native.cpp) 已在 `skin.Submit` 产出 GPU 蒙皮缓冲，但 `framePrepare` 未传递几何与命令列表，`preprocess` 位于 `SortTransparent` 与 `PrepareShadow` 之后；[dx12_viewport.h](../../sdk/mms/include/mms/dx12_viewport.h) 只给扁平拼接后的全局 `vertices`/`indices`，无逐对象切片、无蒙皮前 Bind Pose/权重/骨骼矩阵 GPU 缓冲、无 GPU 输出覆盖口，且视口录制者单插槽独占，形变器无法与 MME-DX12 或路径追踪零拷共存。
+3. **`mms.scene` 修订号未真正分对象/分通道**：[scene_host.cpp](../../src/plugins/scene_host.cpp) 当前仅支持 `MMS_STAGE_BIND`，且每次 `acquire()` 均全量遍历转码并重算 fingerprint/digest，最后把所有对象的 `structureRevision`/`meshRevision`/`materialRevision` 统一赋为同一全局 `revision`、`poseRevision` 写死为 `1`，插件无法 O(1) 判定脏数据。
+4. **纹理与 DX9 原生缓冲缺少句柄直供**：[render_image.h](../../sdk/mms/include/mms/render_image.h) 仅支持 CPU 拷贝；[dx9_material.h](../../sdk/mms/include/mms/dx9_material.h) 仅给 stage 槽位未直接借出 `IDirect3DTexture9*`（含共享 Toon）与缓存 `revision`，也未向自定义多层渲染暴露宿主原生 VB/IB 借用及免二次拷贝几何注入。
+5. **外部形变器与工程网格缓存未闭环**：[mesh_export.h](../../sdk/mms/include/mms/mesh_export.h) 尚不能接收外部形变器帧源，插件也无法查询对象在当前帧是否被工程缓存覆盖以跳过实时计算。
+
+**按收益排序的 ABI 完善清单（全部按仓库规范直接拍扁合入当前 `1.0` 服务表与结构体，不叠加 `V1_1`/`V1_2`，同步更新 `static_assert` 与全工作区插件，并保留 Win7/CPU 兼容边界）**：
+
+| 优先级 | 完善项 | 目标服务（1.0 拍扁） | 关键接口与行为要求 | 消除的搬运开销 | 关联需求 |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **P0** | **DX12 同设备有序 GPU 变形与输出覆盖** | 新增 `mms.render.dx12.deform` 1.0（或拍扁入 `mms.render.dx12.viewport` 1.0） | 1. 在 `skin.Submit` 之后、`SortTransparent` 与 `PrepareShadow` 之前插入**多插件有序链式** Compute 阶段，共享宿主 `ID3D12Device` 与命令队列；<br>2. 下发逐对象 `MmsObjectRef` 切片（`vertexOffset/Count`、`indexOffset/Count`、`firstMaterial/materialCount`）以及只读 GPU 蒙皮前缓冲（Bind Pose、权重、本帧骨骼矩阵）与当前帧 `skin.OutputResource`；<br>3. 支持同拓扑 GPU 顶点覆盖（直接写 UAV 或提交 `ID3D12Resource*`）及可选变拓扑顶点/索引/材质段覆盖，走 `retain()` 生命周期保活，直接喂回阴影、透明排序、主渲染与路径追踪。 | 彻底消灭“宿主 DX12 → CPU → 插件独立 DX12 → `ReadMesh` 回读 → 重传”的跨设备往返，并解除与 MME-DX12/路径追踪互斥。 | CMP-01、REN-01、REN-02 |
+| **P0** | **`mms.scene` 真分对象脏版本与 O(1) 探测** | `mms.scene` 1.0 | 1. 宿主在真实修改点按对象独立递增 `structureRevision`、`topologyRevision`、`vertexRevision`、`materialRevision`、`textureRevision`、`poseRevision`；<br>2. 新增无分配、无转码的 `queryRevisions` 轻量探测，未变更对象直接跳过 `acquire()`；<br>3. 逐步开放 `MMS_STAGE_ANIMATED` / `MMS_STAGE_PHYSICS` 按通道只读视图，只拷贝请求且版本号变化的通道。 | 消灭每帧全场景扫描、UTF-8 重复转码、全量 fingerprint 计算及插件侧双重 `memcmp`。 | CMP-01、EVAL-02 |
+| **P1** | **GPU 纹理句柄与缓存修订号直供** | `mms.render.dx9.material` / `mms.render.dx9.scene` / `mms.render.dx12.viewport` / `mms.render.image` 1.0 | 1. DX9 材质/场景回调直接借出 `IDirect3DTexture9*`（diffuse/sphere/共享 Toon）及稳定 `textureId + revision`；<br>2. DX12 视口材质贴图补充 `revision` / 资源代次 ID，避免每帧重建 SRV 或比对内容；<br>3. 为跨插件离屏/计算贴图预留同设备 GPU 纹理借用句柄（保留现有 CPU 图像租约供 Win7/CPU 路径）。 | 消灭每帧共享 Toon `LockRect` 读回、CPU mipmap 生成与重建上传，以及跨插件传图回落 CPU。 | REN-01、DATA-02 |
+| **P1** | **DX9 原生几何借用与免二次拷贝注入** | `mms.render.dx9.scene` 1.0 / 新增 `mms.mesh.override` 1.0 | 1. `dx9.scene` 暴露未变形对象的宿主 `IDirect3DVertexBuffer9*` / `IDirect3DIndexBuffer9*`、stride、材质段及 `vertexRevision` 只读借用；<br>2. 将内部 `native_mesh` 代理替换能力 ABI 化，允许 CPU/DX9 形变器直接写入宿主动态缓冲映射指针或提交自持 DX9 VB/IB。 | 消灭 DX9/D3D9On12 传统 FX 路径下的 `vb->Lock` 读回与二次 VB 上传；CPU 形变路径缩减为单次写入。 | CMP-01、CMP-02、REN-01 |
+| **P2** | **外部形变器接入烘焙与缓存区间抑制** | `mms.mesh.export` 1.0 / `mms.scene` 1.0 | 1. 对象状态暴露当前帧是否命中工程网格缓存（及覆盖区间），形变插件在已烘焙区间自动跳过实时计算与显存读写；<br>2. 允许外部形变器作为自定义帧源接入 `submitProjectCache` / `writeAlembic`，替代旧 `mmv_layer_bake.h` 私有采样桥。 | 已烘焙区间零实时计算与零额外读写，统一回放宿主原生 DX12/DX9 工程缓存。 | BAKE-01、CFG-01 |
+
+**实施验收门槛**：
+- 任意新增或改造项须以真实多模型动画 PMM 做前后帧耗与拷贝次数对照（统计 `Lock`/`LockRect`/GPU 回读/上传字节数与帧时间），并验证设备丢失退休、拒绝非法输入原子性及未启用 DX12 时的 Win7/CPU 降级路径。
 
 ## 相关专题
 

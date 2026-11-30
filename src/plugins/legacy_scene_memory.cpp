@@ -26,6 +26,15 @@ constexpr size_t kItemLimit = 2 * 1024 * 1024;
 void Require(bool valid, const char* message = "legacy scene memory: invalid or oversized source") {
     if (!valid) throw std::runtime_error(message);
 }
+void ChargeViewBlock(size_t capacity, size_t pageSize, size_t& reserved, size_t& committed) {
+    constexpr size_t maxReserved = size_t(16) * 1024 * 1024 * 1024;
+    constexpr size_t maxCommitted = size_t(1024) * 1024 * 1024;
+    Require(capacity <= maxReserved - reserved, "legacy view: reservation budget exceeded");
+    reserved += capacity;
+    const auto pages = (capacity + pageSize - 1) / pageSize * pageSize;
+    Require(committed <= maxCommitted && pages <= maxCommitted - committed, "legacy view: committed memory budget exceeded");
+    committed += pages;
+}
 template<class T> const void* AllocationType() { static unsigned char tag; return &tag; }
 template<class T, class Visit> void Pointers(T&, Visit) {}
 template<class T, class Visit> void Pointers(T*& value, Visit visit) { visit(&value); }
@@ -438,6 +447,59 @@ LegacySceneMemory::LegacySceneMemory(const MMDAppState& source, const LegacyMemo
         reinterpret_cast<uint64_t>(ranges_.data()), static_cast<uint32_t>(ranges_.size()), sizeof(void*)};
 }
 
+size_t LegacySceneMemory::WorkerViewBytes() const {
+    Require(!blocks_.empty(), "legacy worker view: frozen snapshot required");
+    Require(meshes_.empty(), "legacy worker view: CPU-only snapshot required");
+    SYSTEM_INFO info{};
+    GetSystemInfo(&info);
+    size_t reserved = 0, committed = Bytes();
+    for (const auto& allocation : allocations_)
+        ChargeViewBlock(allocation.capacityBytes, info.dwPageSize, reserved, committed);
+    return committed;
+}
+
+void LegacySceneMemory::RelocatePointers(const std::map<uint64_t, uint64_t>& addresses) {
+    // Rewrite only catalogued pointer fields, never numeric values that
+    // happen to equal addresses. Aliases map to the same destination block.
+    for (size_t i = 0; i < allocations_.size(); ++i) for (const auto offset : allocations_[i].pointers) {
+        auto* field = blocks_[i].get() + offset;
+        uint64_t pointer = 0;
+        std::memcpy(&pointer, field, sizeof(pointer));
+        const auto found = addresses.find(pointer);
+        Require(found != addresses.end(), "legacy view: relocation target missing");
+        std::memcpy(field, &found->second, sizeof(found->second));
+    }
+}
+
+std::unique_ptr<LegacySceneMemory> LegacySceneMemory::CloneDetached() const {
+    WorkerViewBytes();
+    auto copy = std::unique_ptr<LegacySceneMemory>(new LegacySceneMemory());
+    copy->geometry_ = geometry_;
+    copy->byteLimit_ = byteLimit_;
+    copy->bytes_ = bytes_;
+    // Allocation source addresses are opaque identity keys for stable view
+    // updates. Host-only bone, morph and light writeback evidence stays empty.
+    copy->allocations_ = allocations_;
+    copy->ranges_.reserve(ranges_.size());
+    copy->blocks_.reserve(blocks_.size());
+    std::map<uint64_t, uint64_t> addresses;
+    for (size_t i = 0; i < blocks_.size(); ++i) {
+        const auto bytes = static_cast<size_t>(ranges_[i].byteSize);
+        auto block = std::make_unique<unsigned char[]>(bytes);
+        std::memcpy(block.get(), blocks_[i].get(), bytes);
+        const auto address = reinterpret_cast<uint64_t>(block.get());
+        addresses.emplace(ranges_[i].address, address);
+        copy->ranges_.push_back({address, bytes});
+        copy->blocks_.push_back(std::move(block));
+    }
+    copy->RelocatePointers(addresses);
+    copy->root_ = reinterpret_cast<MMDAppState*>(copy->blocks_.front().get());
+    copy->descriptor_ = descriptor_;
+    copy->descriptor_.rootPointerAddress = addresses.at(descriptor_.rootPointerAddress);
+    copy->descriptor_.ranges = reinterpret_cast<uint64_t>(copy->ranges_.data());
+    return copy;
+}
+
 struct LegacySceneMemoryView::Impl {
     using Key = std::tuple<uintptr_t, uintptr_t, size_t>;
     struct Block {
@@ -764,8 +826,6 @@ void LegacySceneMemoryView::Refresh(std::unique_ptr<LegacySceneMemory> incoming)
     std::map<uint64_t, uint64_t> translated;
     SYSTEM_INFO info{}; GetSystemInfo(&info);
     size_t reserved = 0, committed = incoming->Bytes();
-    constexpr size_t maxReserved = size_t(16) * 1024 * 1024 * 1024;
-    constexpr size_t maxCommitted = size_t(1024) * 1024 * 1024;
     const auto count = incoming->blocks_.size();
     blocks.reserve(count); ranges.reserve(count);
     for (size_t i = 0; i < count; ++i) {
@@ -782,12 +842,7 @@ void LegacySceneMemoryView::Refresh(std::unique_ptr<LegacySceneMemory> incoming)
         const auto capacity = target ? target->capacity : allocation.capacityBytes;
         Require(capacity >= bytes && capacity >= allocation.capacityBytes,
                 "legacy view: source capacity changed without a new allocation identity");
-        Require(capacity <= maxReserved - reserved, "legacy view: reservation budget exceeded");
-        reserved += capacity;
-        const auto used = capacity;
-        const auto pages = (used + info.dwPageSize - 1) / info.dwPageSize * info.dwPageSize;
-        Require(pages <= maxCommitted - committed, "legacy view: committed memory budget exceeded");
-        committed += pages;
+        ChargeViewBlock(capacity, info.dwPageSize, reserved, committed);
         if (!target) target = std::make_shared<Impl::Block>(capacity);
         // Native code may inspect or edit a free pool slot. Keep the whole
         // declared capacity accessible and include its zero tail in change detection.
@@ -797,15 +852,7 @@ void LegacySceneMemoryView::Refresh(std::unique_ptr<LegacySceneMemory> incoming)
         ranges.push_back({reinterpret_cast<uint64_t>(target->data), capacity});
         translated.emplace(incoming->ranges_[i].address, reinterpret_cast<uint64_t>(target->data));
     }
-    // Rewrite only catalogued pointer fields in private staging bytes. Numeric
-    // values that happen to resemble addresses must never be rewritten.
-    for (size_t i = 0; i < count; ++i) for (const auto offset : incoming->allocations_[i].pointers) {
-        auto* field = incoming->blocks_[i].get() + offset;
-        uint64_t pointer = 0; std::memcpy(&pointer, field, sizeof(pointer));
-        const auto found = translated.find(pointer);
-        Require(found != translated.end(), "legacy view: relocation target missing");
-        std::memcpy(field, &found->second, sizeof(found->second));
-    }
+    incoming->RelocatePointers(translated);
     auto descriptor = incoming->descriptor_;
     descriptor.rootPointerAddress = translated.at(descriptor.rootPointerAddress);
     auto previous = std::move(impl_->baseline);

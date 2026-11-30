@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 
 
@@ -15,16 +16,23 @@ def main():
     parser.add_argument('--observer-abi', type=int, choices=[3, 4], default=3)
     parser.add_argument('--reset-abi', type=int, choices=[1, 2], default=2)
     parser.add_argument('--effects', action='store_true', help='ABI4 effect callback suite')
+    parser.add_argument('--private-desktop', action='store_true', help='Verify each host on a non-input Windows desktop')
+    parser.add_argument('--d3d9ex', action='store_true', help='Use an explicit D3D9Ex device for Effect compilation')
     args = parser.parse_args()
     if args.effects and args.reset_abi != 2:
         parser.error('effect fixture requires reset ABI 2')
+    if args.d3d9ex and not args.effects:
+        parser.error('--d3d9ex requires --effects')
+    if args.private_desktop:
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+        from private_ui_desktop import gui_test_host, private_desktop
     build = args.build.resolve()
     root = Path(tempfile.mkdtemp(prefix='mmdfacade-callbacks-', dir=build.parent))
     cases = []
     modes = ['enabled', 'disabled', 'unsupported', 'wrong-version', 'create-null', 'create-throw', 'throw', 'post-throw', 'stop', 'title-stop', 'peer', 'array', 'window-stop', 'window-throw', 'queue-stop', 'queue-throw', 'filter-stop', 'filter-throw', 'mouse-stop', 'mouse-throw', 'key-stop', 'key-throw', 'nested-stop', 'nested-throw', 'cwp-stop', 'cwp-throw']
     if args.effects:
         args.observer_abi = 4
-        modes = ['effect', 'pre-throw', 'pre-stop', 'post-throw', 'post-stop', 'array']
+        modes = ['effect', 'pre-throw', 'pre-stop', 'post-throw', 'post-stop', 'array', 'late-d3dx-w', 'late-d3dx-exw']
     if args.modes:
         if any(mode not in modes for mode in args.modes):
             parser.error('unknown matrix mode')
@@ -65,7 +73,7 @@ def main():
                 env.pop('MMDFACADE_TEST_EFFECT', None)
                 if args.effects:
                     env['MMDFACADE_TEST_EFFECT'] = str({'effect': 1, 'pre-throw': 2, 'pre-stop': 3,
-                        'post-throw': 4, 'post-stop': 5, 'array': 1}[mode])
+                        'post-throw': 4, 'post-stop': 5, 'array': 1, 'late-d3dx-w': 1, 'late-d3dx-exw': 1}[mode])
                     env['MMS_CACHE_MANAGER_DIR'] = str(directory / 'cache')
                     env['MMS_CACHE_MANAGER_SETTINGS'] = str(directory / 'cache-settings.json')
                     env['MMS_EFFECT_CACHE_DIR'] = str(directory / 'cache/MME')
@@ -84,16 +92,56 @@ def main():
                 if mode == 'wrong-version':
                     env['MMDFACADE_TEST_WRONG_VERSION'] = '1'
                 env['MIKUMIKUSTUDIO_TRACE_FILE'] = str(directory / 'runtime.log')
-                run = subprocess.run([str(exe), mode, str(args.reset_abi)], cwd=directory, env=env, capture_output=True,
-                                     timeout=45, creationflags=subprocess.CREATE_NO_WINDOW)
+                command = [str(exe), mode, '--d3d9ex' if args.d3d9ex else str(args.reset_abi)]
+                desktop = observed = launch_error = None
+                if args.private_desktop:
+                    log = directory / 'private-process.log'
+                    code = None
+                    try:
+                        with private_desktop() as desktop:
+                            if args.effects:
+                                command += ['--expect-private-desktop', desktop]
+                            with gui_test_host(command, directory, desktop, env, log, allow_windowless_exit=True) as process:
+                                code = process.wait(45)
+                                observed = process.actual_desktop
+                    except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as exc:
+                        launch_error = str(exc)
+                    run = subprocess.CompletedProcess(command, code, log.read_bytes() if log.exists() else b'',
+                                                      (launch_error or '').encode('utf-8'))
+                else:
+                    run = subprocess.run(command, cwd=directory, env=env, capture_output=True,
+                                         timeout=45, creationflags=subprocess.CREATE_NO_WINDOW)
                 (directory / 'result.log').write_bytes(run.stdout + run.stderr)
                 trace = (directory / 'runtime.log').read_text(encoding='utf-8', errors='replace') if (directory / 'runtime.log').exists() else ''
                 required = {'unsupported': 'unsupported legacy MMDPlugin profile',
                             'wrong-version': 'version does not match', 'create-null': 'factory refused the host',
                             'create-throw': 'reset factory fixture'}.get(mode)
-                passed = run.returncode == 0 and (not required or required in trace)
+                worker_assertions = []
+                if args.effects and mode in ('effect', 'array'):
+                    scope = 'migrated' if mode == 'array' else 'ordinary'
+                    worker_assertions = [
+                        f'PASS worker getter isolation, recursive reads, fresh scene, rejected write and post-unload forwarding ({scope})',
+                        f'PASS immediate camera publication WndProc ({scope})',
+                        f'PASS immediate camera publication GetDesc ({scope})',
+                        *(f'method hook lifecycle mode={i} passed' for i in (4, 5, 6)),
+                    ]
+                output = (run.stdout + run.stderr).decode('utf-8', errors='replace')
+                missing = [marker for marker in worker_assertions if marker not in output]
+                passed = run.returncode == 0 and (not required or required in trace) and not missing
+                late_entry = {'late-d3dx-w': 'W', 'late-d3dx-exw': 'ExW'}.get(mode)
+                verified_late = None
+                if late_entry:
+                    marker = f'PASS late D3DX42 {late_entry}-first callbacks and native post-stop compilation'
+                    verified_late = marker in output.splitlines()
+                    passed = passed and verified_late
+                verified = None
+                if args.private_desktop and args.effects:
+                    verified = desktop is not None and f'Verified non-input desktop: {desktop}' in output.splitlines()
+                    passed = passed and verified and launch_error is None
                 cases.append(dict(mode=mode, observerAbi=args.observer_abi, resetAbi=args.reset_abi, layout=layout, exe=name, exitCode=run.returncode,
-                                  passed=bool(passed), directory=str(directory)))
+                                  passed=bool(passed), directory=str(directory), desktop=desktop, d3d9ex=args.d3d9ex,
+                                  missingWorkerAssertions=missing, observedWindowDesktop=observed,
+                                  verifiedNonInputDesktop=verified, verifiedLateCompiler=verified_late, launchError=launch_error))
                 print(mode, layout, name, passed, flush=True)
                 if not passed:
                     print((run.stdout + run.stderr).decode('utf-8', errors='replace'), trace[-2000:], flush=True)

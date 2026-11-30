@@ -41,11 +41,11 @@
     "预处理契约": 7
   },
   "当前审计状态": {
-    "待核查": 1488,
+    "待核查": 1477,
     "已验证": 2,
-    "部分实现": 494,
+    "部分实现": 513,
     "未实现": 2,
-    "仅布局核对": 128
+    "仅布局核对": 120
   },
   "后续必须完成": [
     "通用原生 getMMDMainData 固定 EXE RVA 入口与正确的内存视图；不能仅依赖 Python 协议或相机专用 IAT 适配。",
@@ -1847,7 +1847,11 @@
     {
       "日期": "2026-11-19",
       "主题": "普通启动通过原 getter 登记相机姿态",
-      "需求": ["EDIT-01", "ANI-01", "MME-01"],
+      "需求": [
+        "EDIT-01",
+        "ANI-01",
+        "MME-01"
+      ],
       "宿主入口": "LegacySceneSession::End → PlanLegacyOrdinaryCameraModeEdit → PlanCameraPoseRegistration",
       "验收条件": "使用免清单 ABI3 探针和真实 MME 工程验证已有相机键更新、新帧插入、拒绝、撤销重做及 PMM 重开。",
       "验证": [
@@ -1863,7 +1867,10 @@
     {
       "日期": "2026-11-21",
       "主题": "普通启动直接编辑已有骨骼键的选择和物理标记",
-      "需求": ["EDIT-01", "ANI-01"],
+      "需求": [
+        "EDIT-01",
+        "ANI-01"
+      ],
       "宿主入口": "LegacySceneSession::End → PlanLegacyOrdinaryBoneEdit → PlanBoneKeyPayload",
       "验收条件": "免清单 ABI3 探针修改第 30 帧现存键，验证字段和 PMM 重开，保留其他键和播放头。",
       "验证": [
@@ -1879,7 +1886,10 @@
     {
       "日期": "2026-11-21",
       "主题": "旧插件直接编辑当前物理区间的骨骼键",
-      "需求": ["EDIT-01", "ANI-01"],
+      "需求": [
+        "EDIT-01",
+        "ANI-01"
+      ],
       "宿主入口": "PlanBoneKeyPayload → PrepareBoneEvaluation → PlanBoneSeekPhysics",
       "验证": [
         "普通启动加载带动态骨骼刚体的 PMX 和真实 MME，验证 DX9 模式 2 命中帧、D3D9On12 模式 3 区间、实时 kf_flag 读回、撤销重做及 PMM 保存重开。",
@@ -1893,7 +1903,10 @@
     {
       "日期": "2026-11-23",
       "主题": "旧 MME 定时备份校验场景修订",
-      "需求": ["SAVE-02", "MME-01"],
+      "需求": [
+        "SAVE-02",
+        "MME-01"
+      ],
       "来源": "project.md 的真实 MME 0.37 跨快照保存复现",
       "宿主入口": "background_save::Finish → CompleteSave → NotifySavedEffects → NotifyEffectFileSave",
       "旧插件接口": "SavedPMMFile 继续返回旧式路径，合并 Facade 领取通知前核对宿主修订；原有导出序号保持",
@@ -1911,7 +1924,10 @@
     {
       "日期": "2026-11-23",
       "主题": "定时备份冻结旧 MME 效果分配",
-      "需求": ["SAVE-02", "MME-01"],
+      "需求": [
+        "SAVE-02",
+        "MME-01"
+      ],
       "来源": "真实 MME 0.37 x64 的 SavedPMMFile 消费与分配文件保存函数，project.md 同快照要求",
       "宿主入口": "ProjectSave::CaptureEffects → FreezeLegacyMmeBackup → PublishFrozenProjectPair",
       "旧插件接口": "原版分配保存函数经版本与已登记对象核对后同步执行，保持公共导出序号",
@@ -1928,7 +1944,10 @@
     {
       "日期": "2026-11-23",
       "主题": "旧 MME 保存和另存冻结当前效果分配",
-      "需求": ["SAVE-02", "MME-01"],
+      "需求": [
+        "SAVE-02",
+        "MME-01"
+      ],
       "来源": "project.md 的真实 MME 跨快照保存复现与定时备份同快照实现",
       "宿主入口": "ProjectSave::CaptureEffects → PublishFrozenProjectPair → CapturedEffectsCurrent",
       "旧插件接口": "内置 Facade 管理的原版 MME 0.37 x64 使用原保存函数冻结分配，完成时比较实时 EMM 字节",
@@ -1945,7 +1964,10 @@
     {
       "日期": "2026-11-23",
       "主题": "原版 MME 分配编辑接入宿主未保存提示",
-      "需求": ["SAVE-02", "MME-01"],
+      "需求": [
+        "SAVE-02",
+        "MME-01"
+      ],
       "来源": "普通 MME 分配导入提交后直接退出的复现",
       "宿主入口": "EffectEditorMessages → CompareEditorAssignments → MMDApp::SceneModified",
       "旧插件接口": "比对内置 Facade 管理的原版 MME 0.37 x64 分配文件，按实际提交与场景代次更新宿主修订",
@@ -1957,6 +1979,32 @@
         "面向启用自动保存效果分配的标准效果编辑窗口。流转中未同步对象、外置桥及编辑窗口之外的插件修改仍按现有保存语义处理。"
       ],
       "证据": "build/mme-effect-dirty-20261123/verification.json"
+    },
+    {
+      "日期": "2026-11-30",
+      "主题": "Effect工作线程许可读取与UI提交后快照发布",
+      "需求": [
+        "MME-01",
+        "EDIT-01"
+      ],
+      "来源": "真实D3D9Ex夹具生命周期模式4 entered=0",
+      "旧插件接口": "mmp::getMMDMainData、HookEffectGetDesc；LegacyMainDataBinding::WorkerScope与冻结CPU投影",
+      "原生接口对照": "未改变公共SDK布局；本轮不证明原生接口全部字段对等或任意线程写回事务。",
+      "验证": [
+        "真实Effect18项与编译异常/停止36项；35项免JSON场景和40项隐藏加载；两项CPU与原档编译；真实MME普通冷/热启动另记。"
+      ],
+      "限制": [
+        "仅许可回调内CPU读取。mesh COM、任意异线程实时读写、晚加载模块、其余真实方法及捕获性能仍待。"
+      ],
+      "证据": "build/legacy-effect-worker-20261130/verification.json"
     }
-  ]
+  ],
+  "清单状态更新日期": "2026-11-30",
+  "当前AINakawari补丁": {
+    "路径": "build/packages/MMS-AINakawari-0.6.0-compat-v1.4.1-20261130-win64.zip",
+    "sha256": "2fec7ba6f8c85f21d790b4eec5fb9d65bae2e18156cf1d5677dbe842b92842da",
+    "来源": "旧记录的v1.4 ZIP当前缺失，从干净上游v0.6.0和保留的适配源码重建v1.4.1，配套本轮冻结宿主；现存早期包保留",
+    "验收": "17项无GUI检查；独立Python禁网的私有桌面实际启动原生面板和Hub，两者正常关闭退出；未执行AI推理",
+    "证据": "build/legacy-effect-worker-20261130/ainakawari-verification.json"
+  }
 }

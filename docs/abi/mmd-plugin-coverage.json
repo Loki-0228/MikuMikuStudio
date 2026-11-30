@@ -4928,7 +4928,7 @@
         "build/legacy-memory-contract/mms-effect-loader-lock-20261117/summary.json: 公共安装路径五类模块查询不持有注册表锁；真实DLL卸载查询通过，三个CTest和54项矩阵通过。",
         "src/plugins/legacy_effect_vtable.cpp 与 legacy_mmd_plugin.cpp：79个HookEffect派发入口进入安装者/代码所有者的场景边界；双包逆序退出、拒绝时转发原生函数、异常取消与延迟退役。24项实际免JSON加载器场景及3项Effect专项通过，证据build/legacy-memory-contract/mms-effect-scene-20261118/summary.json"
       ],
-      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项已在D3DX32/43真实对象上执行重点有效路径并检查结果。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 Effect边界仍要求已有共同历史迁移绑定，普通启动未启用；场景门禁拒绝和异线程调用转发原生Effect方法，不执行不具备合法场景边界的替换回调。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
+      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项已在D3DX32/43真实对象上执行重点有效路径并检查结果。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 2026-11-30：普通与迁移启动的Effect回调均接入场景边界。获准工作线程回调可读冻结CPU投影，私有改写丢弃并退役相关所有者；已缓存根无法刷新时转发原生方法。本轮真实工作线程验证覆盖GetDesc，其余槽位的对应参数及COM/GPU行为仍待逐项验收。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
     },
     {
       "id": "别名:mmp::HookEffectAddRefPF:e13bb8ded3b2",
@@ -4967,7 +4967,7 @@
         "build/legacy-memory-contract/mms-effect-loader-lock-20261117/summary.json: 公共安装路径五类模块查询不持有注册表锁；真实DLL卸载查询通过，三个CTest和54项矩阵通过。",
         "src/plugins/legacy_effect_vtable.cpp 与 legacy_mmd_plugin.cpp：79个HookEffect派发入口进入安装者/代码所有者的场景边界；双包逆序退出、拒绝时转发原生函数、异常取消与延迟退役。24项实际免JSON加载器场景及3项Effect专项通过，证据build/legacy-memory-contract/mms-effect-scene-20261118/summary.json"
       ],
-      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项已在D3DX32/43真实对象上执行重点有效路径并检查结果。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 Effect边界仍要求已有共同历史迁移绑定，普通启动未启用；场景门禁拒绝和异线程调用转发原生Effect方法，不执行不具备合法场景边界的替换回调。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
+      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项已在D3DX32/43真实对象上执行重点有效路径并检查结果。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 2026-11-30：普通与迁移启动的Effect回调均接入场景边界。获准工作线程回调可读冻结CPU投影，私有改写丢弃并退役相关所有者；已缓存根无法刷新时转发原生方法。本轮真实工作线程验证覆盖GetDesc，其余槽位的对应参数及COM/GPU行为仍待逐项验收。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
     },
     {
       "id": "别名:mmp::HookEffectReleasePF:6e82f2793845",
@@ -5006,7 +5006,7 @@
         "build/legacy-memory-contract/mms-effect-loader-lock-20261117/summary.json: 公共安装路径五类模块查询不持有注册表锁；真实DLL卸载查询通过，三个CTest和54项矩阵通过。",
         "src/plugins/legacy_effect_vtable.cpp 与 legacy_mmd_plugin.cpp：79个HookEffect派发入口进入安装者/代码所有者的场景边界；双包逆序退出、拒绝时转发原生函数、异常取消与延迟退役。24项实际免JSON加载器场景及3项Effect专项通过，证据build/legacy-memory-contract/mms-effect-scene-20261118/summary.json"
       ],
-      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项已在D3DX32/43真实对象上执行重点有效路径并检查结果。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 Effect边界仍要求已有共同历史迁移绑定，普通启动未启用；场景门禁拒绝和异线程调用转发原生Effect方法，不执行不具备合法场景边界的替换回调。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
+      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项已在D3DX32/43真实对象上执行重点有效路径并检查结果。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 2026-11-30：普通与迁移启动的Effect回调均接入场景边界。获准工作线程回调可读冻结CPU投影，私有改写丢弃并退役相关所有者；已缓存根无法刷新时转发原生方法。本轮真实工作线程验证覆盖GetDesc，其余槽位的对应参数及COM/GPU行为仍待逐项验收。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
     },
     {
       "id": "别名:mmp::HookEffectGetDescPF:4089734e4090",
@@ -5043,9 +5043,10 @@
         "tests/plugins/legacy_effect_vtable_tests.cpp::Real：本项属于24个要求实际派发的接口；D3DX43和32均通过。",
         "build/legacy-memory-contract/mms-effect-supersession-20261117/summary.json：每安装者/槽位只保留最新替换，过期回调不复活，旧模块及时释放；已在途的过期回调及跨插件两方保持到返回。",
         "build/legacy-memory-contract/mms-effect-loader-lock-20261117/summary.json: 公共安装路径五类模块查询不持有注册表锁；真实DLL卸载查询通过，三个CTest和54项矩阵通过。",
-        "src/plugins/legacy_effect_vtable.cpp 与 legacy_mmd_plugin.cpp：79个HookEffect派发入口进入安装者/代码所有者的场景边界；双包逆序退出、拒绝时转发原生函数、异常取消与延迟退役。24项实际免JSON加载器场景及3项Effect专项通过，证据build/legacy-memory-contract/mms-effect-scene-20261118/summary.json"
+        "src/plugins/legacy_effect_vtable.cpp 与 legacy_mmd_plugin.cpp：79个HookEffect派发入口进入安装者/代码所有者的场景边界；双包逆序退出、拒绝时转发原生函数、异常取消与延迟退役。24项实际免JSON加载器场景及3项Effect专项通过，证据build/legacy-memory-contract/mms-effect-scene-20261118/summary.json",
+        "build/legacy-effect-worker-20261130/verification.json：普通/迁移的真实D3DX GetDesc工作线程18项与编译边界36项通过，实际参考头getter验证独立CPU投影、递归冻结代、同代地址、旧池释放、同帧草稿、UI提交后立即读取、拒绝私有写入且宿主/历史不变，以及安装者/代码所有者替换、停止、关闭和卸载保活。其余线程的任意实时读写与mesh COM未实现。"
       ],
-      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项已在D3DX32/43真实对象上执行重点有效路径并检查结果。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 Effect边界仍要求已有共同历史迁移绑定，普通启动未启用；场景门禁拒绝和异线程调用转发原生Effect方法，不执行不具备合法场景边界的替换回调。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
+      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项已在D3DX32/43真实对象上执行重点有效路径并检查结果。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 2026-11-30：普通与迁移启动的Effect回调均接入场景边界。获准工作线程回调可读冻结CPU投影，私有改写丢弃并退役相关所有者；已缓存根无法刷新时转发原生方法。本轮真实工作线程验证覆盖GetDesc，其余槽位的对应参数及COM/GPU行为仍待逐项验收。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
     },
     {
       "id": "别名:mmp::HookEffectGetParameterDescPF:daef085f114f",
@@ -5083,7 +5084,7 @@
         "build/legacy-memory-contract/mms-effect-loader-lock-20261117/summary.json: 公共安装路径五类模块查询不持有注册表锁；真实DLL卸载查询通过，三个CTest和54项矩阵通过。",
         "src/plugins/legacy_effect_vtable.cpp 与 legacy_mmd_plugin.cpp：79个HookEffect派发入口进入安装者/代码所有者的场景边界；双包逆序退出、拒绝时转发原生函数、异常取消与延迟退役。24项实际免JSON加载器场景及3项Effect专项通过，证据build/legacy-memory-contract/mms-effect-scene-20261118/summary.json"
       ],
-      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 Effect边界仍要求已有共同历史迁移绑定，普通启动未启用；场景门禁拒绝和异线程调用转发原生Effect方法，不执行不具备合法场景边界的替换回调。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
+      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 2026-11-30：普通与迁移启动的Effect回调均接入场景边界。获准工作线程回调可读冻结CPU投影，私有改写丢弃并退役相关所有者；已缓存根无法刷新时转发原生方法。本轮真实工作线程验证覆盖GetDesc，其余槽位的对应参数及COM/GPU行为仍待逐项验收。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
     },
     {
       "id": "别名:mmp::HookEffectGetTechniqueDescPF:67ca5ed0dbe0",
@@ -5121,7 +5122,7 @@
         "build/legacy-memory-contract/mms-effect-loader-lock-20261117/summary.json: 公共安装路径五类模块查询不持有注册表锁；真实DLL卸载查询通过，三个CTest和54项矩阵通过。",
         "src/plugins/legacy_effect_vtable.cpp 与 legacy_mmd_plugin.cpp：79个HookEffect派发入口进入安装者/代码所有者的场景边界；双包逆序退出、拒绝时转发原生函数、异常取消与延迟退役。24项实际免JSON加载器场景及3项Effect专项通过，证据build/legacy-memory-contract/mms-effect-scene-20261118/summary.json"
       ],
-      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 Effect边界仍要求已有共同历史迁移绑定，普通启动未启用；场景门禁拒绝和异线程调用转发原生Effect方法，不执行不具备合法场景边界的替换回调。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
+      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 2026-11-30：普通与迁移启动的Effect回调均接入场景边界。获准工作线程回调可读冻结CPU投影，私有改写丢弃并退役相关所有者；已缓存根无法刷新时转发原生方法。本轮真实工作线程验证覆盖GetDesc，其余槽位的对应参数及COM/GPU行为仍待逐项验收。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
     },
     {
       "id": "别名:mmp::HookEffectGetPassDescPF:87455f56b6ac",
@@ -5159,7 +5160,7 @@
         "build/legacy-memory-contract/mms-effect-loader-lock-20261117/summary.json: 公共安装路径五类模块查询不持有注册表锁；真实DLL卸载查询通过，三个CTest和54项矩阵通过。",
         "src/plugins/legacy_effect_vtable.cpp 与 legacy_mmd_plugin.cpp：79个HookEffect派发入口进入安装者/代码所有者的场景边界；双包逆序退出、拒绝时转发原生函数、异常取消与延迟退役。24项实际免JSON加载器场景及3项Effect专项通过，证据build/legacy-memory-contract/mms-effect-scene-20261118/summary.json"
       ],
-      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 Effect边界仍要求已有共同历史迁移绑定，普通启动未启用；场景门禁拒绝和异线程调用转发原生Effect方法，不执行不具备合法场景边界的替换回调。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
+      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 2026-11-30：普通与迁移启动的Effect回调均接入场景边界。获准工作线程回调可读冻结CPU投影，私有改写丢弃并退役相关所有者；已缓存根无法刷新时转发原生方法。本轮真实工作线程验证覆盖GetDesc，其余槽位的对应参数及COM/GPU行为仍待逐项验收。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
     },
     {
       "id": "别名:mmp::HookEffectGetFunctionDescPF:81a3e15c096b",
@@ -5197,7 +5198,7 @@
         "build/legacy-memory-contract/mms-effect-loader-lock-20261117/summary.json: 公共安装路径五类模块查询不持有注册表锁；真实DLL卸载查询通过，三个CTest和54项矩阵通过。",
         "src/plugins/legacy_effect_vtable.cpp 与 legacy_mmd_plugin.cpp：79个HookEffect派发入口进入安装者/代码所有者的场景边界；双包逆序退出、拒绝时转发原生函数、异常取消与延迟退役。24项实际免JSON加载器场景及3项Effect专项通过，证据build/legacy-memory-contract/mms-effect-scene-20261118/summary.json"
       ],
-      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 Effect边界仍要求已有共同历史迁移绑定，普通启动未启用；场景门禁拒绝和异线程调用转发原生Effect方法，不执行不具备合法场景边界的替换回调。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
+      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 2026-11-30：普通与迁移启动的Effect回调均接入场景边界。获准工作线程回调可读冻结CPU投影，私有改写丢弃并退役相关所有者；已缓存根无法刷新时转发原生方法。本轮真实工作线程验证覆盖GetDesc，其余槽位的对应参数及COM/GPU行为仍待逐项验收。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
     },
     {
       "id": "别名:mmp::HookEffectGetParameterPF:1284dfd4d534",
@@ -5235,7 +5236,7 @@
         "build/legacy-memory-contract/mms-effect-loader-lock-20261117/summary.json: 公共安装路径五类模块查询不持有注册表锁；真实DLL卸载查询通过，三个CTest和54项矩阵通过。",
         "src/plugins/legacy_effect_vtable.cpp 与 legacy_mmd_plugin.cpp：79个HookEffect派发入口进入安装者/代码所有者的场景边界；双包逆序退出、拒绝时转发原生函数、异常取消与延迟退役。24项实际免JSON加载器场景及3项Effect专项通过，证据build/legacy-memory-contract/mms-effect-scene-20261118/summary.json"
       ],
-      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 Effect边界仍要求已有共同历史迁移绑定，普通启动未启用；场景门禁拒绝和异线程调用转发原生Effect方法，不执行不具备合法场景边界的替换回调。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
+      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 2026-11-30：普通与迁移启动的Effect回调均接入场景边界。获准工作线程回调可读冻结CPU投影，私有改写丢弃并退役相关所有者；已缓存根无法刷新时转发原生方法。本轮真实工作线程验证覆盖GetDesc，其余槽位的对应参数及COM/GPU行为仍待逐项验收。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
     },
     {
       "id": "别名:mmp::HookEffectGetParameterByNamePF:14d3bf466f6a",
@@ -5274,7 +5275,7 @@
         "build/legacy-memory-contract/mms-effect-loader-lock-20261117/summary.json: 公共安装路径五类模块查询不持有注册表锁；真实DLL卸载查询通过，三个CTest和54项矩阵通过。",
         "src/plugins/legacy_effect_vtable.cpp 与 legacy_mmd_plugin.cpp：79个HookEffect派发入口进入安装者/代码所有者的场景边界；双包逆序退出、拒绝时转发原生函数、异常取消与延迟退役。24项实际免JSON加载器场景及3项Effect专项通过，证据build/legacy-memory-contract/mms-effect-scene-20261118/summary.json"
       ],
-      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项已在D3DX32/43真实对象上执行重点有效路径并检查结果。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 Effect边界仍要求已有共同历史迁移绑定，普通启动未启用；场景门禁拒绝和异线程调用转发原生Effect方法，不执行不具备合法场景边界的替换回调。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
+      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项已在D3DX32/43真实对象上执行重点有效路径并检查结果。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 2026-11-30：普通与迁移启动的Effect回调均接入场景边界。获准工作线程回调可读冻结CPU投影，私有改写丢弃并退役相关所有者；已缓存根无法刷新时转发原生方法。本轮真实工作线程验证覆盖GetDesc，其余槽位的对应参数及COM/GPU行为仍待逐项验收。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
     },
     {
       "id": "别名:mmp::HookEffectGetParameterBySemanticPF:cf9c68bdf04e",
@@ -5312,7 +5313,7 @@
         "build/legacy-memory-contract/mms-effect-loader-lock-20261117/summary.json: 公共安装路径五类模块查询不持有注册表锁；真实DLL卸载查询通过，三个CTest和54项矩阵通过。",
         "src/plugins/legacy_effect_vtable.cpp 与 legacy_mmd_plugin.cpp：79个HookEffect派发入口进入安装者/代码所有者的场景边界；双包逆序退出、拒绝时转发原生函数、异常取消与延迟退役。24项实际免JSON加载器场景及3项Effect专项通过，证据build/legacy-memory-contract/mms-effect-scene-20261118/summary.json"
       ],
-      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 Effect边界仍要求已有共同历史迁移绑定，普通启动未启用；场景门禁拒绝和异线程调用转发原生Effect方法，不执行不具备合法场景边界的替换回调。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
+      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 2026-11-30：普通与迁移启动的Effect回调均接入场景边界。获准工作线程回调可读冻结CPU投影，私有改写丢弃并退役相关所有者；已缓存根无法刷新时转发原生方法。本轮真实工作线程验证覆盖GetDesc，其余槽位的对应参数及COM/GPU行为仍待逐项验收。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
     },
     {
       "id": "别名:mmp::HookEffectGetParameterElementPF:b5c274259aa3",
@@ -5350,7 +5351,7 @@
         "build/legacy-memory-contract/mms-effect-loader-lock-20261117/summary.json: 公共安装路径五类模块查询不持有注册表锁；真实DLL卸载查询通过，三个CTest和54项矩阵通过。",
         "src/plugins/legacy_effect_vtable.cpp 与 legacy_mmd_plugin.cpp：79个HookEffect派发入口进入安装者/代码所有者的场景边界；双包逆序退出、拒绝时转发原生函数、异常取消与延迟退役。24项实际免JSON加载器场景及3项Effect专项通过，证据build/legacy-memory-contract/mms-effect-scene-20261118/summary.json"
       ],
-      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 Effect边界仍要求已有共同历史迁移绑定，普通启动未启用；场景门禁拒绝和异线程调用转发原生Effect方法，不执行不具备合法场景边界的替换回调。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
+      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 2026-11-30：普通与迁移启动的Effect回调均接入场景边界。获准工作线程回调可读冻结CPU投影，私有改写丢弃并退役相关所有者；已缓存根无法刷新时转发原生方法。本轮真实工作线程验证覆盖GetDesc，其余槽位的对应参数及COM/GPU行为仍待逐项验收。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
     },
     {
       "id": "别名:mmp::HookEffectGetTechniquePF:448cf3e34256",
@@ -5388,7 +5389,7 @@
         "build/legacy-memory-contract/mms-effect-loader-lock-20261117/summary.json: 公共安装路径五类模块查询不持有注册表锁；真实DLL卸载查询通过，三个CTest和54项矩阵通过。",
         "src/plugins/legacy_effect_vtable.cpp 与 legacy_mmd_plugin.cpp：79个HookEffect派发入口进入安装者/代码所有者的场景边界；双包逆序退出、拒绝时转发原生函数、异常取消与延迟退役。24项实际免JSON加载器场景及3项Effect专项通过，证据build/legacy-memory-contract/mms-effect-scene-20261118/summary.json"
       ],
-      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 Effect边界仍要求已有共同历史迁移绑定，普通启动未启用；场景门禁拒绝和异线程调用转发原生Effect方法，不执行不具备合法场景边界的替换回调。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
+      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 2026-11-30：普通与迁移启动的Effect回调均接入场景边界。获准工作线程回调可读冻结CPU投影，私有改写丢弃并退役相关所有者；已缓存根无法刷新时转发原生方法。本轮真实工作线程验证覆盖GetDesc，其余槽位的对应参数及COM/GPU行为仍待逐项验收。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
     },
     {
       "id": "别名:mmp::HookEffectGetTechniqueByNamePF:c9df0d36b62f",
@@ -5427,7 +5428,7 @@
         "build/legacy-memory-contract/mms-effect-loader-lock-20261117/summary.json: 公共安装路径五类模块查询不持有注册表锁；真实DLL卸载查询通过，三个CTest和54项矩阵通过。",
         "src/plugins/legacy_effect_vtable.cpp 与 legacy_mmd_plugin.cpp：79个HookEffect派发入口进入安装者/代码所有者的场景边界；双包逆序退出、拒绝时转发原生函数、异常取消与延迟退役。24项实际免JSON加载器场景及3项Effect专项通过，证据build/legacy-memory-contract/mms-effect-scene-20261118/summary.json"
       ],
-      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项已在D3DX32/43真实对象上执行重点有效路径并检查结果。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 Effect边界仍要求已有共同历史迁移绑定，普通启动未启用；场景门禁拒绝和异线程调用转发原生Effect方法，不执行不具备合法场景边界的替换回调。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
+      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项已在D3DX32/43真实对象上执行重点有效路径并检查结果。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 2026-11-30：普通与迁移启动的Effect回调均接入场景边界。获准工作线程回调可读冻结CPU投影，私有改写丢弃并退役相关所有者；已缓存根无法刷新时转发原生方法。本轮真实工作线程验证覆盖GetDesc，其余槽位的对应参数及COM/GPU行为仍待逐项验收。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
     },
     {
       "id": "别名:mmp::HookEffectGetPassPF:e39e1c2d1d8a",
@@ -5465,7 +5466,7 @@
         "build/legacy-memory-contract/mms-effect-loader-lock-20261117/summary.json: 公共安装路径五类模块查询不持有注册表锁；真实DLL卸载查询通过，三个CTest和54项矩阵通过。",
         "src/plugins/legacy_effect_vtable.cpp 与 legacy_mmd_plugin.cpp：79个HookEffect派发入口进入安装者/代码所有者的场景边界；双包逆序退出、拒绝时转发原生函数、异常取消与延迟退役。24项实际免JSON加载器场景及3项Effect专项通过，证据build/legacy-memory-contract/mms-effect-scene-20261118/summary.json"
       ],
-      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 Effect边界仍要求已有共同历史迁移绑定，普通启动未启用；场景门禁拒绝和异线程调用转发原生Effect方法，不执行不具备合法场景边界的替换回调。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
+      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 2026-11-30：普通与迁移启动的Effect回调均接入场景边界。获准工作线程回调可读冻结CPU投影，私有改写丢弃并退役相关所有者；已缓存根无法刷新时转发原生方法。本轮真实工作线程验证覆盖GetDesc，其余槽位的对应参数及COM/GPU行为仍待逐项验收。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
     },
     {
       "id": "别名:mmp::HookEffectGetPassByNamePF:c49ec3292b0f",
@@ -5503,7 +5504,7 @@
         "build/legacy-memory-contract/mms-effect-loader-lock-20261117/summary.json: 公共安装路径五类模块查询不持有注册表锁；真实DLL卸载查询通过，三个CTest和54项矩阵通过。",
         "src/plugins/legacy_effect_vtable.cpp 与 legacy_mmd_plugin.cpp：79个HookEffect派发入口进入安装者/代码所有者的场景边界；双包逆序退出、拒绝时转发原生函数、异常取消与延迟退役。24项实际免JSON加载器场景及3项Effect专项通过，证据build/legacy-memory-contract/mms-effect-scene-20261118/summary.json"
       ],
-      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 Effect边界仍要求已有共同历史迁移绑定，普通启动未启用；场景门禁拒绝和异线程调用转发原生Effect方法，不执行不具备合法场景边界的替换回调。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
+      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 2026-11-30：普通与迁移启动的Effect回调均接入场景边界。获准工作线程回调可读冻结CPU投影，私有改写丢弃并退役相关所有者；已缓存根无法刷新时转发原生方法。本轮真实工作线程验证覆盖GetDesc，其余槽位的对应参数及COM/GPU行为仍待逐项验收。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
     },
     {
       "id": "别名:mmp::HookEffectGetFunctionPF:0403d15ee79a",
@@ -5541,7 +5542,7 @@
         "build/legacy-memory-contract/mms-effect-loader-lock-20261117/summary.json: 公共安装路径五类模块查询不持有注册表锁；真实DLL卸载查询通过，三个CTest和54项矩阵通过。",
         "src/plugins/legacy_effect_vtable.cpp 与 legacy_mmd_plugin.cpp：79个HookEffect派发入口进入安装者/代码所有者的场景边界；双包逆序退出、拒绝时转发原生函数、异常取消与延迟退役。24项实际免JSON加载器场景及3项Effect专项通过，证据build/legacy-memory-contract/mms-effect-scene-20261118/summary.json"
       ],
-      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 Effect边界仍要求已有共同历史迁移绑定，普通启动未启用；场景门禁拒绝和异线程调用转发原生Effect方法，不执行不具备合法场景边界的替换回调。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
+      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 2026-11-30：普通与迁移启动的Effect回调均接入场景边界。获准工作线程回调可读冻结CPU投影，私有改写丢弃并退役相关所有者；已缓存根无法刷新时转发原生方法。本轮真实工作线程验证覆盖GetDesc，其余槽位的对应参数及COM/GPU行为仍待逐项验收。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
     },
     {
       "id": "别名:mmp::HookEffectGetFunctionByNamePF:e4d8f826e328",
@@ -5579,7 +5580,7 @@
         "build/legacy-memory-contract/mms-effect-loader-lock-20261117/summary.json: 公共安装路径五类模块查询不持有注册表锁；真实DLL卸载查询通过，三个CTest和54项矩阵通过。",
         "src/plugins/legacy_effect_vtable.cpp 与 legacy_mmd_plugin.cpp：79个HookEffect派发入口进入安装者/代码所有者的场景边界；双包逆序退出、拒绝时转发原生函数、异常取消与延迟退役。24项实际免JSON加载器场景及3项Effect专项通过，证据build/legacy-memory-contract/mms-effect-scene-20261118/summary.json"
       ],
-      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 Effect边界仍要求已有共同历史迁移绑定，普通启动未启用；场景门禁拒绝和异线程调用转发原生Effect方法，不执行不具备合法场景边界的替换回调。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
+      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 2026-11-30：普通与迁移启动的Effect回调均接入场景边界。获准工作线程回调可读冻结CPU投影，私有改写丢弃并退役相关所有者；已缓存根无法刷新时转发原生方法。本轮真实工作线程验证覆盖GetDesc，其余槽位的对应参数及COM/GPU行为仍待逐项验收。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
     },
     {
       "id": "别名:mmp::HookEffectGetAnnotationPF:690a62696079",
@@ -5617,7 +5618,7 @@
         "build/legacy-memory-contract/mms-effect-loader-lock-20261117/summary.json: 公共安装路径五类模块查询不持有注册表锁；真实DLL卸载查询通过，三个CTest和54项矩阵通过。",
         "src/plugins/legacy_effect_vtable.cpp 与 legacy_mmd_plugin.cpp：79个HookEffect派发入口进入安装者/代码所有者的场景边界；双包逆序退出、拒绝时转发原生函数、异常取消与延迟退役。24项实际免JSON加载器场景及3项Effect专项通过，证据build/legacy-memory-contract/mms-effect-scene-20261118/summary.json"
       ],
-      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 Effect边界仍要求已有共同历史迁移绑定，普通启动未启用；场景门禁拒绝和异线程调用转发原生Effect方法，不执行不具备合法场景边界的替换回调。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
+      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 2026-11-30：普通与迁移启动的Effect回调均接入场景边界。获准工作线程回调可读冻结CPU投影，私有改写丢弃并退役相关所有者；已缓存根无法刷新时转发原生方法。本轮真实工作线程验证覆盖GetDesc，其余槽位的对应参数及COM/GPU行为仍待逐项验收。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
     },
     {
       "id": "别名:mmp::HookEffectGetAnnotationByNamePF:cddb13ff64e2",
@@ -5655,7 +5656,7 @@
         "build/legacy-memory-contract/mms-effect-loader-lock-20261117/summary.json: 公共安装路径五类模块查询不持有注册表锁；真实DLL卸载查询通过，三个CTest和54项矩阵通过。",
         "src/plugins/legacy_effect_vtable.cpp 与 legacy_mmd_plugin.cpp：79个HookEffect派发入口进入安装者/代码所有者的场景边界；双包逆序退出、拒绝时转发原生函数、异常取消与延迟退役。24项实际免JSON加载器场景及3项Effect专项通过，证据build/legacy-memory-contract/mms-effect-scene-20261118/summary.json"
       ],
-      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 Effect边界仍要求已有共同历史迁移绑定，普通启动未启用；场景门禁拒绝和异线程调用转发原生Effect方法，不执行不具备合法场景边界的替换回调。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
+      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 2026-11-30：普通与迁移启动的Effect回调均接入场景边界。获准工作线程回调可读冻结CPU投影，私有改写丢弃并退役相关所有者；已缓存根无法刷新时转发原生方法。本轮真实工作线程验证覆盖GetDesc，其余槽位的对应参数及COM/GPU行为仍待逐项验收。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
     },
     {
       "id": "别名:mmp::HookEffectSetValuePF:d4eec1f4ef54",
@@ -5693,7 +5694,7 @@
         "build/legacy-memory-contract/mms-effect-loader-lock-20261117/summary.json: 公共安装路径五类模块查询不持有注册表锁；真实DLL卸载查询通过，三个CTest和54项矩阵通过。",
         "src/plugins/legacy_effect_vtable.cpp 与 legacy_mmd_plugin.cpp：79个HookEffect派发入口进入安装者/代码所有者的场景边界；双包逆序退出、拒绝时转发原生函数、异常取消与延迟退役。24项实际免JSON加载器场景及3项Effect专项通过，证据build/legacy-memory-contract/mms-effect-scene-20261118/summary.json"
       ],
-      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 Effect边界仍要求已有共同历史迁移绑定，普通启动未启用；场景门禁拒绝和异线程调用转发原生Effect方法，不执行不具备合法场景边界的替换回调。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
+      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 2026-11-30：普通与迁移启动的Effect回调均接入场景边界。获准工作线程回调可读冻结CPU投影，私有改写丢弃并退役相关所有者；已缓存根无法刷新时转发原生方法。本轮真实工作线程验证覆盖GetDesc，其余槽位的对应参数及COM/GPU行为仍待逐项验收。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
     },
     {
       "id": "别名:mmp::HookEffectGetValuePF:4055baafb45f",
@@ -5731,7 +5732,7 @@
         "build/legacy-memory-contract/mms-effect-loader-lock-20261117/summary.json: 公共安装路径五类模块查询不持有注册表锁；真实DLL卸载查询通过，三个CTest和54项矩阵通过。",
         "src/plugins/legacy_effect_vtable.cpp 与 legacy_mmd_plugin.cpp：79个HookEffect派发入口进入安装者/代码所有者的场景边界；双包逆序退出、拒绝时转发原生函数、异常取消与延迟退役。24项实际免JSON加载器场景及3项Effect专项通过，证据build/legacy-memory-contract/mms-effect-scene-20261118/summary.json"
       ],
-      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 Effect边界仍要求已有共同历史迁移绑定，普通启动未启用；场景门禁拒绝和异线程调用转发原生Effect方法，不执行不具备合法场景边界的替换回调。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
+      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 2026-11-30：普通与迁移启动的Effect回调均接入场景边界。获准工作线程回调可读冻结CPU投影，私有改写丢弃并退役相关所有者；已缓存根无法刷新时转发原生方法。本轮真实工作线程验证覆盖GetDesc，其余槽位的对应参数及COM/GPU行为仍待逐项验收。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
     },
     {
       "id": "别名:mmp::HookEffectSetBoolPF:56c0464bbbf9",
@@ -5769,7 +5770,7 @@
         "build/legacy-memory-contract/mms-effect-loader-lock-20261117/summary.json: 公共安装路径五类模块查询不持有注册表锁；真实DLL卸载查询通过，三个CTest和54项矩阵通过。",
         "src/plugins/legacy_effect_vtable.cpp 与 legacy_mmd_plugin.cpp：79个HookEffect派发入口进入安装者/代码所有者的场景边界；双包逆序退出、拒绝时转发原生函数、异常取消与延迟退役。24项实际免JSON加载器场景及3项Effect专项通过，证据build/legacy-memory-contract/mms-effect-scene-20261118/summary.json"
       ],
-      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 Effect边界仍要求已有共同历史迁移绑定，普通启动未启用；场景门禁拒绝和异线程调用转发原生Effect方法，不执行不具备合法场景边界的替换回调。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
+      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 2026-11-30：普通与迁移启动的Effect回调均接入场景边界。获准工作线程回调可读冻结CPU投影，私有改写丢弃并退役相关所有者；已缓存根无法刷新时转发原生方法。本轮真实工作线程验证覆盖GetDesc，其余槽位的对应参数及COM/GPU行为仍待逐项验收。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
     },
     {
       "id": "别名:mmp::HookEffectGetBoolPF:4042cb384525",
@@ -5807,7 +5808,7 @@
         "build/legacy-memory-contract/mms-effect-loader-lock-20261117/summary.json: 公共安装路径五类模块查询不持有注册表锁；真实DLL卸载查询通过，三个CTest和54项矩阵通过。",
         "src/plugins/legacy_effect_vtable.cpp 与 legacy_mmd_plugin.cpp：79个HookEffect派发入口进入安装者/代码所有者的场景边界；双包逆序退出、拒绝时转发原生函数、异常取消与延迟退役。24项实际免JSON加载器场景及3项Effect专项通过，证据build/legacy-memory-contract/mms-effect-scene-20261118/summary.json"
       ],
-      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 Effect边界仍要求已有共同历史迁移绑定，普通启动未启用；场景门禁拒绝和异线程调用转发原生Effect方法，不执行不具备合法场景边界的替换回调。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
+      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 2026-11-30：普通与迁移启动的Effect回调均接入场景边界。获准工作线程回调可读冻结CPU投影，私有改写丢弃并退役相关所有者；已缓存根无法刷新时转发原生方法。本轮真实工作线程验证覆盖GetDesc，其余槽位的对应参数及COM/GPU行为仍待逐项验收。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
     },
     {
       "id": "别名:mmp::HookEffectSetBoolArrayPF:aaca1679d4ad",
@@ -5845,7 +5846,7 @@
         "build/legacy-memory-contract/mms-effect-loader-lock-20261117/summary.json: 公共安装路径五类模块查询不持有注册表锁；真实DLL卸载查询通过，三个CTest和54项矩阵通过。",
         "src/plugins/legacy_effect_vtable.cpp 与 legacy_mmd_plugin.cpp：79个HookEffect派发入口进入安装者/代码所有者的场景边界；双包逆序退出、拒绝时转发原生函数、异常取消与延迟退役。24项实际免JSON加载器场景及3项Effect专项通过，证据build/legacy-memory-contract/mms-effect-scene-20261118/summary.json"
       ],
-      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 Effect边界仍要求已有共同历史迁移绑定，普通启动未启用；场景门禁拒绝和异线程调用转发原生Effect方法，不执行不具备合法场景边界的替换回调。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
+      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 2026-11-30：普通与迁移启动的Effect回调均接入场景边界。获准工作线程回调可读冻结CPU投影，私有改写丢弃并退役相关所有者；已缓存根无法刷新时转发原生方法。本轮真实工作线程验证覆盖GetDesc，其余槽位的对应参数及COM/GPU行为仍待逐项验收。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
     },
     {
       "id": "别名:mmp::HookEffectGetBoolArrayPF:415a8fe7e5b7",
@@ -5883,7 +5884,7 @@
         "build/legacy-memory-contract/mms-effect-loader-lock-20261117/summary.json: 公共安装路径五类模块查询不持有注册表锁；真实DLL卸载查询通过，三个CTest和54项矩阵通过。",
         "src/plugins/legacy_effect_vtable.cpp 与 legacy_mmd_plugin.cpp：79个HookEffect派发入口进入安装者/代码所有者的场景边界；双包逆序退出、拒绝时转发原生函数、异常取消与延迟退役。24项实际免JSON加载器场景及3项Effect专项通过，证据build/legacy-memory-contract/mms-effect-scene-20261118/summary.json"
       ],
-      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 Effect边界仍要求已有共同历史迁移绑定，普通启动未启用；场景门禁拒绝和异线程调用转发原生Effect方法，不执行不具备合法场景边界的替换回调。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
+      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 2026-11-30：普通与迁移启动的Effect回调均接入场景边界。获准工作线程回调可读冻结CPU投影，私有改写丢弃并退役相关所有者；已缓存根无法刷新时转发原生方法。本轮真实工作线程验证覆盖GetDesc，其余槽位的对应参数及COM/GPU行为仍待逐项验收。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
     },
     {
       "id": "别名:mmp::HookEffectSetIntPF:dd60c319ecde",
@@ -5921,7 +5922,7 @@
         "build/legacy-memory-contract/mms-effect-loader-lock-20261117/summary.json: 公共安装路径五类模块查询不持有注册表锁；真实DLL卸载查询通过，三个CTest和54项矩阵通过。",
         "src/plugins/legacy_effect_vtable.cpp 与 legacy_mmd_plugin.cpp：79个HookEffect派发入口进入安装者/代码所有者的场景边界；双包逆序退出、拒绝时转发原生函数、异常取消与延迟退役。24项实际免JSON加载器场景及3项Effect专项通过，证据build/legacy-memory-contract/mms-effect-scene-20261118/summary.json"
       ],
-      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 Effect边界仍要求已有共同历史迁移绑定，普通启动未启用；场景门禁拒绝和异线程调用转发原生Effect方法，不执行不具备合法场景边界的替换回调。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
+      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 2026-11-30：普通与迁移启动的Effect回调均接入场景边界。获准工作线程回调可读冻结CPU投影，私有改写丢弃并退役相关所有者；已缓存根无法刷新时转发原生方法。本轮真实工作线程验证覆盖GetDesc，其余槽位的对应参数及COM/GPU行为仍待逐项验收。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
     },
     {
       "id": "别名:mmp::HookEffectGetIntPF:d64dc66f3dbf",
@@ -5959,7 +5960,7 @@
         "build/legacy-memory-contract/mms-effect-loader-lock-20261117/summary.json: 公共安装路径五类模块查询不持有注册表锁；真实DLL卸载查询通过，三个CTest和54项矩阵通过。",
         "src/plugins/legacy_effect_vtable.cpp 与 legacy_mmd_plugin.cpp：79个HookEffect派发入口进入安装者/代码所有者的场景边界；双包逆序退出、拒绝时转发原生函数、异常取消与延迟退役。24项实际免JSON加载器场景及3项Effect专项通过，证据build/legacy-memory-contract/mms-effect-scene-20261118/summary.json"
       ],
-      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 Effect边界仍要求已有共同历史迁移绑定，普通启动未启用；场景门禁拒绝和异线程调用转发原生Effect方法，不执行不具备合法场景边界的替换回调。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
+      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 2026-11-30：普通与迁移启动的Effect回调均接入场景边界。获准工作线程回调可读冻结CPU投影，私有改写丢弃并退役相关所有者；已缓存根无法刷新时转发原生方法。本轮真实工作线程验证覆盖GetDesc，其余槽位的对应参数及COM/GPU行为仍待逐项验收。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
     },
     {
       "id": "别名:mmp::HookEffectSetIntArrayPF:9c9203ea4c1e",
@@ -5997,7 +5998,7 @@
         "build/legacy-memory-contract/mms-effect-loader-lock-20261117/summary.json: 公共安装路径五类模块查询不持有注册表锁；真实DLL卸载查询通过，三个CTest和54项矩阵通过。",
         "src/plugins/legacy_effect_vtable.cpp 与 legacy_mmd_plugin.cpp：79个HookEffect派发入口进入安装者/代码所有者的场景边界；双包逆序退出、拒绝时转发原生函数、异常取消与延迟退役。24项实际免JSON加载器场景及3项Effect专项通过，证据build/legacy-memory-contract/mms-effect-scene-20261118/summary.json"
       ],
-      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 Effect边界仍要求已有共同历史迁移绑定，普通启动未启用；场景门禁拒绝和异线程调用转发原生Effect方法，不执行不具备合法场景边界的替换回调。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
+      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 2026-11-30：普通与迁移启动的Effect回调均接入场景边界。获准工作线程回调可读冻结CPU投影，私有改写丢弃并退役相关所有者；已缓存根无法刷新时转发原生方法。本轮真实工作线程验证覆盖GetDesc，其余槽位的对应参数及COM/GPU行为仍待逐项验收。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
     },
     {
       "id": "别名:mmp::HookEffectGetIntArrayPF:63ae430f20e8",
@@ -6035,7 +6036,7 @@
         "build/legacy-memory-contract/mms-effect-loader-lock-20261117/summary.json: 公共安装路径五类模块查询不持有注册表锁；真实DLL卸载查询通过，三个CTest和54项矩阵通过。",
         "src/plugins/legacy_effect_vtable.cpp 与 legacy_mmd_plugin.cpp：79个HookEffect派发入口进入安装者/代码所有者的场景边界；双包逆序退出、拒绝时转发原生函数、异常取消与延迟退役。24项实际免JSON加载器场景及3项Effect专项通过，证据build/legacy-memory-contract/mms-effect-scene-20261118/summary.json"
       ],
-      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 Effect边界仍要求已有共同历史迁移绑定，普通启动未启用；场景门禁拒绝和异线程调用转发原生Effect方法，不执行不具备合法场景边界的替换回调。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
+      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 2026-11-30：普通与迁移启动的Effect回调均接入场景边界。获准工作线程回调可读冻结CPU投影，私有改写丢弃并退役相关所有者；已缓存根无法刷新时转发原生方法。本轮真实工作线程验证覆盖GetDesc，其余槽位的对应参数及COM/GPU行为仍待逐项验收。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
     },
     {
       "id": "别名:mmp::HookEffectSetFloatPF:2e5dcecb2053",
@@ -6074,7 +6075,7 @@
         "build/legacy-memory-contract/mms-effect-loader-lock-20261117/summary.json: 公共安装路径五类模块查询不持有注册表锁；真实DLL卸载查询通过，三个CTest和54项矩阵通过。",
         "src/plugins/legacy_effect_vtable.cpp 与 legacy_mmd_plugin.cpp：79个HookEffect派发入口进入安装者/代码所有者的场景边界；双包逆序退出、拒绝时转发原生函数、异常取消与延迟退役。24项实际免JSON加载器场景及3项Effect专项通过，证据build/legacy-memory-contract/mms-effect-scene-20261118/summary.json"
       ],
-      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项已在D3DX32/43真实对象上执行重点有效路径并检查结果。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 Effect边界仍要求已有共同历史迁移绑定，普通启动未启用；场景门禁拒绝和异线程调用转发原生Effect方法，不执行不具备合法场景边界的替换回调。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
+      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项已在D3DX32/43真实对象上执行重点有效路径并检查结果。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 2026-11-30：普通与迁移启动的Effect回调均接入场景边界。获准工作线程回调可读冻结CPU投影，私有改写丢弃并退役相关所有者；已缓存根无法刷新时转发原生方法。本轮真实工作线程验证覆盖GetDesc，其余槽位的对应参数及COM/GPU行为仍待逐项验收。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
     },
     {
       "id": "别名:mmp::HookEffectGetFloatPF:bcd0edee1c92",
@@ -6113,7 +6114,7 @@
         "build/legacy-memory-contract/mms-effect-loader-lock-20261117/summary.json: 公共安装路径五类模块查询不持有注册表锁；真实DLL卸载查询通过，三个CTest和54项矩阵通过。",
         "src/plugins/legacy_effect_vtable.cpp 与 legacy_mmd_plugin.cpp：79个HookEffect派发入口进入安装者/代码所有者的场景边界；双包逆序退出、拒绝时转发原生函数、异常取消与延迟退役。24项实际免JSON加载器场景及3项Effect专项通过，证据build/legacy-memory-contract/mms-effect-scene-20261118/summary.json"
       ],
-      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项已在D3DX32/43真实对象上执行重点有效路径并检查结果。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 Effect边界仍要求已有共同历史迁移绑定，普通启动未启用；场景门禁拒绝和异线程调用转发原生Effect方法，不执行不具备合法场景边界的替换回调。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
+      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项已在D3DX32/43真实对象上执行重点有效路径并检查结果。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 2026-11-30：普通与迁移启动的Effect回调均接入场景边界。获准工作线程回调可读冻结CPU投影，私有改写丢弃并退役相关所有者；已缓存根无法刷新时转发原生方法。本轮真实工作线程验证覆盖GetDesc，其余槽位的对应参数及COM/GPU行为仍待逐项验收。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
     },
     {
       "id": "别名:mmp::HookEffectSetFloatArrayPF:fb888661f14a",
@@ -6151,7 +6152,7 @@
         "build/legacy-memory-contract/mms-effect-loader-lock-20261117/summary.json: 公共安装路径五类模块查询不持有注册表锁；真实DLL卸载查询通过，三个CTest和54项矩阵通过。",
         "src/plugins/legacy_effect_vtable.cpp 与 legacy_mmd_plugin.cpp：79个HookEffect派发入口进入安装者/代码所有者的场景边界；双包逆序退出、拒绝时转发原生函数、异常取消与延迟退役。24项实际免JSON加载器场景及3项Effect专项通过，证据build/legacy-memory-contract/mms-effect-scene-20261118/summary.json"
       ],
-      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 Effect边界仍要求已有共同历史迁移绑定，普通启动未启用；场景门禁拒绝和异线程调用转发原生Effect方法，不执行不具备合法场景边界的替换回调。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
+      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 2026-11-30：普通与迁移启动的Effect回调均接入场景边界。获准工作线程回调可读冻结CPU投影，私有改写丢弃并退役相关所有者；已缓存根无法刷新时转发原生方法。本轮真实工作线程验证覆盖GetDesc，其余槽位的对应参数及COM/GPU行为仍待逐项验收。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
     },
     {
       "id": "别名:mmp::HookEffectGetFloatArrayPF:c6da86619fa6",
@@ -6189,7 +6190,7 @@
         "build/legacy-memory-contract/mms-effect-loader-lock-20261117/summary.json: 公共安装路径五类模块查询不持有注册表锁；真实DLL卸载查询通过，三个CTest和54项矩阵通过。",
         "src/plugins/legacy_effect_vtable.cpp 与 legacy_mmd_plugin.cpp：79个HookEffect派发入口进入安装者/代码所有者的场景边界；双包逆序退出、拒绝时转发原生函数、异常取消与延迟退役。24项实际免JSON加载器场景及3项Effect专项通过，证据build/legacy-memory-contract/mms-effect-scene-20261118/summary.json"
       ],
-      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 Effect边界仍要求已有共同历史迁移绑定，普通启动未启用；场景门禁拒绝和异线程调用转发原生Effect方法，不执行不具备合法场景边界的替换回调。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
+      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 2026-11-30：普通与迁移启动的Effect回调均接入场景边界。获准工作线程回调可读冻结CPU投影，私有改写丢弃并退役相关所有者；已缓存根无法刷新时转发原生方法。本轮真实工作线程验证覆盖GetDesc，其余槽位的对应参数及COM/GPU行为仍待逐项验收。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
     },
     {
       "id": "别名:mmp::HookEffectSetVectorPF:03bca83d55ab",
@@ -6227,7 +6228,7 @@
         "build/legacy-memory-contract/mms-effect-loader-lock-20261117/summary.json: 公共安装路径五类模块查询不持有注册表锁；真实DLL卸载查询通过，三个CTest和54项矩阵通过。",
         "src/plugins/legacy_effect_vtable.cpp 与 legacy_mmd_plugin.cpp：79个HookEffect派发入口进入安装者/代码所有者的场景边界；双包逆序退出、拒绝时转发原生函数、异常取消与延迟退役。24项实际免JSON加载器场景及3项Effect专项通过，证据build/legacy-memory-contract/mms-effect-scene-20261118/summary.json"
       ],
-      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 Effect边界仍要求已有共同历史迁移绑定，普通启动未启用；场景门禁拒绝和异线程调用转发原生Effect方法，不执行不具备合法场景边界的替换回调。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
+      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 2026-11-30：普通与迁移启动的Effect回调均接入场景边界。获准工作线程回调可读冻结CPU投影，私有改写丢弃并退役相关所有者；已缓存根无法刷新时转发原生方法。本轮真实工作线程验证覆盖GetDesc，其余槽位的对应参数及COM/GPU行为仍待逐项验收。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
     },
     {
       "id": "别名:mmp::HookEffectGetVectorPF:30319663578f",
@@ -6265,7 +6266,7 @@
         "build/legacy-memory-contract/mms-effect-loader-lock-20261117/summary.json: 公共安装路径五类模块查询不持有注册表锁；真实DLL卸载查询通过，三个CTest和54项矩阵通过。",
         "src/plugins/legacy_effect_vtable.cpp 与 legacy_mmd_plugin.cpp：79个HookEffect派发入口进入安装者/代码所有者的场景边界；双包逆序退出、拒绝时转发原生函数、异常取消与延迟退役。24项实际免JSON加载器场景及3项Effect专项通过，证据build/legacy-memory-contract/mms-effect-scene-20261118/summary.json"
       ],
-      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 Effect边界仍要求已有共同历史迁移绑定，普通启动未启用；场景门禁拒绝和异线程调用转发原生Effect方法，不执行不具备合法场景边界的替换回调。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
+      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 2026-11-30：普通与迁移启动的Effect回调均接入场景边界。获准工作线程回调可读冻结CPU投影，私有改写丢弃并退役相关所有者；已缓存根无法刷新时转发原生方法。本轮真实工作线程验证覆盖GetDesc，其余槽位的对应参数及COM/GPU行为仍待逐项验收。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
     },
     {
       "id": "别名:mmp::HookEffectSetVectorArrayPF:5808c6085731",
@@ -6303,7 +6304,7 @@
         "build/legacy-memory-contract/mms-effect-loader-lock-20261117/summary.json: 公共安装路径五类模块查询不持有注册表锁；真实DLL卸载查询通过，三个CTest和54项矩阵通过。",
         "src/plugins/legacy_effect_vtable.cpp 与 legacy_mmd_plugin.cpp：79个HookEffect派发入口进入安装者/代码所有者的场景边界；双包逆序退出、拒绝时转发原生函数、异常取消与延迟退役。24项实际免JSON加载器场景及3项Effect专项通过，证据build/legacy-memory-contract/mms-effect-scene-20261118/summary.json"
       ],
-      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 Effect边界仍要求已有共同历史迁移绑定，普通启动未启用；场景门禁拒绝和异线程调用转发原生Effect方法，不执行不具备合法场景边界的替换回调。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
+      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 2026-11-30：普通与迁移启动的Effect回调均接入场景边界。获准工作线程回调可读冻结CPU投影，私有改写丢弃并退役相关所有者；已缓存根无法刷新时转发原生方法。本轮真实工作线程验证覆盖GetDesc，其余槽位的对应参数及COM/GPU行为仍待逐项验收。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
     },
     {
       "id": "别名:mmp::HookEffectGetVectorArrayPF:0e28eded288a",
@@ -6341,7 +6342,7 @@
         "build/legacy-memory-contract/mms-effect-loader-lock-20261117/summary.json: 公共安装路径五类模块查询不持有注册表锁；真实DLL卸载查询通过，三个CTest和54项矩阵通过。",
         "src/plugins/legacy_effect_vtable.cpp 与 legacy_mmd_plugin.cpp：79个HookEffect派发入口进入安装者/代码所有者的场景边界；双包逆序退出、拒绝时转发原生函数、异常取消与延迟退役。24项实际免JSON加载器场景及3项Effect专项通过，证据build/legacy-memory-contract/mms-effect-scene-20261118/summary.json"
       ],
-      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 Effect边界仍要求已有共同历史迁移绑定，普通启动未启用；场景门禁拒绝和异线程调用转发原生Effect方法，不执行不具备合法场景边界的替换回调。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
+      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 2026-11-30：普通与迁移启动的Effect回调均接入场景边界。获准工作线程回调可读冻结CPU投影，私有改写丢弃并退役相关所有者；已缓存根无法刷新时转发原生方法。本轮真实工作线程验证覆盖GetDesc，其余槽位的对应参数及COM/GPU行为仍待逐项验收。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
     },
     {
       "id": "别名:mmp::HookEffectSetMatrixPF:11158443f91c",
@@ -6379,7 +6380,7 @@
         "build/legacy-memory-contract/mms-effect-loader-lock-20261117/summary.json: 公共安装路径五类模块查询不持有注册表锁；真实DLL卸载查询通过，三个CTest和54项矩阵通过。",
         "src/plugins/legacy_effect_vtable.cpp 与 legacy_mmd_plugin.cpp：79个HookEffect派发入口进入安装者/代码所有者的场景边界；双包逆序退出、拒绝时转发原生函数、异常取消与延迟退役。24项实际免JSON加载器场景及3项Effect专项通过，证据build/legacy-memory-contract/mms-effect-scene-20261118/summary.json"
       ],
-      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 Effect边界仍要求已有共同历史迁移绑定，普通启动未启用；场景门禁拒绝和异线程调用转发原生Effect方法，不执行不具备合法场景边界的替换回调。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
+      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 2026-11-30：普通与迁移启动的Effect回调均接入场景边界。获准工作线程回调可读冻结CPU投影，私有改写丢弃并退役相关所有者；已缓存根无法刷新时转发原生方法。本轮真实工作线程验证覆盖GetDesc，其余槽位的对应参数及COM/GPU行为仍待逐项验收。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
     },
     {
       "id": "别名:mmp::HookEffectGetMatrixPF:ae5877a81285",
@@ -6417,7 +6418,7 @@
         "build/legacy-memory-contract/mms-effect-loader-lock-20261117/summary.json: 公共安装路径五类模块查询不持有注册表锁；真实DLL卸载查询通过，三个CTest和54项矩阵通过。",
         "src/plugins/legacy_effect_vtable.cpp 与 legacy_mmd_plugin.cpp：79个HookEffect派发入口进入安装者/代码所有者的场景边界；双包逆序退出、拒绝时转发原生函数、异常取消与延迟退役。24项实际免JSON加载器场景及3项Effect专项通过，证据build/legacy-memory-contract/mms-effect-scene-20261118/summary.json"
       ],
-      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 Effect边界仍要求已有共同历史迁移绑定，普通启动未启用；场景门禁拒绝和异线程调用转发原生Effect方法，不执行不具备合法场景边界的替换回调。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
+      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 2026-11-30：普通与迁移启动的Effect回调均接入场景边界。获准工作线程回调可读冻结CPU投影，私有改写丢弃并退役相关所有者；已缓存根无法刷新时转发原生方法。本轮真实工作线程验证覆盖GetDesc，其余槽位的对应参数及COM/GPU行为仍待逐项验收。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
     },
     {
       "id": "别名:mmp::HookEffectSetMatrixArrayPF:f8d7cb38b0a1",
@@ -6455,7 +6456,7 @@
         "build/legacy-memory-contract/mms-effect-loader-lock-20261117/summary.json: 公共安装路径五类模块查询不持有注册表锁；真实DLL卸载查询通过，三个CTest和54项矩阵通过。",
         "src/plugins/legacy_effect_vtable.cpp 与 legacy_mmd_plugin.cpp：79个HookEffect派发入口进入安装者/代码所有者的场景边界；双包逆序退出、拒绝时转发原生函数、异常取消与延迟退役。24项实际免JSON加载器场景及3项Effect专项通过，证据build/legacy-memory-contract/mms-effect-scene-20261118/summary.json"
       ],
-      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 Effect边界仍要求已有共同历史迁移绑定，普通启动未启用；场景门禁拒绝和异线程调用转发原生Effect方法，不执行不具备合法场景边界的替换回调。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
+      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 2026-11-30：普通与迁移启动的Effect回调均接入场景边界。获准工作线程回调可读冻结CPU投影，私有改写丢弃并退役相关所有者；已缓存根无法刷新时转发原生方法。本轮真实工作线程验证覆盖GetDesc，其余槽位的对应参数及COM/GPU行为仍待逐项验收。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
     },
     {
       "id": "别名:mmp::HookEffectGetMatrixArrayPF:595363e50de2",
@@ -6493,7 +6494,7 @@
         "build/legacy-memory-contract/mms-effect-loader-lock-20261117/summary.json: 公共安装路径五类模块查询不持有注册表锁；真实DLL卸载查询通过，三个CTest和54项矩阵通过。",
         "src/plugins/legacy_effect_vtable.cpp 与 legacy_mmd_plugin.cpp：79个HookEffect派发入口进入安装者/代码所有者的场景边界；双包逆序退出、拒绝时转发原生函数、异常取消与延迟退役。24项实际免JSON加载器场景及3项Effect专项通过，证据build/legacy-memory-contract/mms-effect-scene-20261118/summary.json"
       ],
-      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 Effect边界仍要求已有共同历史迁移绑定，普通启动未启用；场景门禁拒绝和异线程调用转发原生Effect方法，不执行不具备合法场景边界的替换回调。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
+      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 2026-11-30：普通与迁移启动的Effect回调均接入场景边界。获准工作线程回调可读冻结CPU投影，私有改写丢弃并退役相关所有者；已缓存根无法刷新时转发原生方法。本轮真实工作线程验证覆盖GetDesc，其余槽位的对应参数及COM/GPU行为仍待逐项验收。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
     },
     {
       "id": "别名:mmp::HookEffectSetMatrixPointerArrayPF:985224deaaea",
@@ -6531,7 +6532,7 @@
         "build/legacy-memory-contract/mms-effect-loader-lock-20261117/summary.json: 公共安装路径五类模块查询不持有注册表锁；真实DLL卸载查询通过，三个CTest和54项矩阵通过。",
         "src/plugins/legacy_effect_vtable.cpp 与 legacy_mmd_plugin.cpp：79个HookEffect派发入口进入安装者/代码所有者的场景边界；双包逆序退出、拒绝时转发原生函数、异常取消与延迟退役。24项实际免JSON加载器场景及3项Effect专项通过，证据build/legacy-memory-contract/mms-effect-scene-20261118/summary.json"
       ],
-      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 Effect边界仍要求已有共同历史迁移绑定，普通启动未启用；场景门禁拒绝和异线程调用转发原生Effect方法，不执行不具备合法场景边界的替换回调。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
+      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 2026-11-30：普通与迁移启动的Effect回调均接入场景边界。获准工作线程回调可读冻结CPU投影，私有改写丢弃并退役相关所有者；已缓存根无法刷新时转发原生方法。本轮真实工作线程验证覆盖GetDesc，其余槽位的对应参数及COM/GPU行为仍待逐项验收。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
     },
     {
       "id": "别名:mmp::HookEffectGetMatrixPointerArrayPF:598615f890a6",
@@ -6569,7 +6570,7 @@
         "build/legacy-memory-contract/mms-effect-loader-lock-20261117/summary.json: 公共安装路径五类模块查询不持有注册表锁；真实DLL卸载查询通过，三个CTest和54项矩阵通过。",
         "src/plugins/legacy_effect_vtable.cpp 与 legacy_mmd_plugin.cpp：79个HookEffect派发入口进入安装者/代码所有者的场景边界；双包逆序退出、拒绝时转发原生函数、异常取消与延迟退役。24项实际免JSON加载器场景及3项Effect专项通过，证据build/legacy-memory-contract/mms-effect-scene-20261118/summary.json"
       ],
-      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 Effect边界仍要求已有共同历史迁移绑定，普通启动未启用；场景门禁拒绝和异线程调用转发原生Effect方法，不执行不具备合法场景边界的替换回调。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
+      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 2026-11-30：普通与迁移启动的Effect回调均接入场景边界。获准工作线程回调可读冻结CPU投影，私有改写丢弃并退役相关所有者；已缓存根无法刷新时转发原生方法。本轮真实工作线程验证覆盖GetDesc，其余槽位的对应参数及COM/GPU行为仍待逐项验收。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
     },
     {
       "id": "别名:mmp::HookEffectSetMatrixTransposePF:fc9e25f87a72",
@@ -6607,7 +6608,7 @@
         "build/legacy-memory-contract/mms-effect-loader-lock-20261117/summary.json: 公共安装路径五类模块查询不持有注册表锁；真实DLL卸载查询通过，三个CTest和54项矩阵通过。",
         "src/plugins/legacy_effect_vtable.cpp 与 legacy_mmd_plugin.cpp：79个HookEffect派发入口进入安装者/代码所有者的场景边界；双包逆序退出、拒绝时转发原生函数、异常取消与延迟退役。24项实际免JSON加载器场景及3项Effect专项通过，证据build/legacy-memory-contract/mms-effect-scene-20261118/summary.json"
       ],
-      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 Effect边界仍要求已有共同历史迁移绑定，普通启动未启用；场景门禁拒绝和异线程调用转发原生Effect方法，不执行不具备合法场景边界的替换回调。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
+      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 2026-11-30：普通与迁移启动的Effect回调均接入场景边界。获准工作线程回调可读冻结CPU投影，私有改写丢弃并退役相关所有者；已缓存根无法刷新时转发原生方法。本轮真实工作线程验证覆盖GetDesc，其余槽位的对应参数及COM/GPU行为仍待逐项验收。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
     },
     {
       "id": "别名:mmp::HookEffectGetMatrixTransposePF:b08475e9ac5d",
@@ -6645,7 +6646,7 @@
         "build/legacy-memory-contract/mms-effect-loader-lock-20261117/summary.json: 公共安装路径五类模块查询不持有注册表锁；真实DLL卸载查询通过，三个CTest和54项矩阵通过。",
         "src/plugins/legacy_effect_vtable.cpp 与 legacy_mmd_plugin.cpp：79个HookEffect派发入口进入安装者/代码所有者的场景边界；双包逆序退出、拒绝时转发原生函数、异常取消与延迟退役。24项实际免JSON加载器场景及3项Effect专项通过，证据build/legacy-memory-contract/mms-effect-scene-20261118/summary.json"
       ],
-      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 Effect边界仍要求已有共同历史迁移绑定，普通启动未启用；场景门禁拒绝和异线程调用转发原生Effect方法，不执行不具备合法场景边界的替换回调。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
+      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 2026-11-30：普通与迁移启动的Effect回调均接入场景边界。获准工作线程回调可读冻结CPU投影，私有改写丢弃并退役相关所有者；已缓存根无法刷新时转发原生方法。本轮真实工作线程验证覆盖GetDesc，其余槽位的对应参数及COM/GPU行为仍待逐项验收。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
     },
     {
       "id": "别名:mmp::HookEffectSetMatrixTransposeArrayPF:5d17e80eb39b",
@@ -6683,7 +6684,7 @@
         "build/legacy-memory-contract/mms-effect-loader-lock-20261117/summary.json: 公共安装路径五类模块查询不持有注册表锁；真实DLL卸载查询通过，三个CTest和54项矩阵通过。",
         "src/plugins/legacy_effect_vtable.cpp 与 legacy_mmd_plugin.cpp：79个HookEffect派发入口进入安装者/代码所有者的场景边界；双包逆序退出、拒绝时转发原生函数、异常取消与延迟退役。24项实际免JSON加载器场景及3项Effect专项通过，证据build/legacy-memory-contract/mms-effect-scene-20261118/summary.json"
       ],
-      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 Effect边界仍要求已有共同历史迁移绑定，普通启动未启用；场景门禁拒绝和异线程调用转发原生Effect方法，不执行不具备合法场景边界的替换回调。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
+      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 2026-11-30：普通与迁移启动的Effect回调均接入场景边界。获准工作线程回调可读冻结CPU投影，私有改写丢弃并退役相关所有者；已缓存根无法刷新时转发原生方法。本轮真实工作线程验证覆盖GetDesc，其余槽位的对应参数及COM/GPU行为仍待逐项验收。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
     },
     {
       "id": "别名:mmp::HookEffectGetMatrixTransposeArrayPF:4448cc3ca318",
@@ -6721,7 +6722,7 @@
         "build/legacy-memory-contract/mms-effect-loader-lock-20261117/summary.json: 公共安装路径五类模块查询不持有注册表锁；真实DLL卸载查询通过，三个CTest和54项矩阵通过。",
         "src/plugins/legacy_effect_vtable.cpp 与 legacy_mmd_plugin.cpp：79个HookEffect派发入口进入安装者/代码所有者的场景边界；双包逆序退出、拒绝时转发原生函数、异常取消与延迟退役。24项实际免JSON加载器场景及3项Effect专项通过，证据build/legacy-memory-contract/mms-effect-scene-20261118/summary.json"
       ],
-      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 Effect边界仍要求已有共同历史迁移绑定，普通启动未启用；场景门禁拒绝和异线程调用转发原生Effect方法，不执行不具备合法场景边界的替换回调。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
+      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 2026-11-30：普通与迁移启动的Effect回调均接入场景边界。获准工作线程回调可读冻结CPU投影，私有改写丢弃并退役相关所有者；已缓存根无法刷新时转发原生方法。本轮真实工作线程验证覆盖GetDesc，其余槽位的对应参数及COM/GPU行为仍待逐项验收。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
     },
     {
       "id": "别名:mmp::HookEffectSetMatrixTransposePointerArrayPF:525fcf990786",
@@ -6759,7 +6760,7 @@
         "build/legacy-memory-contract/mms-effect-loader-lock-20261117/summary.json: 公共安装路径五类模块查询不持有注册表锁；真实DLL卸载查询通过，三个CTest和54项矩阵通过。",
         "src/plugins/legacy_effect_vtable.cpp 与 legacy_mmd_plugin.cpp：79个HookEffect派发入口进入安装者/代码所有者的场景边界；双包逆序退出、拒绝时转发原生函数、异常取消与延迟退役。24项实际免JSON加载器场景及3项Effect专项通过，证据build/legacy-memory-contract/mms-effect-scene-20261118/summary.json"
       ],
-      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 Effect边界仍要求已有共同历史迁移绑定，普通启动未启用；场景门禁拒绝和异线程调用转发原生Effect方法，不执行不具备合法场景边界的替换回调。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
+      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 2026-11-30：普通与迁移启动的Effect回调均接入场景边界。获准工作线程回调可读冻结CPU投影，私有改写丢弃并退役相关所有者；已缓存根无法刷新时转发原生方法。本轮真实工作线程验证覆盖GetDesc，其余槽位的对应参数及COM/GPU行为仍待逐项验收。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
     },
     {
       "id": "别名:mmp::HookEffectGetMatrixTransposePointerArrayPF:081f1bb35bc3",
@@ -6797,7 +6798,7 @@
         "build/legacy-memory-contract/mms-effect-loader-lock-20261117/summary.json: 公共安装路径五类模块查询不持有注册表锁；真实DLL卸载查询通过，三个CTest和54项矩阵通过。",
         "src/plugins/legacy_effect_vtable.cpp 与 legacy_mmd_plugin.cpp：79个HookEffect派发入口进入安装者/代码所有者的场景边界；双包逆序退出、拒绝时转发原生函数、异常取消与延迟退役。24项实际免JSON加载器场景及3项Effect专项通过，证据build/legacy-memory-contract/mms-effect-scene-20261118/summary.json"
       ],
-      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 Effect边界仍要求已有共同历史迁移绑定，普通启动未启用；场景门禁拒绝和异线程调用转发原生Effect方法，不执行不具备合法场景边界的替换回调。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
+      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 2026-11-30：普通与迁移启动的Effect回调均接入场景边界。获准工作线程回调可读冻结CPU投影，私有改写丢弃并退役相关所有者；已缓存根无法刷新时转发原生方法。本轮真实工作线程验证覆盖GetDesc，其余槽位的对应参数及COM/GPU行为仍待逐项验收。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
     },
     {
       "id": "别名:mmp::HookEffectSetStringPF:21530b007d2e",
@@ -6835,7 +6836,7 @@
         "build/legacy-memory-contract/mms-effect-loader-lock-20261117/summary.json: 公共安装路径五类模块查询不持有注册表锁；真实DLL卸载查询通过，三个CTest和54项矩阵通过。",
         "src/plugins/legacy_effect_vtable.cpp 与 legacy_mmd_plugin.cpp：79个HookEffect派发入口进入安装者/代码所有者的场景边界；双包逆序退出、拒绝时转发原生函数、异常取消与延迟退役。24项实际免JSON加载器场景及3项Effect专项通过，证据build/legacy-memory-contract/mms-effect-scene-20261118/summary.json"
       ],
-      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 Effect边界仍要求已有共同历史迁移绑定，普通启动未启用；场景门禁拒绝和异线程调用转发原生Effect方法，不执行不具备合法场景边界的替换回调。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
+      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 2026-11-30：普通与迁移启动的Effect回调均接入场景边界。获准工作线程回调可读冻结CPU投影，私有改写丢弃并退役相关所有者；已缓存根无法刷新时转发原生方法。本轮真实工作线程验证覆盖GetDesc，其余槽位的对应参数及COM/GPU行为仍待逐项验收。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
     },
     {
       "id": "别名:mmp::HookEffectGetStringPF:98a46eff58dd",
@@ -6873,7 +6874,7 @@
         "build/legacy-memory-contract/mms-effect-loader-lock-20261117/summary.json: 公共安装路径五类模块查询不持有注册表锁；真实DLL卸载查询通过，三个CTest和54项矩阵通过。",
         "src/plugins/legacy_effect_vtable.cpp 与 legacy_mmd_plugin.cpp：79个HookEffect派发入口进入安装者/代码所有者的场景边界；双包逆序退出、拒绝时转发原生函数、异常取消与延迟退役。24项实际免JSON加载器场景及3项Effect专项通过，证据build/legacy-memory-contract/mms-effect-scene-20261118/summary.json"
       ],
-      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 Effect边界仍要求已有共同历史迁移绑定，普通启动未启用；场景门禁拒绝和异线程调用转发原生Effect方法，不执行不具备合法场景边界的替换回调。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
+      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 2026-11-30：普通与迁移启动的Effect回调均接入场景边界。获准工作线程回调可读冻结CPU投影，私有改写丢弃并退役相关所有者；已缓存根无法刷新时转发原生方法。本轮真实工作线程验证覆盖GetDesc，其余槽位的对应参数及COM/GPU行为仍待逐项验收。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
     },
     {
       "id": "别名:mmp::HookEffectSetTexturePF:c8a69a3f9910",
@@ -6911,7 +6912,7 @@
         "build/legacy-memory-contract/mms-effect-loader-lock-20261117/summary.json: 公共安装路径五类模块查询不持有注册表锁；真实DLL卸载查询通过，三个CTest和54项矩阵通过。",
         "src/plugins/legacy_effect_vtable.cpp 与 legacy_mmd_plugin.cpp：79个HookEffect派发入口进入安装者/代码所有者的场景边界；双包逆序退出、拒绝时转发原生函数、异常取消与延迟退役。24项实际免JSON加载器场景及3项Effect专项通过，证据build/legacy-memory-contract/mms-effect-scene-20261118/summary.json"
       ],
-      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 Effect边界仍要求已有共同历史迁移绑定，普通启动未启用；场景门禁拒绝和异线程调用转发原生Effect方法，不执行不具备合法场景边界的替换回调。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
+      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 2026-11-30：普通与迁移启动的Effect回调均接入场景边界。获准工作线程回调可读冻结CPU投影，私有改写丢弃并退役相关所有者；已缓存根无法刷新时转发原生方法。本轮真实工作线程验证覆盖GetDesc，其余槽位的对应参数及COM/GPU行为仍待逐项验收。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
     },
     {
       "id": "别名:mmp::HookEffectGetTexturePF:67aa38a1fbe7",
@@ -6949,7 +6950,7 @@
         "build/legacy-memory-contract/mms-effect-loader-lock-20261117/summary.json: 公共安装路径五类模块查询不持有注册表锁；真实DLL卸载查询通过，三个CTest和54项矩阵通过。",
         "src/plugins/legacy_effect_vtable.cpp 与 legacy_mmd_plugin.cpp：79个HookEffect派发入口进入安装者/代码所有者的场景边界；双包逆序退出、拒绝时转发原生函数、异常取消与延迟退役。24项实际免JSON加载器场景及3项Effect专项通过，证据build/legacy-memory-contract/mms-effect-scene-20261118/summary.json"
       ],
-      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 Effect边界仍要求已有共同历史迁移绑定，普通启动未启用；场景门禁拒绝和异线程调用转发原生Effect方法，不执行不具备合法场景边界的替换回调。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
+      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 2026-11-30：普通与迁移启动的Effect回调均接入场景边界。获准工作线程回调可读冻结CPU投影，私有改写丢弃并退役相关所有者；已缓存根无法刷新时转发原生方法。本轮真实工作线程验证覆盖GetDesc，其余槽位的对应参数及COM/GPU行为仍待逐项验收。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
     },
     {
       "id": "别名:mmp::HookEffectGetPixelShaderPF:d8db2d3fb617",
@@ -6987,7 +6988,7 @@
         "build/legacy-memory-contract/mms-effect-loader-lock-20261117/summary.json: 公共安装路径五类模块查询不持有注册表锁；真实DLL卸载查询通过，三个CTest和54项矩阵通过。",
         "src/plugins/legacy_effect_vtable.cpp 与 legacy_mmd_plugin.cpp：79个HookEffect派发入口进入安装者/代码所有者的场景边界；双包逆序退出、拒绝时转发原生函数、异常取消与延迟退役。24项实际免JSON加载器场景及3项Effect专项通过，证据build/legacy-memory-contract/mms-effect-scene-20261118/summary.json"
       ],
-      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 Effect边界仍要求已有共同历史迁移绑定，普通启动未启用；场景门禁拒绝和异线程调用转发原生Effect方法，不执行不具备合法场景边界的替换回调。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
+      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 2026-11-30：普通与迁移启动的Effect回调均接入场景边界。获准工作线程回调可读冻结CPU投影，私有改写丢弃并退役相关所有者；已缓存根无法刷新时转发原生方法。本轮真实工作线程验证覆盖GetDesc，其余槽位的对应参数及COM/GPU行为仍待逐项验收。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
     },
     {
       "id": "别名:mmp::HookEffectGetVertexShaderPF:451c6e4b09dd",
@@ -7025,7 +7026,7 @@
         "build/legacy-memory-contract/mms-effect-loader-lock-20261117/summary.json: 公共安装路径五类模块查询不持有注册表锁；真实DLL卸载查询通过，三个CTest和54项矩阵通过。",
         "src/plugins/legacy_effect_vtable.cpp 与 legacy_mmd_plugin.cpp：79个HookEffect派发入口进入安装者/代码所有者的场景边界；双包逆序退出、拒绝时转发原生函数、异常取消与延迟退役。24项实际免JSON加载器场景及3项Effect专项通过，证据build/legacy-memory-contract/mms-effect-scene-20261118/summary.json"
       ],
-      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 Effect边界仍要求已有共同历史迁移绑定，普通启动未启用；场景门禁拒绝和异线程调用转发原生Effect方法，不执行不具备合法场景边界的替换回调。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
+      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 2026-11-30：普通与迁移启动的Effect回调均接入场景边界。获准工作线程回调可读冻结CPU投影，私有改写丢弃并退役相关所有者；已缓存根无法刷新时转发原生方法。本轮真实工作线程验证覆盖GetDesc，其余槽位的对应参数及COM/GPU行为仍待逐项验收。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
     },
     {
       "id": "别名:mmp::HookEffectSetArrayRangePF:ff1b8a0ade42",
@@ -7063,7 +7064,7 @@
         "build/legacy-memory-contract/mms-effect-loader-lock-20261117/summary.json: 公共安装路径五类模块查询不持有注册表锁；真实DLL卸载查询通过，三个CTest和54项矩阵通过。",
         "src/plugins/legacy_effect_vtable.cpp 与 legacy_mmd_plugin.cpp：79个HookEffect派发入口进入安装者/代码所有者的场景边界；双包逆序退出、拒绝时转发原生函数、异常取消与延迟退役。24项实际免JSON加载器场景及3项Effect专项通过，证据build/legacy-memory-contract/mms-effect-scene-20261118/summary.json"
       ],
-      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 Effect边界仍要求已有共同历史迁移绑定，普通启动未启用；场景门禁拒绝和异线程调用转发原生Effect方法，不执行不具备合法场景边界的替换回调。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
+      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 2026-11-30：普通与迁移启动的Effect回调均接入场景边界。获准工作线程回调可读冻结CPU投影，私有改写丢弃并退役相关所有者；已缓存根无法刷新时转发原生方法。本轮真实工作线程验证覆盖GetDesc，其余槽位的对应参数及COM/GPU行为仍待逐项验收。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
     },
     {
       "id": "别名:mmp::HookEffectGetPoolPF:7f6aec26817a",
@@ -7102,7 +7103,7 @@
         "build/legacy-memory-contract/mms-effect-loader-lock-20261117/summary.json: 公共安装路径五类模块查询不持有注册表锁；真实DLL卸载查询通过，三个CTest和54项矩阵通过。",
         "src/plugins/legacy_effect_vtable.cpp 与 legacy_mmd_plugin.cpp：79个HookEffect派发入口进入安装者/代码所有者的场景边界；双包逆序退出、拒绝时转发原生函数、异常取消与延迟退役。24项实际免JSON加载器场景及3项Effect专项通过，证据build/legacy-memory-contract/mms-effect-scene-20261118/summary.json"
       ],
-      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项已在D3DX32/43真实对象上执行重点有效路径并检查结果。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 Effect边界仍要求已有共同历史迁移绑定，普通启动未启用；场景门禁拒绝和异线程调用转发原生Effect方法，不执行不具备合法场景边界的替换回调。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
+      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项已在D3DX32/43真实对象上执行重点有效路径并检查结果。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 2026-11-30：普通与迁移启动的Effect回调均接入场景边界。获准工作线程回调可读冻结CPU投影，私有改写丢弃并退役相关所有者；已缓存根无法刷新时转发原生方法。本轮真实工作线程验证覆盖GetDesc，其余槽位的对应参数及COM/GPU行为仍待逐项验收。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
     },
     {
       "id": "别名:mmp::HookEffectSetTechniquePF:8af3ad6b79ca",
@@ -7141,7 +7142,7 @@
         "build/legacy-memory-contract/mms-effect-loader-lock-20261117/summary.json: 公共安装路径五类模块查询不持有注册表锁；真实DLL卸载查询通过，三个CTest和54项矩阵通过。",
         "src/plugins/legacy_effect_vtable.cpp 与 legacy_mmd_plugin.cpp：79个HookEffect派发入口进入安装者/代码所有者的场景边界；双包逆序退出、拒绝时转发原生函数、异常取消与延迟退役。24项实际免JSON加载器场景及3项Effect专项通过，证据build/legacy-memory-contract/mms-effect-scene-20261118/summary.json"
       ],
-      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项已在D3DX32/43真实对象上执行重点有效路径并检查结果。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 Effect边界仍要求已有共同历史迁移绑定，普通启动未启用；场景门禁拒绝和异线程调用转发原生Effect方法，不执行不具备合法场景边界的替换回调。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
+      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项已在D3DX32/43真实对象上执行重点有效路径并检查结果。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 2026-11-30：普通与迁移启动的Effect回调均接入场景边界。获准工作线程回调可读冻结CPU投影，私有改写丢弃并退役相关所有者；已缓存根无法刷新时转发原生方法。本轮真实工作线程验证覆盖GetDesc，其余槽位的对应参数及COM/GPU行为仍待逐项验收。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
     },
     {
       "id": "别名:mmp::HookEffectGetCurrentTechniquePF:f339a38df46c",
@@ -7179,7 +7180,7 @@
         "build/legacy-memory-contract/mms-effect-loader-lock-20261117/summary.json: 公共安装路径五类模块查询不持有注册表锁；真实DLL卸载查询通过，三个CTest和54项矩阵通过。",
         "src/plugins/legacy_effect_vtable.cpp 与 legacy_mmd_plugin.cpp：79个HookEffect派发入口进入安装者/代码所有者的场景边界；双包逆序退出、拒绝时转发原生函数、异常取消与延迟退役。24项实际免JSON加载器场景及3项Effect专项通过，证据build/legacy-memory-contract/mms-effect-scene-20261118/summary.json"
       ],
-      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 Effect边界仍要求已有共同历史迁移绑定，普通启动未启用；场景门禁拒绝和异线程调用转发原生Effect方法，不执行不具备合法场景边界的替换回调。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
+      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 2026-11-30：普通与迁移启动的Effect回调均接入场景边界。获准工作线程回调可读冻结CPU投影，私有改写丢弃并退役相关所有者；已缓存根无法刷新时转发原生方法。本轮真实工作线程验证覆盖GetDesc，其余槽位的对应参数及COM/GPU行为仍待逐项验收。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
     },
     {
       "id": "别名:mmp::HookEffectValidateTechniquePF:413e5241a03f",
@@ -7217,7 +7218,7 @@
         "build/legacy-memory-contract/mms-effect-loader-lock-20261117/summary.json: 公共安装路径五类模块查询不持有注册表锁；真实DLL卸载查询通过，三个CTest和54项矩阵通过。",
         "src/plugins/legacy_effect_vtable.cpp 与 legacy_mmd_plugin.cpp：79个HookEffect派发入口进入安装者/代码所有者的场景边界；双包逆序退出、拒绝时转发原生函数、异常取消与延迟退役。24项实际免JSON加载器场景及3项Effect专项通过，证据build/legacy-memory-contract/mms-effect-scene-20261118/summary.json"
       ],
-      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 Effect边界仍要求已有共同历史迁移绑定，普通启动未启用；场景门禁拒绝和异线程调用转发原生Effect方法，不执行不具备合法场景边界的替换回调。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
+      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 2026-11-30：普通与迁移启动的Effect回调均接入场景边界。获准工作线程回调可读冻结CPU投影，私有改写丢弃并退役相关所有者；已缓存根无法刷新时转发原生方法。本轮真实工作线程验证覆盖GetDesc，其余槽位的对应参数及COM/GPU行为仍待逐项验收。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
     },
     {
       "id": "别名:mmp::HookEffectFindNextValidTechniquePF:e2f45230d7fb",
@@ -7255,7 +7256,7 @@
         "build/legacy-memory-contract/mms-effect-loader-lock-20261117/summary.json: 公共安装路径五类模块查询不持有注册表锁；真实DLL卸载查询通过，三个CTest和54项矩阵通过。",
         "src/plugins/legacy_effect_vtable.cpp 与 legacy_mmd_plugin.cpp：79个HookEffect派发入口进入安装者/代码所有者的场景边界；双包逆序退出、拒绝时转发原生函数、异常取消与延迟退役。24项实际免JSON加载器场景及3项Effect专项通过，证据build/legacy-memory-contract/mms-effect-scene-20261118/summary.json"
       ],
-      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 Effect边界仍要求已有共同历史迁移绑定，普通启动未启用；场景门禁拒绝和异线程调用转发原生Effect方法，不执行不具备合法场景边界的替换回调。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
+      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 2026-11-30：普通与迁移启动的Effect回调均接入场景边界。获准工作线程回调可读冻结CPU投影，私有改写丢弃并退役相关所有者；已缓存根无法刷新时转发原生方法。本轮真实工作线程验证覆盖GetDesc，其余槽位的对应参数及COM/GPU行为仍待逐项验收。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
     },
     {
       "id": "别名:mmp::HookEffectIsParameterUsedPF:775c51430b4b",
@@ -7293,7 +7294,7 @@
         "build/legacy-memory-contract/mms-effect-loader-lock-20261117/summary.json: 公共安装路径五类模块查询不持有注册表锁；真实DLL卸载查询通过，三个CTest和54项矩阵通过。",
         "src/plugins/legacy_effect_vtable.cpp 与 legacy_mmd_plugin.cpp：79个HookEffect派发入口进入安装者/代码所有者的场景边界；双包逆序退出、拒绝时转发原生函数、异常取消与延迟退役。24项实际免JSON加载器场景及3项Effect专项通过，证据build/legacy-memory-contract/mms-effect-scene-20261118/summary.json"
       ],
-      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 Effect边界仍要求已有共同历史迁移绑定，普通启动未启用；场景门禁拒绝和异线程调用转发原生Effect方法，不执行不具备合法场景边界的替换回调。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
+      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 2026-11-30：普通与迁移启动的Effect回调均接入场景边界。获准工作线程回调可读冻结CPU投影，私有改写丢弃并退役相关所有者；已缓存根无法刷新时转发原生方法。本轮真实工作线程验证覆盖GetDesc，其余槽位的对应参数及COM/GPU行为仍待逐项验收。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
     },
     {
       "id": "别名:mmp::HookEffectBeginPF:834d7fc37823",
@@ -7332,7 +7333,7 @@
         "build/legacy-memory-contract/mms-effect-loader-lock-20261117/summary.json: 公共安装路径五类模块查询不持有注册表锁；真实DLL卸载查询通过，三个CTest和54项矩阵通过。",
         "src/plugins/legacy_effect_vtable.cpp 与 legacy_mmd_plugin.cpp：79个HookEffect派发入口进入安装者/代码所有者的场景边界；双包逆序退出、拒绝时转发原生函数、异常取消与延迟退役。24项实际免JSON加载器场景及3项Effect专项通过，证据build/legacy-memory-contract/mms-effect-scene-20261118/summary.json"
       ],
-      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项已在D3DX32/43真实对象上执行重点有效路径并检查结果。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 Effect边界仍要求已有共同历史迁移绑定，普通启动未启用；场景门禁拒绝和异线程调用转发原生Effect方法，不执行不具备合法场景边界的替换回调。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
+      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项已在D3DX32/43真实对象上执行重点有效路径并检查结果。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 2026-11-30：普通与迁移启动的Effect回调均接入场景边界。获准工作线程回调可读冻结CPU投影，私有改写丢弃并退役相关所有者；已缓存根无法刷新时转发原生方法。本轮真实工作线程验证覆盖GetDesc，其余槽位的对应参数及COM/GPU行为仍待逐项验收。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
     },
     {
       "id": "别名:mmp::HookEffectBeginPassPF:078114cfb5ae",
@@ -7371,7 +7372,7 @@
         "build/legacy-memory-contract/mms-effect-loader-lock-20261117/summary.json: 公共安装路径五类模块查询不持有注册表锁；真实DLL卸载查询通过，三个CTest和54项矩阵通过。",
         "src/plugins/legacy_effect_vtable.cpp 与 legacy_mmd_plugin.cpp：79个HookEffect派发入口进入安装者/代码所有者的场景边界；双包逆序退出、拒绝时转发原生函数、异常取消与延迟退役。24项实际免JSON加载器场景及3项Effect专项通过，证据build/legacy-memory-contract/mms-effect-scene-20261118/summary.json"
       ],
-      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项已在D3DX32/43真实对象上执行重点有效路径并检查结果。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 Effect边界仍要求已有共同历史迁移绑定，普通启动未启用；场景门禁拒绝和异线程调用转发原生Effect方法，不执行不具备合法场景边界的替换回调。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
+      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项已在D3DX32/43真实对象上执行重点有效路径并检查结果。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 2026-11-30：普通与迁移启动的Effect回调均接入场景边界。获准工作线程回调可读冻结CPU投影，私有改写丢弃并退役相关所有者；已缓存根无法刷新时转发原生方法。本轮真实工作线程验证覆盖GetDesc，其余槽位的对应参数及COM/GPU行为仍待逐项验收。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
     },
     {
       "id": "别名:mmp::HookEffectCommitChangesPF:4a7ff68cd49e",
@@ -7410,7 +7411,7 @@
         "build/legacy-memory-contract/mms-effect-loader-lock-20261117/summary.json: 公共安装路径五类模块查询不持有注册表锁；真实DLL卸载查询通过，三个CTest和54项矩阵通过。",
         "src/plugins/legacy_effect_vtable.cpp 与 legacy_mmd_plugin.cpp：79个HookEffect派发入口进入安装者/代码所有者的场景边界；双包逆序退出、拒绝时转发原生函数、异常取消与延迟退役。24项实际免JSON加载器场景及3项Effect专项通过，证据build/legacy-memory-contract/mms-effect-scene-20261118/summary.json"
       ],
-      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项已在D3DX32/43真实对象上执行重点有效路径并检查结果。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 Effect边界仍要求已有共同历史迁移绑定，普通启动未启用；场景门禁拒绝和异线程调用转发原生Effect方法，不执行不具备合法场景边界的替换回调。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
+      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项已在D3DX32/43真实对象上执行重点有效路径并检查结果。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 2026-11-30：普通与迁移启动的Effect回调均接入场景边界。获准工作线程回调可读冻结CPU投影，私有改写丢弃并退役相关所有者；已缓存根无法刷新时转发原生方法。本轮真实工作线程验证覆盖GetDesc，其余槽位的对应参数及COM/GPU行为仍待逐项验收。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
     },
     {
       "id": "别名:mmp::HookEffectEndPassPF:676e4fab7241",
@@ -7449,7 +7450,7 @@
         "build/legacy-memory-contract/mms-effect-loader-lock-20261117/summary.json: 公共安装路径五类模块查询不持有注册表锁；真实DLL卸载查询通过，三个CTest和54项矩阵通过。",
         "src/plugins/legacy_effect_vtable.cpp 与 legacy_mmd_plugin.cpp：79个HookEffect派发入口进入安装者/代码所有者的场景边界；双包逆序退出、拒绝时转发原生函数、异常取消与延迟退役。24项实际免JSON加载器场景及3项Effect专项通过，证据build/legacy-memory-contract/mms-effect-scene-20261118/summary.json"
       ],
-      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项已在D3DX32/43真实对象上执行重点有效路径并检查结果。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 Effect边界仍要求已有共同历史迁移绑定，普通启动未启用；场景门禁拒绝和异线程调用转发原生Effect方法，不执行不具备合法场景边界的替换回调。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
+      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项已在D3DX32/43真实对象上执行重点有效路径并检查结果。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 2026-11-30：普通与迁移启动的Effect回调均接入场景边界。获准工作线程回调可读冻结CPU投影，私有改写丢弃并退役相关所有者；已缓存根无法刷新时转发原生方法。本轮真实工作线程验证覆盖GetDesc，其余槽位的对应参数及COM/GPU行为仍待逐项验收。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
     },
     {
       "id": "别名:mmp::HookEffectEndPF:3af47d223d1a",
@@ -7488,7 +7489,7 @@
         "build/legacy-memory-contract/mms-effect-loader-lock-20261117/summary.json: 公共安装路径五类模块查询不持有注册表锁；真实DLL卸载查询通过，三个CTest和54项矩阵通过。",
         "src/plugins/legacy_effect_vtable.cpp 与 legacy_mmd_plugin.cpp：79个HookEffect派发入口进入安装者/代码所有者的场景边界；双包逆序退出、拒绝时转发原生函数、异常取消与延迟退役。24项实际免JSON加载器场景及3项Effect专项通过，证据build/legacy-memory-contract/mms-effect-scene-20261118/summary.json"
       ],
-      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项已在D3DX32/43真实对象上执行重点有效路径并检查结果。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 Effect边界仍要求已有共同历史迁移绑定，普通启动未启用；场景门禁拒绝和异线程调用转发原生Effect方法，不执行不具备合法场景边界的替换回调。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
+      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项已在D3DX32/43真实对象上执行重点有效路径并检查结果。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 2026-11-30：普通与迁移启动的Effect回调均接入场景边界。获准工作线程回调可读冻结CPU投影，私有改写丢弃并退役相关所有者；已缓存根无法刷新时转发原生方法。本轮真实工作线程验证覆盖GetDesc，其余槽位的对应参数及COM/GPU行为仍待逐项验收。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
     },
     {
       "id": "别名:mmp::HookEffectGetDevicePF:991f40af8c1a",
@@ -7527,7 +7528,7 @@
         "build/legacy-memory-contract/mms-effect-loader-lock-20261117/summary.json: 公共安装路径五类模块查询不持有注册表锁；真实DLL卸载查询通过，三个CTest和54项矩阵通过。",
         "src/plugins/legacy_effect_vtable.cpp 与 legacy_mmd_plugin.cpp：79个HookEffect派发入口进入安装者/代码所有者的场景边界；双包逆序退出、拒绝时转发原生函数、异常取消与延迟退役。24项实际免JSON加载器场景及3项Effect专项通过，证据build/legacy-memory-contract/mms-effect-scene-20261118/summary.json"
       ],
-      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项已在D3DX32/43真实对象上执行重点有效路径并检查结果。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 Effect边界仍要求已有共同历史迁移绑定，普通启动未启用；场景门禁拒绝和异线程调用转发原生Effect方法，不执行不具备合法场景边界的替换回调。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
+      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项已在D3DX32/43真实对象上执行重点有效路径并检查结果。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 2026-11-30：普通与迁移启动的Effect回调均接入场景边界。获准工作线程回调可读冻结CPU投影，私有改写丢弃并退役相关所有者；已缓存根无法刷新时转发原生方法。本轮真实工作线程验证覆盖GetDesc，其余槽位的对应参数及COM/GPU行为仍待逐项验收。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
     },
     {
       "id": "别名:mmp::HookEffectOnLostDevicePF:f57e13635c39",
@@ -7566,7 +7567,7 @@
         "build/legacy-memory-contract/mms-effect-loader-lock-20261117/summary.json: 公共安装路径五类模块查询不持有注册表锁；真实DLL卸载查询通过，三个CTest和54项矩阵通过。",
         "src/plugins/legacy_effect_vtable.cpp 与 legacy_mmd_plugin.cpp：79个HookEffect派发入口进入安装者/代码所有者的场景边界；双包逆序退出、拒绝时转发原生函数、异常取消与延迟退役。24项实际免JSON加载器场景及3项Effect专项通过，证据build/legacy-memory-contract/mms-effect-scene-20261118/summary.json"
       ],
-      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项已在D3DX32/43真实对象上执行重点有效路径并检查结果。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 Effect边界仍要求已有共同历史迁移绑定，普通启动未启用；场景门禁拒绝和异线程调用转发原生Effect方法，不执行不具备合法场景边界的替换回调。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
+      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项已在D3DX32/43真实对象上执行重点有效路径并检查结果。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 2026-11-30：普通与迁移启动的Effect回调均接入场景边界。获准工作线程回调可读冻结CPU投影，私有改写丢弃并退役相关所有者；已缓存根无法刷新时转发原生方法。本轮真实工作线程验证覆盖GetDesc，其余槽位的对应参数及COM/GPU行为仍待逐项验收。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
     },
     {
       "id": "别名:mmp::HookEffectOnResetDevicePF:28f987bb7dd0",
@@ -7605,7 +7606,7 @@
         "build/legacy-memory-contract/mms-effect-loader-lock-20261117/summary.json: 公共安装路径五类模块查询不持有注册表锁；真实DLL卸载查询通过，三个CTest和54项矩阵通过。",
         "src/plugins/legacy_effect_vtable.cpp 与 legacy_mmd_plugin.cpp：79个HookEffect派发入口进入安装者/代码所有者的场景边界；双包逆序退出、拒绝时转发原生函数、异常取消与延迟退役。24项实际免JSON加载器场景及3项Effect专项通过，证据build/legacy-memory-contract/mms-effect-scene-20261118/summary.json"
       ],
-      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项已在D3DX32/43真实对象上执行重点有效路径并检查结果。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 Effect边界仍要求已有共同历史迁移绑定，普通启动未启用；场景门禁拒绝和异线程调用转发原生Effect方法，不执行不具备合法场景边界的替换回调。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
+      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项已在D3DX32/43真实对象上执行重点有效路径并检查结果。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 2026-11-30：普通与迁移启动的Effect回调均接入场景边界。获准工作线程回调可读冻结CPU投影，私有改写丢弃并退役相关所有者；已缓存根无法刷新时转发原生方法。本轮真实工作线程验证覆盖GetDesc，其余槽位的对应参数及COM/GPU行为仍待逐项验收。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
     },
     {
       "id": "别名:mmp::HookEffectSetStateManagerPF:83f7fd77c2cb",
@@ -7643,7 +7644,7 @@
         "build/legacy-memory-contract/mms-effect-loader-lock-20261117/summary.json: 公共安装路径五类模块查询不持有注册表锁；真实DLL卸载查询通过，三个CTest和54项矩阵通过。",
         "src/plugins/legacy_effect_vtable.cpp 与 legacy_mmd_plugin.cpp：79个HookEffect派发入口进入安装者/代码所有者的场景边界；双包逆序退出、拒绝时转发原生函数、异常取消与延迟退役。24项实际免JSON加载器场景及3项Effect专项通过，证据build/legacy-memory-contract/mms-effect-scene-20261118/summary.json"
       ],
-      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 Effect边界仍要求已有共同历史迁移绑定，普通启动未启用；场景门禁拒绝和异线程调用转发原生Effect方法，不执行不具备合法场景边界的替换回调。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
+      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 2026-11-30：普通与迁移启动的Effect回调均接入场景边界。获准工作线程回调可读冻结CPU投影，私有改写丢弃并退役相关所有者；已缓存根无法刷新时转发原生方法。本轮真实工作线程验证覆盖GetDesc，其余槽位的对应参数及COM/GPU行为仍待逐项验收。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
     },
     {
       "id": "别名:mmp::HookEffectGetStateManagerPF:739b99b7cd34",
@@ -7681,7 +7682,7 @@
         "build/legacy-memory-contract/mms-effect-loader-lock-20261117/summary.json: 公共安装路径五类模块查询不持有注册表锁；真实DLL卸载查询通过，三个CTest和54项矩阵通过。",
         "src/plugins/legacy_effect_vtable.cpp 与 legacy_mmd_plugin.cpp：79个HookEffect派发入口进入安装者/代码所有者的场景边界；双包逆序退出、拒绝时转发原生函数、异常取消与延迟退役。24项实际免JSON加载器场景及3项Effect专项通过，证据build/legacy-memory-contract/mms-effect-scene-20261118/summary.json"
       ],
-      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 Effect边界仍要求已有共同历史迁移绑定，普通启动未启用；场景门禁拒绝和异线程调用转发原生Effect方法，不执行不具备合法场景边界的替换回调。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
+      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项目前仍以合成Effect的类型化调用为依据，尚无真实D3DX方法级穷尽验证。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 2026-11-30：普通与迁移启动的Effect回调均接入场景边界。获准工作线程回调可读冻结CPU投影，私有改写丢弃并退役相关所有者；已缓存根无法刷新时转发原生方法。本轮真实工作线程验证覆盖GetDesc，其余槽位的对应参数及COM/GPU行为仍待逐项验收。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
     },
     {
       "id": "别名:mmp::HookEffectBeginParameterBlockPF:bc0de59a8b8a",
@@ -7720,7 +7721,7 @@
         "build/legacy-memory-contract/mms-effect-loader-lock-20261117/summary.json: 公共安装路径五类模块查询不持有注册表锁；真实DLL卸载查询通过，三个CTest和54项矩阵通过。",
         "src/plugins/legacy_effect_vtable.cpp 与 legacy_mmd_plugin.cpp：79个HookEffect派发入口进入安装者/代码所有者的场景边界；双包逆序退出、拒绝时转发原生函数、异常取消与延迟退役。24项实际免JSON加载器场景及3项Effect专项通过，证据build/legacy-memory-contract/mms-effect-scene-20261118/summary.json"
       ],
-      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项已在D3DX32/43真实对象上执行重点有效路径并检查结果。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 Effect边界仍要求已有共同历史迁移绑定，普通启动未启用；场景门禁拒绝和异线程调用转发原生Effect方法，不执行不具备合法场景边界的替换回调。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
+      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项已在D3DX32/43真实对象上执行重点有效路径并检查结果。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 2026-11-30：普通与迁移启动的Effect回调均接入场景边界。获准工作线程回调可读冻结CPU投影，私有改写丢弃并退役相关所有者；已缓存根无法刷新时转发原生方法。本轮真实工作线程验证覆盖GetDesc，其余槽位的对应参数及COM/GPU行为仍待逐项验收。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
     },
     {
       "id": "别名:mmp::HookEffectEndParameterBlockPF:aec7e25e5c45",
@@ -7759,7 +7760,7 @@
         "build/legacy-memory-contract/mms-effect-loader-lock-20261117/summary.json: 公共安装路径五类模块查询不持有注册表锁；真实DLL卸载查询通过，三个CTest和54项矩阵通过。",
         "src/plugins/legacy_effect_vtable.cpp 与 legacy_mmd_plugin.cpp：79个HookEffect派发入口进入安装者/代码所有者的场景边界；双包逆序退出、拒绝时转发原生函数、异常取消与延迟退役。24项实际免JSON加载器场景及3项Effect专项通过，证据build/legacy-memory-contract/mms-effect-scene-20261118/summary.json"
       ],
-      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项已在D3DX32/43真实对象上执行重点有效路径并检查结果。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 Effect边界仍要求已有共同历史迁移绑定，普通启动未启用；场景门禁拒绝和异线程调用转发原生Effect方法，不执行不具备合法场景边界的替换回调。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
+      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项已在D3DX32/43真实对象上执行重点有效路径并检查结果。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 2026-11-30：普通与迁移启动的Effect回调均接入场景边界。获准工作线程回调可读冻结CPU投影，私有改写丢弃并退役相关所有者；已缓存根无法刷新时转发原生方法。本轮真实工作线程验证覆盖GetDesc，其余槽位的对应参数及COM/GPU行为仍待逐项验收。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
     },
     {
       "id": "别名:mmp::HookEffectApplyParameterBlockPF:1548bd4d138e",
@@ -7798,7 +7799,7 @@
         "build/legacy-memory-contract/mms-effect-loader-lock-20261117/summary.json: 公共安装路径五类模块查询不持有注册表锁；真实DLL卸载查询通过，三个CTest和54项矩阵通过。",
         "src/plugins/legacy_effect_vtable.cpp 与 legacy_mmd_plugin.cpp：79个HookEffect派发入口进入安装者/代码所有者的场景边界；双包逆序退出、拒绝时转发原生函数、异常取消与延迟退役。24项实际免JSON加载器场景及3项Effect专项通过，证据build/legacy-memory-contract/mms-effect-scene-20261118/summary.json"
       ],
-      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项已在D3DX32/43真实对象上执行重点有效路径并检查结果。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 Effect边界仍要求已有共同历史迁移绑定，普通启动未启用；场景门禁拒绝和异线程调用转发原生Effect方法，不执行不具备合法场景边界的替换回调。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
+      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项已在D3DX32/43真实对象上执行重点有效路径并检查结果。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 2026-11-30：普通与迁移启动的Effect回调均接入场景边界。获准工作线程回调可读冻结CPU投影，私有改写丢弃并退役相关所有者；已缓存根无法刷新时转发原生方法。本轮真实工作线程验证覆盖GetDesc，其余槽位的对应参数及COM/GPU行为仍待逐项验收。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
     },
     {
       "id": "别名:mmp::HookEffectDeleteParameterBlockPF:556f87c9de1e",
@@ -7837,7 +7838,7 @@
         "build/legacy-memory-contract/mms-effect-loader-lock-20261117/summary.json: 公共安装路径五类模块查询不持有注册表锁；真实DLL卸载查询通过，三个CTest和54项矩阵通过。",
         "src/plugins/legacy_effect_vtable.cpp 与 legacy_mmd_plugin.cpp：79个HookEffect派发入口进入安装者/代码所有者的场景边界；双包逆序退出、拒绝时转发原生函数、异常取消与延迟退役。24项实际免JSON加载器场景及3项Effect专项通过，证据build/legacy-memory-contract/mms-effect-scene-20261118/summary.json"
       ],
-      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项已在D3DX32/43真实对象上执行重点有效路径并检查结果。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 Effect边界仍要求已有共同历史迁移绑定，普通启动未启用；场景门禁拒绝和异线程调用转发原生Effect方法，不执行不具备合法场景边界的替换回调。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
+      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项已在D3DX32/43真实对象上执行重点有效路径并检查结果。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 2026-11-30：普通与迁移启动的Effect回调均接入场景边界。获准工作线程回调可读冻结CPU投影，私有改写丢弃并退役相关所有者；已缓存根无法刷新时转发原生方法。本轮真实工作线程验证覆盖GetDesc，其余槽位的对应参数及COM/GPU行为仍待逐项验收。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
     },
     {
       "id": "别名:mmp::HookEffectCloneEffectPF:b064eb777b54",
@@ -7876,7 +7877,7 @@
         "build/legacy-memory-contract/mms-effect-loader-lock-20261117/summary.json: 公共安装路径五类模块查询不持有注册表锁；真实DLL卸载查询通过，三个CTest和54项矩阵通过。",
         "src/plugins/legacy_effect_vtable.cpp 与 legacy_mmd_plugin.cpp：79个HookEffect派发入口进入安装者/代码所有者的场景边界；双包逆序退出、拒绝时转发原生函数、异常取消与延迟退役。24项实际免JSON加载器场景及3项Effect专项通过，证据build/legacy-memory-contract/mms-effect-scene-20261118/summary.json"
       ],
-      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项已在D3DX32/43真实对象上执行重点有效路径并检查结果。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 Effect边界仍要求已有共同历史迁移绑定，普通启动未启用；场景门禁拒绝和异线程调用转发原生Effect方法，不执行不具备合法场景边界的替换回调。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
+      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项已在D3DX32/43真实对象上执行重点有效路径并检查结果。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 2026-11-30：普通与迁移启动的Effect回调均接入场景边界。获准工作线程回调可读冻结CPU投影，私有改写丢弃并退役相关所有者；已缓存根无法刷新时转发原生方法。本轮真实工作线程验证覆盖GetDesc，其余槽位的对应参数及COM/GPU行为仍待逐项验收。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
     },
     {
       "id": "别名:mmp::HookEffectSetRawValuePF:07ae5df9b712",
@@ -7915,7 +7916,7 @@
         "build/legacy-memory-contract/mms-effect-loader-lock-20261117/summary.json: 公共安装路径五类模块查询不持有注册表锁；真实DLL卸载查询通过，三个CTest和54项矩阵通过。",
         "src/plugins/legacy_effect_vtable.cpp 与 legacy_mmd_plugin.cpp：79个HookEffect派发入口进入安装者/代码所有者的场景边界；双包逆序退出、拒绝时转发原生函数、异常取消与延迟退役。24项实际免JSON加载器场景及3项Effect专项通过，证据build/legacy-memory-contract/mms-effect-scene-20261118/summary.json"
       ],
-      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项已在D3DX32/43真实对象上执行重点有效路径并检查结果。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 Effect边界仍要求已有共同历史迁移绑定，普通启动未启用；场景门禁拒绝和异线程调用转发原生Effect方法，不执行不具备合法场景边界的替换回调。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
+      "notes": "已接入共享虚表派发、每入口首次原函数返回、恢复和在途调用退役；包括已登记插件间安装者与代码所有者的共同存活管理。本项已在D3DX32/43真实对象上执行重点有效路径并检查结果。所有79项继续部分实现：堆虚表、JIT、未登记动态依赖/DllMain、混合Hook及未验证参数/渲染语义等仍待完成。 2026-11-30：普通与迁移启动的Effect回调均接入场景边界。获准工作线程回调可读冻结CPU投影，私有改写丢弃并退役相关所有者；已缓存根无法刷新时转发原生方法。本轮真实工作线程验证覆盖GetDesc，其余槽位的对应参数及COM/GPU行为仍待逐项验收。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
     },
     {
       "id": "类型:mmp::detail::IFuncBinderImpl:58bfa7a2f660",
@@ -9723,7 +9724,7 @@
         "src/plugins/legacy_effect_vtable.cpp 与 legacy_mmd_plugin.cpp：79个HookEffect派发入口进入安装者/代码所有者的场景边界；双包逆序退出、拒绝时转发原生函数、异常取消与延迟退役。24项实际免JSON加载器场景及3项Effect专项通过，证据build/legacy-memory-contract/mms-effect-scene-20261118/summary.json",
         "build/ordinary-bone-history-20261119/verification.json：真实 MME 与免清单 ABI3 参考头探针通过普通启动骨骼姿态事务及双开隔离。"
       ],
-      "notes": "迁移绑定下已接入正式旧插件分发器生命周期、自动提交、刷新及UI/物理协调。位置分量独立记录，四元数整体记录且不擅自归一化；bone_edited仅在插件明确改动时写回，不由姿态修改自动推断。初次校验快照原生源、关键帧池身份和完整骨骼源数据；回放验证模型/数组/池及结构，保存未触及分量和当前帧。未知字段混入整次拒绝。不得据此认为全部骨骼状态或关键帧写回完成。 Effect边界仍要求已有共同历史迁移绑定，普通启动未启用；场景门禁拒绝和异线程调用转发原生Effect方法，不执行不具备合法场景边界的替换回调。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。 普通启动在模型模式的自有菜单命令支持改变位移分量，并与当前帧已有骨骼键一起提交。真实 MME 工程验证位移 X、撤销重做、保存重开和双开隔离。"
+      "notes": "迁移绑定下已接入正式旧插件分发器生命周期、自动提交、刷新及UI/物理协调。位置分量独立记录，四元数整体记录且不擅自归一化；bone_edited仅在插件明确改动时写回，不由姿态修改自动推断。初次校验快照原生源、关键帧池身份和完整骨骼源数据；回放验证模型/数组/池及结构，保存未触及分量和当前帧。未知字段混入整次拒绝。不得据此认为全部骨骼状态或关键帧写回完成。 2026-11-30：普通与迁移启动的Effect回调均接入场景边界。获准工作线程回调可读冻结CPU投影，私有改写丢弃并退役相关所有者；已缓存根无法刷新时转发原生方法。本轮真实工作线程验证覆盖GetDesc，其余槽位的对应参数及COM/GPU行为仍待逐项验收。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。 普通启动在模型模式的自有菜单命令支持改变位移分量，并与当前帧已有骨骼键一起提交。真实 MME 工程验证位移 X、撤销重做、保存重开和双开隔离。"
     },
     {
       "id": "字段:mmp::BoneCurrentData::keyframe_rotation:34686c296fa3",
@@ -9746,7 +9747,7 @@
         "src/plugins/legacy_effect_vtable.cpp 与 legacy_mmd_plugin.cpp：79个HookEffect派发入口进入安装者/代码所有者的场景边界；双包逆序退出、拒绝时转发原生函数、异常取消与延迟退役。24项实际免JSON加载器场景及3项Effect专项通过，证据build/legacy-memory-contract/mms-effect-scene-20261118/summary.json",
         "build/ordinary-bone-history-20261119/verification.json：真实 MME 与免清单 ABI3 参考头探针通过普通启动骨骼姿态事务及双开隔离。"
       ],
-      "notes": "迁移绑定下已接入正式旧插件分发器生命周期、自动提交、刷新及UI/物理协调。位置分量独立记录，四元数整体记录且不擅自归一化；bone_edited仅在插件明确改动时写回，不由姿态修改自动推断。初次校验快照原生源、关键帧池身份和完整骨骼源数据；回放验证模型/数组/池及结构，保存未触及分量和当前帧。未知字段混入整次拒绝。不得据此认为全部骨骼状态或关键帧写回完成。 Effect边界仍要求已有共同历史迁移绑定，普通启动未启用；场景门禁拒绝和异线程调用转发原生Effect方法，不执行不具备合法场景边界的替换回调。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。 普通启动在模型模式的自有菜单命令支持改变四元数，并与当前帧已有骨骼键一起提交。真实 MME 工程验证非恒等旋转、撤销重做、保存重开和双开隔离。"
+      "notes": "迁移绑定下已接入正式旧插件分发器生命周期、自动提交、刷新及UI/物理协调。位置分量独立记录，四元数整体记录且不擅自归一化；bone_edited仅在插件明确改动时写回，不由姿态修改自动推断。初次校验快照原生源、关键帧池身份和完整骨骼源数据；回放验证模型/数组/池及结构，保存未触及分量和当前帧。未知字段混入整次拒绝。不得据此认为全部骨骼状态或关键帧写回完成。 2026-11-30：普通与迁移启动的Effect回调均接入场景边界。获准工作线程回调可读冻结CPU投影，私有改写丢弃并退役相关所有者；已缓存根无法刷新时转发原生方法。本轮真实工作线程验证覆盖GetDesc，其余槽位的对应参数及COM/GPU行为仍待逐项验收。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。 普通启动在模型模式的自有菜单命令支持改变四元数，并与当前帧已有骨骼键一起提交。真实 MME 工程验证非恒等旋转、撤销重做、保存重开和双开隔离。"
     },
     {
       "id": "字段:mmp::BoneCurrentData::ik_rotation_accum:7528e54ea223",
@@ -14124,7 +14125,7 @@
         "src/plugins/legacy_mmd_plugin.cpp: 已有迁移绑定下接入正式加载/工厂/启动/窗口/输入/设备/效果文件编译/标题/退役边界，延迟发布UI/物理效果；14项真实无JSON加载器用例通过，证据build/legacy-memory-contract/mms-scene-dispatch-20261118/summary.json。",
         "src/plugins/legacy_effect_vtable.cpp 与 legacy_mmd_plugin.cpp：79个HookEffect派发入口进入安装者/代码所有者的场景边界；双包逆序退出、拒绝时转发原生函数、异常取消与延迟退役。24项实际免JSON加载器场景及3项Effect专项通过，证据build/legacy-memory-contract/mms-effect-scene-20261118/summary.json"
       ],
-      "notes": "仅已有迁移绑定下的受控写回参与者，已接入正式旧插件分发器生命周期、自动提交、刷新及UI/物理协调；普通启动尚未启用共同历史绑定。位置分量独立记录，四元数整体记录且不擅自归一化；bone_edited仅在插件明确改动时写回，不由姿态修改自动推断。初次校验快照原生源、关键帧池身份和完整骨骼源数据；回放验证模型/数组/池及结构，保存未触及分量和当前帧。未知字段混入整次拒绝。不得据此认为全部骨骼状态或关键帧写回完成。 Effect边界仍要求已有共同历史迁移绑定，普通启动未启用；场景门禁拒绝和异线程调用转发原生Effect方法，不执行不具备合法场景边界的替换回调。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
+      "notes": "仅已有迁移绑定下的受控写回参与者，已接入正式旧插件分发器生命周期、自动提交、刷新及UI/物理协调；普通启动尚未启用共同历史绑定。位置分量独立记录，四元数整体记录且不擅自归一化；bone_edited仅在插件明确改动时写回，不由姿态修改自动推断。初次校验快照原生源、关键帧池身份和完整骨骼源数据；回放验证模型/数组/池及结构，保存未触及分量和当前帧。未知字段混入整次拒绝。不得据此认为全部骨骼状态或关键帧写回完成。 2026-11-30：普通与迁移启动的Effect回调均接入场景边界。获准工作线程回调可读冻结CPU投影，私有改写丢弃并退役相关所有者；已缓存根无法刷新时转发原生方法。本轮真实工作线程验证覆盖GetDesc，其余槽位的对应参数及COM/GPU行为仍待逐项验收。已经发生的GPU/COM及输出参数副作用不由场景事务回滚，保留实际方法返回值。"
     },
     {
       "id": "字段:mmp::MMDModelData::morph_panel_index:b47f347949e4",
@@ -29306,7 +29307,7 @@
         "src/plugins/legacy_main_data_binding.cpp: 按 DLL 绑定 GetModuleHandleW，仅重定向返回地址处消费 0x1445F8 的已支持 x64 指令。",
         "tests/plugins/legacy_main_data_binding_tests.cpp: 参考头 /O2 与 /Od、私有视图写入、双模块隔离、场景替换、线程边界、Hook 所有权、卸载通过。",
         "src/plugins/original_camera_memory.cpp: 原版 9.26 相机专用视图改用共享重定向；真实原版 DLL 输入/读写/释放及 20 次启停通过，句柄 189→189。",
-        "src/plugins/legacy_main_data_binding.cpp: SetResolver按需取得shared_ptr所有权，解析和析构均在注册表锁外；同绑定递归及异线程返回空。",
+        "src/plugins/legacy_main_data_binding.cpp: SetResolver按需取得shared_ptr所有权，解析和析构均在注册表锁外；同绑定递归及回调边界外的异线程返回空。",
         "tests/plugins/legacy_main_data_binding_tests.cpp: /O2和/Od验证按需调用、快照别名所有权、异常/空结果、取数中Publish/SetResolver替换、解析器及旧对象析构触发的延迟退役与重试。",
         "build/original-camera-4yq7gryn/summary.json: 12组原版相机免JSON布局/改名用例，每组20次启停；原始与缓存DLL字节不变。",
         "build/legacy-memory-contract/mms-retained-scene-view-20261117/summary.json: 6项内存测试通过；真实参考头getter夹具验证同代持久根和嵌套指针、容量内关键帧增长/收缩、私有写入拒绝及显式丢弃。",
@@ -29337,9 +29338,10 @@
         "build/ordinary-bone-key-history-20261119/verification.json：实际 Release、真实 MME 与免清单 ABI3 探针的已有关键帧直接编辑回归。",
         "build/ordinary-bone-key-insert-20261119/verification.json：实际 Release 的 DX9/真实 MME 插入回归、原 getter ABI3 探针及原生双键追加单元测试。",
         "build/ordinary-bone-key-restructure-20261119/verification.json：普通 Release、真实 MME、免清单 ABI3 探针及键池重排和回收单元测试。",
-        "build/view-flags/vf-83nfvk89/verification.json：最终普通 Release 同时加载真实 MMEffect 0.37 与两种 ABI 探针。11 个编辑器开关的初值、切换值与恢复值在原始 getter、原生快照标志位和界面中一致。"
+        "build/view-flags/vf-83nfvk89/verification.json：最终普通 Release 同时加载真实 MMEffect 0.37 与两种 ABI 探针。11 个编辑器开关的初值、切换值与恢复值在原始 getter、原生快照标志位和界面中一致。",
+        "build/legacy-effect-worker-20261130/verification.json：普通/迁移的真实D3DX GetDesc工作线程18项与编译边界36项通过，实际参考头getter验证独立CPU投影、递归冻结代、同代地址、旧池释放、同帧草稿、UI提交后立即读取、拒绝私有写入且宿主/历史不变，以及安装者/代码所有者替换、停止、关闭和卸载保活。其余线程的任意实时读写与mesh COM未实现。"
       ],
-      "notes": "普通 Release 通过旧插件加载器在宿主线程的回调中按需提供私有 CPU 场景视图。回调首次取得 getter 时刷新，后续回调应重新获取；异线程、场景不可读或已退役时返回空。普通回调的私有写入会被丢弃。若有原生共同历史，插件处理自有菜单命令时可以提交获支持的字段：相机模式包括灯光方向、环境色 RGB、相机姿态、外亲和相机键，模型模式包括骨骼姿态和骨骼键。在规划器认可的字段、键池与链接范围内支持撤销重做；混入不支持的改动会整笔拒绝。普通场景视图不发布附件网格 COM 接口，显式迁移会话另有验证范围。免清单 ABI3 参考头探针覆盖读取、受控写回、PMM 保存重开及指定路径的双实例隔离。固定地址入口仍受支持的 x64 导入与指令形式限制；其他编译形态、延迟导入、不同第三方原始 getter 及完整字段契约仍待验证。"
+      "notes": "普通 Release 通过旧插件加载器在宿主线程的回调中按需提供私有 CPU 场景视图。回调首次取得 getter 时刷新，后续回调应重新获取；异线程、场景不可读或已退役时返回空。普通回调的私有写入会被丢弃。若有原生共同历史，插件处理自有菜单命令时可以提交获支持的字段：相机模式包括灯光方向、环境色 RGB、相机姿态、外亲和相机键，模型模式包括骨骼姿态和骨骼键。在规划器认可的字段、键池与链接范围内支持撤销重做；混入不支持的改动会整笔拒绝。普通场景视图不发布附件网格 COM 接口，显式迁移会话另有验证范围。免清单 ABI3 参考头探针覆盖读取、受控写回、PMM 保存重开及指定路径的双实例隔离。固定地址入口仍受支持的 x64 导入与指令形式限制；其他编译形态、延迟导入、不同第三方原始 getter 及完整字段契约仍待验证。 2026-11-30更新：许可Effect回调的工作线程读取独立CPU快照；此例外不开放任意异线程实时根访问或写回。"
     },
     {
       "id": "函数:mmp::getDLL3Object:201de22728bc",

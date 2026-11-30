@@ -18,6 +18,7 @@ public:
     struct Result {
         MmsResult result = MMS_OK;
         bool committed = false;
+        bool finishedOuterCallback = false;
         bool physicsReset = false;
         HistoryEffects effects = HistoryEffects::None;
     };
@@ -26,6 +27,8 @@ public:
     enum class Scope { Migration, Ordinary };
     LegacySceneSession(MMDApp&, SharedHistory&, Scope, Capture = {});
     bool UsesHistory() const noexcept;
+    // Owner-thread CPU snapshot used by legacy Effect worker callbacks.
+    std::shared_ptr<const LegacySceneMemory> FreezeWorkerScene() const;
     ~LegacySceneSession();
     LegacySceneSession(const LegacySceneSession&) = delete;
     LegacySceneSession& operator=(const LegacySceneSession&) = delete;

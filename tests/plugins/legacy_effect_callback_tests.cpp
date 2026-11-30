@@ -1,6 +1,11 @@
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/legacy_mmd_plugin.hpp"
 #include "mikumikustudio/legacy_effect_callbacks.hpp"
+#include "mikumikustudio/bone_key_pool.hpp"
+#include "mikumikustudio/key_pool.hpp"
+#include "mikumikustudio/plugin_scene.hpp"
+#include "../../src/plugins/native_pose_scope.hpp"
+#include "legacy_callback_worker_scene.hpp"
 #include "../../src/legacy_mmhack/tests/device_probe_base.hpp"
 #include <d3dx9.h>
 #include <MinHook.h>
@@ -8,6 +13,7 @@
 #include <atomic>
 #include <cstdio>
 #include <fstream>
+#include <iterator>
 #include <memory>
 #include <stdexcept>
 #include <thread>
@@ -20,7 +26,77 @@ std::vector<int> events;
 std::wstring mode;
 EffectFileArguments replacement{}, observedPre{}, observedPost{};
 bool realCompiler = false, extendedCompiler = false;
-std::atomic<bool> methodEntered{false}, methodResume{false};
+std::atomic<bool> methodEntered{false}, methodResume{false}, methodTimedOut{false};
+std::atomic<DWORD> methodThread{};
+std::atomic<bool> methodReadScene{};
+ReadWorkerScene readWorkerScene = nullptr;
+using SetSceneCamera = bool(__cdecl*)(float);
+SetSceneCamera setSceneCamera = nullptr;
+struct CameraEdit {
+    float value{};
+    bool fromWindow{}, wrote{};
+    unsigned calls{};
+    WorkerSceneSample before{}, after{};
+    void Apply() {
+        ++calls;
+        readWorkerScene(&before, false);
+        wrote = setSceneCamera(value);
+        readWorkerScene(&after, false);
+    }
+};
+thread_local CameraEdit* cameraEdit = nullptr;
+struct WorkerObservation {
+    WorkerSceneSample outsideBefore{}, before{}, nested{}, after{}, outsideAfter{};
+    std::atomic<bool> entered{false}, resume{false};
+    bool inNested{}, hold{}, write{}, timedOut{};
+    DWORD thread{}, callbackThread{};
+    unsigned callbacks{}, nestedCallbacks{};
+    HRESULT result = E_FAIL, nestedResult = E_FAIL;
+};
+struct ParkedWorkers {
+    WorkerObservation first, second;
+    std::thread a, b;
+    void Release() {
+        first.resume.store(true); second.resume.store(true);
+        if (a.joinable()) a.join();
+        if (b.joinable()) b.join();
+    }
+    ~ParkedWorkers() { Release(); }
+};
+thread_local WorkerObservation* observing = nullptr;
+bool WaitFlag(const std::atomic<bool>& ready, DWORD timeout = 6000) {
+    const auto deadline = GetTickCount64() + timeout;
+    while (!ready.load() && GetTickCount64() < deadline) Sleep(1);
+    return ready.load();
+}
+bool SameAddresses(const WorkerSceneSample& a, const WorkerSceneSample& b) {
+    return a.root == b.root && a.model == b.model && a.bones == b.bones &&
+        a.keys == b.keys && a.accessory == b.accessory;
+}
+bool HasValues(const WorkerSceneSample& a, int frame, float bone, float key, bool expectMesh, float camera = 12.5f) {
+    return a.root && a.model && a.bones && a.keys && a.accessory && (expectMesh ? a.mesh != nullptr : !a.mesh) &&
+        a.frame == frame && a.camera == camera && a.bone == bone && a.keyFrame == 8 && a.key == key && !a.spareKeyFrame;
+}
+bool DistinctAddresses(const WorkerSceneSample& a, const WorkerSceneSample& b) {
+    const void* first[]{a.root, a.model, a.bones, a.keys, a.accessory};
+    const void* second[]{b.root, b.model, b.bones, b.keys, b.accessory};
+    for (const auto address : first)
+        if (address && std::find(std::begin(second), std::end(second), address) != std::end(second)) return false;
+    return true;
+}
+void TraceAddresses(const char* label, const WorkerSceneSample& s) {
+    std::printf("%s frame=%d root=%p model=%p bones=%p keys=%p accessory=%p mesh=%p\n",
+        label, s.frame, s.root, s.model, s.bones, s.keys, s.accessory, s.mesh);
+}
+void ObserveWorker(ID3DXEffect* effect, WorkerObservation& observation) {
+    observing = &observation;
+    observation.thread = GetCurrentThreadId();
+    readWorkerScene(&observation.outsideBefore, false);
+    D3DXEFFECT_DESC desc{};
+    observation.result = effect->GetDesc(&desc);
+    if (!observation.write) readWorkerScene(&observation.outsideAfter, false);
+    observing = nullptr;
+}
 bool nestedCompile = false, insideNestedCompile = false;
 decltype(&D3DXCreateEffectFromFileExW) nestedEntry = nullptr;
 HRESULT nestedResult = E_FAIL;
@@ -42,6 +118,12 @@ HRESULT WINAPI CountCompiler(LPCWSTR path, const D3DXMACRO* macros,
 }
 int Count(int id) { return int(std::count(events.begin(), events.end(), id)); }
 void Check(bool condition, const char* text) { if (!condition) throw std::runtime_error(text); }
+void CheckSeparateViews(const WorkerSceneSample& ui, const WorkerSceneSample& worker) {
+    if (ui.frame == worker.frame && DistinctAddresses(ui, worker)) return;
+    TraceAddresses("UI view", ui);
+    TraceAddresses("worker view", worker);
+    Check(false, "worker must own independent storage from the UI in the same scene generation");
+}
 struct IncludeProbe final : ID3DXInclude {
     IDirect3DDevice9* device;
     decltype(&D3DXCreateEffectFromFileExW) compile;
@@ -88,6 +170,313 @@ bool Same(const EffectFileArguments& a, const EffectFileArguments& b) {
         a.include == b.include && a.skipConstants == b.skipConstants && a.flags == b.flags &&
         a.pool == b.pool && a.effect == b.effect && a.errors == b.errors;
 }
+
+void CreateEffectDevice(HWND window, bool useEx, IDirect3D9*& d3d, IDirect3DDevice9*& device) {
+    D3DPRESENT_PARAMETERS parameters{};
+    parameters.Windowed = TRUE;
+    parameters.SwapEffect = D3DSWAPEFFECT_DISCARD;
+    parameters.hDeviceWindow = window;
+    const DWORD behavior = D3DCREATE_SOFTWARE_VERTEXPROCESSING | D3DCREATE_MULTITHREADED;
+    HRESULT result;
+    if (useEx) {
+        IDirect3D9Ex* extended = nullptr;
+        Check(SUCCEEDED(Direct3DCreate9Ex(D3D_SDK_VERSION, &extended)), "real D3D9Ex factory");
+        d3d = extended;
+        parameters.BackBufferWidth = 320;
+        parameters.BackBufferHeight = 240;
+        parameters.BackBufferFormat = D3DFMT_A8R8G8B8;
+        parameters.BackBufferCount = 1;
+        IDirect3DDevice9Ex* extendedDevice = nullptr;
+        result = extended->CreateDeviceEx(0, D3DDEVTYPE_HAL, window, behavior, &parameters, nullptr, &extendedDevice);
+        device = extendedDevice;
+    } else {
+        d3d = Direct3DCreate9(D3D_SDK_VERSION);
+        Check(d3d != nullptr, "real D3D9 factory");
+        result = d3d->CreateDevice(0, D3DDEVTYPE_HAL, window, behavior, &parameters, &device);
+    }
+    std::printf("Effect fixture %s=%08lX\n", useEx ? "D3D9Ex CreateDeviceEx" : "D3D9 CreateDevice",
+        static_cast<unsigned long>(result));
+    Check(SUCCEEDED(result) && device, "real D3D9 device");
+}
+
+void CheckLateCompiler(MMDApp& app, IDirect3DDevice9* device, HMODULE& module, bool extendedFirst) {
+    constexpr wchar_t dll[] = L"d3dx9_42.dll";
+    constexpr wchar_t missing[] = L"missing-late-d3dx42.fx";
+    Check(GetFileAttributesW(missing) == INVALID_FILE_ATTRIBUTES && GetLastError() == ERROR_FILE_NOT_FOUND,
+        "late compile requires a missing source that only the callback can redirect");
+    std::ofstream("callback-rewrite.fx") << "float unused; technique Test { pass P {} }";
+    std::ofstream("late-native.fx") << "technique AfterStop { pass P {} }";
+    Check(!GetModuleHandleW(dll), "D3DX42 must be absent immediately before Start");
+    Start(&app);
+    Check(Count(31) == 1 && !GetModuleHandleW(dll), "ABI4 started with D3DX42 still absent");
+    realCompiler = true;
+    decltype(&D3DXCreateEffectFromFileW) file = nullptr;
+    decltype(&D3DXCreateEffectFromFileExW) extended = nullptr;
+    D3DXMACRO macros[]{{"TEST_LATE_COMPILER", "1"}, {nullptr, nullptr}};
+    module = LoadLibraryW(dll);
+    Check(module != nullptr, "load D3DX42 after ABI4 startup");
+    for (int iteration = 0; iteration < 6; ++iteration) {
+        const bool active = iteration < 4;
+        if (iteration == 4) {
+            Stop();
+            Check(Count(34) == 1 && !GetModuleHandleW(L"observer.dll"), "late compiler observer unloaded once");
+            realCompiler = false;
+        }
+        extendedCompiler = (iteration % 2 == 0) == extendedFirst;
+        ID3DXEffect* output = nullptr;
+        ID3DXBuffer* errors = nullptr;
+        const EffectFileArguments arguments{device, active ? missing : L"late-native.fx", macros, nullptr,
+            nullptr, 0, nullptr, &output, &errors};
+        events.clear();
+        observedPre = {}; observedPost = {}; observedResult = E_UNEXPECTED;
+        HRESULT hr;
+        if (extendedCompiler) {
+            if (!extended) extended = reinterpret_cast<decltype(extended)>(GetProcAddress(module, "D3DXCreateEffectFromFileExW"));
+            Check(extended != nullptr, "late D3DX42 ExW export");
+            hr = extended(device, arguments.filename, macros, nullptr, nullptr, 0, nullptr, &output, &errors);
+        } else {
+            if (!file) file = reinterpret_cast<decltype(file)>(GetProcAddress(module, "D3DXCreateEffectFromFileW"));
+            Check(file != nullptr, "late D3DX42 W export");
+            hr = file(device, arguments.filename, macros, nullptr, 0, nullptr, &output, &errors);
+        }
+        const bool usable = output && output->GetTechniqueByName(active ? "Test" : "AfterStop");
+        if (errors) errors->Release();
+        if (output) output->Release();
+        std::printf("late D3DX42 %s call=%d hr=%08lX callbacks=%d/%d usable=%d\n",
+            extendedCompiler ? "ExW" : "W", iteration + 1, static_cast<unsigned long>(hr), Count(90), Count(91), usable);
+        if (active) {
+            Check(Count(90) == 1 && Count(91) == 1 && Same(observedPre, arguments),
+                "late D3DX42 entry must deliver the original arguments and one callback pair");
+            auto expected = arguments;
+            expected.filename = observedPost.filename;
+            expected.skipConstants = observedPost.skipConstants;
+            Check(Same(expected, observedPost) && expected.filename && std::wcscmp(expected.filename, L"callback-rewrite.fx") == 0 &&
+                (extendedCompiler ? expected.skipConstants && std::strcmp(expected.skipConstants, "unused") == 0 : !expected.skipConstants) &&
+                observedResult == S_OK && hr == S_FALSE && usable, "late D3DX42 must compile the redirected FX and propagate the post result");
+        } else {
+            Check(Count(90) == 0 && Count(91) == 0 && hr == S_OK && usable,
+                "cached late D3DX42 entry must compile the native FX after the observer unloads");
+        }
+    }
+    std::printf("PASS late D3DX42 %s-first callbacks and native post-stop compilation\n", extendedFirst ? "ExW" : "W");
+}
+
+struct AuthoredWorkerScene {
+    MMDApp& app;
+    std::unique_ptr<mdl::ModelRecord> model = std::make_unique<mdl::ModelRecord>();
+    mdl::BoneRecord bone{};
+    std::uint8_t dirty{}, selected{};
+    mdl::AccessoryRecord accessory{};
+    std::unique_ptr<ID3DXMesh, void(*)(ID3DXMesh*)> mesh{nullptr, [](ID3DXMesh* item) { item->Release(); }};
+    plugins::StorageStore storage;
+    plugins::SharedHistory history{storage};
+    std::unique_ptr<plugins::NativePoseTestBinding> migrated;
+    AuthoredWorkerScene(MMDApp& owner, IDirect3DDevice9* device, bool bindHistory) : app(owner) {
+        auto createMesh = reinterpret_cast<decltype(&D3DXCreateMeshFVF)>(
+            GetProcAddress(GetModuleHandleW(L"d3dx9_43.dll"), "D3DXCreateMeshFVF"));
+        ID3DXMesh* triangle = nullptr;
+        Check(createMesh && SUCCEEDED(createMesh(1, 3, D3DXMESH_SYSTEMMEM, D3DFVF_XYZ, device, &triangle)) && triangle,
+            "create native accessory mesh");
+        mesh.reset(triangle);
+        const float vertices[9]{0, 0, 0, 1, 0, 0, 0, 1, 0};
+        const WORD indices[3]{0, 1, 2};
+        void* data = nullptr;
+        DWORD* attributes = nullptr;
+        Check(SUCCEEDED(mesh->LockVertexBuffer(0, &data)), "lock mesh vertices");
+        std::memcpy(data, vertices, sizeof(vertices));
+        Check(SUCCEEDED(mesh->UnlockVertexBuffer()) && SUCCEEDED(mesh->LockIndexBuffer(0, &data)), "lock mesh indices");
+        std::memcpy(data, indices, sizeof(indices));
+        Check(SUCCEEDED(mesh->UnlockIndexBuffer()) && SUCCEEDED(mesh->LockAttributeBuffer(0, &attributes)), "lock mesh face");
+        attributes[0] = 0;
+        Check(SUCCEEDED(mesh->UnlockAttributeBuffer()), "unlock mesh face");
+        accessory.mesh = mesh.get(); accessory.scale = 1;
+        model->boneCount = 1; model->boneTable = &bone;
+        model->bonePhysicsState = &dirty; model->boneSelection = &selected;
+        bone.parent = -1; bone.tailBone = -1; bone.rotQuat[3] = 1;
+        if (bindHistory) migrated = std::make_unique<plugins::NativePoseTestBinding>(app, history);
+        ReplaceKeys(6.5f, 7.5f);
+        app.ModelSlot(1) = reinterpret_cast<unsigned char*>(model.get());
+        app.AccessorySlot(1) = &accessory;
+        app.CurrentFrame() = 37; app.CameraPositionX() = 12.5f;
+        app.CameraMode() = 1; app.CameraParentModel() = -1; app.CameraParentBone() = -1;
+        app.CameraDistance() = -20;
+        app.CameraKeys() = mdl::KeyPoolCreate<mdl::CameraKey>(4);
+        Check(app.CameraKeys() != nullptr, "create real camera track for callback history");
+    }
+    void ReplaceKeys(float position, float keyPosition) {
+        auto* keys = mdl::BoneKeyPoolCreate(4);
+        Check(keys != nullptr, "create four-slot native bone key pool");
+        keys[0].next = 1; keys[0].rotation[3] = 1;
+        keys[1].frame = 8; keys[1].position[0] = keyPosition; keys[1].rotation[3] = 1;
+        // Free native slots may contain stale bytes. A snapshot must expose
+        // accessible zeroed capacity to the plugin without reading this value.
+        keys[3].frame = 917;
+        auto* previous = model->boneKeys;
+        model->boneKeys = keys; bone.trans[0] = position;
+        if (previous) mdl::BoneKeyPoolDestroy(previous);
+    }
+    ~AuthoredWorkerScene() {
+        Stop();
+        history.Reset(); history.Collect();
+        mdl::KeyPoolDestroy(app.CameraKeys());
+        app.ModelSlot(1) = nullptr;
+        app.AccessorySlot(1) = nullptr;
+        plugins::ForgetSceneObject(model.get());
+        plugins::ForgetSceneObject(&accessory);
+        mdl::BoneKeyPoolDestroy(model->boneKeys);
+    }
+};
+
+float CheckImmediateCameraPublication(ID3DXEffect* effect, AuthoredWorkerScene& scene, bool fromWindow, float value) {
+    auto& app = scene.app;
+    const float before = app.CameraPositionX();
+    const auto undos = scene.history.UndoCount(), redos = scene.history.RedoCount();
+    const auto revision = app.SceneRevision();
+    const auto dirty = static_cast<std::uint8_t>(app.SceneModified());
+    const bool migrated = scene.migrated != nullptr;
+    ParkedWorkers parked;
+    auto& old = parked.first;
+    old.hold = true;
+    parked.a = std::thread([&] { ObserveWorker(effect, old); });
+    const bool ready = WaitFlag(old.entered);
+    CameraEdit edit;
+    edit.value = value; edit.fromWindow = fromWindow;
+    WorkerObservation ui, next;
+    LRESULT handled = 0;
+    if (ready) {
+        cameraEdit = &edit;
+        if (fromWindow) handled = SendMessageW(app.MainWindow(), WM_USER + 0x71, WPARAM(0x4d4d53), 1);
+        else ObserveWorker(effect, ui);
+        cameraEdit = nullptr;
+        // No message pumping, host GetDesc, or frame change may publish in
+        // the gap between the completed UI edit and this new worker callback.
+        std::thread immediate([&] { ObserveWorker(effect, next); });
+        immediate.join();
+    }
+    parked.Release();
+    const float expected = migrated ? value : before;
+    Check(ready && !old.timedOut && old.callbacks == 1 && edit.calls == 1 && edit.wrote &&
+        (fromWindow ? handled == LRESULT(0x123456789abcdefLL) : (ui.callbacks == 1 && ui.result == S_OK)) &&
+        edit.before.camera == before && edit.after.camera == value && edit.before.root == edit.after.root,
+        "real UI callback must edit its camera view exactly once while an older worker is inside GetDesc");
+    Check(HasValues(old.before, 44, 18.5f, 19.5f, false, before) &&
+        HasValues(old.after, 44, 18.5f, 19.5f, false, before) && SameAddresses(old.before, old.after) &&
+        next.callbacks == 1 && next.result == S_OK && HasValues(next.before, 44, 18.5f, 19.5f, false, expected) &&
+        DistinctAddresses(old.before, next.before) && app.CameraPositionX() == expected &&
+        scene.history.UndoCount() == undos + (migrated ? 1 : 0) && scene.history.RedoCount() == redos &&
+        (migrated || (app.SceneRevision() == revision && app.SceneModified() == dirty)),
+        "next worker must immediately see the committed camera, old worker must retain its snapshot, private UI writes stay private");
+    std::printf("PASS immediate camera publication %s (%s), old=%.2f next=%.2f undo=%zu\n",
+        fromWindow ? "WndProc" : "GetDesc", migrated ? "migrated" : "ordinary", old.after.camera, next.before.camera,
+        scene.history.UndoCount());
+    return expected;
+}
+
+void CheckWorkerScene(MMDApp& app, IDirect3DDevice9* device, decltype(nestedEntry) compile, bool migrated) {
+    AuthoredWorkerScene scene(app, device, migrated);
+    Start(&app);
+    ID3DXEffect* raw = nullptr;
+    Check(SUCCEEDED(compile(device, L"callback-rewrite.fx", nullptr, nullptr, nullptr, 0, nullptr, &raw, nullptr)) && raw,
+        "create real Effect for worker getter");
+    std::unique_ptr<ID3DXEffect, void(*)(ID3DXEffect*)> effect(raw, [](ID3DXEffect* item) { item->Release(); });
+    const auto module = GetModuleHandleW(L"observer.dll");
+    const auto install = reinterpret_cast<bool(__cdecl*)(ID3DXEffect*, int)>(GetProcAddress(module, "MMSFixtureHookEffect"));
+    readWorkerScene = reinterpret_cast<ReadWorkerScene>(GetProcAddress(module, "MMSFixtureReadWorkerScene"));
+    setSceneCamera = reinterpret_cast<SetSceneCamera>(GetProcAddress(module, "MMSFixtureSetSceneCamera"));
+    Check(readWorkerScene && setSceneCamera && install && install(raw, 7), "install real worker scene callback");
+    WorkerObservation ui;
+    ObserveWorker(raw, ui);
+    Check(ui.callbacks == 1 && HasValues(ui.before, 37, 6.5f, 7.5f, migrated), "UI reference getter reads authored model and key pool");
+
+    WorkerObservation updated, repeated, renewed, currentUi;
+    ParkedWorkers workers;
+    auto& first = workers.first;
+    auto& second = workers.second;
+    first.hold = second.hold = true;
+    workers.a = std::thread([&] { ObserveWorker(raw, first); ObserveWorker(raw, renewed); });
+    workers.b = std::thread([&] { ObserveWorker(raw, second); });
+    const bool paired = WaitFlag(first.entered) && WaitFlag(second.entered);
+    if (paired) {
+        CheckSeparateViews(ui.before, first.before);
+        CheckSeparateViews(ui.before, second.before);
+        // Destroy the old native pool and republish a different scene while
+        // both workers have already followed their getter into the old pool.
+        scene.ReplaceKeys(18.5f, 19.5f);
+        app.CurrentFrame() = 44;
+        app.AdvanceSceneGeneration();
+        ObserveWorker(raw, currentUi);
+        std::thread c([&] { ObserveWorker(raw, updated); ObserveWorker(raw, repeated); });
+        c.join();
+    }
+    workers.Release();
+    Check(paired && !first.timedOut && !second.timedOut && updated.thread && currentUi.callbacks == 1,
+        "two workers and an independent UI callback progress while the original scene is replaced");
+    for (const auto* entry : {&first, &second, &updated, &repeated, &renewed}) {
+        const bool old = entry == &first || entry == &second;
+        Check(entry->callbacks == 1 && entry->nestedCallbacks == 1 && entry->thread == entry->callbackThread &&
+            entry->thread != GetCurrentThreadId() && SUCCEEDED(entry->result) && SUCCEEDED(entry->nestedResult) &&
+            !entry->outsideBefore.root && !entry->outsideAfter.root,
+            "reference getter lease is restricted to a real worker method invocation");
+        for (const auto* sample : {&entry->before, &entry->nested, &entry->after})
+            Check(HasValues(*sample, old ? 37 : 44, old ? 6.5f : 18.5f, old ? 7.5f : 19.5f, false) &&
+                SameAddresses(entry->before, *sample), "recursive worker getter retained its CPU graph and original values");
+        // Previous-generation UI allocations may be reused by this worker
+        // once the old UI graph is released. Compare with the UI it overlapped.
+        if (!old) CheckSeparateViews(currentUi.before, entry->before);
+    }
+    Check(DistinctAddresses(first.before, second.before) && DistinctAddresses(first.before, updated.before) &&
+        DistinctAddresses(second.before, updated.before), "simultaneous workers own independent data");
+    Check(renewed.thread == first.thread && renewed.before.root == first.before.root &&
+        repeated.thread == updated.thread && SameAddresses(repeated.before, updated.before),
+        "worker preserves the root across generations and nested pointers across calls in one generation");
+    const auto revision = app.SceneRevision();
+    WorkerObservation steady, draft, uiDraft;
+    std::atomic<bool> readyForDraft{}, publishedDraft{};
+    std::thread sameFrame([&] {
+        ObserveWorker(raw, steady);
+        readyForDraft.store(true);
+        if (WaitFlag(publishedDraft)) ObserveWorker(raw, draft);
+    });
+    const bool ready = WaitFlag(readyForDraft);
+    if (ready) {
+        app.CameraPositionX() = 13.25f;
+        ObserveWorker(raw, uiDraft);
+    }
+    publishedDraft.store(true);
+    sameFrame.join();
+    Check(ready && app.SceneRevision() == revision && uiDraft.callbacks == 1 &&
+        HasValues(steady.before, 44, 18.5f, 19.5f, false) && HasValues(draft.before, 44, 18.5f, 19.5f, false, 13.25f) &&
+        SameAddresses(steady.before, draft.before), "same-frame UI edit was invisible in the next worker callback");
+    CheckImmediateCameraPublication(raw, scene, true, 24.5f);
+    const auto expectedCamera = CheckImmediateCameraPublication(raw, scene, false, 26.75f);
+    const auto committedRevision = app.SceneRevision();
+    const auto dirty = static_cast<std::uint8_t>(app.SceneModified());
+    const auto undoCount = scene.history.UndoCount(), redoCount = scene.history.RedoCount();
+    events.clear();
+    WorkerObservation writer;
+    writer.write = true;
+    std::thread write([&] { ObserveWorker(raw, writer); });
+    write.join();
+    Check(writer.callbacks == 1 && writer.result == S_OK && HasValues(writer.before, 44, 18.5f, 19.5f, false, expectedCamera) &&
+        app.CameraPositionX() == expectedCamera && scene.bone.trans[0] == 18.5f && scene.model->boneKeys[1].position[0] == 19.5f &&
+        scene.model->boneKeys[3].frame == 917 && !scene.dirty && app.SceneRevision() == committedRevision && app.SceneModified() == dirty &&
+        scene.history.UndoCount() == undoCount && scene.history.RedoCount() == redoCount,
+        "worker write leaked into scene, allocated or spare keys, dirty flag, revision or history");
+    MSG message{};
+    while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
+        TranslateMessage(&message); DispatchMessageW(&message);
+    }
+    Check(Count(34) == 1 && !GetModuleHandleW(L"observer.dll"), "worker mirror write did not retire and unload its owner");
+    readWorkerScene = nullptr;
+    setSceneCamera = nullptr;
+    D3DXEFFECT_DESC original{};
+    HRESULT restored = E_FAIL;
+    std::thread afterUnload([&] { restored = raw->GetDesc(&original); });
+    afterUnload.join();
+    Check(restored == S_OK && original.Techniques == 1, "native Effect still callable on a new worker after rejected write");
+    std::printf("PASS worker getter isolation, recursive reads, fresh scene, rejected write and post-unload forwarding (%s)\n",
+        migrated ? "migrated" : "ordinary");
+}
 HRESULT Body(EffectFileArguments& a, void* context) {
     Check(GetLastError() == 111, "pre callback must preserve incoming last error");
     Check(GetModuleHandleW(L"observer.dll") != nullptr && Count(34) == 0,
@@ -106,12 +495,39 @@ HRESULT Body(EffectFileArguments& a, void* context) {
 }
 }
 extern "C" __declspec(dllexport) void __cdecl MMSFacadeTestEvent(int value, HRESULT result, const void* pointer) {
-    events.push_back(value);
-    if (value == 97 && result == 2) Stop();
-    if (value == 98) {
-        methodEntered.store(true);
-        while (!methodResume.load()) Sleep(1);
+    if (value == 99) {
+        if (!observing) return;
+        auto& observation = *observing;
+        if (observation.inNested) {
+            ++observation.nestedCallbacks;
+            readWorkerScene(&observation.nested, false);
+            return;
+        }
+        ++observation.callbacks;
+        observation.callbackThread = GetCurrentThreadId();
+        readWorkerScene(&observation.before, false);
+        observation.inNested = true;
+        auto* effect = static_cast<ID3DXEffect*>(const_cast<void*>(pointer));
+        D3DXEFFECT_DESC nested{};
+        observation.nestedResult = effect->GetDesc(&nested);
+        observation.inNested = false;
+        observation.entered.store(true);
+        if (observation.hold) observation.timedOut = !WaitFlag(observation.resume);
+        if (cameraEdit && !cameraEdit->fromWindow) cameraEdit->Apply();
+        readWorkerScene(&observation.after, observation.write);
+        return;
     }
+    if (value == 98) {
+        const auto* sample = static_cast<const WorkerSceneSample*>(pointer);
+        methodReadScene.store(sample && sample->root && sample->frame == 51 && sample->camera == 10.5f);
+        methodThread.store(GetCurrentThreadId());
+        methodEntered.store(true);
+        methodTimedOut.store(!WaitFlag(methodResume));
+        return;
+    }
+    events.push_back(value);
+    if (value == 52 && cameraEdit && cameraEdit->fromWindow) cameraEdit->Apply();
+    if (value == 97 && result == 2) Stop();
     if (value == 52 && compileFromWindow) {
         compileFromWindow = false;
         ID3DXEffect* effect = nullptr;
@@ -176,21 +592,48 @@ int wmain(int argc, wchar_t** argv) {
     mme_re::mmhack::test::DeviceProbeBase device;
     IDirect3D9* d3d = nullptr;
     IDirect3DDevice9* real = nullptr;
-    HMODULE olderCompiler = nullptr;
+    HMODULE otherCompiler = nullptr;
+    const auto releaseHost = [&] {
+        if (real) real->Release();
+        if (d3d) d3d->Release();
+        if (otherCompiler) FreeLibrary(otherCompiler);
+        renderer->device = nullptr; app->Renderer() = nullptr; app->MainWindow() = nullptr;
+        if (window) DestroyWindow(window);
+    };
     try {
+        if (argc > 3) {
+            Check(argc == 5 && std::wcscmp(argv[3], L"--expect-private-desktop") == 0,
+                "invalid private desktop arguments");
+            const auto desktop = GetThreadDesktop(GetCurrentThreadId());
+            wchar_t name[256]{};
+            BOOL receivesInput = TRUE;
+            Check(desktop && GetUserObjectInformationW(desktop, UOI_NAME, name, sizeof(name), nullptr) &&
+                GetUserObjectInformationW(desktop, UOI_IO, &receivesInput, sizeof(receivesInput), nullptr) &&
+                !receivesInput && std::wcscmp(name, argv[4]) == 0,
+                "Effect test is not on its requested non-input desktop");
+            std::printf("Verified non-input desktop: %ls\n", name);
+        }
+        std::memset(&app->state, 0, sizeof(app->state));
         mode = argc > 1 ? argv[1] : L"effect";
         window = CreateWindowW(L"STATIC", L"Effect callback test", WS_OVERLAPPEDWINDOW,
             0, 0, 320, 240, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
         Check(window != nullptr, "hidden host window");
         app->MainWindow() = window; app->Renderer() = renderer.get(); renderer->device = &device;
-        olderCompiler = LoadLibraryW(L"d3dx9_32.dll");
-        Check(olderCompiler != nullptr, "load D3DX32 alongside imported D3DX43");
+        const bool useEx = argc > 2 && std::wcscmp(argv[2], L"--d3d9ex") == 0;
+        if (mode == L"late-d3dx-w" || mode == L"late-d3dx-exw") {
+            CreateEffectDevice(window, useEx, d3d, real);
+            CheckLateCompiler(*app, real, otherCompiler, mode == L"late-d3dx-exw");
+            releaseHost();
+            return 0;
+        }
+        otherCompiler = LoadLibraryW(L"d3dx9_32.dll");
+        Check(otherCompiler != nullptr, "load D3DX32 alongside imported D3DX43");
         // Obtain addresses before the host installs hooks, like a plugin that
         // caches compiler pointers during DLL initialization.
         const auto olderFile = reinterpret_cast<decltype(&D3DXCreateEffectFromFileW)>(
-            GetProcAddress(olderCompiler, "D3DXCreateEffectFromFileW"));
+            GetProcAddress(otherCompiler, "D3DXCreateEffectFromFileW"));
         const auto olderExtended = reinterpret_cast<decltype(&D3DXCreateEffectFromFileExW)>(
-            GetProcAddress(olderCompiler, "D3DXCreateEffectFromFileExW"));
+            GetProcAddress(otherCompiler, "D3DXCreateEffectFromFileExW"));
         Check(olderFile && olderExtended, "D3DX32 W/ExW exports");
         Start(app.get());
         Check(Count(31) == 1, "ABI4 fixture starts");
@@ -226,13 +669,7 @@ int wmain(int argc, wchar_t** argv) {
             // Exercise the production MME compiler/cache body with actual D3DX
             // objects. This does not simulate a full MMEffect render session.
             std::ofstream("callback-rewrite.fx") << "float unused; technique Test { pass P {} }";
-            d3d = Direct3DCreate9(D3D_SDK_VERSION);
-            Check(d3d != nullptr, "real D3D9 factory");
-            D3DPRESENT_PARAMETERS parameters{};
-            parameters.Windowed = TRUE; parameters.SwapEffect = D3DSWAPEFFECT_DISCARD;
-            parameters.hDeviceWindow = window;
-            Check(SUCCEEDED(d3d->CreateDevice(0, D3DDEVTYPE_HAL, window, D3DCREATE_SOFTWARE_VERTEXPROCESSING | D3DCREATE_MULTITHREADED,
-                &parameters, &real)), "real D3D9 device");
+            CreateEffectDevice(window, useEx, d3d, real);
             const auto compiler = LoadLibraryW(L"d3dx9_43.dll");
             const auto create = compiler ? GetProcAddress(compiler, "D3DXCreateEffectFromFileW") : nullptr;
             Check(create != nullptr, "real D3DX43 compiler");
@@ -370,6 +807,8 @@ int wmain(int argc, wchar_t** argv) {
             mode = L"effect";
             SetEnvironmentVariableW(L"MMDFACADE_TEST_EFFECT", L"1");
             renderer->device = real;
+            CheckWorkerScene(*app, real, extended, argc > 1 && std::wcscmp(argv[1], L"array") == 0);
+            app->CurrentFrame() = 51; app->CameraPositionX() = 10.5f;
             for (int hookMode = 1; hookMode <= 6; ++hookMode) {
                 Start(app.get());
                 Check(GetModuleHandleW(L"observer.dll") != nullptr, "hook fixture restarts");
@@ -390,24 +829,36 @@ int wmain(int argc, wchar_t** argv) {
                 D3DXEFFECT_DESC description{};
                 HRESULT methodResult = E_FAIL;
                 if (hookMode >= 4) {
-                    methodEntered.store(false); methodResume.store(false);
-                    std::thread methodWorker([&] { methodResult = output->GetDesc(&description); });
-                    for (unsigned attempt = 0; attempt < 5000 && !methodEntered.load(); ++attempt) Sleep(1);
+                    methodEntered.store(false); methodResume.store(false); methodTimedOut.store(false);
+                    methodThread.store(0); methodReadScene.store(false);
+                    DWORD callingThread = 0;
+                    std::thread methodWorker([&] {
+                        callingThread = GetCurrentThreadId();
+                        methodResult = output->GetDesc(&description);
+                    });
+                    const auto entryDeadline = GetTickCount64() + 5000;
+                    while (!methodEntered.load() && GetTickCount64() < entryDeadline) Sleep(1);
                     const bool entered = methodEntered.load();
+                    std::printf("method hook lifecycle mode=%d entered=%d\n", hookMode, int(entered));
                     bool replaced = true;
                     if (hookMode == 5 && entered) {
                         const auto replace = reinterpret_cast<bool(__cdecl*)(ID3DXEffect*)>(
                             GetProcAddress(GetModuleHandleW(L"reset.dll"), "MMSFixtureReplaceForeignEffect"));
                         D3DXEFFECT_DESC updated{};
-                        replaced = replace && replace(output) && SUCCEEDED(output->GetDesc(&updated)) && updated.Techniques == 1;
+                        replaced = replace && replace(output) && SUCCEEDED(output->GetDesc(&updated)) &&
+                            updated.Techniques == 1 && Count(1003) == 1;
                     }
-                    if (hookMode == 6) {
-                        Check(!StopForClose(window) && IsWindow(window), "accepted close waits for worker");
-                    } else Stop();
+                    bool closeDeferred = true;
+                    if (hookMode == 6) closeDeferred = !StopForClose(window) && IsWindow(window);
+                    else Stop();
                     const bool alive = GetModuleHandleW(L"observer.dll") && Count(34) == 0 &&
                         (hookMode != 5 || (GetModuleHandleW(L"reset.dll") && Count(23) == 0));
                     methodResume.store(true); methodWorker.join();
-                    Check(entered && replaced && alive, "superseded worker keeps both packages alive until return");
+                    Check(closeDeferred, "accepted close waits for worker");
+                    Check(methodReadScene.load() && methodThread.load() == callingThread,
+                        "callback-code owner getter must expose the sealed scene on the calling worker");
+                    Check(entered && replaced && alive && !methodTimedOut.load(),
+                        "UI can replace and stop while the worker keeps both packages alive until return");
                 } else methodResult = output->GetDesc(&description);
                 Check(hookMode == 3 ? FAILED(methodResult) : SUCCEEDED(methodResult), "hook result or contained exception");
                 if (hookMode == 1) Stop();
@@ -416,7 +867,12 @@ int wmain(int argc, wchar_t** argv) {
                     TranslateMessage(&queued); DispatchMessageW(&queued);
                 }
                 Check(Count(34) == 1 && !GetModuleHandleW(L"observer.dll"), "method callback package destroyed and unloaded once");
-                Check(SUCCEEDED(output->GetDesc(&description)) && description.Techniques == 1,
+                if (hookMode == 5)
+                    Check(Count(23) == 1 && !GetModuleHandleW(L"reset.dll"), "foreign installer destroyed and unloaded once");
+                HRESULT afterUnload = E_FAIL;
+                std::thread nativeWorker([&] { afterUnload = output->GetDesc(&description); });
+                nativeWorker.join();
+                Check(SUCCEEDED(afterUnload) && description.Techniques == 1,
                     "surviving effect restored after package unload");
                 output->Release(); output = nullptr;
                 Stop();
@@ -433,21 +889,13 @@ int wmain(int argc, wchar_t** argv) {
         }
         Stop();
         Check(!GetModuleHandleW(L"observer.dll"), "normal stop unloads fixture");
-        if (real) real->Release();
-        if (d3d) d3d->Release();
-        if (olderCompiler) FreeLibrary(olderCompiler);
-        renderer->device = nullptr; app->Renderer() = nullptr; app->MainWindow() = nullptr;
-        DestroyWindow(window);
+        releaseHost();
         std::puts("PASS ABI4 effect callbacks, references, lifetime and compiler integration");
         return 0;
     } catch (const std::exception& error) {
         std::fprintf(stderr, "FAIL %s\n", error.what());
         Stop();
-        if (real) real->Release();
-        if (d3d) d3d->Release();
-        if (olderCompiler) FreeLibrary(olderCompiler);
-        renderer->device = nullptr; app->Renderer() = nullptr; app->MainWindow() = nullptr;
-        if (window) DestroyWindow(window);
+        releaseHost();
         return 1;
     }
 }

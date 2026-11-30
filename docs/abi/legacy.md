@@ -1,5 +1,11 @@
 # 旧 MME 与特效兼容
 
+2026-11-30 修复 Effect 工作线程未进入替换回调的缺口。旧版在 D3D9Ex 用例的生命周期模式 4 得到 `entered=0`，失败记录继续保留。新版由 UI 捕获冻结 CPU 场景，获准的工作线程回调按插件包和线程获得独立投影；递归调用保留同一代，同线程同代子指针保持稳定，换代后重新获取子指针。已进入的回调持有旧代，UI 提交后的新回调立即看到新值。普通与迁移模式的真实 D3DX `GetDesc` 并发读取、场景替换、跨包替换、停止及关闭共 18 项通过，另 36 项编译前后停止和异常用例通过。35 项免配置场景分发、40 项隐藏窗口免配置加载、两项 CPU 回归及原版配置编译通过。[旧失败](../../build/mmdfacade-callbacks-nmnunkdu/0/private-process.log) · [Effect 18 项](../../build/mmdfacade-callbacks-df1llx7c/summary.json) · [编译边界 36 项](../../build/mmdfacade-callbacks-sy7tvbqg/summary.json) · [本轮汇总](../../build/legacy-effect-worker-20261130/verification.json)
+
+工作线程投影改写会被检测、丢弃并退役相关安装者／代码所有者，保留实际 COM 方法返回值，宿主场景、脏标记和历史不变。投影不提供 mesh COM；无合法回调的异线程 getter 仍返回空，已暴露的缓存根无法刷新时转发原生方法。快照与页级投影按共享 1 GiB 预算准入，线程退出或包退役时释放。任意时刻访问实时根、工作线程写回事务、晚加载依赖及编译器、其他 Effect 槽位的完整真实语义和复杂场景捕获成本仍待验收。原版 MMEffect 0.37 的普通冷启动与缓存重开另行通过，它不证明真实 MME 使用了本轮所有 worker 分支。[真实 MME 启动](../../build/legacy-effect-worker-20261130/legacy-mme/vf-bye6zrmp/verification.json)
+
+交付核查发现先前记录的 v1.4 AINakawari 补丁 ZIP 在原路径缺失，保留较早的现存包，并从干净的上游 `v0.6.0`（`62b074c`）与现有适配源码重新生成 v1.4.1；这不是对旧 ZIP 的逐字节恢复。新启动器仅从合并 Facade 导入所需入口。安装／恢复 11 项、快照契约 2 项和真实 0.6.0 Python 导入 4 项通过，解包安装后，原生面板及本次子进程的 Python Hub 在同一非输入桌面实际启动，正常关闭后均自行以 0 退出。启动用独立 Python 副本阻止网络，未修改发布包的启动器、应用或桥，也未运行 AI 推理；联网模型和完整推理流程不由该结果证明。[补丁包](../../build/packages/MMS-AINakawari-0.6.0-compat-v1.4.1-20261130-win64.zip) · [安装与启动验收](../../build/legacy-effect-worker-20261130/ainakawari-verification.json)
+
 2026-11-18 灯光受控写回进展：已有迁移共同历史绑定下，`light_direction` 与 `MMDLight9` 的平行光浮点字段可与相机、骨骼、表情权重合并为一笔事务。按变动分量发布，不把用户方向强制复制到设备方向，也不改写未触及的高光色等字段；环境色 RGB 额外同步 PMM 使用的独立 x64 颜色存储，撤销恢复提交前的实际值。准备时核验不可变捕获源、独立灯光对象、关键帧池身份和隐藏颜色值，提交不分配内存；拒绝未知字段、非有限值、非平行光类型和过期输入。26 项实际加载器用例及 7 项内存/历史测试通过，light-ui 验证设备 SetLight、控件、撤销重做和编辑文本保留。证据见 `build/legacy-memory-contract/mms-light-history-20261118/summary.json`。这批用例走迁移绑定。普通 Release 随后也接入了共同历史，灯光方向和环境色的自有菜单写回、撤销重做与 PMM 重开见下文《普通启动的灯光事务》。方向光忽略的设备字段验证存储与传递，不代表新增灯型或渲染效果。
 
 > 当前原版 FirstPersonCamera、LEGACY 递归识别和内存支持范围见[原版闭环记录](../records/mmdfacade-original-camera-2026-11-15.md)。下文保留既有接口背景与开发者显式清单示例；普通用户安装已支持的原版 DLL 无需手写这些清单。

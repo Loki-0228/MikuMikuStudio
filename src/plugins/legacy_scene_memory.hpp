@@ -5,6 +5,7 @@
 #include <mms/legacy_memory.h>
 #include <d3d9.h>
 #include <array>
+#include <map>
 #include <memory>
 #include <typeinfo>
 #include <vector>
@@ -37,8 +38,13 @@ public:
     // through this type. Camera scalars, for example, use reference offsets.
     const MMDAppState& Root() const { return *root_; }
     size_t Bytes() const { return bytes_; }
+    // A worker owns both its private baseline and a writable projection with
+    // the full declared pool capacities. CPU-only frozen snapshots are eligible.
+    size_t WorkerViewBytes() const;
+    std::unique_ptr<LegacySceneMemory> CloneDetached() const;
 private:
     friend class LegacySceneMemoryView;
+    LegacySceneMemory() = default;
     struct MeshResource;
     std::vector<std::shared_ptr<MeshResource>> meshes_;
     struct BoneSource {
@@ -70,6 +76,7 @@ private:
     };
     std::vector<Allocation> allocations_;
     void CollectPointers();
+    void RelocatePointers(const std::map<uint64_t, uint64_t>& addresses);
     template<class T> T* Allocate(size_t count, const void* source, size_t capacity = 0);
     template<class T> T* Copy(const T*, size_t count);
     template<class T> T* Keys(const T*, size_t capacity, size_t heads, size_t& count);

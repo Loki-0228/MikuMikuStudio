@@ -11,6 +11,8 @@
 #include <cstdio>
 #include <array>
 #if MMD_TEST_ABI == 4
+#include "legacy_callback_worker_scene.hpp"
+extern "C" __declspec(dllexport) void __cdecl MMSFixtureReadWorkerScene(WorkerSceneSample*, bool);
 extern "C" __declspec(dllexport) bool __cdecl MMSFixtureHookEffect(ID3DXEffect*, int);
 #endif
 namespace {
@@ -412,6 +414,7 @@ namespace {
 using OwnDescription = HRESULT(WINAPI*)(ID3DXEffect*, void*);
 OwnDescription ownOriginalDescription = nullptr;
 HRESULT WINAPI OwnDescriptionCallback(ID3DXEffect* effect, void* description) {
+    Event(1003);
     return ownOriginalDescription(effect, description);
 }
 }
@@ -485,12 +488,20 @@ using Description = HRESULT(WINAPI*)(ID3DXEffect*, D3DXEFFECT_DESC*);
 Description originalDescription = nullptr;
 int descriptionMode = 0;
 HRESULT WINAPI HookedDescription(ID3DXEffect* effect, D3DXEFFECT_DESC* desc) {
+    if (descriptionMode == 7) {
+        Event(99, S_OK, effect);
+        return originalDescription(effect, desc);
+    }
     if (descriptionMode == 8) {
         const auto result = originalDescription(effect, desc);
         TraceEffect(97, L"ID3DXEffect::GetDesc", result);
         return result;
     }
-    Event(descriptionMode >= 4 ? 98 : 97, descriptionMode);
+    if (descriptionMode == 4) {
+        WorkerSceneSample sample{};
+        MMSFixtureReadWorkerScene(&sample, false);
+        Event(98, descriptionMode, &sample);
+    } else Event(97, descriptionMode);
     if (descriptionMode == 3) throw std::runtime_error("Effect method fixture");
     return originalDescription(effect, desc);
 }

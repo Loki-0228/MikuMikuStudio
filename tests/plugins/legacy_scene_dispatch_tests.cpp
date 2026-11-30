@@ -17,6 +17,8 @@
 #include "../../src/legacy_mmhack/tests/device_probe_base.hpp"
 #include <MinHook.h>
 #include <array>
+#include <cstdio>
+#include <cwchar>
 #include <cstring>
 #include <iostream>
 #include <d3dx9.h>
@@ -139,6 +141,17 @@ extern "C" __declspec(dllexport) void __cdecl MMSSceneDispatchEvent(int event, c
 int wmain(int argc, wchar_t** argv) {
     try {
         const std::wstring mode = argc > 1 ? argv[1] : L"normal";
+        if (argc > 2 && std::wcscmp(argv[2], L"--expect-private-desktop") == 0) {
+            Check(argc == 4, "missing expected desktop name");
+            const auto desktop = GetThreadDesktop(GetCurrentThreadId());
+            wchar_t name[256]{};
+            BOOL receivesInput = TRUE;
+            Check(desktop && GetUserObjectInformationW(desktop, UOI_NAME, name, sizeof(name), nullptr) &&
+                  GetUserObjectInformationW(desktop, UOI_IO, &receivesInput, sizeof(receivesInput), nullptr) &&
+                  !receivesInput && std::wcscmp(name, argv[3]) == 0, "scene test is not on its requested non-input desktop");
+            std::printf("Verified non-input desktop: %ls\n", name);
+            std::fflush(stdout);
+        }
         Environment f;
         if (mode == L"factory-write" || mode == L"factory-throw") SetEnvironmentVariableW(L"MMS_TEST_SCENE_FACTORY_WRITE", L"1");
         if (mode == L"factory-throw") SetEnvironmentVariableW(L"MMS_TEST_SCENE_FACTORY_THROW", L"1");
@@ -545,7 +558,16 @@ int wmain(int argc, wchar_t** argv) {
                 f.app->sceneRecoveryPending = false;
             }
             Check(result == (mode == L"effect-throw" ? E_FAIL : S_OK), "effect native return preserved");
-            if (mode == L"effect-worker" || mode == L"effect-busy") {
+            if (mode == L"effect-worker") {
+                Check(events[10] == 1 && !events[4] && originalDescriptions == 1 && description.Techniques == 9 &&
+                      f.app->CameraPositionX() == 1 && f.bones[0].trans[0] == 0 && f.dirty[0] == 0 &&
+                      f.morphs[1].value == 0 && !f.app->SceneModified() && !f.history.UndoCount() && !f.history.RedoCount(),
+                      "worker effect edit reached the private callback but escaped into live scene/history");
+                DrainEffectRetirement(f.window);
+                Check(events[4] == 1 && events[5] == 1 && !GetModuleHandleW(L"candidate.dll") &&
+                      effect.Get()->GetDesc(&description) == S_OK && originalDescriptions == 2 && events[10] == 1,
+                      "rejected worker write did not retire the plugin and restore the native method");
+            } else if (mode == L"effect-busy") {
                 Check(!events[10] && !events[4] && originalDescriptions == 1 && description.Techniques == 9 &&
                       f.app->CameraPositionX() == 1 && !f.history.UndoCount(), "unavailable scene did not forward original effect body");
                 Check(effect.Get()->GetDesc(&description) == S_OK && events[10] == 1 && f.app->CameraPositionX() == 4 &&
