@@ -6,6 +6,7 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include "mme_material_colors.hpp"
+#include "sampler_state_snapshot.hpp"
 #include "classic_msaa_resolve.hpp"
 #include "classic_depth_transfer.hpp"
 #include "mikumikustudio/d3d12_native.hpp"
@@ -538,6 +539,48 @@ struct Native {
     GpuModelInput packed,one;
     std::vector<unsigned> indices;
     std::vector<Draw> draws;
+    MmsDx12SamplerStateSnapshotV1 samplerSnapshot{};
+    std::map<std::string, std::vector<NativeSamplerWrite>> stockSamplerWrites;
+
+    MmsDx12SamplerStateSnapshotV1 DrawSamplerState(MMDApp& app, const Draw& draw, uint32_t mode) {
+        auto snapshot = samplerSnapshot;
+        const auto write = [&](DWORD slot, D3DSAMPLERSTATETYPE type, DWORD value) {
+            WriteNativeSamplerState(snapshot, slot, type, value);
+        };
+        if (draw.accessory && int(draw.accessoryOrder) >= app.AccessoryRenderSplitOrder())
+            WriteModelTailSamplerAddress(write);
+        const bool body = mode == MMS_DX12_GEOMETRY_OBJECT || mode == MMS_DX12_GEOMETRY_OBJECT_SS;
+        if (!draw.accessory && body && !draw.mmeShaderMaterial)
+            WriteModelToonSamplerAddress(write);
+        if (!draw.accessory && mode == MMS_DX12_GEOMETRY_EDGE &&
+            std::any_of(draws.begin(), draws.end(), [](const Draw& item) {
+                return !item.accessory && !item.mmeShaderMaterial && item.count && item.materialAmbient[3] > 0;
+            }))
+            WriteModelToonSamplerAddress(write);
+        const char* technique = nullptr;
+        if (mode == MMS_DX12_GEOMETRY_ZPLOT) technique = "ZValuePlotTec";
+        else if (mode == MMS_DX12_GEOMETRY_EDGE && draw.mmeShaderOutline) technique = "ColorRenderTec";
+        else if (mode == MMS_DX12_GEOMETRY_OBJECT_SS) {
+            if (draw.accessory) {
+                technique = draw.diffuseTexture ?
+                    (draw.sphereTexture ? "DiffuseBSSphiaTexTec" :
+                        draw.sphereMode ? "DiffuseBSSphiaTec" : "DiffuseBSTextureTec") :
+                    "DiffuseBufferShadowTec";
+            } else if (draw.diffuseTexture) {
+                technique = draw.sphereTexture ?
+                    (draw.sphereMode == 3 ? "BShadowTextureTexCd2Tec" : "BShadowSphiaTextureTec") :
+                    "BShadowTextureTec";
+            } else technique = draw.sphereTexture ?
+                (draw.sphereMode == 3 ? "BShadowTexCd2Tec" : "BShadowSphiaTec") : "BufferShadowTec";
+        }
+        if (technique) {
+            const auto [entry, added] = stockSamplerWrites.try_emplace(technique);
+            if (added) entry->second = CaptureStockSamplerWrites(app.Renderer()->effect, technique);
+            for (const auto& [slot, type, value] : entry->second) write(slot, type, value);
+        }
+        return snapshot;
+    }
+
     struct VertexRange {
         unsigned first, count;
         bool operator==(const VertexRange& other) const { return first == other.first && count == other.count; }
@@ -2359,6 +2402,8 @@ struct Native {
         payload.mmeModulation = CaptureMmeModulation(draw, mode);
         payload.submitExtended = GeometryBatch::SubmitExtended;
         ComPtr<ID3D12PipelineState> pipeline;
+        const auto samplerState = DrawSamplerState(app, draw, mode);
+        SamplerSelection samplerScope(payload.script.scene, samplerState);
         pipeline.Attach(plugins::SelectDx12Material(payload, &batch.ready, mode));
         return pipeline;
     }
@@ -2421,6 +2466,8 @@ struct Native {
         const GroundShadow* projected = nullptr;
         bool beforeSceneGeometry = false;
         OffscreenReplay* afterNestedGeometry = nullptr;
+        const MmsDx12SamplerStateSnapshotV1* materialSamplers = nullptr;
+        DWORD samplerThread = GetCurrentThreadId();
 
         const CarrierDrawRecord* CarrierRecord(bool accessory, unsigned objectSlot) const {
             const auto& records = native.carrierRecords;
@@ -2428,6 +2475,18 @@ struct Native {
             if (record.draw == SIZE_MAX || (beforeSceneGeometry && record.order >= records.firstStandardDraw)) return nullptr;
             return &record;
         }
+    };
+
+    struct SamplerSelection {
+        OffscreenReplay* replay = nullptr;
+        const MmsDx12SamplerStateSnapshotV1* previous = nullptr;
+        SamplerSelection(const MmsDx12ViewportFrameV1* scene, const MmsDx12SamplerStateSnapshotV1& state) {
+            if (scene && scene->readObject == ReadViewportObject && scene->offscreen) {
+                replay = static_cast<OffscreenReplay*>(scene->offscreen);
+                previous = std::exchange(replay->materialSamplers, &state);
+            }
+        }
+        ~SamplerSelection() { if (replay) replay->materialSamplers = previous; }
     };
 
     void DescribeViewportMaterials(MMDApp& app) {
@@ -2544,8 +2603,11 @@ struct Native {
 
     static MmsResult MMS_CALL ReadViewportObject(void* context, uint32_t kind, uint32_t slot,
         const wchar_t* item, int32_t bone, MmsDx12ObjectValueV1* result) noexcept {
-        if (!context || !result || result->h.major != 1 || result->h.size < sizeof(*result) || bone < -1)
+        if (!context || !result || result->h.size < sizeof(*result) || bone < -1)
             return MMS_E_ARGUMENT;
+        if (result->h.major != 1)
+            return kind == MMS_DX12_OBJECT_MATERIAL_SAMPLER_STATE || kind == MMS_DX12_OBJECT_SCENE_SAMPLER_STATE
+                ? MMS_E_VERSION : MMS_E_ARGUMENT;
         const auto& replay = *static_cast<OffscreenReplay*>(context);
         auto& app = replay.app;
         std::fill_n(result->values, 16, 0.0f);
@@ -2553,6 +2615,31 @@ struct Native {
         result->flags = result->reserved = 0;
         const std::wstring_view name = item ? item : L"";
         try {
+            if (kind == MMS_DX12_OBJECT_MATERIAL_SAMPLER_STATE || kind == MMS_DX12_OBJECT_SCENE_SAMPLER_STATE) {
+                if (GetCurrentThreadId() != replay.samplerThread) return MMS_E_THREAD;
+                if (result->h.minor != 0) return MMS_E_VERSION;
+                if (item || bone != -1 || result->h.size < sizeof(MmsDx12SamplerStateSnapshotV1))
+                    return MMS_E_ARGUMENT;
+                MmsDx12SamplerStateSnapshotV1 snapshot{};
+                if (kind == MMS_DX12_OBJECT_MATERIAL_SAMPLER_STATE) {
+                    if (slot) return MMS_E_ARGUMENT;
+                    if (!replay.materialSamplers) return MMS_E_NOT_READY;
+                    snapshot = *replay.materialSamplers;
+                } else {
+                    if (!replay.scene || slot >= replay.scene->objectCount) return MMS_E_ARGUMENT;
+                    const auto& object = replay.scene->objects[slot];
+                    const auto* record = replay.CarrierRecord(object.kind == MMS_DX12_OBJECT_ACCESSORY, object.slot);
+                    const auto& records = replay.native.carrierRecords;
+                    const auto index = record ? record->draw : records.firstStandardIndex;
+                    if (index == SIZE_MAX) return MMS_E_NOT_FOUND;
+                    const auto& draw = replay.native.draws[index];
+                    const auto mode = record ? record->mode : BodyEffectMode(draw, replay.selfShadow);
+                    snapshot = replay.native.DrawSamplerState(app, draw, mode);
+                }
+                snapshot.base.h = result->h;
+                reinterpret_cast<MmsDx12SamplerStateSnapshotV1&>(*result) = snapshot;
+                return MMS_OK;
+            }
             if (kind == MMS_DX12_OBJECT_MME_LIGHT_CAPTURE) {
                 if (slot || !name.empty() || bone != -1 || result->h.size < sizeof(MmsDx12MmeLightCaptureV1))
                     return MMS_E_ARGUMENT;
@@ -2842,6 +2929,8 @@ struct Native {
             payload.mmeModulation = CaptureMmeModulation(draw, mode);
             payload.submitExtended = GeometryBatch::SubmitExtended;
             ComPtr<ID3D12PipelineState> replacement;
+            const auto samplerState = DrawSamplerState(replay.app, draw, mode);
+            SamplerSelection samplerScope(payload.script.scene, samplerState);
             const auto selected = pass.select(pass.user, &payload, replacement.GetAddressOf());
             if (selected == MMS_E_NOT_FOUND && !batch.ready) return MMS_OK;
             if (selected != MMS_OK || (bool(replacement) == batch.ready)) return MMS_E_FAILED;
@@ -2902,6 +2991,8 @@ struct Native {
                 payload.mmeModulation = CaptureMmeModulation(draw, mode);
                 payload.submitExtended = GeometryBatch::SubmitExtended;
                 ComPtr<ID3D12PipelineState> replacement;
+                const auto samplerState = DrawSamplerState(replay.app, draw, mode);
+                SamplerSelection samplerScope(payload.script.scene, samplerState);
                 const auto selected = pass.select(pass.user, &payload, replacement.GetAddressOf());
                 if (selected == MMS_E_NOT_FOUND && !batch.ready) continue;
                 if (selected != MMS_OK || (bool(replacement) == batch.ready)) return MMS_E_FAILED;
@@ -3202,7 +3293,12 @@ struct Native {
         const bool bonesReady = !asyncBones || bonePreparation.Poll(*app, preparedBones);
         const bool viewportPass = video ? videoViewportPass : plugins::HasDx12ViewportPass();
         const bool selectMaterial = plugins::HasDx12MaterialSelectors();
-        if (viewportPass || selectMaterial) ReadViewportObjects(*app);
+        stockSamplerWrites.clear();
+        samplerSnapshot = {};
+        if (viewportPass || selectMaterial) {
+            samplerSnapshot = CaptureNativeSamplerState(app->Renderer()->device);
+            ReadViewportObjects(*app);
+        }
         const auto carriers = viewportPass ? ReadCarrierSlots(*app) : CarrierSlots{};
         const auto indexSources = ModelIndexSources(*app, carriers);
         const ViewportIndexPreparation::Topology* topology = nullptr;

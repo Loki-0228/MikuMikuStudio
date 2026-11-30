@@ -397,3 +397,14 @@ static_assert(sizeof(MmsSettingsApiV1) == 32 && offsetof(MmsSettingsApiV1, h) ==
 static_assert(std::is_standard_layout_v<MmsSettingsApiV1> && std::is_trivially_copyable_v<MmsSettingsApiV1>, "settings POD");
 static_assert(std::is_same_v<decltype(MmsSettingsApiV1::read), MmsResult (MMS_CALL *)(void*, char*, uint64_t, uint64_t*)>, "settings read type");
 static_assert(std::is_same_v<decltype(MmsSettingsApiV1::compareAndMerge), MmsResult (MMS_CALL *)(void*, MmsString, MmsString)>, "settings merge type");
+
+static_assert(sizeof(MmsDx12SamplerStateV1)==44);
+static_assert(offsetof(MmsDx12SamplerStateV1,addressU)==16 && offsetof(MmsDx12SamplerStateV1,mipMapLodBias)==32);
+static_assert(offsetof(MmsDx12SamplerStateV1,maxMipLevel)==36 && offsetof(MmsDx12SamplerStateV1,srgbTexture)==40);
+static_assert(offsetof(MmsDx12SamplerStateSnapshotV1,base)==0);
+static_assert(offsetof(MmsDx12SamplerStateSnapshotV1,pixelMask)==sizeof(MmsDx12ObjectValueV1));
+static_assert(offsetof(MmsDx12SamplerStateSnapshotV1,vertexMask)==sizeof(MmsDx12ObjectValueV1)+4);
+static_assert(offsetof(MmsDx12SamplerStateSnapshotV1,pixel)==sizeof(MmsDx12ObjectValueV1)+8);
+static_assert(offsetof(MmsDx12SamplerStateSnapshotV1,vertex)==sizeof(MmsDx12ObjectValueV1)+8+16*44);
+static_assert(sizeof(MmsDx12SamplerStateSnapshotV1)==sizeof(MmsDx12ObjectValueV1)+8+20*44);
+static_assert(std::is_standard_layout_v<MmsDx12SamplerStateSnapshotV1> && std::is_trivially_copyable_v<MmsDx12SamplerStateSnapshotV1>);

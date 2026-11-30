@@ -47,6 +47,12 @@
 #define MMS_DX12_OBJECT_SCENE_TURN_CONTEXTS 5u
 #define MMS_DX12_OBJECT_MME_LIGHT_CAPTURE 6u
 #define MMS_DX12_OBJECT_SCENE_BLEND 7u
+#define MMS_DX12_OBJECT_SCENE_SAMPLER_STATE 8u
+#define MMS_DX12_OBJECT_MATERIAL_SAMPLER_STATE 9u
+/* SCENE_SAMPLER_STATE uses the frame object index.
+   MATERIAL_SAMPLER_STATE uses slot 0 within the current material selection.
+   Both require item=NULL, bone=-1 and MmsDx12SamplerStateSnapshotV1 output.
+   Existing V1 payload sizes stay fixed. */
 /* readObject(SCENE_BLEND, frame object index, NULL, -1) fills ObjectValue.flags.
    The carrier's host draw uses SRC_ALPHA and either INV_SRC_ALPHA or ONE for RGB.
    Separate alpha uses MAX; coverage capture uses ADD with ONE and INV_SRC_ALPHA. */
@@ -147,6 +153,19 @@ typedef struct MmsDx12SceneFixedStateV1 {
     float lightAmbient[4];
     float world[16];
 } MmsDx12SceneFixedStateV1;
+
+typedef struct MmsDx12SamplerStateV1 {
+    uint32_t minFilter, magFilter, mipFilter, maxAnisotropy;
+    uint32_t addressU, addressV, addressW, borderColor;
+    float mipMapLodBias;
+    uint32_t maxMipLevel, srgbTexture;
+} MmsDx12SamplerStateV1;
+
+typedef struct MmsDx12SamplerStateSnapshotV1 {
+    MmsDx12ObjectValueV1 base;
+    uint32_t pixelMask, vertexMask;
+    MmsDx12SamplerStateV1 pixel[16], vertex[4];
+} MmsDx12SamplerStateSnapshotV1;
 
 typedef struct MmsDx12SceneTurnContextsV1 {
     MmsDx12ObjectValueV1 base;

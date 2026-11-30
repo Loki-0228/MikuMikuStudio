@@ -939,7 +939,7 @@ if(TARGET mms_bullet3)
         COMMAND physics_backend_tests "$<TARGET_FILE:physics_solver_fixture>" "${CMAKE_CURRENT_BINARY_DIR}/tests")
 endif()
 
-target_sources(mikumikustudio_core PRIVATE src/render/d3d12_native.cpp)
+target_sources(mikumikustudio_core PRIVATE src/render/d3d12_native.cpp src/render/sampler_state_snapshot.cpp)
 if (MIKUMIKUSTUDIO_ENABLE_DX12)
     target_include_directories(mikumikustudio_core PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
     target_compile_definitions(mikumikustudio_core PRIVATE MMD_ENABLE_DX12=1)

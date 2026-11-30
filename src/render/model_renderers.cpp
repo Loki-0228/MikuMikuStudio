@@ -47,6 +47,7 @@
 #include "mikumikustudio/shared_toon.hpp"
 #include "mikumikustudio/draw_order.hpp"
 #include "model_toon.hpp"
+#include "sampler_state_snapshot.hpp"
 #include "mikumikustudio/adaptive_shadow.hpp"
 #include "mikumikustudio/build_profile.hpp"
 #if !MMD_ORIGINAL_PROFILE
@@ -910,8 +911,9 @@ void ConfigureMaterialStages(MMDApp* app, D3DRenderer* sub,
                                  D3DTTFF_COUNT2);
     device->SetTextureStageState(0, D3DTSS_TEXCOORDINDEX,
                                  D3DTSS_TCI_CAMERASPACENORMAL);
-    device->SetSamplerState(0, D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP);
-    device->SetSamplerState(0, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP);
+    WriteModelToonSamplerAddress([&](DWORD slot, D3DSAMPLERSTATETYPE state, DWORD value) {
+        device->SetSamplerState(slot, state, value);
+    });
     device->SetTexture(0, ResolveModelToonTexture(app, sub, *mdl::Mdl(model), mdl::Material(material)));
 }
 
@@ -2733,8 +2735,9 @@ void RestoreTextureStages(IDirect3DDevice9* device) {
     device->SetTextureStageState(0, D3DTSS_TEXCOORDINDEX, 0);
     device->SetTextureStageState(1, D3DTSS_COLOROP, D3DTOP_DISABLE);
     device->SetTextureStageState(2, D3DTSS_COLOROP, D3DTOP_DISABLE);
-    device->SetSamplerState(0, D3DSAMP_ADDRESSU, D3DTADDRESS_WRAP);
-    device->SetSamplerState(0, D3DSAMP_ADDRESSV, D3DTADDRESS_WRAP);
+    WriteModelTailSamplerAddress([&](DWORD slot, D3DSAMPLERSTATETYPE state, DWORD value) {
+        device->SetSamplerState(slot, state, value);
+    });
 }
 
 }  // namespace
@@ -2844,8 +2847,9 @@ void RenderModelsFixed(MMDApp* app, bool drawBackground) {    // 0x425D20
     device->SetRenderState(D3DRS_LIGHTING, TRUE);
     device->SetTextureStageState(0, D3DTSS_TEXTURETRANSFORMFLAGS, 0);
     device->SetTextureStageState(0, D3DTSS_TEXCOORDINDEX, 0);
-    device->SetSamplerState(0, D3DSAMP_ADDRESSU, D3DTADDRESS_WRAP);
-    device->SetSamplerState(0, D3DSAMP_ADDRESSV, D3DTADDRESS_WRAP);
+    WriteModelTailSamplerAddress([&](DWORD slot, D3DSAMPLERSTATETYPE state, DWORD value) {
+        device->SetSamplerState(slot, state, value);
+    });
     device->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
     RenderAccessoriesFixedRange(app, accessorySplit, 255);
     // Frame tail, x64 sub_7FF7CB4BFB20 @0x7FF7CB4C0FC3/0x7FF7CB4C0FE3:
@@ -3041,8 +3045,9 @@ void RenderModelsEffect(MMDApp* app, const float frameMatrix[16], bool drawBackg
     device->SetRenderState(D3DRS_LIGHTING, TRUE);
     device->SetTextureStageState(0, D3DTSS_TEXTURETRANSFORMFLAGS, 0);
     device->SetTextureStageState(0, D3DTSS_TEXCOORDINDEX, 0);
-    device->SetSamplerState(0, D3DSAMP_ADDRESSU, D3DTADDRESS_WRAP);
-    device->SetSamplerState(0, D3DSAMP_ADDRESSV, D3DTADDRESS_WRAP);
+    WriteModelTailSamplerAddress([&](DWORD slot, D3DSAMPLERSTATETYPE state, DWORD value) {
+        device->SetSamplerState(slot, state, value);
+    });
     runtime_log::SetPhase("fx tail: accessories post-model");
     RenderAccessoriesEffectRange(app, accessorySplit, 255);
     runtime_log::SetPhase("fx tail: SetVertexShader");
