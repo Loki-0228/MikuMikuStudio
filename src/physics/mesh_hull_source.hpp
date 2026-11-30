@@ -18,6 +18,8 @@ namespace mikumikustudio::mesh_hull_source {
 struct RigidBinding {
     const btRigidBody* body = nullptr;
     std::int32_t boneIndex = -1;
+    bool hasRestInverse = false;
+    float restInverse[16] = {};
 };
 
 // Vertex and rigid data borrowed from one model record.

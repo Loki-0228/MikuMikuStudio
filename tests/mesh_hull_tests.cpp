@@ -325,6 +325,44 @@ void CheckInverse() {
     Check(!hull::InvertAffine(nonfinite, inverse), "non-finite matrices are rejected");
 }
 
+void CheckRestInverseOverridesPosedWorld() {
+    // Model vertices stay in rest pose (centered around (0, 10, 0)), while the
+    // rigid body's current world matrix is posed far away (e.g. frame 0 of a
+    // saved PMM where center bone moved by (-4, 0, +12)). With restInverse set
+    // to the rest-pose inverse transform (translation (0, -10, 0)), the hull
+    // must remain centered at local origin rather than drifting by the pose.
+    std::vector<mdl::PmxVertex> vertices;
+    for (int corner = 0; corner < 8; ++corner) {
+        vertices.push_back(PmxPoint(
+            (corner & 1) ? 0.5f : -0.5f,
+            10.f + ((corner & 2) ? 0.5f : -0.5f),
+            (corner & 4) ? 0.5f : -0.5f, 0, 1.f));
+    }
+    auto posed = Candidate(0, MMS_PHYSICS_SHAPE_BOX, 0, -4.f, 10.f, 12.f);
+    posed.hasRestInverse = true;
+    posed.restInverse[0] = posed.restInverse[5] = posed.restInverse[10] = posed.restInverse[15] = 1.f;
+    posed.restInverse[13] = -10.f;
+    const auto model = Model(hull::VertexFormat::Pmx, vertices.data(),
+                             static_cast<std::uint32_t>(vertices.size()), 1, &posed, 1);
+    std::vector<hull::Hull> hulls;
+    hull::BuildHulls(&model, 1, {}, hulls);
+    Check(hulls.size() == 1 && hulls[0].points.size() == 24,
+          "posed rigid body with restInverse still produces one hull");
+    if (hulls.size() == 1 && hulls[0].points.size() == 24) {
+        bool centered = true;
+        for (int corner = 0; corner < 8; ++corner) {
+            const float expected[3] = {
+                (corner & 1) ? 0.5f : -0.5f,
+                (corner & 2) ? 0.5f : -0.5f,
+                (corner & 4) ? 0.5f : -0.5f};
+            for (int axis = 0; axis < 3; ++axis)
+                if (std::abs(hulls[0].points[std::size_t(corner) * 3 + axis] - expected[axis]) > 1e-4f)
+                    centered = false;
+        }
+        Check(centered, "restInverse maps rest vertices to rigid-local space independent of posed world");
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -336,6 +374,7 @@ int main() {
     CheckDuplicateBodies();
     CheckPublishedModelBuild();
     CheckInverse();
+    CheckRestInverseOverridesPosedWorld();
     std::printf("mesh hull failures=%d\n", failures);
     return failures ? 1 : 0;
 }

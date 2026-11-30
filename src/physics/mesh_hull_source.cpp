@@ -2,6 +2,7 @@
 #include "mikumikustudio/model_layout.hpp"
 #include "mikumikustudio/subrecord_layout.hpp"
 
+#include <cstring>
 #include <utility>
 
 namespace mikumikustudio::mesh_hull_source {
@@ -26,7 +27,13 @@ ModelSet Build(const mdl::ModelRecord* const* models, std::size_t count) {
         for (std::uint32_t rigid = 0; rigid < record->rigidCount; ++rigid) {
             const auto& entry = record->rigidTable[rigid];
             if (!entry.body) continue;
-            bindings.push_back({static_cast<const btRigidBody*>(entry.body), entry.boneIndex});
+            RigidBinding binding{static_cast<const btRigidBody*>(entry.body), entry.boneIndex};
+            float check[16];
+            if (mesh_hull::InvertAffine(entry.invTransform, check)) {
+                binding.hasRestInverse = true;
+                std::memcpy(binding.restInverse, entry.invTransform, sizeof(binding.restInverse));
+            }
+            bindings.push_back(binding);
         }
         if (bindings.empty()) continue;
         set.bindings.push_back(std::move(bindings));

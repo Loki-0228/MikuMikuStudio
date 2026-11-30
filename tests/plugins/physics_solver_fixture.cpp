@@ -44,7 +44,7 @@ MmsResult MMS_CALL Start(void* user) {
     const MmsPhysicsSolverV1 table{
         {sizeof(MmsPhysicsSolverV1), 1, 0},
             MMS_PHYSICS_CAP_SPHERE | MMS_PHYSICS_CAP_ENGINE_SETTINGS |
-                MMS_PHYSICS_CAP_MESH_HULLS, user,
+                MMS_PHYSICS_CAP_MESH_HULLS | MMS_PHYSICS_CAP_OFFLINE_BAKE, user,
             [](void* context, const MmsPhysicsSceneV1* scene, MmsPhysicsWorld* out) -> MmsResult {
                 auto& solver = *static_cast<Solver*>(context);
                 if (scene->h.major != 1 || scene->h.minor != 0 || scene->h.size != sizeof(MmsPhysicsSceneV1) ||

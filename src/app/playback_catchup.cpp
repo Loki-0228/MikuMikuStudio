@@ -249,11 +249,17 @@ double AdvanceFixedPhysics(MMDApp* app, unsigned char selActive, double target, 
         if (!clock.samples || !clock.samples->Matches(*app, rate)) {
             clock.samples = std::make_shared<playback_timing::PhysicsSamples>();
             clock.samples->Initialize(*app, clock.Completed(rate), rate);
-        } else if (target <= clock.Completed(rate) && !clock.Due(target, rate) &&
-                   clock.samples->Apply(*app, target)) {
-            // Apply restored the displayed pose. The next fixed step restores
-            // the solver endpoint before evaluating its animation tracks.
-            return target;
+        } else if (target <= clock.Completed(rate) && !clock.Due(target, rate)) {
+            if (clock.samples->Apply(*app, target)) {
+                // Apply restored the displayed pose. The next fixed step restores
+                // the solver endpoint before evaluating its animation tracks.
+                return target;
+            }
+            // Intermediate interpolation is unavailable (for example, right after
+            // dropping overdue steps before the next bracket completes): carry
+            // forward the previous completed frame's physics parameters.
+            clock.visualSampleReady = clock.samples->HoldPreviousDisplay(*app);
+            return clock.visualSampleReady ? target : previous;
         }
         clock.samples->RestoreSimulation();
     }
@@ -290,23 +296,27 @@ double AdvanceFixedPhysics(MMDApp* app, unsigned char selActive, double target, 
         if (completed < target - epsilon) {
             // Real-time playback follows the wall clock. When the solver cannot
             // finish the due fixed steps inside one catch-up budget, drop them
-            // and keep presenting: the frame rate falls to what the solver can
-            // sustain while the timeline stays on time. Recording and baking use
-            // their own full-rate paths and never see the dropped steps.
+            // so the timeline stays on time, re-anchor the simulation state, and
+            // carry forward the previous completed frame's physics parameters
+            // instead of displaying an unfinished intermediate state.
             const auto dropped = static_cast<std::uint64_t>(
                 std::ceil((target - completed) * rate - epsilon * rate));
             clock.step += dropped;
             completed = clock.Completed(rate);
-            clock.samples->Initialize(*app, completed, rate);
+            clock.samples->RebaseSimulation(*app, completed);
+            clock.visualSampleReady = clock.samples->HoldPreviousDisplay(*app);
+            return clock.visualSampleReady ? target : previous;
         }
         // Evaluate animation and physics at the same presented time.
-        double sample = (std::min)(target, completed);
-        clock.visualSampleReady = clock.samples->Apply(*app, sample);
-        if (!clock.visualSampleReady && sample != completed) {
-            sample = completed;
-            clock.visualSampleReady = clock.samples->Apply(*app, sample);
+        const double sample = (std::min)(target, completed);
+        if (clock.samples->Apply(*app, sample)) {
+            clock.visualSampleReady = true;
+            return sample;
         }
-        return clock.visualSampleReady ? sample : previous;
+        // Intermediate interpolation failed to complete: carry forward the
+        // previous completed frame's physics parameters instead of jumping ahead.
+        clock.visualSampleReady = clock.samples->HoldPreviousDisplay(*app);
+        return clock.visualSampleReady ? target : previous;
     }
     return app->FrameStepPlayback() && clock.Due(target, rate) ? Cursor(app) : target;
 }

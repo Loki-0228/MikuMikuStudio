@@ -163,9 +163,12 @@ MmsHandle Active() noexcept { return active; }
 bool HasStatelessSoftSolver() noexcept {
     return false;
 }
-bool HasWorldSoftSolver() noexcept {
-    const auto found = registrations.find(active);
+bool HasWorldSoftSolver(MmsHandle handle) noexcept {
+    const auto found = registrations.find(handle);
     return !busy && found != registrations.end() && found->second->api.stepSoftWorld;
+}
+bool HasWorldSoftSolver() noexcept {
+    return HasWorldSoftSolver(active);
 }
 bool StepStatelessSoft(const MmsPhysicsSoftStepV1&) noexcept {
     return false;
@@ -216,6 +219,14 @@ bool WantsMeshHulls(MmsHandle handle) noexcept {
     return !busy && found != registrations.end() &&
         (found->second->capabilities & MMS_PHYSICS_CAP_MESH_HULLS) != 0;
 }
+bool IsRegistered(MmsHandle handle) noexcept {
+    return handle && registrations.find(handle) != registrations.end();
+}
+bool SupportsOfflineBake(MmsHandle handle) noexcept {
+    const auto found = registrations.find(handle);
+    return found != registrations.end() &&
+        (found->second->capabilities & MMS_PHYSICS_CAP_OFFLINE_BAKE) != 0;
+}
 std::vector<SolverChoice> Choices() {
     std::vector<SolverChoice> choices;
     choices.reserve(registrations.size());
@@ -223,13 +234,25 @@ std::vector<SolverChoice> Choices() {
         if (!registration->name.empty()) choices.push_back({handle, registration->name});
     return choices;
 }
+std::vector<SolverChoice> BakeChoices() {
+    std::vector<SolverChoice> choices;
+    choices.reserve(registrations.size());
+    for (const auto& [handle, registration] : registrations)
+        if (!registration->name.empty() &&
+            (registration->capabilities & MMS_PHYSICS_CAP_OFFLINE_BAKE) != 0)
+            choices.push_back({handle, registration->name});
+    return choices;
+}
 void SelectBuiltIn() noexcept {
     SelectFromHost(0);
 }
 std::shared_ptr<World> World::CreateScene(MmsHandle handle, const MmsPhysicsSceneV1* scene,
-                                            uint64_t required) noexcept {
-    if (busy || !handle || !scene || handle != active) return {};
-    const auto provider = registrations.find(handle)->second;
+                                            uint64_t required, bool allowInactive) noexcept {
+    if (busy || !handle || !scene) return {};
+    if (!allowInactive && handle != active) return {};
+    const auto found = registrations.find(handle);
+    if (found == registrations.end()) return {};
+    const auto provider = found->second;
     if ((provider->capabilities & required) != required) return {};
     auto world = std::shared_ptr<World>(new World(provider), WorldRetirement::Enqueue);
     auto& instances = provider->worlds;
@@ -240,7 +263,8 @@ std::shared_ptr<World> World::CreateScene(MmsHandle handle, const MmsPhysicsScen
         !world->handle_) return {};
     return world;
 }
-std::shared_ptr<World> Create(MmsHandle handle, const MmsPhysicsSceneV1& scene, uint64_t required) {
-    return World::CreateScene(handle, &scene, required);
+std::shared_ptr<World> Create(MmsHandle handle, const MmsPhysicsSceneV1& scene, uint64_t required,
+                              bool allowInactive) {
+    return World::CreateScene(handle, &scene, required, allowInactive);
 }
 }

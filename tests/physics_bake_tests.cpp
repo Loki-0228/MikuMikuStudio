@@ -169,7 +169,9 @@ LRESULT CALLBACK DialogHook(int code,WPARAM wp,LPARAM lp){
         if(scenePhysicsDialog&&!wcscmp(cls,L"#32770")&&GetDlgItem(m.hwnd,106)){
             ++dialogs;
             Check(IsWindowEnabled(GetDlgItem(m.hwnd,106)),"scene physics preset is enabled with dynamic models");
-            Check(!GetDlgItem(m.hwnd,103)&&IsDlgButtonChecked(m.hwnd,104)==BST_UNCHECKED,
+            Check(GetDlgItem(m.hwnd,146)!=nullptr && IsWindowEnabled(GetDlgItem(m.hwnd,146)),
+                "physics bake dialog registers an enabled physics engine selector");
+            Check(!GetDlgItem(m.hwnd,103)&&!GetDlgItem(m.hwnd,144)&&IsDlgButtonChecked(m.hwnd,104)==BST_UNCHECKED,
                 "scene physics is implicit and optional scene resampling starts off");
             Check(!IsWindowEnabled(GetDlgItem(m.hwnd,141)),"scene channels are inactive in physics-only mode");
             if(scenePhysicsRun){SetDlgItemTextW(m.hwnd,100,L"1");SetDlgItemTextW(m.hwnd,101,L"4");SendMessageW(m.hwnd,WM_COMMAND,IDOK,0);}
@@ -239,7 +241,7 @@ LRESULT CALLBACK DialogHook(int code,WPARAM wp,LPARAM lp){
                 GetWindowTextW(m.hwnd,title,80);GetDlgItemTextW(m.hwnd,133,note,160);
                 Check(!wcscmp(title,titles[inspectPhysics][language]),"each command opens its own localized window");
                 Check(!wcscmp(note,scopes[inspectPhysics][language]),"localized scope describes only this operation");
-                for(int id:{104,106,107,145})
+                for(int id:{104,106,107,145,146})
                     Check((GetDlgItem(m.hwnd,id)!=nullptr)==inspectPhysics,"physics-only controls do not exist in Keyframes");
                 Check(!GetDlgItem(m.hwnd,103)&&!GetDlgItem(m.hwnd,144),"no mode switch or retired Native selector");
                 Check(IsDlgButtonChecked(m.hwnd,104)==BST_UNCHECKED,"extra resampling does not start on in Physics");
@@ -476,6 +478,98 @@ void ScenePhysicsUnit(){
         Check(baked.error==bake::Error::None&&calls.worlds==1&&calls.steps==10,
               "physics bake runs all substeps with the selected provider and cloned PMX joint");
         Check(physics_solver::RevokeOwner(&calls),"remove the bake test provider");
+        {
+            struct BakeableProbe {
+                int worlds = 0, steps = 0;
+                float lastBudget = -1.f;
+                std::string lastApplied;
+                int applyCount = 0;
+            } bakeable;
+            struct RealtimeOnlyProbe { int steps = 0; } realtimeOnly;
+            static constexpr char kSchema[] =
+                "{\"schemaVersion\":1,\"items\":[{\"id\":\"mode\",\"kind\":\"enum\","
+                "\"label\":{\"zh\":\"模式\",\"en\":\"Mode\",\"ja\":\"モード\"},"
+                "\"default\":\"fast\",\"options\":["
+                "{\"value\":\"fast\",\"label\":{\"zh\":\"快速\",\"en\":\"Fast\",\"ja\":\"高速\"}},"
+                "{\"value\":\"accurate\",\"label\":{\"zh\":\"精确\",\"en\":\"Accurate\",\"ja\":\"精密\"}}]}]}";
+            const MmsPhysicsSolverV1 bakeableApi{
+                {sizeof(MmsPhysicsSolverV1), 1, 0},
+                MMS_PHYSICS_CAP_SPHERE | MMS_PHYSICS_CAP_SPRING_6DOF |
+                    MMS_PHYSICS_CAP_STEP_TIMING | MMS_PHYSICS_CAP_ENGINE_SETTINGS |
+                    MMS_PHYSICS_CAP_OFFLINE_BAKE,
+                &bakeable,
+                [](void* user, const MmsPhysicsSceneV1* scene, MmsPhysicsWorld* out) -> MmsResult {
+                    if (scene->bodyCount != 2 || scene->jointCount != 1) return MMS_E_ARGUMENT;
+                    ++static_cast<BakeableProbe*>(user)->worlds;
+                    *out = reinterpret_cast<MmsPhysicsWorld>(user);
+                    return MMS_OK;
+                },
+                [](void* user, MmsPhysicsWorld, const MmsPhysicsStepV1* step) -> MmsResult {
+                    auto& p = *static_cast<BakeableProbe*>(user);
+                    std::copy_n(step->input, step->stateCount, step->output);
+                    step->output[0].world[13] += .15f;
+                    p.lastBudget = step->frameBudgetSeconds;
+                    ++p.steps;
+                    return MMS_OK;
+                },
+                [](void*, MmsPhysicsWorld) {},
+                nullptr,
+                [](void*) -> const char* { return kSchema; },
+                [](void* user, const char* json) -> MmsResult {
+                    auto& p = *static_cast<BakeableProbe*>(user);
+                    ++p.applyCount;
+                    p.lastApplied = json ? json : "";
+                    return MMS_OK;
+                }
+            };
+            const MmsPhysicsSolverV1 realtimeApi{
+                {sizeof(MmsPhysicsSolverV1), 1, 0},
+                MMS_PHYSICS_CAP_SPHERE | MMS_PHYSICS_CAP_SPRING_6DOF,
+                &realtimeOnly,
+                [](void* user, const MmsPhysicsSceneV1*, MmsPhysicsWorld* out) -> MmsResult {
+                    *out = reinterpret_cast<MmsPhysicsWorld>(user);
+                    return MMS_OK;
+                },
+                [](void* user, MmsPhysicsWorld, const MmsPhysicsStepV1* step) -> MmsResult {
+                    std::copy_n(step->input, step->stateCount, step->output);
+                    ++static_cast<RealtimeOnlyProbe*>(user)->steps;
+                    return MMS_OK;
+                },
+                [](void*, MmsPhysicsWorld) {}
+            };
+            MmsHandle bakeableHandle = 0, realtimeHandle = 0;
+            Check(physics_solver::Register(&bakeable, &bakeableApi, &bakeableHandle, L"PhysX-Test") == MMS_OK &&
+                  physics_solver::Register(&realtimeOnly, &realtimeApi, &realtimeHandle, L"Realtime-Only") == MMS_OK,
+                  "register bakeable and non-bakeable external physics solvers");
+            // Keep Realtime-Only active in the live viewport while overriding bake to PhysX-Test.
+            Check(physics_solver::SelectFromHost(realtimeHandle) == MMS_OK,
+                  "activate non-bakeable solver as live viewport engine");
+            const auto bakeChoices = physics_solver::BakeChoices();
+            bool foundBakeable = false, foundRealtimeOnly = false;
+            for (const auto& entry : bakeChoices) {
+                if (entry.handle == bakeableHandle && entry.name == L"PhysX-Test") foundBakeable = true;
+                if (entry.handle == realtimeHandle) foundRealtimeOnly = true;
+            }
+            Check(foundBakeable && !foundRealtimeOnly,
+                  "BakeChoices includes only solvers advertising MMS_PHYSICS_CAP_OFFLINE_BAKE");
+            bake::Request overrideReq;
+            overrideReq.physics = true;
+            overrideReq.keyframes = false;
+            overrideReq.lastFrame = 4;
+            overrideReq.useEngineOverride = true;
+            overrideReq.externalSolver = static_cast<std::uint64_t>(bakeableHandle);
+            overrideReq.engineSettingsJson = "{\"mode\":\"accurate\"}";
+            const auto overrideResult = bake::Compute(*app, overrideReq);
+            Check(overrideResult.error == bake::Error::None && bakeable.worlds == 1 &&
+                  bakeable.steps == 10 && bakeable.lastBudget == 0.f && realtimeOnly.steps == 0,
+                  "isolated bake engine override runs selected offline-bake solver with zero frame budget");
+            Check(physics_solver::Active() == realtimeHandle,
+                  "isolated bake engine override preserves the live viewport's active physics solver");
+            Check(bakeable.applyCount >= 2,
+                  "custom bake engine settings are applied before bake and restored afterwards");
+            Check(physics_solver::RevokeOwner(&bakeable) && physics_solver::RevokeOwner(&realtimeOnly),
+                  "unregister test bake solvers");
+        }
         world.removeConstraint(&joint);
         a.model->rigidTable=&rigidA;a.model->rigidCount=1;
         a.model->jointTable=nullptr;a.model->jointCount=0;

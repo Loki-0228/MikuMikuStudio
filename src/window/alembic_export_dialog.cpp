@@ -229,7 +229,6 @@ INT_PTR CALLBACK Proc(HWND d,UINT message,WPARAM wp,LPARAM lp) {
         Control(d,L"EDIT",L"30",WS_TABSTOP|ES_NUMBER,Rate,271,8,40,13);
         Control(d,L"BUTTON",Text(*c,L"导出 ABC",L"Export ABC",L"ABC 出力"),WS_TABSTOP|BS_AUTOCHECKBOX,WriteAbc,8,28,82,13);
         Control(d,L"BUTTON",Text(*c,L"烧录回工程",L"Bake into project",L"プロジェクトにベイク"),WS_TABSTOP|BS_AUTOCHECKBOX,BakeProject,95,28,103,13);
-        Control(d,L"STATIC",Text(*c,L"包含软体物理",L"Includes soft-body physics",L"ソフトボディ物理を含む"),SS_RIGHT,-1,201,30,111,10);
         CheckDlgButton(d,WriteAbc,c->bakeDefault?BST_UNCHECKED:BST_CHECKED);
         CheckDlgButton(d,BakeProject,c->bakeDefault?BST_CHECKED:BST_UNCHECKED);
         Control(d,L"BUTTON",Text(*c,L"输出对象",L"Objects",L"出力対象"),BS_GROUPBOX,-1,6,49,150,99);

@@ -55,6 +55,10 @@ public:
     }
     physics_backend::StepTiming StepTiming() const noexcept { return stepTiming_; }
     void SetStepTiming(const physics_backend::StepTiming& timing) noexcept { stepTiming_ = timing; }
+    void SetEngineOverride(const physics_backend::EngineOverride& engineOverride) noexcept {
+        engineOverride_ = engineOverride;
+    }
+    const physics_backend::EngineOverride& EngineOverride() const noexcept { return engineOverride_; }
     void UseEmbeddedSolver() noexcept { embeddedSolverOnly_ = true; }
     void SetGround(btRigidBody* ground, SoftGroundDispatcher& dispatcher) noexcept {
         softGroundDispatcher_ = &dispatcher;
@@ -149,6 +153,7 @@ private:
     SoftGroundDispatcher* softGroundDispatcher_ = nullptr;
     double softStepRatio_ = 1.0;
     physics_backend::StepTiming stepTiming_;
+    physics_backend::EngineOverride engineOverride_;
     bool embeddedSolverOnly_ = false;
     std::vector<btScalar> savedDamping_;
 #endif

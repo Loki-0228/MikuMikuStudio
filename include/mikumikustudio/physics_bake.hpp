@@ -1,4 +1,5 @@
 #pragma once
+#include "mikumikustudio/physics_backend.hpp"
 #include "mikumikustudio/physics_bake_settings.hpp"
 #include "mikumikustudio/channel_bake.hpp"
 #include "mikumikustudio/model.hpp"
@@ -42,6 +43,11 @@ struct Request {
     bool preview=false;
     // Record selected layer outputs without cancelling the object's FX.
     bool keepLayerEffects=false;
+    // Optional per-bake physics engine selection; when false, uses the active host engine.
+    bool useEngineOverride = false;
+    physics_backend::Engine engine = physics_backend::Engine::Bullet275;
+    std::uint64_t externalSolver = 0;
+    std::string engineSettingsJson;
 };
 enum class Error { None, InvalidRequest, NoModel, NoBones, Capacity, InvalidScene, Cancelled, Allocation,
     // A layered bake refused an inexpressible combination; `layerError` and

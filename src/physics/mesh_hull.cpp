@@ -161,7 +161,13 @@ void BuildHulls(const ModelInput* models, std::size_t modelCount, const Limits& 
             if (candidate.boneIndex < 0) continue;
             if (std::find(seen.begin(), seen.end(), candidate.bodyIndex) != seen.end()) continue;
             float inverse[16];
-            if (!InvertAffine(candidate.initialWorld, inverse)) continue;
+            if (candidate.hasRestInverse) {
+                float check[16];
+                if (!InvertAffine(candidate.restInverse, check)) continue;
+                for (int value = 0; value < 16; ++value) inverse[value] = candidate.restInverse[value];
+            } else if (!InvertAffine(candidate.initialWorld, inverse)) {
+                continue;
+            }
             const auto belongs = [&](std::uint32_t vertex) {
                 if (pmx)
                     return PmxInfluencesBone(static_cast<const mdl::PmxVertex*>(input.vertices)[vertex],

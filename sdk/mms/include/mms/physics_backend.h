@@ -22,6 +22,7 @@
 #define MMS_PHYSICS_CAP_STEP_TIMING (UINT64_C(1) << 7)
 #define MMS_PHYSICS_CAP_ENGINE_SETTINGS (UINT64_C(1) << 8)
 #define MMS_PHYSICS_CAP_MESH_HULLS (UINT64_C(1) << 9)
+#define MMS_PHYSICS_CAP_OFFLINE_BAKE (UINT64_C(1) << 10)
 
 typedef struct MmsPhysicsWorldOpaque* MmsPhysicsWorld;
 

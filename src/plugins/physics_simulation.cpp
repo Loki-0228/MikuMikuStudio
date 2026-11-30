@@ -1,5 +1,6 @@
 #include "physics_simulation.hpp"
-#include "../physics/bullet3_api.hpp"
+#include <btBulletDynamicsCommon.h>
+#include <BulletDynamics/ConstraintSolver/btGeneric6DofSpringConstraint.h>
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -660,20 +661,173 @@ MmsResult Store::Domain::Tick(const MmsPhysicsSimulationTickV1* request) {
 
     // Build the candidate from the accepted state. A failed or discarded solve
     // cannot mutate broadphase contacts, solver caches or the committed frame.
-    Bullet3Api api{};
-    MmsBullet3GetApi(&api);
-    if (api.abiVersion != 1 || !api.create || !api.step || !api.destroy) return MMS_E_UNSUPPORTED;
     const auto bodyCount = static_cast<uint32_t>(input.size());
-    const Bullet3Scene scene{bodyCount, static_cast<uint32_t>(joints.size()),
-        bodies.data(), committed.bodies.data(), joints.data()};
-    void* raw = nullptr;
-    const int created = api.create(&scene, &raw);
-    const std::unique_ptr<void, decltype(api.destroy)> world(raw, api.destroy);
-    if (created || !raw) return MMS_E_FAILED;
+    struct DomainBody {
+        std::unique_ptr<btCollisionShape> shape;
+        std::unique_ptr<btDefaultMotionState> motion;
+        std::unique_ptr<btRigidBody> rigid;
+        uint32_t motionType = MMS_PHYSICS_MOTION_STATIC;
+    };
+    class DomainSpringConstraint final : public btGeneric6DofSpringConstraint {
+    public:
+        using btGeneric6DofSpringConstraint::btGeneric6DofSpringConstraint;
+        void Configure(const MmsPhysicsJointV1& src, float erp) {
+            setLinearLowerLimit({src.linearLower[0], src.linearLower[1], src.linearLower[2]});
+            setLinearUpperLimit({src.linearUpper[0], src.linearUpper[1], src.linearUpper[2]});
+            setAngularLowerLimit({src.angularLower[0], src.angularLower[1], src.angularLower[2]});
+            setAngularUpperLimit({src.angularUpper[0], src.angularUpper[1], src.angularUpper[2]});
+            getTranslationalLimitMotor()->m_restitution = erp;
+            for (int axis = 0; axis < 3; ++axis)
+                getRotationalLimitMotor(axis)->m_ERP = erp;
+            for (int axis = 0; axis < 6; ++axis) {
+                if (src.springEnabled[axis]) {
+                    enableSpring(axis, true);
+                    setStiffness(axis, src.stiffness[axis]);
+                    setDamping(axis, src.damping[axis]);
+                }
+                m_equilibriumPoint[axis] = src.equilibrium[axis];
+            }
+        }
+    };
+    const auto toTransform = [](const float* matrix) {
+        btTransform transform;
+        transform.setFromOpenGLMatrix(matrix);
+        transform.setRotation(transform.getRotation().normalized());
+        return transform;
+    };
     Frame next{committed.tick + 1, input};
-    const Bullet3Step step{bodyCount, config.solverIterations, 1.f / config.ticksPerSecond,
-        {}, config.erp, config.cfm};
-    if (api.step(raw, &step, input.data(), next.bodies.data())) return MMS_E_FAILED;
+    try {
+        class DomainWorld final : public btDiscreteDynamicsWorld {
+        public:
+            using btDiscreteDynamicsWorld::btDiscreteDynamicsWorld;
+            void ResetLocalTime() { m_localTime = btScalar(0); }
+        };
+        btDefaultCollisionConfiguration collisionConfig;
+        btCollisionDispatcher dispatcher(&collisionConfig);
+        btDbvtBroadphase broadphase;
+        btSequentialImpulseConstraintSolver solver;
+        DomainWorld dynamics(&dispatcher, &broadphase, &solver, &collisionConfig);
+        dynamics.ResetLocalTime();
+        dynamics.setGravity(btVector3(0, 0, 0));
+        auto& info = dynamics.getSolverInfo();
+        info.m_splitImpulse = false;
+        info.m_splitImpulsePenetrationThreshold = -.02f;
+        info.m_solverMode = SOLVER_USE_WARMSTARTING | SOLVER_SIMD;
+        info.m_numIterations = static_cast<int>(config.solverIterations);
+        info.m_erp = config.erp;
+        info.m_globalCfm = config.cfm;
+
+        std::vector<DomainBody> worldBodies;
+        worldBodies.reserve(bodyCount);
+        std::vector<std::unique_ptr<DomainSpringConstraint>> worldJoints;
+        worldJoints.reserve(joints.size());
+        struct WorldCleanup {
+            btDiscreteDynamicsWorld& dynamics;
+            std::vector<DomainBody>& bodies;
+            std::vector<std::unique_ptr<DomainSpringConstraint>>& joints;
+            ~WorldCleanup() {
+                for (const auto& j : joints) dynamics.removeConstraint(j.get());
+                for (const auto& b : bodies) dynamics.removeRigidBody(b.rigid.get());
+            }
+        } cleanup{dynamics, worldBodies, worldJoints};
+
+        for (uint32_t i = 0; i < bodyCount; ++i) {
+            const auto& src = bodies[i];
+            const auto& state = committed.bodies[i];
+            DomainBody item;
+            item.motionType = src.motion;
+            switch (src.shape) {
+            case MMS_PHYSICS_SHAPE_SPHERE:
+                item.shape = std::make_unique<btSphereShape>(src.size[0]);
+                break;
+            case MMS_PHYSICS_SHAPE_BOX:
+                item.shape = std::make_unique<btBoxShape>(btVector3(src.size[0], src.size[1], src.size[2]));
+                item.shape->setMargin(src.margin);
+                break;
+            case MMS_PHYSICS_SHAPE_CAPSULE_Y:
+                item.shape = std::make_unique<btCapsuleShape>(src.size[0], src.size[1]);
+                break;
+            case MMS_PHYSICS_SHAPE_PLANE:
+                item.shape = std::make_unique<btStaticPlaneShape>(btVector3(src.plane[0], src.plane[1], src.plane[2]), src.plane[3]);
+                break;
+            default:
+                return MMS_E_FAILED;
+            }
+            item.motion = std::make_unique<btDefaultMotionState>(toTransform(state.world));
+            btRigidBody::btRigidBodyConstructionInfo init(
+                src.motion == MMS_PHYSICS_MOTION_DYNAMIC ? src.mass : 0.f,
+                item.motion.get(), item.shape.get(),
+                btVector3(src.inertia[0], src.inertia[1], src.inertia[2]));
+            item.rigid = std::make_unique<btRigidBody>(init);
+            auto& rigid = *item.rigid;
+            rigid.setDamping(std::clamp(src.linearDamping, 0.f, 1.f), std::clamp(src.angularDamping, 0.f, 1.f));
+            rigid.setFriction(src.friction);
+            rigid.setRestitution(src.restitution);
+            rigid.setActivationState(DISABLE_DEACTIVATION);
+            if (src.motion == MMS_PHYSICS_MOTION_KINEMATIC) {
+                rigid.setCollisionFlags((rigid.getCollisionFlags() & ~btCollisionObject::CF_STATIC_OBJECT) |
+                                        btCollisionObject::CF_KINEMATIC_OBJECT);
+            } else if (src.motion == MMS_PHYSICS_MOTION_DYNAMIC) {
+                rigid.setLinearVelocity(btVector3(state.linearVelocity[0], state.linearVelocity[1], state.linearVelocity[2]));
+                rigid.setAngularVelocity(btVector3(state.angularVelocity[0], state.angularVelocity[1], state.angularVelocity[2]));
+            }
+            dynamics.addRigidBody(&rigid, src.collisionGroup, src.collisionMask);
+            worldBodies.push_back(std::move(item));
+        }
+
+        for (const auto& src : joints) {
+            if (src.bodyA >= worldBodies.size() || src.bodyB >= worldBodies.size()) return MMS_E_FAILED;
+            auto joint = std::make_unique<DomainSpringConstraint>(
+                *worldBodies[src.bodyA].rigid, *worldBodies[src.bodyB].rigid,
+                toTransform(src.frameA), toTransform(src.frameB), src.useLinearReferenceFrameA != 0);
+            joint->Configure(src, config.erp);
+            dynamics.addConstraint(joint.get(), src.disableLinkedCollision != 0);
+            worldJoints.push_back(std::move(joint));
+        }
+
+        const float dt = 1.f / config.ticksPerSecond;
+        for (uint32_t i = 0; i < bodyCount; ++i) {
+            const auto& state = input[i];
+            auto& item = worldBodies[i];
+            const auto pose = toTransform(state.world);
+            if (item.motionType == MMS_PHYSICS_MOTION_KINEMATIC) {
+                item.motion->setWorldTransform(pose);
+                continue;
+            }
+            if (item.motionType == MMS_PHYSICS_MOTION_STATIC) {
+                item.rigid->setWorldTransform(pose);
+                dynamics.updateSingleAabb(item.rigid.get());
+                continue;
+            }
+            auto& rigid = *item.rigid;
+            const auto& before = rigid.getCenterOfMassTransform();
+            if ((pose.getOrigin() - before.getOrigin()).length2() > 1e-12f ||
+                btFabs(pose.getRotation().dot(before.getRotation())) < 1.f - 1e-6f) {
+                rigid.setCenterOfMassTransform(pose);
+                item.motion->setWorldTransform(pose);
+            }
+            rigid.setLinearVelocity(btVector3(state.linearVelocity[0], state.linearVelocity[1], state.linearVelocity[2]));
+            rigid.setAngularVelocity(btVector3(state.angularVelocity[0], state.angularVelocity[1], state.angularVelocity[2]));
+            rigid.applyCentralForce(btVector3(state.force[0], state.force[1], state.force[2]));
+            rigid.applyTorque(btVector3(state.torque[0], state.torque[1], state.torque[2]));
+            rigid.integrateVelocities(dt);
+            rigid.clearForces();
+        }
+        if (dynamics.stepSimulation(dt, 1, dt) != 1) return MMS_E_FAILED;
+        for (uint32_t i = 0; i < bodyCount; ++i) {
+            auto& outBody = next.bodies[i];
+            auto& rigid = *worldBodies[i].rigid;
+            rigid.getWorldTransform().getOpenGLMatrix(outBody.world);
+            const auto lv = rigid.getLinearVelocity();
+            const auto av = rigid.getAngularVelocity();
+            for (int axis = 0; axis < 3; ++axis) {
+                outBody.linearVelocity[axis] = lv[axis];
+                outBody.angularVelocity[axis] = av[axis];
+            }
+        }
+    } catch (...) {
+        return MMS_E_FAILED;
+    }
     for (uint32_t i = 0; i < bodyCount; ++i) {
         auto& body = next.bodies[i];
         if (bodies[i].motion != MMS_PHYSICS_MOTION_DYNAMIC)

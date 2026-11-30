@@ -44,8 +44,8 @@ void Check(bool value, const char* label) {
 bool cancelSettings = false;
 bool resetSettings = false;
 int settingsDialogs = 0;
-int settingsEngineCount = build_profile::original ? 1 : 2;
-int pickSettingsEngine = build_profile::original ? 0 : 1;
+int settingsEngineCount = 1;
+int pickSettingsEngine = 0;
 int initialSettingsEngine = 0;
 const wchar_t* settingsTitle = L"";
 constexpr int kEngineControl = 3706;
@@ -74,9 +74,9 @@ LRESULT CALLBACK SettingsHook(int code,WPARAM wp,LPARAM lp) {
                   "physics engine choices are available in the physics dialog");
             Check(SendMessageW(engine,CB_GETCURSEL,0,0)==initialSettingsEngine,
                   "physics dialog preselects the active engine");
-            if (settingsEngineCount==3) {
+            if (settingsEngineCount==2) {
                 wchar_t name[64]{};
-                SendMessageW(engine,CB_GETLBTEXT,2,reinterpret_cast<LPARAM>(name));
+                SendMessageW(engine,CB_GETLBTEXT,1,reinterpret_cast<LPARAM>(name));
                 Check(std::wstring_view(name)==L"PPF-Bone","physics menu uses the provider display name");
             }
             if (pickSettingsEngine>=0) SendMessageW(engine,CB_SETCURSEL,pickSettingsEngine,0);
@@ -101,7 +101,7 @@ void LiveSettingsDialog() {
         constexpr const wchar_t* titles[]{L"物理演算設定",L"Physics settings",L"物理运算设置"};
         settingsTitle=titles[language];
         app->EnglishUI()=language; app->PlaybackTiming()=playback_timing::Settings{};
-        const auto initialEngine=build_profile::original?physics_backend::Engine::Bullet275:physics_backend::Engine::Bullet3;
+        const auto initialEngine=physics_backend::Engine::Bullet275;
         physics_backend::Select(initialEngine);
         playback_timing_ui::RefreshMenu(app.get());
         wchar_t caption[64]{};
@@ -129,26 +129,26 @@ void LiveSettingsDialog() {
         [](void*,MmsPhysicsWorld) {}};
     MmsHandle handle=0;
     Check(physics_solver::Register(&solver,&solver,&handle,L"PPF-Bone")==MMS_OK,"register a named physics provider");
-    settingsEngineCount=3; initialSettingsEngine=1; pickSettingsEngine=2;
+    settingsEngineCount=2; initialSettingsEngine=0; pickSettingsEngine=1;
     cancelSettings=true; playback_timing_ui::HandleCommand(app.get(),32925);
     Check(physics_solver::Active()==0,"Cancel keeps the built-in backend active");
     cancelSettings=false; playback_timing_ui::HandleCommand(app.get(),32925);
     Check(physics_solver::Active()==handle,"OK activates the selected provider");
-    initialSettingsEngine=2; pickSettingsEngine=-1;
+    initialSettingsEngine=1; pickSettingsEngine=-1;
     playback_timing_ui::HandleCommand(app.get(),32925);
     Check(physics_solver::Active()==handle,"applying only a new FPS retains the provider");
     resetSettings=true; playback_timing_ui::HandleCommand(app.get(),32925); resetSettings=false;
-    Check(physics_solver::Active()==0 && physics_backend::Selected()==physics_backend::Engine::Bullet3 &&
+    Check(physics_solver::Active()==0 && physics_backend::Selected()==physics_backend::Engine::Bullet275 &&
           app->PlaybackTiming().physics.baseRateHz==60,"Restore defaults restores the default engine and FPS");
     Check(physics_solver::RevokeOwner(&solver),"revoke the physics provider");
-    settingsEngineCount=2; initialSettingsEngine=0;
+    settingsEngineCount=1; initialSettingsEngine=0;
     cancelSettings=true; playback_timing_ui::HandleCommand(app.get(),32925);
     expectedDialogs+=5;
 #endif
     UnhookWindowsHookEx(inspect); UnhookWindowsHookEx(hide);
     Check(settingsDialogs==expectedDialogs,"physics settings dialogs complete without extra prompts");
     DestroyWindow(app->MainWindow()); app->MainWindow()=nullptr;
-    physics_backend::Select(build_profile::original?physics_backend::Engine::Bullet275:physics_backend::Engine::Bullet3);
+    physics_backend::Select(physics_backend::Engine::Bullet275);
 }
 
 #if !MMD_ORIGINAL_PROFILE
@@ -201,11 +201,11 @@ LRESULT CALLBACK EngineSettingsHook(int code, WPARAM wp, LPARAM lp) {
     ++engineSettingsDialogs;
     constexpr int base = playback_timing_ui::kEngineSettingsControlBase;
     const auto engine = GetDlgItem(message.hwnd, kEngineControl);
-    Check(SendMessageW(engine, CB_GETCOUNT, 0, 0) == 3,
+    Check(SendMessageW(engine, CB_GETCOUNT, 0, 0) == 2,
           "engine settings dialog lists the settings-capable provider");
     RECT plain{};
     GetClientRect(message.hwnd, &plain);
-    SendMessageW(engine, CB_SETCURSEL, 2, 0);
+    SendMessageW(engine, CB_SETCURSEL, 1, 0);
     SendMessageW(message.hwnd, WM_COMMAND, MAKEWPARAM(kEngineControl, CBN_SELCHANGE),
         reinterpret_cast<LPARAM>(engine));
     const auto limitControl = GetDlgItem(message.hwnd, base);
@@ -229,7 +229,7 @@ LRESULT CALLBACK EngineSettingsHook(int code, WPARAM wp, LPARAM lp) {
     RECT restored{};
     GetClientRect(message.hwnd, &restored);
     Check(restored.bottom == plain.bottom, "the dialog height is restored for a built-in engine");
-    SendMessageW(engine, CB_SETCURSEL, 2, 0);
+    SendMessageW(engine, CB_SETCURSEL, 1, 0);
     SendMessageW(message.hwnd, WM_COMMAND, MAKEWPARAM(kEngineControl, CBN_SELCHANGE),
         reinterpret_cast<LPARAM>(engine));
     SetDlgItemTextA(message.hwnd, base, "6");
@@ -286,7 +286,7 @@ void EngineSettingsDialog() {
     Check(hide && inspect, "install hooks on the engine settings dialog");
     app->EnglishUI() = 1;
     app->PlaybackTiming() = playback_timing::Settings{};
-    physics_backend::Select(physics_backend::Engine::Bullet3);
+    physics_backend::Select(physics_backend::Engine::Bullet275);
     playback_timing_ui::RefreshMenu(app.get());
     playback_timing_ui::HandleCommand(app.get(), 32925);
     Check(engineSettingsDialogs == 1, "the engine settings dialog opened once");
@@ -300,7 +300,7 @@ void EngineSettingsDialog() {
     UnhookWindowsHookEx(hide);
     DestroyWindow(app->MainWindow());
     app->MainWindow() = nullptr;
-    physics_backend::Select(physics_backend::Engine::Bullet3);
+    physics_backend::Select(physics_backend::Engine::Bullet275);
     Check(physics_solver::RevokeOwner(&probe), "revoke the dialog settings provider");
 }
 #endif
@@ -572,7 +572,7 @@ void CheckExternalStepTiming() {
               "idle preview forwards its planned rate at authored speed");
     }
     Check(physics_solver::RevokeOwner(&probe), "retire the external timing solver");
-    physics_backend::Select(physics_backend::Engine::Bullet3);
+    physics_backend::Select(physics_backend::Engine::Bullet275);
 }
 
 void CheckRealtimePlaybackDropsSteps() {
@@ -749,6 +749,126 @@ void CheckPhysicsSampleStretch() {
     app->ModelSlot(0) = nullptr;
 }
 
+void CheckIncompletePhysicsInterpolationHoldsPrevious() {
+    auto app = std::make_unique<MMDApp>();
+    app->state = MMDAppState{};
+    auto model = std::make_unique<mdl::ModelRecord>();
+    std::array<mdl::BoneRecord, 2> bones{};
+    std::array<mdl::BoneKey, 4> keys{};
+    std::array<unsigned, 2> cursors{0, 1};
+    std::array<unsigned char, 2> active{1, 1};
+    mdl::DisplayKey display{};
+    mdl::BoneOrderEntry order{};
+    mdl::BoneReference attachment{-1, -1};
+    order.linkedModel = order.linkedBone = -1;
+    display.selectorStates = &attachment;
+    model->boneTable = bones.data();
+    model->boneCount = 2;
+    model->boneKeys = keys.data();
+    model->boneKeyCursors = cursors.data();
+    model->boneTrackActive = active.data();
+    model->displayKeys = &display;
+    model->boneOrderTable = &order;
+    model->boneOrderCount = 1;
+    model->centerBone = -1;
+    model->physicsMode = 2;
+    app->ModelSlot(0) = reinterpret_cast<unsigned char*>(model.get());
+    app->PlaybackPhysicsMode() = 1;
+    for (auto& bone : bones) {
+        bone.parent = bone.tailIdx = bone.slotIndex = -1;
+        bone.type = mdl::BoneType::RotateMove;
+        bone.hasRigidBody = 1;
+        bone.rotQuat[3] = bone.rotQuat2[3] = bone.ikBackup[6] = 1.f;
+        bone.matExtra[0] = bone.matExtra[5] = bone.matExtra[10] = bone.matExtra[15] = 1.f;
+    }
+
+    // 1. Atomic Apply failure: bone[0] must not be partially blended when bone[1] is singular,
+    //    and HoldPreviousDisplay must restore the last completed displayed frame.
+    playback_timing::PhysicsSamples samples;
+    bones[0].ikBackup[0] = 1.f; bones[0].matExtra[12] = 1.f;
+    bones[1].ikBackup[0] = 2.f; bones[1].matExtra[12] = 2.f;
+    samples.Initialize(*app, 0.0, 60.0);
+    bones[0].ikBackup[0] = 5.f; bones[0].matExtra[12] = 5.f;
+    bones[1].ikBackup[0] = 6.f; bones[1].matExtra[12] = 6.f;
+    samples.Complete(*app, 1.0 / 60.0);
+    Check(samples.Apply(*app, 0.5 / 60.0) &&
+          std::abs(bones[0].ikBackup[0] - 3.f) < 1e-5f &&
+          std::abs(bones[1].ikBackup[0] - 4.f) < 1e-5f,
+          "valid intermediate interpolation updates last displayed pose");
+    // Corrupt upper endpoint for bone[1] so polar decomposition fails.
+    bones[0].ikBackup[0] = 9.f; bones[0].matExtra[12] = 9.f;
+    bones[1].ikBackup[0] = 99.f; bones[1].matExtra[0] = 0.f; bones[1].matExtra[5] = 0.f; bones[1].matExtra[10] = 0.f;
+    samples.Complete(*app, 2.0 / 60.0);
+    // Apply must reject atomically without half-writing bone[0].
+    bones[0].ikBackup[0] = 3.f; bones[1].ikBackup[0] = 4.f;
+    Check(!samples.Apply(*app, 1.5 / 60.0), "singular upper endpoint fails interpolation");
+    Check(std::abs(bones[0].ikBackup[0] - 3.f) < 1e-5f, "failed interpolation does not partially mutate earlier bones");
+    Check(samples.HoldPreviousDisplay(*app) &&
+          std::abs(bones[0].ikBackup[0] - 3.f) < 1e-5f &&
+          std::abs(bones[1].ikBackup[0] - 4.f) < 1e-5f,
+          "HoldPreviousDisplay restores the last completed display pose");
+
+    // 2. Real-time catch-up timeout: must keep wall-clock target (not jump ahead) and
+    //    carry forward the previous completed frame's physics parameters.
+    btDefaultCollisionConfiguration config;
+    btCollisionDispatcher dispatcher(&config);
+    btDbvtBroadphase broadphase;
+    btSequentialImpulseConstraintSolver solver;
+    DynamicsWorld world(&dispatcher, &broadphase, &solver, &config);
+    PhysicsScene scene{};
+    scene.world = &world;
+    model->scenePtr = &scene;
+    app->Physics() = &scene;
+    app->PlaybackActive() = 1;
+    app->PlaybackEndSeconds() = 2.0;
+    app->state.messageSeen = 1;
+    bones[0].matExtra[0] = bones[0].matExtra[5] = bones[0].matExtra[10] = bones[0].matExtra[15] = 1.f;
+    bones[1].matExtra[0] = bones[1].matExtra[5] = bones[1].matExtra[10] = bones[1].matExtra[15] = 1.f;
+    bones[0].ikBackup[0] = 1.25f; bones[0].matExtra[12] = 1.25f;
+    auto& clock = app->PlaybackPhysicsClock();
+    clock.Reset(0.0);
+    clock.initialPosePending = false;
+    app->TimeNowLow() = 0;
+    PlaybackCatchup(app.get(), 0);
+    Check(clock.visualSampleReady && std::abs(bones[0].ikBackup[0] - 1.25f) < 1e-5f,
+          "initial completed display pose is captured before slow catch-up");
+
+    // Advance to a fractional wall target (91 ms -> between step 5 and step 6 at 60 Hz).
+    // Simulate a slow solver that mutates bone physics mid-catchup and exceeds the 8 ms budget.
+    static mdl::BoneRecord* slowBone = nullptr;
+    slowBone = &bones[0];
+    app->TimeNowLow() = 91;
+    DynamicsWorld::beforeStep = [](btDiscreteDynamicsWorld&) {
+        if (slowBone) {
+            slowBone->ikBackup[0] = -777.f;
+            slowBone->matExtra[12] = -777.f;
+        }
+        Sleep(25);
+    };
+    PlaybackCatchup(app.get(), 0);
+    DynamicsWorld::beforeStep = nullptr;
+    slowBone = nullptr;
+    Check(clock.visualSampleReady, "timeout fallback still yields a valid display sample");
+    Check(std::abs(app->PlaybackCursorSeconds() - 0.091) < 1e-9,
+          "incomplete catch-up keeps target time instead of jumping ahead to completed step");
+    Check(std::abs(bones[0].ikBackup[0] - 1.25f) < 1e-5f &&
+          std::abs(bones[0].matExtra[12] - 1.25f) < 1e-5f,
+          "incomplete catch-up carries forward previous completed frame physics parameters");
+
+    // Subsequent frame inside post-drop window (95 ms < 100 ms): still no complete bracket,
+    // must continue holding previous frame physics parameters instead of exposing unfinished pose.
+    app->TimeNowLow() = 95;
+    PlaybackCatchup(app.get(), 0);
+    Check(clock.visualSampleReady && std::abs(app->PlaybackCursorSeconds() - 0.095) < 1e-9,
+          "post-drop intermediate sample stays on wall-clock target");
+    Check(std::abs(bones[0].ikBackup[0] - 1.25f) < 1e-5f &&
+          std::abs(bones[0].matExtra[12] - 1.25f) < 1e-5f,
+          "post-drop intermediate sample continues holding previous completed physics parameters");
+
+    app->Physics() = nullptr;
+    app->ModelSlot(0) = nullptr;
+}
+
 void CheckCompletedPresentation() {
     auto app = std::make_unique<MMDApp>();
     app->state = MMDAppState{};
@@ -785,6 +905,7 @@ int main() {
     CheckRecordingStartKey(123);
     CheckBonePlaybackInterpolation();
     CheckPhysicsSampleStretch();
+    CheckIncompletePhysicsInterpolationHoldsPrevious();
     CheckCompletedPresentation();
 #if !MMD_ORIGINAL_PROFILE
     EngineSettingsDialog();

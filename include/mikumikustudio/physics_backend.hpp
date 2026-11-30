@@ -5,7 +5,7 @@
 class btDiscreteDynamicsWorld;
 
 namespace mikumikustudio::physics_backend {
-enum class Engine { Bullet3, Bullet275 };
+enum class Engine { Bullet275 };
 
 // Attributes of the host time base, forwarded to an external solver that
 // advertises MMS_PHYSICS_CAP_STEP_TIMING. They let one solver keep a single
@@ -23,9 +23,19 @@ struct StepTiming {
     float frameBudgetSeconds = 0.f;
 };
 
+struct EngineOverride {
+    bool active = false;
+    Engine builtin = Engine::Bullet275;
+    std::uint64_t solver = 0;
+    // True when the caller already applied custom engine settings for this world.
+    bool skipPersistedSettings = false;
+};
+
 void Select(Engine engine);
 Engine Selected();
 const wchar_t* Name();
+bool Step(btDiscreteDynamicsWorld& world, float seconds, const StepTiming& timing,
+          const EngineOverride& engineOverride);
 bool Step(btDiscreteDynamicsWorld& world, float seconds, const StepTiming& timing);
 // Pre-1.3 call: the solver sees the default timing (1, 60, 60).
 bool Step(btDiscreteDynamicsWorld& world, float seconds);

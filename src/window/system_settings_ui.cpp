@@ -36,11 +36,14 @@ bool Number(HWND dialog,int id,unsigned maximum,unsigned& result) {
         value=value*10+unsigned(text[i]-L'0');}
     if(!value||value>maximum)return false;result=value;return true;
 }
-HWND Control(HWND dialog,const wchar_t* cls,const wchar_t* text,DWORD style,int id,int x,int y,int w,int h) {
-    const auto child=CreateWindowExW(0,cls,text,WS_CHILD|WS_VISIBLE|style,x,y,w,h,dialog,
+HWND Control(HWND dialog,const wchar_t* cls,const wchar_t* text,DWORD style,int id,int x,int y,int w,int h,DWORD exStyle=0) {
+    RECT rect{x,y,x+w,y+h};
+    MapDialogRect(dialog,&rect);
+    const auto child=CreateWindowExW(exStyle,cls,text,WS_CHILD|WS_VISIBLE|style,rect.left,rect.top,
+        rect.right-rect.left,rect.bottom-rect.top,dialog,
         reinterpret_cast<HMENU>(INT_PTR(id)),GetModuleHandleW(nullptr),nullptr);
     if(!child)throw std::runtime_error("create system settings control");
-    SendMessageW(child,WM_SETFONT,reinterpret_cast<WPARAM>(GetStockObject(DEFAULT_GUI_FONT)),TRUE);
+    SendMessageW(child,WM_SETFONT,SendMessageW(dialog,WM_GETFONT,0,0),FALSE);
     return child;
 }
 INT_PTR ProcedureImpl(HWND dialog,UINT message,WPARAM wp,LPARAM lp) {
@@ -49,32 +52,32 @@ INT_PTR ProcedureImpl(HWND dialog,UINT message,WPARAM wp,LPARAM lp) {
         state=reinterpret_cast<State*>(lp);SetWindowLongPtrW(dialog,DWLP_USER,lp);
         auto* app=state->app;
         SetWindowTextW(dialog,Text(app,L"系统设置",L"System settings",L"システム設定"));
-        RECT area{};GetClientRect(dialog,&area);const int width=area.right;
-        Control(dialog,L"STATIC",Text(app,L"历史记录模式",L"History recording mode",L"履歴記録モード"),0,-1,16,12,width-32,22);
+        Control(dialog,L"BUTTON",Text(app,L"历史记录模式",L"History recording mode",L"履歴記録モード"),BS_GROUPBOX,-1,8,6,268,152);
         Control(dialog,L"BUTTON",Text(app,L"记录全部编辑操作",L"Record all editing operations",L"すべての編集操作を記録"),
-            BS_AUTORADIOBUTTON|WS_GROUP|WS_TABSTOP,101,20,38,width-40,24);
-        Control(dialog,L"STATIC",Text(app,L"对已支持的编辑操作，姿态、参数调整也记录撤销。",L"Includes pose and parameter adjustments for supported editing operations.",L"対応する編集操作では、ポーズやパラメータの調整も記録します。"),0,-1,38,64,width-54,28);
+            BS_AUTORADIOBUTTON|WS_GROUP|WS_TABSTOP,101,16,18,252,12);
+        Control(dialog,L"STATIC",Text(app,L"对已支持的编辑操作，姿态、参数调整也记录撤销。",L"Includes pose and parameter adjustments for supported operations.",L"対応する編集操作では、ポーズやパラメータの調整も記録します。"),0,-1,26,31,242,18);
         Control(dialog,L"BUTTON",Text(app,L"仅记录显式提交",L"Record explicit commits only",L"確定した操作のみ記録"),
-            BS_AUTORADIOBUTTON|WS_TABSTOP,102,20,94,width-40,24);
-        Control(dialog,L"STATIC",Text(app,L"登记、导入、删除等提交操作产生撤销步骤。",L"Key registration, imports, deletions and other commits create undo steps.",L"登録、読込、削除などの確定操作を記録します。"),0,-1,38,120,width-54,40);
-        Control(dialog,L"STATIC",Text(app,L"最大保留步数",L"Maximum history steps",L"最大履歴数"),0,-1,20,166,180,22);
-        Control(dialog,L"EDIT",std::to_wstring(state->preference.steps).c_str(),ES_NUMBER|WS_BORDER|WS_TABSTOP,103,210,164,110,24);
-        Control(dialog,L"STATIC",Text(app,L"历史内存预算（MB）",L"History memory budget (MB)",L"履歴メモリ上限（MB）"),0,-1,20,200,185,22);
-        Control(dialog,L"EDIT",std::to_wstring(state->preference.memoryMiB).c_str(),ES_NUMBER|WS_BORDER|WS_TABSTOP,104,210,198,110,24);
-        Control(dialog,L"BUTTON",Text(app,L"按本机计算建议值",L"Suggest limits for this PC",L"このPCの推奨値を計算"),BS_PUSHBUTTON|WS_TABSTOP,105,20,234,240,26);
-        Control(dialog,L"STATIC",Text(app,L"达到上限时回收最旧记录。预算不代表程序总内存。",L"Oldest records are retired at the limit. This is not a total process memory cap.",L"上限に達すると古い履歴を破棄します。アプリ全体のメモリ上限ではありません。"),0,-1,20,270,width-40,42);
-        int buttonY = 318;
+            BS_AUTORADIOBUTTON|WS_TABSTOP,102,16,51,252,12);
+        Control(dialog,L"STATIC",Text(app,L"登记、导入、删除等提交操作产生撤销步骤。",L"Key registration, imports, deletions and other commits create undo steps.",L"登録、読込、削除などの確定操作を記録します。"),0,-1,26,64,242,18);
+        Control(dialog,L"STATIC",Text(app,L"最大保留步数",L"Maximum history steps",L"最大履歴数"),0,-1,16,86,118,12);
+        Control(dialog,L"EDIT",std::to_wstring(state->preference.steps).c_str(),ES_NUMBER|WS_TABSTOP,103,136,84,62,14,WS_EX_CLIENTEDGE);
+        Control(dialog,L"STATIC",Text(app,L"历史内存预算（MB）",L"History memory budget (MB)",L"履歴メモリ上限（MB）"),0,-1,16,104,118,12);
+        Control(dialog,L"EDIT",std::to_wstring(state->preference.memoryMiB).c_str(),ES_NUMBER|WS_TABSTOP,104,136,102,62,14,WS_EX_CLIENTEDGE);
+        Control(dialog,L"BUTTON",Text(app,L"按本机计算建议值",L"Suggest limits for this PC",L"このPCの推奨値を計算"),BS_PUSHBUTTON|WS_TABSTOP,105,16,120,132,15);
+        Control(dialog,L"STATIC",Text(app,L"达到上限时回收最旧记录。预算不代表程序总内存。",L"Oldest records are retired at the limit. Not a total process cap.",L"上限に達すると古い履歴を破棄します。全体メモリ上限ではありません。"),0,-1,16,138,252,18);
+        int buttonY = 164;
 #if !MMD_ORIGINAL_PROFILE
-        Control(dialog,L"STATIC",Text(app,L"图片源数据预算（MiB）",L"Picture sources (MiB)",L"画像元データ上限（MiB）"),0,-1,20,316,185,22);
+        Control(dialog,L"BUTTON",Text(app,L"资源预算",L"Resource budget",L"リソース上限"),BS_GROUPBOX,-1,8,162,268,48);
+        Control(dialog,L"STATIC",Text(app,L"图片源数据预算（MiB）",L"Picture sources (MiB)",L"画像元データ上限（MiB）"),0,-1,16,174,118,12);
         Control(dialog,L"EDIT",state->pictureSourcesMiB?std::to_wstring(state->pictureSourcesMiB).c_str():L"",
-            ES_NUMBER|WS_BORDER|WS_TABSTOP,106,210,314,110,24);
+            ES_NUMBER|WS_TABSTOP,106,136,172,62,14,WS_EX_CLIENTEDGE);
         Control(dialog,L"STATIC",Text(app,L"范围 16～4096。替换时新旧图片共同计费；降低上限保留已有图片。",
             L"16–4096. Replacing counts both sources. Lower limits keep existing pictures.",
-            L"16～4096。置換中は新旧を合算します。上限を下げても既存画像は保持します。"),0,-1,20,350,width-40,46);
-        buttonY = 408;
+            L"16～4096。置換中は新旧を合算します。上限を下げても既存画像は保持します。"),0,-1,16,190,252,18);
+        buttonY = 216;
 #endif
-        Control(dialog,L"BUTTON",Text(app,L"保存",L"Save",L"保存"),BS_DEFPUSHBUTTON|WS_TABSTOP,IDOK,width-184,buttonY,76,26);
-        Control(dialog,L"BUTTON",Text(app,L"取消",L"Cancel",L"キャンセル"),BS_PUSHBUTTON|WS_TABSTOP,IDCANCEL,width-96,buttonY,76,26);
+        Control(dialog,L"BUTTON",Text(app,L"保存",L"Save",L"保存"),BS_DEFPUSHBUTTON|WS_TABSTOP,IDOK,166,buttonY,52,16);
+        Control(dialog,L"BUTTON",Text(app,L"取消",L"Cancel",L"キャンセル"),BS_PUSHBUTTON|WS_TABSTOP,IDCANCEL,224,buttonY,52,16);
         CheckRadioButton(dialog,101,102,state->preference.recordAdjustments?101:102);return TRUE;
     }
     if(!state)return FALSE;
@@ -190,14 +193,18 @@ bool HandleCommand(MMDApp* app,unsigned command) {
     if(media::ReadBackgroundPictureSourceLimit(sourceLimit)==system_settings::Result::Ok)
         state.pictureSourcesMiB=static_cast<unsigned>(sourceLimit/(1024*1024));
 #endif
-    // No resource DLL or new Windows dialog API is required.
-    struct {DLGTEMPLATE dialog;WORD menu,windowClass,title;} layout{};
-    layout.dialog.style=WS_POPUP|WS_CAPTION|WS_SYSMENU|DS_MODALFRAME;
-    layout.dialog.dwExtendedStyle=WS_EX_DLGMODALFRAME;layout.dialog.cx=310;layout.dialog.cy=236;
+    DLGTEMPLATE layout{};
+    layout.style=WS_POPUP|WS_CAPTION|WS_SYSMENU|DS_MODALFRAME|DS_SETFONT|DS_CENTER;
+    layout.dwExtendedStyle=WS_EX_DLGMODALFRAME;layout.cx=284;layout.cy=186;
 #if !MMD_ORIGINAL_PROFILE
-    layout.dialog.cy=296;
+    layout.cy=238;
 #endif
-    DialogBoxIndirectParamW(GetModuleHandleW(nullptr),&layout.dialog,app->MainWindow(),Procedure,reinterpret_cast<LPARAM>(&state));
+    std::vector<WORD> data((sizeof(layout)+1)/2,0);
+    std::memcpy(data.data(),&layout,sizeof(layout));
+    data.insert(data.end(),{0,0,0,9});
+    constexpr wchar_t font[]=L"Segoe UI";
+    data.insert(data.end(),std::begin(font),std::end(font));
+    DialogBoxIndirectParamW(GetModuleHandleW(nullptr),reinterpret_cast<const DLGTEMPLATE*>(data.data()),app->MainWindow(),Procedure,reinterpret_cast<LPARAM>(&state));
     return true;
 }
 }

@@ -176,7 +176,6 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
         if (!wcsncmp(argv[i], isolated_test_desktop::childOption, _countof(isolated_test_desktop::childOption) - 1)) continue;
         if (wcscmp(argv[i], L"--dx9") == 0) forceDx9 = true;
         else if (wcscmp(argv[i], L"--dx12-cpu") == 0) useCpu = true;
-        else if (wcscmp(argv[i], L"--bullet3") == 0) physics_backend::Select(physics_backend::Engine::Bullet3);
         else if (wcscmp(argv[i], L"--bullet275") == 0) physics_backend::Select(physics_backend::Engine::Bullet275);
         else if (wcscmp(argv[i], L"--dx12") == 0 || wcscmp(argv[i], L"--d3d12-preview") == 0) continue;
         else if (!scenePath) scenePath = argv[i];

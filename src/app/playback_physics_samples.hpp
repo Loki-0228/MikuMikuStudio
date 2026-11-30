@@ -104,8 +104,10 @@ class PhysicsSamples {
         }
         void RestoreTo() const { for (const auto& model : models) model.RestoreTo(); }
     } lower_, upper_;
+    mutable Sample lastDisplayed_;
     double rate_ = 0;
     bool hasLower_ = false;
+    mutable bool hasLastDisplayed_ = false;
 
     static bool BlendMatrix(float out[16], const ModelSample& from, const ModelSample& to,
                             std::size_t index, float alpha) {
@@ -133,14 +135,24 @@ public:
         rate_ = rate;
         upper_.CaptureFrom(app, time);
         hasLower_ = false;
+        lastDisplayed_.CaptureFrom(app, time);
+        hasLastDisplayed_ = true;
     }
     bool Matches(MMDApp& app, double rate) const {
-        return rate == rate_ && upper_.Matches(app) && (!hasLower_ || lower_.Matches(app));
+        return rate == rate_ && upper_.Matches(app) &&
+            (!hasLower_ || lower_.Matches(app)) &&
+            (!hasLastDisplayed_ || lastDisplayed_.Matches(app));
     }
     // Keep a checkpoint when catch-up yields, without retaining a distant
     // sample that would interpolate across several fixed ticks.
     void Checkpoint(MMDApp& app, double time) {
         if (time == upper_.time) return;
+        upper_.CaptureFrom(app, time);
+        hasLower_ = false;
+    }
+    // Re-anchor the simulation endpoint after dropping overdue fixed steps,
+    // while keeping the previous completed display sample intact for fallback.
+    void RebaseSimulation(MMDApp& app, double time) {
         upper_.CaptureFrom(app, time);
         hasLower_ = false;
     }
@@ -154,12 +166,40 @@ public:
         const double start = hasLower_ ? lower_.time : upper_.time;
         return time >= start - epsilon && time <= upper_.time + epsilon;
     }
+    bool HoldPreviousDisplay(MMDApp& app) const {
+        if (hasLastDisplayed_ && lastDisplayed_.Matches(app)) {
+            lastDisplayed_.RestoreTo();
+            return true;
+        }
+        if (hasLower_ && lower_.Matches(app)) {
+            lower_.RestoreTo();
+            return true;
+        }
+        if (upper_.Matches(app)) {
+            upper_.RestoreTo();
+            return true;
+        }
+        return false;
+    }
     bool Apply(MMDApp& app, double time) const {
         if (!Covers(time) || !Matches(app, rate_)) return false;
-        if (!hasLower_ || time >= upper_.time) { upper_.RestoreTo(); return true; }
+        if (!hasLower_ || time >= upper_.time) {
+            upper_.RestoreTo();
+            lastDisplayed_.CaptureFrom(app, upper_.time);
+            hasLastDisplayed_ = true;
+            return true;
+        }
+        const int mode = app.NativePhysicsMode();
+        for (std::size_t m = 0; m < lower_.models.size(); ++m) {
+            const auto& a = lower_.models[m]; const auto& b = upper_.models[m];
+            for (std::size_t i = 0; i < a.bones.size(); ++i) {
+                const auto& from = a.bones[i]; const auto& to = b.bones[i];
+                if (!from.hasRigidBody || (mode != 1 && (from.physicsDisabled || to.physicsDisabled))) continue;
+                if (!a.PartsForBone(i) || !b.PartsForBone(i)) return false;
+            }
+        }
         lower_.RestoreTo();
         const float alpha = float(std::clamp((time - lower_.time) / (upper_.time - lower_.time), 0.0, 1.0));
-        const int mode = app.NativePhysicsMode();
         for (std::size_t m = 0; m < lower_.models.size(); ++m) {
             const auto& a = lower_.models[m]; const auto& b = upper_.models[m];
             for (std::size_t i = 0; i < a.bones.size(); ++i) {
@@ -172,6 +212,8 @@ public:
                 if (!BlendMatrix(bone.matExtra, a, b, i, alpha)) return false;
             }
         }
+        lastDisplayed_.CaptureFrom(app, time);
+        hasLastDisplayed_ = true;
         return true;
     }
 };

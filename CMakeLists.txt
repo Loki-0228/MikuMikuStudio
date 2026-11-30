@@ -109,9 +109,6 @@ endif()
 # Dependencies (provisioned by Conan; see conanfile.py / recipes/)
 # ---------------------------------------------------------------------------
 find_package(BULLET275 REQUIRED)
-if(NOT MIKUMIKUSTUDIO_PROFILE STREQUAL "mmd932")
-    include(cmake/bullet3.cmake)
-endif()
 
 find_package(Alembic CONFIG REQUIRED)
 find_package(minhook CONFIG REQUIRED)
@@ -918,8 +915,7 @@ target_include_directories(mikumikustudio_core PRIVATE "${CMAKE_CURRENT_SOURCE_D
 # Keep consumers ABI-compatible even when custom CMAKE_CXX_FLAGS replace
 # CMake's default /DWIN32 (for example, AddressSanitizer builds).
 target_compile_definitions(mikumikustudio_core PUBLIC WIN32)
-if(TARGET mms_bullet3)
-    target_link_libraries(mikumikustudio_core PRIVATE mms_bullet3)
+if(NOT MIKUMIKUSTUDIO_PROFILE STREQUAL "mmd932")
     add_executable(physics_backend_tests EXCLUDE_FROM_ALL tests/physics_backend_tests.cpp)
     # The test pulls host code that uses the multimedia clock and DirectSound.
     target_link_libraries(physics_backend_tests PRIVATE mikumikustudio_core winmm dsound)

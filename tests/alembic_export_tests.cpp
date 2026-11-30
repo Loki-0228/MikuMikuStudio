@@ -762,7 +762,7 @@ int wmain(int argc,wchar_t** argv){
     if(mode==L"cross-contact"||mode==L"cross-pinned"||mode==L"mixed-soft"||mode==L"preview-bones"){
         const std::wstring backend=argc>3?argv[3]:L"bullet275";
         if(backend==L"ppf")Check(hasSoftSolver(),"enable PPF-Bone through the host");
-        else physics_backend::Select(backend==L"bullet3"?physics_backend::Engine::Bullet3:physics_backend::Engine::Bullet275);
+        else physics_backend::Select(physics_backend::Engine::Bullet275);
         if(mode==L"preview-bones")PreviewBoneLines(*app,out);
         else if(mode==L"mixed-soft")MixedSoftContact(*app);
         else CrossObjectPhysics(*app,out,mode==L"cross-pinned");

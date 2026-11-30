@@ -21,6 +21,8 @@ struct RigidCandidate {
     std::uint32_t shape = 0;        // MMS_PHYSICS_SHAPE_* of the captured body
     std::int32_t boneIndex = -1;    // rigid record's bone, negative when unbound
     float initialWorld[16] = {};    // column-major captured initial transform
+    bool hasRestInverse = false;    // when true, restInverse maps rest vertices to body-local space
+    float restInverse[16] = {};     // model-rest -> rigid-local inverse transform
 };
 
 // One model's vertices plus the rigid candidates that belong to that model.

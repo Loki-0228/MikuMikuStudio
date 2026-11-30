@@ -6,7 +6,7 @@
 #include "btBulletDynamicsCommon.h"
 
 #if !MMD_ORIGINAL_PROFILE
-#include "bullet3_api.hpp"
+#include <mms/physics_backend.h>
 #include "mesh_hull.hpp"
 #include "mesh_hull_source.hpp"
 #include "physics_engine_settings.hpp"
@@ -25,28 +25,17 @@
 
 namespace mikumikustudio::physics_backend {
 namespace {
-#if MMD_ORIGINAL_PROFILE
 Engine selected=Engine::Bullet275;
-#else
-Engine selected=Engine::Bullet3;
-struct EmbeddedApi {
-    Bullet3Api api{};
-    bool Ready() {
-        if (api.abiVersion) return true;
-        MmsBullet3GetApi(&api);
-        runtime_log::Trace("PHYSICS Bullet3 CPU embedded version=%u",api.bulletVersion);
-        return api.abiVersion==1 && api.bulletVersion>=300 && api.create && api.step && api.destroy && api.lastError;
-    }
-} module;
+#if !MMD_ORIGINAL_PROFILE
 
 void Copy(float* out,const btVector3& value) {
     for (int axis=0;axis<3;++axis) out[axis]=value[axis];
 }
 unsigned Motion(const btRigidBody& body) {
-    if (body.isKinematicObject()) return Bullet3Kinematic;
-    return body.getInvMass()>0.f?Bullet3Dynamic:Bullet3Static;
+    if (body.isKinematicObject()) return MMS_PHYSICS_MOTION_KINEMATIC;
+    return body.getInvMass()>0.f?MMS_PHYSICS_MOTION_DYNAMIC:MMS_PHYSICS_MOTION_STATIC;
 }
-bool KeepsHostPose(const Bullet3State& input, const Bullet3State& output) {
+bool KeepsHostPose(const MmsPhysicsStateV1& input, const MmsPhysicsStateV1& output) {
     // Translation is passed through directly. A solver round trip through a
     // quaternion may change the basis slightly without changing the pose.
     for (int axis = 0; axis < 3; ++axis)
@@ -63,8 +52,8 @@ bool KeepsHostPose(const Bullet3State& input, const Bullet3State& output) {
 // MMS_PHYSICS_CAP_MESH_HULLS. The published models and the captured body
 // arrays are matched by Bullet body pointer; each point is transformed into
 // the body-local space of the scene's initial state.
-void BuildBodyHulls(const std::vector<Bullet3Body>& bodies,
-                    const std::vector<Bullet3State>& states,
+void BuildBodyHulls(const std::vector<MmsPhysicsBodyV1>& bodies,
+                    const std::vector<MmsPhysicsStateV1>& states,
                     const std::vector<btRigidBody*>& native,
                     std::vector<mesh_hull::Hull>& hulls) {
     const auto& published = mesh_hull_source::Published();
@@ -92,6 +81,11 @@ void BuildBodyHulls(const std::vector<Bullet3Body>& bodies,
             candidate.boneIndex = binding.boneIndex;
             for (int value = 0; value < 16; ++value)
                 candidate.initialWorld[value] = states[index].world[value];
+            candidate.hasRestInverse = binding.hasRestInverse;
+            if (binding.hasRestInverse) {
+                for (int value = 0; value < 16; ++value)
+                    candidate.restInverse[value] = binding.restInverse[value];
+            }
             list.push_back(candidate);
         }
         if (list.empty()) continue;
@@ -101,40 +95,23 @@ void BuildBodyHulls(const std::vector<Bullet3Body>& bodies,
     mesh_hull::BuildHulls(models.data(), models.size(), mesh_hull::Limits{}, hulls);
 }
 struct Session {
-    void* engine=nullptr;
     MmsHandle provider = 0;
     // Set once the persisted engine settings were offered to this provider.
     MmsHandle settingsApplied = 0;
     std::shared_ptr<physics_solver::World> external;
     std::vector<btRigidBody*> native, boundNative;
-    std::vector<Bullet3Body> bodies;
-    std::vector<Bullet3Joint> joints;
-    std::vector<Bullet3JointErp> jointLimits;
-    std::vector<Bullet3State> input,output;
-    bool warned=false, warnedExternal=false;
+    std::vector<MmsPhysicsBodyV1> bodies;
+    std::vector<MmsPhysicsJointV1> joints;
+    std::vector<MmsPhysicsStateV1> input,output;
+    bool warnedExternal=false;
     bool hasSoftBodies = false;
     ~Session() { Reset(); }
-    void ResetEmbedded() {
-        if (engine) module.api.destroy(engine);
-        engine=nullptr;
-    }
     void Reset() {
         external.reset();
-        ResetEmbedded();
     }
-    bool Fail(const char* reason) {
-        Reset();
-        if (!warned) {
-            runtime_log::Write("PHYSICS Bullet3 CPU fallback to Bullet 2.75: %s",reason);
-            runtime_log::Trace("PHYSICS Bullet3 CPU fallback to Bullet 2.75: %s",reason);
-            warned=true;
-        }
-        return false;
-    }
-    bool Gather(const btDiscreteDynamicsWorld& world,std::vector<Bullet3Body>& descriptors,
-                std::vector<Bullet3Joint>& constraints) {
+    bool Gather(const btDiscreteDynamicsWorld& world,std::vector<MmsPhysicsBodyV1>& descriptors,
+                std::vector<MmsPhysicsJointV1>& constraints) {
         native.clear();
-        jointLimits.clear();
         hasSoftBodies = false;
         std::unordered_map<const btRigidBody*,unsigned> indices;
         const auto& objects=world.getCollisionObjectArray();
@@ -153,37 +130,37 @@ struct Session {
             if (rigid->getCollisionFlags()&nativeCallbacks) return false;
             const auto* shape=rigid->getCollisionShape();
             if (!shape) return false;
-            Bullet3Body body{};
+            MmsPhysicsBodyV1 body{};
             body.id = native.size() + 1;
             body.motion=Motion(*rigid);
             body.margin=shape->getMargin();
             switch (shape->getShapeType()) {
             case SPHERE_SHAPE_PROXYTYPE:
-                body.shape=Bullet3Sphere;
+                body.shape=MMS_PHYSICS_SHAPE_SPHERE;
                 body.size[0]=static_cast<const btSphereShape*>(shape)->getRadius();
                 break;
             case BOX_SHAPE_PROXYTYPE:
-                body.shape=Bullet3Box;
+                body.shape=MMS_PHYSICS_SHAPE_BOX;
                 Copy(body.size,static_cast<const btBoxShape*>(shape)->getHalfExtentsWithMargin());
                 break;
             case CAPSULE_SHAPE_PROXYTYPE: {
                 const auto* capsule=static_cast<const btCapsuleShape*>(shape);
                 if (capsule->getUpAxis()!=1) return false;
-                body.shape=Bullet3Capsule;
+                body.shape=MMS_PHYSICS_SHAPE_CAPSULE_Y;
                 body.size[0]=capsule->getRadius();
                 body.size[1]=2.f*capsule->getHalfHeight();
                 break;
             }
             case STATIC_PLANE_PROXYTYPE: {
                 const auto* plane=static_cast<const btStaticPlaneShape*>(shape);
-                body.shape=Bullet3Plane;
+                body.shape=MMS_PHYSICS_SHAPE_PLANE;
                 Copy(body.plane,plane->getPlaneNormal());
                 body.plane[3]=plane->getPlaneConstant();
                 break;
             }
             default: return false;
             }
-            if (body.motion==Bullet3Dynamic) {
+            if (body.motion==MMS_PHYSICS_MOTION_DYNAMIC) {
                 body.mass=1.f/rigid->getInvMass();
                 for (int axis=0;axis<3;++axis) {
                     const auto inverse=rigid->getInvInertiaDiagLocal()[axis];
@@ -206,7 +183,7 @@ struct Session {
             const auto a=indices.find(&joint->getRigidBodyA()),b=indices.find(&joint->getRigidBodyB());
             if (a==indices.end()||b==indices.end()) return false;
             if (a->second==b->second) continue;
-            Bullet3Joint state{};
+            MmsPhysicsJointV1 state{};
             state.bodyA=a->second;
             state.bodyB=b->second;
             state.useLinearReferenceFrameA=1;
@@ -218,11 +195,8 @@ struct Session {
             const auto* linear=const_cast<PlaybackSpringConstraint*>(joint)->getTranslationalLimitMotor();
             Copy(state.linearLower,linear->m_lowerLimit);
             Copy(state.linearUpper,linear->m_upperLimit);
-            auto& limits = jointLimits.emplace_back();
-            limits.linear = linear->m_restitution;
             for (int axis=0;axis<3;++axis) {
                 const auto* angular=const_cast<PlaybackSpringConstraint*>(joint)->getRotationalLimitMotor(axis);
-                limits.angular[axis] = angular->m_ERP;
                 state.angularLower[axis]=angular->m_loLimit;
                 state.angularUpper[axis]=angular->m_hiLimit;
             }
@@ -252,35 +226,35 @@ struct Session {
     template<class T> static bool Same(const std::vector<T>& a,const std::vector<T>& b) {
         return a.size()==b.size()&&(a.empty()||std::memcmp(a.data(),b.data(),a.size()*sizeof(T))==0);
     }
-    bool ValidateOutput(bool externalResult) const {
+    bool ValidateOutput() const {
         for (std::size_t i = 0; i < output.size(); ++i) {
             const auto& state = output[i];
-            if (externalResult && (state.id != input[i].id || std::abs(state.world[3]) > 1e-4f ||
-                                   std::abs(state.world[7]) > 1e-4f || std::abs(state.world[11]) > 1e-4f ||
-                                   std::abs(state.world[15] - 1.f) > 1e-4f)) return false;
+            if (state.id != input[i].id || std::abs(state.world[3]) > 1e-4f ||
+                std::abs(state.world[7]) > 1e-4f || std::abs(state.world[11]) > 1e-4f ||
+                std::abs(state.world[15] - 1.f) > 1e-4f) return false;
             for (const auto value:state.world) if (!std::isfinite(value)) return false;
             for (const auto value:state.linearVelocity) if (!std::isfinite(value)) return false;
             for (const auto value:state.angularVelocity) if (!std::isfinite(value)) return false;
-            if (externalResult) {
-                if (bodies[i].motion != Bullet3Dynamic && !KeepsHostPose(input[i], state)) return false;
-                const btVector3 x(state.world[0], state.world[1], state.world[2]);
-                const btVector3 y(state.world[4], state.world[5], state.world[6]);
-                const btVector3 z(state.world[8], state.world[9], state.world[10]);
-                constexpr float tolerance = .002f;
-                if (std::abs(x.length2() - 1.f) > tolerance || std::abs(y.length2() - 1.f) > tolerance ||
-                    std::abs(z.length2() - 1.f) > tolerance || std::abs(x.dot(y)) > tolerance ||
-                    std::abs(y.dot(z)) > tolerance || std::abs(z.dot(x)) > tolerance ||
-                    x.cross(y).dot(z) < 0.f) return false;
-            }
+            if (bodies[i].motion != MMS_PHYSICS_MOTION_DYNAMIC && !KeepsHostPose(input[i], state)) return false;
+            const btVector3 x(state.world[0], state.world[1], state.world[2]);
+            const btVector3 y(state.world[4], state.world[5], state.world[6]);
+            const btVector3 z(state.world[8], state.world[9], state.world[10]);
+            constexpr float tolerance = .002f;
+            if (std::abs(x.length2() - 1.f) > tolerance || std::abs(y.length2() - 1.f) > tolerance ||
+                std::abs(z.length2() - 1.f) > tolerance || std::abs(x.dot(y)) > tolerance ||
+                std::abs(y.dot(z)) > tolerance || std::abs(z.dot(x)) > tolerance ||
+                x.cross(y).dot(z) < 0.f) return false;
         }
         return true;
     }
-    bool StepExternal(const Bullet3Step& step, const StepTiming& timing) {
+    bool StepExternal(std::uint32_t stateCount, std::uint32_t solverIterations,
+                      float seconds, float erp, float cfm, const StepTiming& timing,
+                      bool allowInactive, bool skipPersistedSettings) {
         if (!external || !external->Available()) {
             uint64_t required = joints.empty() ? 0 : MMS_PHYSICS_CAP_SPRING_6DOF;
             for (const auto& body : bodies) {
                 required |= UINT64_C(1) << body.shape;
-                if (body.motion == Bullet3Kinematic) required |= MMS_PHYSICS_CAP_KINEMATIC;
+                if (body.motion == MMS_PHYSICS_MOTION_KINEMATIC) required |= MMS_PHYSICS_CAP_KINEMATIC;
             }
             const bool meshHulls = physics_solver::WantsMeshHulls(provider);
             std::vector<mesh_hull::Hull> hulls;
@@ -294,10 +268,12 @@ struct Session {
                         hull.points.data()});
             }
             if (provider && settingsApplied != provider) {
-                const auto applied = physics_engine_settings::ApplyPersisted(provider);
-                if (applied != MMS_OK)
-                    runtime_log::Trace("PHYSICS external solver %llu rejected persisted engine settings (%d)",
-                                       static_cast<unsigned long long>(provider), int(applied));
+                if (!skipPersistedSettings) {
+                    const auto applied = physics_engine_settings::ApplyPersisted(provider);
+                    if (applied != MMS_OK)
+                        runtime_log::Trace("PHYSICS external solver %llu rejected persisted engine settings (%d)",
+                                           static_cast<unsigned long long>(provider), int(applied));
+                }
                 settingsApplied = provider;
             }
             const MmsPhysicsSceneV1 scene{{sizeof(MmsPhysicsSceneV1), 1, 0},
@@ -305,16 +281,16 @@ struct Session {
                 bodies.data(), input.data(), joints.data(),
                 meshHulls ? static_cast<std::uint32_t>(hullEntries.size()) : 0u,
                 (meshHulls && !hullEntries.empty()) ? hullEntries.data() : nullptr};
-            external = physics_solver::Create(provider, scene, required);
+            external = physics_solver::Create(provider, scene, required, allowInactive);
             if (!external) return false;
         }
-        if (!step.stateCount) return true;
-        std::fill(output.begin(), output.end(), Bullet3State{});
-        const MmsPhysicsStepV1 request{{sizeof(MmsPhysicsStepV1), 1, 0}, step.stateCount,
-            step.solverIterations, step.seconds, step.erp, step.cfm, 0, input.data(), output.data(),
+        if (!stateCount) return true;
+        std::fill(output.begin(), output.end(), MmsPhysicsStateV1{});
+        const MmsPhysicsStepV1 request{{sizeof(MmsPhysicsStepV1), 1, 0}, stateCount,
+            solverIterations, seconds, erp, cfm, 0, input.data(), output.data(),
             timing.timelineSpeed, timing.stepRateHz, timing.referenceRateHz, timing.frameBudgetSeconds};
         const bool stepped = external->Step(request);
-        if (stepped && ValidateOutput(true)) return true;
+        if (stepped && ValidateOutput()) return true;
         external.reset();
         if (!warnedExternal) {
             runtime_log::Trace("PHYSICS external solver %llu rejected its step result",
@@ -324,11 +300,11 @@ struct Session {
         return false;
     }
     bool Step(btDiscreteDynamicsWorld& world, float seconds, const StepTiming& timing,
-              MmsHandle selectedProvider, bool useBullet3) {
-        std::vector<Bullet3Body> descriptors;
-        std::vector<Bullet3Joint> constraints;
+              MmsHandle selectedProvider, bool allowInactive, bool skipPersistedSettings) {
+        if (!selectedProvider) return false;
+        std::vector<MmsPhysicsBodyV1> descriptors;
+        std::vector<MmsPhysicsJointV1> constraints;
         if (!Gather(world,descriptors,constraints)) {
-            if (useBullet3) return Fail("unsupported native shape or constraint");
             Reset();
             return false;
         }
@@ -344,38 +320,23 @@ struct Session {
             joints=std::move(constraints);
         }
         if (native.empty()) {
-            if (hasSoftBodies && physics_solver::HasWorldSoftSolver()) StepExternal(Bullet3Step{}, timing);
+            if (hasSoftBodies && physics_solver::HasWorldSoftSolver(provider))
+                StepExternal(0, 0, seconds, 0.f, 0.f, timing, allowInactive, skipPersistedSettings);
             else external.reset();
             return true;
         }
-        Bullet3Step step{};
-        step.stateCount=static_cast<unsigned>(native.size());
-        step.seconds=seconds;
-        step.solverIterations=world.getSolverInfo().m_numIterations;
-        step.erp=world.getSolverInfo().m_erp;
-        step.cfm=world.getSolverInfo().m_globalCfm;
-        step.jointLimits = jointLimits.data();
-        step.hostKinematicVelocities = true;
-        const bool externalResult = provider && StepExternal(step, timing);
-        if (externalResult) {
-            ResetEmbedded();
-        } else {
-            if (!useBullet3) return false;
-            if (!module.Ready()) return Fail("embedded Bullet3 is incompatible");
-            if (!engine) {
-                const Bullet3Scene scene{static_cast<unsigned>(bodies.size()),static_cast<unsigned>(joints.size()),
-                                          bodies.data(),input.data(),joints.data()};
-                if (module.api.create(&scene,&engine)!=0) return Fail(module.api.lastError());
-                runtime_log::Trace("PHYSICS Bullet3 CPU scene bodies=%u joints=%u",scene.bodyCount,scene.jointCount);
-            }
-            if (module.api.step(engine,&step,input.data(),output.data())!=0) return Fail(module.api.lastError());
-            if (!ValidateOutput(false)) return Fail("non-finite solver output");
+        const auto stateCount = static_cast<std::uint32_t>(native.size());
+        const auto solverIterations = static_cast<std::uint32_t>(world.getSolverInfo().m_numIterations);
+        const float erp = world.getSolverInfo().m_erp;
+        const float cfm = world.getSolverInfo().m_globalCfm;
+        if (!StepExternal(stateCount, solverIterations, seconds, erp, cfm, timing,
+                          allowInactive, skipPersistedSettings)) {
+            return false;
         }
         for (std::size_t i=0;i<native.size();++i) {
             auto& rigid=*native[i];
-            if (!externalResult && bodies[i].motion != Bullet3Dynamic) continue;
             const auto& state=output[i];
-            const auto* pose = externalResult && bodies[i].motion != Bullet3Dynamic ? input[i].world : state.world;
+            const auto* pose = bodies[i].motion != MMS_PHYSICS_MOTION_DYNAMIC ? input[i].world : state.world;
             btTransform transform;
             transform.setFromOpenGLMatrix(pose);
             rigid.setCenterOfMassTransform(transform);
@@ -657,7 +618,8 @@ void DynamicsWorld::internalSingleStepSimulation(btScalar dt) {
         bool active;
         ~RestoreDamping() { if (active) for (int i = 0; i < bodies.size(); ++i) bodies[i]->m_cfg.kDP = damping[i]; }
     } restore{soft, savedDamping_, compensate};
-    const bool externalRigid = !embeddedSolverOnly_ && physics_backend::Step(*this, dt, stepTiming_);
+    const bool externalRigid = !embeddedSolverOnly_ &&
+        physics_backend::Step(*this, dt, stepTiming_, engineOverride_);
     std::shared_ptr<physics_solver::World> softWorld;
     if (externalRigid && soft.size()) {
         const auto session = physics_backend::sessions.find(this);
@@ -706,25 +668,33 @@ void Select(Engine engine) {
     physics_solver::SelectBuiltIn();
 #endif
     selected=engine;
-    runtime_log::Trace("PHYSICS selected=%s",engine==Engine::Bullet3?"Bullet3 CPU":"Bullet 2.75 CPU");
+    runtime_log::Trace("PHYSICS selected=Bullet 2.75 CPU");
 }
 Engine Selected() { return selected; }
-const wchar_t* Name() { return selected==Engine::Bullet3?L"Bullet3":L"Bullet 2.75"; }
-bool Step(btDiscreteDynamicsWorld& world,float seconds,const StepTiming& timing) {
+const wchar_t* Name() { return L"Bullet 2.75"; }
+bool Step(btDiscreteDynamicsWorld& world,float seconds,const StepTiming& timing,
+          const EngineOverride& engineOverride) {
 #if MMD_ORIGINAL_PROFILE
     (void)world;
     (void)seconds;
     (void)timing;
+    (void)engineOverride;
     return false;
 #else
     if (physics_solver::Busy() || !std::isfinite(seconds) || seconds <= 0.f) return false;
-    const auto provider = physics_solver::Active();
-    const bool useBullet3 = selected == Engine::Bullet3;
-    if (!provider && !useBullet3) return false;
+    const bool overridden = engineOverride.active;
+    const auto provider = overridden
+        ? static_cast<MmsHandle>(engineOverride.solver)
+        : physics_solver::Active();
+    if (!provider) return false;
     auto& session=sessions[&world];
     if (!session) session=std::make_unique<Session>();
-    return session->Step(world, seconds, timing, provider, useBullet3);
+    return session->Step(world, seconds, timing, provider,
+                         overridden, engineOverride.skipPersistedSettings);
 #endif
+}
+bool Step(btDiscreteDynamicsWorld& world,float seconds,const StepTiming& timing) {
+    return Step(world, seconds, timing, EngineOverride{});
 }
 bool Step(btDiscreteDynamicsWorld& world,float seconds) {
     return Step(world, seconds, StepTiming{});

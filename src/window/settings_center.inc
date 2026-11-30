@@ -137,7 +137,7 @@ std::vector<const Row*> VisibleRows(const CenterState& state) {
 // then the shortcuts the legacy input pump consumes, so the page never looks
 // like it only covers a handful of commands.
 LONG FillShortcutCatalog(HWND dlg, CenterState& state, LONG left, LONG width) {
-    RECT bounds{left, 10, left + width, 150};
+    RECT bounds{left, 8, left + width, 142};
     MapDialogRect(dlg, &bounds);
     state.catalog = CreateWindowExW(0, L"LISTBOX", L"",
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL | WS_HSCROLL | WS_BORDER | LBS_NOINTEGRALHEIGHT,
@@ -156,8 +156,8 @@ LONG FillShortcutCatalog(HWND dlg, CenterState& state, LONG left, LONG width) {
         L"── 固定ショートカット（読み取り専用） ──"}));
     for (size_t i = 0; i < shortcut_settings::FixedShortcuts().size(); ++i)
         add(shortcut_settings::FixedText(i, language));
-    SendMessageW(state.catalog, LB_SETHORIZONTALEXTENT, 900, 0);
-    return 160;
+    SendMessageW(state.catalog, LB_SETHORIZONTALEXTENT, 760, 0);
+    return 147;
 }
 void RefreshPage(HWND dlg, CenterState& state) {
     for (size_t i = 0; i < state.buttons; ++i) DestroyWindow(GetDlgItem(dlg, firstButton + static_cast<int>(i)));
@@ -191,10 +191,10 @@ void RefreshPage(HWND dlg, CenterState& state) {
         AddRow(state, settingsImport, {L"导入所有设置…", L"Import all settings…", L"すべての設定を読み込む…"}, 0);
         AddRow(state, settingsExport, {L"导出所有设置…", L"Export all settings…", L"すべての設定を書き出す…"}, 0);
     }
-    LONG detailLeft = 116;
-    constexpr LONG detailRight = 552;
+    LONG detailLeft = 92;
+    constexpr LONG detailRight = 392;
     if (categoryCount > 1) {
-        RECT bounds{114, 10, 218, 206};
+        RECT bounds{92, 8, 174, 172};
         MapDialogRect(dlg, &bounds);
         state.subnav = CreateWindowExW(0, L"LISTBOX", L"",
             WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL | WS_BORDER | LBS_NOTIFY,
@@ -206,16 +206,16 @@ void RefreshPage(HWND dlg, CenterState& state) {
             SendMessageW(state.subnav, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(name));
         }
         SendMessageW(state.subnav, LB_SETCURSEL, state.category, 0);
-        detailLeft = 226;
+        detailLeft = 180;
     }
-    LONG firstY = 10;
+    LONG firstY = 8;
     if (state.page == Keyboard && state.category == 0)
         firstY = FillShortcutCatalog(dlg, state, detailLeft, detailRight - detailLeft);
     const auto visible = VisibleRows(state);
     for (size_t i = 0; i < visible.size(); ++i) {
         const Row& row = *visible[i];
-        const LONG y = firstY + static_cast<LONG>(i) * 24;
-        RECT bounds{detailLeft, y, detailRight, y + 20};
+        const LONG y = firstY + static_cast<LONG>(i) * 20;
+        RECT bounds{detailLeft, y, detailRight, y + 17};
         MapDialogRect(dlg, &bounds);
         HWND button = CreateWindowExW(0, L"BUTTON", row.text.c_str(), WS_CHILD | WS_VISIBLE | WS_TABSTOP |
             (row.command == legIkPole ? BS_AUTOCHECKBOX : BS_PUSHBUTTON), bounds.left, bounds.top,

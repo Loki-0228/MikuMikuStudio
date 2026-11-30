@@ -105,6 +105,7 @@ class Editor {
         SetDlgItemTextW(window_,Hint,hint.c_str());
     }
 public:
+    static constexpr int Height(bool rateOnly) { return rateOnly ? 41 : 109; }
     void Create(HWND window,int language,int x,int y,int width,const bake::Settings& settings,bool rateOnly=false) {
         window_=window; language_=language; rateOnly_=rateOnly;
         INITCOMMONCONTROLSEX controls{sizeof controls,ICC_BAR_CLASSES}; InitCommonControlsEx(&controls);
@@ -113,16 +114,21 @@ public:
             Text(L"误差修正 ERP",L"Error reduction ERP",L"誤差補正 ERP"),
             Text(L"关节柔化 CFM",L"Joint softness CFM",L"ジョイント柔軟性 CFM"),
             Text(L"每步求解迭代",L"Iterations per step",L"ステップ毎の反復")}};
+        constexpr int labelWidth = 112;
+        constexpr int editWidth = 54;
+        const int sliderX = x + labelWidth + 2;
+        const int sliderWidth = std::max(40, width - labelWidth - editWidth - 6);
+        const int editX = x + width - editWidth;
         for (int i=0;i<(rateOnly_?1:4);++i) {
-            const int id=Rate+i, row=y+7+i*31;
-            Add(L"STATIC",labels[i],SS_LEFT,3900+i,x,row+2,133,14);
-            Add(TRACKBAR_CLASSW,L"",WS_TABSTOP|TBS_HORZ|TBS_NOTICKS,id+SliderOffset,x+136,row-1,width-220,20);
+            const int id=Rate+i, row=y+i*20;
+            Add(L"STATIC",labels[i],SS_LEFT,3900+i,x,row+2,labelWidth,12);
+            Add(TRACKBAR_CLASSW,L"",WS_TABSTOP|TBS_HORZ|TBS_NOTICKS,id+SliderOffset,sliderX,row-1,sliderWidth,16);
             SendDlgItemMessageW(window_,id+SliderOffset,TBM_SETRANGE,TRUE,MAKELPARAM(0,1000));
             SendDlgItemMessageW(window_,id+SliderOffset,TBM_SETPAGESIZE,0,50);
-            Add(L"EDIT",L"",WS_TABSTOP|ES_AUTOHSCROLL,id,x+width-77,row,77,17,WS_EX_CLIENTEDGE);
+            Add(L"EDIT",L"",WS_TABSTOP|ES_AUTOHSCROLL,id,editX,row,editWidth,14,WS_EX_CLIENTEDGE);
             SendDlgItemMessageW(window_,id,EM_SETLIMITTEXT,64,0);
         }
-        Add(L"STATIC",L"",SS_LEFT,Hint,x,y+(rateOnly_?41:134),width,58);
+        Add(L"STATIC",L"",SS_LEFT,Hint,x,y+(rateOnly_?19:79),width,rateOnly_?22:30);
         Set(settings);
     }
     void Set(const bake::Settings& settings) {

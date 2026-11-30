@@ -154,3 +154,7 @@ typedef struct MmsPhysicsSceneV1_1 {
 **回退。** 未声明能力的求解器永远收到 1.0 场景。声明能力但本次创建没有可用的活动模型网格（例如离线烘焙的独立世界副本、没有绑定刚体的模型，或世界在同一帧之外重建）时，宿主发送 `hullCount = 0` 的 1.5 场景，身体保持解析形状。求解器应检查 `h.size` 后使用基字段，并在 `hullCount` 为 0 时退回自身的原始形状路径；旧宿主不声明该能力，也不会发送扩展场景。
 
 兼容性：需要兼容旧宿主的求解器可以在收到 `MMS_E_VERSION` 后请求 1.4、1.3、1.2、1.1 或 1.0，并按对应版本注册。声明网格凸包能力不会提高 `plugin.json` 的最低次版本要求。
+
+## 离线物理烘焙能力（`MMS_PHYSICS_CAP_OFFLINE_BAKE`）
+
+求解器在 `MmsPhysicsSolverV1::capabilities` 中设置 `MMS_PHYSICS_CAP_OFFLINE_BAKE`（`1 << 10`）后，宿主会在「烘焙 → 烧录物理…」对话框的物理引擎列表中注册该求解器，允许用户在离线烘焙时独立选用该引擎（不销毁实时视口物理世界）。离线烘焙步进始终以 `frameBudgetSeconds = 0` 派发完整计算步；若同时声明了 `MMS_PHYSICS_CAP_MESH_HULLS`，宿主也会向离线世界附带模型静止网格派生凸包。该能力位不参与场景几何/约束创建检查，不改变 `MmsPhysicsSolverV1`（1.0）结构体布局。

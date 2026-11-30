@@ -1,7 +1,6 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include "mikumikustudio/physics_backend.hpp"
-#include "../src/physics/bullet3_api.hpp"
 #include "../src/physics/mesh_hull_source.hpp"
 #include "../src/physics/physics_engine_settings.hpp"
 #include "../src/physics/playback_constraint.hpp"
@@ -75,30 +74,25 @@ void RunGravity(pb::Engine engine) {
     const float actual=scene.body.getWorldTransform().getOrigin().y();
     Check(std::abs(actual-position)<1e-4f,"gravity applied exactly once");
     Check(std::abs(scene.body.getLinearVelocity().y()-velocity)<1e-4f,"fixed-step velocity");
-    if (engine==pb::Engine::Bullet3) {
-        Check(pb::Step(scene.world,dt),"Bullet3 module is active");
-        pb::Release(scene.world);
-        Check(pb::Step(scene.world,dt),"Bullet3 scene rebuild");
-    }
     std::printf("PASS %ls gravity position=%.8g velocity=%.8g\n",pb::Name(),actual,velocity);
 }
 void CheckMovedGround() {
-    pb::Select(pb::Engine::Bullet3);
+    pb::Select(pb::Engine::Bullet275);
     Fixture scene;
     btStaticPlaneShape plane{btVector3(0,1,0),0};
     btRigidBody ground{0.f,nullptr,&plane};
     scene.world.addRigidBody(&ground);
     constexpr float dt=1.f/120.f;
     for (int i=0;i<240;++i) scene.world.stepSimulation(dt,1,dt);
-    Check(std::abs(scene.body.getWorldTransform().getOrigin().y()-.5f)<.03f,"Bullet3 ground contact");
+    Check(std::abs(scene.body.getWorldTransform().getOrigin().y()-.5f)<.03f,"Bullet275 ground contact");
     // Fall onto the moved plane from a clear, stationary pose.
     scene.body.setCenterOfMassTransform(btTransform(btQuaternion::getIdentity(),btVector3(0,6,0)));
     scene.body.setLinearVelocity(btVector3(0,0,0));
     ground.setWorldTransform(btTransform(btQuaternion::getIdentity(),btVector3(0,2,0)));
     for (int i=0;i<240;++i) scene.world.stepSimulation(dt,1,dt);
-    Check(std::abs(scene.body.getWorldTransform().getOrigin().y()-2.5f)<.03f,"Bullet3 static transform update");
+    Check(std::abs(scene.body.getWorldTransform().getOrigin().y()-2.5f)<.03f,"Bullet275 static transform update");
     scene.world.removeRigidBody(&ground);
-    std::puts("PASS Bullet3 moved ground collision");
+    std::puts("PASS Bullet275 moved ground collision");
 }
 void CheckKinematicContact(pb::Engine engine, int ticks, float erp) {
     pb::Select(engine);
@@ -177,7 +171,7 @@ void CheckJointStop(pb::Engine engine, float stopErp, float mass = 1.f) {
     scene.world.removeRigidBody(&fixed);
 }
 void CheckCompatibilityFallback() {
-    pb::Select(pb::Engine::Bullet3);
+    pb::Select(pb::Engine::Bullet275);
     Fixture scene;
     scene.body.setCollisionFlags(scene.body.getCollisionFlags()|btCollisionObject::CF_NO_CONTACT_RESPONSE);
     Check(!pb::Step(scene.world,1.f/120.f),"native contact-response flags use the compatibility path");
@@ -424,6 +418,27 @@ void CheckMeshHullScene() {
               std::abs(probe.firstPoint[1] + 11.f) < 1e-4f &&
               std::abs(probe.firstPoint[2] + 1.f) < 1e-4f,
               "hull points are expressed in the captured initial body space");
+        ps::RevokeOwner(&probe);
+    }
+    {
+        // When a rigid binding carries its authored rest-pose inverse transform,
+        // posed world translation must not shift rest-pose vertices in local space.
+        Fixture posedScene;
+        mesh_hull_source::RigidBinding restBinding{&posedScene.body, 0, true,
+            {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1}};
+        std::vector<mesh_hull_source::Model> restModels{{
+            mesh_hull::VertexFormat::Pmd, vertices.data(), 8, 1, &restBinding, 1}};
+        mesh_hull_source::Scope scope(restModels);
+        MeshHullProbe probe;
+        auto api = probe.Api();
+        MmsHandle handle = 0;
+        Check(ps::Register(&probe, &api, &handle) == MMS_OK && ps::Select(&probe, handle) == MMS_OK,
+              "register mesh-hull solver for rest-inverse check");
+        Check(pb::Step(posedScene.world, 1.f / 60.f), "rest-inverse mesh-hull solver creates a world");
+        Check(std::abs(probe.firstPoint[0] + 1.f) < 1e-4f &&
+              std::abs(probe.firstPoint[1] + 1.f) < 1e-4f &&
+              std::abs(probe.firstPoint[2] + 1.f) < 1e-4f,
+              "restInverse keeps body-local hull anchored when body starts posed");
         ps::RevokeOwner(&probe);
     }
     {
@@ -974,25 +989,17 @@ void CheckFrozenBoneSeedFlag() {
 }
 int wmain(int argc, wchar_t** argv) {
     Check(argc == 1 || argc == 3, "usage: physics_backend_tests [SOLVER_DLL TEST_DIRECTORY]");
-    Bullet3Api embedded{};
-    MmsBullet3GetApi(&embedded);
-    Check(embedded.abiVersion==1 && embedded.bulletVersion>=300 && embedded.create && embedded.step,
-          "Bullet3 API is statically embedded in the executable");
-    Check(pb::Selected()==pb::Engine::Bullet3,"Bullet3 is the default engine");
-    RunGravity(pb::Engine::Bullet3);
+    Check(pb::Selected()==pb::Engine::Bullet275,"Bullet 2.75 is the default built-in engine");
     RunGravity(pb::Engine::Bullet275);
-    RunGravity(pb::Engine::Bullet3);
     CheckMovedGround();
-    for (const auto engine : {pb::Engine::Bullet275, pb::Engine::Bullet3}) {
-        CheckKinematicContact(engine, 1, .2f);
-        CheckKinematicContact(engine, 2, .35f);
-        CheckJointStop(engine, .5f);
-        CheckJointStop(engine, .35f);
-        CheckJointStop(engine, .5f, 3e20f);
-        CheckForceDamping(engine, 1.f);
-        CheckForceDamping(engine, .75f);
-    }
-    std::puts("PASS live animation velocities, contact ERP and 6DOF stop ERP on both backends");
+    CheckKinematicContact(pb::Engine::Bullet275, 1, .2f);
+    CheckKinematicContact(pb::Engine::Bullet275, 2, .35f);
+    CheckJointStop(pb::Engine::Bullet275, .5f);
+    CheckJointStop(pb::Engine::Bullet275, .35f);
+    CheckJointStop(pb::Engine::Bullet275, .5f, 3e20f);
+    CheckForceDamping(pb::Engine::Bullet275, 1.f);
+    CheckForceDamping(pb::Engine::Bullet275, .75f);
+    std::puts("PASS live animation velocities, contact ERP and 6DOF stop ERP on built-in Bullet 2.75");
     CheckCompatibilityFallback();
     CheckStepTiming();
     CheckExternalSolver();

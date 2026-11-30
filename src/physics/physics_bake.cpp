@@ -23,6 +23,9 @@
 #include <btBulletDynamicsCommon.h>
 #include <BulletDynamics/ConstraintSolver/btGeneric6DofSpringConstraint.h>
 #if !MMD_ORIGINAL_PROFILE
+#include "mesh_hull_source.hpp"
+#include "physics_engine_settings.hpp"
+#include "../plugins/physics_solver_registry.hpp"
 #include <BulletSoftBody/btSoftBodyRigidBodyCollisionConfiguration.h>
 #endif
 #include <algorithm>
@@ -31,6 +34,7 @@
 #include <cstring>
 #include <map>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <unordered_map>
 
@@ -423,13 +427,52 @@ static SceneResult ComputeBatch(MMDApp& app,const Request& request,bool wholeSce
     try {
         const std::uint64_t frames=1u+unsigned(request.lastFrame-request.firstFrame)/unsigned(request.step)+((request.lastFrame-request.firstFrame)%request.step?1u:0u);
         if(progress&&!progress(0,request.lastFrame)){result.error=Error::Cancelled;return result;}
+#if !MMD_ORIGINAL_PROFILE
+        const MmsHandle bakeSolver = request.useEngineOverride
+            ? static_cast<MmsHandle>(request.externalSolver)
+            : physics_solver::Active();
+        if (request.useEngineOverride && bakeSolver && !physics_solver::IsRegistered(bakeSolver)) {
+            result.error = Error::InvalidRequest;
+            return result;
+        }
+        struct ScopedEngineSettings {
+            MmsHandle solver = 0;
+            bool applied = false;
+            ScopedEngineSettings(MmsHandle handle, const std::string& json) : solver(handle) {
+                if (!solver || json.empty() || !physics_solver::HasEngineSettings(solver)) return;
+                if (physics_solver::ApplyEngineSettings(solver, json) == MMS_OK) applied = true;
+            }
+            ~ScopedEngineSettings() {
+                if (applied && solver && physics_solver::IsRegistered(solver))
+                    physics_engine_settings::ApplyPersisted(solver);
+            }
+        } scopedSettings(request.useEngineOverride ? bakeSolver : 0, request.engineSettingsJson);
+        if (request.useEngineOverride && bakeSolver && !request.engineSettingsJson.empty() &&
+            physics_solver::HasEngineSettings(bakeSolver) && !scopedSettings.applied) {
+            result.error = Error::InvalidRequest;
+            return result;
+        }
+        const bool wantsHulls = request.physics && bakeSolver && physics_solver::WantsMeshHulls(bakeSolver);
+#else
+        constexpr bool wantsHulls = false;
+#endif
         WorldCopy world(*app.Physics(),request.settings,app,false);
+#if !MMD_ORIGINAL_PROFILE
+        if (request.useEngineOverride) {
+            physics_backend::EngineOverride engineOverride;
+            engineOverride.active = true;
+            engineOverride.builtin = request.engine;
+            engineOverride.solver = request.externalSolver;
+            engineOverride.skipPersistedSettings = scopedSettings.applied;
+            world.world.SetEngineOverride(engineOverride);
+        }
+#endif
         std::array<unsigned char*,kModelSlotCount> slots{};
         std::vector<std::unique_ptr<ModelCopy>> models;
         struct Target {unsigned char* live;ModelCopy* copy;std::vector<int> bones;std::unique_ptr<KeyBuilder> builder;};
         std::vector<Target> targets;
         for(int i=0;i<kModelSlotCount;++i) if(auto* raw=app.ModelSlot(i)) {
-            models.emplace_back(new ModelCopy(*mdl::Mdl(raw),request.preview)); auto* copy=models.back().get();
+            models.emplace_back(new ModelCopy(*mdl::Mdl(raw),request.preview || wantsHulls)); auto* copy=models.back().get();
             slots[i]=copy->raw();world.Connect(*copy,*mdl::Mdl(raw));
             if(wholeScene||raw==selected){auto& source=*mdl::Mdl(raw);
                 for(int index:request.boneIndices)if(index<0||unsigned(index)>=source.boneCount){result.error=Error::InvalidRequest;return result;}
@@ -441,6 +484,18 @@ static SceneResult ComputeBatch(MMDApp& app,const Request& request,bool wholeSce
             }
         }
         if(targets.empty()){result.error=Error::NoBones;return result;}
+#if !MMD_ORIGINAL_PROFILE
+        std::optional<mesh_hull_source::ModelSet> bakeHullModels;
+        std::optional<mesh_hull_source::Scope> bakeHullScope;
+        if (wantsHulls && !models.empty()) {
+            const mdl::ModelRecord* records[kModelSlotCount]{};
+            std::size_t recordCount = 0;
+            for (const auto& m : models)
+                if (recordCount < kModelSlotCount) records[recordCount++] = m->model.get();
+            bakeHullModels.emplace(mesh_hull_source::Build(records, recordCount));
+            bakeHullScope.emplace(bakeHullModels->models);
+        }
+#endif
         Evaluate(models,slots,0,true);
         for(auto& m:models){ModelDynamicReseat(m->raw());ModelKinematicSync(m->raw());}
         for(auto& m:models)for(auto& r:m->rigids)if(auto* b=static_cast<btRigidBody*>(r.body)) {

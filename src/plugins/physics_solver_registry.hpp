@@ -21,12 +21,12 @@ public:
     bool StepSoft(const MmsPhysicsSoftStepV1&) const noexcept;
     void Reset() noexcept;
 private:
-    friend std::shared_ptr<World> Create(MmsHandle, const MmsPhysicsSceneV1&, uint64_t);
+    friend std::shared_ptr<World> Create(MmsHandle, const MmsPhysicsSceneV1&, uint64_t, bool);
     friend struct Registration;
     friend struct WorldRetirement;
     explicit World(std::shared_ptr<Registration>);
     ~World();
-    static std::shared_ptr<World> CreateScene(MmsHandle, const MmsPhysicsSceneV1*, uint64_t) noexcept;
+    static std::shared_ptr<World> CreateScene(MmsHandle, const MmsPhysicsSceneV1*, uint64_t, bool) noexcept;
     std::shared_ptr<Registration> registration_;
     MmsPhysicsWorld handle_ = nullptr;
     World* nextRetired_ = nullptr;
@@ -59,11 +59,16 @@ MmsResult ApplyEngineSettings(MmsHandle, std::string_view json) noexcept;
 // True when the registration advertised MMS_PHYSICS_CAP_MESH_HULLS; the host
 // then populates meshHulls on MmsPhysicsSceneV1 passed to create.
 bool WantsMeshHulls(MmsHandle) noexcept;
+bool IsRegistered(MmsHandle) noexcept;
+bool SupportsOfflineBake(MmsHandle) noexcept;
 bool HasStatelessSoftSolver() noexcept;
 bool HasWorldSoftSolver() noexcept;
+bool HasWorldSoftSolver(MmsHandle) noexcept;
 bool StepStatelessSoft(const MmsPhysicsSoftStepV1&) noexcept;
 std::vector<SolverChoice> Choices();
+std::vector<SolverChoice> BakeChoices();
 MmsResult SelectFromHost(MmsHandle) noexcept;
 void SelectBuiltIn() noexcept;
-std::shared_ptr<World> Create(MmsHandle, const MmsPhysicsSceneV1&, uint64_t required);
+std::shared_ptr<World> Create(MmsHandle, const MmsPhysicsSceneV1&, uint64_t required,
+                              bool allowInactive = false);
 }
