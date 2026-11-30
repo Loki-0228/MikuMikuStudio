@@ -13,6 +13,7 @@
 #include "mikumikustudio/d3d12_native.hpp"
 #include "mikumikustudio/update_coordinator.hpp"
 #include "mikumikustudio/plugin_runtime.hpp"
+#include "mikumikustudio/mme_render_startup.hpp"
 #include <mms/dx9_material.h>
 // ===========================================================================
 // VA 0x0046DC00..0x0046E787 - FrameDriver D3D scene envelope
@@ -682,6 +683,16 @@ void RenderFrameScene(MMDApp* app) {
     // instead of destroying it; the next eligible frame resumes on the same
     // device without re-creating pipelines and textures.
     SuspendD3D12Native();
+    // Only the existing whole-frame legacy route reaches this boundary. Keep
+    // clear/scene/material dispatch on that actual route until the frame ends,
+    // without changing the user's saved native-DX12 preference.
+    plugins::Dx9ViewportFrameScope dx9ViewportFrame(device);
+    // Native can fail after the frame's initial AA preparation. Synchronize
+    // the committed classic presentation state before any reset-sensitive
+    // capture, scale, AA or MME scope is established for the same DX9 frame.
+    if (!antialias::PrepareDx9Presentation(app)) return;
+    sub=app->Renderer();device=sub?sub->device:nullptr;
+    if(!device)return;
     if (!build_profile::original && !app->RecordingWindow() && !app->FullscreenMode()) {
         // Legacy callbacks and the host draw against the same editor scene
         // rectangle. Private targets may install their own viewport below.

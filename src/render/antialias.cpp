@@ -45,6 +45,17 @@ unsigned MsaaSamples(MMDApp* app, Algorithm algorithm) noexcept {
     }
 }
 namespace {
+bool ReadPresentation(IDirect3DDevice9* device,unsigned& samples,unsigned& quality) noexcept {
+    ComPtr<IDirect3DSurface9> back;D3DSURFACE_DESC description{};
+    if(!device || FAILED(device->GetBackBuffer(0,0,D3DBACKBUFFER_TYPE_MONO,&back)) || FAILED(back->GetDesc(&description)))return false;
+    samples=unsigned(description.MultiSampleType);quality=description.MultiSampleQuality;return true;
+}
+void RememberPresentationChoice(MMDApp* app, Algorithm algorithm) noexcept {
+    auto& state=app->antialiasing;state.presentationPending=false;
+    if(algorithm>Algorithm::Msaa8)return;
+    state.presentationSamples=MsaaSamples(app,algorithm);
+    state.presentationQuality=algorithm==Algorithm::MmdOriginal?state.originalQuality:0;
+}
 struct Target {
     ComPtr<IDirect3DTexture9> scene, history[2];
     ComPtr<IDirect3DSurface9> color, depth, historySurface[2];
@@ -409,13 +420,22 @@ HRESULT Draw(IDirect3DDevice9* device,IDirect3DTexture9* source,IDirect3DPixelSh
 
 void Initialize(MMDApp* app) {
     if(build_profile::original || !app || app->antialiasing.initialized || !app->Renderer() || !app->Renderer()->device)return;
-    auto& s=app->antialiasing;const auto& pp=app->Renderer()->presentParameters;
-    s.initialized=true;s.originalSamples=unsigned(pp.MultiSampleType);s.originalQuality=pp.MultiSampleQuality;
+    auto& s=app->antialiasing;auto& pp=app->Renderer()->presentParameters;
+    unsigned samples=0,quality=0;
+    if(!ReadPresentation(app->Renderer()->device,samples,quality))return;
+    s.initialized=true;s.originalSamples=samples;s.originalQuality=quality;
+    s.presentationSamples=samples;s.presentationQuality=quality;
+    // Device creation can fall back after the preferred parameters were saved.
+    pp.MultiSampleType=D3DMULTISAMPLE_TYPE(samples);pp.MultiSampleQuality=quality;
     if(!s.projectOverride)ReadUserPreferences(s);
     // Startup keeps the existing device configuration. Explicit sample counts
     // are applied lazily by the first frame, after UI/device creation finishes.
-    ResolveUnsupported(app);
+    ResolveUnsupported(app);s.presentationPending=s.algorithm<=Algorithm::Msaa8;
     RefreshMenu(app);ApplyRenderState(app);
+}
+void AcceptNativePresentation(MMDApp* app) {
+    if(!app || build_profile::original)return;
+    Initialize(app);if(app->antialiasing.initialized && app->antialiasing.presentationPending)RememberPresentationChoice(app,app->antialiasing.algorithm);
 }
 void ApplyProjectSettings(MMDApp* app,bool enabled,Algorithm algorithm,Algorithm lastSmaa) {
     if(!app || build_profile::original)return;
@@ -423,12 +443,13 @@ void ApplyProjectSettings(MMDApp* app,bool enabled,Algorithm algorithm,Algorithm
     auto& settings=app->antialiasing;settings.projectOverride=true;
     settings.enabled=enabled;settings.algorithm=algorithm<Algorithm::Count?algorithm:Algorithm::MmdOriginal;
     settings.lastSmaaAlgorithm=Smaa(lastSmaa)?lastSmaa:Algorithm::Smaa;
-    ResolveUnsupported(app);RefreshMenu(app);ApplyRenderState(app);
+    ResolveUnsupported(app);settings.presentationPending=settings.algorithm<=Algorithm::Msaa8;RefreshMenu(app);ApplyRenderState(app);
 }
 void ReloadUserSettings(MMDApp* app) {
     if(!app || build_profile::original)return;
     Release(app);app->antialiasing.projectOverride=false;
     ReadUserPreferences(app->antialiasing);ResolveUnsupported(app);
+    app->antialiasing.presentationPending=app->antialiasing.algorithm<=Algorithm::Msaa8;
     RefreshMenu(app);ApplyRenderState(app);
 }
 bool Supported(MMDApp* app,Algorithm algorithm) {
@@ -705,6 +726,7 @@ void ResetHistory(MMDApp* app) {
 }
 static bool SelectInternal(MMDApp* app,Algorithm algorithm,std::wstring& error,bool userChange) {
     Initialize(app);error.clear();
+    if(!app || !app->antialiasing.initialized) {error=L"Presentation device is not ready.";return false;}
     if(algorithm>=Algorithm::Count || (app->antialiasing.enabled && !Supported(app,algorithm))) {
         error=app->EnglishUI()==2?L"当前设备不支持此抗锯齿算法。":app->EnglishUI()==1?
             L"This device does not support the selected anti-aliasing mode.":L"このデバイスは、選択したアンチエイリアス方式に対応していません。";return false;
@@ -728,6 +750,8 @@ static bool SelectInternal(MMDApp* app,Algorithm algorithm,std::wstring& error,b
             L"Could not enable the selected anti-aliasing mode. The previous settings have been restored.":
             L"選択したアンチエイリアス方式を有効にできなかったため、以前の設定に戻しました。";
     } else {
+        RememberPresentationChoice(app,algorithm);
+        runtime_log::Trace("AA presentation selection algorithm=%u enabled=%d classicType=%u quality=%u",unsigned(algorithm),int(app->antialiasing.enabled),app->antialiasing.presentationSamples,app->antialiasing.presentationQuality);
         if(!PostProcess(app->antialiasing))Release(app);
         else ResetHistory(app);
         if(userChange) {
@@ -766,12 +790,47 @@ bool Toggle(MMDApp* app,std::wstring& error) {
     }
     return true;
 }
+bool PrepareDx9Presentation(MMDApp* app) {
+    if(build_profile::original || !app || UsesMmeOn12Preview(app))return true;
+    Initialize(app);auto& state=app->antialiasing;
+    auto* renderer=app->Renderer();
+    if(!state.initialized || !renderer || !renderer->device)return false;
+    unsigned actual=0,quality=0;
+    if(!ReadPresentation(renderer->device,actual,quality))return false;
+    auto previous=renderer->presentParameters;
+    previous.MultiSampleType=D3DMULTISAMPLE_TYPE(actual);previous.MultiSampleQuality=quality;
+    if(state.presentationSamples==actual && state.presentationQuality==quality) {
+        renderer->presentParameters.MultiSampleType=previous.MultiSampleType;
+        renderer->presentParameters.MultiSampleQuality=previous.MultiSampleQuality;return true;
+    }
+    // This is called before scale/AA/MME scopes own any reset-sensitive state.
+    const D3DTRANSFORMSTATETYPE states[]={D3DTS_WORLD,D3DTS_VIEW,D3DTS_PROJECTION};
+    D3DMATRIX transforms[3]{};bool captured[3]{};
+    for(unsigned i=0;i<3;++i)captured[i]=SUCCEEDED(renderer->device->GetTransform(states[i],&transforms[i]));
+    renderer->presentParameters.MultiSampleType=D3DMULTISAMPLE_TYPE(state.presentationSamples);
+    renderer->presentParameters.MultiSampleQuality=state.presentationQuality;
+    bool ready=PostDeviceReset(app);
+    if(!ready) {
+        // A refused/failed handoff must not retry the same target every frame.
+        renderer->presentParameters=previous;
+        state.presentationSamples=actual;state.presentationQuality=quality;state.presentationPending=false;
+        unsigned observed=0,observedQuality=0;
+        ready=ReadPresentation(renderer->device,observed,observedQuality) && observed==actual && observedQuality==quality;
+        if(!ready)ready=PostDeviceReset(app);
+        runtime_log::Write("AA presentation restore failed; reverted to samples=%u quality=%u",actual,quality);
+    }
+    if(ready)for(unsigned i=0;i<3;++i)if(captured[i] && FAILED(renderer->device->SetTransform(states[i],&transforms[i])))ready=false;
+    return ready;
+}
 void PrepareFrame(MMDApp* app) {
     if(build_profile::original)return;
     Initialize(app);
     // Native AA owns its offscreen targets. Resetting the auxiliary D3D9
     // device here invalidates textures before the native scene can upload them.
     if(D3D12NativeEligible(app)) {
+        // Apply deferred startup/PMM preferences at the native acceptance
+        // boundary; postprocess choices retain the last committed sample state.
+        AcceptNativePresentation(app);
         if(D3D12NativeNeedsFrame())app->state.messageSeen=1;
         return;
     }
@@ -782,11 +841,17 @@ void PrepareFrame(MMDApp* app) {
     // until it has both T2x phases. Rendering never advances the timeline.
     if(RequiredSamples(app)>1 && AccumulatedSamples(app)<RequiredSamples(app))app->state.messageSeen=1;
     const auto& s=app->antialiasing;const auto& pp=app->Renderer()->presentParameters;
-    if(!UsesMmeOn12Preview(app) && s.algorithm<=Algorithm::Msaa8 && (MsaaSamples(app,s.algorithm)!=unsigned(pp.MultiSampleType) ||
-        (s.algorithm==Algorithm::MmdOriginal?s.originalQuality:0)!=pp.MultiSampleQuality)) {
-        std::wstring error;
-        if(!SelectInternal(app,s.algorithm,error,false))runtime_log::Write("AA restore preference failed");
+    if(s.presentationPending && !UsesMmeOn12Preview(app) && s.algorithm<=Algorithm::Msaa8) {
+        if(MsaaSamples(app,s.algorithm)!=unsigned(pp.MultiSampleType) ||
+            (s.algorithm==Algorithm::MmdOriginal?s.originalQuality:0)!=pp.MultiSampleQuality) {
+            std::wstring error;
+            if(!SelectInternal(app,s.algorithm,error,false)) {
+                app->antialiasing.presentationPending=false;
+                runtime_log::Write("AA restore preference failed");
+            }
+        } else RememberPresentationChoice(app,s.algorithm);
     }
+    PrepareDx9Presentation(app);
 }
 
 struct FrameScope::Impl {

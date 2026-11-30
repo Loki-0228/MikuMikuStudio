@@ -15,6 +15,7 @@ MmsMmeOn12StatusV1 state{Header<MmsMmeOn12StatusV1>(), MMS_MME_BACKEND_D3D9ON12}
 constexpr char viewportBackendSection[] = "viewportBackend";
 bool dx9Locked = false;
 bool dx9Preferred = false;
+thread_local bool dx9ViewportFrame = false;
 }
 void SelectMmeRenderBackend(bool preferDx12) noexcept {
     startupThread = GetCurrentThreadId();
@@ -28,8 +29,23 @@ void SelectMmeRenderBackend(bool preferDx12) noexcept {
     } catch (...) {}
     state.requestedBackend = (dx9Locked || dx9Preferred) ? MMS_MME_BACKEND_DX9 : MMS_MME_BACKEND_D3D9ON12;
 }
+Dx9ViewportFrameScope::Dx9ViewportFrameScope(IDirect3DDevice9* device) noexcept
+    : previous_(dx9ViewportFrame) {
+    dx9ViewportFrame = false;
+    if (!device) return;
+    IDirect3DDevice9On12* interop = nullptr;
+    const auto result = device->QueryInterface(IID_PPV_ARGS(&interop));
+    if (interop) interop->Release();
+    // A successful On12 query must not be exposed as native DX9. Unexpected
+    // device errors also leave the scoped native-DX9 dispatcher disabled.
+    dx9ViewportFrame = result == E_NOINTERFACE;
+}
+Dx9ViewportFrameScope::~Dx9ViewportFrameScope() noexcept {
+    dx9ViewportFrame = previous_;
+}
 bool Dx9ViewportFallbackActive() noexcept {
-    return dx9Locked || (dx9Preferred && state.actualBackend != MMS_MME_BACKEND_D3D9ON12);
+    return dx9ViewportFrame || dx9Locked ||
+        (dx9Preferred && state.actualBackend != MMS_MME_BACKEND_D3D9ON12);
 }
 MmsResult QueryViewportBackendPreference(MmsViewportBackendPreferenceV1* out) noexcept {
     if (!Valid(out)) return MMS_E_ARGUMENT;

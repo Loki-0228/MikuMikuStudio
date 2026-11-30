@@ -256,7 +256,7 @@ struct Native {
     static constexpr unsigned NullShadowSrv = ProjectedTextureStart + 9;
     static constexpr unsigned HudTextureStart = NullShadowSrv + 1;
     static constexpr unsigned HudTexturesPerFrame = 3;
-    // One SRV after the three per-frame HUD sets samples the supersampled overlay.
+    // Preserve the reserved HUD SRV slot so later descriptor ranges remain stable.
     static constexpr unsigned HudOverlaySrv = HudTextureStart + HudTexturesPerFrame * 3;
     static constexpr unsigned ScriptDescriptorStart = HudOverlaySrv + 1;
     static constexpr unsigned ScriptDescriptorsPerFrame = 1024 * MMS_DX12_GEOMETRY_EXTENDED_INPUTS;
@@ -1366,12 +1366,12 @@ struct Native {
         *out = *found->second;
         return MMS_OK;
     }
-    bool UseSrgbDisplayResolve(IDirect3DDevice9* assetDevice) {
-        if (!sampleIndex || !CanMeasureClassicTransfer(assetDevice)) return false;
+    bool UseSrgbDisplayResolve(IDirect3DDevice9* assetDevice, unsigned resolveIndex) {
+        if (!resolveIndex || !CanMeasureClassicTransfer(assetDevice)) return false;
         const auto& renderer = processor::ActualRenderer();
-        auto& mode = displayResolveModes[sampleIndex];
+        auto& mode = displayResolveModes[resolveIndex];
         if (mode.has_value()) return *mode;
-        const UINT samples = 1u << sampleIndex;
+        const UINT samples = 1u << resolveIndex;
         D3D12_FEATURE_DATA_FORMAT_SUPPORT support{DXGI_FORMAT_B8G8R8A8_UNORM_SRGB};
         D3D12_FEATURE_DATA_MULTISAMPLE_QUALITY_LEVELS quality{support.Format, samples, D3D12_MULTISAMPLE_QUALITY_LEVELS_FLAG_NONE, 0};
         if (FAILED(Device()->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &support, sizeof(support))) ||
@@ -1411,7 +1411,7 @@ struct Native {
             windowFrame=frame;
             windowScene=rect;
         }
-        antialias::Initialize(app);
+        antialias::AcceptNativePresentation(app);
         const auto& aa=app->antialiasing;
         unsigned samples=1;
         if(aa.enabled)switch(aa.algorithm) {
@@ -1442,7 +1442,7 @@ struct Native {
             }
         }
         // Retry an indeterminate measurement only at a target or device boundary.
-        const bool srgb = UseSrgbDisplayResolve(assetDevice);
+        const bool srgb = UseSrgbDisplayResolve(assetDevice,sampleIndex);
         if (!resize && srgb == useSrgbResolve) return;
         useSrgbResolve = srgb;
         WaitAll();
@@ -1450,7 +1450,7 @@ struct Native {
         aaSamples=0;
         for(auto& f:frames){f.ClearRetained();f.display.Reset();f.color.Reset();f.depth.Reset();f.multisampleColor.Reset();f.resolvedDepth.Reset();}
         resolvedDisplayColor.Reset();
-        hudOverlay.Reset();hudOverlayWidth=hudOverlayHeight=0;
+        hudOverlay.Reset();hudResolvedDisplay.Reset();hudOverlayWidth=hudOverlayHeight=hudOverlaySamples=0;
         if (swap) Check12(swap->ResizeBuffers(3,dw,dh,DXGI_FORMAT_B8G8R8A8_UNORM,0),"native resize");
         width=w;height=h;displayWidth=dw;displayHeight=dh;
         for(unsigned i=0;i<3;++i){auto& f=frames[i];

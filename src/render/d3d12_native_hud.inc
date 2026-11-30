@@ -20,21 +20,20 @@ float4 ps(Output i):SV_Target {return i.color*(options.x!=0?atlas.Sample(linearC
         ComPtr<ID3D12Resource> vertices;
         std::array<ComPtr<ID3D12Resource>,2> atlas,atlasUpload;
         std::vector<HudDraw> draws;
-        unsigned overlayFirst=0,overlayCount=0;
     };
     std::array<HudFrame,3> hudFrames;
     ComPtr<ID3D12RootSignature> hudRoot;
-    std::array<ComPtr<ID3D12PipelineState>,2> hudPso;
-    // Blends the supersampled overlay over the composited scene. The overlay
-    // target stores premultiplied colour because every sprite blends into a
-    // transparent clear, so this quad uses ONE / INV_SRC_ALPHA.
-    ComPtr<ID3D12PipelineState> hudPsoComposite;
-    // One overlay target is enough: every frame submits to the same graphics
-    // queue, so a later frame cannot overwrite it while an earlier HUD pass is
-    // still reading it. It is released when the viewport is resized.
-    static constexpr unsigned kHudSuperSample=2;
-    ComPtr<ID3D12Resource> hudOverlay;
-    unsigned hudOverlayWidth=0,hudOverlayHeight=0;
+    std::array<std::array<ComPtr<ID3D12PipelineState>,2>,4> hudPso;
+    std::array<ComPtr<ID3D12PipelineState>,4> hudCopyPso;
+    // The presentation target uses display pixels and the same coverage sample
+    // count as the classic backbuffer. It is shared only on this serial queue.
+    ComPtr<ID3D12Resource> hudOverlay, hudResolvedDisplay;
+    unsigned hudOverlayWidth=0,hudOverlayHeight=0,hudOverlaySamples=0;
+    bool hudOverlaySrgb=false;
+    IDirect3DDevice9* hudResolveDevice=nullptr;
+    uint64_t hudResolveAdapter=0,hudResolveReset=0;
+    unsigned hudResolveWidth=0,hudResolveHeight=0,hudResolveSamples=0,hudResolveSceneIndex=~0u,hudResolveSceneWidth=0,hudResolveSceneHeight=0;
+    bool hudResolveSrgb=false;
 
     void InitializeHud() {
         if(hudRoot)return;
@@ -55,13 +54,24 @@ float4 ps(Output i):SV_Target {return i.color*(options.x!=0?atlas.Sample(linearC
         p.RasterizerState.DepthClipEnable=TRUE;
         auto& blend=p.BlendState.RenderTarget[0];blend.BlendEnable=TRUE;
         blend.SrcBlend=D3D12_BLEND_SRC_ALPHA;blend.DestBlend=D3D12_BLEND_INV_SRC_ALPHA;blend.BlendOp=D3D12_BLEND_OP_ADD;
-        blend.SrcBlendAlpha=D3D12_BLEND_ONE;blend.DestBlendAlpha=D3D12_BLEND_INV_SRC_ALPHA;blend.BlendOpAlpha=D3D12_BLEND_OP_ADD;
+        // Presentation overlays use the ordinary RGB factors for alpha too,
+        // matching the classic pass with SEPARATEALPHABLENDENABLE=FALSE.
+        blend.SrcBlendAlpha=D3D12_BLEND_SRC_ALPHA;blend.DestBlendAlpha=D3D12_BLEND_INV_SRC_ALPHA;blend.BlendOpAlpha=D3D12_BLEND_OP_ADD;
         blend.RenderTargetWriteMask=D3D12_COLOR_WRITE_ENABLE_ALL;
-        for(unsigned i=0;i<2;++i){p.PrimitiveTopologyType=i?D3D12_PRIMITIVE_TOPOLOGY_TYPE_LINE:D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
-            Check12(Device()->CreateGraphicsPipelineState(&p,IID_PPV_ARGS(&hudPso[i])),"native HUD PSO");}
-        blend.SrcBlend=D3D12_BLEND_ONE;
-        p.PrimitiveTopologyType=D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
-        Check12(Device()->CreateGraphicsPipelineState(&p,IID_PPV_ARGS(&hudPsoComposite)),"native HUD overlay PSO");
+        for(unsigned sample=0;sample<4;++sample) {
+            p.SampleDesc={1u<<sample,0};
+            D3D12_FEATURE_DATA_MULTISAMPLE_QUALITY_LEVELS quality{p.RTVFormats[0],p.SampleDesc.Count,D3D12_MULTISAMPLE_QUALITY_LEVELS_FLAG_NONE,0};
+            if(sample && (FAILED(Device()->CheckFeatureSupport(D3D12_FEATURE_MULTISAMPLE_QUALITY_LEVELS,&quality,sizeof quality)) || !quality.NumQualityLevels))continue;
+            for(unsigned lines=0;lines<2;++lines) {
+                p.PrimitiveTopologyType=lines?D3D12_PRIMITIVE_TOPOLOGY_TYPE_LINE:D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+                p.RasterizerState.MultisampleEnable=sample && lines;
+                Check12(Device()->CreateGraphicsPipelineState(&p,IID_PPV_ARGS(&hudPso[sample][lines])),"native HUD PSO");
+            }
+            p.PrimitiveTopologyType=D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;p.RasterizerState.MultisampleEnable=FALSE;
+            blend.BlendEnable=FALSE;
+            Check12(Device()->CreateGraphicsPipelineState(&p,IID_PPV_ARGS(&hudCopyPso[sample])),"native HUD scene copy PSO");
+            blend.BlendEnable=TRUE;
+        }
     }
     void HudDescriptor(ID3D12Resource* resource,unsigned slot) {
         D3D12_SHADER_RESOURCE_VIEW_DESC d{};d.Format=resource->GetDesc().Format;
@@ -129,55 +139,62 @@ float4 ps(Output i):SV_Target {return i.color*(options.x!=0?atlas.Sample(linearC
         append(app->SpriteOverlayVertices(),end*3,(sprites-end)*3,1,false,true);
         append(app->Renderer()->lineVertexBuffer,0,app->LineOverlayPrimitiveCount()*2,0,true,true);
         append(app->OverlayVertices(),0,app->TextOverlayPrimitiveCount()*3,2,false,false);
-        // The whole-frame quad that downsamples the supersampled overlay.
-        const unsigned overlayFirst=unsigned(vertices.size());
-        const float fl=float(windowFrame.left)-.5f,ft=float(windowFrame.top)-.5f;
-        const float fr=float(windowFrame.right)-.5f,fb=float(windowFrame.bottom)-.5f;
-        vertices.insert(vertices.end(),{{fl,ft,0,1,~0u,0,0},{fr,ft,0,1,~0u,1,0},{fl,fb,0,1,~0u,0,1},
-            {fl,fb,0,1,~0u,0,1},{fr,ft,0,1,~0u,1,0},{fr,fb,0,1,~0u,1,1}});
-        hud.overlayFirst=overlayFirst;hud.overlayCount=6;
         Upload(hud.vertices,vertices.data(),vertices.size()*sizeof(HudVertex));
     }
     void DrawHud(MMDApp* app,ID3D12GraphicsCommandList* commands,Frame& f,unsigned slot,bool timingDisplayCapture) {
         auto& hud=hudFrames[slot];
         if(hud.draws.empty())return;
-        // The batch is the composited scene quad followed by the vector overlay:
-        // line segments and texture sprites (the bone markers are sprites from
-        // the overlay atlas). Coverage MSAA only antialiases geometry edges, so
-        // the sprite texel edges kept their steps whatever the sample count.
-        // Composite the scene at display resolution, draw the overlay at
-        // kHudSuperSample times the size, then downsample it over the scene so
-        // lines, sprite alpha edges and glyphs all average into display pixels.
-        const unsigned overlayScale=kHudSuperSample;
-        static const bool hudTrace = [] {
-            char value[2]{};
-            return GetEnvironmentVariableA("MIKUMIKUSTUDIO_TRACE_HUD_AA", value, sizeof value) > 0 && value[0] != '0';
-        }();
-        if (hudTrace) {
-            static LONG hudTraceCount = 0;
-            if ((InterlockedIncrement(&hudTraceCount) % 60) == 1)
-                runtime_log::Trace("HUDAA enabled=%d algorithm=%u original=%u sceneSamples=%u overlay=%ux draws=%u",
-                    int(app->antialiasing.enabled), unsigned(app->antialiasing.algorithm),
-                    app->antialiasing.originalSamples, sampleIndex, overlayScale, unsigned(hud.draws.size()));
+        // AA owns the committed presentation choice. Postprocess algorithms
+        // retain it even if no successful frame occurred between selections.
+        const auto& aa=app->antialiasing;
+        const unsigned requested=aa.presentationSamples>=2?aa.presentationSamples:1;
+        unsigned index=requested>=8?3:requested>=4?2:requested>=2?1:0;
+        while(index&&!hudCopyPso[index])--index;
+        const unsigned samples=1u<<index;
+        // A failed calibration is indeterminate. Retry it only at an actual
+        // size, sample, adapter or asset-device boundary, never every frame.
+        auto* resolveDevice=app->Renderer()->device;
+        const auto resolveAdapter=processor::ActualRenderer().adapterId;
+        const auto resolveReset=classic_msaa::resetGeneration.load(std::memory_order_relaxed);
+        if(hudResolveDevice!=resolveDevice || hudResolveAdapter!=resolveAdapter || hudResolveReset!=resolveReset ||
+            hudResolveWidth!=displayWidth || hudResolveHeight!=displayHeight || hudResolveSamples!=samples || hudResolveSceneIndex!=sampleIndex || hudResolveSceneWidth!=width || hudResolveSceneHeight!=height) {
+            hudResolveDevice=resolveDevice;hudResolveAdapter=resolveAdapter;hudResolveReset=resolveReset;
+            hudResolveWidth=displayWidth;hudResolveHeight=displayHeight;hudResolveSamples=samples;hudResolveSceneIndex=sampleIndex;hudResolveSceneWidth=width;hudResolveSceneHeight=height;
+            hudResolveSrgb=index && (index==sampleIndex?useSrgbResolve:UseSrgbDisplayResolve(resolveDevice,index));
         }
-        const unsigned overlayWidth=displayWidth*overlayScale,overlayHeight=displayHeight*overlayScale;
-        if(overlayWidth&&overlayHeight&&(!hudOverlay||hudOverlayWidth!=overlayWidth||hudOverlayHeight!=overlayHeight)) {
-            if(hudOverlay){WaitAll();hudOverlay.Reset();}
+        const bool srgb=index && (index==sampleIndex?useSrgbResolve:hudResolveSrgb);
+        if(hudOverlay && (hudOverlayWidth!=displayWidth || hudOverlayHeight!=displayHeight || hudOverlaySamples!=samples || hudOverlaySrgb!=srgb || samples==1)) {
+            WaitAll();hudOverlay.Reset();hudResolvedDisplay.Reset();
+        }
+        if(samples>1 && !hudOverlay) {
             D3D12_HEAP_PROPERTIES heap{};heap.Type=D3D12_HEAP_TYPE_DEFAULT;
             D3D12_RESOURCE_DESC d{};d.Dimension=D3D12_RESOURCE_DIMENSION_TEXTURE2D;
-            d.Width=overlayWidth;d.Height=overlayHeight;d.DepthOrArraySize=d.MipLevels=1;
-            d.Format=DXGI_FORMAT_B8G8R8A8_UNORM;d.SampleDesc.Count=1;d.Flags=D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
-            D3D12_CLEAR_VALUE clear{};clear.Format=d.Format;clear.Color[3]=0;
-            Check12(Device()->CreateCommittedResource(&heap,D3D12_HEAP_FLAG_NONE,&d,D3D12_RESOURCE_STATE_RENDER_TARGET,&clear,IID_PPV_ARGS(&hudOverlay)),"native HUD overlay color");
+            d.Width=displayWidth;d.Height=displayHeight;d.DepthOrArraySize=d.MipLevels=1;
+            d.Format=srgb?DXGI_FORMAT_B8G8R8A8_TYPELESS:DXGI_FORMAT_B8G8R8A8_UNORM;d.SampleDesc={samples,0};d.Flags=D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+            D3D12_CLEAR_VALUE clear{};clear.Format=DXGI_FORMAT_B8G8R8A8_UNORM;clear.Color[3]=1;
+            Check12(Device()->CreateCommittedResource(&heap,D3D12_HEAP_FLAG_NONE,&d,D3D12_RESOURCE_STATE_RENDER_TARGET,&clear,IID_PPV_ARGS(&hudOverlay)),"native HUD presentation color");
             auto handle=rtvs->GetCPUDescriptorHandleForHeapStart();handle.ptr+=10*rtvStep;
-            Device()->CreateRenderTargetView(hudOverlay.Get(),nullptr,handle);
-            HudDescriptor(hudOverlay.Get(),HudOverlaySrv);
-            hudOverlayWidth=overlayWidth;hudOverlayHeight=overlayHeight;
+            D3D12_RENDER_TARGET_VIEW_DESC view{};view.Format=clear.Format;view.ViewDimension=D3D12_RTV_DIMENSION_TEXTURE2DMS;
+            Device()->CreateRenderTargetView(hudOverlay.Get(),&view,handle);
+            if(srgb) {
+                d.SampleDesc={1,0};d.Format=DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;d.Flags=D3D12_RESOURCE_FLAG_NONE;
+                Check12(Device()->CreateCommittedResource(&heap,D3D12_HEAP_FLAG_NONE,&d,D3D12_RESOURCE_STATE_RESOLVE_DEST,nullptr,IID_PPV_ARGS(&hudResolvedDisplay)),"native HUD presentation resolve");
+            }
+            hudOverlayWidth=displayWidth;hudOverlayHeight=displayHeight;hudOverlaySamples=samples;hudOverlaySrgb=srgb;
+        }
+        static const int hudTrace=[] {char value[2]{};return GetEnvironmentVariableA("MIKUMIKUSTUDIO_TRACE_HUD_AA",value,sizeof value)>0?int(value[0]-'0'):0;}();
+        if(hudTrace) {
+            static LONG count=0;
+            if(hudTrace>1 || (InterlockedIncrement(&count)%60)==1)
+                runtime_log::Trace("HUDAA enabled=%d algorithm=%u original=%u sceneSamples=%u requested=%u classicQuality=%u hudSamples=%u displaySamples=%u srgb=%d draws=%u",
+                    int(aa.enabled),unsigned(aa.algorithm),aa.originalSamples,1u<<sampleIndex,requested,aa.presentationQuality,
+                    hudOverlay?hudOverlay->GetDesc().SampleDesc.Count:f.display->GetDesc().SampleDesc.Count,
+                    f.display->GetDesc().SampleDesc.Count,int(srgb),unsigned(hud.draws.size()));
         }
         auto colorBarrier=Barrier(f.color.Get(),D3D12_RESOURCE_STATE_RENDER_TARGET,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
         commands->ResourceBarrier(1,&colorBarrier);
         auto displayBarrier=Barrier(f.display.Get(),D3D12_RESOURCE_STATE_PRESENT,D3D12_RESOURCE_STATE_RENDER_TARGET);
-        commands->ResourceBarrier(1,&displayBarrier);
+        if(samples==1)commands->ResourceBarrier(1,&displayBarrier);
         ID3D12DescriptorHeap* heaps[]={srvs.Get()};commands->SetDescriptorHeaps(1,heaps);
         commands->SetGraphicsRootSignature(hudRoot.Get());commands->SetGraphicsRootShaderResourceView(0,hud.vertices->GetGPUVirtualAddress());
         float screen[8]={float(windowFrame.left),float(windowFrame.top),2.f/displayWidth,-2.f/displayHeight,1,0,0,0};
@@ -194,40 +211,35 @@ float4 ps(Output i):SV_Target {return i.color*(options.x!=0?atlas.Sample(linearC
             srv.ptr+=size_t(texture==HudOverlaySrv?HudOverlaySrv:HudTextureStart+slot*HudTexturesPerFrame+texture)*srvStep;
             commands->SetGraphicsRootDescriptorTable(2,srv);
         };
-        const float black[4]={0,0,0,1};commands->ClearRenderTargetView(displayTarget,black,0,nullptr);
-        commands->OMSetRenderTargets(1,&displayTarget,FALSE,nullptr);
+        auto target=displayTarget;
+        if(samples>1) {target=rtvs->GetCPUDescriptorHandleForHeapStart();target.ptr+=10*rtvStep;}
+        const float black[4]={0,0,0,1};commands->ClearRenderTargetView(target,black,0,nullptr);
+        commands->OMSetRenderTargets(1,&target,FALSE,nullptr);
         D3D12_VIEWPORT viewport{0,0,float(displayWidth),float(displayHeight),0,1};commands->RSSetViewports(1,&viewport);
-        commands->SetPipelineState(hudPso[0].Get());
+        commands->SetPipelineState(hudCopyPso[index].Get());
         selectDraw(scene,false,0,hud.draws[0].first);
         commands->DrawInstanced(hud.draws[0].count,1,0,0);
-        if(hudOverlay&&hud.overlayCount) {
-            auto overlayTarget=rtvs->GetCPUDescriptorHandleForHeapStart();overlayTarget.ptr+=10*rtvStep;
-            const float transparent[4]={0,0,0,0};commands->ClearRenderTargetView(overlayTarget,transparent,0,nullptr);
-            commands->OMSetRenderTargets(1,&overlayTarget,FALSE,nullptr);
-            D3D12_VIEWPORT overlayViewport{0,0,float(overlayWidth),float(overlayHeight),0,1};commands->RSSetViewports(1,&overlayViewport);
-            const D3D12_RECT overlayFrame{0,0,LONG(overlayWidth),LONG(overlayHeight)};
-            const D3D12_RECT overlayScene{scene.left*LONG(overlayScale),scene.top*LONG(overlayScale),
-                scene.right*LONG(overlayScale),scene.bottom*LONG(overlayScale)};
-            for(size_t i=1;i<hud.draws.size();++i) {
-                const auto& draw=hud.draws[i];
-                commands->SetPipelineState(hudPso[draw.lines?1:0].Get());
-                selectDraw(draw.sceneClip?overlayScene:overlayFrame,draw.lines,draw.texture,draw.first);
-                commands->DrawInstanced(draw.count,1,0,0);
+        for(size_t i=1;i<hud.draws.size();++i) {
+            const auto& draw=hud.draws[i];commands->SetPipelineState(hudPso[index][draw.lines?1:0].Get());
+            selectDraw(draw.sceneClip?scene:frame,draw.lines,draw.texture,draw.first);
+            commands->DrawInstanced(draw.count,1,0,0);
+        }
+        if(samples>1) {
+            auto resolve=Barrier(hudOverlay.Get(),D3D12_RESOURCE_STATE_RENDER_TARGET,D3D12_RESOURCE_STATE_RESOLVE_SOURCE);commands->ResourceBarrier(1,&resolve);
+            if(srgb) {
+                commands->ResolveSubresource(hudResolvedDisplay.Get(),0,hudOverlay.Get(),0,DXGI_FORMAT_B8G8R8A8_UNORM_SRGB);
+                AaCopyResource(commands,f.display.Get(),hudResolvedDisplay.Get(),D3D12_RESOURCE_STATE_PRESENT,D3D12_RESOURCE_STATE_RESOLVE_DEST);
+            } else {
+                auto destination=Barrier(f.display.Get(),D3D12_RESOURCE_STATE_PRESENT,D3D12_RESOURCE_STATE_RESOLVE_DEST);commands->ResourceBarrier(1,&destination);
+                commands->ResolveSubresource(f.display.Get(),0,hudOverlay.Get(),0,DXGI_FORMAT_B8G8R8A8_UNORM);
+                std::swap(destination.Transition.StateBefore,destination.Transition.StateAfter);commands->ResourceBarrier(1,&destination);
             }
-            auto toShader=Barrier(hudOverlay.Get(),D3D12_RESOURCE_STATE_RENDER_TARGET,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
-            commands->ResourceBarrier(1,&toShader);
-            commands->OMSetRenderTargets(1,&displayTarget,FALSE,nullptr);
-            commands->RSSetViewports(1,&viewport);
-            commands->SetPipelineState(hudPsoComposite.Get());
-            selectDraw(frame,false,HudOverlaySrv,hud.overlayFirst);
-            commands->DrawInstanced(hud.overlayCount,1,0,0);
-            auto toTarget=Barrier(hudOverlay.Get(),D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_RENDER_TARGET);
-            commands->ResourceBarrier(1,&toTarget);
+            std::swap(resolve.Transition.StateBefore,resolve.Transition.StateAfter);commands->ResourceBarrier(1,&resolve);
         }
         auto restoreColor=Barrier(f.color.Get(),D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_RENDER_TARGET);
         commands->ResourceBarrier(1,&restoreColor);
         auto toPresent=Barrier(f.display.Get(),D3D12_RESOURCE_STATE_RENDER_TARGET,D3D12_RESOURCE_STATE_PRESENT);
-        commands->ResourceBarrier(1,&toPresent);
+        if(samples==1)commands->ResourceBarrier(1,&toPresent);
         if(captureEnabled || timingDisplayCapture) {
             if (timingDisplayCapture) {
                 f.timingDisplayCapture = true;

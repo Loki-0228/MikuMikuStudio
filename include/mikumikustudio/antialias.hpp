@@ -30,9 +30,14 @@ struct Settings {
     bool enabled = true;
     bool initialized = false;
     bool projectOverride = false; // Retain loaded preferences until device creation.
+    bool presentationPending = false; // Consume startup/PMM/pref choices once, never replay a failed handoff.
     unsigned originalSamples = 0, originalQuality = 0;
+    // Session-only committed classic presentation state; never serialized.
+    unsigned presentationSamples = 0, presentationQuality = 0;
 };
 void Initialize(MMDApp* app);
+// Accept deferred MSAA preferences at the native renderer boundary.
+void AcceptNativePresentation(MMDApp* app);
 void ApplyProjectSettings(MMDApp* app, bool enabled, Algorithm algorithm, Algorithm lastSmaa);
 void ReloadUserSettings(MMDApp* app);
 void RefreshMenu(MMDApp* app);
@@ -45,6 +50,8 @@ bool SelectOutlineMode(MMDApp* app, OutlineMode mode, std::wstring& error);
 bool Toggle(MMDApp* app, std::wstring& error);
 void ApplyRenderState(MMDApp* app);
 void PrepareFrame(MMDApp* app);
+// Synchronize before any DX9 frame/resource scope, including native failure.
+bool PrepareDx9Presentation(MMDApp* app);
 // True while an enabled post-process algorithm is preparing its first frame.
 bool Initializing(MMDApp* app);
 unsigned AccumulatedSamples(MMDApp* app);
