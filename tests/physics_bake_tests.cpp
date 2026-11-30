@@ -274,8 +274,8 @@ LRESULT CALLBACK DialogHook(int code,WPARAM wp,LPARAM lp){
                 Capture(m.hwnd,inspectPhysics?L"-physics":L"-keyframes");
                 if(!inspectPhysics){
                     HWND modes=GetDlgItem(m.hwnd,170);
-                    Check(modes&&SendMessageW(modes,CB_GETCOUNT,0,0)>=5,"model keyframe baking offers resampling, reduction, both conversions and standard VMD export");
-                    for(int mode:{1,2,3,4,0}){
+                    Check(modes&&SendMessageW(modes,CB_GETCOUNT,0,0)>=7,"model baking offers both skeletal FBX export modes");
+                    for(int mode:{1,2,3,4,5,6,0}){
                         SendMessageW(modes,CB_SETCURSEL,mode,0);
                         SendMessageW(m.hwnd,WM_COMMAND,MAKEWPARAM(170,CBN_SELCHANGE),LPARAM(modes));
                         wchar_t choice[128]{};
@@ -285,6 +285,15 @@ LRESULT CALLBACK DialogHook(int code,WPARAM wp,LPARAM lp){
                         Check(shown(140)==(mode==0)&&shown(172)==(mode==1||mode==4)&&shown(174)==(mode==1)&&shown(178)==(mode==4),
                             "mode shows only its sampling or error controls");
                         if(mode==1||mode==4)Check(rectOf(172).bottom<rectOf(142).top,"tolerances fit above the channel summary");
+                        if(mode==5||mode==6){
+                            wchar_t action[64]{};
+                            GetDlgItemTextW(m.hwnd,IDOK,action,64);
+                            Check(wcsstr(action,L"FBX")!=nullptr,"both FBX modes offer the file export action");
+                        }
+                        if(mode==6){
+                            const auto* label=language==2?L"保留原曲线":language==1?L"preserve source curves":L"元のカーブを保持";
+                            Check(wcsstr(choice,label)!=nullptr,"the localized FBX mode identifies source curve preservation");
+                        }
                         if(mode==1)Capture(m.hwnd,L"-motion-reduction");
                     }
                 }

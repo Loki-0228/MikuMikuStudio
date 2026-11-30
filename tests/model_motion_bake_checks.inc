@@ -1,5 +1,6 @@
 #include "mikumikustudio/model_motion_bake.hpp"
 #include "mikumikustudio/bone_evaluation.hpp"
+#include "mikumikustudio/bone_scene_evaluation.hpp"
 #include "mikumikustudio/bone_transform_context.hpp"
 #include <fstream>
 #include "../third_party/ufbx/ufbx.h"
@@ -124,7 +125,7 @@ struct Scene : PoseNumericFixture {
 
 // Compare ufbx's decoded world transforms against the independent MMS
 // evaluator. No expectation is computed from the FBX writer's decomposition.
-void FbxWorldTransforms(bool leafOnly, bool collapseZ=false) {
+void FbxWorldTransforms(bool leafOnly, bool collapseZ=false, bake::Mode mode=bake::Mode::FbxFile) {
     Scene f;
     plugins::NativePoseTestBinding bound(*f.app, f.history);
     auto* model = f.first.raw();
@@ -145,6 +146,10 @@ void FbxWorldTransforms(bool leafOnly, bool collapseZ=false) {
     keys[3].position[1] = -2;
     keys[4].rotation[2] = std::sin(.58f);
     keys[4].rotation[3] = std::cos(.58f);
+    if (mode == bake::Mode::FbxSourceCurves) {
+        keys[3].rotation[1] = std::sin(.35f);
+        keys[3].rotation[3] = std::cos(.35f);
+    }
     bone_scale::Matrix initial, final;
     initial.v[0] = 1.6f;
     initial.v[4] = .8f;
@@ -164,12 +169,14 @@ void FbxWorldTransforms(bool leafOnly, bool collapseZ=false) {
     Check(recording_output_path::ReadSelection(path.c_str(),destination) == ERROR_SUCCESS && !destination.existing,
           "select a fresh FBX destination");
     bake::Request request;
-    request.mode = bake::Mode::FbxFile;
+    request.mode = mode;
     request.first = leafOnly ? 2 : 0;
     request.last = 4;
     request.bones = leafOnly ? std::vector<int>{2} : std::vector<int>{0,1,2};
     request.destination = &destination;
-    f.Apply(request);
+    const auto result = f.Apply(request);
+    if (mode == bake::Mode::FbxSourceCurves)
+        Check(result.fbxBakedChannels > 0, "report evaluated channels for a rotating child of a nonuniformly scaled parent");
     Check(f.history.UndoCount()==0 && SameRegistrationKeys(f.first,before) && f.app->CurrentFrame()==3,
           "FBX export preserves the live pose, key records and timeline");
     std::ifstream input(path,std::ios::binary);
@@ -202,7 +209,7 @@ void FbxWorldTransforms(bool leafOnly, bool collapseZ=false) {
                 Check(delta<2e-4,"decoded FBX world matrix matches native rotation, scale and joint position");
                 peakError = (std::max)(peakError,delta);
             }
-            if (!collapseZ && frame==4 && index==1) {
+            if (mode == bake::Mode::FbxFile && !collapseZ && frame==4 && index==1) {
                 const auto& m = expected.scaled;
                 // MMS applies inherited scale before local rotation. With a diagonal parent world
                 // matrix, the FBX child local linear block must be childWorld * inverse(parentWorld).
@@ -223,6 +230,9 @@ void FbxWorldTransforms(bool leafOnly, bool collapseZ=false) {
     input.close();
     Check(std::filesystem::remove(path),"remove the owned FBX regression output");
 }
+
+#include "model_motion_fbx_curve_checks.inc"
+#include "model_motion_fbx_publication_checks.inc"
 
 void LegacyScaleChoice() {
     Scene f;
@@ -283,6 +293,10 @@ void Run() {
     FbxWorldTransforms(false);
     FbxWorldTransforms(true);
     FbxWorldTransforms(false,true);
+    FbxWorldTransforms(false,false,bake::Mode::FbxSourceCurves);
+    FbxSourceKeyframes();
+    FbxSourcePublication();
+    FbxExternalParent();
     {
         Scene f;
         plugins::NativePoseTestBinding bound(*f.app, f.history);

@@ -5,7 +5,10 @@
 
 namespace mikumikustudio { class MMDApp; }
 namespace mikumikustudio::model_motion_bake {
-enum class Mode { Resample, Reduce, FkToIk, IkToFk, LegacyFile, FbxFile };
+enum class Mode { Resample, Reduce, FkToIk, IkToFk, LegacyFile, FbxFile, FbxSourceCurves };
+constexpr bool IsFbxExport(Mode mode) {
+    return mode == Mode::FbxFile || mode == Mode::FbxSourceCurves;
+}
 struct Request {
     Mode mode = Mode::Reduce;
     int first = 0, last = 0;
@@ -18,6 +21,8 @@ struct Result {
     bool success = false, cancelled = false;
     std::size_t before = 0, after = 0;
     std::wstring message;
+    std::size_t fbxBakedChannels = 0;
+    std::wstring retainedOutput;
 };
 using Progress = std::function<bool(int,int)>;
 // The dialog releases its sampling lock immediately before synchronous history

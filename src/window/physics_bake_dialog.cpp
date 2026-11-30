@@ -315,7 +315,8 @@ void InitMain(HWND d,Context& c) {
         for(const auto* title:{Text(c,L"等间隔重采样",L"Fixed-step resampling",L"等間隔で再サンプリング"),
             Text(c,L"动作减帧（保留原曲线格式）",L"Reduce motion keys (preserve format)",L"モーション間引き（形式を保持）"),
             L"FK → IK",L"IK → FK",Text(c,L"导出标准 VMD 0002…",L"Export standard VMD 0002…",L"標準 VMD 0002 に出力…"),
-            Text(c,L"导出骨骼动画 FBX…",L"Export skeletal animation FBX…",L"ボーンアニメーションを FBX に出力…")})
+            Text(c,L"导出 FBX（逐帧烘焙）…",L"Export FBX (bake every frame)…",L"FBX 出力（毎フレーム焼き込み）…"),
+            Text(c,L"导出 FBX（保留原曲线）…",L"Export FBX (preserve source curves)…",L"FBX 出力（元のカーブを保持）…")})
             SendDlgItemMessageW(d,ModeList,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(title));
         SendDlgItemMessageW(d,ModeList,CB_SETCURSEL,0,0);
         Control(d,L"STATIC",Text(c,L"位移误差",L"Position error",L"移動誤差"),0,PositionLabel,12,y+30,61,14);
@@ -444,11 +445,12 @@ void EnableInputs(HWND d,Context& c,bool enabled) {
         case MotionMode::FkToIk:note=Text(c,L"选择链节、末端或 IK 骨。记录控制骨位置并启用对应 IK。",L"Select a link, tip or IK bone. Keys the controller and enables its chain.",L"リンク・先端・IK ボーンを選択。制御位置を記録し IK を有効化します。");break;
         case MotionMode::IkToFk:note=Text(c,L"选择链节、末端或 IK 骨。记录解算姿态并关闭对应 IK。",L"Select a link, tip or IK bone. Keys the solved pose and disables its chain.",L"リンク・先端・IK ボーンを選択。解いた姿勢を記録し IK を無効化します。");break;
         case MotionMode::FbxFile: note=Text(c,L"导出所选骨骼及祖先，逐帧保留旋转和缩放。",L"Exports selected bones and their ancestors, with rotation and scale baked per frame.",L"選択ボーンと親の回転・スケールを各フレームに出力します。");break;
+        case MotionMode::FbxSourceCurves: note=Text(c,L"保留骨骼原键和插值。需要求解的通道会逐帧烘焙。",L"Preserves bone keys and interpolation. Channels that require evaluation are baked per frame.",L"元のボーンキーと補間を保持し、評価が必要なチャンネルは各フレームに焼き込みます。");break;
         case MotionMode::LegacyFile: note=Text(c,L"所选骨骼、表情及显示／IK 另存为 VMD，起始帧对应文件第 0 帧。",L"Exports selected bones, morphs and visibility/IK. Start becomes frame 0.",L"選択ボーン・モーフと表示・IK を出力。開始を 0 フレームにします。");break;
         default:break;
         }
         Set(d,Info,note);
-        Set(d,IDOK,c.mode==MotionMode::FbxFile?Text(c,L"导出 FBX…",L"Export FBX…",L"FBX に出力…"):c.mode==MotionMode::LegacyFile?Text(c,L"导出 VMD…",L"Export VMD…",L"VMD に出力…"):Text(c,L"开始烧录",L"Start baking",L"焼き込み開始"));
+        Set(d,IDOK,IsFbxExport(c.mode)?Text(c,L"导出 FBX…",L"Export FBX…",L"FBX に出力…"):c.mode==MotionMode::LegacyFile?Text(c,L"导出 VMD…",L"Export VMD…",L"VMD に出力…"):Text(c,L"开始烧录",L"Start baking",L"焼き込み開始"));
     }
 }
 const wchar_t* BakeError(Context& c,Error e){switch(e){
@@ -486,11 +488,11 @@ void RunMotion(HWND d,Context& c){
         ErrorBox(d,c,Text(c,L"请在「通道」中选择要烘焙的目标。",L"Select the tracks to bake under Channels.",L"チャンネルで対象を選択してください。"));return;
     }
     recording_output_path::Selection destination;
-    if(c.mode==MotionMode::LegacyFile||c.mode==MotionMode::FbxFile){
+    if(c.mode==MotionMode::LegacyFile||IsFbxExport(c.mode)){
         wchar_t path[32768]{};
         OPENFILENAMEW picker{sizeof(picker)};picker.hwndOwner=d;picker.lpstrFile=path;picker.nMaxFile=DWORD(std::size(path));
         picker.lpstrFilter=L"Vocaloid Motion Data (*.vmd)\0*.vmd\0";picker.lpstrDefExt=L"vmd";
-        if(c.mode==MotionMode::FbxFile){picker.lpstrFilter=L"FBX (*.fbx)\0*.fbx\0";picker.lpstrDefExt=L"fbx";}
+        if(IsFbxExport(c.mode)){picker.lpstrFilter=L"FBX (*.fbx)\0*.fbx\0";picker.lpstrDefExt=L"fbx";}
         picker.Flags=OFN_PATHMUSTEXIST|OFN_NOCHANGEDIR|OFN_EXPLORER;
         if(!GetSaveFileNameW(&picker)||!vmd_save::ConfirmDestination(d,path,c.app->EnglishUI(),destination))return;
         req.destination=&destination;
@@ -520,12 +522,16 @@ void RunMotion(HWND d,Context& c){
     c.running=false;EnableInputs(d,c,true);ShowWindow(GetDlgItem(d,Bar),SW_HIDE);
     if(result.cancelled){Set(d,Info,Text(c,L"已取消，原动作保留。",L"Cancelled. Original motion preserved.",L"キャンセルしました。元のモーションを保持しました。"));return;}
     if(!result.success){ErrorBox(d,c,result.message.c_str());return;}
-    if(c.mode!=MotionMode::LegacyFile&&c.mode!=MotionMode::FbxFile){
+    if(c.mode!=MotionMode::LegacyFile&&!IsFbxExport(c.mode)){
         SeekSelectedModelToCurrentFrame(c.app);InvalidateRect(c.app->MainWindow(),nullptr,FALSE);
     }
-    const auto summary=std::wstring(c.mode==MotionMode::LegacyFile||c.mode==MotionMode::FbxFile?Text(c,L"已导出。采样数 → 文件键数  ",L"Exported. Samples → file keys  ",L"出力完了。サンプル → キー数  "):
+    std::wstring summary;
+    if(c.mode==MotionMode::FbxSourceCurves){
+        summary=std::wstring(Text(c,L"已导出 FBX。逐帧烘焙的通道数：",L"FBX exported. Channels baked per frame: ",L"FBX を出力しました。各フレームに焼き込んだチャンネル数："))+std::to_wstring(result.fbxBakedChannels);
+    }else summary=std::wstring(c.mode==MotionMode::LegacyFile||IsFbxExport(c.mode)?Text(c,L"已导出。采样数 → 文件键数  ",L"Exported. Samples → file keys  ",L"出力完了。サンプル → キー数  "):
         Text(c,L"已完成。区间骨骼键数  ",L"Complete. Bone keys in range  ",L"完了。範囲内のボーンキー数  "))+
         std::to_wstring(result.before)+L" → "+std::to_wstring(result.after);
+    if(!result.message.empty())summary+=L"\n"+result.message;
     MessageBoxW(d,summary.c_str(),MainTitle(c),MB_OK|MB_ICONINFORMATION);EndDialog(d,IDOK);
 }
 void Run(HWND d,Context& c) {
@@ -756,7 +762,7 @@ INT_PTR CALLBACK Proc(HWND d,UINT msg,WPARAM wp,LPARAM lp) {
         else {
             if(id==ModeList&&code==CBN_SELCHANGE&&HasModes(*c)){
                 const auto index=SendDlgItemMessageW(d,ModeList,CB_GETCURSEL,0,0);
-                if(index>=0&&index<=int(MotionMode::FbxFile))c->mode=MotionMode(index);
+                if(index>=0&&index<=int(MotionMode::FbxSourceCurves))c->mode=MotionMode(index);
                 RefreshChannels(d,*c);Set(d,Status,L"");EnableInputs(d,*c,true);return TRUE;
             }
             if(id==Last){

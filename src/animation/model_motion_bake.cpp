@@ -382,19 +382,24 @@ void Export(Source& source,Result& result){
 }
 Result Run(MMDApp& app,const Request& req,const Progress& progress,const std::function<void()>& finishSampling){
     Result result;
+    const auto reportRetained=[&] {
+        if(!result.retainedOutput.empty())
+            result.message+=std::wstring(Text(app,L"\n原文件保留在：",L"\nPrevious file retained at: ",L"\n元のファイルの保存先："))+result.retainedOutput;
+    };
     try{
         auto* raw=app.SelectedModel();
         if(!raw||app.CameraMode()||req.first<0||req.last<req.first||req.last>frame_limits::maximum||
             (req.bones.empty()&&(req.mode!=Mode::LegacyFile||req.morphs.empty()))||
-            ((req.mode==Mode::LegacyFile||req.mode==Mode::FbxFile)&&!req.destination))throw std::invalid_argument("invalid request");
+            ((req.mode==Mode::LegacyFile||IsFbxExport(req.mode))&&!req.destination))throw std::invalid_argument("invalid request");
         if(req.mode==Mode::LegacyFile&&req.last-req.first>frame_limits::legacyMaximum)
             throw Failure{Text(app,L"所选区间超过旧版 MMD 的帧范围。",L"The clip exceeds the original MMD frame limit.",L"選択範囲が旧 MMD のフレーム上限を超えています。")};
         Source source{app,req,progress,raw,*mdl::Mdl(raw)};
         for(int bone:req.bones)if(bone<0||unsigned(bone)>=source.model.boneCount)throw std::invalid_argument("invalid bone");
         source.Tick(req.first);
-        if(req.mode==Mode::FbxFile){
+        if(IsFbxExport(req.mode)){
             ExportFbx(app,req,result,[&](int f){source.Tick(f);});
             result.success=true;
+            reportRetained();
             return result;
         }
         if(!req.bones.empty()){
@@ -445,6 +450,7 @@ Result Run(MMDApp& app,const Request& req,const Progress& progress,const std::fu
         result.message=Text(app,L"动作烘焙未完成。",L"Motion bake failed. ",L"モーション焼き込みに失敗しました。");
         const std::string reason=e.what();result.message.append(reason.begin(),reason.end());
     }
+    reportRetained();
     return result;
 }
 }

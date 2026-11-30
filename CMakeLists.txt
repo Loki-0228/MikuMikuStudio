@@ -604,6 +604,7 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 8 AND NOT MIKUMIKUSTUDIO_PROFILE STREQUAL "mmd932")
 endif()
 if(MIKUMIKUSTUDIO_PROFILE STREQUAL "full")
     target_sources(mikumikustudio_core PRIVATE src/animation/model_motion_bake.cpp src/animation/bake_fbx.cpp
+        src/animation/bake_fbx_source.cpp
         src/animation/motion_reduction.cpp src/animation/kinematic_bake.cpp src/io/legacy_bake_vmd.cpp)
     target_sources(mikumikustudio_core PRIVATE src/window/offscreen_gdi_surface.cpp src/window/offscreen_gdi_runtime.cpp)
 endif()
