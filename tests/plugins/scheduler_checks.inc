@@ -401,11 +401,14 @@ void CheckViewportVertexPreparation(MMDApp* app) {
     pmdVertex.position[0] = pmxVertex.position[0] = 0;
     pmxMorphs[1].value = .125f;
     bool prepared = false;
-    Check(!preparation.Poll(*app, models, stamp, prepared) && !prepared,
+    const auto pollPlayback = [&] {
+        return preparation.Poll(*app, models, stamp, prepared, /*editing=*/false, /*deferAllowed=*/true);
+    };
+    Check(!pollPlayback() && !prepared,
           "queue copied model vertices and morphs without waiting");
     pmxMorphs[1].value = .75f;
     const auto deadline = GetTickCount64() + 1500;
-    while (!preparation.Poll(*app, models, stamp, prepared) && GetTickCount64() < deadline) Sleep(1);
+    while (!pollPlayback() && GetTickCount64() < deadline) Sleep(1);
     Check(prepared && pmxVertex.position[0] == 0, "reject stale weights and keep live vertices untouched before publication");
     std::vector<gpu::Vertex> packed;
     preparation.Publish(*app, packed);
@@ -420,7 +423,7 @@ void CheckViewportVertexPreparation(MMDApp* app) {
                       sizeof(pmxVertex.additionalUvByComponent)) == 0,
           "publish vertex records and native morph data identical to the synchronous path");
 
-    Check(!preparation.Poll(*app, models, stamp, prepared), "queue a new vertex snapshot");
+    Check(!pollPlayback(), "queue a new vertex snapshot");
     app->ModelSlot(pmdSlot) = savedPmd;
     app->ModelSlot(pmxSlot) = savedPmx;
     pmd.reset();

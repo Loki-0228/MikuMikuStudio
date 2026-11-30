@@ -4,6 +4,7 @@
 #include "save_journal_fixture.hpp"
 #include "mikumikustudio/plugin_storage.hpp"
 #include <bcrypt.h>
+#include <winioctl.h>
 #include <array>
 #include <fstream>
 #include <iterator>
@@ -703,6 +704,22 @@ void AuthenticateOriginalJournal(const fs::path& target, const OriginalJournal& 
 // failure, and the original pre-read gate swallows its exception into a false
 // result.
 enum class ObservedFileOp { Move, Remove, Disposition, OpenForDelete };
+struct JunctionObservation {
+    // Junction entry, target directory and sentinel regular file, respectively.
+    std::array<BY_HANDLE_FILE_INFORMATION, 3> identities{};
+    std::array<unsigned, 3> disposition{}, attributes{};
+    unsigned unidentified = 0;
+    bool openedJunction = false;
+    int Index(const BY_HANDLE_FILE_INFORMATION& info) const noexcept {
+        for (size_t i = 0; i < identities.size(); ++i) {
+            const auto& expected = identities[i];
+            if (info.dwVolumeSerialNumber == expected.dwVolumeSerialNumber &&
+                info.nFileIndexHigh == expected.nFileIndexHigh && info.nFileIndexLow == expected.nFileIndexLow)
+                return int(i);
+        }
+        return -1;
+    }
+};
 struct ObservedFileFailure {
     ObservedFileOp kind = ObservedFileOp::Move;
     fs::path from, to;
@@ -713,6 +730,7 @@ struct ObservedFileFailure {
     DWORD flags = 0;
     DWORD attributesBefore = INVALID_FILE_ATTRIBUTES;
     BY_HANDLE_FILE_INFORMATION fileIdentity{};
+    JunctionObservation* junction = nullptr;
 };
 // One pointer per thread. Other threads see their own null pointer and only
 // forward the real API, so they never read or extend the parent's record.
@@ -766,6 +784,17 @@ BOOL WINAPI ObserveRecoveryDisposition(HANDLE file, FILE_INFO_BY_HANDLE_CLASS ty
     auto* observed = observedFileFailure;
     const DWORD incoming = GetLastError();
     BY_HANDLE_FILE_INFORMATION info{};
+    // Count attempts before forwarding so a rejected mutation is observable.
+    // 21 is FileDispositionInfoEx, not named by all Windows 7 target headers.
+    if (observed && observed->junction && GetCurrentThreadId() == observed->thread &&
+        (type == FileBasicInfo || type == FileDispositionInfo || int(type) == 21)) {
+        auto& junction = *observed->junction;
+        if (!GetFileInformationByHandle(file, &info)) ++junction.unidentified;
+        else if (const int i = junction.Index(info); i >= 0) {
+            if (type == FileBasicInfo) ++junction.attributes[i];
+            else ++junction.disposition[i];
+        }
+    }
     const bool match = observed && observed->kind == ObservedFileOp::Disposition &&
         GetCurrentThreadId() == observed->thread && type == FileDispositionInfo &&
         size == sizeof(FILE_DISPOSITION_INFO) && data && static_cast<const FILE_DISPOSITION_INFO*>(data)->DeleteFile &&
@@ -799,15 +828,24 @@ HANDLE WINAPI ObserveRecoveryOpenForDelete(LPCWSTR path, DWORD access, DWORD sha
         observed->result = file != INVALID_HANDLE_VALUE;
         observed->error = error;
         observed->flags = flags;
+        if (observed->junction && file != INVALID_HANDLE_VALUE) {
+            BY_HANDLE_FILE_INFORMATION info{};
+            observed->junction->openedJunction = GetFileInformationByHandle(file, &info) &&
+                observed->junction->Index(info) == 0;
+        }
     }
     SetLastError(error);
     return file;
 }
 class RecoveryFileProbe {
     bool initialized_ = false, created_ = false, enabled_ = false;
+    bool infoCreated_ = false, infoEnabled_ = false;
     void* api_ = nullptr;
     void Release() noexcept {
         const DWORD error = GetLastError();
+        const auto infoApi = reinterpret_cast<void*>(&SetFileInformationByHandle);
+        if (infoEnabled_) MH_DisableHook(infoApi);
+        if (infoCreated_) MH_RemoveHook(infoApi);
         if (enabled_) MH_DisableHook(api_);
         if (created_) MH_RemoveHook(api_);
         observedFileFailure = nullptr;
@@ -816,11 +854,15 @@ class RecoveryFileProbe {
     }
 public:
     ObservedFileFailure observed;
-    RecoveryFileProbe(ObservedFileOp kind, const fs::path& from, const fs::path& to = fs::path()) {
+    RecoveryFileProbe(ObservedFileOp kind, const fs::path& from, const fs::path& to = fs::path(),
+                      JunctionObservation* junction = nullptr) {
+        Need(!observedFileFailure && (!junction || kind == ObservedFileOp::OpenForDelete),
+             "use one thread-local file observer for the complete recovery attempt");
         observed.kind = kind;
         observed.from = from;
         observed.to = to;
         observed.thread = GetCurrentThreadId();
+        observed.junction = junction;
         try {
             const MH_STATUS initialized = MH_Initialize();
             initialized_ = initialized == MH_OK;
@@ -854,6 +896,15 @@ public:
             observedFileFailure = &observed;
             Need(MH_EnableHook(api_) == MH_OK, "enable the native recovery file-operation observer");
             enabled_ = true;
+            if (junction) {
+                const auto infoApi = reinterpret_cast<void*>(&SetFileInformationByHandle);
+                Need(MH_CreateHook(infoApi, reinterpret_cast<void*>(&ObserveRecoveryDisposition),
+                                   reinterpret_cast<void**>(&realObservedDisposition)) == MH_OK,
+                     "observe protected object metadata in the same recovery attempt");
+                infoCreated_ = true;
+                Need(MH_EnableHook(infoApi) == MH_OK, "enable the protected object metadata observer");
+                infoEnabled_ = true;
+            }
         } catch (...) {
             Release();
             throw;
@@ -1716,7 +1767,184 @@ void RunOriginalExternalEffectConflictCase(const fs::path& directory) {
     std::printf("%s", Read(dir / L"external-effect-conflict.txt").c_str());
     std::puts("PASS SAVE-01 original external rolled-back EMM conflict and two fresh-process retries");
 }
-enum class OriginalNewMainFault { ReadOnly, Replacement };
+enum class OriginalNewMainFault { ReadOnly, Replacement, Junction };
+
+void CheckNewMainJunction(const fs::path& dir, const std::wstring& id, const OriginalJournal& parsed,
+                          const OriginalPublicSnapshot& baseline) {
+    const auto target = dir / L"active.pmm", stage = dir / L"stage.pmm";
+    const OriginalFiles files(target, parsed.saveId);
+    const auto parked = dir / L"evidence-original-newmain.pmm";
+    const auto guardDir = dir / L"sentinel-directory", guardFile = guardDir / L"payload.txt";
+    std::ofstream evidence(dir / L"newmain-junction.txt");
+    Need(bool(evidence), "open owned junction regression evidence");
+    auto app = std::make_unique<MMDApp>();
+    auto state = std::make_unique<MMDAppState>();
+    app->state = *state;
+    app->InitDefaults();
+    const auto prepare = [&] {
+        const bool accepted = plugins::PrepareProjectLoad(app.get(), target.c_str());
+        plugins::CancelProjectLoad(app.get());
+        return accepted;
+    };
+    // Isolate cleanup from the earlier, legitimate history rename. The real
+    // gate restores the public archive chain and stops at our held stage.
+    {
+        Handle held(CreateFileW(files.newMain.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
+        Need(!prepare(), "production rollback reaches the held new-PMM cleanup boundary");
+    }
+    auto expected = CrashExpectation(OriginalDenial::RollbackJournal);
+    expected.chain = Before();
+    CheckOriginalTransaction(target, files, expected, parsed.record, stage, "aligned-before-junction");
+    baseline.Check("aligned-before-junction");
+    baseline.Write(evidence, "public-baseline");
+    for (const auto& level : baseline.levels) for (const auto& member : level)
+        if (member.present)
+            evidence << "public=" << member.path.filename().string() << " sha256=" << Sha256Hex(member.bytes)
+                     << " attributes=" << member.attributes << '\n';
+
+    const DWORD stageAttributes = GetFileAttributesW(files.newMain.c_str());
+    Need(MoveFileExW(files.newMain.c_str(), parked.c_str(), MOVEFILE_WRITE_THROUGH) != FALSE,
+         "preserve original new-PMM bytes inside the fresh fixture");
+    Need(fs::create_directory(guardDir) && fs::create_directory(files.newMain), "create two fresh owned directories");
+    Write(guardFile, "owned sentinel");
+    // Track identities without introducing a sharing denial that could hide
+    // a faulty recovery. Opening with DELETE access alone is non-mutating.
+    constexpr DWORD shareAll = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+    Handle guard(CreateFileW(guardDir.c_str(), FILE_READ_ATTRIBUTES, shareAll, nullptr,
+                             OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+    Handle payload(CreateFileW(guardFile.c_str(), FILE_READ_ATTRIBUTES, shareAll, nullptr,
+                               OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+    BY_HANDLE_FILE_INFORMATION guardInfo{};
+    Need(GetFileInformationByHandle(guard.value, &guardInfo) && !(guardInfo.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT),
+         "pin the regular sentinel directory before creating the link");
+    const auto print = guardDir.native();
+    const auto substitute = L"\\??\\" + print;
+    const size_t subBytes = substitute.size() * sizeof(wchar_t), printBytes = print.size() * sizeof(wchar_t);
+    std::vector<BYTE> point(16 + subBytes + sizeof(wchar_t) + printBytes + sizeof(wchar_t));
+    Need(point.size() <= MAXIMUM_REPARSE_DATA_BUFFER_SIZE, "junction buffer fits NTFS mount point");
+    auto put = [&](size_t at, auto value) { std::memcpy(point.data() + at, &value, sizeof(value)); };
+    put(0, DWORD(IO_REPARSE_TAG_MOUNT_POINT));
+    put(4, WORD(point.size() - 8));
+    put(10, WORD(subBytes));
+    put(12, WORD(subBytes + sizeof(wchar_t)));
+    put(14, WORD(printBytes));
+    std::memcpy(point.data() + 16, substitute.data(), subBytes);
+    std::memcpy(point.data() + 16 + subBytes + sizeof(wchar_t), print.data(), printBytes);
+    {
+        Handle entry(CreateFileW(files.newMain.c_str(), GENERIC_WRITE, 0, nullptr, OPEN_EXISTING,
+                                 FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+        DWORD size = 0;
+        Need(DeviceIoControl(entry.value, FSCTL_SET_REPARSE_POINT, point.data(), DWORD(point.size()),
+                             nullptr, 0, &size, nullptr) != FALSE, "create NTFS junction to the fixture sentinel");
+    }
+    const DWORD linkAttributes = GetFileAttributesW(files.newMain.c_str());
+    const auto checkLink = [&] {
+        Handle entry(CreateFileW(files.newMain.c_str(), FILE_READ_ATTRIBUTES,
+                                 FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+                                 FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+        FILE_ATTRIBUTE_TAG_INFO tag{};
+        Need(GetFileInformationByHandleEx(entry.value, FileAttributeTagInfo, &tag, sizeof(tag)) &&
+             tag.FileAttributes == linkAttributes && tag.ReparseTag == IO_REPARSE_TAG_MOUNT_POINT,
+             "confirm exact native mount-point tag and attributes without following the link");
+        BY_HANDLE_FILE_INFORMATION linkInfo{};
+        Need(GetFileInformationByHandle(entry.value, &linkInfo) != FALSE, "identify the verified junction entry");
+        Handle routed(CreateFileW(files.newMain.c_str(), FILE_READ_ATTRIBUTES,
+                                  FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+                                  FILE_FLAG_BACKUP_SEMANTICS, nullptr));
+        BY_HANDLE_FILE_INFORMATION actual{};
+        Need(GetFileInformationByHandle(routed.value, &actual) && actual.dwVolumeSerialNumber == guardInfo.dwVolumeSerialNumber &&
+             actual.nFileIndexHigh == guardInfo.nFileIndexHigh && actual.nFileIndexLow == guardInfo.nFileIndexLow,
+             "the junction names exactly the separately pinned sentinel directory");
+        return linkInfo;
+    };
+    std::array<BY_HANDLE_FILE_INFORMATION, 3> protectedIds{checkLink(), guardInfo, {}};
+    Need(GetFileInformationByHandle(payload.value, &protectedIds[2]) != FALSE, "identify the sentinel regular file");
+    for (const auto& path : {files.newMain, guardDir, guardFile}) {
+        Handle available(CreateFileW(path.c_str(), DELETE, shareAll, nullptr, OPEN_EXISTING,
+                                     FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+    }
+    {
+        JunctionObservation calibration{protectedIds};
+        RecoveryFileProbe probe(ObservedFileOp::OpenForDelete, files.newMain, {}, &calibration);
+        // These requests cannot delete the file or modify its attributes. Count
+        // attempted calls independently of their OS status on a read handle.
+        FILE_DISPOSITION_INFO keep{FALSE};
+        FILE_BASIC_INFO noChange{};
+        SetFileInformationByHandle(payload.value, FileDispositionInfo, &keep, sizeof(keep));
+        SetFileInformationByHandle(payload.value, FileBasicInfo, &noChange, sizeof(noChange));
+        Need(calibration.disposition[2] == 1 && calibration.attributes[2] == 1 && !calibration.unidentified,
+             "calibrate both counters against the real sentinel handle using non-mutating requests");
+    }
+    std::vector<OriginalPublicMember> regular;
+    for (const auto& path : {files.oldMain, files.oldEffect, files.journal, stage, parked, guardFile}) {
+        OriginalPublicMember member;
+        member.path = path;
+        member.attributes = GetFileAttributesW(path.c_str());
+        Need(member.attributes != INVALID_FILE_ATTRIBUTES &&
+             !(member.attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)), "capture only regular files");
+        member.bytes = Read(path);
+        evidence << "stage=" << path.filename().string() << " sha256=" << Sha256Hex(member.bytes)
+                 << " attributes=" << member.attributes << '\n';
+        regular.push_back(std::move(member));
+    }
+    Need(Read(parked) == freshPmm && GetFileAttributesW(parked.c_str()) == stageAttributes &&
+         Read(files.journal) == parsed.record, "retained stage and journal match the hard-interrupted writer");
+    for (unsigned attempt : {1u, 2u}) {
+        checkLink();
+        JunctionObservation mutation{protectedIds};
+        ObservedFileFailure observation;
+        bool accepted = true;
+        {
+            RecoveryFileProbe probe(ObservedFileOp::OpenForDelete, files.newMain, {}, &mutation);
+            accepted = prepare();
+            observation = probe.observed;
+        }
+        const DWORD flags = FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS;
+        evidence << "attempt=" << attempt << " accepted=" << accepted << " opens=" << observation.calls
+                 << " open_result=" << observation.result << " flags=" << observation.flags
+                 << " link_attributes=" << linkAttributes << " opened_junction=" << mutation.openedJunction
+                 << " disposition_link_dir_file=" << mutation.disposition[0] << ',' << mutation.disposition[1] << ',' << mutation.disposition[2]
+                 << " attributes_link_dir_file=" << mutation.attributes[0] << ',' << mutation.attributes[1] << ',' << mutation.attributes[2]
+                 << " unidentified=" << mutation.unidentified << std::endl;
+        Need(!accepted && observation.calls == 1 && observation.result && (observation.flags & flags) == flags && mutation.openedJunction,
+             "production opened the actual junction itself and refused the project read");
+        const std::array<unsigned, 3> zero{};
+        Need(mutation.disposition == zero && mutation.attributes == zero && !mutation.unidentified,
+             "no disposition or basic information update was attempted on the link, directory or payload");
+        checkLink();
+        baseline.Check("junction-denied");
+        for (const auto& member : regular)
+            Need(GetFileAttributesW(member.path.c_str()) == member.attributes && Read(member.path) == member.bytes,
+                 "denial preserves every stage, journal, caller file and sentinel byte and attribute");
+        Need(!fs::exists(files.tempJournal) && GetFileAttributesW(guardDir.c_str()) == guardInfo.dwFileAttributes,
+             "the temporary journal remains absent and the sentinel directory retains its attributes");
+        CheckOriginalLocksReleased(target, "junction-denied");
+    }
+    checkLink();
+    Need(RemoveDirectoryW(files.newMain.c_str()) != FALSE && !fs::exists(files.newMain),
+         "remove only the checked junction entry");
+    Need(MoveFileExW(parked.c_str(), files.newMain.c_str(), MOVEFILE_WRITE_THROUGH) != FALSE &&
+         GetFileAttributesW(files.newMain.c_str()) == stageAttributes, "restore original owned stage at its recorded path");
+    CheckOriginalTransaction(target, files, expected, parsed.record, stage, "junction-removed");
+    const auto sentinelAttributes = regular.back().attributes;
+    const auto checkRetry = [&](Child& child, unsigned retry) {
+        CheckOriginalRetryEvidence(dir, target, files, Before(), stage, false, child, retry, child.Pid(), evidence);
+        baseline.Check("junction-fresh-retry");
+        Need(Read(guardFile) == "owned sentinel" && GetFileAttributesW(guardFile.c_str()) == sentinelAttributes &&
+             GetFileAttributesW(guardDir.c_str()) == guardInfo.dwFileAttributes, "fresh recovery preserves sentinel and directory");
+    };
+    Child first(L"--original-version-crash-recover", dir, id);
+    checkRetry(first, 1);
+    Child second(L"--original-version-crash-recover", dir, id);
+    Need(first.Pid() && second.Pid() && first.Pid() != second.Pid(), "use independent recovery processes");
+    checkRetry(second, 2);
+    evidence << "PASS junction denied_attempts=2 fresh_processes=2 recoveries_per_process=2 "
+                "public_generations_exact=1 journal_unchanged_at_refusal=1 sentinel_intact=1\n";
+    evidence.close();
+    Need(!evidence.fail(), "flush junction recovery evidence");
+    std::puts("PASS SAVE-01 original junction refusal and two fresh-process retries");
+}
 
 // Both faults start at the same real schema-3 rollback point. The observer
 // forwards the disposition call on the exact new-PMM file handle.
@@ -1749,7 +1977,7 @@ void RunOriginalNewMainCleanupCase(const fs::path& directory, OriginalNewMainFau
     const auto crashed = CrashExpectation(OriginalDenial::RollbackJournal);
     CheckOriginalTransaction(target, files, crashed, parsed.record, stage, "paused-writer");
     writer.Interrupt();
-    Need(writer.Join(replaced ? "newmain-replacement-writer-killed" : "newmain-readonly-writer-killed") == killed,
+    Need(writer.Join("newmain-cleanup-writer-killed") == killed,
          "owned writer was hard-interrupted");
     CheckOriginalTransaction(target, files, crashed, parsed.record, stage, "interrupted-writer");
     CheckOriginalLocksReleased(target, "interrupted-writer");
@@ -1757,6 +1985,10 @@ void RunOriginalNewMainCleanupCase(const fs::path& directory, OriginalNewMainFau
     Need(savedAttributes != INVALID_FILE_ATTRIBUTES &&
          !(savedAttributes & (FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)),
          "new-PMM stage starts as a writable regular file");
+    if (fault == OriginalNewMainFault::Junction) {
+        CheckNewMainJunction(dir, id, parsed, baseline);
+        return;
+    }
     struct RestoreOwnedAttributes {
         fs::path path;
         DWORD saved;
@@ -1916,6 +2148,7 @@ int Run(const fs::path& directory) {
     RunOriginalExternalEffectConflictCase(root/L"external-effect-replaced");
     RunOriginalReadOnlyNewMainCase(root/L"readonly-newmain-cleanup");
     RunOriginalReplacedNewMainCase(root/L"external-newmain-replaced");
+    RunOriginalNewMainCleanupCase(root/L"junction-newmain", OriginalNewMainFault::Junction);
     return 0;
 }
 int Dispatch(int argc, wchar_t** argv) {
@@ -1926,13 +2159,17 @@ int Dispatch(int argc, wchar_t** argv) {
         if (argc == 3 && mode == L"--original-version-forward-crash-only") { RunForwardRecoveryCase(argv[2]);return 0; }
         if (argc == 3 && mode == L"--original-version-readonly-newmain-only") { RunOriginalReadOnlyNewMainCase(argv[2]);return 0; }
         if (argc == 3 && mode == L"--original-version-replaced-newmain-only") { RunOriginalReplacedNewMainCase(argv[2]);return 0; }
+        if (argc == 3 && mode == L"--original-version-junction-newmain-only") {
+            RunOriginalNewMainCleanupCase(argv[2], OriginalNewMainFault::Junction); return 0;
+        }
         Need(argc == 4 && (mode == L"--original-version-crash-write" || mode == L"--original-version-crash-write-published" ||
                           mode == L"--original-version-crash-write-recovery" || mode == L"--original-version-crash-recover" ||
                           mode == L"--original-version-crash-write-forward" ||
                           mode == L"--original-version-crash-recover-forward-first" || mode == L"--original-version-crash-recover-forward-second" ||
                           mode == L"--original-version-crash-recover-interrupt"),
              "usage: --original-version-crash-only, --original-version-forward-crash-only, "
-             "--original-version-readonly-newmain-only or --original-version-replaced-newmain-only <new-directory>");
+             "--original-version-readonly-newmain-only, --original-version-replaced-newmain-only or "
+             "--original-version-junction-newmain-only <new-directory>");
         const std::wstring id = argv[3];
         Need(id.size() == 32 && id.find_first_not_of(L"0123456789abcdef") == id.npos, "validate child nonce");
         const auto dir = fs::absolute(argv[2]).lexically_normal();

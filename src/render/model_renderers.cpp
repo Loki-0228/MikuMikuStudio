@@ -3149,7 +3149,12 @@ static bool RenderShadowMapImpl(MMDApp* app, const float frameMatrix[16], bool c
     const HRESULT depthSet=device->SetDepthStencilSurface(depth);
     if(FAILED(targetSet)||FAILED(depthSet))return false;
     constexpr DWORD shadowClearFlags = D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER;
-    if (FAILED(plugins::ClearDx9Offscreen(app, device, 0, nullptr, shadowClearFlags, 0xFFFFFFFFu, 1.0f, 0)))
+#if !MMD_ORIGINAL_PROFILE
+    const auto clearResult = plugins::ClearDx9Offscreen(app, device, 0, nullptr, shadowClearFlags, 0xFFFFFFFFu, 1.0f, 0);
+#else
+    const auto clearResult = device->Clear(0, nullptr, shadowClearFlags, 0xFFFFFFFFu, 1.0f, 0);
+#endif
+    if (FAILED(clearResult))
         return false;
     device->SetTexture(0, nullptr);
     D3DVIEWPORT9 shadowViewport{0, 0, width, height, 0.0f, 1.0f};

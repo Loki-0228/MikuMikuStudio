@@ -584,7 +584,7 @@ std::vector<Adapter> EnumerateAdapters(){return {};}
 bool Skinning::Initialize(bool,std::uint64_t){return false;}
 bool Skinning::ReleaseWorkingBuffers(){return true;}
 bool Skinning::Submit(const std::vector<Vertex>&,const std::vector<Bone>&,
-                      const std::vector<Material>&,Parameters,Ticket&){return false;}
+                      const std::vector<Material>&,Parameters,Ticket&,ID3D12QueryHeap*,unsigned){return false;}
 bool Skinning::SubmitAndReadback(const std::vector<Vertex>&,const std::vector<Bone>&,
                                  const std::vector<Material>&,Parameters,
                                  std::vector<Output>&,Ticket*){return false;}

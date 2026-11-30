@@ -286,8 +286,8 @@
 #include "../plugins/native_history_commands.hpp"
 #include "../plugins/native_object_commands.hpp"
 #include "mikumikustudio/runtime_log.hpp"
-#include "mikumikustudio/test_window_mode.hpp"
 #endif
+#include "mikumikustudio/test_window_mode.hpp"
 #include "mikumikustudio/ui_language.hpp"
 #include "mikumikustudio/plugin_storage.hpp"
 
