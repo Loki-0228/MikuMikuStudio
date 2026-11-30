@@ -17,6 +17,8 @@
 namespace mikumikustudio {
 namespace kfa {
 
+void ClearNativeKeySelection(mdl::ModelRecord& model);
+
 // Capture native VMD import history before keys or selection marks change.
 bool BeginVmdImportUndo(unsigned char* model, int frame, std::uint32_t boneCount,
                         bool morph, bool display, bool authoredMorph);

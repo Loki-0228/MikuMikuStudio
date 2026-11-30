@@ -194,6 +194,22 @@ void MorphRegistrationGrowthAndFailures() {
         "insufficient actual record budget refuses registration without consuming another journal's redo");
 }
 void MorphRegistrationStaleChecks() {
+    {
+        MorphKeyFixture f;
+        MorphKeySeed(f.first);
+        f.app->CurrentFrame() = 8;
+        std::shared_ptr<plugins::HistoryChange> change;
+        Check(plugins::PlanMorphRegistration(*f.app, 0, 1, 8, change, true) == MMS_OK && change,
+            "ordinary morph button planned an insertion");
+        std::unique_ptr<plugins::SharedHistory::NativeTransaction> tx;
+        Check(f.history.PrepareNative("button registration", change, tx) == MMS_OK && tx,
+            "ordinary button prepared its immediate transaction");
+        f.first.m->boneKeys[30].allocated = 1;
+        const auto changed = f.first.Digest();
+        Check(f.history.CommitNative(std::move(tx)) == MMS_E_STALE &&
+            f.first.Digest() == changed && f.history.UndoCount() == 0,
+            "final button validation detects an unrelated orphan selection before publishing");
+    }
     for(unsigned kind=0;kind<7;++kind) {
         MorphKeyFixture f;MorphKeySeed(f.first);f.app->CurrentFrame()=8;
         auto change=MorphRegistrationPlan(f,1,20);std::unique_ptr<plugins::PreparedHistoryChange> candidate;
@@ -216,7 +232,8 @@ void MorphRegistrationStaleChecks() {
         "PMD base morph remains excluded from current-value registration");
     for(int morph:{-1,3})Check(plugins::PlanMorphRegistration(*f.app,0,morph,10,change)==MMS_E_ARGUMENT&&!change,
         "invalid morph index is rejected before native access");
-    Check(plugins::PlanMorphRegistration(*f.app,0,1,-1,change)==MMS_E_ARGUMENT&&!change,"negative morph key frame rejected");
+    Check(plugins::PlanMorphRegistration(*f.app,0,1,frame_limits::minimum-1,change)==MMS_E_ARGUMENT&&!change,
+        "morph registration rejects a frame below the signed timeline limit");
     f.app->PlaybackActive()=1;
     Check(plugins::PlanMorphRegistration(*f.app,0,1,10,change)==MMS_E_NOT_READY&&!change,"playback refuses private morph registration");
     f.app->PlaybackActive()=0;f.app->state.recordPlaybackStartPending=true;
@@ -228,6 +245,49 @@ void MorphRegistrationStaleChecks() {
     MorphKeySeed(f.first);f.first.m->morphKeys[5].next=5;const auto badHole=f.first.Digest();
     Check(plugins::PlanMorphRegistration(*f.app,0,1,90,change)==MMS_E_ARGUMENT&&!change&&f.first.Digest()==badHole,
         "native append with a corrupt recycled slot is safely rejected before publication");
+}
+void MorphRegistrationSingleNegativeKey() {
+    for (const int morph : {0, 2}) {
+        MorphKeyFixture f;
+        MorphKeySeed(f.first);
+        // PMX permits the first real morph at zero. PMD reserves zero for base.
+        const bool pmx = morph == 0;
+        f.first.m->physicsMode = pmx ? 2 : 0;
+        const int frame = pmx ? frame_limits::minimum : -7;
+        f.app->CurrentFrame() = frame;
+        plugins::NativePoseTestBinding binding(*f.app, f.history);
+        std::shared_ptr<plugins::HistoryChange> change;
+        if (!pmx) {
+            Check(plugins::PlanMorphRegistration(*f.app, 0, 0, frame, change) == MMS_E_NOT_READY && !change,
+                "a negative PMD registration also excludes the base morph");
+        }
+
+        using Key = negative_frames::RegisteredMorphKey;
+        const auto keys = [&] {
+            std::vector<Key> rows;
+            negative_frames::VisitRegisteredMorphKeys(*f.app, f.first.raw(), &rows,
+                [](void* target, const Key& key) { static_cast<std::vector<Key>*>(target)->push_back(key); });
+            return rows;
+        };
+        const auto oneKeyAt = [&](float weight) {
+            const auto rows = keys();
+            return rows.size() == 1 && rows[0].morph == morph && rows[0].frame == frame &&
+                rows[0].weight == weight && rows[0].selected;
+        };
+        f.firstMorphs[morph].value = .25f;
+        MorphRegistrationCommit(f, MorphRegistrationPlan(f, morph, frame));
+        Check(oneKeyAt(.25f), "a single negative registration selects exactly the requested morph key");
+        f.firstMorphs[morph].value = .75f;
+        MorphRegistrationCommit(f, MorphRegistrationPlan(f, morph, frame));
+        Check(oneKeyAt(.75f), "registering again overwrites the same negative morph key");
+        f.app->CurrentFrame() = 12;
+        Check(f.history.History(false) == MMS_OK && oneKeyAt(.25f), "undo restores the previous signed weight");
+        Check(f.history.History(false) == MMS_OK && keys().empty(), "undo removes the initial signed key");
+        Check(f.history.History(true) == MMS_OK && oneKeyAt(.25f), "redo restores the single signed key");
+        Check(f.history.History(true) == MMS_OK && oneKeyAt(.75f) && f.app->CurrentFrame() == 12,
+            "redo restores the overwritten weight without seeking");
+        negative_frames::Reset(f.app.get());
+    }
 }
 void MorphRegistrationSignedReplayChecks() {
     MorphKeyFixture f;
@@ -299,6 +359,7 @@ void NativeMorphRegistrationChecks() {
     std::puts("  morph registration: cancellable pool growth");MorphGrowthTokenChecks();
     std::puts("  morph registration: growth allocation failures and budget");MorphRegistrationGrowthAndFailures();
     std::puts("  morph registration: stale and malformed input");MorphRegistrationStaleChecks();
+    std::puts("  morph registration: single negative PMX and PMD keys");MorphRegistrationSingleNegativeKey();
     std::puts("  morph registration: signed replay and negative source generation");MorphRegistrationSignedReplayChecks();
     std::puts("  morph registration: shared cross-model ordering");MorphRegistrationCrossModel();
     std::puts("  morph registration: complete selection replay");MorphRegistrationSelectionReplay();

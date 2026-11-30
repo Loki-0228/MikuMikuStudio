@@ -21,6 +21,9 @@
 #include "mikumikustudio/model.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
 #include "mikumikustudio/panel_controls.hpp"
+#if !MMD_ORIGINAL_PROFILE
+#include "../plugins/native_history_commands.hpp"
+#endif
 
 namespace mikumikustudio {
 
@@ -88,6 +91,7 @@ void RefreshFrameContext(MMDApp* app) {
         const auto frame=app->CurrentFrame();app->CurrentFrame()=0;RefreshFrameContext(app);app->CurrentFrame()=frame;
         negative_frames::EvaluateGlobals(app,frame);
         SyncSelfShadowControls(app);
+        negative_frames::RefreshControls(app);
         return;
     }
     const HWND hwnd = static_cast<HWND>(app->Hwnd());
@@ -136,6 +140,9 @@ void RefreshFrameContext(MMDApp* app) {
 
     RefreshLightPanel(app);
     RefreshSelfShadowPanel(app);
+#if !MMD_ORIGINAL_PROFILE
+    if (plugins::RefreshTimelineHistoryButtons(*app)) return;
+#endif
     EnableWindow(GetDlgItem(hwnd, panel::kUndoButton), TRUE);
     EnableWindow(GetDlgItem(hwnd, panel::kRedoButton), FALSE);
 }

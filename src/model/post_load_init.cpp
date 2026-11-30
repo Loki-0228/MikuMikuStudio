@@ -172,12 +172,14 @@ void PostLoadInit(unsigned char* m) {
     HWND frameCombo = Dlg(m, 434);
     SendMessage(frameCombo, CB_RESETCONTENT, 0, 0);
     const bool chinese = g_Block != nullptr && g_Block->EnglishUI() == 2;
+    const auto addItem = [&](const wchar_t* name, unsigned item) {
+        const auto row = SendMessageW(frameCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(name));
+        if (row != CB_ERR && row != CB_ERRSPACE)
+            SendMessageW(frameCombo, CB_SETITEMDATA, row, item);
+    };
     const auto addScope = [&](FrameScope scope, const wchar_t* english,
                               const wchar_t* japanese, const wchar_t* zh) {
-        const auto row = SendMessageW(frameCombo, CB_ADDSTRING, 0,
-            reinterpret_cast<LPARAM>(chinese ? zh : useEnglishNames ? english : japanese));
-        if (row != CB_ERR && row != CB_ERRSPACE)
-            SendMessageW(frameCombo, CB_SETITEMDATA, row, static_cast<LPARAM>(scope));
+        addItem(chinese ? zh : useEnglishNames ? english : japanese, FrameTrackItem(scope, 0));
     };
     char buf[256];
     if (std::memcmp(model->name, kDummyBoneName, 13) == 0) {
@@ -190,14 +192,22 @@ void PostLoadInit(unsigned char* m) {
                 sprintf_s(buf, 0x100, "bone%02d", i);
             else
                 sprintf_s(buf, 0x100, kJpBoneFmt, i);
-            AddLegacyName(frameCombo, buf);
+            const auto name = text_encoding::Display(buf);
+            unsigned item = FrameTrackItem(FrameScope::NamedTrack, 0);
+            for (unsigned bone = 0; bones && bone < model->boneCount; ++bone) {
+                if (text_encoding::BoneLabel(bones[bone], useEnglishNames) == name) {
+                    item = FrameTrackItem(FrameScope::Bone, bone);
+                    break;
+                }
+            }
+            addItem(name.c_str(), item);
         }
     } else {
         addScope(FrameScope::AllFrames, L"All frame", kJpAllFrame, L"全部帧");
         if (bones != nullptr && model->displayRootBone >= 0 &&
             static_cast<std::uint32_t>(model->displayRootBone) < model->boneCount) {
             const auto rootName = text_encoding::BoneLabel(bones[model->displayRootBone], useEnglishNames);
-            SendMessageW(frameCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(rootName.c_str()));
+            addItem(rootName.c_str(), FrameTrackItem(FrameScope::Bone, unsigned(model->displayRootBone)));
         }
         addScope(FrameScope::Display, L"disp/IK/OP", kJpDispIkOp, L"显示·IK·外亲");
         addScope(FrameScope::SelectedBones, L"Sel Bone", kJpSelBone, L"选中骨骼");
@@ -205,16 +215,18 @@ void PostLoadInit(unsigned char* m) {
         addScope(FrameScope::AllMorphs, L"All facial", kJpAllFacial, L"全部表情");
         const auto* groups = model->displayFrames;
         for (std::uint32_t g = 0; g < mikumikustudio::mdl::FacialFrameCount(*model); ++g) {
-            if (!model->morphs || mikumikustudio::mdl::FrameTargetIndex(groups[g]) >= model->morphCount) continue;
-            const auto name = text_encoding::MorphLabel(model->morphs[mikumikustudio::mdl::FrameTargetIndex(groups[g])], useEnglishNames);
-            SendMessageW(frameCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(name.c_str()));
+            const auto morph = mdl::FrameTargetIndex(groups[g]);
+            if (!model->morphs || morph >= model->morphCount) continue;
+            const auto name = text_encoding::MorphLabel(model->morphs[morph], useEnglishNames);
+            addItem(name.c_str(), FrameTrackItem(FrameScope::Morph, morph));
         }
         addScope(FrameScope::AllBones, L"All bone", kJpAllBone, L"全部骨骼");
         const auto* frames = static_cast<const mdl::FrameGroup*>(model->rbGroups);
         for (std::uint32_t f = 0; f < model->rigidBodyCount; ++f) {
-            if (!bones || mikumikustudio::mdl::FrameTargetIndex(frames[f]) >= model->boneCount) continue;
-            const auto name = text_encoding::BoneLabel(bones[mikumikustudio::mdl::FrameTargetIndex(frames[f])], useEnglishNames);
-            SendMessageW(frameCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(name.c_str()));
+            const auto bone = mdl::FrameTargetIndex(frames[f]);
+            if (!bones || bone >= model->boneCount) continue;
+            const auto name = text_encoding::BoneLabel(bones[bone], useEnglishNames);
+            addItem(name.c_str(), FrameTrackItem(FrameScope::Bone, bone));
         }
     }
     SendMessageA(frameCombo, CB_SETCURSEL,

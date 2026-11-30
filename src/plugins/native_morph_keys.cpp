@@ -297,6 +297,7 @@ struct MorphRegistration final : HistoryChange, std::enable_shared_from_this<Mor
     std::size_t capacity, boneCapacity, displayCapacity;
     std::vector<RegistrationPatch> patches;
     std::vector<RegistrationFlag> boneFlags, displayFlags;
+    bool commitImmediately = false;
     std::uint32_t maxBefore, maxAfter, lastBefore, lastAfter;
     int search, playheadBefore;
     bool published = false;
@@ -336,21 +337,27 @@ struct MorphRegistration final : HistoryChange, std::enable_shared_from_this<Mor
         const auto& m = *mdl::Mdl(model);
         if (mdl::MorphKeyCapacity(m.morphKeys) != capacity || mdl::BoneKeyCapacity(m.boneKeys) != boneCapacity ||
             mdl::KeyPoolCapacity(m.displayKeys) != displayCapacity) return false;
-        std::size_t patch = 0, bone = 0, display = 0;
-        for (std::size_t slot = 0; slot < capacity; ++slot) {
-            while (patch < patches.size() && patches[patch].key.slot < slot) ++patch;
-            const auto mark = patch < patches.size() && patches[patch].key.slot == slot ? patches[patch].key.before.allocated : 0;
-            if (m.morphKeys[slot].allocated != mark) return false;
+        std::size_t markedMorphs = 0;
+        for (const auto& patch : patches) {
+            const auto mark = patch.key.before.allocated;
+            if (!mark) continue;
+            if (m.morphKeys[patch.key.slot].allocated != mark) return false;
+            ++markedMorphs;
         }
-        for (std::size_t slot = 0; slot < boneCapacity; ++slot) {
-            const auto mark = bone < boneFlags.size() && boneFlags[bone].slot == slot ? boneFlags[bone++].before : 0;
-            if (m.boneKeys[slot].allocated != mark) return false;
-        }
-        for (std::size_t slot = 0; slot < displayCapacity; ++slot) {
-            const auto mark = display < displayFlags.size() && displayFlags[display].slot == slot ? displayFlags[display++].before : 0;
-            if (m.displayKeys[slot].allocated != mark) return false;
-        }
-        return true;
+        for (const auto& flag : boneFlags)
+            if (m.boneKeys[flag.slot].allocated != flag.before) return false;
+        for (const auto& flag : displayFlags)
+            if (m.displayKeys[flag.slot].allocated != flag.before) return false;
+        // The sparse entries account for every original nonzero mark. Count
+        // the live marks as well to catch a selection in any other slot.
+        const auto countMarks = [](const auto* keys, std::size_t length) {
+            std::size_t result = 0;
+            for (std::size_t i = 0; i < length; ++i) result += keys[i].allocated != 0;
+            return result;
+        };
+        return countMarks(m.morphKeys, capacity) == markedMorphs &&
+            countMarks(m.boneKeys, boneCapacity) == boneFlags.size() &&
+            countMarks(m.displayKeys, displayCapacity) == displayFlags.size();
     }
     struct Candidate final : PreparedHistoryChange {
         std::shared_ptr<MorphRegistration> source;
@@ -388,7 +395,8 @@ struct MorphRegistration final : HistoryChange, std::enable_shared_from_this<Mor
                 return forward ? &found->key.after : &found->key.before;
             return slot < capacity ? &pool[slot] : nullptr;
         }
-        bool IsCurrent() const noexcept override {
+        bool IsCurrent() const noexcept override { return MatchesInputs(true); }
+        bool MatchesInputs(bool checkInitialMarks) const noexcept {
             if (consumed || !source->Structure() || first == source->published || !growth || !growth->IsCurrent() ||
                 source->app.CurrentFrame() != frame || (negative && !negative->IsCurrent()) ||
                 (signedMorphs && !signedMorphs->IsCurrent())) return false;
@@ -407,22 +415,29 @@ struct MorphRegistration final : HistoryChange, std::enable_shared_from_this<Mor
             }
             for (const auto& dependency : dependencies)
                 if (!SameKey(dependency.key, pool[dependency.slot], true)) return false;
+            if (first && checkInitialMarks && !source->InitialMarksCurrent()) return false;
             for (std::size_t i = 0; i < morphMarks.size(); ++i) if (pool[i].allocated != morphMarks[i]) return false;
             for (std::size_t i = 0; i < boneMarks.size(); ++i) if (bones[i].allocated != boneMarks[i]) return false;
             for (std::size_t i = 0; i < displayMarks.size(); ++i) if (displays[i].allocated != displayMarks[i]) return false;
             return morph_curve::LayersUnchanged(source->model, layers);
         }
         void Publish() noexcept override {
-            if (!IsCurrent() || !growth->Publish()) std::terminate();
+            if (!IsCurrent()) std::terminate();
+            PublishValidated();
+        }
+        void PublishValidated() noexcept override {
+            if (!growth->Publish()) std::terminate();
             auto& m = *mdl::Mdl(source->model);
             // Match display registration's complete selection snapshot over
             // the pools captured by this record. Sparse flags retain nonzero
             // values, but newly selected originally-zero slots must also clear.
             // Later unrelated growth tails remain outside this record; its own
             // newly inserted slot is restored by the data patch below.
-            for (std::size_t i = 0; i < source->capacity; ++i) m.morphKeys[i].allocated = 0;
-            for (std::size_t i = 0; i < source->boneCapacity; ++i) bones[i].allocated = 0;
-            for (std::size_t i = 0; i < source->displayCapacity; ++i) displays[i].allocated = 0;
+            if (!first) {
+                for (std::size_t i = 0; i < source->capacity; ++i) m.morphKeys[i].allocated = 0;
+                for (std::size_t i = 0; i < source->boneCapacity; ++i) bones[i].allocated = 0;
+                for (std::size_t i = 0; i < source->displayCapacity; ++i) displays[i].allocated = 0;
+            }
             for (const auto& patch : source->patches) {
                 const auto& target = forward ? patch.key.after : patch.key.before;
                 if (patch.data) m.morphKeys[patch.key.slot] = target;
@@ -444,7 +459,7 @@ struct MorphRegistration final : HistoryChange, std::enable_shared_from_this<Mor
     MmsResult Prepare(bool forward, std::unique_ptr<PreparedHistoryChange>& out) override {
         out.reset();
         if (!Structure()) return MMS_E_STALE;
-        if (!published && (!forward || app.CurrentFrame() != playheadBefore || !ValuesCurrent() || !InitialMarksCurrent()))
+        if (!published && (!forward || app.CurrentFrame() != playheadBefore || !ValuesCurrent()))
             return MMS_E_STALE;
         if (app.CurrentFrame() < frame_limits::minimum || app.CurrentFrame() > frame_limits::maximum) return MMS_E_ARGUMENT;
         return Boundary([&]() -> MmsResult {
@@ -459,12 +474,14 @@ struct MorphRegistration final : HistoryChange, std::enable_shared_from_this<Mor
                 if (patch.data && !SameKey(live, forward ? patch.key.before : patch.key.after, false)) return MMS_E_STALE;
                 candidate->current.push_back(live); needed = (std::max)(needed, std::uint64_t(patch.key.slot) + 1);
             }
-            candidate->morphMarks.reserve(candidate->capacity);
-            candidate->boneMarks.reserve(candidate->boneCapacity);
-            candidate->displayMarks.reserve(candidate->displayCapacity);
-            for (std::size_t i = 0; i < candidate->capacity; ++i) candidate->morphMarks.push_back(m.morphKeys[i].allocated);
-            for (std::size_t i = 0; i < candidate->boneCapacity; ++i) candidate->boneMarks.push_back(m.boneKeys[i].allocated);
-            for (std::size_t i = 0; i < candidate->displayCapacity; ++i) candidate->displayMarks.push_back(m.displayKeys[i].allocated);
+            if (!candidate->first) {
+                candidate->morphMarks.reserve(candidate->capacity);
+                candidate->boneMarks.reserve(candidate->boneCapacity);
+                candidate->displayMarks.reserve(candidate->displayCapacity);
+                for (std::size_t i = 0; i < candidate->capacity; ++i) candidate->morphMarks.push_back(m.morphKeys[i].allocated);
+                for (std::size_t i = 0; i < candidate->boneCapacity; ++i) candidate->boneMarks.push_back(m.boneKeys[i].allocated);
+                for (std::size_t i = 0; i < candidate->displayCapacity; ++i) candidate->displayMarks.push_back(m.displayKeys[i].allocated);
+            }
             if (!mdl::MorphKeyPoolGrowth::Prepare(m, needed, candidate->growth)) return MMS_E_MEMORY;
             std::string error;
             if (!morph_curve::CaptureLayers(model, candidate->layers, error)) return MMS_E_ARGUMENT;
@@ -506,7 +523,10 @@ struct MorphRegistration final : HistoryChange, std::enable_shared_from_this<Mor
                     if (!morph_curve::SampleLayersTarget(candidate->layers, view, int(targets[i].rule.morph),
                         candidate->frame, candidate->weights[i].after, error)) return MMS_E_ARGUMENT;
             }
-            if (!candidate->IsCurrent()) return MMS_E_STALE;
+            // The ordinary button prepares and commits in one message handler.
+            // CommitNative checks all selection marks before writing. A caller
+            // keeping a plan for later also checks the marks during preparation.
+            if (!candidate->MatchesInputs(!commitImmediately)) return MMS_E_STALE;
             out = std::move(candidate); return MMS_OK;
         });
     }
@@ -826,7 +846,7 @@ struct MorphPaste final : HistoryChange, std::enable_shared_from_this<MorphPaste
 };
 }
 static MmsResult PlanMorphRegistrationRange(MMDApp& app, unsigned slot, unsigned first, unsigned end,
-    int frame, std::shared_ptr<HistoryChange>& out) noexcept {
+    int frame, std::shared_ptr<HistoryChange>& out, bool commitImmediately = false) noexcept {
     out.reset();
     if (frame < frame_limits::minimum || frame > frame_limits::maximum) return MMS_E_ARGUMENT;
     if (slot >= kModelSlotCount || !app.ModelSlot(slot) || app.PlaybackActive() || app.FrameStepPlayback() ||
@@ -842,6 +862,7 @@ static MmsResult PlanMorphRegistrationRange(MMDApp& app, unsigned slot, unsigned
         Chains(m, owners);
         const auto capacity = mdl::MorphKeyCapacity(m.morphKeys);
         auto change = std::make_shared<MorphRegistration>(app, slot);
+        change->commitImmediately = commitImmediately;
         change->targets.reserve(end - first);
         for (unsigned index = first; index < end; ++index) {
             const auto& morph = m.morphs[index];
@@ -925,10 +946,10 @@ static MmsResult PlanMorphRegistrationRange(MMDApp& app, unsigned slot, unsigned
     });
 }
 MmsResult PlanMorphRegistration(MMDApp& app, unsigned slot, int morph, int frame,
-    std::shared_ptr<HistoryChange>& out) noexcept {
+    std::shared_ptr<HistoryChange>& out, bool commitImmediately) noexcept {
     out.reset();
-    if (morph < 0 || frame < 0) return MMS_E_ARGUMENT;
-    return PlanMorphRegistrationRange(app, slot, unsigned(morph), unsigned(morph) + 1, frame, out);
+    if (morph < 0) return MMS_E_ARGUMENT;
+    return PlanMorphRegistrationRange(app, slot, unsigned(morph), unsigned(morph) + 1, frame, out, commitImmediately);
 }
 MmsResult PlanAllMorphRegistration(MMDApp& app, unsigned slot, std::shared_ptr<HistoryChange>& out) noexcept {
     out.reset();

@@ -172,7 +172,7 @@ void DrawBandList(MMDApp* app, HDC panel, HDC icons, Key* keys,
 
 }  // namespace
 
-void PanelPaint(MMDApp* app) {
+static void PaintTimelinePanel(MMDApp* app, bool refreshView) {
     RECT client{};
     GetClientRect(app->MainWindow(), &client);
     const auto layout = MainPanelLayout(app, client.bottom);
@@ -235,56 +235,54 @@ void PanelPaint(MMDApp* app) {
     // --- 3. row labels + grid lines (0x414812) -----------------------------
     const int rows = layout.FrameColumns(app->SidebarWidth());
     if (rows > 0) {
-        char label[0x100];
-        char sel[0x100];
+        // Reuse the font and pen across the ruler instead of allocating
+        // GDI objects for each frame label and grid line.
+        const auto font = CreateFontA(-12, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, SHIFTJIS_CHARSET,
+            OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, DEFAULT_QUALITY, DEFAULT_PITCH,
+            app->EnglishUI() ? "Arial" : "MS PGothic");
+        const auto previousFont = font ? SelectObject(panel, font) : nullptr;
+        const auto previousPen = SelectObject(panel, GetStockObject(DC_PEN));
+        const auto previousPenColor = GetDCPenColor(panel);
+        const auto previousTextColor = GetTextColor(panel);
+        const auto previousBackground = SetBkMode(panel, TRANSPARENT);
+        const auto drawLabel = [&](int frame, int x, COLORREF color) {
+            if (!previousFont || previousFont == HGDI_ERROR) return;
+            char label[16];
+            const auto length = sprintf_s(label, "%-4d", frame);
+            SetTextColor(panel, color);
+            TextOutA(panel, x - 3, 3, label, length);
+        };
+
         const int playbackFps = app->PlaybackTiming().playbackFps;
         int x = kGridX0;
         for (int idx = 0; idx < rows; ++idx) {
-            const auto wideFrame=std::int64_t(scroll)+idx;
-            if(wideFrame>frame_limits::maximum)continue;
-            const std::int32_t n = static_cast<std::int32_t>(wideFrame);
+            const auto wideFrame = std::int64_t(scroll) + idx;
+            if (wideFrame > frame_limits::maximum) break;
+            const auto n = static_cast<std::int32_t>(wideFrame);
             COLORREF color;
-            if (n == app->state.currentFrame) {
-                sprintf_s(sel, sizeof(sel), "%-4d", n);
-                // 0xA0650..+2 are the R/G/B bytes of themeColors[30] (the
-                // selected-row colour); the G/B reads take the byte view of
-                // the COLORREF instead of raw offsets, whose +1/+2 bytes do
-                // not translate on x64.
-                DrawGlyph(app, sel, panel, 12, x - 3, 3,
-                          app->state.themeColors[30],
-                          reinterpret_cast<const unsigned char*>(
-                              &app->state.themeColors[30])[1],
-                          reinterpret_cast<const unsigned char*>(
-                              &app->state.themeColors[30])[2], 1);
-                color = static_cast<COLORREF>(
-                    app->state.themeColors[30]);
+            if (n == app->CurrentFrame()) {
+                color = app->state.themeColors[30];
+                drawLabel(n, x, color);
             } else if (timeline_ruler::IsSecond(n, playbackFps)) {
                 color = app->ThemeColor(UiThemeColor::Accent);
-                if (timeline_ruler::Label(n, playbackFps)) {
-                    sprintf_s(label, sizeof(label), "%-4d", n);
-                    DrawGlyph(app, label, panel, 12, x - 3, 3,
-                              GetRValue(color), GetGValue(color), GetBValue(color), 1);
-                }
-            } else if (!timeline_ruler::Label(n, playbackFps)) {
-                color = static_cast<COLORREF>(
-                    app->state.themeColors[32]);
+                if (timeline_ruler::Label(n, playbackFps)) drawLabel(n, x, color);
+            } else if (timeline_ruler::Label(n, playbackFps)) {
+                color = app->state.themeColors[31];
+                drawLabel(n, x, app->state.themeColors[33]);
             } else {
-                sprintf_s(label, sizeof(label), "%-4d", n);
-                DrawGlyph(app, label, panel, 12, x - 3, 3,
-                          app->state.themeColors[33],
-                          reinterpret_cast<const unsigned char*>(&app->state.themeColors[33])[1],
-                          reinterpret_cast<const unsigned char*>(&app->state.themeColors[33])[2], 1);
-                color = static_cast<COLORREF>(
-                    app->state.themeColors[31]);
+                color = app->state.themeColors[32];
             }
-            HPEN line = CreatePen(PS_SOLID, 1, color);
-            SelectObject(panel, line);
+            SetDCPenColor(panel, color);
             MoveToEx(panel, x, kGridTopY, nullptr);
             LineTo(panel, x, listH);
-            SelectObject(panel, oldPen);
-            DeleteObject(line);
             x += kRowH;
         }
+        SetDCPenColor(panel, previousPenColor);
+        SelectObject(panel, previousPen);
+        SetTextColor(panel, previousTextColor);
+        SetBkMode(panel, previousBackground);
+        if (previousFont && previousFont != HGDI_ERROR) SelectObject(panel, previousFont);
+        if (font) DeleteObject(font);
     }
 
     // --- 4. clear the hit maps (0x414986 / 0x4149CB) -----------------------
@@ -398,7 +396,8 @@ void PanelPaint(MMDApp* app) {
         DeleteDC(icons);
         // Restoring editor layout after isolated sampling must not evaluate
         // scale transforms or replace authored readouts through this tail.
-        if(!FrameEditorViewportRebuilding(app)&&!negative_frames::BoundDragActive(app))PostViewRefresh(app);
+        if (refreshView && !FrameEditorViewportRebuilding(app) && !negative_frames::BoundDragActive(app))
+            PostViewRefresh(app);
         rc.bottom = layout.timelineBottom;
         rc.left = layout.Pixels(6);
         rc.top = layout.GridTop();
@@ -693,5 +692,9 @@ void PanelPaint(MMDApp* app) {
         FinishPanel(a, b);
     }
 }
+
+void PanelPaint(MMDApp* app) { PaintTimelinePanel(app, true); }
+
+void PaintTimelineKeys(MMDApp* app) { PaintTimelinePanel(app, false); }
 
 }  // namespace mikumikustudio

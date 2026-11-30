@@ -27,6 +27,10 @@ struct SharedHistory::Publication final : EditPublication {
         if (candidate) candidate->Publish();
         owner.Publish(*this);
     }
+    void PublishValidated() noexcept {
+        if (candidate) candidate->PublishValidated();
+        owner.Publish(*this);
+    }
 };
 namespace {
 struct Unlock { SharedHistory& h; ~Unlock() { h.Leave(); } };
@@ -359,7 +363,7 @@ MmsResult SharedHistory::CommitNative(std::unique_ptr<NativeTransaction> t) {
     if (!t->owner_) return MMS_E_STALE;
     if (t->owner_ != this) return MMS_E_ARGUMENT;
     if (t->revision_ != revision_ || !t->publication_->IsCurrent()) return MMS_E_STALE;
-    t->publication_->Publish();
+    t->publication_->PublishValidated();
     // Finalize retired physics contacts while Enter still excludes reentry.
     // Resource cleanup is after publication, never part of Publish itself.
     t.reset(); return MMS_OK;

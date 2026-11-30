@@ -359,6 +359,16 @@ int AllocateMorphKeySlot(unsigned char* model, mdl::MorphKey*& keys,
     return cursor;
 }
 
+void kfa::ClearNativeKeySelection(mdl::ModelRecord& model) {
+    const auto clear = [](auto* keys, std::size_t capacity) {
+        for (std::size_t i = 0; i < capacity; ++i)
+            keys[i].allocated = 0;
+    };
+    clear(model.boneKeys, mdl::BoneKeyCapacity(model));
+    clear(model.morphKeys, mdl::MorphKeyCapacity(model.morphKeys));
+    clear(model.displayKeys, mdl::KeyPoolCapacity(model.displayKeys));
+}
+
 // ---- VA 0x0049EEE0 --------------------------------------------------------
 // RegisterMorphKeyCurrent (was Sub49EEE0): register the current weight of
 // one morph at an absolute frame.  Unlike the VMD/paste registrar below,

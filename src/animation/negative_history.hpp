@@ -135,6 +135,7 @@ std::shared_ptr<plugins::HistoryChange> CaptureModelParentRemoval(MMDApp&,
     const std::vector<unsigned>& removedModelSlots,bool scrubPrivateHistory=false);
 MmsResult PlanMorphRegistration(MMDApp&, unsigned modelSlot, unsigned first, unsigned end,
     int frame, std::shared_ptr<SelectedDeletion>&) noexcept;
+void SelectRegisteredMorph(MMDApp&, int morph, int frame) noexcept;
 MmsResult PlanMorphImport(MMDApp&, unsigned modelSlot, const std::vector<plugins::RegisteredMorphKey>&,
     std::shared_ptr<SelectedDeletion>&) noexcept;
 MmsResult PlanMorphMotionRange(MMDApp&, unsigned modelSlot, int first, int last,

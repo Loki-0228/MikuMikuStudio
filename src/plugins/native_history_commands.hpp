@@ -25,6 +25,7 @@ inline constexpr char kInsertModelFrameLineHistoryLabel[] = "Insert model timeli
 inline constexpr char kDeleteModelFrameLineHistoryLabel[] = "Delete model timeline frame";
 inline constexpr char kInsertGlobalFrameLineHistoryLabel[] = "Insert camera and light timeline frame";
 inline constexpr char kDeleteGlobalFrameLineHistoryLabel[] = "Delete camera and light timeline frame";
+inline constexpr char kMorphRegistrationHistoryLabel[] = "Register morph key";
 inline constexpr char kAllMorphRegistrationHistoryLabel[] = "Register all morph keys";
 inline constexpr char kVsqMorphImportHistoryLabel[] = "Import VSQ lip sync";
 inline constexpr char kForcePasteBoneHistoryLabel[] = "Force paste bone keys";
@@ -36,6 +37,7 @@ MmsResult GuardOrdinaryTimelineChange(MMDApp&, SharedHistory&, int modelSlot,
 void DiscardOrdinaryTimelineRedo(MMDApp&, int modelSlot) noexcept;
 void RefreshBoundPoseReadout(MMDApp&) noexcept;
 bool RefreshTimelineHistoryButtons(MMDApp&) noexcept;
+void RefreshTimelineKeyUi(MMDApp&);
 // Only after a successful, nonempty edit and after its token has been released.
 // Publishes exactly the frozen effects of that publication: project scalars for
 // ProjectData, pose/scene readouts for SceneReadout, and a drawing-only viewport

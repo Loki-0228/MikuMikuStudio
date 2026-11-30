@@ -26,7 +26,7 @@ using ModelDeletionOwnerVisitor = void (*)(void*, const std::shared_ptr<Retained
 // The app outlives the retained scene owner/journal. As for bone registration,
 // resident model/pool resources are budgeted separately from this record.
 MmsResult PlanMorphRegistration(MMDApp&, unsigned modelSlot, int morphIndex, int frame,
-    std::shared_ptr<HistoryChange>& out) noexcept;
+    std::shared_ptr<HistoryChange>& out, bool commitImmediately = false) noexcept;
 MmsResult PlanAllMorphRegistration(MMDApp&, unsigned modelSlot, std::shared_ptr<HistoryChange>& out) noexcept;
 struct RegisteredMorphKey { unsigned morph; int frame; float weight; };
 struct MorphMotionRangeTrack { unsigned morph; const MmsMorphMotionKeyV1* keys; uint32_t count; };

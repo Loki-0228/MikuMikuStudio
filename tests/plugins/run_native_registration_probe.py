@@ -5,7 +5,6 @@ import os
 from pathlib import Path
 import shutil
 import struct
-import subprocess
 import sys
 
 from run_geometry_probe import pmx as geometry_pmx, text
@@ -73,6 +72,7 @@ def main():
     output.mkdir(exist_ok=False)
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     from pmd_selection_fixtures import make_fixture
+    from private_ui_desktop import gui_test_host, private_desktop
 
     report = {"binary": str(binary), "sha256": hashlib.sha256(binary.read_bytes()).hexdigest(),
               "pluginSha256": hashlib.sha256(plugin.read_bytes()).hexdigest(), "cases": []}
@@ -94,15 +94,14 @@ def main():
         (package / "plugin.json").write_text(json.dumps(manifest), encoding="utf-8")
         shutil.copy2(binary, root / filename)
         env = os.environ.copy()
-        env.update(LOCALAPPDATA=str(root / "local"), MMS_SCENE_TEST_MODEL=str(model))
-        startup = subprocess.STARTUPINFO()
-        startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
-        startup.wShowWindow = 0
-        with (root / "result.log").open("w", encoding="utf-8") as log:
-            result = subprocess.run([str(root / filename), "--native-registration-only"], cwd=root, env=env,
-                                    startupinfo=startup, stdout=log, stderr=subprocess.STDOUT, timeout=180)
+        env.update(LOCALAPPDATA=str(root / "local"), MMS_SCENE_TEST_MODEL=str(model), MMS_TEST_DISABLE_IME="1")
+        with private_desktop() as desktop, gui_test_host(
+                [str(root / filename), "--native-registration-only", "--test-ui=isolated", "--test-desktop=" + desktop],
+                root, desktop, env, root / "result.log") as process:
+            exit_code = process.wait(180)
+            actual_desktop = process.actual_desktop
         print(kind, (root / "result.log").read_text(encoding="utf-8", errors="replace"))
-        report["cases"].append({"kind": kind, "name": filename, "exitCode": result.returncode,
+        report["cases"].append({"kind": kind, "name": filename, "exitCode": exit_code, "desktop": actual_desktop,
                                  "modelSha256": hashlib.sha256(model.read_bytes()).hexdigest()})
     (output / "report.json").write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
     sys.exit(any(case["exitCode"] for case in report["cases"]))

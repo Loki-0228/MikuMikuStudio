@@ -3,6 +3,7 @@
 #include "mikumikustudio/model.hpp"
 #include "mikumikustudio/key_pool.hpp"
 #include "mikumikustudio/bone_key_pool.hpp"
+#include "mikumikustudio/frame_limits.hpp"
 #include "../src/plugins/native_pose_scope.hpp"
 #include <array>
 #include <climits>
@@ -159,7 +160,7 @@ struct AuthorState {
         for (unsigned index = 0; index < m.ikChainCount; ++index) Add(m.ikChains[index].enabled);
         Field("current frame"); Add(c.app.CurrentFrame());
         Field("last registered frame"); Add(c.app.LastRegisteredFrame());
-        Field("scene dirty"); Add(c.app.SceneModified());
+        Field("scene dirty"); Add(static_cast<std::uint8_t>(c.app.SceneModified()));
         Field("camera mode"); Add(c.app.CameraMode());
         Field("selected model"); Add(c.app.SelectedModelSlot());
         Field("undo count"); Add(c.history.UndoCount());
@@ -327,7 +328,13 @@ void Rejections(Context& c) {
         Check(before.Matches(c), "PMD base morph zero is refused without clearing selection or dirtying the project");
         m.selectedMorphs[0] = int(c.selected[0]);
     }
-    c.app.CurrentFrame() = -1; refused("negative frame"); c.app.CurrentFrame() = 0;
+    c.app.CurrentFrame() = frame_limits::minimum - 1;
+    refused("below the signed frame limit");
+    c.app.CurrentFrame() = -1;
+    const AuthorState beforeDisplay(c);
+    c.Command(438);
+    Check(beforeDisplay.Matches(c), "display registration still rejects a negative playhead");
+    c.app.CurrentFrame() = 0;
     Check(!c.history.UndoCount() && !c.history.RedoCount(), "refused registrations leave the common journal empty");
     c.app.SceneModified() = 0;
 }

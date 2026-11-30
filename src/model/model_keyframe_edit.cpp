@@ -42,6 +42,7 @@
 #include "mikumikustudio/bone_pose_safety.hpp"
 #include "mikumikustudio/physics_bake.hpp"
 #include "mikumikustudio/panel_controls.hpp"
+#include "mikumikustudio/ui_control_readout.hpp"
 
 namespace mikumikustudio {
 namespace {
@@ -1220,15 +1221,21 @@ void SyncModelEditControls(unsigned char* model) {  // was Sub4A02C0
     if (model == nullptr)
         return;
     const HWND hwnd = *reinterpret_cast<HWND*>(model);
-    SendMessageA(GetDlgItem(hwnd, panel::kModelVisibleCheckbox), BM_SETCHECK,
-                 mikumikustudio::mdl::Mdl(model)->loadComplete != 0 ? BST_CHECKED : BST_UNCHECKED, 0);
+    const auto& record = *mdl::Mdl(model);
+    const auto visibility = record.loadComplete != 0 ? BST_CHECKED : BST_UNCHECKED;
+    if (IsDlgButtonChecked(hwnd, panel::kModelVisibleCheckbox) != visibility)
+        CheckDlgButton(hwnd, panel::kModelVisibleCheckbox, visibility);
 
     mdl::IkChain* chains = mdl::IkChains(model);
     if (chains != nullptr) {
         const LRESULT sel =
             SendMessageA(GetDlgItem(hwnd, panel::kIkChainCombo), CB_GETCURSEL, 0, 0);
-        const bool enabled = chains[sel].enabled != 0;
-        CheckRadioButton(hwnd, 0x1BC, 0x1BD, enabled ? 0x1BC : 0x1BD);
+        if (sel >= 0 && sel < record.ikChainCount) {
+            const bool enabled = chains[sel].enabled != 0;
+            if (IsDlgButtonChecked(hwnd, 0x1BC) != (enabled ? BST_CHECKED : BST_UNCHECKED) ||
+                IsDlgButtonChecked(hwnd, 0x1BD) != (enabled ? BST_UNCHECKED : BST_CHECKED))
+                CheckRadioButton(hwnd, 0x1BC, 0x1BD, enabled ? 0x1BC : 0x1BD);
+        }
     }
 
     mdl::MorphRecord* morphs = mdl::Morphs(model);
@@ -1238,15 +1245,15 @@ void SyncModelEditControls(unsigned char* model) {  // was Sub4A02C0
     static constexpr int kEditIds[4] = {0x1FA, 0x1FF, 0x204, 0x209};
     char text[0x100];
     for (int lane = 0; lane < 4; ++lane) {
-        const std::int32_t index = mdl::Mdl(model)->selectedMorphs[lane];
-        if (index < 0)
+        const std::int32_t index = record.selectedMorphs[lane];
+        if (index < 0 || unsigned(index) >= record.morphCount)
             continue;
         const float value =
             morphs[static_cast<std::size_t>(index)].value;
-        SendMessageA(GetDlgItem(hwnd, kSliderIds[lane]), TBM_SETPOS, TRUE,
-                     static_cast<LPARAM>(static_cast<std::int32_t>(value * 100.0f)));
+        ui::SetTrackbarPositionIfChanged(GetDlgItem(hwnd, kSliderIds[lane]),
+            static_cast<std::int32_t>(value * 100.0f));
         sprintf_s(text, sizeof(text), "%5.4f", static_cast<double>(value));
-        SetWindowTextA(GetDlgItem(hwnd, kEditIds[lane]), text);
+        ui::SetReadoutTextIfChangedA(GetDlgItem(hwnd, kEditIds[lane]), text);
     }
 }
 

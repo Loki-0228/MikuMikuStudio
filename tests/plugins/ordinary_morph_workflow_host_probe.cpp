@@ -15,7 +15,7 @@
 
 namespace {
 constexpr wchar_t WindowClass[] = L"MMSOrdinaryMorphWorkflowProbe";
-constexpr UINT Capture = WM_APP + 0x74, DropVsq = WM_APP + 0x75;
+constexpr UINT Capture = WM_APP + 0x74, DropVsq = WM_APP + 0x75, InsertMorphKey = WM_APP + 0x76;
 template<class T> constexpr MmsHeader Header() { return {sizeof(T), 1, 0}; }
 bool Same(MmsId a, MmsId b) { return a.lo == b.lo && a.hi == b.hi; }
 
@@ -23,10 +23,28 @@ struct Probe {
     const MmsHostV1* host = nullptr;
     MmsSceneApiV1 scene{};
     MmsEvaluationApiV1 motion{};
-    MmsEvaluationApiV1 base{};
     HWND window = nullptr;
     HMODULE module = nullptr;
 };
+
+struct MotionLease {
+    const MmsEvaluationApiV1& api;
+    MmsHandle handle = 0;
+    ~MotionLease() { if (handle) api.release(api.context, handle); }
+};
+
+MmsResult WriteKey(const Probe& probe, unsigned trackIndex, int frame) {
+    const auto& api = probe.motion;
+    MotionLease source{api};
+    const MmsEvaluationSourceQueryV1 query{Header<MmsEvaluationSourceQueryV1>()};
+    if (auto result = api.createMorphMotionSource(api.context, &query, &source.handle)) return result;
+    MmsMorphMotionTrackV1 track{};
+    if (auto result = api.morphMotionTrackAt(api.context, source.handle, trackIndex, &track)) return result;
+    const MmsMorphMotionKeyV1 key{Header<MmsMorphMotionKeyV1>(), frame, 0, .875f, 0};
+    const MmsMorphMotionTrackEditV1 row{track.morph, {&key, 1, sizeof(key), 1}};
+    const MmsMorphMotionReplaceV1 edit{Header<MmsMorphMotionReplaceV1>(), frame, frame, {&row, 1, sizeof(row), 1}};
+    return api.replaceSignedMorphMotionRange(api.context, source.handle, &edit);
+}
 
 MmsResult ExportMotion(const Probe& probe, unsigned sequence) {
     const auto fail = [&](const char* message, MmsResult result = MMS_E_FAILED) {
@@ -59,13 +77,9 @@ MmsResult ExportMotion(const Probe& probe, unsigned sequence) {
     }
     const auto* defs = static_cast<const MmsMorphV1*>(names.data);
 
-    struct MotionLease {
-        const MmsEvaluationApiV1& api;
-        MmsHandle handle = 0;
-        ~MotionLease() { if (handle) api.release(api.context, handle); }
-    } motionLease{probe.base};
+    MotionLease motionLease{probe.motion};
     const MmsEvaluationSourceQueryV1 request{Header<MmsEvaluationSourceQueryV1>(), model.object, 0, 0, 0};
-    void* ctx = probe.context;
+    void* ctx = probe.motion.context;
     if (auto result = probe.motion.createMorphMotionSource(ctx, &request, &motionLease.handle))
         return fail("ordinary morph probe: capture of the registered morphs failed", result);
     MmsMorphMotionInfoV1 info{};
@@ -133,6 +147,7 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM first, LPARAM seco
         catch (...) { return MMS_E_FAILED; }
     }
     if (probe && message == DropVsq) return DeliverDrop();
+    if (probe && message == InsertMorphKey) return WriteKey(*probe, static_cast<unsigned>(first), static_cast<int>(second));
     return DefWindowProcW(window, message, first, second);
 }
 
@@ -148,8 +163,7 @@ MmsResult MMS_CALL Start(void* state) {
     const auto& host = *probe.host;
     constexpr MmsString scene{"mms.scene", 9}, evaluation{"mms.scene.evaluate", 18};
     if (auto status = host.queryService(host.context, scene, 1, 0, sizeof(probe.scene), &probe.scene)) return status;
-    if (auto status = host.queryService(host.context, evaluation, 1, 4, sizeof(probe.base), &probe)) return status;
-    if (auto status = host.queryService(host.context, evaluation, 1, 11, sizeof(probe.motion), &probe.motion)) return status;
+    if (auto status = host.queryService(host.context, evaluation, 1, 0, sizeof(probe.motion), &probe.motion)) return status;
     if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
             reinterpret_cast<LPCWSTR>(&WindowProc), &probe.module)) return MMS_E_FAILED;
     WNDCLASSW klass{};

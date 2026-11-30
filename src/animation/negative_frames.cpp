@@ -2970,6 +2970,19 @@ MmsResult PlanMorphMotionRange(MMDApp& app, unsigned slot, int first, int last,
     });
 }
 
+void SelectRegisteredMorph(MMDApp& app, int morph, int frame) noexcept {
+    auto* model = app.SelectedModel();
+    const auto state = states.find(&app);
+    if (!model || state == states.end()) return;
+    for (auto& key : state->second.keys) {
+        if (key.model == model && key.identity == mdl::Mdl(model)->morphs &&
+            key.morph && key.target == morph && key.frame == frame) {
+            key.selected = true;
+            return;
+        }
+    }
+}
+
 MmsResult PlanMorphRegistration(MMDApp& app, unsigned slot, unsigned first, unsigned end,
     int frame, std::shared_ptr<SelectedDeletion>& out) noexcept {
     out.reset();
@@ -3880,7 +3893,9 @@ void SelectRange(MMDApp* app,int first,int last) {
     auto found=states.find(app);if(found==states.end())return;
     const HWND combo=GetDlgItem(app->MainWindow(),panel::kRegisterScopeCombo);
     const auto row=combo ? SendMessageW(combo,CB_GETCURSEL,0,0) : CB_ERR;
-    const auto scope=row==CB_ERR ? FrameScope::AllFrames : static_cast<FrameScope>(SendMessageW(combo,CB_GETITEMDATA,row,0));
+    const auto item=row==CB_ERR ? FrameTrackItem(FrameScope::AllFrames,0)
+        : static_cast<unsigned>(SendMessageW(combo,CB_GETITEMDATA,row,0));
+    const auto scope=FrameItemScope(item);
     for(auto& key:found->second.keys) {
         key.selected=false;
         if(!Current(*app,key) || key.frame<first || key.frame>last)continue;
@@ -3891,6 +3906,8 @@ void SelectRange(MMDApp* app,int first,int last) {
         else if(scope==FrameScope::AllBones)key.selected=!key.morph && key.target>=0;
         else if(scope==FrameScope::AllMorphs)key.selected=key.morph;
         else if(scope==FrameScope::Display)key.selected=key.target<0;
+        else if(scope==FrameScope::Bone || scope==FrameScope::Morph)
+            key.selected=key.morph==(scope==FrameScope::Morph) && key.target>=0 && unsigned(key.target)==FrameItemIndex(item);
         else if(scope==FrameScope::SelectedBones)key.selected=!key.morph && key.target>=0 && record.boneSelection[key.target];
         else if(scope==FrameScope::SelectedMorphs && key.morph) {
             for(unsigned i=0;i<mdl::FacialFrameCount(record);++i)if(record.displayFrames[i].selected && mdl::FrameTargetIndex(record.displayFrames[i])==key.target)key.selected=true;

@@ -1052,27 +1052,8 @@ static void ResetCameraCurveChannel(mdl::CameraKey& key,
     key.interpolation[3][channel] = 0x6B;
 }
 
-// Case-415 combo text compare (the original `repe cmpsb` of exactly `n`
-// bytes against the literal, NUL position included - GetWindowTextA only
-// zero-terminates, so a shorter edit text fails on the NUL byte).
-static bool TextEqN(const char* buf, const char* lit, std::size_t n) {
-    return memcmp(buf, lit, n) == 0;
-}
-
-// Case-415 frame-range editor combo literals.  The JP strings mix SJIS
-// kanji with half-width katakana in the original (0x530BF0 "全ﾌﾚｰﾑ",
-// 0x530BD8 "全表情ﾌﾚｰﾑ", 0x530BBC "全ボーンフﾚｰﾑ", 0x530BA4 "選択ボーン",
-// 0x530B8C "選択表情").
-static const char kJpAllFrame[] = "\x91\x53\xCC\xDA\xB0\xD1";          // 全ﾌﾚｰﾑ
-static const char kJpAllFacial[] =
-    "\x91\x53\x95\x5C\x8F\xEE\xCC\xDA\xB0\xD1";                       // 全表情ﾌﾚｰﾑ
-static const char kJpAllBone[] =
-    "\x91\x53\x83\x7B\x81\x5B\x83\x93\xCC\xDA\xB0\xD1";               // 全ボーンフﾚｰﾑ
-static const char kJpSelBone[] = "\x91\x49\x91\xF0\xCE\xDE\xB0\xDD";  // 選択ボーン
-static const char kJpSelFacial[] = "\x91\x49\x91\xF0\x95\x5C\x8F\xEE";  // 選択表情
-// 0x52D354: light-record name "ルート" (root) used by case 420.
+// Light-record name "ルート" (root) used by case 420.
 static const char kLightNameRoot[] = "\x83\x8B\x81\x5B\x83\x67";
-
 template <typename Key>
 static void MarkFrameSelected(Key* keys, std::uint32_t start,
                               std::uint32_t frame) {
@@ -1112,16 +1093,15 @@ static void ClearModelKeyMarks(Key* keys, std::size_t capacity) {
     }
 }
 
-static void SelectBoneTrackRange(mdl::BoneKey* keys, std::size_t capacity,
-                                 std::uint32_t bone,
-                                 std::uint32_t from, std::uint32_t to) {
-    if (keys == nullptr || bone >= capacity) return;
-    for (std::uint32_t index = bone;;) {
+template <typename Key>
+static void SelectTrackRange(Key* keys, std::size_t capacity, unsigned track,
+                             std::uint32_t from, std::uint32_t to) {
+    if (!keys || track >= capacity) return;
+    for (auto index = track;;) {
         auto& key = keys[index];
         if (from <= key.frame && key.frame <= to) key.allocated = 1;
         const auto next = key.next;
-        if (next == 0 || next >= capacity ||
-            keys[next].frame <= key.frame || keys[next].frame > to) break;
+        if (!next || next >= capacity || keys[next].frame <= key.frame || keys[next].frame > to) break;
         index = next;
     }
 }
@@ -1425,124 +1405,60 @@ static void Cmd400_FrameRangeSelect(MMDApp* app, HWND hwnd) {
     if(!frame_limits::ResolveRange(from,to,app->LastRegisteredFrame(),from,to)){MessageBeep(MB_ICONWARNING);return;}
     negative_frames::SelectRange(app,from,to);
     if(to<0){from=1;to=0;}else from=(std::max)(0,from);
-    GetWindowTextA(GetDlgItem(hwnd, panel::kRegisterScopeCombo), text, 20);
     if (app->state.optflag[0] == 0) {
-        // Fixed entries carry semantic IDs; model-owned names retain the
-        // original fallback. Never interpret a translated caption as a bone.
-        const HWND combo = GetDlgItem(hwnd, panel::kRegisterScopeCombo);
+        auto* model = ActiveModel(app);
+        if (!model) return;
+        const auto& record = *mdl::Mdl(model);
+        const auto combo = GetDlgItem(hwnd, panel::kRegisterScopeCombo);
         const auto row = SendMessageW(combo, CB_GETCURSEL, 0, 0);
-        const auto scope = static_cast<FrameScope>(SendMessageW(combo, CB_GETITEMDATA, row, 0));
-        switch (scope) {
-        case FrameScope::AllFrames: strcpy_s(text, "All frame"); break;
-        case FrameScope::Display: strcpy_s(text, "disp/IK/OP"); break;
-        case FrameScope::SelectedBones: strcpy_s(text, "Sel Bone"); break;
-        case FrameScope::SelectedMorphs: strcpy_s(text, "Sel facial"); break;
-        case FrameScope::AllMorphs: strcpy_s(text, "All facial"); break;
-        case FrameScope::AllBones: strcpy_s(text, "All bone"); break;
-        default: break;
+        if (row == CB_ERR) return;
+        const auto item = static_cast<unsigned>(SendMessageW(combo, CB_GETITEMDATA, row, 0));
+        const auto first = static_cast<std::uint32_t>(from);
+        const auto last = static_cast<std::uint32_t>(to);
+        const auto boneCapacity = mdl::BoneKeyCapacity(record);
+        const auto morphCapacity = mdl::MorphKeyCapacity(record.morphKeys);
+        const auto displayCapacity = mdl::KeyPoolCapacity(record.displayKeys);
+        switch (FrameItemScope(item)) {
+        case FrameScope::AllFrames:
+            SelectModelFrameRange(record.boneKeys, boneCapacity, record.boneCount, first, last);
+            SelectModelFrameRange(record.morphKeys, morphCapacity, record.morphCount, first, last);
+            SelectModelFrameRange(record.displayKeys, displayCapacity, 1, first, last);
+            break;
+        case FrameScope::AllBones:
+            SelectModelFrameRange(record.boneKeys, boneCapacity, record.boneCount, first, last);
+            break;
+        case FrameScope::AllMorphs:
+            SelectModelFrameRange(record.morphKeys, morphCapacity, record.morphCount, first, last);
+            break;
+        case FrameScope::Display:
+            SelectTrackRange(record.displayKeys, displayCapacity, 0, first, last);
+            break;
+        case FrameScope::SelectedBones:
+            for (unsigned bone = 0; bone < record.boneCount; ++bone)
+                if (record.boneSelection[bone])
+                    SelectTrackRange(record.boneKeys, boneCapacity, bone, first, last);
+            break;
+        case FrameScope::SelectedMorphs:
+            for (unsigned i = 0; i < mdl::FacialFrameCount(record); ++i) {
+                const auto& group = record.displayFrames[i];
+                const auto morph = mdl::FrameTargetIndex(group);
+                if (group.selected && morph < record.morphCount)
+                    SelectTrackRange(record.morphKeys, morphCapacity, morph, first, last);
+            }
+            break;
+        case FrameScope::Bone:
+            if (FrameItemIndex(item) < record.boneCount)
+                SelectTrackRange(record.boneKeys, boneCapacity, FrameItemIndex(item), first, last);
+            break;
+        case FrameScope::Morph:
+            if (FrameItemIndex(item) < record.morphCount)
+                SelectTrackRange(record.morphKeys, morphCapacity, FrameItemIndex(item), first, last);
+            break;
+        case FrameScope::NamedTrack:
+            GetWindowTextA(combo, text, sizeof(text));
+            MarkKeyTrackRangeByName(model, first, last, text);
+            break;
         }
-        // ---- name-compare chain (loc_482CF2..loc_4831CB) ----
-        if (TextEqN(text, kJpAllFrame, 7) || TextEqN(text, "All frame", 10)) {
-            // bone sweep (loc_482D40..482DB2)
-            {
-                unsigned char* model = ActiveModel(app);
-                SelectModelFrameRange(
-                    mdl::BoneKeys(model),
-                    mdl::BoneKeyCapacity(*mdl::Mdl(model)),
-                    mdl::Mdl(model)->boneCount,
-                    static_cast<std::uint32_t>(from),
-                    static_cast<std::uint32_t>(to));
-            }
-            // morph sweep (loc_482DE0..482E52, gated on 0x2D80 > 0)
-            {
-                unsigned char* model = ActiveModel(app);
-                const std::uint32_t morphCount =
-                    mdl::Mdl(model)->morphCount;
-                if (morphCount > 0) {
-                    SelectModelFrameRange(
-                        mdl::MorphKeys(model), mdl::MorphKeyCapacity(mdl::MorphKeys(model)), morphCount,
-                        static_cast<std::uint32_t>(from),
-                        static_cast<std::uint32_t>(to));
-                }
-            }
-            // camera sweep (loc_482E60..482ED8)
-            {
-                unsigned char* model = ActiveModel(app);
-                SelectModelFrameRange(
-                    mdl::DisplayKeys(model), mdl::KeyPoolCapacity(mdl::DisplayKeys(model)), 1,
-                    static_cast<std::uint32_t>(from),
-                    static_cast<std::uint32_t>(to));
-            }
-        } else if (TextEqN(text, kJpAllFacial, 11) ||
-                   TextEqN(text, "All facial", 11)) {
-            // morph sweep only (loc_482F30..482FA2)
-            unsigned char* model = ActiveModel(app);
-            const std::uint32_t morphCount = mdl::Mdl(model)->morphCount;
-            if (morphCount > 0) {
-                SelectModelFrameRange(
-                    mdl::MorphKeys(model), mdl::MorphKeyCapacity(mdl::MorphKeys(model)), morphCount,
-                    static_cast<std::uint32_t>(from),
-                    static_cast<std::uint32_t>(to));
-            }
-        } else if (TextEqN(text, kJpAllBone, 13) ||
-                   TextEqN(text, "All bone", 9)) {
-            // bone sweep only (loc_482FF2..483064)
-            unsigned char* model = ActiveModel(app);
-            SelectModelFrameRange(
-                mdl::BoneKeys(model),
-                mdl::BoneKeyCapacity(*mdl::Mdl(model)),
-                mdl::Mdl(model)->boneCount,
-                static_cast<std::uint32_t>(from),
-                static_cast<std::uint32_t>(to));
-        } else if (TextEqN(text, kJpSelBone, 9) ||
-                   TextEqN(text, "Sel Bone", 9)) {
-            // selected-bone sweep (loc_4830D0..48310F): Sub4A27F0 per
-            // selected bone (0x2D94 byte array), name at 0x26BC +
-            // i*0x25C
-            unsigned char* model = ActiveModel(app);
-            const std::int32_t boneCount = mdl::Mdl(model)->boneCount;
-            if (boneCount > 0) {
-                const mdl::ModelRecord& record = *mdl::Mdl(model);
-                // One capacity lookup for the whole per-bone sweep below.
-                const std::size_t boneKeyCapacity = mdl::BoneKeyCapacity(record);
-                unsigned char* sel = record.boneSelection;
-                for (std::int32_t i = 0; i < boneCount; ++i) {
-                    if (sel[i] != 0) {
-                        SelectBoneTrackRange(record.boneKeys,
-                            boneKeyCapacity, i,
-                            static_cast<std::uint32_t>(from),
-                            static_cast<std::uint32_t>(to));
-                    }
-                }
-            }
-        } else if (TextEqN(text, kJpSelFacial, 9) ||
-                   TextEqN(text, "Sel facial", 11)) {
-            // selected-morph sweep (loc_483173..4831B2): morph table
-            // 0x26DC, 0x2E stride, selected byte +0x2C, count byte
-            // 0x2DAC
-            unsigned char* model = ActiveModel(app);
-            const mdl::ModelRecord& record = *mdl::Mdl(model);
-            const std::uint32_t morphCount = mikumikustudio::mdl::FacialFrameCount(record);
-            if (morphCount != 0) {
-                mdl::FrameGroup* groups = record.displayFrames;
-                for (std::uint32_t i = 0; i < morphCount; ++i) {
-                    mdl::FrameGroup& group = groups[i];
-                    if (group.selected != 0) {
-                        MarkKeyTrackRangeByName(
-                            model, static_cast<std::uint32_t>(from),
-                            static_cast<std::uint32_t>(to), group.name);
-                    }
-                }
-            }
-        } else {
-            // fallback (loc_4831B6..4831CB): treat the text as a name
-            unsigned char* model = ActiveModel(app);
-            MarkKeyTrackRangeByName(model, static_cast<std::uint32_t>(from),
-                                    static_cast<std::uint32_t>(to), text);
-        }
-        PanelPaint(app);
-        SelectionReeval(app);
-        SetFocus(hwnd);
     } else {
         // ---- 0x2F8 != 0: CB_GETCURSEL(0x1B2) dispatch ----
         // (loc_482A92..loc_482CED)
@@ -1586,10 +1502,10 @@ static void Cmd400_FrameRangeSelect(MMDApp* app, HWND hwnd) {
                 }
             }
         }
-        PanelPaint(app);
-        SelectionReeval(app);
-        SetFocus(hwnd);
     }
+    PanelPaint(app);
+    SelectionReeval(app);
+    SetFocus(hwnd);
 }
 // ------------------------------------------------------------------
 // 416 (0x0048073E): selection-mark synchronisation.  For every entry

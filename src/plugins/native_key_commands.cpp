@@ -11,6 +11,7 @@
 #include "scene_resource_budget.hpp"
 #include "scene_object_history.hpp"
 #include "../animation/negative_history.hpp"
+#include "../model/keyframe_common.hpp"
 #include "native_global_commands.hpp"
 #include "native_history_commands.hpp"
 #include "legacy_scene_history.hpp"
@@ -29,6 +30,8 @@
 #include <cmath>
 #include <cstdlib>
 #include <set>
+
+namespace mikumikustudio { void PaintTimelineKeys(MMDApp*); }
 
 namespace mikumikustudio::plugins {
 #include "native_signed_key_delete.inc"
@@ -74,10 +77,10 @@ bool TryRegister(MMDApp* app, Registration kind, unsigned lane = 0) noexcept {
     if (!app) return false;
     auto* const bound = BoundNativePoseHistory(app);
     auto* history = bound;
-    if (!history && kind == Registration::AllMorphs) history = NativeHistory(app);
+    if (!history && kind != Registration::Display) history = NativeHistory(app);
     if (!history) return false;
     if (!ModelReady(*app) || (kind == Registration::Morph && lane >= 4) ||
-        (kind == Registration::AllMorphs && !OrdinaryPluginSceneEditReady(*app)) ||
+        ((!bound || kind == Registration::AllMorphs) && !OrdinaryPluginSceneEditReady(*app)) ||
         history->CheckNativeEdit() != MMS_OK) return true;
     Boundary([&]() -> MmsResult {
         const auto slot = app->SelectedModelSlot();
@@ -85,11 +88,22 @@ bool TryRegister(MMDApp* app, Registration kind, unsigned lane = 0) noexcept {
         const char* label = "Register display key";
         MmsResult result = MMS_E_ARGUMENT;
         switch (kind) {
-        case Registration::Morph:
-            label = "Register morph key";
-            result = PlanMorphRegistration(*app, slot, mdl::Mdl(app->ModelSlot(slot))->selectedMorphs[lane],
-                app->CurrentFrame(), change);
+        case Registration::Morph: {
+            label = kMorphRegistrationHistoryLabel;
+            auto* model = app->ModelSlot(slot);
+            const int morph = mdl::Mdl(model)->selectedMorphs[lane];
+            const int frame = app->CurrentFrame();
+            result = PlanMorphRegistration(*app, slot, morph, frame, change, !bound);
+            if (result == MMS_OK && !change && !bound) {
+                // Clicking Register on an existing value still selects its diamond.
+                // A selection gesture leaves the journal and its redo branch intact.
+                kfa::ClearNativeKeySelection(*mdl::Mdl(model));
+                if (frame < 0) negative_frames::SelectRegisteredMorph(*app, morph, frame);
+                else RegisterMorphKeyCurrent(model, morph, frame);
+                if (app->Renderer() && app->PanelDC()) PaintTimelineKeys(app);
+            }
             break;
+        }
         case Registration::AllMorphs:
             label = kAllMorphRegistrationHistoryLabel;
             result = PlanAllMorphRegistration(*app, slot, change);
@@ -108,14 +122,20 @@ bool TryRegister(MMDApp* app, Registration kind, unsigned lane = 0) noexcept {
         if (!bound) DiscardOrdinaryTimelineRedo(*app, int(slot));
         // Registration records the current authored state without seeking or
         // resetting physics. Only the affected curve editor needs notification.
-        PublishBoundPoseEdit(*app, *history, false);
+        if (!bound && kind == Registration::Morph) {
+            PublishBoundHistoryEffects(*app, *history, HistoryEffects::ProjectData);
+            if (app->Renderer() && app->PanelDC()) PaintTimelineKeys(app);
+        } else {
+            PublishBoundPoseEdit(*app, *history, false);
+            RefreshTimelineKeyUi(*app);
+        }
         if (kind != Registration::Display) curve_host::NotifyModelRegistered(app, true);
         return MMS_OK;
     });
     return true;
 }
 }
-bool TryRegisterBoundMorph(MMDApp* app, unsigned lane) noexcept { return TryRegister(app, Registration::Morph, lane); }
+bool TryRegisterMorph(MMDApp* app, unsigned lane) noexcept { return TryRegister(app, Registration::Morph, lane); }
 bool TryRegisterAllBoundMorphs(MMDApp* app) noexcept { return TryRegister(app, Registration::AllMorphs); }
 bool TryRegisterBoundDisplay(MMDApp* app) noexcept { return TryRegister(app, Registration::Display); }
 bool TryApplyBoundInterpolation(MMDApp* app, HWND window, bool reset) noexcept {
@@ -199,6 +219,7 @@ bool TryDeleteTimelineKeys(MMDApp* app, bool selectedAtCurrentFrame) noexcept {
             }
         }
         PublishBoundHistoryEffects(*app, *history, history->LastPublicationEffects(), history->LastPublicationRequiresPhysicsReset());
+        RefreshTimelineKeyUi(*app);
         if(global) {
             RefreshBoundGlobalReadout(*app);
             curve_editor::NotifyOwnedChanged(app->Hwnd());

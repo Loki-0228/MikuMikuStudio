@@ -32,6 +32,9 @@ public:
     virtual ~PreparedHistoryChange() = default;
     virtual bool IsCurrent() const noexcept = 0;
     virtual void Publish() noexcept = 0;
+    // The caller just validated this candidate under the journal gate and
+    // calls directly without any intervening callbacks or scene mutation.
+    virtual void PublishValidated() noexcept { Publish(); }
     // Optional complete native charge AFTER this candidate is published.
     // Calculate it during Prepare, not here; this accessor must not allocate.
     // False uses HistoryChange's fixed charge. Dynamic owners must include all

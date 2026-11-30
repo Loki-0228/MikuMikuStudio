@@ -165,6 +165,7 @@
 #include "mikumikustudio/adaptive_shadow.hpp"
 #include "mikumikustudio/shadow_filter.hpp"
 #include "mikumikustudio/build_profile.hpp"
+#include "../model/keyframe_common.hpp"
 #if !MMD_ORIGINAL_PROFILE
 #include "../plugins/native_pose_axis.hpp"
 #include "../plugins/native_pose_scope.hpp"
@@ -179,6 +180,7 @@ namespace mikumikustudio {
 // ---- helpers ported in other translation units (declared with original
 //      VAs; bodies in the files noted on each line) -------------------------
 void PanelPaint(MMDApp* app);                                   // VA 0x00414610 (ui_panel_paint.cpp)
+void PaintTimelineKeys(MMDApp* app);
 void RefreshRequest(int area);                                  // VA 0x00440AC0 (ui_refresh.cpp)
 void SelectionReeval(MMDApp* app);                              // VA 0x00430510 (ui_selection_reeval.cpp)
 void RefreshLightPanel(MMDApp* app);                                    // VA 0x00411070 (ui_frame_refresh.cpp)
@@ -561,7 +563,7 @@ void CmdControl500(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notif
         default: break;
         }
 #if !MMD_ORIGINAL_PROFILE
-        if (plugins::TryRegisterBoundMorph(app, static_cast<unsigned>(lane))) break;
+        if (plugins::TryRegisterMorph(app, static_cast<unsigned>(lane))) break;
 #endif
         auto* const active = ActiveModel(app);
         if (!active) break;
@@ -571,37 +573,13 @@ void CmdControl500(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notif
             (record.physicsMode != 2 && morph == 0)) break;
         if (app->CurrentFrame() >= 0 && !BeginModelFramePasteUndo(active, app->CurrentFrame(), 0, true, false)) break;
         app->SceneModified() = 1;
-        {
-            unsigned char* m = ActiveModel(app);
-            mdl::BoneKey* boneKeys = mdl::BoneKeys(m);
-            const std::size_t boneKeyCapacity =
-                mdl::BoneKeyCapacity(*mdl::Mdl(m));
-            for (std::size_t i = 0; i < boneKeyCapacity; ++i)
-                boneKeys[i].allocated = 0;
-        }
-        {
-            unsigned char* m = ActiveModel(app);
-            mdl::MorphKey* morphKeys = mdl::MorphKeys(m);
-            const auto morphCapacity1 = mdl::MorphKeyCapacity(morphKeys);
-            for (std::size_t i = 0; i < morphCapacity1; ++i)
-                morphKeys[i].allocated = 0;
-        }
-        {
-            unsigned char* m = ActiveModel(app);
-            mdl::DisplayKey* displayKeys = mdl::DisplayKeys(m);
-            for (std::size_t i = 0, poolCapacity = static_cast<std::size_t>(mdl::KeyPoolCapacity(displayKeys)); i < poolCapacity; ++i)
-                displayKeys[i].allocated = 0;
-        }
-        unsigned char* m = ActiveModel(app);
-        RegisterMorphKeyCurrent(
-            m,
-            mdl::Mdl(m)->selectedMorphs[lane],
-            app->state.currentFrame);
+        kfa::ClearNativeKeySelection(*mdl::Mdl(active));
+        RegisterMorphKeyCurrent(active, morph, app->CurrentFrame());
         curve_host::NotifyModelRegistered(app, true);
         const std::uint32_t frames = mdl::Mdl(ActiveModel(app))->maxFrame;
         if (app->state.lastRegisteredFrame < frames)
             app->state.lastRegisteredFrame = frames;
-        PanelPaint(app);
+        PaintTimelineKeys(app);
         break;
     }
 

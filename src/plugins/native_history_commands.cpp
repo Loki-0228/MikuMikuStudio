@@ -22,10 +22,18 @@
 #include "mikumikustudio/runtime_log.hpp"
 #include "mikumikustudio/update_coordinator.hpp"
 
-namespace mikumikustudio { void RefreshFrameLineViews(MMDApp*); }
+namespace mikumikustudio {
+void RefreshFrameLineViews(MMDApp*);
+void PaintTimelineKeys(MMDApp*);
+}
 
 namespace mikumikustudio::plugins {
 namespace {
+bool RefreshesTimelineKeys(const std::string* label) noexcept {
+    return label && (*label == kModelKeyDeletionHistoryLabel || *label == kGlobalKeyDeletionHistoryLabel ||
+        *label == kMorphRegistrationHistoryLabel || *label == kAllMorphRegistrationHistoryLabel);
+}
+
 class OrdinaryTimelineChange final : public HistoryChange,
     public std::enable_shared_from_this<OrdinaryTimelineChange> {
     MMDApp& app_;
@@ -61,7 +69,10 @@ class OrdinaryTimelineChange final : public HistoryChange,
         }
         void Publish() noexcept override {
             if (!IsCurrent()) std::terminate();
-            change->Publish();
+            PublishValidated();
+        }
+        void PublishValidated() noexcept override {
+            change->PublishValidated();
         }
         bool TargetRetainedBytes(std::uint64_t& out) const noexcept override {
             if (!change->TargetRetainedBytes(out)) return false;
@@ -81,9 +92,10 @@ class OrdinaryTimelineChange final : public HistoryChange,
                                     : change_->Prepare(forward, prepared);
         if (result) return result;
         if (!prepared) return MMS_E_FAILED;
-        auto candidate = std::make_unique<Candidate>(shared_from_this(), std::move(prepared));
-        if (!candidate->IsCurrent()) return MMS_E_STALE;
-        out = std::move(candidate);
+        // Each timeline participant validates its candidate before returning.
+        // Recheck the outer scene and cursor that it did not own.
+        if (!CurrentScene() || !CurrentTimeline()) return MMS_E_STALE;
+        out = std::make_unique<Candidate>(shared_from_this(), std::move(prepared));
         return MMS_OK;
     }
 
@@ -147,6 +159,12 @@ bool RefreshTimelineHistoryButtons(MMDApp& app) noexcept {
     EnableWindow(redo, canRedo);
     if (!bound) negative_frames::RefreshControls(&app);
     return true;
+}
+
+void RefreshTimelineKeyUi(MMDApp& app) {
+    if (!app.MainWindow() || !app.Renderer() || !app.PanelDC()) return;
+    PaintTimelineKeys(&app);
+    SelectionReeval(&app);
 }
 
 void RefreshBoundPoseReadout(MMDApp& app) noexcept {
@@ -217,7 +235,9 @@ bool TryBoundHistoryCommand(MMDApp* app, bool redo) noexcept {
     auto* history = BoundNativePoseHistory(app);
     if (!history) return false;
     CancelBoundModelOutlineGesture(*app);
-    RunBoundObjectHistory(*app, *history, redo);
+    const bool keysChanged = RefreshesTimelineKeys(history->NextLabel(redo));
+    if (RunBoundObjectHistory(*app, *history, redo) == MMS_OK && keysChanged)
+        Boundary([&] { RefreshTimelineKeyUi(*app); return MMS_OK; });
     return true;
 }
 bool TryOrdinaryLegacySceneHistory(MMDApp* app, bool redo) noexcept {
@@ -231,7 +251,7 @@ bool TryOrdinaryLegacySceneHistory(MMDApp* app, bool redo) noexcept {
     const bool modelFrameLine = *label == kInsertModelFrameLineHistoryLabel || *label == kDeleteModelFrameLineHistoryLabel;
     const bool globalFrameLine = *label == kInsertGlobalFrameLineHistoryLabel || *label == kDeleteGlobalFrameLineHistoryLabel;
     const bool modelTimeline = modelFrameLine || *label == kModelMotionBakeHistoryLabel || *label == kBoneMotionRangeHistoryLabel || *label == kMorphMotionRangeHistoryLabel ||
-        *label == kModelKeyDeletionHistoryLabel || *label == kAllMorphRegistrationHistoryLabel ||
+        *label == kModelKeyDeletionHistoryLabel || *label == kMorphRegistrationHistoryLabel || *label == kAllMorphRegistrationHistoryLabel ||
         *label == kVsqMorphImportHistoryLabel || *label == kForcePasteBoneHistoryLabel || *label == kForcePasteMorphHistoryLabel ||
         *label == kMoveModelTimelineHistoryLabel;
     const bool environmentMotion = *label == kEnvironmentMotionRangeHistoryLabel;
@@ -243,6 +263,7 @@ bool TryOrdinaryLegacySceneHistory(MMDApp* app, bool redo) noexcept {
         *label == kMoveGlobalTimelineHistoryLabel;
     const bool boneBatch = *label == kBoneMotionBatchHistoryLabel;
     const bool meshCache = *label == kProjectMeshCacheHistoryLabel;
+    const bool keysChanged = RefreshesTimelineKeys(label);
     const bool belongs = boneBatch || meshCache || (app->CameraMode() ?
         *label == kLegacyLightingHistoryLabel || *label == kLegacyCameraHistoryLabel || globalTimeline :
         *label == kLegacyBoneHistoryLabel || modelTimeline);
@@ -257,6 +278,7 @@ bool TryOrdinaryLegacySceneHistory(MMDApp* app, bool redo) noexcept {
             history->LastPublicationRequiresPhysicsReset());
         if (environmentMotion || globalFrameLine) RefreshBoundGlobalReadout(*app);
         if (modelFrameLine || globalFrameLine) RefreshFrameLineViews(app);
+        if (keysChanged) Boundary([&] { RefreshTimelineKeyUi(*app); return MMS_OK; });
     }
     return true;
 }
