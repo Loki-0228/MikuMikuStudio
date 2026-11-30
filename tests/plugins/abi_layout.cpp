@@ -408,3 +408,8 @@ static_assert(offsetof(MmsDx12SamplerStateSnapshotV1,pixel)==sizeof(MmsDx12Objec
 static_assert(offsetof(MmsDx12SamplerStateSnapshotV1,vertex)==sizeof(MmsDx12ObjectValueV1)+8+16*44);
 static_assert(sizeof(MmsDx12SamplerStateSnapshotV1)==sizeof(MmsDx12ObjectValueV1)+8+20*44);
 static_assert(std::is_standard_layout_v<MmsDx12SamplerStateSnapshotV1> && std::is_trivially_copyable_v<MmsDx12SamplerStateSnapshotV1>);
+
+#include <mms/dx9_validation_context.h>
+static_assert(sizeof(MmsDx9ValidationRequestV1) == 24);
+static_assert(sizeof(MmsDx9ValidationContextV1) == 64 && offsetof(MmsDx9ValidationContextV1, viewport) == 32);
+static_assert(sizeof(MmsDx9ValidationContextApiV1) == 24);

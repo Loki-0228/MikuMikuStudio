@@ -399,3 +399,8 @@ _Static_assert(sizeof(MmsPhysicsSimulationImpulseV1) == 40, "fixed-step impulse 
 _Static_assert(sizeof(MmsPhysicsSimulationBoneSeedV1) == 104, "bone seed layout");
 _Static_assert(sizeof(MmsPhysicsBakeRequestV1) == 56 && sizeof(MmsPhysicsBakeTrackV1) == 56, "bake request and track");
 _Static_assert(sizeof(MmsPhysicsBakeJobInfoV1) == 48 && sizeof(MmsPhysicsBakeCapsV1) == 24, "bake status and caps");
+
+#include <mms/dx9_validation_context.h>
+_Static_assert(sizeof(MmsDx9ValidationRequestV1) == 24, "DX9 validation request layout");
+_Static_assert(sizeof(MmsDx9ValidationContextV1) == 64, "DX9 validation context layout");
+_Static_assert(sizeof(MmsDx9ValidationContextApiV1) == 24, "DX9 validation table layout");

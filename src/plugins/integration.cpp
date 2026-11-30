@@ -911,6 +911,17 @@ static void InitializeRuntime(MMDApp* app, bool migrationTest) {
         std::wstring module(32768, 0); auto n = GetModuleFileNameW(nullptr, module.data(), DWORD(module.size())); if (!n || n >= module.size()) throw std::runtime_error("process path unavailable"); module.resize(n);
         manager = std::make_unique<Manager>(data, LogMessage, [window = app->MainWindow()] { PostMessageW(window, kRefresh, 0, 0); },
             false, CreateSceneStore(app), true, CreateEvaluationStore(app), system_settings::Path());
+        manager->SetDx9ValidationContext([app](MmsDx9ValidationContextV1& out) -> MmsResult {
+            if (owner != app || closing || deviceLost || app->SceneMutationInProgress()) return MMS_E_NOT_READY;
+            const auto* renderer = app->Renderer();
+            if (!renderer || !renderer->device) return MMS_E_NOT_READY;
+            D3DVIEWPORT9 viewport{};
+            if (FAILED(renderer->device->GetViewport(&viewport))) return MMS_E_NOT_READY;
+            out = {Header<MmsDx9ValidationContextV1>(), renderer->device,
+                reinterpret_cast<IUnknown*>(renderer->effect), deviceGeneration, viewport,
+                MMS_DX9_VALIDATION_SOURCE_CURRENT_DEVICE, 0};
+            return MMS_OK;
+        });
 #if MMD_ENABLE_DX12
         manager->SetSamplerSnapshot(&app->samplerDefaults);
 #endif

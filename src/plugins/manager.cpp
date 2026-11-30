@@ -32,6 +32,59 @@ namespace {
 constexpr uint32_t kDx12VideoExportModes = MMS_DX12_VIDEO_EXPORT_OPAQUE | MMS_DX12_VIDEO_EXPORT_ALPHA |
     MMS_DX12_VIDEO_EXPORT_IMAGE_SEQUENCE_OPAQUE | MMS_DX12_VIDEO_EXPORT_IMAGE_SEQUENCE_ALPHA |
     MMS_DX12_VIDEO_EXPORT_STILL_OPAQUE | MMS_DX12_VIDEO_EXPORT_STILL_ALPHA;
+class Dx9ValidationState {
+    using Device = Microsoft::WRL::ComPtr<IDirect3DDevice9>;
+    using Surface = Microsoft::WRL::ComPtr<IDirect3DSurface9>;
+    Device device_;
+    Microsoft::WRL::ComPtr<IDirect3DStateBlock9> state_;
+    Surface targets_[4], depth_;
+    Microsoft::WRL::ComPtr<IDirect3DVertexDeclaration9> declaration_;
+    DWORD fvf_ = 0;
+    D3DVIEWPORT9 viewport_{};
+    unsigned targetCount_ = 0;
+    bool captured_ = false, restored_ = false;
+public:
+    ~Dx9ValidationState() { if (captured_ && !restored_) Restore(); }
+    MmsResult Capture(IDirect3DDevice9* device) noexcept {
+        device_ = device;
+        D3DCAPS9 caps{};
+        if (FAILED(device->GetDeviceCaps(&caps)) || !caps.NumSimultaneousRTs ||
+            FAILED(device->CreateStateBlock(D3DSBT_ALL, &state_)) ||
+            FAILED(device->GetViewport(&viewport_)) ||
+            FAILED(device->GetVertexDeclaration(&declaration_)) ||
+            FAILED(device->GetFVF(&fvf_))) return MMS_E_NOT_READY;
+        targetCount_ = (std::min)(4u, static_cast<unsigned>(caps.NumSimultaneousRTs));
+        for (unsigned i = 0; i < targetCount_; ++i) {
+            const auto result = device->GetRenderTarget(i, &targets_[i]);
+            if (FAILED(result) && !(i && result == D3DERR_NOTFOUND)) return MMS_E_NOT_READY;
+        }
+        const auto depth = device->GetDepthStencilSurface(&depth_);
+        if (FAILED(depth) && depth != D3DERR_NOTFOUND) return MMS_E_NOT_READY;
+        captured_ = true;
+        return MMS_OK;
+    }
+    MmsResult Restore() noexcept {
+        if (!captured_ || restored_) return MMS_E_NOT_READY;
+        restored_ = true;
+        bool failed = false;
+        // RT0 changes can reset the viewport. Detach incompatible callback
+        // bindings first, then restore the entry viewport after the surfaces.
+        failed |= FAILED(device_->SetDepthStencilSurface(nullptr));
+        for (unsigned i = 1; i < targetCount_; ++i) failed |= FAILED(device_->SetRenderTarget(i, nullptr));
+        failed |= FAILED(device_->SetRenderTarget(0, targets_[0].Get()));
+        for (unsigned i = 1; i < targetCount_; ++i) failed |= FAILED(device_->SetRenderTarget(i, targets_[i].Get()));
+        failed |= FAILED(device_->SetDepthStencilSurface(depth_.Get()));
+        // ALL includes the viewport. Restore its original RT dimensions before
+        // applying the block; the callback may have bound a smaller RT0.
+        failed |= FAILED(state_->Apply());
+        // ALL may not restore an entry NULL declaration/FVF=0. Restore that
+        // binding explicitly, and retain SetFVF semantics for FVF declarations.
+        failed |= FAILED(fvf_ ? device_->SetFVF(fvf_) : device_->SetVertexDeclaration(declaration_.Get()));
+        failed |= FAILED(device_->SetViewport(&viewport_));
+        return failed ? MMS_E_FAILED : MMS_OK;
+    }
+};
+
 #if MMD_ENABLE_DX12
 MmsResult ValidateSamplerSlot(uint32_t stage, uint32_t slot, const MmsDx12SamplerDefaultsV1* out) noexcept {
     if (!out || out->h.size < sizeof(*out)) return MMS_E_ARGUMENT;
@@ -250,6 +303,8 @@ struct Manager::Impl {
     HWND wake = nullptr;
     bool closing = false, draining = false, sending = false;
     unsigned active = 0;
+    bool dx9ValidationActive = false;
+    std::function<MmsResult(MmsDx9ValidationContextV1&)> dx9ValidationProvider;
     // Device state notification bookkeeping. Recording only updates these
     // scalars; FlushDeviceEvents is the sole dispatcher. lossEpoch identifies one
     // accepted loss so each instance is notified once, while revision abandons a
@@ -887,6 +942,54 @@ struct Manager::Impl {
                         client.projectEffectsId = next.fetch_add(1, std::memory_order_relaxed);
                         client.projectEffects = *provider;
                         return MMS_OK;
+                    });
+                }};
+            return Table(major, minor, bytes, out, api);
+        }
+        if (id == MMS_DX9_VALIDATION_CONTEXT_SERVICE) {
+            if (closing || i.stopping) return MMS_E_NOT_READY;
+            const MmsDx9ValidationContextApiV1 api{Header<MmsDx9ValidationContextApiV1>(), &i,
+                [](void* context, const MmsDx9ValidationRequestV1* request,
+                    MmsDx9ValidationCallbackV1 callback, void* user) -> MmsResult {
+                    return Boundary([&]() -> MmsResult {
+                        if (!context || !request || !callback) return MMS_E_ARGUMENT;
+                        auto& client = *static_cast<Instance*>(context);
+                        auto& host = *client.host;
+                        if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                        if (request->h.size < sizeof(*request) || request->reserved) return MMS_E_ARGUMENT;
+                        if (request->h.major != 1 || request->h.minor != 0) return MMS_E_VERSION;
+                        if (request->stateSource != MMS_DX9_VALIDATION_SOURCE_CURRENT_DEVICE) return MMS_E_NOT_READY;
+                        if (host.closing || client.stopping || host.deviceLost || host.render.DeviceLossPending() ||
+                            !host.dx9ValidationProvider) return MMS_E_NOT_READY;
+                        if (host.dx9ValidationActive) return MMS_E_BUSY;
+                        MmsDx9ValidationContextV1 current{Header<MmsDx9ValidationContextV1>()};
+                        auto result = host.dx9ValidationProvider(current);
+                        if (result != MMS_OK) return result;
+                        if (current.h.size < sizeof(current) || current.h.major != 1 || current.h.minor != 0 ||
+                            current.reserved || !current.device || !current.deviceGeneration ||
+                            current.stateSource != MMS_DX9_VALIDATION_SOURCE_CURRENT_DEVICE ||
+                            !current.viewport.Width || !current.viewport.Height) return MMS_E_NOT_READY;
+                        if (request->expectedDeviceGeneration &&
+                            request->expectedDeviceGeneration != current.deviceGeneration) return MMS_E_STALE;
+                        Microsoft::WRL::ComPtr<IUnknown> effect = current.stockEffect;
+                        Dx9ValidationState saved;
+                        result = saved.Capture(current.device);
+                        if (result != MMS_OK) return result;
+                        const auto epoch = host.deviceEventRevision;
+                        host.dx9ValidationActive = true;
+                        ++host.active;
+                        struct Scope {
+                            Impl& host;
+                            ~Scope() { --host.active; host.dx9ValidationActive = false; }
+                        } scope{host};
+                        result = Boundary([&] { return callback(user, &current); });
+                        const auto restored = saved.Restore();
+                        if (restored != MMS_OK) return restored;
+                        MmsDx9ValidationContextV1 after{Header<MmsDx9ValidationContextV1>()};
+                        if (host.deviceEventRevision != epoch || host.dx9ValidationProvider(after) != MMS_OK ||
+                            after.device != current.device || after.deviceGeneration != current.deviceGeneration ||
+                            after.stockEffect != current.stockEffect) return MMS_E_STALE;
+                        return result;
                     });
                 }};
             return Table(major, minor, bytes, out, api);
@@ -2051,6 +2154,13 @@ bool Manager::HandleDx12EditorMessage(MSG* message) noexcept {
     const HWND window = impl_->dx12EditorWindow;
     return window && !impl_->closing && message && IsWindow(window) &&
         (message->hwnd == window || IsChild(window, message->hwnd)) && IsDialogMessageW(window, message);
+}
+MmsResult Manager::SetDx9ValidationContext(std::function<MmsResult(MmsDx9ValidationContextV1&)> provider) {
+    if (GetCurrentThreadId() != impl_->thread) return MMS_E_THREAD;
+    if (impl_->closing) return MMS_E_NOT_READY;
+    if (impl_->active || impl_->dx9ValidationActive) return MMS_E_BUSY;
+    impl_->dx9ValidationProvider = std::move(provider);
+    return MMS_OK;
 }
 void Manager::SetSamplerSnapshot(const SamplerDefaults* snapshot) noexcept {
     impl_->samplerSnapshot = snapshot;

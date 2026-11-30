@@ -1,5 +1,6 @@
 #pragma once
 #include <mms/dx9_material.h>
+#include <mms/dx9_validation_context.h>
 #include <mms/project_effects.h>
 #include "ui_registry.hpp"
 #include "loader_win32.hpp"
@@ -137,6 +138,8 @@ public:
     void SetDx12ViewportProjectChanged(std::function<bool(bool)> callback);
     // The application's device snapshot outlives this manager and is updated on its UI thread.
     void SetSamplerSnapshot(const SamplerDefaults*) noexcept;
+    // Host UI-thread provider of the current actual D3D9 load/device state.
+    MmsResult SetDx9ValidationContext(std::function<MmsResult(MmsDx9ValidationContextV1&)>);
     void SetViewportBackendControl(std::function<MmsResult(bool)> callback);
     bool HasDx9MaterialRecorder() const noexcept;
     bool RecordDx9Material(MmsDx9MaterialDrawV1&) noexcept;

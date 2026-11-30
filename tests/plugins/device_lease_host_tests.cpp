@@ -7,8 +7,10 @@
 #include "mikumikustudio/plugin_runtime.hpp"
 #include "mikumikustudio/plugin_storage.hpp"
 #include "mikumikustudio/update_coordinator.hpp"
+#include "mikumikustudio/isolated_test_desktop.hpp"
 #include "../../src/app/device_lost_wait.hpp"
 #include <mms/render.h>
+#include <mms/dx9_validation_context.h>
 #include <MinHook.h>
 #include <Windows.h>
 #include <cstdio>
@@ -120,6 +122,28 @@ HRESULT WINAPI OnBegin(IDirect3DDevice9* current) {
     if(armed&&current==device)++begins;
     return originalBegin(current);
 }
+MmsDx9ValidationContextApiV1 validation{};
+using QueryService=MmsResult(MMS_CALL*)(const char*,uint32_t,uint32_t,uint32_t,void*);
+MmsDx9ValidationRequestV1 ValidationRequest(uint64_t generation) {
+    return {{sizeof(MmsDx9ValidationRequestV1),1,0},generation,MMS_DX9_VALIDATION_SOURCE_CURRENT_DEVICE,0};
+}
+struct ValidationProbe { unsigned calls=0; uint64_t generation=0; };
+MmsResult MMS_CALL ObserveValidation(void* context,const MmsDx9ValidationContextV1* current) {
+    auto& probe=*static_cast<ValidationProbe*>(context);++probe.calls;
+    Check(current && current->h.size==sizeof(*current) && current->h.major==1 && !current->h.minor,
+        "validation context has current typed layout");
+    Check(current->device==device && current->deviceGeneration==probe.generation &&
+        current->stockEffect==reinterpret_cast<IUnknown*>(app->Renderer()->effect),
+        "validation borrows actual production device and nullable stock effect");
+    return MMS_OK;
+}
+struct ValidationResetProbe { unsigned calls=0; bool resetResult=true; unsigned resetsBefore=0, resetsAfter=0; };
+MmsResult MMS_CALL ResetFromValidation(void* context,const MmsDx9ValidationContextV1*) {
+    auto& probe=*static_cast<ValidationResetProbe*>(context);++probe.calls;
+    probe.resetsBefore=resets;probe.resetResult=PostDeviceReset(app);probe.resetsAfter=resets;
+    return MMS_OK;
+}
+
 void Pump() {
     MSG msg{};for(unsigned n=0;n<256&&PeekMessageW(&msg,nullptr,0,0,PM_REMOVE);++n){TranslateMessage(&msg);DispatchMessageW(&msg);}
 }
@@ -197,6 +221,11 @@ int wmain(int argc,wchar_t** argv) {
         Write(package/"plugin.json",R"({"schemaVersion":1,"id":"org.example.device-lease-host","name":"device lease host","version":"1.0.0","kind":"native","abi":{"major":1,"minMinor":0},"entry":"lifecycle.dll","architecture":"x64","minWindows":"6.1.7601","capabilities":["ui.command"],"requiresServices":[{"id":"mms.ui","major":1,"minMinor":0}],"dependencies":[],"nativeDependencies":[],"reloadPolicy":"restart"})");
         Check(SetEnvironmentVariableW(L"MMS_PLUGIN_TEST_DIR",packages.c_str())!=FALSE,"set isolated package path");
         Check(SetEnvironmentVariableW(L"MMS_ABI_PROBE_LOG",(root/"plugin.log").c_str())!=FALSE,"set isolated plugin log");
+        wchar_t expectedDesktop[256]{};
+        if(GetEnvironmentVariableW(L"MMS_VALIDATION_TEST_DESKTOP",expectedDesktop,256)) {
+            const auto startup=isolated_test_desktop::Start(expectedDesktop,argc,argv);
+            Check(startup.runHere && !startup.exitCode,"verify process and worker are on non-input test desktop");
+        }
         SetProcessDPIAware();
         Check(MH_Initialize()==MH_OK,"initialize process-local hooks");
         Hook(&ShowWindow,&Hidden,&originalShow);Hook(&IsWindowVisible,&Available,&originalVisible);
@@ -223,6 +252,13 @@ int wmain(int argc,wchar_t** argv) {
         auto** vtable=*reinterpret_cast<void***>(device);Hook(reinterpret_cast<Reset>(vtable[16]),&OnReset,&originalReset);
         Hook(reinterpret_cast<Begin>(vtable[41]),&OnBegin,&originalBegin);
 
+        auto queryValidation=reinterpret_cast<QueryService>(GetProcAddress(module,"MmsTestQueryService"));
+        Check(queryValidation && queryValidation(MMS_DX9_VALIDATION_CONTEXT_SERVICE,1,0,sizeof(validation),&validation)==MMS_OK,
+            "query validation context through actual loaded plugin");
+        auto initial=Info();auto validationRequest=ValidationRequest(initial.deviceGeneration);
+        ValidationProbe validationProbe{0,initial.deviceGeneration};
+        Check(validation.run(validation.context,&validationRequest,ObserveValidation,&validationProbe)==MMS_OK && validationProbe.calls==1,
+            "current actual device generation is available synchronously");
         AcquireResource();auto before=Info();unsigned oldResets=resets;
         Check(PostDeviceReset(app),"normal PostDeviceReset succeeds with leased default-pool texture");
         auto after=Info();
@@ -231,6 +267,12 @@ int wmain(int argc,wchar_t** argv) {
             "plugin resource is released before actual normal Reset");
         Check(!resource.releasedInOrdinaryCallback,"normal release is outside ordinary plugin callback");
         Check(!after.lost&&after.deviceGeneration==before.deviceGeneration+1,"successful reset restores and advances generation once");
+        validationProbe.calls=0;
+        Check(validation.run(validation.context,&validationRequest,ObserveValidation,&validationProbe)==MMS_E_STALE && !validationProbe.calls,
+            "real Reset invalidates the previously borrowed generation without callback");
+        validationRequest=ValidationRequest(after.deviceGeneration);validationProbe.generation=after.deviceGeneration;
+        Check(validation.run(validation.context,&validationRequest,ObserveValidation,&validationProbe)==MMS_OK && validationProbe.calls==1,
+            "real Reset publishes the new actual generation");
         Pump();
 
         AcquireResource();before=Info();oldResets=resets;failReset=true;
@@ -238,6 +280,9 @@ int wmain(int argc,wchar_t** argv) {
         Check(resets==oldResets+1&&resource.releases==1&&!resource.texture&&!resource.resetWithLiveResource,
             "failed Reset still releases plugin resource before attempt");
         Check(after.lost&&after.deviceGeneration==before.deviceGeneration,"failed Reset keeps device lost and generation unchanged");
+        validationProbe.calls=0;
+        Check(validation.run(validation.context,&validationRequest,ObserveValidation,&validationProbe)==MMS_E_NOT_READY && !validationProbe.calls,
+            "failed actual Reset makes validation unavailable without callback");
         Check(!PostDeviceReset(app),"repeat failed Reset remains failure");
         Check(resource.releases==1,"repeat loss does not repeat release callback");
         const auto desc=Description();MmsHandle sentinel=456;
@@ -338,6 +383,24 @@ int wmain(int argc,wchar_t** argv) {
         failDevicePost=failDeviceTimer=false;setNotice(nullptr,nullptr);
         Check(PostDeviceReset(app),"deferred frame-boundary reset can recover normally");
 
+        before=Info();oldResets=resets;validationRequest=ValidationRequest(before.deviceGeneration);
+        ValidationResetProbe validationReset;
+        Check(validation.run(validation.context,&validationRequest,ResetFromValidation,&validationReset)==MMS_E_STALE,
+            "loss during synchronous validation invalidates its result after restoring state");
+        Check(validationReset.calls==1 && !validationReset.resetResult && validationReset.resetsBefore==oldResets && validationReset.resetsAfter==oldResets,
+            "validation callback cannot reenter actual Reset");
+        validationProbe.calls=0;
+        Check(validation.run(validation.context,&validationRequest,ObserveValidation,&validationProbe)==MMS_E_NOT_READY && !validationProbe.calls,
+            "deferred callback loss blocks another validation scope");
+        Check(PostDeviceReset(app),"deferred validation Reset recovers outside callback");after=Info();
+        Check(resets==oldResets+1 && !after.lost && after.deviceGeneration==before.deviceGeneration+1,
+            "validation reset retry reaches real Reset once and advances generation");
+        validationProbe.calls=0;
+        Check(validation.run(validation.context,&validationRequest,ObserveValidation,&validationProbe)==MMS_E_STALE && !validationProbe.calls,
+            "validation reset retry rejects stale generation");
+        validationRequest=ValidationRequest(after.deviceGeneration);validationProbe.generation=after.deviceGeneration;
+        Check(validation.run(validation.context,&validationRequest,ObserveValidation,&validationProbe)==MMS_OK && validationProbe.calls==1,
+            "validation available again after deferred Reset recovery");
         armed=false;updates::Shutdown(app);plugins::Shutdown();ShutdownCleanup(app);
         g_Block=nullptr;app->Hwnd()=nullptr;app->MainWindow()=nullptr;app=nullptr;device=nullptr;render={};
         Check(MH_DisableHook(MH_ALL_HOOKS)==MH_OK,"disable test hooks");
