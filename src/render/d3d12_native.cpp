@@ -44,6 +44,7 @@
 #include <mms/cpp/dx9_toon_color.hpp>
 #include <mms/dx12_material.h>
 #include <mms/dx12_depth.hpp>
+#include <mms/dx12_depth_value.hpp>
 #include <mms/dx12_color.hpp>
 #include <mms/dx12_viewport.h>
 #include "../plugins/dx12_postprocess_host.hpp"
@@ -209,6 +210,7 @@ struct Native {
     std::array<ComPtr<ID3D12PipelineState>,60> drawPso;
     std::array<D3D12_GRAPHICS_PIPELINE_STATE_DESC,60> drawPipelines{};
     ComPtr<ID3DBlob> drawVertexShader, drawPixelShader, scenePixelShader;
+    mms::dx12::DepthValueClear scriptDepthClear;
     std::map<DXGI_FORMAT, ComPtr<ID3D12PipelineState>> scriptMipPipelines;
     ComPtr<ID3DBlob> gridVertexShader, gridPixelShader;
     D3D12_GRAPHICS_PIPELINE_STATE_DESC gridPipeline{};
@@ -238,6 +240,7 @@ struct Native {
         uint32_t destinationOffset, bytes;
     };
     struct ScriptBindings {
+        ComPtr<ID3D12Resource> depthValue;
         ComPtr<ID3D12PipelineState> pipeline;
         std::array<std::vector<uint8_t>, 2> uniforms;
         std::array<std::vector<ScriptUniformPatch>, 2> uniformPatches;
@@ -2146,6 +2149,8 @@ struct Native {
                         return MMS_E_ARGUMENT;
                     // The submitting plugin may release its PSO when this callback returns.
                     binding.pipeline = commands[i].pipeline;
+                    if ((commands[i].op & MMS_DX12_GEOMETRY_SCRIPT_OP_MASK) == MMS_DX12_GEOMETRY_SCRIPT_CLEAR_DEPTH_VALUE)
+                        binding.depthValue = binding.inputs[0].resource;
                     if (!uniforms) continue;
                     if (uniforms[i].register0Stages & ~3u) return MMS_E_ARGUMENT;
                     binding.register0Stages = uniforms[i].register0Stages;
@@ -3089,7 +3094,7 @@ struct Native {
     }
 
     uint32_t RasterFlags() const noexcept {
-        return MMS_DX12_RASTER_MULTISAMPLE_TARGETS | (useSrgbResolve ? MMS_DX12_RASTER_SRGB_RESOLVE : 0u);
+        return MMS_DX12_RASTER_GPU_DEPTH_CLEAR | MMS_DX12_RASTER_MULTISAMPLE_TARGETS | (useSrgbResolve ? MMS_DX12_RASTER_SRGB_RESOLVE : 0u);
     }
 
     void DescribeViewportSnapshot(MmsDx12ViewportFrameV1& scene, MMDApp& app, Frame& frame, unsigned slot,

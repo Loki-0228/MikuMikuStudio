@@ -158,6 +158,8 @@ C++17 插件可从源码 SDK 的 [`mms/cpp/dx12_viewport.hpp`](include/mms/cpp/d
 
 帧内的 `rasterFlags` 沿用原 `reserved2` 的四个字节。旧宿主将该字段置零。宿主标记 `MMS_DX12_RASTER_MULTISAMPLE_TARGETS` 时，插件可向 `setSceneTargets` 或带显式附件的 `recordOffscreen` 提交多重采样表面。所有已绑定的颜色附件须有相同的宽和高，深度附件须覆盖整个颜色附件。颜色与深度附件须使用相同的采样数及质量等级。选择器收到的 PSO 描述采用这组附件的实际采样描述。插件在读取多重采样颜色前负责解析。宿主标记 `MMS_DX12_RASTER_SRGB_RESOLVE` 时，其兼容模式在解析支持 sRGB 视图的八位颜色时使用 sRGB 传递函数。
 
+宿主设置 `MMS_DX12_RASTER_GPU_DEPTH_CLEAR` 时，几何脚本可提交 `MMS_DX12_GEOMETRY_SCRIPT_CLEAR_DEPTH_VALUE`。把同设备的缓冲放在 `inputs[0]`，格式设为 `DXGI_FORMAT_R32_FLOAT`，其余输入和 PSO 留空。宿主从字节偏移 0 读取一个浮点深度值。录制前缓冲须处于 `D3D12_RESOURCE_STATE_COPY_SOURCE`，执行后恢复到此状态。清除区域和模板处理沿用 `MMS_DX12_GEOMETRY_SCRIPT_CLEAR_DEPTH` 的规则。
+
 深度和模板在不同采样数之间的转换规则由独立可选服务提供。参见[深度与模板采样转换](dx12-depth-transfer.md)。
 
 帧准备和预处理回调也可读取每个像素或顶点采样槽的过滤默认值。参见[获取宿主采样器默认值](dx12-sampler-defaults.md)。

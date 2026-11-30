@@ -43,7 +43,8 @@ static_assert(MMS_DX12_DEPTH_TRANSFER_UNKNOWN == 0 && MMS_DX12_DEPTH_TRANSFER_CO
     MMS_DX12_DEPTH_TRANSFER_AVERAGE == 4 && MMS_DX12_DEPTH_TRANSFER_MIN == 5 && MMS_DX12_DEPTH_TRANSFER_MAX == 6);
 static_assert(offsetof(MmsDx12ViewportFrameV1, rasterFlags) == offsetof(MmsDx12ViewportFrameV1, reserved2) &&
     sizeof(MmsDx12ViewportFrameV1::rasterFlags) == sizeof(uint32_t) &&
-    MMS_DX12_RASTER_MULTISAMPLE_TARGETS == 1 && MMS_DX12_RASTER_SRGB_RESOLVE == 2);
+    MMS_DX12_RASTER_MULTISAMPLE_TARGETS == 1 && MMS_DX12_RASTER_SRGB_RESOLVE == 2 &&
+    MMS_DX12_RASTER_GPU_DEPTH_CLEAR == 4 && MMS_DX12_GEOMETRY_SCRIPT_CLEAR_DEPTH_VALUE == 6);
 static_assert(sizeof(MmsDx9MaterialApiV1) == 40 &&
     offsetof(MmsDx9MaterialApiV1, setBackgroundRecorder) == 24 &&
     offsetof(MmsDx9MaterialApiV1, setClearRecorder) == 32);

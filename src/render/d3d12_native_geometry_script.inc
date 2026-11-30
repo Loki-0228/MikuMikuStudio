@@ -84,8 +84,8 @@
             MMS_DX12_GEOMETRY_SCRIPT_LEGACY_PIXEL_CENTER;
         if (!command.colorCount || command.colorCount > 4 ||
             (command.op & ~flags) || (!draw && (command.op & MMS_DX12_GEOMETRY_SCRIPT_LEGACY_PIXEL_CENTER)) ||
-            op > MMS_DX12_GEOMETRY_SCRIPT_DRAW_BUFFER_BLEND_FACTOR || (autoMips >> command.colorCount) ||
-            (autoMips && op == MMS_DX12_GEOMETRY_SCRIPT_CLEAR_DEPTH))
+            op > MMS_DX12_GEOMETRY_SCRIPT_CLEAR_DEPTH_VALUE || (autoMips >> command.colorCount) ||
+            (autoMips && (op == MMS_DX12_GEOMETRY_SCRIPT_CLEAR_DEPTH || op == MMS_DX12_GEOMETRY_SCRIPT_CLEAR_DEPTH_VALUE)))
             return false;
         if (blendFactor && !std::all_of(std::begin(command.color), std::end(command.color),
                 [](float value) { return value >= 0.f && value <= 1.f; })) return false;
@@ -115,6 +115,14 @@
         }
         if (command.depth.view.ptr && !ValidateScriptSurface(device, command.depth, script.depth, true))
             return false;
+        if (op == MMS_DX12_GEOMETRY_SCRIPT_CLEAR_DEPTH_VALUE) {
+            auto* value = inputs[0].resource;
+            if (command.pipeline || !OwnsScriptResource(device, value) || inputs[0].format != DXGI_FORMAT_R32_FLOAT ||
+                std::any_of(inputs.begin() + 1, inputs.end(), [](const auto& input) { return input.resource; }))
+                return false;
+            const auto desc = value->GetDesc();
+            return desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER && desc.Width >= sizeof(float);
+        }
         if (op == MMS_DX12_GEOMETRY_SCRIPT_CLEAR_DEPTH)
             return command.clearDepth >= 0.f && command.clearDepth <= 1.f;
         if (!draw) return true;
@@ -495,7 +503,8 @@
             const auto op = action.op & MMS_DX12_GEOMETRY_SCRIPT_OP_MASK;
             const auto autoMips = (action.op & MMS_DX12_GEOMETRY_SCRIPT_AUTO_MIPS_MASK) >>
                 MMS_DX12_GEOMETRY_SCRIPT_AUTO_MIPS_SHIFT;
-            const bool clearDepth = op == MMS_DX12_GEOMETRY_SCRIPT_CLEAR_DEPTH;
+            const bool gpuDepth = op == MMS_DX12_GEOMETRY_SCRIPT_CLEAR_DEPTH_VALUE;
+            const bool clearDepth = gpuDepth || op == MMS_DX12_GEOMETRY_SCRIPT_CLEAR_DEPTH;
             const auto retain = [&](const MmsDx12GeometrySurfaceV1& surface) {
                 if (!surface.resource) return;
                 Check12(Frame::Retain(&frame, surface.resource), "retain native script target");
@@ -551,7 +560,17 @@
                     const auto flags = format == DXGI_FORMAT_D24_UNORM_S8_UINT || format == DXGI_FORMAT_D32_FLOAT_S8X24_UINT
                         ? D3D12_CLEAR_FLAG_DEPTH | D3D12_CLEAR_FLAG_STENCIL : D3D12_CLEAR_FLAG_DEPTH;
                     D3D12_RECT clip{0, 0, LONG(std::min(width, action.depth.width)), LONG(std::min(height, action.depth.height))};
-                    commands->ClearDepthStencilView(action.depth.view, flags, action.clearDepth, 0, 1, &clip);
+                    if (gpuDepth) {
+                        ID3D12PipelineState* pipeline = nullptr;
+                        Check12(scriptDepthClear.Pipeline(Device(), drawRoot.Get(), action.depth, Compile, pipeline),
+                            "native object FX depth value pipeline");
+                        auto* source = bindings[index].depthValue.Get();
+                        Check12(Frame::Retain(&frame, source), "retain native depth value");
+                        if (flags & D3D12_CLEAR_FLAG_STENCIL)
+                            commands->ClearDepthStencilView(action.depth.view, D3D12_CLEAR_FLAG_STENCIL, 0, 0, 1, &clip);
+                        mms::dx12::DepthValueClear::Record(commands, pipeline, 11, source, action.depth, clip);
+                        commands->SetGraphicsRootConstantBufferView(11, hostConstants);
+                    } else commands->ClearDepthStencilView(action.depth.view, flags, action.clearDepth, 0, 1, &clip);
                 }
             } else {
                 SetScriptViewport(commands, width, height,

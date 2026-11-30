@@ -13,6 +13,10 @@
 #define MMS_DX12_VIEWPORT_MATERIAL_RECEIVES_SELF_SHADOW 1u
 #define MMS_DX12_VIEWPORT_MATERIAL_CASTS_SELF_SHADOW 2u
 #define MMS_DX12_RASTER_MULTISAMPLE_TARGETS 1u /* setSceneTargets and recordOffscreen accept matching MSAA attachments */
+/* Geometry scripts accept CLEAR_DEPTH_VALUE. inputs[0] has format R32_FLOAT and
+   references a GPU buffer on the active device in COPY_SOURCE state. Byte 0 holds
+   the clear depth. The clear has the same extent and stencil behavior as CLEAR_DEPTH. */
+#define MMS_DX12_RASTER_GPU_DEPTH_CLEAR 4u
 #define MMS_DX12_RASTER_SRGB_RESOLVE 2u /* active legacy 8-bit color resolve uses the sRGB transfer function */
 
 #define MMS_DX12_OFFSCREEN_TRANSPARENT 1u
@@ -63,6 +67,7 @@
 #define MMS_DX12_GEOMETRY_SCRIPT_DRAW_BUFFER 3u
 #define MMS_DX12_GEOMETRY_SCRIPT_DRAW_BLEND_FACTOR 4u
 #define MMS_DX12_GEOMETRY_SCRIPT_DRAW_BUFFER_BLEND_FACTOR 5u
+#define MMS_DX12_GEOMETRY_SCRIPT_CLEAR_DEPTH_VALUE 6u
 #define MMS_DX12_GEOMETRY_SCRIPT_OP_MASK 0xffu
 #define MMS_DX12_GEOMETRY_SCRIPT_AUTO_MIPS_SHIFT 8u
 #define MMS_DX12_GEOMETRY_SCRIPT_AUTO_MIPS_MASK (0x0fu << MMS_DX12_GEOMETRY_SCRIPT_AUTO_MIPS_SHIFT)
