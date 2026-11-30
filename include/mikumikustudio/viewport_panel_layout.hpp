@@ -18,8 +18,8 @@ struct ViewportPanelLayout {
     int fieldStarts[10]{}, fieldCount = 0;
     static int Pixels(float value) { return static_cast<int>(std::lround(value)); }
     int TopX(int fromRight) const { return overlay.right - Pixels(fromRight * topScale); }
-    int TopY(int offset) const { return overlay.top - Pixels(12 * std::max(1.0f, topScale)) + Pixels((offset + 12) * topScale); }
-    int TitleRight() const { return topWrapped ? overlay.right - Pixels(5 * std::max(1.0f, topScale)) : TopX(450); }
+    int TopY(int offset) const { return overlay.top - Pixels(12 * (std::max)(1.0f, topScale)) + Pixels((offset + 12) * topScale); }
+    int TitleRight() const { return topWrapped ? overlay.right - Pixels(5 * (std::max)(1.0f, topScale)) : TopX(450); }
     int TitleBottom() const { return topBand.top + topRowHeight; }
     int TitleY(int offset) const { return TopY(offset) - overlay.top + TitleBottom(); }
     float BottomColumn(int offset) const {
@@ -46,14 +46,14 @@ inline ViewportPanelLayout MakeViewportPanelLayout(RECT available, RECT scene,
     p.topBand = {available.left, available.top - rows.top, available.right, available.top};
     p.bottomBand = {available.left, available.bottom, available.right, available.bottom + rows.bottom};
     if (!adaptive) return p;
-    const int width = std::max(1L, available.right - available.left);
+    const int width = (std::max)(1L, available.right - available.left);
     // 441 units of controls/icons plus room for the current mode/name.
     const float requested = rows.percent / 100.0f;
     const float designWidth = width / requested;
     p.topWrapped = designWidth < 720 && scene.top - available.top >= rows.top;
     if (p.topWrapped) p.overlay.top += rows.top;
     p.topBand.bottom = p.overlay.top;
-    p.topScale = std::min(requested, float(width) / (p.topWrapped ? 441.0f : 720.0f));
+    p.topScale = (std::min)(requested, float(width) / (p.topWrapped ? 441.0f : 720.0f));
     quaternion = model && quaternion;
     const int scaleTitle = quaternion ? 713 : 640;
     const int bottomWidth = model ? scaleTitle + scaleCaptionWidth + 216 + 5 : 714;
@@ -65,16 +65,16 @@ inline ViewportPanelLayout MakeViewportPanelLayout(RECT available, RECT scene,
     else p.fieldStarts[p.fieldCount++] = 656;
     const auto fit = [&](bool wrapped) {
         const float reduction = wrapped
-            ? std::max((361.0f - designWidth) / 3, (bottomWidth - 360 - designWidth) / (p.fieldCount - 3))
+            ? (std::max)((361.0f - designWidth) / 3, (bottomWidth - 360 - designWidth) / (p.fieldCount - 3))
             : (bottomWidth - designWidth) / p.fieldCount;
         p.fieldReduction = std::clamp(reduction, 0.0f, 15.0f);
         const float rowWidth = wrapped
-            ? std::max(p.BottomColumn(361), p.BottomColumn(bottomWidth) - p.BottomColumn(360))
+            ? (std::max)(p.BottomColumn(361), p.BottomColumn(bottomWidth) - p.BottomColumn(360))
             : p.BottomColumn(bottomWidth);
         // Layout ultimately uses integer pixels. Fractional field reductions
         // must not trigger a font shrink at an otherwise exact-fit width.
-        p.bottomScale = std::min(requested, float(width) / std::max(1, ViewportPanelLayout::Pixels(rowWidth)));
-        p.bottomRowHeight = std::max(24, ViewportPanelLayout::Pixels(32 * p.bottomScale));
+        p.bottomScale = (std::min)(requested, float(width) / (std::max)(1, ViewportPanelLayout::Pixels(rowWidth)));
+        p.bottomRowHeight = (std::max)(24, ViewportPanelLayout::Pixels(32 * p.bottomScale));
     };
     fit(true);
     p.bottomWrapped = designWidth < bottomWidth - 15 * p.fieldCount &&
