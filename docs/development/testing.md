@@ -64,3 +64,7 @@ ctest --test-dir build -C Release -N
 性能测量与正确性测试分别记录。后台或隐藏窗口运行仍需完成正常渲染工作，不能把最小化节流算作提速。方法见[帧基准](benchmarks.md)，结果查阅[专题记录](../records/README.md)。
 
 原版行为的静态核验见[原版二进制核验记录](../records/development/reference-audit.md)。其中的地址、哈希和临时探针只适用于注明的版本，不作为通用运行命令。
+
+原生 DX12 的 GPU 诊断可在启动进程前显式设置 `MMS_DX12_GPU_TIMING=1` 和 `MMS_DX12_GPU_CAPTURE=<本轮输出目录>`，读取完成栅栏后的场景颜色。需要核对含 HUD 的最终显示时，再设置 `MMS_DX12_GPU_CAPTURE_DISPLAY=1`。原场景文件保持原样，额外输出同一序号的 `.display.bmp` 与 `.display.json`。未设置该开关时不额外复制或保存最终显示。
+
+显示元数据的 `windowFrame`、`windowScene`、`sceneInDisplay` 与复制尺寸均保存自对应帧，不能用调整窗口后的当前矩形解释旧帧。与 DX9 的当前目标比较时，应按 `sceneInDisplay` 取同范围视口并保留完整原图。场景颜色与含 HUD 的最终目标分别验收；启用逐帧回读和写盘的结果不能用作正常渲染性能数据。此入口仍配合非输入独立桌面运行。

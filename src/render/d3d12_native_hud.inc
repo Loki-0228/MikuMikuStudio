@@ -138,7 +138,7 @@ float4 ps(Output i):SV_Target {return i.color*(options.x!=0?atlas.Sample(linearC
         hud.overlayFirst=overlayFirst;hud.overlayCount=6;
         Upload(hud.vertices,vertices.data(),vertices.size()*sizeof(HudVertex));
     }
-    void DrawHud(MMDApp* app,ID3D12GraphicsCommandList* commands,Frame& f,unsigned slot) {
+    void DrawHud(MMDApp* app,ID3D12GraphicsCommandList* commands,Frame& f,unsigned slot,bool timingDisplayCapture) {
         auto& hud=hudFrames[slot];
         if(hud.draws.empty())return;
         // The batch is the composited scene quad followed by the vector overlay:
@@ -228,9 +228,18 @@ float4 ps(Output i):SV_Target {return i.color*(options.x!=0?atlas.Sample(linearC
         commands->ResourceBarrier(1,&restoreColor);
         auto toPresent=Barrier(f.display.Get(),D3D12_RESOURCE_STATE_RENDER_TARGET,D3D12_RESOURCE_STATE_PRESENT);
         commands->ResourceBarrier(1,&toPresent);
-        if(captureEnabled) {
+        if(captureEnabled || timingDisplayCapture) {
+            if (timingDisplayCapture) {
+                f.timingDisplayCapture = true;
+                f.timedDisplayFrame = windowFrame;
+                f.timedDisplayScene = windowScene;
+            }
             D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint{};UINT64 total;auto desc=f.display->GetDesc();
             Device()->GetCopyableFootprints(&desc,0,1,0,&footprint,nullptr,nullptr,&total);
+            if (timingDisplayCapture) {
+                f.timedDisplayFootprint = footprint;
+                f.timedDisplayBytes = total;
+            }
             Buffer(f.displayCapture,total,D3D12_HEAP_TYPE_READBACK,D3D12_RESOURCE_STATE_COPY_DEST);
             auto b=Barrier(f.display.Get(),D3D12_RESOURCE_STATE_PRESENT,D3D12_RESOURCE_STATE_COPY_SOURCE);commands->ResourceBarrier(1,&b);
             D3D12_TEXTURE_COPY_LOCATION src{};src.pResource=f.display.Get();src.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;

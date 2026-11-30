@@ -281,6 +281,10 @@ struct Native {
         ComPtr<ID3D12Resource> timestamps;
         int timedFrame = 0;
         bool timingPending = false, timedSkin = false;
+        bool timingDisplayCapture = false;
+        RECT timedDisplayFrame{}, timedDisplayScene{};
+        D3D12_PLACED_SUBRESOURCE_FOOTPRINT timedDisplayFootprint{};
+        UINT64 timedDisplayBytes = 0;
         unsigned timedWidth = 0, timedHeight = 0;
         std::vector<ComPtr<IUnknown>> retained;
         UINT64 done=0;bool indicesReady=false;
@@ -347,6 +351,7 @@ struct Native {
     UINT64 timestampFrequency = 0;
 
     bool StartFrameTiming(Frame& frame) {
+        frame.timingDisplayCapture = false;
         static const bool enabled = [] {
             wchar_t value[2]{};
             return GetEnvironmentVariableW(L"MMS_DX12_GPU_TIMING", value, ARRAYSIZE(value)) == 1 && value[0] == L'1';
@@ -372,6 +377,63 @@ struct Native {
             return std::wstring(value, size);
         }();
         return directory;
+    }
+
+    static bool TimingCaptureDisplayEnabled() {
+        static const bool enabled = [] {
+            wchar_t value[2]{};
+            return GetEnvironmentVariableW(L"MMS_DX12_GPU_CAPTURE_DISPLAY", value, ARRAYSIZE(value)) == 1 && value[0] == L'1';
+        }();
+        return enabled;
+    }
+
+    void PublishTimingDisplayCapture(Frame& frame) {
+        const auto& directory = TimingCaptureDirectory();
+        if (!frame.timingDisplayCapture || !frame.displayCapture || directory.empty()) return;
+        const auto prefix = directory + L"\\" + std::to_wstring(frame.renderSerial) + L"-" +
+            std::to_wstring(frame.timedFrame);
+        const auto imagePath = prefix + L".display.bmp";
+        const auto& footprint = frame.timedDisplayFootprint;
+        const auto bytes = frame.timedDisplayBytes;
+        void* mapped = nullptr;
+        const D3D12_RANGE read{0, size_t(bytes)}, noWrite{0, 0};
+        if (FAILED(frame.displayCapture->Map(0, &read, &mapped))) return;
+        FILE* file = nullptr;
+        if (_wfopen_s(&file, imagePath.c_str(), L"wb") || !file) {
+            frame.displayCapture->Unmap(0, &noWrite);
+            return;
+        }
+        const UINT width = footprint.Footprint.Width, height = footprint.Footprint.Height, rowBytes = width * 4;
+        BITMAPFILEHEADER header{};
+        header.bfType = 0x4d42;
+        header.bfOffBits = sizeof(header) + sizeof(BITMAPINFOHEADER);
+        header.bfSize = header.bfOffBits + rowBytes * height;
+        BITMAPINFOHEADER bitmap{};
+        bitmap.biSize = sizeof(bitmap);
+        bitmap.biWidth = LONG(width);
+        bitmap.biHeight = -LONG(height);
+        bitmap.biPlanes = 1;
+        bitmap.biBitCount = 32;
+        bitmap.biCompression = BI_RGB;
+        bool complete = fwrite(&header, sizeof(header), 1, file) == 1 &&
+            fwrite(&bitmap, sizeof(bitmap), 1, file) == 1;
+        const auto* pixels = static_cast<const char*>(mapped) + footprint.Offset;
+        for (UINT row = 0; row < height; ++row)
+            complete = (fwrite(pixels + size_t(row) * footprint.Footprint.RowPitch, rowBytes, 1, file) == 1) && complete;
+        frame.displayCapture->Unmap(0, &noWrite);
+        complete = fclose(file) == 0 && complete;
+        if (!complete) return;
+        const auto metadataPath = prefix + L".display.json";
+        if (_wfopen_s(&file, metadataPath.c_str(), L"wb") || !file) return;
+        const auto& window = frame.timedDisplayFrame;
+        const auto& scene = frame.timedDisplayScene;
+        fprintf(file, "{\"surface\":\"display\",\"serial\":%llu,\"frame\":%d,\"width\":%u,\"height\":%u,"
+            "\"windowFrame\":[%ld,%ld,%ld,%ld],\"windowScene\":[%ld,%ld,%ld,%ld],"
+            "\"sceneInDisplay\":[%ld,%ld,%ld,%ld],\"complete\":true}\n",
+            static_cast<unsigned long long>(frame.renderSerial), frame.timedFrame, width, height,
+            window.left, window.top, window.right, window.bottom, scene.left, scene.top, scene.right, scene.bottom,
+            scene.left-window.left, scene.top-window.top, scene.right-window.left, scene.bottom-window.top);
+        fclose(file);
     }
 
     void PublishTimingCapture(Frame& frame) {
@@ -414,6 +476,7 @@ struct Native {
         if (!frame.timingPending) return;
         frame.timingPending = false;
         PublishTimingCapture(frame);
+        PublishTimingDisplayCapture(frame);
         void* mapped = nullptr;
         const D3D12_RANGE read{0, 4 * sizeof(UINT64)}, noWrite{0, 0};
         if (FAILED(frame.timestamps->Map(0, &read, &mapped))) return;
@@ -3712,8 +3775,8 @@ struct Native {
             present = f.postprocessTail.Get();
             lists.push_back(present);
         }
-        if (!video) DrawHud(app,present,f,slot);
         const bool timingCapture = timed && !video && !TimingCaptureDirectory().empty();
+        if (!video) DrawHud(app,present,f,slot,timingCapture && TimingCaptureDisplayEnabled());
         if (timingCapture) present->EndQuery(timestampHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, timingIndex + 3);
         if(captureEnabled || (video && finished) || timingCapture){
             D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint{};UINT rows;UINT64 rowBytes,total;
