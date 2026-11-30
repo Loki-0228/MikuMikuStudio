@@ -46,11 +46,11 @@ auto event = events.subscribe(topic, [=] { updateLayer(layer); });
 
 | 服务组 | 职责与状态 | 详细方案 |
 | --- | --- | --- |
-| `mms.ui`、`mms.ui.surface`、`mms.ui.layout` | 已有注册、挂载、属性和部分布局能力。工具栏、`mms.properties.main.extensions` 及左右侧栏支持原 BUTTON、GROUP、SEPARATOR、INPUT，共用注册身份、布局和刷新队列；普通 INPUT 只读。左右列测量内容后为中央区域及视口避让，空列不占宽度。`MMS_UI_OVERFLOW_MENU=3` 及 keepTogether 命令折叠仍仅支持原工具栏。DOCK、时间线内部、状态栏挂载及面板内折叠未开放。 | [UI 呈现](PLUGIN_UI_PRESENTATION.md)、[左右侧栏 SDK](../sdk/mms/side-mounts.md)、[属性扩展行](records/abi-property-mount-2026-10-21.md)、[INPUT SDK](../sdk/mms/input.md)、[溢出 SDK](../sdk/mms/cpp-ui.md#工具栏命令溢出) |
-| `mms.ui.refresh`、`mms.ui.refresh.bind`、`mms.ui.refresh.state`、`mms.ui.refresh.dependencies` 1.0；`mms.ui.refresh.subscribe` 1.0、1.1 | 已有 SELF、注册 SUBTREE 及显式 DEPENDENTS，复用同一对象、队列和票据。依成员实际能力执行 DATA、STATE、一次 LAYOUT、REPAINT。显式 DATA binding 可按发布版本自动刷新自身、子树或依赖图；通用事件自动传播仍待实现。 | [刷新接口参考](../sdk/mms/refresh.md)、[显式依赖图](../sdk/mms/refresh-dependencies.md)、[范围订阅](../sdk/mms/scoped-refresh-subscriptions.md)、[状态内容](../sdk/mms/state-content.md) |
-| `mms.ui.refresh.property` 1.0、1.1 | 原属性通知和明确选择的共同历史跟随可刷新 SELF、注册子树或显式依赖图。触发属性与种子分开，成员读取各自当前属性，显式 DATA binding 按成员优先。 | [原属性刷新](../sdk/mms/property-refresh.md)、[属性范围刷新](../sdk/mms/scoped-property-refresh.md) |
-| `mms.events`、`mms.tasks` | 提案：主题订阅、受预算约束的工作任务。 | 本文及 UI 呈现 |
-| `mms.ui.geometry`、`style`、`paint`、`presentation`、`input`、`overlay`、`layout.session` | 提案：坐标、样式、辅助绘制、临时外观、输入和可撤回布局。 | UI 呈现 |
+| `mms.ui`、`mms.ui.surface`、`mms.ui.layout`、`mms.ui.catalog` | 已有注册、挂载、属性、只读目录和部分布局/临时会话能力。工具栏、`mms.properties.main.extensions` 及左右侧栏支持原 BUTTON、GROUP、SEPARATOR、INPUT，共用注册身份、布局和刷新队列；普通 INPUT 只读。自由 UI 扩展规划（L2 原生模块接管/隐藏、L3 完整 UI 壳 `mms.ui.shell`、`mms.ui.workspace` Dock/浮窗、无头 `mms.editor.state`/`mms.selection`、语义主题与分层快捷键、GPU 零拷视口嵌入及 `MMDFacade.dll` 桥接）统一归口至 UI 规范。 | [自由 UI 与壳规范](PLUGIN_UI_PRESENTATION.md)、[左右侧栏 SDK](../sdk/mms/side-mounts.md)、[属性扩展行](records/abi-property-mount-2026-10-21.md)、[INPUT SDK](../sdk/mms/input.md)、[溢出 SDK](../sdk/mms/cpp-ui.md#工具栏命令溢出) |
+| `mms.ui.refresh`、`mms.ui.refresh.bind`、`mms.ui.refresh.state`、`mms.ui.refresh.dependencies`、`mms.ui.refresh.subscribe` | 已有 SELF、注册 SUBTREE 及显式 DEPENDENTS，复用同一对象、队列和票据。依成员实际能力执行 DATA、STATE、一次 LAYOUT、REPAINT。显式 DATA binding 可按发布版本自动刷新自身、子树或依赖图；通用事件自动传播仍待实现。 | [刷新接口参考](../sdk/mms/refresh.md)、[显式依赖图](../sdk/mms/refresh-dependencies.md)、[范围订阅](../sdk/mms/scoped-refresh-subscriptions.md)、[状态内容](../sdk/mms/state-content.md) |
+| `mms.ui.refresh.property` | 原属性通知和明确选择的共同历史跟随可刷新 SELF、注册子树或显式依赖图。触发属性与种子分开，成员读取各自当前属性，显式 DATA binding 按成员优先。 | [原属性刷新](../sdk/mms/property-refresh.md)、[属性范围刷新](../sdk/mms/scoped-property-refresh.md) |
+| `mms.events`、`mms.tasks` | 提案：主题订阅、受预算约束的工作任务。 | 本文及[自由 UI 与壳规范](PLUGIN_UI_PRESENTATION.md) |
+| `mms.ui.shell`、`workspace`、`theme`、`keymap`、`geometry`、`style`、`paint`、`presentation`、`input`、`overlay`、`layout.session` | 提案（`layout.session` 已实现基础同根会话）：自由 UI 壳、Dock/浮窗工作区、全局语义主题、分层快捷键、坐标、绘制层、临时呈现、输入和透明覆盖层。 | [自由 UI 与壳规范](PLUGIN_UI_PRESENTATION.md) |
 | `mms.scene`、`mms.storage` | 已有绑定快照和插件工程序列化；不提供任意时间求值或模型拓扑写入。 | SDK 参考 |
 | `mms.scene.evaluate` 1.0、1.1、1.2 | 提供已注册骨骼局部通道、表情直接权重、显示状态、IK 开关和外部父级选择。通道位 `1`、`2`、`4` 可组合，共用身份、额度、源句柄及停止保护。1.0 创建仍只捕获骨骼。父级身份在捕获时固定，但不冻结目标动作；完整场景帧、层级与 IK 求解、表情形变及物理仍待实现。原始兼容产品未开放生产服务。 | [求值接口参考](../sdk/mms/evaluation.md)、[显示求值服务记录](records/abi-display-evaluation-service-2026-10-27.md) |
 | `mms.render`、`mms.render.image` | 已有设备状态、资源租约、帧回调和 CPU 图像租约。ImagePanel 包装原 surface 与 CPU 图像，不创建另一套图像身份或生命周期。 | [设备与资源租约](../sdk/mms/render.md)、[CPU 图像](../sdk/mms/render-image.md)、[图像面板](../sdk/mms/image-panel.md) |
@@ -78,9 +78,9 @@ auto event = events.subscribe(topic, [=] { updateLayer(layer); });
 
 ## 版本、内存和错误
 
-新增服务首版建议为独立 1.0 函数表。结构沿用 `MmsHeader`、固定宽度整数、`MMS_CALL`、8 字节对齐和明确的 reserved 字段。
-函数表只在尾部追加兼容字段。破坏语义或布局的改动使用新 major，不能修改旧字段含义。读取调用方提供的 size 前缀，未知必需能力返回 `UNSUPPORTED`，未知 flags 和非法输入返回 `ARGUMENT`。
-除已链接 SDK 头文件中的接口外，下文新增结构和函数名均为建议名称。实现时必须同时提供 C11、C++17 布局断言和小容量输出检查，文档中的伪声明不能充当已发布头文件。
+按根目录 [AGENTS.md](../../AGENTS.md) 的「MMS 宿主 ABI 拍扁与版本重置规范」，`sdk/mms/include/mms/` 下的所有宿主服务均保持单一的 `1.0` 函数表与结构体（`major = 1, minor = 0`）。新增或调整字段与入口时直接拍扁合入 `1.0`，禁止叠加 `V1_1`/`V1_2` 或 `*_MINOR` 历史兼容结构，不保留旧版前缀降级分支，并同步更新 C11/C++17 `static_assert` 布局断言及工作区内全部受影响插件的编译验证。
+结构沿用 `MmsHeader`、固定宽度整数、`MMS_CALL`、8 字节对齐和明确的 reserved 字段；未知必需能力返回 `UNSUPPORTED`，未知 flags 和非法输入返回 `ARGUMENT`。
+除已链接 SDK 头文件中的接口外，本文及关联方案中新增的结构和函数名均为设计提案，文档中的伪声明不能充当已发布头文件。
 
 字符串为带字节数的 UTF-8，不隐含结尾零。可变数组声明数量、stride 和记录版本，校验加法与乘法溢出。浮点数据显式检查有限值和单位。
 描述在成功调用时复制，回调输入仅在调用期间借用。长期读取使用租约；释放方与分配方一致，不跨 DLL 传 STL、异常或 CRT 所有权。
