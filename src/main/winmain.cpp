@@ -148,9 +148,14 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
     DWORD statsT0 = timeGetTime();
     std::uint64_t statsLoops = 0, statsMsgs = 0, statsPumps = 0;
     double statsSleepMs = 0.0, statsPumpMs = 0.0;
+    constexpr unsigned kMessagesPerFrame = 16;
+    unsigned queuedMessages = 0;
     while (msg.message != WM_QUIT) {       // 18
         runtime_log::SetPhase("message loop");
-        if (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+        // Give continuous input a bounded batch before checking the deadline.
+        if ((MMD_ORIGINAL_PROFILE || queuedMessages < kMessagesPerFrame) &&
+            PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+            if (!MMD_ORIGINAL_PROFILE) ++queuedMessages;
             runtime_log::SetPhase("dispatch window message");
             if (msg.message == WM_CLOSE || msg.message == WM_QUIT)
                 runtime_log::Write("EXIT_MESSAGE message=0x%04X code=%llu", msg.message,
@@ -170,6 +175,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
             DispatchMessageW(&msg);
             if (pumpStats != nullptr) ++statsMsgs;
         } else {
+            queuedMessages = 0;
             autosave::Tick(app, GetTickCount64());
             std::uint32_t nowLow = timeGetTime();           // v9
             std::uint32_t nowHigh = 0;                       // v10
@@ -185,13 +191,23 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
             app->DeltaTime() = delta;                        // [Block+0xA077C]
 
             // v14 = 1/fpsLimit - delta (divss + subss, both float);
-            // Sleep when cap enabled and positive.
+            // Wait for either the frame deadline or new window input.
             const float displayLimit = app->PlaybackTiming().displayFollowsPlaybackFps
                 ? static_cast<float>(app->PlaybackTiming().playbackFps) : app->FpsLimit();
             float sleepSec = 1.0f / displayLimit - delta;
             if (app->RecordingWindow() == nullptr && sleepSec > 0.0f) {
                 DWORD pre = timeGetTime();
-                Sleep(static_cast<DWORD>(sleepSec * 1000.0f));
+                const DWORD waitMs = static_cast<DWORD>(sleepSec * 1000.0f);
+#if MMD_ORIGINAL_PROFILE
+                Sleep(waitMs);
+#else
+                const DWORD wake = MsgWaitForMultipleObjectsEx(
+                    0, nullptr, waitMs, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+                if (wake == WAIT_OBJECT_0) {
+                    if (pumpStats != nullptr) statsSleepMs += timeGetTime() - pre;
+                    continue;
+                }
+#endif
                 // x64 0x7FF7CB4FB4FD: divss by the same 0.001f slot, then
                 // cvttss2si r64.  Float division, not double: the last-ulp
                 // difference is magnified by the truncation below.

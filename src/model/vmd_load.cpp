@@ -86,6 +86,10 @@
 #include <share.h>
 #include <sys/stat.h>
 #include <vector>
+#include <string_view>
+#include <unordered_map>
+#include "keyframe_common.hpp"
+#include "vmd_prepare.hpp"
 #include "vmd_read_guard.hpp"
 
 #include "mikumikustudio/globals.hpp"
@@ -182,9 +186,7 @@ static int LoadVmdMotionPath(MMDApp* app, const char* fileName, const wchar_t* w
     int fileHandle;
     unsigned int count = 0;  // DstBuf - reused for every section count
     char text[256];
-    unsigned char rec[96];
-    unsigned int scratch;    // k
-    unsigned short word = 0; // v68
+    alignas(float) unsigned char rec[96];
     unsigned char flag = 0;
 
     const HWND hwnd = s.state.hwnd;
@@ -234,10 +236,18 @@ static int LoadVmdMotionPath(MMDApp* app, const char* fileName, const wchar_t* w
         return 0;
     }
 
-    std::uint32_t lastImportedFrame=0;
-    if(!frame_limits::Add(s.state.currentFrame,input.maximumFrame,lastImportedFrame)){
-        if(hwnd)MotionMessageBox(app,language,L"フレーム番号が保存可能な範囲を超えます。",L"The motion exceeds the representable frame range.",L"动作超出可表示的帧号范围，未导入。",MB_OK|MB_ICONWARNING);
-        _close(fileHandle);return 0;
+    const auto initialFrame = s.state.currentFrame;
+    const auto validFrameOffset = [&](int offset) {
+        std::uint32_t lastImportedFrame = 0;
+        if (frame_limits::Add(offset, input.maximumFrame, lastImportedFrame)) return true;
+        if (hwnd) MotionMessageBox(app, language, L"フレーム番号が保存可能な範囲を超えます。",
+            L"The motion exceeds the representable frame range.", L"动作超出可表示的帧号范围，未导入。",
+            MB_OK | MB_ICONWARNING);
+        return false;
+    };
+    if (!validFrameOffset(initialFrame)) {
+        _close(fileHandle);
+        return 0;
     }
     // header + model name (the name read overwrites the header buffer)
     input.Read(text, 30);
@@ -337,20 +347,7 @@ static int LoadVmdMotionPath(MMDApp* app, const char* fileName, const wchar_t* w
             _close(fileHandle);
             return 0;
         }
-        // discard the bone keys: 15-byte name + 24 dwords each
-        input.Read(&count, 4);
-        for (unsigned int i = 0; i < count; ++i) {
-            input.Read(text, 15);
-            for (int w = 0; w < 24; ++w) input.Read(&scratch, 4);
-        }
-        // discard the morph keys: 15 + 4 + 4
-        input.Read(&count, 4);
-        for (unsigned int j = 0; j < count; ++j) {
-            input.Read(text, 15);
-            input.Read(&scratch, 4);
-            input.Read(&scratch, 4);
-        }
-        if (input.Read(&count, 4) == 0) {
+        if (input.cameraOffset == vmd_read::Input::absent) {
             MotionMessageBox(app, language,
                 L"このモーションファイルにカメラ・照明のデータがありません。",
                 L"This motion file has no camera or light data.",
@@ -358,6 +355,8 @@ static int LoadVmdMotionPath(MMDApp* app, const char* fileName, const wchar_t* w
             _close(fileHandle);
             return 0;
         }
+        input.Seek(input.cameraOffset);
+        input.Read(&count, 4);
         if (ver == 1) {
             unsigned char ok = 1;
             for (unsigned int k = 0; k < count; ++k) {
@@ -502,8 +501,15 @@ static int LoadVmdMotionPath(MMDApp* app, const char* fileName, const wchar_t* w
             return 0;
         }
     }
-    input.Read(&count, 4);
-    const unsigned int boneKeyCount = count;
+    // The model-name confirmation can pump messages before we publish.
+    const auto frameOffset = s.state.currentFrame;
+    if (frameOffset != initialFrame && !validFrameOffset(frameOffset)) {
+        _close(fileHandle);
+        return 0;
+    }
+    const auto boneKeyCount = input.boneCount;
+    const auto boneStart = input.Tell() + 4;
+    const auto morphStart = boneStart + std::size_t(boneKeyCount) * 111 + 4;
 
     // Prepare loader-owned allocations before clearing selections or replacing
     // an undo slot. The per-record scratch also cannot fail midway through IK.
@@ -515,6 +521,18 @@ static int LoadVmdMotionPath(MMDApp* app, const char* fileName, const wchar_t* w
     using Allocation = std::unique_ptr<unsigned char, decltype(&std::free)>;
     Allocation preparedPose(sizesFit && poseBytes ? static_cast<unsigned char*>(std::malloc(poseBytes)) : nullptr, &std::free);
     Allocation preparedKeys(sizesFit && undoBytes ? static_cast<unsigned char*>(std::malloc(undoBytes)) : nullptr, &std::free);
+    struct PreparedBone {
+        unsigned char data[49]{};
+        int target = -1;
+    };
+    struct PreparedMorph {
+        std::uint32_t frame;
+        float value;
+        int target;
+    };
+    std::vector<PreparedBone> bones;
+    std::vector<PreparedMorph> morphs;
+    std::vector<int> boneCursors, morphCursors;
     std::vector<unsigned char> ikEntries;
 #if MMD_ORIGINAL_PROFILE
     // Complete standard names can differ from the PMX loader's NUL-reserving
@@ -527,6 +545,66 @@ static int LoadVmdMotionPath(MMDApp* app, const char* fileName, const wchar_t* w
         // Keep an extra terminator beyond the fixed-width entry array.
         try {
             ikEntries.resize(std::size_t(input.maximumIkEntries) * 21 + 1);
+            const auto collectNames = [](const auto* table, unsigned count) {
+                std::unordered_map<std::string_view, int> names;
+                if (table) {
+                    names.reserve(count);
+                    for (unsigned i = 0; i < count; ++i) {
+                        const auto& name = table[i].name;
+                        names.try_emplace(std::string_view(name, strnlen_s(name, sizeof name)), int(i));
+                    }
+                }
+                return names;
+            };
+            const auto target = [](const auto& names, const std::uint8_t* bytes) noexcept {
+                const char* name = reinterpret_cast<const char*>(bytes);
+                auto length = strnlen_s(name, 15);
+                if (const auto* newline = static_cast<const char*>(std::memchr(name, '\n', length)))
+                    length = newline - name;
+                const auto found = names.find(std::string_view(name, length));
+                return found == names.end() ? -1 : found->second;
+            };
+            const auto boneNames = collectNames(record.boneTable, record.boneCount);
+            const auto morphNames = collectNames(record.morphs, record.morphCount);
+            bones.resize(boneKeyCount);
+            morphs.resize(input.morphCount);
+            boneCursors.resize(record.boneCount);
+            morphCursors.resize(record.morphCount);
+            for (unsigned i = 0; i < record.boneCount; ++i) boneCursors[i] = int(i);
+            for (unsigned i = 0; i < record.morphCount; ++i) morphCursors[i] = int(i);
+            vmd_read::PrepareRecords(bones.size(), [&](std::size_t i) noexcept {
+                const auto* bytes = input.Data(boneStart + i * 111);
+                auto& key = bones[i];
+#if !MMD_ORIGINAL_PROFILE
+                key.target = hasFullNames ? boneTargets[fullNames.boneOwners[i]] : target(boneNames, bytes);
+#else
+                key.target = target(boneNames, bytes);
+#endif
+                if (key.target < 0) return true;
+                std::memcpy(key.data, bytes + 15, 4);
+                std::memcpy(key.data + 4, bytes + 31, 16);
+                std::memcpy(key.data + 20, bytes + 19, 12);
+                std::uint16_t physics;
+                std::memcpy(&physics, bytes + 49, sizeof physics);
+                key.data[32] = physics == 3939;
+                for (int row = 0; row < 4; ++row)
+                    for (int channel = 0; channel < 4; ++channel)
+                        key.data[33 + 4 * row + channel] = bytes[47 + 16 * channel + 4 * row];
+                return true;
+            });
+            vmd_read::PrepareRecords(morphs.size(), [&](std::size_t i) noexcept {
+                const auto* bytes = input.Data(morphStart + i * 23);
+                auto& key = morphs[i];
+#if !MMD_ORIGINAL_PROFILE
+                key.target = hasFullNames ? morphTargets[fullNames.morphOwners[i]] : target(morphNames, bytes);
+#else
+                key.target = target(morphNames, bytes);
+#endif
+                key.frame = kfa::Rd32(bytes + 15);
+                key.value = kfa::RdF32(bytes + 19);
+                if (!_finite(key.value)) key.value = 0.f;
+                return true;
+            });
 #if MMD_ORIGINAL_PROFILE
             for (unsigned i = 0; i < record.ikChainCount; ++i) {
                 const int index = record.ikChains[i].boneIndex;
@@ -589,7 +667,7 @@ static int LoadVmdMotionPath(MMDApp* app, const char* fileName, const wchar_t* w
     auto& undo = mikumikustudio::mdl::Mdl(model)->undoRings[0].slots[ringIdx];
     undo.operation = 2;
     undo.dirty = 0;
-    undo.frame = s.state.currentFrame;
+    undo.frame = frameOffset;
     if (undo.bonePose != nullptr)
         free(undo.bonePose);
     const int boneCnt = static_cast<int>(record.boneCount);
@@ -631,84 +709,18 @@ static int LoadVmdMotionPath(MMDApp* app, const char* fileName, const wchar_t* w
 #if !MMD_ORIGINAL_PROFILE
     bone_scale::DefaultCurveScope defaultScaleCurve;
 #endif
-    unsigned char boneOk = 1;
-    for (unsigned int k = 0; k < boneKeyCount; ++k) {
-        input.Read(text, 15);
-        text[15] = 0;
-        if (char* nl = std::strchr(text, 10)) *nl = 0;
-        strcpy_s(reinterpret_cast<char*>(rec), 30, text);
-        input.Read(rec + 32, 4);   // frame
-        input.Read(rec + 52, 4);   // position
-        input.Read(rec + 56, 4);
-        input.Read(rec + 60, 4);
-        input.Read(rec + 36, 4);   // quaternion
-        input.Read(rec + 40, 4);
-        input.Read(rec + 44, 4);
-        input.Read(rec + 48, 4);
-        for (int ch = 0; ch < 4; ++ch) {
-            if (ch != 0) {
-                input.Read(&scratch, 4);
-                rec[ch + 65] = static_cast<unsigned char>(scratch);
-            } else {
-                input.Read(&word, 2);
-                rec[65] = static_cast<unsigned char>(word);
-                input.Read(&word, 2);
-                rec[64] = static_cast<unsigned char>(word == 3939);
-            }
-            input.Read(&scratch, 4);
-            rec[ch + 69] = static_cast<unsigned char>(scratch);
-            input.Read(&scratch, 4);
-            rec[ch + 73] = static_cast<unsigned char>(scratch);
-            input.Read(&scratch, 4);
-            rec[ch + 77] = static_cast<unsigned char>(scratch);
-        }
-        if (boneOk) {
-#if !MMD_ORIGINAL_PROFILE
-            if(hasFullNames){
-                const int destination=boneTargets[fullNames.boneOwners[k]];
-                if(destination<0)continue;
-                const int previousSelection=record.selectedBone;
-                record.selectedBone=destination;
-                const bool registered=RegisterBoneKey(model,rec,s.state.currentFrame,1);
-                record.selectedBone=previousSelection;
-                if(!registered)boneOk=0;
-                continue;
-            }
-#endif
-            if (!RegisterBoneKey(model, rec,
-                           s.state.currentFrame, 0))
-                boneOk = 0;
-        }
+    // Keep publication in file order: duplicate frames, undo records and
+    // pool allocation must behave exactly as they do for a serial import.
+    for (const auto& key : bones) {
+        if (key.target < 0) continue;
+        std::memcpy(rec + 32, key.data, sizeof key.data);
+        if (!kfa::RegisterBoneKeyAtCursor(model, rec, frameOffset,
+                key.target, boneCursors[key.target])) break;
     }
     ResetMorphKeyCursor(model);
-
-    // morph keys
-    input.Read(&count, 4);
-    unsigned char morphOk = 1;
-    for (unsigned int k = 0; k < count; ++k) {
-        input.Read(text, 15);
-        text[15] = 0;
-        if (char* nl = std::strchr(text, 10)) *nl = 0;
-        strcpy_s(reinterpret_cast<char*>(rec), 30, text);
-        input.Read(rec + 32, 4);   // frame
-        input.Read(rec + 36, 4);   // value
-        if (!_finite(*reinterpret_cast<float*>(rec + 36)))
-            *reinterpret_cast<float*>(rec + 36) = 0.0f;
-        if (morphOk) {
-#if !MMD_ORIGINAL_PROFILE
-            if(hasFullNames){
-                const int destination=morphTargets[fullNames.morphOwners[k]];
-                if(destination<0)continue;
-                std::uint32_t relative;float value;
-                std::memcpy(&relative,rec+32,4);std::memcpy(&value,rec+36,4);
-                if(!RegisterMorphKeyAtIndex(model,destination,relative+std::uint32_t(s.state.currentFrame),value))morphOk=0;
-                continue;
-            }
-#endif
-            if (!RegisterMorphKeyFromRecord(model, rec,
-                           s.state.currentFrame))
-                morphOk = 0;
-        }
+    for (const auto& key : morphs) {
+        if (key.target >= 0 && !kfa::RegisterMorphKeyAtCursor(model, key.target,
+                key.frame + std::uint32_t(frameOffset), key.value, morphCursors[key.target])) break;
     }
     unsigned int modelMax = record.maxFrame;
     if (s.LastRegisteredFrame() < modelMax)
@@ -755,7 +767,7 @@ static int LoadVmdMotionPath(MMDApp* app, const char* fileName, const wchar_t* w
             if (ikOk) {
                 if (!RegisterDisplayKeyFromRecord(model, *reinterpret_cast<int*>(rec), rec[4],
                                n, entries, 0, nullptr,
-                               s.state.currentFrame))
+                               frameOffset))
                     ikOk = 0;
             }
         }
@@ -770,12 +782,12 @@ static int LoadVmdMotionPath(MMDApp* app, const char* fileName, const wchar_t* w
     extended_names::MotionScope unicodeScope(false, hasFullNames ? &boneTargets : nullptr, hasFullNames ? &morphTargets : nullptr);
     if (!morphBlock.empty())
         morph_curve::ApplyVmd(model, morphBlock.data(), morphBlock.size(),
-                              static_cast<int>(s.state.currentFrame));
+                              frameOffset);
     if (hasScaleExtension)
-        bone_scale_io::ApplyImportedExtension(model, scaleExtension, s.state.currentFrame);
+        bone_scale_io::ApplyImportedExtension(model, scaleExtension, frameOffset);
     if(!boneCurveBlock.empty()){
         std::string error;
-        if(!bone_curve::ApplyVmd(model,boneCurveBlock.data(),boneCurveBlock.size(),int(s.state.currentFrame),error))
+        if(!bone_curve::ApplyVmd(model,boneCurveBlock.data(),boneCurveBlock.size(),frameOffset,error))
             MotionMessageBox(app,language,L"自由カーブは空のボーントラックに読み込んでください。標準キーのみ読み込みました。",L"Free curves require empty bone tracks. Only the standard keys were imported.",L"自由曲线需要导入空的骨骼轨道，本次只读取了标准关键帧。",MB_OK|MB_ICONWARNING);
     }
 #endif

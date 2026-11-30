@@ -1,6 +1,7 @@
 // Regression: preserve legacy UI layout across DPI-scaled fullscreen transitions.
 #define NOMINMAX
 #include "mikumikustudio/mmd_app.hpp"
+#include "mikumikustudio/build_profile.hpp"
 #include "mikumikustudio/globals.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
 #include "mikumikustudio/frame_presentation.hpp"
@@ -129,6 +130,18 @@ int main(int argc, char** argv) {
     Check(InitMainWindowAndD3D(app, GetModuleHandleW(nullptr), SW_HIDE), "initialize hidden production host");
     HWND window = app->MainWindow();
     Check(!IsWindowVisible(window), "host stays hidden");
+    if (!build_profile::original) {
+        ValidateRect(window, nullptr);
+        app->MessageSeen() = 0;
+        const auto presented = app->frameRate.presentedFrames;
+        SendMessageW(window, WM_NULL, 0, 0);
+        SendMessageW(window, WM_MOUSEMOVE, 0, MAKELPARAM(10, 100));
+        SendMessageW(window, WM_PAINT, 0, 0);
+        Check(app->MessageSeen() == 0 && app->frameRate.presentedFrames == presented,
+              "passive mouse and UI paint leave the scene idle");
+        SendMessageW(window, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(11, 100));
+        Check(app->MessageSeen() == 1, "held mouse movement requests scene evaluation");
+    }
     CheckWindowSizeLimits(app);
     if (limitsOnly) {
         ShutdownCleanup(app); g_Block = nullptr; delete app;

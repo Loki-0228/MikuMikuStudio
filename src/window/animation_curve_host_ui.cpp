@@ -1119,8 +1119,21 @@ void Localize(MMDApp*app){
     HMENU menu=GetMenu(hwnd),file=menu?GetSubMenu(menu,0):nullptr;
     if(file){const wchar_t*caption=Text(lang,L"選択中のアクセサリのモーション読込（VMD）…",L"Load selected accessory motion (VMD)…",L"载入当前附件动作（VMD）…");
         const UINT flags=MF_STRING|((app->CameraMode()!=0&&app->AccessorySlot(app->SelectedAccessorySlot()))?MF_ENABLED:MF_GRAYED);
-        if(GetMenuState(file,curve_editor::kAccessoryMotionMenu,MF_BYCOMMAND)==UINT(-1))AppendMenuW(file,flags,curve_editor::kAccessoryMotionMenu,caption);
-        else ModifyMenuW(file,curve_editor::kAccessoryMotionMenu,MF_BYCOMMAND|flags,curve_editor::kAccessoryMotionMenu,caption);
+        if (GetMenuState(file, curve_editor::kAccessoryMotionMenu, MF_BYCOMMAND) == UINT(-1)) {
+            constexpr UINT kSaveMotionCommand = 210;
+            const int count = GetMenuItemCount(file);
+            UINT insertion = UINT(count);
+            for (int position = 0; position < count; ++position) {
+                if (GetMenuItemID(file, position) != kSaveMotionCommand) continue;
+                insertion = UINT(position + 1);
+                break;
+            }
+            InsertMenuW(file, insertion, MF_BYPOSITION | flags,
+                        curve_editor::kAccessoryMotionMenu, caption);
+        } else {
+            ModifyMenuW(file, curve_editor::kAccessoryMotionMenu, MF_BYCOMMAND | flags,
+                        curve_editor::kAccessoryMotionMenu, caption);
+        }
     }
     curve_editor::SetLanguage(hwnd,lang);
 }

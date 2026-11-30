@@ -789,6 +789,51 @@ Bytes BenchmarkMotion() {
     for (int section = 0; section < 5; ++section) U32(bytes, 0);
     return bytes;
 }
+void ParallelMotion() {
+    constexpr std::uint32_t keyCount = 16384;
+    Fixture fixture;
+    Bytes bytes;
+    Text(bytes, "Vocaloid Motion Data 0002", 30);
+    Text(bytes, "sample", 20);
+    U32(bytes, keyCount + 1);
+    auto bone = [&](std::uint32_t frame, float x) {
+        Text(bytes, "bone", 15);
+        U32(bytes, frame);
+        for (float value : {x, 0.f, 0.f, 0.f, 0.f, 0.f, 1.f}) Put(bytes, value);
+        bytes.resize(bytes.size() + 64, 20);
+    };
+    for (auto frame = keyCount; frame > 0; --frame) bone(frame - 1, float(frame - 1));
+    bone(keyCount / 2, -7.f); // A duplicate in the later range takes precedence.
+    U32(bytes, keyCount + 1);
+    auto morph = [&](std::uint32_t frame, float value) {
+        Text(bytes, "face", 15);
+        U32(bytes, frame);
+        Put(bytes, value);
+    };
+    for (std::uint32_t frame = 0; frame < keyCount; ++frame) morph(frame, .25f);
+    morph(keyCount / 2, .75f);
+    for (int section = 0; section < 4; ++section) U32(bytes, 0);
+
+    Check(fixture.Load(bytes) == 1, "large mixed-order motion imports");
+    std::uint32_t boneSlot = 0, morphSlot = 1, previousBone = 0, previousMorph = 0;
+    for (std::uint32_t frame = 0; frame < keyCount; ++frame) {
+        Check(boneSlot < fixture.boneKeys.size() && morphSlot < fixture.morphKeys.size(),
+              "parallel import leaves key indices in range");
+        const auto& boneKey = fixture.boneKeys[boneSlot];
+        const auto& morphKey = fixture.morphKeys[morphSlot];
+        Check(boneKey.frame == frame && boneKey.position[0] == (frame == keyCount / 2 ? -7.f : float(frame)) &&
+                  boneKey.previous == previousBone && boneKey.allocated,
+              "large descending bone import preserves links and the last duplicate");
+        Check(morphKey.frame == frame && morphKey.value == (frame == keyCount / 2 ? .75f : .25f) &&
+                  morphKey.previous == previousMorph && morphKey.allocated,
+              "large ascending morph import preserves links and the last duplicate");
+        previousBone = boneSlot;
+        previousMorph = morphSlot;
+        boneSlot = boneKey.next;
+        morphSlot = morphKey.next;
+    }
+    Check(!boneSlot && !morphSlot, "large motion inserts each distinct frame once");
+}
 std::uint64_t BenchmarkChecksum(const Fixture& fixture) {
     // FNV-1a over imported values, with fixed little-endian scalar encoding.
     // Do not hash pointers, pool indices, padding, or undo ring positions.
@@ -918,7 +963,7 @@ int main(int argc, char** argv) {
         Benchmark(warmup, iterations); return 0;
     }
     struct Case { const char* name; void (*run)(); };
-    const Case cases[]{{"path-motion", UnicodeMotionPaths}, {"path-camera", UnicodeCameraPaths}, {"unicode", UnicodeIdentity}, {"overflow", Overflow}, {"short", ShortReads}, {"counts", Counts}, {"valid", Valid}, {"dialog-enter", SelectionAfterModelConfirmation}, {"tails", Tails}, {"camera", Camera}, {"ik", Ik}, {"twist", FixedAxisRotations}, {"force-morph", ForceMorphPaste}};
+    const Case cases[]{{"parallel", ParallelMotion}, {"path-motion", UnicodeMotionPaths}, {"path-camera", UnicodeCameraPaths}, {"unicode", UnicodeIdentity}, {"overflow", Overflow}, {"short", ShortReads}, {"counts", Counts}, {"valid", Valid}, {"dialog-enter", SelectionAfterModelConfirmation}, {"tails", Tails}, {"camera", Camera}, {"ik", Ik}, {"twist", FixedAxisRotations}, {"force-morph", ForceMorphPaste}};
     if (argc == 3 && std::strcmp(argv[1], "--case") == 0) {
         for (const auto& test : cases) if (std::strcmp(argv[2], test.name) == 0) { test.run(); std::printf("VMD %s: passed\n", test.name); return 0; }
         return 2;

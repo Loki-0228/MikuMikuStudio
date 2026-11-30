@@ -92,6 +92,9 @@ void HandleWindowPaint(MMDApp* app) {
     if (app->FullscreenMode() != 0 || app->SceneMutationInProgress()) {
         BeginPaint(hwnd, &ps);
         EndPaint(hwnd, &ps);
+        if (!build_profile::original && !app->SceneMutationInProgress() &&
+            !IsRectEmpty(&ps.rcPaint))
+            app->state.messageSeen = 1;
         return;
     }
 
@@ -99,8 +102,7 @@ void HandleWindowPaint(MMDApp* app) {
     GetClientRect(hwnd, &rc);
     HDC hdc = BeginPaint(hwnd, &ps);
     // The display-resolution scene composite owns its black margins and HUD.
-    // A modal dialog disables the owner, so no FrameDriver follows this paint
-    // to repair GDI blackouts over those pixels.
+    // GDI only paints the controls and the area outside the D3D viewport.
     if (!build_profile::original && !app->FloatingWindow()) {
         const RECT frame = FramePresentationRect(app);
         ExcludeClipRect(hdc, frame.left, frame.top, frame.right, frame.bottom);
@@ -439,12 +441,16 @@ void HandleWindowPaint(MMDApp* app) {
            app->CurveDC(), 0, 0, SRCCOPY);
     EndPaint(hwnd, &ps);
 
-    app->state.messageSeen = 1;
-    // Modal dialogs disable their owner. Repainting that disabled owner must
-    // not reenter MMV or present frames behind save/driver notifications.
-    // Keep the normal enabled-window refresh for scene-load control painting.
-    if (app->WindowLayoutReady() != 0 && IsWindowEnabled(hwnd))
-        FrameDriver(app);
+    if (build_profile::original) {
+        app->state.messageSeen = 1;
+        if (app->WindowLayoutReady() != 0 && IsWindowEnabled(hwnd))
+            FrameDriver(app);
+    } else if (!app->FloatingWindow()) {
+        RECT damagedViewport;
+        const RECT viewport = FramePresentationRect(app);
+        if (IntersectRect(&damagedViewport, &ps.rcPaint, &viewport))
+            app->state.messageSeen = 1;
+    }
 
     // bone-list scrollbar refresh (SCROLLINFO embedded at this+2372)
     app->state.scrollCbSize = 28;

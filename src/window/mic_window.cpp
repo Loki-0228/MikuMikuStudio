@@ -101,7 +101,8 @@ LRESULT CALLBACK MicWndProc(HWND hwnd, UINT msg, WPARAM wParam,
         }
         return DefWindowProcA(hwnd, msg, wParam, lParam);
     case WM_MOUSEMOVE:                                             // 0x466A36
-        s.MessageSeen() = 1;                                      // 0x466BDB
+        if (build_profile::original || (wParam & (MK_LBUTTON | MK_RBUTTON | MK_MBUTTON)))
+            s.MessageSeen() = 1;
         FilterSeparateWindowMouseMove(app, LOWORD(lParam), HIWORD(lParam));  // 0x466BF6
         return 0;
     case WM_CLOSE:                                                 // 0x466B8A
@@ -131,6 +132,12 @@ LRESULT CALLBACK MicWndProc(HWND hwnd, UINT msg, WPARAM wParam,
                rc.right, rc.bottom, 0, 0, 0, 0x42);
         HandlePaletteChanged2(hdc);                                // 0x466B60
         EndPaint(hwnd, &ps);
+        if (!build_profile::original) {
+            RECT damagedViewport;
+            const RECT frame = FramePresentationRect(app);
+            if (IntersectRect(&damagedViewport, &ps.rcPaint, &frame))
+                s.MessageSeen() = 1;
+        }
         return 0;
     }
     case WM_MOVE:                                                  // 0x466A96

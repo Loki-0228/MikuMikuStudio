@@ -1290,7 +1290,7 @@ HRESULT WINAPI ObserveBeginScene(IDirect3DDevice9* device) {
         std::printf("REENTRANT_PAINT phase=%s event=returned result=%lld nested_frames=%u nested_begins=%u nested_ends=%u max_frame_depth=%u observed_balance=%d automatic_repair=0\n",
             phase, static_cast<long long>(result), nestedPaintFrames - previousFrames,
             nestedPaintBegins, nestedPaintEnds, maximumFrameDepth, observedSceneBalance);
-        Require(nestedPaintFrames > previousFrames, "WM_PAINT actually entered the production FrameDriver recursively");
+        Require(nestedPaintFrames == previousFrames, "WM_PAINT leaves rendering to the message pump");
     }
     return hr; // Preserve even a failed result; never add EndScene or Reset here.
 }

@@ -48,6 +48,7 @@
 #include <cwchar>
 
 #include "mikumikustudio/bone_scale.hpp"
+#include "mikumikustudio/build_profile.hpp"
 #include "mikumikustudio/d3dx_dyn.hpp"
 #include "mikumikustudio/image_sequence_export.hpp"
 #include "mikumikustudio/transparent_capture.hpp"
@@ -623,7 +624,12 @@ void FrameDriver(MMDApp* app) {
     NormalizeCoordinateState(app);
     TraceCoordinateSelector(app);
     TraceFrameViewpoint(app);
+    const auto hoveredTool = app->ViewportToolOperation();
     MouseInteractionBegin(app);                                  // Per-frame logic.
+    // A hover change needs one frame to update the viewport highlight.
+    if (!build_profile::original && hoveredTool != app->ViewportToolOperation() &&
+        app->MessageSeen() == 0)
+        app->MessageSeen() = 3;
     // 0x46FF02 poll done.  The original pump then walks, in this order:
     // the right/middle-button camera drags (x86 0x470BF5..0x47133D), the
     // non-letter edit-key chain whose panel focus sweep opens the ladder

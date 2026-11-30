@@ -6,8 +6,7 @@
 // ===========================================================================
 // VA 0x004C3A10 - MainWndProc  (original: sub_4C3A10, 0x8A6 bytes)
 // ===========================================================================
-// Full port of the main window message procedure.  Every entry first sets
-// the message-seen flag (this+658796 = 1), then dispatches:
+// Main window message procedure:
 //   WM_CREATE      -> CreateUIControls (0x466D20); failure exits process
 //   WM_DESTROY     -> save Data\mmconfig.ini (mirror of the 0x47A5B0 load)
 //                     then PostQuitMessage
@@ -46,6 +45,7 @@
 #include <vector>
 
 #include "mikumikustudio/mmd_app.hpp"
+#include "mikumikustudio/build_profile.hpp"
 #include "mikumikustudio/recent_projects.hpp"
 #include "mikumikustudio/bottom_panel_resize.hpp"
 #include "mikumikustudio/ui_message.hpp"
@@ -61,6 +61,33 @@
 namespace mikumikustudio {
 
 namespace {
+
+bool RequestsSceneUpdate(MMDApp& app, UINT message, WPARAM wParam, LPARAM lParam) {
+    switch (message) {
+    case WM_MOUSEMOVE:
+        return (wParam & (MK_LBUTTON | MK_RBUTTON | MK_MBUTTON)) != 0 ||
+               GetCapture() == app.MainWindow() ||
+               app.PendingTimelineSelectionRow() != TimelineSelectionRow::None;
+    case WM_COMMAND:
+        return lParam == 0 || HIWORD(wParam) != EN_SETFOCUS;
+    case WM_TIMER:
+        return wParam == 100 || wParam == 101;
+    case WM_VSCROLL:
+        return GetDlgCtrlID(reinterpret_cast<HWND>(lParam)) != panel::kTimelineVScroll;
+    case WM_HSCROLL:
+    case WM_CAPTURECHANGED:
+    case WM_CANCELMODE:
+    case WM_SIZE:
+    case WM_SHOWWINDOW:
+    case WM_ENABLE:
+    case WM_DISPLAYCHANGE:
+    case WM_DROPFILES:
+        return true;
+    default:
+        return (message >= WM_KEYFIRST && message <= WM_KEYLAST) ||
+               (message >= WM_MOUSEFIRST && message <= WM_MOUSELAST);
+    }
+}
 
 // Store the mouse position a press message carries, mirroring the store in
 // HandleMouseMove (0x444D5B, including the 0xEA60 wrap).
@@ -170,7 +197,8 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         autosave::PaintMenuWarning(app, reinterpret_cast<HDC>(wParam));
         return result;
     }
-    s.MessageSeen() = 1;                                           // 658796
+    if (build_profile::original || RequestsSceneUpdate(s, msg, wParam, lParam))
+        s.MessageSeen() = 1;
     if (msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP ||
         msg == WM_LBUTTONDBLCLK || msg == WM_MOUSEMOVE) {
         // Mouse messages carry the modifiers for this gesture; frame-loop
