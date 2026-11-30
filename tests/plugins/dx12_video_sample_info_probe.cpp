@@ -17,6 +17,11 @@ bool Same(const MmsDx12VideoSampleInfoV1& a, const MmsDx12VideoSampleInfoV1& b) 
         a.timelineFrame == b.timelineFrame && a.timelineSeconds == b.timelineSeconds;
 }
 
+bool MatchesExportFrame(const MmsDx12ViewportFrameV1& frame, const MmsDx12VideoSampleInfoV1& sample) {
+    return frame.isVideoExport == 1 && Same(sample, {frame.sceneRevision, frame.outputFrame, frame.sampleIndex,
+        frame.timelineFrame, frame.timelineSeconds});
+}
+
 enum class Interruption { None, CallbackError, Cancel, DeviceRemoval };
 constexpr uint32_t SequenceModes = MMS_DX12_VIDEO_EXPORT_IMAGE_SEQUENCE_ALPHA |
     MMS_DX12_VIDEO_EXPORT_IMAGE_SEQUENCE_OPAQUE;
@@ -58,6 +63,8 @@ struct Probe {
         return api.readVideoSampleInfo(Base().context, frame, &info);
     }
     MmsResult Preview(const MmsDx12ViewportFrameV1& frame, unsigned phase) {
+        if (frame.isVideoExport || frame.outputFrame || frame.sampleIndex || frame.timelineFrame || frame.timelineSeconds)
+            return MMS_E_FAILED;
         const MmsDx12VideoSampleInfoV1 marker{33, 34, 35, -36, 37};
         auto info = marker;
         if (Read(&frame, info) != MMS_E_NOT_FOUND || !Same(info, marker)) return MMS_E_FAILED;
@@ -96,7 +103,8 @@ MmsResult MMS_CALL Prepare(void* user, const MmsDx12ViewportFrameV1* frame) {
     MmsDx12VideoSampleInfoV1 info{};
     const auto read = probe.Read(frame, info);
     if (read == MMS_E_NOT_FOUND) return probe.Preview(*frame, 0);
-    if (read != MMS_OK || probe.earlyPending || !info.sceneRevision || frame->commands || !probe.ReadMode(*frame, probe.earlyMode))
+    if (read != MMS_OK || !MatchesExportFrame(*frame, info) || probe.earlyPending || !info.sceneRevision ||
+        frame->commands || frame->requestNextFrame || !probe.ReadMode(*frame, probe.earlyMode))
         return MMS_E_FAILED;
     probe.early = info;
     probe.earlyPending = true;
@@ -110,7 +118,8 @@ MmsResult MMS_CALL Preprocess(void* user, const MmsDx12ViewportFrameV1* frame) {
     MmsDx12VideoSampleInfoV1 info{};
     const auto read = probe.Read(frame, info);
     if (read == MMS_E_NOT_FOUND) return probe.Preview(*frame, 1);
-    if (read != MMS_OK || probe.pending || !info.sceneRevision || !frame->deviceGeneration || !frame->commands)
+    if (read != MMS_OK || !MatchesExportFrame(*frame, info) || probe.pending || !info.sceneRevision ||
+        !frame->deviceGeneration || !frame->commands || frame->requestNextFrame)
         return MMS_E_FAILED;
     uint32_t mode = 0;
     if (!probe.ReadMode(*frame, mode) || (probe.expectEarly &&
@@ -160,13 +169,11 @@ MmsResult MMS_CALL Record(void* user, const MmsDx12ViewportFrameV1* frame) {
         }
         return MMS_OK;
     }
-    const auto& video = *frame;
     const auto& accumulation = *frame;
     MmsDx12VideoSampleInfoV1 info{};
     uint32_t mode = 0;
     if (!probe.pending || frame->deviceGeneration != probe.generation || probe.Read(frame, info) != MMS_OK ||
-        !Same(info, probe.prepared) || !Same(info, {accumulation.sceneRevision, video.outputFrame,
-            video.sampleIndex, video.timelineFrame, video.timelineSeconds}) || !accumulation.requestNextFrame ||
+        !Same(info, probe.prepared) || !MatchesExportFrame(*frame, info) || !accumulation.requestNextFrame ||
         *accumulation.requestNextFrame || !probe.ReadMode(*frame, mode) || probe.exportMode != mode)
         return MMS_E_FAILED;
     probe.pending = false;

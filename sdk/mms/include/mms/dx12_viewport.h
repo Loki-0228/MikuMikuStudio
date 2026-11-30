@@ -42,6 +42,13 @@
 #define MMS_DX12_OBJECT_SCENE_FIXED_STATE 4u
 #define MMS_DX12_OBJECT_SCENE_TURN_CONTEXTS 5u
 #define MMS_DX12_OBJECT_MME_LIGHT_CAPTURE 6u
+#define MMS_DX12_OBJECT_SCENE_BLEND 7u
+/* readObject(SCENE_BLEND, frame object index, NULL, -1) fills ObjectValue.flags.
+   The carrier's host draw uses SRC_ALPHA and either INV_SRC_ALPHA or ONE for RGB.
+   Separate alpha uses MAX; coverage capture uses ADD with ONE and INV_SRC_ALPHA. */
+#define MMS_DX12_SCENE_BLEND_ENABLED 1u
+#define MMS_DX12_SCENE_BLEND_DEST_ONE 2u
+#define MMS_DX12_SCENE_BLEND_COVERAGE_ALPHA 4u
 #define MMS_DX12_OBJECT_VISIBLE 1u
 #define MMS_DX12_OBJECT_MATRIX 1u
 #define MMS_DX12_OBJECT_MME_MATERIAL 2u

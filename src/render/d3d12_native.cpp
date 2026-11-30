@@ -2546,6 +2546,25 @@ struct Native {
                 result->values[3] = 1.f;
                 return MMS_OK;
             }
+            if (kind == MMS_DX12_OBJECT_SCENE_BLEND && name.empty() && bone == -1) {
+                if (!replay.scene || slot >= replay.scene->objectCount) return MMS_E_ARGUMENT;
+                const auto& object = replay.scene->objects[slot];
+                const auto* record = replay.CarrierRecord(object.kind == MMS_DX12_OBJECT_ACCESSORY, object.slot);
+                const auto& records = replay.native.carrierRecords;
+                // A carrier without its own captured block runs in the host's
+                // first ordinary draw, the boundary that started the scene walk.
+                const auto index = record ? record->draw : records.firstStandardIndex;
+                if (index == SIZE_MAX) return MMS_E_NOT_FOUND;
+                const auto& draw = replay.native.draws[index];
+                const auto phase = std::get<0>(record ? record->order : records.firstStandardDraw);
+                const bool shadow = phase == CarrierPhase::ProjectedAccessory || phase == CarrierPhase::ProjectedModel;
+                uint32_t flags = 0;
+                if (!shadow || app.ProjectedShadowBlendEnabled()) flags |= MMS_DX12_SCENE_BLEND_ENABLED;
+                if (!shadow && draw.additive) flags |= MMS_DX12_SCENE_BLEND_DEST_ONE;
+                if (TransparentExportActive(&app)) flags |= MMS_DX12_SCENE_BLEND_COVERAGE_ALPHA;
+                result->flags = flags;
+                return MMS_OK;
+            }
             if (kind == MMS_DX12_OBJECT_SCENE_FIXED_STATE && name.empty() && bone == -1) {
                 if (!replay.scene || slot >= replay.scene->objectCount || result->h.size < sizeof(MmsDx12SceneFixedStateV1))
                     return MMS_E_ARGUMENT;
@@ -3075,7 +3094,7 @@ struct Native {
 
     void DescribeViewportSnapshot(MmsDx12ViewportFrameV1& scene, MMDApp& app, Frame& frame, unsigned slot,
                                   const float world[16], const D3DMATRIX& view, const D3DMATRIX& projection,
-                                  const D3DMATRIX& wvp) {
+                                  const D3DMATRIX& wvp, const MmsDx12VideoSampleInfoV1* sample) {
         scene.h = {sizeof(scene), 1, 0};
         scene.deviceGeneration = generation;
         scene.rasterFlags = RasterFlags();
@@ -3091,6 +3110,14 @@ struct Native {
         scene.objects = viewportObjects.data();
         scene.objectCount = static_cast<uint32_t>(viewportObjects.size());
         scene.readObject = ReadViewportObject;
+        if (sample) {
+            scene.isVideoExport = 1;
+            scene.sceneRevision = sample->sceneRevision;
+            scene.outputFrame = sample->outputFrame;
+            scene.sampleIndex = sample->sampleIndex;
+            scene.timelineFrame = sample->timelineFrame;
+            scene.timelineSeconds = sample->timelineSeconds;
+        }
     }
 
     bool Render(MMDApp* app,const float world[16], const VideoSampleInput* video = nullptr,
@@ -3220,7 +3247,7 @@ struct Native {
         const float clear[4]{c, c, c, alphaVideo ? 0.f : 1.f};
         if (viewportPass && plugins::HasDx12FramePrepare(video != nullptr)) {
             MmsDx12ViewportFrameV1 prepare{};
-            DescribeViewportSnapshot(prepare, *app, f, slot, world, view, projection, wvp);
+            DescribeViewportSnapshot(prepare, *app, f, slot, world, view, projection, wvp, sampleInfo);
             const auto depthView = sampleIndex ? SingleSampleDepthView(f, slot) : dsv;
             prepare.depth = sampleIndex ? f.resolvedDepth.Get() : f.depth.Get();
             prepare.colorRtv = viewportRtv;
@@ -3298,7 +3325,7 @@ struct Native {
                 f.list->ClearRenderTargetView(viewportRtv, clear, 0, nullptr);
             }
             MmsDx12ViewportFrameV1 preprocess{};
-            DescribeViewportSnapshot(preprocess, *app, f, slot, world, view, projection, wvp);
+            DescribeViewportSnapshot(preprocess, *app, f, slot, world, view, projection, wvp, sampleInfo);
             preprocess.commands = f.list.Get(); preprocess.depth = preprocessDepth; preprocess.colorRtv = viewportRtv;
             if (geometry) SetViewportGeometry(preprocess, f, ticket);
             OffscreenReplay preprocessScene{*this, *app, f, preprocess.vertices, slot, &preprocess, &motionWvp, &wv, selfShadow,
@@ -3582,27 +3609,11 @@ struct Native {
             Check12(f.list->Close(), "native scene close");
             OpenList(f, f.effectList);
             MmsDx12ViewportFrameV1 frame{};
-            frame.rasterFlags = RasterFlags();
-            frame.h = {sizeof(frame), 1, 0};
-            frame.deviceGeneration = generation;
-            frame.slot = slot; frame.width = width; frame.height = height;
-            frame.device = Device(); frame.commands = f.effectList.Get();
-            frame.color = f.color.Get(); frame.depth = pluginDepth; frame.colorRtv = rtv;
+            DescribeViewportSnapshot(frame, *app, f, slot, world, view, projection, wvp, sampleInfo);
+            frame.commands = f.effectList.Get(); frame.depth = pluginDepth; frame.colorRtv = rtv;
             if (geometry) SetViewportGeometry(frame, f, ticket);
-            memcpy(frame.worldViewProjection, &wvp, sizeof(frame.worldViewProjection));
-            memcpy(frame.lightDirection, app->LightDirection(), sizeof(frame.lightDirection));
-            std::copy_n(&app->SceneLight().Ambient.r, 3, frame.lightColor);
-            frame.projectPath = app->EnvFileName();
-            frame.lifetime = &f; frame.retain = Frame::Retain;
             std::memcpy(frame.unjitteredWorldViewProjection, &motionWvp, sizeof(motionWvp));
-            frame.isVideoExport = video ? 1u : 0u;
-            if (sampleInfo) {
-                frame.outputFrame = sampleInfo->outputFrame;
-                frame.sampleIndex = sampleInfo->sampleIndex;
-                frame.timelineFrame = sampleInfo->timelineFrame;
-                frame.timelineSeconds = sampleInfo->timelineSeconds;
-                frame.sceneRevision = sampleInfo->sceneRevision;
-            } else {
+            if (!sampleInfo) {
                 frame.sceneRevision = ViewportSceneRevision(frame, app->CurrentFrame(), sorting,
                                                             app->PlaybackActive() || captureEnabled);
             }
@@ -3612,12 +3623,6 @@ struct Native {
                 projected ? &*projected : nullptr};
             frame.offscreen = &replay;
             frame.recordOffscreen = RecordOffscreen;
-            frame.objects = viewportObjects.data();
-            frame.objectCount = static_cast<uint32_t>(viewportObjects.size());
-            frame.readObject = ReadViewportObject;
-            std::memcpy(frame.world, world, sizeof(frame.world));
-            std::memcpy(frame.view, &view, sizeof(frame.view));
-            std::memcpy(frame.projection, &projection, sizeof(frame.projection));
             pluginUsed = true;
             const MmsSpan styles{viewportMaterialStyles.data(), viewportMaterialStyles.size(),
                 sizeof(MmsDx12ViewportMaterialStyleV1), 1};
