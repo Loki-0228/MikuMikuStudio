@@ -50,20 +50,25 @@ inline MmeEffectClock& HostMmeEffectClock() noexcept {
 
 class MmeOutputEffectClock {
 public:
-    void Sample(MmeEffectClock::Clock::time_point now, float timeline,
-                std::int32_t outputFrame) noexcept {
-        clock_.Update(now, timeline, false, previousOutput_ == outputFrame);
-        previousOutput_ = outputFrame;
+    const MmeEffectClock::Snapshot& Sample(MmeEffectClock::Clock::time_point now, float timeline,
+                                           std::int32_t outputFrame) noexcept {
+        // BeginScene carries the last editor or playback sample into the first output frame.
+        // All sub-samples and backend retries for that output share the same four values.
+        if (!previousOutput_ || *previousOutput_ != outputFrame) {
+            values_ = HostMmeEffectClock().Update(now, timeline, false);
+            previousOutput_ = outputFrame;
+        }
+        return values_;
     }
 
-    const MmeEffectClock::Snapshot& Values() const noexcept { return clock_.Values(); }
+    const MmeEffectClock::Snapshot& Values() const noexcept { return values_; }
 
 private:
-    MmeEffectClock clock_;
+    MmeEffectClock::Snapshot values_{};
     std::optional<std::int32_t> previousOutput_;
 };
 
-inline MmeOutputEffectClock& Dx9OutputEffectClock() noexcept {
+inline MmeOutputEffectClock& HostMmeOutputEffectClock() noexcept {
     static thread_local MmeOutputEffectClock clock;
     return clock;
 }

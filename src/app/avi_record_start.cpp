@@ -82,7 +82,7 @@ D3DMATRIX IdentityAttachmentBasis() {
 // A new start attempt clears any unconsumed snapshot and takes a fresh token.
 // A synchronous finish zeroes the token, so the outer start cannot continue.
 std::uint64_t MMDApp::BeginRecordingStartAttempt() {
-    Dx9OutputEffectClock() = {};
+    HostMmeOutputEffectClock() = {};
     m_recordingEditorView = RecordingEditorView{};
     m_recordingPlaybackEntered = false;
     m_recordingStartScene = SceneGeneration();

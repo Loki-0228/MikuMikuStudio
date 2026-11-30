@@ -609,7 +609,7 @@ static MmsResult MMS_CALL ReadDx9MaterialName(void* context, uint32_t index, uin
 }
 
 static const MmeEffectClock::Snapshot& Dx9EffectClocks(MMDApp& app) noexcept {
-    return app.RecordingWindow() ? Dx9OutputEffectClock().Values() : HostMmeEffectClock().Values();
+    return app.RecordingWindow() ? HostMmeOutputEffectClock().Values() : HostMmeEffectClock().Values();
 }
 
 bool RecordDx9Scene(MMDApp* app, IDirect3DDevice9* device, uint32_t phase) noexcept {
@@ -620,7 +620,7 @@ bool RecordDx9Scene(MMDApp* app, IDirect3DDevice9* device, uint32_t phase) noexc
         const auto now = MmeEffectClock::Clock::now();
         const auto timeline = EffectTimelineSeconds(*app);
         if (app->RecordingWindow())
-            Dx9OutputEffectClock().Sample(now, timeline, app->state.recordedFrameCount);
+            HostMmeOutputEffectClock().Sample(now, timeline, app->state.recordedFrameCount);
         else
             HostMmeEffectClock().SampleFrame(now, timeline, !app->PlaybackActive());
     }

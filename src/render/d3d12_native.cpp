@@ -249,7 +249,6 @@ struct Native {
         std::array<uint32_t, 2> samplerMasks{};
         unsigned register0Stages = 0;
     };
-    MmeEffectClock videoEffectClock;
     MmsDx12EffectClocksV1 effectClocks{};
     uint64_t renderSerial = 0;
     static constexpr unsigned ProjectedTextureStart = 30000 * 3 + 3;
@@ -3178,7 +3177,7 @@ struct Native {
         const bool editing = !video && !app->PlaybackActive();
         const float timeline = video ? static_cast<float>(video->timelineSeconds) : EffectTimelineSeconds(*app);
         const auto now = MmeEffectClock::Clock::now();
-        const auto& snapshot = video ? videoEffectClock.Update(now, timeline, false, video->sampleIndex != 0)
+        const auto& snapshot = video ? HostMmeOutputEffectClock().Sample(now, timeline, video->outputFrame)
             : HostMmeEffectClock().SampleFrame(now, timeline, editing);
         std::copy(snapshot.begin(), snapshot.end(), effectClocks.values);
         const auto videoInfo = video ? MmsDx12VideoSampleInfoV1{uint64_t(video->outputFrame) + 1,

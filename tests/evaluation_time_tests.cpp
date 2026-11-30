@@ -1,4 +1,5 @@
 #include "mikumikustudio/evaluation_time.hpp"
+#include "../src/render/mme_effect_clock.hpp"
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -122,5 +123,37 @@ void SignedBoundaries() {
     CHECK(!EvaluationTime::FromSignedSeconds(0,0,value) && Same(value,before));
     CHECK(!EvaluationTime::FromSeconds(-1,30,value) && Same(value,before));
 }
+void MmeOutputClockHistory() {
+    using namespace mikumikustudio;
+    using Snapshot = MmeEffectClock::Snapshot;
+    auto& preview = HostMmeEffectClock();
+    auto& output = HostMmeOutputEffectClock();
+    const auto start = MmeEffectClock::Clock::time_point{};
+    const auto at = [start](int ms) { return start + std::chrono::milliseconds(ms); };
+
+    preview.BeginFrame();
+    CHECK((preview.SampleFrame(at(0), .5f, true) == Snapshot{0, 1.f / 30, .5f, 0}));
+    CHECK((output.Sample(at(250), 1.f, 0) == Snapshot{1.f, .25f, 1.f, .5f}));
+    // A second sample or a backend retry for the same output shares all four clocks.
+    CHECK((output.Sample(at(375), 1.f, 0) == Snapshot{1.f, .25f, 1.f, .5f}));
+    CHECK((output.Sample(at(625), 1.5f, 1) == Snapshot{1.5f, .5f, 1.5f, .5f}));
+    preview.BeginFrame();
+    CHECK((preview.SampleFrame(at(750), .5f, true) == Snapshot{0, .125f, .5f, -1.f}));
+    CHECK((preview.SampleFrame(at(800), .5f, true) == Snapshot{0, .125f, .5f, -1.f}));
+
+    output = {};
+    CHECK((output.Sample(at(1000), .5f, 0) == Snapshot{.5f, .25f, .5f, 0}));
+    // Consecutive single-image exports both use index zero.
+    output = {};
+    CHECK((output.Sample(at(1250), .75f, 0) == Snapshot{.75f, .25f, .75f, .25f}));
 }
-int main(){FrameInputs();RationalBoundaries();IndependentIntegerOracle();SignedBoundaries();std::printf("PASS %u evaluation time checks\n",checks);return 0;}
+}
+int main() {
+    FrameInputs();
+    RationalBoundaries();
+    IndependentIntegerOracle();
+    SignedBoundaries();
+    MmeOutputClockHistory();
+    std::printf("PASS %u evaluation time checks\n", checks);
+    return 0;
+}
