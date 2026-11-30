@@ -1173,9 +1173,18 @@ struct NativeUi::Impl {
                 if (!created) throw std::runtime_error("plugin root menu allocation");
                 if (!SetMenuOwner(created, reinterpret_cast<ULONG_PTR>(this))) { DestroyMenu(created); throw std::runtime_error("plugin root menu identity"); }
                 root = menu; popup = created;
+                UINT insertAt = unsigned(GetMenuItemCount(root));
+                for (UINT i = 0; i < insertAt; ++i) {
+                    MENUITEMINFOW existing{sizeof(existing)};
+                    existing.fMask = MIIM_FTYPE;
+                    if (GetMenuItemInfoW(root, i, TRUE, &existing) && (existing.fType & MFT_RIGHTJUSTIFY)) {
+                        insertAt = i;
+                        break;
+                    }
+                }
                 MENUITEMINFOW item{sizeof(item)}; item.fMask = MIIM_SUBMENU | MIIM_STRING | MIIM_DATA;
                 item.hSubMenu = popup; item.dwTypeData = const_cast<wchar_t*>(L"插件 (&P)"); item.dwItemData = reinterpret_cast<ULONG_PTR>(this);
-                if (!InsertMenuItemW(root, GetMenuItemCount(root), TRUE, &item)) throw std::runtime_error("plugin root menu publication");
+                if (!InsertMenuItemW(root, insertAt, TRUE, &item)) throw std::runtime_error("plugin root menu publication");
             }
         }
         if (!hasMenu && popup) Detach();

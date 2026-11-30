@@ -21,6 +21,7 @@ std::vector<unsigned> aaIndices;
 bool aaBackground=false,aaWireframe=false,aaOutlines=false;
 ComPtr<ID3D12RootSignature> depthResolveRoot;
 ComPtr<ID3D12PipelineState> depthResolvePso;
+ComPtr<ID3D12PipelineState> depthCopyPso;
 ComPtr<ID3D12DescriptorHeap> depthResolveSrvs;
 
 // The viewport callbacks and script-supplied attachments use single-sample views.
@@ -37,45 +38,76 @@ D3D12_CPU_DESCRIPTOR_HANDLE SingleSampleDepthView(Frame& frame, unsigned slot) {
     return dsv;
 }
 
-// Viewport ABI v1 exposes a single-sample depth texture, even with MSAA.
-ID3D12Resource* ResolvePluginDepth(Frame& frame,unsigned slot, const MmsDx12GeometrySurfaceV1& source) {
-    if(!sampleIndex)return frame.depth.Get();
-    if(!depthResolveRoot) {
+// Viewport/postprocess ABI v1 exposes a single-sample R32_TYPELESS depth texture,
+// even with MSAA, stencil depth (R32G8X24_TYPELESS), or redirected MME scene targets.
+ID3D12Resource* ResolvePluginDepth(ID3D12GraphicsCommandList* list, Frame& frame, unsigned slot, const MmsDx12GeometrySurfaceV1& source) {
+    if (!source.resource) return frame.depth.Get();
+    const auto srcDesc = source.resource->GetDesc();
+    const bool isMsaa = srcDesc.SampleDesc.Count > 1;
+    const bool isR32Single = !isMsaa &&
+        (srcDesc.Format == DXGI_FORMAT_R32_TYPELESS || srcDesc.Format == DXGI_FORMAT_D32_FLOAT) &&
+        srcDesc.Width == width && srcDesc.Height == height;
+    if (isR32Single) return source.resource;
+    if (!list || (srcDesc.Flags & D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE)) return nullptr;
+    if (!depthResolveRoot) {
         D3D12_ROOT_PARAMETER parameter{};D3D12_DESCRIPTOR_RANGE range{D3D12_DESCRIPTOR_RANGE_TYPE_SRV,1,0,0,0};
         parameter.ParameterType=D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;parameter.DescriptorTable={1,&range};
         Root(&parameter,1,depthResolveRoot);
         D3D12_DESCRIPTOR_HEAP_DESC heap{};heap.Type=D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
         heap.NumDescriptors=3;heap.Flags=D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
         Check12(Device()->CreateDescriptorHeap(&heap,IID_PPV_ARGS(&depthResolveSrvs)),"native depth resolve SRVs");
-        const char* shader=R"(
+        auto makePso = [&](const char* shader, ComPtr<ID3D12PipelineState>& out, const char* label) {
+            auto vs=Compile(shader,"vs","vs_5_1"),ps=Compile(shader,"ps","ps_5_1");
+            D3D12_GRAPHICS_PIPELINE_STATE_DESC p{};p.pRootSignature=depthResolveRoot.Get();
+            p.VS={vs->GetBufferPointer(),vs->GetBufferSize()};p.PS={ps->GetBufferPointer(),ps->GetBufferSize()};
+            p.RasterizerState.FillMode=D3D12_FILL_MODE_SOLID;p.RasterizerState.CullMode=D3D12_CULL_MODE_NONE;p.RasterizerState.DepthClipEnable=TRUE;
+            p.SampleMask=UINT_MAX;p.SampleDesc.Count=1;p.PrimitiveTopologyType=D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+            p.DSVFormat=DXGI_FORMAT_D32_FLOAT;p.DepthStencilState.DepthEnable=TRUE;
+            p.DepthStencilState.DepthWriteMask=D3D12_DEPTH_WRITE_MASK_ALL;p.DepthStencilState.DepthFunc=D3D12_COMPARISON_FUNC_ALWAYS;
+            p.DepthStencilState.FrontFace={D3D12_STENCIL_OP_KEEP,D3D12_STENCIL_OP_KEEP,D3D12_STENCIL_OP_KEEP,D3D12_COMPARISON_FUNC_ALWAYS};p.DepthStencilState.BackFace=p.DepthStencilState.FrontFace;
+            auto& blend=p.BlendState.RenderTarget[0];blend.SrcBlend=blend.SrcBlendAlpha=D3D12_BLEND_ONE;
+            blend.DestBlend=blend.DestBlendAlpha=D3D12_BLEND_ZERO;blend.BlendOp=blend.BlendOpAlpha=D3D12_BLEND_OP_ADD;blend.LogicOp=D3D12_LOGIC_OP_NOOP;
+            Check12(Device()->CreateGraphicsPipelineState(&p,IID_PPV_ARGS(&out)),label);
+        };
+        const char* msaaShader=R"(
 float4 vs(uint id:SV_VertexID):SV_Position {return float4(float2((id<<1)&2,id&2)*float2(2,-2)+float2(-1,1),0,1);}
 Texture2DMS<float> source:register(t0);
 float ps(float4 position:SV_Position):SV_Depth {
     uint w,h,samples;source.GetDimensions(w,h,samples);float depth=1;
     for(uint i=0;i<samples;++i)depth=min(depth,source.Load(int2(position.xy),i));return depth;
 })";
-        auto vs=Compile(shader,"vs","vs_5_1"),ps=Compile(shader,"ps","ps_5_1");
-        D3D12_GRAPHICS_PIPELINE_STATE_DESC p{};p.pRootSignature=depthResolveRoot.Get();
-        p.VS={vs->GetBufferPointer(),vs->GetBufferSize()};p.PS={ps->GetBufferPointer(),ps->GetBufferSize()};
-        p.RasterizerState.FillMode=D3D12_FILL_MODE_SOLID;p.RasterizerState.CullMode=D3D12_CULL_MODE_NONE;p.RasterizerState.DepthClipEnable=TRUE;
-        p.SampleMask=UINT_MAX;p.SampleDesc.Count=1;p.PrimitiveTopologyType=D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
-        p.DSVFormat=DXGI_FORMAT_D32_FLOAT;p.DepthStencilState.DepthEnable=TRUE;
-        p.DepthStencilState.DepthWriteMask=D3D12_DEPTH_WRITE_MASK_ALL;p.DepthStencilState.DepthFunc=D3D12_COMPARISON_FUNC_ALWAYS;
-        p.DepthStencilState.FrontFace={D3D12_STENCIL_OP_KEEP,D3D12_STENCIL_OP_KEEP,D3D12_STENCIL_OP_KEEP,D3D12_COMPARISON_FUNC_ALWAYS};p.DepthStencilState.BackFace=p.DepthStencilState.FrontFace;
-        auto& blend=p.BlendState.RenderTarget[0];blend.SrcBlend=blend.SrcBlendAlpha=D3D12_BLEND_ONE;
-        blend.DestBlend=blend.DestBlendAlpha=D3D12_BLEND_ZERO;blend.BlendOp=blend.BlendOpAlpha=D3D12_BLEND_OP_ADD;blend.LogicOp=D3D12_LOGIC_OP_NOOP;
-        Check12(Device()->CreateGraphicsPipelineState(&p,IID_PPV_ARGS(&depthResolvePso)),"native depth resolve pipeline");
+        const char* singleShader=R"(
+float4 vs(uint id:SV_VertexID):SV_Position {return float4(float2((id<<1)&2,id&2)*float2(2,-2)+float2(-1,1),0,1);}
+Texture2D<float> source:register(t0);
+float ps(float4 position:SV_Position):SV_Depth {
+    uint w,h;source.GetDimensions(w,h);
+    int2 xy=clamp(int2(position.xy),int2(0,0),int2(int(w)-1,int(h)-1));
+    return source.Load(int3(xy,0));
+})";
+        makePso(msaaShader, depthResolvePso, "native depth resolve pipeline");
+        makePso(singleShader, depthCopyPso, "native depth copy pipeline");
     }
     const auto dsv = SingleSampleDepthView(frame, slot);
     auto cpu=depthResolveSrvs->GetCPUDescriptorHandleForHeapStart();cpu.ptr+=slot*srvStep;
-    D3D12_SHADER_RESOURCE_VIEW_DESC srv{};srv.Format=mms::dx12::GetDepthFormats(source.format).srv;srv.ViewDimension=D3D12_SRV_DIMENSION_TEXTURE2DMS;srv.Shader4ComponentMapping=D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    D3D12_SHADER_RESOURCE_VIEW_DESC srv{};
+    const auto depthFormat = source.format != DXGI_FORMAT_UNKNOWN ? source.format : srcDesc.Format;
+    srv.Format=mms::dx12::GetDepthFormats(depthFormat).srv;
+    srv.Shader4ComponentMapping=D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    if (isMsaa) {
+        srv.ViewDimension=D3D12_SRV_DIMENSION_TEXTURE2DMS;
+    } else {
+        srv.ViewDimension=D3D12_SRV_DIMENSION_TEXTURE2D;
+        srv.Texture2D.MipLevels=1;
+    }
     Device()->CreateShaderResourceView(source.resource,&srv,cpu);
-    auto barrier=Barrier(source.resource,D3D12_RESOURCE_STATE_DEPTH_WRITE,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);frame.list->ResourceBarrier(1,&barrier);
-    ID3D12DescriptorHeap* heap=depthResolveSrvs.Get();frame.list->SetDescriptorHeaps(1,&heap);
-    frame.list->SetGraphicsRootSignature(depthResolveRoot.Get());frame.list->SetPipelineState(depthResolvePso.Get());
-    auto gpu=depthResolveSrvs->GetGPUDescriptorHandleForHeapStart();gpu.ptr+=slot*srvStep;frame.list->SetGraphicsRootDescriptorTable(0,gpu);
-    frame.list->OMSetRenderTargets(0,nullptr,FALSE,&dsv);frame.list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);frame.list->DrawInstanced(3,1,0,0);
-    std::swap(barrier.Transition.StateBefore,barrier.Transition.StateAfter);frame.list->ResourceBarrier(1,&barrier);
+    auto barrier=Barrier(source.resource,D3D12_RESOURCE_STATE_DEPTH_WRITE,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);list->ResourceBarrier(1,&barrier);
+    ID3D12DescriptorHeap* heap=depthResolveSrvs.Get();list->SetDescriptorHeaps(1,&heap);
+    list->SetGraphicsRootSignature(depthResolveRoot.Get());list->SetPipelineState((isMsaa ? depthResolvePso : depthCopyPso).Get());
+    auto gpu=depthResolveSrvs->GetGPUDescriptorHandleForHeapStart();gpu.ptr+=slot*srvStep;list->SetGraphicsRootDescriptorTable(0,gpu);
+    SetScriptViewport(list, width, height);
+    list->OMSetRenderTargets(0,nullptr,FALSE,&dsv);list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);list->DrawInstanced(3,1,0,0);
+    std::swap(barrier.Transition.StateBefore,barrier.Transition.StateAfter);list->ResourceBarrier(1,&barrier);
+    frame.resolvedDepthSerial = frame.renderSerial;
     return frame.resolvedDepth.Get();
 }
 

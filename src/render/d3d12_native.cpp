@@ -266,6 +266,7 @@ struct Native {
     };
     struct Frame {
         ComPtr<ID3D12Resource> display,displayCapture,color,depth,multisampleColor,resolvedDepth,sourceIndices,indices,constants,capture,sortKeys;
+        uint64_t resolvedDepthSerial = 0;
         ComPtr<ID3D12Resource> offscreenConstants, projectedConstants, offscreenProjectedConstants;
         ComPtr<ID3D12Resource> fallbackSceneResolve;
         StencilAttachment projectedDepth, mainStencil;
@@ -1448,7 +1449,7 @@ struct Native {
         WaitAll();
         allocatedSampleIndex=sampleIndex;
         aaSamples=0;
-        for(auto& f:frames){f.ClearRetained();f.display.Reset();f.color.Reset();f.depth.Reset();f.multisampleColor.Reset();f.resolvedDepth.Reset();}
+        for(auto& f:frames){f.ClearRetained();f.display.Reset();f.color.Reset();f.depth.Reset();f.multisampleColor.Reset();f.resolvedDepth.Reset();f.resolvedDepthSerial=0;}
         resolvedDisplayColor.Reset();
         hudOverlay.Reset();hudResolvedDisplay.Reset();hudOverlayWidth=hudOverlayHeight=hudOverlaySamples=0;
         if (swap) Check12(swap->ResizeBuffers(3,dw,dh,DXGI_FORMAT_B8G8R8A8_UNORM,0),"native resize");
@@ -3768,7 +3769,7 @@ struct Native {
                 if (cache.sceneColorFrame == renderSerial && cache.lateAccessoryShader)
                     cache.sceneModulation.retained = mmeShaderModulation;
             }
-            auto* pluginDepth = redirected && sampleIndex ? f.resolvedDepth.Get() : ResolvePluginDepth(f, slot, mainDepth);
+            auto* pluginDepth = redirected && sampleIndex ? f.resolvedDepth.Get() : ResolvePluginDepth(f.list.Get(), f, slot, mainDepth);
             Check12(f.list->Close(), "native scene close");
             OpenList(f, f.effectList);
             MmsDx12ViewportFrameV1 frame{};
@@ -3839,6 +3840,11 @@ struct Native {
         if (accessoryUsesScreen) CaptureAccessoryScreen(present, f.color.Get());
         const bool finished = !viewportNeedsFrame;
         if ((video ? finished : bool(swap)) && plugins::HasDx12Postprocess(video ? video->mode : 0)) {
+            const MmsDx12GeometrySurfaceV1& postDepthSource =
+                (redirected && sceneTargets.depth.resource) ? sceneTargets.depth : mainDepth;
+            ID3D12Resource* postDepth = (!redirected && f.resolvedDepth && f.resolvedDepthSerial == f.renderSerial)
+                ? f.resolvedDepth.Get()
+                : ResolvePluginDepth(present, f, slot, postDepthSource);
             Check12(present->Close(), "native postprocess input close");
             MmsDx12PostprocessFrameV1 post{};
             post.deviceGeneration = generation;
@@ -3858,7 +3864,7 @@ struct Native {
                 post.timelineFrame = video->timelineFrame;
                 post.timelineSeconds = video->timelineSeconds;
             }
-            post.depth = f.resolvedDepth ? f.resolvedDepth.Get() : mainDepth.resource;
+            post.depth = postDepth;
             std::memcpy(post.view, &view, sizeof(post.view));
             std::memcpy(post.projection, &projection, sizeof(post.projection));
             PostprocessRecording recording{*this, f, viewportRtv};
