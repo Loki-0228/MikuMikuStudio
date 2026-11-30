@@ -1,6 +1,7 @@
 #include "mikumikustudio/legacy_mmd_plugin.hpp"
 #include "mikumikustudio/legacy_viewport_present.hpp"
 #include "mikumikustudio/viewport_composition.hpp"
+#include "mikumikustudio/viewport_resize_snapshot.hpp"
 #include "mikumikustudio/graphics_runtime.hpp"
 #include "mikumikustudio/legacy_effect_callbacks.hpp"
 #include "mikumikustudio/local_data_path.hpp"
@@ -1328,19 +1329,25 @@ HRESULT Present(IDirect3DDevice9* device, const RECT* source, const RECT* destin
         HWND window, const RGNDATA* dirty) noexcept {
     return device_dispatch::Present(device, source, destination, window, dirty);
 }
-HRESULT PresentEditorViewport(IDirect3DDevice9* device, const RECT& viewport, HWND window) noexcept {
+HRESULT PresentEditorViewport(IDirect3DDevice9* device, const RECT& viewport, HWND window, MMDApp* app) noexcept {
     if (!device || !window || IsRectEmpty(&viewport)) return D3DERR_INVALIDCALL;
     using namespace device_dispatch;
     constexpr unsigned presentSlot = 17;
     return InvokeBody<presentSlot>(&IDirect3DDevice9::Present,
         [](IDirect3DDevice9* target, Invocation* frame) noexcept { Dispatch(target, *frame); },
         [&] {
+            if (app) viewport_resize_snapshot::Prepare(app, device, viewport);
             const auto* const* vtable = *reinterpret_cast<const void* const* const*>(device);
+            HRESULT result;
             if (graphics_runtime::IsSystemD3D9Code(vtable[presentSlot]))
-                return TryPresentD3D9Viewport(device, &viewport, &viewport, window, nullptr);
-            // A device wrapper or vtable hook owns its Present implementation.
-            const EditorPresentScope scope(device, window, viewport);
-            return device->Present(&viewport, &viewport, window, nullptr);
+                result = TryPresentD3D9Viewport(device, &viewport, &viewport, window, nullptr);
+            else {
+                // A device wrapper or vtable hook owns its Present implementation.
+                const EditorPresentScope scope(device, window, viewport);
+                result = device->Present(&viewport, &viewport, window, nullptr);
+            }
+            if (app) viewport_resize_snapshot::Commit(app, result == D3D_OK);
+            return result;
         }, device, &viewport, &viewport, window, nullptr);
 }
 

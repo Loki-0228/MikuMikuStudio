@@ -17,6 +17,7 @@
 #include <shellapi.h>
 #include "mikumikustudio/build_profile.hpp"
 #include "mikumikustudio/frame_presentation.hpp"
+#include "mikumikustudio/viewport_resize_preview.hpp"
 #if !MMD_ORIGINAL_PROFILE
 #include "mikumikustudio/bake_ui_lock.hpp"
 #endif
@@ -239,7 +240,8 @@ LRESULT CALLBACK MicWndProc(HWND hwnd, UINT msg, WPARAM wParam,
         PAINTSTRUCT ps;
         HDC hdc = BeginPaint(hwnd, &ps);
         if (!build_profile::original) {
-            const RECT frame = FramePresentationRect(app);
+            const bool retained = viewport_resize_preview::Paint(app, hwnd, hdc);
+            const RECT frame = retained ? viewport_resize_preview::Target(app) : FramePresentationRect(app);
             ExcludeClipRect(hdc, frame.left, frame.top, frame.right, frame.bottom);
         }
         // Black out the four regions the detached panels no longer cover

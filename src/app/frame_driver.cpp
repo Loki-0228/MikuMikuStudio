@@ -55,6 +55,7 @@
 #include "mikumikustudio/image_sequence_export.hpp"
 #include "mikumikustudio/transparent_capture.hpp"
 #include "mikumikustudio/frame_presentation.hpp"
+#include "mikumikustudio/viewport_resize_preview.hpp"
 #include "mikumikustudio/frame_rate.hpp"
 #include "mikumikustudio/plugin_storage.hpp"
 #include "mikumikustudio/frame_sampling.hpp"
@@ -549,10 +550,10 @@ PresentResult PresentScene(MMDApp* app) {
                 const HWND window = s.FloatingWindow() ? s.FloatingWindow() : static_cast<HWND>(s.Hwnd());
                 hr = build_profile::original || !updates::Running()
                     ? legacy_mmd_plugin::Present(device, &presentation, &presentation, window, nullptr)
-                    : legacy_mmd_plugin::PresentEditorViewport(device, presentation, window);
+                    : legacy_mmd_plugin::PresentEditorViewport(device, presentation, window, app);
                 if (hr == D3DERR_WASSTILLDRAWING) updates::RetryLegacyViewport(app);
             }
-            frame_rate::Presented(app, SUCCEEDED(hr));
+            frame_rate::Presented(app, hr == D3D_OK);
             if (SUCCEEDED(hr)) {
                 ui_metrics::Add(ui_metrics::Present);
                 plugins::PluginFramePresented(app);
@@ -571,6 +572,8 @@ PresentResult PresentScene(MMDApp* app) {
 }
 
 void FrameDriver(MMDApp* app) {
+    if (viewport_resize_preview::Frozen(app)) return;
+    viewport_resize_preview::BeforeLiveFrame(app);
     // A half-loaded scene whose recovery reset was refused takes no frame,
     // device recovery, plugin callback or render until a reset completes.
     if (!app || app->sceneRecoveryPending || recording_state::Stopping(app) ||

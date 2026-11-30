@@ -11,6 +11,8 @@ struct MMDAppState;
 
 // Present the side margins too, without changing the scene's aspect ratio.
 RECT FramePresentationRect(MMDApp* app);
+// Current editor layout, including when the device still has the old buffer.
+RECT FrameLayoutPresentationRect(MMDApp* app);
 // Insufficient editor space suspends rendering/presentation. Recording keeps
 // its independent output target, and hidden windows with real clients work.
 // When requested, return the same presentation rectangle used for validation.

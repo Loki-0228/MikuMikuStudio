@@ -4,6 +4,7 @@
 #include "mikumikustudio/build_profile.hpp"
 #include "mikumikustudio/d3d12_native.hpp"
 #include "mikumikustudio/frame_presentation.hpp"
+#include "mikumikustudio/viewport_resize_preview.hpp"
 #include "mikumikustudio/image_sequence_export.hpp"
 #include "mikumikustudio/test_window_mode.hpp"
 #include "mikumikustudio/ui_message.hpp"
@@ -141,6 +142,7 @@ bool Initialize(MMDApp* app) {
     Wake(); return true;
 }
 void Shutdown(MMDApp* app) {
+    viewport_resize_preview::Reset(app);
     if (state.app != app || !app) return;
     state.app = nullptr; state.queue.Forget(1);
     if (state.waitTimer) CloseHandle(std::exchange(state.waitTimer, nullptr));
@@ -191,8 +193,8 @@ void Exposed(MMDApp* app, HWND window, const RECT& damaged) {
 }
 void ObserveMessage(MMDApp* app, UINT message, WPARAM wp, LPARAM lp) {
     if (build_profile::original || !app) return;
-    if (message == WM_ENTERSIZEMOVE) state.sizeMove = true;
-    if (message == WM_EXITSIZEMOVE) { state.sizeMove = false; RequestViewport(app, true); }
+    if (message == WM_ENTERSIZEMOVE) { state.sizeMove = true; viewport_resize_preview::ObserveSizeMove(app, true); }
+    if (message == WM_EXITSIZEMOVE) { state.sizeMove = false; viewport_resize_preview::ObserveSizeMove(app, false); RequestViewport(app, true); }
     if (message == WM_SIZE || message == WM_DISPLAYCHANGE || message == WM_SHOWWINDOW || message == WM_ENABLE) RequestViewport(app, message == WM_SIZE);
     // Passive paint, colour, hit-test and timer queries are not scene edits.
     // Legacy business commands still use their existing two-pass pose gate.
@@ -235,6 +237,8 @@ void SafePoint(MMDApp* app) {
         if (state.app == app && state.wake) SetTimer(state.wake, 1, std::max<DWORD>(10, WaitMilliseconds(app)), nullptr);
     } } timer{app};
     if (Blocked(app)) return;
+    viewport_resize_preview::Refresh(app);
+    if (viewport_resize_preview::Frozen(app)) { state.previousTick = Now(); return; }
     if (state.messageDepth && !(state.sizeMove && state.messageDepth == 1)) return;
     HWND main = app->MainWindow();
     if (!main || !IsWindow(main)) return;
@@ -323,6 +327,7 @@ void SafePoint(MMDApp* app) {
     if (state.app == app) autosave::Tick(app, GetTickCount64());
 }
 DWORD WaitMilliseconds(MMDApp* app) {
+    if (viewport_resize_preview::Frozen(app)) return 100;
     if (Blocked(app)) return 100;
     if (!IsWindowEnabled(app->MainWindow()) && !Exporting(app)) return 100;
     if (!Displayable(app) && !Exporting(app)) return 100;

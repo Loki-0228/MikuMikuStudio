@@ -30,7 +30,7 @@ HRESULT EndScene(IDirect3DDevice9*) noexcept;
 HRESULT Clear(IDirect3DDevice9*, DWORD, const D3DRECT*, DWORD, D3DCOLOR, float, DWORD) noexcept;
 HRESULT Present(IDirect3DDevice9*, const RECT*, const RECT*, HWND, const RGNDATA*) noexcept;
 // Editor viewport output. A busy swap chain may decline the frame.
-HRESULT PresentEditorViewport(IDirect3DDevice9*, const RECT& viewport, HWND) noexcept;
+HRESULT PresentEditorViewport(IDirect3DDevice9*, const RECT& viewport, HWND, MMDApp* app = nullptr) noexcept;
 HRESULT DrawIndexedPrimitive(IDirect3DDevice9*, D3DPRIMITIVETYPE, INT base, UINT minimum,
     UINT vertices, UINT start, UINT count) noexcept;
 bool RecordIndexedMaterial(IDirect3DDevice9*, D3DPRIMITIVETYPE, INT base, UINT minimum,

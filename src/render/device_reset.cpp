@@ -42,6 +42,7 @@
 #include <cstdint>
 
 #include "mikumikustudio/mmd_app.hpp"
+#include "mikumikustudio/viewport_resize_snapshot.hpp"
 #include "mikumikustudio/d3dx_effect.hpp"
 #include "mikumikustudio/runtime_log.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
@@ -63,6 +64,7 @@ void ReleaseSubSlot(ComPtr& slot) {
 bool PostDeviceReset(MMDApp* app) {
     device_lost_wait::ResetScope recovery(app);
     if (!plugins::PluginPrepareDeviceReset(app)) return false;
+    viewport_resize_snapshot::ResetDevice(app);
     model_vertex_cache::Clear();
     viewport_render_scale::Release(app);
     antialias::Release(app);

@@ -28,6 +28,7 @@
 
 #include "mikumikustudio/bottom_panel_layout.hpp"
 #include "mikumikustudio/frame_presentation.hpp"
+#include "mikumikustudio/viewport_resize_preview.hpp"
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/ui_metrics.hpp"
 #include "mikumikustudio/update_coordinator.hpp"
@@ -193,8 +194,9 @@ void HandleWindowPaint(MMDApp* app) {
     // The display-resolution scene composite owns its black margins and HUD.
     // A modal dialog disables the owner, so no FrameDriver follows this paint
     // to repair GDI blackouts over those pixels.
+    const bool retained = viewport_resize_preview::Paint(app, hwnd, paint);
     const RECT frame = !build_profile::original && !app->FloatingWindow()
-        ? FramePresentationRect(app) : RECT{};
+        ? (retained ? viewport_resize_preview::Target(app) : FramePresentationRect(app)) : RECT{};
     if (!build_profile::original &&
         (IsRectEmpty(&ps.rcPaint) || FrameRectWithin(ps.rcPaint, frame))) {
         EndPaint(hwnd, &ps);

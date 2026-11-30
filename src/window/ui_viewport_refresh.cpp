@@ -10,9 +10,13 @@
 #include <wrl/client.h>
 
 #include <algorithm>
+#include <climits>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <memory>
+#include <utility>
+#include <vector>
 
 #include "mikumikustudio/d3dx_dyn.hpp"
 #include "mikumikustudio/mmd_app.hpp"
@@ -25,6 +29,8 @@
 #include "mikumikustudio/viewport_bounds.hpp"
 #include "mikumikustudio/viewport_composition.hpp"
 #include "mikumikustudio/viewport_presentation_windows.hpp"
+#include "viewport_resize_layers.hpp"
+#include "mikumikustudio/viewport_resize_preview.hpp"
 #include "../app/device_lost_wait.hpp"
 
 namespace mikumikustudio {
@@ -40,6 +46,9 @@ struct Presentation {
     IUnknown* content = nullptr;
     HWND window = nullptr;
     RECT destination{};
+    RECT previewBounds{};
+    std::uint64_t publication = 0;
+    bool previewPlacement = false;
 
     HRESULT Clear() noexcept {
         if (!target) return S_FALSE;
@@ -52,6 +61,8 @@ struct Presentation {
         content = nullptr;
         window = nullptr;
         destination = {};
+        previewPlacement = false;
+        ++publication;
         if (FAILED(contentResult)) return contentResult;
         return FAILED(rootResult) ? rootResult : commitResult;
     }
@@ -79,6 +90,11 @@ struct Presentation {
     HRESULT Publish(const void* producer, HWND parent, const RECT& bounds, IUnknown* frame) noexcept {
         if (owner && (owner != producer || window != parent)) Clear();
         auto result = EnsureTarget(parent);
+        if (SUCCEEDED(result) && previewPlacement) {
+            const D2D_MATRIX_3X2_F identity{1, 0, 0, 1, 0, 0};
+            result = visual->SetTransform(identity);
+            if (SUCCEEDED(result)) result = target->SetRoot(visual.Get());
+        }
         if (SUCCEEDED(result) && content != frame) result = visual->SetContent(frame);
         if (SUCCEEDED(result)) result = visual->SetOffsetX(static_cast<float>(bounds.left));
         if (SUCCEEDED(result)) result = visual->SetOffsetY(static_cast<float>(bounds.top));
@@ -95,7 +111,38 @@ struct Presentation {
         window = parent;
         content = frame;
         destination = bounds;
+        previewPlacement = false;
+        ++publication;
         return S_OK;
+    }
+
+    bool PlacePreview(const RECT& fitted) noexcept {
+        if (previewPlacement && EqualRect(&fitted, &previewBounds)) return true;
+        previewPlacement = true;
+        HRESULT result;
+        if (IsRectEmpty(&fitted)) {
+            // Detach only the root. The visual retains the last swapchain
+            // image so a divider dragged back from zero can show it again.
+            result = target->SetRoot(nullptr);
+        } else {
+            const double width = destination.right - destination.left;
+            const double height = destination.bottom - destination.top;
+            const double fitWidth = fitted.right - fitted.left;
+            const double fitHeight = fitted.bottom - fitted.top;
+            const auto scale = std::min(fitWidth / width, fitHeight / height);
+            const D2D_MATRIX_3X2_F transform{float(scale), 0, 0, float(scale),
+                float(fitted.left + (fitWidth - width * scale) / 2),
+                float(fitted.top + (fitHeight - height * scale) / 2)};
+            result = visual->SetOffsetX(0.0f);
+            if (SUCCEEDED(result)) result = visual->SetOffsetY(0.0f);
+            if (SUCCEEDED(result)) result = visual->SetClip(static_cast<IDCompositionClip*>(nullptr));
+            if (SUCCEEDED(result)) result = visual->SetTransform(transform);
+            if (SUCCEEDED(result)) result = target->SetRoot(visual.Get());
+        }
+        if (SUCCEEDED(result)) result = device->Commit();
+        if (SUCCEEDED(result)) previewBounds = fitted;
+        else Clear();
+        return SUCCEEDED(result);
     }
 };
 
@@ -109,7 +156,7 @@ HRESULT Set(const void* owner, HWND window, const RECT* destination, IUnknown* c
     if (!owner) return E_INVALIDARG;
     auto& view = Current();
     if (!content) return view.owner == owner ? view.Clear() : S_FALSE;
-    if (destination && view.owner == owner && view.window == window && view.content == content &&
+    if (destination && !view.previewPlacement && view.owner == owner && view.window == window && view.content == content &&
         EqualRect(&view.destination, destination)) return S_OK;
     RECT client{};
     if (!destination || !window || GetWindowThreadProcessId(window, nullptr) != GetCurrentThreadId() ||
@@ -122,6 +169,173 @@ void Hide() noexcept { Current().Clear(); }
 void HideStale(HWND window, const RECT& viewport) noexcept {
     auto& view = Current();
     if (view.owner && view.window == window && !FrameRectWithin(view.destination, viewport)) view.Clear();
+}
+}
+
+namespace viewport_resize_layers {
+RECT Fit(const RECT& source, const RECT& frame) noexcept {
+    const std::int64_t sw = std::int64_t(source.right) - source.left, sh = std::int64_t(source.bottom) - source.top;
+    const std::int64_t fw = std::int64_t(frame.right) - frame.left, fh = std::int64_t(frame.bottom) - frame.top;
+    if (sw <= 0 || sh <= 0 || fw <= 0 || fh <= 0 ||
+        std::max({sw, sh, fw, fh}) > LONG_MAX) return {};
+    auto width = fw, height = fh;
+    if (fw * sh <= fh * sw) height = std::max<std::int64_t>(1, (fw * sh + sw / 2) / sw);
+    else width = std::max<std::int64_t>(1, (fh * sw + sh / 2) / sh);
+    const auto left = frame.left + (fw - width) / 2, top = frame.top + (fh - height) / 2;
+    return {LONG(left), LONG(top), LONG(left + width), LONG(top + height)};
+}
+
+namespace {
+constexpr wchar_t layerProperty[] = L"MMS.ViewportResizeLayer";
+struct Child {
+    HWND window;
+    RECT source;
+    bool background;
+};
+enum class Placement { Preview, Live };
+struct Frozen {
+    HWND parent = nullptr;
+    std::vector<Child> children;
+    RECT compositionSource{};
+    RECT requested{};
+    Placement placement = Placement::Preview;
+    std::uint64_t publication = 0;
+    bool placing = false;
+    bool Owns(const Child& child) const noexcept {
+        return GetParent(child.window) == parent && GetPropW(child.window, layerProperty) == this;
+    }
+    bool OwnsComposition() const noexcept {
+        const auto& view = viewport_composition::Current();
+        return !IsRectEmpty(&compositionSource) && view.window == parent && view.owner &&
+               view.publication == publication;
+    }
+    ~Frozen() {
+        for (const auto& child : children)
+            if (GetPropW(child.window, layerProperty) == this) RemovePropW(child.window, layerProperty);
+    }
+};
+thread_local std::shared_ptr<Frozen> active;
+
+bool PlaceChild(HWND child, const RECT& bounds) noexcept {
+    constexpr UINT flags = SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER;
+    const bool visible = (GetWindowLongPtrW(child, GWL_STYLE) & WS_VISIBLE) != 0;
+    if (IsRectEmpty(&bounds)) {
+        if (!visible) return true;
+        return SetWindowPos(child, nullptr, 0, 0, 0, 0,
+                            flags | SWP_HIDEWINDOW | SWP_NOSIZE | SWP_NOMOVE) != FALSE;
+    }
+    RECT current{};
+    if (visible && GetWindowRect(child, &current)) {
+        MapWindowPoints(nullptr, GetParent(child), reinterpret_cast<POINT*>(&current), 2);
+        if (EqualRect(&current, &bounds)) return true;
+    }
+    return SetWindowPos(child, nullptr, bounds.left, bounds.top, bounds.right - bounds.left,
+                        bounds.bottom - bounds.top, flags | SWP_SHOWWINDOW) != FALSE;
+}
+
+RECT ClientFrame(HWND parent, const RECT& frame) noexcept {
+    RECT client{}, clipped{};
+    if (GetClientRect(parent, &client)) IntersectRect(&clipped, &client, &frame);
+    return clipped;
+}
+}
+
+bool Freeze(HWND parent, const RECT& frame) noexcept {
+    if (!parent || GetWindowThreadProcessId(parent, nullptr) != GetCurrentThreadId()) return false;
+    if (active && active->parent == parent) return true;
+    if (active) Clear();
+    if (active) return false; // Hiding the old layers can start another gesture.
+    const WindowDpiScope dpi(parent);
+    try {
+        auto next = std::make_shared<Frozen>();
+        next->parent = parent;
+        const auto& view = viewport_composition::Current();
+        if (view.window == parent && view.owner && !IsRectEmpty(&view.destination)) {
+            next->compositionSource = view.destination;
+            next->publication = view.publication;
+        }
+        bool hasScene = next->OwnsComposition();
+        using namespace viewport_presentation_windows;
+        for (const auto* name : {kNativeScene, kNativeBackground, kOn12Scene}) {
+            for (HWND child = FindWindowExW(parent, nullptr, name, nullptr); child;
+                 child = FindWindowExW(parent, child, name, nullptr)) {
+                RECT source{}, overlap{};
+                if (!(GetWindowLongPtrW(child, GWL_STYLE) & WS_VISIBLE) || !GetWindowRect(child, &source)) continue;
+                MapWindowPoints(nullptr, parent, reinterpret_cast<POINT*>(&source), 2);
+                if (IsRectEmpty(&source) || (!IsRectEmpty(&frame) && !IntersectRect(&overlap, &source, &frame))) continue;
+                // The tag disappears on destruction. A recycled HWND, even
+                // with an identical class and parent, cannot take this lease.
+                next->children.push_back({child, source, name == kNativeBackground});
+                if (!SetPropW(child, layerProperty, next.get())) { next->children.pop_back(); continue; }
+                if (!next->children.back().background) hasScene = true;
+            }
+        }
+        if (!hasScene) return false;
+        active = std::move(next);
+        return true;
+    } catch (...) { return false; }
+}
+
+namespace {
+bool Place(HWND parent, const RECT& frame, Placement placement) noexcept {
+    const auto state = active;
+    if (!state || state->parent != parent) return false;
+    const WindowDpiScope dpi(parent);
+    state->requested = ClientFrame(parent, frame);
+    state->placement = placement;
+    if (state->placing) return true;
+    state->placing = true;
+    struct Reset { bool& flag; ~Reset() { flag = false; } } reset{state->placing};
+    // Moving a child can dispatch another layout synchronously. Apply its
+    // latest rectangle after the current SetWindowPos has returned.
+    for (;;) {
+        const RECT client = state->requested;
+        const auto mode = state->placement;
+        bool shown = state->OwnsComposition();
+        // A live producer restores the original transform when it publishes
+        // its next frame. Until then keep displaying the fitted composition.
+        if (shown && (mode == Placement::Preview || IsRectEmpty(&client)))
+            shown = viewport_composition::Current().PlacePreview(Fit(state->compositionSource, client));
+        for (const auto& child : state->children) {
+            if (active != state) return false;
+            if (mode != state->placement || !EqualRect(&client, &state->requested)) break;
+            if (!state->Owns(child)) continue;
+            const auto target = mode == Placement::Live || child.background ? client : Fit(child.source, client);
+            if (PlaceChild(child.window, target) && !child.background) shown = true;
+        }
+        if (active != state) return false;
+        if (mode == state->placement && EqualRect(&client, &state->requested)) return shown;
+    }
+}
+}
+
+bool Resize(HWND parent, const RECT& frame) noexcept {
+    return Place(parent, frame, Placement::Preview);
+}
+
+void Restore(HWND parent, const RECT& frame) noexcept {
+    // The renderer caches its window rectangle. Restore it before rendering,
+    // but retain the source to fit it again if the next frame fails.
+    Place(parent, frame, Placement::Live);
+}
+
+void Commit() noexcept {
+    // The successful producer now owns placement and visibility.
+    active.reset();
+}
+
+void Clear() noexcept {
+    const auto state = std::move(active);
+    auto& view = viewport_composition::Current();
+    if (!state) {
+        // Restore leaves the transformed visual in place until a real Set.
+        // An abandoned first render must still be able to release that frame.
+        if (view.previewPlacement) view.Clear();
+        return;
+    }
+    if (state->OwnsComposition()) view.Clear();
+    for (const auto& child : state->children)
+        if (!active && state->Owns(child)) PlaceChild(child.window, {});
 }
 }
 
@@ -166,6 +380,7 @@ struct EditorRefreshCompletion {
     ~EditorRefreshCompletion() {
         if (!editor) return;
         FrameEditorViewportRefreshed(app);
+        if (viewport_resize_preview::Refresh(app)) return;
         // A scene mutation suppresses frames until it ends, so hiding the
         // preview children now would expose the unpainted window background
         // with no frame able to fill it. The mutation republishes the final

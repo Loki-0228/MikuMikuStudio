@@ -1,4 +1,5 @@
 #include "mikumikustudio/frame_rate.hpp"
+#include "mikumikustudio/viewport_resize_preview.hpp"
 #include "mikumikustudio/build_profile.hpp"
 #include "mikumikustudio/mmd_app.hpp"
 #include "playback_frame_audit.hpp"
@@ -47,6 +48,9 @@ void CompleteScene(MMDApp* app) {
 }
 void Presented(MMDApp* app, bool success) {
     if (build_profile::original || !app) return;
+    if (!app->RecordingWindow() && app->frameRate.ready) {
+        viewport_resize_preview::Presented(app, success);
+    }
     Tick(app);
     if (!app->RecordingWindow() && app->frameRate.Present(success) &&
         app->frameRate.playbackSampleValid) {

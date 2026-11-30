@@ -446,6 +446,8 @@ add_library(mikumikustudio_core STATIC
     src/render/frame_scene.cpp
     src/render/frame_presentation.cpp
     src/render/frame_rate.cpp
+    src/render/viewport_resize_snapshot.cpp
+    src/window/viewport_resize_preview.cpp
     src/render/sprite_overlay.cpp
     src/render/viewport_cursor_style.cpp
     src/render/overlay_producers.cpp
@@ -1955,6 +1957,12 @@ if (MIKUMIKUSTUDIO_BUILD_UI_TESTS)
         "${MIKUMIKUSTUDIO_GEN_RES}")
     set_target_properties(scene_lifecycle_tests PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/$<CONFIG>")
+    add_executable(viewport_resize_preview_probe EXCLUDE_FROM_ALL tests/plugins/viewport_resize_preview_probe.cpp
+        res/MMD.rc ${MIKUMIKUSTUDIO_GEN_RES} exports/MikuMikuDance.def)
+    target_link_libraries(viewport_resize_preview_probe PRIVATE mikumikustudio_core winmm dsound dwmapi)
+    target_link_options(viewport_resize_preview_probe PRIVATE "/MANIFEST:NO" "${MIKUMIKUSTUDIO_GEN_RES}")
+    set_target_properties(viewport_resize_preview_probe PROPERTIES
+        ENABLE_EXPORTS ON RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/$<CONFIG>")
     add_executable(stage_inheritance_load_tests EXCLUDE_FROM_ALL tests/stage_inheritance_load_tests.cpp
         res/MMD.rc ${MIKUMIKUSTUDIO_GEN_RES})
     target_link_libraries(stage_inheritance_load_tests PRIVATE mikumikustudio_core winmm dsound)

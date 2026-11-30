@@ -1814,13 +1814,14 @@ void CheckShadowFilter(MMDApp* app) {
 
 int main(int argc, char** argv) {
     const bool geometryOnly = argc >= 2 && std::string(argv[1]) == "--geometry-only";
-    if (geometryOnly && argc != 2) {
+    const bool nativeRegistrationOnly = argc >= 2 && std::string(argv[1]) == "--native-registration-only";
+    if ((geometryOnly || nativeRegistrationOnly) && argc != 2) {
         constexpr char prefix[] = "--test-desktop=";
         Check(argc == 4 && std::string(argv[2]) == "--test-ui=isolated" &&
-              std::strncmp(argv[3], prefix, sizeof(prefix) - 1) == 0, "geometry private desktop arguments");
+              std::strncmp(argv[3], prefix, sizeof(prefix) - 1) == 0, "private desktop arguments");
         const std::string name = argv[3] + sizeof(prefix) - 1;
         const std::wstring desktop(name.begin(), name.end());
-        Check(isolated_test_desktop::Start(desktop.c_str(), 0, nullptr).runHere, "geometry host and worker on the requested non-input desktop");
+        Check(isolated_test_desktop::Start(desktop.c_str(), 0, nullptr).runHere, "host and worker on the requested non-input desktop");
     }
     const bool schedulerOnly=argc==2 && std::string(argv[1])=="--scheduler-only";
     if(schedulerOnly) SetEnvironmentVariableW(L"MMS_UI_METRICS",L"scheduler-test.metrics.jsonl");
@@ -1997,7 +1998,7 @@ int main(int argc, char** argv) {
     if(argc==2 && std::string(argv[1])=="--global-registration-only") {
         global_registration_host_checks::Run(app);ShutdownCleanup(app);g_Block=nullptr;delete app;return 0;
     }
-    if(argc==2 && std::string(argv[1])=="--native-registration-only") {
+    if(nativeRegistrationOnly) {
         native_registration_host_checks::Run(app);ShutdownCleanup(app);g_Block=nullptr;delete app;return 0;
     }
     if(argc==2 && std::string(argv[1])=="--private-import-only") {

@@ -9,6 +9,7 @@
 #include <climits>
 
 #include "mikumikustudio/frame_presentation.hpp"
+#include "mikumikustudio/viewport_resize_preview.hpp"
 #include "mikumikustudio/viewport_tool_layout.hpp"
 #include "mikumikustudio/frame_rate.hpp"
 #include "mikumikustudio/update_coordinator.hpp"
@@ -143,6 +144,19 @@ RECT FramePresentationRect(MMDApp* app) {
     return build_profile::original ? BasePresentationRect(app) : FramePanelLayout(app).overlay;
 }
 
+RECT FrameLayoutPresentationRect(MMDApp* app) {
+    if (!app) return {};
+    if (build_profile::original || app->RecordingWindow()) return FramePresentationRect(app);
+    FrameViewportGeometry geometry;
+    ViewportToolbarRows rows;
+    if (!ReadFrameGeometry(app, geometry, &rows)) return {};
+    const bool adaptive = app->FullscreenMode() == 0;
+    const auto panels = MakeViewportPanelLayout(geometry.available, geometry.scene, adaptive,
+        app->state.optflag[0] == 0, adaptive && app->state.optflag[0] == 0 ? ViewportScaleCaptionWidth(app) : 36,
+        adaptive ? rows : ViewportToolbarRows{}, rotation_edit::QuaternionInput());
+    return FrameRectWithin(panels.overlay, geometry.presentationBounds) ? panels.overlay : RECT{};
+}
+
 bool FrameViewportRenderable(MMDApp* app, RECT* presentation) {
     if(!app)return false;
     if(build_profile::original||app->RecordingWindow()){
@@ -174,6 +188,8 @@ bool FrameViewportRenderable(MMDApp* app, RECT* presentation) {
 }
 
 bool PresentViewportPreview(MMDApp* app) {
+    if (viewport_resize_preview::Frozen(app)) return false;
+    viewport_resize_preview::BeforeLiveFrame(app);
     if (!app || app->SceneMutationInProgress() || app->sceneRecoveryPending || !FrameViewportRenderable(app)) return false;
     auto* renderer = app->Renderer();
     if (!renderer || !renderer->device || FAILED(renderer->device->TestCooperativeLevel())) return false;
@@ -197,11 +213,11 @@ bool PresentViewportPreview(MMDApp* app) {
     if (app->FullscreenMode() && !app->RecordingWindow())
         result = legacy_mmd_plugin::Present(renderer->device, nullptr, nullptr, nullptr, nullptr);
     else if (!build_profile::original && updates::Running() && !app->RecordingWindow())
-        result = legacy_mmd_plugin::PresentEditorViewport(renderer->device, rect, window);
+        result = legacy_mmd_plugin::PresentEditorViewport(renderer->device, rect, window, app);
     else
         result = legacy_mmd_plugin::Present(renderer->device, &rect, &rect, window, nullptr);
     if (result == D3DERR_WASSTILLDRAWING) updates::RetryLegacyViewport(app);
-    const bool presented = SUCCEEDED(result);
+    const bool presented = result == D3D_OK;
     frame_rate::Presented(app, presented);
     return presented;
 }
