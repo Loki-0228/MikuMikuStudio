@@ -3,6 +3,24 @@
         return child && SUCCEEDED(child->GetDevice(IID_PPV_ARGS(&owner))) && owner.Get() == device;
     }
 
+    static bool CompatibleScriptColorView(ID3D12Device* device, DXGI_FORMAT storage, DXGI_FORMAT view) noexcept {
+        DXGI_FORMAT linear;
+        switch (storage) {
+        case DXGI_FORMAT_R8G8B8A8_TYPELESS: linear = DXGI_FORMAT_R8G8B8A8_UNORM; break;
+        case DXGI_FORMAT_B8G8R8A8_TYPELESS: linear = DXGI_FORMAT_B8G8R8A8_UNORM; break;
+        case DXGI_FORMAT_B8G8R8X8_TYPELESS: linear = DXGI_FORMAT_B8G8R8X8_UNORM; break;
+        case DXGI_FORMAT_BC1_TYPELESS: linear = DXGI_FORMAT_BC1_UNORM; break;
+        case DXGI_FORMAT_BC2_TYPELESS: linear = DXGI_FORMAT_BC2_UNORM; break;
+        case DXGI_FORMAT_BC3_TYPELESS: linear = DXGI_FORMAT_BC3_UNORM; break;
+        case DXGI_FORMAT_BC7_TYPELESS: linear = DXGI_FORMAT_BC7_UNORM; break;
+        default:
+            return storage != DXGI_FORMAT_UNKNOWN && (view == storage ||
+                (view == mms::dx12::SrgbViewFormat(storage) && mms::dx12::SupportsSrgbViewCast(device)));
+        }
+        // A typeless color resource may expose either typed view on all devices.
+        return view == linear || view == mms::dx12::SrgbViewFormat(linear);
+    }
+
     static bool ValidateScriptSurface(ID3D12Device* device, const MmsDx12GeometrySurfaceV1& surface,
                                       const MmsDx12GeometrySurfaceV1& base, bool depth) {
         if (!surface.view.ptr || !surface.width || !surface.height || !surface.samples.Count) return false;
@@ -18,23 +36,9 @@
         if (surface.view.ptr < start || (surface.view.ptr - start) % stride ||
             (surface.view.ptr - start) / stride >= heap.NumDescriptors) return false;
         const auto desc = surface.resource->GetDesc();
-        bool typelessColorView = false;
-        if (!depth) {
-            switch (desc.Format) {
-            case DXGI_FORMAT_R8G8B8A8_TYPELESS:
-                typelessColorView = surface.format == DXGI_FORMAT_R8G8B8A8_UNORM || surface.format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
-                break;
-            case DXGI_FORMAT_B8G8R8A8_TYPELESS:
-                typelessColorView = surface.format == DXGI_FORMAT_B8G8R8A8_UNORM || surface.format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
-                break;
-            case DXGI_FORMAT_B8G8R8X8_TYPELESS:
-                typelessColorView = surface.format == DXGI_FORMAT_B8G8R8X8_UNORM || surface.format == DXGI_FORMAT_B8G8R8X8_UNORM_SRGB;
-                break;
-            }
-        }
-        const bool compatibleFormat = desc.Format == surface.format || typelessColorView || (depth
-            ? desc.Format == mms::dx12::GetDepthFormats(surface.format).resource
-            : surface.format == mms::dx12::SrgbViewFormat(desc.Format) && mms::dx12::SupportsSrgbViewCast(device));
+        const bool compatibleFormat = depth
+            ? desc.Format == surface.format || desc.Format == mms::dx12::GetDepthFormats(surface.format).resource
+            : CompatibleScriptColorView(device, desc.Format, surface.format);
         UINT face = 0;
         const bool cube = !depth && mms::dx12::IsCubeTexture(desc) &&
             mms::dx12::CubeColorFace(device, surface.heap, surface.view, face);
@@ -126,8 +130,8 @@
             const bool depthInput = (desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL) != 0;
             const auto depthFormats = mms::dx12::GetDepthFormats(desc.Format);
             const auto format = depthInput ? depthFormats.srv : desc.Format;
-            const bool compatibleFormat = format == input.format || (!depthInput &&
-                input.format == mms::dx12::SrgbViewFormat(format) && mms::dx12::SupportsSrgbViewCast(device));
+            const bool compatibleFormat = depthInput ? format == input.format :
+                CompatibleScriptColorView(device, format, input.format);
             const auto dimension = ScriptTextureDimension(desc);
             if (dimension == D3D12_SRV_DIMENSION_UNKNOWN ||
                 desc.SampleDesc.Count != 1 || format == DXGI_FORMAT_UNKNOWN || !compatibleFormat ||
