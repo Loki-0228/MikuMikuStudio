@@ -5,6 +5,7 @@
 #include "mikumikustudio/plugin_runtime.hpp"
 #include <mms/dx12_depth_transfer.h>
 #include <mms/dx12_sampler_defaults.h>
+#include <mms/dx12_export_history.h>
 #include "mikumikustudio/sampler_defaults.hpp"
 #include <thread>
 #include <Windows.h>
@@ -199,16 +200,20 @@ static void ReentryCase(const fs::path& root, const fs::path& fixture,
 }
 using TestServiceQuery = MmsResult (MMS_CALL *)(const char*, uint32_t, uint32_t, uint32_t, void*);
 #include "dx12_sampler_defaults_checks.inc"
+#include "dx12_export_history_checks.inc"
 #include "dx12_depth_transfer_checks.inc"
 
 int wmain(int argc, wchar_t** argv) {
     const bool depth = argc == 4 && std::wstring(argv[3]) == L"--depth-transfer";
+    const bool history = argc == 4 && (std::wstring(argv[3]) == L"--export-history" ||
+                                       std::wstring(argv[3]) == L"--export-history-absent");
     const bool sampler = argc == 4 && (std::wstring(argv[3]) == L"--sampler-defaults" ||
                                        std::wstring(argv[3]) == L"--sampler-defaults-absent");
-    const bool absent = argc == 4 && (std::wstring(argv[3]) == L"--depth-transfer-absent" ||
+    const bool absent = argc == 4 && (std::wstring(argv[3]) == L"--export-history-absent" ||
+                                      std::wstring(argv[3]) == L"--depth-transfer-absent" ||
                                       std::wstring(argv[3]) == L"--sampler-defaults-absent");
-    if (argc != 3 && !depth && !sampler && !absent) {
-        std::fprintf(stderr, "usage: render_lifecycle_tests <output-parent> <lifecycle.dll> [--depth-transfer[-absent]|--sampler-defaults[-absent]]\n");
+    if (argc != 3 && !depth && !sampler && !history && !absent) {
+        std::fprintf(stderr, "usage: render_lifecycle_tests <output-parent> <lifecycle.dll> [--depth-transfer[-absent]|--sampler-defaults[-absent]|--export-history[-absent]]\n");
         return 2;
     }
     try {
@@ -220,9 +225,10 @@ int wmain(int argc, wchar_t** argv) {
         CHECK(SetEnvironmentVariableW(L"MMS_ABI_PROBE_LOG", nullptr));
         const auto fixture = fs::absolute(argv[2]);
         CHECK(fs::is_regular_file(fixture));
-        if (depth || absent || sampler) {
-            ViewportServiceCase(root, fixture, absent, sampler);
-            std::cout << (sampler ? "DX12 sampler defaults" : "DX12 depth transfer") << " PASS checks=" << checks << '\n';
+        if (depth || absent || sampler || history) {
+            ViewportServiceCase(root, fixture, absent, sampler, history);
+            std::cout << (history ? "DX12 export history" : sampler ? "DX12 sampler defaults" : "DX12 depth transfer")
+                      << " PASS checks=" << checks << '\n';
             return 0;
         }
         LifecycleCase(root, fixture, "normal");

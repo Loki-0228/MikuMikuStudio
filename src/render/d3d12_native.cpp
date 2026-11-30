@@ -69,7 +69,7 @@
 #include "../../third_party/smaa/SearchTex.h"
 #include "d3d12_native_shaders.hpp"
 #include "mme_effect_clock.hpp"
-#include "d3d12_fence_wait.hpp"
+#include "d3d12_export_history.hpp"
 #include "mikumikustudio/skinning_backend.hpp"
 #include "ground_geometry.hpp"
 #include "d3d12_viewport_bones.hpp"
@@ -201,6 +201,7 @@ struct Native {
     HWND window=nullptr;
     RECT windowFrame{}, windowScene{};
     bool viewportPresented = false;
+    Dx12PreviewSubmission historySubmission;
     bool presentationSuspended = false;
     ComPtr<IDXGISwapChain3> swap;
     ComPtr<ID3D12DescriptorHeap> rtvs,dsvs,srvs;
@@ -3138,6 +3139,8 @@ struct Native {
         // because the GDI painter never covers the presentation rectangle -- for
         // hundreds of milliseconds. Deferring the resize together with the frame
         // keeps the previously presented image on screen instead.
+        historySubmission = {};
+        bool viewportRecorded = false;
         Resize(app,video);
         frameLight = app->SceneLight();
         const bool editing = !video && !app->PlaybackActive();
@@ -3643,6 +3646,7 @@ struct Native {
             if (video && requestNextFrame > 1)
                 throw std::runtime_error("DX12 video viewport callback returned an invalid sample request");
             if (postprocessed) {
+                viewportRecorded = true;
                 lists.push_back(f.effectList.Get());
                 viewportNeedsFrame = requestNextFrame != 0 && (video ||
                     (frame.sceneRevision != 0 && viewportScene.consecutivePoseChanges < 2));
@@ -3763,6 +3767,7 @@ struct Native {
             const auto hr = swap->Present(0, flags);
             if (flags && hr == DXGI_ERROR_WAS_STILL_DRAWING) return false;
             Check12(hr, "native present");
+            if (viewportRecorded) historySubmission = {app, app->SceneGeneration(), f.done};
             if (!viewportPresented) {
                 viewportPresented = true;
                 runtime_log::Trace("DX12 viewport presented first frame");
@@ -4011,13 +4016,20 @@ D3D12VideoSample RenderD3D12VideoSample(MMDApp* app, const float world[16]) {
         if (!videoSession.renderer) {
             auto renderer = std::make_unique<Native>();
             renderer->videoViewportPass = plugins::HasDx12VideoExportPass(videoSession.mode);
-            if (plugins::BeginDx12VideoExport(renderer->generation, videoSession.mode) != MMS_OK)
+            // The renderer has its own generation and queue. D3D12 may return
+            // the same device for the adapter, which must be verified for each export.
+            renderer->Initialize(nullptr, false);
+            uint64_t previewGeneration = 0;
+            if (still && renderer->videoViewportPass && native &&
+                native->historySubmission.Ready(app, app->SceneGeneration(), native->Device(),
+                    renderer->Device(), native->fence.Get(), native->event, 10000))
+                previewGeneration = native->generation;
+            if (plugins::BeginDx12VideoExport(renderer->generation, videoSession.mode, previewGeneration) != MMS_OK)
                 throw std::runtime_error("DX12 video viewport recorder is unavailable");
             renderer->videoExportLease = true;
-            // The export renderer owns a separate device. Leaving the preview
-            // renderer alive keeps its pipelines and textures for the frame
-            // after the export window closes.
-            renderer->Initialize(nullptr, false);
+            if (still) runtime_log::Trace("DX12 still export generation=%llu scene=%llu previewHistoryGeneration=%llu",
+                static_cast<unsigned long long>(renderer->generation), static_cast<unsigned long long>(videoSession.scene),
+                static_cast<unsigned long long>(previewGeneration));
             videoSession.renderer = std::move(renderer);
         }
         const auto frame = still ? 0u : uint32_t(app->state.recordedFrameCount);

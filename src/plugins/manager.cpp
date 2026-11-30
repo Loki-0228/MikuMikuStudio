@@ -18,6 +18,7 @@
 #include <mms/dx12_depth.hpp>
 #include <mms/dx12_depth_transfer.h>
 #include <mms/dx12_sampler_defaults.h>
+#include <mms/dx12_export_history.h>
 #include "mikumikustudio/sampler_defaults.hpp"
 #include "mikumikustudio/plugin_runtime.hpp"
 #include <mms/dx12_material.h>
@@ -139,6 +140,7 @@ struct Manager::Impl {
     Instance* dx12Preview = nullptr;
     struct VideoExport {
         Instance* owner = nullptr;
+        uint64_t previewGeneration = 0;
         uint64_t generation = 0;
         uint32_t mode = 0;
         bool called = false;
@@ -1065,6 +1067,26 @@ struct Manager::Impl {
         }
 #endif
 #if MMD_ENABLE_DX12
+        if (id == MMS_DX12_EXPORT_HISTORY_SERVICE) {
+            if (closing || i.stopping) return MMS_E_NOT_READY;
+            const MmsDx12ExportHistoryApiV1 api{Header<MmsDx12ExportHistoryApiV1>(), &i,
+                [](void* context, const MmsDx12ViewportFrameV1* frame, MmsDx12ExportHistoryV1* out) -> MmsResult {
+                    if (!context || !frame || !out || out->h.size < sizeof(*out)) return MMS_E_ARGUMENT;
+                    if (out->h.major != 1 || out->h.minor != 0) return MMS_E_VERSION;
+                    const auto& client = *static_cast<Instance*>(context);
+                    const auto& host = *client.host;
+                    if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                    const auto& call = host.dx12Callback;
+                    const auto& session = host.dx12Video;
+                    if (host.closing || client.stopping || call.client != &client || call.frame != frame ||
+                        !call.video || session.owner != &client || session.generation != frame->deviceGeneration ||
+                        !(session.mode & (MMS_DX12_VIDEO_EXPORT_STILL_OPAQUE | MMS_DX12_VIDEO_EXPORT_STILL_ALPHA)) ||
+                        !session.previewGeneration) return MMS_E_NOT_READY;
+                    *out = {Header<MmsDx12ExportHistoryV1>(), session.previewGeneration};
+                    return MMS_OK;
+                }};
+            return Table(major, minor, bytes, out, api);
+        }
         if (id == MMS_DX12_SAMPLER_SNAPSHOT_SERVICE) {
             if (closing || i.stopping) return MMS_E_NOT_READY;
             const MmsDx12SamplerSnapshotApiV1 api{Header<MmsDx12SamplerSnapshotApiV1>(), &i,
@@ -1900,6 +1922,7 @@ void Manager::SetPhysicsProjectCapture(physics_simulation::Capture capture) {
 #endif
 void Manager::AdvanceRefreshEpoch() {
     if (GetCurrentThreadId() != impl_->thread) throw std::invalid_argument("refresh epoch thread");
+    impl_->dx12Video.previewGeneration = 0;
     impl_->registry.Refresh().AdvanceProjectEpoch();
 }
 void Manager::NotifyHistoryPublication(uint64_t revision) noexcept {
@@ -1970,7 +1993,7 @@ bool Manager::HasDx12ViewportPass() const noexcept {
 bool Manager::HasDx12VideoExportPass(uint32_t mode) const noexcept {
     return HasDx12ViewportPass() && (impl_->ActiveViewportPass()->dx12VideoModes & mode) != 0;
 }
-MmsResult Manager::BeginDx12VideoExport(uint64_t generation, uint32_t mode) noexcept {
+MmsResult Manager::BeginDx12VideoExport(uint64_t generation, uint32_t mode, uint64_t previewGeneration) noexcept {
     auto& host = *impl_;
     if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
     if (!generation || !mode || (mode & (mode - 1)) || (mode & ~kDx12VideoExportModes)) return MMS_E_ARGUMENT;
@@ -1982,6 +2005,7 @@ MmsResult Manager::BeginDx12VideoExport(uint64_t generation, uint32_t mode) noex
         host.CollectPostprocess(mode, next.postprocess);
         if (!next.owner && next.postprocess.empty()) return MMS_E_NOT_READY;
         next.generation = generation;
+        next.previewGeneration = previewGeneration;
         next.mode = mode;
         host.dx12Video = std::move(next);
         return MMS_OK;

@@ -131,7 +131,7 @@ public:
     bool HasDx12ViewportPass() const noexcept;
     bool HasDx12FramePrepare(bool video) const noexcept;
     bool HasDx12VideoExportPass(uint32_t mode) const noexcept;
-    MmsResult BeginDx12VideoExport(uint64_t generation, uint32_t mode) noexcept;
+    MmsResult BeginDx12VideoExport(uint64_t generation, uint32_t mode, uint64_t previewGeneration = 0) noexcept;
     void EndDx12VideoExport(uint64_t generation) noexcept;
     void ReadDx12Carriers(const wchar_t* project, const MmsDx12SceneObjectV1*, std::uint32_t, std::uint8_t*) noexcept;
     void SetDx12ViewportProjectChanged(std::function<bool(bool)> callback);

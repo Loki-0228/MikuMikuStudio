@@ -1177,6 +1177,10 @@ add_test(NAME plugin_abi_dx12_sampler_defaults COMMAND render_lifecycle_tests
     "${CMAKE_BINARY_DIR}/tests/sampler-defaults" "$<TARGET_FILE:mms_lifecycle_plugin>"
     "$<IF:$<BOOL:${MIKUMIKUSTUDIO_ENABLE_DX12}>,--sampler-defaults,--sampler-defaults-absent>")
 set_tests_properties(plugin_abi_dx12_depth_transfer plugin_abi_dx12_sampler_defaults PROPERTIES TIMEOUT 90)
+add_test(NAME plugin_abi_dx12_export_history COMMAND render_lifecycle_tests
+    "${CMAKE_BINARY_DIR}/tests/export-history" "$<TARGET_FILE:mms_lifecycle_plugin>"
+    "$<IF:$<BOOL:${MIKUMIKUSTUDIO_ENABLE_DX12}>,--export-history,--export-history-absent>")
+set_tests_properties(plugin_abi_dx12_export_history PROPERTIES TIMEOUT 90)
 
 file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/tests/host-events/PLUGINS/test")
 file(WRITE "${CMAKE_BINARY_DIR}/tests/host-events/PLUGINS/test/plugin.json"

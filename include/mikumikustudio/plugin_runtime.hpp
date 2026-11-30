@@ -51,7 +51,7 @@ bool RecordDx9Material(MMDApp*, IDirect3DDevice9*, HRESULT (*submit)(void*), voi
                        const D3DMATRIX* zplotObjectWorld = nullptr) noexcept;
 bool HasDx12FramePrepare(bool video) noexcept;
 bool HasDx12VideoExportPass(std::uint32_t mode) noexcept;
-std::int32_t BeginDx12VideoExport(std::uint64_t deviceGeneration, std::uint32_t mode) noexcept;
+std::int32_t BeginDx12VideoExport(std::uint64_t deviceGeneration, std::uint32_t mode, std::uint64_t previewGeneration) noexcept;
 void EndDx12VideoExport(std::uint64_t deviceGeneration) noexcept;
 void ReadDx12Carriers(const wchar_t* project, const MmsDx12SceneObjectV1*, std::uint32_t, std::uint8_t*) noexcept;
 std::int32_t RecordDx12ViewportPass(const MmsDx12ViewportFrameV1&, const MmsDx12EffectClocksV1&,

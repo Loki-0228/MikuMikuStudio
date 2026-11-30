@@ -4,6 +4,9 @@
 #include <mms/dx12_material.h>
 #include <mms/dx12_depth_transfer.h>
 #include <mms/dx12_sampler_defaults.h>
+#include <mms/dx12_export_history.h>
+_Static_assert(sizeof(MmsDx12ExportHistoryV1) == 16 && offsetof(MmsDx12ExportHistoryV1, previewGeneration) == 8, "export history source");
+_Static_assert(sizeof(MmsDx12ExportHistoryApiV1) == 24 && offsetof(MmsDx12ExportHistoryApiV1, readPreview) == 16, "export history service");
 _Static_assert(sizeof(MmsDx12SamplerSnapshotApiV1) == 24 && offsetof(MmsDx12SamplerSnapshotApiV1, readCurrent) == 16,
     "sampler snapshot callback layout");
 _Static_assert(sizeof(MmsDx12SamplerDefaultsApiV1) == 24 && offsetof(MmsDx12SamplerDefaultsApiV1, readDefaults) == 16,

@@ -1297,8 +1297,8 @@ bool InCallback() { return manager && manager->InCallback(); }
 bool HasDx12ViewportPass() noexcept { return manager && manager->HasDx12ViewportPass(); }
 bool HasDx12FramePrepare(bool video) noexcept { return manager && manager->HasDx12FramePrepare(video); }
 bool HasDx12VideoExportPass(std::uint32_t mode) noexcept { return manager && manager->HasDx12VideoExportPass(mode); }
-std::int32_t BeginDx12VideoExport(std::uint64_t generation, std::uint32_t mode) noexcept {
-    return manager ? manager->BeginDx12VideoExport(generation, mode) : MMS_E_NOT_READY;
+std::int32_t BeginDx12VideoExport(std::uint64_t generation, std::uint32_t mode, std::uint64_t previewGeneration) noexcept {
+    return manager ? manager->BeginDx12VideoExport(generation, mode, previewGeneration) : MMS_E_NOT_READY;
 }
 void EndDx12VideoExport(std::uint64_t generation) noexcept {
     if (manager) manager->EndDx12VideoExport(generation);

@@ -17,7 +17,7 @@ struct DepthTransferRead {
     }
 };
 
-static void ViewportServiceCase(const fs::path& base, const fs::path& fixture, bool absent, bool sampler) {
+static void ViewportServiceCase(const fs::path& base, const fs::path& fixture, bool absent, bool sampler, bool history) {
     fs::path dlls[2];
     for (unsigned i = 0; i < 2; ++i) {
         const auto package = base / "PLUGINS" / std::to_string(i);
@@ -43,6 +43,12 @@ static void ViewportServiceCase(const fs::path& base, const fs::path& fixture, b
     }
     MmsDx12ViewportApiV1 vp{};
     const auto existing = query[0](MMS_DX12_VIEWPORT_SERVICE, 1, 0, sizeof(vp), &vp);
+    if (history) {
+        CHECK(existing == MMS_OK || (absent && existing == MMS_E_NOT_FOUND));
+        ExportHistoryCase(manager, query, vp, absent);
+        CHECK(manager.Stop());
+        return;
+    }
     if (sampler) {
         CHECK(existing == MMS_OK || (absent && existing == MMS_E_NOT_FOUND));
         SamplerDefaultsCase(manager, query, vp, absent);

@@ -19,8 +19,13 @@ static_assert(sizeof(MmsAccessoryProjectMeshCacheRequestV1) == 64 && offsetof(Mm
 #include <mms/dx12_material.h>
 #include <mms/dx12_depth_transfer.h>
 #include <mms/dx12_sampler_defaults.h>
+#include <mms/dx12_export_history.h>
 #include <mms/dx9_material.h>
 #include <type_traits>
+static_assert(sizeof(MmsDx12ExportHistoryV1) == 16 && offsetof(MmsDx12ExportHistoryV1, previewGeneration) == 8);
+static_assert(sizeof(MmsDx12ExportHistoryApiV1) == 24 && offsetof(MmsDx12ExportHistoryApiV1, readPreview) == 16);
+static_assert(std::is_same_v<decltype(MmsDx12ExportHistoryApiV1::readPreview),
+    MmsResult (MMS_CALL *)(void*, const MmsDx12ViewportFrameV1*, MmsDx12ExportHistoryV1*)>);
 static_assert(std::is_same_v<decltype(MmsDx12SamplerSnapshotApiV1::readCurrent),
     MmsResult (MMS_CALL *)(void*, uint32_t, uint32_t, MmsDx12SamplerDefaultsV1*)>);
 static_assert(sizeof(MmsDx12SamplerSnapshotApiV1) == 24);
