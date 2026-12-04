@@ -200,7 +200,7 @@ Self-shadowing restores MMD 9.32 projection and depth sampling. Dynamic resoluti
 
 #### Anti-aliasing and project settings
 
-The full build defaults to classic MMD outlines. In **Settings → Viewport and editing → Display and zoom → Model outlines**, choose **Silhouette Hull** to retract the front-facing part of the hull. Push-back is a percentage of each vertex's extrusion distance (0–100%, default 25%). Reduce it if thin hair or clothing loses its outline. The installation remembers this choice independently of scene AA.
+The full build defaults to classic MMD outlines. In **Settings → Rendering & Devices → Model appearance → Model outlines**, choose **Outline overflow control** to retract the front-facing part of the hull. Push-back is a percentage of each vertex's extrusion distance (0–100%, default 25%). Reduce it if thin hair or clothing loses its outline. The installation remembers this choice independently of scene AA.
 
 The full build offers original MMD anti-aliasing (MSAA), FXAA, motion-vector TAA,
 and SMAA. In the current source, **SMAA** only opens its submenu; it has no default choice.
@@ -420,7 +420,7 @@ MikuMikuStudio（MMS）是用于制作和编辑 MMD 舞蹈动画的 Windows 桌�
 
 #### 抗锯齿与工程设置
 
-完整版本默认使用经典 MMD 轮廓线。在「设置 → 视口与编辑 → 显示与缩放 → 模型轮廓线」中选择 **Silhouette Hull**，可收回朝向相机的顶点挤出。后推比例按每个顶点的挤出距离计算，范围为 0–100%，默认 25%。头发或衣摆的细线出现断口时可调低比例。这项偏好随安装保存，可独立于场景抗锯齿切换。
+完整版本默认使用经典 MMD 轮廓线。在「设置 → 视口与编辑 → 显示与缩放 → 模型轮廓线」中选择 **轮廓线溢出控制**，可收回朝向相机的顶点挤出。后推比例按每个顶点的挤出距离计算，范围为 0–100%，默认 25%。头发或衣摆的细线出现断口时可调低比例。这项偏好随安装保存，可独立于场景抗锯齿切换。
 
 完整版本提供 MMD 原始（MSAA）、FXAA、带运动矢量的 TAA 和 SMAA。
 当前源码中的「SMAA」只展开子菜单，不设默认档位；只能在三级菜单中选择具体档位。
@@ -651,7 +651,7 @@ MikuMikuStudio（MMS）は、MMD のダンスアニメーションを制作・�
 
 #### アンチエイリアスとプロジェクト設定
 
-完全版の既定は MMD 標準の輪郭線です。「設定 → 表示と編集 → 表示と拡大 → モデルの輪郭線」で **Silhouette Hull** を選ぶと、カメラ側を向いた頂点の押し出しを抑えます。奥へ押し込む距離は各頂点の押出量の 0–100%（既定 25%）です。髪や裾の細い輪郭が途切れるときは割合を下げてください。この設定はインストール先ごとに保存され、シーンのアンチエイリアスと個別に切り替えられます。
+完全版の既定は MMD 標準の輪郭線です。「設定 → 表示と編集 → 表示と拡大 → モデルの輪郭線」で **輪郭線のはみ出し抑制** を選ぶと、カメラ側を向いた頂点の押し出しを抑えます。奥へ押し込む距離は各頂点の押出量の 0–100%（既定 25%）です。髪や裾の細い輪郭が途切れるときは割合を下げてください。この設定はインストール先ごとに保存され、シーンのアンチエイリアスと個別に切り替えられます。
 
 完全版は MMD オリジナル（MSAA）、FXAA、モーションベクトルを使う TAA、SMAA に対応します。
 現在のソースでは、「SMAA」はサブメニューを開くだけで、既定の選択はありません。

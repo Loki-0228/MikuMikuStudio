@@ -7,17 +7,23 @@ class MMDApp;
 struct NativeShadowBounds;
 namespace model_vertex_cache {
 // Reuse only completed model buffers. Effects and temporal history still run.
+struct OutlineCamera {
+    float position[3]{};
+    float fovFactor = 0.0f;
+    float fallbackDistance = 0.0f;
+    bool perVertexCamera = false;
+};
 struct OutlineVertex {
     float position[3], normal[3], edgeScale;
     // High bit selects the fixed inward edge; remaining bits are material ID.
     std::uint32_t material;
 };
-using OutlineUpdate = bool (*)(MMDApp*, unsigned char*, float, const OutlineVertex*, std::size_t);
-bool Reuse(MMDApp*, unsigned char* model, float outlineDistance, OutlineUpdate = nullptr) noexcept;
+using OutlineUpdate = bool (*)(MMDApp*, unsigned char*, const OutlineCamera&, const OutlineVertex*, std::size_t);
+bool Reuse(MMDApp*, unsigned char* model, const OutlineCamera& outlineCamera, OutlineUpdate = nullptr) noexcept;
 // Called while a successful CPU update still has its output mapped. Never
 // read back GPU output or keep snapshots of continuously changing poses.
 void RememberCpuBody(unsigned char* model, const void* vertices, std::size_t count, std::size_t stride) noexcept;
-void Remember(MMDApp*, unsigned char* model, float outlineDistance) noexcept;
+void Remember(MMDApp*, unsigned char* model, const OutlineCamera& outlineCamera) noexcept;
 void Invalidate(unsigned char* model) noexcept;
 void Forget(unsigned char* model) noexcept;
 void Clear() noexcept;

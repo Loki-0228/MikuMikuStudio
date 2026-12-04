@@ -81,7 +81,7 @@ Entry* BoundsEntry(unsigned char* model, const void* buffer) noexcept {
     return &found->second;
 }
 
-bool Describe(MMDApp* app, unsigned char* model, float distance, Plan& plan) {
+bool Describe(MMDApp* app, unsigned char* model, const OutlineCamera& outlineCamera, Plan& plan) {
     const auto& m = *mdl::Mdl(model);
     const bool pmx = m.physicsMode == 2;
     if (!m.loadComplete || !m.vertexCount || !m.boneTable || !m.boneCount ||
@@ -93,7 +93,14 @@ bool Describe(MMDApp* app, unsigned char* model, float distance, Plan& plan) {
     plan.Value(plan.hostOwned);
     plan.Value(app); plan.Value(m.vertexBuffer); plan.Value(m.vertexBuffer2);
     plan.Value(m.physicsMode); plan.Value(m.pmxAdditionalUvCount);
-    plan.Outline(distance); plan.Outline(app->state.selfShadowEnabled);
+    plan.Outline(outlineCamera.perVertexCamera);
+    if (outlineCamera.perVertexCamera) {
+        plan.Outline(outlineCamera.position);
+        plan.Outline(outlineCamera.fovFactor);
+    } else {
+        plan.Outline(outlineCamera.fallbackDistance);
+    }
+    plan.Outline(app->state.selfShadowEnabled);
     plan.Value(m.boneTable); plan.Value(m.boneCount);
     for (unsigned i = 0; i < m.boneCount; ++i)
         plan.Value(mdl::Bones(model)[i].matInit, sizeof(mdl::Bones(model)[i].matInit));
@@ -214,11 +221,11 @@ void RememberShadowBounds(unsigned char* model, const void* buffer, unsigned str
     ++stats.shadowBoundsStores;
 }
 
-bool Reuse(MMDApp* app, unsigned char* model, float distance, OutlineUpdate updateOutline) noexcept {
+bool Reuse(MMDApp* app, unsigned char* model, const OutlineCamera& outlineCamera, OutlineUpdate updateOutline) noexcept {
     if (!enabled) return false;
     try {
         Plan plan;
-        if (!Describe(app, model, distance, plan)) { Forget(model); return false; }
+        if (!Describe(app, model, outlineCamera, plan)) { Forget(model); return false; }
         auto& entry = entries[model];
         entry.bodyVerifiedThisFrame = false;
         if (entry.key != plan.key) {
@@ -230,7 +237,7 @@ bool Reuse(MMDApp* app, unsigned char* model, float distance, OutlineUpdate upda
                 entry.bodyVerifiedThisFrame = true; ++stats.hits; return true;
             }
             if (outlineEnabled && updateOutline && !entry.cpuBody.empty() &&
-                updateOutline(app, model, distance, entry.cpuBody.data(), entry.cpuBody.size())) {
+                updateOutline(app, model, outlineCamera, entry.cpuBody.data(), entry.cpuBody.size())) {
                 entry.outlineKey = std::move(plan.outlineKey);
                 entry.bodyVerifiedThisFrame = true;
                 ++stats.outlineHits; return true;
@@ -278,7 +285,7 @@ void RememberCpuBody(unsigned char* model, const void* vertices, std::size_t cou
     } catch (...) { DropCpuBody(entry); }
 }
 
-void Remember(MMDApp* app, unsigned char* model, float distance) noexcept {
+void Remember(MMDApp* app, unsigned char* model, const OutlineCamera& outlineCamera) noexcept {
     if (!enabled) return;
     const auto found = entries.find(model);
     if (found == entries.end() || found->second.stable < 2) return;
@@ -287,7 +294,7 @@ void Remember(MMDApp* app, unsigned char* model, float distance) noexcept {
     // moving camera/character pays the small-key check, not a snapshot copy.
     try {
         Plan plan;
-        if (!Describe(app, model, distance, plan)) { Forget(model); return; }
+        if (!Describe(app, model, outlineCamera, plan)) { Forget(model); return; }
         auto& entry = found->second;
         if (entry.key != plan.key || plan.bytes > totalLimit - stats.cpuBytes - (stats.bytes - entry.bytes)) return;
         // Keep accounting correct if allocating a range throws.

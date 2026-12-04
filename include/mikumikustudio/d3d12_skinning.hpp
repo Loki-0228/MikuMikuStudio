@@ -58,6 +58,9 @@ struct Parameters {
     // Nonzero revision promises unchanged geometry until the revision changes.
     // Zero always uploads, for callers without an invalidation contract.
     std::uint64_t geometryRevision = 0;
+    float cameraPosition[3] = {0.f, 0.f, 0.f};
+    float edgeFovFactor = 0.f;
+    bool perVertexCamera = false;
 };
 struct Ticket { std::uint64_t fence = 0; unsigned slot = 0; std::uint32_t count = 0; };
 

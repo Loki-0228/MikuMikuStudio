@@ -171,7 +171,7 @@ void PostModelReload2(MMDApp* app) {  // 0x40D940
     const bool cameraMode =
         app->state.optflag[0] != 0;
 #if !MMD_ORIGINAL_PROFILE
-    EnableWindow(MainControl(app, panel::kPanOrbitCheckbox), !cameraMode);
+    EnableWindow(MainControl(app, panel::kPanOrbitCheckbox), TRUE);
     ShowWindow(MainControl(app, panel::kAdaptiveShadowCheckbox),
         cameraMode && app->state.optflag[6] != 0 ? SW_SHOWNORMAL : SW_HIDE);
     ShowWindow(MainControl(app, panel::kShadowFilterCheckbox),

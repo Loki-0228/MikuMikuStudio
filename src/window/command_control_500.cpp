@@ -796,9 +796,15 @@ void CmdControl500(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notif
     // ---- 556: checkbox 0x22C (quality / BM_GETCHECK probe control) ------
 #if !MMD_ORIGINAL_PROFILE
     case panel::kPanOrbitCheckbox: {
+        app->panOrbitEnabled = IsDlgButtonChecked(hwnd, panel::kPanOrbitCheckbox) == BST_CHECKED;
+        if (app->CameraMode()) {
+            if (app->panOrbitEnabled) CenterOrbitOnPannedView(app);
+            if (EffectiveCoordinateState(app) != 2) RefreshRequest(-1);
+            PostViewRefresh(app);
+            break;
+        }
         float previous[3], next[3];
         ResolveFrameFocus(app, static_cast<int>(app->CameraReferenceMode()), previous);
-        app->panOrbitEnabled = IsDlgButtonChecked(hwnd, panel::kPanOrbitCheckbox) == BST_CHECKED;
         app->CameraReferenceMode() = CameraAttachmentReference::None;
         if (app->panOrbitEnabled)
             std::copy_n(previous, 3, app->panOrbitFocus);

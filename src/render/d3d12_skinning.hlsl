@@ -33,6 +33,9 @@ cbuffer Parameters : register(b0) {
     uint vertexCount, boneCount, materialCount;
     float edgeDistance;
     uint opaqueEdge, pmd, perVertex;
+    float3 cameraPosition;
+    float edgeFovFactor;
+    uint perVertexCamera;
 };
 bool validBone(int index) { return index>=0 && (uint)index<boneCount; }
 bool affineBone(int index) {
@@ -191,6 +194,7 @@ void main(uint3 id:SV_DispatchThreadID) {
     [unroll] for(uint j=0;j<4;++j) o.additionalUv[j]=v.additionalUv[j];
     Material m=materials[min(v.material,materialCount-1)];
     float modelDistance=perVertex!=0 ? m.edgeDistance : edgeDistance;
+    if(perVertex==0 && perVertexCamera!=0) modelDistance=length(o.position-cameraPosition)*edgeFovFactor;
     uint modelPmd=perVertex!=0 ? m.pmd : pmd;
     uint modelOpaque=perVertex!=0 ? m.opaqueEdge : opaqueEdge;
     o.edgeColor=modelPmd!=0 ? 0xff000000 : edgeColor(m.edgeColor,modelOpaque);

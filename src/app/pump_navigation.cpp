@@ -378,11 +378,13 @@ void ConsumeRightButtonDrag(MMDApp* app) {
                 static_cast<float>(dy) * kPanScale;
             app->ViewOffsetX() = app->ViewOffsetX() -           // 0x308
                 static_cast<float>(dx) * kPanScale;
+            CenterOrbitOnPannedView(app);
         } else if (app->CtrlModifierActive()) {                 // 0x470CD4
             float& distance = !modelMode && app->CameraParentModel() >= 0
                 ? app->CameraPositionZ() : app->CameraDistance();
             distance -= static_cast<float>(dy) * kPanScale;
         } else {                                                // 0x470D02
+            CenterOrbitOnPannedView(app);
             app->CameraYaw() = app->CameraYaw() -               // 0x314
                 static_cast<float>(dx) * kRotateScale;
             app->CameraPitch() = app->CameraPitch() -           // 0x310
@@ -443,6 +445,7 @@ void ConsumeMiddleButtonPan(MMDApp* app) {
             PanSelectedCameraKey(app, dx, dy);                  // 0x44DAFF..
         } else {
             PanCameraPosition(app, dx, dy);                     // 0x44DCAC..
+            CenterOrbitOnPannedView(app);
         }
 #if !MMD_ORIGINAL_PROFILE
         if (plugins::BoundNativePoseHistory(app) && !plugins::AcceptViewportCameraPreview(*app)) return;

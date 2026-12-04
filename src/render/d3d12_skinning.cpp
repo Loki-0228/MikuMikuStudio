@@ -283,7 +283,7 @@ void main(uint3 tid : SV_DispatchThreadID) {
         for(unsigned i=0;i<3;++i) { parameters[i].ParameterType=D3D12_ROOT_PARAMETER_TYPE_SRV; parameters[i].Descriptor.ShaderRegister=i; }
         parameters[3].ParameterType=D3D12_ROOT_PARAMETER_TYPE_UAV;
         parameters[4].ParameterType=D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-        parameters[4].Constants.Num32BitValues=7;
+        parameters[4].Constants.Num32BitValues=12;
         D3D12_ROOT_SIGNATURE_DESC rootDesc{}; rootDesc.NumParameters=5; rootDesc.pParameters=parameters;
         ComPtr<ID3DBlob> rootCode,errors;
         Check(graphics_runtime::SerializeRootSignature(&rootDesc,D3D_ROOT_SIGNATURE_VERSION_1,&rootCode,&errors),"serialize root");
@@ -343,9 +343,15 @@ void main(uint3 tid : SV_DispatchThreadID) {
         f.commands->SetComputeRootShaderResourceView(1,f.bones->GetGPUVirtualAddress());
         f.commands->SetComputeRootShaderResourceView(2,f.materials->GetGPUVirtualAddress());
         f.commands->SetComputeRootUnorderedAccessView(3,f.output->GetGPUVirtualAddress());
-        struct Constants {UINT vertices,bones,materials;float distance;UINT opaque,pmd,perVertex;} constants{
-            UINT(vertices.size()),UINT(bones.size()),UINT(materials.size()),p.edgeDistance,p.opaqueEdge?1u:0u,p.pmd?1u:0u,p.perVertex?1u:0u};
-        f.commands->SetComputeRoot32BitConstants(4,7,&constants,0);
+        struct Constants {
+            UINT vertices,bones,materials;float distance;UINT opaque,pmd,perVertex;
+            float cameraX,cameraY,cameraZ,edgeFovFactor;UINT perVertexCamera;
+        } constants{
+            UINT(vertices.size()),UINT(bones.size()),UINT(materials.size()),p.edgeDistance,
+            p.opaqueEdge?1u:0u,p.pmd?1u:0u,p.perVertex?1u:0u,
+            p.cameraPosition[0],p.cameraPosition[1],p.cameraPosition[2],p.edgeFovFactor,
+            p.perVertexCamera?1u:0u};
+        f.commands->SetComputeRoot32BitConstants(4,12,&constants,0);
         f.commands->Dispatch((constants.vertices+63)/64,1,1);
         return constants.vertices;
     }

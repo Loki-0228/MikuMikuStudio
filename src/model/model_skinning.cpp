@@ -635,7 +635,69 @@ float PmdEdgeDistance(MMDApp* app, unsigned char* model,
         static_cast<double>(record.edgeScale));
 }
 
-void SkinPmd(unsigned char* model, float edgeDistance,
+float OutlineDistanceForVertex(const model_vertex_cache::OutlineCamera& camera,
+                               const float position[3]) noexcept {
+    if (!camera.perVertexCamera) return camera.fallbackDistance;
+    const double dx = static_cast<double>(position[0]) - static_cast<double>(camera.position[0]);
+    const double dy = static_cast<double>(position[1]) - static_cast<double>(camera.position[1]);
+    const double dz = static_cast<double>(position[2]) - static_cast<double>(camera.position[2]);
+    return static_cast<float>(std::sqrt(dx * dx + dy * dy + dz * dz) *
+                              static_cast<double>(camera.fovFactor));
+}
+
+model_vertex_cache::OutlineCamera ResolveOutlineCamera(MMDApp* app, unsigned char* model,
+                                                       const float frameWorld[16]) {
+    model_vertex_cache::OutlineCamera camera{};
+    const mdl::ModelRecord& record = *mdl::Mdl(model);
+    const double fovFactor = 0.00004500000068219379 *
+        (static_cast<double>(app->CameraFov()) * 0.6000000238418579 + 1.0) *
+        static_cast<double>(record.edgeScale);
+    camera.fovFactor = static_cast<float>(fovFactor);
+    camera.fallbackDistance = PmdEdgeDistance(app, model, frameWorld);
+#if MMD_ORIGINAL_PROFILE
+    return camera;
+#else
+    if (app->CameraPerspective() != 0) {
+        camera.fallbackDistance = static_cast<float>(
+            std::fabs(static_cast<double>(app->CameraDistance())) * fovFactor);
+        return camera;
+    }
+    const bool recording = app->RecordingWindow() != nullptr &&
+        (app->FrameStepPlayback() != 0 || app->state.recordPlaybackStartPending != 0);
+    const bool cameraView = recording || app->CameraMode() != 0 || app->state.followCameraEnabled != 0;
+    const bool relativeEye = cameraView && app->CameraParentModel() >= 0 &&
+        app->CameraAttachmentTransformSuppressed() == 0;
+    const double eye[3] = {
+        static_cast<double>(relativeEye ? app->CameraPositionX() : app->ViewOffsetX()),
+        static_cast<double>(relativeEye ? app->CameraPositionY() : app->ViewOffsetY()),
+        static_cast<double>(relativeEye ? app->CameraPositionZ() : app->CameraDistance()),
+    };
+    const double d[3] = {
+        eye[0] - static_cast<double>(frameWorld[12]),
+        eye[1] - static_cast<double>(frameWorld[13]),
+        eye[2] - static_cast<double>(frameWorld[14]),
+    };
+    const double a[3] = {frameWorld[0], frameWorld[1], frameWorld[2]};
+    const double b[3] = {frameWorld[4], frameWorld[5], frameWorld[6]};
+    const double c[3] = {frameWorld[8], frameWorld[9], frameWorld[10]};
+    const double bc[3] = {b[1] * c[2] - b[2] * c[1], b[2] * c[0] - b[0] * c[2], b[0] * c[1] - b[1] * c[0]};
+    const double ca[3] = {c[1] * a[2] - c[2] * a[1], c[2] * a[0] - c[0] * a[2], c[0] * a[1] - c[1] * a[0]};
+    const double ab[3] = {a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]};
+    const double det = a[0] * bc[0] + a[1] * bc[1] + a[2] * bc[2];
+    const double norm2 = (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]) *
+                         (b[0] * b[0] + b[1] * b[1] + b[2] * b[2]) *
+                         (c[0] * c[0] + c[1] * c[1] + c[2] * c[2]);
+    if (det * det > 1e-12 * norm2) {
+        camera.position[0] = static_cast<float>((d[0] * bc[0] + d[1] * bc[1] + d[2] * bc[2]) / det);
+        camera.position[1] = static_cast<float>((d[0] * ca[0] + d[1] * ca[1] + d[2] * ca[2]) / det);
+        camera.position[2] = static_cast<float>((d[0] * ab[0] + d[1] * ab[1] + d[2] * ab[2]) / det);
+        camera.perVertexCamera = true;
+    }
+    return camera;
+#endif
+}
+
+void SkinPmd(unsigned char* model, const model_vertex_cache::OutlineCamera& outlineCamera,
              const std::vector<affine::BoneAux>& auxTable,
              mdl::EdgeVertex* edgeVertices,
              mdl::SkinnedVertexBase* mainVertices) {
@@ -671,7 +733,7 @@ void SkinPmd(unsigned char* model, float edgeDistance,
 
         const float amount = src.edgeDisabled != 0
             ? -0.004999999888241291f
-            : edgeDistance;
+            : OutlineDistanceForVertex(outlineCamera, main.position);
         edge.position[0] = EdgeComponent(main.position[0], main.normal[0], amount);
         edge.position[1] = EdgeComponent(main.position[1], main.normal[1], amount);
         edge.position[2] = EdgeComponent(main.position[2], main.normal[2], amount);
@@ -686,7 +748,7 @@ void SkinPmd(unsigned char* model, float edgeDistance,
 // expansion normal * frame scale * vertex scale * material size and the
 // fixed 0.005 shrink.
 template <std::size_t AdditionalUvCount>
-void SkinPmx(unsigned char* model, float edgeDistance, bool opaqueEdge,
+void SkinPmx(unsigned char* model, const model_vertex_cache::OutlineCamera& outlineCamera, bool opaqueEdge,
              const std::vector<affine::BoneAux>& auxTable,
              mdl::EdgeVertex* edgeVertices,
              mdl::SkinnedVertex<AdditionalUvCount>* mainVertices) {
@@ -755,8 +817,9 @@ void SkinPmx(unsigned char* model, float edgeDistance, bool opaqueEdge,
                     main.base.position[component] -
                     main.base.normal[component] * 0.004999999888241291f;
         } else {
+            const float vertexEdgeDistance = OutlineDistanceForVertex(outlineCamera, main.base.position);
             for (int component = 0; component < 3; ++component) {
-                float amount = edgeDistance * main.base.normal[component];
+                float amount = vertexEdgeDistance * main.base.normal[component];
                 amount *= source.edgeScale;
                 amount *= material.size;
                 edge.position[component] =
@@ -809,31 +872,31 @@ bool UpdatePmxModelVertexBuffers(MMDApp* app, unsigned char* model,
     std::vector<affine::BoneAux> auxTable;
     BuildPmxBoneAux(mdl::Bones(model), static_cast<int>(state.boneCount),
                     d3dxApi, auxTable);
-    const float edgeDistance = PmdEdgeDistance(app, model, frameWorld);
+    const auto outlineCamera = ResolveOutlineCamera(app, model, frameWorld);
     const bool opaqueEdge = app->state.selfShadowEnabled != 0;
     switch (additionalUv) {
     case 0:
-        SkinPmx<0>(model, edgeDistance, opaqueEdge, auxTable, edgeVertices,
+        SkinPmx<0>(model, outlineCamera, opaqueEdge, auxTable, edgeVertices,
                    reinterpret_cast<mdl::SkinnedVertex<0>*>(mainVertices));
         break;
     case 1:
-        SkinPmx<1>(model, edgeDistance, opaqueEdge, auxTable, edgeVertices,
+        SkinPmx<1>(model, outlineCamera, opaqueEdge, auxTable, edgeVertices,
                    reinterpret_cast<mdl::SkinnedVertex<1>*>(mainVertices));
         break;
     case 2:
-        SkinPmx<2>(model, edgeDistance, opaqueEdge, auxTable, edgeVertices,
+        SkinPmx<2>(model, outlineCamera, opaqueEdge, auxTable, edgeVertices,
                    reinterpret_cast<mdl::SkinnedVertex<2>*>(mainVertices));
         break;
     case 3:
-        SkinPmx<3>(model, edgeDistance, opaqueEdge, auxTable, edgeVertices,
+        SkinPmx<3>(model, outlineCamera, opaqueEdge, auxTable, edgeVertices,
                    reinterpret_cast<mdl::SkinnedVertex<3>*>(mainVertices));
         break;
     default:
-        SkinPmx<4>(model, edgeDistance, opaqueEdge, auxTable, edgeVertices,
+        SkinPmx<4>(model, outlineCamera, opaqueEdge, auxTable, edgeVertices,
                    reinterpret_cast<mdl::SkinnedVertex<4>*>(mainVertices));
         break;
     }
-    pmx21::WriteSoftVertices(model, mainVertices, stride, edgeVertices, edgeDistance);
+    pmx21::WriteSoftVertices(model, mainVertices, stride, edgeVertices, outlineCamera.fallbackDistance);
     DumpModelVertexBuffers(app, model, mainVertices, edgeVertices, count,
                            stride);
     model_vertex_cache::RememberCpuBody(model, mainVertices, count, stride);
@@ -842,7 +905,7 @@ bool UpdatePmxModelVertexBuffers(MMDApp* app, unsigned char* model,
     return true;
 }
 
-bool UpdateCachedOutline(MMDApp* app, unsigned char* model, float distance,
+bool UpdateCachedOutline(MMDApp* app, unsigned char* model, const model_vertex_cache::OutlineCamera& outlineCamera,
                          const model_vertex_cache::OutlineVertex* body, std::size_t count) {
     const auto& state = *mdl::Mdl(model);
     if (count != state.vertexCount || !state.vertexBuffer2) return false;
@@ -866,6 +929,7 @@ bool UpdateCachedOutline(MMDApp* app, unsigned char* model, float distance,
 #pragma omp parallel for schedule(static) if(count >= 16384) num_threads(GeometryWorkerCount())
     for (std::int64_t i = 0; i < std::int64_t(count); ++i) {
         const auto& main = body[i]; auto& edge = edges[i];
+        const float distance = OutlineDistanceForVertex(outlineCamera, main.position);
         if (pmx) {
             const auto& material = materials[main.material & 0x7fffffffu];
             edge.diffuse = material.color;
@@ -909,13 +973,13 @@ bool scene_sampling::SkinPlaybackModel(unsigned char* model, std::vector<mdl::Sk
         ApplyPmxVertexMorphs(model);
         BuildPmxBoneAux(mdl::Bones(model), record.boneCount, math, aux);
         std::vector<mdl::SkinnedVertex<0>> skinned(record.vertexCount);
-        SkinPmx<0>(model, 0, false, aux, edges.data(), skinned.data());
+        SkinPmx<0>(model, model_vertex_cache::OutlineCamera{}, false, aux, edges.data(), skinned.data());
         pmx21::WriteSoftVertices(model, skinned.data(), sizeof(skinned[0]), edges.data(), 0);
         for (unsigned i = 0; i < record.vertexCount; ++i) vertices[i] = skinned[i].base;
     } else {
         ApplyPmdVertexMorphs(model);
         BuildPmdBoneAux(mdl::Bones(model), record.boneCount, aux);
-        SkinPmd(model, 0, aux, edges.data(), vertices.data());
+        SkinPmd(model, model_vertex_cache::OutlineCamera{}, aux, edges.data(), vertices.data());
     }
     return true;
 }
@@ -969,7 +1033,7 @@ bool UpdateModelVertexBuffersCpu(MMDApp* app, unsigned char* model,
 
     std::vector<affine::BoneAux> auxTable;
     BuildPmdBoneAux(mdl::Bones(model), state.boneCount, auxTable);
-    SkinPmd(model, PmdEdgeDistance(app, model, frameWorld), auxTable,
+    SkinPmd(model, ResolveOutlineCamera(app, model, frameWorld), auxTable,
             edgeVertices, mainVertices);
     DumpModelVertexBuffers(app, model, mainVertices, edgeVertices, count, 32);
     model_vertex_cache::RememberCpuBody(model, mainVertices, count, 32);
@@ -984,11 +1048,11 @@ void UpdateModelVertexBuffers(MMDApp* app, unsigned char* model,
     if (!app || !model || !frameWorld) return;
     const auto& state = *mdl::Mdl(model);
     if (!state.loadComplete || !state.vertexCount) return;
-    const float distance = PmdEdgeDistance(app, model, frameWorld);
-    if (!pmx21::HasSoftBodies(model) && model_vertex_cache::Reuse(app, model, distance, UpdateCachedOutline)) return;
+    const auto outlineCamera = ResolveOutlineCamera(app, model, frameWorld);
+    if (!pmx21::HasSoftBodies(model) && model_vertex_cache::Reuse(app, model, outlineCamera, UpdateCachedOutline)) return;
     bool updated = skinning::UpdateModel(app, model, frameWorld, UpdateModelVertexBuffersCpu);
     if (!updated) updated = UpdateModelVertexBuffersCpu(app, model, frameWorld);
-    if (updated) model_vertex_cache::Remember(app, model, distance);
+    if (updated) model_vertex_cache::Remember(app, model, outlineCamera);
 }
 void CompleteGpuBone(gpu::Bone& b, const float rotation[4]) {
     // Every field of the extended bone record is initialised here: the
@@ -1279,7 +1343,11 @@ bool PrepareGpuModelInput(MMDApp* app,unsigned char* model,const float world[16]
         model_vertex_cache::Invalidate(model);
         if(pmx) ApplyPmxVertexMorphs(model); else ApplyPmdVertexMorphs(model);
     }
-    out.parameters={PmdEdgeDistance(app,model,world),app->state.selfShadowEnabled!=0,!pmx};
+    const auto outlineCamera = ResolveOutlineCamera(app, model, world);
+    out.parameters={outlineCamera.fallbackDistance,app->state.selfShadowEnabled!=0,!pmx};
+    std::memcpy(out.parameters.cameraPosition, outlineCamera.position, sizeof(out.parameters.cameraPosition));
+    out.parameters.edgeFovFactor = outlineCamera.fovFactor;
+    out.parameters.perVertexCamera = outlineCamera.perVertexCamera;
     out.bones.resize(m.boneCount); out.materials.resize(m.materialCount);
     if (preparedBones && MatchesGpuBoneMatrices(model, *preparedBones)) {
         out.bones = *preparedBones;

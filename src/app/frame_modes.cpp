@@ -1820,7 +1820,14 @@ void CarryEyeForFocusChange(MMDApp* app, const float focusOld[3],
 }
 
 void CenterOrbitOnPannedView(MMDApp* app) {
-    if (!app->panOrbitEnabled || app->CameraMode() || app->state.followCameraEnabled) return;
+    if (!app->panOrbitEnabled) return;
+    const bool cameraMode = app->CameraMode() != 0;
+    if (cameraMode) {
+        if (app->CameraParentModel() >= 0) return;
+    } else if (app->state.followCameraEnabled) {
+        return;
+    }
+    if (app->ViewOffsetX() == 0.0f && app->ViewOffsetY() == 0.0f) return;
     auto& api = d3dx::Get();
     if (!(api.Load() && api.rotX && api.rotY && api.rotZ && api.multiply)) return;
     d3dx::D3DXMATRIXF pitch{}, rotation{}, roll{};
@@ -1830,9 +1837,10 @@ void CenterOrbitOnPannedView(MMDApp* app) {
     api.rotZ(&roll, app->CameraRoll());
     api.multiply(&rotation, &rotation, &roll);
     // Convert the screen-plane offset back to world space using the transpose.
+    float* target = cameraMode ? &app->CameraPositionAxis(0) : app->panOrbitFocus;
     for (int i = 0; i < 3; ++i)
-        app->panOrbitFocus[i] += rotation.m[i][0] * app->ViewOffsetX() +
-                                 rotation.m[i][1] * app->ViewOffsetY();
+        target[i] += rotation.m[i][0] * app->ViewOffsetX() +
+                     rotation.m[i][1] * app->ViewOffsetY();
     app->ViewOffsetX() = app->ViewOffsetY() = 0;
 }
 
