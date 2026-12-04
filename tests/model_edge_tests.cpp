@@ -112,6 +112,41 @@ int main() {
         verify(shifted, .0171f, false);
         pmd.edgeDisabled = 0; pmx.hasPmxEdgeData = 1;
     }
+    // Animate the material on the same PMX, with its body and bone pose fixed.
+    // Both renderers must consume the new edge size and color on this frame.
+    app->antialiasing.outlineHull = antialias::OutlineHull::Silhouette;
+    model->boneCount = 1; bones[0].position[1] = 0; app->CameraDistance() = -2;
+    mdl::MaterialMorphPool base{}, add{}, mul{};
+    base.channels.edgeSize = 3;
+    base.channels.edgeColor[0] = 1; base.channels.edgeColor[2] = .5f; base.channels.edgeColor[3] = .25f;
+    model->materialMorphPools = {&base, &add, &mul};
+    mdl::PmxMaterialMorphEntry entry{};
+    entry.operation = 1; entry.channels.edgeSize = 1;
+    entry.channels.edgeColor[0] = -1; entry.channels.edgeColor[1] = entry.channels.edgeColor[2] = .5f;
+    entry.channels.edgeColor[3] = .25f;
+    mdl::MorphRecord morph{};
+    morph.type = 8; morph.materialCount = 1; morph.materialEntries = &entry;
+    model->morphs = &morph; model->morphCount = 1;
+    const auto pose = [&](float weight, bool opaque, DWORD packedColor) {
+        morph.value = weight; app->state.selfShadowEnabled = opaque;
+        ModelApplyMorphs(bytes);
+        UpdateModelVertexBuffers(app.get(), bytes, identity);
+        mdl::EdgeVertex* edge = nullptr;
+        Check(SUCCEEDED(edgeBuffer->Lock(0, 0, reinterpret_cast<void**>(&edge), D3DLOCK_READONLY)), "read morphed DX9 edge");
+        Near(edge->position[0], .00171f * .5f * (3.f + weight), "PMX morph changes CPU extrusion on this frame");
+        Check(edge->diffuse == packedColor, "PMX morph reaches packed vertex color with the current opacity policy");
+        Check(SUCCEEDED(edgeBuffer->Unlock()), "release morphed edge");
+        GpuModelInput input;
+        Check(PrepareGpuModelInput(app.get(), bytes, identity, input, false), "refresh GPU material without rebuilding vertices");
+        const auto& gpu = input.materials[0];
+        Near(gpu.edgeSize, 3.f + weight, "PMX morph changes this frame's GPU extrusion");
+        Check(gpu.opaqueEdge == static_cast<unsigned>(opaque) && std::memcmp(gpu.edgeColor, material.edgeColor, sizeof gpu.edgeColor) == 0,
+            "GPU geometry receives current authored RGBA and explicit opacity policy");
+    };
+    pose(0, false, 0x3fff007f);
+    pose(1, false, 0x7f007fff);
+    pose(1, true, 0xff007fff);
+    pose(0, false, 0x3fff007f);
     mainBuffer->Release(); edgeBuffer->Release(); device->Release(); d3d->Release();
     DestroyWindow(window);
     std::puts("PASS PMD/PMX outline camera space, width controls and GPU inputs");

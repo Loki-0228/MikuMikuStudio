@@ -78,7 +78,7 @@ float shadowVisibility(float3 base) {
 }
 MmsDx12GeometryVaryings vs(uint index:SV_VertexID) {
     return MmsDx12ProjectGeometryVertex(vertices[index], previousVertices[index], worldViewProjection, worldView,
-        motionWorldViewProjection, previousWorldViewProjection, previousWorldView, shadowProjection, flags, outlineViewport.xy);
+        motionWorldViewProjection, previousWorldViewProjection, previousWorldView, shadowProjection, flags, outlineViewport);
 }
 
 MmsDx12GeometryVaryings zplotVS(uint index : SV_VertexID) {

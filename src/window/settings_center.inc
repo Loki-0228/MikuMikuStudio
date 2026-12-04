@@ -1,9 +1,13 @@
+#include <commctrl.h>
 #include <commdlg.h>
+#include <algorithm>
 #include <string>
 #include <vector>
 #include "mikumikustudio/shortcut_settings.hpp"
 #include "mikumikustudio/viewport_corner_settings.hpp"
 #include "mikumikustudio/skinning_menu.hpp"
+#include "mikumikustudio/antialias.hpp"
+#include "mikumikustudio/frame_presentation.hpp"
 
 namespace mikumikustudio::system_settings_ui {
 #if !MMD_ORIGINAL_PROFILE
@@ -11,7 +15,7 @@ namespace {
 enum Page { General, Viewport, Hardware, Keyboard, Configuration, PageCount };
 constexpr int navId = 601, subNavId = 60013, firstButton = 620, catalogList = 60012;
 constexpr UINT guideOpacity = 60001, keysEdit = 60002, keysImport = 60003,
-    keysExport = 60004, settingsImport = 60005, settingsExport = 60006, legIkPole = 60007;
+    keysExport = 60004, settingsImport = 60005, settingsExport = 60006, legIkPole = 60007, outlineHull = 60008;
 
 struct Caption { const wchar_t* zh; const wchar_t* en; const wchar_t* ja; };
 const wchar_t* Local(MMDApp* app, Caption text) {
@@ -23,6 +27,112 @@ constexpr Caption pages[] = {
     {L"导入与导出", L"Import and export", L"インポートとエクスポート"}
 };
 constexpr Caption title{L"设置", L"Settings", L"設定"};
+constexpr Caption outlineTitle{L"模型轮廓线", L"Model outlines", L"モデルの輪郭線"};
+
+struct OutlineHullDialog {
+    MMDApp* app;
+    antialias::OutlineHull initialHull;
+    unsigned initialPercent;
+    bool syncing = false;
+};
+
+void RefreshPreviewWindow(MMDApp* app) {
+    if (!app) return;
+    if (HWND main = app->MainWindow()) InvalidateRect(main, &app->ViewportRect(), FALSE);
+    if (HWND floating = app->FloatingWindow()) InvalidateRect(floating, nullptr, FALSE);
+    PresentViewportPreview(app);
+}
+
+void PreviewOutlineFromDialog(HWND dialog, const OutlineHullDialog& state) {
+    const bool silhouette = IsDlgButtonChecked(dialog, 102) == BST_CHECKED;
+    const auto mode = silhouette ? antialias::OutlineHull::Silhouette : antialias::OutlineHull::Classic;
+    const unsigned percent = silhouette
+        ? static_cast<unsigned>(std::clamp<LRESULT>(SendDlgItemMessageW(dialog, 105, TBM_GETPOS, 0, 0), 0, 100))
+        : state.initialPercent;
+    antialias::PreviewOutlineHull(state.app, mode, percent);
+    RefreshPreviewWindow(state.app);
+}
+
+INT_PTR CALLBACK OutlineHullProcedure(HWND dialog, UINT message, WPARAM wp, LPARAM lp) {
+    auto* state = reinterpret_cast<OutlineHullDialog*>(GetWindowLongPtrW(dialog, DWLP_USER));
+    if (message == WM_INITDIALOG) {
+        state = reinterpret_cast<OutlineHullDialog*>(lp);
+        SetWindowLongPtrW(dialog, DWLP_USER, lp);
+        auto* app = state->app;
+        SetWindowTextW(dialog, Local(app, outlineTitle));
+        SetDlgItemTextW(dialog, 101, Local(app, {L"经典 MMD（Inverted Hull）", L"Classic MMD (Inverted Hull)", L"MMD 標準（Inverted Hull）"}));
+        SetDlgItemTextW(dialog, 103, Local(app, {L"视线后推（挤出距离的 0–100%）", L"Push-back (% of extrusion, 0–100)", L"視線方向の押し込み（押出量の 0–100%）"}));
+        SetDlgItemTextW(dialog, IDOK, Local(app, {L"确定", L"OK", L"決定"}));
+        SetDlgItemTextW(dialog, IDCANCEL, Local(app, {L"取消", L"Cancel", L"キャンセル"}));
+        CheckRadioButton(dialog, 101, 102, state->initialHull == antialias::OutlineHull::Silhouette ? 102 : 101);
+        SendDlgItemMessageW(dialog, 105, TBM_SETRANGE, TRUE, MAKELPARAM(0, 100));
+        SendDlgItemMessageW(dialog, 105, TBM_SETPAGESIZE, 0, 5);
+        SendDlgItemMessageW(dialog, 105, TBM_SETPOS, TRUE, state->initialPercent);
+        state->syncing = true;
+        SendDlgItemMessageW(dialog, 104, EM_SETLIMITTEXT, 3, 0);
+        SetDlgItemInt(dialog, 104, state->initialPercent, FALSE);
+        state->syncing = false;
+        const bool silhouette = state->initialHull == antialias::OutlineHull::Silhouette;
+        for (int id : {103, 104, 105, 106}) EnableWindow(GetDlgItem(dialog, id), silhouette);
+        return TRUE;
+    }
+    if (!state || !state->app) return FALSE;
+    auto* app = state->app;
+    if (message == WM_CLOSE || (message == WM_COMMAND && LOWORD(wp) == IDCANCEL)) {
+        antialias::PreviewOutlineHull(app, state->initialHull, state->initialPercent);
+        RefreshPreviewWindow(app);
+        EndDialog(dialog, IDCANCEL);
+        return TRUE;
+    }
+    if (message == WM_HSCROLL && reinterpret_cast<HWND>(lp) == GetDlgItem(dialog, 105)) {
+        if (state->syncing) return TRUE;
+        const unsigned value = static_cast<unsigned>(std::clamp<LRESULT>(SendDlgItemMessageW(dialog, 105, TBM_GETPOS, 0, 0), 0, 100));
+        state->syncing = true;
+        SetDlgItemInt(dialog, 104, value, FALSE);
+        state->syncing = false;
+        PreviewOutlineFromDialog(dialog, *state);
+        return TRUE;
+    }
+    if (message != WM_COMMAND) return FALSE;
+    if (LOWORD(wp) == 101 || LOWORD(wp) == 102) {
+        const bool silhouette = IsDlgButtonChecked(dialog, 102) == BST_CHECKED;
+        for (int id : {103, 104, 105, 106}) EnableWindow(GetDlgItem(dialog, id), silhouette);
+        PreviewOutlineFromDialog(dialog, *state);
+        return TRUE;
+    }
+    if (LOWORD(wp) == 104 && HIWORD(wp) == EN_CHANGE) {
+        if (state->syncing) return TRUE;
+        BOOL valid = FALSE;
+        const unsigned value = GetDlgItemInt(dialog, 104, &valid, FALSE);
+        if (!valid || value > 100) return TRUE;
+        state->syncing = true;
+        SendDlgItemMessageW(dialog, 105, TBM_SETPOS, TRUE, value);
+        state->syncing = false;
+        PreviewOutlineFromDialog(dialog, *state);
+        return TRUE;
+    }
+    if (LOWORD(wp) != IDOK) return FALSE;
+    const bool silhouette = IsDlgButtonChecked(dialog, 102) == BST_CHECKED;
+    BOOL valid = FALSE;
+    unsigned percent = GetDlgItemInt(dialog, 104, &valid, FALSE);
+    if (!silhouette)
+        percent = state->initialPercent;
+    else if (!valid || percent > 100) {
+        MessageBoxW(dialog, Local(app, {L"请输入 0 到 100 的整数。", L"Enter a whole number from 0 to 100.", L"0 から 100 の整数を入力してください。"}),
+            Local(app, outlineTitle), MB_OK | MB_ICONWARNING);
+        SetFocus(GetDlgItem(dialog, 104));
+        return TRUE;
+    }
+    const auto mode = silhouette ? antialias::OutlineHull::Silhouette : antialias::OutlineHull::Classic;
+    if (antialias::SetOutlineHull(app, mode, percent)) {
+        RefreshPreviewWindow(app);
+        EndDialog(dialog, IDOK);
+    } else {
+        MessageBoxW(dialog, Local(app, {L"无法保存模型轮廓线设置。", L"Could not save the outline settings.", L"輪郭線の設定を保存できませんでした。"}),
+            Local(app, outlineTitle), MB_OK | MB_ICONERROR);
+    }
+    return TRUE;
+}
 
 // Second-level categories. A page with a single category shows its rows in
 // the detail column directly; a page with two or more adds the middle column.
@@ -179,6 +289,7 @@ void RefreshPage(HWND dlg, CenterState& state) {
     }
     if (state.page == Viewport) {
         AddRow(state, guideOpacity, {L"操作轴辅助线不透明度…", L"Axis guide opacity…", L"軸ガイドの不透明度…"}, 1);
+        AddRow(state, outlineHull, {L"模型轮廓线…", L"Model outlines…", L"モデルの輪郭線…"}, 1);
         AddRow(state, legIkPole, {L"用 FK 旋转控制 IK 极向量", L"Control IK pole vectors with FK rotation",
             L"FK 回転で IK ポールベクトルを制御する"}, 2);
     }
@@ -302,11 +413,22 @@ INT_PTR CALLBACK CenterProcedure(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
                 MessageBoxW(dlg, Local(state->app, {L"未能保存IK 极向量设置。", L"Could not save the IK pole setting.",
                     L"IK ポールの設定を保存できませんでした。"}), Local(state->app, title), MB_OK | MB_ICONERROR);
             } else {
-                InvalidateRect(state->app->MainWindow(), &state->app->ViewportRect(), FALSE);
-                if (auto floating = state->app->FloatingWindow()) InvalidateRect(floating, nullptr, FALSE);
+                RefreshPreviewWindow(state->app);
             }
         }
         else if (row.command == guideOpacity) viewport_corner_settings::ShowGuideOpacityDialog(state->app,dlg);
+        else if (row.command == outlineHull) {
+            INITCOMMONCONTROLSEX icc{sizeof icc, ICC_BAR_CLASSES};
+            InitCommonControlsEx(&icc);
+            antialias::Initialize(state->app);
+            OutlineHullDialog outlineState{
+                state->app,
+                state->app->antialiasing.outlineHull,
+                unsigned(state->app->antialiasing.outlinePushBack * 100.f + .5f),
+            };
+            DialogBoxParamW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(9283),
+                dlg, OutlineHullProcedure, reinterpret_cast<LPARAM>(&outlineState));
+        }
         else if (row.command == settingsImport || row.command == settingsExport) TransferAll(dlg,*state,row.command == settingsImport);
         else EndDialog(dlg,row.command);
         return TRUE;

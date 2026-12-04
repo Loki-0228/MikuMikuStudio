@@ -111,6 +111,23 @@ void OutlineModeSettingsChecks(MMDApp& probe,const fs::path& folder,bool migrati
     Check(!antialias::SelectOutlineMode(&probe,Mode(99),error)&&!error.empty()&&probe.antialiasing.outlineMode==Mode::Multisample&&
         system_settings::ReadSection("antialias",body)==system_settings::Result::Ok&&body==persisted,
         "an invalid public outline selection cannot change the current preference");
+    using Hull = antialias::OutlineHull;
+    Check(probe.antialiasing.outlineHull == Hull::Classic && probe.antialiasing.outlinePushBack == .25f,
+        "existing installations default to classic geometry");
+    Check(antialias::SetOutlineHull(&probe, Hull::Silhouette, 37), "save silhouette and proportional push-back");
+    antialias::ReloadUserSettings(restarted.get());
+    Check(restarted->antialiasing.outlineHull == Hull::Silhouette && restarted->antialiasing.outlinePushBack == .37f &&
+        !restarted->antialiasing.enabled && !probe.SceneModified(), "outline geometry reloads independently of AA and PMM");
+    Check(!antialias::SetOutlineHull(&probe, Hull(99), 10) && !antialias::SetOutlineHull(&probe, Hull::Classic, 101) &&
+        probe.antialiasing.outlineHull == Hull::Silhouette && probe.antialiasing.outlinePushBack == .37f,
+        "invalid changes preserve the active hull and ratio");
+    Check(system_settings::ReadSection("antialias", body) == system_settings::Result::Ok && body == persisted,
+        "saving hull preferences leaves the active project's AA settings out of the installation preferences");
+    Check(system_settings::WriteSection("outlineHull", R"({"mode":99,"pushBackPercent":-1})") == system_settings::Result::Ok,
+        "seed unsupported hull values");
+    antialias::ReloadUserSettings(restarted.get());
+    Check(restarted->antialiasing.outlineHull == Hull::Classic && restarted->antialiasing.outlinePushBack == .25f,
+        "unsupported hull settings use the classic defaults");
     if(!migrationMode)Check(!fs::exists(folder/L"data"/L"antialias.ini"),"outline preference updates never create a separate production INI");
     antialias::Release(restarted.get());antialias::Release(&probe);
 }

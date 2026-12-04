@@ -12,6 +12,9 @@
 #define MMS_DX9_DRAW_EDGE 2u
 #define MMS_DX9_DRAW_SHADOW 3u
 #define MMS_DX9_DRAW_ZPLOT 4u
+/* mmeFlags: for a live model edge, submit can apply the host's selected hull
+   to stock vertex processing. An effect may call it inside its own pass. */
+#define MMS_DX9_HOST_OUTLINE_VERTEX 256u
 
 typedef struct MmsDx9SceneObjectV1 {
     const wchar_t* sourcePath;

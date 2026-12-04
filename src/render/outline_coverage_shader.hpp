@@ -4,7 +4,10 @@ inline constexpr char kOutlineCoverageShader[] = R"hlsl(
 row_major float4x4 transform : register(c0);
 float4 viewport : register(c4); // half viewport dimensions
 float4 edgeColor : register(c5);
-float4 options : register(c6); // use uniform color
+float4 options : register(c6); // uniform color, silhouette hull, push-back ratio, subpixel coverage
+row_major float4x4 worldView : register(c7);
+row_major float4x4 projection : register(c11);
+float4 objectEye : register(c15); // camera point (w=1) or parallel direction away from camera (w=0)
 struct Output { float4 position : POSITION; float4 color : COLOR0; };
 Output outlineVertex(float3 edge : POSITION0, float4 color : COLOR0,
                      float3 body : POSITION1, float3 normal : NORMAL0) {
@@ -14,7 +17,43 @@ Output outlineVertex(float3 edge : POSITION0, float4 color : COLOR0,
     float4 origin = mul(float4(body, 1), transform);
     // Disabled PMD/PMX edges are inset, not extruded. Do not turn them into
     // visible outlines, or expand vertices across the camera plane.
-    if (origin.w > 1e-5 && result.position.w > 1e-5 && dot(edge-body, normal) > 0) {
+    bool expanded = dot(edge - body, normal) > 0 && options.y >= 0;
+    if (options.y > 0 && expanded) {
+        float3 bodyView = mul(float4(body, 1), worldView).xyz;
+        float3 offsetView = mul(float4(edge - body, 0), worldView).xyz;
+        bool perspective = objectEye.w > 0;
+        float3 away = perspective ? bodyView : float3(0, 0, 1);
+        float3 localRay = perspective ? body - objectEye.xyz : objectEye.xyz;
+        float denom2 = dot(normal, normal) * dot(localRay, localRay);
+        float facing = denom2 > 1e-12 ? -dot(normal, localRay) * rsqrt(denom2) : 1.0;
+        float weight = 1.0 - smoothstep(0.30, 0.58, facing);
+        expanded = weight > 1e-4;
+        float3 finalOffset = 0;
+        if (expanded) {
+            finalOffset = offsetView;
+            float baseRayLen2 = dot(away, away);
+            if (baseRayLen2 > 1e-12) {
+                float3 rayDir = away * rsqrt(baseRayLen2);
+                float alongRay = dot(offsetView, rayDir);
+                if (alongRay < 0) finalOffset -= alongRay * rayDir;
+            }
+            finalOffset *= weight;
+        }
+        if (!expanded && options.z == 0) {
+            result.position = origin;
+        } else {
+            float3 hullView = bodyView + finalOffset;
+            // Follow the selected endpoint's own ray so depth changes without
+            // widening the projected hull, including for off-axis vertices.
+            float3 pushRay = perspective ? hullView : float3(0, 0, 1);
+            float rayLength2 = dot(pushRay, pushRay);
+            if (options.z != 0 && rayLength2 > 1e-12) {
+                hullView += pushRay * (options.z * length(offsetView) * rsqrt(rayLength2));
+            }
+            result.position = mul(float4(hullView, 1), projection);
+        }
+    }
+    if (options.w > 0 && expanded && origin.w > 1e-5 && result.position.w > 1e-5) {
         float2 delta = result.position.xy / result.position.w - origin.xy / origin.w;
         float width = length(delta * viewport.xy);
         if (width > 1e-5 && width < 1) {

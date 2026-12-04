@@ -17,6 +17,8 @@ enum class Algorithm : unsigned {
     SmaaStandard, SmaaT2xStandard, SmaaT2xEnhanced, Count
 };
 enum class OutlineMode : unsigned { FxaaAdaptive, Multisample };
+enum class OutlineHull : unsigned { Classic, Silhouette };
+inline constexpr unsigned kDefaultOutlinePushBackPercent = 25;
 inline constexpr unsigned kFirstCommand = 34900;
 inline constexpr unsigned kSmaaCommand = 34932;
 inline constexpr unsigned kOffCommand = 34933;
@@ -27,6 +29,8 @@ struct Settings {
     Algorithm algorithm = Algorithm::MmdOriginal;
     Algorithm lastSmaaAlgorithm = Algorithm::Smaa;
     OutlineMode outlineMode = OutlineMode::FxaaAdaptive;
+    OutlineHull outlineHull = OutlineHull::Classic;
+    float outlinePushBack = kDefaultOutlinePushBackPercent / 100.f;
     bool enabled = true;
     bool initialized = false;
     bool projectOverride = false; // Retain loaded preferences until device creation.
@@ -47,6 +51,8 @@ bool UsesMmeOn12Preview(MMDApp* app) noexcept;
 unsigned MsaaSamples(MMDApp* app, Algorithm algorithm) noexcept;
 bool Select(MMDApp* app, Algorithm algorithm, std::wstring& error);
 bool SelectOutlineMode(MMDApp* app, OutlineMode mode, std::wstring& error);
+void PreviewOutlineHull(MMDApp* app, OutlineHull hull, unsigned pushBackPercent);
+bool SetOutlineHull(MMDApp* app, OutlineHull hull, unsigned pushBackPercent);
 bool Toggle(MMDApp* app, std::wstring& error);
 void ApplyRenderState(MMDApp* app);
 void PrepareFrame(MMDApp* app);
@@ -67,8 +73,8 @@ void Release(MMDApp* app);
 // matrix, every frame without an active temporal pass, and stale frames leave
 // the input unchanged.
 bool UnjitteredProjection(MMDApp* app, float projection[16]);
-// Native inverted-hull coverage on the active post-process scene. The caller
-// retains the original draw when this returns false (MSAA, disabled, or failure).
+// Draw the selected native hull, applying subpixel coverage on the main
+// post-process target. A false return delegates the draw to the caller.
 bool DrawOutline(MMDApp* app, unsigned char* model, unsigned firstIndex,
                  unsigned indexCount, const float* uniformColor);
 // Resolve native outline coverage before the following accessories/MME passes.

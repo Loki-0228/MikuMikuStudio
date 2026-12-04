@@ -1,6 +1,10 @@
+#include <commctrl.h>
+#include "mikumikustudio/antialias.hpp"
 #include "mikumikustudio/viewport_corner_settings.hpp"
 namespace {
 int centerVisits = 0;
+int outlineVisits = 0;
+MMDApp* centerApp = nullptr;
 LRESULT CALLBACK InspectCenter(int code, WPARAM wp, LPARAM lp) {
     if (code >= 0) {
         auto* message = reinterpret_cast<CWPRETSTRUCT*>(lp);
@@ -39,6 +43,16 @@ LRESULT CALLBACK InspectCenter(int code, WPARAM wp, LPARAM lp) {
             selectCategory(1);
             row(620, text);
             Check(wcsstr(text, L"opacity") != nullptr, "display category keeps the axis guide opacity row");
+            row(621, text);
+            Check(wcsstr(text, L"Model outlines") != nullptr, "display settings expose the outline hull dialog");
+            SendMessageW(GetDlgItem(dialog, 621), BM_CLICK, 0, 0);
+            Check(centerApp->antialiasing.outlineHull == antialias::OutlineHull::Classic &&
+                  centerApp->antialiasing.outlinePushBack == .25f,
+                  "canceling the outline dialog reverts live preview to classic and 25%");
+            SendMessageW(GetDlgItem(dialog, 621), BM_CLICK, 0, 0);
+            const auto hull = Section("outlineHull");
+            Check(hull.At("mode").UInt() == 1 && hull.At("pushBackPercent").UInt() == 38,
+                "choosing silhouette in the settings center persists the new ratio");
             selectCategory(2);
             const HWND pole = GetDlgItem(dialog, 620);
             Check(pole != nullptr, "editing category has the IK pole checkbox");
@@ -86,12 +100,42 @@ LRESULT CALLBACK InspectCenter(int code, WPARAM wp, LPARAM lp) {
             row(621, text);
             Check(wcsstr(text, L"Export all") != nullptr, "all-settings transfer has the export button");
             PostMessageW(dialog, WM_CLOSE, 0, 0);
+        } else if (message->message == WM_INITDIALOG && GetDlgItem(message->hwnd, 105) &&
+                   GetDlgItem(message->hwnd, 104) &&
+                   GetDlgItem(GetWindow(message->hwnd, GW_OWNER), 60013)) {
+            ++outlineVisits;
+            const HWND dialog = message->hwnd;
+            const HWND slider = GetDlgItem(dialog, 105);
+            Check(IsDlgButtonChecked(dialog, 101) && !IsWindowEnabled(GetDlgItem(dialog, 104)) && !IsWindowEnabled(slider),
+                "classic hull is selected and its inactive push-back slider and input are disabled");
+            SendMessageW(GetDlgItem(dialog, 102), BM_CLICK, 0, 0);
+            Check(IsWindowEnabled(GetDlgItem(dialog, 104)) && IsWindowEnabled(slider),
+                "selecting silhouette enables the slider and numeric input");
+            Check(centerApp->antialiasing.outlineHull == antialias::OutlineHull::Silhouette,
+                "selecting silhouette updates live preview immediately");
+            if (outlineVisits == 1) {
+                SendMessageW(slider, TBM_SETPOS, TRUE, 62);
+                SendMessageW(dialog, WM_HSCROLL, MAKEWPARAM(TB_THUMBTRACK, 62), reinterpret_cast<LPARAM>(slider));
+                Check(GetDlgItemInt(dialog, 104, nullptr, FALSE) == 62 &&
+                      centerApp->antialiasing.outlinePushBack == .62f,
+                      "dragging the slider syncs the numeric box and live preview immediately");
+                PostMessageW(dialog, WM_COMMAND, IDCANCEL, 0);
+            } else {
+                SendMessageW(slider, TBM_SETPOS, TRUE, 38);
+                SendMessageW(dialog, WM_HSCROLL, MAKEWPARAM(TB_ENDTRACK, 38), reinterpret_cast<LPARAM>(slider));
+                Check(GetDlgItemInt(dialog, 104, nullptr, FALSE) == 38 &&
+                      centerApp->antialiasing.outlinePushBack == .38f,
+                      "second visit slider drag syncs input and live preview before OK");
+                PostMessageW(dialog, WM_COMMAND, IDOK, 0);
+            }
         }
     }
     return CallNextHookEx(nullptr, code, wp, lp);
 }
 void SettingsCenterChecks() {
     auto app = std::make_unique<MMDApp>();
+    centerApp = app.get();
+    outlineVisits = 0;
     app->EnglishUI() = 1;
     HWND main = CreateWindowExW(WS_EX_NOACTIVATE,L"STATIC",L"",WS_POPUP,0,0,60,60,nullptr,nullptr,nullptr,nullptr);
     Check(main != nullptr, "create hidden center owner");
@@ -142,7 +186,8 @@ void SettingsCenterChecks() {
     Check(observer != nullptr,"observe settings center initialization");
     Check(system_settings_ui::HandleCommand(app.get(),system_settings_ui::kCenterCommand),"open actual settings center");
     UnhookWindowsHookEx(observer);
-    Check(centerVisits == 1, "actual settings resource opened once");
+    centerApp = nullptr;
+    Check(centerVisits == 1 && outlineVisits == 2, "actual settings resource opened once and outline dialog exercised cancel + ok");
     Check(IsWindowEnabled(main) && !IsWindowVisible(main),"closing settings returns to hidden owner");
     SetMenu(main,nullptr);
     DestroyMenu(bar);

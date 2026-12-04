@@ -34,6 +34,7 @@
 #include "mikumikustudio/model.hpp"
 #include "mikumikustudio/model_vertex_cache.hpp"
 #include "mikumikustudio/processor_settings.hpp"
+#include "mikumikustudio/ported_funcs.hpp"
 #include "mikumikustudio/ui_scale.hpp"
 #include "mikumikustudio/view_options.hpp"
 #include "mikumikustudio/viewport_bounds.hpp"
@@ -43,6 +44,7 @@
 #endif
 
 using namespace mikumikustudio;
+namespace mikumikustudio { bool UpdateModelVertexBuffersCpu(MMDApp*, unsigned char*, const float[16]); }
 namespace fs = std::filesystem;
 namespace {
 unsigned checks = 0;
@@ -256,7 +258,7 @@ DWORD Capture(Host& host, const fs::path& destination) {
 
 #include "d3d12_antialias_checks.inc"
 
-bool HardwareChecks(Host& host, const fs::path& output) {
+bool HardwareChecks(Host& host, const fs::path& output, bool hullOnly) {
     Check(output.is_absolute() && !fs::exists(output) && fs::is_directory(output.parent_path()),
           "hardware output must be a new absolute directory with an existing parent");
     processor::ResetForTesting();
@@ -306,6 +308,17 @@ bool HardwareChecks(Host& host, const fs::path& output) {
     host.app->TransparentMaterialSortPrecision() = TransparentSortPrecision::Off;
     host.app->TransparentSortCrossObjects() = false;
     EnableD3D12Native(true, true);
+    const auto pixels=[&](const fs::path& file){
+        std::ifstream stream(file,std::ios::binary);BITMAPFILEHEADER header{};BITMAPINFOHEADER info{};
+        stream.read(reinterpret_cast<char*>(&header),sizeof header);stream.read(reinterpret_cast<char*>(&info),sizeof info);
+        std::vector<DWORD> data(size_t(info.biWidth)*unsigned(-info.biHeight));stream.seekg(header.bfOffBits);
+        stream.read(reinterpret_cast<char*>(data.data()),data.size()*4);Check(bool(stream),"read AA capture pixels");return data;
+    };
+    if(hullOnly) {
+        host.app->antialiasing.initialized=true;
+        SilhouetteChecks(host,geometry,output,pixels);
+        return true;
+    }
     const DWORD one = Capture(host, output / L"one-face.bmp");
     geometry.Set(true, false);
     const auto sourceIndices = geometry.indices;
@@ -348,12 +361,6 @@ bool HardwareChecks(Host& host, const fs::path& output) {
     host.app->antialiasing.enabled=false;
     geometry.Set(false,false);
     geometry.materials[0].diffuse[3]=1;
-    const auto pixels=[&](const fs::path& file){
-        std::ifstream stream(file,std::ios::binary);BITMAPFILEHEADER header{};BITMAPINFOHEADER info{};
-        stream.read(reinterpret_cast<char*>(&header),sizeof header);stream.read(reinterpret_cast<char*>(&info),sizeof info);
-        std::vector<DWORD> data(size_t(info.biWidth)*unsigned(-info.biHeight));stream.seekg(header.bfOffBits);
-        stream.read(reinterpret_cast<char*>(data.data()),data.size()*4);Check(bool(stream),"read AA capture pixels");return data;
-    };
     Capture(host,output/L"aa-off.bmp");const auto off=pixels(output/L"aa-off.bmp");
     {
     DepthProbe depth;
@@ -392,6 +399,7 @@ bool HardwareChecks(Host& host, const fs::path& output) {
         Check(pixels(output/(prefix+L"-restore.bmp"))==fresh,"viewport resize resets history without a DX9 fallback");
     }
     MipChecks(host,geometry,output);
+    SilhouetteChecks(host,geometry,output,pixels);
     std::puts("PASS optional hardware authored order, stable sorting and DX12 viewport continuity");
     return true;
 }
@@ -400,13 +408,16 @@ bool HardwareChecks(Host& host, const fs::path& output) {
 int wmain(int argc, wchar_t** argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     try {
-        Check(argc == 1 || (argc == 3 && !wcscmp(argv[1], L"--hardware")),
-              "usage: d3d12_sort_policy_tests [--hardware NEW_ABSOLUTE_OUTPUT_DIRECTORY]");
+        const bool hullOnly=argc>=2 && !wcscmp(argv[1],L"--hull-hardware");
+        Check(argc == 1 || (argc == 3 && !wcscmp(argv[1],L"--hardware")) || (hullOnly && argc<=3),
+              "usage: d3d12_sort_policy_tests [--hardware DIRECTORY | --hull-hardware [DIRECTORY]]");
         DefaultDesktop();
         Host host;
 #if defined(MMD_ENABLE_DX12) && MMD_ENABLE_DX12 && !MMD_ORIGINAL_PROFILE
         RouteChecks(host);
-        const bool hardware = argc == 3 && HardwareChecks(host, fs::path(argv[2]));
+        const auto output=argc==3 ? fs::path(argv[2]) : fs::current_path()/
+            (L"silhouette-hull-"+std::to_wstring(GetCurrentProcessId())+L"-"+std::to_wstring(GetTickCount64()));
+        const bool hardware = argc != 1 && HardwareChecks(host, output, hullOnly);
         if (argc == 1) std::puts("SKIP optional hardware: not requested");
         std::printf("PASS d3d12_sort_policy_tests %u checks; routing=passed hardware=%s\n", checks, hardware ? "passed" : "skipped");
 #else

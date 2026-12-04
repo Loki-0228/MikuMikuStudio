@@ -77,3 +77,122 @@ void MipChecks(Host& host,Geometry& geometry,const fs::path& output) {
     for(unsigned shift:{0u,8u,16u})Check(std::abs(int((reduced>>shift)&255)-128)<5,"automatic odd-sized checker mips converge to grey without aliasing");
     ShutdownD3D12Native();entry.comObject->Release();free(entry.heapBuffer);entry={};geometry.materials[0].texturePath[0]=0;
 }
+
+template<class ReadPixels>
+void SilhouetteChecks(Host& host,Geometry& geometry,const fs::path& output,const ReadPixels& pixels) {
+    auto& app=*host.app;
+    auto& settings=app.antialiasing;
+    settings.enabled=false;
+    app.EditMode()=ViewportEditMode::None;
+    app.state.blackBackgroundEnabled=0;
+    geometry.Set(true,false);
+    std::swap(geometry.indices[8],geometry.indices[10]); // opposite winding for the shell
+    geometry.record->edgeScale=40.f;
+    geometry.materials[0].doubleSided=1; // PMD material outline flag
+    geometry.materials[0].diffuse[3]=1;
+    using Microsoft::WRL::ComPtr;
+    ComPtr<IDirect3DVertexBuffer9> body,edge;
+    ComPtr<IDirect3DIndexBuffer9> indices;
+    ComPtr<IDirect3DSurface9> depth,target,readback;
+    auto* device=host.device;
+    Hr(device->CreateVertexBuffer(geometry.record->vertexCount*sizeof(mdl::SkinnedVertexBase),0,0,D3DPOOL_MANAGED,&body,nullptr),"create DX9 body buffer");
+    Hr(device->CreateVertexBuffer(geometry.record->vertexCount*sizeof(mdl::EdgeVertex),0,0,D3DPOOL_MANAGED,&edge,nullptr),"create DX9 outline buffer");
+    // PMD initializes the diffuse field on load and CPU skinning retains it.
+    mdl::EdgeVertex* edgeData=nullptr;
+    Hr(edge->Lock(0,0,reinterpret_cast<void**>(&edgeData),0),"initialize PMD outline color");
+    for(unsigned i=0;i<geometry.record->vertexCount;++i)edgeData[i].diffuse=0xff000000;
+    Hr(edge->Unlock(),"publish PMD outline color");
+    Hr(device->CreateIndexBuffer(6*sizeof(WORD),0,D3DFMT_INDEX16,D3DPOOL_MANAGED,&indices,nullptr),"create shared topology on DX9");
+    WORD* indexData=nullptr;
+    Hr(indices->Lock(0,0,reinterpret_cast<void**>(&indexData),0),"upload DX9 topology");
+    for(unsigned i=0;i<6;++i)indexData[i]=geometry.indices[i*2];
+    Hr(indices->Unlock(),"publish DX9 topology");
+    geometry.record->vertexBuffer=body.Get();geometry.record->vertexBuffer2=edge.Get();geometry.record->indexBuffer=indices.Get();
+    Hr(device->GetRenderTarget(0,&target),"get DX9 render target");
+    D3DSURFACE_DESC targetDesc{};Hr(target->GetDesc(&targetDesc),"read DX9 render dimensions");
+    Hr(device->CreateDepthStencilSurface(targetDesc.Width,targetDesc.Height,D3DFMT_D24S8,D3DMULTISAMPLE_NONE,0,TRUE,&depth,nullptr),
+        "create DX9 depth on the matched adapter");
+    Hr(device->CreateOffscreenPlainSurface(targetDesc.Width,targetDesc.Height,targetDesc.Format,D3DPOOL_SYSTEMMEM,&readback,nullptr),
+        "create DX9 readback on the matched adapter");
+    const auto place=[&](float occludingDepth,float normalZ,bool disabled) {
+        ShutdownD3D12Native();
+        model_vertex_cache::Forget(reinterpret_cast<unsigned char*>(geometry.record.get()));
+        for(unsigned i:{9u,2u,7u})geometry.vertices[i].position[2]=occludingDepth;
+        for(unsigned i:{10u,3u,8u}) {
+            auto& v=geometry.vertices[i];
+            v.position[2]=.30f;
+            v.normal[0]=.8f;v.normal[1]=0;v.normal[2]=normalZ;v.edgeDisabled=disabled;
+        }
+    };
+    const auto frame=[&](const wchar_t* name,antialias::OutlineHull hull,float push) {
+        settings.outlineHull=hull;settings.outlinePushBack=push;
+        const auto file=output/name;
+        const auto center=Capture(host,file)&0xffffff;
+        auto native=pixels(file);
+        std::ifstream header(file,std::ios::binary);
+        header.seekg(sizeof(BITMAPFILEHEADER));BITMAPINFOHEADER info{};
+        header.read(reinterpret_cast<char*>(&info),sizeof info);
+        Check(bool(header) && info.biWidth>0 && info.biHeight<0,"read dimensions of matched DX12 capture");
+        const UINT width=UINT(info.biWidth),height=UINT(-info.biHeight);
+        Check(width<=targetDesc.Width && height<=targetDesc.Height,"DX9 target fits DX12 scene viewport");
+        const D3DVIEWPORT9 viewport{0,0,width,height,0,1};
+        ComPtr<IDirect3DStateBlock9> saved;
+        Hr(device->CreateStateBlock(D3DSBT_ALL,&saved),"preserve DX9 state");
+        Hr(device->SetDepthStencilSurface(depth.Get()),"bind DX9 scene depth");
+        Hr(device->SetViewport(&viewport),"match DX12 viewport");
+        device->SetRenderState(D3DRS_ZENABLE,TRUE);
+        device->SetRenderState(D3DRS_ZWRITEENABLE,TRUE);
+        device->SetRenderState(D3DRS_AMBIENT,0xffffffff);
+        device->SetRenderState(D3DRS_SRCBLEND,D3DBLEND_SRCALPHA);
+        device->SetRenderState(D3DRS_DESTBLEND,D3DBLEND_INVSRCALPHA);
+        Check(UpdateModelVertexBuffersCpu(&app,app.ModelSlot(0),host.World()),"skin the same model through the DX9 CPU path");
+        Hr(device->Clear(0,nullptr,D3DCLEAR_TARGET|D3DCLEAR_ZBUFFER,0xffffffff,1,0),"clear DX9 reference");
+        Hr(device->BeginScene(),"begin DX9 reference");
+        RenderModelsFixed(&app,false);
+        Hr(device->EndScene(),"end DX9 reference");
+        Hr(device->GetRenderTargetData(target.Get(),readback.Get()),"read DX9 hull pixels");
+        D3DLOCKED_RECT lock{};Hr(readback->LockRect(&lock,nullptr,D3DLOCK_READONLY),"sample DX9 hull");
+        unsigned differences=0,dx9Ink=0,dx12Ink=0;
+        const auto* middle=reinterpret_cast<const DWORD*>(static_cast<const char*>(lock.pBits)+(height/2)*lock.Pitch);
+        const DWORD center9=middle[width/2]&0xffffff;
+        for(unsigned y=height/4;y<3*height/4;++y) {
+            const auto* row=reinterpret_cast<const DWORD*>(static_cast<const char*>(lock.pBits)+y*lock.Pitch);
+            for(unsigned x=0;x<width;++x) {
+                differences+=((row[x]^native[y*width+x])&0xffffff)!=0;
+                dx9Ink+=(row[x]&0xffffff)==0;dx12Ink+=(native[y*width+x]&0xffffff)==0;
+            }
+        }
+        Hr(readback->UnlockRect(),"release DX9 readback");
+        Hr(device->SetDepthStencilSurface(nullptr),"release DX9 reference depth");
+        Hr(saved->Apply(),"restore DX9 state");
+        std::printf("HULL_PARITY frame=%ls compared=%u differing=%u black=%u/%u center=%06lx/%06lx\n",
+            name,width*(3*height/4-height/4),differences,dx9Ink,dx12Ink,center9,center);
+        Check(differences<=2,"DX9 and DX12 cover the same pixels across the overlapping shells");
+        return std::make_pair(center,std::move(native));
+    };
+    using Hull=antialias::OutlineHull;
+    place(.29f,-.6f,false);
+    const auto classic=frame(L"hull-front-classic.bmp",Hull::Classic,0);
+    const auto front=frame(L"hull-front-silhouette.bmp",Hull::Silhouette,.25f);
+    Check(classic.first==0 && front.first==0xffffff,"DX12 front normals retract behind an adjacent body surface");
+    Check(frame(L"hull-front-restored.bmp",Hull::Classic,1)==classic,"restoring classic DX12 yields identical pixels");
+    place(.30f,-.6f,false);
+    Check(frame(L"hull-coplanar-front.bmp",Hull::Silhouette,0).first==0xffffff,
+        "a collapsed coplanar shell cannot cover the body at zero push-back");
+    place(.29f,-.2f,false);
+    const auto grazing=frame(L"hull-grazing-front.bmp",Hull::Silhouette,0);
+    Check(grazing.first==0xffffff,"grazing front normals clamp forward protrusion behind an adjacent body surface");
+    Check(std::count_if(grazing.second.begin(),grazing.second.end(),[](DWORD p){return (p&0xffffff)==0;})>100,
+        "grazing front normals retain visible outer silhouette pixels at zero push-back");
+    place(.36f,.6f,false);
+    const auto shallow=frame(L"hull-back-shallow.bmp",Hull::Silhouette,.1f);
+    const auto deep=frame(L"hull-back-deep.bmp",Hull::Silhouette,.75f);
+    Check(shallow.first==0 && deep.first==0xffffff,"DX12 back-facing shell crosses the occluder as push-back increases");
+    Check(std::count_if(deep.second.begin(),deep.second.end(),[](DWORD p){return (p&0xffffff)==0;})>100,
+        "visible part of the rear-facing DX12 outline stays outside the occluder");
+    place(.36f,.6f,true);
+    const auto inset=frame(L"hull-inset-classic.bmp",Hull::Classic,0);
+    Check(frame(L"hull-inset-silhouette.bmp",Hull::Silhouette,1)==inset,"DX12 preserves the packed disabled inset exactly");
+    geometry.record->vertexBuffer=nullptr;geometry.record->vertexBuffer2=nullptr;geometry.record->indexBuffer=nullptr;
+    antialias::Release(&app);
+}

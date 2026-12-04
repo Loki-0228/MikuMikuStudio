@@ -7,19 +7,43 @@ bool ObserveCoverage(MMDApp* app,unsigned char* model,unsigned first,unsigned co
     if(legacyCoverage)return false;
     const bool drawn=originalCoverage(app,model,first,count,color);coverageDraws+=drawn;return drawn;
 }
+// The system D3D9 device may present the editor through a swap chain, whereas
+// an MME wrapper presents through its device. Sample before either route.
+decltype(&legacy_mmd_plugin::PresentEditorViewport) originalOutlineViewportPresent=nullptr;
+HRESULT ObserveOutlineViewportPresent(IDirect3DDevice9* device,const RECT& viewport,HWND window,MMDApp* app) noexcept {
+    CapturePendingPixels(device);
+    return originalOutlineViewportPresent(device,viewport,window,app);
+}
+void ObserveOutlinePresentation(MMDApp* app) {
+    auto** vtable=*reinterpret_cast<void***>(app->Renderer()->device);
+    const auto editor=reinterpret_cast<void*>(&legacy_mmd_plugin::PresentEditorViewport);
+    if(!GetModuleHandleW(L"MMEffect.dll"))
+        Check(MH_CreateHook(editor,&ObserveOutlineViewportPresent,reinterpret_cast<void**>(&originalOutlineViewportPresent))==MH_OK &&
+              MH_EnableHook(editor)==MH_OK,"capture native pre-swap-chain presentation");
+    Check(MH_CreateHook(vtable[17],&ObservePresent,reinterpret_cast<void**>(&originalPresent))==MH_OK &&
+          MH_EnableHook(vtable[17])==MH_OK,"capture real outline frames on native and wrapped presentation paths");
+}
+void FinishOutlinePresentation(MMDApp* app) {
+    MH_DisableHook(reinterpret_cast<void*>(&legacy_mmd_plugin::PresentEditorViewport));
+    MH_DisableHook((*reinterpret_cast<void***>(app->Renderer()->device))[17]);
+}
 void CheckOutlineCoverage(MMDApp* app,const wchar_t* directory) {
+    EnableD3D12Native(false);
+    HandleWindowSize(app);
+    Check(FrameViewportRenderable(app),"hidden outline comparison viewport is presentable");
     const auto helper=reinterpret_cast<void*>(&antialias::DrawOutline);
     Check(MH_CreateHook(helper,&ObserveCoverage,reinterpret_cast<void**>(&originalCoverage))==MH_OK &&
         MH_EnableHook(helper)==MH_OK,"observe native coverage draws");
-    auto** vtable=*reinterpret_cast<void***>(app->Renderer()->device);
-    Check(MH_CreateHook(vtable[17],&ObservePresent,reinterpret_cast<void**>(&originalPresent))==MH_OK &&
-        MH_EnableHook(vtable[17])==MH_OK,"capture real outline frames");
+    ObserveOutlinePresentation(app);
     const std::filesystem::path output=directory;std::filesystem::create_directories(output);
     app->EditMode()=ViewportEditMode::None;app->PlaybackPhysicsMode()=0;
     app->GroundGridEnabled()=app->GroundShadowEnabled()=false;
     app->CameraPositionX()=app->ViewOffsetX()=app->ViewOffsetY()=app->CameraPositionZ()=0;
     app->CameraPositionY()=app->ViewOffsetY()=10;app->CameraDistance()=-45;
     app->CameraYaw()=.05f;app->CameraPitch()=app->CameraRoll()=0;
+    const auto originalHull=app->antialiasing.outlineHull;
+    const auto originalPush=app->antialiasing.outlinePushBack;
+    app->antialiasing.outlinePushBack=antialias::kDefaultOutlinePushBackPercent/100.f;
     std::wstring error;
     for(auto mode:{antialias::Algorithm::Fxaa,antialias::Algorithm::SmaaStandard,antialias::Algorithm::Smaa,
                   antialias::Algorithm::Taa,antialias::Algorithm::SmaaT2xStandard,antialias::Algorithm::SmaaT2xEnhanced}) {
@@ -31,27 +55,34 @@ void CheckOutlineCoverage(MMDApp* app,const wchar_t* directory) {
         }
         Check(!antialias::Initializing(app),"comparison AA ready");
         std::vector<std::uint32_t> before;
-        for(bool legacy:{true,false}) {
+        enum class Variant { Legacy, Classic, Silhouette };
+        for(auto variant:{Variant::Legacy,Variant::Classic,Variant::Silhouette}) {
+            const bool legacy=variant==Variant::Legacy;
+            const bool silhouette=variant==Variant::Silhouette;
+            app->antialiasing.outlineHull=silhouette?antialias::OutlineHull::Silhouette:antialias::OutlineHull::Classic;
             legacyCoverage=legacy;antialias::ResetHistory(app);coverageCalls=coverageDraws=0;
             for(unsigned i=0;i<8;++i) {
                 captureRequested=i==7;app->DeltaTime()=1.f/30;app->state.messageSeen=10;FrameDriver(app);
             }
             Check(!captureRequested&&coverageCalls>0,"real model renders outline pass");
             Check(legacy?coverageDraws==0:coverageDraws>0,"coverage used only in corrected frames");
-            const auto name=std::to_string(unsigned(mode))+(legacy?"-legacy":"-fixed");
+            const auto name=std::to_string(unsigned(mode))+(legacy?"-legacy":silhouette?"-silhouette":"-fixed");
             std::ofstream raw(output/(name+".bgra"),std::ios::binary);
             raw.write(reinterpret_cast<const char*>(capturedPixels.data()),capturedPixels.size()*4);
             std::ofstream size(output/(name+".txt"));size<<captureWidth<<' '<<captureHeight;
-            if(legacy)before=capturedPixels;
-            else {
+            if(!legacy) {
                 unsigned changed=0;for(std::size_t i=0;i<before.size();++i)changed+=before[i]!=capturedPixels[i];
-                std::printf("OUTLINE_COVERAGE mode=%u calls=%u draws=%u changed=%u samples=%u\n",
-                    unsigned(mode),coverageCalls,coverageDraws,changed,antialias::AccumulatedSamples(app));
-                Check(changed>0,"coverage reaches final model image");
+                std::printf("OUTLINE_COVERAGE mode=%u calls=%u draws=%u changed=%u samples=%u hull=%s\n",
+                    unsigned(mode),coverageCalls,coverageDraws,changed,antialias::AccumulatedSamples(app),
+                    silhouette?"silhouette":"classic");
+                Check(changed>0,silhouette?"silhouette differs from the covered classic hull on the model":
+                    "coverage reaches final model image");
                 if(mode==antialias::Algorithm::Taa||mode==antialias::Algorithm::SmaaT2xStandard||mode==antialias::Algorithm::SmaaT2xEnhanced)
                     Check(antialias::AccumulatedSamples(app)>=8,"coverage shader retains temporal motion capture");
             }
+            before=capturedPixels;
         }
+        app->antialiasing.outlineHull=antialias::OutlineHull::Classic;
         if(mode==antialias::Algorithm::Fxaa && std::getenv("MMS_OUTLINE_BENCHMARK")) {
             const unsigned drawsPerFrame=coverageCalls/8;
             Microsoft::WRL::ComPtr<IDirect3DQuery9> fence;
@@ -72,14 +103,17 @@ void CheckOutlineCoverage(MMDApp* app,const wchar_t* directory) {
             }
         }
     }
-    MH_DisableHook(helper);MH_DisableHook(vtable[17]);
+    app->antialiasing.outlineHull=originalHull;
+    app->antialiasing.outlinePushBack=originalPush;
+    MH_DisableHook(helper);FinishOutlinePresentation(app);
     Check(!IsWindowVisible(app->MainWindow()),"outline comparison host stays hidden");
 }
 
 void CheckOutlineStability(MMDApp* app,const wchar_t* directory) {
-    auto** vtable=*reinterpret_cast<void***>(app->Renderer()->device);
-    Check(MH_CreateHook(vtable[17],&ObservePresent,reinterpret_cast<void**>(&originalPresent))==MH_OK &&
-        MH_EnableHook(vtable[17])==MH_OK,"capture static AA sequence");
+    EnableD3D12Native(false);
+    HandleWindowSize(app);
+    Check(FrameViewportRenderable(app),"hidden outline stability viewport is presentable");
+    ObserveOutlinePresentation(app);
     const std::filesystem::path output=directory;std::filesystem::create_directories(output);
     app->EditMode()=ViewportEditMode::None;app->PlaybackPhysicsMode()=0;
     app->CameraMode()=1;app->CameraParentModel()=-1;
@@ -136,20 +170,38 @@ void CheckOutlineStability(MMDApp* app,const wchar_t* directory) {
         }
         if(mode==antialias::Algorithm::Taa||mode==antialias::Algorithm::SmaaT2xStandard||mode==antialias::Algorithm::SmaaT2xEnhanced) {
             const float originalYaw=app->CameraYaw();
-            const auto samples=antialias::AccumulatedSamples(app);
-            float maxMotion=0;
-            for(unsigned frame=0;frame<8;++frame) {
-                app->CameraYaw()=originalYaw+(frame+1)*.004f;
-                captureRequested=true;app->DeltaTime()=0;app->state.messageSeen=10;FrameDriver(app);
-                Check(!captureRequested,"capture moving softened silhouette");
-                maxMotion=std::max(maxMotion,ReadAntialiasMotionField(app).MaximumPixels());
+            const auto oldHull=app->antialiasing.outlineHull;
+            for(auto hull:{antialias::OutlineHull::Classic,antialias::OutlineHull::Silhouette}) {
+                app->antialiasing.outlineHull=hull;
+                antialias::ResetHistory(app);
+                for(unsigned frame=0;frame<8;++frame) {
+                    captureRequested=frame==7;app->DeltaTime()=0;app->state.messageSeen=10;FrameDriver(app);
+                }
+                Check(!captureRequested,"capture stationary model before camera orbit");
+                const auto stationary=capturedPixels;
+                const auto samples=antialias::AccumulatedSamples(app);
+                float maxMotion=0;
+                for(unsigned frame=0;frame<8;++frame) {
+                    app->CameraYaw()=originalYaw+(frame+1)*.004f;
+                    captureRequested=true;app->DeltaTime()=0;app->state.messageSeen=10;FrameDriver(app);
+                    Check(!captureRequested,"capture moving outline");
+                    maxMotion=std::max(maxMotion,ReadAntialiasMotionField(app).MaximumPixels());
+                    if(mode==antialias::Algorithm::Taa && hull==antialias::OutlineHull::Silhouette) {
+                        const auto name="rotation-"+std::to_string(frame);
+                        std::ofstream raw(output/(name+".bgra"),std::ios::binary);
+                        raw.write(reinterpret_cast<const char*>(capturedPixels.data()),capturedPixels.size()*4);
+                        std::ofstream size(output/(name+".txt"));size<<captureWidth<<' '<<captureHeight;
+                        Check(bool(raw)&&bool(size),"write rotating silhouette frame for inspection");
+                    }
+                }
+                Check(maxMotion>.01f && antialias::AccumulatedSamples(app)>=samples+8 && stationary!=capturedPixels,
+                    "temporal outlines retain live camera motion and advancing history");
+                std::printf("OUTLINE_MOTION mode=%u max_pixels=%.6f samples=%u hull=%u\n",
+                    unsigned(mode),maxMotion,antialias::AccumulatedSamples(app),unsigned(hull));
+                app->CameraYaw()=originalYaw;
             }
-            Check(maxMotion>.01f && antialias::AccumulatedSamples(app)>=samples+8 && previous!=capturedPixels,
-                "softened temporal outlines retain live camera motion and advancing history");
-            std::printf("OUTLINE_MOTION mode=%u max_pixels=%.6f samples=%u\n",
-                unsigned(mode),maxMotion,antialias::AccumulatedSamples(app));
-            app->CameraYaw()=originalYaw;
+            app->antialiasing.outlineHull=oldHull;
         }
     }
-    MH_DisableHook(vtable[17]);
+    FinishOutlinePresentation(app);
 }

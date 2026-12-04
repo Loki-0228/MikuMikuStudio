@@ -122,6 +122,10 @@ if (mms::sdk::RenderServices::Query(host, services) == MMS_OK) {
 
 在宿主回调线程上、有效的场景录制回调之外读取会返回 `MMS_E_NOT_READY`。其他线程调用返回 `MMS_E_THREAD`。失败时保留调用者输出区原值。
 
+## DX9 模型轮廓提交
+
+模型轮廓回合设置 `MMS_DX9_HOST_OUTLINE_VERTEX` 时，材质提供者可以在绑定本回合状态后调用 `draw->submit(draw->context)` 提交原索引区间。宿主据此为默认顶点路径应用 Silhouette Hull，并保留材质自定义的着色器。该标志使用 `MmsDx9MaterialDrawV1::mmeFlags` 中的预留位。回调参数及提交上下文仅在本次录制回调期间有效。
+
 ## DX9 场景材质名称
 
 `mms.render.dx9.scene` 1.5 增加 `setMaterialNames`。启用帧生命周期、效果输入和材质名称后，场景回调收到 `MmsDx9SceneFrameV1_6`。`readMaterialName` 按帧的对象索引和模型材质索引读取 UTF-16 名称，`english` 为 `0` 或 `1`。调方需要在下一次读取或当前帧结束前复制返回文本。附件和越界索引返回 `MMS_E_NOT_FOUND`。已注册的 1.4 和更早客户端仍收到原先协商的帧记录。

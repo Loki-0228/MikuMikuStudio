@@ -1,9 +1,11 @@
 // MAINTENANCE: regression-keep; real native outline coverage and AA state isolation.
 #include "mikumikustudio/antialias.hpp"
+#include "mikumikustudio/graphics_runtime.hpp"
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/model.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
 #include "../src/render/outline_multisample.hpp"
+#include "../src/render/recorded_outline.hpp"
 #include <MinHook.h>
 #include <wrl/client.h>
 #include <array>
@@ -23,6 +25,17 @@ constexpr unsigned side=128;
 void Check(bool ok,const char* message) {
     if(!ok){std::fprintf(stderr,"FAIL: %s\n",message);std::exit(1);}
 }
+// Unit normals and normal-aligned offsets mimic the skinner. A depth strip
+// crossing the right-hand boundary represents an adjoining piece of geometry.
+struct HullPatch {
+    float topNormalZ, bottomNormalZ;
+    float neighborDepth=1;
+};
+struct MaterialPass {
+    IDirect3DVertexShader9* vertex;
+    IDirect3DPixelShader9* pixel;
+    IDirect3DSurface9* secondTarget;
+};
 struct Fixture {
     HWND window=CreateWindowW(L"STATIC",L"Hidden outline coverage regression",WS_POPUP,
         0,0,side,side,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
@@ -74,7 +87,7 @@ struct Fixture {
         for(unsigned y=0;y<side;++y)std::memcpy(pixels.data()+y*side,static_cast<char*>(lock.pBits)+y*lock.Pitch,side*4);
         readback->UnlockRect();return pixels;
     }
-    std::vector<DWORD> Draw(float width,float slope,float phase,bool coverage,bool effect=false,bool disabled=false,bool occluded=false,DWORD color=0xff000000,bool resolved=false,unsigned referenceSamples=0,bool effectMrt=false) {
+    std::vector<DWORD> Draw(float width,float slope,float phase,bool coverage,bool effect=false,bool disabled=false,bool occluded=false,DWORD color=0xff000000,bool resolved=false,unsigned referenceSamples=0,bool effectMrt=false,const HullPatch* patch=nullptr,const MaterialPass* material=nullptr) {
         mdl::SkinnedVertexBase vertices[4]{};mdl::EdgeVertex outlines[4]{};
         // White front face and black inverted hull. The right boundary is a
         // straight line with known fractional width, independent of shaders.
@@ -86,6 +99,13 @@ struct Fixture {
             outlines[i].position[0]=v.position[0]+2*(disabled?-width:width)/side;
             outlines[i].position[1]=v.position[1];outlines[i].position[2]=.5f;
             outlines[i].diffuse=color;
+            if(patch) {
+                v.normal[2]=(i&2)?patch->bottomNormalZ:patch->topNormalZ;
+                v.normal[0]=std::sqrt(1-v.normal[2]*v.normal[2]);
+                const float extrusion=disabled?-.005f:2*width/(side*v.normal[0]);
+                for(unsigned axis=0;axis<3;++axis)
+                    outlines[i].position[axis]=v.position[axis]+extrusion*v.normal[axis];
+            }
         }
         void* data=nullptr;Check(SUCCEEDED(body->Lock(0,0,&data,0)),"write body");
         const UINT bodyStride=32+16*model->pmxAdditionalUvCount;
@@ -106,7 +126,7 @@ struct Fixture {
             device->GetRenderTarget(0,&previousTarget);device->GetDepthStencilSurface(&previousDepth);
             device->SetDepthStencilSurface(nullptr);device->SetRenderTarget(0,target.color.Get());
             device->SetDepthStencilSurface(target.depth.Get());
-        } else {
+        } else if(app->antialiasing.enabled) {
             frame=std::make_unique<antialias::FrameScope>(app.get());Check(frame->Ready(),"begin post-process scene");
             // Retain coverage/ink tests for the single-sample fallback. The
             // real MSAA outline layer is tested against per-pixel hardware
@@ -127,6 +147,11 @@ struct Fixture {
         device->SetStreamSource(0,body.Get(),0,bodyStride);device->SetIndices(indices.Get());
         Check(SUCCEEDED(device->DrawIndexedPrimitive(D3DPT_TRIANGLELIST,0,0,4,0,2)),"draw occluding front face");
         if(occluded)Check(SUCCEEDED(device->Clear(0,nullptr,D3DCLEAR_ZBUFFER,0,.25f,0)),"place foreground occluder");
+        if(patch && patch->neighborDepth<1) {
+            const D3DRECT strip{65,32,96,64};
+            Check(SUCCEEDED(device->Clear(1,&strip,D3DCLEAR_ZBUFFER,0,patch->neighborDepth,0)),
+                "place intersecting surface at measured view-space depth");
+        }
         device->SetFVF(D3DFVF_XYZ|D3DFVF_DIFFUSE);device->SetStreamSource(0,edge.Get(),0,sizeof(outlines[0]));
         device->SetRenderState(D3DRS_ALPHABLENDENABLE,TRUE);device->SetRenderState(D3DRS_SRCBLEND,D3DBLEND_SRCALPHA);
         device->SetRenderState(D3DRS_DESTBLEND,D3DBLEND_INVSRCALPHA);
@@ -136,13 +161,38 @@ struct Fixture {
         D3DVIEWPORT9 viewportBefore{};
         Check(SUCCEEDED(device->GetRenderState(D3DRS_COLORWRITEENABLE1,&extraWritesBefore)) &&
               SUCCEEDED(device->GetViewport(&viewportBefore)),"read outline MRT state");
-        const bool drawn=coverage && antialias::DrawOutline(app.get(),Raw(),0,6,effect?uniform:nullptr);
-        Check(!coverage || drawn,"production coverage draw succeeds");
+        std::array<float,64> effectConstants{};
+        if(patch) {
+            for(unsigned i=0;i<effectConstants.size();++i)effectConstants[i]=float(i)+.125f;
+            Check(SUCCEEDED(device->SetVertexShaderConstantF(0,effectConstants.data(),16)),"seed surrounding effect constants");
+        }
+        bool drawn=false;
+        if(material) {
+            Check(SUCCEEDED(device->SetPixelShader(material->pixel)) && SUCCEEDED(device->SetVertexShader(material->vertex)) &&
+                  SUCCEEDED(device->SetRenderTarget(1,material->secondTarget)), "bind authored MME pass");
+            drawn=antialias::DrawRecordedOutline(app.get(),Raw(),0,6,nullptr,{nullptr,nullptr});
+            Check(drawn==!material->vertex,"only default vertex processing is replaced in MME passes");
+        } else {
+            drawn=coverage && antialias::DrawOutline(app.get(),Raw(),0,6,effect?uniform:nullptr);
+            Check(!coverage || drawn,"production coverage draw succeeds");
+        }
         if(!drawn)Check(SUCCEEDED(device->DrawIndexedPrimitive(D3DPT_TRIANGLELIST,0,0,4,0,2)),"legacy outline draw");
+        if(material) {
+            ComPtr<IDirect3DPixelShader9> pixel;ComPtr<IDirect3DSurface9> second;
+            Check(SUCCEEDED(device->GetPixelShader(&pixel)) && pixel.Get()==material->pixel &&
+                  SUCCEEDED(device->GetRenderTarget(1,&second)) && second.Get()==material->secondTarget,
+                  "recorded outline preserves the authored PS and MRT binding");
+            device->SetRenderTarget(1,nullptr);device->SetPixelShader(nullptr);device->SetVertexShader(nullptr);
+        }
         ComPtr<IDirect3DVertexShader9> vs;ComPtr<IDirect3DPixelShader9> ps;ComPtr<IDirect3DVertexBuffer9> stream;
         UINT offset=0,stride=0;DWORD fvf=0;
         device->GetVertexShader(&vs);device->GetPixelShader(&ps);device->GetStreamSource(1,&stream,&offset,&stride);device->GetFVF(&fvf);
         Check(!vs&&!ps&&!stream&&fvf==(D3DFVF_XYZ|D3DFVF_DIFFUSE),"coverage restores shaders, declaration and secondary stream");
+        if(patch) {
+            std::array<float,64> restored{};
+            Check(SUCCEEDED(device->GetVertexShaderConstantF(0,restored.data(),16)) && restored==effectConstants,
+                "outline restores all overwritten MME constant registers");
+        }
         ComPtr<IDirect3DSurface9> extraAfter;
         DWORD extraWritesAfter=0;
         D3DVIEWPORT9 viewportAfter{};
@@ -162,6 +212,7 @@ struct Fixture {
             return Read(target.resolved.Get());
         }
         auto pixels=Read();
+        if(!frame)return pixels;
         ComPtr<IDirect3DSurface9> extraTarget;
         constexpr DWORD marker=0x7f203060;
         if(effectMrt) {
@@ -339,6 +390,112 @@ void CheckFailures(Fixture& fixture) {
 double Ink(const std::vector<DWORD>& pixels,unsigned y) {
     double sum=0;for(unsigned x=16;x<112;++x)sum+=1-(pixels[y*side+x]&255)/255.;return sum;
 }
+void CheckSilhouette(Fixture& fixture) {
+    auto& settings=fixture.app->antialiasing;
+    const auto saved=settings;
+    const HullPatch front{-.6f,-.6f},tangent{0,0},back{.6f,.6f},bend{-.6f,.6f};
+    const auto draw=[&](const HullPatch& patch,float width,bool disabled=false,DWORD color=0xff000000,
+                        bool effect=false,unsigned samples=0) {
+        return fixture.Draw(width,0,.25f,true,effect,disabled,false,color,false,samples,false,&patch);
+    };
+    const auto classicFront=draw(front,3),classicBack=draw(back,.25f);
+    Check(Ink(classicFront,70)>0,"fixture exposes the classic front-normal hull");
+    settings.outlineHull=antialias::OutlineHull::Silhouette;
+    for(const auto& patch:{front,tangent}) {
+        for(float width:{.125f,3.f}) {
+            const auto pixels=draw(patch,width);
+            for(unsigned y=24;y<104;++y)
+                Check(Ink(pixels,y)==0,"front and tangent normals stay on the body without a minimum-pixel expansion");
+        }
+    }
+    Check(draw(back,.25f)==classicBack,"an unobstructed rear-facing thin shell retains the classic subpixel line");
+    const auto blended=draw(back,.25f,false,0x80000000);
+    Check(std::abs(Ink(blended,70)-.25*128/255)<.006 &&
+        blended==draw(back,.25f,false,0x80000000,true),"rear-facing subpixel coverage multiplies material or vertex opacity");
+    const auto folded=draw(bend,4);
+    Check(Ink(folded,30)<1 && Ink(folded,98)>=3,"mixed facing triangle tapers from front to rear vertices");
+
+    for(float width:{1.f,3.f}) {
+        const float extrusion=2*width/(side*.8f);
+        const HullPatch crossing{.6f,.6f,.4f+extrusion*(.6f+.5f)};
+        settings.outlinePushBack=.25f;
+        const auto shallow=draw(crossing,width);
+        settings.outlinePushBack=.75f;
+        const auto deep=draw(crossing,width);
+        Check(Ink(shallow,48)==width && Ink(deep,48)==0 && Ink(deep,80)==width,
+            "push-back crosses the neighboring depth in proportion to each authored width while exposed lines survive");
+    }
+    D3DMATRIX identity{};identity._11=identity._22=identity._33=identity._44=1;
+    auto shear=identity;shear._13=.6f;shear._43=.2f;
+    Check(SUCCEEDED(fixture.device->SetTransform(D3DTS_WORLD,&shear)),"shear the shell in view depth");
+    const auto sheared=draw(HullPatch{-.2f,-.2f},3);
+    Check(Ink(sheared,70)==0,"affine world transform preserves the correct normal facing");
+    auto view=identity;view._41=.8f;view._43=.6f;
+    D3DMATRIX projection{};projection._11=projection._22=projection._34=1;
+    projection._31=-.8f;projection._33=.6f;projection._43=-.2f;
+    Check(SUCCEEDED(fixture.device->SetTransform(D3DTS_WORLD,&identity)) &&
+          SUCCEEDED(fixture.device->SetTransform(D3DTS_VIEW,&view)) &&
+          SUCCEEDED(fixture.device->SetTransform(D3DTS_PROJECTION,&projection)),"install off-axis perspective camera");
+    settings.outlinePushBack=0;
+    const auto offAxis=draw(front,3);
+    settings.outlinePushBack=1;
+    const auto pushed=draw(front,3);
+    unsigned visible=0;
+    for(unsigned x=65;x<88;++x) {
+        Check(offAxis[70*side+x]==pushed[70*side+x],"pushing along a perspective ray preserves apparent width");
+        visible+=(pushed[70*side+x]&255)<128;
+    }
+    Check(visible>=3,"off-axis perspective facing follows the body-to-eye vector");
+    Check(SUCCEEDED(fixture.device->SetTransform(D3DTS_VIEW,&identity)) &&
+          SUCCEEDED(fixture.device->SetTransform(D3DTS_PROJECTION,&identity)),"restore orthographic camera");
+    const auto inset=draw(back,3,true);
+    settings.outlineHull=antialias::OutlineHull::Classic;
+    Check(inset==draw(back,3,true),"PMD and PMX -0.005 inset bypasses facing and push-back");
+    Check(draw(front,3)==classicFront && draw(back,.25f)==classicBack,
+        "switching back restores the exact classic pixels at any push-back setting");
+
+    settings.enabled=false;
+    settings.outlineHull=antialias::OutlineHull::Silhouette;
+    for(unsigned samples:{0u,4u}) {
+        const auto planar=draw(front,3,false,0xff000000,false,samples);
+        const auto border=draw(back,3,false,0xff000000,false,samples);
+        Check(Ink(planar,70)==0 && std::abs(Ink(border,70)-3)<.01,
+            "native single-sample and hardware MSAA outlines honor facing without a post-process frame");
+    }
+    settings=saved;
+}
+void CheckRecordedOutline(Fixture& fixture) {
+    constexpr char source[]=R"(
+        float4 vertex(float3 position:POSITION):POSITION { return float4(position,1); }
+        struct Targets { float4 main:COLOR0; float4 second:COLOR1; };
+        Targets pixel() { Targets t; t.main=float4(1,0,0,1); t.second=float4(0,1,0,1); return t; }
+    )";
+    ComPtr<ID3DBlob> vs,ps;
+    ComPtr<IDirect3DVertexShader9> vertex;ComPtr<IDirect3DPixelShader9> pixel;
+    ComPtr<IDirect3DSurface9> second;
+    Check(SUCCEEDED(graphics_runtime::Compile(source,sizeof(source)-1,"authored edge",nullptr,nullptr,"vertex","vs_3_0",0,0,&vs,nullptr)) &&
+          SUCCEEDED(graphics_runtime::Compile(source,sizeof(source)-1,"authored edge",nullptr,nullptr,"pixel","ps_3_0",0,0,&ps,nullptr)) &&
+          SUCCEEDED(fixture.device->CreateVertexShader(static_cast<const DWORD*>(vs->GetBufferPointer()),&vertex)) &&
+          SUCCEEDED(fixture.device->CreatePixelShader(static_cast<const DWORD*>(ps->GetBufferPointer()),&pixel)) &&
+          SUCCEEDED(fixture.device->CreateRenderTarget(side,side,D3DFMT_A8R8G8B8,D3DMULTISAMPLE_NONE,0,FALSE,&second,nullptr)),
+          "create alternate MME shaders and render target");
+    const auto saved=fixture.app->antialiasing;
+    fixture.app->antialiasing.outlineHull=antialias::OutlineHull::Silhouette;
+    const auto draw=[&](float nz,IDirect3DVertexShader9* vs) {
+        const HullPatch patch{nz,nz};
+        const MaterialPass pass{vs,pixel.Get(),second.Get()};
+        Check(SUCCEEDED(fixture.device->ColorFill(second.Get(),nullptr,0)), "clear authored secondary output");
+        return fixture.Draw(3,0,.25f,true,false,false,false,0xff000000,false,0,false,&patch,&pass);
+    };
+    constexpr unsigned border=70*side+65;
+    Check(draw(-.6f,nullptr)[border]==0xffffffff && fixture.Read(second.Get())[border]==0,
+          "a pixel-only MME edge uses the collapsed front-facing hull on both targets");
+    Check(draw(.6f,nullptr)[border]==0xffff0000 && fixture.Read(second.Get())[border]==0xff00ff00,
+          "a pixel-only MME edge retains its own output colors on a back-facing hull");
+    Check(draw(-.6f,vertex.Get())[border]==0xffff0000 && fixture.Read(second.Get())[border]==0xff00ff00,
+          "an authored vertex shader retains the unmodified input hull");
+    fixture.app->antialiasing=saved;
+}
 void Save(const std::filesystem::path& path,const std::vector<DWORD>& pixels) {
     std::ofstream out(path,std::ios::binary);out<<"P6\n"<<side<<' '<<side<<"\n255\n";
     for(auto p:pixels){const char rgb[]={char(p>>16),char(p>>8),char(p)};out.write(rgb,3);}
@@ -347,6 +504,8 @@ void Save(const std::filesystem::path& path,const std::vector<DWORD>& pixels) {
 int wmain(int argc,wchar_t** argv) {
     SetErrorMode(SEM_FAILCRITICALERRORS|SEM_NOGPFAULTERRORBOX);Fixture f;
     resolve_restore::CheckFailures(f);
+    CheckSilhouette(f);
+    CheckRecordedOutline(f);
     unsigned cases=0,oldGaps=0,newGaps=0;double maxError=0;
     for(float width:{.125f,.25f,.5f,.75f}) {
     double msaa4=0,msaa8=0,filtered=0;unsigned widthCases=0;

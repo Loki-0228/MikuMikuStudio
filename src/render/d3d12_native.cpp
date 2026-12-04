@@ -822,6 +822,14 @@ struct Native {
         std::memcpy(constants.fxMaterialColors, &material, sizeof(constants.fxMaterialColors));
     }
 
+    // Each solid/wireframe block has two body cull modes, followed by the
+    // classic edge, two additive body modes, and the strict-depth edge.
+    static constexpr unsigned silhouetteEdgePipeline = 5;
+    static unsigned GeometryPipelineIndex(const Draw& draw, bool edge, antialias::OutlineHull hull) {
+        if (edge) return hull == antialias::OutlineHull::Silhouette ? silhouetteEdgePipeline : 2;
+        return (draw.twoSided ? 1 : 0) + (draw.additive ? 3 : 0);
+    }
+
     void BindFxWorld(Constants& constants, const float* world, const Draw& draw, bool placeAccessory) const {
         constants.fxViewLightDirection[3] = draw.accessory ? 1.f : 0.f;
         constants.fxWorldLightDirection[3] = draw.accessory && placeAccessory ? 1.f : 0.f;
@@ -893,6 +901,10 @@ struct Native {
         value.lighting[2] = app.SelfShadowMode() == 2 ? 1.f : 0.f;
         value.outlineViewport[0] = targetWidth * .5f;
         value.outlineViewport[1] = targetHeight * .5f;
+        if (app.antialiasing.outlineHull == antialias::OutlineHull::Silhouette) {
+            value.outlineViewport[2] = 1.f;
+            value.outlineViewport[3] = app.antialiasing.outlinePushBack;
+        }
         std::memcpy(value.previousWvp, &wvp, sizeof(wvp));
         std::memcpy(value.motionWvp, &wvp, sizeof(wvp));
         std::memcpy(value.previousWv, &wv, sizeof(wv));
@@ -1314,7 +1326,9 @@ struct Native {
             if(mode && (FAILED(Device()->CheckFeatureSupport(D3D12_FEATURE_MULTISAMPLE_QUALITY_LEVELS,&quality,sizeof quality))||!quality.NumQualityLevels))continue;
         for(unsigned i=0;i<12;++i){p.RasterizerState.CullMode=(i%3)==0?D3D12_CULL_MODE_BACK:(i%3)==1?D3D12_CULL_MODE_NONE:D3D12_CULL_MODE_FRONT;
             p.RasterizerState.FillMode=i>=6?D3D12_FILL_MODE_WIREFRAME:D3D12_FILL_MODE_SOLID;
-            blend.DestBlend=(i%6)>=3?D3D12_BLEND_ONE:D3D12_BLEND_INV_SRC_ALPHA;
+            const bool silhouette = i % 6 == silhouetteEdgePipeline;
+            p.DepthStencilState.DepthFunc = silhouette ? D3D12_COMPARISON_FUNC_LESS : D3D12_COMPARISON_FUNC_LESS_EQUAL;
+            blend.DestBlend=(i%6)>=3 && !silhouette?D3D12_BLEND_ONE:D3D12_BLEND_INV_SRC_ALPHA;
             Check12(Device()->CreateGraphicsPipelineState(&p,IID_PPV_ARGS(&drawPso[mode*12+i])),"native graphics PSO");
             drawPipelines[mode*12+i] = p;}
         }
@@ -2948,11 +2962,12 @@ struct Native {
             const auto* record = replay.CarrierRecord(accessory, pass.objectSlot);
             if (!record) return MMS_OK;
             const auto& draw = draws[record->draw];
-            const unsigned pipelineIndex = (draw.twoSided ? 1 : 0) + (draw.additive ? 3 : 0);
-            const auto& pipeline = SceneGeometryPipeline(pipelineIndex, pass.targets).desc;
             const auto mode = record->mode;
             const auto* shadow = mode == MMS_DX12_GEOMETRY_SHADOW ? projected : nullptr;
             const bool edge = mode == MMS_DX12_GEOMETRY_EDGE;
+            const auto hull = replay.app.antialiasing.outlineHull;
+            const unsigned pipelineIndex = GeometryPipelineIndex(draw, edge && hull == antialias::OutlineHull::Silhouette, hull);
+            const auto& pipeline = SceneGeometryPipeline(pipelineIndex, pass.targets).desc;
             MmsDx12OffscreenDrawV1 payload{};
             payload.h = {sizeof(payload), 1, 0};
             payload.identity = MaterialIdentity(replay.app, draw);
@@ -3003,7 +3018,7 @@ struct Native {
                 const bool ground = ProjectedPhase(phase);
                 const bool transparent = !ground && !edge && draw.alpha;
                 if (!EligibleDraw(draw, phase, projected, accessorySplit)) continue;
-                const unsigned pipelineIndex = edge ? 2 : (draw.twoSided ? 1 : 0) + (draw.additive ? 3 : 0);
+                const unsigned pipelineIndex = GeometryPipelineIndex(draw, edge, replay.app.antialiasing.outlineHull);
                 auto pipeline = ground ? groundPipeline->desc :
                     hasTargets ? SceneGeometryPipeline(pipelineIndex, pass.targets).desc : drawPipelines[pipelineIndex];
                 if (!hasTargets) {
@@ -3749,7 +3764,7 @@ struct Native {
                     const bool transparent = !ground && !edge && draw.alpha;
                     if (!EligibleDraw(draw, phase, shadow, accessorySplit) || (!ground && draw.materialAmbient[3] <= 0))
                         continue;
-                    unsigned pso = edge ? 2 : (draw.twoSided ? 1 : 0) + (draw.additive ? 3 : 0);
+                    unsigned pso = GeometryPipelineIndex(draw, edge, app->antialiasing.outlineHull);
                     if (app->WireframeRenderingEnabled()) pso += 6;
                     const unsigned index = pipelineIndex * 12 + pso;
                     const auto* scenePipeline = ground ? groundPipeline :

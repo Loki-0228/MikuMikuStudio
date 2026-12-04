@@ -2,6 +2,7 @@
 #include "mikumikustudio/system_settings.hpp"
 #include "../app/settings_json.hpp"
 #include "mikumikustudio/antialias.hpp"
+#include "mikumikustudio/d3dx_dyn.hpp"
 #include "mikumikustudio/d3d12_native.hpp"
 #include "mikumikustudio/antialias_motion.hpp"
 #include "mikumikustudio/mmd_app.hpp"
@@ -12,10 +13,13 @@
 #include "mikumikustudio/build_profile.hpp"
 #include "mikumikustudio/pmm_project_settings.hpp"
 #include "mikumikustudio/transparent_capture.hpp"
+#include "mikumikustudio/update_coordinator.hpp"
 #include "antialias_shader.hpp"
 #include "fxaa_shader.hpp"
 #include "outline_coverage_shader.hpp"
+#include "recorded_outline.hpp"
 #include "outline_multisample.hpp"
+#include "../plugins/legacy_device_dispatch.hpp"
 #include "mikumikustudio/model.hpp"
 #include "smaa_shader.hpp"
 #include "smaa_lookup.hpp"
@@ -169,6 +173,23 @@ bool HasConfigOverride() {
     wchar_t value[32768]{};
     const auto n = GetEnvironmentVariableW(L"MMS_ANTIALIAS_CONFIG", value, 32768);
     return n && n < 32768;
+}
+void ReadOutlineHull(Settings& settings) {
+    int mode = 0, percent = kDefaultOutlinePushBackPercent;
+    if (HasConfigOverride()) {
+        const auto path = StorePath();
+        mode = GetPrivateProfileIntW(L"OutlineHull", L"Mode", 0, path.c_str());
+        percent = GetPrivateProfileIntW(L"OutlineHull", L"PushBackPercent", percent, path.c_str());
+    } else {
+        settings_json::Json object;
+        system_settings::Result result;
+        if (settings_json::Read("outlineHull", object, result)) {
+            mode = settings_json::Integer(object, "mode", mode);
+            percent = settings_json::Integer(object, "pushBackPercent", percent);
+        }
+    }
+    settings.outlineHull = mode == int(OutlineHull::Silhouette) ? OutlineHull::Silhouette : OutlineHull::Classic;
+    settings.outlinePushBack = (percent >= 0 && percent <= 100 ? unsigned(percent) : kDefaultOutlinePushBackPercent) / 100.f;
 }
 std::string PreferenceJson(const Settings& settings) {
     return "{\"algorithm\":" + std::to_string(unsigned(settings.algorithm)) +
@@ -428,6 +449,7 @@ void Initialize(MMDApp* app) {
     // Device creation can fall back after the preferred parameters were saved.
     pp.MultiSampleType=D3DMULTISAMPLE_TYPE(samples);pp.MultiSampleQuality=quality;
     if(!s.projectOverride)ReadUserPreferences(s);
+    ReadOutlineHull(s);
     // Startup keeps the existing device configuration. Explicit sample counts
     // are applied lazily by the first frame, after UI/device creation finishes.
     ResolveUnsupported(app);s.presentationPending=s.algorithm<=Algorithm::Msaa8;
@@ -449,6 +471,7 @@ void ReloadUserSettings(MMDApp* app) {
     if(!app || build_profile::original)return;
     Release(app);app->antialiasing.projectOverride=false;
     ReadUserPreferences(app->antialiasing);ResolveUnsupported(app);
+    ReadOutlineHull(app->antialiasing);
     app->antialiasing.presentationPending=app->antialiasing.algorithm<=Algorithm::Msaa8;
     RefreshMenu(app);ApplyRenderState(app);
 }
@@ -504,26 +527,41 @@ bool UnjitteredProjection(MMDApp* app,float projection[16]) {
     std::memcpy(projection,&target.originalProjection,sizeof(target.originalProjection));
     return true;
 }
-bool DrawOutline(MMDApp* app,unsigned char* model,unsigned firstIndex,
-                 unsigned indexCount,const float* uniformColor) {
-    if(build_profile::original || !app || !model || !PostProcess(app->antialiasing))return false;
-    const auto found=targets.find(app);if(found==targets.end())return false;
+static bool DrawOutlineImpl(MMDApp* app,unsigned char* model,unsigned firstIndex,
+                            unsigned indexCount,const float* uniformColor,const RecordedOutlineShaders* stock) {
+    if(build_profile::original || !app || !model || !app->Renderer() || !app->Renderer()->device)return false;
+    const bool silhouette=app->antialiasing.outlineHull==OutlineHull::Silhouette;
+    const bool postProcess=PostProcess(app->antialiasing);
+    if(!silhouette && !postProcess)return false;
+    auto found=targets.find(app);
+    if(found==targets.end()) {
+        if(!silhouette)return false;
+        found=targets.try_emplace(app).first;
+    }
     auto& t=found->second;
-    // This pass supplies its own native coverage shaders. Submitting through
-    // MME's proxy lets its material draw callback replace that mask shader,
-    // so motion capture would see an external shader writing our bound MRT.
-    // Use the scene's runtime owner and restore its actual state afterwards,
-    // as the independent multisample outline pass does.
+    auto* device=app->Renderer()->device;
     ComPtr<IDirect3DDevice9> native;
-    if(FAILED(t.color->GetDevice(&native)))return false;
-    auto* device=native.Get();
-    // The frame will be rejected by Complete. Returning handled prevents the
-    // caller from issuing a second legacy outline draw into broken bindings.
-    if(t.outlineStateFailed)return true;
-    ComPtr<IDirect3DSurface9> target;
-    if(FAILED(device->GetRenderTarget(0,&target)) || target.Get()!=t.color.Get())return false;
-    if(outline_multisample::Active(app))
+    bool coverage=false;
+    if(postProcess && t.color) {
+        // Only the post-process scene owns our coverage mask. Its native
+        // submission prevents MME callbacks from replacing the MRT shader.
+        ComPtr<IDirect3DSurface9> target;
+        if(FAILED(t.color->GetDevice(&native)) || FAILED(native->GetRenderTarget(0,&target)))return false;
+        coverage=target.Get()==t.color.Get();
+        if(coverage) {
+            device=native.Get();
+            if(t.outlineStateFailed)return true;
+        }
+    }
+    if(!coverage && !silhouette)return false;
+    if(!stock && coverage && outline_multisample::Active(app))
         return outline_multisample::Draw(app,model,firstIndex,indexCount,uniformColor);
+    ComPtr<IDirect3DVertexShader9> oldVertex;ComPtr<IDirect3DPixelShader9> oldPixel;
+    if(FAILED(device->GetVertexShader(&oldVertex)) || FAILED(device->GetPixelShader(&oldPixel)))return false;
+    // An MME technique can replace either shader independently. A custom VS
+    // owns geometry; a pixel-only pass keeps its PS, targets and blend state.
+    if(stock && oldVertex && oldVertex.Get()!=stock->vertex)return false;
+    const bool customPixel=stock && oldPixel.Get()!=stock->pixel;
     auto* body=mdl::ResourceAs<IDirect3DVertexBuffer9>(mdl::Mdl(model)->vertexBuffer);
     if(!body)return false;
     if(!t.outlineAttempted) {
@@ -566,29 +604,55 @@ bool DrawOutline(MMDApp* app,unsigned char* model,unsigned firstIndex,
             result.m[i][j]+=a.m[i][k]*b.m[k][j];
         return result;
     };
-    const auto transform=multiply(multiply(world,view),projection);
-    float constants[28]{};std::memcpy(constants,&transform,sizeof(transform));
+    const auto worldView=multiply(world,view);
+    const auto transform=multiply(worldView,projection);
+    float constants[64]{};std::memcpy(constants,&transform,sizeof(transform));
     constants[16]=viewport.Width*.5f;constants[17]=viewport.Height*.5f;
     if(uniformColor){std::memcpy(constants+20,uniformColor,16);constants[24]=1;}
+    constants[25]=silhouette?1.f:0.f;
+    constants[26]=app->antialiasing.outlinePushBack;
+    constants[27]=coverage && !customPixel?1.f:0.f; // a custom PS controls its own opacity
+    const UINT registerCount=silhouette?16:7;
+    if(silhouette) {
+        std::memcpy(constants+28,&worldView,sizeof(worldView));
+        std::memcpy(constants+44,&projection,sizeof(projection));
+        // Classify in model space so the normal is correct under nonuniform
+        // scale and shear. A singular transform keeps the authored edge.
+        auto& math=d3dx::Get();
+        d3dx::D3DXMATRIXF inverse{};
+        float determinant=0;
+        float axesSquared=1;
+        for(unsigned row=0;row<3;++row) {
+            const auto* axis=worldView.m[row];
+            axesSquared*=axis[0]*axis[0]+axis[1]*axis[1]+axis[2]*axis[2];
+        }
+        if(math.Load() && math.inverse(&inverse,&determinant,reinterpret_cast<const d3dx::D3DXMATRIXF*>(&worldView)) &&
+           determinant*determinant>1e-12f*axesSquared) {
+            const bool perspective=std::abs(projection._34)>1e-5f;
+            std::copy_n(inverse.m[perspective?3:2],3,constants+60);
+            constants[63]=perspective?1.f:0.f;
+        } else {
+            constants[25]=-1;
+        }
+    }
     // Restore the surrounding effect pass and the second vertex stream too;
     // motion capture and subsequent accessory draws observe these bindings.
-    ComPtr<IDirect3DVertexShader9> oldVertex;ComPtr<IDirect3DPixelShader9> oldPixel;
     ComPtr<IDirect3DVertexDeclaration9> oldDeclaration;ComPtr<IDirect3DVertexBuffer9> oldStream;
-    UINT oldOffset=0,oldStride=0;float oldConstants[28]{};
+    UINT oldOffset=0,oldStride=0;float oldConstants[64]{};
     constexpr D3DRENDERSTATETYPE states[]={D3DRS_ALPHABLENDENABLE,D3DRS_SRCBLEND,D3DRS_DESTBLEND,
         D3DRS_BLENDOP,D3DRS_ALPHATESTENABLE,D3DRS_ALPHAFUNC,D3DRS_ALPHAREF};
     DWORD values[_countof(states)]{};
-    if(FAILED(device->GetVertexShader(&oldVertex)) || FAILED(device->GetPixelShader(&oldPixel)) ||
-       FAILED(device->GetVertexDeclaration(&oldDeclaration)) ||
+    if(FAILED(device->GetVertexDeclaration(&oldDeclaration)) ||
        FAILED(device->GetStreamSource(1,&oldStream,&oldOffset,&oldStride)) ||
-       FAILED(device->GetVertexShaderConstantF(0,oldConstants,7)))return false;
-    for(unsigned i=0;i<_countof(states);++i)if(FAILED(device->GetRenderState(states[i],&values[i])))return false;
+       FAILED(device->GetVertexShaderConstantF(0,oldConstants,registerCount)))return false;
+    const unsigned stateCount=!stock && coverage?_countof(states):0;
+    for(unsigned i=0;i<stateCount;++i)if(FAILED(device->GetRenderState(states[i],&values[i])))return false;
     // Only native outlines on the main AA scene can mark this mask. Preserve
     // an effect's existing MRT instead of intercepting its secondary output.
     ComPtr<IDirect3DSurface9> oldExtra;
     DWORD oldExtraWrites=0;
     bool maskBound=false;
-    if(t.outlineMaskValid && t.outlineMaskPixel) {
+    if(!stock && coverage && t.outlineMaskValid && t.outlineMaskPixel) {
         HRESULT mask=S_OK;
         bool externalTarget=false;
         for(unsigned i=1;i<t.outlineMrtCount;++i) {
@@ -636,17 +700,22 @@ bool DrawOutline(MMDApp* app,unsigned char* model,unsigned firstIndex,
     HRESULT hr=device->SetStreamSource(1,body,0,stride);
     if(SUCCEEDED(hr))hr=device->SetVertexDeclaration(t.outlineDeclaration.Get());
     if(SUCCEEDED(hr))hr=device->SetVertexShader(t.outlineVertex.Get());
-    if(SUCCEEDED(hr))hr=device->SetPixelShader(maskBound?t.outlineMaskPixel.Get():t.outlinePixel.Get());
-    if(SUCCEEDED(hr))hr=device->SetVertexShaderConstantF(0,constants,7);
+    const bool bindPixel=!stock || (coverage && !customPixel);
+    if(SUCCEEDED(hr) && bindPixel)hr=device->SetPixelShader(maskBound?t.outlineMaskPixel.Get():t.outlinePixel.Get());
+    if(SUCCEEDED(hr))hr=device->SetVertexShaderConstantF(0,constants,registerCount);
     const DWORD coverageStates[]={TRUE,D3DBLEND_SRCALPHA,D3DBLEND_INVSRCALPHA,D3DBLENDOP_ADD,
         TRUE,D3DCMP_GREATER,0};
-    for(unsigned i=0;i<_countof(states);++i)if(SUCCEEDED(hr))hr=device->SetRenderState(states[i],coverageStates[i]);
-    if(SUCCEEDED(hr))hr=device->DrawIndexedPrimitive(D3DPT_TRIANGLELIST,0,0,mdl::Mdl(model)->vertexCount,firstIndex,indexCount/3);
+    for(unsigned i=0;i<stateCount;++i)if(SUCCEEDED(hr))hr=device->SetRenderState(states[i],coverageStates[i]);
+    if(SUCCEEDED(hr)) {
+        const UINT vertices=mdl::Mdl(model)->vertexCount;
+        hr=!stock && coverage?device->DrawIndexedPrimitive(D3DPT_TRIANGLELIST,0,0,vertices,firstIndex,indexCount/3):
+            legacy_mmd_plugin::device_dispatch::DrawIndexedPrimitive(device,D3DPT_TRIANGLELIST,0,0,vertices,firstIndex,indexCount/3);
+    }
     if(maskBound && SUCCEEDED(hr))t.outlineMaskWritten=true;
-    device->SetVertexShader(oldVertex.Get());device->SetPixelShader(oldPixel.Get());
+    device->SetVertexShader(oldVertex.Get());if(bindPixel)device->SetPixelShader(oldPixel.Get());
     device->SetVertexDeclaration(oldDeclaration.Get());device->SetStreamSource(1,oldStream.Get(),oldOffset,oldStride);
-    device->SetVertexShaderConstantF(0,oldConstants,7);
-    for(unsigned i=0;i<_countof(states);++i)device->SetRenderState(states[i],values[i]);
+    device->SetVertexShaderConstantF(0,oldConstants,registerCount);
+    for(unsigned i=0;i<stateCount;++i)device->SetRenderState(states[i],values[i]);
     if(maskBound) {
         const HRESULT restored=device->SetRenderTarget(1,oldExtra.Get());
         const HRESULT writes=device->SetRenderState(D3DRS_COLORWRITEENABLE1,oldExtraWrites);
@@ -658,7 +727,14 @@ bool DrawOutline(MMDApp* app,unsigned char* model,unsigned firstIndex,
             t.outlineStateFailed=true;
         } else if(FAILED(hr))DisableOutlineMask(t,"outline drawing",hr);
     }
-    return t.outlineStateFailed || SUCCEEDED(hr);
+    return (coverage && t.outlineStateFailed) || SUCCEEDED(hr);
+}
+bool DrawOutline(MMDApp* app,unsigned char* model,unsigned firstIndex,unsigned indexCount,const float* color) {
+    return DrawOutlineImpl(app,model,firstIndex,indexCount,color,nullptr);
+}
+bool DrawRecordedOutline(MMDApp* app,unsigned char* model,unsigned firstIndex,unsigned indexCount,
+                         const float* color,const RecordedOutlineShaders& stock) {
+    return DrawOutlineImpl(app,model,firstIndex,indexCount,color,&stock);
 }
 void FinishOutlines(MMDApp* app) {
     if(build_profile::original || !app)return;
@@ -762,6 +838,36 @@ static bool SelectInternal(MMDApp* app,Algorithm algorithm,std::wstring& error,b
     ApplyRenderState(app);RefreshMenu(app);PostViewRefresh(app);return ok;
 }
 bool Select(MMDApp* app,Algorithm algorithm,std::wstring& error) {return SelectInternal(app,algorithm,error,true);}
+void PreviewOutlineHull(MMDApp* app, OutlineHull hull, unsigned pushBackPercent) {
+    if (!app || build_profile::original || hull > OutlineHull::Silhouette || pushBackPercent > 100) return;
+    auto& settings = app->antialiasing;
+    const float ratio = pushBackPercent / 100.f;
+    if (settings.outlineHull != hull || settings.outlinePushBack != ratio) {
+        settings.outlineHull = hull;
+        settings.outlinePushBack = ratio;
+        ResetHistory(app);
+        updates::RequestViewport(app);
+    }
+}
+bool SetOutlineHull(MMDApp* app, OutlineHull hull, unsigned pushBackPercent) {
+    if (!app || build_profile::original || hull > OutlineHull::Silhouette || pushBackPercent > 100) return false;
+    if (HasConfigOverride()) {
+        const auto path = StorePath();
+        std::error_code error;
+        std::filesystem::create_directories(path.parent_path(), error);
+        auto values = L"Mode=" + std::to_wstring(unsigned(hull));
+        values.push_back(L'\0');
+        values += L"PushBackPercent=" + std::to_wstring(pushBackPercent);
+        values.push_back(L'\0');
+        if (!WritePrivateProfileSectionW(L"OutlineHull", values.c_str(), path.c_str())) return false;
+    } else {
+        const auto json = "{\"mode\":" + std::to_string(unsigned(hull)) +
+            ",\"pushBackPercent\":" + std::to_string(pushBackPercent) + "}";
+        if (system_settings::WriteSection("outlineHull", json) != system_settings::Result::Ok) return false;
+    }
+    PreviewOutlineHull(app, hull, pushBackPercent);
+    return true;
+}
 bool SelectOutlineMode(MMDApp* app,OutlineMode mode,std::wstring& error) {
     error.clear();
     if(!app || build_profile::original)return false;
@@ -978,7 +1084,8 @@ FrameScope::FrameScope(MMDApp* app) {
     p.ready=SUCCEEDED(p.device->SetRenderTarget(0,t.color.Get())) &&
         SUCCEEDED(p.device->SetDepthStencilSurface(t.depth.Get())) && SUCCEEDED(p.device->SetViewport(&p.viewport));
     app->Renderer()->backbufferSurface=t.color.Get();app->Renderer()->depthStencilSurface=t.depth.Get();
-    if(p.ready && app->antialiasing.outlineMode==OutlineMode::Multisample) {
+    if(p.ready && app->antialiasing.outlineMode==OutlineMode::Multisample &&
+       app->antialiasing.outlineHull!=OutlineHull::Silhouette) {
         ComPtr<IDirect3DDevice9> native;
         if(SUCCEEDED(t.color->GetDevice(&native)) && outline_multisample::Begin(app,native.Get(),t.color.Get(),p.viewport))
             outline_multisample::SetSoftening(app,true);

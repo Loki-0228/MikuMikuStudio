@@ -831,12 +831,6 @@ bool RecordDx9Material(MMDApp* app, IDirect3DDevice9* device, HRESULT (*submit)(
             mdl::Accessory(app->state.activeRenderObject)->currentMaterial :
             mdl::Mdl(static_cast<unsigned char*>(app->state.activeRenderObject))->toonShared;
         if (subset < 0) return captureOnly;
-        struct Submission {
-            HRESULT (*draw)(void*);
-            void* context;
-            HRESULT result = S_OK;
-            bool issued = false;
-        } state{submit, context};
         MmsDx9MaterialDrawV1 draw{};
         draw.h = Header<MmsDx9MaterialDrawV1>();
         draw.device = device;
@@ -879,7 +873,7 @@ bool RecordDx9Material(MMDApp* app, IDirect3DDevice9* device, HRESULT (*submit)(
             else for (unsigned i = 0; i < 4; ++i) draw.objectWorld.m[i][i] = 1.f;
         }
         Microsoft::WRL::ComPtr<IDirect3DVertexShader9> vertexShader;
-        device->GetVertexShader(&vertexShader);
+        const auto readVertex = device->GetVertexShader(&vertexShader);
         auto* effect = app->Renderer()->effect;
         const bool accessory = dx9Objects[index].kind == MMS_OBJECT_ACCESSORY;
         const auto& object = dx9Objects[index];
@@ -889,6 +883,13 @@ bool RecordDx9Material(MMDApp* app, IDirect3DDevice9* device, HRESULT (*submit)(
             mdl::Mdl(static_cast<unsigned char*>(app->state.activeRenderObject))->materialCount;
         draw.counts = {cached.vertexCount.value_or(0), static_cast<int32_t>(subsetCount)};
         CaptureDx9MmeFlags(draw, *device, effect, vertexShader != nullptr, accessory, mode <= MMS_DX9_DRAW_OBJECT_SS);
+        Microsoft::WRL::ComPtr<IDirect3DPixelShader9> pixelShader;
+        if (!captureOnly && mode == MMS_DX9_DRAW_EDGE && !accessory && !geometry.mesh &&
+            app->antialiasing.outlineHull == antialias::OutlineHull::Silhouette &&
+            geometry.primitiveType == D3DPT_TRIANGLELIST && !geometry.baseVertexIndex && !geometry.minimumVertex &&
+            SUCCEEDED(readVertex) && SUCCEEDED(device->GetPixelShader(&pixelShader))) {
+            draw.mmeFlags |= MMS_DX9_HOST_OUTLINE_VERTEX;
+        }
         if (vertexShader && effect) {
             using GetValue = HRESULT(WINAPI*)(void*, const char*, void*, UINT);
             const auto read = d3dx::EffectMethod<GetValue, 21>(effect);
@@ -912,12 +913,24 @@ bool RecordDx9Material(MMDApp* app, IDirect3DDevice9* device, HRESULT (*submit)(
         draw.geometry = &geometry;
         std::copy_n(app->LightDirection(), 3, draw.lightDirection);
         std::memcpy(draw.lightViewProjection, &app->LightViewProjection(), sizeof(draw.lightViewProjection));
+        auto* model = static_cast<unsigned char*>(app->ActiveRenderObject());
+        const auto submitGeometry = [&]() -> HRESULT {
+            if ((draw.mmeFlags & MMS_DX9_HOST_OUTLINE_VERTEX) && antialias::DrawRecordedOutline(
+                    app, model, geometry.startIndex, geometry.primitiveCount * 3, edgeColor,
+                    {vertexShader.Get(), pixelShader.Get()})) return S_OK;
+            return submit(context);
+        };
+        struct Submission {
+            const decltype(submitGeometry)& issue;
+            HRESULT result = S_OK;
+            bool issued = false;
+        } state{submitGeometry};
         draw.context = &state;
         draw.submit = [](void* p) -> HRESULT {
             if (dx9CarrierCaptureOnly) return D3DERR_INVALIDCALL;
             auto& state = *static_cast<Submission*>(p);
             state.issued = true;
-            const auto current = state.draw(state.context);
+            const auto current = state.issue();
             if (SUCCEEDED(state.result)) state.result = current;
             return current;
         };

@@ -15,6 +15,8 @@ std::array<std::array<ComPtr<ID3D12PipelineState>,4>,4> aaSmaa;
 ComPtr<ID3D12Resource> aaArea, aaSearch;
 unsigned aaWidth=0,aaHeight=0,aaSamples=0,aaLastSlot=0;
 antialias::Algorithm aaAlgorithm=antialias::Algorithm::Count;
+antialias::OutlineHull aaOutlineHull{};
+float aaOutlinePushBack = 0.f;
 bool aaEnabled=false;
 int aaFrame=0;
 std::vector<unsigned> aaIndices;
@@ -224,8 +226,17 @@ void EnsureAaBindings() {
     }
 }
 void AaPrepare(MMDApp* app,Frame& frame) {
-    const bool post=app->antialiasing.enabled && AaPost(app->antialiasing.algorithm);
-    if(aaAlgorithm!=app->antialiasing.algorithm || aaEnabled!=post){aaSamples=0;aaAlgorithm=app->antialiasing.algorithm;aaEnabled=post;}
+    const auto& settings = app->antialiasing;
+    const bool post = settings.enabled && AaPost(settings.algorithm);
+    const float pushBack = settings.outlineHull == antialias::OutlineHull::Silhouette ? settings.outlinePushBack : 0.f;
+    if (aaAlgorithm != settings.algorithm || aaEnabled != post ||
+        aaOutlineHull != settings.outlineHull || aaOutlinePushBack != pushBack) {
+        aaSamples = 0;
+        aaAlgorithm = settings.algorithm;
+        aaEnabled = post;
+        aaOutlineHull = settings.outlineHull;
+        aaOutlinePushBack = pushBack;
+    }
     if(!post)return;
     EnsureAaBindings();
     if(!aaRtvs) {
