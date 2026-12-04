@@ -7,9 +7,18 @@
 #include <vector>
 namespace mikumikustudio { class MMDApp; }
 namespace mikumikustudio::plugins {
+class SceneEditSourceProof;
+inline constexpr char kAccessoryParentModelHistoryLabel[] = "Accessory parent model";
+inline constexpr char kAccessoryParentBoneHistoryLabel[] = "Accessory parent bone";
+inline constexpr char kAccessoryAttachmentHistoryLabel[] = "Accessory attachment";
+enum class AccessoryAttachmentJournalRoute : std::uint8_t { None, Bound, Ordinary };
 struct AccessoryAttachmentValue {
     std::int32_t model = -1, bone = 0;
     bool operator==(const AccessoryAttachmentValue& other) const noexcept { return model == other.model && bone == other.bone; }
+};
+struct AccessoryAttachmentTarget {
+    unsigned slot;
+    AccessoryAttachmentValue target;
 };
 // One private source/provenance handle shared by the three migrated accessory
 // participants. Receipts contain values/identities only; active receipt storage
@@ -28,6 +37,9 @@ public:
         ~Prepared();
         bool IsCurrent() const noexcept;
         void Publish() noexcept;
+        // Only after the whole native cohort passed its final validation,
+        // under the journal gate with no intervening callbacks or mutation.
+        void PublishValidated() noexcept;
         std::uint64_t MeasuredBytes() const noexcept;
     };
     MmsResult Begin(MMDApp&, SharedHistory&, unsigned slot) noexcept;
@@ -44,6 +56,7 @@ public:
 class AccessoryAttachmentEvaluation {
     MMDApp* app_ = nullptr;
     SharedHistory* history_ = nullptr;
+    AccessoryAttachmentJournalRoute route_ = AccessoryAttachmentJournalRoute::None;
     std::shared_ptr<NativeHistoryDomain> domain_;
     unsigned slot_ = 0;
     void* object_ = nullptr;
@@ -55,6 +68,7 @@ class AccessoryAttachmentEvaluation {
     std::uint64_t revision_ = 0;
     bool valid_ = true;
     bool observerOnly_ = true;
+    bool identityKnown_ = false;
     AccessoryAttachmentValue before_{};
 public:
     AccessoryAttachmentEvaluation(MMDApp*, unsigned slot) noexcept;
@@ -95,6 +109,16 @@ MmsResult PlanAccessoryParentModel(MMDApp&, std::int32_t, std::shared_ptr<Histor
 MmsResult PlanAccessoryParentBone(MMDApp&, std::int32_t, std::shared_ptr<HistoryChange>&) noexcept;
 MmsResult ApplyBoundAccessoryParentModel(MMDApp&, std::int32_t, bool& changed) noexcept;
 MmsResult ApplyBoundAccessoryParentBone(MMDApp&, std::int32_t, bool& changed) noexcept;
+// One complete relationship publication, including for an unselected accessory.
+// The caller resolves native object/bone identities before entering this core.
+MmsResult ApplyAccessoryAttachment(MMDApp&, SharedHistory&, unsigned childSlot,
+    AccessoryAttachmentValue target, bool& changed,
+    SharedHistory::NativeIntent intent = SharedHistory::NativeIntent::ExplicitCommit) noexcept;
+// One ExplicitCommit for all changed rows. Source is a trusted host scope,
+// not a public authorization bypass; callers enter through their normal gate.
+MmsResult ApplyAccessoryAttachments(MMDApp&, SharedHistory&,
+    const std::vector<AccessoryAttachmentTarget>&, bool& changed,
+    const std::shared_ptr<SceneEditSourceProof>& source = {}) noexcept;
 // Bound notifications are consumed on refusal too. Never fall back to an
 // unjournalled legacy write after stale, busy, allocation or budget failure.
 bool TrySelectBoundAccessoryParentModel(MMDApp*, HWND) noexcept;

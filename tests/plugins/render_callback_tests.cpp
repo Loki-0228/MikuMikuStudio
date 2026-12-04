@@ -1,5 +1,7 @@
 // Regression checks for the production render service, including real allocation failures.
 #include "render_service.hpp"
+#include "dx12_readback_host.hpp"
+#include <thread>
 #include <cstdio>
 #include <cstdlib>
 #include <new>
@@ -226,8 +228,66 @@ static bool DeferredCallbackLoss() {
     CHECK(api.releaseLease(api.context,lease)==MMS_OK);
     return true;
 }
+static bool ReadbackCompletionControls() {
+    Dx12ReadbackProtocol lost;
+    CHECK(lost.Executed() && lost.Signaled(6));
+    CHECK(!lost.FenceCompleted(5, true) && !lost.FenceCompleted(UINT64_MAX, true));
+    CHECK(!lost.FenceCompleted(6, false) && !lost.DeviceLost(S_OK));
+    CHECK(lost.DeviceLost(DXGI_ERROR_DEVICE_REMOVED));
+    CHECK(lost.State() == MMS_DX12_READBACK_DEVICE_LOST && lost.CanDropGpuObjects());
+    CHECK(!lost.Copied(true));
+
+    Dx12ReadbackProtocol failure;
+    CHECK(failure.Executed() && failure.SignalFailed(E_FAIL));
+    CHECK(failure.State() == MMS_DX12_READBACK_FAILED && failure.GpuResult() == E_FAIL);
+    CHECK(failure.Flags() == (MMS_DX12_READBACK_GPU_PENDING | MMS_DX12_READBACK_QUARANTINED));
+    failure.RetireOwner();
+    CHECK(!failure.Queryable() && failure.KeepsTicketCharge() && !failure.CanDropGpuObjects());
+    CHECK(!failure.UnfencedDrainCompleted(1, 1, false, true));
+    CHECK(!failure.UnfencedDrainCompleted(1, 1, true, false));
+    CHECK(!failure.UnfencedDrainCompleted(UINT64_MAX, 1, true, true));
+    CHECK(failure.UnfencedDrainCompleted(1, 1, true, true));
+    CHECK(!failure.KeepsTicketCharge() && failure.State() == MMS_DX12_READBACK_FAILED);
+
+    Dx12ReadbackProtocol mapFailure;
+    CHECK(mapFailure.Executed() && mapFailure.Signaled(7) && mapFailure.FenceCompleted(7, true));
+    CHECK(mapFailure.NeedsCpuCopy() && !mapFailure.Copied(false));
+    CHECK(mapFailure.CopyFailed(MMS_E_FAILED, E_POINTER));
+    CHECK(!mapFailure.Copied(true) && mapFailure.State() == MMS_DX12_READBACK_FAILED);
+    return true;
+}
+
+static bool ReadbackInstanceLifetime() {
+    auto& host = Dx12ReadbackHost::Get();
+    using Client = Dx12ReadbackHost::Client;
+    alignas(Client) unsigned char storage[sizeof(Client)];
+    auto* first = ::new (storage) Client;
+    CHECK(host.Open(*first) == MMS_OK);
+    const auto oldApi = host.Api(*first);
+    host.Retire(*first);
+    first->~Client();
+    auto* second = ::new (storage) Client;
+    CHECK(host.Open(*second) == MMS_OK);
+    const auto api = host.Api(*second);
+    CHECK(api.context != oldApi.context);
+    MmsDx12ReadbackCapsV1 caps{Header<MmsDx12ReadbackCapsV1>()};
+    CHECK(oldApi.getCapabilities(oldApi.context, &caps) == MMS_E_NOT_READY);
+    CHECK(api.getCapabilities(api.context, &caps) == MMS_OK && caps.maxClientTickets > 0);
+    caps.h.minor = 1;
+    CHECK(api.getCapabilities(api.context, &caps) == MMS_E_VERSION);
+    caps.h = Header<MmsDx12ReadbackCapsV1>();
+    MmsResult workerResult = MMS_OK;
+    std::thread worker([&] { workerResult = api.getCapabilities(api.context, &caps); });
+    worker.join();
+    CHECK(workerResult == MMS_E_THREAD);
+    host.Retire(*second);
+    second->~Client();
+    CHECK(api.getCapabilities(api.context, &caps) == MMS_E_NOT_READY);
+    return true;
+}
 int main() {
     const bool ok=IndependentCallbacks() && AllocationAndExceptions() && FailedRegistration(false) && FailedRegistration(true) && Retirement()
-        && CancelDuringLoss() && DropAndThrowDuringLoss() && DeferredCallbackLoss();
+        && CancelDuringLoss() && DropAndThrowDuringLoss() && DeferredCallbackLoss()
+        && ReadbackCompletionControls() && ReadbackInstanceLifetime();
     std::printf("render callbacks %s checks=%u\n",ok?"PASS":"FAIL",checks); return ok?0:1;
 }

@@ -1,13 +1,10 @@
-"""Exercise the released Python reader against synthetic V1 descriptors on Windows."""
+"""Exercise the test client's published snapshot ranges and lease lifetime."""
 import struct
-import sys
 import unittest
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools/ainakawari_patch"))
-import mms_memory as memory
+import legacy_memory_client as memory
 
 
 class SnapshotContractTest(unittest.TestCase):
@@ -56,12 +53,22 @@ class SnapshotContractTest(unittest.TestCase):
                 with self.subTest(address=address, size=size), self.assertRaises(RuntimeError):
                     snapshot.read(address, size)
         finally:
-            snapshot.close()
+            self.assertTrue(snapshot.close())
         with self.assertRaises(RuntimeError):
             snapshot.read(self.anchor, 8)
-        snapshot.close()
+        self.assertTrue(snapshot.close())
         self.assertEqual(self.send.call_count, 2)
         self.kernel.CloseHandle.assert_called_once_with(15)
+
+    def test_release_rejection_closes_the_local_handle(self):
+        snapshot = memory.Snapshot(self.target)
+        self.send.side_effect = None
+        self.send.return_value = 0
+        self.assertFalse(snapshot.close())
+        self.kernel.CloseHandle.assert_called_once_with(15)
+        self.send.assert_called_with(self.target.hwnd, 2, self.descriptor)
+        with self.assertRaises(RuntimeError):
+            snapshot.read(self.anchor, 8)
 
     def test_rejected_descriptors_release_the_lease(self):
         for self.version, self.size in [(2, 72), (1, 55)]:

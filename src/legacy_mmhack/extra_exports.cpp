@@ -13,7 +13,16 @@ extern "C" {
 BOOL WINAPI GetAcsAttachedPmd(std::uint64_t model_id, std::uint64_t* pmd_id, int* bone) {
   if (!pmd_id || !bone) invalid_host_state(EXCEPTION_ACCESS_VIOLATION);
   auto& runtime = mme_re::mmhack::runtime();
-  if (runtime.host.accessory_attachment) return runtime.host.accessory_attachment(model_id, pmd_id, bone);
+  if (runtime.host.native_scene_host || runtime.host.native_accessory_attachment) {
+    std::uint64_t parent = 0; std::int32_t index = -1;
+    const auto result = runtime.host.native_accessory_attachment
+        ? runtime.host.native_accessory_attachment(model_id, &parent, &index) : MMS_E_NOT_READY;
+    // Never fall back to private host fields when a native service is absent,
+    // stale or stopping. The old BOOL API reports a rejected query as unbound.
+    *pmd_id = result == MMS_OK ? parent : 0;
+    *bone = result == MMS_OK ? index : -1;
+    return result == MMS_OK && parent ? TRUE : FALSE;
+  }
   const auto backing = runtime.state.object_backing(model_id);
   struct Attachment { int model; int bone; } attachment{};
   SIZE_T read = 0;

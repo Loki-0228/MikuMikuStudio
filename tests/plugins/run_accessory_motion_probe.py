@@ -6,8 +6,11 @@ import json
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from private_ui_desktop import gui_test_host, private_desktop
 from run_camera_motion_write_probe import digest, isolated_env
 from run_negative_environment_author_probe import BASE, POSITIVE, pmm_records
 from run_signed_scene_probe import SignedSceneEditor
@@ -16,13 +19,13 @@ from run_signed_scene_probe import SignedSceneEditor
 FIXTURES = ('accessory-motion-authored.pmm', 'accessory-motion-native.pmm', 'accessory-motion-empty.pmm',
             'accessory-parent-rig.pmx', 'triangle.x')
 CHECKS = (
-    'accessory motion 1.26 discovered with 1.25 prefix and capability bit',
-    'accessory motion 1.26 verified signed registration, hidden curves, rational cuts and BIND parents',
-    'accessory motion 1.26 verified worker reads, capture ownership, failure output and memory limit',
-    'accessory motion 1.26 verified ordinary save and reopen with authored and registered keys',
-    'accessory motion 1.26 verified native sparse playback after slot reuse and immutable earlier authored capture',
-    'accessory motion 1.26 verified an old snapshot after the live accessory and its parent were removed',
-    'accessory motion 1.26 retained source released on normal shutdown',
+    'accessory motion discovered with the complete unified 1.0 table and capability bit',
+    'accessory motion 1.0 verified signed registration, hidden curves, rational cuts and BIND parents',
+    'accessory motion 1.0 verified worker reads, capture ownership, failure output and memory limit',
+    'accessory motion 1.0 verified ordinary save and reopen with authored and registered keys',
+    'accessory motion 1.0 verified native sparse playback after slot reuse and immutable earlier authored capture',
+    'accessory motion 1.0 verified an old snapshot after the live accessory and its parent were removed',
+    'accessory motion 1.0 retained source released on normal shutdown',
 )
 WORLD_CHECKS = (
     'accessory world 1.27 verified version and capability with guarded 1.26 prefix',
@@ -69,12 +72,30 @@ def generate(generator, case, world=False):
     log = folder / 'result.log'
     env = dict(isolated_env(folder), MIKUMIKUSTUDIO_TRACE_FILE=str(folder / 'host.log'))
     env['MMS_TEST_ACCESSORY_WORLD_FIXTURES' if world else 'MMS_TEST_ACCESSORY_MOTION_FIXTURES'] = '1'
-    with log.open('wb') as stream:
-        result = subprocess.run([str(exe), '--ordinary-global-delete-fixture', str(output)], cwd=folder, env=env,
-                                stdin=subprocess.DEVNULL, stdout=stream, stderr=subprocess.STDOUT,
-                                creationflags=subprocess.CREATE_NO_WINDOW, timeout=60)
-    if result.returncode:
-        raise RuntimeError(f'fixture generator returned {result.returncode}, see {log}')
+    env['MMS_TEST_DISABLE_IME'] = '1'
+    receipt = dict(passed=False, source=str(generator), sourceSha256=digest(generator),
+                   executable=str(exe), executableSha256=digest(exe), timeoutSeconds=60,
+                   receivesInput=False, completed=False)
+    try:
+        with private_desktop() as desktop:
+            command = [str(exe), '--ordinary-global-delete-fixture', str(output), '--test-desktop=' + desktop]
+            receipt.update(command=command, privateDesktop=desktop)
+            with gui_test_host(command, folder, desktop, env, log, allow_windowless_exit=True) as child:
+                receipt.update(pid=child.pid, observedDesktop=child.actual_desktop)
+                result = child.wait(60)
+                receipt.update(exitCode=result, completed=True, passed=result == 0)
+        if result:
+            raise RuntimeError(f'fixture generator returned {result}, see {log}')
+    except Exception as error:
+        receipt['error'] = repr(error)
+        raise
+    finally:
+        receipt['sourceUnchanged'] = digest(generator) == receipt['sourceSha256']
+        receipt['executableUnchanged'] = digest(exe) == receipt['executableSha256']
+        receipt['passed'] = receipt['passed'] and receipt['sourceUnchanged'] and receipt['executableUnchanged']
+        (folder / 'launch.json').write_text(json.dumps(receipt, indent=2) + '\n', encoding='utf-8')
+    if not receipt['passed']:
+        raise RuntimeError('Fixture generator inputs changed during private execution')
     return output
 
 

@@ -22,7 +22,9 @@ void DeleteAccessory(mdl::AccessoryRecord*, int);
 namespace mikumikustudio::plugins {
 namespace {
 using Key = std::pair<MMDApp*, const void*>;
-std::map<Key, std::weak_ptr<RetainedSceneObject>> retainedObjects;
+using RetainedMap = std::map<Key, std::weak_ptr<RetainedSceneObject>>;
+// Retained objects erase their entries during destruction, even at process exit.
+RetainedMap& retainedObjects = *new RetainedMap();
 }
 struct RetainedSceneObject::Impl {
     MMDApp& app;
@@ -312,7 +314,7 @@ MmsResult MeasureGlobalDeletionParentPreparation(MMDApp& app,unsigned slot,std::
     add(sizeof(RetainedSceneObject::Impl));add(sizeof(std::_Ref_count<RetainedSceneObject>));
     if(found==retainedObjects.end()){
         if(retainedObjects.size()==retainedObjects.max_size())return MMS_E_MEMORY;
-        using Node=std::_Tree_node<decltype(retainedObjects)::value_type,void*>;
+        using Node=std::_Tree_node<RetainedMap::value_type,void*>;
         add(sizeof(Node));
 #if defined(_M_IX86) || defined(_M_X64)
         if(sizeof(Node)>=std::_Big_allocation_threshold

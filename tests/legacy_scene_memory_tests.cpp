@@ -97,10 +97,83 @@ static void CheckDetachedWorkerBudget() {
     }
 }
 
+static void CheckNativeEditorFlagsProjection() {
+    // Audited MMDMainData destinations from refs/mmd_plugin.h. Keep these
+    // independent of the production Facade mapping and MMS source layout.
+    static constexpr size_t offsets[]{0x13E8, 0x9FA72, 0x9FCA0, 0x9FCA1, 0x9FCA2,
+        0xA10F8, 0xA1104, 0xA1105, 0xA1106, 0xA1107, 0xA1154};
+    auto state = std::make_unique<MMDAppState>();
+    state->groundShadowEnabled = state->characterTransparentMode = state->followCameraEnabled =
+        state->playbackStartsAtCurrentFrame = state->projectedShadowBlendEnabled = state->selfShadowEnabled =
+        state->blackBackgroundEnabled = state->modelNonDisplayMode = state->wavPlaysOnFrameMove =
+        state->floorVisible = state->wireframeRenderingEnabled = 1;
+    state->cameraPosX = 12.5f; state->cameraPosY = -3.f; state->cameraPosZ = 7.25f;
+    state->cameraPitch = .25f; state->cameraYaw = -.5f; state->cameraRoll = .75f;
+    state->cameraDistance = -57.125f; state->cameraFov = 48;
+    state->currentFrame = 37; state->timelineStartFrame = 9;
+    std::vector<unsigned char> sourceBefore(sizeof(*state));
+    std::memcpy(sourceBefore.data(), state.get(), sourceBefore.size());
+    plugins::LegacyMemoryCapacities caps;
+    const plugins::LegacySceneMemory::EditorFlagsProjector zero = [](void* destination, uint64_t bytes) -> MmsResult {
+        if (!destination || bytes != sizeof(MMDAppState)) return MMS_E_ARGUMENT;
+        auto* output = static_cast<unsigned char*>(destination);
+        for (const auto offset : offsets) output[offset] = 0;
+        return MMS_OK;
+    };
+    const plugins::LegacySceneMemory::EditorFlagsProjector alternating = [](void* destination, uint64_t bytes) -> MmsResult {
+        if (!destination || bytes != sizeof(MMDAppState)) return MMS_E_ARGUMENT;
+        auto* output = static_cast<unsigned char*>(destination);
+        for (size_t i = 0; i < sizeof(offsets) / sizeof(*offsets); ++i) output[offsets[i]] = i % 2;
+        return MMS_OK;
+    };
+    const plugins::LegacySceneMemory::EditorFlagsProjector unavailable = [](void* destination, uint64_t bytes) -> MmsResult {
+        if (!destination || bytes != sizeof(MMDAppState)) return MMS_E_ARGUMENT;
+        static_cast<unsigned char*>(destination)[offsets[0]] = 0;
+        return MMS_E_NOT_READY;
+    };
+    const auto checkUnrelatedFields = [&](const plugins::LegacySceneMemory& snapshot) {
+        const auto* output = reinterpret_cast<const unsigned char*>(&snapshot.Root());
+        const auto scalar = [&](size_t offset, float expected) {
+            float actual = 0;
+            std::memcpy(&actual, output + offset, sizeof(actual));
+            Check(actual == expected, "native flags projection changed an unrelated camera scalar");
+        };
+        scalar(0x36C, 12.5f); scalar(0x370, -3.f); scalar(0x374, 7.25f);
+        scalar(0x348, .25f); scalar(0x34C, -.5f); scalar(0x350, .75f);
+        scalar(0xA1900, -57.125f); scalar(0x9F0B4, 48.f);
+        Check(snapshot.Root().currentFrame == 37 && snapshot.Root().timelineStartFrame == 9,
+              "native flags projection changed unrelated frame or camera fields");
+        Check(snapshot.Descriptor().sceneGeneration == 19 && snapshot.Descriptor().sceneRevision == 23,
+              "native flags projection changed snapshot identity");
+    };
+    plugins::LegacySceneMemory dark(*state, caps, 19, 23, false, nullptr, false, zero);
+    const auto* darkBytes = reinterpret_cast<const unsigned char*>(&dark.Root());
+    for (const auto offset : offsets)
+        Check(darkBytes[offset] == 0, "native zero flags were replaced by enabled source-layout fields");
+    checkUnrelatedFields(dark);
+    plugins::LegacySceneMemory patterned(*state, caps, 19, 23, false, nullptr, false, alternating);
+    const auto* patternedBytes = reinterpret_cast<const unsigned char*>(&patterned.Root());
+    for (size_t i = 0; i < sizeof(offsets) / sizeof(*offsets); ++i)
+        Check(patternedBytes[offsets[i]] == i % 2, "native flags did not reach their reference byte destinations");
+    checkUnrelatedFields(patterned);
+
+    std::unique_ptr<plugins::LegacySceneMemory> rejected;
+    bool refused = false;
+    try { rejected = std::make_unique<plugins::LegacySceneMemory>(*state, caps, 19, 23, false, nullptr, false, unavailable); }
+    catch (const std::runtime_error&) { refused = true; }
+    Check(refused && !rejected, "failed native flags projection published a source-layout fallback");
+    for (const auto offset : offsets)
+        Check(darkBytes[offset] == 0, "failed candidate changed an already published snapshot");
+    Check(!std::memcmp(sourceBefore.data(), state.get(), sourceBefore.size()),
+          "native flags projection modified source authoring state");
+    std::cout << "native editor flags: source isolation, reference destinations and failed capture rejection passed\n";
+}
+
 int main() {
     try {
         CheckDetachedWorkerView();
         CheckDetachedWorkerBudget();
+        CheckNativeEditorFlagsProjection();
         auto state = std::make_unique<MMDAppState>();
         mdl::CameraKey camera[4]{};
         mdl::LightKey light[2]{};

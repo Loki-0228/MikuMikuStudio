@@ -67,7 +67,7 @@ bool CommitComponent(MMDApp* app, HWND edit) {
     const int axis = GetDlgCtrlID(edit) - panel::kReadoutRotXEdit;
     if (axis < 0 || axis > 3) return false;
 #if !MMD_ORIGINAL_PROFILE
-    if (plugins::BoundNativePoseHistory(app) && !SendMessageW(edit, EM_GETMODIFY, 0, 0)) return true;
+    if (plugins::BoneCommandHistory(app) && !SendMessageW(edit, EM_GETMODIFY, 0, 0)) return true;
 #endif
     SendMessageW(edit, EM_SETMODIFY, FALSE, 0);
     auto* bone = Selected(app);
@@ -79,8 +79,12 @@ bool CommitComponent(MMDApp* app, HWND edit) {
         float q[4]; std::memcpy(q, bone->rotQuat, sizeof q);
         const bool valid = !empty && !*end && GetWindowTextLengthA(edit) < sizeof(text) &&
             std::isfinite(value) && std::abs(value) <= (std::numeric_limits<float>::max)();
-        if (valid) q[axis] = float(value);
-        if (valid && Normalize(q)) Store(app, q); else MessageBeep(MB_ICONWARNING);
+        if (!valid) MessageBeep(MB_ICONWARNING);
+        else if (q[axis] == float(value)) Store(app, q);
+        else {
+            q[axis] = float(value);
+            if (Normalize(q)) Store(app, q); else MessageBeep(MB_ICONWARNING);
+        }
     }
     PostViewRefresh(app);
     return true;
@@ -95,8 +99,11 @@ bool ResetComponent(MMDApp* app, int axis) {
         const HWND owner = app->FloatingWindow() ? app->FloatingWindow() : app->MainWindow();
         SendDlgItemMessageW(owner, panel::kReadoutRotXEdit + axis, EM_SETMODIFY, FALSE, 0);
         float q[4]; std::memcpy(q, bone->rotQuat, sizeof q);
-        q[axis] = axis == 3 ? 1.f : 0.f;
-        if (!Normalize(q)) { q[0] = q[1] = q[2] = 0; q[3] = 1; }
+        const float reset = axis == 3 ? 1.f : 0.f;
+        if (q[axis] != reset) {
+            q[axis] = reset;
+            if (!Normalize(q)) { q[0] = q[1] = q[2] = 0; q[3] = 1; }
+        }
         Store(app, q);
     }
     PostViewRefresh(app); return true;

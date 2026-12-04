@@ -1,10 +1,30 @@
+#include <mms/display_names.h>
+_Static_assert(_Generic(((MmsSceneApiV1*)0)->readName,
+    MmsResult (MMS_CALL *)(void*, const MmsSceneNameQueryV1*, MmsSceneNameInfoV1*, char*, uint64_t):1, default:0),
+    "display names expose the stable scene name signature");
 #include <mms/settings.h>
 #include <mms/mesh_export.h>
 #include <mms/dx9_material.h>
+#include <mms/dx9_export_context.h>
+_Static_assert(sizeof(MmsDx9ExportContextV1) == 56 && offsetof(MmsDx9ExportContextV1, deviceGeneration) == 8 &&
+    offsetof(MmsDx9ExportContextV1, frameSerial) == 16 && offsetof(MmsDx9ExportContextV1, exportSessionId) == 24 &&
+    offsetof(MmsDx9ExportContextV1, outputFrame) == 32 && offsetof(MmsDx9ExportContextV1, sampleIndex) == 40 &&
+    offsetof(MmsDx9ExportContextV1, exportMode) == 44 && offsetof(MmsDx9ExportContextV1, isExport) == 48 &&
+    offsetof(MmsDx9ExportContextV1, reserved) == 52, "DX9 export context");
+_Static_assert(sizeof(MmsDx9ExportContextApiV1) == 24 && offsetof(MmsDx9ExportContextApiV1, readCurrent) == 16 &&
+    _Generic(((MmsDx9ExportContextApiV1*)0)->readCurrent,
+        MmsResult (MMS_CALL *)(void*, MmsDx9ExportContextV1*):1, default:0), "DX9 export context service");
 #include <mms/dx12_material.h>
 #include <mms/dx12_depth_transfer.h>
 #include <mms/dx12_sampler_defaults.h>
 #include <mms/dx12_export_history.h>
+#include <mms/dx12_readback.h>
+_Static_assert(sizeof(MmsDx12ReadbackCapsV1) == 48 && offsetof(MmsDx12ReadbackCapsV1, maxCopyBytes) == 16, "readback caps");
+_Static_assert(sizeof(MmsDx12ReadbackScopeV1) == 32 && offsetof(MmsDx12ReadbackScopeV1, frameSerial) == 24, "readback scope");
+_Static_assert(sizeof(MmsDx12BufferReadbackV1) == 48 && offsetof(MmsDx12BufferReadbackV1, sourceOffset) == 24, "readback request");
+_Static_assert(sizeof(MmsDx12ReadbackInfoV1) == 64 && offsetof(MmsDx12ReadbackInfoV1, chargedBytes) == 56, "readback status");
+_Static_assert(sizeof(MmsDx12ReadbackApiV1) == 72 && offsetof(MmsDx12ReadbackApiV1, currentRecording) == 24 &&
+    offsetof(MmsDx12ReadbackApiV1, release) == 64, "readback service");
 _Static_assert(sizeof(MmsDx12ExportHistoryV1) == 16 && offsetof(MmsDx12ExportHistoryV1, previewGeneration) == 8, "export history source");
 _Static_assert(sizeof(MmsDx12ExportHistoryApiV1) == 24 && offsetof(MmsDx12ExportHistoryApiV1, readPreview) == 16, "export history service");
 _Static_assert(sizeof(MmsDx12SamplerSnapshotApiV1) == 24 && offsetof(MmsDx12SamplerSnapshotApiV1, readCurrent) == 16,
@@ -152,16 +172,49 @@ _Static_assert(sizeof(MmsStorageApiV1) == 32, "storage");
 _Static_assert(sizeof(MmsProjectSaveRequestV1) == 40 && offsetof(MmsProjectSaveRequestV1, projectPath) == 24, "project save request");
 _Static_assert(sizeof(MmsSceneQueryV1) == 80, "scene query");
 _Static_assert(sizeof(MmsSnapshotV1) == 40, "scene snapshot");
-_Static_assert(sizeof(MmsSceneApiV1) == 64 &&
+_Static_assert(sizeof(MmsSceneApiV1) == 104 &&
     offsetof(MmsSceneApiV1, acquireTextureImage) == 48 &&
     offsetof(MmsSceneApiV1, readEditorFlags) == 56, "unified scene 1.0 service");
+_Static_assert(offsetof(MmsSceneApiV1, describeLiveObjects) == 64 &&
+    offsetof(MmsSceneApiV1, readLiveObjects) == 72 &&
+    offsetof(MmsSceneApiV1, readAccessoryAttachment) == 80 &&
+    offsetof(MmsSceneApiV1, readName) == 88 &&
+    offsetof(MmsSceneApiV1, readSourcePath) == 96, "live scene 1.0 methods");
+_Static_assert(sizeof(MmsSceneObjectListV1) == 24 && sizeof(MmsSceneLiveObjectV1) == 40 &&
+    sizeof(MmsSceneAttachmentV1) == 56, "live scene records");
+_Static_assert(sizeof(MmsSceneNameQueryV1) == 64 && offsetof(MmsSceneNameQueryV1, object) == 8 &&
+    offsetof(MmsSceneNameQueryV1, expectedElement) == 32 && offsetof(MmsSceneNameQueryV1, kind) == 48 &&
+    offsetof(MmsSceneNameQueryV1, index) == 52 && offsetof(MmsSceneNameQueryV1, language) == 56 &&
+    offsetof(MmsSceneNameQueryV1, form) == 60, "stable name query layout");
+_Static_assert(sizeof(MmsSceneNameInfoV1) == 32 && offsetof(MmsSceneNameInfoV1, element) == 8 &&
+    offsetof(MmsSceneNameInfoV1, utf8Bytes) == 24, "stable name info layout");
+_Static_assert(sizeof(MmsSceneSourcePathInfoV1) == 16 && offsetof(MmsSceneSourcePathInfoV1, utf8Bytes) == 8,
+    "stable source path info layout");
+_Static_assert(_Generic(((MmsSceneApiV1*)0)->readSourcePath,
+    MmsResult (MMS_CALL *)(void*, MmsObjectRef, MmsSceneSourcePathInfoV1*, char*, uint64_t):1, default:0),
+    "stable source path signature");
 _Static_assert(sizeof(MmsSceneEditorFlagsV1) == 24 && offsetof(MmsSceneEditorFlagsV1, known) == 8 &&
     offsetof(MmsSceneEditorFlagsV1, enabled) == 16, "scene editor flags");
-_Static_assert(sizeof(MmsSceneEditApiV1) == 48 &&
+_Static_assert(sizeof(MmsAccessoryAttachmentEditV1) == 72 &&
+    offsetof(MmsAccessoryAttachmentEditV1, child) == 8 &&
+    offsetof(MmsAccessoryAttachmentEditV1, parentObject) == 32 &&
+    offsetof(MmsAccessoryAttachmentEditV1, parentBone) == 56, "accessory attachment edit layout");
+_Static_assert(sizeof(MmsAccessoryAttachmentBatchEditV1) == 32 &&
+    offsetof(MmsAccessoryAttachmentBatchEditV1, count) == 8 &&
+    offsetof(MmsAccessoryAttachmentBatchEditV1, reserved) == 12 &&
+    offsetof(MmsAccessoryAttachmentBatchEditV1, edits) == 16 &&
+    offsetof(MmsAccessoryAttachmentBatchEditV1, source) == 24, "accessory attachment batch layout");
+_Static_assert(sizeof(MmsSceneEditSourceV1) == 24 && offsetof(MmsSceneEditSourceV1, source) == 8 &&
+    offsetof(MmsSceneEditSourceV1, kind) == 16 && offsetof(MmsSceneEditSourceV1, flags) == 20,
+    "scene edit source layout");
+_Static_assert(sizeof(MmsSceneEditApiV1) == 72 &&
     offsetof(MmsSceneEditApiV1, removeAccessory) == 16 &&
     offsetof(MmsSceneEditApiV1, importAccessory) == 24 &&
     offsetof(MmsSceneEditApiV1, removeModel) == 32 &&
-    offsetof(MmsSceneEditApiV1, importModel) == 40, "unified scene edit 1.0 service");
+    offsetof(MmsSceneEditApiV1, importModel) == 40 &&
+    offsetof(MmsSceneEditApiV1, setAccessoryAttachment) == 48 &&
+    offsetof(MmsSceneEditApiV1, setAccessoryAttachments) == 56 &&
+    offsetof(MmsSceneEditApiV1, readEditSource) == 64, "unified scene edit 1.0 service");
 _Static_assert(sizeof(MmsBoneMotionBatchModelV1) == 48 && sizeof(MmsBoneMotionBatchV1) == 32, "bone motion batch layout");
 _Static_assert(sizeof(MmsAccessoryMeshSampleQueryV1) == 48 && sizeof(MmsAccessoryMeshFrameInfoV1) == 232 &&
     offsetof(MmsAccessoryMeshFrameInfoV1, placement) == 64, "accessory mesh records");

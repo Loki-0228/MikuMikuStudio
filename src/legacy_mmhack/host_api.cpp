@@ -24,8 +24,27 @@ bool HostApi::bind(HMODULE executable, std::string& missing) {
   MME_BIND(pmd_order, "ExpGetPmdOrder")
 #undef MME_BIND
   candidate.object_backing = reinterpret_cast<decltype(candidate.object_backing)>(GetProcAddress(executable, "MMSLegacyObjectBacking"));
-  candidate.accessory_attachment = reinterpret_cast<decltype(candidate.accessory_attachment)>(GetProcAddress(executable, "MMSLegacyAccessoryAttachment"));
-  candidate.model_name = reinterpret_cast<decltype(candidate.model_name)>(GetProcAddress(executable, "MMSGetModelNameW"));
+  candidate.native_scene_host = GetProcAddress(executable, "MMSLegacyObjectBacking") != nullptr;
+  if (const auto facade = GetModuleHandleW(L"MMDFacade.dll")) {
+    if (candidate.native_scene_host) {
+      // Create/delete, current object, names and attachments use the same
+      // Facade numbering space. Draw order and backing still use host slots.
+      candidate.pmd_id = reinterpret_cast<decltype(candidate.pmd_id)>(GetProcAddress(facade, "ExpGetPmdID"));
+      candidate.accessory_id = reinterpret_cast<decltype(candidate.accessory_id)>(GetProcAddress(facade, "ExpGetAcsID"));
+      if (!candidate.pmd_id || !candidate.accessory_id) {
+        missing = !candidate.pmd_id ? "MMDFacade.ExpGetPmdID" : "MMDFacade.ExpGetAcsID";
+        return false;
+      }
+      candidate.native_accessory_attachment = reinterpret_cast<decltype(candidate.native_accessory_attachment)>(
+          GetProcAddress(facade, "MMSFacadeReadAccessoryAttachment"));
+      candidate.model_name = reinterpret_cast<decltype(candidate.model_name)>(
+          GetProcAddress(facade, "MMSFacadeReadObjectNameW"));
+      candidate.object_source_path = reinterpret_cast<decltype(candidate.object_source_path)>(
+          GetProcAddress(facade, "MMSFacadeReadObjectSourcePathW"));
+      candidate.object_source_path_at = reinterpret_cast<decltype(candidate.object_source_path_at)>(
+          GetProcAddress(facade, "MMSFacadeReadObjectSourcePathAtW"));
+    }
+  }
   candidate.device_dispatch = reinterpret_cast<decltype(candidate.device_dispatch)>(GetProcAddress(executable, "MMSLegacyMmdDispatchDeviceV1"));
   candidate.editor_viewport_present = reinterpret_cast<MmsLegacyEditorViewportPresentFnV1>(
       GetProcAddress(executable, MMS_LEGACY_EDITOR_VIEWPORT_PRESENT_V1_EXPORT));

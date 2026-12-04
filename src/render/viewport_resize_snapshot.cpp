@@ -15,16 +15,49 @@
 namespace mikumikustudio::viewport_resize_snapshot {
 namespace {
 using Microsoft::WRL::ComPtr;
+bool CreateCopyChain(IDirect3DDevice9* device, HWND window, UINT width, UINT height, D3DFORMAT format,
+                     UINT interval, ComPtr<IDirect3DSwapChain9>& chain, ComPtr<IDirect3DSurface9>& back) noexcept {
+    D3DPRESENT_PARAMETERS pp{};
+    pp.Windowed = TRUE;
+    pp.hDeviceWindow = window;
+    pp.BackBufferWidth = width;
+    pp.BackBufferHeight = height;
+    pp.BackBufferFormat = format;
+    pp.BackBufferCount = 1;
+    pp.MultiSampleType = D3DMULTISAMPLE_NONE;
+    pp.SwapEffect = D3DSWAPEFFECT_COPY;
+    pp.PresentationInterval = interval;
+    return SUCCEEDED(device->CreateAdditionalSwapChain(&pp, &chain)) && chain &&
+        SUCCEEDED(chain->GetBackBuffer(0, D3DBACKBUFFER_TYPE_MONO, &back)) && back;
+}
+
+HRESULT PresentCopyChain(IDirect3DSwapChain9* chain, HWND window, const RECT& target) noexcept {
+    const auto hr = chain->Present(nullptr, &target, window, nullptr, D3DPRESENT_DONOTWAIT);
+    if (hr == D3DERR_INVALIDCALL || hr == D3DERR_NOTAVAILABLE || hr == E_NOTIMPL)
+        return chain->Present(nullptr, &target, window, nullptr, 0);
+    return hr;
+}
+
 struct Surface {
+    ComPtr<IDirect3DSwapChain9> chain;
     ComPtr<IDirect3DSurface9> value;
     UINT width{}, height{};
     D3DFORMAT format = D3DFMT_UNKNOWN;
 
-    bool Ensure(IDirect3DDevice9* device, UINT w, UINT h, D3DFORMAT f) noexcept {
-        if (value && w == width && h == height && f == format) return true;
+    bool Ensure(IDirect3DDevice9* device, UINT w, UINT h, D3DFORMAT f, HWND window = nullptr,
+                UINT interval = D3DPRESENT_INTERVAL_DEFAULT) noexcept {
+        if (value && w == width && h == height && f == format && bool(chain) == bool(window)) return true;
         value.Reset();
-        if (FAILED(device->CreateRenderTarget(w, h, f, D3DMULTISAMPLE_NONE, 0, FALSE, &value, nullptr)) || !value)
+        chain.Reset();
+        if (window) {
+            if (!CreateCopyChain(device, window, w, h, f, interval, chain, value)) {
+                value.Reset();
+                chain.Reset();
+                return false;
+            }
+        } else if (FAILED(device->CreateRenderTarget(w, h, f, D3DMULTISAMPLE_NONE, 0, FALSE, &value, nullptr)) || !value) {
             return false;
+        }
         width = w; height = h; format = f;
         return true;
     }
@@ -41,6 +74,9 @@ struct Cache {
     std::uint64_t scene{};
     IDirect3DDevice9* device{}; // Cleared before Reset or renderer destruction.
     Backend backend = Backend::Unchecked;
+    bool needsCopyChain{};
+    UINT interval = D3DPRESENT_INTERVAL_DEFAULT;
+    RECT preparedFrame{};
     bool prepared{}, lastValid{};
     Surface resolve, candidate, last;
     FrozenFrame frozen;
@@ -88,6 +124,7 @@ void ResetDevice(MMDApp* app) noexcept {
     cache.last = {};
     cache.device = nullptr;
     cache.backend = Backend::Unchecked;
+    cache.needsCopyChain = false;
     cache.prepared = cache.lastValid = false;
 }
 
@@ -125,6 +162,18 @@ void Prepare(MMDApp* app, IDirect3DDevice9* device, const RECT& frame) noexcept 
             cache.backend = Backend::Unsupported;
             return;
         }
+        ComPtr<IDirect3DSwapChain9> implicit;
+        D3DPRESENT_PARAMETERS pp{};
+        if (FAILED(owner->GetSwapChain(0, &implicit)) || !implicit || FAILED(implicit->GetPresentParameters(&pp)))
+            return;
+        if (!pp.Windowed) {
+            cache.backend = Backend::Unsupported;
+            return;
+        }
+        // A DISCARD backbuffer (including MSAA) cannot present a source or
+        // destination rectangle. Crop directly into a presentable candidate.
+        cache.needsCopyChain = pp.SwapEffect != D3DSWAPEFFECT_COPY;
+        cache.interval = pp.PresentationInterval;
         cache.backend = Backend::Classic;
     }
     auto* source = back.Get();
@@ -136,10 +185,24 @@ void Prepare(MMDApp* app, IDirect3DDevice9* device, const RECT& frame) noexcept 
         ++TransfersFor(app).resolves;
         source = cache.resolve.value.Get();
     }
-    if (!cache.candidate.Ensure(device, frame.right - frame.left, frame.bottom - frame.top, desc.Format))
+    if (!cache.candidate.Ensure(device, frame.right - frame.left, frame.bottom - frame.top, desc.Format,
+                                cache.needsCopyChain ? window : nullptr, cache.interval))
         return;
     cache.prepared = SUCCEEDED(device->StretchRect(source, &frame, cache.candidate.value.Get(), nullptr, D3DTEXF_NONE));
-    if (cache.prepared) ++TransfersFor(app).gpuCopies;
+    if (cache.prepared) {
+        cache.preparedFrame = frame;
+        ++TransfersFor(app).gpuCopies;
+    }
+}
+
+bool PresentPrepared(MMDApp* app, const RECT& target, HRESULT& result) noexcept {
+    if (!Current(app) || cache.backend != Backend::Classic || !cache.needsCopyChain || !cache.prepared ||
+        !cache.candidate.chain || !EqualRect(&cache.preparedFrame, &target) ||
+        !app->Renderer() || app->Renderer()->device != cache.device)
+        return false;
+    const auto chain = cache.candidate.chain;
+    result = PresentCopyChain(chain.Get(), cache.window, target);
+    return true;
 }
 
 void Commit(MMDApp* app, bool success) noexcept {
@@ -170,20 +233,9 @@ bool Capture(MMDApp* app) noexcept {
     // this private chain must not dispatch editor/plugin rendering callbacks.
     ComPtr<IDirect3DDevice9> owner;
     if (FAILED(last.value->GetDevice(&owner)) || !owner) return false;
-    D3DPRESENT_PARAMETERS pp{};
-    pp.Windowed = TRUE;
-    pp.hDeviceWindow = window;
-    pp.BackBufferWidth = last.width;
-    pp.BackBufferHeight = last.height;
-    pp.BackBufferFormat = last.format;
-    pp.BackBufferCount = 1;
-    pp.MultiSampleType = D3DMULTISAMPLE_NONE;
-    pp.SwapEffect = D3DSWAPEFFECT_COPY;
-    pp.PresentationInterval = D3DPRESENT_INTERVAL_IMMEDIATE;
     ComPtr<IDirect3DSwapChain9> chain;
     ComPtr<IDirect3DSurface9> back;
-    if (FAILED(owner->CreateAdditionalSwapChain(&pp, &chain)) || !chain ||
-        FAILED(chain->GetBackBuffer(0, D3DBACKBUFFER_TYPE_MONO, &back)) || !back ||
+    if (!CreateCopyChain(owner.Get(), window, last.width, last.height, last.format, D3DPRESENT_INTERVAL_IMMEDIATE, chain, back) ||
         FAILED(owner->StretchRect(last.value.Get(), nullptr, back.Get(), nullptr, D3DTEXF_NONE)))
         return false;
     ++TransfersFor(app).gpuCopies;
@@ -201,9 +253,7 @@ bool Present(MMDApp* app, const RECT& target) noexcept {
     if (IsRectEmpty(&fit)) return false;
     const auto chain = cache.frozen.chain;
     const HWND window = cache.window;
-    HRESULT result = chain->Present(nullptr, &fit, window, nullptr, D3DPRESENT_DONOTWAIT);
-    if (result == D3DERR_INVALIDCALL || result == D3DERR_NOTAVAILABLE || result == E_NOTIMPL)
-        result = chain->Present(nullptr, &fit, window, nullptr, 0);
+    const HRESULT result = PresentCopyChain(chain.Get(), window, fit);
     if (cache.frozen.chain.Get() == chain.Get() && Current(app)) {
         if (result == D3DERR_WASSTILLDRAWING) {
             // Keep the same GPU image and ask for a later paint. Do not queue

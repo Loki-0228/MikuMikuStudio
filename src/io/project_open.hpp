@@ -31,7 +31,7 @@ private:
 bool TryLoadSceneV1(MMDApp*, pmm_io::Input&, bool& replaced);
 bool TryLoadSceneV2(MMDApp*, pmm_io::Input&, bool& replaced);
 // Called after that boundary and before the first native scene release.
-void AcceptProjectSceneReplacement(MMDApp*);
+void AcceptProjectSceneReplacement(MMDApp*, const wchar_t* candidate = nullptr);
 
 // Close input, recover a replaced scene and report the invalid source in the
 // caller's language. False means the caller still owes the bounded reset retry.

@@ -958,6 +958,54 @@ void CheckFrameOperationTitle(MMDApp* app) {
           "painted frame operation title is centered in the left panel");
 }
 
+void CheckSceneMutationChromePaint(MMDApp* app) {
+    const int width = app->SidebarWidth();
+    const RECT title{0, 51, width, 66};
+    const HDC dc = CreateCompatibleDC(nullptr);
+    const HBITMAP bitmap = CreateBitmap(width, title.bottom - title.top, 1, 32, nullptr);
+    Check(dc && bitmap, "allocate offscreen surface for scene-mutation paint check");
+    const HGDIOBJ previous = SelectObject(dc, bitmap);
+    SetViewportOrgEx(dc, 0, -title.top, nullptr);
+    const auto savedMin = app->state.scrollNMin;
+    const auto savedMax = app->state.scrollNMax;
+    const auto savedPos = app->state.scrollNPos;
+    const auto savedPage = app->state.scrollNPage;
+    app->state.scrollNMin = 11111;
+    app->state.scrollNMax = 22222;
+    app->state.scrollNPos = 33333;
+    app->state.scrollNPage = 44444;
+    {
+        ScopedSceneMutation mutation(*app);
+        const auto ready = app->WindowLayoutReady();
+        app->WindowLayoutReady() = 0;
+        forcedPaintRect = &title;
+        previewDC = dc;
+        HandleWindowPaint(app);
+        previewDC = nullptr;
+        forcedPaintRect = nullptr;
+        app->WindowLayoutReady() = ready;
+    }
+    Check(app->state.scrollNMin == 11111 && app->state.scrollNMax == 22222 &&
+          app->state.scrollNPos == 33333 && app->state.scrollNPage == 44444,
+          "scene-mutation paint skips scrollbar refresh that reads SelectedModel");
+    app->state.scrollNMin = savedMin;
+    app->state.scrollNMax = savedMax;
+    app->state.scrollNPos = savedPos;
+    app->state.scrollNPage = savedPage;
+
+    bool paintedTitle = false;
+    for (int y = title.top; y < title.bottom && !paintedTitle; ++y) {
+        const COLORREF background = GetPixel(dc, 8, y);
+        for (int x = 12; x < width - 12; ++x) {
+            if (GetPixel(dc, x, y) != background) { paintedTitle = true; break; }
+        }
+    }
+    SelectObject(dc, previous);
+    DeleteObject(bitmap);
+    DeleteDC(dc);
+    Check(paintedTitle, "scene-mutation paint still draws window chrome and labels");
+}
+
 void CheckVerticalPanelResize(MMDApp* app) {
     const HWND host = app->MainWindow();
     RECT client{};
@@ -981,6 +1029,7 @@ void CheckVerticalPanelResize(MMDApp* app) {
         app->EnglishUI() = lang;
         LocalizeUI(app);
         CheckFrameOperationTitle(app);
+        if (lang == 2) CheckSceneMutationChromePaint(app);
         for (const int id : {panel::kUndoButton, panel::kRedoButton}) {
             const HWND button = GetDlgItem(host, id);
             const RECT bounds = ControlBounds(host, id);
@@ -1815,13 +1864,25 @@ void CheckShadowFilter(MMDApp* app) {
 int main(int argc, char** argv) {
     const bool geometryOnly = argc >= 2 && std::string(argv[1]) == "--geometry-only";
     const bool nativeRegistrationOnly = argc >= 2 && std::string(argv[1]) == "--native-registration-only";
-    if ((geometryOnly || nativeRegistrationOnly) && argc != 2) {
+    const bool legacyUndoWrapOnly = argc >= 2 && std::string(argv[1]) == "--ordinary-legacy-undo-wrap-only";
+    if ((geometryOnly || nativeRegistrationOnly || legacyUndoWrapOnly) && argc != 2) {
         constexpr char prefix[] = "--test-desktop=";
         Check(argc == 4 && std::string(argv[2]) == "--test-ui=isolated" &&
               std::strncmp(argv[3], prefix, sizeof(prefix) - 1) == 0, "private desktop arguments");
         const std::string name = argv[3] + sizeof(prefix) - 1;
         const std::wstring desktop(name.begin(), name.end());
         Check(isolated_test_desktop::Start(desktop.c_str(), 0, nullptr).runHere, "host and worker on the requested non-input desktop");
+    } else if (argc == 1) {
+        const auto desktop = GetThreadDesktop(GetCurrentThreadId());
+        BOOL receivesInput = TRUE;
+        Check(GetUserObjectInformationW(desktop, UOI_IO, &receivesInput, sizeof(receivesInput), nullptr),
+              "read the default sidebar test desktop's input state");
+        if (!receivesInput) {
+            wchar_t name[256]{};
+            Check(GetUserObjectInformationW(desktop, UOI_NAME, name, sizeof(name), nullptr) &&
+                  isolated_test_desktop::Start(name, 0, nullptr).runHere,
+                  "verify the inherited non-input desktop for the default sidebar test and its workers");
+        }
     }
     const bool schedulerOnly=argc==2 && std::string(argv[1])=="--scheduler-only";
     if(schedulerOnly) SetEnvironmentVariableW(L"MMS_UI_METRICS",L"scheduler-test.metrics.jsonl");
@@ -2025,7 +2086,7 @@ int main(int argc, char** argv) {
     if(argc==2 && std::string(argv[1])=="--ordinary-force-paste-only") {
         edit_history_host_checks::Run(app,edit_history_host_checks::Case::OrdinaryForcePaste);ShutdownCleanup(app);g_Block=nullptr;delete app;return 0;
     }
-    if(argc==2 && std::string(argv[1])=="--ordinary-legacy-undo-wrap-only") {
+    if(legacyUndoWrapOnly) {
         edit_history_host_checks::Run(app,edit_history_host_checks::Case::LegacyUndoWrap);ShutdownCleanup(app);g_Block=nullptr;delete app;return 0;
     }
     if (argc == 2) {

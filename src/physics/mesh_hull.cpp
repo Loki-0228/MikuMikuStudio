@@ -4,6 +4,7 @@
 #include <mms/physics_backend.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <limits>
@@ -153,14 +154,20 @@ void BuildHulls(const ModelInput* models, std::size_t modelCount, const Limits& 
     std::vector<std::uint32_t> seen;
     for (std::size_t model = 0; model < modelCount; ++model) {
         const auto& input = models[model];
-        if (!input.vertices || !input.vertexCount || !input.rigids || !input.rigidCount) continue;
+        if (!input.vertices || !input.vertexCount || !input.rigids || !input.rigidCount || !input.boneCount) continue;
         const bool pmx = input.format == VertexFormat::Pmx;
+
+        // Pre-validate candidates and mark referenced bones so we scan the mesh
+        // vertices exactly once in O(V) instead of O(R * V * 2).
+        std::vector<std::uint8_t> neededBone(input.boneCount, 0);
+        std::vector<std::uint8_t> validCandidate(input.rigidCount, 0);
+        std::vector<std::array<float, 16>> candidateInverse(input.rigidCount);
+        bool anyNeeded = false;
         for (std::uint32_t rigid = 0; rigid < input.rigidCount; ++rigid) {
             const auto& candidate = input.rigids[rigid];
             if (candidate.shape == MMS_PHYSICS_SHAPE_PLANE) continue;
-            if (candidate.boneIndex < 0) continue;
-            if (std::find(seen.begin(), seen.end(), candidate.bodyIndex) != seen.end()) continue;
-            float inverse[16];
+            if (!ValidBone(candidate.boneIndex, input.boneCount)) continue;
+            float* inverse = candidateInverse[rigid].data();
             if (candidate.hasRestInverse) {
                 float check[16];
                 if (!InvertAffine(candidate.restInverse, check)) continue;
@@ -168,36 +175,68 @@ void BuildHulls(const ModelInput* models, std::size_t modelCount, const Limits& 
             } else if (!InvertAffine(candidate.initialWorld, inverse)) {
                 continue;
             }
-            const auto belongs = [&](std::uint32_t vertex) {
-                if (pmx)
-                    return PmxInfluencesBone(static_cast<const mdl::PmxVertex*>(input.vertices)[vertex],
-                        candidate.boneIndex, input.boneCount);
-                return PmdInfluencesBone(static_cast<const mdl::PmdVertex*>(input.vertices)[vertex],
-                    candidate.boneIndex, input.boneCount);
-            };
-            const auto position = [&](std::uint32_t vertex) -> const float* {
-                return pmx
-                    ? static_cast<const mdl::PmxVertex*>(input.vertices)[vertex].position
-                    : static_cast<const mdl::PmdVertex*>(input.vertices)[vertex].position;
-            };
-            std::uint32_t accepted = 0;
+            validCandidate[rigid] = 1;
+            neededBone[static_cast<std::size_t>(candidate.boneIndex)] = 1;
+            anyNeeded = true;
+        }
+        if (!anyNeeded) continue;
+
+        std::vector<std::vector<std::uint32_t>> boneVertices(input.boneCount);
+        if (pmx) {
+            const auto* verts = static_cast<const mdl::PmxVertex*>(input.vertices);
             for (std::uint32_t vertex = 0; vertex < input.vertexCount; ++vertex) {
-                if (belongs(vertex) && FinitePosition(position(vertex))) ++accepted;
+                const auto& v = verts[vertex];
+                if (!FinitePosition(v.position)) continue;
+                std::int32_t matched[4] = {-1, -1, -1, -1};
+                int matchedCount = 0;
+                for (int slot = 0; slot < 4; ++slot) {
+                    const std::int32_t b = v.bone[slot];
+                    if (!ValidBone(b, input.boneCount) || !neededBone[static_cast<std::size_t>(b)]) continue;
+                    if (!Finite(v.weight[slot]) || v.weight[slot] < 0.5f) continue;
+                    bool dup = false;
+                    for (int k = 0; k < matchedCount; ++k) {
+                        if (matched[k] == b) { dup = true; break; }
+                    }
+                    if (!dup) {
+                        matched[matchedCount++] = b;
+                        boneVertices[static_cast<std::size_t>(b)].push_back(vertex);
+                    }
+                }
             }
+        } else {
+            const auto* verts = static_cast<const mdl::PmdVertex*>(input.vertices);
+            for (std::uint32_t vertex = 0; vertex < input.vertexCount; ++vertex) {
+                const auto& v = verts[vertex];
+                if (!FinitePosition(v.position)) continue;
+                const std::int32_t b = (int(v.weightPercent) >= 50) ? v.bone[0] : v.bone[1];
+                if (!ValidBone(b, input.boneCount) || !neededBone[static_cast<std::size_t>(b)]) continue;
+                boneVertices[static_cast<std::size_t>(b)].push_back(vertex);
+            }
+        }
+
+        const auto position = [&](std::uint32_t vertex) -> const float* {
+            return pmx
+                ? static_cast<const mdl::PmxVertex*>(input.vertices)[vertex].position
+                : static_cast<const mdl::PmdVertex*>(input.vertices)[vertex].position;
+        };
+
+        for (std::uint32_t rigid = 0; rigid < input.rigidCount; ++rigid) {
+            if (!validCandidate[rigid]) continue;
+            const auto& candidate = input.rigids[rigid];
+            if (std::find(seen.begin(), seen.end(), candidate.bodyIndex) != seen.end()) continue;
+            const auto& verts = boneVertices[static_cast<std::size_t>(candidate.boneIndex)];
+            const std::uint32_t accepted = static_cast<std::uint32_t>(verts.size());
             if (accepted < 4) continue;
             const std::uint64_t remaining = limits.maximumPointsTotal - used;
             if (remaining < 4) break;
             const std::uint64_t cap = std::min<std::uint64_t>(limits.maximumPointsPerBody, remaining);
             const std::uint32_t stride = std::uint32_t(
                 (std::uint64_t(accepted) + cap - 1) / cap);
+            const float* inverse = candidateInverse[rigid].data();
             std::vector<float> points;
             points.reserve(std::size_t(cap) * 3);
-            std::uint32_t index = 0;
-            for (std::uint32_t vertex = 0; vertex < input.vertexCount; ++vertex) {
-                if (!belongs(vertex)) continue;
-                const float* modelPosition = position(vertex);
-                if (!FinitePosition(modelPosition)) continue;
-                if (index++ % stride) continue;
+            for (std::uint32_t idx = 0; idx < accepted; idx += stride) {
+                const float* modelPosition = position(verts[idx]);
                 float local[3];
                 TransformPoint(inverse, modelPosition, local);
                 if (!FinitePosition(local)) continue;

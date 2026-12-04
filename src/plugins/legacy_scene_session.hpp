@@ -18,6 +18,7 @@ public:
     struct Result {
         MmsResult result = MMS_OK;
         bool committed = false;
+        bool effectsAppliedByProvider = false;
         bool finishedOuterCallback = false;
         bool physicsReset = false;
         HistoryEffects effects = HistoryEffects::None;

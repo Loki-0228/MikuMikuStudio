@@ -4,6 +4,7 @@
 #include <string>
 #include <cstdint>
 #include "../../sdk/mms/include/mms/legacy_viewport.h"
+#include "../../sdk/mms/include/mms/plugin.h"
 
 namespace mikumikustudio::legacy_mmd_plugin::device_dispatch { struct Invocation; }
 namespace mme_re::mmhack {
@@ -26,8 +27,13 @@ struct HostApi {
   int (WINAPI* accessory_material_count)(int) = nullptr;
   int (WINAPI* pmd_order)(int) = nullptr;
   void* (__cdecl* object_backing)(int kind, int index, const wchar_t** path, IUnknown** resource) = nullptr;
-  BOOL (__cdecl* accessory_attachment)(std::uint64_t id, std::uint64_t*, int*) = nullptr;
+  MmsResult (__cdecl* native_accessory_attachment)(std::uint64_t id, std::uint64_t*, std::int32_t*) = nullptr;
+  bool native_scene_host = false;
   std::uint32_t (__cdecl* model_name)(std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, wchar_t*, std::uint32_t) = nullptr;
+  MmsResult (__cdecl* object_source_path)(std::uint32_t, wchar_t*, std::uint32_t, std::uint32_t*) = nullptr;
+  // Only after the caller has validated the complete current alias cohort.
+  MmsResult (__cdecl* object_source_path_at)(std::uint32_t, std::uint32_t, std::uint32_t,
+                                          wchar_t*, std::uint32_t, std::uint32_t*) = nullptr;
   void (__cdecl* device_dispatch)(IDirect3DDevice9*, mikumikustudio::legacy_mmd_plugin::device_dispatch::Invocation*) noexcept = nullptr;
   MmsLegacyEditorViewportPresentFnV1 editor_viewport_present = nullptr;
   MmsLegacyViewportCompositionFnV1 viewport_composition = nullptr;

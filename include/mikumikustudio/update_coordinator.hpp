@@ -3,6 +3,7 @@
 #define NOMINMAX
 #endif
 #include <Windows.h>
+#include <cstdint>
 
 namespace mikumikustudio {
 class MMDApp;
@@ -26,6 +27,9 @@ void Exposed(MMDApp*, HWND, const RECT& damaged);
 void ObserveMessage(MMDApp*, UINT, WPARAM, LPARAM);
 bool Running();
 bool RepaintOnly();
+bool MenuLoopActive() noexcept;
+std::uint64_t CurrentTickMilliseconds() noexcept;
+bool IsActive(const MMDApp*) noexcept;
 class MessageScope {
 public:
     MessageScope();

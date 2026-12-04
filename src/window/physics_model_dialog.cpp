@@ -100,6 +100,9 @@
 #include "mikumikustudio/update_coordinator.hpp"
 #include "../plugins/native_model_physics.hpp"
 #include "../plugins/native_pose_scope.hpp"
+#if !MMD_ORIGINAL_PROFILE
+#include "../physics/mesh_hull_source.hpp"
+#endif
 
 namespace mikumikustudio {
 
@@ -1694,6 +1697,9 @@ void CommitPhysicsEdits(HWND hDlg) {  // was Sub4220F0, VA 0x004220F0
 
         ++bodyIndex;
     }
+#if !MMD_ORIGINAL_PROFILE
+    mesh_hull_source::PrecomputeModel(model);
+#endif
 
     // ---- compacted joint table --------------------------------------------
     int liveJoints = 0;

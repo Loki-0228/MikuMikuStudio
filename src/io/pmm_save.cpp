@@ -167,6 +167,7 @@
 // live there too).
 #include "pmm_io_common.hpp"
 #include "pmm_identity.hpp"
+#include "pmm_path_encoding.hpp"
 
 namespace mikumikustudio {
 
@@ -204,6 +205,20 @@ bool EncodePmmPath(char* out, std::size_t capacity, const wchar_t* value) {
 #endif
     if (!encoded) pmmWriteFailed = true;
     return encoded;
+}
+
+bool EncodePmmResourcePath(char* out, std::size_t capacity, const wchar_t* value,
+                           const std::filesystem::path& projectDirectory) {
+#if MMD_ORIGINAL_PROFILE
+    return EncodePmmPath(out, capacity, value);
+#else
+    const bool encoded = pmm_path_encoding::EncodeResource(out, capacity, value ? value : L"", projectDirectory);
+    if (encoded && pmmSnapshotSink && pmmSnapshotSink->canCopyLegacy &&
+        !text_encoding::IsLegacyPathEncoding(out, value))
+        pmmSnapshotSink->canCopyLegacy = false;
+    if (!encoded) pmmWriteFailed = true;
+    return encoded;
+#endif
 }
 
 #if MMD_ORIGINAL_PROFILE
@@ -525,7 +540,7 @@ void WritePmmFileHeader(int fd, MMDApp* s, HWND main, char* hdr, bool extended) 
 
 // 2. per-model block (0x41B355..0x41C981)
 void WritePmmModelBlocks(int fd, unsigned char** const slots,
-                         char* text) {
+                         char* text, const std::filesystem::path& projectDirectory) {
     // ---- 2. per-model block (0x41B355..0x41C981) ------------------------
     // Not a file-format cap: the x64 save twin sub_7FF7CB4950A0 writes the
     // slot id byte for every occupied slot of the full array (inc dl /
@@ -552,7 +567,7 @@ void WritePmmModelBlocks(int fd, unsigned char** const slots,
 #endif
         }
 
-        EncodePmmPath(text, 0x100, mdl::Mdl(model)->path);
+        EncodePmmResourcePath(text, 0x100, mdl::Mdl(model)->path, projectDirectory);
         W(fd, text, 0x100);                                    // 0x41B471
 
         const mdl::ModelRecord* const record = mdl::Mdl(model);
@@ -875,7 +890,7 @@ void WritePmmAccessoryShadowList(int fd, HWND main, char* text) {
 // 6. accessory block (0x41D310..0x41DB42)
 void WritePmmAccessoryBlocks(
     int fd, mdl::AccessoryRecord** const accessories,
-    mdl::AccessoryKey** const accTracks, char* text) {
+    mdl::AccessoryKey** const accTracks, char* text, const std::filesystem::path& projectDirectory) {
     // ---- 6. accessory block (0x41D310..0x41DB42) ------------------------
     for (unsigned char slot = 0; slot != 0xFF; ++slot) {       // 0x41D351
         if (accessories[slot] == 0) continue;
@@ -892,7 +907,7 @@ void WritePmmAccessoryBlocks(
 #else
         W(fd, accessory.name, sizeof accessory.name);          // 0x41D370
 #endif
-        EncodePmmPath(text, 0x100, accessory.sourcePath);
+        EncodePmmResourcePath(text, 0x100, accessory.sourcePath, projectDirectory);
         W(fd, text, 0x100);                                    // 0x41D3AF
         W(fd, &accessory.order, 1);                             // 0x41D3CD
 
@@ -1261,20 +1276,30 @@ static bool CaptureScene(MMDApp* app, const wchar_t* target, uint32_t kind, Scen
         return false;
     }
 
+    std::filesystem::path resourceDirectory;
+#if !MMD_ORIGINAL_PROFILE
+    // Freeze before extension/provider callbacks can change process CWD.
+    const auto requestedTarget = std::filesystem::absolute(target).lexically_normal();
+    resourceDirectory = requestedTarget.parent_path();
+    const auto frozenRequestedTarget = requestedTarget.wstring();
+    target = frozenRequestedTarget.c_str();
+#endif
+
     // Check fixed-width fields BEFORE opening/truncating the destination.
     // Neither a substitution character nor a partial multibyte path is usable.
     const wchar_t* invalidPath = nullptr;
-    auto checkPath = [&](const wchar_t* path) {
-        if (!EncodePmmPath(text, sizeof text, path)) invalidPath = path;
+    auto checkPath = [&](const wchar_t* path, bool resource = false) {
+        if (!(resource ? EncodePmmResourcePath(text, sizeof text, path, resourceDirectory) :
+                         EncodePmmPath(text, sizeof text, path))) invalidPath = path;
     };
     for (int i = 0; i < kModelSlotCount; ++i)
         if (slots[i]) {
             auto& model = *mdl::Mdl(slots[i]);
-            checkPath(model.path);
+            checkPath(model.path, true);
 
         }
     for (int i = 0; i < 255; ++i)
-        if (accessories[i]) checkPath(accessories[i]->sourcePath);
+        if (accessories[i]) checkPath(accessories[i]->sourcePath, true);
     checkPath(s->WavePath());
     checkPath(s->AviBackgroundPath());
     checkPath(s->PictureBackgroundPath());
@@ -1402,6 +1427,10 @@ static bool CaptureScene(MMDApp* app, const wchar_t* target, uint32_t kind, Scen
     snapshot.target = std::filesystem::absolute(target).lexically_normal().wstring();
     if (snapshot.target.size() >= kPathFieldCapacity) return false;
 #if !MMD_ORIGINAL_PROFILE
+    if (!pmm_path_encoding::SameSpelling(std::filesystem::path(snapshot.target).parent_path().native(),
+                                        resourceDirectory.native())) return false;
+#endif
+#if !MMD_ORIGINAL_PROFILE
     if (snapshot.numberedManualVersions) kind = MMS_PROJECT_SAVE_NUMBERED;
     else if (kind == MMS_PROJECT_SAVE_MANUAL && (!*app->EnvFileName() ||
         _wcsicmp(snapshot.target.c_str(), std::filesystem::absolute(app->EnvFileName()).lexically_normal().c_str())))
@@ -1425,12 +1454,12 @@ static bool CaptureScene(MMDApp* app, const wchar_t* target, uint32_t kind, Scen
     const int fd = -1;
     WritePmmFileHeader(fd, s, main, hdr, compatibility.needsNewPmm);
 
-    WritePmmModelBlocks(fd, slots, text);
+    WritePmmModelBlocks(fd, slots, text, resourceDirectory);
 
     WritePmmCameraSection(fd, s);                           // 3. 0x41C9AE..0x41CF3E
     WritePmmLightSection(fd, s);                            // 4. 0x41CF51..0x41D28F
     WritePmmAccessoryShadowList(fd, main, text);            // 5. 0x41D2AF..0x41D310
-    WritePmmAccessoryBlocks(fd, accessories, accTracks, text);  // 6. 0x41D310..0x41DB42
+    WritePmmAccessoryBlocks(fd, accessories, accTracks, text, resourceDirectory);  // 6. 0x41D310..0x41DB42
     WritePmmConfigBlock(fd, s, main, text);                 // 7. 0x41DB42..0x41DF7C
     WritePmmSelectionSection(fd, s);                        // 8. 0x41DF7C..0x41E25E
     WritePmmShadowAndConfig2(fd, s, main, text);            // 9+10. 0x41E284..0x41E6E5
@@ -1807,13 +1836,13 @@ void Finish(MMDApp* app) {
 }
 
 void SetStatus(MMDApp* app, Status value, bool persistent) {
-    const bool undoBudgetWarning = value == Status::ModelImportUndoBudgetExceeded ||
-        value == Status::ModelDeleteUndoBudgetExceeded;
-    if (undoBudgetWarning && app) {
-        const bool importWarningVisible = currentStatus == Status::ModelImportUndoBudgetExceeded;
-        const bool deleteWarningVisible = currentStatus == Status::ModelDeleteUndoBudgetExceeded;
+    const auto undoBudgetWarning = [](Status status) {
+        return status == Status::ModelImportUndoBudgetExceeded || status == Status::ModelDeleteUndoBudgetExceeded ||
+            status == Status::BonePoseUndoBudgetExceeded;
+    };
+    if (undoBudgetWarning(value) && app) {
         if (statusGeneration == app->SceneGeneration() && statusUntil > GetTickCount64() &&
-            !importWarningVisible && !deleteWarningVisible) {
+            !undoBudgetWarning(currentStatus)) {
             pendingUndoWarning = PendingUndoWarning{value, statusGeneration};
             return;
         }
@@ -1880,7 +1909,9 @@ const wchar_t* StatusText(MMDApp* app) {
          L"无法读取 MME 效果分配，操作已取消。"},
         {L"オブジェクトは復元されましたが、MME のエフェクト割り当てを復元できませんでした。",
          L"Object restored. MME effect assignments could not be restored.",
-         L"对象已恢复，MME 效果分配恢复失败。"}
+         L"对象已恢复，MME 效果分配恢复失败。"},
+        {L"ボーン編集の取り消し不可（履歴容量超過）", L"Bone edit can't be undone (undo budget exceeded)",
+         L"骨骼编辑无法撤销（超出撤销预算）"}
     };
     return text[static_cast<unsigned>(currentStatus)][app->EnglishUI() <= 2 ? app->EnglishUI() : 1];
 }

@@ -126,7 +126,7 @@
 
     void GatherAccessory(MMDApp& app, mdl::AccessoryRecord& accessory, unsigned slot,
                          unsigned& vertexBase, bool rebuild, Frame& frame, unsigned frameSlot, bool carrierOnly,
-                         bool modelEffectFrame) {
+                         bool modelEffectFrame, bool capturedEffectGeometry) {
         const auto replay = accessoryReplays.find(slot);
         const auto& mesh = replay != accessoryReplays.end() ? replay->second.mesh : accessoryMeshes.at(slot);
         const auto base = vertexBase;
@@ -156,6 +156,7 @@
             for (auto index : subset) indices.push_back(base + index);
             draw.textureSlot = frameSlot * 30000 + static_cast<unsigned>(draws.size()) * 3;
             draw.accessory = true;
+            draw.capturedEffectGeometry = capturedEffectGeometry;
             draw.mmeShaderMaterial = modelEffectFrame && accessory.shadowEnabled;
             draw.carrierOnly = carrierOnly;
             draw.accessoryOrder = accessory.order;

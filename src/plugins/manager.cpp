@@ -1,5 +1,6 @@
 #include "manager.hpp"
 #include "dx12_postprocess_host.hpp"
+#include "dx12_readback_host.hpp"
 #include "mikumikustudio/legacy_mme_bootstrap.hpp"
 #include "mikumikustudio/system_settings.hpp"
 #include <mms/settings.h>
@@ -24,6 +25,7 @@
 #include <mms/dx12_material.h>
 #include <wrl/client.h>
 #include <atomic>
+#include <limits>
 #include <mutex>
 #include <utility>
 
@@ -32,6 +34,101 @@ namespace {
 constexpr uint32_t kDx12VideoExportModes = MMS_DX12_VIDEO_EXPORT_OPAQUE | MMS_DX12_VIDEO_EXPORT_ALPHA |
     MMS_DX12_VIDEO_EXPORT_IMAGE_SEQUENCE_OPAQUE | MMS_DX12_VIDEO_EXPORT_IMAGE_SEQUENCE_ALPHA |
     MMS_DX12_VIDEO_EXPORT_STILL_OPAQUE | MMS_DX12_VIDEO_EXPORT_STILL_ALPHA;
+constexpr uint32_t kAccessoryAttachmentRowBudget = 1024u * 1024u;
+constexpr uint32_t kSceneEditSourceFlags = MMS_SCENE_EDIT_SOURCE_READABLE | MMS_SCENE_EDIT_SOURCE_WRITABLE;
+// A private non-address domain also prevents an old 32-bit alias, slot index
+// or canonical host pointer from accidentally naming the active scope.
+constexpr MmsHandle kHostSceneEditSourceEnd = UINT64_C(0x4D4D53FFFFFFFFFF);
+std::atomic<MmsHandle> nextHostSceneEditSource{UINT64_C(0x4D4D530000000001)};
+
+// Measure the allocator-rebound shared control block rather than estimating
+// weak-reference overhead. The counter is used only during construction;
+// deallocation never dereferences its now-expired stack address.
+template<class T> struct SceneEditSourceAllocator {
+    using value_type = T;
+    uint64_t* bytes = nullptr;
+    explicit SceneEditSourceAllocator(uint64_t* value = nullptr) noexcept : bytes(value) {}
+    template<class U> SceneEditSourceAllocator(const SceneEditSourceAllocator<U>& value) noexcept : bytes(value.bytes) {}
+    T* allocate(size_t count) {
+        if (count > (std::numeric_limits<size_t>::max)() / sizeof(T)) throw std::bad_alloc();
+        auto* result = std::allocator<T>{}.allocate(count);
+        if (bytes) *bytes = uint64_t(count) * sizeof(T);
+        return result;
+    }
+    void deallocate(T* value, size_t count) noexcept { std::allocator<T>{}.deallocate(value, count); }
+    template<class U> bool operator==(const SceneEditSourceAllocator<U>&) const noexcept { return true; }
+    template<class U> bool operator!=(const SceneEditSourceAllocator<U>&) const noexcept { return false; }
+};
+template<class T, class... Args> std::shared_ptr<T> ChargedSceneEditSource(Args&&... args) {
+    auto candidate = std::make_unique<T>(std::forward<Args>(args)...);
+    uint64_t controlBytes = 0;
+    auto result = std::shared_ptr<T>(candidate.release(), std::default_delete<T>{},
+        SceneEditSourceAllocator<T>{&controlBytes});
+    result->controlBytes = controlBytes;
+    return result;
+}
+uint64_t SceneEditSourceCharge(uint64_t first, uint64_t second) noexcept {
+    return second > UINT64_MAX - first ? UINT64_MAX : first + second;
+}
+struct HostSceneEditSourceState {
+    const DWORD thread;
+    std::atomic<bool> alive{true};
+    std::atomic<MmsHandle> active{0};
+    std::weak_ptr<SceneEditSourceProof> wrapped;
+    uint64_t controlBytes = 0;
+    bool preparing = false;
+    explicit HostSceneEditSourceState(DWORD value) noexcept : thread(value) {}
+    void Retire() noexcept {
+        alive.store(false, std::memory_order_release);
+        active.store(0, std::memory_order_release);
+    }
+};
+struct WrappedSceneEditSourceProof final : SceneEditSourceProof {
+    std::weak_ptr<HostSceneEditSourceState> lifetime;
+    std::weak_ptr<SceneEditSourceProof> original;
+    const DWORD thread;
+    const MmsHandle handle;
+    uint64_t controlBytes = 0, retainedBytes = UINT64_MAX;
+    WrappedSceneEditSourceProof(const std::shared_ptr<HostSceneEditSourceState>& state,
+        const std::shared_ptr<SceneEditSourceProof>& source, MmsHandle id) noexcept
+        : lifetime(state), original(source), thread(state->thread), handle(id) {}
+    MmsResult Query(MmsSceneEditSourceV1& out) const noexcept override {
+        if (GetCurrentThreadId() != thread) return MMS_E_THREAD;
+        const auto state = lifetime.lock();
+        if (!state || !state->alive.load(std::memory_order_acquire)) return MMS_E_NOT_READY;
+        if (state->active.load(std::memory_order_acquire) != handle) return MMS_E_STALE;
+        const auto source = original.lock();
+        if (!source) return MMS_E_STALE;
+        MmsSceneEditSourceV1 candidate{Header<MmsSceneEditSourceV1>(), 0,
+            MMS_SCENE_EDIT_SOURCE_HOST_COMMAND, 0};
+        if (const auto result = source->Query(candidate)) return result;
+        if (candidate.h.size != sizeof(candidate) || candidate.h.major != 1 || candidate.h.minor != 0 ||
+            (candidate.flags & ~kSceneEditSourceFlags) ||
+            ((candidate.flags & MMS_SCENE_EDIT_SOURCE_WRITABLE) && !(candidate.flags & MMS_SCENE_EDIT_SOURCE_READABLE)))
+            return MMS_E_FAILED;
+        if (!state->alive.load(std::memory_order_acquire)) return MMS_E_NOT_READY;
+        if (state->active.load(std::memory_order_acquire) != handle) return MMS_E_STALE;
+        candidate.source = handle;
+        candidate.kind = MMS_SCENE_EDIT_SOURCE_HOST_COMMAND;
+        out = candidate;
+        return MMS_OK;
+    }
+    uint64_t RetainedBytes() const noexcept override { return retainedBytes; }
+};
+class HostSceneEditSourceScope final : public ScopedHostSceneEditSource {
+    std::shared_ptr<HostSceneEditSourceState> lifetime_;
+    std::shared_ptr<SceneEditSourceProof> original_, wrapped_;
+    MmsHandle handle_;
+public:
+    HostSceneEditSourceScope(std::shared_ptr<HostSceneEditSourceState> state,
+        std::shared_ptr<SceneEditSourceProof> source, std::shared_ptr<SceneEditSourceProof> wrapped, MmsHandle id) noexcept
+        : lifetime_(std::move(state)), original_(std::move(source)), wrapped_(std::move(wrapped)), handle_(id) {}
+    ~HostSceneEditSourceScope() override {
+        auto expected = handle_;
+        lifetime_->active.compare_exchange_strong(expected, 0, std::memory_order_acq_rel);
+    }
+    MmsHandle Handle() const noexcept override { return handle_; }
+};
 class Dx9ValidationState {
     using Device = Microsoft::WRL::ComPtr<IDirect3DDevice9>;
     using Surface = Microsoft::WRL::ComPtr<IDirect3DSurface9>;
@@ -117,6 +214,7 @@ struct Manager::Impl {
         EditClient edit;
         RefreshClient refresh{nullptr, {}};
         RenderService::Client render;
+        Dx12ReadbackHost::Client readback;
         RenderImageStore::Client images;
         EvaluationStore::Client evaluation;
         MmsDx9MaterialRecordV1 dx9Record = nullptr;
@@ -134,7 +232,7 @@ struct Manager::Impl {
         bool dx9EffectInputs = false;
         bool dx9SceneMaterialNames = false;
         bool dx9FrameActive = false;
-        bool dx9SceneDispatching = false;
+        const MmsDx9ExportContextV1* dx9SceneContext = nullptr;
         MmsDx12ViewportRecordV1 dx12Record = nullptr, dx12Preprocess = nullptr;
         MmsDx12ViewportRecordV1 dx12FramePrepare = nullptr;
         void* dx12PreprocessUser = nullptr;
@@ -160,12 +258,15 @@ struct Manager::Impl {
         MmsPluginApiV1 api{};
         void* instance = nullptr;
         LoadedPackage code;
+        HMODULE internalModule = nullptr;
         bool started = false, stopFailed = false, stopSucceeded = false;
+        bool trustedHostBridge = false;
         // Last device notification this plugin was given. RecordDevice* never
         // touches these; only FlushDeviceEvents advances a cursor, right before
         // the matching onEvent call, so an exception still counts as attempted.
         uint64_t deviceLossEpoch = 0, deviceRestoredGeneration = 0;
         std::vector<std::string> dependencies;
+        ~Instance() { if (readback.owner) Dx12ReadbackHost::Get().Retire(readback); }
     };
     struct Task {
         Instance* owner;
@@ -177,6 +278,7 @@ struct Manager::Impl {
         const RefreshClient* refreshCause = nullptr;
     };
     DWORD thread = GetCurrentThreadId();
+    std::shared_ptr<HostSceneEditSourceState> sceneEditSources = ChargedSceneEditSource<HostSceneEditSourceState>(thread);
     fs::path userRoot;
     Log log;
     std::function<void()> hostUiChanged;
@@ -296,6 +398,9 @@ struct Manager::Impl {
     std::function<MmsResult(const wchar_t*, MmsObjectRef&)> importSceneAccessory;
     std::function<MmsResult(MmsObjectRef)> removeSceneModel;
     std::function<MmsResult(const wchar_t*, MmsObjectRef&)> importSceneModel;
+    std::function<MmsResult(const MmsAccessoryAttachmentEditV1&)> setSceneAccessoryAttachment;
+    std::function<MmsResult(const MmsAccessoryAttachmentBatchEditV1&,
+        const std::shared_ptr<SceneEditSourceProof>&)> setSceneAccessoryAttachments;
     std::vector<PluginStatus> failed;
     std::mutex mutex;
     std::map<MmsHandle, std::shared_ptr<Task>> tasks;
@@ -347,7 +452,44 @@ struct Manager::Impl {
         // property event. Do not also install the registry's optional direct
         // observer, which would deliver the same successful edit twice.
     }
-    ~Impl() { if (wake) DestroyWindow(wake); }
+    ~Impl() { sceneEditSources->Retire(); if (wake) DestroyWindow(wake); }
+    std::unique_ptr<ScopedHostSceneEditSource> EnterHostSceneEditSource(std::shared_ptr<SceneEditSourceProof> proof) {
+        auto state = sceneEditSources;
+        if (GetCurrentThreadId() != thread || !proof || closing || settingsTeardown ||
+            !state->alive.load(std::memory_order_acquire) || state->active.load(std::memory_order_acquire) || state->preparing)
+            throw std::invalid_argument("host scene edit source boundary");
+        state->preparing = true;
+        struct EndPreparation { bool& value; ~EndPreparation() { value = false; } } endPreparation{state->preparing};
+        auto handle = nextHostSceneEditSource.load(std::memory_order_relaxed);
+        for (;;) {
+            if (handle >= kHostSceneEditSourceEnd) throw std::invalid_argument("host scene edit source exhausted");
+            if (nextHostSceneEditSource.compare_exchange_weak(handle, handle + 1, std::memory_order_relaxed)) break;
+        }
+        auto wrapped = ChargedSceneEditSource<WrappedSceneEditSourceProof>(state, proof, handle);
+        auto charge = SceneEditSourceCharge(sizeof(HostSceneEditSourceState), state->controlBytes);
+        charge = SceneEditSourceCharge(charge, sizeof(WrappedSceneEditSourceProof));
+        charge = SceneEditSourceCharge(charge, wrapped->controlBytes);
+        wrapped->retainedBytes = SceneEditSourceCharge(charge, proof->RetainedBytes());
+        auto scope = std::make_unique<HostSceneEditSourceScope>(state, std::move(proof), wrapped, handle);
+        if (!state->alive.load(std::memory_order_acquire) || state->active.load(std::memory_order_acquire))
+            throw std::invalid_argument("host scene edit source retired during preparation");
+        state->wrapped = wrapped;
+        state->active.store(handle, std::memory_order_release);
+        return scope;
+    }
+    MmsResult ResolveSceneEditSource(Instance& instance, MmsHandle handle,
+        std::shared_ptr<SceneEditSourceProof>& out, bool reading = false) const noexcept {
+        if (GetCurrentThreadId() != thread) return MMS_E_THREAD;
+        if (closing || instance.stopping || !sceneEditSources->alive.load(std::memory_order_acquire)) return MMS_E_NOT_READY;
+        if (!instance.trustedHostBridge) return MMS_E_UNSUPPORTED;
+        const auto current = sceneEditSources->active.load(std::memory_order_acquire);
+        if (!current) return reading ? MMS_E_NOT_READY : MMS_E_STALE;
+        if (handle && handle != current) return MMS_E_STALE;
+        auto proof = sceneEditSources->wrapped.lock();
+        if (!proof) return reading ? MMS_E_NOT_READY : MMS_E_STALE;
+        out = std::move(proof);
+        return MMS_OK;
+    }
     bool EditOrigin(const Instance& i) const noexcept {
         if (GetCurrentThreadId() != thread || closing || i.stopping || render.InCallback() || notifyingEdit || storage.InCallback() || storage.Prepared()) return false;
         return (active == 0 && registry.InvokingClient() == &i.ui) ||
@@ -369,6 +511,46 @@ struct Manager::Impl {
             ~Reset() { host.forwardingEdit = false; host.editCallOwner = nullptr; }
         } reset{*this};
         return call();
+    }
+    static MmsResult MMS_CALL SetAccessoryAttachmentBatch(void* context, const MmsAccessoryAttachmentBatchEditV1* request) {
+        return Boundary([&]() -> MmsResult {
+            if (!context) return MMS_E_ARGUMENT;
+            auto& instance = *static_cast<Instance*>(context);
+            auto& host = *instance.host;
+            return host.SceneEditCall(instance, [&]() -> MmsResult {
+                if (!Valid(request)) return MMS_E_ARGUMENT;
+                auto copied = *request;
+                if (copied.reserved || copied.count > kAccessoryAttachmentRowBudget / sizeof(MmsAccessoryAttachmentEditV1) ||
+                    (copied.count && !copied.edits)) return MMS_E_ARGUMENT;
+                std::vector<MmsAccessoryAttachmentEditV1> rows;
+                if (copied.count) rows.assign(copied.edits, copied.edits + copied.count);
+                for (const auto& row : rows) if (!Valid(&row)) return MMS_E_ARGUMENT;
+                copied.edits = rows.empty() ? nullptr : rows.data();
+                std::shared_ptr<SceneEditSourceProof> proof;
+                if (copied.source) {
+                    if (const auto result = host.ResolveSceneEditSource(instance, copied.source, proof)) return result;
+                }
+                return host.setSceneAccessoryAttachments(copied, proof);
+            });
+        });
+    }
+    static MmsResult MMS_CALL ReadSceneEditSource(void* context, MmsSceneEditSourceV1* out) {
+        return Boundary([&]() -> MmsResult {
+            if (!context) return MMS_E_ARGUMENT;
+            auto& instance = *static_cast<Instance*>(context);
+            auto& host = *instance.host;
+            if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+            if (host.closing || instance.stopping) return MMS_E_NOT_READY;
+            if (!instance.trustedHostBridge) return MMS_E_UNSUPPORTED;
+            if (!Valid(out)) return MMS_E_ARGUMENT;
+            std::shared_ptr<SceneEditSourceProof> proof;
+            if (const auto result = host.ResolveSceneEditSource(instance, 0, proof, true)) return result;
+            MmsSceneEditSourceV1 candidate{Header<MmsSceneEditSourceV1>(), 0,
+                MMS_SCENE_EDIT_SOURCE_HOST_COMMAND, 0};
+            if (const auto result = proof->Query(candidate)) return result;
+            *out = candidate;
+            return MMS_OK;
+        });
     }
     template<bool Model> static MmsResult MMS_CALL ImportSceneObject(void* context, MmsString input, MmsObjectRef* imported) {
         return Boundary([&]() -> MmsResult {
@@ -843,6 +1025,7 @@ struct Manager::Impl {
         const auto previous = dx12Callback;
         dx12Callback = {client, &frame, &clocks, targets, styles, materialShadows, outputs, postprocessImages, video};
         if (video) dx12Video.called = true;
+        Dx12ReadbackHost::Callback readback(client->readback, frame.commands);
         ++active;
         const auto result = Boundary([&] { return record(user, &frame); });
         --active;
@@ -857,7 +1040,7 @@ struct Manager::Impl {
         auto& host = *client.host;
         if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
         if (host.closing || client.stopping) return MMS_E_NOT_READY;
-        if (client.dx9FrameActive || (client.dx9SceneDispatching &&
+        if (client.dx9FrameActive || (client.dx9SceneContext &&
             (client.dx9FrameLifecycle || Enabled == &Instance::dx9FrameLifecycle ||
             Enabled == &Instance::dx9EffectInputs || Enabled == &Instance::dx9SceneMaterialNames))) return MMS_E_BUSY;
         client.*Enabled = enabled != 0;
@@ -882,7 +1065,7 @@ struct Manager::Impl {
         auto& host = *client.host;
         if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
         if (host.closing || client.stopping) return MMS_E_NOT_READY;
-        if (client.dx9FrameActive || (client.dx9FrameLifecycle && client.dx9SceneDispatching)) return MMS_E_BUSY;
+        if (client.dx9FrameActive || (client.dx9FrameLifecycle && client.dx9SceneContext)) return MMS_E_BUSY;
         client.dx9Record = record;
         client.dx9User = record ? user : nullptr;
         client.dx9MaterialMinor = record ? minor : 0;
@@ -895,7 +1078,7 @@ struct Manager::Impl {
         auto& host = *client.host;
         if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
         if (host.closing || client.stopping) return MMS_E_NOT_READY;
-        if (client.dx9FrameActive || client.dx9SceneDispatching) return MMS_E_BUSY;
+        if (client.dx9FrameActive || client.dx9SceneContext) return MMS_E_BUSY;
         client.dx9Background = record;
         client.dx9BackgroundUser = record ? user : nullptr;
         return MMS_OK;
@@ -916,6 +1099,10 @@ struct Manager::Impl {
     MmsResult Query(Instance& i, MmsString name, uint32_t major, uint32_t minor, uint32_t bytes, void* out) {
         if (GetCurrentThreadId() != thread) return MMS_E_THREAD;
         const auto id = String(name);
+        if (id == MMS_DX12_READBACK_SERVICE) {
+            if (closing || i.stopping) return MMS_E_NOT_READY;
+            return Table(major, minor, bytes, out, Dx12ReadbackHost::Get().Api(i.readback));
+        }
         if (id == MMS_MESH_EXPORT_SERVICE && evaluations && evaluations->SupportsMeshExport()) {
             if (closing || i.stopping.load()) return MMS_E_NOT_READY;
             return Table(major, minor, bytes, out, evaluations->MeshExportApi(i.evaluation));
@@ -943,6 +1130,23 @@ struct Manager::Impl {
                         client.projectEffects = *provider;
                         return MMS_OK;
                     });
+                }};
+            return Table(major, minor, bytes, out, api);
+        }
+        if (id == MMS_DX9_EXPORT_CONTEXT_SERVICE) {
+            if (closing || i.stopping) return MMS_E_NOT_READY;
+            const MmsDx9ExportContextApiV1 api{Header<MmsDx9ExportContextApiV1>(), &i,
+                [](void* context, MmsDx9ExportContextV1* out) -> MmsResult {
+                    if (!context || !out) return MMS_E_ARGUMENT;
+                    const auto& client = *static_cast<const Instance*>(context);
+                    const auto& host = *client.host;
+                    if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                    if (out->h.size != sizeof(*out)) return MMS_E_ARGUMENT;
+                    if (out->h.major != 1 || out->h.minor != 0) return MMS_E_VERSION;
+                    if (!client.dx9SceneContext || host.active != 1 || host.closing || client.stopping)
+                        return MMS_E_NOT_READY;
+                    *out = *client.dx9SceneContext;
+                    return MMS_OK;
                 }};
             return Table(major, minor, bytes, out, api);
         }
@@ -1009,7 +1213,7 @@ struct Manager::Impl {
                     auto& host = *client.host;
                     if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
                     if (host.closing || client.stopping) return MMS_E_NOT_READY;
-                    if (client.dx9FrameActive || (client.dx9FrameLifecycle && client.dx9SceneDispatching)) return MMS_E_BUSY;
+                    if (client.dx9FrameActive || (client.dx9FrameLifecycle && client.dx9SceneContext)) return MMS_E_BUSY;
                     client.dx9Scene = record;
                     client.dx9SceneUser = record ? user : nullptr;
                     if (!record) {
@@ -1542,16 +1746,17 @@ struct Manager::Impl {
             if (const auto result = scene->Api(i.scene, api)) return result;
             std::memcpy(out, &api, sizeof(api)); return MMS_OK;
         }
-        if (id == MMS_SCENE_EDIT_SERVICE && removeSceneAccessory) {
+        if (id == MMS_SCENE_EDIT_SERVICE && (removeSceneAccessory || importSceneAccessory ||
+                removeSceneModel || importSceneModel || setSceneAccessoryAttachment || setSceneAccessoryAttachments || i.trustedHostBridge)) {
             if (major != 1 || minor != 0) return MMS_E_VERSION;
-            MmsSceneEditApiV1 api{Header<MmsSceneEditApiV1>(), &i, [](void* context, MmsObjectRef object) {
+            MmsSceneEditApiV1 api{Header<MmsSceneEditApiV1>(), &i, removeSceneAccessory ? [](void* context, MmsObjectRef object) {
                 return Boundary([&] {
                     if (!context) return MMS_E_ARGUMENT;
                     auto& instance = *static_cast<Instance*>(context);
                     auto& host = *instance.host;
                     return host.SceneEditCall(instance, [&] { return host.removeSceneAccessory(object); });
                 });
-            }, importSceneAccessory ? ImportSceneObject<false> : nullptr,
+            } : nullptr, importSceneAccessory ? ImportSceneObject<false> : nullptr,
                removeSceneModel ? [](void* context, MmsObjectRef object) {
                 return Boundary([&] {
                     if (!context) return MMS_E_ARGUMENT;
@@ -1560,7 +1765,19 @@ struct Manager::Impl {
                     return host.SceneEditCall(instance, [&] { return host.removeSceneModel(object); });
                 });
             } : nullptr,
-               importSceneModel ? ImportSceneObject<true> : nullptr};
+               importSceneModel ? ImportSceneObject<true> : nullptr,
+               setSceneAccessoryAttachment ? [](void* context, const MmsAccessoryAttachmentEditV1* request) {
+                return Boundary([&]() -> MmsResult {
+                    if (!context) return MMS_E_ARGUMENT;
+                    auto& instance = *static_cast<Instance*>(context);
+                    auto& host = *instance.host;
+                    return host.SceneEditCall(instance, [&]() -> MmsResult {
+                        if (!Valid(request)) return MMS_E_ARGUMENT;
+                        const MmsAccessoryAttachmentEditV1 copied = *request;
+                        return host.setSceneAccessoryAttachment(copied);
+                    });
+                });
+            } : nullptr, setSceneAccessoryAttachments ? SetAccessoryAttachmentBatch : nullptr, ReadSceneEditSource};
             return Table(major, 0, bytes, out, api);
         }
         if (id == "mms.settings" && globalSettings && !i.settingsManifestId.empty()) {
@@ -1845,6 +2062,7 @@ struct Manager::Impl {
         // service tables must not resurrect callbacks from stop/destroy.
         i.render.retired = true;
         render.DropClient(i.render.id);
+        Dx12ReadbackHost::Get().Retire(i.readback);
         if (dx12Pass == &i) dx12Pass = nullptr;
         if (dx12Preview == &i) dx12Preview = nullptr;
         RetireDx12Postprocess(i);
@@ -1892,6 +2110,7 @@ struct Manager::Impl {
             FlushPropertyChanges();
             if (!pendingPropertyChanges.Empty()) { WakePropertyChanges(); return false; }
             settingsTeardown = true;
+            sceneEditSources->Retire();
             Event(MMS_EVENT_UI_CLOSING); SavePreferences(); closing = true;
         }
         KillTimer(wake, kRefreshRetry);
@@ -1912,6 +2131,113 @@ struct Manager::Impl {
         }
         return complete;
     }
+    void ConfigureInstance(Instance& i, const std::string& id, const fs::path& package) {
+        i.host = this; i.ui = {&registry, id}; i.render.id = id;
+        i.status = {id, "validated", {}, package};
+        if (Dx12ReadbackHost::Get().Open(i.readback) != MMS_OK)
+            throw std::runtime_error("readback owner allocation failed");
+        i.images.owner = &images;
+        i.scene.textureImages = images.SceneTextureApi(i.images);
+        i.evaluation.owner = evaluations.get();
+#if !MMD_ORIGINAL_PROFILE
+        if (captureSimulation) {
+            i.evaluation.simulation = &simulation;
+            i.evaluation.simulationOwner = &i;
+        }
+#endif
+        i.storage.store = &storage; i.storage.id = id;
+        i.edit.store = edits.get(); i.edit.id = id;
+        i.refresh.queue = &registry.Refresh(); i.refresh.owner = id;
+    }
+    MmsResult AttachInternalPlugin(HMODULE module, const std::string& id) noexcept {
+        if (GetCurrentThreadId() != thread) return MMS_E_THREAD;
+        if (closing || settingsTeardown) return MMS_E_NOT_READY;
+        if (active || sending || draining || dx9ValidationActive || dx12Video.generation ||
+            render.InCallback() || registry.InCallback() || storage.InCallback() || storage.Prepared() ||
+            notifyingEdit || editCallOwner || forwardingEdit || selectingDx12Material ||
+            dispatchingDx12Postprocess || dx12Callback.client || physics_solver::Busy() ||
+            (edits && (edits->InCallback() || edits->HasPending()))) return MMS_E_BUSY;
+        if (!module || !ValidId(id)) return MMS_E_ARGUMENT;
+        for (const auto& existing : instances) if (existing->ui.id == id) {
+            const auto source = existing->internalModule ? existing->internalModule : existing->code.entry;
+            if (source != module) return MMS_E_CONFLICT;
+            return existing->started && !existing->stopping ? MMS_OK : MMS_E_NOT_READY;
+        }
+        for (const auto& existing : failed) if (existing.id == id) return MMS_E_CONFLICT;
+        return Boundary([&]() -> MmsResult {
+            auto retained = std::make_shared<LoadedModule>();
+            if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+                reinterpret_cast<LPCWSTR>(module), &retained->handle)) return MMS_E_NOT_FOUND;
+            if (retained->handle != module) return MMS_E_ARGUMENT;
+            std::wstring filename(32768, 0);
+            const auto length = GetModuleFileNameW(module, filename.data(), static_cast<DWORD>(filename.size()));
+            if (!length || length >= filename.size()) return MMS_E_FAILED;
+            filename.resize(length); retained->path = filename;
+            const auto get = reinterpret_cast<MmsPluginGetApiFn>(GetProcAddress(module, "MMSPluginGetApi"));
+            if (!get) return MMS_E_NOT_FOUND;
+            HMODULE factoryModule = nullptr;
+            if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                reinterpret_cast<LPCWSTR>(get), &factoryModule) || factoryModule != module) return MMS_E_ARGUMENT;
+            auto instance = std::make_unique<Instance>();
+            auto& i = *instance;
+            ConfigureInstance(i, id, retained->path.parent_path());
+            i.trustedHostBridge = true;
+            i.internalModule = module;
+            i.code.entry = module;
+            i.code.modules.push_back(std::move(retained));
+            // Publish ownership before the first foreign callback. Failed create
+            // calls may still leave tasks, leases or an invalid non-null instance.
+            instances.push_back(std::move(instance));
+            const auto result = Boundary([&]() -> MmsResult {
+                i.displayName = Wide(id);
+                const auto paired = registry.Refresh().PropertyRefresh().BindClient(i.refresh, i.ui);
+                if (paired != MMS_OK) return paired;
+                i.status.stage = "loaded";
+                auto r = StartCallback(i, [&] { return get(1, 0, sizeof(i.api), &i.api); });
+                if (r != MMS_OK) return r;
+                if (i.api.h.size != sizeof(i.api) || i.api.h.major != 1 || i.api.h.minor != 0)
+                    return MMS_E_VERSION;
+                if (!i.api.create || !i.api.start || !i.api.onEvent || !i.api.stop || !i.api.destroy)
+                    return MMS_E_ARGUMENT;
+                const auto user = userRoot / Wide(id);
+                fs::create_directories(user);
+                const auto package = Utf8(i.status.package.native());
+                const auto userPath = Utf8(fs::absolute(user).native());
+                const MmsCreateInfoV1 info{Header<MmsCreateInfoV1>(), Text(id), Text(package), Text(userPath), MMS_COMPUTE_CPU, 0};
+                i.table = Host(i);
+                r = StartCallback(i, [&] { return i.api.create(&i.table, &info, &i.instance); });
+                if (r != MMS_OK || !i.instance) {
+                    // Match ordinary loading: an unpublished non-null result
+                    // cannot safely be passed to stop/destroy after failed create.
+                    if (i.instance) { i.stopFailed = true; i.stopping = true; i.ui.stopping = true; }
+                    return r != MMS_OK ? r : MMS_E_FAILED;
+                }
+                i.status.stage = "created";
+                r = StartCallback(i, [&] { return i.api.start(i.instance); });
+                if (r != MMS_OK) return r;
+                i.started = true; i.status.stage = "started";
+                StartCallback(i, [&] { Write(id + ": internal plugin started"); return MMS_OK; });
+                return MMS_OK;
+            });
+            if (result != MMS_OK) {
+                const auto stopped = Boundary([&] { return StopOne(i) ? MMS_OK : MMS_E_BUSY; });
+                i.status.stage = stopped == MMS_OK ? "failed" : "stopping";
+                i.status.error = "internal plugin attach failed result=" + std::to_string(result);
+                Write(id + ": " + i.status.error);
+                return result;
+            }
+            // Existing plugins already received UI_READY from Load. Notify only
+            // the newly attached client, using the usual event failure policy.
+            MmsEventV1 event{}; event.h = Header<MmsEventV1>();
+            event.kind = MMS_EVENT_UI_READY; event.sequence = sequence++;
+            ++active;
+            const auto notified = Boundary([&] { i.api.onEvent(i.instance, &event); return MMS_OK; });
+            --active;
+            if (notified != MMS_OK) try { Write(id + ": event callback failed"); } catch (...) {}
+            PostMessageW(wake, kDrain, 0, 0);
+            return MMS_OK;
+        });
+    }
     void Load(const fs::path& root) {
         if (GetCurrentThreadId() != thread || closing || !instances.empty()) throw std::runtime_error("plugin manager already started or wrong thread");
         loadAttempted = true;
@@ -1929,21 +2255,10 @@ struct Manager::Impl {
                 // hot-unload lifecycle. They cannot satisfy native dependencies.
                 continue;
             }
-            auto instance = std::make_unique<Instance>(); auto& i = *instance; i.host = this; i.ui = {&registry, m.id}; i.render.id = m.id; i.status = {m.id, "validated", {}, m.package};
-            i.images.owner = &images;
-            i.scene.textureImages = images.SceneTextureApi(i.images);
-            i.evaluation.owner = evaluations.get();
-#if !MMD_ORIGINAL_PROFILE
-            if (captureSimulation) {
-                i.evaluation.simulation = &simulation;
-                i.evaluation.simulationOwner = &i;
-            }
-#endif
-            i.storage.store = &storage; i.storage.id = m.id;
+            auto instance = std::make_unique<Instance>(); auto& i = *instance;
+            ConfigureInstance(i, m.id, m.package);
             if (globalSettings && std::find(m.capabilities.begin(), m.capabilities.end(), "settings.global") != m.capabilities.end())
                 i.settingsManifestId = m.id;
-            i.edit.store = edits.get(); i.edit.id = m.id;
-            i.refresh.queue = &registry.Refresh(); i.refresh.owner = m.id;
             for (const auto& dep : m.dependencies) i.dependencies.push_back(dep.id);
             bool ready = std::all_of(i.dependencies.begin(), i.dependencies.end(), [&](const auto& d) { return started.count(d) != 0; });
             if (!ready) { i.status.stage = "failed"; i.status.error = "dependency failed to start"; failed.push_back(i.status); Write(m.id + ": " + i.status.error); if (!m.startupRenderBackend.empty()) RecordMmeStartupError(m.id, i.status.error); continue; }
@@ -2003,6 +2318,7 @@ Manager::Manager(fs::path user, Log log, std::function<void()> changed, bool fal
         std::move(scene), unifiedSettings, std::move(evaluations), std::move(globalSettingsPath))) {}
 Manager::~Manager() {
     if (!impl_) return;
+    impl_->sceneEditSources->Retire();
     const auto stopped = Boundary([&] { return impl_->Stop() ? MMS_OK : MMS_E_BUSY; });
     const auto detached = Boundary([&] { return impl_->DetachEditHost(); });
     if (stopped != MMS_OK || detached != MMS_OK) {
@@ -2014,6 +2330,9 @@ Manager::~Manager() {
     }
 }
 void Manager::Load(const fs::path& root) { impl_->Load(root); }
+MmsResult Manager::AttachInternalPlugin(HMODULE module, const std::string& id) noexcept {
+    return impl_->AttachInternalPlugin(module, id);
+}
 void Manager::SetRefreshGuard(std::function<bool()> guard) {
     if (GetCurrentThreadId() != impl_->thread || ExecutingCallback()) throw std::invalid_argument("refresh configuration boundary");
     impl_->refreshGuard = std::move(guard);
@@ -2046,13 +2365,21 @@ void Manager::SetEditPublished(std::function<void()> callback) {
 void Manager::SetSceneObjectEdit(std::function<MmsResult(MmsObjectRef)> removeAccessory,
                                  std::function<MmsResult(const wchar_t*, MmsObjectRef&)> importAccessory,
                                  std::function<MmsResult(MmsObjectRef)> removeModel,
-                                 std::function<MmsResult(const wchar_t*, MmsObjectRef&)> importModel) {
+                                 std::function<MmsResult(const wchar_t*, MmsObjectRef&)> importModel,
+                                 std::function<MmsResult(const MmsAccessoryAttachmentEditV1&)> setAccessoryAttachment,
+                                 std::function<MmsResult(const MmsAccessoryAttachmentBatchEditV1&,
+                                     const std::shared_ptr<SceneEditSourceProof>&)> setAccessoryAttachments) {
     if (GetCurrentThreadId() != impl_->thread || impl_->loadAttempted || ExecutingCallback())
         throw std::invalid_argument("scene editor configuration boundary");
     impl_->removeSceneAccessory = std::move(removeAccessory);
     impl_->importSceneAccessory = std::move(importAccessory);
     impl_->removeSceneModel = std::move(removeModel);
     impl_->importSceneModel = std::move(importModel);
+    impl_->setSceneAccessoryAttachment = std::move(setAccessoryAttachment);
+    impl_->setSceneAccessoryAttachments = std::move(setAccessoryAttachments);
+}
+std::unique_ptr<ScopedHostSceneEditSource> Manager::EnterHostSceneEditSource(std::shared_ptr<SceneEditSourceProof> proof) {
+    return impl_->EnterHostSceneEditSource(std::move(proof));
 }
 bool Manager::CanInvokeEdit() const noexcept { return impl_->CanInvokeEdit(); }
 void Manager::Drain() { impl_->Drain(); }
@@ -2228,7 +2555,8 @@ bool Manager::HasDx9SceneRecorder(uint32_t phase) const noexcept {
     });
     return owner != host.instances.end() && Impl::AcceptsDx9ScenePhase(**owner, phase);
 }
-bool Manager::RecordDx9Scene(MmsDx9SceneFrameV1& frame, uint32_t phase) noexcept {
+bool Manager::RecordDx9Scene(MmsDx9SceneFrameV1& frame, uint32_t phase,
+    const MmsDx9ExportContextV1& exportContext) noexcept {
     auto& host = *impl_;
     if (host.closing || host.active || GetCurrentThreadId() != host.thread) return false;
     for (const auto& client : host.instances) {
@@ -2237,11 +2565,15 @@ bool Manager::RecordDx9Scene(MmsDx9SceneFrameV1& frame, uint32_t phase) noexcept
         if (client->dx9FrameLifecycle && phase != MMS_DX9_SCENE_CAPTURE_FRAME && !client->dx9FrameActive)
             return false;
         frame.h = {sizeof(frame), 1, 0};
-        client->dx9SceneDispatching = true;
+        auto current = exportContext;
+        current.h = Header<MmsDx9ExportContextV1>();
+        current.deviceGeneration = frame.deviceGeneration;
+        current.frameSerial = frame.frameSerial;
+        client->dx9SceneContext = &current;
         ++host.active;
         const auto result = Boundary([&] { return client->dx9Scene(client->dx9SceneUser, &frame, phase); });
         --host.active;
-        client->dx9SceneDispatching = false;
+        client->dx9SceneContext = nullptr;
         if (client->dx9FrameLifecycle) {
             if (phase == MMS_DX9_SCENE_CAPTURE_FRAME) client->dx9FrameActive = result == MMS_OK;
             if (phase == MMS_DX9_SCENE_FRAME_FINISH) client->dx9FrameActive = false;
@@ -2345,7 +2677,10 @@ MmsResult Manager::RecordDx12Postprocess(MmsDx12PostprocessFrameV1 frame,
         if (!frame.commands) { status = MMS_E_FAILED; break; }
         frame.h = MmsHeader{sizeof(frame), 1, 0};
         client->dx12PostprocessGeneration = frame.deviceGeneration;
-        const auto result = Boundary([&] { return client->dx12Postprocess(client->dx12PostprocessUser, &frame); });
+        const auto result = Boundary([&] {
+            Dx12ReadbackHost::Callback readback(client->readback, frame.commands);
+            return client->dx12Postprocess(client->dx12PostprocessUser, &frame);
+        });
         const bool published = sink.finish(sink.context, result == MMS_OK);
         if (exporting && !published) { status = result == MMS_OK ? MMS_E_FAILED : result; break; }
     }
@@ -2381,6 +2716,7 @@ ID3D12PipelineState* Manager::SelectDx12Material(const MmsDx12MaterialDrawV1& dr
         host.selectingDx12Material = true;
         ++host.active;
         const auto result = Boundary([&] {
+            Dx12ReadbackHost::Callback readback(client->readback);
             return client->dx12MaterialSelect(client->dx12MaterialUser, &draw, replacement.GetAddressOf());
         });
         --host.active;

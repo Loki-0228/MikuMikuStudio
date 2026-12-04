@@ -26,6 +26,10 @@ const void* SourceObject(const void* renderObject);
 bool UsesCapturedLegacyGeometry(const void* renderObject) noexcept;
 const wchar_t* MaterialName(uint32_t objectId, int material, bool english);
 const wchar_t* MaterialDisplayName(uint32_t objectId, int material, bool english);
+// Exact source-object lookup for host metadata. False leaves outputs unchanged
+// when no active proxy contains this current render-material ordinal.
+bool ReadMaterialNames(const void* source, uint32_t material,
+                       std::wstring& primary, std::wstring& alternate);
 bool DisableMeshEffects(MMDApp*, const std::vector<const void*>& objects, std::string& error);
 struct LegacyObjectEffects;
 using LegacyObjectEffectsPtr = std::shared_ptr<const LegacyObjectEffects>;

@@ -15,6 +15,9 @@ MmsObjectRef SceneObjectIdentity(const void*);
 // Inspect an existing live identity without creating one or allocating.
 // Failure leaves the caller's output unchanged.
 bool FindSceneObjectIdentity(const void*, MmsObjectRef&) noexcept;
+// Resolve an already-published element without registering identities or allocating.
+// Failure preserves sourceIndex. The caller validates the current object/table.
+bool FindSceneElementIndex(const void*, uint32_t channel, MmsId element, uint32_t& sourceIndex) noexcept;
 MmsObjectRef CreateAbsentSceneObject(const void*);
 bool SceneObjectPresent(const void*, MmsId) noexcept;
 void ResetSceneIdentity();

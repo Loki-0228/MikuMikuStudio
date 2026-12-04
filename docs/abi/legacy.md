@@ -1,10 +1,12 @@
 # 旧 MME 与特效兼容
 
+2026-12-01 已撤下 AINakawari v1.x 私有适配与旧分发包，当前仅保留[语言解限最小工具](../../tools/ainakawari_patch/README.md)。下文含 AIN 适配版的记录均为历史专用补丁证据，不再作为 Facade 通用兼容的验收依据。通用 MME／快照回归已脱离该补丁，在非输入桌面完成冷、热两次真实运行。[退役范围、恢复与未闭环项](facade-private-patch-retirement.md)
+
 2026-11-30 修复 Effect 工作线程未进入替换回调的缺口。旧版在 D3D9Ex 用例的生命周期模式 4 得到 `entered=0`，失败记录继续保留。新版由 UI 捕获冻结 CPU 场景，获准的工作线程回调按插件包和线程获得独立投影；递归调用保留同一代，同线程同代子指针保持稳定，换代后重新获取子指针。已进入的回调持有旧代，UI 提交后的新回调立即看到新值。普通与迁移模式的真实 D3DX `GetDesc` 并发读取、场景替换、跨包替换、停止及关闭共 18 项通过，另 36 项编译前后停止和异常用例通过。35 项免配置场景分发、40 项隐藏窗口免配置加载、两项 CPU 回归及原版配置编译通过。[旧失败](../../build/mmdfacade-callbacks-nmnunkdu/0/private-process.log) · [Effect 18 项](../../build/mmdfacade-callbacks-df1llx7c/summary.json) · [编译边界 36 项](../../build/mmdfacade-callbacks-sy7tvbqg/summary.json) · [本轮汇总](../../build/legacy-effect-worker-20261130/verification.json)
 
 工作线程投影改写会被检测、丢弃并退役相关安装者／代码所有者，保留实际 COM 方法返回值，宿主场景、脏标记和历史不变。投影不提供 mesh COM；无合法回调的异线程 getter 仍返回空，已暴露的缓存根无法刷新时转发原生方法。快照与页级投影按共享 1 GiB 预算准入，线程退出或包退役时释放。任意时刻访问实时根、工作线程写回事务、晚加载依赖及编译器、其他 Effect 槽位的完整真实语义和复杂场景捕获成本仍待验收。原版 MMEffect 0.37 的普通冷启动与缓存重开另行通过，它不证明真实 MME 使用了本轮所有 worker 分支。[真实 MME 启动](../../build/legacy-effect-worker-20261130/legacy-mme/vf-bye6zrmp/verification.json)
 
-交付核查发现先前记录的 v1.4 AINakawari 补丁 ZIP 在原路径缺失，保留较早的现存包，并从干净的上游 `v0.6.0`（`62b074c`）与现有适配源码重新生成 v1.4.1；这不是对旧 ZIP 的逐字节恢复。新启动器仅从合并 Facade 导入所需入口。安装／恢复 11 项、快照契约 2 项和真实 0.6.0 Python 导入 4 项通过，解包安装后，原生面板及本次子进程的 Python Hub 在同一非输入桌面实际启动，正常关闭后均自行以 0 退出。启动用独立 Python 副本阻止网络，未修改发布包的启动器、应用或桥，也未运行 AI 推理；联网模型和完整推理流程不由该结果证明。[补丁包](../../build/packages/MMS-AINakawari-0.6.0-compat-v1.4.1-20261130-win64.zip) · [安装与启动验收](../../build/legacy-effect-worker-20261130/ainakawari-verification.json)
+交付核查发现先前记录的 v1.4 AINakawari 补丁 ZIP 在原路径缺失，保留较早的现存包，并从干净的上游 `v0.6.0`（`62b074c`）与现有适配源码重新生成 v1.4.1；这不是对旧 ZIP 的逐字节恢复。新启动器仅从合并 Facade 导入所需入口。安装／恢复 11 项、快照契约 2 项和真实 0.6.0 Python 导入 4 项通过，解包安装后，原生面板及本次子进程的 Python Hub 在同一非输入桌面实际启动，正常关闭后均自行以 0 退出。启动用独立 Python 副本阻止网络，未修改发布包的启动器、应用或桥，也未运行 AI 推理；联网模型和完整推理流程不由该结果证明。[已退役原包清单](../../.local/recovery/ainakawari-private-20261201/originals.json) · [安装与启动验收](../../build/legacy-effect-worker-20261130/ainakawari-verification.json)
 
 2026-11-18 灯光受控写回进展：已有迁移共同历史绑定下，`light_direction` 与 `MMDLight9` 的平行光浮点字段可与相机、骨骼、表情权重合并为一笔事务。按变动分量发布，不把用户方向强制复制到设备方向，也不改写未触及的高光色等字段；环境色 RGB 额外同步 PMM 使用的独立 x64 颜色存储，撤销恢复提交前的实际值。准备时核验不可变捕获源、独立灯光对象、关键帧池身份和隐藏颜色值，提交不分配内存；拒绝未知字段、非有限值、非平行光类型和过期输入。26 项实际加载器用例及 7 项内存/历史测试通过，light-ui 验证设备 SetLight、控件、撤销重做和编辑文本保留。证据见 `build/legacy-memory-contract/mms-light-history-20261118/summary.json`。这批用例走迁移绑定。普通 Release 随后也接入了共同历史，灯光方向和环境色的自有菜单写回、撤销重做与 PMM 重开见下文《普通启动的灯光事务》。方向光忽略的设备字段验证存储与传递，不代表新增灯型或渲染效果。
 
@@ -62,7 +64,7 @@ AINakawari 0.6.0 补丁 v1.2 的宿主更新只包含 `MikuMikuStudio.exe` 与 `
 
 MME-01／REC-03 的后台启动验收覆盖缺回调的效果 DLL。真实引导器拒绝初始化时，隐藏与任务栏模式均将原因写入诊断日志并返回原致命退出码。首帧初始化失败时，内置 Facade 可通过宿主私有导出 `MMSReportLegacyMmeInitializationFailure` 记录缺少默认效果或一般初始化错误；独立路由夹具验证同一错误连续重试只报告一次。用原版 MMEffect 0.37 实测了成功启动、模态测试窗口隔离、正常关闭、取消回收和错误桌面名。该变更属于旧桥和宿主测试模式，原生插件 ABI 版本保持不变。[启动失败](../../build/background-fatal-20261124/verified/complete/verification.json) · [首帧路由夹具](../../build/background-fatal-20261124/facade-router-private.json) · [原版 MMEffect](../../build/background-fatal-20261124/healthy-mme/verification.json)
 
-随 MMS 构建和分发的 `MMDFacade.dll` 已包含宿主转发与内置 MME 钩子。37 个 `Exp*` 的名称和序号保留，内置桥的原序号 1～25 映射到 101～125。普通旧插件加载 facade 时只绑定宿主导出。MMS 在启用内置 MME 时，等 facade 初始化结束后才安装 D3D9／D3DX 钩子并加载 MMEffect。显式选择原版外部 `MMHack.dll` 的受管包继续使用原有加载方式。[构建](../../src/legacy_adapter/CMakeLists.txt) · [加载顺序](../../src/plugins/legacy_runtime.cpp)
+随 MMS 构建和分发的 `MMDFacade.dll` 已包含宿主转发与内置 MME 钩子。37 个 `Exp*` 的名称和序号保留，内置桥的原序号 1～25 映射到 101～125。加载时解析宿主转发导出；业务读取已通过同一DLL的标准原生客户端接入编辑器开关、父关系及名称服务，不把装载解析等同于所有业务仍读取私有宿主字段。MMS 在启用内置 MME 时，等 facade 初始化结束后才安装 D3D9／D3DX 钩子并加载 MMEffect。显式选择原版外部 `MMHack.dll` 的受管包继续使用原有加载方式。[构建](../../src/legacy_adapter/CMakeLists.txt) · [加载顺序](../../src/plugins/legacy_runtime.cpp)
 
 实际检查 MMEffect 0.37 x64 的 PE 导入表，原 DLL 从 `MMHack.dll` 按名称导入 22 个函数，从 `MikuMikuDance.exe` 按名称导入 27 个函数。内置模式缓存中的两组导入均指向同一个 `MMDFacade.dll`；序号映射另有 PE 夹具覆盖。真实旧 MME 在 DX9、D3D9On12 和原版外部桥 DX9 三组验证了同名／嵌套离屏通道、删除历史及新进程保存重开。同一安装双开，以 285 字符偏好路径及 277～278 字符缓存 DLL 验证并发、缓存一致和重启读回；安装与内置缓存均无单独的 `MMHack.dll`。[内置 DX9](../../build/facade-single-20261121/builtin-dx9/summary.json) · [内置 D3D9On12](../../build/facade-single-20261121/builtin-on12/summary.json) · [外部 DX9](../../build/facade-single-20261121/external-dx9/summary.json) · [同一安装双开](../../build/facade-single-20261121/instances/legacy-mme-instances-4rioadni/summary.json)
 
@@ -70,9 +72,13 @@ MME-01／REC-03 的后台启动验收覆盖缺回调的效果 DLL。真实引导
 
 适配器/包路径/改名支持已有最新实现记录；旧表里全部未实现已过期。需核实剩余兼容范围而非重建。
 
-MMDFacade 的材质名称文件回读能跳过 PMX 2.1 的 QDEF 权重记录。专项使用实际 PMX 2.1 文件读回材质原名，并验证把同一文件标成 2.0 时整次解析拒绝、先前结果保留。真实 MMEffect 的该回退路径待验收。[解析验证](../../build/pmx21-gravity-20261121/material-probe.log)
+旧材质名称文件回读的解析专项能跳过 PMX 2.1 的 QDEF 权重记录，并验证把同一文件标成 2.0 时整次拒绝、先前结果保留。此历史解析证据及classic范围继续保留，真实 MMEffect 该文件回退路径仍未据此完成验收。现代Facade名称读取现走公开readName，服务拒绝时不借此旧文件路径冒充实时名称。[历史解析验证](../../build/pmx21-gravity-20261121/material-probe.log) · [当前名称服务](facade-native-names.md)
 
-PMD 的同名 `.txt` 按材质顺序提供显示名。宿主加载模型时保留空行对应的材质槽，带 UTF-8 BOM 的文件按 UTF-8 解码，其他文件按 Windows 当前 ANSI 代码页解码。`mms.scene` 材质快照、`MMSGetModelNameW` 和 Facade 的 `GetMaterialName` 均使用这些名称。原版 MMEffect 0.37 x64 的效果分配窗口在私有桌面完成了导入和新进程重开验证。原生路径还验证了修改文本后撤销、重做仍还原导入时的名称。旧 MME 路径使用传统导入，模型导入历史的验收范围仍限于原生路径。[原生验证](../../build/pmd-plugin-names-20261124/native-final/verification.json) · [真实 MME 控件](../../build/pmd-plugin-names-20261124/mme-final/verification.json)
+PMD 的同名 `.txt` 按材质顺序提供显示名。宿主加载模型时保留空行对应的材质槽，带 UTF-8 BOM 的文件按 UTF-8 解码，其他文件按 Windows 当前 ANSI 代码页解码。2026-11-24 的历史验收包含 `mms.scene` 材质快照、当时的 `MMSGetModelNameW` 和 Facade 的 `GetMaterialName`，原版 MMEffect 0.37 x64 的效果分配窗口完成了导入和新进程重开。原生路径另验证修改文本后撤销、重做仍还原导入时名称。旧 MME 路径使用传统导入，模型导入历史的验收范围仍限于原生路径；本轮普通名称验证使用Delete／Undo而非导入Undo，不把此旧限制改成已修。[原生验证](../../build/pmd-plugin-names-20261124/native-final/verification.json) · [真实 MME 控件](../../build/pmd-plugin-names-20261124/mme-final/verification.json)
+
+当前[原生名称批次](facade-native-names.md)使用唯一scene1.0表96字节的readName，旧EXE名称导出已退休。Facade将稳定引用名称投影为宽字符串，DXFX12材质窗口也不再通过低32位对象号找名称。[ordinary-names-06](../../build/facade-native-names-20261202/ordinary-names-06/report.json)在真实原版MME、免清单及非输入桌面通过主／备／UI×RAW／DISPLAY、删除与两次恢复、PMM重开和实际Ogawa旁车生成的额外 `baked:3`，正常退出。模型与7个具名元素ID保留、代次1→3→5→6→7；3210是含重试的累计断言。该通过不等于自动翻译字典、完整原始名称字段、唯一alias或虚拟backing已完成。
+
+**旧MME非ACP模型文件名的删除历史P0仍未修复。** [05](../../build/facade-native-names-20261202/ordinary-names-05/report.json)名称阶段通过，但历史capture对象路径mismatch拒绝删除，不是UI helper问题；06仅改ASCII文件名，[回执](../../build/facade-native-names-20261202/filename-scope-receipt.json)证明PMX所有Unicode／emoji长名及空槽字节完全相同。窄转码机制仅为源码推断，旧scratch已回收，未观察到当时实际空字符串输出。02／03旧narrow guard失败及04传统导入Undo不可用也保留；不能以06通过宣布这些路径已修复。该模型路径问题与先前Unicode效果文件保存的独立验收分开记录。
 
 验收要求：改名EXE/子目录/移动安装、EMM保存重开、材质/Toon/阴影/离屏/重载；只声明实际已验证版本；未知版本不得冒充支持。
 

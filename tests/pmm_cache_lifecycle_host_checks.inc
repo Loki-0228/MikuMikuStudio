@@ -201,9 +201,9 @@ void CacheHostCases(const fs::path& v1,const fs::path& v2,const mdl::CameraKey& 
     Check(DeleteProbe()==ERROR_SHARING_VIOLATION,"partial reset retains manager protection");
     Check(ResetAppState(app) && events.reset==1 && DeleteProbe()==ERROR_SUCCESS,"full reset releases protection in the live process");
 
-    Normal(v2,camera,light); Current(v2,true);
     const auto missing=directory/L"cache-abort-v2.pmm";
     WriteMissingV2(missing);
+    Normal(v2,camera,light); Current(v2,true);
     V2RelocationDialogs abort{{{ProjectModelIssue::MissingFile,L"missing",2,{}}}};
     v2Relocation=&abort;
     events={};firstUseAfterReset=true;

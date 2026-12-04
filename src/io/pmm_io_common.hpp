@@ -208,7 +208,7 @@ inline void DiscardPmmDisplayKey(int fd, std::int32_t ikCount,
                                  std::int32_t rigidBodyCount) {
     std::uint32_t ignoredLink = 0;
     std::uint8_t ignoredFlag = 0;
-    Rd(fd, &ignoredLink, 4);
+    ReadFrame(fd, ignoredLink);
     Rd(fd, &ignoredLink, 4);
     Rd(fd, &ignoredLink, 4);
     Rd(fd, &ignoredFlag, 1);

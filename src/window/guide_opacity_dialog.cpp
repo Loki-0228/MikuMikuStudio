@@ -1,4 +1,5 @@
 #include "mikumikustudio/viewport_corner_settings.hpp"
+#include "mikumikustudio/frame_presentation.hpp"
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/ui_translation.hpp"
 #include <commctrl.h>
@@ -66,6 +67,9 @@ INT_PTR CALLBACK OpacityProc(HWND dialog, UINT message, WPARAM wParam, LPARAM lP
         PreviewGuideOpacity(state->initial);
         if (HWND window = state->app->MainWindow())
             InvalidateRect(window, nullptr, FALSE);
+        if (HWND floating = state->app->FloatingWindow())
+            InvalidateRect(floating, nullptr, FALSE);
+        PresentViewportPreview(state->app);
         EndDialog(dialog, IDCANCEL);
         return TRUE;
     }
@@ -107,6 +111,9 @@ INT_PTR CALLBACK OpacityProc(HWND dialog, UINT message, WPARAM wParam, LPARAM lP
     InvalidateRect(GetDlgItem(dialog, 104), nullptr, FALSE);
     if (HWND window = state->app->MainWindow())
         InvalidateRect(window, nullptr, FALSE);
+    if (HWND floating = state->app->FloatingWindow())
+        InvalidateRect(floating, nullptr, FALSE);
+    PresentViewportPreview(state->app);
     return TRUE;
 }
 } // namespace

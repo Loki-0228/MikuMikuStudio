@@ -50,6 +50,8 @@ public:
     // native participant joined to an explicit plugin transaction. Default
     // participants retain the existing Prepare contract.
     virtual MmsResult PrepareInitial(SharedHistory&, bool, std::unique_ptr<PreparedHistoryChange>& out) { return Prepare(true, out); }
+    // Ordinary timeline records may only be traversed from their owning selection and cursor.
+    virtual bool MatchesCurrentTimeline() const noexcept { return true; }
     virtual uint64_t RetainedBytes() const noexcept = 0;
     // Metadata-only participants may opt out. Unknown native and plugin
     // changes retain the conservative physics invalidation policy.
@@ -180,7 +182,8 @@ public:
     // On any failure the caller must restore its captured state BEFORE dropping
     // the token. Token destruction cancels the reservation, not the live edit.
     MmsResult ReserveAppliedNative(std::string label, uint64_t maximumNativeBytes,
-                                  std::unique_ptr<AppliedTransaction>&, NativeIntent = NativeIntent::ExplicitCommit);
+                                  std::unique_ptr<AppliedTransaction>&, NativeIntent = NativeIntent::ExplicitCommit,
+                                  BudgetExceeded* = nullptr);
     MmsResult PrepareAppliedNative(AppliedTransaction&, std::shared_ptr<HistoryChange>);
     MmsResult CommitAppliedNative(AppliedTransaction&) noexcept;
     // Project boundaries invalidate prepared transactions without reusing a
@@ -196,6 +199,7 @@ public:
     size_t RedoCount() const noexcept { return redo_.size(); }
     uint64_t RetainedBytes() const noexcept { return bytes_; }
     const std::string* NextLabel(bool redo) const noexcept;
+    bool NextMatchesCurrentTimeline(bool redo) const noexcept;
     // Describes the last successful publication, including undo and redo.
     bool LastPublicationRequiresPhysicsReset() const noexcept { return lastPhysicsReset_; }
     // Same thread contract as the physics accessor. Failures, cancellations and

@@ -17111,13 +17111,19 @@
       "conditions": [],
       "status": "部分实现",
       "layout_evidence": [
-        "tests/legacy_accessory_memory_checks.inc: 24 accessory fields and 7 root fields checked against external reference offsets and sizes"
+        "tests/legacy_accessory_memory_checks.inc: 24 accessory fields and 7 root fields checked against external reference offsets and sizes",
+        "tests/plugins/facade_parent_projection_tests.cpp: external reference MMDAccessoryData size 1216, follow_model 0x240 and follow_bone 0x244; 3050 codec checks include exact full before-image validation"
       ],
       "runtime_evidence": [
         "legacy_scene_geometry: both snapshot modes, slot 254, holes, aliases with built-in accessory, CPU material/texture arrays, canonical bools, source retirement and invalid extent rejection passed",
-        "build/legacy-effect-product-v7455q97/result.log: 11 actual PMM accessories read through owned snapshot ranges; existing MME and AINakawari roundtrip passed"
+        "build/legacy-effect-product-v7455q97/result.log: 11 actual PMM accessories read through owned snapshot ranges; existing MME and AINakawari roundtrip passed",
+        "build/facade-parent-write-20261201/real-positive-03/report.json: ordinary manifestless reference-header DLL plus original MME; one owned callback changes two parents through native batch, one Undo/Redo, NoOp preserves Redo, unregistered Save As/Open, model deletion/restoration and older batch replay; exact restored-key comparison permits only the independently verified parent-reference generation refresh",
+        "build/facade-parent-write-20261201/real-negative-01/report.json: only invalid_bone, invalid_parent, mixed_camera, mixed_pose and mixed_pointer cases passed; the overall report failed at a later startup step; remaining unowned/throw/unhandled passed in real-negative-03/report.json",
+        "build/facade-parent-write-20261201/host-source.log: 932 actual ordinary source-chain checks without NativePoseTestBinding; final ordinary admission fault injection was not performed",
+        "build/facade-attachment-cohort-20261201/green-final.log: 966 current-cohort read checks, original 19 and alias-only 15 allocation-failure recovery points; current aliases validated with full native identity metadata; full alias lifetime non-reuse is not implemented",
+        "build/facade-attachment-cohort-20261201/ordinary-real-01/report.json: all nine actual MME/reference-header runs passed with current Facade; ordinary raw parent write/history/save/reopen/model restoration retained; collision forcing itself is a CPU fixture only"
       ],
-      "notes": "CPU配件记录和所属材质/纹理元数据已深拷贝，重复引用保留同一快照指针；通用原生getter和受控写回未接入，完整对象契约未完成。"
+      "notes": "CPU记录及材质/纹理元数据已有独立投影；本批将拥有来源的普通回调中follow_model/follow_bone两个旧槽字段转成原生稳定对象/骨骼引用，经公开mms.scene.edit 1.0一次批次提交进入共同历史。非法、取消或混合未支持字节整批拒绝；其余字段、唯一alias和完整虚拟投影仍未完成，不能据此视为完整对象或原版插件全部兼容。旧AIN私有补丁运行记录仅为历史证据，不代表当前最小语言补丁已验收。"
     },
     {
       "id": "字段:mmp::MMDAccessoryData::mesh:5789138dc1ad",
@@ -17365,13 +17371,19 @@
       "conditions": [],
       "status": "部分实现",
       "layout_evidence": [
-        "tests/legacy_accessory_memory_checks.inc: 24 accessory fields and 7 root fields checked against external reference offsets and sizes"
+        "tests/legacy_accessory_memory_checks.inc: 24 accessory fields and 7 root fields checked against external reference offsets and sizes",
+        "tests/plugins/facade_parent_projection_tests.cpp: external reference MMDAccessoryData size 1216, follow_model 0x240 and follow_bone 0x244; 3050 codec checks include exact full before-image validation"
       ],
       "runtime_evidence": [
         "legacy_scene_geometry: both snapshot modes, slot 254, holes, aliases with built-in accessory, CPU material/texture arrays, canonical bools, source retirement and invalid extent rejection passed",
-        "build/legacy-effect-product-v7455q97/result.log: 11 actual PMM accessories read through owned snapshot ranges; existing MME and AINakawari roundtrip passed"
+        "build/legacy-effect-product-v7455q97/result.log: 11 actual PMM accessories read through owned snapshot ranges; existing MME and AINakawari roundtrip passed",
+        "build/facade-parent-write-20261201/real-positive-03/report.json: ordinary manifestless reference-header DLL plus original MME; one owned callback changes two parents through native batch, one Undo/Redo, NoOp preserves Redo, unregistered Save As/Open, model deletion/restoration and older batch replay; exact restored-key comparison permits only the independently verified parent-reference generation refresh",
+        "build/facade-parent-write-20261201/real-negative-01/report.json: only invalid_bone, invalid_parent, mixed_camera, mixed_pose and mixed_pointer cases passed; the overall report failed at a later startup step; remaining unowned/throw/unhandled passed in real-negative-03/report.json",
+        "build/facade-parent-write-20261201/host-source.log: 932 actual ordinary source-chain checks without NativePoseTestBinding; final ordinary admission fault injection was not performed",
+        "build/facade-attachment-cohort-20261201/green-final.log: 966 current-cohort read checks, original 19 and alias-only 15 allocation-failure recovery points; current aliases validated with full native identity metadata; full alias lifetime non-reuse is not implemented",
+        "build/facade-attachment-cohort-20261201/ordinary-real-01/report.json: all nine actual MME/reference-header runs passed with current Facade; ordinary raw parent write/history/save/reopen/model restoration retained; collision forcing itself is a CPU fixture only"
       ],
-      "notes": "CPU配件记录和所属材质/纹理元数据已深拷贝，重复引用保留同一快照指针；通用原生getter和受控写回未接入，完整对象契约未完成。"
+      "notes": "CPU记录及材质/纹理元数据已有独立投影；本批将拥有来源的普通回调中follow_model/follow_bone两个旧槽字段转成原生稳定对象/骨骼引用，经公开mms.scene.edit 1.0一次批次提交进入共同历史。非法、取消或混合未支持字节整批拒绝；其余字段、唯一alias和完整虚拟投影仍未完成，不能据此视为完整对象或原版插件全部兼容。旧AIN私有补丁运行记录仅为历史证据，不代表当前最小语言补丁已验收。"
     },
     {
       "id": "字段:mmp::MMDAccessoryData::follow_bone:efe9bb2f5f8f",
@@ -17383,13 +17395,19 @@
       "conditions": [],
       "status": "部分实现",
       "layout_evidence": [
-        "tests/legacy_accessory_memory_checks.inc: 24 accessory fields and 7 root fields checked against external reference offsets and sizes"
+        "tests/legacy_accessory_memory_checks.inc: 24 accessory fields and 7 root fields checked against external reference offsets and sizes",
+        "tests/plugins/facade_parent_projection_tests.cpp: external reference MMDAccessoryData size 1216, follow_model 0x240 and follow_bone 0x244; 3050 codec checks include exact full before-image validation"
       ],
       "runtime_evidence": [
         "legacy_scene_geometry: both snapshot modes, slot 254, holes, aliases with built-in accessory, CPU material/texture arrays, canonical bools, source retirement and invalid extent rejection passed",
-        "build/legacy-effect-product-v7455q97/result.log: 11 actual PMM accessories read through owned snapshot ranges; existing MME and AINakawari roundtrip passed"
+        "build/legacy-effect-product-v7455q97/result.log: 11 actual PMM accessories read through owned snapshot ranges; existing MME and AINakawari roundtrip passed",
+        "build/facade-parent-write-20261201/real-positive-03/report.json: ordinary manifestless reference-header DLL plus original MME; one owned callback changes two parents through native batch, one Undo/Redo, NoOp preserves Redo, unregistered Save As/Open, model deletion/restoration and older batch replay; exact restored-key comparison permits only the independently verified parent-reference generation refresh",
+        "build/facade-parent-write-20261201/real-negative-01/report.json: only invalid_bone, invalid_parent, mixed_camera, mixed_pose and mixed_pointer cases passed; the overall report failed at a later startup step; remaining unowned/throw/unhandled passed in real-negative-03/report.json",
+        "build/facade-parent-write-20261201/host-source.log: 932 actual ordinary source-chain checks without NativePoseTestBinding; final ordinary admission fault injection was not performed",
+        "build/facade-attachment-cohort-20261201/green-final.log: 966 current-cohort read checks, original 19 and alias-only 15 allocation-failure recovery points; current aliases validated with full native identity metadata; full alias lifetime non-reuse is not implemented",
+        "build/facade-attachment-cohort-20261201/ordinary-real-01/report.json: all nine actual MME/reference-header runs passed with current Facade; ordinary raw parent write/history/save/reopen/model restoration retained; collision forcing itself is a CPU fixture only"
       ],
-      "notes": "CPU配件记录和所属材质/纹理元数据已深拷贝，重复引用保留同一快照指针；通用原生getter和受控写回未接入，完整对象契约未完成。"
+      "notes": "CPU记录及材质/纹理元数据已有独立投影；本批将拥有来源的普通回调中follow_model/follow_bone两个旧槽字段转成原生稳定对象/骨骼引用，经公开mms.scene.edit 1.0一次批次提交进入共同历史。非法、取消或混合未支持字节整批拒绝；其余字段、唯一alias和完整虚拟投影仍未完成，不能据此视为完整对象或原版插件全部兼容。旧AIN私有补丁运行记录仅为历史证据，不代表当前最小语言补丁已验收。"
     },
     {
       "id": "字段:mmp::MMDAccessoryData::filename:06ec40d5375f",

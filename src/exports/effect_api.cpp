@@ -70,6 +70,8 @@
 #include <cstring>
 #include <cstdint>
 #include <cwchar>
+#include <new>
+#include <stdexcept>
 #include <string>
 
 #include "mikumikustudio/d3dx_dyn.hpp"
@@ -77,6 +79,8 @@
 #include "mikumikustudio/model.hpp"
 #include "mikumikustudio/effect_api.hpp"
 #include "mikumikustudio/pmm_paths.hpp"
+#include "mikumikustudio/plugin_scene.hpp"
+#include "mikumikustudio/scene_metadata_read.hpp"
 #include "mikumikustudio/runtime_log.hpp"
 #include "mikumikustudio/text_encoding.hpp"
 
@@ -125,24 +129,32 @@ void EffectFilename(MMDApp* app, char* out, const wchar_t* path) {
 // Occupied-slot counter: index counts only non-null slots, matching the
 // original `cmp (%esi); je skip / inc edi; cmp edi, arg` loops.
 
-unsigned char* ModelByIndex(MMDApp* app, int index) {  // 0x780/x64 0xBE8
+unsigned char* SourceModelByIndex(MMDApp* app, int index) {  // 0x780/x64 0xBE8
     int occupied = -1;
     for (int i = 0; i < mikumikustudio::kModelSlotCount; ++i) {
         unsigned char* slot = app->ModelSlot(i);
         if (slot != nullptr && ++occupied == index)
-            return mikumikustudio::native_mesh::RenderModel(slot);
+            return slot;
+    }
+    return nullptr;
+}
+
+unsigned char* ModelByIndex(MMDApp* app, int index) {
+    return mikumikustudio::native_mesh::RenderModel(SourceModelByIndex(app, index));
+}
+
+mikumikustudio::mdl::AccessoryRecord* SourceAcsByIndex(MMDApp* app, int index) {
+    int occupied = -1;
+    for (int i = 0; i < 0xFF; ++i) {
+        mikumikustudio::mdl::AccessoryRecord* slot = app->AccessorySlot(i);
+        if (slot != nullptr && ++occupied == index)
+            return slot;
     }
     return nullptr;
 }
 
 mikumikustudio::mdl::AccessoryRecord* AcsByIndex(MMDApp* app, int index) {
-    int occupied = -1;
-    for (int i = 0; i < 0xFF; ++i) {
-        mikumikustudio::mdl::AccessoryRecord* slot = app->AccessorySlot(i);
-        if (slot != nullptr && ++occupied == index)
-            return mikumikustudio::native_mesh::RenderAccessory(slot);
-    }
-    return nullptr;
+    return mikumikustudio::native_mesh::RenderAccessory(SourceAcsByIndex(app, index));
 }
 
 // VA 0x0042A5F0 - count occupied accessory slots (51 x 5 unrolled).
@@ -702,6 +714,15 @@ void NotifyEffectFileSave(const wchar_t* path) {
     if (notification.empty()) return;
     const auto builtin = legacy_mme_detail::builtinBridge.load();
     if (builtin && g_Block) {
+        using QueueSaveTarget = BOOL (WINAPI*)(const wchar_t*, const wchar_t*, decltype(&CheckEffectSaveScene),
+                                              std::uint64_t, std::uint64_t) noexcept;
+        if (const auto queue = reinterpret_cast<QueueSaveTarget>(GetProcAddress(builtin, "MMSQueueMmeSaveTarget"))) {
+            const auto target = pmm_paths::Effect(std::filesystem::absolute(path));
+            if (!queue(notification.c_str(), target.c_str(), CheckEffectSaveScene,
+                g_Block->SceneGeneration(), g_Block->SceneRevision()))
+                runtime_log::WritePath("PMM saved; could not queue MME save notification", path);
+            return;
+        }
         using QueueSave = BOOL (WINAPI*)(const wchar_t*, decltype(&CheckEffectSaveScene),
                                         std::uint64_t, std::uint64_t) noexcept;
         if (const auto queue = reinterpret_cast<QueueSave>(GetProcAddress(builtin, "MMSQueueMmeSaveV1"))) {
@@ -731,7 +752,7 @@ bool CanFreezeLegacyMmeAssignments(MMDApp& app) noexcept {
     if (!bridge) return false;
     using Ready = BOOL (WINAPI*)() noexcept;
     const auto ready = reinterpret_cast<Ready>(GetProcAddress(bridge, "MMSCanCaptureMmeAssignmentsV1"));
-    if (!ready || !ready()) return false;
+    if (!ready || !GetProcAddress(bridge, "MMSCaptureMmeAssignments") || !ready()) return false;
     try {
         const auto sample = plugins::LegacyMmeStatus().directory.parent_path() /
             L"save-{00000000-0000-0000-0000-000000000000}/scene.pmm";
@@ -742,7 +763,32 @@ bool CanFreezeLegacyMmeAssignments(MMDApp& app) noexcept {
 
 bool FreezeLegacyMmeAssignments(MMDApp& app, std::vector<std::uint8_t>& bytes) {
     if (!CanFreezeLegacyMmeAssignments(app)) return false;
-    constexpr DWORD limit = 16 * 1024 * 1024;
+    using Writer = HRESULT (WINAPI*)(void*, const wchar_t*);
+    using Sink = HRESULT (WINAPI*)(void*, const void*, std::uint64_t);
+    using Capture = HRESULT (WINAPI*)(const wchar_t*, Writer, void*, Sink, void*) noexcept;
+    const auto bridge = legacy_mme_detail::builtinBridge.load();
+    const auto capture = bridge ? reinterpret_cast<Capture>(GetProcAddress(bridge, "MMSCaptureMmeAssignments")) : nullptr;
+    if (!capture) return false;
+    struct CapturedBytes {
+        std::vector<std::uint8_t> value;
+        bool received = false;
+        static HRESULT WINAPI Write(void*, const wchar_t* path) noexcept {
+            return plugins::WriteLegacyMmeAssignments(path) ? S_OK : E_FAIL;
+        }
+        static HRESULT WINAPI Accept(void* context, const void* data, std::uint64_t size) noexcept {
+            if (!context || !data || !size || size > 16u * 1024u * 1024u) return E_INVALIDARG;
+            auto& result = *static_cast<CapturedBytes*>(context);
+            if (result.received) return E_UNEXPECTED;
+            try {
+                const auto* first = static_cast<const std::uint8_t*>(data);
+                std::vector<std::uint8_t> staged(first, first + static_cast<std::size_t>(size));
+                result.value.swap(staged);
+                result.received = true;
+                return S_OK;
+            } catch (const std::bad_alloc&) { return E_OUTOFMEMORY; }
+              catch (...) { return E_FAIL; }
+        }
+    } captured;
     GUID id{};
     wchar_t guid[39]{};
     if (FAILED(CoCreateGuid(&id)) || !StringFromGUID2(id, guid, ARRAYSIZE(guid))) return false;
@@ -756,24 +802,14 @@ bool FreezeLegacyMmeAssignments(MMDApp& app, std::vector<std::uint8_t>& bytes) {
     struct Scratch {
         const std::filesystem::path& directory;
         const std::filesystem::path& file;
-        HANDLE handle = INVALID_HANDLE_VALUE;
         ~Scratch() {
-            if (handle != INVALID_HANDLE_VALUE) CloseHandle(handle);
             DeleteFileW(file.c_str());
             RemoveDirectoryW(directory.c_str());
         }
     } scratch{directory, emm};
-    if (!plugins::WriteLegacyMmeAssignments(pmm.c_str())) return false;
-    scratch.handle = CreateFileW(emm.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
-        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
-    BY_HANDLE_FILE_INFORMATION info{};
-    if (scratch.handle == INVALID_HANDLE_VALUE || !GetFileInformationByHandle(scratch.handle, &info) ||
-        (info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) ||
-        info.nFileSizeHigh || info.nFileSizeLow == 0 || info.nFileSizeLow > limit) return false;
-    std::vector<std::uint8_t> buffer(info.nFileSizeLow);
-    DWORD read = 0;
-    if (!ReadFile(scratch.handle, buffer.data(), info.nFileSizeLow, &read, nullptr) || read != info.nFileSizeLow) return false;
-    bytes.swap(buffer);
+    if (capture(pmm.c_str(), &CapturedBytes::Write, nullptr, &CapturedBytes::Accept, &captured) != S_OK ||
+        !captured.received) return false;
+    bytes.swap(captured.value);
     return true;
 }
 
@@ -1262,6 +1298,28 @@ extern "C" __declspec(dllexport) BOOL __cdecl MMSUsesBakedLegacyGeometry() {
     return app && mikumikustudio::native_mesh::UsesCapturedLegacyGeometry(app->ActiveRenderObject());
 }
 
+// The Facade assigns the legacy number. Identity follows the editor source
+// slot even while an Ogawa render proxy supplies the resource and backing.
+extern "C" __declspec(dllexport) MmsResult MMS_CALL MMSLegacyObjectRefAt(
+    std::uint32_t kind, int index, MmsObjectRef* out) noexcept {
+    if (!out || index < 0 || (kind != MMS_OBJECT_MODEL && kind != MMS_OBJECT_ACCESSORY))
+        return MMS_E_ARGUMENT;
+    auto* app = mikumikustudio::g_Block;
+    if (!app || !app->MainWindow()) return MMS_E_NOT_READY;
+    if (GetWindowThreadProcessId(app->MainWindow(), nullptr) != GetCurrentThreadId()) return MMS_E_THREAD;
+    if (app->sceneRecoveryPending || ((!app->WindowLayoutReady() || app->SceneMutationInProgress()) &&
+        !mikumikustudio::SceneMetadataReadAllowed(app))) return MMS_E_NOT_READY;
+    const void* source = kind == MMS_OBJECT_MODEL
+        ? static_cast<const void*>(SourceModelByIndex(app, index)) : SourceAcsByIndex(app, index);
+    if (!source) return MMS_E_NOT_FOUND;
+    try {
+        *out = mikumikustudio::plugins::SceneObjectIdentity(source);
+        return MMS_OK;
+    } catch (const std::bad_alloc&) { return MMS_E_MEMORY; }
+      catch (const std::invalid_argument&) { return MMS_E_STALE; }
+      catch (...) { return MMS_E_FAILED; }
+}
+
 extern "C" __declspec(dllexport) void* __cdecl MMSLegacyObjectBacking(
     int kind, int index, const wchar_t** path, IUnknown** resource) {
     if (path) *path = nullptr;
@@ -1282,90 +1340,4 @@ extern "C" __declspec(dllexport) void* __cdecl MMSLegacyObjectBacking(
     if (path) *path = accessory->sourcePath;
     if (resource) *resource = static_cast<IUnknown*>(accessory->mesh);
     return accessory;
-}
-extern "C" __declspec(dllexport) BOOL __cdecl MMSLegacyAccessoryAttachment(
-    std::uint64_t id, std::uint64_t* modelId, int* bone) {
-    if (!modelId || !bone) return FALSE;
-    *modelId = 0; *bone = -1;
-    auto* app = mikumikustudio::g_Block;
-    if (!app || id == 0 || id > UINT32_MAX) return FALSE;
-    for (int i = 0; i < CountAcs(app); ++i) {
-        auto* accessory = AcsByIndex(app, i);
-        if (static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(accessory)) != id) continue;
-        const int parent = accessory->parentModel;
-        if (parent < 0 || parent >= mikumikustudio::kModelSlotCount) return FALSE;
-        auto* base = mikumikustudio::native_mesh::RenderModel(app->ModelSlot(parent));
-        if (!base || accessory->parentBone < 0 ||
-            static_cast<std::uint32_t>(accessory->parentBone) >= mikumikustudio::mdl::Mdl(base)->boneCount) return FALSE;
-        *modelId = static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(base));
-        *bone = accessory->parentBone;
-        return TRUE;
-    }
-    return FALSE;
-}
-
-extern "C" __declspec(dllexport) std::uint32_t __cdecl MMSGetModelNameW(
-    std::uint32_t id, std::uint32_t kind, std::uint32_t index,
-    std::uint32_t language, std::uint32_t display, wchar_t* output, std::uint32_t capacity) {
-    using namespace mikumikustudio;
-    if (output && capacity) output[0] = 0;
-    auto* app = g_Block;
-    if (!app || !id || kind > 2 || language > 2 || display > 1 || app->SceneMutationInProgress() ||
-        (app->MainWindow() && GetWindowThreadProcessId(app->MainWindow(), nullptr) != GetCurrentThreadId())) return 0;
-    try {
-        const mdl::ModelRecord* model = nullptr;
-        for (unsigned slot = 0; slot < kModelSlotCount; ++slot) {
-            auto* source = app->ModelSlot(slot);
-            if (!source) continue;
-            auto* rendered = native_mesh::RenderModel(source);
-            if (std::uint32_t(reinterpret_cast<std::uintptr_t>(rendered)) != id) continue;
-            if (model) return 0; // A truncated legacy ID collision is ambiguous.
-            model = mdl::Mdl(source);
-        }
-        const mdl::AccessoryRecord* accessory = nullptr;
-        if (kind == 2) {
-            for (unsigned slot = 0; slot < 255; ++slot) {
-                auto* source = app->AccessorySlot(slot);
-                if (!source) continue;
-                auto* rendered = native_mesh::RenderAccessory(source);
-                if (std::uint32_t(reinterpret_cast<std::uintptr_t>(rendered)) != id) continue;
-                if (model || accessory) return 0;
-                accessory = source;
-            }
-        }
-        if (!model && !accessory) return 0;
-        const bool english = language == 2 ? UiUsesEnglishNames(app->EnglishUI()) : language != 0;
-        std::wstring text;
-        if (kind == 0) {
-            if (!model->boneTable || index >= model->boneCount) return 0;
-            text = display ? text_encoding::BoneLabel(model->boneTable[index], english)
-                           : text_encoding::BoneName(model->boneTable[index], english);
-        } else if (kind == 1) {
-            if (!model->morphs || index >= model->morphCount) return 0;
-            text = display ? text_encoding::MorphLabel(model->morphs[index], english)
-                           : text_encoding::MorphName(model->morphs[index], english);
-        } else {
-            if (const auto* generated = native_mesh::MaterialName(id, int(index), english)) {
-                const std::wstring preferred = generated;
-                const auto* other = native_mesh::MaterialName(id, int(index), !english);
-                const std::wstring alternate = other ? other : L"";
-                text = display ? text_encoding::MaterialTextLabel(english ? alternate : preferred,
-                    english ? preferred : alternate, english) : preferred;
-            }
-            else if (accessory) {
-                const auto names = mesh_bake_cache::ImportedMaterialNames(accessory);
-                if (!names || index >= names->size() || (*names)[index].empty()) return 0;
-                const auto& name = (*names)[index];
-                text = display ? text_encoding::MaterialTextLabel(name, L"", english) : name;
-            } else {
-                if (index >= model->materialCount) return 0;
-                text = display ? text_encoding::MaterialLabel(*model, index, english)
-                               : text_encoding::MaterialName(*model, index, english);
-            }
-        }
-        if (text.size() >= UINT32_MAX) return 0;
-        const auto required = std::uint32_t(text.size() + 1);
-        if (output && capacity >= required) std::memcpy(output, text.c_str(), required * sizeof(wchar_t));
-        return required;
-    } catch (...) { return 0; }
 }

@@ -3,10 +3,12 @@
 #include "mikumikustudio/bone_key_pool.hpp"
 #include "mikumikustudio/key_pool.hpp"
 #include "mikumikustudio/plugin_scene.hpp"
+#include "mikumikustudio/plugin_runtime.hpp"
 #include "mikumikustudio/panel_controls.hpp"
 #include "mikumikustudio/negative_frames.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
 #include "native_pose_scope.hpp"
+#include "history_runtime.hpp"
 #include "native_history_commands.hpp"
 #include "native_global_key_delete.hpp"
 #include "native_display_keys.hpp"
@@ -118,9 +120,14 @@ struct Environment {
             reinterpret_cast<void*>(&Message), nullptr) == MH_OK && MH_EnableHook(reinterpret_cast<void*>(&MessageBoxW)) == MH_OK,
             "capture unexpected startup dialogs");
         live = app.get();
+        // This fixture supplies synthetic scene storage, but its Facade uses
+        // the same native service client lifecycle as the ordinary host.
+        app->WindowLayoutReady() = 1;
+        plugins::Initialize(app.get());
+        Check(plugins::NativeHistory(app.get()) != nullptr, "initialize native services for the legacy fixture");
     }
     ~Environment() {
-        legacy_mmd_plugin::Stop(); live = nullptr; history.Reset();
+        legacy_mmd_plugin::Stop(); plugins::Shutdown(); live = nullptr; history.Reset();
         app->ModelSlot(1) = nullptr; ForgetSceneObject(model.get()); mdl::BoneKeyPoolDestroy(model->boneKeys);
         mdl::MorphKeyPoolDestroy(model->morphKeys);mdl::KeyPoolDestroy(model->displayKeys);
         mdl::KeyPoolDestroy(app->LightKeys()); app->LightKeys() = nullptr;

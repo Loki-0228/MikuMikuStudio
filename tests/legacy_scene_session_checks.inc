@@ -1,4 +1,27 @@
 // Included after the scene fixtures; compiled against the actual reference SDK.
+// Synthetic layouts deliberately do not initialize a Manager or native Facade
+// client. Keep their capture explicit instead of weakening production service
+// requirements when a real plugin has not completed its native lifecycle.
+LegacySceneSession::Capture SyntheticSessionCapture(MMDApp& app) {
+    return [&app] {
+        LegacyMemoryCapacities caps;
+        for (unsigned slot = 0; slot < kModelSlotCount; ++slot) {
+            if (const auto* model = mdl::Mdl(app.ModelSlot(slot)))
+                caps.models[slot] = {mdl::BoneKeyCapacity(*model), mdl::MorphKeyCapacity(*model),
+                    mdl::KeyPoolCapacity(model->displayKeys), mdl::BoneKeyPoolIdentity(model->boneKeys),
+                    mdl::MorphKeyPoolIdentity(model->morphKeys)};
+            caps.accessories[slot] = mdl::KeyPoolCapacity(app.AccessoryKeyTracks()[slot]);
+        }
+        caps.camera = mdl::KeyPoolCapacity(app.CameraKeys());
+        caps.light = mdl::KeyPoolCapacity(static_cast<mdl::LightKey*>(app.state.lightKeyTrack));
+        caps.lightIdentity = mdl::KeyPoolIdentity(app.LightKeys());
+        caps.shadow = mdl::KeyPoolCapacity(static_cast<mdl::SelfShadowKey*>(app.state.selfShadowKeyTrack));
+        caps.gravity = mdl::KeyPoolCapacity(static_cast<mdl::GravityKey*>(app.state.gravityKeyTrack));
+        return std::make_unique<LegacySceneMemory>(app.state, caps, app.SceneGeneration(), app.SceneRevision(),
+            true, &app.SceneLight(), true);
+    };
+}
+
 void SessionMeshes(const wchar_t* fixturePath) {
     Scene f;
     struct Resources {
@@ -40,7 +63,7 @@ void SessionMeshes(const wchar_t* fixturePath) {
         ~Attachment() { app.state.objectSlots[0] = nullptr; }
     } attachment(*f.app);
     attachment.record.mesh = resources.mesh;
-    LegacySceneSession session(*f.app, f.history);
+    LegacySceneSession session(*f.app, f.history, SyntheticSessionCapture(*f.app));
     struct ReferenceModule { HMODULE handle; ~ReferenceModule() { if (handle) FreeLibrary(handle); } } reference{LoadLibraryW(fixturePath)};
     Check(reference.handle != nullptr, "load reference mesh DLL");
     const auto readMesh = reinterpret_cast<void*(*)(unsigned)>(GetProcAddress(reference.handle, "ReferenceAccessoryMesh"));
@@ -88,7 +111,7 @@ void SessionDll(const wchar_t* firstPath, const wchar_t* secondPath) {
     const auto write = reinterpret_cast<bool(*)(unsigned, unsigned, const float*, int)>(GetProcAddress(first.handle, "ReferenceWriteBone"));
     const auto writePeer = reinterpret_cast<bool(*)(const float*)>(GetProcAddress(second.handle, "ReferenceWriteCamera"));
     Check(root && peer && write && writePeer, "session reference exports");
-    LegacySceneSession session(*f.app, f.history);
+    LegacySceneSession session(*f.app, f.history, SyntheticSessionCapture(*f.app));
     LegacyMainDataBinding a(first.handle), b(second.handle);
     a.SetResolver([&] { return session.Acquire(); }); b.SetResolver([&] { return session.Acquire(); });
     Check(!root() && !peer(), "getter was open outside callback");
@@ -127,7 +150,7 @@ void SessionDll(const wchar_t* firstPath, const wchar_t* secondPath) {
 }
 void SessionCancellation() {
     for (int kind = 0; kind < 6; ++kind) {
-        BoneScene f; LegacySceneSession session(*f.app, f.history);
+        BoneScene f; LegacySceneSession session(*f.app, f.history, SyntheticSessionCapture(*f.app));
         Check(session.Begin() == MMS_OK, "cancellation begin");
         auto owner = session.Acquire(); Check(bool(owner), "cancellation acquire");
         auto* root = static_cast<Reference*>(owner.get()); root->camera_pos.x = 9;
@@ -148,7 +171,7 @@ void SessionCancellation() {
         }
         Check(session.Retire(), "drained session retirement retry");
     }
-    BoneScene f; LegacySceneSession session(*f.app, f.history);
+    BoneScene f; LegacySceneSession session(*f.app, f.history, SyntheticSessionCapture(*f.app));
     Check(session.Begin() == MMS_OK, "foreign-thread session fixture");
     MmsResult begin = MMS_OK, end = MMS_OK; bool retired = true, acquired = true;
     std::thread worker([&] { begin = session.Begin(); end = session.End().result; retired = session.Retire(); acquired = bool(session.Acquire()); });
@@ -158,7 +181,7 @@ void SessionCancellation() {
     static_cast<Reference*>(owner.get())->camera_pos.x = 42;
     Check(session.Begin() == MMS_E_STALE && f.Unchanged(), "unscoped cached-pointer write was silently consumed");
     Check(session.Retire(), "unscoped-edit retirement");
-    BoneScene busy; LegacySceneSession gated(*busy.app, busy.history);
+    BoneScene busy; LegacySceneSession gated(*busy.app, busy.history, SyntheticSessionCapture(*busy.app));
     busy.app->sceneRecoveryPending = true;
     Check(gated.Begin() == MMS_E_BUSY && !SceneCloseBlocked(*busy.app), "recovery scene admitted to callback session");
     busy.app->sceneRecoveryPending = false;
@@ -186,7 +209,7 @@ void SessionFailureRecovery() {
     for (const auto mode : {SharedHistory::RecordingMode::AllOperations, SharedHistory::RecordingMode::ExplicitOnly})
         for (const auto intent : {SharedHistory::NativeIntent::Adjustment, SharedHistory::NativeIntent::ExplicitCommit}) {
             BoneScene policy; Check(policy.history.SetMode(mode) == MMS_OK, "session recording mode");
-            LegacySceneSession session(*policy.app, policy.history);
+            LegacySceneSession session(*policy.app, policy.history, SyntheticSessionCapture(*policy.app));
             Check(session.Begin(intent) == MMS_OK, "session recording intent");
             auto owner = session.Acquire(); Check(bool(owner), "session recording acquire");
             static_cast<Reference*>(owner.get())->camera_pos.x = 9;
@@ -244,7 +267,7 @@ void SessionFailureRecovery() {
             return MMS_OK;
         });
         NativePoseTestBinding binding(*gateFixture.app, journal);
-        LegacySceneSession guarded(*gateFixture.app, journal); retiring = &guarded;
+        LegacySceneSession guarded(*gateFixture.app, journal, SyntheticSessionCapture(*gateFixture.app)); retiring = &guarded;
         Check(guarded.Begin() == MMS_OK, "guarded session begin");
         auto lease = guarded.Acquire(); Check(bool(lease), "guarded session acquire");
         static_cast<Reference*>(lease.get())->camera_pos.x = 17;
@@ -261,7 +284,7 @@ void SessionFailureRecovery() {
         BoneScene allocation; StorageStore storage; int gates = 0;
         SharedHistory journal(storage, [&] { if (++gates == 3) failAfter = 0; return MMS_OK; });
         NativePoseTestBinding binding(*allocation.app, journal);
-        LegacySceneSession noAlloc(*allocation.app, journal);
+        LegacySceneSession noAlloc(*allocation.app, journal, SyntheticSessionCapture(*allocation.app));
         Check(noAlloc.Begin() == MMS_OK, "no-allocation publication begin");
         auto lease = noAlloc.Acquire(); Check(bool(lease), "no-allocation publication acquire");
         static_cast<Reference*>(lease.get())->camera_pos.x = 27;

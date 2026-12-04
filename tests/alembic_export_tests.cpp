@@ -1,6 +1,10 @@
 // MAINTENANCE: integration regression; hidden real renderer and Ogawa roundtrip.
 #define NOMINMAX
 #include "mikumikustudio/alembic_export.hpp"
+#include "mikumikustudio/d3d12_native.hpp"
+#include "mikumikustudio/mme_render_startup.hpp"
+#include "mikumikustudio/plugin_runtime.hpp"
+#include "mikumikustudio/processor_settings.hpp"
 #include "mikumikustudio/mmv4mms.hpp"
 #include "mikumikustudio/accessory_import.hpp"
 #include "mikumikustudio/d3dx_mesh.hpp"
@@ -13,6 +17,7 @@
 #include "mikumikustudio/effect_api.hpp"
 #include "mikumikustudio/bone_scale.hpp"
 #include "mikumikustudio/mesh_bake_cache.hpp"
+#include "../src/io/mesh_bake_replay.hpp"
 #include "mikumikustudio/image_sequence_export.hpp"
 #include "mikumikustudio/recording_output_path.hpp"
 #include "mikumikustudio/physics_bake.hpp"
@@ -43,6 +48,10 @@
 #include <CommCtrl.h>
 #include <shlobj.h>
 using namespace mikumikustudio;
+extern "C" {
+__declspec(dllexport) DWORD NvOptimusEnablement = 1;
+__declspec(dllexport) DWORD AmdPowerXpressRequestHighPerformance = 1;
+}
 namespace mikumikustudio { LRESULT CALLBACK EditSubclassProc(HWND,UINT,WPARAM,LPARAM); }
 namespace Abc=Alembic::Abc;
 namespace Geom=Alembic::AbcGeom;
@@ -754,6 +763,14 @@ int wmain(int argc,wchar_t** argv){
     if(isolatedStorage)storage=std::make_unique<bake_storage::Environment>(out);
     uiOutput=out;
     const bool mme=mode==L"mme"||mode==L"combined",mmv=mode==L"combined",varying=mode==L"varying",extra=mode==L"extra"||varying;
+    const bool dx12BakeMode=mode==L"dx12-bake"||mode==L"dx12-dxfx";
+    if(dx12BakeMode){
+        std::wstring procError;
+        Check(processor::Initialize(procError),"initialize processor policy for DX12 bake test");
+        plugins::SelectMmeRenderBackend(true);
+        if(GetEnvironmentVariableW(L"MMS_TEST_DX12_WARP",nullptr,0))EnableD3D12Cpu(true);
+        EnableD3D12Native(true,true);
+    }
     auto hide=SetWindowsHookExW(WH_CBT,Hidden,nullptr,GetCurrentThreadId());auto dialogs=SetWindowsHookExW(WH_CALLWNDPROCRET,Dialogs,nullptr,GetCurrentThreadId());_putenv_s("MMV_TEST_MODE",varying?"varying":extra?"extra":"identity");
     auto* app=new MMDApp;g_Block=app;app->state=MMDAppState{};app->InitDefaults();
     Check(InitMainWindowAndD3D(app,GetModuleHandleW(nullptr),SW_HIDE),"hidden renderer initialization");
@@ -815,6 +832,169 @@ int wmain(int argc,wchar_t** argv){
         Check(unexpectedDialogs==0,"cloth bake requires no unexpected modal dialogs");
         ShutdownCleanup(app);g_Block=nullptr;delete app;UnhookWindowsHookEx(hide);UnhookWindowsHookEx(dialogs);
         std::puts("PASS: cloth bake through the dialog, project reload and playback");return 0;
+    }
+    if(mode==L"dx12-bake"||mode==L"dx12-dxfx"){
+        const auto modelPath=out/L"triangle.pmx";Fixture(modelPath);
+        LoadModelFile(app,modelPath.c_str(),false);
+        auto* raw=app->ModelSlot(0);Check(raw!=nullptr,"load DX12 triangle fixture");auto& m=*mdl::Mdl(raw);
+        auto& key=m.boneKeys[1];key=m.boneKeys[0];key.frame=2;key.position[0]=2;key.previous=0;key.next=0;key.allocated=1;
+        m.boneKeys[0].next=1;m.maxFrame=2;
+        Frame(*app);
+        if(!D3D12NativeEligible(app))std::printf("D3D12NativeStatus=%s\n",D3D12NativeStatus());
+        Check(D3D12NativeEligible(app),"DX12 native viewport is eligible for bake test");
+        Check(plugins::HasDx12MaterialSelectors(),"DX12 material selector plugin is loaded");
+
+        if(mode==L"dx12-bake"){
+            auto* probeModule=GetModuleHandleW(L"dx12_bake_probe.dll");
+            Check(probeModule!=nullptr,"dx12_bake_probe.dll is loaded");
+            using SelectCountFn=uint32_t(__cdecl*)(int);
+            auto selectCount=reinterpret_cast<SelectCountFn>(GetProcAddress(probeModule,"MmsDx12BakeProbeSelectCount"));
+            Check(selectCount!=nullptr,"resolve MmsDx12BakeProbeSelectCount");
+
+            // 1. Native baseline (plugin returns NOT_FOUND).
+            _putenv_s("MMS_DX12_BAKE_PROBE_MODE","none");
+            alembic_export::Options opts;opts.firstFrame=0;opts.lastFrame=2;opts.writeAbc=true;opts.bakeIntoProject=false;
+            const auto baselinePath=out/L"dx12-baseline.abc";
+            auto baseRes=alembic_export::Export(*app,baselinePath,opts);
+            Check(baseRes.success,("DX12 baseline export succeeds with material plugin loaded: "+baseRes.error).c_str());
+            const auto baseline=Read(baselinePath,3,0,1.0/30.0);
+
+            // 2. PS-only shader: geometry unchanged -> native mesh kept, DX12 replay stays active, plugin still shades.
+            _putenv_s("MMS_DX12_BAKE_PROBE_MODE","ps_only");
+            opts.writeAbc=true;opts.bakeIntoProject=true;
+            const auto psPath=out/L"dx12-ps-only.abc";
+            auto psRes=alembic_export::Export(*app,psPath,opts);
+            Check(psRes.success&&psRes.baked,"DX12 PS-only project bake succeeds");
+            Same(Read(psPath,3,0,1.0/30.0),baseline,"DX12 PS-only bake preserves exact native geometry");
+            mesh_bake_cache::EntryInfo psInfo;
+            Check(mesh_bake_cache::Info(raw,psInfo)&&!psInfo.includesLegacyGeometry,"PS-only bake does not mark legacy geometry");
+            Check(mesh_bake_cache::SupportsNativeMeshReplay()&&D3D12NativeEligible(app),"PS-only bake stays on DX12 native replay");
+            selectCount(1);
+            Frame(*app);
+            Check(selectCount(0)>0,"PS-only bake keeps calling DX12 material plugin for shading");
+            native_mesh::ClearMeshBake(app,false);
+
+            // 3. Custom VS vertex deformation (+3.0, +1.5, 0.0): ABC & project bake capture deformation; replay stays DX12 & skips double deform.
+            _putenv_s("MMS_DX12_BAKE_PROBE_MODE","vs_deform");
+            opts.writeAbc=true;opts.bakeIntoProject=false;
+            const auto vsAbc=out/L"dx12-vs-deform.abc";
+            auto vsAbcRes=alembic_export::Export(*app,vsAbc,opts);
+            Check(vsAbcRes.success,"DX12 VS-deform ABC export succeeds");
+            const auto deformed=Read(vsAbc,3,0,1.0/30.0);
+            for(int s=0;s<3;++s){
+                Check(deformed[s].positions.size()==baseline[s].positions.size(),"DX12 deformed vertex count");
+                for(size_t i=0;i<baseline[s].positions.size();++i){
+                    const auto d=deformed[s].positions[i]-baseline[s].positions[i];
+                    Check(std::abs(d.x-3.f)<1e-2f&&std::abs(d.y-1.5f)<1e-2f&&std::abs(d.z)<1e-2f,
+                          "DX12 stream-output readback matches exact VS deformation");
+                }
+            }
+
+            // 3b. Partial filter on VS-deforming object must be refused cleanly.
+            {
+                alembic_export::Options partialOpts=opts;
+                partialOpts.writeAbc=false;partialOpts.bakeIntoProject=true;partialOpts.explicitSelection=true;
+                alembic_export::Selection sel;sel.slot=0;sel.vertices={0};partialOpts.selection={sel};
+                auto partialRes=alembic_export::Export(*app,{},partialOpts);
+                Check(!partialRes.success&&partialRes.error.find("Select complete objects")!=std::string::npos,
+                      "partial project bake of VS-deforming DX12 object is refused");
+                Check(mesh_bake_cache::Empty(),"refused partial bake leaves cache empty");
+            }
+
+            // 3c. Complete project bake of VS-deforming object: stays DX12, skips double deform in range, resumes outside range.
+            opts.writeAbc=false;opts.bakeIntoProject=true;
+            auto vsBakeRes=alembic_export::Export(*app,{},opts);
+            Check(vsBakeRes.success&&vsBakeRes.baked,"DX12 VS-deform project bake succeeds");
+            mesh_bake_cache::EntryInfo vsInfo;
+            Check(mesh_bake_cache::Info(raw,vsInfo)&&vsInfo.includesLegacyGeometry,"VS-deform bake marks captured effect geometry");
+            Check(mesh_bake_cache::SupportsNativeMeshReplay()&&D3D12NativeEligible(app),"VS-deform 1:1 bake stays on DX12 native replay");
+            selectCount(1);
+            app->CurrentFrame()=1;Frame(*app);
+            Check(selectCount(0)==0,"DX12 replay skips material plugin inside baked effect range to avoid double deformation");
+
+            m.boneKeys[1].position[0]=12;
+            opts.writeAbc=true;opts.bakeIntoProject=false;
+            const auto replayAbc=out/L"dx12-vs-replay.abc";
+            auto replayRes=alembic_export::Export(*app,replayAbc,opts);
+            Check(replayRes.success,"re-exporting baked DX12 VS-deform range succeeds");
+            Same(Read(replayAbc,3,0,1.0/30.0),deformed,"baked DX12 range matches exact deformation without double deform");
+
+            alembic_export::Options afterOpts=opts;afterOpts.firstFrame=3;afterOpts.lastFrame=3;
+            const auto afterAbc=out/L"dx12-vs-after.abc";
+            auto afterRes=alembic_export::Export(*app,afterAbc,afterOpts);
+            Check(afterRes.success,"exporting outside DX12 bake range succeeds");
+            const auto after=Read(afterAbc,1,3.0/30.0,1.0/30.0);
+            Check(std::abs(after[0].positions[0].x-15.f)<.05f&&std::abs(after[0].positions[0].y-(baseline[2].positions[0].y+1.5f))<.05f,
+                  "live bone animation and live DX12 VS deformation resume outside baked range");
+            native_mesh::ClearMeshBake(app,false);m.boneKeys[1].position[0]=2;
+
+            // 4. Hidden material (0 submitted passes): no false stream-output error.
+            _putenv_s("MMS_DX12_BAKE_PROBE_MODE","hide");
+            const auto hideAbc=out/L"dx12-hide.abc";
+            auto hideRes=alembic_export::Export(*app,hideAbc,opts);
+            Check(!hideRes.success&&hideRes.error.find("No visible mesh draws were captured")!=std::string::npos,
+                  "hidden DX12 material reports no visible draws instead of stream-output error");
+
+            // 5. Plugin rejecting StreamOutput: explicit error, DX12 stays alive.
+            _putenv_s("MMS_DX12_BAKE_PROBE_MODE","reject_so");
+            auto rejectRes=alembic_export::Export(*app,out/L"dx12-reject.abc",opts);
+            Check(!rejectRes.success&&rejectRes.error.find("rejected stream-output mesh readback")!=std::string::npos,
+                  "rejecting StreamOutput produces explicit error");
+            Check(D3D12NativeEligible(app),"rejecting StreamOutput does not disable DX12 viewport");
+
+            // 6. Plugin stripping StreamOutput: explicit error, DX12 stays alive.
+            _putenv_s("MMS_DX12_BAKE_PROBE_MODE","strip_so");
+            auto stripRes=alembic_export::Export(*app,out/L"dx12-strip.abc",opts);
+            Check(!stripRes.success&&stripRes.error.find("stripped stream output")!=std::string::npos,
+                  "stripping StreamOutput produces explicit error");
+            Check(D3D12NativeEligible(app),"stripping StreamOutput does not disable DX12 viewport");
+        } else {
+            // Real DXFX12.dll end-to-end test with custom VS deformation .fx
+            const auto pmm=out/L"dxfx-bake.pmm",emm=out/L"dxfx-bake.emm",fx=out/L"dxfx-offset.fx";
+            alembic_export::Options opts;opts.firstFrame=0;opts.lastFrame=2;opts.writeAbc=true;opts.bakeIntoProject=false;
+            const auto baselinePath=out/L"dxfx-baseline.abc";
+            auto baseRes=alembic_export::Export(*app,baselinePath,opts);
+            Check(baseRes.success,"DX12 + DXFX12 baseline export (no FX assigned) succeeds");
+            const auto baseline=Read(baselinePath,3,0,1.0/30.0);
+
+            wcscpy_s(app->EnvFileName(),256,pmm.c_str());
+            std::ofstream(fx)<<R"FX(float4x4 WVP:WORLDVIEWPROJECTION;
+float4 VS(float4 p:POSITION):POSITION{p.x+=3;p.y+=1.5;return mul(p,WVP);}
+float4 PS():COLOR{return float4(.8,.2,.1,1);}
+technique Main<string MMDPass="object";>{pass P{CullMode=NONE;VertexShader=compile vs_3_0 VS();PixelShader=compile ps_3_0 PS();}}
+technique MainSS<string MMDPass="object_ss";>{pass P{CullMode=NONE;VertexShader=compile vs_3_0 VS();PixelShader=compile ps_3_0 PS();}})FX";
+            std::ofstream(emm)<<"[Info]\nVersion = 3\n[Object]\nPmd1 = "<<modelPath.string()<<"\n[Effect]\nDefault = none\nPmd1 = "<<fx.string()<<"\n";
+            for(int i=0;i<3;++i)Frame(*app);
+
+            const auto fxAbc=out/L"dxfx-deform.abc";
+            auto fxRes=alembic_export::Export(*app,fxAbc,opts);
+            if(!fxRes.success)std::printf("dxfx deform error=%s\n",fxRes.error.c_str());
+            Check(fxRes.success,"DX12 + DXFX12 VS-deform ABC export succeeds");
+            const auto deformed=Read(fxAbc,3,0,1.0/30.0);
+            for(int s=0;s<3;++s){
+                Check(deformed[s].positions.size()==baseline[s].positions.size(),"DXFX12 deformed vertex count");
+                for(size_t i=0;i<baseline[s].positions.size();++i){
+                    const auto d=deformed[s].positions[i]-baseline[s].positions[i];
+                    Check(std::abs(d.x-3.f)<1e-2f&&std::abs(d.y-1.5f)<1e-2f&&std::abs(d.z)<1e-2f,
+                          "DXFX12 DX12 bake captures exact VS deformation");
+                }
+            }
+            opts.writeAbc=false;opts.bakeIntoProject=true;
+            auto bakeRes=alembic_export::Export(*app,{},opts);
+            Check(bakeRes.success&&bakeRes.baked,"DX12 + DXFX12 project bake succeeds");
+            Check(mesh_bake_cache::SupportsNativeMeshReplay()&&D3D12NativeEligible(app),"DXFX12 VS-deform bake stays in DX12 mode");
+            mdl::Mdl(raw)->boneKeys[1].position[0]=12;
+            opts.writeAbc=true;opts.bakeIntoProject=false;
+            const auto replayAbc=out/L"dxfx-replay.abc";
+            auto replayRes=alembic_export::Export(*app,replayAbc,opts);
+            Check(replayRes.success,"DXFX12 re-export baked range succeeds");
+            Same(Read(replayAbc,3,0,1.0/30.0),deformed,"DXFX12 baked replay has no double deformation");
+            native_mesh::ClearMeshBake(app,false);
+        }
+        Check(unexpectedDialogs==0,"DX12 bake requires no unexpected modal dialogs");
+        ShutdownCleanup(app);g_Block=nullptr;delete app;UnhookWindowsHookEx(hide);UnhookWindowsHookEx(dialogs);
+        std::puts(mode==L"dx12-bake"?"PASS: DX12 generic material plugin mesh readback and replay":"PASS: DX12 DXFX12 mesh readback and replay");
+        return 0;
     }
     if(mode==L"bone-vertices"){
         BoneSelectionRoundtrip(*app,out);

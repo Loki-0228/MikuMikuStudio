@@ -11,10 +11,12 @@ namespace mikumikustudio::pmm_io {
 // order. The input and its optional scope never move or allocate.
 class Input final {
     int descriptor_;
+    const wchar_t* candidate_;
     std::optional<CheckedReads> checked_;
     std::optional<ReadAhead> readAhead_;
 public:
-    explicit Input(int descriptor = -1) noexcept : descriptor_(descriptor) {}
+    explicit Input(int descriptor = -1, const wchar_t* candidate = nullptr) noexcept
+        : descriptor_(descriptor), candidate_(candidate) {}
     ~Input() noexcept { Close(); }
     Input(const Input&) = delete;
     Input& operator=(const Input&) = delete;
@@ -22,6 +24,7 @@ public:
     Input& operator=(Input&&) = delete;
 
     int Descriptor() const noexcept { return descriptor_; }
+    const wchar_t* CandidatePath() const noexcept { return candidate_; }
     bool EnableReadAhead() noexcept {
         if (descriptor_ < 0) return false;
         if (!readAhead_) readAhead_.emplace(descriptor_);

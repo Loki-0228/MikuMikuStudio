@@ -10,6 +10,7 @@
 #include "pmx_vertex_parallel.hpp"
 #include "mikumikustudio/parallel_prepare_policy.hpp"
 #include "mikumikustudio/runtime_log.hpp"
+#include "../physics/mesh_hull_source.hpp"
 #endif
 // ===========================================================================
 // VA 0x004B77E0 - LoadPMX  (original: sub_4B77E0, 32KB)
@@ -2117,6 +2118,7 @@ bool LoadPMX(unsigned char* m, D3DRenderer* sub, std::uint8_t showInfo,
         }
     }
 #if !MMD_ORIGINAL_PROFILE
+    mesh_hull_source::PrecomputeModel(&model);
     if (version == 2.1f && !pmx21::ReadSoftBodies(m, reader, textCtx.fileLength, textCtx.utf8))
         return AbortPmxLoad(reader, m);
 #endif

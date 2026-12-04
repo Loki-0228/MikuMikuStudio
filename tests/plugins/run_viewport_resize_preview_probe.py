@@ -1,4 +1,4 @@
-"""Verify the retained viewport displayed during real private-desktop resize gestures."""
+"""Verify the displayed viewport during resize on a private desktop or in a background window."""
 import argparse
 import copy
 import ctypes as c
@@ -7,9 +7,11 @@ import json
 import os
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 import tempfile
 import threading
+import time
 from typing import NamedTuple
 
 import numpy as np
@@ -19,7 +21,7 @@ from run_camera_motion_write_probe import digest, isolated_env
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from mme_display_fixtures import fixture
-from private_ui_desktop import gui_test_host, private_desktop
+from private_ui_desktop import gui_test_host, private_desktop, thread_desktop_name
 
 
 GESTURES = ('sidebar-escape', 'sidebar-capture', 'sidebar-commit', 'bottom-cancel',
@@ -211,7 +213,7 @@ def analyse(work, report):
         released.check_color(True)
 
 
-def watch_foreground(stop, foreground):
+def watch_foreground(stop, foreground, report, violation):
     # This thread starts before its caller enters the test desktop. It only
     # observes foreground PIDs on the original desktop, never activating a HWND.
     api = c.WinDLL('user32')
@@ -221,10 +223,55 @@ def watch_foreground(stop, foreground):
         pid = w.DWORD()
         if api.GetWindowThreadProcessId(api.GetForegroundWindow(), c.byref(pid)):
             foreground.add(pid.value)
+            if pid.value == report.get('pid'):
+                violation.set()
         stop.wait(.01)
 
 
-def run(host, output, backend, on12_files=None):
+def run_background(exe, pmx, work, backend, env, report, foreground, violation):
+    desktop = thread_desktop_name()
+    report['desktop'] = desktop
+    cmd = [str(exe), str(pmx), backend, desktop, '--ui-mode', 'background-noactivate']
+    startup = subprocess.STARTUPINFO()
+    startup.dwFlags = subprocess.STARTF_USESHOWWINDOW
+    # Keep initialization hidden. The child explicitly shows its main window
+    # at HWND_BOTTOM with SWP_NOACTIVATE after installing its activation guard.
+    startup.wShowWindow = 0  # SW_HIDE
+    with (work / 'host.log').open('wb') as output:
+        with subprocess.Popen(cmd, cwd=work, env=env, stdout=output, stderr=subprocess.STDOUT,
+                              stdin=subprocess.DEVNULL, startupinfo=startup,
+                              creationflags=subprocess.CREATE_NO_WINDOW) as child:
+            report['pid'] = child.pid
+            try:
+                deadline = time.monotonic() + 150
+                while child.poll() is None:
+                    if child.pid in foreground or violation.wait(.01):
+                        raise RuntimeError('test process acquired the user foreground')
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError('background test process did not exit within 150 seconds')
+            finally:
+                if child.poll() is None:
+                    child.terminate()
+                report['exitCode'] = child.wait(10)
+
+
+def run_private(exe, pmx, work, backend, env, report):
+    old = os.environ.get('MMS_TEST_TEXT_SERVICE_DIR')
+    os.environ['MMS_TEST_TEXT_SERVICE_DIR'] = str(work / 'text-service')
+    try:
+        with private_desktop() as desktop:
+            cmd = [str(exe), str(pmx), backend, desktop]
+            with gui_test_host(cmd, work, desktop, env, work / 'host.log') as child:
+                report.update(desktop=desktop, observedDesktop=child.actual_desktop, pid=child.pid)
+                report['exitCode'] = child.wait(150)
+    finally:
+        if old is None:
+            os.environ.pop('MMS_TEST_TEXT_SERVICE_DIR', None)
+        else:
+            os.environ['MMS_TEST_TEXT_SERVICE_DIR'] = old
+
+
+def run(host, output, backend, on12_files=None, ui_mode='private'):
     output.mkdir(parents=True, exist_ok=True)
     work = Path(tempfile.mkdtemp(prefix=f'viewport-resize-{backend}-', dir=output)).resolve()
     print(work, flush=True)
@@ -234,10 +281,10 @@ def run(host, output, backend, on12_files=None):
     (work / 'data').mkdir()
     env = dict(isolated_env(work), MMS_TEST_DISABLE_IME='1', MMS_UI_METRICS=str(work / 'metrics.jsonl'),
                MIKUMIKUSTUDIO_TRACE_FILE=str(work / 'runtime.log'))
-    report = dict(passed=False, backend=backend, executableSha256=digest(exe), modelSha256=digest(pmx),
+    report = dict(passed=False, backend=backend, uiMode=ui_mode, executableSha256=digest(exe), modelSha256=digest(pmx),
                   composedCaptureCalibrated=False)
-    foreground, stop = set(), threading.Event()
-    watcher = threading.Thread(target=watch_foreground, args=(stop, foreground))
+    foreground, stop, violation = set(), threading.Event(), threading.Event()
+    watcher = threading.Thread(target=watch_foreground, args=(stop, foreground, report, violation))
     watcher.start()
     try:
         if backend == 'on12':
@@ -249,24 +296,27 @@ def run(host, output, backend, on12_files=None):
                 report['on12Fixture'][destination] = dict(source=str(source), sha256=digest(path))
             (work / 'PLUGINS/LEGACY/MMEffect_x64_v037/MMEffect.ini').write_text(
                 '[System]\nSkipValidation=true\nEMMAutoSave=false\n', encoding='ascii')
-        # Supply the existing per-desktop text service so the GUI can shut down
-        # through its real shutdown path even on systems using desktop-specific IME.
-        old = os.environ.get('MMS_TEST_TEXT_SERVICE_DIR')
-        os.environ['MMS_TEST_TEXT_SERVICE_DIR'] = str(work / 'text-service')
-        try:
-            with private_desktop() as desktop:
-                cmd = [str(exe), str(pmx), backend, desktop]
-                with gui_test_host(cmd, work, desktop, env, work / 'host.log') as child:
-                    report.update(desktop=desktop, observedDesktop=child.actual_desktop, pid=child.pid)
-                    report['exitCode'] = child.wait(150)
-        finally:
-            if old is None:
-                os.environ.pop('MMS_TEST_TEXT_SERVICE_DIR', None)
-            else:
-                os.environ['MMS_TEST_TEXT_SERVICE_DIR'] = old
+        if ui_mode == 'background-noactivate':
+            run_background(exe, pmx, work, backend, env, report, foreground, violation)
+        else:
+            require(ui_mode == 'private', 'unrecognized UI mode')
+            run_private(exe, pmx, work, backend, env, report)
         log = (work / 'host.log').read_text(errors='replace')
-        require(report['observedDesktop'] == desktop and f'Verified non-input desktop: {desktop}' in log.splitlines(),
-                'parent/child non-input desktop receipts do not match')
+        desktop = report['desktop']
+        if ui_mode == 'private':
+            require(report['observedDesktop'] == desktop and f'Verified non-input desktop: {desktop}' in log.splitlines(),
+                    'parent/child non-input desktop receipts do not match')
+            report.update(actualThreadDesktopName=desktop, desktopReceivesInput=False)
+        else:
+            prefix = 'Verified background-noactivate desktop: '
+            suffix = ' UOI_IO=1 CBT=installed'
+            receipts = [line[len(prefix):-len(suffix)] for line in log.splitlines()
+                        if line.startswith(prefix) and line.endswith(suffix)]
+            require(receipts == [desktop], 'missing matching child input-desktop and CBT receipts')
+            report.update(observedDesktop=receipts[0], actualThreadDesktopName=receipts[0],
+                          desktopReceivesInput=True, noActivateGuardInstalled=True)
+            require('Verified main window: initially hidden, WS_EX_NOACTIVATE, shown at HWND_BOTTOM' in log.splitlines(),
+                    'missing background main window protection receipt')
         if backend == 'on12':
             adapters = [line.removeprefix('Verified On12 adapter: ') for line in log.splitlines()
                         if line.startswith('Verified On12 adapter: ')]
@@ -310,6 +360,7 @@ if __name__ == '__main__':
     parser.add_argument('host', type=Path)
     parser.add_argument('output', type=Path)
     parser.add_argument('--backend', choices=['dx9', 'dx12', 'on12', 'both'], default='both')
+    parser.add_argument('--ui-mode', choices=['private', 'background-noactivate'], default='private')
     parser.add_argument('--on12-plugin', type=Path, help='dx12mmepatch.dll for the private On12 fixture')
     parser.add_argument('--facade', type=Path, help='combined MMDFacade.dll for the private On12 fixture')
     parser.add_argument('--mme', type=Path, help='original MMEffect.dll for the private On12 fixture')
@@ -324,4 +375,5 @@ if __name__ == '__main__':
                 parser.error(f'--backend on12 requires an existing DLL for {option}')
             on12_files[destination] = source.resolve()
     backends = ['dx9', 'dx12'] if args.backend == 'both' else [args.backend]
-    raise SystemExit(0 if all([run(args.host.resolve(), args.output, backend, on12_files) for backend in backends]) else 1)
+    raise SystemExit(0 if all([run(args.host.resolve(), args.output, backend, on12_files, args.ui_mode)
+                               for backend in backends]) else 1)

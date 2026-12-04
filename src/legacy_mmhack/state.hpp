@@ -9,6 +9,7 @@
 #include <unordered_set>
 #include <vector>
 #include <array>
+#include "saved_path_projection.hpp"
 
 struct ID3DXEffect;
 
@@ -19,6 +20,7 @@ struct SaveNotification {
   ValidateSaveNotification validate = nullptr;
   std::uint64_t generation = 0;
   std::uint64_t revision = 0;
+  std::wstring actual_emm;
 };
 using ModelId = std::uint64_t;
 enum class ModelKind : std::uint32_t { accessory = 0, pmd = 1 };
@@ -95,10 +97,24 @@ struct State {
   const wchar_t* material_name(ModelId model, std::uint32_t index, bool alternate) const;
   void observe_file_open(const wchar_t* filename, DWORD desired_access);
   const wchar_t* take_loaded_pmm();
-  const wchar_t* take_saved_pmm();
+  const wchar_t* take_saved_pmm() noexcept;
+  HRESULT complete_saved_pmms() noexcept;
+  void cancel_saved_pmms(HRESULT reason = E_ABORT) noexcept;
+  HRESULT saved_pmm_result() const noexcept { return saved_pmm_result_; }
+  void set_native_host(bool enabled) noexcept;
+  bool native_host() const noexcept { return native_host_; }
+  DWORD native_owner_thread() const noexcept { return native_owner_thread_; }
   void record_host_output(void* output_slot, const std::wstring& filename);
   const ObjectBacking object_backing(ModelId id) const;
   IUnknown* discover_resource(ModelId id, ModelKind kind) const;
+private:
+  bool native_host_ = false;
+  DWORD native_owner_thread_ = 0;
+  std::deque<saved_path_projection::ConsumedSave> consumed_saved_pmms_;
+  std::size_t consumed_saved_bytes_ = 0;
+  HRESULT saved_pmm_result_ = S_OK;
+  bool completing_saved_pmms_ = false;
+  void saved_pmm_failed(HRESULT result) noexcept;
 };
 State& state() noexcept;
 // A separate state argument permits deterministic tests and multiple analyses.

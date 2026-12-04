@@ -1884,10 +1884,13 @@ INT_PTR CALLBACK BoneNumericInputDlgProc(HWND hDlg, UINT msg, WPARAM wParam,
             const bool quaternion=rotation_edit::QuaternionInput();
             if (draft && (!draft->ReadAngles(hDlg) || !ReadNumericDialog(hDlg, app, 3))) return TRUE;
             if (draft) { EndDialog(hDlg, IDOK); return TRUE; }
+            std::array<float, 4> original{};
+            if (quaternion) for (int i=0;i<4;++i) original[i]=app->RotationDialogTemp(3+i);
             if (ReadNumericDialog(hDlg,app,quaternion?7:6)) {
                 float q[4];for(int i=0;i<4;++i)q[i]=app->RotationDialogTemp(3+i);
+                const bool rotationChanged = quaternion && !std::equal(original.begin(), original.end(), q);
                 if(quaternion && !rotation_edit::Normalize(q)){MessageBeep(MB_ICONWARNING);return TRUE;}
-                if(quaternion)for(int i=0;i<4;++i)app->RotationDialogTemp(3+i)=q[i];
+                if(rotationChanged)for(int i=0;i<4;++i)app->RotationDialogTemp(3+i)=q[i];
                 EndDialog(hDlg, 1);
             }
         } else if (id == 2) {
@@ -2136,7 +2139,7 @@ bool TryEditBoundPoseNumeric(MMDApp* app, HWND owner) noexcept {
     static thread_local bool active = false;
     if (active) return true;
     if (!app) return false;
-    auto* history = BoundNativePoseHistory(app);
+    auto* history = app->CameraMode() ? BoundNativePoseHistory(app) : BoneCommandHistory(app);
     const bool batch = HasBoneBatch(*app);
     if (!history && !batch) return false;
     Boundary([&]() -> MmsResult {
@@ -2818,7 +2821,6 @@ void CmdViewMenu(MMDApp* app, HWND hwnd, std::uint16_t id,
             CopyDirPathW(app->DirUser(), ExtractDirFromPath(directory, fileBuf, std::size(directory)));
         }
         wcscpy_s(app->CaptureSavePath(), 0x100, fileBuf);
-        app->BeginRecordingStartAttempt();
         image_sequence::BeginStill(app, image_sequence::FormatFromPath(fileBuf), overwrite);
         D3DRenderer* locale = app->Renderer();
         const std::int32_t oldW = locale->screenWidth;   // 0x1D4E4

@@ -5,13 +5,17 @@
 #include "mikumikustudio/effect_api.hpp"
 #include "mikumikustudio/legacy_mme.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
+#include "mikumikustudio/text_encoding.hpp"
 
 namespace mikumikustudio::project_relocation {
 // Scene/load operations run on the host thread. Only the app retains a
 // published owner. Deferred users keep a weak ticket to their original scene.
 struct Owner {
     RootMappings roots;
+    std::filesystem::path projectDirectory;
     std::uint64_t generation = 0;
+    const LoadScope* inspecting = nullptr;
+    std::uint64_t revision = 0;
 };
 
 class Ticket {
@@ -29,6 +33,13 @@ public:
         return {Status::NoMatch, {}};
     }
     project_model::Reference Locate(const char* path, const std::filesystem::path& directory) const {
+#if !MMD_ORIGINAL_PROFILE
+        if (text_encoding::HasUtf8Bom(path)) {
+            if (const auto p = owner_.lock()) return project_model::Locate(path, p->projectDirectory, p->roots);
+            // An expired ticket cannot borrow a different load's directory.
+            return project_model::Locate(path, {}, RootMappings{});
+        }
+#endif
         if (const auto p = owner_.lock()) return project_model::Locate(path, directory, p->roots);
         return project_model::Locate(path, directory, RootMappings{});
     }
@@ -38,7 +49,9 @@ public:
     }
     bool Current(const MMDApp& app) const noexcept {
         const auto p = owner_.lock();
-        return p && p == app.m_relocationOwner && p->generation == app.SceneGeneration();
+        return p && p->generation == app.SceneGeneration() &&
+            (p->inspecting ? p->inspecting == app.m_relocationLoad && p->revision == app.SceneRevision()
+                           : p == app.m_relocationOwner);
     }
     bool ConfirmEffect(const MMDApp& app, std::wstring_view original, std::wstring_view loaded) const {
         const auto p = owner_.lock();
@@ -94,6 +107,7 @@ private:
 
     void Discard() noexcept {
         cache_.Fail();
+        prepared_.reset();
         if (const auto p = accepted_.owner_.lock(); p && p == app_.m_relocationOwner)
             app_.m_relocationOwner.reset();
         accepted_ = {};
@@ -114,7 +128,7 @@ public:
 
     static void StagePickerDirectory(MMDApp& app, Picker picker, const wchar_t* selected) noexcept {
         auto* scope = app.m_relocationLoad;
-        if (!scope || !scope->accepted_.Current(app)) return;
+        if (!scope || !Recoverable(app).Current(app)) return;
         ExtractDirFromPath(scope->PendingPickerDirectory(picker), selected, kPathFieldCapacity);
     }
 
@@ -140,7 +154,13 @@ public:
     }
 
     template<class Parse> bool Run(Parse parse) {
-        prepared_ = std::make_shared<Owner>(); // before irreversible replacement
+        auto prepared = std::make_shared<Owner>(); // before irreversible replacement
+#if !MMD_ORIGINAL_PROFILE
+        // Own the absolute anchor before parsing can change CWD, EnvFileName
+        // or the scene. Allocation failure leaves the old scene untouched.
+        if (cachePath_.is_absolute()) prepared->projectDirectory = cachePath_.parent_path();
+#endif
+        prepared_ = std::move(prepared);
         try {
             if (parse()) return true;
         } catch (...) {
@@ -154,12 +174,31 @@ public:
         auto* scope = app.m_relocationLoad;
         if (!scope || !scope->prepared_) return;
         scope->cache_.Accept(app, cache_manager::SceneOperation::Load);
+        scope->prepared_->inspecting = nullptr;
         scope->prepared_->generation = app.SceneGeneration();
         app.m_relocationOwner = std::move(scope->prepared_);
         scope->accepted_ = Ticket::Capture(app);
     }
     static Ticket Accepted(const MMDApp& app) noexcept {
         return app.m_relocationLoad ? app.m_relocationLoad->accepted_ : Ticket{};
+    }
+    static Ticket InspectModels(MMDApp& app) noexcept {
+        auto* scope = app.m_relocationLoad;
+        if (!scope || !scope->prepared_) return {};
+        auto& candidate = *scope->prepared_;
+        candidate.inspecting = scope;
+        candidate.generation = app.SceneGeneration();
+        candidate.revision = app.SceneRevision();
+        return Recoverable(app);
+    }
+    static Ticket Recoverable(const MMDApp& app) noexcept {
+        const auto* scope = app.m_relocationLoad;
+        if (scope && scope->prepared_ && scope->prepared_->inspecting == scope) {
+            Ticket ticket;
+            ticket.owner_ = scope->prepared_;
+            return ticket;
+        }
+        return Accepted(app);
     }
     static const wchar_t* ProjectPath(const MMDApp& app) noexcept {
         return app.m_relocationLoad ? app.m_relocationLoad->cachePath_.c_str() : L"";

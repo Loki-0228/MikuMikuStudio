@@ -327,6 +327,9 @@
     MmsResult BorrowAssetCommands(Frame& frame, MmsDx12GeometryAssetCommandsV1* out) noexcept {
         try {
             *out = {AssetCommands(frame), &frame, Frame::Retain, frame.renderSerial};
+            auto& readback = plugins::Dx12ReadbackHost::Get();
+            readback.RegisterList(Device(), generation, frame.renderSerial, out->commands, frame.assetAllocator.Get());
+            readback.GrantBorrowed(out->commands);
             return MMS_OK;
         } catch (...) { return MMS_E_FAILED; }
     }
@@ -496,7 +499,7 @@
     void RecordGeometryScript(Frame& frame, unsigned slot, ID3D12GraphicsCommandList* commands, const Draw& draw,
         D3D12_GPU_VIRTUAL_ADDRESS hostConstants, const MmsDx12GeometryScriptV1& script,
         const std::vector<MmsDx12GeometryCommandV1>& operations,
-        std::vector<ScriptBindings>& bindings) {
+        std::vector<ScriptBindings>& bindings, size_t captureDrawIndex = SIZE_MAX) {
         if (operations.empty()) return;
         for (size_t index = 0; index < operations.size(); ++index) {
             const auto& action = operations[index];
@@ -598,8 +601,19 @@
                     op == MMS_DX12_GEOMETRY_SCRIPT_DRAW_BUFFER_BLEND_FACTOR;
                 if (blendFactor) commands->OMSetBlendFactor(action.color);
                 if (op == MMS_DX12_GEOMETRY_SCRIPT_DRAW_BUFFER ||
-                    op == MMS_DX12_GEOMETRY_SCRIPT_DRAW_BUFFER_BLEND_FACTOR) commands->DrawInstanced(6, 1, 0, 0);
-                else commands->DrawIndexedInstanced(draw.count, 1, draw.first, 0, 0);
+                    op == MMS_DX12_GEOMETRY_SCRIPT_DRAW_BUFFER_BLEND_FACTOR) {
+                    if (captureDrawIndex != SIZE_MAX) UnbindMeshCaptureSlice(commands);
+                    commands->DrawInstanced(6, 1, 0, 0);
+                } else {
+                    if (captureDrawIndex != SIZE_MAX) {
+                        const auto slice = AllocateMeshCaptureSlice(commands, captureDrawIndex, 1u);
+                        BindMeshCaptureSlice(commands, slice);
+                        commands->DrawIndexedInstanced(draw.count, 1, draw.first, 0, 0);
+                        UnbindMeshCaptureSlice(commands);
+                    } else {
+                        commands->DrawIndexedInstanced(draw.count, 1, draw.first, 0, 0);
+                    }
+                }
                 if (blendFactor) {
                     constexpr float defaultBlendFactor[]{1.f, 1.f, 1.f, 1.f};
                     commands->OMSetBlendFactor(defaultBlendFactor);

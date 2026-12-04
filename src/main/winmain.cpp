@@ -1,3 +1,4 @@
+#include "../physics/startup_scene.hpp"
 #include "mikumikustudio/shortcut_settings.hpp"
 #include "mikumikustudio/autosave.hpp"
 #include "mikumikustudio/error_dialogs.hpp"
@@ -125,6 +126,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
     if (testMode && !testWindows.Select(testMode, nShowCmd)) { LocalFree(argv); return ERROR_INVALID_PARAMETER; }
     if (testWindows.hook) runtime_log::DisableErrorDialogs();
     runtime_log::Initialize();
+    startup_scene::InstallBulletAllocator();
     if (testMode) runtime_log::Write("TEST_UI mode=%ls", testMode);
     // Read the backup directory before device/window startup can fail.
     // The logger keeps its prepared default if settings cannot be read.

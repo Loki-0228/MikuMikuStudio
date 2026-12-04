@@ -453,7 +453,7 @@ bool IsNativeVertexPatch(const ObjectEntry& entry) {
         entry.source->rangeLimited && !entry.source->importedLocal &&
         entry.cutoffLayer == kNoCutoffLayer && !entry.children.empty() &&
         std::all_of(entry.children.begin(), entry.children.end(), [](const Child& child) {
-            return child.vertexPatch && !child.includesLegacyGeometry;
+            return child.vertexPatch;
         });
 }
 
@@ -462,9 +462,9 @@ bool SupportsNativeReplay(const ObjectEntry& entry) {
     if (entry.key.kind != kKindAccessory || entry.cutoffLayer != kNoCutoffLayer) return false;
     if (entry.liveSampler) return true;
     return entry.source && !entry.children.empty() &&
-        std::none_of(entry.children.begin(), entry.children.end(), [](const Child& child) {
+        (entry.source->rangeLimited || std::none_of(entry.children.begin(), entry.children.end(), [](const Child& child) {
             return child.includesLegacyGeometry;
-        });
+        }));
 }
 
 bool SupportsNativeBinding(const ObjectEntry& entry) {

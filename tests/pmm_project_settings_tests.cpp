@@ -3,6 +3,9 @@
 #if !MMD_ORIGINAL_PROFILE
 #include "../src/plugins/project_storage.hpp"
 #include "../src/plugins/native_pose_scope.hpp"
+#include "../src/plugins/history_runtime.hpp"
+#include "../src/plugins/native_history_commands.hpp"
+#include "mikumikustudio/legacy_undo_cursor.hpp"
 #include "mikumikustudio/negative_frames.hpp"
 #include <MinHook.h>
 #include <commctrl.h>
@@ -27,6 +30,7 @@
 #include <share.h>
 #include <sys/stat.h>
 #include <array>
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -48,6 +52,9 @@
 #include "mikumikustudio/model.hpp"
 #include "mikumikustudio/model_order_projection.hpp"
 #include "mikumikustudio/ui_language.hpp"
+#include "mikumikustudio/accessory_layout.hpp"
+#include "mikumikustudio/isolated_test_desktop.hpp"
+#include "../src/io/pmm_path_encoding.hpp"
 
 using namespace mikumikustudio;
 namespace ext = mikumikustudio::pmm_extension;
@@ -855,10 +862,10 @@ struct EncodingPrefix {
     std::array<char,256> path{};
     std::vector<std::string> bones,morphs;
 };
-EncodingPrefix ReadEncodingPrefix(const std::filesystem::path& path) {
+EncodingPrefix ReadEncodingPrefix(const std::filesystem::path& path, bool newPmm = false) {
     const auto bytes=EncodingFileBytes(path);
-    Check(bytes.size()>56&&std::memcmp(bytes.data(),"Polygon Movie maker 0002",24)==0,
-        "real reversible-encoding output retains the PMM 0002 standard header");
+    Check(bytes.size()>56&&std::memcmp(bytes.data(),newPmm ? "Polygon Movie maker 0003" : "Polygon Movie maker 0002",24)==0,
+        "real reversible-encoding output retains its explicitly expected PMM standard header");
     // Independent standard layout: 30-byte header, four int32s, seven option
     // bytes, selected model, model count; then slot byte and both captions.
     Check(bytes[54]==1&&bytes[55]==0,"parse only the one-model slot-zero fixture's actual standard block");
@@ -1096,6 +1103,90 @@ void RealCaptionEncodingRoundtrip(MMDApp& app,const std::filesystem::path& direc
     ResetAppState(&app);std::puts("PASS standard caption bytes, 255/256 limits and actual Unicode/BOM overflow restore");
 }
 
+void RelativeResourcePathEncodingCases() {
+    namespace fs = std::filesystem;
+    using pmm_path_encoding::EncodeResource;
+    const fs::path base = fs::path(L"D:\\") / std::wstring(100, L'd');
+    std::wstring emoji;
+    for (unsigned i=0;i<45;++i) emoji += L"\U0001f680";
+    const auto source = base / (L"resources-" + emoji) / L"model.pmx";
+    std::array<char,256> direct{}, output{};
+    Check(!text_encoding::EncodeProjectPath(direct.data(),direct.size(),source.c_str()),
+        "the synthetic resource is beyond every absolute field encoding");
+    Check(EncodeResource(output.data(),output.size(),source.native(),base) &&
+          text_encoding::HasUtf8Bom(output.data()),"resource fallback is explicitly marked UTF-8 on every ACP");
+    std::wstring decoded;
+    Check(text_encoding::Decode(output.data()+3,CP_UTF8,decoded) && !fs::path(decoded).has_root_path() &&
+          (base/fs::path(decoded)).lexically_normal()==source,
+        "the complete relative payload reconstructs the original full spelling");
+    const auto nestedBase=base/L"project";
+    Check(EncodeResource(output.data(),output.size(),source.native(),nestedBase) &&
+          text_encoding::Decode(output.data()+3,CP_UTF8,decoded) && fs::path(decoded).begin()->native()==L".." &&
+          (nestedBase/fs::path(decoded)).lexically_normal()==source,
+        "relative traversal is anchored to the exact same-volume project directory");
+    const auto reject=[&](std::wstring_view value,const fs::path& anchor,size_t capacity=256){
+        output.fill('!');const auto before=output;
+        Check(!EncodeResource(output.data(),capacity,value,anchor)&&output==before,
+            "an invalid or unrepresentable relative reference leaves all destination bytes unchanged");
+    };
+    reject(source.native(),L"E:\\other");reject(source.native(),L"relative-project");
+    reject(source.native(),L"D:drive-relative");reject(source.native(),L"\\root-relative");
+    const auto uncBase=fs::path(L"\\\\mms-path-fixture\\share")/std::wstring(100,L'd');
+    const auto uncSource=uncBase/(L"resources-"+emoji)/L"model.pmx";
+    Check(!text_encoding::EncodeProjectPath(direct.data(),direct.size(),uncSource.c_str())&&
+          EncodeResource(output.data(),output.size(),uncSource.native(),uncBase)&&
+          text_encoding::HasUtf8Bom(output.data())&&text_encoding::Decode(output.data()+3,CP_UTF8,decoded)&&
+          (uncBase/fs::path(decoded)).lexically_normal()==uncSource,
+        "a long UNC resource keeps its complete server and share within a lossless relative reference");
+    const auto uncNested=uncBase/L"project";
+    Check(EncodeResource(output.data(),output.size(),uncSource.native(),uncNested)&&
+          text_encoding::Decode(output.data()+3,CP_UTF8,decoded)&&fs::path(decoded).begin()->native()==L".."&&
+          (uncNested/fs::path(decoded)).lexically_normal()==uncSource,
+        "legal relative parent traversal stays inside the same UNC share");
+    Check(EncodeResource(output.data(),output.size(),(uncBase/L"nested"/L".."/(L"resources-"+emoji)/L"model.pmx").native(),
+          uncBase/L"nested"/L"..")&&text_encoding::Decode(output.data()+3,CP_UTF8,decoded)&&
+          (uncBase/fs::path(decoded)).lexically_normal()==uncSource,
+        "normalization permits source and anchor traversal below the share root");
+    reject(uncSource.native(),fs::path(L"\\\\mms-path-fixture\\other")/std::wstring(100,L'd'));
+    const auto longServer=fs::path(L"\\\\"+std::wstring(63,L's'));
+    const auto crossShareSource=longServer/L"shareA"/(emoji+L".pmx");
+    const auto crossShareBase=longServer/L"shareB"/L"p";
+    const auto oldCrossShareRelative=crossShareSource.lexically_relative(crossShareBase);
+    std::string oldCrossShareBytes;
+    Check(!text_encoding::EncodeProjectPath(direct.data(),direct.size(),crossShareSource.c_str())&&
+          crossShareSource.root_name()==crossShareBase.root_name()&&
+          crossShareSource.relative_path().begin()->native()!=crossShareBase.relative_path().begin()->native()&&
+          !oldCrossShareRelative.empty()&&!oldCrossShareRelative.has_root_path()&&
+          text_encoding::EncodeExact(oldCrossShareRelative.c_str(),CP_UTF8,oldCrossShareBytes)&&
+          oldCrossShareBytes.size()+4<=output.size()&&
+          (crossShareBase/oldCrossShareRelative).lexically_normal()==crossShareSource,
+        "the former same-server cross-share algorithm would produce a fitting but unreloadable relative field");
+    reject(crossShareSource.native(),crossShareBase);
+    reject((fs::path(L"\\\\mms-path-fixture\\share\\..\\other")/std::wstring(100,L'd')/
+          (L"resources-"+emoji)/L"model.pmx").native(),fs::path(L"\\\\mms-path-fixture\\other")/std::wstring(100,L'd'));
+    reject(uncSource.native(),fs::path(L"\\\\mms-path-fixture\\other\\..\\share")/std::wstring(100,L'd'));
+    reject(uncSource.native(),L"\\\\mms-path-fixture\\");
+    reject((fs::path(L"D:\\..")/std::wstring(100,L'd')/(L"resources-"+emoji)/L"model.pmx").native(),base);
+    reject(source.native(),fs::path(L"D:\\..")/std::wstring(100,L'd'));
+    reject(source.native(),base,0);reject(source.native(),base,3);
+    reject(L"D:"+emoji+emoji,base);reject(emoji+emoji,base);
+    reject((base/(emoji+emoji+L".pmx")).native(),base);
+    std::wstring invalid=source.native();invalid.push_back(wchar_t(0xd800));reject(invalid,base);
+    invalid=source.native();invalid.insert(3,1,L'\0');reject(invalid,base);
+    invalid=base.native();invalid.push_back(L'\0');invalid+=L"other";reject(source.native(),fs::path(invalid));
+    Check(!EncodeResource(nullptr,256,source.native(),base),"null output cannot publish a relative resource");
+    std::array<char,9> exact{};
+    Check(EncodeResource(exact.data(),exact.size(),L"D:\\project\\x.pmx",L"D:\\project") &&
+          std::string(exact.data())==std::string("\xEF\xBB\xBF")+"x.pmx" && exact.back()==0,
+        "the explicit marker and final NUL count toward the exact relative field boundary");
+    reject(L"D:\\project\\x.pmx",L"D:\\project",8);
+    std::array<char,256> absolute{};
+    Check(text_encoding::EncodeProjectPath(absolute.data(),absolute.size(),L"D:\\ordinary.pmx") &&
+          EncodeResource(output.data(),output.size(),L"D:\\ordinary.pmx",{}) && output==absolute,
+        "an existing representable absolute spelling keeps the original byte-for-byte encoding");
+    std::puts("PASS relative resource path encoding, exact capacity and atomic rejection");
+}
+
 void RealResourcePathEncodingRoundtrip(MMDApp& app,const std::filesystem::path& directory) {
     ResetAppState(&app);const auto assets=directory/L"encoding-assets-\u6c49-\U0001f31f";
     Check(std::filesystem::create_directory(assets),"create a new exclusively owned Unicode resource directory");
@@ -1133,16 +1224,78 @@ void RealResourcePathEncodingRoundtrip(MMDApp& app,const std::filesystem::path& 
     Check(SaveSceneCopy(&app,preserved.c_str()),"seed an actual complete PMM/sidecar pair before the rejection check");
     const auto before=EncodingFileBytes(preserved);const auto side=plugins::PluginSidecar(preserved);
     Check(std::filesystem::is_regular_file(side),"valid positive control publishes its actual owned plugin sidecar");const auto sideBefore=EncodingFileBytes(side);
-    auto& overflow=*mdl::Mdl(app.ModelSlot(0));const std::wstring original=overflow.path,tooLong=original+L"x";
+    auto& overflow=*mdl::Mdl(app.ModelSlot(0));const std::wstring original=overflow.path;
+    const auto tooLong=(std::filesystem::path(original).parent_path()/(std::filesystem::path(original).stem().wstring()+L"x.pmx")).native();
     Check(tooLong.size()<256,"overflow is in encoded byte capacity rather than the input wchar buffer");
+    WritePmmNameBoundaryPmx(tooLong,{L"bone"},{L"face"});const auto longSourceBefore=EncodingFileBytes(tooLong);
     wcscpy_s(overflow.path,tooLong.c_str());
     Check(!text_encoding::EncodePath(expected.data(),expected.size(),overflow.path),"a 256-data-byte Unicode reference cannot fit the terminating byte");
     const auto refused=save_compatibility::InspectPmm(app);
     Check(refused.needsNewPmm&&!refused.canCopyLegacy,"inspection retains the unrepresentable-path escalation rather than globally cancelling v3 checks");
+    const auto secondParent=directory/L"different-save-parent";Check(std::filesystem::create_directory(secondParent),"create the new Save Copy parent rather than borrow EnvFileName's parent");
+    const auto relativePmm=secondParent/L"path-capacity-relative.pmm";
+    std::array<char,256> relative{};
+    Check(pmm_path_encoding::EncodeResource(relative.data(),relative.size(),tooLong,secondParent)&&
+          text_encoding::HasUtf8Bom(relative.data()),"the long source fits a lossless project-relative marked reference");
+    Check(SaveSceneCopy(&app,relativePmm.c_str())&&ReadEncodingPrefix(relativePmm,true).path==relative&&
+          std::wstring(overflow.path)==tooLong,"actual v3 Save Copy uses its own parent and leaves the live source path unchanged");
+    const auto readNewExtension=[&](const std::filesystem::path& path){
+        const int fd=Open(path,_O_RDONLY);Check(_lseeki64(fd,30,SEEK_SET)==30,"seek beyond the independently checked v3 header");
+        ext::Document document;std::uint64_t boundary=0;
+        Check(ext::Read(fd,document,boundary)==ext::ReadResult::Loaded&&_telli64(fd)==30,"relative-path PMM retains a valid extension and the reader position");
+        _close(fd);
+    };
+    readNewExtension(relativePmm);
+    const auto previous=std::filesystem::current_path();
+    struct RestoreCwd{std::filesystem::path path;~RestoreCwd(){std::error_code error;std::filesystem::current_path(path,error);}} restoreCwd{previous};
+    std::filesystem::current_path(assets);Load(app,relativePmm);std::filesystem::current_path(previous);
+    Check(app.ModelSlot(0)&&std::filesystem::equivalent(std::filesystem::path(mdl::Mdl(app.ModelSlot(0))->path),tooLong)&&
+          mdl::Mdl(app.ModelSlot(0))->boneKeys[0].position[0]==73&&EncodingFileBytes(tooLong)==longSourceBefore,
+        "actual marked-relative reload resolves the original file from a different CWD and restores its native key");
+
+    const auto accessoryPath=assets/(exactPath.stem().wstring()+L"xxx.x");
+    Check(accessoryPath.native().size()<256&&!text_encoding::EncodeProjectPath(expected.data(),expected.size(),accessoryPath.c_str()),
+        "the accessory source also exceeds absolute byte capacity without exceeding its native wchar field");
+    {
+        std::ofstream file(accessoryPath,std::ios::binary);
+        file<<"xof 0303txt 0032\nMesh tri {3;-5.0;5.0;0.0;,0.0;15.0;0.0;,5.0;5.0;0.0;;1;3;0,1,2;;"
+              "MeshMaterialList {1;1;0;;Material {0.8;0.3;0.1;1.0;;1.0;0;0;0;;0;0;0;;}}}";
+        file.close();Check(bool(file),"write a real source X mesh for the relative accessory roundtrip");
+    }
+    const auto accessoryBefore=EncodingFileBytes(accessoryPath);LoadAccessoryFile(accessoryPath.c_str());
+    Check(app.AccessorySlot(0)&&app.AccessoryKeys(0),"load the real long-path X mesh with its native accessory track");
+    app.AccessoryKeys(0)[0].position[0]=29.f;
+    const auto accessoryPmm=secondParent/L"path-capacity-accessory.pmm";
+    Check(pmm_path_encoding::EncodeResource(relative.data(),relative.size(),accessoryPath.native(),secondParent)&&
+          text_encoding::HasUtf8Bom(relative.data()),"encode the exact accessory resource relative to the same Save Copy parent");
+    Check(SaveSceneCopy(&app,accessoryPmm.c_str()),"save the model and accessory with independent long absolute paths");
+    const auto accessoryWire=EncodingFileBytes(accessoryPmm);
+    Check(std::search(accessoryWire.begin(),accessoryWire.end(),relative.begin(),relative.end(),
+          [](unsigned char left,char right){return left==static_cast<unsigned char>(right);})!=accessoryWire.end(),
+        "the actual accessory block contains the complete marked relative field");
+    readNewExtension(accessoryPmm);std::filesystem::current_path(assets);Load(app,accessoryPmm);std::filesystem::current_path(previous);
+    Check(app.ModelSlot(0)&&app.AccessorySlot(0)&&app.AccessoryKeys(0)[0].position[0]==29.f&&
+          std::filesystem::equivalent(std::filesystem::path(app.AccessorySlot(0)->sourcePath),accessoryPath)&&
+          EncodingFileBytes(accessoryPath)==accessoryBefore&&EncodingFileBytes(tooLong)==longSourceBefore,
+        "actual project reopen restores both original resources and the accessory key without changing either source");
+
+    auto& rejectModel=*mdl::Mdl(app.ModelSlot(0));const std::wstring accepted=rejectModel.path;
+    const auto rejectPath=[&](const std::wstring& rejected){
+        Check(rejected.size()<256,"negative path stays inside the native input field");wcscpy_s(rejectModel.path,rejected.c_str());
+        Check(!SaveSceneCopy(&app,preserved.c_str())&&EncodingFileBytes(preserved)==before&&EncodingFileBytes(side)==sideBefore,
+            "an unrepresentable reference is rejected before replacing either existing project or sidecar");
+        wcscpy_s(rejectModel.path,accepted.c_str());
+    };
+    const std::wstring overflowLeaf(128,L'\u6c49');
+    rejectPath(directory.root_path().native()+overflowLeaf+L".pmx");
+    const auto foreignRoot=directory.root_name().native()==L"Z:"?L"Y:\\":L"Z:\\";
+    rejectPath(std::wstring(foreignRoot)+overflowLeaf+L".pmx");
+    auto bad=accepted;bad.back()=wchar_t(0xd800);rejectPath(bad);
+    const std::wstring savedWave=app.WavePath();wcscpy_s(app.WavePath(),256,tooLong.c_str());
     Check(!SaveSceneCopy(&app,preserved.c_str())&&EncodingFileBytes(preserved)==before&&EncodingFileBytes(side)==sideBefore,
-        "actual save rejects encoded path overflow before replacing either existing project or sidecar");
-    wcscpy_s(overflow.path,original.c_str());ResetAppState(&app);
-    std::puts("PASS actual Unicode resource resolution, exact 256-field boundary and atomic overflow refusal");
+        "media paths retain their absolute field restriction instead of using a loader-incompatible relative fallback");
+    wcscpy_s(app.WavePath(),256,savedWave.c_str());ResetAppState(&app);
+    std::puts("PASS actual Unicode resources, relative v3 model/accessory reopen and atomic overflow refusal");
 }
 
 void RealResourcePathCollisionRoundtrip(MMDApp& app, const std::filesystem::path& directory) {
@@ -2259,6 +2412,155 @@ LRESULT CALLBACK ChangeBatchSelectionOnReadout(HWND edit, UINT message, WPARAM w
     return DefSubclassProc(edit, message, wp, lp);
 }
 
+void SingleBoneHistoryChecks(MMDApp& app, const std::filesystem::path& directory, bool exitWithLiveHistory) {
+    const auto pmx = directory / L"single.pmx";
+    const auto flags = mdl::kBoneFlagRotatable | mdl::kBoneFlagMovable | mdl::kBoneFlagVisible;
+    WritePmmNameBoundaryPmx(pmx, {L"Displayed", L"Other"}, {}, L"Single", L"Single", flags, true);
+    LoadModelFile(&app, pmx.c_str(), false);
+    auto* raw = app.ModelSlot(0);
+    auto* journal = plugins::NativeHistory(&app);
+    Check(raw && !app.CameraMode() && journal && !plugins::BoundNativePoseHistory(&app),
+          "ordinary PMX uses the production journal");
+    auto& model = *mdl::Mdl(raw);
+    Check(model.boneCount == 2, "single edit fixture has an unrelated control bone");
+    rotation_edit::SetInputForTest(false);
+    app.DeltaTime() = 1.f / 30.f;
+    app.state.messageSeen = 10;
+    FrameDriver(&app);
+    app.CurrentFrame() = 21;
+    app.state.coordinateSystem = 1;
+    model.selectedBone = 0;
+    model.boneSelection[0] = 1;
+    model.boneSelection[1] = 0;
+    PostViewRefresh(&app);
+
+    auto pose = [&](int bone) {
+        std::array<float, 16> values{};
+        std::copy_n(model.boneTable[bone].trans, 3, values.begin());
+        std::copy_n(model.boneTable[bone].rotQuat, 4, values.begin() + 3);
+        const auto matrix = bone_scale::Pose(raw, bone);
+        std::copy(matrix.v.begin(), matrix.v.end(), values.begin() + 7);
+        return values;
+    };
+    const auto main = app.MainWindow();
+    const auto cursor = legacy_undo::Capture(model);
+    const auto other = pose(1);
+    const auto initialDepth = journal->UndoCount();
+    auto checkpoint = [&](const char* operation, size_t undo, size_t redo) {
+        const auto current = legacy_undo::Capture(model);
+        const auto* label = journal->NextLabel(redo != 0);
+        Check(label && *label == plugins::kBonePoseHistoryLabel && journal->NextMatchesCurrentTimeline(redo != 0),
+              "next ordinary single pose node belongs to the current timeline");
+        std::printf("SINGLE_HISTORY %s undo=%zu redo=%zu slot=%u version=%llu epoch=%llu\n", operation,
+                    journal->UndoCount(), journal->RedoCount(), current.slot,
+                    static_cast<unsigned long long>(current.slotVersion), static_cast<unsigned long long>(current.modelEpoch));
+        Check(journal->UndoCount() == initialDepth + undo && journal->RedoCount() == redo &&
+              legacy_undo::Matches(model, cursor) && other == pose(1),
+              "single edit preserves the unrelated bone and the original legacy slot and generation");
+    };
+    auto field = [&](int id) {
+        const auto hwnd = GetDlgItem(main, id);
+        Check(hwnd != nullptr, "real single bone numeric control exists");
+        return hwnd;
+    };
+    auto commit = [&](int id, const char* text) {
+        const auto hwnd = field(id);
+        SendMessageW(hwnd, WM_SETFOCUS, 0, 0);
+        SetWindowTextA(hwnd, text);
+        SendMessageW(hwnd, EM_SETMODIFY, TRUE, 0);
+        SendMessageW(hwnd, WM_KILLFOCUS, reinterpret_cast<WPARAM>(main), 0);
+    };
+    auto undo = [&] { SendMessageW(main, WM_COMMAND, panel::kUndoButton, 0); };
+    auto redo = [&] { SendMessageW(main, WM_COMMAND, panel::kRedoButton, 0); };
+    commit(panel::kReadoutPosXEdit, "4");
+    Check(pose(0)[0] == 4, "single position applied");
+    checkpoint("position", 1, 0);
+    if (exitWithLiveHistory) {
+        std::puts("EXIT_WITH_LIVE_POSE node=Edit bone pose expectedExit=1");
+        std::fflush(stdout);
+        std::exit(1);
+    }
+    commit(panel::kReadoutScaleXEdit, "1.5");
+    Check(std::abs(pose(0)[7] - 1.5f) < 1.e-4f, "single scale applied");
+    checkpoint("scale", 2, 0);
+    batchNumericDialog = true;
+    SendMessageW(main, WM_COMMAND, 300, 0);
+    batchNumericDialog = false;
+    Check(pose(0)[1] == 12 && pose(0)[0] == 4, "dialog changes the edited axis");
+    checkpoint("dialog", 3, 0);
+    SendMessageW(field(panel::kReadoutPosXEdit), WM_LBUTTONDBLCLK, MK_LBUTTON, MAKELPARAM(1, 1));
+    Check(pose(0)[0] == 0, "double click resets the single position axis");
+    checkpoint("double-click", 4, 0);
+    commit(panel::kReadoutRotZEdit, "35");
+    const auto rotated = pose(0);
+    Check(std::abs(rotated[5]) > .2f, "single rotation applied");
+    checkpoint("rotation", 5, 0);
+    std::printf("SINGLE_ROT_AXIS before quatZ=%g degreesZ=%g transformsApplied=%d\n",
+                pose(0)[5], app.BoneRotationEditDegreesZ(), bone_scale::TransformsApplied(raw));
+    Check(!bone_scale::TransformsApplied(raw) && std::abs(app.BoneRotationEditDegreesZ() - 35.f) < 1.e-4f,
+          "pending scale transforms leave the authored Z angle available for rotation edits");
+    SendMessageW(field(panel::kReadoutRotZEdit), WM_LBUTTONDBLCLK, MK_LBUTTON, MAKELPARAM(1, 1));
+    std::printf("SINGLE_ROT_AXIS reset quatZ=%g degreesZ=%g undo=%zu redo=%zu\n",
+                pose(0)[5], app.BoneRotationEditDegreesZ(), journal->UndoCount(), journal->RedoCount());
+    Check(std::abs(pose(0)[5]) < 1.e-5f, "single rotation axis reset uses the authored rotation at nonidentity scale");
+    checkpoint("rotation-axis-reset", 6, 0);
+    undo();
+    Check(pose(0) == rotated, "undo of single rotation axis reset restores the authored scaled pose");
+    checkpoint("undo-rotation-axis", 5, 1);
+
+    commit(panel::kReadoutRotZEdit, "0");
+    const auto zero = pose(0);
+    Check(std::abs(zero[3]) < 1.e-5f && std::abs(zero[4]) < 1.e-5f &&
+          std::abs(zero[5]) < 1.e-5f && std::abs(zero[6] - 1.f) < 1.e-5f &&
+          std::abs(app.BoneRotationEditDegreesZ()) < 1.e-4f,
+          "typing zero clears the authored rotation under nonidentity scale");
+    checkpoint("rotation-type-zero", 6, 0);
+    undo();
+    Check(pose(0) == rotated, "undo typed zero restores the exact previous pose");
+    checkpoint("undo-rotation-type-zero", 5, 1);
+    commit(panel::kReadoutRotXEdit, "20");
+    const auto combined = pose(0);
+    std::printf("SINGLE_ROT_CROSS_AXIS degreesX=%g degreesZ=%g quatX=%g quatZ=%g\n",
+                app.BoneRotationEditDegreesX(), app.BoneRotationEditDegreesZ(), combined[3], combined[5]);
+    // With Y zero, adding X multiplies both quaternion Z and W by cos(X/2).
+    Check(std::abs(combined[3]) > .1f && std::abs(combined[5]) > .2f &&
+          std::abs(combined[5] * rotated[6] - rotated[5] * combined[6]) < 1.e-5f &&
+          std::abs(app.BoneRotationEditDegreesX() - 20.f) < 1.e-4f &&
+          std::abs(app.BoneRotationEditDegreesZ() - 35.f) < 1.e-4f,
+          "editing another rotation axis preserves the authored Z angle under nonidentity scale");
+    checkpoint("rotation-edit-other-axis", 6, 0);
+    undo();
+    Check(pose(0) == rotated, "undo other axis restores the exact previous pose");
+    checkpoint("undo-rotation-other-axis", 5, 1);
+
+    model.boneSelection[0] = 0;
+    Check(model.selectedBone == 0 && !model.boneSelection[0] && !model.boneSelection[1],
+          "displayed bone has no selection bit at the rotation reset boundary");
+    SendMessageW(main, WM_COMMAND, 302, 0);
+    const auto reset = pose(0);
+    auto expected = rotated;
+    expected[3] = expected[4] = expected[5] = 0;
+    expected[6] = 1;
+    Check(reset == expected, "menu 302 resets only the displayed bone rotation");
+    checkpoint("302-displayed-unselected", 6, 0);
+    undo();
+    Check(pose(0) == rotated, "shared undo restores the displayed unselected pose");
+    checkpoint("undo-302", 5, 1);
+    redo();
+    Check(pose(0) == reset, "shared redo restores the exact reset pose");
+    checkpoint("redo-302", 6, 0);
+    undo();
+    model.boneSelection[0] = 1;
+    commit(panel::kReadoutPosXEdit, "bad");
+    commit(panel::kReadoutPosXEdit, "0");
+    Check(pose(0) == rotated, "invalid and identical input preserve the exact pose");
+    checkpoint("invalid-and-unchanged-with-redo", 5, 1);
+    redo();
+    Check(pose(0) == reset, "original redo survives both ignored inputs");
+    checkpoint("redo-after-noop", 6, 0);
+    std::puts("PASS ordinary single PMX history, unchanged legacy cursor, and displayed unselected bone");
+}
+
 void BatchBoneNumericRoundtrip(MMDApp& app, const std::filesystem::path& directory) {
     const auto pmx = directory / L"batch.pmx";
     const auto pmm = directory / L"batch.pmm";
@@ -2299,16 +2601,32 @@ void BatchBoneNumericRoundtrip(MMDApp& app, const std::filesystem::path& directo
             model.boneTable[0].trans[0], model.boneTable[1].trans[0], model.boneTable[2].trans[0]);
         Check(match, "both selected bones change and unrelated bone stays untouched");
     };
+    auto* const journal = plugins::NativeHistory(&app);
+    Check(journal && !plugins::BoundNativePoseHistory(&app), "use the ordinary production history for the PMX batch");
+    const auto undoBefore = journal->UndoCount();
+    const auto legacyCursor = legacy_undo::Capture(model);
+    const auto checkBatchNode = [&](bool redo, size_t expectedUndo) {
+        const auto* label = journal->NextLabel(redo);
+        Check(label && *label == plugins::kBonePoseBatchHistoryLabel && journal->UndoCount() == expectedUndo &&
+              journal->NextMatchesCurrentTimeline(redo) && legacy_undo::Matches(model, legacyCursor),
+              "the whole selection owns one available journal node at the original legacy slot generation");
+        std::printf("BATCH_HISTORY next=%s label=%s undo=%zu redo=%zu slot=%u version=%llu\n",
+                    redo ? "redo" : "undo", label->c_str(), journal->UndoCount(), journal->RedoCount(),
+                    legacyCursor.slot, static_cast<unsigned long long>(legacyCursor.slotVersion));
+    };
     const float first = 6, second = 6;
     SendMessageW(draft(panel::kReadoutPosXEdit, "6"), WM_KILLFOCUS, reinterpret_cast<WPARAM>(main), 0);
     checkX(first, second);
     Check(model.bonePhysicsState[0] && model.bonePhysicsState[1], "numeric focus loss marks both bones for registration");
+    checkBatchNode(false, undoBefore + 1);
     SendMessageW(main, WM_COMMAND, panel::kUndoButton, 0);
     checkX(2, 3);
+    checkBatchNode(true, undoBefore);
     SendMessageW(main, WM_COMMAND, panel::kRedoButton, 0);
     checkX(first, second);
     SendMessageW(field(panel::kReadoutPosXEdit), WM_LBUTTONDBLCLK, MK_LBUTTON, MAKELPARAM(1, 1));
     checkX(0, 0);
+    checkBatchNode(false, undoBefore + 2);
     SendMessageW(main, WM_COMMAND, panel::kUndoButton, 0);
     checkX(first, second);
     SendMessageW(main, WM_COMMAND, panel::kRedoButton, 0);
@@ -3364,6 +3682,28 @@ void CameraModelTargetRoundtrip(MMDApp& app, const std::filesystem::path& direct
 #include "pmm_signed_gesture_host_checks.inc"
 
 int wmain(int argc, wchar_t** argv) {
+    const wchar_t* desktop=nullptr;int kept=1;
+    for(int index=1;index<argc;++index){
+        constexpr auto prefix=isolated_test_desktop::childOption;
+        constexpr auto length=std::size(isolated_test_desktop::childOption)-1;
+        if(!std::wcsncmp(argv[index],prefix,length)){
+            Check(!desktop&&argv[index][length],"one explicit private desktop option");desktop=argv[index]+length;
+        }else argv[kept++]=argv[index];
+    }
+    argc=kept;argv[kept]=nullptr;
+    if(desktop){
+        const auto selected=isolated_test_desktop::Start(desktop,argc,argv);
+        if(!selected.runHere)return static_cast<int>(selected.exitCode);
+        std::printf("PMM_SETTINGS verified private-desktop=%ls isolated-device-backend=1\n",desktop);
+    }
+    if(argc==2&&!std::wcscmp(argv[1],L"--relative-path-encoding-only")){
+#if MMD_ORIGINAL_PROFILE
+        std::puts("SKIP relative resource encoding: original profile retains strict CP932 resource fields");
+#else
+        RelativeResourcePathEncodingCases();
+#endif
+        return 0;
+    }
     if(argc>=2 && wcscmp(argv[1],L"--metadata-only")==0) {
         if(argc!=2)return 2;
         LegacyBindingMetadata();AutomaticMetadata();return 0;
@@ -3377,11 +3717,13 @@ int wmain(int argc, wchar_t** argv) {
     const bool reversibleEncoding=argc>=2 && wcscmp(argv[1],L"--reversible-encoding")==0;
     const bool pmdIdentity=argc>=2 && wcscmp(argv[1],L"--pmd-identity")==0;
     const bool duplicatePaste=argc>=2 && wcscmp(argv[1],L"--duplicate-paste-roundtrip")==0;
+    const bool exitWithLiveHistory=argc>=2 && wcscmp(argv[1],L"--single-bone-exit-with-live-history")==0;
+    const bool singleBoneHistory=exitWithLiveHistory || (argc>=2 && wcscmp(argv[1],L"--single-bone-history")==0);
     const bool batchBoneNumeric=argc>=2 && wcscmp(argv[1],L"--batch-bone-numeric")==0;
     const bool mirrorPaste=argc>=2 && wcscmp(argv[1],L"--mirror-paste-roundtrip")==0;
     const bool transparentSortMenu=argc>=2 && wcscmp(argv[1],L"--transparent-sort-menu")==0;
     const bool cameraModelTarget=argc>=2 && wcscmp(argv[1],L"--camera-model-target")==0;
-    if((signedGesture || globalDeleteFixture || signedCursor || saveBoundaries || pmxBoundary || measuredNames || reversibleEncoding || pmdIdentity || duplicatePaste || batchBoneNumeric || mirrorPaste || transparentSortMenu || cameraModelTarget) && argc!=3)return 2;
+    if((signedGesture || globalDeleteFixture || signedCursor || saveBoundaries || pmxBoundary || measuredNames || reversibleEncoding || pmdIdentity || duplicatePaste || singleBoneHistory || batchBoneNumeric || mirrorPaste || transparentSortMenu || cameraModelTarget) && argc!=3)return 2;
     if (argc < 2 || argc > 4) return 2;
     const bool capacityOnly = argc == 4 && wcscmp(argv[3], L"--key-capacity") == 0;
     const bool commentsOnly = argc == 4 && wcscmp(argv[3], L"--model-comments") == 0;
@@ -3430,8 +3772,8 @@ int wmain(int argc, wchar_t** argv) {
     // A fresh absolute fixture directory is the only input these evidence modes
     // accept; a non-absolute or already existing directory is rejected before
     // the directory is created and before the production app is initialized.
-    if((signedGesture || globalDeleteFixture || pmdIdentity || duplicatePaste || batchBoneNumeric || mirrorPaste || transparentSortMenu || cameraModelTarget) && (!std::filesystem::path(argv[2]).is_absolute() || std::filesystem::exists(argv[2])))return 2;
-    const auto directory = std::filesystem::absolute(signedGesture || globalDeleteFixture || signedCursor || saveBoundaries || pmxBoundary || measuredNames || reversibleEncoding || pmdIdentity || duplicatePaste || batchBoneNumeric || mirrorPaste || transparentSortMenu || cameraModelTarget ? argv[2] : argv[1]);
+    if((signedGesture || globalDeleteFixture || pmdIdentity || duplicatePaste || singleBoneHistory || batchBoneNumeric || mirrorPaste || transparentSortMenu || cameraModelTarget) && (!std::filesystem::path(argv[2]).is_absolute() || std::filesystem::exists(argv[2])))return 2;
+    const auto directory = std::filesystem::absolute(signedGesture || globalDeleteFixture || signedCursor || saveBoundaries || pmxBoundary || measuredNames || reversibleEncoding || pmdIdentity || duplicatePaste || singleBoneHistory || batchBoneNumeric || mirrorPaste || transparentSortMenu || cameraModelTarget ? argv[2] : argv[1]);
     std::filesystem::create_directories(directory);
     const auto aaPreference = directory / L"antialias-user.ini";
     SetEnvironmentVariableW(L"MMS_ANTIALIAS_CONFIG", aaPreference.c_str());
@@ -3445,6 +3787,12 @@ int wmain(int argc, wchar_t** argv) {
     app->state = MMDAppState{}; app->InitDefaults();
     Check(InitMainWindowAndD3D(app, GetModuleHandleW(nullptr), SW_HIDE), "initialize hidden production app");
     ShowWindow(app->MainWindow(), SW_HIDE);
+    if (singleBoneHistory) {
+#if !MMD_ORIGINAL_PROFILE
+        SingleBoneHistoryChecks(*app, directory, exitWithLiveHistory);
+#endif
+        ShutdownCleanup(app); delete app; g_Block = nullptr; return 0;
+    }
     if (batchBoneNumeric) {
 #if !MMD_ORIGINAL_PROFILE
         BatchBoneNumericRoundtrip(*app, directory);
@@ -3498,6 +3846,7 @@ int wmain(int argc, wchar_t** argv) {
         MeasuredNameBoundariesRoundtrip(*app,directory);
 #if !MMD_ORIGINAL_PROFILE
         if(reversibleEncoding){
+            RelativeResourcePathEncodingCases();
             RealUnicodeBindingRoundtrip(*app,directory);
             RealCaptionEncodingRoundtrip(*app,directory);
             RealResourcePathEncodingRoundtrip(*app,directory);

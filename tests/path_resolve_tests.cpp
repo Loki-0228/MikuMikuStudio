@@ -87,6 +87,75 @@ void CheckCaseOnlyModelAlias(const std::filesystem::path& directory) {
     fs::remove(directory / L"new");
 }
 
+void CheckExplicitProjectRelative(const std::filesystem::path& directory) {
+#if !MMD_ORIGINAL_PROFILE
+    namespace fs = std::filesystem;
+    const auto project = directory / L"tagged-project-\U0001F642";
+    const auto decoys = directory / L"tagged-cwd";
+    const auto moved = directory / L"tagged-moved";
+    fs::create_directory(project); fs::create_directory(decoys);
+    fs::create_directories(moved / L"Models");
+    const auto leaf = L"same-\U00020BB7\U0001F642.pmd";
+    const auto source = project / leaf, decoy = decoys / leaf;
+    const auto selected = moved / L"Models" / L"first.pmd", sibling = moved / L"Models" / L"sibling.pmd";
+    const auto legacy = decoys / L"legacy.pmd";
+    for (const auto& file : {source, decoy, selected, sibling, legacy}) {
+        std::ofstream output(file); output << "owned resolver fixture";
+        Check(bool(output), "create an owned project-relative path fixture");
+    }
+    const auto marked = [](const std::wstring& value) {
+        std::string utf8;
+        Check(text_encoding::EncodeExact(value.c_str(), CP_UTF8, utf8), "encode explicit UTF-8 reference");
+        return std::string("\xEF\xBB\xBF") + utf8;
+    };
+    const auto previous = fs::current_path();
+    struct Restore { fs::path path; ~Restore() { fs::current_path(path); } } restore{previous};
+    fs::current_path(decoys);
+    const auto wire = marked(leaf);
+    const auto exact = project_model::Locate(wire.c_str(), project, {});
+    Check(!exact.tryLegacy && exact.exactPath == source.native(),
+        "explicit relative reference uses the absolute project directory instead of a CWD decoy");
+    fs::remove(source);
+    const auto missing = project_model::Locate(wire.c_str(), project, {});
+    Check(!missing.tryLegacy && missing.exactPath.empty() &&
+        missing.missingSpellings == std::vector<std::wstring>{source.native()},
+        "missing explicit reference retains its project anchor and forbids legacy CWD lookup");
+    PathResolutionWorkspace paths{}; wchar_t raw[kPathFieldCapacity]{};
+    Check(ResolveAnsiUserFile(nullptr, wire.c_str(), raw, std::size(raw), paths) && fs::absolute(raw) == decoy,
+        "control proves the forbidden raw fallback would open the real same-name CWD decoy");
+    for (const auto& base : {fs::path{}, fs::path(L"relative-project")}) {
+        const auto unanchored = project_model::Locate(wire.c_str(), base, {});
+        Check(!unanchored.tryLegacy && unanchored.exactPath.empty() && unanchored.missingSpellings.empty(),
+            "an explicit relative reference without an absolute project anchor fails closed");
+    }
+    for (const auto* path : {L"D:relative.pmd", L"\\relative.pmd"}) {
+        const auto rooted = project_model::Locate(marked(path).c_str(), project, {});
+        Check(!rooted.tryLegacy && rooted.exactPath.empty() && rooted.missingSpellings.empty(),
+            "drive-relative and rooted-relative markers cannot use ambient drive state");
+    }
+    RootMappings roots;
+    const auto first = project_model::Locate(marked(L"Models/first.pmd").c_str(), project, roots);
+    Check(!first.tryLegacy && first.Confirm(roots, selected.native()),
+        "missing explicit reference can still learn a successful controlled manual replacement");
+    const auto inferred = project_model::Locate(marked(L"Models/sibling.pmd").c_str(), project, roots);
+    Check(!inferred.tryLegacy && inferred.exactPath == sibling.native(),
+        "explicit relative failure still performs confirmed-root inference before refusing legacy lookup");
+    const auto ordinary = project_model::Locate("legacy.pmd", project, {});
+    Check(ordinary.tryLegacy && ordinary.exactPath.empty() &&
+        ResolveAnsiUserFile(nullptr, "legacy.pmd", raw, std::size(raw), paths) && fs::absolute(raw) == legacy,
+        "unmarked legacy relative paths retain their existing fallback behavior");
+    const auto absolute = project_model::Locate(marked(decoy.native()).c_str(), {}, {});
+    Check(!absolute.tryLegacy && absolute.exactPath == decoy.native(),
+        "marked absolute paths retain their original exact lookup behavior");
+    const auto absentAbsolute = project_model::Locate(marked(source.native()).c_str(), {}, {});
+    Check(absentAbsolute.tryLegacy && absentAbsolute.exactPath.empty(),
+        "the explicit-relative change does not alter missing marked absolute path policy");
+    fs::current_path(previous);
+    for (const auto& file : {decoy, selected, sibling, legacy}) fs::remove(file);
+    fs::remove(moved / L"Models"); fs::remove(moved); fs::remove(decoys); fs::remove(project);
+#endif
+}
+
 void ExpectPath(const RootMappings& roots, std::wstring_view original, std::wstring_view expected) {
     const auto result = roots.Infer(original);
     Check(result.status == Status::Candidate && result.path == expected,
@@ -226,6 +295,7 @@ int main() {
     fs::create_directory(directory);
     CheckEncodedModelPair(directory);
     CheckCaseOnlyModelAlias(directory);
+    CheckExplicitProjectRelative(directory);
     struct RestoreDirectory {
         fs::path previous = fs::current_path();
         ~RestoreDirectory() { std::error_code ignored; fs::current_path(previous, ignored); }

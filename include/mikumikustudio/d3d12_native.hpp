@@ -1,7 +1,10 @@
 #pragma once
 #include <cstddef>
+#include <string>
+#include <vector>
 struct IDirect3DSurface9;
 namespace mikumikustudio {
+namespace deformed_mesh_capture { struct Mesh; }
 
 void EnableD3D12Cpu(bool enabled);
 class MMDApp;
@@ -43,4 +46,12 @@ bool WaitD3D12Native();
 // Explicit test-only readback, never called by the production frame loop.
 // Saves the scene and a separate <capturePath>.hud.bmp final display capture.
 bool ValidateD3D12Native(const wchar_t* capturePath);
+// Synchronous DX12 mesh readback for baking and ABC export.
+void BeginD3D12MeshCapture(bool selectedOnly);
+void BeginD3D12MeshCaptureFrame();
+bool ReadD3D12MeshCapture(std::vector<deformed_mesh_capture::Mesh>& nativeMeshes,
+                          std::vector<deformed_mesh_capture::Mesh>& renderedMeshes,
+                          std::string& error);
+void EndD3D12MeshCapture() noexcept;
+bool D3D12MeshCaptureActive() noexcept;
 }

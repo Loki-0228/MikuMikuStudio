@@ -7,6 +7,9 @@
 #include "model_geometry_cache_load.hpp"
 #include "pmd_geometry_wire.hpp"
 #include "mikumikustudio/text_encoding.hpp"
+#if !MMD_ORIGINAL_PROFILE
+#include "../physics/mesh_hull_source.hpp"
+#endif
 // ===========================================================================
 // VA 0x004BF3E0 - ModelLoadPMD  (original: sub_4BF3E0, 0x2C95 bytes)
 // ===========================================================================
@@ -1041,6 +1044,9 @@ static bool LoadModelFile(unsigned char* m, HWND hwnd, const wchar_t* path,
                     joint.springs[5]);  // 0x406010
             }
         }
+#if !MMD_ORIGINAL_PROFILE
+        mesh_hull_source::PrecomputeModel(&model);
+#endif
     }
 
     file.Close();

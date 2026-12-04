@@ -936,7 +936,8 @@ void ModelPhysicsReadback(unsigned char* m) {
     // Pre-convert all rigid-body transforms to matrices once so the joint
     // loop (875 joints × 2 bodies) reuses the cached values instead of
     // calling TransformToMatrix 1750 times (only 635 unique bodies exist).
-    std::vector<float> bodyMats(static_cast<std::size_t>(rcount) * 16);
+    thread_local std::vector<float> bodyMats;
+    bodyMats.resize(static_cast<std::size_t>(rcount) * 16);
     for (int i = 0; i < rcount; ++i) {
         btRigidBody* body = BodyOf(rigids[i]);
         if (body) TransformToMatrix(&bodyMats[16 * i], body->getWorldTransform());
@@ -1131,18 +1132,19 @@ static void RunPhysicsFrame(MMDApp* app, unsigned char selActive, float timeline
     if (world == nullptr)
         return;
 #if !MMD_ORIGINAL_PROFILE
-    // Publish the live model meshes while an external solver that can build
-    // mesh-derived hulls is active. The scope restores the previous set when
-    // this frame returns; the pointed-to model storage is owned by the app.
-    std::optional<mesh_hull_source::ModelSet> liveHullModels;
+    // Publish a lazy hull source only on simulation frames when an external
+    // solver advertises MMS_PHYSICS_CAP_MESH_HULLS. Steady-state steps pay
+    // zero matrix-inversion or allocation cost; Build() runs only if the
+    // external solver creates or recreates its world during this frame.
+    const mdl::ModelRecord* liveHullRecords[kModelSlotCount]{};
     std::optional<mesh_hull_source::Scope> liveHullScope;
-    if (physics_solver::WantsMeshHulls(physics_solver::Active())) {
-        const mdl::ModelRecord* records[kModelSlotCount]{};
+    const auto activeSolver = physics_solver::Active();
+    if (!visualOnly && physics_solver::WantsMeshHulls(activeSolver) &&
+        !physics_solver::OfflineBakeOnly(activeSolver)) {
         std::size_t recordCount = 0;
         for (int slot = 0; slot < kModelSlotCount; ++slot)
-            if (auto* raw = app->ModelSlot(slot)) records[recordCount++] = mdl::Mdl(raw);
-        liveHullModels.emplace(mesh_hull_source::Build(records, recordCount));
-        liveHullScope.emplace(liveHullModels->models);
+            if (auto* raw = app->ModelSlot(slot)) liveHullRecords[recordCount++] = mdl::Mdl(raw);
+        liveHullScope.emplace(liveHullRecords, recordCount);
     }
 #endif
     const int count = s.NativePhysicsMode();
@@ -1585,6 +1587,9 @@ static void RunPhysicsFrame(MMDApp* app, unsigned char selActive, float timeline
                 if (models[j] != nullptr) ModelDynamicReseat(models[j]);
             ResetTimelineWorld(*world);
             s.PhysicsResetPending() = 0;
+#if !MMD_ORIGINAL_PROFILE
+            if (!s.FrameStepPlayback()) physics_backend::PrepareWorld(*world);
+#endif
         }
         if (pausedTrace && settle) {
             // A deliberate seek reseats the world without advancing time.

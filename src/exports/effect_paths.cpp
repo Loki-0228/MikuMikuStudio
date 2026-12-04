@@ -9,6 +9,7 @@
 
 #include "mikumikustudio/effect_api.hpp"
 #include "mikumikustudio/text_encoding.hpp"
+#include "mikumikustudio/legacy_path_encoding.hpp"
 #include "mikumikustudio/runtime_log.hpp"
 #include "mikumikustudio/pmm_paths.hpp"
 #include "mikumikustudio/local_data_path.hpp"
@@ -29,6 +30,11 @@
 namespace mikumikustudio {
 namespace {
 namespace fs = std::filesystem;
+bool TaggedPrefix(const char* value) noexcept {
+    return value && static_cast<unsigned char>(value[0]) == 0xEF &&
+        static_cast<unsigned char>(value[1]) == 0xBB &&
+        static_cast<unsigned char>(value[2]) == 0xBF;
+}
 struct RelativeAssignment {
     fs::path legacy; // MME expands relative entries against its installation.
     fs::path local;
@@ -226,9 +232,15 @@ AssignmentTable ReadAssignmentTable(const fs::path& emm, HANDLE opened, DWORD* p
                     // Decode before looking for separators: CP932 can contain
                     // 0x5c inside a character, not just as a directory separator.
                     std::vector<fs::path> spellings;
+                    std::wstring taggedPath;
+                    const auto tagged = legacy_path_encoding::DecodeTagged(value, taggedPath);
+                    if (tagged == legacy_path_encoding::TaggedPath::Invalid) continue;
                     for (UINT cp : {GetACP(), 932u, 936u, 950u, 949u, 65001u}) {
                         std::wstring decoded;
-                        if (!text_encoding::Decode(value.c_str(), cp, decoded)) continue;
+                        if (tagged == legacy_path_encoding::TaggedPath::Valid) {
+                            if (cp != CP_UTF8) continue;
+                            decoded = taggedPath;
+                        } else if (!text_encoding::Decode(value.c_str(), cp, decoded)) continue;
                         const fs::path relative(decoded);
                         if (relative.empty() || !relative.has_extension()) continue;
                         if (effectSection && _wcsicmp(relative.extension().c_str(), L".fx") == 0 &&
@@ -478,7 +490,62 @@ bool RelocatedEffectBytes(const char* bytes, std::wstring& result, UINT* codePag
 DWORD WINAPI EffectFullPathNameA(LPCSTR filename, DWORD length, LPSTR buffer,
                                  LPSTR* filePart) {
     const DWORD incomingError = GetLastError();
+    const bool taggedInput = TaggedPrefix(filename);
     try {
+        if (taggedInput) {
+            std::wstring source;
+            if (legacy_path_encoding::DecodeTagged(filename, source) != legacy_path_encoding::TaggedPath::Valid) {
+                SetLastError(ERROR_NO_UNICODE_TRANSLATION); return 0;
+            }
+            if (!buffer && length) { SetLastError(ERROR_INVALID_PARAMETER); return 0; }
+            std::vector<wchar_t> normalized(32768);
+            wchar_t* widePart = nullptr;
+            SetLastError(incomingError);
+            const DWORD count = ::GetFullPathNameW(source.c_str(), DWORD(normalized.size()), normalized.data(), &widePart);
+            if (!count) return 0;
+            if (count >= normalized.size()) { SetLastError(ERROR_FILENAME_EXCED_RANGE); return 0; }
+            std::string encoded;
+            if (!text_encoding::EncodeExact(normalized.data(), CP_UTF8, encoded)) {
+                SetLastError(ERROR_NO_UNICODE_TRANSLATION); return 0;
+            }
+            encoded.insert(0, "\xEF\xBB\xBF", 3);
+            std::wstring spelling(normalized.data(), count);
+            if (encoded.size() >= 256) {
+                std::string projected;
+                std::wstring projectedSpelling;
+                DWORD failure = ERROR_SUCCESS;
+                if (legacy_path_encoding::ProjectFilename(spelling.c_str(), 256,
+                    projected, &projectedSpelling, &failure)) {
+                    encoded.swap(projected);
+                    spelling.swap(projectedSpelling);
+                } else if (failure == ERROR_NOT_ENOUGH_MEMORY) {
+                    SetLastError(ERROR_NOT_ENOUGH_MEMORY); return 0;
+                }
+            }
+            if (encoded.size() >= (std::numeric_limits<DWORD>::max)()) {
+                SetLastError(ERROR_FILENAME_EXCED_RANGE); return 0;
+            }
+            const DWORD required = DWORD(encoded.size() + 1);
+            if (!buffer || length < required) { SetLastError(incomingError); return required; }
+            std::size_t partOffset = 0;
+            if (filePart && widePart) {
+                const auto separator = spelling.find_last_of(L"\\/");
+                const std::wstring prefix = separator == spelling.npos ? L"" : spelling.substr(0, separator + 1);
+                std::string encodedPrefix;
+                const bool taggedOutput = encoded.size() >= 3 &&
+                    std::memcmp(encoded.data(), "\xEF\xBB\xBF", 3) == 0;
+                if (!text_encoding::EncodeExact(prefix.c_str(), taggedOutput ? CP_UTF8 : GetACP(), encodedPrefix)) {
+                    SetLastError(ERROR_NO_UNICODE_TRANSLATION); return 0;
+                }
+                partOffset = (taggedOutput ? 3 : 0) + encodedPrefix.size();
+            }
+            // All input and conversions are retained before touching output,
+            // including an in-place or partially overlapping expansion.
+            std::memcpy(buffer, encoded.c_str(), required);
+            if (filePart) *filePart = widePart ? buffer + partOffset : nullptr;
+            SetLastError(incomingError);
+            return required - 1;
+        }
         // Interpret the input only for a valid size query or a usable buffer.
         if (filename && *filename && (buffer || length == 0)) {
             std::wstring source;
@@ -512,7 +579,10 @@ DWORD WINAPI EffectFullPathNameA(LPCSTR filename, DWORD length, LPSTR buffer,
                 }
             }
         }
-    } catch (...) { /* Compatibility preparation must not escape a native API. */ }
+    } catch (...) {
+        if (taggedInput) { SetLastError(ERROR_NOT_ENOUGH_MEMORY); return 0; }
+        // Unmarked compatibility preparation retains the native fallback.
+    }
     SetLastError(incomingError);
     return ::GetFullPathNameA(filename, length, buffer, filePart);
 }
@@ -560,6 +630,9 @@ HANDLE TrackAssignmentRead(HANDLE file, bool readOnly, DWORD attributes) noexcep
 // another encoding when that exact decoded file really exists.
 bool ExistingPath(const char* bytes, std::wstring& path, UINT& codePage) {
     if (!bytes || !*bytes) return false;
+    const auto tagged = legacy_path_encoding::DecodeTagged(bytes, path);
+    if (tagged == legacy_path_encoding::TaggedPath::Invalid) return false;
+    if (tagged == legacy_path_encoding::TaggedPath::Valid) { codePage = CP_UTF8; return true; }
     if (ProjectAliasBytes(bytes, path, &codePage) == AliasResult::Mapped) return true;
     const auto match = ResolveAssignmentBytes(bytes, false, path, &codePage);
     if (match == AssignmentMatch::Mapped) return true;
@@ -634,6 +707,13 @@ DWORD WINAPI EffectFileAttributes(LPCSTR filename) {
     const DWORD incomingError = GetLastError();
     try {
         std::wstring preferred;
+        const auto tagged = legacy_path_encoding::DecodeTagged(filename ? filename : "", preferred);
+        if (tagged == legacy_path_encoding::TaggedPath::Invalid) {
+            SetLastError(ERROR_NO_UNICODE_TRANSLATION); return INVALID_FILE_ATTRIBUTES;
+        }
+        if (tagged == legacy_path_encoding::TaggedPath::Valid) {
+            SetLastError(incomingError); return GetFileAttributesW(preferred.c_str());
+        }
         if (SettingsTarget(filename, preferred)) {
             SetLastError(incomingError);
             return GetFileAttributesW(preferred.c_str());
@@ -680,6 +760,17 @@ HANDLE WINAPI OpenEffectFile(LPCSTR filename, DWORD access, DWORD share,
     const DWORD incomingError = GetLastError();
     try {
         std::wstring preferred;
+        const auto tagged = legacy_path_encoding::DecodeTagged(filename ? filename : "", preferred);
+        if (tagged == legacy_path_encoding::TaggedPath::Invalid) {
+            SetLastError(ERROR_NO_UNICODE_TRANSLATION); return INVALID_HANDLE_VALUE;
+        }
+        if (tagged == legacy_path_encoding::TaggedPath::Valid) {
+            // Explicit encoding changes only the spelling of this exact path;
+            // even writes bypass settings, assignment and notification aliases.
+            SetLastError(incomingError);
+            return TrackAssignmentRead(CreateFileW(preferred.c_str(), access, share, security,
+                creation, attributes, templateFile), readOnly, attributes);
+        }
         if (SettingsTarget(filename, preferred)) {
             SetLastError(incomingError);
             return OpenSettingsFile(preferred, access, share, security, creation, attributes, templateFile);
@@ -732,6 +823,41 @@ HANDLE WINAPI OpenEffectFile(LPCSTR filename, DWORD access, DWORD share,
 int WINAPI DecodeEffectPath(UINT codePage, DWORD flags, LPCCH bytes, int byteCount,
                            LPWSTR output, int capacity) {
     const DWORD incomingError = GetLastError();
+    const bool taggedInput = codePage == CP_ACP && bytes &&
+        (byteCount == -1 || byteCount >= 3) && TaggedPrefix(bytes);
+    if (taggedInput) {
+        try {
+            if (flags != 0 && flags != MB_ERR_INVALID_CHARS) { SetLastError(ERROR_INVALID_FLAGS); return 0; }
+            if (capacity < 0 || (!output && capacity)) { SetLastError(ERROR_INVALID_PARAMETER); return 0; }
+            std::string_view bounded = byteCount == -1 ? std::string_view(bytes) : std::string_view(bytes, byteCount);
+            const std::size_t inputSize = bounded.size() + (byteCount == -1 ? 1 : 0);
+            const bool terminated = byteCount == -1 || (!bounded.empty() && bounded.back() == '\0');
+            if (!bounded.empty() && bounded.back() == '\0') bounded.remove_suffix(1);
+            std::wstring decoded;
+            if (legacy_path_encoding::DecodeTagged(bounded, decoded) != legacy_path_encoding::TaggedPath::Valid) {
+                SetLastError(ERROR_NO_UNICODE_TRANSLATION); return 0;
+            }
+            if (output && capacity) {
+                const auto input = reinterpret_cast<std::uintptr_t>(bytes);
+                const auto destination = reinterpret_cast<std::uintptr_t>(output);
+                const auto outputSize = static_cast<std::size_t>(capacity) * sizeof(wchar_t);
+                if ((destination >= input && destination - input < inputSize) ||
+                    (input >= destination && input - destination < outputSize)) {
+                    SetLastError(ERROR_INVALID_PARAMETER); return 0;
+                }
+            }
+            const std::size_t required = decoded.size() + (terminated ? 1 : 0);
+            if (required > std::size_t((std::numeric_limits<int>::max)()) ||
+                (capacity && std::size_t(capacity) < required)) {
+                SetLastError(ERROR_INSUFFICIENT_BUFFER); return 0;
+            }
+            // Win32 may partially write on an insufficient conversion buffer.
+            // Publish only the already validated complete owned result.
+            if (capacity) std::memcpy(output, decoded.c_str(), required * sizeof(wchar_t));
+            SetLastError(incomingError);
+            return int(required);
+        } catch (...) { SetLastError(ERROR_NOT_ENOUGH_MEMORY); return 0; }
+    }
     // Explicit code pages and the thread ANSI code page can be intentional
     // text conversions; do not override them with a process-wide path guess.
     if (codePage != CP_ACP || !bytes || (byteCount != -1 && byteCount <= 0) ||

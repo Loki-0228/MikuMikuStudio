@@ -167,7 +167,7 @@ struct Probe {
 MmsResult SeedDriver(Probe& p, MmsObjectRef expected, const Point& position) {
     Lease source{p.scene};
     const MmsEvaluationSourceQueryV1 query{Header<MmsEvaluationSourceQueryV1>(), {}, 0, 0, 0};
-    const auto& api = p.boneEdit.base;
+    const auto& api = p.boneEdit;
     if (const auto status = api.createBoneMotionSource(p.scene.context, &query, &source.handle); status != MMS_OK)
         return status;
     MmsBoneMotionInfoV1 info{};
@@ -486,9 +486,9 @@ MmsResult MMS_CALL Start(void* state) {
     const auto query = [&](const char* service, uint32_t minor, uint32_t bytes, void* out) {
         return p.host->queryService(p.host->context, {service, std::strlen(service)}, 1, minor, bytes, out);
     };
-    if (query("mms.scene.evaluate", 4, sizeof(p.scene), &p.scene) != MMS_OK ||
-        query("mms.scene.evaluate", 10, sizeof(p.boneEdit), &p.boneEdit) != MMS_OK ||
-        query("mms.scene.evaluate", 20, sizeof(p.signedScene), &p.signedScene) != MMS_OK ||
+    if (query("mms.scene.evaluate", 0, sizeof(p.scene), &p.scene) != MMS_OK ||
+        query("mms.scene.evaluate", 0, sizeof(p.boneEdit), &p.boneEdit) != MMS_OK ||
+        query("mms.scene.evaluate", 0, sizeof(p.signedScene), &p.signedScene) != MMS_OK ||
         query("mms.scene", 0, sizeof(p.bind), &p.bind) != MMS_OK || !p.signedScene.createSignedSceneSource ||
         !p.signedScene.evaluateSignedFrame || !p.boneEdit.replaceSignedBoneMotionRange || !p.bind.acquire)
         return p.Fail("signed dependency could not negotiate the required C ABI tables");
@@ -496,12 +496,26 @@ MmsResult MMS_CALL Start(void* state) {
     p.checkPhysics = GetEnvironmentVariableW(L"MMS_PROBE_MODEL_RIGIDS", nullptr, 0) != 0;
     if (removeRequested) {
         struct Table { MmsSceneEditApiV1 api{}; uint64_t canary = 93; } table;
-        if (query(MMS_SCENE_EDIT_SERVICE, 2, sizeof(table), &table) != MMS_OK || table.canary != 93 || !table.api.removeModel ||
-            query(MMS_SCENE_EDIT_SERVICE, 4, sizeof(table), &table) != MMS_E_VERSION ||
-            query(MMS_SCENE_EDIT_SERVICE, 2, sizeof(MmsSceneEditApiV1), &table) != MMS_E_ARGUMENT ||
+        if (query(MMS_SCENE_EDIT_SERVICE, 0, sizeof(table.api), &table.api) != MMS_OK || table.canary != 93 ||
+            !table.api.removeModel || !table.api.setAccessoryAttachment ||
             table.api.h.size != sizeof(table.api) || table.api.h.major != 1 ||
-            table.api.h.minor != 2 || table.canary != 93)
+            table.api.h.minor != 0)
             return p.Fail("model removal service negotiation failed");
+        const auto rejectedEdit = [&](unsigned minor, unsigned bytes, MmsResult expected) {
+            Table unchanged;
+            unchanged.api.h = {31, 7, 9};
+            unsigned char original[sizeof(unchanged)];
+            std::memcpy(original, &unchanged, sizeof(unchanged));
+            return query(MMS_SCENE_EDIT_SERVICE, minor, bytes, &unchanged.api) == expected && unchanged.canary == 93 &&
+                std::memcmp(original, &unchanged, sizeof(unchanged)) == 0;
+        };
+        if (!rejectedEdit(0, 48, MMS_E_ARGUMENT) ||
+            !rejectedEdit(0, 56, MMS_E_ARGUMENT) || !rejectedEdit(0, 64, MMS_E_ARGUMENT) ||
+            !rejectedEdit(0, sizeof(MmsSceneEditApiV1) - 1, MMS_E_ARGUMENT))
+            return p.Fail("model removal scene edit prefix query did not preserve output");
+        for (unsigned minor = 1; minor <= 4; ++minor)
+            if (!rejectedEdit(minor, sizeof(MmsSceneEditApiV1), MMS_E_VERSION))
+                return p.Fail("model removal scene edit nonzero minor query did not preserve output");
         p.edit = table.api;
     }
     const bool observeDx12 = GetEnvironmentVariableW(L"MMS_PROBE_SIGNED_DEPENDENCY_DX12", nullptr, 0) != 0;

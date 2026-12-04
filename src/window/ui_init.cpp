@@ -1,3 +1,4 @@
+#include "../physics/startup_scene.hpp"
 #include "mikumikustudio/key_pool.hpp"
 // ===========================================================================
 // VA 0x00466D20 - CreateUIControls  (original: sub_466D20, 0x436B bytes)
@@ -178,15 +179,17 @@ bool CreateUIControls(MMDApp* app, HWND hwnd) {
     auto& s = *app;
 
     // D3D bootstrap first (original call site 0x00466D5B, top of UI init).
-    if (!InitD3D(app, hwnd, app->EnglishUI() != 0,
-                 static_cast<HMODULE>(app->HInstance())))
+    try {
+        startup_scene::Construction startup;
+        if (!InitD3D(app, hwnd, app->EnglishUI() != 0,
+                     static_cast<HMODULE>(app->HInstance())))
+            return false;
+        if (!SceneConstruct(app->Physics(), app->Renderer()))
+            return false;
+    } catch (const std::bad_alloc&) {
+        runtime_log::Write("STARTUP_FAILURE insufficient memory while initializing D3D and physics");
         return false;
-
-    // Physics scene construction (original call site 0x00466D78, directly
-    // after the D3D bootstrap): gizmo buffers + the Bullet world and its
-    // static ground body inside the Sub048 wrapper.
-    if (!SceneConstruct(app->Physics(), app->Renderer()))
-        return false;
+    }
 
     // Phase 1 of the original: enable drag-and-drop of model/scene files.
     DragAcceptFiles(hwnd, TRUE);

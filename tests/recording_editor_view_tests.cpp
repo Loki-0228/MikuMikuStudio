@@ -23,6 +23,7 @@
 #include "mikumikustudio/ported_funcs.hpp"
 #include "mikumikustudio/local_data_path.hpp"
 #include "mikumikustudio/image_sequence_export.hpp"
+#include "mikumikustudio/isolated_test_desktop.hpp"
 #include "mikumikustudio/processor_settings.hpp"
 #include "mikumikustudio/skinning_backend.hpp"
 #include "mikumikustudio/model_layout.hpp"
@@ -89,7 +90,8 @@ void HiddenWindows() {
 void Sandbox(const wchar_t* argument) {
     wchar_t desktop[256]{}; DWORD size=0;
     Check(GetUserObjectInformationW(GetThreadDesktop(GetCurrentThreadId()),UOI_NAME,desktop,sizeof desktop,&size)&&
-        !_wcsicmp(desktop,L"Default"),"inherit Default desktop without switching");
+        (isolated_test_desktop::active || !_wcsicmp(desktop,L"Default")),
+        "inherit the verified private desktop or the default desktop without switching");
     hostThread=GetCurrentThreadId();
     installation=local_data::ExecutableDirectory(); Check(!installation.empty(),"actual copied executable location");
     std::ifstream marker(installation/L"recording-view-test-installation.txt",std::ios::binary);
@@ -1077,13 +1079,14 @@ using Graph=decltype(&BuildRecordingGraph);
 Graph realGraph=nullptr;MMDApp* graphApp=nullptr;unsigned graphFailures=0;bool nestedStart=false;
 bool finishInGraph=false,sceneInGraph=false,finishedGraphResult=false;
 View graphCapturedView{},graphSubsequentView{};
-std::uint64_t graphFinishedGeneration=0;
+std::uint64_t graphFinishedGeneration=0, graphAttemptSession=0;
 constexpr int newSceneWidth=333,newSceneHeight=222;
 bool FailGraph(DShowRecorder* recorder,HWND window,unsigned char english,void* record,void* config,float fps,
     std::uint32_t one,std::uint32_t bitrate,std::uint64_t first,std::uint64_t count,const WaveAudioContext* audio,
     unsigned char language,const recording_output_path::Selection* approved){
     if(GetCurrentThreadId()==hostThread&&graphApp&&graphApp->Recorder()==recorder){
         ++graphFailures;
+        graphAttemptSession=graphApp->RecordingStartGeneration();
         if(sceneInGraph){
             Check(graphApp->RecordingWindow()&&graphApp->AviRenderResolutionOverridden(),
                 "scene-change graph callback starts with owned recording resources and resolution override");
@@ -1298,6 +1301,7 @@ void Lifecycle(){
     Hooks hooks;Host host;auto* app=host.app.get();CameraKeys(*app);
     ParentValidity(app);
     unsigned scenario=0;
+    std::uint64_t previousSession=0;
     for(int reference=0;reference<3;++reference)for(bool cancel:{false,true}){
         app->CameraMode()=0;app->state.followCameraEnabled=0;app->CurrentFrame()=0;
         auto view=Seed(0,reference,true);view.parent=reference?0:-1;view.bone=0;Write(*app,view);
@@ -1306,15 +1310,23 @@ void Lifecycle(){
         Check(SUCCEEDED(app->Renderer()->device->GetTransform(D3DTS_PROJECTION,&projection)),"read actual pre-export projection");
         const auto revision=app->SceneRevision();const bool dirty=app->SceneModified()!=0;
         const auto prefix=L"view_"+std::to_wstring(scenario++)+L"_";StartSequence(app,prefix,cancel?30:2);
+        const auto session=app->RecordingStartGeneration();
+        Check(session>previousSession,"each reopened sequence gets a new export session after completion or cancellation");
+        previousSession=session;
         unsigned steps=0;bool requested=false,sampled=false;
         while(seq::Active(app)&&steps++<120){
+            Check(app->RecordingStartGeneration()==session && app->state.recordedFrameCount==static_cast<int>(CountImages(prefix)),
+                "the session stays stable and the next DX9 output index equals the number of published files");
             Frame(app);
             sampled|=!Same(Read(*app),before);
             if(cancel&&!requested&&CountImages(prefix)>0){requested=true;FinishAviRecord(app);}
         }
         Check(!seq::Active(app)&&!app->RecordingWindow()&&!app->FrameStepPlayback(),"real completion/cancellation releases recording");
+        Check(!app->RecordingStartGeneration(),"completed and cancelled sequences release their export session");
         Check(sampled,"recording really sampled a view different from editor state");
         const auto images=CountImages(prefix);Check(cancel?(requested&&images>0&&images<31):images==3,"real image count distinguishes completion from cancellation");
+        std::printf("DX9 sequence session=%llu cancelled=%u published=%u retired=1\n",
+            static_cast<unsigned long long>(session), unsigned(cancel), images);
         Check(Same(Read(*app),before),"lifecycle restores all editor fields including parent reference");
         D3DMATRIX after{};app->Renderer()->device->GetTransform(D3DTS_PROJECTION,&after);
         if(std::memcmp(&projection,&after,sizeof after)!=0) {
@@ -1335,6 +1347,11 @@ void Lifecycle(){
     Check(!fs::exists(file),"graph failure output belongs to this new test root");
     wcscpy_s(app->AviOutputPath(),256,file.c_str());graphApp=app;nestedStart=true;
     StartAviRecordWindow(app);graphApp=nullptr;
+    Check(graphAttemptSession>previousSession && !app->RecordingStartGeneration(),
+        "failed video startup retires its own new export session");
+    std::printf("DX9 video session=%llu graph-start-failed retired=1\n",
+        static_cast<unsigned long long>(graphAttemptSession));
+    previousSession=graphAttemptSession;
     Check(graphFailures==1&&!app->RecordingWindow()&&Same(Read(*app),beforeFailure),"graph-start failure invokes actual finish and restores captured fields");
     Write(*app,Seed(3,0,true));app->RestoreRecordingEditorView();Check(Same(Read(*app),Seed(3,0,true)),"failed start leaves no reusable snapshot");
 #if MMD_ORIGINAL_PROFILE
@@ -1357,6 +1374,11 @@ void Lifecycle(){
         deferredFinishObserver=app;deferredFinishShows=0;
         StartAviRecordWindow(app);
         graphApp=nullptr;finishInGraph=false;deferredFinishObserver=nullptr;
+        Check(graphAttemptSession>previousSession && !app->RecordingStartGeneration(),
+            "reopening video after a failed or cancelled start cannot reuse its export session");
+        std::printf("DX9 video session=%llu deferred-finish retired=1\n",
+            static_cast<unsigned long long>(graphAttemptSession));
+        previousSession=graphAttemptSession;
         if(!result){
             const HWND main=app->MainWindow();
 #if !MMD_ORIGINAL_PROFILE
@@ -1601,6 +1623,14 @@ void AviSaveRetry(bool shadowOff) {
 } // namespace
 
 int wmain(int argc,wchar_t** argv) {
+    if (argc == 4 && !wcscmp(argv[1], L"--lifecycle")) {
+        constexpr auto length = std::size(isolated_test_desktop::childOption) - 1;
+        Check(!wcsncmp(argv[3], isolated_test_desktop::childOption, length) && argv[3][length],
+            "explicit lifecycle private desktop name");
+        const auto selected = isolated_test_desktop::Start(argv[3] + length, argc, argv);
+        if (!selected.runHere) return static_cast<int>(selected.exitCode);
+        --argc;
+    }
     std::setvbuf(stdout,nullptr,_IONBF,0);
     Check(argc==3&&(!wcscmp(argv[1],L"--fields")||!wcscmp(argv[1],L"--lifecycle")||
         !wcscmp(argv[1],L"--locked-output")||!wcscmp(argv[1],L"--open-output")||!wcscmp(argv[1],L"--pending-effect")||

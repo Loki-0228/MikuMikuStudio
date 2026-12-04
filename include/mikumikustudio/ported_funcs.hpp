@@ -473,6 +473,7 @@ int NvapiInitChain();                             // VA 0x004C6940 (0/-1/-2)
 int NvapiStereoCaps(int arg);                     // VA 0x004CAF10 (0/status/-3)
 int NvapiStereoSupportGate();                     // VA 0x004CB210 (0/status/-3)
 void PostViewRefresh(MMDApp*);                    // VA 0x0040D130
+void PostViewRefreshPoseOnly(MMDApp*);
 
 // ---- file loaders reached from the command dialogs ------------------------
 void LoadVpdFile(const wchar_t* path);            // VA 0x00418A10 (src/io/vpd_file.cpp)

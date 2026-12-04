@@ -5,6 +5,7 @@
 #include "../src/physics/physics_engine_settings.hpp"
 #include "../src/physics/playback_constraint.hpp"
 #include "../src/plugins/common.hpp"
+#include "mikumikustudio/model_layout.hpp"
 #include "mikumikustudio/subrecord_layout.hpp"
 #include "../src/plugins/physics_solver_registry.hpp"
 #include "../src/plugins/manager.hpp"
@@ -987,6 +988,105 @@ void CheckFrozenBoneSeedFlag() {
           "capture readback mode and key disable flag without changing the raw matrix");
     std::puts("PASS frozen bone seed physics-disabled flag and inverse bind");
 }
+void CheckPrepareWorldAndSteadyStateOptimizations() {
+    pb::Select(pb::Engine::Bullet275);
+    // 1. Overlapping bodies stepped by an external rigid solver skip redundant
+    //    Bullet 2.75 collision detection when no soft bodies, actions, or tick
+    //    callbacks exist, and run it once an action is attached.
+    Fixture scene;
+    btDefaultMotionState secondMotion{btTransform(btQuaternion::getIdentity(), btVector3(0, 10, 0))};
+    btRigidBody secondBody{1.f, &secondMotion, &scene.shape, btVector3(.1f, .1f, .1f)};
+    secondBody.setActivationState(DISABLE_DEACTIVATION);
+    scene.world.addRigidBody(&secondBody);
+
+    struct PassThroughSolver {
+        unsigned created = 0, stepped = 0;
+        uint32_t lastHullCount = 0;
+        uint32_t lastJointCount = 0;
+        MmsPhysicsSolverV1 Api() {
+            return {{sizeof(MmsPhysicsSolverV1), 1, 0},
+                MMS_PHYSICS_CAP_SPHERE | MMS_PHYSICS_CAP_SPRING_6DOF | MMS_PHYSICS_CAP_MESH_HULLS, this,
+                [](void* user, const MmsPhysicsSceneV1* s, MmsPhysicsWorld* out) -> MmsResult {
+                    auto& self = *static_cast<PassThroughSolver*>(user);
+                    ++self.created;
+                    self.lastHullCount = s->hullCount;
+                    self.lastJointCount = s->jointCount;
+                    *out = reinterpret_cast<MmsPhysicsWorld>(new (std::nothrow) uint32_t(s->bodyCount));
+                    return *out ? MMS_OK : MMS_E_MEMORY;
+                }, [](void* user, MmsPhysicsWorld, const MmsPhysicsStepV1* st) -> MmsResult {
+                    auto& self = *static_cast<PassThroughSolver*>(user);
+                    ++self.stepped;
+                    for (uint32_t i = 0; i < st->stateCount; ++i) st->output[i] = st->input[i];
+                    return MMS_OK;
+                }, [](void*, MmsPhysicsWorld w) { delete reinterpret_cast<uint32_t*>(w); }};
+        }
+    };
+    PassThroughSolver solver;
+    auto api = solver.Api();
+    MmsHandle handle = 0;
+    Check(ps::Register(&solver, &api, &handle) == MMS_OK && ps::Select(&solver, handle) == MMS_OK,
+          "register external pass-through solver");
+
+    // 2. Attach a PlaybackSpringConstraint + lazy mesh-hull scope and prewarm via PrepareWorld.
+    btTransform frameA, frameB;
+    frameA.setIdentity(); frameB.setIdentity();
+    mikumikustudio::PlaybackSpringConstraint spring(scene.body, secondBody, frameA, frameB, true);
+    scene.world.addConstraint(&spring, true);
+
+    std::vector<mdl::PmdVertex> vertices(8);
+    for (int corner = 0; corner < 8; ++corner) {
+        auto& v = vertices[corner];
+        v = mdl::PmdVertex{};
+        v.position[0] = (corner & 1) ? 1.f : -1.f;
+        v.position[1] = (corner & 2) ? 1.f : -1.f;
+        v.position[2] = (corner & 4) ? 1.f : -1.f;
+        v.bone[0] = 0; v.bone[1] = -1; v.weightPercent = 100;
+    }
+    mdl::RigidRecord rigidRec{};
+    rigidRec.body = &scene.body;
+    rigidRec.boneIndex = 0;
+    rigidRec.invTransform[0] = rigidRec.invTransform[5] = rigidRec.invTransform[10] = rigidRec.invTransform[15] = 1.f;
+    mdl::ModelRecord modelRec{};
+    modelRec.rawVertices = vertices.data();
+    modelRec.vertexCount = 8;
+    modelRec.boneCount = 1;
+    modelRec.rigidTable = &rigidRec;
+    modelRec.rigidCount = 1;
+    const mdl::ModelRecord* recordPtrs[1] = {&modelRec};
+    {
+        mesh_hull_source::Scope lazyScope(recordPtrs, 1);
+        Check(pb::PrepareWorld(scene.world), "PrepareWorld succeeds for active external solver");
+        Check(solver.created == 1 && solver.stepped == 0 &&
+              solver.lastHullCount == 1 && solver.lastJointCount == 1,
+              "PrepareWorld creates the external world with lazy hulls and joints without stepping");
+    }
+
+    // Steady-state steps reuse cached constraint pointers and skip redundant Bullet 2.75 collision detection.
+    Check(scene.world.stepSimulation(1.f / 60.f, 1, 1.f / 60.f) == 1, "first steady-state external step");
+    Check(scene.world.stepSimulation(1.f / 60.f, 1, 1.f / 60.f) == 1, "second steady-state external step");
+    Check(solver.created == 1 && solver.stepped == 2, "steady-state steps reuse the prewarmed world");
+    Check(scene.dispatcher.getNumManifolds() == 0,
+          "rigid-only external step skips redundant Bullet 2.75 collision detection");
+
+    // Removing a constraint invalidates the cached constraint table and recreates the external world.
+    scene.world.removeConstraint(&spring);
+    Check(scene.world.stepSimulation(1.f / 60.f, 1, 1.f / 60.f) == 1, "step after removing constraint");
+    Check(solver.created == 2 && solver.stepped == 3 && solver.lastJointCount == 0,
+          "constraint removal refreshes cached topology and recreates external world");
+
+    // Attaching an action restores host-side collision detection for external steps.
+    CountAction action;
+    scene.world.addAction(&action);
+    Check(scene.world.stepSimulation(1.f / 60.f, 1, 1.f / 60.f) == 1, "external step with action attached");
+    Check(action.steps == 1 && scene.dispatcher.getNumManifolds() > 0,
+          "external step runs host collision detection when actions are registered");
+    scene.world.removeAction(&action);
+
+    Check(ps::RevokeOwner(&solver), "retire pass-through optimization solver");
+    scene.world.removeRigidBody(&secondBody);
+    pb::Select(pb::Engine::Bullet275);
+    std::puts("PASS PrepareWorld, lazy mesh hulls, cached constraints and redundant collision skip");
+}
 int wmain(int argc, wchar_t** argv) {
     Check(argc == 1 || argc == 3, "usage: physics_backend_tests [SOLVER_DLL TEST_DIRECTORY]");
     Check(pb::Selected()==pb::Engine::Bullet275,"Bullet 2.75 is the default built-in engine");
@@ -1010,6 +1110,7 @@ int wmain(int argc, wchar_t** argv) {
     CheckFrozenBoneSeedFlag();
     CheckMeshHullScene();
     CheckEngineSettingsBeforeCreate();
+    CheckPrepareWorldAndSteadyStateOptimizations();
     if (argc == 3) CheckPluginSolver(argv[1], argv[2]);
     std::puts("PASS native CPU physics backend selection");
 }

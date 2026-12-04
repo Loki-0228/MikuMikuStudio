@@ -40,6 +40,7 @@
 
 #include <algorithm>
 
+#include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -82,11 +83,15 @@ D3DMATRIX IdentityAttachmentBasis() {
 // A new start attempt clears any unconsumed snapshot and takes a fresh token.
 // A synchronous finish zeroes the token, so the outer start cannot continue.
 std::uint64_t MMDApp::BeginRecordingStartAttempt() {
+    // The active token is cleared on cancellation and teardown. Keep the
+    // allocator separate so a later export cannot reuse that session's ID.
+    static std::atomic<std::uint64_t> lastSession{0};
     HostMmeOutputEffectClock() = {};
     m_recordingEditorView = RecordingEditorView{};
     m_recordingPlaybackEntered = false;
     m_recordingStartScene = SceneGeneration();
-    return ++m_recordingStartGeneration;
+    m_recordingStartGeneration = lastSession.fetch_add(1, std::memory_order_relaxed) + 1;
+    return m_recordingStartGeneration;
 }
 
 void MMDApp::InvalidateRecordingStartAttempt() {

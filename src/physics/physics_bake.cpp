@@ -458,11 +458,11 @@ static SceneResult ComputeBatch(MMDApp& app,const Request& request,bool wholeSce
 #endif
         WorldCopy world(*app.Physics(),request.settings,app,false);
 #if !MMD_ORIGINAL_PROFILE
-        if (request.useEngineOverride) {
+        if (request.useEngineOverride || (bakeSolver && physics_solver::OfflineBakeOnly(bakeSolver))) {
             physics_backend::EngineOverride engineOverride;
             engineOverride.active = true;
-            engineOverride.builtin = request.engine;
-            engineOverride.solver = request.externalSolver;
+            engineOverride.builtin = request.useEngineOverride ? request.engine : physics_backend::Selected();
+            engineOverride.solver = static_cast<std::uint64_t>(bakeSolver);
             engineOverride.skipPersistedSettings = scopedSettings.applied;
             world.world.SetEngineOverride(engineOverride);
         }

@@ -71,7 +71,22 @@ HIS-02 部分实现。普通启动和测试绑定均使用私有预览，纯正�
 
 多选骨骼后，面板位置、旋转和缩放输入以及「骨骼数值输入」对话框可编辑整批选中骨骼。对话框只应用实际改过的字段，位置按各骨骼的动画位移换算（原版口径，不含父骨骼绑定偏移）。双击面板数值框或使用对应轴按钮可复位，位置的本地位移与欧拉角回到零，缩放回到 1。编辑框内按回车会提交有效输入并登记所选骨骼的当前帧，双击复位后也可以直接按回车登记。位置与旋转各自遵守模型骨骼的可编辑标志。编辑期间切换旋转表示或缩放坐标系，会丢弃对应的旧输入。
 
-普通宿主用真实 PMX 覆盖失焦提交、双击复位、对话框、无主选时的多选、过期输入丢弃、逐批撤销重做及 PMM 保存重开。DX9 和原生 DX12 的启动流程复测了输入后及双击复位后的回车登记。普通启动使用本体撤销环，内部绑定的姿态编辑复用共同历史。 [验收记录](../../build/bone-batch-controls-20261122/verification.json)
+普通宿主用真实 PMX 覆盖失焦提交、双击复位、对话框、无主选时的多选、过期输入丢弃、逐批撤销重做及 PMM 保存重开。DX9 和原生 DX12 的启动流程复测了输入后及双击复位后的回车登记。2026-11-22 验收时，普通启动使用本体撤销环，内部绑定的姿态编辑复用共同历史。 [验收记录](../../build/bone-batch-controls-20261122/verification.json)
+
+#### 2026-12-03 · 多选数值与轴复位接入普通共同历史
+
+普通启动下，一次多选面板数值提交、数值对话框确认或双击轴复位各占一个 `Edit selected bones` 节点。无效输入、无变化输入保留原有历史。数值提交属于显式编辑，关闭“记录调整”时仍可撤销。节点核对场景、模型及旧撤销环的槽代次。较新的旧环骨骼登记先撤销，游标回到捕获的槽位后，才可撤销较早的批量姿态。切换模型时，撤销和重做按钮按当前模型可回放的节点刷新。卡 E 验收时单选沿用原路径，后续迁移见[卡 F3 验收](../../build/bone-single-card-f-20261203/final-02/verification.json)。公共 `mms.edit` 沿用原开放策略。[批量编辑入口](../../src/plugins/native_pose_axis.cpp) · [共同历史准备与回放](../../src/plugins/native_pose_scope.cpp) · [普通历史命令及槽位校验](../../src/plugins/native_history_commands.cpp)
+
+| 实测 | 结果 |
+|---|---|
+| 两个真实 PMX 的普通产品窗口 | 26 拍逐项读取按钮和原生轨道，覆盖拒绝无效输入、A 双骨失焦提交、对话框只改 Y、双击 X 复位、登记、B 单骨编辑及交错撤销重做。独立进程重开后，第 11 帧 A 两根骨的位置均为 (4, 3, 0)，B 单骨为 (9, 0, 0)，打开时两按钮均禁用。[逐拍收据](../../build/bone-batch-card-e-20261203/edit-final/receipt.json) |
+| 普通三骨 PMX 的原有数值回归 | 位置、旋转、缩放、无主选、过期输入、回车登记及 PMM 重开通过。读到失焦后的 Undo／Redo 深度为 1／0，撤销后为 0／1，重做再双击后为 2／0。这三个观测中旧环均为槽 0、代次 0。[共同节点与旧槽原始观测](../../build/bone-batch-card-e-20261203/numeric-final/console.log) |
+| 超出历史内存预算 | 仅在显式隔离测试桌面把实际共同历史预算收紧至 256 字节。本次普通批量操作需要 739 字节，位置 X=7 生效，无可撤销节点，原有登记键保留。客户区显示“Bone edit can't be undone (undo budget exceeded)”，提示消退后再次读回编辑值和按钮。正式设置的最低预算仍为 16 MiB。[预算及窗口读数](../../build/bone-batch-card-e-20261203/budget-final/receipt.json) · [提示原图](../../build/bone-batch-card-e-20261203/budget-final/budget-status.png) |
+| 既有历史及按钮 | B3 双模型 19 拍、原生历史命令 66 项，以及 PMX／PMD 各 30 槽绕回、代次和分支检查通过。[B3 轨道与按钮](../../build/bone-batch-card-e-20261203/b3-final/result/receipt.json) · [原生命令](../../build/bone-batch-card-e-20261203/regression-native-history-final/receipt.json) · [PMX](../../build/bone-batch-card-e-20261203/regression-pmx-final/receipt.json) · [PMD](../../build/bone-batch-card-e-20261203/regression-pmd-final/receipt.json) |
+
+首次独立重开观测在 File/Open 后又向帧框提交了已恢复的第 11 帧，随后读到 Undo 启用。用同一份 PMM 逐步重放，卡 D 与卡 E 都在 Open 和切到 A 时双禁用，重复提交第 11 帧后均可撤销。该操作触发既有的逐帧骨骼快照。正式重开用例在保存帧原位读数，保留双禁用断言。首次预算驱动已读到提示、宿主退出 0，驱动返回原桌面时发生 Win32 170；最终轮使用纯 GDI 取图，正常返回。[首次重开](../../build/bone-batch-card-e-20261203/edit-01/receipt.json) · [卡 D 对照](../../build/bone-batch-card-e-20261203/open-old-01/receipt.json) · [卡 E 对照](../../build/bone-batch-card-e-20261203/open-new-01/receipt.json) · [首次预算记录](../../build/bone-batch-card-e-20261203/budget-01/receipt.json)
+
+完整配置 x64 Release 验收宿主 SHA-256 为 `d937c755ab487e7927ba89559ade3fc03151d8801eb46f90c53fc358f64cad58`。8 个正式产品与回归进程均在非输入桌面自然退出，系统进程句柄退出码均为 0。SDK 75 份头文件逐文件一致，冻结的 27 个头文件、15 个服务指纹为 `9f2ef8d221e3fb76066046f1d4256b0eaa45088d58b5203ace4d2c0b94ccc7fe`。[标准 CMake 构建](../../build/bone-batch-card-e-20261203/compile-final.json) · [总收据与逐进程退出码](../../build/bone-batch-card-e-20261203/verification.json) · [SDK 文件哈希](../../build/bone-batch-card-e-20261203/sdk-after.json)
 
 ### 普通灯光跨零拖动
 
@@ -375,6 +390,32 @@ AttachEditHost 仍由 migrationTest 控制。其余本地和共同历史入口�
 [长变换数值前缀](../records/abi-transform-prefix-2026-10-23.md)已同步 main 的目标框左对齐与非聚焦回到开头行为，保留输入提交及原始兼容配置。两套专项各 12,153／11,843 项、相邻数值与旋转回归及两个旧行为反例通过。三档字体和宽度只模拟布局，真实多屏 DPI 未验收；其余 ABI 缺项继续待实现。
 
 [普通未绑定旋转重置](../records/abi-unbound-rotation-2026-10-23.md)已接入单骨原撤销环的准备后发布，修复未选显示骨漏快照与草稿重新提交；成功后局部更新派生角和目标文本。新专项及恢复运行各 6,597 项通过，三个旧入口反例成立，两产品和相邻回归通过。该批不代表全部本体共同历史迁移完成，公共 `mms.edit` 仍关闭。
+
+2026-12-03 卡 F 在修改生产代码前停卡。普通初始化后的单骨回归覆盖主窗口及分离窗口，要求旋转轴复位、菜单 302 和旋转值 `12.5` 失焦提交都使旧环前进一槽、共同撤销深度保持 0。卡 F 对这三个入口要求旧环槽位与代次保持原值、共同历史记录本次编辑。两处断言的处理口径待确认。本轮逐文件核验了 75 份 SDK 头文件，实机迁移验收尚未运行。[现行断言](../../tests/native_unbound_rotation_checks.inc#L385) · [停卡收据](../../build/bone-single-card-f-20261203/stop-01/receipt.json)
+
+#### 2026-12-03 · 卡 F 续，单选骨骼共同历史停卡
+
+获准更新 `OrdinaryRuntime` 的两处历史预期后，完整配置 x64 Release 已接入单骨姿态节点 `Edit bone pose`。候选 EXE 的 SHA-256 为 `2036306e848b4a2740d462f28819ec3aedbc2e62f392c7c2c7116b73095a963c`。普通 PMX 专项分别观测到位置、缩放、数值对话框、位置轴复位、旋转输入和未勾选显示骨的菜单 302 产生六个节点；旧环槽号／槽代次全程为 0／0，无效与相同输入保住 Redo。卡 E 的 26 拍、预算和多选登记重开、B3 的 19 拍、原生历史 66 项、PMX／PMD 命令 495 的 30 槽绕回均通过。普通旋转专项在非输入桌面完成全部 10 组、6,814 项，涵盖九组旧环回退和更新后的普通初始化撤销／重做，系统退出码 0。首次驱动在第 180 秒终止，完整复跑耗时 349.3 秒。[首次专项](../../build/bone-single-card-f-20261203/resume-01/unbound-rotation-01/receipt.json) · [完整专项](../../build/bone-single-card-f-20261203/resume-01/unbound-rotation-02/receipt.json) · [单骨节点](../../build/bone-single-card-f-20261203/resume-01/single-fixture-01/receipt.json) · [续卡总收据](../../build/bone-single-card-f-20261203/resume-01/verification.json)
+
+缩放 X 设为 1.5，旋转 X 设为 30°，双击旋转 X 后控件显示 0°。双击前后分别用普通产品进程实际登记，帧 11 的四元数都为 `[0.258818984, 0, 0, 0.965925813]`。内部 Z 轴用例也记录到作者四元数分量为 −0.300706 时，面板角缓存为零、缩放变换待应用；双击后四元数与 Undo 深度 5 均保持原值。当前共同历史读回遇到待应用缩放时跳过面板刷新，轴复位随后用旧角度判为无变化。[双击前登记](../../build/bone-single-card-f-20261203/resume-01/ui/before-reset-01/receipt.json) · [双击后登记](../../build/bone-single-card-f-20261203/resume-01/ui/after-reset-01/receipt.json) · [数值、缓存与深度](../../build/bone-single-card-f-20261203/resume-01/single-fixture-axis-01/console.log)
+
+进程 38196 输出上述轴复位失败断言后，系统句柄返回 `0xC0000374`（堆损坏），已停卡。故障位置和堆损坏来源未定位。真实单骨编辑整套流程、单骨预算提示及该流程的独立 PMM 重开尚待通过。本轮保留了异常进程对应的可执行文件、用例源码哈希及非输入桌面日志。75 份 SDK 头文件与基线逐文件一致。[系统退出码](../../build/bone-single-card-f-20261203/resume-01/single-fixture-axis-01/receipt.json) · [异常二进制清单](../../build/bone-single-card-f-20261203/resume-01/single-fixture-axis-01/binary/manifest.json) · [SDK 比对](../../build/bone-single-card-f-20261203/resume-01/sdk-after.json)
+
+#### 2026-12-03 · 卡 F2 两项定向修复通过，普通产品第 26 拍停卡
+
+候选为完整 x64 Release，宿主 SHA-256 为 `b78b5ca038a3cec5cffccd14de15fb8d24c52595cfeeeda4cb673c323ee3da6f`。宿主在正常关闭时按原顺序显式释放插件管理器和共同历史。持有活跃 `Edit bone pose` 节点并直接调用 `std::exit(1)` 的 PMX 专项 PID 26852，系统句柄实取退出码 1。含 `NativeSignedDeleteBudgetChecks` 的删除预算专项 139,662 项通过，退出码 0。[定向退出](../../build/bone-single-card-f-20261203/final-01/live-node-exit/receipt.json) · [删除预算](../../build/bone-single-card-f-20261203/final-01/delete-budget/receipt.json)
+
+普通模式下，缩放待应用时单骨姿态读数单独刷新。实测缩放 X 为 1.5、`transformsApplied=0` 时，Z 角缓存为 35°，双击后 `quatZ=0`，共同撤销深度从 5 增至 6，撤销精确恢复。输入 0 归零以及将 X 改为 20° 并保留 Z 的 35° 均通过，旧环槽号／代次保持 0／0。普通产品单骨编辑需 574 字节、试验预算为 256 字节时，编辑生效，撤销按钮禁用，并显示统一预算提示。[角缓存与节点深度](../../build/bone-single-card-f-20261203/final-01/single-fixture/console.log) · [单骨预算收据](../../build/bone-single-card-f-20261203/final-01/single-budget/receipt.json) · [窗口截图](../../build/bone-single-card-f-20261203/final-01/single-budget/budget-client.png)
+
+普通产品 PID 37620 的前 25 拍通过，包括双击旋转 X 及其撤销／重做。第 26 拍在零刚体模型上执行菜单 273，驱动期望位置 X/Y、旋转 X、缩放 X 仍显示 (7, 3, 30°, 1.5)，2,008 毫秒后四框均为 `-----`，撤销和重做均启用，宿主自然退出 0。命令 273 清空选择标记后调用 `PostLanguageSweep`，空选择令 `selectedBone` 变为 −1；该操作无法建立驱动所需的“显示骨仍有效、选择标记为空”状态。PMX 专项已在该状态下通过菜单 302，普通产品流程停在发送 302 之前。后续交错编辑、独立 PMM 重开以及卡 E、B3、原生历史 66 项、495 绕回、普通旋转和三个姿态专项均未在 F2 候选上复跑。75 份 SDK 头文件、两份历史证据目录全部 1,177 个文件逐文件一致。[失败拍与对应源码](../../build/bone-single-card-f-20261203/final-01/single-edit/stop.json) · [F2 总收据](../../build/bone-single-card-f-20261203/final-01/verification.json)
+
+#### 2026-12-03 · 卡 F3 单骨共同历史实机验收通过
+
+卡 F3 复用 F2 完整配置 x64 Release，宿主 SHA-256 为 `b78b5ca038a3cec5cffccd14de15fb8d24c52595cfeeeda4cb673c323ee3da6f`。普通产品通过 61 拍实测。模型 B 单选骨骼在缩放 X 为 1.5、旋转 X 为 30° 时执行菜单 302，旋转归零且缩放保留。一次撤销恢复 30°，再撤销即回到上一个旋转编辑；两次重做按原顺序恢复。菜单 273 清空选区后四框显示 `-----`，此时执行 302 为 NoOp，重选后原有 Redo 仍可重放。“显示骨有效但选择标记为空”的独立状态由 PMX 单骨专项和普通初始化旋转专项覆盖。[普通产品逐拍收据](../../build/bone-single-card-f-20261203/final-02/single-edit/receipt.json) · [PMX 专项](../../build/bone-single-card-f-20261203/final-02/single-fixture/receipt.json) · [普通旋转专项](../../build/bone-single-card-f-20261203/final-02/unbound-rotation/receipt.json)
+
+单选面板提交、数值对话框、双击轴复位与多选编辑、骨骼登记交错时，两模型的按钮及登记轨道逐拍吻合。PID 38688 保存 PMM，独立进程 5720 重开至第 11 帧，B 的 X/Y 位移、X 旋转与 X 缩放分别为 7、3、30°、1.5，A 两根骨骼的 X/Y 位移均为 4、2；两模型重开时均不能撤销或重做。单骨编辑在 256 字节预算下需要 574 字节，编辑生效，窗口显示不可撤销提示。[保存与重开](../../build/bone-single-card-f-20261203/final-02/single-edit/receipt.json) · [单骨预算](../../build/bone-single-card-f-20261203/final-02/single-budget/receipt.json) · [提示截图](../../build/bone-single-card-f-20261203/final-02/single-budget/budget-client.png)
+
+同包通过删除预算 139,662 项、普通旋转 6,814 项、姿态轴 8,303 项、数值 450 项、命令 7,928 项、卡 E 26 拍及多选 PMX 专项、B3 19 拍、原生历史 66 项、PMX／PMD 命令 495 的 30 槽绕回。15 组验收共启动 17 个非输入桌面进程，16 个正向进程自然退出 0，持有活跃历史节点直接退出的专项按预期返回 1，均由系统进程句柄核验。原三份留档的 1,569 个文件及 75 份 SDK 头文件逐文件一致，冻结 27 头／15 服务哈希保持 `9f2ef8d221e3fb76066046f1d4256b0eaa45088d58b5203ace4d2c0b94ccc7fe`。[F3 总收据](../../build/bone-single-card-f-20261203/final-02/verification.json) · [验收后哈希](../../build/bone-single-card-f-20261203/final-02/pin-after.json)
 
 同批附件协调使用私有 `HistoryChange::PrepareInitial(SharedHistory&, bool record, ...)` 传递真实记录意图；默认委托原 `Prepare`，组合及 VMD 包装继续转发。它不改变公共 C ABI。父绑定、HUD、登记和粘贴区分逻辑历史值与可信求值后的实际值。模型及附件删除的方向快照与原保活、身份及资源证明共同准备，最终发布期间不分配。父绑定及删除 6,266 项、HUD 核心 5,711 项、相邻历史十组共 95,042 项通过；精确范围及保留的失败证据见[本轮记录](../records/abi-geometry-history-2026-10-22.md)。
 

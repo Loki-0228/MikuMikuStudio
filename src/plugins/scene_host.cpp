@@ -1,4 +1,5 @@
 #include "scene_identity.hpp"
+#include "scene_live_index.hpp"
 #include "scene_geometry.hpp"
 #include "scene_definitions.hpp"
 #include "scene_history.hpp"
@@ -2320,6 +2321,20 @@ MmsResult CaptureEvaluationMeshScene(MMDApp* app, uint64_t limit,
 #endif
 }
 std::shared_ptr<SceneStore> CreateSceneStore(MMDApp* app) {
+    const auto live = std::make_shared<SceneLiveIndex>(app,
+        [](const void* token) { return identities.Get(token).object; },
+        [](const void* token, uint32_t bone) { return identities.Element(token, MMS_CHANNEL_BONES, bone); },
+        [](const void* token, uint32_t channel, uint32_t index) { return identities.Element(token, channel, index); });
+    SceneLiveAccess access{
+        [live](MmsSceneObjectListV1& out) { return live->Describe(out); },
+        [live](uint64_t revision, uint32_t kind, uint32_t first, uint32_t count, MmsSceneLiveObjectV1* out) {
+            return live->Read(revision, kind, first, count, out);
+        },
+        [live](MmsObjectRef object, MmsSceneAttachmentV1& out) { return live->Attachment(object, out); },
+        [live](const MmsSceneNameQueryV1& query, MmsSceneNameInfoV1& out, std::string& text) {
+            return live->Name(query, out, text);
+        },
+        [live](MmsObjectRef object, std::string& text) { return live->SourcePath(object, text); }};
     return std::make_shared<SceneStore>([app](const auto& query, auto& out) { return Capture(app, query, out); },
         [](MmsId id) { return identities.Known(id); },
         [app](uint64_t generation, const MmsTextureV1& texture, const MmsRenderImageApiV1& images, MmsHandle* out) {
@@ -2346,7 +2361,7 @@ std::shared_ptr<SceneStore> CreateSceneStore(MMDApp* app) {
             set(MMS_SCENE_EDITOR_FLOOR_VISIBLE, s.floorVisible != 0);
             set(MMS_SCENE_EDITOR_WIREFRAME, s.wireframeRenderingEnabled != 0);
             return MMS_OK;
-        });
+        }, std::move(access));
 }
 #if !MMD_ORIGINAL_PROFILE
 MmsResult CapturePhysicsProject(MMDApp* app, uint32_t maxBodies, uint32_t maxJoints,
@@ -2733,6 +2748,22 @@ bool FindSceneObjectIdentity(const void* token, MmsObjectRef& out) noexcept {
     const auto* entry = identities.Retained(token);
     if (!entry || !entry->present || !entry->published) return false;
     out = entry->object;
+    return true;
+}
+bool FindSceneElementIndex(const void* token, uint32_t channel, MmsId element, uint32_t& sourceIndex) noexcept {
+    if (!channel || (channel & (channel - 1)) || Empty(element)) return false;
+    const auto* entry = identities.Retained(token);
+    if (!entry || !entry->present || !entry->published) return false;
+    bool found = false;
+    uint32_t candidate = 0;
+    for (auto it = entry->elements.lower_bound(uint64_t(channel) << 32);
+         it != entry->elements.end() && (it->first >> 32) == channel; ++it) {
+        if (!Same(it->second, element)) continue;
+        if (found) return false;
+        candidate = uint32_t(it->first); found = true;
+    }
+    if (!found) return false;
+    sourceIndex = candidate;
     return true;
 }
 MmsObjectRef CreateAbsentSceneObject(const void* token) { return identities.CreateAbsent(token).object; }

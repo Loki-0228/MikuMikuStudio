@@ -13,6 +13,9 @@
 #include "mikumikustudio/undo_storage.hpp"
 #include "mikumikustudio/physics_scale.hpp"
 #include "mikumikustudio/model_physics_resource_owner.hpp"
+#if !MMD_ORIGINAL_PROFILE
+#include "../physics/mesh_hull_source.hpp"
+#endif
 // ===========================================================================
 // VA 0x0048F830 - ModelDispose  (original: sub_48F830, 2099 bytes)
 // ===========================================================================
@@ -175,6 +178,9 @@ static void DisposeModelResources(unsigned char* m, bool published) {
     FreeOwned(model.jointTable);
 
     // ---- rigid bodies -----------------------------------------------------
+#if !MMD_ORIGINAL_PROFILE
+    mesh_hull_source::InvalidateModel(&model);
+#endif
     if (model.rigidTable && model.rigidCount > 0) {
         for (std::uint32_t i = 0; i < model.rigidCount; ++i) {
             mdl::RigidRecord* rb = &model.rigidTable[i];

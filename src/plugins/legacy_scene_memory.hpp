@@ -3,6 +3,7 @@
 #include "mikumikustudio/model.hpp"
 #include "mikumikustudio/accessory_layout.hpp"
 #include <mms/legacy_memory.h>
+#include <mms/plugin.h>
 #include <d3d9.h>
 #include <array>
 #include <map>
@@ -30,9 +31,14 @@ struct LegacyMemoryCapacities {
 // External snapshots leave it false. Other renderer/UI pointers remain null.
 class LegacySceneMemory {
 public:
+    using EditorFlagsProjector = MmsResult (MMS_CALL*)(void*, uint64_t);
+    // A supplied projector is mandatory for that capture: failure rejects the
+    // candidate. Null is retained for source-layout fixtures; production scene
+    // and external snapshot captures supply the native Facade projector.
     LegacySceneMemory(const MMDAppState&, const LegacyMemoryCapacities&,
                       uint64_t generation, uint64_t revision, bool geometry = false,
-                      const D3DLIGHT9* sceneLight = nullptr, bool accessoryMeshes = false);
+                      const D3DLIGHT9* sceneLight = nullptr, bool accessoryMeshes = false,
+                      EditorFlagsProjector editorFlags = nullptr);
     const MmsLegacyMemorySnapshotV1& Descriptor() const { return descriptor_; }
     // ABI-shaped storage: only fields with verified native offsets may be read
     // through this type. Camera scalars, for example, use reference offsets.
@@ -174,5 +180,8 @@ public:
     // Validates the private image only. The host must independently revalidate
     // live scene identity/revision, allocation ownership and expected values.
     bool IsCurrent(const LegacySceneMemoryEdits&) const;
+    // Recover only an immutable old-layout slot. This does not resolve a live
+    // native object and never follows pointers supplied by a plugin.
+    bool AccessoryProjectionSlot(const LegacySceneMemoryEdits::Block&, unsigned& slot) const noexcept;
 };
 }

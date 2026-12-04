@@ -16,6 +16,7 @@
 #include "mikumikustudio/runtime_log.hpp"
 #include "mikumikustudio/plugin_scene.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
+#include "../physics/mesh_hull_source.hpp"
 #include <btBulletDynamicsCommon.h>
 #include <algorithm>
 #include <cmath>
@@ -241,6 +242,7 @@ void Build(PrivatePhysics& p, const ModelPhysicsDraft& draft, const std::vector<
             j.limits[6],j.limits[7],j.limits[8],j.limits[9],j.limits[10],j.limits[11],
             j.springs[0],j.springs[1],j.springs[2],j.springs[3],j.springs[4],j.springs[5]);
     }
+    mesh_hull_source::PrecomputeModel(&m);
 }
 struct PublicationScope {
     const MMDApp* before;

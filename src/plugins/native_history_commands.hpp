@@ -7,6 +7,8 @@ namespace mikumikustudio::plugins {
 inline constexpr char kBoneMotionRangeHistoryLabel[] = "Plugin bone motion range";
 inline constexpr char kModelMotionBakeHistoryLabel[] = "Bake model motion";
 inline constexpr char kBoneMotionBatchHistoryLabel[] = "Plugin multi-model bone motion";
+inline constexpr char kBonePoseBatchHistoryLabel[] = "Edit selected bones";
+inline constexpr char kBonePoseHistoryLabel[] = "Edit bone pose";
 inline constexpr char kProjectMeshCacheHistoryLabel[] = "Publish project mesh cache";
 inline constexpr char kCameraMotionRangeHistoryLabel[] = "Plugin camera motion range";
 inline constexpr char kEnvironmentMotionRangeHistoryLabel[] = "Plugin environment motion range";

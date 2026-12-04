@@ -32,6 +32,8 @@
 #include "mikumikustudio/plugin_scene.hpp"
 #include "mikumikustudio/runtime_log.hpp"
 #include "mikumikustudio/text_encoding.hpp"
+#include "mikumikustudio/legacy_path_encoding.hpp"
+#include "mikumikustudio/scene_metadata_read.hpp"
 #include "mikumikustudio/d3d9_resource_pool.hpp"
 
 namespace mikumikustudio {float ModelOutlineDistance(MMDApp*,unsigned char*,const float[16]);}
@@ -222,6 +224,10 @@ public:
     }
 };
 void DrainEffectRegistration(IDirect3DDevice9* device, int frames = 4){
+    // The published source membership is stable throughout this callback
+    // window. Keep edit/geometry exclusion in place while legacy registration
+    // reads the same source metadata through the native service.
+    ScopedSceneMetadataRead metadata(*host);
     RegistrationSceneState state(device);
     struct RestorePass {
         int count=host->state.renderPassCount,pass=host->state.activeRenderPass;
@@ -387,14 +393,25 @@ AssignmentTarget ResolveAssignmentTarget(MMDApp& app, const LegacyObjectEffects&
 }
 
 bool MatchesAssignmentPath(const std::wstring& value, const wchar_t* expected) {
+    if (!expected || !*expected) return false;
     std::filesystem::path actual(value), source(expected);
     if (!actual.is_absolute() || !source.is_absolute()) return false;
-    return CompareStringOrdinal(actual.lexically_normal().make_preferred().c_str(), -1,
-        source.lexically_normal().make_preferred().c_str(), -1, TRUE) == CSTR_EQUAL;
+    const auto normalized = actual.lexically_normal().make_preferred().native();
+    const auto equal = [&](const std::wstring& candidate) {
+        return CompareStringOrdinal(normalized.c_str(), -1,
+            std::filesystem::path(candidate).lexically_normal().make_preferred().c_str(), -1, TRUE) == CSTR_EQUAL;
+    };
+    if (equal(source.native())) return true;
+    std::string encoded;
+    std::wstring projected;
+    return legacy_path_encoding::ProjectFilename(expected, 256, encoded, &projected) && equal(projected);
 }
 
 bool MatchesAssignmentPath(const std::string& value, const wchar_t* expected) {
     std::wstring decoded;
+    const auto tagged=legacy_path_encoding::DecodeTagged(value,decoded);
+    if (tagged==legacy_path_encoding::TaggedPath::Invalid) return false;
+    if (tagged==legacy_path_encoding::TaggedPath::Valid) return MatchesAssignmentPath(decoded,expected);
     for (const auto page : text_encoding::PathDecodingOrder())
         if (text_encoding::Decode(value.c_str(), page, decoded) && MatchesAssignmentPath(decoded, expected)) return true;
     return false;
@@ -659,36 +676,43 @@ bool DisableMeshEffects(MMDApp* app,const std::vector<const void*>& objects,std:
             saved=PreserveEffectAssignments(app->Renderer()->device);
             auto original=saved;original.replace_extension(L".emm");
             const auto edited=saved.parent_path()/L"baked.emm",project=saved.parent_path()/L"baked.pmm";
-            std::filesystem::copy_file(original,edited,std::filesystem::copy_options::overwrite_existing);
-            {std::ofstream placeholder(project);placeholder<<"Baked effect assignments";}
-            const auto readSection=[&](const wchar_t* section){
-                for(size_t size=4096;size<=4*1024*1024;size*=2){std::vector<wchar_t> data(size);
-                    const DWORD count=section?GetPrivateProfileSectionW(section,data.data(),DWORD(size),edited.c_str()):GetPrivateProfileSectionNamesW(data.data(),DWORD(size),edited.c_str());
-                    if(count<size-2)return data;}
-                throw std::runtime_error("MME assignments exceed the supported size");
-            };
-            auto entries=readSection(L"Object"),sections=readSection(nullptr);
-            std::set<std::wstring> disabled;std::set<const void*> matched;
-            const auto samePath=[](const std::wstring& value,const wchar_t* path){std::error_code ec;return std::filesystem::equivalent(value,path,ec)&&!ec;};
-            for(auto* entry=entries.data();*entry;entry+=wcslen(entry)+1){
-                std::wstring line(entry);const auto equals=line.find(L'=');if(equals==std::wstring::npos)continue;
-                auto key=line.substr(0,equals),value=line.substr(equals+1);while(!key.empty()&&iswspace(key.back()))key.pop_back();while(!value.empty()&&iswspace(value.front()))value.erase(value.begin());
-                if(value.size()>1&&value.front()==L'"'&&value.back()==L'"')value=value.substr(1,value.size()-2);
-                const void* source=nullptr;
-                if(key.rfind(L"Pmd",0)==0)for(int i=0;i<kModelSlotCount;++i){auto* p=app->ModelSlot(i);if(p&&!matched.count(p)&&samePath(value,mdl::Mdl(p)->path)){source=p;break;}}
-                if(key.rfind(L"Acs",0)==0)for(int i=0;i<255;++i){auto* p=app->AccessorySlot(i);if(p&&!matched.count(p)&&samePath(value,p->sourcePath)){source=p;break;}}
-                if(source){matched.insert(source);if(std::find(objects.begin(),objects.end(),source)!=objects.end())disabled.insert(key);}
+            std::vector<AssignmentTarget> targets;
+            targets.reserve(objects.size());
+            for (const auto* object : objects) {
+                if (!object) throw std::runtime_error("A baked assignment object is null");
+                LegacyObjectEffects effects;
+                bool found = false;
+                for (int slot = 0; slot < kModelSlotCount; ++slot) {
+                    if (app->ModelSlot(slot) == object) { effects.model = true; found = true; break; }
+                    if (app->AccessorySlot(slot) == object) { effects.model = false; found = true; break; }
+                }
+                MmsObjectRef identity{};
+                if (!found || !plugins::FindSceneObjectIdentity(object, identity) ||
+                    !plugins::SceneObjectPresent(object, identity.id))
+                    throw std::runtime_error("The baked MME assignment object is absent");
+                effects.restored = {identity.id.lo, identity.id.hi};
+                targets.push_back(ResolveAssignmentTarget(*app, effects));
             }
-            for(const auto* object:objects)if(!matched.count(object))throw std::runtime_error("Cannot match a baked object to its MME assignments");
-            for(auto* section=sections.data();*section;section+=wcslen(section)+1){
-                if(wcsncmp(section,L"Effect",6))continue;
-                auto assignments=readSection(section);
-                for(auto* entry=assignments.data();*entry;entry+=wcslen(entry)+1){std::wstring key(entry);key=key.substr(0,key.find(L'='));while(!key.empty()&&iswspace(key.back()))key.pop_back();
-                    for(const auto& object:disabled)if(key==object||(key.rfind(object+L"[",0)==0&&key.back()==L']')){if(!WritePrivateProfileStringW(section,key.c_str(),L"none",edited.c_str()))throw std::runtime_error("Cannot disable baked mesh MME assignments");break;}}
-            }
-            for(const auto& key:disabled)if(!WritePrivateProfileStringW(L"Effect",key.c_str(),L"none",edited.c_str()))throw std::runtime_error("Cannot write disabled MME assignments");
-            // The documented cache-flush form returns zero even on success.
-            WritePrivateProfileStringW(nullptr,nullptr,nullptr,edited.c_str());
+            std::visit([&](const auto& document) {
+                using Char = typename std::decay_t<decltype(document)>::value_type;
+                std::vector<std::basic_string<Char>> keys;
+                keys.reserve(targets.size());
+                for (const auto& target : targets) {
+                    auto& key = keys.emplace_back(target.key.begin(), target.key.end());
+                    RequireAssignmentObject(document, key, target.path);
+                }
+                const auto merged = legacy_mme_assignment_text::DisableEffects<Char>(document, keys);
+                if (!merged) throw std::runtime_error("Cannot disable the baked object's MME assignments");
+                std::ofstream output(edited, std::ios::binary | std::ios::trunc);
+                output.write(reinterpret_cast<const char*>(merged->data()),
+                    static_cast<std::streamsize>(merged->size() * sizeof(Char)));
+                output.close();
+                if (!output) throw std::runtime_error("Cannot write disabled MME assignments");
+            }, ReadAssignmentText(original));
+            std::ofstream placeholder(project, std::ios::binary | std::ios::trunc);
+            placeholder << "Baked effect assignments";
+            placeholder.close();
+            if (!placeholder) throw std::runtime_error("Cannot create the baked MME assignment notification");
             mmeChanged=true;
             FinishRegistration(app->Renderer()->device,project);
         }
@@ -745,6 +769,20 @@ bool UsesCapturedLegacyGeometry(const void* object) noexcept {
 }
 const wchar_t* MaterialName(uint32_t id,int material,bool english){for(auto& x:proxies){auto& p=*x.second;if(!p.active)continue;const auto address=p.accessory?reinterpret_cast<uintptr_t>(p.acs.get()):reinterpret_cast<uintptr_t>(p.model.get());
     if(uint32_t(address)==id&&material>=0&&size_t(material)<p.names.size()&&!p.names[material].empty())return (english&&!p.namesEn[material].empty()?p.namesEn:p.names)[material].c_str();}return nullptr;}
+bool ReadMaterialNames(const void* source, uint32_t material,
+                       std::wstring& primary, std::wstring& alternate) {
+    const auto found = proxies.find(source);
+    if (found == proxies.end() || !found->second->active) return false;
+    const auto& proxy = *found->second;
+    const auto count = proxy.accessory ? (proxy.acs ? proxy.acs->materialCount : 0) :
+        (proxy.model ? proxy.model->materialCount : 0);
+    if (count <= 0 || material >= uint32_t(count)) return false;
+    if (material >= proxy.names.size() || material >= proxy.namesEn.size()) return false;
+    auto first = proxy.names[material];
+    auto second = proxy.namesEn[material];
+    primary.swap(first); alternate.swap(second);
+    return true;
+}
 const wchar_t* MaterialDisplayName(uint32_t id, int material, bool english) {
     for (auto& x : proxies) {
         auto& p = *x.second;

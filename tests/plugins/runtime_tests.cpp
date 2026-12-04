@@ -2,6 +2,7 @@
 #define NOMINMAX
 #endif
 #include "manager.hpp"
+#include <mms/dx12_readback.h>
 #include "scene_identity.hpp"
 #include "project_storage.hpp"
 #include "edit_store.hpp"
@@ -53,6 +54,7 @@ static void Write(const fs::path& path, const std::string& bytes) { fs::create_d
 static std::string ManifestText(std::string id = "org.example.hello", std::string entry = "hello_menu.dll") {
     return "{\"schemaVersion\":1,\"id\":\"" + id + "\",\"name\":\"测试\",\"version\":\"1.0.0\",\"kind\":\"native\",\"abi\":{\"major\":1,\"minMinor\":0},\"entry\":\"" + entry + "\",\"architecture\":\"x64\",\"minWindows\":\"6.1.7601\",\"capabilities\":[\"ui.command\"],\"requiresServices\":[{\"id\":\"mms.ui\",\"major\":1,\"minMinor\":0}],\"dependencies\":[],\"nativeDependencies\":[],\"reloadPolicy\":\"restart\"}";
 }
+#include "dx9_export_context_checks.inc"
 #include "manager_edit_checks.inc"
 #include "ui_input_broker_checks.inc"
 #include "native_property_input_checks.inc"
@@ -384,7 +386,10 @@ static void LifecycleChecks(const fs::path& root, const fs::path& fixture) {
     for (const std::string mode : {"failcreate", "failstart", "busy", "queue", "scenelease", "storagelease-busy", "storagelease-hold"}) {
         const auto package = root / Wide(mode) / "PLUGINS" / "test"; fs::create_directories(package);
         fs::copy_file(fixture, package / "lifecycle.dll");
-        const auto id = "org.example." + mode; Write(package / "plugin.json", ManifestText(id, "lifecycle.dll"));
+        const auto id = "org.example." + mode;
+        auto manifest = ManifestText(id, "lifecycle.dll");
+        manifest.insert(manifest.find("],\"dependencies\""), ",{\"id\":\"" MMS_DX12_READBACK_SERVICE "\",\"major\":1,\"minMinor\":0}");
+        Write(package / "plugin.json", manifest);
         std::vector<std::string> logs;
         auto count = [&](const char* marker) { return std::count_if(logs.begin(), logs.end(), [&](const auto& s) { return s.find(marker) != std::string::npos; }); };
         auto scene = std::make_shared<SceneStore>([](const auto&, auto& out) {auto data=std::make_shared<SceneData>();data->supported=MMS_CHANNEL_BONES;out=data;return MMS_OK;});
@@ -658,6 +663,7 @@ int wmain(int argc, wchar_t** argv) {
         }
         CHECK(argc == 4); CHECK(!fs::exists(root)); fs::create_directories(root);
         JsonChecks(); DiscoveryChecks(root); UiChecks(); UiPreferenceChecks(); UiPreferencesFileChecks(root); LayoutChecks(); TreeLayoutChecks(); LayoutServiceChecks(); OverflowValidationChecks(); OverflowMenuChecks(); UpdateChecks(); Win32HostChecks(); SurfaceChecks(); CppSdkChecks(); CppInputSdkChecks(); LoaderChecks(root, fs::absolute(argv[1]));
+        Dx9ExportContextChecks(root / "dx9-export-context", fs::absolute(argv[2]));
         LifecycleChecks(root, fs::absolute(argv[2])); TaskDispatchChecks(root, fs::absolute(argv[2]), fs::absolute(argv[3]));
         SceneChecks(); StorageChecks(root); EditChecks(); UiPropertyStageChecks(); SharedHistoryChecks(); StateContentChecks(); InputStateContentChecks(); InputStatePrefixChecks(); PropertyMountChecks(); SideMountChecks(); PanelStateRefreshChecks(); MenuStateRefreshChecks();
         UiRefreshSubtreeChecks(); UiRefreshSubtreeRectChecks();

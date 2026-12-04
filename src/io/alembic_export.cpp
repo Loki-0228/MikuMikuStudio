@@ -562,6 +562,8 @@ Result Export(MMDApp& app,const std::filesystem::path& path,const Options& optio
                             const auto material=uint32_t(std::stoul(mesh.name.substr(mesh.name.find("_material_")+10)));
                             if(!choice->materials.Allows(material))continue;
                             if(options.bakeIntoProject&&(!choice->materials.empty()||!choice->vertices.empty()||choice->selectedBoneVertices)){
+                                if(legacyOwners.count(mesh_bake::ObjectName(mesh.name)))
+                                    throw std::runtime_error("Select complete objects when baking effect geometry; partial caching would change the unbaked geometry");
                                 mesh.vertexPatch=true;
                                 if(mesh.sourceVertices.size()!=mesh.positions.size())throw std::runtime_error("This mesh has no source-vertex mapping for a partial bake");
                                 bool any=false;

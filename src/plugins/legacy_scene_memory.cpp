@@ -1,5 +1,6 @@
 #include "legacy_scene_memory.hpp"
 #include "legacy_accessory_mesh.hpp"
+#include "../legacy_adapter/native_scene.hpp"
 #include "mikumikustudio/accessory_layout.hpp"
 #include "mikumikustudio/global_key_layout.hpp"
 #include "mikumikustudio/owned_text.hpp"
@@ -371,7 +372,8 @@ void LegacySceneMemory::CollectPointers() {
 
 LegacySceneMemory::LegacySceneMemory(const MMDAppState& source, const LegacyMemoryCapacities& caps,
                                    uint64_t generation, uint64_t revision, bool geometry,
-                                   const D3DLIGHT9* sceneLight, bool accessoryMeshes)
+                                   const D3DLIGHT9* sceneLight, bool accessoryMeshes,
+                                   EditorFlagsProjector editorFlags)
     : byteLimit_(geometry ? 4 * kByteLimit : kByteLimit), geometry_(geometry), accessoryMeshes_(accessoryMeshes) {
     static_assert(sizeof(void*) == 8, "MMD 9.32 memory contract is x64");
     lightSource_ = sceneLight; lightIdentity_ = caps.lightIdentity;
@@ -385,14 +387,19 @@ LegacySceneMemory::LegacySceneMemory(const MMDAppState& source, const LegacyMemo
     // The reference and host have equal total size, but padding differs inside
     // the camera block. Serialize audited scalar destinations individually;
     // copying the host block would silently shift fields and expose pointers.
-#define MMS_LEGACY_ROOT_FIELD(reference, native, offset, type) \
+#define MMS_LEGACY_ROOT_FIELD(reference, native, destinationOffset, type) \
     { \
-        static_assert(offset + sizeof(type) <= sizeof(MMDAppState)); \
-        const type value = static_cast<type>(source.native); \
-        std::memcpy(reinterpret_cast<unsigned char*>(root_) + offset, &value, sizeof(value)); \
+        static_assert(destinationOffset + sizeof(type) <= sizeof(MMDAppState)); \
+        if (!editorFlags || std::none_of(std::begin(facade_native::editorFlags), std::end(facade_native::editorFlags), \
+                [](const auto& field) { return field.offset == destinationOffset; })) { \
+            const type value = static_cast<type>(source.native); \
+            std::memcpy(reinterpret_cast<unsigned char*>(root_) + destinationOffset, &value, sizeof(value)); \
+        } \
     }
 #include "legacy_root_fields.inc"
 #undef MMS_LEGACY_ROOT_FIELD
+    if (editorFlags) Require(editorFlags(root_, sizeof(MMDAppState)) == MMS_OK,
+        "legacy scene memory: native editor flags unavailable");
     // The x64 host keeps the actual D3D light outside MMDAppState. Never use
     // its obsolete in-blob padding as a light, or synthesize missing fields.
     static_assert(sizeof(D3DLIGHT9) == 104);
@@ -749,6 +756,24 @@ LegacySceneMemoryEdits LegacySceneMemoryView::CaptureEdits(size_t byteLimit) con
         result.meshes_.push_back({i, resource->sourceIdentity, resource->image, std::move(after)});
     }
     return result;
+}
+bool LegacySceneMemoryView::AccessoryProjectionSlot(const LegacySceneMemoryEdits::Block& block, unsigned& slot) const noexcept {
+    if (!impl_->baseline || block.allocationIndex >= impl_->baseline->allocations_.size()) return false;
+    const auto& allocation = impl_->baseline->allocations_[block.allocationIndex];
+    if (!allocation.storageType || *allocation.storageType != typeid(mdl::AccessoryRecord) ||
+        allocation.source != reinterpret_cast<const void*>(block.sourceIdentity) || allocation.count != 1 ||
+        allocation.elementBytes != sizeof(mdl::AccessoryRecord)) return false;
+    const auto* image = impl_->blocks[block.allocationIndex]->data;
+    bool found = false;
+    unsigned candidate = 0;
+    for (unsigned index = 0; index < 255; ++index) {
+        if (impl_->baseline->Root().objectSlots[index] != image) continue;
+        if (found) return false;
+        found = true; candidate = index;
+    }
+    if (!found) return false;
+    slot = candidate;
+    return true;
 }
 bool LegacySceneMemoryView::IsCurrent(const LegacySceneMemoryEdits& edits) const {
     impl_->Thread();

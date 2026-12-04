@@ -2,9 +2,9 @@
 //
 // The legacy effect API is 37 ExpGet*/ExpSet* exports that the running host
 // publishes from its executable. MMDFacade publishes the same names and
-// ordinals from its own module and forwards every call, unchanged, to the host
-// export of the same name. It is a thin wrapper only: it holds no effect state,
-// loads no module, and links no host import library.
+// ordinals. In the modern bridge it projects the two object-ID getters into
+// one opaque numbering space. The classic MMHack address protocol and the
+// remaining exports forward to the host.
 //
 // Prototypes below come from the host definitions in src/exports/effect_api.cpp.
 // Names and ordinals come from exports/MikuMikuDance.def (ordinals 1..37, base 1)
@@ -31,6 +31,8 @@
 #endif
 #include <Windows.h>
 
+#include "object_aliases.hpp"
+#include <atomic>
 #include <cstdint>
 
 namespace {
@@ -52,6 +54,21 @@ struct HostExports {
 // call. A failed resolution returns FALSE from DllMain, so the module unloads and
 // no thunk can observe a partial table.
 HostExports g_host{};
+using ReadObjectRef = MmsResult (MMS_CALL*)(std::uint32_t, int, MmsObjectRef*);
+ReadObjectRef g_objectRefAt = nullptr;
+std::atomic_bool g_externalMMHack{false};
+
+std::uint32_t ObjectId(std::uint32_t kind, int index, Fn_ExpGetPmdID classic) noexcept {
+    if (!g_objectRefAt || g_externalMMHack.load()) return classic(index);
+    try {
+        MmsObjectRef object{};
+        if (g_objectRefAt(kind, index, &object) != MMS_OK) return 0;
+        static mikumikustudio::facade_native::ObjectAliases aliases;
+        return aliases.project(kind, object);
+    } catch (...) {
+        return 0;
+    }
+}
 
 template <typename Fn>
 Fn HostLookup(HMODULE host, const char* symbol) noexcept {
@@ -73,6 +90,7 @@ bool ResolveHostExports(HMODULE host) noexcept {
     if (pending.name == nullptr) return false;
 #include "exports.inc"
 #undef MMS_ADAPTER_EXPORT
+    g_objectRefAt = HostLookup<ReadObjectRef>(host, "MMSLegacyObjectRefAt");
     g_host = pending;
     return true;
 }
@@ -92,12 +110,16 @@ static_assert(kHostExportCount == 37,
 
 extern "C" {
 
-// One thunk per host export. Arguments and return value pass through unchanged;
-// no exception, allocation, or state crosses this C boundary. Calling one before
-// DLL_PROCESS_ATTACH resolves the table is impossible: the module fails to load
-// in that case.
+// The external MMHack restores object addresses from the executable's IDs.
+// Its loader selects this protocol before initializing any of its consumers.
+__declspec(dllexport) void __cdecl MMSFacadeUseExternalMMHackIds() noexcept {
+    g_externalMMHack.store(true);
+}
+
 #define MMS_ADAPTER_EXPORT(ordinal, name, ret, params, args) \
     ret __cdecl name params { return g_host.name args; }
+#define MMS_ADAPTER_ID_EXPORT(kind, ordinal, name, ret, params, args) \
+    ret __cdecl name params { return ObjectId(kind, index, g_host.name); }
 #include "exports.inc"
 #undef MMS_ADAPTER_EXPORT
 

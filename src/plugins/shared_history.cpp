@@ -384,8 +384,10 @@ SharedHistory::AppliedTransaction::~AppliedTransaction() {
     if (owner_) { owner_->applied_ = nullptr; owner_->Leave(); }
 }
 MmsResult SharedHistory::ReserveAppliedNative(std::string label, uint64_t maximumNativeBytes,
-    std::unique_ptr<AppliedTransaction>& out, NativeIntent intent) {
-    if (intent != NativeIntent::ExplicitCommit && intent != NativeIntent::Adjustment) return MMS_E_ARGUMENT;
+    std::unique_ptr<AppliedTransaction>& out, NativeIntent intent, BudgetExceeded* budget) {
+    if (budget) *budget = {};
+    if (intent != NativeIntent::ExplicitCommit && intent != NativeIntent::Adjustment &&
+        intent != NativeIntent::UnrecordedEdit) return MMS_E_ARGUMENT;
     if (auto r = Ready()) return r;
     if (edits_ && (edits_->InCallback() || edits_->HasPending())) return MMS_E_BUSY;
     if (auto r = Enter()) return r;
@@ -393,13 +395,18 @@ MmsResult SharedHistory::ReserveAppliedNative(std::string label, uint64_t maximu
         if (out) return MMS_E_ARGUMENT;
         auto record = std::make_shared<EditRecord>(); record->label = std::move(label);
         const auto bytes = RecordBytes(*record);
-        const bool retain=intent == NativeIntent::ExplicitCommit || recordingMode_ == RecordingMode::AllOperations;
-        if (retain && (bytes > maxBytes_ || maximumNativeBytes > maxBytes_ - bytes)) return MMS_E_MEMORY;
+        const bool retain = intent == NativeIntent::ExplicitCommit ||
+            (intent == NativeIntent::Adjustment && recordingMode_ == RecordingMode::AllOperations);
+        if (retain && (bytes > maxBytes_ || maximumNativeBytes > maxBytes_ - bytes)) {
+            if (budget) *budget = {maximumNativeBytes > UINT64_MAX - bytes ? UINT64_MAX : maximumNativeBytes + bytes, maxBytes_};
+            return MMS_E_MEMORY;
+        }
         // The no-native placeholder is not the final effects: PrepareAppliedNative
         // refreezes the mask when it accepts the actual native participant.
         auto node = std::make_shared<Node>(Node{std::move(record), {}, bytes, bytes, HistoryEffects::All});
         auto publication = std::make_unique<Publication>(*this);
         publication->record = retain;
+        publication->unrecordedEdit = intent == NativeIntent::UnrecordedEdit;
         publication->node.push_back(node);
         out.reset(new AppliedTransaction(*this, maximumNativeBytes, std::move(node), std::move(publication)));
         return MMS_OK;
@@ -506,6 +513,11 @@ void SharedHistory::Collect() noexcept {
 const std::string* SharedHistory::NextLabel(bool redo) const noexcept {
     const auto& nodes = redo ? redo_ : undo_;
     return nodes.empty() ? nullptr : &nodes.back()->plugins->label;
+}
+bool SharedHistory::NextMatchesCurrentTimeline(bool redo) const noexcept {
+    if (Ready()) return false;
+    const auto& nodes = redo ? redo_ : undo_;
+    return !nodes.empty() && (!nodes.back()->native || nodes.back()->native->MatchesCurrentTimeline());
 }
 HistoryEffects SharedHistory::NextPublicationEffects(bool redo) const noexcept {
     // Ready covers the UI-thread, poison and exhausted-revision checks without

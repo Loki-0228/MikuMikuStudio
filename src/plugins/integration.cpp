@@ -1,9 +1,13 @@
 #include "mikumikustudio/local_data_path.hpp"
 #include "mikumikustudio/system_settings.hpp"
+#include "mikumikustudio/isolated_test_desktop.hpp"
 #include "manager.hpp"
+#include "legacy_native_client.hpp"
+#include "../legacy_adapter/native_scene.hpp"
 #include "dx12_postprocess_host.hpp"
 #include "../legacy_mmhack/technique_table.hpp"
 #include "../render/mme_material_colors.hpp"
+#include "../render/recorded_outline.hpp"
 #include "../render/mme_effect_clock.hpp"
 #include "../render/legacy_mme_assignment_text.hpp"
 #include <wrl/client.h>
@@ -16,6 +20,7 @@
 #include "native_viewport_history.hpp"
 #include "native_history_commands.hpp"
 #include "native_object_commands.hpp"
+#include "native_accessory_attachment_edit.hpp"
 #if !MMD_ORIGINAL_PROFILE
 #include "offscreen_gdi_bridge.hpp"
 #include "physics_simulation.hpp"
@@ -27,6 +32,8 @@
 #include "mikumikustudio/plugin_storage.hpp"
 #include "mikumikustudio/plugin_runtime.hpp"
 #include "mikumikustudio/d3d12_native.hpp"
+#include "mikumikustudio/image_sequence_export.hpp"
+#include "mikumikustudio/recording_state.hpp"
 #include "mikumikustudio/d3dx_effect.hpp"
 #include "mikumikustudio/d3dx_mesh.hpp"
 #include "mikumikustudio/effect_api.hpp"
@@ -58,17 +65,41 @@
 #include <cwchar>
 #include <io.h>
 #include <limits>
+#include <memory>
 #include <optional>
+#include <utility>
 #include "mikumikustudio/pmm_paths.hpp"
 
 namespace mikumikustudio { void LayoutViewportPanels(MMDApp*); }
 
 namespace mikumikustudio::plugins {
 namespace {
-std::unique_ptr<Manager> manager;
-std::unique_ptr<NativeUi> ui;
-std::unique_ptr<SharedHistory> history;
+// Shutdown orders callbacks and releases the journal while its registries and
+// MMDApp are live. CRT teardown may begin without that host shutdown.
+template<class T>
+class ShutdownOnlyPtr {
+    T* value_ = nullptr;
+public:
+    constexpr ShutdownOnlyPtr() noexcept = default;
+    ShutdownOnlyPtr(const ShutdownOnlyPtr&) = delete;
+    ShutdownOnlyPtr& operator=(const ShutdownOnlyPtr&) = delete;
+    ShutdownOnlyPtr& operator=(std::unique_ptr<T> next) noexcept {
+        delete std::exchange(value_, next.release());
+        return *this;
+    }
+    T* get() const noexcept { return value_; }
+    T* operator->() const noexcept { return value_; }
+    T& operator*() const noexcept { return *value_; }
+    explicit operator bool() const noexcept { return value_ != nullptr; }
+    T* release() noexcept { return std::exchange(value_, nullptr); }
+    void reset() noexcept { delete release(); }
+};
+
+ShutdownOnlyPtr<Manager> manager;
+ShutdownOnlyPtr<NativeUi> ui;
+ShutdownOnlyPtr<SharedHistory> history;
 uint64_t dx9FrameSerial = 0;
+MmsDx9ExportContextV1 dx9ExportFrame{};
 thread_local bool dx9CarrierCaptureOnly = false;
 D3DCOLOR dx9FrameClearColor = D3DCOLOR_XRGB(255, 255, 255);
 uint64_t dx9ObjectFrame = UINT64_MAX;
@@ -109,10 +140,10 @@ public:
     void Poison() noexcept override { target_.Poison(); }
 };
 // Manager/EditStore must detach before this forwarding host or its target die.
-std::unique_ptr<HistoryCommandHost> historyCommandHost;
-std::unique_ptr<NativePoseTestBinding> migrationBinding;
+ShutdownOnlyPtr<HistoryCommandHost> historyCommandHost;
+ShutdownOnlyPtr<NativePoseTestBinding> migrationBinding;
 #endif
-std::unique_ptr<SharedHistory::ResetTransaction> projectHistoryReset;
+ShutdownOnlyPtr<SharedHistory::ResetTransaction> projectHistoryReset;
 MMDApp* owner = nullptr;
 std::uint64_t runtimeBinding = 0;
 int toolbarHeight = 0, propertyAreaHeight = 0, leftAreaWidth = 0, rightAreaWidth = 0;
@@ -612,11 +643,37 @@ static const MmeEffectClock::Snapshot& Dx9EffectClocks(MMDApp& app) noexcept {
     return app.RecordingWindow() ? HostMmeOutputEffectClock().Values() : HostMmeEffectClock().Values();
 }
 
+static MmsDx9ExportContextV1 CaptureDx9ExportContext(MMDApp& app) noexcept {
+    MmsDx9ExportContextV1 frame{};
+    frame.h = Header<MmsDx9ExportContextV1>();
+    frame.deviceGeneration = deviceGeneration;
+    frame.frameSerial = dx9FrameSerial;
+    if (!app.RecordingWindow() || !app.RecordingStartGeneration()) return frame;
+
+    frame.isExport = 1;
+    frame.exportSessionId = app.RecordingStartGeneration();
+    if (image_sequence::StillActive(&app)) {
+        frame.exportMode = MMS_DX9_EXPORT_MODE_STILL;
+    } else {
+        frame.exportMode = image_sequence::Active(&app) ? MMS_DX9_EXPORT_MODE_IMAGE_SEQUENCE : MMS_DX9_EXPORT_MODE_VIDEO;
+        // Graph and window startup can dispatch a redraw before RecordStartTail
+        // resets the counter left by the preceding export.
+        if (!recording_state::Guard::Active(&app, recording_state::Operation::Start))
+            frame.outputFrame = static_cast<uint64_t>(app.state.recordedFrameCount);
+    }
+    // Each real render, including a temporal AA warm-up, enters CAPTURE_FRAME
+    // once. Geometry replays and later scene phases reuse that sample.
+    if (dx9ExportFrame.exportSessionId == frame.exportSessionId && dx9ExportFrame.outputFrame == frame.outputFrame)
+        frame.sampleIndex = dx9ExportFrame.sampleIndex + 1;
+    return frame;
+}
+
 bool RecordDx9Scene(MMDApp* app, IDirect3DDevice9* device, uint32_t phase) noexcept {
     if (!NativeDx9EffectsEnabled(app, device)) return false;
     const bool captureFrame = phase == MMS_DX9_SCENE_CAPTURE_FRAME;
     if (captureFrame) {
         ++dx9FrameSerial;
+        dx9ExportFrame = CaptureDx9ExportContext(*app);
         const auto now = MmeEffectClock::Clock::now();
         const auto timeline = EffectTimelineSeconds(*app);
         if (app->RecordingWindow())
@@ -661,7 +718,7 @@ bool RecordDx9Scene(MMDApp* app, IDirect3DDevice9* device, uint32_t phase) noexc
         }
         if (captureFrame || lifecycle)
             std::copy_n(clocks.data(), 4, frame.clocks);
-        const auto accepted = manager->RecordDx9Scene(frame, phase);
+        const auto accepted = manager->RecordDx9Scene(frame, phase, dx9ExportFrame);
         if (accepted && lifecycle && captureFrame) app->state.renderPassCount = requested;
         return accepted;
     } catch (...) { return false; }
@@ -986,10 +1043,20 @@ static void InitializeRuntime(MMDApp* app, bool migrationTest) {
             [app](MmsObjectRef object) { return RemoveAccessoryFromPlugin(*app, object); },
             [app](const wchar_t* path, MmsObjectRef& object) { return ImportAccessoryFromPlugin(*app, path, object); },
             [app](MmsObjectRef object) { return RemoveModelFromPlugin(*app, object); },
-            [app](const wchar_t* path, MmsObjectRef& object) { return ImportModelFromPlugin(*app, path, object); });
+            [app](const wchar_t* path, MmsObjectRef& object) { return ImportModelFromPlugin(*app, path, object); },
+            [app](const MmsAccessoryAttachmentEditV1& request) { return SetAccessoryAttachmentFromPlugin(*app, request); },
+            [app](const MmsAccessoryAttachmentBatchEditV1& request,
+                const std::shared_ptr<SceneEditSourceProof>& source) { return SetAccessoryAttachmentsFromPlugin(*app, request, source); });
         const auto historyPreference=system_settings_ui::HistoryPreference();
+        auto historyBytes = std::uint64_t(historyPreference.memoryMiB) * 1024 * 1024;
+        if (isolated_test_desktop::active) {
+            wchar_t limit[4]{};
+            if (GetEnvironmentVariableW(L"MMS_TEST_BONE_BATCH_HISTORY_BYTES", limit, _countof(limit)) == 3 &&
+                std::wcscmp(limit, L"256") == 0)
+                historyBytes = 256;
+        }
         if (history->Configure(historyPreference.recordAdjustments ? SharedHistory::RecordingMode::AllOperations :
-            SharedHistory::RecordingMode::ExplicitOnly,historyPreference.steps,std::uint64_t(historyPreference.memoryMiB)*1024*1024) != MMS_OK)
+            SharedHistory::RecordingMode::ExplicitOnly,historyPreference.steps,historyBytes) != MMS_OK)
             throw std::runtime_error("initialize history recording mode and limits");
         legacy_undo::SetPublicationObserver([](const mdl::ModelRecord& model) noexcept {
             if (!owner || !history || closing || BoundNativePoseHistory(owner)) return;
@@ -1070,6 +1137,10 @@ static void InitializeRuntime(MMDApp* app, bool migrationTest) {
                 : fs::path();
         }();
         manager->Load(pluginRoot.empty() ? fs::path(module).parent_path() / L"PLUGINS" : pluginRoot);
+        if (const auto facade = GetModuleHandleW(L"MMDFacade.dll")) {
+            const auto attached = AttachFacadeNativeClient(facade);
+            if (attached != MMS_OK) LogMessage("Facade native client unavailable result=" + std::to_string(attached));
+        }
         const auto startupErrors = MmeStartupErrors();
         if (!startupErrors.empty() && runtime_log::ErrorDialogsEnabled()) MessageBoxW(app->MainWindow(), Wide(startupErrors).c_str(),
             L"MMDFacade: startup plugin load failed", MB_OK | MB_ICONERROR);
@@ -1081,6 +1152,49 @@ static void InitializeRuntime(MMDApp* app, bool migrationTest) {
     }
 }
 void Initialize(MMDApp* app) { InitializeRuntime(app, false); }
+MmsResult AttachFacadeNativeClient(HMODULE module) noexcept {
+    if (!manager || !owner || closing || !module) return MMS_E_NOT_READY;
+    return manager->AttachInternalPlugin(module, "org.mikumikustudio.facade");
+}
+MmsResult MMS_CALL ProjectFacadeEditorFlags(void* destination, uint64_t bytes) noexcept {
+    if (!manager || !owner || closing) return MMS_E_NOT_READY;
+    if (GetWindowThreadProcessId(owner->MainWindow(), nullptr) != GetCurrentThreadId()) return MMS_E_THREAD;
+    const auto module = GetModuleHandleW(L"MMDFacade.dll");
+    if (!module) return MMS_E_NOT_READY;
+    const auto project = reinterpret_cast<facade_native::ProjectEditorFlagsFn>(
+        GetProcAddress(module, "MMSFacadeProjectEditorFlags"));
+    return project ? project(destination, bytes) : MMS_E_UNSUPPORTED;
+}
+std::unique_ptr<ScopedHostSceneEditSource> EnterFacadeEditSource(std::shared_ptr<SceneEditSourceProof> proof) {
+    if (!manager || !owner || closing) return {};
+    if (GetWindowThreadProcessId(owner->MainWindow(), nullptr) != GetCurrentThreadId()) return {};
+    return manager->EnterHostSceneEditSource(std::move(proof));
+}
+namespace {
+template<class Function> Function FacadeParentExport(const char* name) noexcept {
+    if (!manager || !owner) return nullptr;
+    if (GetWindowThreadProcessId(owner->MainWindow(), nullptr) != GetCurrentThreadId()) return nullptr;
+    const auto module = GetModuleHandleW(L"MMDFacade.dll");
+    return module ? reinterpret_cast<Function>(GetProcAddress(module, name)) : nullptr;
+}
+}
+MmsResult CaptureFacadeAccessoryParents(const facade_native::ParentProjectionInput& input, MmsHandle& out) noexcept {
+    const auto capture = FacadeParentExport<facade_native::CaptureAccessoryParentsFn>("MMSFacadeCaptureAccessoryParents");
+    return capture ? capture(&input, &out) : MMS_E_NOT_READY;
+}
+MmsResult ApplyFacadeAccessoryParents(MmsHandle projection, const facade_native::ParentProjectionBlock* blocks,
+    uint32_t count, uint32_t& changed) noexcept {
+    const auto apply = FacadeParentExport<facade_native::ApplyAccessoryParentsFn>("MMSFacadeApplyAccessoryParents");
+    return apply ? apply(projection, blocks, count, &changed) : MMS_E_NOT_READY;
+}
+MmsResult CancelFacadeAccessoryParents(MmsHandle projection) noexcept {
+    const auto cancel = FacadeParentExport<facade_native::CancelAccessoryParentsFn>("MMSFacadeCancelAccessoryParents");
+    return cancel ? cancel(projection) : MMS_E_NOT_READY;
+}
+MmsResult ReleaseFacadeAccessoryParents(MmsHandle projection) noexcept {
+    const auto release = FacadeParentExport<facade_native::ReleaseAccessoryParentsFn>("MMSFacadeReleaseAccessoryParents");
+    return release ? release(projection) : MMS_E_NOT_READY;
+}
 bool InitializeHistoryTestRuntime(MMDApp* app) noexcept {
     if (build_profile::original || !app || !app->MainWindow() || manager) return false;
     InitializeRuntime(app, true);
@@ -1840,8 +1954,10 @@ bool PrepareProjectLoad(MMDApp* app, const wchar_t* path) {
         }
         if(!data.mainHash.empty() && FileHash(path)!=data.mainHash)throw std::runtime_error("PMM changed before loading");
         if (manager && owner == app) {
-            if (auto r=PrepareHistoryReset(projectHistoryReset))
+            std::unique_ptr<SharedHistory::ResetTransaction> reset;
+            if (auto r=PrepareHistoryReset(reset))
                 throw std::runtime_error("history project preparation returned "+std::to_string(r));
+            projectHistoryReset = std::move(reset);
             auto r=manager->Storage().Prepare(data.records);
             if(r)throw std::runtime_error("plugin serializer prepareLoad returned "+std::to_string(r));
         }

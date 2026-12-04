@@ -113,12 +113,27 @@
 #include "playback_physics_samples.hpp"
 #include "mikumikustudio/panel_controls.hpp"
 #include "mikumikustudio/recording_state.hpp"
+#if !MMD_ORIGINAL_PROFILE
+#include "mikumikustudio/update_coordinator.hpp"
+#endif
 
 namespace mikumikustudio {
 namespace {
 
 inline double& Cursor(MMDApp* app) {
     return app->PlaybackCursorSeconds();
+}
+
+double PlaybackTargetSeconds(MMDApp& s, std::uint64_t now) {
+    const std::uint64_t t0 =
+        (static_cast<std::uint64_t>(s.PlaybackClockAnchorHigh()) << 32) |
+        s.PlaybackClockAnchorLow();
+    std::int64_t elapsed = static_cast<std::int64_t>(now - t0);
+    if (now < t0)
+        elapsed += static_cast<std::int64_t>(1) << 32;
+    constexpr double milliseconds = 0.001;
+    return s.PlaybackStartSeconds() + elapsed * milliseconds *
+        playback_timing::Speed(s.PlaybackTiming());
 }
 
 btDiscreteDynamicsWorld* PlayWorld(MMDApp* app) {
@@ -189,16 +204,23 @@ void PlayingBeyondEnd(MMDApp* app) {
         s.PlaybackPhysicsMode() = s.SavedPlaybackPhysicsMode();
         Cursor(app) = s.PlaybackStartSeconds();
         UpdateBoneFrames(app);                              // 0x433A40
+        PreparePlaybackPhysics(app, 0);
         if (s.WaveEnabled() != 0 &&
             s.AutomaticFrameAdvanceEnabled() == 0) {
             SetFrameNormalized(
                 s.FrameNormalization());
             WaveSeekAndFeed(audio, s.PlaybackStartSeconds() / playback_timing::Speed(s.PlaybackTiming()));
         }
+#if !MMD_ORIGINAL_PROFILE
+        if (updates::IsActive(app)) {
+            const std::uint64_t now = updates::CurrentTickMilliseconds();
+            s.TimeNowLow() = static_cast<std::uint32_t>(now);
+            s.TimeNowHigh() = static_cast<std::uint32_t>(now >> 32);
+        }
+#endif
         s.PlaybackClockAnchorLow() =
             s.TimeNowLow();
         s.PlaybackClockAnchorHigh() = s.TimeNowHigh();
-        PreparePlaybackPhysics(app, 0);
         PlaybackPoseAdvance(app, 0);                        // 0x46F56C
         return;
     }
@@ -236,14 +258,30 @@ void PreparePlaybackPhysics(MMDApp* app, unsigned char selActive) {
 }
 
 namespace {
-double AdvanceFixedPhysics(MMDApp* app, unsigned char selActive, double target, bool bounded = false) {
+double EffectiveCatchUpBudgetSeconds(const MMDApp* app) noexcept {
+    const float displayFps = app ? app->EffectiveDisplayFps() : 0.0f;
+    if (!std::isfinite(displayFps) || displayFps < 1.0f || displayFps > 65.0f) {
+        return playback_timing::kPhysicsCatchUpBudgetSeconds;
+    }
+    // At 30-60 FPS display caps, one display interval (16.7-33.3 ms) routinely
+    // needs 2+ fixed physics steps (e.g. 60 Hz at 30 FPS, or 120 Hz / catch-up
+    // pairs at 60 FPS). Allow up to 60% of the display period (10 ms at 60 FPS,
+    // 20 ms at 30 FPS) so routine steps are not cut off at 8 ms and frozen.
+    return std::clamp(0.6 / static_cast<double>(displayFps),
+                      playback_timing::kPhysicsCatchUpBudgetSeconds, 0.020);
+}
+
+double AdvanceFixedPhysics(MMDApp* app, unsigned char selActive, double target, bool bounded = false,
+                           double maxTarget = (std::numeric_limits<double>::infinity)()) {
     if (app->NativePhysicsMode() <= 0 || !PlayWorld(app)) return target;
     PreparePlaybackPhysics(app, selActive);
     auto& clock = app->PlaybackPhysicsClock();
     const double rate = playback_timing::SimulationRate(app->PlaybackTiming());
     const float seconds = 1.f / rate;
     const bool cached = !app->FrameStepPlayback() && selActive == 0;
+    const double catchUpBudget = EffectiveCatchUpBudgetSeconds(app);
     const double previous = Cursor(app);
+    const double epsilon = 4 * std::numeric_limits<double>::epsilon() * (std::max)(1.0, std::abs(target));
     clock.visualSampleReady = true;
     if (cached) {
         if (!clock.samples || !clock.samples->Matches(*app, rate)) {
@@ -261,28 +299,71 @@ double AdvanceFixedPhysics(MMDApp* app, unsigned char selActive, double target, 
             clock.visualSampleReady = clock.samples->HoldPreviousDisplay(*app);
             return clock.visualSampleReady ? target : previous;
         }
+        if (clock.budgetDebtSeconds > 0.0 &&
+            (clock.Due(target, rate) || clock.Completed(rate) < target - epsilon)) {
+            // A previous real-time step exceeded the per-frame physics budget.
+            // Repay one budget slice by skipping physics on this display frame
+            // so presentation cadence and audio stay synchronized.
+            clock.budgetDebtSeconds = (std::max)(0.0, clock.budgetDebtSeconds - catchUpBudget);
+            const double completed = clock.Completed(rate);
+            if (completed < target - epsilon) {
+                const auto dropped = static_cast<std::uint64_t>(
+                    std::ceil((target - completed) * rate - epsilon * rate));
+                clock.step += dropped;
+                clock.samples->RebaseSimulation(*app, clock.Completed(rate));
+            }
+            clock.visualSampleReady = clock.samples->HoldPreviousDisplay(*app);
+            return clock.visualSampleReady ? target : previous;
+        }
         clock.samples->RestoreSimulation();
     }
     // Recording preroll may span several pumps; keep its remaining fixed steps
     // pending instead of skipping solver input samples. Real-time playback is
     // handled after the loop by dropping the steps it cannot finish in time.
     unsigned budget = app->FrameStepPlayback() && !bounded ? UINT_MAX : 8192;
-    const auto deadline = std::chrono::steady_clock::now() +
+    const auto passStart = std::chrono::steady_clock::now();
+    const auto deadline = passStart +
         std::chrono::duration_cast<std::chrono::steady_clock::duration>(
-            std::chrono::duration<double>(playback_timing::kPhysicsCatchUpBudgetSeconds));
-    const double epsilon = 4 * std::numeric_limits<double>::epsilon() * (std::max)(1.0, std::abs(target));
+            std::chrono::duration<double>(catchUpBudget));
     bool needsCheckpoint = false;
+    unsigned stepsExecuted = 0;
     while (budget-- && (clock.Due(target, rate) || (cached && clock.Completed(rate) < target - epsilon))) {
         const double next = clock.Next(rate);
         const bool displayEndpoint = cached && next >= target - epsilon;
         if (displayEndpoint) clock.samples->Checkpoint(*app, clock.Completed(rate));
         Cursor(app) = next;
         ++clock.step;
+        const auto stepStart = cached ? std::chrono::steady_clock::now()
+                                      : std::chrono::steady_clock::time_point{};
         AdvancePlaybackPhysicsTracks(app);
         StepPlaybackPhysics(app, selActive, seconds);
+        ++stepsExecuted;
         if (displayEndpoint) clock.samples->Complete(*app, next);
         needsCheckpoint = cached && !displayEndpoint;
-        if ((cached || bounded) && std::chrono::steady_clock::now() >= deadline) break;
+        if (cached || bounded) {
+            const auto now = std::chrono::steady_clock::now();
+            if (cached) {
+                const double stepSeconds = std::chrono::duration<double>(now - stepStart).count();
+                clock.stepCostSeconds = clock.stepCostSeconds > 0.0
+                    ? clock.stepCostSeconds * 0.8 + stepSeconds * 0.2
+                    : stepSeconds;
+                const double remaining = std::chrono::duration<double>(deadline - now).count();
+                const double predictedNext = (std::max)(stepSeconds, clock.stepCostSeconds);
+                if (remaining <= 0.0 || remaining < predictedNext) break;
+            } else if (now >= deadline) {
+                break;
+            }
+        }
+    }
+    if (cached && stepsExecuted > 0) {
+        const double spent = std::chrono::duration<double>(
+            std::chrono::steady_clock::now() - passStart).count();
+        const double overrun = spent - catchUpBudget;
+        if (overrun > playback_timing::kPhysicsBudgetOverrunGraceSeconds) {
+            clock.budgetDebtSeconds = (std::min)(
+                playback_timing::kMaxPhysicsBudgetDebtSeconds,
+                clock.budgetDebtSeconds + overrun);
+        }
     }
     if (needsCheckpoint) clock.samples->Checkpoint(*app, clock.Completed(rate));
     if (bounded) {
@@ -294,13 +375,24 @@ double AdvanceFixedPhysics(MMDApp* app, unsigned char selActive, double target, 
     if (cached) {
         double completed = clock.Completed(rate);
         if (completed < target - epsilon) {
+#if !MMD_ORIGINAL_PROFILE
+            if (updates::IsActive(app)) {
+                const std::uint64_t liveNow = updates::CurrentTickMilliseconds();
+                app->TimeNowLow() = static_cast<std::uint32_t>(liveNow);
+                app->TimeNowHigh() = static_cast<std::uint32_t>(liveNow >> 32);
+                const double liveTarget = (std::min)(maxTarget, PlaybackTargetSeconds(*app, liveNow));
+                if (liveTarget > target) target = liveTarget;
+            }
+#endif
             // Real-time playback follows the wall clock. When the solver cannot
             // finish the due fixed steps inside one catch-up budget, drop them
             // so the timeline stays on time, re-anchor the simulation state, and
             // carry forward the previous completed frame's physics parameters
             // instead of displaying an unfinished intermediate state.
+            const double liveEpsilon = 4 * std::numeric_limits<double>::epsilon() *
+                (std::max)(1.0, std::abs(target));
             const auto dropped = static_cast<std::uint64_t>(
-                std::ceil((target - completed) * rate - epsilon * rate));
+                std::ceil((target - completed) * rate - liveEpsilon * rate));
             clock.step += dropped;
             completed = clock.Completed(rate);
             clock.samples->RebaseSimulation(*app, completed);
@@ -451,35 +543,17 @@ void PlaybackCatchup(MMDApp* app, unsigned char selActive) {
 #endif
     const std::uint64_t now =
         (static_cast<std::uint64_t>(s.TimeNowHigh()) << 32) | s.TimeNowLow();
-    const std::uint64_t t0 =
-        (static_cast<std::uint64_t>(s.PlaybackClockAnchorHigh()) << 32) |
-        s.PlaybackClockAnchorLow();
-    // x64 0x7FF7CB44BB86..0x7FF7CB44BBB3, all single precision: the 64-bit
-    // tick delta goes straight into a float (cvtsi2ss rax), then mulss by
-    // MilliToSec and addss the start seconds.  The old port widened
-    // everything to double and rounded once at the store.
-    // The tick comes from the 32-bit timeGetTime counter, which wraps
-    // every 49.7 days. When that wrap falls between the anchor and
-    // now, the 64-bit subtraction below yields about -2^32 ms: the target
-    // lands far below the cursor, the cursor is written negative, and the
-    // anchor is never renewed, so the timeline stays stuck until playback is
-    // stopped and restarted. The original subtracts exactly the same way
-    // (sub rax, [r12 + 0x9fcb0] at 0x7FF7CB44BB92, then cvtsi2ss), so this
-    // port deliberately deviates and treats one wrapped 2^32 period as
-    // elapsed time, keeping elapsed time continuous across the wrap.
-    // Defect AB-04.
-    std::int64_t elapsed =
-        static_cast<std::int64_t>(now - t0);
-    if (now < t0)
-        elapsed += static_cast<std::int64_t>(1) << 32;
-    constexpr double milliseconds = 0.001;
-    const double target = s.PlaybackStartSeconds() + elapsed * milliseconds *
-        playback_timing::Speed(s.PlaybackTiming());
+    const double target = PlaybackTargetSeconds(s, now);
     const double end = s.PlaybackEndSeconds();
 
 #ifdef MIKUMIKUSTUDIO_DIAG
     if (tracePassLeft > 0) {
         --tracePassLeft;
+        const std::uint64_t t0 =
+            (static_cast<std::uint64_t>(s.PlaybackClockAnchorHigh()) << 32) |
+            s.PlaybackClockAnchorLow();
+        std::int64_t elapsed = static_cast<std::int64_t>(now - t0);
+        if (now < t0) elapsed += static_cast<std::int64_t>(1) << 32;
         if (FILE* tf = fopen(getenv("MIKUMIKUSTUDIO_TRACE_PLAY"), "a")) {
             fprintf(tf,
                     "pass cursor=%.5f target=%.5f end=%.5f elapsed=%.3f "
@@ -492,10 +566,13 @@ void PlaybackCatchup(MMDApp* app, unsigned char selActive) {
 #endif
 
     const double last = (std::min)(target, end);
-    Cursor(app) = AdvanceFixedPhysics(app, selActive, last);
+    Cursor(app) = AdvanceFixedPhysics(app, selActive, last, false, end);
     if (!s.PlaybackPhysicsClock().visualSampleReady) return;
     PlaybackPoseAdvance(app, 0);
-    if (target > end && Cursor(app) >= last) PlayingBeyondEnd(app);
+    const std::uint64_t afterNow =
+        (static_cast<std::uint64_t>(s.TimeNowHigh()) << 32) | s.TimeNowLow();
+    const double liveTarget = afterNow == now ? target : PlaybackTargetSeconds(s, afterNow);
+    if (liveTarget > end && Cursor(app) >= end) PlayingBeyondEnd(app);
     return;
 }
 

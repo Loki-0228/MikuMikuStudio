@@ -4,6 +4,7 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <Windows.h>
+#include "mikumikustudio/isolated_test_desktop.hpp"
 #include <ShlObj.h>
 #include <MinHook.h>
 #include <fcntl.h>
@@ -19,6 +20,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <cwchar>
+#include <exception>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -28,6 +30,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -240,8 +243,9 @@ struct V1AccessoryMaterialRetry {
     AccessoryPayload failed, disposedFailed, beforeRetry, loaded;
 };
 V1AccessoryMaterialRetry* v1MaterialRetry = nullptr;
-enum class Fault { None, Memory, Runtime, AbortReset, ReadFailure, AbortResetFalse, AbortResetQuarantine, ReadResetQuarantine, ReadResetThrow, AccessoryResetFalse };
+enum class Fault { None, Memory, Runtime, AbortReset, AbortResetFalse, AbortResetQuarantine, ReadResetQuarantine, ReadResetThrow, AccessoryResetFalse };
 unsigned recoveryResetCalls = 0;
+std::uint64_t generationAtOpen = 0;
 bool recoveryThrowsPersist = false, recoveryThrowsUnknown = false;
 Fault fault = Fault::None;
 bool monitor = false, reuse = false, inputOpen = false, sentinelLive = false, faultThrown = false;
@@ -465,6 +469,8 @@ using Seek = __int64 (__cdecl*)(int, __int64, int);
 Read realRead = nullptr;
 Seek realSeek = nullptr;
 std::uint64_t inputReads = 0, bodyRewinds = 0, expectedBoundary = 0;
+pmm_io::ReadStatistics preflightReads{};
+std::uint64_t readsBeforeReplacement = 0;
 unsigned extensionCalls = 0;
 bool insideExtension = false, refuseSync = false;
 #if !MMD_ORIGINAL_PROFILE
@@ -610,7 +616,7 @@ errno_t __cdecl ObserveOpen(int* descriptor, const wchar_t* path, int flags, int
     const auto status = realOpen(descriptor, path, flags, sharing, mode);
     // Observe the shell's exact read-only binary open, not a hash/sidecar
     // std::ifstream used by plugin pair preparation before that open.
-    if (monitor && status == 0 && flags == 0x8000 && sharing == 0x40 && mode == 0x80 &&
+    if (monitor && status == 0 && flags == (_O_BINARY | _O_RDONLY) && (sharing == _SH_DENYWR || sharing == _SH_DENYNO) && mode == _S_IWRITE &&
         path && !std::wcscmp(path, candidate.c_str())) {
         Check(inputDescriptor == -1 && descriptor && *descriptor >= 0,
             "observe the actual shell PMM open once without replacing the parser");
@@ -629,13 +635,27 @@ int __cdecl ObserveClose(int descriptor) {
     return realClose(descriptor);
 }
 int __cdecl ObserveRead(int descriptor, void* data, unsigned int size) {
-    if (monitor && inputOpen && descriptor == inputDescriptor && !insideExtension) ++inputReads;
+    if (monitor && inputOpen && descriptor == inputDescriptor && !insideExtension) {
+        if (!readsBeforeReplacement && app->SceneGeneration() != generationAtOpen) {
+            // The preflight ReadAhead has retired before the first body read.
+            preflightReads = pmm_io::readStatistics;
+            readsBeforeReplacement = inputReads;
+        }
+        ++inputReads;
+        // Even a complete, already validated file can suffer an I/O failure
+        // during consumption. Only the destructive pass receives this fault.
+        if ((fault == Fault::ReadResetThrow || fault == Fault::ReadResetQuarantine) &&
+            app->SceneGeneration() != generationAtOpen) {
+            errno = EIO;
+            return -1;
+        }
+    }
     return realRead(descriptor, data, size);
 }
 __int64 __cdecl ObserveSeek(int descriptor, __int64 offset, int origin) {
     const auto* state = monitor && inputOpen && descriptor == inputDescriptor && !insideExtension
         ? pmm_io::FindReadState(descriptor) : nullptr;
-    const bool handoff = state && state->buffered && state->cursor < state->filled &&
+    const bool handoff = state && app->SceneGeneration() != generationAtOpen && state->buffered && state->cursor < state->filled &&
         origin == SEEK_SET && offset == state->logical;
     if (handoff && refuseSync) { ++bodyRewinds; errno = EIO; return -1; }
     const auto result = realSeek(descriptor, offset, origin);
@@ -995,10 +1015,9 @@ int ErrorMessage(MMDApp* value, HWND window, UiMessage message, UINT flags,
         ++v2ModelAbortThrow->invalidNotices;
         return IDOK;
     }
-    const auto expected = (fault == Fault::ReadFailure || fault == Fault::ReadResetQuarantine || fault == Fault::ReadResetThrow)
+    const auto expected = (fault == Fault::ReadResetQuarantine || fault == Fault::ReadResetThrow)
         ? UiMessage::IncompleteProjectFile : UiMessage::InvalidProjectFile;
-    if (monitor && fault == Fault::ReadFailure && message == expected) faultThrown = true;
-    Check(monitor && faultThrown && (fault == Fault::Runtime || fault == Fault::AbortReset || fault == Fault::ReadFailure || fault == Fault::ReadResetQuarantine || fault == Fault::ReadResetThrow) &&
+    Check(monitor && faultThrown && (fault == Fault::Runtime || fault == Fault::AbortReset || fault == Fault::ReadResetQuarantine || fault == Fault::ReadResetThrow) &&
         message == expected, "the real shell reports each post-close fault through its exact existing error branch");
     return IDOK;
 }
@@ -1014,7 +1033,7 @@ INT_PTR MissingModel(MMDApp* value, HINSTANCE, HWND window, ProjectModelIssue is
     }
     if (monitor && fault == Fault::AccessoryResetFalse) {
         Check(value == app && window == app->MainWindow() && inputOpen &&
-              issue == ProjectModelIssue::MissingAccessory && label && !std::wcscmp(label, L"accessory") &&
+              issue == ProjectModelIssue::MissingAccessory && label && !std::wcscmp(label, L"material-retry") &&
               accessoryDialogs < 2 && accessoryLoadFailures == accessoryDialogs + 1,
             "the V1 project recovery prompt follows each real malformed X");
         return ++accessoryDialogs == 1 ? 1 : 4;
@@ -1028,10 +1047,11 @@ INT_PTR MissingModel(MMDApp* value, HINSTANCE, HWND window, ProjectModelIssue is
               "the real V1 loader requests the original model with its exact name");
         ++d.prompts;
         if (d.expectAbort && d.prompts == 2) {
-            const auto* first = mdl::Mdl(app->ModelSlot(0));
-            Check(first && first->vertexCount == 3, "cancellation follows a successful real model replacement");
+            Check(app->SceneGeneration() == generationAtOpen && app->ModelSlot(0) && app->ModelSlot(1),
+                  "the second V1 layout prompt runs while both old models are still active");
             d.ticket = project_relocation::Ticket::Capture(*app);
-            Check(WriteThrough(d.ticket), "the accepted V1 load owns a tentative relocation before cancellation");
+            Check(d.ticket.Infer(ownerRow).path == resolvedOwnerRow,
+                  "the visible relocation ticket still belongs to the old scene");
         }
         // Classify the upcoming reset as an abort in the original-profile
         // observer, which uses the same readout boundary as the success tail.
@@ -1309,11 +1329,6 @@ bool Reset(MMDApp* value) {
             "a refused V1 recovery leaves the isolated playhead unchanged");
         ++quarantineRefusals; faultThrown = true;
         return false;
-    }
-    if (monitor && fault == Fault::ReadFailure) {
-        Check(value == app && !inputOpen && inputCloses == 1 && pmm_io::checkedDescriptor == checkedBefore,
-            "a genuine strict short read releases its sole owner before real reset and UI recovery");
-        faultThrown = true;
     }
     if (monitor && v2ModelAbortThrow) {
         auto& probe = *v2ModelAbortThrow;
@@ -2021,20 +2036,7 @@ void WriteV1(const fs::path& path, const char* picture = "", std::int32_t pictur
     Check(wire.bytes.size() == 1073, "V1 fixture has the exact mandatory no-object layout and a legal optional-tail EOF");
     wire.Write(path);
 }
-void WriteMissingV2(const fs::path& path) {
-    // Valid V2 prefix through the first missing model path. The real missing
-    // model dialog selects Abort before subsequent model records are read.
-    Wire wire; wire.Header("0002");
-    wire.Value(std::int32_t(640)); wire.Value(std::int32_t(480)); wire.Value(std::int32_t(360)); wire.Value(43.f);
-    for (const unsigned char option : {1, 0, 1, 0, 0, 0, 0}) wire.Value(option);
-    wire.Value(std::uint8_t(0)); wire.Value(std::uint8_t(1)); wire.Value(std::uint8_t(0)); // selected/count/model slot
-    constexpr char name[] = "missing";
-    wire.Value(std::uint8_t(sizeof(name) - 1));
-    for (unsigned i = 0; i < sizeof(name) - 1; ++i) wire.Value(name[i]);
-    wire.Value(std::uint8_t(sizeof(name) - 1));
-    for (unsigned i = 0; i < sizeof(name) - 1; ++i) wire.Value(name[i]);
-    wire.Text("missing-input-host-model.pmd", 256); wire.Write(path);
-}
+void WriteMissingV2(const fs::path& path);
 std::vector<unsigned char> Bytes(const fs::path& path) {
     std::ifstream input(path, std::ios::binary); Check(bool(input), "read a disposable source for exact unchanged-file comparison");
     return {std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
@@ -2050,26 +2052,6 @@ std::string WirePathText(const fs::path& path) {
         Check(byte < 0x80, "the accessory source path stays ASCII inside the isolated directory");
     Check(text.size() < 256, "the accessory source path fits its fixed PMM field");
     return text;
-}
-void WriteV1AccessoryResetFalse(const fs::path& path) {
-    // Reuse the existing legal 1073-byte V1 fixture without changing WriteV1:
-    // keep its mandatory 236-byte prefix (ending in the zero accessory count),
-    // set that count to one, and append the single record up to the source path.
-    // The retry fails on that path, before any accessory payload byte is read.
-    WriteV1(path);
-    Wire wire; wire.bytes = Bytes(path);
-    Check(wire.bytes.size() == 1073 && wire.bytes[235] == 0,
-        "the existing legal V1 fixture ends its mandatory prefix with an empty accessory count");
-    wire.bytes.resize(236);
-    wire.bytes[235] = 1;
-    wire.Text("shadow", 100);
-    wire.Value(std::uint8_t(0));
-    wire.Text("accessory", 100);
-    const auto source = WirePathText(accessorySourcePath);
-    wire.Text(source.c_str(), 256);
-    Check(wire.bytes.size() == 693,
-        "the accessory fixture stops after the source path before the retried load can read its payload");
-    wire.Write(path);
 }
 constexpr std::size_t kV1AccessoryCountOffset = 235;
 
@@ -2154,10 +2136,12 @@ HGLOBAL DropFileBlock(const fs::path& path) {
     return block;
 }
 void Arm(const fs::path& path, Fault target, bool reuseNumber) {
+    generationAtOpen = app->SceneGeneration();
     candidate = path; fault = target; reuse = reuseNumber; inputDescriptor = sentinelDescriptor = -1;
     inputCloses = sentinelCloses = 0; checkedAtClose = -2; inputOpen = sentinelLive = faultThrown = false;
     tailObserved = false; viewRefreshCalls = preCloseRefreshCalls = recoveryRefreshCalls = 0;
     inputReads = bodyRewinds = expectedBoundary = 0; extensionCalls = 0; insideExtension = refuseSync = false;
+    preflightReads = {}; readsBeforeReplacement = 0;
     pmm_io::readStatistics = {};
     resetFalseInjected = false; resetFalseRefusals = 0; resetFalseResidualFrame = 0;
     quarantineRefusals = 0; quarantineResidualFrame = 0;
@@ -2778,7 +2762,129 @@ void TextureCacheOwnerCases(std::wstring_view step) {
     }
 }
 
+void ExplicitRelativeOwnerCases() {
+#if !MMD_ORIGINAL_PROFILE
+    std::puts("STAGE explicit relative references keep their own frozen project directory");
+    using Scope = project_relocation::LoadScope;
+    const auto root = directory / L"explicit-relative-owner";
+    const std::array<fs::path, 2> folders{root / L"first", root / L"second"};
+    const auto decoys = root / L"cwd-decoy";
+    for (const auto& folder : {folders[0], folders[1], decoys}) {
+        Check(fs::create_directories(folder), "create an independent explicit-relative owner directory");
+        std::ofstream output(folder / L"same.pmd"); output << "owned path identity";
+        Check(bool(output), "create a distinct same-name path for each owner and CWD");
+    }
+    const auto previous = fs::current_path();
+    struct Restore { fs::path path; ~Restore() { std::error_code error; fs::current_path(path, error); } } restore{previous};
+    std::array<fs::path, 2> projects;
+    for (unsigned index = 0; index < projects.size(); ++index) {
+        fs::current_path(folders[index]);
+        projects[index] = Scope::FreezePath(L"relative.pmm");
+        Check(projects[index] == folders[index] / L"relative.pmm", "freeze a relative PMM spelling before CWD changes");
+    }
+    fs::current_path(decoys);
+    const char marked[] = "\xEF\xBB\xBF" "same.pmd";
+    auto first = std::make_unique<MMDApp>();
+    auto second = std::make_unique<MMDApp>();
+    wcscpy_s(first->EnvFileName(), kPathFieldCapacity, L"later-first.pmm");
+    wcscpy_s(second->EnvFileName(), kPathFieldCapacity, L"later-second.pmm");
+    RelocationTicket firstTicket, secondTicket;
+    {
+        Scope outer(*first, projects[0]);
+        Check(outer.Run([&] {
+            first->AdvanceSceneGeneration(); Scope::Activate(*first);
+            firstTicket = Scope::Accepted(*first);
+            Check(firstTicket.Locate(marked, decoys).exactPath == (folders[0] / L"same.pmd").native(),
+                "ticket uses the frozen absolute PMM parent instead of later CWD and raw EnvFileName");
+            {
+                Scope other(*second, projects[1]);
+                Check(other.Run([&] {
+                    second->AdvanceSceneGeneration(); Scope::Activate(*second);
+                    secondTicket = Scope::Accepted(*second);
+                    Check(secondTicket.Locate(marked, {}).exactPath == (folders[1] / L"same.pmd").native(),
+                        "a nested independent app owns its own frozen project anchor");
+                    std::array<bool, 2> matched{};
+                    std::array<std::exception_ptr, 2> errors{};
+                    const auto read = [&](unsigned index, RelocationTicket ticket) {
+                        try {
+                            const auto reference = ticket.Locate(marked, decoys);
+                            matched[index] = !reference.tryLegacy &&
+                                reference.exactPath == (folders[index] / L"same.pmd").native();
+                        } catch (...) { errors[index] = std::current_exception(); }
+                    };
+                    // Only immutable ticket reads cross threads; app state and
+                    // process CWD remain unchanged until both have joined.
+                    std::thread a(read, 0, firstTicket), b;
+                    try { b = std::thread(read, 1, secondTicket); }
+                    catch (...) { a.join(); throw; }
+                    a.join(); b.join();
+                    for (const auto& error : errors) if (error) std::rethrow_exception(error);
+                    Check(matched[0] && matched[1], "parallel read-only tickets do not exchange project directory state");
+                    return true;
+                }), "complete the independent nested load scope");
+                other.Complete();
+            }
+            Check(std::wstring(Scope::ProjectPath(*first)) == projects[0].native() &&
+                firstTicket.Locate(marked, folders[1]).exactPath == (folders[0] / L"same.pmd").native(),
+                "finishing another app's scope cannot replace the outer app's anchor");
+            return true;
+        }), "complete the outer frozen-directory scope");
+        outer.Complete();
+    }
+    Check(firstTicket.Locate(marked, {}).exactPath == (folders[0] / L"same.pmd").native() &&
+        secondTicket.Locate(marked, {}).exactPath == (folders[1] / L"same.pmd").native(),
+        "completed owners retain their own anchors without inheriting a live scope pointer");
+    {
+        Scope outer(*first, projects[0]);
+        Check(!outer.Run([&] {
+            first->AdvanceSceneGeneration(); Scope::Activate(*first);
+            const auto retiredOuter = Scope::Accepted(*first);
+            bool caught = false;
+            {
+                Scope inner(*first, projects[1]);
+                try {
+                    inner.Run([&]() -> bool {
+                        first->AdvanceSceneGeneration(); Scope::Activate(*first);
+                        Check(Scope::Accepted(*first).Locate(marked, folders[0]).exactPath ==
+                            (folders[1] / L"same.pmd").native(), "same-app nested scope uses only its own project anchor");
+                        throw LocalizeFault{};
+                    });
+                } catch (const LocalizeFault&) { caught = true; }
+            }
+            const auto rejected = Scope::Accepted(*first).Locate(marked, folders[0]);
+            Check(caught && std::wstring(Scope::ProjectPath(*first)) == projects[0].native() &&
+                !rejected.tryLegacy && rejected.exactPath.empty(),
+                "exception restores the outer scope pointer without lending an expired ticket a directory");
+            CheckRetired(retiredOuter);
+            return false;
+        }), "a nested exception leaves the outer attempt rejected");
+    }
+    const auto expired = firstTicket.Locate(marked, folders[1]);
+    Check(!expired.tryLegacy && expired.exactPath.empty() && !*Scope::ProjectPath(*first),
+        "expired owner and closed scopes cannot borrow another project's caller directory");
+    {
+        Scope empty(*first);
+        Check(empty.Run([&] {
+            first->AdvanceSceneGeneration(); Scope::Activate(*first);
+            const auto reference = Scope::Accepted(*first).Locate(marked, folders[1]);
+            const auto legacy = Scope::Accepted(*first).Locate("same.pmd", folders[0]);
+            Check(!reference.tryLegacy && reference.exactPath.empty() &&
+                legacy.exactPath == (folders[0] / L"same.pmd").native(),
+                "a new owner without an anchor rejects marked paths but preserves unmarked legacy lookup");
+            return true;
+        }), "a fresh project owner starts without the previous directory");
+        empty.Complete();
+    }
+    fs::current_path(previous);
+    for (const auto& folder : {folders[0], folders[1], decoys}) {
+        fs::remove(folder / L"same.pmd"); fs::remove(folder);
+    }
+    fs::remove(root);
+#endif
+}
+
 void OwnerLifetimeCases(const fs::path& project, const mdl::CameraKey& camera, const mdl::LightKey& light) {
+    ExplicitRelativeOwnerCases();
     std::puts("STAGE relocation ticket identity across nested scopes and independent apps");
     const auto live = RelocationTicket::Capture(*app);
     Check(WriteThrough(live), "completed host can learn a concrete row");
@@ -2887,6 +2993,61 @@ void WriteV1ModelProject(const fs::path& path, const fs::path& emptyV1,
         wire.bytes.insert(wire.bytes.end(), base.begin() + kV1AccessoryCountOffset + 1, base.end());
     }
     wire.Write(path);
+}
+
+void WriteMissingV2(const fs::path& path) {
+    // Serialize an entire model-bearing V2 scene before parking its external PMD.
+    const auto folder = path.parent_path() / (path.stem().wstring() + L"-fixture");
+    Check(fs::create_directory(folder), "create the missing-model fixture directory");
+    const auto model = folder / L"missing-input-host-model.pmd", seed = folder / L"seed.pmm", empty = folder / L"empty.pmm";
+    Wire mesh{geometry_test_reference::Pmd(3, true).bytes};
+    std::memset(mesh.bytes.data() + 7, 0, 20);
+    std::memcpy(mesh.bytes.data() + 7, "missing", 7);
+    mesh.Write(model);
+    WriteV1(empty);
+    WriteV1ModelProject(seed, empty, {model});
+    Normal(seed, CameraRoot(), LightRoot());
+    Check(SaveSceneCopy(app, path.c_str()), "save a complete V2 missing-model candidate");
+    Normal(empty, CameraRoot(), LightRoot());
+    fs::rename(model, folder / L"parked.pmd");
+}
+
+struct ActiveProjectObservation {
+    std::wstring project = app->EnvFileName(), root = app->PathWorkspace().projectDirectory, modelDir = app->DirModel();
+    std::wstring title;
+    std::array<unsigned char*, kModelSlotCount> models{};
+    unsigned selection = app->SelectedModelSlot();
+    int frame = app->CurrentFrame();
+    bool dirty = app->SceneModified() != 0;
+    std::uint64_t generation = app->SceneGeneration(), revision = app->SceneRevision();
+    fs::path recent = directory / L"recent.txt";
+    bool hadRecent = fs::exists(recent);
+    std::vector<unsigned char> recentBytes = hadRecent ? Bytes(recent) : std::vector<unsigned char>{};
+
+    ActiveProjectObservation() {
+        wchar_t buffer[1024]{};
+        GetWindowTextW(app->MainWindow(), buffer, 1024);
+        title = buffer;
+        for (int i = 0; i < kModelSlotCount; ++i) models[i] = app->ModelSlot(i);
+    }
+
+    void CheckPreserved() const {
+        const ActiveProjectObservation now;
+        Check(project == now.project && root == now.root && title == now.title && models == now.models &&
+              selection == now.selection && frame == now.frame && dirty == now.dirty &&
+              generation == now.generation && revision == now.revision && modelDir == now.modelDir &&
+              hadRecent == now.hadRecent && recentBytes == now.recentBytes &&
+              !app->sceneRecoveryPending && !app->SceneMutationInProgress(),
+              "preflight refusal preserves all model slots, selection, playhead, dirty state, active paths and recent projects");
+    }
+};
+
+void FinishPreflightRefusal(const fs::path& path) {
+    monitor = false;
+    Check(inputDescriptor >= 0 && !inputOpen && inputCloses == 1 && checkedAtClose == checkedBefore &&
+          pmm_io::checkedDescriptor == checkedBefore && !tailObserved,
+          "preflight refusal closes its sole descriptor and restores the read context without a success tail");
+    Released(path);
 }
 
 void SplitRootRelocationCases(const fs::path& emptyV1, const mdl::CameraKey& camera, const mdl::LightKey& light) {
@@ -3043,53 +3204,37 @@ void V1RelocationCases(const fs::path& emptyV1, const mdl::CameraKey& camera, co
     const auto canceled = root / L"UserFile" / L"v1-canceled.pmm";
     WriteV1ModelProject(canceled, emptyV1, {preferred(old / a), preferred(old / L"missing.pmd")});
     const auto sourceBytes = Bytes(canceled);
-    const std::wstring priorDirectory = app->DirModel();
-    const auto recent = directory / L"recent.txt";
+    app->CurrentFrame() = 37;
+    app->SetSelectedModelSlot(1);
+    app->SceneModified() = 1;
+    const auto activeTicket = RelocationTicket::Capture(*app);
+    Check(WriteThrough(activeTicket), "seed an old-scene relocation ticket before preflight cancellation");
+    const ActiveProjectObservation active;
     for (const INT_PTR answer : {1, 2, 4}) {
-        const auto recentBefore = fs::exists(recent) ? Bytes(recent) : std::vector<unsigned char>{};
-        const auto tails = tailCalls, priorMessages = messages;
+        const auto tails = tailCalls, priorMessages = messages, notices = postloadNotices;
         RelocationDialogs dialogs{{preferred(moved / a)}};
         dialogs.expectAbort = true;
         dialogs.terminalAnswer = answer;
         if (answer == 1) dialogs.choices.emplace_back();
         relocationDialogs = &dialogs;
-        Arm(canceled, Fault::None, false);
+        Arm(canceled, Fault::AbortResetQuarantine, false);
         const bool loaded = LoadSceneFile(canceled.c_str());
-        Finish(loaded, false);
+        FinishPreflightRefusal(canceled);
         relocationDialogs = nullptr;
-        Check(!app->sceneRecoveryPending && tailCalls == tails && messages == priorMessages &&
-              dialogs.prompts == 2 && dialogs.picks == dialogs.choices.size() &&
-              Bytes(canceled) == sourceBytes && app->DirModel() == priorDirectory &&
-              (fs::exists(recent) ? Bytes(recent) : std::vector<unsigned char>{}) == recentBefore,
-              "picker cancellation, prompt close and explicit abort clear the partial scene without saving or recording the rejected path");
-        CheckRetired(dialogs.ticket);
-        Normal(emptyV1, camera, light);
+        Check(!loaded && quarantineRefusals == 0 && postloadNotices == notices &&
+              tailCalls == tails && messages == priorMessages &&
+              dialogs.prompts == 2 && dialogs.picks == dialogs.choices.size() && Bytes(canceled) == sourceBytes,
+              "V1 picker cancel, prompt close and abort all release the private candidate without resetting");
+        active.CheckPreserved();
+        Check(activeTicket.Infer(ownerRow).path == resolvedOwnerRow && dialogs.ticket.Infer(ownerRow).path == resolvedOwnerRow,
+              "the same old relocation ticket remains readable across cancellation");
     }
-
-    RelocationDialogs dialogs{{preferred(moved / a), {}}};
-    dialogs.expectAbort = true;
-    const auto oldNotices = postloadNotices, oldTails = tailCalls;
-    relocationDialogs = &dialogs;
-    Arm(canceled, Fault::AbortResetQuarantine, false);
-    const bool loaded = LoadSceneFile(canceled.c_str());
-    monitor = false;
-    relocationDialogs = nullptr;
-    Check(!loaded && app->sceneRecoveryPending && inputCloses == 1 && !inputOpen &&
-          pmm_io::checkedDescriptor == checkedBefore && quarantineRefusals == 2 &&
-          app->ModelSlot(0) && !app->EnvFileName()[0] && !app->PathWorkspace().projectDirectory[0] &&
-          postloadNotices == oldNotices + 1 && tailCalls == oldTails && Bytes(canceled) == sourceBytes,
-          "V1 cancel with two refused resets quarantines the partial scene and reports recovery failure once");
-    CheckRetired(dialogs.ticket);
-    const auto blockedSave = root / L"must-not-save.pmm";
-    Check(!SaveSceneCopy(app, blockedSave.c_str()) && !fs::exists(blockedSave),
-          "the V1 cancellation quarantine blocks the real save writer");
+    const auto retained = root / L"after-cancel.pmm";
+    Check(SaveSceneCopy(app, retained.c_str()) && fs::is_regular_file(retained),
+          "immediately save the retained project after cancel");
     app->EnglishUI() = language;
     Normal(emptyV1, camera, light);
-    Check(!app->sceneRecoveryPending && !app->ModelSlot(0),
-          "a subsequent successful reset and open clears the V1 cancellation quarantine");
-    const auto recoveredSave = root / L"recovered.pmm";
-    Check(SaveSceneCopy(app, recoveredSave.c_str()) && fs::is_regular_file(recoveredSave),
-          "the reopened editor can save to a new path after V1 cancellation");
+    CheckRetired(activeTicket);
     Released(canceled);
 }
 #include "pmm_v2_relocation_checks.inc"
@@ -4376,12 +4521,24 @@ void V2AccessoryRecoveryCases(unsigned mode) {
         Check(fs::create_directory(userFiles), "own a UserFile directory to exercise the rejected project base");
         const auto duplicate = userFiles / L"duplicate.pmm";
         Check(duplicate.native().size() < 256, "the duplicate PMM path fits the native field");
-        std::ofstream output(duplicate, std::ios::binary | std::ios::trunc);
-        output.write(reinterpret_cast<const char*>(corrupt.data()), static_cast<std::streamsize>(corrupt.size()));
-        output.close();
-        Check(bool(output), "write the isolated PMM with a duplicate accessory slot");
+        const auto stageDuplicate = [&](const std::vector<unsigned char>& bytes) {
+            std::ofstream output(duplicate, std::ios::binary | std::ios::trunc);
+            output.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+            output.close();
+            Check(bool(output), "stage the requested bytes at the isolated duplicate-slot fixture");
+        };
         Hook(&DisposeAccessory, &ObserveDisposeAccessory, reinterpret_cast<void**>(&realDisposeAccessory));
         for (const bool legacy : {false, true}) {
+            // The legacy API uses the active project name as its candidate.
+            stageDuplicate(sourceBytes);
+            Normal(duplicate, camera, light);
+            stageDuplicate(corrupt);
+            app->CurrentFrame() = 37;
+            app->SceneModified() = 1;
+            const ActiveProjectObservation active;
+            const auto first = app->AccessorySlot(0), second = app->AccessorySlot(1);
+            Check(first && second && first->mesh && second->mesh, "seed two live accessories before rejecting the duplicate");
+            const auto firstMesh = first->mesh, secondMesh = second->mesh;
             app->EnglishUI() = kUiChinese;
             HandleWindowSize(app);
             Check(app->WindowLayoutReady(), "the layout is ready before replacing the scene");
@@ -4401,7 +4558,6 @@ void V2AccessoryRecoveryCases(unsigned mode) {
                 char header[30]{};
                 Check(_read(fd, header, sizeof header) == sizeof header &&
                       !std::memcmp(header + 20, "0002", 4), "consume the real V2 PMM header before calling the legacy parser");
-                wcscpy_s(app->EnvFileName(), 256, duplicate.c_str());
                 LoadSceneV2(app, fd);
                 plugins::CancelProjectLoad(app);
             } else {
@@ -4410,13 +4566,15 @@ void V2AccessoryRecoveryCases(unsigned mode) {
             std::printf("DUPLICATE_ACCESSORY legacy=%d loaded=%d nativeLoads=%zu disposed=%u notices=%u resets=%u\n",
                         int(legacy), int(loaded), observer.loadResults.size(), observer.disposedLoadedRecords,
                         observer.invalidNotices, observer.normalAbortResets);
-            FinishV2AccessoryAbort(loaded, duplicate, corrupt);
-            Check(app->WindowLayoutReady() && !app->PathWorkspace().projectDirectory[0],
-                  "failed replacement restores the layout gate and clears its UserFile base");
-            Check(observer.loadResults == std::vector<bool>{true} && observer.prompts == 0 &&
-                  observer.invalidNotices == 1 && observer.disposedLoadedRecords == 1 &&
-                  observer.normalAbortResets == 1,
-                  "duplicate slot rejection closes once, disposes the already-loaded X once and never loads the colliding X");
+            FinishPreflightRefusal(duplicate);
+            active.CheckPreserved();
+            Check(!loaded && Bytes(duplicate) == corrupt && app->WindowLayoutReady() &&
+                  app->AccessorySlot(0) == first && first->mesh == firstMesh &&
+                  app->AccessorySlot(1) == second && second->mesh == secondMesh &&
+                  observer.loadResults.empty() && observer.prompts == 0 &&
+                  observer.invalidNotices == 1 && observer.disposedLoadedRecords == 0 &&
+                  observer.normalAbortResets == 0,
+                  "duplicate wire slots are rejected before loading or disposing either live accessory");
             v2Accessory = nullptr;
             Normal(project, camera, light);
             Check(app->AccessorySlot(0) && app->AccessorySlot(0)->mesh &&
@@ -4851,6 +5009,32 @@ void EnterNewSceneQuarantine(const fs::path& source, const char* mode) {
 int wmain(int argc, wchar_t** argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
+    const wchar_t* desktop = nullptr;
+    int kept = 1;
+    for (int index = 1; index < argc; ++index) {
+        constexpr auto prefix = mikumikustudio::isolated_test_desktop::childOption;
+        constexpr auto length = std::size(mikumikustudio::isolated_test_desktop::childOption) - 1;
+        if (!std::wcsncmp(argv[index], prefix, length)) {
+            Check(!desktop && argv[index][length], "one explicit private desktop option");
+            desktop = argv[index] + length;
+        } else argv[kept++] = argv[index];
+    }
+    argc = kept; argv[kept] = nullptr;
+    if (desktop) {
+        const auto selected = mikumikustudio::isolated_test_desktop::Start(desktop, argc, argv);
+        if (!selected.runHere) return static_cast<int>(selected.exitCode);
+        std::printf("PMM_HOST verified private-desktop=%ls isolated-device-backend=1\n", desktop);
+    }
+    if (argc == 2 && !std::wcscmp(argv[1], L"--relative-anchor-only")) {
+        wchar_t executable[32768]{};
+        const auto count = GetModuleFileNameW(nullptr, executable, std::size(executable));
+        Check(count > 0 && count < std::size(executable), "resolve the isolated owner test executable");
+        directory = fs::path(executable).parent_path() / L"data" / L"pmm-input-host";
+        fs::create_directories(directory);
+        ExplicitRelativeOwnerCases();
+        std::puts("PASS explicit relative owner anchor cases; full PMM host suite was not selected");
+        return 0;
+    }
     if ((argc == 5 || argc == 6) && std::wcscmp(argv[1], L"--write-v1-relocation-fixture") == 0) {
         const fs::path project(argv[2]), first(argv[3]), second(argv[4]);
         Check(!fs::exists(project) && !fs::exists(first) && !fs::exists(second),
@@ -5642,6 +5826,7 @@ int wmain(int argc, wchar_t** argv) {
     Check(!IsWindow(recoveredFloating) && !app->FloatingWindow() && panelPaints > recoveredPanels,
         "the recovered floating system-close destroys the window and refreshes the normal panel");
 #if !MMD_ORIGINAL_PROFILE
+    {
     // The same real entry after the actual reset cleared the quarantine must
     // now run to the scrollbar refresh. Camera display mode keeps the bone-list
     // refresh on the display-object list instead of a selected native model,
@@ -5650,34 +5835,122 @@ int wmain(int argc, wchar_t** argv) {
     Check(!app->sceneRecoveryPending && app->FullscreenMode() == 0 &&
         !app->SceneMutationInProgress() && static_cast<HWND>(app->Hwnd()) == window && IsWindow(window),
         "the recovered paint starts on the real normal path and not an early return");
+    struct RecoveredPrivateVisibility {
+        HWND window = nullptr;
+        ~RecoveredPrivateVisibility() { if (window && IsWindow(window)) realShow(window, SW_HIDE); }
+    } recoveredPrivateVisibility;
+    if (isolated_test_desktop::active) {
+        const auto verifyPrivatePaintWindow = [&] {
+            struct InputDesktop {
+                HDESK handle;
+                ~InputDesktop() { if (handle) CloseDesktop(handle); }
+            } input{OpenInputDesktop(0, FALSE, DESKTOP_READOBJECTS)};
+            const auto current = GetThreadDesktop(GetCurrentThreadId());
+            wchar_t currentName[256]{}, inputName[256]{};
+            DWORD needed = 0, ownerPid = 0;
+            BOOL receivesInput = TRUE;
+            const bool currentNamed = current && GetUserObjectInformationW(current, UOI_NAME,
+                currentName, sizeof currentName, &needed);
+            const bool inputNamed = input.handle && GetUserObjectInformationW(input.handle, UOI_NAME,
+                inputName, sizeof inputName, &needed);
+            const bool inputState = current && GetUserObjectInformationW(current, UOI_IO,
+                &receivesInput, sizeof receivesInput, &needed);
+            const auto ownerTid = GetWindowThreadProcessId(window, &ownerPid);
+            std::fprintf(stderr,
+                "DIAG recovered private paint desktop=%ls inputDesktop=%ls named=%d/%d inputState=%d "
+                "receivesInput=%d ownerPid=%lu ownerTid=%lu currentPid=%lu currentTid=%lu\n",
+                currentName, inputName, int(currentNamed), int(inputNamed), int(inputState), int(receivesInput),
+                ownerPid, ownerTid, GetCurrentProcessId(), GetCurrentThreadId());
+            return currentNamed && inputNamed && inputState && !receivesInput &&
+                _wcsicmp(currentName, inputName) && _wcsicmp(currentName, L"Default") &&
+                ownerPid == GetCurrentProcessId() && ownerTid == GetCurrentThreadId();
+        };
+        Check(!frameBoundaryArmed && verifyPrivatePaintWindow(),
+            "temporary recovered visibility requires the current owned window on a verified non-input private desktop");
+        // Bypass only this fixture's hide trampoline for this exact window.
+        // The input desktop is never switched, and activation stays forbidden.
+        recoveredPrivateVisibility.window = window;
+        realShow(window, SW_SHOWNOACTIVATE);
+        if (!IsWindowVisible(window)) {
+            Check(realSetWindowPos(window, nullptr, 0, 0, 0, 0,
+                SWP_SHOWWINDOW | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER),
+                "show the private recovered fixture without changing activation or Z order");
+        }
+        Check(IsWindowVisible(window) && verifyPrivatePaintWindow(),
+            "the recovered fixture is actually visible only on its reverified private non-input desktop");
+    }
     const auto recoveredDisplayMode = app->state.optflag[0];
     app->state.optflag[0] = 1;
     writeScrollbar(scrollbarSentinel);
-    HandleWindowPaint(app);
     RECT recoveredClient{};
+    Check(GetClientRect(window, &recoveredClient) != FALSE,
+        "the recovered paint has a real client area before chrome invalidation");
+    // Invalidate only the left chrome border, outside the viewport and child
+    // controls. All hooks retain their normal hide policy; only the verified
+    // private-desktop scope above may temporarily show this one main window.
+    const RECT recoveredChrome{0, 0, std::min<LONG>(4, recoveredClient.right),
+        std::min<LONG>(32, recoveredClient.bottom)};
+    Check(!IsRectEmpty(&recoveredChrome) && recoveredChrome.right < app->SidebarWidth() && !frameBoundaryArmed,
+        "the recovered paint owns a non-viewport chrome rectangle with the frame observer unarmed");
+    const auto recoveredClientBefore = recoveredClient;
+    const BOOL recoveredInvalidated = InvalidateRect(window, &recoveredChrome, FALSE);
+    RECT recoveredUpdateBefore{};
+    const BOOL recoveredHadUpdate = GetUpdateRect(window, &recoveredUpdateBefore, FALSE);
+    const auto scrollbarBeforeRecoveredPaint = readScrollbar();
+    std::fprintf(stderr,
+        "DIAG recovered paint before client=(%ld,%ld,%ld,%ld) chrome=(%ld,%ld,%ld,%ld) "
+        "invalidated=%d hasUpdate=%d update=(%ld,%ld,%ld,%ld) "
+        "fields={cb=%d mask=%d min=%d max=%d page=%d pos=%d} oldRecoveredPage=%ld\n",
+        recoveredClient.left, recoveredClient.top, recoveredClient.right, recoveredClient.bottom,
+        recoveredChrome.left, recoveredChrome.top, recoveredChrome.right, recoveredChrome.bottom,
+        int(recoveredInvalidated), int(recoveredHadUpdate), recoveredUpdateBefore.left, recoveredUpdateBefore.top,
+        recoveredUpdateBefore.right, recoveredUpdateBefore.bottom, scrollbarBeforeRecoveredPaint.cbSize,
+        scrollbarBeforeRecoveredPaint.fMask, scrollbarBeforeRecoveredPaint.nMin, scrollbarBeforeRecoveredPaint.nMax,
+        scrollbarBeforeRecoveredPaint.nPage, scrollbarBeforeRecoveredPaint.nPos,
+        (recoveredClient.bottom - 398 - panel::TimelinePanelShift(app->SidebarWidth())) / 14 - 1);
+    Check(recoveredInvalidated && recoveredHadUpdate && !IsRectEmpty(&recoveredUpdateBefore),
+        "the recovered fixture really retains a nonempty chrome update region before HandleWindowPaint");
+    HandleWindowPaint(app);
     Check(GetClientRect(window, &recoveredClient) != FALSE,
         "the recovered paint keeps the real main window's valid client area");
     const int recoveredPage = (recoveredClient.bottom - 398 -
         panel::TimelinePanelShift(app->SidebarWidth())) / 14 - 1;
     const auto scrollbarRecovered = readScrollbar();
+    RECT recoveredUpdateAfter{};
+    const BOOL recoveredStillDirty = GetUpdateRect(window, &recoveredUpdateAfter, FALSE);
+    std::fprintf(stderr,
+        "DIAG recovered paint after clientBefore=(%ld,%ld,%ld,%ld) clientAfter=(%ld,%ld,%ld,%ld) "
+        "updateBefore=(%ld,%ld,%ld,%ld) hasUpdateAfter=%d updateAfter=(%ld,%ld,%ld,%ld) "
+        "fields={cb=%d mask=%d min=%d max=%d page=%d pos=%d} oldRecoveredPage=%d\n",
+        recoveredClientBefore.left, recoveredClientBefore.top, recoveredClientBefore.right, recoveredClientBefore.bottom,
+        recoveredClient.left, recoveredClient.top, recoveredClient.right, recoveredClient.bottom,
+        recoveredUpdateBefore.left, recoveredUpdateBefore.top, recoveredUpdateBefore.right, recoveredUpdateBefore.bottom,
+        int(recoveredStillDirty), recoveredUpdateAfter.left, recoveredUpdateAfter.top,
+        recoveredUpdateAfter.right, recoveredUpdateAfter.bottom, scrollbarRecovered.cbSize, scrollbarRecovered.fMask,
+        scrollbarRecovered.nMin, scrollbarRecovered.nMax, scrollbarRecovered.nPage, scrollbarRecovered.nPos, recoveredPage);
+    Check(!recoveredStillDirty,
+        "the recovered HandleWindowPaint consumes the previously verified nonempty chrome update region");
     Check(scrollbarRecovered.cbSize == 28 && scrollbarRecovered.fMask == 7 &&
         scrollbarRecovered.nMin == 0 && scrollbarRecovered.nPage == recoveredPage &&
         scrollbarRecovered.nPos == app->DisplayObjectListScrollPosition() &&
         scrollbarRecovered.nMax == app->DisplayObjectListMatchCount() - 2 + recoveredPage,
         "the recovered HandleWindowPaint writes the normal bone-list SCROLLINFO fields instead of stopping before the selected model");
+    std::puts("PASS HandleWindowPaint recovered chrome update-region consumption and original six-field scrollbar write-back");
     app->state.optflag[0] = recoveredDisplayMode;
     // The recovered write-back is proven above; restore the fixture's pre-test
     // scrollbar fields instead of leaving test-owned values behind.
     writeScrollbar(scrollbarBefore);
+    }
 #else
     std::puts("NOT RUN HandleWindowPaint recovered scrollbar write-back: the regression runs in the full configuration only");
 #endif
-    // The hidden main window keeps no update region, so neither the non-empty
-    // update-region consumption nor a real BeginPaint/EndPaint pairing is
-    // observed here; both stay unverified. The post-FrameDriver recheck needs a
-    // pump that can quarantine the scene mid-paint, and visual acceptance
-    // belongs to Codex.
-    std::puts("NOT RUN HandleWindowPaint update-region consumption: the hidden main window keeps no update region");
+    // The recovered modern case verifies update-region consumption only after
+    // its nonempty-region precondition and original scrollbar assertions pass.
+    // Individual BeginPaint/EndPaint pairing remains unobserved; the
+    // post-FrameDriver recheck needs a pump that quarantines mid-paint.
+#if MMD_ORIGINAL_PROFILE
+    std::puts("NOT RUN HandleWindowPaint recovered update-region consumption: the regression runs in the full configuration only");
+#endif
     std::puts("NOT RUN HandleWindowPaint BeginPaint/EndPaint pairing: not observed by this regression");
     std::puts("NOT RUN HandleWindowPaint post-FrameDriver sceneRecoveryPending recheck: the direct call pumps no quarantining message");
     std::puts("NOT RUN HandleWindowPaint visual acceptance: Codex owns pixel review");
@@ -5758,19 +6031,19 @@ int wmain(int argc, wchar_t** argv) {
     // scene with no quarantine left.
     Normal(v2, camera, light); Normal(v1, camera, light);
     BufferedProjectCases(v2, v1, camera, light);
-    // Cover a different V1 failure source here: mandatory EOF after the
-    // replacement boundary, independent of missing-model cancellation.
-    std::puts("STAGE real V1 mandatory short read with repeatedly refused recovery reset");
-    const auto shortV1 = directory / L"quarantined-short-v1.pmm";
-    Wire truncatedV1; truncatedV1.Header("0001");
-    truncatedV1.Value(std::int32_t(640)); truncatedV1.Write(shortV1);
+    // ObserveRead injects an I/O failure only after preflight succeeds and
+    // the active scene generation has changed.
+    const auto shortV1 = directory / L"post-replacement-read-failure-v1.pmm";
+    const auto shortV2 = directory / L"post-replacement-read-failure-v2.pmm";
+    Wire{Bytes(v1)}.Write(shortV1);
+    Wire{Bytes(v2)}.Write(shortV2);
     const auto shortV1Bytes = Bytes(shortV1);
-    const auto shortV2 = directory / L"recovery-throw-v2.pmm";
-    Wire truncatedV2; truncatedV2.bytes = Bytes(v2); truncatedV2.bytes.resize(64); truncatedV2.Write(shortV2);
     std::puts("STAGE exceptions inside real V1/V2 short-read recovery, bounded retry and isolation");
     const auto savedBufferMode = pmm_io::bufferedReads;
     for (const auto& path : {shortV1, shortV2}) for (bool buffered : {false, true})
         for (bool unknown : {false, true}) for (bool persistent : {false, true}) {
+            std::printf("DIAG short-read recovery version=%d buffered=%d unknown=%d persistent=%d\n",
+                path == shortV1 ? 1 : 2, int(buffered), int(unknown), int(persistent));
             pmm_io::bufferedReads = buffered;
             recoveryThrowsUnknown = unknown; recoveryThrowsPersist = persistent;
             const auto before = Bytes(path); const auto tails = tailCalls, errors = messages;
@@ -5793,6 +6066,7 @@ int wmain(int argc, wchar_t** argv) {
             Check(!app->sceneRecoveryPending, "a subsequent real reset and open recovers from throwing cleanup");
         }
     pmm_io::bufferedReads = savedBufferMode;
+    std::puts("STAGE all 16 short-read recovery cases complete; V1 quarantine and reopen");
     const auto v1Tails = tailCalls, v1Messages = messages, v1Dialogs = missingDialogs;
     const auto v1ShortNotices = postloadNotices;
     Arm(shortV1, Fault::ReadResetQuarantine, false);
@@ -5817,8 +6091,10 @@ int wmain(int argc, wchar_t** argv) {
         inputCloses == 1 && tailCalls == v1Tails && messages == v1Messages + 1,
         "a normal V1 reopen cannot bypass the still-refused recovery gate");
     Normal(v1, camera, light);
+    std::puts("STAGE save recovered V1 scene copy");
     Check(!app->sceneRecoveryPending && SaveSceneCopy(app, v1Save.c_str()) && fs::exists(v1Save),
         "a real successful reset and V1 reopen clears isolation and restores saving");
+    std::puts("STAGE recovered V1 scene copy saved; reopen healthy V2");
     Normal(v2, camera, light);
     // The V1 accessory retry failure: the real first load cannot find the
     // fixture's malformed X source, the picker returns a second malformed X,
@@ -5837,10 +6113,10 @@ int wmain(int argc, wchar_t** argv) {
     }
     Check(fs::is_regular_file(accessorySourcePath) && fs::is_regular_file(accessorySubstitutePath),
         "the source and replacement are real files inside the isolated directory");
-    WriteV1AccessoryResetFalse(accessoryProject);
+    WriteV1AccessoryMaterialRetry(accessoryProject, accessorySourcePath);
     const auto accessoryBytes = Bytes(accessoryProject);
-    Check(accessoryBytes.size() == 693 && accessoryBytes[235] == 1,
-        "the accessory regression fixture keeps the real V1 mandatory prefix and stops after its source path");
+    Check(accessoryBytes.size() > 1073 && accessoryBytes[kV1AccessoryCountOffset] == 1,
+        "the valid V1 fixture contains one reference to the external malformed X");
     const auto priorAccessoryLanguage = app->EnglishUI();
     app->EnglishUI() = 1;
     const auto savedAccessoryBuffered = pmm_io::bufferedReads;

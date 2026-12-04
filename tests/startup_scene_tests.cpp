@@ -1,3 +1,5 @@
+#include "../src/physics/startup_scene.hpp"
+#include "mikumikustudio/history_physics.hpp"
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/globals.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
@@ -137,9 +139,68 @@ void ProjectChecks(MMDApp& app,const wchar_t* path) {
   }
 }
 }
-int main() {
+namespace {
+unsigned deliveredCommands = 0;
+unsigned rejectedHandleTables = 0;
+unsigned earlyMessages = 0;
+void CountCommand(HWND, WPARAM) { ++deliveredCommands; }
+bool SendEarlyCommand(MMDApp*, HWND hwnd, bool, HMODULE) {
+    ++earlyMessages;
+    SendMessageW(hwnd, WM_COMMAND, 207, 0);
+    return true;
+}
+void* RejectHandleTable(size_t size) {
+    // Bullet 2.75 requests one extra Handle for the sentinel, then adds its
+    // allocator header and the slack needed for 16-byte alignment.
+    if (size == 1500001 * sizeof(bt32BitAxisSweep3::Handle) + sizeof(void*) + 15) {
+        ++rejectedHandleTables;
+        return nullptr;
+    }
+    return std::malloc(size);
+}
+bool ConstructBroadphase(PhysicsScene*, D3DRenderer*) {
+    history_physics::Broadphase sweep(btVector3(-10000, -10000, -10000),
+                                      btVector3(10000, 10000, 10000), 1500000);
+    return true;
+}
+int CheckStartupBoundary() {
+    // Send a synchronous USER32 notification to the production window
+    // procedure without creating a render device or a visible window.
+    HWND hwnd = CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0,
+                                HWND_MESSAGE, nullptr, GetModuleHandleW(nullptr), nullptr);
+    check(hwnd != nullptr, "create message-only fixture");
+    const auto previous = SetWindowLongPtrW(hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(MainWndProc));
+    check(previous != 0, "install main window procedure");
+    auto app = std::make_unique<MMDApp>();
+    g_Block = app.get();
+    std::memset(&app->state, 0, sizeof(app->state));
+    app->InitDefaults();
+    Hook(reinterpret_cast<void*>(&CommandDispatch), reinterpret_cast<void*>(&CountCommand));
+    Hook(reinterpret_cast<void*>(&InitD3D), reinterpret_cast<void*>(&SendEarlyCommand));
+    Hook(reinterpret_cast<void*>(&SceneConstruct), reinterpret_cast<void*>(&ConstructBroadphase));
+    btAlignedAllocSetCustom(startup_scene::BulletAllocate<RejectHandleTable>, std::free);
+    const bool initialized = CreateUIControls(app.get(), hwnd);
+    startup_scene::InstallBulletAllocator();
+    check(!initialized && rejectedHandleTables == 1, "reject Bullet handle table and propagate startup failure");
+    check(earlyMessages == 1 && deliveredCommands == 0, "early save command intercepted");
+    check(!startup_scene::constructing, "startup scope restored after allocation failure");
+    SendMessageW(hwnd, WM_COMMAND, 207, 0);
+    check(deliveredCommands == 1, "same command dispatched outside startup");
+    SetWindowLongPtrW(hwnd, GWLP_WNDPROC, previous);
+    DestroyWindow(hwnd);
+    g_Block = nullptr;
+    MH_Uninitialize();
+    std::puts("PASS linked Bullet handle allocation refused once; CreateUIControls returned false; early Save blocked, later Save dispatched");
+    return 0;
+}
+}
+int main(int argc, char** argv) {
   std::setvbuf(stdout,nullptr,_IONBF,0);
   if(MH_Initialize()!=MH_OK)return 2;
+  if (argc == 2 && std::strcmp(argv[1], "--startup-boundary") == 0) {
+    try { return CheckStartupBoundary(); }
+    catch (const std::exception& e) { std::fprintf(stderr, "FAIL %s\n", e.what()); return 1; }
+  }
   const bool visible=GetEnvironmentVariableW(L"MMS_STARTUP_TEST_VISIBLE",nullptr,0)!=0;
   if(!visible)Hook(reinterpret_cast<void*>(&ShowWindow),reinterpret_cast<void*>(&Hidden),reinterpret_cast<void**>(&show));
   Hook(reinterpret_cast<void*>(&CommandDispatch),reinterpret_cast<void*>(&Dispatch),reinterpret_cast<void**>(&dispatch));

@@ -5,10 +5,14 @@
 #include "native_object_commands.hpp"
 #include "native_pose_scope.hpp"
 #include "scene_object_history.hpp"
+#include "scene_edit_source.hpp"
+#include "parent_admission_probe.hpp"
+#include "../animation/negative_history.hpp"
 #include "mikumikustudio/accessory_layout.hpp"
 #include "mikumikustudio/autosave.hpp"
 #include "mikumikustudio/bake_ui_lock.hpp"
 #include "mikumikustudio/key_pool.hpp"
+#include "mikumikustudio/legacy_undo_cursor.hpp"
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/model.hpp"
 #include "mikumikustudio/model_order_projection.hpp"
@@ -28,6 +32,22 @@
 
 namespace mikumikustudio::plugins {
 namespace {
+using JournalRoute = AccessoryAttachmentJournalRoute;
+SharedHistory* Journal(MMDApp& app) noexcept {
+    if (auto* bound = BoundNativePoseHistory(&app)) return bound;
+    return NativeHistory(&app);
+}
+JournalRoute Route(MMDApp& app, const SharedHistory* history) noexcept {
+    if (!history) return JournalRoute::None;
+    if (auto* bound = BoundNativePoseHistory(&app)) return bound == history ? JournalRoute::Bound : JournalRoute::None;
+    return NativeHistory(&app) == history ? JournalRoute::Ordinary : JournalRoute::None;
+}
+bool CurrentJournal(MMDApp& app, const SharedHistory* history, JournalRoute route) noexcept {
+    // A retained node cannot silently change authority when a test binding ends.
+    if (route == JournalRoute::Bound) return history && BoundNativePoseHistory(&app) == history;
+    if (route == JournalRoute::Ordinary) return history && !BoundNativePoseHistory(&app) && NativeHistory(&app) == history;
+    return !history && !Journal(app);
+}
 constexpr wchar_t kCaptureOwner[] = L"MMS.Native.AccessoryParentCapture.V1";
 struct CaptureAdmission {
     inline static thread_local CaptureAdmission* active = nullptr;
@@ -126,6 +146,7 @@ bool SameId(MmsId a, MmsId b) noexcept { return a.lo == b.lo && a.hi == b.hi; }
 
 struct AccessoryAttachmentHistory::Impl {
     MMDApp& app; SharedHistory& history; const unsigned slot;
+    const JournalRoute route;
     mdl::AccessoryRecord* const object; const MmsId id;
     const std::uint64_t scene, pool, epoch, historyEpoch, initialSlotPublication;
     std::shared_ptr<AttachmentDomain> domain; std::shared_ptr<AttachmentCell> cell;
@@ -135,12 +156,12 @@ struct AccessoryAttachmentHistory::Impl {
     std::array<Parent, 2> logicalParents;
     unsigned logicalParentCount = 0;
     Impl(MMDApp& a, SharedHistory& h, unsigned s, std::shared_ptr<AttachmentDomain> d, std::shared_ptr<AttachmentCell> c)
-        : app(a), history(h), slot(s), object(a.AccessorySlot(s)), id(SceneObjectIdentity(object).id),
+        : app(a), history(h), slot(s), route(Route(a, &h)), object(a.AccessorySlot(s)), id(SceneObjectIdentity(object).id),
           scene(a.SceneGeneration()), pool(mdl::KeyPoolIdentity(a.AccessoryKeys(s))), epoch(d->epoch), historyEpoch(h.NativeEpoch()),
           initialSlotPublication(d->publications[s]),
           domain(std::move(d)), cell(std::move(c)), owner(RetainSceneObject(a, MMS_OBJECT_ACCESSORY, s)) {}
     bool Source() const noexcept {
-        if ((BoundNativePoseHistory(&app) && BoundNativePoseHistory(&app) != &history) || history.NativeEpoch() != historyEpoch || app.SceneGeneration() != scene ||
+        if (!CurrentJournal(app, &history, route) || history.NativeEpoch() != historyEpoch || app.SceneGeneration() != scene ||
             domain->epoch != epoch || epoch == UINT64_MAX ||
             (!cell->initialized && domain->publications[slot] != initialSlotPublication) ||
             app.AccessorySlot(slot) != object || !SceneObjectPresent(object, id) || !owner || !owner->Present() ||
@@ -224,7 +245,11 @@ std::uint64_t AccessoryAttachmentHistory::Prepared::MeasuredBytes() const noexce
 }
 void AccessoryAttachmentHistory::Prepared::Publish() noexcept {
     if (!IsCurrent()) std::terminate();
+    PublishValidated();
+}
+void AccessoryAttachmentHistory::Prepared::PublishValidated() noexcept {
     auto& p = *state_; auto& s = *p.source;
+    if (p.consumed) std::terminate();
     s.history.PublishNativeDomain(&kAttachmentDomain, s.domain);
     if (p.addLogical) s.logicalParents[s.logicalParentCount++] = std::move(p.retainedLogical);
     s.object->parentModel = p.target.model; s.object->parentBone = p.target.bone;
@@ -237,7 +262,7 @@ void AccessoryAttachmentHistory::Prepared::Publish() noexcept {
 }
 MmsResult AccessoryAttachmentHistory::Begin(MMDApp& app, SharedHistory& history, unsigned slot) noexcept {
     return Boundary([&]() -> MmsResult {
-        if ((BoundNativePoseHistory(&app) && BoundNativePoseHistory(&app) != &history) || slot >= kModelSlotCount || !app.AccessorySlot(slot) ||
+        if (Route(app, &history) == JournalRoute::None || slot >= kModelSlotCount || !app.AccessorySlot(slot) ||
             !mdl::KeyPoolIdentity(app.AccessoryKeys(slot))) return MMS_E_NOT_READY;
         std::uint64_t revision = 0; if (auto r = history.Revision(revision)) return r;
         auto base = history.FindNativeDomain(&kAttachmentDomain);
@@ -299,20 +324,25 @@ AccessoryAttachmentEvaluation::AccessoryAttachmentEvaluation(MMDApp* app, unsign
     if (!app || slot >= kModelSlotCount) return;
     app_ = app; slot_ = slot; scene_ = app->SceneGeneration(); object_ = app->AccessorySlot(slot);
     pool_ = mdl::KeyPoolIdentity(app->AccessoryKeys(slot)); bindingGeneration_ = BoundNativePoseGeneration(app);
-    history_ = BoundNativePoseHistory(app);
-    if (!history_) return; // Ordinary unbound evaluation keeps its old route.
+    history_ = Journal(*app); route_ = Route(*app, history_);
+    if (!history_) return;
     historyEpoch_ = history_->NativeEpoch();
     if (history_->Revision(revision_) != MMS_OK) { valid_ = false; return; }
     auto domain = history_->FindNativeDomain(&kAttachmentDomain);
     MmsObjectRef current{};
-    if (!object_ || !FindSceneObjectIdentity(object_, current)) { valid_ = false; return; }
-    id_ = current.id; objectGeneration_ = current.generation;
+    if (!object_) { valid_ = false; return; }
+    identityKnown_ = FindSceneObjectIdentity(object_, current);
+    if (!identityKnown_ && route_ != JournalRoute::Ordinary) { valid_ = false; return; }
+    if (identityKnown_) { id_ = current.id; objectGeneration_ = current.generation; }
     if (!domain) return;
     auto& d = *static_cast<AttachmentDomain*>(domain.get());
     domain_ = domain; domainEpoch_ = d.epoch; slotSerial_ = d.publications[slot];
     auto* object = app->AccessorySlot(slot); const auto& cell = d.active[slot];
     if (!cell) return;
     cell_ = cell.get(); serial_ = cell->serial;
+    // Initial ordinary sampling can precede metadata discovery. Observe this
+    // exact missing-identity source without installing or updating its receipt.
+    if (!identityKnown_) return;
     // A deleted source can leave metadata in this slot. Observe its identity
     // and publication serial, but never turn evaluation of a new object/pool
     // into a publication on that old source's receipt.
@@ -335,13 +365,14 @@ AccessoryAttachmentEvaluation::AccessoryAttachmentEvaluation(MMDApp* app, unsign
 bool AccessoryAttachmentEvaluation::CanApply() const noexcept {
     if (!valid_) return false;
     if (!app_) return true;
-    if (BoundNativePoseHistory(app_) != history_ || BoundNativePoseGeneration(app_) != bindingGeneration_) return false;
+    if (!CurrentJournal(*app_, history_, route_) || BoundNativePoseGeneration(app_) != bindingGeneration_) return false;
     if (!history_) return true;
     std::uint64_t revision = 0; MmsObjectRef object{};
     if (history_->NativeEpoch() != historyEpoch_ || history_->Revision(revision) != MMS_OK || revision != revision_ ||
         app_->SceneGeneration() != scene_ || app_->AccessorySlot(slot_) != object_ ||
-        mdl::KeyPoolIdentity(app_->AccessoryKeys(slot_)) != pool_ ||
-        !FindSceneObjectIdentity(object_, object) || !SameId(object.id, id_) || object.generation != objectGeneration_) return false;
+        mdl::KeyPoolIdentity(app_->AccessoryKeys(slot_)) != pool_) return false;
+    const bool known = FindSceneObjectIdentity(object_, object);
+    if (known != identityKnown_ || (known && (!SameId(object.id, id_) || object.generation != objectGeneration_))) return false;
     const auto current = history_->FindNativeDomain(&kAttachmentDomain);
     if (current.get() != domain_.get()) return false;
     if (!current) return true;
@@ -356,11 +387,11 @@ bool AccessoryAttachmentEvaluation::CanApply() const noexcept {
     return cell->actualParent.slot < 0 || (FindSceneObjectIdentity(cell->actualParent.raw, parent) && parent.generation == parentGeneration_);
 }
 void AccessoryAttachmentEvaluation::Complete(AccessoryAttachmentValue computed) noexcept {
-    if (!app_ || !valid_ || observerOnly_ || !cell_ || !domain_) return;
+    if (!app_ || !valid_ || observerOnly_ || !identityKnown_ || !cell_ || !domain_) return;
     auto* app = app_; app_ = nullptr; // A token is usable at most once.
     auto& d = *static_cast<AttachmentDomain*>(domain_.get());
     const auto& cell = d.active[slot_]; MmsObjectRef current{};
-    if (BoundNativePoseHistory(app) != history_ || BoundNativePoseGeneration(app) != bindingGeneration_ ||
+    if (!CurrentJournal(*app, history_, route_) || BoundNativePoseGeneration(app) != bindingGeneration_ ||
         history_->NativeEpoch() != historyEpoch_ || app->SceneGeneration() != scene_ || d.epoch != domainEpoch_ ||
         d.publications[slot_] != slotSerial_ || !cell || cell.get() != cell_ || cell->serial != serial_ ||
         app->AccessorySlot(slot_) != object_ || mdl::KeyPoolIdentity(app->AccessoryKeys(slot_)) != pool_ ||
@@ -417,17 +448,17 @@ struct AccessoryAttachmentRemoval::Impl {
         std::shared_ptr<AttachmentCell> captured,before,after;
         AttachmentCell capturedValue{},beforeValue{},afterValue{};
     };
-    MMDApp& app;SharedHistory& history;
+    MMDApp& app;SharedHistory& history;const JournalRoute route;
     const std::uint64_t scene,historyEpoch,domainEpoch,binding;
     std::shared_ptr<AttachmentDomain> domain;
     std::vector<Item> items;std::vector<RemovedParent> removed;
     std::uint64_t generation=1,bytes=0,initialRevision=0;
     Impl(MMDApp& a,SharedHistory& h,std::shared_ptr<AttachmentDomain> d)
-        :app(a),history(h),scene(a.SceneGeneration()),historyEpoch(h.NativeEpoch()),domainEpoch(d->epoch),
+        :app(a),history(h),route(Route(a,&h)),scene(a.SceneGeneration()),historyEpoch(h.NativeEpoch()),domainEpoch(d->epoch),
          binding(BoundNativePoseGeneration(&a)),domain(std::move(d)){}
     bool Source()const noexcept {
         std::uint64_t revision=0;
-        return BoundNativePoseHistory(&app)==&history&&app.SceneGeneration()==scene&&
+        return CurrentJournal(app,&history,route)&&app.SceneGeneration()==scene&&
             (generation!=1||(BoundNativePoseGeneration(&app)==binding&&history.Revision(revision)==MMS_OK&&revision==initialRevision))&&
             history.NativeEpoch()==historyEpoch&&domain->epoch==domainEpoch&&domainEpoch!=UINT64_MAX&&generation!=UINT64_MAX&&
             history.CanPublishNativeDomain(&kAttachmentDomain,domain.get());
@@ -546,7 +577,7 @@ void AccessoryAttachmentRemoval::Prepared::Publish()noexcept {
 MmsResult AccessoryAttachmentRemoval::Capture(MMDApp& app,const std::vector<unsigned>& models,
     const std::vector<unsigned>& accessories)noexcept {
     return Boundary([&]()->MmsResult {
-        auto* history=BoundNativePoseHistory(&app);if(!history){impl_.reset();return MMS_OK;}
+        auto* history=Journal(app);if(!history){impl_.reset();return MMS_OK;}
         std::uint64_t revision=0;if(auto r=history->Revision(revision))return r;
         std::array<bool,kModelSlotCount> removedModels{},removedAccessories{};
         for(auto slot:models){if(slot>=removedModels.size())return MMS_E_ARGUMENT;removedModels[slot]=true;}
@@ -669,8 +700,10 @@ std::uint64_t AccessoryAttachmentRemoval::RetainedBytes()const noexcept{return i
 namespace {
 struct Change final : HistoryChange, std::enable_shared_from_this<Change> {
     MMDApp& app; SharedHistory* const history;
+    const JournalRoute route;
     const unsigned slot; mdl::AccessoryRecord* const object;
-    const std::uint64_t scene, pool, binding, initialObject;
+    const std::uint64_t scene, pool, binding, initialObject, historyEpoch, signedCursor;
+    const bool requiresSelection;
     const int frame; const HWND capture;
     const Attachment before; Attachment after;
     AccessoryAttachmentHistory attachment;
@@ -678,14 +711,40 @@ struct Change final : HistoryChange, std::enable_shared_from_this<Change> {
     const RecordBytes initialBytes;
     std::shared_ptr<RetainedSceneObject> owner; MmsObjectRef identity{};
     std::array<Parent, 2> parents; std::array<std::uint64_t, 2> initialParents{};
+    struct ModelCursor { unsigned slot; const unsigned char* raw; MmsId id; legacy_undo::Receipt receipt; };
+    std::vector<ModelCursor> modelCursors;
     unsigned parentCount = 0; std::uint64_t initialRevision = 0, serial = 1;
     bool applied = false, published = false, boneOnly = false;
-    explicit Change(MMDApp& a)
-        : app(a), history(BoundNativePoseHistory(&a)), slot(a.SelectedAccessorySlot()), object(a.AccessorySlot(slot)),
+    Change(MMDApp& a, SharedHistory& h, unsigned childSlot, bool selected)
+        : app(a), history(&h), route(Route(a, &h)), slot(childSlot), object(a.AccessorySlot(slot)),
           scene(a.SceneGeneration()), pool(mdl::KeyPoolIdentity(a.AccessoryKeys(slot))), binding(BoundNativePoseGeneration(&a)),
-          initialObject(SceneObjectIdentity(object).generation), frame(a.CurrentFrame()), capture(GetCapture()),
+          initialObject(SceneObjectIdentity(object).generation), historyEpoch(h.NativeEpoch()),
+          signedCursor(negative_frames::LegacyHistoryCursor(a)), requiresSelection(selected), frame(a.CurrentFrame()), capture(GetCapture()),
           before(Read(*object)), after(before), initialBytes(Bytes(*object)), owner(RetainSceneObject(a, MMS_OBJECT_ACCESSORY, slot)) {
         if (!FindSceneObjectIdentity(object, identity)) throw std::invalid_argument("accessory attachment identity");
+    }
+    MmsResult CaptureModelCursors() {
+        if (route != JournalRoute::Ordinary) return MMS_OK;
+        for (unsigned i = 0; i < kModelSlotCount; ++i) if (const auto* raw = app.ModelSlot(i)) {
+            const auto id = SceneObjectIdentity(raw);
+            const auto receipt = legacy_undo::Capture(*mdl::Mdl(raw));
+            if (!receipt) return MMS_E_NOT_READY;
+            modelCursors.push_back({i, raw, id.id, receipt});
+        }
+        return MMS_OK;
+    }
+    bool CurrentLegacyCursor() const noexcept {
+        if (route != JournalRoute::Ordinary) return true;
+        if (negative_frames::LegacyHistoryCursor(app) != signedCursor) return false;
+        if (app.CameraMode()) return true;
+        const unsigned selected = app.SelectedModelSlot();
+        const auto* raw = selected < kModelSlotCount ? app.ModelSlot(selected) : nullptr;
+        const auto* model = mdl::Mdl(raw); if (!model) return true;
+        MmsObjectRef id{}; if (!FindSceneObjectIdentity(raw, id)) return false;
+        for (const auto& cursor : modelCursors)
+            if (cursor.slot == selected && cursor.raw == raw && SameId(cursor.id, id.id))
+                return legacy_undo::Matches(*model, cursor.receipt);
+        return !model->undoDirty && !model->redoDirty;
     }
     std::uint64_t Generation() const noexcept {
         MmsObjectRef value{}; return FindSceneObjectIdentity(object, value) ? value.generation : 0;
@@ -701,7 +760,7 @@ struct Change final : HistoryChange, std::enable_shared_from_this<Change> {
         initialParents[parentCount] = parents[parentCount].Generation(); ++parentCount; return MMS_OK;
     }
     bool SourcesCurrent() const noexcept {
-        if (BoundNativePoseHistory(&app) != history || app.SceneGeneration() != scene || !pool ||
+        if (!CurrentJournal(app, history, route) || history->NativeEpoch() != historyEpoch || app.SceneGeneration() != scene || !pool ||
             app.AccessorySlot(slot) != object || !owner || !owner->Present() || !SceneObjectPresent(object, identity.id) ||
             mdl::KeyPoolIdentity(app.AccessoryKeys(slot)) != pool || !attachment.Matches(applied ? afterLogical : beforeLogical)) return false;
         for (unsigned i = 0; i < kModelSlotCount; ++i) if (i != slot && app.AccessorySlot(i) == object) return false;
@@ -716,7 +775,7 @@ struct Change final : HistoryChange, std::enable_shared_from_this<Change> {
         if (published) return true;
         std::uint64_t revision = 0;
         if (!SourcesCurrent() || BoundNativePoseGeneration(&app) != binding || Generation() != initialObject ||
-            app.CurrentFrame() != frame || app.SelectedAccessorySlot() != slot || GetCapture() != capture ||
+            app.CurrentFrame() != frame || (requiresSelection && app.SelectedAccessorySlot() != slot) || GetCapture() != capture ||
             Bytes(*object) != initialBytes || history->Revision(revision) != MMS_OK || revision != initialRevision) return false;
         for (unsigned i = 0; i < parentCount; ++i) if (parents[i].Generation() != initialParents[i]) return false;
         return true;
@@ -737,7 +796,7 @@ struct Change final : HistoryChange, std::enable_shared_from_this<Change> {
         }
         bool IsCurrent() const noexcept override {
             const auto& c = *change; std::uint64_t now = 0;
-            if (consumed || serial != c.serial || forward == c.applied || !c.SourcesCurrent() || !c.InitialCurrent() ||
+            if (consumed || serial != c.serial || forward == c.applied || !c.SourcesCurrent() || !c.InitialCurrent() || !c.CurrentLegacyCursor() ||
                 !Ready(c.app, true) || binding != BoundNativePoseGeneration(&c.app) || object != c.Generation() ||
                 frame != c.app.CurrentFrame() || capture != GetCapture() || expected != Bytes(*c.object) ||
                 c.history->Revision(now) != MMS_OK || now != revision || !resources.Result().Complete() ||
@@ -749,8 +808,12 @@ struct Change final : HistoryChange, std::enable_shared_from_this<Change> {
         bool TargetRetainedBytes(std::uint64_t& out) const noexcept override { out = bytes; return true; }
         void Publish() noexcept override {
             if (!IsCurrent()) std::terminate();
+            PublishValidated();
+        }
+        void PublishValidated() noexcept override {
+            if (consumed) std::terminate();
             auto& c = *change;
-            coordinated->Publish();
+            coordinated->PublishValidated();
             if (!c.published) c.afterLogical = nextLogical;
             c.applied = forward; c.published = true; ++c.serial; consumed = true;
         }
@@ -758,6 +821,7 @@ struct Change final : HistoryChange, std::enable_shared_from_this<Change> {
     MmsResult PrepareWithIntent(bool forward, bool record, std::unique_ptr<PreparedHistoryChange>& out) {
         out.reset(); return Boundary([&]() -> MmsResult {
             if (!SourcesCurrent() || !InitialCurrent() || forward == applied) return MMS_E_STALE;
+            if (!CurrentLegacyCursor()) return MMS_E_CONFLICT;
             if (!Ready(app, true)) return MMS_E_BUSY;
             if (serial == UINT64_MAX) return MMS_E_NOT_READY;
             auto candidate = std::make_unique<Candidate>(shared_from_this(), forward, record);
@@ -775,43 +839,219 @@ struct Change final : HistoryChange, std::enable_shared_from_this<Change> {
         });
     }
     MmsResult Prepare(bool forward, std::unique_ptr<PreparedHistoryChange>& out) override {
+        if (!CurrentJournal(app, history, route)) { out.reset(); return MMS_E_STALE; }
         return PrepareWithIntent(forward, history->Mode() == SharedHistory::RecordingMode::AllOperations, out);
     }
     MmsResult PrepareInitial(SharedHistory& journal, bool record, std::unique_ptr<PreparedHistoryChange>& out) override {
         if (&journal != history) return MMS_E_ARGUMENT;
         return PrepareWithIntent(true, record, out);
     }
-    std::uint64_t RetainedBytes() const noexcept override { return sizeof(*this) + 4 * sizeof(void*); }
-    bool RequiresPhysicsReset() const noexcept override { return false; }
-};
-MmsResult MakeChange(MMDApp& app, bool model, int value, std::shared_ptr<Change>& out) {
-    auto* history = BoundNativePoseHistory(&app); if (!history) return MMS_E_NOT_READY;
-    if (auto r = history->CheckNativeNavigation()) return r;
-    if (auto r = history->CheckNativeEdit()) return r;
-    if (!Ready(app)) return MMS_E_BUSY;
-    const auto slot = unsigned(app.SelectedAccessorySlot());
-    if (slot >= kModelSlotCount || !app.AccessorySlot(slot) || !mdl::KeyPoolIdentity(app.AccessoryKeys(slot))) return MMS_E_NOT_READY;
-    auto change = std::make_shared<Change>(app);
-    if (auto r = change->attachment.Begin(app, *history, slot)) return r;
-    change->beforeLogical = change->attachment.Logical();
-    change->boneOnly = !model;
-    if (auto r = history->Revision(change->initialRevision)) return r;
-    if (auto r = change->AddParent(change->before)) return r;
-    if (model) {
-        if (value < -1 || value >= kModelSlotCount) return MMS_E_ARGUMENT;
-        change->after.model = value;
-        if (value >= 0) change->after.bone = 0;
-    } else {
-        if (change->before.model < 0 || value < 0) return MMS_E_ARGUMENT;
-        change->after.bone = value;
+    std::uint64_t RetainedBytes() const noexcept override {
+        return resource_budget::Collector::Sum(sizeof(*this) + 4 * sizeof(void*),
+            resource_budget::Collector::Product(modelCursors.capacity(), sizeof(ModelCursor)));
     }
+    bool RequiresPhysicsReset() const noexcept override { return false; }
+    HistoryEffects Effects() const noexcept override {
+        return route == JournalRoute::Ordinary ? HistoryEffects::ProjectData | HistoryEffects::Viewport : HistoryEffects::All;
+    }
+};
+MmsResult MakePairChange(MMDApp& app, SharedHistory& history, unsigned slot, Attachment target,
+    bool requiresSelection, bool boneOnly, std::shared_ptr<Change>& out) {
+    if (Route(app, &history) == JournalRoute::None) return MMS_E_NOT_READY;
+    if (auto r = history.CheckNativeNavigation()) return r;
+    if (auto r = history.CheckNativeEdit()) return r;
+    if (!Ready(app)) return MMS_E_BUSY;
+    if (slot >= kModelSlotCount || !app.AccessorySlot(slot) || !mdl::KeyPoolIdentity(app.AccessoryKeys(slot))) return MMS_E_NOT_READY;
+    if (target.model < -1 || target.model >= kModelSlotCount || (target.model >= 0 && target.bone < 0)) return MMS_E_ARGUMENT;
+    auto change = std::make_shared<Change>(app, history, slot, requiresSelection);
+    if (auto r = change->CaptureModelCursors()) return r;
+    if (auto r = change->attachment.Begin(app, history, slot)) return r;
+    change->beforeLogical = change->attachment.Logical();
+    change->boneOnly = boneOnly; change->after = target;
+    if (auto r = history.Revision(change->initialRevision)) return r;
+    if (auto r = change->AddParent(change->before)) return r;
     if (auto r = change->AddParent(change->after)) return r;
-    if (!model) {
-        const auto* parent = mdl::Mdl(app.ModelSlot(change->after.model));
-        if (!Listed(parent->boneTable[value])) return MMS_E_ARGUMENT;
+    if (boneOnly) {
+        if (target.model < 0) return MMS_E_ARGUMENT;
+        const auto* parent = mdl::Mdl(app.ModelSlot(target.model));
+        if (!Listed(parent->boneTable[target.bone])) return MMS_E_ARGUMENT;
     }
     if (!change->InitialCurrent()) return MMS_E_STALE;
     out = std::move(change); return MMS_OK;
+}
+MmsResult MakeChange(MMDApp& app, bool model, int value, std::shared_ptr<Change>& out) {
+    auto* history = Journal(app); if (!history) return MMS_E_NOT_READY;
+    const auto slot = unsigned(app.SelectedAccessorySlot());
+    if (slot >= kModelSlotCount || !app.AccessorySlot(slot)) return MMS_E_NOT_READY;
+    auto target = Read(*app.AccessorySlot(slot));
+    if (model) {
+        if (value < -1 || value >= kModelSlotCount) return MMS_E_ARGUMENT;
+        target.model = value;
+        if (value >= 0) target.bone = 0;
+    } else {
+        if (target.model < 0 || value < 0) return MMS_E_ARGUMENT;
+        target.bone = value;
+    }
+    return MakePairChange(app, *history, slot, target, true, !model, out);
+}
+
+struct AttachmentBatch final : HistoryChange, std::enable_shared_from_this<AttachmentBatch> {
+    MMDApp& app; SharedHistory& history; const JournalRoute route;
+    const std::uint64_t scene, sceneRevision, epoch, binding; const int frame;
+    std::uint64_t revision = 0, serial = 1, sourceBytes = 0;
+    std::vector<std::shared_ptr<Change>> changes;
+    std::vector<std::weak_ptr<Change>> initialNoops;
+    std::weak_ptr<SceneEditSourceProof> source;
+    const bool hasSource;
+    MmsHandle sourceId = 0;
+    bool published = false, applied = false;
+    AttachmentBatch(MMDApp& a, SharedHistory& h, const std::shared_ptr<SceneEditSourceProof>& proof)
+        : app(a), history(h), route(Route(a, &h)), scene(a.SceneGeneration()), sceneRevision(a.SceneRevision()),
+          epoch(h.NativeEpoch()), binding(BoundNativePoseGeneration(&a)), frame(a.CurrentFrame()),
+          source(proof), hasSource(bool(proof)) {}
+    MmsResult CheckSource(bool initial = false) noexcept {
+        if (!hasSource || published) return MMS_OK;
+        const auto proof = source.lock(); if (!proof) return MMS_E_STALE;
+        MmsSceneEditSourceV1 info{Header<MmsSceneEditSourceV1>(), 0, 0, 0};
+        if (auto result = proof->Query(info)) return result;
+        if (!Valid(&info)) return MMS_E_VERSION;
+        if (!info.source || info.kind != MMS_SCENE_EDIT_SOURCE_HOST_COMMAND) return MMS_E_STALE;
+        constexpr auto required = MMS_SCENE_EDIT_SOURCE_READABLE | MMS_SCENE_EDIT_SOURCE_WRITABLE;
+        if ((info.flags & required) != required) return MMS_E_BUSY;
+        if (initial) sourceId = info.source;
+        else if (info.source != sourceId) return MMS_E_STALE;
+        return MMS_OK;
+    }
+    MmsResult NativeStatus() const noexcept {
+        if (!CurrentJournal(app, &history, route) || history.NativeEpoch() != epoch || app.SceneGeneration() != scene)
+            return MMS_E_STALE;
+        if (published) return MMS_OK;
+        std::uint64_t current = 0;
+        if (app.SceneRevision() != sceneRevision || app.CurrentFrame() != frame || BoundNativePoseGeneration(&app) != binding ||
+            history.Revision(current) != MMS_OK || current != revision) return MMS_E_STALE;
+        for (const auto& change : changes) {
+            if (!change->InitialCurrent()) return MMS_E_STALE;
+            if (!change->CurrentLegacyCursor()) return MMS_E_CONFLICT;
+        }
+        for (const auto& weak : initialNoops) {
+            const auto change = weak.lock();
+            if (!change || !change->InitialCurrent()) return MMS_E_STALE;
+            if (!change->CurrentLegacyCursor()) return MMS_E_CONFLICT;
+        }
+        return MMS_OK;
+    }
+    static std::uint64_t NoopWeakStorage() noexcept {
+#if defined(_MSVC_STL_VERSION) && _MSVC_STL_VERSION == 143
+        // make_shared<Change> keeps this combined allocation alive while a
+        // weak initial-only proof remains. Its destroyed vectors own no data.
+        return sizeof(std::_Ref_count_obj2<Change>);
+#else
+        return UINT64_MAX; // Unknown weak control-block layout is not measurable.
+#endif
+    }
+    std::uint64_t OwnBytes() const {
+        auto bytes = resource_budget::Collector::Sum(sizeof(*this) + 4 * sizeof(void*), sourceBytes);
+        bytes = resource_budget::Collector::Sum(bytes, resource_budget::Collector::Product(changes.capacity(), sizeof(changes[0])));
+        bytes = resource_budget::Collector::Sum(bytes, resource_budget::Collector::Product(initialNoops.capacity(), sizeof(initialNoops[0])));
+        return resource_budget::Collector::Sum(bytes, resource_budget::Collector::Product(initialNoops.size(), NoopWeakStorage()));
+    }
+    struct Candidate final : PreparedHistoryChange {
+        std::shared_ptr<AttachmentBatch> owner;
+        std::vector<std::unique_ptr<PreparedHistoryChange>> children;
+        const std::uint64_t serial; const bool forward;
+        std::uint64_t bytes = 0; bool consumed = false;
+        Candidate(std::shared_ptr<AttachmentBatch> batch, bool direction)
+            : owner(std::move(batch)), serial(owner->serial), forward(direction) {}
+        bool NativeCurrent() const noexcept {
+            if (consumed || owner->serial != serial || forward == owner->applied || owner->NativeStatus() != MMS_OK ||
+                children.size() != owner->changes.size()) return false;
+            for (const auto& child : children) if (!child->IsCurrent()) return false;
+            return true;
+        }
+        bool IsCurrent() const noexcept override {
+            if (!NativeCurrent()) return false;
+            const parent_admission_probe::SourceQuery query(owner.get());
+            if (owner->CheckSource() != MMS_OK) return false;
+            // Even a trusted source query may observe cancellation. Never
+            // authorize stores using native proofs captured before that call.
+            return NativeCurrent();
+        }
+        void Publish() noexcept override {
+            if (!IsCurrent()) std::terminate();
+            PublishValidated();
+        }
+        void PublishValidated() noexcept override {
+            if (consumed) std::terminate();
+            // The journal just validated the entire cohort. Distinct slots
+            // share one domain; no callbacks, allocation or per-child recheck
+            // may interleave the first and last native scalar publication.
+            for (const auto& child : children) child->PublishValidated();
+            owner->published = true; owner->applied = forward; ++owner->serial; consumed = true;
+        }
+        bool TargetRetainedBytes(std::uint64_t& out) const noexcept override { out = bytes; return true; }
+    };
+    MmsResult PrepareBatch(bool forward, bool initial, bool record, std::unique_ptr<PreparedHistoryChange>& out) {
+        out.reset(); return Boundary([&]() -> MmsResult {
+            if (auto result = NativeStatus()) return result;
+            if (forward == applied) return MMS_E_STALE;
+            if (!Ready(app, true)) return MMS_E_BUSY;
+            if (serial == UINT64_MAX) return MMS_E_NOT_READY;
+            auto next = std::make_unique<Candidate>(shared_from_this(), forward);
+            next->children.reserve(changes.size()); next->bytes = OwnBytes();
+            for (const auto& change : changes) {
+                std::unique_ptr<PreparedHistoryChange> child;
+                const auto result = initial ? change->PrepareInitial(history, record, child) : change->Prepare(forward, child);
+                if (result) return result;
+                if (!child) return MMS_E_FAILED;
+                auto bytes = change->RetainedBytes(); child->TargetRetainedBytes(bytes);
+                // Each child supplies complete resource/bookkeeping charges.
+                // Shared parents/domain storage are conservatively charged
+                // again per row; this is not whole-batch resource deduplication.
+                next->bytes = resource_budget::Collector::Sum(next->bytes, bytes);
+                next->children.push_back(std::move(child));
+            }
+            if (!next->IsCurrent()) return MMS_E_STALE;
+            out = std::move(next); return MMS_OK;
+        });
+    }
+    MmsResult Prepare(bool forward, std::unique_ptr<PreparedHistoryChange>& out) override {
+        return PrepareBatch(forward, false, true, out);
+    }
+    MmsResult PrepareInitial(SharedHistory& journal, bool record, std::unique_ptr<PreparedHistoryChange>& out) override {
+        if (&journal != &history) { out.reset(); return MMS_E_ARGUMENT; }
+        return PrepareBatch(true, true, record, out);
+    }
+    std::uint64_t RetainedBytes() const noexcept override {
+        try {
+            auto bytes = OwnBytes();
+            for (const auto& change : changes) bytes = resource_budget::Collector::Sum(bytes, change->RetainedBytes());
+            return bytes;
+        } catch (...) { return UINT64_MAX; }
+    }
+    bool RequiresPhysicsReset() const noexcept override { return false; }
+    HistoryEffects Effects() const noexcept override { return HistoryEffects::ProjectData | HistoryEffects::Viewport; }
+};
+
+void TraceParentAdmission(const char* phase, const AttachmentBatch& batch, parent_admission_probe::Fault fault,
+    MmsResult result) noexcept {
+    const auto& first = *batch.changes[0];
+    const auto& second = *batch.changes[1];
+    const auto readLive = [&](unsigned slot) noexcept {
+        const auto* object = batch.app.AccessorySlot(slot);
+        return object ? Read(*object) : Attachment{INT_MIN, INT_MIN};
+    };
+    const auto a = readLive(first.slot), b = readLive(second.slot);
+    uint64_t revision = 0;
+    const auto historyResult = batch.history.Revision(revision);
+    runtime_log::Trace("CARD_D_ADMISSION %s mode=%s pid=%lu result=%d source=%llu rows=%zu changes=%zu "
+        "slot0=%u parent0=%d bone0=%d targetParent0=%d targetBone0=%d slot1=%u parent1=%d bone1=%d targetParent1=%d targetBone1=%d "
+        "scene=%llu sceneRevision=%llu frame=%d epoch=%llu historyRevision=%llu historyResult=%d undo=%zu redo=%zu dirty=%u recorded=%u",
+        phase, parent_admission_probe::Name(fault), GetCurrentProcessId(), int(result), batch.sourceId,
+        batch.changes.size() + batch.initialNoops.size(), batch.changes.size(),
+        first.slot, a.model, a.bone, first.after.model, first.after.bone, second.slot, b.model, b.bone, second.after.model, second.after.bone,
+        batch.app.SceneGeneration(), batch.app.SceneRevision(), batch.app.CurrentFrame(), batch.history.NativeEpoch(),
+        revision, int(historyResult), batch.history.UndoCount(), batch.history.RedoCount(),
+        unsigned(static_cast<const MMDApp&>(batch.app).SceneModified()), unsigned(batch.app.RecordedFrameCountByte1()));
 }
 
 // Stack watches survive synchronous destruction of their own HWND. They also
@@ -843,18 +1083,19 @@ Projection Order(MMDApp& app) noexcept {
     });
 }
 struct Input {
-    MMDApp& app; SharedHistory* const history; const HWND main, models, bones;
+    MMDApp& app; SharedHistory* const history; const JournalRoute route; const HWND main, models, bones;
     const unsigned slot; mdl::AccessoryRecord* const accessory; const MmsObjectRef identity;
-    const std::uint64_t scene, binding, pool; const int frame, language;
+    const std::uint64_t scene, binding, pool, historyEpoch; const int frame, language;
     const Attachment attachment; const Projection order;
     ComboWatch modelWatch, boneWatch;
     struct Source { unsigned char* raw = nullptr; MmsObjectRef id{}; mdl::BoneRecord* bones = nullptr; std::uint32_t count = 0; int rank = 0; };
     std::array<Source, kModelSlotCount> sources{}; std::uint64_t revision = 0;
     explicit Input(MMDApp& a)
-        : app(a), history(BoundNativePoseHistory(&a)), main(a.MainWindow()), models(GetDlgItem(main, panel::kMainComboGround)),
+        : app(a), history(Journal(a)), route(Route(a, history)), main(a.MainWindow()), models(GetDlgItem(main, panel::kMainComboGround)),
           bones(GetDlgItem(main, panel::kAttachBoneCombo)), slot(a.SelectedAccessorySlot()), accessory(slot < kModelSlotCount ? a.AccessorySlot(slot) : nullptr),
           identity(accessory ? SceneObjectIdentity(accessory) : MmsObjectRef{}), scene(a.SceneGeneration()),
-          binding(BoundNativePoseGeneration(&a)), pool(slot < kModelSlotCount ? mdl::KeyPoolIdentity(a.AccessoryKeys(slot)) : 0), frame(a.CurrentFrame()),
+          binding(BoundNativePoseGeneration(&a)), pool(slot < kModelSlotCount ? mdl::KeyPoolIdentity(a.AccessoryKeys(slot)) : 0),
+          historyEpoch(history ? history->NativeEpoch() : 0), frame(a.CurrentFrame()),
           language(a.EnglishUI()), attachment(accessory ? Read(*accessory) : Attachment{-1, 0}), order(Order(a)),
           modelWatch(models), boneWatch(bones) {
         if (!history || history->Revision(revision) != MMS_OK) throw MMS_E_NOT_READY;
@@ -866,7 +1107,8 @@ struct Input {
     }
     bool IdentityCurrent() const noexcept {
         MmsObjectRef current{}; std::uint64_t now = 0;
-        if (!history || !accessory || !pool || BoundNativePoseHistory(&app) != history || BoundNativePoseGeneration(&app) != binding ||
+        if (!history || !accessory || !pool || !CurrentJournal(app, history, route) || history->NativeEpoch() != historyEpoch ||
+            BoundNativePoseGeneration(&app) != binding ||
             app.SceneGeneration() != scene || app.MainWindow() != main || !IsWindow(main) || app.SelectedAccessorySlot() != slot ||
             app.AccessorySlot(slot) != accessory || !FindSceneObjectIdentity(accessory, current) || current.generation != identity.generation ||
             current.id.lo != identity.id.lo || current.id.hi != identity.id.hi || mdl::KeyPoolIdentity(app.AccessoryKeys(slot)) != pool ||
@@ -981,29 +1223,47 @@ bool Readout(MMDApp& app, bool firstRow = false) noexcept {
         return MMS_OK;
     }) == MMS_OK;
 }
-void Accepted(MMDApp& app, SharedHistory& history, bool changed, bool activate, bool firstRow) noexcept {
+void Accepted(MMDApp& app, SharedHistory& history, unsigned editedSlot, bool changed, bool activate, bool firstRow, bool narrow = false) noexcept {
     bake::ScopedUiInputGate inputGate;
-    const auto binding = BoundNativePoseGeneration(&app), scene = app.SceneGeneration();
-    const auto slot = unsigned(app.SelectedAccessorySlot()); if (slot >= kModelSlotCount) return;
-    auto* object = app.AccessorySlot(slot);
-    MmsObjectRef identity{}; if (!object || !FindSceneObjectIdentity(object, identity)) return;
-    const auto value = Read(*object); const auto main = app.MainWindow();
+    const auto route = Route(app, &history);
+    if (route == JournalRoute::None) return;
+    const auto binding = BoundNativePoseGeneration(&app), scene = app.SceneGeneration(), epoch = history.NativeEpoch();
+    const auto slot = unsigned(app.SelectedAccessorySlot());
+    auto* object = slot == editedSlot && slot < kModelSlotCount ? app.AccessorySlot(slot) : nullptr;
+    MmsObjectRef identity{};
+    const bool selected = object && FindSceneObjectIdentity(object, identity);
+    const auto value = selected ? Read(*object) : Attachment{};
+    const auto main = app.MainWindow();
+    if (changed && (route == JournalRoute::Ordinary || !selected || narrow)) {
+        // A relationship edit has no numeric pose readout or evaluation step.
+        app.SceneModified() = 1; app.RecordedFrameCountByte1() = 1;
+        if (app.MainWindow() && !RefreshTimelineHistoryButtons(app))
+            RequestBoundHistoryUiRefresh(&app, HistoryEffects::ProjectData | HistoryEffects::Viewport);
+    }
+    if (!selected) {
+        if (changed) updates::RequestViewport(&app, false);
+        return;
+    }
     const auto current = [&]() noexcept {
-        return BoundNativePoseHistory(&app) == &history && BoundNativePoseGeneration(&app) == binding &&
+        MmsObjectRef now{};
+        return CurrentJournal(app, &history, route) && history.NativeEpoch() == epoch && BoundNativePoseGeneration(&app) == binding &&
             app.SceneGeneration() == scene && app.MainWindow() == main && app.SelectedAccessorySlot() == slot &&
-            app.AccessorySlot(slot) == object && SceneObjectPresent(object, identity.id) && Read(*object) == value;
+            app.AccessorySlot(slot) == object && FindSceneObjectIdentity(object, now) && SameId(now.id, identity.id) &&
+            now.generation == identity.generation && Read(*object) == value;
     };
+    if (!current()) return;
     bool selection = false;
     if (activate && !object->rowSelected) {
         app.ClearGlobalTimelineTrackSelection();
         for (unsigned i = 0; i < kModelSlotCount; ++i) if (auto* accessory = app.AccessorySlot(i)) accessory->rowSelected = 0;
         object->rowSelected = 1; selection = true;
     }
-    if (changed) PublishBoundPoseEdit(app, history, false);
+    if (changed && route == JournalRoute::Bound && !narrow) PublishBoundPoseEdit(app, history, false);
     if (!current()) return;
-    if (!Readout(app, firstRow)) RequestBoundHistoryUiRefresh(&app);
+    if (!Readout(app, firstRow)) RequestBoundHistoryUiRefresh(&app, route == JournalRoute::Bound && !narrow ?
+        HistoryEffects::All : HistoryEffects::ProjectData | HistoryEffects::Viewport);
     if (!current()) return;
-    if (selection && app.CameraMode() && app.Renderer() && app.PanelDC()) {
+    if (selection && route == JournalRoute::Bound && app.CameraMode() && app.Renderer() && app.PanelDC()) {
         PostLanguageSweep(&app); if (!current()) return;
     }
     if (main) InvalidateRect(main, nullptr, FALSE);
@@ -1015,19 +1275,22 @@ MmsResult Apply(MMDApp& app, bool model, int value, bool& changed, const Input* 
     if (input && !input->Current()) return MMS_E_STALE;
     if (!(change->before == change->after)) {
         std::unique_ptr<SharedHistory::NativeTransaction> transaction;
-        if (auto r = change->history->PrepareNative(model ? "Accessory parent model" : "Accessory parent bone", change, transaction,
+        const bool recorded = change->history->Mode() == SharedHistory::RecordingMode::AllOperations;
+        const int modelSlot = app.CameraMode() ? -1 : int(app.SelectedModelSlot());
+        if (auto r = change->history->PrepareNative(model ? kAccessoryParentModelHistoryLabel : kAccessoryParentBoneHistoryLabel, change, transaction,
                                                    SharedHistory::NativeIntent::Adjustment)) return r;
         if (input && !input->Current()) return MMS_E_STALE;
         if (auto r = change->history->CommitNative(std::move(transaction))) return r;
+        if (change->route == JournalRoute::Ordinary && recorded) DiscardOrdinaryTimelineRedo(app, modelSlot);
         changed = true;
     }
     // Native attach activates this accessory even when the value was unchanged;
     // native detach only clears the list. Neither action creates a key.
-    Accepted(app, *change->history, changed, !model || value >= 0, model && value >= 0);
+    Accepted(app, *change->history, change->slot, changed, !model || value >= 0, model && value >= 0);
     return MMS_OK;
 }
 bool Select(MMDApp* app, HWND combo, bool model) noexcept {
-    if (!app || !BoundNativePoseHistory(app)) return false;
+    if (!app || !Journal(*app)) return false;
     bool restored = false;
     const auto result = ResultBoundary([&]() -> MmsResult {
         Input input(*app);
@@ -1062,7 +1325,7 @@ bool Select(MMDApp* app, HWND combo, bool model) noexcept {
         bool changed = false; if (auto r = Apply(*app, model, value, changed, &input)) return r;
         // The accepted publication changes the journal revision, so only test
         // native window identity here, never the old source revision.
-        if (input.modelWatch.Current() && input.boneWatch.Current() && app->MainWindow() == input.main &&
+        if (input.route == JournalRoute::Bound && input.modelWatch.Current() && input.boneWatch.Current() && app->MainWindow() == input.main &&
             GetDlgItem(input.main, panel::kMainComboGround) == input.models && GetDlgItem(input.main, panel::kAttachBoneCombo) == input.bones) {
             bake::ScopedUiInputGate gate; SetFocus(input.main);
         }
@@ -1092,8 +1355,93 @@ MmsResult ApplyBoundAccessoryParentModel(MMDApp& app, std::int32_t value, bool& 
 MmsResult ApplyBoundAccessoryParentBone(MMDApp& app, std::int32_t value, bool& changed) noexcept {
     changed = false; return Boundary([&] { return Apply(app, false, value, changed); });
 }
+MmsResult ApplyAccessoryAttachment(MMDApp& app, SharedHistory& history, unsigned childSlot,
+    AccessoryAttachmentValue target, bool& changed, SharedHistory::NativeIntent intent) noexcept {
+    changed = false;
+    return Boundary([&]() -> MmsResult {
+        if (intent != SharedHistory::NativeIntent::ExplicitCommit && intent != SharedHistory::NativeIntent::Adjustment &&
+            intent != SharedHistory::NativeIntent::UnrecordedEdit) return MMS_E_ARGUMENT;
+        std::shared_ptr<Change> change;
+        if (auto r = MakePairChange(app, history, childSlot, target, false, false, change)) return r;
+        if (change->before == change->after) return MMS_OK;
+        const bool discardRedo = intent != SharedHistory::NativeIntent::Adjustment ||
+            history.Mode() == SharedHistory::RecordingMode::AllOperations;
+        const int modelSlot = app.CameraMode() ? -1 : int(app.SelectedModelSlot());
+        std::unique_ptr<SharedHistory::NativeTransaction> transaction;
+        if (auto r = history.PrepareNative(kAccessoryAttachmentHistoryLabel, change, transaction, intent)) return r;
+        if (auto r = history.CommitNative(std::move(transaction))) return r;
+        changed = true;
+        if (change->route == JournalRoute::Ordinary && discardRedo) DiscardOrdinaryTimelineRedo(app, modelSlot);
+        Accepted(app, history, childSlot, true, false, false);
+        return MMS_OK;
+    });
+}
+MmsResult ApplyAccessoryAttachments(MMDApp& app, SharedHistory& history,
+    const std::vector<AccessoryAttachmentTarget>& targets, bool& changed,
+    const std::shared_ptr<SceneEditSourceProof>& source) noexcept {
+    changed = false;
+    return Boundary([&]() -> MmsResult {
+        if (targets.size() > kModelSlotCount) return MMS_E_ARGUMENT;
+        // Own both inputs across every trusted proof query and history gate.
+        const auto proof = source; const auto rows = targets;
+        std::array<bool, kModelSlotCount> seen{};
+        for (const auto& row : rows) {
+            if (row.slot >= kModelSlotCount || seen[row.slot]) return MMS_E_ARGUMENT;
+            seen[row.slot] = true;
+        }
+        if (Route(app, &history) == JournalRoute::None) return MMS_E_NOT_READY;
+        if (auto result = history.CheckNativeNavigation()) return result;
+        if (auto result = history.CheckNativeEdit()) return result;
+        if (!Ready(app)) return MMS_E_BUSY;
+        auto batch = std::make_shared<AttachmentBatch>(app, history, proof);
+        if (auto result = history.Revision(batch->revision)) return result;
+        if (auto result = batch->CheckSource(true)) return result;
+        // No-op rows remain strong only for this initial call. A retained
+        // history node keeps their measured weak allocation, not their scene
+        // resources, and never depends on them during later traversal.
+        std::vector<std::shared_ptr<Change>> noops;
+        noops.reserve(rows.size()); batch->changes.reserve(rows.size()); batch->initialNoops.reserve(rows.size());
+        for (const auto& row : rows) {
+            std::shared_ptr<Change> change;
+            if (auto result = MakePairChange(app, history, row.slot, row.target, false, false, change)) return result;
+            if (change->before == change->after) {
+                batch->initialNoops.push_back(change); noops.push_back(std::move(change));
+            } else batch->changes.push_back(std::move(change));
+        }
+        if (auto result = batch->NativeStatus()) return result;
+        if (auto result = batch->CheckSource()) return result;
+        if (auto result = batch->NativeStatus()) return result;
+        if (!Ready(app)) return MMS_E_BUSY;
+        if (batch->changes.empty()) return MMS_OK;
+        if (proof) {
+            batch->sourceBytes = proof->RetainedBytes();
+            if (batch->sourceBytes == UINT64_MAX) return MMS_E_MEMORY;
+        }
+        const int modelSlot = app.CameraMode() ? -1 : int(app.SelectedModelSlot());
+        std::unique_ptr<SharedHistory::NativeTransaction> transaction;
+        if (auto result = history.PrepareNative(kAccessoryAttachmentHistoryLabel, batch, transaction,
+            SharedHistory::NativeIntent::ExplicitCommit)) return result;
+        const parent_admission_probe::Commit probe(batch.get(), batch->route == JournalRoute::Ordinary &&
+            proof && rows.size() == 2 && batch->changes.size() == 2);
+        const bool observe = probe.fault != parent_admission_probe::Fault::None;
+        if (observe) TraceParentAdmission("before", *batch, probe.fault, MMS_OK);
+        const auto result = history.CommitNative(std::move(transaction));
+        if (result) {
+            if (observe) TraceParentAdmission("after", *batch, probe.fault, result);
+            return result;
+        }
+        changed = true;
+        if (batch->route == JournalRoute::Ordinary) DiscardOrdinaryTimelineRedo(app, modelSlot);
+        unsigned selectedChanged = kModelSlotCount;
+        for (const auto& change : batch->changes)
+            if (change->slot == app.SelectedAccessorySlot()) { selectedChanged = change->slot; break; }
+        Accepted(app, history, selectedChanged, true, false, false, true);
+        if (observe) TraceParentAdmission("after", *batch, probe.fault, result);
+        return MMS_OK;
+    });
+}
 bool TrySelectBoundAccessoryParentModel(MMDApp* app, HWND combo) noexcept { return Select(app, combo, true); }
 bool TrySelectBoundAccessoryParentBone(MMDApp* app, HWND combo) noexcept { return Select(app, combo, false); }
-void RefreshBoundAccessoryParentReadout(MMDApp& app) noexcept { if (BoundNativePoseHistory(&app)) Readout(app); }
+void RefreshBoundAccessoryParentReadout(MMDApp& app) noexcept { if (Journal(app)) Readout(app); }
 }
 #endif

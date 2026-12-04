@@ -5,7 +5,6 @@
 #include <shlobj.h>
 #include <mms/scene.h>
 #include <mms/render_image.h>
-#include <mms/display_names.h>
 #include <cstdio>
 #include <cstring>
 #include <new>
@@ -173,7 +172,7 @@ MmsResult InspectTextureImage(Probe& p, unsigned mode) {
     if (p.sceneImageVersion != MMS_OK) return p.sceneImageVersion;
     const MmsSceneQueryV1 query{Header<MmsSceneQueryV1>(), MMS_STAGE_BIND, MMS_SCENE_CURRENT_TIME, MMS_CHANNEL_TEXTURES};
     MmsSnapshotV1 snapshot{};
-    const auto& scene = p.sceneImages.base;
+    const auto& scene = p.sceneImages;
     if (const auto r = scene.acquire(scene.context, &query, &snapshot)) return r;
     struct Lease { const MmsSceneApiV1& api; MmsHandle handle; ~Lease() { if (handle) api.release(api.context, handle); } };
     Lease lease{scene, snapshot.handle};
@@ -288,26 +287,40 @@ MmsResult InspectMaterials(Probe& p, bool reportFlags) {
     if (const auto status = p.scene.readChannel(p.scene.context, snapshot.handle, object.object, MMS_CHANNEL_MATERIALS, &materials)) return status;
     if (materials.count != 3 || materials.stride != sizeof(MmsMaterialV1) || !materials.data)
         return p.Fail("expected three PMD materials");
-    const auto exe = GetModuleHandleW(nullptr);
-    const auto modelId = reinterpret_cast<uint32_t (__cdecl*)(int)>(GetProcAddress(exe, "ExpGetPmdID"));
-    const auto name = reinterpret_cast<MmsGetModelNameWFn>(GetProcAddress(exe, "MMSGetModelNameW"));
     const auto facade = GetModuleHandleW(L"MMDFacade.dll");
+    const auto modelId = reinterpret_cast<uint32_t (__cdecl*)(int)>(
+        facade ? GetProcAddress(facade, "ExpGetPmdID") : nullptr);
     const auto legacyName = reinterpret_cast<const wchar_t*(WINAPI*)(uint64_t, uint32_t, int)>(
         facade ? GetProcAddress(facade, "GetMaterialName") : nullptr);
     const bool checkMme = GetEnvironmentVariableW(L"MMS_TEST_PMD_MME", nullptr, 0) != 0;
-    if (!modelId || !name || (checkMme && !legacyName)) return p.Fail("material name exports missing");
-    const auto id = modelId(0);
+    if (!p.scene.readName || (checkMme && (!modelId || !legacyName)))
+        return p.Fail("native or Facade material name interface missing");
+    const auto id = checkMme ? modelId(0) : 0;
+    if (checkMme && !id) return MMS_E_NOT_READY;
     for (unsigned i = 0; i < materials.count; ++i) {
         wchar_t expected[128]{};
         if (i != 1) GetEnvironmentVariableW(i == 0 ? L"MMS_TEST_PMD_FIRST" : L"MMS_TEST_PMD_LAST", expected, 128);
         const auto utf8 = Utf8(expected);
-        const auto value = static_cast<const MmsMaterialV1*>(materials.data)[i].name;
+        const auto& material = static_cast<const MmsMaterialV1*>(materials.data)[i];
+        const auto value = material.name;
         if (value.bytes != utf8.size() || (value.bytes && (!value.data || std::memcmp(value.data, utf8.data(), value.bytes))))
             return p.Fail("native scene snapshot returned the wrong PMD subset name");
         for (unsigned language : {0u, 1u}) {
-            wchar_t live[128]{};
-            if (name(id, MMS_NAME_MATERIAL, i, language, MMS_NAME_DISPLAY, live, 128) != std::wcslen(expected) + 1 ||
-                std::wcscmp(live, expected)) return p.Fail("live host PMD name differs from snapshot");
+            const MmsSceneNameQueryV1 nameQuery{Header<MmsSceneNameQueryV1>(), object.object,
+                material.id, MMS_SCENE_NAME_MATERIAL, i, language, MMS_SCENE_NAME_DISPLAY};
+            MmsSceneNameInfoV1 nameInfo{Header<MmsSceneNameInfoV1>()};
+            if (const auto status = p.scene.readName(p.scene.context, &nameQuery, &nameInfo, nullptr, 0)) return status;
+            if (nameInfo.h.size != sizeof(nameInfo) || nameInfo.h.major != 1 || nameInfo.h.minor ||
+                !Same(nameInfo.element, material.id) || nameInfo.utf8Bytes != utf8.size() ||
+                nameInfo.utf8Bytes > MMS_SCENE_NAME_MAX_UTF8_BYTES)
+                return p.Fail("live native PMD name metadata differs from snapshot");
+            std::string live(static_cast<size_t>(nameInfo.utf8Bytes) + 1, '\0');
+            if (const auto status = p.scene.readName(p.scene.context, &nameQuery, &nameInfo, live.data(), live.size())) return status;
+            if (nameInfo.h.size != sizeof(nameInfo) || nameInfo.h.major != 1 || nameInfo.h.minor ||
+                !Same(nameInfo.element, material.id) || nameInfo.utf8Bytes != utf8.size() ||
+                live.size() != utf8.size() + 1 || live.back() ||
+                (utf8.size() && std::memcmp(live.data(), utf8.data(), utf8.size())))
+                return p.Fail("live native PMD name differs from snapshot");
             if (!checkMme) continue;
             const auto* label = legacyName(id, i, language);
             if (*expected && !label) return MMS_E_NOT_READY; // Legacy MME observes models on render.
@@ -505,15 +518,16 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM action, LPARAM dat
     try {
         if (action == 25) {
             struct { MmsSceneApiV1 api{}; uint64_t guard = 431; } table;
-            const auto result = p.host.queryService(p.host.context, {"mms.scene", 9}, 1, 0, sizeof(table), &table);
+            const auto result = p.host.queryService(p.host.context, {"mms.scene", 9}, 1, 0, sizeof(table.api), &table.api);
             if (result != MMS_OK) return result;
-            const auto& base = table.api.base;
-            if (table.guard != 431 || base.h.size != sizeof(table.api) || base.h.minor != 2 ||
-                !table.api.readEditorFlags || !table.api.acquireTextureImage || !base.acquire)
-                return p.Fail("invalid mms.scene 1.2 table");
+            const auto& scene = table.api;
+            if (table.guard != 431 || scene.h.size != sizeof(scene) || scene.h.major != 1 || scene.h.minor != 0 ||
+                !scene.readEditorFlags || !scene.acquireTextureImage || !scene.acquire ||
+                !scene.describeLiveObjects || !scene.readLiveObjects || !scene.readAccessoryAttachment)
+                return p.Fail("invalid mms.scene 1.0 table");
             MmsSceneEditorFlagsV1 flags{};
             flags.h = Header<MmsSceneEditorFlagsV1>();
-            if (const auto status = table.api.readEditorFlags(base.context, &flags)) return status;
+            if (const auto status = scene.readEditorFlags(scene.context, &flags)) return status;
             constexpr uint64_t expected = MMS_SCENE_EDITOR_GROUND_SHADOW | MMS_SCENE_EDITOR_CHARACTER_TRANSPARENCY |
                 MMS_SCENE_EDITOR_CAMERA_LIGHT_TRACKING | MMS_SCENE_EDITOR_PLAY_FROM_CURRENT_FRAME |
                 MMS_SCENE_EDITOR_GROUND_SHADOW_TRANSPARENCY | MMS_SCENE_EDITOR_SELF_SHADOW |
@@ -568,26 +582,54 @@ MmsResult MMS_CALL Start(void* user) {
     };
     struct Table { MmsSceneEditApiV1 api{}; uint64_t canary = 431; } table;
     if (query("mms.scene", 0, sizeof(p.scene), &p.scene) != MMS_OK ||
-        query(MMS_SCENE_EDIT_SERVICE, 3, sizeof(table), &table) != MMS_OK || table.canary != 431 ||
-        table.api.h.minor != 3 || table.api.h.size != sizeof(table.api) ||
-        !table.api.importModel || !table.api.removeModel ||
-        query(MMS_SCENE_EDIT_SERVICE, 3, sizeof(MmsSceneEditApiV1), &table) != MMS_E_ARGUMENT ||
-        query(MMS_SCENE_EDIT_SERVICE, 4, sizeof(table), &table) != MMS_E_VERSION || table.canary != 431)
+        p.scene.h.size != sizeof(p.scene) || p.scene.h.major != 1 || p.scene.h.minor != 0 ||
+        !p.scene.describeLiveObjects || !p.scene.readLiveObjects || !p.scene.readAccessoryAttachment ||
+        query(MMS_SCENE_EDIT_SERVICE, 0, sizeof(table.api), &table.api) != MMS_OK || table.canary != 431 ||
+        table.api.h.major != 1 || table.api.h.minor != 0 || table.api.h.size != sizeof(table.api) ||
+        !table.api.importModel || !table.api.removeModel || !table.api.importAccessory || !table.api.removeAccessory ||
+        !table.api.setAccessoryAttachment)
         return p.Fail("scene edit table negotiation failed");
+    const auto rejectedEdit = [&](unsigned minor, unsigned bytes, MmsResult expected) {
+        Table unchanged;
+        unchanged.api.h = {31, 7, 9};
+        unsigned char original[sizeof(unchanged)];
+        std::memcpy(original, &unchanged, sizeof(unchanged));
+        return query(MMS_SCENE_EDIT_SERVICE, minor, bytes, &unchanged.api) == expected && unchanged.canary == 431 &&
+            std::memcmp(original, &unchanged, sizeof(unchanged)) == 0;
+    };
+    if (!rejectedEdit(0, 24, MMS_E_ARGUMENT) || !rejectedEdit(0, 48, MMS_E_ARGUMENT) ||
+        !rejectedEdit(0, 56, MMS_E_ARGUMENT) || !rejectedEdit(0, 64, MMS_E_ARGUMENT) ||
+        !rejectedEdit(0, sizeof(MmsSceneEditApiV1) - 1, MMS_E_ARGUMENT))
+        return p.Fail("scene edit prefix table query did not preserve output");
+    for (unsigned minor = 1; minor <= 4; ++minor)
+        if (!rejectedEdit(minor, sizeof(MmsSceneEditApiV1), MMS_E_VERSION))
+            return p.Fail("scene edit nonzero minor query did not preserve output");
     p.edit = table.api;
     if (GetEnvironmentVariableW(L"MMS_TEST_TEXTURE_IMAGES", nullptr, 0)) {
         struct ImageSceneTable { MmsSceneApiV1 api{}; uint64_t canary = 431; } extended;
-        p.sceneImageVersion = query("mms.scene", 1, sizeof(extended), &extended);
-        if (p.sceneImageVersion == MMS_OK) {
-            if (p.scene.h.size != sizeof(p.scene) || p.scene.h.minor != 0 ||
-                extended.api.h.size != sizeof(extended.api) || extended.api.h.minor != 1 ||
-                !extended.api.acquireTextureImage || extended.canary != 431 ||
-                query("mms.scene", 1, sizeof(MmsSceneApiV1), &p.sceneImages) != MMS_E_ARGUMENT ||
-                query("mms.scene", 3, sizeof(p.sceneImages), &p.sceneImages) != MMS_E_VERSION ||
-                query("mms.render.image", 0, sizeof(p.images), &p.images) != MMS_OK)
-                return p.Fail("scene texture image service negotiation failed");
-            p.sceneImages = extended.api;
-        } else if (p.sceneImageVersion != MMS_E_VERSION) return p.Fail("unexpected scene image service result");
+        p.sceneImageVersion = query("mms.scene", 0, sizeof(extended.api), &extended.api);
+        if (p.sceneImageVersion != MMS_OK || p.scene.h.size != sizeof(p.scene) ||
+            p.scene.h.major != 1 || p.scene.h.minor != 0 ||
+            extended.api.h.size != sizeof(extended.api) || extended.api.h.major != 1 || extended.api.h.minor != 0 ||
+            !extended.api.acquireTextureImage || !extended.api.readEditorFlags ||
+            !extended.api.describeLiveObjects || !extended.api.readLiveObjects || !extended.api.readAccessoryAttachment ||
+            extended.canary != 431 || query("mms.render.image", 0, sizeof(p.images), &p.images) != MMS_OK)
+            return p.Fail("scene texture image service negotiation failed");
+        const auto rejected = [&](unsigned minor, unsigned bytes, MmsResult expected) {
+            ImageSceneTable unchanged;
+            unchanged.api.h = {31, 7, 9};
+            unsigned char original[sizeof(unchanged)];
+            std::memcpy(original, &unchanged, sizeof(unchanged));
+            return query("mms.scene", minor, bytes, &unchanged.api) == expected && unchanged.canary == 431 &&
+                std::memcmp(original, &unchanged, sizeof(unchanged)) == 0;
+        };
+        if (!rejected(0, 64, MMS_E_ARGUMENT) ||
+            !rejected(0, sizeof(MmsSceneApiV1) - 1, MMS_E_ARGUMENT))
+            return p.Fail("scene prefix table query did not preserve output");
+        for (unsigned minor = 1; minor <= 3; ++minor)
+            if (!rejected(minor, sizeof(MmsSceneApiV1), MMS_E_VERSION))
+                return p.Fail("scene nonzero minor query did not preserve output");
+        p.sceneImages = extended.api;
     }
     if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
             reinterpret_cast<LPCWSTR>(&WindowProc), &p.module)) return MMS_E_FAILED;

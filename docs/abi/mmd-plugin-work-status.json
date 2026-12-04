@@ -1,5 +1,879 @@
 {
   "目标状态": "进行中",
+  "原生来源路径P0": {
+    "批次": "legacy-unicode-path-20261202",
+    "所属需求": [
+      "FACADE-RETIRE-01",
+      "MME-01",
+      "EDIT-02",
+      "VAL-01"
+    ],
+    "状态": "来源路径与受管MME保存的有界验收通过。真实长短路径、父字段九例、Unicode附件、同安装双读及正常退出通过。完整PMM host与核心12组件已在当前工作树自然退出0。",
+    "SDK": {
+      "服务": "mms.scene",
+      "版本": "当前唯一1.0",
+      "完整表字节": 104,
+      "readName偏移": 88,
+      "readSourcePath偏移": 96,
+      "来源描述字节": 16,
+      "sceneEdit完整表字节": 72,
+      "语义": "稳定对象引用与调用者owned动态UTF8；1MiB载荷、无NUL、nullptr0描述、容量及失败原子；不查存在性、不规范路径、不获取geometry/snapshot"
+    },
+    "历史名称批次说明": "Facade原生名称节的scene96是当时冻结布局与验收；证据和覆盖范围原样保留，不作为当前SDK大小或本批路径验收",
+    "消费与门禁": [
+      "受管MME注册经公开readSourcePath取得规范来源，Facade持有自有宽路径及ACP或BOMUTF8，不borrow raw backing路径指针",
+      "原37项导出中的Filename转发与Effekseer路由保持；旧EXE getter仍可能返回空文本，不是全部Filename迁移",
+      "ScopedSceneMetadataRead只在源成员稳定的DrainEffectRegistration同步窗口，由host对sameapp/UIowner/无recovery允许metadata读取；geometry/snapshot/edit仍拒绝，不是测试env或插件权限",
+      "受信按帧点投影分离完整cohort验证和逐对象读取，不宣称完整O(1)、零分配或已有提速"
+    ],
+    "已验证组件": {
+      "scene契约": 418,
+      "scene日志": "build/legacy-unicode-path-20261202/checks-core-01/scene-contract.log",
+      "最初core报告边界": "checks-core-01的effect-path失败保留，不能写整报告通过",
+      "完整effectPath": 1177,
+      "effectPath报告": "build/legacy-unicode-path-20261202/checks-projection-recovery-02/report.json",
+      "编码范围": "实际ACP936；同字节两个真实文件保持ACP优先；ACP932专属碰撞用例NOTE未跑",
+      "scope后八组件": "build/legacy-unicode-path-20261202/checks-phase-01/report.json：8项全部exit0",
+      "hostLive": "scope边界通过，日志无数值计数",
+      "fake公开服务投影": {
+        "名称": 230,
+        "路径": 229,
+        "受信点读取": 217,
+        "合计": 676,
+        "日志": "build/legacy-unicode-path-20261202/checks-phase-01/facade-name.log"
+      },
+      "五下游与两smoke": "build/legacy-unicode-path-20261202/downstream/downstream-gate-summary.json",
+      "下游边界": "四SDK消费者scene104/edit72；MMV独立ABI不消费scene表；PPF仅C++并复用Rust桥；不代表physicsruntime或路径行为验收",
+      "先前1072报告": "build/legacy-unicode-path-20261202/checks-path-02/report.json",
+      "先前完整effectPath": 1072,
+      "保留EMM编码烘焙修复构建": {
+        "记录": "build/legacy-unicode-path-20261202/build-bake-text-strict.json",
+        "退出码": 0,
+        "修复范围": "NativeMesh.DisableMeshEffects按原文本编码读取和改写EMM，不再用W profile API错解ANSI/BOMUTF8值；不放宽对象完整路径匹配",
+        "最终窄回归": "checks-bake-final的EffectAPI和effect-path均exit0"
+      },
+      "此前1089报告": "build/legacy-unicode-path-20261202/checks-bake-final/report.json",
+      "此前完整effectPath": 1089,
+      "父目录投影早期回归": {
+        "报告": "build/legacy-unicode-path-20261202/checks-parent-projection-core/report.json",
+        "effectPath": 1173,
+        "EffectAPI退出码": 0
+      },
+      "BOM相对加载局部": {
+        "构建": "build/legacy-unicode-path-20261202/build-project-relative-load.json",
+        "构建退出码": 0,
+        "解析检查": 121,
+        "解析失败": 0,
+        "独立ExplicitRelativeOwnerCases退出码": 0,
+        "完整PMM host suite通过": false
+      },
+      "当前20目标构建": {
+        "记录": "build/legacy-unicode-path-20261202/build-frozen-capture-owner-01.json",
+        "退出码": 0
+      },
+      "当前冻结捕获12组件": {
+        "报告": "build/legacy-unicode-path-20261202/checks-frozen-owner-01/report.json",
+        "数量": 12,
+        "全部退出码": 0,
+        "Scene契约": 418,
+        "effectPath": 1177,
+        "fake名称路径点投影合计": 676
+      },
+      "此前18目标构建": {
+        "记录": "build/legacy-unicode-path-20261202/build-projection-oom-diagnostic.json",
+        "目标数": 18,
+        "退出码": 0,
+        "边界": "构建不是18个运行门禁或全部硬件验收"
+      },
+      "此前投影恢复12组件": {
+        "报告": "build/legacy-unicode-path-20261202/checks-projection-recovery-02/report.json",
+        "数量": 12,
+        "全部退出码": 0,
+        "effectPath": 1177,
+        "Scene契约": 418,
+        "fake名称路径点投影合计": 676,
+        "hostLive": "通过，无数值计数"
+      }
+    },
+    "普通分项进展": {
+      "父字段回归": {
+        "报告": "build/legacy-unicode-path-20261202/ordinary-parent-01/report.json",
+        "九例全部通过": true,
+        "各宿主正常退出": true,
+        "范围": "保留既有正例19步及八负例边界，不提升全部raw字段"
+      },
+      "Unicode附件": {
+        "报告": "build/legacy-unicode-path-20261202/ordinary-unicode-accessory-01/report.json",
+        "正例步数": 19,
+        "整体通过": true,
+        "正常退出": true,
+        "真实EMM完整路径": true,
+        "附件自身删除测试": false
+      },
+      "long01": {
+        "报告": "build/legacy-unicode-path-20261202/ordinary-long-01/report.json",
+        "整体通过": true,
+        "正常退出": true,
+        "UTF8载荷字节": 251,
+        "UTF16码元": 173,
+        "已超过255字节": false
+      },
+      "short02": {
+        "报告": "build/legacy-unicode-path-20261202/ordinary-short-02/report.json",
+        "整体通过": false,
+        "正常退出": false,
+        "已取得": "path与Delete/Undo/Redo/Save/Open、真实EMM完整Unicode路径、generation1→3→5→6",
+        "未过": "当时追加generated stage5失败；该原报告仍整体false。原EMM编码读取修复后的完整通过见short04，不能覆盖旧失败"
+      },
+      "short03": {
+        "报告": "build/legacy-unicode-path-20261202/ordinary-short-03/report.json",
+        "整体通过": false,
+        "正常退出": false,
+        "诊断": "sourceAPI=0、generation7、render material3=-4/NOT_FOUND；不计生成分支通过"
+      },
+      "long02": {
+        "报告": "build/legacy-unicode-path-20261202/ordinary-long-02/report.json",
+        "整体通过": false,
+        "诊断": "仅1步后PermissionError13/Win32 5；不计为已验证产品容量边界"
+      },
+      "short04": {
+        "报告": "build/legacy-unicode-path-20261202/ordinary-short-04/report.json",
+        "整体通过": true,
+        "正常退出": true,
+        "退出码": 0,
+        "源文件未变": true,
+        "HostSHA256": "41c42a36cb633b078aa90b274278b2f24c25582459b32b9c7efcdd5c29d251c4",
+        "UTF8载荷字节": 117,
+        "UTF16码元": 107,
+        "阶段": [
+          0,
+          1,
+          2,
+          3,
+          2,
+          3,
+          4,
+          5
+        ],
+        "累计断言": 3292,
+        "计数说明": "包含等待重试，不代表3292个独立功能",
+        "实际generated额外材质与Facade读回": true,
+        "模型代次": [
+          1,
+          3,
+          5,
+          6,
+          7
+        ],
+        "范围": "真实原版MME、完整EMM Unicode路径、Delete/Undo/Redo/Save/Open及真实生成分支；不代表>255路径通过"
+      },
+      "父字段回归02": {
+        "报告": "build/legacy-unicode-path-20261202/ordinary-parent-02/report.json",
+        "九例全部通过": true,
+        "正例步数": 19,
+        "各宿主正常退出码": 0,
+        "源文件未变": true,
+        "HostSHA256": "41c42a36cb633b078aa90b274278b2f24c25582459b32b9c7efcdd5c29d251c4"
+      },
+      "Unicode附件02": {
+        "报告": "build/legacy-unicode-path-20261202/ordinary-unicode-accessory-02/report.json",
+        "整体通过": true,
+        "正常退出码": 0,
+        "正例步数": 19,
+        "真实EMM完整路径": true,
+        "附件自身删除测试": false,
+        "HostSHA256": "41c42a36cb633b078aa90b274278b2f24c25582459b32b9c7efcdd5c29d251c4"
+      },
+      "同Host交叉核验": "build/legacy-unicode-path-20261202/ordinary-regression-02-input/final-crosscheck.json：冻结输入未变、实际加载冻结模块、私有非输入桌面、各进程正常exit0",
+      "long03": {
+        "报告": "build/legacy-unicode-path-20261202/ordinary-long-03/report.json",
+        "整体通过": false,
+        "Host已产生": false,
+        "诊断": "环境WinError5拒绝启动，不作产品路径运行结论"
+      },
+      "long04": {
+        "报告": "build/legacy-unicode-path-20261202/ordinary-long-04/report.json",
+        "独立退出证据": "build/legacy-unicode-path-20261202/ordinary-long-04-control/execution.json",
+        "整体通过": false,
+        "正常退出": false,
+        "Filename诊断启用": false,
+        "UTF8载荷字节": 287,
+        "UTF16码元": 191,
+        "原始Host退出码": "0xC0000417",
+        "失败HostSHA256": "c0c3bbabfd7799a2b18a6787ba1752e8d2d92cfc0c9aaca87c12d172268763aa",
+        "边界": "独立只读句柄核对精确EXE；不是仅观察器权限错误或仅诊断触发，不与short04成功Host混用"
+      },
+      "long05": {
+        "证据": "build/legacy-unicode-path-20261202/ordinary-long-05-control/debug-events.json",
+        "原始Host退出码": "0xC0000417",
+        "已捕获失败异常事件": false,
+        "诊断": "未收到对应失败异常事件/调用栈，退出码不能替代根因定位"
+      },
+      "long06": {
+        "证据": "build/legacy-unicode-path-20261202/ordinary-long-06-control/debug-events.json",
+        "观察器错误": "StopIteration",
+        "新增产品根因结论": false
+      },
+      "父字段回归03": {
+        "报告": "build/legacy-unicode-path-20261202/ordinary-parent-03/report.json",
+        "九例全部通过": true,
+        "正例步数": 19,
+        "各宿主正常退出码": 0,
+        "HostSHA256": "8c892238db8c8f33318ad1b98f151d37f2bb020d25fcb5a911e12673c6fc7bd8",
+        "FacadeSHA256": "358cd727cd812b7ef3a1796b2789423203b8c90b08d5e512c6f52da739db1bb0",
+        "源文件未变": true
+      },
+      "Unicode附件03": {
+        "报告": "build/legacy-unicode-path-20261202/ordinary-unicode-accessory-03/report.json",
+        "整体通过": true,
+        "正常退出码": 0,
+        "正例步数": 19,
+        "真实EMM完整路径": true,
+        "HostSHA256": "8c892238db8c8f33318ad1b98f151d37f2bb020d25fcb5a911e12673c6fc7bd8",
+        "FacadeSHA256": "358cd727cd812b7ef3a1796b2789423203b8c90b08d5e512c6f52da739db1bb0",
+        "附件自身删除测试": false
+      },
+      "short07": {
+        "报告": "build/legacy-unicode-path-20261202/ordinary-short-07/report.json",
+        "整体通过": true,
+        "正常退出码": 0,
+        "源文件未变": true,
+        "HostSHA256": "8c892238db8c8f33318ad1b98f151d37f2bb020d25fcb5a911e12673c6fc7bd8",
+        "FacadeSHA256": "358cd727cd812b7ef3a1796b2789423203b8c90b08d5e512c6f52da739db1bb0",
+        "UTF8载荷字节": 117,
+        "UTF16码元": 107,
+        "阶段": [
+          0,
+          1,
+          2,
+          3,
+          2,
+          3,
+          4,
+          5
+        ],
+        "累计断言": 2834,
+        "计数说明": "以报告实际结果为准，随就绪重试变化；3292只属于short04历史",
+        "实际generated额外材质与Facade读回": true,
+        "严格EMM往返": {
+          "保留Object键大小写": "Pmd1",
+          "隐藏键": "Pmd1[0].show",
+          "seed值": "false",
+          "普通Open后第二SaveAs值": "false",
+          "canonical完整117字节路径保持": true,
+          "原始seed旁车未变": true,
+          "verified": true
+        }
+      },
+      "long08与short05": {
+        "报告": [
+          "build/legacy-unicode-path-20261202/ordinary-long-08/report.json",
+          "build/legacy-unicode-path-20261202/ordinary-short-05/report.json"
+        ],
+        "整体通过": false,
+        "边界": "旧harness启动就绪读frame超时，不作产品新根因"
+      },
+      "short06": {
+        "报告": "build/legacy-unicode-path-20261202/ordinary-short-06/report.json",
+        "整体通过": false,
+        "边界": "seed错误改Object键为小写pmd1触发MME弹窗；short07保留Pmd1后取得新通过，旧false保留"
+      },
+      "long09": {
+        "报告": "build/legacy-unicode-path-20261202/ordinary-long-09/report.json",
+        "整体通过": false,
+        "正常退出": false,
+        "HostSHA256": "8c892238db8c8f33318ad1b98f151d37f2bb020d25fcb5a911e12673c6fc7bd8",
+        "FacadeSHA256": "358cd727cd812b7ef3a1796b2789423203b8c90b08d5e512c6f52da739db1bb0",
+        "UTF8载荷字节": 287,
+        "UTF16码元": 191,
+        "已通过阶段": [
+          0,
+          1,
+          2,
+          3,
+          2,
+          3
+        ],
+        "已通过": "native来源及Delete/Undo/Redo/Undo，未再417",
+        "当前停止": "首次普通Save被pmm_save.cpp绝对来源编码255载荷字节预检安全拒绝；不是当前保存投影候选发布失败"
+      },
+      "long10": {
+        "报告": "build/legacy-unicode-path-20261202/ordinary-long-10/report.json",
+        "整体通过": false,
+        "正常退出": false,
+        "HostSHA256": "8c892238db8c8f33318ad1b98f151d37f2bb020d25fcb5a911e12673c6fc7bd8",
+        "FacadeSHA256": "358cd727cd812b7ef3a1796b2789423203b8c90b08d5e512c6f52da739db1bb0",
+        "UTF8载荷字节": 287,
+        "UTF16码元": 191,
+        "已通过阶段": [
+          0,
+          1,
+          2,
+          3,
+          2,
+          3
+        ],
+        "已通过": "native来源及Delete/Undo/Redo/Undo，未再417",
+        "当前停止": "首次普通Save被pmm_save.cpp绝对来源编码255载荷字节预检安全拒绝；不是当前保存投影候选发布失败"
+      },
+      "同安装双实例读取02": {
+        "报告": "build/legacy-unicode-path-20261202/same-install-readonly-02/report.json",
+        "终态摘要": "build/legacy-unicode-path-20261202/same-install-readonly-02/terminal-readonly-summary.json",
+        "整体通过": true,
+        "两Host正常退出码": [
+          0,
+          0
+        ],
+        "每实例阶段": [
+          0,
+          1
+        ],
+        "同EXE与同缓存MME实际映射重叠秒": 2.9163101000003735,
+        "HostSHA256": "8c892238db8c8f33318ad1b98f151d37f2bb020d25fcb5a911e12673c6fc7bd8",
+        "FacadeSHA256": "358cd727cd812b7ef3a1796b2789423203b8c90b08d5e512c6f52da739db1bb0",
+        "全部冻结及共享不可变输入未变": true,
+        "共享settings和INI为可变输出": true,
+        "配置隔离验收": false,
+        "并发保存验收": false,
+        "仅验收": "同目录启动/读取/共享DLL映射/正常卸载"
+      },
+      "同安装双实例读取01": {
+        "报告": "build/legacy-unicode-path-20261202/same-install-readonly-01/report.json",
+        "整体通过": false,
+        "边界": "stage0/1及共同MME映射已读，旧关闭助手phase错误导致不能正常退出，02修正phase后重跑，不覆盖01"
+      },
+      "short09": {
+        "报告": "build/legacy-unicode-path-20261202/ordinary-short-09/report.json",
+        "整体通过": true,
+        "正常退出码": 0,
+        "源文件未变": true,
+        "HostSHA256": "8c20616ce4427fa0cd9de9f6c409647bee251f12f155f2b7eebfe2da27d101d3",
+        "FacadeSHA256": "358cd727cd812b7ef3a1796b2789423203b8c90b08d5e512c6f52da739db1bb0",
+        "阶段": [
+          0,
+          1,
+          2,
+          3,
+          2,
+          3,
+          4,
+          5
+        ],
+        "UTF8载荷字节": 117,
+        "UTF16码元": 107,
+        "累计断言": 2845,
+        "严格隐藏材质EMM往返": true,
+        "计数边界": "仅此报告累计值，不与short04/07混用"
+      },
+      "long12": {
+        "报告": "build/legacy-unicode-path-20261202/ordinary-long-12/report.json",
+        "整体通过": false,
+        "正常退出": false,
+        "HostSHA256": "8c20616ce4427fa0cd9de9f6c409647bee251f12f155f2b7eebfe2da27d101d3",
+        "已观察": "已实际写出0003工程，旧harness面对唯一确定ID2停止",
+        "未证明": "完整普通Open/隐藏材质往返/正常退出，不以文件写出代替"
+      },
+      "long13": {
+        "报告": "build/legacy-unicode-path-20261202/ordinary-long-13/report.json",
+        "整体通过": false,
+        "已观察": "同PID/TID和ownerMain归属的已保存提示；旧观察器不能确认唯一ID2",
+        "未证明": "long14终态"
+      },
+      "新普通回归待定": {
+        "long14": "尚未登记通过，等待新报告",
+        "parent04": "等待新报告，不继承parent03旧候选结果",
+        "Unicode附件04": "等待新报告，不继承附件03旧候选结果"
+      },
+      "ordinary-long-16": {
+        "报告": "build/legacy-unicode-path-20261202/ordinary-long-16/report.json",
+        "整体通过": true,
+        "报告SHA256": "55a4a3a7cc43f42e63e15ca1965cd34f42d4935a1240bafbf2bf790ea9e8f9fe",
+        "正常退出": true,
+        "退出码": 0,
+        "源文件未变": true,
+        "阶段": [
+          0,
+          1,
+          2,
+          3,
+          2,
+          3,
+          4,
+          5
+        ],
+        "累计断言": 3292,
+        "实际generated": true,
+        "严格隐藏材质往返": true,
+        "utf8PayloadBytes": 287,
+        "utf16CodeUnits": 191
+      },
+      "ordinary-short-10": {
+        "报告": "build/legacy-unicode-path-20261202/ordinary-short-10/report.json",
+        "整体通过": true,
+        "报告SHA256": "830cef953e39d92212893ac4d6a0001a3ad1a62e028030668101eb75199daf4d",
+        "正常退出": true,
+        "退出码": 0,
+        "源文件未变": true,
+        "阶段": [
+          0,
+          1,
+          2,
+          3,
+          2,
+          3,
+          4,
+          5
+        ],
+        "累计断言": 2845,
+        "实际generated": true,
+        "严格隐藏材质往返": true,
+        "utf8PayloadBytes": 117,
+        "utf16CodeUnits": 107
+      },
+      "ordinary-parent-05": {
+        "报告": "build/legacy-unicode-path-20261202/ordinary-parent-05/report.json",
+        "整体通过": true,
+        "报告SHA256": "e5f84f63f88a99f8969e4ae358caf11047502874f7c04cbc5603644556134b17",
+        "宿主数": 9,
+        "全部正常退出": true,
+        "全部用例通过": true,
+        "源文件未变": true
+      },
+      "ordinary-unicode-accessory-05": {
+        "报告": "build/legacy-unicode-path-20261202/ordinary-unicode-accessory-05/report.json",
+        "整体通过": true,
+        "报告SHA256": "ce548f30c2f373b7d43fd8000f9356defa9d4684673dfa0e4a9df08d5e00cdd2",
+        "宿主数": 1,
+        "全部正常退出": true,
+        "全部用例通过": true,
+        "源文件未变": true
+      },
+      "same-install-readonly-03": {
+        "报告": "build/legacy-unicode-path-20261202/same-install-readonly-03/report.json",
+        "整体通过": true,
+        "报告SHA256": "47b77b42f7fc0706e46ec8134c3575736bae9f750c5adb31d1aed5a178471ca4",
+        "重叠秒": 3.6707110000002103,
+        "全部正常退出": true,
+        "共享输入未变": true,
+        "配置隔离通过": false,
+        "并发保存通过": false
+      }
+    },
+    "保留失败": [
+      "ordinary-short-01：mutation暂停阻断登记时的稳定metadata读取；旧失败保留，后续加入host私有scope",
+      "名称批次02/03/04/05的旧失败继续保留；不回退名称、父字段或独立Unicode效果路径的原证据",
+      {
+        "报告": "build/legacy-unicode-path-20261202/ordinary-long-15/report.json",
+        "整体通过": false,
+        "原因": "已确认保存完成通知后仍持久化8.3父目录；冻结保存绕过通知式还原，后由long16闭合"
+      }
+    ],
+    "待最终收口": [
+      "分发目录和ZIP逐文件校验及统一验证摘要",
+      "总目标中的其余ABI、MMD参考头、alias/backing/资源与O(1)能力仍需后续批次"
+    ],
+    "仍未完成": [
+      "全部原Filename导出/Effekseer迁移",
+      "普通MME导入Undo与自动翻译字典普通验收",
+      "Facade自有唯一alias、完整虚拟backing、资源隔离和O(1)版本底座",
+      "完整参考头/全部原始字段/全部插件兼容及整个目标"
+    ],
+    "覆盖状态提升": [],
+    "覆盖状态和计数不变": true,
+    "总目标完成": false,
+    "说明": "docs/abi/native-source-paths.md",
+    "分发": "已验候选待最终打包与校验；不把旧包作为当前候选",
+    "最新成功HostSHA256": "fae2a189bcd012b2031f0a85eb369b3b1e6991a6961662a54c5499871adcc667",
+    "长路径定位边界": "旧417定位及父目录投影保留；PMM资源相对字段和冻结MME字节还原已由long16闭合287/191案例，不承诺任意长leaf或文件系统",
+    "上一短路径成功HostSHA256": "41c42a36cb633b078aa90b274278b2f24c25582459b32b9c7efcdd5c29d251c4",
+    "最新成功FacadeSHA256": "3ec71290823ffe8e769df71e9778a0622619f25d7e4e82008990dae6512677f1",
+    "投影阶段产品冻结清单": "build/legacy-unicode-path-20261202/ordinary-projection-input/manifest.json",
+    "417定位": {
+      "动态证据": "build/legacy-unicode-path-20261202/ordinary-long-07-control/debug-events.json",
+      "终止调用": "NtTerminateProcess(-1,0xC0000417)",
+      "原字节恢复并保持原控制流": true,
+      "rawStack仅候选": true,
+      "机器字节证据": "build/legacy-unicode-path-20261202/mme-filename-capacity-01/findings.json",
+      "派生EMD拼接容量含NUL": 260,
+      "语义名边界": "_makepath_s式来自机器行为推断，非PDB符号恢复",
+      "已排除表述": "不能写成OnCreateModel最初复制到260字节数组",
+      "深度REAprovider仍不可用": true
+    },
+    "私有父目录投影": {
+      "实现": "只对验证过的8.3父目录投影，完整leaf保持，原生SourcePath保持canonical完整来源",
+      "回调前预检": true,
+      "范围限制": "不保证任意FS/长leaf或所有原始短名祖先；不改变公开API，不放宽历史完整路径匹配",
+      "保存": "State持有owned映射和actual EMM目标（含.emm11），完成回调时恢复canonical对象文本",
+      "备份恢复静态复核": "build/legacy-unicode-path-20261202/saved-path-static-review-02/review.json",
+      "1176与1177阻断已闭": true,
+      "静态复核执行运行": false,
+      "组件证据": "checks-projection-recovery-02全部0；保留backup/temp，受控身份核对及不覆盖新目标，不是通用并发FS事务保证"
+    },
+    "必要PMM保存依赖": {
+      "先后顺序": [
+        "冻结owner相对加载与局部门禁通过",
+        "模型/附件相对保存、UNC共享根与旧PMM/旁车保护通过",
+        "Facade冻结字节路径还原、真实long16和同候选回归通过；完整host suite180秒超时保留"
+      ],
+      "Loader状态": "冻结owner相对加载实现和局部门禁通过。当前完整host通过私有重绘六项断言与16组短读恢复，并完成余下套件。",
+      "保存回退状态": "四项资源门禁与long16真实MME普通闭环通过。当前完整PMM host与核心12组件自然退出0。",
+      "不扩展": [
+        "Original分支",
+        "audio",
+        "video",
+        "其他路径字段"
+      ],
+      "冻结加载基准": "LoadScope解析前持有owner绝对工程目录；BOM-relative资源不受后续CWD/EnvFileName/其他会话影响；过期ticket不借用另一个owner",
+      "missing规则": "显式BOM-relative缺失不回退CWD decoy；人工确认的root mapping和重新定位仍保留",
+      "局部解析证据": {
+        "报告": "build/legacy-unicode-path-20261202/checks-relative-load-01/report.json",
+        "日志": "build/legacy-unicode-path-20261202/checks-relative-load-01/path_resolve_tests/result.log",
+        "检查数": 121,
+        "失败数": 0,
+        "边界": "同报告的完整pmm_input_host子项失败，不能把报告整体写通过"
+      },
+      "独立owner门禁": {
+        "报告": "build/legacy-unicode-path-20261202/checks-relative-anchor-only-01/report.json",
+        "范围": "ExplicitRelativeOwnerCases only",
+        "退出码": 0,
+        "完整host suite被选择": false
+      },
+      "完整host回归": {
+        "记录": "build/pmm-host-timeout-card-20261202/current-01/receipt.json",
+        "汇总": "build/pmm-host-timeout-card-20261202/verification.json",
+        "核心组件": "build/pmm-host-timeout-card-20261202/core/current-worktree-02/report.json",
+        "范围": "当前工作树完整PMM host和legacy-unicode-path核心12组件",
+        "整体通过": true,
+        "fullSuiteComplete": true,
+        "allProjectRegressionsPassed": true,
+        "host自然退出码": 0,
+        "host用时秒": 33.6135354,
+        "host检查数": 75858,
+        "短读组合数": 16,
+        "核心组件自然退出0数量": 12,
+        "等待时限秒": 180,
+        "旧EXE重跑": "同一旧EXE两轮均自然退出0，未复现超时。旧轮缺少超时瞬间的线程栈，起因未确定。",
+        "冻结切面": "逐文件核对原26个头文件及14项服务，当前27头文件与15项服务包含原切面"
+      },
+      "历史完整host超时": {
+        "记录": "build/legacy-unicode-path-20261202/checks-relative-save-02/pmm-host-timeout.json",
+        "整体通过": false,
+        "fullSuiteComplete": false,
+        "allProjectRegressionsPassed": false,
+        "私有显示不激活": true,
+        "GetUpdate变化": [
+          1,
+          0
+        ],
+        "原SCROLLINFO通过项": 6,
+        "超时秒": 180,
+        "最后日志阶段": "真实V1/V2短读恢复、bounded retry与isolation后段。落盘旁车证明其后已执行16组恢复并重开V1，超时瞬间的调用未知。",
+        "运行baseline已建立": false,
+        "旧报告": "checks-relative-save-01缺region及此前full失败全部保留",
+        "本批必要字段门禁": false,
+        "门禁边界": "该轮达到180秒时限，历史收据保留allProjectRegressionsPassed=false"
+      },
+      "保存设计": {
+        "原绝对字段编码优先": true,
+        "回退触发": "仅非Original模型/附件绝对字段编码失败",
+        "基准": "实际saveTarget.parent，不使用CWD/旧EnvFileName/临时目录",
+        "候选编码": "严格BOM UTF8 project-relative；BOM+UTF8总载荷<=255字节，另保留NUL",
+        "修改内存源路径": false,
+        "移动资源": false,
+        "媒体字段": "仍使用原编码和容量，不扩展",
+        "needsNewPmm": "仍选择0003，不代表原版MMD兼容",
+        "落地边界": "ordinary-volume-input已有新冻结产品与short09通过；long14及同候选父字段/附件回归尚待报告，不继承旧候选通过",
+        "UNC卷规则": "现成严格Parse共享根，含同服务器不同share的杀旧bug负例"
+      },
+      "历史paint失败": {
+        "报告": "build/legacy-unicode-path-20261202/checks-relative-load-private-02/report.json",
+        "实际host退出码": 1,
+        "整体通过": false,
+        "停止点": "已有paint/SCROLLINFO断言",
+        "运行baseline已建立": false,
+        "调查": "build/legacy-unicode-path-20261202/relative-load-paint-static-review-01/review.json",
+        "后续": "核查有效绘制update region/断言条件，保留旧false；不能以静态HEAD一致豁免运行检查"
+      },
+      "保存局部门禁": {
+        "报告": "build/legacy-unicode-path-20261202/checks-relative-save-02/report.json",
+        "四项符合预期": true,
+        "实际退出码": [
+          0,
+          87,
+          0,
+          0
+        ],
+        "预期退出码": [
+          0,
+          87,
+          0,
+          0
+        ],
+        "范围": [
+          "纯codec含严格UNC负例",
+          "拒绝输入桌面Default",
+          "冻结owner",
+          "真实长模型+X附件SaveCopy不同父/CWD重开/保护旧PMM和sidecar"
+        ],
+        "不能替代": "真实MME完整长路径和完整项目回归"
+      }
+    },
+    "上一投影阶段HostSHA256": "8c892238db8c8f33318ad1b98f151d37f2bb020d25fcb5a911e12673c6fc7bd8",
+    "当前保存候选清单": "build/legacy-unicode-path-20261202/ordinary-frozen-input/manifest.json",
+    "allProjectRegressionsPassed": true,
+    "已完成保存通知观察器": {
+      "证据": "build/legacy-unicode-path-20261202/completed-save-notice-check-02/report.json",
+      "fake通过数": 10,
+      "接受条件": [
+        "精确同PID/TID/ownerMain的可见MMS提示",
+        "精确已保存且未生成兼容副本的信息",
+        "唯一可见且启用的确定按钮ID1或ID2，无其他动作",
+        "实际PMM0003路径字段严格解码并从工程目录重构到原fixture"
+      ],
+      "错误与其他动作仍拒绝": true,
+      "不能替代": "产品通过另由long16完整运行证明，fake助手不独立充当产品证据"
+    },
+    "冻结保存接线": {
+      "入口": "MMDFacade.dll!MMSCaptureMmeAssignments",
+      "公开SDK变化": false,
+      "映射固定点": "同步writer前",
+      "输出": "16MiB内owned canonical bytes，单次opaque sink",
+      "原临时EMM修改": false,
+      "原MME DLL修改": false,
+      "门禁": [
+        "包含empty场景的owner-thread",
+        "原CanCapture前后门禁",
+        "同线程重入E_PENDING",
+        "writer非S_OK不发布",
+        "file identity/regular/no-reparse/EOF",
+        "失败宿主输出不变"
+      ],
+      "仍由宿主负责": "专有临时目录和CaptureAdmission场景/历史身份校验"
+    }
+  },
+  "Facade原生名称": {
+    "批次": "facade-native-names-20261202",
+    "所属需求": [
+      "FACADE-RETIRE-01",
+      "MME-01",
+      "EDIT-02",
+      "VAL-01"
+    ],
+    "状态": "限定原生名称、Facade投影及真实烘焙额外材质通过；旧MME非ACP模型路径P0未修，完整目标未完成",
+    "SDK": {
+      "服务": "mms.scene",
+      "版本": "当前唯一1.0",
+      "完整表字节": 96,
+      "readName偏移": 88,
+      "请求字节": 64,
+      "描述字节": 32,
+      "文本": "调用者拥有的动态UTF8，载荷最多1MiB且长度不含末尾NUL；失败保持描述及缓冲区不变",
+      "身份边界": "OBJECT与源骨骼/表情/材质返回稳定ID；RENDER_MATERIAL仅为当前顺序，元素ID为空且拒绝非零expectedElement",
+      "sceneEdit完整表字节": 72
+    },
+    "迁移": [
+      "旧EXE MMSGetModelNameW与旧typedef/alias名称枚举退休；display_names.h仅包含scene.h",
+      "Facade使用公开readName并持有宽字符投影；DXFX12 assignment_window.cpp改用LiveObject.id及源material.id，不再经low32名称入口",
+      "按需准备身份元数据，无须caller先describe；不获取scene snapshot或几何，允许文本分配，不保证O(1)或零分配"
+    ],
+    "CPU与构建": {
+      "八项退出码均0": "build/facade-native-names-20261202/checks-01/report.json",
+      "scene契约通过项": 326,
+      "名称fake公开服务桥通过项": 230,
+      "名称fake证据": "build/facade-native-names-20261202/facade-name-01/report.json",
+      "其他回归": "host-live、EffectAPI、SceneRouter通过；Facade生命周期273、宿主桥149、附件966、父字段codec3050。host-live日志无数值计数",
+      "五下游与两smoke": "build/facade-native-names-20261202/downstream/downstream-gate-summary.json",
+      "范围": "MMV不消费scene表；PPF仅C++并复用既有Rust桥；仅physics_backend bit11声明差异，不等于并行物理运行能力验收"
+    },
+    "普通名称验收": {
+      "报告": "build/facade-native-names-20261202/ordinary-names-06/report.json",
+      "整体通过": true,
+      "正常退出": true,
+      "退出码": 0,
+      "条件": "真实原版MME、manifestless、非输入桌面，无独立MMHack/MMDPlugin DLL，无NativePoseTestBinding，不获取scene snapshot",
+      "阶段": [
+        0,
+        1,
+        2,
+        3,
+        2,
+        3,
+        4,
+        5
+      ],
+      "累计断言": 3210,
+      "计数说明": "包含等待重试，不代表3210个独立功能",
+      "模型代次": [
+        1,
+        3,
+        5,
+        6,
+        7
+      ],
+      "模型与7具名元素ID保留": true,
+      "真实生成材质": "公开工程codec生成新PMM及实际Ogawa旁车，再ordinaryFileOpen；源3材质以外产生baked:3，MATERIAL3拒绝，RENDER3主/备/UI×RAW/DISPLAY与Facade GetMaterialName通过，非fakeproxy",
+      "仅文件名变为ASCII": "names-fixture.pmx",
+      "完整PMX字节一致回执": "build/facade-native-names-20261202/filename-scope-receipt.json"
+    },
+    "父字段普通回归": {
+      "报告": "build/facade-native-names-20261202/ordinary-parent-01/report.json",
+      "九用例全部通过": true,
+      "各宿主退出码": 0,
+      "删除恢复交错": true,
+      "限制": "保留上一批父字段证据；follow_model/follow_bone继续部分实现，不扩大任意raw写回或跨保存完整键字节比较范围"
+    },
+    "保留失败": [
+      "ordinary-names-02/03：旧narrow guard导致真实名称阶段失败，整体false且未正常退出",
+      "ordinary-names-04：名称阶段已通过，但旧MME传统导入无可用Undo import；未由本批修复",
+      "ordinary-names-05：非ACP中文/emoji模型文件名下名称通过，历史capture对象路径mismatch拒绝删除；不是UI helper问题，P0未修。06仅更改文件名，全部Unicode/emoji长空名PMX载荷及断言保留"
+    ],
+    "未修路径机制边界": "窄路径转码仅为源码推断；旧scratch已回收，未观察当时实际空输出；不宣称修复或支持旧MME非ACP模型文件名，也不回退已验收Unicode效果文件的独立证据",
+    "未完成": [
+      "自动翻译字典普通验收及未受控raw重排",
+      "原始名称字段、指针布局及完整参考头兼容",
+      "Facade自有唯一alias发行、完整虚拟backing、资源隔离和O(1)版本底座",
+      "全部插件及整个目标完成"
+    ],
+    "覆盖状态提升": [],
+    "覆盖状态和计数不变": true,
+    "总目标完成": false,
+    "说明": "docs/abi/facade-native-names.md",
+    "最终汇总": "build/facade-native-names-20261202/verification.json",
+    "候选包计划": "build/packages/MMS-ABI-20261202-native-names-win64.zip；生成和分发以最终汇总实际记录为准，未预填SHA"
+  },
+  "Facade附件暖缓存P0": {
+    "批次": "facade-attachment-cohort-20261201",
+    "状态": "限定读取缺陷修复通过，完整唯一alias和虚拟投影仍未完成",
+    "SDK变更": false,
+    "CPU通过项": 966,
+    "原OOM恢复点": 19,
+    "aliasOnly无重建恢复点": 15,
+    "普通MME真实用例": 9,
+    "覆盖状态提升": [],
+    "说明": "docs/abi/facade-attachment-cohort.md",
+    "证据": "build/facade-attachment-cohort-20261201/verification.json",
+    "总目标完成": false
+  },
+  "Facade受控父绑定写回": {
+    "批次": "facade-parent-write-20261201",
+    "状态": "限定受控父字段本批验收与候选分发完成，完整目标未完成",
+    "SDK": {
+      "服务": "mms.scene.edit",
+      "版本": "当前唯一1.0",
+      "完整表字节": 72,
+      "setAccessoryAttachments偏移": 56,
+      "readEditSource偏移": 64,
+      "批头字节": 32,
+      "来源记录字节": 24,
+      "来源约束": "普通native command/task使用source=0；非零句柄仅为宿主内部桥借用当前受控命令的来源，不放宽Manager真实调用来源门禁"
+    },
+    "CPU证据": [
+      {
+        "范围": "原生父关系批次组件机制",
+        "通过项": 513,
+        "日志": "build/facade-parent-write-20261201/batch-component.log"
+      },
+      {
+        "范围": "真实Manager内部桥与调用来源",
+        "通过项": 375,
+        "日志": "build/facade-parent-write-20261201/source-manager.log"
+      },
+      {
+        "范围": "Facade编解码和生命周期，fake公开服务，不代替真实Manager来源",
+        "通过项": 3050,
+        "日志": "build/facade-parent-write-20261201/parent-codec.log"
+      },
+      {
+        "范围": "普通Initialize/AttachInternalPlugin/LegacySession到Facade/Manager/core来源链单元",
+        "通过项": 932,
+        "退出码": 0,
+        "使用NativePoseTestBinding": false,
+        "证据": "build/facade-parent-write-20261201/host-source.json",
+        "日志": "build/facade-parent-write-20261201/host-source.log"
+      },
+      {
+        "范围": "既有完整父绑定历史回归",
+        "通过项": 6690,
+        "日志": "build/facade-parent-write-20261201/parent-full.log"
+      },
+      {
+        "范围": "既有普通父绑定历史回归",
+        "通过项": 128,
+        "日志": "build/facade-parent-write-20261201/parent-ordinary.log"
+      }
+    ],
+    "真实正例": {
+      "报告": "build/facade-parent-write-20261201/real-positive-03/report.json",
+      "实际19步记录": "build/facade-parent-write-20261201/real-positive-03/bootstrap/report.json",
+      "早期正例": "build/facade-parent-write-20261201/real-positive-02/report.json",
+      "报告整体通过": true,
+      "全部请求用例通过": true,
+      "输入文件不变": true,
+      "正常退出码": 0,
+      "范围": "双附件owned回调一次原生batch/单历史节点、普通400/401、NoOp保Redo、recordAdjustments=false、SaveAs/Open、原版MME与同帧普通GetParent一致",
+      "同场景登记键精确比较": true,
+      "跨保存重载完整键载荷比较": false,
+      "当前legacy来源模型删除恢复交错已验收": true,
+      "删除恢复范围": "实际437删除、400恢复、400旧batch撤销、401旧batch重做、401重做删除、400再次恢复；父与骨稳定ID、完整child引用保留，model generation 8→12→14",
+      "恢复键比较": "保留两附件5/1条原键证据，只在期望副本中替换精确等于旧父ref的字段为已验证的新父ref，其余全部字节相同；不重checkpoint/K/seek，原NoOp继续全memcmp"
+    },
+    "真实负例证据": [
+      {
+        "报告": "build/facade-parent-write-20261201/real-negative-01/report.json",
+        "报告整体通过": false,
+        "采用的逐项通过用例": [
+          "invalid_bone",
+          "invalid_parent",
+          "mixed_camera",
+          "mixed_pose",
+          "mixed_pointer"
+        ],
+        "限制": "仅前五项individual passed作为证据；该轮unowned失败，未完成全部请求，不将此报告改写为整体通过"
+      },
+      {
+        "报告": "build/facade-parent-write-20261201/real-negative-03/report.json",
+        "报告整体通过": true,
+        "采用的逐项通过用例": [
+          "unowned",
+          "throw",
+          "unhandled"
+        ],
+        "限制": "报告只覆盖后三项及准备步骤；最终精确矩阵待汇总"
+      }
+    ],
+    "下游": {
+      "构建": "path_tracing、DXFX12、PhysX-MMS、PPF-Bone、MMV4MMS五类通过；patch4mms随本批宿主构建",
+      "构建日志": "build/facade-parent-write-20261201/build-final.log",
+      "独立记录目录": "build/facade-parent-write-20261201/downstream/logs",
+      "smoke": "PhysX-MMS与PPF-Bone通过；不代表全部物理后端或下游setter实际运行验收"
+    },
+    "字段状态": {
+      "mmp::MMDAccessoryData.follow_model": "部分实现",
+      "mmp::MMDAccessoryData.follow_bone": "部分实现"
+    },
+    "覆盖状态提升": [],
+    "限制": [
+      "1216字节图像和旧slot仅为Facade私有transport，SDK中只有稳定引用；非父字段、指针或混合写回仍整批拒绝",
+      "READABLE不代表WRITABLE，两者都不替代真实UI command/task的Origin授权",
+      "当前legacy来源的真实模型删除恢复交错有real-positive-03独立证据，不借用前56字节单项批次的旧证据；跨generation比较只刷新精确已验证的父引用，不能表述为原始键字节全同",
+      "普通初始化来源链932项不等于实际普通最终admission失效注入；513组件机制测试与其分开记录",
+      "完整跨保存键载荷、全部字段、原版外部客户端及完整第三方插件兼容仍未完成"
+    ],
+    "总目标完成": false,
+    "最终汇总": "build/facade-parent-write-20261201/verification.json",
+    "分发包状态": "候选包build/packages/MMS-ABI-20261201-facade-parent-write-win64.zip；SHA见旁置.sha256与本批verification.json",
+    "说明": "docs/abi/facade-parent-write.md"
+  },
+  "Facade原生客户端": {
+    "需求": "FACADE-NATIVE-FLAGS-01",
+    "范围": "同一已加载 Facade DLL 经标准原生生命周期查询 mms.scene 1.0，并投影 11 个只读编辑器开关；其他旧镜像字段与外部客户端发现仍未完成。",
+    "SDK变更": false,
+    "覆盖状态提升": [],
+    "证据": "build/facade-native-flags-20261201/verification.json",
+    "普通运行": "真实 MME 冷热启动各 22 次开关翻转及初值，独立原生读者与参考头 getter 相等，正常退出。",
+    "分发包": "build/packages/MMS-ABI-20261201-native-facade-win64.zip",
+    "SHA256": "1e209b5928e55b4cfe51ffd86f14201d5b7fadf3ba7ed30a7763f2a3ad3b2c5c"
+  },
   "范围": "以 refs/mmd_plugin.h 的全部声明、数据字段、固定地址入口、虚函数、工厂及可选 D3DX Hook 为契约；包含读取、受控写回、生命周期和撤销重做。",
   "本轮完成": [
     "建立全部预处理分支的逐声明清单，附引用行号、原文、签名和状态；未实现项不计为适配完成。",
@@ -69,7 +943,7 @@
       "sha256": "95677cc0c2dd2e951af08358c13bef9f3f1603a6f504625471c788d467cdc14e"
     }
   ],
-  "已有补丁包": "build/modern/Release/MMS-AINakawari-compat-20261117.zip 保留，属于此前 AINakawari 部分适配版；未将本轮改动重新打包或称为完整头文件兼容版。",
+  "已有补丁包": "2026-12-01 已从活动分发路径撤下三个 AINakawari 私有特判 ZIP 与校验文件。原始字节保存在 .local/recovery/ainakawari-private-20261201，并通过独立目录精确恢复验证；历史报告保留。",
   "复现清单命令": "python tools/audit_mmd_plugin_contract.py D:/MMD-Next/refs/mmd_plugin.h --deps build/legacy-memory-contract/audit-deps --status docs/abi/mmd-plugin-status.json --output docs/abi/mmd-plugin-coverage.json",
   "依赖": "tree-sitter==0.26.1，tree-sitter-cpp==0.23.4（本地审计工具，不是 MMS 运行时依赖）",
   "后续进展": [
@@ -1999,12 +2873,23 @@
       "证据": "build/legacy-effect-worker-20261130/verification.json"
     }
   ],
-  "清单状态更新日期": "2026-11-30",
-  "当前AINakawari补丁": {
-    "路径": "build/packages/MMS-AINakawari-0.6.0-compat-v1.4.1-20261130-win64.zip",
-    "sha256": "2fec7ba6f8c85f21d790b4eec5fb9d65bae2e18156cf1d5677dbe842b92842da",
-    "来源": "旧记录的v1.4 ZIP当前缺失，从干净上游v0.6.0和保留的适配源码重建v1.4.1，配套本轮冻结宿主；现存早期包保留",
-    "验收": "17项无GUI检查；独立Python禁网的私有桌面实际启动原生面板和Hub，两者正常关闭退出；未执行AI推理",
-    "证据": "build/legacy-effect-worker-20261130/ainakawari-verification.json"
+  "清单状态更新日期": "2026-12-02",
+  "AINakawari分发策略": {
+    "状态": "仅保留语言解限最小补丁；旧私有适配与旧特判包退役",
+    "当前包": "build/packages/MMD-AINakawari-language-only-20261201.zip",
+    "sha256": "58e8bdb1c65757b7a73702ebb0f374216023c4a9acaeb93e5c7a2a4e00b522f0",
+    "改动": "只删除原安装器和 BoneMemory 初始化中的两处日版 EXE 指纹拒绝语句；DLL、窗口枚举、布局、Hub、轨道选择、宿主与其他哈希不变",
+    "验收": "9 项文件事务测试、3 项通用快照契约；包内工具以原发行 Python 完成只改两文件和精确还原；真实 MME 冷热启动、回调及快照释放通过",
+    "限制": "原版 AINakawari 外部 Python 对 MMS 的进程发现、固定主模块根地址、菜单和 UI 自动化仍需通用 Facade 契约；本批未运行完整动作或 AI 推理，也未宣称清除所有其他插件的专用分支",
+    "证据": "build/ainakawari-retirement-20261201/verification.json",
+    "恢复": ".local/recovery/ainakawari-private-20261201/restore_originals.py（默认仅检查；--apply 才恢复归档原件）",
+    "已退役私有补丁历史": {
+      "路径": "build/packages/MMS-AINakawari-0.6.0-compat-v1.4.1-20261130-win64.zip",
+      "sha256": "2fec7ba6f8c85f21d790b4eec5fb9d65bae2e18156cf1d5677dbe842b92842da",
+      "来源": "旧记录的v1.4 ZIP当前缺失，从干净上游v0.6.0和保留的适配源码重建v1.4.1，配套本轮冻结宿主；现存早期包保留",
+      "验收": "17项无GUI检查；独立Python禁网的私有桌面实际启动原生面板和Hub，两者正常关闭退出；未执行AI推理",
+      "证据": "build/legacy-effect-worker-20261130/ainakawari-verification.json"
+    },
+    "接口覆盖状态": "本批无原生 ABI 字段调整，mmd_plugin.h 字段覆盖状态不升格，完整总目标仍进行中"
   }
 }

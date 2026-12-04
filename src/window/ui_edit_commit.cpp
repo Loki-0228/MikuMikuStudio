@@ -243,9 +243,8 @@ void ComposeEulerToBone(MMDApp* app, unsigned char* model, int sel) {
 }
 
 #if !MMD_ORIGINAL_PROFILE
-// This route is enabled only by an explicit internal app/history binding.
-// Preparation and publication never call PushBoneEditUndo or window functions.
-MmsResult ApplyBoundPoseNumber(MMDApp& app,plugins::SharedHistory& history,int kind,int axis,float value,bool& changed) {
+MmsResult ApplyBoundPoseNumber(MMDApp& app,plugins::SharedHistory& history,int kind,int axis,float value,
+    plugins::NativePoseScope& scope, bool& changed) {
     changed=false;
     return plugins::Boundary([&]() -> MmsResult {
         if(app.SelectedModelSlot()>=kModelSlotCount||app.PlaybackActive()||app.FrameStepPlayback()||
@@ -255,11 +254,14 @@ MmsResult ApplyBoundPoseNumber(MMDApp& app,plugins::SharedHistory& history,int k
         auto& native=*mdl::Mdl(model);const int selected=native.selectedBone;
         if(!native.boneTable||!native.bonePhysicsState||selected<0||std::uint32_t(selected)>=native.boneCount)return MMS_E_NOT_READY;
         auto& bone=native.boneTable[selected];float position=0,rotation[4]{};
+        const bool takeover = app.PlaybackPhysicsMode() == 3 && bone.hasRigidBody && !native.bonePhysicsState[selected];
         if(kind==0) {
             position=value;
             if(!std::isfinite(position))return MMS_E_ARGUMENT;
-            if(position==bone.trans[axis])return MMS_OK;
+            if(!takeover && position==bone.trans[axis])return MMS_OK;
         } else if(kind==1) {
+            const std::array<float, 3> displayed{app.state.eulerX, app.state.eulerY, app.state.eulerZ};
+            if (!takeover && displayed[axis] == value) return MMS_OK;
             const auto order = bone_euler::Get(model, selected);
             if (order != bone_euler::kDefault) {
                 std::array<float, 3> angles{app.state.eulerX, app.state.eulerY, app.state.eulerZ};
@@ -277,7 +279,7 @@ MmsResult ApplyBoundPoseNumber(MMDApp& app,plugins::SharedHistory& history,int k
             api.rotY(&temporary,y);api.multiply(&target,&target,&temporary);api.quatFromMatrix(rotation,&target);
             }
             for(float component:rotation)if(!std::isfinite(component))return MMS_E_ARGUMENT;
-            if(!std::memcmp(rotation,bone.rotQuat,sizeof(rotation)))return MMS_OK;
+            if(!takeover && !std::memcmp(rotation,bone.rotQuat,sizeof(rotation)))return MMS_OK;
         } else {
             if(value<=0||!bone_scale::Enabled(&app))return MMS_E_ARGUMENT;
             float current[3]{};
@@ -287,8 +289,7 @@ MmsResult ApplyBoundPoseNumber(MMDApp& app,plugins::SharedHistory& history,int k
             // before the capture; subsequent Load calls only reuse it.
             d3dx::Get().Load();
         }
-        plugins::NativePoseScope scope;
-        if(auto result=scope.Begin(app,history,app.SelectedModelSlot(),kind==0?"Bone position":kind==1?"Bone rotation":"Bone scale"))return result;
+        if(auto result=scope.BeginBoneCommand(app,history,kind==0?"Bone position":kind==1?"Bone rotation":"Bone scale"))return result;
         if(kind==0)bone.trans[axis]=position;
         else if(kind==1)std::memcpy(bone.rotQuat,rotation,sizeof(rotation));
         else if(!SetSelectedBoneScaleAxis(&app,axis,value))return MMS_E_ARGUMENT;
@@ -479,7 +480,7 @@ bool CommitBoundFovNumber(MMDApp* app, HWND edit) {
     plugins::RefreshBoundGlobalReadout(*app); return true;
 }
 bool CommitBoundPoseNumber(MMDApp* app,HWND edit,HWND base) {
-    auto* history=plugins::BoundNativePoseHistory(app);
+    auto* history=plugins::BoneCommandHistory(app);
     int kind=-1,axis=-1;
     if(!history||app->CameraMode()||!FindPoseNumber(edit,base,kind,axis))return false;
     // A readout is rounded for display. Focus changes must not write that
@@ -491,13 +492,14 @@ bool CommitBoundPoseNumber(MMDApp* app,HWND edit,HWND base) {
     const bool consumed=end&&end!=text;
     while(end&&std::isspace(static_cast<unsigned char>(*end)))++end;
     bool changed=false;
+    plugins::NativePoseScope scope;
     MmsResult result=MMS_E_ARGUMENT;
     if(consumed&&!*end&&GetWindowTextLengthA(edit)<sizeof(text)&&std::isfinite(parsed)&&std::isfinite(static_cast<float>(parsed)))
-        result=ApplyBoundPoseNumber(*app,*history,kind,axis,static_cast<float>(parsed),changed);
+        result=ApplyBoundPoseNumber(*app,*history,kind,axis,static_cast<float>(parsed),scope,changed);
     // The scope is now finished and its journal lock has been released. Only
     // successful edits publish dirty/UI state; errors leave the old ring alone.
     if(result==MMS_OK&&changed) {
-        plugins::PublishBoundPoseEdit(*app,*history);
+        scope.PublishBoneCommand(*app,*history);
         return true;
     }
     plugins::RefreshBoundPoseReadout(*app);
@@ -961,6 +963,18 @@ LRESULT CALLBACK EditSubclassProc(HWND hWnd, UINT Msg, WPARAM wParam,
         const bool hasDraft = boneReadoutDraft && boneReadoutDraft->field == hWnd;
         const bool batchDraft = hasDraft && (!boneReadoutDraft->selection.empty() ||
                                              !boneReadoutDraft->selectionCaptured);
+        if (Msg == WM_LBUTTONDBLCLK && !batch && !batchDraft && !app->CameraMode() &&
+            plugins::BoneCommandHistory(app) && (FindPoseNumber(hWnd, base, kind, axis) ||
+            (rotation_edit::QuaternionInput() && controlId == panel::kReadoutDistEdit))) {
+            if (DiscardStaleBoneReadout(*app, hWnd)) return 0;
+            if (controlId == panel::kReadoutDistEdit) { kind = 1; axis = 3; }
+            const auto source = app->FloatingWindow() ? plugins::NativePoseAxisSource::FloatingWindow :
+                plugins::NativePoseAxisSource::MainWindow;
+            if (kind != 1 || !rotation_edit::ResetComponent(app, axis))
+                plugins::TryResetBoundPoseAxis(app, static_cast<plugins::NativePoseAxisKind>(kind), axis, source);
+            if (g_Block == app && GetFocus() == hWnd) BeginBoneReadoutDraft(*app, hWnd, controlId);
+            return 0;
+        }
         if (batch || batchDraft) {
             if (Msg == WM_CHAR) return 0;
             if (Msg == WM_KEYDOWN) {
@@ -1008,8 +1022,8 @@ LRESULT CALLBACK EditSubclassProc(HWND hWnd, UINT Msg, WPARAM wParam,
 #if !MMD_ORIGINAL_PROFILE
         HWND base=app->FloatingWindow()?app->FloatingWindow():app->MainWindow();
         int kind=-1,axis=-1;
-        boundPose=plugins::BoundNativePoseHistory(app) && (app->CameraMode() ?
-            FindCameraNumber(hWnd,base)>=0 : FindPoseNumber(hWnd,base,kind,axis) ||
+        boundPose=app->CameraMode() ? plugins::BoundNativePoseHistory(app) && FindCameraNumber(hWnd,base)>=0 :
+            plugins::BoneCommandHistory(app) && (FindPoseNumber(hWnd,base,kind,axis) ||
             (rotation_edit::QuaternionInput() && hWnd == GetDlgItem(base, panel::kReadoutDistEdit)));
         boundPose = boundPose || (plugins::BoundNativePoseHistory(app) && FindLightNumber(app,hWnd)>=0);
         boundPose = boundPose || (plugins::BoundNativePoseHistory(app) && IsFovNumber(app,hWnd));

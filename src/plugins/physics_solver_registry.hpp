@@ -61,6 +61,7 @@ MmsResult ApplyEngineSettings(MmsHandle, std::string_view json) noexcept;
 bool WantsMeshHulls(MmsHandle) noexcept;
 bool IsRegistered(MmsHandle) noexcept;
 bool SupportsOfflineBake(MmsHandle) noexcept;
+bool OfflineBakeOnly(MmsHandle) noexcept;
 bool HasStatelessSoftSolver() noexcept;
 bool HasWorldSoftSolver() noexcept;
 bool HasWorldSoftSolver(MmsHandle) noexcept;

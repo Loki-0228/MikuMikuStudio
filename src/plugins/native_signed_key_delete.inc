@@ -44,6 +44,9 @@ struct Change final:HistoryChange,std::enable_shared_from_this<Change> {
             (bound || (legacy_undo::Matches(*mdl::Mdl(pluginModel), pluginUndoCursor) &&
                        negative_frames::LegacyHistoryCursor(app) == legacyNegativeCursor));
     }
+    bool MatchesCurrentTimeline() const noexcept override {
+        return app.SceneGeneration() == scene && history.NativeEpoch() == epoch && PluginTimelineCurrent();
+    }
     bool Current() const noexcept {
         if (app.SceneGeneration() != scene || history.NativeEpoch() != epoch) return false;
         if (ordinaryCamera || pluginModel) {

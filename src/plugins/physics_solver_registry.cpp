@@ -225,7 +225,12 @@ bool IsRegistered(MmsHandle handle) noexcept {
 bool SupportsOfflineBake(MmsHandle handle) noexcept {
     const auto found = registrations.find(handle);
     return found != registrations.end() &&
-        (found->second->capabilities & MMS_PHYSICS_CAP_OFFLINE_BAKE) != 0;
+        (found->second->capabilities & (MMS_PHYSICS_CAP_OFFLINE_BAKE | MMS_PHYSICS_CAP_OFFLINE_BAKE_ONLY)) != 0;
+}
+bool OfflineBakeOnly(MmsHandle handle) noexcept {
+    const auto found = registrations.find(handle);
+    return found != registrations.end() &&
+        (found->second->capabilities & MMS_PHYSICS_CAP_OFFLINE_BAKE_ONLY) != 0;
 }
 std::vector<SolverChoice> Choices() {
     std::vector<SolverChoice> choices;
@@ -239,7 +244,7 @@ std::vector<SolverChoice> BakeChoices() {
     choices.reserve(registrations.size());
     for (const auto& [handle, registration] : registrations)
         if (!registration->name.empty() &&
-            (registration->capabilities & MMS_PHYSICS_CAP_OFFLINE_BAKE) != 0)
+            (registration->capabilities & (MMS_PHYSICS_CAP_OFFLINE_BAKE | MMS_PHYSICS_CAP_OFFLINE_BAKE_ONLY)) != 0)
             choices.push_back({handle, registration->name});
     return choices;
 }

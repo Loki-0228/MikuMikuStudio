@@ -154,9 +154,593 @@ static void SceneEditorFlagChecks() {
     CHECK(reads == 3 && std::memcmp(&flags, &marker, sizeof(flags)) == 0 && snapshots == 0);
 }
 
+static void SceneLiveAccessChecks() {
+    const MmsObjectRef modelA{{71, 81}, 2}, modelB{{72, 82}, 3}, accessory{{73, 83}, 4};
+    const MmsId boneA{91, 101}, boneB{92, 102};
+    MmsSceneLiveObjectV1 models[]{{Header<MmsSceneLiveObjectV1>(), modelA, MMS_OBJECT_MODEL, 2},
+                                {Header<MmsSceneLiveObjectV1>(), modelB, MMS_OBJECT_MODEL, 7}};
+    MmsSceneLiveObjectV1 accessories[]{{Header<MmsSceneLiveObjectV1>(), accessory, MMS_OBJECT_ACCESSORY, 0}};
+    SceneClient client;
+    uint64_t revision = 44;
+    uint32_t modelCount = 2;
+    bool prepared = false, bound = true, throwDescribe = false, throwRead = false, throwAttachment = false;
+    bool stopDuringDescribe = false, unbindDuringAttachment = false;
+    unsigned snapshots = 0, descriptions = 0, reads = 0, attachments = 0, malformed = 0, describeFault = 0;
+    MmsResult describeResult = MMS_OK, readResult = MMS_OK, attachmentResult = MMS_OK;
+    MmsObjectRef parent = modelA;
+    MmsId parentBone = boneA;
+    uint32_t parentIndex = 0;
+    SceneStore::Capture capture = [&](const auto&, auto&) { ++snapshots; return MMS_E_FAILED; };
+    SceneLiveAccess live;
+    live.describe = [&](MmsSceneObjectListV1& out) {
+        ++descriptions;
+        out = {Header<MmsSceneObjectListV1>(), revision, modelCount, 1};
+        if (describeFault == 1) out.revision = 0;
+        if (describeFault == 2) out.h.minor = 1;
+        if (throwDescribe) throw std::runtime_error("live describe failure");
+        if (stopDuringDescribe) client.stopping = true;
+        if (describeResult == MMS_OK) prepared = true;
+        return describeResult;
+    };
+    live.read = [&](uint64_t wanted, uint32_t kind, uint32_t first, uint32_t count, MmsSceneLiveObjectV1* out) {
+        ++reads;
+        if (throwRead) throw std::runtime_error("live range failure before publication");
+        if (readResult != MMS_OK) return readResult;
+        if (!prepared) return MMS_E_NOT_READY;
+        if (wanted != revision) return MMS_E_STALE;
+        const auto available = kind == MMS_OBJECT_MODEL ? modelCount : 1u;
+        if (first > available || count > available - first) return MMS_E_ARGUMENT;
+        const auto* source = kind == MMS_OBJECT_MODEL ? models : accessories;
+        if (count) std::memcpy(out, source + first, count * sizeof(*out));
+        return MMS_OK;
+    };
+    live.attachment = [&](MmsObjectRef wanted, MmsSceneAttachmentV1& out) {
+        ++attachments;
+        if (throwAttachment) throw std::runtime_error("live attachment failure");
+        if (!prepared) return MMS_E_NOT_READY;
+        if (!Same(wanted.id, accessory.id)) return MMS_E_NOT_FOUND;
+        if (!Same(wanted, accessory)) return MMS_E_STALE;
+        out = {Header<MmsSceneAttachmentV1>(), {}, {}, UINT32_MAX, 0};
+        if (bound) { out.parentObject = parent; out.parentBone = parentBone; out.parentBoneIndex = parentIndex; }
+        if (malformed == 1) out.h.minor = 1;
+        if (malformed == 2) out.reserved = 1;
+        if (malformed == 3) out.parentObject.generation = 0;
+        if (malformed == 4) out.parentBone = {};
+        if (malformed == 5) out.parentBoneIndex = UINT32_MAX;
+        if (malformed == 6) out.parentObject.id = {};
+        if (unbindDuringAttachment) client.store = nullptr;
+        return attachmentResult;
+    };
+
+    SceneStore unsupported(capture);
+    SceneClient unsupportedClient;
+    MmsSceneApiV1 api{};
+    CHECK(unsupported.Api(unsupportedClient, api) == MMS_OK && !api.describeLiveObjects &&
+        !api.readLiveObjects && !api.readAccessoryAttachment);
+    auto incomplete = live;
+    incomplete.attachment = {};
+    SceneStore partial(capture, {}, {}, {}, std::move(incomplete));
+    SceneClient partialClient;
+    CHECK(partial.Api(partialClient, api) == MMS_OK && !api.describeLiveObjects &&
+        !api.readLiveObjects && !api.readAccessoryAttachment);
+
+    SceneStore store(capture, {}, {}, {}, std::move(live));
+    CHECK(store.Api(client, api) == MMS_OK && api.h.size == sizeof(api) && api.h.major == 1 && api.h.minor == 0 &&
+        api.describeLiveObjects && api.readLiveObjects && api.readAccessoryAttachment);
+    MmsSceneLiveObjectV1 rows[3]{};
+    std::memset(rows, 0x6b, sizeof(rows));
+    unsigned char originalRows[sizeof(rows)]; std::memcpy(originalRows, rows, sizeof(rows));
+    CHECK(api.readLiveObjects(api.context, revision, MMS_OBJECT_MODEL, 0, 2, rows) == MMS_E_NOT_READY &&
+        std::memcmp(rows, originalRows, sizeof(rows)) == 0);
+    struct ListReply { MmsSceneObjectListV1 value; uint64_t canary; } list{{{sizeof(ListReply), 1, 0}, 902, 903, 904}, 905};
+    CHECK(api.describeLiveObjects(api.context, &list.value) == MMS_OK && list.value.revision == revision &&
+        list.value.models == 2 && list.value.accessories == 1 && list.canary == 905);
+    CHECK(api.readLiveObjects(api.context, revision, MMS_OBJECT_MODEL, 0, 2, rows) == MMS_OK &&
+        std::memcmp(rows, models, sizeof(models)) == 0 &&
+        std::memcmp(reinterpret_cast<unsigned char*>(rows) + sizeof(models), originalRows + sizeof(models), sizeof(rows[2])) == 0);
+    CHECK(api.readLiveObjects(api.context, revision, MMS_OBJECT_ACCESSORY, 0, 1, rows) == MMS_OK &&
+        std::memcmp(rows, accessories, sizeof(accessories)) == 0);
+    CHECK(api.readLiveObjects(api.context, revision, MMS_OBJECT_MODEL, 2, 0, nullptr) == MMS_OK);
+    CHECK(api.readLiveObjects(api.context, revision, MMS_OBJECT_MODEL, 3, 0, nullptr) == MMS_E_ARGUMENT);
+    const auto readCalls = reads;
+    CHECK(api.readLiveObjects(api.context, 0, MMS_OBJECT_MODEL, 0, 1, rows) == MMS_E_ARGUMENT);
+    CHECK(api.readLiveObjects(api.context, revision, 0, 0, 1, rows) == MMS_E_ARGUMENT);
+    CHECK(api.readLiveObjects(api.context, revision, MMS_OBJECT_MODEL, 0, 1, nullptr) == MMS_E_ARGUMENT);
+    CHECK(api.readLiveObjects(api.context, revision, MMS_OBJECT_MODEL, UINT32_MAX, 1, rows) == MMS_E_ARGUMENT && reads == readCalls);
+    std::memcpy(rows, originalRows, sizeof(rows));
+    CHECK(api.readLiveObjects(api.context, revision, MMS_OBJECT_MODEL, 1, 2, rows) == MMS_E_ARGUMENT &&
+        std::memcmp(rows, originalRows, sizeof(rows)) == 0);
+    CHECK(api.readLiveObjects(api.context, revision - 1, MMS_OBJECT_MODEL, 0, 0, nullptr) == MMS_E_STALE);
+    readResult = MMS_E_BUSY;
+    CHECK(api.readLiveObjects(api.context, revision, MMS_OBJECT_MODEL, 0, 2, rows) == MMS_E_BUSY &&
+        std::memcmp(rows, originalRows, sizeof(rows)) == 0);
+    readResult = MMS_OK; throwRead = true;
+    CHECK(api.readLiveObjects(api.context, revision, MMS_OBJECT_MODEL, 0, 2, rows) == MMS_E_FAILED &&
+        std::memcmp(rows, originalRows, sizeof(rows)) == 0);
+    throwRead = false;
+
+    struct ParentReply { MmsSceneAttachmentV1 value; uint64_t canary; } relation{
+        {{sizeof(ParentReply), 1, 0}, {}, {}, UINT32_MAX, 0}, 991};
+    CHECK(api.readAccessoryAttachment(api.context, accessory, &relation.value) == MMS_OK &&
+        Same(relation.value.parentObject, modelA) && Same(relation.value.parentBone, boneA) &&
+        relation.value.parentBoneIndex == 0 && !relation.value.reserved && relation.canary == 991);
+    // Changing the current host callback input is visible without registering
+    // any motion key, reopening a source or acquiring a scene snapshot.
+    parent = modelB; parentBone = boneB; parentIndex = 6;
+    CHECK(api.readAccessoryAttachment(api.context, accessory, &relation.value) == MMS_OK &&
+        Same(relation.value.parentObject, modelB) && Same(relation.value.parentBone, boneB) &&
+        relation.value.parentBoneIndex == 6 && snapshots == 0 && !store.HasLeases(client));
+    bound = false;
+    CHECK(api.readAccessoryAttachment(api.context, accessory, &relation.value) == MMS_OK &&
+        Empty(relation.value.parentObject.id) && !relation.value.parentObject.generation &&
+        Empty(relation.value.parentBone) && relation.value.parentBoneIndex == UINT32_MAX && relation.canary == 991);
+    bound = true;
+    const auto marker = relation;
+    attachmentResult = MMS_E_NOT_READY;
+    CHECK(api.readAccessoryAttachment(api.context, accessory, &relation.value) == MMS_E_NOT_READY &&
+        std::memcmp(&relation, &marker, sizeof(marker)) == 0);
+    attachmentResult = MMS_OK;
+    for (malformed = 1; malformed <= 6; ++malformed) {
+        CHECK(api.readAccessoryAttachment(api.context, accessory, &relation.value) == MMS_E_FAILED &&
+            std::memcmp(&relation, &marker, sizeof(marker)) == 0);
+    }
+    malformed = 0; throwAttachment = true;
+    CHECK(api.readAccessoryAttachment(api.context, accessory, &relation.value) == MMS_E_FAILED &&
+        std::memcmp(&relation, &marker, sizeof(marker)) == 0);
+    throwAttachment = false;
+    CHECK(api.readAccessoryAttachment(api.context, {accessory.id, accessory.generation + 1}, &relation.value) == MMS_E_STALE);
+    CHECK(api.readAccessoryAttachment(api.context, modelA, &relation.value) == MMS_E_NOT_FOUND);
+    const auto attachmentCalls = attachments;
+    CHECK(api.readAccessoryAttachment(api.context, {}, &relation.value) == MMS_E_ARGUMENT);
+    CHECK(api.readAccessoryAttachment(api.context, {accessory.id, 0}, &relation.value) == MMS_E_ARGUMENT);
+    CHECK(api.readAccessoryAttachment(api.context, accessory, nullptr) == MMS_E_ARGUMENT && attachments == attachmentCalls);
+    CHECK(api.describeLiveObjects(api.context, nullptr) == MMS_E_ARGUMENT);
+
+    for (MmsHeader invalid : {MmsHeader{sizeof(list.value) - 1, 1, 0}, MmsHeader{sizeof(list.value), 2, 0},
+                             MmsHeader{sizeof(list.value), 1, 1}}) {
+        auto rejected = list; rejected.value.h = invalid; const auto before = rejected;
+        CHECK(api.describeLiveObjects(api.context, &rejected.value) == MMS_E_ARGUMENT &&
+            std::memcmp(&rejected, &before, sizeof(before)) == 0);
+        auto badParent = relation;
+        badParent.value.h = {invalid.size == sizeof(list.value) - 1 ? uint32_t(sizeof(relation.value) - 1)
+                                                                  : uint32_t(sizeof(relation.value)),
+                            invalid.major, invalid.minor};
+        const auto oldParent = badParent;
+        CHECK(api.readAccessoryAttachment(api.context, accessory, &badParent.value) == MMS_E_ARGUMENT &&
+            std::memcmp(&badParent, &oldParent, sizeof(oldParent)) == 0);
+    }
+    const auto listMarker = list;
+    describeResult = MMS_E_STALE;
+    CHECK(api.describeLiveObjects(api.context, &list.value) == MMS_E_STALE && std::memcmp(&list, &listMarker, sizeof(list)) == 0);
+    describeResult = MMS_OK; throwDescribe = true;
+    CHECK(api.describeLiveObjects(api.context, &list.value) == MMS_E_FAILED && std::memcmp(&list, &listMarker, sizeof(list)) == 0);
+    throwDescribe = false;
+    for (describeFault = 1; describeFault <= 2; ++describeFault) {
+        CHECK(api.describeLiveObjects(api.context, &list.value) == MMS_E_FAILED &&
+            std::memcmp(&list, &listMarker, sizeof(list)) == 0);
+    }
+    describeFault = 0;
+    modelCount = 1; ++revision;
+    CHECK(api.readLiveObjects(api.context, revision - 1, MMS_OBJECT_MODEL, 0, 1, rows) == MMS_E_STALE &&
+        std::memcmp(rows, originalRows, sizeof(rows)) == 0);
+    CHECK(api.describeLiveObjects(api.context, &list.value) == MMS_OK && list.value.revision == revision && list.value.models == 1);
+
+    const auto finalList = list;
+    const auto finalParent = relation;
+    const auto callsBeforeWorker = descriptions + reads + attachments;
+    MmsResult threadResults[3]{MMS_OK, MMS_OK, MMS_OK};
+    std::thread worker([&] {
+        threadResults[0] = api.describeLiveObjects(api.context, &list.value);
+        threadResults[1] = api.readLiveObjects(api.context, revision, MMS_OBJECT_MODEL, 0, 1, rows);
+        threadResults[2] = api.readAccessoryAttachment(api.context, accessory, &relation.value);
+    });
+    worker.join();
+    CHECK(threadResults[0] == MMS_E_THREAD && threadResults[1] == MMS_E_THREAD && threadResults[2] == MMS_E_THREAD &&
+        descriptions + reads + attachments == callsBeforeWorker);
+    const auto rejectRetired = [&] {
+        CHECK(api.describeLiveObjects(api.context, &list.value) == MMS_E_NOT_READY);
+        CHECK(api.readLiveObjects(api.context, revision, MMS_OBJECT_MODEL, 0, 1, rows) == MMS_E_NOT_READY);
+        CHECK(api.readAccessoryAttachment(api.context, accessory, &relation.value) == MMS_E_NOT_READY);
+        CHECK(std::memcmp(&list, &finalList, sizeof(list)) == 0 && std::memcmp(&relation, &finalParent, sizeof(relation)) == 0 &&
+            std::memcmp(rows, originalRows, sizeof(rows)) == 0);
+    };
+    client.stopping = true; rejectRetired();
+    client.stopping = false; client.store = nullptr; rejectRetired();
+    CHECK(descriptions + reads + attachments == callsBeforeWorker);
+    CHECK(store.Api(client, api) == MMS_OK);
+    stopDuringDescribe = true;
+    CHECK(api.describeLiveObjects(api.context, &list.value) == MMS_E_NOT_READY && std::memcmp(&list, &finalList, sizeof(list)) == 0);
+    stopDuringDescribe = false; client.stopping = false; unbindDuringAttachment = true;
+    CHECK(api.readAccessoryAttachment(api.context, accessory, &relation.value) == MMS_E_NOT_READY &&
+        std::memcmp(&relation, &finalParent, sizeof(relation)) == 0);
+    CHECK(api.describeLiveObjects(nullptr, &list.value) == MMS_E_ARGUMENT &&
+        api.readLiveObjects(nullptr, revision, MMS_OBJECT_MODEL, 0, 1, rows) == MMS_E_ARGUMENT &&
+        api.readAccessoryAttachment(nullptr, accessory, &relation.value) == MMS_E_ARGUMENT);
+    CHECK(snapshots == 0 && !store.HasLeases(client));
+}
+
+static void SceneNameAccessChecks() {
+    const MmsObjectRef object{{301, 401}, 9};
+    const MmsId element{501, 601};
+    SceneClient client;
+    MmsSceneApiV1 api{};
+    unsigned captures = 0, names = 0;
+    unsigned fault = 0;
+    bool stopping = false, unbinding = false, nesting = false;
+    MmsResult providerResult = MMS_OK, nestedResult = MMS_OK;
+    const std::string label = "骨骼材质\xf0\x9f\x8e\xb5";
+    std::string source = label;
+    MmsSceneNameQueryV1 seen{};
+    MmsSceneNameQueryV1* changingQuery = nullptr;
+    const SceneStore::Capture capture = [&](const auto&, auto&) { ++captures; return MMS_E_FAILED; };
+    SceneStore missing(capture);
+    SceneClient missingClient;
+    MmsSceneApiV1 absent{};
+    CHECK(missing.Api(missingClient, absent) == MMS_OK && !absent.readName && !absent.readSourcePath);
+    SceneLiveAccess live;
+    live.name = [&](const MmsSceneNameQueryV1& query, MmsSceneNameInfoV1& info, std::string& text) -> MmsResult {
+        ++names; seen = query;
+        info = {Header<MmsSceneNameInfoV1>(),
+            query.kind == MMS_SCENE_NAME_OBJECT ? object.id :
+                query.kind == MMS_SCENE_NAME_RENDER_MATERIAL ? MmsId{} : element,
+            source.size()};
+        text = source;
+        if (!Same(query.object.id, object.id)) return MMS_E_NOT_FOUND;
+        if (!Same(query.object, object)) return MMS_E_STALE;
+        if (changingQuery) *changingQuery = {};
+        if (nesting) {
+            MmsSceneNameInfoV1 nested{Header<MmsSceneNameInfoV1>(), {91, 92}, 93};
+            const auto before = nested;
+            char bytes[]{'x', 'y', 'z'};
+            nestedResult = api.readName(api.context, &query, &nested, bytes, sizeof(bytes));
+            CHECK(std::memcmp(&nested, &before, sizeof(nested)) == 0 && bytes[0] == 'x' && bytes[2] == 'z');
+        }
+        if (fault == 1) --info.h.size;
+        if (fault == 2) ++info.h.size;
+        if (fault == 3) ++info.h.major;
+        if (fault == 4) ++info.h.minor;
+        if (fault == 5) ++info.utf8Bytes;
+        if (fault == 6) info.element = {};
+        if (fault == 7) info.element = {999, 998};
+        if (fault == 8) { text = "\xc0\xaf"; info.utf8Bytes = text.size(); }
+        if (fault == 9) { text = std::string("a\0b", 3); info.utf8Bytes = text.size(); }
+        if (fault == 10) throw std::runtime_error("name provider failure after staging");
+        if (fault == 11) throw std::bad_alloc();
+        if (stopping) client.stopping = true;
+        if (unbinding) client.store = nullptr;
+        return providerResult;
+    };
+    SceneStore store(capture, {}, {}, {}, std::move(live));
+    CHECK(store.Api(client, api) == MMS_OK && api.readName && !api.describeLiveObjects &&
+        !api.readLiveObjects && !api.readAccessoryAttachment && !api.readSourcePath);
+    MmsSceneNameQueryV1 query{Header<MmsSceneNameQueryV1>(), object, {},
+        MMS_SCENE_NAME_BONE, 0, MMS_SCENE_NAME_PRIMARY, MMS_SCENE_NAME_RAW};
+    const MmsSceneNameInfoV1 marker{Header<MmsSceneNameInfoV1>(), {71, 72}, 73};
+    struct Reply { MmsSceneNameInfoV1 info; uint64_t canary; };
+    struct TextReply { uint64_t before; char bytes[64]; uint64_t after; };
+    const auto makeText = [] {
+        TextReply value{}; value.before = UINT64_C(0x1122334455667788);
+        std::memset(value.bytes, '*', sizeof(value.bytes)); value.after = UINT64_C(0x8877665544332211);
+        return value;
+    };
+    const auto reject = [&](const MmsSceneNameQueryV1& request, MmsResult expected) {
+        Reply reply{marker, UINT64_C(0x99aabbccddeeff00)};
+        const auto before = reply;
+        auto text = makeText(); const auto textBefore = text;
+        CHECK(api.readName(api.context, &request, &reply.info, text.bytes, sizeof(text.bytes)) == expected);
+        CHECK(std::memcmp(&reply, &before, sizeof(reply)) == 0 && std::memcmp(&text, &textBefore, sizeof(text)) == 0);
+    };
+    Reply reply{marker, UINT64_C(0x99aabbccddeeff00)};
+    auto text = makeText();
+    CHECK(api.readName(api.context, &query, &reply.info, nullptr, 0) == MMS_OK &&
+        Same(reply.info.element, element) && reply.info.utf8Bytes == label.size());
+    CHECK(api.readName(api.context, &query, &reply.info, text.bytes, label.size() + 1) == MMS_OK &&
+        std::memcmp(text.bytes, label.c_str(), label.size() + 1) == 0 &&
+        text.bytes[label.size() + 1] == '*' && reply.canary == UINT64_C(0x99aabbccddeeff00));
+    CHECK(text.before == UINT64_C(0x1122334455667788) && text.after == UINT64_C(0x8877665544332211));
+    for (auto kind : {MMS_SCENE_NAME_OBJECT, MMS_SCENE_NAME_BONE, MMS_SCENE_NAME_MORPH,
+                      MMS_SCENE_NAME_MATERIAL, MMS_SCENE_NAME_RENDER_MATERIAL}) {
+        for (auto language : {MMS_SCENE_NAME_PRIMARY, MMS_SCENE_NAME_ALTERNATE, MMS_SCENE_NAME_UI}) {
+            for (auto form : {MMS_SCENE_NAME_RAW, MMS_SCENE_NAME_DISPLAY}) {
+                auto request = query; request.kind = kind; request.language = language; request.form = form;
+                auto info = marker;
+                CHECK(api.readName(api.context, &request, &info, nullptr, 0) == MMS_OK);
+                CHECK(seen.kind == kind && seen.language == language && seen.form == form && Same(seen.object, object));
+                CHECK(kind == MMS_SCENE_NAME_RENDER_MATERIAL ? Empty(info.element) :
+                    Same(info.element, kind == MMS_SCENE_NAME_OBJECT ? object.id : element));
+            }
+        }
+    }
+    auto expected = query; expected.expectedElement = element;
+    auto info = marker;
+    CHECK(api.readName(api.context, &expected, &info, nullptr, 0) == MMS_OK);
+    expected.expectedElement = {1, 2}; reject(expected, MMS_E_STALE);
+    expected.kind = MMS_SCENE_NAME_RENDER_MATERIAL;
+    const auto beforeUnsupported = names;
+    reject(expected, MMS_E_UNSUPPORTED); CHECK(names == beforeUnsupported);
+    expected.kind = MMS_SCENE_NAME_OBJECT; expected.expectedElement = object.id;
+    CHECK(api.readName(api.context, &expected, &info, nullptr, 0) == MMS_OK);
+    expected.expectedElement = element; reject(expected, MMS_E_STALE);
+
+    for (auto invalid : {MmsHeader{sizeof(query)-1, 1, 0}, MmsHeader{sizeof(query)+1, 1, 0},
+                         MmsHeader{sizeof(query), 2, 0}, MmsHeader{sizeof(query), 1, 1}}) {
+        auto bad = query; bad.h = invalid; reject(bad, MMS_E_ARGUMENT);
+    }
+    for (unsigned field = 0; field != 6; ++field) {
+        auto bad = query;
+        if (field == 0) bad.object.id = {};
+        if (field == 1) bad.object.generation = 0;
+        if (field == 2) bad.kind = MMS_SCENE_NAME_RENDER_MATERIAL + 1;
+        if (field == 3) bad.language = MMS_SCENE_NAME_UI + 1;
+        if (field == 4) bad.form = MMS_SCENE_NAME_DISPLAY + 1;
+        if (field == 5) { bad.kind = MMS_SCENE_NAME_OBJECT; bad.index = 1; }
+        reject(bad, MMS_E_ARGUMENT);
+    }
+    for (auto invalid : {MmsHeader{sizeof(info)-1, 1, 0}, MmsHeader{sizeof(info)+1, 1, 0},
+                         MmsHeader{sizeof(info), 2, 0}, MmsHeader{sizeof(info), 1, 1}}) {
+        info = marker; info.h = invalid; const auto before = info;
+        const auto beforeCalls = names;
+        CHECK(api.readName(api.context, &query, &info, nullptr, 0) == MMS_E_ARGUMENT &&
+            std::memcmp(&info, &before, sizeof(info)) == 0 && names == beforeCalls);
+    }
+    for (auto capacity : {uint64_t(0), uint64_t(label.size())}) {
+        reply = {marker, UINT64_C(0x99aabbccddeeff00)}; const auto before = reply;
+        text = makeText(); const auto textBefore = text;
+        CHECK(api.readName(api.context, &query, &reply.info, text.bytes, capacity) == MMS_E_MEMORY &&
+            std::memcmp(&reply, &before, sizeof(reply)) == 0 && std::memcmp(&text, &textBefore, sizeof(text)) == 0);
+    }
+    info = marker; const auto infoBefore = info;
+    CHECK(api.readName(api.context, &query, &info, nullptr, 1) == MMS_E_ARGUMENT &&
+        std::memcmp(&info, &infoBefore, sizeof(info)) == 0);
+    CHECK(api.readName(nullptr, &query, &info, nullptr, 0) == MMS_E_ARGUMENT &&
+        api.readName(api.context, nullptr, &info, nullptr, 0) == MMS_E_ARGUMENT &&
+        api.readName(api.context, &query, nullptr, nullptr, 0) == MMS_E_ARGUMENT);
+    auto unknown = query; unknown.object.id = {1, 1}; reject(unknown, MMS_E_NOT_FOUND);
+    unknown = query; ++unknown.object.generation; reject(unknown, MMS_E_STALE);
+    for (fault = 1; fault != 12; ++fault) {
+        if (fault == 7) continue; // A source element can be any nonzero stable ID.
+        reject(query, fault == 11 ? MMS_E_MEMORY : MMS_E_FAILED);
+    }
+    fault = 7; expected = query; expected.kind = MMS_SCENE_NAME_OBJECT; reject(expected, MMS_E_FAILED);
+    expected.kind = MMS_SCENE_NAME_RENDER_MATERIAL; reject(expected, MMS_E_FAILED); fault = 0;
+    providerResult = MMS_E_BUSY; reject(query, MMS_E_BUSY); providerResult = MMS_OK;
+    source.assign(MMS_SCENE_NAME_MAX_UTF8_BYTES + 1, 'x'); reject(query, MMS_E_MEMORY);
+    source.assign(MMS_SCENE_NAME_MAX_UTF8_BYTES, 'x'); info = marker;
+    CHECK(api.readName(api.context, &query, &info, nullptr, 0) == MMS_OK &&
+        info.utf8Bytes == MMS_SCENE_NAME_MAX_UTF8_BYTES);
+    source.clear(); text = makeText(); info = marker;
+    CHECK(api.readName(api.context, &query, &info, text.bytes, 1) == MMS_OK &&
+        !info.utf8Bytes && text.bytes[0] == 0 && text.bytes[1] == '*'); source = label;
+    info = marker; const auto overlap = info;
+    CHECK(api.readName(api.context, &query, &info, reinterpret_cast<char*>(&info), sizeof(info)) == MMS_E_ARGUMENT &&
+        std::memcmp(&info, &overlap, sizeof(info)) == 0);
+    CHECK(api.readName(api.context, &query, &info, reinterpret_cast<char*>(UINTPTR_MAX), label.size() + 1) == MMS_E_ARGUMENT &&
+        std::memcmp(&info, &overlap, sizeof(info)) == 0);
+    auto aliasedQuery = query;
+    CHECK(api.readName(api.context, &aliasedQuery, &info, reinterpret_cast<char*>(&aliasedQuery), sizeof(aliasedQuery)) == MMS_OK &&
+        std::memcmp(&aliasedQuery, label.c_str(), label.size() + 1) == 0);
+    auto modifiedQuery = query; changingQuery = &modifiedQuery;
+    CHECK(api.readName(api.context, &modifiedQuery, &info, nullptr, 0) == MMS_OK &&
+        Same(info.element, element) && Same(seen.object, object)); changingQuery = nullptr;
+    nesting = true;
+    CHECK(api.readName(api.context, &query, &info, nullptr, 0) == MMS_OK && nestedResult == MMS_E_BUSY); nesting = false;
+    stopping = true; reject(query, MMS_E_NOT_READY); stopping = false; client.stopping = false;
+    unbinding = true; reject(query, MMS_E_NOT_READY); unbinding = false;
+    CHECK(store.Api(client, api) == MMS_OK);
+    MmsResult workerResult = MMS_OK; info = marker;
+    std::thread worker([&] { workerResult = api.readName(api.context, &query, &info, nullptr, 0); }); worker.join();
+    CHECK(workerResult == MMS_E_THREAD && std::memcmp(&info, &marker, sizeof(info)) == 0);
+    client.stopping = true; reject(query, MMS_E_NOT_READY); client.stopping = false;
+    client.store = nullptr; reject(query, MMS_E_NOT_READY);
+    CHECK(store.Api(client, api) == MMS_OK && api.readName(api.context, &query, &info, nullptr, 0) == MMS_OK);
+    CHECK(captures == 0 && !store.HasLeases(client));
+}
+
+static void SceneSourcePathAccessChecks() {
+    const MmsObjectRef model{{701, 801}, 9}, accessory{{702, 802}, 4};
+    const std::string original = "C:\\原始目录\\模型\xf0\x9f\x98\x80.pmx";
+    std::string source = original;
+    SceneClient client, otherClient;
+    MmsSceneApiV1 api{}, other{};
+    unsigned captures = 0, paths = 0, names = 0, fault = 0, nesting = 0;
+    bool stopping = false, unbinding = false;
+    MmsObjectRef seen{};
+    MmsResult providerResult = MMS_OK, nestedResult = MMS_OK;
+    const SceneStore::Capture capture = [&](const auto&, auto&) { ++captures; return MMS_E_FAILED; };
+    SceneStore absent(capture); SceneClient absentClient; MmsSceneApiV1 missing{};
+    CHECK(absent.Api(absentClient, missing) == MMS_OK && !missing.readSourcePath && !missing.readName);
+    const MmsSceneSourcePathInfoV1 marker{Header<MmsSceneSourcePathInfoV1>(), 987};
+    const auto nestedPath = [&] {
+        auto info = marker; const auto before = info;
+        char bytes[]{'x', 'y', 'z'};
+        nestedResult = other.readSourcePath(other.context, model, &info, bytes, sizeof(bytes));
+        CHECK(std::memcmp(&info, &before, sizeof(info)) == 0 && bytes[0] == 'x' && bytes[2] == 'z');
+    };
+    SceneLiveAccess live;
+    live.path = [&](MmsObjectRef object, std::string& text) -> MmsResult {
+        ++paths; seen = object; text = source;
+        if (!Same(object.id, model.id) && !Same(object.id, accessory.id)) return MMS_E_NOT_FOUND;
+        if (!Same(object, model) && !Same(object, accessory)) return MMS_E_STALE;
+        if (nesting == 1) nestedPath();
+        if (nesting == 2) {
+            MmsSceneNameQueryV1 query{Header<MmsSceneNameQueryV1>(), model, {},
+                MMS_SCENE_NAME_OBJECT, 0, MMS_SCENE_NAME_PRIMARY, MMS_SCENE_NAME_RAW};
+            MmsSceneNameInfoV1 info{Header<MmsSceneNameInfoV1>(), {91, 92}, 93};
+            const auto before = info; char bytes[]{'x', 'y', 'z'};
+            nestedResult = other.readName(other.context, &query, &info, bytes, sizeof(bytes));
+            CHECK(std::memcmp(&info, &before, sizeof(info)) == 0 && bytes[0] == 'x' && bytes[2] == 'z');
+        }
+        if (fault == 1) throw std::runtime_error("path provider failure after staging");
+        if (fault == 2) throw std::bad_alloc();
+        if (stopping) client.stopping = true;
+        if (unbinding) client.store = nullptr;
+        return providerResult;
+    };
+    live.name = [&](const MmsSceneNameQueryV1& query, MmsSceneNameInfoV1& info, std::string& text) {
+        ++names;
+        if (nesting == 3) nestedPath();
+        text = "name"; info = {Header<MmsSceneNameInfoV1>(), query.object.id, text.size()};
+        return MMS_OK;
+    };
+    SceneLiveAccess pathOnly; pathOnly.path = live.path;
+    SceneStore independent(capture, {}, {}, {}, std::move(pathOnly));
+    SceneClient independentClient; MmsSceneApiV1 independentApi{};
+    CHECK(independent.Api(independentClient, independentApi) == MMS_OK && independentApi.readSourcePath &&
+        !independentApi.readName && !independentApi.describeLiveObjects && !independentApi.readLiveObjects &&
+        !independentApi.readAccessoryAttachment);
+    auto info = marker;
+    CHECK(independentApi.readSourcePath(independentApi.context, model, &info, nullptr, 0) == MMS_OK &&
+        info.utf8Bytes == original.size());
+    SceneStore store(capture, {}, {}, {}, std::move(live));
+    CHECK(store.Api(client, api) == MMS_OK && store.Api(otherClient, other) == MMS_OK &&
+        api.h.size == 104 && api.h.major == 1 && api.h.minor == 0 && api.readName && api.readSourcePath &&
+        !api.describeLiveObjects && !api.readLiveObjects && !api.readAccessoryAttachment);
+    struct Reply { MmsSceneSourcePathInfoV1 info; uint64_t canary; };
+    struct TextReply { uint64_t before; char bytes[128]; uint64_t after; };
+    const auto makeText = [] {
+        TextReply value{}; value.before = UINT64_C(0x1122334455667788);
+        std::memset(value.bytes, '*', sizeof(value.bytes)); value.after = UINT64_C(0x8877665544332211);
+        return value;
+    };
+    const auto reject = [&](MmsObjectRef object, MmsResult expected) {
+        Reply reply{marker, UINT64_C(0x99aabbccddeeff00)}; const auto before = reply;
+        auto text = makeText(); const auto textBefore = text;
+        CHECK(api.readSourcePath(api.context, object, &reply.info, text.bytes, sizeof(text.bytes)) == expected);
+        CHECK(std::memcmp(&reply, &before, sizeof(reply)) == 0 &&
+            std::memcmp(&text, &textBefore, sizeof(text)) == 0);
+    };
+    Reply reply{marker, UINT64_C(0x99aabbccddeeff00)}; auto text = makeText();
+    CHECK(api.readSourcePath(api.context, model, &reply.info, nullptr, 0) == MMS_OK &&
+        reply.info.utf8Bytes == original.size() && Same(seen, model));
+    CHECK(api.readSourcePath(api.context, model, &reply.info, text.bytes, original.size() + 1) == MMS_OK &&
+        std::memcmp(text.bytes, original.c_str(), original.size() + 1) == 0 &&
+        text.bytes[original.size() + 1] == '*' && reply.canary == UINT64_C(0x99aabbccddeeff00) &&
+        text.before == UINT64_C(0x1122334455667788) && text.after == UINT64_C(0x8877665544332211));
+    source = "C:\\原始目录\\附件\xf0\x9f\x8e\xb5.x";
+    CHECK(api.readSourcePath(api.context, accessory, &reply.info, text.bytes, sizeof(text.bytes)) == MMS_OK &&
+        std::memcmp(text.bytes, source.c_str(), source.size() + 1) == 0 && Same(seen, accessory));
+    // More than 255 UTF-8 bytes is valid, without normalizing the path spelling.
+    source = "C:\\原始目录\\.\\";
+    for (unsigned i = 0; i != 100; ++i) source += "骨";
+    source += "\xf0\x9f\x98\x80.pmx";
+    CHECK(source.size() > 255);
+    std::vector<char> longText(source.size() + 2, '*'); info = marker;
+    CHECK(api.readSourcePath(api.context, model, &info, longText.data(), source.size() + 1) == MMS_OK &&
+        info.utf8Bytes == source.size() && std::memcmp(longText.data(), source.c_str(), source.size() + 1) == 0 &&
+        longText.back() == '*');
+    for (size_t size : {size_t(254), size_t(255), size_t(256)}) {
+        source.assign(size, 'x'); std::vector<char> bytes(size + 2, '*'); info = marker;
+        CHECK(api.readSourcePath(api.context, model, &info, bytes.data(), size + 1) == MMS_OK &&
+            info.utf8Bytes == size && std::memcmp(bytes.data(), source.c_str(), size + 1) == 0 && bytes.back() == '*');
+    }
+    source = original;
+    for (auto bad : {MmsObjectRef{{}, model.generation}, MmsObjectRef{model.id, 0}}) {
+        const auto before = paths; reject(bad, MMS_E_ARGUMENT); CHECK(paths == before);
+    }
+    reject({{999, 998}, 1}, MMS_E_NOT_FOUND);
+    auto stale = model; ++stale.generation; reject(stale, MMS_E_STALE);
+    for (auto header : {MmsHeader{sizeof(MmsHeader), 1, 0}, MmsHeader{sizeof(info)-1, 1, 0}, MmsHeader{sizeof(info)+1, 1, 0},
+                        MmsHeader{sizeof(info), 2, 0}, MmsHeader{sizeof(info), 1, 1}}) {
+        reply = {marker, UINT64_C(0x99aabbccddeeff00)}; reply.info.h = header;
+        const auto before = reply; text = makeText(); const auto textBefore = text; const auto beforePaths = paths;
+        CHECK(api.readSourcePath(api.context, model, &reply.info, text.bytes, sizeof(text.bytes)) == MMS_E_ARGUMENT &&
+            std::memcmp(&reply, &before, sizeof(reply)) == 0 && std::memcmp(&text, &textBefore, sizeof(text)) == 0 &&
+            paths == beforePaths);
+    }
+    for (auto capacity : {uint64_t(0), uint64_t(original.size())}) {
+        reply = {marker, UINT64_C(0x99aabbccddeeff00)}; const auto before = reply;
+        text = makeText(); const auto textBefore = text;
+        CHECK(api.readSourcePath(api.context, model, &reply.info, text.bytes, capacity) == MMS_E_MEMORY &&
+            std::memcmp(&reply, &before, sizeof(reply)) == 0 && std::memcmp(&text, &textBefore, sizeof(text)) == 0);
+    }
+    info = marker; const auto infoBefore = info; const auto beforeInvalid = paths;
+    CHECK(api.readSourcePath(api.context, model, &info, nullptr, 1) == MMS_E_ARGUMENT &&
+        std::memcmp(&info, &infoBefore, sizeof(info)) == 0 && paths == beforeInvalid);
+    CHECK(api.readSourcePath(nullptr, model, &info, nullptr, 0) == MMS_E_ARGUMENT &&
+        api.readSourcePath(api.context, model, nullptr, nullptr, 0) == MMS_E_ARGUMENT);
+    CHECK(api.readSourcePath(api.context, model,
+        reinterpret_cast<MmsSceneSourcePathInfoV1*>(UINTPTR_MAX - sizeof(info) + 1), nullptr, 0) == MMS_E_ARGUMENT &&
+        paths == beforeInvalid);
+    for (const auto& invalid : {std::string("\xc0\xaf"), std::string("\xed\xa0\x80"),
+                               std::string("\xf4\x90\x80\x80"), std::string("\xe2\x82"), std::string("a\0b", 3)}) {
+        source = invalid; reject(model, MMS_E_FAILED);
+    }
+    source = original;
+    for (auto status : {MMS_E_NOT_FOUND, MMS_E_STALE, MMS_E_NOT_READY, MMS_E_UNSUPPORTED,
+                        MMS_E_BUSY, MMS_E_FAILED, MMS_E_MEMORY}) {
+        providerResult = status; reject(model, status);
+    }
+    providerResult = MMS_OK;
+    fault = 1; reject(model, MMS_E_FAILED); fault = 2; reject(model, MMS_E_MEMORY); fault = 0;
+    source.assign(MMS_SCENE_SOURCE_PATH_MAX_UTF8_BYTES + 1, 'x'); reject(model, MMS_E_MEMORY);
+    source.assign(MMS_SCENE_SOURCE_PATH_MAX_UTF8_BYTES, 'x'); info = marker;
+    CHECK(api.readSourcePath(api.context, model, &info, nullptr, 0) == MMS_OK &&
+        info.utf8Bytes == MMS_SCENE_SOURCE_PATH_MAX_UTF8_BYTES);
+    std::vector<char> maximum(source.size() + 2, '*'); info = marker;
+    CHECK(api.readSourcePath(api.context, model, &info, maximum.data(), source.size() + 1) == MMS_OK &&
+        std::memcmp(maximum.data(), source.c_str(), source.size() + 1) == 0 && maximum.back() == '*');
+    source.clear(); text = makeText(); info = marker;
+    CHECK(api.readSourcePath(api.context, model, &info, text.bytes, 1) == MMS_OK &&
+        info.utf8Bytes == 0 && text.bytes[0] == '\0' && text.bytes[1] == '*');
+    source = "abc";
+    struct OverlapReply { char before[64]; MmsSceneSourcePathInfoV1 info; char after[64]; } overlap{};
+    std::memset(overlap.before, '*', sizeof(overlap.before));
+    std::memset(overlap.after, '*', sizeof(overlap.after)); overlap.info = marker;
+    const auto overlapBefore = overlap;
+    for (auto offset : {ptrdiff_t(-2), ptrdiff_t(0), ptrdiff_t(sizeof(info)-1)}) {
+        CHECK(api.readSourcePath(api.context, model, &overlap.info,
+            reinterpret_cast<char*>(&overlap) + offsetof(OverlapReply, info) + offset, 128) == MMS_E_ARGUMENT &&
+            std::memcmp(&overlap, &overlapBefore, sizeof(overlap)) == 0);
+    }
+    info = marker;
+    CHECK(api.readSourcePath(api.context, model, &info, reinterpret_cast<char*>(UINTPTR_MAX), 4) == MMS_E_ARGUMENT &&
+        std::memcmp(&info, &marker, sizeof(info)) == 0);
+    // Only the bytes actually written participate in overlap/range validation.
+    CHECK(api.readSourcePath(api.context, model, &overlap.info, overlap.after, UINT64_MAX) == MMS_OK &&
+        overlap.info.utf8Bytes == 3 && std::memcmp(overlap.after, "abc", 4) == 0 && overlap.after[4] == '*');
+    auto aliasedObject = model; info = marker;
+    CHECK(api.readSourcePath(api.context, aliasedObject, &info, reinterpret_cast<char*>(&aliasedObject),
+        sizeof(aliasedObject)) == MMS_OK && Same(seen, model) && std::memcmp(&aliasedObject, "abc", 4) == 0);
+    source = original;
+    for (nesting = 1; nesting != 3; ++nesting) {
+        info = marker;
+        CHECK(api.readSourcePath(api.context, model, &info, nullptr, 0) == MMS_OK && nestedResult == MMS_E_BUSY);
+    }
+    nesting = 3;
+    MmsSceneNameQueryV1 query{Header<MmsSceneNameQueryV1>(), model, {},
+        MMS_SCENE_NAME_OBJECT, 0, MMS_SCENE_NAME_PRIMARY, MMS_SCENE_NAME_RAW};
+    MmsSceneNameInfoV1 nameInfo{Header<MmsSceneNameInfoV1>()};
+    CHECK(api.readName(api.context, &query, &nameInfo, nullptr, 0) == MMS_OK && nestedResult == MMS_E_BUSY);
+    nesting = 0;
+    stopping = true; reject(model, MMS_E_NOT_READY); stopping = false; client.stopping = false;
+    unbinding = true; reject(model, MMS_E_NOT_READY); unbinding = false;
+    CHECK(store.Api(client, api) == MMS_OK);
+    MmsResult workerResult = MMS_OK; info = marker; text = makeText(); const auto workerText = text;
+    const auto beforeWorker = paths;
+    std::thread worker([&] { workerResult = api.readSourcePath(api.context, model, &info, text.bytes, sizeof(text.bytes)); });
+    worker.join();
+    CHECK(workerResult == MMS_E_THREAD && std::memcmp(&info, &marker, sizeof(info)) == 0 &&
+        std::memcmp(&text, &workerText, sizeof(text)) == 0 && paths == beforeWorker);
+    const auto beforeClosed = paths;
+    client.stopping = true; reject(model, MMS_E_NOT_READY); client.stopping = false;
+    client.store = nullptr; reject(model, MMS_E_NOT_READY); CHECK(paths == beforeClosed);
+    CHECK(store.Api(client, api) == MMS_OK && api.readSourcePath(api.context, model, &info, nullptr, 0) == MMS_OK);
+    struct OldScenePrefix { unsigned char bytes[96]; uint64_t canary; } old{};
+    std::memset(old.bytes, 0x5a, sizeof(old.bytes)); old.canary = UINT64_C(0x1122334455667788); const auto oldBefore = old;
+    CHECK(Table(1, 0, 96, old.bytes, api) == MMS_E_ARGUMENT && std::memcmp(&old, &oldBefore, sizeof(old)) == 0);
+    auto untouched = api; const auto tableBefore = untouched;
+    CHECK(Table(1, 1, sizeof(untouched), &untouched, api) == MMS_E_VERSION &&
+        std::memcmp(&untouched, &tableBefore, sizeof(untouched)) == 0);
+    CHECK(captures == 0 && names == 1 && !store.HasLeases(client) && !store.HasLeases(otherClient) &&
+        !independent.HasLeases(independentClient));
+}
+
 static void SceneChecks() {
     SceneTextureImageChecks();
     SceneEditorFlagChecks();
+    SceneLiveAccessChecks();
+    SceneNameAccessChecks();
+    SceneSourcePathAccessChecks();
     SceneIdentity identities; int token = 0;
     const auto original = identities.Get(&token).object;
     const auto boneId = identities.Element(&token, MMS_CHANNEL_BONES, 0);

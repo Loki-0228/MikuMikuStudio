@@ -107,6 +107,21 @@ if (mms::sdk::RenderServices::Query(host, services) == MMS_OK) {
 
 已提供 DX9 FrameDriver 的帧通知、后缓冲信息、Reset 前安全释放与 C++17 包装。post 处理、租约分类、完整多视图渲染、DX12 原生与 BakePreview 独立呈现路径尚未统一。当前验证使用真实 DX9 设备、实际资源与注入的丢失或失败结果；驱动真实掉线、Win7、AMD 真机及长时间运行仍待验收。
 
+## DX9 预览与导出帧身份
+
+在插件启动时以 1.0 查询 `MMS_DX9_EXPORT_CONTEXT_SERVICE`，保留返回的 `MmsDx9ExportContextApiV1`。在本实例的 DX9 场景录制回调中，把输出头初始化为 `{sizeof(MmsDx9ExportContextV1), 1, 0}` 后调用 `readCurrent(api.context, &out)`。同一帧各阶段返回相同的值，`deviceGeneration` 和 `frameSerial` 与本次回调的场景帧一致。[C 接口](include/mms/dx9_export_context.h)
+
+| 帧用途 | `isExport` | `exportMode` | `exportSessionId` |
+| --- | ---: | --- | --- |
+| 预览 | 0 | `PREVIEW`（0） | 0 |
+| 静帧 | 1 | `STILL`（1） | 本次导出的 ID |
+| 图片序列 | 1 | `IMAGE_SEQUENCE`（2） | 本次导出的 ID |
+| 视频 | 1 | `VIDEO`（3） | 本次导出的 ID |
+
+导出会话 ID 在宿主进程内单调递增，取消或失败后重开会分配新 ID。插件可按会话 ID 保存导出专用状态，回到预览时恢复自己的预览状态。序列和视频的 `outputFrame` 是会话内从零开始的输出序号；静帧为零。一次输出帧的多次渲染采样以 `sampleIndex` 从零计数。预览的两个索引均为零。
+
+在宿主回调线程上、有效的场景录制回调之外读取会返回 `MMS_E_NOT_READY`。其他线程调用返回 `MMS_E_THREAD`。失败时保留调用者输出区原值。
+
 ## DX9 场景材质名称
 
 `mms.render.dx9.scene` 1.5 增加 `setMaterialNames`。启用帧生命周期、效果输入和材质名称后，场景回调收到 `MmsDx9SceneFrameV1_6`。`readMaterialName` 按帧的对象索引和模型材质索引读取 UTF-16 名称，`english` 为 `0` 或 `1`。调方需要在下一次读取或当前帧结束前复制返回文本。附件和越界索引返回 `MMS_E_NOT_FOUND`。已注册的 1.4 和更早客户端仍收到原先协商的帧记录。

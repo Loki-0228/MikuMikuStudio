@@ -118,6 +118,7 @@
 #include <commctrl.h>
 #include <btBulletDynamicsCommon.h>
 #include <cmath>
+#include <array>
 
 #include <cstdint>
 #include <cstdio>
@@ -148,6 +149,9 @@
 #include "pmm_input.hpp"
 #include "pmm_accessory_recovery.hpp"
 #include "project_relocation_context.hpp"
+#include "pmm_preflight.hpp"
+#include "pmm_v1_model_shape.hpp"
+#include "mikumikustudio/model_import.hpp"
 
 #pragma comment(lib, "avifil32.lib")
 
@@ -263,7 +267,10 @@ namespace {
 struct PmmV1LoadContext {
     MMDApp* s;
     const std::filesystem::path projectDirectory;
+    PathResolutionWorkspace inspectionPaths;
     project_relocation::Ticket relocation;
+    std::vector<pmm_v1::ModelShape> models;
+    std::size_t nextModel = 0;
     HWND main;
     PathResolutionWorkspace* paths;
     D3DRenderer* wrap;
@@ -286,16 +293,21 @@ struct PmmV1LoadContext {
     mdl::LightKey* lightKeys = nullptr;
     mdl::SelfShadowKey* selfShadowKeys = nullptr;
 
-    explicit PmmV1LoadContext(MMDApp* app)
+    PmmV1LoadContext(MMDApp* app, const wchar_t* candidate)
         : s(app),
-          projectDirectory(std::filesystem::path(app->EnvFileName()).parent_path()),
+          projectDirectory(std::filesystem::path(project_relocation::LoadScope::ProjectPath(*app)).parent_path()),
+          inspectionPaths(app->PathWorkspace()),
           main(reinterpret_cast<HWND>(app->Hwnd())),
           paths(&app->PathWorkspace()),
           wrap(app->Renderer()),
           slots(app->ModelSlots()),
           accs(app->AccessorySlots()),
-          accTracks(app->AccessoryKeyTracks()) {}
+          accTracks(app->AccessoryKeyTracks()) {
+        PathToProjectDir(inspectionPaths.projectDirectory, candidate ? candidate : app->EnvFileName());
+    }
 };
+
+#include "pmm_v1_preflight.inc"
 
 // Retire the partial scene before exposing it to the editor. A refused
 // reset is retried by the project load boundary.
@@ -472,9 +484,7 @@ static bool LoadSceneV1_ModelBlock(PmmV1LoadContext& ctx, int fd) {
     D3DRenderer* const wrap = ctx.wrap;
     unsigned char** const slots = ctx.slots;
     char* const mbPath = ctx.mbPath;
-    wchar_t* const widePath = ctx.widePath;
     wchar_t* const ofnFile = ctx.ofnFile;
-    wchar_t* const ofnTitle = ctx.ofnTitle;
 
             unsigned char slotByte = 0;
             Rd(fd, &slotByte, 1);                                // 0x459861
@@ -503,16 +513,10 @@ static bool LoadSceneV1_ModelBlock(PmmV1LoadContext& ctx, int fd) {
                 throw std::runtime_error("Unterminated PMM model path");
             const auto reference = ctx.relocation.Locate(mbPath, ctx.projectDirectory);
             LogV1Stage("model-resolved", Tell(fd), slotByte);
-            bool loaded = false;
-            if (!reference.exactPath.empty()) {
-                loaded = project_model::LoadExact(model, main, reference.exactPath.c_str(), wrap,
-                                                   s->EnglishUI(), s->Physics(), paths);
-            } else if (reference.tryLegacy) {
-                ResolveAnsiUserFile(reinterpret_cast<unsigned char*>(wrap), mbPath, widePath, 0x100, paths);
-                loaded = ModelLoadPMD(model, main, widePath, wrap,
-                    static_cast<int>(reinterpret_cast<std::uintptr_t>(s->state.exeDir)),
-                    0, s->EnglishUI(), s->Physics(), paths);
-            }
+            auto& inspected = ctx.models.at(ctx.nextModel++);
+            bool loaded = project_model::LoadExact(model, main, inspected.path.c_str(), wrap,
+                                                    s->EnglishUI(), s->Physics(), paths);
+            inspected.file.reset(); // The native model now owns the counts used for this block.
             bool manuallyLoaded = false;
             const auto label = text_encoding::Display(name20);
             while (!loaded) {
@@ -578,6 +582,9 @@ static bool LoadSceneV1_ModelBlock(PmmV1LoadContext& ctx, int fd) {
             LogV1Stage("model-loaded", Tell(fd), loaded ? 1 : 0);
             // ---- state load (direct indices, no remap records) ----------
             mdl::ModelRecord* const record = mdl::Mdl(model);
+            if (record->boneCount != inspected.bones || record->morphCount != inspected.morphs ||
+                record->ikChainCount != inspected.ik)
+                throw std::runtime_error("Replacement model has a different V1 track layout");
             // The two PMM display-order bytes are adjacent in the original
             // x86 allocation.  Keep that file layout while naming the
             // x64 members instead of indexing the model allocation.
@@ -2137,14 +2144,15 @@ static void LoadSceneV1_SuccessTail(PmmV1LoadContext& ctx) {
 bool TryLoadSceneV1(MMDApp* app, pmm_io::Input& input, bool& replaced) {
     const int fd = input.Descriptor();
     auto* s = app;
-    PmmV1LoadContext ctx(app);
+    PmmV1LoadContext ctx(app, input.CandidatePath());
+    if (!PreflightV1(ctx, fd)) return false;
     if (!plugins::BeginProjectSceneReplacement(app)) throw std::runtime_error("history scene replacement refused");
 #if !MMD_ORIGINAL_PROFILE
     plugins::CancelPictureGesture(*app);
     plugins::background_identity::Mutation mediaMutation(app, true, true);
 #endif
     replaced = true;
-    AcceptProjectSceneReplacement(app);
+    AcceptProjectSceneReplacement(app, input.CandidatePath());
     ctx.relocation = project_relocation::LoadScope::Accepted(*app);
 #if !MMD_ORIGINAL_PROFILE
     const auto pictureProjectScene = app->SceneGeneration();
@@ -2205,6 +2213,11 @@ void LoadSceneV1(MMDApp* app, int fd) {
     try {
         if (relocation.Run([&] { return TryLoadSceneV1(app, input, replaced); }))
             relocation.Complete();
+    } catch (const std::exception&) {
+        // The legacy caller owns its prepared transaction. A rejected probe
+        // closes only its descriptor and reports the invalid candidate.
+        if (replaced) throw;
+        (void)ReportInvalidProjectLoad(app, input, false, app->EnvFileName());
     } catch (const SceneResetRefused& refused) {
         // This entry owns only its input, not a caller-prepared plugin load
         // transaction; reuse the same bounded recovery and never let the

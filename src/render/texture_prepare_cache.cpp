@@ -1,6 +1,7 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include "mikumikustudio/texture_prepare_cache.hpp"
+#include "mikumikustudio/d3d9_resource_pool.hpp"
 #include "mikumikustudio/legacy_mme.hpp"
 #include "mikumikustudio/runtime_log.hpp"
 #include "mikumikustudio/cache_storage_policy.hpp"
@@ -183,7 +184,7 @@ Prepared* FindPrepared(d3dx::FnCreateTexFromFileExW original, IDirect3DDevice9* 
     for (auto& item:currentBatch->items) if (item->source.path==absolute.data()) return item.get();
     return nullptr;
 }
-bool CreatePrepared(Prepared* item, IDirect3DDevice9* device, DWORD usage,
+bool CreatePrepared(Prepared* item, IDirect3DDevice9* device, DWORD usage, D3DPOOL pool,
                     Info& info, IDirect3DTexture9** output, HRESULT& result) {
     if (!item || !currentBatch || !currentBatch->fromMemory) return false;
     {
@@ -193,7 +194,7 @@ bool CreatePrepared(Prepared* item, IDirect3DDevice9* device, DWORD usage,
     if (item->dds.empty()) return false;
     ComPtr<IDirect3DTexture9> texture;
     result=currentBatch->fromMemory(device,item->dds.data(),static_cast<UINT>(item->dds.size()),
-        UINT_MAX,UINT_MAX,1,usage,D3DFMT_A8R8G8B8,D3DPOOL_MANAGED,UINT_MAX,UINT_MAX,0,
+        UINT_MAX,UINT_MAX,1,usage,D3DFMT_A8R8G8B8,pool,UINT_MAX,UINT_MAX,0,
         nullptr,nullptr,&texture);
     if (FAILED(result) || !texture) return false;
     info=item->info; *output=texture.Detach(); ++preparedUses;
@@ -424,14 +425,14 @@ bool Write(const fs::path& root, const fs::path& path, const Digest& key, const 
     return true;
 }
 
-bool Capture(IDirect3DTexture9* texture, const Info& source, HRESULT result, DWORD usage, Bytes& output) {
+bool Capture(IDirect3DTexture9* texture, const Info& source, HRESULT result, DWORD usage, D3DPOOL pool, Bytes& output) {
     D3DSURFACE_DESC desc{};
     // Hand-authored source mip chains are not reconstructed from level zero.
     if (source.depth != 1 || source.resourceType != D3DRTYPE_TEXTURE ||
-        (usage && source.mipLevels > 1) ||
+        ((usage & D3DUSAGE_AUTOGENMIPMAP) && source.mipLevels > 1) ||
         !texture || texture->GetLevelCount() != 1 || FAILED(texture->GetLevelDesc(0, &desc)) ||
         desc.Type != D3DRTYPE_SURFACE || desc.Format != D3DFMT_A8R8G8B8 ||
-        desc.Pool != D3DPOOL_MANAGED || desc.Usage != usage || !desc.Width || !desc.Height ||
+        desc.Pool != pool || desc.Usage != usage || !desc.Width || !desc.Height ||
         desc.Width > 16384 || desc.Height > 16384) return false;
     const std::uint64_t bytes = std::uint64_t(desc.Width) * desc.Height * 4;
     if (bytes > kMaxPixels) return false;
@@ -448,20 +449,21 @@ bool Capture(IDirect3DTexture9* texture, const Info& source, HRESULT result, DWO
     const HRESULT unlock = texture->UnlockRect(0);
     return good && SUCCEEDED(unlock);
 }
-bool Restore(IDirect3DDevice9* device, const Bytes& payload, DWORD usage,
+bool Restore(IDirect3DDevice9* device, const Bytes& payload, DWORD usage, D3DPOOL pool,
              Info& info, IDirect3DTexture9** output, HRESULT& result) {
     if (payload.size() < sizeof(Metadata)) return false;
     Metadata meta{}; std::memcpy(&meta, payload.data(), sizeof meta);
     const auto bytes = std::uint64_t(meta.width) * meta.height * 4;
+    const bool autogen = (usage & D3DUSAGE_AUTOGENMIPMAP) != 0;
     if (!meta.width || !meta.height || meta.width > 16384 || meta.height > 16384 ||
         bytes > kMaxPixels || sizeof meta + bytes != payload.size() || meta.usage != usage ||
         !meta.source.width || !meta.source.height || meta.source.depth != 1 ||
-        meta.source.resourceType != D3DRTYPE_TEXTURE || (usage && meta.source.mipLevels > 1) || FAILED(meta.result) ||
-        (usage && meta.autoFilter != D3DTEXF_POINT && meta.autoFilter != D3DTEXF_LINEAR)) return false;
+        meta.source.resourceType != D3DRTYPE_TEXTURE || (autogen && meta.source.mipLevels > 1) || FAILED(meta.result) ||
+        (autogen && meta.autoFilter != D3DTEXF_POINT && meta.autoFilter != D3DTEXF_LINEAR)) return false;
     ComPtr<IDirect3DTexture9> texture;
     if (FAILED(device->CreateTexture(meta.width, meta.height, 1, usage, D3DFMT_A8R8G8B8,
-            D3DPOOL_MANAGED, &texture, nullptr))) return false;
-    if (usage && FAILED(texture->SetAutoGenFilterType(static_cast<D3DTEXTUREFILTERTYPE>(meta.autoFilter)))) return false;
+            pool, &texture, nullptr))) return false;
+    if (autogen && FAILED(texture->SetAutoGenFilterType(static_cast<D3DTEXTUREFILTERTYPE>(meta.autoFilter)))) return false;
     D3DLOCKED_RECT locked{};
     if (FAILED(texture->LockRect(0, &locked, nullptr, 0))) return false;
     const bool good = locked.pBits && locked.Pitch >= static_cast<int>(meta.width * 4);
@@ -470,7 +472,7 @@ bool Restore(IDirect3DDevice9* device, const Bytes& payload, DWORD usage,
             payload.data() + sizeof meta + std::size_t(y) * meta.width * 4, meta.width * 4);
     const auto unlocked = texture->UnlockRect(0);
     if (!good || FAILED(unlocked)) return false;
-    if (usage) texture->GenerateMipSubLevels();
+    if (autogen) texture->GenerateMipSubLevels();
     info = meta.source; result = meta.result; *output = texture.Detach();
     return true;
 }
@@ -488,10 +490,14 @@ HRESULT Native(d3dx::FnCreateTexFromFileExW original, IDirect3DDevice9* device,
             pool, filter, mipFilter, color, info, palette, output);
         return originalResult;
     };
+    // The two supported pools have disjoint usage keys. Only lockable dynamic
+    // textures from the default pool can round-trip their actual level-zero pixels.
+    const DWORD baseUsage = usage & ~D3DUSAGE_AUTOGENMIPMAP;
+    const bool cacheablePool = (pool == D3DPOOL_MANAGED && baseUsage == 0) ||
+        (pool == D3DPOOL_DEFAULT && baseUsage == D3DUSAGE_DYNAMIC);
     if (!insideHostLoad || !device || !file || !*file || !output || palette ||
         width != UINT_MAX || height != UINT_MAX || levels != 1 ||
-        (usage != 0 && usage != D3DUSAGE_AUTOGENMIPMAP) || format != D3DFMT_A8R8G8B8 ||
-        pool != D3DPOOL_MANAGED || filter != UINT_MAX || mipFilter != UINT_MAX || color != 0) return fallback();
+        !cacheablePool || format != D3DFMT_A8R8G8B8 || filter != UINT_MAX || mipFilter != UINT_MAX || color != 0) return fallback();
     try {
         auto* prepared=FindPrepared(original,device,file);
         const bool diskAllowed=!Disabled();
@@ -511,8 +517,8 @@ HRESULT Native(d3dx::FnCreateTexFromFileExW original, IDirect3DDevice9* device,
         HRESULT result = E_FAIL;
         const Bytes* readyPayload=prepared && prepared->key==key && !prepared->diskPayload.empty()
             ? &prepared->diskPayload : nullptr;
-        if (diskAllowed && ((readyPayload && Restore(device,*readyPayload,usage,restored,output,result)) ||
-            (!readyPayload && Read(entry,key,payload,use) && Restore(device,payload,usage,restored,output,result)))) {
+        if (diskAllowed && ((readyPayload && Restore(device,*readyPayload,usage,pool,restored,output,result)) ||
+            (!readyPayload && Read(entry,key,payload,use) && Restore(device,payload,usage,pool,restored,output,result)))) {
             if (info) std::memcpy(info, &restored, sizeof restored);
             ++hits; runtime_log::WritePath("TEXTURE_PREPARE hit", file);
             cache_manager::FinishTextureUse(entry, readyPayload ? std::move(prepared->diskUse) : std::move(use));
@@ -522,7 +528,7 @@ HRESULT Native(d3dx::FnCreateTexFromFileExW original, IDirect3DDevice9* device,
         // Cache extraction/storage after success is strictly best effort.
         Info captured{};
         SetLastError(incoming);
-        if (CreatePrepared(prepared,device,usage,captured,output,originalResult)) {
+        if (CreatePrepared(prepared,device,usage,pool,captured,output,originalResult)) {
             called=true;
             if (info) std::memcpy(info,&captured,sizeof captured);
         } else {
@@ -534,7 +540,7 @@ HRESULT Native(d3dx::FnCreateTexFromFileExW original, IDirect3DDevice9* device,
         if (SUCCEEDED(originalResult) && *output) {
             try {
                 if (info) std::memcpy(&captured, info, sizeof captured);
-                if (diskAllowed && Capture(*output, captured, originalResult, usage, payload) && Write(root, entry, key, payload)) {
+                if (diskAllowed && Capture(*output, captured, originalResult, usage, pool, payload) && Write(root, entry, key, payload)) {
                     ++stores; runtime_log::WritePath("TEXTURE_PREPARE store", file);
                 }
             } catch (...) { runtime_log::Write("TEXTURE_PREPARE store skipped"); }
@@ -648,7 +654,8 @@ Batch::Batch(d3dx::FnCreateTexFromFileExW outer, IDirect3DDevice9* device,
             auto item=std::make_unique<Prepared>();
             if (!item->source.Open(path.c_str(),&item->encoded,budget-state->reservedBytes)) continue;
             const bool diskAllowed=!Disabled();
-            if (!BuildKey(device,item->source,state->decoder,D3DUSAGE_AUTOGENMIPMAP,item->key,state.get())) continue;
+            const DWORD usage = LockableTextureUsage(device, D3DUSAGE_AUTOGENMIPMAP);
+            if (!BuildKey(device,item->source,state->decoder,usage,item->key,state.get())) continue;
             const auto available=budget-state->reservedBytes;
             // Warm persistent entries already contain exact resized pixels;
             // queueing a fresh decoder here would repeat work needlessly.

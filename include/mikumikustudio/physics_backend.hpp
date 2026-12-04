@@ -39,5 +39,8 @@ bool Step(btDiscreteDynamicsWorld& world, float seconds, const StepTiming& timin
 bool Step(btDiscreteDynamicsWorld& world, float seconds, const StepTiming& timing);
 // Pre-1.3 call: the solver sees the default timing (1, 60, 60).
 bool Step(btDiscreteDynamicsWorld& world, float seconds);
+// Pre-creates the active external solver world for the current scene without
+// advancing simulation time, avoiding first-frame creation stalls during audio.
+bool PrepareWorld(btDiscreteDynamicsWorld& world);
 void Release(btDiscreteDynamicsWorld& world);
 }

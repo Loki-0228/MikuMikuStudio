@@ -1,3 +1,4 @@
+#include "../physics/startup_scene.hpp"
 #include "mikumikustudio/background_save.hpp"
 #include "mikumikustudio/effect_api.hpp"
 #include "mikumikustudio/legacy_mmd_plugin.hpp"
@@ -190,6 +191,17 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
     // inside the native handler. Do not also dispatch them from this procedure.
     if (msg == WM_CREATE) menu_initial_paint::Attach(hwnd);
 #endif
+    if (startup_scene::constructing) {
+        if (msg == WM_DROPFILES) {
+            DragFinish(reinterpret_cast<HDROP>(wParam));
+            return 0;
+        }
+        if (msg == WM_COMMAND || msg == WM_NOTIFY || msg == WM_HSCROLL || msg == WM_VSCROLL ||
+            (msg >= WM_KEYFIRST && msg <= WM_KEYLAST) || (msg >= WM_MOUSEFIRST && msg <= WM_MOUSELAST))
+            return 0;
+        if (msg == WM_PAINT || msg == WM_SIZE)
+            return DefWindowProcW(hwnd, msg, wParam, lParam);
+    }
     updates::MessageScope dispatchScope;
     MMDApp* app = g_Block;
     auto& s = *app;
@@ -338,6 +350,9 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         autosave::RefreshMenu(app);
         system_settings_ui::PrepareHelpPopup(app, reinterpret_cast<HMENU>(wParam));
     }
+    if ((msg == WM_ENTERMENULOOP || msg == WM_EXITMENULOOP) && !build_profile::original) {
+        updates::ObserveMessage(app, msg, wParam, lParam);
+    }
     if (msg == WM_NCPAINT || msg == WM_NCACTIVATE || msg == WM_SETTEXT || msg == WM_EXITMENULOOP) {
         const auto result = DefWindowProcW(hwnd, msg, wParam, lParam);
         autosave::PaintMenuWarning(app);
@@ -349,7 +364,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         return result;
     }
     if (build_profile::original) s.MessageSeen() = 1;
-    else updates::ObserveMessage(app, msg, wParam, lParam);
+    else if (msg != WM_ENTERMENULOOP && msg != WM_EXITMENULOOP) updates::ObserveMessage(app, msg, wParam, lParam);
     if (msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP ||
         msg == WM_LBUTTONDBLCLK || msg == WM_MOUSEMOVE) {
         // Mouse messages carry the modifiers for this gesture; frame-loop

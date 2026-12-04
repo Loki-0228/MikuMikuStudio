@@ -560,11 +560,7 @@ void PoseAxisBatchHistoryChecks() {
           "common batch redo restores both results using the shared journal");
 }
 
-void NativePoseAxisChecks() {
-    wchar_t desktop[128]{}; DWORD desktopBytes = 0;
-    Check(GetUserObjectInformationW(GetThreadDesktop(GetCurrentThreadId()), UOI_NAME,
-        desktop, sizeof desktop, &desktopBytes) && !_wcsicmp(desktop, L"Default"),
-        "pose-axis fixture runs only on the inherited Default desktop");
+void RunNativePoseAxisCases() {
     std::puts("RUN LockedBoneNumericOverrideChecks"); LockedBoneNumericOverrideChecks();
     std::puts("RUN PoseAxisPositionChecks"); PoseAxisPositionChecks();
     std::puts("RUN PoseAxisRotationChecks"); PoseAxisRotationChecks();
@@ -581,4 +577,11 @@ void NativePoseAxisChecks() {
     std::puts("RUN NativeAxisRotationDraftChecks"); NativeAxisRotationDraftChecks();
     std::puts("RUN NativePoseTakeoverChecks"); NativePoseTakeoverChecks();
     std::puts("RUN PoseAxisBatchHistoryChecks"); PoseAxisBatchHistoryChecks();
+}
+void NativePoseAxisChecks() {
+    wchar_t desktop[128]{}; DWORD desktopBytes = 0;
+    Check(GetUserObjectInformationW(GetThreadDesktop(GetCurrentThreadId()), UOI_NAME,
+        desktop, sizeof desktop, &desktopBytes) && !_wcsicmp(desktop, L"Default"),
+        "pose-axis fixture runs only on the inherited Default desktop");
+    RunNativePoseAxisCases();
 }

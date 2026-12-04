@@ -1,4 +1,5 @@
 #include "tuned_constraint_solver.hpp"
+#include "startup_scene.hpp"
 // ===========================================================================
 // VA 0x004032B0 - SceneConstruct  (original: sub_4032B0, 0x2D5A bytes)
 // ===========================================================================
@@ -53,6 +54,12 @@
 #include "mikumikustudio/d3d9_resource_pool.hpp"
 
 namespace mikumikustudio {
+
+void startup_scene::InstallBulletAllocator() noexcept {
+    // The pinned 2.75 allocator adds its own alignment padding around malloc.
+    btAlignedAllocSetCustom(startup_scene::BulletAllocate<std::malloc>, std::free);
+}
+
 namespace {
 
 // One gizmo vertex buffer: create, lock(0, len), copy, unlock.

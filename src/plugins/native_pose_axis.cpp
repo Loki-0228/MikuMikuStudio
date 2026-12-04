@@ -2,6 +2,7 @@
 #include "mikumikustudio/bone_euler_order.hpp"
 #include "mikumikustudio/rotation_edit.hpp"
 #if !MMD_ORIGINAL_PROFILE
+#include "history_runtime.hpp"
 #include "native_history_commands.hpp"
 #include "native_global_commands.hpp"
 #include "native_pose_scope.hpp"
@@ -9,6 +10,7 @@
 #include "mikumikustudio/autosave.hpp"
 #include "mikumikustudio/bake_ui_lock.hpp"
 #include "mikumikustudio/bone_edit_axes.hpp"
+#include "mikumikustudio/background_save.hpp"
 #include "mikumikustudio/bone_rotation_readout.hpp"
 #include "mikumikustudio/d3dx_dyn.hpp"
 #include "mikumikustudio/mmd_app.hpp"
@@ -17,6 +19,7 @@
 #include "mikumikustudio/key_pool.hpp"
 #include "mikumikustudio/panel_controls.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
+#include "mikumikustudio/runtime_log.hpp"
 #include "mikumikustudio/plugin_scene.hpp"
 #include "mikumikustudio/ui_control_readout.hpp"
 #include "mikumikustudio/undo_storage.hpp"
@@ -115,7 +118,7 @@ struct RotationResetReadout {
     std::array<float, 3> degrees{};
 
     MmsResult Prepare(MMDApp& app, SharedHistory* journal, unsigned mask) {
-        history = journal; binding = BoundNativePoseGeneration(&app);
+        history = journal; binding = BoundNativePoseGeneration(&app); scene = app.SceneGeneration();
         if (journal) if (const auto result = journal->Revision(revision)) return result;
         slot = app.SelectedModelSlot(); frame = app.CurrentFrame();
         model = app.SelectedModel(); object = SceneObjectIdentity(model);
@@ -145,7 +148,7 @@ struct RotationResetReadout {
     }
     bool Current(MMDApp& app, bool comparePose = true, bool compareRevision = true) const noexcept {
         // Membership and binding checks precede all saved-pointer reads.
-        if (!model || BoundNativePoseHistory(&app) != history ||
+        if (!model || BoneCommandHistory(&app) != history || app.SceneGeneration() != scene ||
             BoundNativePoseGeneration(&app) != binding || app.CameraMode() ||
             app.SelectedModelSlot() != slot || app.CurrentFrame() != frame ||
             app.ModelSlot(slot) != model || !SceneObjectPresent(model, object.id)) return false;
@@ -345,7 +348,7 @@ bool PhysicsResetTakeover(MMDApp& app, const mdl::ModelRecord& native,
 
 MmsResult ResetAxis(MMDApp& app, SharedHistory& history, NativePoseAxisKind kind,
                    int axis, NativePoseAxisSource source, bool& changed,
-                   RotationResetReadout& readout) {
+                   RotationResetReadout& readout, NativePoseScope& scope) {
     changed = false;
     if (axis < 0 || axis > 2) return MMS_E_ARGUMENT;
     if (!PoseMenuReady(app)) return MMS_E_NOT_READY;
@@ -397,10 +400,9 @@ MmsResult ResetAxis(MMDApp& app, SharedHistory& history, NativePoseAxisKind kind
         if (scale == bone_scale::Pose(model, bone)) return MMS_OK;
     } else return MMS_E_ARGUMENT;
 
-    NativePoseScope scope;
     const char* label = kind == NativePoseAxisKind::Position ? "Reset bone position axis" :
         kind == NativePoseAxisKind::Rotation ? "Reset bone rotation axis" : "Reset bone scale axis";
-    if (const auto result = scope.Begin(app, history, app.SelectedModelSlot(), label)) return result;
+    if (const auto result = scope.BeginBoneCommand(app, history, label)) return result;
     if (kind == NativePoseAxisKind::Position) pose.trans[axis] = 0.0f;
     else if (kind == NativePoseAxisKind::Rotation)
         std::memcpy(pose.rotQuat, quaternion, sizeof(quaternion));
@@ -535,7 +537,8 @@ int BoneReadoutIndex(const mdl::ModelRecord& model) noexcept {
 MmsResult ApplyBoneBatch(MMDApp& app, const BoneBatchInput& input) noexcept {
     return Boundary([&]() -> MmsResult {
         if (!PoseMenuReady(app) || app.sceneRecoveryPending || !HasBoneBatch(app)) return MMS_E_NOT_READY;
-        auto* history = BoundNativePoseHistory(&app);
+        auto* const bound = BoundNativePoseHistory(&app);
+        auto* const history = bound ? bound : NativeHistory(&app);
         if (history) if (auto status = history->CheckNativeEdit()) return status;
         auto* raw = app.SelectedModel();
         auto& model = *mdl::Mdl(raw);
@@ -612,10 +615,13 @@ MmsResult ApplyBoneBatch(MMDApp& app, const BoneBatchInput& input) noexcept {
         }
         if (indices.empty()) return MMS_OK;
         NativePoseScope scope;
+        SharedHistory::BudgetExceeded budget;
+        const auto slot = app.SelectedModelSlot();
         std::unique_ptr<bone_scale::PoseStorageLease> scaleLease;
         if (history) {
             if (scaleChanged) scaleLease = bone_scale::PoseStorageLease::Prepare(raw);
-            if (auto status = scope.Begin(app, *history, app.SelectedModelSlot(), "Edit selected bones")) return status;
+            const auto intent = bound ? SharedHistory::NativeIntent::Adjustment : SharedHistory::NativeIntent::ExplicitCommit;
+            if (auto status = scope.Begin(app, *history, slot, kBonePoseBatchHistoryLabel, intent, bound ? nullptr : &budget)) return status;
         } else if (auto status = CaptureLegacyPoseUndo(app, raw, indices.data(), indices.size())) return status;
         if (scaleChanged && !bone_scale::ExchangePoseValues(raw, scaleValues)) return MMS_E_STALE;
         for (std::size_t i = 0; i < indices.size(); ++i) {
@@ -627,7 +633,15 @@ MmsResult ApplyBoneBatch(MMDApp& app, const BoneBatchInput& input) noexcept {
         if (history) {
             bool changed = false;
             if (auto status = scope.Commit(changed)) return status;
-            if (changed) PublishBoundPoseEdit(app, *history);
+            if (changed) {
+                if (!bound) DiscardOrdinaryTimelineRedo(app, int(slot));
+                PublishBoundPoseEdit(app, *history);
+                if (budget.limitBytes) {
+                    runtime_log::Trace("BONE_BATCH without undo: history bytes required=%llu limit=%llu",
+                        budget.requiredBytes, budget.limitBytes);
+                    background_save::SetStatus(&app, background_save::Status::BonePoseUndoBudgetExceeded);
+                }
+            }
         } else {
             app.SceneModified() = app.RecordedFrameCountByte1() = 1;
             bake::ScopedUiInputGate gate;
@@ -643,19 +657,21 @@ MmsResult ApplyBoneBatch(MMDApp& app, const BoneBatchInput& input) noexcept {
 void ApplyQuaternionPose(MMDApp* app, const float* quaternion) noexcept {
     Boundary([&]() -> MmsResult {
         if (!app || !PoseMenuReady(*app)) return MMS_E_NOT_READY;
-        auto* history = BoundNativePoseHistory(app);
+        auto* history = BoneCommandHistory(app);
         if (!history) return ResetUnboundRotation(*app, -1, NativePoseAxisSource::MainWindow, quaternion);
         auto* model = mdl::Mdl(app->SelectedModel());
         const int index = model->selectedBone;
         if (!model->boneTable || !model->bonePhysicsState || index < 0 ||
             unsigned(index) >= model->boneCount) return MMS_E_NOT_READY;
         NativePoseScope scope;
-        if (auto result = scope.Begin(*app, *history, app->SelectedModelSlot(), "Edit bone quaternion")) return result;
+        if (!PhysicsResetTakeover(*app, *model, index) &&
+            !std::memcmp(model->boneTable[index].rotQuat, quaternion, sizeof(float) * 4)) return MMS_OK;
+        if (auto result = scope.BeginBoneCommand(*app, *history, "Edit bone quaternion")) return result;
         std::memcpy(model->boneTable[index].rotQuat, quaternion, sizeof(float) * 4);
         model->bonePhysicsState[index] = 1;
         bool changed = false;
         if (auto result = scope.Commit(changed)) return result;
-        if (changed) PublishBoundPoseEdit(*app, *history);
+        if (changed) scope.PublishBoneCommand(*app, *history);
         return MMS_OK;
     });
 }
@@ -663,7 +679,7 @@ void ApplyQuaternionPose(MMDApp* app, const float* quaternion) noexcept {
 struct BoneNumericEdit::Impl {
     MMDApp& app;
     SharedHistory* history;
-    std::uint64_t revision = 0;
+    std::uint64_t revision = 0, scene = 0, binding = 0;
     MmsObjectRef object{};
     unsigned slot = 0, count = 0;
     int bone = -1, parent = -1, frame = 0;
@@ -675,13 +691,15 @@ struct BoneNumericEdit::Impl {
     std::array<float, 4> rotation{};
     std::array<float, 6> values{};
     bool quaternionInput = false;
+    std::vector<unsigned char> selection;
     bone_euler::Order eulerOrder = bone_euler::kDefault;
     bone_scale::Matrix scale;
     Impl(MMDApp& a, SharedHistory& h) : app(a), history(&h) {}
     bool Current() const {
         // Test the binding and stable membership before following any saved
         // native pointer. A modal loop can replace the entire scene/runtime.
-        if (BoundNativePoseHistory(&app) != history || !PoseMenuReady(app) ||
+        if (BoneCommandHistory(&app) != history || BoundNativePoseGeneration(&app) != binding ||
+            app.SceneGeneration() != scene || !PoseMenuReady(app) || app.sceneRecoveryPending ||
             app.SelectedModelSlot() != slot || app.CurrentFrame() != frame ||
             app.ModelSlot(slot) != model || !SceneObjectPresent(model, object.id)) return false;
         const auto live = SceneObjectIdentity(model);
@@ -689,6 +707,8 @@ struct BoneNumericEdit::Impl {
         std::uint64_t now = 0;
         if (history->Revision(now) != MMS_OK || now != revision) return false;
         const auto* record = mdl::Mdl(model);
+        if (!selection.empty() && (!record->boneSelection || record->boneCount != selection.size() ||
+            !std::equal(selection.begin(), selection.end(), record->boneSelection))) return false;
         if (bone_euler::Get(model, bone) != eulerOrder ||
             record->boneTable != bones || record->bonePhysicsState != flags || record->boneCount != count ||
             record->selectedBone != bone || bones[bone].parent != parent || flags[bone] != dirty ||
@@ -709,7 +729,7 @@ std::array<float, 7> BoneNumericEdit::QuaternionValues() const noexcept {
 MmsResult BoneNumericEdit::Begin(MMDApp& app, SharedHistory& history, bool quaternion) noexcept {
     if (impl_) return MMS_E_BUSY;
     return Boundary([&]() -> MmsResult {
-        if (BoundNativePoseHistory(&app) != &history || !PoseMenuReady(app)) return MMS_E_NOT_READY;
+        if (BoneCommandHistory(&app) != &history || !PoseMenuReady(app) || app.sceneRecoveryPending) return MMS_E_NOT_READY;
         if (const auto result = history.CheckNativeEdit()) return result;
         auto* record = mdl::Mdl(app.SelectedModel());
         if (!record || !record->boneTable || !record->bonePhysicsState || record->selectedBone < 0 ||
@@ -718,11 +738,14 @@ MmsResult BoneNumericEdit::Begin(MMDApp& app, SharedHistory& history, bool quate
         if (!math.Load() || !math.matrixRotationQuaternion || !math.rotX || !math.rotY ||
             !math.rotZ || !math.multiply || !math.quatFromMatrix) return MMS_E_NOT_READY;
         auto next = std::make_unique<Impl>(app, history);
+        next->scene = app.SceneGeneration(); next->binding = BoundNativePoseGeneration(&app);
         next->quaternionInput = quaternion;
         if (const auto result = history.Revision(next->revision)) return result;
         next->slot = app.SelectedModelSlot(); next->frame = app.CurrentFrame();
         next->model = app.SelectedModel(); next->object = SceneObjectIdentity(next->model);
         next->bone = record->selectedBone; next->count = record->boneCount;
+        if (record->boneSelection)
+            next->selection.assign(record->boneSelection, record->boneSelection + record->boneCount);
         next->eulerOrder = bone_euler::Get(next->model, next->bone);
         next->bones = record->boneTable; next->flags = record->bonePhysicsState;
         const auto& bone = record->boneTable[next->bone]; next->parent = bone.parent;
@@ -765,7 +788,7 @@ MmsResult BoneNumericEdit::ApplyValues(const std::array<float, 6>& values,
     if (!impl_) return MMS_E_NOT_READY;
     auto session = std::move(impl_);
     return Boundary([&]() -> MmsResult {
-        if (BoundNativePoseHistory(&session->app) != session->history) return MMS_E_STALE;
+        if (BoneCommandHistory(&session->app) != session->history) return MMS_E_STALE;
         if (const auto result = session->history->CheckNativeEdit()) return result;
         if (!session->Current()) return MMS_E_STALE;
         for (float value : values) if (!std::isfinite(value)) return MMS_E_ARGUMENT;
@@ -798,7 +821,7 @@ MmsResult BoneNumericEdit::ApplyValues(const std::array<float, 6>& values,
             return MMS_OK;
         }
         NativePoseScope scope;
-        if (const auto result = scope.Begin(session->app, *session->history, session->slot, "Edit bone numeric pose")) return result;
+        if (const auto result = scope.BeginBoneCommand(session->app, *session->history, "Edit bone numeric pose")) return result;
         const bool reserveOrder = orderChanged && *order != bone_euler::kDefault;
         if (reserveOrder && !saveOrder()) return MMS_E_MEMORY;
         std::memcpy(session->bones[session->bone].trans, position.data(), sizeof(position));
@@ -810,7 +833,7 @@ MmsResult BoneNumericEdit::ApplyValues(const std::array<float, 6>& values,
             return result;
         }
         if (orderChanged && !reserveOrder) saveOrder();
-        if (changed) PublishBoundPoseEdit(session->app, *session->history);
+        if (changed) scope.PublishBoneCommand(session->app, *session->history);
         return MMS_OK;
     });
 }
@@ -864,25 +887,35 @@ bool TryResetBoundPoseAxis(MMDApp* app, NativePoseAxisKind kind, int axis,
                 unsigned(axis) + (kind == NativePoseAxisKind::Rotation ? 3u : 0u) : 7u);
         return false;
     }
-    auto* history = BoundNativePoseHistory(app);
+    auto* history = BoneCommandHistory(app);
     if (!history) return false;
     bool changed = false;
     RotationResetReadout readout;
-    const auto result = Boundary([&] { return ResetAxis(*app, *history, kind, axis, source, changed, readout); });
+    NativePoseScope scope;
+    const auto result = Boundary([&] { return ResetAxis(*app, *history, kind, axis, source, changed, readout, scope); });
     if (result == MMS_OK) {
         const bool replaceRotation = kind == NativePoseAxisKind::Rotation && readout.Seal(*app);
         bake::ScopedUiInputGate gate;
         if (kind == NativePoseAxisKind::Position) ReplacePositionDraft(*app, axis);
-        if (changed) PublishBoundPoseEdit(*app, *history);
+        if (kind == NativePoseAxisKind::Scale) {
+            constexpr int ids[]{panel::kReadoutScaleXEdit, panel::kReadoutScaleYEdit, panel::kReadoutScaleZEdit};
+            const auto owner = app->FloatingWindow() ? app->FloatingWindow() : app->MainWindow();
+            const auto edit = GetDlgItem(owner, ids[axis]);
+            SendMessageA(edit, EM_SETMODIFY, FALSE, 0);
+            ui::SetReadoutTextIfChangedA(edit, "1.00");
+        }
+        if (changed) scope.PublishBoneCommand(*app, *history, kind == NativePoseAxisKind::Rotation ?
+            HistoryEffects::ProjectData | HistoryEffects::Viewport : HistoryEffects::All);
         if (replaceRotation) readout.Replace(*app);
     }
     return true;
 }
 bool TryResetBoundBoneRotation(MMDApp* app) noexcept {
     if (!app || app->CameraMode() != 0) return false;
-    auto* history = BoundNativePoseHistory(app);
+    auto* history = BoneCommandHistory(app);
     if (!history) return false;
     RotationResetReadout readout;
+    NativePoseScope scope;
     bool changed = false;
     const auto result = Boundary([&]() -> MmsResult {
         if (!PoseMenuReady(*app)) return MMS_E_NOT_READY;
@@ -901,8 +934,7 @@ bool TryResetBoundBoneRotation(MMDApp* app) noexcept {
         // changing that flag. Taking a bone over from the physical readout is
         // that step.
         if (!takeover && !std::memcmp(model->boneTable[bone].rotQuat, identity, sizeof(identity))) return MMS_OK;
-        NativePoseScope scope;
-        if (const auto result = scope.Begin(*app, *history, app->SelectedModelSlot(), "Reset bone rotation")) return result;
+        if (const auto result = scope.BeginBoneCommand(*app, *history, "Reset bone rotation")) return result;
         std::memcpy(model->boneTable[bone].rotQuat, identity, sizeof(identity));
         model->bonePhysicsState[bone] = 1;
         if (const auto result = scope.Commit(changed)) return result;
@@ -911,7 +943,7 @@ bool TryResetBoundBoneRotation(MMDApp* app) noexcept {
     if (result == MMS_OK) {
         const bool replaceRotation = readout.Seal(*app);
         bake::ScopedUiInputGate gate;
-        if (changed) PublishBoundPoseEdit(*app, *history);
+        if (changed) scope.PublishBoneCommand(*app, *history, HistoryEffects::ProjectData | HistoryEffects::Viewport);
         if (replaceRotation) readout.Replace(*app);
     }
     return true;

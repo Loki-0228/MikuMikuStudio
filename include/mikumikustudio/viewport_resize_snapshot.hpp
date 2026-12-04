@@ -19,6 +19,9 @@ struct Statistics {
 Statistics Counters(MMDApp* app) noexcept;
 // Call on the editor UI thread around the final, windowed D3D9 presentation.
 void Prepare(MMDApp* app, IDirect3DDevice9* device, const RECT& frame) noexcept;
+// Returns true when the windowed non-COPY implicit chain needed a separate
+// cropped presentation. In that case result is the actual swap-chain HRESULT.
+bool PresentPrepared(MMDApp* app, const RECT& target, HRESULT& result) noexcept;
 void Commit(MMDApp* app, bool success) noexcept;
 // Copy the last frame to a windowed COPY swap chain once at drag entry.
 // Present and Paint take client coordinates of the same editor window.

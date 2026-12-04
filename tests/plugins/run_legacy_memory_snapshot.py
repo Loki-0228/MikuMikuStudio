@@ -1,98 +1,82 @@
-"""Exercise the external memory contract in a disposable MMS installation."""
+"""Verify the public read-only scene snapshot of MMS on a private Windows desktop."""
 import argparse
 import ctypes as c
 from ctypes import wintypes as w
 import importlib.util
+import json
 import os
 from pathlib import Path
 import shutil
 import struct
-import subprocess
 import sys
-import psutil
 import time
 from types import SimpleNamespace
 
-sys.stdout.reconfigure(encoding="utf-8")
-sys.stderr.reconfigure(encoding="utf-8")
+import legacy_memory_client as memory
 
-parser = argparse.ArgumentParser()
-parser.add_argument("--fixture", type=Path, required=True)
-parser.add_argument("--exe", type=Path, required=True)
-parser.add_argument("--project", type=Path, required=True)
-parser.add_argument("--ainakawari-app", type=Path)
-parser.add_argument("--write-roundtrip", action="store_true")
-parser.add_argument("--check-geometry", action="store_true")
-parser.add_argument("--check-accessories", action="store_true")
-parser.add_argument("--check-ordinary-getter", action="store_true")
-args = parser.parse_args()
-root = Path(__file__).resolve().parents[2]
-spec = importlib.util.spec_from_file_location("mms_memory", root / "tools/ainakawari_patch/mms_memory.py")
-memory = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(memory)
-u = c.WinDLL("user32")
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from private_ui_desktop import gui_test_host, private_desktop, thread_desktop_name
+
+u = c.WinDLL("user32", use_last_error=True)
+callback = c.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
+u.EnumWindows.argtypes = [callback, w.LPARAM]
 u.GetWindowThreadProcessId.argtypes = [w.HWND, c.POINTER(w.DWORD)]
 u.GetClassNameW.argtypes = [w.HWND, w.LPWSTR, c.c_int]
-u.SetWindowPos.argtypes = [w.HWND, w.HWND, c.c_int, c.c_int, c.c_int, c.c_int, w.UINT]
 u.PostMessageW.argtypes = [w.HWND, w.UINT, w.WPARAM, w.LPARAM]
-u.GetDlgItem.argtypes = [w.HWND, c.c_int]
-u.GetDlgItem.restype = w.HWND
-u.SendMessageW.argtypes = [w.HWND, w.UINT, w.WPARAM, w.LPARAM]
-u.SendMessageW.restype = c.c_ssize_t
-u.SendMessageTimeoutW.argtypes = [w.HWND,w.UINT,w.WPARAM,w.LPARAM,w.UINT,w.UINT,c.POINTER(c.c_size_t)]
+u.SendMessageTimeoutW.argtypes = [w.HWND, w.UINT, w.WPARAM, w.LPARAM, w.UINT, w.UINT, c.POINTER(c.c_size_t)]
 u.SendMessageTimeoutW.restype = c.c_ssize_t
-callback = c.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
-fixture = args.fixture.resolve()
-shutil.copy2(args.exe, fixture / "MikuMikuStudio.exe")
-env = os.environ.copy()
-env.update(LOCALAPPDATA=str(fixture / "Local"), APPDATA=str(fixture / "Roaming"),
-           MIKUMIKUSTUDIO_TRACE_FILE=str(fixture / "memory-snapshot-trace.log"),
-           AINAKAWARI_INSTANCE=f"mms_memory_test_{os.getpid()}")
-process = subprocess.Popen([str(fixture / "MikuMikuStudio.exe"), str(args.project)], cwd=fixture, env=env)
-snapshot = None
-children = {}
+
+
+def find_main(pid):
+    found = []
+
+    @callback
+    def visit(hwnd, _):
+        owner = w.DWORD()
+        u.GetWindowThreadProcessId(hwnd, c.byref(owner))
+        if owner.value == pid:
+            name = c.create_unicode_buffer(128)
+            if u.GetClassNameW(hwnd, name, len(name)) and name.value == "Polygon Movie Maker":
+                found.append(hwnd)
+        return True
+
+    if not u.EnumWindows(visit, 0):
+        raise c.WinError(c.get_last_error())
+    return found[0] if found else None
+
+
+def wait_for_loaded_scene(process, geometry):
+    deadline = time.monotonic() + 60
+    last_error = None
+    while time.monotonic() < deadline:
+        if process.poll() is not None:
+            raise RuntimeError(f"MMS exited before loading the scene: {process.returncode}")
+        hwnd = find_main(process.pid)
+        if hwnd:
+            snapshot = None
+            try:
+                snapshot = memory.open_snapshot(SimpleNamespace(hwnd=hwnd, pid=process.pid), geometry=geometry)
+                if snapshot:
+                    main, = struct.unpack("<Q", snapshot.read(snapshot.base + memory.ROOT_RVA, 8))
+                    slots = struct.unpack("<255Q", snapshot.read(main + 0xBE8, 255 * 8))
+                    if any(slots):
+                        return hwnd, snapshot, main, slots
+            except RuntimeError as error:
+                last_error = error
+            if snapshot and not snapshot.close():
+                raise RuntimeError("MMS did not release the incomplete scene snapshot")
+        time.sleep(.2)
+    raise RuntimeError("No loaded scene snapshot on the test desktop") from last_error
+
+
 def check_ordinary_getter(hwnd, command, count):
     reply = c.c_size_t()
     ok = u.SendMessageTimeoutW(hwnd, 0x8511, command, 0, 2, 15000, c.byref(reply))
     print({"ordinary_getter": command, "delivered": bool(ok), "reply": hex(reply.value), "expected_models": count}, flush=True)
     assert ok and reply.value == 0x720 + count, 'reference getter did not expose the expected ordinary scene'
 
-try:
-    def find_main():
-        found = []
-        @callback
-        def visit(hwnd, _):
-            pid = w.DWORD()
-            u.GetWindowThreadProcessId(hwnd, c.byref(pid))
-            name = c.create_unicode_buffer(128)
-            u.GetClassNameW(hwnd, name, len(name))
-            if pid.value == process.pid and name.value == "Polygon Movie Maker":
-                found.append(hwnd)
-            return True
-        u.EnumWindows(visit, 0)
-        return found[0] if found else None
-    deadline = time.monotonic() + 60
-    hwnd = None
-    while time.monotonic() < deadline:
-        if process.poll() is not None:
-            raise RuntimeError(f"MMS exited: {process.returncode}")
-        hwnd = find_main()
-        if hwnd:
-            u.SetWindowPos(hwnd, None, -10000, -10000, 1200, 900, 0x14)
-            try:
-                snapshot = memory.open_snapshot(SimpleNamespace(hwnd=hwnd, pid=process.pid), geometry=args.check_geometry)
-                if snapshot:
-                    main, = struct.unpack("<Q", snapshot.read(snapshot.base + memory.ROOT_RVA, 8))
-                    slots = struct.unpack("<255Q", snapshot.read(main + 0xBE8, 255 * 8))
-                    if any(slots):
-                        break
-                    snapshot.close()
-                    snapshot = None
-            except RuntimeError:
-                pass
-        time.sleep(.2)
-    if snapshot is None:
-        raise RuntimeError("No loaded scene snapshot")
+
+def verify_snapshot(hwnd, snapshot, main, slots, args, report):
     if args.check_ordinary_getter:
         getter_count = sum(bool(entry) for entry in slots)
         check_ordinary_getter(hwnd, 0, getter_count)
@@ -210,87 +194,65 @@ try:
     except RuntimeError:
         rejected = True
     assert rejected
-    snapshot.close()
-    snapshot = None
-    if args.ainakawari_app:
-        sys.path.insert(0, str(args.ainakawari_app.resolve()))
-        from mmd_ainakawari.mmd_link import MMDLink
-        from mmd_mcp import scene_controls
-        from mmd_mcp.ui_state import UIReader
-        choices = UIReader(hwnd).combo(436)["items"]
-        # The fixture's animated character has the largest bone table. Select
-        # its actual slot through item data, independent of UI translation.
-        target_slot = max(models, key=lambda model: model['bones'])['slot']
-        combo = u.GetDlgItem(hwnd, 436)
-        chosen = next(i for i in range(len(choices)) if u.SendMessageW(combo, 0x150, i, 0) == target_slot)
-        scene_controls.select_model(selector_index=chosen, hwnd=hwnd)
-        link = MMDLink(hwnd)
-        target = link.selected_model()
-        motion = link.read_motion(fixture / "ainakawari-memory.vmd")
-        frames, tracks = link.key_scan(with_names=True)
-        print({"ainakawari_model": target, "bone_keys": len(motion.bones),
-               "selected_frames": frames, "tracks": len(tracks)}, flush=True)
-        assert motion.bones and tracks
-        if args.write_roundtrip:
-            import copy
-            from mmd_ainakawari import vmd
-            generated = copy.deepcopy(motion)
-            key = copy.deepcopy(generated.bones[0])
-            key.frame = 30
-            key.pos[0] += 1.25
-            key.interp = key.interp[:2] + bytes((0x63, 0x0f)) + key.interp[4:]
-            generated.bones.append(key)
-            generated_path = fixture / "ainakawari-generated.vmd"
-            vmd.write(generated_path, generated)
-            link.load_motion(str(generated_path), frame=0, model=target["path"],
-                             restore=str(fixture / "ainakawari-memory.vmd"))
-            actual = link.read_motion(fixture / "ainakawari-after-write.vmd")
-            print({"write_keys": len(actual.bones), "generated_keys": len(generated.bones)}, flush=True)
-            assert len(actual.bones) == len(generated.bones)
-            from mmd_mcp import edit_actions, file_operations
-            for action, expected in (("undo", len(motion.bones)), ("redo", len(generated.bones))):
-                outcome = edit_actions.perform([action], hwnd)
-                assert outcome["status"] == "completed", outcome
-                after = link.read_motion(fixture / f"ainakawari-after-{action}.vmd")
-                print({"action": action, "keys": len(after.bones)}, flush=True)
-                assert len(after.bones) == expected
-            saved = fixture / f"ainakawari-roundtrip-{process.pid}.pmm"
-            outcome = file_operations.save_project(str(saved), hwnd=hwnd)
-            print({"save": outcome["status"], "path": str(saved)}, flush=True)
-            assert outcome["status"] == "completed", outcome
-            outcome = file_operations.load_file("project", str(saved), hwnd=hwnd)
-            print({"reopen": outcome["status"]}, flush=True)
-            if outcome['status'] != 'completed':
+    report.update(generation=snapshot.generation, revision=snapshot.revision, modelCount=len(models),
+                  keyCount=sum(model["keys"] for model in models), rangeCount=len(snapshot.ranges))
+
+
+def main():
+    sys.stdout.reconfigure(encoding="utf-8")
+    sys.stderr.reconfigure(encoding="utf-8")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--fixture", type=Path, required=True, help="Disposable host installation")
+    parser.add_argument("--exe", type=Path, required=True)
+    parser.add_argument("--project", type=Path, required=True)
+    parser.add_argument("--check-geometry", action="store_true")
+    parser.add_argument("--check-accessories", action="store_true")
+    parser.add_argument("--check-ordinary-getter", action="store_true")
+    args = parser.parse_args()
+    if importlib.util.find_spec("win32job") is None:
+        parser.error("Private desktop text services require Python with pywin32 installed")
+    fixture = args.fixture.resolve(strict=True)
+    source = args.exe.resolve(strict=True)
+    project = args.project.resolve(strict=True)
+    host = fixture / "MikuMikuStudio.exe"
+    if not host.is_file() or not source.samefile(host):
+        shutil.copy2(source, host)
+    os.environ["MMS_TEST_TEXT_SERVICE_DIR"] = str(fixture / "memory-snapshot-text-service")
+    env = dict(os.environ, LOCALAPPDATA=str(fixture / "Local"), APPDATA=str(fixture / "Roaming"),
+               TEMP=str(fixture / "Temp"), TMP=str(fixture / "Temp"), MMS_TEST_DISABLE_IME="1",
+               MIKUMIKUSTUDIO_TRACE_FILE=str(fixture / "memory-snapshot-trace.log"))
+    for name in ("Local", "Roaming", "Temp"):
+        (fixture / name).mkdir(exist_ok=True)
+    report = dict(passed=False, normalHostExit=False, snapshotReleased=False)
+    try:
+        with private_desktop() as desk:
+            command = [str(host), "--test-ui=isolated", "--test-desktop=" + desk, str(project)]
+            with gui_test_host(command, fixture, desk, env, fixture / "memory-snapshot-process.log") as process:
+                report.update(hostPid=process.pid, desktop=desk, runnerDesktop=thread_desktop_name(),
+                              observedDesktop=process.actual_desktop)
+                if not desk == report["runnerDesktop"] == process.actual_desktop:
+                    raise RuntimeError("Runner and MMS window must share the verified non-input desktop")
+                # gui_test_host checks UOI_IO and the observed window's thread before yielding.
+                report["receivesInput"] = False
+                hwnd, snapshot, root, slots = wait_for_loaded_scene(process, args.check_geometry)
                 try:
-                    print({'reopen_ui': file_operations.get_ui_state(hwnd)}, flush=True)
-                except Exception as error:
-                    print({'reopen_ui_error': repr(error)}, flush=True)
-            assert outcome["status"] == "completed", outcome
-            scene_controls.select_model(name=target["name"], hwnd=hwnd)
-            if args.check_ordinary_getter:
-                check_ordinary_getter(hwnd, 1, getter_count)
-            after = link.read_motion(fixture / "ainakawari-after-reopen.vmd")
-            assert len(after.bones) == len(generated.bones)
-            found = [item for item in after.bones if item.name == key.name and item.frame == 30]
-            assert len(found) == 1 and abs(found[0].pos[0] - key.pos[0]) < 1e-5
-            assert found[0].interp[2:4] == bytes((0x63, 0x0f)), "physics-disabled key lost during round trip"
-            print({"reopened_keys": len(after.bones), "position": found[0].pos.tolist()}, flush=True)
-    for child in psutil.Process(process.pid).children(recursive=True):
-        children[child.pid] = child
-    u.PostMessageW(hwnd, 0x10, 0, 0)
-    process.wait(timeout=20)
-    assert process.returncode == 0
-finally:
-    if snapshot:
-        snapshot.close()
-    if process.poll() is None:
-        for child in psutil.Process(process.pid).children(recursive=True):
-            children[child.pid] = child
-        process.terminate()
-        process.wait(timeout=15)
-    for child in children.values():
-        try:
-            child.terminate()
-            child.wait(timeout=10)
-        except psutil.NoSuchProcess:
-            pass
+                    verify_snapshot(hwnd, snapshot, root, slots, args, report)
+                finally:
+                    report["snapshotReleased"] = snapshot.close()
+                    if not u.PostMessageW(hwnd, 0x10, 0, 0):
+                        raise c.WinError(c.get_last_error())
+                    report["exitCode"] = process.wait(120)
+                    report["normalHostExit"] = report["exitCode"] == 0
+                if not report["snapshotReleased"] or not report["normalHostExit"]:
+                    raise RuntimeError("MMS must acknowledge snapshot release and exit normally")
+        report["passed"] = True
+    except Exception as error:
+        report["error"] = str(error)
+        raise
+    finally:
+        (fixture / "memory-snapshot-result.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+        print(json.dumps(report), flush=True)
+
+
+if __name__ == "__main__":
+    main()

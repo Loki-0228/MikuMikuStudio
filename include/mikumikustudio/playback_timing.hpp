@@ -21,6 +21,8 @@ inline constexpr int kMaxPlaybackFps = 240;
 // solver slower than this leaves the remaining fixed steps to the next pass,
 // which is reported to external solvers as their per-step frame budget.
 inline constexpr double kPhysicsCatchUpBudgetSeconds = .008;
+inline constexpr double kMaxPhysicsBudgetDebtSeconds = .1;
+inline constexpr double kPhysicsBudgetOverrunGraceSeconds = .0005;
 
 struct Settings {
     int playbackFps = kTimelineFps;
@@ -88,6 +90,8 @@ struct PhysicsClock {
     double lastPresentedSeconds = std::numeric_limits<double>::quiet_NaN();
     std::shared_ptr<PhysicsSamples> samples;
     bool visualSampleReady = true;
+    double stepCostSeconds = 0;
+    double budgetDebtSeconds = 0;
 
     void Reset(double canonicalSeconds) noexcept {
         *this = {};

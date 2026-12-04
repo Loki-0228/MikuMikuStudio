@@ -9,6 +9,7 @@
 #include "sampler_state_snapshot.hpp"
 #include "classic_msaa_resolve.hpp"
 #include "classic_depth_transfer.hpp"
+#include "../plugins/dx12_readback_host.hpp"
 #include "mikumikustudio/d3d12_native.hpp"
 #include "mikumikustudio/effect_api.hpp"
 #include "mikumikustudio/frame_presentation.hpp"
@@ -152,6 +153,15 @@ struct VertexPatchInputs {
 
 uint64_t nextGeneration = 0;
 bool cpuRequested = false;
+struct MeshCaptureState {
+    bool active = false;
+    bool selectedOnly = false;
+    bool ready = false;
+    std::string error;
+    std::vector<deformed_mesh_capture::Mesh> nativeMeshes;
+    std::vector<deformed_mesh_capture::Mesh> renderedMeshes;
+};
+MeshCaptureState meshCapture;
 struct VideoSampleInput {
     unsigned width, height;
     uint32_t outputFrame, sampleIndex;
@@ -510,6 +520,7 @@ struct Native {
         bool diffuseAlpha, modelEffect;
         unsigned modelSlot, materialIndex, vertexBase;
         bool accessory = false, carrierOnly = false;
+        bool capturedEffectGeometry = false;
         unsigned accessoryOrder = 0;
         MmsDx12TextureModulationV1 modulation = neutralModulation;
         MmsMmeDrawCountsV1 counts{};
@@ -1088,7 +1099,13 @@ struct Native {
     void Wait(UINT64 value) {
         Check12(WaitD3D12Fence(Device(), fence.Get(), value, event, 10000), "native graphics fence");
     }
-    void WaitAll(){for(auto& f:frames)Wait(f.done);}
+    void WaitAll(){
+        for(auto& f:frames)Wait(f.done);
+        if(fence&&skin.Queue()){
+            Check12(skin.Queue()->Signal(fence.Get(),++sequence),"native queue drain");
+            Wait(sequence);
+        }
+    }
     // Another renderer (recording/floating/fullscreen or a bake capture) owns
     // the main window while this preview is parked. Keep the device, pipelines
     // and uploaded textures: hiding the child windows is enough to reveal the
@@ -1128,9 +1145,10 @@ struct Native {
         memcpy(mapped,data,bytes);D3D12_RANGE written{0,bytes};r->Unmap(0,&written);
     }
     void Root(D3D12_ROOT_PARAMETER* parameters,UINT count,ComPtr<ID3D12RootSignature>& root,
-              D3D12_STATIC_SAMPLER_DESC* samplers=nullptr,UINT samplerCount=0) {
+              D3D12_STATIC_SAMPLER_DESC* samplers=nullptr,UINT samplerCount=0,
+              D3D12_ROOT_SIGNATURE_FLAGS flags=D3D12_ROOT_SIGNATURE_FLAG_NONE) {
         D3D12_ROOT_SIGNATURE_DESC d{};d.NumParameters=count;d.pParameters=parameters;
-        d.NumStaticSamplers=samplerCount;d.pStaticSamplers=samplers;
+        d.NumStaticSamplers=samplerCount;d.pStaticSamplers=samplers;d.Flags=flags;
         ComPtr<ID3DBlob> code,error;Check12(graphics_runtime::SerializeRootSignature(&d,D3D_ROOT_SIGNATURE_VERSION_1,&code,&error),"native root serialize");
         Check12(Device()->CreateRootSignature(0,code->GetBufferPointer(),code->GetBufferSize(),IID_PPV_ARGS(&root)),"native root");
     }
@@ -1260,7 +1278,7 @@ struct Native {
         rp[15].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
         rp[15].Descriptor = {MMS_DX12_MATERIAL_SOURCE_VERTEX_REGISTER, 0};
         rp[15].ShaderVisibility = D3D12_SHADER_VISIBILITY_VERTEX;
-        Root(rp,static_cast<UINT>(std::size(rp)),drawRoot);
+        Root(rp,static_cast<UINT>(std::size(rp)),drawRoot,nullptr,0,D3D12_ROOT_SIGNATURE_FLAG_ALLOW_STREAM_OUTPUT);
         drawVertexShader=Compile(kNativeShader,"vs","vs_5_1");
         drawPixelShader=Compile(kNativeShader,"ps","ps_5_1");
         D3D12_GRAPHICS_PIPELINE_STATE_DESC p{};p.pRootSignature=drawRoot.Get();
@@ -1316,6 +1334,8 @@ struct Native {
         p.PrimitiveTopologyType=D3D12_PRIMITIVE_TOPOLOGY_TYPE_LINE;
         p.RasterizerState.FillMode=D3D12_FILL_MODE_SOLID;
         p.RasterizerState.CullMode=D3D12_CULL_MODE_NONE;
+        p.DepthStencilState.DepthWriteMask=D3D12_DEPTH_WRITE_MASK_ALL;
+        p.DepthStencilState.DepthFunc=D3D12_COMPARISON_FUNC_LESS_EQUAL;
         blend.BlendEnable=FALSE;
         p.BlendState.RenderTarget[2].RenderTargetWriteMask=0;
         gridPipeline = p;
@@ -1929,9 +1949,12 @@ struct Native {
                 shadowModelRanges.push_back({base, m.vertexCount});
             }
             hasShadowGeometry |= m.vertexCount && !(carriers.models[slot] & MMS_DX12_CARRIER_CONSUME);
-            if (packVertices) for (auto vertex : one.vertices) {
-                RebaseGpuVertex(vertex, unsigned(one.bones.size()), boneBase, materialBase);
-                packed.vertices.push_back(vertex);
+            if (packVertices) {
+                packed.vertices.reserve(packed.vertices.size() + one.vertices.size());
+                for (auto vertex : one.vertices) {
+                    RebaseGpuVertex(vertex, unsigned(one.bones.size()), boneBase, materialBase);
+                    packed.vertices.push_back(vertex);
+                }
             }
             if (geometry && m.vertexCount && vertexPatches.models.test(slot)) {
                 if (base > packed.vertices.size() || m.vertexCount > packed.vertices.size() - base)
@@ -1942,6 +1965,9 @@ struct Native {
             const unsigned first = topology ? topology->first[slot] : unsigned(indices.size());
             const bool pmx = source.pmx;
             if (!topology) AppendViewportModelIndices(indices, source, base);
+            mesh_bake_cache::EntryInfo modelBakeInfo;
+            const bool capturedModelEffect = mesh_bake_cache::ActiveAt(model, seconds) &&
+                mesh_bake_cache::InfoAt(model, seconds, modelBakeInfo) && modelBakeInfo.includesLegacyGeometry;
             unsigned consumed=0;
             for(unsigned i=0;i<m.materialCount;++i){const auto& mat=mdl::Materials(model)[i];const unsigned count=unsigned(mat.faceVertexCount);
                 if(count>m.indexCount-consumed||count%3)throw std::runtime_error("Native invalid material index span");
@@ -1949,6 +1975,7 @@ struct Native {
                 Draw draw{};draw.first=first+consumed;draw.count=count;draw.textureSlot=frameSlot*30000+unsigned(draws.size())*3;
                 draw.modelSlot=unsigned(slot);draw.materialIndex=i;
                 draw.vertexBase = base;
+                draw.capturedEffectGeometry = capturedModelEffect;
                 draw.modulation = TextureModulation(model, i);
                 draw.counts = {static_cast<int32_t>(m.vertexCount), static_cast<int32_t>(m.materialCount)};
                 draw.carrierOnly = (carriers.models[slot] & MMS_DX12_CARRIER_CONSUME) != 0;
@@ -2003,10 +2030,14 @@ struct Native {
         }
         accessoryMaterialNames.clear();
         for (const auto slot : inputs.accessories) {
-            if (auto names = mesh_bake_cache::ImportedMaterialNames(app->AccessorySlot(slot)))
+            auto* accessory = app->AccessorySlot(slot);
+            if (auto names = mesh_bake_cache::ImportedMaterialNames(accessory))
                 accessoryMaterialNames.emplace(slot, std::move(names));
-            GatherAccessory(*app, *app->AccessorySlot(slot), slot, vertexBase, geometry, f, frameSlot,
-                (carriers.accessories[slot] & MMS_DX12_CARRIER_CONSUME) != 0, modelEffectFrame);
+            mesh_bake_cache::EntryInfo accessoryBakeInfo;
+            const bool capturedAccessoryEffect = mesh_bake_cache::ActiveAt(accessory, seconds) &&
+                mesh_bake_cache::InfoAt(accessory, seconds, accessoryBakeInfo) && accessoryBakeInfo.includesLegacyGeometry;
+            GatherAccessory(*app, *accessory, slot, vertexBase, geometry, f, frameSlot,
+                (carriers.accessories[slot] & MMS_DX12_CARRIER_CONSUME) != 0, modelEffectFrame, capturedAccessoryEffect);
         }
         const int split = app->state.accessoryRenderSplitOrder;
         std::stable_partition(draws.begin(), draws.end(), [split](const Draw& draw) {
@@ -2059,6 +2090,7 @@ struct Native {
         } else {
             Check12(list->Reset(frame.allocator.Get(), nullptr), "native viewport pass reset");
         }
+        plugins::Dx12ReadbackHost::Get().RegisterList(Device(), generation, frame.renderSerial, list.Get(), frame.allocator.Get());
     }
     struct PostprocessRecording {
         Native& renderer;
@@ -2191,6 +2223,7 @@ struct Native {
         }
         return material;
     }
+#include "d3d12_native_mesh_capture.inc"
 #include "d3d12_native_geometry_script.inc"
 
     struct GeometryBatch {
@@ -2418,20 +2451,29 @@ struct Native {
 
     void DrawMaterialGeometry(Frame& frame, unsigned slot, ID3D12GraphicsCommandList* commands, const Draw& draw,
         GeometryBatch& batch, D3D12_GPU_VIRTUAL_ADDRESS hostConstants,
-        ComPtr<ID3D12PipelineState> replacement, ID3D12PipelineState* fallback) {
+        ComPtr<ID3D12PipelineState> replacement, ID3D12PipelineState* fallback,
+        size_t captureDrawIndex = SIZE_MAX) {
         if (!batch.scripted) {
             commands->SetGraphicsRootConstantBufferView(1, hostConstants);
             commands->SetGraphicsRootConstantBufferView(11, hostConstants);
             BindScriptSamplers(frame, commands, 0);
             BindScriptSamplers(frame, commands, 1);
         }
-        const auto record = [&](ID3D12PipelineState* pso) {
+        const auto record = [&](ID3D12PipelineState* pso, bool captureSo) {
             commands->SetPipelineState(pso);
-            commands->DrawIndexedInstanced(draw.count, 1, draw.first, 0, 0);
+            if (captureSo && captureDrawIndex != SIZE_MAX) {
+                const auto slice = AllocateMeshCaptureSlice(commands, captureDrawIndex, 1u);
+                BindMeshCaptureSlice(commands, slice);
+                commands->DrawIndexedInstanced(draw.count, 1, draw.first, 0, 0);
+                UnbindMeshCaptureSlice(commands);
+            } else {
+                commands->DrawIndexedInstanced(draw.count, 1, draw.first, 0, 0);
+            }
         };
         if (batch.ready && batch.scripted) {
             try {
-                RecordGeometryScript(frame, slot, commands, draw, hostConstants, batch.script, batch.commands, batch.bindings);
+                RecordGeometryScript(frame, slot, commands, draw, hostConstants, batch.script, batch.commands, batch.bindings,
+                    captureDrawIndex);
             } catch (...) {
                 // An offscreen callback can only return an MMS error. Do not submit its partially recorded list.
                 frame.scriptRecordingError = std::current_exception();
@@ -2440,13 +2482,13 @@ struct Native {
         } else if (batch.ready) {
             for (auto& pipeline : batch.pipelines) {
                 frame.materialPipelines.push_back(std::move(pipeline));
-                record(frame.materialPipelines.back().Get());
+                record(frame.materialPipelines.back().Get(), true);
             }
         } else if (replacement) {
             frame.materialPipelines.push_back(std::move(replacement));
-            record(frame.materialPipelines.back().Get());
+            record(frame.materialPipelines.back().Get(), true);
         } else if (fallback) {
-            record(fallback);
+            record(fallback, false);
         }
         batch.ready = batch.scripted = false;
         batch.commands.clear();
@@ -3312,7 +3354,11 @@ struct Native {
         bool preparedVertices = false;
         bool verticesReady = true;
         const bool editFrame = paused && !holdPlayback;
-        if (prepareOnWorker && rebuildGeometry && (holdPlayback || (paused && !scene.simulated)))
+        // During continuous playback after initial geometry is built, apply morphs
+        // in-place on the render thread instead of deep-copying >100 MB of vertex
+        // and morph tables through GpuVertexSnapshot and deferring the frame.
+        const bool asyncPlaybackGeometry = holdPlayback && !geometryRevision;
+        if (prepareOnWorker && rebuildGeometry && (asyncPlaybackGeometry || (paused && !scene.simulated)))
             verticesReady = vertexPreparation.Poll(*app, indexSources, scene.stamp, preparedVertices,
                                                    editFrame, editFrame && !rebuiltGeometryLastFrame);
         else
@@ -3349,7 +3395,21 @@ struct Native {
         PublishFrameTiming(f);
         f.ClearRetained();
         f.renderSerial = ++renderSerial;
+        const bool captureMesh = meshCapture.active && !video;
+        meshCaptureFrame = {};
         Check12(f.allocator->Reset(),"native allocator reset");Check12(f.list->Reset(f.allocator.Get(),nullptr),"native list reset");
+        struct CaptureListCleanup {
+            Frame& frame;
+            ID3D12GraphicsCommandList* openList = nullptr;
+            ~CaptureListCleanup() {
+                if (openList) openList->Close();
+                if (frame.assetListOpen && frame.assetList) {
+                    frame.assetList->Close();
+                    frame.assetListOpen = false;
+                }
+            }
+        } captureCleanup{f, f.list.Get()};
+        plugins::Dx12ReadbackHost::Frame readback(Device(), skin.Queue(), generation, f.renderSerial, f.list.Get(), f.allocator.Get());
         const bool timed = !video && StartFrameTiming(f);
         const UINT timingIndex = slot * 4;
         if (accessoryScreen) {
@@ -3375,7 +3435,7 @@ struct Native {
         api.multiply(reinterpret_cast<d3dx::D3DXMATRIXF*>(&wvp),reinterpret_cast<const d3dx::D3DXMATRIXF*>(&wv),reinterpret_cast<const d3dx::D3DXMATRIXF*>(&projection));
         gpu::Ticket ticket;const bool geometry=!packed.vertices.empty()&&!indices.empty();
         f.geometrySource = 0;
-        const bool sorting=static_cast<const MMDApp&>(*app).TransparentMaterialSortPrecision()!=TransparentSortPrecision::Off;
+        const bool sorting=!captureMesh && static_cast<const MMDApp&>(*app).TransparentMaterialSortPrecision()!=TransparentSortPrecision::Off;
         if(geometry){if(!skin.Submit(packed.vertices,packed.bones,packed.materials,packed.parameters,ticket,
             timed ? timestampHeap.Get() : nullptr, timingIndex))throw std::runtime_error(skin.Error());
             f.geometrySource = skin.InputResource(ticket)->GetGPUVirtualAddress();
@@ -3443,7 +3503,7 @@ struct Native {
         const bool motionValid=aaEnabled&&aaSamples&&geometry&&previous.vertexCount==ticket.count&&previous.vertices;
         const D3DMATRIX motionWvp=wvp;
         aa.jitter[0]=aa.jitter[1]=0;
-        if(aaEnabled&&AaTemporalMode(aaAlgorithm)) {
+        if(aaEnabled&&!captureMesh&&AaTemporalMode(aaAlgorithm)) {
             const auto halton=[](unsigned n,unsigned base){float value=0,weight=1;while(n){weight/=base;value+=weight*(n%base);n/=base;}return value;};
             const bool taa=aaAlgorithm==antialias::Algorithm::Taa;
             const float phase=aaSamples%2?-.25f:.25f;
@@ -3556,7 +3616,8 @@ struct Native {
             f.list->ClearDepthStencilView(mainDepth.view, D3D12_CLEAR_FLAG_STENCIL, 1.f, 0, 0, nullptr);
             f.list->OMSetRenderTargets(1, &rtv, FALSE, &mainDepth.view);
         }
-        if(app->GroundGridEnabled()){
+        const auto drawGroundGrid = [&] {
+            if (!app->GroundGridEnabled()) return;
             setStockViewport(true);
             auto* grid = redirected ? SceneGeometryPipeline(12, sceneTargets).pso.Get() :
                 mainStencil ? MainStencilPipeline(static_cast<unsigned>(drawPipelines.size()) + pipelineIndex, mainDepth).pso.Get() :
@@ -3567,7 +3628,9 @@ struct Native {
             f.list->SetGraphicsRoot32BitConstants(1,16,&wvp,0);
             f.list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_LINELIST);
             f.list->DrawInstanced(static_cast<UINT>(kGroundGrid.size()),1,0,0);
-        }
+        };
+        if (!geometry) drawGroundGrid();
+        if (captureMesh) BeginMeshCaptureFrame(f.list.Get());
         if (geometry) {
             auto value = GeometryConstants(*app, wvp, wv, world, &view._11, &projection._11,
                 drawWidth, drawHeight, selfShadow);
@@ -3695,12 +3758,33 @@ struct Native {
                     const auto& desc = scenePipeline ? scenePipeline->desc : drawPipelines[index];
                     auto* fallback = scenePipeline ? scenePipeline->pso.Get() : drawPso[index].Get();
                     ComPtr<ID3D12PipelineState> replacement;
-                    if (selectMaterial) {
+                    const bool captureThisDraw = captureMesh && !ground && !edge && !draw.carrierOnly &&
+                        MeshCaptureWantsDraw(*app, draw);
+                    if (captureThisDraw) meshCaptureFrame.eligibleDraws.push_back(i);
+                    if (selectMaterial && !draw.capturedEffectGeometry) {
                         const auto mode = ground ? MMS_DX12_GEOMETRY_SHADOW : edge ? MMS_DX12_GEOMETRY_EDGE :
                             BodyEffectMode(draw, selfShadow);
                         const uint32_t flags = (transparent ? MMS_DX12_MATERIAL_TRANSPARENT_PASS : 0u) |
                             (redirected ? MMS_DX12_MATERIAL_SCENE_TARGETS : 0u);
-                        replacement = SelectMaterial(*app, batch, draw, desc, mode, flags, ground ? shadow : nullptr);
+                        if (captureThisDraw) {
+                            auto captureDesc = desc;
+                            captureDesc.StreamOutput = kMeshCaptureSoDesc;
+                            replacement = SelectMaterial(*app, batch, draw, captureDesc, mode, flags, nullptr);
+                            if (!batch.ready && !replacement) {
+                                GeometryBatch probe{Device(), anisoPointMipSupported};
+                                probe.script = batch.script;
+                                probe.uploadOwner = this;
+                                probe.uploadFrame = &f;
+                                auto probeReplacement = SelectMaterial(*app, probe, draw, desc, mode, flags, nullptr);
+                                if (probe.ready || probeReplacement)
+                                    throw std::runtime_error("The active DX12 material plugin rejected stream-output mesh readback");
+                                meshCaptureFrame.stockDraws.push_back(i);
+                            }
+                        } else {
+                            replacement = SelectMaterial(*app, batch, draw, desc, mode, flags, ground ? shadow : nullptr);
+                        }
+                    } else if (captureThisDraw) {
+                        meshCaptureFrame.stockDraws.push_back(i);
                     }
                     const auto hostConstants = ground ? f.projectedConstants->GetGPUVirtualAddress() +
                         shadow->constantsByDraw[i] * constantStride : f.constants->GetGPUVirtualAddress() +
@@ -3710,8 +3794,13 @@ struct Native {
                     // Stock MMD geometry uses the DX9 integer pixel center. Plugins
                     // select their own convention for each submitted pass.
                     setStockViewport(!batch.ready && !replacement);
-                    DrawMaterialGeometry(f, slot, f.list.Get(), draw, batch, hostConstants, std::move(replacement), fallback);
+                    DrawMaterialGeometry(f, slot, f.list.Get(), draw, batch, hostConstants, std::move(replacement), fallback,
+                        captureThisDraw ? i : SIZE_MAX);
                     if (ground) f.list->OMSetStencilRef(0);
+                }
+                if (phase == DrawPhase::Opaque && app->GroundGridEnabled()) {
+                    drawGroundGrid();
+                    bindGeometry();
                 }
             }
         }
@@ -3771,7 +3860,9 @@ struct Native {
             }
             auto* pluginDepth = redirected && sampleIndex ? f.resolvedDepth.Get() : ResolvePluginDepth(f.list.Get(), f, slot, mainDepth);
             Check12(f.list->Close(), "native scene close");
+            captureCleanup.openList = nullptr;
             OpenList(f, f.effectList);
+            captureCleanup.openList = f.effectList.Get();
             MmsDx12ViewportFrameV1 frame{};
             DescribeViewportSnapshot(frame, *app, f, slot, world, view, projection, wvp, sampleInfo);
             frame.commands = f.effectList.Get(); frame.depth = pluginDepth; frame.colorRtv = rtv;
@@ -3811,6 +3902,7 @@ struct Native {
                 outputs, postprocessImages, sampleInfo);
             Check12(Device()->GetDeviceRemovedReason(), "native viewport device removed during callback");
             const auto closed = f.effectList->Close();
+            captureCleanup.openList = nullptr;
             const bool postprocessed = result == MMS_OK && SUCCEEDED(closed);
             if (video && requestNextFrame > 1)
                 throw std::runtime_error("DX12 video viewport callback returned an invalid sample request");
@@ -3830,6 +3922,7 @@ struct Native {
             }
             OpenList(f, f.presentList);
             present = f.presentList.Get();
+            captureCleanup.openList = present;
             lists.push_back(present);
             if (!postprocessed && sceneTargets.colors[0].resource)
                 PresentSceneColor(present, slot, sceneTargets.colors[0], viewportRtv);
@@ -3846,6 +3939,7 @@ struct Native {
                 ? f.resolvedDepth.Get()
                 : ResolvePluginDepth(present, f, slot, postDepthSource);
             Check12(present->Close(), "native postprocess input close");
+            captureCleanup.openList = nullptr;
             MmsDx12PostprocessFrameV1 post{};
             post.deviceGeneration = generation;
             post.frameSerial = f.renderSerial;
@@ -3865,7 +3959,9 @@ struct Native {
                 post.timelineSeconds = video->timelineSeconds;
             }
             post.depth = postDepth;
-            std::memcpy(post.view, &view, sizeof(post.view));
+            // MMD keeps camera pivot/orbit/attachment in D3DTS_WORLD and only
+            // the fixed +Z dolly in D3DTS_VIEW; overlays need world-to-view (wv).
+            std::memcpy(post.view, &wv, sizeof(post.view));
             std::memcpy(post.projection, &projection, sizeof(post.projection));
             PostprocessRecording recording{*this, f, viewportRtv};
             const auto recorded = plugins::RecordDx12Postprocess(post,
@@ -3875,6 +3971,7 @@ struct Native {
                 throw std::runtime_error("DX12 export postprocess failed: " + std::to_string(recorded));
             OpenList(f, f.postprocessTail);
             present = f.postprocessTail.Get();
+            captureCleanup.openList = present;
             lists.push_back(present);
         }
         const bool timingCapture = timed && !video && !TimingCaptureDirectory().empty();
@@ -3897,9 +3994,12 @@ struct Native {
             present->ResolveQueryData(timestampHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, timingIndex + offset,
                 4 - offset, f.timestamps.Get(), offset * sizeof(UINT64));
         }
+        if (captureMesh) RecordMeshCaptureCopies(present, geometry, ticket);
         Check12(present->Close(),"native close");
+        captureCleanup.openList = nullptr;
         if (f.assetListOpen) {
             Check12(f.assetList->Close(), "native FX asset uploads close");
+            f.assetListOpen = false;
             lists.insert(lists.begin(), f.assetList.Get());
         }
         if (timed) {
@@ -3910,10 +4010,13 @@ struct Native {
         }
         if (f.scriptRecordingError) std::rethrow_exception(f.scriptRecordingError);
         skin.Queue()->ExecuteCommandLists(static_cast<UINT>(lists.size()), lists.data());
+        readback.Executed(lists.data(), lists.size());
         const bool retained = !geometry || skin.RetainForQueuedGraphics(ticket);
         // The preview admission fence also covers the skinning slot's reuse
         // signal. Its next Submit can then reuse a slot without a CPU wait.
-        Check12(skin.Queue()->Signal(fence.Get(),++sequence),"native signal");f.done=sequence;
+        const auto signal = skin.Queue()->Signal(fence.Get(), ++sequence);
+        readback.Signaled(fence.Get(), sequence, signal);
+        Check12(signal,"native signal");f.done=sequence;
         if (timed) {
             f.timingPending = true;
             f.timedFrame = app->CurrentFrame();
@@ -3922,6 +4025,10 @@ struct Native {
             f.timedHeight = height;
         }
         if(!retained)throw std::runtime_error(skin.Error());
+        if (captureMesh) {
+            Wait(f.done);
+            FinalizeMeshCapture(geometry, ticket, motionWvp);
+        }
         lastSlot=slot;
         lastTicket=ticket;
         lastSorted=sorting;
@@ -4322,7 +4429,7 @@ D3D12ViewportResult RenderD3D12Viewport(MMDApp* app, const float world[16], bool
         // resumes on the same device and keeps its compiled pipelines.
         if (native) native->ResumePresentation();
         if(!native){native=std::make_unique<Native>();native->Initialize(app->MainWindow(),validationEnabled);}
-        const bool nonblocking = interactive && !native->captureEnabled;
+        const bool nonblocking = interactive && !native->captureEnabled && !meshCapture.active;
         if (nonblocking && DeferBusyD3D12Viewport()) return Result::Deferred;
         native->previewRetry = !native->Render(app, world, nullptr, nonblocking);
         status = "D3D12 native active";
@@ -4331,6 +4438,11 @@ D3D12ViewportResult RenderD3D12Viewport(MMDApp* app, const float world[16], bool
     } catch (const std::exception& error) {
         status = error.what();
         const bool removed = native && native->Device() && FAILED(native->Device()->GetDeviceRemovedReason());
+        if (meshCapture.active && !removed) {
+            meshCapture.error = error.what();
+            meshCapture.ready = false;
+            return Result::Presented;
+        }
         const bool retry = removed && !previewRecoveryPending;
         runtime_log::Write("D3D12 native fallback: %s", status.c_str());
         runtime_log::Trace("D3D12 native viewport failed: %s", status.c_str());
@@ -4346,6 +4458,44 @@ D3D12ViewportResult RenderD3D12Viewport(MMDApp* app, const float world[16], bool
 bool RenderD3D12Native(MMDApp* app, const float world[16]) {
     HostMmeEffectClock().BeginFrame();
     return RenderD3D12Viewport(app, world, false) == D3D12ViewportResult::Presented;
+}
+void BeginD3D12MeshCapture(bool selectedOnly) {
+    meshCapture = {};
+    meshCapture.active = true;
+    meshCapture.selectedOnly = selectedOnly;
+}
+void BeginD3D12MeshCaptureFrame() {
+    meshCapture.ready = false;
+    meshCapture.error.clear();
+    meshCapture.nativeMeshes.clear();
+    meshCapture.renderedMeshes.clear();
+}
+bool ReadD3D12MeshCapture(std::vector<deformed_mesh_capture::Mesh>& nativeMeshes,
+                          std::vector<deformed_mesh_capture::Mesh>& renderedMeshes,
+                          std::string& error) {
+    if (!meshCapture.active) {
+        error = "DX12 mesh capture is inactive";
+        return false;
+    }
+    if (!meshCapture.error.empty()) {
+        error = meshCapture.error;
+        return false;
+    }
+    if (!meshCapture.ready) {
+        error = "DX12 mesh capture did not produce a frame";
+        return false;
+    }
+    nativeMeshes = std::move(meshCapture.nativeMeshes);
+    renderedMeshes = std::move(meshCapture.renderedMeshes);
+    meshCapture.ready = false;
+    error.clear();
+    return true;
+}
+void EndD3D12MeshCapture() noexcept {
+    meshCapture = {};
+}
+bool D3D12MeshCaptureActive() noexcept {
+    return meshCapture.active;
 }
 }
 #else
@@ -4377,6 +4527,16 @@ void ForgetD3D12Model() {}
 bool D3D12NativeAvailable() { return false; }
 void QuiesceD3D12Postprocess() noexcept {}
 bool ValidateD3D12Native(const wchar_t*) {return false;}
+void BeginD3D12MeshCapture(bool) {}
+void BeginD3D12MeshCaptureFrame() {}
+bool ReadD3D12MeshCapture(std::vector<deformed_mesh_capture::Mesh>&,
+                          std::vector<deformed_mesh_capture::Mesh>&,
+                          std::string& error) {
+    error = status;
+    return false;
+}
+void EndD3D12MeshCapture() noexcept {}
+bool D3D12MeshCaptureActive() noexcept { return false; }
 const char* D3D12NativeStatus() {return status;}
 bool WaitD3D12Native() {return false;}
 }

@@ -77,6 +77,77 @@ bool SameGeometry(const std::vector<Mesh>& before,const std::vector<Mesh>& after
     return true;
 }
 
+bool CanPatchSourceVertices(const std::string& objectName,const std::vector<Mesh>& before,const std::vector<Mesh>& after) {
+    if(objectName.rfind("model_",0)!=0||before.empty()||before.size()!=after.size())return false;
+    ObjectGeometry source,rendered;
+    if(!ReadGeometry(before,source)||!ReadGeometry(after,rendered)||source.size()!=rendered.size())return false;
+    std::map<uint32_t,std::array<float,3>> merged;
+    for(const auto& [name,mat]:source) {
+        const auto found=rendered.find(name);
+        if(found==rendered.end()||found->second.triangles!=mat.triangles||found->second.vertices.size()!=mat.vertices.size())return false;
+        for(const auto& [index,position]:found->second.vertices) {
+            const auto stored=merged.emplace(index,position);
+            if(!stored.second&&!SamePosition(stored.first->second,position))return false;
+        }
+    }
+    return true;
+}
+
+void ComputeSmoothNormals(Mesh& mesh) {
+    mesh.normals.assign(mesh.positions.size(),{0.f,0.f,0.f});
+    for(std::size_t i=0;i+2<mesh.indices.size();i+=3) {
+        const auto a=mesh.indices[i],b=mesh.indices[i+1],c=mesh.indices[i+2];
+        if(a<0||b<0||c<0||size_t(a)>=mesh.positions.size()||size_t(b)>=mesh.positions.size()||size_t(c)>=mesh.positions.size())continue;
+        const auto& pa=mesh.positions[a];
+        const auto& pb=mesh.positions[b];
+        const auto& pc=mesh.positions[c];
+        const float ux=pb[0]-pa[0],uy=pb[1]-pa[1],uz=pb[2]-pa[2];
+        const float vx=pc[0]-pa[0],vy=pc[1]-pa[1],vz=pc[2]-pa[2];
+        const float nx=uy*vz-uz*vy,ny=uz*vx-ux*vz,nz=ux*vy-uy*vx;
+        for(const auto index:{a,b,c}) {
+            mesh.normals[index][0]+=nx;
+            mesh.normals[index][1]+=ny;
+            mesh.normals[index][2]+=nz;
+        }
+    }
+    for(auto& n:mesh.normals) {
+        const float len=std::hypot(n[0],n[1],n[2]);
+        if(std::isfinite(len)&&len>1e-8f) { n[0]/=len; n[1]/=len; n[2]/=len; }
+        else n={0.f,0.f,0.f};
+    }
+}
+
+std::vector<Mesh> Dx12BakeMeshes(std::vector<Mesh> native,std::vector<Mesh> rendered,bool projectBake,std::set<std::string>& legacyOwners) {
+    std::map<std::string,std::vector<Mesh>> before,after;
+    for(auto& mesh:native)before[ObjectName(mesh.name)].push_back(std::move(mesh));
+    for(auto& mesh:rendered)after[ObjectName(mesh.name)].push_back(std::move(mesh));
+    std::vector<Mesh> output;
+    for(auto& [name,parts]:after) {
+        auto& original=before[name];
+        if(SameGeometry(original,parts)) {
+            const bool model=name.rfind("model_",0)==0;
+            for(auto& mesh:original) {
+                if(projectBake&&model)mesh.vertexPatch=true;
+                output.push_back(std::move(mesh));
+            }
+        } else {
+            legacyOwners.insert(name);
+            const bool patchable=projectBake&&CanPatchSourceVertices(name,original,parts);
+            for(auto& mesh:parts) {
+                if(patchable) {
+                    ComputeSmoothNormals(mesh);
+                    mesh.vertexPatch=true;
+                } else if(projectBake) {
+                    mesh.sourceVertices.assign(mesh.positions.size(),UINT32_MAX);
+                }
+                output.push_back(std::move(mesh));
+            }
+        }
+    }
+    for(const auto& [name,parts]:before)if(!parts.empty()&&!after.count(name))legacyOwners.insert(name);
+    return output;
+}
+
 std::vector<Mesh> LegacyBakeMeshes(std::vector<Mesh> native,const std::vector<Mesh>& rendered,std::set<std::string>& legacyOwners) {
     std::map<std::string,std::vector<Mesh>> before,after;
     for(auto& mesh:native)before[ObjectName(mesh.name)].push_back(std::move(mesh));
@@ -150,6 +221,32 @@ private:
     std::unique_ptr<deformed_mesh_capture::Session> draws_;
 };
 
+class Dx12Capture final : public FrameCapture::Provider {
+public:
+    Dx12Capture(bool projectBake, bool selectedOnly)
+        : projectBake_(projectBake), selectedOnly_(selectedOnly) {}
+
+    void BeginSampling() override {
+        BeginD3D12MeshCapture(selectedOnly_);
+        active_ = true;
+    }
+    void BeginFrame() override { BeginD3D12MeshCaptureFrame(); }
+    FrameSample ReadFrame() override {
+        std::vector<Mesh> native, rendered;
+        std::string error;
+        if (!ReadD3D12MeshCapture(native, rendered, error)) throw std::runtime_error(error);
+        FrameSample frame;
+        frame.meshes = Dx12BakeMeshes(std::move(native), std::move(rendered), projectBake_, frame.legacyGeometry);
+        return frame;
+    }
+    void EndSampling() noexcept override {
+        if (active_) EndD3D12MeshCapture();
+        active_ = false;
+    }
+private:
+    bool projectBake_, selectedOnly_, active_ = false;
+};
+
 class MmvCapture final : public FrameCapture::Provider {
 public:
     bool AllowsPartialObjects() const override { return false; }
@@ -183,8 +280,10 @@ FrameCapture::FrameCapture(MMDApp& app, bool projectBake, bool selectedOnly, boo
         return;
     }
     const bool legacy = LegacyMmeLoaded();
-    if (!legacy && D3D12NativeEligible(&app) && plugins::HasDx12MaterialSelectors())
-        throw std::runtime_error("The active DX12 geometry program has no mesh readback for baking");
+    if (!legacy && D3D12NativeEligible(&app) && plugins::HasDx12MaterialSelectors()) {
+        provider_ = std::make_unique<Dx12Capture>(projectBake, selectedOnly);
+        return;
+    }
     if (!projectBake || (legacy && !layerBake))
         provider_ = std::make_unique<DrawCapture>(app, selectedOnly, legacy && projectBake);
     else

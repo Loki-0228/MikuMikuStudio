@@ -1,4 +1,4 @@
-"""Read the versioned MMS MMD-layout snapshot without an executable hash lock."""
+"""Test client for the public, read-only MMS legacy scene snapshot protocol."""
 import ctypes
 from bisect import bisect_right
 from itertools import accumulate
@@ -91,9 +91,10 @@ class Snapshot:
         descriptor, self.descriptor = self.descriptor, 0
         try:
             if descriptor:
-                _send(self.hwnd, 2, descriptor)
+                return _send(self.hwnd, 2, descriptor) == 1
+            return True
         except (OSError, RuntimeError):
-            pass
+            return False
         finally:
             if self.handle:
                 _kernel.CloseHandle(self.handle)

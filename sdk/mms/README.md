@@ -94,11 +94,12 @@ mms_embed_plugin_manifest(my_plugin "${CMAKE_CURRENT_SOURCE_DIR}/plugin.json")
 | `mms.ui.refresh.property` 1.0、1.1 | 1.0 提供原 INPUT 的 SELF 通知和共同历史跟随。1.1 追加独立种子的 SUBTREE、DEPENDENTS 及工作代次查询；成员显式 binding 优先。见[原属性范围刷新](scoped-property-refresh.md)。 |
 | `mms.ui.refresh.bind` 1.0 | 本插件不可变来源、来源版本、目标绑定、只读显示准备及显示租约；工作线程发布，原刷新队列消费。 |
 | `mms.ui.refresh.state` 1.0 | 本插件已有宿主按钮及 INPUT 的文案、说明及禁用原因；INPUT 可进一步限制启用、只读与可见状态。短命 builder 单次复制，在原 STATE 阶段应用，原 LAYOUT 使用已发布文案量测。附加服务表不改变旧刷新 ABI。 |
-| `mms.scene` 1.0–1.2 | 1.0 提供阶段 0 的对象、骨骼、网格、绑定、刚体、关节、形状、Morph、材质、纹理描述、不可变快照及 PMM 身份。`SceneServices` 与 `SceneSnapshot` 封装 1.0。1.1 可从具名纹理获取[独立的 CPU 图像](render-image.md#读取场景纹理)。1.2 可读取当前编辑器开关。阶段 1–4 返回 UNSUPPORTED。 |
-| `mms.scene.edit` 1.0–1.3 | [删除附件](edit.md#附件删除)、[导入附件](edit.md#附件导入)、[删除模型并解除相关外亲](edit.md#模型删除)、[按 UTF-8 路径导入模型](edit.md#模型导入)。每次成功操作进入宿主共同历史。 |
+| `mms.scene` 1.0 | 当前唯一 104 字节表提供阶段 0 的不可变对象及通道快照、PMM 身份、具名纹理的[独立 CPU 图像](render-image.md#读取场景纹理)、当前编辑器开关、[实时对象枚举和附件父绑定](#实时对象枚举与附件父绑定)，以及按稳定引用复制 UTF-8 的[名称服务 `readName`](scene-names.md)和[原始来源路径 `readSourcePath`](source-paths.md)。阶段 1–4 返回 UNSUPPORTED。 |
+| `mms.scene.edit` 1.0 | [当前唯一的完整 72 字节函数表](edit.md#场景对象编辑-10)提供[删除附件](edit.md#附件删除)、[导入附件](edit.md#附件导入)、[删除模型并解除相关外亲](edit.md#模型删除)、[按 UTF-8 路径导入模型](edit.md#模型导入)、[单项父绑定](edit.md#附件父绑定编辑)及[整批父绑定原子编辑](edit.md#附件父绑定批量编辑)。`setAccessoryAttachments:56`、`readEditSource:64`；后者只供宿主内部桥读取借用来源，不授予 UI 写权限。批量／来源路径已在[受控旧命令父字段范围](../../docs/abi/facade-parent-write.md)完成 CPU 与普通宿主验证，不代表任意旧字段写入或完整插件兼容。 |
 | `mms.scene.evaluate` 1.0–1.35 | [冻结动作与骨架场景求值](evaluation.md)提供通道采样、独立骨架帧、CPU 蒙皮网格、材质数值与引用，以及相机、骨骼和表情的登记键快照与有符号区间写回。1.16–1.20 提供相机自由曲线、相机变换和负帧场景帧。1.21–1.25 提供灯光、自阴影和重力的冻结采样及写回。1.26–1.31 提供附件冻结登记键、同源变换和自由曲线读写。1.32 开放冻结场景帧的 PMX 2.1 冲量输入，1.33 和 1.34 分别开放跨模型非负及有符号骨骼区间登记。1.35 开放冻结附件网格和放置变换。 |
 | `mms.render` 1.0–1.2 | [设备代次与资源租约](render.md)。设备代次、丢失状态和设备租约，附 C++17 `mms::sdk::RenderServices`／`RenderLease`。1.1 提供成功呈现后的每帧回调，1.2 提供帧开始和结束阶段回调。 |
 | `mms.render.dx12.postprocess` 1.0–1.1 | [原生 DX12 有序后期](dx12-viewport.md#编辑预览有序后期)。多个插件按优先级录制独立命令列表。1.1 可选入[视频、图片序列和单张导出](dx12-viewport.md#导出最后一次采样后的有序后期)，每帧在最后一次采样后运行。 |
+| `mms.render.dx12.readback` 1.0 | 在当前命令列表上排入缓冲区读回，随后按票据查询或复制完整的 CPU 字节。[调用契约与额度](dx12-readback.md) |
 | `mms.render.image` 1.0 | [CPU 图像租约](render-image.md)提供不可变像素复制及映射/释放；不是 GPU 互操作或最终渲染器。 |
 | `mms.physics.backend` 1.0–1.5 | [物理求解器注册](physics-backend.md)、功能探测、场景与子步输入、结果回写、软体世界隔离及销毁；1.3 追加可选的步进时序属性（时间轴速度、步率、参数参考率），1.4 追加引擎专属设置 schema 的渲染、应用与按引擎持久化，1.5 追加可选的 create 场景网格派生凸包点云。 |
 | `mms.physics.simulation` 1.0–1.6 | [独立刚体仿真](physics-simulation.md)提供固定步长、冲量和运动学输入、暂存结果、提交、丢弃与重置。1.1–1.5 逐步开放工程捕获、骨骼驱动、物理后场景求值和可登记的烘焙键。1.6 增加可查询、取消和读取结果的宿主后台刚体烘焙。 |
@@ -125,7 +126,63 @@ mms_embed_plugin_manifest(my_plugin "${CMAKE_CURRENT_SOURCE_DIR}/plugin.json")
 
 ## 场景读取
 
-需要在插件界面反映宿主设置时，可协商 `mms.scene` 1.2，在 UI 线程调用 `readEditorFlags`。把输出结构的 `h` 初始化为 `{sizeof(MmsSceneEditorFlagsV1), 1, 0}`。调用成功后先检查 `known` 中的目标位，再从 `enabled` 读取开关状态。每次调用读取当时的值，无需持有场景快照。失败保留调用者原有输出。宿主支持的 11 项涵盖地面阴影及其半透明、自阴影、角色半透明和隐藏、黑色背景、地板、线框、相机与照明跟随、从当前帧播放及切帧播放 WAV。[位定义与函数签名](include/mms/scene.h)
+需要在插件界面反映宿主设置时，可协商 `mms.scene` 1.0，在 UI 线程调用 `readEditorFlags`。把输出结构的 `h` 初始化为 `{sizeof(MmsSceneEditorFlagsV1), 1, 0}`。调用成功后先检查 `known` 中的目标位，再从 `enabled` 读取开关状态。每次调用读取当时的值，无需持有场景快照。失败保留调用者原有输出。宿主支持的 11 项涵盖地面阴影及其半透明、自阴影、角色半透明和隐藏、黑色背景、地板、线框、相机与照明跟随、从当前帧播放及切帧播放 WAV。[位定义与函数签名](include/mms/scene.h)
+
+### 实时对象枚举与附件父绑定
+
+`describeLiveObjects`、`readLiveObjects` 和 `readAccessoryAttachment` 直接属于当前统一的 `MmsSceneApiV1` 1.0；查询时使用 `major=1`、`minor=0` 和完整表大小，不按历史次版本或旧表前缀回退。这三个函数同时可用或同时为 null，使用前检查函数指针。它们只读当前宿主状态，不创建编辑历史，不提供冻结来源或快照租约。
+
+Windows x64 下采用 `#pragma pack(8)`，下表的偏移和大小以字节计；所有记录头的版本均为 `1, 0`。[完整 C 定义和布局断言](include/mms/scene.h)
+
+| 记录 | 大小 | 字段及偏移 |
+| --- | --- | --- |
+| `MmsSceneObjectListV1` | 24 | `h:0`，`revision:8`（`uint64_t`），`models:16`、`accessories:20`（`uint32_t`） |
+| `MmsSceneLiveObjectV1` | 40 | `h:0`，`object:8`（`MmsObjectRef`），`kind:32`、`boneCount:36`（`uint32_t`） |
+| `MmsSceneAttachmentV1` | 56 | `h:0`，`parentObject:8`（`MmsObjectRef`），`parentBone:32`（`MmsId`），`parentBoneIndex:48`、`reserved:52`（`uint32_t`） |
+
+完整 `MmsSceneApiV1` 当前大小为 104；这三个函数指针的偏移仍依次为 64、72、80，独立可选的 [`readName`](scene-names.md) 位于 88，[`readSourcePath`](source-paths.md) 位于 96。查询完整的唯一 1.0 表，拒绝旧 96 字节及更小前缀，不按历史 minor 回退。`MmsObjectRef` 包含稳定的 128 位 `id` 和非零的运行时 `generation`，不暴露宿主指针或槽位。单记录输出的 `h` 必须先初始化为 `{sizeof(记录类型), 1, 0}`；批量输出数组不需要预先初始化每项的头。成功复制完整记录，任意失败均保持整个调用者输出不变，包括整个批量数组。
+
+首先在 UI 线程调用 `describeLiveObjects(context, &list)`。它准备并返回非零的列表 `revision` 和两类对象数量。随后调用 `readLiveObjects(context, list.revision, kind, first, count, out)`，其中 `kind` 只接受 `MMS_OBJECT_MODEL` 或 `MMS_OBJECT_ACCESSORY`。`first/count` 使用该类型的密集顺序，与场景对象枚举中同类型对象的顺序一致；它们不是原生槽位，也不能跨 revision 作为对象身份。模型的 `boneCount` 为当前骨骼数量，附件为零。范围必须完全落在该类型已准备的列表内；`count=0` 允许 `out=nullptr` 和 `first=该类型数量`，但仍检查 revision、类型和范围。读取会先验证本次范围内的全部条目，再一起复制，不返回部分成功结果。
+
+列表 `revision` 仅标识这份已准备的对象枚举结构。成功发布不同的对象身份、排列、骨骼表或骨骼数量时递增；结构未变的再次描述保持原 revision。修改姿态、几何、材质、纹理、当前帧或附件父绑定草稿，并不必然改变它。它不是 `MmsSnapshotV1` 的场景修订，也不是对象或任一通道的内容版本，不能用于跳过这些通道的更新。该数值仅在当前服务实例内有效，不持久化，也不能跨服务实例比较。`readLiveObjects` 不重新发现其他位置的新增对象；需要观察完整当前列表时应再次调用 `describeLiveObjects`，不能将一次旧 revision 的局部读取成功当成全场景未变。
+
+`readAccessoryAttachment(context, object, &attachment)` 接受当前附件的稳定引用，读取调用当时的父模型和父骨骼，包括普通 UI 尚未登记的修改及播放过程已求得的状态。它不采样登记动作轨道，也不接收时间参数。成功的父关系同时返回稳定 `parentObject`、稳定 `parentBone` 以及当前 `MMS_CHANNEL_BONES` 顺序中的 `parentBoneIndex`；索引零是合法骨骼。索引不能代替稳定身份，也不能直接用于其他时刻的旧快照。无父绑定时两个 ID、父对象 generation 和 `reserved` 均为零，`parentBoneIndex=UINT32_MAX`。父槽位无效、模型缺失、骨骼编号为负或越界等损坏关系会被拒绝，不会伪装成无父绑定，也不会夹取到骨骼零。
+
+三个函数都只能在服务所属 UI 线程、宿主窗口布局就绪、无场景修改作用域且无待恢复场景时调用。第一次成功描述之前，读取返回 `MMS_E_NOT_READY`。读取会校验已准备对象的当前身份及骨骼结构；删除、代次变化、同槽复用或骨骼表变化可使原引用或已准备映射失效。新父对象尚未进入已准备映射时应重新描述后再读。工程重开或场景 generation 变化后，必须等待宿主完成身份恢复并重新描述；同一内存地址不会使旧运行时代次重新有效。结果由调用者按值持有，不需要 `release`，但稳定引用不会保活原对象；服务上下文也不能在插件停止、卸载后继续使用。
+
+| 结果 | 含义 |
+| --- | --- |
+| `MMS_E_ARGUMENT` | 输出头或必需指针无效、对象 ID 为空或 generation 为零、类型不支持该枚举、revision 为零，或范围无效/溢出。 |
+| `MMS_E_THREAD` | 在服务所属 UI 线程之外调用。 |
+| `MMS_E_NOT_READY` | 客户端正在停止或服务已解绑、布局/场景修改/恢复门禁关闭、尚未准备列表，或父模型/骨骼关系当前不可解析。 |
+| `MMS_E_STALE` | 请求的列表 revision 已过期；缓存引用的代次、当前对象或骨骼结构不匹配；场景已替换，或所需父对象未进入当前准备映射。 |
+| `MMS_E_NOT_FOUND` | 附件查询的对象 ID 不在当前准备表内，包括新表已不再保留的旧 ID；不会为查询注册或复活该 ID。 |
+| `MMS_E_UNSUPPORTED` | 把有效的模型引用传给附件父绑定查询。 |
+| `MMS_E_BUSY` | 在描述准备尚未结束时重入实时元数据服务。 |
+| `MMS_E_MEMORY` | 描述准备的内存分配失败或超出骨骼身份缓存预算。 |
+| `MMS_E_FAILED` | 描述发现重复或无效的身份等内部一致性错误。 |
+
+`describeLiveObjects` 允许扫描宿主模型及附件槽位，检查对象身份、骨骼表和数量。它不转码名称、不读取几何或姿态、不捕获全场景快照；发现新对象或结构变化时可分配候选列表、反向索引和骨骼身份数组，只在全部准备成功后发布。失败保留旧列表及其 revision；准备期间生成但未发布的辅助身份可以保留，不能据此修改场景或历史。当前宿主对骨骼身份向量的合计容量设有 64 MiB 上限；索引、准备临时数据以及旧/新候选同时存在时还需要额外内存。结构未变的描述复用已准备身份，不分配新数组。
+
+准备成功后，`readLiveObjects` 只验证并复制请求范围，`readAccessoryAttachment` 通过已准备索引读取单个当前关系；二者都不分配、不注册身份、不捕获快照，也不遍历全场景。内部仍调用现有 `std::map` 身份查找，其复杂度为 `O(log N)`，批量读取还需逐项验证和复制。因此本接口不能宣称完整 `O(1)` 查询，更不能作为所有对象/通道 `O(1)` revision 底座已经完成的依据。
+
+编辑当前附件父关系使用独立的 [`mms.scene.edit` 1.0](edit.md#场景对象编辑-10)：完整 `MmsSceneEditApiV1` 当前为 72 字节，单项 `setAccessoryAttachment` 位于偏移 48，批量 `setAccessoryAttachments` 位于 56，来源读取 `readEditSource` 位于 64；拒绝旧前缀及非零 minor。单行请求也是 72 字节，`child:8`、`parentObject:32` 和 `parentBone:56` 均使用稳定身份，不能把它与编辑函数表混淆。解绑必须将整个父对象引用和骨骼 ID 清零。
+
+[批头](edit.md#附件父绑定批量编辑) `MmsAccessoryAttachmentBatchEditV1` 为 32 字节（`count:8`、`reserved:12`、`edits:16`、`source:24`），输入行数组上限 1 MiB。宿主先复制全部行，再验证与原子发布；重复 child 拒绝整批。空批和有效全 NoOp 保留 dirty／redo，实际变化只产生一条共同历史 `ExplicitCommit`，不受 `recordAdjustments=false` 影响，不创建关键帧或改写局部姿态。准备预算按行保守叠加，共享父模型／资源域可能重复计量，不承诺整批去重或零拷贝。
+
+普通原生 UI command／task 使用 `source=0`。[非零来源](edit.md#借用命令来源)只供可信宿主内部桥借用当前受控命令；`MmsSceneEditSourceV1` 为 24 字节（`source:8`、`kind:16`、`flags:20`）。READABLE 不代表 WRITABLE，也不能替代桥自身真实 UI command 的授权。来源会在最终发布前重新核验，作用域结束即失效；已提交原生历史的撤销／重做不依赖旧插件来源继续存在。各操作可独立为 null，调用前应检查；这些入口不要求普通启动开放 `mms.edit`。此前批量与来源路径的[普通初始化来源链及真实旧插件验证](../../docs/abi/facade-parent-write.md)已通过，包含双附件单节点、普通撤销／重做、删除恢复及保存重开。证据限定受控父字段；跨保存重开的完整键载荷比较和真实最终 admission 失效注入仍未计为通过。
+
+### 稳定身份名称
+
+[`readName`](scene-names.md) 使用当前 `MmsObjectRef` 和可选的预期元素 ID，复制对象、骨骼、表情、源材质或当前渲染顺序材质名称。请求 64 字节，输出描述 32 字节；调用者管理动态 UTF-8 缓冲区。名称读取可按需准备身份元数据，无须先调用 `describeLiveObjects`，不获取场景快照或几何。它允许字符串分配，不提供整个查询 O(1) 或零分配保证。[名称批次的实现与验收边界](../../docs/abi/facade-native-names.md)保留当时 scene96 构建的 CPU、模拟服务及普通名称／删除恢复／重开和真实烘焙额外材质证据；该历史表大小不是当前 SDK 大小。该批没有解决的旧 MME 非 ACP 模型文件路径问题由下述来源路径接线继续处理，不能据此前名称验收推定路径已通过；普通导入 Undo、自动翻译字典和完整插件兼容也不在该批通过范围。
+
+### 稳定引用原始来源路径
+
+[`readSourcePath`](source-paths.md) 在当前 104 字节表的偏移 96，按当前 `MmsObjectRef` 复制宿主保留的原始来源路径。`MmsSceneSourcePathInfoV1` 为 16 字节（`h:0`、`utf8Bytes:8`），文本由调用者动态分配，载荷上限 1 MiB。仅在 UI 线程读取，不获取场景或几何快照、不查文件存在性，也不规范化路径。名称和路径读取各自可选，并共享重入保护；失败不改描述或文本输出。
+
+本批 MME 对象注册通过该公开服务取得规范来源，再由 Facade 持有宽路径及 ACP／带 BOM 的 UTF-8 兼容编码，不借用 raw backing 的路径指针。原有 37 项导出表中的 Filename 入口及 Effekseer 路由保持原样；原 EXE Filename getter 对不可编码路径仍可能返回空文本，因此这不是全部 Filename 消费者迁移。路径行为的普通运行终态另行记录，不能以本页契约或名称批次结果代替。
+
+### 不可变场景快照
 
 `scene.h` 定义通道记录和 `MmsSceneApiV1`。在 UI 线程调用 `acquire`，当前阶段填 `MMS_STAGE_BIND`，`layerId` 填零。`channels` 可为 0，或组合九个 `MMS_CHANNEL_*` 位。`flags=MMS_SCENE_CURRENT_TIME` 表示读取当前已提交数据，此时忽略 time；插件无需预先知道当前帧。flags=0 时 time 必须等于已提交编辑帧数除以 30；请求其他时间返回 NOT_READY，不移动播放头。全对象查询的 objects.count 为 0；筛选数组使用 `MmsObjectRef`、recordVersion=1 和实际 stride。
 

@@ -936,7 +936,8 @@ void HandlePaletteChanged2(HDC hdc) {
            0xCC0020u);                                           // 0x42C226 (SRCCOPY)
     DeleteDC(compat);                                            // 0x42C22D
 
-    PaintStatusText(app, hdc, panels, xBase, hideTop, hideBottom);
+    if (!app->SceneMutationInProgress())
+        PaintStatusText(app, hdc, panels, xBase, hideTop, hideBottom);
 }
 
 }  // namespace mikumikustudio

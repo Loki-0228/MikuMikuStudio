@@ -14,6 +14,9 @@
 #include "mikumikustudio/key_pool.hpp"
 #include "mikumikustudio/ui_translation.hpp"
 #include "mikumikustudio/model_order_projection.hpp"
+#if !MMD_ORIGINAL_PROFILE
+#include "mikumikustudio/update_coordinator.hpp"
+#endif
 // ===========================================================================
 // CommandDispatch family: control notifications 400..449 (0x47E8A0)
 // ===========================================================================
@@ -1362,6 +1365,11 @@ static void Cmd400_PlayRangeEdits(MMDApp* app, HWND hwnd) {
         IsWindowEnabled(GetDlgItem(hwnd, panel::kRedoButton)) ? 1 : 0;
     app->PlaybackActive() = 1;
     UpdateBoneFrames(app);  // 0x433A40
+#if !MMD_ORIGINAL_PROFILE
+    // Warm up the physics pose and external solver world before starting audio,
+    // so first-frame world creation cannot stall playback behind the soundtrack.
+    PreparePlaybackPhysics(app, 0);
+#endif
     if (app->WaveEnabled() != 0) {
         if (app->AudioSeekReady() != 0) {
             app->AudioSeekReady() = 0;
@@ -1376,6 +1384,13 @@ static void Cmd400_PlayRangeEdits(MMDApp* app, HWND hwnd) {
                 app->PlaybackStartSeconds() / playback_timing::Speed(app->PlaybackTiming()));
         }
     }
+#if !MMD_ORIGINAL_PROFILE
+    if (updates::IsActive(app)) {
+        const std::uint64_t now = updates::CurrentTickMilliseconds();
+        app->TimeNowLow() = static_cast<std::uint32_t>(now);
+        app->TimeNowHigh() = static_cast<std::uint32_t>(now >> 32);
+    }
+#endif
     app->PlaybackClockAnchorLow() = app->TimeNowLow();
     app->PlaybackClockAnchorHigh() = app->TimeNowHigh();
 }

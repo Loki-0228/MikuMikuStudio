@@ -142,10 +142,10 @@ MmsResult SchedulePluginImport(Probe& p) {
     const auto& api = p.sceneImport;
     if (!api.importAccessory) return p.Fail("ordinary host did not publish accessory import");
     if (p.removalTaskPending) return MMS_E_CONFLICT;
-    if (api.importAccessory(api.base.context, {}, &p.imported) != MMS_E_BUSY)
+    if (api.importAccessory(api.context, {}, &p.imported) != MMS_E_BUSY)
         return p.Fail("attachment import admitted arbitrary window callback");
     MmsResult background = MMS_OK;
-    std::thread worker([&] { background = api.importAccessory(api.base.context, {}, &p.imported); });
+    std::thread worker([&] { background = api.importAccessory(api.context, {}, &p.imported); });
     worker.join();
     if (background != MMS_E_THREAD) return p.Fail("attachment import admitted a background thread");
     MmsHandle task{};
@@ -164,7 +164,7 @@ MmsResult SchedulePluginImport(Probe& p) {
         const auto rejected = [&](MmsString input, MmsResult expected) {
             const MmsObjectRef sentinel{{9, 8}, 7};
             auto output = sentinel;
-            return edit.importAccessory(edit.base.context, input, &output) == expected && Equal(output, sentinel);
+            return edit.importAccessory(edit.context, input, &output) == expected && Equal(output, sentinel);
         };
         const auto rejectedFile = [&](const char* name, MmsResult expected) {
             const auto file = directory + name;
@@ -177,7 +177,7 @@ MmsResult SchedulePluginImport(Probe& p) {
             probe.removalTaskResult = probe.Fail("invalid import changed output or returned the wrong error");
             return;
         }
-        probe.removalTaskResult = edit.importAccessory(edit.base.context, {path, uint64_t(bytes)}, &probe.imported);
+        probe.removalTaskResult = edit.importAccessory(edit.context, {path, uint64_t(bytes)}, &probe.imported);
     }, [](void* context) {
         auto& probe = *static_cast<Probe*>(context);
         probe.removalTaskPending = false;

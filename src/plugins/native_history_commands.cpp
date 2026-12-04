@@ -1,8 +1,10 @@
 #include "native_history_commands.hpp"
 #if !MMD_ORIGINAL_PROFILE
 #include "native_pose_scope.hpp"
+#include "native_pose_axis.hpp"
 #include "native_model_outline_ui.hpp"
 #include "native_object_commands.hpp"
+#include "native_accessory_parent_history.hpp"
 #include "native_picture_history.hpp"
 #include "native_camera_follow_ui.hpp"
 #include "native_morph_commands.hpp"
@@ -113,6 +115,7 @@ public:
         return PrepareChange(true, &journal, record, out);
     }
     std::uint64_t RetainedBytes() const noexcept override { return WithGuardBytes(change_->RetainedBytes()); }
+    bool MatchesCurrentTimeline() const noexcept override { return CurrentScene() && CurrentTimeline(); }
     bool RequiresPhysicsReset() const noexcept override { return change_->RequiresPhysicsReset(); }
     HistoryEffects Effects() const noexcept override { return change_->Effects(); }
 };
@@ -143,20 +146,29 @@ void DiscardOrdinaryTimelineRedo(MMDApp& app, int modelSlot) noexcept {
     }
 }
 
-bool RefreshTimelineHistoryButtons(MMDApp& app) noexcept {
-    const auto* bound = BoundNativePoseHistory(&app);
-    const auto* history = bound ? bound : NativeHistory(&app);
-    if (!history) return false;
+namespace {
+bool SetHistoryButtons(MMDApp& app, const SharedHistory& history) noexcept {
     const auto window = app.MainWindow();
     const auto undo = GetDlgItem(window, panel::kUndoButton);
     const auto redo = GetDlgItem(window, panel::kRedoButton);
     if (!undo || !redo) return false;
-    const auto* model = !bound && !app.CameraMode() &&
+    const bool ordinary = !BoundNativePoseHistory(&app) && NativeHistory(&app) == &history;
+    const auto* model = ordinary && !app.CameraMode() &&
         app.SelectedModelSlot() < kModelSlotCount ? mdl::Mdl(app.SelectedModel()) : nullptr;
-    const bool canUndo = history->UndoCount() != 0 || (model && model->undoDirty);
-    const bool canRedo = history->RedoCount() != 0 || (model && model->redoDirty);
+    const bool canUndo = ordinary ? history.NextMatchesCurrentTimeline(false) || (model && model->undoDirty)
+                                  : history.UndoCount() != 0;
+    const bool canRedo = ordinary ? history.NextMatchesCurrentTimeline(true) || (model && model->redoDirty)
+                                  : history.RedoCount() != 0;
     EnableWindow(undo, canUndo);
     EnableWindow(redo, canRedo);
+    return true;
+}
+}
+
+bool RefreshTimelineHistoryButtons(MMDApp& app) noexcept {
+    const auto* bound = BoundNativePoseHistory(&app);
+    const auto* history = bound ? bound : NativeHistory(&app);
+    if (!history || !SetHistoryButtons(app, *history)) return false;
     if (!bound) negative_frames::RefreshControls(&app);
     return true;
 }
@@ -171,19 +183,23 @@ void RefreshBoundPoseReadout(MMDApp& app) noexcept {
     // PostViewRefresh assumes a valid selected model/bone in model mode.
     // A common undo may instead affect another model, or run in camera mode.
     bool canRead = app.CameraMode() != 0;
+    bool pendingScale = false;
     if (!canRead && app.SelectedModelSlot() < kModelSlotCount) {
-        const auto* model = mdl::Mdl(app.SelectedModel());
-        canRead = model && (model->selectedBone < 0 || (model->boneTable &&
-            static_cast<std::uint32_t>(model->selectedBone) < model->boneCount));
-        // Reading a nonidentity scale normally installs its pending bone
-        // transforms. History and cancellation refreshes must stay read-only.
-        if (canRead && model->selectedBone >= 0)
-            canRead = bone_scale::Identity(bone_scale::Pose(app.SelectedModel(), model->selectedBone)) ||
-                bone_scale::TransformsApplied(app.SelectedModel());
+        const auto* raw = app.SelectedModel();
+        const auto* model = mdl::Mdl(raw);
+        const int bone = model ? BoneReadoutIndex(*model) : -1;
+        canRead = model && (bone < 0 || (model->boneTable && static_cast<unsigned>(bone) < model->boneCount));
+        // Computing a scaled readout can install pending transforms. Ordinary
+        // rotation edits still need current angles for their next axis operation.
+        if (canRead && bone >= 0)
+            pendingScale = !bone_scale::Identity(bone_scale::Pose(raw, bone)) && !bone_scale::TransformsApplied(raw);
     }
     Boundary([&]() -> MmsResult {
         bake::ScopedUiInputGate input;
-        if (canRead) PostViewRefresh(&app);
+        if (canRead) {
+            if (!pendingScale) PostViewRefresh(&app);
+            else if (!BoundNativePoseHistory(&app)) PostViewRefreshPoseOnly(&app);
+        }
         RefreshBoundCameraFollowReadout(app);
         RefreshBoundModelOutline(app);
         RefreshBoundMorphReadout(app);
@@ -204,13 +220,8 @@ void PublishBoundHistoryEffects(MMDApp& app, SharedHistory& history, HistoryEffe
     if (!main) return;
     bool refreshFailed = false;
     try {
-        const auto undo = GetDlgItem(main, panel::kUndoButton);
-        const auto redo = GetDlgItem(main, panel::kRedoButton);
         if (!HasHistoryEffect(effects, HistoryEffects::SceneReadout) || !RefreshTimelineHistoryButtons(app)) {
-            if (undo && redo) {
-                EnableWindow(undo, history.UndoCount() != 0);
-                EnableWindow(redo, history.RedoCount() != 0);
-            } else refreshFailed = true;
+            if (!SetHistoryButtons(app, history)) refreshFailed = true;
         }
         // Only a scene/readout publication may repaint the whole main window and
         // read pose-derived control text. None or a renderer-only mask must not
@@ -253,7 +264,7 @@ bool TryOrdinaryLegacySceneHistory(MMDApp* app, bool redo) noexcept {
     const bool modelTimeline = modelFrameLine || *label == kModelMotionBakeHistoryLabel || *label == kBoneMotionRangeHistoryLabel || *label == kMorphMotionRangeHistoryLabel ||
         *label == kModelKeyDeletionHistoryLabel || *label == kMorphRegistrationHistoryLabel || *label == kAllMorphRegistrationHistoryLabel ||
         *label == kVsqMorphImportHistoryLabel || *label == kForcePasteBoneHistoryLabel || *label == kForcePasteMorphHistoryLabel ||
-        *label == kMoveModelTimelineHistoryLabel;
+        *label == kMoveModelTimelineHistoryLabel || *label == kBonePoseBatchHistoryLabel || *label == kBonePoseHistoryLabel;
     const bool environmentMotion = *label == kEnvironmentMotionRangeHistoryLabel;
     const bool globalTimeline = globalFrameLine || *label == kGlobalKeyDeletionHistoryLabel || *label == kCameraMotionRangeHistoryLabel ||
         environmentMotion || *label == kAccessoryMotionRangeHistoryLabel || *label == kAccessoryCurveHistoryLabel ||
@@ -263,20 +274,23 @@ bool TryOrdinaryLegacySceneHistory(MMDApp* app, bool redo) noexcept {
         *label == kMoveGlobalTimelineHistoryLabel;
     const bool boneBatch = *label == kBoneMotionBatchHistoryLabel;
     const bool meshCache = *label == kProjectMeshCacheHistoryLabel;
+    const bool accessoryParent = *label == kAccessoryParentModelHistoryLabel ||
+        *label == kAccessoryParentBoneHistoryLabel || *label == kAccessoryAttachmentHistoryLabel;
     const bool keysChanged = RefreshesTimelineKeys(label);
-    const bool belongs = boneBatch || meshCache || (app->CameraMode() ?
+    const bool belongs = boneBatch || meshCache || accessoryParent || (app->CameraMode() ?
         *label == kLegacyLightingHistoryLabel || *label == kLegacyCameraHistoryLabel || globalTimeline :
         *label == kLegacyBoneHistoryLabel || modelTimeline);
     if (!belongs) return false;
     const auto result = Boundary([&] { return history->History(redo); });
-    if ((boneBatch || meshCache || modelTimeline || globalTimeline) && result != MMS_OK)
+    if ((boneBatch || meshCache || accessoryParent || modelTimeline || globalTimeline) && result != MMS_OK)
         runtime_log::Trace("SHARED_HISTORY %s %s result=%d frame=%d", label->c_str(),
             redo ? "redo" : "undo", result, app->CurrentFrame());
-    if ((boneBatch || modelTimeline || globalTimeline) && result == MMS_E_CONFLICT) return false;
+    if ((boneBatch || accessoryParent || modelTimeline || globalTimeline) && result == MMS_E_CONFLICT) return false;
     if (result == MMS_OK) {
         PublishBoundHistoryEffects(*app, *history, history->LastPublicationEffects(),
             history->LastPublicationRequiresPhysicsReset());
         if (environmentMotion || globalFrameLine) RefreshBoundGlobalReadout(*app);
+        if (accessoryParent) RefreshBoundAccessoryParentReadout(*app);
         if (modelFrameLine || globalFrameLine) RefreshFrameLineViews(app);
         if (keysChanged) Boundary([&] { RefreshTimelineKeyUi(*app); return MMS_OK; });
     }

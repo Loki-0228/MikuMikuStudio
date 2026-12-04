@@ -47,6 +47,7 @@ HRESULT CallEffectCompiler(EffectFileArguments& args, EffectFileBody body, void*
 
 namespace {
 thread_local bool failAllocation = false;
+thread_local int allocationFailureAfter = -1;
 unsigned traces = 0;
 wchar_t tracedPath[32768]{}, compilerPath[32768]{};
 char compiledBytes[64]{};
@@ -68,7 +69,8 @@ BOOL WINAPI TestAssignmentRead(HANDLE file, LPVOID bytes, DWORD count, LPDWORD r
 }
 }
 void* operator new(std::size_t size) {
-    if (failAllocation) throw std::bad_alloc();
+    if (failAllocation || allocationFailureAfter == 0) throw std::bad_alloc();
+    if (allocationFailureAfter > 0) --allocationFailureAfter;
     if (auto* p = std::malloc(size ? size : 1)) return p;
     throw std::bad_alloc();
 }
@@ -1272,6 +1274,487 @@ void JapaneseAssignmentPaths(const fs::path& root) {
         "implicit conversion recovers the absolute CP936 filename on Japanese Windows");
 }
 
+struct ProjectionDirectoryFixture {
+    enum class Fault { None, Zero, TooLarge, MissingNul, EmbeddedNul, ShortBuffer, BadAlloc, Exception };
+    std::wstring parent = L"C:\\" + std::wstring(100, L'\u9577');
+    std::wstring shortened = L"C:\\LONGPA~1";
+    std::wstring longOriginal = parent, longShort = parent;
+    unsigned calls = 0, shortCalls = 0, longCalls = 0, failStep = 0;
+    Fault fault = Fault::None;
+    bool wrongInput = false;
+    DWORD Read(const std::wstring& value, wchar_t* output, DWORD capacity) {
+        ++calls; SetLastError(7781);
+        const auto count = static_cast<DWORD>(value.size());
+        const auto active = calls == failStep ? fault : Fault::None;
+        if (active == Fault::Zero) return 0;
+        if (active == Fault::TooLarge) return 32769;
+        if (active == Fault::BadAlloc) throw std::bad_alloc();
+        if (active == Fault::Exception) throw 1;
+        if (!output || !capacity) return count + 1;
+        if (active == Fault::ShortBuffer || capacity <= count) return capacity;
+        std::wmemcpy(output, value.c_str(), count + 1);
+        if (active == Fault::MissingNul) output[count] = L'X';
+        if (active == Fault::EmbeddedNul && count > 1) output[1] = L'\0';
+        return count;
+    }
+    DWORD Short(const wchar_t* source, wchar_t* output, DWORD capacity) {
+        ++shortCalls;
+        if (parent != source) { wrongInput = true; return 0; }
+        return Read(shortened, output, capacity);
+    }
+    DWORD Long(const wchar_t* source, wchar_t* output, DWORD capacity) {
+        ++longCalls;
+        if (shortened == source) return Read(longShort, output, capacity);
+        if (parent == source) return Read(longOriginal, output, capacity);
+        wrongInput = true; return 0;
+    }
+};
+
+void ProjectFilenameEncoding() {
+    namespace codec = legacy_path_encoding;
+    const std::wstring leaf = L"\u539F\u59CB_\U00020BB7\U0001F642.pmx";
+    const std::string oldBytes = "previous complete encoded path";
+    const std::wstring oldSpelling = L"previous complete wide spelling";
+    ProjectionDirectoryFixture fixture;
+    const auto source = fixture.parent + L"\\" + leaf;
+    const auto projected = fixture.shortened + L"\\" + leaf;
+    std::string expected, sourceBytes;
+    Check(codec::Encode(projected.c_str(), 4096, expected) && expected.size() < 256 &&
+        codec::Encode(source.c_str(), 4096, sourceBytes) && sourceBytes.size() >= 256,
+        "projection fixture exceeds legacy capacity only before shortening its parent");
+    std::string bytes = oldBytes; std::wstring spelling = oldSpelling;
+    DWORD failure = ERROR_INVALID_NAME;
+    SetLastError(7782);
+    Check(codec::detail::ProjectFilenameWithProvider(source.c_str(), 256, bytes, &spelling, fixture, &failure) &&
+        bytes == expected && spelling == projected && GetLastError() == 7782 &&
+        failure == ERROR_SUCCESS && fixture.calls == 6 && fixture.shortCalls == 2 && fixture.longCalls == 4 && !fixture.wrongInput,
+        "projection verifies both parent expansions and preserves the complete Unicode leaf");
+    Check(fs::path(spelling).filename().native() == leaf,
+        "projection does not substitute an 8.3 basename or discard Unicode");
+    for (const auto* extension : {L".fx", L".emd"}) {
+        auto derived = fs::path(spelling); derived.replace_extension(extension);
+        auto originalLeaf = fs::path(leaf); originalLeaf.replace_extension(extension);
+        Check(derived.filename() == originalLeaf && derived.parent_path().native() == fixture.shortened,
+            "derived effects and assignments retain the original model stem");
+    }
+    {
+        ProjectionDirectoryFixture fit;
+        const std::wstring original = L"C:\\small\\original.pmx";
+        std::string direct; Check(codec::Encode(original.c_str(), 256, direct), "encode direct projection fixture");
+        bytes = oldBytes; spelling = oldSpelling; SetLastError(7783);
+        Check(codec::detail::ProjectFilenameWithProvider(original.c_str(), 256, bytes, &spelling, fit) &&
+            bytes == direct && spelling == original && !fit.calls && GetLastError() == 7783,
+            "an already fitting filename never queries or substitutes its parent");
+        bytes = oldBytes; spelling = oldSpelling;
+        Check(codec::ProjectFilename(original.c_str(), 256, bytes, &spelling) && bytes == direct && spelling == original,
+            "the public projection entry retains an already fitting original path");
+        bytes = oldBytes;
+        Check(codec::ProjectFilename(original.c_str(), 256, bytes) && bytes == direct,
+            "projection permits omitting its owned wide spelling output");
+        bytes = oldBytes; spelling = oldSpelling; failure = ERROR_INVALID_NAME; SetLastError(7787);
+        Check(codec::ProjectFilename(original.c_str(), 256, bytes, &spelling, &failure) &&
+            bytes == direct && spelling == original && failure == ERROR_SUCCESS && GetLastError() == 7787,
+            "public projection reports success independently from its two text outputs");
+        bytes = oldBytes; spelling = oldSpelling; failure = ERROR_SUCCESS; SetLastError(7788);
+        Check(!codec::ProjectFilename(nullptr, 256, bytes, &spelling, &failure) &&
+            bytes == oldBytes && spelling == oldSpelling && failure == ERROR_INVALID_NAME && GetLastError() == 7788,
+            "public projection reports invalid paths without changing text outputs or LastError");
+        bytes = oldBytes; failure = ERROR_INVALID_NAME; SetLastError(7789);
+        Check(codec::ProjectFilename(original.c_str(), 256, bytes, nullptr, &failure) &&
+            bytes == direct && failure == ERROR_SUCCESS && GetLastError() == 7789,
+            "public projection permits diagnostic status without requesting a wide spelling");
+        bytes = oldBytes; spelling = oldSpelling; failure = ERROR_SUCCESS; SetLastError(7790);
+        failAllocation = true;
+        const bool memoryResult = codec::ProjectFilename(original.c_str(), 256, bytes, &spelling, &failure);
+        failAllocation = false;
+        Check(!memoryResult && bytes == oldBytes && spelling == oldSpelling &&
+            failure == ERROR_NOT_ENOUGH_MEMORY && GetLastError() == 7790,
+            "public projection distinguishes allocation failure while preserving text and LastError");
+    }
+    {
+        ProjectionDirectoryFixture exact;
+        bytes = oldBytes; spelling = oldSpelling;
+        Check(codec::detail::ProjectFilenameWithProvider(source.c_str(), expected.size() + 1, bytes, &spelling, exact) &&
+            bytes == expected && spelling == projected,
+            "projected capacity includes exactly one terminating NUL");
+        ProjectionDirectoryFixture shortBuffer;
+        bytes = oldBytes; spelling = oldSpelling;
+        Check(!codec::detail::ProjectFilenameWithProvider(source.c_str(), expected.size(), bytes, &spelling, shortBuffer) &&
+            bytes == oldBytes && spelling == oldSpelling,
+            "short projected capacity leaves both caller outputs untouched");
+    }
+    const auto rejects = [&](ProjectionDirectoryFixture& provider, const wchar_t* input, std::size_t capacity,
+                             DWORD expectedFailure = ERROR_INVALID_NAME) {
+        bytes = oldBytes; spelling = oldSpelling; failure = ERROR_SUCCESS; SetLastError(7784);
+        const bool result = codec::detail::ProjectFilenameWithProvider(input, capacity, bytes, &spelling, provider, &failure);
+        Check(!result && bytes == oldBytes && spelling == oldSpelling && GetLastError() == 7784 &&
+            !provider.wrongInput && failure == expectedFailure,
+            "a rejected projection reports its cause and preserves both complete outputs and LastError");
+    };
+    for (const auto mode : {ProjectionDirectoryFixture::Fault::Zero, ProjectionDirectoryFixture::Fault::BadAlloc,
+                           ProjectionDirectoryFixture::Fault::Exception}) {
+        for (unsigned step = 1; step <= 6; ++step) {
+            ProjectionDirectoryFixture broken; broken.fault = mode; broken.failStep = step;
+            rejects(broken, source.c_str(), 256, mode == ProjectionDirectoryFixture::Fault::BadAlloc ?
+                ERROR_NOT_ENOUGH_MEMORY : ERROR_INVALID_NAME);
+        }
+    }
+    for (const auto mode : {ProjectionDirectoryFixture::Fault::MissingNul, ProjectionDirectoryFixture::Fault::EmbeddedNul,
+                           ProjectionDirectoryFixture::Fault::ShortBuffer}) {
+        for (unsigned step : {2u, 4u, 6u}) {
+            ProjectionDirectoryFixture broken; broken.fault = mode; broken.failStep = step;
+            rejects(broken, source.c_str(), 256);
+        }
+    }
+    for (unsigned step : {1u, 3u, 5u}) {
+        ProjectionDirectoryFixture broken; broken.fault = ProjectionDirectoryFixture::Fault::TooLarge; broken.failStep = step;
+        rejects(broken, source.c_str(), 256);
+    }
+    {
+        ProjectionDirectoryFixture mismatch; mismatch.longShort += L"_different";
+        rejects(mismatch, source.c_str(), 256);
+        ProjectionDirectoryFixture relativeShort; relativeShort.shortened = L"LONGPA~1";
+        rejects(relativeShort, source.c_str(), 256);
+        ProjectionDirectoryFixture relativeLong; relativeLong.longShort = relativeLong.longOriginal = L"relative";
+        rejects(relativeLong, source.c_str(), 256);
+        ProjectionDirectoryFixture prefixOnly; prefixOnly.longShort += L"\\child";
+        rejects(prefixOnly, source.c_str(), 256);
+        ProjectionDirectoryFixture noLeaf;
+        const auto directory = noLeaf.parent + L"\\";
+        rejects(noLeaf, directory.c_str(), 32);
+        ProjectionDirectoryFixture relative;
+        const auto relativeSource = std::wstring(150, L'\u9577') + L"\\" + leaf;
+        rejects(relative, relativeSource.c_str(), 256);
+        ProjectionDirectoryFixture nullSource; rejects(nullSource, nullptr, 256);
+        ProjectionDirectoryFixture noCapacity; rejects(noCapacity, source.c_str(), 0);
+        ProjectionDirectoryFixture longLeaf;
+        const auto oversizedLeaf = longLeaf.parent + L"\\" + std::wstring(150, L'\u9577') + L".pmx";
+        rejects(longLeaf, oversizedLeaf.c_str(), 256);
+        ProjectionDirectoryFixture invalidLeaf;
+        const auto invalidSource = invalidLeaf.parent + L"\\bad_" + wchar_t(0xD800) + L".pmx";
+        rejects(invalidLeaf, invalidSource.c_str(), 256);
+    }
+    {
+        ProjectionDirectoryFixture caseOnly; caseOnly.longShort[0] = L'c';
+        bytes = oldBytes; spelling = oldSpelling;
+        Check(codec::detail::ProjectFilenameWithProvider(source.c_str(), 256, bytes, &spelling, caseOnly) && bytes == expected,
+            "verified full parent spellings permit only ordinal case differences");
+        ProjectionDirectoryFixture aliasInput;
+        spelling = source; bytes = oldBytes;
+        Check(codec::detail::ProjectFilenameWithProvider(spelling.c_str(), 256, bytes, &spelling, aliasInput) &&
+            bytes == expected && spelling == projected,
+            "an input borrowed from the spelling output remains valid until atomic publication");
+        ProjectionDirectoryFixture other;
+        const auto otherLeaf = L"other_" + leaf;
+        const auto otherSource = other.parent + L"\\" + otherLeaf;
+        std::string otherExpected;
+        Check(codec::Encode((other.shortened + L"\\" + otherLeaf).c_str(), 256, otherExpected),
+            "encode second leaf projection fixture");
+        Check(codec::detail::ProjectFilenameWithProvider(otherSource.c_str(), 256, bytes, &spelling, other) &&
+            bytes == otherExpected && bytes != expected && fs::path(spelling).filename().native() == otherLeaf,
+            "different leaves in the same verified directory cannot collapse to one transport filename");
+        ProjectionDirectoryFixture sameLeaf;
+        sameLeaf.parent += L"_other"; sameLeaf.shortened = L"C:\\OTHERP~1";
+        sameLeaf.longOriginal = sameLeaf.longShort = sameLeaf.parent;
+        const auto sameLeafSource = sameLeaf.parent + L"\\" + leaf;
+        std::string sameLeafExpected;
+        Check(codec::Encode((sameLeaf.shortened + L"\\" + leaf).c_str(), 256, sameLeafExpected),
+            "encode same basename in a distinct directory fixture");
+        Check(codec::detail::ProjectFilenameWithProvider(sameLeafSource.c_str(), 256, bytes, &spelling, sameLeaf) &&
+            bytes == sameLeafExpected && bytes != expected && fs::path(spelling).filename().native() == leaf,
+            "identical basenames retain their independently verified parent identity");
+        ProjectionDirectoryFixture noSpelling;
+        bytes = oldBytes;
+        Check(codec::detail::ProjectFilenameWithProvider(source.c_str(), 256, bytes, nullptr, noSpelling) && bytes == expected,
+            "parent projection also works without requesting an owned wide spelling");
+    }
+    unsigned allocationFailures = 0; bool allocationSuccess = false;
+    for (int failAfter = 0; failAfter < 256; ++failAfter) {
+        ProjectionDirectoryFixture allocation;
+        bytes = oldBytes; spelling = oldSpelling; failure = ERROR_INVALID_NAME; SetLastError(7785);
+        allocationFailureAfter = failAfter;
+        const bool result = codec::detail::ProjectFilenameWithProvider(source.c_str(), 256, bytes, &spelling, allocation, &failure);
+        allocationFailureAfter = -1;
+        if (result) {
+            Check(bytes == expected && spelling == projected && GetLastError() == 7785 && failure == ERROR_SUCCESS,
+                "projection publishes complete outputs after every fallible allocation has succeeded");
+            allocationSuccess = true; break;
+        }
+        ++allocationFailures;
+        Check(bytes == oldBytes && spelling == oldSpelling && GetLastError() == 7785 && failure == ERROR_NOT_ENOUGH_MEMORY,
+            "allocation failure at any projection stage reports memory and retains both outputs and LastError");
+    }
+    Check(allocationFailures > 0 && allocationSuccess && allocationFailureAfter == -1,
+        "projection allocation sweep reaches success and restores fault injection");
+    allocationFailures = 0; allocationSuccess = false;
+    for (int failAfter = 0; failAfter < 128; ++failAfter) {
+        ProjectionDirectoryFixture allocation;
+        bytes = oldBytes; spelling = oldSpelling; failure = ERROR_INVALID_NAME; SetLastError(7786);
+        allocationFailureAfter = failAfter;
+        const bool result = codec::detail::ProjectFilenameWithProvider(source.c_str(), 4096, bytes, &spelling, allocation, &failure);
+        allocationFailureAfter = -1;
+        if (result) {
+            Check(bytes == sourceBytes && spelling == source && !allocation.calls && GetLastError() == 7786 &&
+                failure == ERROR_SUCCESS,
+                "a fitting original publishes its encoding and owned spelling together");
+            allocationSuccess = true; break;
+        }
+        ++allocationFailures;
+        Check(bytes == oldBytes && spelling == oldSpelling && GetLastError() == 7786 && failure == ERROR_NOT_ENOUGH_MEMORY,
+            "failure while owning an original spelling reports memory and cannot publish only its encoded output");
+    }
+    Check(allocationFailures > 0 && allocationSuccess && allocationFailureAfter == -1,
+        "original-path allocation sweep reaches success and restores fault injection");
+}
+
+void TaggedPathEncoding(const fs::path& root) {
+    namespace codec = legacy_path_encoding;
+    const auto marked = [](const std::wstring& value) {
+        std::string encoded;
+        Check(text_encoding::EncodeExact(value.c_str(), CP_UTF8, encoded), "encode independent tagged UTF-8 fixture");
+        return std::string("\xEF\xBB\xBF") + encoded;
+    };
+    std::wstring decoded = L"unchanged";
+    Check(codec::DecodeTagged("ordinary.pmx", decoded) == codec::TaggedPath::Unmarked && decoded == L"unchanged",
+        "unmarked codec input does not change the output");
+    const std::string invalid = std::string("\xEF\xBB\xBF") + "\xC0\xAF.pmx";
+    Check(codec::DecodeTagged(invalid, decoded) == codec::TaggedPath::Invalid && decoded == L"unchanged",
+        "invalid tagged UTF-8 cannot become an ANSI spelling");
+    const auto embedded = marked(L"name.pmx") + std::string("\0trailing", 9);
+    Check(codec::DecodeTagged(embedded, decoded) == codec::TaggedPath::Invalid && decoded == L"unchanged",
+        "tagged codec rejects embedded NUL without changing the output");
+    Check(codec::DecodeTagged(std::string_view("\xEF\xBB\xBF", 3), decoded) == codec::TaggedPath::Invalid && decoded == L"unchanged",
+        "an empty tagged path is invalid");
+    const std::wstring source = L"C:\\native\\\U0001F642.pmx";
+    std::string encoded = "unchanged", exactAcp;
+    Check(codec::Encode(source.c_str(), 1024, encoded), "encode a complete Unicode legacy path");
+    if (text_encoding::EncodeExact(source.c_str(), GetACP(), exactAcp)) {
+        Check(encoded == exactAcp, "an exact native code-page path preserves its bytes");
+    } else {
+        Check(codec::DecodeTagged(encoded, decoded) == codec::TaggedPath::Valid && decoded == source,
+            "a non-ACP source uses an exact tagged UTF-8 roundtrip");
+    }
+    const auto complete = encoded;
+    encoded = "unchanged";
+    Check(!codec::Encode(source.c_str(), complete.size(), encoded) && encoded == "unchanged",
+        "encoding capacity includes NUL and insufficient capacity leaves output unchanged");
+    Check(codec::Encode(source.c_str(), complete.size() + 1, encoded) && encoded == complete,
+        "encoding accepts the exact capacity including NUL");
+    Check(!codec::Encode(source.c_str(), 0, encoded) && encoded == complete &&
+        !codec::Encode(nullptr, 100, encoded) && encoded == complete,
+        "invalid encoder arguments retain the last complete output");
+    Check(codec::Encode(L"plain.pmx", 10, encoded) && encoded == "plain.pmx",
+        "ASCII paths retain unmarked bytes at exact capacity");
+    const wchar_t invalidWide[] = {L'x', wchar_t(0xD800), L'\0'};
+    encoded = "unchanged";
+    Check(!codec::Encode(invalidWide, 100, encoded) && encoded == "unchanged",
+        "invalid UTF-16 cannot publish a replacement or partial encoding");
+    const std::wstring leadingMarker = L"\uFEFFrelative.pmx";
+    Check(codec::Encode(leadingMarker.c_str(), 100, encoded), "encode a literal leading BOM character");
+    if (text_encoding::EncodeExact(leadingMarker.c_str(), GetACP(), exactAcp) && !text_encoding::HasUtf8Bom(exactAcp.c_str())) {
+        Check(encoded == exactAcp, "a native literal BOM character can retain an unambiguous ACP spelling");
+    } else {
+        Check(codec::DecodeTagged(encoded, decoded) == codec::TaggedPath::Valid && decoded == leadingMarker,
+            "a literal leading BOM character roundtrips without colliding with the encoding marker");
+    }
+
+    PrepareEffectProjectPaths(nullptr);
+    const auto cwd = fs::current_path();
+    const auto folder = root / (L"tagged-path-" + std::to_wstring(GetCurrentProcessId()));
+    fs::create_directories(folder);
+    fs::current_path(folder);
+    std::wstring nativeName, unicodeName;
+    std::string shared = "\xC3\xA9";
+    Check(text_encoding::Decode(shared.c_str(), CP_UTF8, unicodeName), "decode the independent Unicode fixture name");
+    const bool nativeDecoded = text_encoding::Decode(shared.c_str(), GetACP(), nativeName);
+    const auto validLeaf = [](const std::wstring& value) {
+        return !value.empty() && value.find_first_of(L"\\/:*?\"<>|") == std::wstring::npos &&
+            std::none_of(value.begin(), value.end(), [](wchar_t c) { return c < 0x20; });
+    };
+    const bool collision = nativeDecoded && validLeaf(nativeName) && nativeName != unicodeName;
+    Check(collision || GetACP() == CP_UTF8,
+        "a non-UTF8 ACP supplies a distinct legal filename for the exact same bytes");
+    const auto relative = unicodeName + L".pmx";
+    const auto target = folder / relative;
+    const auto neighbor = folder / (collision ? nativeName + L".pmx" : L"unrelated.pmx");
+    Write(target, "unicode-target"); Write(neighbor, "native-neighbor");
+    const auto tag = marked(relative);
+    Check(EffectFileAttributes(tag.c_str()) == GetFileAttributesW(target.c_str()) && Read(tag.c_str()) == "unicode-target",
+        "tagged model metadata names the exact Unicode file while an ACP neighbor exists");
+    if (collision) {
+        Check(Read((shared + ".pmx").c_str()) == "native-neighbor",
+            "unmarked bytes keep their existing ACP-file priority");
+    }
+    const HANDLE locked = CreateFileW(target.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    Check(locked != INVALID_HANDLE_VALUE, "lock the actual tagged target");
+    const HANDLE refused = OpenEffectFile(tag.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+        OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    Check(refused == INVALID_HANDLE_VALUE && GetLastError() == ERROR_SHARING_VIOLATION,
+        "tagged read preserves the exact target sharing failure rather than opening a neighbor");
+    CloseHandle(locked);
+    HANDLE file = OpenEffectFile(tag.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    Check(file != INVALID_HANDLE_VALUE, "tagged write opens its explicitly decoded target");
+    DWORD written = 0;
+    Check(WriteFile(file, "tagged-write", 12, &written, nullptr) && written == 12, "write the tagged target");
+    CloseHandle(file);
+    Check(Bytes(target) == "tagged-write" && Bytes(neighbor) == "native-neighbor",
+        "tagged writes leave the ACP neighbor unchanged");
+    const auto literal = folder / L"alias.dat";
+    const auto project = folder / L"project" / L"scene.pmm";
+    const auto relativeAlias = folder.filename() / L"alias.dat";
+    const auto mapped = project.parent_path() / relativeAlias;
+    Write(literal, "literal-target"); Write(mapped, "project-alias");
+    Write(pmm_paths::Effect(project), "[Object]\nPmd1=" + NativeBytes(relativeAlias) + "\n");
+    PrepareEffectProjectPaths(project.c_str());
+    const auto literalTag = marked(literal.native());
+    Check(Read(NativeBytes(literal).c_str()) == "project-alias" && Read(literalTag.c_str()) == "literal-target",
+        "explicit tagged reads bypass a real project-relative assignment mapping");
+    file = OpenEffectFile(literalTag.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    Check(file != INVALID_HANDLE_VALUE, "tagged write bypasses the assignment target");
+    CloseHandle(file);
+    Check(Bytes(literal).empty() && Bytes(mapped) == "project-alias",
+        "tagged truncation changes only the decoded file and leaves the assignment neighbor unchanged");
+    std::wstring literalFull;
+    const auto fullLiteralTag = FullPathText(&EffectFullPathNameA, literalTag.c_str());
+    Check(codec::DecodeTagged(fullLiteralTag, literalFull) == codec::TaggedPath::Valid && fs::path(literalFull) == literal,
+        "tagged full-path normalization does not substitute the project assignment target");
+    PrepareEffectProjectPaths(nullptr);
+    const auto created = folder / (unicodeName + L"-new.x");
+    const auto createdTag = marked(created.filename().native());
+    file = OpenEffectFile(createdTag.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+    Check(file != INVALID_HANDLE_VALUE, "tagged accessory metadata can create a previously absent exact file");
+    CloseHandle(file);
+    Check(fs::is_regular_file(created) && Bytes(neighbor) == "native-neighbor",
+        "tagged create is not restricted to FX or redirected by an existing file");
+    if (collision) {
+        const auto missingTag = marked(unicodeName + L"-absent.pmx");
+        Write(folder / (nativeName + L"-absent.pmx"), "native-missing-decoy");
+        file = OpenEffectFile(missingTag.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+            OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        Check(file == INVALID_HANDLE_VALUE && GetLastError() == ERROR_FILE_NOT_FOUND,
+            "an absent tagged Unicode path cannot fall back to a real ACP namesake");
+    }
+
+    std::array<wchar_t, 1024> wide{};
+    const auto requiredWide = int(relative.size() + 1);
+    for (DWORD flags : {DWORD(0), DWORD(MB_ERR_INVALID_CHARS)}) {
+        SetLastError(7331);
+        Check(DecodeEffectPath(CP_ACP, flags, tag.c_str(), -1, nullptr, 0) == requiredWide && GetLastError() == 7331,
+            "tagged conversion size query includes NUL and preserves last error");
+        wide.fill(L'Z'); SetLastError(7332);
+        Check(DecodeEffectPath(CP_ACP, flags, tag.c_str(), -1, wide.data(), requiredWide) == requiredWide &&
+            std::wstring(wide.data()) == relative && wide[requiredWide] == L'Z' && GetLastError() == 7332,
+            "tagged conversion writes exactly the decoded characters and terminator");
+        wide.fill(L'Z'); const auto before = wide;
+        Check(DecodeEffectPath(CP_ACP, flags, tag.c_str(), -1, wide.data(), requiredWide - 1) == 0 &&
+            GetLastError() == ERROR_INSUFFICIENT_BUFFER && wide == before,
+            "short tagged conversion retains all caller output");
+    }
+    wide.fill(L'Z');
+    Check(DecodeEffectPath(CP_ACP, 0, tag.data(), int(tag.size()), wide.data(), requiredWide) == requiredWide - 1 &&
+        std::wstring(wide.data(), relative.size()) == relative && wide[relative.size()] == L'Z',
+        "explicit non-NUL byte count does not invent a terminator");
+    Check(DecodeEffectPath(CP_ACP, 0, tag.c_str(), int(tag.size() + 1), wide.data(), requiredWide) == requiredWide &&
+        wide[relative.size()] == L'\0', "explicit byte count can include the one final NUL");
+    wide.fill(L'Z'); const auto untouchedWide = wide;
+    Check(DecodeEffectPath(CP_ACP, MB_PRECOMPOSED, tag.c_str(), -1, wide.data(), int(wide.size())) == 0 &&
+        GetLastError() == ERROR_INVALID_FLAGS && wide == untouchedWide,
+        "tagged conversion rejects flags unsupported by UTF-8 without ANSI fallback");
+    for (UINT page : {UINT(CP_UTF8), UINT(932), UINT(CP_THREAD_ACP)}) {
+        std::array<wchar_t, 1024> expected{}, actual{};
+        SetLastError(7333);
+        const int expectedSize = MultiByteToWideChar(page, 0, tag.c_str(), -1, expected.data(), int(expected.size()));
+        const DWORD expectedError = GetLastError();
+        SetLastError(7333);
+        Check(DecodeEffectPath(page, 0, tag.c_str(), -1, actual.data(), int(actual.size())) == expectedSize &&
+            actual == expected && GetLastError() == expectedError,
+            "an explicit code page or thread ACP retains native conversion behavior");
+    }
+    Check(DecodeEffectPath(CP_ACP, 0, embedded.data(), int(embedded.size()), wide.data(), int(wide.size())) == 0 &&
+        GetLastError() == ERROR_NO_UNICODE_TRANSLATION && wide == untouchedWide,
+        "counted embedded NUL is a terminal tagged-path error");
+    alignas(wchar_t) std::array<char, 2048> overlapping{};
+    for (const std::size_t offset : {std::size_t(0), std::size_t(2)}) {
+        overlapping.fill('Q'); std::memcpy(overlapping.data(), tag.c_str(), tag.size() + 1);
+        const auto before = overlapping;
+        Check(DecodeEffectPath(CP_ACP, 0, overlapping.data(), -1,
+            reinterpret_cast<wchar_t*>(overlapping.data() + offset), 100) == 0 &&
+            GetLastError() == ERROR_INVALID_PARAMETER && overlapping == before,
+            "same-address and partial tagged conversion overlap fail without modifying input");
+    }
+    Check(DecodeEffectPath(CP_ACP, 0, overlapping.data(), -1,
+        reinterpret_cast<wchar_t*>(overlapping.data()), 0) == requiredWide,
+        "overlapping tagged size query remains read-only and valid");
+
+    const auto fullWide = NormalizedWidePath(target);
+    const auto full = marked(fullWide);
+    const DWORD requiredBytes = DWORD(full.size() + 1);
+    const auto leafOffset = full.find_last_of("\\/") + 1;
+    for (DWORD capacity : {DWORD(0), DWORD(1), requiredBytes - 1, requiredBytes, requiredBytes + 16}) {
+        const auto actual = ObserveUtf8FullPath(tag.c_str(), capacity, capacity == 0, true);
+        const bool fits = capacity >= requiredBytes;
+        auto expected = std::vector<char>(kFullPathGuardBytes + capacity + kFullPathGuardBytes, kFullPathSentinel);
+        if (fits) std::memcpy(expected.data() + kFullPathGuardBytes, full.c_str(), requiredBytes);
+        Check(actual.returned == (fits ? requiredBytes - 1 : requiredBytes) && actual.error == kFullPathIncomingError &&
+            actual.storage == expected && (fits ? actual.partInside && actual.partOffset == leafOffset : actual.partUnchanged),
+            "tagged full-path query, short and exact capacities preserve bytes, guards, part and last error");
+    }
+    std::array<char, 4096> fullStorage{};
+    for (const std::size_t offset : {std::size_t(8), std::size_t(16)}) {
+        fullStorage.fill('Q'); std::memcpy(fullStorage.data() + 16, tag.c_str(), tag.size() + 1);
+        char* leaf = nullptr;
+        SetLastError(7334);
+        const auto count = EffectFullPathNameA(fullStorage.data() + 16, DWORD(fullStorage.size() - offset),
+            fullStorage.data() + offset, &leaf);
+        Check(count == full.size() && std::string(fullStorage.data() + offset) == full &&
+            leaf == fullStorage.data() + offset + leafOffset && GetLastError() == 7334,
+            "tagged full-path expansion safely supports in-place and partial overlap");
+    }
+    fullStorage.fill('Q'); std::memcpy(fullStorage.data(), tag.c_str(), tag.size() + 1);
+    const auto shortOverlap = fullStorage; char* leaf = fullStorage.data() + 200;
+    Check(EffectFullPathNameA(fullStorage.data(), requiredBytes - 1, fullStorage.data(), &leaf) == requiredBytes &&
+        fullStorage == shortOverlap && leaf == fullStorage.data() + 200,
+        "short overlapping full-path output leaves input and file-part untouched");
+    Check(EffectFullPathNameA(tag.c_str(), 1, nullptr, &leaf) == 0 && GetLastError() == ERROR_INVALID_PARAMETER &&
+        leaf == fullStorage.data() + 200, "tagged full-path rejects a null nonempty output buffer");
+    const auto trailing = marked(L".\\");
+    leaf = fullStorage.data();
+    Check(EffectFullPathNameA(trailing.c_str(), DWORD(fullStorage.size()), fullStorage.data(), &leaf) > 0 && !leaf,
+        "tagged full-path retains the native null file-part for a trailing separator");
+    fullStorage.fill('Q'); const auto untouched = fullStorage;
+    leaf = fullStorage.data() + 200;
+    Check(EffectFileAttributes(invalid.c_str()) == INVALID_FILE_ATTRIBUTES && GetLastError() == ERROR_NO_UNICODE_TRANSLATION,
+        "invalid tagged attributes fail before ANSI lookup");
+    for (DWORD access : {DWORD(GENERIC_READ), DWORD(GENERIC_WRITE)}) {
+        Check(OpenEffectFile(invalid.c_str(), access, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr) ==
+            INVALID_HANDLE_VALUE && GetLastError() == ERROR_NO_UNICODE_TRANSLATION,
+            "invalid tagged read or write cannot open an ANSI replacement");
+    }
+    Check(EffectFullPathNameA(invalid.c_str(), DWORD(fullStorage.size()), fullStorage.data(), &leaf) == 0 &&
+        GetLastError() == ERROR_NO_UNICODE_TRANSLATION && fullStorage == untouched && leaf == fullStorage.data() + 200,
+        "invalid tagged full-path leaves buffer and file-part unchanged");
+    Check(DecodeEffectPath(CP_ACP, 0, invalid.c_str(), -1, wide.data(), int(wide.size())) == 0 &&
+        GetLastError() == ERROR_NO_UNICODE_TRANSLATION && wide == untouchedWide,
+        "invalid tagged conversion leaves output unchanged");
+    failAllocation = true;
+    const auto allocationFailure = EffectFullPathNameA(tag.c_str(), DWORD(fullStorage.size()), fullStorage.data(), &leaf);
+    const DWORD allocationError = GetLastError(); failAllocation = false;
+    Check(allocationFailure == 0 && allocationError == ERROR_NOT_ENOUGH_MEMORY && fullStorage == untouched &&
+        leaf == fullStorage.data() + 200, "tagged allocation failure is terminal and cannot fall back to ANSI");
+
+    const auto fx = folder / (unicodeName + L".fx"); Write(fx, "tagged-effect");
+    const auto assignmentFile = folder / L"tagged.emm";
+    auto invalidFx = invalid; invalidFx.replace(invalidFx.size() - 4, 4, ".fx");
+    Write(assignmentFile, "[Effect]\nPmd1=" + marked(fx.native()) + "\nPmd2=" + invalidFx + "\n");
+    const auto table = ReadAssignmentTable(assignmentFile, INVALID_HANDLE_VALUE, nullptr, true);
+    const auto normalized = project_relocation::NormalizeFile(fx.native());
+    Check(table.references.size() == 1 && table.references.count(fs::path(normalized)) == 1,
+        "assignment parsing accepts the exact tagged FX path and ignores invalid tagged bytes");
+    Check(Bytes(neighbor) == "native-neighbor", "all tagged routing checks preserve the ACP neighbor bytes");
+    fs::current_path(cwd);
+    PrepareEffectProjectPaths(nullptr);
+}
+
 void ImportScope() {
     auto* image = static_cast<unsigned char*>(VirtualAlloc(nullptr, 4096, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
     Check(image != nullptr, "allocate original PE import fixture");
@@ -1384,6 +1867,82 @@ static void ProjectRelocationPaths(const fs::path& root) {
     Check(!RelocatedEffectPath(original.c_str(), resolved), "a retired project ticket cannot redirect delayed effect reads");
     Check(Bytes(emm) == contents, "effect recovery never rewrites the EMM source");
     PrepareEffectProjectPaths(nullptr);
+}
+
+void BakedMeshEffectAssignmentText() {
+    namespace assignment = mikumikustudio::native_mesh::legacy_mme_assignment_text;
+    const std::wstring path = L"D:\\models\\\u540d\u79f0API_\u65e5\u672c\U0001f642.pmx";
+    std::string utf8;
+    Check(text_encoding::EncodeExact(path.c_str(), CP_UTF8, utf8), "encode the real non-ACP object path without loss");
+    const std::string tagged = "\xef\xbb\xbf" + utf8;
+    const std::string objects = "[Object]\r\nPmd2 = \"" + tagged + "\"\r\nPmd20=" + tagged + "\r\n";
+    const std::string document = "; original encoding and path bytes remain owned by MME\r\n" + objects +
+        "[Effect]\r\n ; Pmd2=comment.fx\r\nPmd2 = body.fx \t\r\nPmd2[0]=material.fx\r\n"
+        "Pmd2.show=false\r\nPmd2[0].show=true\r\nPmd20=twin.fx\r\n"
+        "Pmd2[x]=unknown.fx\r\nPmd2[1]tail=unknown.fx\r\n"
+        "[Effect@Reflection]\r\nOwner=Pmd20\r\n pMD2[3] \t= pass.fx\t\r\nPmd20=neighbor.fx\r\n"
+        "[EffectExtra]\r\nPmd2=unrelated.fx\r\n[Unknown]\r\nPmd2=metadata";
+    const std::string expected = "; original encoding and path bytes remain owned by MME\r\n" + objects +
+        "[Effect]\r\n ; Pmd2=comment.fx\r\nPmd2 = none \t\r\nPmd2[0]=none\r\n"
+        "Pmd2.show=false\r\nPmd2[0].show=true\r\nPmd20=twin.fx\r\n"
+        "Pmd2[x]=unknown.fx\r\nPmd2[1]tail=unknown.fx\r\n"
+        "[Effect@Reflection]\r\nOwner=Pmd20\r\n pMD2[3] \t= none\t\r\nPmd20=neighbor.fx\r\n"
+        "[EffectExtra]\r\nPmd2=unrelated.fx\r\n[Unknown]\r\nPmd2=metadata";
+    const std::vector<std::string> keys{"Pmd2"};
+    const auto disabled = assignment::DisableEffects<char>(document, keys);
+    Check(disabled == expected,
+          "disable exact object and subset FX across passes without changing tagged paths, twins, visibility or metadata");
+    std::wstring decoded;
+    const auto stored = assignment::FindObject<char>(*disabled, "Pmd2");
+    Check(stored && *stored == tagged && legacy_path_encoding::DecodeTagged(*stored, decoded) ==
+          legacy_path_encoding::TaggedPath::Valid && decoded == path,
+          "an ANSI EMM retains its explicit BOM UTF-8 object value and its exact Unicode meaning");
+    Check(assignment::FindObject<char>(*disabled, "Pmd20") == tagged &&
+          assignment::DisableEffects<char>(*disabled, keys) == disabled,
+          "same-path instances use the supplied order key and disabling is idempotent");
+
+    const std::wstring wide = L"\ufeff[Object]\nAcs1=\"D:\\\u9644\u4ef6_\u65e5\u672c\U0001f642.x\"\n"
+        L"[Effect]\nAcs1[2] = \u53cd\u5c04.fx\nAcs1[2].show=false\n; keep this comment\n"
+        L"[Effect@\u53cd\u5c04]\nAcs1=\u7279\u6548.fx\n[Other]\nAcs1=untouched";
+    const std::wstring wideExpected = L"\ufeff[Object]\nAcs1=\"D:\\\u9644\u4ef6_\u65e5\u672c\U0001f642.x\"\n"
+        L"[Effect]\nAcs1[2] = none\nAcs1[2].show=false\n; keep this comment\nAcs1=none\n"
+        L"[Effect@\u53cd\u5c04]\nAcs1=none\n[Other]\nAcs1=untouched";
+    Check(assignment::DisableEffects<wchar_t>(wide, {L"Acs1"}) == wideExpected,
+          "retain UTF-16 BOM, Unicode and LF while adding a missing main object FX and preserving subset visibility");
+    Check(assignment::DisableEffects<char>("[Object]\nPmd1=same.pmx\nPmd2=same.pmx\n"
+          "[Effect@Pass]\nPmd2[0]=old.fx", {"Pmd2"}) ==
+          "[Object]\nPmd1=same.pmx\nPmd2=same.pmx\n[Effect@Pass]\nPmd2[0]=none\n[Effect]\nPmd2=none\n",
+          "a document without a main Effect receives only the selected instance's explicit none assignment");
+    Check(assignment::DisableEffects<char>(document, {}) == document,
+          "an empty disabled-object set leaves every original byte unchanged");
+
+    const auto reject = [&](const std::string& input, const std::vector<std::string>& targets, const char* why) {
+        const auto before = input;
+        Check(!assignment::DisableEffects<char>(input, targets) && input == before, why);
+    };
+    reject(document, {"Pmd2", "Pmd404"}, "a missing later object rejects the complete edit without partial changes");
+    reject(document, {"Pmd2", "pMD2"}, "duplicate case-insensitive target keys are rejected atomically");
+    reject(document, {"Pmd2[0]"}, "a subset cannot be supplied as an object identity");
+    reject("[Object]\nPmd2=a.pmx\nPmd2=b.pmx\n[Effect]\nPmd2=a.fx\n", keys,
+           "ambiguous object rows cannot authorize disabling either instance");
+    reject(document + "\n[Object]\nPmd2=other.pmx\n", keys, "duplicate Object sections are rejected");
+    reject(document + "\n[Effect]\nPmd2=other.fx\n", keys, "duplicate main Effect sections are rejected");
+    reject(document + "\n[Other] ; trailing comment\nPmd2=metadata\n", keys,
+           "an ambiguous unknown-section heading rejects the complete edit without treating metadata as FX");
+    reject(objects + "[Effect] ;comment\nPmd2=original.fx\n", keys,
+           "an ambiguous main-section heading rejects the complete edit without appending a duplicate main section");
+    std::string full = "[Object]\nPmd2=a.pmx\n[Effect]\n;";
+    full.append(4 * 1024 * 1024 - full.size(), 'x');
+    reject(full, keys, "a required default row that exceeds the document budget rejects the entire edit");
+
+    std::optional<std::string> published{"previous complete assignments"};
+    bool allocationFailed = false;
+    failAllocation = true;
+    try { published = assignment::DisableEffects<char>(document, keys); }
+    catch (const std::bad_alloc&) { allocationFailed = true; }
+    failAllocation = false;
+    Check(allocationFailed && published == "previous complete assignments" && document != expected,
+          "allocation failure cannot publish a partially edited assignment document");
 }
 
 void AccessoryAssignmentHistoryText() {
@@ -1554,6 +2113,7 @@ int main(int argc, char** argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     const auto root = ExecutableDirectory(); const auto cwd = fs::current_path();
     Check(!GetModuleHandleW(L"MMEffect.dll") && !GetModuleHandleW(L"MMHack.dll"), "no third-party MME module loaded");
+    BakedMeshEffectAssignmentText();
     AccessoryAssignmentHistoryText();
     AccessoryOffscreenAssignmentHistoryText();
     ModelAssignmentHistoryText();
@@ -1570,6 +2130,18 @@ int main(int argc, char** argv) {
         std::printf("PASS Japanese effect path compatibility: %u checks\n", checks);
         return 0;
     }
+    if (argc == 2 && std::strcmp(argv[1], "--tagged-path-encoding") == 0) {
+        ProjectFilenameEncoding();
+        TaggedPathEncoding(root);
+        std::printf("PASS tagged legacy path encoding: %u checks\n", checks);
+        return 0;
+    }
+    if (argc == 2 && std::strcmp(argv[1], "--project-filename-encoding") == 0) {
+        ProjectFilenameEncoding();
+        std::printf("PASS parent-only legacy filename projection: %u checks\n", checks);
+        return 0;
+    }
+    ProjectFilenameEncoding(); TaggedPathEncoding(root);
     ProjectSuffixPaths(root); ProjectNotificationAliases(root);
     AssignmentPaths(root); CompilerDiagnostics(root);
     FullPathNameCompatibility(root); FullPathNameLosslessEncoding(root);

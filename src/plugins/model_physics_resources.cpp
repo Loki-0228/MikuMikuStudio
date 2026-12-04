@@ -20,7 +20,9 @@ struct OwnerEntry {
     std::weak_ptr<ModelPhysicsResources> observed;
     std::shared_ptr<ModelPhysicsResources> adopted;
 };
-std::map<unsigned char*,OwnerEntry> owners;
+using OwnerMap = std::map<unsigned char*, OwnerEntry>;
+// Model resource destructors consult this registry as they release their entries.
+OwnerMap& owners = *new OwnerMap();
 template<class T> void Unique(std::vector<T*>& values) {
     std::sort(values.begin(),values.end(),std::less<T*>{});
     values.erase(std::unique(values.begin(),values.end()),values.end());
@@ -332,7 +334,7 @@ MmsResult ModelPhysicsResources::MeasureCapturePreparation(unsigned char* model,
     if(!measured.valid)return MMS_E_MEMORY;
     if(owners.find(model)==owners.end()){
         if(owners.size()==owners.max_size())return MMS_E_MEMORY;
-        measured.Allocation<std::_Tree_node<decltype(owners)::value_type,void*>>(1);
+        measured.Allocation<std::_Tree_node<OwnerMap::value_type,void*>>(1);
     }
     if(!measured.valid)return MMS_E_MEMORY;
     std::uint64_t nested=0;

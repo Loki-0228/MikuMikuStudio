@@ -1,11 +1,13 @@
 #pragma once
 #include <mms/dx9_material.h>
+#include <mms/dx9_export_context.h>
 #include <mms/dx9_validation_context.h>
 #include <mms/project_effects.h>
 #include "ui_registry.hpp"
 #include "loader_win32.hpp"
 #include "render_service.hpp"
 #include "scene_store.hpp"
+#include "scene_edit_source.hpp"
 #include "storage_store.hpp"
 #include <list>
 
@@ -72,6 +74,11 @@ public:
     Manager(const Manager&) = delete;
     Manager& operator=(const Manager&) = delete;
     void Load(const fs::path& pluginsRoot);
+    // Trusted host integration for an already loaded native plugin. Retains
+    // this exact module and uses the normal client, callbacks and retirement;
+    // no discovery, manifest, dependency loading or alternate DLL copy occurs.
+    // Call on the UI thread outside callbacks, including after ordinary Load.
+    MmsResult AttachInternalPlugin(HMODULE module, const std::string& id) noexcept;
     // Explicit opt-in before the first Load. The external host must outlive
     // this manager or a completed DetachEditHost; no service is enabled by
     // the ordinary constructor. Cached plugin tables remain safe after detach.
@@ -88,7 +95,14 @@ public:
     void SetSceneObjectEdit(std::function<MmsResult(MmsObjectRef)> removeAccessory,
                             std::function<MmsResult(const wchar_t*, MmsObjectRef&)> importAccessory,
                             std::function<MmsResult(MmsObjectRef)> removeModel,
-                            std::function<MmsResult(const wchar_t*, MmsObjectRef&)> importModel);
+                            std::function<MmsResult(const wchar_t*, MmsObjectRef&)> importModel,
+                            std::function<MmsResult(const MmsAccessoryAttachmentEditV1&)> setAccessoryAttachment = {},
+                            std::function<MmsResult(const MmsAccessoryAttachmentBatchEditV1&,
+                                const std::shared_ptr<SceneEditSourceProof>&)> setAccessoryAttachments = {});
+    // Trusted owner-thread host scope. It neither enters a plugin command nor
+    // changes EditOrigin. Only one scope may exist; its borrowed handle is
+    // never reused. Throws for invalid ownership/lifecycle or an active scope.
+    std::unique_ptr<ScopedHostSceneEditSource> EnterHostSceneEditSource(std::shared_ptr<SceneEditSourceProof>);
     // True only while an approved edit call enters the attached host. Keep
     // InCallback() checks for scene/project operations; this narrowly permits
     // the edit gate, not arbitrary work from a plugin callback.
@@ -146,7 +160,7 @@ public:
     bool RecordDx9Background(const MmsDx9BackgroundDrawV1&) noexcept;
     bool RecordDx9Clear(const MmsDx9ClearV1&) noexcept;
     bool HasDx9SceneRecorder(uint32_t phase) const noexcept;
-    bool RecordDx9Scene(MmsDx9SceneFrameV1&, uint32_t phase) noexcept;
+    bool RecordDx9Scene(MmsDx9SceneFrameV1&, uint32_t phase, const MmsDx9ExportContextV1&) noexcept;
     bool HandleDx12EditorMessage(MSG* message) noexcept;
     MmsResult RecordDx12ViewportPass(const MmsDx12ViewportFrameV1&, const MmsDx12EffectClocksV1&,
         const MmsSpan&, const MmsSpan& materialShadows, const MmsDx12SceneTargetsV1&,

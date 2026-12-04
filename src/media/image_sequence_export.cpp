@@ -81,6 +81,7 @@ std::optional<StillFileIdentity> ReadStillFileIdentity(const wchar_t* path) noex
 }
 void BeginStill(MMDApp* app, int format, std::optional<StillFileIdentity> overwrite) {
     stills.insert_or_assign(app, StillSession{SupportsAlpha(format), overwrite});
+    app->BeginRecordingStartAttempt();
 }
 bool StillActive(MMDApp* app) { return stills.find(app) != stills.end(); }
 void SetStillFrameReady(MMDApp* app, bool ready) {
@@ -91,7 +92,12 @@ bool StillFrameReady(MMDApp* app) {
     const auto still = stills.find(app);
     return still != stills.end() && still->second.frameReady;
 }
-void EndStill(MMDApp* app) { if (stills.erase(app)) ReleaseTransparentCapture(app); }
+void EndStill(MMDApp* app) {
+    if (stills.erase(app)) {
+        app->InvalidateRecordingStartAttempt();
+        ReleaseTransparentCapture(app);
+    }
+}
 bool Transparent(MMDApp* app) {
     const auto found = sessions.find(app);
     if (found != sessions.end()) return SupportsAlpha(found->second.options.format);

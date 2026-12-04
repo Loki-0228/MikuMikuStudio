@@ -34,6 +34,22 @@ P0外部阻塞时记录阻塞证据和解除条件，继续其他就绪任务；
 
 ## 每个执行步骤必须明确
 
+2026-12-01 的有界 P0 批次为 `UI-01 / UI-VIEWPORT-RESIZE-PREVIEW-01`：拖动布局时保留 GPU 画面。三个后端的实际窗口像素、正常退出与不抢前台检查通过，真实 MME 普通启动的模型删除、撤销重做、保存重开通过。公开 SDK 头和版本未因本批调整，UI-01 父项仍为部分实现。默认侧栏整套回归另在表情强制粘贴断言停止，未将它计为通过。见[本批记录](../development/viewport-resize-preview.md)和[完整验证结果](../../build/viewport-resize-preview-20261130/verification.json)。
+
+按用户本次更新的目标，下一就绪批次优先清理旧插件私有特判及旧特判分发包，仅保留语言解限的最小补丁；兼容能力继续收口为原生 ABI 与 MMDFacade 通用投影。清理须可撤销，不修改外部稳定部署目录，旧特判包不再作为通用兼容的验收参照。
+
+`FACADE-RETIRE-01` 已完成其中的 AIN 私有补丁退役：撤下三个旧包和专用注入器，保留仅两处指纹门禁修改的语言工具。9 项文件事务、3 项通用快照契约、真实 MME 冷热运行及原件恢复验证通过。[本批范围及证据](facade-private-patch-retirement.md)。下一阶段核对 Facade 镜像生产方与原生业务 ABI 的边界，并处理原版外部客户端发现、根地址和 UI 语义的通用缺口；其他专门配置也须审计。完整架构和原版 AIN 动作闭环尚未完成，不能用旧补丁的成功记录代替。
+
+`FACADE-NATIVE-FLAGS-01` 随后建立了同一 Facade DLL 的标准原生客户端生命周期，并把 11 个只读开关改为消费 `mms.scene` 1.0。普通宿主、原版 MME、独立原生读者及参考头旧 getter 的冷热比较通过，服务不可用时不回退宿主字段。公开 SDK 未改，完整镜像和外部发现仍未完成。[范围及证据](facade-native-editor-flags.md)。下一就绪批次选择有真实消费者的场景／对象读取及事务通路，不能把此小范围迁移计为完整分层完成。
+
+`FACADE-NATIVE-ATTACHMENT-01` 已完成实时枚举、当前附件父关系的公开 1.0 读取和 Facade 转译；该批只读对照通过、普通历史失败的记录均保留。[历史实现与边界](facade-native-attachments.md)。后续 `accessory-attachment-edit-20261201` 已将普通父模型／骨骼 UI 接入共同历史，并在唯一 `mms.scene.edit` 1.0 开放稳定 ID 完整父关系写入。最终真实原生编辑冷暖各 48 步／94 条观测、原版 MME＋legacy 读者的普通 400／401 和同工程重载通过；原生报告追加了公开父模型删除、两次恢复及旧父绑定历史跨删除回放。父稳定 ID 不变、generation 3→6→8、原附件 generation 4 保留；只对期望副本中的精确父引用刷新代次，其余键载荷与原始 NoOp 比较保持精确。未注册父关系经 Save As／Open 保留，该单项批次未验收跨保存完整键载荷，后续卡 D 的双附件实测见下；NoOp 和 ExplicitCommit 在 recordAdjustments=false 下的语义有独立证据。[当前编辑闭环](accessory-attachment-edit.md)。此后卡 C 已完成内置桥的别名碰撞消解；完整虚拟投影继续单列，不得以测试绑定替代生产接线，不得将 BIND 快照冒充 live pose 或将枚举 revision 冒充全通道版本；任意 legacy raw 写回及整体兼容覆盖均未因此完成。
+
+`FACADE-OBJECT-IDENTITY-GUARD-01` 的 12 月 1 日守卫先阻断地址猜测，再检查每帧的别名集合。12 月 3 日卡 C 已接通现代 Facade 的唯一 32 位对象别名。两个模型和一个附件的旧号相同时，内置桥可以在同帧登记、绘制与反查三者；同槽重建会换号。classic 和显式外部原版 MMHack 仍用原有编号。8 项 CPU 契约及普通宿主／原版 MME 的增删、保存、独立重开实跑通过。受控父绑定写回正例 19 步及 8 类拒绝用例也通过，13 个正式宿主均由系统句柄读到自然退出码 0。外部原 MMHack 的完整虚拟资源替代继续单列。[卡 C 独立收据](../../build/facade-alias-card-c-20261203/verification.json) · [卡 C 范围与实测](facade-object-identity-guard.md) · [附件完整集合守卫](facade-attachment-cohort.md)
+
+2026-12-01 的 `facade-parent-write-20261201` 已验证受控旧命令父字段写回：唯一 `mms.scene.edit` 1.0 为72字节，batch@56／readEditSource@64；借用来源不放宽真实命令／任务的Origin门禁。批次513、Manager375、Facade codec3,050、普通初始化来源链932及既有父绑定6,690／普通128项通过，五类下游及patch随宿主构建、PhysX／PPF smoke通过。最终positive-03的真实19步覆盖双附件owned回调单节点、普通400／401、NoOp、保存重开、原版MME，以及437删除和两次恢复／旧batch回放；父与骨稳定ID、完整child引用保留，model generation8→12→14，5／1条原键仅在期望副本中替换精确旧父ref，其余字节和原NoOp全memcmp不变，不重checkpoint/K/seek。八类负测分别取negative-01前五项与negative-03后三项，negative-01整体失败保留。前述56字节单项批次继续作为历史；当日仍待实际普通最终admission失效注入和完整跨保存键载荷比较，513组件机制与932普通接线不可代替该注入。follow_model／follow_bone维持部分实现，其他raw字段和完整身份迁移继续排队，不上调全部coverage或整个goal完成状态。[当前范围及证据](facade-parent-write.md)，该批最终汇总与候选分发见 [verification.json](../../build/facade-parent-write-20261201/verification.json)。
+
+**2026-12-03 · EDIT-02 卡 D 的两项后台验收已通过。** 普通宿主在最终发布前分别使来源许可、场景代次、当前帧、历史基线和投影视图失效，五项均整批返回 `MMS_E_STALE`。两个附件、6 条登记键、dirty 与历史均保留，原有 Redo 实际重放成功。普通 Save As 后用独立进程 Open，6 条键共 672 字节按精确父身份与代次契约全量比对通过，两条未注册的当前父关系均恢复，`crossReloadKeyBytesCompared=true`。卡 C 的 8 项 CPU 契约、普通宿主与原版 MME 的对象增删和重开、既有父绑定 19 步正例及 8 类拒绝用例均通过。20 个正式宿主的系统句柄退出码均为 0。75 份 SDK 头文件逐文件核对一致。受控写回仍限于 `follow_model`、`follow_bone`。[实测范围](facade-parent-write.md) · [独立总收据](../../build/facade-parent-card-d-20261203/verification.json)
+
 需求ID及所属功能页、优先级及理由、当前生产入口/符号与文件、证据缺口、真实前置条件、允许改动范围、可验收操作、成功与失败分支、配置/设备要求、停止条件、负责人及文件占用、结果证据和下一步。
 
 每次只承诺一个有界成果，如“错误恢复后可重开原工程”，不能用“继续优化某模块”代替。测试围绕行为和风险选择；已有有效结果在代码/配置/假设未变时复用。检查数量仅作证据，不作功能完成率。
@@ -55,7 +71,7 @@ P0外部阻塞时记录阻塞证据和解除条件，继续其他就绪任务；
 | HIS-01 | P2 | [正负跨零删除粘贴及零帧基准](history.md) | 跨零扩展；已开放删除或撤销错误升P0 |
 | HIS-02 | P2 | [负帧和跨零拖动共同事务](history.md#普通相机与环境轨混选跨零拖动) | 普通窗口已验收原生相机和环境轨双向跨零，以及其他轨道同区拖动。继续附件、模型、自由曲线、旧式负键及前台交互验收 |
 | HIS-03 | P1 | [负数据保活、稳定身份和历史预算](history.md#普通附件同槽导入与撤销) | 普通窗口和原生插件的[模型导入](history.md#普通模型对象导入)、[模型删除](history.md#普通模型对象删除)及[附件删除](history.md#普通附件对象删除)均已通过撤销重做和 PMM 重开。[原生插件的附件导入](history.md#普通附件同槽导入与撤销)已验证 X／VAC／OBJ／FBX／Alembic、同槽复用、源文件失效后的重做及 PMM 重开。动画 FBX 和 Alembic 导入、删除已通过撤销重做、恢复变速采样及 PMM 重开。内置 MMHack 配合真实旧 MME 通过附件导入历史与默认效果验证。真实 MME 手工整件／逐材质分配、隐藏及离屏通道已通过删除历史和保存重开回归。受管原版外部 MMHack 已通过 DX9 删除与 X／VAC 导入历史、真实默认 FX、持久偏好保护及保存重开。继续外部桥 OBJ／FBX／Alembic 导入及创建回调、复杂工程中的离屏组合、稳定身份及全局预算。已复现串对象或损坏升 P0 |
-| EDIT-01 | P1 | [全部原生命令共同历史迁移](history.md) | 普通宿主的表情全量登记、强制粘贴、VSQ 菜单和拖放及非负帧行 255–258 已接入共同历史。骨骼、表情、相机和灯光已通过负播放头帧行回放。继续核对需要刚体模式切换的负帧骨骼回放。旧模型撤销环已有槽代次和分支失效校验，继续迁移其余命令及跨模型历史。旧插件的[相机姿态](legacy.md#普通启动的相机姿态事务2026-11-19)复用原生登记，继续核对直接键池及其他字段 |
+| EDIT-01 | P1 | [全部原生命令共同历史迁移](history.md) | 普通宿主的表情全量登记、强制粘贴、VSQ 菜单和拖放及非负帧行 255–258 已接入共同历史。骨骼、表情、相机和灯光已通过负播放头帧行回放。继续核对需要刚体模式切换的负帧骨骼回放。卡 E 已将普通多选骨骼数值及双击复位接入共同历史。26 拍 PMX 交错编辑、超预算降级提示、B3 双模型按钮与 PMX／PMD 旧环槽代次回归通过。[独立收据](../../build/bone-batch-card-e-20261203/verification.json)。卡 F 已完成普通单骨数值、双击轴复位和菜单 302 的共同历史迁移。F3 在同一 F2 候选上通过 61 拍实机、独立 PMM 重开、单骨预算提示和全部兼容回归；空选区执行 302 保留原有 Redo。[F3 总收据](../../build/bone-single-card-f-20261203/final-02/verification.json) · [首次停卡](../../build/bone-single-card-f-20261203/stop-01/receipt.json) · [续卡收据](../../build/bone-single-card-f-20261203/resume-01/verification.json) · [F2 第 26 拍](../../build/bone-single-card-f-20261203/final-01/single-edit/stop.json)。继续迁移其余命令及跨模型历史。旧插件的[相机姿态](legacy.md#普通启动的相机姿态事务2026-11-19)复用原生登记，继续核对直接键池及其他字段 |
 | EDIT-02 | P1 | [生产mms.edit及可写INPUT开放](history.md) | 用户新增原生动作插件闭环；只读、受控写回、生成分阶段开放 |
 | ANI-01 | P2 | [动画轨道、层、片段及时间转换服务](history.md) | 相机与环境轨道已接通有符号登记键写回，1.23–1.25 开放环境自由曲线写回并随 PMM 保存，1.26–1.31 开放附件登记键读写、冻结世界变换及正负帧自由曲线，含末负帧到零帧。继续动作层、片段与时间转换。[原生接口验收](evaluation.md#独立场景求值剩余能力) |
 | SCN-01 | P2 | [生成拓扑身份及来源映射](history.md) | 生成拓扑身份与来源映射扩展 |
@@ -105,3 +121,13 @@ HIS-03 已验证原版 MME 主效果通道，以及两份 PMX 之间十二级材
 main近期里程碑和全部ABI完成分别统计。SAVE-02等新增保证保留在全量目标；不把main不具备的新接口误记为同步缺口，现有保存错误仍属P0。缺设备、缺用户决策、缺视觉或历史失败未归因都不算完成。
 
 每次报告列出需求ID、已完成操作、仍失败操作、阻塞、下一优先步骤及固定产物版本。候选包必须能追溯源码/构建配置/EXE与DLL及资源，性能对照必须明确场景、预热、有效负载、样本和限制。运行证据回填所属功能页和机器清单；旧流水只保留追溯。
+
+`facade-attachment-cohort-20261201`按EDIT-02 P0修复暖缓存父关系串对象：旧实现有独立红例，966项及普通MME九用例回归通过。该批当时SDK88/72和宿主不变，只重编Facade。完整集合验证仍扫描metadata／alias，不宣称O(1)或提速；生产getter须为UI线程纯读，不保证任意主动写入provider的有限复读原子性。随后名称前置迁移已由下述批次接入；统一Facade alias发行、restore/backing及其他私有宿主依赖仍待，不能把当前集合拒绝歧义算作两个碰撞对象已兼容。[本批证据与边界](facade-attachment-cohort.md)。
+
+`facade-native-names-20261202`完成FACADE-RETIRE-01的原生只读名称前置，关联MME-01／EDIT-02／VAL-01。该批冻结scene1.0表96/readName@88，Query64／Info32，edit72不变；Facade和DXFX12不再经低32位私有名称入口。CPU八项、名称fake桥230项、五项下游与两smoke通过；[ordinary-names-06](../../build/facade-native-names-20261202/ordinary-names-06/report.json)正常退出，真实原版MME下验证名称、删除／两次恢复、PMM重开及实际Ogawa旁车产生的额外 `baked:3`。模型及7个具名元素ID保留、代次1→3→5→6→7，3210为含等待重试的累计断言，不是独立功能数；[普通父字段九例回归](../../build/facade-native-names-20261202/ordinary-parent-01/report.json)亦通过，旧父字段证据与部分实现状态保持。raw字段、唯一alias、backing／资源隔离、O(1)及全部插件继续未完成。[限定范围与全部旧失败](facade-native-names.md)
+
+**当前路径P0的起点：旧MME非ACP模型文件名导致的历史capture对象路径mismatch。** 05已在名称通过后真实拒绝删除，不归因为UI helper。06仅把文件名改成ASCII，[PMX逐字节同一回执](../../build/facade-native-names-20261202/filename-scope-receipt.json)证明名称载荷未削弱；不计路径修复。窄转码解释仅来自源码推断，旧scratch已回收、实际空输出未观测。后续须在原非ACP文件名重验；不能用ASCII通过或唯一alias前置掩盖该P0，也不回退先前Unicode效果文件及父字段的独立证据。
+
+### 当前P0：原生来源路径与旧MME登记
+
+当前 `legacy-unicode-path-20261202` 已取得原生来源读取与受管MME保存的限定闭环，SDK104／SourcePath@96／Info16及五下游门禁不变。当前Host fae2a189…／Facade3ec71290…的long16（287字节／191码元，累计3292）和short10（117／107，累计2845）均过来源、删除Undo/Redo、Save/Open、完整EMM路径／隐藏材质往返、真实生成材质和正常退出；Parent05九例、Unicode附件05十九步、同安装双读03及正常卸载也通过。冻结保存绕过SavedPMMFile的缺口由Facade私有同步capture固定映射、纯Rewrite owned字节并接回现有通用effects保存，未改原MME或SDK。模型／附件绝对编码失败的BOM相对保存、owner锚定与UNC共享根保护已验；媒体、Original、源路径和资源位置不扩展，0003不是原版兼容。20目标构建0／12组件全0；完整PMM host在私有重绘六断言通过后于后段短读恢复180秒超时，allProjectRegressionsPassed=false。旧false和scene96证据保留。原37Filename／Effekseer、唯一alias／完整backing／资源、全部参考头和O(1)仍未完成，覆盖计数不提升；共享settings／INI不代表配置隔离或并发保存。[本批证据与边界](native-source-paths.md)。

@@ -90,16 +90,15 @@ HRESULT STDMETHODCALLTYPE DeviceWrapper::ResetBody(D3DPRESENT_PARAMETERS* presen
 }
 HRESULT STDMETHODCALLTYPE DeviceWrapper::PresentBody(const RECT* source, const RECT* destination, HWND window, const RGNDATA* dirty) {
   runtime_.state.drawn_window = window ? window : runtime_.state.reset_window;
-  if (mme_isolated::owns(original_)) {
+  const bool interactive = runtime_.host.editor_viewport_present &&
+      runtime_.host.editor_viewport_present(this, window, source, destination);
+  if (!interactive && mme_isolated::owns(original_)) {
     auto& owner = *mme_isolated::owner;
-    // MMS normally overrides the target HWND when presenting its viewport.
-    // Preserve real D3D9 status for the offscreen export swap chain.
+    // Export presents the entire offscreen target and records its real status.
     owner.lastPresent = original_->Present(nullptr, nullptr, nullptr, dirty);
     ++owner.presents;
     return owner.lastPresent;
   }
-  const bool interactive = runtime_.host.editor_viewport_present &&
-      runtime_.host.editor_viewport_present(this, window, source, destination);
   return presenter_.Present(original_, source, destination, window, dirty, interactive,
       runtime_.host.viewport_composition);
 }

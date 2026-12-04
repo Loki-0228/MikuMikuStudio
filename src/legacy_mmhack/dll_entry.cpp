@@ -48,6 +48,13 @@ extern "C" BOOL WINAPI MMSCanCaptureMmeAssignmentsV1() noexcept {
   const auto& runtime = mme_re::mmhack::runtime();
   return mme_re::mmhack::can_capture_assignments(runtime.host, runtime.state);
 }
+extern "C" __declspec(dllexport) HRESULT WINAPI MMSCaptureMmeAssignments(const wchar_t* temporaryPmm,
+    mme_re::mmhack::AssignmentCaptureWriter writer, void* writerContext,
+    mme_re::mmhack::AssignmentCaptureSink sink, void* sinkContext) noexcept {
+  auto& runtime = mme_re::mmhack::runtime();
+  return mme_re::mmhack::capture_assignments(runtime.host, runtime.state, temporaryPmm,
+      writer, writerContext, sink, sinkContext);
+}
 
 extern "C" BOOL WINAPI MMSQueueMmeSaveV1(const wchar_t* path,
     mme_re::mmhack::ValidateSaveNotification validate, std::uint64_t generation, std::uint64_t revision) noexcept {
@@ -57,12 +64,26 @@ extern "C" BOOL WINAPI MMSQueueMmeSaveV1(const wchar_t* path,
     return TRUE;
   } catch (...) { return FALSE; }
 }
+extern "C" __declspec(dllexport) BOOL WINAPI MMSQueueMmeSaveTarget(const wchar_t* notification,
+    const wchar_t* actualEmm, mme_re::mmhack::ValidateSaveNotification validate,
+    std::uint64_t generation, std::uint64_t revision) noexcept {
+  if (!notification || !*notification || !actualEmm || !*actualEmm || !validate) return FALSE;
+  try {
+    const auto target = mme_re::mmhack::saved_path_projection::Absolute(actualEmm);
+    if (!mikumikustudio::pmm_paths::IsEffect(target)) return FALSE;
+    mme_re::mmhack::SaveNotification pending{notification, validate, generation, revision};
+    pending.actual_emm = target.native();
+    mme_re::mmhack::state().pending_saved_pmms.push_back(std::move(pending));
+    return TRUE;
+  } catch (...) { return FALSE; }
+}
 #endif
 extern "C" BOOL WINAPI MMSInitializeBuiltinMme(HMODULE module) {
   try {
     std::string error;
     auto& runtime = mme_re::mmhack::runtime();
     if (!runtime.host.bind(GetModuleHandleW(nullptr), error)) return FALSE;
+    runtime.state.set_native_host(runtime.host.native_scene_host);
     if (!mme_re::mmhack::install_host_hooks(error)) return FALSE;
     // Keep this off the loader thread stack: real MMD loads MMHack during a
     // deep DllMain chain, where a 64 KB local array can exhaust the stack.

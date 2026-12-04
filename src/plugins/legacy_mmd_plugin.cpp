@@ -18,6 +18,7 @@
 #include "legacy_effect_vtable.hpp"
 #include "legacy_device_dispatch.hpp"
 #include "loader_win32.hpp"
+#include "legacy_native_client.hpp"
 #include "original_camera_memory.hpp"
 #if !MMD_ORIGINAL_PROFILE
 #include "legacy_scene_session.hpp"
@@ -472,7 +473,7 @@ public:
         if (entered_) {
             const auto outcome = current_.scene->End(accept && !current_.stopRequested &&
                 (!current_.active || !current_.active->retiring), handled);
-            if (outcome.committed) {
+            if (outcome.committed && !outcome.effectsAppliedByProvider) {
                 current_.sceneEffects = current_.sceneEffects | outcome.effects;
                 current_.scenePhysics |= outcome.physicsReset;
             }
@@ -1097,6 +1098,10 @@ void Start(MMDApp* app) noexcept {
                 if (!image.facade.empty()) {
                     for (const auto& module : package->code.modules)
                         if (plugins::Lower(module->path.filename().native()) == L"mmdfacade.dll") package->provider = module->handle;
+#if !MMD_ORIGINAL_PROFILE
+                    if (package->provider && plugins::AttachFacadeNativeClient(package->provider) != MMS_OK)
+                        throw std::runtime_error("cannot attach Facade native services");
+#endif
                     const bool bindWideHandle = MMD_ORIGINAL_PROFILE || package->profile == "first_person_camera_v4";
                     package->moduleImports.Bind(image, package->code, PrivateModules(*package, image.manifest), bindWideHandle);
                 }
@@ -1413,12 +1418,16 @@ HRESULT PresentEditorViewport(IDirect3DDevice9* device, const RECT& viewport, HW
             if (app) viewport_resize_snapshot::Prepare(app, device, viewport);
             const auto* const* vtable = *reinterpret_cast<const void* const* const*>(device);
             HRESULT result;
-            if (graphics_runtime::IsSystemD3D9Code(vtable[presentSlot]))
-                result = TryPresentD3D9Viewport(device, &viewport, &viewport, window, nullptr);
+            if (graphics_runtime::IsSystemD3D9Code(vtable[presentSlot])) {
+                if (!app || !viewport_resize_snapshot::PresentPrepared(app, viewport, result))
+                    result = TryPresentD3D9Viewport(device, &viewport, &viewport, window, nullptr);
+            }
             else {
                 // A device wrapper or vtable hook owns its Present implementation.
                 const EditorPresentScope scope(device, window, viewport);
                 result = device->Present(&viewport, &viewport, window, nullptr);
+                if (result == D3DERR_INVALIDCALL && app)
+                    viewport_resize_snapshot::PresentPrepared(app, viewport, result);
             }
             if (app) viewport_resize_snapshot::Commit(app, result == D3D_OK);
             return result;

@@ -82,6 +82,7 @@ struct Device final : test::DeviceProbeBase {
   ULONG refs=1;
   HWND focus;
   bool on12=true, interactiveOutput=false;
+  bool originalFullBuffer=false;
   bool rejectComposition = false;
   unsigned compositionAttempts = 0;
   HRESULT acquireResult = S_OK;
@@ -136,7 +137,11 @@ struct Device final : test::DeviceProbeBase {
     require(sourceRect && !destinationRect && filter==D3DTEXF_NONE,"Viewport crop missing");
     cropped=*sourceRect;++crops;return S_OK;
   }
-  HRESULT STDMETHODCALLTYPE Present(const RECT*,const RECT*,HWND,const RGNDATA*) override { ++originalPresents;return presentResult; }
+  HRESULT STDMETHODCALLTYPE Present(const RECT* source,const RECT* dest,HWND window,const RGNDATA*) override {
+    originalFullBuffer = !source && !dest && !window;
+    ++originalPresents;
+    return presentResult;
+  }
   HRESULT STDMETHODCALLTYPE Reset(D3DPRESENT_PARAMETERS* params) override {
     require(copy.refs==0 && resolved.refs==0,"Viewport resources survived into Reset");++resets;
     if(SUCCEEDED(resetResult))implicit.params=*params;
@@ -235,6 +240,39 @@ void interactiveViewport() {
   on12.copy.result = S_OK;
   require(presenter.Present(&on12, &frame, &frame, window.value, nullptr) == S_OK &&
       !on12.interactiveOutput, "Synchronous calls use the same output with the original policy");
+}
+void isolatedEditorAndExport() {
+  Window window;
+  State state;
+  Runtime runtime(state);
+  Device device(window.value);
+  device.on12 = false;
+  device.implicit.params.SwapEffect = D3DSWAPEFFECT_COPY;
+  device.implicit.params.MultiSampleType = D3DMULTISAMPLE_NONE;
+  device.implicit.expectInteractive = true;
+  device.implicit.result = D3DERR_WASSTILLDRAWING;
+  device.presentResult = S_PRESENT_OCCLUDED;
+  runtime.host.editor_viewport_present = +[](IDirect3DDevice9*, HWND, const RECT* source, const RECT* dest) noexcept -> BOOL {
+    return source && source == dest;
+  };
+  auto release = [](DeviceWrapper* value) { value->Release(); };
+  std::unique_ptr<DeviceWrapper, decltype(release)> wrapper(new DeviceWrapper(&device, runtime, createOutput), release);
+  mme_isolated::Owner owner;
+  owner.device = &device;
+  struct RestoreOwner {
+    mme_isolated::Owner* saved;
+    ~RestoreOwner() { mme_isolated::owner = saved; }
+  } restore{std::exchange(mme_isolated::owner, &owner)};
+
+  const RECT frame{20, 40, 400, 300}, exportFrame = frame;
+  require(wrapper->Present(&frame, &frame, window.value, nullptr) == D3DERR_WASSTILLDRAWING &&
+      device.implicit.presents == 1 && EqualRect(&device.implicit.lastDestination, &frame) &&
+      !device.originalPresents && !owner.presents && owner.lastPresent == E_PENDING,
+      "An editor call on an isolated device must use the cropped interactive presenter");
+  require(wrapper->Present(&exportFrame, &frame, window.value, nullptr) == S_PRESENT_OCCLUDED &&
+      device.originalPresents == 1 && device.originalFullBuffer && device.implicit.presents == 1 &&
+      owner.presents == 1 && owner.lastPresent == S_PRESENT_OCCLUDED,
+      "An export call on the same isolated device must use and record the full offscreen target");
 }
 struct CompositionProbe {
   const void* owner = nullptr;
@@ -366,6 +404,6 @@ void wrapperLifecycle() {
 }
 }
 int main() {
-  try { directPaths();interactiveViewport();compositionViewport();copiesAndFailures();wrapperLifecycle();std::cout<<"On12 Present passed: composition and child viewport, MSAA resolve/crop, input, resize, DX9/fullscreen, failures, Reset/Release and MME callbacks\n";return 0; }
+  try { directPaths();interactiveViewport();isolatedEditorAndExport();compositionViewport();copiesAndFailures();wrapperLifecycle();std::cout<<"On12 Present passed: composition and child viewport, MSAA resolve/crop, input, resize, DX9/fullscreen, failures, Reset/Release and MME callbacks\n";return 0; }
   catch(const std::exception& error){std::cerr<<error.what()<<'\n';return 1;}
 }

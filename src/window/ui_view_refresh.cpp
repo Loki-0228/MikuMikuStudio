@@ -156,7 +156,8 @@ void PostLanguageSweep2(MMDApp* app) {
 // Reference: ../translated/MikuMikuDance/fcn_0040d130.cpp (superseded by
 // the IDA disassembly for the gimbal/zeroing constants and thresholds)
 // =========================================================================//
-void PostViewRefresh(MMDApp* app) {
+namespace {
+void RefreshViewReadout(MMDApp* app, [[maybe_unused]] bool refreshScale) {
     HWND hwnd = reinterpret_cast<HWND>(app->state.floatingWindow);
     if (hwnd == nullptr)                            // 0x40D157
         hwnd = reinterpret_cast<HWND>(app->state.hwnd);
@@ -214,26 +215,30 @@ void PostViewRefresh(MMDApp* app) {
         for (int id = 0x220; id <= 0x226; ++id)
             SetReadoutText(app, GetDlgItem(hwnd, id), "-----");
 #if !MMD_ORIGINAL_PROFILE
-        SetReadoutText(app, GetDlgItem(hwnd, panel::kReadoutScaleXEdit), "-----");
-        SetReadoutText(app, GetDlgItem(hwnd, panel::kReadoutScaleYEdit), "-----");
-        SetReadoutText(app, GetDlgItem(hwnd, panel::kReadoutScaleZEdit), "-----");
-        EnableWindow(GetDlgItem(hwnd, panel::kReadoutScaleXEdit), FALSE);
-        EnableWindow(GetDlgItem(hwnd, panel::kReadoutScaleYEdit), FALSE);
-        EnableWindow(GetDlgItem(hwnd, panel::kReadoutScaleZEdit), FALSE);
+        if (refreshScale) {
+            SetReadoutText(app, GetDlgItem(hwnd, panel::kReadoutScaleXEdit), "-----");
+            SetReadoutText(app, GetDlgItem(hwnd, panel::kReadoutScaleYEdit), "-----");
+            SetReadoutText(app, GetDlgItem(hwnd, panel::kReadoutScaleZEdit), "-----");
+            EnableWindow(GetDlgItem(hwnd, panel::kReadoutScaleXEdit), FALSE);
+            EnableWindow(GetDlgItem(hwnd, panel::kReadoutScaleYEdit), FALSE);
+            EnableWindow(GetDlgItem(hwnd, panel::kReadoutScaleZEdit), FALSE);
+        }
 #endif
         return;
     }
 #if !MMD_ORIGINAL_PROFILE
-    float scaleValues[3] = {1.0f, 1.0f, 1.0f};
-    SelectedBoneScaleReadout(app, scaleValues);
-    const int scaleIds[] = {panel::kReadoutScaleXEdit,
-                            panel::kReadoutScaleYEdit,
-                            panel::kReadoutScaleZEdit};
-    for (int i = 0; i < 3; ++i) {
-        sprintf_s(text, 0x100, "%1.2f", static_cast<double>(scaleValues[i]));
-        SetReadoutText(app, GetDlgItem(hwnd, scaleIds[i]), text);
-        EnableWindow(GetDlgItem(hwnd, scaleIds[i]),
-                     app->PlaybackActive() == 0 ? TRUE : FALSE);
+    if (refreshScale) {
+        float scaleValues[3] = {1.0f, 1.0f, 1.0f};
+        SelectedBoneScaleReadout(app, scaleValues);
+        const int scaleIds[] = {panel::kReadoutScaleXEdit,
+                                panel::kReadoutScaleYEdit,
+                                panel::kReadoutScaleZEdit};
+        for (int i = 0; i < 3; ++i) {
+            sprintf_s(text, 0x100, "%1.2f", static_cast<double>(scaleValues[i]));
+            SetReadoutText(app, GetDlgItem(hwnd, scaleIds[i]), text);
+            EnableWindow(GetDlgItem(hwnd, scaleIds[i]),
+                         app->PlaybackActive() == 0 ? TRUE : FALSE);
+        }
     }
 #endif
     mikumikustudio::mdl::BoneRecord* bone =
@@ -312,6 +317,16 @@ void PostViewRefresh(MMDApp* app) {
         d = 0.0f;
     sprintf_s(text, 0x100, "%1.1f", static_cast<double>(d));
     SetReadoutText(app, GetDlgItem(hwnd, panel::kReadoutRotZEdit), text);
+}
+
+}  // namespace
+
+void PostViewRefresh(MMDApp* app) {
+    RefreshViewReadout(app, true);
+}
+
+void PostViewRefreshPoseOnly(MMDApp* app) {
+    RefreshViewReadout(app, false);
 }
 
 }  // namespace mikumikustudio

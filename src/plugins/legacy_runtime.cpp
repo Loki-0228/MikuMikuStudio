@@ -454,6 +454,13 @@ bool BootstrapLegacyMme() noexcept {
             ? reinterpret_cast<InitializeBuiltinMme>(GetProcAddress(adapter, "MMSInitializeBuiltinMme"))
             : nullptr;
         if (builtin && !initialize) throw std::runtime_error("MMDFacade does not include the built-in MME bridge");
+        if (!builtin) {
+            // The external MMHack restores addresses from the historical Exp IDs.
+            // Select its domain before either of the two importing DLLs can run.
+            using SelectExternalIds = void (__cdecl*)();
+            if (const auto select = reinterpret_cast<SelectExternalIds>(
+                    GetProcAddress(adapter, "MMSFacadeUseExternalMMHackIds"))) select();
+        }
         // From here the initializer may install irreversible hooks.
         // If it fails, abort graphics initialization rather than entering D3D
         // through potentially stale pointers. Successful modules stay pinned.

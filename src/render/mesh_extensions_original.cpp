@@ -36,6 +36,7 @@ const void* SourceObject(const void* object) { return object; }
 bool UsesCapturedLegacyGeometry(const void*) noexcept { return false; }
 const wchar_t* MaterialName(std::uint32_t, int, bool) { return nullptr; }
 const wchar_t* MaterialDisplayName(std::uint32_t, int, bool) { return nullptr; }
+bool ReadMaterialNames(const void*, std::uint32_t, std::wstring&, std::wstring&) { return false; }
 void* Texture(const wchar_t*) { return nullptr; }
 bool TextureProperties(const wchar_t*, float*, bool*) { return false; }
 

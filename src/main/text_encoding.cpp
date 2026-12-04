@@ -279,12 +279,15 @@ std::wstring ModelName(const mdl::ModelRecord& model, bool english) {
     if (wide && *wide) return wide;
     const char* narrow = english ? model.nameEn : model.name;
     if (!*narrow) narrow = english ? model.name : model.nameEn;
+    // A legacy fixed field may occupy every byte without a terminator. Keep
+    // Unicode metadata authoritative, then terminate only our bounded copy.
+    const std::string bounded(narrow, strnlen_s(narrow, sizeof(model.name)));
     std::wstring result;
-    if (HasUtf8Bom(narrow)) return Display(narrow);
+    if (HasUtf8Bom(bounded.c_str())) return Display(bounded.c_str());
     // PMD model names are Shift-JIS; unlike untagged paths there is no file
     // existence check that can disambiguate arbitrary customized model names.
-    if (Decode(narrow, 932, result)) return result;
-    return Display(narrow);
+    if (Decode(bounded.c_str(), 932, result)) return result;
+    return Display(bounded.c_str());
 }
 
 std::wstring MorphName(const mdl::MorphRecord& morph, bool english) {

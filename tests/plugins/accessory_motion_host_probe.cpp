@@ -87,7 +87,7 @@ struct Probe {
     const MmsHostV1* host;
     MmsSceneApiV1 scene{};
     MmsEvaluationApiV1 base{};
-    MmsEvaluationApiV1 api;
+    MmsEvaluationApiV1& api = base;
     Lease original;
     SceneObjects first{};
     MmsAccessoryMotionSourceInfoV1 originalInfo{};
@@ -186,7 +186,7 @@ bool Matches(const SceneObjects& objects, const MmsAccessoryMotionPoseV1& pose, 
 
 MmsResult CheckSample(const Probe& p, MmsHandle source, const SceneObjects& objects, MmsTime time, ExpectedPose expected) {
     MmsAccessoryMotionPoseV1 pose{};
-    if (const auto result = p.api.sampleAccessoryMotion(p.context, source, time, &pose)) return result;
+    if (const auto result = p.api.sampleAccessoryMotion(p.api.context, source, time, &pose)) return result;
     if (Matches(objects, pose, expected)) return MMS_OK;
     char message[320];
     std::snprintf(message, sizeof(message),
@@ -207,12 +207,12 @@ MmsResult CheckFrozen(const Probe& p, MmsHandle source, const SceneObjects& obje
         {-24, -.75, 2, .25, 1, 0, 0}, {-8, -.25, 4, .5, 0, 1, -1}, {0, 0, 1, 1, 1, 0, -1},
         {10, .5, 3, .5, 0, 1, 1}, {11, 1, 5, .25, 1, 0, -1},
     }};
-    if (const auto result = p.api.describeAccessoryMotion(p.context, source, &info)) return result;
+    if (const auto result = p.api.describeAccessoryMotion(p.api.context, source, &info)) return result;
     if (!HeaderValid<MmsAccessoryMotionSourceInfoV1>(info.h) || !Equal(info.object, objects.accessory) ||
         !info.captureId || !info.sceneGeneration || !info.retainedBytes || info.keyCount != frames.size() || info.flags)
         return p.Fail("accessory source info changed its identity, charge, or registered key count");
     std::array<MmsAccessoryMotionKeyV1, frames.size()> rows{};
-    if (const auto status = p.api.readAccessoryMotionKeys(p.context, source, 0, uint32_t(rows.size()), rows.data()))
+    if (const auto status = p.api.readAccessoryMotionKeys(p.api.context, source, 0, uint32_t(rows.size()), rows.data()))
         return status;
     for (size_t i = 0; i < rows.size(); ++i) {
         if (!HeaderValid<MmsAccessoryMotionKeyV1>(rows[i].h) || rows[i].frame != frames[i] || rows[i].flags != flags[i] ||
@@ -227,7 +227,7 @@ MmsResult CheckFrozen(const Probe& p, MmsHandle source, const SceneObjects& obje
     }
     MmsAccessoryMotionKeyV1 selected{};
     const auto read = p.api.readAccessoryMotionKeys;
-    if (read(p.context, source, 3, 1, &selected) != MMS_OK || selected.frame != 10 ||
+    if (read(p.api.context, source, 3, 1, &selected) != MMS_OK || selected.frame != 10 ||
         !Matches(objects, selected.pose, expected[3])) return p.Fail("accessory paging changed a row");
     if (const auto status = CheckSample(p, source, objects, {-9, 30}, expected[0])) return status;
     if (const auto status = CheckSample(p, source, objects, {-6, 30}, {-16, -.5, 3, .375, 1, 0, 0})) return status;
@@ -254,10 +254,10 @@ MmsResult CheckInitial(Probe& p) {
     if (const auto status = p.ReadScene(p.first, false)) return status;
     Lease source{p.base};
     if (const auto status = p.Capture(p.first.accessory, source.handle)) return status;
-    if (const auto status = p.retain(p.context, source.handle, &p.original.handle)) return status;
+    if (const auto status = p.api.retain(p.api.context, source.handle, &p.original.handle)) return status;
     if (const auto status = source.Close()) return status;
     if (const auto status = CheckFrozen(p, p.original.handle, p.first, true, p.originalInfo)) return status;
-    p.Log("accessory motion 1.26 verified signed registration, hidden curves, rational cuts and BIND parents");
+    p.Log("accessory motion 1.0 verified signed registration, hidden curves, rational cuts and BIND parents");
 
     MmsHandle canary = 77;
     if (p.Capture(p.first.accessory, canary, 1) != MMS_E_MEMORY || canary != 77 ||
@@ -270,9 +270,9 @@ MmsResult CheckInitial(Probe& p) {
     MmsAccessoryMotionKeyV1 key{};
     key.frame = 1234;
     const auto keyBefore = key;
-    if (p.api.sampleAccessoryMotion(p.context, p.original.handle, {1, 0}, &pose) != MMS_E_ARGUMENT ||
+    if (p.api.sampleAccessoryMotion(p.api.context, p.original.handle, {1, 0}, &pose) != MMS_E_ARGUMENT ||
         std::memcmp(&pose, &poseBefore, sizeof(pose)) ||
-        p.api.readAccessoryMotionKeys(p.context, p.original.handle, p.originalInfo.keyCount, 1, &key) != MMS_E_ARGUMENT ||
+        p.api.readAccessoryMotionKeys(p.api.context, p.original.handle, p.originalInfo.keyCount, 1, &key) != MMS_E_ARGUMENT ||
         std::memcmp(&key, &keyBefore, sizeof(key))) return p.Fail("accessory read failure touched its caller output");
 
     MmsResult worker = MMS_E_FAILED, capture = MMS_E_FAILED;
@@ -285,7 +285,7 @@ MmsResult CheckInitial(Probe& p) {
     thread.join();
     if (worker != MMS_OK || copied.captureId != p.originalInfo.captureId || capture != MMS_E_THREAD || rejected != 99)
         return p.Fail("accessory worker reads or UI-thread capture ownership failed");
-    p.Log("accessory motion 1.26 verified worker reads, capture ownership, failure output and memory limit");
+    p.Log("accessory motion 1.0 verified worker reads, capture ownership, failure output and memory limit");
     return MMS_OK;
 }
 
@@ -301,7 +301,7 @@ MmsResult CheckReplacement(Probe& p, unsigned stage) {
     SceneObjects live{};
     if (const auto status = p.ReadScene(live, stage == 4)) return status;
     if (stage == 4) {
-        p.Log("accessory motion 1.26 verified an old snapshot after the live accessory and its parent were removed");
+        p.Log("accessory motion 1.0 verified an old snapshot after the live accessory and its parent were removed");
         return MMS_OK;
     }
     Lease source{p.base};
@@ -313,8 +313,8 @@ MmsResult CheckReplacement(Probe& p, unsigned stage) {
         !Equal(live.accessory.id, p.first.accessory.id) || !Equal(live.model.id, p.first.model.id) ||
         !Equal(live.bones[0], p.first.bones[0]) || !Equal(live.bones[1], p.first.bones[1]))
         return p.Fail("reopened accessory or model had no new lifetime or lost its logical identity");
-    if (stage == 2) p.Log("accessory motion 1.26 verified ordinary save and reopen with authored and registered keys");
-    else p.Log("accessory motion 1.26 verified native sparse playback after slot reuse and immutable earlier authored capture");
+    if (stage == 2) p.Log("accessory motion 1.0 verified ordinary save and reopen with authored and registered keys");
+    else p.Log("accessory motion 1.0 verified native sparse playback after slot reuse and immutable earlier authored capture");
     return MMS_OK;
 }
 #endif
@@ -410,27 +410,39 @@ MmsResult MMS_CALL Create(const MmsHostV1* host, const MmsCreateInfoV1*, void** 
 
 MmsResult MMS_CALL Start(void* state) {
     auto& p = *static_cast<Probe*>(state);
-    static_assert(offsetof(MmsEvaluationApiV1, createAccessoryMotionSource) == sizeof(MmsEvaluationApiV1));
-    static_assert(sizeof(MmsEvaluationApiV1) == 640);
+    static_assert(offsetof(MmsEvaluationApiV1, createAccessoryMotionSource) == 608);
+    static_assert(sizeof(MmsEvaluationApiV1) == 768);
     const auto query = [&](MmsString service, uint32_t minor, uint32_t bytes, void* out) {
         return p.host->queryService(p.host->context, service, 1, minor, bytes, out);
     };
-    struct Previous { MmsEvaluationApiV1 api; uint64_t canary = 73; } previous;
-    if (query(EvaluationService, 25, sizeof(previous), &previous) != MMS_OK || previous.canary != 73 ||
-        query(EvaluationService, 0u, sizeof(previous.api), &previous) != MMS_E_ARGUMENT ||
-        previous.canary != 73 || query(EvaluationService, 4, sizeof(p.base), &p) != MMS_OK ||
-        query(EvaluationService, 0u, sizeof(p.api), &p.api) != MMS_OK ||
-        query(SceneService, 0, sizeof(p.scene), &p.scene) != MMS_OK || !p.api.createAccessoryMotionSource ||
-        !p.api.describeAccessoryMotion || !p.api.readAccessoryMotionKeys || !p.api.sampleAccessoryMotion)
-        return p.Fail("accessory probe could not negotiate retained 1.25 and new 1.26 service layouts");
-    MmsEvaluationApiV1 newestPrefix{}, previousPrefix{};
-    std::memcpy(&newestPrefix, &p.api, sizeof(newestPrefix));
-    std::memcpy(&previousPrefix, &previous.api, sizeof(previousPrefix));
-    MmsEvaluationCapsV1 caps{}, oldCaps{};
-    if (newestPrefix.getCapabilities(newestPrefix.context, &caps) != MMS_OK || !(caps.flags & MMS_EVALUATION_CAP_ACCESSORY_MOTION) ||
-        previousPrefix.getCapabilities(previousPrefix.context, &oldCaps) != MMS_OK ||
-        (oldCaps.flags & MMS_EVALUATION_CAP_ACCESSORY_MOTION))
-        return p.Fail("accessory capability disagrees with negotiated 1.26/1.25 versions");
+    struct EvaluationTable { MmsEvaluationApiV1 api{}; uint64_t canary = 73; } evaluationTable;
+    if (query(EvaluationService, 0, sizeof(evaluationTable.api), &evaluationTable.api) != MMS_OK || evaluationTable.canary != 73 ||
+        !HeaderValid<MmsEvaluationApiV1>(evaluationTable.api.h) || !evaluationTable.api.getCapabilities ||
+        !evaluationTable.api.retain || !evaluationTable.api.release || !evaluationTable.api.createAccessoryMotionSource ||
+        !evaluationTable.api.describeAccessoryMotion || !evaluationTable.api.readAccessoryMotionKeys || !evaluationTable.api.sampleAccessoryMotion ||
+        query(SceneService, 0, sizeof(p.scene), &p.scene) != MMS_OK ||
+        !HeaderValid<MmsSceneApiV1>(p.scene.h) || !p.scene.acquire || !p.scene.objects ||
+        !p.scene.readChannel || !p.scene.release)
+        return p.Fail("accessory probe could not negotiate the complete unified 1.0 service tables");
+    const auto rejectedEvaluation = [&](uint32_t minor, uint32_t bytes, MmsResult expected) {
+        EvaluationTable unchanged;
+        unchanged.api.h = {31, 7, 9};
+        unsigned char original[sizeof(unchanged)];
+        std::memcpy(original, &unchanged, sizeof(unchanged));
+        return query(EvaluationService, minor, bytes, &unchanged.api) == expected && unchanged.canary == 73 &&
+            std::memcmp(original, &unchanged, sizeof(unchanged)) == 0;
+    };
+    if (!rejectedEvaluation(0, 608, MMS_E_ARGUMENT) || !rejectedEvaluation(0, 640, MMS_E_ARGUMENT) ||
+        !rejectedEvaluation(0, sizeof(MmsEvaluationApiV1) - 1, MMS_E_ARGUMENT))
+        return p.Fail("accessory evaluation prefix query did not preserve its entire output");
+    for (uint32_t minor = 1; minor <= 35; ++minor)
+        if (!rejectedEvaluation(minor, sizeof(MmsEvaluationApiV1), MMS_E_VERSION))
+            return p.Fail("accessory evaluation historical minor query did not preserve its entire output");
+    p.api = evaluationTable.api;
+    MmsEvaluationCapsV1 caps{};
+    if (p.api.getCapabilities(p.api.context, &caps) != MMS_OK || !HeaderValid<MmsEvaluationCapsV1>(caps.h) ||
+        !(caps.flags & MMS_EVALUATION_CAP_ACCESSORY_MOTION))
+        return p.Fail("accessory motion capability is absent from the unified 1.0 table");
 #ifdef MMS_ACCESSORY_WORLD_PROBE
     if (const auto status = QueryWorld(p); status != MMS_OK) return status;
 #elif defined(MMS_ACCESSORY_RANGE_PROBE)
@@ -444,24 +456,27 @@ MmsResult MMS_CALL Start(void* state) {
 #elif defined(MMS_ACCESSORY_DELETE_PROBE)
     constexpr MmsString service{MMS_SCENE_EDIT_SERVICE, sizeof(MMS_SCENE_EDIT_SERVICE) - 1};
     struct Table { MmsSceneEditApiV1 api{}; uint64_t canary = 91; } table;
-    const auto status = query(service, 0, sizeof(table), &table);
-    if (status != MMS_E_NOT_FOUND) {
-        if (status != MMS_OK || table.canary != 91 || !HeaderValid<MmsSceneEditApiV1>(table.api.h) ||
-            !table.api.removeAccessory || query(service, 4, sizeof(table), &table) != MMS_E_VERSION ||
-            query(service, 0, sizeof(table.api) - 1, &table) != MMS_E_ARGUMENT || table.canary != 91)
-            return p.Fail("attachment removal service negotiation failed");
-        p.sceneEdit = table.api;
-        struct Extended { MmsSceneEditApiV1 api{}; uint64_t canary = 95; } extended;
-        const auto imported = query(service, 1, sizeof(extended), &extended);
-        if (imported != MMS_E_VERSION) {
-            const auto h = extended.api.h;
-            if (imported != MMS_OK || extended.canary != 95 || h.size != sizeof(extended.api) || h.major != 1 || h.minor != 1 ||
-                !extended.api.importAccessory || extended.api.removeAccessory != p.sceneEdit.removeAccessory ||
-                query(service, 1, sizeof(MmsSceneEditApiV1), &extended) != MMS_E_ARGUMENT || extended.canary != 95)
-                return p.Fail("attachment import service negotiation failed");
-            p.sceneImport = extended.api;
-        }
-    }
+    if (query(service, 0, sizeof(table.api), &table.api) != MMS_OK || table.canary != 91 ||
+        !HeaderValid<MmsSceneEditApiV1>(table.api.h) || !table.api.removeAccessory ||
+        !table.api.importAccessory || !table.api.setAccessoryAttachment)
+        return p.Fail("attachment scene edit service negotiation failed");
+    const auto rejectedEdit = [&](unsigned minor, unsigned bytes, MmsResult expected) {
+        Table unchanged;
+        unchanged.api.h = {31, 7, 9};
+        unsigned char original[sizeof(unchanged)];
+        std::memcpy(original, &unchanged, sizeof(unchanged));
+        return query(service, minor, bytes, &unchanged.api) == expected && unchanged.canary == 91 &&
+            std::memcmp(original, &unchanged, sizeof(unchanged)) == 0;
+    };
+    if (!rejectedEdit(0, 48, MMS_E_ARGUMENT) ||
+        !rejectedEdit(0, 56, MMS_E_ARGUMENT) || !rejectedEdit(0, 64, MMS_E_ARGUMENT) ||
+        !rejectedEdit(0, sizeof(MmsSceneEditApiV1) - 1, MMS_E_ARGUMENT))
+        return p.Fail("attachment scene edit prefix query did not preserve output");
+    for (unsigned minor = 1; minor <= 4; ++minor)
+        if (!rejectedEdit(minor, sizeof(MmsSceneEditApiV1), MMS_E_VERSION))
+            return p.Fail("attachment scene edit nonzero minor query did not preserve output");
+    p.sceneEdit = table.api;
+    p.sceneImport = table.api;
 #endif
     if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
             reinterpret_cast<LPCWSTR>(&WindowProc), &p.module)) return MMS_E_FAILED;
@@ -472,7 +487,7 @@ MmsResult MMS_CALL Start(void* state) {
     if (!RegisterClassW(&klass)) return MMS_E_FAILED;
     p.window = CreateWindowExW(0, WindowClass, nullptr, 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, p.module, &p);
     if (!p.window) { UnregisterClassW(WindowClass, p.module); return MMS_E_FAILED; }
-    p.Log("accessory motion 1.26 discovered with 1.25 prefix and capability bit");
+    p.Log("accessory motion discovered with the complete unified 1.0 table and capability bit");
     return MMS_OK;
 }
 
@@ -507,7 +522,7 @@ MmsResult MMS_CALL Stop(void* state) {
     if (const auto status = p.authoredTail.Close(); status != MMS_OK) return status;
 #endif
     const auto result = p.original.Close();
-    if (result == MMS_OK) p.Log("accessory motion 1.26 retained source released on normal shutdown");
+    if (result == MMS_OK) p.Log("accessory motion 1.0 retained source released on normal shutdown");
     return result;
 }
 

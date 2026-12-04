@@ -13,13 +13,20 @@ namespace mikumikustudio::plugins {
 class NativePoseScope {
     struct Impl;
     std::unique_ptr<Impl> impl_;
+    SharedHistory::BudgetExceeded budget_{};
+    int ordinarySlot_ = -1;
 public:
     NativePoseScope();
     ~NativePoseScope();
     NativePoseScope(const NativePoseScope&) = delete;
     NativePoseScope& operator=(const NativePoseScope&) = delete;
+    // An ordinary batch supplies the budget receipt to guard the model's legacy
+    // cursor and publish without retaining an undo node if the byte limit is hit.
     MmsResult Begin(MMDApp&, SharedHistory&, unsigned modelSlot, std::string_view label,
-        SharedHistory::NativeIntent = SharedHistory::NativeIntent::Adjustment) noexcept;
+        SharedHistory::NativeIntent = SharedHistory::NativeIntent::Adjustment,
+        SharedHistory::BudgetExceeded* ordinaryBudget = nullptr) noexcept;
+    MmsResult BeginBoneCommand(MMDApp&, SharedHistory&, std::string_view boundLabel) noexcept;
+    void PublishBoneCommand(MMDApp&, SharedHistory&, HistoryEffects ordinaryEffects = HistoryEffects::All) const noexcept;
     // A no-op cancels its reservation and preserves redo. Every failure first
     // rolls back the native capture, then drops the journal reservation.
     MmsResult Commit(bool& changed) noexcept;
@@ -43,6 +50,7 @@ public:
     NativePoseTestBinding& operator=(const NativePoseTestBinding&) = delete;
 };
 SharedHistory* BoundNativePoseHistory(MMDApp*) noexcept;
+SharedHistory* BoneCommandHistory(MMDApp*) noexcept;
 // Changes on every bind/unbind, including a temporary nested binding that
 // restores the same pointers. Modal callers must validate before dereferencing
 // a journal captured before dispatching messages.

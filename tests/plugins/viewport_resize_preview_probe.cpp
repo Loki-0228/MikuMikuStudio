@@ -1,6 +1,5 @@
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
-#define NOMINMAX
 #include "mikumikustudio/d3d12_native.hpp"
 #include "mikumikustudio/frame_presentation.hpp"
 #include "mikumikustudio/isolated_test_desktop.hpp"
@@ -18,9 +17,11 @@
 #include "mikumikustudio/viewport_resize_preview.hpp"
 #include "mikumikustudio/viewport_resize_snapshot.hpp"
 #include "../../src/plugins/history_runtime.hpp"
+#include "../../sdk/mms/include/mms/legacy_viewport.h"
 #include <d3d9on12.h>
 #include <d3d12.h>
 #include <dwmapi.h>
+#include <dxgi1_2.h>
 #include <MinHook.h>
 #include <wrl/client.h>
 #include <algorithm>
@@ -40,34 +41,149 @@ namespace {
 void Check(bool condition, const char* message) {
     if (!condition) throw std::runtime_error(message);
 }
+struct BackgroundGuard {
+    HHOOK hook{};
+    static LRESULT CALLBACK Filter(int code, WPARAM window, LPARAM detail) {
+        if (code == HCBT_ACTIVATE || code == HCBT_SETFOCUS) {
+            DWORD owner{};
+            GetWindowThreadProcessId(reinterpret_cast<HWND>(window), &owner);
+            if (owner == GetCurrentProcessId()) return 1;
+        } else if (code == HCBT_CREATEWND) {
+            auto& creation = *reinterpret_cast<CBT_CREATEWNDW*>(detail);
+            if (!(creation.lpcs->style & WS_CHILD) && creation.lpcs->hwndParent != HWND_MESSAGE)
+                creation.hwndInsertAfter = HWND_BOTTOM;
+        }
+        return CallNextHookEx(nullptr, code, window, detail);
+    }
+    bool Start(const wchar_t* expected) {
+        wchar_t name[256]{};
+        BOOL input = FALSE;
+        const HDESK desk = GetThreadDesktop(GetCurrentThreadId());
+        if (!GetUserObjectInformationW(desk, UOI_NAME, name, sizeof(name), nullptr) ||
+            !GetUserObjectInformationW(desk, UOI_IO, &input, sizeof(input), nullptr) ||
+            !input || std::wcscmp(expected, name) || !_wcsicmp(name, L"Winlogon") ||
+            !_wcsicmp(name, L"Screen-saver")) return false;
+        hook = SetWindowsHookExW(WH_CBT, Filter, nullptr, GetCurrentThreadId());
+        if (!hook) return false;
+        std::printf("Verified background-noactivate desktop: %ls UOI_IO=1 CBT=installed\n", name);
+        return true;
+    }
+    ~BackgroundGuard() { if (hook) UnhookWindowsHookEx(hook); }
+};
 auto SceneCount() { return ui_metrics::counts[ui_metrics::Scene].load(); }
+HWND VisibleChild(HWND parent, const wchar_t* windowClass) {
+    for (HWND child = nullptr; (child = FindWindowExW(parent, child, windowClass, nullptr)) != nullptr;)
+        if (IsWindowVisible(child)) return child;
+    return nullptr;
+}
+struct PreserveLastError {
+    DWORD value = GetLastError();
+    ~PreserveLastError() { SetLastError(value); }
+};
 // Observe the HRESULT returned by the ordinary editor Present, without sending
 // an extra Present or changing how the host classifies a positive status.
 struct PresentTrace {
     inline static decltype(&legacy_mmd_plugin::PresentEditorViewport) original = nullptr;
+    inline static MmsLegacyEditorViewportPresentFnV1 originalInteractive = nullptr;
+    inline static MmsLegacyViewportCompositionFnV1 originalComposition = nullptr;
     inline static HRESULT last = E_PENDING;
-    inline static unsigned long long calls = 0, successes = 0, occluded = 0, otherPositive = 0;
-    void* target = nullptr;
+    inline static unsigned long long calls = 0, successes = 0, occluded = 0, dxgiOccluded = 0, otherPositive = 0;
+    inline static DWORD on12UiThread = 0;
+    inline static unsigned long long interactiveTrue = 0, interactiveFalse = 0, attachments = 0;
+    inline static int lastInteractive = -1, lastVisibleChildren = -1;
+    inline static HRESULT lastAttachment = E_PENDING;
+    void* targets[3]{};
+    unsigned targetCount = 0;
+
+    static void ObserveChildren(HWND window) noexcept {
+        if (!on12UiThread || !window) return;
+        PreserveLastError preserve;
+        const bool on12 = VisibleChild(window, viewport_presentation_windows::kOn12Scene) != nullptr;
+        const bool native = VisibleChild(window, viewport_presentation_windows::kNativeScene) != nullptr;
+        const int mask = int(on12) | (int(native) << 1);
+        if (mask != lastVisibleChildren)
+            std::printf("On12 visible children on12=%d native=%d\n", int(on12), int(native));
+        lastVisibleChildren = mask;
+    }
+    static BOOL __cdecl ObserveInteractive(IDirect3DDevice9* device, HWND window,
+            const RECT* source, const RECT* destination) noexcept {
+        const BOOL recognized = originalInteractive(device, window, source, destination);
+        if (GetCurrentThreadId() == on12UiThread) {
+            const int interactive = recognized != FALSE;
+            if (interactive) ++interactiveTrue; else ++interactiveFalse;
+            if (lastInteractive != interactive) {
+                PreserveLastError preserve;
+                std::printf("On12 editor scope interactive=%d true=%llu false=%llu\n",
+                    interactive, interactiveTrue, interactiveFalse);
+                lastInteractive = interactive;
+            }
+        }
+        return recognized;
+    }
+    static HRESULT __cdecl ObserveComposition(const void* owner, HWND window,
+            const RECT* destination, IUnknown* content) noexcept {
+        const auto attached = originalComposition(owner, window, destination, content);
+        if (content && GetCurrentThreadId() == on12UiThread) {
+            ++attachments;
+            if (attachments == 1 || attached != lastAttachment) {
+                PreserveLastError preserve;
+                if (attachments == 1) {
+                    Microsoft::WRL::ComPtr<IDXGISwapChain1> chain;
+                    DXGI_SWAP_CHAIN_DESC1 desc{};
+                    const auto query = content->QueryInterface(IID_PPV_ARGS(&chain));
+                    const auto description = SUCCEEDED(query) && chain ? chain->GetDesc1(&desc) : E_NOINTERFACE;
+                    std::printf("On12 composition chain queryHr=%08lX descHr=%08lX swapEffect=%u format=%u size=%ux%u\n",
+                        DWORD(query), DWORD(description), unsigned(desc.SwapEffect), unsigned(desc.Format), desc.Width, desc.Height);
+                }
+                std::printf("On12 composition attachedHr=%08lX calls=%llu\n", DWORD(attached), attachments);
+                lastAttachment = attached;
+            }
+        }
+        return attached;
+    }
     static HRESULT Observe(IDirect3DDevice9* device, const RECT& viewport, HWND window, MMDApp* app) noexcept {
         const auto hr = original(device, viewport, window, app);
         ++calls;
         successes += hr == D3D_OK;
         occluded += hr == S_PRESENT_OCCLUDED;
-        otherPositive += hr > 0 && hr != S_PRESENT_OCCLUDED;
-        if (hr != last) std::printf("DX9 editor Present hr=%08lX call=%llu\n", static_cast<DWORD>(hr), calls);
+        dxgiOccluded += hr == DXGI_STATUS_OCCLUDED;
+        otherPositive += hr > 0 && hr != S_PRESENT_OCCLUDED && hr != DXGI_STATUS_OCCLUDED;
+        if (hr != last) {
+            PreserveLastError preserve;
+            std::printf("DX9 editor Present hr=%08lX call=%llu\n", static_cast<DWORD>(hr), calls);
+            ObserveChildren(window);
+        }
         last = hr;
         return hr;
     }
-    void Install() {
+    template<class Fn> void Add(void* entry, Fn observer, Fn* trampoline) {
+        Check(entry && MH_CreateHook(entry, reinterpret_cast<void*>(observer),
+            reinterpret_cast<void**>(trampoline)) == MH_OK, "create presentation observer at executable entry");
+        targets[targetCount++] = entry;
+        Check(MH_EnableHook(entry) == MH_OK, "enable presentation observer");
+    }
+    void Install(bool on12) {
         const auto initialized = MH_Initialize();
         Check(initialized == MH_OK || initialized == MH_ERROR_ALREADY_INITIALIZED, "initialize DX9 result observer");
-        auto* entry = reinterpret_cast<void*>(&legacy_mmd_plugin::PresentEditorViewport);
-        Check(MH_CreateHook(entry, reinterpret_cast<void*>(&Observe), reinterpret_cast<void**>(&original)) == MH_OK,
-            "create DX9 result observer");
-        target = entry;
-        Check(MH_EnableHook(entry) == MH_OK, "enable DX9 result observer");
+        if (on12) {
+            on12UiThread = GetCurrentThreadId();
+            const auto executable = GetModuleHandleW(nullptr);
+            Add(reinterpret_cast<void*>(GetProcAddress(executable, MMS_LEGACY_EDITOR_VIEWPORT_PRESENT_V1_EXPORT)),
+                &ObserveInteractive, &originalInteractive);
+            Add(reinterpret_cast<void*>(GetProcAddress(executable, MMS_LEGACY_VIEWPORT_COMPOSITION_V1_EXPORT)),
+                &ObserveComposition, &originalComposition);
+        }
+        Add(reinterpret_cast<void*>(&legacy_mmd_plugin::PresentEditorViewport), &Observe, &original);
     }
-    ~PresentTrace() { if (target) { MH_DisableHook(target); MH_RemoveHook(target); } }
+    ~PresentTrace() {
+        while (targetCount) {
+            const auto entry = targets[--targetCount];
+            MH_DisableHook(entry);
+            MH_RemoveHook(entry);
+        }
+        if (on12UiThread) std::printf("On12 route totals interactiveTrue=%llu interactiveFalse=%llu attachments=%llu\n",
+            interactiveTrue, interactiveFalse, attachments);
+    }
 };
 void WriteTransfers(std::ofstream& samples, MMDApp& app) {
     const auto counters = viewport_resize_snapshot::Counters(&app);
@@ -85,12 +201,15 @@ void CheckOn12Device(MMDApp& app) {
         interop && SUCCEEDED(interop->GetD3D12Device(IID_PPV_ARGS(&gpu))) && gpu, "query D3D12 device from the active editor device");
     const auto luid = gpu->GetAdapterLuid();
     std::printf("Verified On12 adapter: %08x:%08x\n", unsigned(luid.HighPart), unsigned(luid.LowPart));
-}
-
-HWND VisibleChild(HWND parent, const wchar_t* windowClass) {
-    for (HWND child = nullptr; (child = FindWindowExW(parent, child, windowClass, nullptr)) != nullptr;)
-        if (IsWindowVisible(child)) return child;
-    return nullptr;
+    const auto* slots = *reinterpret_cast<const void* const* const*>(app.Renderer()->device);
+    HMODULE module{};
+    std::vector<wchar_t> path(32768);
+    DWORD length = 0;
+    if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            reinterpret_cast<LPCWSTR>(slots[17]), &module))
+        length = GetModuleFileNameW(module, path.data(), DWORD(path.size()));
+    std::printf("On12 device Present vtable[17]=%p module=%ls\n", slots[17],
+        length && length < path.size() ? path.data() : L"<unavailable>");
 }
 
 void CheckOn12Retained(MMDApp& app, const std::string& step) {
@@ -121,23 +240,27 @@ void PumpOne(MMDApp& app) {
     }
     updates::SafePoint(&app);
 }
-void WaitFrame(MMDApp& app, std::uint64_t previous, std::uint64_t previousScene) {
+void WaitFrame(MMDApp& app, std::uint64_t previous, std::uint64_t previousScene, std::uint64_t previousEditorSuccesses) {
     const auto started = GetTickCount64(), until = started + 60000;
     auto nextReport = started + 1000;
-    const auto pending = [&] { return app.frameRate.presentedFrames <= previous || SceneCount() <= previousScene; };
+    const auto pending = [&] {
+        return app.frameRate.presentedFrames <= previous || SceneCount() <= previousScene ||
+            (PresentTrace::original && PresentTrace::successes <= previousEditorSuccesses);
+    };
     const auto report = [&](const char* label) {
         const HWND window = app.MainWindow();
         RECT region{};
         const bool renderable = FrameViewportRenderable(&app, &region);
+        PresentTrace::ObserveChildren(window);
         std::printf("WaitFrame %s ms=%llu scene=%llu->%llu presented=%llu->%llu ready=%d messageSeen=%d layoutReady=%d "
             "visible=%d iconic=%d enabled=%d renderable=%d viewport=%ld,%ld,%ld,%ld timeline=%d fpsFrames=%u "
-            "driver=%llu successfulStatusPresents=%llu editorPresentCalls=%llu ok=%llu occluded=%llu otherPositive=%llu lastHr=%08lX\n",
+            "driver=%llu successfulStatusPresents=%llu editorPresentCalls=%llu ok=%llu occluded=%llu dxgiOccluded=%llu otherPositive=%llu lastHr=%08lX\n",
             label, GetTickCount64() - started, previousScene, SceneCount(), previous, app.frameRate.presentedFrames,
             int(app.frameRate.ready), int(app.MessageSeen()), int(app.WindowLayoutReady()), IsWindowVisible(window),
             IsIconic(window), IsWindowEnabled(window), int(renderable), region.left, region.top, region.right, region.bottom,
             int(app.CurrentFrame()), app.frameRate.frames, ui_metrics::counts[ui_metrics::FrameDriver].load(),
             ui_metrics::counts[ui_metrics::Present].load(), PresentTrace::calls, PresentTrace::successes,
-            PresentTrace::occluded, PresentTrace::otherPositive, static_cast<DWORD>(PresentTrace::last));
+            PresentTrace::occluded, PresentTrace::dxgiOccluded, PresentTrace::otherPositive, static_cast<DWORD>(PresentTrace::last));
     };
     while (pending() && GetTickCount64() < until) {
         PumpOne(app);
@@ -153,10 +276,11 @@ void WaitFrame(MMDApp& app, std::uint64_t previous, std::uint64_t previousScene)
 void LiveBackground(MMDApp& app, bool dark) {
     const auto before = app.frameRate.presentedFrames;
     const auto scenes = SceneCount();
+    const auto editorSuccesses = PresentTrace::successes;
     app.state.blackBackgroundEnabled = dark;
     Check(InvalidateRect(app.MainWindow(), &app.ViewportRect(), FALSE), "expose live viewport");
     UpdateWindow(app.MainWindow());
-    WaitFrame(app, before, scenes);
+    WaitFrame(app, before, scenes, editorSuccesses);
 }
 
 struct Geometry { RECT area, scene; };
@@ -333,6 +457,7 @@ void Gesture(MMDApp& app, std::ofstream& samples, const char* id, Grip grip, End
         Check(SceneCount() == scenes && EditState(app) == state, "drag rendered or changed the underlying scene or its history");
     }
     const auto lastFrame = app.frameRate.presentedFrames;
+    const auto lastEditorSuccesses = PresentTrace::successes;
     if (grip == Grip::Window) {
         if (ending != Ending::Commit) moveWindow(0, 0); // Windows restores the original size before leaving a cancelled sizing loop.
         SendMessageW(window, WM_EXITSIZEMOVE, 0, 0);
@@ -352,7 +477,7 @@ void Gesture(MMDApp& app, std::ofstream& samples, const char* id, Grip grip, End
         Check(EqualRect(&restored.area, &initialArea) && EqualRect(&restored.scene, &initialScene),
             "cancel restores the exact viewport");
     }
-    WaitFrame(app, lastFrame, scenes);
+    WaitFrame(app, lastFrame, scenes, lastEditorSuccesses);
     const auto live = MeasuredLayout(app);
     const auto presented = FramePresentationRect(&app);
     Check(EqualRect(&presented, &live.area) && EqualRect(&app.ViewportRect(), &live.scene),
@@ -366,9 +491,20 @@ void Gesture(MMDApp& app, std::ofstream& samples, const char* id, Grip grip, End
 
 int wmain(int argc, wchar_t** argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
-    if (argc != 4 || (std::wcscmp(argv[2], L"dx9") && std::wcscmp(argv[2], L"dx12") && std::wcscmp(argv[2], L"on12")) ||
-        !isolated_test_desktop::Start(argv[3], 0, nullptr).runHere) return 2;
-    std::printf("Verified non-input desktop: %ls\n", argv[3]);
+    if ((argc != 4 && argc != 6) ||
+        (std::wcscmp(argv[2], L"dx9") && std::wcscmp(argv[2], L"dx12") && std::wcscmp(argv[2], L"on12"))) return 2;
+    const bool background = argc == 6 && std::wcscmp(argv[5], L"background-noactivate") == 0;
+    if (argc == 6 && (std::wcscmp(argv[4], L"--ui-mode") || (!background && std::wcscmp(argv[5], L"private")))) return 2;
+    BackgroundGuard guard;
+    if (background) {
+        if (!guard.Start(argv[3])) {
+            std::fputs("FAIL expected input desktop and installed no-activation hook before editor startup\n", stderr);
+            return 2;
+        }
+    } else {
+        if (!isolated_test_desktop::Start(argv[3], 0, nullptr).runHere) return 2;
+        std::printf("Verified non-input desktop: %ls\n", argv[3]);
+    }
     const bool dx12 = std::wcscmp(argv[2], L"dx12") == 0;
     const bool on12 = std::wcscmp(argv[2], L"on12") == 0;
     const auto pmx = std::filesystem::absolute(argv[1]);
@@ -384,11 +520,19 @@ int wmain(int argc, wchar_t** argv) {
         if (on12) plugins::SelectMmeRenderBackend(true);
         initialized = InitMainWindowAndD3D(app.get(), GetModuleHandleW(nullptr), SW_HIDE);
         Check(initialized, "initialize real editor and D3D device");
-        if (!dx12 && !on12) presentTrace.Install();
+        if (!dx12) presentTrace.Install(on12);
         if (on12) CheckOn12Device(*app);
         const HWND window = app->MainWindow();
-        Check(SetWindowPos(window, nullptr, 16, 16, 1120, 760, SWP_SHOWWINDOW | SWP_NOZORDER | SWP_NOACTIVATE) &&
-            IsWindowVisible(window) && !IsIconic(window), "show the private test window without activation");
+        UINT showFlags = SWP_SHOWWINDOW | SWP_NOACTIVATE;
+        if (background) {
+            Check(!IsWindowVisible(window), "background editor must initialize hidden");
+            SetWindowLongPtrW(window, GWL_EXSTYLE, GetWindowLongPtrW(window, GWL_EXSTYLE) | WS_EX_NOACTIVATE);
+            Check((GetWindowLongPtrW(window, GWL_EXSTYLE) & WS_EX_NOACTIVATE) != 0, "set background editor no-activate style");
+            showFlags |= SWP_NOOWNERZORDER | SWP_FRAMECHANGED;
+        } else showFlags |= SWP_NOZORDER;
+        Check(SetWindowPos(window, background ? HWND_BOTTOM : nullptr, 16, 16, 1120, 760, showFlags) &&
+            IsWindowVisible(window) && !IsIconic(window), "show the editor without activation");
+        if (background) std::puts("Verified main window: initially hidden, WS_EX_NOACTIVATE, shown at HWND_BOTTOM");
         LoadModelFile(app.get(), pmx.c_str(), false);
         Check(app->SelectedModel() != nullptr, "load the blue PMX triangle");
         EnableD3D12Native(dx12);

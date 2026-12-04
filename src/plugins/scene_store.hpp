@@ -41,6 +41,21 @@ struct SceneClient {
     std::atomic<bool> stopping{false};
     MmsRenderImageApiV1 textureImages{};
 };
+// Trusted owner-thread providers. The read callback validates the complete
+// range and every record before writing any caller bytes; on every failure,
+// including an exception, it leaves the destination unchanged. It must not
+// allocate a staging array or dispatch callbacks while copying cached rows.
+struct SceneLiveAccess {
+    std::function<MmsResult(MmsSceneObjectListV1&)> describe;
+    std::function<MmsResult(uint64_t, uint32_t, uint32_t, uint32_t, MmsSceneLiveObjectV1*)> read;
+    std::function<MmsResult(MmsObjectRef, MmsSceneAttachmentV1&)> attachment;
+    // Unlike cached range reads, names return an owned UTF-8 candidate. The
+    // store validates it before publishing either text or metadata.
+    std::function<MmsResult(const MmsSceneNameQueryV1&, MmsSceneNameInfoV1&, std::string&)> name;
+    // The original source path is independently optional and returned as owned
+    // UTF-8. No snapshot or filesystem resolution is needed for this read.
+    std::function<MmsResult(MmsObjectRef, std::string&)> path;
+};
 class SceneStore {
     struct Lease { SceneClient* owner; std::shared_ptr<const SceneData> data; uint64_t channels; std::vector<MmsObjectV1> objects; };
     DWORD thread_ = GetCurrentThreadId();
@@ -48,18 +63,21 @@ class SceneStore {
     std::map<MmsHandle, std::shared_ptr<Lease>> leases_;
     MmsHandle next_ = 1;
     bool acquiring_ = false;
+    bool naming_ = false;
     std::shared_ptr<Lease> Find(SceneClient&, MmsHandle);
     MmsResult Acquire(SceneClient&, const MmsSceneQueryV1*, MmsSnapshotV1*);
     static MmsResult Read(const Lease&, MmsObjectRef, uint32_t channel, MmsSpan&);
     MmsResult AcquireTextureImage(SceneClient&, MmsHandle, MmsObjectRef, MmsId, MmsHandle*);
+    MmsResult ReadName(SceneClient&, const MmsSceneNameQueryV1*, MmsSceneNameInfoV1*, char*, uint64_t);
+    MmsResult ReadSourcePath(SceneClient&, MmsObjectRef, MmsSceneSourcePathInfoV1*, char*, uint64_t);
 public:
     using Capture = std::function<MmsResult(const MmsSceneQueryV1&, std::shared_ptr<const SceneData>&)>;
     using TextureCapture = std::function<MmsResult(uint64_t, const MmsTextureV1&, const MmsRenderImageApiV1&, MmsHandle*)>;
     using EditorFlagCapture = std::function<MmsResult(MmsSceneEditorFlagsV1&)>;
     explicit SceneStore(Capture capture, std::function<bool(MmsId)> known = {}, TextureCapture texture = {},
-                        EditorFlagCapture editorFlags = {})
+                        EditorFlagCapture editorFlags = {}, SceneLiveAccess live = {})
         : capture_(std::move(capture)), known_(std::move(known)), texture_(std::move(texture)),
-          editorFlags_(std::move(editorFlags)) {}
+          editorFlags_(std::move(editorFlags)), live_(std::move(live)) {}
     MmsResult Api(SceneClient&, MmsSceneApiV1&);
     bool HasLeases(SceneClient&);
 private:
@@ -67,5 +85,6 @@ private:
     std::function<bool(MmsId)> known_;
     TextureCapture texture_;
     EditorFlagCapture editorFlags_;
+    SceneLiveAccess live_;
 };
 }

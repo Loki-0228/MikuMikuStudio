@@ -180,12 +180,13 @@ void HandleWindowPaint(MMDApp* app) {
         return;
     }
 
-    if (app->FullscreenMode() != 0 || app->SceneMutationInProgress()) {
+    if (app->FullscreenMode() != 0) {
         BeginPaint(hwnd, &ps);
         EndPaint(hwnd, &ps);
         if (!build_profile::original) updates::Exposed(app, hwnd, ps.rcPaint);
         return;
     }
+    const bool mutatingScene = app->SceneMutationInProgress();
 
     RECT rc;
     GetClientRect(hwnd, &rc);
@@ -611,6 +612,10 @@ void HandleWindowPaint(MMDApp* app) {
     EndPaint(hwnd, &ps);
 
     if (!build_profile::original) updates::Exposed(app, hwnd, ps.rcPaint);
+    // Scene mutations (such as project load prompts) can pump WM_PAINT while
+    // models are half-replaced; keep the static chrome painted above, but do
+    // not drive frames or read SelectedModel() until the mutation completes.
+    if (mutatingScene) return;
     // Modal dialogs disable their owner. Repainting that disabled owner must
     // not reenter MMV or present frames behind save/driver notifications.
     // Keep the normal enabled-window refresh for scene-load control painting.

@@ -18,7 +18,7 @@ def main():
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
     root = Path(tempfile.mkdtemp(prefix="startup-", dir=args.output.resolve()))
-    cases = ["bare", "settings", "plugins"] + (["mme"] if args.mme else [])
+    cases = ["boundary", "bare", "settings", "plugins"] + (["mme"] if args.mme else [])
     failed = False
     for case in cases:
         fixture = root / case
@@ -27,7 +27,7 @@ def main():
             shutil.copy2(source, fixture / source.name)
         executable = fixture / "startup_scene_tests.exe"
         shutil.copy2(args.host, executable)
-        if case != "bare":
+        if case not in ("boundary", "bare"):
             (fixture / "data").mkdir()
             for name in ("settings.json", "mmconfig.ini"):
                 source = args.runtime / "data" / name
@@ -48,7 +48,8 @@ def main():
                    APPDATA=str(fixture / "appdata"),
                    MIKUMIKUSTUDIO_TRACE_FILE=str(fixture / "trace.log"))
         try:
-            result = subprocess.run([str(executable)], cwd=fixture, env=env,
+            command = [str(executable), "--startup-boundary"] if case == "boundary" else [str(executable)]
+            result = subprocess.run(command, cwd=fixture, env=env,
                                     capture_output=True, timeout=90)
             log = result.stdout + result.stderr
             passed = result.returncode == 0

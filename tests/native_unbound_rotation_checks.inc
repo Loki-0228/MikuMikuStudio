@@ -1,5 +1,6 @@
 // MAINTENANCE: regression-keep. Ordinary enhanced rotation reset, old native
-// ring, actual hidden EDIT focus, no common-history binding or GPU device.
+// ring, ordinary shared history, actual hidden EDIT focus and no GPU device.
+#include "mikumikustudio/legacy_undo_cursor.hpp"
 namespace {
 void UnboundRotationInstallation() {
     wchar_t module[32768]{}; const auto n = GetModuleFileNameW(nullptr, module, DWORD(std::size(module)));
@@ -387,22 +388,55 @@ void UnboundRotationRuntimeChecks() {
         PoseCommandFixture f; LegacyPoseResetCpuPanel cpu(f); RotationDraftPanel panel(f, floating); UnboundRotationSeed(f);
         struct Runtime { ~Runtime() { plugins::Shutdown(); } } runtime;
         plugins::Initialize(f.app.get()); auto* history = plugins::NativeHistory(f.app.get());
-        Check(history && !plugins::BoundNativePoseHistory(f.app.get()), "actual ordinary Initialize(false) leaves rotation on native history");
-        UnboundRotationDrafts(panel, 0); const auto cursor = f.first.m->undoState[0]; panel.Command(menu);
-        Check(f.first.m->undoState[0] == (cursor + 1) % 30 && !history->UndoCount() && !history->RedoCount(),
-            "ordinary initialized rotation creates one native step without common migration records");
-        const auto after = f.first.Digest(), ring = PoseRingDigest(f.first); UnboundRotationLoseFocus(panel, 0);
-        Check(after == f.first.Digest() && ring == PoseRingDigest(f.first), "ordinary runtime canceled rotation draft cannot commit twice");
+        Check(history && !plugins::BoundNativePoseHistory(f.app.get()), "actual ordinary Initialize(false) supplies the production journal without a test binding");
+        const auto ring = PoseRingDigest(f.first);
+        const auto receipt = legacy_undo::Capture(*f.first.m);
+        const auto historyMatches = [&](unsigned undo, unsigned redo) {
+            return history->UndoCount() == undo && history->RedoCount() == redo &&
+                ring == PoseRingDigest(f.first) && legacy_undo::Matches(*f.first.m, receipt);
+        };
+        const auto beforeBones = f.first.bones;
+        const auto beforeDirty = f.first.dirty;
+        const auto expected = UnboundRotationExpected(f, menu, 0, floating);
+        UnboundRotationDrafts(panel, 0); panel.Command(menu);
+        Check(historyMatches(1, 0) && !std::memcmp(f.first.bones[1].rotQuat, expected.data(), sizeof expected),
+            "ordinary rotation commits exactly one common step and preserves legacy ring bytes and slot generation");
+        const auto after = f.first.Digest();
+        const auto resetBones = f.first.bones;
+        const auto resetDirty = f.first.dirty;
+        UnboundRotationLoseFocus(panel, 0);
+        Check(after == f.first.Digest() && historyMatches(1, 0), "ordinary runtime canceled rotation draft cannot commit twice");
         panel.Clear();
         for (int repeat = 0; repeat < 2; ++repeat) {
             SetFocus(panel.Field(0)); Check(GetFocus() == panel.Field(0), "clean ordinary rotation field takes native focus"); panel.LoseFocus(0);
         }
-        Check(after == f.first.Digest() && ring == PoseRingDigest(f.first), "clean focus changes keep native ring and exact rotation unchanged");
-        const auto previous = f.first.bones[1]; const auto beforeTyped = f.first.m->undoState[0];
+        Check(after == f.first.Digest() && historyMatches(1, 0), "clean focus changes preserve both histories and the exact rotation");
         panel.Draft(0, "12.5"); UnboundRotationLoseFocus(panel, 0);
-        Check(f.first.m->undoState[0] == (beforeTyped + 1) % 30 &&
-            std::memcmp(f.first.bones[1].rotQuat, previous.rotQuat, sizeof previous.rotQuat) != 0 && !history->UndoCount(),
-            "real modified rotation still commits once on focus loss using the CPU-only native panel fixture");
+        const auto typedBones = f.first.bones;
+        const auto typedDirty = f.first.dirty;
+        Check(historyMatches(2, 0) && std::memcmp(typedBones[1].rotQuat, resetBones[1].rotQuat, sizeof typedBones[1].rotQuat) != 0,
+            "modified rotation focus loss creates exactly one further common step");
+        const auto replay = [&](bool redo, unsigned undoCount, unsigned redoCount, const auto& bones, const auto& dirty) {
+            CmdControl400(f.app.get(), f.app->MainWindow(), redo ? 401 : 400, BN_CLICKED);
+            return historyMatches(undoCount, redoCount) && f.first.dirty == dirty &&
+                !std::memcmp(f.first.bones.data(), bones.data(), sizeof bones);
+        };
+        Check(replay(false, 1, 1, resetBones, resetDirty), "ordinary undo restores the reset pose exactly");
+        Check(replay(false, 0, 2, beforeBones, beforeDirty), "ordinary undo restores the original pose exactly");
+        Check(replay(true, 1, 1, resetBones, resetDirty), "ordinary redo restores the reset pose exactly");
+        Check(replay(true, 2, 0, typedBones, typedDirty), "ordinary redo restores the typed pose exactly");
+        for (unsigned char selectOther : {0, 1}) {
+            f.first.selected[1] = 0; f.first.selected[0] = selectOther;
+            panel.Command(true);
+            Check(historyMatches(3, 0) && f.first.selected[1] == 0 && f.first.selected[0] == selectOther &&
+                !std::memcmp(f.first.bones[0].rotQuat, typedBones[0].rotQuat, sizeof typedBones[0].rotQuat),
+                "ordinary rotation reset edits only the displayed bone even outside the selected set");
+            const std::array<float, 4> identity{0, 0, 0, 1};
+            Check(!std::memcmp(f.first.bones[1].rotQuat, identity.data(), sizeof identity) &&
+                !std::memcmp(f.first.bones[1].trans, typedBones[1].trans, sizeof typedBones[1].trans),
+                "displayed bone reset publishes identity rotation and preserves translation");
+            Check(replay(false, 2, 1, typedBones, typedDirty), "ordinary undo restores the unselected displayed bone exactly");
+        }
         plugins::Shutdown(); LegacyPoseResetUnbound(f);
     }
 }

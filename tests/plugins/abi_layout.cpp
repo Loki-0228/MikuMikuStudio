@@ -1,3 +1,7 @@
+#include <mms/display_names.h>
+#include <type_traits>
+static_assert(std::is_same_v<decltype(MmsSceneApiV1::readName),
+    MmsResult (MMS_CALL *)(void*, const MmsSceneNameQueryV1*, MmsSceneNameInfoV1*, char*, uint64_t)>);
 #include <mms/surface.h>
 #include <mms/mesh_export.h>
 static_assert(sizeof(MmsMeshExportCapsV1) == 24 && sizeof(MmsMeshExportResultV1) == 16);
@@ -20,8 +24,25 @@ static_assert(sizeof(MmsAccessoryProjectMeshCacheRequestV1) == 64 && offsetof(Mm
 #include <mms/dx12_depth_transfer.h>
 #include <mms/dx12_sampler_defaults.h>
 #include <mms/dx12_export_history.h>
+#include <mms/dx12_readback.h>
 #include <mms/dx9_material.h>
-#include <type_traits>
+#include <mms/dx9_export_context.h>
+static_assert(std::is_standard_layout_v<MmsDx9ExportContextV1> && std::is_trivially_copyable_v<MmsDx9ExportContextV1>);
+static_assert(std::is_same_v<decltype(MmsDx9ExportContextApiV1::readCurrent),
+    MmsResult (MMS_CALL *)(void*, MmsDx9ExportContextV1*)>);
+static_assert(std::is_standard_layout_v<MmsDx12ReadbackApiV1> && std::is_trivially_copyable_v<MmsDx12ReadbackScopeV1>);
+static_assert(std::is_same_v<decltype(MmsDx12ReadbackApiV1::getCapabilities),
+    MmsResult (MMS_CALL *)(void*, MmsDx12ReadbackCapsV1*)>);
+static_assert(std::is_same_v<decltype(MmsDx12ReadbackApiV1::currentRecording),
+    MmsResult (MMS_CALL *)(void*, ID3D12GraphicsCommandList*, MmsDx12ReadbackScopeV1*)>);
+static_assert(std::is_same_v<decltype(MmsDx12ReadbackApiV1::enqueueBuffer),
+    MmsResult (MMS_CALL *)(void*, const MmsDx12ReadbackScopeV1*, const MmsDx12BufferReadbackV1*, MmsHandle*)>);
+static_assert(std::is_same_v<decltype(MmsDx12ReadbackApiV1::query),
+    MmsResult (MMS_CALL *)(void*, MmsHandle, MmsDx12ReadbackInfoV1*)>);
+static_assert(std::is_same_v<decltype(MmsDx12ReadbackApiV1::copyReady),
+    MmsResult (MMS_CALL *)(void*, MmsHandle, void*, uint64_t, uint64_t*)>);
+static_assert(std::is_same_v<decltype(MmsDx12ReadbackApiV1::cancel), MmsResult (MMS_CALL *)(void*, MmsHandle)>);
+static_assert(std::is_same_v<decltype(MmsDx12ReadbackApiV1::release), MmsResult (MMS_CALL *)(void*, MmsHandle)>);
 static_assert(sizeof(MmsDx12ExportHistoryV1) == 16 && offsetof(MmsDx12ExportHistoryV1, previewGeneration) == 8);
 static_assert(sizeof(MmsDx12ExportHistoryApiV1) == 24 && offsetof(MmsDx12ExportHistoryApiV1, readPreview) == 16);
 static_assert(std::is_same_v<decltype(MmsDx12ExportHistoryApiV1::readPreview),
@@ -148,13 +169,49 @@ static_assert(offsetof(MmsUiLayoutSessionInfoV1, revision) == 8, "session revisi
 static_assert(std::is_standard_layout<MmsUiLayoutSessionApiV1>::value, "session standard layout");
 #include <mms/scene.h>
 #include <mms/storage.h>
-static_assert(sizeof(MmsSceneQueryV1) == 80 && sizeof(MmsSnapshotV1) == 40 && sizeof(MmsSceneApiV1) == 64 &&
-    offsetof(MmsSceneApiV1, acquireTextureImage) == 48 && offsetof(MmsSceneApiV1, readEditorFlags) == 56, "unified scene 1.0 layout");
+static_assert(sizeof(MmsSceneQueryV1) == 80 && sizeof(MmsSnapshotV1) == 40 && sizeof(MmsSceneApiV1) == 104 &&
+    offsetof(MmsSceneApiV1, acquireTextureImage) == 48 && offsetof(MmsSceneApiV1, readEditorFlags) == 56 &&
+    offsetof(MmsSceneApiV1, describeLiveObjects) == 64 && offsetof(MmsSceneApiV1, readLiveObjects) == 72 &&
+    offsetof(MmsSceneApiV1, readAccessoryAttachment) == 80 && offsetof(MmsSceneApiV1, readName) == 88 &&
+    offsetof(MmsSceneApiV1, readSourcePath) == 96,
+    "unified scene 1.0 layout");
 static_assert(sizeof(MmsSceneEditorFlagsV1) == 24 && offsetof(MmsSceneEditorFlagsV1, known) == 8 &&
     offsetof(MmsSceneEditorFlagsV1, enabled) == 16);
-static_assert(sizeof(MmsSceneEditApiV1) == 48 && offsetof(MmsSceneEditApiV1, removeAccessory) == 16 &&
+static_assert(sizeof(MmsSceneObjectListV1) == 24 && offsetof(MmsSceneObjectListV1, models) == 16 &&
+    offsetof(MmsSceneObjectListV1, accessories) == 20, "live object list layout");
+static_assert(sizeof(MmsSceneLiveObjectV1) == 40 && offsetof(MmsSceneLiveObjectV1, object) == 8 &&
+    offsetof(MmsSceneLiveObjectV1, kind) == 32 && offsetof(MmsSceneLiveObjectV1, boneCount) == 36,
+    "live scene object layout");
+static_assert(sizeof(MmsSceneAttachmentV1) == 56 && offsetof(MmsSceneAttachmentV1, parentObject) == 8 &&
+    offsetof(MmsSceneAttachmentV1, parentBone) == 32 && offsetof(MmsSceneAttachmentV1, parentBoneIndex) == 48 &&
+    offsetof(MmsSceneAttachmentV1, reserved) == 52, "live attachment layout");
+static_assert(sizeof(MmsSceneNameQueryV1) == 64 && offsetof(MmsSceneNameQueryV1, object) == 8 &&
+    offsetof(MmsSceneNameQueryV1, expectedElement) == 32 && offsetof(MmsSceneNameQueryV1, kind) == 48 &&
+    offsetof(MmsSceneNameQueryV1, index) == 52 && offsetof(MmsSceneNameQueryV1, language) == 56 &&
+    offsetof(MmsSceneNameQueryV1, form) == 60, "stable name query layout");
+static_assert(sizeof(MmsSceneNameInfoV1) == 32 && offsetof(MmsSceneNameInfoV1, element) == 8 &&
+    offsetof(MmsSceneNameInfoV1, utf8Bytes) == 24, "stable name info layout");
+static_assert(sizeof(MmsSceneSourcePathInfoV1) == 16 && offsetof(MmsSceneSourcePathInfoV1, utf8Bytes) == 8,
+    "stable source path info layout");
+static_assert(std::is_same_v<decltype(MmsSceneApiV1::readSourcePath),
+    MmsResult (MMS_CALL *)(void*, MmsObjectRef, MmsSceneSourcePathInfoV1*, char*, uint64_t)>,
+    "stable source path signature");
+static_assert(sizeof(MmsAccessoryAttachmentEditV1) == 72 && offsetof(MmsAccessoryAttachmentEditV1, child) == 8 &&
+    offsetof(MmsAccessoryAttachmentEditV1, parentObject) == 32 &&
+    offsetof(MmsAccessoryAttachmentEditV1, parentBone) == 56, "accessory attachment edit layout");
+static_assert(sizeof(MmsAccessoryAttachmentBatchEditV1) == 32 &&
+    offsetof(MmsAccessoryAttachmentBatchEditV1, count) == 8 &&
+    offsetof(MmsAccessoryAttachmentBatchEditV1, reserved) == 12 &&
+    offsetof(MmsAccessoryAttachmentBatchEditV1, edits) == 16 &&
+    offsetof(MmsAccessoryAttachmentBatchEditV1, source) == 24, "accessory attachment batch layout");
+static_assert(sizeof(MmsSceneEditSourceV1) == 24 && offsetof(MmsSceneEditSourceV1, source) == 8 &&
+    offsetof(MmsSceneEditSourceV1, kind) == 16 && offsetof(MmsSceneEditSourceV1, flags) == 20,
+    "scene edit source layout");
+static_assert(sizeof(MmsSceneEditApiV1) == 72 && offsetof(MmsSceneEditApiV1, removeAccessory) == 16 &&
     offsetof(MmsSceneEditApiV1, importAccessory) == 24 && offsetof(MmsSceneEditApiV1, removeModel) == 32 &&
-    offsetof(MmsSceneEditApiV1, importModel) == 40, "unified scene edit 1.0 layout");
+    offsetof(MmsSceneEditApiV1, importModel) == 40 && offsetof(MmsSceneEditApiV1, setAccessoryAttachment) == 48 &&
+    offsetof(MmsSceneEditApiV1, setAccessoryAttachments) == 56 && offsetof(MmsSceneEditApiV1, readEditSource) == 64,
+    "unified scene edit 1.0 layout");
 static_assert(sizeof(MmsAccessoryMeshSampleQueryV1) == 48 && sizeof(MmsAccessoryMeshFrameInfoV1) == 232 &&
     offsetof(MmsAccessoryMeshFrameInfoV1, placement) == 64);
 static_assert(sizeof(MmsEditApiV1) == 104 && offsetof(MmsEditApiV1, stageBoneMotionBatch) == 88 &&

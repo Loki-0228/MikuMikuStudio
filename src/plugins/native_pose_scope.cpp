@@ -3,6 +3,10 @@
 #include "mikumikustudio/negative_frames.hpp"
 #if !MMD_ORIGINAL_PROFILE
 #include "scene_object_history.hpp"
+#include "history_runtime.hpp"
+#include "native_history_commands.hpp"
+#include "mikumikustudio/background_save.hpp"
+#include "mikumikustudio/runtime_log.hpp"
 #include "mikumikustudio/native_edit_history.hpp"
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/model.hpp"
@@ -61,6 +65,7 @@ struct PoseChange final:HistoryChange {
 struct NativePoseScope::Impl {
     SharedHistory& history;
     std::shared_ptr<PoseChange> change;
+    std::shared_ptr<HistoryChange> journalChange;
     native_history::PoseEditCapture capture;
     std::unique_ptr<SharedHistory::AppliedTransaction> transaction;
     bool active=false;
@@ -76,7 +81,30 @@ struct NativePoseScope::Impl {
 };
 NativePoseScope::NativePoseScope()=default;
 NativePoseScope::~NativePoseScope()=default;
-MmsResult NativePoseScope::Begin(MMDApp& app,SharedHistory& history,unsigned slot,std::string_view label,SharedHistory::NativeIntent intent) noexcept {
+SharedHistory* BoneCommandHistory(MMDApp* app) noexcept {
+    if (auto* bound = BoundNativePoseHistory(app)) return bound;
+    return NativeHistory(app);
+}
+MmsResult NativePoseScope::BeginBoneCommand(MMDApp& app, SharedHistory& history, std::string_view boundLabel) noexcept {
+    if (app.sceneRecoveryPending || BoneCommandHistory(&app) != &history) return MMS_E_NOT_READY;
+    const auto slot = app.SelectedModelSlot();
+    if (BoundNativePoseHistory(&app)) return Begin(app, history, slot, boundLabel);
+    ordinarySlot_ = int(slot);
+    return Begin(app, history, slot, kBonePoseHistoryLabel, SharedHistory::NativeIntent::ExplicitCommit, &budget_);
+}
+void NativePoseScope::PublishBoneCommand(MMDApp& app, SharedHistory& history, HistoryEffects ordinaryEffects) const noexcept {
+    if (ordinarySlot_ >= 0) {
+        PublishBoundHistoryEffects(app, history, ordinaryEffects);
+    } else PublishBoundPoseEdit(app, history);
+    if (budget_.limitBytes) {
+        runtime_log::Trace("BONE_POSE without undo: history bytes required=%llu limit=%llu",
+            budget_.requiredBytes, budget_.limitBytes);
+        background_save::SetStatus(&app, background_save::Status::BonePoseUndoBudgetExceeded);
+    }
+}
+MmsResult NativePoseScope::Begin(MMDApp& app,SharedHistory& history,unsigned slot,std::string_view label,
+    SharedHistory::NativeIntent intent, SharedHistory::BudgetExceeded* ordinaryBudget) noexcept {
+    if (ordinaryBudget) *ordinaryBudget = {};
     if(impl_)return MMS_E_BUSY;
     // Validate thread and the host gate before reading the model. There are no
     // callbacks or window messages between this probe and the final reserve.
@@ -86,12 +114,21 @@ MmsResult NativePoseScope::Begin(MMDApp& app,SharedHistory& history,unsigned slo
         app.state.recordPlaybackStartPending||app.SceneMutationInProgress())return MMS_E_NOT_READY;
     return Boundary([&]() -> MmsResult {
         auto next=std::make_unique<Impl>(history);next->change=std::make_shared<PoseChange>(app,slot);
+        next->journalChange = next->change;
+        if (ordinaryBudget) {
+            if (const auto status = GuardOrdinaryTimelineChange(app, history, int(slot), next->journalChange)) return status;
+        }
         const auto captured=next->capture.Begin(next->change->model);
         if(captured!=native_history::Result::Ready)return PoseResult(captured);
         const auto payload=next->capture.MaximumRetainedBytes();
-        constexpr auto own=sizeof(PoseChange)+kSharedBlockAllowance;
+        const auto own = next->journalChange->RetainedBytes();
         if(payload>UINT64_MAX-own)return MMS_E_MEMORY;
-        if(auto result=history.ReserveAppliedNative(std::string(label),payload+own,next->transaction,intent))return result;
+        auto result = history.ReserveAppliedNative(std::string(label), payload + own, next->transaction, intent, ordinaryBudget);
+        if (result == MMS_E_MEMORY && ordinaryBudget && ordinaryBudget->limitBytes) {
+            result = history.ReserveAppliedNative(std::string(label), payload + own, next->transaction,
+                SharedHistory::NativeIntent::UnrecordedEdit);
+        }
+        if (result) return result;
         next->active=true;impl_=std::move(next);return MMS_OK;
     });
 }
@@ -104,11 +141,13 @@ MmsResult NativePoseScope::Commit(bool& changed) noexcept {
         const auto captured=scope.capture.Finish(1,scope.change->record);
         if(captured==native_history::Result::Empty){scope.active=false;scope.transaction.reset();impl_.reset();return MMS_OK;}
         if(captured!=native_history::Result::Ready)result=PoseResult(captured);
-        else result=scope.history.PrepareAppliedNative(*scope.transaction,scope.change);
+        else result=scope.history.PrepareAppliedNative(*scope.transaction,scope.journalChange);
         if(result==MMS_OK)result=scope.history.CommitAppliedNative(*scope.transaction);
     }
     if(result!=MMS_OK){if(!scope.Cancel())result=MMS_E_FAILED;impl_.reset();return result;}
-    scope.active=false;scope.transaction.reset();impl_.reset();changed=true;return MMS_OK;
+    scope.active=false;scope.transaction.reset();
+    if (ordinarySlot_ >= 0) DiscardOrdinaryTimelineRedo(scope.change->app, ordinarySlot_);
+    impl_.reset();changed=true;return MMS_OK;
 }
 bool NativePoseScope::Cancel() noexcept {
     if(!impl_)return true;

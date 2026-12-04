@@ -28,6 +28,7 @@
 #include <new>
 #include <array>
 #include <thread>
+#include <shellapi.h>
 
 namespace {
 thread_local long failAfter=-1;
@@ -478,6 +479,8 @@ void CrossModelJournal(){
 #include "native_camera_hud_history_checks.inc"
 #include "native_accessory_hud_history_checks.inc"
 #include "native_accessory_parent_history_checks.inc"
+#include "native_accessory_parent_batch_checks.inc"
+#include "native_accessory_parent_legacy_checks.inc"
 #include "native_model_hud_history_checks.inc"
 #include "native_numpad_dispatch_checks.inc"
 #include "native_model_viewport_history_checks.inc"
@@ -674,6 +677,40 @@ int main(int argc,char** argv){
             "unbound-rotation fixture uses only inherited Default desktop");
         run("NativeUnboundRotationChecks",NativeUnboundRotationChecks);
         std::printf("PASS native unbound rotation: %u checks\n",checks);return 0;
+    }
+    const auto verifyPrivatePoseDesktop = [&] {
+        constexpr char prefix[] = "MMS_Rotation_";
+        constexpr auto prefixLength = sizeof(prefix) - 1;
+        Check(argc == 3 && std::strlen(argv[2]) == prefixLength + 32 &&
+            !std::strncmp(argv[2], prefix, prefixLength) &&
+            std::strspn(argv[2] + prefixLength, "0123456789abcdef") == 32,
+            "private rotation runner supplies its unique desktop name");
+        char name[128]{};
+        DWORD bytes = 0;
+        BOOL input = TRUE;
+        const auto desktop = GetThreadDesktop(GetCurrentThreadId());
+        Check(desktop && GetUserObjectInformationA(desktop, UOI_NAME, name, sizeof name, &bytes) &&
+            !std::strcmp(name, argv[2]) && GetUserObjectInformationW(desktop, UOI_IO, &input, sizeof input, &bytes) && !input,
+            "rotation fixture runs on the named non-input desktop");
+        std::printf("Verified non-input desktop: %s\n", name);
+    };
+    if (argc == 3 && !std::strcmp(argv[1], "--pose-axis-only")) {
+        verifyPrivatePoseDesktop();
+        run("NativePoseAxisChecks", RunNativePoseAxisCases);
+        std::printf("PASS native pose axis: %u checks\n", checks);
+        return 0;
+    }
+    if (argc == 3 && !std::strcmp(argv[1], "--pose-command-only")) {
+        verifyPrivatePoseDesktop();
+        run("NativePoseCommandChecks", NativePoseCommandChecks);
+        std::printf("PASS native pose commands: %u checks\n", checks);
+        return 0;
+    }
+    if (argc >= 2 && !std::strcmp(argv[1], "--unbound-rotation-private-desktop")) {
+        verifyPrivatePoseDesktop();
+        run("NativeUnboundRotationChecks", NativeUnboundRotationChecks);
+        std::printf("PASS native unbound rotation: %u checks\n", checks);
+        return 0;
     }
     if(argc==2&&!std::strcmp(argv[1],"--legacy-pose-reset-only")) {
         wchar_t desktop[128]{}; DWORD bytes=0;
@@ -1063,6 +1100,25 @@ int main(int argc,char** argv){
     if(argc==2&&!std::strcmp(argv[1],"--accessory-parent-only")) {
         run("NativeAccessoryParentHistoryChecks",NativeAccessoryParentHistoryChecks);
         std::printf("PASS native accessory parent history: %u checks\n",checks);return 0;
+    }
+    if(argc==2&&!std::strcmp(argv[1],"--accessory-parent-batch-only")) {
+        run("NativeAccessoryParentBatchChecks", NativeAccessoryParentBatchChecks);
+        std::printf("PASS native accessory parent batch: %u checks\n", checks);
+        return 0;
+    }
+    if(argc==3&&!std::strcmp(argv[1],"--facade-parent-source-only")) {
+        int nativeCount = 0;
+        auto nativeArgs = CommandLineToArgvW(GetCommandLineW(), &nativeCount);
+        Check(nativeArgs && nativeCount == 3, "parse absolute Facade source-test path");
+        const std::wstring facadePath(nativeArgs[2]);
+        LocalFree(nativeArgs);
+        NativeAccessoryParentLegacySourceChecks(facadePath.c_str());
+        std::printf("PASS ordinary Facade parent source: %u checks\n", checks);
+        return 0;
+    }
+    if(argc==2&&!std::strcmp(argv[1],"--accessory-parent-ordinary-only")) {
+        run("OrdinaryAccessoryParentHistory",accessory_parent_checks::OrdinaryUiAndApiHistory);
+        std::printf("PASS ordinary accessory parent history: %u checks\n",checks);return 0;
     }
     if(argc==2&&!std::strcmp(argv[1],"--accessory-hud-core-only")) {
         run("AccessoryHudMathAndHistory",AccessoryHudMathAndHistory);

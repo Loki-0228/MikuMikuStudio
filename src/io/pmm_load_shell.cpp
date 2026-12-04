@@ -49,6 +49,7 @@
 #include <cstring>
 #include <cwchar>
 #include <io.h>
+#include <share.h>
 #include <cstdlib>
 #include <new>
 #include <stdexcept>
@@ -106,7 +107,7 @@ bool ConfirmReplacement(MMDApp& app, HWND owner, const Ticket& ticket,
 
 bool CanRecoverProjectEffect(MMDApp& app) noexcept {
     try {
-        const auto ticket = LoadScope::Accepted(app);
+        const auto ticket = LoadScope::Recoverable(app);
         return &app == g_Block && ticket.Current(app) && !UnresolvedEffects(ticket, LoadScope::ProjectPath(app)).empty();
     } catch (...) {
         return false;
@@ -115,7 +116,7 @@ bool CanRecoverProjectEffect(MMDApp& app) noexcept {
 
 bool RecoverProjectEffect(MMDApp& app, HWND owner) noexcept {
     try {
-        const auto ticket = LoadScope::Accepted(app);
+        const auto ticket = LoadScope::Recoverable(app);
         if (&app != g_Block || !ticket.Current(app)) return false;
         const std::wstring identity(app.EnvFileName());
         const auto missing = UnresolvedEffects(ticket, LoadScope::ProjectPath(app));
@@ -323,7 +324,8 @@ bool RecoverSceneResetRefusal(MMDApp* app, bool ownsLoadTransaction,
     return false;
 }
 
-void AcceptProjectSceneReplacement(MMDApp* app) {
+void AcceptProjectSceneReplacement(MMDApp* app, const wchar_t* candidate) {
+    if (candidate) wcscpy_s(app->EnvFileName(), kPathFieldCapacity, candidate);
     app->AdvanceSceneGeneration();
     // The new scene may retain the native world and all of its rigid bodies.
     if (auto* physics = app->Physics(); physics && physics->world) physics_backend::Release(*physics->world);
@@ -413,11 +415,14 @@ bool LoadSceneFile(const wchar_t* candidate) {
 
     auto cachePath = project_relocation::LoadScope::FreezePath(path);
     int fd = -1;
-    const errno_t err = _wsopen_s(&fd, path, 0x8000, 0x40, 0x80);
-    pmm_io::Input input(fd);
-    const auto refuseBeforeReplacement = [&](UiMessage reason, const wchar_t* detail) {
+    const errno_t err = _wsopen_s(&fd, path, 0x8000, _SH_DENYWR, 0x80);
+    pmm_io::Input input(fd, path);
+    const auto cancelBeforeReplacement = [&] {
         input.Close();
         pluginLoadScope.Cancel();
+    };
+    const auto refuseBeforeReplacement = [&](UiMessage reason, const wchar_t* detail) {
+        cancelBeforeReplacement();
         ShowUiMessage(app, app->MainWindow(), reason, MB_OK, detail);
         return false;
     };
@@ -447,22 +452,9 @@ bool LoadSceneFile(const wchar_t* candidate) {
     struct RestoreIdentity {
         MMDApp* app;
         const bool& replaced;
-        wchar_t file[0x100];
         bool pending = true;
-        RestoreIdentity(MMDApp* value, const bool& changed) : app(value), replaced(changed) {
-            std::memcpy(file, app->EnvFileName(), sizeof file);
-        }
-        void RestoreBeforeReplacement() {
-            if (!pending || replaced) return;
-            std::memcpy(app->EnvFileName(), file, sizeof file);
-            pending = false;
-        }
         ~RestoreIdentity() {
-            if (!pending) return;
-            if (!replaced) {
-                RestoreBeforeReplacement();
-                return;
-            }
+            if (!pending || !replaced) return;
             // A failed replacement owns neither the original identity nor
             // the candidate. Clear it before the editor redraws.
             app->EnvFileName()[0] = L'\0';
@@ -470,9 +462,6 @@ bool LoadSceneFile(const wchar_t* candidate) {
             if (app->MainWindow()) SetWindowTextW(app->MainWindow(), L"MikuMikuDance");
         }
     } restore{app, replaced};
-    // Native asset resolution and success-tail notifications need this read
-    // context. The scope restores it if the history boundary refuses entry.
-    std::wmemcpy(app->EnvFileName(), path, length + 1);
     bool loaded = false;
     bool resetRefused = false, restoreWindowSize = false;
     project_relocation::LoadScope relocation(*app, std::move(cachePath));
@@ -487,17 +476,17 @@ bool LoadSceneFile(const wchar_t* candidate) {
         resetRefused = true;
         restoreWindowSize = refused.restoreWindowSize;
     } catch (const pmm_io::UnsupportedText&) {
-        restore.RestoreBeforeReplacement();
+        if (!replaced) cancelBeforeReplacement();
         const auto language = app->EnglishUI();
         input.Close();
         if (replaced && !ResetAfterLoadFailure(app)) resetRefused = true;
         app->EnglishUI() = language;
         original_import::Refuse(app->MainWindow(), language);
     } catch (const std::bad_alloc&) {
-        restore.RestoreBeforeReplacement();
+        if (!replaced) cancelBeforeReplacement();
         if (!KeyPoolLoadFailed(app, input, replaced)) resetRefused = true;
     } catch (const pmm_io::ShortRead& error) {
-        restore.RestoreBeforeReplacement();
+        if (!replaced) cancelBeforeReplacement();
         const auto language = app->EnglishUI();
         const wchar_t* formats[] = {L"%ls\n位置：%lld、必要なバイト数：%u、読み取ったバイト数：%d",
             L"%ls\nByte offset: %lld; expected bytes: %u; received bytes: %d",
@@ -509,7 +498,7 @@ bool LoadSceneFile(const wchar_t* candidate) {
         app->EnglishUI() = language;
         ShowUiMessage(app, app->MainWindow(), UiMessage::IncompleteProjectFile, MB_OK | MB_ICONERROR, detail);
     } catch (const std::runtime_error&) {
-        restore.RestoreBeforeReplacement();
+        if (!replaced) cancelBeforeReplacement();
         if (!ReportInvalidProjectLoad(app, input, replaced, path)) resetRefused = true;
     }
     if (resetRefused) {

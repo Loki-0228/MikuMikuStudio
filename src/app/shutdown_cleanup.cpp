@@ -510,6 +510,7 @@ void ShutdownCleanup(MMDApp* app) {
     image_sequence::Abort(app);
     ReleaseTransparentCapture(app);
     mmv4mms::Shutdown();
+    WaitD3D12Native();
     plugins::Shutdown();
     plugin_menu::Shutdown(app);
     native_mesh::Shutdown();

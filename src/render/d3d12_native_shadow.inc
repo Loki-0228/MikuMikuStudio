@@ -178,8 +178,9 @@
         for (const auto i : casters) {
             const auto& draw = draws[i];
             const auto& pipeline = zplotPipelines[draw.shadowTwoSided];
-            auto replacement = SelectMaterial(app, batch, draw, pipeline.desc, MMS_DX12_GEOMETRY_ZPLOT,
-                MMS_DX12_MATERIAL_SCENE_TARGETS);
+            auto replacement = draw.capturedEffectGeometry ? ComPtr<ID3D12PipelineState>{} :
+                SelectMaterial(app, batch, draw, pipeline.desc, MMS_DX12_GEOMETRY_ZPLOT,
+                    MMS_DX12_MATERIAL_SCENE_TARGETS);
             const auto constants = frame.offscreenConstants->GetGPUVirtualAddress() + 2 * i * constantStride;
             BindDrawTextures(commands, draw, slot, false);
             DrawMaterialGeometry(frame, slot, commands, draw, batch, constants, std::move(replacement), pipeline.pso.Get());

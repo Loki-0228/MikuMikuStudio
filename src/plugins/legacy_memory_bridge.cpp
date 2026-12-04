@@ -1,5 +1,6 @@
 #include "mikumikustudio/legacy_memory_bridge.hpp"
 #include "legacy_scene_memory.hpp"
+#include "legacy_native_client.hpp"
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/bone_key_pool.hpp"
 #include "mikumikustudio/key_pool.hpp"
@@ -29,7 +30,8 @@ std::unique_ptr<plugins::LegacySceneMemory> Capture(MMDApp& app, bool geometry) 
     caps.lightIdentity = mdl::KeyPoolIdentity(app.LightKeys());
     caps.shadow = mdl::KeyPoolCapacity(static_cast<mdl::SelfShadowKey*>(app.state.selfShadowKeyTrack));
     caps.gravity = mdl::KeyPoolCapacity(static_cast<mdl::GravityKey*>(app.state.gravityKeyTrack));
-    return std::make_unique<plugins::LegacySceneMemory>(app.state, caps, app.SceneGeneration(), app.SceneRevision(), geometry, &app.SceneLight());
+    return std::make_unique<plugins::LegacySceneMemory>(app.state, caps, app.SceneGeneration(), app.SceneRevision(), geometry,
+        &app.SceneLight(), false, plugins::ProjectFacadeEditorFlags);
 }
 }
 

@@ -38,6 +38,8 @@
 #include "mikumikustudio/mf_h264_recorder.hpp"
 #include "mikumikustudio/panel_controls.hpp"
 #include "mikumikustudio/recording_state.hpp"
+#include "mikumikustudio/dshow_recorder.hpp"
+#include "../app/raw_avi_frame_rate.hpp"
 #include "mikumikustudio/update_coordinator.hpp"
 #include "../app/recording_ack_wait.hpp"
 #include "../app/device_lost_wait.hpp"
@@ -129,8 +131,16 @@ void FinishAviRecord(MMDApp* app, bool reachedRequestedEnd) {  // was Sub464A00
     }
     ReleaseTransparentCapture(app);
     image_sequence::EndStill(app);
+    const float aviFps = s.AviRecordFps();
+    const bool integerRateRawAvi = reachedRequestedEnd && s.Recorder() &&
+        s.Recorder()->fileWriter && s.Recorder()->selectedCodec == -1 &&
+        recording_state::ValidFps(aviFps) && std::floor(aviFps) == aviFps;
+    const raw_avi::OutputFile rawOutput(integerRateRawAvi ? s.AviOutputPath() : nullptr);
     bool dshowComplete = false;
     TeardownDShowGraph(s.Recorder(), &dshowComplete);           // 0x464A31
+    const bool aviRateFailed = integerRateRawAvi && dshowComplete &&
+        !rawOutput.Finalize(static_cast<DWORD>(aviFps));
+    if (aviRateFailed) dshowComplete = false;
     D3DRenderer* r = s.Renderer();
     if (r != nullptr && r->device != nullptr && !device_lost_wait::Pending(app)) {
         IDirect3DDevice9* device = r->device;               // 0x1D4E0
@@ -243,6 +253,11 @@ void FinishAviRecord(MMDApp* app, bool reachedRequestedEnd) {  // was Sub464A00
         }
     }
     if (!movError.empty()) MessageBoxW(static_cast<HWND>(s.Hwnd()), movError.c_str(), L"MOV export", MB_OK | MB_ICONERROR);
+    if (aviRateFailed) MessageBoxW(s.MainWindow(), image_sequence::Text(app,
+        L"无法写入所选 AVI 帧率。请检查输出文件并重试。",
+        L"Could not write the selected AVI frame rate. Check the output file and try again.",
+        L"指定した AVI フレームレートを書き込めませんでした。出力ファイルを確認してください。"),
+        L"AVI", MB_OK | MB_ICONERROR);
     if (!sequenceError.empty()) MessageBoxW(s.MainWindow(), sequenceError.c_str(),
         image_sequence::Text(app, L"导出图片序列", L"Image sequence export", L"連番画像出力"), MB_OK | MB_ICONERROR);
     if (reachedRequestedEnd && (mfComplete || dshowComplete || movComplete || sequenceComplete) &&

@@ -8,6 +8,9 @@
 #include "../src/plugins/native_curve_write.hpp"
 #include "../src/animation/negative_history.hpp"
 #include "../src/animation/negative_authoring.hpp"
+#include "../src/plugins/history_runtime.hpp"
+#include <cwchar>
+#include <filesystem>
 namespace mikumikustudio { void InitExportPlaybackTracks(MMDApp*,double); void SampleGlobalPlaybackTracks(MMDApp*); }
 namespace accessory_parent_checks {
 using namespace plugins;
@@ -77,6 +80,199 @@ struct Invariants {
             "parent authoring preserves pose/appearance, all keys, other objects, physics and the playhead");
     }
 };
+struct OrdinaryRuntime {
+    MMDApp& app;
+    std::filesystem::path root;
+    std::wstring previousPlugins;
+    bool pluginsExisted = false;
+    explicit OrdinaryRuntime(MMDApp& value) : app(value) {
+        Check(!BoundNativePoseHistory(&app) && !NativeHistory(&app), "ordinary attachment fixture begins without a migration binding or runtime");
+        SetLastError(ERROR_SUCCESS);
+        const auto count = GetEnvironmentVariableW(L"MMS_PLUGIN_TEST_DIR", nullptr, 0);
+        pluginsExisted = count || GetLastError() != ERROR_ENVVAR_NOT_FOUND;
+        if (count) {
+            previousPlugins.resize(count);
+            const auto read = GetEnvironmentVariableW(L"MMS_PLUGIN_TEST_DIR", previousPlugins.data(), count);
+            Check(read < count, "capture inherited test package directory"); previousPlugins.resize(read);
+        }
+        static unsigned sequence = 0;
+        root = std::filesystem::temp_directory_path() / (L"mms-ordinary-attachment-" +
+            std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()) + L"-" + std::to_wstring(++sequence));
+        Check(std::filesystem::create_directory(root) && std::filesystem::create_directory(root / L"PLUGINS"),
+            "create an owned empty plugin directory for ordinary initialization");
+        Check(SetEnvironmentVariableW(L"MMS_PLUGIN_TEST_DIR", (root / L"PLUGINS").c_str()) != FALSE,
+            "ordinary CPU fixture cannot load installed third-party plugins");
+        plugins::Initialize(&app);
+        Check(NativeHistory(&app) && !BoundNativePoseHistory(&app) && !IsWindowVisible(app.MainWindow()),
+            "real Initialize(false) owns the hidden fixture journal without any NativePoseTestBinding");
+    }
+    ~OrdinaryRuntime() {
+        // Present fixture objects remain fixture-owned. Release their history
+        // holders before the derived fixture frees any original key pools.
+        plugins::Shutdown();
+        Check(!NativeHistory(&app) && !BoundNativePoseHistory(&app), "ordinary shutdown detaches history while fixture resources remain alive");
+        Check(SetEnvironmentVariableW(L"MMS_PLUGIN_TEST_DIR", pluginsExisted ? previousPlugins.c_str() : nullptr) != FALSE,
+            "restore the process package directory after ordinary tests");
+        // Ordinary discovery owns these two cache files beside PLUGINS. Do
+        // not recursively remove unexpected files or throw from this cleanup.
+        std::error_code error;
+        for (const auto* name : {L"legacy-discovery.json", L"legacy-discovery.lock"}) {
+            std::filesystem::remove(root / L"cache" / L"plugins" / name, error);
+            Check(!error, "remove only this fresh fixture's known discovery cache files");
+        }
+        for (const auto& directory : {root / L"cache" / L"plugins", root / L"cache"}) {
+            const bool exists = std::filesystem::exists(directory, error);
+            Check(!error, "inspect only the owned discovery-cache directory");
+            if (exists) Check(std::filesystem::remove(directory, error) && !error, "remove only an empty owned discovery-cache directory");
+        }
+        for (const auto& directory : {root / L"PLUGINS", root}) {
+            const bool removed = std::filesystem::remove(directory, error);
+            Check(removed && !error, "remove only the owned empty ordinary-fixture directories");
+        }
+    }
+};
+struct ComboWrites {
+    HWND window; unsigned writes = 0;
+    static LRESULT CALLBACK Observe(HWND h, UINT message, WPARAM w, LPARAM l, UINT_PTR id, DWORD_PTR data) {
+        auto& self = *reinterpret_cast<ComboWrites*>(data);
+        if (message == CB_RESETCONTENT || message == CB_ADDSTRING || message == CB_INSERTSTRING ||
+            message == CB_DELETESTRING || message == CB_SETITEMDATA || message == CB_SETCURSEL) ++self.writes;
+        return DefSubclassProc(h, message, w, l);
+    }
+    explicit ComboWrites(HWND h) : window(h) {
+        Check(SetWindowSubclass(window, Observe, reinterpret_cast<UINT_PTR>(this), reinterpret_cast<DWORD_PTR>(this)) != FALSE,
+            "observe actual writes to the unrelated parent combo");
+    }
+    ~ComboWrites() { RemoveWindowSubclass(window, Observe, reinterpret_cast<UINT_PTR>(this)); }
+};
+void OrdinaryUiAndApiHistory() {
+    Scene f;
+    OrdinaryRuntime runtime(*f.app);
+    auto* const journal = NativeHistory(f.app.get());
+    const auto ordinary = [&]() {
+        Check(!BoundNativePoseHistory(f.app.get()) && NativeHistory(f.app.get()) == journal && !f.history.UndoCount() && !f.history.RedoCount(),
+            "ordinary authoring uses only the real application journal, never the fixture migration journal");
+        Check(!IsWindowVisible(f.app->MainWindow()), "ordinary attachment checks keep their owned window hidden");
+    };
+    for (bool camera : {true, false}) {
+        Check(journal->Reset() == MMS_OK && journal->Configure(Mode::AllOperations, 32, 256ull * 1024 * 1024) == MMS_OK,
+            "configure ordinary UI adjustment recording without changing persisted preferences");
+        journal->Collect();
+        f.accessory.parentModel = 0; f.accessory.parentBone = 0;
+        f.app->CameraMode() = camera; f.app->SelectedModelSlot() = 0; f.app->SelectedAccessorySlot() = 7;
+        f.app->SceneModified() = f.app->RecordedFrameCountByte1() = 0; f.Lists();
+        Check(SetWindowTextW(f.Edit(478), L"12.3e") && SetWindowTextW(f.Edit(481), L"-draft"), "seed incomplete numeric drafts beside ordinary parent combos");
+        const auto focus = GetFocus(); Invariants unchanged(f);
+        f.ChooseModel(1); ordinary();
+        Check(Pair(f, 1, 0) && journal->UndoCount() == 1 && f.ModelSelection() == 1 && f.BoneSelection() == 0,
+            "ordinary real 474 records one paired model/reset-bone adjustment");
+        f.ChooseBone(1); ordinary();
+        Check(Pair(f, 1, 1) && journal->UndoCount() == 2 && f.BoneSelection() == 1 && IsWindowEnabled(f.Edit(panel::kUndoButton)),
+            "ordinary real 475 enters the same journal and immediately enables Undo");
+        CmdControl400(f.app.get(), f.app->MainWindow(), 400, BN_CLICKED); ordinary();
+        Check(Pair(f, 1, 0) && journal->UndoCount() == 1 && journal->RedoCount() == 1 && f.BoneSelection() == 0,
+            "ordinary 400 immediately undoes the parent bone without a frame change");
+        CmdControl400(f.app.get(), f.app->MainWindow(), 400, BN_CLICKED); ordinary();
+        Check(Pair(f, 0, 0) && !journal->UndoCount() && journal->RedoCount() == 2 && f.ModelSelection() == 0 &&
+            f.BoneSelection() == 0 && IsWindowEnabled(f.Edit(panel::kRedoButton)), "ordinary 400 traverses the model parent in either editor mode");
+        CmdControl400(f.app.get(), f.app->MainWindow(), 401, BN_CLICKED);
+        CmdControl400(f.app.get(), f.app->MainWindow(), 401, BN_CLICKED); ordinary();
+        Check(Pair(f, 1, 1) && journal->UndoCount() == 2 && !journal->RedoCount() && f.ModelSelection() == 1 && f.BoneSelection() == 1,
+            "ordinary 401 replays both whole parent pairs and current combo readouts");
+        wchar_t position[32]{}, rotation[32]{};
+        GetWindowTextW(f.Edit(478), position, _countof(position)); GetWindowTextW(f.Edit(481), rotation, _countof(rotation));
+        Check(!std::wcscmp(position, L"12.3e") && !std::wcscmp(rotation, L"-draft") && GetFocus() == focus,
+            "ordinary controls and history never replace numeric drafts or move focus");
+        unchanged.Unchanged(f);
+    }
+    CmdControl400(f.app.get(), f.app->MainWindow(), 400, BN_CLICKED);
+    Check(Pair(f, 1, 0) && journal->UndoCount() == 1 && journal->RedoCount() == 1 &&
+        journal->Configure(Mode::ExplicitOnly, 32, 256ull * 1024 * 1024) == MMS_OK,
+        "seed ordinary parent redo before disabling adjustment recording");
+    {
+        Invariants unchanged(f);
+        f.ChooseModel(0); f.ChooseBone(1); ordinary();
+        Check(Pair(f, 0, 1) && journal->UndoCount() == 1 && journal->RedoCount() == 1,
+            "ordinary real parent controls publish trusted previews without clearing redo when recordAdjustments=false");
+        CmdControl400(f.app.get(), f.app->MainWindow(), 401, BN_CLICKED); ordinary();
+        Check(Pair(f, 1, 1) && journal->UndoCount() == 2 && !journal->RedoCount(),
+            "ordinary redo reconciles an unrecorded parent preview through the same provenance domain");
+        unchanged.Unchanged(f);
+    }
+    Check(journal->Reset() == MMS_OK && journal->Configure(Mode::ExplicitOnly, 32, 256ull * 1024 * 1024) == MMS_OK,
+        "ordinary API fixture uses the recordAdjustments=false policy"); journal->Collect();
+    f.app->CameraMode() = 1; f.app->SelectedAccessorySlot() = 8;
+    f.accessory.parentModel = 0; f.accessory.parentBone = 0; f.SelectModel(-1); FillBoneCombo(f.bones, nullptr, true);
+    f.app->SceneModified() = f.app->RecordedFrameCountByte1() = 0;
+    const auto globalSelection = std::array<unsigned char, 4>{f.app->state.globalTrackSelected[0], f.app->state.globalTrackSelected[1],
+        f.app->state.globalTrackSelected[2], f.app->state.globalTrackSelected[3]};
+    const auto rowSelected = f.accessory.rowSelected; const auto focus = GetFocus(); Invariants unchanged(f);
+    {
+        ComboWrites models(f.models), bones(f.bones); bool changed = false;
+        Check(ApplyAccessoryAttachment(*f.app, *journal, 7, {1, 1}, changed) == MMS_OK && changed && Pair(f, 1, 1) &&
+            journal->UndoCount() == 1 && !journal->RedoCount(), "complete-pair ExplicitCommit records exactly one ordinary node with adjustment recording disabled");
+        ordinary();
+        Check(f.app->SelectedAccessorySlot() == 8 && f.accessory.rowSelected == rowSelected && !models.writes && !bones.writes &&
+            GetFocus() == focus && globalSelection == std::array<unsigned char, 4>{f.app->state.globalTrackSelected[0], f.app->state.globalTrackSelected[1],
+                f.app->state.globalTrackSelected[2], f.app->state.globalTrackSelected[3]},
+            "an unselected API target does not activate selection or write the other accessory's combos");
+        unchanged.Unchanged(f);
+        Check(journal->History(false) == MMS_OK && Pair(f, 0, 0) && journal->RedoCount() == 1,
+            "ordinary ExplicitCommit undoes the complete pair despite recordAdjustments=false");
+        f.app->SceneModified() = f.app->RecordedFrameCountByte1() = 0;
+        std::uint64_t revision = 0, after = 0; Check(journal->Revision(revision) == MMS_OK, "capture ordinary API NoOp revision");
+        changed = true;
+        Check(ApplyAccessoryAttachment(*f.app, *journal, 7, {0, 0}, changed) == MMS_OK && !changed &&
+            journal->Revision(after) == MMS_OK && after == revision && !journal->UndoCount() && journal->RedoCount() == 1 &&
+            !f.app->SceneModified() && !f.app->RecordedFrameCountByte1() && !models.writes && !bones.writes,
+            "ordinary API NoOp leaves revision, redo, dirty flags and both unrelated combos untouched");
+        Check(journal->History(true) == MMS_OK && Pair(f, 1, 1) && journal->UndoCount() == 1 && !journal->RedoCount(),
+            "ordinary ExplicitCommit redoes the exact pair with no adjustment node");
+        changed = true;
+        Check(ApplyAccessoryAttachment(*f.app, f.history, 7, {0, 0}, changed) == MMS_E_NOT_READY && !changed && Pair(f, 1, 1) &&
+            journal->UndoCount() == 1 && !f.history.UndoCount() && !models.writes && !bones.writes,
+            "an explicit foreign journal cannot acquire ordinary attachment authority");
+        Check(f.app->SelectedAccessorySlot() == 8 && f.accessory.rowSelected == rowSelected && GetFocus() == focus,
+            "ordinary core replay and refusal retain the unrelated active accessory and focus");
+        unchanged.Unchanged(f); ordinary();
+    }
+    Check(journal->Reset() == MMS_OK && journal->Configure(Mode::AllOperations, 32, 256ull * 1024 * 1024) == MMS_OK,
+        "reset the ordinary journal before real track evaluation"); journal->Collect();
+    f.app->SelectedAccessorySlot() = 7; f.accessory.parentModel = 0; f.accessory.parentBone = 0; f.Lists();
+    auto* keys = f.app->AccessoryKeys(7);
+    for (unsigned i = 0; i < 3; ++i) { keys[i].parentModel = 0; keys[i].parentBone = 0; }
+    bool changed = false;
+    Check(ApplyAccessoryAttachment(*f.app, *journal, 7, {1, 1}, changed) == MMS_OK && changed && journal->UndoCount() == 1,
+        "ordinary native API installs authoring provenance before live evaluation");
+    f.app->CurrentFrame() = 31;
+    const auto registered = GlobalRegistrationKeys(keys); const auto generation = mdl::KeyPoolIdentity(keys);
+    const auto sceneRevision = f.app->SceneRevision(); const auto dirty = f.app->SceneModified();
+    std::uint64_t revision = 0, after = 0; Check(journal->Revision(revision) == MMS_OK, "capture ordinary evaluation journal revision");
+    ApplyAccessoryTrack(f.app.get(), 7); ordinary();
+    Check(Pair(f, 0, 0) && journal->Revision(after) == MMS_OK && after == revision && journal->UndoCount() == 1 &&
+        f.app->CurrentFrame() == 31 && f.app->SceneRevision() == sceneRevision && f.app->SceneModified() == dirty &&
+        GlobalRegistrationSame(keys, registered) && mdl::KeyPoolIdentity(keys) == generation,
+        "ordinary real track sampling updates actual receipt without authoring history, keys or project state");
+    Check(journal->History(false) == MMS_OK && Pair(f, 0, 0) && journal->History(true) == MMS_OK && Pair(f, 1, 1),
+        "ordinary parent history traverses after the live native evaluator changed its actual relationship");
+    AccessoryAttachmentEvaluation token(f.app.get(), 7);
+    Check(token.CanApply() && journal->Reset() == MMS_OK && !token.CanApply() && Pair(f, 1, 1),
+        "ordinary journal Reset invalidates a prepared evaluation token without changing the live pair");
+    journal->Collect();
+    ForgetSceneObject(&f.other);
+    MmsObjectRef missing{};
+    Check(!FindSceneObjectIdentity(&f.other, missing), "ordinary observer fixture genuinely precedes object metadata discovery");
+    AccessoryAttachmentEvaluation observer(f.app.get(), 8);
+    Check(observer.CanApply(), "ordinary missing-identity sampling remains observer-only and admissible");
+    auto* otherKeys = f.app->AccessoryKeys(8);
+    for (unsigned i = 0; i < 3; ++i) { otherKeys[i].parentModel = 0; otherKeys[i].parentBone = 0; }
+    ApplyAccessoryTrack(f.app.get(), 8);
+    Check(f.other.parentModel == 0 && !FindSceneObjectIdentity(&f.other, missing) && observer.CanApply() && !journal->UndoCount(),
+        "ordinary premetadata track sampling does not manufacture identity or history receipts");
+    SceneObjectIdentity(&f.other);
+    Check(!observer.CanApply(), "metadata discovery invalidates an earlier missing-identity observation proof");
+    ordinary();
+}
 void NativeOracleAndModes() {
     for (auto mode : {Mode::AllOperations, Mode::ExplicitOnly}) for (int before : {-1, 0, 1}) for (int target : {-1, 0, 1}) {
         Scene f, oracle;
@@ -848,4 +1044,5 @@ void NativeAccessoryParentHistoryChecks() {
     run("removal admission and short tokens",accessory_parent_checks::RemovalAdmissionAndShortTokens);
     run("explicit plugin and multi-accessory paste",accessory_parent_checks::ExplicitPluginAndPasteCoordination);
     run("allocations and no-allocation publication",accessory_parent_checks::AllocationsAndNoAllocationPublication);
+    run("ordinary UI API and evaluation",accessory_parent_checks::OrdinaryUiAndApiHistory);
 }

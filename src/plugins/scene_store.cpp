@@ -110,7 +110,170 @@ MmsResult SceneStore::Api(SceneClient& client, MmsSceneApiV1& out) {
             });
         };
     }
+    if (live_.describe && live_.read && live_.attachment) {
+        api.describeLiveObjects = [](void* context, MmsSceneObjectListV1* out) {
+            return Boundary([&]() -> MmsResult {
+                if (!context) return MMS_E_ARGUMENT;
+                auto& client = *static_cast<SceneClient*>(context);
+                auto* store = client.store.load(std::memory_order_acquire);
+                if (!store || client.stopping) return MMS_E_NOT_READY;
+                if (GetCurrentThreadId() != store->thread_) return MMS_E_THREAD;
+                if (!Valid(out)) return MMS_E_ARGUMENT;
+                MmsSceneObjectListV1 value{Header<MmsSceneObjectListV1>()};
+                if (const auto result = store->live_.describe(value)) return result;
+                if (client.stopping || client.store.load(std::memory_order_acquire) != store) return MMS_E_NOT_READY;
+                if (!Valid(&value) || !value.revision) return MMS_E_FAILED;
+                *out = value;
+                return MMS_OK;
+            });
+        };
+        api.readLiveObjects = [](void* context, uint64_t revision, uint32_t kind,
+                                 uint32_t first, uint32_t count, MmsSceneLiveObjectV1* out) {
+            return Boundary([&]() -> MmsResult {
+                if (!context) return MMS_E_ARGUMENT;
+                auto& client = *static_cast<SceneClient*>(context);
+                auto* store = client.store.load(std::memory_order_acquire);
+                if (!store || client.stopping) return MMS_E_NOT_READY;
+                if (GetCurrentThreadId() != store->thread_) return MMS_E_THREAD;
+                if (!revision || (kind != MMS_OBJECT_MODEL && kind != MMS_OBJECT_ACCESSORY) ||
+                    (count && !out) || first > UINT32_MAX - count) return MMS_E_ARGUMENT;
+                // The provider owns the immutable cached rows and performs all
+                // fallible validation before its single output publication.
+                return store->live_.read(revision, kind, first, count, out);
+            });
+        };
+        api.readAccessoryAttachment = [](void* context, MmsObjectRef object, MmsSceneAttachmentV1* out) {
+            return Boundary([&]() -> MmsResult {
+                if (!context) return MMS_E_ARGUMENT;
+                auto& client = *static_cast<SceneClient*>(context);
+                auto* store = client.store.load(std::memory_order_acquire);
+                if (!store || client.stopping) return MMS_E_NOT_READY;
+                if (GetCurrentThreadId() != store->thread_) return MMS_E_THREAD;
+                if (!Valid(out) || Empty(object.id) || !object.generation) return MMS_E_ARGUMENT;
+                MmsSceneAttachmentV1 value{Header<MmsSceneAttachmentV1>(), {}, {}, UINT32_MAX, 0};
+                if (const auto result = store->live_.attachment(object, value)) return result;
+                if (client.stopping || client.store.load(std::memory_order_acquire) != store) return MMS_E_NOT_READY;
+                if (!Valid(&value) || value.reserved) return MMS_E_FAILED;
+                if (Empty(value.parentObject.id)) {
+                    if (value.parentObject.generation || !Empty(value.parentBone) || value.parentBoneIndex != UINT32_MAX)
+                        return MMS_E_FAILED;
+                } else if (!value.parentObject.generation || Empty(value.parentBone) || value.parentBoneIndex == UINT32_MAX)
+                    return MMS_E_FAILED;
+                *out = value;
+                return MMS_OK;
+            });
+        };
+    }
+    if (live_.name) {
+        api.readName = [](void* context, const MmsSceneNameQueryV1* query,
+                          MmsSceneNameInfoV1* info, char* utf8, uint64_t capacity) {
+            return Boundary([&]() -> MmsResult {
+                if (!context) return MMS_E_ARGUMENT;
+                auto& client = *static_cast<SceneClient*>(context);
+                auto* store = client.store.load(std::memory_order_acquire);
+                return store ? store->ReadName(client, query, info, utf8, capacity) : MMS_E_NOT_READY;
+            });
+        };
+    }
+    if (live_.path) {
+        api.readSourcePath = [](void* context, MmsObjectRef object,
+                                MmsSceneSourcePathInfoV1* info, char* utf8, uint64_t capacity) {
+            return Boundary([&]() -> MmsResult {
+                if (!context) return MMS_E_ARGUMENT;
+                auto& client = *static_cast<SceneClient*>(context);
+                auto* store = client.store.load(std::memory_order_acquire);
+                return store ? store->ReadSourcePath(client, object, info, utf8, capacity) : MMS_E_NOT_READY;
+            });
+        };
+    }
     out = api; return MMS_OK;
+}
+
+MmsResult SceneStore::ReadName(SceneClient& client, const MmsSceneNameQueryV1* query,
+                              MmsSceneNameInfoV1* out, char* utf8, uint64_t capacity) {
+    if (client.stopping || client.store.load(std::memory_order_acquire) != this) return MMS_E_NOT_READY;
+    if (GetCurrentThreadId() != thread_) return MMS_E_THREAD;
+    if (naming_) return MMS_E_BUSY;
+    if (!query || !out) return MMS_E_ARGUMENT;
+    const auto request = *query;
+    const auto exact = [](MmsHeader h, uint32_t size) {
+        return h.size == size && h.major == 1 && h.minor == 0;
+    };
+    if (!exact(request.h, sizeof(request)) || !exact(out->h, sizeof(*out)) ||
+        Empty(request.object.id) || !request.object.generation ||
+        request.kind > MMS_SCENE_NAME_RENDER_MATERIAL || request.language > MMS_SCENE_NAME_UI ||
+        request.form > MMS_SCENE_NAME_DISPLAY || (request.kind == MMS_SCENE_NAME_OBJECT && request.index) ||
+        (!utf8 && capacity)) return MMS_E_ARGUMENT;
+    if (utf8 && !capacity) return MMS_E_MEMORY;
+    if (request.kind == MMS_SCENE_NAME_RENDER_MATERIAL && !Empty(request.expectedElement))
+        return MMS_E_UNSUPPORTED;
+    naming_ = true;
+    struct Guard { bool& value; ~Guard() { value = false; } } guard{naming_};
+    MmsSceneNameInfoV1 value{Header<MmsSceneNameInfoV1>()};
+    std::string text;
+    MmsResult result = MMS_E_FAILED;
+    try { result = live_.name(request, value, text); }
+    catch (const std::bad_alloc&) { return MMS_E_MEMORY; }
+    catch (...) { return MMS_E_FAILED; }
+    if (result != MMS_OK) return result;
+    if (client.stopping || client.store.load(std::memory_order_acquire) != this) return MMS_E_NOT_READY;
+    if (!exact(value.h, sizeof(value)) || value.utf8Bytes != text.size()) return MMS_E_FAILED;
+    if (request.kind == MMS_SCENE_NAME_RENDER_MATERIAL) {
+        if (!Empty(value.element)) return MMS_E_FAILED;
+    } else if (Empty(value.element) ||
+        (request.kind == MMS_SCENE_NAME_OBJECT && !Same(value.element, request.object.id))) return MMS_E_FAILED;
+    if (!Empty(request.expectedElement) && !Same(value.element, request.expectedElement)) return MMS_E_STALE;
+    if (text.size() > MMS_SCENE_NAME_MAX_UTF8_BYTES) return MMS_E_MEMORY;
+    if (text.find('\0') != std::string::npos || (!text.empty() &&
+        !MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(), int(text.size()), nullptr, 0)))
+        return MMS_E_FAILED;
+    if (utf8) {
+        if (capacity <= text.size()) return MMS_E_MEMORY;
+        const auto start = reinterpret_cast<uintptr_t>(utf8), metadata = reinterpret_cast<uintptr_t>(out);
+        const auto bytes = text.size() + 1;
+        if (start > UINTPTR_MAX - bytes || metadata > UINTPTR_MAX - sizeof(*out) ||
+            (start < metadata + sizeof(*out) && metadata < start + bytes)) return MMS_E_ARGUMENT;
+        std::memcpy(utf8, text.c_str(), bytes);
+    }
+    *out = value;
+    return MMS_OK;
+}
+
+MmsResult SceneStore::ReadSourcePath(SceneClient& client, MmsObjectRef object,
+                                    MmsSceneSourcePathInfoV1* out, char* utf8, uint64_t capacity) {
+    if (client.stopping || client.store.load(std::memory_order_acquire) != this) return MMS_E_NOT_READY;
+    if (GetCurrentThreadId() != thread_) return MMS_E_THREAD;
+    if (naming_) return MMS_E_BUSY;
+    const auto metadata = reinterpret_cast<uintptr_t>(out);
+    if (!out || metadata > UINTPTR_MAX - sizeof(*out) || Empty(object.id) || !object.generation ||
+        (!utf8 && capacity)) return MMS_E_ARGUMENT;
+    const auto header = out->h;
+    if (header.size != sizeof(*out) || header.major != 1 || header.minor != 0) return MMS_E_ARGUMENT;
+    if (utf8 && !capacity) return MMS_E_MEMORY;
+    naming_ = true;
+    struct Guard { bool& value; ~Guard() { value = false; } } guard{naming_};
+    std::string text;
+    MmsResult result = MMS_E_FAILED;
+    try { result = live_.path(object, text); }
+    catch (const std::bad_alloc&) { return MMS_E_MEMORY; }
+    catch (...) { return MMS_E_FAILED; }
+    if (result != MMS_OK) return result;
+    if (client.stopping || client.store.load(std::memory_order_acquire) != this) return MMS_E_NOT_READY;
+    if (text.size() > MMS_SCENE_SOURCE_PATH_MAX_UTF8_BYTES) return MMS_E_MEMORY;
+    if (text.find('\0') != std::string::npos || (!text.empty() &&
+        !MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(), int(text.size()), nullptr, 0)))
+        return MMS_E_FAILED;
+    const MmsSceneSourcePathInfoV1 value{Header<MmsSceneSourcePathInfoV1>(), uint64_t(text.size())};
+    if (utf8) {
+        if (capacity <= text.size()) return MMS_E_MEMORY;
+        const auto start = reinterpret_cast<uintptr_t>(utf8);
+        const auto bytes = text.size() + 1;
+        if (start > UINTPTR_MAX - bytes ||
+            (start < metadata + sizeof(*out) && metadata < start + bytes)) return MMS_E_ARGUMENT;
+        std::memcpy(utf8, text.c_str(), bytes);
+    }
+    *out = value;
+    return MMS_OK;
 }
 
 MmsResult SceneStore::Read(const Lease& lease, MmsObjectRef object, uint32_t channel, MmsSpan& out) {

@@ -257,8 +257,17 @@ project_model::Reference project_model::Locate(const char* wirePath,
     Reference result;
     std::vector<std::wstring> missing;
     bool uncertain = false;
+    bool explicitRelative = false;
     VisitDecodedUserPaths(wirePath, kPathFieldCapacity, [&](const std::wstring& decoded) {
         std::filesystem::path path(decoded);
+#if !MMD_ORIGINAL_PROFILE
+        if (text_encoding::HasUtf8Bom(wirePath) && !path.is_absolute()) {
+            explicitRelative = true;
+            // A marker is an explicit project-relative reference. Drive- or
+            // root-relative names still depend on ambient process state.
+            if (path.has_root_path() || !projectDirectory.is_absolute()) return false;
+        }
+#endif
         if (!path.has_root_path() && projectDirectory.is_absolute()) path = projectDirectory / path;
         auto original = NormalizeFile(path.native());
         if (original.empty()) return false; // ordinary resolver still supports legacy relative references
@@ -301,6 +310,9 @@ project_model::Reference project_model::Locate(const char* wirePath,
             result.exactPath = candidate;
         }
     }
+    // Preserve the anchored missing spellings and confirmed-root recovery
+    // above, but never let a missing explicit reference fall back to CWD.
+    if (explicitRelative) result.tryLegacy = false;
     return result;
 }
 

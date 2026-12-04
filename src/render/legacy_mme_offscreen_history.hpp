@@ -442,6 +442,99 @@ bool ReplaceRows(View<Char> document, const std::vector<Row<Char>>& rows, const 
 
 } // namespace offscreen_detail
 
+// The caller resolves current object identities and validates their stored
+// paths before editing. Keep the original character encoding and every byte
+// outside the selected FX values, including visibility, object paths and
+// standalone comment lines. Semicolons inside a value remain part of it.
+template<class Char>
+std::optional<std::basic_string<Char>> DisableEffects(std::basic_string_view<Char> document,
+                                                     const std::vector<std::basic_string<Char>>& keys) {
+    using namespace offscreen_detail;
+    if (document.size() > kMaxDocumentBytes / sizeof(Char)) return std::nullopt;
+    if (keys.empty()) return std::basic_string<Char>(document);
+    for (std::size_t offset = 0; offset < document.size();) {
+        const auto line = detail::ReadLine(document, offset);
+        const auto text = detail::Trim(offset ? line.text : detail::WithoutBom(line.text));
+        if (!text.empty() && text.front() == '[' && !Heading(text)) return std::nullopt;
+        offset = line.next;
+    }
+    const auto sections = detail::FindSections(document);
+    if (!sections || !sections->objects) return std::nullopt;
+    for (std::size_t i = 0; i < keys.size(); ++i) {
+        const View<Char> key(keys[i]);
+        if (!detail::ObjectKey(key) || !detail::FindObjectInRange(document, *sections->objects, key))
+            return std::nullopt;
+        for (std::size_t j = 0; j < i; ++j)
+            if (detail::Equal(key, View<Char>(keys[j]))) return std::nullopt;
+    }
+
+    std::vector<bool> mainRows(keys.size());
+    std::basic_string<Char> output;
+    output.reserve(document.size());
+    std::size_t cursor = 0;
+    const auto insertion = sections->effect ? sections->effect->end : document.size();
+    bool inserted = false;
+    const auto newline = [&] {
+        if (sections->crlf) output.push_back('\r');
+        output.push_back('\n');
+    };
+    const auto appendAscii = [&](const char* text) {
+        for (; *text; ++text) output.push_back(static_cast<Char>(*text));
+    };
+    const auto addMainDefaults = [&] {
+        inserted = true;
+        if (std::all_of(mainRows.begin(), mainRows.end(), [](bool present) { return present; })) return;
+        output.append(document.substr(cursor, insertion - cursor));
+        cursor = insertion;
+        if (!output.empty() && output.back() != '\n') newline();
+        if (!sections->effect) { appendAscii("[Effect]"); newline(); }
+        for (std::size_t i = 0; i < keys.size(); ++i) {
+            if (mainRows[i]) continue;
+            output.append(keys[i]);
+            appendAscii("=none");
+            newline();
+        }
+    };
+
+    bool inEffect = false, inMain = false;
+    for (std::size_t offset = 0; offset < document.size();) {
+        if (!inserted && offset == insertion) addMainDefaults();
+        const auto line = detail::ReadLine(document, offset);
+        const auto text = offset ? line.text : detail::WithoutBom(line.text);
+        if (const auto heading = Heading(text)) {
+            inMain = detail::Equal(*heading, std::string_view("Effect"));
+            inEffect = inMain || (heading->size() > 7 &&
+                detail::Equal(heading->substr(0, 7), std::string_view("Effect@")));
+        } else if (inEffect) {
+            const auto equal = line.text.find('=');
+            if (equal != line.text.npos) {
+                const auto name = detail::Trim(line.text.substr(0, equal));
+                for (std::size_t i = 0; i < keys.size(); ++i) {
+                    const View<Char> key(keys[i]);
+                    if (!detail::Equal(name.substr(0, key.size()), key)) continue;
+                    const auto suffix = name.substr(key.size());
+                    if (!suffix.empty() && (suffix.front() != '[' || suffix.back() != ']' ||
+                        !detail::Digits(suffix.substr(1, suffix.size() - 2)))) continue;
+                    if (inMain && suffix.empty()) mainRows[i] = true;
+                    const auto rawValue = line.text.substr(equal + 1);
+                    const auto leftTrimmed = detail::TrimStart(rawValue);
+                    const auto value = detail::TrimEnd(leftTrimmed);
+                    const auto begin = offset + equal + 1 + rawValue.size() - leftTrimmed.size();
+                    output.append(document.substr(cursor, begin - cursor));
+                    appendAscii("none");
+                    cursor = begin + value.size();
+                    break;
+                }
+            }
+        }
+        offset = line.next;
+    }
+    if (!inserted) addMainDefaults();
+    output.append(document.substr(cursor));
+    if (output.size() > kMaxDocumentBytes / sizeof(Char)) return std::nullopt;
+    return output;
+}
+
 template<class Char>
 bool HasOffscreen(std::basic_string_view<Char> document) {
     if (document.size() > offscreen_detail::kMaxDocumentBytes / sizeof(Char)) return false;

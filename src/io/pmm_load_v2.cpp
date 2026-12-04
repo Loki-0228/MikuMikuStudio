@@ -144,6 +144,7 @@
 #include "pmm_io_common.hpp"
 #include "pmm_identity.hpp"
 #include "pmm_input.hpp"
+#include "pmm_preflight.hpp"
 #include "pmm_accessory_recovery.hpp"
 #include "project_relocation_context.hpp"
 
@@ -391,7 +392,7 @@ struct PmmV2LoadContext {
 
     explicit PmmV2LoadContext(MMDApp* app)
         : s(app),
-          projectDirectory(std::filesystem::path(app->EnvFileName()).parent_path()),
+          projectDirectory(std::filesystem::path(project_relocation::LoadScope::ProjectPath(*app)).parent_path()),
           main(reinterpret_cast<HWND>(app->Hwnd())),
           hInst(static_cast<HINSTANCE>(app->HInstance())),
           paths(&app->PathWorkspace()),
@@ -554,30 +555,42 @@ strcpy_s(text, 0x100, "");                                  // 0x450331
 
 // ---- 0x450947..0x4511E7: skip-path stream consumption (the r==4
 // variant starts at 0x452363 with the counts/names already consumed) ---
+static std::int32_t ReadV2Nonnegative(int fd) {
+    std::int32_t value = 0;
+    Rd(fd, &value, sizeof value);
+    if (value < 0) throw std::runtime_error("Negative PMM record count or index");
+    return value;
+}
+
+static void CheckV2KeySlot(int fd) {
+    // A sparse slot needs a pool with at least slot + 1 elements.
+    if (ReadV2Nonnegative(fd) == INT_MAX) throw std::runtime_error("Invalid PMM key slot");
+}
+
 static void LoadSceneV2_SkipRecordConsumption(
     int fd, PmmModelLoadWorkspace& workspace, char* text, bool skipFrom4) {
                 // ---- skip consumption (0x450947..0x4511E7; the r==4
                 // variant starts at 0x452363 with the counts/names and
                 // the &workspace.displayOrder byte already consumed) ----------------------
                 if (!skipFrom4) {
-                Rd(fd, &workspace.displayCount, 4);                         // 0x450951
+                workspace.displayCount = ReadV2Nonnegative(fd);                         // 0x450951
                 for (std::int32_t i = 0; i < workspace.displayCount; ++i) {
                     unsigned char len = 0;
                     Rd(fd, &len, 1);
                     pmm_io::ReadText(fd, text, len, 20);
                 }
-                Rd(fd, &workspace.morphCount, 4);                         // 0x4509B1
+                workspace.morphCount = ReadV2Nonnegative(fd);                         // 0x4509B1
                 for (std::int32_t i = 0; i < workspace.morphCount; ++i) {
                     unsigned char len = 0;
                     Rd(fd, &len, 1);
                     pmm_io::ReadText(fd, text, len, 20);
                 }
-                Rd(fd, &workspace.ikCount, 4);                         // 0x450A11
+                workspace.ikCount = ReadV2Nonnegative(fd);                         // 0x450A11
                 for (std::int32_t i = 0; i < workspace.ikCount; ++i) {
                     std::int32_t v = 0;
                     Rd(fd, &v, 4);
                 }
-                Rd(fd, &workspace.rigidBodyCount, 4);                         // 0x450A5D
+                workspace.rigidBodyCount = ReadV2Nonnegative(fd);                         // 0x450A5D
                 for (std::int32_t i = 0; i < workspace.rigidBodyCount; ++i) {
                     std::int32_t v = 0;
                     Rd(fd, &v, 4);
@@ -603,10 +616,10 @@ static void LoadSceneV2_SkipRecordConsumption(
                 }
                 {
                     std::int32_t cnt = 0;
-                    Rd(fd, &cnt, 4);                            // 0x450C6A
+                    cnt = ReadV2Nonnegative(fd);                            // 0x450C6A
                     for (std::int32_t i = 0; i < cnt; ++i) {
-                        std::int32_t discardedKeyIndex = 0;
-                        Rd(fd, &discardedKeyIndex, 4);
+                        std::int32_t sourceIndex;
+                        Rd(fd, &sourceIndex, sizeof sourceIndex); // reconciliation can discard negative bone slots
                         DiscardPmmBoneKey(fd);
                     }
                 }
@@ -615,10 +628,10 @@ static void LoadSceneV2_SkipRecordConsumption(
                 }
                 {
                     std::int32_t cnt = 0;
-                    Rd(fd, &cnt, 4);                            // 0x450E02
+                    cnt = ReadV2Nonnegative(fd);                            // 0x450E02
                     for (std::int32_t i = 0; i < cnt; ++i) {
-                        std::int32_t discardedKeyIndex = 0;
-                        Rd(fd, &discardedKeyIndex, 4);
+                        std::int32_t sourceIndex;
+                        Rd(fd, &sourceIndex, sizeof sourceIndex);
                         DiscardPmmMorphKey(fd);
                     }
                 }
@@ -629,10 +642,9 @@ static void LoadSceneV2_SkipRecordConsumption(
                     // Reading those separately here shifts every later model.
                     DiscardPmmDisplayKey(fd, workspace.ikCount,
                                          workspace.rigidBodyCount);
-                    Rd(fd, &cnt, 4);                            // 0x450F50
+                    cnt = ReadV2Nonnegative(fd);                            // 0x450F50
                     for (std::int32_t i = 0; i < cnt; ++i) {
-                        std::int32_t discardedKeyIndex = 0;
-                        Rd(fd, &discardedKeyIndex, 4);
+                        CheckV2KeySlot(fd);
                         DiscardPmmDisplayKey(fd, workspace.ikCount,
                                              workspace.rigidBodyCount);
                     }
@@ -3310,11 +3322,14 @@ static void LoadSceneV2_SuccessTail(PmmV2LoadContext& ctx,
 }
 
 
+#include "pmm_v2_preflight.inc"
+
 }  // namespace
 
 bool TryLoadSceneV2(MMDApp* app, pmm_io::Input& input, bool& replaced) {  // was Sub450000, VA 0x00450000
     const int fd = input.Descriptor();
     auto* s = app;
+    PreflightV2(fd);
     PmmV2LoadContext ctx(app);
     if (!plugins::BeginProjectSceneReplacement(app)) throw std::runtime_error("history scene replacement refused");
 #if !MMD_ORIGINAL_PROFILE
@@ -3322,7 +3337,7 @@ bool TryLoadSceneV2(MMDApp* app, pmm_io::Input& input, bool& replaced) {  // was
     plugins::background_identity::Mutation mediaMutation(app, true, true);
 #endif
     replaced = true;
-    AcceptProjectSceneReplacement(app);
+    AcceptProjectSceneReplacement(app, input.CandidatePath());
     ctx.relocation = project_relocation::LoadScope::Accepted(*app);
 #if !MMD_ORIGINAL_PROFILE
     const auto pictureProjectScene = app->SceneGeneration();
@@ -3401,7 +3416,7 @@ void LoadSceneV2(MMDApp* app, int fd) {
     try {
         if (relocation.Run([&] { return TryLoadSceneV2(app, input, replaced); }))
             relocation.Complete();
-    } catch (const DuplicateAccessorySlot&) {
+    } catch (const std::runtime_error&) {
         wchar_t path[_countof(app->state.envFileName)]{};
         wcsncpy_s(path, app->EnvFileName(), _TRUNCATE);
         {
@@ -3411,8 +3426,10 @@ void LoadSceneV2(MMDApp* app, int fd) {
         }
         // The legacy entry has no shell identity guard. Drop the rejected
         // base directory and reopen the layout gate after a completed reset.
-        app->EnvFileName()[0] = L'\0';
-        app->PathWorkspace().projectDirectory[0] = L'\0';
+        if (replaced) {
+            app->EnvFileName()[0] = L'\0';
+            app->PathWorkspace().projectDirectory[0] = L'\0';
+        }
         if (!app->sceneRecoveryPending) app->WindowLayoutReady() = layoutReady;
     } catch (const SceneResetRefused& refused) {
         // This entry owns only its input, not a caller-prepared plugin load

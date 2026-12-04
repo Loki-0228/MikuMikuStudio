@@ -6,6 +6,8 @@
 #include "mikumikustudio/ui_language.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
 #include "mikumikustudio/scene_ownership.hpp"
+#include "mikumikustudio/plugin_scene.hpp"
+#include "../src/plugins/scene_store.hpp"
 #include "btBulletDynamicsCommon.h"
 
 #include <cstdio>
@@ -19,7 +21,6 @@ void LocalizeEffectMenu(HMENU menu, unsigned char language);
 }
 
 extern "C" {
-std::uint32_t MMSGetModelNameW(std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, wchar_t*, std::uint32_t);
 char* ExpGetPmdBoneName(int, int);
 char* ExpGetPmdMorphName(int, int);
 int ExpGetPmdOrder(int);
@@ -170,42 +171,74 @@ int main() {
         model->morphs = &morph; model->morphCount = 1; model->materialCount = 1;
         app->ModelSlot(0) = reinterpret_cast<unsigned char*>(model.get());
         text_encoding::SetMaterialNames(*model, {{{L"材质_😀", L"English material"}}});
-        const auto id = ExpGetPmdID(0);
+        app->WindowLayoutReady() = 1;
+        plugins::SceneClient nameClient;
+        auto names = plugins::CreateSceneStore(app.get());
+        MmsSceneApiV1 nameApi{};
+        Check(names->Api(nameClient, nameApi) == MMS_OK && nameApi.readName, "native name service available");
+        MmsSceneObjectListV1 list{{sizeof(list), 1, 0}};
+        MmsSceneLiveObjectV1 live{};
+        Check(nameApi.describeLiveObjects(nameApi.context, &list) == MMS_OK && list.models == 1 &&
+              nameApi.readLiveObjects(nameApi.context, list.revision, MMS_OBJECT_MODEL, 0, 1, &live) == MMS_OK,
+              "native name fixture uses the exact stable object identity");
+        const auto readLiveName = [&](uint32_t kind, uint32_t index, uint32_t language, uint32_t form,
+                                      wchar_t* output, uint32_t capacity) -> uint32_t {
+            if (output && capacity) output[0] = 0;
+            MmsSceneNameQueryV1 query{{sizeof(query), 1, 0}, live.object, {}, kind + 1, index, language, form};
+            MmsSceneNameInfoV1 info{{sizeof(info), 1, 0}};
+            if (nameApi.readName(nameApi.context, &query, &info, nullptr, 0) != MMS_OK) return 0;
+            query.expectedElement = info.element;
+            std::string bytes(size_t(info.utf8Bytes) + 1, '\0');
+            if (nameApi.readName(nameApi.context, &query, &info, bytes.data(), bytes.size()) != MMS_OK) return 0;
+            std::wstring text;
+            if (info.utf8Bytes) {
+                const auto count = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS,
+                    bytes.data(), int(info.utf8Bytes), nullptr, 0);
+                if (!count) return 0;
+                text.resize(size_t(count));
+                if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, bytes.data(), int(info.utf8Bytes), text.data(), count) != count)
+                    return 0;
+            }
+            const auto required = uint32_t(text.size() + 1);
+            if (output && capacity >= required) std::memcpy(output, text.c_str(), required * sizeof(wchar_t));
+            return required;
+        };
         for (unsigned kind = 0; kind < 3; ++kind) {
             const wchar_t* expected = kind == 0 ? boneWide : kind == 1 ? morphWide : L"材质_😀";
-            const auto count = MMSGetModelNameW(id, kind, 0, 0, 0, nullptr, 0);
+            const auto count = readLiveName(kind, 0, 0, 0, nullptr, 0);
             std::wstring result(count, L'!');
-            Check(count == std::wcslen(expected) + 1 && MMSGetModelNameW(id, kind, 0, 0, 0, result.data(), count) == count &&
+            Check(count == std::wcslen(expected) + 1 && readLiveName(kind, 0, 0, 0, result.data(), count) == count &&
                   std::wcscmp(result.c_str(), expected) == 0, "all plugin name kinds preserve full Unicode");
             wchar_t shortBuffer[2]{L'!', L'!'};
-            Check(MMSGetModelNameW(id, kind, 0, 0, 1, shortBuffer, 2) == count && !shortBuffer[0], "name query never truncates Unicode");
-            Check(!MMSGetModelNameW(id, kind, 1, 0, 1, nullptr, 0), "name query validates index");
+            Check(readLiveName(kind, 0, 0, 1, shortBuffer, 2) == count && !shortBuffer[0], "name query never truncates Unicode");
+            Check(!readLiveName(kind, 1, 0, 1, nullptr, 0), "name query validates index");
         }
         Check(std::strcmp(ExpGetPmdBoneName(0,0), "identity_bone") == 0 &&
               std::strcmp(ExpGetPmdMorphName(0,0), "identity_morph") == 0, "legacy identity names are unchanged");
         text_encoding::SetMaterialNames(*model, {{{L"更新材质", L""}}});
         wchar_t updated[32]{};
-        MMSGetModelNameW(id, 2, 0, 1, 1, updated, 32);
+        readLiveName(2, 0, 1, 1, updated, 32);
         Check(std::wcscmp(updated, L"更新材质") == 0, "live material metadata and empty-language fallback");
         std::wcscpy(boneWide, L"センター"); std::wcscpy(morphWide, L"困る");
         text_encoding::SetMaterialNames(*model, {{{L"センター", L""}}});
         SetModelNameAutoTranslation(true);
         app->EnglishUI() = kUiEnglish;
         for (unsigned kind = 0; kind < 3; ++kind) {
-            MMSGetModelNameW(id, kind, 0, 2, 1, updated, 32);
+            readLiveName(kind, 0, 2, 1, updated, 32);
             Check(std::wcscmp(updated, kind == 1 ? L"sad" : L"center") == 0, "display follows UI language and dictionary");
-            MMSGetModelNameW(id, kind, 0, 1, 0, updated, 32);
+            readLiveName(kind, 0, 1, 0, updated, 32);
             Check(std::wcscmp(updated, kind == 1 ? L"困る" : L"センター") == 0, "identity ignores display translation");
         }
         app->EnglishUI() = kUiChinese;
-        MMSGetModelNameW(id, 0, 0, 2, 1, updated, 32);
+        readLiveName(0, 0, 2, 1, updated, 32);
         Check(std::wcscmp(updated, L"センター") == 0, "Chinese UI uses native metadata, not English truthiness");
         SetModelNameAutoTranslation(false);
-        MMSGetModelNameW(id, 0, 0, 1, 1, updated, 32);
+        readLiveName(0, 0, 1, 1, updated, 32);
         Check(std::wcscmp(updated, L"センター") == 0, "translation setting is live");
         text_encoding::ForgetMaterialNames(*model);
         app->ModelSlot(0) = nullptr;
-        Check(!MMSGetModelNameW(id, 0, 0, 0, 1, nullptr, 0), "retired model name is unavailable");
+        Check(!readLiveName(0, 0, 0, 1, nullptr, 0), "retired model name is unavailable");
+        plugins::ForgetSceneObject(model.get());
     }
     app->WindowLayoutReady() = 1;
     app->state.fpsOverlayFrameCount = 17;

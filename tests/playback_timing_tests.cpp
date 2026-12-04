@@ -610,6 +610,107 @@ void CheckRealtimePlaybackDropsSteps() {
     app->Physics()=nullptr;
 }
 
+void CheckRealtimeBudgetDebtAndPrediction() {
+    btDefaultCollisionConfiguration config;
+    btCollisionDispatcher dispatcher(&config);
+    btDbvtBroadphase broadphase;
+    btSequentialImpulseConstraintSolver solver;
+    DynamicsWorld world(&dispatcher, &broadphase, &solver, &config);
+    PhysicsScene scene{};
+    scene.world = &world;
+    auto app = std::make_unique<MMDApp>();
+    app->state = MMDAppState{};
+    app->Physics() = &scene;
+    app->PlaybackPhysicsMode() = 1;
+    app->PlaybackActive() = 1;
+    app->PlaybackEndSeconds() = 2.0;
+    app->state.messageSeen = 1;
+
+    // 1. A step that exceeds the 8 ms catch-up budget incurs budget debt so the
+    //    following display frames skip blocking physics while keeping the cursor
+    //    locked to wall time; once debt is repaid, stepping resumes.
+    static int debtStepCalls = 0;
+    debtStepCalls = 0;
+    auto& clock = app->PlaybackPhysicsClock();
+    clock.Reset(0.0);
+    app->TimeNowLow() = 100;
+    DynamicsWorld::beforeStep = [](btDiscreteDynamicsWorld&) {
+        ++debtStepCalls;
+        Sleep(25);
+    };
+    PlaybackCatchup(app.get(), 0);
+    Check(debtStepCalls == 1 && clock.step == 6 && clock.budgetDebtSeconds > 0.008 &&
+          std::abs(app->PlaybackCursorSeconds() - 0.1) < 1e-9,
+          "over-budget physics step records cross-frame budget debt");
+
+    // Next frame repays one budget slice with 0 ms physics work and stays on wall time.
+    app->TimeNowLow() = 133;
+    PlaybackCatchup(app.get(), 0);
+    Check(debtStepCalls == 1 && clock.visualSampleReady &&
+          std::abs(app->PlaybackCursorSeconds() - 0.133) < 1e-9 &&
+          clock.step >= 8,
+          "debt frame skips blocking physics while keeping timeline on wall clock");
+
+    // Continue advancing frames until debt is repaid, then verify stepping resumes.
+    DynamicsWorld::beforeStep = [](btDiscreteDynamicsWorld&) { ++debtStepCalls; };
+    unsigned tMs = 166;
+    for (int i = 0; i < 16 && debtStepCalls == 1; ++i, tMs += 33) {
+        app->TimeNowLow() = tMs;
+        PlaybackCatchup(app.get(), 0);
+    }
+    DynamicsWorld::beforeStep = nullptr;
+    Check(debtStepCalls == 2 && clock.budgetDebtSeconds == 0.0,
+          "physics stepping resumes cleanly once budget debt is repaid");
+
+    // 2. Predictive budget cutoff: when one step takes ~5.5 ms (more than half
+    //    of the 8 ms budget), the loop stops after 1 step instead of launching
+    //    a second step that would push the frame to ~11 ms.
+    static int predictedCalls = 0;
+    predictedCalls = 0;
+    clock.Reset(0.0);
+    app->TimeNowLow() = 100;
+    DynamicsWorld::beforeStep = [](btDiscreteDynamicsWorld&) {
+        ++predictedCalls;
+        Sleep(5);
+    };
+    PlaybackCatchup(app.get(), 0);
+    DynamicsWorld::beforeStep = nullptr;
+    Check(predictedCalls == 1 && clock.step == 6 &&
+          std::abs(app->PlaybackCursorSeconds() - 0.1) < 1e-9,
+          "predictive catch-up stops before starting a second over-budget step");
+
+    // 3. PreparePlaybackPhysics pre-creates an active external solver world
+    //    without advancing simulation time, avoiding first-frame stalls after audio start.
+    btSphereShape shape(1);
+    btTransform initial;
+    initial.setIdentity();
+    initial.setOrigin(btVector3(0, 10, 0));
+    btDefaultMotionState motion(initial);
+    btVector3 inertia;
+    shape.calculateLocalInertia(1, inertia);
+    btRigidBody body(btRigidBody::btRigidBodyConstructionInfo(1, &motion, &shape, inertia));
+    world.addRigidBody(&body);
+    ExternalTimingProbe probe;
+    const auto api = probe.Api();
+    MmsHandle handle = 0;
+    Check(physics_solver::Register(&probe, &api, &handle) == MMS_OK &&
+          physics_solver::Select(&probe, handle) == MMS_OK,
+          "register external solver for playback prewarm check");
+    clock.Reset(0.0);
+    app->PlaybackCursorSeconds() = 0.0;
+    PreparePlaybackPhysics(app.get(), 0);
+    Check(probe.created == 1 && probe.steps == 0 && !clock.initialPosePending,
+          "PreparePlaybackPhysics pre-creates the external solver world before stepping");
+    app->TimeNowLow() = 17;
+    PlaybackCatchup(app.get(), 0);
+    Check(probe.created == 1 && probe.steps >= 1,
+          "first playback frame reuses the pre-created external solver world");
+    Check(physics_solver::RevokeOwner(&probe), "retire playback prewarm probe");
+    physics_backend::Select(physics_backend::Engine::Bullet275);
+    world.removeRigidBody(&body);
+    app->Physics() = nullptr;
+}
+
 // Baking and recording must not drop steps: their schedules cover every fixed
 // step at the authored rate regardless of the real-time frame budget.
 void CheckRecordingPrerollKeepsSteps() {
@@ -913,6 +1014,7 @@ int main() {
     CheckPreviewBudget();
     CheckIdlePhysicsPreview();
     CheckRealtimePlaybackDropsSteps();
+    CheckRealtimeBudgetDebtAndPrediction();
     CheckRecordingPrerollKeepsSteps();
     CheckFrameStepPlaybackKeepsSteps();
     BridgeCaptureWindow();

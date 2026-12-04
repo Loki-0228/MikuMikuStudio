@@ -33,33 +33,38 @@ struct State {
     // tick (15.6 ms by default).
     HANDLE waitTimer = nullptr;
     native_ui::UpdateCoordinator queue;
-    uint64_t generation = 0, geometry = 1, nextTick = 0;
+    uint64_t generation = 0, geometry = 1, nextTick = 0, nextTickUs = 0, busyRetryUs = 0;
     uint64_t previousTick = 0;
-    double periodRemainder = 0.0;
+    double periodRemainderUs = 0.0;
     unsigned messageDepth = 0;
+    unsigned menuLoopDepth = 0, menuEntryMessageDepth = 0;
     bool playbackViewportReady = false, legacyViewportRetry = false;
     bool deletePromptRepaint = false;
     bool draining = false, frame = false, posted = false, sizeMove = false, repaintOnly = false;
 } state;
 
-uint64_t Now() {
+uint64_t NowUs() {
     // GetTickCount64 can advance in roughly 16 ms steps even when the timer
-    // period is 1 ms. Using it for a 16 ms deadline can halve preview cadence.
-    // QPC is monotonic on supported Windows versions and also avoids the
-    // 32-bit multimedia clock wrap in playback anchors.
+    // period is 1 ms. Using QPC in microseconds avoids both coarse tick jumps
+    // and integer-millisecond deadline truncation on 30/60 FPS display caps.
     struct Clock {
         LARGE_INTEGER frequency{}, origin{};
-        uint64_t epoch = GetTickCount64();
-        uint64_t last = epoch;
+        uint64_t epochUs = GetTickCount64() * 1000ull;
+        uint64_t lastUs = epochUs;
         bool precise = QueryPerformanceFrequency(&frequency) && frequency.QuadPart > 0 && QueryPerformanceCounter(&origin);
     };
     static Clock clock;
     LARGE_INTEGER counter{};
-    if (!clock.precise || !QueryPerformanceCounter(&counter)) return clock.last = std::max<uint64_t>(clock.last, GetTickCount64());
+    if (!clock.precise || !QueryPerformanceCounter(&counter))
+        return clock.lastUs = std::max<uint64_t>(clock.lastUs, GetTickCount64() * 1000ull);
     const auto elapsed = uint64_t(std::max<LONGLONG>(0, counter.QuadPart - clock.origin.QuadPart));
     const auto frequency = uint64_t(clock.frequency.QuadPart);
-    return clock.last = std::max(clock.last, clock.epoch + (elapsed / frequency) * 1000 + (elapsed % frequency) * 1000 / frequency);
+    const uint64_t sec = elapsed / frequency;
+    const uint64_t rem = elapsed % frequency;
+    const uint64_t us = clock.epochUs + sec * 1000000ull + (rem * 1000000ull) / frequency;
+    return clock.lastUs = std::max(clock.lastUs, us);
 }
+uint64_t Now() { return NowUs() / 1000ull; }
 
 bool Exporting(MMDApp* app) {
     return app->RecordingWindow() && (app->FrameStepPlayback() || app->state.recordPlaybackStartPending ||
@@ -69,9 +74,17 @@ bool Displayable(MMDApp* app) {
     HWND window = app->FloatingWindow() ? app->FloatingWindow() : app->MainWindow();
     return window && IsWindow(window) && IsWindowVisible(window) && !IsIconic(window);
 }
+bool InModalPump() noexcept {
+    return state.sizeMove || state.menuLoopDepth > 0;
+}
+bool ModalPumpAllowed() noexcept {
+    if (state.sizeMove && state.messageDepth == 1) return true;
+    if (state.menuLoopDepth > 0 && state.messageDepth <= state.menuEntryMessageDepth) return true;
+    return false;
+}
 bool Blocked(MMDApp* app) {
     return !app || state.app != app || Running() ||
-        (state.messageDepth && !(state.sizeMove && state.messageDepth == 1)) ||
+        (state.messageDepth && !ModalPumpAllowed()) ||
         app->SceneMutationInProgress() || !app->WindowLayoutReady() ||
         bake::UiLocked() || plugins::InCallback() || device_lost_wait::Active();
 }
@@ -105,7 +118,7 @@ LRESULT CALLBACK WakeProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
     if (message == kPlaybackViewportReady) {
         if (hwnd == state.wake && wp == static_cast<WPARAM>(state.generation)) {
             state.playbackViewportReady = true;
-            if (state.sizeMove) SafePoint(state.app);
+            if (InModalPump()) SafePoint(state.app);
         }
         return 0;
     }
@@ -113,8 +126,8 @@ LRESULT CALLBACK WakeProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
         if (message == kWake) state.posted = false;
         RepaintDeletePrompt();
         // The outer pump handles ordinary wakes after processing queued input.
-        // During native move/size, the OS owns the pump.
-        if (state.sizeMove) SafePoint(state.app);
+        // During native move/size or Win32 menu tracking, the OS owns the pump.
+        if (InModalPump()) SafePoint(state.app);
         return 0;
     }
     return DefWindowProcW(hwnd, message, wp, lp);
@@ -136,7 +149,10 @@ bool Initialize(MMDApp* app) {
     state.waitTimer = CreateWaitableTimerExW(nullptr, nullptr, highResolution,
         TIMER_MODIFY_STATE | SYNCHRONIZE);
     state.app = app; ++state.generation; state.geometry = 1;
-    state.previousTick = state.nextTick = Now();
+    state.nextTickUs = NowUs();
+    state.busyRetryUs = 0;
+    state.previousTick = state.nextTick = state.nextTickUs / 1000ull;
+    state.periodRemainderUs = 0.0;
     app->TimeNowLow() = DWORD(state.previousTick); app->TimeNowHigh() = DWORD(state.previousTick >> 32);
     state.queue.Request({1, state.generation, state.geometry, state.nextTick, native_ui::EvaluateDirty | native_ui::RenderDirty});
     Wake(); return true;
@@ -147,7 +163,9 @@ void Shutdown(MMDApp* app) {
     state.app = nullptr; state.queue.Forget(1);
     if (state.waitTimer) CloseHandle(std::exchange(state.waitTimer, nullptr));
     HWND window = state.wake; state.wake = nullptr;
+    state.nextTick = state.nextTickUs = state.busyRetryUs = 0; state.periodRemainderUs = 0.0;
     state.posted = state.sizeMove = state.playbackViewportReady = state.legacyViewportRetry = false;
+    state.menuLoopDepth = state.menuEntryMessageDepth = 0;
     state.deletePromptRepaint = false;
     if (window) {
         KillTimer(window, 1);
@@ -162,6 +180,9 @@ void Shutdown(MMDApp* app) {
 }
 bool Running() { return state.frame || state.draining; }
 bool RepaintOnly() { return state.repaintOnly; }
+bool MenuLoopActive() noexcept { return state.menuLoopDepth > 0; }
+std::uint64_t CurrentTickMilliseconds() noexcept { return Now(); }
+bool IsActive(const MMDApp* app) noexcept { return app != nullptr && state.app == app; }
 MessageScope::MessageScope() { ++state.messageDepth; }
 MessageScope::~MessageScope() { --state.messageDepth; }
 FrameScope::FrameScope() : entered_(!state.frame) { if (entered_) state.frame = true; }
@@ -195,6 +216,18 @@ void ObserveMessage(MMDApp* app, UINT message, WPARAM wp, LPARAM lp) {
     if (build_profile::original || !app) return;
     if (message == WM_ENTERSIZEMOVE) { state.sizeMove = true; viewport_resize_preview::ObserveSizeMove(app, true); }
     if (message == WM_EXITSIZEMOVE) { state.sizeMove = false; viewport_resize_preview::ObserveSizeMove(app, false); RequestViewport(app, true); }
+    if (message == WM_ENTERMENULOOP) {
+        if (state.menuLoopDepth == 0) state.menuEntryMessageDepth = state.messageDepth;
+        ++state.menuLoopDepth;
+        if (state.wake) SetTimer(state.wake, 1, 16, nullptr);
+    }
+    if (message == WM_EXITMENULOOP) {
+        if (state.menuLoopDepth > 0) --state.menuLoopDepth;
+        if (state.menuLoopDepth == 0) {
+            state.menuEntryMessageDepth = 0;
+            RequestViewport(app);
+        }
+    }
     if (message == WM_SIZE || message == WM_DISPLAYCHANGE || message == WM_SHOWWINDOW || message == WM_ENABLE) RequestViewport(app, message == WM_SIZE);
     // Passive paint, colour, hit-test and timer queries are not scene edits.
     // Legacy business commands still use their existing two-pass pose gate.
@@ -239,12 +272,13 @@ void SafePoint(MMDApp* app) {
     if (Blocked(app)) return;
     viewport_resize_preview::Refresh(app);
     if (viewport_resize_preview::Frozen(app)) { state.previousTick = Now(); return; }
-    if (state.messageDepth && !(state.sizeMove && state.messageDepth == 1)) return;
+    if (state.messageDepth && !ModalPumpAllowed()) return;
     HWND main = app->MainWindow();
     if (!main || !IsWindow(main)) return;
     const bool available = (IsWindowEnabled(main) || Exporting(app)) && (Displayable(app) || Exporting(app));
     state.queue.Available(1, available);
-    const auto now = Now();
+    const auto nowUs = NowUs();
+    const auto now = nowUs / 1000ull;
     state.draining = true;
     struct Guard { ~Guard() { state.draining = false; } } guard;
     if (!available) {
@@ -252,9 +286,19 @@ void SafePoint(MMDApp* app) {
         if (IsWindowEnabled(main)) autosave::Tick(app, GetTickCount64());
         return;
     }
-    const bool tickDue = now >= state.nextTick;
+    const bool tickDue = nowUs >= state.nextTickUs && nowUs >= state.busyRetryUs;
     const bool playbackReady = std::exchange(state.playbackViewportReady, false) &&
         D3D12PlaybackSampleHeld(app);
+    if (tickDue && !playbackReady && app->PlaybackActive() && !app->FrameStepPlayback() &&
+        !app->RecordingWindow() && !D3D12PlaybackSampleHeld(app) &&
+        D3D12NativeEligible(app) && DeferBusyD3D12Viewport()) {
+        // Previous GPU frame is still in flight. Wait 1 ms via the waitable
+        // timer without burning CPU on PlaybackCatchup/PhysicsFrame or shifting
+        // the underlying nextTickUs cadence phase.
+        state.busyRetryUs = nowUs + 1000ull;
+        return;
+    }
+    if (tickDue) state.busyRetryUs = 0;
     if (playbackReady)
         state.queue.Request({1, state.generation, state.geometry, now, native_ui::RenderDirty});
     const bool legacyRetry = tickDue && std::exchange(state.legacyViewportRetry, false);
@@ -279,7 +323,8 @@ void SafePoint(MMDApp* app) {
             !app->state.timelineAdvanceRequested && !app->state.timelineAdvanceDue;
         struct RepaintGuard { ~RepaintGuard() { state.repaintOnly = false; } } repaintGuard;
         if ((request.flags & native_ui::RenderDirty) && !state.repaintOnly && app->MessageSeen() == 0) app->MessageSeen() = 1;
-        const auto tick = Now();
+        const auto tickUs = NowUs();
+        const auto tick = tickUs / 1000ull;
         const auto presentedBefore = app->frameRate.presentedFrames;
         app->DeltaTime() = float(tick >= state.previousTick ? tick - state.previousTick : 0) * 0.001f;
         app->TimeNowLow() = DWORD(tick); app->TimeNowHigh() = DWORD(tick >> 32);
@@ -289,36 +334,52 @@ void SafePoint(MMDApp* app) {
         runtime_log::SetPhase("message loop");
         if (state.app != app) return native_ui::UpdateOutcome{native_ui::UpdateResult::Done, request.flags};
         runtime_log::Heartbeat(app->CurrentFrame());
-        // The slot is fractional (30 fps = 33.33 ms). Rounding every slot up
-        // to 34 ms held a 30 fps cap at 29 fps and a 60 fps cap at 59, so the
-        // remainder is carried between frames: the long-run cadence equals
-        // the requested rate while no single slot exceeds it by a whole tick.
-        const double exactPeriod = FramePeriod(app);
-        uint64_t period = static_cast<uint64_t>(exactPeriod);
-        if (period < 1) {
-            period = 1;
-            state.periodRemainder = 0.0;
+        // Track the cadence in microseconds with carried fractional remainder
+        // so 30/60 FPS caps keep exact long-run rates without millisecond rounding.
+        const double exactPeriodUs = FramePeriod(app) * 1000.0;
+        uint64_t periodUs = static_cast<uint64_t>(exactPeriodUs);
+        if (periodUs < 1000) {
+            periodUs = 1000;
+            state.periodRemainderUs = 0.0;
         } else {
-            state.periodRemainder += exactPeriod - static_cast<double>(period);
-            if (state.periodRemainder >= 1.0) {
-                ++period;
-                state.periodRemainder -= 1.0;
+            state.periodRemainderUs += exactPeriodUs - static_cast<double>(periodUs);
+            if (state.periodRemainderUs >= 1.0) {
+                ++periodUs;
+                state.periodRemainderUs -= 1.0;
             }
         }
-        // Skip missed slots without moving the cadence after a late wake.
-        // Rebasing each tick on a coarse Windows timeout can alternate between
-        // one and two timer quanta even when the frame itself is fast.
-        const auto completed = Now();
+        const auto completedUs = NowUs();
         // A worker completion finishes an already sampled frame. Keep the
         // next evaluation deadline if it is still in the future.
-        if (!finishingPlayback || completed >= state.nextTick) {
-            const auto lateness = completed >= state.nextTick ? (completed - state.nextTick) % period : 0;
-            state.nextTick = completed + period - lateness;
-            // A completed playback frame may already have used its entire
-            // display interval. Admit the next frame on the next message pump.
-            if (app->PlaybackActive() && !app->FrameStepPlayback() && !app->RecordingWindow() &&
-                app->frameRate.presentedFrames != presentedBefore && completed - tick >= period)
-                state.nextTick = completed;
+        if (!finishingPlayback || completedUs >= state.nextTickUs) {
+            // Preserve phase across minor OS wake jitter while rebasing after
+            // pauses/idle so we never emit catch-up bursts. If FrameDriver
+            // already crossed the next cadence slot, admit the next frame
+            // immediately instead of wrapping modulo period and sleeping an
+            // extra full display interval.
+            const uint64_t anchorUs =
+                (tickUs >= state.nextTickUs && tickUs - state.nextTickUs < periodUs)
+                    ? state.nextTickUs
+                    : tickUs;
+            const uint64_t nextSlotUs = anchorUs + periodUs;
+            const bool busyDeferredPlayback =
+                app->PlaybackActive() && !app->FrameStepPlayback() && !app->RecordingWindow() &&
+                app->frameRate.presentedFrames == presentedBefore &&
+                D3D12ViewportNeedsRetry() && !D3D12PlaybackSampleHeld(app);
+            if (busyDeferredPlayback) {
+                // GPU fence or swapchain was momentarily busy (no async worker
+                // wake will arrive). Retry in 1 ms without overwriting the
+                // underlying cadence anchor unless we already crossed nextSlotUs.
+                state.busyRetryUs = completedUs + 1000ull;
+                if (completedUs >= nextSlotUs) {
+                    state.nextTickUs = completedUs;
+                    state.nextTick = state.nextTickUs / 1000ull;
+                }
+            } else {
+                state.busyRetryUs = 0;
+                state.nextTickUs = completedUs >= nextSlotUs ? completedUs : nextSlotUs;
+                state.nextTick = state.nextTickUs / 1000ull;
+            }
         }
         if (device_lost_wait::Pending(app) || (state.repaintOnly && app->frameRate.presentedFrames == presentedBefore))
             return native_ui::UpdateOutcome{native_ui::UpdateResult::Retry, 0, state.nextTick};
@@ -326,32 +387,43 @@ void SafePoint(MMDApp* app) {
     });
     if (state.app == app) autosave::Tick(app, GetTickCount64());
 }
+uint64_t WaitMicroseconds(MMDApp* app) {
+    if (viewport_resize_preview::Frozen(app)) return 100000;
+    if (Blocked(app)) return 100000;
+    if (!IsWindowEnabled(app->MainWindow()) && !Exporting(app)) return 100000;
+    if (!Displayable(app) && !Exporting(app)) return 100000;
+    uint64_t nextUs = std::max(state.nextTickUs, state.busyRetryUs);
+    if (auto deadline = state.queue.Deadline()) {
+        const uint64_t deadlineUs = *deadline * 1000ull;
+        if (deadlineUs < nextUs) nextUs = deadlineUs;
+    }
+    const uint64_t nowUs = NowUs();
+    return std::min<uint64_t>(100000, nextUs > nowUs ? nextUs - nowUs : 0);
+}
 DWORD WaitMilliseconds(MMDApp* app) {
-    if (viewport_resize_preview::Frozen(app)) return 100;
-    if (Blocked(app)) return 100;
-    if (!IsWindowEnabled(app->MainWindow()) && !Exporting(app)) return 100;
-    if (!Displayable(app) && !Exporting(app)) return 100;
-    auto deadline = state.queue.Deadline();
-    uint64_t next = deadline ? std::min(state.nextTick, *deadline) : state.nextTick;
-    uint64_t now = Now();
-    return DWORD(std::min<uint64_t>(100, next > now ? next - now : 0));
+    const uint64_t delayUs = WaitMicroseconds(app);
+    return DWORD(std::min<uint64_t>(100, (delayUs + 999) / 1000));
 }
 
 void WaitForWork(MMDApp* app) {
-    const DWORD delay = WaitMilliseconds(app);
+    const uint64_t delayUs = WaitMicroseconds(app);
+    if (delayUs == 0) {
+        MsgWaitForMultipleObjectsEx(0, nullptr, 0, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+        return;
+    }
     // A message wait with a short timeout rounds up to the next system timer
-    // tick (15.6 ms by default). That is what capped an idle viewport at one
-    // third of its possible rate once a frame found its slot more than once
-    // per tick. The high-resolution waitable timer wakes at the requested
-    // deadline for editor frames as well as playback.
-    if (delay && delay < 100 && state.waitTimer) {
+    // tick (15.6 ms by default). Use the high-resolution waitable timer with
+    // exact microsecond deadlines (zero busy-spin so PhysX/DX12 worker threads
+    // are never starved).
+    if (delayUs < 100000 && state.waitTimer) {
         LARGE_INTEGER due{};
-        due.QuadPart = -static_cast<LONGLONG>(delay) * 10000;
+        due.QuadPart = -static_cast<LONGLONG>(delayUs) * 10;
         if (SetWaitableTimer(state.waitTimer, &due, 0, nullptr, nullptr, FALSE)) {
             MsgWaitForMultipleObjectsEx(1, &state.waitTimer, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
             return;
         }
     }
-    MsgWaitForMultipleObjectsEx(0, nullptr, delay, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+    const DWORD delayMs = DWORD(std::min<uint64_t>(100, (delayUs + 999) / 1000));
+    MsgWaitForMultipleObjectsEx(0, nullptr, delayMs, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
 }
 }

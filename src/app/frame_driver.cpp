@@ -43,6 +43,7 @@
 #include <Windows.h>
 #include <d3d9.h>
 #include "mikumikustudio/recording_preview.hpp"
+#include "mikumikustudio/update_coordinator.hpp"
 #include "device_lost_wait.hpp"
 
 #include <cstdint>
@@ -782,6 +783,7 @@ void FrameDriver(MMDApp* app) {
     NormalizeCoordinateState(app);
     TraceCoordinateSelector(app);
     TraceFrameViewpoint(app);
+    if (!updates::MenuLoopActive()) {
     const auto previousTool = s.ViewportToolOperation();
     MouseInteractionBegin(app);                                  // Per-frame logic.
     // Passive motion only needs a frame when the viewport highlight changes.
@@ -906,6 +908,7 @@ void FrameDriver(MMDApp* app) {
     if(!modelHudReplaced)
 #endif
     MouseInteractionEnd(app);
+    }
     // MMS: keep the 缩放 X/Y/Z edits in step with scale drags, undo and frame
     // steps without waiting for a view refresh.
     SyncBoneScaleEdits(app);
