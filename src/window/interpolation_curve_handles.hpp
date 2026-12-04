@@ -19,6 +19,13 @@ inline void DrawHandleCross(HDC dc, POINT center, int radius) {
     LineTo(dc, center.x - radius, center.y + radius);
 }
 
+inline void DrawControlLinks(HDC dc, const POINT* points) {
+    MoveToEx(dc, points[0].x, points[0].y, nullptr);
+    LineTo(dc, points[1].x, points[1].y);
+    MoveToEx(dc, points[3].x, points[3].y, nullptr);
+    LineTo(dc, points[2].x, points[2].y);
+}
+
 inline void DrawControlPair(HDC dc, const POINT* points,
                             int radius = kHandleRadius, int width = kHandleWidth) {
     const HPEN pen = CreatePen(PS_SOLID, width, kHandleColor);
@@ -30,10 +37,7 @@ inline void DrawControlPair(HDC dc, const POINT* points,
         SelectObject(dc, GetStockObject(BLACK_PEN));
         DeleteObject(pen);
     }
-    MoveToEx(dc, points[0].x, points[0].y, nullptr);
-    LineTo(dc, points[1].x, points[1].y);
-    MoveToEx(dc, points[3].x, points[3].y, nullptr);
-    LineTo(dc, points[2].x, points[2].y);
+    DrawControlLinks(dc, points);
     SelectObject(dc, previous);
 }
 

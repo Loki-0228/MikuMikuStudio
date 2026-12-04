@@ -3336,8 +3336,25 @@ void PaintMmd(Editor &editor, HDC dc) {
         PolyBezier(dc, points, 4);
         SelectObject(dc, oldPen);
         DeleteObject(curve);
-        interpolation_ui::DrawControlPair(dc, points, editor.Pixels(interpolation_ui::kHandleRadius),
-                                         editor.Pixels(interpolation_ui::kHandleWidth));
+        const int radius = editor.Pixels(interpolation_ui::kHandleRadius);
+        const int width = editor.Pixels(interpolation_ui::kHandleWidth);
+        const auto withPen = [&](int stroke, COLORREF color, const auto& draw) {
+            HPEN pen = CreatePen(PS_SOLID, stroke, color);
+            if (!pen) return;
+            {
+                ScopedSelectedObject selected(dc, pen);
+                draw();
+            }
+            DeleteObject(pen);
+        };
+        withPen(width, curve_editor_theme::mmdLink, [&] { interpolation_ui::DrawControlLinks(dc, points); });
+        const auto crosses = [&] {
+            interpolation_ui::DrawHandleCross(dc, p1, radius);
+            interpolation_ui::DrawHandleCross(dc, p2, radius);
+        };
+        // Separate each handle from its link and the curve even with identical palette inks.
+        withPen(width + 2 * editor.Pixels(1), curve_editor_theme::paper, crosses);
+        withPen(width, curve_editor_theme::mmdHandle, crosses);
     } else {
         SetTextColor(dc, curve_editor_theme::muted);
         RECT text = square;

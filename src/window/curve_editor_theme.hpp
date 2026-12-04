@@ -14,9 +14,30 @@ inline COLORREF control=RGB(241,244,248), border=RGB(171,180,194), muted=RGB(108
 inline COLORREF ruler=RGB(246,247,250), grid=RGB(234,237,242), zero=RGB(203,210,220);
 inline COLORREF selection=RGB(219,230,243), accent=RGB(61,132,219), accentText=RGB(255,255,255);
 inline COLORREF arm=RGB(175,182,193), track=RGB(240,243,247), grip=RGB(125,154,192);
+inline COLORREF mmdLink=RGB(65,79,109), mmdHandle=RGB(158,54,68);
 inline COLORREF error=RGB(168,0,0);
 inline bool loaded=false;
 inline HBRUSH paperBrush=nullptr;
+
+inline double Luminance(COLORREF color) {
+    const auto linear = [](BYTE channel) {
+        const double s = channel / 255.0;
+        return s <= 0.04045 ? s / 12.92 : std::pow((s + 0.055) / 1.055, 2.4);
+    };
+    return 0.2126 * linear(GetRValue(color)) + 0.7152 * linear(GetGValue(color)) +
+           0.0722 * linear(GetBValue(color));
+}
+
+inline COLORREF VisibleOnPaper(COLORREF ink, COLORREF background) {
+    const double paperLight = Luminance(background) + 0.05;
+    const COLORREF target = paperLight * paperLight >= 0.05 * 1.05 ? RGB(0,0,0) : RGB(255,255,255);
+    for (int step = 0; step < 8; ++step) {
+        const COLORREF adjusted = Mix(ink, target, step / 8.0);
+        const double light = Luminance(adjusted) + 0.05;
+        if (std::max(light, paperLight) >= 3.0 * std::min(light, paperLight)) return adjusted;
+    }
+    return target;
+}
 
 inline void Load(const mikumikustudio::curve_editor::Theme& theme) {
     if(!theme.enabled)return;
@@ -24,6 +45,9 @@ inline void Load(const mikumikustudio::curve_editor::Theme& theme) {
     shell=Mix(colors[0],colors[1],0.5);
     control=Mix(colors[2],colors[3],0.5);
     paper=colors[22];ruler=Mix(colors[27],colors[28],0.5);
+    // Adjacent color.txt rows: five-frame grid line and current-frame line.
+    mmdLink=VisibleOnPaper(colors[31],paper);
+    mmdHandle=VisibleOnPaper(colors[30],paper);
     // Existing MMD row meanings: [30] current-frame line, [33] timeline text,
     // [34] selected timeline text. The enum names alone are misleading here.
     grid=Mix(paper,colors[31],0.32);zero=colors[31];

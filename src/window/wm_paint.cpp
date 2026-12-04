@@ -236,7 +236,8 @@ void HandleWindowPaint(MMDApp* app) {
     Rectangle(hdc, 0, 0, S(3), layout.bottomTop);
     Rectangle(hdc, 0, 0, side, S(3));
     Rectangle(hdc, 0, S(47), side, S(50));
-    Rectangle(hdc, side - 2, 0, side + 9, layout.bottomTop);
+    // Cover the strip between the scaled ruler edge and the viewport divider.
+    Rectangle(hdc, side - S(4) + 1, 0, side + 9, layout.bottomTop);
     FillPanelBottom(hdc, 0, layout.bottomTop, rc.right, rc.bottom,
         app->ThemeColor(UiThemeColor::WindowFill),
         app->ThemeColor(UiThemeColor::WindowBorder), 1);         // 0x40DF10
