@@ -401,13 +401,21 @@ void CheckSilhouette(Fixture& fixture) {
     const auto classicFront=draw(front,3),classicBack=draw(back,.25f);
     Check(Ink(classicFront,70)>0,"fixture exposes the classic front-normal hull");
     settings.outlineHull=antialias::OutlineHull::Silhouette;
-    for(const auto& patch:{front,tangent}) {
-        for(float width:{.125f,3.f}) {
-            const auto pixels=draw(patch,width);
-            for(unsigned y=24;y<104;++y)
-                Check(Ink(pixels,y)==0,"front and tangent normals stay on the body without a minimum-pixel expansion");
+    for(float width:{.125f,3.f}) {
+        const auto frontPixels=draw(front,width);
+        const auto tangentPixels=draw(tangent,width);
+        for(unsigned y=24;y<104;++y) {
+            Check(Ink(frontPixels,y)==0,"front-facing normals stay on the body");
+            Check(std::abs(Ink(tangentPixels,y)-width)<.012,"tangent normals retain the authored width");
         }
     }
+    const float savedPushBack=settings.outlinePushBack;
+    settings.outlinePushBack=0.f;
+    const auto grazing=draw(HullPatch{-.2f,-.2f,.395f},3.f);
+    settings.outlinePushBack=savedPushBack;
+    Check(Ink(grazing,48)==0 && Ink(grazing,80)==3,"grazing outlines stay behind the occluder and retain their exposed width");
+    const auto mid=draw(HullPatch{-.44f,-.44f},4.f);
+    Check(Ink(mid,70)==2,"the middle of the smooth grazing band retains half the authored width");
     Check(draw(back,.25f)==classicBack,"an unobstructed rear-facing thin shell retains the classic subpixel line");
     const auto blended=draw(back,.25f,false,0x80000000);
     Check(std::abs(Ink(blended,70)-.25*128/255)<.006 &&
@@ -428,7 +436,7 @@ void CheckSilhouette(Fixture& fixture) {
     D3DMATRIX identity{};identity._11=identity._22=identity._33=identity._44=1;
     auto shear=identity;shear._13=.6f;shear._43=.2f;
     Check(SUCCEEDED(fixture.device->SetTransform(D3DTS_WORLD,&shear)),"shear the shell in view depth");
-    const auto sheared=draw(HullPatch{-.2f,-.2f},3);
+    const auto sheared=draw(front,3);
     Check(Ink(sheared,70)==0,"affine world transform preserves the correct normal facing");
     auto view=identity;view._41=.8f;view._43=.6f;
     D3DMATRIX projection{};projection._11=projection._22=projection._34=1;

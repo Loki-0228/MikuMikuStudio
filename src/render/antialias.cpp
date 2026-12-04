@@ -89,6 +89,7 @@ struct Target {
     // temporal pass actually wrote. The pair is readable only while this
     // frame's scope owns the device projection.
     D3DMATRIX originalProjection{},jitteredProjection{};
+    float jitterNdcX=0,jitterNdcY=0;
     bool projectionValid=false;
     // Shadow configuration of the last temporal frame. ShadowMode,
     // ShadowDistance, adaptive resolution, filter enhancement and the
@@ -615,7 +616,14 @@ static bool DrawOutlineImpl(MMDApp* app,unsigned char* model,unsigned firstIndex
     const UINT registerCount=silhouette?16:7;
     if(silhouette) {
         std::memcpy(constants+28,&worldView,sizeof(worldView));
-        std::memcpy(constants+44,&projection,sizeof(projection));
+        const bool frameProjection=t.projectionValid &&
+            std::memcmp(&projection,&t.jitteredProjection,sizeof(projection))==0;
+        const auto& outlineProjection=frameProjection?t.originalProjection:projection;
+        std::memcpy(constants+44,&outlineProjection,sizeof(outlineProjection));
+        if(frameProjection) {
+            constants[18]=t.jitterNdcX;
+            constants[19]=t.jitterNdcY;
+        }
         // Classify in model space so the normal is correct under nonuniform
         // scale and shear. A singular transform keeps the authored edge.
         auto& math=d3dx::Get();
@@ -628,7 +636,7 @@ static bool DrawOutlineImpl(MMDApp* app,unsigned char* model,unsigned firstIndex
         }
         if(math.Load() && math.inverse(&inverse,&determinant,reinterpret_cast<const d3dx::D3DXMATRIXF*>(&worldView)) &&
            determinant*determinant>1e-12f*axesSquared) {
-            const bool perspective=std::abs(projection._34)>1e-5f;
+            const bool perspective=std::abs(outlineProjection._34)>1e-5f;
             std::copy_n(inverse.m[perspective?3:2],3,constants+60);
             constants[63]=perspective?1.f:0.f;
         } else {
@@ -1076,7 +1084,8 @@ FrameScope::FrameScope(MMDApp* app) {
             // Publish the pair only once the device accepted the jittered
             // matrix; failed writes must leave planning on the live projection.
             if(SUCCEEDED(p.device->SetTransform(D3DTS_PROJECTION,&jittered))) {
-                t.originalProjection=p.projection;t.jitteredProjection=jittered;t.projectionValid=true;
+                t.originalProjection=p.projection;t.jitteredProjection=jittered;
+                t.jitterNdcX=dx;t.jitterNdcY=dy;t.projectionValid=true;
             }
         }
     }
