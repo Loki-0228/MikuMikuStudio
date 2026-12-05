@@ -2,6 +2,7 @@
 // The runner must copy this EXE/dependencies into a fresh private scratch.
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
+#include "private_host_arguments.hpp"
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/globals.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
@@ -235,7 +236,7 @@ struct NativeMenu {
 void Run(MMDApp& app){
     Settle(app);Probe probe;const auto state=probe.State();
     std::printf("Catalog startup: scopes=%u entries=%u edit-query=%d\n",state.startupScopes,state.startupEntries,state.editGate);
-    Require(state.command&&state.button&&state.menu&&state.editGate==MMS_E_NOT_FOUND,"ordinary runtime registers original probe objects while keeping public editing closed");
+    Require(state.command && state.button && state.menu && state.editGate == MMS_OK, "ordinary runtime registers probe objects and exposes public editing");
     Require((state.startupScopes&(MMS_UI_CATALOG_MAIN_MENU|MMS_UI_CATALOG_MAIN_CONTROLS))==(MMS_UI_CATALOG_MAIN_MENU|MMS_UI_CATALOG_MAIN_CONTROLS)&&state.startupEntries>20,
         "the real loaded DLL could read the first host-owned catalog before registering its own elements");
     Require(!IsWindowVisible(app.MainWindow()),"actual host stays hidden");
@@ -348,7 +349,7 @@ void Run(MMDApp& app){
             "project reset advances the original refresh epoch without replacing plugin registration identity");
         Resolve(probe,newButton.target);
         Require(SnapshotBytes(beforeReset.value)==beforeResetBytes&&SnapshotBytes(initial.value)==initialBytes,"old leases remain byte-stable across the actual project epoch change");
-        Require(probe.State().editGate==MMS_E_NOT_FOUND,"ordinary editing service stays closed throughout discovery lifecycle checks");read.Check();
+        Require(probe.State().editGate == MMS_OK, "ordinary probe queried the production edit service"); read.Check();
     }
     Require(!IsWindowVisible(app.MainWindow()),"host remains hidden after all lifecycle operations");
 }
@@ -357,7 +358,7 @@ void Run(MMDApp& app){
 
 int wmain(int argc,wchar_t** argv){
     std::setvbuf(stdout,nullptr,_IONBF,0);
-    if(argc!=2){std::fprintf(stderr,"usage: ui_catalog_host_tests <absolute-ui_catalog_probe.dll>\n");return 2;}
+    if(!VerifyHostFixtureDesktop(argc,argv)){std::fprintf(stderr,"usage: ui_catalog_host_tests <absolute-ui_catalog_probe.dll> [--test-ui=isolated --test-desktop=NAME]\n");return 2;}
 #if MMD_ORIGINAL_PROFILE
     std::puts("SKIP actual UI catalog host: original product deliberately closes plugin runtime");return 0;
 #else

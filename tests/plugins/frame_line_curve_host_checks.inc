@@ -63,6 +63,9 @@ void Build(MMDApp& app,unsigned family,bool collision){
 void Run(MMDApp* app,plugins::SharedHistory& history,int(*value)()){
     using edit_history_host_checks::Menu;Check(app&&!history.UndoCount()&&!history.RedoCount(),"real free frame-line fixture starts with empty shared history");
     Original original(*app,history);const auto initial=value();
+    const auto historyResult = reinterpret_cast<MmsResult(*)()>(
+        GetProcAddress(GetModuleHandleW(L"manager_edit_probe.dll"), "GetProbeHistoryResult"));
+    Check(historyResult != nullptr, "read the mapped Undo result from the loaded probe");
     for(unsigned family=0;family<2;++family)for(bool insert:{false,true})for(bool collision:{false,true})
         for(auto mode:{plugins::SharedHistory::RecordingMode::AllOperations,plugins::SharedHistory::RecordingMode::ExplicitOnly}){
         const auto historyBeforeBuild=history.UndoCount();Build(*app,family,collision);const auto historyAfterBuild=history.UndoCount();
@@ -102,9 +105,29 @@ void Run(MMDApp* app,plugins::SharedHistory& history,int(*value)()){
         else Check(afterChannels[0].track.keys.size()==beforeChannels[0].track.keys.size()&&afterChannels[0].track.keys.front().outWeight==.19,
             "actual frame-line keeps sparse lanes and normalized custom handle weights");
         Menu(app,L"Edit probe once");Menu(app,L"Edit probe undo");app->CameraMode()=0;app->SelectedModelSlot()=1;app->CurrentFrame()=23;
+        const auto* const undoTarget = app->ModelSlot(1);
+        Check(undoTarget && undoTarget != app->ModelSlot(0), "mapped Undo targets a live unrelated model");
         Menu(app,L"Edit probe undo");
-        Check(Encode(Read(*app,family))==before&&!std::memcmp(app->CameraKeys(),camera.data(),camera.size()*sizeof(camera[0]))&&
-            !std::memcmp(app->LightKeys(),light.data(),light.size()*sizeof(light[0]))&&value()==initial+1&&app->CurrentFrame()==23&&Pose(*app)==pose,
+        const bool undoAuthorSame = Encode(Read(*app,family)) == before;
+        const bool undoCameraSame = !std::memcmp(app->CameraKeys(),camera.data(),camera.size()*sizeof(camera[0]));
+        const bool undoLightSame = !std::memcmp(app->LightKeys(),light.data(),light.size()*sizeof(light[0]));
+        const auto undoPose = Pose(*app);
+        const bool undoExact = undoAuthorSame && undoCameraSame && undoLightSame && value()==initial+1 && app->CurrentFrame()==23 && undoPose==pose;
+        if (!undoExact) {
+            std::printf("DIAG mapped Undo family=%u insert=%u collision=%u mode=%u authorSame=%u cameraSame=%u lightSame=%u "
+                "value=%d/%d frame=%d/23 poseSame=%u undo=%zu redo=%zu undoResult=%d",
+                family,unsigned(insert),unsigned(collision),unsigned(mode),unsigned(undoAuthorSame),unsigned(undoCameraSame),
+                unsigned(undoLightSame),value(),initial+1,app->CurrentFrame(),unsigned(undoPose==pose),
+                history.UndoCount(),history.RedoCount(),int(historyResult()));
+            constexpr const char* names[] = {"cameraX","cameraY","cameraZ","pitch","yaw","roll","distance","fov",
+                "lightX","lightY","lightZ","red","green","blue"};
+            for (size_t i=0;i<undoPose.size();++i)
+                if (undoPose[i]!=pose[i]) std::printf(" %s=%.9g/%.9g",names[i],undoPose[i],pose[i]);
+            std::putchar('\n');
+            std::fflush(stdout);
+        }
+        Check(undoExact && historyResult() == MMS_OK && !app->CameraMode() && app->SelectedModelSlot() == 1 &&
+            app->SelectedModel() == undoTarget,
             "real mapped frame-line undo restores exact original native and sparse free keys at an unrelated UI target");
         Menu(app,L"Edit probe undo");Check(value()==initial,"earlier real plugin transaction remains separately undoable");
         Menu(app,L"Edit probe redo");Menu(app,L"Edit probe redo");

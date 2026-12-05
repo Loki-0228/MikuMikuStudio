@@ -198,6 +198,147 @@ void ForcePasteHistory(MMDApp& app, plugins::SharedHistory& history, int (*plugi
     std::puts("PASS force paste has one native history record per destination family");
 }
 
+void OrdinaryPluginOrder(MMDApp& app, plugins::SharedHistory& history) {
+    auto& model = *mdl::Mdl(app.ModelSlot(0));
+    const auto value = reinterpret_cast<int(*)()>(GetProcAddress(GetModuleHandleW(L"manager_edit_probe.dll"), "GetProbeValue"));
+    Check(value && !history.UndoCount() && !history.RedoCount(), "plugin order starts with an empty common journal");
+    const int initial = value();
+    const auto main = app.MainWindow();
+    const auto undo = GetDlgItem(main, panel::kUndoButton);
+    const auto redo = GetDlgItem(main, panel::kRedoButton);
+    Check(undo && redo, "ordinary undo and redo controls exist");
+    const auto state = [&](int v, size_t undoDepth, size_t redoDepth, bool canUndo, bool canRedo, const char* step) {
+        Check(value() == v && history.UndoCount() == undoDepth && history.RedoCount() == redoDepth &&
+            !!IsWindowEnabled(undo) == canUndo && !!IsWindowEnabled(redo) == canRedo, step);
+    };
+    const auto command = [&](unsigned id) {
+        SendMessageW(main, WM_COMMAND, id, 0);
+        FlushObjectUi(&app);
+    };
+    const auto reset = [&](float y) {
+        model.boneTable[0].trans[1] = y;
+        command(495);
+        Check(model.boneTable[0].trans[1] == 0.f, "495 resets the selected bone");
+    };
+    const auto publish = [&] {
+        Menu(&app, L"Edit probe once");
+        FlushObjectUi(&app);
+    };
+    app.CurrentFrame() = 63;
+    reset(4.f);
+    const auto anchor = legacy_undo::Capture(model);
+    publish();
+    state(initial + 1, 1, 0, true, false, "plugin follows first 495");
+    Check(history.NextKind(false) == plugins::HistoryKind::PluginState, "ordinary order guard preserves pure plugin provenance");
+    reset(6.f);
+    state(initial + 1, 1, 0, true, false, "second 495 follows plugin");
+    command(400);
+    state(initial + 1, 1, 0, true, true, "undo newer 495 first");
+    Check(legacy_undo::Matches(model, anchor) && model.boneTable[0].trans[1] == 6.f, "undo reaches exact plugin anchor");
+    command(400);
+    state(initial, 0, 1, true, true, "undo plugin before older 495");
+    Check(history.NextKind(true) == plugins::HistoryKind::PluginState, "redo retains the original pure plugin kind");
+    Check(legacy_undo::Matches(model, anchor), "plugin undo leaves anchor untouched");
+    command(400);
+    state(initial, 0, 1, model.undoDirty != 0, true, "undo older 495");
+    Check(!legacy_undo::Matches(model, anchor) && model.boneTable[0].trans[1] == 4.f, "older 495 restores original pose");
+    command(401);
+    state(initial, 0, 1, true, true, "redo older 495 first");
+    Check(legacy_undo::Matches(model, anchor), "redo restores exact plugin anchor");
+    command(401);
+    state(initial + 1, 1, 0, true, true, "redo plugin before newer 495");
+    command(401);
+    state(initial + 1, 1, 0, true, false, "redo newer 495 last");
+    Check(model.boneTable[0].trans[1] == 0.f, "redo restores reset pose");
+
+    publish();
+    const auto beforeWrap = legacy_undo::Capture(model);
+    const auto slot = model.undoState[0];
+    const unsigned count = static_cast<unsigned>(std::size(model.undoRings[0].slots));
+    for (unsigned i = 1; i <= count; ++i) reset(float(i));
+    Check(model.undoState[0] == slot && !legacy_undo::Matches(model, beforeWrap), "30 resets reuse the slot with a new generation");
+    command(400);
+    state(initial + 2, 2, 0, true, true, "wrap cannot dispatch an older plugin node");
+    Check(model.undoState[0] == (slot + count - 1) % count && model.boneTable[0].trans[1] == float(count),
+        "wrap undoes the newest 495 pose");
+    command(401);
+    state(initial + 2, 2, 0, true, false, "redo after wrap restores latest 495");
+    std::puts("PASS ordinary plugin/495 interleaving, buttons and ring generation");
+
+    wchar_t modelPath[32768]{};
+    Check(GetEnvironmentVariableW(L"MMS_SCENE_TEST_MODEL", modelPath, 32768) > 0, "second model fixture supplied");
+    LoadModelFile(&app, modelPath, false);
+    auto* second = mdl::Mdl(app.ModelSlot(1));
+    Check(second && second->boneCount && second->boneTable && second->boneSelection,
+        "load second real model for independent legacy ring");
+    Check(history.Reset() == MMS_OK, "start two-model plugin order with an independent journal");
+    const int baseline = value();
+    const auto combo = GetDlgItem(main, panel::kMainComboModel);
+    const auto select = [&](unsigned slot) {
+        auto* selected = mdl::Mdl(app.ModelSlot(slot));
+        const auto row = selected->comboSelIndex;
+        Check(SendMessageW(combo, CB_SETCURSEL, row, 0) == row, "choose model in the product combo");
+        SendMessageW(main, WM_COMMAND, MAKEWPARAM(panel::kMainComboModel, CBN_SELCHANGE),
+            reinterpret_cast<LPARAM>(combo));
+        FlushObjectUi(&app);
+        Check(!app.CameraMode() && app.SelectedModel() == app.ModelSlot(slot), "ordinary model switch selects intended slot");
+    };
+    const auto selectBone = [](mdl::ModelRecord& owner) {
+        owner.selectedBone = 0;
+        std::fill_n(owner.boneSelection, owner.boneCount, 0);
+        owner.boneSelection[0] = 1;
+    };
+    select(0);
+    selectBone(model);
+    reset(11.f);
+    const auto anchorA = legacy_undo::Capture(model);
+    const auto anchorB = legacy_undo::Capture(*second);
+    Check(anchorA && anchorB, "capture distinct old-ring anchors for A and B");
+    publish();
+    select(1);
+    selectBone(*second);
+    second->boneTable[0].trans[1] = 22.f;
+    command(495);
+    const auto newerB = legacy_undo::Capture(*second);
+    Check(newerB && !legacy_undo::Matches(*second, anchorB) && second->boneTable[0].trans[1] == 0.f,
+        "B publishes a younger 495 after the plugin transaction");
+    select(0);
+    state(baseline + 1, 1, 0, false, false, "A at the plugin boundary disables undo while B owns a younger 495");
+    command(400);
+    Check(legacy_undo::Matches(model, anchorA) && legacy_undo::Matches(*second, newerB) && value() == baseline + 1,
+        "sending 400 on A cannot consume its older 495 or the plugin");
+    select(1);
+    state(baseline + 1, 1, 0, true, false, "B offers its younger 495");
+    command(400);
+    Check(legacy_undo::Matches(*second, anchorB) && second->boneTable[0].trans[1] == 22.f,
+        "undo of B restores its earlier pose and exact generation");
+    select(0);
+    state(baseline + 1, 1, 0, true, false, "A offers shared undo once both rings reach the plugin boundary");
+    command(400);
+    state(baseline, 0, 1, true, true, "shared undo precedes the older 495 on A");
+    Check(legacy_undo::Matches(model, anchorA) && legacy_undo::Matches(*second, anchorB), "shared undo preserves both cursors");
+    command(400);
+    Check(!legacy_undo::Matches(model, anchorA) && model.boneTable[0].trans[1] == 11.f, "A undoes its older 495 last");
+    select(1);
+    Check(!IsWindowEnabled(redo), "B at the boundary cannot redo its younger 495 before A replays");
+    command(401);
+    Check(legacy_undo::Matches(*second, anchorB) && value() == baseline && history.RedoCount() == 1,
+        "sending 401 on B preserves both later redo entries");
+    select(0);
+    Check(IsWindowEnabled(redo), "A offers its older 495 for redo");
+    command(401);
+    Check(legacy_undo::Matches(model, anchorA) && value() == baseline && IsWindowEnabled(redo),
+        "redo on A reaches the plugin boundary first");
+    command(401);
+    state(baseline + 1, 1, 0, true, false, "shared redo precedes the younger 495 on B");
+    select(1);
+    Check(IsWindowEnabled(redo), "B offers its younger 495 after the shared redo");
+    command(401);
+    Check(legacy_undo::Matches(*second, newerB) && second->boneTable[0].trans[1] == 0.f &&
+        !IsWindowEnabled(redo), "B replays the exact younger 495 last");
+    std::puts("PASS A/495, plugin, B/495 cross-model undo/redo barrier");
+}
+
 void OrdinaryLegacyUndoOrder(MMDApp& app, plugins::SharedHistory& history) {
     auto& model = *mdl::Mdl(app.ModelSlot(0));
     const auto window = app.MainWindow();

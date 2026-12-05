@@ -13,6 +13,15 @@ typedef struct MmsTransactionParticipantV1 {
 	MmsResult (MMS_CALL *getUndoState)(void* context, MmsBytes* before, MmsBytes* after, uint32_t* schema, MmsHandle* lease);
 	void (MMS_CALL *releaseUndoState)(void* context, MmsHandle lease);
 } MmsTransactionParticipantV1;
+typedef struct MmsMorphMotionBatchModelV1 {
+	MmsHandle source;
+	MmsMorphMotionReplaceV1 range;
+} MmsMorphMotionBatchModelV1;
+typedef struct MmsMotionBatchV1 {
+	MmsHeader h;
+	MmsSpan bones;  /* MmsBoneMotionBatchModelV1 rows */
+	MmsSpan morphs; /* MmsMorphMotionBatchModelV1 rows */
+} MmsMotionBatchV1;
 /* Unified V1.0 edit transaction service table. */
 typedef struct MmsEditApiV1 {
 	MmsHeader h;
@@ -45,11 +54,16 @@ typedef struct MmsEditApiV1 {
 	/* The signed counterpart to stageBoneMotionBatch. */
 	MmsResult (MMS_CALL *stageSignedBoneMotionBatch)(void* context, MmsHandle transaction,
 		const MmsBoneMotionBatchV1* request);
+	/* One atomic batch of nonnegative ranges, including both channels on the same or different models.
+	   A model may occur once per channel. Empty channels may use a zero-initialized span. */
+	MmsResult (MMS_CALL *stageMotionBatch)(void* context, MmsHandle transaction, const MmsMotionBatchV1* request);
 } MmsEditApiV1;
 #pragma pack(pop)
 #ifdef __cplusplus
+static_assert(sizeof(MmsMotionBatchV1) == 56, "MMS motion batch layout");
+static_assert(sizeof(MmsMorphMotionBatchModelV1) == 48, "MMS morph model range layout");
 static_assert(sizeof(MmsTransactionParticipantV1) == 72, "MMS transaction layout");
-static_assert(sizeof(MmsEditApiV1) == 104, "MMS unified edit API layout");
+static_assert(sizeof(MmsEditApiV1) == 112, "MMS unified edit API layout");
 static_assert(sizeof(MmsBoneMotionBatchModelV1) == 48, "MMS bone motion model range layout");
 static_assert(sizeof(MmsBoneMotionBatchV1) == 32, "MMS bone motion batch layout");
 #endif

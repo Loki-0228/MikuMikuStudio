@@ -13,10 +13,10 @@ class HistoryChange;
 // the caller must never continue into the legacy immediate-free deletion.
 bool TryDeleteBoundModel(MMDApp*, HWND) noexcept;
 bool TryDeleteBoundAccessory(MMDApp*, HWND) noexcept;
-inline constexpr char kAccessoryObjectDeletionHistoryLabel[] = "Delete accessory";
-inline constexpr char kAccessoryObjectImportHistoryLabel[] = "Import accessory";
-inline constexpr char kModelObjectDeletionHistoryLabel[] = "Delete model";
-inline constexpr char kModelObjectImportHistoryLabel[] = "Import model";
+inline constexpr NativeHistoryAction kAccessoryObjectDeletionHistoryLabel{"Delete accessory", HistoryKind::SceneObject};
+inline constexpr NativeHistoryAction kAccessoryObjectImportHistoryLabel{"Import accessory", HistoryKind::SceneObject};
+inline constexpr NativeHistoryAction kModelObjectDeletionHistoryLabel{"Delete model", HistoryKind::SceneObject};
+inline constexpr NativeHistoryAction kModelObjectImportHistoryLabel{"Import model", HistoryKind::SceneObject};
 // The modern accessory panel always uses the journal, including normal startup.
 void DeleteAccessoryWithHistory(MMDApp*, HWND) noexcept;
 bool TryDeleteModelWithHistory(MMDApp*, HWND) noexcept;

@@ -29,6 +29,7 @@ struct Plugin {
     std::map<MmsHandle,Pending*> properties;
     uint64_t propertyFlags=0,propertyCalls=0;uint32_t propertyMode=0;bool insideProperty=false;
     MmsResult propertyFailure=MMS_OK;
+    MmsResult lastHistoryResult=MMS_E_NOT_READY;
     uint64_t propertyEvents=0, closingEvents=0, eventServiceReady=0;
 };
 Plugin* current = nullptr;
@@ -370,6 +371,7 @@ MmsResult MMS_CALL Invoke(void* context, MmsObjectRef, MmsSpan args, MmsHandle) 
     if (name == "queue-throw") return Queue(p, true);
     if (name == "undo" || name == "redo") {
         const auto r = name == "undo" ? p.edit.undo(p.edit.context) : p.edit.redo(p.edit.context);
+        p.lastHistoryResult = r;
         if (!r) ++p.revision; return r;
     }
     if (name == "nested") {
@@ -466,6 +468,7 @@ extern "C" MmsResult MMS_CALL MMSPluginGetApi(uint32_t major, uint32_t minor, ui
     *out = {H<MmsPluginApiV1>(), Create, Start, Event, Stop, Destroy}; return MMS_OK;
 }
 extern "C" int GetProbeValue() { return current ? current->value : -1; }
+extern "C" MmsResult GetProbeHistoryResult() { return current ? current->lastHistoryResult : MMS_E_NOT_READY; }
 extern "C" uint64_t GetProbeFlags() { return current ? current->flags : stoppedFlags; }
 extern "C" int GetProbeCancels() { return current ? current->cancels : stoppedCancels; }
 extern "C" uint64_t GetProbePending() { return current ? current->pending : 0; }

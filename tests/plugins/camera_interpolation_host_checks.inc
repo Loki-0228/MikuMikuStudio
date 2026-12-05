@@ -114,7 +114,8 @@ struct Context {
         return b;
     }
     Bytes EntireState() const {
-        auto b = ViewAndOtherAuthors(); b.Pool(app.CameraKeys()); b.Add(app.SceneModified());
+        auto b = ViewAndOtherAuthors(); b.Pool(app.CameraKeys());
+        const std::uint8_t modified = app.SceneModified(); b.Add(modified);
         b.Add(app.RecordedFrameCountByte1()); b.Add(app.PhysicsResetPending());
         b.Add(history.UndoCount()); b.Add(history.RedoCount()); b.Add(Revision()); b.Add(pluginValue()); b.Add(pending()); return b;
     }
@@ -232,7 +233,7 @@ void Run(MMDApp* app) {
     using namespace plugins;
     const auto initial = GetModuleHandleW(L"manager_edit_probe.dll");
     const auto initialFlags = reinterpret_cast<std::uint64_t(*)()>(GetProcAddress(initial, "GetProbeFlags"));
-    Check(initial && initialFlags && (initialFlags() & 2) && !(initialFlags() & 1), "ordinary camera host keeps mms.edit unavailable");
+    Check(initial && initialFlags && (initialFlags() & 3) == 1, "ordinary camera host negotiates mms.edit");
     wchar_t model[256]{}, accessory[256]{};
     Check(GetEnvironmentVariableW(L"MMS_SCENE_TEST_MODEL", model, 256) &&
           GetEnvironmentVariableW(L"MMS_SCENE_TEST_ACCESSORY", accessory, 256), "camera interpolation original fixtures supplied");

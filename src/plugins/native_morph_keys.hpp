@@ -31,7 +31,7 @@ MmsResult PlanAllMorphRegistration(MMDApp&, unsigned modelSlot, std::shared_ptr<
 struct RegisteredMorphKey { unsigned morph; int frame; float weight; };
 struct MorphMotionRangeTrack { unsigned morph; const MmsMorphMotionKeyV1* keys; uint32_t count; };
 MmsResult PlanMorphMotionRange(MMDApp&, SharedHistory&, unsigned modelSlot, int first, int last,
-    const std::vector<MorphMotionRangeTrack>&, std::shared_ptr<HistoryChange>& out) noexcept;
+    const std::vector<MorphMotionRangeTrack>&, std::shared_ptr<HistoryChange>& out, uint32_t* batchExtent = nullptr) noexcept;
 MmsResult PlanVsqMorphImport(MMDApp&, unsigned modelSlot, const std::vector<RegisteredMorphKey>&,
     std::shared_ptr<HistoryChange>& out) noexcept;
 // Deletes only marked morph keys, with the native root/sentinel rules. Other

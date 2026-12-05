@@ -584,6 +584,7 @@ struct MorphPaste final : HistoryChange, std::enable_shared_from_this<MorphPaste
         (void)frame;
         std::memcpy(rule.name.data(), morphs[index].name, rule.name.size());
     }
+    bool MatchesCurrentTimeline() const noexcept override { return MatchesOrdinaryMotion(); }
     bool MatchesOrdinaryMotion() const noexcept {
         return !ordinaryMotionCursor || (!app.CameraMode() && app.SelectedModelSlot() == modelSlot &&
             app.ModelSlot(modelSlot) == model && legacy_undo::Matches(*mdl::Mdl(model), *ordinaryMotionCursor));
@@ -1117,7 +1118,7 @@ MmsResult PlanVsqMorphImport(MMDApp& app, unsigned slot, const std::vector<Regis
 }
 
 MmsResult PlanMorphMotionRange(MMDApp& app, SharedHistory& history, unsigned slot, int first, int last,
-    const std::vector<MorphMotionRangeTrack>& tracks, std::shared_ptr<HistoryChange>& out) noexcept {
+    const std::vector<MorphMotionRangeTrack>& tracks, std::shared_ptr<HistoryChange>& out, uint32_t* batchExtent) noexcept {
     out.reset();
     return Boundary([&]() -> MmsResult {
         if (slot >= kModelSlotCount || !app.ModelSlot(slot)) return MMS_E_NOT_READY;
@@ -1149,7 +1150,8 @@ MmsResult PlanMorphMotionRange(MMDApp& app, SharedHistory& history, unsigned slo
         change->motionHistory = &history;
         change->signedInput = true;
         change->clearPeerMarks = false;
-        if (!BoundNativePoseHistory(&app)) {
+        change->aggregate = batchExtent != nullptr;
+        if (!batchExtent && !BoundNativePoseHistory(&app)) {
             const auto receipt = legacy_undo::Capture(model);
             if (!receipt) return MMS_E_NOT_READY;
             change->ordinaryMotionCursor = receipt;
@@ -1236,6 +1238,7 @@ MmsResult PlanMorphMotionRange(MMDApp& app, SharedHistory& history, unsigned slo
             std::memcpy(rule.name.data(), value.name, rule.name.size());
             change->pasteRules.push_back(rule);
         }
+        if (batchExtent) *batchExtent = change->maxAfter;
         out = std::move(change);
         return MMS_OK;
     });

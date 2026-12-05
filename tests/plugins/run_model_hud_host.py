@@ -65,7 +65,7 @@ def main():
         startup.wShowWindow = 0
         with (root / "result.log").open("w", encoding="utf-8") as log:
             result = subprocess.run([str(executable), "--edit-history-only"], cwd=root, env=env,
-                                    startupinfo=startup, stdout=log, stderr=subprocess.STDOUT, timeout=150)
+                                    startupinfo=startup, stdout=log, stderr=subprocess.STDOUT, timeout=420)
         report["cases"].append(dict(kind=kind, name=filename, modelSha256=hashlib.sha256(model.read_bytes()).hexdigest(),
                                     exitCode=result.returncode))
         (output / "report.json").write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")

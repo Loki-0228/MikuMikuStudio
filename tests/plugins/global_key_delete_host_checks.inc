@@ -260,7 +260,7 @@ void Run(MMDApp* app,plugins::SharedHistory& history,int(*value)()){
             Check(history.UndoCount()==2&&!history.RedoCount()&&value()==initial+1&&pending.Same(*app)&&app->CurrentFrame()==int(frame)&&
                 app->SceneModified()&&app->RecordedFrameCountByte1()&&app->PhysicsResetPending()&&app->LastRegisteredFrame()==last,
                 "actual menu 423 deletes five families and both accessories once explicitly in either mode without overwriting unregistered poses");
-            const auto* label=history.NextLabel(false);Check(label&&*label=="Delete global keys","actual global deletion has one shared native history node");
+            const auto* label=history.NextLabel(false);Check(label&&*label==plugins::kGlobalKeyDeletionHistoryLabel,"actual global deletion has one shared native history node");
             CheckRemoved(*app,before,frame);const Keys after(*app);const Authoring authoredAfter(*app);
             if(frame==12)for(unsigned i=0;i<6;++i){const auto lane=i==2?1u:0u;const auto& source=authoredBefore.channels[i][lane].track.keys;
                 const auto& target=authoredAfter.channels[i][lane].track.keys;

@@ -141,6 +141,7 @@ struct RegistrationChange final : BoneKeyDeletion, std::enable_shared_from_this<
     bool Present() const noexcept {
         return lifetime->Present() && app.ModelSlot(slot) == model && SceneObjectPresent(model, lifetime->Id());
     }
+    bool MatchesCurrentTimeline() const noexcept override { return MatchesOrdinaryMotion(); }
     bool MatchesOrdinaryMotion() const noexcept {
         return !ordinaryMotionCursor || (!app.CameraMode() && app.SelectedModelSlot() == slot &&
             app.ModelSlot(slot) == model && legacy_undo::Matches(*mdl::Mdl(model), *ordinaryMotionCursor));
@@ -1361,7 +1362,7 @@ MmsResult SplitSignedBoneMotionRange(int first, int last, const std::vector<Bone
 
 MmsResult PlanBoneMotionRange(MMDApp& app, unsigned slot, int first, int last,
     const std::vector<BoneMotionRangeTrack>& tracks, std::shared_ptr<HistoryChange>& out,
-    bool signedCandidate, uint32_t* aggregateMaximum, const unsigned* bakeDisplayExtent) noexcept {
+    bool signedCandidate, uint32_t* aggregateMaximum, const unsigned* bakeDisplayExtent, uint32_t morphExtent) noexcept {
     out.reset();
     return Boundary([&]() -> MmsResult {
         if (!ReadyForKeyPlan(app, slot)) return MMS_E_NOT_READY;
@@ -1475,6 +1476,8 @@ MmsResult PlanBoneMotionRange(MMDApp& app, unsigned slot, int first, int last,
         for(const auto& track:tracks)if(track.bakedAuthor)authors.emplace(track.bone,track.bakedAuthor);
         const bool changed=FinishKeyPlan(plan,*change,owners,{},nullptr,false,&range,authors.empty()?nullptr:&authors);
         if(!changed&&(!bakeDisplayExtent||*bakeDisplayExtent<=change->maxBefore))return MMS_OK;
+        change->maxAfter = (std::max)(change->maxAfter, morphExtent);
+        change->lastAfter = (std::max)(change->lastAfter, morphExtent);
         if(bakeDisplayExtent){
             change->maxAfter=(std::max)(change->maxAfter,*bakeDisplayExtent);
             change->lastAfter=(std::max)(change->lastAfter,*bakeDisplayExtent);

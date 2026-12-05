@@ -57,7 +57,7 @@ static void Run(MMDApp* app, bool bound) {
     Check(begin && request && query && release && visible, "layout plugin exports only private test controls over public host services");
     for (unsigned i = 0; i < 3; ++i) { Pump(); plugins::Refresh(app); }
     Check(begin(DATA_PROBE_BUTTON) == MMS_OK, "bind original mounted button for actual layout requests");
-    const auto original = Read(query); Check(!original.editAvailable == !bound, "ordinary edit ABI remains closed while controlled binding is negotiated");
+    const auto original = Read(query); Check(original.editAvailable && original.editQuery == MMS_OK, "both ordinary and bound runtimes negotiate the editing service");
     const auto initialHeight = plugins::ToolbarHeight(app); const RECT initialView = app->ViewportRect();
     const RECT initialControl = Control(app,551);
     Check(initialHeight > 0, "actual plugin strip reserves viewport space");

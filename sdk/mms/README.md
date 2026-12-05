@@ -108,7 +108,7 @@ mms_embed_plugin_manifest(my_plugin "${CMAKE_CURRENT_SOURCE_DIR}/plugin.json")
 | `mms.storage` 1.0–1.1 | 任意插件通过 `mms.serializer` 与工程同步保存和恢复数据。1.1 增加最终保存路径、保存类型及本次请求的提交结果。[插件工程数据](storage.md) |
 | 其他服务 | 尚未接入，`queryService` 返回 NOT_FOUND。 |
 
-可写属性的[暂存及事务桥](property-stage.md)已在受控编辑宿主中实现，仍使用原 `mms.ui` 表及属性身份。[声明式 INPUT](input.md)及同对象 C++ 包装已接入工具栏、属性扩展行、左右侧栏及各根下的 GROUP，包含草稿、取消、重绑和共同历史。普通宿主查询 `mms.edit` 返回 NOT_FOUND，属性暂存返回 NOT_READY，INPUT 显示为只读。DOCK 返回 UNSUPPORTED。时间线内部和状态栏挂载点尚未开放，全部本体控件及命令也尚未登记。[布局撤销历史](layout-history.md)已提供进程内保存偏好的撤销/重做，不包含用户热键、拓扑变更或持久化历史。未支持的操作不会返回成功。
+可写属性的[暂存及事务桥](property-stage.md)接入宿主事务，仍使用原 `mms.ui` 表及属性身份。[声明式 INPUT](input.md)及同对象 C++ 包装已接入工具栏、属性扩展行、左右侧栏及各根下的 GROUP，包含草稿、取消、重绑和共同历史。完整配置普通宿主提供 `mms.edit` 1.0，INPUT 沿用属性权限、事务来源与就绪门禁。DOCK 返回 UNSUPPORTED。时间线内部和状态栏挂载点尚未开放，全部本体控件及命令也尚未登记。[布局撤销历史](layout-history.md)已提供进程内保存偏好的撤销/重做，不包含用户热键、拓扑变更或持久化历史。未支持的操作不会返回成功。
 
 布局事务的用户覆盖由宿主保存，重启或 EXE 改名后按稳定 ID 恢复。缺失插件的配置继续保留。保存位置、默认值合并和失败行为见[界面布局保存](ui-preferences.md)。
 

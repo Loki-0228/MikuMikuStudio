@@ -1,8 +1,8 @@
 # 编辑事务与撤销粒度
 
-本页定义 [edit.h](include/mms/edit.h) 的使用契约。当前分支已在显式启用的隔离宿主中验证真实插件与原生命令共用历史。主窗口尚未完整迁移，普通启动的 `queryService("mms.edit", 1, 0, ...)` 仍返回 NOT_FOUND。插件须检查查询结果，不得假定服务已启用。开发环境与构建方法见 [SDK README](README.md)。
+完整配置宿主通过 `queryService("mms.edit", 1, 0, sizeof(MmsEditApiV1), &api)` 提供普通窗口与插件共用的事务历史。Windows x64 表大小为 112 字节，报头为 `{112, 1, 0}`。调用方须检查查询结果。获取服务与发起写入有各自的条件，写入要求本插件的顶层 UI 命令或受管 UI 任务。参见 [edit.h](include/mms/edit.h) 和 [SDK 构建说明](README.md)。
 
-普通启动通过独立的 `mms.scene.edit` 开放[附件删除](#附件删除)、[附件导入](#附件导入)、[模型删除](#模型删除)、[模型导入](#模型导入)和[附件父绑定编辑](#附件父绑定编辑)。这些入口不要求开放 `mms.edit`。[属性暂存](property-stage.md)及[声明式 INPUT](input.md)已接入受控宿主，普通启动暂存仍返回 NOT_READY，INPUT 显示为只读。
+普通启动另通过 `mms.scene.edit` 提供附件与模型的导入、删除及附件父绑定编辑。每次调用独立提交。声明式 INPUT 和插件属性参与事务的规则见[属性暂存](property-stage.md)与[声明式 INPUT](input.md)。
 
 ## 场景对象编辑 1.0
 
@@ -134,7 +134,7 @@ READABLE 不等于 WRITABLE，二者也都不能替代真实的 UI command／tas
 ## 调用顺序
 
 1. 查询服务并检查返回值及函数表版本。
-2. 在已启用编辑服务的宿主获取 `mms.scene` 快照的 `sceneRevision`。受控宿主使该值与共同历史一致；普通宿主仅提供只读绑定快照，不能据此调用编辑。
+2. 从当前 `mms.scene` 快照取得 `sceneRevision`，用于本次事务的乐观并发检查。
 3. 调用 `begin(label, expectedRevision, &transaction)`。标签描述本次用户操作，例如「平滑所选动作」。
 4. 通过宿主编辑服务暂存原生变更。需要修改插件工程状态时，加入本插件的 `MmsTransactionParticipantV1`。
 5. 调用 `prepare(transaction)`。此时正式工程和插件当前状态保持不变。
@@ -142,33 +142,21 @@ READABLE 不等于 WRITABLE，二者也都不能替代真实的 UI command／tas
 
 参加别人创建的事务时，插件通过自己的 edit 上下文调用 join，并使用自己的 pluginId。事务创建者负责 prepare、commit、cancel。宿主 EDIT 命令已提供事务时，回调只暂存变更并 join，由宿主完成提交；插件不能另开事务绕过该命令的边界。
 
-## 1.1 骨骼动作事务暂存
+## 原生动作暂存
 
-已挂接共同历史的宿主支持 `queryService("mms.edit", 1, 1, ...)`。Windows x64 的 `MmsEditApiV1_1` 为 80 字节，前 72 字节保留 1.0 的函数和上下文，表头次版本为 1。1.0 继续使用原表。普通启动的可用范围见本页开头。
+事务创建者可以暂存一个原生候选并加入插件状态参与者。成功暂存后即可释放本次借用的数组和来源快照。每个来源句柄须由同一插件实例取得。已有原生候选时再次暂存返回 `MMS_E_CONFLICT`。无变化的请求不占用候选位置。
 
-事务创建者可以用 `stageBoneMotionRange` 暂存一批有符号骨骼键，再加入插件状态参与者。事务修订取自 `mms.scene`。动作来源使用 `mms.scene.evaluate` 的 `createBoneMotionSource`，必须属于同一个插件实例。键、轨道、区间和插值输入遵循[有符号骨骼动作区间](evaluation.md#110-有符号骨骼动作区间写回)。暂存成功后即可释放来源和输入数组。一个事务可容纳一批原生骨骼范围，含多条轨道。已有候选时再次暂存返回 `MMS_E_CONFLICT`。无变化的请求不占用该位置。
+| 1.0 表入口 | x64 偏移 | 帧与通道范围 |
+| --- | ---: | --- |
+| `stageBoneMotionRange` | 72 | 单模型有符号骨骼区间 |
+| `stageMorphMotionRange` | 80 | 单模型有符号表情区间 |
+| `stageBoneMotionBatch` | 88 | 多模型非负骨骼区间 |
+| `stageSignedBoneMotionBatch` | 96 | 多模型有符号骨骼区间 |
+| `stageMotionBatch` | 104 | 同一笔候选内的多模型非负骨骼与表情区间 |
 
-暂存失败保留事务及先前加入的参与者。`prepare` 验证原生候选、插件状态及共同历史额度。`commit` 将骨骼键和插件状态发布为同一个历史节点，任一候选准备失败时整笔取消。撤销与重做读取整笔历史，当前显示的模型或相机模式可以与原提交时不同。保存工程沿用 PMM 骨骼键扩展和插件 serializer。
+`MmsMotionBatchV1` 为 56 字节。将其报头初始化为 `{56, 1, 0}`。偏移 8 的 `bones` 是 `MmsBoneMotionBatchModelV1` 行数组，偏移 32 的 `morphs` 是 `MmsMorphMotionBatchModelV1` 行数组。两种行均为 48 字节，来源句柄在偏移 0，区间请求在偏移 8。每个模型在每个通道至多一行，同一模型可同时提供两种通道。无行的通道可使用全零 span。
 
-## 1.2 表情动作事务暂存
-
-已挂接共同历史的宿主支持 `queryService("mms.edit", 1, 2, ...)`。Windows x64 的 `MmsEditApiV1_2` 为 88 字节，在 1.1 的 80 字节布局后追加 `stageMorphMotionRange`。`base.base` 的报头对应本次返回的版本和大小。
-
-事务创建者从同一个插件实例取得 1.11 的表情动作快照，随 `MmsMorphMotionReplaceV1` 提交给 `stageMorphMotionRange`。区间、权重、轨道和零帧规则沿用 [1.12 表情写回](evaluation.md#112-有符号表情动作区间写回)。暂存成功后即可释放快照及请求数组。每个事务可暂存一批骨骼或表情范围，已有原生候选时返回 `MMS_E_CONFLICT`，空操作不占用该位置。
-
-表情键与已加入的插件状态共用一次准备、提交、撤销和重做。原生候选过期或插件拒绝恢复时，宿主保留两部分数据及原历史游标。PMM 保存同时写入原生表情键、负帧扩展和插件 serializer 状态。普通启动可查询 `mms.scene.evaluate` 1.12 使用独立写回，混合事务需宿主启用共同编辑历史。
-
-## 1.3 跨模型骨骼事务暂存
-
-`MmsEditApiV1_3` 为 96 字节，在 1.2 后追加 `stageBoneMotionBatch`。它使用 [1.33 跨模型骨骼区间登记](evaluation.md#133-跨模型骨骼区间登记) 的请求和校验规则，暂存同一批模型的候选。暂存完成后可以释放快照和请求数组。整批占事务的一个原生候选，`prepare` 后用 `commit` 一次发布，取消时释放全部候选。
-
-显式事务由启用 `mms.edit` 的宿主提供。普通启动可用 `mms.scene.evaluate` 1.33 将整批键直接提交到共同历史。
-
-## 1.4 跨模型有符号骨骼事务暂存
-
-已挂接共同编辑历史的宿主支持 `queryService("mms.edit", 1, 4, ...)`。Windows x64 的 `MmsEditApiV1_4` 为 104 字节，在 1.3 后追加 `stageSignedBoneMotionBatch`，沿用 [1.34 的区间、快照和整批校验](evaluation.md#134-跨模型有符号骨骼区间登记)。输入在暂存期间借用，成功后可释放。`prepare` 同时校验各模型的正负键与零帧依赖。取消释放全部候选，提交后通过同一历史节点撤销和重做。
-
-普通启动通过场景求值 1.34 直接登记。`mms.edit` 仍由受控宿主显式启用。
+`prepare` 核验全部模型范围、插件恢复状态与历史预算。`commit` 一次发布整批并产生一个可撤销节点。失败时保留原键、插件状态与历史游标。重开 PMM 时，宿主从工程恢复动作键并调用参与插件的 serializer 恢复已保存状态。键的区间、权重与插值契约见[场景求值](evaluation.md)。
 
 ## 插件状态参与者
 

@@ -59,6 +59,7 @@
 #include "mikumikustudio/plugin_input_focus.hpp"
 #include "mikumikustudio/runtime_log.hpp"
 #include "../plugins/native_history_commands.hpp"
+#include "../plugins/history_runtime.hpp"
 #include "../plugins/native_global_commands.hpp"
 
 namespace mikumikustudio {
@@ -320,7 +321,8 @@ void DispatchLetterHotkeys(MMDApp* app, HWND focus) {
 #if !MMD_ORIGINAL_PROFILE
     if (focusOK && !playing && !focusInEdit && ctrl && pressed(kSlotX))
         redoHandled = plugins::TryBoundHistoryCommand(app, true) ||
-            plugins::TryOrdinaryLegacySceneHistory(app, true) || negative_frames::Command(app, 401);
+            plugins::TryOrdinaryLegacySceneHistory(app, true)
+            || (!plugins::NativeHistory(app) && negative_frames::Command(app, 401));
 #endif
     if (!redoHandled && focusOK && modelMode && !playing && !focusInEdit && pressed(kSlotX)) {
         unsigned char* model = app->SelectedModel();
@@ -364,7 +366,8 @@ void DispatchLetterHotkeys(MMDApp* app, HWND focus) {
 #if !MMD_ORIGINAL_PROFILE
     if (focusOK && !playing && !focusInEdit && ctrl && pressed(kSlotZ))
         undoHandled = plugins::TryBoundHistoryCommand(app, false) ||
-            plugins::TryOrdinaryLegacySceneHistory(app, false) || negative_frames::Command(app, 400);
+            plugins::TryOrdinaryLegacySceneHistory(app, false)
+            || (!plugins::NativeHistory(app) && negative_frames::Command(app, 400));
 #endif
     if (!undoHandled && focusOK && modelMode && !playing && !focusInEdit && pressed(kSlotZ)) {
         unsigned char* model = app->SelectedModel();

@@ -1865,13 +1865,21 @@ int main(int argc, char** argv) {
     const bool geometryOnly = argc >= 2 && std::string(argv[1]) == "--geometry-only";
     const bool nativeRegistrationOnly = argc >= 2 && std::string(argv[1]) == "--native-registration-only";
     const bool legacyUndoWrapOnly = argc >= 2 && std::string(argv[1]) == "--ordinary-legacy-undo-wrap-only";
-    if ((geometryOnly || nativeRegistrationOnly || legacyUndoWrapOnly) && argc != 2) {
+    const bool pluginUndoOrderOnly = argc >= 2 && std::string(argv[1]) == "--ordinary-plugin-undo-order-only";
+    const std::string mode = argc >= 2 ? argv[1] : "";
+    const bool layoutIntegration = mode == "--layout-integration-only";
+    const int caseArgc = layoutIntegration ? 3 : 2;
+    const bool privateDesktopCase = geometryOnly || nativeRegistrationOnly || legacyUndoWrapOnly || pluginUndoOrderOnly ||
+        mode == "--edit-history-only" || mode == "--global-registration-only" ||
+        mode == "--camera-interpolation-only" || layoutIntegration;
+    if (privateDesktopCase && argc != caseArgc) {
         constexpr char prefix[] = "--test-desktop=";
-        Check(argc == 4 && std::string(argv[2]) == "--test-ui=isolated" &&
-              std::strncmp(argv[3], prefix, sizeof(prefix) - 1) == 0, "private desktop arguments");
-        const std::string name = argv[3] + sizeof(prefix) - 1;
+        Check(argc == caseArgc + 2 && std::string(argv[caseArgc]) == "--test-ui=isolated" &&
+              std::strncmp(argv[caseArgc + 1], prefix, sizeof(prefix) - 1) == 0, "private desktop arguments");
+        const std::string name = argv[caseArgc + 1] + sizeof(prefix) - 1;
         const std::wstring desktop(name.begin(), name.end());
         Check(isolated_test_desktop::Start(desktop.c_str(), 0, nullptr).runHere, "host and worker on the requested non-input desktop");
+        argc = caseArgc;
     } else if (argc == 1) {
         const auto desktop = GetThreadDesktop(GetCurrentThreadId());
         BOOL receivesInput = TRUE;
@@ -2086,8 +2094,9 @@ int main(int argc, char** argv) {
     if(argc==2 && std::string(argv[1])=="--ordinary-force-paste-only") {
         edit_history_host_checks::Run(app,edit_history_host_checks::Case::OrdinaryForcePaste);ShutdownCleanup(app);g_Block=nullptr;delete app;return 0;
     }
-    if(legacyUndoWrapOnly) {
-        edit_history_host_checks::Run(app,edit_history_host_checks::Case::LegacyUndoWrap);ShutdownCleanup(app);g_Block=nullptr;delete app;return 0;
+    if (legacyUndoWrapOnly || pluginUndoOrderOnly) {
+        edit_history_host_checks::Run(app, pluginUndoOrderOnly ? edit_history_host_checks::Case::PluginUndoOrder : edit_history_host_checks::Case::LegacyUndoWrap);
+        ShutdownCleanup(app); g_Block = nullptr; delete app; return 0;
     }
     if (argc == 2) {
         using Case = edit_history_host_checks::Case;

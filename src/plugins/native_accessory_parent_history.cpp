@@ -746,6 +746,7 @@ struct Change final : HistoryChange, std::enable_shared_from_this<Change> {
                 return legacy_undo::Matches(*model, cursor.receipt);
         return !model->undoDirty && !model->redoDirty;
     }
+    bool MatchesCurrentTimeline() const noexcept override { return CurrentLegacyCursor(); }
     std::uint64_t Generation() const noexcept {
         MmsObjectRef value{}; return FindSceneObjectIdentity(object, value) ? value.generation : 0;
     }
@@ -921,6 +922,9 @@ struct AttachmentBatch final : HistoryChange, std::enable_shared_from_this<Attac
         if (initial) sourceId = info.source;
         else if (info.source != sourceId) return MMS_E_STALE;
         return MMS_OK;
+    }
+    bool MatchesCurrentTimeline() const noexcept override {
+        return std::all_of(changes.begin(), changes.end(), [](const auto& change) { return change->CurrentLegacyCursor(); });
     }
     MmsResult NativeStatus() const noexcept {
         if (!CurrentJournal(app, &history, route) || history.NativeEpoch() != epoch || app.SceneGeneration() != scene)

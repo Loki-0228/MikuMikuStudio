@@ -63,7 +63,7 @@ void Build(MMDApp& app){auto* raw=app.ModelSlot(0);auto& model=*mdl::Mdl(raw);au
         if(!lane&&frame==12)continue;animation_curve::Key key;key.frame=frame;
         key.value=lane>=6?1:lane==0?frame*.05:lane==4?frame*27.0+.000012:0;
         key.tangent=animation_curve::Tangent::Free;key.inWeight=.31;key.outWeight=.19;
-        key.inSlope=key.outSlope=lane==0?.013:0;key.interpolation=lane==1?animation_curve::Interpolation::Step:animation_curve::Interpolation::Bezier;
+        key.inSlope=key.outSlope=lane==0?.013:lane==4?-1.0:0;key.interpolation=lane==1?animation_curve::Interpolation::Step:animation_curve::Interpolation::Bezier;
         tracks[lane].keys.push_back(key);}
     std::string error;Check(bone_curve::Write(raw,0,tracks,error),"author real sparse bone channels with winding, Free handles and Step interpolation");
     std::memset(model.boneSelection,0,model.boneCount);model.boneSelection[0]=1;model.selectedBone=0;model.bonePhysicsState[0]=0;

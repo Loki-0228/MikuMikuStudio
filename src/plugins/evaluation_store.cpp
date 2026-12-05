@@ -502,7 +502,7 @@ EvaluationStore::EvaluationStore(CaptureChannels captureChannels, uint32_t suppo
     ReplacePositiveAccessoryCurves replacePositiveAccessoryCurves, ReplaceAccessoryTail replaceAccessoryTail,
     ReplaceBoneMotionBatch replaceBoneMotionBatch, OpenAlembic openAlembic, OpenAlembic openProjectCache,
     CacheRevision cacheRevision, PublishProjectCache publishProjectCache, bool accessoryMesh,
-    OpenAccessoryCache openAccessoryCache, SamplePlaybackCache samplePlaybackCache)
+    OpenAccessoryCache openAccessoryCache, SamplePlaybackCache samplePlaybackCache, StageMotionBatch stageMotionBatch)
     : captureChannels_(std::move(captureChannels)), captureScene_(std::move(scene)),
       captureMeshScene_(std::move(meshScene)), captureMaterialScene_(std::move(materialScene)),
       captureReferenceScene_(std::move(referenceScene)), captureSignedScene_(std::move(signedScene)),
@@ -517,7 +517,7 @@ EvaluationStore::EvaluationStore(CaptureChannels captureChannels, uint32_t suppo
       replaceAccessoryCurves_(std::move(replaceAccessoryCurves)),
       replacePositiveAccessoryCurves_(std::move(replacePositiveAccessoryCurves)),
       replaceAccessoryTail_(std::move(replaceAccessoryTail)),
-      replaceBoneMotionBatch_(std::move(replaceBoneMotionBatch)),
+      replaceBoneMotionBatch_(std::move(replaceBoneMotionBatch)), stageMotionBatch_(std::move(stageMotionBatch)),
       openAlembic_(openAlembic), openProjectCache_(openProjectCache), openAccessoryCache_(openAccessoryCache),
       samplePlaybackCache_(std::move(samplePlaybackCache)),
       cacheRevision_(cacheRevision),
@@ -1159,34 +1159,43 @@ MmsResult EvaluationStore::ReplaceMotion(Client& client, MmsHandle handle, const
     });
 }
 
+namespace {
+template<class Row, class Track, class Key>
+MmsResult ValidateMotionRows(const MmsSpan& span, int firstFrame, uint64_t& tracks, uint64_t& keys) {
+    if (!span.count && !span.data && !span.stride && !span.recordVersion) return MMS_OK;
+    if ((span.count && !span.data) || span.count > MMS_BONE_MOTION_BATCH_MAX_MODELS ||
+        span.stride != sizeof(Row) || span.recordVersion != 1) return MMS_E_ARGUMENT;
+    const auto* rows = static_cast<const Row*>(span.data);
+    for (uint64_t model = 0; model < span.count; ++model) {
+        const auto& range = rows[model].range;
+        if (!Valid(&range) || range.firstFrame < firstFrame || range.lastFrame < range.firstFrame ||
+            range.lastFrame > frame_limits::maximum || !range.tracks.data || !range.tracks.count ||
+            range.tracks.count > MMS_MOTION_MAX_KEYS_PER_WRITE - tracks ||
+            range.tracks.stride != sizeof(Track) || range.tracks.recordVersion != 1)
+            return MMS_E_ARGUMENT;
+        tracks += range.tracks.count;
+        const auto* data = static_cast<const Track*>(range.tracks.data);
+        for (uint64_t track = 0; track < range.tracks.count; ++track) {
+            const auto& span = data[track].keys;
+            if ((span.count && !span.data) || span.count > MMS_MOTION_MAX_KEYS_PER_WRITE - keys ||
+                span.stride != sizeof(Key) || span.recordVersion != 1) return MMS_E_ARGUMENT;
+            keys += span.count;
+        }
+    }
+    return MMS_OK;
+}
+}
 MmsResult EvaluationStore::WriteMotionBatch(Client& client, const MmsBoneMotionBatchV1* edit,
     std::shared_ptr<HistoryChange>* staged, bool signedRange) {
     if (staged) staged->reset();
     if (GetCurrentThreadId() != thread_) return MMS_E_THREAD;
     if (!replaceBoneMotionBatch_) return MMS_E_UNSUPPORTED;
-    if (!Valid(edit) || !edit->models.data || !edit->models.count ||
-        edit->models.count > MMS_BONE_MOTION_BATCH_MAX_MODELS ||
-        edit->models.stride != sizeof(MmsBoneMotionBatchModelV1) || edit->models.recordVersion != 1)
-        return MMS_E_ARGUMENT;
+    if (!Valid(edit) || !edit->models.count) return MMS_E_ARGUMENT;
+    uint64_t tracks = 0, keys = 0;
+    if (auto status = ValidateMotionRows<MmsBoneMotionBatchModelV1, MmsBoneMotionTrackEditV1, MmsBoneMotionKeyV1>(
+        edit->models, signedRange ? frame_limits::minimum : 0, tracks, keys)) return status;
     const auto* rows = static_cast<const MmsBoneMotionBatchModelV1*>(edit->models.data);
     const auto count = static_cast<uint32_t>(edit->models.count);
-    uint64_t tracks = 0, keys = 0;
-    for (uint32_t model = 0; model < count; ++model) {
-        const auto& range = rows[model].range;
-        if (!Valid(&range) || range.firstFrame < (signedRange ? frame_limits::minimum : 0) || range.lastFrame < range.firstFrame ||
-            range.lastFrame > frame_limits::maximum || !range.tracks.data || !range.tracks.count ||
-            range.tracks.count > MMS_MOTION_MAX_KEYS_PER_WRITE - tracks ||
-            range.tracks.stride != sizeof(MmsBoneMotionTrackEditV1) || range.tracks.recordVersion != 1)
-            return MMS_E_ARGUMENT;
-        tracks += range.tracks.count;
-        const auto* data = static_cast<const MmsBoneMotionTrackEditV1*>(range.tracks.data);
-        for (uint64_t track = 0; track < range.tracks.count; ++track) {
-            const auto& span = data[track].keys;
-            if ((span.count && !span.data) || span.count > MMS_MOTION_MAX_KEYS_PER_WRITE - keys ||
-                span.stride != sizeof(MmsBoneMotionKeyV1) || span.recordVersion != 1) return MMS_E_ARGUMENT;
-            keys += span.count;
-        }
-    }
     std::vector<std::shared_ptr<const Payload>> snapshots;
     std::vector<BoneMotionBatchInput> inputs;
     snapshots.reserve(count);
@@ -1213,6 +1222,60 @@ MmsResult EvaluationStore::WriteMotionBatch(Client& client, const MmsBoneMotionB
         std::lock_guard<std::mutex> lock(mutex_);
         acquiring_ = false;
     }
+    return result;
+}
+
+MmsResult EvaluationStore::StageCombinedMotion(Client& client, const MmsMotionBatchV1* edit,
+    std::shared_ptr<HistoryChange>& staged) {
+    staged.reset();
+    if (GetCurrentThreadId() != thread_) return MMS_E_THREAD;
+    if (!stageMotionBatch_) return MMS_E_UNSUPPORTED;
+    if (!Valid(edit) || (!edit->bones.count && !edit->morphs.count)) return MMS_E_ARGUMENT;
+    uint64_t tracks = 0, keys = 0;
+    if (auto status = ValidateMotionRows<MmsBoneMotionBatchModelV1, MmsBoneMotionTrackEditV1, MmsBoneMotionKeyV1>(
+        edit->bones, 0, tracks, keys)) return status;
+    if (auto status = ValidateMotionRows<MmsMorphMotionBatchModelV1, MmsMorphMotionTrackEditV1, MmsMorphMotionKeyV1>(
+        edit->morphs, 0, tracks, keys)) return status;
+
+    std::vector<std::shared_ptr<const Payload>> snapshots;
+    std::vector<BoneMotionBatchInput> bones;
+    std::vector<MorphMotionBatchInput> morphs;
+    snapshots.reserve(edit->bones.count + edit->morphs.count);
+    bones.reserve(edit->bones.count);
+    morphs.reserve(edit->morphs.count);
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (client.retired) return MMS_E_NOT_READY;
+        if (acquiring_) return MMS_E_BUSY;
+        auto pin = [&](MmsHandle handle, uint32_t flags) -> MmsResult {
+            auto source = sources_.find(handle);
+            if (source == sources_.end() || source->second.owner != &client) return MMS_E_NOT_FOUND;
+            const auto& data = source->second.data;
+            if (data->kind != Payload::Kind::Channels || data->flags != flags) return MMS_E_UNSUPPORTED;
+            snapshots.push_back(data);
+            return MMS_OK;
+        };
+        const auto* boneRows = static_cast<const MmsBoneMotionBatchModelV1*>(edit->bones.data);
+        for (size_t i = 0; i < edit->bones.count; ++i) {
+            const auto& row = boneRows[i];
+            if (auto status = pin(row.source, kEvaluationBoneMotion)) return status;
+            const auto& data = snapshots.back();
+            bones.push_back({data->object, data->data->motion.get(), &row.range});
+        }
+        const auto* morphRows = static_cast<const MmsMorphMotionBatchModelV1*>(edit->morphs.data);
+        for (size_t i = 0; i < edit->morphs.count; ++i) {
+            const auto& row = morphRows[i];
+            if (auto status = pin(row.source, kEvaluationMorphMotion)) return status;
+            const auto& data = snapshots.back();
+            morphs.push_back({data->object, data->data->morphMotion.get(), &row.range});
+        }
+        acquiring_ = true;
+        client.active += static_cast<uint32_t>(snapshots.size());
+    }
+    const auto result = Gateway([&] { return stageMotionBatch_(bones, morphs, staged); });
+    for (auto& snapshot : snapshots) FinishMeshRead(snapshot, client, 0);
+    std::lock_guard<std::mutex> lock(mutex_);
+    acquiring_ = false;
     return result;
 }
 

@@ -55,6 +55,7 @@ MmsResult QueryDeletionSelection(MMDApp&,plugins::SharedHistory&,DeletionSelecti
 MmsResult PlanEnvironmentGestureMove(MMDApp&, int offset, const MoveGesture&, std::uint64_t byteLimit,
     std::shared_ptr<plugins::GlobalKeyDeletion>&, std::shared_ptr<SelectedDeletion>&) noexcept;
 std::uint64_t LegacyHistoryCursor(const MMDApp&) noexcept;
+bool CanTraverseLegacyHistory(MMDApp&, bool redo) noexcept;
 void DiscardLegacyRedo(const MMDApp&) noexcept;
 MmsResult QueryMoveGestureSelection(MMDApp&,plugins::SharedHistory&,DeletionSelection&,
     std::shared_ptr<const MoveGesture>&) noexcept;

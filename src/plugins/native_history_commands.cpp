@@ -31,9 +31,8 @@ void PaintTimelineKeys(MMDApp*);
 
 namespace mikumikustudio::plugins {
 namespace {
-bool RefreshesTimelineKeys(const std::string* label) noexcept {
-    return label && (*label == kModelKeyDeletionHistoryLabel || *label == kGlobalKeyDeletionHistoryLabel ||
-        *label == kMorphRegistrationHistoryLabel || *label == kAllMorphRegistrationHistoryLabel);
+bool RefreshesTimelineKeys(HistoryKind kind) noexcept {
+    return kind == HistoryKind::ModelKeys || kind == HistoryKind::GlobalKeys || kind == HistoryKind::PluginMotion;
 }
 
 class OrdinaryTimelineChange final : public HistoryChange,
@@ -119,6 +118,118 @@ public:
     bool RequiresPhysicsReset() const noexcept override { return change_->RequiresPhysicsReset(); }
     HistoryEffects Effects() const noexcept override { return change_->Effects(); }
 };
+
+// Plugin transactions can span multiple model slots, or contain only serializer
+// bytes. Either way, pin their place relative to all live legacy undo cursors.
+class PluginTimelineChange final : public HistoryChange {
+    struct ModelCursor { unsigned slot; legacy_undo::Receipt receipt; };
+    MMDApp& app_;
+    SharedHistory& history_;
+    const std::uint64_t scene_, epoch_, signedCursor_;
+    std::vector<ModelCursor> models_;
+    std::shared_ptr<HistoryChange> inner_;
+
+    std::uint64_t Charge(std::uint64_t inner) const noexcept {
+        const auto own = sizeof(*this) + 4 * sizeof(void*) + models_.capacity() * sizeof(ModelCursor);
+        return inner > UINT64_MAX - own ? UINT64_MAX : inner + own;
+    }
+    struct Candidate final : PreparedHistoryChange {
+        PluginTimelineChange& owner;
+        std::unique_ptr<PreparedHistoryChange> inner;
+        const bool initial;
+        Candidate(PluginTimelineChange& c, std::unique_ptr<PreparedHistoryChange> next, bool first)
+            : owner(c), inner(std::move(next)), initial(first) {}
+        bool IsCurrent() const noexcept override {
+            return owner.MatchesCurrentTimeline() && (!inner || inner->IsCurrent());
+        }
+        void Publish() noexcept override {
+            if (!IsCurrent()) std::terminate();
+            PublishValidated();
+        }
+        void PublishValidated() noexcept override {
+            if (inner) inner->PublishValidated();
+            if (!initial) return;
+            negative_frames::DiscardLegacyRedo(owner.app_);
+            for (const auto& entry : owner.models_) {
+                auto* model = mdl::Mdl(owner.app_.ModelSlot(entry.slot));
+                if (model && legacy_undo::Matches(*model, entry.receipt)) {
+                    model->undoState[1] = model->undoState[0];
+                    model->redoDirty = 0;
+                }
+            }
+        }
+        bool TargetRetainedBytes(std::uint64_t& out) const noexcept override {
+            if (!inner || !inner->TargetRetainedBytes(out)) return false;
+            out = owner.Charge(out);
+            return true;
+        }
+    };
+    MmsResult PrepareChange(bool forward, SharedHistory* initial, bool retain,
+                            std::unique_ptr<PreparedHistoryChange>& out) {
+        if (!MatchesCurrentTimeline()) return MMS_E_CONFLICT;
+        std::unique_ptr<PreparedHistoryChange> prepared;
+        if (inner_) {
+            const auto status = initial ? inner_->PrepareInitial(*initial, retain, prepared)
+                                        : inner_->Prepare(forward, prepared);
+            if (status) return status;
+            if (!prepared) return MMS_E_FAILED;
+        }
+        out = std::make_unique<Candidate>(*this, std::move(prepared), initial != nullptr);
+        return MMS_OK;
+    }
+public:
+    PluginTimelineChange(MMDApp& app, SharedHistory& history, std::shared_ptr<HistoryChange> inner)
+        : app_(app), history_(history), scene_(app.SceneGeneration()), epoch_(history.NativeEpoch()),
+          signedCursor_(negative_frames::LegacyHistoryCursor(app)), inner_(std::move(inner)) {}
+    MmsResult CaptureCursors() {
+        for (unsigned slot = 0; slot < kModelSlotCount; ++slot) {
+            if (const auto* model = mdl::Mdl(app_.ModelSlot(slot))) {
+                const auto receipt = legacy_undo::Capture(*model);
+                if (!receipt) return MMS_E_NOT_READY;
+                models_.push_back({slot, receipt});
+            }
+        }
+        return MMS_OK;
+    }
+    bool MatchesCurrentTimeline() const noexcept override {
+        if (NativeHistory(&app_) != &history_ || app_.SceneGeneration() != scene_ ||
+            history_.NativeEpoch() != epoch_ || negative_frames::LegacyHistoryCursor(app_) != signedCursor_)
+            return false;
+        for (const auto& entry : models_) {
+            const auto* model = mdl::Mdl(app_.ModelSlot(entry.slot));
+            if (!model || !legacy_undo::Matches(*model, entry.receipt)) return false;
+        }
+        return !inner_ || inner_->MatchesCurrentTimeline();
+    }
+    bool AllowsLegacyTraversal(int modelSlot) const noexcept override {
+        if (modelSlot < 0) return negative_frames::LegacyHistoryCursor(app_) != signedCursor_;
+        for (const auto& entry : models_) {
+            if (entry.slot != static_cast<unsigned>(modelSlot)) continue;
+            const auto* model = mdl::Mdl(app_.ModelSlot(entry.slot));
+            return model && !legacy_undo::Matches(*model, entry.receipt);
+        }
+        return true;
+    }
+    bool RequiresPhysicsReset() const noexcept override { return !inner_ || inner_->RequiresPhysicsReset(); }
+    HistoryEffects Effects() const noexcept override { return inner_ ? inner_->Effects() : HistoryEffects::None; }
+    std::uint64_t RetainedBytes() const noexcept override { return Charge(inner_ ? inner_->RetainedBytes() : 0); }
+    MmsResult Prepare(bool forward, std::unique_ptr<PreparedHistoryChange>& out) override {
+        return PrepareChange(forward, nullptr, true, out);
+    }
+    MmsResult PrepareInitial(SharedHistory& history, bool retain, std::unique_ptr<PreparedHistoryChange>& out) override {
+        return PrepareChange(true, &history, retain, out);
+    }
+};
+}
+
+MmsResult ReserveOrdinaryPluginHistory(MMDApp& app, SharedHistory& history,
+    std::shared_ptr<const EditRecord> input, std::unique_ptr<EditPublication>& out) noexcept {
+    if (!input || (!input->native && input->before.empty())) return MMS_E_ARGUMENT;
+    return Boundary([&]() -> MmsResult {
+        auto change = std::make_shared<PluginTimelineChange>(app, history, input->native);
+        if (auto result = change->CaptureCursors()) return result;
+        return history.ReservePlugin(std::move(input), std::move(change), out);
+    });
 }
 
 MmsResult GuardOrdinaryTimelineChange(MMDApp& app, SharedHistory& history, int modelSlot,
@@ -147,30 +258,57 @@ void DiscardOrdinaryTimelineRedo(MMDApp& app, int modelSlot) noexcept {
 }
 
 namespace {
+enum class OrdinaryRoute { None, Shared, Negative, ModelRing };
+
+bool AppliesToSelection(HistoryKind kind, bool camera) noexcept {
+    switch (kind) {
+    case HistoryKind::BoundOnly: return false;
+    case HistoryKind::Model: case HistoryKind::ModelKeys: case HistoryKind::ModelFrameLine: return !camera;
+    case HistoryKind::Global: case HistoryKind::GlobalKeys: case HistoryKind::GlobalFrameLine:
+    case HistoryKind::Environment: return camera;
+    case HistoryKind::PluginMotion: case HistoryKind::PluginState: case HistoryKind::SceneObject:
+    case HistoryKind::Scene: case HistoryKind::AccessoryParent: return true;
+    }
+    return false;
+}
+OrdinaryRoute NextOrdinaryRoute(MMDApp& app, const SharedHistory& history, bool redo) noexcept {
+    if (AppliesToSelection(history.NextKind(redo), app.CameraMode() != 0) && history.NextMatchesCurrentTimeline(redo))
+        return OrdinaryRoute::Shared;
+    if (history.NextAllowsLegacyTraversal(redo, -1) && negative_frames::CanTraverseLegacyHistory(app, redo))
+        return OrdinaryRoute::Negative;
+    const unsigned slot = app.SelectedModelSlot();
+    if (!app.CameraMode() && slot < kModelSlotCount && history.NextAllowsLegacyTraversal(redo, int(slot))) {
+        const auto* model = mdl::Mdl(app.ModelSlot(slot));
+        if (model && (redo ? model->redoDirty : model->undoDirty)) return OrdinaryRoute::ModelRing;
+    }
+    return OrdinaryRoute::None;
+}
+}
+
 bool SetHistoryButtons(MMDApp& app, const SharedHistory& history) noexcept {
     const auto window = app.MainWindow();
     const auto undo = GetDlgItem(window, panel::kUndoButton);
     const auto redo = GetDlgItem(window, panel::kRedoButton);
     if (!undo || !redo) return false;
     const bool ordinary = !BoundNativePoseHistory(&app) && NativeHistory(&app) == &history;
-    const auto* model = ordinary && !app.CameraMode() &&
-        app.SelectedModelSlot() < kModelSlotCount ? mdl::Mdl(app.SelectedModel()) : nullptr;
-    const bool canUndo = ordinary ? history.NextMatchesCurrentTimeline(false) || (model && model->undoDirty)
-                                  : history.UndoCount() != 0;
-    const bool canRedo = ordinary ? history.NextMatchesCurrentTimeline(true) || (model && model->redoDirty)
-                                  : history.RedoCount() != 0;
+    const bool canUndo = ordinary ? NextOrdinaryRoute(app, history, false) != OrdinaryRoute::None : history.UndoCount() != 0;
+    const bool canRedo = ordinary ? NextOrdinaryRoute(app, history, true) != OrdinaryRoute::None : history.RedoCount() != 0;
     EnableWindow(undo, canUndo);
     EnableWindow(redo, canRedo);
     return true;
 }
+
+MmsResult CheckOrdinarySharedTraversal(MMDApp& app, const SharedHistory& history, bool redo) noexcept {
+    if (NextOrdinaryRoute(app, history, redo) == OrdinaryRoute::Shared) return MMS_OK;
+    return (redo ? history.RedoCount() : history.UndoCount()) ? MMS_E_CONFLICT : MMS_E_NOT_FOUND;
 }
 
 bool RefreshTimelineHistoryButtons(MMDApp& app) noexcept {
     const auto* bound = BoundNativePoseHistory(&app);
     const auto* history = bound ? bound : NativeHistory(&app);
-    if (!history || !SetHistoryButtons(app, *history)) return false;
+    if (!history) return false;
     if (!bound) negative_frames::RefreshControls(&app);
-    return true;
+    return SetHistoryButtons(app, *history);
 }
 
 void RefreshTimelineKeyUi(MMDApp& app) {
@@ -246,7 +384,7 @@ bool TryBoundHistoryCommand(MMDApp* app, bool redo) noexcept {
     auto* history = BoundNativePoseHistory(app);
     if (!history) return false;
     CancelBoundModelOutlineGesture(*app);
-    const bool keysChanged = RefreshesTimelineKeys(history->NextLabel(redo));
+    const bool keysChanged = RefreshesTimelineKeys(history->NextKind(redo));
     if (RunBoundObjectHistory(*app, *history, redo) == MMS_OK && keysChanged)
         Boundary([&] { RefreshTimelineKeyUi(*app); return MMS_OK; });
     return true;
@@ -254,46 +392,33 @@ bool TryBoundHistoryCommand(MMDApp* app, bool redo) noexcept {
 bool TryOrdinaryLegacySceneHistory(MMDApp* app, bool redo) noexcept {
     if (!app || BoundNativePoseHistory(app)) return false;
     auto* history = NativeHistory(app);
-    const auto* label = history ? history->NextLabel(redo) : nullptr;
-    if (!label) return false;
-    if (*label == kAccessoryObjectDeletionHistoryLabel || *label == kAccessoryObjectImportHistoryLabel ||
-        *label == kModelObjectDeletionHistoryLabel || *label == kModelObjectImportHistoryLabel)
-        return RunBoundObjectHistory(*app, *history, redo) != MMS_E_CONFLICT;
-    const bool modelFrameLine = *label == kInsertModelFrameLineHistoryLabel || *label == kDeleteModelFrameLineHistoryLabel;
-    const bool globalFrameLine = *label == kInsertGlobalFrameLineHistoryLabel || *label == kDeleteGlobalFrameLineHistoryLabel;
-    const bool modelTimeline = modelFrameLine || *label == kModelMotionBakeHistoryLabel || *label == kBoneMotionRangeHistoryLabel || *label == kMorphMotionRangeHistoryLabel ||
-        *label == kModelKeyDeletionHistoryLabel || *label == kMorphRegistrationHistoryLabel || *label == kAllMorphRegistrationHistoryLabel ||
-        *label == kVsqMorphImportHistoryLabel || *label == kForcePasteBoneHistoryLabel || *label == kForcePasteMorphHistoryLabel ||
-        *label == kMoveModelTimelineHistoryLabel || *label == kBonePoseBatchHistoryLabel || *label == kBonePoseHistoryLabel;
-    const bool environmentMotion = *label == kEnvironmentMotionRangeHistoryLabel;
-    const bool globalTimeline = globalFrameLine || *label == kGlobalKeyDeletionHistoryLabel || *label == kCameraMotionRangeHistoryLabel ||
-        environmentMotion || *label == kAccessoryMotionRangeHistoryLabel || *label == kAccessoryCurveHistoryLabel ||
-        *label == kAccessoryPositiveCurveHistoryLabel || *label == kAccessoryTailCurveHistoryLabel ||
-        *label == kCameraCurveHistoryLabel ||
-        *label == kPositiveCameraCurveHistoryLabel || *label == kForcePasteAccessoryHistoryLabel ||
-        *label == kMoveGlobalTimelineHistoryLabel;
-    const bool boneBatch = *label == kBoneMotionBatchHistoryLabel;
-    const bool meshCache = *label == kProjectMeshCacheHistoryLabel;
-    const bool accessoryParent = *label == kAccessoryParentModelHistoryLabel ||
-        *label == kAccessoryParentBoneHistoryLabel || *label == kAccessoryAttachmentHistoryLabel;
-    const bool keysChanged = RefreshesTimelineKeys(label);
-    const bool belongs = boneBatch || meshCache || accessoryParent || (app->CameraMode() ?
-        *label == kLegacyLightingHistoryLabel || *label == kLegacyCameraHistoryLabel || globalTimeline :
-        *label == kLegacyBoneHistoryLabel || modelTimeline);
-    if (!belongs) return false;
-    const auto result = Boundary([&] { return history->History(redo); });
-    if ((boneBatch || meshCache || accessoryParent || modelTimeline || globalTimeline) && result != MMS_OK)
-        runtime_log::Trace("SHARED_HISTORY %s %s result=%d frame=%d", label->c_str(),
-            redo ? "redo" : "undo", result, app->CurrentFrame());
-    if ((boneBatch || accessoryParent || modelTimeline || globalTimeline) && result == MMS_E_CONFLICT) return false;
-    if (result == MMS_OK) {
-        PublishBoundHistoryEffects(*app, *history, history->LastPublicationEffects(),
-            history->LastPublicationRequiresPhysicsReset());
-        if (environmentMotion || globalFrameLine) RefreshBoundGlobalReadout(*app);
-        if (accessoryParent) RefreshBoundAccessoryParentReadout(*app);
-        if (modelFrameLine || globalFrameLine) RefreshFrameLineViews(app);
-        if (keysChanged) Boundary([&] { RefreshTimelineKeyUi(*app); return MMS_OK; });
+    if (!history) return false;
+    switch (NextOrdinaryRoute(*app, *history, redo)) {
+    case OrdinaryRoute::None: return true;
+    case OrdinaryRoute::ModelRing: return false;
+    case OrdinaryRoute::Negative:
+        negative_frames::Command(app, redo ? 401 : 400, true);
+        RefreshTimelineHistoryButtons(*app);
+        return true;
+    case OrdinaryRoute::Shared: break;
     }
+    const auto kind = history->NextKind(redo);
+    if (kind == HistoryKind::SceneObject) {
+        RunBoundObjectHistory(*app, *history, redo);
+        return true;
+    }
+    const auto result = Boundary([&] { return history->History(redo); });
+    if (result != MMS_OK) {
+        runtime_log::Trace("SHARED_HISTORY kind=%u %s result=%d frame=%d", unsigned(kind),
+            redo ? "redo" : "undo", result, app->CurrentFrame());
+        return true;
+    }
+    PublishBoundHistoryEffects(*app, *history, history->LastPublicationEffects(),
+        history->LastPublicationRequiresPhysicsReset());
+    if (kind == HistoryKind::Environment || kind == HistoryKind::GlobalFrameLine) RefreshBoundGlobalReadout(*app);
+    if (kind == HistoryKind::AccessoryParent) RefreshBoundAccessoryParentReadout(*app);
+    if (kind == HistoryKind::ModelFrameLine || kind == HistoryKind::GlobalFrameLine) RefreshFrameLineViews(app);
+    if (RefreshesTimelineKeys(kind)) Boundary([&] { RefreshTimelineKeyUi(*app); return MMS_OK; });
     return true;
 }
 }

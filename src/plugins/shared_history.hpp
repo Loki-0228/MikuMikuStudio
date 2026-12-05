@@ -2,6 +2,7 @@
 #include "edit_store.hpp"
 #include <list>
 #include <array>
+#include <string_view>
 
 namespace mikumikustudio::plugins {
 // Internal effect bits for one successful history publication. They name the
@@ -52,6 +53,9 @@ public:
     virtual MmsResult PrepareInitial(SharedHistory&, bool, std::unique_ptr<PreparedHistoryChange>& out) { return Prepare(true, out); }
     // Ordinary timeline records may only be traversed from their owning selection and cursor.
     virtual bool MatchesCurrentTimeline() const noexcept { return true; }
+    // A blocked multi-model transaction cannot be crossed by an older edit
+    // from a model that already reached its anchor. -1 is the negative timeline.
+    virtual bool AllowsLegacyTraversal(int) const noexcept { return true; }
     virtual uint64_t RetainedBytes() const noexcept = 0;
     // Metadata-only participants may opt out. Unknown native and plugin
     // changes retain the conservative physics invalidation policy.
@@ -77,9 +81,22 @@ public:
     virtual void Reset() noexcept = 0;
 };
 
-// One journal for native and plugin changes. The application supplies its
-// scene-mutation gate. It must route ALL editing paths here before exposing
-// mms.edit; creating a separate instance for plugins is not supported.
+enum class HistoryKind {
+    BoundOnly, PluginState, PluginMotion, SceneObject, Scene, Model, Global, ModelKeys, GlobalKeys,
+    ModelFrameLine, GlobalFrameLine, Environment, AccessoryParent
+};
+// The producer chooses the ordinary window route. User-visible names are display data.
+struct NativeHistoryAction {
+    std::string_view text;
+    HistoryKind kind;
+    constexpr NativeHistoryAction(const char* name, HistoryKind source = HistoryKind::BoundOnly) noexcept
+        : text(name), kind(source) {}
+    constexpr NativeHistoryAction(std::string_view name) noexcept : text(name), kind(HistoryKind::BoundOnly) {}
+    NativeHistoryAction(const std::string& name) noexcept : NativeHistoryAction(std::string_view(name)) {}
+    friend bool operator==(const std::string& name, NativeHistoryAction action) noexcept { return name == action.text; }
+};
+
+// One journal for native and plugin changes, protected by the application scene-mutation gate.
 class SharedHistory final : public EditHost {
 public:
     enum class RecordingMode { AllOperations, ExplicitOnly };
@@ -122,7 +139,7 @@ private:
     uint64_t nativeEpoch_ = 1;
     MmsResult Ready() const;
     MmsResult ReserveNode(std::shared_ptr<const EditRecord>, std::shared_ptr<HistoryChange>,
-                         std::unique_ptr<Publication>&, bool record = true, BudgetExceeded* = nullptr);
+                         std::unique_ptr<Publication>&, HistoryKind, bool record = true, BudgetExceeded* = nullptr);
     void Publish(Publication&) noexcept;
     void NotifyPublication() noexcept;
     void DiscardRedo() noexcept;
@@ -165,13 +182,15 @@ public:
     MmsResult Configure(RecordingMode, size_t entries, uint64_t bytes,
         const std::function<MmsResult()>& persist = {});
     MmsResult Reserve(std::shared_ptr<const EditRecord>, std::unique_ptr<EditPublication>&) override;
+    MmsResult ReservePlugin(std::shared_ptr<const EditRecord>, std::shared_ptr<HistoryChange>,
+                            std::unique_ptr<EditPublication>&);
     MmsResult History(bool redo) override;
     void AttachStore(EditStore*) override;
     void DetachStore(EditStore*) noexcept override;
     void Poison() noexcept override { poisoned_ = true; }
     // Prepare a native operation before changing live state. Cancellation is
     // destruction. Commit rechecks revision and source state, then consumes it.
-    MmsResult PrepareNative(std::string label, std::shared_ptr<HistoryChange>,
+    MmsResult PrepareNative(NativeHistoryAction action, std::shared_ptr<HistoryChange>,
                             std::unique_ptr<NativeTransaction>&, NativeIntent = NativeIntent::ExplicitCommit,
                             BudgetExceeded* = nullptr);
     MmsResult CommitNative(std::unique_ptr<NativeTransaction>);
@@ -181,7 +200,7 @@ public:
     // state using an inverse candidate. Commit only records it, without replay.
     // On any failure the caller must restore its captured state BEFORE dropping
     // the token. Token destruction cancels the reservation, not the live edit.
-    MmsResult ReserveAppliedNative(std::string label, uint64_t maximumNativeBytes,
+    MmsResult ReserveAppliedNative(NativeHistoryAction action, uint64_t maximumNativeBytes,
                                   std::unique_ptr<AppliedTransaction>&, NativeIntent = NativeIntent::ExplicitCommit,
                                   BudgetExceeded* = nullptr);
     MmsResult PrepareAppliedNative(AppliedTransaction&, std::shared_ptr<HistoryChange>);
@@ -199,6 +218,8 @@ public:
     size_t RedoCount() const noexcept { return redo_.size(); }
     uint64_t RetainedBytes() const noexcept { return bytes_; }
     const std::string* NextLabel(bool redo) const noexcept;
+    HistoryKind NextKind(bool redo) const noexcept;
+    bool NextAllowsLegacyTraversal(bool redo, int modelSlot) const noexcept;
     bool NextMatchesCurrentTimeline(bool redo) const noexcept;
     // Describes the last successful publication, including undo and redo.
     bool LastPublicationRequiresPhysicsReset() const noexcept { return lastPhysicsReset_; }

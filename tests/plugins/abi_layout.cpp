@@ -214,8 +214,11 @@ static_assert(sizeof(MmsSceneEditApiV1) == 72 && offsetof(MmsSceneEditApiV1, rem
     "unified scene edit 1.0 layout");
 static_assert(sizeof(MmsAccessoryMeshSampleQueryV1) == 48 && sizeof(MmsAccessoryMeshFrameInfoV1) == 232 &&
     offsetof(MmsAccessoryMeshFrameInfoV1, placement) == 64);
-static_assert(sizeof(MmsEditApiV1) == 104 && offsetof(MmsEditApiV1, stageBoneMotionBatch) == 88 &&
-    offsetof(MmsEditApiV1, stageSignedBoneMotionBatch) == 96, "unified edit 1.0 layout");
+static_assert(sizeof(MmsEditApiV1) == 112 && offsetof(MmsEditApiV1, stageBoneMotionBatch) == 88 &&
+    offsetof(MmsEditApiV1, stageSignedBoneMotionBatch) == 96 && offsetof(MmsEditApiV1, stageMotionBatch) == 104, "unified edit 1.0 layout");
+static_assert(sizeof(MmsMotionBatchV1) == 56 && offsetof(MmsMotionBatchV1, bones) == 8 &&
+    offsetof(MmsMotionBatchV1, morphs) == 32 && sizeof(MmsMorphMotionBatchModelV1) == 48 &&
+    offsetof(MmsMorphMotionBatchModelV1, range) == 8, "mixed native motion batch layout");
 static_assert(offsetof(MmsObjectV1, world) == 72 && sizeof(MmsObjectV1) == 168, "scene object layout");
 static_assert(offsetof(MmsBoneV1, local) == 72 && sizeof(MmsBoneV1) == 336, "scene bone layout");
 static_assert(sizeof(MmsVertexV1) == 128 && offsetof(MmsVertexV1, sourceVertex) == 104, "vertex layout");

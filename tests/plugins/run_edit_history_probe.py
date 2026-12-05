@@ -10,10 +10,15 @@ import sys
 from run_geometry_probe import pmd, pmx, accessory
 
 binary, plugin, output = [Path(value).resolve() for value in sys.argv[1:4]]
-case = sys.argv[4] if len(sys.argv) == 5 else "--edit-history-only"
+case = sys.argv[4] if len(sys.argv) >= 5 else "--edit-history-only"
+private = sys.argv[5:] == ["--private-desktop"]
+if sys.argv[5:] and not private:
+    raise ValueError("unknown desktop option")
+if private and case not in ("--ordinary-legacy-undo-wrap-only", "--ordinary-plugin-undo-order-only"):
+    raise ValueError("this sidebar case does not accept isolated desktop arguments")
 if case not in ("--edit-history-only", "--curve-motion-only", "--motion-transaction-only", "--morph-motion-transaction-only",
                 "--all-morph-registration-only", "--force-paste-only", "--ordinary-force-paste-only",
-                "--ordinary-legacy-undo-wrap-only", "--ordinary-timeline-drag-only", "--ordinary-model-timeline-drag-only",
+                "--ordinary-legacy-undo-wrap-only", "--ordinary-plugin-undo-order-only", "--ordinary-timeline-drag-only", "--ordinary-model-timeline-drag-only",
                 "--ordinary-cross-zero-light-only", "--ordinary-cross-zero-environment-only", "--ordinary-cross-zero-camera-only",
                 "--ordinary-model-frame-lines-only", "--ordinary-global-frame-lines-only",
                 "--vsq-history-only"):
@@ -69,10 +74,21 @@ for kind, filename in (("pmx", "MikuMikuDance.exe"), ("pmd", "自定义名称.ex
     startup = subprocess.STARTUPINFO()
     startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
     startup.wShowWindow = 0
-    with (root / "result.log").open("w", encoding="utf-8") as log:
-        result = subprocess.run([str(root / filename), case], cwd=root, env=env,
-                                startupinfo=startup, stdout=log, stderr=subprocess.STDOUT, timeout=120)
+    entry = {"kind": kind, "name": filename}
+    if private:
+        from private_ui_desktop import gui_test_host, private_desktop
+        with private_desktop() as desktop:
+            command = [str(root / filename), case, "--test-ui=isolated", "--test-desktop=" + desktop]
+            with gui_test_host(command, root, desktop, env, root / "result.log", allow_windowless_exit=True) as proc:
+                entry.update(pid=proc.pid, desktop=desktop, exitCode=proc.wait(300), exitCodeSource="GetExitCodeProcess")
+    else:
+        with (root / "result.log").open("w", encoding="utf-8") as log:
+            result = subprocess.run([str(root / filename), case], cwd=root, env=env,
+                                    startupinfo=startup, stdout=log, stderr=subprocess.STDOUT, timeout=300)
+        entry["exitCode"] = result.returncode
     print(kind, (root / "result.log").read_text(encoding="utf-8", errors="replace"))
-    report["cases"].append({"kind": kind, "name": filename, "exitCode": result.returncode})
+    report["cases"].append(entry)
+    if private and entry["exitCode"]:
+        break
 (output / "report.json").write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
 sys.exit(any(case["exitCode"] for case in report["cases"]))

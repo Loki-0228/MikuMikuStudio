@@ -118,6 +118,8 @@ void RotationReset(MMDApp* app, plugins::SharedHistory& history, int (*value)())
 #include "camera_projection_host_checks.inc"
 #include "shadow_parameter_host_checks.inc"
 void MixedModelDeletion(MMDApp* app, plugins::SharedHistory& history) {
+    app->CameraMode() = 0;
+    app->SetSelectedModelSlot(0);
     auto& model = *mdl::Mdl(app->ModelSlot(0));
     Check(model.boneCount && model.morphCount && model.boneCount < mdl::BoneKeyCapacity(model.boneKeys) &&
           model.morphCount < mdl::MorphKeyCapacity(model.morphKeys) && mdl::KeyPoolCapacity(model.displayKeys) > 1,
@@ -163,9 +165,19 @@ void MixedModelDeletion(MMDApp* app, plugins::SharedHistory& history) {
     };
     auto beforeRead = reads;
     SendMessageW(app->MainWindow(), WM_COMMAND, 423, 0);
-    Check(history.UndoCount() == 1 && !bone.frame && !morph.frame && !display.frame &&
+    const bool deletionPublished = history.UndoCount() == 1 && !bone.frame && !morph.frame && !display.frame &&
           !model.boneKeys[0].next && !model.morphKeys[0].next && !model.displayKeys[0].next &&
-          model.morphs[0].value == .25f && model.loadComplete == 1,
+          model.morphs[0].value == .25f && model.loadComplete == 1;
+    if (!deletionPublished) {
+        std::fprintf(stderr, "DIAG mixed model deletion undo=%zu redo=%zu cameraMode=%d selectedModelSlot=%u currentFrame=%d "
+                     "bone.frame=%u morph.frame=%u display.frame=%u boneKeys[0].next=%u morphKeys[0].next=%u displayKeys[0].next=%u "
+                     "morphs[0].value=%.9g loadComplete=%u bone.allocated=%u morph.allocated=%u display.allocated=%u\n",
+                     history.UndoCount(), history.RedoCount(), int(app->CameraMode()), unsigned(app->SelectedModelSlot()), int(app->CurrentFrame()),
+                     unsigned(bone.frame), unsigned(morph.frame), unsigned(display.frame), unsigned(model.boneKeys[0].next),
+                     unsigned(model.morphKeys[0].next), unsigned(model.displayKeys[0].next), double(model.morphs[0].value),
+                     unsigned(model.loadComplete), unsigned(bone.allocated), unsigned(morph.allocated), unsigned(display.allocated));
+    }
+    Check(deletionPublished,
           "actual delete button atomically publishes bone morph display keys and current derived state");
     refreshed(beforeRead, .25f); beforeRead = reads;
     app->CameraMode() = 1;
@@ -514,6 +526,7 @@ void MotionTransaction(MMDApp& app, plugins::SharedHistory& history, int (*value
     Menu(&app, prepare);
     Menu(&app, L"Edit probe commit-pending"); FlushObjectUi(&app);
     Check(present() && history.UndoCount() == 1, "one publication commits both signed keys and plugin state");
+    Check(history.NextKind(false) == plugins::HistoryKind::PluginMotion, "joined motion and serializer state retain native motion provenance");
     if (morph) {
         app.CurrentFrame() = -4;
         SeekModelFrame(app.ModelSlot(0), -4, app.PlaybackPhysicsMode());
@@ -678,16 +691,32 @@ void AllMorphRegistration(MMDApp& app, plugins::SharedHistory& history, int (*pl
 #include "vsq_history_host_checks.inc"
 enum class Case {
     All, CurveMotion, MotionTransaction, MorphMotionTransaction, AllMorphRegistration, ForcePaste,
-    OrdinaryForcePaste, LegacyUndoWrap, OrdinaryTimelineDrag, OrdinaryModelTimelineDrag, OrdinaryCrossZeroLight, OrdinaryCrossZeroEnvironment,
+    OrdinaryForcePaste, LegacyUndoWrap, PluginUndoOrder, OrdinaryTimelineDrag, OrdinaryModelTimelineDrag, OrdinaryCrossZeroLight, OrdinaryCrossZeroEnvironment,
     OrdinaryCrossZeroCamera, OrdinaryModelFrameLines, OrdinaryGlobalFrameLines, Vsq
 };
+static void DrainQueuedMessages() {
+    constexpr unsigned limit = 20'000;
+    MSG message{};
+    unsigned dispatched = 0;
+    while (dispatched < limit && PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
+        if (message.message == WM_QUIT)
+            Check(false, "edit-history host stays alive between independent suites");
+        TranslateMessage(&message);
+        DispatchMessageW(&message);
+        ++dispatched;
+    }
+    std::printf("TRACE edit-history suite boundary dispatched=%u\n", dispatched);
+    if (dispatched == limit)
+        Check(!PeekMessageW(&message, nullptr, 0, 0, PM_NOREMOVE), "edit-history message queue drains within its safety limit");
+}
+
 void Run(MMDApp* app, Case mode = Case::All) {
     using namespace plugins;
     const auto initial = GetModuleHandleW(L"manager_edit_probe.dll");
     Check(initial != nullptr, "normal startup loads the edit probe DLL");
     auto initialFlags = reinterpret_cast<uint64_t(*)()>(GetProcAddress(initial, "GetProbeFlags"));
-    Check(initialFlags && (initialFlags() & 2) && !(initialFlags() & 1),
-          "ordinary host keeps mms.edit unavailable");
+    Check(initialFlags && (initialFlags() & 3) == 1 && !BoundNativePoseHistory(app),
+          "ordinary host negotiates mms.edit without binding the migration fixture");
     wchar_t path[32768]{};
     Check(GetEnvironmentVariableW(L"MMS_SCENE_TEST_MODEL", path, 32768) > 0, "edit host model fixture supplied");
     LoadModelFile(app, path, false);
@@ -717,11 +746,12 @@ void Run(MMDApp* app, Case mode = Case::All) {
     app->CameraMode() = 0; app->SelectedModelSlot() = 0; model.selectedBone = 0;
     std::memset(model.boneSelection, 0, model.boneCount); model.boneSelection[0] = 1;
     model.boneTable[0].trans[1] = 4.f; model.bonePhysicsState[0] = 1;
-    if (mode == Case::OrdinaryForcePaste || mode == Case::LegacyUndoWrap) {
+    if (mode == Case::OrdinaryForcePaste || mode == Case::LegacyUndoWrap || mode == Case::PluginUndoOrder) {
         auto* history = NativeHistory(app);
         Check(history && !BoundNativePoseHistory(app) && !history->UndoCount(),
             "ordinary initialization keeps the local fallback and a fresh common journal");
-        if (mode == Case::LegacyUndoWrap) OrdinaryLegacyUndoOrder(*app, *history);
+        if (mode == Case::PluginUndoOrder) OrdinaryPluginOrder(*app, *history);
+        else if (mode == Case::LegacyUndoWrap) OrdinaryLegacyUndoOrder(*app, *history);
         else ForcePasteHistory(*app, *history, nullptr);
         return;
     }
@@ -756,32 +786,55 @@ void Run(MMDApp* app, Case mode = Case::All) {
         curve_motion_import_host_checks::Run(app,*history);
         return;
     }
-    system_settings_host_checks::Run(app,*history,value);
-    frame_line_host_checks::Run(app,*history,value);
-    frame_line_curve_host_checks::Run(app,*history,value);
-    key_paste_host_checks::Run(app,*history,value);
-    morph_paste_host_checks::Run(app,*history,value);
-    display_paste_host_checks::Run(app,*history,value);
-    global_paste_host_checks::Run(app,*history,value);
-    global_key_delete_host_checks::Run(app,*history,value);
-    model_paste_host_checks::Run(app,*history,value);
-    vmd_global_host_checks::Run(app,*history,value);
-    camera_crash_vmd_host_checks::Run(app,*history,value);
-    vmd_accessory_host_checks::Run(app,*history,value);
-    vmd_model_host_checks::Run(app,*history,value);
-    vmd_model_scale_host_checks::Run(app,*history,value);
-    viewport_history_host_checks::Run(app,*history,value);
-    model_viewport_host_checks::Run(app,*history,value);
-    camera_hud_host_checks::Run(app,*history);
-    accessory_hud_host_checks::Run(app,*history,value);
-    model_hud_host_checks::Run(app,*history,value);
-    numpad_view_host_checks::Run(app,*history,value);
-    curve_motion_import_host_checks::Run(app,*history);
-    native_camera_sampling_host_checks::Run(app,*history,value);
-    camera_follow_host_checks::Run(app,*history,value);
-    sparse_registration_host_checks::Run(app,*history,value);
-    bone_curve_sync_host_checks::Run(app,*history,value);
-    vmd_model_curves_host_checks::Run(app,*history,value);
+    // Return to the message loop only after a suite has restored its fixture.
+    const auto runSuite = [&](auto suite, const auto&... args) {
+        suite(app, *history, args...);
+        DrainQueuedMessages();
+    };
+    runSuite(system_settings_host_checks::Run, value);
+    runSuite(frame_line_host_checks::Run, value);
+    {
+        // The frame-line fixture changes focus to slot 1 while camera/light keys are undone.
+        const auto* primary = app->ModelSlot(0);
+        Check(primary && !app->ModelSlot(1) && !history->UndoCount() && !history->RedoCount(),
+            "mapped frame-line fixture starts with a single model and empty history");
+        MmsObjectRef secondary{};
+        Check(ImportModelFromPlugin(*app, path, secondary) == MMS_OK && app->ModelSlot(0) == primary &&
+            app->ModelSlot(1) && app->ModelSlot(1) != primary, "load a distinct model in the mapped Undo target slot");
+        plugins::Refresh(app);
+        Check(!NativeObjectUiPending(app) && history->Reset() == MMS_OK, "clear the fixture import before testing frame-line history");
+        history->Collect();
+        frame_line_curve_host_checks::Run(app,*history,value);
+        Check(RemoveModelFromPlugin(*app, secondary) == MMS_OK && app->ModelSlot(0) == primary && !app->ModelSlot(1),
+            "retire only the mapped Undo target model");
+        plugins::Refresh(app);
+        Check(!NativeObjectUiPending(app) && history->Reset() == MMS_OK, "restore an empty journal after removing the target fixture");
+        history->Collect();
+    }
+    DrainQueuedMessages();
+    runSuite(key_paste_host_checks::Run, value);
+    runSuite(morph_paste_host_checks::Run, value);
+    runSuite(display_paste_host_checks::Run, value);
+    runSuite(global_paste_host_checks::Run, value);
+    runSuite(global_key_delete_host_checks::Run, value);
+    runSuite(model_paste_host_checks::Run, value);
+    runSuite(vmd_global_host_checks::Run, value);
+    runSuite(camera_crash_vmd_host_checks::Run, value);
+    runSuite(vmd_accessory_host_checks::Run, value);
+    runSuite(vmd_model_host_checks::Run, value);
+    runSuite(vmd_model_scale_host_checks::Run, value);
+    runSuite(viewport_history_host_checks::Run, value);
+    runSuite(model_viewport_host_checks::Run, value);
+    runSuite(camera_hud_host_checks::Run);
+    runSuite(accessory_hud_host_checks::Run, value);
+    runSuite(model_hud_host_checks::Run, value);
+    runSuite(numpad_view_host_checks::Run, value);
+    runSuite(curve_motion_import_host_checks::Run);
+    runSuite(native_camera_sampling_host_checks::Run, value);
+    runSuite(camera_follow_host_checks::Run, value);
+    runSuite(sparse_registration_host_checks::Run, value);
+    runSuite(bone_curve_sync_host_checks::Run, value);
+    runSuite(vmd_model_curves_host_checks::Run, value);
     {
         auto extra=RetainSceneObject(*app,MMS_OBJECT_ACCESSORY,1);
         auto removal=extra->CaptureRemoval();std::unique_ptr<SharedHistory::NativeTransaction> token;
@@ -800,31 +853,31 @@ void Run(MMDApp* app, Case mode = Case::All) {
         const bool same = snapshot.sceneRevision == revision; api.release(api.context, snapshot.handle);
         Check(same, "scene revision equals the journal revision after mixed edits");
     };
-    MixedModelDeletion(app, *history);
-    RotationReset(app, *history, value);
-    NumericPose(app, *history, value);
-    CameraRotationReset(app, *history, value);
-    CameraNumericPose(app, *history, value);
-    CameraAxisPose(app, *history, value);
-    CameraTextPose(app, *history, value);
-    LightTextPose(app, *history, value);
-    light_slider_host_checks::Run(app, *history, value);
-    FovTextPose(app, *history, value);
-    fov_slider_host_checks::Run(app, *history, value);
-    CameraProjectionMode(app, *history, value);
-    AccessoryTextPose(app, *history, value);
-    AccessoryFlagParameters(app, *history, value);
-    ShadowParameters(app, *history, value);
-    MorphTextPose(app, *history, value);
-    morph_slider_host_checks::Run(app, *history, value);
-    GridDisplayCommands(app, *history, value);
-    ProjectedShadowFlags(app, *history, value);
-    vpd_import_host_checks::Run(app, *history, value);
-    shadow_ambient_host_checks::Run(app, *history, value);
-    ShadowRangeSlider(app, *history, value);
-    MixedModelRange(app, *history);
-    ModelInterpolation(app, *history);
-    ObjectMenuDeletion(app, *history, api, path, accessoryPath);
+    runSuite(MixedModelDeletion);
+    runSuite(RotationReset, value);
+    runSuite(NumericPose, value);
+    runSuite(CameraRotationReset, value);
+    runSuite(CameraNumericPose, value);
+    runSuite(CameraAxisPose, value);
+    runSuite(CameraTextPose, value);
+    runSuite(LightTextPose, value);
+    runSuite(light_slider_host_checks::Run, value);
+    runSuite(FovTextPose, value);
+    runSuite(fov_slider_host_checks::Run, value);
+    runSuite(CameraProjectionMode, value);
+    runSuite(AccessoryTextPose, value);
+    runSuite(AccessoryFlagParameters, value);
+    runSuite(ShadowParameters, value);
+    runSuite(MorphTextPose, value);
+    runSuite(morph_slider_host_checks::Run, value);
+    runSuite(GridDisplayCommands, value);
+    runSuite(ProjectedShadowFlags, value);
+    runSuite(vpd_import_host_checks::Run, value);
+    runSuite(shadow_ambient_host_checks::Run, value);
+    runSuite(ShadowRangeSlider, value);
+    runSuite(MixedModelRange);
+    runSuite(ModelInterpolation);
+    runSuite(ObjectMenuDeletion, api, path, accessoryPath);
     revisionMatches(); app->SceneModified() = 0;
     app->PlaybackActive() = 1; Menu(app, L"Edit probe once"); app->PlaybackActive() = 0;
     app->FrameStepPlayback() = 1; Menu(app, L"Edit probe once"); app->FrameStepPlayback() = 0;

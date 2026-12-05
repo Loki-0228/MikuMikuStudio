@@ -68,11 +68,16 @@ struct ModelBoneMotionRange {
     int first, last;
     std::vector<BoneMotionRangeTrack> tracks;
 };
+struct ModelMorphMotionRange {
+    unsigned slot;
+    int first, last;
+    std::vector<MorphMotionRangeTrack> tracks;
+};
 MmsResult PlanModelMotionBake(MMDApp&, unsigned slot, int first, int last,
     const std::vector<BoneMotionRangeTrack>&,const ModelPasteSource& switches,
     std::shared_ptr<HistoryChange>&) noexcept;
 MmsResult PlanModelBoneMotionBatch(MMDApp&, SharedHistory&, const std::vector<ModelBoneMotionRange>&,
-    std::shared_ptr<HistoryChange>&) noexcept;
+    std::shared_ptr<HistoryChange>&, const std::vector<ModelMorphMotionRange>& morphs = {}) noexcept;
 // Finds redundant interior keys without writing live selection marks. The
 // detached selection, authoring and all three key families publish together.
 MmsResult PlanUnusedModelKeyDeletion(MMDApp&, unsigned modelSlot, bool automaticInterpolation,

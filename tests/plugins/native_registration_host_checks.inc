@@ -343,7 +343,7 @@ void Run(MMDApp* app) {
     using namespace plugins;
     const auto initial = GetModuleHandleW(L"manager_edit_probe.dll");
     const auto initialFlags = reinterpret_cast<std::uint64_t(*)()>(GetProcAddress(initial, "GetProbeFlags"));
-    Check(initial && initialFlags && (initialFlags() & 2) && !(initialFlags() & 1), "ordinary registration host keeps mms.edit unavailable");
+    Check(initial && initialFlags && (initialFlags() & 3) == 1, "ordinary registration host negotiates mms.edit");
     wchar_t path[256]{};
     Check(GetEnvironmentVariableW(L"MMS_SCENE_TEST_MODEL", path, 256), "registration model path supplied");
     LoadModelFile(app, path, false); LoadModelFile(app, path, false);

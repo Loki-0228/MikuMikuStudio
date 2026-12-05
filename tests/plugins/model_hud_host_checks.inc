@@ -87,10 +87,13 @@ void Build(MMDApp& app,int operation){app.CameraMode()=0;app.SelectedModelSlot()
     app.EditMode()=operation==23?ViewportEditMode::Scale:ViewportEditMode::Bone;app.state.coordinateSystem=1;app.ViewportInputActive()=1;
     app.CurrentFrame()=7;app.LeftMouseButtonState()=0;app.ViewToolDragOperation()=ViewportToolAction::None;app.InteractionDragMode()=ViewportDragMode::None;
     app.ShiftModifierState()=app.CtrlModifierState()=0;app.state.a06B5=app.state.mouseJumped=0;app.BoneBoxSelectionActive()=0;
-    app.SceneModified()=app.RecordedFrameCountByte1()=app.PhysicsResetPending()=0;app.ViewportRect()=FrameOverlayRect(&app);
+    app.SceneModified()=app.RecordedFrameCountByte1()=app.PhysicsResetPending()=0;
+    app.ViewportRect()=FrameLayoutPresentationRect(&app);
+    app.ViewportRect()=FrameOverlayRect(&app);
+    Check(!IsRectEmpty(&app.ViewportRect()),"model HUD has a nonempty overlay for the selected window");
     plugins::RefreshBoundPoseReadout(app);}
 POINT Hit(MMDApp& app,int operation){const auto hud=viewport_tool_layout::Make(FrameOverlayRect(&app),FrameOverlayScale(&app),viewport_corner_settings::Current());
-    POINT point{LONG(hud.x-110.f*hud.scale),LONG(hud.y-(operation==12?65.f:25.f)*hud.scale)};
+    POINT point{LONG(hud.x-110.f*hud.scale),LONG(operation==12?hud.y-65.f*hud.scale:hud.ScaleY(25.f))};
     app.MouseX()=point.x;app.MouseY()=point.y;Check(ViewportToolAtPointForTest(&app)==operation,"real displayed model move-X/scale-X HUD hits the original imported bone target");return point;}
 POINT Press(MMDApp& app,HWND owner,int operation){const auto hit=Hit(app,operation);MoveCursor(owner,hit);SendMessageW(owner,WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(hit.x,hit.y));
     const auto point=ClientCursor(owner);const auto view=app.ViewportRect();Check(plugins::ModelHudGestureActive(app)&&GetCapture()==owner&&

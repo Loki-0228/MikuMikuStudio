@@ -1,6 +1,7 @@
 EXPORTS
     MMSPluginGetApi
     GetProbeValue
+    GetProbeHistoryResult
     GetProbeFlags
     GetProbeCancels
     GetProbePending

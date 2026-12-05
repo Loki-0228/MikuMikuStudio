@@ -22,7 +22,7 @@ public:
     NativePoseScope& operator=(const NativePoseScope&) = delete;
     // An ordinary batch supplies the budget receipt to guard the model's legacy
     // cursor and publish without retaining an undo node if the byte limit is hit.
-    MmsResult Begin(MMDApp&, SharedHistory&, unsigned modelSlot, std::string_view label,
+    MmsResult Begin(MMDApp&, SharedHistory&, unsigned modelSlot, NativeHistoryAction label,
         SharedHistory::NativeIntent = SharedHistory::NativeIntent::Adjustment,
         SharedHistory::BudgetExceeded* ordinaryBudget = nullptr) noexcept;
     MmsResult BeginBoneCommand(MMDApp&, SharedHistory&, std::string_view boundLabel) noexcept;

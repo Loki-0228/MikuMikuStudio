@@ -62,7 +62,7 @@ bool ReadNumber(HWND dialog, int id, double& value) noexcept {
     return !*end;
 }
 MmsResult CommitKeyChange(MMDApp& app, SharedHistory& history,
-    std::shared_ptr<HistoryChange> change, const char* label, bool morphs = false, bool physicsReset = true) {
+    std::shared_ptr<HistoryChange> change, NativeHistoryAction label, bool morphs = false, bool physicsReset = true) {
     if (!change) return MMS_OK;
     std::unique_ptr<SharedHistory::NativeTransaction> transaction;
     if (auto result = history.PrepareNative(label, std::move(change), transaction)) return result;
@@ -85,7 +85,7 @@ bool TryRegister(MMDApp* app, Registration kind, unsigned lane = 0) noexcept {
     Boundary([&]() -> MmsResult {
         const auto slot = app->SelectedModelSlot();
         std::shared_ptr<HistoryChange> change;
-        const char* label = "Register display key";
+        NativeHistoryAction label = "Register display key";
         MmsResult result = MMS_E_ARGUMENT;
         switch (kind) {
         case Registration::Morph: {

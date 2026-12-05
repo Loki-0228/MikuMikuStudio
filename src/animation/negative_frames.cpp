@@ -1616,6 +1616,14 @@ std::uint64_t LegacyHistoryCursor(const MMDApp& app) noexcept {
     const auto found = states.find(&app);
     return found == states.end() ? 0 : found->second.legacyCursor;
 }
+bool CanTraverseLegacyHistory(MMDApp& app, bool redo) noexcept {
+    const auto found = states.find(&app);
+    if (found == states.end()) return false;
+    const auto& from = redo ? found->second.redo : found->second.undo;
+    if (from.empty() || (app.CurrentFrame() >= 0 && !from.back().drag)) return false;
+    const auto* model = app.CameraMode() ? nullptr : app.SelectedModel();
+    return model == from.back().model && (!model || legacy_undo::Matches(*mdl::Mdl(model), from.back().nativeCursor));
+}
 void DiscardLegacyRedo(const MMDApp& app) noexcept {
     const auto found = states.find(&app);
     if (found != states.end()) found->second.redo.clear();
@@ -3469,6 +3477,12 @@ void RefreshControls(MMDApp* app) {
     if(selected){EnableWindow(GetDlgItem(window,420),TRUE);EnableWindow(GetDlgItem(window,423),TRUE);}
     if(pasted)EnableWindow(GetDlgItem(window,421),TRUE);
     if(history) {
+#if !MMD_ORIGINAL_PROFILE
+        if (auto* journal = plugins::NativeHistory(app); journal && !plugins::BoundNativePoseHistory(app)) {
+            plugins::SetHistoryButtons(*app, *journal);
+            return;
+        }
+#endif
         if(undo)EnableWindow(GetDlgItem(window,400),TRUE);
         if(redo)EnableWindow(GetDlgItem(window,401),TRUE);
     }

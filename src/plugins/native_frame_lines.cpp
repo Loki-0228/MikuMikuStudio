@@ -406,7 +406,7 @@ bool TryTimelineFrameLineCommand(MMDApp* app, unsigned command, int& affected) n
         }
 
         const int modelSlot = global ? -1 : int(slot);
-        const char* label = insert ? "Insert frame line" : "Delete frame line";
+        NativeHistoryAction label = insert ? "Insert frame line" : "Delete frame line";
         if (!bound) {
             if (auto status = GuardOrdinaryTimelineChange(*app, *history, modelSlot, change)) return status;
             if (global) label = insert ? kInsertGlobalFrameLineHistoryLabel : kDeleteGlobalFrameLineHistoryLabel;

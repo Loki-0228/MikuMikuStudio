@@ -75,7 +75,7 @@ cmake --build build/hello --config Release
 
 只读属性和原生面板工厂可以通过 `RegistrationBundle` 注册。快照、值和 anchor 租约仍调用原 C API 获取及释放；本批没有增加租约类。原生窗口及 view context 的创建、重建和销毁规则继续遵循 [SDK 参考](README.md)。
 
-可写属性的[底层暂存接口](property-stage.md)及[声明式 INPUT 和便利封装](input.md)已在受控编辑宿主中接入。普通宿主的 INPUT 为只读，便利 SDK 不启用 `mms.edit`。DOCK、时间线内部和状态栏挂载、复杂动画和新视口服务仍未开放。刷新种类按目标的 `supportedKinds` 检查，见[刷新 SDK](cpp-refresh.md)。`updateElement` 保留底层 handle，但可能更新 generation 并重建 view；不能将其当成无副作用的重绘请求。
+可写属性的[底层暂存接口](property-stage.md)及[声明式 INPUT 和便利封装](input.md)可在普通完整配置使用。宿主根据当前来源和属性暂存能力决定 INPUT 是否可写。DOCK、时间线内部和状态栏挂载、复杂动画和新视口服务仍未开放。刷新种类按目标的 `supportedKinds` 检查，见[刷新 SDK](cpp-refresh.md)。`updateElement` 保留底层 handle，但可能更新 generation 并重建 view；不能将其当成无副作用的重绘请求。
 
 ## 工具栏命令溢出
 
@@ -102,6 +102,6 @@ spec.button.hints = &hints;
 
 此扩展不增加函数表版本，也没有独立的溢出能力查询。取得 `mms.ui.layout` 1.0 不代表旧宿主接受数值 `3`；检查 `Register`、`SetDefaultHints` 或底层 `stageHints` 的结果。返回 `MMS_E_UNSUPPORTED` 时，由插件明确注册受支持的菜单位置，或报告不支持。`CommandUi` 不会静默回退；注册失败后的清理规则不变。
 
-实现状态：**本机已验证**（完整配置 21／21、原始兼容配置 18／18、ABI 契约重复 6／6）。验收证据见 [UI 框架记录](../../docs/records/abi-ui-framework-2026-10-19.md)。INPUT 自身不进入命令溢出菜单；属性扩展行也不支持该溢出策略。DOCK、通用菜单内容提供者和普通 `mms.edit` 仍未开放。
+实现状态：**本机已验证**（完整配置 21／21、原始兼容配置 18／18、ABI 契约重复 6／6）。验收证据见 [UI 框架记录](../../docs/records/abi-ui-framework-2026-10-19.md)。INPUT 自身不进入命令溢出菜单；属性扩展行也不支持该溢出策略。DOCK 与通用菜单内容提供者仍未开放。
 
 Win7 SP1 x64、CPU 基础路径和 AMD 继续作为发布约束。当前构建与本机测试不替代 Win7 和 AMD 真机验收。

@@ -102,7 +102,7 @@ void NativePoseScope::PublishBoneCommand(MMDApp& app, SharedHistory& history, Hi
         background_save::SetStatus(&app, background_save::Status::BonePoseUndoBudgetExceeded);
     }
 }
-MmsResult NativePoseScope::Begin(MMDApp& app,SharedHistory& history,unsigned slot,std::string_view label,
+MmsResult NativePoseScope::Begin(MMDApp& app,SharedHistory& history,unsigned slot,NativeHistoryAction label,
     SharedHistory::NativeIntent intent, SharedHistory::BudgetExceeded* ordinaryBudget) noexcept {
     if (ordinaryBudget) *ordinaryBudget = {};
     if(impl_)return MMS_E_BUSY;
@@ -123,9 +123,9 @@ MmsResult NativePoseScope::Begin(MMDApp& app,SharedHistory& history,unsigned slo
         const auto payload=next->capture.MaximumRetainedBytes();
         const auto own = next->journalChange->RetainedBytes();
         if(payload>UINT64_MAX-own)return MMS_E_MEMORY;
-        auto result = history.ReserveAppliedNative(std::string(label), payload + own, next->transaction, intent, ordinaryBudget);
+        auto result = history.ReserveAppliedNative(label, payload + own, next->transaction, intent, ordinaryBudget);
         if (result == MMS_E_MEMORY && ordinaryBudget && ordinaryBudget->limitBytes) {
-            result = history.ReserveAppliedNative(std::string(label), payload + own, next->transaction,
+            result = history.ReserveAppliedNative(label, payload + own, next->transaction,
                 SharedHistory::NativeIntent::UnrecordedEdit);
         }
         if (result) return result;

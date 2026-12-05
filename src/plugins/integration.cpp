@@ -131,10 +131,15 @@ public:
     MmsResult Enter() override { return target_.Enter(); }
     void Leave() noexcept override { target_.Leave(); }
     MmsResult Reserve(std::shared_ptr<const EditRecord> record, std::unique_ptr<EditPublication>& publication) override {
+        if (!BoundNativePoseHistory(&app_))
+            return ReserveOrdinaryPluginHistory(app_, target_, std::move(record), publication);
         return target_.Reserve(std::move(record), publication);
     }
     MmsResult History(bool redo) override {
         if (!manager || !manager->CanInvokeEdit()) return MMS_E_BUSY;
+        if (!BoundNativePoseHistory(&app_)) {
+            if (const auto result = CheckOrdinarySharedTraversal(app_, target_, redo)) return result;
+        }
         return RunBoundObjectHistory(app_, target_, redo, true);
     }
     void Poison() noexcept override { target_.Poison(); }
@@ -1080,28 +1085,19 @@ static void InitializeRuntime(MMDApp* app, bool migrationTest) {
                 }
             }
         });
-        if (migrationTest) {
-            historyCommandHost = std::make_unique<HistoryCommandHost>(*app, *history);
-            if (manager->AttachEditHost(*historyCommandHost) != MMS_OK) throw std::runtime_error("attach common edit history");
+        historyCommandHost = std::make_unique<HistoryCommandHost>(*app, *history);
+        if (manager->AttachEditHost(*historyCommandHost) != MMS_OK) throw std::runtime_error("attach common edit history");
+        if (migrationTest)
             migrationBinding = std::make_unique<NativePoseTestBinding>(*app, *history);
-            manager->SetEditPublished([app] {
-                if (closing || owner != app || !history) return;
-                // Exactly this publication's frozen mask decides the project
-                // scalars. A renderer-only traversal must leave a saved scene
-                // clean; physics invalidation stays an independent fact.
-                const auto effects = history->LastPublicationEffects();
-                if (HasHistoryEffect(effects, HistoryEffects::ProjectData)) {
-                    app->SceneModified() = 1; app->RecordedFrameCountByte1() = 1;
-                }
-                if (history->LastPublicationRequiresPhysicsReset()) app->PhysicsResetPending() = 1;
-                // The deferred controls and readouts consume the accumulated mask
-                // at the host's normal safe point.
-                ++historyUiGeneration;
-                pendingEffects = pendingEffects | effects;
-                historyUiPending = true;
-                PostMessageW(app->MainWindow(), kRefresh, 0, 0);
-            });
-        }
+        manager->SetEditPublished([app] {
+            if (closing || owner != app || !history) return;
+            const auto effects = history->LastPublicationEffects();
+            if (HasHistoryEffect(effects, HistoryEffects::ProjectData)) {
+                app->SceneModified() = 1; app->RecordedFrameCountByte1() = 1;
+            }
+            if (history->LastPublicationRequiresPhysicsReset()) app->PhysicsResetPending() = 1;
+            RequestBoundHistoryUiRefresh(app, effects);
+        });
 #endif
         ui = std::make_unique<NativeUi>(manager->Ui(), app->MainWindow(), LogMessage);
         ui->SetCommandStateChanged([app](uint64_t revision) {

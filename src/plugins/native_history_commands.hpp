@@ -4,40 +4,44 @@
 #include "shared_history.hpp"
 namespace mikumikustudio { class MMDApp; }
 namespace mikumikustudio::plugins {
-inline constexpr char kBoneMotionRangeHistoryLabel[] = "Plugin bone motion range";
-inline constexpr char kModelMotionBakeHistoryLabel[] = "Bake model motion";
-inline constexpr char kBoneMotionBatchHistoryLabel[] = "Plugin multi-model bone motion";
-inline constexpr char kBonePoseBatchHistoryLabel[] = "Edit selected bones";
-inline constexpr char kBonePoseHistoryLabel[] = "Edit bone pose";
-inline constexpr char kProjectMeshCacheHistoryLabel[] = "Publish project mesh cache";
-inline constexpr char kCameraMotionRangeHistoryLabel[] = "Plugin camera motion range";
-inline constexpr char kEnvironmentMotionRangeHistoryLabel[] = "Plugin environment motion range";
-inline constexpr char kAccessoryMotionRangeHistoryLabel[] = "Plugin accessory motion range";
-inline constexpr char kAccessoryCurveHistoryLabel[] = "Plugin negative accessory curves";
-inline constexpr char kAccessoryPositiveCurveHistoryLabel[] = "Plugin nonnegative accessory curves";
-inline constexpr char kAccessoryTailCurveHistoryLabel[] = "Plugin accessory curves to frame zero";
-inline constexpr char kCameraCurveHistoryLabel[] = "Edit negative camera curves";
-inline constexpr char kPositiveCameraCurveHistoryLabel[] = "Edit nonnegative camera curves";
-inline constexpr char kMorphMotionRangeHistoryLabel[] = "Plugin morph motion range";
-inline constexpr char kModelKeyDeletionHistoryLabel[] = "Delete selected model keys";
-inline constexpr char kGlobalKeyDeletionHistoryLabel[] = "Delete selected camera and accessory keys";
-inline constexpr char kMoveModelTimelineHistoryLabel[] = "Move model timeline keys";
-inline constexpr char kMoveGlobalTimelineHistoryLabel[] = "Move camera and accessory timeline keys";
-inline constexpr char kInsertModelFrameLineHistoryLabel[] = "Insert model timeline frame";
-inline constexpr char kDeleteModelFrameLineHistoryLabel[] = "Delete model timeline frame";
-inline constexpr char kInsertGlobalFrameLineHistoryLabel[] = "Insert camera and light timeline frame";
-inline constexpr char kDeleteGlobalFrameLineHistoryLabel[] = "Delete camera and light timeline frame";
-inline constexpr char kMorphRegistrationHistoryLabel[] = "Register morph key";
-inline constexpr char kAllMorphRegistrationHistoryLabel[] = "Register all morph keys";
-inline constexpr char kVsqMorphImportHistoryLabel[] = "Import VSQ lip sync";
-inline constexpr char kForcePasteBoneHistoryLabel[] = "Force paste bone keys";
-inline constexpr char kForcePasteMorphHistoryLabel[] = "Force paste morph keys";
-inline constexpr char kForcePasteAccessoryHistoryLabel[] = "Force paste accessory keys";
+inline constexpr NativeHistoryAction kBoneMotionRangeHistoryLabel{"Plugin bone motion range", HistoryKind::Model};
+inline constexpr NativeHistoryAction kModelMotionBakeHistoryLabel{"Bake model motion", HistoryKind::Model};
+inline constexpr NativeHistoryAction kBoneMotionBatchHistoryLabel{"Plugin multi-model bone motion", HistoryKind::Scene};
+inline constexpr NativeHistoryAction kBonePoseBatchHistoryLabel{"Edit selected bones", HistoryKind::Model};
+inline constexpr NativeHistoryAction kBonePoseHistoryLabel{"Edit bone pose", HistoryKind::Model};
+inline constexpr NativeHistoryAction kProjectMeshCacheHistoryLabel{"Publish project mesh cache", HistoryKind::Scene};
+inline constexpr NativeHistoryAction kCameraMotionRangeHistoryLabel{"Plugin camera motion range", HistoryKind::Global};
+inline constexpr NativeHistoryAction kEnvironmentMotionRangeHistoryLabel{"Plugin environment motion range", HistoryKind::Environment};
+inline constexpr NativeHistoryAction kAccessoryMotionRangeHistoryLabel{"Plugin accessory motion range", HistoryKind::Global};
+inline constexpr NativeHistoryAction kAccessoryCurveHistoryLabel{"Plugin negative accessory curves", HistoryKind::Global};
+inline constexpr NativeHistoryAction kAccessoryPositiveCurveHistoryLabel{"Plugin nonnegative accessory curves", HistoryKind::Global};
+inline constexpr NativeHistoryAction kAccessoryTailCurveHistoryLabel{"Plugin accessory curves to frame zero", HistoryKind::Global};
+inline constexpr NativeHistoryAction kCameraCurveHistoryLabel{"Edit negative camera curves", HistoryKind::Global};
+inline constexpr NativeHistoryAction kPositiveCameraCurveHistoryLabel{"Edit nonnegative camera curves", HistoryKind::Global};
+inline constexpr NativeHistoryAction kMorphMotionRangeHistoryLabel{"Plugin morph motion range", HistoryKind::Model};
+inline constexpr NativeHistoryAction kModelKeyDeletionHistoryLabel{"Delete selected model keys", HistoryKind::ModelKeys};
+inline constexpr NativeHistoryAction kGlobalKeyDeletionHistoryLabel{"Delete selected camera and accessory keys", HistoryKind::GlobalKeys};
+inline constexpr NativeHistoryAction kMoveModelTimelineHistoryLabel{"Move model timeline keys", HistoryKind::Model};
+inline constexpr NativeHistoryAction kMoveGlobalTimelineHistoryLabel{"Move camera and accessory timeline keys", HistoryKind::Global};
+inline constexpr NativeHistoryAction kInsertModelFrameLineHistoryLabel{"Insert model timeline frame", HistoryKind::ModelFrameLine};
+inline constexpr NativeHistoryAction kDeleteModelFrameLineHistoryLabel{"Delete model timeline frame", HistoryKind::ModelFrameLine};
+inline constexpr NativeHistoryAction kInsertGlobalFrameLineHistoryLabel{"Insert camera and light timeline frame", HistoryKind::GlobalFrameLine};
+inline constexpr NativeHistoryAction kDeleteGlobalFrameLineHistoryLabel{"Delete camera and light timeline frame", HistoryKind::GlobalFrameLine};
+inline constexpr NativeHistoryAction kMorphRegistrationHistoryLabel{"Register morph key", HistoryKind::ModelKeys};
+inline constexpr NativeHistoryAction kAllMorphRegistrationHistoryLabel{"Register all morph keys", HistoryKind::ModelKeys};
+inline constexpr NativeHistoryAction kVsqMorphImportHistoryLabel{"Import VSQ lip sync", HistoryKind::Model};
+inline constexpr NativeHistoryAction kForcePasteBoneHistoryLabel{"Force paste bone keys", HistoryKind::Model};
+inline constexpr NativeHistoryAction kForcePasteMorphHistoryLabel{"Force paste morph keys", HistoryKind::Model};
+inline constexpr NativeHistoryAction kForcePasteAccessoryHistoryLabel{"Force paste accessory keys", HistoryKind::Global};
+MmsResult CheckOrdinarySharedTraversal(MMDApp&, const SharedHistory&, bool redo) noexcept;
+MmsResult ReserveOrdinaryPluginHistory(MMDApp&, SharedHistory&, std::shared_ptr<const EditRecord>,
+    std::unique_ptr<EditPublication>&) noexcept;
 // modelSlot == -1 selects the camera/accessory timeline.
 MmsResult GuardOrdinaryTimelineChange(MMDApp&, SharedHistory&, int modelSlot,
     std::shared_ptr<HistoryChange>&) noexcept;
 void DiscardOrdinaryTimelineRedo(MMDApp&, int modelSlot) noexcept;
 void RefreshBoundPoseReadout(MMDApp&) noexcept;
+bool SetHistoryButtons(MMDApp&, const SharedHistory&) noexcept;
 bool RefreshTimelineHistoryButtons(MMDApp&) noexcept;
 void RefreshTimelineKeyUi(MMDApp&);
 // Only after a successful, nonempty edit and after its token has been released.

@@ -72,7 +72,10 @@ void Build(MMDApp& a,unsigned slot){
     a.CameraMode()=1;a.SelectedAccessorySlot()=std::uint8_t(slot);a.state.coordinateSystem=2;a.EditMode()=ViewportEditMode::Camera;a.ViewportInputActive()=1;
     a.LeftMouseButtonState()=0;a.InteractionDragMode()=ViewportDragMode::None;a.ViewToolDragOperation()=ViewportToolAction::None;
     a.ShiftModifierState()=a.CtrlModifierState()=0;a.state.a06B5=0;a.state.mouseJumped=0;a.BoneBoxSelectionActive()=0;
-    a.CurrentFrame()=7;a.SceneModified()=a.RecordedFrameCountByte1()=a.PhysicsResetPending()=0;a.ViewportRect()=FrameOverlayRect(&a);
+    a.CurrentFrame()=7;a.SceneModified()=a.RecordedFrameCountByte1()=a.PhysicsResetPending()=0;
+    a.ViewportRect()=FrameLayoutPresentationRect(&a);
+    a.ViewportRect()=FrameOverlayRect(&a);
+    Check(!IsRectEmpty(&a.ViewportRect()),"accessory HUD has a nonempty overlay for the selected window");
     plugins::RefreshBoundPoseReadout(a);plugins::RefreshBoundGlobalReadout(a);
 }
 POINT Press(MMDApp& a,HWND owner,int operation){

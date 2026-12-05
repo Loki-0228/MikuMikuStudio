@@ -1813,6 +1813,20 @@ struct Manager::Impl {
                     });
                 };
             }
+            if (evaluations && evaluations->SupportsMotionBatch()) {
+                api.stageMotionBatch = [](void* context, MmsHandle transaction, const MmsMotionBatchV1* request) {
+                    return Boundary([&]() -> MmsResult {
+                        if (!context) return MMS_E_ARGUMENT;
+                        auto& instance = *static_cast<Instance*>(context);
+                        auto& host = *instance.host;
+                        return host.EditCall(instance, [&](auto&) {
+                            return host.edits->StageNative(instance.edit, transaction, [&](auto& change) {
+                                return host.evaluations->StageCombinedMotion(instance.evaluation, request, change);
+                            });
+                        });
+                    });
+                };
+            }
             if (evaluations && evaluations->SupportsBoneMotionBatch()) {
                 api.stageBoneMotionBatch = &StageMotionBatch<false>;
                 api.stageSignedBoneMotionBatch = &StageMotionBatch<true>;

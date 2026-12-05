@@ -10,6 +10,7 @@ struct SharedHistory::Node {
     // Frozen while the node is prepared; publication and traversal never
     // query HistoryChange::Effects again.
     HistoryEffects effects = HistoryEffects::All;
+    HistoryKind kind;
 };
 struct SharedHistory::Publication final : EditPublication {
     SharedHistory& owner;
@@ -196,7 +197,7 @@ MmsResult SharedHistory::Configure(RecordingMode mode,size_t entries,uint64_t by
     return MMS_OK;
 }
 MmsResult SharedHistory::ReserveNode(std::shared_ptr<const EditRecord> record,
-    std::shared_ptr<HistoryChange> native, std::unique_ptr<Publication>& out, bool retain, BudgetExceeded* budget) {
+    std::shared_ptr<HistoryChange> native, std::unique_ptr<Publication>& out, HistoryKind kind, bool retain, BudgetExceeded* budget) {
     if (!entered_) return MMS_E_BUSY;
     if (!record || (!native && record->before.empty())) return MMS_E_ARGUMENT;
     const auto pluginBytes = RecordBytes(*record);
@@ -213,7 +214,7 @@ MmsResult SharedHistory::ReserveNode(std::shared_ptr<const EditRecord> record,
     const auto effects = FrozenEffects(*copy, native.get());
     auto publication = std::make_unique<Publication>(*this);
     publication->record=retain;
-    publication->node.push_back(std::make_shared<Node>(Node{std::move(copy), std::move(native), pluginBytes, pluginBytes, effects}));
+    publication->node.push_back(std::make_shared<Node>(Node{std::move(copy), std::move(native), pluginBytes, pluginBytes, effects, kind}));
     if (const auto& change = publication->node.front()->native) {
         if (auto r = change->PrepareInitial(*this, retain, publication->candidate)) return r;
         if (!publication->candidate) return MMS_E_FAILED;
@@ -230,11 +231,17 @@ MmsResult SharedHistory::ReserveNode(std::shared_ptr<const EditRecord> record,
 }
 MmsResult SharedHistory::Reserve(std::shared_ptr<const EditRecord> record,
     std::unique_ptr<EditPublication>& out) {
+    auto native = record ? record->native : nullptr;
+    return ReservePlugin(std::move(record), std::move(native), out);
+}
+MmsResult SharedHistory::ReservePlugin(std::shared_ptr<const EditRecord> record, std::shared_ptr<HistoryChange> native,
+    std::unique_ptr<EditPublication>& out) {
     if (auto r = Ready()) return r;
     return Boundary([&] {
         std::unique_ptr<Publication> candidate;
-        auto native = record ? record->native : nullptr;
-        auto result = ReserveNode(std::move(record), std::move(native), candidate);
+        // Classify the original edit. The replay guard can also wrap a serializer-only transaction.
+        const auto kind = record && record->native ? HistoryKind::PluginMotion : HistoryKind::PluginState;
+        auto result = ReserveNode(std::move(record), std::move(native), candidate, kind);
         if (!result) out = std::move(candidate);
         return result;
     });
@@ -333,7 +340,7 @@ void SharedHistory::InvalidatePending() noexcept {
         transaction->publication_.reset();
     }
 }
-MmsResult SharedHistory::PrepareNative(std::string label, std::shared_ptr<HistoryChange> change,
+MmsResult SharedHistory::PrepareNative(NativeHistoryAction action, std::shared_ptr<HistoryChange> change,
     std::unique_ptr<NativeTransaction>& out, NativeIntent intent, BudgetExceeded* budget) {
     if (budget) *budget = {};
     if (intent != NativeIntent::ExplicitCommit && intent != NativeIntent::Adjustment &&
@@ -344,11 +351,11 @@ MmsResult SharedHistory::PrepareNative(std::string label, std::shared_ptr<Histor
     Unlock unlock{*this};
     return Boundary([&]() -> MmsResult {
         if (!change) return MMS_E_ARGUMENT;
-        auto record = std::make_shared<EditRecord>(); record->label = std::move(label);
+        auto record = std::make_shared<EditRecord>(); record->label = action.text;
         std::unique_ptr<Publication> publication;
         const bool retain = intent == NativeIntent::ExplicitCommit ||
             (intent == NativeIntent::Adjustment && recordingMode_ == RecordingMode::AllOperations);
-        if (auto r = ReserveNode(std::move(record), change, publication, retain, budget)) return r;
+        if (auto r = ReserveNode(std::move(record), change, publication, action.kind, retain, budget)) return r;
         publication->unrecordedEdit = intent == NativeIntent::UnrecordedEdit;
         out.reset(new NativeTransaction(*this, std::move(publication)));
         return MMS_OK;
@@ -383,7 +390,7 @@ SharedHistory::AppliedTransaction::~AppliedTransaction() {
     Release();
     if (owner_) { owner_->applied_ = nullptr; owner_->Leave(); }
 }
-MmsResult SharedHistory::ReserveAppliedNative(std::string label, uint64_t maximumNativeBytes,
+MmsResult SharedHistory::ReserveAppliedNative(NativeHistoryAction action, uint64_t maximumNativeBytes,
     std::unique_ptr<AppliedTransaction>& out, NativeIntent intent, BudgetExceeded* budget) {
     if (budget) *budget = {};
     if (intent != NativeIntent::ExplicitCommit && intent != NativeIntent::Adjustment &&
@@ -393,7 +400,7 @@ MmsResult SharedHistory::ReserveAppliedNative(std::string label, uint64_t maximu
     if (auto r = Enter()) return r;
     const auto result = Boundary([&]() -> MmsResult {
         if (out) return MMS_E_ARGUMENT;
-        auto record = std::make_shared<EditRecord>(); record->label = std::move(label);
+        auto record = std::make_shared<EditRecord>(); record->label = action.text;
         const auto bytes = RecordBytes(*record);
         const bool retain = intent == NativeIntent::ExplicitCommit ||
             (intent == NativeIntent::Adjustment && recordingMode_ == RecordingMode::AllOperations);
@@ -403,7 +410,7 @@ MmsResult SharedHistory::ReserveAppliedNative(std::string label, uint64_t maximu
         }
         // The no-native placeholder is not the final effects: PrepareAppliedNative
         // refreezes the mask when it accepts the actual native participant.
-        auto node = std::make_shared<Node>(Node{std::move(record), {}, bytes, bytes, HistoryEffects::All});
+        auto node = std::make_shared<Node>(Node{std::move(record), {}, bytes, bytes, HistoryEffects::All, action.kind});
         auto publication = std::make_unique<Publication>(*this);
         publication->record = retain;
         publication->unrecordedEdit = intent == NativeIntent::UnrecordedEdit;
@@ -513,6 +520,14 @@ void SharedHistory::Collect() noexcept {
 const std::string* SharedHistory::NextLabel(bool redo) const noexcept {
     const auto& nodes = redo ? redo_ : undo_;
     return nodes.empty() ? nullptr : &nodes.back()->plugins->label;
+}
+HistoryKind SharedHistory::NextKind(bool redo) const noexcept {
+    const auto& nodes = redo ? redo_ : undo_;
+    return nodes.empty() ? HistoryKind::BoundOnly : nodes.back()->kind;
+}
+bool SharedHistory::NextAllowsLegacyTraversal(bool redo, int modelSlot) const noexcept {
+    const auto& nodes = redo ? redo_ : undo_;
+    return nodes.empty() || !nodes.back()->native || nodes.back()->native->AllowsLegacyTraversal(modelSlot);
 }
 bool SharedHistory::NextMatchesCurrentTimeline(bool redo) const noexcept {
     if (Ready()) return false;

@@ -40,7 +40,21 @@ POINT ClientCursor(HWND owner){POINT point{};Check(GetCursorPos(&point)&&ScreenT
     "real HUD cursor sample converts screen coordinates to the owning main/detached client");return point;}
 void MoveCursor(HWND owner,POINT point){const auto expected=point;
     Check(ClientToScreen(owner,&point)&&SetCursorPos(point.x,point.y),"place the real OS cursor for a production centered HUD message");
-    const auto actual=ClientCursor(owner);Check(actual.x==expected.x&&actual.y==expected.y,"real OS cursor reaches the requested owner-client point without clipping");}
+    const auto actual=ClientCursor(owner);
+    if(actual.x!=expected.x||actual.y!=expected.y){
+        RECT ownerRect{},clipRect{};
+        GetWindowRect(owner,&ownerRect);
+        GetClipCursor(&clipRect);
+        using WindowDpi=UINT(WINAPI*)(HWND);
+        const auto windowDpi=reinterpret_cast<WindowDpi>(GetProcAddress(GetModuleHandleW(L"user32.dll"),"GetDpiForWindow"));
+        std::fprintf(stderr,"HUD cursor expected=(%ld,%ld) screen=(%ld,%ld) actual=(%ld,%ld) "
+            "ownerRect=(%ld,%ld,%ld,%ld) virtualScreen=(%d,%d,%d,%d) dpi=%u clipRect=(%ld,%ld,%ld,%ld)\n",
+            expected.x,expected.y,point.x,point.y,actual.x,actual.y,ownerRect.left,ownerRect.top,ownerRect.right,ownerRect.bottom,
+            GetSystemMetrics(SM_XVIRTUALSCREEN),GetSystemMetrics(SM_YVIRTUALSCREEN),
+            GetSystemMetrics(SM_CXVIRTUALSCREEN),GetSystemMetrics(SM_CYVIRTUALSCREEN),windowDpi?windowDpi(owner):0,
+            clipRect.left,clipRect.top,clipRect.right,clipRect.bottom);
+    }
+    Check(actual.x==expected.x&&actual.y==expected.y,"real OS cursor reaches the requested owner-client point without clipping");}
 POINT Hit(MMDApp& app,int operation){
     const auto hud=viewport_tool_layout::Make(FrameOverlayRect(&app),FrameOverlayScale(&app),viewport_corner_settings::Current());
     const int column=(operation-15)%3;const float x[]={110.f,70.f,30.f};
@@ -53,7 +67,10 @@ void Build(MMDApp& app){
     app.state.coordinateSystem=1;app.EditMode()=ViewportEditMode::Camera;app.ViewportInputActive()=1;
     app.LeftMouseButtonState()=0;app.ViewToolDragOperation()=ViewportToolAction::None;app.InteractionDragMode()=ViewportDragMode::None;
     app.ShiftModifierState()=app.CtrlModifierState()=0;app.state.a06B5=0;app.state.mouseJumped=0;
-    app.SelectGlobalTimelineTrack(GlobalTimelineTrack::Camera);app.ViewportRect()=FrameOverlayRect(&app);
+    app.SelectGlobalTimelineTrack(GlobalTimelineTrack::Camera);
+    app.ViewportRect()=FrameLayoutPresentationRect(&app);
+    app.ViewportRect()=FrameOverlayRect(&app);
+    Check(!IsRectEmpty(&app.ViewportRect()),"camera HUD has a nonempty overlay for the selected window");
 }
 void CheckPressed(MMDApp& app,HWND owner,int operation){
     const auto cursor=ClientCursor(owner);const auto& view=app.ViewportRect();
@@ -84,10 +101,21 @@ void Run(MMDApp* app,plugins::SharedHistory& history){
         const auto owner=windows.Select(detached);Build(*app);Write(*app,initial);
         Check(history.SetMode(mode)==MMS_OK,"configure actual main/detached HUD recording policy");
         const auto point=Hit(*app,operation);MoveCursor(owner,point);const auto before=Read(*app);
-        Check(PostMessageW(owner,WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(point.x,point.y))&&
-            PostMessageW(owner,WM_LBUTTONUP,0,MAKELPARAM(point.x,point.y)),"queue down and up at the same HUD point before production press warps the cursor");
+        const LPARAM position=MAKELPARAM(point.x,point.y);
+        SetLastError(ERROR_SUCCESS);
+        const BOOL downOk=PostMessageW(owner,WM_LBUTTONDOWN,MK_LBUTTON,position);
+        const DWORD downErr=GetLastError();
+        SetLastError(ERROR_SUCCESS);
+        const BOOL upOk=PostMessageW(owner,WM_LBUTTONUP,0,position);
+        const DWORD upErr=GetLastError();
+        if(!downOk||!upOk){
+            std::printf("HUD PostMessageW downOk=%d downErr=%lu upOk=%d upErr=%lu owner=%p IsWindow(owner)=%d\n",
+                downOk,downErr,upOk,upErr,static_cast<void*>(owner),IsWindow(owner));
+        }
+        Check(downOk&&upOk,"queue down and up at the same HUD point before production press warps the cursor");
         DispatchQueued(owner,WM_LBUTTONDOWN);CheckPressed(*app,owner,operation);
         DispatchQueued(owner,WM_LBUTTONUP);
+        if (const auto after=Read(*app); !Same(after,before)||history.UndoCount()||history.RedoCount()||plugins::CameraHudGestureActive(*app)||GetCapture()==owner||app->InteractionDragMode()!=ViewportDragMode::None||app->ViewToolDragOperation()!=ViewportToolAction::None) { POINT cursor{}; const bool valid=GetCursorPos(&cursor)&&ScreenToClient(owner,&cursor); std::fprintf(stderr,"HUD empty click operation=%d mode=%u detached=%d samePose=%d undo=%zu redo=%zu gestureActive=%d captureOwner=%d dragMode=%d toolOp=%d cursor=(%ld,%ld) cursorValid=%d",operation,unsigned(mode),int(detached),int(Same(after,before)),history.UndoCount(),history.RedoCount(),int(plugins::CameraHudGestureActive(*app)),int(GetCapture()==owner),int(app->InteractionDragMode()),int(app->ViewToolDragOperation()),cursor.x,cursor.y,int(valid)); for (const View* pose : {&before,&after}) { std::fprintf(stderr," %s=[",pose==&before?"before":"after"); for (const float value : pose->values) std::fprintf(stderr," %.9g",double(value)); std::fprintf(stderr," suppressed=%u perspective=%u parent=%d bone=%d]",unsigned(pose->suppressed),unsigned(pose->perspective),pose->parent,pose->bone); } std::fputc('\n',stderr); }
         Check(Same(Read(*app),before)&&!history.UndoCount()&&!history.RedoCount()&&!plugins::CameraHudGestureActive(*app)&&
             GetCapture()!=owner&&app->InteractionDragMode()==ViewportDragMode::None&&app->ViewToolDragOperation()==ViewportToolAction::None,
             "queued same-position click ignores pre-warp release coordinates and leaves a truly empty whole gesture");

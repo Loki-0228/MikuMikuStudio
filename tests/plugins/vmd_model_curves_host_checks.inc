@@ -199,7 +199,7 @@ void Run(MMDApp* app,plugins::SharedHistory& history,int(*value)()) {
         Check(bone_curve::ReadDetached(raw,int(bone),actualBone)&&Encode(actualBone)==Encode(expectedBone),"real loader preserves sparse nine-lane Free handles Euler winding and offset anchors exactly");
         auto expectedMorph=sourceMorph;
         for(auto& key:expectedMorph.keys)key.frame+=int(offset);
-        auto& first=expectedMorph.keys.front();first.inSlope=first.outSlope=0;first.inWeight=first.outWeight=1./3.;first.interpolation=ac::Interpolation::Linear;first.tangent=ac::Tangent::Free;
+        auto& first=expectedMorph.keys.front();first.inSlope=0;first.inWeight=1./3.;first.interpolation=ac::Interpolation::Linear;first.tangent=ac::Tangent::Free;
         // Merge keeps the destination root and any unrelated native keys. Use
         // raw pristine layers to locate the imported endpoint, then compare
         // its exact fields rather than replacing the whole target track.

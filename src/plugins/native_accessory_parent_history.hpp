@@ -8,9 +8,9 @@
 namespace mikumikustudio { class MMDApp; }
 namespace mikumikustudio::plugins {
 class SceneEditSourceProof;
-inline constexpr char kAccessoryParentModelHistoryLabel[] = "Accessory parent model";
-inline constexpr char kAccessoryParentBoneHistoryLabel[] = "Accessory parent bone";
-inline constexpr char kAccessoryAttachmentHistoryLabel[] = "Accessory attachment";
+inline constexpr NativeHistoryAction kAccessoryParentModelHistoryLabel{"Accessory parent model", HistoryKind::AccessoryParent};
+inline constexpr NativeHistoryAction kAccessoryParentBoneHistoryLabel{"Accessory parent bone", HistoryKind::AccessoryParent};
+inline constexpr NativeHistoryAction kAccessoryAttachmentHistoryLabel{"Accessory attachment", HistoryKind::AccessoryParent};
 enum class AccessoryAttachmentJournalRoute : std::uint8_t { None, Bound, Ordinary };
 struct AccessoryAttachmentValue {
     std::int32_t model = -1, bone = 0;

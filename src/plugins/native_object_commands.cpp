@@ -541,6 +541,10 @@ public:
           scene_(app.SceneGeneration()), epoch_(history.NativeEpoch()),
           signedCursor_(negative_frames::LegacyHistoryCursor(app)), membership_(std::move(membership)) {}
 
+    bool MatchesCurrentTimeline() const noexcept override {
+        return NativeHistory(&app_) == &history_ && app_.SceneGeneration() == scene_ &&
+            history_.NativeEpoch() == epoch_ && CurrentLegacyCursor();
+    }
     MmsResult CaptureModelCursors() {
         // The undo button may be used after changing edit modes. Compare the
         // active private model ring at replay to the same history boundary.
@@ -1186,11 +1190,7 @@ bool RefreshBoundHistoryUi(MMDApp& app, SharedHistory& history, HistoryEffects e
         Operation scope(app, Operation::Mode::Lightweight);
         const auto main = app.MainWindow();
         if (!main) return MMS_E_NOT_READY;
-        const auto undo = GetDlgItem(main, panel::kUndoButton);
-        const auto redo = GetDlgItem(main, panel::kRedoButton);
-        if (!undo || !redo) return MMS_E_NOT_READY;
-        EnableWindow(undo, history.UndoCount() != 0);
-        EnableWindow(redo, history.RedoCount() != 0);
+        if (!SetHistoryButtons(app, history)) return MMS_E_NOT_READY;
         if (HasHistoryEffect(effects, HistoryEffects::Viewport)) updates::RequestViewport(&app, false);
         return MMS_OK;
     }) == MMS_OK;

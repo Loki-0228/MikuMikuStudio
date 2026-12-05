@@ -26,6 +26,7 @@ struct GuardedChange final : HistoryChange, std::enable_shared_from_this<Guarded
     bool published = false;
     GuardedChange(std::shared_ptr<HistoryChange> c, const std::shared_ptr<PublicationPermit>& p)
         : inner(std::move(c)), permit(p) {}
+    bool MatchesCurrentTimeline() const noexcept override { return inner->MatchesCurrentTimeline(); }
     uint64_t OwnBytes() const noexcept { return sizeof(*this) + sizeof(PublicationPermit) + 8 * sizeof(void*); }
     struct Candidate final : PreparedHistoryChange {
         std::shared_ptr<GuardedChange> owner;
@@ -409,7 +410,7 @@ LegacySceneSession::Result LegacySceneSession::End(bool accept, bool handled) no
         if (!change) return MMS_OK;
         auto guarded = std::make_shared<GuardedChange>(std::move(change), s.permit);
         std::unique_ptr<SharedHistory::NativeTransaction> transaction;
-        const auto* label = "legacy scene callback";
+        NativeHistoryAction label = "legacy scene callback";
         if (s.ordinary) {
             if (!s.cameraMode) label = kLegacyBoneHistoryLabel;
             else if (cameraEdit == LegacyCameraModeEdit::Keys) label = kCameraMotionRangeHistoryLabel;

@@ -4,9 +4,9 @@
 
 namespace mikumikustudio { class MMDApp; }
 namespace mikumikustudio::plugins {
-inline constexpr char kLegacyLightingHistoryLabel[] = "Legacy plugin lighting";
-inline constexpr char kLegacyCameraHistoryLabel[] = "Legacy plugin camera pose";
-inline constexpr char kLegacyBoneHistoryLabel[] = "Legacy plugin bone pose";
+inline constexpr NativeHistoryAction kLegacyLightingHistoryLabel{"Legacy plugin lighting", HistoryKind::Global};
+inline constexpr NativeHistoryAction kLegacyCameraHistoryLabel{"Legacy plugin camera pose", HistoryKind::Global};
+inline constexpr NativeHistoryAction kLegacyBoneHistoryLabel{"Legacy plugin bone pose", HistoryKind::Model};
 enum class LegacyCameraModeEdit { Light, Pose, Keys };
 bool OrdinaryPluginSceneEditReady(MMDApp&, bool replay = false) noexcept;
 MmsResult PlanLegacyOrdinaryCameraModeEdit(MMDApp&, SharedHistory&,

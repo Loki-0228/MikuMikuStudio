@@ -99,23 +99,81 @@ struct Context {
         switch(family){case 0:return Find(app.CameraKeys(),frame);case 1:return Find(app.LightKeys(),frame);
             case 2:return Find(app.AccessoryKeys(0),frame);default:return Find(app.ShadowKeys(),frame);}
     }
-    Bytes Snapshot() const {
-        Bytes b;b.Pool(app.CameraKeys());b.Pool(app.LightKeys());b.Pool(app.ShadowKeys());b.Pool(app.GravityKeys());
-        for(int i=0;i<255;++i){b.Pool(app.AccessoryKeys(i));if(auto* object=app.AccessorySlot(i))b.Add(*object);}
-        for(int i=0;i<3;++i){b.Add(app.CameraPositionAxis(i));b.Add(app.CameraRotation()[i]);b.Add(app.LightDirection()[i]);b.Add(app.LightColor()[i]);}
-        b.Add(app.CameraDistance());b.Add(app.CameraFov());b.Add(app.CameraPerspective());b.Add(app.CameraParentModel());b.Add(app.CameraParentBone());
-        b.Add(app.ShadowMode());b.Add(app.ShadowDistance());b.Add(app.CurrentFrame());b.Add(app.LastRegisteredFrame());b.Add(app.SceneModified());
-        b.Add(app.PhysicsResetPending());b.Add(app.CameraTrackCursor());b.Add(app.LightTrackCursor());b.Add(app.ShadowTrackCursor());
-        b.Add(app.CameraTrackActive());b.Add(app.LightTrackActive());b.Add(app.ShadowTrackActive());
-        b.Add(View(app).values);for(int i=0;i<2;++i)b.Add(app.AccessorySlot(i)->rowSelected);
-        for(int id:{478,479,480,481,482,483,484,485,561}){const auto text=Text(app,id);b.Add(text.data(),text.size());const char z=0;b.Add(z);}
-        b.Add(history.UndoCount());b.Add(history.RedoCount());b.Add(Revision());Models(b);return b;
+    struct SnapshotData {
+        struct Section { std::string name; std::size_t start; std::string value; };
+        Bytes bytes;
+        std::vector<Section> sections;
+        void Mark(std::string name, std::string value = {}) {
+            sections.push_back({std::move(name), bytes.data.size(), std::move(value)});
+        }
+        template<class T> void Scalar(std::string name, T value) {
+            Mark(std::move(name), std::to_string(value));
+            bytes.Add(value);
+        }
+    };
+    SnapshotData Snapshot() const {
+        SnapshotData snap; auto& b = snap.bytes;
+        snap.Mark("CameraKeys"); b.Pool(app.CameraKeys());
+        snap.Mark("LightKeys"); b.Pool(app.LightKeys());
+        snap.Mark("ShadowKeys"); b.Pool(app.ShadowKeys());
+        snap.Mark("GravityKeys"); b.Pool(app.GravityKeys());
+        snap.Mark("AccessoryKeys"); for(int i=0;i<255;++i){b.Pool(app.AccessoryKeys(i));if(auto* object=app.AccessorySlot(i))b.Add(*object);}
+        for (int i=0; i<3; ++i) {
+            const auto axis = "[" + std::to_string(i) + "]";
+            snap.Scalar("CameraPosition" + axis, app.CameraPositionAxis(i));
+            snap.Scalar("CameraRotation" + axis, app.CameraRotation()[i]);
+            snap.Scalar("LightDirection" + axis, app.LightDirection()[i]);
+            snap.Scalar("LightColor" + axis, app.LightColor()[i]);
+        }
+        snap.Scalar("CameraDistance", app.CameraDistance());
+        snap.Scalar("CameraFov", app.CameraFov());
+        snap.Scalar("CameraPerspective", app.CameraPerspective());
+        snap.Scalar("CameraParentModel", app.CameraParentModel());
+        snap.Scalar("CameraParentBone", app.CameraParentBone());
+        snap.Scalar("ShadowMode", app.ShadowMode());
+        snap.Scalar("ShadowDistance", app.ShadowDistance());
+        snap.Scalar("CurrentFrame", app.CurrentFrame());
+        snap.Scalar("LastRegisteredFrame", app.LastRegisteredFrame());
+        snap.Scalar("SceneModified", static_cast<std::uint8_t>(app.SceneModified()));
+        snap.Scalar("PhysicsResetPending", app.PhysicsResetPending());
+        snap.Scalar("CameraTrackCursor", app.CameraTrackCursor());
+        snap.Scalar("LightTrackCursor", app.LightTrackCursor());
+        snap.Scalar("ShadowTrackCursor", app.ShadowTrackCursor());
+        snap.Scalar("CameraTrackActive", app.CameraTrackActive());
+        snap.Scalar("LightTrackActive", app.LightTrackActive());
+        snap.Scalar("ShadowTrackActive", app.ShadowTrackActive());
+        const char* viewFields[] = {"View.CameraMode", "View.SelectedModelSlot", "View.SelectedAccessorySlot",
+            "View.globalTrackSelected[0]", "View.globalTrackSelected[1]", "View.globalTrackSelected[2]", "View.globalTrackSelected[3]"};
+        const View view(app);
+        for (std::size_t i=0; i<view.values.size(); ++i) snap.Scalar(viewFields[i], view.values[i]);
+        for (int i=0; i<2; ++i)
+            snap.Scalar("Accessory[" + std::to_string(i) + "].rowSelected", app.AccessorySlot(i)->rowSelected);
+        for (int id : {478,479,480,481,482,483,484,485,561}) {
+            const auto text=Text(app,id);
+            snap.Mark("ControlText[" + std::to_string(id) + "]", text);
+            b.Add(text.c_str(), text.size()+1);
+        }
+        snap.Scalar("UndoCount", history.UndoCount());
+        snap.Scalar("RedoCount", history.RedoCount());
+        snap.Scalar("Revision", Revision());
+        snap.Mark("Models"); Models(b);
+        return snap;
     }
-    void Same(const Bytes& before,const char* message) const {
-        const auto after=Snapshot();if(before.data!=after.data){
-            std::size_t offset=0;while(offset<before.data.size()&&offset<after.data.size()&&before.data[offset]==after.data[offset])++offset;
-            std::printf("DIFF global snapshot offset=%zu before-size=%zu after-size=%zu\n",offset,before.data.size(),after.data.size());std::fflush(stdout);}
-        Check(before.data==after.data,message);
+    void Same(const SnapshotData& before,const char* message) const {
+        const auto after=Snapshot();if(before.bytes.data!=after.bytes.data){
+            std::size_t offset=0;while(offset<before.bytes.data.size()&&offset<after.bytes.data.size()&&before.bytes.data[offset]==after.bytes.data[offset])++offset;
+            std::size_t index=0;
+            while (index+1<before.sections.size() && before.sections[index+1].start<=offset) ++index;
+            const auto& field=before.sections[index];
+            const unsigned bv=offset<before.bytes.data.size()?before.bytes.data[offset]:0u;
+            const unsigned av=offset<after.bytes.data.size()?after.bytes.data[offset]:0u;
+            std::printf("DIFF global snapshot offset=%zu section=%s+%zu before-value='%s' after-value='%s' before-byte=0x%02X after-byte=0x%02X before-size=%zu after-size=%zu undo=%zu redo=%zu sceneMod=%u camMode=%u tracks=%u,%u,%u,%u\n",
+                offset,field.name.c_str(),offset-field.start,field.value.c_str(),after.sections[index].value.c_str(),bv,av,before.bytes.data.size(),after.bytes.data.size(),
+                history.UndoCount(),history.RedoCount(),unsigned(app.SceneModified()),unsigned(app.CameraMode()),
+                unsigned(app.state.globalTrackSelected[0]),unsigned(app.state.globalTrackSelected[1]),
+                unsigned(app.state.globalTrackSelected[2]),unsigned(app.state.globalTrackSelected[3]));
+            std::fflush(stdout);}
+        Check(before.bytes.data==after.bytes.data,message);
     }
     void Sample(unsigned family,const Channels& channels,int frame) const {
         std::array<double,12> live{};std::size_t count=0;
@@ -145,6 +203,13 @@ void OnlyMark(Context& c,unsigned family,unsigned slot) {
         case 2:selected=c.app.AccessoryKeys(0)[slot].selected!=0;break;default:selected=c.app.ShadowKeys()[slot].selected!=0;}
     Check(count==1&&selected,"registration and redo clear every global/accessory mark and select only the registered key");
 }
+constexpr std::array<int, 2> accessoryPoseFrames{1, 2};
+void SampleAccessoryAt(MMDApp& app, int frame) {
+    const auto playhead = app.CurrentFrame();
+    app.CurrentFrame() = frame;
+    ApplyAccessoryTrack(&app, 0);
+    app.CurrentFrame() = playhead;
+}
 void Input(Context& c,unsigned family,bool second=false) {
     auto& a=c.app;a.CameraMode()=1;a.SelectedAccessorySlot()=0;
     if(family==0){for(int i=0;i<3;++i){a.CameraPositionAxis(i)=float((second?7:3)+i);a.CameraRotation()[i]=float(.125*(i+1));}
@@ -154,7 +219,10 @@ void Input(Context& c,unsigned family,bool second=false) {
     else if(family==2){const std::array<const char*,7> first{"1.23456789","-12.34567","3.75","180.1259","-45.1259","90.12599","2.1256789"};
         const std::array<const char*,7> next{"2.5","-3.75","8.125","45","-90","180","1.5"};
         for(int i=0;i<7;++i)Text(a,478+i,(second?next:first)[i]);Text(a,485,"0.12345");
-        auto& object=*a.AccessorySlot(0);object.parentModel=1;object.parentBone=second?1:0;object.opacity=.625f;object.visible=1;object.shadowEnabled=1;}
+        SampleAccessoryAt(a, accessoryPoseFrames[second]);
+        auto& object=*a.AccessorySlot(0);
+        Check(object.parentModel==1 && object.parentBone==int(second), "native track supplies the accessory registration parent");
+        object.opacity=.625f;object.visible=1;object.shadowEnabled=1;}
     else {a.ShadowMode()=second?1:2;Text(a,561,second?"12000.9":"1234.9876");}
 }
 void RootInput(Context& c,unsigned family) {
@@ -163,7 +231,7 @@ void RootInput(Context& c,unsigned family) {
         a.CameraDistance()=k.distance;a.CameraFov()=float(k.fov);a.CameraPerspective()=k.perspective;a.CameraParentModel()=k.parentModel;a.CameraParentBone()=k.parentBone;
         CheckDlgButton(a.MainWindow(),panel::kPhysicsFrameCheckbox,BST_UNCHECKED);}
     else if(family==1){const auto& k=a.LightKeys()[0];std::memcpy(a.LightDirection(),k.direction,sizeof k.direction);std::memcpy(a.LightColor(),k.color,sizeof k.color);}
-    else if(family==2){const auto& k=a.AccessoryKeys(0)[0];auto& object=*a.AccessorySlot(0);object.parentModel=k.parentModel;object.parentBone=k.parentBone;
+    else if(family==2){const auto& k=a.AccessoryKeys(0)[0];auto& object=*a.AccessorySlot(0);SampleAccessoryAt(a,0);
         object.opacity=k.opacity;object.visible=k.visible;object.shadowEnabled=k.shadowEnabled;
         for(int i=0;i<7;++i){char text[32]{};const double v=i<3?k.position[i]:i<6?k.rotation[i-3]/inputPi*180:k.scale;sprintf_s(text,"%.5g",v);Text(a,478+i,text);}
         std::memcpy(object.position,k.position,sizeof k.position);std::memcpy(object.rotation,k.rotation,sizeof k.rotation);object.scale=k.scale;}
@@ -236,13 +304,28 @@ void RoundTrip(Context& c,unsigned family) {
         (family!=2&&i==(family==0?0u:family==1?1u:2u));
     Check(rows&&a.AccessorySlot(0)->rowSelected==(family==2)&&!a.AccessorySlot(1)->rowSelected,
         "registration of an unselected target makes precisely its timeline row selected");
-    const Channels first=c.Read(kinds[family]);c.Plugin(L"Edit probe once");Input(c,family,true);
+    const Channels first=c.Read(kinds[family]);c.Plugin(L"Edit probe once");
+    const auto undoAfterPlugin = c.history.UndoCount();
+    Input(c,family,true);
+    const auto undoAfterInput = c.history.UndoCount();
     a.GlobalTrackSelected(GlobalTimelineTrack::Gravity)=1;a.AccessorySlot(1)->rowSelected=1;
     const View registeredView(a);const auto registeredRow=a.AccessorySlot(0)->rowSelected;
     c.Command(commands[family]);
     Check(registeredView.Same(a)&&a.AccessorySlot(0)->rowSelected==registeredRow&&a.AccessorySlot(1)->rowSelected,
         "registration of an already selected camera light shadow or accessory preserves the other selected rows");
-    Check(c.Slot(family,10)==slot&&c.history.UndoCount()==3&&c.value()==pluginBefore+1,"global overwrite reuses its slot around a real plugin edit");
+    const auto actualSlot = c.Slot(family,10);
+    const bool overwritePublished = actualSlot==slot && c.history.UndoCount()==3 && c.value()==pluginBefore+1;
+    if (!overwritePublished) {
+        const auto& object = *a.AccessorySlot(0);
+        const auto* label = c.history.NextLabel(false);
+        std::fprintf(stderr, "DIAG overwrite family=%u slot=%u actualSlot=%u undo=%zu redo=%zu value=%d expectedValue=%d "
+                     "nextLabel='%s' parentModel=%d parentBone=%d undoAfterPlugin=%zu undoAfterInput=%zu",
+                     family, slot, actualSlot, c.history.UndoCount(), c.history.RedoCount(), c.value(), pluginBefore+1,
+                     label ? label->c_str() : "", int(object.parentModel), int(object.parentBone), undoAfterPlugin, undoAfterInput);
+        for (int id=478; id<=485; ++id) std::fprintf(stderr, " text[%d]='%s'", id, Text(a,id).c_str());
+        std::fputc('\n', stderr);
+    }
+    Check(overwritePublished,"global overwrite reuses its slot around a real plugin edit");
     VerifyInput(c,family,slot,true);const Channels second=c.Read(kinds[family]);
     a.CurrentFrame()=5;a.CameraMode()=0;a.SetSelectedModelSlot(1);a.SelectedAccessorySlot()=1;
     a.SelectGlobalTimelineTrack(GlobalTimelineTrack::Gravity);a.AccessorySlot(1)->rowSelected=1;const View view(a);
@@ -336,7 +419,7 @@ void Run(MMDApp* app) {
     using namespace plugins;
     const auto initial=GetModuleHandleW(L"manager_edit_probe.dll");
     const auto initialFlags=reinterpret_cast<std::uint64_t(*)()>(GetProcAddress(initial,"GetProbeFlags"));
-    Check(initial&&initialFlags&&(initialFlags()&2)&&!(initialFlags()&1),"ordinary global host keeps mms.edit unavailable");
+    Check(initial && initialFlags && (initialFlags() & 3) == 1, "ordinary global host negotiates mms.edit");
     wchar_t model[256]{},accessory[256]{};Check(GetEnvironmentVariableW(L"MMS_SCENE_TEST_MODEL",model,256)&&
         GetEnvironmentVariableW(L"MMS_SCENE_TEST_ACCESSORY",accessory,256),"global host model and accessory fixtures supplied");
     LoadModelFile(app,model,false);LoadModelFile(app,model,false);LoadAccessoryFile(accessory);LoadAccessoryFile(accessory);
@@ -352,7 +435,16 @@ void Run(MMDApp* app) {
     for(unsigned i=0;i<2;++i){auto& m=*mdl::Mdl(app->ModelSlot(i));m.boneTable[0].trans[1]=i?8.5f:4.25f;m.bonePhysicsState[0]=1;}
     app->AccessorySlot(1)->position[0]=77.25f;app->AccessorySlot(1)->rotation[1]=.375f;
     app->CameraMode()=1;app->SelectedAccessorySlot()=0;
-    Shutdown();Check(InitializeHistoryTestRuntime(app),"explicit global registration runtime attaches one native/plugin journal");
+    Shutdown();
+    // Sample the two parent poses from native keys while testing registration.
+    // The original root and the frame-10 destination stay available for the round trip.
+    for (int bone=0; bone<2; ++bone) {
+        auto& object=*app->AccessorySlot(0);
+        object.parentModel=1; object.parentBone=bone;
+        RegisterAccessoryKey(app, accessoryPoseFrames[bone], 0);
+    }
+    SampleAccessoryAt(*app, 0);
+    Check(InitializeHistoryTestRuntime(app),"explicit global registration runtime attaches one native/plugin journal");
     auto* history=NativeHistory(app);Check(history&&BoundNativePoseHistory(app)==history,"global registration explicit history binding exists");
     const auto library=GetModuleHandleW(L"manager_edit_probe.dll");const auto value=reinterpret_cast<int(*)()>(GetProcAddress(library,"GetProbeValue"));
     const auto flags=reinterpret_cast<std::uint64_t(*)()>(GetProcAddress(library,"GetProbeFlags"));

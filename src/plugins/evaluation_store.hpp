@@ -65,18 +65,25 @@ struct AccessoryMeshFrameData {
     std::vector<MmsEvaluationMeshMaterialV1> materials;
 };
 struct MorphMotionData {
+    uint64_t editRevision = 0;
     MmsMorphMotionInfoV1 info{};
     std::vector<MmsMorphMotionTrackV1> tracks;
     std::vector<MmsMorphMotionKeyV1> keys;
     uint64_t sceneRevision = 0;
 };
 struct BoneMotionData {
+    uint64_t editRevision = 0;
     MmsBoneMotionInfoV1 info{};
     std::vector<MmsBoneMotionTrackV1> tracks;
     std::vector<MmsBoneMotionKeyV1> keys;
     std::vector<MmsBoneMotionIkV1> ik;
     std::shared_ptr<const bone_curve::AuthoringState> authored;
     std::vector<std::shared_ptr<const void>> negativeAuthors;
+};
+struct MorphMotionBatchInput {
+    MmsObjectRef object;
+    const MorphMotionData* motion;
+    const MmsMorphMotionReplaceV1* range;
 };
 struct BoneMotionBatchInput {
     MmsObjectRef object;
@@ -179,6 +186,8 @@ public:
         const MmsBoneMotionReplaceV1&, bool signedRange, std::shared_ptr<HistoryChange>* staged)>;
     using ReplaceBoneMotionBatch = std::function<MmsResult(const std::vector<BoneMotionBatchInput>&,
         std::shared_ptr<HistoryChange>*)>;
+    using StageMotionBatch = std::function<MmsResult(const std::vector<BoneMotionBatchInput>&,
+        const std::vector<MorphMotionBatchInput>&, std::shared_ptr<HistoryChange>&)>;
     using OpenAlembic = decltype(&CreateAlembicWriter);
     using OpenAccessoryCache = decltype(&CreateAccessoryProjectCacheWriter);
     using SamplePlaybackCache = std::function<MmsResult(const MmsPlaybackProjectMeshCacheRequestV1&,
@@ -209,7 +218,8 @@ public:
         ReplacePositiveAccessoryCurves replacePositiveAccessoryCurves = {}, ReplaceAccessoryTail replaceAccessoryTail = {},
         ReplaceBoneMotionBatch replaceBoneMotionBatch = {}, OpenAlembic openAlembic = nullptr,
         OpenAlembic openProjectCache = nullptr, CacheRevision cacheRevision = nullptr, PublishProjectCache publishProjectCache = {},
-        bool accessoryMesh = false, OpenAccessoryCache openAccessoryCache = nullptr, SamplePlaybackCache samplePlaybackCache = {});
+        bool accessoryMesh = false, OpenAccessoryCache openAccessoryCache = nullptr, SamplePlaybackCache samplePlaybackCache = {},
+        StageMotionBatch stageMotionBatch = {});
     ~EvaluationStore();
     EvaluationStore(const EvaluationStore&) = delete;
     EvaluationStore& operator=(const EvaluationStore&) = delete;
@@ -255,6 +265,8 @@ public:
     }
     bool SupportsMotionWrite() const noexcept { return bool(replaceMotion_); }
     bool SupportsMorphMotionWrite() const noexcept { return bool(replaceMorphMotion_); }
+    bool SupportsMotionBatch() const noexcept { return bool(stageMotionBatch_); }
+    MmsResult StageCombinedMotion(Client&, const MmsMotionBatchV1*, std::shared_ptr<HistoryChange>&);
     bool SupportsBoneMotionBatch() const noexcept { return bool(replaceBoneMotionBatch_); }
     bool SupportsMeshExport() const noexcept { return openAlembic_ != nullptr; }
     bool SupportsProjectMeshCache() const noexcept { return openProjectCache_ && cacheRevision_ && publishProjectCache_; }
@@ -297,6 +309,7 @@ private:
     ReplacePositiveAccessoryCurves replacePositiveAccessoryCurves_;
     ReplaceAccessoryTail replaceAccessoryTail_;
     ReplaceBoneMotionBatch replaceBoneMotionBatch_;
+    StageMotionBatch stageMotionBatch_;
     OpenAlembic openAlembic_ = nullptr;
     OpenAlembic openProjectCache_ = nullptr;
     OpenAccessoryCache openAccessoryCache_ = nullptr;

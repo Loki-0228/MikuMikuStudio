@@ -126,7 +126,7 @@ MmsResult SplitSignedBoneMotionRange(int first, int last, const std::vector<Bone
 MmsResult PlanBoneMotionRange(MMDApp&, unsigned modelSlot, int first, int last,
     const std::vector<BoneMotionRangeTrack>&, std::shared_ptr<HistoryChange>&,
     bool signedCandidate = false, uint32_t* aggregateMaximum = nullptr,
-    const unsigned* bakeDisplayExtent = nullptr) noexcept;
+    const unsigned* bakeDisplayExtent = nullptr, uint32_t morphExtent = 0) noexcept;
 // Bone deletion. Auxiliary marks reject unless a model-key aggregate explicitly
 // owns the other families. An optional display record provides target parent
 // windows; publish this bone participant before that display participant. The

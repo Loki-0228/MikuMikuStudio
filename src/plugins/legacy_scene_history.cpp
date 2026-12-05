@@ -697,6 +697,9 @@ struct CameraKeyMarks final : HistoryChange, std::enable_shared_from_this<Camera
             app.CameraMode() && Ready(app, recorded) && negative_frames::LegacyHistoryCursor(app) == cursor &&
             poolIdentity && mdl::KeyPoolIdentity(app.CameraKeys()) == poolIdentity;
     }
+    bool MatchesCurrentTimeline() const noexcept override {
+        return app.CameraMode() && negative_frames::LegacyHistoryCursor(app) == cursor;
+    }
     uint64_t OwnBytes() const noexcept { return sizeof(*this) + 4 * sizeof(void*) + marks.capacity() * sizeof(CameraKeyMark); }
 
     struct Candidate final : PreparedHistoryChange {

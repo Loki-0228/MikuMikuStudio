@@ -73,6 +73,24 @@ constexpr char identityKey[] = "org.mikumikustudio.plugin.objectIdentity.v1";
 SceneIdentity identities;
 uint64_t revision = 1;
 #if !MMD_ORIGINAL_PROFILE
+MmsResult ReadEditRevision(MMDApp* app, uint64_t& revision) {
+    if (auto* history = BoneCommandHistory(app)) return history->Revision(revision);
+    return MMS_OK;
+}
+
+MmsResult ReadEvaluationRevision(MMDApp* app, uint64_t& revision) {
+    if (auto* bound = BoundNativePoseHistory(app)) {
+        if (auto status = bound->CheckNativeNavigation()) return status;
+    }
+    return ReadEditRevision(app, revision);
+}
+
+MmsResult CheckMotionEditRevision(MMDApp& app, uint64_t expected) {
+    uint64_t current = 0;
+    if (auto status = ReadEditRevision(&app, current)) return status;
+    return current == expected ? MMS_OK : MMS_E_STALE;
+}
+
 void ChargeBoneMotion(uint64_t& bytes, uint64_t count, size_t stride, uint64_t limit) {
     if (bytes > limit || count > (limit - bytes) / stride) throw std::length_error("bone motion source budget");
     bytes += count * stride;
@@ -200,6 +218,7 @@ MmsResult CaptureBoneMotion(MMDApp& app, const unsigned char* source, uint64_t l
         motion->ik[i] = {Header<MmsBoneMotionIkV1>(), motion->tracks[ik.boneIndex].bone, ik.enabled ? 1u : 0u, 0};
     }
     auto& info = motion->info;
+    motion->editRevision = data.hostRevision;
     info.h = Header<MmsBoneMotionInfoV1>();
     info.sceneRevision = app.SceneRevision();
     info.playheadFrame = app.CurrentFrame();
@@ -566,13 +585,14 @@ MmsResult CaptureMorphMotion(MMDApp& app, const unsigned char* source, uint64_t 
     if (negative != negativeKeys.rows.end()) return MMS_E_FAILED;
     info.trackCount = model.morphCount;
     info.keyCount = static_cast<uint32_t>(motion->keys.size());
+    motion->editRevision = data.hostRevision;
     motion->sceneRevision = app.SceneRevision();
     data.retainedBytes = bytes;
     data.morphMotion = std::move(motion);
     return MMS_OK;
 }
 
-MmsResult CommitMotionChange(MMDApp& app, SharedHistory& history, const char* label,
+MmsResult CommitMotionChange(MMDApp& app, SharedHistory& history, NativeHistoryAction label,
     std::shared_ptr<HistoryChange> change) {
     if (!change) return MMS_OK;
     std::unique_ptr<SharedHistory::NativeTransaction> transaction;
@@ -735,8 +755,10 @@ MmsResult ReplaceCapturedBoneMotion(MMDApp& app, MmsObjectRef object, const Bone
     auto* history = NativeHistory(&app);
     if (!history || !app.WindowLayoutReady()) return MMS_E_NOT_READY;
     if (staged) {
-        if (BoundNativePoseHistory(&app) != history) return MMS_E_NOT_READY;
-    } else if (auto status = history->CheckNativeEdit()) return status;
+        if (auto status = CheckMotionEditRevision(app, captured.editRevision)) return status;
+    } else {
+        if (auto status = history->CheckNativeEdit()) return status;
+    }
     if (!OrdinaryPluginSceneEditReady(app)) return MMS_E_BUSY;
     if (app.CameraMode() || slot >= kModelSlotCount || (!signedRange&&app.CurrentFrame() < 0)) return MMS_E_NOT_READY;
     std::vector<BoneMotionRangeTrack> tracks;
@@ -753,25 +775,25 @@ MmsResult ReplaceCapturedBoneMotion(MMDApp& app, MmsObjectRef object, const Bone
     return CommitMotionChange(app, *history, kBoneMotionRangeHistoryLabel, std::move(change));
 }
 
-MmsResult ReplaceCapturedBoneMotionBatch(MMDApp& app, const std::vector<BoneMotionBatchInput>& models,
-    std::shared_ptr<HistoryChange>* staged) {
-    auto* history = NativeHistory(&app);
-    if (!history || !app.WindowLayoutReady()) return MMS_E_NOT_READY;
-    if (staged) {
-        if (BoundNativePoseHistory(&app) != history) return MMS_E_NOT_READY;
-    } else if (auto status = history->CheckNativeEdit()) return status;
-    if (!OrdinaryPluginSceneEditReady(app)) return MMS_E_BUSY;
+unsigned CurrentModelSlot(MMDApp& app, MmsObjectRef object) {
+    unsigned slot = 0;
+    for (; slot < kModelSlotCount; ++slot) {
+        const auto* model = app.ModelSlot(slot);
+        const auto* binding = model ? identities.Retained(model) : nullptr;
+        if (binding && binding->present && binding->published && Same(binding->object, object)) break;
+    }
+    return slot;
+}
 
+MmsResult ValidateCapturedBoneRows(MMDApp& app, const std::vector<BoneMotionBatchInput>& models,
+    std::vector<ModelBoneMotionRange>& ranges, bool staged) {
     std::array<bool, kModelSlotCount> seen{};
-    std::vector<ModelBoneMotionRange> ranges;
     ranges.reserve(models.size());
     for (const auto& row : models) {
-        unsigned slot = 0;
-        for (; slot < kModelSlotCount; ++slot) {
-            const auto* model = app.ModelSlot(slot);
-            const auto* binding = model ? identities.Retained(model) : nullptr;
-            if (binding && binding->present && binding->published && Same(binding->object, row.object)) break;
+        if (staged) {
+            if (auto status = CheckMotionEditRevision(app, row.motion->editRevision)) return status;
         }
+        const auto slot = CurrentModelSlot(app, row.object);
         if (slot == kModelSlotCount) return MMS_E_STALE;
         if (seen[slot]) return MMS_E_ARGUMENT;
         seen[slot] = true;
@@ -779,6 +801,20 @@ MmsResult ReplaceCapturedBoneMotionBatch(MMDApp& app, const std::vector<BoneMoti
         if (auto status = ValidateCapturedBoneMotion(app, app.ModelSlot(slot), row.object,
             *row.motion, *row.range, range.tracks)) return status;
     }
+    return MMS_OK;
+}
+
+MmsResult ReplaceCapturedBoneMotionBatch(MMDApp& app, const std::vector<BoneMotionBatchInput>& models,
+    std::shared_ptr<HistoryChange>* staged) {
+    auto* history = NativeHistory(&app);
+    if (!history || !app.WindowLayoutReady()) return MMS_E_NOT_READY;
+    if (!staged) {
+        if (auto status = history->CheckNativeEdit()) return status;
+    }
+    if (!OrdinaryPluginSceneEditReady(app)) return MMS_E_BUSY;
+
+    std::vector<ModelBoneMotionRange> ranges;
+    if (auto status = ValidateCapturedBoneRows(app, models, ranges, staged != nullptr)) return status;
     std::shared_ptr<HistoryChange> change;
     if (auto status = PlanModelBoneMotionBatch(app, *history, ranges, change)) return status;
     if (staged) {
@@ -788,23 +824,14 @@ MmsResult ReplaceCapturedBoneMotionBatch(MMDApp& app, const std::vector<BoneMoti
     return CommitMotionChange(app, *history, kBoneMotionBatchHistoryLabel, std::move(change));
 }
 
-MmsResult ReplaceCapturedMorphMotion(MMDApp& app, MmsObjectRef object, const MorphMotionData& captured,
-    const MmsMorphMotionReplaceV1& edit, std::shared_ptr<HistoryChange>* staged) {
-    auto* history = NativeHistory(&app);
-    if (!history || !app.WindowLayoutReady() || app.CameraMode()) return MMS_E_NOT_READY;
-    if (staged) {
-        if (BoundNativePoseHistory(&app) != history) return MMS_E_NOT_READY;
-    } else if (auto status = history->CheckNativeEdit()) return status;
-    if (!OrdinaryPluginSceneEditReady(app)) return MMS_E_BUSY;
-    const auto slot = app.SelectedModelSlot();
-    auto* model = slot < kModelSlotCount ? app.ModelSlot(slot) : nullptr;
+MmsResult ValidateCapturedMorphMotion(MMDApp& app, unsigned char* model, MmsObjectRef object,
+    const MorphMotionData& captured, const MmsMorphMotionReplaceV1& edit, std::vector<MorphMotionRangeTrack>& tracks) {
     const auto* identity = model ? identities.Retained(model) : nullptr;
     if (!identity || !identity->present || !identity->published || !Same(identity->object, object) ||
         app.SceneRevision() != captured.sceneRevision) return MMS_E_STALE;
 
     std::map<MmsId, unsigned, IdLess> indices;
     for (unsigned i = 0; i < captured.tracks.size(); ++i) indices.emplace(captured.tracks[i].morph, i);
-    std::vector<MorphMotionRangeTrack> tracks;
     tracks.reserve(static_cast<size_t>(edit.tracks.count));
     const auto* rows = static_cast<const MmsMorphMotionTrackEditV1*>(edit.tracks.data);
     uint64_t total = 0;
@@ -831,7 +858,23 @@ MmsResult ReplaceCapturedMorphMotion(MMDApp& app, MmsObjectRef object, const Mor
                     current.morphMotion->tracks.end(), sameTrack) ||
         !std::equal(captured.keys.begin(), captured.keys.end(), current.morphMotion->keys.begin(),
                     current.morphMotion->keys.end(), sameKey)) return MMS_E_STALE;
-    current.morphMotion.reset();
+    return MMS_OK;
+}
+
+MmsResult ReplaceCapturedMorphMotion(MMDApp& app, MmsObjectRef object, const MorphMotionData& captured,
+    const MmsMorphMotionReplaceV1& edit, std::shared_ptr<HistoryChange>* staged) {
+    auto* history = NativeHistory(&app);
+    if (!history || !app.WindowLayoutReady() || app.CameraMode()) return MMS_E_NOT_READY;
+    if (staged) {
+        if (auto status = CheckMotionEditRevision(app, captured.editRevision)) return status;
+    } else {
+        if (auto status = history->CheckNativeEdit()) return status;
+    }
+    if (!OrdinaryPluginSceneEditReady(app)) return MMS_E_BUSY;
+    const auto slot = app.SelectedModelSlot();
+    auto* model = slot < kModelSlotCount ? app.ModelSlot(slot) : nullptr;
+    std::vector<MorphMotionRangeTrack> tracks;
+    if (auto status = ValidateCapturedMorphMotion(app, model, object, captured, edit, tracks)) return status;
     std::shared_ptr<HistoryChange> change;
     if (auto status = PlanMorphMotionRange(app, *history, slot, edit.firstFrame, edit.lastFrame, tracks, change))
         return status;
@@ -840,6 +883,29 @@ MmsResult ReplaceCapturedMorphMotion(MMDApp& app, MmsObjectRef object, const Mor
         return MMS_OK;
     }
     return CommitMotionChange(app, *history, kMorphMotionRangeHistoryLabel, std::move(change));
+}
+
+MmsResult StageCapturedMotionBatch(MMDApp& app, const std::vector<BoneMotionBatchInput>& bones,
+    const std::vector<MorphMotionBatchInput>& morphs, std::shared_ptr<HistoryChange>& staged) {
+    auto* history = NativeHistory(&app);
+    if (!history || !app.WindowLayoutReady()) return MMS_E_NOT_READY;
+    if (!OrdinaryPluginSceneEditReady(app)) return MMS_E_BUSY;
+    std::vector<ModelBoneMotionRange> boneRanges;
+    if (auto status = ValidateCapturedBoneRows(app, bones, boneRanges, true)) return status;
+    std::vector<ModelMorphMotionRange> morphRanges;
+    morphRanges.reserve(morphs.size());
+    std::array<bool, kModelSlotCount> seen{};
+    for (const auto& row : morphs) {
+        if (auto status = CheckMotionEditRevision(app, row.motion->editRevision)) return status;
+        const auto slot = CurrentModelSlot(app, row.object);
+        if (slot == kModelSlotCount) return MMS_E_STALE;
+        if (seen[slot]) return MMS_E_ARGUMENT;
+        seen[slot] = true;
+        auto& range = morphRanges.emplace_back(ModelMorphMotionRange{slot, row.range->firstFrame, row.range->lastFrame, {}});
+        if (auto status = ValidateCapturedMorphMotion(app, app.ModelSlot(slot), row.object,
+            *row.motion, *row.range, range.tracks)) return status;
+    }
+    return PlanModelBoneMotionBatch(app, *history, boneRanges, staged, morphRanges);
 }
 
 template<class Pose>
@@ -1795,11 +1861,9 @@ MmsResult Capture(MMDApp* app, const MmsSceneQueryV1& query, std::shared_ptr<con
     geometryDigests.swap(nextDigests);
     data->revision = data->structure = revision; data->pose = 1;
 #if !MMD_ORIGINAL_PROFILE
-    // A controlled editing host must publish the same revision that begin()
-    // validates. Bind-geometry revisions remain separate from edit history.
-    if (auto* history = BoundNativePoseHistory(app)) {
-        if (auto result = history->Revision(data->revision)) return result;
-    }
+    // Transactions begin against the published history revision. Per-object
+    // structural and mesh revisions still track the bind-geometry fingerprint.
+    if (auto result = ReadEditRevision(app, data->revision)) return result;
 #endif
     for (auto& record : data->objects) {
         record.object.structureRevision = revision; record.object.meshRevision = revision;
@@ -1874,10 +1938,7 @@ MmsResult CaptureEvaluationScene(MMDApp* app, uint64_t limit,
     std::shared_ptr<const EvaluationSceneSourceData>& out, bool signedScene = false) {
     if (!app || app->SceneMutationInProgress() || !app->WindowLayoutReady()) return MMS_E_NOT_READY;
     uint64_t hostRevision = 0;
-    if (auto* history = BoundNativePoseHistory(app)) {
-        if (auto status = history->CheckNativeNavigation()) return status;
-        if (auto status = history->Revision(hostRevision)) return status;
-    }
+    if (auto status = ReadEvaluationRevision(app, hostRevision)) return status;
     // Includes source closure/control blocks and the private math context's
     // object, implementation and DLL lease bookkeeping. The shared OS DLL
     // image itself is not a per-source allocation or part of retained storage.
@@ -2042,10 +2103,7 @@ MmsResult CaptureEvaluationMeshScene(MMDApp* app, uint64_t limit,
     bool signedScene = false) {
     if (!app || app->SceneMutationInProgress() || !app->WindowLayoutReady()) return MMS_E_NOT_READY;
     uint64_t hostRevision = 0;
-    if (auto* history = BoundNativePoseHistory(app)) {
-        if (auto status = history->CheckNativeNavigation()) return status;
-        if (auto status = history->Revision(hostRevision)) return status;
-    }
+    if (auto status = ReadEvaluationRevision(app, hostRevision)) return status;
     // Includes source closure/control blocks and the private math context's
     // object, implementation and DLL lease bookkeeping. The shared OS DLL
     // image itself is not a per-source allocation or part of retained storage.
@@ -2436,10 +2494,7 @@ std::shared_ptr<EvaluationStore> CreateEvaluationStore(MMDApp* app) {
         uint32_t channels, uint64_t limit, std::shared_ptr<const EvaluationData>& out) -> MmsResult {
         if (!app || app->SceneMutationInProgress() || !app->WindowLayoutReady()) return MMS_E_NOT_READY;
         uint64_t hostRevision = 0;
-        if (auto* history = BoundNativePoseHistory(app)) {
-            if (auto status = history->CheckNativeNavigation()) return status;
-            if (auto status = history->Revision(hostRevision)) return status;
-        }
+        if (auto status = ReadEvaluationRevision(app, hostRevision)) return status;
         if (channels == kEvaluationCameraMotion || channels == kEvaluationEnvironmentMotion) {
             if (app->sceneRecoveryPending) return MMS_E_NOT_READY;
             auto data = std::make_shared<EvaluationData>();
@@ -2724,6 +2779,9 @@ std::shared_ptr<EvaluationStore> CreateEvaluationStore(MMDApp* app) {
        [app](const MmsPlaybackProjectMeshCacheRequestV1& request, const ProjectMeshCachePublication& publication,
              const std::vector<uint32_t>& models, MeshExportWriter& writer) {
            return app ? SampleProjectPlaybackCache(*app, request, publication, models, writer) : MMS_E_NOT_READY;
+       }, [app](const std::vector<BoneMotionBatchInput>& bones, const std::vector<MorphMotionBatchInput>& morphs,
+                std::shared_ptr<HistoryChange>& staged) {
+           return app ? StageCapturedMotionBatch(*app, bones, morphs, staged) : MMS_E_NOT_READY;
        });
 #endif
 }

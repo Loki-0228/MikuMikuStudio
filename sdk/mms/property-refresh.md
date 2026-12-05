@@ -8,7 +8,7 @@
 
 ## 服务及线程
 
-服务通过 `queryService("mms.ui.refresh.property", 1, 0, ...)` 查询。插件不能据此推断 `mms.edit` 可用；普通生产启动的公共编辑服务仍未开放，原生 INPUT 保持只读。
+服务通过 `queryService("mms.ui.refresh.property", 1, 0, ...)` 查询。完整配置的普通宿主另行提供 `mms.edit`。编辑插件须独立查询该服务，INPUT 写入条件见[声明式 INPUT](input.md)。
 
 | 函数 | 线程 | 行为 |
 | --- | --- | --- |

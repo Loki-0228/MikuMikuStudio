@@ -435,6 +435,11 @@ struct ModelPasteChange final : HistoryChange, std::enable_shared_from_this<Mode
     MMDApp& app; unsigned slot; unsigned char* model; int playhead;
     std::uint64_t generation=1;bool published=false;
     std::array<std::shared_ptr<HistoryChange>,4> parts;
+    bool MatchesCurrentTimeline() const noexcept override {
+        return std::all_of(parts.begin(), parts.end(), [](const auto& part) {
+            return !part || part->MatchesCurrentTimeline();
+        });
+    }
     ModelPasteChange(MMDApp& a,unsigned s):app(a),slot(s),model(a.ModelSlot(s)),playhead(a.CurrentFrame()){}
     struct Candidate final : PreparedHistoryChange {
         std::shared_ptr<ModelPasteChange> source;std::uint64_t generation;int frame;bool consumed=false;
@@ -657,7 +662,9 @@ struct BoneMotionBatchChange final : HistoryChange, std::enable_shared_from_this
         unsigned slot;
         unsigned char* object;
         legacy_undo::Receipt legacyCursor;
-        std::shared_ptr<HistoryChange> keys;
+        std::shared_ptr<HistoryChange> keys, morphs;
+        // The bone planner owns model metadata when both families change.
+        uint32_t maxBefore = 0, maxAfter = 0;
     };
     MMDApp& app;
     SharedHistory& history;
@@ -686,6 +693,11 @@ struct BoneMotionBatchChange final : HistoryChange, std::enable_shared_from_this
         if (model.legacyCursor && !legacy_undo::Matches(*mdl::Mdl(model.object), model.legacyCursor)) return MMS_E_CONFLICT;
         return MMS_OK;
     }
+    bool MatchesCurrentTimeline() const noexcept override {
+        return NegativeHistoryCurrent() && std::all_of(models.begin(), models.end(), [&](const Model& model) {
+            return CheckModel(model) == MMS_OK;
+        });
+    }
     bool NegativeHistoryCurrent() const noexcept {
         return !negative || !ordinary || negative_frames::LegacyHistoryCursor(app) == legacyNegativeCursor;
     }
@@ -693,7 +705,7 @@ struct BoneMotionBatchChange final : HistoryChange, std::enable_shared_from_this
     struct Candidate final : PreparedHistoryChange {
         std::shared_ptr<BoneMotionBatchChange> source;
         std::vector<Layout> layouts;
-        std::vector<std::unique_ptr<PreparedHistoryChange>> keys;
+        std::vector<std::unique_ptr<PreparedHistoryChange>> keys, morphs;
         std::unique_ptr<negative_frames::PreparedSelectedChange> negative;
         mutable std::optional<resource_budget::Collector> owners;
         uint64_t bytes = 0;
@@ -716,7 +728,11 @@ struct BoneMotionBatchChange final : HistoryChange, std::enable_shared_from_this
                 !source->NegativeHistoryCurrent() || (negative && !negative->IsCurrent())) return false;
             for (size_t i = 0; i < keys.size(); ++i) {
                 const auto& model = source->models[i];
-                if (source->CheckModel(model) != MMS_OK || (keys[i] && !keys[i]->IsCurrent()) ||
+                if (source->CheckModel(model) != MMS_OK) return false;
+                if (model.morphs && !model.keys && mdl::Mdl(model.object)->maxFrame !=
+                    (forward ? model.maxBefore : model.maxAfter)) return false;
+                if (morphs[i] && !morphs[i]->IsCurrent()) return false;
+                if ((keys[i] && !keys[i]->IsCurrent()) ||
                     !layouts[i].IsCurrent(*mdl::Mdl(model.object))) return false;
             }
             if (owners) {
@@ -736,6 +752,11 @@ struct BoneMotionBatchChange final : HistoryChange, std::enable_shared_from_this
             for (const auto& key : keys) if (key) {
                 if (negative) static_cast<ModelKeyChange::Candidate&>(*key).PublishValidated();
                 else key->Publish();
+            }
+            for (size_t i = 0; i < morphs.size(); ++i) if (morphs[i]) {
+                morphs[i]->Publish();
+                const auto& model = source->models[i];
+                if (!model.keys) mdl::Mdl(model.object)->maxFrame = forward ? model.maxAfter : model.maxBefore;
             }
             if (negative) negative->Publish();
             source->app.state.lastRegisteredFrame = forward ? source->afterMaximum : source->beforeMaximum;
@@ -761,11 +782,11 @@ struct BoneMotionBatchChange final : HistoryChange, std::enable_shared_from_this
             model_delete_budget::Bytes budget;
             budget.Add(sizeof(Candidate));
             budget.Array<Layout>(models.size());
-            budget.Array<std::unique_ptr<PreparedHistoryChange>>(models.size());
+            budget.Array<std::unique_ptr<PreparedHistoryChange>>(2 * models.size());
             for (const auto& model : models) {
                 if (auto status = CheckModel(model)) return status;
                 const auto& live = *mdl::Mdl(model.object);
-                if (!mdl::BoneKeyPoolIdentity(live.boneKeys) ||
+                if (((model.keys || live.boneKeys) && !mdl::BoneKeyPoolIdentity(live.boneKeys)) ||
                     (live.morphKeys && !mdl::MorphKeyPoolIdentity(live.morphKeys)) ||
                     (live.displayKeys && !mdl::KeyPoolIdentity(live.displayKeys))) return MMS_E_STALE;
                 Layout::Charge(app, model.slot, budget);
@@ -774,6 +795,7 @@ struct BoneMotionBatchChange final : HistoryChange, std::enable_shared_from_this
             auto candidate = std::make_unique<Candidate>(shared_from_this(), forward);
             candidate->layouts.reserve(models.size());
             candidate->keys.reserve(models.size());
+            candidate->morphs.reserve(models.size());
             for (const auto& model : models) {
                 candidate->layouts.emplace_back(*mdl::Mdl(model.object));
                 candidate->layouts.back().ValidatePeers(app, model.slot);
@@ -788,6 +810,12 @@ struct BoneMotionBatchChange final : HistoryChange, std::enable_shared_from_this
                     if (!prepared) return MMS_E_FAILED;
                 }
                 candidate->keys.push_back(std::move(prepared));
+                std::unique_ptr<PreparedHistoryChange> morph;
+                if (model.morphs) {
+                    if (auto status = model.morphs->Prepare(forward, morph)) return status;
+                    if (!morph) return MMS_E_FAILED;
+                }
+                candidate->morphs.push_back(std::move(morph));
             }
             if (negative) {
                 std::vector<negative_frames::DeletionTargets::ModelTarget> zeros;
@@ -825,21 +853,54 @@ struct BoneMotionBatchChange final : HistoryChange, std::enable_shared_from_this
     uint64_t RetainedBytes() const noexcept override {
         uint64_t bytes = sizeof(*this) + 4 * sizeof(void*) + models.capacity() * sizeof(Model);
         if (negative) bytes = resource_budget::Collector::Sum(bytes, negative->RetainedBytes());
-        for (const auto& model : models) if (model.keys)
-            bytes = resource_budget::Collector::Sum(bytes, model.keys->RetainedBytes());
+        for (const auto& model : models) {
+            if (model.keys) bytes = resource_budget::Collector::Sum(bytes, model.keys->RetainedBytes());
+            if (model.morphs) bytes = resource_budget::Collector::Sum(bytes, model.morphs->RetainedBytes());
+        }
         return bytes;
     }
 };
 }
 
 MmsResult PlanModelBoneMotionBatch(MMDApp& app, SharedHistory& history,
-    const std::vector<ModelBoneMotionRange>& ranges, std::shared_ptr<HistoryChange>& out) noexcept {
+    const std::vector<ModelBoneMotionRange>& ranges, std::shared_ptr<HistoryChange>& out,
+    const std::vector<ModelMorphMotionRange>& morphs) noexcept {
     out.reset();
     return Boundary([&]() -> MmsResult {
         auto batch = std::make_shared<BoneMotionBatchChange>(app, history);
-        batch->models.reserve(ranges.size());
+        batch->models.reserve((std::min)(size_t(kModelSlotCount), ranges.size() + morphs.size()));
+        struct MorphPart { bool seen = false; uint32_t extent = 0; std::shared_ptr<HistoryChange> change; };
+        std::array<MorphPart, kModelSlotCount> morphParts{};
+        uint64_t morphBytes = batch->RetainedBytes();
+        for (const auto& range : morphs) {
+            if (range.slot >= morphParts.size() || range.first < 0) return MMS_E_ARGUMENT;
+            auto& part = morphParts[range.slot];
+            if (part.seen) return MMS_E_ARGUMENT;
+            part.seen = true;
+            if (auto status = PlanMorphMotionRange(app, history, range.slot, range.first, range.last,
+                range.tracks, part.change, &part.extent)) return status;
+            if (part.change) {
+                morphBytes = resource_budget::Collector::Sum(morphBytes, part.change->RetainedBytes());
+                if (morphBytes > history.MaxBytes()) return MMS_E_MEMORY;
+            }
+        }
+        const auto addModel = [&](unsigned slot, std::shared_ptr<HistoryChange> keys) -> MmsResult {
+            auto* model = app.ModelSlot(slot);
+            if (!model) return MMS_E_STALE;
+            auto& morph = morphParts[slot];
+            const auto& live = *mdl::Mdl(model);
+            legacy_undo::Receipt cursor;
+            if (!BoundNativePoseHistory(&app)) {
+                cursor = legacy_undo::Capture(live);
+                if (!cursor) return MMS_E_NOT_READY;
+            }
+            if (morph.change) batch->afterMaximum = (std::max)(batch->afterMaximum, morph.extent);
+            batch->models.push_back({slot, model, cursor, std::move(keys), std::move(morph.change), live.maxFrame, morph.extent});
+            return batch->RetainedBytes() > history.MaxBytes() ? MMS_E_MEMORY : MMS_OK;
+        };
         std::array<bool, kModelSlotCount> seen{};
         const bool signedBatch = std::any_of(ranges.begin(), ranges.end(), [](const auto& range) { return range.first < 0; });
+        if (signedBatch && !morphs.empty()) return MMS_E_ARGUMENT;
         std::vector<ModelBoneMotionRange> negative;
         bool hasPositive = false;
         for (const auto& range : ranges) {
@@ -859,18 +920,13 @@ MmsResult PlanModelBoneMotionBatch(MMDApp& app, SharedHistory& history,
                     hasPositive |= bool(change);
                 }
             } else if (auto status = PlanBoneMotionRange(app, range.slot, range.first, range.last, range.tracks,
-                change, false, &batch->afterMaximum)) return status;
-            if (change || signedBatch) {
-                auto* model = app.ModelSlot(range.slot);
-                if (!model) return MMS_E_STALE;
-                legacy_undo::Receipt cursor;
-                if (!BoundNativePoseHistory(&app)) {
-                    cursor = legacy_undo::Capture(*mdl::Mdl(model));
-                    if (!cursor) return MMS_E_NOT_READY;
-                }
-                batch->models.push_back({range.slot, model, cursor, std::move(change)});
+                change, false, &batch->afterMaximum, nullptr, morphParts[range.slot].extent)) return status;
+            if (change || signedBatch || morphParts[range.slot].change) {
+                if (auto status = addModel(range.slot, std::move(change))) return status;
             }
-            if (batch->RetainedBytes() > history.MaxBytes()) return MMS_E_MEMORY;
+        }
+        for (const auto& range : morphs) if (morphParts[range.slot].change) {
+            if (auto status = addModel(range.slot, nullptr)) return status;
         }
         if (signedBatch) {
             const auto available = history.MaxBytes() - batch->RetainedBytes();

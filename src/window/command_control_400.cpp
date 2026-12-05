@@ -227,6 +227,7 @@
 #include "../animation/negative_history.hpp"
 #include "../plugins/common.hpp"
 #include "../plugins/native_history_commands.hpp"
+#include "../plugins/history_runtime.hpp"
 #include "../plugins/native_global_commands.hpp"
 #include "../plugins/native_object_commands.hpp"
 #include "../plugins/native_pose_scope.hpp"
@@ -3185,7 +3186,7 @@ void CmdControl400(MMDApp* app, HWND hwnd, std::uint16_t id,
 #if !MMD_ORIGINAL_PROFILE
     if ((id == 400 || id == 401) && plugins::TryOrdinaryLegacySceneHistory(app, id == 401)) return;
     if (id == 423 && plugins::TryDeleteTimelineKeys(app)) return;
-    sharedUndo=(id==400 || id==401) && plugins::BoundNativePoseHistory(app);
+    sharedUndo=(id==400 || id==401) && (plugins::BoundNativePoseHistory(app) || plugins::NativeHistory(app));
 #endif
     if(id!=420 && !sharedUndo && negative_frames::Command(app,id,true)) {
 #if !MMD_ORIGINAL_PROFILE

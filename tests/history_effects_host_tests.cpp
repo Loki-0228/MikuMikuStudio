@@ -4,6 +4,7 @@
 // Only fixture-owned windows are addressed; no global input is generated.
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
+#include "private_host_arguments.hpp"
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/globals.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
@@ -91,7 +92,7 @@ void Package(const fs::path& source) {
         "copy original probe DLL without overwriting any file");
     std::ofstream manifest(package / L"plugin.json", std::ios::binary | std::ios::out);
     Require(bool(manifest), "create own original probe manifest");
-    // 与 ManagerEditCase::Package 一样不要求 mms.edit；ordinary 应启动并证明 gate 关闭。
+    // Probe queries the service after loading so ordinary and bound startup are independently observable.
     manifest << R"({"schemaVersion":1,"id":"org.mms.test.historyeffects","name":"History effects host fixture","version":"1.0.0","kind":"native","abi":{"major":1,"minMinor":0},"entry":"manager_edit_probe.dll","architecture":"x64","minWindows":"6.1.7601","capabilities":["ui.command"],"requiresServices":[{"id":"mms.ui","major":1,"minMinor":0}],"dependencies":[],"nativeDependencies":[],"reloadPolicy":"restart"})";
     manifest.close(); Require(bool(manifest), "finish own probe manifest");
     Require(SetCurrentDirectoryW(directory.c_str()) != FALSE, "keep legacy relative-path I/O within the owned scratch directory");
@@ -490,7 +491,7 @@ void ReentrantAndRefusedUi(MMDApp& app, plugins::SharedHistory& history, Observe
 
 int wmain(int argc, wchar_t** argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
-    if (argc != 2) { std::fprintf(stderr, "usage: history_effects_host_tests <absolute-manager_edit_probe.dll>\n"); return 2; }
+    if (!VerifyHostFixtureDesktop(argc, argv)) { std::fprintf(stderr, "usage: history_effects_host_tests <absolute-manager_edit_probe.dll> [--test-ui=isolated --test-desktop=NAME]\n"); return 2; }
 #if MMD_ORIGINAL_PROFILE
     std::puts("SKIP actual history effects host: original plugin runtime gate remains closed"); return 0;
 #else
@@ -509,12 +510,18 @@ int wmain(int argc, wchar_t** argv) {
             "actual fixture has a hidden ready native window and real device");
         Require(app->CameraKeys() && app->LightKeys(), "actual native initialization owns camera/light key pools for byte invariants");
         SettleInitial(*app); Probe ordinary; ordinary.Resolve(); Menus ordinaryMenus; ordinaryMenus.Capture(*app);
-        Require((ordinary.flags() & 3) == 2 && !plugins::BoundNativePoseHistory(app.get()), "normal production runtime leaves public mms.edit unavailable");
+        Require((ordinary.flags() & 3) == 1 && !plugins::BoundNativePoseHistory(app.get()), "ordinary runtime opens mms.edit without a migration binding");
         auto* ordinaryHistory = plugins::NativeHistory(app.get()); Require(ordinaryHistory != nullptr, "normal runtime owns its private journal");
         const auto ordinaryUndo = ordinaryHistory->UndoCount(); const auto ordinaryValue = ordinary.value();
         ordinaryMenus.Invoke(ordinaryMenus.once);
-        Require(ordinary.value() == ordinaryValue && ordinaryHistory->UndoCount() == ordinaryUndo && (ordinary.flags() & 3) == 2,
-            "ordinary menu invocation cannot write through closed production mms.edit");
+        Require(ordinary.value() == ordinaryValue + 1 && ordinaryHistory->UndoCount() == ordinaryUndo + 1,
+            "ordinary menu invocation commits one plugin transaction");
+        SendMessageW(app->MainWindow(), WM_COMMAND, 400, 0);
+        Require(ordinary.value() == ordinaryValue && ordinaryHistory->UndoCount() == ordinaryUndo && ordinaryHistory->RedoCount() == 1,
+            "ordinary Undo restores the complete plugin state");
+        SendMessageW(app->MainWindow(), WM_COMMAND, 401, 0);
+        Require(ordinary.value() == ordinaryValue + 1 && ordinaryHistory->UndoCount() == ordinaryUndo + 1 && !ordinaryHistory->RedoCount(),
+            "ordinary Redo replays the plugin transaction");
         plugins::Shutdown();
         Require(plugins::InitializeHistoryTestRuntime(app.get()), "reinitialize explicit migration runtime with one bound common journal");
         SettleInitial(*app); Probe probe; probe.Resolve(); Menus menus; menus.Capture(*app);
