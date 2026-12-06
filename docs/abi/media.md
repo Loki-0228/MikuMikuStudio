@@ -11,7 +11,7 @@
 | 目标 | 已实现基础 | 当前缺口 |
 | --- | --- | --- |
 | VID-01 统一准入 | SourceAdmission提供初始化、元数据提交、回收与恢复，保留可信来源和统一额度约束。 | 它明确不复制raw，也不把SourceJournal接到生产解码器；统一批准下的捕获/取消仍需完成。 |
-| VID-02 视频运行实例 | 内部OpenVideoFromSource可持有来源；候选先打开再交换；子进程退出确认保活已有。 | OpenVideoImpl同步等待打开，Video析构仍join线程；VideoFrame仅保证指针到下一次UI读取前有效。仍缺可准备的激活、打开读取取消、非阻塞线程退休与帧/上传租约。 |
+| VID-02 视频运行实例 | 内部OpenVideoFromSource可持有来源；候选先打开再交换；子进程退出确认保活已有。2026-12-06（ABI-B1，零 SDK 改动）已完成可准备视频激活（失败/取消保留旧视频与租约）、打开/阻塞读取取消、非阻塞线程/FFmpeg 退休（确认线程与子进程真正退出后才释放来源与纹理租约）及 `VideoFrameLease` 确定性帧租约。本机实测 `media_video_vid02_tests`（122 项）、`native_video_source_tests`（182 项）、`native_media_tests`（含 mp3/aac/m4a/wma、H.264 baseline/main/high/high10/4K、WIC PNG/MOV）及 full/original `media_process_retirement_tests`（各 127 项）全部自然退出 0。[B1 收据](../../build/vid02-card-b1-20261205/verification.json) | 仍需在 VID-01/03 阶段接通统一 raw 捕获与生产菜单/PMM 共同历史入口。 |
 | VID-03 生产及共同历史 | 菜单及V1/V2有原路径加载流程。 | 菜单和拖入走候选替换，PMM 走独立背景加载入口。现代分支继续 OpenVideo(path)。OpenVideoFromSource当前调用者只有专项测试；不可声称删源后生产撤销重做已可用。 |
 
 完整配置 Release 重建进程退休专项后 **127项通过**，报告为 `本地验收记录（未随本文发布）`。另有真实WinMain原路径MF退出169项（本地证据，未随本文发布）：实际LoadAviFile解码两个时间点并排队跳转，关闭时worker存活，ReleaseVideo返回后MF已关闭且真实线程句柄已置位，随后缓存才释放纹理租约。编码源、副本和纹理保留。该次跳转可能在关闭前完成；不证明阻塞读取取消或非阻塞join，不包含统一raw租约、FFmpeg退出、视频共同历史或原始配置运行验收。

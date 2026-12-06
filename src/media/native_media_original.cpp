@@ -6,6 +6,7 @@
 #include "mikumikustudio/wave_audio_context.hpp"
 #include "mikumikustudio/mf_h264_recorder.hpp"
 #include "mikumikustudio/wic_mov_recorder.hpp"
+#include <atomic>
 #include <cwchar>
 
 static_assert(MMD_ORIGINAL_PROFILE, "Original media provider must not enter the full build");
@@ -22,6 +23,53 @@ bool Extension(const wchar_t* path, const wchar_t* extension) {
 }
 
 namespace media {
+struct VideoCancelToken::State {
+    std::atomic<bool> cancelled{false};
+};
+struct PreparedVideo::Impl {};
+
+VideoCancelToken::VideoCancelToken() : state_(std::make_shared<State>()) {}
+VideoCancelToken::VideoCancelToken(std::shared_ptr<State> state) noexcept : state_(std::move(state)) {}
+VideoCancelToken VideoCancelToken::None() noexcept { return VideoCancelToken(nullptr); }
+void VideoCancelToken::Cancel() noexcept {
+    if (state_) state_->cancelled.store(true, std::memory_order_release);
+}
+bool VideoCancelToken::IsCancelled() const noexcept {
+    return state_ && state_->cancelled.load(std::memory_order_acquire);
+}
+bool VideoCancelToken::IsValid() const noexcept { return state_ != nullptr; }
+
+PreparedVideo::PreparedVideo() noexcept = default;
+PreparedVideo::~PreparedVideo() noexcept = default;
+PreparedVideo::PreparedVideo(PreparedVideo&&) noexcept = default;
+PreparedVideo& PreparedVideo::operator=(PreparedVideo&&) noexcept = default;
+bool PreparedVideo::IsReady() const noexcept { return false; }
+int PreparedVideo::Width() const noexcept { return 0; }
+int PreparedVideo::Height() const noexcept { return 0; }
+double PreparedVideo::Duration() const noexcept { return 0; }
+unsigned long long PreparedVideo::InitialRevision() const noexcept { return 0; }
+unsigned long long PreparedVideo::InstanceId() const noexcept { return 0; }
+bool PreparedVideo::AttachResourceLease(std::shared_ptr<const void>) noexcept { return false; }
+void PreparedVideo::Reset() noexcept { impl_.reset(); }
+
+bool PrepareVideo(const wchar_t*, PreparedVideo&, std::wstring& error, int, VideoCancelToken, bool* cancelled, std::shared_ptr<const void>) {
+    if (cancelled) *cancelled = false;
+    error = kUnavailable;
+    return false;
+}
+bool PrepareVideoFromSource(cache_files::RawSourceLease, PreparedVideo&, std::wstring& error, int, VideoCancelToken, bool* cancelled, std::shared_ptr<const void>) {
+    if (cancelled) *cancelled = false;
+    error = kUnavailable;
+    return false;
+}
+bool ActivatePreparedVideo(MMDApp*, PreparedVideo&, int&, int&, double&, std::wstring& error) noexcept {
+    try { error = kUnavailable; } catch (...) {}
+    return false;
+}
+bool AttachVideoResourceLease(MMDApp*, std::shared_ptr<const void>) noexcept { return false; }
+unsigned long long CurrentVideoInstanceId(MMDApp*) noexcept { return 0; }
+VideoRetirementSnapshot VideoRetirementStatus() noexcept { return {}; }
+
 bool IsAudioPath(const wchar_t* path) { return Extension(path, L".wav"); }
 bool IsVideoPath(const wchar_t* path) { return Extension(path, L".avi"); }
 bool IsModernVideoPath(const wchar_t*) { return false; }
@@ -47,6 +95,11 @@ bool HasVideo(MMDApp*) { return false; }
 bool OpenVideoFromSource(MMDApp*, cache_files::RawSourceLease, int&, int&, double&, std::wstring& error, int) {
     error = kUnavailable;
     return false;
+}
+VideoFrameLease AcquireVideoFrame(MMDApp*, double, std::wstring& error, bool, VideoCancelToken, bool* cancelled) {
+    if (cancelled) *cancelled = false;
+    error = kUnavailable;
+    return {};
 }
 BITMAPINFOHEADER* VideoFrame(MMDApp*, double, std::wstring& error, bool) { error = kUnavailable; return nullptr; }
 unsigned long long VideoFrameRevision(MMDApp*) { return 0; }

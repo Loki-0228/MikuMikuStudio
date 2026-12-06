@@ -11,6 +11,7 @@
 #include <wrl/client.h>
 #include <algorithm>
 #include <atomic>
+#include <cassert>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
@@ -18,20 +19,101 @@
 #include <filesystem>
 #include <memory>
 #include <mutex>
-#include <thread>
+#include <new>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace mikumikustudio::media {
+
+struct VideoCancelToken::State {
+    struct Waiter {
+        std::mutex* targetMutex = nullptr;
+        std::condition_variable* targetCv = nullptr;
+        std::atomic<bool>* targetStop = nullptr;
+        std::atomic<unsigned long long>* targetCancelSerial = nullptr;
+        unsigned long long serial = 0;
+        Waiter* prev = nullptr;
+        Waiter* next = nullptr;
+    };
+    std::mutex mutex;
+    std::atomic<bool> cancelled{false};
+    Waiter* head = nullptr;
+};
+
+struct VideoCancelTokenAccess {
+    static const std::shared_ptr<VideoCancelToken::State>& Get(const VideoCancelToken& token) noexcept {
+        return token.state_;
+    }
+};
+
+struct VideoFrameLeaseFactory {
+    static VideoFrameLease Make(std::shared_ptr<const void> owner, const BITMAPINFOHEADER* header,
+        std::size_t byteSize, unsigned long long revision, unsigned long long instanceId) noexcept {
+        VideoFrameLease lease;
+        lease.owner_ = std::move(owner);
+        lease.header_ = header;
+        lease.byteSize_ = byteSize;
+        lease.revision_ = revision;
+        lease.instanceId_ = instanceId;
+        return lease;
+    }
+};
+
 namespace {
 using Microsoft::WRL::ComPtr;
 struct Failure { HRESULT hr; const wchar_t* operation; };
 struct Cancelled {};
+struct RequestAborted {};
+
 void Check(HRESULT hr, const wchar_t* operation) { if (FAILED(hr)) throw Failure{hr, operation}; }
 std::wstring Describe(const Failure& failure) {
     wchar_t code[32]{}; swprintf_s(code, L" (0x%08lX)", failure.hr);
     return std::wstring(failure.operation) + code;
 }
+
+void AtomicMax(std::atomic<unsigned long long>& target, unsigned long long value) noexcept {
+    unsigned long long current = target.load(std::memory_order_acquire);
+    while (current < value &&
+           !target.compare_exchange_weak(current, value, std::memory_order_acq_rel, std::memory_order_acquire)) {}
+}
+
+class CancelWaitScope final {
+public:
+    CancelWaitScope(const VideoCancelToken& token, std::mutex* targetMutex, std::condition_variable* targetCv,
+        std::atomic<bool>* targetStop, std::atomic<unsigned long long>* targetCancelSerial,
+        unsigned long long serial) noexcept
+        : state_(VideoCancelTokenAccess::Get(token)) {
+        if (!state_) return;
+        waiter_.targetMutex = targetMutex;
+        waiter_.targetCv = targetCv;
+        waiter_.targetStop = targetStop;
+        waiter_.targetCancelSerial = targetCancelSerial;
+        waiter_.serial = serial;
+        std::lock_guard<std::mutex> lock(state_->mutex);
+        if (state_->cancelled.load(std::memory_order_acquire)) return;
+        waiter_.next = state_->head;
+        if (state_->head) state_->head->prev = &waiter_;
+        state_->head = &waiter_;
+        linked_ = true;
+    }
+    ~CancelWaitScope() noexcept {
+        if (!linked_ || !state_) return;
+        std::lock_guard<std::mutex> lock(state_->mutex);
+        if (waiter_.prev) waiter_.prev->next = waiter_.next;
+        else if (state_->head == &waiter_) state_->head = waiter_.next;
+        if (waiter_.next) waiter_.next->prev = waiter_.prev;
+        waiter_.prev = waiter_.next = nullptr;
+        linked_ = false;
+    }
+    CancelWaitScope(const CancelWaitScope&) = delete;
+    CancelWaitScope& operator=(const CancelWaitScope&) = delete;
+private:
+    std::shared_ptr<VideoCancelToken::State> state_;
+    VideoCancelToken::State::Waiter waiter_{};
+    bool linked_ = false;
+};
+
 struct Runtime {
     Runtime() {
         Check(CoInitializeEx(nullptr, COINIT_MULTITHREADED), L"Video COM initialization");
@@ -48,6 +130,200 @@ struct Handle {
         value = next;
     }
 };
+
+// Non-blocking worker thread retirement queue. Retiring a Video transfers its
+// real Win32 thread handle and lifetime owner without allocation or UI join.
+// Source and resource/texture leases are dropped only after WAIT_OBJECT_0.
+struct ThreadRetirementNode {
+    std::shared_ptr<const void> owner;
+    HANDLE thread = nullptr;
+    ThreadRetirementNode* next = nullptr;
+};
+struct ThreadRetirementState {
+    SRWLOCK lock = SRWLOCK_INIT;
+    HANDLE wake = nullptr, reaper = nullptr;
+    ThreadRetirementNode* pending = nullptr;
+    std::size_t reserved = 0, pendingCount = 0;
+    DWORD lastError = ERROR_SUCCESS;
+    bool closing = false;
+    ~ThreadRetirementState() noexcept {
+        if (reaper) CloseHandle(reaper);
+        if (wake) CloseHandle(wake);
+    }
+};
+struct SrwGuard {
+    SRWLOCK& lock;
+    explicit SrwGuard(SRWLOCK& value) noexcept : lock(value) { AcquireSRWLockExclusive(&lock); }
+    ~SrwGuard() { ReleaseSRWLockExclusive(&lock); }
+};
+DWORD WINAPI ReapThreads(void* opaque) noexcept {
+    std::unique_ptr<std::shared_ptr<ThreadRetirementState>> startup(
+        static_cast<std::shared_ptr<ThreadRetirementState>*>(opaque));
+    auto state = std::move(*startup);
+    startup.reset();
+    for (;;) {
+        ThreadRetirementNode* batch = nullptr;
+        {
+            SrwGuard guard(state->lock);
+            if (state->closing && state->reserved == 0) return 0;
+            batch = state->pending;
+            state->pending = nullptr;
+        }
+        bool stillRunning = false;
+        while (batch) {
+            auto* node = batch;
+            batch = node->next;
+            node->next = nullptr;
+            const DWORD result = WaitForSingleObject(node->thread, 0);
+            if (result == WAIT_FAILED) {
+                SrwGuard guard(state->lock);
+                state->lastError = GetLastError();
+            }
+            if (result == WAIT_OBJECT_0) {
+                CloseHandle(node->thread);
+                // Destroy owner (Video, sourcePin, resourceLeases) outside the lock.
+                delete node;
+                SrwGuard guard(state->lock);
+                --state->reserved;
+                --state->pendingCount;
+            } else {
+                stillRunning = true;
+                SrwGuard guard(state->lock);
+                node->next = state->pending;
+                state->pending = node;
+            }
+        }
+        {
+            SrwGuard guard(state->lock);
+            if (state->closing && state->reserved == 0) return 0;
+            stillRunning = stillRunning || state->pending != nullptr;
+        }
+        const DWORD wait = WaitForSingleObject(state->wake, stillRunning ? 10 : INFINITE);
+        if (wait == WAIT_FAILED) {
+            {
+                SrwGuard guard(state->lock);
+                state->lastError = GetLastError();
+            }
+            Sleep(10);
+        }
+    }
+}
+
+class PreparedThread final {
+public:
+    PreparedThread() noexcept = default;
+    ~PreparedThread() noexcept { Retire({}); }
+    PreparedThread(PreparedThread&& other) noexcept
+        : state_(std::move(other.state_)), node_(std::exchange(other.node_, nullptr)) {}
+    PreparedThread& operator=(PreparedThread&& other) noexcept {
+        if (this == &other) return *this;
+        Retire({});
+        state_ = std::move(other.state_);
+        node_ = std::exchange(other.node_, nullptr);
+        return *this;
+    }
+    PreparedThread(const PreparedThread&) = delete;
+    PreparedThread& operator=(const PreparedThread&) = delete;
+
+    void AdoptStarted(HANDLE thread) noexcept {
+        assert(node_ && !node_->thread && thread && thread != INVALID_HANDLE_VALUE);
+        node_->thread = thread;
+    }
+    void Retire(std::shared_ptr<const void> owner) noexcept {
+        if (!node_) return;
+        auto state = std::move(state_);
+        auto* node = std::exchange(node_, nullptr);
+        if (!node->thread) {
+            delete node;
+            {
+                SrwGuard guard(state->lock);
+                --state->reserved;
+            }
+            SetEvent(state->wake);
+            return;
+        }
+        node->owner = std::move(owner);
+        {
+            SrwGuard guard(state->lock);
+            node->next = state->pending;
+            state->pending = node;
+            ++state->pendingCount;
+        }
+        SetEvent(state->wake);
+    }
+private:
+    std::shared_ptr<ThreadRetirementState> state_;
+    ThreadRetirementNode* node_ = nullptr;
+    friend class VideoThreadRetirementQueue;
+};
+
+class VideoThreadRetirementQueue final {
+public:
+    explicit VideoThreadRetirementQueue(std::size_t capacity = 256) noexcept : capacity_(capacity) {}
+    ~VideoThreadRetirementQueue() noexcept {
+        std::shared_ptr<ThreadRetirementState> state;
+        {
+            SrwGuard guard(lock_);
+            state.swap(state_);
+        }
+        if (state) {
+            {
+                SrwGuard guard(state->lock);
+                state->closing = true;
+            }
+            SetEvent(state->wake);
+        }
+    }
+    bool Prepare(PreparedThread& out) noexcept {
+        if (out.node_ || !capacity_) return false;
+        try {
+            std::shared_ptr<ThreadRetirementState> state;
+            {
+                SrwGuard guard(lock_);
+                if (!state_) {
+                    auto candidate = std::make_shared<ThreadRetirementState>();
+                    candidate->wake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+                    if (!candidate->wake) return false;
+                    auto startup = std::make_unique<std::shared_ptr<ThreadRetirementState>>(candidate);
+                    candidate->reaper = CreateThread(nullptr, 0, ReapThreads, startup.get(), 0, nullptr);
+                    if (!candidate->reaper) return false;
+                    startup.release();
+                    state_.swap(candidate);
+                }
+                state = state_;
+            }
+            auto node = std::make_unique<ThreadRetirementNode>();
+            {
+                SrwGuard guard(state->lock);
+                if (state->closing || state->reserved >= capacity_) return false;
+                ++state->reserved;
+            }
+            out.state_ = std::move(state);
+            out.node_ = node.release();
+            return true;
+        } catch (...) { return false; }
+    }
+    VideoRetirementSnapshot Snapshot() const noexcept {
+        std::shared_ptr<ThreadRetirementState> state;
+        {
+            SrwGuard guard(lock_);
+            state = state_;
+        }
+        if (!state) return {};
+        SrwGuard guard(state->lock);
+        return {state->reserved, state->pendingCount, state->lastError};
+    }
+private:
+    const std::size_t capacity_;
+    mutable SRWLOCK lock_ = SRWLOCK_INIT;
+    std::shared_ptr<ThreadRetirementState> state_;
+};
+
+VideoThreadRetirementQueue& ThreadRetirement() noexcept {
+    static VideoThreadRetirementQueue queue(256);
+    return queue;
+}
+
 // CreateProcess arguments use the Windows CRT quoting rules, never a shell.
 std::wstring Quote(const std::wstring& value) {
     std::wstring result = L"\"";
@@ -75,6 +351,21 @@ std::wstring FindFFmpeg() {
     throw Failure{HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND),
         L"Windows 无法解码该视频。10-bit H.264 等格式需要 FFmpeg；请将 ffmpeg.exe 放入程序的 tools 目录或 PATH"};
 }
+
+struct LifetimeBox {
+    std::shared_ptr<const cache_files::RawSourceLease> sourcePin;
+    std::mutex mutex;
+    std::vector<std::shared_ptr<const void>> resourceLeases;
+    bool Attach(std::shared_ptr<const void> lease) noexcept {
+        if (!lease) return true;
+        try {
+            std::lock_guard<std::mutex> lock(mutex);
+            resourceLeases.push_back(std::move(lease));
+            return true;
+        } catch (...) { return false; }
+    }
+};
+
 struct PipeDecoder {
     // Owned by this decoder, not a late-created process-global static. Shutdown
     // cannot destroy a queue while a different static Video worker still uses it.
@@ -88,11 +379,11 @@ struct PipeDecoder {
     }
     void Start(const std::wstring& executable, const std::wstring& source,
                double seconds, UINT width, UINT height, UINT rate, UINT scale,
-               std::shared_ptr<const void> sourcePin) {
+               std::shared_ptr<const void> lifetimePin) {
         // Preparation reserves all retirement resources before a child can
         // exist. A timeout/error never drops its process handle or source pin.
         PreparedProcess candidate;
-        const auto prepared = processes.Prepare(std::move(sourcePin), candidate);
+        const auto prepared = processes.Prepare(std::move(lifetimePin), candidate);
         HRESULT retirementReady = S_OK;
         if (prepared == ProcessRetirementQueue::Result::NoMemory) retirementReady = E_OUTOFMEMORY;
         else if (prepared == ProcessRetirementQueue::Result::Busy) retirementReady = HRESULT_FROM_WIN32(ERROR_BUSY);
@@ -135,11 +426,13 @@ struct PipeDecoder {
         candidate.AdoptStarted(child.hProcess); CloseHandle(child.hThread);
         process = std::move(candidate);
     }
-    bool Read(unsigned char* data, size_t count, const std::atomic<bool>& stop) {
+    template<class AbortCheck>
+    bool Read(unsigned char* data, size_t count, const std::atomic<bool>& stop, AbortCheck&& isAborted) {
         size_t done = 0;
         auto progress = std::chrono::steady_clock::now();
         while (done < count) {
-            if (stop.load()) throw Cancelled{};
+            if (stop.load(std::memory_order_acquire)) throw Cancelled{};
+            if (isAborted()) throw RequestAborted{};
             DWORD available = 0;
             if (!PeekNamedPipe(output.value, nullptr, 0, nullptr, &available, nullptr)) {
                 if (!done && GetLastError() == ERROR_BROKEN_PIPE) return false;
@@ -160,6 +453,7 @@ struct PipeDecoder {
 };
 
 std::atomic<unsigned long long> nextRevision{0};
+std::atomic<unsigned long long> nextInstanceId{0};
 struct Frame {
     std::vector<unsigned char> dib;
     LONGLONG time = 0, end = 0;
@@ -168,7 +462,7 @@ struct Frame {
     bool Contains(LONGLONG target) const { return target >= time && (target < end || eos); }
 };
 struct Decoder {
-    std::shared_ptr<const cache_files::RawSourceLease> sourcePin;
+    std::shared_ptr<LifetimeBox> lifetimeBox;
     Runtime runtime;
     ComPtr<IMFSourceReader> reader;
     UINT width = 0, height = 0, sourceWidth = 0, sourceHeight = 0;
@@ -179,12 +473,25 @@ struct Decoder {
     bool originKnown = false;
     std::wstring path, ffmpeg;
     PipeDecoder pipe;
-    std::shared_ptr<Frame> frame;
+    std::shared_ptr<const Frame> frame;
     const std::atomic<bool>& stop;
+    const std::atomic<unsigned long long>& latestRequest;
+    const std::atomic<unsigned long long>& cancelledRequest;
 
-    explicit Decoder(const std::atomic<bool>& stopping,
-        std::shared_ptr<const cache_files::RawSourceLease> source)
-        : sourcePin(std::move(source)), stop(stopping) {}
+    Decoder(const std::atomic<bool>& stopping,
+        const std::atomic<unsigned long long>& latest,
+        const std::atomic<unsigned long long>& cancelled,
+        std::shared_ptr<LifetimeBox> box)
+        : lifetimeBox(std::move(box)), stop(stopping), latestRequest(latest), cancelledRequest(cancelled) {}
+
+    bool IsRequestAborted(unsigned long long serial) const noexcept {
+        if (!serial) return false;
+        return latestRequest.load(std::memory_order_acquire) != serial ||
+               cancelledRequest.load(std::memory_order_acquire) >= serial;
+    }
+    void CheckNotStopped() const {
+        if (stop.load(std::memory_order_acquire)) throw Cancelled{};
+    }
     void ReadFormat() {
         ComPtr<IMFMediaType> type;
         Check(reader->GetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM, &type), L"RGB32 media type");
@@ -231,11 +538,13 @@ struct Decoder {
         }
     }
     void Open(const std::wstring& source, int maxDimension) {
+        CheckNotStopped();
         path = source;
         ComPtr<IMFAttributes> attributes;
         Check(MFCreateAttributes(&attributes, 2), L"Video reader attributes");
         attributes->SetUINT32(media_compat::advancedVideoProcessing, TRUE);
         HRESULT opened = MFCreateSourceReaderFromURL(path.c_str(), attributes.Get(), &reader);
+        CheckNotStopped();
         bool basicReader = false;
         if (FAILED(opened)) {
             basicReader = true;
@@ -243,6 +552,7 @@ struct Decoder {
             attributes->DeleteItem(media_compat::advancedVideoProcessing);
             attributes->SetUINT32(MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, TRUE);
             opened = MFCreateSourceReaderFromURL(path.c_str(), attributes.Get(), &reader);
+            CheckNotStopped();
         }
         Check(opened, L"Open video");
         Check(reader->SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS, FALSE), L"Select video");
@@ -266,6 +576,7 @@ struct Decoder {
             width = std::max(2u, UINT(width * ratio) & ~1u); height = std::max(2u, UINT(height * ratio) & ~1u);
         }
         const auto configure = [&] {
+            CheckNotStopped();
             ComPtr<IMFMediaType> type;
             Check(MFCreateMediaType(&type), L"Video media type");
             type->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video); type->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_RGB32);
@@ -276,11 +587,12 @@ struct Decoder {
                 format = reader->SetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM, nullptr, type.Get());
             }
             Check(format, L"Decode RGB32 video");
-            ReadFormat(); Decode(0);
+            ReadFormat(); Decode(0, 0);
         };
         try {
             try { configure(); }
             catch (const Failure&) {
+                CheckNotStopped();
                 // An older reader may accept the unknown advanced attribute
                 // but fail RGB32 negotiation. Retry its basic CPU processor
                 // before requiring an external codec fallback.
@@ -289,19 +601,23 @@ struct Decoder {
                 attributes->DeleteItem(media_compat::advancedVideoProcessing);
                 attributes->SetUINT32(MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, TRUE);
                 Check(MFCreateSourceReaderFromURL(path.c_str(), attributes.Get(), &reader), L"Open basic video reader");
+                CheckNotStopped();
                 Check(reader->SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS, FALSE), L"Select video");
                 Check(reader->SetStreamSelection(MF_SOURCE_READER_FIRST_VIDEO_STREAM, TRUE), L"Select video");
                 configure();
             }
         } catch (const Failure&) {
+            CheckNotStopped();
             // In particular Windows' H.264 MFT does not decode High 10. Keep
             // the native metadata and use a bounded, disk-free pipe fallback.
-            ffmpeg = FindFFmpeg(); reader.Reset(); frame.reset(); Decode(0);
+            ffmpeg = FindFFmpeg(); reader.Reset(); frame.reset(); Decode(0, 0);
         }
     }
-    std::shared_ptr<Frame> Decode(LONGLONG target) {
+    std::shared_ptr<const Frame> Decode(LONGLONG target, unsigned long long serial) {
+        CheckNotStopped();
+        if (IsRequestAborted(serial)) throw RequestAborted{};
         if (frame && frame->Contains(target)) return frame;
-        if (!ffmpeg.empty()) return DecodePipe(target);
+        if (!ffmpeg.empty()) return DecodePipe(target, serial);
         if (frame && (target < frame->time || target > frame->end + 10000000)) {
             PROPVARIANT position{}; position.vt = VT_I8;
             position.hVal.QuadPart = std::min(target + origin, LONGLONG(duration * 10000000) - 1);
@@ -311,9 +627,12 @@ struct Decoder {
         LONGLONG time = 0, end = 0; bool eos = false;
         unsigned emptyReads = 0;
         for (;;) {
-            if (stop.load()) throw Cancelled{};
+            CheckNotStopped();
+            if (IsRequestAborted(serial)) throw RequestAborted{};
             ComPtr<IMFSample> sample; DWORD flags = 0; LONGLONG timestamp = 0;
             Check(reader->ReadSample(MF_SOURCE_READER_FIRST_VIDEO_STREAM, 0, nullptr, &flags, &timestamp, &sample), L"Read video frame");
+            CheckNotStopped();
+            if (IsRequestAborted(serial)) throw RequestAborted{};
             // H.264 commonly reports a new stride/aperture on its first sample.
             // Re-read and validate the RGB layout instead of rejecting the clip.
             if (flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED) ReadFormat();
@@ -338,18 +657,21 @@ struct Decoder {
         next->time = time; next->end = end; next->eos = eos; next->revision = ++nextRevision;
         frame = next; return frame;
     }
-    std::shared_ptr<Frame> DecodePipe(LONGLONG target) {
+    std::shared_ptr<const Frame> DecodePipe(LONGLONG target, unsigned long long serial) {
+        CheckNotStopped();
+        if (IsRequestAborted(serial)) throw RequestAborted{};
         const LONGLONG wanted = LONGLONG(std::floor(target / 10000000.0 * rate / scale + 1e-7));
         if (frame && wanted == pipeIndex) return frame;
         if (!pipe.process.Handle() || wanted < pipeIndex || wanted > pipeIndex + 30) {
-            pipe.Start(ffmpeg, path, double(wanted) * scale / rate, width, height, rate, scale, sourcePin);
+            pipe.Start(ffmpeg, path, double(wanted) * scale / rate, width, height, rate, scale, lifetimeBox);
             pipeIndex = wanted - 1;
         }
         auto next = Allocate();
         std::vector<unsigned char> pixels(size_t(width) * height * 4);
         bool readFrame = false;
+        const auto aborted = [&]() noexcept { return IsRequestAborted(serial); };
         while (pipeIndex < wanted) {
-            if (!pipe.Read(pixels.data(), pixels.size(), stop)) {
+            if (!pipe.Read(pixels.data(), pixels.size(), stop, aborted)) {
                 if (readFrame) { next->eos = true; break; }
                 if (frame) { auto last = std::make_shared<Frame>(*frame); last->eos = true; frame = last; return frame; }
                 throw Failure{E_FAIL, L"FFmpeg could not decode the first video frame"};
@@ -366,25 +688,44 @@ struct Decoder {
 };
 
 struct Video {
+    unsigned long long instanceId = ++nextInstanceId;
     // Outlives the worker and its MF objects; a retired FFmpeg child also owns
     // an independent copy until actual process exit is confirmed.
-    std::shared_ptr<const cache_files::RawSourceLease> sourcePin;
+    std::shared_ptr<LifetimeBox> lifetimeBox = std::make_shared<LifetimeBox>();
+    PreparedThread retirement;
     std::mutex mutex;
     std::condition_variable ready;
     std::atomic<bool> stop{false};
-    std::thread worker;
-    std::shared_ptr<Frame> latest, displayed;
+    std::atomic<unsigned long long> latestRequest{1};
+    std::atomic<unsigned long long> cancelledRequest{0};
+    std::shared_ptr<const Frame> latest, displayed;
     std::wstring error;
     double duration = 0;
     UINT width = 0, height = 0;
     LONGLONG requested = 0;
     unsigned long long request = 1, completed = 0;
     bool opened = false, failed = false;
-    ~Video() { stop = true; ready.notify_all(); if (worker.joinable()) worker.join(); }
-    void Run(std::wstring path, int maxDimension) {
+
+    struct ThreadStart {
+        std::shared_ptr<Video> video;
+        std::wstring path;
+        int maxDimension = 0;
+    };
+    static DWORD WINAPI ThreadProc(void* opaque) noexcept {
+        std::unique_ptr<ThreadStart> start(static_cast<ThreadStart*>(opaque));
+        auto video = std::move(start->video);
+        auto path = std::move(start->path);
+        const int maxDimension = start->maxDimension;
+        start.reset();
+        video->Run(std::move(path), maxDimension);
+        video.reset();
+        return 0;
+    }
+
+    void Run(std::wstring path, int maxDimension) noexcept {
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
         try {
-            Decoder decoder(stop, sourcePin);
+            Decoder decoder(stop, latestRequest, cancelledRequest, lifetimeBox);
             decoder.Open(path, maxDimension);
             {
                 std::lock_guard<std::mutex> lock(mutex);
@@ -396,97 +737,367 @@ struct Video {
                 LONGLONG target; unsigned long long serial;
                 {
                     std::unique_lock<std::mutex> lock(mutex);
-                    ready.wait(lock, [&] { return stop.load() || request != completed; });
-                    if (stop.load()) return;
+                    ready.wait(lock, [&] { return stop.load(std::memory_order_acquire) || request != completed; });
+                    if (stop.load(std::memory_order_acquire)) return;
                     target = requested; serial = request;
                 }
                 // No lock is held during seeking, decoding, conversion or IO.
                 // There is one pending target; dragging never builds a queue.
-                auto next = decoder.Decode(target);
-                std::shared_ptr<Frame> previous;
-                {
-                    std::lock_guard<std::mutex> lock(mutex);
-                    previous = std::move(latest);
-                    latest = std::move(next); completed = serial;
+                try {
+                    auto next = decoder.Decode(target, serial);
+                    std::shared_ptr<const Frame> previous;
+                    {
+                        std::lock_guard<std::mutex> lock(mutex);
+                        previous = std::move(latest);
+                        latest = std::move(next);
+                        if (completed < serial) completed = serial;
+                    }
+                    ready.notify_all();
+                } catch (const RequestAborted&) {
+                    {
+                        std::lock_guard<std::mutex> lock(mutex);
+                        if (completed < serial) completed = serial;
+                    }
+                    ready.notify_all();
                 }
-                ready.notify_all();
             }
-        } catch (const Cancelled&) { return; }
-          catch (const Failure& failure) { std::lock_guard<std::mutex> lock(mutex); error = Describe(failure); failed = true; }
-          catch (const std::exception&) { std::lock_guard<std::mutex> lock(mutex); error = L"视频解码资源不足。"; failed = true; }
+        } catch (const Cancelled&) {
+            { std::lock_guard<std::mutex> lock(mutex); }
+            ready.notify_all();
+            return;
+        } catch (const Failure& failure) {
+            std::lock_guard<std::mutex> lock(mutex);
+            error = Describe(failure);
+            failed = true;
+        } catch (const std::exception&) {
+            std::lock_guard<std::mutex> lock(mutex);
+            error = L"视频解码资源不足。";
+            failed = true;
+        }
         ready.notify_all();
     }
 };
+
+void RetireVideo(std::shared_ptr<Video> video) noexcept {
+    if (!video) return;
+    video->stop.store(true, std::memory_order_release);
+    {
+        std::lock_guard<std::mutex> lock(video->mutex);
+    }
+    video->ready.notify_all();
+    PreparedThread token = std::move(video->retirement);
+    token.Retire(std::move(video));
+}
+
 // The map and displayed snapshots belong to the UI thread. Only the worker's
 // mailbox crosses threads; COM objects are created and destroyed on that worker.
-std::unordered_map<MMDApp*, std::unique_ptr<Video>> videos;
+std::unordered_map<MMDApp*, std::shared_ptr<Video>> videos;
+
+bool PrepareVideoImpl(const wchar_t* path,
+    std::shared_ptr<const cache_files::RawSourceLease> sourcePin,
+    PreparedVideo& out, std::wstring& error, int maxDimension,
+    VideoCancelToken cancel, bool* cancelled,
+    std::shared_ptr<const void> resourceLease);
+}
+
+struct PreparedVideo::Impl {
+    std::shared_ptr<Video> video;
+    ~Impl() noexcept { RetireVideo(std::move(video)); }
+};
+
+struct PreparedVideoAccess {
+    static std::shared_ptr<PreparedVideo::Impl>& Get(PreparedVideo& prepared) noexcept {
+        return prepared.impl_;
+    }
+    static const std::shared_ptr<PreparedVideo::Impl>& Get(const PreparedVideo& prepared) noexcept {
+        return prepared.impl_;
+    }
+};
+
+VideoCancelToken::VideoCancelToken() : state_(std::make_shared<State>()) {}
+VideoCancelToken::VideoCancelToken(std::shared_ptr<State> state) noexcept : state_(std::move(state)) {}
+VideoCancelToken VideoCancelToken::None() noexcept { return VideoCancelToken(nullptr); }
+void VideoCancelToken::Cancel() noexcept {
+    if (!state_) return;
+    state_->cancelled.store(true, std::memory_order_release);
+    std::lock_guard<std::mutex> lock(state_->mutex);
+    for (auto* w = state_->head; w; w = w->next) {
+        if (w->targetStop) w->targetStop->store(true, std::memory_order_release);
+        if (w->targetCancelSerial) AtomicMax(*w->targetCancelSerial, w->serial);
+        if (w->targetMutex && w->targetCv) {
+            { std::lock_guard<std::mutex> targetLock(*w->targetMutex); }
+            w->targetCv->notify_all();
+        }
+    }
+}
+bool VideoCancelToken::IsCancelled() const noexcept {
+    return state_ && state_->cancelled.load(std::memory_order_acquire);
+}
+bool VideoCancelToken::IsValid() const noexcept { return state_ != nullptr; }
+
+PreparedVideo::PreparedVideo() noexcept = default;
+PreparedVideo::~PreparedVideo() noexcept = default;
+PreparedVideo::PreparedVideo(PreparedVideo&&) noexcept = default;
+PreparedVideo& PreparedVideo::operator=(PreparedVideo&&) noexcept = default;
+bool PreparedVideo::IsReady() const noexcept {
+    return impl_ && impl_->video && impl_->video->opened && !impl_->video->failed &&
+           !impl_->video->stop.load(std::memory_order_acquire);
+}
+int PreparedVideo::Width() const noexcept { return IsReady() ? int(impl_->video->width) : 0; }
+int PreparedVideo::Height() const noexcept { return IsReady() ? int(impl_->video->height) : 0; }
+double PreparedVideo::Duration() const noexcept { return IsReady() ? impl_->video->duration : 0.0; }
+unsigned long long PreparedVideo::InitialRevision() const noexcept {
+    return IsReady() && impl_->video->displayed ? impl_->video->displayed->revision : 0;
+}
+unsigned long long PreparedVideo::InstanceId() const noexcept {
+    return IsReady() ? impl_->video->instanceId : 0;
+}
+bool PreparedVideo::AttachResourceLease(std::shared_ptr<const void> lease) noexcept {
+    if (!IsReady()) return false;
+    return impl_->video->lifetimeBox->Attach(std::move(lease));
+}
+void PreparedVideo::Reset() noexcept { impl_.reset(); }
+
+namespace {
+bool PrepareVideoImpl(const wchar_t* path,
+    std::shared_ptr<const cache_files::RawSourceLease> sourcePin,
+    PreparedVideo& out, std::wstring& error, int maxDimension,
+    VideoCancelToken cancel, bool* cancelled,
+    std::shared_ptr<const void> resourceLease) {
+    error.clear();
+    if (cancelled) *cancelled = false;
+    try {
+        if (!path || !*path) { error = L"视频来源无效。"; return false; }
+        if (cancel.IsCancelled()) {
+            if (cancelled) *cancelled = true;
+            error = L"视频打开已取消。";
+            return false;
+        }
+        auto video = std::make_shared<Video>();
+        auto candidateImpl = std::make_shared<PreparedVideo::Impl>();
+        video->lifetimeBox->sourcePin = std::move(sourcePin);
+        if (!video->lifetimeBox->Attach(std::move(resourceLease))) {
+            error = L"无法保留视频资源租约。";
+            return false;
+        }
+        if (!ThreadRetirement().Prepare(video->retirement)) {
+            error = L"无法预留视频线程退休槽位。";
+            return false;
+        }
+        auto start = std::make_unique<Video::ThreadStart>();
+        start->video = video;
+        start->path = path;
+        start->maxDimension = maxDimension;
+        HANDLE thread = CreateThread(nullptr, 0, &Video::ThreadProc, start.get(), 0, nullptr);
+        if (!thread) {
+            error = L"无法启动视频解码线程。";
+            return false;
+        }
+        video->retirement.AdoptStarted(thread);
+        start.release();
+
+        bool wasCancelled = false;
+        bool wasFailed = false;
+        std::wstring localError;
+        {
+            CancelWaitScope cancelScope(cancel, &video->mutex, &video->ready, &video->stop, nullptr, 0);
+            std::unique_lock<std::mutex> lock(video->mutex);
+            video->ready.wait(lock, [&] {
+                return video->opened || video->failed ||
+                       video->stop.load(std::memory_order_acquire) || cancel.IsCancelled();
+            });
+            if (cancel.IsCancelled() || (!video->opened && !video->failed && video->stop.load(std::memory_order_acquire))) {
+                wasCancelled = true;
+            } else if (video->failed) {
+                wasFailed = true;
+                localError = video->error;
+            } else {
+                video->displayed = video->latest;
+            }
+        }
+        if (wasCancelled) {
+            RetireVideo(std::move(video));
+            if (cancelled) *cancelled = true;
+            error = L"视频打开已取消。";
+            return false;
+        }
+        if (wasFailed) {
+            RetireVideo(std::move(video));
+            error = std::move(localError);
+            return false;
+        }
+        candidateImpl->video = std::move(video);
+        PreparedVideoAccess::Get(out) = std::move(candidateImpl);
+        return true;
+    } catch (const std::exception&) {
+        error = L"无法启动视频解码线程。";
+        return false;
+    }
+}
+}
+
+bool PrepareVideo(const wchar_t* path, PreparedVideo& out, std::wstring& error,
+    int maxDimension, VideoCancelToken cancel, bool* cancelled, std::shared_ptr<const void> resourceLease) {
+    return PrepareVideoImpl(path, {}, out, error, maxDimension, std::move(cancel), cancelled, std::move(resourceLease));
+}
+
+bool PrepareVideoFromSource(cache_files::RawSourceLease source, PreparedVideo& out, std::wstring& error,
+    int maxDimension, VideoCancelToken cancel, bool* cancelled, std::shared_ptr<const void> resourceLease) {
+    error.clear();
+    if (cancelled) *cancelled = false;
+    try {
+        if (!source.IsValid()) { error = L"视频来源租约无效。"; return false; }
+        auto pin = std::make_shared<const cache_files::RawSourceLease>(std::move(source));
+        return PrepareVideoImpl(pin->Path().c_str(), pin, out, error, maxDimension,
+            std::move(cancel), cancelled, std::move(resourceLease));
+    } catch (const std::exception&) {
+        error = L"无法保留视频来源。";
+        return false;
+    }
+}
+
+bool ActivatePreparedVideo(MMDApp* app, PreparedVideo& prepared,
+    int& width, int& height, double& duration, std::wstring& error) noexcept {
+    error.clear();
+    if (!app || !prepared.IsReady()) {
+        try { error = L"视频候选未准备就绪。"; } catch (...) {}
+        return false;
+    }
+    try {
+        // The map insertion can allocate. Do it before changing public outputs
+        // or retiring an existing decoder, then publish only with noexcept moves.
+        auto insertion = videos.try_emplace(app);
+        auto& preparedImpl = PreparedVideoAccess::Get(prepared);
+        auto candidate = std::move(preparedImpl->video);
+        preparedImpl.reset();
+        auto previous = std::move(insertion.first->second);
+        insertion.first->second = std::move(candidate);
+        const auto& published = *insertion.first->second;
+        width = published.width;
+        height = published.height;
+        duration = published.duration;
+        RetireVideo(std::move(previous));
+        return true;
+    } catch (const std::exception&) {
+        try { error = L"无法激活视频实例。"; } catch (...) {}
+        return false;
+    }
+}
+
+bool AttachVideoResourceLease(MMDApp* app, std::shared_ptr<const void> lease) noexcept {
+    const auto found = videos.find(app);
+    if (found == videos.end() || !found->second) return false;
+    return found->second->lifetimeBox->Attach(std::move(lease));
+}
+
+unsigned long long CurrentVideoInstanceId(MMDApp* app) noexcept {
+    const auto found = videos.find(app);
+    return found != videos.end() && found->second ? found->second->instanceId : 0;
+}
+
+VideoRetirementSnapshot VideoRetirementStatus() noexcept {
+    return ThreadRetirement().Snapshot();
 }
 
 bool HasVideo(MMDApp* app) { return videos.find(app) != videos.end(); }
-void ReleaseVideo(MMDApp* app) { videos.erase(app); }
+
+void ReleaseVideo(MMDApp* app) {
+    const auto found = videos.find(app);
+    if (found == videos.end()) return;
+    auto retired = std::move(found->second);
+    videos.erase(found);
+    RetireVideo(std::move(retired));
+}
+
 unsigned long long VideoFrameRevision(MMDApp* app) {
     const auto found = videos.find(app);
     return found != videos.end() && found->second->displayed ? found->second->displayed->revision : 0;
 }
-namespace {
-bool OpenVideoImpl(MMDApp* app, const wchar_t* path,
-    std::shared_ptr<const cache_files::RawSourceLease> sourcePin,
-    int& width, int& height, double& duration, std::wstring& error, int maxDimension) {
-    error.clear();
-    try {
-        if (!app || !path || !*path) { error = L"视频来源无效。"; return false; }
-        auto video = std::make_unique<Video>();
-        video->sourcePin = std::move(sourcePin);
-        video->worker = std::thread(&Video::Run, video.get(), std::wstring(path), maxDimension);
-        {
-            std::unique_lock<std::mutex> lock(video->mutex);
-            video->ready.wait(lock, [&] { return video->opened || video->failed; });
-            if (video->failed) { error = video->error; return false; }
-            video->displayed = video->latest;
-        }
-        // The map insertion can allocate. Do it before changing public outputs
-        // or retiring an existing decoder, then publish only with noexcept moves.
-        auto insertion = videos.try_emplace(app);
-        auto previous = std::move(insertion.first->second);
-        insertion.first->second = std::move(video);
-        const auto& published = *insertion.first->second;
-        width = published.width; height = published.height; duration = published.duration;
-        return true;
-    } catch (const std::exception&) { error = L"无法启动视频解码线程。"; return false; }
-}
-}
+
 bool OpenVideo(MMDApp* app, const wchar_t* path, int& width, int& height, double& duration, std::wstring& error, int maxDimension) {
-    return OpenVideoImpl(app, path, {}, width, height, duration, error, maxDimension);
+    error.clear();
+    if (!app || !path || !*path) { error = L"视频来源无效。"; return false; }
+    PreparedVideo prepared;
+    if (!PrepareVideo(path, prepared, error, maxDimension)) return false;
+    return ActivatePreparedVideo(app, prepared, width, height, duration, error);
 }
+
 bool OpenVideoFromSource(MMDApp* app, cache_files::RawSourceLease source,
     int& width, int& height, double& duration, std::wstring& error, int maxDimension) {
     error.clear();
-    try {
-        if (!source.IsValid()) { error = L"视频来源租约无效。"; return false; }
-        auto pin = std::make_shared<const cache_files::RawSourceLease>(std::move(source));
-        // Keep this local owner through the call: argument evaluation order must
-        // not move the last owner before obtaining the path pointer.
-        return OpenVideoImpl(app, pin->Path().c_str(), pin, width, height, duration, error, maxDimension);
-    } catch (const std::exception&) { error = L"无法保留视频来源。"; return false; }
+    if (!app) { error = L"视频来源无效。"; return false; }
+    PreparedVideo prepared;
+    if (!PrepareVideoFromSource(std::move(source), prepared, error, maxDimension)) return false;
+    return ActivatePreparedVideo(app, prepared, width, height, duration, error);
 }
-BITMAPINFOHEADER* VideoFrame(MMDApp* app, double seconds, std::wstring& error, bool waitForFrame) {
+
+VideoFrameLease AcquireVideoFrame(MMDApp* app, double seconds, std::wstring& error,
+    bool waitForFrame, VideoCancelToken cancel, bool* cancelled) {
     error.clear();
+    if (cancelled) *cancelled = false;
     const auto found = videos.find(app);
-    if (found == videos.end()) return nullptr;
-    auto& video = *found->second;
-    if (!std::isfinite(seconds)) seconds = 0;
-    const auto target = LONGLONG(std::clamp(seconds, 0.0, std::max(0.0, video.duration - .0000001)) * 10000000.0);
-    std::unique_lock<std::mutex> lock(video.mutex);
-    if (target != video.requested) {
-        video.requested = target; ++video.request; video.ready.notify_all();
+    if (found == videos.end() || !found->second) return {};
+    auto video = found->second;
+    if (waitForFrame && cancel.IsCancelled()) {
+        if (cancelled) *cancelled = true;
+        error = L"视频读取已取消。";
+        return {};
     }
-    if (waitForFrame) video.ready.wait(lock, [&] { return video.failed || video.completed == video.request; });
-    if (video.failed) { error = video.error; return nullptr; }
-    auto next = video.latest;
-    lock.unlock();
-    // Destroy old bitmaps outside the mailbox lock; the renderer's pointer stays
-    // valid until the next UI read, regardless of worker progress.
-    video.displayed = std::move(next);
-    return reinterpret_cast<BITMAPINFOHEADER*>(video.displayed->dib.data());
+    if (!std::isfinite(seconds)) seconds = 0;
+    const auto target = LONGLONG(std::clamp(seconds, 0.0, std::max(0.0, video->duration - .0000001)) * 10000000.0);
+    unsigned long long serial = 0;
+    bool needWait = false;
+    std::shared_ptr<const Frame> next;
+    {
+        std::unique_lock<std::mutex> lock(video->mutex);
+        if (target != video->requested ||
+            video->cancelledRequest.load(std::memory_order_acquire) >= video->request) {
+            video->requested = target;
+            ++video->request;
+            video->latestRequest.store(video->request, std::memory_order_release);
+            video->ready.notify_all();
+        }
+        serial = video->request;
+        if (waitForFrame && !video->failed && !video->stop.load(std::memory_order_acquire) && video->completed < serial) {
+            needWait = true;
+        } else {
+            if (video->failed) { error = video->error; return {}; }
+            if (video->stop.load(std::memory_order_acquire)) {
+                if (cancelled) *cancelled = true;
+                error = L"视频读取已取消。";
+                return {};
+            }
+            next = video->latest;
+        }
+    }
+    if (needWait) {
+        CancelWaitScope cancelScope(cancel, &video->mutex, &video->ready, nullptr, &video->cancelledRequest, serial);
+        std::unique_lock<std::mutex> lock(video->mutex);
+        video->ready.wait(lock, [&] {
+            return video->failed || video->stop.load(std::memory_order_acquire) ||
+                   video->completed >= serial || cancel.IsCancelled();
+        });
+        if (cancel.IsCancelled() || video->stop.load(std::memory_order_acquire)) {
+            AtomicMax(video->cancelledRequest, serial);
+            if (cancelled) *cancelled = true;
+            error = L"视频读取已取消。";
+            return {};
+        }
+        if (video->failed) { error = video->error; return {}; }
+        next = video->latest;
+    }
+    if (!next || next->dib.size() < sizeof(BITMAPINFOHEADER)) return {};
+    // Destroy old bitmaps outside the mailbox lock while keeping the returned
+    // VideoFrameLease independently alive across subsequent reads and releases.
+    video->displayed = next;
+    const auto* header = reinterpret_cast<const BITMAPINFOHEADER*>(next->dib.data());
+    const std::size_t byteSize = next->dib.size();
+    const unsigned long long revision = next->revision;
+    return VideoFrameLeaseFactory::Make(std::move(next), header, byteSize, revision, video->instanceId);
+}
+
+BITMAPINFOHEADER* VideoFrame(MMDApp* app, double seconds, std::wstring& error, bool waitForFrame) {
+    auto lease = AcquireVideoFrame(app, seconds, error, waitForFrame);
+    return const_cast<BITMAPINFOHEADER*>(lease.Header());
 }
 }

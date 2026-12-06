@@ -268,14 +268,16 @@ bool ReplaceVideoCandidate(MMDApp& app, const wchar_t* input) {
     AviInput avi;
 #if !MMD_ORIGINAL_PROFILE
     const bool modern = media::IsModernVideoPath(path);
+    media::PreparedVideo preparedVideo;
     if (modern) {
-        double duration = 0;
         std::wstring error;
-        if (!media::OpenVideo(&app, path, width, height, duration, error, 1024)) {
+        if (!media::PrepareVideo(path, preparedVideo, error, 1024)) {
             MessageBoxW(app.MainWindow(), error.c_str(), L"Video import", MB_OK | MB_ICONERROR);
             return false;
         }
-        end = static_cast<LONG>(std::min(2147483646.0, std::ceil(duration * 30.0)));
+        width = preparedVideo.Width();
+        height = preparedVideo.Height();
+        end = static_cast<LONG>(std::min(2147483646.0, std::ceil(preparedVideo.Duration() * 30.0)));
     } else
 #endif
     {
@@ -288,7 +290,16 @@ bool ReplaceVideoCandidate(MMDApp& app, const wchar_t* input) {
 #if !MMD_ORIGINAL_PROFILE
     plugins::background_identity::Mutation mutation(&app, false, true);
     plugins::CancelPictureGesture(app);
-    if (!modern) media::ReleaseVideo(&app);
+    if (modern) {
+        double duration = 0;
+        std::wstring error;
+        if (!media::ActivatePreparedVideo(&app, preparedVideo, width, height, duration, error)) {
+            MessageBoxW(app.MainWindow(), error.c_str(), L"Video import", MB_OK | MB_ICONERROR);
+            return false;
+        }
+    } else {
+        media::ReleaseVideo(&app);
+    }
 #endif
     SwapAviInput(app, avi);
     ClearVideoSurface(app);
