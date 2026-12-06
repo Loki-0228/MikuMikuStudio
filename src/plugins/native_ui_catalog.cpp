@@ -3,6 +3,7 @@
 #include "ui_registry.hpp"
 #include "mikumikustudio/animation_curve_editor.hpp"
 #include "mikumikustudio/panel_controls.hpp"
+#include "mikumikustudio/viewport_tool_layout.hpp"
 #include "mikumikustudio/window_dpi_scope.hpp"
 #include "../window/ui_controls.inc"
 #include <commctrl.h>
@@ -18,6 +19,9 @@ namespace mikumikustudio::plugins {
 namespace {
 constexpr char kMenuRoot[] = "mms.catalog.main.menu";
 constexpr char kControlsRoot[] = "mms.catalog.main.controls";
+constexpr char kWindowsRoot[] = "mms.catalog.windows";
+constexpr char kHotspotsRoot[] = "mms.catalog.main.hotspots";
+constexpr char kFloatingViewportId[] = "mms.catalog.window.floating_viewport";
 
 MmsResult MenuResult(native_menu_snapshot::Status status) noexcept {
     using Status = native_menu_snapshot::Status;
@@ -518,6 +522,7 @@ struct NativeUiCatalog::Impl {
     HWND main;
     std::shared_ptr<Observer> mainObserver;
     std::map<int, std::shared_ptr<Observer>> controls;
+    std::map<std::string, std::shared_ptr<Observer>> windows;
     native_menu_snapshot::Snapshot menu;
     bool haveMenu = false;
     std::uint64_t menuStructure = 0;
@@ -531,7 +536,7 @@ struct NativeUiCatalog::Impl {
     ~Impl() {
         // The owning NativeUi adapter creates and destroys this module on its
         // UI thread. Detach observers before invalidating the published data.
-        controls.clear(); mainObserver.reset();
+        windows.clear(); controls.clear(); mainObserver.reset();
         registry.Catalog().Suspend();
     }
 
@@ -599,6 +604,279 @@ struct NativeUiCatalog::Impl {
         return MMS_OK;
     }
 
+    MmsResult CaptureWindows(HostUiCatalogPublication& publication,
+        std::map<std::string, std::shared_ptr<Observer>>& candidate,
+        std::uint32_t mainDpi, HWND& floatingWindow, std::shared_ptr<Observer>& floatingObserver) {
+        struct EnumState {
+            DWORD thread = 0;
+            HWND main = nullptr;
+            std::vector<HWND> handles;
+        } state{thread, main, {}};
+        EnumThreadWindows(thread, [](HWND hwnd, LPARAM lp) -> BOOL {
+            auto& s = *reinterpret_cast<EnumState*>(lp);
+            if (hwnd != s.main && (GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_CHILD) == 0 &&
+                OwnedWindow(hwnd, s.thread))
+                s.handles.push_back(hwnd);
+            return TRUE;
+        }, reinterpret_cast<LPARAM>(&state));
+
+        HWND detectedFloating = nullptr;
+        for (HWND hwnd : state.handles) {
+            wchar_t cls[128]{};
+            const int len = GetClassNameW(hwnd, cls, int(std::size(cls)));
+            if (len > 0 && !_wcsicmp(cls, L"MicWindow")) { detectedFloating = hwnd; break; }
+        }
+
+        std::set<std::string> usedIds;
+        std::uint32_t ordinal = 0, genericDialogOrdinal = 0;
+        for (HWND hwnd : state.handles) {
+            if (!OwnedWindow(hwnd, thread)) continue;
+            wchar_t cls[128]{};
+            const int len = GetClassNameW(hwnd, cls, int(std::size(cls)));
+            if (len <= 0 || len >= int(std::size(cls)) - 1) continue;
+
+            std::string id, label, commandId;
+            if (!_wcsicmp(cls, L"MicWindow")) {
+                id = kFloatingViewportId;
+                label = "Floating viewport window";
+                commandId = "mms.command.menu.view.separate_window";
+            } else if (!_wcsicmp(cls, L"RecWindow")) {
+                id = "mms.catalog.window.recording";
+                label = "Recording window";
+                commandId = "mms.command.menu.file.render_avi";
+            } else if (!_wcsicmp(cls, L"MikuMikuStudioCurveEditorWindow")) {
+                id = "mms.catalog.window.curve_editor";
+                label = "Animation curve editor";
+                commandId = "mms.command.bottom.open_interpolation_curve_editor";
+            } else if (!_wcsicmp(cls, L"#32770")) {
+                const HWND owner = GetWindow(hwnd, GW_OWNER);
+                if (owner != main && (!detectedFloating || owner != detectedFloating)) continue;
+                if (GetDlgItem(hwnd, 601) && GetDlgItem(hwnd, 606)) {
+                    id = "mms.catalog.window.dialog.settings_center";
+                    label = "Settings Center";
+                    commandId = "mms.command.menu.help.settings_center";
+                } else if (GetDlgItem(hwnd, 9201) && GetDlgItem(hwnd, 9202)) {
+                    id = "mms.catalog.window.dialog.cache_manager";
+                    label = "Cache management";
+                    commandId = "mms.command.menu.help.cache_manager";
+                } else if (GetDlgItem(hwnd, 9121) && GetDlgItem(hwnd, 9130)) {
+                    id = "mms.catalog.window.dialog.autosave";
+                    label = "Automatic backup settings";
+                    commandId = "mms.command.menu.help.autosave_settings";
+                } else if (GetDlgItem(hwnd, 9141) && GetDlgItem(hwnd, 9142)) {
+                    id = "mms.catalog.window.dialog.backup_naming";
+                    label = "Backup naming";
+                    commandId = "mms.command.menu.help.backup_naming";
+                } else if (GetDlgItem(hwnd, panel::kGroundShadowSlider) && GetDlgItem(hwnd, panel::kGroundShadowEdit)) {
+                    id = "mms.catalog.window.dialog.ground_shadow";
+                    label = "Ground shadow color";
+                    commandId = "mms.command.menu.view.ground_shadow_color";
+                } else if (GetDlgItem(hwnd, panel::kEdgeThicknessEdit) && GetDlgItem(hwnd, panel::kEdgeThicknessSlider)) {
+                    id = "mms.catalog.window.dialog.edge_thickness";
+                    label = "Edge line thickness";
+                    commandId = "mms.command.menu.view.edge_thickness";
+                } else if (GetDlgItem(hwnd, panel::kGravityAccelEdit) && GetDlgItem(hwnd, panel::kGravityNoiseCheckbox)) {
+                    id = "mms.catalog.window.dialog.gravity";
+                    label = "Gravity setting";
+                    commandId = "mms.command.menu.physics.gravity_setting";
+                } else {
+                    id = "mms.catalog.window.dialog." + std::to_string(genericDialogOrdinal++);
+                    label = "Native dialog";
+                }
+            } else {
+                continue;
+            }
+            if (!usedIds.insert(id).second) {
+                id += "." + std::to_string(ordinal);
+                if (!usedIds.insert(id).second) continue;
+            }
+            std::shared_ptr<Observer> observer;
+            const auto previous = windows.find(id);
+            if (previous != windows.end() && previous->second->window == hwnd && previous->second->Current())
+                observer = previous->second;
+            else {
+                observer = Observer::Create(*this, hwnd, registry.NewPresentationInstance(), false);
+                if (const auto result = observer->Install()) return result;
+            }
+            HostUiCatalogEntry entry;
+            entry.id = id;
+            entry.parentId = kWindowsRoot;
+            entry.label = std::move(label);
+            entry.commandId = std::move(commandId);
+            entry.instance = observer->instance;
+            entry.scope = MMS_UI_CATALOG_MAIN_CONTROLS;
+            entry.ordinal = ordinal++;
+            entry.kind = MMS_UI_GROUP;
+            entry.role = MMS_UI_CATALOG_ROLE_UNKNOWN;
+            entry.knownFields = MMS_UI_CATALOG_LABEL | MMS_UI_CATALOG_ENABLED | MMS_UI_CATALOG_VISIBLE |
+                MMS_UI_CATALOG_PRESENTATION | MMS_UI_CATALOG_BOUNDS;
+            if (IsWindowEnabled(hwnd)) entry.state |= MMS_UI_CATALOG_STATE_ENABLED;
+            if (IsWindowVisible(hwnd)) entry.state |= MMS_UI_CATALOG_STATE_VISIBLE;
+            if (const auto result = Bounds(hwnd, main, mainDpi, entry.bounds)) return result;
+            if (!observer->Current()) return MMS_E_STALE;
+            if (id == kFloatingViewportId) {
+                floatingWindow = hwnd;
+                floatingObserver = observer;
+            }
+            candidate.emplace(id, std::move(observer));
+            publication.entries.push_back(std::move(entry));
+        }
+        return MMS_OK;
+    }
+
+    MmsResult CaptureHotspots(HostUiCatalogPublication& publication, std::uint32_t mainDpi,
+        HWND floatingWindow, const std::shared_ptr<Observer>& floatingObserver) const {
+        const WindowDpiScope scope(main);
+        const auto clientRectOf = [&](HWND child, RECT& out) noexcept -> bool {
+            if (!child || !OwnedWindow(child, thread) || !GetWindowRect(child, &out)) return false;
+            SetLastError(ERROR_SUCCESS);
+            return MapWindowPoints(nullptr, main, reinterpret_cast<POINT*>(&out), 2) != 0 ||
+                GetLastError() == ERROR_SUCCESS;
+        };
+        const auto toDipRect = [](float left, float top, float right, float bottom, std::uint32_t dpi) noexcept -> MmsUiDirtyRectV1 {
+            const double scale = 96.0 / (dpi >= 48 && dpi <= 960 ? dpi : 96);
+            const float w = right > left ? right - left : 0.0f;
+            const float h = bottom > top ? bottom - top : 0.0f;
+            return {float(double(left) * scale), float(double(top) * scale),
+                float(double(w) * scale), float(double(h) * scale)};
+        };
+        std::uint32_t ordinal = 0;
+        const auto emit = [&](const char* id, const char* parentId, const char* label,
+            const char* commandId, const char* propertyId, std::uint64_t instance,
+            const MmsUiDirtyRectV1& bounds, bool visible, bool enabled) {
+            HostUiCatalogEntry entry;
+            entry.id = id;
+            entry.parentId = parentId;
+            entry.label = label;
+            if (commandId) entry.commandId = commandId;
+            if (propertyId) entry.propertyId = propertyId;
+            entry.instance = instance;
+            entry.bounds = bounds;
+            entry.scope = MMS_UI_CATALOG_MAIN_CONTROLS;
+            entry.kind = MMS_UI_BUTTON;
+            entry.role = MMS_UI_CATALOG_ROLE_BUTTON;
+            entry.ordinal = ordinal++;
+            entry.knownFields = MMS_UI_CATALOG_LABEL | MMS_UI_CATALOG_ENABLED | MMS_UI_CATALOG_VISIBLE |
+                MMS_UI_CATALOG_PRESENTATION | MMS_UI_CATALOG_BOUNDS;
+            if (enabled) entry.state |= MMS_UI_CATALOG_STATE_ENABLED;
+            if (visible) entry.state |= MMS_UI_CATALOG_STATE_VISIBLE;
+            publication.entries.push_back(std::move(entry));
+        };
+
+        const bool mainEnabled = IsWindowEnabled(main) != FALSE;
+        const bool mainVisible = IsWindowVisible(main) != FALSE;
+        RECT vRect{}, hRect{};
+        const bool haveTimeline = clientRectOf(GetDlgItem(main, panel::kTimelineVScroll), vRect) &&
+            clientRectOf(GetDlgItem(main, panel::kTimelineHScroll), hRect);
+        if (haveTimeline) {
+            const float rulerTop = float(vRect.top > 22 ? vRect.top - 22 : 0);
+            emit("mms.catalog.main.hotspot.timeline.ruler", kHotspotsRoot, "Timeline ruler",
+                "mms.command.timeline.scrub_playhead", "mms.property.timeline.current_frame",
+                mainObserver->instance,
+                toDipRect(float(hRect.left), rulerTop, float(hRect.right), float(vRect.top), mainDpi),
+                mainVisible, mainEnabled);
+            emit("mms.catalog.main.hotspot.timeline.grid", kHotspotsRoot, "Timeline keyframe grid",
+                "mms.command.timeline.select_keyframe", nullptr,
+                mainObserver->instance,
+                toDipRect(float(hRect.left), float(vRect.top), float(hRect.right), float(hRect.top), mainDpi),
+                mainVisible, mainEnabled);
+            emit("mms.catalog.main.hotspot.timeline.tracks", kHotspotsRoot, "Timeline track list",
+                "mms.command.timeline.select_track", nullptr,
+                mainObserver->instance,
+                toDipRect(0.0f, float(vRect.top), float(hRect.left), float(hRect.top), mainDpi),
+                mainVisible, mainEnabled);
+            emit("mms.catalog.main.hotspot.layout.sidebar_divider", kHotspotsRoot, "Sidebar divider",
+                "mms.command.layout.resize_sidebar", nullptr,
+                mainObserver->instance,
+                toDipRect(float(vRect.right), 0.0f, float(vRect.right + 9), float(hRect.bottom), mainDpi),
+                mainVisible, mainEnabled);
+        }
+
+        // Viewport HUD custom-drawn hotspots: use viewport_tool_layout.hpp (the
+        // shared draw/hit-test single source of truth). Docked HUD binds to main;
+        // floating viewport HUD binds to MicWindow so dock/float transitions
+        // retire the old instance cleanly.
+        RECT viewRect{};
+        std::uint32_t hudDpi = mainDpi;
+        const char* hudParent = kHotspotsRoot;
+        std::uint64_t hudInstance = mainObserver->instance;
+        bool hudVisible = mainVisible, hudEnabled = mainEnabled;
+        if (floatingWindow && floatingObserver && floatingObserver->Current()) {
+            const WindowDpiScope floatScope(floatingWindow);
+            if (GetClientRect(floatingWindow, &viewRect)) {
+                hudDpi = WindowDpi(floatingWindow);
+                hudParent = kFloatingViewportId;
+                hudInstance = floatingObserver->instance;
+                hudVisible = IsWindowVisible(floatingWindow) != FALSE;
+                hudEnabled = IsWindowEnabled(floatingWindow) != FALSE;
+            }
+        } else {
+            RECT mainClient{};
+            if (GetClientRect(main, &mainClient)) {
+                viewRect.left = haveTimeline ? vRect.right + 9 : 0;
+                viewRect.top = 0;
+                viewRect.right = mainClient.right;
+                viewRect.bottom = mainClient.bottom;
+                RECT infoRect{};
+                if (clientRectOf(GetDlgItem(main, panel::kInfoCheckbox), infoRect) && infoRect.top > viewRect.top)
+                    viewRect.bottom = infoRect.top;
+                else if (haveTimeline && hRect.bottom > viewRect.top)
+                    viewRect.bottom = hRect.bottom;
+            }
+        }
+        if (viewRect.right > viewRect.left && viewRect.bottom > viewRect.top) {
+            const auto anchor = viewport_tool_layout::Make(viewRect, 1.0f, viewport_tool_layout::kDefaultCorner);
+            emit("mms.catalog.main.hotspot.viewport.hud.coord_strip", hudParent,
+                "Viewport HUD coordinate space strip", "mms.command.viewport.hud.toggle_coord_space", nullptr,
+                hudInstance,
+                toDipRect(anchor.X(viewport_tool_layout::kRowLeftUnits), anchor.CoordHitTop(),
+                    anchor.X(viewport_tool_layout::kRowRightUnits), anchor.CoordHitBottom(), hudDpi),
+                hudVisible, hudEnabled);
+
+            struct AxisSpec { const char* suffix; const char* axisLabel; };
+            constexpr AxisSpec kAxes[3] = {{"x", "X"}, {"y", "Y"}, {"z", "Z"}};
+            for (int col = 0; col < 3; ++col) {
+                const float colLeft = anchor.X(viewport_tool_layout::kColumnHitLeftUnits[col]);
+                const float colRight = anchor.X(viewport_tool_layout::kColumnHitRightUnits[col]);
+                const std::string rotId = std::string("mms.catalog.main.hotspot.viewport.hud.rotate_") + kAxes[col].suffix;
+                const std::string rotLabel = std::string("Viewport HUD rotate ") + kAxes[col].axisLabel;
+                const std::string rotCmd = std::string("mms.command.viewport.rotate_") + kAxes[col].suffix;
+                emit(rotId.c_str(), hudParent, rotLabel.c_str(), rotCmd.c_str(), nullptr,
+                    hudInstance,
+                    toDipRect(colLeft, anchor.Y(viewport_tool_layout::kRotateRowTopUnits),
+                        colRight, anchor.Y(viewport_tool_layout::kRotateRowBottomUnits), hudDpi),
+                    hudVisible, hudEnabled);
+
+                const std::string movId = std::string("mms.catalog.main.hotspot.viewport.hud.move_") + kAxes[col].suffix;
+                const std::string movLabel = std::string("Viewport HUD move ") + kAxes[col].axisLabel;
+                const std::string movCmd = std::string("mms.command.viewport.move_") + kAxes[col].suffix;
+                emit(movId.c_str(), hudParent, movLabel.c_str(), movCmd.c_str(), nullptr,
+                    hudInstance,
+                    toDipRect(colLeft, anchor.Y(viewport_tool_layout::kMoveRowTopUnits),
+                        colRight, anchor.Y(viewport_tool_layout::kMoveRowBottomUnits), hudDpi),
+                    hudVisible, hudEnabled);
+            }
+            const float scaleTop = anchor.ScaleY(viewport_tool_layout::kScaleRowTopUnits);
+            const float scaleBottom = anchor.ScaleY(viewport_tool_layout::kScaleRowBottomUnits);
+            struct ScaleSpec { const char* id; const char* label; const char* cmd; int column; };
+            constexpr ScaleSpec kScales[4] = {
+                {"mms.catalog.main.hotspot.viewport.hud.scale_uniform", "Viewport HUD uniform scale", "mms.command.viewport.scale_uniform", 0},
+                {"mms.catalog.main.hotspot.viewport.hud.scale_x", "Viewport HUD scale X", "mms.command.viewport.scale_x", 1},
+                {"mms.catalog.main.hotspot.viewport.hud.scale_y", "Viewport HUD scale Y", "mms.command.viewport.scale_y", 2},
+                {"mms.catalog.main.hotspot.viewport.hud.scale_z", "Viewport HUD scale Z", "mms.command.viewport.scale_z", 3},
+            };
+            for (const auto& s : kScales) {
+                const float leftUnits = anchor.ScaleLeftUnits(s.column);
+                const float cellLeft = anchor.X(leftUnits);
+                const float cellRight = anchor.X(leftUnits - viewport_tool_layout::kScaleCellWidthUnits);
+                emit(s.id, hudParent, s.label, s.cmd, nullptr,
+                    hudInstance, toDipRect(cellLeft, scaleTop, cellRight, scaleBottom, hudDpi),
+                    hudVisible, hudEnabled);
+            }
+        }
+        return MMS_OK;
+    }
+
     MmsResult Observe(const std::vector<NativeCatalogMenuAlias>& aliases) {
         if (GetCurrentThreadId() != thread) return MMS_E_THREAD;
         if (!main || !mainObserver->Current()) return MMS_E_STALE;
@@ -612,9 +890,11 @@ struct NativeUiCatalog::Impl {
         publication.availableScopes = MMS_UI_CATALOG_MAIN_MENU | MMS_UI_CATALOG_MAIN_CONTROLS;
         publication.coverageFlags = MMS_UI_CATALOG_MATERIALIZED_MENU | MMS_UI_CATALOG_DECLARED_CONTROLS |
             MMS_UI_CATALOG_INCOMPLETE_NATIVE;
-        publication.entries.reserve(captured.items.size() + std::size(ui::kControls) + std::size(kExtraControls) + 2);
+        publication.entries.reserve(captured.items.size() + std::size(ui::kControls) + std::size(kExtraControls) + 32);
         publication.entries.push_back(Root(kMenuRoot, "Main menu (materialized)", MMS_UI_CATALOG_MAIN_MENU));
         publication.entries.push_back(Root(kControlsRoot, "Main controls (declared)", MMS_UI_CATALOG_MAIN_CONTROLS));
+        publication.entries.push_back(Root(kWindowsRoot, "Auxiliary and dialog windows (materialized)", MMS_UI_CATALOG_MAIN_CONTROLS));
+        publication.entries.push_back(Root(kHotspotsRoot, "Main timeline and HUD hotspots", MMS_UI_CATALOG_MAIN_CONTROLS));
         std::vector<std::string> rowIds;
         rowIds.reserve(captured.items.size());
         std::set<MmsHandle> usedAliases;
@@ -657,16 +937,24 @@ struct NativeUiCatalog::Impl {
             rowIds.push_back(entry.id);
             publication.entries.push_back(std::move(entry));
         }
+        const std::uint32_t mainDpi = WindowDpi(main);
         std::map<int, std::shared_ptr<Observer>> controlCandidate;
-        if (const auto result = CaptureControls(publication, controlCandidate, WindowDpi(main))) return result;
+        if (const auto result = CaptureControls(publication, controlCandidate, mainDpi)) return result;
+        std::map<std::string, std::shared_ptr<Observer>> windowCandidate;
+        HWND floatingWindow = nullptr;
+        std::shared_ptr<Observer> floatingObserver;
+        if (const auto result = CaptureWindows(publication, windowCandidate, mainDpi, floatingWindow, floatingObserver)) return result;
+        if (const auto result = CaptureHotspots(publication, mainDpi, floatingWindow, floatingObserver)) return result;
         if (!mainObserver->Current() || GetMenu(main) != reinterpret_cast<HMENU>(captured.rootMenu)) return MMS_E_STALE;
         for (const auto& [id, observer] : controlCandidate)
             if (!observer->Current() || GetDlgItem(main, id) != observer->window) return MMS_E_STALE;
+        for (const auto& [id, observer] : windowCandidate)
+            if (!observer->Current()) return MMS_E_STALE;
         if (const auto result = registry.Catalog().Publish(publication)) return result;
         // All allocations, observer installation and validation precede the
         // backend publication. These swaps cannot fail or invoke providers.
         menu = std::move(captured); haveMenu = true; menuStructure = structure;
-        menuInstances.swap(instances); controls.swap(controlCandidate);
+        menuInstances.swap(instances); controls.swap(controlCandidate); windows.swap(windowCandidate);
         return MMS_OK;
     }
 };

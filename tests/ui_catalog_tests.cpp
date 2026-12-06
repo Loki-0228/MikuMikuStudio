@@ -1103,6 +1103,61 @@ void CrossMountPersistentMoveAndCommandStatePropagation() {
     }
     DestroyWindow(hostWindow);
 }
+
+void FloatingWindowAndHotspotLifecycleRetirement() {
+    Fixture f;
+    HostUiCatalogPublication floatingPub;
+    floatingPub.availableScopes = MMS_UI_CATALOG_MAIN_CONTROLS;
+    floatingPub.coverageFlags = MMS_UI_CATALOG_DECLARED_CONTROLS | MMS_UI_CATALOG_INCOMPLETE_NATIVE;
+    auto winRoot = Native("mms.catalog.windows", 1001);
+    winRoot.parentId.clear(); winRoot.label = "Auxiliary and dialog windows";
+    auto hotRoot = Native("mms.catalog.main.hotspots", 1001);
+    hotRoot.parentId.clear(); hotRoot.label = "Main timeline and HUD hotspots";
+    auto floatingWin = Native("mms.catalog.window.floating_viewport", 7001);
+    floatingWin.parentId = "mms.catalog.windows"; floatingWin.label = "Floating viewport window";
+    floatingWin.commandId = "mms.command.menu.view.separate_window";
+    auto hudHotspot = Native("mms.catalog.main.hotspot.viewport.hud.rotate_x", 7001);
+    hudHotspot.parentId = "mms.catalog.window.floating_viewport"; hudHotspot.label = "Viewport HUD rotate X";
+    hudHotspot.commandId = "mms.command.viewport.rotate_x";
+    floatingPub.entries = {winRoot, hotRoot, floatingWin, hudHotspot};
+    Check(f.registry.Catalog().Publish(floatingPub) == MMS_OK, "publish floating window and child HUD hotspot");
+
+    auto held = f.Acquire();
+    const auto digest = Digest(held);
+    const auto* winEntry = Find(held, "mms.catalog.window.floating_viewport");
+    const auto* hudEntry = Find(held, "mms.catalog.main.hotspot.viewport.hud.rotate_x");
+    Check(winEntry && hudEntry && Str(hudEntry->parentId) == "mms.catalog.window.floating_viewport" &&
+        Str(hudEntry->commandId) == "mms.command.viewport.rotate_x" &&
+        winEntry->target.instanceGeneration == 7001 && hudEntry->target.instanceGeneration == 7001,
+        "floating viewport window and child HUD hotspot share floating instance generation");
+
+    // Retiring floating instance immediately invalidates both window and child HUD targets.
+    f.registry.Catalog().RetireInstance(7001);
+    auto staleOut = EntryMarker(); MmsHandle staleLease = 0;
+    Check(f.api.resolveElement(f.api.context, &winEntry->target, &staleOut, &staleLease) == MMS_E_STALE && !staleLease,
+        "retired floating window target rejects resolve with STALE");
+    Check(f.api.resolveElement(f.api.context, &hudEntry->target, &staleOut, &staleLease) == MMS_E_STALE && !staleLease,
+        "retired floating HUD hotspot target rejects resolve with STALE");
+    Check(Digest(held) == digest, "retiring floating instance leaves held snapshot immutable");
+
+    // Re-docking HUD hotspot under main hotspots preserves element handle with main instance.
+    HostUiCatalogPublication dockedPub;
+    dockedPub.availableScopes = MMS_UI_CATALOG_MAIN_CONTROLS;
+    dockedPub.coverageFlags = MMS_UI_CATALOG_DECLARED_CONTROLS | MMS_UI_CATALOG_INCOMPLETE_NATIVE;
+    auto dockedHud = hudHotspot;
+    dockedHud.parentId = "mms.catalog.main.hotspots";
+    dockedHud.instance = 1001;
+    dockedPub.entries = {winRoot, hotRoot, dockedHud};
+    Check(f.registry.Catalog().Publish(dockedPub) == MMS_OK, "publish docked HUD hotspot after floating close");
+    auto docked = f.Acquire();
+    const auto* dockedEntry = Find(docked, "mms.catalog.main.hotspot.viewport.hud.rotate_x");
+    Check(dockedEntry && !Find(docked, "mms.catalog.window.floating_viewport") &&
+        dockedEntry->element != 0 && dockedEntry->element != hudEntry->element &&
+        Str(dockedEntry->parentId) == "mms.catalog.main.hotspots" &&
+        dockedEntry->target.instanceGeneration == 1001 && Digest(held) == digest,
+        "re-docked HUD hotspot after retirement gets fresh identity under main hotspots and leaves old lease unchanged");
+    f.Release(docked); f.Release(held); f.NoCallbacks();
+}
 }
 
 int main() {
@@ -1124,6 +1179,7 @@ int main() {
         run("bounded deep-ancestor publication budget", DeepAncestorBudgetIsAtomic);
         run("native semantic associations and revision stability", NativeSemanticAssociationsAndRevisionStability);
         run("cross-mount persistent move and command state propagation", CrossMountPersistentMoveAndCommandStatePropagation);
+        run("floating window and hotspot lifecycle retirement", FloatingWindowAndHotspotLifecycleRetirement);
         std::printf("PASS UI catalog: %u cases, %u checks\n", cases, checks); return 0;
     } catch (const std::exception& error) {
         allocationCountdown = -1; std::fprintf(stderr, "FAIL UI catalog exception after %u checks: %s\n", checks, error.what()); return 1;

@@ -366,6 +366,37 @@ void Run(MMDApp& app){
             Require(observedMenuCommands.count(cmdId) == 1, "core native main-menu command has semantic mms.command.menu.* ID");
         }
         Require(observedMenuCommands.size() >= 60, "broad native main-menu command set is semantically mapped");
+        // UI-06 C2-ext: verify timeline and viewport HUD custom-drawn hotspots are
+        // enumerated with positive DIP bounds, labels, and semantic command/property IDs.
+        Entry(initial.value, "mms.catalog.windows");
+        Entry(initial.value, "mms.catalog.main.hotspots");
+        struct ExpectedHotspot { const char* id; const char* commandId; const char* propertyId; };
+        constexpr ExpectedHotspot kExpectedHotspots[] = {
+            {"mms.catalog.main.hotspot.timeline.ruler", "mms.command.timeline.scrub_playhead", "mms.property.timeline.current_frame"},
+            {"mms.catalog.main.hotspot.timeline.grid", "mms.command.timeline.select_keyframe", ""},
+            {"mms.catalog.main.hotspot.timeline.tracks", "mms.command.timeline.select_track", ""},
+            {"mms.catalog.main.hotspot.layout.sidebar_divider", "mms.command.layout.resize_sidebar", ""},
+            {"mms.catalog.main.hotspot.viewport.hud.coord_strip", "mms.command.viewport.hud.toggle_coord_space", ""},
+            {"mms.catalog.main.hotspot.viewport.hud.rotate_x", "mms.command.viewport.rotate_x", ""},
+            {"mms.catalog.main.hotspot.viewport.hud.rotate_y", "mms.command.viewport.rotate_y", ""},
+            {"mms.catalog.main.hotspot.viewport.hud.rotate_z", "mms.command.viewport.rotate_z", ""},
+            {"mms.catalog.main.hotspot.viewport.hud.move_x", "mms.command.viewport.move_x", ""},
+            {"mms.catalog.main.hotspot.viewport.hud.move_y", "mms.command.viewport.move_y", ""},
+            {"mms.catalog.main.hotspot.viewport.hud.move_z", "mms.command.viewport.move_z", ""},
+            {"mms.catalog.main.hotspot.viewport.hud.scale_uniform", "mms.command.viewport.scale_uniform", ""},
+            {"mms.catalog.main.hotspot.viewport.hud.scale_x", "mms.command.viewport.scale_x", ""},
+            {"mms.catalog.main.hotspot.viewport.hud.scale_y", "mms.command.viewport.scale_y", ""},
+            {"mms.catalog.main.hotspot.viewport.hud.scale_z", "mms.command.viewport.scale_z", ""},
+        };
+        for (const auto& expected : kExpectedHotspots) {
+            const auto& h = Entry(initial.value, expected.id);
+            Require(h.origin == MMS_UI_CATALOG_NATIVE_OBSERVATION && h.target.instanceGeneration &&
+                (h.knownFields & (MMS_UI_CATALOG_LABEL | MMS_UI_CATALOG_BOUNDS | MMS_UI_CATALOG_PRESENTATION)) ==
+                    (MMS_UI_CATALOG_LABEL | MMS_UI_CATALOG_BOUNDS | MMS_UI_CATALOG_PRESENTATION) &&
+                h.label.bytes > 0 && h.bounds.width > 0.0f && h.bounds.height > 0.0f &&
+                Is(h.commandId, expected.commandId) && Is(h.propertyId, expected.propertyId),
+                "timeline and viewport HUD custom-drawn hotspots expose valid bounds and semantics");
+        }
     }
     const auto& button=Entry(initial.value,"org.mms.test.uicatalog.button");const auto& menu=Entry(initial.value,"org.mms.test.uicatalog.menu");
     Require(button.element==state.button&&menu.element==state.menu&&button.origin==MMS_UI_CATALOG_REGISTERED&&menu.origin==MMS_UI_CATALOG_REGISTERED&&
@@ -456,9 +487,12 @@ void Run(MMDApp& app){
         Snapshot beforeLayout(probe);
         const auto& infoBefore=Entry(beforeLayout.value,"mms.catalog.main.control.551");
         const auto& buttonBefore=Entry(beforeLayout.value,"org.mms.test.uicatalog.button");
+        const auto& hudBefore=Entry(beforeLayout.value,"mms.catalog.main.hotspot.viewport.hud.rotate_x");
         const auto infoTarget=infoBefore.target;
         const auto buttonTarget=buttonBefore.target;
+        const auto hudTarget=hudBefore.target;
         const auto infoBoundsBefore=infoBefore.bounds;
+        const auto hudBoundsBefore=hudBefore.bounds;
         const auto beforeSceneRev=app.SceneRevision(), beforeSceneGen=app.SceneGeneration();
         const auto beforeFrame=app.CurrentFrame(); const auto beforeModified=app.state.sceneModified;
         auto* history=plugins::NativeHistory(&app);
@@ -478,9 +512,13 @@ void Run(MMDApp& app){
             Snapshot resized(probe);
             const auto& infoResized=Entry(resized.value,"mms.catalog.main.control.551");
             const auto& buttonResized=Entry(resized.value,"org.mms.test.uicatalog.button");
+            const auto& hudResized=Entry(resized.value,"mms.catalog.main.hotspot.viewport.hud.rotate_x");
             Require(infoResized.element==infoTarget.element&&infoResized.target.instanceGeneration==infoTarget.instanceGeneration&&
-                buttonResized.element==buttonTarget.element&&buttonResized.target.instanceGeneration==buttonTarget.instanceGeneration,
-                "pure UI layout preserves native and plugin element identities without recreation");
+                buttonResized.element==buttonTarget.element&&buttonResized.target.instanceGeneration==buttonTarget.instanceGeneration&&
+                hudResized.element==hudTarget.element&&hudResized.target.instanceGeneration==hudTarget.instanceGeneration,
+                "pure UI layout preserves native, plugin, and HUD hotspot element identities without recreation");
+            Require(std::abs(hudResized.bounds.x-hudBoundsBefore.x)>1.0f||std::abs(hudResized.bounds.y-hudBoundsBefore.y)>1.0f,
+                "viewport HUD hotspot bounds synchronously track pure UI layout resize");
             RECT liveRect{};
             Require(GetWindowRect(GetDlgItem(app.MainWindow(),551),&liveRect)!=FALSE,"read live HWND rect of control 551 after pure UI layout");
             SetLastError(ERROR_SUCCESS);
@@ -503,9 +541,12 @@ void Run(MMDApp& app){
         {
             Snapshot restored(probe);
             const auto& infoRestored=Entry(restored.value,"mms.catalog.main.control.551");
+            const auto& hudRestored=Entry(restored.value,"mms.catalog.main.hotspot.viewport.hud.rotate_x");
             Require(infoRestored.element==infoTarget.element&&infoRestored.target.instanceGeneration==infoTarget.instanceGeneration&&
-                std::abs(infoRestored.bounds.x-infoBoundsBefore.x)<1.0f&&std::abs(infoRestored.bounds.y-infoBoundsBefore.y)<1.0f,
-                "restored pure UI layout returns to original geometry while preserving element identity");
+                hudRestored.element==hudTarget.element&&hudRestored.target.instanceGeneration==hudTarget.instanceGeneration&&
+                std::abs(infoRestored.bounds.x-infoBoundsBefore.x)<1.0f&&std::abs(infoRestored.bounds.y-infoBoundsBefore.y)<1.0f&&
+                std::abs(hudRestored.bounds.x-hudBoundsBefore.x)<1.0f&&std::abs(hudRestored.bounds.y-hudBoundsBefore.y)<1.0f,
+                "restored pure UI layout returns controls and HUD hotspots to original geometry while preserving identity");
         }
         Require(app.SceneRevision()==beforeSceneRev&&app.SceneGeneration()==beforeSceneGen&&
             app.CurrentFrame()==beforeFrame&&app.state.sceneModified==beforeModified,
@@ -515,6 +556,117 @@ void Run(MMDApp& app){
             Require(history->Revision(afterHistoryRev)==MMS_OK&&afterHistoryRev==beforeHistoryRev&&
                 history->UndoCount()==beforeUndo&&history->RedoCount()==beforeRedo&&history->RetainedBytes()==beforeRetained,
                 "pure UI layout refresh adds no common history steps or retained bytes");
+        }
+    }
+
+    stage="ui06-floating-viewport-and-core-dialogs-lifecycle";
+    {
+        const auto beforeSceneRev=app.SceneRevision(), beforeSceneGen=app.SceneGeneration();
+        const auto beforeFrame=app.CurrentFrame(); const auto beforeModified=app.state.sceneModified;
+        auto* history=plugins::NativeHistory(&app);
+        uint64_t beforeHistoryRev=0;
+        if(history) Require(history->Revision(beforeHistoryRev)==MMS_OK,"capture common history revision before floating/dialog lifecycle");
+        const auto beforeUndo=history?history->UndoCount():0, beforeRedo=history?history->RedoCount():0;
+        const auto beforeRetained=history?history->RetainedBytes():0;
+
+        Snapshot dockedSnap(probe);
+        const auto dockedHudTarget=Entry(dockedSnap.value,"mms.catalog.main.hotspot.viewport.hud.rotate_x").target;
+        const auto createDialog=[&](const wchar_t* title,int idA,int idB) -> HWND {
+            HWND dlg=CreateWindowExW(WS_EX_DLGMODALFRAME,L"#32770",title,WS_POPUP|WS_CAPTION,
+                60,60,320,200,app.MainWindow(),nullptr,GetModuleHandleW(nullptr),nullptr);
+            Require(dlg!=nullptr&&GetWindow(dlg,GW_OWNER)==app.MainWindow(),"create owned hidden core dialog fixture");
+            Require(CreateWindowExW(0,L"STATIC",L"",WS_CHILD,4,4,20,16,dlg,reinterpret_cast<HMENU>(INT_PTR(idA)),GetModuleHandleW(nullptr),nullptr)!=nullptr,
+                "create first identifying child control in dialog fixture");
+            Require(CreateWindowExW(0,L"STATIC",L"",WS_CHILD,4,24,20,16,dlg,reinterpret_cast<HMENU>(INT_PTR(idB)),GetModuleHandleW(nullptr),nullptr)!=nullptr,
+                "create second identifying child control in dialog fixture");
+            return dlg;
+        };
+        HWND floating=CreateWindowExW(0,L"MicWindow",L"MMD",WS_POPUP|WS_CAPTION|WS_THICKFRAME,
+            40,40,640,480,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
+        Require(floating!=nullptr,"create hidden floating viewport window fixture");
+        HWND settingsDlg=createDialog(L"Settings Center",601,606);
+        HWND cacheDlg=createDialog(L"Cache management",9201,9202);
+        HWND autosaveDlg=createDialog(L"Automatic backup settings",9121,9130);
+        Settle(app);
+
+        MmsUiTargetRefV1 floatingTarget{},settingsTarget{},cacheTarget{},autosaveTarget{},floatingHudTarget{};
+        {
+            Invariant read(app,probe,messages);
+            Snapshot openSnap(probe);
+            const auto openBytes=SnapshotBytes(openSnap.value);
+            const auto& fEntry=Entry(openSnap.value,"mms.catalog.window.floating_viewport");
+            const auto& sEntry=Entry(openSnap.value,"mms.catalog.window.dialog.settings_center");
+            const auto& cEntry=Entry(openSnap.value,"mms.catalog.window.dialog.cache_manager");
+            const auto& aEntry=Entry(openSnap.value,"mms.catalog.window.dialog.autosave");
+            const auto& fHud=Entry(openSnap.value,"mms.catalog.main.hotspot.viewport.hud.rotate_x");
+            Require(Is(fEntry.commandId,"mms.command.menu.view.separate_window")&&fEntry.bounds.width>0&&fEntry.bounds.height>0&&
+                Is(sEntry.commandId,"mms.command.menu.help.settings_center")&&
+                Is(cEntry.commandId,"mms.command.menu.help.cache_manager")&&
+                Is(aEntry.commandId,"mms.command.menu.help.autosave_settings"),
+                "floating viewport and core dialogs appear in catalog with stable IDs, bounds, and semantics");
+            Require(Is(fHud.parentId,"mms.catalog.window.floating_viewport")&&
+                fHud.target.instanceGeneration==fEntry.target.instanceGeneration&&
+                fHud.target.instanceGeneration!=dockedHudTarget.instanceGeneration,
+                "viewport HUD hotspot migrates cleanly to floating viewport instance");
+            floatingTarget=fEntry.target; settingsTarget=sEntry.target; cacheTarget=cEntry.target;
+            autosaveTarget=aEntry.target; floatingHudTarget=fHud.target;
+            Resolve(probe,floatingTarget); Resolve(probe,settingsTarget);
+            Resolve(probe,cacheTarget); Resolve(probe,autosaveTarget); Resolve(probe,floatingHudTarget);
+            read.Check();
+
+            // Destroy all auxiliary windows and verify immediate WM_NCDESTROY retirement
+            // BEFORE the next Settle(), while openSnap stays byte-immutable.
+            Require(DestroyWindow(autosaveDlg)!=FALSE&&DestroyWindow(cacheDlg)!=FALSE&&
+                DestroyWindow(settingsDlg)!=FALSE&&DestroyWindow(floating)!=FALSE,
+                "destroy floating viewport and core dialog fixtures");
+            Invariant retiredRead(app,probe,messages);
+            Stale(probe,floatingTarget); Stale(probe,settingsTarget);
+            Stale(probe,cacheTarget); Stale(probe,autosaveTarget); Stale(probe,floatingHudTarget);
+            Require(SnapshotBytes(openSnap.value)==openBytes,"closing floating/dialog windows leaves old catalog lease immutable");
+            retiredRead.Check();
+        }
+        Settle(app);
+        {
+            Invariant read(app,probe,messages);
+            Snapshot closedSnap(probe);
+            for(uint64_t i=0;i<closedSnap.value.elements.count;++i){
+                const auto& e=At<MmsUiCatalogEntryV1>(closedSnap.value.elements,i);
+                Require(!Is(e.id,"mms.catalog.window.floating_viewport")&&
+                    !Is(e.id,"mms.catalog.window.dialog.settings_center")&&
+                    !Is(e.id,"mms.catalog.window.dialog.cache_manager")&&
+                    !Is(e.id,"mms.catalog.window.dialog.autosave"),
+                    "closed floating viewport and dialogs are removed cleanly with zero identity leak");
+            }
+            const auto& redockedHud=Entry(closedSnap.value,"mms.catalog.main.hotspot.viewport.hud.rotate_x");
+            Require(Is(redockedHud.parentId,"mms.catalog.main.hotspots")&&
+                redockedHud.target.instanceGeneration==dockedHudTarget.instanceGeneration,
+                "closing floating viewport restores HUD hotspot cleanly to docked main instance");
+            read.Check();
+        }
+        // Reopen floating viewport and verify a fresh instanceGeneration is allocated.
+        HWND reopenedFloating=CreateWindowExW(0,L"MicWindow",L"MMD",WS_POPUP|WS_CAPTION|WS_THICKFRAME,
+            40,40,640,480,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
+        Require(reopenedFloating!=nullptr,"reopen hidden floating viewport window fixture");
+        Settle(app);
+        {
+            Invariant read(app,probe,messages);
+            Snapshot reopenedSnap(probe);
+            const auto& fReopened=Entry(reopenedSnap.value,"mms.catalog.window.floating_viewport");
+            Require(fReopened.target.instanceGeneration&&fReopened.target.instanceGeneration!=floatingTarget.instanceGeneration,
+                "reopened floating viewport allocates a fresh instanceGeneration under the same stable catalog ID");
+            Stale(probe,floatingTarget); Resolve(probe,fReopened.target);
+            read.Check();
+        }
+        Require(DestroyWindow(reopenedFloating)!=FALSE,"close reopened floating viewport window fixture");
+        Settle(app);
+        Require(app.SceneRevision()==beforeSceneRev&&app.SceneGeneration()==beforeSceneGen&&
+            app.CurrentFrame()==beforeFrame&&app.state.sceneModified==beforeModified,
+            "floating viewport and dialog lifecycle produces zero scene revision/generation delta");
+        if(history){
+            uint64_t afterHistoryRev=0;
+            Require(history->Revision(afterHistoryRev)==MMS_OK&&afterHistoryRev==beforeHistoryRev&&
+                history->UndoCount()==beforeUndo&&history->RedoCount()==beforeRedo&&history->RetainedBytes()==beforeRetained,
+                "floating viewport and dialog lifecycle adds no common history steps or retained bytes");
         }
     }
 
