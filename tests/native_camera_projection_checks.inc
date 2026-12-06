@@ -70,5 +70,47 @@ void CameraProjectionIdentityAndGuardChecks() {
     auto* replacement=mdl::KeyPoolCreate<mdl::CameraKey>(8);mdl::KeyPoolDestroy(f.app->CameraKeys());f.app->CameraKeys()=replacement;
     Check(f.history.History(false)==MMS_E_STALE&&f.history.UndoCount()==1&&f.app->CameraPerspective()==1,"replaced camera scene rejects projection undo without moving cursor");
 }
+void CameraProjectionOrdinaryChecks() {
+    CameraProjectionFixture f;
+    struct Runtime { ~Runtime() { plugins::Shutdown(); } } runtime;
+    Check(plugins::NativeHistory(f.app.get()) == nullptr, "ordinary projection check starts without leaked runtime");
+    plugins::Initialize(f.app.get());
+    auto* history = plugins::NativeHistory(f.app.get());
+    Check(history != nullptr && plugins::BoundNativePoseHistory(f.app.get()) == nullptr,
+        "ordinary projection check runs with unbound NativeHistory");
+    f.app->CameraMode() = 1;
+    const auto beforePerspective = f.app->CameraPerspective();
+    const float beforeFov = f.app->CameraFov();
+    f.Toggle();
+    Check(f.app->CameraPerspective() == (beforePerspective ? 0 : 1) && history->UndoCount() == 1 &&
+        history->NextKind(false) == plugins::HistoryKind::Global && f.Echo(),
+        "ordinary perspective toggle commits one global history node");
+    f.Commit("52");
+    Check(f.app->CameraFov() == 52.0f && history->UndoCount() == 2 &&
+        history->NextKind(false) == plugins::HistoryKind::Global,
+        "ordinary FOV text commit appends a second global history node");
+    CmdControl400(f.app.get(), f.app->MainWindow(), 400, BN_CLICKED);
+    Check(f.app->CameraFov() == beforeFov && history->UndoCount() == 1 && history->RedoCount() == 1,
+        "ordinary 400 undo restores previous camera FOV");
+    CmdControl400(f.app.get(), f.app->MainWindow(), 400, BN_CLICKED);
+    Check(f.app->CameraPerspective() == beforePerspective && !history->UndoCount() && history->RedoCount() == 2 && f.Echo(),
+        "second ordinary 400 undo restores camera perspective and checkbox");
+    CmdControl400(f.app.get(), f.app->MainWindow(), 401, BN_CLICKED);
+    CmdControl400(f.app.get(), f.app->MainWindow(), 401, BN_CLICKED);
+    Check(f.app->CameraPerspective() == (beforePerspective ? 0 : 1) && f.app->CameraFov() == 52.0f &&
+        history->UndoCount() == 2 && !history->RedoCount() && f.Echo(),
+        "ordinary 401 redo reapplies perspective and FOV edits");
+    f.app->PlaybackActive() = 1;
+    f.Toggle();
+    f.app->PlaybackActive() = 0;
+    Check(f.app->CameraPerspective() == (beforePerspective ? 0 : 1) && history->UndoCount() == 2 && f.Echo(),
+        "ordinary playback blocks perspective toggle without fallback");
+    plugins::Shutdown();
+    f.app->CameraPerspective() = 0;
+    f.app->SelectGlobalTimelineTrack(GlobalTimelineTrack::Camera);
+    f.Toggle();
+    Check(f.app->CameraPerspective() == 1,
+        "uninitialized host retains legacy perspective toggle fallback");
 }
-void NativeCameraProjectionChecks(){CameraProjectionRoutingChecks();CameraProjectionFailureChecks();CameraProjectionIdentityAndGuardChecks();}
+}
+void NativeCameraProjectionChecks(){CameraProjectionRoutingChecks();CameraProjectionFailureChecks();CameraProjectionIdentityAndGuardChecks();CameraProjectionOrdinaryChecks();}

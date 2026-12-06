@@ -237,6 +237,45 @@ void CameraFullReset451Checks() {
                 "uninitialized host retains legacy 451 camera reset fallback");
         }
     }
+    // Ordinary initialized mode: menu 302 camera rotation reset
+    {
+        GlobalRegistrationFixture f;
+        HWND hostWindow = CreateWindowExW(0, L"STATIC", L"", WS_POPUP, 0, 0, 16, 16,
+            nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+        Check(hostWindow != nullptr, "ordinary 302 check host window exists");
+        f.app->MainWindow() = hostWindow;
+        auto* savedBlock = g_Block;
+        g_Block = f.app.get();
+        struct Runtime {
+            HWND hwnd;
+            MMDApp* previousBlock;
+            ~Runtime() { plugins::Shutdown(); g_Block = previousBlock; if (hwnd) DestroyWindow(hwnd); }
+        } runtime{hostWindow, savedBlock};
+        plugins::Initialize(f.app.get());
+        auto* history = plugins::NativeHistory(f.app.get());
+        Check(history != nullptr && plugins::BoundNativePoseHistory(f.app.get()) == nullptr,
+            "ordinary 302 check runs with unbound NativeHistory");
+        f.app->CameraMode() = 1;
+        const auto before = CameraResetRotation(*f.app);
+        CmdViewMenu(f.app.get(), nullptr, 302, 0);
+        Check(history->UndoCount() == 1 && !history->RedoCount() &&
+            history->NextKind(false) == plugins::HistoryKind::Global &&
+            CameraResetRotation(*f.app) == std::array<float, 3>{},
+            "ordinary 302 resets camera rotation and commits one global history node");
+        CmdControl400(f.app.get(), f.app->MainWindow(), 400, BN_CLICKED);
+        Check(!history->UndoCount() && history->RedoCount() == 1 && CameraResetRotation(*f.app) == before,
+            "ordinary 400 undo restores pre-302 camera rotation");
+        CmdControl400(f.app.get(), f.app->MainWindow(), 401, BN_CLICKED);
+        Check(history->UndoCount() == 1 && !history->RedoCount() &&
+            CameraResetRotation(*f.app) == std::array<float, 3>{},
+            "ordinary 401 redo reapplies 302 camera rotation reset");
+        f.app->PlaybackActive() = 1;
+        f.app->CameraYaw() = 0.5f;
+        CmdViewMenu(f.app.get(), nullptr, 302, 0);
+        f.app->PlaybackActive() = 0;
+        Check(f.app->CameraYaw() == 0.5f && history->UndoCount() == 1,
+            "ordinary playback blocks 302 camera rotation reset");
+    }
 }
 }
 void NativeCameraResetChecks() {

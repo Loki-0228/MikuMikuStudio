@@ -107,5 +107,45 @@ void ShadowParameterIdentityAndGuardChecks() {
     Check(f.history.History(false)==MMS_E_STALE&&f.history.UndoCount()==1&&f.app->ShadowDistance()==float((10000.0-4321)/100000.0),"replaced shadow pool rejects distance undo");
     f.app->ShadowKeys()=original;mdl::KeyPoolDestroy(replacement);
 }
+void ShadowParameterOrdinaryChecks() {
+    ShadowParameterFixture f;
+    struct Runtime { ~Runtime() { plugins::Shutdown(); } } runtime;
+    Check(plugins::NativeHistory(f.app.get()) == nullptr, "ordinary shadow check starts without leaked runtime");
+    plugins::Initialize(f.app.get());
+    auto* history = plugins::NativeHistory(f.app.get());
+    Check(history != nullptr && plugins::BoundNativePoseHistory(f.app.get()) == nullptr,
+        "ordinary shadow check runs with unbound NativeHistory");
+    f.app->CameraMode() = 1;
+    const float beforeDist = f.app->ShadowDistance();
+    const int beforeMode = f.app->SelfShadowMode();
+    f.Mode(2);
+    Check(f.app->SelfShadowMode() == 2 && history->UndoCount() == 1 &&
+        history->NextKind(false) == plugins::HistoryKind::Global,
+        "ordinary shadow mode commits one global history node");
+    f.Commit("4000");
+    const float targetDist = float((10000.0 - 4000) / 100000.0);
+    Check(f.app->ShadowDistance() == targetDist && history->UndoCount() == 2 && f.Echo(2, 4000),
+        "ordinary shadow range text commits a second global history node and echoes controls");
+    CmdControl400(f.app.get(), f.app->MainWindow(), 400, BN_CLICKED);
+    Check(f.app->ShadowDistance() == beforeDist && history->UndoCount() == 1 && history->RedoCount() == 1,
+        "ordinary 400 undo restores shadow distance");
+    CmdControl400(f.app.get(), f.app->MainWindow(), 400, BN_CLICKED);
+    Check(f.app->SelfShadowMode() == beforeMode && !history->UndoCount() && history->RedoCount() == 2,
+        "second ordinary 400 undo restores shadow mode");
+    CmdControl400(f.app.get(), f.app->MainWindow(), 401, BN_CLICKED);
+    CmdControl400(f.app.get(), f.app->MainWindow(), 401, BN_CLICKED);
+    Check(f.app->SelfShadowMode() == 2 && f.app->ShadowDistance() == targetDist &&
+        history->UndoCount() == 2 && !history->RedoCount() && f.Echo(2, 4000),
+        "ordinary 401 redo reapplies shadow mode and range");
+    f.app->PlaybackActive() = 1;
+    f.Mode(0);
+    f.app->PlaybackActive() = 0;
+    Check(f.app->SelfShadowMode() == 2 && history->UndoCount() == 2,
+        "ordinary playback blocks shadow mode change without fallback");
+    plugins::Shutdown();
+    f.Mode(0);
+    Check(f.app->SelfShadowMode() == 0,
+        "uninitialized host retains legacy shadow mode fallback");
 }
-void NativeShadowParameterChecks(){ShadowParameterDistanceChecks();ShadowParameterModeChecks();ShadowParameterFailureChecks();ShadowParameterIdentityAndGuardChecks();}
+}
+void NativeShadowParameterChecks(){ShadowParameterDistanceChecks();ShadowParameterModeChecks();ShadowParameterFailureChecks();ShadowParameterIdentityAndGuardChecks();ShadowParameterOrdinaryChecks();}

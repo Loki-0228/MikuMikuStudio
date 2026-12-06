@@ -866,16 +866,21 @@ bool TryResetBoundPoseAxis(MMDApp* app, NativePoseAxisKind kind, int axis,
     }
     if (app->CameraMode()) {
         if (kind == NativePoseAxisKind::Position) {
-            auto* history = BoundNativePoseHistory(app); if (!history) return false;
+            auto* bound = BoundNativePoseHistory(app);
+            auto* history = bound ? bound : NativeHistory(app);
+            if (!history) return false;
             if (axis < 0 || axis > 2) return true;
             if (history->CheckNativeNavigation() != MMS_OK) return true;
-            const auto binding = BoundNativePoseGeneration(app);
+            const auto binding = bound ? BoundNativePoseGeneration(app) : 0;
             const auto pool = mdl::KeyPoolIdentity(app->CameraKeys()); const auto frame = app->CurrentFrame();
             bool changed = false;
             const auto result = ApplyBoundCameraField(*app, unsigned(axis), 0.0f, changed);
             // Camera publication already sends its normal hints. Recheck the
             // context after those callbacks before replacing one pending edit.
-            if (result == MMS_OK && BoundNativePoseHistory(app) == history && BoundNativePoseGeneration(app) == binding &&
+            const bool sameHistory = bound
+                ? (BoundNativePoseHistory(app) == history && BoundNativePoseGeneration(app) == binding)
+                : (!BoundNativePoseHistory(app) && NativeHistory(app) == history);
+            if (result == MMS_OK && sameHistory &&
                 app->CameraMode() && mdl::KeyPoolIdentity(app->CameraKeys()) == pool && app->CurrentFrame() == frame &&
                 app->CameraPositionAxis(axis) == 0) {
                 bake::ScopedUiInputGate gate; ReplacePositionDraft(*app, axis);

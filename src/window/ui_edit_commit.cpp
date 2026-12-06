@@ -83,6 +83,7 @@
 #if !MMD_ORIGINAL_PROFILE
 #include "mikumikustudio/plugin_scene.hpp"
 #include "../plugins/native_pose_scope.hpp"
+#include "../plugins/history_runtime.hpp"
 #include "../plugins/native_history_commands.hpp"
 #include "../plugins/native_global_commands.hpp"
 #include "../plugins/native_morph_commands.hpp"
@@ -350,7 +351,7 @@ int FindCameraNumber(HWND edit, HWND base) {
 }
 bool CommitBoundCameraNumber(MMDApp* app, HWND edit, HWND base) {
     const int field = FindCameraNumber(edit, base);
-    if (!app->CameraMode() || field < 0 || !plugins::BoundNativePoseHistory(app)) return false;
+    if (!app->CameraMode() || field < 0 || (!plugins::BoundNativePoseHistory(app) && !plugins::NativeHistory(app))) return false;
     if (!SendMessageA(edit, EM_GETMODIFY, 0, 0)) return true;
     SendMessageA(edit, EM_SETMODIFY, FALSE, 0);
     char text[256]{}; GetWindowTextA(edit, text, sizeof(text)); char* end = nullptr;
@@ -399,7 +400,7 @@ int FindAccessoryNumber(MMDApp* app, HWND edit) {
 }
 bool CommitBoundAccessoryNumber(MMDApp* app, HWND edit) {
     const int field = FindAccessoryNumber(app, edit);
-    if (field < 0 || !plugins::BoundNativePoseHistory(app)) return false;
+    if (field < 0 || (!plugins::BoundNativePoseHistory(app) && !plugins::NativeHistory(app))) return false;
     if (!SendMessageA(edit, EM_GETMODIFY, 0, 0)) return true;
     SendMessageA(edit, EM_SETMODIFY, FALSE, 0);
     char full[256]{}; GetWindowTextA(edit, full, sizeof(full)); char* end = nullptr;
@@ -447,7 +448,7 @@ bool CommitBoundMorphNumber(MMDApp* app,HWND edit) {
 }
 bool IsShadowNumber(MMDApp* app, HWND edit) { return edit && app->MainWindow() && edit == GetDlgItem(app->MainWindow(), panel::kSelfShadowRangeEdit); }
 bool CommitBoundShadowNumber(MMDApp* app, HWND edit) {
-    if (!IsShadowNumber(app, edit) || !plugins::BoundNativePoseHistory(app)) return false;
+    if (!IsShadowNumber(app, edit) || (!plugins::BoundNativePoseHistory(app) && !plugins::NativeHistory(app))) return false;
     if (!SendMessageA(edit, EM_GETMODIFY, 0, 0)) return true;
     SendMessageA(edit, EM_SETMODIFY, FALSE, 0);
     char full[256]{}; GetWindowTextA(edit, full, sizeof(full)); char* end = nullptr;
@@ -466,7 +467,7 @@ bool CommitBoundShadowNumber(MMDApp* app, HWND edit) {
 }
 bool IsFovNumber(MMDApp* app, HWND edit) { return edit && app->MainWindow() && edit == GetDlgItem(app->MainWindow(), panel::kFovEdit); }
 bool CommitBoundFovNumber(MMDApp* app, HWND edit) {
-    if (!IsFovNumber(app,edit) || !plugins::BoundNativePoseHistory(app)) return false;
+    if (!IsFovNumber(app,edit) || (!plugins::BoundNativePoseHistory(app) && !plugins::NativeHistory(app))) return false;
     if (!SendMessageA(edit, EM_GETMODIFY, 0, 0)) return true;
     SendMessageA(edit, EM_SETMODIFY, FALSE, 0);
     char full[256]{}; GetWindowTextA(edit, full, sizeof(full)); char* end = nullptr;

@@ -93,5 +93,45 @@ void AccessoryTextGuardChecks() {
     f.CommitField(6,"-2");Check(f.accessory.scale==-2&&f.history.UndoCount()==1,"legacy negative accessory scale remains supported");
     f.CommitField(7,"-2");Check(f.accessory.opacity==0&&f.history.UndoCount()==2,"accessory opacity lower clamp preserved");
 }
+void AccessoryTextOrdinaryChecks() {
+    AccessoryTextFixture f;
+    struct Runtime { ~Runtime() { plugins::Shutdown(); } } runtime;
+    Check(plugins::NativeHistory(f.app.get()) == nullptr, "ordinary accessory text check starts without leaked runtime");
+    plugins::Initialize(f.app.get());
+    auto* history = plugins::NativeHistory(f.app.get());
+    Check(history != nullptr && plugins::BoundNativePoseHistory(f.app.get()) == nullptr,
+        "ordinary accessory text check runs with unbound NativeHistory");
+    f.app->CameraMode() = 1;
+    f.app->SelectedAccessorySlot() = 7;
+    const auto before = AccessoryTextPose(f.accessory);
+    f.CommitField(0, "14.5");
+    Check(f.accessory.position[0] == 14.5f && history->UndoCount() == 1 && !history->RedoCount() &&
+        history->NextKind(false) == plugins::HistoryKind::Global,
+        "ordinary accessory position edit commits one global history node");
+    f.CommitField(7, "0.5");
+    Check(f.accessory.opacity == 0.5f && history->UndoCount() == 2 && !history->RedoCount(),
+        "ordinary accessory opacity edit commits a second global history node");
+    CmdControl400(f.app.get(), f.app->MainWindow(), 400, BN_CLICKED);
+    Check(f.accessory.opacity == before[7] && f.accessory.position[0] == 14.5f &&
+        history->UndoCount() == 1 && history->RedoCount() == 1,
+        "ordinary 400 undo restores accessory opacity");
+    CmdControl400(f.app.get(), f.app->MainWindow(), 400, BN_CLICKED);
+    Check(AccessoryTextPose(f.accessory) == before && !history->UndoCount() && history->RedoCount() == 2,
+        "second ordinary 400 undo restores accessory position");
+    CmdControl400(f.app.get(), f.app->MainWindow(), 401, BN_CLICKED);
+    CmdControl400(f.app.get(), f.app->MainWindow(), 401, BN_CLICKED);
+    Check(f.accessory.position[0] == 14.5f && f.accessory.opacity == 0.5f &&
+        history->UndoCount() == 2 && !history->RedoCount(),
+        "ordinary 401 redo reapplies accessory numeric edits");
+    f.app->PlaybackActive() = 1;
+    f.CommitField(6, "3.0");
+    f.app->PlaybackActive() = 0;
+    Check(f.accessory.scale == before[6] && history->UndoCount() == 2,
+        "ordinary playback blocks accessory numeric edit without fallback");
+    plugins::Shutdown();
+    f.CommitField(6, "3.0");
+    Check(f.accessory.scale == 3.0f,
+        "uninitialized host retains legacy accessory numeric edit fallback");
 }
-void NativeAccessoryTextChecks(){AccessoryTextRoutingChecks();AccessoryTextFailureChecks();AccessoryTextIdentityChecks();AccessoryTextGuardChecks();}
+}
+void NativeAccessoryTextChecks(){AccessoryTextRoutingChecks();AccessoryTextFailureChecks();AccessoryTextIdentityChecks();AccessoryTextGuardChecks();AccessoryTextOrdinaryChecks();}

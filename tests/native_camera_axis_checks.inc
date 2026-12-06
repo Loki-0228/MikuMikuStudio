@@ -66,5 +66,51 @@ void CameraAxisFailureChecks() {
         f.app->PlaybackActive() = f.app->FrameStepPlayback() = 0; f.app->state.recordPlaybackStartPending = false;
     }
 }
+void CameraAxisOrdinaryChecks() {
+    GlobalRegistrationFixture f;
+    HWND hostWindow = CreateWindowExW(0, L"STATIC", L"", WS_POPUP, 0, 0, 16, 16,
+        nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+    Check(hostWindow != nullptr, "ordinary camera axis host window exists");
+    f.app->MainWindow() = hostWindow;
+    auto* savedBlock = g_Block;
+    g_Block = f.app.get();
+    struct Runtime {
+        HWND hwnd;
+        MMDApp* previousBlock;
+        ~Runtime() { plugins::Shutdown(); g_Block = previousBlock; if (hwnd) DestroyWindow(hwnd); }
+    } runtime{hostWindow, savedBlock};
+    plugins::Initialize(f.app.get());
+    auto* history = plugins::NativeHistory(f.app.get());
+    Check(history != nullptr && plugins::BoundNativePoseHistory(f.app.get()) == nullptr,
+        "ordinary camera axis check runs with unbound NativeHistory");
+    f.app->CameraMode() = 1;
+    const auto before = NumericCameraPose(*f.app);
+    CameraAxisCommand(*f.app, 0, false);
+    Check(history->UndoCount() == 1 && !history->RedoCount() &&
+        history->NextKind(false) == plugins::HistoryKind::Global &&
+        f.app->CameraPositionX() == 0.0f,
+        "ordinary camera axis reset commits one global history node");
+    bool changed = false;
+    Check(plugins::ApplyBoundCameraField(*f.app, 6, -33.5f, changed) == MMS_OK && changed &&
+        history->UndoCount() == 2 && f.app->CameraDistance() == -33.5f,
+        "ordinary camera numeric field edit commits a second global history node");
+    CmdControl400(f.app.get(), f.app->MainWindow(), 400, BN_CLICKED);
+    Check(history->UndoCount() == 1 && history->RedoCount() == 1 &&
+        f.app->CameraDistance() == before[6] && f.app->CameraPositionX() == 0.0f,
+        "ordinary 400 undo restores camera distance");
+    CmdControl400(f.app.get(), f.app->MainWindow(), 400, BN_CLICKED);
+    Check(!history->UndoCount() && history->RedoCount() == 2 && NumericCameraPose(*f.app) == before,
+        "second ordinary 400 undo restores camera axis reset");
+    CmdControl400(f.app.get(), f.app->MainWindow(), 401, BN_CLICKED);
+    CmdControl400(f.app.get(), f.app->MainWindow(), 401, BN_CLICKED);
+    Check(history->UndoCount() == 2 && !history->RedoCount() &&
+        f.app->CameraPositionX() == 0.0f && f.app->CameraDistance() == -33.5f,
+        "ordinary 401 redo reapplies camera axis and distance edits");
+    f.app->PlaybackActive() = 1;
+    CameraAxisCommand(*f.app, 1, false);
+    f.app->PlaybackActive() = 0;
+    Check(f.app->CameraPositionY() == before[1] && history->UndoCount() == 2,
+        "ordinary playback blocks camera axis reset without fallback");
 }
-void NativeCameraAxisChecks() { CameraAxisRoutingChecks(); CameraAxisFailureChecks(); }
+}
+void NativeCameraAxisChecks() { CameraAxisRoutingChecks(); CameraAxisFailureChecks(); CameraAxisOrdinaryChecks(); }

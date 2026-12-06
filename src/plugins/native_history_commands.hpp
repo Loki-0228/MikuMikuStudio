@@ -34,6 +34,13 @@ inline constexpr NativeHistoryAction kForcePasteBoneHistoryLabel{"Force paste bo
 inline constexpr NativeHistoryAction kForcePasteMorphHistoryLabel{"Force paste morph keys", HistoryKind::Model};
 inline constexpr NativeHistoryAction kForcePasteAccessoryHistoryLabel{"Force paste accessory keys", HistoryKind::Global};
 inline constexpr NativeHistoryAction kCameraResetHistoryLabel{"Reset camera", HistoryKind::Global};
+inline constexpr NativeHistoryAction kCameraRotationResetHistoryLabel{"Reset camera rotation", HistoryKind::Global};
+inline constexpr NativeHistoryAction kCameraPoseFieldHistoryLabel{"Edit camera pose component", HistoryKind::Global};
+inline constexpr NativeHistoryAction kCameraProjectionHistoryLabel{"Change camera projection", HistoryKind::Global};
+inline constexpr NativeHistoryAction kCameraFovHistoryLabel{"Edit camera field of view", HistoryKind::Global};
+inline constexpr NativeHistoryAction kShadowModeHistoryLabel{"Edit self-shadow mode", HistoryKind::Global};
+inline constexpr NativeHistoryAction kShadowDistanceHistoryLabel{"Edit self-shadow distance", HistoryKind::Global};
+inline constexpr NativeHistoryAction kAccessoryFieldHistoryLabel{"Edit accessory field", HistoryKind::Global};
 inline constexpr NativeHistoryAction kAccessoryVisibilityHistoryLabel{"Accessory visibility", HistoryKind::Global};
 inline constexpr NativeHistoryAction kAccessoryAdditiveHistoryLabel{"Accessory additive blend", HistoryKind::Global};
 inline constexpr NativeHistoryAction kAccessoryShadowHistoryLabel{"Accessory shadow", HistoryKind::Global};

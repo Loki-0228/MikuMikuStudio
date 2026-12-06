@@ -8,6 +8,10 @@
 
 ## 当前推进范围
 
+### EDIT-01 · I3 普通启动相机编辑组、自阴影与附件数值迁移（2026-12-06，通过）
+
+已完成普通启动相机旋转复位 `302`、相机 7 轴数值与双击轴复位（`537..543` 及读数框提交，含 `TryResetBoundPoseAxis` 相机模式 `Position` 分支接线）、相机 FOV 文本/滑块与透视/正交切换 `446`、自阴影模式 `562..564` 与范围文本/滑块 `560/561`、以及附件 8 项数值编辑 `478..485`（X/Y/Z/Rx/Ry/Rz/Si/Tr）向共同历史 `HistoryKind::Global` 的迁移（`native_history_commands.hpp`、`native_global_commands.cpp`、`native_pose_axis.cpp`、`ui_edit_commit.cpp`）。x64 Release 增量构建 `native_edit_history_tests` 与 `MikuMikuStudio` 零错误通过；SDK 头文件零变动；8 组定向 CPU 回归（`--camera-reset-only` 105、`--camera-numeric-only` 80、`--camera-axis-only` 546、`--camera-projection-only` 228、`--shadow-parameters-only` 343、`--shadow-slider-only` 1,243、`--accessory-text-only` 773、`--accessory-flags-only` 712）共 **4,030 项检查全部通过**。[I3 总收据](../../build/edit01-card-i3-20261206/verification.json)
+
 ### EDIT-01 · I2 普通启动相机复位 451 与附件开关 476/477/486 迁移（2026-12-06，通过）
 
 已完成普通启动相机整机复位 `451`（`TryResetCamera`，复用 `CameraPoseChange`、无父级 `Y=10/dist=-45` 与有父级 `Y=0/dist=0`、已复位 NoOp 不污染 Redo、激活相机时间轴轨道）与附件开关 `476/477/486`（`ApplyBoundAccessoryFlag` / `TryToggleBoundAccessoryFlag`，`visible`/`additiveBlend`/`shadowEnabled`）向共同历史 `HistoryKind::Global` 的迁移，并在普通 `400/401` 回放中对 `HistoryKind::Global` 补齐 `RefreshBoundGlobalReadout` 读数与复选框刷新。x64 Release 增量构建 `native_edit_history_tests` 与 `MikuMikuStudio` 零错误通过；SDK 头文件零变动；5 组定向 CPU 回归（`--accessory-flags-only` 712、`--camera-reset-only` 99、`--camera-numeric-only` 80、`--camera-axis-only` 538、`--accessory-text-only` 743）共 **2,172 项检查全部通过**。[I2 总收据](../../build/edit01-card-i2-20261206/verification.json)

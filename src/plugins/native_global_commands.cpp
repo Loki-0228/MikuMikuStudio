@@ -645,7 +645,8 @@ bool TryResetCamera(MMDApp* app) noexcept {
 }
 bool TryResetBoundCameraRotation(MMDApp* app) noexcept {
     if (!app || !app->CameraMode()) return false;
-    auto* history = BoundNativePoseHistory(app);
+    auto* bound = BoundNativePoseHistory(app);
+    auto* history = bound ? bound : NativeHistory(app);
     if (!history) return false;
     Boundary([&]() -> MmsResult {
         if (!Ready(*app)) return MMS_E_NOT_READY;
@@ -653,10 +654,17 @@ bool TryResetBoundCameraRotation(MMDApp* app) noexcept {
         std::shared_ptr<HistoryChange> change;
         if (const auto result = PlanCameraRotationReset(*app, change)) return result;
         if (!change) return MMS_OK;
+        if (!bound) {
+            if (const auto result = GuardOrdinaryTimelineChange(*app, *history, -1, change)) return result;
+        }
         std::unique_ptr<SharedHistory::NativeTransaction> transaction;
-        if (const auto result = history->PrepareNative("Reset camera rotation", std::move(change), transaction, SharedHistory::NativeIntent::Adjustment)) return result;
+        const auto intent = bound ? SharedHistory::NativeIntent::Adjustment : SharedHistory::NativeIntent::ExplicitCommit;
+        if (const auto result = history->PrepareNative(kCameraRotationResetHistoryLabel, std::move(change), transaction, intent)) return result;
         if (const auto result = history->CommitNative(std::move(transaction))) return result;
-        PublishBoundPoseEdit(*app, *history, false); return MMS_OK;
+        if (!bound) DiscardOrdinaryTimelineRedo(*app, -1);
+        PublishBoundPoseEdit(*app, *history, false);
+        if (!bound) RefreshBoundGlobalReadout(*app);
+        return MMS_OK;
     });
     return true;
 }
@@ -768,7 +776,8 @@ bool TryCommitBoundProjectedShadowSlider(MMDApp* app,HWND dialog) noexcept {
 MmsResult ApplyBoundCameraField(MMDApp& app, unsigned field, float value, bool& changed, bool activateCameraTrack) noexcept {
     changed = false;
     return Boundary([&]() -> MmsResult {
-        auto* history = BoundNativePoseHistory(&app);
+        auto* bound = BoundNativePoseHistory(&app);
+        auto* history = bound ? bound : NativeHistory(&app);
         if (!history || !app.CameraMode() || !Ready(app) || !mdl::KeyPoolIdentity(app.CameraKeys())) return MMS_E_NOT_READY;
         if (field >= 7 || !std::isfinite(value)) return MMS_E_ARGUMENT;
         if (const auto result = history->CheckNativeEdit()) return result;
@@ -776,16 +785,22 @@ MmsResult ApplyBoundCameraField(MMDApp& app, unsigned field, float value, bool& 
         for (float source : before) if (!std::isfinite(source)) return MMS_E_ARGUMENT;
         if (before[field] == value) return MMS_OK;
         auto after = before; after[field] = value;
-        auto change = std::make_shared<CameraPoseChange>(app, before, after, 1u << field);
+        std::shared_ptr<HistoryChange> change = std::make_shared<CameraPoseChange>(app, before, after, 1u << field);
+        if (!bound) {
+            if (const auto result = GuardOrdinaryTimelineChange(app, *history, -1, change)) return result;
+        }
         std::unique_ptr<SharedHistory::NativeTransaction> transaction;
-        if (const auto result = history->PrepareNative("Edit camera pose component", std::move(change), transaction, SharedHistory::NativeIntent::Adjustment)) return result;
+        const auto intent = bound ? SharedHistory::NativeIntent::Adjustment : SharedHistory::NativeIntent::ExplicitCommit;
+        if (const auto result = history->PrepareNative(kCameraPoseFieldHistoryLabel, std::move(change), transaction, intent)) return result;
         if (const auto result = history->CommitNative(std::move(transaction))) return result;
+        if (!bound) DiscardOrdinaryTimelineRedo(app, -1);
         changed = true;
         // A completed publication is not a failed edit if a later optional UI
         // notification cannot allocate. Do not invite callers to repeat it.
         Boundary([&]() -> MmsResult {
             const bool selectionChanged = activateCameraTrack && SelectTrack(app, curve_host::Kind::Camera, 0);
             PublishBoundPoseEdit(app, *history, false);
+            if (!bound) RefreshBoundGlobalReadout(app);
             if (selectionChanged && app.MainWindow() && app.Renderer() && app.PanelDC()) PostLanguageSweep(&app);
             return MMS_OK;
         });
@@ -793,7 +808,7 @@ MmsResult ApplyBoundCameraField(MMDApp& app, unsigned field, float value, bool& 
     });
 }
 bool TryResetBoundCameraField(MMDApp* app, unsigned field, bool activateCameraTrack) noexcept {
-    if (!app || !app->CameraMode() || !BoundNativePoseHistory(app)) return false;
+    if (!app || !app->CameraMode() || (!BoundNativePoseHistory(app) && !NativeHistory(app))) return false;
     bool changed = false;
     ApplyBoundCameraField(*app, field, 0.0f, changed, activateCameraTrack);
     return true;
@@ -802,15 +817,22 @@ namespace {
 MmsResult ApplyBoundCameraProjectionField(MMDApp& app, float fov, std::uint8_t perspective, bool editPerspective, bool& changed, HWND slider = nullptr) noexcept {
     changed = false;
     return Boundary([&]() -> MmsResult {
-        auto* history = BoundNativePoseHistory(&app);
+        auto* bound = BoundNativePoseHistory(&app);
+        auto* history = bound ? bound : NativeHistory(&app);
         if (!history || !Ready(app, nullptr, slider) || !mdl::KeyPoolIdentity(app.CameraKeys())) return MMS_E_NOT_READY;
         if (!std::isfinite(fov) || !std::isfinite(app.CameraFov())) return MMS_E_ARGUMENT;
         if (const auto result = history->CheckNativeEdit()) return result;
         if (editPerspective ? app.CameraPerspective() == perspective : app.CameraFov() == fov) return MMS_OK;
-        auto change = std::make_shared<CameraProjectionChange>(app, fov, perspective, editPerspective);
+        std::shared_ptr<HistoryChange> change = std::make_shared<CameraProjectionChange>(app, fov, perspective, editPerspective);
+        if (!bound) {
+            if (const auto result = GuardOrdinaryTimelineChange(app, *history, -1, change)) return result;
+        }
         std::unique_ptr<SharedHistory::NativeTransaction> transaction;
-        if (const auto result = history->PrepareNative(editPerspective ? "Change camera projection" : "Edit camera field of view", std::move(change), transaction, SharedHistory::NativeIntent::Adjustment)) return result;
+        const auto intent = bound ? SharedHistory::NativeIntent::Adjustment : SharedHistory::NativeIntent::ExplicitCommit;
+        const auto& label = editPerspective ? kCameraProjectionHistoryLabel : kCameraFovHistoryLabel;
+        if (const auto result = history->PrepareNative(label, std::move(change), transaction, intent)) return result;
         if (const auto result = history->CommitNative(std::move(transaction))) return result;
+        if (!bound) DiscardOrdinaryTimelineRedo(app, -1);
         changed = true;
         Boundary([&]() -> MmsResult {
             const bool selectionChanged = SelectTrack(app, curve_host::Kind::Camera, 0);
@@ -826,7 +848,7 @@ MmsResult ApplyBoundCameraFov(MMDApp& app, float value, bool& changed) noexcept 
     return ApplyBoundCameraProjectionField(app, value, app.CameraPerspective(), false, changed);
 }
 bool TryCommitBoundCameraFovSlider(MMDApp* app, HWND slider) noexcept {
-    if (!app || !BoundNativePoseHistory(app)) return false;
+    if (!app || (!BoundNativePoseHistory(app) && !NativeHistory(app))) return false;
     Boundary([&]() -> MmsResult {
         if (!slider || !app->MainWindow() || slider != GetDlgItem(app->MainWindow(), panel::kFovSlider)) return MMS_E_ARGUMENT;
         // Read the trackbar's actual position, including its native range
@@ -843,7 +865,7 @@ MmsResult ApplyBoundCameraProjection(MMDApp& app, bool orthographic, bool& chang
     return ApplyBoundCameraProjectionField(app, app.CameraFov(), orthographic ? 1 : 0, true, changed);
 }
 bool TryToggleBoundCameraPerspective(MMDApp* app) noexcept {
-    if (!app || !BoundNativePoseHistory(app)) return false;
+    if (!app || (!BoundNativePoseHistory(app) && !NativeHistory(app))) return false;
     bool changed = false;
     ApplyBoundCameraProjection(*app, app->CameraPerspective() == 0, changed);
     if (!changed) RefreshBoundGlobalReadout(*app);
@@ -853,16 +875,23 @@ namespace {
 MmsResult ApplyBoundShadowField(MMDApp& app, float distance, int mode, bool editMode, bool& changed, HWND slider = nullptr) noexcept {
     changed = false;
     return Boundary([&]() -> MmsResult {
-        auto* history = BoundNativePoseHistory(&app);
+        auto* bound = BoundNativePoseHistory(&app);
+        auto* history = bound ? bound : NativeHistory(&app);
         if (!history) return MMS_E_NOT_READY;
         if (const auto result = history->CheckNativeEdit()) return result;
         if (!Ready(app, nullptr, slider) || !mdl::KeyPoolIdentity(app.ShadowKeys())) return MMS_E_NOT_READY;
         if (!std::isfinite(distance) || !std::isfinite(app.ShadowDistance()) || (editMode && (mode < 0 || mode > 2))) return MMS_E_ARGUMENT;
         if (editMode ? app.SelfShadowMode() == mode : app.ShadowDistance() == distance) return MMS_OK;
-        auto change = std::make_shared<ShadowPoseChange>(app, distance, mode, editMode);
+        std::shared_ptr<HistoryChange> change = std::make_shared<ShadowPoseChange>(app, distance, mode, editMode);
+        if (!bound) {
+            if (const auto result = GuardOrdinaryTimelineChange(app, *history, -1, change)) return result;
+        }
         std::unique_ptr<SharedHistory::NativeTransaction> transaction;
-        if (const auto result = history->PrepareNative(editMode ? "Edit self-shadow mode" : "Edit self-shadow distance", std::move(change), transaction, SharedHistory::NativeIntent::Adjustment)) return result;
+        const auto intent = bound ? SharedHistory::NativeIntent::Adjustment : SharedHistory::NativeIntent::ExplicitCommit;
+        const auto& label = editMode ? kShadowModeHistoryLabel : kShadowDistanceHistoryLabel;
+        if (const auto result = history->PrepareNative(label, std::move(change), transaction, intent)) return result;
         if (const auto result = history->CommitNative(std::move(transaction))) return result;
+        if (!bound) DiscardOrdinaryTimelineRedo(app, -1);
         changed = true;
         Boundary([&]() -> MmsResult {
             const bool selectionChanged = SelectTrack(app, curve_host::Kind::Shadow, 0);
@@ -878,7 +907,7 @@ MmsResult ApplyBoundShadowDistance(MMDApp& app, float value, bool& changed) noex
     return ApplyBoundShadowField(app, value, app.SelfShadowMode(), false, changed);
 }
 bool TryCommitBoundShadowSlider(MMDApp* app, HWND slider) noexcept {
-    if (!app || !BoundNativePoseHistory(app)) return false;
+    if (!app || (!BoundNativePoseHistory(app) && !NativeHistory(app))) return false;
     Boundary([&]() -> MmsResult {
         if (!slider || !app->MainWindow() || slider != GetDlgItem(app->MainWindow(), panel::kSelfShadowRangeSlider)) return MMS_E_ARGUMENT;
         const auto position = static_cast<int>(SendMessageW(slider, TBM_GETPOS, 0, 0));
@@ -891,7 +920,7 @@ bool TryCommitBoundShadowSlider(MMDApp* app, HWND slider) noexcept {
     return true;
 }
 bool TrySetBoundShadowMode(MMDApp* app, int mode) noexcept {
-    if (!app || !BoundNativePoseHistory(app)) return false;
+    if (!app || (!BoundNativePoseHistory(app) && !NativeHistory(app))) return false;
     bool changed = false;
     ApplyBoundShadowField(*app, app->ShadowDistance(), mode, true, changed);
     // A native button may have toggled before its command arrived. Restore the
@@ -902,7 +931,8 @@ bool TrySetBoundShadowMode(MMDApp* app, int mode) noexcept {
 MmsResult ApplyBoundAccessoryField(MMDApp& app, unsigned slot, unsigned field, float value, bool& changed) noexcept {
     changed = false;
     return Boundary([&]() -> MmsResult {
-        auto* history = BoundNativePoseHistory(&app);
+        auto* bound = BoundNativePoseHistory(&app);
+        auto* history = bound ? bound : NativeHistory(&app);
         if (!history || !Ready(app)) return MMS_E_NOT_READY;
         if (slot >= kModelSlotCount || field >= 8 || !std::isfinite(value) || (field == 7 && (value < 0 || value > 1))) return MMS_E_ARGUMENT;
         if (const auto result = history->CheckNativeEdit()) return result;
@@ -912,10 +942,15 @@ MmsResult ApplyBoundAccessoryField(MMDApp& app, unsigned slot, unsigned field, f
         for (float source : before.numeric) if (!std::isfinite(source)) return MMS_E_ARGUMENT;
         if (before.numeric[field] == value) return MMS_OK;
         after.numeric[field] = value;
-        auto change = std::make_shared<AccessoryPoseChange>(app, slot, field, before, after);
+        std::shared_ptr<HistoryChange> change = std::make_shared<AccessoryPoseChange>(app, slot, field, before, after);
+        if (!bound) {
+            if (const auto result = GuardOrdinaryTimelineChange(app, *history, -1, change)) return result;
+        }
         std::unique_ptr<SharedHistory::NativeTransaction> transaction;
-        if (const auto result = history->PrepareNative("Edit accessory field", std::move(change), transaction, SharedHistory::NativeIntent::Adjustment)) return result;
+        const auto intent = bound ? SharedHistory::NativeIntent::Adjustment : SharedHistory::NativeIntent::ExplicitCommit;
+        if (const auto result = history->PrepareNative(kAccessoryFieldHistoryLabel, std::move(change), transaction, intent)) return result;
         if (const auto result = history->CommitNative(std::move(transaction))) return result;
+        if (!bound) DiscardOrdinaryTimelineRedo(app, -1);
         changed = true;
         Boundary([&]() -> MmsResult {
             const bool selectionChanged = SelectTrack(app, curve_host::Kind::Accessory, slot);
