@@ -32,6 +32,9 @@
 #if !MMD_ORIGINAL_PROFILE
 #include "../plugins/background_identity.hpp"
 #include "../plugins/native_picture_gesture.hpp"
+#include "../io/cache_source_capture.hpp"
+#include "background_video_history.hpp"
+#include "mikumikustudio/cache_manager.hpp"
 #include "mikumikustudio/background_picture_source.hpp"
 #include "mikumikustudio/background_picture_policy.hpp"
 #include "mikumikustudio/background_picture_load.hpp"
@@ -198,12 +201,15 @@ void ClearVideoSurface(MMDApp& app) {
 
 void ClearProjectVideo(MMDApp& app) {
     media::ReleaseVideo(&app);
+#if !MMD_ORIGINAL_PROFILE
+    media::ClearCurrentBackgroundVideoAsset(&app);
+#endif
     AviInput retired;
     SwapAviInput(app, retired);
     ClearVideoSurface(app);
     app.AviBackgroundPath()[0] = L'\0';
     app.AviBackgroundEnabled() = 0;
-    CheckMenuItem(GetMenu(app.MainWindow()), 0xD8, MF_UNCHECKED);
+    if (auto menu = GetMenu(app.MainWindow())) CheckMenuItem(menu, 0xD8, MF_UNCHECKED);
 }
 
 bool PrepareAvi(MMDApp& app, const wchar_t* path, AviInput& input, int& width, int& height) {
@@ -244,8 +250,30 @@ bool PrepareAvi(MMDApp& app, const wchar_t* path, AviInput& input, int& width, i
     return true;
 }
 
-bool ReplaceVideoCandidate(MMDApp& app, const wchar_t* input) {
+#if !MMD_ORIGINAL_PROFILE
+media::BackgroundVideoStateSnapshot CaptureCurrentVideoSnapshot(MMDApp& app) noexcept {
+    media::BackgroundVideoStateSnapshot snap;
+    snap.isModern = media::HasVideo(&app);
+    snap.hasVideo = snap.isModern || app.AviFrameReader() != nullptr;
+    snap.asset = media::CurrentBackgroundVideoAsset(&app);
+    wcsncpy_s(snap.path.data(), snap.path.size(), app.AviBackgroundPath(), _TRUNCATE);
+    snap.width = app.AviFrameWidth();
+    snap.height = app.AviFrameHeight();
+    snap.startFrame = app.AviStreamStartFrame();
+    snap.endFrame = app.AviStreamEndFrame();
+    snap.thirtyFps = app.AviUsesThirtyFpsTiming() != 0;
+    snap.offsetX = app.AviOffsetX();
+    snap.offsetY = app.AviOffsetY();
+    snap.scale = app.AviScale();
+    snap.enabled = app.AviBackgroundEnabled();
+    return snap;
+}
+#endif
+
+bool ReplaceVideoCandidate(MMDApp& app, const wchar_t* input, bool recordHistory = false, bool allowCachedReopen = false) {
 #if MMD_ORIGINAL_PROFILE
+    (void)recordHistory;
+    (void)allowCachedReopen;
     if (!original_import::Reference(input, app.Hwnd(), app.EnglishUI())) return false;
 #endif
     auto paths = app.PathWorkspace();
@@ -269,15 +297,91 @@ bool ReplaceVideoCandidate(MMDApp& app, const wchar_t* input) {
 #if !MMD_ORIGINAL_PROFILE
     const bool modern = media::IsModernVideoPath(path);
     media::PreparedVideo preparedVideo;
+    std::shared_ptr<media::BackgroundVideoAsset> candidateAsset;
     if (modern) {
         std::wstring error;
-        if (!media::PrepareVideo(path, preparedVideo, error, 1024)) {
-            MessageBoxW(app.MainWindow(), error.c_str(), L"Video import", MB_OK | MB_ICONERROR);
-            return false;
+        bool openedFromSource = false;
+        const bool cacheReady = cache_manager::Enabled() && !cache_manager::Root().empty();
+        if (cacheReady) {
+            cache_manager::CapturedVideoSource captured;
+            auto capRes = cache_manager::CaptureApprovedVideoSource(path, captured);
+            if (capRes == cache_manager::VideoCaptureResult::Missing && allowCachedReopen) {
+                capRes = cache_manager::AcquireApprovedVideoSourceByPath(path, captured);
+            }
+            if (capRes == cache_manager::VideoCaptureResult::Limit) {
+                MessageBoxW(app.MainWindow(),
+                    L"Video cache budget exceeded. The current background video was preserved.",
+                    L"Video import", MB_OK | MB_ICONWARNING);
+                return false;
+            }
+            if (capRes == cache_manager::VideoCaptureResult::Cancelled) {
+                return false;
+            }
+            if (capRes == cache_manager::VideoCaptureResult::Ok && captured.lease.IsValid()) {
+                auto asset = std::make_shared<media::BackgroundVideoAsset>();
+                asset->sourceId = captured.sourceId;
+                asset->hasSourceId = true;
+                asset->pinnedLease = std::make_shared<const cache_files::RawSourceLease>(std::move(captured.lease));
+                wcsncpy_s(asset->displayPath.data(), asset->displayPath.size(), path, _TRUNCATE);
+
+                cache_files::RawSourceLease decoderLease;
+                if (cache_manager::AcquireApprovedVideoSource(asset->sourceId, decoderLease) !=
+                        cache_manager::VideoCaptureResult::Ok ||
+                    !media::PrepareVideoFromSource(std::move(decoderLease), preparedVideo, error, 1024)) {
+                    MessageBoxW(app.MainWindow(),
+                        error.empty() ? L"Cannot open cached video source." : error.c_str(),
+                        L"Video import", MB_OK | MB_ICONERROR);
+                    return false;
+                }
+                asset->width = preparedVideo.Width();
+                asset->height = preparedVideo.Height();
+                asset->duration = preparedVideo.Duration();
+                candidateAsset = std::move(asset);
+                openedFromSource = true;
+            }
+        }
+        if (!openedFromSource) {
+            if (!media::PrepareVideo(path, preparedVideo, error, 1024)) {
+                MessageBoxW(app.MainWindow(), error.c_str(), L"Video import", MB_OK | MB_ICONERROR);
+                return false;
+            }
+            auto asset = std::make_shared<media::BackgroundVideoAsset>();
+            wcsncpy_s(asset->displayPath.data(), asset->displayPath.size(), path, _TRUNCATE);
+            asset->width = preparedVideo.Width();
+            asset->height = preparedVideo.Height();
+            asset->duration = preparedVideo.Duration();
+            candidateAsset = std::move(asset);
         }
         width = preparedVideo.Width();
         height = preparedVideo.Height();
         end = static_cast<LONG>(std::min(2147483646.0, std::ceil(preparedVideo.Duration() * 30.0)));
+
+        if (recordHistory && !app.AviFrameReader()) {
+            const auto beforeState = CaptureCurrentVideoSnapshot(app);
+            media::BackgroundVideoStateSnapshot afterState;
+            afterState.hasVideo = true;
+            afterState.isModern = true;
+            afterState.asset = candidateAsset;
+            wcsncpy_s(afterState.path.data(), afterState.path.size(), path, _TRUNCATE);
+            afterState.width = width;
+            afterState.height = height;
+            afterState.startFrame = start;
+            afterState.endFrame = end;
+            afterState.thirtyFps = thirtyFps;
+            afterState.offsetX = 0;
+            if (app.Renderer() && app.Renderer()->viewScale > 0.f) {
+                MediaAspect(&app, width, height, afterState.scale, afterState.offsetY);
+            } else {
+                afterState.scale = 1.0f;
+                afterState.offsetY = 0;
+            }
+            afterState.enabled = 1;
+            bool refused = false;
+            if (media::TryCommitBackgroundVideoHistory(app, beforeState, afterState, preparedVideo, refused)) {
+                return app.AviBackgroundEnabled() != 0;
+            }
+            if (refused) return false;
+        }
     } else
 #endif
     {
@@ -297,8 +401,10 @@ bool ReplaceVideoCandidate(MMDApp& app, const wchar_t* input) {
             MessageBoxW(app.MainWindow(), error.c_str(), L"Video import", MB_OK | MB_ICONERROR);
             return false;
         }
+        media::SetCurrentBackgroundVideoAsset(&app, std::move(candidateAsset));
     } else {
         media::ReleaseVideo(&app);
+        media::ClearCurrentBackgroundVideoAsset(&app);
     }
 #endif
     SwapAviInput(app, avi);
@@ -310,12 +416,19 @@ bool ReplaceVideoCandidate(MMDApp& app, const wchar_t* input) {
     app.AviStreamEndFrame() = end;
     app.AviUsesThirtyFpsTiming() = thirtyFps;
     app.AviOffsetX() = 0;
-    MediaAspect(&app, width, height, app.AviScale(), app.AviOffsetY());
+    if (app.Renderer() && app.Renderer()->viewScale > 0.f) {
+        MediaAspect(&app, width, height, app.AviScale(), app.AviOffsetY());
+    } else {
+        app.AviScale() = 1.0f;
+        app.AviOffsetY() = 0;
+    }
     app.AviBackgroundEnabled() = 1;
     const auto menu = GetMenu(app.MainWindow());
-    CheckMenuItem(menu, 0xD8, MF_CHECKED);
-    AviBgOverlayRefresh(&app);
-    if (!app.AviBackgroundEnabled()) CheckMenuItem(menu, 0xD8, MF_UNCHECKED);
+    if (menu) CheckMenuItem(menu, 0xD8, MF_CHECKED);
+    if (app.Renderer() && app.Renderer()->device) {
+        AviBgOverlayRefresh(&app);
+        if (!app.AviBackgroundEnabled() && menu) CheckMenuItem(menu, 0xD8, MF_UNCHECKED);
+    }
     return app.AviBackgroundEnabled() != 0;
 }
 
@@ -323,7 +436,7 @@ bool ReplaceVideoCandidate(MMDApp& app, const wchar_t* input) {
 
 bool TryReplaceBackgroundVideo(MMDApp* app, const wchar_t* path) {
     if (!path || !*path || wcsnlen_s(path, kPathFieldCapacity) == kPathFieldCapacity) return false;
-    return ReplaceVideoCandidate(*app, path);
+    return ReplaceVideoCandidate(*app, path, /*recordHistory=*/true, /*allowCachedReopen=*/false);
 }
 
 // PMM supplies its own path. A failed load must leave this project without a
@@ -336,7 +449,7 @@ void LoadAviFile(MMDApp* app) {
     plugins::CancelPictureGesture(*app);
 #endif
     ClearProjectVideo(*app);
-    ReplaceVideoCandidate(*app, path);
+    ReplaceVideoCandidate(*app, path, /*recordHistory=*/false, /*allowCachedReopen=*/true);
 }
 
 // ---------------------------------------------------------------------------
