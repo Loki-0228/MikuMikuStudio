@@ -25,7 +25,9 @@ public:
     MmsResult Begin(MMDApp&, SharedHistory&, unsigned modelSlot, NativeHistoryAction label,
         SharedHistory::NativeIntent = SharedHistory::NativeIntent::Adjustment,
         SharedHistory::BudgetExceeded* ordinaryBudget = nullptr) noexcept;
-    MmsResult BeginBoneCommand(MMDApp&, SharedHistory&, std::string_view boundLabel) noexcept;
+    MmsResult BeginBoneCommand(MMDApp&, SharedHistory&, std::string_view boundLabel,
+        SharedHistory::NativeIntent boundIntent = SharedHistory::NativeIntent::Adjustment) noexcept;
+    void ReportBoneCommandBudget(MMDApp&) const noexcept;
     void PublishBoneCommand(MMDApp&, SharedHistory&, HistoryEffects ordinaryEffects = HistoryEffects::All) const noexcept;
     // A no-op cancels its reservation and preserves redo. Every failure first
     // rolls back the native capture, then drops the journal reservation.

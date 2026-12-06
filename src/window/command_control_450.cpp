@@ -356,7 +356,7 @@ struct PoseResetReadout {
             // The ordinary runtime need not have exposed this model to a
             // plugin yet. Establish identity before any authored/UI change.
             // Bound migration retains its existing allocation-free refusal.
-            if (journal) return MMS_OK;
+            if (journal && plugins::BoundNativePoseHistory(&app)) return MMS_OK;
             object = plugins::SceneObjectIdentity(model);
         }
         if (journal) {
@@ -386,7 +386,7 @@ struct PoseResetReadout {
     }
     bool Current(MMDApp& app, bool comparePose = true, bool compareRevision = true) const noexcept {
         // Check stable membership before following any captured native pointer.
-        if (!ready || plugins::BoundNativePoseHistory(&app) != history ||
+        if (!ready || plugins::BoneCommandHistory(&app) != history ||
             plugins::BoundNativePoseGeneration(&app) != binding || app.CameraMode() ||
             app.SelectedModelSlot() != slot || app.CurrentFrame() != frame ||
             app.ModelSlot(slot) != model || !plugins::SceneObjectPresent(model, object.id)) return false;
@@ -467,9 +467,9 @@ MmsResult ApplyBoundPoseReset(MMDApp& app, plugins::SharedHistory& history) {
         PoseResetReadout readout;
         if (const auto result = readout.Prepare(app, &history)) return result;
         bool changed = false;
+        plugins::NativePoseScope scope;
         if (anyChange) {
-            plugins::NativePoseScope scope;
-            if (const auto result = scope.Begin(app, history, app.SelectedModelSlot(), "Reset bone pose",
+            if (const auto result = scope.BeginBoneCommand(app, history, "Reset bone pose",
                 plugins::SharedHistory::NativeIntent::ExplicitCommit)) return result;
             for (unsigned i = 0; i < native.boneCount; ++i) if (native.boneSelection[i] &&
                 PoseResetTargetChanged(app, target, model, i)) {
@@ -489,6 +489,7 @@ MmsResult ApplyBoundPoseReset(MMDApp& app, plugins::SharedHistory& history) {
         if (changed) plugins::PublishBoundHistoryEffects(app, history,
             plugins::HistoryEffects::ProjectData | plugins::HistoryEffects::Viewport, false);
         if (replaceReadout) readout.Replace(app);
+        if (changed) scope.ReportBoneCommandBudget(app);
         return MMS_OK;
     });
 }
@@ -655,6 +656,9 @@ MmsResult ApplyBoundPoseCommand(MMDApp& app,plugins::SharedHistory& history,
         auto& native=*mdl::Mdl(model);
         if(!native.boneCount||native.boneCount>INT32_MAX||!native.boneTable||
            !native.boneSelection||!native.bonePhysicsState)return MMS_E_NOT_READY;
+        if (!plugins::BoundNativePoseHistory(&app) &&
+            std::none_of(native.boneSelection, native.boneSelection + native.boneCount,
+                [](unsigned char selected) { return selected != 0; })) return MMS_OK;
         const bool paste=command!=495,mirror=command==498;
         if(paste&&app.state.copiedBoneCount<=0)return MMS_OK;
         if(paste&&!app.BoneCopyRecords())return MMS_E_NOT_READY;
@@ -706,7 +710,7 @@ MmsResult ApplyBoundPoseCommand(MMDApp& app,plugins::SharedHistory& history,
         // particular it must not clear selection, mark bones or discard redo.
         if(!anyChange)return MMS_OK;
         plugins::NativePoseScope scope;
-        if(auto result=scope.Begin(app,history,app.SelectedModelSlot(),paste?(mirror?"Mirror bone pose":"Paste bone pose"):"Reset bone pose",
+        if(auto result=scope.BeginBoneCommand(app,history,paste?(mirror?"Mirror bone pose":"Paste bone pose"):"Reset bone pose",
             plugins::SharedHistory::NativeIntent::ExplicitCommit))return result;
         for(std::size_t i=0;i<targets.size();++i)if(targets[i].matched&&(paste||targets[i].changed)) {
             const auto& target=targets[i];auto& bone=native.boneTable[i];
@@ -724,6 +728,7 @@ MmsResult ApplyBoundPoseCommand(MMDApp& app,plugins::SharedHistory& history,
             native.selectedBone=lastMatched;
         }
         plugins::PublishBoundPoseEdit(app,history,paste);
+        scope.ReportBoneCommandBudget(app);
         return MMS_OK;
     });
 }
@@ -753,7 +758,7 @@ void CmdControl450(MMDApp* app, HWND hwnd, std::uint16_t id,
         return;
     }
 #if !MMD_ORIGINAL_PROFILE
-    if(id==495||id==497||id==498)if(auto* history=plugins::BoundNativePoseHistory(app)) {
+    if(id==495||id==497||id==498)if(auto* history=plugins::BoneCommandHistory(app)) {
         ApplyBoundPoseCommand(*app,*history,id);return;
     }
     if (id == 495) { ApplyUnboundPoseReset(*app); return; }

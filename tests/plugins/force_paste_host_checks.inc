@@ -198,6 +198,22 @@ void ForcePasteHistory(MMDApp& app, plugins::SharedHistory& history, int (*plugi
     std::puts("PASS force paste has one native history record per destination family");
 }
 
+void ImportLegacyPose(MMDApp& app, float previousY) {
+    auto& model = *mdl::Mdl(app.SelectedModel());
+    const auto path = std::filesystem::absolute(L"old-ring.vpd");
+    {
+        std::ofstream out(path);
+        out << "Vocaloid Pose Data file\n\nlegacy.osm;\n1;\n\nBone0{" << model.boneTable[0].name
+            << "\n  0,0,0;\n  0,0,0,1;\n}\n\n";
+        out.close();
+        Check(bool(out), "write neutral VPD for the active model");
+    }
+    model.boneTable[0].trans[1] = previousY;
+    LoadVpdFile(path.c_str());
+    FlushObjectUi(&app);
+    Check(model.boneTable[0].trans[1] == 0.f, "production VPD import applies the neutral pose");
+}
+
 void OrdinaryPluginOrder(MMDApp& app, plugins::SharedHistory& history) {
     auto& model = *mdl::Mdl(app.ModelSlot(0));
     const auto value = reinterpret_cast<int(*)()>(GetProcAddress(GetModuleHandleW(L"manager_edit_probe.dll"), "GetProbeValue"));
@@ -215,11 +231,7 @@ void OrdinaryPluginOrder(MMDApp& app, plugins::SharedHistory& history) {
         SendMessageW(main, WM_COMMAND, id, 0);
         FlushObjectUi(&app);
     };
-    const auto reset = [&](float y) {
-        model.boneTable[0].trans[1] = y;
-        command(495);
-        Check(model.boneTable[0].trans[1] == 0.f, "495 resets the selected bone");
-    };
+    const auto reset = [&](float y) { ImportLegacyPose(app, y); };
     const auto publish = [&] {
         Menu(&app, L"Edit probe once");
         FlushObjectUi(&app);
@@ -228,27 +240,27 @@ void OrdinaryPluginOrder(MMDApp& app, plugins::SharedHistory& history) {
     reset(4.f);
     const auto anchor = legacy_undo::Capture(model);
     publish();
-    state(initial + 1, 1, 0, true, false, "plugin follows first 495");
+    state(initial + 1, 1, 0, true, false, "plugin follows first VPD");
     Check(history.NextKind(false) == plugins::HistoryKind::PluginState, "ordinary order guard preserves pure plugin provenance");
     reset(6.f);
-    state(initial + 1, 1, 0, true, false, "second 495 follows plugin");
+    state(initial + 1, 1, 0, true, false, "second VPD follows plugin");
     command(400);
-    state(initial + 1, 1, 0, true, true, "undo newer 495 first");
+    state(initial + 1, 1, 0, true, true, "undo newer VPD first");
     Check(legacy_undo::Matches(model, anchor) && model.boneTable[0].trans[1] == 6.f, "undo reaches exact plugin anchor");
     command(400);
-    state(initial, 0, 1, true, true, "undo plugin before older 495");
+    state(initial, 0, 1, true, true, "undo plugin before older VPD");
     Check(history.NextKind(true) == plugins::HistoryKind::PluginState, "redo retains the original pure plugin kind");
     Check(legacy_undo::Matches(model, anchor), "plugin undo leaves anchor untouched");
     command(400);
-    state(initial, 0, 1, model.undoDirty != 0, true, "undo older 495");
-    Check(!legacy_undo::Matches(model, anchor) && model.boneTable[0].trans[1] == 4.f, "older 495 restores original pose");
+    state(initial, 0, 1, model.undoDirty != 0, true, "undo older VPD");
+    Check(!legacy_undo::Matches(model, anchor) && model.boneTable[0].trans[1] == 4.f, "older VPD restores original pose");
     command(401);
-    state(initial, 0, 1, true, true, "redo older 495 first");
+    state(initial, 0, 1, true, true, "redo older VPD first");
     Check(legacy_undo::Matches(model, anchor), "redo restores exact plugin anchor");
     command(401);
-    state(initial + 1, 1, 0, true, true, "redo plugin before newer 495");
+    state(initial + 1, 1, 0, true, true, "redo plugin before newer VPD");
     command(401);
-    state(initial + 1, 1, 0, true, false, "redo newer 495 last");
+    state(initial + 1, 1, 0, true, false, "redo newer VPD last");
     Check(model.boneTable[0].trans[1] == 0.f, "redo restores reset pose");
 
     publish();
@@ -256,14 +268,14 @@ void OrdinaryPluginOrder(MMDApp& app, plugins::SharedHistory& history) {
     const auto slot = model.undoState[0];
     const unsigned count = static_cast<unsigned>(std::size(model.undoRings[0].slots));
     for (unsigned i = 1; i <= count; ++i) reset(float(i));
-    Check(model.undoState[0] == slot && !legacy_undo::Matches(model, beforeWrap), "30 resets reuse the slot with a new generation");
+    Check(model.undoState[0] == slot && !legacy_undo::Matches(model, beforeWrap), "30 VPD imports reuse the slot with a new generation");
     command(400);
     state(initial + 2, 2, 0, true, true, "wrap cannot dispatch an older plugin node");
     Check(model.undoState[0] == (slot + count - 1) % count && model.boneTable[0].trans[1] == float(count),
-        "wrap undoes the newest 495 pose");
+        "wrap undoes the newest VPD pose");
     command(401);
-    state(initial + 2, 2, 0, true, false, "redo after wrap restores latest 495");
-    std::puts("PASS ordinary plugin/495 interleaving, buttons and ring generation");
+    state(initial + 2, 2, 0, true, false, "redo after wrap restores latest VPD");
+    std::puts("PASS ordinary plugin/VPD interleaving, buttons and ring generation");
 
     wchar_t modelPath[32768]{};
     Check(GetEnvironmentVariableW(L"MMS_SCENE_TEST_MODEL", modelPath, 32768) > 0, "second model fixture supplied");
@@ -297,46 +309,116 @@ void OrdinaryPluginOrder(MMDApp& app, plugins::SharedHistory& history) {
     publish();
     select(1);
     selectBone(*second);
-    second->boneTable[0].trans[1] = 22.f;
-    command(495);
+    ImportLegacyPose(app, 22.f);
     const auto newerB = legacy_undo::Capture(*second);
     Check(newerB && !legacy_undo::Matches(*second, anchorB) && second->boneTable[0].trans[1] == 0.f,
-        "B publishes a younger 495 after the plugin transaction");
+        "B publishes a younger VPD after the plugin transaction");
     select(0);
-    state(baseline + 1, 1, 0, false, false, "A at the plugin boundary disables undo while B owns a younger 495");
+    state(baseline + 1, 1, 0, false, false, "A at the plugin boundary disables undo while B owns a younger VPD");
     command(400);
     Check(legacy_undo::Matches(model, anchorA) && legacy_undo::Matches(*second, newerB) && value() == baseline + 1,
-        "sending 400 on A cannot consume its older 495 or the plugin");
+        "sending 400 on A cannot consume its older VPD or the plugin");
     select(1);
-    state(baseline + 1, 1, 0, true, false, "B offers its younger 495");
+    state(baseline + 1, 1, 0, true, false, "B offers its younger VPD");
     command(400);
     Check(legacy_undo::Matches(*second, anchorB) && second->boneTable[0].trans[1] == 22.f,
         "undo of B restores its earlier pose and exact generation");
     select(0);
     state(baseline + 1, 1, 0, true, false, "A offers shared undo once both rings reach the plugin boundary");
     command(400);
-    state(baseline, 0, 1, true, true, "shared undo precedes the older 495 on A");
+    state(baseline, 0, 1, true, true, "shared undo precedes the older VPD on A");
     Check(legacy_undo::Matches(model, anchorA) && legacy_undo::Matches(*second, anchorB), "shared undo preserves both cursors");
     command(400);
-    Check(!legacy_undo::Matches(model, anchorA) && model.boneTable[0].trans[1] == 11.f, "A undoes its older 495 last");
+    Check(!legacy_undo::Matches(model, anchorA) && model.boneTable[0].trans[1] == 11.f, "A undoes its older VPD last");
     select(1);
-    Check(!IsWindowEnabled(redo), "B at the boundary cannot redo its younger 495 before A replays");
+    Check(!IsWindowEnabled(redo), "B at the boundary cannot redo its younger VPD before A replays");
     command(401);
     Check(legacy_undo::Matches(*second, anchorB) && value() == baseline && history.RedoCount() == 1,
         "sending 401 on B preserves both later redo entries");
     select(0);
-    Check(IsWindowEnabled(redo), "A offers its older 495 for redo");
+    Check(IsWindowEnabled(redo), "A offers its older VPD for redo");
     command(401);
     Check(legacy_undo::Matches(model, anchorA) && value() == baseline && IsWindowEnabled(redo),
         "redo on A reaches the plugin boundary first");
     command(401);
-    state(baseline + 1, 1, 0, true, false, "shared redo precedes the younger 495 on B");
+    state(baseline + 1, 1, 0, true, false, "shared redo precedes the younger VPD on B");
     select(1);
-    Check(IsWindowEnabled(redo), "B offers its younger 495 after the shared redo");
+    Check(IsWindowEnabled(redo), "B offers its younger VPD after the shared redo");
     command(401);
     Check(legacy_undo::Matches(*second, newerB) && second->boneTable[0].trans[1] == 0.f &&
-        !IsWindowEnabled(redo), "B replays the exact younger 495 last");
-    std::puts("PASS A/495, plugin, B/495 cross-model undo/redo barrier");
+        !IsWindowEnabled(redo), "B replays the exact younger VPD last");
+    std::puts("PASS A/VPD, plugin, B/VPD cross-model undo/redo barrier");
+    Check(history.Reset() == MMS_OK, "start ordinary pose commands with fresh history");
+    select(0);
+    selectBone(model);
+    model.boneTable[0].trans[0] = 8.f;
+    command(496);
+    Check(app.state.copiedBoneCount == 1, "copy one real pose for ordinary paste and mirror");
+    const auto ringA = legacy_undo::Capture(model);
+    const auto ringB = legacy_undo::Capture(*second);
+    const auto poseDepth = [&](unsigned u, unsigned r) {
+        return history.UndoCount() == u && history.RedoCount() == r &&
+            legacy_undo::Matches(model, ringA) && legacy_undo::Matches(*second, ringB);
+    };
+    command(495);
+    Check(poseDepth(1, 0) && history.NextKind(false) == plugins::HistoryKind::Model &&
+        model.boneTable[0].trans[0] == 0.f, "ordinary reset has one common model step");
+    select(1);
+    selectBone(*second);
+    command(497);
+    Check(poseDepth(2, 0) && history.NextKind(false) == plugins::HistoryKind::Model &&
+        second->boneTable[0].trans[0] == 8.f, "ordinary cross-model paste has the second common step");
+    command(498);
+    Check(poseDepth(3, 0) && history.NextKind(false) == plugins::HistoryKind::Model &&
+        second->boneTable[0].trans[0] == -8.f, "ordinary mirror has the third common step");
+    const int plugin = value();
+    publish();
+    Check(poseDepth(4, 0) && value() == plugin + 1, "plugin transaction follows the mirror");
+    command(400);
+    command(400);
+    Check(poseDepth(2, 2) && value() == plugin && second->boneTable[0].trans[0] == 8.f,
+        "undo plugin and mirror in order");
+    command(497);
+    Check(poseDepth(2, 2), "identical ordinary paste preserves both redo nodes");
+    std::fill_n(second->boneSelection, second->boneCount, 0);
+    for (unsigned id : {495u, 497u, 498u}) command(id);
+    Check(poseDepth(2, 2) && second->boneTable[0].trans[0] == 8.f, "empty selection preserves pose and redo");
+    selectBone(*second);
+    command(400);
+    select(0);
+    command(400);
+    Check(poseDepth(0, 4) && model.boneTable[0].trans[0] == 8.f && second->boneTable[0].trans[0] == 0.f,
+        "undo on both models restores each original pose");
+    command(401);
+    select(1);
+    command(401);
+    command(401);
+    command(401);
+    Check(poseDepth(4, 0) && value() == plugin + 1 && model.boneTable[0].trans[0] == 0.f &&
+        second->boneTable[0].trans[0] == -8.f, "redo restores both poses and plugin state");
+    std::puts("PASS ordinary reset/paste/mirror depths 1/2/3, plugin order and both legacy generations");
+    select(0);
+    selectBone(model);
+    command(500);
+    select(1);
+    selectBone(*second);
+    command(500);
+    Check(SaveSceneCopy(&app, std::filesystem::absolute(L"ordinary-model-poses.pmm").c_str()),
+        "save both registered command poses for independent reopen");
+    Check(history.Reset() == MMS_OK && history.Configure(plugins::SharedHistory::RecordingMode::AllOperations,
+        10, 256) == MMS_OK, "apply a 256 byte ordinary history budget");
+    const auto budgetRingA = legacy_undo::Capture(model);
+    const auto budgetRingB = legacy_undo::Capture(*second);
+    app.EnglishUI() = 1;
+    command(495);
+    const auto* status = background_save::StatusText(&app);
+    Check(!history.UndoCount() && !history.RedoCount() &&
+        legacy_undo::Matches(model, budgetRingA) && legacy_undo::Matches(*second, budgetRingB) &&
+        second->boneTable[0].trans[0] == 0.f && status &&
+        std::wstring_view(status).find(L"undo budget exceeded") != std::wstring_view::npos,
+        "over-budget reset applies with a visible history warning and unchanged legacy generations");
+
+
 }
 
 void OrdinaryLegacyUndoOrder(MMDApp& app, plugins::SharedHistory& history) {
@@ -388,11 +470,7 @@ void OrdinaryLegacyUndoOrder(MMDApp& app, plugins::SharedHistory& history) {
         Check(confirmation.allowed == 1 && confirmation.seen == 1 && hasPaste() && history.UndoCount() == 1,
             "forced expression paste commits one ordinary shared history item");
     };
-    const auto resetBone = [&](float y) {
-        model.boneTable[0].trans[1] = y;
-        command(495);
-        Check(model.boneTable[0].trans[1] == 0.f, "ordinary bone reset publishes a new pose");
-    };
+    const auto resetBone = [&](float y) { ImportLegacyPose(app, y); };
 
     paste();
     const auto first = legacy_undo::Capture(model);
@@ -400,7 +478,7 @@ void OrdinaryLegacyUndoOrder(MMDApp& app, plugins::SharedHistory& history) {
     Check(bool(first) && legacy_undo::Matches(model, first), "shared pose order captures the current legacy cursor");
     resetBone(6.f);
     Check(model.undoState[0] != firstSlot && !legacy_undo::Matches(model, first) && history.UndoCount() == 1,
-        "younger bone reset advances only the legacy history");
+        "younger VPD import advances only the legacy history");
     command(400);
     Check(model.undoState[0] == firstSlot && legacy_undo::Matches(model, first) &&
         model.boneTable[0].trans[1] == 6.f && history.UndoCount() == 1 && hasPaste(),

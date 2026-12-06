@@ -85,10 +85,11 @@ SharedHistory* BoneCommandHistory(MMDApp* app) noexcept {
     if (auto* bound = BoundNativePoseHistory(app)) return bound;
     return NativeHistory(app);
 }
-MmsResult NativePoseScope::BeginBoneCommand(MMDApp& app, SharedHistory& history, std::string_view boundLabel) noexcept {
+MmsResult NativePoseScope::BeginBoneCommand(MMDApp& app, SharedHistory& history, std::string_view boundLabel,
+    SharedHistory::NativeIntent boundIntent) noexcept {
     if (app.sceneRecoveryPending || BoneCommandHistory(&app) != &history) return MMS_E_NOT_READY;
     const auto slot = app.SelectedModelSlot();
-    if (BoundNativePoseHistory(&app)) return Begin(app, history, slot, boundLabel);
+    if (BoundNativePoseHistory(&app)) return Begin(app, history, slot, boundLabel, boundIntent);
     ordinarySlot_ = int(slot);
     return Begin(app, history, slot, kBonePoseHistoryLabel, SharedHistory::NativeIntent::ExplicitCommit, &budget_);
 }
@@ -96,6 +97,9 @@ void NativePoseScope::PublishBoneCommand(MMDApp& app, SharedHistory& history, Hi
     if (ordinarySlot_ >= 0) {
         PublishBoundHistoryEffects(app, history, ordinaryEffects);
     } else PublishBoundPoseEdit(app, history);
+    ReportBoneCommandBudget(app);
+}
+void NativePoseScope::ReportBoneCommandBudget(MMDApp& app) const noexcept {
     if (budget_.limitBytes) {
         runtime_log::Trace("BONE_POSE without undo: history bytes required=%llu limit=%llu",
             budget_.requiredBytes, budget_.limitBytes);

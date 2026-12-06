@@ -550,10 +550,12 @@ struct RegistrationChange final : BoneKeyDeletion, std::enable_shared_from_this<
                     view.selectorCount=zeroSelectors?zeroSelectors->size():0;
                     for(const auto bone:evaluationBones) {
                         BoneEvaluationSample sample;
-                        // The zero anchor records authored pose channels. The
-                        // live physics switch is prepared for the playhead below.
-                        if(auto result=SampleBoneEvaluation(m.boneTable[bone],bone,count,0,0,view,sample))return result;
-                        candidate->zeroTargets.push_back({bone,sample});
+                        const int mode = candidate->deferPose ? app.PlaybackPhysicsMode() : 0;
+                        if (auto result = SampleBoneEvaluation(m.boneTable[bone], bone, count, mode, 0, view,
+                            sample, candidate->deferPose ? &view : nullptr)) return result;
+                        const auto* zero = view.key(view.context, bone);
+                        const auto* next = zero->next ? view.key(view.context, zero->next) : nullptr;
+                        candidate->zeroTargets.push_back({bone, sample, zero->physicsDisabled, next && next->physicsDisabled == 1});
                     }
                     view.selectors=nullptr;view.selectorCount=0;
                 }
@@ -564,7 +566,8 @@ struct RegistrationChange final : BoneKeyDeletion, std::enable_shared_from_this<
                 }
                 if (!candidate->deferPose) {
                     BoneEvaluationView source;
-                    const bool applySeekPhysics = useSeekPhysics && app.CurrentFrame() >= 0;
+                    const bool applySeekPhysics = (useSeekPhysics || frameLineSourceKeyCount.has_value()) &&
+                        (app.CurrentFrame() >= 0 || signedFrameLine);
                     if (signedFrameLine || applySeekPhysics) {
                         source.context = m.boneKeys;
                         source.keyCapacity = capacity;

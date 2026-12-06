@@ -8,6 +8,20 @@
 
 ## 当前推进范围
 
+### EDIT-01 · I1C 负帧刚体切换回放与普通启动 495/497/498 迁移（2026-12-06，通过）
+
+已完成普通启动 `495/497/498` 共同历史迁移（`HistoryKind::Model`、空选区/NoOp 保留 Redo、超预算提示、旧环槽代次不变）与负帧骨骼刚体模式切换回放（`seek_rigid_source.hpp`、`negative_frames.cpp`、`native_bone_evaluation.*`、`native_bone_registration.*`、`native_pose_scope.*`、`command_control_450.cpp`），并同步更新 `LegacyPoseResetOrdinaryRuntimeChecks` 及 H1B 两处旧环探针（改由 `LoadVpdFile` 驱动）。x64 Release 增量构建 `MikuMikuStudio`、`native_edit_history_tests`、`sidebar_resize_tests` 零错误通过；75 份 SDK 头文件零变动；9 组定向 CPU 回归共 **20,754 项检查全部通过**，4 组本机桌面宿主回归（`--legacy-pose-reset-only`、`--pose-command-only`、`--ordinary-plugin-undo-order-only` PMX/PMD、`--ordinary-legacy-undo-wrap-only` PMX/PMD）全部自然退出 `0`。[I1C 总收据](../../build/edit01-card-i1c-20261205/verification.json) · [桌面回归收据](../../build/edit01-card-i1c-20261205/desktop-regressions/desktop-regressions.json)
+
+### EDIT-01 · I1B 普通启动复位契约（2026-12-05，停卡）
+
+普通宿主导入 VPD 会由 `LoadVpdFile` 写入模型旧环，可用于两组 H1B 交错与绕回夹具。另有独立回归 `LegacyPoseResetOrdinaryRuntimeChecks` 在停靠和浮动面板分别执行普通启动的 `495`，要求旧槽前进、共同深度为零，并直接从旧环撤销和重做。该要求与迁移后的共同模型节点互斥。窗口路由和姿态作用域有未构建的在途修改。负帧刚体切换、预算提示和独立 PMM 重开均待实测。[I1B 停卡收据](../../build/edit01-card-i1b-20261205/verification.json)
+
+### EDIT-01 · I1 普通骨骼复位与旧环回归（2026-12-05，设计核对停卡）
+
+在 `4d47f79` 上，两项 H1B 回归均以普通启动、有效模型和已选骨运行。第 63 帧从空历史执行 `495 → Edit probe → 495`，H1B 要求共同撤销深度依次为 0、1、1。I1 要求每次有效复位新增一个 `HistoryKind::Model` 节点，对应深度为 1、2、3。旧环绕回用例还要求 30 次复位后槽号相同、代次变化、共同深度保持 1。继续迁移前须调整回归分工，由仍走旧环的操作验证真实交错与槽代次，另验普通复位的共同节点。[交错断言](../../tests/plugins/force_paste_host_checks.inc#L227) · [绕回断言](../../tests/plugins/force_paste_host_checks.inc#L428)
+
+当前确认的普通入口包括骨骼姿态复位 `495`、粘贴／镜像粘贴 `497/498`、相机复位 `451` 和附件显示／加算混合／阴影 `476/477/486`。负帧骨骼取样需要切换物理模式或取得工作姿态时仍受求值来源门禁约束。I1 停在只读核对阶段，刚体开关、姿态与 `PhysicsResetPending` 的联合回放及 PMM 重开留待实测。[I1 停卡收据](../../build/edit01-card-i1-20261205/verification.json)
+
 ### EDIT-02 · 普通启动 mms.edit 1.0 正式放行（2026-12-05）
 
 完整配置 x64 Release 宿主在普通启动时挂接 `AttachEditHost`，向原生插件开放唯一的 `mms.edit` 1.0。插件可将跨模型的骨骼、表情非负帧区间与插件状态暂存为一笔事务。无权限调用、陈旧修订、非法行和预算不足均整批拒绝，原有 Redo 仍可重放。普通窗口按钮与命令 `400/401` 按节点来源分派，与旧环命令 `495` 交错时校验槽号与代次。独立进程重开 PMM 后，两个模型的键和插件状态均已核对。[双后端混合事务及独立重开](../../build/edit02-prod-h1b-20261205/ordinary/run-03/receipt.json) · [旧环交错与绕回](../../build/edit02-prod-h1b-20261205/legacy-wrap-01/report.json)

@@ -47,7 +47,7 @@ struct BoneEvaluationSample {
 // pointers are retained; failure leaves out unchanged, including physics refusal.
 MmsResult SampleBoneEvaluation(const mdl::BoneRecord& bone, unsigned boneIndex,
     unsigned boneCount, int physicsMode, int sampleFrame, const BoneEvaluationView&,
-    BoneEvaluationSample& out) noexcept;
+    BoneEvaluationSample& out, const BoneEvaluationView* physicsSource = nullptr) noexcept;
 // Evaluate affected, clean bones at app.CurrentFrame() each time an edit, undo
 // or redo is prepared. A nonzero bonePhysicsState byte preserves that bone's
 // unregistered position, rotation and scale. Other bones, morphs, display/IK

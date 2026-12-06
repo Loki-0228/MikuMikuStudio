@@ -74,6 +74,8 @@ struct BoneRegistrationOptions {
 struct BoneDeletionTarget {
     unsigned bone;
     BoneEvaluationSample zeroPose;
+    unsigned char zeroPhysics = 0;
+    bool nextDisablesPhysics = false;
 };
 class PreparedBoneKeyDeletion : public PreparedHistoryChange {
 public:

@@ -1,3 +1,4 @@
+#include "mikumikustudio/legacy_undo_cursor.hpp"
 // MAINTENANCE: regression-keep. Enhanced unbound CmdControl450(495), native
 // 30-slot undo/redo, real hidden EDITs and ordinary plugin Initialize(false).
 // Does not test the original profile, a full application launch or rendering.
@@ -316,18 +317,32 @@ void LegacyPoseResetEditedFocusChecks() {
 }
 void LegacyPoseResetOrdinaryRuntimeChecks() {
     for (bool floating : {false, true}) {
-        PoseCommandFixture f; PoseResetDraftPanel panel(f, floating); PoseResetDraftSeed(f, true);
+        PoseCommandFixture f; LegacyPoseResetCpuPanel cpu(f); PoseResetDraftPanel panel(f, floating); PoseResetDraftSeed(f, true);
         struct Runtime { ~Runtime() { plugins::Shutdown(); } } runtime;
         Check(plugins::NativeHistory(f.app.get()) == nullptr, "ordinary initialization starts without a leaked runtime");
         plugins::Initialize(f.app.get()); auto* history = plugins::NativeHistory(f.app.get());
         Check(history != nullptr && plugins::BoundNativePoseHistory(f.app.get()) == nullptr, "actual ordinary Initialize(false) succeeds while leaving native migration unbound");
-        panel.Drafts(0); const auto before = f.first.bones[1]; const auto scale = bone_scale::Pose(f.first.raw(), 1); const auto cursor = f.first.m->undoState[0];
-        f.Command(495); panel.Expected(true);
-        Check(LegacyPoseResetZero(f.first, 1) && f.first.m->undoState[0] == (cursor + 1) % 30 && !history->UndoCount() && !history->RedoCount(),
-            "ordinary initialized runtime routes actual 495 to one native ring step without common-history records"); panel.LoseFocus(0);
-        Check(TryUndoModelEdit(f.first.raw(), &f.app->CurrentFrame()) && !std::memcmp(before.trans, f.first.bones[1].trans, sizeof before.trans) &&
-            bone_scale::Pose(f.first.raw(), 1) == scale && TryRedoModelEdit(f.first.raw(), &f.app->CurrentFrame()) && LegacyPoseResetZero(f.first, 1),
-            "ordinary initialized runtime supports actual native undo and redo for 495");
+        panel.Drafts(0);
+        const auto before = f.first.bones[1];
+        const auto scale = bone_scale::Pose(f.first.raw(), 1);
+        const auto cursor = legacy_undo::Capture(*f.first.m);
+        const auto ring = PoseRingDigest(f.first);
+        const auto state = [&](unsigned undo, unsigned redo) {
+            return history->UndoCount() == undo && history->RedoCount() == redo &&
+                legacy_undo::Matches(*f.first.m, cursor) && PoseRingDigest(f.first) == ring;
+        };
+        f.Command(495);
+        panel.Expected(true);
+        Check(state(1, 0) && history->NextKind(false) == plugins::HistoryKind::Model &&
+            LegacyPoseResetZero(f.first, 1), "ordinary reset publishes one model history node");
+        panel.LoseFocus(0);
+        Check(state(1, 0) && LegacyPoseResetZero(f.first, 1), "losing focus keeps the reset and history");
+        CmdControl400(f.app.get(), f.app->MainWindow(), 400, BN_CLICKED);
+        Check(state(0, 1) && !std::memcmp(before.trans, f.first.bones[1].trans, sizeof before.trans) &&
+            !std::memcmp(before.rotQuat, f.first.bones[1].rotQuat, sizeof before.rotQuat) &&
+            bone_scale::Pose(f.first.raw(), 1) == scale, "ordinary undo restores position, rotation and scale");
+        CmdControl400(f.app.get(), f.app->MainWindow(), 401, BN_CLICKED);
+        Check(state(1, 0) && LegacyPoseResetZero(f.first, 1), "ordinary redo restores the reset pose");
         plugins::Shutdown(); Check(plugins::NativeHistory(f.app.get()) == nullptr && plugins::BoundNativePoseHistory(f.app.get()) == nullptr, "ordinary runtime shuts down between isolated cases");
         LegacyPoseResetUnbound(f);
     }

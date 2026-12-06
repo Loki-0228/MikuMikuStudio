@@ -34,6 +34,8 @@
 #include "negative_paste_authoring.hpp"
 #include "negative_retime_authoring.hpp"
 #include "../plugins/scene_object_history.hpp"
+#include "../model/keyframe_common.hpp"
+#include "../model/seek_rigid_source.hpp"
 #include "../plugins/frame_copy_batch.hpp"
 #include "mikumikustudio/plugin_scene.hpp"
 #include "../plugins/native_accessory_parent_history.hpp"
@@ -583,6 +585,31 @@ struct ModelPosePublication {
     mdl::BoneRecord* bones=nullptr;mdl::MorphRecord* morphs=nullptr;
     unsigned boneCount=0,morphCount=0;unsigned char* flags=nullptr;
     std::vector<Channel> channels;
+    struct PhysicsChannel {
+        unsigned index;
+        unsigned next;
+        unsigned char rigid, disabled, zeroMode, nextMode;
+        int arm;
+        std::array<float, 7> backup{};
+        kfa::BoneSeekPhysics plan;
+
+        bool Current(const mdl::ModelRecord& record) const noexcept {
+            const auto& bone = record.boneTable[index];
+            const auto& zero = record.boneKeys[index];
+            if (bone.hasRigidBody != rigid || bone.physicsDisabled != disabled ||
+                zero.physicsDisabled != zeroMode || zero.next != next ||
+                (next && record.boneKeys[next].physicsDisabled != nextMode)) return false;
+            return !plan.useWorkingPose || (arm == bone.rigidIdx &&
+                !std::memcmp(backup.data(), bone.ikBackup, sizeof(backup)));
+        }
+    };
+    int playbackPhysics = 0;
+    const mdl::BoneKey* physicsKeys = nullptr;
+    std::size_t physicsCapacity = 0;
+    const mdl::RigidRecord* rigids = nullptr;
+    unsigned rigidCount = 0;
+    std::vector<PhysicsChannel> physicsChannels;
+    std::vector<kfa::SeekRigidSource> rigidSources;
     std::vector<mdl::BoneOrderEntry> targetSelectors;
     FrozenBoneTracks boneTracks;
     FrozenPool morphPool,displayPool,orderPool,ikPool;
@@ -596,10 +623,65 @@ struct ModelPosePublication {
     std::unique_ptr<bone_curve::AuthoringRestore> curveGuard;
     morph_curve::AuthoredLayers layers;
     bool hasBones=false,hasMorphs=false,zeroBones=false,zeroMorphs=false,zeroDisplay=false;
+    bool PrepareZeroPhysics(unsigned index, const plugins::PreparedModelKeyDeletion* targets,
+        std::uint64_t& budget) {
+        const auto& record = *mdl::Mdl(model);
+        const auto& bone = bones[index];
+        if (!bone.hasRigidBody || app->PlaybackPhysicsMode() < 2 ||
+            (unsigned(bone.type) > unsigned(mdl::BoneType::Effector) && bone.type != mdl::BoneType::FixedAxis)) return false;
+        physicsKeys = record.boneKeys;
+        physicsCapacity = mdl::BoneKeyCapacity(record);
+        if (!physicsKeys || index >= physicsCapacity) throw std::invalid_argument("missing rigid bone zero key");
+        const auto& zero = physicsKeys[index];
+        if (zero.frame || zero.next >= physicsCapacity) throw std::invalid_argument("invalid rigid bone zero track");
+        const unsigned char nextMode = zero.next ? physicsKeys[zero.next].physicsDisabled : 0;
+        auto targetZero = zero;
+        mdl::BoneKey targetNext{};
+        targetNext.physicsDisabled = nextMode;
+        if (targets) {
+            const auto& rows = targets->BoneZeroTargets();
+            const auto it = std::find_if(rows.begin(), rows.end(), [&](const auto& row) { return row.bone == index; });
+            if (it != rows.end()) {
+                targetZero.physicsDisabled = it->zeroPhysics;
+                targetNext.physicsDisabled = it->nextDisablesPhysics;
+            }
+        }
+        playbackPhysics = app->PlaybackPhysicsMode();
+        const auto plan = kfa::PlanBoneSeekPhysics(bone, targetZero, &targetNext, true, playbackPhysics);
+        rigids = record.rigidTable; rigidCount = record.rigidCount;
+        const auto charge = [&](std::uint64_t size) {
+            if (size > budget) throw std::length_error("negative rigid pose budget");
+            budget -= size;
+        };
+        charge(2 * sizeof(PhysicsChannel));
+        PhysicsChannel channel{index,zero.next,bone.hasRigidBody,bone.physicsDisabled,zero.physicsDisabled,
+            nextMode,bone.rigidIdx,{},plan};
+        if (plan.useWorkingPose) std::memcpy(channel.backup.data(), bone.ikBackup, sizeof(channel.backup));
+        physicsChannels.push_back(channel);
+        if (plan.mode != bone.physicsDisabled && rigidCount && rigidSources.empty()) {
+            if (!rigids) throw std::invalid_argument("missing rigid body table");
+            charge(std::uint64_t(rigidCount) * sizeof(kfa::SeekRigidSource));
+            rigidSources.reserve(rigidCount);
+            for (unsigned i = 0; i < rigidCount; ++i) {
+                const auto& rigid = rigids[i];
+                auto* body = static_cast<btRigidBody*>(rigid.body);
+                rigidSources.push_back({i,body,rigid.boneIndex,body ? body->getCollisionFlags() : 0,
+                    rigid.mode,rigid.staticFlag,rigid.kinematicFlag});
+            }
+        }
+        return plan.useWorkingPose;
+    }
     bool IsCurrent()const noexcept {
         for(const auto& c:channels)if(!Current(*app,c.key))return false;
         const auto& r=*mdl::Mdl(model);
         if(r.boneTable!=bones || r.morphs!=morphs || r.boneCount!=boneCount || r.morphCount!=morphCount)return false;
+        if (!physicsChannels.empty()) {
+            if (app->PlaybackPhysicsMode() != playbackPhysics || r.rigidTable != rigids ||
+                r.rigidCount != rigidCount || r.boneKeys != physicsKeys ||
+                mdl::BoneKeyCapacity(r) != physicsCapacity) return false;
+            for (const auto& channel : physicsChannels) if (!channel.Current(r)) return false;
+            for (const auto& source : rigidSources) if (!source.IsCurrent(rigids[source.slot])) return false;
+        }
         if(hasBones) {
             if(r.bonePhysicsState!=flags || !lease->IsCurrent() || !bone_scale::PoseValuesEqual(model,beforeScales))return false;
             if(zeroBones && (!boneTracks.Current(r) || !scaleGuard->IsCurrent() || !curveGuard->IsCurrent()))return false;
@@ -621,6 +703,10 @@ struct ModelPosePublication {
         return true;
     }
     void Publish()noexcept {
+        for (const auto& channel : physicsChannels) {
+            kfa::ApplyBoneSeekPhysics(model, int(channel.index), bones[channel.index], channel.plan);
+            if (channel.plan.mode != channel.disabled || channel.plan.rearm) app->PhysicsResetPending() = 1;
+        }
         if(hasBones)bone_scale::ExchangePoseValues(model,afterScales);
         auto& r=*mdl::Mdl(model);
         // Native negative seek first samples registered frame zero, then
@@ -676,8 +762,10 @@ std::vector<ModelPosePublication> PrepareModelPoses(MMDApp* app,const std::vecto
     }
     for(auto& p:result) {
         const auto& r=*mdl::Mdl(p.model);
+        const plugins::PreparedModelKeyDeletion* nativeTargets = nullptr;
         const auto copySelectors = [&](const plugins::PreparedModelKeyDeletion* model) {
             if (!model || model->ModelObject() != p.model) return;
+            nativeTargets = model;
             if (const auto* display = model->DisplayZeroTarget()) {
                 chargeCopies(display->selectors.size()*sizeof(mdl::BoneOrderEntry),2);
                 p.targetSelectors=display->selectors;
@@ -711,15 +799,17 @@ std::vector<ModelPosePublication> PrepareModelPoses(MMDApp* app,const std::vecto
             p.beforeScales=bone_scale::PoseValues(p.model);p.afterScales=p.beforeScales;
             for(unsigned i=0;i<r.boneCount;++i)p.metadata.emplace_back(r.boneTable[i].type,r.boneTable[i].slotIndex);
         }
+        std::unique_ptr<bone_curve::AuthoringState> zeroCurves;
+        std::optional<bone_scale::AuthoringState> zeroScale;
         if(p.zeroBones) {
             bones=BoneMotionSnapshot::Capture(p.model,budget);charge(bones->RetainedBytes());
             for (const auto& c : p.channels)
                 if (!c.key.morph && c.key.target >= 0 && c.needsZero && !c.targetDirty && !TargetZero(zeros,c.key))
                     p.boneTracks.Capture(r, static_cast<unsigned>(c.key.target), budget);
-            const auto scale=bone_scale::AuthoringState::Capture(p.model);chargeCopies(scale.RetainedBytes(),3);
-            p.scaleGuard=bone_scale::AuthoringRestore::Prepare(p.model,scale,mdl::BoneKeyCapacity(r));
-            const auto curves=bone_curve::AuthoringState::Capture(p.model);chargeCopies(curves->RetainedBytes(),3);
-            p.curveGuard=bone_curve::AuthoringRestore::Prepare(p.model,*curves);
+            zeroScale=bone_scale::AuthoringState::Capture(p.model);chargeCopies(zeroScale->RetainedBytes(),3);
+            p.scaleGuard=bone_scale::AuthoringRestore::Prepare(p.model,*zeroScale,mdl::BoneKeyCapacity(r));
+            zeroCurves=bone_curve::AuthoringState::Capture(p.model);chargeCopies(zeroCurves->RetainedBytes(),3);
+            p.curveGuard=bone_curve::AuthoringRestore::Prepare(p.model,*zeroCurves);
         }
         if(p.zeroMorphs) {
             charge(std::uint64_t(mdl::MorphKeyCapacity(r))*sizeof(mdl::MorphKey));
@@ -757,6 +847,8 @@ std::vector<ModelPosePublication> PrepareModelPoses(MMDApp* app,const std::vecto
             if(!c.key.morph && c.key.target>=0 && c.targetDirty)continue;
             Values zero{};
             const auto* replacement=TargetZero(zeros,c.key);
+            const bool workingZero = !c.key.morph && c.key.target >= 0 &&
+                p.PrepareZeroPhysics(unsigned(c.key.target), nativeTargets, budget);
             if(c.needsZero && replacement)zero=replacement->values;
             else if(c.needsZero && c.key.morph) {
                 float value=0;if(!morphs->Sample(c.key.target,0,value))throw std::invalid_argument("negative morph baseline sample");zero[0]=value;
@@ -770,6 +862,23 @@ std::vector<ModelPosePublication> PrepareModelPoses(MMDApp* app,const std::vecto
                     const auto status=c.key.target==-1?display->SampleVisibility(0,value):display->SampleIk(-2-c.key.target,0,value);
                     if(status!=DisplayMotionStatus::Ok)throw std::invalid_argument("negative display baseline");zero[0]=value;
                 }
+            } else if (c.needsZero && workingZero) {
+                plugins::BoneEvaluationView view;
+                view.context = r.boneKeys; view.keyCapacity = mdl::BoneKeyCapacity(r);
+                view.key = [](const void* pool, std::uint32_t slot) noexcept {
+                    return static_cast<const mdl::BoneKey*>(pool) + slot;
+                };
+                view.scale = &*zeroScale; view.curves = zeroCurves.get();
+                if (r.boneTable[c.key.target].slotIndex >= 0) ensureDisplay();
+                view.selectors = static_cast<const mdl::BoneOrderEntry*>(r.boneOrderTable);
+                view.selectorCount = r.boneOrderCount;
+                plugins::BoneEvaluationSample value;
+                if (plugins::SampleBoneEvaluation(r.boneTable[c.key.target], unsigned(c.key.target), r.boneCount,
+                        p.playbackPhysics, 0, view, value, &view) != MMS_OK)
+                    throw std::invalid_argument("invalid negative bone working pose");
+                std::copy(value.position.begin(),value.position.end(),zero.begin());
+                std::copy(value.rotation.begin(),value.rotation.end(),zero.begin()+3);
+                std::copy(value.scale.v.begin(),value.scale.v.end(),zero.begin()+7);
             } else if(c.needsZero) {
                 BoneMotionSample value;
                 auto status=bones->SampleChannels(c.key.target,0,value);
