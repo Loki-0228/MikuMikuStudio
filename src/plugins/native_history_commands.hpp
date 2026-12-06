@@ -33,6 +33,10 @@ inline constexpr NativeHistoryAction kVsqMorphImportHistoryLabel{"Import VSQ lip
 inline constexpr NativeHistoryAction kForcePasteBoneHistoryLabel{"Force paste bone keys", HistoryKind::Model};
 inline constexpr NativeHistoryAction kForcePasteMorphHistoryLabel{"Force paste morph keys", HistoryKind::Model};
 inline constexpr NativeHistoryAction kForcePasteAccessoryHistoryLabel{"Force paste accessory keys", HistoryKind::Global};
+inline constexpr NativeHistoryAction kCameraResetHistoryLabel{"Reset camera", HistoryKind::Global};
+inline constexpr NativeHistoryAction kAccessoryVisibilityHistoryLabel{"Accessory visibility", HistoryKind::Global};
+inline constexpr NativeHistoryAction kAccessoryAdditiveHistoryLabel{"Accessory additive blend", HistoryKind::Global};
+inline constexpr NativeHistoryAction kAccessoryShadowHistoryLabel{"Accessory shadow", HistoryKind::Global};
 MmsResult CheckOrdinarySharedTraversal(MMDApp&, const SharedHistory&, bool redo) noexcept;
 MmsResult ReserveOrdinaryPluginHistory(MMDApp&, SharedHistory&, std::shared_ptr<const EditRecord>,
     std::unique_ptr<EditPublication>&) noexcept;

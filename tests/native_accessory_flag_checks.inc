@@ -85,5 +85,33 @@ void AccessoryFlagFieldIsolationChecks() {
     Check(f.history.History(false)==MMS_OK&&f.accessory.position[0]==9&&f.accessory.position[1]==17,"numeric undo still changes only its own field after shared record extension");
     for(int i=0;i<4;++i)Check(f.history.History(true)==MMS_OK,"redo mixed accessory numeric and flag records");
 }
+void AccessoryFlagOrdinaryChecks() {
+    for(unsigned field=0;field<3;++field) {
+        AccessoryFlagFixture f;
+        struct Runtime { ~Runtime() { plugins::Shutdown(); } } runtime;
+        Check(plugins::NativeHistory(f.app.get())==nullptr,"ordinary accessory flag check starts without leaked runtime");
+        plugins::Initialize(f.app.get());
+        auto* history=plugins::NativeHistory(f.app.get());
+        Check(history!=nullptr&&plugins::BoundNativePoseHistory(f.app.get())==nullptr,"ordinary Initialize(false) leaves migration unbound for accessory flags");
+        f.app->CameraMode()=1;f.app->SelectedAccessorySlot()=7;
+        const auto before=AccessoryFlags(f.accessory);auto target=before;target[field]=before[field]?0:1;
+        f.Toggle(field);
+        Check(AccessoryFlags(f.accessory)==target&&history->UndoCount()==1&&history->RedoCount()==0&&
+            history->NextKind(false)==plugins::HistoryKind::Global&&f.Echo(),
+            "ordinary accessory flag toggle commits one global history node and updates checkbox");
+        CmdControl400(f.app.get(),f.app->MainWindow(),400,BN_CLICKED);
+        Check(AccessoryFlags(f.accessory)==before&&history->UndoCount()==0&&history->RedoCount()==1&&f.Echo(),
+            "ordinary 400 undo restores accessory flag and checkbox");
+        CmdControl400(f.app.get(),f.app->MainWindow(),401,BN_CLICKED);
+        Check(AccessoryFlags(f.accessory)==target&&history->UndoCount()==1&&history->RedoCount()==0&&f.Echo(),
+            "ordinary 401 redo restores accessory flag and checkbox");
+        f.app->PlaybackActive()=1;f.Toggle(field);f.app->PlaybackActive()=0;
+        Check(AccessoryFlags(f.accessory)==target&&history->UndoCount()==1&&f.Echo(),
+            "ordinary playback blocks accessory flag toggle without fallback");
+        plugins::Shutdown();
+        f.Toggle(field);
+        Check(AccessoryFlags(f.accessory)==before,"uninitialized host retains legacy accessory flag toggle fallback");
+    }
 }
-void NativeAccessoryFlagChecks(){AccessoryFlagRoutingChecks();AccessoryFlagFailureChecks();AccessoryFlagGuardAndIdentityChecks();AccessoryFlagFieldIsolationChecks();}
+}
+void NativeAccessoryFlagChecks(){AccessoryFlagRoutingChecks();AccessoryFlagFailureChecks();AccessoryFlagGuardAndIdentityChecks();AccessoryFlagFieldIsolationChecks();AccessoryFlagOrdinaryChecks();}

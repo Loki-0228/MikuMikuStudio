@@ -147,7 +147,99 @@ void CameraResetFailureAndGuardChecks() {
     CmdViewMenu(f.app.get(), nullptr, 302, 0);
     Check(f.Digest() == invalid && f.history.RedoCount() == 1, "non-finite camera source rejects reset without destroying redo");
 }
+void CameraFullReset451Checks() {
+    auto cameraPose7 = [](MMDApp& app) {
+        return std::array<float, 7>{
+            app.CameraPositionX(), app.CameraPositionY(), app.CameraPositionZ(),
+            app.CameraPitch(), app.CameraYaw(), app.CameraRoll(),
+            app.CameraDistance()};
+    };
+    for (int parentModel : {-1, 0}) {
+        // Bound mode
+        {
+            GlobalRegistrationFixture f; plugins::NativePoseTestBinding binding(*f.app, f.history);
+            f.app->CameraMode() = 1; f.app->CameraParentModel() = parentModel;
+            f.app->CameraPositionX() = 3.5f; f.app->CameraPositionY() = 14.25f; f.app->CameraPositionZ() = -6.0f;
+            f.app->CameraPitch() = 0.25f; f.app->CameraYaw() = -0.5f; f.app->CameraRoll() = 0.125f;
+            f.app->CameraDistance() = -22.0f;
+            const auto before = cameraPose7(*f.app);
+            const float expectedY = parentModel < 0 ? 10.0f : 0.0f;
+            const float expectedDist = parentModel < 0 ? -45.0f : 0.0f;
+            CmdControl450(f.app.get(), f.app->MainWindow(), 451, 0);
+            Check(f.history.UndoCount() == 1 && !f.history.RedoCount() &&
+                f.app->CameraPositionX() == 0.0f && f.app->CameraPositionY() == expectedY &&
+                f.app->CameraPositionZ() == 0.0f && f.app->CameraPitch() == 0.0f &&
+                f.app->CameraYaw() == 0.0f && f.app->CameraRoll() == 0.0f &&
+                f.app->CameraDistance() == expectedDist,
+                "bound 451 resets all seven camera pose fields and records one history node");
+            Check(f.history.History(false) == MMS_OK && cameraPose7(*f.app) == before,
+                "bound 451 undo restores original camera pose");
+            Check(f.history.History(true) == MMS_OK && f.app->CameraPositionY() == expectedY &&
+                f.app->CameraDistance() == expectedDist,
+                "bound 451 redo reapplies reset pose");
+            Check(f.history.History(false) == MMS_OK && f.history.RedoCount() == 1, "seed bound 451 redo");
+            Check(f.history.History(true) == MMS_OK, "reapply before no-op check");
+            // Verify already-reset 451 is a NoOp without dirtying scene
+            f.app->SceneModified() = 0;
+            CmdControl450(f.app.get(), f.app->MainWindow(), 451, 0);
+            Check(f.history.UndoCount() == 1 && !f.app->SceneModified(),
+                "already-reset bound 451 is a no-op without dirtying scene");
+        }
+        // Ordinary initialized mode
+        {
+            GlobalRegistrationFixture f;
+            HWND hostWindow = CreateWindowExW(0, L"STATIC", L"", WS_POPUP, 0, 0, 16, 16,
+                nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+            Check(hostWindow != nullptr, "ordinary 451 check host window exists");
+            f.app->MainWindow() = hostWindow;
+            auto* savedBlock = g_Block;
+            g_Block = f.app.get();
+            struct Runtime {
+                HWND hwnd;
+                MMDApp* previousBlock;
+                ~Runtime() { plugins::Shutdown(); g_Block = previousBlock; if (hwnd) DestroyWindow(hwnd); }
+            } runtime{hostWindow, savedBlock};
+            plugins::Initialize(f.app.get());
+            auto* history = plugins::NativeHistory(f.app.get());
+            Check(history != nullptr && plugins::BoundNativePoseHistory(f.app.get()) == nullptr,
+                "ordinary 451 check runs with unbound NativeHistory");
+            f.app->CameraMode() = 1; f.app->CameraParentModel() = parentModel;
+            f.app->CameraPositionX() = 4.0f; f.app->CameraPositionY() = 18.0f; f.app->CameraPositionZ() = 2.0f;
+            f.app->CameraPitch() = 0.4f; f.app->CameraYaw() = 0.2f; f.app->CameraRoll() = -0.3f;
+            f.app->CameraDistance() = -18.0f;
+            const auto before = cameraPose7(*f.app);
+            const float expectedY = parentModel < 0 ? 10.0f : 0.0f;
+            const float expectedDist = parentModel < 0 ? -45.0f : 0.0f;
+            CmdControl450(f.app.get(), f.app->MainWindow(), 451, 0);
+            Check(history->UndoCount() == 1 && !history->RedoCount() &&
+                history->NextKind(false) == plugins::HistoryKind::Global &&
+                f.app->CameraPositionX() == 0.0f && f.app->CameraPositionY() == expectedY &&
+                f.app->CameraPositionZ() == 0.0f && f.app->CameraDistance() == expectedDist,
+                "ordinary 451 commits one global history node and resets camera pose");
+            CmdControl400(f.app.get(), f.app->MainWindow(), 400, BN_CLICKED);
+            Check(!history->UndoCount() && history->RedoCount() == 1 && cameraPose7(*f.app) == before,
+                "ordinary 400 undo restores pre-451 camera pose");
+            CmdControl400(f.app.get(), f.app->MainWindow(), 401, BN_CLICKED);
+            Check(history->UndoCount() == 1 && !history->RedoCount() &&
+                f.app->CameraPositionY() == expectedY && f.app->CameraDistance() == expectedDist,
+                "ordinary 401 redo reapplies 451 reset pose");
+            f.app->PlaybackActive() = 1;
+            f.app->CameraPositionX() = 9.0f;
+            CmdControl450(f.app.get(), f.app->MainWindow(), 451, 0);
+            f.app->PlaybackActive() = 0;
+            Check(f.app->CameraPositionX() == 9.0f && history->UndoCount() == 1,
+                "ordinary playback blocks 451 without legacy fallback");
+            plugins::Shutdown();
+            f.app->SelectGlobalTimelineTrack(GlobalTimelineTrack::Camera);
+            CmdControl450(f.app.get(), f.app->MainWindow(), 451, 0);
+            Check(f.app->CameraPositionX() == 0.0f && f.app->CameraPositionY() == expectedY &&
+                f.app->CameraDistance() == expectedDist,
+                "uninitialized host retains legacy 451 camera reset fallback");
+        }
+    }
+}
 }
 void NativeCameraResetChecks() {
     CameraResetPlanChecks(); CameraResetPartialAndStaleChecks(); CameraResetCommandChecks(); CameraResetFailureAndGuardChecks();
+    CameraFullReset451Checks();
 }

@@ -1,4 +1,5 @@
 #include "native_global_commands.hpp"
+#include "history_runtime.hpp"
 #include "native_camera_follow_ui.hpp"
 #if !MMD_ORIGINAL_PROFILE
 #include "native_global_registration.hpp"
@@ -605,6 +606,43 @@ MmsResult PlanCameraRotationReset(MMDApp& app, std::shared_ptr<HistoryChange>& o
         return MMS_OK;
     });
 }
+bool TryResetCamera(MMDApp* app) noexcept {
+    if (!app) return false;
+    auto* bound = BoundNativePoseHistory(app);
+    auto* history = bound ? bound : NativeHistory(app);
+    if (!history) return false;
+    Boundary([&]() -> MmsResult {
+        if (!Ready(*app) || !mdl::KeyPoolIdentity(app->CameraKeys())) return MMS_E_NOT_READY;
+        if (const auto result = history->CheckNativeEdit()) return result;
+        const auto before = CameraPoseChange::Read(*app);
+        for (float value : before) if (!std::isfinite(value)) return MMS_E_ARGUMENT;
+        const bool unparented = app->CameraParentModel() < 0;
+        const std::array<float, 7> target{0.0f, unparented ? 10.0f : 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, unparented ? -45.0f : 0.0f};
+        unsigned changed = 0;
+        for (unsigned field = 0; field < 7; ++field) {
+            if (before[field] != target[field]) changed |= 1u << field;
+        }
+        if (!changed) return MMS_OK;
+        std::shared_ptr<HistoryChange> change = std::make_shared<CameraPoseChange>(*app, before, target, changed);
+        if (!bound) {
+            if (const auto result = GuardOrdinaryTimelineChange(*app, *history, -1, change)) return result;
+        }
+        std::unique_ptr<SharedHistory::NativeTransaction> transaction;
+        const auto intent = bound ? SharedHistory::NativeIntent::Adjustment : SharedHistory::NativeIntent::ExplicitCommit;
+        if (const auto result = history->PrepareNative(kCameraResetHistoryLabel, std::move(change), transaction, intent)) return result;
+        if (const auto result = history->CommitNative(std::move(transaction))) return result;
+        if (!bound) DiscardOrdinaryTimelineRedo(*app, -1);
+        Boundary([&]() -> MmsResult {
+            const bool selectionChanged = SelectTrack(*app, curve_host::Kind::Camera, 0);
+            PublishBoundPoseEdit(*app, *history, false);
+            RefreshBoundGlobalReadout(*app);
+            if (selectionChanged && app->MainWindow() && app->Renderer() && app->PanelDC()) PostLanguageSweep(app);
+            return MMS_OK;
+        });
+        return MMS_OK;
+    });
+    return true;
+}
 bool TryResetBoundCameraRotation(MMDApp* app) noexcept {
     if (!app || !app->CameraMode()) return false;
     auto* history = BoundNativePoseHistory(app);
@@ -891,7 +929,8 @@ MmsResult ApplyBoundAccessoryField(MMDApp& app, unsigned slot, unsigned field, f
 MmsResult ApplyBoundAccessoryFlag(MMDApp& app, unsigned slot, unsigned field, bool enabled, bool& changed) noexcept {
     changed = false;
     return Boundary([&]() -> MmsResult {
-        auto* history = BoundNativePoseHistory(&app);
+        auto* bound = BoundNativePoseHistory(&app);
+        auto* history = bound ? bound : NativeHistory(&app);
         if (!history || !Ready(app)) return MMS_E_NOT_READY;
         if (slot >= kModelSlotCount || field >= 3) return MMS_E_ARGUMENT;
         if (const auto result = history->CheckNativeEdit()) return result;
@@ -901,11 +940,18 @@ MmsResult ApplyBoundAccessoryFlag(MMDApp& app, unsigned slot, unsigned field, bo
         const std::uint8_t target = enabled ? 1 : 0;
         if (before.flags[field] == target) return MMS_OK;
         after.flags[field] = target;
-        auto change = std::make_shared<AccessoryPoseChange>(app, slot, 8 + field, before, after);
-        const char* labels[] = {"Accessory visibility", "Accessory additive blend", "Accessory shadow"};
+        std::shared_ptr<HistoryChange> change = std::make_shared<AccessoryPoseChange>(app, slot, 8 + field, before, after);
+        if (!bound) {
+            if (const auto result = GuardOrdinaryTimelineChange(app, *history, -1, change)) return result;
+        }
+        constexpr NativeHistoryAction labels[] = {
+            kAccessoryVisibilityHistoryLabel, kAccessoryAdditiveHistoryLabel, kAccessoryShadowHistoryLabel
+        };
+        const auto intent = bound ? SharedHistory::NativeIntent::Adjustment : SharedHistory::NativeIntent::ExplicitCommit;
         std::unique_ptr<SharedHistory::NativeTransaction> transaction;
-        if (const auto result = history->PrepareNative(labels[field], std::move(change), transaction, SharedHistory::NativeIntent::Adjustment)) return result;
+        if (const auto result = history->PrepareNative(labels[field], std::move(change), transaction, intent)) return result;
         if (const auto result = history->CommitNative(std::move(transaction))) return result;
+        if (!bound) DiscardOrdinaryTimelineRedo(app, -1);
         changed = true;
         Boundary([&]() -> MmsResult {
             // The original additive toggle does not activate the accessory row.
@@ -918,7 +964,7 @@ MmsResult ApplyBoundAccessoryFlag(MMDApp& app, unsigned slot, unsigned field, bo
     });
 }
 bool TryToggleBoundAccessoryFlag(MMDApp* app, unsigned field) noexcept {
-    if (!app || !BoundNativePoseHistory(app)) return false;
+    if (!app || (!BoundNativePoseHistory(app) && !NativeHistory(app))) return false;
     bool changed = false;
     const auto slot = unsigned(app->SelectedAccessorySlot());
     if (field < 3 && slot < kModelSlotCount) if (const auto* object = app->AccessorySlot(slot)) {

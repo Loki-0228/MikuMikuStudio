@@ -771,6 +771,9 @@ void CmdControl450(MMDApp* app, HWND hwnd, std::uint16_t id,
     // camera angle gated on app+0xA0430 (camera-cluster flag, default -1).
     // ------------------------------------------------------------------
     case 451: {
+#if !MMD_ORIGINAL_PROFILE
+        if (plugins::TryResetCamera(app)) break;
+#endif
         app->CameraPositionX() = 0.0f;
         app->CameraPositionZ() = 0.0f;
         app->CameraPitch() = 0.0f;

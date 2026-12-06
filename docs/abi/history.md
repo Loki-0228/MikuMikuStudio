@@ -8,6 +8,10 @@
 
 ## 当前推进范围
 
+### EDIT-01 · I2 普通启动相机复位 451 与附件开关 476/477/486 迁移（2026-12-06，通过）
+
+已完成普通启动相机整机复位 `451`（`TryResetCamera`，复用 `CameraPoseChange`、无父级 `Y=10/dist=-45` 与有父级 `Y=0/dist=0`、已复位 NoOp 不污染 Redo、激活相机时间轴轨道）与附件开关 `476/477/486`（`ApplyBoundAccessoryFlag` / `TryToggleBoundAccessoryFlag`，`visible`/`additiveBlend`/`shadowEnabled`）向共同历史 `HistoryKind::Global` 的迁移，并在普通 `400/401` 回放中对 `HistoryKind::Global` 补齐 `RefreshBoundGlobalReadout` 读数与复选框刷新。x64 Release 增量构建 `native_edit_history_tests` 与 `MikuMikuStudio` 零错误通过；SDK 头文件零变动；5 组定向 CPU 回归（`--accessory-flags-only` 712、`--camera-reset-only` 99、`--camera-numeric-only` 80、`--camera-axis-only` 538、`--accessory-text-only` 743）共 **2,172 项检查全部通过**。[I2 总收据](../../build/edit01-card-i2-20261206/verification.json)
+
 ### EDIT-01 · I1C 负帧刚体切换回放与普通启动 495/497/498 迁移（2026-12-06，通过）
 
 已完成普通启动 `495/497/498` 共同历史迁移（`HistoryKind::Model`、空选区/NoOp 保留 Redo、超预算提示、旧环槽代次不变）与负帧骨骼刚体模式切换回放（`seek_rigid_source.hpp`、`negative_frames.cpp`、`native_bone_evaluation.*`、`native_bone_registration.*`、`native_pose_scope.*`、`command_control_450.cpp`），并同步更新 `LegacyPoseResetOrdinaryRuntimeChecks` 及 H1B 两处旧环探针（改由 `LoadVpdFile` 驱动）。x64 Release 增量构建 `MikuMikuStudio`、`native_edit_history_tests`、`sidebar_resize_tests` 零错误通过；75 份 SDK 头文件零变动；9 组定向 CPU 回归共 **20,754 项检查全部通过**，4 组本机桌面宿主回归（`--legacy-pose-reset-only`、`--pose-command-only`、`--ordinary-plugin-undo-order-only` PMX/PMD、`--ordinary-legacy-undo-wrap-only` PMX/PMD）全部自然退出 `0`。[I1C 总收据](../../build/edit01-card-i1c-20261205/verification.json) · [桌面回归收据](../../build/edit01-card-i1c-20261205/desktop-regressions/desktop-regressions.json)
