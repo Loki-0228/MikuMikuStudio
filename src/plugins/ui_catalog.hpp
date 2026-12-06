@@ -12,7 +12,7 @@ struct UiClient;
 // reuseElement aliases an existing non-observation element; it never creates
 // another handle or changes that element's registration description.
 struct HostUiCatalogEntry {
-    std::string id, parentId, label;
+    std::string id, parentId, label, commandId, propertyId;
     MmsHandle reuseElement = 0;
     std::uint64_t instance = 0;
     MmsUiDirtyRectV1 bounds{};

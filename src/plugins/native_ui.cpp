@@ -511,7 +511,12 @@ struct NativeUi::Impl {
         if (!IsWindow(window)) return MMS_E_STALE;
         if (!TipsRect(control)) { registry.SuspendGeometry(); registry.Refresh().SuspendTargets(); return MMS_E_FAILED; }
         if (const auto result = check()) return result;
-        return UpdateOverflowItem(found->first);
+        const auto overflowResult = UpdateOverflowItem(found->first);
+        if (overflowResult == MMS_OK && element->second.desc.commandId.bytes) {
+            const bool checked = SendMessageW(window, BM_GETCHECK, 0, 0) == BST_CHECKED;
+            RecordCommandState(found->first, enabled, checked, visible);
+        }
+        return overflowResult;
     }
     static LRESULT CALLBACK Window(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         auto* self = reinterpret_cast<Impl*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
@@ -563,7 +568,7 @@ struct NativeUi::Impl {
             else switch (LOWORD(wp)) { case SB_LINEUP: to -= 28; break; case SB_LINEDOWN: to += 28; break; case SB_PAGEUP: to -= info.nPage; break; case SB_PAGEDOWN: to += info.nPage; break; case SB_THUMBTRACK: to = info.nTrackPos; break; default: break; }
             const int next = std::clamp(to, 0, std::max(0, info.nMax - int(info.nPage) + 1));
             if (position != next) ++self->layoutContext;
-            position = next; Boundary([&] { self->Layout(); return MMS_OK; }); return 0;
+            position = next; Boundary([&] { self->Layout(); if (self->layoutResult == MMS_OK) self->ObserveCatalog(); return MMS_OK; }); return 0;
         }
         if (auto* mount = self->Mount(hwnd); mount && (msg == WM_VSCROLL || msg == WM_HSCROLL || msg == WM_MOUSEWHEEL)) {
             const bool horizontal = msg == WM_HSCROLL;
@@ -577,7 +582,7 @@ struct NativeUi::Impl {
             const int next = std::clamp(to, 0, std::max(0, content - extent));
             if (position != next) ++self->layoutContext;
             position = next;
-            Boundary([&] { self->Layout(); return MMS_OK; }); return 0;
+            Boundary([&] { self->Layout(); if (self->layoutResult == MMS_OK) self->ObserveCatalog(); return MMS_OK; }); return 0;
         }
         if (msg == WM_PAINT) {
             PAINTSTRUCT ps{};
@@ -728,8 +733,21 @@ struct NativeUi::Impl {
         if (result) { out.enabled = 0; out.visible = 1; }
         return out.visible != 0;
     }
-    void DetectCommandStateChanges() {
+    void RecordCommandState(const std::string& id, bool enabled, bool checked, bool visible) {
         if (!commandStateChanged) return;
+        const std::array<uint32_t, 3> now{enabled ? 1u : 0u, checked ? 1u : 0u, visible ? 1u : 0u};
+        const auto found = commandStates.find(id);
+        if (found == commandStates.end()) { commandStates.emplace(id, now); return; }
+        if (found->second != now) { found->second = now; commandStateChanged(registry.Revision()); }
+    }
+    void DetectCommandStateChanges() {
+        if (!commandStateChanged || registry.InCallback()) return;
+        for (auto it = commandStates.begin(); it != commandStates.end();) {
+            const auto found = registry.elements.find(it->first);
+            if (found == registry.elements.end() || found->second.nativeObserved || !found->second.desc.commandId.bytes)
+                it = commandStates.erase(it);
+            else ++it;
+        }
         bool changed = false;
         for (const auto& [id, element] : registry.elements) {
             if (element.nativeObserved || !element.desc.commandId.bytes) continue;
@@ -810,6 +828,7 @@ struct NativeUi::Impl {
         if (!current()) return MMS_E_STALE;
         if (revision != registry.Revision()) return MMS_E_NOT_READY;
         if (layoutResult) return layoutResult;
+        ObserveCatalog();
         return selectTarget && activePanel == targetId && PanelEnabled(targetId) ? registry.FocusSurface(targetId) : MMS_OK;
     }
     std::wstring PanelCaption(const std::string& id) const {
@@ -1108,6 +1127,8 @@ struct NativeUi::Impl {
         }
         state->caption.swap(caption); state->visible = state->present = visible;
         state->enabled = enabled; state->checked = checked; state->content = content;
+        if (const auto reg = registry.elements.find(id); reg != registry.elements.end() && reg->second.desc.commandId.bytes)
+            RecordCommandState(id, enabled, checked, visible);
         completed = true; return MMS_OK;
     }
     void Menu(HMENU parent, ULONG_PTR parentCookie, const std::string& parentId, unsigned depth = 0) {
@@ -2089,6 +2110,7 @@ struct NativeUi::Impl {
         if (!present) return MMS_E_STALE;
         refreshLayout = true; struct Guard { bool& value; ~Guard() { value = false; } } guard{refreshLayout};
         Layout(true);
+        if (layoutResult == MMS_OK) ObserveCatalog();
         return layoutResult;
     }
     void DeferPresentation() noexcept {
@@ -2146,6 +2168,7 @@ int NativeUi::Layout(int x, int width, int maximum, bool visible) {
     // scroll/tab/Refresh passes do not imply that its viewport was updated.
     if (impl_->layoutResult == MMS_OK) {
         impl_->publishedReservations = impl_->Reservations(); impl_->layoutPublicationPending = false;
+        impl_->ObserveCatalog();
     }
     return result;
 }

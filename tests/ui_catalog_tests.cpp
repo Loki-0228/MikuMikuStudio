@@ -5,6 +5,7 @@
 // windows used to publish real cached refresh identities.
 #include "../src/plugins/ui_registry.hpp"
 #include "../src/plugins/ui_catalog.hpp"
+#include "../src/plugins/native_ui.hpp"
 #include <array>
 #include <atomic>
 #include <cmath>
@@ -915,6 +916,193 @@ void DeepAncestorBudgetIsAtomic() {
         "budget recovery leaves no poisoned publication reservation, deep branch or stale replacement identity");
     f.Release(recovered); f.Release(held); f.NoCallbacks();
 }
+
+void NativeSemanticAssociationsAndRevisionStability() {
+    Fixture f;
+    auto publication = Publication();
+    for (auto& entry : publication.entries) {
+        if (entry.id == "mms.catalog.control") {
+            entry.commandId = "mms.command.timeline.play";
+            entry.propertyId = "mms.property.light.color.r";
+        }
+    }
+    Check(f.registry.Catalog().Publish(publication) == MMS_OK,
+        "publish native observation with valid command and property semantics");
+    auto held = f.Acquire();
+    const auto digest = Digest(held);
+    const auto* control = Find(held, "mms.catalog.control");
+    Check(control && Str(control->commandId) == "mms.command.timeline.play" &&
+        Str(control->propertyId) == "mms.property.light.color.r",
+        "native observation projects commandId and propertyId into catalog entries");
+    auto resolved = EntryMarker(); MmsHandle lease = 0;
+    Check(f.api.resolveElement(f.api.context, &control->target, &resolved, &lease) == MMS_OK && lease &&
+        Str(resolved.commandId) == "mms.command.timeline.play" &&
+        Str(resolved.propertyId) == "mms.property.light.color.r",
+        "resolveElement returns leased native commandId and propertyId");
+    Check(f.api.releaseSnapshot(f.api.context, lease) == MMS_OK, "release semantic resolve lease");
+
+    // Republishing identical semantic metadata must not advance catalog revision.
+    Check(f.registry.Catalog().Publish(publication) == MMS_OK, "republish identical semantic metadata");
+    auto same = f.Acquire();
+    Check(same.revision == held.revision && Digest(same) == digest,
+        "unchanged native semantic metadata keeps catalog revision stable");
+    f.Release(same);
+
+    // Invalid commandId/propertyId and alias semantic overrides must fail atomically.
+    auto badCommand = publication;
+    for (auto& entry : badCommand.entries) if (entry.id == "mms.catalog.control") entry.commandId = "Bad Command!";
+    Check(f.registry.Catalog().Publish(badCommand) == MMS_E_ARGUMENT, "reject invalid native commandId");
+    auto badProperty = publication;
+    for (auto& entry : badProperty.entries) if (entry.id == "mms.catalog.control") entry.propertyId = "Bad Property!";
+    Check(f.registry.Catalog().Publish(badProperty) == MMS_E_ARGUMENT, "reject invalid native propertyId");
+    auto badAlias = publication;
+    HostUiCatalogEntry aliasEntry;
+    aliasEntry.id = "example.catalog.menu";
+    aliasEntry.reuseElement = f.menu;
+    aliasEntry.parentId = "mms.catalog.menu";
+    aliasEntry.label = "Alias";
+    aliasEntry.commandId = "mms.command.timeline.play";
+    aliasEntry.kind = MMS_UI_MENU_ITEM;
+    aliasEntry.role = MMS_UI_CATALOG_ROLE_MENU_ITEM;
+    aliasEntry.scope = MMS_UI_CATALOG_MAIN_MENU;
+    aliasEntry.knownFields = MMS_UI_CATALOG_LABEL | MMS_UI_CATALOG_ENABLED | MMS_UI_CATALOG_VISIBLE;
+    aliasEntry.state = MMS_UI_CATALOG_STATE_ENABLED | MMS_UI_CATALOG_STATE_VISIBLE;
+    badAlias.entries.push_back(std::move(aliasEntry));
+    Check(f.registry.Catalog().Publish(badAlias) == MMS_E_ARGUMENT, "reject alias semantic override");
+    auto afterInvalid = f.Acquire();
+    Check(afterInvalid.revision == held.revision && Digest(afterInvalid) == digest,
+        "invalid semantic publication leaves previous catalog untouched");
+    f.Release(afterInvalid);
+
+    // Updating semantic metadata advances revision while preserving element identity and old lease bytes.
+    auto updated = publication;
+    for (auto& entry : updated.entries) {
+        if (entry.id == "mms.catalog.control") {
+            entry.commandId.clear();
+            entry.propertyId = "mms.property.camera.fov";
+        }
+    }
+    Check(f.registry.Catalog().Publish(updated) == MMS_OK, "update native semantic metadata");
+    auto next = f.Acquire();
+    const auto* updatedControl = Find(next, "mms.catalog.control");
+    Check(next.revision != held.revision && updatedControl &&
+        updatedControl->element == control->element &&
+        SameRef(updatedControl->target, control->target) &&
+        Str(updatedControl->commandId).empty() &&
+        Str(updatedControl->propertyId) == "mms.property.camera.fov" &&
+        Digest(held) == digest,
+        "semantic update advances revision, preserves element identity, and leaves old lease immutable");
+    f.Release(next); f.Release(held); f.NoCallbacks();
+}
+
+void CrossMountPersistentMoveAndCommandStatePropagation() {
+    UiRegistry registry{[] {}};
+    UiClient plugin{&registry, "example.c2a"};
+    auto ui = registry.Api(plugin);
+    auto catalogApi = registry.Catalog().Api(plugin);
+
+    struct CmdCtx { uint32_t enabled = 1, checked = 0, visible = 1; } cmdCtx;
+    MmsCommandDescV1 cmd{};
+    cmd.info.h = Header<MmsCommandDescV1>();
+    cmd.info.id = S("example.c2a.toggle");
+    cmd.info.ownerPlugin = S("example.c2a");
+    cmd.info.label = S("Toggle");
+    cmd.info.flags = MMS_COMMAND_INVOKE_ONLY;
+    cmd.context = &cmdCtx;
+    cmd.getState = [](void* ctx, MmsObjectRef, MmsCommandStateV1* out) -> MmsResult {
+        auto* c = static_cast<CmdCtx*>(ctx);
+        *out = {Header<MmsCommandStateV1>(), c->enabled, c->checked, c->visible, 0, {}};
+        return MMS_OK;
+    };
+    cmd.invoke = [](void*, MmsObjectRef, MmsSpan, MmsHandle) -> MmsResult { return MMS_OK; };
+    MmsHandle cmdHandle = 0;
+    Check(ui.registerCommand(ui.context, &cmd, &cmdHandle) == MMS_OK && cmdHandle, "register C2-a command");
+
+    MmsUiElementV1 btn{};
+    btn.h = Header<MmsUiElementV1>();
+    btn.id = S("example.c2a.button");
+    btn.ownerPlugin = S("example.c2a");
+    btn.parentId = S("mms.toolbar.main.extensions");
+    btn.label = S("Cross mount button");
+    btn.commandId = S("example.c2a.toggle");
+    btn.kind = MMS_UI_BUTTON;
+    btn.capabilities = MMS_UI_LAYOUT | MMS_UI_MOVE | MMS_UI_HIDE | MMS_UI_RESIZE;
+    MmsHandle btnHandle = 0;
+    Check(ui.registerElement(ui.context, &btn, &btnHandle) == MMS_OK && btnHandle, "register C2-a movable button");
+
+    HWND hostWindow = CreateWindowExW(0, L"STATIC", L"c2a-host", WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
+        0, 0, 800, 600, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+    Check(hostWindow != nullptr && SetMenu(hostWindow, CreateMenu()) != FALSE, "create hidden C2-a host window");
+    {
+        NativeUi nativeUi(registry, hostWindow, {});
+        unsigned stateChangedEvents = 0;
+        nativeUi.SetCommandStateChanged([&](uint64_t) { ++stateChangedEvents; });
+        nativeUi.SetSideAreas({0, 40, 800, 500}, 240, true);
+        nativeUi.SetPropertyArea(560, 120, true);
+        nativeUi.Refresh();
+        nativeUi.Layout(0, 800, 160, true);
+        nativeUi.DetectCommandStateChanges();
+        const unsigned baselineEvents = stateChangedEvents;
+
+        // Flip command state and verify DetectCommandStateChanges propagates it.
+        cmdCtx.checked = 1;
+        nativeUi.DetectCommandStateChanges();
+        Check(stateChangedEvents == baselineEvents + 1, "command state flip propagates change event");
+        nativeUi.DetectCommandStateChanges();
+        Check(stateChangedEvents == baselineEvents + 1, "unchanged command state does not emit duplicate event");
+
+        // Cross-mount persistent MMS_LAYOUT_MOVE: toolbar -> left sidebar -> properties -> toolbar.
+        const char* targets[] = {
+            "mms.sidebar.left.extensions",
+            "mms.properties.main.extensions",
+            "mms.toolbar.main.extensions"
+        };
+        for (const char* parentId : targets) {
+            MmsUiCatalogSnapshotV1 beforeSnap{}; beforeSnap.h = Header<MmsUiCatalogSnapshotV1>();
+            Check(catalogApi.acquireSnapshot(catalogApi.context, kAllScopes, &beforeSnap) == MMS_OK, "acquire catalog before move");
+            const auto* beforeEntry = Find(beforeSnap, "example.c2a.button");
+            Check(beforeEntry && beforeEntry->element == btnHandle, "button retains handle before cross-mount move");
+            const uint64_t expectedGen = beforeEntry->descriptionGeneration;
+            Check(catalogApi.releaseSnapshot(catalogApi.context, beforeSnap.handle) == MMS_OK, "release pre-move catalog");
+
+            MmsHandle tx = 0;
+            Check(ui.beginLayout(ui.context, registry.Revision(), &tx) == MMS_OK && tx, "begin cross-mount layout transaction");
+            MmsLayoutOpV1 op{};
+            op.h = Header<MmsLayoutOpV1>();
+            op.operation = MMS_LAYOUT_MOVE;
+            op.elementId = S("example.c2a.button");
+            op.parentId = S(parentId);
+            op.expectedGeneration = expectedGen;
+            Check(ui.applyLayout(ui.context, tx, &op) == MMS_OK, "apply cross-mount MMS_LAYOUT_MOVE");
+            Check(ui.commitLayout(ui.context, tx) == MMS_OK, "commit cross-mount MMS_LAYOUT_MOVE");
+
+            nativeUi.Refresh();
+            nativeUi.Layout(0, 800, 160, true);
+
+            MmsUiCatalogSnapshotV1 afterSnap{}; afterSnap.h = Header<MmsUiCatalogSnapshotV1>();
+            Check(catalogApi.acquireSnapshot(catalogApi.context, kAllScopes, &afterSnap) == MMS_OK, "acquire catalog after move");
+            const auto* afterEntry = Find(afterSnap, "example.c2a.button");
+            Check(afterEntry && afterEntry->element == btnHandle && Str(afterEntry->parentId) == parentId &&
+                (afterEntry->knownFields & (MMS_UI_CATALOG_PRESENTATION | MMS_UI_CATALOG_BOUNDS)) ==
+                    (MMS_UI_CATALOG_PRESENTATION | MMS_UI_CATALOG_BOUNDS) &&
+                afterEntry->target.instanceGeneration != 0,
+                "cross-mount move preserves element handle and updates parentId, presentation, and bounds");
+            Check(catalogApi.releaseSnapshot(catalogApi.context, afterSnap.handle) == MMS_OK, "release post-move catalog");
+        }
+
+        // Unregister and re-register under same ID: stale commandStates entry must be pruned.
+        Check(ui.unregisterItem(ui.context, btnHandle) == MMS_OK, "unregister button for stale state prune check");
+        nativeUi.Refresh();
+        nativeUi.DetectCommandStateChanges();
+        cmdCtx.checked = 0;
+        Check(ui.registerElement(ui.context, &btn, &btnHandle) == MMS_OK && btnHandle, "re-register button under same ID");
+        nativeUi.Refresh();
+        const unsigned beforeReregisterBaseline = stateChangedEvents;
+        nativeUi.DetectCommandStateChanges();
+        Check(stateChangedEvents == beforeReregisterBaseline, "re-registered element seeds fresh command state without stale false-positive event");
+    }
+    DestroyWindow(hostWindow);
+}
 }
 
 int main() {
@@ -934,6 +1122,8 @@ int main() {
         run("joint entry and owner/global lease limits", CountAndLeaseQuotas);
         run("actual snapshot and retained byte budgets", ActualSnapshotByteBudgets);
         run("bounded deep-ancestor publication budget", DeepAncestorBudgetIsAtomic);
+        run("native semantic associations and revision stability", NativeSemanticAssociationsAndRevisionStability);
+        run("cross-mount persistent move and command state propagation", CrossMountPersistentMoveAndCommandStatePropagation);
         std::printf("PASS UI catalog: %u cases, %u checks\n", cases, checks); return 0;
     } catch (const std::exception& error) {
         allocationCountdown = -1; std::fprintf(stderr, "FAIL UI catalog exception after %u checks: %s\n", checks, error.what()); return 1;

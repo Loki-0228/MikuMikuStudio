@@ -116,7 +116,7 @@ struct PublishedEntry {
     MmsHandle handle = 0;
     bool observation = false;
     bool alias = false;
-    std::string id, parentId, label;
+    std::string id, parentId, label, commandId, propertyId;
     MmsHandle parentHandle = 0;
     std::vector<PublishedAncestor> ancestors;
     std::uint64_t instance = 0;
@@ -129,6 +129,7 @@ struct PublishedEntry {
 bool SamePublished(const PublishedEntry& a, const PublishedEntry& b) noexcept {
     if (!(a.handle == b.handle && a.observation == b.observation && a.alias == b.alias &&
         a.id == b.id && a.parentId == b.parentId && a.label == b.label &&
+        a.commandId == b.commandId && a.propertyId == b.propertyId &&
         a.parentHandle == b.parentHandle && a.instance == b.instance &&
         SameBounds(a.bounds, b.bounds) && a.kind == b.kind && a.role == b.role &&
         a.scope == b.scope && a.knownFields == b.knownFields && a.state == b.state &&
@@ -263,6 +264,12 @@ void ValidatePublicationEntry(const HostUiCatalogEntry& entry) {
         throw std::invalid_argument("catalog parent cycle");
     if (entry.label.size() > kMaxLabelBytes || !ValidUtf8NoNul(entry.label))
         throw std::invalid_argument("catalog label");
+    if (!entry.commandId.empty() && !ValidId(entry.commandId))
+        throw std::invalid_argument("catalog command");
+    if (!entry.propertyId.empty() && !ValidId(entry.propertyId))
+        throw std::invalid_argument("catalog property");
+    if (entry.reuseElement && (!entry.commandId.empty() || !entry.propertyId.empty()))
+        throw std::invalid_argument("catalog alias semantics");
     if (entry.reuseElement == 0) {
         static constexpr std::string_view kPrefix = "mms.catalog.";
         if (entry.id.size() <= kPrefix.size() ||
@@ -376,8 +383,8 @@ struct UiCatalog::Impl {
             projection.ownerPlugin = MmsString{kHostOwner, kHostOwnerBytes};
             projection.parentId = Text(published->parentId);
             projection.label = Text(published->label);
-            projection.commandId = MmsString{};
-            projection.propertyId = MmsString{};
+            projection.commandId = Text(published->commandId);
+            projection.propertyId = Text(published->propertyId);
             projection.kind = published->kind;
             projection.origin = MMS_UI_CATALOG_NATIVE_OBSERVATION;
             projection.scope = published->scope;
@@ -766,7 +773,9 @@ struct UiCatalog::Impl {
             ValidatePublicationEntry(entry);
             if (!AddBytes(textBytes, entry.id.size()) ||
                 !AddBytes(textBytes, entry.parentId.size()) ||
-                !AddBytes(textBytes, entry.label.size()))
+                !AddBytes(textBytes, entry.label.size()) ||
+                !AddBytes(textBytes, entry.commandId.size()) ||
+                !AddBytes(textBytes, entry.propertyId.size()))
                 return MMS_E_MEMORY;
         }
         if (textBytes > kMaxSnapshotBytes) return MMS_E_MEMORY;
@@ -831,8 +840,8 @@ struct UiCatalog::Impl {
             element.desc.ownerPlugin = MmsString{kHostOwner, kHostOwnerBytes};
             element.desc.parentId = intern(entry.parentId);
             element.desc.label = intern(entry.label);
-            element.desc.commandId = MmsString{};
-            element.desc.propertyId = MmsString{};
+            element.desc.commandId = entry.commandId.empty() ? MmsString{} : intern(entry.commandId);
+            element.desc.propertyId = entry.propertyId.empty() ? MmsString{} : intern(entry.propertyId);
             element.desc.surfaceId = MmsString{};
             element.desc.kind = entry.kind;
             element.desc.capabilities = 0;
@@ -850,6 +859,8 @@ struct UiCatalog::Impl {
             stored.id = entry.id;
             stored.parentId = entry.parentId;
             stored.label = entry.label;
+            stored.commandId = entry.commandId;
+            stored.propertyId = entry.propertyId;
             stored.instance = entry.instance;
             stored.bounds = entry.bounds;
             stored.kind = entry.kind;

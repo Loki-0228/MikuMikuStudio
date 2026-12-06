@@ -14,6 +14,7 @@
 #include <MinHook.h>
 #include <commctrl.h>
 #include <array>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -255,8 +256,117 @@ void Run(MMDApp& app){
     Require(slider.origin==MMS_UI_CATALOG_NATIVE_OBSERVATION&&Is(slider.ownerPlugin,"mms")&&slider.role==MMS_UI_CATALOG_ROLE_SLIDER&&
         (slider.knownFields&(MMS_UI_CATALOG_BOUNDS|MMS_UI_CATALOG_PRESENTATION|MMS_UI_CATALOG_ENABLED|MMS_UI_CATALOG_VISIBLE|MMS_UI_CATALOG_LABEL))==
             (MMS_UI_CATALOG_BOUNDS|MMS_UI_CATALOG_PRESENTATION|MMS_UI_CATALOG_ENABLED|MMS_UI_CATALOG_VISIBLE|MMS_UI_CATALOG_LABEL)&&
-        Is(slider.label,"Light red")&&slider.target.instanceGeneration&&slider.target.element==slider.element,
+        Is(slider.label,"Light red")&&Is(slider.propertyId,"mms.property.light.color.r")&&slider.commandId.bytes==0&&
+        slider.target.instanceGeneration&&slider.target.element==slider.element,
         "actual original light slider has semantic metadata, known bounds and one native instance");
+    {
+        // UI-06 P1: verify all 7 core main-window regions (timeline, bottom, model,
+        // camera, light, accessory, viewport toolbar) carry stable identity, labels,
+        // bounds, and command/property semantic associations.
+        struct ExpectedControl { const char* id; const char* commandId; const char* propertyId; };
+        constexpr ExpectedControl kExpectedRegions[] = {
+            // Timeline
+            {"mms.catalog.main.control.400", "mms.command.timeline.undo", ""},
+            {"mms.catalog.main.control.408", "mms.command.timeline.play", ""},
+            {"mms.catalog.main.control.417", "", "mms.property.timeline.current_frame"},
+            {"mms.catalog.main.control.427", "", "mms.property.timeline.scroll_y"},
+            {"mms.catalog.main.control.250", "mms.command.timeline.force_paste", ""},
+            // Bottom panel / interpolation
+            {"mms.catalog.main.control.430", "mms.command.bottom.curve_copy", ""},
+            {"mms.catalog.main.control.433", "", "mms.property.bottom.interpolation_channel"},
+            {"mms.catalog.main.control.534", "", "mms.property.bottom.frame_volume"},
+            {"mms.catalog.main.control.32907", "mms.command.bottom.open_interpolation_curve_editor", ""},
+            {"mms.catalog.main.control.32940", "mms.command.bottom.interpolation_mode", ""},
+            // Model / bone / morph
+            {"mms.catalog.main.control.435", "mms.command.model.load", ""},
+            {"mms.catalog.main.control.436", "", "mms.property.model.selected"},
+            {"mms.catalog.main.control.490", "mms.command.model.bone_mode_select", ""},
+            {"mms.catalog.main.control.499", "", "mms.property.model.physics_enabled"},
+            {"mms.catalog.main.control.505", "", "mms.property.model.morph_lane_0.weight"},
+            {"mms.catalog.main.control.32902", "mms.command.model.open_morph_curve_editor_eyebrow", ""},
+            // Camera
+            {"mms.catalog.main.control.402", "mms.command.camera.view_front", ""},
+            {"mms.catalog.main.control.446", "", "mms.property.camera.perspective"},
+            {"mms.catalog.main.control.447", "", "mms.property.camera.fov"},
+            {"mms.catalog.main.control.535", "", "mms.property.camera.follow"},
+            {"mms.catalog.main.control.580", "", "mms.property.camera.pan_orbit"},
+            // Light & self-shadow
+            {"mms.catalog.main.control.458", "", "mms.property.light.direction.x"},
+            {"mms.catalog.main.control.468", "mms.command.light.register", ""},
+            {"mms.catalog.main.control.560", "", "mms.property.light.self_shadow_range"},
+            {"mms.catalog.main.control.578", "", "mms.property.light.adaptive_shadow_resolution"},
+            {"mms.catalog.main.control.579", "", "mms.property.light.shadow_filtering"},
+            // Accessory
+            {"mms.catalog.main.control.471", "", "mms.property.accessory.selected"},
+            {"mms.catalog.main.control.472", "mms.command.accessory.load", ""},
+            {"mms.catalog.main.control.478", "", "mms.property.accessory.position.x"},
+            {"mms.catalog.main.control.487", "mms.command.accessory.register", ""},
+            {"mms.catalog.main.control.32900", "mms.command.accessory.open_curve_editor", ""},
+            // Viewport toolbar
+            {"mms.catalog.main.control.536", "mms.command.viewport.toggle_model_edit", ""},
+            {"mms.catalog.main.control.544", "", "mms.property.viewport.readout_pos_x"},
+            {"mms.catalog.main.control.551", "", "mms.property.viewport.info_visible"},
+            {"mms.catalog.main.control.553", "mms.command.viewport.goto_frame", ""},
+            {"mms.catalog.main.control.557", "", "mms.property.viewport.coord_axis_visible"},
+            {"mms.catalog.main.control.572", "", "mms.property.viewport.readout_scale_x"},
+        };
+        for (const auto& expected : kExpectedRegions) {
+            const auto& entry = Entry(initial.value, expected.id);
+            Require(entry.origin == MMS_UI_CATALOG_NATIVE_OBSERVATION && entry.target.instanceGeneration &&
+                (entry.knownFields & (MMS_UI_CATALOG_LABEL | MMS_UI_CATALOG_BOUNDS | MMS_UI_CATALOG_PRESENTATION)) ==
+                    (MMS_UI_CATALOG_LABEL | MMS_UI_CATALOG_BOUNDS | MMS_UI_CATALOG_PRESENTATION) &&
+                entry.label.bytes > 0 && Is(entry.commandId, expected.commandId) && Is(entry.propertyId, expected.propertyId),
+                "P1 core main-window control carries non-empty label, bounds, presentation, and semantic command/property ID");
+        }
+        unsigned nativeControlCount = 0;
+        for (uint64_t i = 0; i < initial.value.elements.count; ++i) {
+            const auto& e = At<MmsUiCatalogEntryV1>(initial.value.elements, i);
+            const auto idText = Text(e.id);
+            if (idText.rfind("mms.catalog.main.control.", 0) == 0) {
+                ++nativeControlCount;
+                Require(e.label.bytes > 0 && (e.commandId.bytes > 0 || e.propertyId.bytes > 0),
+                    "every declared main-window control carries a non-empty semantic label and command/property association");
+            }
+        }
+        Require(nativeControlCount >= 170, "all declared main-window controls across the 7 core regions are enumerated");
+        // UI-02 C2-a: verify native checkable controls expose CHECKED state accurately
+        // without triggering WM_COMMAND or scene mutations.
+        for (int checkId : {446, 499, 551, 557, 563}) {
+            const std::string cid = "mms.catalog.main.control." + std::to_string(checkId);
+            const auto& entry = Entry(initial.value, cid.c_str());
+            const bool liveChecked = SendMessageW(GetDlgItem(app.MainWindow(), checkId), BM_GETCHECK, 0, 0) == BST_CHECKED;
+            Require((entry.knownFields & MMS_UI_CATALOG_CHECKED) != 0 &&
+                bool(entry.state & MMS_UI_CATALOG_STATE_CHECKED) == liveChecked,
+                "native checkable control exposes accurate CHECKED state in catalog");
+        }
+        // UI-02 C2-a: verify core native main-menu items carry canonical mms.command.menu.* IDs
+        // without inventing client bounds.
+        const char* kExpectedMenuCommands[] = {
+            "mms.command.menu.file.new",
+            "mms.command.menu.file.open",
+            "mms.command.menu.file.exit",
+            "mms.command.menu.edit.force_paste",
+            "mms.command.menu.view.info_display",
+            "mms.command.menu.view.coord_axis",
+            "mms.command.menu.background.black_background",
+            "mms.command.menu.facial.reset_all_facial_values",
+            "mms.command.menu.physics.gravity_setting",
+            "mms.command.menu.mocap.kinect",
+            "mms.command.menu.help.about",
+        };
+        std::set<std::string> observedMenuCommands;
+        for (uint64_t i = 0; i < initial.value.elements.count; ++i) {
+            const auto& e = At<MmsUiCatalogEntryV1>(initial.value.elements, i);
+            if (e.origin == MMS_UI_CATALOG_NATIVE_OBSERVATION && (e.scope & MMS_UI_CATALOG_MAIN_MENU) && e.commandId.bytes > 0) {
+                Require(!(e.knownFields & MMS_UI_CATALOG_BOUNDS), "semantic native menu item never invents bounds");
+                observedMenuCommands.insert(Text(e.commandId));
+            }
+        }
+        for (const char* cmdId : kExpectedMenuCommands) {
+            Require(observedMenuCommands.count(cmdId) == 1, "core native main-menu command has semantic mms.command.menu.* ID");
+        }
+        Require(observedMenuCommands.size() >= 60, "broad native main-menu command set is semantically mapped");
+    }
     const auto& button=Entry(initial.value,"org.mms.test.uicatalog.button");const auto& menu=Entry(initial.value,"org.mms.test.uicatalog.menu");
     Require(button.element==state.button&&menu.element==state.menu&&button.origin==MMS_UI_CATALOG_REGISTERED&&menu.origin==MMS_UI_CATALOG_REGISTERED&&
         button.target.element==state.button&&menu.target.element==state.menu&&button.target.instanceGeneration&&menu.target.instanceGeneration,
@@ -335,6 +445,77 @@ void Run(MMDApp& app){
         Invariant read(app,probe,messages);Snapshot changed(probe);const auto& replacementEntry=Entry(changed.value,"mms.catalog.main.control.455");
         Require(replacementEntry.target.instanceGeneration&&replacementEntry.target.instanceGeneration!=slider.target.instanceGeneration,"recreated actual child has a new instance even if USER32 reuses the HWND value");
         Stale(probe,slider.target);Resolve(probe,replacementEntry.target);Require(SnapshotBytes(initial.value)==initialBytes,"old lease survives control replacement");read.Check();
+    }
+
+    stage="ui01-pure-ui-layout-zero-scene-delta";
+    {
+        RECT originalWindow{};
+        Require(GetWindowRect(app.MainWindow(),&originalWindow)!=FALSE,"capture original hidden main window rect");
+        const auto originalWidth=originalWindow.right-originalWindow.left;
+        const auto originalHeight=originalWindow.bottom-originalWindow.top;
+        Snapshot beforeLayout(probe);
+        const auto& infoBefore=Entry(beforeLayout.value,"mms.catalog.main.control.551");
+        const auto& buttonBefore=Entry(beforeLayout.value,"org.mms.test.uicatalog.button");
+        const auto infoTarget=infoBefore.target;
+        const auto buttonTarget=buttonBefore.target;
+        const auto infoBoundsBefore=infoBefore.bounds;
+        const auto beforeSceneRev=app.SceneRevision(), beforeSceneGen=app.SceneGeneration();
+        const auto beforeFrame=app.CurrentFrame(); const auto beforeModified=app.state.sceneModified;
+        auto* history=plugins::NativeHistory(&app);
+        uint64_t beforeHistoryRev=0;
+        if(history) Require(history->Revision(beforeHistoryRev)==MMS_OK,"capture common history revision before pure UI layout");
+        const auto beforeUndo=history?history->UndoCount():0, beforeRedo=history?history->RedoCount():0;
+        const auto beforeRetained=history?history->RetainedBytes():0;
+
+        // Pure UI layout resize without calling plugins::Refresh(): NativeUi::Layout()
+        // must synchronously publish the new geometry version to mms.ui.catalog with
+        // zero scene revision delta and zero element identity recreation.
+        Require(SetWindowPos(app.MainWindow(),nullptr,0,0,originalWidth+120,originalHeight+60,
+            SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE)!=FALSE,"resize hidden main window for pure UI layout pass");
+        HandleWindowSize(&app);
+        PumpOwn();
+        {
+            Snapshot resized(probe);
+            const auto& infoResized=Entry(resized.value,"mms.catalog.main.control.551");
+            const auto& buttonResized=Entry(resized.value,"org.mms.test.uicatalog.button");
+            Require(infoResized.element==infoTarget.element&&infoResized.target.instanceGeneration==infoTarget.instanceGeneration&&
+                buttonResized.element==buttonTarget.element&&buttonResized.target.instanceGeneration==buttonTarget.instanceGeneration,
+                "pure UI layout preserves native and plugin element identities without recreation");
+            RECT liveRect{};
+            Require(GetWindowRect(GetDlgItem(app.MainWindow(),551),&liveRect)!=FALSE,"read live HWND rect of control 551 after pure UI layout");
+            SetLastError(ERROR_SUCCESS);
+            Require(MapWindowPoints(nullptr,app.MainWindow(),reinterpret_cast<POINT*>(&liveRect),2)||GetLastError()==ERROR_SUCCESS,
+                "map live HWND rect of control 551 into main client");
+            using DpiFn=UINT(WINAPI*)(HWND);
+            static const auto getDpi=reinterpret_cast<DpiFn>(GetProcAddress(GetModuleHandleW(L"user32.dll"),"GetDpiForWindow"));
+            const UINT dpi=getDpi?getDpi(app.MainWindow()):96;
+            const double scale=96.0/(dpi>=48&&dpi<=960?dpi:96);
+            const float expectedX=float(double(liveRect.left)*scale), expectedY=float(double(liveRect.top)*scale);
+            Require(std::abs(infoResized.bounds.x-expectedX)<1.0f&&std::abs(infoResized.bounds.y-expectedY)<1.0f&&
+                (std::abs(infoResized.bounds.x-infoBoundsBefore.x)>1.0f||std::abs(infoResized.bounds.y-infoBoundsBefore.y)>1.0f),
+                "catalog bounds synchronously match live HWND draw/hit-test geometry at the same geometry version");
+            Resolve(probe,infoTarget); Resolve(probe,buttonTarget);
+        }
+        Require(SetWindowPos(app.MainWindow(),nullptr,0,0,originalWidth,originalHeight,
+            SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE)!=FALSE,"restore original hidden main window rect");
+        HandleWindowSize(&app);
+        PumpOwn();
+        {
+            Snapshot restored(probe);
+            const auto& infoRestored=Entry(restored.value,"mms.catalog.main.control.551");
+            Require(infoRestored.element==infoTarget.element&&infoRestored.target.instanceGeneration==infoTarget.instanceGeneration&&
+                std::abs(infoRestored.bounds.x-infoBoundsBefore.x)<1.0f&&std::abs(infoRestored.bounds.y-infoBoundsBefore.y)<1.0f,
+                "restored pure UI layout returns to original geometry while preserving element identity");
+        }
+        Require(app.SceneRevision()==beforeSceneRev&&app.SceneGeneration()==beforeSceneGen&&
+            app.CurrentFrame()==beforeFrame&&app.state.sceneModified==beforeModified,
+            "pure UI layout refresh produces zero scene revision/generation delta and preserves playhead/dirty state");
+        if(history){
+            uint64_t afterHistoryRev=0;
+            Require(history->Revision(afterHistoryRev)==MMS_OK&&afterHistoryRev==beforeHistoryRev&&
+                history->UndoCount()==beforeUndo&&history->RedoCount()==beforeRedo&&history->RetainedBytes()==beforeRetained,
+                "pure UI layout refresh adds no common history steps or retained bytes");
+        }
     }
 
     stage="production-project-epoch-retirement";
