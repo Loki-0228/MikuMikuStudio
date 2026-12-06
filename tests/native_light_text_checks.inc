@@ -92,4 +92,40 @@ void NativeLightTextChecks() {
     Check(f.history.History(false) == MMS_E_STALE && LightTextPose(*f.app) == before &&
         !std::memcmp(&mirror, &f.app->SceneLight(), sizeof(mirror)) && f.history.UndoCount() == 1,
         "replaced light scene source rejects undo without scalar mirror or cursor changes");
+    // Ordinary initialized mode
+    {
+        LightTextFixture o;
+        struct Runtime { ~Runtime() { plugins::Shutdown(); } } runtime;
+        Check(plugins::NativeHistory(o.app.get()) == nullptr, "ordinary light check starts without leaked runtime");
+        plugins::Initialize(o.app.get());
+        auto* history = plugins::NativeHistory(o.app.get());
+        Check(history != nullptr && plugins::BoundNativePoseHistory(o.app.get()) == nullptr,
+            "ordinary light check runs with unbound NativeHistory");
+        o.app->CameraMode() = 1;
+        const auto start = LightTextPose(*o.app);
+        o.CommitField(0, "128");
+        Check(o.app->LightColor()[0] == 0.5f && history->UndoCount() == 1 && !history->RedoCount() &&
+            history->NextKind(false) == plugins::HistoryKind::Environment && LightTextMirror(*o.app),
+            "ordinary light color edit commits one environment history node");
+        o.CommitField(3, "-0.5");
+        Check(o.app->LightDirection()[0] == -0.5f && history->UndoCount() == 2 && LightTextMirror(*o.app),
+            "ordinary light direction edit commits a second environment history node");
+        CmdControl400(o.app.get(), o.app->MainWindow(), 400, BN_CLICKED);
+        Check(o.app->LightDirection()[0] == start[3] && o.app->LightColor()[0] == 0.5f &&
+            history->UndoCount() == 1 && history->RedoCount() == 1 && LightTextMirror(*o.app),
+            "ordinary 400 undo restores light direction");
+        CmdControl400(o.app.get(), o.app->MainWindow(), 400, BN_CLICKED);
+        Check(LightTextPose(*o.app) == start && !history->UndoCount() && history->RedoCount() == 2 && LightTextMirror(*o.app),
+            "second ordinary 400 undo restores light color");
+        CmdControl400(o.app.get(), o.app->MainWindow(), 401, BN_CLICKED);
+        CmdControl400(o.app.get(), o.app->MainWindow(), 401, BN_CLICKED);
+        Check(o.app->LightColor()[0] == 0.5f && o.app->LightDirection()[0] == -0.5f &&
+            history->UndoCount() == 2 && !history->RedoCount() && LightTextMirror(*o.app),
+            "ordinary 401 redo reapplies light edits");
+        o.app->PlaybackActive() = 1;
+        o.CommitField(1, "64");
+        o.app->PlaybackActive() = 0;
+        Check(o.app->LightColor()[1] == start[1] && history->UndoCount() == 2,
+            "ordinary playback blocks light text edit without fallback");
+    }
 }

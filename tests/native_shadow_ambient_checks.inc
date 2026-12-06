@@ -75,5 +75,38 @@ void ShadowAmbientGuardChecks(){
     mdl::KeyPoolDestroy(f.app->CameraKeys());f.app->CameraKeys()=mdl::KeyPoolCreate<mdl::CameraKey>(12);
     Check(f.history.History(false)==MMS_E_STALE&&ReadAmbient(*f.app)==after&&f.history.UndoCount()==1,"replaced project root rejects ambient history without moving cursor");
 }
+void ShadowAmbientOrdinaryChecks() {
+    ShadowAmbientFixture f;
+    struct Runtime { ~Runtime() { plugins::Shutdown(); } } runtime;
+    Check(plugins::NativeHistory(f.app.get()) == nullptr, "ordinary shadow ambient starts without leaked runtime");
+    plugins::Initialize(f.app.get());
+    auto* history = plugins::NativeHistory(f.app.get());
+    Check(history != nullptr && plugins::BoundNativePoseHistory(f.app.get()) == nullptr,
+        "ordinary shadow ambient runs with unbound NativeHistory");
+    const auto before = ReadAmbient(*f.app);
+    f.Text("1.25");
+    Check(ReadAmbient(*f.app) == TestAmbientValues{1.25f, 1.25f, 1.25f, 1.25f} &&
+        history->UndoCount() == 1 && history->NextKind(false) == plugins::HistoryKind::Scene,
+        "ordinary shadow ambient text commits one scene history node");
+    f.Scroll(50);
+    Check(ReadAmbient(*f.app) == TestAmbientValues{0.5f, 0.5f, 0.5f, 0.5f} && history->UndoCount() == 2,
+        "ordinary shadow ambient slider commits a second scene history node");
+    CmdControl400(f.app.get(), f.app->MainWindow(), 400, BN_CLICKED);
+    Check(ReadAmbient(*f.app) == TestAmbientValues{1.25f, 1.25f, 1.25f, 1.25f} &&
+        history->UndoCount() == 1 && history->RedoCount() == 1,
+        "ordinary 400 undo restores shadow ambient from slider");
+    CmdControl400(f.app.get(), f.app->MainWindow(), 400, BN_CLICKED);
+    Check(ReadAmbient(*f.app) == before && !history->UndoCount() && history->RedoCount() == 2,
+        "second ordinary 400 undo restores initial shadow ambient");
+    CmdControl400(f.app.get(), f.app->MainWindow(), 401, BN_CLICKED);
+    Check(ReadAmbient(*f.app) == TestAmbientValues{1.25f, 1.25f, 1.25f, 1.25f} &&
+        history->UndoCount() == 1 && history->RedoCount() == 1,
+        "ordinary 401 redo reapplies shadow ambient");
+    f.app->PlaybackActive() = 1;
+    f.Text("0.25");
+    f.app->PlaybackActive() = 0;
+    Check(ReadAmbient(*f.app) == TestAmbientValues{1.25f, 1.25f, 1.25f, 1.25f} && history->UndoCount() == 1,
+        "ordinary playback blocks shadow ambient edit without fallback");
 }
-void NativeShadowAmbientChecks(){ShadowAmbientParityChecks();ShadowAmbientHistoryChecks();ShadowAmbientFailureChecks();ShadowAmbientGuardChecks();}
+}
+void NativeShadowAmbientChecks(){ShadowAmbientParityChecks();ShadowAmbientHistoryChecks();ShadowAmbientFailureChecks();ShadowAmbientGuardChecks();ShadowAmbientOrdinaryChecks();}

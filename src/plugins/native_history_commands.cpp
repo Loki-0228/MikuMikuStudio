@@ -415,7 +415,7 @@ bool TryOrdinaryLegacySceneHistory(MMDApp* app, bool redo) noexcept {
     }
     PublishBoundHistoryEffects(*app, *history, history->LastPublicationEffects(),
         history->LastPublicationRequiresPhysicsReset());
-    if (kind == HistoryKind::Global || kind == HistoryKind::Environment || kind == HistoryKind::GlobalFrameLine) RefreshBoundGlobalReadout(*app);
+    if (kind == HistoryKind::Global || kind == HistoryKind::Environment || kind == HistoryKind::GlobalFrameLine || kind == HistoryKind::Scene) RefreshBoundGlobalReadout(*app);
     if (kind == HistoryKind::AccessoryParent) RefreshBoundAccessoryParentReadout(*app);
     if (kind == HistoryKind::ModelFrameLine || kind == HistoryKind::GlobalFrameLine) RefreshFrameLineViews(app);
     if (RefreshesTimelineKeys(kind)) Boundary([&] { RefreshTimelineKeyUi(*app); return MMS_OK; });

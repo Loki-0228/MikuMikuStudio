@@ -671,16 +671,20 @@ bool TryResetBoundCameraRotation(MMDApp* app) noexcept {
 namespace {
 MmsResult ApplyProjectDisplayFlag(MMDApp& app,unsigned field,bool enabled,bool& changed) noexcept {
     changed=false;return Boundary([&]() -> MmsResult {
-        auto* history=BoundNativePoseHistory(&app);
+        auto* bound=BoundNativePoseHistory(&app);
+        auto* history=bound ? bound : NativeHistory(&app);
         if(!history || !Ready(app) || !mdl::KeyPoolIdentity(app.CameraKeys()))return MMS_E_NOT_READY;
         if(field>=4)return MMS_E_ARGUMENT;
         if(const auto result=history->CheckNativeEdit())return result;
         const auto current=ProjectDisplayField(app,field);
         if(field==3 ? ((current!=0)==enabled) : current==(enabled?1:0))return MMS_OK;
-        auto change=std::make_shared<ProjectDisplayChange>(app,field,enabled);
-        const char* labels[]={"Coordinate axis display","Projected ground shadow","Transparent ground shadow","Black background"};
+        std::shared_ptr<HistoryChange> change=std::make_shared<ProjectDisplayChange>(app,field,enabled);
+        const NativeHistoryAction labels[]={
+            kGridDisplayHistoryLabel, kProjectedShadowHistoryLabel,
+            kTransparentShadowHistoryLabel, kBlackBackgroundHistoryLabel};
         std::unique_ptr<SharedHistory::NativeTransaction> transaction;
-        if(const auto result=history->PrepareNative(labels[field],std::move(change),transaction, SharedHistory::NativeIntent::Adjustment))return result;
+        const auto intent=bound ? SharedHistory::NativeIntent::Adjustment : SharedHistory::NativeIntent::ExplicitCommit;
+        if(const auto result=history->PrepareNative(labels[field],std::move(change),transaction,intent))return result;
         if(const auto result=history->CommitNative(std::move(transaction)))return result;
         changed=true;
         Boundary([&]() -> MmsResult {
@@ -706,7 +710,7 @@ MmsResult ApplyBoundGridDisplay(MMDApp& app,bool enabled,bool& changed) noexcept
     return ApplyProjectDisplayFlag(app,0,enabled,changed);
 }
 bool TryToggleBoundGridDisplay(MMDApp* app) noexcept {
-    if(!app || !BoundNativePoseHistory(app))return false;
+    if(!app || (!BoundNativePoseHistory(app) && !NativeHistory(app)))return false;
     bool changed=false;ApplyBoundGridDisplay(*app,app->GroundGridEnabled()==0,changed);
     if(!changed)RefreshProjectDisplayReadout(*app);
     return true;
@@ -716,7 +720,7 @@ MmsResult ApplyBoundProjectedShadowFlag(MMDApp& app,unsigned field,bool enabled,
     return ApplyProjectDisplayFlag(app,field+1,enabled,changed);
 }
 bool TryToggleBoundProjectedShadowFlag(MMDApp* app,unsigned field) noexcept {
-    if(!app || !BoundNativePoseHistory(app))return false;
+    if(!app || (!BoundNativePoseHistory(app) && !NativeHistory(app)))return false;
     bool changed=false;
     if(field<2)ApplyBoundProjectedShadowFlag(*app,field,ProjectDisplayField(*app,field+1)==0,changed);
     if(!changed)RefreshProjectDisplayReadout(*app);
@@ -726,29 +730,32 @@ MmsResult ApplyBoundBlackBackground(MMDApp& app,bool enabled,bool& changed) noex
     return ApplyProjectDisplayFlag(app,3,enabled,changed);
 }
 bool TryToggleBoundBlackBackground(MMDApp* app) noexcept {
-    if(!app || !BoundNativePoseHistory(app))return false;
+    if(!app || (!BoundNativePoseHistory(app) && !NativeHistory(app)))return false;
     bool changed=false;ApplyBoundBlackBackground(*app,app->state.blackBackgroundEnabled==0,changed);
     if(!changed)RefreshProjectDisplayReadout(*app);
     return true;
 }
 MmsResult ApplyBoundProjectedShadowAmbient(MMDApp& app,float value,bool& changed,HWND dialog) noexcept {
     changed=false;return Boundary([&]()->MmsResult{
-        auto* history=BoundNativePoseHistory(&app);if(!history)return MMS_E_NOT_READY;
+        auto* bound=BoundNativePoseHistory(&app);
+        auto* history=bound ? bound : NativeHistory(&app);
+        if(!history)return MMS_E_NOT_READY;
         if(const auto result=history->CheckNativeEdit())return result;
         if((dialog && dialog!=app.GroundShadowColorDialog()) || !Ready(app,dialog) || !mdl::KeyPoolIdentity(app.CameraKeys()))return MMS_E_NOT_READY;
         if(!std::isfinite(value)||value<0||value>2)return MMS_E_ARGUMENT;
         const auto before=ShadowAmbientValues(app);for(float part:before)if(!std::isfinite(part))return MMS_E_ARGUMENT;
         if(before==AmbientValues{value,value,value,value})return MMS_OK;
-        auto change=std::make_shared<ShadowAmbientChange>(app,value);
+        std::shared_ptr<HistoryChange> change=std::make_shared<ShadowAmbientChange>(app,value);
         std::unique_ptr<SharedHistory::NativeTransaction> transaction;
-        if(const auto result=history->PrepareNative("Projected shadow ambient",std::move(change),transaction, SharedHistory::NativeIntent::Adjustment))return result;
+        const auto intent=bound ? SharedHistory::NativeIntent::Adjustment : SharedHistory::NativeIntent::ExplicitCommit;
+        if(const auto result=history->PrepareNative(kProjectedShadowAmbientHistoryLabel,std::move(change),transaction,intent))return result;
         if(const auto result=history->CommitNative(std::move(transaction)))return result;
         changed=true;
         Boundary([&]()->MmsResult{PublishBoundPoseEdit(app,*history,false);if(!dialog)RefreshShadowAmbientReadout(app);return MMS_OK;});return MMS_OK;
     });
 }
 bool TryCommitBoundProjectedShadowText(MMDApp* app,HWND edit) noexcept {
-    if(!app || !BoundNativePoseHistory(app))return false;
+    if(!app || (!BoundNativePoseHistory(app) && !NativeHistory(app)))return false;
     Boundary([&]()->MmsResult{
         const auto dialog=GetParent(edit);
         if(!dialog || dialog!=app->GroundShadowColorDialog() || GetDlgItem(dialog,panel::kGroundShadowEdit)!=edit)return MMS_E_NOT_READY;
@@ -763,7 +770,7 @@ bool TryCommitBoundProjectedShadowText(MMDApp* app,HWND edit) noexcept {
     });return true;
 }
 bool TryCommitBoundProjectedShadowSlider(MMDApp* app,HWND dialog) noexcept {
-    if(!app || !BoundNativePoseHistory(app))return false;
+    if(!app || (!BoundNativePoseHistory(app) && !NativeHistory(app)))return false;
     Boundary([&]()->MmsResult{
         if(!dialog || dialog!=app->GroundShadowColorDialog())return MMS_E_NOT_READY;
         const auto position=SendDlgItemMessageW(dialog,panel::kGroundShadowSlider,TBM_GETPOS,0,0);
@@ -1014,7 +1021,8 @@ namespace {
 MmsResult ApplyBoundLightFieldImpl(MMDApp& app, unsigned field, float value, bool& changed, HWND slider = nullptr) noexcept {
     changed = false;
     return Boundary([&]() -> MmsResult {
-        auto* history = BoundNativePoseHistory(&app);
+        auto* bound = BoundNativePoseHistory(&app);
+        auto* history = bound ? bound : NativeHistory(&app);
         if (!history || !Ready(app, nullptr, slider) || !mdl::KeyPoolIdentity(app.LightKeys())) return MMS_E_NOT_READY;
         if (field >= 6 || !std::isfinite(value)) return MMS_E_ARGUMENT;
         if (const auto result = history->CheckNativeEdit()) return result;
@@ -1022,10 +1030,15 @@ MmsResult ApplyBoundLightFieldImpl(MMDApp& app, unsigned field, float value, boo
         for (float source : before) if (!std::isfinite(source)) return MMS_E_ARGUMENT;
         if (before[field] == value) return MMS_OK;
         auto after = before; after[field] = value;
-        auto change = std::make_shared<LightPoseChange>(app, before, after, 1u << field);
+        std::shared_ptr<HistoryChange> change = std::make_shared<LightPoseChange>(app, before, after, 1u << field);
+        if (!bound) {
+            if (const auto result = GuardOrdinaryTimelineChange(app, *history, -1, change)) return result;
+        }
         std::unique_ptr<SharedHistory::NativeTransaction> transaction;
-        if (const auto result = history->PrepareNative("Edit light pose component", std::move(change), transaction, SharedHistory::NativeIntent::Adjustment)) return result;
+        const auto intent = bound ? SharedHistory::NativeIntent::Adjustment : SharedHistory::NativeIntent::ExplicitCommit;
+        if (const auto result = history->PrepareNative(kLightPoseFieldHistoryLabel, std::move(change), transaction, intent)) return result;
         if (const auto result = history->CommitNative(std::move(transaction))) return result;
+        if (!bound) DiscardOrdinaryTimelineRedo(app, -1);
         changed = true;
         Boundary([&]() -> MmsResult {
             const bool selectionChanged = SelectTrack(app, curve_host::Kind::Light, 0);
@@ -1042,7 +1055,7 @@ MmsResult ApplyBoundLightField(MMDApp& app, unsigned field, float value, bool& c
     return ApplyBoundLightFieldImpl(app, field, value, changed);
 }
 bool TryCommitBoundLightSlider(MMDApp* app, HWND slider) noexcept {
-    if (!app || !BoundNativePoseHistory(app)) return false;
+    if (!app || (!BoundNativePoseHistory(app) && !NativeHistory(app))) return false;
     Boundary([&]() -> MmsResult {
         if (!slider || !app->MainWindow()) return MMS_E_ARGUMENT;
         const auto id = GetDlgCtrlID(slider);

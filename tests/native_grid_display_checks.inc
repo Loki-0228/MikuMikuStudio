@@ -56,5 +56,33 @@ void GridDisplayGuardAndIdentityChecks(){
     mdl::KeyPoolDestroy(f.app->CameraKeys());f.app->CameraKeys()=mdl::KeyPoolCreate<mdl::CameraKey>(12);
     Check(f.history.History(false)==MMS_E_STALE&&f.app->GroundGridEnabled()==1&&f.history.UndoCount()==1,"replaced scene root rejects old grid history without cursor change");
 }
+void GridDisplayOrdinaryChecks() {
+    for (unsigned mode : {0u, 1u}) {
+        GridDisplayFixture f;
+        struct Runtime { ~Runtime() { plugins::Shutdown(); } } runtime;
+        Check(plugins::NativeHistory(f.app.get()) == nullptr, "ordinary grid check starts without leaked runtime");
+        plugins::Initialize(f.app.get());
+        auto* history = plugins::NativeHistory(f.app.get());
+        Check(history != nullptr && plugins::BoundNativePoseHistory(f.app.get()) == nullptr,
+            "ordinary grid check runs with unbound NativeHistory");
+        f.app->CameraMode() = static_cast<unsigned char>(mode);
+        f.app->GroundGridEnabled() = 0;
+        f.Toggle(1);
+        Check(f.app->GroundGridEnabled() == 1 && history->UndoCount() == 1 && !history->RedoCount() &&
+            history->NextKind(false) == plugins::HistoryKind::Scene && f.Echo(),
+            "ordinary grid toggle commits one scene history node in both model and camera modes");
+        CmdControl400(f.app.get(), f.app->MainWindow(), 400, BN_CLICKED);
+        Check(f.app->GroundGridEnabled() == 0 && !history->UndoCount() && history->RedoCount() == 1 && f.Echo(),
+            "ordinary 400 undo restores grid display and echoes menu/checkboxes");
+        CmdControl400(f.app.get(), f.app->MainWindow(), 401, BN_CLICKED);
+        Check(f.app->GroundGridEnabled() == 1 && history->UndoCount() == 1 && !history->RedoCount() && f.Echo(),
+            "ordinary 401 redo reapplies grid display");
+        f.app->PlaybackActive() = 1;
+        f.Toggle(0);
+        f.app->PlaybackActive() = 0;
+        Check(f.app->GroundGridEnabled() == 1 && history->UndoCount() == 1 && f.Echo(),
+            "ordinary playback blocks grid toggle without fallback");
+    }
 }
-void NativeGridDisplayChecks(){GridDisplayRoutingChecks();GridDisplayFailureChecks();GridDisplayGuardAndIdentityChecks();}
+}
+void NativeGridDisplayChecks(){GridDisplayRoutingChecks();GridDisplayFailureChecks();GridDisplayGuardAndIdentityChecks();GridDisplayOrdinaryChecks();}

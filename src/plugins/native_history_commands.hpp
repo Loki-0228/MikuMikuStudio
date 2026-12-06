@@ -44,6 +44,12 @@ inline constexpr NativeHistoryAction kAccessoryFieldHistoryLabel{"Edit accessory
 inline constexpr NativeHistoryAction kAccessoryVisibilityHistoryLabel{"Accessory visibility", HistoryKind::Global};
 inline constexpr NativeHistoryAction kAccessoryAdditiveHistoryLabel{"Accessory additive blend", HistoryKind::Global};
 inline constexpr NativeHistoryAction kAccessoryShadowHistoryLabel{"Accessory shadow", HistoryKind::Global};
+inline constexpr NativeHistoryAction kLightPoseFieldHistoryLabel{"Edit light pose component", HistoryKind::Environment};
+inline constexpr NativeHistoryAction kGridDisplayHistoryLabel{"Coordinate axis display", HistoryKind::Scene};
+inline constexpr NativeHistoryAction kProjectedShadowHistoryLabel{"Projected ground shadow", HistoryKind::Scene};
+inline constexpr NativeHistoryAction kTransparentShadowHistoryLabel{"Transparent ground shadow", HistoryKind::Scene};
+inline constexpr NativeHistoryAction kBlackBackgroundHistoryLabel{"Black background", HistoryKind::Scene};
+inline constexpr NativeHistoryAction kProjectedShadowAmbientHistoryLabel{"Projected shadow ambient", HistoryKind::Scene};
 MmsResult CheckOrdinarySharedTraversal(MMDApp&, const SharedHistory&, bool redo) noexcept;
 MmsResult ReserveOrdinaryPluginHistory(MMDApp&, SharedHistory&, std::shared_ptr<const EditRecord>,
     std::unique_ptr<EditPublication>&) noexcept;

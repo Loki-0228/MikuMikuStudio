@@ -377,7 +377,7 @@ int FindLightNumber(MMDApp* app, HWND edit) {
 }
 bool CommitBoundLightNumber(MMDApp* app, HWND edit) {
     const int field = FindLightNumber(app, edit);
-    if (field < 0 || !plugins::BoundNativePoseHistory(app)) return false;
+    if (field < 0 || (!plugins::BoundNativePoseHistory(app) && !plugins::NativeHistory(app))) return false;
     if (!SendMessageA(edit, EM_GETMODIFY, 0, 0)) return true;
     SendMessageA(edit, EM_SETMODIFY, FALSE, 0);
     char full[256]{}; GetWindowTextA(edit, full, sizeof(full)); char* end = nullptr;

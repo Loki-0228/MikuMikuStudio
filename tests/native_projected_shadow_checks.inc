@@ -67,5 +67,35 @@ void ProjectedShadowMixedDisplayChecks(){
     for(int i=0;i<3;++i)Check(f.history.History(true)==MMS_OK,"redo mixed project display delta");
     Check(ShadowDisplayValues(*f.app)==target,"mixed display redo restores exact final flags");
 }
+void ProjectedShadowOrdinaryChecks() {
+    ProjectedShadowFixture f;
+    struct Runtime { ~Runtime() { plugins::Shutdown(); } } runtime;
+    Check(plugins::NativeHistory(f.app.get()) == nullptr, "ordinary projected shadow check starts without leaked runtime");
+    plugins::Initialize(f.app.get());
+    auto* history = plugins::NativeHistory(f.app.get());
+    Check(history != nullptr && plugins::BoundNativePoseHistory(f.app.get()) == nullptr,
+        "ordinary projected shadow check runs with unbound NativeHistory");
+    f.app->CameraMode() = 0;
+    const auto before = ShadowDisplayValues(*f.app);
+    f.Toggle(0);
+    f.Toggle(1);
+    Check(f.app->GroundShadowEnabled() == 0 && f.app->ProjectedShadowBlendEnabled() == 0 &&
+        history->UndoCount() == 2 && history->NextKind(false) == plugins::HistoryKind::Scene && f.ShadowEcho(),
+        "ordinary projected shadow toggles commit scene history nodes and echo menus");
+    CmdControl400(f.app.get(), f.app->MainWindow(), 400, BN_CLICKED);
+    CmdControl400(f.app.get(), f.app->MainWindow(), 400, BN_CLICKED);
+    Check(ShadowDisplayValues(*f.app) == before && !history->UndoCount() && history->RedoCount() == 2 && f.ShadowEcho(),
+        "ordinary 400 undo restores both projected shadow flags");
+    CmdControl400(f.app.get(), f.app->MainWindow(), 401, BN_CLICKED);
+    CmdControl400(f.app.get(), f.app->MainWindow(), 401, BN_CLICKED);
+    Check(f.app->GroundShadowEnabled() == 0 && f.app->ProjectedShadowBlendEnabled() == 0 &&
+        history->UndoCount() == 2 && !history->RedoCount() && f.ShadowEcho(),
+        "ordinary 401 redo reapplies both projected shadow flags");
+    f.app->PlaybackActive() = 1;
+    f.Toggle(0);
+    f.app->PlaybackActive() = 0;
+    Check(f.app->GroundShadowEnabled() == 0 && history->UndoCount() == 2 && f.ShadowEcho(),
+        "ordinary playback blocks projected shadow toggle without fallback");
 }
-void NativeProjectedShadowChecks(){ProjectedShadowRoutingChecks();ProjectedShadowFailureChecks();ProjectedShadowGuardAndIdentityChecks();ProjectedShadowMixedDisplayChecks();}
+}
+void NativeProjectedShadowChecks(){ProjectedShadowRoutingChecks();ProjectedShadowFailureChecks();ProjectedShadowGuardAndIdentityChecks();ProjectedShadowMixedDisplayChecks();ProjectedShadowOrdinaryChecks();}

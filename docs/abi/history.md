@@ -8,6 +8,10 @@
 
 ## 当前推进范围
 
+### EDIT-01 · I4 普通启动灯光、场景显示开关与投影阴影环境光迁移（2026-12-06，通过）
+
+已完成普通启动灯光 6 轴数值与滑块（`455..466`，`HistoryKind::Environment`）、场景显示开关（坐标轴网格 `215/557`、地面投影阴影 `221`、透明地面阴影 `254`、黑背景 `282`/`B` 键，`HistoryKind::Scene`）及地面投影阴影环境光对话框文本/滑块（`HistoryKind::Scene`）向共同历史的迁移，并在普通 `400/401` 回放中为 `HistoryKind::Scene` 补齐 `RefreshBoundGlobalReadout` 菜单与控件刷新（模型/相机双模式均支持撤销重做）。x64 Release 增量构建 `native_edit_history_tests` 与 `MikuMikuStudio` 零错误通过；SDK 头文件零变动；6 组定向 CPU 回归（`--light-text-only` 627、`--light-slider-only` 4,680、`--grid-display-only` 567、`--projected-shadow-only` 585、`--black-background-only` 1,535、`--shadow-ambient-only` 1,119）共 **9,113 项检查全部通过**。[I4 总收据](../../build/edit01-card-i4-20261206/verification.json)
+
 ### EDIT-01 · I3 普通启动相机编辑组、自阴影与附件数值迁移（2026-12-06，通过）
 
 已完成普通启动相机旋转复位 `302`、相机 7 轴数值与双击轴复位（`537..543` 及读数框提交，含 `TryResetBoundPoseAxis` 相机模式 `Position` 分支接线）、相机 FOV 文本/滑块与透视/正交切换 `446`、自阴影模式 `562..564` 与范围文本/滑块 `560/561`、以及附件 8 项数值编辑 `478..485`（X/Y/Z/Rx/Ry/Rz/Si/Tr）向共同历史 `HistoryKind::Global` 的迁移（`native_history_commands.hpp`、`native_global_commands.cpp`、`native_pose_axis.cpp`、`ui_edit_commit.cpp`）。x64 Release 增量构建 `native_edit_history_tests` 与 `MikuMikuStudio` 零错误通过；SDK 头文件零变动；8 组定向 CPU 回归（`--camera-reset-only` 105、`--camera-numeric-only` 80、`--camera-axis-only` 546、`--camera-projection-only` 228、`--shadow-parameters-only` 343、`--shadow-slider-only` 1,243、`--accessory-text-only` 773、`--accessory-flags-only` 712）共 **4,030 项检查全部通过**。[I3 总收据](../../build/edit01-card-i3-20261206/verification.json)

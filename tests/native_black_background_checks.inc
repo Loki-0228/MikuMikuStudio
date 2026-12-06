@@ -305,6 +305,38 @@ void DrawingOnlyAndNotificationFailure() {
     Check(f.history.History(false)==MMS_OK&&f.app->state.blackBackgroundEnabled==1&&f.history.History(false)==MMS_OK&&
         f.app->state.blackBackgroundEnabled==0,"notification failure preserves both valid background undo nodes");
 }
+void OrdinaryInitializedRoutes() {
+    Fixture f;
+    struct Runtime { ~Runtime() { plugins::Shutdown(); } } runtime;
+    Check(plugins::NativeHistory(f.app.get()) == nullptr, "ordinary black background starts without leaked runtime");
+    plugins::Initialize(f.app.get());
+    auto* history = plugins::NativeHistory(f.app.get());
+    Check(history != nullptr && plugins::BoundNativePoseHistory(f.app.get()) == nullptr,
+        "ordinary black background runs with unbound NativeHistory");
+    f.app->CameraMode() = 0;
+    f.app->state.blackBackgroundEnabled = 0;
+    f.Toggle(0);
+    Check(f.app->state.blackBackgroundEnabled == 1 && history->UndoCount() == 1 && !history->RedoCount() &&
+        history->NextKind(false) == plugins::HistoryKind::Scene && f.Echo(),
+        "ordinary menu 282 commits one scene history node");
+    f.Toggle(1);
+    Check(f.app->state.blackBackgroundEnabled == 0 && history->UndoCount() == 2 && f.Echo(),
+        "ordinary B-key commits a second scene history node");
+    CmdControl400(f.app.get(), f.app->MainWindow(), 400, BN_CLICKED);
+    Check(f.app->state.blackBackgroundEnabled == 1 && history->UndoCount() == 1 && history->RedoCount() == 1 && f.Echo(),
+        "ordinary 400 undo restores black background from B-key");
+    CmdControl400(f.app.get(), f.app->MainWindow(), 400, BN_CLICKED);
+    Check(f.app->state.blackBackgroundEnabled == 0 && !history->UndoCount() && history->RedoCount() == 2 && f.Echo(),
+        "second ordinary 400 undo restores initial black background");
+    CmdControl400(f.app.get(), f.app->MainWindow(), 401, BN_CLICKED);
+    Check(f.app->state.blackBackgroundEnabled == 1 && history->UndoCount() == 1 && history->RedoCount() == 1 && f.Echo(),
+        "ordinary 401 redo reapplies black background");
+    f.app->PlaybackActive() = 1;
+    f.Toggle(0);
+    f.app->PlaybackActive() = 0;
+    Check(f.app->state.blackBackgroundEnabled == 1 && history->UndoCount() == 1 && f.Echo(),
+        "ordinary playback blocks black background toggle without fallback");
+}
 }
 void NativeBlackBackgroundChecks() {
     black_background_checks::RoutingAndRawBytes();black_background_checks::RecordingModes();
@@ -312,4 +344,5 @@ void NativeBlackBackgroundChecks() {
     black_background_checks::BudgetAndAllocationFailures();black_background_checks::GuardsAndRootIdentity();
     black_background_checks::FocusAndOrdinaryRoutes();black_background_checks::CrossModelAndPluginOrder();
     black_background_checks::DrawingOnlyAndNotificationFailure();
+    black_background_checks::OrdinaryInitializedRoutes();
 }
