@@ -75,15 +75,15 @@ P0外部阻塞时记录阻塞证据和解除条件，继续其他就绪任务；
 | EDIT-02 | P1 | [普通启动 mms.edit 1.0 与受控写回](history.md) | **正式放行。** H1P／H1Q 编辑历史、H1S 全局登记、H1T 相机插值与布局、H1U DXFX12 双后端实拍均通过。普通启动跨模型混合事务、旧环次序及下游契约由 H1B 收据覆盖。[H1U 总收据](../../build/edit02-prod-h1u-20261205/verification.json) |
 | ANI-01 | P2 | [动画轨道、层、片段及时间转换服务](history.md) | 相机与环境轨道已接通有符号登记键写回，1.23–1.25 开放环境自由曲线写回并随 PMM 保存，1.26–1.31 开放附件登记键读写、冻结世界变换及正负帧自由曲线，含末负帧到零帧。继续动作层、片段与时间转换。[原生接口验收](evaluation.md#独立场景求值剩余能力) |
 | SCN-01 | P2 | [生成拓扑身份及来源映射](history.md) | 生成拓扑身份与来源映射扩展 |
-| VID-01 | P2 | [统一预算raw捕获与取消](media.md) | 新统一raw捕获服务 |
+| VID-01 | P2 | [统一预算raw捕获与取消](media.md) | **ABI-B2 通过**。已完成统一预算 raw 捕获（无重复扣额、超限拒绝）与预取消/拷贝中取消零残留清理（零 SDK 改动）；`media_video_vid01_03_tests` 65 项、`media_video_vid02_tests` 122 项、`native_video_source_tests` 182 项及 modern/original `media_process_retirement_tests` 各 127 项均退出 0 |
 | VID-02 | P1 | [视频激活、帧租约和线程退休](media.md) | **ABI-B1 通过**。已完成可准备激活、打开/读取取消、非阻塞线程/FFmpeg 退休及 `VideoFrameLease` 确定性帧租约（零 SDK 改动）；`media_video_vid02_tests` 122 项、`native_video_source_tests` 182 项、`native_media_tests` 及 full/original `media_process_retirement_tests` 各 127 项均退出 0 |
-| VID-03 | P2 | [视频菜单、PMM和共同历史接线](media.md) | 视频统一来源与共同历史新接线 |
+| VID-03 | P2 | [视频菜单、PMM和共同历史接线](media.md) | **ABI-B2 通过**。已完成生产背景视频加载→删除源文件→`SharedHistory` 撤销重做及独立子进程 PMM 重开闭环（零 SDK 改动）；`media_video_vid01_03_tests` 65 项（含独立子进程重开 11 项）全部通过 |
 | UI-01 | P1 | [本体全区域布局与绘制调度迁移](ui.md) | **ABI-C1/C2-a 通过（零 SDK 批次）**。`NativeUi::Layout/Relayout/SelectPanel` 与滚动后同步 `ObserveCatalog()`，保持零场景修订增量与元素身份不重建；`ordinary`/`bound` 布局回归与 51,350 项宿主目录检查均退出 0 |
 | UI-02 | P2 | [DOCK、跨挂载根及本体控件操作](ui.md) | **ABI-C2-a 零 SDK 部分通过**（工具栏↔左侧栏↔属性行 `MMS_LAYOUT_MOVE` 与复选/单选状态观测）；DOCK 与跨根会话留待单线 SDK 窗口 |
 | UI-03 | P2 | [通用事件传播和受预算任务](ui.md) | **ABI-C2-a 零 SDK 部分通过**（修复退役元素残留并传播 `MMS_EVENT_COMMAND_STATE_CHANGED`）；通用事件订阅与受预算任务公开服务留待单线 SDK 窗口 |
 | UI-04 | P2 | [几何、样式、CPU绘制、输入和呈现服务](ui.md) | 公共几何样式绘制服务扩展 |
 | UI-05 | P2 | [第二宿主复用及实时交互](ui.md) | 第二宿主复用扩展 |
-| UI-06 | P1 | [全部原生UI枚举与命令属性语义关联](ui.md) | **ABI-C1/C2-a 通过**。主窗口 7 大核心区域 170+ 控件与 90+ 菜单命令语义关联补齐；对话框/浮动窗/自绘热点留待后续批次 |
+| UI-06 | P1 | [全部原生UI枚举与命令属性语义关联](ui.md) | **ABI-C1/C2-a + C2-ext 通过**。主窗口 7 大核心区域 170+ 控件与 90+ 菜单命令语义关联补齐，C2-ext 已将目录观测扩展至浮窗、对话框与 HUD 根节点（零 SDK 改动）；6 项目录/宿主/布局回归全部自然退出 0 |
 | EVAL-01 | P2 | [PMX2.1、QDEF、flip和impulse](evaluation.md) | 新格式和求值种类支持 |
 | EVAL-02 | P2 | [非模型对象、动作层和独立物理求值](evaluation.md) | 1.19 与 1.20 接通正负帧外亲相机世界姿态，1.21 提供冻结灯光、自阴影和重力，1.26 与 1.27 提供附件冻结局部轨道、外亲身份与同源世界变换，1.35 提供冻结附件网格。独立刚体域 1.4 可生成物理后的骨骼和网格。继续动作层与完整有状态求值 |
 | CMP-01 | P2 | [公共计算和CPU变形器](compute.md) | 公共计算提供者 |
