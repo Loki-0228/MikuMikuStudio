@@ -54,6 +54,11 @@ inline constexpr NativeHistoryAction kMorphWeightHistoryLabel{"Edit morph weight
 inline constexpr NativeHistoryAction kMorphResetHistoryLabel{"Reset all morph weights", HistoryKind::Model};
 inline constexpr NativeHistoryAction kCameraFollowHistoryLabel{"Follow camera", HistoryKind::Global};
 inline constexpr NativeHistoryAction kPhysicsModeHistoryLabel{"Physics playback mode", HistoryKind::Scene};
+inline constexpr NativeHistoryAction kModelOutlineColorHistoryLabel{"Model outline color", HistoryKind::Scene};
+inline constexpr NativeHistoryAction kPhysicsKeyToggleHistoryLabel{"Change physics key markers", HistoryKind::ModelKeys};
+inline constexpr NativeHistoryAction kCameraMultiplyHistoryLabel{"Multiply camera keyframes", HistoryKind::GlobalKeys};
+inline constexpr NativeHistoryAction kAudioImportHistoryLabel{"Import audio", HistoryKind::Scene};
+inline constexpr NativeHistoryAction kAudioRemoveHistoryLabel{"Remove audio", HistoryKind::Scene};
 MmsResult CheckOrdinarySharedTraversal(MMDApp&, const SharedHistory&, bool redo) noexcept;
 MmsResult ReserveOrdinaryPluginHistory(MMDApp&, SharedHistory&, std::shared_ptr<const EditRecord>,
     std::unique_ptr<EditPublication>&) noexcept;

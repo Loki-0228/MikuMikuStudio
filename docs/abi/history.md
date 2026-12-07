@@ -8,6 +8,10 @@
 
 ## 当前推进范围
 
+### EDIT-01 · I6 普通启动模型轮廓色、物理开关标记、相机倍增与背景音频迁移（2026-12-07，通过）
+
+已完成普通启动模型轮廓线颜色 `286`（`NativeModelOutlineColorPlan` / `TryEditBoundModelOutlineColor`，`HistoryKind::Scene`）、物理开关关键帧标记（`TryApplyBoundPhysicsKeyToggle`，`HistoryKind::ModelKeys`）、相机关键帧倍增对话框 `242`（`NativeCameraMultiplyPlan` + `command_file_menu.cpp`，`HistoryKind::GlobalKeys`）及背景音频导入/选择/清除（`NativeAudioPlan` / `TryLoadBoundAudio` / `TryPickBoundAudio` / `TryClearBoundAudio`，`HistoryKind::Scene`）向共同历史的迁移，并在普通 `400/401` 回放中补齐 `HistoryKind::GlobalKeys` 的 `RefreshBoundGlobalReadout` 刷新与 `HistoryKind::Scene` 的 `RefreshBoundAudioUi` 刷新；同时在 `native_object_commands.cpp` 与 `ui_windowsize.cpp` 补齐无渲染器单测环境下的 `Renderer()` / `PanelDC()` 空指针保护。x64 Release 增量构建 `native_edit_history_tests` 与 `MikuMikuStudio` 零错误通过；SDK 头文件零变动；4 组定向回归（`--model-outline-color-only` 4,252 含真实 GPU 蒙皮、`--physics-toggle-only` 7,563、`--camera-multiply-only` 3,934、`--audio-history-only` 397）共 **16,146 项检查全部通过**。[I6 总收据](../../build/edit01-card-i6-20261207/verification.json)
+
 ### EDIT-01 · I5 普通启动表情权重/复位、相机跟随与物理模式迁移（2026-12-07，通过）
 
 已完成普通启动表情权重文本/滑块（`ApplyBoundMorphValue` / `TryCommitBoundMorphSlider` / `CommitBoundMorphNumber`，`HistoryKind::Model`）、表情全部复位 `230`（`PlanMorphReset` / `TryResetBoundMorphs`，`HistoryKind::Model`）、相机跟随开关（`TrySetBoundCameraFollow`，`HistoryKind::Global`）及物理播放模式 `265/269/270/272`（`BuildPhysicsMode` / `TrySetBoundPhysicsMode`，`HistoryKind::Scene`）向共同历史的迁移。x64 Release 增量构建 `native_edit_history_tests` 与 `MikuMikuStudio` 零错误通过；SDK 头文件零变动；5 组定向 CPU 回归（`--morph-text-only` 803、`--morph-slider-only` 14,811、`--morph-reset-only` 1,190、`--camera-follow-only` 11,464、`--physics-mode-only` 1,988）共 **30,256 项检查全部通过**。[I5 总收据](../../build/edit01-card-i5-20261206/verification.json)

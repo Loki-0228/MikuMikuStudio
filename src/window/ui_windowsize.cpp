@@ -188,7 +188,7 @@ void HandleWindowSize(MMDApp* app) {
         // geometry. Avoid a lossy ratio-to-pixel round trip during this batch.
     } else if (s.FloatingWindow() != nullptr) {
         sidebar = cr1.right - 3;                               // 0x4433B8
-        PostLanguageSweep(app);                                // 0x4433BE
+        if (app->Renderer() && app->PanelDC()) PostLanguageSweep(app);  // 0x4433BE
     } else {
         std::int32_t newSidebar = static_cast<std::int32_t>(
             static_cast<double>(s.SidebarRatio()) *
@@ -202,7 +202,7 @@ void HandleWindowSize(MMDApp* app) {
         if (newSidebar < minimum) newSidebar = minimum;                                // 0x4433D9
         const bool grew = sidebar < newSidebar;                        // 0x4433E0
         sidebar = newSidebar;                                          // 0x4433E6
-        if (grew && ui_scale::Percent() == 100) PanelPaint(app); // 0x4433EC
+        if (grew && ui_scale::Percent() == 100 && app->Renderer() && app->PanelDC()) PanelPaint(app); // 0x4433EC
     }
     const std::int32_t side = sidebar;
     // Plugin mounts depend on client/sidebar geometry, not bottom extra widths.

@@ -342,7 +342,7 @@ bool RefreshUi(MMDApp& app, SharedHistory& history, SelectionToken& token) {
     // the deleted model's free-view yaw, distance and pan offsets staying put.
     // The token holds the mode captured before the removal; SafeSelection has
     // already repaired CameraMode by the time this refresh runs.
-    if (!token.cameraMode && app.CameraMode() != 0)
+    if (!token.cameraMode && app.CameraMode() != 0 && app.Renderer())
         EnterCameraModePanelFromTopology(&app);
     // A later readout failure retries the lists, but must not reapply the camera key.
     if (importedModelPanel) {

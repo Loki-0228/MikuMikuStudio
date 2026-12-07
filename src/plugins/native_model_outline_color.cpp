@@ -1,5 +1,6 @@
 #include "native_model_outline_color.hpp"
 #if !MMD_ORIGINAL_PROFILE
+#include "history_runtime.hpp"
 #include "native_history_commands.hpp"
 #include "native_object_commands.hpp"
 #include "native_pose_scope.hpp"
@@ -133,19 +134,23 @@ struct NativeModelOutlineColorPlan::State final : HistoryChange, std::enable_sha
     };
     MMDApp& app;
     SharedHistory* const history;
+    const bool ordinary;
     const std::uint64_t binding, scene, revision;
     const Color before;
     Color after;
     std::vector<Entry> entries;
     std::uint64_t serial = 1, preparation = 0, bookkeeping = 0, resourceBytes = 0;
     bool staged = false, applied = false, published = false;
-    State(MMDApp& a, SharedHistory& h, std::uint64_t rev)
-        : app(a), history(&h), binding(BoundNativePoseGeneration(&a)), scene(a.SceneGeneration()),
+    State(MMDApp& a, SharedHistory& h, std::uint64_t rev, bool ord)
+        : app(a), history(&h), ordinary(ord), binding(ord ? 0 : BoundNativePoseGeneration(&a)), scene(a.SceneGeneration()),
           revision(rev), before(ReadColor(a)), after(before) {}
-    bool Bound() const noexcept { return BoundNativePoseHistory(&app) == history; }
+    bool Bound() const noexcept {
+        return ordinary ? (!BoundNativePoseHistory(&app) && NativeHistory(&app) == history)
+                        : (BoundNativePoseHistory(&app) == history);
+    }
     bool Source(bool forward, bool initial) const noexcept {
         if (!Bound() || app.SceneGeneration() != scene || ReadColor(app) != (forward ? before : after)) return false;
-        if (initial && BoundNativePoseGeneration(&app) != binding) return false;
+        if (!ordinary && initial && BoundNativePoseGeneration(&app) != binding) return false;
         std::size_t index = 0;
         try {
             for (unsigned slot = 0; slot < kModelSlotCount; ++slot) if (auto* object = app.ModelSlot(slot)) {
@@ -335,11 +340,13 @@ struct NativeModelOutlineColorPlan::State final : HistoryChange, std::enable_sha
 MmsResult NativeModelOutlineColorPlan::Begin(MMDApp& app) noexcept {
     if (state_) return MMS_E_BUSY;
     return Boundary([&]() -> MmsResult {
-        auto* history = BoundNativePoseHistory(&app); if (!history) return MMS_E_NOT_READY;
+        auto* bound = BoundNativePoseHistory(&app);
+        auto* history = bound ? bound : NativeHistory(&app);
+        if (!history) return MMS_E_NOT_READY;
         if (!Ready(app, false)) return MMS_E_BUSY;
         if (const auto status = history->CheckNativeEdit()) return status;
         std::uint64_t revision = 0; if (const auto status = history->Revision(revision)) return status;
-        auto next = std::make_shared<State>(app, *history, revision);
+        auto next = std::make_shared<State>(app, *history, revision, !bound);
         resource_budget::Collector bookkeeping;
         for (unsigned slot = 0; slot < kModelSlotCount; ++slot) if (auto* object = app.ModelSlot(slot)) {
             if (std::any_of(next->entries.begin(), next->entries.end(), [&](const auto& e) { return e.object == object; })) return MMS_E_STALE;
@@ -386,7 +393,10 @@ MmsResult NativeModelOutlineColorPlan::Take(std::shared_ptr<HistoryChange>& out)
     return MMS_OK;
 }
 bool TryEditBoundModelOutlineColor(MMDApp* app, void* ownerWindow) noexcept {
-    if (!app) return false; auto* history = BoundNativePoseHistory(app); if (!history) return false;
+    if (!app) return false;
+    auto* bound = BoundNativePoseHistory(app);
+    auto* history = bound ? bound : NativeHistory(app);
+    if (!history) return false;
     static thread_local bool active = false; if (active) return true;
     const auto result = Boundary([&]() -> MmsResult {
         struct Active { bool& value; Active(bool& b) : value(b) { value = true; } ~Active() { value = false; } } activity(active);
@@ -411,7 +421,7 @@ bool TryEditBoundModelOutlineColor(MMDApp* app, void* ownerWindow) noexcept {
             struct Publishing { const MMDApp* before; Publishing(MMDApp* a) : before(publication) { publication = a; } ~Publishing() { publication = before; } } authorized(app);
             bake::ScopedUiInputGate input;
             std::unique_ptr<SharedHistory::NativeTransaction> transaction;
-            if (const auto status = history->PrepareNative("Model outline color", std::move(change), transaction, SharedHistory::NativeIntent::ExplicitCommit)) return status;
+            if (const auto status = history->PrepareNative(kModelOutlineColorHistoryLabel, std::move(change), transaction, SharedHistory::NativeIntent::ExplicitCommit)) return status;
             if (const auto status = history->CommitNative(std::move(transaction))) return status;
         }
         std::memcpy(app->state.customColorTable, custom.data(), sizeof(app->state.customColorTable));

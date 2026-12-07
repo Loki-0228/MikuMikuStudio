@@ -1,5 +1,6 @@
 #include "native_camera_multiply.hpp"
 #if !MMD_ORIGINAL_PROFILE
+#include "history_runtime.hpp"
 #include "native_pose_scope.hpp"
 #include "native_object_commands.hpp"
 #include "mikumikustudio/animation_curve_host.hpp"
@@ -164,6 +165,7 @@ struct NativeCameraMultiplyPlan::State final : HistoryChange, std::enable_shared
     struct Patch { unsigned slot, frame; Values before, after; };
     MMDApp& app;
     SharedHistory& history;
+    const bool ordinary;
     const std::uint64_t binding, poolIdentity;
     const std::size_t capacity;
     const int initialFrame;
@@ -176,12 +178,14 @@ struct NativeCameraMultiplyPlan::State final : HistoryChange, std::enable_shared
     std::vector<Patch> patches;
     curve_host::TrackAuthoring authoring, initialAuthoring;
     std::vector<std::pair<int, int>> frameMap;
-    State(MMDApp& a, SharedHistory& h) : app(a), history(h), binding(BoundNativePoseGeneration(&a)),
+    State(MMDApp& a, SharedHistory& h, bool ord) : app(a), history(h), ordinary(ord), binding(ord ? 0 : BoundNativePoseGeneration(&a)),
         poolIdentity(mdl::KeyPoolIdentity(a.CameraKeys())), capacity(mdl::KeyPoolCapacity(a.CameraKeys())),
         initialFrame(a.CurrentFrame()), initialPose(ReadPose(a)), initialCursor(a.CameraTrackCursor()), initialActive(a.CameraTrackActive()),
         authoring(a, curve_host::Kind::Camera), initialAuthoring(a, curve_host::Kind::Camera) {}
     bool Structure(bool initial) const noexcept {
-        return BoundNativePoseHistory(&app) == &history && (!initial || BoundNativePoseGeneration(&app) == binding) &&
+        const bool sameHistory = ordinary ? (!BoundNativePoseHistory(&app) && NativeHistory(&app) == &history)
+                                          : (BoundNativePoseHistory(&app) == &history && (!initial || BoundNativePoseGeneration(&app) == binding));
+        return sameHistory &&
             mdl::KeyPoolIdentity(app.CameraKeys()) == poolIdentity && mdl::KeyPoolCapacity(app.CameraKeys()) >= capacity;
     }
     bool InitialSource() const noexcept {
@@ -267,12 +271,13 @@ struct NativeCameraMultiplyPlan::State final : HistoryChange, std::enable_shared
 MmsResult NativeCameraMultiplyPlan::Begin(MMDApp& app) noexcept {
     if (state_) return MMS_E_BUSY;
     return Boundary([&]() -> MmsResult {
-        auto* history = BoundNativePoseHistory(&app);
+        auto* bound = BoundNativePoseHistory(&app);
+        auto* history = bound ? bound : NativeHistory(&app);
         if (!history) return MMS_E_NOT_READY;
         if (const auto result = history->CheckNativeEdit()) return result;
         if (!Ready(app, false) || !mdl::KeyPoolIdentity(app.CameraKeys())) return MMS_E_BUSY;
         if (app.CurrentFrame() < 0 || unsigned(app.CurrentFrame()) > frame_limits::maximum || !Finite(ReadPose(app))) return MMS_E_ARGUMENT;
-        auto state = std::make_shared<State>(app, *history);
+        auto state = std::make_shared<State>(app, *history, !bound);
         state->original = Capture(app.CameraKeys(), state->capacity, true);
         std::vector<int> frames; state->authoring.RetimingFrames(frames);
         for (const auto& key : state->original) frames.push_back(int(key.key.frame));

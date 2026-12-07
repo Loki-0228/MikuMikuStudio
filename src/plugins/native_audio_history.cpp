@@ -2,6 +2,7 @@
 #if !MMD_ORIGINAL_PROFILE
 #include "native_pose_scope.hpp"
 #include "native_object_commands.hpp"
+#include "history_runtime.hpp"
 #include "native_history_commands.hpp"
 #include "mikumikustudio/autosave.hpp"
 #include "mikumikustudio/bake_ui_lock.hpp"
@@ -40,22 +41,25 @@ void ShowError(MMDApp& app,MmsResult result)noexcept{
 thread_local bool picking=false;
 }
 struct NativeAudioPlan::State final:HistoryChange,std::enable_shared_from_this<State>{
-    MMDApp& app;SharedHistory* const history;WaveAudioContext* const audio;
+    MMDApp& app;SharedHistory* const history;const bool ordinary;WaveAudioContext* const audio;
     const std::uint64_t binding,scene;std::uint64_t revision=0,serial=1;
     std::array<unsigned char,sizeof(WaveAudioContext)> original{};
     std::array<wchar_t,256> originalPath{};
     const unsigned char originalEnabled,originalDevice;
     wave_audio::AssetPtr before,after;
     bool read=false,changed=false,published=false,applied=false;
-    State(MMDApp& a,SharedHistory& h):app(a),history(&h),audio(a.Audio()),binding(BoundNativePoseGeneration(&a)),scene(a.SceneGeneration()),
+    State(MMDApp& a,SharedHistory& h,bool ord):app(a),history(&h),ordinary(ord),audio(a.Audio()),binding(ord ? 0 : BoundNativePoseGeneration(&a)),scene(a.SceneGeneration()),
         originalEnabled(a.WaveEnabled()),originalDevice(a.DirectSoundAvailable()){
         if(wcsnlen_s(a.WavePath(),256)>=256)throw std::invalid_argument("unterminated audio source name");
         std::memcpy(original.data(),audio,original.size());std::memcpy(originalPath.data(),a.WavePath(),originalPath.size()*sizeof(wchar_t));
         if(originalEnabled)before=wave_audio::Asset::Capture(*audio,a.WavePath(),h.MaxBytes());
     }
-    bool Structure()const noexcept{return BoundNativePoseHistory(&app)==history&&app.Audio()==audio&&app.SceneGeneration()==scene;}
+    bool Structure()const noexcept{
+        const bool sameHistory=ordinary ? (!BoundNativePoseHistory(&app)&&NativeHistory(&app)==history) : (BoundNativePoseHistory(&app)==history);
+        return sameHistory&&app.Audio()==audio&&app.SceneGeneration()==scene;
+    }
     bool InitialCurrent()const noexcept{
-        if(!Structure()||BoundNativePoseGeneration(&app)!=binding||app.WaveEnabled()!=originalEnabled||app.DirectSoundAvailable()!=originalDevice||
+        if(!Structure()||(!ordinary&&BoundNativePoseGeneration(&app)!=binding)||app.WaveEnabled()!=originalEnabled||app.DirectSoundAvailable()!=originalDevice||
             std::memcmp(original.data(),audio,original.size())||std::memcmp(originalPath.data(),app.WavePath(),originalPath.size()*sizeof(wchar_t)))return false;
         std::uint64_t current=0;return history->Revision(current)==MMS_OK&&current==revision;
     }
@@ -103,10 +107,12 @@ struct NativeAudioPlan::State final:HistoryChange,std::enable_shared_from_this<S
 };
 MmsResult NativeAudioPlan::Begin(MMDApp& app)noexcept{
     if(state_)return MMS_E_BUSY;return Boundary([&]()->MmsResult{
-        auto* history=BoundNativePoseHistory(&app);if(!history)return MMS_E_NOT_READY;
+        auto* bound=BoundNativePoseHistory(&app);
+        auto* history=bound ? bound : NativeHistory(&app);
+        if(!history)return MMS_E_NOT_READY;
         if(auto status=history->CheckNativeNavigation())return status;if(auto status=history->CheckNativeEdit())return status;
         if(!Ready(app))return MMS_E_BUSY;
-        auto next=std::make_shared<State>(app,*history);if(auto status=history->Revision(next->revision))return status;
+        auto next=std::make_shared<State>(app,*history,!bound);if(auto status=history->Revision(next->revision))return status;
         if(!next->InitialCurrent())return MMS_E_STALE;state_=std::move(next);return MMS_OK;
     });
 }
@@ -129,10 +135,12 @@ MmsResult NativeAudioPlan::Take(std::shared_ptr<HistoryChange>& out)noexcept{
     if(state_->changed)out=state_;return MMS_OK;
 }
 namespace {
-MmsResult Commit(MMDApp& app,NativeAudioPlan& plan,bool& changed,const char* label)noexcept{
+MmsResult Commit(MMDApp& app,NativeAudioPlan& plan,bool& changed,NativeHistoryAction label)noexcept{
     changed=false;return Boundary([&]()->MmsResult{
         std::shared_ptr<HistoryChange> change;if(auto status=plan.Take(change))return status;if(!change)return MMS_OK;
-        auto* history=BoundNativePoseHistory(&app);if(!history)return MMS_E_STALE;
+        auto* bound=BoundNativePoseHistory(&app);
+        auto* history=bound ? bound : NativeHistory(&app);
+        if(!history)return MMS_E_STALE;
         std::unique_ptr<SharedHistory::NativeTransaction> transaction;
         if(auto status=history->PrepareNative(label,std::move(change),transaction,SharedHistory::NativeIntent::ExplicitCommit))return status;
         if(auto status=history->CommitNative(std::move(transaction)))return status;changed=true;
@@ -142,17 +150,17 @@ MmsResult Commit(MMDApp& app,NativeAudioPlan& plan,bool& changed,const char* lab
 }
 MmsResult ImportBoundAudio(MMDApp& app,const wchar_t* path,bool& changed)noexcept{
     changed=false;NativeAudioPlan plan;if(auto status=plan.Begin(app))return status;if(auto status=plan.Read(path))return status;
-    return Commit(app,plan,changed,"Import audio");
+    return Commit(app,plan,changed,kAudioImportHistoryLabel);
 }
 bool TryLoadBoundAudio(MMDApp* app,const wchar_t* path,bool rememberDirectory)noexcept{
-    if(!app||!BoundNativePoseHistory(app))return false;
+    if(!app||(!BoundNativePoseHistory(app)&&!NativeHistory(app)))return false;
     const auto result=Boundary([&]()->MmsResult{if(!path||!*path)return MMS_E_ARGUMENT;const auto folder=rememberDirectory?Parent(path):std::wstring{};
         if(folder.size()>=kPathFieldCapacity)return MMS_E_ARGUMENT;bool changed=false;const auto status=ImportBoundAudio(*app,path,changed);
         if(status==MMS_OK&&changed&&rememberDirectory)wcscpy_s(app->DirWave(),kPathFieldCapacity,folder.c_str());return status;});
     if(result)ShowError(*app,result);return true;
 }
 bool TryPickBoundAudio(MMDApp* app)noexcept{
-    if(!app||!BoundNativePoseHistory(app))return false;if(picking)return true;
+    if(!app||(!BoundNativePoseHistory(app)&&!NativeHistory(app)))return false;if(picking)return true;
     struct Scope{Scope(){picking=true;}~Scope(){picking=false;}} scope;
     const auto result=Boundary([&]()->MmsResult{
         NativeAudioPlan plan;if(auto status=plan.Begin(*app))return status;
@@ -168,14 +176,14 @@ bool TryPickBoundAudio(MMDApp* app)noexcept{
         app->state.enterKeyState=1;const bool selected=GetUiOpenFileNameW(&picker)!=FALSE;
         if(!SetCurrentDirectoryW(original.data()))return MMS_E_FAILED;if(!selected)return MMS_OK;
         const auto parent=remember?Parent(path):std::wstring{};if(parent.size()>=kPathFieldCapacity)return MMS_E_ARGUMENT;
-        if(auto status=plan.Read(path))return status;bool changed=false;const auto status=Commit(*app,plan,changed,"Import audio");
+        if(auto status=plan.Read(path))return status;bool changed=false;const auto status=Commit(*app,plan,changed,kAudioImportHistoryLabel);
         if(status==MMS_OK&&changed&&remember)wcscpy_s(app->DirWave(),kPathFieldCapacity,parent.c_str());return status;
     });if(result)ShowError(*app,result);return true;
 }
 bool TryClearBoundAudio(MMDApp* app)noexcept{
-    if(!app||!BoundNativePoseHistory(app))return false;
+    if(!app||(!BoundNativePoseHistory(app)&&!NativeHistory(app)))return false;
     const auto result=Boundary([&]()->MmsResult{NativeAudioPlan plan;if(auto status=plan.Begin(*app))return status;
-        if(auto status=plan.Clear())return status;bool changed=false;return Commit(*app,plan,changed,"Remove audio");});
+        if(auto status=plan.Clear())return status;bool changed=false;return Commit(*app,plan,changed,kAudioRemoveHistoryLabel);});
     if(result)ShowError(*app,result);return true;
 }
 bool RefreshBoundAudioUi(MMDApp& app)noexcept{

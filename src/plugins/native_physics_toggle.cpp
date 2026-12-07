@@ -1,5 +1,6 @@
 #include "native_physics_toggle.hpp"
 #if !MMD_ORIGINAL_PROFILE
+#include "history_runtime.hpp"
 #include "native_history_commands.hpp"
 #include "native_pose_scope.hpp"
 #include "scene_object_history.hpp"
@@ -412,16 +413,23 @@ MmsResult PlanPhysicsKeyToggle(MMDApp& app, unsigned slot, bool disabled, std::s
 }
 bool TryApplyBoundPhysicsKeyToggle(MMDApp* app, bool disabled) noexcept {
     if (!app) return false;
-    auto* history = BoundNativePoseHistory(app); if (!history) return false;
+    auto* bound = BoundNativePoseHistory(app);
+    auto* history = bound ? bound : NativeHistory(app);
+    if (!history) return false;
     Boundary([&]() -> MmsResult {
         if (const auto result = history->CheckNativeNavigation()) return result;
         if (const auto result = history->CheckNativeEdit()) return result;
+        const auto slot = app->SelectedModelSlot();
         std::shared_ptr<HistoryChange> change;
-        if (const auto result = PlanPhysicsKeyToggle(*app, app->SelectedModelSlot(), disabled, change)) return result;
+        if (const auto result = PlanPhysicsKeyToggle(*app, slot, disabled, change)) return result;
         if (!change) return MMS_OK;
+        if (!bound) {
+            if (const auto result = GuardOrdinaryTimelineChange(*app, *history, int(slot), change)) return result;
+        }
         std::unique_ptr<SharedHistory::NativeTransaction> transaction;
-        if (const auto result = history->PrepareNative("Change physics key markers", change, transaction, SharedHistory::NativeIntent::ExplicitCommit)) return result;
+        if (const auto result = history->PrepareNative(kPhysicsKeyToggleHistoryLabel, change, transaction, SharedHistory::NativeIntent::ExplicitCommit)) return result;
         if (const auto result = history->CommitNative(std::move(transaction))) return result;
+        if (!bound) DiscardOrdinaryTimelineRedo(*app, int(slot));
         bake::ScopedUiInputGate input;
         PublishBoundPoseEdit(*app, *history, false); return MMS_OK;
     });

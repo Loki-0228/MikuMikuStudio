@@ -146,6 +146,7 @@
 #include "../plugins/native_key_paste.hpp"
 #include "../plugins/native_history_commands.hpp"
 #include "../plugins/native_picture_history.hpp"
+#include "../plugins/history_runtime.hpp"
 #include "../plugins/native_camera_multiply.hpp"
 #include "../plugins/native_morph_category.hpp"
 #include "../plugins/native_morph_tools.hpp"
@@ -3041,13 +3042,14 @@ void CmdFileMenu(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notify)
             break;
         }
 #if !MMD_ORIGINAL_PROFILE
-        if (auto* history = plugins::BoundNativePoseHistory(app)) {
+        if (auto* bound = plugins::BoundNativePoseHistory(app);
+            auto* history = bound ? bound : plugins::NativeHistory(app)) {
             static bool dialogActive = false;
             if (dialogActive) break;
             const auto result = plugins::Boundary([&]() -> MmsResult {
                 plugins::NativeCameraMultiplyPlan plan;
                 if (auto status = plan.Begin(*app)) return status;
-                const auto generation = plugins::BoundNativePoseGeneration(app);
+                const auto generation = bound ? plugins::BoundNativePoseGeneration(app) : 0;
                 struct DialogScope {
                     bool& active;
                     explicit DialogScope(bool& value) : active(value) { active = true; }
@@ -3060,15 +3062,21 @@ void CmdFileMenu(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notify)
                     CameraFrameMultiplyDlgProc, reinterpret_cast<LPARAM>(&session));
                 if (response == -1) return MMS_E_FAILED;
                 if (response != 1) return MMS_OK;
-                if (plugins::BoundNativePoseHistory(app) != history ||
-                    plugins::BoundNativePoseGeneration(app) != generation) return MMS_E_STALE;
+                const bool sameHistory = bound
+                    ? (plugins::BoundNativePoseHistory(app) == history && plugins::BoundNativePoseGeneration(app) == generation)
+                    : (!plugins::BoundNativePoseHistory(app) && plugins::NativeHistory(app) == history);
+                if (!sameHistory) return MMS_E_STALE;
                 std::shared_ptr<plugins::HistoryChange> change;
                 if (auto status = plan.Take(change)) return status;
                 if (!change) return MMS_OK;
+                if (!bound) {
+                    if (auto status = plugins::GuardOrdinaryTimelineChange(*app, *history, -1, change)) return status;
+                }
                 std::unique_ptr<plugins::SharedHistory::NativeTransaction> transaction;
-                if (auto status = history->PrepareNative("Multiply camera keyframes", std::move(change), transaction,
+                if (auto status = history->PrepareNative(plugins::kCameraMultiplyHistoryLabel, std::move(change), transaction,
                     plugins::SharedHistory::NativeIntent::ExplicitCommit)) return status;
                 if (auto status = history->CommitNative(std::move(transaction))) return status;
+                if (!bound) plugins::DiscardOrdinaryTimelineRedo(*app, -1);
                 bake::ScopedUiInputGate gate;
                 plugins::PublishBoundPoseEdit(*app, *history, false);
                 plugins::RefreshBoundGlobalReadout(*app);

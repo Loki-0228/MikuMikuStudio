@@ -219,6 +219,36 @@ void PluginComposition(){
         "mixed plugin undo redo uses retained PCM after original files disappear");
     Check(f.history.Reset()==MMS_OK,"retire mixed audio records before unloading serializer");f.history.Collect();Check(f.storage.Unregister(storage,provider)==MMS_OK,"unregister mixed audio serializer");
 }
+void OrdinaryAudioHistory() {
+    Files files;
+    Scene f;
+    struct Runtime { ~Runtime() { plugins::Shutdown(); } } runtime;
+    Check(plugins::NativeHistory(f.app.get()) == nullptr, "ordinary audio history starts without leaked runtime");
+    plugins::Initialize(f.app.get());
+    auto* history = plugins::NativeHistory(f.app.get());
+    Check(history != nullptr && plugins::BoundNativePoseHistory(f.app.get()) == nullptr,
+        "ordinary audio history runs with unbound NativeHistory");
+    Check(TryLoadBoundAudio(f.app.get(), files.a.c_str(), false) && f.app->WaveEnabled() == 1 &&
+        history->UndoCount() == 1 && !history->RedoCount() &&
+        history->NextKind(false) == plugins::HistoryKind::Scene,
+        "ordinary audio load commits one scene history node");
+    Check(TryClearBoundAudio(f.app.get()) && f.app->WaveEnabled() == 0 &&
+        history->UndoCount() == 2 && !history->RedoCount(),
+        "ordinary audio clear commits a second scene history node");
+    CmdControl400(f.app.get(), f.app->MainWindow(), 400, BN_CLICKED);
+    Check(f.app->WaveEnabled() == 1 && history->UndoCount() == 1 && history->RedoCount() == 1,
+        "ordinary 400 undo restores cleared audio");
+    CmdControl400(f.app.get(), f.app->MainWindow(), 400, BN_CLICKED);
+    Check(f.app->WaveEnabled() == 0 && !history->UndoCount() && history->RedoCount() == 2,
+        "second ordinary 400 undo removes imported audio");
+    CmdControl400(f.app.get(), f.app->MainWindow(), 401, BN_CLICKED);
+    Check(f.app->WaveEnabled() == 1 && history->UndoCount() == 1 && history->RedoCount() == 1,
+        "ordinary 401 redo restores imported audio");
+    f.app->PlaybackActive() = 1;
+    Check(TryClearBoundAudio(f.app.get()) && f.app->WaveEnabled() == 1 && history->UndoCount() == 1,
+        "ordinary playback blocks audio clear without fallback");
+    f.app->PlaybackActive() = 0;
+}
 }
 void NativeAudioHistoryChecks(){
     std::puts("  audio: retained PCM playback and cross-model chronology");native_audio_checks::RetainedPlaybackAndChronology();
@@ -227,6 +257,7 @@ void NativeAudioHistoryChecks(){
     std::puts("  audio: actual remove32815 menu and Unicode drop");native_audio_checks::RemoveMenuAndDrop();
     std::puts("  audio: memory resource budget and stale-source refusal");native_audio_checks::FailuresAndBudget();
     std::puts("  audio: actual plugin composition");native_audio_checks::PluginComposition();
+    std::puts("  audio: ordinary startup common history");native_audio_checks::OrdinaryAudioHistory();
 }
 // Explicit fixture-dependent entry. The ordinary group above remains fully
 // self-contained and must not silently skip unavailable compressed codecs.

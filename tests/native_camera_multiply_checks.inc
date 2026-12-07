@@ -381,9 +381,46 @@ void RealMenu() {
         UnhookWindowsHookEx(initialized);UnhookWindowsHookEx(hook);modalFixture=nullptr;g_Block=previous;
     }
 }
+void OrdinaryPlanChecks() {
+    Fixture f;
+    struct Runtime { ~Runtime() { plugins::Shutdown(); } } runtime;
+    Check(plugins::NativeHistory(f.app.get()) == nullptr, "ordinary camera multiply starts without leaked runtime");
+    plugins::Initialize(f.app.get());
+    auto* history = plugins::NativeHistory(f.app.get());
+    Check(history != nullptr && plugins::BoundNativePoseHistory(f.app.get()) == nullptr,
+        "ordinary camera multiply runs with unbound NativeHistory");
+    f.app->CameraMode() = 1;
+    const auto before = GlobalRegistrationKeys(f.app->CameraKeys());
+    NativeCameraMultiplyPlan plan;
+    Check(plan.Begin(*f.app) == MMS_OK && plan.Read(MixedOptions()) == MMS_OK,
+        "ordinary camera multiply plans against NativeHistory");
+    std::shared_ptr<HistoryChange> change;
+    Check(plan.Take(change) == MMS_OK && change != nullptr, "ordinary camera multiply produces a history change");
+    Check(plugins::GuardOrdinaryTimelineChange(*f.app, *history, -1, change) == MMS_OK,
+        "ordinary camera multiply wraps with camera timeline guard");
+    std::unique_ptr<SharedHistory::NativeTransaction> tx;
+    Check(history->PrepareNative(plugins::kCameraMultiplyHistoryLabel, std::move(change), tx,
+        SharedHistory::NativeIntent::ExplicitCommit) == MMS_OK &&
+        history->CommitNative(std::move(tx)) == MMS_OK,
+        "ordinary camera multiply commits one global-keys history node");
+    const auto after = GlobalRegistrationKeys(f.app->CameraKeys());
+    Check(!GlobalRegistrationSame(f.app->CameraKeys(), before) &&
+        history->UndoCount() == 1 && !history->RedoCount() &&
+        history->NextKind(false) == plugins::HistoryKind::GlobalKeys,
+        "ordinary camera multiply modifies selected camera keys");
+    CmdControl400(f.app.get(), f.app->MainWindow(), 400, BN_CLICKED);
+    Check(!history->UndoCount() && history->RedoCount() == 1 &&
+        GlobalRegistrationSame(f.app->CameraKeys(), before),
+        "ordinary 400 undo restores original camera keys");
+    CmdControl400(f.app.get(), f.app->MainWindow(), 401, BN_CLICKED);
+    Check(history->UndoCount() == 1 && !history->RedoCount() &&
+        GlobalRegistrationSame(f.app->CameraKeys(), after),
+        "ordinary 401 redo reapplies multiplied camera keys");
+}
 }
 void NativeCameraMultiplyChecks() {
     camera_multiply_checks::LegacyParityAndDirtyPose();camera_multiply_checks::AuthoringAndComposition();
     camera_multiply_checks::NoopInvalidStaleAndBudget();camera_multiply_checks::PluginCompositionAndBusy();
     camera_multiply_checks::RealMenu();
+    camera_multiply_checks::OrdinaryPlanChecks();
 }

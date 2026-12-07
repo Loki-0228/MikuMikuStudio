@@ -325,6 +325,35 @@ void PhysicsToggleReadoutReentry() {
         "first post-commit WM_ENABLE hint cannot publish a nested opposite physics edit");
     RemoveWindowSubclass(undo, Hook::Proc, 0x70687973);
 }
+void PhysicsToggleOrdinaryChecks() {
+    PhysicsToggleFixture f;
+    struct Runtime { ~Runtime() { plugins::Shutdown(); } } runtime;
+    Check(plugins::NativeHistory(f.app.get()) == nullptr, "ordinary physics toggle starts without leaked runtime");
+    plugins::Initialize(f.app.get());
+    auto* history = plugins::NativeHistory(f.app.get());
+    Check(history != nullptr && plugins::BoundNativePoseHistory(f.app.get()) == nullptr,
+        "ordinary physics toggle runs with unbound NativeHistory");
+    f.app->CameraMode() = 0;
+    f.app->SelectedModelSlot() = 0;
+    ApplyPhysicsOnOff(1);
+    Check(history->UndoCount() == 1 && !history->RedoCount() &&
+        history->NextKind(false) == plugins::HistoryKind::ModelKeys &&
+        f.first.m->boneKeys[0].physicsDisabled == 1 && f.first.bones[0].physicsDisabled == 1,
+        "ordinary physics key toggle commits one model-keys history node");
+    CmdControl400(f.app.get(), f.app->MainWindow(), 400, BN_CLICKED);
+    Check(!history->UndoCount() && history->RedoCount() == 1 &&
+        f.first.m->boneKeys[0].physicsDisabled == 0 && f.first.bones[0].physicsDisabled == 0,
+        "ordinary 400 undo restores physics key marker");
+    CmdControl400(f.app.get(), f.app->MainWindow(), 401, BN_CLICKED);
+    Check(history->UndoCount() == 1 && !history->RedoCount() &&
+        f.first.m->boneKeys[0].physicsDisabled == 1 && f.first.bones[0].physicsDisabled == 1,
+        "ordinary 401 redo reapplies physics key marker");
+    f.app->PlaybackActive() = 1;
+    ApplyPhysicsOnOff(0);
+    f.app->PlaybackActive() = 0;
+    Check(f.first.m->boneKeys[0].physicsDisabled == 1 && history->UndoCount() == 1,
+        "ordinary playback blocks physics key toggle without fallback");
+}
 void NativePhysicsToggleChecks() {
     std::puts("RUN physics marker native parity"); PhysicsToggleNativeParity();
     std::puts("RUN physics marker dirty scope and parent windows"); PhysicsToggleDraftAndScope(); PhysicsToggleSeekAndWindows();
@@ -333,5 +362,6 @@ void NativePhysicsToggleChecks() {
     std::puts("RUN physics marker failure and source guards"); PhysicsToggleFailuresAndGuards();
     std::puts("RUN physics marker retained budget and replay failures"); PhysicsToggleBudgetAndReplayFailures();
     std::puts("RUN physics marker readout reentry"); PhysicsToggleReadoutReentry();
+    std::puts("RUN physics marker ordinary startup common history"); PhysicsToggleOrdinaryChecks();
 }
 }

@@ -375,6 +375,33 @@ void MixedPluginAndLastSlot() {
         f.app->ModelSlot(1)=last;f.app->ModelSlot(254)=nullptr;
     }
 }
+void OrdinaryMode() {
+    Fixture f(false);
+    struct Runtime { ~Runtime() { plugins::Shutdown(); } } runtime;
+    Check(plugins::NativeHistory(f.app.get()) == nullptr, "ordinary outline color starts without leaked runtime");
+    plugins::Initialize(f.app.get());
+    auto* history = plugins::NativeHistory(f.app.get());
+    Check(history != nullptr && plugins::BoundNativePoseHistory(f.app.get()) == nullptr,
+        "ordinary outline color runs with unbound NativeHistory");
+    Picker picker(f);
+    picker.Run();
+    Check(history->UndoCount() == 1 && !history->RedoCount() &&
+        history->NextKind(false) == plugins::HistoryKind::Scene &&
+        f.app->state.modelOutlineColorRed == 0x5b &&
+        f.app->state.modelOutlineColorGreen == 0x7b &&
+        f.app->state.modelOutlineColorBlue == 0x9d,
+        "ordinary outline color commits one scene history node");
+    CmdControl400(f.app.get(), f.app->MainWindow(), 400, BN_CLICKED);
+    Check(!history->UndoCount() && history->RedoCount() == 1 &&
+        !f.app->state.modelOutlineColorRed && !f.app->state.modelOutlineColorGreen && !f.app->state.modelOutlineColorBlue,
+        "ordinary 400 undo restores initial outline color");
+    CmdControl400(f.app.get(), f.app->MainWindow(), 401, BN_CLICKED);
+    Check(history->UndoCount() == 1 && !history->RedoCount() &&
+        f.app->state.modelOutlineColorRed == 0x5b &&
+        f.app->state.modelOutlineColorGreen == 0x7b &&
+        f.app->state.modelOutlineColorBlue == 0x9d,
+        "ordinary 401 redo reapplies outline color");
+}
 }
 void NativeModelOutlineColorChecks() {
     model_outline_color_checks::MenuAndReplay();
@@ -384,4 +411,5 @@ void NativeModelOutlineColorChecks() {
     model_outline_color_checks::PreparationEpoch();
     model_outline_color_checks::DeletionAndGpu();
     model_outline_color_checks::MixedPluginAndLastSlot();
+    model_outline_color_checks::OrdinaryMode();
 }

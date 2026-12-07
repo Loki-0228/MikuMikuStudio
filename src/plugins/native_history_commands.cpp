@@ -1,5 +1,6 @@
 #include "native_history_commands.hpp"
 #if !MMD_ORIGINAL_PROFILE
+#include "native_audio_history.hpp"
 #include "native_pose_scope.hpp"
 #include "native_pose_axis.hpp"
 #include "native_model_outline_ui.hpp"
@@ -415,7 +416,8 @@ bool TryOrdinaryLegacySceneHistory(MMDApp* app, bool redo) noexcept {
     }
     PublishBoundHistoryEffects(*app, *history, history->LastPublicationEffects(),
         history->LastPublicationRequiresPhysicsReset());
-    if (kind == HistoryKind::Global || kind == HistoryKind::Environment || kind == HistoryKind::GlobalFrameLine || kind == HistoryKind::Scene) RefreshBoundGlobalReadout(*app);
+    if (kind == HistoryKind::Global || kind == HistoryKind::GlobalKeys || kind == HistoryKind::Environment || kind == HistoryKind::GlobalFrameLine || kind == HistoryKind::Scene) RefreshBoundGlobalReadout(*app);
+    if (kind == HistoryKind::Scene) RefreshBoundAudioUi(*app);
     if (kind == HistoryKind::AccessoryParent) RefreshBoundAccessoryParentReadout(*app);
     if (kind == HistoryKind::ModelFrameLine || kind == HistoryKind::GlobalFrameLine) RefreshFrameLineViews(app);
     if (RefreshesTimelineKeys(kind)) Boundary([&] { RefreshTimelineKeyUi(*app); return MMS_OK; });
