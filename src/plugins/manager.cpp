@@ -25,11 +25,17 @@
 #include <mms/dx12_material.h>
 #include <mms/events.h>
 #include <mms/tasks.h>
+#include <mms/ui_style.h>
+#include <mms/ui_canvas.h>
+#include <mms/animation_time.h>
+#include "mikumikustudio/frame_limits.hpp"
 #include <wrl/client.h>
 #include <atomic>
+#include <cmath>
 #include <condition_variable>
 #include <limits>
 #include <mutex>
+#include <numeric>
 #include <thread>
 #include <utility>
 
@@ -286,6 +292,26 @@ struct Manager::Impl {
     static constexpr uint32_t kMaxBudgetedTasksPerPlugin = 64u;
     static constexpr uint64_t kMaxBudgetedTaskBytesPerPlugin = 64ull * 1024ull * 1024ull;
     static constexpr uint32_t kMaxBudgetedWorkers = 2u;
+    static constexpr uint32_t kMaxCanvasesPerPlugin = 32u;
+    static constexpr uint32_t kMaxCanvasDim = 4096u;
+    static constexpr uint64_t kMaxCanvasBytesPerPlugin = 64ull * 1024ull * 1024ull;
+    static constexpr uint32_t kMaxCanvasClipDepth = 32u;
+    struct UiCanvas {
+        Instance* owner = nullptr;
+        MmsHandle handle = 0;
+        uint32_t width = 0, height = 0, dpi = 96;
+        std::vector<uint8_t> pixels;
+        std::vector<MmsUiCanvasRectV1> clips;
+        uint32_t activeLeases = 0;
+    };
+    struct CanvasLease {
+        Instance* owner = nullptr;
+        MmsHandle canvas = 0;
+    };
+    std::map<MmsHandle, std::shared_ptr<UiCanvas>> uiCanvases;
+    std::map<MmsHandle, CanvasLease> canvasLeases;
+    MmsHandle nextUiCanvas = 1;
+    MmsHandle nextCanvasLease = 1;
     struct EventSub {
         Instance* owner = nullptr;
         MmsHandle handle = 0;
@@ -714,6 +740,350 @@ struct Manager::Impl {
                     task->destroyed = true;
                     Boundary([&] { task->destroy(task->context); return MMS_OK; });
                 }
+                return MMS_OK;
+            });
+        };
+        return api;
+    }
+    static uint32_t PackSysColorRgba(int index) noexcept {
+        const COLORREF c = GetSysColor(index);
+        return uint32_t(GetRValue(c)) | (uint32_t(GetGValue(c)) << 8) | (uint32_t(GetBValue(c)) << 16) | 0xFF000000u;
+    }
+    static uint32_t QuerySystemDpi() noexcept {
+        HDC dc = GetDC(nullptr);
+        if (!dc) return 96u;
+        const int dpi = GetDeviceCaps(dc, LOGPIXELSX);
+        ReleaseDC(nullptr, dc);
+        return dpi > 0 ? uint32_t(dpi) : 96u;
+    }
+    MmsUiStyleApiV1 StyleApi(Instance& client) {
+        MmsUiStyleApiV1 api{}; api.h = Header<MmsUiStyleApiV1>(); api.context = &client;
+        api.getMetrics = [](void* p, MmsUiStyleMetricsV1* out) -> MmsResult {
+            return Boundary([&]() -> MmsResult {
+                auto& i = *static_cast<Instance*>(p); auto& host = *i.host;
+                if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                if (!out || out->h.size < sizeof(MmsUiStyleMetricsV1)) return MMS_E_ARGUMENT;
+                if (out->h.major != 1 || out->h.minor != 0) return MMS_E_VERSION;
+                const uint32_t dpi = QuerySystemDpi();
+                const uint32_t scale = uint32_t(MulDiv(int(dpi), 100, 96));
+                *out = {Header<MmsUiStyleMetricsV1>(), dpi, scale, 9.0f, 22.0f, 8.0f, 6.0f, 1.0f, 1.0f};
+                return MMS_OK;
+            });
+        };
+        api.getPalette = [](void* p, MmsUiPaletteV1* out) -> MmsResult {
+            return Boundary([&]() -> MmsResult {
+                auto& i = *static_cast<Instance*>(p); auto& host = *i.host;
+                if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                if (!out || out->h.size < sizeof(MmsUiPaletteV1)) return MMS_E_ARGUMENT;
+                if (out->h.major != 1 || out->h.minor != 0) return MMS_E_VERSION;
+                *out = {Header<MmsUiPaletteV1>(),
+                    PackSysColorRgba(COLOR_WINDOW), PackSysColorRgba(COLOR_3DFACE),
+                    PackSysColorRgba(COLOR_WINDOW), PackSysColorRgba(COLOR_WINDOWTEXT),
+                    PackSysColorRgba(COLOR_GRAYTEXT), PackSysColorRgba(COLOR_HIGHLIGHT),
+                    PackSysColorRgba(COLOR_HIGHLIGHTTEXT), PackSysColorRgba(COLOR_ACTIVEBORDER),
+                    PackSysColorRgba(COLOR_HOTLIGHT), PackSysColorRgba(COLOR_GRAYTEXT)};
+                return MMS_OK;
+            });
+        };
+        api.dipToPx = [](void* p, float dip, float* outPx) -> MmsResult {
+            return Boundary([&]() -> MmsResult {
+                auto& i = *static_cast<Instance*>(p); auto& host = *i.host;
+                if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                if (!outPx || !std::isfinite(dip)) return MMS_E_ARGUMENT;
+                *outPx = dip * (float(QuerySystemDpi()) / 96.0f);
+                return MMS_OK;
+            });
+        };
+        api.pxToDip = [](void* p, float px, float* outDip) -> MmsResult {
+            return Boundary([&]() -> MmsResult {
+                auto& i = *static_cast<Instance*>(p); auto& host = *i.host;
+                if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                if (!outDip || !std::isfinite(px)) return MMS_E_ARGUMENT;
+                *outDip = px * (96.0f / float(QuerySystemDpi()));
+                return MMS_OK;
+            });
+        };
+        return api;
+    }
+    static void EffectiveCanvasClip(const UiCanvas& c, int& x0, int& y0, int& x1, int& y1) noexcept {
+        x0 = 0; y0 = 0; x1 = int(c.width); y1 = int(c.height);
+        for (const auto& r : c.clips) {
+            const int rx0 = int(std::floor(r.x));
+            const int ry0 = int(std::floor(r.y));
+            const int rx1 = int(std::ceil(r.x + r.width));
+            const int ry1 = int(std::ceil(r.y + r.height));
+            x0 = (std::max)(x0, rx0); y0 = (std::max)(y0, ry0);
+            x1 = (std::min)(x1, rx1); y1 = (std::min)(y1, ry1);
+        }
+        if (x1 < x0) x1 = x0;
+        if (y1 < y0) y1 = y0;
+    }
+    static void BlendBgra(uint8_t* dst, uint32_t rgba) noexcept {
+        const uint32_t sr = rgba & 0xFFu;
+        const uint32_t sg = (rgba >> 8) & 0xFFu;
+        const uint32_t sb = (rgba >> 16) & 0xFFu;
+        const uint32_t sa = (rgba >> 24) & 0xFFu;
+        if (sa == 0u) return;
+        if (sa == 255u) {
+            dst[0] = uint8_t(sb); dst[1] = uint8_t(sg); dst[2] = uint8_t(sr); dst[3] = 255u;
+            return;
+        }
+        const uint32_t inv = 255u - sa;
+        dst[0] = uint8_t((sb * sa + uint32_t(dst[0]) * inv + 127u) / 255u);
+        dst[1] = uint8_t((sg * sa + uint32_t(dst[1]) * inv + 127u) / 255u);
+        dst[2] = uint8_t((sr * sa + uint32_t(dst[2]) * inv + 127u) / 255u);
+        dst[3] = uint8_t(sa + (uint32_t(dst[3]) * inv + 127u) / 255u);
+    }
+    static void FillCanvasRect(UiCanvas& c, const MmsUiCanvasRectV1& r, uint32_t rgba) noexcept {
+        int cx0, cy0, cx1, cy1;
+        EffectiveCanvasClip(c, cx0, cy0, cx1, cy1);
+        const int x0 = (std::max)(cx0, int(std::floor(r.x)));
+        const int y0 = (std::max)(cy0, int(std::floor(r.y)));
+        const int x1 = (std::min)(cx1, int(std::ceil(r.x + r.width)));
+        const int y1 = (std::min)(cy1, int(std::ceil(r.y + r.height)));
+        if (x0 >= x1 || y0 >= y1) return;
+        const size_t stride = size_t(c.width) * 4u;
+        for (int y = y0; y < y1; ++y) {
+            uint8_t* row = c.pixels.data() + size_t(y) * stride;
+            for (int x = x0; x < x1; ++x) BlendBgra(row + size_t(x) * 4u, rgba);
+        }
+    }
+    MmsUiCanvasApiV1 CanvasApi(Instance& client) {
+        MmsUiCanvasApiV1 api{}; api.h = Header<MmsUiCanvasApiV1>(); api.context = &client;
+        api.create = [](void* p, const MmsUiCanvasDescV1* desc, MmsHandle* out) -> MmsResult {
+            return Boundary([&]() -> MmsResult {
+                auto& i = *static_cast<Instance*>(p); auto& host = *i.host;
+                if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                if (host.closing || i.stopping.load()) return MMS_E_NOT_READY;
+                if (!desc || !out || desc->h.size != sizeof(*desc) || desc->flags ||
+                    !desc->width || !desc->height || desc->width > kMaxCanvasDim || desc->height > kMaxCanvasDim ||
+                    (desc->dpi && (desc->dpi < 48u || desc->dpi > 960u))) return MMS_E_ARGUMENT;
+                if (desc->h.major != 1 || desc->h.minor != 0) return MMS_E_VERSION;
+                uint32_t count = 0; uint64_t bytes = 0;
+                for (const auto& [h, c] : host.uiCanvases) if (c->owner == &i) { ++count; bytes += c->pixels.size(); }
+                const uint64_t need = uint64_t(desc->width) * uint64_t(desc->height) * 4ull;
+                if (count >= kMaxCanvasesPerPlugin) return MMS_E_BUSY;
+                if (need > kMaxCanvasBytesPerPlugin || bytes > kMaxCanvasBytesPerPlugin - need) return MMS_E_MEMORY;
+                const MmsHandle handle = host.nextUiCanvas++;
+                auto canvas = std::make_shared<UiCanvas>();
+                canvas->owner = &i; canvas->handle = handle;
+                canvas->width = desc->width; canvas->height = desc->height;
+                canvas->dpi = desc->dpi ? desc->dpi : QuerySystemDpi();
+                canvas->pixels.assign(size_t(need), 0u);
+                host.uiCanvases.emplace(handle, std::move(canvas));
+                *out = handle;
+                return MMS_OK;
+            });
+        };
+        api.destroy = [](void* p, MmsHandle handle) -> MmsResult {
+            return Boundary([&]() -> MmsResult {
+                auto& i = *static_cast<Instance*>(p); auto& host = *i.host;
+                if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                auto it = host.uiCanvases.find(handle);
+                if (it == host.uiCanvases.end() || it->second->owner != &i) return MMS_E_NOT_FOUND;
+                if (it->second->activeLeases) return MMS_E_BUSY;
+                host.uiCanvases.erase(it);
+                return MMS_OK;
+            });
+        };
+        api.clear = [](void* p, MmsHandle handle, uint32_t rgba) -> MmsResult {
+            return Boundary([&]() -> MmsResult {
+                auto& i = *static_cast<Instance*>(p); auto& host = *i.host;
+                if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                auto it = host.uiCanvases.find(handle);
+                if (it == host.uiCanvases.end() || it->second->owner != &i) return MMS_E_NOT_FOUND;
+                auto& c = *it->second;
+                const uint8_t b = uint8_t((rgba >> 16) & 0xFFu), g = uint8_t((rgba >> 8) & 0xFFu),
+                    r = uint8_t(rgba & 0xFFu), a = uint8_t((rgba >> 24) & 0xFFu);
+                for (size_t off = 0; off < c.pixels.size(); off += 4u) {
+                    c.pixels[off] = b; c.pixels[off + 1] = g; c.pixels[off + 2] = r; c.pixels[off + 3] = a;
+                }
+                return MMS_OK;
+            });
+        };
+        api.fillRect = [](void* p, MmsHandle handle, const MmsUiCanvasRectV1* rect, uint32_t rgba) -> MmsResult {
+            return Boundary([&]() -> MmsResult {
+                auto& i = *static_cast<Instance*>(p); auto& host = *i.host;
+                if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                if (!rect || !std::isfinite(rect->x) || !std::isfinite(rect->y) || !std::isfinite(rect->width) ||
+                    !std::isfinite(rect->height) || rect->width < 0.0f || rect->height < 0.0f) return MMS_E_ARGUMENT;
+                auto it = host.uiCanvases.find(handle);
+                if (it == host.uiCanvases.end() || it->second->owner != &i) return MMS_E_NOT_FOUND;
+                FillCanvasRect(*it->second, *rect, rgba);
+                return MMS_OK;
+            });
+        };
+        api.strokeRect = [](void* p, MmsHandle handle, const MmsUiCanvasRectV1* rect, float thickness, uint32_t rgba) -> MmsResult {
+            return Boundary([&]() -> MmsResult {
+                auto& i = *static_cast<Instance*>(p); auto& host = *i.host;
+                if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                if (!rect || !std::isfinite(rect->x) || !std::isfinite(rect->y) || !std::isfinite(rect->width) ||
+                    !std::isfinite(rect->height) || rect->width < 0.0f || rect->height < 0.0f ||
+                    !std::isfinite(thickness) || thickness <= 0.0f) return MMS_E_ARGUMENT;
+                auto it = host.uiCanvases.find(handle);
+                if (it == host.uiCanvases.end() || it->second->owner != &i) return MMS_E_NOT_FOUND;
+                auto& c = *it->second;
+                const float t = (std::min)(thickness, (std::min)(rect->width, rect->height));
+                FillCanvasRect(c, {rect->x, rect->y, rect->width, t}, rgba);
+                if (rect->height > t) FillCanvasRect(c, {rect->x, rect->y + rect->height - t, rect->width, t}, rgba);
+                const float innerH = rect->height - 2.0f * t;
+                if (innerH > 0.0f) {
+                    FillCanvasRect(c, {rect->x, rect->y + t, t, innerH}, rgba);
+                    if (rect->width > t) FillCanvasRect(c, {rect->x + rect->width - t, rect->y + t, t, innerH}, rgba);
+                }
+                return MMS_OK;
+            });
+        };
+        api.drawLine = [](void* p, MmsHandle handle, float fx0, float fy0, float fx1, float fy1, uint32_t rgba) -> MmsResult {
+            return Boundary([&]() -> MmsResult {
+                auto& i = *static_cast<Instance*>(p); auto& host = *i.host;
+                if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                if (!std::isfinite(fx0) || !std::isfinite(fy0) || !std::isfinite(fx1) || !std::isfinite(fy1)) return MMS_E_ARGUMENT;
+                auto it = host.uiCanvases.find(handle);
+                if (it == host.uiCanvases.end() || it->second->owner != &i) return MMS_E_NOT_FOUND;
+                auto& c = *it->second;
+                int cx0, cy0, cx1, cy1;
+                EffectiveCanvasClip(c, cx0, cy0, cx1, cy1);
+                int x0 = int(std::lround(fx0)), y0 = int(std::lround(fy0));
+                const int x1 = int(std::lround(fx1)), y1 = int(std::lround(fy1));
+                const int dx = std::abs(x1 - x0), sx = x0 < x1 ? 1 : -1;
+                const int dy = -std::abs(y1 - y0), sy = y0 < y1 ? 1 : -1;
+                int err = dx + dy;
+                const size_t stride = size_t(c.width) * 4u;
+                for (int steps = 0; steps <= int(kMaxCanvasDim) * 4; ++steps) {
+                    if (x0 >= cx0 && x0 < cx1 && y0 >= cy0 && y0 < cy1) {
+                        BlendBgra(c.pixels.data() + size_t(y0) * stride + size_t(x0) * 4u, rgba);
+                    }
+                    if (x0 == x1 && y0 == y1) break;
+                    const int e2 = 2 * err;
+                    if (e2 >= dy) { err += dy; x0 += sx; }
+                    if (e2 <= dx) { err += dx; y0 += sy; }
+                }
+                return MMS_OK;
+            });
+        };
+        api.pushClip = [](void* p, MmsHandle handle, const MmsUiCanvasRectV1* rect) -> MmsResult {
+            return Boundary([&]() -> MmsResult {
+                auto& i = *static_cast<Instance*>(p); auto& host = *i.host;
+                if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                if (!rect || !std::isfinite(rect->x) || !std::isfinite(rect->y) || !std::isfinite(rect->width) ||
+                    !std::isfinite(rect->height) || rect->width < 0.0f || rect->height < 0.0f) return MMS_E_ARGUMENT;
+                auto it = host.uiCanvases.find(handle);
+                if (it == host.uiCanvases.end() || it->second->owner != &i) return MMS_E_NOT_FOUND;
+                if (it->second->clips.size() >= kMaxCanvasClipDepth) return MMS_E_BUSY;
+                it->second->clips.push_back(*rect);
+                return MMS_OK;
+            });
+        };
+        api.popClip = [](void* p, MmsHandle handle) -> MmsResult {
+            return Boundary([&]() -> MmsResult {
+                auto& i = *static_cast<Instance*>(p); auto& host = *i.host;
+                if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                auto it = host.uiCanvases.find(handle);
+                if (it == host.uiCanvases.end() || it->second->owner != &i) return MMS_E_NOT_FOUND;
+                if (it->second->clips.empty()) return MMS_E_STALE;
+                it->second->clips.pop_back();
+                return MMS_OK;
+            });
+        };
+        api.hitTestRect = [](void* p, MmsHandle handle, const MmsUiCanvasRectV1* rect, float x, float y, uint32_t* outHit) -> MmsResult {
+            return Boundary([&]() -> MmsResult {
+                auto& i = *static_cast<Instance*>(p); auto& host = *i.host;
+                if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                if (!rect || !outHit || !std::isfinite(rect->x) || !std::isfinite(rect->y) || !std::isfinite(rect->width) ||
+                    !std::isfinite(rect->height) || rect->width < 0.0f || rect->height < 0.0f ||
+                    !std::isfinite(x) || !std::isfinite(y)) return MMS_E_ARGUMENT;
+                auto it = host.uiCanvases.find(handle);
+                if (it == host.uiCanvases.end() || it->second->owner != &i) return MMS_E_NOT_FOUND;
+                int cx0, cy0, cx1, cy1;
+                EffectiveCanvasClip(*it->second, cx0, cy0, cx1, cy1);
+                const bool inRect = x >= rect->x && x < rect->x + rect->width && y >= rect->y && y < rect->y + rect->height;
+                const bool inClip = x >= float(cx0) && x < float(cx1) && y >= float(cy0) && y < float(cy1);
+                *outHit = (inRect && inClip) ? 1u : 0u;
+                return MMS_OK;
+            });
+        };
+        api.acquirePixels = [](void* p, MmsHandle handle, MmsUiCanvasPixelsV1* out) -> MmsResult {
+            return Boundary([&]() -> MmsResult {
+                auto& i = *static_cast<Instance*>(p); auto& host = *i.host;
+                if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                if (!out || out->h.size < sizeof(MmsUiCanvasPixelsV1)) return MMS_E_ARGUMENT;
+                if (out->h.major != 1 || out->h.minor != 0) return MMS_E_VERSION;
+                auto it = host.uiCanvases.find(handle);
+                if (it == host.uiCanvases.end() || it->second->owner != &i) return MMS_E_NOT_FOUND;
+                auto& c = *it->second;
+                const MmsHandle lease = host.nextCanvasLease++;
+                host.canvasLeases.emplace(lease, CanvasLease{&i, handle});
+                ++c.activeLeases;
+                *out = {Header<MmsUiCanvasPixelsV1>(), lease, c.pixels.data(), c.width, c.height, c.width * 4u, 0u};
+                return MMS_OK;
+            });
+        };
+        api.releasePixels = [](void* p, MmsHandle lease) -> MmsResult {
+            return Boundary([&]() -> MmsResult {
+                auto& i = *static_cast<Instance*>(p); auto& host = *i.host;
+                if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                auto lit = host.canvasLeases.find(lease);
+                if (lit == host.canvasLeases.end() || lit->second.owner != &i) return MMS_E_NOT_FOUND;
+                const MmsHandle canvasHandle = lit->second.canvas;
+                host.canvasLeases.erase(lit);
+                if (auto cit = host.uiCanvases.find(canvasHandle); cit != host.uiCanvases.end() && cit->second->activeLeases) {
+                    --cit->second->activeLeases;
+                }
+                return MMS_OK;
+            });
+        };
+        return api;
+    }
+    MmsAnimationTimeApiV1 AnimationTimeApi(Instance& client) {
+        MmsAnimationTimeApiV1 api{}; api.h = Header<MmsAnimationTimeApiV1>(); api.context = &client;
+        api.getTiming = [](void*, MmsAnimationTimingV1* out) -> MmsResult {
+            return Boundary([&]() -> MmsResult {
+                if (!out || out->h.size < sizeof(MmsAnimationTimingV1)) return MMS_E_ARGUMENT;
+                if (out->h.major != 1 || out->h.minor != 0) return MMS_E_VERSION;
+                *out = {Header<MmsAnimationTimingV1>(), 30u, 1u, 30u, 0u, frame_limits::minimum, frame_limits::maximum};
+                return MMS_OK;
+            });
+        };
+        api.frameToTime = [](void*, double frame, MmsTime* out) -> MmsResult {
+            return Boundary([&]() -> MmsResult {
+                if (!out || !std::isfinite(frame) || frame < double(frame_limits::minimum) || frame > double(frame_limits::maximum))
+                    return MMS_E_ARGUMENT;
+                constexpr uint64_t kSubScale = 1000ull;
+                constexpr uint64_t kBaseDen = 30ull * kSubScale;
+                const int64_t scaled = int64_t(std::llround(frame * double(kSubScale)));
+                const uint64_t absScaled = scaled < 0 ? uint64_t(-(scaled + 1)) + 1ull : uint64_t(scaled);
+                const uint64_t g = std::gcd(absScaled, kBaseDen);
+                *out = {scaled / int64_t(g), kBaseDen / g};
+                return MMS_OK;
+            });
+        };
+        api.timeToFrame = [](void*, MmsTime time, double* outFrame) -> MmsResult {
+            return Boundary([&]() -> MmsResult {
+                if (!outFrame || !time.denominator) return MMS_E_ARGUMENT;
+                const double frame = (double(time.numerator) * 30.0) / double(time.denominator);
+                if (!std::isfinite(frame)) return MMS_E_ARGUMENT;
+                *outFrame = frame;
+                return MMS_OK;
+            });
+        };
+        api.clampFrame = [](void*, int32_t frame, int32_t* outFrame) -> MmsResult {
+            return Boundary([&]() -> MmsResult {
+                if (!outFrame) return MMS_E_ARGUMENT;
+                *outFrame = (std::clamp)(frame, frame_limits::minimum, frame_limits::maximum);
+                return MMS_OK;
+            });
+        };
+        api.quantizeTime = [](void*, MmsTime time, uint32_t mode, MmsTime* out) -> MmsResult {
+            return Boundary([&]() -> MmsResult {
+                if (!out || !time.denominator || mode > MMS_TIME_QUANTIZE_CEIL) return MMS_E_ARGUMENT;
+                const double raw = (double(time.numerator) * 30.0) / double(time.denominator);
+                if (!std::isfinite(raw)) return MMS_E_ARGUMENT;
+                double q = mode == MMS_TIME_QUANTIZE_FLOOR ? std::floor(raw)
+                         : mode == MMS_TIME_QUANTIZE_CEIL ? std::ceil(raw)
+                         : std::round(raw);
+                q = (std::clamp)(q, double(frame_limits::minimum), double(frame_limits::maximum));
+                *out = {int64_t(q), 30ull};
                 return MMS_OK;
             });
         };
@@ -1565,6 +1935,18 @@ struct Manager::Impl {
         if (id == "mms.tasks") {
             if (closing || i.stopping.load()) return MMS_E_NOT_READY;
             return Table(major, minor, bytes, out, TaskApi(i));
+        }
+        if (id == "mms.ui.style") {
+            if (closing || i.stopping.load()) return MMS_E_NOT_READY;
+            return Table(major, minor, bytes, out, StyleApi(i));
+        }
+        if (id == "mms.ui.canvas") {
+            if (closing || i.stopping.load()) return MMS_E_NOT_READY;
+            return Table(major, minor, bytes, out, CanvasApi(i));
+        }
+        if (id == "mms.animation.time") {
+            if (closing || i.stopping.load()) return MMS_E_NOT_READY;
+            return Table(major, minor, bytes, out, AnimationTimeApi(i));
         }
         if (id == "mms.ui.refresh") {
             if (closing || i.stopping.load()) return MMS_E_NOT_READY;
@@ -2427,6 +2809,14 @@ struct Manager::Impl {
         { std::lock_guard<std::mutex> lock(mutex); for (auto& [id, task] : tasks) if (task->owner == &i) task->cancel = true; }
         for (auto it = eventSubs.begin(); it != eventSubs.end();) {
             if (it->second->owner == &i) { it->second->active = false; it = eventSubs.erase(it); }
+            else ++it;
+        }
+        for (auto it = canvasLeases.begin(); it != canvasLeases.end();) {
+            if (it->second.owner == &i) it = canvasLeases.erase(it);
+            else ++it;
+        }
+        for (auto it = uiCanvases.begin(); it != uiCanvases.end();) {
+            if (it->second->owner == &i) it = uiCanvases.erase(it);
             else ++it;
         }
         {

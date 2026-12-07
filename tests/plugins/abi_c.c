@@ -167,6 +167,9 @@ _Static_assert(sizeof(MmsUiRefreshApiV1) == 64, "refresh API");
 #include <mms/layout.h>
 #include <mms/events.h>
 #include <mms/tasks.h>
+#include <mms/ui_style.h>
+#include <mms/ui_canvas.h>
+#include <mms/animation_time.h>
 #include <mms/scene.h>
 #include <mms/storage.h>
 _Static_assert(sizeof(MmsSerializerV1) == 72 && offsetof(MmsSerializerV1, captureProject) == 56, "unified serializer 1.0");
@@ -257,6 +260,15 @@ _Static_assert(sizeof(MmsTaskCapabilitiesV1) == 32, "task capabilities");
 _Static_assert(sizeof(MmsTaskDescV1) == 64, "task desc");
 _Static_assert(sizeof(MmsTaskStateV1) == 40, "task state");
 _Static_assert(sizeof(MmsTaskApiV1) == 56, "task api");
+_Static_assert(sizeof(MmsUiStyleMetricsV1) == 40, "ui style metrics");
+_Static_assert(sizeof(MmsUiPaletteV1) == 48, "ui palette");
+_Static_assert(sizeof(MmsUiStyleApiV1) == 48, "ui style api");
+_Static_assert(sizeof(MmsUiCanvasDescV1) == 24, "ui canvas desc");
+_Static_assert(sizeof(MmsUiCanvasRectV1) == 16, "ui canvas rect");
+_Static_assert(sizeof(MmsUiCanvasPixelsV1) == 40, "ui canvas pixels");
+_Static_assert(sizeof(MmsUiCanvasApiV1) == 104, "ui canvas api");
+_Static_assert(sizeof(MmsAnimationTimingV1) == 32, "animation timing");
+_Static_assert(sizeof(MmsAnimationTimeApiV1) == 56, "animation time api");
 _Static_assert(sizeof(MmsUiLayoutSnapshotV1) == 56, "layout snapshot");
 _Static_assert(sizeof(MmsUiLayoutApiV1) == 72, "unified layout service");
 _Static_assert(offsetof(MmsHostV1, queryService) == 16, "service offset");
