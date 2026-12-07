@@ -1026,6 +1026,7 @@ void ToonReloadImportDeleteChain() {
     Check(f.Resolved() == before.shared[7], "261 resolves original shared Toon before 278"); const auto edited = f.Bytes();
     { MenuLoaders menu; menu.Run(f); } const Snapshot reloaded(f);
     Check(f.history.UndoCount() == 2 && f.Resolved() == reloaded.shared[7], "actual 278 follows 261 in the same journal");
+    f.UnchangedPosition();
     // This existing fixture supplies files and the private mesh parser only.
     // The parser and every texture use f's real device/renderer, never its
     // separate opaque-device app. Geometry-free object ownership is the same
@@ -1065,7 +1066,40 @@ void ToonReloadImportDeleteChain() {
         "the complete 261/278/import/delete roundtrip performs no file or texture reload");
     Check(f.history.History(false) == MMS_OK && f.history.History(false) == MMS_OK, "restore base model and park imported accessory before fixture teardown");
     import.reset(); retained.reset(); Check(f.history.Reset() == MMS_OK, "release complete chain before parser fixture lifetime ends"); f.history.Collect();
-    mdl::KeyPoolDestroy(f.app->AccessoryKeys(2)); f.app->AccessoryKeys(2) = nullptr; files.Empty(); f.UnchangedPosition();
+    mdl::KeyPoolDestroy(f.app->AccessoryKeys(2)); f.app->AccessoryKeys(2) = nullptr; files.Empty();
+    // Deleting the edited model above intentionally enters camera mode via
+    // EnterCameraModePanelFromTopology (553957b), re-evaluating camera/accessory
+    // tracks at the current frame while preserving the frame index and CWD.
+    wchar_t directory[32768]{};
+    Check(GetCurrentDirectoryW(32768, directory) && f.cwd == directory && f.app->CurrentFrame() == 137,
+        "261/278/import/delete chain never seeks or changes the working directory");
+}
+void OrdinaryTextureReload() {
+    Fixture f;
+    struct Runtime { ~Runtime() { plugins::Shutdown(); } } runtime;
+    Check(plugins::NativeHistory(f.app.get()) == nullptr, "ordinary texture reload starts without leaked runtime");
+    plugins::Initialize(f.app.get());
+    auto* history = plugins::NativeHistory(f.app.get());
+    Check(history != nullptr && plugins::BoundNativePoseHistory(f.app.get()) == nullptr,
+        "ordinary texture reload runs with unbound NativeHistory");
+    const Snapshot before(f);
+    auto change = f.Change();
+    Check(change != nullptr, "ordinary texture reload stages a history change");
+    std::unique_ptr<SharedHistory::NativeTransaction> token;
+    Check(history->PrepareNative(plugins::kTextureReloadHistoryLabel, std::move(change), token,
+        SharedHistory::NativeIntent::ExplicitCommit) == MMS_OK &&
+        history->CommitNative(std::move(token)) == MMS_OK,
+        "ordinary texture reload commits one scene history node");
+    const Snapshot after(f);
+    Check(history->UndoCount() == 1 && !history->RedoCount() &&
+        history->NextKind(false) == plugins::HistoryKind::Scene,
+        "ordinary texture reload records one Scene node");
+    CmdControl400(f.app.get(), f.app->MainWindow(), 400, BN_CLICKED);
+    Check(!history->UndoCount() && history->RedoCount() == 1, "ordinary 400 undo reverts texture reload");
+    before.Matches(f);
+    CmdControl400(f.app.get(), f.app->MainWindow(), 401, BN_CLICKED);
+    Check(history->UndoCount() == 1 && !history->RedoCount(), "ordinary 401 redo reapplies texture reload");
+    after.Matches(f);
 }
 } // namespace texture_reload_checks
 void NativeTextureReloadChecks() {
@@ -1079,5 +1113,6 @@ void NativeTextureReloadChecks() {
     std::puts("RUN native texture reload unbound/device validation"); texture_reload_checks::UnboundAndWrongDevice();
     std::puts("RUN native texture reload prefix and retained identity"); texture_reload_checks::UsedPrefixAndRetainedStaleness();
     std::puts("RUN native 261/278/import/delete chain"); texture_reload_checks::ToonReloadImportDeleteChain();
+    std::puts("RUN native texture reload ordinary startup"); texture_reload_checks::OrdinaryTextureReload();
 }
 #endif

@@ -161,14 +161,17 @@ struct NativeTextureReloadPlan::State final : HistoryChange, std::enable_shared_
     std::array<float, 30> beforeEdge{};
     std::vector<Slot> slots;
     bool prepared = false, taken = false, applied = false, published = false;
+    const bool ordinary;
     explicit State(MMDApp& value, TextureReloadLoaders functions)
-        : app(value), history(BoundNativePoseHistory(&value)), renderer(value.Renderer()),
-          device(Retain(renderer ? renderer->device : nullptr)), scene(value.SceneGeneration()),
-          initialBinding(BoundNativePoseGeneration(&value)), loaders(functions) {}
+        : app(value), history(BoundNativePoseHistory(&value) ? BoundNativePoseHistory(&value) : NativeHistory(&value)),
+          renderer(value.Renderer()), device(Retain(renderer ? renderer->device : nullptr)), scene(value.SceneGeneration()),
+          initialBinding(BoundNativePoseHistory(&value) ? BoundNativePoseGeneration(&value) : 0), loaders(functions),
+          ordinary(!BoundNativePoseHistory(&value) && history != nullptr) {}
     bool Source(bool forward, bool initial) const noexcept {
-        if (!Ready(app, true) || BoundNativePoseHistory(&app) != history || app.SceneGeneration() != scene || app.Renderer() != renderer ||
-            !renderer || renderer->device != device.get() || std::memcmp(app.ExeDir(), exeDirectory.data(), sizeof(exeDirectory)) ||
-            (initial && BoundNativePoseGeneration(&app) != initialBinding)) return false;
+        const bool sameHistory = ordinary ? (!BoundNativePoseHistory(&app) && NativeHistory(&app) == history)
+                                          : (BoundNativePoseHistory(&app) == history && (!initial || BoundNativePoseGeneration(&app) == initialBinding));
+        if (!Ready(app, true) || !sameHistory || app.SceneGeneration() != scene || app.Renderer() != renderer ||
+            !renderer || renderer->device != device.get() || std::memcmp(app.ExeDir(), exeDirectory.data(), sizeof(exeDirectory))) return false;
         if (initial && (!DirectoryCurrent(directory) ||
             (slots.size() < 10000 && renderer->resourcePool[slots.size()].heapBuffer))) return false;
         const auto& edge = forward ? beforeEdge : afterShared.edge;
@@ -338,14 +341,16 @@ bool TryReloadNativeTextures(MMDApp* app) noexcept {
         if (!Ready(*app, false) || g_Block != app) return MMS_E_BUSY;
         struct Active { bool& value; explicit Active(bool& v) : value(v) { value = true; } ~Active() { value = false; } } operation(active);
         WindowGuard windows(*app); NativeTextureReloadPlan plan; if (const auto r = plan.Begin(*app)) return r;
-        auto* history = BoundNativePoseHistory(app); std::shared_ptr<HistoryChange> change;
+        auto* bound = BoundNativePoseHistory(app);
+        auto* history = bound ? bound : NativeHistory(app);
+        std::shared_ptr<HistoryChange> change;
         {
             Authorization authorize(*app); bake::ScopedUiInputGate input;
             if (const auto r = plan.Take(change)) return r;
             if (!change) return MMS_OK;
             if (history) {
                 std::unique_ptr<SharedHistory::NativeTransaction> token;
-                if (const auto r = history->PrepareNative("Reload textures", change, token, SharedHistory::NativeIntent::ExplicitCommit)) return r;
+                if (const auto r = history->PrepareNative(kTextureReloadHistoryLabel, change, token, SharedHistory::NativeIntent::ExplicitCommit)) return r;
                 if (const auto r = history->CommitNative(std::move(token))) return r;
             } else {
                 std::unique_ptr<PreparedHistoryChange> candidate;

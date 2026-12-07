@@ -299,6 +299,31 @@ void CpuCollisionSteps() {
     }
     Check(height[1]>height[0]+.001f&&velocity[1]>velocity[0]+.01f,"the real enabled CPU floor supports the penetrating sphere while disabled floor allows it to fall");
 }
+void OrdinaryFloorHistory() {
+    Scene f;
+    struct Runtime { ~Runtime() { plugins::Shutdown(); } } runtime;
+    Check(plugins::NativeHistory(f.app.get()) == nullptr, "ordinary floor starts without leaked runtime");
+    plugins::Initialize(f.app.get());
+    auto* history = plugins::NativeHistory(f.app.get());
+    Check(history != nullptr && plugins::BoundNativePoseHistory(f.app.get()) == nullptr,
+        "ordinary floor runs with unbound NativeHistory");
+    f.Initial(1, Flags(true));
+    f.Menu();
+    Check(f.app->state.floorVisible == 0 && history->UndoCount() == 1 && !history->RedoCount() &&
+        history->NextKind(false) == plugins::HistoryKind::Scene && f.Echo(),
+        "ordinary floor toggle commits one scene history node");
+    CmdControl400(f.app.get(), f.app->MainWindow(), 400, BN_CLICKED);
+    Check(f.app->state.floorVisible == 1 && !history->UndoCount() && history->RedoCount() == 1 && f.Echo(),
+        "ordinary 400 undo restores floor collision");
+    CmdControl400(f.app.get(), f.app->MainWindow(), 401, BN_CLICKED);
+    Check(f.app->state.floorVisible == 0 && history->UndoCount() == 1 && !history->RedoCount() && f.Echo(),
+        "ordinary 401 redo disables floor collision");
+    f.app->PlaybackActive() = 1;
+    f.Menu();
+    f.app->PlaybackActive() = 0;
+    Check(f.app->state.floorVisible == 0 && history->UndoCount() == 1,
+        "ordinary playback blocks floor toggle without fallback");
+}
 }
 void NativeFloorHistoryChecks() {
     struct BulletAllocators {BulletAllocators(){btAlignedAllocSetCustom(HistoryAlloc,HistoryFree);btAlignedAllocSetCustomAligned(HistoryAlignedAlloc,HistoryAlignedFree);}
@@ -307,4 +332,5 @@ void NativeFloorHistoryChecks() {
     floor_history_checks::BudgetAndAllocationFailures();floor_history_checks::GatesAndOrdinaryPath();
     floor_history_checks::RootAndResourceIdentity();floor_history_checks::CandidatesAndNoAllocation();
     floor_history_checks::PendingAndMixedOrder();floor_history_checks::NotificationFailure();floor_history_checks::CpuCollisionSteps();
+    floor_history_checks::OrdinaryFloorHistory();
 }

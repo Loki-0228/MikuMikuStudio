@@ -341,6 +341,28 @@ void DialogTextWriteFailures() {
             "the prior name redo remains usable after the modal field write failed");
     }
 }
+void OrdinaryModelNames() {
+    Fixture f;
+    struct Runtime { ~Runtime() { plugins::Shutdown(); } } runtime;
+    Check(plugins::NativeHistory(f.app.get()) == nullptr, "ordinary model names starts without leaked runtime");
+    plugins::Initialize(f.app.get());
+    auto* history = plugins::NativeHistory(f.app.get());
+    Check(history != nullptr && plugins::BoundNativePoseHistory(f.app.get()) == nullptr,
+        "ordinary model names runs with unbound NativeHistory");
+    const auto before = f.Read();
+    ModalProbe probe(f);
+    probe.Run();
+    Check(probe.calls == 1 && history->UndoCount() == 1 && !history->RedoCount() &&
+        history->NextKind(false) == plugins::HistoryKind::Scene && !Same(f.Read(), before),
+        "ordinary model names menu commits one scene history node");
+    const auto after = f.Read();
+    CmdControl400(f.app.get(), f.app->MainWindow(), 400, BN_CLICKED);
+    Check(!history->UndoCount() && history->RedoCount() == 1 && Same(f.Read(), before),
+        "ordinary 400 undo restores original model names");
+    CmdControl400(f.app.get(), f.app->MainWindow(), 401, BN_CLICKED);
+    Check(history->UndoCount() == 1 && !history->RedoCount() && Same(f.Read(), after),
+        "ordinary 401 redo reapplies edited model names");
+}
 }
 void NativeModelNamesChecks() {
     std::printf("RUN model names roundtrip\n");
@@ -357,4 +379,6 @@ void NativeModelNamesChecks() {
     model_names_checks::ActualMenu();
     std::printf("RUN model names dialog text failures\n");
     model_names_checks::DialogTextWriteFailures();
+    std::printf("RUN model names ordinary startup\n");
+    model_names_checks::OrdinaryModelNames();
 }

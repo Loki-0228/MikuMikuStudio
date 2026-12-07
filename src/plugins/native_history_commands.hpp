@@ -59,6 +59,11 @@ inline constexpr NativeHistoryAction kPhysicsKeyToggleHistoryLabel{"Change physi
 inline constexpr NativeHistoryAction kCameraMultiplyHistoryLabel{"Multiply camera keyframes", HistoryKind::GlobalKeys};
 inline constexpr NativeHistoryAction kAudioImportHistoryLabel{"Import audio", HistoryKind::Scene};
 inline constexpr NativeHistoryAction kAudioRemoveHistoryLabel{"Remove audio", HistoryKind::Scene};
+inline constexpr NativeHistoryAction kFloorHistoryLabel{"Floor collision", HistoryKind::Scene};
+inline constexpr NativeHistoryAction kModelNamesHistoryLabel{"Model English names", HistoryKind::Scene};
+inline constexpr NativeHistoryAction kModelToonHistoryLabel{"Model Toon filenames", HistoryKind::Scene};
+inline constexpr NativeHistoryAction kTextureReloadHistoryLabel{"Reload textures", HistoryKind::Scene};
+inline constexpr NativeHistoryAction kCenterOffsetHistoryLabel{"Offset model root keys", HistoryKind::ModelKeys};
 MmsResult CheckOrdinarySharedTraversal(MMDApp&, const SharedHistory&, bool redo) noexcept;
 MmsResult ReserveOrdinaryPluginHistory(MMDApp&, SharedHistory&, std::shared_ptr<const EditRecord>,
     std::unique_ptr<EditPublication>&) noexcept;

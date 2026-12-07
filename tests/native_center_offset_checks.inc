@@ -270,6 +270,33 @@ void ParentDependencies() {
     fixture.first.bones[1].parent = -1;
     Check(!candidate->IsCurrent(), "prepared parent proxy rechecks even an unedited child's dependency before publication");
 }
+void OrdinaryCenterOffset() {
+    Fixture f;
+    struct Runtime { ~Runtime() { plugins::Shutdown(); } } runtime;
+    Check(plugins::NativeHistory(f.app.get()) == nullptr, "ordinary center offset starts without leaked runtime");
+    plugins::Initialize(f.app.get());
+    auto* history = plugins::NativeHistory(f.app.get());
+    Check(history != nullptr && plugins::BoundNativePoseHistory(f.app.get()) == nullptr,
+        "ordinary center offset runs with unbound NativeHistory");
+    f.app->CameraMode() = 0;
+    f.app->SelectedModelSlot() = 0;
+    const float beforeX = f.first.m->boneKeys[0].position[0];
+    plugins::CenterOffsetEdit edit;
+    Check(edit.Begin(*f.app, *history) == MMS_OK && edit.Apply({2.5f, 0.0f, 0.0f}) == MMS_OK,
+        "ordinary center offset commits through NativeHistory");
+    Check(history->UndoCount() == 1 && !history->RedoCount() &&
+        history->NextKind(false) == plugins::HistoryKind::ModelKeys &&
+        f.first.m->boneKeys[0].position[0] == beforeX + 2.5f,
+        "ordinary center offset updates root key and records one model-keys node");
+    CmdControl400(f.app.get(), f.app->MainWindow(), 400, BN_CLICKED);
+    Check(!history->UndoCount() && history->RedoCount() == 1 &&
+        f.first.m->boneKeys[0].position[0] == beforeX,
+        "ordinary 400 undo restores root key");
+    CmdControl400(f.app.get(), f.app->MainWindow(), 401, BN_CLICKED);
+    Check(history->UndoCount() == 1 && !history->RedoCount() &&
+        f.first.m->boneKeys[0].position[0] == beforeX + 2.5f,
+        "ordinary 401 redo reapplies center offset");
+}
 }
 void NativeCenterOffsetChecks() {
     std::puts("RUN center offset native arithmetic and common history"); center_offset_checks::ParityAndHistory();
@@ -278,4 +305,5 @@ void NativeCenterOffsetChecks() {
     std::puts("RUN center offset post-modal stale inputs"); center_offset_checks::StaleInput();
     std::puts("RUN center offset allocation and plugin interleave"); center_offset_checks::FailuresAndPluginOrder();
     std::puts("RUN center offset planned and prepared parent dependencies"); center_offset_checks::ParentDependencies();
+    std::puts("RUN center offset ordinary startup"); center_offset_checks::OrdinaryCenterOffset();
 }

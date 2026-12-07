@@ -400,6 +400,28 @@ void ActualMenu() {
         Check(probe.response==IDCANCEL&&probe.rejections==1&&f.Bytes()==before&&!f.history.UndoCount(),"failed real EDIT WM_GETTEXT cancels rather than accepting a partial Toon snapshot");
     }
 }
+void OrdinaryModelToon() {
+    Fixture f(true);
+    struct Runtime { ~Runtime() { plugins::Shutdown(); } } runtime;
+    Check(plugins::NativeHistory(f.app.get()) == nullptr, "ordinary model Toon starts without leaked runtime");
+    plugins::Initialize(f.app.get());
+    auto* history = plugins::NativeHistory(f.app.get());
+    Check(history != nullptr && plugins::BoundNativePoseHistory(f.app.get()) == nullptr,
+        "ordinary model Toon runs with unbound NativeHistory");
+    const auto before = f.Bytes();
+    ModalProbe probe(f);
+    probe.accept = true;
+    probe.Run();
+    Check(probe.calls == 1 && history->UndoCount() == 1 && !history->RedoCount() &&
+        history->NextKind(false) == plugins::HistoryKind::Scene && f.Resolved() == f.app->ToonTexture(7),
+        "ordinary model Toon menu commits one scene history node");
+    CmdControl400(f.app.get(), f.app->MainWindow(), 400, BN_CLICKED);
+    Check(!history->UndoCount() && history->RedoCount() == 1 && f.Bytes() == before,
+        "ordinary 400 undo restores original model Toon filenames");
+    CmdControl400(f.app.get(), f.app->MainWindow(), 401, BN_CLICKED);
+    Check(history->UndoCount() == 1 && !history->RedoCount() && f.Resolved() == f.app->ToonTexture(7),
+        "ordinary 401 redo reapplies edited model Toon filenames");
+}
 }
 void NativeModelToonChecks() {
     std::puts("RUN model Toon roundtrip");model_toon_checks::RoundTrip();
@@ -409,4 +431,5 @@ void NativeModelToonChecks() {
     std::puts("RUN model Toon stale/budget/allocation");model_toon_checks::StaleAndBudget();
     std::puts("RUN model Toon cross-model/plugin/object");model_toon_checks::Interleaved();
     std::puts("RUN model Toon actual native menu");model_toon_checks::ActualMenu();
+    std::puts("RUN model Toon ordinary startup");model_toon_checks::OrdinaryModelToon();
 }

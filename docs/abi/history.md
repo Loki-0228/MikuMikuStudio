@@ -8,6 +8,10 @@
 
 ## 当前推进范围
 
+### EDIT-01 · I7 普通启动地面碰撞、模型英文名、Toon 列表、贴图重载与中心偏移迁移（2026-12-07，通过）
+
+已完成普通启动地面物理碰撞开关（`PlanFloor` / `ApplyBoundFloor` / `TryToggleBoundFloor`，`HistoryKind::Scene`）、模型英文名编辑器（`NativeModelNamesPlan` / `TryEditBoundModelNames`，`HistoryKind::Scene`）、模型 Toon 文件名编辑器 `261`（`NativeModelToonPlan` / `TryEditBoundModelToon`，`HistoryKind::Scene`）、贴图重载 `278`（`NativeTextureReloadPlan` / `TryReloadNativeTextures`，`HistoryKind::Scene`）及模型中心偏移 `243`（`CenterOffsetEdit` / `TryEditBoundCenterOffset`，`HistoryKind::ModelKeys`，含 `GuardOrdinaryTimelineChange` 与 `DiscardOrdinaryTimelineRedo`）向共同历史的迁移；并同步适配 `ToonReloadImportDeleteChain` 对 `553957b` 删除编辑模型后切回相机视图的预期断言。x64 Release 增量构建 `native_edit_history_tests` 与 `MikuMikuStudio` 零错误通过；SDK 头文件零变动；5 组定向回归（`--floor-only` 1,440、`--model-names-only` 9,808、`--model-toon-only` 11,321、`--texture-reload-only` 16,622、`--center-offset-only` 602）共 **39,793 项检查全部通过**。[I7 总收据](../../build/edit01-card-i7-20261207/verification.json)
+
 ### EDIT-01 · I6 普通启动模型轮廓色、物理开关标记、相机倍增与背景音频迁移（2026-12-07，通过）
 
 已完成普通启动模型轮廓线颜色 `286`（`NativeModelOutlineColorPlan` / `TryEditBoundModelOutlineColor`，`HistoryKind::Scene`）、物理开关关键帧标记（`TryApplyBoundPhysicsKeyToggle`，`HistoryKind::ModelKeys`）、相机关键帧倍增对话框 `242`（`NativeCameraMultiplyPlan` + `command_file_menu.cpp`，`HistoryKind::GlobalKeys`）及背景音频导入/选择/清除（`NativeAudioPlan` / `TryLoadBoundAudio` / `TryPickBoundAudio` / `TryClearBoundAudio`，`HistoryKind::Scene`）向共同历史的迁移，并在普通 `400/401` 回放中补齐 `HistoryKind::GlobalKeys` 的 `RefreshBoundGlobalReadout` 刷新与 `HistoryKind::Scene` 的 `RefreshBoundAudioUi` 刷新；同时在 `native_object_commands.cpp` 与 `ui_windowsize.cpp` 补齐无渲染器单测环境下的 `Renderer()` / `PanelDC()` 空指针保护。x64 Release 增量构建 `native_edit_history_tests` 与 `MikuMikuStudio` 零错误通过；SDK 头文件零变动；4 组定向回归（`--model-outline-color-only` 4,252 含真实 GPU 蒙皮、`--physics-toggle-only` 7,563、`--camera-multiply-only` 3,934、`--audio-history-only` 397）共 **16,146 项检查全部通过**。[I6 总收据](../../build/edit01-card-i6-20261207/verification.json)

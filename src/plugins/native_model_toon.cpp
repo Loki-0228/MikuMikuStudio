@@ -1,5 +1,6 @@
 #include "native_model_toon.hpp"
 #if !MMD_ORIGINAL_PROFILE
+#include "history_runtime.hpp"
 #include "native_history_commands.hpp"
 #include "native_object_commands.hpp"
 #include "native_pose_scope.hpp"
@@ -118,11 +119,14 @@ struct NativeModelToonPlan::State final : HistoryChange, std::enable_shared_from
     std::unique_ptr<import_texture_cache::Publication> cachePublication;
     std::uint64_t serial = 1, retainedBytes = 0;
     bool staged = false, finished = false, applied = false, published = false;
-    State(MMDApp& a, SharedHistory& h, unsigned s, std::uint64_t rev)
+    const bool ordinary;
+    State(MMDApp& a, SharedHistory& h, unsigned s, std::uint64_t rev, bool ord)
         : app(a), history(&h), slot(s), object(a.ModelSlot(s)), initial(SceneObjectIdentity(object)),
-          binding(BoundNativePoseGeneration(&a)), scene(a.SceneGeneration()), revision(rev) {}
+          binding(ord ? 0 : BoundNativePoseGeneration(&a)), scene(a.SceneGeneration()), revision(rev), ordinary(ord) {}
     bool Source(bool forward, bool first) const noexcept {
-        if (BoundNativePoseHistory(&app) != history || app.SceneGeneration() != scene || app.ModelSlot(slot) != object ||
+        const bool sameHistory = ordinary ? (!BoundNativePoseHistory(&app) && NativeHistory(&app) == history)
+                                          : (BoundNativePoseHistory(&app) == history && (!first || BoundNativePoseGeneration(&app) == binding));
+        if (!sameHistory || app.SceneGeneration() != scene || app.ModelSlot(slot) != object ||
             !owner || !owner->Present() || !SceneObjectPresent(object, initial.id) ||
             (first && (BoundNativePoseGeneration(&app) != binding || SceneObjectIdentity(object).generation != initial.generation)) ||
             app.Renderer() != renderer || !renderer || renderer->device != device ||
@@ -238,12 +242,14 @@ struct NativeModelToonPlan::State final : HistoryChange, std::enable_shared_from
 MmsResult NativeModelToonPlan::Begin(MMDApp& app, unsigned slot, import_texture_cache::TextureLoader loader) noexcept {
     if (state_) return MMS_E_BUSY;
     return Boundary([&]() -> MmsResult {
-        auto* history = BoundNativePoseHistory(&app); if (!history) return MMS_E_NOT_READY;
+        auto* bound = BoundNativePoseHistory(&app);
+        auto* history = bound ? bound : NativeHistory(&app);
+        if (!history) return MMS_E_NOT_READY;
         if (slot >= kModelSlotCount || !app.ModelSlot(slot)) return MMS_E_ARGUMENT;
         if (!Ready(app, false)) return MMS_E_BUSY;
         if (const auto r = history->CheckNativeEdit()) return r;
         std::uint64_t revision = 0; if (const auto r = history->Revision(revision)) return r;
-        auto s = std::make_shared<State>(app, *history, slot, revision);
+        auto s = std::make_shared<State>(app, *history, slot, revision, !bound);
         s->owner = RetainSceneObject(app, MMS_OBJECT_MODEL, slot);
         s->renderer = app.Renderer(); if (!s->renderer || !s->renderer->device) return MMS_E_NOT_READY;
         s->device = s->renderer->device;
@@ -380,7 +386,10 @@ struct Dialog {
 };
 }
 bool TryEditBoundModelToon(MMDApp* app, void* ownerWindow) noexcept {
-    if (!app) return false; auto* history = BoundNativePoseHistory(app); if (!history) return false;
+    if (!app) return false;
+    auto* bound = BoundNativePoseHistory(app);
+    auto* history = bound ? bound : NativeHistory(app);
+    if (!history) return false;
     static thread_local bool active = false; if (active) return true;
     const auto result = Boundary([&]() -> MmsResult {
         if (app->CameraMode() || g_Block != app) return MMS_E_NOT_READY;
@@ -401,7 +410,7 @@ bool TryEditBoundModelToon(MMDApp* app, void* ownerWindow) noexcept {
             struct PublishScope { const MMDApp* before; explicit PublishScope(MMDApp* a) : before(publication) { publication = a; } ~PublishScope() { publication = before; } } authorized(app);
             bake::ScopedUiInputGate gate;
             std::unique_ptr<SharedHistory::NativeTransaction> transaction;
-            if (const auto r = history->PrepareNative("Model Toon filenames", std::move(change), transaction, SharedHistory::NativeIntent::ExplicitCommit)) return r;
+            if (const auto r = history->PrepareNative(kModelToonHistoryLabel, std::move(change), transaction, SharedHistory::NativeIntent::ExplicitCommit)) return r;
             if (const auto r = history->CommitNative(std::move(transaction))) return r;
         }
         PublishBoundPoseEdit(*app, *history, false);

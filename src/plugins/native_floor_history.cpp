@@ -1,5 +1,7 @@
 #include "native_floor_history.hpp"
 #if !MMD_ORIGINAL_PROFILE
+#include "history_runtime.hpp"
+#include "native_history_commands.hpp"
 #include "native_object_commands.hpp"
 #include "native_pose_scope.hpp"
 #include "mikumikustudio/autosave.hpp"
@@ -57,19 +59,21 @@ struct FloorChange final : HistoryChange, std::enable_shared_from_this<FloorChan
     const int beforeFlags, afterFlags;
     std::uint64_t initialRevision = 0, serial = 1;
     bool applied = false, published = false;
-    FloorChange(MMDApp& a, SharedHistory& h, DynamicsWorld& w, history_physics::Broadphase& sweep, bool enabled)
+    const bool ordinary;
+    FloorChange(MMDApp& a, SharedHistory& h, DynamicsWorld& w, history_physics::Broadphase& sweep, bool enabled, bool ord)
         : app(a), history(h), sceneGeneration(a.SceneGeneration()), pool(mdl::KeyPoolIdentity(a.CameraKeys())),
-          initialBinding(BoundNativePoseGeneration(&a)), physics(a.Physics()), world(&w), ground(physics->groundBody),
+          initialBinding(ord ? 0 : BoundNativePoseGeneration(&a)), physics(a.Physics()), world(&w), ground(physics->groundBody),
           broadphase(&sweep), dispatcher(w.getDispatcher()), proxy(ground->getBroadphaseHandle()),
           proxyId(proxy->m_uniqueId), rayProxy(history_physics::Broadphase::RayProxy(proxy)), rayId(rayProxy->m_uniqueId),
           shape(ground->getCollisionShape()), motion(ground->getMotionState()),
           group(proxy->m_collisionFilterGroup), mask(proxy->m_collisionFilterMask), before(a.state.floorVisible),
           after((before != 0) == enabled ? before : static_cast<unsigned char>(enabled ? 1 : 0)),
-          beforeFlags(ground->getCollisionFlags()), afterFlags(EnabledFlags(enabled)) {}
+          beforeFlags(ground->getCollisionFlags()), afterFlags(EnabledFlags(enabled)), ordinary(ord) {}
     bool Structure(bool initial) const noexcept {
-        if (BoundNativePoseHistory(&app) != &history || app.SceneGeneration() != sceneGeneration ||
-            !pool || mdl::KeyPoolIdentity(app.CameraKeys()) != pool || app.Physics() != physics ||
-            (initial && BoundNativePoseGeneration(&app) != initialBinding)) return false;
+        const bool sameHistory = ordinary ? (!BoundNativePoseHistory(&app) && NativeHistory(&app) == &history)
+                                          : (BoundNativePoseHistory(&app) == &history && (!initial || BoundNativePoseGeneration(&app) == initialBinding));
+        if (!sameHistory || app.SceneGeneration() != sceneGeneration ||
+            !pool || mdl::KeyPoolIdentity(app.CameraKeys()) != pool || app.Physics() != physics) return false;
         if (physics->world != world || physics->groundBody != ground || world->getBroadphase() != broadphase ||
             world->getDispatcher() != dispatcher || !Member(*world, ground)) return false;
         // Only the current, still-member object can be read beyond this point.
@@ -151,7 +155,9 @@ struct FloorChange final : HistoryChange, std::enable_shared_from_this<FloorChan
 }
 MmsResult PlanFloor(MMDApp& app, bool enabled, std::shared_ptr<HistoryChange>& out) noexcept {
     out.reset(); return Boundary([&]() -> MmsResult {
-        auto* history = BoundNativePoseHistory(&app); if (!history) return MMS_E_NOT_READY;
+        auto* bound = BoundNativePoseHistory(&app);
+        auto* history = bound ? bound : NativeHistory(&app);
+        if (!history) return MMS_E_NOT_READY;
         if (auto r = history->CheckNativeNavigation()) return r;
         if (auto r = history->CheckNativeEdit()) return r;
         if (!Ready(app, false)) return MMS_E_BUSY;
@@ -165,7 +171,7 @@ MmsResult PlanFloor(MMDApp& app, bool enabled, std::shared_ptr<HistoryChange>& o
         if (!proxy || proxy->m_clientObject != ground || !ground->getCollisionShape() || ground->getInvMass() != 0) return MMS_E_NOT_READY;
         const auto* ray = history_physics::Broadphase::RayProxy(ground->getBroadphaseHandle());
         if (!ray || ray->m_clientObject != ground) return MMS_E_NOT_READY;
-        auto change = std::make_shared<FloorChange>(app, *history, *world, *sweep, enabled);
+        auto change = std::make_shared<FloorChange>(app, *history, *world, *sweep, enabled, !bound);
         if (auto r = history->Revision(change->initialRevision)) return r;
         if (!change->InitialCurrent()) return MMS_E_STALE;
         if (change->before == change->after && change->beforeFlags == change->afterFlags) return MMS_OK;
@@ -178,11 +184,14 @@ void RefreshBoundFloorReadout(MMDApp& app) noexcept {
 }
 MmsResult ApplyBoundFloor(MMDApp& app, bool enabled, bool& changed) noexcept {
     changed = false; return Boundary([&]() -> MmsResult {
-        auto* history = BoundNativePoseHistory(&app); if (!history) return MMS_E_NOT_READY;
+        auto* bound = BoundNativePoseHistory(&app);
+        auto* history = bound ? bound : NativeHistory(&app);
+        if (!history) return MMS_E_NOT_READY;
         std::shared_ptr<HistoryChange> change; if (auto r = PlanFloor(app, enabled, change)) return r;
         if (!change) return MMS_OK;
         std::unique_ptr<SharedHistory::NativeTransaction> transaction;
-        if (auto r = history->PrepareNative("Floor collision", std::move(change), transaction, SharedHistory::NativeIntent::Adjustment)) return r;
+        const auto intent = bound ? SharedHistory::NativeIntent::Adjustment : SharedHistory::NativeIntent::ExplicitCommit;
+        if (auto r = history->PrepareNative(kFloorHistoryLabel, std::move(change), transaction, intent)) return r;
         if (auto r = history->CommitNative(std::move(transaction))) return r;
         changed = true;
         // Notifications are outside the publication. Their failure cannot
@@ -201,7 +210,7 @@ MmsResult ApplyBoundFloor(MMDApp& app, bool enabled, bool& changed) noexcept {
     });
 }
 bool TryToggleBoundFloor(MMDApp* app) noexcept {
-    if (!app || !BoundNativePoseHistory(app)) return false;
+    if (!app || (!BoundNativePoseHistory(app) && !NativeHistory(app))) return false;
     bool changed = false; ApplyBoundFloor(*app, app->state.floorVisible == 0, changed);
     if (!changed) RefreshBoundFloorReadout(*app);
     return true;

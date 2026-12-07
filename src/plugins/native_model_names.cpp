@@ -1,5 +1,6 @@
 #include "native_model_names.hpp"
 #if !MMD_ORIGINAL_PROFILE
+#include "history_runtime.hpp"
 #include "native_history_commands.hpp"
 #include "native_object_commands.hpp"
 #include "native_pose_scope.hpp"
@@ -191,11 +192,14 @@ struct NativeModelNamesPlan::State final : HistoryChange, std::enable_shared_fro
     Snapshot before, after;
     std::uint64_t serial = 1, fixedBytes = 0, initialBookkeeping = 0;
     bool staged = false, applied = false, published = false;
-    State(MMDApp& a, SharedHistory& h, unsigned s, std::uint64_t r)
+    const bool ordinary;
+    State(MMDApp& a, SharedHistory& h, unsigned s, std::uint64_t r, bool ord)
         : app(a), history(&h), slot(s), object(a.ModelSlot(s)), initial(SceneObjectIdentity(object)),
-          binding(BoundNativePoseGeneration(&a)), scene(a.SceneGeneration()), revision(r) {}
+          binding(ord ? 0 : BoundNativePoseGeneration(&a)), scene(a.SceneGeneration()), revision(r), ordinary(ord) {}
     bool Source(bool forward, bool first) const noexcept {
-        if (BoundNativePoseHistory(&app) != history || app.SceneGeneration() != scene || app.ModelSlot(slot) != object ||
+        const bool sameHistory = ordinary ? (!BoundNativePoseHistory(&app) && NativeHistory(&app) == history)
+                                          : (BoundNativePoseHistory(&app) == history && (!first || BoundNativePoseGeneration(&app) == binding));
+        if (!sameHistory || app.SceneGeneration() != scene || app.ModelSlot(slot) != object ||
             !owner->Present() || !SceneObjectPresent(object, initial.id) ||
             (first && (BoundNativePoseGeneration(&app) != binding || SceneObjectIdentity(object).generation != initial.generation))) return false;
         const auto& m = *mdl::Mdl(object); const auto& s = forward ? before : after;
@@ -341,12 +345,14 @@ struct NativeModelNamesPlan::State final : HistoryChange, std::enable_shared_fro
 MmsResult NativeModelNamesPlan::Begin(MMDApp& a, unsigned slot) noexcept {
     if (state_) return MMS_E_BUSY;
     return Boundary([&]() -> MmsResult {
-        auto* history = BoundNativePoseHistory(&a); if (!history) return MMS_E_NOT_READY;
+        auto* bound = BoundNativePoseHistory(&a);
+        auto* history = bound ? bound : NativeHistory(&a);
+        if (!history) return MMS_E_NOT_READY;
         if (slot >= kModelSlotCount || !a.ModelSlot(slot)) return MMS_E_ARGUMENT;
         if (!Ready(a, false)) return MMS_E_BUSY;
         if (auto r = history->CheckNativeEdit()) return r;
         std::uint64_t revision = 0; if (auto r = history->Revision(revision)) return r;
-        auto s = std::make_shared<State>(a, *history, slot, revision);
+        auto s = std::make_shared<State>(a, *history, slot, revision, !bound);
         s->owner = RetainSceneObject(a, MMS_OBJECT_MODEL, slot);
         auto& m = *mdl::Mdl(s->object); s->bones = m.boneTable; s->morphs = m.morphs;
         s->groups = mdl::DisplayGroups(s->object); s->boneRows = static_cast<mdl::FrameGroup*>(m.rbGroups); s->facialRows = m.displayFrames;
@@ -556,7 +562,10 @@ struct Dialog {
 };
 }
 bool TryEditBoundModelNames(MMDApp* app, void* ownerWindow) noexcept {
-    if (!app) return false; auto* history = BoundNativePoseHistory(app); if (!history) return false;
+    if (!app) return false;
+    auto* bound = BoundNativePoseHistory(app);
+    auto* history = bound ? bound : NativeHistory(app);
+    if (!history) return false;
     static thread_local bool active = false; if (active) return true;
     const auto result = Boundary([&]() -> MmsResult {
         if (app->CameraMode() || g_Block != app) return MMS_E_NOT_READY;
@@ -580,7 +589,7 @@ bool TryEditBoundModelNames(MMDApp* app, void* ownerWindow) noexcept {
             struct PublishScope { const MMDApp* before; PublishScope(MMDApp* a) : before(publication) { publication = a; } ~PublishScope() { publication = before; } } authorized(app);
             bake::ScopedUiInputGate gate;
             std::unique_ptr<SharedHistory::NativeTransaction> transaction;
-            if (auto r = history->PrepareNative("Model English names", std::move(change), transaction, SharedHistory::NativeIntent::ExplicitCommit)) return r;
+            if (auto r = history->PrepareNative(kModelNamesHistoryLabel, std::move(change), transaction, SharedHistory::NativeIntent::ExplicitCommit)) return r;
             if (auto r = history->CommitNative(std::move(transaction))) return r;
         }
         PublishBoundPoseEdit(*app, *history, false);

@@ -1,5 +1,6 @@
 #include "native_center_offset.hpp"
 #if !MMD_ORIGINAL_PROFILE
+#include "history_runtime.hpp"
 #include "native_bone_registration.hpp"
 #include "native_history_commands.hpp"
 #include "native_pose_scope.hpp"
@@ -123,12 +124,13 @@ struct CenterOffsetEdit::Impl {
     std::vector<mdl::BoneKey> keys;
     bone_scale::AuthoringState scale;
     std::unique_ptr<bone_curve::AuthoringState> curves;
-    Impl(MMDApp& a, SharedHistory& h)
-        : app(a), history(&h), binding(BoundNativePoseGeneration(&a)), slot(a.SelectedModelSlot()),
+    const bool ordinary;
+    Impl(MMDApp& a, SharedHistory& h, bool ord)
+        : app(a), history(&h), binding(ord ? 0 : BoundNativePoseGeneration(&a)), slot(a.SelectedModelSlot()),
           model(a.ModelSlot(slot)), bones(mdl::Mdl(model)->boneTable), count(mdl::Mdl(model)->boneCount),
           lifetime(RetainSceneObject(a, MMS_OBJECT_MODEL, slot)), frame(a.CurrentFrame()),
           poolIdentity(mdl::BoneKeyPoolIdentity(mdl::Mdl(model)->boneKeys)),
-          scale(bone_scale::AuthoringState::Capture(model)), curves(bone_curve::AuthoringState::Capture(model)) {
+          scale(bone_scale::AuthoringState::Capture(model)), curves(bone_curve::AuthoringState::Capture(model)), ordinary(ord) {
         const auto& record = *mdl::Mdl(model);
         if (!bones || !count || !record.bonePhysicsState || !poolIdentity ||
             count > mdl::BoneKeyCapacity(record.boneKeys)) throw std::invalid_argument("center offset source");
@@ -136,10 +138,14 @@ struct CenterOffsetEdit::Impl {
         for (unsigned bone = 0; bone < count; ++bone) parents.push_back(bones[bone].parent);
         keys.assign(record.boneKeys, record.boneKeys + mdl::BoneKeyCapacity(record.boneKeys));
     }
+    bool HistoryMatches() const noexcept {
+        return ordinary ? (!BoundNativePoseHistory(&app) && NativeHistory(&app) == history)
+                        : (BoundNativePoseHistory(&app) == history && BoundNativePoseGeneration(&app) == binding);
+    }
     bool Current() const {
         // Compare the binding before calling the borrowed history pointer. A
         // modal loop may have destroyed it and installed a replacement journal.
-        if (BoundNativePoseHistory(&app) != history || BoundNativePoseGeneration(&app) != binding ||
+        if (!HistoryMatches() ||
             !Ready(app) || app.SelectedModelSlot() != slot || app.ModelSlot(slot) != model ||
             app.CurrentFrame() != frame || !lifetime->Present() || !SceneObjectPresent(model, lifetime->Id())) return false;
         const auto& record = *mdl::Mdl(model);
@@ -157,14 +163,16 @@ CenterOffsetEdit::CenterOffsetEdit() = default;
 CenterOffsetEdit::~CenterOffsetEdit() = default;
 MmsResult CenterOffsetEdit::Begin(MMDApp& app, SharedHistory& history) noexcept {
     if (impl_) return MMS_E_BUSY;
-    if (BoundNativePoseHistory(&app) != &history || !Ready(app)) return MMS_E_NOT_READY;
+    auto* bound = BoundNativePoseHistory(&app);
+    const bool ordinary = !bound && NativeHistory(&app) == &history;
+    if ((!ordinary && bound != &history) || !Ready(app)) return MMS_E_NOT_READY;
     if (auto result = history.CheckNativeNavigation()) return result;
     if (auto result = history.CheckNativeEdit()) return result;
     const auto& record = *mdl::Mdl(app.SelectedModel());
     if (!record.boneTable || !record.boneCount || !record.bonePhysicsState ||
         !mdl::BoneKeyPoolIdentity(record.boneKeys) || record.boneCount > mdl::BoneKeyCapacity(record.boneKeys)) return MMS_E_NOT_READY;
     return Boundary([&]() -> MmsResult {
-        auto next = std::make_unique<Impl>(app, history);
+        auto next = std::make_unique<Impl>(app, history, ordinary);
         if (auto result = history.Revision(next->revision)) return result;
         if (!next->Current()) return MMS_E_STALE;
         impl_ = std::move(next); return MMS_OK;
@@ -174,8 +182,7 @@ MmsResult CenterOffsetEdit::Apply(const std::array<float, 3>& offset) noexcept {
     if (!impl_) return MMS_E_NOT_READY;
     auto session = std::move(impl_);
     return Boundary([&]() -> MmsResult {
-        if (BoundNativePoseHistory(&session->app) != session->history ||
-            BoundNativePoseGeneration(&session->app) != session->binding) return MMS_E_STALE;
+        if (!session->HistoryMatches()) return MMS_E_STALE;
         if (auto result = session->history->CheckNativeNavigation()) return result;
         if (auto result = session->history->CheckNativeEdit()) return result;
         if (!session->Current()) return MMS_E_STALE;
@@ -183,10 +190,14 @@ MmsResult CenterOffsetEdit::Apply(const std::array<float, 3>& offset) noexcept {
         std::shared_ptr<HistoryChange> change;
         if (auto result = PlanBoneCenterOffset(session->app, session->slot, offset, change)) return result;
         if (!change) return MMS_OK;
+        if (session->ordinary) {
+            if (auto result = GuardOrdinaryTimelineChange(session->app, *session->history, int(session->slot), change)) return result;
+        }
         std::unique_ptr<SharedHistory::NativeTransaction> transaction;
-        if (auto result = session->history->PrepareNative("Offset model root keys", std::move(change), transaction,
+        if (auto result = session->history->PrepareNative(kCenterOffsetHistoryLabel, std::move(change), transaction,
             SharedHistory::NativeIntent::ExplicitCommit)) return result;
         if (auto result = session->history->CommitNative(std::move(transaction))) return result;
+        if (session->ordinary) DiscardOrdinaryTimelineRedo(session->app, int(session->slot));
         // Optional Win32/editor refresh cannot turn an already published edit
         // into a failure that invites the caller to repeat the operation.
         Boundary([&]() -> MmsResult {
@@ -203,7 +214,9 @@ MmsResult CenterOffsetEdit::Apply(const std::array<float, 3>& offset) noexcept {
 }
 bool TryEditBoundCenterOffset(MMDApp* app) noexcept {
     if (!app) return false;
-    auto* history = BoundNativePoseHistory(app); if (!history) return false;
+    auto* bound = BoundNativePoseHistory(app);
+    auto* history = bound ? bound : NativeHistory(app);
+    if (!history) return false;
     if (dialogActive) return true;
     const auto result = Boundary([&]() -> MmsResult {
         CenterOffsetEdit edit; if (auto result = edit.Begin(*app, *history)) return result;
