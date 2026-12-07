@@ -64,12 +64,43 @@ public:
         softGroundDispatcher_ = &dispatcher;
         dispatcher.SetGround(ground);
     }
+    void BumpTopology() noexcept { ++topologyGeneration_; }
+    std::uint64_t TopologyGeneration() const noexcept { return topologyGeneration_; }
+    void addCollisionObject(btCollisionObject* collisionObject,
+                            short int collisionFilterGroup = btBroadphaseProxy::DefaultFilter,
+                            short int collisionFilterMask = btBroadphaseProxy::AllFilter) override {
+        ++topologyGeneration_;
+        DynamicsWorldBase::addCollisionObject(collisionObject, collisionFilterGroup, collisionFilterMask);
+    }
+    void addRigidBody(btRigidBody* body) override {
+        ++topologyGeneration_;
+        DynamicsWorldBase::addRigidBody(body);
+    }
+    void addRigidBody(btRigidBody* body, short group, short mask) override {
+        ++topologyGeneration_;
+        DynamicsWorldBase::addRigidBody(body, group, mask);
+    }
     void removeRigidBody(btRigidBody* body) override {
+        ++topologyGeneration_;
         if (softGroundDispatcher_ && softGroundDispatcher_->Ground() == body)
             softGroundDispatcher_->SetGround(nullptr);
         DynamicsWorldBase::removeRigidBody(body);
     }
+    void addConstraint(btTypedConstraint* constraint, bool disableCollisionsBetweenLinkedBodies = false) override {
+        ++topologyGeneration_;
+        DynamicsWorldBase::addConstraint(constraint, disableCollisionsBetweenLinkedBodies);
+    }
+    void removeConstraint(btTypedConstraint* constraint) override {
+        ++topologyGeneration_;
+        DynamicsWorldBase::removeConstraint(constraint);
+    }
+    void addSoftBody(btSoftBody* body, short int collisionFilterGroup = btBroadphaseProxy::DefaultFilter,
+                     short int collisionFilterMask = btBroadphaseProxy::AllFilter) {
+        ++topologyGeneration_;
+        DynamicsWorldBase::addSoftBody(body, collisionFilterGroup, collisionFilterMask);
+    }
     void removeSoftBody(btSoftBody* body) {
+        ++topologyGeneration_;
         const auto contact = softGround_.find(body);
         if (contact != softGround_.end()) {
             getWorldInfo().m_sparsesdf.RemoveReferences(&contact->second.shape);
@@ -78,13 +109,14 @@ public:
         DynamicsWorldBase::removeSoftBody(body);
     }
     void removeCollisionObject(btCollisionObject* object) override {
+        ++topologyGeneration_;
         if (auto* body = btSoftBody::upcast(object)) removeSoftBody(body);
         else DynamicsWorldBase::removeCollisionObject(object);
     }
     // History reserves the existing arrays during prepare, then replaces
     // pointer entries without destroying/recreating Bullet bodies or proxies.
-    btAlignedObjectArray<btRigidBody*>& HistoryBodies() noexcept { return m_nonStaticRigidBodies; }
-    btAlignedObjectArray<btTypedConstraint*>& HistoryConstraints() noexcept { return m_constraints; }
+    btAlignedObjectArray<btRigidBody*>& HistoryBodies() noexcept { ++topologyGeneration_; return m_nonStaticRigidBodies; }
+    btAlignedObjectArray<btTypedConstraint*>& HistoryConstraints() noexcept { ++topologyGeneration_; return m_constraints; }
     bool HasActions() const noexcept { return m_actions.size() != 0; }
     std::uint64_t StepSerial() const noexcept { return stepSerial_; }
     int stepSimulation(btScalar dt, int steps = 1,
@@ -149,6 +181,7 @@ private:
     }
     void internalSingleStepSimulation(btScalar dt) override;
     std::uint64_t stepSerial_ = 0;
+    std::uint64_t topologyGeneration_ = 1;
     std::map<btSoftBody*, SoftGroundContact> softGround_;
     SoftGroundDispatcher* softGroundDispatcher_ = nullptr;
     double softStepRatio_ = 1.0;

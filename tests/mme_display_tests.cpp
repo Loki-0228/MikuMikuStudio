@@ -8,6 +8,7 @@
 #include "mikumikustudio/shadow_filter.hpp"
 #include "mikumikustudio/perf_timing.hpp"
 #include "mikumikustudio/frame_presentation.hpp"
+#include "mikumikustudio/legacy_mmd_plugin.hpp"
 #include "mikumikustudio/window_dpi_scope.hpp"
 #include "mikumikustudio/scene_sampling.hpp"
 #include "mikumikustudio/d3d12_native.hpp"
@@ -128,8 +129,7 @@ bool captureRequested = false;
 std::vector<std::uint32_t> capturedPixels;
 unsigned captureWidth = 0, captureHeight = 0;
 std::filesystem::path captureDirectory;
-HRESULT WINAPI ObservePresent(IDirect3DDevice9* device, const RECT* source, const RECT* destination,
-                              HWND window, const RGNDATA* region) {
+void CapturePendingPixels(IDirect3DDevice9* device) {
     if (captureRequested) {
         Microsoft::WRL::ComPtr<IDirect3DSurface9> back, resolved, cpu;
         Check(SUCCEEDED(device->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &back)), "get actual pre-Present backbuffer");
@@ -153,6 +153,10 @@ HRESULT WINAPI ObservePresent(IDirect3DDevice9* device, const RECT* source, cons
         }
         cpu->UnlockRect(); captureRequested = false;
     }
+}
+HRESULT WINAPI ObservePresent(IDirect3DDevice9* device, const RECT* source, const RECT* destination,
+                              HWND window, const RGNDATA* region) {
+    CapturePendingPixels(device);
     return originalPresent(device, source, destination, window, region);
 }
 

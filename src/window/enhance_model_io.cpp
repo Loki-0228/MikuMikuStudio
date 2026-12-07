@@ -1110,9 +1110,6 @@ constexpr MenuText kPhysicsMenu[] = {
     {0x10, "Change physics ON/OFF frame(&C)",
      "\x95\xa8\x97\x9d\x4f\x4e\x2f\x4f\x46\x46\x83\x74\x83\x8c\x81\x5b"
      "\x83\x80\x95\xcf\x8a\xb7\x28\x26\x43\x29", L"切换物理开关帧(&C)", 275 },
-    {0x12, "About physical engine(&A)",
-     "\x95\xa8\x97\x9d\x83\x47\x83\x93\x83\x57\x83\x93\x82\xc9\x82\xc2"
-     "\x82\xa2\x82\xc4\x28\x26\x41\x29", L"关于物理引擎(&A)", 267 },
 };
 
 constexpr MenuText kMocapMenu[] = {
@@ -1267,6 +1264,45 @@ void RemoveLegacyAutoSortingMenuItem(MMDApp* app) {
     if (GetMenuState(sub, kAutoTransparentMaterialSortingMenuId, MF_BYCOMMAND) !=
         static_cast<UINT>(-1))
         DeleteMenu(sub, kAutoTransparentMaterialSortingMenuId, MF_BYCOMMAND);
+}
+
+constexpr UINT kLegacyPhysicsAboutMenuId = 267;
+
+// Bullet Physics attribution is consolidated into Help -> About (command 201).
+// Remove the legacy Physics -> "About physical engine" entry and any separator
+// left dangling immediately before it.
+void RemoveLegacyPhysicsAboutMenuItem(MMDApp* app) {
+    HWND hwnd = app->state.hwnd;
+    HMENU menu = GetMenu(hwnd);
+    if (menu == nullptr) return;
+    const int physicsIndex = TopLevelPositionWithCommand(menu, 269);
+    HMENU sub = physicsIndex >= 0 ? GetSubMenu(menu, physicsIndex) : nullptr;
+    if (sub == nullptr) return;
+    const int count = GetMenuItemCount(sub);
+    for (int i = 0; i < count; ++i) {
+        if (GetMenuItemID(sub, i) != kLegacyPhysicsAboutMenuId) continue;
+        DeleteMenu(sub, static_cast<UINT>(i), MF_BYPOSITION);
+        if (i > 0) {
+            MENUITEMINFOW prev{};
+            prev.cbSize = sizeof(prev);
+            prev.fMask = MIIM_FTYPE;
+            const int remaining = GetMenuItemCount(sub);
+            bool nextIsSeparator = (i >= remaining);
+            if (!nextIsSeparator) {
+                MENUITEMINFOW next{};
+                next.cbSize = sizeof(next);
+                next.fMask = MIIM_FTYPE;
+                if (GetMenuItemInfoW(sub, static_cast<UINT>(i), TRUE, &next))
+                    nextIsSeparator = (next.fType & MFT_SEPARATOR) != 0;
+            }
+            if (nextIsSeparator &&
+                GetMenuItemInfoW(sub, static_cast<UINT>(i - 1), TRUE, &prev) &&
+                (prev.fType & MFT_SEPARATOR) != 0) {
+                DeleteMenu(sub, static_cast<UINT>(i - 1), MF_BYPOSITION);
+            }
+        }
+        break;
+    }
 }
 
 // Transparent-sort submenu (port addition). The popup's own command id
@@ -1566,6 +1602,7 @@ void RefreshMenuLanguage(MMDApp* app) {  // was Sub40B5A0, VA 0x0040B5A0
     sequence_scatter::RefreshMenu(app);
     playback_timing_ui::RefreshMenu(app);
     RemoveLegacyAutoSortingMenuItem(app);
+    RemoveLegacyPhysicsAboutMenuItem(app);
     RefreshTransparentSortPrecisionMenu(app);
     // Refresh the Help menu's corner label along with the interface language.
     viewport_corner_menu::EnsureItem(app);

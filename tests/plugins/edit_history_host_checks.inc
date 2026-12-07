@@ -710,6 +710,123 @@ static void DrainQueuedMessages() {
         Check(!PeekMessageW(&message, nullptr, 0, 0, PM_NOREMOVE), "edit-history message queue drains within its safety limit");
 }
 
+void VerifyOrdinaryPoseProject(MMDApp& app, bool poseReopen, bool rigidReopen) {
+    using namespace ordinary_timeline_checks;
+    auto* history = plugins::NativeHistory(&app);
+    Check(history && !plugins::BoundNativePoseHistory(&app) && !history->UndoCount(), "ordinary history starts empty");
+    wchar_t path[32768]{};
+    if (poseReopen || rigidReopen) {
+        Check(GetEnvironmentVariableW(L"MMS_TEST_REOPEN_PMM", path, 32768) > 0 && LoadSceneFile(path),
+            "independent process opens the saved PMM");
+    } else {
+        Check(GetEnvironmentVariableW(L"MMS_SCENE_TEST_MODEL", path, 32768) > 0, "real rigid model supplied");
+        LoadModelFile(&app, path, false);
+    }
+    Check(app.ModelSlot(0), "ordinary project contains its model");
+    ChooseTimeline(app, false);
+    if (poseReopen) {
+        Check(app.ModelSlot(1) && !app.ModelSlot(2), "reopen both pose-command models");
+        for (unsigned i = 0; i < 2; ++i) {
+            auto* key = FindKey(mdl::Mdl(app.ModelSlot(i))->boneKeys, 0, 63);
+            Check(key && key->position[0] == (i ? -8.f : 0.f), "both registered poses survive independent reopen");
+        }
+        return;
+    }
+    auto& model = *mdl::Mdl(app.ModelSlot(0));
+    unsigned rigid = 0;
+    while (rigid < model.rigidCount && (!model.rigidTable[rigid].body || model.rigidTable[rigid].staticFlag ||
+        model.rigidTable[rigid].boneIndex < 0)) ++rigid;
+    Check(rigid < model.rigidCount, "loaded PMX supplies a live dynamic Bullet body");
+    auto& link = model.rigidTable[rigid];
+    const auto index = unsigned(link.boneIndex);
+    Check(index < model.boneCount && model.boneTable[index].hasRigidBody, "rigid body is bound to the sampled bone");
+    auto& bone = model.boneTable[index];
+    auto& dirty = model.bonePhysicsState[index];
+    app.PlaybackPhysicsMode() = 2;
+    const auto modeIs = [&](bool disabled) {
+        const auto* body = static_cast<const btRigidBody*>(link.body);
+        return bool(bone.physicsDisabled) == disabled &&
+            !!(body->getCollisionFlags() & btCollisionObject::CF_KINEMATIC_OBJECT) == disabled &&
+            link.mode == (disabled ? 0 : link.kinematicFlag ? 2 : 1);
+    };
+    if (rigidReopen) {
+        SeekTimeline(app, -4);
+        Check(HasSignedBone(app, app.ModelSlot(0), int(index), -4) && !dirty && bone.trans[0] == -4.f &&
+            model.boneKeys[index].position[0] == 8.f && model.boneKeys[index].physicsDisabled == 1 && modeIs(true),
+            "reopened signed key, native anchor, pose and Bullet flags match the saved project");
+        return;
+    }
+    const auto reg = [&](int frame, float x) {
+        SeekTimeline(app, frame);
+        std::fill_n(model.boneSelection, model.boneCount, 0);
+        model.selectedBone = int(index); model.boneSelection[index] = 1;
+        bone.trans[0] = x; dirty = 1;
+        Command(app, 500);
+    };
+    reg(0, 2); reg(1, 8); reg(-4, -4);
+    auto* one = FindKey(model.boneKeys, index, 1);
+    Check(one && HasSignedBone(app, app.ModelSlot(0), int(index), -4), "registered both native and negative poses");
+    model.boneKeys[index].physicsDisabled = 0;
+    one->physicsDisabled = 1;
+    SeekTimeline(app, 0);
+    Check(history->Reset() == MMS_OK, "clear registration history before exercising frame lines");
+    const auto legacy = legacy_undo::Capture(model);
+    Command(app, 255);
+    Check(FindKey(model.boneKeys, index, 2) && history->UndoCount() == 1, "insert one positive bone frame line");
+    SeekTimeline(app, -2);
+    const float before = bone.trans[0];
+    Command(app, 400); Command(app, 401);
+    Check(FindKey(model.boneKeys, index, 2) && modeIs(false) && bone.trans[0] == before,
+        "negative playhead replays the insert and preserves dynamic physics");
+    Command(app, 400);
+    SeekTimeline(app, 0);
+    Command(app, 256);
+    SeekTimeline(app, -2);
+    const float after = bone.trans[0];
+    Check(modeIs(true) && !dirty && after != before && history->UndoCount() == 1,
+        "delete zero merges frame one and switches the real body to kinematic");
+    Menu(&app, L"Edit probe once"); FlushObjectUi(&app);
+    Check(history->NextKind(false) == plugins::HistoryKind::PluginState, "plugin edit follows the frame line");
+    Command(app, 400);
+    app.PhysicsResetPending() = 0;
+    Command(app, 400);
+    Check(history->UndoCount() == 0 && history->RedoCount() == 2 && modeIs(false) && !dirty &&
+        app.PhysicsResetPending() && bone.trans[0] == before, "negative undo restores dynamic body, pose and reset request");
+    app.PhysicsResetPending() = 0;
+    Command(app, 401);
+    Check(modeIs(true) && !dirty && app.PhysicsResetPending() && bone.trans[0] == after,
+        "negative redo restores kinematic body, pose and reset request");
+    Command(app, 401);
+    Check(history->UndoCount() == 2 && legacy_undo::Matches(model, legacy), "plugin redo respects the frame-line history");
+    reg(-4, -7);
+    Command(app, 400);
+    struct SignedValue { unsigned bone; bool restored = false; } signedValue{index};
+    negative_frames::VisitRegisteredBoneKeys(app, app.ModelSlot(0), &signedValue,
+        [](void* context, const negative_frames::RegisteredBoneKey& key) {
+            auto& result = *static_cast<SignedValue*>(context);
+            if (key.frame == -4 && key.bone == int(result.bone)) result.restored = key.values[0] == -4.;
+        });
+    Check(signedValue.restored, "negative registration undo restores the exact signed key");
+    SeekTimeline(app, -3);
+    SeekTimeline(app, -4);
+    Check(bone.trans[0] == -4.f && modeIs(true), "negative registration undo restores the saved sample");
+    NotifyBonePhysicsMode(app.ModelSlot(0), int(index), 0);
+    bone.physicsDisabled = 0;
+    app.PhysicsResetPending() = 0;
+    Check(modeIs(false), "start signed edit replay with a live dynamic body");
+    Command(app, 401);
+    Check(modeIs(true) && !dirty && app.PhysicsResetPending(),
+        "signed edit redo restores kinematic state and requests a physics reset before any seek");
+    SeekTimeline(app, -3); SeekTimeline(app, -4);
+    Check(bone.trans[0] == -7.f && modeIs(true), "negative registration redo restores the edited sample");
+    Command(app, 400);
+    SeekTimeline(app, -3); SeekTimeline(app, -4);
+    Check(!dirty && modeIs(true) && bone.trans[0] == -4.f && legacy_undo::Matches(model,legacy),
+        "final negative pose is clean and the old ring is intact");
+    Check(SaveSceneCopy(&app, std::filesystem::absolute(L"ordinary-rigid-replay.pmm").c_str()),
+        "save signed pose and physics anchor for independent reopen");
+}
+
 void Run(MMDApp* app, Case mode = Case::All) {
     using namespace plugins;
     const auto initial = GetModuleHandleW(L"manager_edit_probe.dll");

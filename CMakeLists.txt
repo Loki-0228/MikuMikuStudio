@@ -488,6 +488,7 @@ add_library(mikumikustudio_core STATIC
     src/window/skinning_menu.cpp
     src/window/recent_projects.cpp
     src/app/autosave.cpp
+    src/window/about_dialog.cpp
     src/window/autosave_dialog.cpp
     src/window/cache_manager_dialog.cpp
     src/window/viewport_render_scale_dialog.cpp
@@ -1614,6 +1615,14 @@ if (MIKUMIKUSTUDIO_BUILD_UI_TESTS)
     set_target_properties(menu_language_tests PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/$<CONFIG>")
     add_test(NAME menu_language_regressions COMMAND menu_language_tests)
+    add_executable(about_dialog_tests EXCLUDE_FROM_ALL
+        tests/about_dialog_tests.cpp res/MMD.rc ${MIKUMIKUSTUDIO_GEN_RES})
+    target_link_libraries(about_dialog_tests PRIVATE mikumikustudio_core winmm dsound)
+    target_link_options(about_dialog_tests PRIVATE "/MANIFEST:NO"
+        "${MIKUMIKUSTUDIO_GEN_RES}")
+    set_target_properties(about_dialog_tests PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/$<CONFIG>")
+    add_test(NAME about_dialog_regressions COMMAND about_dialog_tests)
     add_executable(hidden_morph_tests EXCLUDE_FROM_ALL tests/hidden_morph_tests.cpp
         res/MMD.rc ${MIKUMIKUSTUDIO_GEN_RES})
     target_link_libraries(hidden_morph_tests PRIVATE mikumikustudio_core winmm dsound)

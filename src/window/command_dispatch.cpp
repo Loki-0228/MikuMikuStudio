@@ -2,6 +2,7 @@
 #include "mikumikustudio/background_save.hpp"
 #include "mikumikustudio/display_capacity.hpp"
 #include "mikumikustudio/autosave.hpp"
+#include "about_dialog.hpp"
 #include "cache_manager_dialog.hpp"
 #include "mikumikustudio/viewport_render_scale.hpp"
 #include "mikumikustudio/force_paste.hpp"
@@ -541,24 +542,14 @@ void CommandDispatch(HWND ctrl, WPARAM wParam) {
 
     case 0xC9: {     // Help: About (x64 0x7FF7CB472BAD)
         // Raise the dialog-in-flight flags (x64 app+0x58/+0xC0 =
-        // dialogFlags[9]/enterKeyState), compose the banner into a 256-byte ANSI
-        // buffer - the Japanese branch carries the Shift-JIS bytes of the
-        // author's name (樋口優, 0x7FF7CB54F980) - and pop it over the
+        // dialogFlags[9]/enterKeyState) and pop the About dialog over the
         // floating viewport window when one exists (x64 app+0xA1DE0).
         s.state.dialogFlags[9] = 1;
         s.state.enterKeyState = 1;
-        char text[256];
-        sprintf_s(text, 256,
-                  s.EnglishUI() != 0
-                      ? "MikuMikuStudio Ver.%4.2f\n  (DirectX9 Version)\n\n"
-                        "programmed by Yu Higuchi"
-                      : "MikuMikuStudio Ver.%4.2f\n  (DirectX9 Version)\n\n"
-                        "programmed by \x94\xF3\x8C\xFB\x97\x44",
-                  9.32);
         const HWND owner = s.state.floatingWindow != 0
                                ? reinterpret_cast<HWND>(s.state.floatingWindow)
                                : hwnd;
-        LegacyUiMessageBoxA(owner, text, "About", MB_OK);
+        about_dialog::Show(app, owner);
         break;
     }
 

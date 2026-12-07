@@ -231,8 +231,12 @@ bool EncodeProjectPath(char* dst, std::size_t capacity, const wchar_t* path) {
 }
 
 bool IsLegacyPathEncoding(const char* encoded, const wchar_t* path) {
+    if (HasUtf8Bom(encoded)) return false;
+    const wchar_t* expected = path ? path : L"";
     std::wstring decoded;
-    return !HasUtf8Bom(encoded) && Decode(encoded, 932, decoded) && decoded == (path ? path : L"");
+    if (Decode(encoded, 932, decoded) && decoded == expected) return true;
+    const UINT acp = GetACP();
+    return acp != 932u && acp != CP_UTF8 && Decode(encoded, acp, decoded) && decoded == expected;
 }
 
 bool EncodeDisplay(char* dst, std::size_t capacity, const wchar_t* text) {

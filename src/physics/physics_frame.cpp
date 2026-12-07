@@ -658,9 +658,9 @@ void DumpWorldSolverInfo(btDiscreteDynamicsWorld* world) {
 // For every mode==0 record the bone-follow transform is written into the
 // body's motion state; btRigidBody::saveKinematicState (called from
 // stepSimulation) pulls it into m_worldTransform and derives velocities.
-void ModelKinematicSync(unsigned char* m) {
+static void ModelKinematicSyncImpl(unsigned char* m, bool scaleAlreadySynced) {
     MMD_PERF_SCOPE(PhysicsSync);
-    physics_scale::Sync(m);
+    if (!scaleAlreadySynced) physics_scale::Sync(m);
     const int count = mdl::Mdl(m)->rigidCount;
     if (count <= 0) {
         pmx21::SyncSoftBodies(m, false);
@@ -684,6 +684,9 @@ void ModelKinematicSync(unsigned char* m) {
             ms->setWorldTransform(tr);
     }
     pmx21::SyncSoftBodies(m, false);
+}
+void ModelKinematicSync(unsigned char* m) {
+    ModelKinematicSyncImpl(m, false);
 }
 
 // VA 0x004B3460 / x64 sub_7FF7CB4E45D0 - reseat dynamic rigid bodies onto
@@ -954,48 +957,55 @@ void ModelPhysicsReadback(unsigned char* m) {
         btRigidBody* bodyB = BodyOf(rigids[rb]);
         if (bodyA == nullptr || bodyB == nullptr)
             continue;                                       // port guard
-        float ma[16], mb[16];
-        std::memcpy(ma, &bodyMats[16 * ra], sizeof(ma));
-        std::memcpy(mb, &bodyMats[16 * rb], sizeof(mb));
+        const float* maPtr = &bodyMats[16 * ra];
+        const float* mbPtr = &bodyMats[16 * rb];
         // Original 0x4B26B5 / x64 0x7FF7CB4E3660..0x7FF7CB4E36D9: d2 =
         // ((dy*dy + dx*dx) + dz*dz) and everything downstream runs single
         // precision - sqrtf, the (dist - limit) comiss, divss limit/dist
         // for k, and the (mb-ma)*k products as mulss into the translation.
-        const float dy = ma[13] - mb[13], dx = ma[12] - mb[12],
-                    dz = ma[14] - mb[14];
+        const float dy = maPtr[13] - mbPtr[13], dx = maPtr[12] - mbPtr[12],
+                    dz = maPtr[14] - mbPtr[14];
         const float d2 = dy * dy + dx * dx + dz * dz;
         const float limit = joint.radiusBound;
         if (!std::isfinite(limit) || limit < 0.0f) continue;
         if (!std::isfinite(d2)) {
-            const double delta[3] = {double(mb[12]) - ma[12],
-                                     double(mb[13]) - ma[13],
-                                     double(mb[14]) - ma[14]};
+            const double delta[3] = {double(mbPtr[12]) - maPtr[12],
+                                     double(mbPtr[13]) - maPtr[13],
+                                     double(mbPtr[14]) - maPtr[14]};
             const double distance = std::sqrt(delta[0] * delta[0] +
                 delta[1] * delta[1] + delta[2] * delta[2]);
             if (!std::isfinite(distance) || distance - limit < 2.0) continue;
             const double scale = double(limit) / distance;
             btTransform pose = bodyB->getWorldTransform();
-            pose.setOrigin(btVector3(float(double(ma[12]) + delta[0] * scale),
-                float(double(ma[13]) + delta[1] * scale),
-                float(double(ma[14]) + delta[2] * scale)));
-            if (FiniteTransform(pose)) StopBodyAt(bodyB, pose);
+            pose.setOrigin(btVector3(float(double(maPtr[12]) + delta[0] * scale),
+                float(double(maPtr[13]) + delta[1] * scale),
+                float(double(maPtr[14]) + delta[2] * scale)));
+            if (FiniteTransform(pose)) {
+                StopBodyAt(bodyB, pose);
+                TransformToMatrix(&bodyMats[16 * rb], bodyB->getWorldTransform());
+            }
             continue;
         }
+        const float safeBound = limit + 1.999f;
+        if (d2 < safeBound * safeBound)
+            continue;
         const float dist = std::sqrt(d2);
         if (dist - limit < 2.0f)
             continue;
         const float k = limit / dist;
-        float t[16];
+        float ma[16], t[16];
+        std::memcpy(ma, maPtr, sizeof(ma));
         D3dxTranslation(reinterpret_cast<D3DXMATRIXF*>(t),
-                        (mb[12] - ma[12]) * k,
-                        (mb[13] - ma[13]) * k,
-                        (mb[14] - ma[14]) * k);
+                        (mbPtr[12] - ma[12]) * k,
+                        (mbPtr[13] - ma[13]) * k,
+                        (mbPtr[14] - ma[14]) * k);
         D3dxMul(reinterpret_cast<D3DXMATRIXF*>(ma),
                 reinterpret_cast<const D3DXMATRIXF*>(ma),
                 reinterpret_cast<const D3DXMATRIXF*>(t));
         btTransform tr = bodyB->getWorldTransform();
         tr.setOrigin(btVector3(ma[12], ma[13], ma[14]));
         StopBodyAt(bodyB, tr);   // x64 inline reset, see StopBodyAt
+        TransformToMatrix(&bodyMats[16 * rb], bodyB->getWorldTransform());
     }
 
     // ---- part 2: dynamic bodies drive the bone world matrices ---------
@@ -1016,14 +1026,12 @@ void ModelPhysicsReadback(unsigned char* m) {
         btRigidBody* body = BodyOf(rec);
         if (body == nullptr)
             continue;                                       // port guard
-        float w[16];
-        TransformToMatrix(w, body->getWorldTransform());
         // Original 0x4B29CE routes this through the real D3DXMatrixMultiply
         // (x87, one rounding per element); an SSE float chain drifts 1-2 ULP
-        // into every physics bone.
-        D3dxMul(reinterpret_cast<D3DXMATRIXF*>(mdl::Bones(m)[bone].matInit),
+        // into every physics bone. Reuse cached bodyMats[16 * i] from part 1.
+        D3dxMul(reinterpret_cast<D3DXMATRIXF*>(bones[bone].matInit),
                 reinterpret_cast<const D3DXMATRIXF*>(rec.invTransform),
-                reinterpret_cast<const D3DXMATRIXF*>(w));
+                reinterpret_cast<const D3DXMATRIXF*>(&bodyMats[16 * i]));
     }
 
     physics_scale::Readback(m);
@@ -1082,12 +1090,19 @@ static void RunPhysicsFrame(MMDApp* app, unsigned char selActive, float timeline
     auto* trackedModel = s.PlaybackActive() && selActive && !s.state.optflag[0] && !s.FrameStepPlayback()
         ? s.SelectedModel() : nullptr;
     auto* skippedModel = timeline && !initializing ? trackedModel : nullptr;
-    for (int slot=0; slot<kModelSlotCount; ++slot)
-        if (auto* model=app->ModelSlot(slot)) {
+    std::array<unsigned char*, kModelSlotCount> activeModels{};
+    std::array<unsigned, kModelSlotCount> activeSlots{};
+    std::size_t activeModelCount = 0;
+    const bool preSyncedScale = !visualOnly && (!pausedTrace || moved || s.PhysicsResetPending());
+    for (unsigned slot = 0; slot < kModelSlotCount; ++slot) {
+        if (auto* model = app->ModelSlot(static_cast<int>(slot))) {
+            activeModels[activeModelCount] = model;
+            activeSlots[activeModelCount] = slot;
+            ++activeModelCount;
             bone_scale::RestoreTransforms(model);
-            if (!visualOnly && (!pausedTrace || moved || s.PhysicsResetPending()) &&
-                model != skippedModel) physics_scale::Sync(model);
+            if (preSyncedScale && model != skippedModel) physics_scale::Sync(model);
         }
+    }
     // Bisect switch for the crash investigation: with MIKUMIKUSTUDIO_SKIP_PHYSICS
     // set, this frame's whole physics update (kinematic sync, stepSimulation and
     // readback) is a no-op.  If the heap-corruption crashes disappear, the
@@ -1141,10 +1156,9 @@ static void RunPhysicsFrame(MMDApp* app, unsigned char selActive, float timeline
     const auto activeSolver = physics_solver::Active();
     if (!visualOnly && physics_solver::WantsMeshHulls(activeSolver) &&
         !physics_solver::OfflineBakeOnly(activeSolver)) {
-        std::size_t recordCount = 0;
-        for (int slot = 0; slot < kModelSlotCount; ++slot)
-            if (auto* raw = app->ModelSlot(slot)) liveHullRecords[recordCount++] = mdl::Mdl(raw);
-        liveHullScope.emplace(liveHullRecords, recordCount);
+        for (std::size_t idx = 0; idx < activeModelCount; ++idx)
+            liveHullRecords[idx] = mdl::Mdl(activeModels[idx]);
+        liveHullScope.emplace(liveHullRecords, activeModelCount);
     }
 #endif
     const int count = s.NativePhysicsMode();
@@ -1174,8 +1188,8 @@ static void RunPhysicsFrame(MMDApp* app, unsigned char selActive, float timeline
         solver.m_globalCfm = tuned.cfm;
         solver.m_numIterations = tuned.solverIterations;
 #if !MMD_ORIGINAL_PROFILE
-        if (auto* native = dynamic_cast<DynamicsWorld*>(world)) {
-            native->SetRateCompensation(simulationRate);
+        if (nativeWorld) {
+            nativeWorld->SetRateCompensation(simulationRate);
             // External solvers receive the same time base as the built-in
             // path: authored seconds per output second, steps per output
             // second and the rate the host calibrated ERP/CFM and soft
@@ -1202,7 +1216,7 @@ static void RunPhysicsFrame(MMDApp* app, unsigned char selActive, float timeline
                 stepTiming.frameBudgetSeconds = preview
                     ? static_cast<float>(playback_timing::kPhysicsCatchUpBudgetSeconds) : 0.f;
             }
-            native->SetStepTiming(stepTiming);
+            nativeWorld->SetStepTiming(stepTiming);
         }
 #endif
         // Cache PlaybackSpringConstraint pointers so we avoid 875 dynamic_cast
@@ -1492,24 +1506,24 @@ static void RunPhysicsFrame(MMDApp* app, unsigned char selActive, float timeline
     // Build the order once instead of scanning every slot for every possible row.
     std::array<unsigned, kModelSlotCount> poseOrder;
     auto poseEnd = poseOrder.begin();
-    for (unsigned slot = 0; slot < kModelSlotCount; ++slot) {
-        const auto* model = models[slot];
-        if (!model || model == skippedModel) continue;
+    for (std::size_t idx = 0; idx < activeModelCount; ++idx) {
+        const auto* model = activeModels[idx];
+        if (model == skippedModel) continue;
         const unsigned order = mdl::Mdl(model)->comboSelIndex2;
-        if (order <= kModelSlotCount) *poseEnd++ = order * kModelSlotCount + slot;
+        if (order <= kModelSlotCount) *poseEnd++ = order * kModelSlotCount + activeSlots[idx];
     }
     std::sort(poseOrder.begin(), poseEnd);
-    const auto updatePose = [&](int afterPhysics, int physicsMode) {
+    const auto updatePose = [&](int afterPhysics, int physicsMode, bool applyMorphs) {
         for (auto it = poseOrder.begin(); it != poseEnd; ++it) {
             auto* model = models[*it % kModelSlotCount];
-            ModelApplyMorphs(model);
+            if (applyMorphs) ModelApplyMorphs(model);
             SetPhysicsMode(model, afterPhysics, models, physicsMode);
         }
     };
-    updatePose(0, posePassMode);
+    updatePose(0, posePassMode, true);
     // Kinect publishes its latest pose after playback catch-up. Stage that
     // kinematic input for the next simulation tick without stepping here.
-    if (visualOnly && trackedModel && count > 0) ModelKinematicSync(trackedModel);
+    if (visualOnly && trackedModel && count > 0) ModelKinematicSyncImpl(trackedModel, false);
 #ifdef MIKUMIKUSTUDIO_DIAG
     if (captureStages)
         DumpFrameEntryState(app, "physics_pose0.json", false);
@@ -1550,10 +1564,9 @@ static void RunPhysicsFrame(MMDApp* app, unsigned char selActive, float timeline
                                            value, sizeof(value)) > 0 &&
                    value[0] != '\0' && value[0] != '0';
         }();
-        // x64 twin: 255 count-down walk (mov edi, 0FFh at 0x7FF7CB44C74B).
-        for (int j = 0; j < kModelSlotCount; ++j)
-            if (models[j] != nullptr && models[j] != skippedModel && !skipSync)
-                ModelKinematicSync(models[j]);              // 0x46FD4D
+        for (std::size_t idx = 0; idx < activeModelCount; ++idx)
+            if (activeModels[idx] != skippedModel && !skipSync)
+                ModelKinematicSyncImpl(activeModels[idx], preSyncedScale);  // 0x46FD4D
 #ifdef MIKUMIKUSTUDIO_DIAG
         if (captureStages)
             DumpRigidBodyState(app, "physics_sync.rigids.json");
@@ -1682,9 +1695,8 @@ static void RunPhysicsFrame(MMDApp* app, unsigned char selActive, float timeline
         // 0x7FF7CB44C85F - PAST the 255-slot readback walk (mov edi,0FFh
         // at 0x7FF7CB44C83C, sub_7FF7CB4E3470 per model) and past the
         // moved clear (`mov byte [app+0xA1678],0` at 0x7FF7CB44C857).
-        for (int j = 0; j < kModelSlotCount; ++j)
-            if (models[j] != nullptr)
-                ModelPhysicsReadback(models[j]);            // 0x46FE49
+        for (std::size_t idx = 0; idx < activeModelCount; ++idx)
+            ModelPhysicsReadback(activeModels[idx]);        // 0x46FE49
 #ifdef MIKUMIKUSTUDIO_DIAG
         if (captureStages)
             DumpRigidBodyState(app, "physics_readback.rigids.json");
@@ -1707,10 +1719,9 @@ static void RunPhysicsFrame(MMDApp* app, unsigned char selActive, float timeline
 
     // Second pose pass with afterPhysics = 1 and physicsMode = model
     // count (0x46FE5F; x64
-    // 0x7FF7CB44C85F..0x7FF7CB44C8D4, morph call / SetPhysicsMode twin at
-    // 0x7FF7CB44C8A8/0x7FF7CB44C8C7).  x64 keeps this pass INSIDE gate B -
-    // it is skipped while the accessory-edit dialog holds physics.
-    updatePose(1, count);
+    // 0x7FF7CB44C85F..0x7FF7CB44C8D4). Pass 0 already applied morphs and
+    // physics does not alter morph weights, so pass 1 skips ModelApplyMorphs.
+    updatePose(1, count, false);
 #ifdef MIKUMIKUSTUDIO_DIAG
     if (zeroLocalTimeAfterLoad) {
         static_cast<DynamicsWorld*>(world)->ResetLocalTime();

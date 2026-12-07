@@ -1869,7 +1869,10 @@ int main(int argc, char** argv) {
     const std::string mode = argc >= 2 ? argv[1] : "";
     const bool layoutIntegration = mode == "--layout-integration-only";
     const int caseArgc = layoutIntegration ? 3 : 2;
-    const bool privateDesktopCase = geometryOnly || nativeRegistrationOnly || legacyUndoWrapOnly || pluginUndoOrderOnly ||
+    const bool poseReopen = mode == "--ordinary-pose-reopen-only";
+    const bool rigidReplay = mode == "--ordinary-rigid-replay-only";
+    const bool rigidReopen = mode == "--ordinary-rigid-reopen-only";
+    const bool privateDesktopCase = poseReopen || rigidReplay || rigidReopen || geometryOnly || nativeRegistrationOnly || legacyUndoWrapOnly || pluginUndoOrderOnly ||
         mode == "--edit-history-only" || mode == "--global-registration-only" ||
         mode == "--camera-interpolation-only" || layoutIntegration;
     if (privateDesktopCase && argc != caseArgc) {
@@ -2075,6 +2078,10 @@ int main(int argc, char** argv) {
     }
     if(argc==2 && std::string(argv[1])=="--edit-history-only") {
         edit_history_host_checks::Run(app);ShutdownCleanup(app);g_Block=nullptr;delete app;return 0;
+    }
+    if (argc == 2 && (poseReopen || rigidReplay || rigidReopen)) {
+        edit_history_host_checks::VerifyOrdinaryPoseProject(*app, poseReopen, rigidReopen);
+        ShutdownCleanup(app); g_Block = nullptr; delete app; return 0;
     }
     if(argc==2 && std::string(argv[1])=="--curve-motion-only") {
         edit_history_host_checks::Run(app,edit_history_host_checks::Case::CurveMotion);ShutdownCleanup(app);g_Block=nullptr;delete app;return 0;

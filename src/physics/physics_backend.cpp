@@ -156,9 +156,12 @@ struct Session {
     bool warnedExternal=false;
     bool hasSoftBodies = false;
     bool constraintsValid = false;
+    bool topologySynced = false;
+    std::uint64_t topologyGeneration = 0;
     ~Session() { Reset(); }
     void Reset() {
         external.reset();
+        topologySynced = false;
     }
     bool Gather(const btDiscreteDynamicsWorld& world,std::vector<MmsPhysicsBodyV1>& descriptors,
                 std::vector<MmsPhysicsJointV1>& constraints) {
@@ -387,8 +390,41 @@ struct Session {
         external = physics_solver::Create(provider, scene, required, allowInactive);
         return bool(external);
     }
+    bool FillInput(const btDiscreteDynamicsWorld& world) {
+        constexpr int nativeCallbacks = btCollisionObject::CF_NO_CONTACT_RESPONSE |
+                                        btCollisionObject::CF_CUSTOM_MATERIAL_CALLBACK;
+        input.resize(native.size());
+        output.resize(native.size());
+        for (std::size_t i = 0; i < native.size(); ++i) {
+            auto& rigid = *native[i];
+            if (!rigid.getBroadphaseHandle() || (rigid.getCollisionFlags() & nativeCallbacks) ||
+                Motion(rigid) != bodies[i].motion)
+                return false;
+            auto& state = input[i];
+            state = {};
+            state.id = bodies[i].id;
+            rigid.getWorldTransform().getOpenGLMatrix(state.world);
+            Copy(state.linearVelocity, rigid.getLinearVelocity());
+            Copy(state.angularVelocity, rigid.getAngularVelocity());
+            Copy(state.force, rigid.getTotalForce());
+            Copy(state.torque, rigid.getTotalTorque());
+        }
+        return true;
+    }
     bool SyncTopology(const btDiscreteDynamicsWorld& world, MmsHandle selectedProvider) {
         if (!selectedProvider) return false;
+        if (const auto* dynamicWorld = dynamic_cast<const DynamicsWorld*>(&world)) {
+            const auto gen = dynamicWorld->TopologyGeneration();
+            const int expectedObjects = static_cast<int>(boundNative.size()) +
+                dynamicWorld->getSoftBodyArray().size();
+            if (topologySynced && provider == selectedProvider && external && external->Available() &&
+                topologyGeneration == gen &&
+                world.getCollisionObjectArray().size() == expectedObjects &&
+                world.getNumConstraints() == static_cast<int>(cachedConstraints.size()) &&
+                FillInput(world)) {
+                return true;
+            }
+        }
         if (!Gather(world, scratchDescriptors, scratchConstraints)) {
             Reset();
             return false;
@@ -403,6 +439,12 @@ struct Session {
             boundNative = native;
             bodies.swap(scratchDescriptors);
             joints.swap(scratchConstraints);
+        }
+        if (const auto* dynamicWorld = dynamic_cast<const DynamicsWorld*>(&world)) {
+            topologyGeneration = dynamicWorld->TopologyGeneration();
+            topologySynced = true;
+        } else {
+            topologySynced = false;
         }
         return true;
     }
@@ -421,7 +463,9 @@ struct Session {
                       bool allowInactive, bool skipPersistedSettings) {
         if (!EnsureExternal(allowInactive, skipPersistedSettings)) return false;
         if (!stateCount) return true;
-        std::fill(output.begin(), output.end(), MmsPhysicsStateV1{});
+        // Clear only opaque IDs instead of zero-filling the entire output buffer
+        // (ValidateOutput rejects any entry whose ID was not written by the solver).
+        for (auto& entry : output) entry.id = 0;
         const MmsPhysicsStepV1 request{{sizeof(MmsPhysicsStepV1), 1, 0}, stateCount,
             solverIterations, seconds, erp, cfm, 0, input.data(), output.data(),
             timing.timelineSpeed, timing.stepRateHz, timing.referenceRateHz, timing.frameBudgetSeconds};
@@ -453,11 +497,11 @@ struct Session {
             return false;
         }
         for (std::size_t i=0;i<native.size();++i) {
+            if (bodies[i].motion != MMS_PHYSICS_MOTION_DYNAMIC) continue;
             auto& rigid=*native[i];
             const auto& state=output[i];
-            const auto* pose = bodies[i].motion != MMS_PHYSICS_MOTION_DYNAMIC ? input[i].world : state.world;
             btTransform transform;
-            transform.setFromOpenGLMatrix(pose);
+            transform.setFromOpenGLMatrix(state.world);
             rigid.setCenterOfMassTransform(transform);
             rigid.setLinearVelocity(btVector3(state.linearVelocity[0],state.linearVelocity[1],state.linearVelocity[2]));
             rigid.setAngularVelocity(btVector3(state.angularVelocity[0],state.angularVelocity[1],state.angularVelocity[2]));

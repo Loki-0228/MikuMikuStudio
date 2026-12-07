@@ -12,97 +12,102 @@ LRESULT CALLBACK InspectCenter(int code, WPARAM wp, LPARAM lp) {
             ++centerVisits;
             HWND dialog = message->hwnd;
             HWND nav = GetDlgItem(dialog, 601);
-            Check(SendMessageW(nav, LB_GETCOUNT, 0, 0) == 5, "settings center has five first-level categories");
+            Check(SendMessageW(nav, LB_GETCOUNT, 0, 0) == 5, "settings center has five first-level pages");
+            Check(GetDlgItem(dialog, 60013) == nullptr, "redesigned settings center has no redundant second-level column");
             const auto selectPage = [&](int page) {
                 SendMessageW(nav, LB_SETCURSEL, page, 0);
                 SendMessageW(dialog, WM_COMMAND, MAKEWPARAM(601, LBN_SELCHANGE), reinterpret_cast<LPARAM>(nav));
             };
-            const auto categoryCount = [&]() {
-                HWND subnav = GetDlgItem(dialog, 60013);
-                return subnav ? static_cast<int>(SendMessageW(subnav, LB_GETCOUNT, 0, 0)) : 0;
-            };
-            const auto selectCategory = [&](int category) {
-                HWND subnav = GetDlgItem(dialog, 60013);
-                Check(subnav != nullptr, "multi-category page has a second-level column");
-                SendMessageW(subnav, LB_SETCURSEL, category, 0);
-                SendMessageW(dialog, WM_COMMAND, MAKEWPARAM(60013, LBN_SELCHANGE), reinterpret_cast<LPARAM>(subnav));
-            };
             const auto row = [&](int id, wchar_t* text) { GetDlgItemTextW(dialog, id, text, 128); };
             wchar_t text[128]{};
-            selectPage(0);
-            Check(categoryCount() == 3, "general page has three second-level categories");
-            selectCategory(1);
-            row(620, text);
-            Check(wcsstr(text, L"Previous directory") != nullptr, "window category keeps the previous-directory row");
-            selectCategory(2);
-            row(620, text);
-            Check(wcsstr(text, L"Undo history") != nullptr, "backup category starts with the undo/history row");
-            selectPage(1);
-            Check(categoryCount() == 3, "viewport page has three second-level categories");
-            Check(GetDlgItem(dialog, 620) == nullptr, "empty view-operation category shows no rows");
-            selectCategory(1);
-            row(620, text);
-            Check(wcsstr(text, L"opacity") != nullptr, "display category keeps the axis guide opacity row");
-            row(621, text);
-            Check(wcsstr(text, L"Model outlines") != nullptr, "display settings expose the outline hull dialog");
-            SendMessageW(GetDlgItem(dialog, 621), BM_CLICK, 0, 0);
-            Check(centerApp->antialiasing.outlineHull == antialias::OutlineHull::Classic &&
-                  centerApp->antialiasing.outlinePushBack == .25f,
-                  "canceling the outline dialog reverts live preview to classic and 25%");
-            SendMessageW(GetDlgItem(dialog, 621), BM_CLICK, 0, 0);
-            const auto hull = Section("outlineHull");
-            Check(hull.At("mode").UInt() == 1 && hull.At("pushBackPercent").UInt() == 38,
-                "choosing silhouette in the settings center persists the new ratio");
-            selectCategory(2);
-            const HWND pole = GetDlgItem(dialog, 620);
-            Check(pole != nullptr, "editing category has the IK pole checkbox");
-            Check(IsDlgButtonChecked(dialog, 620) == BST_UNCHECKED && !viewport_corner_settings::LegIkPoleEnabled(),
-                  "IK poles default to off");
-            SendMessageW(pole, BM_CLICK, 0, 0);
-            Check(IsDlgButtonChecked(dialog, 620) == BST_CHECKED && viewport_corner_settings::LegIkPoleEnabled() &&
-                      Section("viewport").At("legIkPoleEnabled").text == "true", "explicit opt-in persists immediately");
-            viewport_corner_settings::Reload();
-            Check(viewport_corner_settings::LegIkPoleEnabled(), "explicit opt-in survives settings reload");
-            SendMessageW(pole, BM_CLICK, 0, 0);
-            Check(!viewport_corner_settings::LegIkPoleEnabled(), "disable IK poles through settings");
-            selectPage(2);
-            Check(GetDlgItem(dialog, 60013) == nullptr, "single-category page hides the second-level column");
-            row(620, text);
-            Check(wcsstr(text, L"Processors") != nullptr, "hardware retains the processor submenu");
-            selectPage(3);
-            Check(categoryCount() == 2, "shortcut page has two second-level categories");
-            row(620, text);
-            Check(wcsstr(text, L"shortcuts") != nullptr, "shortcut list category keeps the edit button");
-            const HWND catalog = GetDlgItem(dialog, 60012);
-            Check(catalog != nullptr, "shortcuts page lists the complete catalog");
-            const LRESULT count = SendMessageW(catalog, LB_GETCOUNT, 0, 0);
-            Check(count == static_cast<LRESULT>(2 + shortcut_settings::EditableActions().size() + 1 +
-                                               shortcut_settings::FixedShortcuts().size()),
-                  "catalog lists every editable and fixed shortcut");
-            bool hasUndo = false, hasEditableHeader = false;
-            for (LRESULT index = 0; index < count; ++index) {
-                wchar_t item[512]{};
-                SendMessageW(catalog, LB_GETTEXT, index, reinterpret_cast<LPARAM>(item));
-                if (index == 0 && wcsstr(item, L"Editable")) hasEditableHeader = true;
-                if (wcsstr(item, L"Ctrl+Z")) hasUndo = true;
+            if (centerVisits == 1) {
+                Check(SendMessageW(nav, LB_GETCURSEL, 0, 0) == 0, "initial open starts on General & Interface");
+                row(602, text);
+                Check(wcsstr(text, L"General") != nullptr, "page header displays current page title");
+                row(606, text);
+                Check(wcsstr(text, L"Reopening") != nullptr, "footer hint explains page persistence");
+                const HWND prevDir = GetDlgItem(dialog, 620);
+                Check(prevDir != nullptr, "general page keeps the previous-directory row");
+                row(620, text);
+                Check(wcsstr(text, L"Previous directory") != nullptr && wcsstr(text, L"✓") == nullptr,
+                      "toggleable menu setting renders without fake checkmark prefix");
+                Check((GetWindowLongW(prevDir, GWL_STYLE) & BS_TYPEMASK) == BS_AUTOCHECKBOX &&
+                      IsDlgButtonChecked(dialog, 620) == BST_CHECKED,
+                      "toggleable menu setting renders as a checked native checkbox");
+
+                selectPage(1);
+                row(602, text);
+                Check(wcsstr(text, L"Viewport") != nullptr, "viewport page updates header title");
+                row(620, text);
+                Check(wcsstr(text, L"opacity") != nullptr, "viewport guides section keeps the axis guide opacity row");
+                const HWND pole = GetDlgItem(dialog, 621);
+                Check(pole != nullptr, "bone & pose editing section has the IK pole checkbox");
+                Check(IsDlgButtonChecked(dialog, 621) == BST_UNCHECKED && !viewport_corner_settings::LegIkPoleEnabled(),
+                      "IK poles default to off");
+                SendMessageW(pole, BM_CLICK, 0, 0);
+                Check(IsDlgButtonChecked(dialog, 621) == BST_CHECKED && viewport_corner_settings::LegIkPoleEnabled() &&
+                          Section("viewport").At("legIkPoleEnabled").text == "true", "explicit opt-in persists immediately");
+                viewport_corner_settings::Reload();
+                Check(viewport_corner_settings::LegIkPoleEnabled(), "explicit opt-in survives settings reload");
+                SendMessageW(pole, BM_CLICK, 0, 0);
+                Check(!viewport_corner_settings::LegIkPoleEnabled(), "disable IK poles through settings");
+
+                selectPage(2);
+                row(620, text);
+                Check(wcsstr(text, L"Processors") != nullptr, "rendering page retains the processor submenu");
+                row(621, text);
+                Check(wcsstr(text, L"Model outlines") != nullptr, "rendering page exposes the outline hull dialog");
+                SendMessageW(GetDlgItem(dialog, 621), BM_CLICK, 0, 0);
+                Check(centerApp->antialiasing.outlineHull == antialias::OutlineHull::Classic &&
+                      centerApp->antialiasing.outlinePushBack == .25f,
+                      "canceling the outline dialog reverts live preview to classic and 25%");
+                SendMessageW(GetDlgItem(dialog, 621), BM_CLICK, 0, 0);
+                const auto hull = Section("outlineHull");
+                Check(hull.At("mode").UInt() == 1 && hull.At("pushBackPercent").UInt() == 38,
+                    "choosing silhouette in the settings center persists the new ratio");
+
+                selectPage(4);
+                row(620, text);
+                Check(wcsstr(text, L"Undo history") != nullptr, "backup page starts with the undo/history row");
+                row(621, text);
+                Check(wcsstr(text, L"Import all") != nullptr, "backup page has the import all settings button");
+                row(622, text);
+                Check(wcsstr(text, L"Export all") != nullptr, "backup page has the export all settings button");
+
+                // Leave on Keyboard Shortcuts (page 3) before closing to verify reopen persistence.
+                selectPage(3);
+                row(620, text);
+                Check(wcsstr(text, L"Configure shortcuts") != nullptr, "shortcut page keeps the edit button");
+                row(621, text);
+                Check(wcsstr(text, L"Import shortcuts") != nullptr, "shortcut page shows the import button inline");
+                row(622, text);
+                Check(wcsstr(text, L"Export shortcuts") != nullptr, "shortcut page shows the export button inline");
+                const HWND catalog = GetDlgItem(dialog, 60012);
+                Check(catalog != nullptr, "shortcuts page lists the complete catalog");
+                const LRESULT count = SendMessageW(catalog, LB_GETCOUNT, 0, 0);
+                Check(count == static_cast<LRESULT>(2 + shortcut_settings::EditableActions().size() + 1 +
+                                                   shortcut_settings::FixedShortcuts().size()),
+                      "catalog lists every editable and fixed shortcut");
+                bool hasUndo = false, hasEditableHeader = false;
+                for (LRESULT index = 0; index < count; ++index) {
+                    wchar_t item[512]{};
+                    SendMessageW(catalog, LB_GETTEXT, index, reinterpret_cast<LPARAM>(item));
+                    if (index == 0 && wcsstr(item, L"Editable")) hasEditableHeader = true;
+                    if (wcsstr(item, L"Ctrl+Z")) hasUndo = true;
+                }
+                Check(hasEditableHeader && hasUndo, "catalog separates editable rows and names the fixed undo chord");
+                PostMessageW(dialog, WM_CLOSE, 0, 0);
+            } else {
+                Check(SendMessageW(nav, LB_GETCURSEL, 0, 0) == 3,
+                      "reopening settings after closing restores the last active page");
+                row(602, text);
+                Check(wcsstr(text, L"Keyboard") != nullptr, "reopened header matches remembered page");
+                Check(GetDlgItem(dialog, 60012) != nullptr, "reopened shortcuts page renders its catalog immediately");
+                PostMessageW(dialog, WM_CLOSE, 0, 0);
             }
-            Check(hasEditableHeader && hasUndo, "catalog separates editable rows and names the fixed undo chord");
-            selectCategory(1);
-            Check(GetDlgItem(dialog, 60012) == nullptr, "transfer category hides the shortcut catalog");
-            row(620, text);
-            Check(wcsstr(text, L"Import shortcuts") != nullptr, "shortcut transfer shows the import row");
-            row(621, text);
-            Check(wcsstr(text, L"Export shortcuts") != nullptr, "shortcut transfer shows the export row");
-            selectPage(4);
-            Check(GetDlgItem(dialog, 60013) == nullptr, "import/export page hides the second-level column");
-            row(620, text);
-            Check(wcsstr(text, L"Import all") != nullptr, "all-settings transfer has the import button");
-            row(621, text);
-            Check(wcsstr(text, L"Export all") != nullptr, "all-settings transfer has the export button");
-            PostMessageW(dialog, WM_CLOSE, 0, 0);
         } else if (message->message == WM_INITDIALOG && GetDlgItem(message->hwnd, 105) &&
                    GetDlgItem(message->hwnd, 104) &&
-                   GetDlgItem(GetWindow(message->hwnd, GW_OWNER), 60013)) {
+                   GetDlgItem(GetWindow(message->hwnd, GW_OWNER), 601)) {
             ++outlineVisits;
             const HWND dialog = message->hwnd;
             const HWND slider = GetDlgItem(dialog, 105);
@@ -185,9 +190,10 @@ void SettingsCenterChecks() {
     HHOOK observer = SetWindowsHookExW(WH_CALLWNDPROCRET,InspectCenter,nullptr,GetCurrentThreadId());
     Check(observer != nullptr,"observe settings center initialization");
     Check(system_settings_ui::HandleCommand(app.get(),system_settings_ui::kCenterCommand),"open actual settings center");
+    Check(system_settings_ui::HandleCommand(app.get(),system_settings_ui::kCenterCommand),"reopen settings center on remembered page");
     UnhookWindowsHookEx(observer);
     centerApp = nullptr;
-    Check(centerVisits == 1 && outlineVisits == 2, "actual settings resource opened once and outline dialog exercised cancel + ok");
+    Check(centerVisits == 2 && outlineVisits == 2, "actual settings resource reopened on remembered page and outline dialog exercised cancel + ok");
     Check(IsWindowEnabled(main) && !IsWindowVisible(main),"closing settings returns to hidden owner");
     SetMenu(main,nullptr);
     DestroyMenu(bar);

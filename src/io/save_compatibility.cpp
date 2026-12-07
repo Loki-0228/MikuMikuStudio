@@ -70,6 +70,73 @@ template<class K> void InspectKeys(Report& report,const K* keys,std::size_t dens
         Text(report,L"（关键帧数 / 原版上限）",L" (keys / original limit)",L"（キー数 / 元の上限）"));
     report.needsNewPmm|=extended;
 }
+std::wstring CodePageLabel(UINT cp) {
+    return cp == CP_UTF8 ? L"UTF-8" : L"CP" + std::to_wstring(cp);
+}
+std::wstring DescribePathEncodingIssue(const Report& report,const char* bytes,const wchar_t* path) {
+    const wchar_t* expected=path?path:L"";
+    const UINT acp=GetACP();
+    const bool hasDistinctAcp=acp!=932u && acp!=CP_UTF8;
+    const std::wstring acpLabel=CodePageLabel(acp);
+    if(text_encoding::HasUtf8Bom(bytes)) {
+        std::string tmp;
+        const bool encodableLegacy=
+            (text_encoding::EncodeExact(expected,932u,tmp) && tmp.size()<256) ||
+            (hasDistinctAcp && text_encoding::EncodeExact(expected,acp,tmp) && tmp.size()<256);
+        if(encodableLegacy) {
+            return Text(report,
+                L"存在跨代码页同名路径冲突，已改用 MMS UTF-8 路径编码：",
+                L" conflicts with another path across code pages; using MMS UTF-8 path encoding: ",
+                L"は他コードページとの同名パス競合があるため、MMS UTF-8 パスエンコードを使用します：");
+        }
+        if(hasDistinctAcp) {
+            return std::wstring(Text(report,
+                L"非日文 CP932 或当前系统代码页（",
+                L" is not encodable in Japanese CP932 or the system code page (",
+                L"は日本語 CP932・現在のシステムコードページ（"))+acpLabel+
+                Text(report,
+                L"），已改用 MMS UTF-8 路径编码：",
+                L"); using MMS UTF-8 path encoding: ",
+                L"）で表現できないため、MMS UTF-8 パスエンコードを使用します：");
+        }
+        return Text(report,
+            L"非日文 CP932 编码，已改用 MMS UTF-8 路径编码：",
+            L" is not encodable in Japanese CP932; using MMS UTF-8 path encoding: ",
+            L"は日本語 CP932 で表現できないため、MMS UTF-8 パスエンコードを使用します：");
+    }
+    UINT actualCp=0;
+    std::wstring decoded;
+    for(UINT cp : {936u,950u,949u,acp,static_cast<UINT>(CP_UTF8)}) {
+        if(cp==932u)continue;
+        if(text_encoding::Decode(bytes,cp,decoded) && decoded==expected) {
+            actualCp=cp;
+            break;
+        }
+    }
+    const std::wstring actualLabel=actualCp?CodePageLabel(actualCp):L"MMS";
+    if(hasDistinctAcp) {
+        return std::wstring(Text(report,
+            L"非日文 CP932 或当前系统代码页（",
+            L" uses non-CP932 / non-system (",
+            L"は日本語 CP932・現在のシステムコードページ（"))+acpLabel+
+            Text(report,
+            L"），实际使用 ",
+            L") path encoding (",
+            L"）以外のエンコード（")+actualLabel+
+            Text(report,
+            L" 编码：",
+            L"): ",
+            L"）を使用しています：");
+    }
+    return std::wstring(Text(report,
+        L"非日文 CP932 编码（实际使用 ",
+        L" uses non-CP932 path encoding (",
+        L"は日本語 CP932 以外のエンコード（"))+actualLabel+
+        Text(report,
+        L" 编码）：",
+        L"): ",
+        L"）を使用しています：");
+}
 void InspectPath(Report& report,const wchar_t* path,const std::wstring& field){
     char bytes[256]{};
 #if MMD_ORIGINAL_PROFILE
@@ -84,11 +151,10 @@ void InspectPath(Report& report,const wchar_t* path,const std::wstring& field){
             L"无法无损写入 255 字节路径字段：",L" cannot fit losslessly in the 255-byte path field: ",
             L"を255バイトのパス欄に損失なく保存できません：")+path);
     } else if(!text_encoding::IsLegacyPathEncoding(bytes,path)){
-        // The wire bytes matter here: a CP932 spelling may exist but would
+        // The wire bytes matter here: a CP932/ACP spelling may exist but would
         // point to a different resource when the complete PMM is reopened.
         report.canCopyLegacy=false;
-        Detail(report,field+Text(report,
-            L"需要 MMS 的路径编码：",L" requires the MMS path encoding: ",L"にはMMSのパスエンコードが必要です：")+path);
+        Detail(report,field+DescribePathEncodingIssue(report,bytes,path)+path);
     }
 }
 bool RawName(const char* value,std::size_t size,std::set<std::string>& seen){

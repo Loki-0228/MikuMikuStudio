@@ -1196,6 +1196,9 @@ void RealResourcePathEncodingRoundtrip(MMDApp& app,const std::filesystem::path& 
     auto& model=*mdl::Mdl(app.ModelSlot(0));model.boneKeys[0].position[0]=59;model.morphKeys[0].value=.625f;
     std::array<char,256> expected{};Check(text_encoding::EncodePath(expected.data(),expected.size(),model.path),"owned Unicode resource path fits the real fixed path encoder");
     const auto report=save_compatibility::InspectPmm(app);Check(!report.invalidData&&!report.needsNewPmm&&!report.canCopyLegacy,"existing reversible Unicode resource path stays PMM v2 but cannot make an original-MMD copy");
+    Check(std::any_of(report.details.begin(),report.details.end(),[&](const std::wstring& detail){
+        return detail.find(L"CP932")!=std::wstring::npos && detail.find(L"UTF-8")!=std::wstring::npos;
+    }),"Unicode path compatibility detail specifies the CP932 / UTF-8 encoding reason");
     const auto pmm=directory/L"unicode-resource-roundtrip.pmm";
     Check(SaveSceneCopy(&app,pmm.c_str()),"save a PMM referring to the actual Unicode model resource");
     const auto prefix=ReadEncodingPrefix(pmm);Check(prefix.path==expected,"actual fixed 256-byte standard path is written without substitution or truncation");Read(pmm);Load(app,pmm);
@@ -1388,8 +1391,9 @@ void RealResourcePathCollisionRoundtrip(MMDApp& app, const std::filesystem::path
     const auto report = save_compatibility::InspectPmm(app);
     Check(!report.invalidData && !report.needsNewPmm && !report.canCopyLegacy &&
           std::any_of(report.details.begin(), report.details.end(), [&](const std::wstring& detail) {
-              return detail.find(sourceLeaf) != std::wstring::npos;
-          }), "the compatibility report identifies the actual marked model path and refuses a legacy copy");
+              return detail.find(sourceLeaf) != std::wstring::npos &&
+                     detail.find(L"UTF-8") != std::wstring::npos;
+          }), "the compatibility report identifies the actual marked model path and UTF-8 encoding reason");
     Check(restored.boneCount == 1 && restored.morphCount == 1 && restored.boneKeys && restored.morphKeys,
           "reopened collision PMM has both source tracks");
     const auto morphKey = restored.morphKeys[0].next;
@@ -1399,6 +1403,25 @@ void RealResourcePathCollisionRoundtrip(MMDApp& app, const std::filesystem::path
           "reopened collision PMM preserves the bone position and frame-17 morph key");
     ResetAppState(&app);
     std::printf("PASS actual PMM resource path collision roundtrip (CP932 / ACP %u)\n", acp);
+    if (acp == 936u) {
+        const auto acpAssets = directory / L"acp-only-\u6781";
+        Check(std::filesystem::create_directory(acpAssets), "create a fresh ACP-only (non-CP932) resource directory");
+        const auto acpSource = acpAssets / L"model-\u6781.pmx";
+        WritePmmNameBoundaryPmx(acpSource, {L"bone"}, {L"face"}, L"Model", L"Model");
+        LoadModelFile(&app, acpSource.c_str(), false);
+        Check(app.ModelSlot(0) != nullptr, "load an existing PMX whose path is encodable in ACP CP936 but not CP932");
+        std::array<char, 256> encoded{};
+        const auto& acpModel = *mdl::Mdl(app.ModelSlot(0));
+        Check(text_encoding::EncodeProjectPath(encoded.data(), encoded.size(), acpModel.path) &&
+              !text_encoding::HasUtf8Bom(encoded.data()) &&
+              text_encoding::IsLegacyPathEncoding(encoded.data(), acpModel.path),
+              "non-CP932 path encodable in current system ACP CP936 is accepted as legacy-compatible");
+        const auto acpReport = save_compatibility::InspectPmm(app);
+        Check(!acpReport.invalidData && !acpReport.needsNewPmm && acpReport.canCopyLegacy && acpReport.details.empty(),
+              "ACP CP936 path does not trigger a path encoding compatibility warning or block compatible copy");
+        ResetAppState(&app);
+        std::printf("PASS ACP-only path legacy compatibility check (ACP %u)\n", acp);
+    }
 }
 
 #endif
