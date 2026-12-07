@@ -31,6 +31,9 @@ typedef struct MmsUiLayoutItemV1 {
 	MmsUiLayoutHintsV1 defaults, effective;
 	float rect[4];
 	uint32_t visible, overflowed;
+	uint32_t dockEdge, dockOrder;
+	float dockWeight;
+	uint32_t dockReserved;
 } MmsUiLayoutItemV1;
 typedef struct MmsUiLayoutSnapshotV1 {
 	MmsHeader h;
@@ -62,7 +65,7 @@ typedef struct MmsUiLayoutApiV1 {
 #pragma pack(pop)
 #ifdef __cplusplus
 static_assert(sizeof(MmsUiLayoutHintsV1) == 96, "MMS layout hints");
-static_assert(sizeof(MmsUiLayoutItemV1) == 248, "MMS layout item");
+static_assert(sizeof(MmsUiLayoutItemV1) == 264, "MMS layout item");
 static_assert(sizeof(MmsUiLayoutSnapshotV1) == 56, "MMS layout snapshot");
 static_assert(sizeof(MmsUiLayoutHistoryInfoV1) == 40, "MMS layout history info");
 static_assert(sizeof(MmsUiLayoutApiV1) == 72, "MMS layout service");

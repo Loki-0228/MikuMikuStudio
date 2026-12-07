@@ -1004,6 +1004,13 @@ target_compile_definitions(layout_session_tests PRIVATE _WIN32_WINNT=0x0601 WINV
 target_link_options(layout_session_tests PRIVATE /SUBSYSTEM:CONSOLE,6.01 /DEBUG:NONE)
 set_target_properties(layout_session_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/$<CONFIG>")
 add_test(NAME layout_session COMMAND layout_session_tests)
+add_executable(events_tasks_service_tests EXCLUDE_FROM_ALL tests/plugins/events_tasks_service_tests.cpp)
+target_link_libraries(events_tasks_service_tests PRIVATE mms_plugin_runtime)
+target_compile_features(events_tasks_service_tests PRIVATE cxx_std_17)
+target_compile_definitions(events_tasks_service_tests PRIVATE _WIN32_WINNT=0x0601 WINVER=0x0601)
+target_link_options(events_tasks_service_tests PRIVATE /SUBSYSTEM:CONSOLE,6.01 /DEBUG:NONE)
+set_target_properties(events_tasks_service_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/$<CONFIG>")
+add_test(NAME events_tasks_service COMMAND events_tasks_service_tests)
 set_tests_properties(layout_session PROPERTIES TIMEOUT 90)
 
 add_executable(layout_session_cpp_tests EXCLUDE_FROM_ALL tests/plugins/layout_session_cpp_tests.cpp)

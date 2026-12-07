@@ -23,10 +23,14 @@
 #include "mikumikustudio/sampler_defaults.hpp"
 #include "mikumikustudio/plugin_runtime.hpp"
 #include <mms/dx12_material.h>
+#include <mms/events.h>
+#include <mms/tasks.h>
 #include <wrl/client.h>
 #include <atomic>
+#include <condition_variable>
 #include <limits>
 #include <mutex>
+#include <thread>
 #include <utility>
 
 namespace mikumikustudio::plugins {
@@ -277,6 +281,41 @@ struct Manager::Impl {
         bool cancel = false, running = false;
         const RefreshClient* refreshCause = nullptr;
     };
+    static constexpr uint64_t kSupportedEventMask = (1ull << 17) - 2ull;
+    static constexpr uint32_t kMaxEventSubsPerPlugin = 64u;
+    static constexpr uint32_t kMaxBudgetedTasksPerPlugin = 64u;
+    static constexpr uint64_t kMaxBudgetedTaskBytesPerPlugin = 64ull * 1024ull * 1024ull;
+    static constexpr uint32_t kMaxBudgetedWorkers = 2u;
+    struct EventSub {
+        Instance* owner = nullptr;
+        MmsHandle handle = 0;
+        uint64_t eventMask = 0;
+        void* context = nullptr;
+        void (MMS_CALL *onEvent)(void*, const MmsEventV1*) = nullptr;
+        uint64_t delivered = 0, dropped = 0, lastSequence = 0;
+        bool active = true;
+    };
+    struct BudgetedTask {
+        Instance* owner = nullptr;
+        MmsHandle handle = 0;
+        uint32_t kind = 0, priority = 0;
+        uint64_t estimatedBytes = 0, coalesceKey = 0;
+        void* context = nullptr;
+        MmsResult (MMS_CALL *run)(void*) = nullptr;
+        void (MMS_CALL *onCancel)(void*) = nullptr;
+        void (MMS_CALL *destroy)(void*) = nullptr;
+        uint32_t status = MMS_TASK_PENDING;
+        MmsResult result = MMS_OK;
+        bool cancelRequested = false, destroyed = false;
+    };
+    std::map<MmsHandle, std::shared_ptr<EventSub>> eventSubs;
+    MmsHandle nextEventSub = 1;
+    std::mutex budgetedMutex;
+    std::condition_variable budgetedCv;
+    std::map<MmsHandle, std::shared_ptr<BudgetedTask>> budgetedTasks;
+    MmsHandle nextBudgetedTask = 1;
+    std::vector<std::thread> budgetedWorkers;
+    bool budgetedWorkersStopping = false;
     DWORD thread = GetCurrentThreadId();
     std::shared_ptr<HostSceneEditSourceState> sceneEditSources = ChargedSceneEditSource<HostSceneEditSourceState>(thread);
     fs::path userRoot;
@@ -452,7 +491,235 @@ struct Manager::Impl {
         // property event. Do not also install the registry's optional direct
         // observer, which would deliver the same successful edit twice.
     }
-    ~Impl() { sceneEditSources->Retire(); if (wake) DestroyWindow(wake); }
+    void StopBudgetedWorkers() noexcept {
+        {
+            std::lock_guard<std::mutex> lock(budgetedMutex);
+            budgetedWorkersStopping = true;
+        }
+        budgetedCv.notify_all();
+        for (auto& w : budgetedWorkers) {
+            if (w.joinable()) w.join();
+        }
+        budgetedWorkers.clear();
+    }
+    void EnsureBudgetedWorkersLocked() {
+        if (!budgetedWorkers.empty() || budgetedWorkersStopping) return;
+        for (uint32_t n = 0; n < kMaxBudgetedWorkers; ++n) {
+            budgetedWorkers.emplace_back([this] {
+                for (;;) {
+                    std::shared_ptr<BudgetedTask> task;
+                    bool cancel = false;
+                    {
+                        std::unique_lock<std::mutex> lock(budgetedMutex);
+                        budgetedCv.wait(lock, [&] {
+                            if (budgetedWorkersStopping) return true;
+                            for (const auto& [h, t] : budgetedTasks) {
+                                if (t->kind == MMS_TASK_WORKER && t->status == MMS_TASK_PENDING) return true;
+                            }
+                            return false;
+                        });
+                        for (const auto& [h, t] : budgetedTasks) {
+                            if (t->kind == MMS_TASK_WORKER && t->status == MMS_TASK_PENDING) {
+                                task = t;
+                                break;
+                            }
+                        }
+                        if (!task) {
+                            if (budgetedWorkersStopping) return;
+                            continue;
+                        }
+                        cancel = task->cancelRequested || (task->owner && task->owner->stopping.load());
+                        task->status = MMS_TASK_RUNNING;
+                    }
+                    MmsResult r = MMS_OK;
+                    if (cancel) {
+                        if (task->onCancel) Boundary([&] { task->onCancel(task->context); return MMS_OK; });
+                        r = MMS_E_CANCELLED;
+                    } else {
+                        r = Boundary([&] { return task->run(task->context); });
+                    }
+                    {
+                        std::lock_guard<std::mutex> lock(budgetedMutex);
+                        task->result = r;
+                        task->status = cancel ? MMS_TASK_CANCELLED : (r == MMS_OK ? MMS_TASK_COMPLETED : MMS_TASK_FAILED);
+                    }
+                    budgetedCv.notify_all();
+                }
+            });
+        }
+    }
+    MmsEventSubscriptionApiV1 EventApi(Instance& client) {
+        MmsEventSubscriptionApiV1 api{}; api.h = Header<MmsEventSubscriptionApiV1>(); api.context = &client;
+        api.getCapabilities = [](void* p, MmsEventCapabilitiesV1* out) -> MmsResult {
+            return Boundary([&]() -> MmsResult {
+                auto& i = *static_cast<Instance*>(p); auto& host = *i.host;
+                if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                if (!out || out->h.size < sizeof(MmsEventCapabilitiesV1)) return MMS_E_ARGUMENT;
+                if (out->h.major != 1 || out->h.minor != 0) return MMS_E_VERSION;
+                *out = {Header<MmsEventCapabilitiesV1>(), kSupportedEventMask, kMaxEventSubsPerPlugin, 0u, 0u, 0u};
+                return MMS_OK;
+            });
+        };
+        api.subscribe = [](void* p, const MmsEventSubscriptionDescV1* desc, MmsHandle* out) -> MmsResult {
+            return Boundary([&]() -> MmsResult {
+                auto& i = *static_cast<Instance*>(p); auto& host = *i.host;
+                if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                if (host.closing || i.stopping.load()) return MMS_E_NOT_READY;
+                if (host.registry.InCallback()) return MMS_E_BUSY;
+                if (!desc || !out || desc->h.size != sizeof(*desc) || desc->flags || desc->reserved ||
+                    !desc->eventMask || (desc->eventMask & ~kSupportedEventMask) || !desc->onEvent) return MMS_E_ARGUMENT;
+                if (desc->h.major != 1 || desc->h.minor != 0) return MMS_E_VERSION;
+                uint32_t count = 0;
+                for (const auto& [h, s] : host.eventSubs) if (s->owner == &i && s->active) ++count;
+                if (count >= kMaxEventSubsPerPlugin) return MMS_E_BUSY;
+                const MmsHandle handle = host.nextEventSub++;
+                auto sub = std::make_shared<EventSub>();
+                sub->owner = &i; sub->handle = handle; sub->eventMask = desc->eventMask;
+                sub->context = desc->context; sub->onEvent = desc->onEvent; sub->active = true;
+                host.eventSubs.emplace(handle, std::move(sub));
+                *out = handle;
+                return MMS_OK;
+            });
+        };
+        api.unsubscribe = [](void* p, MmsHandle handle) -> MmsResult {
+            return Boundary([&]() -> MmsResult {
+                auto& i = *static_cast<Instance*>(p); auto& host = *i.host;
+                if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                if (host.registry.InCallback()) return MMS_E_BUSY;
+                auto it = host.eventSubs.find(handle);
+                if (it == host.eventSubs.end() || it->second->owner != &i) return MMS_E_NOT_FOUND;
+                it->second->active = false;
+                host.eventSubs.erase(it);
+                return MMS_OK;
+            });
+        };
+        api.query = [](void* p, MmsHandle handle, MmsEventSubscriptionStateV1* out) -> MmsResult {
+            return Boundary([&]() -> MmsResult {
+                auto& i = *static_cast<Instance*>(p); auto& host = *i.host;
+                if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                if (!out || out->h.size < sizeof(MmsEventSubscriptionStateV1)) return MMS_E_ARGUMENT;
+                if (out->h.major != 1 || out->h.minor != 0) return MMS_E_VERSION;
+                auto it = host.eventSubs.find(handle);
+                if (it == host.eventSubs.end() || it->second->owner != &i) return MMS_E_NOT_FOUND;
+                const auto& s = *it->second;
+                *out = {Header<MmsEventSubscriptionStateV1>(), s.handle, s.eventMask, s.delivered, s.dropped, s.lastSequence, s.active ? 1u : 0u, 0u};
+                return MMS_OK;
+            });
+        };
+        return api;
+    }
+    MmsTaskApiV1 TaskApi(Instance& client) {
+        MmsTaskApiV1 api{}; api.h = Header<MmsTaskApiV1>(); api.context = &client;
+        api.getCapabilities = [](void* p, MmsTaskCapabilitiesV1* out) -> MmsResult {
+            return Boundary([&]() -> MmsResult {
+                auto& i = *static_cast<Instance*>(p); auto& host = *i.host;
+                if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                if (!out || out->h.size < sizeof(MmsTaskCapabilitiesV1)) return MMS_E_ARGUMENT;
+                if (out->h.major != 1 || out->h.minor != 0) return MMS_E_VERSION;
+                *out = {Header<MmsTaskCapabilitiesV1>(), MMS_TASK_UI | MMS_TASK_WORKER, kMaxBudgetedTasksPerPlugin,
+                    kMaxBudgetedTaskBytesPerPlugin, kMaxBudgetedWorkers, 0u};
+                return MMS_OK;
+            });
+        };
+        api.submit = [](void* p, const MmsTaskDescV1* desc, MmsHandle* out) -> MmsResult {
+            return Boundary([&]() -> MmsResult {
+                auto& i = *static_cast<Instance*>(p); auto& host = *i.host;
+                if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                if (!desc || !out || desc->h.size != sizeof(*desc) || !desc->run ||
+                    (desc->kind != MMS_TASK_UI && desc->kind != MMS_TASK_WORKER)) return MMS_E_ARGUMENT;
+                if (desc->h.major != 1 || desc->h.minor != 0) return MMS_E_VERSION;
+                std::lock_guard<std::mutex> lock(host.budgetedMutex);
+                if (host.closing || i.stopping.load()) return MMS_E_NOT_READY;
+                uint32_t activeCount = 0;
+                uint64_t activeBytes = 0;
+                for (const auto& [h, t] : host.budgetedTasks) {
+                    if (t->owner == &i && (t->status == MMS_TASK_PENDING || t->status == MMS_TASK_RUNNING)) {
+                        ++activeCount;
+                        activeBytes += t->estimatedBytes;
+                    }
+                }
+                if (activeCount >= kMaxBudgetedTasksPerPlugin) return MMS_E_BUSY;
+                if (desc->estimatedBytes > kMaxBudgetedTaskBytesPerPlugin ||
+                    activeBytes > kMaxBudgetedTaskBytesPerPlugin - desc->estimatedBytes) return MMS_E_MEMORY;
+                if (desc->coalesceKey) {
+                    for (auto& [h, t] : host.budgetedTasks) {
+                        if (t->owner == &i && t->kind == desc->kind && t->coalesceKey == desc->coalesceKey &&
+                            t->status == MMS_TASK_PENDING) {
+                            t->cancelRequested = true;
+                        }
+                    }
+                }
+                const MmsHandle handle = host.nextBudgetedTask++;
+                auto task = std::make_shared<BudgetedTask>();
+                task->owner = &i; task->handle = handle; task->kind = desc->kind; task->priority = desc->priority;
+                task->estimatedBytes = desc->estimatedBytes; task->coalesceKey = desc->coalesceKey;
+                task->context = desc->context; task->run = desc->run; task->onCancel = desc->onCancel; task->destroy = desc->destroy;
+                host.budgetedTasks.emplace(handle, task);
+                if (desc->kind == MMS_TASK_UI) {
+                    if (!PostMessageW(host.wake, kDrain, 0, 0)) {
+                        host.budgetedTasks.erase(handle);
+                        return MMS_E_FAILED;
+                    }
+                } else {
+                    host.EnsureBudgetedWorkersLocked();
+                    host.budgetedCv.notify_one();
+                }
+                *out = handle;
+                return MMS_OK;
+            });
+        };
+        api.query = [](void* p, MmsHandle handle, MmsTaskStateV1* out) -> MmsResult {
+            return Boundary([&]() -> MmsResult {
+                auto& i = *static_cast<Instance*>(p); auto& host = *i.host;
+                if (!out || out->h.size < sizeof(MmsTaskStateV1)) return MMS_E_ARGUMENT;
+                if (out->h.major != 1 || out->h.minor != 0) return MMS_E_VERSION;
+                std::lock_guard<std::mutex> lock(host.budgetedMutex);
+                auto it = host.budgetedTasks.find(handle);
+                if (it == host.budgetedTasks.end() || it->second->owner != &i) return MMS_E_NOT_FOUND;
+                const auto& t = *it->second;
+                *out = {Header<MmsTaskStateV1>(), t.handle, t.kind, t.status, t.result, 0u, t.estimatedBytes};
+                return MMS_OK;
+            });
+        };
+        api.cancel = [](void* p, MmsHandle handle) -> MmsResult {
+            return Boundary([&]() -> MmsResult {
+                auto& i = *static_cast<Instance*>(p); auto& host = *i.host;
+                if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                std::lock_guard<std::mutex> lock(host.budgetedMutex);
+                auto it = host.budgetedTasks.find(handle);
+                if (it == host.budgetedTasks.end() || it->second->owner != &i) return MMS_E_NOT_FOUND;
+                auto& t = *it->second;
+                if (t.status == MMS_TASK_RUNNING) return MMS_E_BUSY;
+                if (t.status != MMS_TASK_PENDING) return MMS_E_STALE;
+                t.cancelRequested = true;
+                if (t.kind == MMS_TASK_UI) PostMessageW(host.wake, kDrain, 0, 0);
+                else host.budgetedCv.notify_all();
+                return MMS_OK;
+            });
+        };
+        api.release = [](void* p, MmsHandle handle) -> MmsResult {
+            return Boundary([&]() -> MmsResult {
+                auto& i = *static_cast<Instance*>(p); auto& host = *i.host;
+                if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                std::shared_ptr<BudgetedTask> task;
+                {
+                    std::lock_guard<std::mutex> lock(host.budgetedMutex);
+                    auto it = host.budgetedTasks.find(handle);
+                    if (it == host.budgetedTasks.end() || it->second->owner != &i) return MMS_E_NOT_FOUND;
+                    if (it->second->status == MMS_TASK_PENDING || it->second->status == MMS_TASK_RUNNING) return MMS_E_BUSY;
+                    task = std::move(it->second);
+                    host.budgetedTasks.erase(it);
+                }
+                if (task && task->destroy && !task->destroyed) {
+                    task->destroyed = true;
+                    Boundary([&] { task->destroy(task->context); return MMS_OK; });
+                }
+                return MMS_OK;
+            });
+        };
+        return api;
+    }
+    ~Impl() { StopBudgetedWorkers(); sceneEditSources->Retire(); if (wake) DestroyWindow(wake); }
     std::unique_ptr<ScopedHostSceneEditSource> EnterHostSceneEditSource(std::shared_ptr<SceneEditSourceProof> proof) {
         auto state = sceneEditSources;
         if (GetCurrentThreadId() != thread || !proof || closing || settingsTeardown ||
@@ -1291,6 +1558,14 @@ struct Manager::Impl {
         if (id == "mms.ui.surface") return Table(major, minor, bytes, out, registry.SurfaceApi(i.ui));
         if (id == "mms.ui.layout.session") return Table(major, minor, bytes, out, registry.LayoutSessionApi(i.ui));
         if (id == "mms.ui.layout") return Table(major, minor, bytes, out, registry.LayoutApi(i.ui));
+        if (id == "mms.events") {
+            if (closing || i.stopping.load()) return MMS_E_NOT_READY;
+            return Table(major, minor, bytes, out, EventApi(i));
+        }
+        if (id == "mms.tasks") {
+            if (closing || i.stopping.load()) return MMS_E_NOT_READY;
+            return Table(major, minor, bytes, out, TaskApi(i));
+        }
         if (id == "mms.ui.refresh") {
             if (closing || i.stopping.load()) return MMS_E_NOT_READY;
             return Table(major, minor, bytes, out, registry.Refresh().Api(i.refresh));
@@ -1930,6 +2205,48 @@ struct Manager::Impl {
         {
             std::lock_guard<std::mutex> lock(mutex); if (!tasks.empty()) PostMessageW(wake, kDrain, 0, 0);
         }
+        std::vector<std::shared_ptr<BudgetedTask>> uiBatch;
+        {
+            std::lock_guard<std::mutex> lock(budgetedMutex);
+            for (const auto& [id, t] : budgetedTasks) {
+                if (t->kind == MMS_TASK_UI && t->status == MMS_TASK_PENDING) {
+                    uiBatch.push_back(t);
+                    if (uiBatch.size() == 32) break;
+                }
+            }
+        }
+        for (const auto& t : uiBatch) {
+            bool cancel = false;
+            {
+                std::lock_guard<std::mutex> lock(budgetedMutex);
+                if (t->status != MMS_TASK_PENDING) continue;
+                t->status = MMS_TASK_RUNNING;
+                cancel = t->cancelRequested || (t->owner && t->owner->stopping.load());
+            }
+            ++active;
+            MmsResult r = MMS_OK;
+            if (cancel) {
+                if (t->onCancel) Boundary([&] { t->onCancel(t->context); return MMS_OK; });
+                r = MMS_E_CANCELLED;
+            } else {
+                r = Boundary([&] { return t->run(t->context); });
+            }
+            --active;
+            {
+                std::lock_guard<std::mutex> lock(budgetedMutex);
+                t->result = r;
+                t->status = cancel ? MMS_TASK_CANCELLED : (r == MMS_OK ? MMS_TASK_COMPLETED : MMS_TASK_FAILED);
+            }
+        }
+        {
+            std::lock_guard<std::mutex> lock(budgetedMutex);
+            for (const auto& [id, t] : budgetedTasks) {
+                if (t->kind == MMS_TASK_UI && t->status == MMS_TASK_PENDING) {
+                    PostMessageW(wake, kDrain, 0, 0);
+                    break;
+                }
+            }
+        }
         // Registry and layout mutations are coalesced here, outside the
         // registry callback, so a plugin onEvent sees the final revision.
         if (uiRegistryChanged) {
@@ -1954,6 +2271,24 @@ struct Manager::Impl {
         for (const auto& i : instances) if (i->started && !i->stopping) {
             ++active; auto r = Boundary([&] { i->api.onEvent(i->instance, &event); return MMS_OK; }); --active;
             if (r) try { Write(i->ui.id + ": event callback failed"); } catch (...) {}
+        }
+        if (kind < 64) {
+            const uint64_t bit = 1ull << kind;
+            std::vector<std::shared_ptr<EventSub>> matched;
+            for (const auto& [h, s] : eventSubs) {
+                if (s->active && s->owner && s->owner->started && !s->owner->stopping.load() && (s->eventMask & bit)) {
+                    matched.push_back(s);
+                }
+            }
+            for (const auto& s : matched) {
+                if (!s->active || !s->owner || s->owner->stopping.load()) continue;
+                ++active;
+                auto r = Boundary([&] { s->onEvent(s->context, &event); return MMS_OK; });
+                --active;
+                ++s->delivered;
+                s->lastSequence = event.sequence;
+                if (r) try { Write(s->owner->ui.id + ": event subscription callback failed"); } catch (...) {}
+            }
         }
     }
     void RecordDeviceLost(uint64_t generation) noexcept {
@@ -2090,7 +2425,46 @@ struct Manager::Impl {
         if (edits && !edits->Retire(i.edit)) return false;
         if (i.stopFailed) return false;
         { std::lock_guard<std::mutex> lock(mutex); for (auto& [id, task] : tasks) if (task->owner == &i) task->cancel = true; }
+        for (auto it = eventSubs.begin(); it != eventSubs.end();) {
+            if (it->second->owner == &i) { it->second->active = false; it = eventSubs.erase(it); }
+            else ++it;
+        }
+        {
+            std::lock_guard<std::mutex> lock(budgetedMutex);
+            for (auto& [id, task] : budgetedTasks) {
+                if (task->owner == &i && task->status == MMS_TASK_PENDING) task->cancelRequested = true;
+            }
+        }
+        budgetedCv.notify_all();
         Drain();
+        {
+            std::unique_lock<std::mutex> lock(budgetedMutex);
+            budgetedCv.wait_for(lock, std::chrono::seconds(2), [&] {
+                for (const auto& [id, task] : budgetedTasks) {
+                    if (task->owner == &i && (task->status == MMS_TASK_PENDING || task->status == MMS_TASK_RUNNING)) return false;
+                }
+                return true;
+            });
+            for (const auto& [id, task] : budgetedTasks) {
+                if (task->owner == &i && (task->status == MMS_TASK_PENDING || task->status == MMS_TASK_RUNNING)) return false;
+            }
+        }
+        std::vector<std::shared_ptr<BudgetedTask>> retiredTasks;
+        {
+            std::lock_guard<std::mutex> lock(budgetedMutex);
+            for (auto it = budgetedTasks.begin(); it != budgetedTasks.end();) {
+                if (it->second->owner == &i) {
+                    retiredTasks.push_back(std::move(it->second));
+                    it = budgetedTasks.erase(it);
+                } else ++it;
+            }
+        }
+        for (const auto& task : retiredTasks) {
+            if (task->destroy && !task->destroyed) {
+                task->destroyed = true;
+                Boundary([&] { task->destroy(task->context); return MMS_OK; });
+            }
+        }
         MmsResult r = MMS_OK;
         if (i.instance && !i.stopSucceeded) {
             ++active; r = Boundary([&] { return i.api.stop(i.instance); }); --active;

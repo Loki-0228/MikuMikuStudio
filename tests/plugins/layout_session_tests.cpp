@@ -93,19 +93,19 @@ struct Fixture {
 };
 void CapabilitiesAndStaticTargets() {
     Fixture f;auto caps=Sentinel<MmsUiLayoutSessionCapsV1>();
-    CHECK(f.api.queryCapabilities(f.api.context,&caps)==MMS_OK&&caps.fields==7&&caps.mounts==15&&caps.maxTargets==64&&
+    CHECK(f.api.queryCapabilities(f.api.context,&caps)==MMS_OK&&caps.fields==15&&caps.mounts==31&&caps.maxTargets==64&&
           caps.maxSessionsPerPlugin==32&&caps.maxSessionsGlobal==256&&!caps.reserved);
     auto target=Sentinel<MmsUiLayoutSessionTargetInfoV1>();
-    CHECK(f.api.queryTarget(f.api.context,f.first,&target)==MMS_OK&&target.element==f.first&&target.fields==7&&target.mount==1);
+    CHECK(f.api.queryTarget(f.api.context,f.first,&target)==MMS_OK&&target.element==f.first&&target.fields==15&&target.mount==1);
     CHECK(f.api.queryTarget(f.api.context,f.limited,&target)==MMS_OK&&target.fields==1&&target.mount==8);
     const auto before=target;
     CHECK(f.api.queryTarget(f.api.context,f.menu,&target)==MMS_E_UNSUPPORTED&&Same(target,before));
     CHECK(f.api.queryTarget(f.api.context,f.foreignElement,&target)==MMS_E_ARGUMENT&&Same(target,before));
     CHECK(f.api.queryTarget(f.api.context,UINT64_MAX,&target)==MMS_E_NOT_FOUND&&Same(target,before));
     const auto session=f.Begin({Target(f.first,1)});
-    CHECK(f.api.queryTarget(f.api.context,f.first,&target)==MMS_OK&&target.fields==7);
+    CHECK(f.api.queryTarget(f.api.context,f.first,&target)==MMS_OK&&target.fields==15);
     uint64_t token=0;CHECK(f.registry.BeginHostLayout(HostLayoutToolbar,token)==MMS_OK);
-    CHECK(f.api.queryTarget(f.api.context,f.first,&target)==MMS_OK&&target.fields==7&&target.mount==1);
+    CHECK(f.api.queryTarget(f.api.context,f.first,&target)==MMS_OK&&target.fields==15&&target.mount==1);
     auto input=Target(f.first,1);MmsHandle untouched=999;
     CHECK(f.api.begin(f.api.context,Span(&input),&untouched)==MMS_E_BUSY&&untouched==999);
     CHECK(f.Info(session).reasons==MMS_LAYOUT_SESSION_HOST_INTERACTION);
@@ -227,24 +227,22 @@ void ThreadOwnerStopAndReentry() {
 void WorkspaceVersionsAndAdmission() {
     Fixture f;const auto panel=f.Panel(f.owner,"example.session.panel");
     const auto other=f.Panel(f.other,"example.other.panel");
-    auto api=f.registry.LayoutSessionApi(f.owner,1);auto badApi=f.registry.LayoutSessionApi(f.owner,2);
-    CHECK(api.h.size==88&&api.h.major==1&&api.h.minor==1&&api.context==f.api.context);
-    CHECK(f.api.h.size==88&&f.api.h.major==1&&!f.api.h.minor&&!badApi.h.size&&!badApi.begin);
+    auto api=f.registry.LayoutSessionApi(f.owner);
+    CHECK(api.h.size==sizeof(MmsUiLayoutSessionApiV1)&&api.h.major==1&&!api.h.minor&&api.context==f.api.context);
     auto caps=Sentinel<MmsUiLayoutSessionCapsV1>();
-    CHECK(api.queryCapabilities(api.context,&caps)==MMS_OK&&caps.mounts==31&&caps.fields==7&&!caps.h.minor);
-    CHECK(f.api.queryCapabilities(f.api.context,&caps)==MMS_OK&&caps.mounts==15);
-    auto info=Sentinel<MmsUiLayoutSessionTargetInfoV1>();const auto untouched=info;
-    CHECK(f.api.queryTarget(f.api.context,panel,&info)==MMS_E_UNSUPPORTED&&Same(info,untouched));
+    CHECK(api.queryCapabilities(api.context,&caps)==MMS_OK&&caps.mounts==31&&caps.fields==15&&!caps.h.minor);
+    auto info=Sentinel<MmsUiLayoutSessionTargetInfoV1>();
     CHECK(api.queryTarget(api.context,panel,&info)==MMS_OK&&info.mount==MMS_LAYOUT_SESSION_WORKSPACE&&info.fields==7&&!info.h.minor);
     const auto before=info;
     CHECK(api.queryTarget(api.context,other,&info)==MMS_E_ARGUMENT&&Same(info,before));
     MmsHandle handle=998;auto target=Target(panel,7);
-    CHECK(f.api.begin(f.api.context,Span(&target),&handle)==MMS_E_UNSUPPORTED&&handle==998);
     auto foreignTarget=Target(other,1);
     CHECK(api.begin(api.context,Span(&foreignTarget),&handle)==MMS_E_ARGUMENT&&handle==998);
     MmsUiLayoutSessionTargetV1 mixed[]{Target(f.first,1),target};
-    CHECK(f.api.begin(f.api.context,Span(mixed,2),&handle)==MMS_E_UNSUPPORTED&&handle==998);
-    const auto ordinary=f.Begin({Target(f.first,1)}); // A rejected mixed begin claimed nothing.
+    MmsHandle mixedHandle=998;
+    CHECK(f.api.begin(f.api.context,Span(mixed,2),&mixedHandle)==MMS_OK&&mixedHandle!=998);
+    CHECK(f.api.rollback(f.api.context,mixedHandle,1)==MMS_OK&&f.api.release(f.api.context,mixedHandle)==MMS_OK);
+    const auto ordinary=f.Begin({Target(f.first,1)});
     CHECK(f.api.rollback(f.api.context,ordinary,1)==MMS_OK&&f.api.release(f.api.context,ordinary)==MMS_OK);
     auto desc=f.registry.elements.at("example.session.panel").desc;
     desc.parentId=S("mms.toolbar.main.extensions");
@@ -269,7 +267,7 @@ void WorkspaceVersionsAndAdmission() {
     CHECK(f.api.rollback(f.api.context,handle,1)==MMS_OK&&f.api.release(f.api.context,handle)==MMS_OK);
 }
 void WorkspaceSharedHandlesAndTakeover() {
-    Fixture f;const auto panel=f.Panel(f.owner,"example.session.panel");auto api=f.registry.LayoutSessionApi(f.owner,1);
+    Fixture f;const auto panel=f.Panel(f.owner,"example.session.panel");auto api=f.registry.LayoutSessionApi(f.owner);
     const auto saved=f.registry.ExportPreferences();const auto baseline=f.registry.EffectiveLayout(f.registry.elements.at("example.session.panel"));
     auto history=f.registry.LayoutApi(f.owner);MmsUiLayoutHistoryInfoV1 oldHistory{};oldHistory.h=Header<MmsUiLayoutHistoryInfoV1>();
     CHECK(history.queryHistory(history.context,&oldHistory)==MMS_OK);
@@ -325,10 +323,76 @@ void WorkspaceSharedHandlesAndTakeover() {
     CHECK(f.Info(handle).reasons==MMS_LAYOUT_SESSION_STOPPING&&!f.registry.HasLayoutPreviewFields(panel,7));
     CHECK(f.api.release(f.api.context,handle)==MMS_OK);
 }
+void DockAndCrossMountSessionChecks() {
+    Fixture f;
+    // 1. MMS_LAYOUT_DOCK: commit, layout snapshot readout, preferences round-trip, undo/redo, restore.
+    const auto dockable = f.Element(f.owner, "example.session.dockable", "mms.toolbar.main.extensions",
+        MMS_UI_BUTTON, MMS_UI_MOVE | MMS_UI_HIDE | MMS_UI_RESIZE | MMS_UI_LAYOUT | MMS_UI_DOCK);
+    (void)dockable;
+    const auto dockRec = [&]() -> const ElementRecord& { return f.registry.elements.at("example.session.dockable"); };
+    MmsHandle tx = 0;
+    CHECK(f.ui.beginLayout(f.ui.context, f.registry.Revision(), &tx) == MMS_OK);
+    MmsLayoutOpV1 op{}; op.h = Header<MmsLayoutOpV1>(); op.operation = MMS_LAYOUT_DOCK;
+    op.elementId = S("example.session.dockable"); op.expectedGeneration = dockRec().desc.generation;
+    op.value.dock = {MMS_DOCK_RIGHT, 2u, 0.35f};
+    CHECK(f.ui.applyLayout(f.ui.context, tx, &op) == MMS_OK);
+    CHECK(f.ui.commitLayout(f.ui.context, tx) == MMS_OK);
+    CHECK(dockRec().dockEdge == MMS_DOCK_RIGHT && dockRec().dockOrder == 2u && dockRec().dockWeight == 0.35f);
+    std::map<std::string, UiRegistry::Geometry> geom;
+    for (const auto& [id, e] : f.registry.elements) if (e.desc.capabilities & MMS_UI_LAYOUT) geom.emplace(id, UiRegistry::Geometry{0, 0, 100, 24, true, false});
+    CHECK(f.registry.PublishGeometry(geom, f.registry.Revision()));
+    auto layoutApi = f.registry.LayoutApi(f.owner);
+    MmsUiLayoutSnapshotV1 snap{}; snap.h = Header<MmsUiLayoutSnapshotV1>();
+    CHECK(layoutApi.acquireSnapshot(layoutApi.context, &snap) == MMS_OK);
+    bool foundDock = false;
+    for (uint64_t i = 0; i < snap.items.count; ++i) {
+        const auto& item = static_cast<const MmsUiLayoutItemV1*>(snap.items.data)[i];
+        if (item.elementId.bytes == 24 && !std::memcmp(item.elementId.data, "example.session.dockable", 24)) {
+            foundDock = item.dockEdge == MMS_DOCK_RIGHT && item.dockOrder == 2u && item.dockWeight == 0.35f;
+        }
+    }
+    layoutApi.releaseSnapshot(layoutApi.context, snap.handle);
+    CHECK(foundDock);
+    const auto exported = f.registry.ExportPreferences();
+    CHECK(layoutApi.undo(layoutApi.context) == MMS_OK && dockRec().dockEdge == MMS_DOCK_NONE && dockRec().dockOrder == 0u && dockRec().dockWeight == 0.0f);
+    CHECK(layoutApi.redo(layoutApi.context) == MMS_OK && dockRec().dockEdge == MMS_DOCK_RIGHT && dockRec().dockOrder == 2u && dockRec().dockWeight == 0.35f);
+    CHECK(f.registry.ImportPreferences(exported) == MMS_OK && dockRec().dockEdge == MMS_DOCK_RIGHT);
+    // Reject invalid edge & unsupported element without MMS_UI_DOCK.
+    CHECK(f.ui.beginLayout(f.ui.context, f.registry.Revision(), &tx) == MMS_OK);
+    op.expectedGeneration = dockRec().desc.generation; op.value.dock = {99u, 0u, 1.0f};
+    CHECK(f.ui.applyLayout(f.ui.context, tx, &op) == MMS_OK);
+    CHECK(f.ui.commitLayout(f.ui.context, tx) == MMS_E_ARGUMENT);
+    CHECK(f.ui.beginLayout(f.ui.context, f.registry.Revision(), &tx) == MMS_OK);
+    op.elementId = S("example.session.first"); op.expectedGeneration = f.registry.elements.at("example.session.first").desc.generation;
+    op.value.dock = {MMS_DOCK_LEFT, 0u, 1.0f};
+    CHECK(f.ui.applyLayout(f.ui.context, tx, &op) == MMS_OK);
+    CHECK(f.ui.commitLayout(f.ui.context, tx) == MMS_E_UNSUPPORTED);
+    // 2. Cross-mount-root mms.ui.layout.session preview, rollback, and commit.
+    const auto leftRoot = f.registry.elements.at("mms.sidebar.left.extensions").handle;
+    MmsUiLayoutSessionTargetV1 target{}; target.h = Header<MmsUiLayoutSessionTargetV1>();
+    target.element = f.first; target.fields = MMS_LAYOUT_SESSION_PARENT; target.parent = leftRoot;
+    MmsHandle session = 0;
+    CHECK(f.api.begin(f.api.context, Span(&target), &session) == MMS_OK);
+    MmsUiLayoutSessionValueV1 value{}; value.h = Header<MmsUiLayoutSessionValueV1>();
+    value.element = f.first; value.fields = MMS_LAYOUT_SESSION_PARENT; value.parent = leftRoot;
+    CHECK(f.api.apply(f.api.context, session, 1, Span(&value)) == MMS_OK);
+    const auto previewParent = f.registry.EffectiveParent(f.registry.elements.at("example.session.first"));
+    CHECK(previewParent.bytes == 27 && !std::memcmp(previewParent.data, "mms.sidebar.left.extensions", 27));
+    CHECK(f.api.rollback(f.api.context, session, 2) == MMS_OK);
+    const auto restoredParent = f.registry.EffectiveParent(f.registry.elements.at("example.session.first"));
+    CHECK(restoredParent.bytes == 21 && !std::memcmp(restoredParent.data, "example.session.group", 21));
+    CHECK(f.api.release(f.api.context, session) == MMS_OK);
+    CHECK(f.api.begin(f.api.context, Span(&target), &session) == MMS_OK);
+    CHECK(f.api.apply(f.api.context, session, 1, Span(&value)) == MMS_OK);
+    CHECK(f.api.commit(f.api.context, session, 2) == MMS_OK);
+    const auto committedParent = f.registry.EffectiveParent(f.registry.elements.at("example.session.first"));
+    CHECK(committedParent.bytes == 27 && !std::memcmp(committedParent.data, "mms.sidebar.left.extensions", 27));
+    CHECK(f.api.release(f.api.context, session) == MMS_OK);
+}
 }
 int main() {
     try { CapabilitiesAndStaticTargets();InvalidInputAndOutputs();PartialClaimsAndReasons();ThreadOwnerStopAndReentry();
-        WorkspaceVersionsAndAdmission();WorkspaceSharedHandlesAndTakeover(); }
+        WorkspaceVersionsAndAdmission();WorkspaceSharedHandlesAndTakeover();DockAndCrossMountSessionChecks(); }
     catch(...) { failNextAllocation=false;CHECK(false); }
     std::printf("layout_session_tests: %u checks, %u failures\n",checks,failures);return failures?1:0;
 }

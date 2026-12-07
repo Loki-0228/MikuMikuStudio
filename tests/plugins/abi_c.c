@@ -165,6 +165,8 @@ _Static_assert(sizeof(MmsUiRefreshStateV1) == 40, "refresh state");
 _Static_assert(sizeof(MmsUiRefreshApiV1) == 64, "refresh API");
 #include <mms/edit.h>
 #include <mms/layout.h>
+#include <mms/events.h>
+#include <mms/tasks.h>
 #include <mms/scene.h>
 #include <mms/storage.h>
 _Static_assert(sizeof(MmsSerializerV1) == 72 && offsetof(MmsSerializerV1, captureProject) == 56, "unified serializer 1.0");
@@ -246,7 +248,15 @@ _Static_assert(sizeof(MmsUiSurfaceDescV1) == 96, "surface factory");
 _Static_assert(sizeof(MmsUiSurfaceApiV1) == 48, "surface service");
 _Static_assert(sizeof(MmsTransactionParticipantV1) == 72, "participant");
 _Static_assert(sizeof(MmsUiLayoutHintsV1) == 96, "layout hints");
-_Static_assert(sizeof(MmsUiLayoutItemV1) == 248, "layout item");
+_Static_assert(sizeof(MmsUiLayoutItemV1) == 264, "layout item");
+_Static_assert(sizeof(MmsEventCapabilitiesV1) == 32, "event capabilities");
+_Static_assert(sizeof(MmsEventSubscriptionDescV1) == 40, "event subscription desc");
+_Static_assert(sizeof(MmsEventSubscriptionStateV1) == 56, "event subscription state");
+_Static_assert(sizeof(MmsEventSubscriptionApiV1) == 48, "event subscription api");
+_Static_assert(sizeof(MmsTaskCapabilitiesV1) == 32, "task capabilities");
+_Static_assert(sizeof(MmsTaskDescV1) == 64, "task desc");
+_Static_assert(sizeof(MmsTaskStateV1) == 40, "task state");
+_Static_assert(sizeof(MmsTaskApiV1) == 56, "task api");
 _Static_assert(sizeof(MmsUiLayoutSnapshotV1) == 56, "layout snapshot");
 _Static_assert(sizeof(MmsUiLayoutApiV1) == 72, "unified layout service");
 _Static_assert(offsetof(MmsHostV1, queryService) == 16, "service offset");

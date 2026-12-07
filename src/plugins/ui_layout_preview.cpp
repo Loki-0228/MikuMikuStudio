@@ -285,7 +285,8 @@ bool UiRegistry::ValidParentPreview(const ElementRecord& element, MmsHandle pare
             const uint32_t actual = current->first == "mms.toolbar.main.extensions" ? HostLayoutToolbar :
                 current->first == "mms.properties.main.extensions" ? HostLayoutProperties :
                 current->first == "mms.sidebar.left.extensions" ? HostLayoutLeft : HostLayoutRight;
-            return actual == mount && current->second.desc.kind == MMS_UI_TOOLBAR;
+            return (actual & (HostLayoutToolbar | HostLayoutProperties | HostLayoutLeft | HostLayoutRight)) != 0 &&
+                current->second.desc.kind == MMS_UI_TOOLBAR;
         }
         if (depth && (current->second.desc.kind != MMS_UI_GROUP ||
             !SameText(current->second.desc.ownerPlugin, element.desc.ownerPlugin))) return false;

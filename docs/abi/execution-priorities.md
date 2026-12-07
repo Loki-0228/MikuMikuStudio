@@ -79,8 +79,8 @@ P0外部阻塞时记录阻塞证据和解除条件，继续其他就绪任务；
 | VID-02 | P1 | [视频激活、帧租约和线程退休](media.md) | **ABI-B1 通过**。已完成可准备激活、打开/读取取消、非阻塞线程/FFmpeg 退休及 `VideoFrameLease` 确定性帧租约（零 SDK 改动）；`media_video_vid02_tests` 122 项、`native_video_source_tests` 182 项、`native_media_tests` 及 full/original `media_process_retirement_tests` 各 127 项均退出 0 |
 | VID-03 | P2 | [视频菜单、PMM和共同历史接线](media.md) | **ABI-B2 通过**。已完成生产背景视频加载→删除源文件→`SharedHistory` 撤销重做及独立子进程 PMM 重开闭环（零 SDK 改动）；`media_video_vid01_03_tests` 65 项（含独立子进程重开 11 项）全部通过 |
 | UI-01 | P1 | [本体全区域布局与绘制调度迁移](ui.md) | **ABI-C1/C2-a 通过（零 SDK 批次）**。`NativeUi::Layout/Relayout/SelectPanel` 与滚动后同步 `ObserveCatalog()`，保持零场景修订增量与元素身份不重建；`ordinary`/`bound` 布局回归与 51,350 项宿主目录检查均退出 0 |
-| UI-02 | P2 | [DOCK、跨挂载根及本体控件操作](ui.md) | **ABI-C2-a 零 SDK 部分通过**（工具栏↔左侧栏↔属性行 `MMS_LAYOUT_MOVE` 与复选/单选状态观测）；DOCK 与跨根会话留待单线 SDK 窗口 |
-| UI-03 | P2 | [通用事件传播和受预算任务](ui.md) | **ABI-C2-a 零 SDK 部分通过**（修复退役元素残留并传播 `MMS_EVENT_COMMAND_STATE_CHANGED`）；通用事件订阅与受预算任务公开服务留待单线 SDK 窗口 |
+| UI-02 | P2 | [DOCK、跨挂载根及本体控件操作](ui.md) | **ABI-C2-b 通过（单线 SDK 1.0 拍扁）**。正式开放 `MMS_UI_DOCK` / `MMS_LAYOUT_DOCK`（拍扁入 `MmsUiLayoutItemV1` 1.0，支持持久化与撤销/重做）及 `mms.ui.layout.session` 1.0 跨挂载根临时换组 |
+| UI-03 | P2 | [通用事件传播和受预算任务](ui.md) | **ABI-C2-b 通过（单线 SDK 1.0 拍扁）**。新增 `mms.events` 1.0（按事件位掩码订阅/派发/查询/卸载清理）与 `mms.tasks` 1.0（UI 安全点与受限后台线程、字节预算限流、coalesceKey 合并、取消与卸载清理） |
 | UI-04 | P2 | [几何、样式、CPU绘制、输入和呈现服务](ui.md) | 公共几何样式绘制服务扩展 |
 | UI-05 | P2 | [第二宿主复用及实时交互](ui.md) | 第二宿主复用扩展 |
 | UI-06 | P1 | [全部原生UI枚举与命令属性语义关联](ui.md) | **ABI-C1/C2-a + C2-ext 通过**。主窗口 7 大核心区域 170+ 控件与 90+ 菜单命令语义关联补齐，C2-ext 已将目录观测扩展至浮窗、对话框与 HUD 根节点（零 SDK 改动）；6 项目录/宿主/布局回归全部自然退出 0 |

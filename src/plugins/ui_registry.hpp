@@ -53,6 +53,8 @@ struct ElementRecord {
     bool visible = true;
     float width = 0, height = 0;
     uint32_t key = 0, modifiers = 0, scope = 0;
+    uint32_t dockEdge = MMS_DOCK_NONE, dockOrder = 0;
+    float dockWeight = 0.0f;
     uint64_t order = 0;
     bool userOrder = false;
     bool layoutGroup = false;

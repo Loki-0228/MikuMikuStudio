@@ -81,6 +81,7 @@ void CloneElement(ElementRecord& e) {
 void ResetElement(ElementRecord& e) {
     CloneElement(e); e.desc.parentId = e.arena->Copy(Text(e.defaultParent));
     e.visible = true; e.width = e.height = 0; e.key = e.modifiers = e.scope = 0;
+    e.dockEdge = MMS_DOCK_NONE; e.dockOrder = 0; e.dockWeight = 0.0f;
     e.order = e.handle; e.userOrder = e.userHints = false; e.effectiveHints = e.defaultHints;
 }
 constexpr const char* hintNames[] = {"flow", "columns", "order", "flags", "minimumWidth", "minimumHeight",
@@ -498,6 +499,12 @@ MmsResult UiRegistry::MergePreferences(std::map<std::string, ElementRecord>& tre
                 if (!(d.capabilities & MMS_UI_SHORTCUT) || !d.commandId.bytes) return MMS_E_UNSUPPORTED;
                 candidate.key = value->array[0].UInt(); candidate.modifiers = value->array[1].UInt(); candidate.scope = value->array[2].UInt();
             }
+            if (const auto* value = Member(p, "dock")) {
+                if (!(d.capabilities & MMS_UI_DOCK)) return MMS_E_UNSUPPORTED;
+                candidate.dockEdge = value->array[0].UInt();
+                candidate.dockOrder = value->array[1].UInt();
+                candidate.dockWeight = float(Number(value->array[2]));
+            }
             return MMS_OK;
         };
         const auto result = apply(); if (result) { if (strict) return result; continue; }
@@ -547,6 +554,7 @@ std::unique_ptr<UiRegistry::Preferences> UiRegistry::CapturePreferences(
         if (!e.visible) { Json visible; visible.kind = Json::Boolean; visible.text = "false"; p.object.emplace("visible", std::move(visible)); }
         if (e.width || e.height) { Json size; size.kind = Json::Array; size.array = {NumberJson(e.width), NumberJson(e.height)}; p.object.emplace("size", std::move(size)); }
         if (e.key || e.modifiers || e.scope) { Json shortcut; shortcut.kind = Json::Array; shortcut.array = {NumberJson(e.key), NumberJson(e.modifiers), NumberJson(e.scope)}; p.object.emplace("shortcut", std::move(shortcut)); }
+        if (e.dockEdge != MMS_DOCK_NONE || e.dockOrder || e.dockWeight != 0.0f) { Json dock; dock.kind = Json::Array; dock.array = {NumberJson(e.dockEdge), NumberJson(e.dockOrder), NumberJson(e.dockWeight)}; p.object.emplace("dock", std::move(dock)); }
         if (e.userHints) { auto hints = HintOverrides(e.effectiveHints, e.defaultHints, e.userOrder); if (!hints.object.empty()) p.object.emplace("hints", std::move(hints)); }
         if (p.object.size() > 3) result->entries[id] = std::move(p); else result->entries.erase(id);
     }
@@ -565,7 +573,7 @@ MmsResult UiRegistry::ImportPreferencesImpl(std::string_view source, LayoutHisto
         const auto& list = document.At("elements").Items(); if (list.size() > 4096) return MMS_E_ARGUMENT;
         std::set<std::tuple<uint32_t, uint32_t, uint32_t>> shortcuts;
         for (auto p : list) {
-            FieldsOnly(p, {"id", "owner", "kind", "groupLabel", "parent", "order", "visible", "size", "shortcut", "hints"});
+            FieldsOnly(p, {"id", "owner", "kind", "groupLabel", "parent", "order", "visible", "size", "shortcut", "dock", "hints"});
             const auto id = p.At("id").String(), owner = p.At("owner").String(); const auto kind = p.At("kind").UInt();
             const bool group = Member(p, "groupLabel") != nullptr;
             if (!ValidId(id) || !ValidId(owner) || id.rfind(owner + ".", 0) != 0 || (owner == "mms" && !group) || kind < MMS_UI_MENU || kind > MMS_UI_GROUP) return MMS_E_ARGUMENT;
@@ -580,6 +588,11 @@ MmsResult UiRegistry::ImportPreferencesImpl(std::string_view source, LayoutHisto
             if (const auto* v = Member(p, "shortcut")) {
                 if (v->Items().size() != 3 || v->array[0].UInt() > 255 || v->array[1].UInt() > 7 || v->array[2].UInt() > 1) return MMS_E_ARGUMENT;
                 if (v->array[0].UInt() && !shortcuts.emplace(v->array[0].UInt(), v->array[1].UInt(), v->array[2].UInt()).second) return MMS_E_CONFLICT;
+            }
+            if (const auto* v = Member(p, "dock")) {
+                if (v->Items().size() != 3 || v->array[0].UInt() > MMS_DOCK_BOTTOM || v->array[1].UInt() > uint32_t(INT32_MAX)) return MMS_E_ARGUMENT;
+                const double weight = Number(v->array[2]);
+                if (!std::isfinite(weight) || weight < 0.0 || weight > 1000.0) return MMS_E_ARGUMENT;
             }
             if (const auto* v = Member(p, "hints")) {
                 auto hints = InitialHints(); const auto result = ApplyHintOverrides(hints, *v); if (result) return result;
@@ -672,7 +685,7 @@ MmsResult UiRegistry::Element(UiClient& c, const MmsUiElementV1* input, MmsHandl
             for (const auto& [id, e] : elements) if (e.handle != replace && String(e.desc.surfaceId) == surface->first) return MMS_E_BUSY;
     } else if (input->surfaceId.bytes) return MMS_E_ARGUMENT;
     if ((input->kind == MMS_UI_MENU || input->kind == MMS_UI_GROUP) != !!(input->capabilities & MMS_UI_CONTAINER)) return MMS_E_ARGUMENT;
-    if (input->capabilities & MMS_UI_DOCK) return MMS_E_UNSUPPORTED;
+    if ((input->capabilities & MMS_UI_DOCK) && (input->kind == MMS_UI_MENU || input->kind == MMS_UI_MENU_ITEM)) return MMS_E_UNSUPPORTED;
     if ((input->capabilities & MMS_UI_LAYOUT) && (input->kind == MMS_UI_MENU || input->kind == MMS_UI_MENU_ITEM)) return MMS_E_UNSUPPORTED;
     const auto id = String(input->id); auto old = elements.find(id);
     if (replace ? old == elements.end() || old->second.handle != replace : Exists(id)) return replace ? MMS_E_NOT_FOUND : MMS_E_CONFLICT;
@@ -1224,7 +1237,6 @@ MmsResult UiRegistry::Apply(UiClient& c, MmsHandle h, const MmsLayoutOpV1* op) {
     auto check = Check(c, true); if (check) return check; if (!Valid(op) || op->flags) return MMS_E_ARGUMENT;
     auto found = layouts_.find(h); if (found == layouts_.end() || found->second->owner != c.id) return MMS_E_NOT_FOUND;
     if (op->operation < 1 || op->operation > 8) return MMS_E_ARGUMENT;
-    if (op->operation == MMS_LAYOUT_DOCK) return MMS_E_UNSUPPORTED;
     if (found->second->operations.size() >= 4096) return MMS_E_ARGUMENT;
     auto copy = *op; auto& t = *found->second; copy.elementId = t.arena.Copy(copy.elementId); copy.parentId = t.arena.Copy(copy.parentId); copy.beforeId = t.arena.Copy(copy.beforeId);
     if (op->operation == MMS_LAYOUT_CREATE_GROUP) copy.value.groupLabel = t.arena.Copy(copy.value.groupLabel);
@@ -1314,6 +1326,15 @@ MmsResult UiRegistry::Commit(UiClient& c, MmsHandle h, MmsHandle preview) {
             if (!std::isfinite(op.value.size.width) || !std::isfinite(op.value.size.height) || op.value.size.width <= 0 || op.value.size.height <= 0 || op.value.size.width > 32768 || op.value.size.height > 32768) return MMS_E_ARGUMENT;
             if (op.value.size.width < e.effectiveHints.minimum[0] || op.value.size.height < e.effectiveHints.minimum[1]) return MMS_E_ARGUMENT;
             e.width = op.value.size.width; e.height = op.value.size.height; break;
+        case MMS_LAYOUT_DOCK:
+            if (!(e.desc.capabilities & MMS_UI_DOCK)) return MMS_E_UNSUPPORTED;
+            if (op.value.dock.edge > MMS_DOCK_BOTTOM || op.value.dock.order > uint32_t(INT32_MAX) ||
+                !std::isfinite(op.value.dock.weight) || op.value.dock.weight < 0.0f || op.value.dock.weight > 1000.0f)
+                return MMS_E_ARGUMENT;
+            e.dockEdge = op.value.dock.edge;
+            e.dockOrder = op.value.dock.order;
+            e.dockWeight = op.value.dock.weight;
+            break;
         case MMS_LAYOUT_SHORTCUT:
             if (!(e.desc.capabilities & MMS_UI_SHORTCUT) || !e.desc.commandId.bytes) return MMS_E_UNSUPPORTED;
             if (op.value.shortcut.virtualKey > 255 || op.value.shortcut.modifiers > 7 || op.value.shortcut.scope > 1 || op.value.shortcut.reserved) return MMS_E_ARGUMENT;
@@ -1476,12 +1497,16 @@ bool UiRegistry::PublishGeometry(const std::map<std::string, Geometry>& input, u
         MmsUiLayoutItemV1 item{}; item.h = Header<MmsUiLayoutItemV1>(); item.elementId = e.desc.id; item.generation = e.desc.generation;
         item.defaults = e.defaultHints; item.effective = EffectiveLayout(e).hints;
         item.rect[0] = g.x; item.rect[1] = g.y; item.rect[2] = g.width; item.rect[3] = g.height; item.visible = g.visible; item.overflowed = g.overflowed;
+        item.dockEdge = e.dockEdge; item.dockOrder = e.dockOrder; item.dockWeight = e.dockWeight; item.dockReserved = 0;
         candidate.emplace(id, item);
     }
     bool changed = geometryUiRevision_ != revision || candidate.size() != geometry_.size();
     if (!changed) for (const auto& [id, value] : candidate) {
         auto prior = geometry_.find(id);
-        if (prior == geometry_.end() || std::memcmp(value.rect, prior->second.rect, sizeof(value.rect)) || value.visible != prior->second.visible || value.overflowed != prior->second.overflowed) { changed = true; break; }
+        if (prior == geometry_.end() || std::memcmp(value.rect, prior->second.rect, sizeof(value.rect)) ||
+            value.visible != prior->second.visible || value.overflowed != prior->second.overflowed ||
+            value.dockEdge != prior->second.dockEdge || value.dockOrder != prior->second.dockOrder ||
+            std::memcmp(&value.dockWeight, &prior->second.dockWeight, sizeof(value.dockWeight))) { changed = true; break; }
     }
     geometry_.swap(candidate); geometryUiRevision_ = revision; geometryReady_ = true;
     if (changed) ++geometryRevision_; return true;

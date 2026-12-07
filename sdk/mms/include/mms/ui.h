@@ -31,6 +31,11 @@
 #define MMS_LAYOUT_SHORTCUT 6u
 #define MMS_LAYOUT_RESTORE 7u
 #define MMS_LAYOUT_REMOVE_GROUP 8u
+#define MMS_DOCK_NONE 0u
+#define MMS_DOCK_LEFT 1u
+#define MMS_DOCK_RIGHT 2u
+#define MMS_DOCK_TOP 3u
+#define MMS_DOCK_BOTTOM 4u
 #pragma pack(push, 8)
 typedef struct MmsChoiceV1 { MmsHeader h; MmsString label; MmsValue value; } MmsChoiceV1;
 typedef struct MmsArgumentV1 {
