@@ -104,10 +104,42 @@ void DeletionAndLastSlot(){
     Check(f.history.History(false)==MMS_OK&&f.history.History(true)==MMS_OK&&Same(mdl::Mdl(last)->edgeScale,1.75f),"last legal model slot supports independent outline replay");
     Check(f.history.Reset()==MMS_OK,"release last-slot outline holders");f.history.Collect();f.app->ModelSlot(1)=last;f.app->ModelSlot(254)=nullptr;
 }
+void OrdinaryModelOutline(){
+    ObjectCommandFixture f;
+    struct Runtime { ~Runtime() { plugins::Shutdown(); } } runtime;
+    Check(plugins::NativeHistory(f.app.get()) == nullptr, "ordinary model outline starts without leaked runtime");
+    plugins::Initialize(f.app.get());
+    auto* history = plugins::NativeHistory(f.app.get());
+    Check(history != nullptr && plugins::BoundNativePoseHistory(f.app.get()) == nullptr,
+        "ordinary model outline runs with unbound NativeHistory");
+    Check(history->SetMode(SharedHistory::RecordingMode::AllOperations) == MMS_OK,
+        "ordinary model outline configures AllOperations for adjustment recording");
+    auto* target = mdl::Mdl(f.app->ModelSlot(0));
+    target->edgeScale = .625f;
+    NativeModelOutlinePlan plan;
+    std::shared_ptr<HistoryChange> change;
+    Check(plan.Begin(*f.app, 0) == MMS_OK && plan.Set(1.5f) == MMS_OK && plan.Take(change) == MMS_OK && change,
+        "ordinary model outline stages a history change");
+    std::unique_ptr<SharedHistory::NativeTransaction> tx;
+    Check(history->PrepareNative(plugins::kModelOutlineThicknessHistoryLabel, std::move(change), tx,
+        SharedHistory::NativeIntent::Adjustment) == MMS_OK &&
+        history->CommitNative(std::move(tx)) == MMS_OK,
+        "ordinary model outline commits through NativeHistory");
+    Check(history->UndoCount() == 1 && !history->RedoCount() &&
+        history->NextKind(false) == HistoryKind::Scene && Same(target->edgeScale, 1.5f),
+        "ordinary model outline updates edgeScale and records one Scene node");
+    CmdControl400(f.app.get(), f.app->MainWindow(), 400, BN_CLICKED);
+    Check(!history->UndoCount() && history->RedoCount() == 1 && Same(target->edgeScale, .625f),
+        "ordinary 400 undo restores edgeScale");
+    CmdControl400(f.app.get(), f.app->MainWindow(), 401, BN_CLICKED);
+    Check(history->UndoCount() == 1 && !history->RedoCount() && Same(target->edgeScale, 1.5f),
+        "ordinary 401 redo reapplies edgeScale");
+}
 }
 void NativeModelOutlineChecks(){
     std::puts("outline: scalars");model_outline_checks::ScalarsAndModes();
     std::puts("outline: preview and cancellation");model_outline_checks::PreviewAndCancel();
     std::puts("outline: stale and budget");model_outline_checks::StaleAndBudget();
     std::puts("outline: deletion and last slot");model_outline_checks::DeletionAndLastSlot();
+    std::puts("outline: ordinary startup");model_outline_checks::OrdinaryModelOutline();
 }

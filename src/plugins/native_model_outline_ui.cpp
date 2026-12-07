@@ -1,6 +1,8 @@
 #include "native_model_outline_ui.hpp"
 #if !MMD_ORIGINAL_PROFILE
 #include "native_model_outline.hpp"
+#include "history_runtime.hpp"
+#include "native_history_commands.hpp"
 #include "native_pose_scope.hpp"
 #include "native_object_commands.hpp"
 #include "mikumikustudio/autosave.hpp"
@@ -29,9 +31,15 @@ struct Gesture {
     NativeModelOutlinePlan plan;
     SharedHistory* history=nullptr;
     std::uint64_t binding=0,revision=0;
+    bool ordinary=false;
     std::unique_ptr<SharedHistory::NativeTransaction> token;
     ~Gesture(){plan.Cancel();token.reset();}
 };
+SharedHistory* ActiveHistory(MMDApp& app)noexcept{auto* b=BoundNativePoseHistory(&app);return b?b:NativeHistory(&app);}
+bool GestureHistoryCurrent(MMDApp& app,const Gesture& g)noexcept{
+    return g.ordinary?(!BoundNativePoseHistory(&app)&&NativeHistory(&app)==g.history)
+                     :(BoundNativePoseHistory(&app)==g.history&&BoundNativePoseGeneration(&app)==g.binding);
+}
 struct Session {
     MMDApp& app;HWND dialog,edit,slider,main;DWORD thread=GetCurrentThreadId();
     unsigned slot=0;unsigned char* target=nullptr;MmsId id{};
@@ -147,7 +155,7 @@ MmsResult Finish(Session& s)noexcept{
     if(!s.gesture)return MMS_OK;
     if(!Ready(s)){Cancel(s);return MMS_E_STALE;}
     Busy busy(s);auto current=std::move(s.gesture);
-    if(BoundNativePoseHistory(&s.app)!=current->history||BoundNativePoseGeneration(&s.app)!=current->binding){current.reset();Echo(s);return MMS_E_STALE;}
+    if(!GestureHistoryCurrent(s.app,*current)){current.reset();Echo(s);return MMS_E_STALE;}
     std::uint64_t revision=0;
     if(current->history->Revision(revision)||revision!=current->revision){current.reset();Echo(s);return MMS_E_STALE;}
     if(!current->plan.Changed()){current.reset();Echo(s,true);return MMS_OK;}
@@ -166,18 +174,19 @@ MmsResult Preview(Session& s,float value)noexcept{
     return Boundary([&]()->MmsResult{
         Busy busy(s);
         if(!s.gesture){
-            auto* history=BoundNativePoseHistory(&s.app);if(!history)return MMS_E_NOT_READY;
+            auto* bound=BoundNativePoseHistory(&s.app);
+            auto* history=bound?bound:NativeHistory(&s.app);if(!history)return MMS_E_NOT_READY;
             if(auto r=history->CheckNativeNavigation())return r;if(auto r=history->CheckNativeEdit())return r;
             if(Same(mdl::Mdl(s.target)->edgeScale,value)){s.draft=false;Echo(s,true);return MMS_OK;}
-            auto next=std::make_unique<Gesture>();next->history=history;next->binding=BoundNativePoseGeneration(&s.app);
+            auto next=std::make_unique<Gesture>();next->history=history;next->binding=bound?BoundNativePoseGeneration(&s.app):0;next->ordinary=!bound;
             if(auto r=history->Revision(next->revision))return r;
             if(auto r=next->plan.Begin(s.app,s.slot))return r;if(auto r=next->plan.Set(value))return r;
             std::shared_ptr<HistoryChange> change;if(auto r=next->plan.Take(change))return r;if(!change)return MMS_OK;
-            if(auto r=history->PrepareNative("Model outline thickness",change,next->token,SharedHistory::NativeIntent::Adjustment))return r;
+            if(auto r=history->PrepareNative(kModelOutlineThicknessHistoryLabel,change,next->token,SharedHistory::NativeIntent::Adjustment))return r;
             s.gesture=std::move(next);
         }
         auto& g=*s.gesture;
-        if(BoundNativePoseHistory(&s.app)!=g.history||BoundNativePoseGeneration(&s.app)!=g.binding){Cancel(s);return MMS_E_STALE;}
+        if(!GestureHistoryCurrent(s.app,g)){Cancel(s);return MMS_E_STALE;}
         if(auto r=g.plan.Preview(value)){Cancel(s);return r;}
         s.draft=false;Echo(s,true);if(Own(s))updates::RequestViewport(&s.app);return MMS_OK;
     });
@@ -254,10 +263,10 @@ void Retire(Session& s)noexcept{
 }
 bool NativeModelOutlineDialogBlocks(const MMDApp& app)noexcept{
     if(!app.state.edgeThicknessDialog)return false;
-    const auto& s=session;return !s||&s->app!=&app||!BoundNativePoseHistory(const_cast<MMDApp*>(&app))||!Own(*s)||s->busy||s->cycle||bool(s->gesture);
+    const auto& s=session;return !s||&s->app!=&app||!ActiveHistory(const_cast<MMDApp&>(app))||!Own(*s)||s->busy||s->cycle||bool(s->gesture);
 }
 bool InitializeBoundModelOutline(MMDApp& app,HWND dialog)noexcept{
-    if(!BoundNativePoseHistory(&app))return false;
+    if(!ActiveHistory(app))return false;
     // This is a lifetime label, not a current-binding permission. Initialization
     // failure or later unbinding must never expose a legacy writable window.
     if(!SetPropW(dialog,kControlled,reinterpret_cast<HANDLE>(INT_PTR(1)))){DestroyWindow(dialog);return true;}
@@ -278,18 +287,18 @@ bool RefreshBoundModelOutline(MMDApp& app)noexcept{
     auto s=session;
     if(!s||&s->app!=&app||!Own(*s)){
         const auto dialog=app.state.edgeThicknessDialog;if(!ControlledModelOutlineDialog(dialog))return false;
-        if(BoundNativePoseHistory(&app))InitializeBoundModelOutline(app,dialog);
+        if(ActiveHistory(app))InitializeBoundModelOutline(app,dialog);
         else{EnableWindow(GetDlgItem(dialog,panel::kEdgeThicknessEdit),FALSE);EnableWindow(GetDlgItem(dialog,panel::kEdgeThicknessSlider),FALSE);}
         return true;
     }
-    if(!BoundNativePoseHistory(&app)){Retire(*s);EnableWindow(s->edit,FALSE);EnableWindow(s->slider,FALSE);return true;}
+    if(!ActiveHistory(app)){Retire(*s);EnableWindow(s->edit,FALSE);EnableWindow(s->slider,FALSE);return true;}
     if(!s->busy){Busy busy(*s);Rebind(*s);Echo(*s);}return true;
 }
 bool CancelBoundModelOutlineGesture(MMDApp& app)noexcept{
     auto s=session;if(!s||&s->app!=&app)return false;return Cancel(*s);
 }
 bool HandleBoundModelOutlineDialog(MMDApp& app,HWND dialog,UINT msg,WPARAM wp,LPARAM lp,INT_PTR& out)noexcept{
-    auto s=session;if(!s||&s->app!=&app||s->dialog!=dialog){if((ControlledModelOutlineDialog(dialog)||BoundNativePoseHistory(&app))&&msg==WM_HSCROLL){out=1;return true;}return false;}
+    auto s=session;if(!s||&s->app!=&app||s->dialog!=dialog){if((ControlledModelOutlineDialog(dialog)||ActiveHistory(app))&&msg==WM_HSCROLL){out=1;return true;}return false;}
     out=0;
     if(s->busy&&(msg==WM_CLOSE||(msg==WM_COMMAND&&LOWORD(wp)==IDCANCEL)||(msg==WM_SYSCOMMAND&&(wp&0xfff0)==SC_CLOSE))){s->closeDialog=true;out=1;return true;}
     if(msg==WM_DESTROY||msg==WM_NCDESTROY){Retire(*s);return false;}

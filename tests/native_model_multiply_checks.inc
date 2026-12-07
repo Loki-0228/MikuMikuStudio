@@ -363,9 +363,43 @@ void RealMenu() {
         UnhookWindowsHookEx(initialized); UnhookWindowsHookEx(hidden); modalFixture = nullptr; g_Block = previous;
     }
 }
+void OrdinaryModelMultiply() {
+    Fixture fixture;
+    struct Runtime { ~Runtime() { plugins::Shutdown(); } } runtime;
+    Check(plugins::NativeHistory(fixture.app.get()) == nullptr, "ordinary model multiply starts without leaked runtime");
+    plugins::Initialize(fixture.app.get());
+    auto* history = plugins::NativeHistory(fixture.app.get());
+    Check(history != nullptr && plugins::BoundNativePoseHistory(fixture.app.get()) == nullptr,
+        "ordinary model multiply runs with unbound NativeHistory");
+    fixture.app->CameraMode() = 0;
+    fixture.app->SelectedModelSlot() = 0;
+    const auto beforeBone = RegistrationKeys(fixture.first);
+    auto change = fixture.Change(Kind::Bone);
+    Check(change != nullptr, "ordinary bone multiply stages a history change");
+    Check(plugins::GuardOrdinaryTimelineChange(*fixture.app, *history, 0, change) == MMS_OK,
+        "ordinary bone multiply guards timeline change");
+    std::unique_ptr<SharedHistory::NativeTransaction> tx;
+    Check(history->PrepareNative(plugins::kBoneMultiplyHistoryLabel, std::move(change), tx,
+        SharedHistory::NativeIntent::ExplicitCommit) == MMS_OK &&
+        history->CommitNative(std::move(tx)) == MMS_OK,
+        "ordinary bone multiply commits through NativeHistory");
+    plugins::DiscardOrdinaryTimelineRedo(*fixture.app, 0);
+    const auto afterBone = RegistrationKeys(fixture.first);
+    Check(history->UndoCount() == 1 && !history->RedoCount() &&
+        history->NextKind(false) == HistoryKind::ModelKeys &&
+        !SameRegistrationKeys(fixture.first, beforeBone),
+        "ordinary bone multiply updates keys and records one ModelKeys node");
+    CmdControl400(fixture.app.get(), fixture.app->MainWindow(), 400, BN_CLICKED);
+    Check(!history->UndoCount() && history->RedoCount() == 1 && SameRegistrationKeys(fixture.first, beforeBone),
+        "ordinary 400 undo restores pre-multiply bone keys");
+    CmdControl400(fixture.app.get(), fixture.app->MainWindow(), 401, BN_CLICKED);
+    Check(history->UndoCount() == 1 && !history->RedoCount() && SameRegistrationKeys(fixture.first, afterBone),
+        "ordinary 401 redo reapplies bone multiply");
+}
 }
 void NativeModelMultiplyChecks() {
     model_multiply_checks::ParityAndCrossModel(); model_multiply_checks::CleanEvaluation(); model_multiply_checks::Authors();
     model_multiply_checks::CancelNoopInvalidAndBudget(); model_multiply_checks::StaleAndAllocation();
     model_multiply_checks::PluginComposition(); model_multiply_checks::RealMenu();
+    model_multiply_checks::OrdinaryModelMultiply();
 }

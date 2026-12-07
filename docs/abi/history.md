@@ -8,6 +8,10 @@
 
 ## 当前推进范围
 
+### EDIT-01 · I10 普通启动模型顺序、轮廓线粗细弹窗与骨骼/表情关键帧倍增迁移（2026-12-07，通过）
+
+已完成普通启动模型绘制/计算顺序（`NativeModelOrderPlan` / `CommitBoundModelOrder`，`HistoryKind::Scene`）、模型轮廓线粗细弹窗（`NativeModelOutlinePlan` / `native_model_outline_ui.cpp`，`HistoryKind::Scene`）及模型骨骼/表情关键帧倍增 `251/252`（`NativeModelMultiplyPlan` + `command_view_menu.cpp`，`HistoryKind::ModelKeys`，含 `GuardOrdinaryTimelineChange` 与 `DiscardOrdinaryTimelineRedo`）向共同历史的迁移；至此 `src/plugins/native_*.cpp` 中除 H1B 旧环探针 `native_vpd_import.cpp` 外其余原生命令普通启动路径已全部迁入共同历史。x64 Release 增量构建 `native_edit_history_tests` 与 `MikuMikuStudio` 零错误通过；SDK 头文件零变动；4 组定向回归（`--model-order-only` 5,774、`--model-outline-only` 1,874、`--model-outline-ui-only` 4,845、`--model-multiply-only` 2,989）共 **15,482 项检查全部通过**。[I10 总收据](../../build/edit01-card-i10-20261207/verification.json)
+
 ### EDIT-01 · I9 普通启动动画曲线写回、VMD 导入、附件 HUD、视口操控与骨骼登记迁移（2026-12-07，通过）
 
 已完成普通启动动画曲线编辑器写回（全局 `HistoryKind::GlobalKeys`、表情与骨骼 `HistoryKind::ModelKeys`，`native_curve_commands.cpp` + `animation_curve_host_ui.cpp`）、VMD 动作导入（模型 `HistoryKind::ModelKeys` / 全局 `HistoryKind::GlobalKeys`，`native_vmd_import.cpp`）、附件 HUD 轴拖动（`HistoryKind::Global`，`native_accessory_hud_history.cpp` + `frame_modes.cpp`）、视口拖动/滚轮/小键盘预设视角（`HistoryKind::Global` / `HistoryKind::Model`，`native_viewport_history.cpp`）及骨骼关键帧登记（`HistoryKind::ModelKeys`，`native_bone_registration.cpp`）向共同历史的迁移。x64 Release 增量构建 `native_edit_history_tests` 与 `MikuMikuStudio` 零错误通过；SDK 头文件零变动；5 组完整定向回归（`--morph-curve-write-only` 4,001 含普通启动表情与全局曲线写入、`--bone-curve-write-only` 4,157、`--vmd-import-only` 851、`--model-vmd-only` 683、`--accessory-hud-only` 9,771，共 **19,463 项检查**）及 `NativeViewportHistoryChecks` / `NativeBoneRegistrationChecks` 全部子用例（含 `OrdinaryViewportHistory` / `OrdinaryBoneRegistration`）通过。[I9 总收据](../../build/edit01-card-i9-20261207/verification.json)

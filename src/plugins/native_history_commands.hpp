@@ -85,6 +85,11 @@ inline constexpr NativeHistoryAction kViewportWheelModelHistoryLabel{"Wheel mode
 inline constexpr NativeHistoryAction kViewportPresetCameraHistoryLabel{"Preset view", HistoryKind::Global};
 inline constexpr NativeHistoryAction kViewportPresetModelHistoryLabel{"Preset view", HistoryKind::Model};
 inline constexpr NativeHistoryAction kBoneRegisterHistoryLabel{"Register bone keys", HistoryKind::ModelKeys};
+inline constexpr NativeHistoryAction kModelDrawOrderHistoryLabel{"Model draw order", HistoryKind::Scene};
+inline constexpr NativeHistoryAction kModelCalcOrderHistoryLabel{"Model calculation order", HistoryKind::Scene};
+inline constexpr NativeHistoryAction kModelOutlineThicknessHistoryLabel{"Model outline thickness", HistoryKind::Scene};
+inline constexpr NativeHistoryAction kBoneMultiplyHistoryLabel{"Multiply bone keyframes", HistoryKind::ModelKeys};
+inline constexpr NativeHistoryAction kMorphMultiplyHistoryLabel{"Multiply morph keyframes", HistoryKind::ModelKeys};
 MmsResult CheckOrdinarySharedTraversal(MMDApp&, const SharedHistory&, bool redo) noexcept;
 MmsResult ReserveOrdinaryPluginHistory(MMDApp&, SharedHistory&, std::shared_ptr<const EditRecord>,
     std::unique_ptr<EditPublication>&) noexcept;

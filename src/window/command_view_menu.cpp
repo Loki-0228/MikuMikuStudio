@@ -1,3 +1,4 @@
+#include "about_dialog.hpp"
 #include "mikumikustudio/rotation_edit.hpp"
 #include "mikumikustudio/bone_euler_order.hpp"
 #include "mikumikustudio/negative_frames.hpp"
@@ -273,6 +274,7 @@
 #include "mikumikustudio/view_options.hpp"
 #if !MMD_ORIGINAL_PROFILE
 #include "../plugins/native_pose_axis.hpp"
+#include "../plugins/history_runtime.hpp"
 #include "../plugins/native_pose_scope.hpp"
 #include "../plugins/native_global_commands.hpp"
 #include "../plugins/native_model_order.hpp"
@@ -429,10 +431,6 @@ static const char kMsgEnhanceModelJp[] =
 // 0x52E764: "モデル強化"
 static const char kCaptionEnhanceModelJp[] =
     "\x83\x82\x83\x66\x83\x8B\x8A\x67\x92\xA3";
-// 0x52F5E0: "物理エンジンについて"
-static const char kCaptionPhysEngineJp[] =
-    "\x95\xA8\x97\x9D\x83\x47\x83\x93\x83\x57\x83\x93\x82\xC9\x82\xC2"
-    "\x82\xA2\x82\xC4";
 // 0x52DFF8: "描画ウィンドウ作成"
 static const char kCaptionCreateWndJp[] =
     "\x98\x5E\x89\xE6\x83\x45\x83\x42\x83\x93\x83\x68\x83\x45\x8D\xEC"
@@ -480,7 +478,7 @@ LRESULT CALLBACK EdgeThicknessEditSubclassProc(  // was Sub42E270, VA 0x0042E270
 #if !MMD_ORIGINAL_PROFILE
     // The registered controller handles Enter before this legacy procedure.
     // Failed controller initialization must never fall back to a direct write.
-    if((plugins::BoundNativePoseHistory(app)||plugins::ControlledModelOutlineDialog(dialog))&&msg==WM_KEYDOWN&&wParam==VK_RETURN)return 0;
+    if((plugins::BoundNativePoseHistory(app)||plugins::NativeHistory(app)||plugins::ControlledModelOutlineDialog(dialog))&&msg==WM_KEYDOWN&&wParam==VK_RETURN)return 0;
 #endif
     if (msg == WM_KEYDOWN && wParam == VK_RETURN) {  // 0x100 / 0x0D
         const HWND dlg = app->state.edgeThicknessDialog;
@@ -513,7 +511,7 @@ float GetEdgeThickness(MMDApp* app) {  // was Sub41E950, VA 0x0041E950
 // float (+0x31C0).
 void SetEdgeThickness(MMDApp* app, float thickness) {  // was Sub41E980, VA 0x0041E980
 #if !MMD_ORIGINAL_PROFILE
-    if(plugins::BoundNativePoseHistory(app)||plugins::ControlledModelOutlineDialog(app->state.edgeThicknessDialog))return; // No legacy write-through after a controlled refusal.
+    if(plugins::BoundNativePoseHistory(app)||plugins::NativeHistory(app)||plugins::ControlledModelOutlineDialog(app->state.edgeThicknessDialog))return; // No legacy write-through after a controlled refusal.
 #endif
     if (app->state.optflag[0] != 0)
         return;
@@ -603,7 +601,7 @@ struct ModelOrderDialogState {
 bool ModelOrderEditReady(MMDApp& app) {
     if (bake::UiLocked() || app.SceneMutationInProgress()) return false;
 #if !MMD_ORIGINAL_PROFILE
-    if (auto* history = plugins::BoundNativePoseHistory(&app))
+    if (auto* history = plugins::BoundNativePoseHistory(&app) ? plugins::BoundNativePoseHistory(&app) : plugins::NativeHistory(&app))
         if (history->CheckNativeNavigation() != MMS_OK) return false;
 #endif
     return true;
@@ -725,7 +723,7 @@ bool ApplyModelOrderDialog(ModelOrderDialogState& state) {
 
 #if !MMD_ORIGINAL_PROFILE
 bool BeginBoundModelOrder(ModelOrderDialogState& state) {
-    if (!plugins::BoundNativePoseHistory(&state.app)) return true;
+    if (!plugins::BoundNativePoseHistory(&state.app) && !plugins::NativeHistory(&state.app)) return true;
     const auto result = state.historyPlan.Begin(state.app,
         state.calculate ? plugins::ModelOrderKind::Calculate : plugins::ModelOrderKind::Draw);
     if (result != MMS_OK) {
@@ -739,7 +737,8 @@ void FinishBoundModelOrder(ModelOrderDialogState& state, INT_PTR response) {
     std::shared_ptr<plugins::HistoryChange> change;
     auto result = state.historyPlan.Take(change);
     if (result == MMS_OK && change) {
-        auto* history = plugins::BoundNativePoseHistory(&state.app);
+        auto* bound = plugins::BoundNativePoseHistory(&state.app);
+        auto* history = bound ? bound : plugins::NativeHistory(&state.app);
         result = history ? plugins::CommitBoundModelOrder(state.app, *history, std::move(change), state.calculate) : MMS_E_STALE;
     }
     if (result != MMS_OK) runtime_log::Write("PLUGIN_ABI model order commit refused: %d", result);
@@ -2200,11 +2199,13 @@ static void RunBoundModelMultiply(MMDApp& app, HWND owner, plugins::ModelMultipl
     static thread_local bool dialogActive = false;
     if (dialogActive) return;
     const auto result = plugins::Boundary([&]() -> MmsResult {
-        auto* history = plugins::BoundNativePoseHistory(&app);
+        auto* bound = plugins::BoundNativePoseHistory(&app);
+        auto* history = bound ? bound : plugins::NativeHistory(&app);
         if (!history) return MMS_E_NOT_READY;
         plugins::NativeModelMultiplyPlan plan;
         if (auto status = plan.Begin(app, kind)) return status;
-        const auto generation = plugins::BoundNativePoseGeneration(&app);
+        const auto generation = bound ? plugins::BoundNativePoseGeneration(&app) : 0;
+        const unsigned slot = app.SelectedModelSlot();
         struct DialogScope {
             bool& active;
             explicit DialogScope(bool& value) : active(value) { active = true; }
@@ -2218,15 +2219,20 @@ static void RunBoundModelMultiply(MMDApp& app, HWND owner, plugins::ModelMultipl
             owner, bone ? BoneFrameMultiplyDlgProc : FacialMultiplyDlgProc, reinterpret_cast<LPARAM>(&session));
         if (response == -1) return MMS_E_FAILED;
         if (response != 1) return MMS_OK;
-        if (plugins::BoundNativePoseHistory(&app) != history || plugins::BoundNativePoseGeneration(&app) != generation)
-            return MMS_E_STALE;
+        const bool sameHistory = bound ? (plugins::BoundNativePoseHistory(&app) == history && plugins::BoundNativePoseGeneration(&app) == generation)
+                                       : (!plugins::BoundNativePoseHistory(&app) && plugins::NativeHistory(&app) == history);
+        if (!sameHistory) return MMS_E_STALE;
         std::shared_ptr<plugins::HistoryChange> change;
         if (auto status = plan.Take(change)) return status;
         if (!change) return MMS_OK;
+        if (!bound) {
+            if (auto status = plugins::GuardOrdinaryTimelineChange(app, *history, int(slot), change)) return status;
+        }
         std::unique_ptr<plugins::SharedHistory::NativeTransaction> transaction;
-        if (auto status = history->PrepareNative(bone ? "Multiply bone keyframes" : "Multiply morph keyframes", std::move(change),
+        if (auto status = history->PrepareNative(bone ? plugins::kBoneMultiplyHistoryLabel : plugins::kMorphMultiplyHistoryLabel, std::move(change),
             transaction, plugins::SharedHistory::NativeIntent::ExplicitCommit)) return status;
         if (auto status = history->CommitNative(std::move(transaction))) return status;
+        if (!bound) plugins::DiscardOrdinaryTimelineRedo(app, int(slot));
         // Refresh after publication is optional and may dispatch Win32 work.
         // Its failure must not report a committed multiply as an aborted edit.
         plugins::Boundary([&]() -> MmsResult {
@@ -2269,7 +2275,7 @@ void CmdViewMenu(MMDApp* app, HWND hwnd, std::uint16_t id,
             return;
         }
 #if !MMD_ORIGINAL_PROFILE
-        if (plugins::BoundNativePoseHistory(app)) { RunBoundModelMultiply(*app, hwnd, plugins::ModelMultiplyKind::Bone); return; }
+        if (plugins::BoundNativePoseHistory(app) || plugins::NativeHistory(app)) { RunBoundModelMultiply(*app, hwnd, plugins::ModelMultiplyKind::Bone); return; }
 #endif
         app->state.enterKeyState = 1;
         if (UiDialogBoxParamA(hInst,
@@ -2289,7 +2295,7 @@ void CmdViewMenu(MMDApp* app, HWND hwnd, std::uint16_t id,
             return;
         }
 #if !MMD_ORIGINAL_PROFILE
-        if (plugins::BoundNativePoseHistory(app)) { RunBoundModelMultiply(*app, hwnd, plugins::ModelMultiplyKind::Morph); return; }
+        if (plugins::BoundNativePoseHistory(app) || plugins::NativeHistory(app)) { RunBoundModelMultiply(*app, hwnd, plugins::ModelMultiplyKind::Morph); return; }
 #endif
         app->state.enterKeyState = 1;
         if (UiDialogBoxParamA(hInst,
@@ -2641,21 +2647,12 @@ void CmdViewMenu(MMDApp* app, HWND hwnd, std::uint16_t id,
     }
 
     // ------------------------------------------------------------------
-    // 267 (0x0048AF57): physical-engine about box.
+    // 267 (0x0048AF57): legacy physical-engine about command. Bullet
+    // attribution now lives in the unified Help -> About dialog.
     // ------------------------------------------------------------------
     case 267: {
         app->state.dialogFlags[5] = 1;
-        if (english) {
-            LegacyUiMessageBoxA(hwnd,
-                        "Bullet Physics Library Ver.2.75\n\n"
-                        "http://www.bulletphysics.com/",
-                        "about physical engine", MB_TOPMOST);
-        } else {
-            LegacyUiMessageBoxA(hwnd,
-                        "Bullet Physics Library Ver.2.75\n\n"
-                        "http://www.bulletphysics.com/",
-                        kCaptionPhysEngineJp, MB_TOPMOST);
-        }
+        about_dialog::Show(app, hwnd, about_dialog::BulletLicenseIndex());
         return;
     }
 

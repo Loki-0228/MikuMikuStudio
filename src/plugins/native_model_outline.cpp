@@ -1,5 +1,6 @@
 #include "native_model_outline.hpp"
 #if !MMD_ORIGINAL_PROFILE
+#include "history_runtime.hpp"
 #include "native_pose_scope.hpp"
 #include "native_object_commands.hpp"
 #include "scene_object_history.hpp"
@@ -58,16 +59,21 @@ struct NativeModelOutlinePlan::State final : HistoryChange, std::enable_shared_f
     std::uint64_t bookkeeping = 0, serial = 1;
     bool preview = false, applied = false, published = false, cancelled = false;
 
-    State(MMDApp& value, SharedHistory& journal, unsigned index, std::uint64_t currentRevision)
+    const bool ordinary;
+
+    State(MMDApp& value, SharedHistory& journal, unsigned index, std::uint64_t currentRevision, bool ord)
         : app(value), history(&journal), slot(index), object(value.ModelSlot(static_cast<int>(index))),
           initial(SceneObjectIdentity(object)), owner(RetainSceneObject(value, MMS_OBJECT_MODEL, index)),
-          binding(BoundNativePoseGeneration(&value)), scene(value.SceneGeneration()),
-          revision(currentRevision), before(mdl::Mdl(object)->edgeScale), after(before) {}
+          binding(ord ? 0 : BoundNativePoseGeneration(&value)), scene(value.SceneGeneration()),
+          revision(currentRevision), before(mdl::Mdl(object)->edgeScale), after(before), ordinary(ord) {}
 
     // The bound pointer is checked before the cached journal is dereferenced:
     // the binding (and with it the journal) can be destroyed while a wrapper or
     // a retired node still holds this state.
-    bool Bound() const noexcept { return BoundNativePoseHistory(&app) == history; }
+    bool Bound() const noexcept {
+        return ordinary ? (!BoundNativePoseHistory(&app) && NativeHistory(&app) == history)
+                        : (BoundNativePoseHistory(&app) == history);
+    }
     // Same live object in the original scene. The stable id survives deletion
     // and a later controlled undo restore changes only the generation.
     bool Present() const noexcept {
@@ -198,7 +204,8 @@ struct NativeModelOutlinePlan::State final : HistoryChange, std::enable_shared_f
 MmsResult NativeModelOutlinePlan::Begin(MMDApp& app, unsigned slot) noexcept {
     if (state_) return MMS_E_BUSY;
     return Boundary([&]() -> MmsResult {
-        auto* history = BoundNativePoseHistory(&app);
+        auto* bound = BoundNativePoseHistory(&app);
+        auto* history = bound ? bound : NativeHistory(&app);
         if (!history) return MMS_E_NOT_READY;
         if (slot >= static_cast<unsigned>(kModelSlotCount)) return MMS_E_ARGUMENT;
         unsigned char* object = app.ModelSlot(static_cast<int>(slot));
@@ -211,7 +218,7 @@ MmsResult NativeModelOutlinePlan::Begin(MMDApp& app, unsigned slot) noexcept {
         if (!Ready(app, false)) return MMS_E_BUSY;
         std::uint64_t revision = 0;
         if (const auto result = history->Revision(revision)) return result;
-        auto state = std::make_shared<State>(app, *history, slot, revision);
+        auto state = std::make_shared<State>(app, *history, slot, revision, !bound);
         if (!state->InitialCurrent()) return MMS_E_STALE;
         resource_budget::Collector resources;
         if (const auto result = state->owner->MeasureBookkeeping(resources)) return result;

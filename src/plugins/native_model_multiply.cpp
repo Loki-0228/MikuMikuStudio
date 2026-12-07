@@ -1,5 +1,6 @@
 #include "native_model_multiply.hpp"
 #if !MMD_ORIGINAL_PROFILE
+#include "history_runtime.hpp"
 #include "native_pose_scope.hpp"
 #include "native_object_commands.hpp"
 #include "scene_object_history.hpp"
@@ -94,14 +95,15 @@ struct NativeModelMultiplyPlan::State final : HistoryChange, std::enable_shared_
     morph_curve::AuthoredLayers morphLayers;
     std::shared_ptr<HistoryChange> inner;
     bool read = false, published = false, applied = false;
-    State(MMDApp& a, SharedHistory& h, ModelMultiplyKind k)
+    const bool ordinary;
+    State(MMDApp& a, SharedHistory& h, ModelMultiplyKind k, bool ord)
         : app(a), history(&h), kind(k), slot(a.SelectedModelSlot()), model(a.ModelSlot(slot)),
-          lifetime(RetainSceneObject(a, MMS_OBJECT_MODEL, slot)), binding(BoundNativePoseGeneration(&a)),
+          lifetime(RetainSceneObject(a, MMS_OBJECT_MODEL, slot)), binding(ord ? 0 : BoundNativePoseGeneration(&a)),
           poolIdentity(k == ModelMultiplyKind::Bone ? mdl::BoneKeyPoolIdentity(mdl::Mdl(model)->boneKeys) :
               mdl::MorphKeyPoolIdentity(mdl::Mdl(model)->morphKeys)), frame(a.CurrentFrame()),
           bones(mdl::Mdl(model)->boneTable), morphs(mdl::Mdl(model)->morphs),
           boneCount(mdl::Mdl(model)->boneCount), morphCount(mdl::Mdl(model)->morphCount),
-          physicsMode(mdl::Mdl(model)->physicsMode), dirty(mdl::Mdl(model)->bonePhysicsState) {
+          physicsMode(mdl::Mdl(model)->physicsMode), dirty(mdl::Mdl(model)->bonePhysicsState), ordinary(ord) {
         const auto& record = *mdl::Mdl(model);
         if (!poolIdentity || !lifetime) throw std::invalid_argument("model multiply owner");
         if (kind == ModelMultiplyKind::Bone) {
@@ -126,7 +128,9 @@ struct NativeModelMultiplyPlan::State final : HistoryChange, std::enable_shared_
         }
     }
     bool Structure(bool initial) const noexcept {
-        if (BoundNativePoseHistory(&app) != history || (initial && BoundNativePoseGeneration(&app) != binding) ||
+        const bool sameHistory = ordinary ? (!BoundNativePoseHistory(&app) && NativeHistory(&app) == history)
+                                          : (BoundNativePoseHistory(&app) == history && (!initial || BoundNativePoseGeneration(&app) == binding));
+        if (!sameHistory ||
             app.ModelSlot(slot) != model || !lifetime->Present() || !SceneObjectPresent(model, lifetime->Id())) return false;
         const auto& record = *mdl::Mdl(model);
         if (initial && record.physicsMode != physicsMode) return false;
@@ -218,7 +222,8 @@ struct NativeModelMultiplyPlan::State final : HistoryChange, std::enable_shared_
 MmsResult NativeModelMultiplyPlan::Begin(MMDApp& app, ModelMultiplyKind kind) noexcept {
     if (state_) return MMS_E_BUSY;
     return Boundary([&]() -> MmsResult {
-        auto* history = BoundNativePoseHistory(&app);
+        auto* bound = BoundNativePoseHistory(&app);
+        auto* history = bound ? bound : NativeHistory(&app);
         if (!history) return MMS_E_NOT_READY;
         if (auto result = history->CheckNativeNavigation()) return result;
         if (auto result = history->CheckNativeEdit()) return result;
@@ -226,7 +231,7 @@ MmsResult NativeModelMultiplyPlan::Begin(MMDApp& app, ModelMultiplyKind kind) no
             !app.SelectedModel()) return MMS_E_NOT_READY;
         if (app.CurrentFrame() < 0 || app.CurrentFrame() > frame_limits::maximum ||
             (kind != ModelMultiplyKind::Bone && kind != ModelMultiplyKind::Morph)) return MMS_E_ARGUMENT;
-        auto next = std::make_shared<State>(app, *history, kind);
+        auto next = std::make_shared<State>(app, *history, kind, !bound);
         if (auto result = history->Revision(next->revision)) return result;
         if (!next->InitialCurrent(true)) return MMS_E_STALE;
         state_ = std::move(next); return MMS_OK;

@@ -1198,7 +1198,9 @@ bool RefreshBoundHistoryUi(MMDApp& app, SharedHistory& history, HistoryEffects e
 MmsResult CommitBoundModelOrder(MMDApp& app, SharedHistory& history,
     std::shared_ptr<HistoryChange> change, bool calculate) noexcept {
     if (!change) return MMS_OK;
-    if (BoundNativePoseHistory(&app) != &history || !Ready(app) || EditorsOpen(app) || NativeObjectUiPending(&app)) return MMS_E_BUSY;
+    auto* bound = BoundNativePoseHistory(&app);
+    const bool sameHistory = bound ? (bound == &history) : (NativeHistory(&app) == &history);
+    if (!sameHistory || !Ready(app) || EditorsOpen(app) || NativeObjectUiPending(&app)) return MMS_E_BUSY;
     if (!ValidOrder(app, true)) return MMS_E_STALE;
     if (const auto result = history.CheckNativeEdit()) return result;
     return Boundary([&]() -> MmsResult {
@@ -1208,7 +1210,7 @@ MmsResult CommitBoundModelOrder(MMDApp& app, SharedHistory& history,
         {
             Publication allow(scope);
             std::unique_ptr<SharedHistory::NativeTransaction> transaction;
-            if (auto result = history.PrepareNative(calculate ? "Model calculation order" : "Model draw order",
+            if (auto result = history.PrepareNative(calculate ? kModelCalcOrderHistoryLabel : kModelDrawOrderHistoryLabel,
                     std::move(change), transaction, SharedHistory::NativeIntent::ExplicitCommit)) return result;
             if (auto result = history.CommitNative(std::move(transaction))) return result;
         }

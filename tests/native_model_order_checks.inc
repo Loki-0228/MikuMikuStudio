@@ -322,10 +322,34 @@ void DamagedSourceOrders() {
         !f.history.UndoCount()&&f.history.RedoCount()==1,
         "healthy chosen family stays a no-op when the unrelated calculation order is damaged");
 }
+void OrdinaryModelOrder() {
+    Scene x; auto& f = x.f;
+    struct Runtime { ~Runtime() { plugins::Shutdown(); } } runtime;
+    Check(plugins::NativeHistory(f.app.get()) == nullptr, "ordinary model order starts without leaked runtime");
+    plugins::Initialize(f.app.get());
+    auto* history = plugins::NativeHistory(f.app.get());
+    Check(history != nullptr && plugins::BoundNativePoseHistory(f.app.get()) == nullptr,
+        "ordinary model order runs with unbound NativeHistory");
+    const auto before = x.Orders();
+    auto change = x.Change(ModelOrderKind::Draw);
+    Check(CommitBoundModelOrder(*f.app, *history, std::move(change), false) == MMS_OK,
+        "ordinary model draw order commits through NativeHistory");
+    const auto after = x.Orders();
+    Check(history->UndoCount() == 1 && !history->RedoCount() &&
+        history->NextKind(false) == HistoryKind::Scene && after != before,
+        "ordinary model order updates draw order and records one Scene node");
+    CmdControl400(f.app.get(), f.app->MainWindow(), 400, BN_CLICKED);
+    Check(!history->UndoCount() && history->RedoCount() == 1 && x.Orders() == before,
+        "ordinary 400 undo restores model draw order");
+    CmdControl400(f.app.get(), f.app->MainWindow(), 401, BN_CLICKED);
+    Check(history->UndoCount() == 1 && !history->RedoCount() && x.Orders() == after,
+        "ordinary 401 redo reapplies model draw order");
+}
 }
 void NativeModelOrderChecks() {
     native_model_order_checks::ModesAndUi();native_model_order_checks::BudgetAndFailures();
     native_model_order_checks::StaleAndPluginTransactions();
     native_model_order_checks::DamagedSourceOrders();
+    native_model_order_checks::OrdinaryModelOrder();
 }
 }

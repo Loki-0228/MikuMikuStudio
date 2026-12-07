@@ -1,5 +1,6 @@
 #include "native_model_order.hpp"
 #if !MMD_ORIGINAL_PROFILE
+#include "history_runtime.hpp"
 #include "native_pose_scope.hpp"
 #include "native_object_commands.hpp"
 #include "scene_object_history.hpp"
@@ -40,8 +41,9 @@ struct NativeModelOrderPlan::State final : HistoryChange, std::enable_shared_fro
     std::vector<Entry> entries;
     std::uint64_t serial = 1, initialBookkeeping = 0;
     bool read = false, applied = false, published = false;
-    State(MMDApp& value, SharedHistory& journal, ModelOrderKind order)
-        : app(value), history(journal), kind(order), binding(BoundNativePoseGeneration(&value)) {}
+    const bool ordinary;
+    State(MMDApp& value, SharedHistory& journal, ModelOrderKind order, bool ord)
+        : app(value), history(journal), kind(order), binding(ord ? 0 : BoundNativePoseGeneration(&value)), ordinary(ord) {}
     bool Members() const noexcept {
         std::size_t index = 0;
         for (unsigned slot = 0; slot < kModelSlotCount; ++slot) if (auto* object = app.ModelSlot(slot)) {
@@ -53,8 +55,9 @@ struct NativeModelOrderPlan::State final : HistoryChange, std::enable_shared_fro
         return index == entries.size();
     }
     bool Source(bool forward, bool initial) const noexcept {
-        if (BoundNativePoseHistory(&app) != &history || !Members()) return false;
-        if (initial && BoundNativePoseGeneration(&app) != binding) return false;
+        const bool sameHistory = ordinary ? (!BoundNativePoseHistory(&app) && NativeHistory(&app) == &history)
+                                          : (BoundNativePoseHistory(&app) == &history && (!initial || BoundNativePoseGeneration(&app) == binding));
+        if (!sameHistory || !Members()) return false;
         for (const auto& e : entries) {
             const auto& expected = forward ? e.before : e.after;
             const auto& live = *mdl::Mdl(e.object);
@@ -124,12 +127,13 @@ struct NativeModelOrderPlan::State final : HistoryChange, std::enable_shared_fro
 MmsResult NativeModelOrderPlan::Begin(MMDApp& app, ModelOrderKind kind) noexcept {
     if (state_) return MMS_E_BUSY;
     return Boundary([&]() -> MmsResult {
-        auto* history = BoundNativePoseHistory(&app);
+        auto* bound = BoundNativePoseHistory(&app);
+        auto* history = bound ? bound : NativeHistory(&app);
         if (!history) return MMS_E_NOT_READY;
         if (kind != ModelOrderKind::Draw && kind != ModelOrderKind::Calculate) return MMS_E_ARGUMENT;
         if (const auto result = history->CheckNativeEdit()) return result;
         if (!Ready(app, false) || app.AccessoryOrderArray()) return MMS_E_BUSY;
-        auto state = std::make_shared<State>(app, *history, kind);
+        auto state = std::make_shared<State>(app, *history, kind, !bound);
         for (unsigned slot = 0; slot < kModelSlotCount; ++slot) if (auto* object = app.ModelSlot(slot)) {
             if (std::any_of(state->entries.begin(), state->entries.end(),
                     [&](const auto& entry) { return entry.object == object; })) return MMS_E_STALE;
