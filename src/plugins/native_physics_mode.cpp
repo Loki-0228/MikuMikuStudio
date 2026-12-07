@@ -1,5 +1,6 @@
 #include "native_physics_mode.hpp"
 #if !MMD_ORIGINAL_PROFILE
+#include "history_runtime.hpp"
 #include "native_history_commands.hpp"
 #include "native_object_commands.hpp"
 #include "native_pose_scope.hpp"
@@ -118,15 +119,17 @@ struct PhysicsMode final : HistoryChange, std::enable_shared_from_this<PhysicsMo
     };
     MMDApp& app;
     SharedHistory& history;
+    const bool ordinary;
     const int before, after;
     const std::uint64_t binding;
     std::uint64_t revision = 0, serial = 1, ownerBytes = 0;
     std::vector<Model> models;
     bool applied = false, published = false;
-    PhysicsMode(MMDApp& a, SharedHistory& h, int target)
-        : app(a), history(h), before(a.PlaybackPhysicsMode()), after(target), binding(BoundNativePoseGeneration(&a)) {}
+    PhysicsMode(MMDApp& a, SharedHistory& h, int target, bool ord)
+        : app(a), history(h), ordinary(ord), before(a.PlaybackPhysicsMode()), after(target), binding(ord ? 0 : BoundNativePoseGeneration(&a)) {}
     bool Structure(bool initial) const noexcept {
-        if (BoundNativePoseHistory(&app) != &history || (initial && BoundNativePoseGeneration(&app) != binding)) return false;
+        if (ordinary ? (BoundNativePoseHistory(&app) || NativeHistory(&app) != &history)
+                     : (BoundNativePoseHistory(&app) != &history || (initial && BoundNativePoseGeneration(&app) != binding))) return false;
         std::size_t index = 0;
         for (unsigned slot = 0; slot < kModelSlotCount; ++slot) if (auto* object = app.ModelSlot(slot)) {
             if (index == models.size()) return false;
@@ -257,10 +260,12 @@ struct PhysicsMode final : HistoryChange, std::enable_shared_from_this<PhysicsMo
 static MmsResult BuildPhysicsMode(MMDApp& app, int mode, std::shared_ptr<HistoryChange>& out, bool allowRepair) noexcept {
     out.reset(); if (mode < 0 || mode > 3) return MMS_E_ARGUMENT;
     return Boundary([&]() -> MmsResult {
-        auto* history = BoundNativePoseHistory(&app); if (!history) return MMS_E_NOT_READY;
+        auto* bound = BoundNativePoseHistory(&app);
+        auto* history = bound ? bound : NativeHistory(&app);
+        if (!history) return MMS_E_NOT_READY;
         if (auto result = history->CheckNativeNavigation()) return result; if (auto result = history->CheckNativeEdit()) return result;
         if (!Ready(app, false)) return MMS_E_BUSY; if (app.PlaybackPhysicsMode() < 0 || app.PlaybackPhysicsMode() > 3) return MMS_E_ARGUMENT;
-        ValidateStorage(app); auto state = std::make_shared<PhysicsMode>(app, *history, mode); bool changed = state->before != mode;
+        ValidateStorage(app); auto state = std::make_shared<PhysicsMode>(app, *history, mode, !bound); bool changed = state->before != mode;
         if (auto result = history->Revision(state->revision)) return result;
         for (unsigned slot = 0; slot < kModelSlotCount; ++slot) if (auto* object = app.ModelSlot(slot)) {
             const auto& native = *mdl::Mdl(object); PhysicsMode::Model model{};
@@ -298,7 +303,10 @@ void RefreshBoundPhysicsModeReadout(MMDApp& app) noexcept {
     for (int i = 0; i < 4; ++i) CheckMenuItem(menu, ids[i], MF_BYCOMMAND | (mode == i ? MF_CHECKED : MF_UNCHECKED));
 }
 bool TrySetBoundPhysicsMode(MMDApp* app, int mode) noexcept {
-    if (!app) return false; auto* history = BoundNativePoseHistory(app); if (!history) return false;
+    if (!app) return false;
+    auto* bound = BoundNativePoseHistory(app);
+    auto* history = bound ? bound : NativeHistory(app);
+    if (!history) return false;
     const auto result = Boundary([&]() -> MmsResult {
         std::shared_ptr<HistoryChange> change; if (auto status = BuildPhysicsMode(*app, mode, change, true)) return status;
         if (!change) { RefreshBoundPhysicsModeReadout(*app); return MMS_OK; }
@@ -315,7 +323,7 @@ bool TrySetBoundPhysicsMode(MMDApp* app, int mode) noexcept {
             RefreshBoundPhysicsModeReadout(*app); return MMS_OK;
         }
         std::unique_ptr<SharedHistory::NativeTransaction> transaction;
-        if (auto status = history->PrepareNative("Physics playback mode", std::move(change), transaction, SharedHistory::NativeIntent::ExplicitCommit)) return status;
+        if (auto status = history->PrepareNative(kPhysicsModeHistoryLabel, std::move(change), transaction, SharedHistory::NativeIntent::ExplicitCommit)) return status;
         if (auto status = history->CommitNative(std::move(transaction))) return status;
         Boundary([&]() -> MmsResult { bake::ScopedUiInputGate input; PublishBoundPoseEdit(*app, *history, false); RefreshBoundPhysicsModeReadout(*app); return MMS_OK; });
         return MMS_OK;

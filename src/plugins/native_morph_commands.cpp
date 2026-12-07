@@ -1,5 +1,6 @@
 #include "native_morph_commands.hpp"
 #if !MMD_ORIGINAL_PROFILE
+#include "history_runtime.hpp"
 #include "native_history_commands.hpp"
 #include "native_pose_scope.hpp"
 #include "mikumikustudio/autosave.hpp"
@@ -100,7 +101,8 @@ struct MorphValueChange final : HistoryChange, std::enable_shared_from_this<Morp
 namespace {
 MmsResult ApplyMorphValue(MMDApp& app,unsigned slot,unsigned morph,float value,bool& changed,HWND slider=nullptr) noexcept {
     changed=false;return Boundary([&]() -> MmsResult {
-        auto* history=BoundNativePoseHistory(&app);
+        auto* bound=BoundNativePoseHistory(&app);
+        auto* history=bound ? bound : NativeHistory(&app);
         if(!history || !Ready(app,slider))return MMS_E_NOT_READY;
         if(slot>=kModelSlotCount || !std::isfinite(value))return MMS_E_ARGUMENT;
         if(const auto result=history->CheckNativeEdit())return result;
@@ -110,10 +112,15 @@ MmsResult ApplyMorphValue(MMDApp& app,unsigned slot,unsigned morph,float value,b
         if(!mdl::MorphKeyPoolIdentity(model.morphKeys))return MMS_E_NOT_READY;
         if(!std::isfinite(model.morphs[morph].value))return MMS_E_ARGUMENT;
         if(model.morphs[morph].value==value)return MMS_OK;
-        auto change=std::make_shared<MorphValueChange>(app,slot,morph,value);
+        std::shared_ptr<HistoryChange> change=std::make_shared<MorphValueChange>(app,slot,morph,value);
+        if(!bound) {
+            if(const auto result=GuardOrdinaryTimelineChange(app,*history,int(slot),change))return result;
+        }
         std::unique_ptr<SharedHistory::NativeTransaction> transaction;
-        if(const auto result=history->PrepareNative("Edit morph weight",std::move(change),transaction,SharedHistory::NativeIntent::Adjustment))return result;
+        const auto intent=bound ? SharedHistory::NativeIntent::Adjustment : SharedHistory::NativeIntent::ExplicitCommit;
+        if(const auto result=history->PrepareNative(kMorphWeightHistoryLabel,std::move(change),transaction,intent))return result;
         if(const auto result=history->CommitNative(std::move(transaction)))return result;
+        if(!bound)DiscardOrdinaryTimelineRedo(app,int(slot));
         changed=true;
         Boundary([&]() -> MmsResult {PublishBoundPoseEdit(app,*history,false);RefreshBoundMorphReadout(app);return MMS_OK;});
         return MMS_OK;
@@ -124,7 +131,7 @@ MmsResult ApplyBoundMorphValue(MMDApp& app,unsigned slot,unsigned morph,float va
     return ApplyMorphValue(app,slot,morph,value,changed);
 }
 bool TryCommitBoundMorphSlider(MMDApp* app,HWND slider) noexcept {
-    if(!app || !BoundNativePoseHistory(app))return false;
+    if(!app || (!BoundNativePoseHistory(app) && !NativeHistory(app)))return false;
     Boundary([&]() -> MmsResult {
         if(!slider || !app->MainWindow())return MMS_E_ARGUMENT;
         unsigned lane=0;

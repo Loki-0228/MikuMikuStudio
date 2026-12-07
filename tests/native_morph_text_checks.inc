@@ -87,5 +87,33 @@ void MorphTextPendingAndGuardChecks(){
         f.app->PlaybackActive()=f.app->CameraMode()=0;f.app->state.recordPlaybackStartPending=false;f.first.m->selectedMorphs[0]=0;}
     Check(f.history.Enter()==MMS_OK,"hold journal for morph busy check");f.CommitField(0,".5");f.history.Leave();Check(!f.history.UndoCount(),"busy journal refuses morph scalar edit");
 }
+void MorphTextOrdinaryChecks() {
+    MorphTextFixture f;
+    struct Runtime { ~Runtime() { plugins::Shutdown(); } } runtime;
+    Check(plugins::NativeHistory(f.app.get()) == nullptr, "ordinary morph text check starts without leaked runtime");
+    plugins::Initialize(f.app.get());
+    auto* history = plugins::NativeHistory(f.app.get());
+    Check(history != nullptr && plugins::BoundNativePoseHistory(f.app.get()) == nullptr,
+        "ordinary morph text check runs with unbound NativeHistory");
+    f.app->CameraMode() = 0;
+    f.app->SelectedModelSlot() = 0;
+    const auto idx = f.first.m->selectedMorphs[0];
+    const float before = f.first.m->morphs[idx].value;
+    f.CommitField(0, "0.75");
+    Check(f.first.m->morphs[idx].value == 0.75f && history->UndoCount() == 1 && !history->RedoCount() &&
+        history->NextKind(false) == plugins::HistoryKind::Model,
+        "ordinary morph text edit commits one model history node");
+    CmdControl400(f.app.get(), f.app->MainWindow(), 400, BN_CLICKED);
+    Check(f.first.m->morphs[idx].value == before && !history->UndoCount() && history->RedoCount() == 1,
+        "ordinary 400 undo restores morph weight");
+    CmdControl400(f.app.get(), f.app->MainWindow(), 401, BN_CLICKED);
+    Check(f.first.m->morphs[idx].value == 0.75f && history->UndoCount() == 1 && !history->RedoCount(),
+        "ordinary 401 redo reapplies morph weight");
+    f.app->PlaybackActive() = 1;
+    f.CommitField(0, "0.25");
+    f.app->PlaybackActive() = 0;
+    Check(f.first.m->morphs[idx].value == 0.75f && history->UndoCount() == 1,
+        "ordinary playback blocks morph text edit without fallback");
 }
-void NativeMorphTextChecks(){MorphTextRoutingChecks();MorphTextFailureChecks();MorphTextIdentityChecks();MorphTextPendingAndGuardChecks();}
+}
+void NativeMorphTextChecks(){MorphTextRoutingChecks();MorphTextFailureChecks();MorphTextIdentityChecks();MorphTextPendingAndGuardChecks();MorphTextOrdinaryChecks();}

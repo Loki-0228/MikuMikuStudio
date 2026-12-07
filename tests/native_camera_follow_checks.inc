@@ -429,6 +429,32 @@ void FollowRetainedOwnerBudgetChecks(){
     Check(f.app->state.followCameraEnabled&&f.history.UndoCount()==1&&!f.history.RedoCount()&&f.app->SceneModified(),
         "the same follow operation succeeds after increasing the budget instead of being permanently disabled");
 }
+void FollowOrdinaryChecks() {
+    FollowFixture f;
+    struct Runtime { ~Runtime() { plugins::Shutdown(); } } runtime;
+    Check(plugins::NativeHistory(f.app.get()) == nullptr, "ordinary camera follow starts without leaked runtime");
+    plugins::Initialize(f.app.get());
+    auto* history = plugins::NativeHistory(f.app.get());
+    Check(history != nullptr && plugins::BoundNativePoseHistory(f.app.get()) == nullptr,
+        "ordinary camera follow runs with unbound NativeHistory");
+    f.app->CameraMode() = 1;
+    f.app->state.followCameraEnabled = 0;
+    f.Legacy(true, 0);
+    Check(f.app->state.followCameraEnabled == 1 && history->UndoCount() == 1 && !history->RedoCount() &&
+        history->NextKind(false) == plugins::HistoryKind::Global,
+        "ordinary camera follow enable commits one global history node");
+    CmdControl400(f.app.get(), f.app->MainWindow(), 400, BN_CLICKED);
+    Check(f.app->state.followCameraEnabled == 0 && !history->UndoCount() && history->RedoCount() == 1,
+        "ordinary 400 undo disables camera follow");
+    CmdControl400(f.app.get(), f.app->MainWindow(), 401, BN_CLICKED);
+    Check(f.app->state.followCameraEnabled == 1 && history->UndoCount() == 1 && !history->RedoCount(),
+        "ordinary 401 redo re-enables camera follow");
+    f.app->PlaybackActive() = 1;
+    f.Legacy(false, 0);
+    f.app->PlaybackActive() = 0;
+    Check(f.app->state.followCameraEnabled == 1 && history->UndoCount() == 1,
+        "ordinary playback blocks camera follow toggle without fallback");
+}
 void NativeCameraFollowChecks(){
     std::puts("  camera follow: complete unbound legacy entrance parity");FollowNativeOracleChecks();
     std::puts("  camera follow: reference parent repeat and exact authoring");FollowReferenceAndRepeatChecks();FollowAuthoredOracleChecks();
@@ -437,5 +463,6 @@ void NativeCameraFollowChecks(){
     std::puts("  camera follow: pending Unicode drafts OOM presentation and physics isolation");FollowPendingDraftAndRefusalChecks();FollowOrdinaryReadoutOomChecks();FollowProgrammaticReadoutChecks();FollowDeferredAccessoryDraftChecks();
     std::puts("  camera follow: both parent lifetimes native noise limits and unchanged-field ownership");FollowParentOwnershipChecks();FollowNativeNoiseBoundaryChecks();FollowEnableUnchangedFieldOwnershipChecks();
     std::puts("  camera follow: actual retained-owner budget and allocation-free ledger validation");FollowRetainedOwnerBudgetChecks();
+    std::puts("  camera follow: ordinary startup common history");FollowOrdinaryChecks();
 }
 }

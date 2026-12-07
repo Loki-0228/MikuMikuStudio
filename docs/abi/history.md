@@ -8,6 +8,10 @@
 
 ## 当前推进范围
 
+### EDIT-01 · I5 普通启动表情权重/复位、相机跟随与物理模式迁移（2026-12-07，通过）
+
+已完成普通启动表情权重文本/滑块（`ApplyBoundMorphValue` / `TryCommitBoundMorphSlider` / `CommitBoundMorphNumber`，`HistoryKind::Model`）、表情全部复位 `230`（`PlanMorphReset` / `TryResetBoundMorphs`，`HistoryKind::Model`）、相机跟随开关（`TrySetBoundCameraFollow`，`HistoryKind::Global`）及物理播放模式 `265/269/270/272`（`BuildPhysicsMode` / `TrySetBoundPhysicsMode`，`HistoryKind::Scene`）向共同历史的迁移。x64 Release 增量构建 `native_edit_history_tests` 与 `MikuMikuStudio` 零错误通过；SDK 头文件零变动；5 组定向 CPU 回归（`--morph-text-only` 803、`--morph-slider-only` 14,811、`--morph-reset-only` 1,190、`--camera-follow-only` 11,464、`--physics-mode-only` 1,988）共 **30,256 项检查全部通过**。[I5 总收据](../../build/edit01-card-i5-20261206/verification.json)
+
 ### EDIT-01 · I4 普通启动灯光、场景显示开关与投影阴影环境光迁移（2026-12-06，通过）
 
 已完成普通启动灯光 6 轴数值与滑块（`455..466`，`HistoryKind::Environment`）、场景显示开关（坐标轴网格 `215/557`、地面投影阴影 `221`、透明地面阴影 `254`、黑背景 `282`/`B` 键，`HistoryKind::Scene`）及地面投影阴影环境光对话框文本/滑块（`HistoryKind::Scene`）向共同历史的迁移，并在普通 `400/401` 回放中为 `HistoryKind::Scene` 补齐 `RefreshBoundGlobalReadout` 菜单与控件刷新（模型/相机双模式均支持撤销重做）。x64 Release 增量构建 `native_edit_history_tests` 与 `MikuMikuStudio` 零错误通过；SDK 头文件零变动；6 组定向 CPU 回归（`--light-text-only` 627、`--light-slider-only` 4,680、`--grid-display-only` 567、`--projected-shadow-only` 585、`--black-background-only` 1,535、`--shadow-ambient-only` 1,119）共 **9,113 项检查全部通过**。[I4 总收据](../../build/edit01-card-i4-20261206/verification.json)

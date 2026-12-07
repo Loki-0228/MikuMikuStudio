@@ -5,6 +5,7 @@
 #include "native_viewport_reset_camera.hpp"
 #include "native_pose_scope.hpp"
 #include "native_object_commands.hpp"
+#include "history_runtime.hpp"
 #include "native_history_commands.hpp"
 #include "native_global_commands.hpp"
 #include "scene_object_history.hpp"
@@ -260,15 +261,23 @@ MmsResult PlanCameraFollow(MMDApp& app,bool enabled,std::shared_ptr<HistoryChang
         out=std::move(change);return MMS_OK;});
 }
 bool TrySetBoundCameraFollow(MMDApp* app,bool enabled) noexcept{
-    if(!app)return false;auto* history=BoundNativePoseHistory(app);if(!history)return false;
+    if(!app)return false;
+    auto* bound=BoundNativePoseHistory(app);
+    auto* history=bound ? bound : NativeHistory(app);
+    if(!history)return false;
     bool changed=false;
     const auto status=Boundary([&]()->MmsResult{
         if(auto r=history->CheckNativeEdit())return r;
         ScopedFollowReadoutDrafts drafts(*app);
         std::shared_ptr<HistoryChange> change;if(auto r=PlanCameraFollow(*app,enabled,change))return r;
-        if(change){std::unique_ptr<SharedHistory::NativeTransaction> token;
-            if(auto r=history->PrepareNative("Follow camera",change,token,SharedHistory::NativeIntent::Adjustment))return r;
-            if(auto r=history->CommitNative(std::move(token)))return r;changed=true;}
+        if(change){
+            if(!bound){if(auto r=GuardOrdinaryTimelineChange(*app,*history,-1,change))return r;}
+            std::unique_ptr<SharedHistory::NativeTransaction> token;
+            const auto intent=bound ? SharedHistory::NativeIntent::Adjustment : SharedHistory::NativeIntent::ExplicitCommit;
+            if(auto r=history->PrepareNative(kCameraFollowHistoryLabel,change,token,intent))return r;
+            if(auto r=history->CommitNative(std::move(token)))return r;
+            if(!bound)DiscardOrdinaryTimelineRedo(*app,-1);
+            changed=true;}
         bake::ScopedUiInputGate input;
         if(changed)PublishBoundPoseEdit(*app,*history,false);
         RefreshBoundGlobalReadout(*app);return MMS_OK;});

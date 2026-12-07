@@ -337,5 +337,33 @@ void MorphResetReplayLockChecks(){
             "the real history command can redo inside its explicitly authorized protection scopes");
     }
 }
+void MorphResetOrdinaryChecks() {
+    MorphResetFixture f;
+    struct Runtime { ~Runtime() { plugins::Shutdown(); } } runtime;
+    Check(plugins::NativeHistory(f.app.get()) == nullptr, "ordinary morph reset starts without leaked runtime");
+    plugins::Initialize(f.app.get());
+    auto* history = plugins::NativeHistory(f.app.get());
+    Check(history != nullptr && plugins::BoundNativePoseHistory(f.app.get()) == nullptr,
+        "ordinary morph reset runs with unbound NativeHistory");
+    f.app->CameraMode() = 0;
+    f.app->SelectedModelSlot() = 0;
+    const auto before = f.Bits();
+    f.Command();
+    Check(f.Zero() && history->UndoCount() == 1 && !history->RedoCount() &&
+        history->NextKind(false) == plugins::HistoryKind::Model,
+        "ordinary menu 230 resets all morphs and commits one model history node");
+    CmdControl400(f.app.get(), f.app->MainWindow(), 400, BN_CLICKED);
+    Check(f.Bits() == before && !history->UndoCount() && history->RedoCount() == 1,
+        "ordinary 400 undo restores all morph weights");
+    CmdControl400(f.app.get(), f.app->MainWindow(), 401, BN_CLICKED);
+    Check(f.Zero() && history->UndoCount() == 1 && !history->RedoCount(),
+        "ordinary 401 redo reapplies morph reset");
+    f.app->PlaybackActive() = 1;
+    f.SetBits(0, 0x3f800000u);
+    f.Command();
+    f.app->PlaybackActive() = 0;
+    Check(f.Bits()[0] == 0x3f800000u && history->UndoCount() == 1,
+        "ordinary playback blocks morph reset without fallback");
 }
-void NativeMorphResetChecks(){MorphResetParityAndHistory();MorphResetCancellationAndOwnership();MorphResetStaleAndGuardChecks();MorphResetFailureAndBudgetChecks();MorphResetObjectChronology();MorphResetReentryChecks();MorphResetReplayLockChecks();}
+}
+void NativeMorphResetChecks(){MorphResetParityAndHistory();MorphResetCancellationAndOwnership();MorphResetStaleAndGuardChecks();MorphResetFailureAndBudgetChecks();MorphResetObjectChronology();MorphResetReentryChecks();MorphResetReplayLockChecks();MorphResetOrdinaryChecks();}

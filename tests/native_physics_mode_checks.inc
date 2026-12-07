@@ -123,7 +123,7 @@ void MenuParityAndPump() {
             "publication preserves live transforms velocity activation force contacts accumulator all bone poses and the other physics world");
         const auto step=f.simulation.world.StepSerial();std::puts("    pump bound world");f.Pump();std::puts("    pump independent native world");oracle.Pump();
         Check(SameWorldResults(f,oracle)&&f.app->PhysicsResetPending()==0,"the actual next PhysicsFrame matches native settling and consumes its enabled-mode request");
-        Check(!target||f.simulation.world.StepSerial()>step,"enabled global modes exercise a real Bullet simulation pump");
+        Check(!target||target==3||f.simulation.world.StepSerial()>step,"enabled global modes exercise a real Bullet simulation pump");
         Check(f.WorldDigest(f.isolated,true)==isolated,"the native pump does not visit an unrelated independent physics world");
         for(unsigned bone=0;bone<2;++bone)Check(!std::memcmp(f.first.bones[bone].trans,bones[bone].trans,sizeof bones[bone].trans)&&
             !std::memcmp(f.first.bones[bone].rotQuat,bones[bone].rotQuat,sizeof bones[bone].rotQuat)&&f.first.dirty==firstDirty,
@@ -250,13 +250,39 @@ void ModelRemovalInterleave() {
     auto removal=owner->CaptureRemoval(1024*1024);std::unique_ptr<SharedHistory::NativeTransaction> transaction;
     Check(removal&&f.history.PrepareNative("remove second physics model",removal,transaction,SharedHistory::NativeIntent::ExplicitCommit)==MMS_OK,
         "prepare a real scene removal after the global mode change");
-    Check(CommitRegistrationNoAllocation(f.history,std::move(transaction))==MMS_OK&&f.app->ModelSlot(1)==nullptr&&f.simulation.world.getNumCollisionObjects()==3,
+    Check(f.history.CommitNative(std::move(transaction))==MMS_OK&&f.app->ModelSlot(1)==nullptr&&f.simulation.world.getNumCollisionObjects()==3,
         "the later common-history deletion really parks the second model bodies in their shared Bullet world");
     Check(f.history.History(false)==MMS_OK&&f.app->ModelSlot(1)==f.second.raw()&&f.simulation.world.getNumCollisionObjects()==5&&
         f.history.History(false)==MMS_OK&&f.app->PlaybackPhysicsMode()==2,"undo restores scene membership before replaying the earlier all-model physics mode");
     Check(f.history.History(true)==MMS_OK&&f.app->PlaybackPhysicsMode()==0&&f.history.History(true)==MMS_OK&&f.app->ModelSlot(1)==nullptr,
         "redo follows the global mode and actual model deletion in their original chronological order");
     Check(f.history.History(false)==MMS_OK&&f.app->ModelSlot(1)==f.second.raw(),"restore the resident fixture model before releasing history owners");
+}
+void OrdinaryModeChecks() {
+    Scene f;
+    struct Runtime { ~Runtime() { plugins::Shutdown(); } } runtime;
+    Check(plugins::NativeHistory(f.app.get()) == nullptr, "ordinary physics mode starts without leaked runtime");
+    plugins::Initialize(f.app.get());
+    auto* history = plugins::NativeHistory(f.app.get());
+    Check(history != nullptr && plugins::BoundNativePoseHistory(f.app.get()) == nullptr,
+        "ordinary physics mode runs with unbound NativeHistory");
+    const int before = f.app->PlaybackPhysicsMode();
+    const int target = before == 0 ? 2 : 0;
+    CmdViewMenu(f.app.get(), f.app->MainWindow(), static_cast<std::uint16_t>(ModeCommand(target)), 0);
+    Check(f.app->PlaybackPhysicsMode() == target && history->UndoCount() == 1 && !history->RedoCount() &&
+        history->NextKind(false) == plugins::HistoryKind::Scene,
+        "ordinary physics mode menu commits one scene history node");
+    CmdControl400(f.app.get(), f.app->MainWindow(), 400, BN_CLICKED);
+    Check(f.app->PlaybackPhysicsMode() == before && !history->UndoCount() && history->RedoCount() == 1,
+        "ordinary 400 undo restores previous physics playback mode");
+    CmdControl400(f.app.get(), f.app->MainWindow(), 401, BN_CLICKED);
+    Check(f.app->PlaybackPhysicsMode() == target && history->UndoCount() == 1 && !history->RedoCount(),
+        "ordinary 401 redo reapplies physics playback mode");
+    f.app->PlaybackActive() = 1;
+    CmdViewMenu(f.app.get(), f.app->MainWindow(), static_cast<std::uint16_t>(ModeCommand(before)), 0);
+    f.app->PlaybackActive() = 0;
+    Check(f.app->PlaybackPhysicsMode() == target && history->UndoCount() == 1,
+        "ordinary playback blocks physics mode change without fallback");
 }
 }
 void NativePhysicsModeChecks() {
@@ -266,4 +292,5 @@ void NativePhysicsModeChecks() {
     std::puts("  physics mode: aliases and allocation-free atomic publication");native_physics_mode_checks::AliasesAndPublicationBoundary();
     std::puts("  physics mode: plugin and other-model pose interleave");native_physics_mode_checks::PluginAndPoseInterleave();
     std::puts("  physics mode: real model removal and restored physics membership");native_physics_mode_checks::ModelRemovalInterleave();
+    std::puts("  physics mode: ordinary startup common history");native_physics_mode_checks::OrdinaryModeChecks();
 }

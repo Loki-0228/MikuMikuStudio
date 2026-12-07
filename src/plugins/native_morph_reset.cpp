@@ -1,5 +1,6 @@
 #include "native_morph_reset.hpp"
 #if !MMD_ORIGINAL_PROFILE
+#include "history_runtime.hpp"
 #include "native_history_commands.hpp"
 #include "native_pose_scope.hpp"
 #include "native_object_commands.hpp"
@@ -46,17 +47,21 @@ struct Source {
     }
 };
 struct Reset final:HistoryChange,std::enable_shared_from_this<Reset> {
-    MMDApp& app;SharedHistory& history;const unsigned slot;unsigned char* const model;
+    MMDApp& app;SharedHistory& history;const bool ordinary;const unsigned slot;unsigned char* const model;
     const MmsObjectRef identity;mdl::MorphRecord* const table;const unsigned count;
     const std::uint64_t pool,binding;const int frame;
     std::shared_ptr<RetainedSceneObject> owner;
     std::vector<Source> before;
     std::uint64_t generation=1;bool applied=false,published=false;
-    Reset(MMDApp& a,SharedHistory& h,unsigned s):app(a),history(h),slot(s),model(a.ModelSlot(s)),
+    Reset(MMDApp& a,SharedHistory& h,unsigned s,bool ord):app(a),history(h),ordinary(ord),slot(s),model(a.ModelSlot(s)),
         identity(SceneObjectIdentity(model)),table(mdl::Mdl(model)->morphs),count(mdl::Mdl(model)->morphCount),
-        pool(mdl::MorphKeyPoolIdentity(mdl::Mdl(model)->morphKeys)),binding(BoundNativePoseGeneration(&a)),frame(a.CurrentFrame()),
+        pool(mdl::MorphKeyPoolIdentity(mdl::Mdl(model)->morphKeys)),binding(ord ? 0 : BoundNativePoseGeneration(&a)),frame(a.CurrentFrame()),
         owner(RetainSceneObject(a,MMS_OBJECT_MODEL,s)) {
         before.reserve(count);for(unsigned i=0;i<count;++i)before.emplace_back(table[i]);
+    }
+    bool HistoryMatches(std::uint64_t expectedBinding) const noexcept {
+        return ordinary ? (!BoundNativePoseHistory(&app) && NativeHistory(&app)==&history)
+                        : (BoundNativePoseHistory(&app)==&history && BoundNativePoseGeneration(&app)==expectedBinding);
     }
     bool Present() const noexcept {
         if(app.ModelSlot(slot)!=model||!owner->Present()||!SceneObjectPresent(model,identity.id))return false;
@@ -70,7 +75,7 @@ struct Reset final:HistoryChange,std::enable_shared_from_this<Reset> {
     }
     bool InitialCurrent() const noexcept {
         if(!IdentityCurrent(true)||app.CameraMode()||app.SelectedModelSlot()!=slot||app.CurrentFrame()!=frame||
-            BoundNativePoseHistory(&app)!=&history||BoundNativePoseGeneration(&app)!=binding||
+            !HistoryMatches(binding)||
             SceneObjectIdentity(model).generation!=identity.generation)return false;
         for(unsigned i=0;i<count;++i)if(WeightBits(table[i])!=before[i].bits)return false;
         return true;
@@ -82,14 +87,14 @@ struct Reset final:HistoryChange,std::enable_shared_from_this<Reset> {
         mutable resource_budget::Collector resources;
         std::uint64_t bytes=0;bool consumed=false;
         Candidate(std::shared_ptr<Reset> value,bool direction):source(std::move(value)),forward(direction),initial(!source->published),
-            generation(source->generation),binding(BoundNativePoseGeneration(&source->app)),
+            generation(source->generation),binding(source->ordinary ? 0 : BoundNativePoseGeneration(&source->app)),
             objectGeneration(SceneObjectIdentity(source->model).generation),frame(source->app.CurrentFrame()) {
             expected.reserve(source->count);for(unsigned i=0;i<source->count;++i)expected.push_back(WeightBits(source->table[i]));
         }
         bool IsCurrent() const noexcept override {
             const auto& s=*source;
             if(consumed||s.generation!=generation||forward==s.applied||!s.IdentityCurrent(initial)||!Ready(s.app,!initial)||
-                s.app.CurrentFrame()!=frame||BoundNativePoseHistory(&s.app)!=&s.history||BoundNativePoseGeneration(&s.app)!=binding||
+                s.app.CurrentFrame()!=frame||!s.HistoryMatches(binding)||
                 SceneObjectIdentity(s.model).generation!=objectGeneration||!s.owner->CoversBookkeeping(resources))return false;
             if(initial)return s.InitialCurrent();
             for(unsigned i=0;i<s.count;++i)if(s.before[i].bits&&WeightBits(s.table[i])!=expected[i])return false;
@@ -111,7 +116,7 @@ struct Reset final:HistoryChange,std::enable_shared_from_this<Reset> {
         out.reset();return Boundary([&]() -> MmsResult {
             if(forward==applied||!IdentityCurrent(!published)||(!published&&!InitialCurrent()))return MMS_E_STALE;
             if(generation==UINT64_MAX)return MMS_E_NOT_READY;
-            if(!Ready(app,published)||BoundNativePoseHistory(&app)!=&history)return MMS_E_BUSY;
+            if(!Ready(app,published)||(ordinary ? (BoundNativePoseHistory(&app)||NativeHistory(&app)!=&history) : BoundNativePoseHistory(&app)!=&history))return MMS_E_BUSY;
             auto next=std::make_unique<Candidate>(shared_from_this(),forward);
             if(const auto result=owner->MeasureBookkeeping(next->resources))return result;
             if(!next->resources.Result().Complete())return MMS_E_NOT_READY;
@@ -140,7 +145,9 @@ void ResetControls(MMDApp& app) noexcept {
 }
 MmsResult PlanMorphReset(MMDApp& app,unsigned slot,std::shared_ptr<HistoryChange>& out) noexcept {
     out.reset();return Boundary([&]() -> MmsResult {
-        auto* history=BoundNativePoseHistory(&app);if(!history)return MMS_E_NOT_READY;
+        auto* bound=BoundNativePoseHistory(&app);
+        auto* history=bound ? bound : NativeHistory(&app);
+        if(!history)return MMS_E_NOT_READY;
         if(const auto result=history->CheckNativeEdit())return result;
         if(!Ready(app)||app.CameraMode()||slot>=kModelSlotCount||app.SelectedModelSlot()!=slot||!app.ModelSlot(slot))return MMS_E_NOT_READY;
         const auto& model=*mdl::Mdl(app.ModelSlot(slot));
@@ -148,19 +155,28 @@ MmsResult PlanMorphReset(MMDApp& app,unsigned slot,std::shared_ptr<HistoryChange
         if(!model.morphs||!mdl::MorphKeyPoolIdentity(model.morphKeys))return MMS_E_NOT_READY;
         bool changed=false;for(unsigned i=0;i<model.morphCount;++i)changed|=WeightBits(model.morphs[i])!=0;
         if(!changed)return MMS_OK;
-        out=std::make_shared<Reset>(app,*history,slot);return MMS_OK;
+        out=std::make_shared<Reset>(app,*history,slot,!bound);return MMS_OK;
     });
 }
 bool TryResetBoundMorphs(MMDApp* app) noexcept {
-    if(!app)return false;auto* history=BoundNativePoseHistory(app);if(!history)return false;
+    if(!app)return false;
+    auto* bound=BoundNativePoseHistory(app);
+    auto* history=bound ? bound : NativeHistory(app);
+    if(!history)return false;
     Boundary([&]() -> MmsResult {
         std::shared_ptr<HistoryChange> change;
-        if(const auto result=PlanMorphReset(*app,app->SelectedModelSlot(),change))return result;
+        const auto slot=app->SelectedModelSlot();
+        if(const auto result=PlanMorphReset(*app,slot,change))return result;
         const bool changed=bool(change);
         if(change) {
+            if(!bound) {
+                if(const auto result=GuardOrdinaryTimelineChange(*app,*history,int(slot),change))return result;
+            }
             std::unique_ptr<SharedHistory::NativeTransaction> transaction;
-            if(const auto result=history->PrepareNative("Reset all morph weights",std::move(change),transaction,SharedHistory::NativeIntent::Adjustment))return result;
+            const auto intent=bound ? SharedHistory::NativeIntent::Adjustment : SharedHistory::NativeIntent::ExplicitCommit;
+            if(const auto result=history->PrepareNative(kMorphResetHistoryLabel,std::move(change),transaction,intent))return result;
             if(const auto result=history->CommitNative(std::move(transaction)))return result;
+            if(!bound)DiscardOrdinaryTimelineRedo(*app,int(slot));
         }
         // EnableWindow in the publication hints synchronously sends WM_ENABLE.
         // Block native commands before the very first hint, as well as during
