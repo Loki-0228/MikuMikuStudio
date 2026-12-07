@@ -9,6 +9,7 @@
 #include "native_display_keys.hpp"
 #include "native_range_scale.hpp"
 #include "native_model_paste.hpp"
+#include "history_runtime.hpp"
 #include "native_pose_scope.hpp"
 #include "native_history_commands.hpp"
 #include "scene_object_history.hpp"
@@ -2020,20 +2021,27 @@ MmsResult PlanBoneRegistration(MMDApp& app, unsigned slot, const BoneRegistratio
 }
 bool TryRegisterBoundBones(MMDApp* app) noexcept {
     if (!app) return false;
-    auto* history = BoundNativePoseHistory(app); if (!history) return false;
+    auto* bound = BoundNativePoseHistory(app);
+    auto* history = bound ? bound : NativeHistory(app);
+    if (!history) return false;
     if (app->CameraMode()) return true;
     if (history->Enter() != MMS_OK) return true; history->Leave();
     Boundary([&]() -> MmsResult {
+        const unsigned slot = app->SelectedModelSlot();
         BoneRegistrationOptions options;
         options.frame = app->CurrentFrame(); options.physicsMode = app->PlaybackPhysicsMode();
         options.automaticInterpolation = IsDlgButtonChecked(app->MainWindow(), panel::kPhysicsFrameCheckbox) == BST_CHECKED;
         options.physicsEnabled = IsDlgButtonChecked(app->MainWindow(), panel::kPhysicsCheckbox) == BST_CHECKED;
         std::shared_ptr<HistoryChange> change;
-        if (auto result = PlanBoneRegistration(*app, app->SelectedModelSlot(), options, change)) return result;
+        if (auto result = PlanBoneRegistration(*app, slot, options, change)) return result;
         if (!change) return MMS_OK;
+        if (!bound) {
+            if (auto result = GuardOrdinaryTimelineChange(*app, *history, int(slot), change)) return result;
+        }
         std::unique_ptr<SharedHistory::NativeTransaction> transaction;
-        if (auto result = history->PrepareNative("Register bone keys", change, transaction)) return result;
+        if (auto result = history->PrepareNative(kBoneRegisterHistoryLabel, change, transaction)) return result;
         if (auto result = history->CommitNative(std::move(transaction))) return result;
+        if (!bound) DiscardOrdinaryTimelineRedo(*app, int(slot));
         PublishBoundPoseEdit(*app, *history);
         curve_host::NotifyModelRegistered(app, false);
         return MMS_OK;

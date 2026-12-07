@@ -261,6 +261,33 @@ void RegistrationPlanFailureChecks() {
     Check(succeeded&&failures>10&&f.history.UndoCount()==1&&f.history.RedoCount()==0,
         "real registration allocation sweep reaches owned capture and journal preparation before branching redo once");
 }
+void OrdinaryBoneRegistration() {
+    BoneRegistrationFixture f;
+    struct Runtime { ~Runtime() { plugins::Shutdown(); } } runtime;
+    Check(plugins::NativeHistory(f.app.get()) == nullptr, "ordinary bone registration starts without leaked runtime");
+    plugins::Initialize(f.app.get());
+    auto* history = plugins::NativeHistory(f.app.get());
+    Check(history != nullptr && plugins::BoundNativePoseHistory(f.app.get()) == nullptr,
+        "ordinary bone registration runs with unbound NativeHistory");
+    f.app->CameraMode() = 0;
+    f.app->SelectedModelSlot() = 0;
+    f.app->CurrentFrame() = 10;
+    f.first.bones[0].trans[0] = 6.5f;
+    f.first.dirty[0] = 1;
+    const auto before = RegistrationKeys(f.first);
+    f.Command();
+    const auto after = RegistrationKeys(f.first);
+    Check(history->UndoCount() == 1 && !history->RedoCount() &&
+        history->NextKind(false) == plugins::HistoryKind::ModelKeys &&
+        !SameRegistrationKeys(f.first, before),
+        "ordinary bone registration updates keys and records one ModelKeys node");
+    CmdControl400(f.app.get(), f.app->MainWindow(), 400, BN_CLICKED);
+    Check(!history->UndoCount() && history->RedoCount() == 1 && SameRegistrationKeys(f.first, before),
+        "ordinary 400 undo restores pre-registration bone keys");
+    CmdControl400(f.app.get(), f.app->MainWindow(), 401, BN_CLICKED);
+    Check(history->UndoCount() == 1 && !history->RedoCount() && SameRegistrationKeys(f.first, after),
+        "ordinary 401 redo reapplies bone registration");
+}
 }
 void NativeBoneRegistrationChecks() {
     RegistrationProgress("legacy parity");RegistrationLegacyParityChecks();
@@ -270,4 +297,5 @@ void NativeBoneRegistrationChecks() {
     RegistrationProgress("stale candidates");RegistrationStaleChecks();
     RegistrationProgress("growth and failure");RegistrationGrowthAndFailureChecks();
     RegistrationProgress("plan failure");RegistrationPlanFailureChecks();
+    RegistrationProgress("ordinary startup");OrdinaryBoneRegistration();
 }

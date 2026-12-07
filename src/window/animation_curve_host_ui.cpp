@@ -37,6 +37,8 @@
 #include <cstdlib>
 #include "mikumikustudio/global_key_layout.hpp"
 #if !MMD_ORIGINAL_PROFILE
+#include "../plugins/history_runtime.hpp"
+#include "../plugins/native_history_commands.hpp"
 #include "../plugins/native_pose_scope.hpp"
 #include "../plugins/native_object_commands.hpp"
 #include "../plugins/shared_history.hpp"
@@ -116,26 +118,37 @@ void RefreshMain(MMDApp& app) {
 }
 bool CommonCurveHistory(MMDApp& app) {
 #if !MMD_ORIGINAL_PROFILE
-    return plugins::BoundNativePoseHistory(&app)!=nullptr;
+    return plugins::BoundNativePoseHistory(&app)!=nullptr||plugins::NativeHistory(&app)!=nullptr;
 #else
     (void)app;return false;
 #endif
 }
 void BindCommonCurveHistory(curve_editor::Session& session,MMDApp* app){
 #if !MMD_ORIGINAL_PROFILE
-    auto* history=plugins::BoundNativePoseHistory(app);if(!history)return;
-    const auto binding=plugins::BoundNativePoseGeneration(app);
-    const auto current=[app,history,binding]{return IsWindow(app->MainWindow())&&
-        plugins::BoundNativePoseGeneration(app)==binding&&plugins::BoundNativePoseHistory(app)==history;};
+    auto* bound=plugins::BoundNativePoseHistory(app);
+    auto* history=bound?bound:plugins::NativeHistory(app);
+    if(!history)return;
+    const bool ordinary=!bound;
+    const auto binding=bound?plugins::BoundNativePoseGeneration(app):0;
+    const auto current=[app,history,binding,ordinary]{
+        if(!IsWindow(app->MainWindow()))return false;
+        return ordinary?(!plugins::BoundNativePoseHistory(app)&&plugins::NativeHistory(app)==history)
+                       :(plugins::BoundNativePoseGeneration(app)==binding&&plugins::BoundNativePoseHistory(app)==history);
+    };
     session.history.query=[app,history,current](curve_editor::HistoryState& out,std::wstring& error){
         if(!current()){error=Text(app->EnglishUI(),L"共通履歴の接続が変更されました。カーブウィンドウを開き直してください。",L"The history binding changed. Reopen the curve window.",L"共同历史绑定已改变，请重新打开曲线窗口。");return false;}
         std::uint64_t revision=0;
         if(history->Revision(revision)!=MMS_OK){error=Text(app->EnglishUI(),L"共通履歴を一時的に利用できません。",L"The shared history is temporarily unavailable.",L"共同历史暂不可用。");return false;}
         out={revision,history->UndoCount()!=0,history->RedoCount()!=0};return true;
     };
-    session.history.traverse=[app,history,current](bool redo,std::wstring& error){
+    session.history.traverse=[app,history,current,ordinary](bool redo,std::wstring& error){
         if(!current()){error=Text(app->EnglishUI(),L"共通履歴の接続が変更されました。カーブウィンドウを開き直してください。",L"The history binding changed. Reopen the curve window.",L"共同历史绑定已改变，请重新打开曲线窗口。");return false;}
-        const auto result=plugins::RunBoundObjectHistory(*app,*history,redo);
+        MmsResult result=MMS_OK;
+        if(!ordinary)result=plugins::RunBoundObjectHistory(*app,*history,redo);
+        else {
+            result=plugins::CheckOrdinarySharedTraversal(*app,*history,redo);
+            if(result==MMS_OK&&!plugins::TryOrdinaryLegacySceneHistory(app,redo))result=MMS_E_NOT_READY;
+        }
         if(result!=MMS_OK){
             runtime_log::Trace("PLUGIN_ABI curve history refused redo=%d result=%d",int(redo),result);
             error=Text(app->EnglishUI(),L"現在、共通履歴を操作できません。",L"Shared history is currently busy.",L"当前无法执行共同历史操作。");return false;
@@ -151,7 +164,7 @@ void BindCommonCurveHistory(curve_editor::Session& session,MMDApp* app){
 bool TransportReady(MMDApp& app){
 #if !MMD_ORIGINAL_PROFILE
     if(plugins::InCallback()||plugins::NativeObjectOperationActive(&app)||plugins::NativeObjectUiPending(&app))return false;
-    if(auto* history=plugins::BoundNativePoseHistory(&app))
+    if(auto* history=plugins::BoundNativePoseHistory(&app)?plugins::BoundNativePoseHistory(&app):plugins::NativeHistory(&app))
         if(history->CheckNativeNavigation()!=MMS_OK)return false;
 #endif
     return IsWindow(app.MainWindow())&&IsWindowEnabled(app.MainWindow())&&
@@ -249,8 +262,9 @@ bool Motion(MMDApp&app,Kind kind,int slot,HWND owner,bool save,const std::vector
     const auto accessory = kind==Kind::Accessory ? app.AccessorySlot(slot) : nullptr;
     const auto language = app.EnglishUI();
 #if !MMD_ORIGINAL_PROFILE
-    const auto history = plugins::BoundNativePoseHistory(&app);
-    const auto historyGeneration = plugins::BoundNativePoseGeneration(&app);
+    auto* const boundHistory = plugins::BoundNativePoseHistory(&app);
+    const auto history = boundHistory ? boundHistory : plugins::NativeHistory(&app);
+    const auto historyGeneration = boundHistory ? plugins::BoundNativePoseGeneration(&app) : 0;
     std::uint64_t historyRevision=0;
     if(history&&history->Revision(historyRevision)!=MMS_OK)return false;
 #endif
@@ -267,7 +281,8 @@ bool Motion(MMDApp&app,Kind kind,int slot,HWND owner,bool save,const std::vector
     if((ownedEditor&&!curve_editor::IsWindowSessionCurrent(owner,editorSession))||!IsWindow(owner)||!IsWindow(main))return false;
     if(app.SceneGeneration()!=generation||app.SceneRevision()!=revision||(kind==Kind::Accessory&&app.AccessorySlot(slot)!=accessory)||
 #if !MMD_ORIGINAL_PROFILE
-       plugins::BoundNativePoseHistory(&app)!=history||plugins::BoundNativePoseGeneration(&app)!=historyGeneration||
+       (boundHistory ? (plugins::BoundNativePoseHistory(&app)!=history||plugins::BoundNativePoseGeneration(&app)!=historyGeneration)
+                     : (plugins::BoundNativePoseHistory(&app)!=nullptr||plugins::NativeHistory(&app)!=history))||
 #endif
        !TransportReady(app)||app.PlaybackActive()){
         error=Text(language,L"読み込み元が変更されました。カーブウィンドウを開き直してください。",

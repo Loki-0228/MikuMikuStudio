@@ -37,25 +37,32 @@ bool Ready(MMDApp& app) noexcept {
         !app.state.accessoryEditDialogOpen && !NativeModelOutlineDialogBlocks(app);
 }
 template<class Plan>
-bool CommitCurveWrite(MMDApp& app, const char* label, Plan&& plan, std::wstring& error) noexcept {
-    auto* history = BoundNativePoseHistory(&app);
+bool CommitCurveWrite(MMDApp& app, const NativeHistoryAction& action, int modelSlot, Plan&& plan, std::wstring& error) noexcept {
+    auto* bound = BoundNativePoseHistory(&app);
+    auto* history = bound ? bound : NativeHistory(&app);
     if (!history || !Ready(app)) return Fail(error, Text(app, L"処理中のためカーブを変更できません。", L"Wait for the active operation before editing curves.", L"当前操作尚未结束，无法修改曲线。"));
-    const auto binding = BoundNativePoseGeneration(&app);
+    const auto binding = bound ? BoundNativePoseGeneration(&app) : 0;
     bool changed = false;
     const auto result = Boundary([&]() -> MmsResult {
         if (auto r = history->CheckNativeEdit()) return r;
         std::shared_ptr<HistoryChange> change;
         if (auto r = plan(change)) return r;
         if (!change) return MMS_OK;
-        if (BoundNativePoseHistory(&app) != history || BoundNativePoseGeneration(&app) != binding || !Ready(app)) return MMS_E_STALE;
+        const bool sameHistory = bound ? (BoundNativePoseHistory(&app) == history && BoundNativePoseGeneration(&app) == binding)
+                                       : (!BoundNativePoseHistory(&app) && NativeHistory(&app) == history);
+        if (!sameHistory || !Ready(app)) return MMS_E_STALE;
+        if (!bound) {
+            if (auto r = GuardOrdinaryTimelineChange(app, *history, modelSlot, change)) return r;
+        }
         std::unique_ptr<SharedHistory::NativeTransaction> transaction;
-        if (auto r = history->PrepareNative(label, std::move(change), transaction,
+        if (auto r = history->PrepareNative(action, std::move(change), transaction,
             SharedHistory::NativeIntent::ExplicitCommit)) return r;
         if (auto r = history->CommitNative(std::move(transaction))) return r;
+        if (!bound) DiscardOrdinaryTimelineRedo(app, modelSlot);
         changed = true; return MMS_OK;
     });
     if (result != MMS_OK) {
-        runtime_log::Write("PLUGIN_ABI curve write refused label=%s result=%d", label, result);
+        runtime_log::Write("PLUGIN_ABI curve write refused label=%s result=%d", action.text.data(), result);
         return Fail(error, result == MMS_E_MEMORY ? Text(app, L"メモリまたは履歴の上限を超えました。元データは変更されていません。", L"Curve changes exceed available memory or the history budget. Original data is unchanged.", L"曲线修改超过可用内存或历史预算，原数据已保留。") :
             result == MMS_E_STALE ? Text(app, L"カーブの参照元が変更されました。再読込してください。", L"The curve source changed. Refresh before retrying.", L"曲线来源已经变化，请刷新后重试。") :
             Text(app, L"カーブの変更を確定できません。元データは変更されていません。", L"Cannot commit curve changes. Original data is unchanged.", L"当前无法提交曲线修改，原数据已保留。"));
@@ -79,20 +86,20 @@ bool CommitCurveWrite(MMDApp& app, const char* label, Plan&& plan, std::wstring&
 }
 bool WriteBoundGlobalCurves(MMDApp& app, curve_host::Kind kind, int slot,
     const std::vector<curve_editor::Channel>& channels, std::wstring& error) noexcept {
-    return CommitCurveWrite(app, "Edit animation curves", [&](auto& change) {
+    return CommitCurveWrite(app, kGlobalCurveWriteHistoryLabel, -1, [&](auto& change) {
         return PlanGlobalCurveWrite(app, kind, slot, channels, change);
     }, error);
 }
 bool WriteBoundMorphCurves(MMDApp& app, unsigned slot,
     const std::vector<animation_curve::NamedTrack>& tracks, std::wstring& error) noexcept {
-    return CommitCurveWrite(app, "Edit morph curves", [&](auto& change) {
+    return CommitCurveWrite(app, kMorphCurveWriteHistoryLabel, int(slot), [&](auto& change) {
         return PlanMorphCurveWrite(app, slot, tracks, change);
     }, error);
 }
 bool WriteBoundBoneCurves(MMDApp& app, unsigned slot,
     const std::vector<BoneCurveEdit>& edits, const std::vector<DisplayCurveRow>* display,
     std::wstring& error) noexcept {
-    return CommitCurveWrite(app, "Edit bone curves", [&](auto& change) {
+    return CommitCurveWrite(app, kBoneCurveWriteHistoryLabel, int(slot), [&](auto& change) {
         return PlanBoneCurveWrite(app, slot, edits, display, change);
     }, error);
 }

@@ -804,13 +804,15 @@ void BeginOrEndViewportToolDrag(MMDApp* app, int operation) {
                 return;
             }
         }
+    } else if (app->LeftMouseButtonState() == 1 && plugins::AccessoryHudOperation(*app, operation)) {
+        if (auto* history = plugins::BoundNativePoseHistory(app) ? plugins::BoundNativePoseHistory(app) : plugins::NativeHistory(app)) {
+            if (plugins::BeginAccessoryHudGesture(*app, *history, ViewportWindow(app), operation) != MMS_OK) return;
+        }
     } else if (plugins::BoundNativePoseHistory(app) && app->LeftMouseButtonState() == 1 &&
         operation != 0 && operation != 21) {
         auto* history = plugins::BoundNativePoseHistory(app);
         if (plugins::ModelHudOperation(*app,operation)) {
             if(plugins::BeginModelHudGesture(*app,*history,ViewportWindow(app),operation)!=MMS_OK)return;
-        } else if (plugins::AccessoryHudOperation(*app, operation)) {
-            if (plugins::BeginAccessoryHudGesture(*app, *history, ViewportWindow(app), operation) != MMS_OK) return;
         } else if (!plugins::CameraHudOperation(*app, operation) ||
             plugins::BeginCameraHudGesture(*app, *history, ViewportWindow(app), operation) != MMS_OK) return;
     }
@@ -1515,7 +1517,7 @@ mdl::AccessoryRecord* RegSlotOf(MMDApp* s) {
 
 bool EchoEdit(MMDApp* s, int dlgItem, const char* text, int operation) {
 #if !MMD_ORIGINAL_PROFILE
-    const auto source=plugins::BoundNativePoseHistory(s)?plugins::AccessoryHudPreviewSource(*s):nullptr;
+    const auto source=(plugins::BoundNativePoseHistory(s)||plugins::AccessoryHudGestureActive(*s))?plugins::AccessoryHudPreviewSource(*s):nullptr;
     // The accessory axis has really been stored. Own that exact sample before
     // WM_SETTEXT can synchronously cancel it or author another pose field.
     if(source&&!plugins::AcceptAccessoryHudPreview(*s))return false;
@@ -1574,7 +1576,7 @@ void NormalizeCoordinateState(MMDApp* app) {
 
 void ModeCameraAdjust(MMDApp* app, int axis) {
 #if !MMD_ORIGINAL_PROFILE
-    if (plugins::BoundNativePoseHistory(app)) {
+    if (plugins::BoundNativePoseHistory(app) || plugins::AccessoryHudGestureActive(*app)) {
         const bool allowed = plugins::AccessoryHudGestureActive(*app) ?
             plugins::AllowAccessoryHudPreview(*app, 15 + axis) : plugins::AllowCameraHudPreview(*app, 15 + axis);
         if (!allowed) return;
@@ -1631,7 +1633,7 @@ void ModeCameraAdjust(MMDApp* app, int axis) {
         }
     }
 #if !MMD_ORIGINAL_PROFILE
-    if (plugins::BoundNativePoseHistory(app)) {
+    if (plugins::BoundNativePoseHistory(app) || plugins::AccessoryHudGestureActive(*app)) {
         const bool accepted = plugins::AccessoryHudGestureActive(*app) ?
             plugins::AcceptAccessoryHudPreview(*app) : plugins::AcceptCameraHudPreview(*app);
         if (!accepted) return;
@@ -1642,7 +1644,7 @@ void ModeCameraAdjust(MMDApp* app, int axis) {
 
 void ModeAngleAdjust(MMDApp* app, int axis) {
 #if !MMD_ORIGINAL_PROFILE
-    if (plugins::BoundNativePoseHistory(app)) {
+    if (plugins::BoundNativePoseHistory(app) || plugins::AccessoryHudGestureActive(*app)) {
         const bool allowed = plugins::AccessoryHudGestureActive(*app) ?
             plugins::AllowAccessoryHudPreview(*app, 18 + axis) : plugins::AllowCameraHudPreview(*app, 18 + axis);
         if (!allowed) return;
@@ -1677,7 +1679,7 @@ void ModeAngleAdjust(MMDApp* app, int axis) {
             static_cast<double>(dy) * scale);
     }
 #if !MMD_ORIGINAL_PROFILE
-    if (plugins::BoundNativePoseHistory(app)) {
+    if (plugins::BoundNativePoseHistory(app) || plugins::AccessoryHudGestureActive(*app)) {
         const bool accepted = plugins::AccessoryHudGestureActive(*app) ?
             plugins::AcceptAccessoryHudPreview(*app) : plugins::AcceptCameraHudPreview(*app);
         if (!accepted) return;

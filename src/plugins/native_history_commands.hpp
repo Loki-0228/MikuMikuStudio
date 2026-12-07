@@ -72,6 +72,19 @@ inline constexpr NativeHistoryAction kPictureImportHistoryLabel{"Import backgrou
 inline constexpr NativeHistoryAction kPictureRemoveHistoryLabel{"Remove background picture", HistoryKind::Scene};
 inline constexpr NativeHistoryAction kPictureVisibilityHistoryLabel{"Background picture visibility", HistoryKind::Scene};
 inline constexpr NativeHistoryAction kPictureDragHistoryLabel{"Drag background picture", HistoryKind::Scene};
+inline constexpr NativeHistoryAction kGlobalCurveWriteHistoryLabel{"Edit animation curves", HistoryKind::GlobalKeys};
+inline constexpr NativeHistoryAction kMorphCurveWriteHistoryLabel{"Edit morph curves", HistoryKind::ModelKeys};
+inline constexpr NativeHistoryAction kBoneCurveWriteHistoryLabel{"Edit bone curves", HistoryKind::ModelKeys};
+inline constexpr NativeHistoryAction kModelVmdImportHistoryLabel{"Import VMD motion", HistoryKind::ModelKeys};
+inline constexpr NativeHistoryAction kGlobalVmdImportHistoryLabel{"Import VMD motion", HistoryKind::GlobalKeys};
+inline constexpr NativeHistoryAction kAccessoryHudHistoryLabel{"Drag accessory HUD axis", HistoryKind::Global};
+inline constexpr NativeHistoryAction kViewportDragCameraHistoryLabel{"Drag camera", HistoryKind::Global};
+inline constexpr NativeHistoryAction kViewportDragModelHistoryLabel{"Drag model view", HistoryKind::Model};
+inline constexpr NativeHistoryAction kViewportWheelCameraHistoryLabel{"Wheel camera", HistoryKind::Global};
+inline constexpr NativeHistoryAction kViewportWheelModelHistoryLabel{"Wheel model view", HistoryKind::Model};
+inline constexpr NativeHistoryAction kViewportPresetCameraHistoryLabel{"Preset view", HistoryKind::Global};
+inline constexpr NativeHistoryAction kViewportPresetModelHistoryLabel{"Preset view", HistoryKind::Model};
+inline constexpr NativeHistoryAction kBoneRegisterHistoryLabel{"Register bone keys", HistoryKind::ModelKeys};
 MmsResult CheckOrdinarySharedTraversal(MMDApp&, const SharedHistory&, bool redo) noexcept;
 MmsResult ReserveOrdinaryPluginHistory(MMDApp&, SharedHistory&, std::shared_ptr<const EditRecord>,
     std::unique_ptr<EditPublication>&) noexcept;

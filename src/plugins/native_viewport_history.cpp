@@ -1,5 +1,6 @@
 #include "native_viewport_history.hpp"
 #if !MMD_ORIGINAL_PROFILE
+#include "history_runtime.hpp"
 #include "native_pose_scope.hpp"
 #include "native_model_outline_ui.hpp"
 #include "native_camera_hud_history.hpp"
@@ -348,7 +349,7 @@ MmsResult BeginViewportCameraGesture(MMDApp& a,SharedHistory& h,HWND owner,UINT 
         next->frame=a.CurrentFrame();next->parentModel=a.CameraParentModel();next->parentBone=a.CameraParentBone();
         next->change=std::make_shared<CameraGestureChange>(a);
         if(auto r=h.Revision(next->revision))return r;
-        if(auto r=h.PrepareNative("Drag camera",next->change,next->transaction,SharedHistory::NativeIntent::Adjustment))return r;
+        if(auto r=h.PrepareNative(kViewportDragCameraHistoryLabel,next->change,next->transaction,SharedHistory::NativeIntent::Adjustment))return r;
         gesture=std::move(next);return MMS_OK;
     });
 }
@@ -407,7 +408,7 @@ MmsResult BeginViewportModelGesture(MMDApp& app,SharedHistory& history,HWND owne
         if(change.context.selected)change.AddModel(change.context.slot);
         change.AddParent(change.before.parentModel,change.before.parentBone);
         if(auto result=history.Revision(pending->revision))return result;
-        if(auto result=history.PrepareNative("Drag model view",pending->change,pending->transaction,SharedHistory::NativeIntent::Adjustment))return result;
+        if(auto result=history.PrepareNative(kViewportDragModelHistoryLabel,pending->change,pending->transaction,SharedHistory::NativeIntent::Adjustment))return result;
         modelGesture=std::move(pending);return MMS_OK;
     });
 }
@@ -490,7 +491,7 @@ MmsResult AdjustViewportCameraWheel(MMDApp& a,SharedHistory& h,std::int16_t delt
     return Boundary([&]()->MmsResult {
         auto change=std::make_shared<CameraGestureChange>(a,false);change->after=after;change->mask=1u<<axis;
         std::unique_ptr<SharedHistory::NativeTransaction> transaction;
-        if(auto r=h.PrepareNative("Wheel camera",change,transaction,SharedHistory::NativeIntent::Adjustment))return r;
+        if(auto r=h.PrepareNative(kViewportWheelCameraHistoryLabel,change,transaction,SharedHistory::NativeIntent::Adjustment))return r;
         if(auto r=h.CommitNative(std::move(transaction)))return r;
         changed=true;return MMS_OK;
     });
@@ -522,7 +523,7 @@ MmsResult AdjustViewportModelWheel(MMDApp& app,SharedHistory& history,std::int16
         if(change->context.selected)change->AddModel(change->context.slot);
         change->AddParent(change->before.parentModel,change->before.parentBone);
         std::unique_ptr<SharedHistory::NativeTransaction> transaction;
-        if(auto result=history.PrepareNative("Wheel model view",change,transaction,SharedHistory::NativeIntent::Adjustment))return result;
+        if(auto result=history.PrepareNative(kViewportWheelModelHistoryLabel,change,transaction,SharedHistory::NativeIntent::Adjustment))return result;
         if(auto result=history.CommitNative(std::move(transaction)))return result;
         changed=true;return MMS_OK;
     });
@@ -565,7 +566,7 @@ MmsResult AdjustViewportNumpadPresets(MMDApp& app,SharedHistory& history,std::ui
         std::shared_ptr<HistoryChange> change;if(auto r=PlanViewportNumpadPresets(app,pressedKeys,change))return r;
         if(!change)return MMS_OK;
         std::unique_ptr<SharedHistory::NativeTransaction> transaction;
-        if(auto r=history.PrepareNative("Preset view",change,transaction,SharedHistory::NativeIntent::Adjustment))return r;
+        if(auto r=history.PrepareNative(app.CameraMode()?kViewportPresetCameraHistoryLabel:kViewportPresetModelHistoryLabel,change,transaction,SharedHistory::NativeIntent::Adjustment))return r;
         if(auto r=history.CommitNative(std::move(transaction)))return r;
         changed=true;return MMS_OK;
     });
@@ -583,7 +584,7 @@ bool HandleBoundViewportMessage(MMDApp& a,HWND owner,UINT msg,WPARAM wp,LPARAM l
         if(active){CancelViewportCameraGesture(a);if(GetCapture()==owner)ReleaseCapture();RefreshBoundPoseReadout(a);}
         return active && msg==WM_KEYDOWN;
     }
-    auto* history=BoundNativePoseHistory(&a);if(!history)return false;
+    auto* bound=BoundNativePoseHistory(&a);auto* history=bound?bound:NativeHistory(&a);if(!history)return false;
     if(msg==WM_MOUSEWHEEL){
         const bool floating=owner && owner==a.FloatingWindow();
         if (!floating && WheelClientX(owner, lp, a.MouseX()) <= a.SidebarWidth()) return false;

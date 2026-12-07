@@ -319,5 +319,65 @@ void NativeVmdImportChecks() {
     }
     VmdModalReentryChecks();
     VmdEnterConsumptionChecks();
+    // Ordinary-startup global VMD import -> 400 undo -> 401 redo
+    {
+        const auto path = std::filesystem::temp_directory_path() /
+            (L"mms-vmd-ordinary-" + std::to_wstring(GetCurrentProcessId()) + L".vmd");
+        struct Cleanup { std::filesystem::path p; ~Cleanup() { DeleteFileW(p.c_str()); } } cleanup{path};
+        // Header (50) + boneCount(4)=0 + morphCount(4)=0 + camCount(4)=1 + camRecord(61) + lightCount(4)=0 + shadowCount(4)=0 + showIkCount(4)=0
+        std::vector<unsigned char> bytes(50 + 4 + 4 + 4 + 61 + 4 + 4 + 4, 0);
+        constexpr char sig[] = "Vocaloid Motion Data 0002";
+        constexpr char camName[] = "\x83\x4a\x83\x81\x83\x89\x81\x45\x8f\xc6\x96\xbe";
+        std::memcpy(bytes.data(), sig, sizeof(sig) - 1);
+        std::memcpy(bytes.data() + 30, camName, sizeof(camName) - 1);
+        std::uint32_t camCount = 1, camFrame = 5, camFov = 45;
+        float camDist = -77.0f;
+        std::memcpy(bytes.data() + 58, &camCount, 4);
+        std::memcpy(bytes.data() + 62, &camFrame, 4);
+        std::memcpy(bytes.data() + 66, &camDist, 4);
+        std::memcpy(bytes.data() + 118, &camFov, 4);
+        const auto file = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_TEMPORARY, nullptr);
+        DWORD written = 0;
+        Check(file != INVALID_HANDLE_VALUE && WriteFile(file, bytes.data(), DWORD(bytes.size()), &written, nullptr) && written == bytes.size(),
+            "write minimal camera VMD fixture for ordinary startup");
+        CloseHandle(file);
+        PoseNumericFixture f;
+        f.app->CameraKeys() = mdl::KeyPoolCreate<mdl::CameraKey>(8);
+        f.app->LightKeys() = mdl::KeyPoolCreate<mdl::LightKey>(8);
+        f.app->ShadowKeys() = mdl::KeyPoolCreate<mdl::SelfShadowKey>(8);
+        f.app->GravityKeys() = mdl::KeyPoolCreate<mdl::GravityKey>(8);
+        struct Runtime {
+            MMDApp* a;
+            ~Runtime() {
+                plugins::Shutdown();
+                mdl::KeyPoolDestroy(a->CameraKeys()); a->CameraKeys() = nullptr;
+                mdl::KeyPoolDestroy(a->LightKeys()); a->LightKeys() = nullptr;
+                mdl::KeyPoolDestroy(a->ShadowKeys()); a->ShadowKeys() = nullptr;
+                mdl::KeyPoolDestroy(a->GravityKeys()); a->GravityKeys() = nullptr;
+            }
+        } runtime{f.app.get()};
+        Check(plugins::NativeHistory(f.app.get()) == nullptr, "ordinary VMD import starts without leaked runtime");
+        plugins::Initialize(f.app.get());
+        auto* history = plugins::NativeHistory(f.app.get());
+        Check(history != nullptr && plugins::BoundNativePoseHistory(f.app.get()) == nullptr,
+            "ordinary VMD import runs with unbound NativeHistory");
+        f.app->CameraMode() = 1;
+        f.app->CurrentFrame() = 0;
+        const auto before = GlobalRegistrationKeys(f.app->CameraKeys());
+        int result = 0; bool committed = false;
+        Check(plugins::TryImportBoundVmd(f.app.get(), nullptr, path.c_str(), result, committed) && committed,
+            "ordinary camera VMD import commits through NativeHistory");
+        const auto after = GlobalRegistrationKeys(f.app->CameraKeys());
+        Check(history->UndoCount() == 1 && !history->RedoCount() &&
+            history->NextKind(false) == plugins::HistoryKind::GlobalKeys &&
+            !GlobalRegistrationSame(f.app->CameraKeys(), before),
+            "ordinary camera VMD import updates camera keys and records one GlobalKeys node");
+        CmdControl400(f.app.get(), f.app->MainWindow(), 400, BN_CLICKED);
+        Check(!history->UndoCount() && history->RedoCount() == 1 && GlobalRegistrationSame(f.app->CameraKeys(), before),
+            "ordinary 400 undo restores pre-import camera keys");
+        CmdControl400(f.app.get(), f.app->MainWindow(), 401, BN_CLICKED);
+        Check(history->UndoCount() == 1 && !history->RedoCount() && GlobalRegistrationSame(f.app->CameraKeys(), after),
+            "ordinary 401 redo reapplies camera VMD import");
+    }
 }
 }

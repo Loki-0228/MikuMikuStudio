@@ -282,11 +282,43 @@ void ViewportWheelMessageAdmission(){
         "captured layout or control drag prevents wheel camera authoring");
     ReleaseCapture();DestroyWindow(owner);
 }
+void OrdinaryViewportHistory(){
+    GlobalRegistrationFixture f;
+    HWND host = CreateWindowW(L"STATIC", L"", WS_POPUP, 0, 0, 200, 100, nullptr, nullptr, nullptr, nullptr);
+    struct HostGuard { MMDApp* a; HWND w; ~HostGuard() { plugins::Shutdown(); a->MainWindow() = nullptr; if (w) DestroyWindow(w); } } guard{f.app.get(), host};
+    Check(host != nullptr, "ordinary viewport history creates hidden host window");
+    f.app->MainWindow() = host;
+    f.app->CameraMode() = 1;
+    f.app->SidebarWidth() = 10;
+    plugins::Initialize(f.app.get());
+    auto* history = plugins::NativeHistory(f.app.get());
+    Check(history != nullptr && plugins::BoundNativePoseHistory(f.app.get()) == nullptr,
+        "ordinary viewport history runs with unbound NativeHistory");
+    Check(history->SetMode(plugins::SharedHistory::RecordingMode::AllOperations) == MMS_OK,
+        "ordinary viewport history configures AllOperations for wheel adjustment");
+    const auto before = ViewportRead(*f.app);
+    POINT overViewport{100, 40};
+    Check(ClientToScreen(host, &overViewport) != FALSE, "map viewport wheel point to screen coordinates");
+    Check(plugins::HandleBoundViewportMessage(*f.app, host, WM_MOUSEWHEEL, MAKEWPARAM(0, 120),
+        MAKELPARAM(overViewport.x, overViewport.y)),
+        "ordinary viewport wheel message commits through NativeHistory");
+    const auto after = ViewportRead(*f.app);
+    Check(history->UndoCount() == 1 && !history->RedoCount() &&
+        history->NextKind(false) == plugins::HistoryKind::Global && !ViewportEqual(after, before),
+        "ordinary viewport wheel updates camera and records one Global node");
+    CmdControl400(f.app.get(), f.app->MainWindow(), 400, BN_CLICKED);
+    Check(!history->UndoCount() && history->RedoCount() == 1 && ViewportEqual(ViewportRead(*f.app), before),
+        "ordinary 400 undo restores viewport camera");
+    CmdControl400(f.app.get(), f.app->MainWindow(), 401, BN_CLICKED);
+    Check(history->UndoCount() == 1 && !history->RedoCount() && ViewportEqual(ViewportRead(*f.app), after),
+        "ordinary 401 redo reapplies viewport camera wheel");
+}
 void NativeViewportHistoryChecks(){
     std::puts("  viewport: roundtrip");ViewportRoundTrip();std::puts("  viewport: cancellation");ViewportCancellation();
     std::puts("  viewport: preflight");ViewportPreflight();std::puts("  viewport: legacy math");ViewportLegacyMath();
     std::puts("  viewport: pending lifecycle");ViewportPendingLifecycle();std::puts("  viewport: wheel legacy math");ViewportWheelLegacyMath();
     std::puts("  viewport: wheel mode and preflight");ViewportWheelModesAndPreflight();std::puts("  viewport: wheel stale source");ViewportWheelStaleSource();
     std::puts("  viewport: wheel message admission");ViewportWheelMessageAdmission();
+    std::puts("  viewport: ordinary startup");OrdinaryViewportHistory();
 }
 }

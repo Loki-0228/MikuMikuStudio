@@ -1,4 +1,5 @@
 #include "../src/plugins/native_curve_write.hpp"
+#include "../src/plugins/native_curve_commands.hpp"
 #include "mikumikustudio/pmm_extension.hpp"
 #include <limits>
 namespace {
@@ -338,11 +339,40 @@ void CurveWriteFrameSelection(){
     Check(f.history.History(true)==MMS_OK&&f.app->GravityNoiseModeWord()==(77u<<8),
         "authored gravity redo preserves the projected native high mode bytes");
 }
+void OrdinaryCurveWrite(){
+    CurveWriteFixture f;
+    HWND host = CreateWindowW(L"STATIC", L"", WS_POPUP, 0, 0, 16, 16, nullptr, nullptr, nullptr, nullptr);
+    struct HostGuard { MMDApp* a; HWND w; ~HostGuard() { plugins::Shutdown(); a->MainWindow() = nullptr; if (w) DestroyWindow(w); } } guard{f.app.get(), host};
+    Check(host != nullptr, "ordinary curve write creates hidden host window");
+    f.app->MainWindow() = host;
+    f.app->CameraMode() = 1;
+    plugins::Initialize(f.app.get());
+    auto* history = plugins::NativeHistory(f.app.get());
+    Check(history != nullptr && plugins::BoundNativePoseHistory(f.app.get()) == nullptr,
+        "ordinary curve write runs with unbound NativeHistory");
+    const auto before = f.Native(0);
+    auto channels = f.Channels(0, false);
+    channels[0].track.keys[1].value += 5.0;
+    std::wstring error;
+    Check(plugins::WriteBoundGlobalCurves(*f.app, curve_host::Kind::Camera, 0, channels, error),
+        "ordinary global curve write commits through NativeHistory");
+    const auto after = f.Native(0);
+    Check(history->UndoCount() == 1 && !history->RedoCount() &&
+        history->NextKind(false) == plugins::HistoryKind::GlobalKeys && after != before,
+        "ordinary curve write updates camera keys and records one GlobalKeys node");
+    CmdControl400(f.app.get(), f.app->MainWindow(), 400, BN_CLICKED);
+    Check(!history->UndoCount() && history->RedoCount() == 1 && f.Native(0) == before,
+        "ordinary 400 undo restores camera keys");
+    CmdControl400(f.app.get(), f.app->MainWindow(), 401, BN_CLICKED);
+    Check(history->UndoCount() == 1 && !history->RedoCount() && f.Native(0) == after,
+        "ordinary 401 redo reapplies camera curve write");
+}
 void NativeCurveWriteChecks(){
     std::puts("  curve write: private mirroring and common history");CurveWriteRoundTrip();CurveWriteRefusals();
     std::puts("  curve write: stale raw author and exact native metadata ownership");CurveWriteStaleAuthoring();CurveWriteMetadataOwnership();
     std::puts("  curve write: gravity native semantics and accessory lifetime");CurveWriteGravityNativeFallback();CurveWriteAccessoryLifetime();
     std::puts("  curve write: interleaved native registration and stable pool growth");CurveWriteInterleavedRegistration();CurveWriteGrowth();CurveWriteProjectionRefresh();CurveWriteMetadataSourceGuards();CurveWriteOrganizationMetadata();CurveWriteUnsafeNativeFallback();CurveWriteSparseRegistrationGrowth();CurveWriteFrameSelection();
     std::puts("  curve write: private allocation failure sweep");CurveWriteFailures();
+    std::puts("  curve write: ordinary startup");OrdinaryCurveWrite();
 }
 }

@@ -980,6 +980,33 @@ void MorphCurveWriteHostMmdCoordinateEnterDifferentInterval(){
     MorphHostCheck(MorphHostEditorWindows(f.app->MainWindow()).count==0,stage,
         "CloseOwned leaves no expression curve window after the second-interval coordinate case");
 }
+void OrdinaryMorphCurveWrite(){
+    MorphCurveWriteFixture f;
+    struct Runtime { ~Runtime() { plugins::Shutdown(); } } runtime;
+    Check(plugins::NativeHistory(f.app.get()) == nullptr, "ordinary morph curve write starts without leaked runtime");
+    plugins::Initialize(f.app.get());
+    auto* history = plugins::NativeHistory(f.app.get());
+    Check(history != nullptr && plugins::BoundNativePoseHistory(f.app.get()) == nullptr,
+        "ordinary morph curve write runs with unbound NativeHistory");
+    f.app->CameraMode() = 0;
+    f.app->SelectedModelSlot() = 0;
+    const auto before = MorphKeysCopy(f.first);
+    const auto input = f.Input();
+    std::wstring error;
+    Check(plugins::WriteBoundMorphCurves(*f.app, 0, {input}, error),
+        "ordinary morph curve write commits through NativeHistory");
+    const auto after = MorphKeysCopy(f.first);
+    Check(history->UndoCount() == 1 && !history->RedoCount() &&
+        history->NextKind(false) == plugins::HistoryKind::ModelKeys &&
+        !MorphKeysMatch(f.first, before),
+        "ordinary morph curve write updates keys and records one ModelKeys node");
+    CmdControl400(f.app.get(), f.app->MainWindow(), 400, BN_CLICKED);
+    Check(!history->UndoCount() && history->RedoCount() == 1 && MorphKeysMatch(f.first, before),
+        "ordinary 400 undo restores morph keys");
+    CmdControl400(f.app.get(), f.app->MainWindow(), 401, BN_CLICKED);
+    Check(history->UndoCount() == 1 && !history->RedoCount() && MorphKeysMatch(f.first, after),
+        "ordinary 401 redo reapplies morph curve write");
+}
 void NativeMorphCurveWriteChecks(){
     std::puts("  morph curve write: legacy mirror export and common history parity");MorphCurveWriteParity();
     std::puts("  morph curve write: raw layer restoration and private effective sampling");MorphCurveWriteRawLayers();
@@ -993,5 +1020,6 @@ void NativeMorphCurveWriteChecks(){
     std::puts("  morph curve write: real OpenMorph MMD coordinate Enter selected-endpoint");MorphCurveWriteHostMmdCoordinateEnter(true);
     std::puts("  morph curve write: real OpenMorph MMD coordinate Enter no-selection follow-playhead");MorphCurveWriteHostMmdCoordinateEnter(false);
     std::puts("  morph curve write: real OpenMorph MMD coordinate Enter selected-key different interval");MorphCurveWriteHostMmdCoordinateEnterDifferentInterval();
+    std::puts("  morph curve write: ordinary startup (morph + global)");OrdinaryMorphCurveWrite();OrdinaryCurveWrite();
 }
 }

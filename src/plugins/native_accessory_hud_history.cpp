@@ -1,5 +1,6 @@
 #include "native_accessory_hud_history.hpp"
 #if !MMD_ORIGINAL_PROFILE
+#include "history_runtime.hpp"
 #include "native_pose_scope.hpp"
 #include "native_history_commands.hpp"
 #include "native_global_commands.hpp"
@@ -39,16 +40,17 @@ bool Ready(MMDApp& app,bool replay=false)noexcept{
         !app.GroundShadowColorDialog()&&!app.AccessoryOrderArray()&&!app.state.accessoryEditDialogOpen&&!NativeModelOutlineDialogBlocks(app);
 }
 struct Change final:HistoryChange,std::enable_shared_from_this<Change>{
-    MMDApp& app;const unsigned slot;mdl::AccessoryRecord* const object;const MmsObjectRef identity;
+    MMDApp& app;SharedHistory* const history;const unsigned slot;mdl::AccessoryRecord* const object;const MmsObjectRef identity;
     const std::uint64_t pool,binding,scene;const int frame,parentModel,parentBone;
     unsigned char* parent=nullptr;MmsObjectRef parentIdentity{};mdl::BoneRecord* bones=nullptr;std::uint32_t boneCount=0;
     const Values before;Values after;HWND owner=nullptr;unsigned mask=0;std::uint64_t generation=1;bool preview=true,applied=false;
+    const bool ordinary;
     AccessoryAttachmentHistory attachment;
     AccessoryAttachmentValue beforeLogical{}, afterLogical{};
-    explicit Change(MMDApp& value):app(value),slot(value.SelectedAccessorySlot()),object(value.AccessorySlot(slot)),identity(SceneObjectIdentity(object)),
-        pool(mdl::KeyPoolIdentity(value.AccessoryKeys(slot))),binding(BoundNativePoseGeneration(&value)),scene(value.SceneGeneration()),
+    Change(MMDApp& value,SharedHistory& h,bool ord):app(value),history(&h),slot(value.SelectedAccessorySlot()),object(value.AccessorySlot(slot)),identity(SceneObjectIdentity(object)),
+        pool(mdl::KeyPoolIdentity(value.AccessoryKeys(slot))),binding(ord?0:BoundNativePoseGeneration(&value)),scene(value.SceneGeneration()),
         frame(value.CurrentFrame()),
-        parentModel(object->parentModel),parentBone(object->parentBone),before(Read(*object)),after(before){
+        parentModel(object->parentModel),parentBone(object->parentBone),before(Read(*object)),after(before),ordinary(ord){
         // Pose records borrow the active objects. Import/removal records own
         // their mesh/key resources and restore presence before older edits.
         // Never dereference a captured pointer until live membership and its
@@ -69,8 +71,12 @@ struct Change final:HistoryChange,std::enable_shared_from_this<Change>{
     bool InitialIdentityCurrent()const noexcept{return SceneObjectIdentity(object).generation==identity.generation&&
         (!parent||SceneObjectIdentity(parent).generation==parentIdentity.generation);}
     bool CaptureCurrent()const noexcept{const auto capture=GetCapture();return !capture||(preview&&owner&&capture==owner);}
+    bool HistoryMatches(bool checkBinding)const noexcept{
+        return ordinary?(!BoundNativePoseHistory(&app)&&NativeHistory(&app)==history)
+                       :(BoundNativePoseHistory(&app)==history&&(!checkBinding||BoundNativePoseGeneration(&app)==binding));
+    }
     bool SourceCurrent()const noexcept{return SameScene()&&AttachmentCurrent()&&InitialIdentityCurrent()&&app.CurrentFrame()==frame&&
-        app.CameraMode()!=0&&EffectiveCoordinateState(&app)==2&&app.SelectedAccessorySlot()==slot&&BoundNativePoseGeneration(&app)==binding;}
+        app.CameraMode()!=0&&EffectiveCoordinateState(&app)==2&&app.SelectedAccessorySlot()==slot&&HistoryMatches(true);}
     bool OwnedPreviewDomain()const noexcept{
         // Selection, coordinate and editor changes stop input, but leave our
         // old object's still-owned fields cancellable. Frame/identity/parent
@@ -79,7 +85,7 @@ struct Change final:HistoryChange,std::enable_shared_from_this<Change>{
         // does not transfer the physical preview fields still owned by this
         // gesture, so rollback ownership is proven from the live scene instead.
         return SameScene()&&app.SceneGeneration()==scene&&InitialIdentityCurrent()&&app.CurrentFrame()==frame&&
-            BoundNativePoseGeneration(&app)==binding&&object->parentModel==parentModel&&object->parentBone==parentBone;
+            HistoryMatches(true)&&object->parentModel==parentModel&&object->parentBone==parentBone;
     }
     bool InitialCurrent()const noexcept{return generation!=1||(Ready(app)&&CaptureCurrent()&&SourceCurrent()&&Equal(Read(*object),after));}
     struct Candidate final:PreparedHistoryChange{
@@ -94,7 +100,8 @@ struct Change final:HistoryChange,std::enable_shared_from_this<Change>{
             nextLogical(direction?(initialPreview?(record?AccessoryAttachmentValue{source->parentModel,source->parentBone}:source->beforeLogical):source->afterLogical):source->beforeLogical){}
         bool IsCurrent()const noexcept override{return !consumed&&source->generation==generation&&forward!=source->applied&&source->SameScene()&&
             source->AttachmentCurrent()&&source->InitialCurrent()&&Ready(source->app,generation!=1)&&source->CaptureCurrent()&&
-            BoundNativePoseGeneration(&source->app)==binding&&source->app.CurrentFrame()==frame&&SceneObjectIdentity(source->object).generation==objectGeneration&&
+            (source->ordinary?(!BoundNativePoseHistory(&source->app)&&NativeHistory(&source->app)==source->history):(BoundNativePoseGeneration(&source->app)==binding))&&
+            source->app.CurrentFrame()==frame&&SceneObjectIdentity(source->object).generation==objectGeneration&&
             (!source->parent||SceneObjectIdentity(source->parent).generation==parentGeneration)&&Equal(Read(*source->object),initialPreview?source->after:expected)&&
             coordinated&&coordinated->IsCurrent();}
         bool TargetRetainedBytes(std::uint64_t& out)const noexcept override{
@@ -117,10 +124,10 @@ struct Change final:HistoryChange,std::enable_shared_from_this<Change>{
         });
     }
     MmsResult Prepare(bool forward,std::unique_ptr<PreparedHistoryChange>& out)override{
-        auto* history=BoundNativePoseHistory(&app);if(!history)return MMS_E_NOT_READY;
+        if(!HistoryMatches(false))return MMS_E_NOT_READY;
         return PrepareWithIntent(forward,history->Mode()==SharedHistory::RecordingMode::AllOperations,out);}
     MmsResult PrepareInitial(SharedHistory& journal,bool record,std::unique_ptr<PreparedHistoryChange>& out)override{
-        if(BoundNativePoseHistory(&app)!=&journal)return MMS_E_ARGUMENT;return PrepareWithIntent(true,record,out);}
+        if(&journal!=history||!HistoryMatches(true))return MMS_E_ARGUMENT;return PrepareWithIntent(true,record,out);}
     std::uint64_t RetainedBytes()const noexcept override{return sizeof(*this)+4*sizeof(void*);}
     bool RequiresPhysicsReset()const noexcept override{return false;}
 };
@@ -149,13 +156,16 @@ MmsResult BeginAccessoryHudGesture(MMDApp& app,SharedHistory& history,HWND owner
     if(auto result=history.CheckNativeNavigation())return result;if(auto result=history.CheckNativeEdit())return result;
     if(gesture||!Ready(app)||(GetCapture()&&GetCapture()!=owner))return MMS_E_BUSY;
     if(!Finite(Read(*app.AccessorySlot(app.SelectedAccessorySlot()))))return MMS_E_ARGUMENT;
+    auto* bound=BoundNativePoseHistory(&app);
+    const bool matches=bound?(bound==&history):(NativeHistory(&app)==&history);
+    if(!matches)return MMS_E_NOT_READY;
     return Boundary([&]()->MmsResult{
         auto next=std::make_unique<Gesture>();next->app=&app;next->history=&history;next->owner=owner;next->operation=operation;
-        next->change=std::make_shared<Change>(app);next->change->owner=owner;
+        next->change=std::make_shared<Change>(app,history,!bound);next->change->owner=owner;
         if(auto result=next->change->attachment.Begin(app,history,next->change->slot))return result;
         next->change->beforeLogical=next->change->attachment.Logical();
         if(auto result=history.Revision(next->revision))return result;
-        if(auto result=history.PrepareNative("Drag accessory HUD axis",next->change,next->transaction,SharedHistory::NativeIntent::Adjustment))return result;
+        if(auto result=history.PrepareNative(kAccessoryHudHistoryLabel,next->change,next->transaction,SharedHistory::NativeIntent::Adjustment))return result;
         gesture=std::move(next);return MMS_OK;
     });
 }

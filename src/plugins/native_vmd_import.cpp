@@ -1,5 +1,6 @@
 #include "native_vmd_import.hpp"
 #if !MMD_ORIGINAL_PROFILE
+#include "history_runtime.hpp"
 #include "native_pose_scope.hpp"
 #include "native_vmd_source.hpp"
 #include "native_model_vmd_source.hpp"
@@ -132,15 +133,20 @@ MmsResult PlanVmd(MMDApp& app,const char* ansiPath,const wchar_t* widePath,std::
 MmsResult PlanGlobalVmdImport(MMDApp& app,const char* ansiPath,const wchar_t* widePath,std::shared_ptr<HistoryChange>& out)noexcept{return PlanVmd(app,ansiPath,widePath,out,nullptr);}
 
 bool TryImportBoundVmd(MMDApp* app,const char* ansiPath,const wchar_t* widePath,int& result,bool& committed) noexcept {
-    if(!app)return false;auto* history=BoundNativePoseHistory(app);if(!history)return false;
+    if(!app)return false;
+    auto* bound=BoundNativePoseHistory(app);
+    auto* history=bound?bound:NativeHistory(app);
+    if(!history)return false;
     result=0;
     if(!ImportReady(*app,*history))return true;
     bool boneCurvesSkipped=false;
     const auto status=Boundary([&]()->MmsResult {
         std::shared_ptr<HistoryChange> change;std::array<bool,255> matched{};
         const bool modelMode=!app->CameraMode();
+        unsigned modelSlot=0;
         if(modelMode){
             const auto slot=app->SelectedModelSlot();if(slot>=kModelSlotCount||!app->ModelSlot(slot))return MMS_E_NOT_READY;
+            modelSlot=slot;
             if(app->CurrentFrame()<0||app->CurrentFrame()>frame_limits::maximum)return MMS_E_ARGUMENT;
             ModelVmdSource source;if(auto error=DecodeModelVmdSource(ansiPath,widePath,unsigned(app->CurrentFrame()),source))return error;
             const auto& target=*mdl::Mdl(app->ModelSlot(slot));
@@ -148,7 +154,8 @@ bool TryImportBoundVmd(MMDApp* app,const char* ansiPath,const wchar_t* widePath,
                 source.modelName==std::string(target.name,strnlen_s(target.name,sizeof(target.name)));
             if(!same){
                 const VmdImportTarget importTarget(*app);
-                const auto bindingGeneration=BoundNativePoseGeneration(app);if(bindingGeneration==UINT64_MAX)return MMS_E_NOT_READY;
+                const auto bindingGeneration=bound?BoundNativePoseGeneration(app):0;
+                if(bound&&bindingGeneration==UINT64_MAX)return MMS_E_NOT_READY;
                 std::uint64_t revision=0;
                 if(auto error=history->Revision(revision))return error;
                 const auto owner=app->MainWindow();const int language=app->EnglishUI();
@@ -156,8 +163,9 @@ bool TryImportBoundVmd(MMDApp* app,const char* ansiPath,const wchar_t* widePath,
                     language==2?L"此动作属于其他模型。只会导入名称匹配的轨道。是否继续？":L"別のモデル用のモーションです。同じ名前のトラックのみ読み込みます。続行しますか？";
                 if(!owner||ShowVmdMessage(*app,owner,text,L"MMS VMD",MB_OKCANCEL|MB_ICONWARNING)!=IDOK)return MMS_OK;
                 std::uint64_t currentRevision=0;
-                if(BoundNativePoseGeneration(app)!=bindingGeneration||BoundNativePoseHistory(app)!=history||
-                    !ImportReady(*app,*history)||history->Revision(currentRevision)!=MMS_OK||currentRevision!=revision||
+                const bool sameHistory=bound?(BoundNativePoseGeneration(app)==bindingGeneration&&BoundNativePoseHistory(app)==history)
+                                            :(!BoundNativePoseHistory(app)&&NativeHistory(app)==history);
+                if(!sameHistory||!ImportReady(*app,*history)||history->Revision(currentRevision)!=MMS_OK||currentRevision!=revision||
                     !importTarget.Current(*app))return MMS_E_STALE;
             }
             ModelPasteReport report;
@@ -165,9 +173,12 @@ bool TryImportBoundVmd(MMDApp* app,const char* ansiPath,const wchar_t* widePath,
             boneCurvesSkipped=report.boneCurvesSkipped;
         }else if(auto error=PlanVmd(*app,ansiPath,widePath,change,&matched))return error;
         if(!change)return MMS_OK;
+        const int timelineSlot=modelMode?int(modelSlot):-1;
+        if(!bound){if(auto error=GuardOrdinaryTimelineChange(*app,*history,timelineSlot,change))return error;}
         std::unique_ptr<SharedHistory::NativeTransaction> token;
-        if(auto error=history->PrepareNative("Import VMD motion",std::move(change),token,SharedHistory::NativeIntent::ExplicitCommit))return error;
+        if(auto error=history->PrepareNative(modelMode?kModelVmdImportHistoryLabel:kGlobalVmdImportHistoryLabel,std::move(change),token,SharedHistory::NativeIntent::ExplicitCommit))return error;
         if(auto error=history->CommitNative(std::move(token)))return error;
+        if(!bound)DiscardOrdinaryTimelineRedo(*app,timelineSlot);
         committed=true;
         if(modelMode){
             // The old loader returns SeekModelFrame's last loop counter.

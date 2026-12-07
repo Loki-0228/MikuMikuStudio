@@ -337,5 +337,33 @@ void AccessoryHudReleaseReentrantReplacement(){
             "replacement accessory undo proves the old release did not finalize or discard the new reservation");
     }
 }
+void OrdinaryAccessoryHud(){
+    AccessoryHudFixture f;
+    struct Runtime { ~Runtime() { plugins::Shutdown(); } } runtime;
+    Check(plugins::NativeHistory(f.app.get()) == nullptr, "ordinary accessory HUD starts without leaked runtime");
+    plugins::Initialize(f.app.get());
+    auto* history = plugins::NativeHistory(f.app.get());
+    Check(history != nullptr && plugins::BoundNativePoseHistory(f.app.get()) == nullptr,
+        "ordinary accessory HUD runs with unbound NativeHistory");
+    Check(history->SetMode(plugins::SharedHistory::RecordingMode::AllOperations) == MMS_OK,
+        "ordinary accessory HUD configures AllOperations for adjustment recording");
+    const auto before = f.accessory;
+    Check(plugins::BeginAccessoryHudGesture(*f.app, *history, nullptr, 15) == MMS_OK,
+        "ordinary accessory HUD begins gesture through NativeHistory");
+    AccessoryHudSample(*f.app, 15, 4);
+    bool changed = false;
+    Check(plugins::EndAccessoryHudGesture(*f.app, changed) == MMS_OK && changed,
+        "ordinary accessory HUD commits gesture");
+    const auto after = f.accessory;
+    Check(history->UndoCount() == 1 && !history->RedoCount() &&
+        history->NextKind(false) == plugins::HistoryKind::Global && !AccessoryHudSame(after, before),
+        "ordinary accessory HUD updates pose and records one Global node");
+    CmdControl400(f.app.get(), f.app->MainWindow(), 400, BN_CLICKED);
+    Check(!history->UndoCount() && history->RedoCount() == 1 && AccessoryHudSame(f.accessory, before),
+        "ordinary 400 undo restores accessory pose");
+    CmdControl400(f.app.get(), f.app->MainWindow(), 401, BN_CLICKED);
+    Check(history->UndoCount() == 1 && !history->RedoCount() && AccessoryHudSame(f.accessory, after),
+        "ordinary 401 redo reapplies accessory HUD drag");
 }
-void NativeAccessoryHudHistoryChecks(){AccessoryHudMathAndHistory();AccessoryHudCancellationAndFailure();AccessoryHudIdentityAndAdmission();AccessoryHudQueuedRelease();AccessoryHudReentrantCancellation();AccessoryHudReleaseReentrantReplacement();}
+}
+void NativeAccessoryHudHistoryChecks(){AccessoryHudMathAndHistory();OrdinaryAccessoryHud();AccessoryHudCancellationAndFailure();AccessoryHudIdentityAndAdmission();AccessoryHudQueuedRelease();AccessoryHudReentrantCancellation();AccessoryHudReleaseReentrantReplacement();}
