@@ -105,6 +105,7 @@
             frame.fittedShadowMatrix = {};
             const float origin[3]{};
             shadowProjection = NativeShadowProjection(origin, app.LightDirection(), .1f, 1);
+            std::memcpy(&app.LightViewProjection(), shadowProjection.data(), sizeof(shadowProjection));
             AllocateShadowTargets(slot, 1, false);
             return;
         }
@@ -147,12 +148,17 @@
         antialias::UnjitteredProjection(&app, &cameraProjection.m[0][0]);
         api.multiply(&worldView, reinterpret_cast<const Matrix*>(world), reinterpret_cast<const Matrix*>(&view));
         api.multiply(&worldClip, &worldView, &cameraProjection);
-        const auto coverage = FitVisibleShadowObjects(NativeShadowProjection(focus, app.LightDirection(), .1f, 1, &scene),
-            objects, &worldClip.m[0][0]);
+        const bool adaptive = app.AdaptiveShadowResolution();
+        const auto baseProjection = NativeShadowProjection(focus, app.LightDirection(), .1f, 1, &scene);
+        const auto coverage = adaptive
+            ? FitVisibleShadowObjects(baseProjection, objects, &worldClip.m[0][0])
+            : baseProjection;
         const auto limit = app.ShadowResolutionLimit();
         const float density = NativeShadowSamplingDensity(app.LightDirection(), app.ShadowDistance(), app.ShadowMode(), limit);
-        const auto requested = ShadowCoverageMapSize(coverage, scene, density, std::min(8192u, limit * 2u));
+        const unsigned maxMapSize = adaptive ? std::min(8192u, limit * 2u) : limit;
+        const auto requested = ShadowCoverageMapSize(coverage, scene, density, maxMapSize);
         AllocateShadowTargets(slot, requested, zplot);
         shadowProjection = FitShadowSamplingDensity(coverage, density, shadowFrames[slot].size);
         frame.fittedShadowMatrix = shadowProjection;
+        std::memcpy(&app.LightViewProjection(), shadowProjection.data(), sizeof(shadowProjection));
     }

@@ -109,5 +109,27 @@ void VpdLegacyParityChecks(){
             "PMD PMX fixed-axis UnderIK invalid-tail duplicate-name and duplicate-record results match actual legacy loader");
     }
 }
+void VpdOrdinaryChecks(){
+    PoseNumericFixture f;VpdNames(f);
+    struct Runtime { ~Runtime() { plugins::Shutdown(); } } runtime;
+    Check(plugins::NativeHistory(f.app.get()) == nullptr, "ordinary VPD starts without leaked runtime");
+    plugins::Initialize(f.app.get());
+    auto* history = plugins::NativeHistory(f.app.get());
+    Check(history != nullptr && plugins::BoundNativePoseHistory(f.app.get()) == nullptr,
+        "ordinary VPD runs with unbound NativeHistory");
+    VpdInput input;input.Write(vpdRecord);
+    const auto before=f.first.Digest();
+    g_Block=f.app.get();
+    LoadVpdFile(input.path.c_str());
+    Check(f.first.bones[0].trans[0]==3&&history->UndoCount()==1&&!history->RedoCount()&&
+        history->NextKind(false)==plugins::HistoryKind::Model,
+        "ordinary LoadVpdFile commits one model history node");
+    CmdControl400(f.app.get(),f.app->MainWindow(),400,BN_CLICKED);
+    Check(f.first.Digest()==before&&!history->UndoCount()&&history->RedoCount()==1,
+        "ordinary 400 undo restores pre-VPD pose");
+    CmdControl400(f.app.get(),f.app->MainWindow(),401,BN_CLICKED);
+    Check(f.first.bones[0].trans[0]==3&&history->UndoCount()==1&&!history->RedoCount(),
+        "ordinary 401 redo reapplies VPD pose");
 }
-void NativeVpdImportChecks(){VpdLegacyParityChecks();VpdHistoryChecks();VpdInvalidChecks();VpdStaleChecks();VpdFailureChecks();VpdTailAndGateChecks();}
+}
+void NativeVpdImportChecks(){VpdLegacyParityChecks();VpdHistoryChecks();VpdInvalidChecks();VpdStaleChecks();VpdFailureChecks();VpdTailAndGateChecks();VpdOrdinaryChecks();}

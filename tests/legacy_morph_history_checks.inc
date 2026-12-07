@@ -81,6 +81,38 @@ void MorphRejection() {
         Check(f.history.PrepareNative("morph budget", change, transaction) != MMS_OK && !transaction &&
               !f.history.UndoCount() && f.morphs[0][0].value == 0, "morph budget rejection wrote native values");
     }
+    {
+        MorphScene f;
+        f.binding.reset();
+        f.app->CameraMode() = 0;
+        f.app->MainWindow() = CreateWindowExA(0, "STATIC", "ordinary morph history test", WS_OVERLAPPED,
+            0, 0, 360, 120, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+        Check(f.app->MainWindow() != nullptr, "ordinary morph test window created");
+        struct WindowGuard {
+            MMDApp& app;
+            ~WindowGuard() { if (app.MainWindow()) { DestroyWindow(app.MainWindow()); app.MainWindow() = nullptr; } }
+        } windowGuard{*f.app};
+        struct Runtime { ~Runtime() { plugins::Shutdown(); } } runtime;
+        Check(NativeHistory(f.app.get()) == nullptr, "ordinary morph starts without leaked runtime");
+        plugins::Initialize(f.app.get());
+        auto* history = NativeHistory(f.app.get());
+        Check(history != nullptr && BoundNativePoseHistory(f.app.get()) == nullptr,
+            "ordinary morph edit runs with unbound NativeHistory");
+        f.Refresh(true);
+        f.EditMorphs(); f.Capture();
+        std::shared_ptr<HistoryChange> change;
+        Check(PlanLegacyOrdinaryBoneEdit(*f.app, *history, f.view, f.edits, change) == MMS_OK && change,
+            "ordinary legacy morph edit plans in common history");
+        std::unique_ptr<SharedHistory::NativeTransaction> transaction;
+        Check(history->PrepareNative(kLegacyBoneHistoryLabel, change, transaction) == MMS_OK &&
+              history->CommitNative(std::move(transaction)) == MMS_OK &&
+              f.morphs[0][0].value == 1.5f && f.morphs[1][1].value == -.25f,
+            "ordinary legacy morph edit commits weight deltas");
+        Check(history->History(false) == MMS_OK && f.morphs[0][0].value == 0.f && f.morphs[1][1].value == .25f,
+            "ordinary legacy morph undo restores weights");
+        Check(history->History(true) == MMS_OK && f.morphs[0][0].value == 1.5f && f.morphs[1][1].value == -.25f,
+            "ordinary legacy morph redo reapplies weights");
+    }
     unsigned failures = 0;
     for (int budget = 0; budget < 180; ++budget) {
         MorphScene f; f.EditAll(); f.EditMorphs(); f.Capture();

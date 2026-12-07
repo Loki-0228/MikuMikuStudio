@@ -114,7 +114,7 @@ MmsResult ApplyMorphValue(MMDApp& app,unsigned slot,unsigned morph,float value,b
         if(model.morphs[morph].value==value)return MMS_OK;
         std::shared_ptr<HistoryChange> change=std::make_shared<MorphValueChange>(app,slot,morph,value);
         if(!bound) {
-            if(const auto result=GuardOrdinaryTimelineChange(app,*history,int(slot),change))return result;
+            if(const auto result=GuardOrdinaryTimelineChange(app,*history,int(slot),change,slider))return result;
         }
         std::unique_ptr<SharedHistory::NativeTransaction> transaction;
         const auto intent=bound ? SharedHistory::NativeIntent::Adjustment : SharedHistory::NativeIntent::ExplicitCommit;

@@ -174,6 +174,7 @@
 #include "../plugins/native_global_commands.hpp"
 #include "../plugins/native_camera_follow.hpp"
 #endif
+#include "mikumikustudio/playback_timing.hpp"
 
 namespace mikumikustudio {
 
@@ -191,6 +192,7 @@ void ApplyAccessoryTrack(MMDApp* app, int slot);                  // VA 0x004131
                                                                   //  Sub413120; accessory_paste.cpp)
 void SyncAccessoryEditPanel(MMDApp* app);                                    // VA 0x004134E0 (ui_frame_refresh.cpp)
 void ReloadModels(MMDApp* app);                    // VA 0x0042E640 (timeline_advance.cpp), was Sub42E640
+void InitPlaybackGlobalTracks(MMDApp* app, double frame);  // playback_state.cpp
 
 // ---- original call targets ported in other translation units (declarations
 //      only here; bodies in the files noted on each line) -------------------
@@ -687,6 +689,9 @@ void CmdControl500(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notif
         }
 
         if (app->state.followCameraEnabled != 0) {
+            if (app->PlaybackActive() != 0) {
+                InitPlaybackGlobalTracks(app, playback_timing::TimelineFrame(app->PlaybackCursorSeconds()));
+            }
             ApplyCurrentCameraView(app);
         } else {
             app->ViewOffsetX() = eyeOldX;

@@ -61,7 +61,7 @@
             if (projected && draw.castsGroundShadow)
                 visit(draw.accessory ? CarrierPhase::ProjectedAccessory : CarrierPhase::ProjectedModel,
                       draw.accessory ? draw.modelSlot : 0, MMS_DX12_GEOMETRY_SHADOW);
-            if (draw.materialAmbient[3] > 0.f) {
+            if (draw.accessory || draw.materialAmbient[3] > 0.f) {
                 if (draw.accessory) {
                     const bool early = int(draw.accessoryOrder) < app.AccessoryRenderSplitOrder();
                     visit(early ? CarrierPhase::EarlyAccessory : CarrierPhase::LateAccessory,

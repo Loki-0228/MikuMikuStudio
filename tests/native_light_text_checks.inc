@@ -122,6 +122,17 @@ void NativeLightTextChecks() {
         Check(o.app->LightColor()[0] == 0.5f && o.app->LightDirection()[0] == -0.5f &&
             history->UndoCount() == 2 && !history->RedoCount() && LightTextMirror(*o.app),
             "ordinary 401 redo reapplies light edits");
+        const HWND slider = GetDlgItem(o.app->MainWindow(), 455);
+        SendMessageA(slider, TBM_SETPOS, TRUE, 64);
+        SetCapture(slider);
+        struct CaptureGuard { ~CaptureGuard() { ReleaseCapture(); } } releaseCapture;
+        Check(plugins::TryCommitBoundLightSlider(o.app.get(), slider) &&
+            o.app->LightColor()[0] == 0.25f && history->UndoCount() == 3,
+            "ordinary captured light slider drag commits through NativeHistory");
+        ReleaseCapture();
+        CmdControl400(o.app.get(), o.app->MainWindow(), 400, BN_CLICKED);
+        Check(o.app->LightColor()[0] == 0.5f && history->UndoCount() == 2 && history->RedoCount() == 1,
+            "ordinary 400 undo restores pre-drag light slider value");
         o.app->PlaybackActive() = 1;
         o.CommitField(1, "64");
         o.app->PlaybackActive() = 0;

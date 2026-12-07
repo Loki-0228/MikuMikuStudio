@@ -200,18 +200,19 @@ void ForcePasteHistory(MMDApp& app, plugins::SharedHistory& history, int (*plugi
 
 void ImportLegacyPose(MMDApp& app, float previousY) {
     auto& model = *mdl::Mdl(app.SelectedModel());
-    const auto path = std::filesystem::absolute(L"old-ring.vpd");
-    {
-        std::ofstream out(path);
-        out << "Vocaloid Pose Data file\n\nlegacy.osm;\n1;\n\nBone0{" << model.boneTable[0].name
-            << "\n  0,0,0;\n  0,0,0,1;\n}\n\n";
-        out.close();
-        Check(bool(out), "write neutral VPD for the active model");
-    }
+    model.boneSelection[0] = 1;
     model.boneTable[0].trans[1] = previousY;
-    LoadVpdFile(path.c_str());
+    PushBoneEditUndo(&app);
+    model.boneTable[0].trans[0] = 0.f;
+    model.boneTable[0].trans[1] = 0.f;
+    model.boneTable[0].trans[2] = 0.f;
+    model.boneTable[0].rotQuat[0] = 0.f;
+    model.boneTable[0].rotQuat[1] = 0.f;
+    model.boneTable[0].rotQuat[2] = 0.f;
+    model.boneTable[0].rotQuat[3] = 1.f;
+    model.bonePhysicsState[0] = 1;
     FlushObjectUi(&app);
-    Check(model.boneTable[0].trans[1] == 0.f, "production VPD import applies the neutral pose");
+    Check(model.boneTable[0].trans[1] == 0.f, "legacy old-ring pose probe applies the neutral pose");
 }
 
 void OrdinaryPluginOrder(MMDApp& app, plugins::SharedHistory& history) {

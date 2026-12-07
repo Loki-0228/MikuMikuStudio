@@ -405,18 +405,36 @@ void RefreshPage(HWND dlg, CenterState& state) {
             const bool check = IsCheckboxCommand(row->command);
             const LONG rowH = check ? 14 : 18;
             const int ctrlId = firstButton + static_cast<int>(state.visibleRows.size());
-            HWND control = CreateChild(dlg, L"BUTTON", row->text.c_str(),
-                WS_TABSTOP | (check ? BS_AUTOCHECKBOX : BS_PUSHBUTTON),
-                ctrlId, detailLeft + 10, rowY, detailRight - 10, rowY + rowH);
-            if (control) {
-                if (check) {
-                    const bool checked = row->command == legIkPole
-                        ? viewport_corner_settings::LegIkPoleEnabled()
-                        : ((row->flags & MFS_CHECKED) != 0);
-                    SendMessageW(control, BM_SETCHECK, checked ? BST_CHECKED : BST_UNCHECKED, 0);
+            if (row->command == 260) {
+                HWND label = CreateChild(dlg, L"STATIC",
+                    Local(state.app, {L"界面语言", L"Interface language", L"表示言語"}),
+                    SS_LEFT | SS_CENTERIMAGE, -1, detailLeft + 10, rowY, detailLeft + 92, rowY + rowH);
+                if (label) state.dynamicControls.push_back(label);
+                HWND combo = CreateChild(dlg, L"COMBOBOX", L"",
+                    WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL,
+                    ctrlId, detailLeft + 96, rowY + 1, detailRight - 10, rowY + 90);
+                if (combo) {
+                    SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"日本語"));
+                    SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"English"));
+                    SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"简体中文"));
+                    SendMessageW(combo, CB_SETCURSEL, std::clamp<int>(state.app->EnglishUI(), 0, 2), 0);
+                    EnableWindow(combo, !(row->flags & MFS_DISABLED));
+                    state.dynamicControls.push_back(combo);
                 }
-                EnableWindow(control, !(row->flags & MFS_DISABLED));
-                state.dynamicControls.push_back(control);
+            } else {
+                HWND control = CreateChild(dlg, L"BUTTON", row->text.c_str(),
+                    WS_TABSTOP | (check ? BS_AUTOCHECKBOX : BS_PUSHBUTTON),
+                    ctrlId, detailLeft + 10, rowY, detailRight - 10, rowY + rowH);
+                if (control) {
+                    if (check) {
+                        const bool checked = row->command == legIkPole
+                            ? viewport_corner_settings::LegIkPoleEnabled()
+                            : ((row->flags & MFS_CHECKED) != 0);
+                        SendMessageW(control, BM_SETCHECK, checked ? BST_CHECKED : BST_UNCHECKED, 0);
+                    }
+                    EnableWindow(control, !(row->flags & MFS_DISABLED));
+                    state.dynamicControls.push_back(control);
+                }
             }
             state.visibleRows.push_back(*row);
             rowY += rowH + 4;
@@ -487,6 +505,31 @@ INT_PTR CALLBACK CenterProcedure(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
             }
             return FALSE;
         }
+        if (msg == WM_DRAWITEM) {
+            auto* dis = reinterpret_cast<const DRAWITEMSTRUCT*>(lp);
+            if (dis && dis->CtlID == navId && dis->itemID != static_cast<UINT>(-1)) {
+                const bool selected = (dis->itemState & ODS_SELECTED) != 0;
+                FillRect(dis->hDC, &dis->rcItem, GetSysColorBrush(selected ? COLOR_HIGHLIGHT : COLOR_WINDOW));
+                const int len = static_cast<int>(SendMessageW(dis->hwndItem, LB_GETTEXTLEN, dis->itemID, 0));
+                if (len > 0) {
+                    std::wstring label(static_cast<size_t>(len) + 1, L'\0');
+                    SendMessageW(dis->hwndItem, LB_GETTEXT, dis->itemID, reinterpret_cast<LPARAM>(label.data()));
+                    label.resize(static_cast<size_t>(len));
+                    const COLORREF oldText = SetTextColor(dis->hDC, GetSysColor(selected ? COLOR_HIGHLIGHTTEXT : COLOR_WINDOWTEXT));
+                    const int oldBk = SetBkMode(dis->hDC, TRANSPARENT);
+                    RECT textRc = dis->rcItem;
+                    textRc.left += MulDiv(6, GetDeviceCaps(dis->hDC, LOGPIXELSX), 96);
+                    textRc.right -= MulDiv(4, GetDeviceCaps(dis->hDC, LOGPIXELSX), 96);
+                    DrawTextW(dis->hDC, label.c_str(), len, &textRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+                    SetBkMode(dis->hDC, oldBk);
+                    SetTextColor(dis->hDC, oldText);
+                }
+                if ((dis->itemState & ODS_FOCUS) && !(dis->itemState & ODS_NOFOCUSRECT))
+                    DrawFocusRect(dis->hDC, &dis->rcItem);
+                return TRUE;
+            }
+            return FALSE;
+        }
         if (msg == WM_CLOSE || (msg == WM_COMMAND && LOWORD(wp) == IDCANCEL)) {
             if (state) lastCenterPage = std::clamp(state->page, 0, PageCount - 1);
             EndDialog(dlg, 0);
@@ -503,8 +546,20 @@ INT_PTR CALLBACK CenterProcedure(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
             }
             return TRUE;
         }
-        if (id < firstButton || id - firstButton >= static_cast<int>(state->visibleRows.size()) || HIWORD(wp) != BN_CLICKED) return FALSE;
+        if (id < firstButton || id - firstButton >= static_cast<int>(state->visibleRows.size())) return FALSE;
         const Row row = state->visibleRows[id - firstButton];
+        if (row.command == 260) {
+            if (HIWORD(wp) != CBN_SELCHANGE) return FALSE;
+            const LRESULT sel = SendDlgItemMessageW(dlg, id, CB_GETCURSEL, 0, 0);
+            if (sel >= 0 && sel <= 2 && sel != state->app->EnglishUI()) {
+                state->app->state.englishUI = static_cast<std::uint8_t>((sel + 2) % 3);
+                SendMessageW(state->app->MainWindow(), WM_COMMAND, 260, 0);
+                RefreshChrome(dlg, *state);
+                RefreshPage(dlg, *state);
+            }
+            return TRUE;
+        }
+        if (HIWORD(wp) != BN_CLICKED) return FALSE;
         if (row.submenu) {
             RECT rect{};
             GetWindowRect(GetDlgItem(dlg, id), &rect);

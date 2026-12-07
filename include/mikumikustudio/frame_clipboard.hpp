@@ -3,6 +3,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <string>
+#include <vector>
 
 namespace mikumikustudio {
 class MMDApp;
@@ -34,6 +36,10 @@ inline constexpr int kMissingTarget = -2;
 // occurrence in the complete model table. -1 requests legacy name resolution.
 int BoneTarget(const MMDApp* app, const unsigned char* model, std::size_t index);
 int MorphTarget(const MMDApp* app, const unsigned char* model, std::size_t index);
+std::wstring SourceModelName(const MMDApp* app);
+bool ConfirmMissingTracks(MMDApp* app, void* hwnd,
+                          const std::vector<std::string>& missingBones,
+                          const std::vector<std::string>& missingMorphs);
 void Reset(const MMDApp* app);
 void ForgetModel(const unsigned char* model);
 }

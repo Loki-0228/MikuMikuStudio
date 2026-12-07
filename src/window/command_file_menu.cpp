@@ -166,6 +166,7 @@
 #include "mikumikustudio/bone_key_pool.hpp"
 #include "mikumikustudio/model.hpp"
 #include "mikumikustudio/panel_controls.hpp"
+#include "mikumikustudio/playback_timing.hpp"
 
 #include "dialog_scaffold.hpp"
 #include "playback_timing_ui.hpp"
@@ -373,6 +374,7 @@ void ApplyGravityTrack(MMDApp* app);                       // VA 0x00412330 (tra
 void ApplyAccessoryTrack(MMDApp* app, int slot);             // VA 0x00413120 (accessory_paste.cpp) accessory
                                                    // reload (undo chain)
 void SyncAccessoryEditPanel(MMDApp* app);                       // VA 0x004134E0 (ui_frame_refresh.cpp) undo chain
+void InitPlaybackGlobalTracks(MMDApp* app, double frame);       // playback_state.cpp
 // 0x4337A0 picture load - real port in src/media/media_load.cpp
 void LoadBackgroundPicture(MMDApp* app);
                                                    // load (0xE8)
@@ -2885,6 +2887,9 @@ void CmdFileMenu(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notify)
                 }
             }
             SyncAccessoryEditPanel(app);                                // 0x4134E0
+            if (app->PlaybackActive() != 0) {
+                InitPlaybackGlobalTracks(app, playback_timing::TimelineFrame(app->PlaybackCursorSeconds()));
+            }
             ApplyCurrentCameraView(app);
             // 0x489F4F/0x489F56: the shared tail is executed for both branches.
             PostViewRefresh(app);                          // 0x40D130

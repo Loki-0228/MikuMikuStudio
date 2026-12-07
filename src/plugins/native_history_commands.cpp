@@ -44,6 +44,7 @@ class OrdinaryTimelineChange final : public HistoryChange,
     const unsigned char* const model_;
     const std::uint64_t scene_, epoch_, signedCursor_;
     const legacy_undo::Receipt modelCursor_;
+    void* const allowedCapture_;
     std::shared_ptr<HistoryChange> change_;
 
     bool CurrentScene() const noexcept {
@@ -88,7 +89,7 @@ class OrdinaryTimelineChange final : public HistoryChange,
         out.reset();
         if (!CurrentScene()) return MMS_E_STALE;
         if (!CurrentTimeline()) return MMS_E_CONFLICT;
-        if (!OrdinaryPluginSceneEditReady(app_, !journal)) return MMS_E_BUSY;
+        if (!OrdinaryPluginSceneEditReady(app_, !journal, journal ? allowedCapture_ : nullptr)) return MMS_E_BUSY;
         std::unique_ptr<PreparedHistoryChange> prepared;
         const auto result = journal ? change_->PrepareInitial(*journal, record, prepared)
                                     : change_->Prepare(forward, prepared);
@@ -103,10 +104,10 @@ class OrdinaryTimelineChange final : public HistoryChange,
 
 public:
     OrdinaryTimelineChange(MMDApp& app, SharedHistory& history, int slot, legacy_undo::Receipt modelCursor,
-        std::shared_ptr<HistoryChange> change)
+        std::shared_ptr<HistoryChange> change, void* allowedCapture = nullptr)
         : app_(app), history_(history), slot_(slot), model_(slot < 0 ? nullptr : app.ModelSlot(slot)),
           scene_(app.SceneGeneration()), epoch_(history.NativeEpoch()), signedCursor_(negative_frames::LegacyHistoryCursor(app)),
-          modelCursor_(modelCursor), change_(std::move(change)) {}
+          modelCursor_(modelCursor), allowedCapture_(allowedCapture), change_(std::move(change)) {}
     MmsResult Prepare(bool forward, std::unique_ptr<PreparedHistoryChange>& out) override {
         return PrepareChange(forward, nullptr, true, out);
     }
@@ -234,7 +235,7 @@ MmsResult ReserveOrdinaryPluginHistory(MMDApp& app, SharedHistory& history,
 }
 
 MmsResult GuardOrdinaryTimelineChange(MMDApp& app, SharedHistory& history, int modelSlot,
-    std::shared_ptr<HistoryChange>& change) noexcept {
+    std::shared_ptr<HistoryChange>& change, void* allowedCapture) noexcept {
     if (!change || modelSlot < -1 || modelSlot >= int(kModelSlotCount)) return MMS_E_ARGUMENT;
     legacy_undo::Receipt receipt;
     if (modelSlot >= 0) {
@@ -244,7 +245,7 @@ MmsResult GuardOrdinaryTimelineChange(MMDApp& app, SharedHistory& history, int m
         if (!receipt) return MMS_E_NOT_READY;
     }
     return Boundary([&]() -> MmsResult {
-        change = std::make_shared<OrdinaryTimelineChange>(app, history, modelSlot, receipt, change);
+        change = std::make_shared<OrdinaryTimelineChange>(app, history, modelSlot, receipt, change, allowedCapture);
         return MMS_OK;
     });
 }

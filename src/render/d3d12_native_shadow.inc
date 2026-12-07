@@ -1,8 +1,8 @@
     // All shadow work consumes the same skinned GPU buffer as the visible pass.
     // Each swap-chain slot owns its shadow targets and descriptors until fenced.
     struct ShadowFrame {
-        ComPtr<ID3D12Resource> depth, color;
-        unsigned size = 0;
+        ComPtr<ID3D12Resource> depth, color, filteredScratch, filteredColor;
+        unsigned size = 0, filteredSize = 0;
     };
     // RTV slot 10 belongs to the HUD; each swap-chain slot's ZPlot colour
     // target takes the next one so the two passes cannot overwrite each
@@ -10,8 +10,10 @@
     static constexpr unsigned kShadowRtvStart = 11;
     std::array<ShadowFrame,3> shadowFrames;
     int lastShadowMode=-1;
-    ComPtr<ID3D12RootSignature> shadowRoot,shadowBoundsRoot;
-    ComPtr<ID3D12PipelineState> shadowBoundsPso;
+    bool lastAdaptiveShadow=false, lastShadowFilterEnhanced=false;
+    ComPtr<ID3D12RootSignature> shadowRoot,shadowBoundsRoot,shadowFilterRoot;
+    ComPtr<ID3D12PipelineState> shadowBoundsPso,shadowFilterPso;
+    ComPtr<ID3D12DescriptorHeap> shadowFilterHeap;
     std::array<ComPtr<ID3D12PipelineState>,2> shadowPso;
     std::array<ScenePipeline, 2> zplotPipelines{};
     ComPtr<ID3DBlob> zplotVertexShader, zplotPixelShader;
@@ -54,6 +56,11 @@
             Check12(hr, "allocate native shadow targets");
             shadow.depth = std::move(depth);
             shadow.color = std::move(color);
+            if (shadow.size != size) {
+                shadow.filteredScratch.Reset();
+                shadow.filteredColor.Reset();
+                shadow.filteredSize = 0;
+            }
             shadow.size = size;
             D3D12_DEPTH_STENCIL_VIEW_DESC view{};
             view.Format = DXGI_FORMAT_D32_FLOAT;
@@ -187,6 +194,113 @@
         }
     }
 
+    void InitializeShadowFilter() {
+        if (shadowFilterPso) return;
+        D3D12_DESCRIPTOR_RANGE srvRange{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 7, 0, 0};
+        D3D12_DESCRIPTOR_RANGE uavRange{D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, 1, 0, 0};
+        D3D12_ROOT_PARAMETER rp[3]{};
+        rp[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+        rp[0].DescriptorTable = {1, &srvRange};
+        rp[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+        rp[1].DescriptorTable = {1, &uavRange};
+        rp[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+        rp[2].Constants = {2, 0, 8};
+        Root(rp, 3, shadowFilterRoot);
+        auto cs = Compile(kNativeShader, "shadowPrefilterCS", "cs_5_1");
+        D3D12_COMPUTE_PIPELINE_STATE_DESC desc{};
+        desc.pRootSignature = shadowFilterRoot.Get();
+        desc.CS = {cs->GetBufferPointer(), cs->GetBufferSize()};
+        Check12(Device()->CreateComputePipelineState(&desc, IID_PPV_ARGS(&shadowFilterPso)), "native shadow prefilter PSO");
+        D3D12_DESCRIPTOR_HEAP_DESC heapDesc{};
+        heapDesc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
+        heapDesc.NumDescriptors = 12;
+        heapDesc.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
+        Check12(Device()->CreateDescriptorHeap(&heapDesc, IID_PPV_ARGS(&shadowFilterHeap)), "native shadow prefilter heap");
+    }
+
+    ID3D12Resource* PrefilterShadow(Frame& f, unsigned slot, ID3D12Resource* source) {
+        auto& shadow = shadowFrames[slot];
+        const unsigned size = shadow.size;
+        if (!source || size <= 1) return source;
+        InitializeShadowFilter();
+        if (!shadow.filteredColor || shadow.filteredSize != size) {
+            D3D12_HEAP_PROPERTIES heap{};
+            heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+            D3D12_RESOURCE_DESC desc{};
+            desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+            desc.Width = desc.Height = size;
+            desc.DepthOrArraySize = desc.MipLevels = desc.SampleDesc.Count = 1;
+            desc.Format = DXGI_FORMAT_R32_FLOAT;
+            desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+            ComPtr<ID3D12Resource> scratch, filtered;
+            if (FAILED(Device()->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc,
+                    D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr, IID_PPV_ARGS(&scratch))) ||
+                FAILED(Device()->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc,
+                    shadowRead, nullptr, IID_PPV_ARGS(&filtered)))) {
+                return source;
+            }
+            shadow.filteredScratch = std::move(scratch);
+            shadow.filteredColor = std::move(filtered);
+            shadow.filteredSize = size;
+        }
+        D3D12_SHADER_RESOURCE_VIEW_DESC srv{};
+        srv.Format = DXGI_FORMAT_R32_FLOAT;
+        srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+        srv.Texture2D.MipLevels = 1;
+        srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+        D3D12_UNORDERED_ACCESS_VIEW_DESC uav{};
+        uav.Format = DXGI_FORMAT_R32_FLOAT;
+        uav.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
+        const auto cpuBase = shadowFilterHeap->GetCPUDescriptorHandleForHeapStart();
+        const auto gpuBase = shadowFilterHeap->GetGPUDescriptorHandleForHeapStart();
+        const auto cpuAt = [&](unsigned idx) {
+            D3D12_CPU_DESCRIPTOR_HANDLE h = cpuBase;
+            h.ptr += size_t(slot * 4 + idx) * srvStep;
+            return h;
+        };
+        const auto gpuAt = [&](unsigned idx) {
+            D3D12_GPU_DESCRIPTOR_HANDLE h = gpuBase;
+            h.ptr += size_t(slot * 4 + idx) * srvStep;
+            return h;
+        };
+        Device()->CreateShaderResourceView(source, &srv, cpuAt(0));
+        Device()->CreateUnorderedAccessView(shadow.filteredScratch.Get(), nullptr, &uav, cpuAt(1));
+        Device()->CreateShaderResourceView(shadow.filteredScratch.Get(), &srv, cpuAt(2));
+        Device()->CreateUnorderedAccessView(shadow.filteredColor.Get(), nullptr, &uav, cpuAt(3));
+        struct FilterConstants {
+            unsigned width, height;
+            int axisX, axisY;
+            float side, pad0, pad1, pad2;
+        };
+        constexpr float kSideWeight = 0.14195122271793367f;
+        const UINT groups = (size + 7) / 8;
+        ID3D12DescriptorHeap* filterHeaps[]{shadowFilterHeap.Get()};
+        f.list->SetDescriptorHeaps(1, filterHeaps);
+        f.list->SetComputeRootSignature(shadowFilterRoot.Get());
+        f.list->SetPipelineState(shadowFilterPso.Get());
+        FilterConstants horiz{size, size, 1, 0, kSideWeight, 0, 0, 0};
+        f.list->SetComputeRootDescriptorTable(0, gpuAt(0));
+        f.list->SetComputeRootDescriptorTable(1, gpuAt(1));
+        f.list->SetComputeRoot32BitConstants(2, 8, &horiz, 0);
+        f.list->Dispatch(groups, groups, 1);
+        D3D12_RESOURCE_BARRIER mid[]{
+            Barrier(shadow.filteredScratch.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, shadowRead),
+            Barrier(shadow.filteredColor.Get(), shadowRead, D3D12_RESOURCE_STATE_UNORDERED_ACCESS)};
+        f.list->ResourceBarrier(2, mid);
+        FilterConstants vert{size, size, 0, 1, kSideWeight, 0, 0, 0};
+        f.list->SetComputeRootDescriptorTable(0, gpuAt(2));
+        f.list->SetComputeRootDescriptorTable(1, gpuAt(3));
+        f.list->SetComputeRoot32BitConstants(2, 8, &vert, 0);
+        f.list->Dispatch(groups, groups, 1);
+        D3D12_RESOURCE_BARRIER end[]{
+            Barrier(shadow.filteredScratch.Get(), shadowRead, D3D12_RESOURCE_STATE_UNORDERED_ACCESS),
+            Barrier(shadow.filteredColor.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, shadowRead)};
+        f.list->ResourceBarrier(2, end);
+        ID3D12DescriptorHeap* mainHeaps[]{srvs.Get()};
+        f.list->SetDescriptorHeaps(1, mainHeaps);
+        return shadow.filteredColor.Get();
+    }
+
     void PrepareShadow(MMDApp& app, Frame& f, unsigned slot, const gpu::Ticket& ticket, bool enabled,
                        const float world[16], const D3DMATRIX& view, const D3DMATRIX& projection,
                        const D3DMATRIX& wvp, const D3DMATRIX& wv) {
@@ -205,7 +319,6 @@
         srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
         auto handle = srvs->GetCPUDescriptorHandleForHeapStart();
         handle.ptr += (90000 + slot) * srvStep;
-        Device()->CreateShaderResourceView(zplot ? shadow.color.Get() : shadow.depth.Get(), &srv, handle);
         const auto native=NativeShadowComparisonProjection(app.LightDirection(),app.SelfShadowMode());
         d3dx::D3DXMATRIXF inverse{};auto& api=d3dx::Get();
         api.inverse(&inverse,nullptr,reinterpret_cast<const d3dx::D3DXMATRIXF*>(shadowProjection.data()));
@@ -228,6 +341,10 @@
                 f.list->ResourceBarrier(1, &colorBarrier);
                 std::swap(b.Transition.StateBefore, b.Transition.StateAfter);
                 f.list->ResourceBarrier(1, &b);
+                ID3D12Resource* published = app.ShadowFilterEnhanced()
+                    ? PrefilterShadow(f, slot, shadow.color.Get())
+                    : shadow.color.Get();
+                Device()->CreateShaderResourceView(published, &srv, handle);
                 return;
             }
             f.list->OMSetRenderTargets(0,nullptr,FALSE,&dsv);
@@ -245,6 +362,10 @@
             }
         }
         std::swap(b.Transition.StateBefore,b.Transition.StateAfter);f.list->ResourceBarrier(1,&b);
+        ID3D12Resource* published = (enabled && app.ShadowFilterEnhanced())
+            ? PrefilterShadow(f, slot, shadow.depth.Get())
+            : shadow.depth.Get();
+        Device()->CreateShaderResourceView(published, &srv, handle);
     }
     void BindShadow(ID3D12GraphicsCommandList* commands, unsigned slot, bool writing = false) {
         auto srv=srvs->GetGPUDescriptorHandleForHeapStart();

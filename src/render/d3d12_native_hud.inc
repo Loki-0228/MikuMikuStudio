@@ -15,7 +15,7 @@ float4 ps(Output i):SV_Target {return i.color*(options.x!=0?atlas.Sample(linearC
 )";
     struct HudVertex {float x,y,z,rhw;unsigned color;float u,v;};
     static_assert(sizeof(HudVertex)==28);
-    struct HudDraw {unsigned first,count,texture;bool lines,sceneClip;};
+    struct HudDraw {unsigned first,count,texture;bool lines,sceneClip,textured;};
     struct HudFrame {
         ComPtr<ID3D12Resource> vertices;
         std::array<ComPtr<ID3D12Resource>,2> atlas,atlasUpload;
@@ -108,7 +108,7 @@ float4 ps(Output i):SV_Target {return i.color*(options.x!=0?atlas.Sample(linearC
         std::swap(b.Transition.StateBefore,b.Transition.StateAfter);f.list->ResourceBarrier(1,&b);
         HudDescriptor(texture.Get(),descriptor);
     }
-    void PrepareHud(MMDApp* app,Frame& f,unsigned slot) {
+    void PrepareHud(MMDApp* app,Frame& f,unsigned slot,const float world[16]) {
         InitializeHud();auto& hud=hudFrames[slot];hud.draws.clear();
         HudDescriptor(f.color.Get(),HudTextureStart+slot*HudTexturesPerFrame);
         UploadHudAtlas(app->OverlayTexture(),f,slot,0);
@@ -117,7 +117,22 @@ float4 ps(Output i):SV_Target {return i.color*(options.x!=0?atlas.Sample(linearC
         const float r=float(windowScene.right)-.5f,b=float(windowScene.bottom)-.5f;
         std::vector<HudVertex> vertices{{l,t,0,1,~0u,0,0},{r,t,0,1,~0u,1,0},{l,b,0,1,~0u,0,1},
             {l,b,0,1,~0u,0,1},{r,t,0,1,~0u,1,0},{r,b,0,1,~0u,1,1}};
-        hud.draws.push_back({0,6,0,false,true});
+        hud.draws.push_back({0,6,0,false,true,true});
+        if (world && app->state.optflag[0] == 0 && app->PlaybackActive() == 0 &&
+            app->state.frameCopyDialog == 0) {
+            BoneAxisOverlayBatch axisBatch;
+            CollectBoneOperationAxisOverlay(app, world, axisBatch);
+            const auto appendAxis = [&](const std::vector<BoneAxisOverlayVertex>& src, bool lines) {
+                if (src.empty()) return;
+                const unsigned start = unsigned(vertices.size());
+                vertices.reserve(start + src.size());
+                for (const auto& v : src)
+                    vertices.push_back({v.x, v.y, v.z, v.rhw, v.color, 0.f, 0.f});
+                hud.draws.push_back({start, unsigned(src.size()), 0, lines, true, false});
+            };
+            appendAxis(axisBatch.triangles, false);
+            appendAxis(axisBatch.lines, true);
+        }
         const auto append=[&](IDirect3DVertexBuffer9* buffer,unsigned first,unsigned count,unsigned texture,bool lines,bool clip) {
             if(!buffer || !count)return;
             const unsigned stride=lines?20:28;
@@ -130,7 +145,7 @@ float4 ps(Output i):SV_Target {return i.color*(options.x!=0?atlas.Sample(linearC
             const unsigned start=unsigned(vertices.size());
             try {vertices.resize(start+count);}catch(...){buffer->Unlock();throw;}
             for(unsigned i=0;i<count;++i){HudVertex v{};memcpy(&v,static_cast<char*>(data)+i*stride,stride);vertices[start+i]=v;}
-            buffer->Unlock();hud.draws.push_back({start,count,texture,lines,clip});
+            buffer->Unlock();hud.draws.push_back({start,count,texture,lines,clip,!lines});
         };
         const unsigned sprites=app->SpriteOverlayPrimitiveCount();
         const unsigned first=std::min(sprites,app->hudSprites.first),end=first+std::min(sprites-first,app->hudSprites.count);
@@ -202,10 +217,10 @@ float4 ps(Output i):SV_Target {return i.color*(options.x!=0?atlas.Sample(linearC
         const D3D12_RECT scene{windowScene.left-windowFrame.left,windowScene.top-windowFrame.top,
             windowScene.right-windowFrame.left,windowScene.bottom-windowFrame.top};
         auto displayTarget=rtvs->GetCPUDescriptorHandleForHeapStart();displayTarget.ptr+=(slot+6)*rtvStep;
-        const auto selectDraw=[&](const D3D12_RECT& scissor,bool lines,unsigned texture,unsigned first) {
+        const auto selectDraw=[&](const D3D12_RECT& scissor,bool lines,bool textured,unsigned texture,unsigned first) {
             commands->IASetPrimitiveTopology(lines?D3D_PRIMITIVE_TOPOLOGY_LINELIST:D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
             commands->RSSetScissorRects(1,&scissor);
-            screen[4]=lines?0.f:1.f;screen[5]=float(first);
+            screen[4]=(lines || !textured)?0.f:1.f;screen[5]=float(first);
             commands->SetGraphicsRoot32BitConstants(1,8,screen,0);
             auto srv=srvs->GetGPUDescriptorHandleForHeapStart();
             srv.ptr+=size_t(texture==HudOverlaySrv?HudOverlaySrv:HudTextureStart+slot*HudTexturesPerFrame+texture)*srvStep;
@@ -217,11 +232,11 @@ float4 ps(Output i):SV_Target {return i.color*(options.x!=0?atlas.Sample(linearC
         commands->OMSetRenderTargets(1,&target,FALSE,nullptr);
         D3D12_VIEWPORT viewport{0,0,float(displayWidth),float(displayHeight),0,1};commands->RSSetViewports(1,&viewport);
         commands->SetPipelineState(hudCopyPso[index].Get());
-        selectDraw(scene,false,0,hud.draws[0].first);
+        selectDraw(scene,false,true,0,hud.draws[0].first);
         commands->DrawInstanced(hud.draws[0].count,1,0,0);
         for(size_t i=1;i<hud.draws.size();++i) {
             const auto& draw=hud.draws[i];commands->SetPipelineState(hudPso[index][draw.lines?1:0].Get());
-            selectDraw(draw.sceneClip?scene:frame,draw.lines,draw.texture,draw.first);
+            selectDraw(draw.sceneClip?scene:frame,draw.lines,draw.textured,draw.texture,draw.first);
             commands->DrawInstanced(draw.count,1,0,0);
         }
         if(samples>1) {

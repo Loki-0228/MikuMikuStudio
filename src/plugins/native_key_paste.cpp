@@ -22,6 +22,8 @@
 #include "mikumikustudio/scene_ownership.hpp"
 #include "mikumikustudio/ui_message.hpp"
 #include <array>
+#include <set>
+#include <type_traits>
 namespace mikumikustudio::plugins {
 bool TryForcePasteTimelineKeys(MMDApp& app, HWND owner, ForcePasteKind kind, int target, UINT flags) noexcept {
     auto* bound = BoundNativePoseHistory(&app);
@@ -145,22 +147,35 @@ bool TryPasteBoundKeys(MMDApp* app, HWND window, bool mirror, bool* missingTrack
                 display ? ModelPasteDisplays : ModelPasteBones;
             if (auto captured = CaptureModelPasteSource(*app, source, capture)) return captured;
             const auto* model = slot < kModelSlotCount ? app->ModelSlot(slot) : nullptr;
-            const auto resolveTargets = [&](auto& records, auto resolve) {
+            std::vector<std::string> missingBones, missingMorphs;
+            const auto resolveTargets = [&](auto& records, auto resolve, std::vector<std::string>& missingOut) {
+                std::vector<std::remove_reference_t<decltype(records[0])>> kept;
+                kept.reserve(records.size());
+                std::set<std::string> seenMissing;
                 for (std::size_t i = 0; i < records.size(); ++i) {
                     const int target = resolve(app, model, i);
                     if (target == frame_clipboard::kMissingTarget) {
-                        if (missingTrack) *missingTrack = true;
-                        return false;
+                        std::string name(records[i].key.name, strnlen_s(records[i].key.name, sizeof(records[i].key.name)));
+                        if (seenMissing.emplace(name).second)
+                            missingOut.push_back(std::move(name));
+                        continue;
                     }
                     if (target >= 0) {
                         records[i].targetResolved = true;
                         records[i].targetIndex = target;
                     }
+                    kept.push_back(std::move(records[i]));
                 }
-                return true;
+                records.swap(kept);
             };
-            if (!resolveTargets(source.bones, frame_clipboard::BoneTarget) ||
-                !resolveTargets(source.morphs, frame_clipboard::MorphTarget)) return MMS_E_NOT_FOUND;
+            resolveTargets(source.bones, frame_clipboard::BoneTarget, missingBones);
+            resolveTargets(source.morphs, frame_clipboard::MorphTarget, missingMorphs);
+            if (!missingBones.empty() || !missingMorphs.empty()) {
+                if (!frame_clipboard::ConfirmMissingTracks(app, window, missingBones, missingMorphs))
+                    return MMS_OK;
+            }
+            if (source.bones.empty() && source.morphs.empty() && source.displays.empty())
+                return MMS_OK;
             result = mixed ? PlanModelKeyPaste(*app, slot, source, change) : morph ? PlanMorphKeyPaste(*app, slot, source, change) :
                 display ? PlanDisplayKeyPaste(*app, slot, source, change) : PlanBoneKeyPaste(*app, slot, false, source, change);
         }

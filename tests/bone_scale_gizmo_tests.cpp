@@ -259,10 +259,14 @@ void DisabledGates() {
     Check(gizmo::HitTest(app.get(), 160.0f, 100.0f) == gizmo::Handle::None,
           "an unpublished frame cannot drag a handle");
 
-    // The scale mode must not change the renderer routing: it is a bone edit
-    // mode, so the model keeps the fixed-function path.
+    // Modern MMS keeps full rendering (shadows, outlines, shaders) in bone
+    // select and scale modes; original profile keeps the legacy gate.
     app->EditMode() = ViewportEditMode::Scale;
+#if MMD_ORIGINAL_PROFILE
     Check(!app->UsesViewportTool(), "scale mode keeps the model renderer");
+#else
+    Check(app->UsesViewportTool(), "modern scale mode keeps full viewport rendering");
+#endif
     app->EditMode() = ViewportEditMode::Camera;
     Check(app->UsesViewportTool(), "the bone rotate cursor keeps its own path");
     app->state.modelSlots[0] = nullptr;

@@ -375,6 +375,10 @@ void SavePlaybackUndoSnapshot(MMDApp* app, unsigned char* model) {
 
 }  // namespace
 
+void InitPlaybackGlobalTracks(MMDApp* app, double frame) {
+    InitGlobalTracks(app, frame);
+}
+
 void InitExportPlaybackTracks(MMDApp* app, double frame) {
     InitGlobalTracks(app, frame);
     InitAccessoryTracks(app, frame);

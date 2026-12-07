@@ -13,6 +13,8 @@
 #include "mikumikustudio/scene_ownership.hpp"
 #include "legacy_main_data_binding.hpp"
 #include "native_pose_scope.hpp"
+#include "history_runtime.hpp"
+#include "mikumikustudio/plugin_runtime.hpp"
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/key_pool.hpp"
 #include "mikumikustudio/bone_key_pool.hpp"
@@ -61,7 +63,7 @@ struct Scene {
     std::unique_ptr<MMDApp> app = std::make_unique<MMDApp>();
     StorageStore storage;
     SharedHistory history{storage};
-    NativePoseTestBinding binding{*app, history};
+    std::unique_ptr<NativePoseTestBinding> binding = std::make_unique<NativePoseTestBinding>(*app, history);
     std::shared_ptr<LegacySceneMemoryView> view = std::make_shared<LegacySceneMemoryView>();
     std::shared_ptr<const LegacySceneMemoryEdits> edits;
     Scene() {

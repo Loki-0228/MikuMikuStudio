@@ -834,14 +834,17 @@ public:
             reinterpret_cast<const ViewportEditMode&>(state.editMode));
     }
     bool UsesViewportTool() const {
-        // MMS addition: the bone-scale mode edits bones, not a scene object, so
-        // it keeps the model renderer exactly as the select and box-select
-        // modes do.  The legacy Camera/Light values also denote the bone
-        // rotate/move cursors and stay on this side of the test.
+#if MMD_ORIGINAL_PROFILE
         if (EditMode() == ViewportEditMode::Scale)
             return false;
         return static_cast<std::int32_t>(EditMode()) >=
                static_cast<std::int32_t>(ViewportEditMode::None);
+#else
+        // Modern MMS keeps full rendering (ground shadows, self-shadows,
+        // outlines, and shaders) in bone select, box-select, and scale modes
+        // as well as rotate/move/camera.
+        return true;
+#endif
     }
     std::int32_t& ViewportToolCenterX() { return state.viewportToolCenterX; }
     std::int32_t& ViewportToolCenterY() { return state.viewportToolCenterY; }
@@ -1856,6 +1859,13 @@ public:
     std::shared_ptr<BoneTrackballDrag> boneTrackballDrag;
     float panOrbitFocus[3]{};
     SamplerDefaults samplerDefaults;
+    struct SelectionAnchor {
+        const void* model = nullptr;
+        int mode = -1;
+        int nameRow = -1;
+        int timelineRow = -1;
+        int timelineCol = -1;
+    } selectionAnchor;
 };
 
 static_assert(sizeof(MMDApp) >= sizeof(MMDAppState),

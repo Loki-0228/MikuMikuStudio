@@ -656,9 +656,6 @@ MmsResult ApplyBoundPoseCommand(MMDApp& app,plugins::SharedHistory& history,
         auto& native=*mdl::Mdl(model);
         if(!native.boneCount||native.boneCount>INT32_MAX||!native.boneTable||
            !native.boneSelection||!native.bonePhysicsState)return MMS_E_NOT_READY;
-        if (!plugins::BoundNativePoseHistory(&app) &&
-            std::none_of(native.boneSelection, native.boneSelection + native.boneCount,
-                [](unsigned char selected) { return selected != 0; })) return MMS_OK;
         const bool paste=command!=495,mirror=command==498;
         if(paste&&app.state.copiedBoneCount<=0)return MMS_OK;
         if(paste&&!app.BoneCopyRecords())return MMS_E_NOT_READY;

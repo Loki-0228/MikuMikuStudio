@@ -122,7 +122,7 @@ struct VpdImportSession::Impl {
         table(mdl::Mdl(model)->boneTable),dirty(mdl::Mdl(model)->bonePhysicsState),selection(mdl::Mdl(model)->boneSelection),count(mdl::Mdl(model)->boneCount),
         physics(mdl::Mdl(model)->physicsMode),pool(mdl::BoneKeyPoolIdentity(mdl::Mdl(model)->boneKeys)),frame(a.CurrentFrame()) {}
     bool Current() const {
-        if(BoundNativePoseHistory(&app)!=&history||!Ready(app)||app.SelectedModelSlot()!=slot||app.ModelSlot(slot)!=model||app.CurrentFrame()!=frame||
+        if(BoneCommandHistory(&app)!=&history||!Ready(app)||app.SelectedModelSlot()!=slot||app.ModelSlot(slot)!=model||app.CurrentFrame()!=frame||
             !SceneObjectPresent(model,identity.id)||SceneObjectIdentity(model).generation!=identity.generation)return false;
         const auto& m=*mdl::Mdl(model);if(m.boneTable!=table||m.boneCount!=count||m.bonePhysicsState!=dirty||m.boneSelection!=selection||m.physicsMode!=physics||mdl::BoneKeyPoolIdentity(m.boneKeys)!=pool)return false;
         std::uint64_t live=0;if(history.Revision(live)!=MMS_OK||live!=revision)return false;
@@ -134,7 +134,7 @@ MmsResult VpdImportSession::Begin(MMDApp& app,SharedHistory& history) noexcept {
     if(impl_)return MMS_E_BUSY;
     return Boundary([&]() -> MmsResult {
         if(const auto result=history.CheckNativeEdit())return result;
-        if(BoundNativePoseHistory(&app)!=&history||!Ready(app)||app.SelectedModelSlot()>=kModelSlotCount||!app.SelectedModel())return MMS_E_NOT_READY;
+        if(BoneCommandHistory(&app)!=&history||!Ready(app)||app.SelectedModelSlot()>=kModelSlotCount||!app.SelectedModel())return MMS_E_NOT_READY;
         const auto& m=*mdl::Mdl(app.SelectedModel());
         if(!m.boneTable||!m.boneCount||!m.bonePhysicsState||!m.boneSelection||!mdl::BoneKeyPoolIdentity(m.boneKeys))return MMS_E_NOT_READY;
         auto next=std::make_unique<Impl>(app,history);if(const auto result=history.Revision(next->revision))return result;
@@ -150,29 +150,34 @@ MmsResult VpdImportSession::Apply(const wchar_t* path,bool& changed,bool resetPh
         if(!source->Current())return MMS_E_STALE;bool different=false;
         for(unsigned i=0;i<targets.size();++i)if(targets[i].touched)different|=targets[i].translation!=source->bones[i].translation||targets[i].rotation!=source->bones[i].rotation||targets[i].scale!=source->bones[i].scale;
         if(!different)return MMS_OK;
-        NativePoseScope scope;if(const auto result=scope.Begin(source->app,source->history,source->slot,"Import VPD pose",SharedHistory::NativeIntent::ExplicitCommit))return result;
+        const bool bound=BoundNativePoseHistory(&source->app)!=nullptr;
+        NativePoseScope scope;if(const auto result=scope.BeginBoneCommand(source->app,source->history,"Import VPD pose",SharedHistory::NativeIntent::ExplicitCommit))return result;
         for(unsigned i=0;i<targets.size();++i)if(targets[i].touched){
             const auto& t=targets[i];std::memcpy(source->table[i].trans,t.translation.data(),12);std::memcpy(source->table[i].rotQuat,t.rotation.data(),16);
             if(!bone_scale::SetPose(source->model,int(i),t.scale)){if(!scope.Cancel())return MMS_E_FAILED;return MMS_E_MEMORY;}source->dirty[i]=1;
         }
         if(const auto result=scope.Commit(changed))return result;
         if(changed){for(unsigned i=0;i<targets.size();++i)if(targets[i].touched)source->selection[i]=1;
-            Boundary([&]() -> MmsResult {PublishBoundPoseEdit(source->app,source->history,resetPhysics);return MMS_OK;});}
+            Boundary([&]() -> MmsResult {
+                if(bound)PublishBoundPoseEdit(source->app,source->history,resetPhysics);
+                else scope.PublishBoneCommand(source->app,source->history,HistoryEffects::All);
+                return MMS_OK;
+            });}
         return MMS_OK;
     });
 }
 MmsResult ImportBoundVpd(MMDApp& app,const wchar_t* path,bool& changed,bool resetPhysics) noexcept {
-    changed=false;auto* history=BoundNativePoseHistory(&app);if(!history)return MMS_E_NOT_READY;
+    changed=false;auto* history=BoneCommandHistory(&app);if(!history)return MMS_E_NOT_READY;
     VpdImportSession session;if(const auto result=session.Begin(app,*history))return result;return session.Apply(path,changed,resetPhysics);
 }
 bool TryLoadBoundVpd(MMDApp* app,const wchar_t* path,bool rememberDirectory) noexcept {
-    if(!app||!BoundNativePoseHistory(app))return false;
+    if(!app||!BoneCommandHistory(app))return false;
     Boundary([&]() -> MmsResult {if(!path||!*path)return MMS_E_ARGUMENT;const auto directory=rememberDirectory?Parent(path):std::wstring{};if(directory.size()>=kPathFieldCapacity)return MMS_E_ARGUMENT;
         bool changed=false;const auto result=ImportBoundVpd(*app,path,changed);if(result==MMS_OK&&changed&&rememberDirectory)wcscpy_s(app->DirPose(),kPathFieldCapacity,directory.c_str());return result;});
     return true;
 }
 bool TryPickBoundVpd(MMDApp* app) noexcept {
-    auto* history=app?BoundNativePoseHistory(app):nullptr;if(!history)return false;if(pickerActive)return true;
+    auto* history=app?BoneCommandHistory(app):nullptr;if(!history)return false;if(pickerActive)return true;
     struct Active {Active(){pickerActive=true;}~Active(){pickerActive=false;}} active;
     Boundary([&]() -> MmsResult {
         VpdImportSession session;if(const auto result=session.Begin(*app,*history))return result;

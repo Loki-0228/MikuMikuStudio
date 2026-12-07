@@ -832,7 +832,7 @@ MmsResult ApplyBoundCameraProjectionField(MMDApp& app, float fov, std::uint8_t p
         if (editPerspective ? app.CameraPerspective() == perspective : app.CameraFov() == fov) return MMS_OK;
         std::shared_ptr<HistoryChange> change = std::make_shared<CameraProjectionChange>(app, fov, perspective, editPerspective);
         if (!bound) {
-            if (const auto result = GuardOrdinaryTimelineChange(app, *history, -1, change)) return result;
+            if (const auto result = GuardOrdinaryTimelineChange(app, *history, -1, change, slider)) return result;
         }
         std::unique_ptr<SharedHistory::NativeTransaction> transaction;
         const auto intent = bound ? SharedHistory::NativeIntent::Adjustment : SharedHistory::NativeIntent::ExplicitCommit;
@@ -891,7 +891,7 @@ MmsResult ApplyBoundShadowField(MMDApp& app, float distance, int mode, bool edit
         if (editMode ? app.SelfShadowMode() == mode : app.ShadowDistance() == distance) return MMS_OK;
         std::shared_ptr<HistoryChange> change = std::make_shared<ShadowPoseChange>(app, distance, mode, editMode);
         if (!bound) {
-            if (const auto result = GuardOrdinaryTimelineChange(app, *history, -1, change)) return result;
+            if (const auto result = GuardOrdinaryTimelineChange(app, *history, -1, change, slider)) return result;
         }
         std::unique_ptr<SharedHistory::NativeTransaction> transaction;
         const auto intent = bound ? SharedHistory::NativeIntent::Adjustment : SharedHistory::NativeIntent::ExplicitCommit;
@@ -1032,7 +1032,7 @@ MmsResult ApplyBoundLightFieldImpl(MMDApp& app, unsigned field, float value, boo
         auto after = before; after[field] = value;
         std::shared_ptr<HistoryChange> change = std::make_shared<LightPoseChange>(app, before, after, 1u << field);
         if (!bound) {
-            if (const auto result = GuardOrdinaryTimelineChange(app, *history, -1, change)) return result;
+            if (const auto result = GuardOrdinaryTimelineChange(app, *history, -1, change, slider)) return result;
         }
         std::unique_ptr<SharedHistory::NativeTransaction> transaction;
         const auto intent = bound ? SharedHistory::NativeIntent::Adjustment : SharedHistory::NativeIntent::ExplicitCommit;

@@ -451,9 +451,12 @@ void FollowOrdinaryChecks() {
         "ordinary 401 redo re-enables camera follow");
     f.app->PlaybackActive() = 1;
     f.Legacy(false, 0);
-    f.app->PlaybackActive() = 0;
+    Check(f.app->state.followCameraEnabled == 0 && history->UndoCount() == 1,
+        "ordinary playback allows disabling camera follow live without pushing a playback history node");
+    f.Legacy(true, 0);
     Check(f.app->state.followCameraEnabled == 1 && history->UndoCount() == 1,
-        "ordinary playback blocks camera follow toggle without fallback");
+        "ordinary playback allows enabling camera follow live without pushing a playback history node");
+    f.app->PlaybackActive() = 0;
 }
 void NativeCameraFollowChecks(){
     std::puts("  camera follow: complete unbound legacy entrance parity");FollowNativeOracleChecks();

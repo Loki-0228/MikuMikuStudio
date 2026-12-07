@@ -681,6 +681,8 @@ struct ScreenHandleVertex {
 // Triangle-list order for one quad {corner0, corner1, corner2, corner3}.
 constexpr int kQuadTriangles[6] = {0, 1, 2, 0, 2, 3};
 
+thread_local BoneAxisOverlayBatch* g_overlayCapture = nullptr;
+
 void DrawBoneScaleHandles(MMDApp* app, IDirect3DDevice9* device,
                           mikumikustudio::mdl::BoneRecord* bone,
                           const float frameMatrix[16]) {
@@ -925,31 +927,42 @@ void DrawBoneScaleHandles(MMDApp* app, IDirect3DDevice9* device,
     DWORD previousDestinationBlend = 0;
     DWORD previousCull = 0;
     DWORD previousZEnable = 0;
-    device->GetRenderState(D3DRS_LIGHTING, &previousLighting);
-    device->GetRenderState(D3DRS_ALPHABLENDENABLE, &previousBlend);
-    device->GetRenderState(D3DRS_SRCBLEND, &previousSourceBlend);
-    device->GetRenderState(D3DRS_DESTBLEND, &previousDestinationBlend);
-    device->GetRenderState(D3DRS_CULLMODE, &previousCull);
-    device->GetRenderState(D3DRS_ZENABLE, &previousZEnable);
-    device->SetRenderState(D3DRS_LIGHTING, FALSE);
-    device->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
-    device->SetRenderState(D3DRS_SRCBLEND, D3DBLEND_SRCALPHA);
-    device->SetRenderState(D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA);
-    device->SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE);
-    device->SetRenderState(D3DRS_ZENABLE, FALSE);
-    device->SetFVF(D3DFVF_XYZRHW | D3DFVF_DIFFUSE);
-    device->SetTexture(0, nullptr);
+    auto* const capture = g_overlayCapture;
+    if (!capture) {
+        device->GetRenderState(D3DRS_LIGHTING, &previousLighting);
+        device->GetRenderState(D3DRS_ALPHABLENDENABLE, &previousBlend);
+        device->GetRenderState(D3DRS_SRCBLEND, &previousSourceBlend);
+        device->GetRenderState(D3DRS_DESTBLEND, &previousDestinationBlend);
+        device->GetRenderState(D3DRS_CULLMODE, &previousCull);
+        device->GetRenderState(D3DRS_ZENABLE, &previousZEnable);
+        device->SetRenderState(D3DRS_LIGHTING, FALSE);
+        device->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
+        device->SetRenderState(D3DRS_SRCBLEND, D3DBLEND_SRCALPHA);
+        device->SetRenderState(D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA);
+        device->SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE);
+        device->SetRenderState(D3DRS_ZENABLE, FALSE);
+        device->SetFVF(D3DFVF_XYZRHW | D3DFVF_DIFFUSE);
+        device->SetTexture(0, nullptr);
+    }
     const int guideOpacity = viewport_corner_settings::GuideOpacity();
     const auto vertex = [guideOpacity](float x, float y, D3DCOLOR color) {
         color = viewport_tool_layout::GuideColor(color, guideOpacity);
         return ScreenHandleVertex{x, y, 0.0f, 1.0f, color};
     };
+    const auto emitVertices = [capture](std::vector<BoneAxisOverlayVertex>& dst,
+                                        const ScreenHandleVertex* src, std::size_t count) {
+        for (std::size_t i = 0; i < count; ++i)
+            dst.push_back({src[i].x, src[i].y, src[i].z, src[i].rhw, src[i].color});
+    };
     const auto drawLine = [&](float x0, float y0, float x1, float y1,
                               D3DCOLOR color) {
         const ScreenHandleVertex line[2] = {vertex(x0, y0, color),
                                             vertex(x1, y1, color)};
-        device->DrawPrimitiveUP(D3DPT_LINELIST, 1, line,
-                                sizeof(ScreenHandleVertex));
+        if (capture)
+            emitVertices(capture->lines, line, 2);
+        else
+            device->DrawPrimitiveUP(D3DPT_LINELIST, 1, line,
+                                    sizeof(ScreenHandleVertex));
     };
     const auto drawSquare = [&](float centerX, float centerY, float half,
                                 float axisX, float axisY, D3DCOLOR color) {
@@ -976,8 +989,11 @@ void DrawBoneScaleHandles(MMDApp* app, IDirect3DDevice9* device,
         for (int i = 0; i < 6; ++i)
             fill[i] = vertex(corners[kQuadTriangles[i]][0],
                              corners[kQuadTriangles[i]][1], color);
-        device->DrawPrimitiveUP(D3DPT_TRIANGLELIST, 2, fill,
-                                sizeof(ScreenHandleVertex));
+        if (capture)
+            emitVertices(capture->triangles, fill, 6);
+        else
+            device->DrawPrimitiveUP(D3DPT_TRIANGLELIST, 2, fill,
+                                    sizeof(ScreenHandleVertex));
         for (int i = 0; i < 4; ++i) {
             const int next = (i + 1) % 4;
             drawLine(corners[i][0], corners[i][1], corners[next][0],
@@ -1010,8 +1026,11 @@ void DrawBoneScaleHandles(MMDApp* app, IDirect3DDevice9* device,
         planeFill[i] = vertex(planeCorners[kQuadTriangles[i]][0],
                               planeCorners[kQuadTriangles[i]][1],
                               lit.plane ? 0x88FFE000u : 0x66FFFFFFu);
-    device->DrawPrimitiveUP(D3DPT_TRIANGLELIST, 2, planeFill,
-                            sizeof(ScreenHandleVertex));
+    if (capture)
+        emitVertices(capture->triangles, planeFill, 6);
+    else
+        device->DrawPrimitiveUP(D3DPT_TRIANGLELIST, 2, planeFill,
+                                sizeof(ScreenHandleVertex));
     for (int i = 0; i < 4; ++i) {
         const int next = (i + 1) % 4;
         drawLine(planeCorners[i][0], planeCorners[i][1],
@@ -1033,12 +1052,14 @@ void DrawBoneScaleHandles(MMDApp* app, IDirect3DDevice9* device,
                    screenDirection[axis][0], screenDirection[axis][1],
                    kScaleAxisColor[axis]);
 
-    device->SetRenderState(D3DRS_LIGHTING, previousLighting);
-    device->SetRenderState(D3DRS_ALPHABLENDENABLE, previousBlend);
-    device->SetRenderState(D3DRS_SRCBLEND, previousSourceBlend);
-    device->SetRenderState(D3DRS_DESTBLEND, previousDestinationBlend);
-    device->SetRenderState(D3DRS_CULLMODE, previousCull);
-    device->SetRenderState(D3DRS_ZENABLE, previousZEnable);
+    if (!capture) {
+        device->SetRenderState(D3DRS_LIGHTING, previousLighting);
+        device->SetRenderState(D3DRS_ALPHABLENDENABLE, previousBlend);
+        device->SetRenderState(D3DRS_SRCBLEND, previousSourceBlend);
+        device->SetRenderState(D3DRS_DESTBLEND, previousDestinationBlend);
+        device->SetRenderState(D3DRS_CULLMODE, previousCull);
+        device->SetRenderState(D3DRS_ZENABLE, previousZEnable);
+    }
     bone_scale::gizmo::Publish(app, geometry);
 }
 
@@ -1324,20 +1345,23 @@ void DrawHudAxisPreview(MMDApp* app, IDirect3DDevice9* device,
     DWORD previousDestinationBlend = 0;
     DWORD previousCull = 0;
     DWORD previousZEnable = 0;
-    device->GetRenderState(D3DRS_LIGHTING, &previousLighting);
-    device->GetRenderState(D3DRS_ALPHABLENDENABLE, &previousBlend);
-    device->GetRenderState(D3DRS_SRCBLEND, &previousSourceBlend);
-    device->GetRenderState(D3DRS_DESTBLEND, &previousDestinationBlend);
-    device->GetRenderState(D3DRS_CULLMODE, &previousCull);
-    device->GetRenderState(D3DRS_ZENABLE, &previousZEnable);
-    device->SetRenderState(D3DRS_LIGHTING, FALSE);
-    device->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
-    device->SetRenderState(D3DRS_SRCBLEND, D3DBLEND_SRCALPHA);
-    device->SetRenderState(D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA);
-    device->SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE);
-    device->SetRenderState(D3DRS_ZENABLE, FALSE);
-    device->SetFVF(D3DFVF_XYZRHW | D3DFVF_DIFFUSE);
-    device->SetTexture(0, nullptr);
+    auto* const capture = g_overlayCapture;
+    if (!capture) {
+        device->GetRenderState(D3DRS_LIGHTING, &previousLighting);
+        device->GetRenderState(D3DRS_ALPHABLENDENABLE, &previousBlend);
+        device->GetRenderState(D3DRS_SRCBLEND, &previousSourceBlend);
+        device->GetRenderState(D3DRS_DESTBLEND, &previousDestinationBlend);
+        device->GetRenderState(D3DRS_CULLMODE, &previousCull);
+        device->GetRenderState(D3DRS_ZENABLE, &previousZEnable);
+        device->SetRenderState(D3DRS_LIGHTING, FALSE);
+        device->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
+        device->SetRenderState(D3DRS_SRCBLEND, D3DBLEND_SRCALPHA);
+        device->SetRenderState(D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA);
+        device->SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE);
+        device->SetRenderState(D3DRS_ZENABLE, FALSE);
+        device->SetFVF(D3DFVF_XYZRHW | D3DFVF_DIFFUSE);
+        device->SetTexture(0, nullptr);
+    }
 
     const D3DCOLOR axisRgb = kScaleAxisColor[axis] & 0x00FFFFFFu;
     const D3DCOLOR axisColor = (secondary ? 0xC0000000u : 0xFF000000u) | axisRgb;
@@ -1352,18 +1376,26 @@ void DrawHudAxisPreview(MMDApp* app, IDirect3DDevice9* device,
         color = viewport_tool_layout::GuideColor(color, guideOpacity);
         return ScreenHandleVertex{x, y, 0.0f, 1.0f, color};
     };
+    const auto flushTriangles = [&](const ScreenHandleVertex* src, std::size_t count) {
+        if (!count) return;
+        if (capture) {
+            for (std::size_t i = 0; i < count; ++i)
+                capture->triangles.push_back({src[i].x, src[i].y, src[i].z, src[i].rhw, src[i].color});
+        } else {
+            device->DrawPrimitiveUP(D3DPT_TRIANGLELIST,
+                static_cast<UINT>(count / 3), src, sizeof(ScreenHandleVertex));
+        }
+    };
     const auto triangle = [&](float x0, float y0, float x1, float y1,
                               float x2, float y2, D3DCOLOR color) {
         const ScreenHandleVertex v[3] = {vertex(x0, y0, color),
                                          vertex(x1, y1, color),
                                          vertex(x2, y2, color)};
         if (directTriangle)
-            device->DrawPrimitiveUP(D3DPT_TRIANGLELIST, 1, v,
-                                    sizeof(ScreenHandleVertex));
+            flushTriangles(v, 3);
         else {
             if (triangleVertices + 3 > triangles.size()) {
-                device->DrawPrimitiveUP(D3DPT_TRIANGLELIST,
-                    static_cast<UINT>(triangleVertices / 3), triangles.data(), sizeof(ScreenHandleVertex));
+                flushTriangles(triangles.data(), triangleVertices);
                 triangleVertices = 0;
             }
             std::copy(v, v + 3, triangles.begin() + triangleVertices);
@@ -1620,20 +1652,20 @@ void DrawHudAxisPreview(MMDApp* app, IDirect3DDevice9* device,
     // The bone origin, so the preview reads as attached to the bone.
     square(originX, originY, 3.0f * pixel, 0xFF000000u);
     if (triangleVertices)
-        device->DrawPrimitiveUP(D3DPT_TRIANGLELIST,
-            static_cast<UINT>(triangleVertices / 3), triangles.data(),
-            sizeof(ScreenHandleVertex));
+        flushTriangles(triangles.data(), triangleVertices);
     // Keep the two origin triangles separate: the production scene observer
     // uses these final draws to verify the bone anchor at every render scale.
     directTriangle = true;
     square(originX, originY, 2.0f * pixel, axisColor);
 
-    device->SetRenderState(D3DRS_LIGHTING, previousLighting);
-    device->SetRenderState(D3DRS_ALPHABLENDENABLE, previousBlend);
-    device->SetRenderState(D3DRS_SRCBLEND, previousSourceBlend);
-    device->SetRenderState(D3DRS_DESTBLEND, previousDestinationBlend);
-    device->SetRenderState(D3DRS_CULLMODE, previousCull);
-    device->SetRenderState(D3DRS_ZENABLE, previousZEnable);
+    if (!capture) {
+        device->SetRenderState(D3DRS_LIGHTING, previousLighting);
+        device->SetRenderState(D3DRS_ALPHABLENDENABLE, previousBlend);
+        device->SetRenderState(D3DRS_SRCBLEND, previousSourceBlend);
+        device->SetRenderState(D3DRS_DESTBLEND, previousDestinationBlend);
+        device->SetRenderState(D3DRS_CULLMODE, previousCull);
+        device->SetRenderState(D3DRS_ZENABLE, previousZEnable);
+    }
 }
 
 }  // namespace
@@ -1825,7 +1857,7 @@ void DrawBoneOperationAxis(MMDApp* app, const float frameMatrix[16],
     Matrix scaleMatrix;
     api.scaling(&scaleMatrix, unitScale, unitScale, unitScale);
     api.multiply(&world, &scaleMatrix, &world);
-    if (device == nullptr)
+    if (device == nullptr || g_overlayCapture != nullptr)
         return;
     device->SetTransform(D3DTS_WORLD,
                          reinterpret_cast<const D3DMATRIX*>(&world));
@@ -1838,6 +1870,19 @@ void DrawBoneOperationAxis(MMDApp* app, const float frameMatrix[16],
     }
     DrawAxisMesh(app->state.axisMeshObject, device);
     if (presentationDevice) device->SetRenderState(D3DRS_LIGHTING, FALSE);
+}
+
+void CollectBoneOperationAxisOverlay(MMDApp* app, const float frameMatrix[16],
+                                     BoneAxisOverlayBatch& out) {
+    out.triangles.clear();
+    out.lines.clear();
+    if (!app || !frameMatrix) return;
+    struct Scope {
+        BoneAxisOverlayBatch* previous;
+        ~Scope() { g_overlayCapture = previous; }
+    } scope{g_overlayCapture};
+    g_overlayCapture = &out;
+    DrawBoneOperationAxis(app, frameMatrix, nullptr);
 }
 
 namespace {

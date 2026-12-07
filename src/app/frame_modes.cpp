@@ -564,6 +564,13 @@ bool PickBoneAtCursor(MMDApp* app, bool additive) {
     const int active = mikumikustudio::mdl::Mdl(model)->selectedBone;
     int firstHit = -1;
     int candidate = -1;
+#if !MMD_ORIGINAL_PROFILE
+    int firstIkHit = -1;
+    bool activeIkHit = false;
+    const auto isIkBone = [](const mdl::BoneRecord& bone) {
+        return bone.type == mdl::BoneType::Ik || (bone.flags & mdl::kBoneFlagIk) != 0;
+    };
+#endif
     bool changed = false;
     for (int i = 0; i < count; ++i) {
         const mdl::BoneRecord& bone = bones[i];
@@ -581,16 +588,36 @@ bool PickBoneAtCursor(MMDApp* app, bool additive) {
                 mikumikustudio::mdl::Mdl(model)->selectedBone = -1;
             changed = true;
         } else {
+#if !MMD_ORIGINAL_PROFILE
+            if (isIkBone(bone)) {
+                if (firstIkHit < 0) firstIkHit = i;
+                if (i == active) activeIkHit = true;
+            }
+#endif
             // MMD 9.32 (0x140031C81): advance past the active bone in
             // model order, then wrap to the first hit if none follows it.
             if (firstHit < 0)
                 firstHit = i;
-            if (i > active) {
+            if (candidate < 0 && i > active) {
                 candidate = i;
+#if MMD_ORIGINAL_PROFILE
                 break;
+#endif
             }
         }
     }
+#if !MMD_ORIGINAL_PROFILE
+    if (!additive) {
+        if (activeIkHit) {
+            candidate = active;
+        } else if (firstIkHit >= 0 && (active < 0 || active >= count ||
+                   !BoneCanBePicked(app, bones[active]) ||
+                   (bones[active].selState - x) * (bones[active].selState - x) +
+                   (bones[active].selState2 - y) * (bones[active].selState2 - y) >= 64)) {
+            candidate = firstIkHit;
+        }
+    }
+#endif
     if (!additive && candidate < 0)
         candidate = firstHit;
     if (!additive && candidate >= 0) {
@@ -626,7 +653,7 @@ void UpdateBoneBoxSelection(MMDApp* app) {
                              app->MouseY());
     const int bottom = std::max(app->BoneBoxStartY(),
                                 app->MouseY());
-    const bool additive = app->ShiftModifierActive();
+    const bool additive = app->ShiftModifierActive() || app->CtrlModifierActive();
     bool changed = false;
     for (int i = 0; i < count; ++i) {
         const mdl::BoneRecord& bone = bones[i];
@@ -930,7 +957,7 @@ void BeginOrEndViewportToolDrag(MMDApp* app, int operation) {
                 // loaded from a project still starts it without Shift.
                 if (panelMode == ViewportEditMode::BoneBox ||
                     (panelMode == ViewportEditMode::Bone &&
-                     app->ShiftModifierActive())) {
+                     (app->ShiftModifierActive() || app->CtrlModifierActive()))) {
                     app->BoneBoxStartX() = x;
                     app->BoneBoxStartY() = y;
                     app->BoneBoxSelectionActive() = 1;

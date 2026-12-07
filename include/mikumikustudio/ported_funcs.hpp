@@ -15,6 +15,7 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <vector>
 
 struct IDirect3DDevice9;
 
@@ -413,8 +414,18 @@ bool EnsureCaptureRenderTarget(MMDApp* app, bool rebindExisting = false);
 void CancelExportAfterCaptureTargetFailure(MMDApp* app);
 void DrawAccessoryDebug(MMDApp*);                 // VA 0x00420F30
 void DrawPhysicsCollisionDebug(PhysicsScene*);    // VA 0x00406950
+struct BoneAxisOverlayVertex {
+    float x, y, z, rhw;
+    std::uint32_t color;
+};
+struct BoneAxisOverlayBatch {
+    std::vector<BoneAxisOverlayVertex> triangles;
+    std::vector<BoneAxisOverlayVertex> lines;
+};
 void DrawBoneOperationAxis(MMDApp*, const float[16],
                            IDirect3DDevice9* presentationDevice = nullptr); // VA 0x0042DB10
+void CollectBoneOperationAxisOverlay(MMDApp*, const float[16],
+                                     BoneAxisOverlayBatch& out);
 void DrawFrameOverlayBatches(MMDApp* app);
 void SetupFrameWorldTransform(MMDApp* app);       // VA 0x0046B185..0x0046BC20
 // Camera attachment/model tracking reference: 0 = default target, 1 = model root,

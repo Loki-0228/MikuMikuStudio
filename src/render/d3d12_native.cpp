@@ -620,9 +620,11 @@ struct Native {
         std::vector<unsigned> indices;
         std::vector<MmsDx12ViewportMaterialV1> materials;
         std::vector<MmsDx12ViewportMaterialStyleV1> styles;
+        std::vector<uint32_t> accessoryState;
         unsigned consecutivePoseChanges = 0;
         bool valid = false;
     } viewportScene;
+    std::vector<uint32_t> aaAccessoryState;
     bool simulatedGeometry = false;
     bool viewportNeedsFrame = false;
     std::vector<unsigned char*> modelIdentity;
@@ -899,6 +901,7 @@ struct Native {
         std::memcpy(value.shadowToNative, shadowToNative.data(), sizeof(value.shadowToNative));
         value.lighting[0] = selfShadow ? 1.f : 0.f;
         value.lighting[2] = app.SelfShadowMode() == 2 ? 1.f : 0.f;
+        value.lighting[3] = app.ShadowFilterEnhanced() ? 1.f : 0.f;
         value.outlineViewport[0] = targetWidth * .5f;
         value.outlineViewport[1] = targetHeight * .5f;
         if (app.antialiasing.outlineHull == antialias::OutlineHull::Silhouette) {
@@ -1732,19 +1735,16 @@ struct Native {
                 auto& accessory = *app.AccessorySlot(slot);
                 auto& cache = mmeObjectModulation[kModelSlotCount + slot];
                 auto* mesh = native_mesh::AccessoryMesh(&accessory);
-                if (!mesh || !accessory.materialCount || !accessory.materials || !accessory.visible || accessory.opacity <= 0 ||
+                if (!mesh || !accessory.materialCount || !accessory.materials || !accessory.visible ||
                     !d3dx::MeshMethod<DWORD(WINAPI*)(void*), 4>(mesh)(mesh)) continue;
                 const auto* materials = static_cast<const D3DMATERIAL9*>(accessory.materials);
                 unsigned first = 0;
-                bool depth = materials[0].Diffuse.a != .98f;
                 if (accessory.materialCount > 1) {
                     const auto& subsets = GetAccessoryMesh(slot, accessory, app.Renderer()->device).subsets;
                     first = accessory.materialCount;
-                    depth = false;
                     for (unsigned i = 0; i < subsets.size(); ++i) {
                         if (subsets[i].empty()) continue;
                         first = std::min(first, i);
-                        depth |= materials[i].Diffuse.a != .98f;
                     }
                     if (first == accessory.materialCount) continue;
                 }
@@ -1754,12 +1754,7 @@ struct Native {
                 auto fixedMaterial = materials[first];
                 fixedMaterial.Diffuse.a *= accessory.opacity;
                 uint32_t mode = shader ? MMS_DX12_GEOMETRY_OBJECT_SS : MMS_DX12_GEOMETRY_OBJECT;
-                if (shader && depth && !accessory.additiveBlend) {
-                    mode = MMS_DX12_GEOMETRY_ZPLOT;
-                    fixedMaterial = mmeDeviceMaterial;
-                    cache.sceneColors = mmeEffectColors;
-                    cache.sceneModulation.retained = mmeShaderModulation;
-                } else if (ground && accessory.shadowEnabled && accessory.order >= split) {
+                if (ground && accessory.shadowEnabled && accessory.order >= split) {
                     mode = MMS_DX12_GEOMETRY_SHADOW;
                     fixedMaterial = ProjectedMaterial(app, true);
                     cache.sceneColors = ComposeMmeFixedColors(fixedMaterial, groundLight, true);
@@ -1804,11 +1799,7 @@ struct Native {
             MaterialMaps maps;
             auto fixedMaterial = mmeDeviceMaterial;
             uint32_t mode = shader ? MMS_DX12_GEOMETRY_OBJECT_SS : MMS_DX12_GEOMETRY_OBJECT;
-            if (shader && depth) {
-                mode = MMS_DX12_GEOMETRY_ZPLOT;
-                cache.sceneColors = mmeEffectColors;
-                cache.sceneModulation = {mmeShaderModulation, 1};
-            } else if (projected) {
+            if (projected) {
                 mode = MMS_DX12_GEOMETRY_SHADOW;
                 fixedMaterial = ProjectedMaterial(app, false);
                 cache.sceneColors = ComposeMmeFixedColors(fixedMaterial, groundLight, false);
@@ -2058,8 +2049,33 @@ struct Native {
             return draw.accessory && int(draw.accessoryOrder) < split;
         });
     }
+    static std::vector<uint32_t> CaptureAccessoryState(MMDApp& app) {
+        std::vector<uint32_t> state;
+        const auto pushFloat = [&](float v) {
+            uint32_t bits = 0;
+            std::memcpy(&bits, &v, sizeof(bits));
+            state.push_back(bits);
+        };
+        for (uint32_t slot = 0; slot < 255; ++slot) {
+            const auto* accessory = app.AccessorySlot(slot);
+            if (!accessory) continue;
+            state.push_back(slot);
+            state.push_back(static_cast<uint32_t>(accessory->order));
+            state.push_back(static_cast<uint32_t>(accessory->parentModel));
+            state.push_back(static_cast<uint32_t>(accessory->parentBone));
+            state.push_back((accessory->visible ? 1u : 0u) |
+                            (accessory->shadowEnabled ? 2u : 0u) |
+                            (accessory->additiveBlend ? 4u : 0u));
+            for (float v : accessory->position) pushFloat(v);
+            for (float v : accessory->rotation) pushFloat(v);
+            pushFloat(accessory->scale);
+            pushFloat(accessory->opacity);
+        }
+        return state;
+    }
+
     uint64_t ViewportSceneRevision(const MmsDx12ViewportFrameV1& frame, int timelineFrame,
-                                  bool sorting, bool playback) {
+                                  bool sorting, bool playback, const std::vector<uint32_t>& accessoryState) {
         auto& state = viewportScene;
         if (playback || simulatedGeometry || !frame.vertices) {
             state.valid = false;
@@ -2081,7 +2097,7 @@ struct Native {
             state.width != frame.width || state.height != frame.height || state.sorting != sorting ||
             state.cameraAndLight != cameraAndLight || state.indices != indices ||
             poseChanged || !sameRecords(state.materials, viewportMaterials) ||
-            !sameRecords(state.styles, viewportMaterialStyles)) {
+            !sameRecords(state.styles, viewportMaterialStyles) || state.accessoryState != accessoryState) {
             state.geometry = geometryRevision;
             state.timelineFrame = timelineFrame;
             state.width = frame.width;
@@ -2092,6 +2108,7 @@ struct Native {
             state.indices = indices;
             state.materials = viewportMaterials;
             state.styles = viewportMaterialStyles;
+            state.accessoryState = accessoryState;
             ++state.revision;
             state.valid = true;
         }
@@ -2399,7 +2416,7 @@ struct Native {
     MmsDx12GeometryUniformsV1 UniformContext(const MMDApp& app) const {
         MmsDx12GeometryUniformsV1 uniforms{};
         std::copy_n(effectClocks.values, 4, uniforms.clocks);
-        std::memcpy(uniforms.lightViewProjection, &app.LightViewProjection(), sizeof(uniforms.lightViewProjection));
+        std::memcpy(uniforms.lightViewProjection, shadowProjection.data(), sizeof(uniforms.lightViewProjection));
         uniforms.submit = GeometryBatch::SubmitUniforms;
         uniforms.uploadTexture = GeometryBatch::UploadTexture;
         return uniforms;
@@ -2724,8 +2741,7 @@ struct Native {
                     result->counts = snapshot.sceneCounts;
                     result->modulation = snapshot.sceneModulation;
                     result->flags |= MMS_DX12_OBJECT_MME_MATERIAL;
-                    const bool captured = snapshot.sceneColorFrame == replay.native.renderSerial &&
-                                          replay.CarrierRecord(accessory, slot) != nullptr;
+                    const bool captured = snapshot.sceneColorFrame == replay.native.renderSerial;
                     if (!captured) {
                         result->modulation = {neutralModulation, 0};
                         result->mmeFlags = 0;
@@ -2782,7 +2798,7 @@ struct Native {
                 const auto& object = replay.scene->objects[slot];
                 const bool accessory = object.kind == MMS_DX12_OBJECT_ACCESSORY;
                 const auto& carrier = replay.native.mmeObjectModulation[(accessory ? kModelSlotCount : 0) + object.slot];
-                if (carrier.sceneColorFrame != replay.native.renderSerial || !replay.CarrierRecord(accessory, object.slot))
+                if (carrier.sceneColorFrame != replay.native.renderSerial)
                     return MMS_E_NOT_FOUND;
                 auto& snapshot = reinterpret_cast<MmsDx12SceneFixedStateV1&>(*result);
                 std::memcpy(snapshot.lightAmbient, &carrier.sceneFixedAmbient, sizeof(snapshot.lightAmbient));
@@ -3436,14 +3452,16 @@ struct Native {
         // Offline accumulation is owned by the viewport pass. Editor TAA
         // would feed earlier output frames back into its finished image.
         if (!video) AaPrepare(app,f);
-        if (!video) PrepareHud(app,f,slot);
+        if (!video) PrepareHud(app,f,slot,world);
+        const auto accessoryState = CaptureAccessoryState(*app);
         const bool outlines = std::any_of(draws.begin(), draws.end(), [](const Draw& draw) { return draw.edge && !draw.carrierOnly; });
         const auto frameDelta=static_cast<long long>(app->CurrentFrame())-aaFrame;
         if(aaSamples&&(aaLastSlot==slot || frameDelta<0 || (frameDelta>8&&!app->PlaybackActive()) ||
             aaIndices!=indices || aaBackground!=(app->state.blackBackgroundEnabled!=0) ||
-            aaWireframe!=(app->WireframeRenderingEnabled()!=0) || aaOutlines!=outlines))aaSamples=0;
+            aaWireframe!=(app->WireframeRenderingEnabled()!=0) || aaOutlines!=outlines ||
+            aaAccessoryState!=accessoryState))aaSamples=0;
         aaFrame=app->CurrentFrame();aaIndices=indices;aaBackground=app->state.blackBackgroundEnabled;aaWireframe=app->WireframeRenderingEnabled();
-        aaOutlines=outlines;
+        aaOutlines=outlines;aaAccessoryState=accessoryState;
         const unsigned pipelineIndex=aaEnabled?4:sampleIndex;
         D3DMATRIX view{},projection{},wv{},wvp{};app->Renderer()->device->GetTransform(D3DTS_VIEW,&view);app->Renderer()->device->GetTransform(D3DTS_PROJECTION,&projection);
         auto& api=d3dx::Get();api.Load();api.multiply(reinterpret_cast<d3dx::D3DXMATRIXF*>(&wv),reinterpret_cast<const d3dx::D3DXMATRIXF*>(world),reinterpret_cast<const d3dx::D3DXMATRIXF*>(&view));
@@ -3477,13 +3495,25 @@ struct Native {
         if (projected) for (unsigned i = 0; i < 3; ++i)
             Descriptor(nullptr, f, ProjectedTextureStart + slot * 3 + i);
         const int shadowMode=selfShadow?app->SelfShadowMode():0;
-        if(lastShadowMode!=shadowMode){aaSamples=0;lastShadowMode=shadowMode;}
+        const bool adaptiveShadow=selfShadow && app->AdaptiveShadowResolution();
+        const bool shadowFilterEnhanced=selfShadow && app->ShadowFilterEnhanced();
+        if(lastShadowMode!=shadowMode || lastAdaptiveShadow!=adaptiveShadow || lastShadowFilterEnhanced!=shadowFilterEnhanced){
+            aaSamples=0;
+            lastShadowMode=shadowMode;
+            lastAdaptiveShadow=adaptiveShadow;
+            lastShadowFilterEnhanced=shadowFilterEnhanced;
+        }
         auto viewportRtv=rtvs->GetCPUDescriptorHandleForHeapStart();viewportRtv.ptr+=slot*rtvStep;
         auto dsv=dsvs->GetCPUDescriptorHandleForHeapStart();dsv.ptr+=slot*Device()->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_DSV);
         const bool alphaVideo = video && (video->mode & (MMS_DX12_VIDEO_EXPORT_ALPHA |
             MMS_DX12_VIDEO_EXPORT_IMAGE_SEQUENCE_ALPHA | MMS_DX12_VIDEO_EXPORT_STILL_ALPHA));
         const float c = alphaVideo || app->state.blackBackgroundEnabled ? 0.f : 1.f;
         const float clear[4]{c, c, c, alphaVideo ? 0.f : 1.f};
+        if (viewportPass) {
+            CaptureSceneCarriers(*app, carriers);
+            CaptureCarrierDrawRecords(*app, shadowGeometry);
+            CaptureMmeLight(*app, f, world, view);
+        }
         if (viewportPass && plugins::HasDx12FramePrepare(video != nullptr)) {
             MmsDx12ViewportFrameV1 prepare{};
             DescribeViewportSnapshot(prepare, *app, f, slot, world, view, projection, wvp, sampleInfo);
@@ -3505,11 +3535,6 @@ struct Native {
                 SceneTargetSelection::ReadCarrierTextureModulations, SceneTargetSelection::ReadDrawMaterialCounts,
                 nullptr, f.depth->GetDesc().SampleDesc, SceneTargetSelection::ReadDepthTransfer, &app->samplerDefaults};
             pluginUsed |= plugins::PrepareDx12ViewportFrame(prepare, effectClocks, &targets, sampleInfo) == MMS_OK;
-        }
-        if (viewportPass) {
-            CaptureSceneCarriers(*app, carriers);
-            CaptureCarrierDrawRecords(*app, shadowGeometry);
-            CaptureMmeLight(*app, f, world, view);
         }
         PrepareShadow(*app, f, slot, ticket, shadowGeometry,
             world, view, projection, wvp, wv);
@@ -3885,7 +3910,7 @@ struct Native {
             std::memcpy(frame.unjitteredWorldViewProjection, &motionWvp, sizeof(motionWvp));
             if (!sampleInfo) {
                 frame.sceneRevision = ViewportSceneRevision(frame, app->CurrentFrame(), sorting,
-                                                            app->PlaybackActive() || captureEnabled);
+                                                            app->PlaybackActive() || captureEnabled, accessoryState);
             }
             uint32_t requestNextFrame = 0;
             frame.requestNextFrame = &requestNextFrame;

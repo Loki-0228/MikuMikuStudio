@@ -95,7 +95,7 @@ MmsResult ReserveOrdinaryPluginHistory(MMDApp&, SharedHistory&, std::shared_ptr<
     std::unique_ptr<EditPublication>&) noexcept;
 // modelSlot == -1 selects the camera/accessory timeline.
 MmsResult GuardOrdinaryTimelineChange(MMDApp&, SharedHistory&, int modelSlot,
-    std::shared_ptr<HistoryChange>&) noexcept;
+    std::shared_ptr<HistoryChange>&, void* allowedCapture = nullptr) noexcept;
 void DiscardOrdinaryTimelineRedo(MMDApp&, int modelSlot) noexcept;
 void RefreshBoundPoseReadout(MMDApp&) noexcept;
 bool SetHistoryButtons(MMDApp&, const SharedHistory&) noexcept;

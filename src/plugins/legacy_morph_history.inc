@@ -34,17 +34,21 @@ struct MorphChange final : HistoryChange, std::enable_shared_from_this<MorphChan
     const DWORD thread = GetCurrentThreadId();
     const uint64_t scene, revision, binding, journalRevision;
     const int frame;
+    const bool ordinary;
     std::vector<Model> models;
     std::weak_ptr<LegacySceneMemoryView> view;
     std::weak_ptr<const LegacySceneMemoryEdits> edits;
     uint64_t serial = 1;
     bool published = false, applied = false;
     MorphChange(MMDApp& a, SharedHistory& h, uint64_t journal,
-        const std::shared_ptr<LegacySceneMemoryView>& v, const std::shared_ptr<const LegacySceneMemoryEdits>& e)
+        const std::shared_ptr<LegacySceneMemoryView>& v, const std::shared_ptr<const LegacySceneMemoryEdits>& e,
+        bool normal = false)
         : app(a), history(h), scene(a.SceneGeneration()), revision(a.SceneRevision()), binding(BoundNativePoseGeneration(&a)),
-          journalRevision(journal), frame(a.CurrentFrame()), view(v), edits(e) {}
+          journalRevision(journal), frame(a.CurrentFrame()), ordinary(normal), view(v), edits(e) {}
     bool Structure() const noexcept {
-        if (thread != GetCurrentThreadId() || BoundNativePoseHistory(&app) != &history || app.SceneGeneration() != scene) return false;
+        if (thread != GetCurrentThreadId() ||
+            (ordinary ? NativeHistory(&app) : BoundNativePoseHistory(&app)) != &history ||
+            app.SceneGeneration() != scene) return false;
         for (const auto& m : models) if (!m.Current(app)) return false;
         return true;
     }
@@ -123,7 +127,7 @@ struct MorphChange final : HistoryChange, std::enable_shared_from_this<MorphChan
 };
 MmsResult PlanMorphBlocks(MMDApp& app, SharedHistory& history,
         const std::shared_ptr<LegacySceneMemoryView>& view, const std::shared_ptr<const LegacySceneMemoryEdits>& edits,
-        std::shared_ptr<HistoryChange>& out) {
+        std::shared_ptr<HistoryChange>& out, bool ordinary = false) {
     std::shared_ptr<MorphChange> change;
     for (const auto& block : edits->Blocks()) {
         if (!block.storageType || *block.storageType != typeid(mdl::MorphRecord)) continue;
@@ -144,7 +148,7 @@ MmsResult PlanMorphBlocks(MMDApp& app, SharedHistory& history,
         if (!view->MorphSourceCurrent(slot, m, mdl::MorphKeyPoolIdentity(m.morphKeys))) return MMS_E_STALE;
         if (!change) {
             uint64_t revision = 0; if (auto result = history.Revision(revision)) return result;
-            change = std::make_shared<MorphChange>(app, history, revision, view, edits);
+            change = std::make_shared<MorphChange>(app, history, revision, view, edits, ordinary);
         }
         change->models.emplace_back(app, slot);
         auto& target = change->models.back();

@@ -8,7 +8,7 @@ inline constexpr NativeHistoryAction kLegacyLightingHistoryLabel{"Legacy plugin 
 inline constexpr NativeHistoryAction kLegacyCameraHistoryLabel{"Legacy plugin camera pose", HistoryKind::Global};
 inline constexpr NativeHistoryAction kLegacyBoneHistoryLabel{"Legacy plugin bone pose", HistoryKind::Model};
 enum class LegacyCameraModeEdit { Light, Pose, Keys };
-bool OrdinaryPluginSceneEditReady(MMDApp&, bool replay = false) noexcept;
+bool OrdinaryPluginSceneEditReady(MMDApp&, bool replay = false, void* allowedCapture = nullptr) noexcept;
 MmsResult PlanLegacyOrdinaryCameraModeEdit(MMDApp&, SharedHistory&,
     const std::shared_ptr<LegacySceneMemoryView>&,
     const std::shared_ptr<const LegacySceneMemoryEdits>&,

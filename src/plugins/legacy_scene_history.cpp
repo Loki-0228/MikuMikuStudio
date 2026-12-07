@@ -54,11 +54,13 @@ void Write(MMDApp& app, const Values& value, unsigned mask) noexcept {
     }
     if (mask & 64) app.CameraDistance() = value[6];
 }
-bool Ready(MMDApp& app, bool replay) noexcept {
+bool Ready(MMDApp& app, bool replay, void* allowedCapture = nullptr) noexcept {
     const bool authorized = replay && NativeObjectPublicationAuthorized(&app);
+    const auto capture = GetCapture();
+    const bool ownCapture = !replay && allowedCapture && capture == static_cast<HWND>(allowedCapture);
     return !app.sceneRecoveryPending && (!app.SceneMutationInProgress() || authorized) &&
         (!bake::UiLocked() || authorized) && (!NativeObjectOperationActive(&app) || authorized) &&
-        !NativeObjectUiPending(&app) && !SceneSaveBlocksEdits() && !GetCapture() &&
+        !NativeObjectUiPending(&app) && !SceneSaveBlocksEdits() && (!capture || ownCapture) &&
         !app.PlaybackActive() && !app.FrameStepPlayback() && !app.state.recordPlaybackStartPending &&
         !app.FrameRangeDialog() && !app.state.frameCopyDialog && !app.RecordingWindow() &&
         !app.GravitySettingDialog() && !app.GroundShadowColorDialog() && !app.AccessoryOrderArray() &&
@@ -557,8 +559,8 @@ MmsResult PlanBoneBlocks(MMDApp& app, SharedHistory& history,
             if (ordinary) return MMS_E_UNSUPPORTED;
             continue;
         }
-        if (ordinary && (!block.storageType || *block.storageType != typeid(mdl::BoneRecord))) return MMS_E_UNSUPPORTED;
         if (block.storageType && *block.storageType == typeid(mdl::MorphRecord)) continue;
+        if (ordinary && (!block.storageType || *block.storageType != typeid(mdl::BoneRecord))) return MMS_E_UNSUPPORTED;
         if (!block.changedPointers.empty()) return MMS_E_UNSUPPORTED;
         unsigned found = kModelSlotCount; bool dirty = false;
         for (unsigned slot = 0; slot < kModelSlotCount; ++slot) if (const auto* m = mdl::Mdl(app.ModelSlot(slot))) {
@@ -890,7 +892,9 @@ MmsResult PlanOrdinaryCameraKeys(MMDApp& app, SharedHistory& history,
     return MMS_OK;
 }
 }
-bool OrdinaryPluginSceneEditReady(MMDApp& app, bool replay) noexcept { return Ready(app, replay); }
+bool OrdinaryPluginSceneEditReady(MMDApp& app, bool replay, void* allowedCapture) noexcept {
+    return Ready(app, replay, allowedCapture);
+}
 MmsResult PlanLegacyOrdinaryBoneEdit(MMDApp& app, SharedHistory& history,
         const std::shared_ptr<LegacySceneMemoryView>& view,
         const std::shared_ptr<const LegacySceneMemoryEdits>& edits, std::shared_ptr<HistoryChange>& out) noexcept {
@@ -899,7 +903,16 @@ MmsResult PlanLegacyOrdinaryBoneEdit(MMDApp& app, SharedHistory& history,
         if (app.CameraMode() || !edits->Meshes().empty()) return MMS_E_UNSUPPORTED;
         if (std::any_of(edits->Blocks().begin(), edits->Blocks().end(), IsBoneKeyBlock))
             return PlanOrdinaryBoneKeys(app, history, view, edits, out);
-        return PlanBoneBlocks(app, history, view, edits, out, true);
+        auto all = std::make_shared<SceneChange>();
+        std::shared_ptr<HistoryChange> bones;
+        if (auto result = PlanBoneBlocks(app, history, view, edits, bones, true)) return result;
+        if (bones) all->children.push_back(std::move(bones));
+        std::shared_ptr<HistoryChange> morphs;
+        if (auto result = PlanMorphBlocks(app, history, view, edits, morphs, true)) return result;
+        if (morphs) all->children.push_back(std::move(morphs));
+        if (all->children.size() == 1) out = all->children.front();
+        else if (!all->children.empty()) out = std::move(all);
+        return MMS_OK;
     });
 }
 MmsResult PlanLegacySceneCameraEdit(MMDApp& app, SharedHistory& history,

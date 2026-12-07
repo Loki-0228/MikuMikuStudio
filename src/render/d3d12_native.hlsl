@@ -5,6 +5,8 @@ Texture2D sphereMap : register(t2);
 Texture2D toonMap : register(t3);
 Texture2D<float> shadowMap : register(t5);
 StructuredBuffer<uint> shadowBounds : register(t6);
+Texture2D<float> shadowFilterSrc : register(t7);
+RWTexture2D<float> shadowFilterDst : register(u1);
 SamplerState linearWrap : register(s0);
 SamplerState linearClamp : register(s1);
 cbuffer Draw : register(b0) {
@@ -49,6 +51,12 @@ cbuffer ShadowPass : register(b1) {
     row_major float4x4 boundsProjection;
     uint boundsVertexCount;float3 boundsPadding;
 };
+cbuffer ShadowFilterPass : register(b2) {
+    uint2 shadowFilterSize;
+    int2 shadowFilterAxis;
+    float shadowFilterSide;
+    float3 shadowFilterPad;
+};
 RWStructuredBuffer<uint> boundsOutput : register(u0);
 [numthreads(128,1,1)]
 void shadowBoundsCS(uint id:SV_DispatchThreadID) {
@@ -60,21 +68,51 @@ void shadowBoundsCS(uint id:SV_DispatchThreadID) {
         InterlockedMax(boundsOutput[axis+3],orderedFloat(p[axis]));
     }
 }
+[numthreads(8,8,1)]
+void shadowPrefilterCS(uint3 id:SV_DispatchThreadID) {
+    if(id.x>=shadowFilterSize.x || id.y>=shadowFilterSize.y)return;
+    int2 p=int2(id.xy);
+    int2 hi=int2(shadowFilterSize)-1;
+    int2 a=clamp(p-shadowFilterAxis,int2(0,0),hi);
+    int2 b=clamp(p+shadowFilterAxis,int2(0,0),hi);
+    float v=shadowFilterSide*(shadowFilterSrc.Load(int3(a,0))+shadowFilterSrc.Load(int3(b,0)))+
+            (1.0-2.0*shadowFilterSide)*shadowFilterSrc.Load(int3(p,0));
+    shadowFilterDst[p]=v;
+}
 float4 shadowVS(uint id:SV_VertexID):SV_Position {
     return float4(fittedShadow(mul(float4(vertices[id].position,1),boundsProjection).xyz),1);
 }
 float shadowVisibility(float3 base) {
     float3 p=fittedShadow(base);
     bool outside=any(abs(p.xy)>1) || p.z<0 || p.z>1;
-    float depth=shadowMap.SampleLevel(linearClamp,p.xy*float2(.5,-.5)+.5,0);
+    if(outside) return 1;
+    float2 uv=p.xy*float2(.5,-.5)+.5;
     float3 centre=0,extent=1;shadowBox(centre,extent);
-    float baseDepth=(depth-.5)*2*extent.z+centre.z;
     // Use the same depth ramp as the DX9 built-in effect, after undoing the fit.
     float4 receiver=mul(float4(base,1),shadowToNative);
-    float4 caster=mul(float4(base.xy,baseDepth,1),shadowToNative);
-    float difference=max(receiver.z/receiver.w-caster.z/caster.w,0);
+    float receiverDepth=receiver.z/receiver.w;
     float strength=lighting.z!=0?8000*(1-receiver.y/receiver.w)*.5:1500;
-    return outside?1:1-saturate(difference*strength-.3);
+    if(lighting.w==0) {
+        float depth=shadowMap.SampleLevel(linearClamp,uv,0);
+        float baseDepth=(depth-.5)*2*extent.z+centre.z;
+        float4 caster=mul(float4(base.xy,baseDepth,1),shadowToNative);
+        float difference=max(receiverDepth-caster.z/caster.w,0);
+        return 1-saturate(difference*strength-.3);
+    }
+    uint mapW=1,mapH=1;
+    shadowMap.GetDimensions(mapW,mapH);
+    float2 texel=1.0/float2(max(mapW,1u),max(mapH,1u));
+    float sum=0;
+    [unroll] for(int y=-1;y<=1;++y) {
+        [unroll] for(int x=-1;x<=1;++x) {
+            float depth=shadowMap.SampleLevel(linearClamp,uv+float2(x,y)*texel,0);
+            float baseDepth=(depth-.5)*2*extent.z+centre.z;
+            float4 caster=mul(float4(base.xy,baseDepth,1),shadowToNative);
+            float difference=max(receiverDepth-caster.z/caster.w,0);
+            sum+=1-saturate(difference*strength-.3);
+        }
+    }
+    return sum/9.0;
 }
 MmsDx12GeometryVaryings vs(uint index:SV_VertexID) {
     return MmsDx12ProjectGeometryVertex(vertices[index], previousVertices[index], worldViewProjection, worldView,

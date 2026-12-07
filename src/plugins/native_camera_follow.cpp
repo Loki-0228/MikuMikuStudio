@@ -263,6 +263,9 @@ MmsResult PlanCameraFollow(MMDApp& app,bool enabled,std::shared_ptr<HistoryChang
 bool TrySetBoundCameraFollow(MMDApp* app,bool enabled) noexcept{
     if(!app)return false;
     auto* bound=BoundNativePoseHistory(app);
+    // In ordinary mode, allow live camera-follow toggling during playback
+    // (matching MMD/MDS) without recording a history step mid-playback.
+    if(!bound&&app->PlaybackActive()!=0)return false;
     auto* history=bound ? bound : NativeHistory(app);
     if(!history)return false;
     bool changed=false;

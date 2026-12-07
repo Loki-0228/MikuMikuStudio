@@ -255,6 +255,7 @@ std::vector<std::uint32_t> TrackOccurrences(const Target* targets, std::uint32_t
 }
 struct FrameClipboardSource {
     const unsigned char* model = nullptr;
+    std::wstring sourceModelName;
     const mdl::BoneRecord* bones = nullptr;
     const mdl::MorphRecord* morphs = nullptr;
     std::uint32_t boneCount = 0, morphCount = 0;
@@ -263,6 +264,22 @@ struct FrameClipboardSource {
     std::vector<CopiedTrack> boneTracks, morphTracks;
 };
 std::unordered_map<const MMDApp*, FrameClipboardSource> frameClipboardSources;
+
+std::wstring DecodeClipboardName(const char* text, std::size_t maxLen) {
+    if (!text || !maxLen) return {};
+    const int len = static_cast<int>(strnlen_s(text, maxLen));
+    if (len <= 0) return {};
+    int wideLen = MultiByteToWideChar(932, 0, text, len, nullptr, 0);
+    UINT cp = 932;
+    if (wideLen <= 0) {
+        cp = CP_ACP;
+        wideLen = MultiByteToWideChar(cp, 0, text, len, nullptr, 0);
+    }
+    if (wideLen <= 0) return {};
+    std::wstring out(static_cast<std::size_t>(wideLen), L'\0');
+    MultiByteToWideChar(cp, 0, text, len, out.data(), wideLen);
+    return out;
+}
 
 template<class Record, class Target>
 int CopiedTarget(const Record* records, std::uint32_t count,
@@ -316,6 +333,60 @@ int MorphTarget(const MMDApp* app, const unsigned char* model, std::size_t index
     return CopiedTarget(state->MorphClipboard(), state->ClipboardCounts().morphs,
         source.morphClipboard, source.morphTracks, target.morphs, target.morphCount, index,
         source.model == model);
+}
+
+std::wstring SourceModelName(const MMDApp* app) {
+    const auto found = frameClipboardSources.find(app);
+    if (!app || found == frameClipboardSources.end()) return {};
+    return found->second.sourceModelName;
+}
+
+bool ConfirmMissingTracks(MMDApp* app, void* hwnd,
+                          const std::vector<std::string>& missingBones,
+                          const std::vector<std::string>& missingMorphs) {
+    if (missingBones.empty() && missingMorphs.empty()) return true;
+    if (!hwnd) return true;
+    const std::size_t total = missingBones.size() + missingMorphs.size();
+    const std::wstring modelName = SourceModelName(app);
+    std::wstring list;
+    constexpr std::size_t kMaxListed = 10;
+    std::size_t shown = 0;
+    const auto appendItems = [&](const std::vector<std::string>& items) {
+        for (const auto& name : items) {
+            if (shown >= kMaxListed) break;
+            if (!list.empty()) list += L", ";
+            std::wstring decoded = DecodeClipboardName(name.c_str(), name.size());
+            list += decoded.empty() ? L"?" : decoded;
+            ++shown;
+        }
+    };
+    appendItems(missingBones);
+    appendItems(missingMorphs);
+    const int lang = app && app->EnglishUI() <= 2 ? app->EnglishUI() : 1;
+    if (total > shown) {
+        if (lang == 2) list += L" 等";
+        else if (lang == 0) list += L" ほか";
+        else list += L", ...";
+    }
+    std::wstring message;
+    if (lang == 2) {
+        if (!modelName.empty())
+            message += L"这些关键帧是从「" + modelName + L"」复制的。\n";
+        message += L"当前模型缺失以下骨骼/表情（共 " + std::to_wstring(total) + L" 项）：\n" + list +
+                   L"\n\n是否跳过缺失项并继续粘贴？";
+    } else if (lang == 0) {
+        if (!modelName.empty())
+            message += L"このフレームは「" + modelName + L"」からコピーされました。\n";
+        message += L"現在のモデルには以下のボーン/モーフがありません（計 " + std::to_wstring(total) + L" 件）：\n" + list +
+                   L"\n\n不足分をスキップして貼り付けますか？";
+    } else {
+        if (!modelName.empty())
+            message += L"These keyframes were copied from \"" + modelName + L"\".\n";
+        message += L"The current model is missing the following bones/morphs (" + std::to_wstring(total) + L" total):\n" + list +
+                   L"\n\nSkip missing tracks and paste the remaining keyframes?";
+    }
+    return MessageBoxW(static_cast<HWND>(hwnd), message.c_str(), L"MMS",
+                       MB_OKCANCEL | MB_ICONWARNING) == IDOK;
 }
 
 void Reset(const MMDApp* app) { frameClipboardSources.erase(app); }
@@ -1791,6 +1862,9 @@ static bool Cmd400_FrameCopy(MMDApp* app, HWND hwnd, std::uint32_t& minFrame, st
         FrameClipboardSource copied;
         copied.model = ActiveModel(app);
         const auto& sourceModel = *mdl::Mdl(copied.model);
+        copied.sourceModelName = DecodeClipboardName(sourceModel.name, sizeof(sourceModel.name));
+        if (copied.sourceModelName.empty())
+            copied.sourceModelName = DecodeClipboardName(sourceModel.nameEn, sizeof(sourceModel.nameEn));
         copied.bones = sourceModel.boneTable;
         copied.morphs = sourceModel.morphs;
         copied.boneCount = sourceModel.boneCount;
@@ -2222,7 +2296,9 @@ static bool Cmd400_FrameCopy(MMDApp* app, HWND hwnd, std::uint32_t& minFrame, st
 // RefreshLightPanel, RefreshSelfShadowPanel, ApplyGravityTrack, ApplyAccessoryTrack per slot, SyncAccessoryEditPanel).
 // ------------------------------------------------------------------
 // Reserve the whole paste before marks, undo records or keys are changed.
-static bool PrepareFramePaste(MMDApp* app, bool& missingTrack) {
+static bool PrepareFramePaste(MMDApp* app,
+                              std::vector<std::string>* missingBones,
+                              std::vector<std::string>* missingMorphs) {
     const auto& n=app->ClipboardCounts();
     const auto frames=[&](const auto* records,std::uint32_t count) {
         if(count&&!records)return false;
@@ -2244,15 +2320,18 @@ static bool PrepareFramePaste(MMDApp* app, bool& missingTrack) {
             // Models commonly contain duplicate names on unrelated helper tracks.
             const auto unambiguous=[&](const auto* records,std::uint32_t count,
                                       const auto* targets,std::uint32_t targetCount,
-                                      const auto resolve) {
+                                      const auto resolve,
+                                      std::vector<std::string>* missingOut) {
                 if(!count)return true;
                 if(!targets && targetCount)return false;
-                std::set<std::string> wanted,matched;
+                std::set<std::string> wanted,matched,seenMissing;
                 for(std::uint32_t i=0;i<count;++i) {
                     const auto target=resolve(app,raw,i);
                     if (target == frame_clipboard::kMissingTarget) {
-                        missingTrack = true;
-                        return false;
+                        std::string name(records[i].name, strnlen_s(records[i].name, sizeof records[i].name));
+                        if (missingOut && seenMissing.emplace(name).second)
+                            missingOut->push_back(std::move(name));
+                        continue;
                     }
                     if(target<0)wanted.emplace(records[i].name,strnlen_s(records[i].name,sizeof records[i].name));
                 }
@@ -2262,8 +2341,8 @@ static bool PrepareFramePaste(MMDApp* app, bool& missingTrack) {
                 }
                 return true;
             };
-            if(!unambiguous(app->BoneClipboard(),n.bones,m.boneTable,m.boneCount,frame_clipboard::BoneTarget) ||
-               !unambiguous(app->MorphClipboard(),n.morphs,m.morphs,m.morphCount,frame_clipboard::MorphTarget))return false;
+            if(!unambiguous(app->BoneClipboard(),n.bones,m.boneTable,m.boneCount,frame_clipboard::BoneTarget,missingBones) ||
+               !unambiguous(app->MorphClipboard(),n.morphs,m.morphs,m.morphCount,frame_clipboard::MorphTarget,missingMorphs))return false;
             return mdl::BoneKeyPoolEnsure(m,needed(m.boneKeys,mdl::BoneKeyCapacity(m),m.boneCount,n.bones)) &&
                 mdl::MorphKeyPoolEnsure(m,needed(m.morphKeys,mdl::MorphKeyCapacity(m),m.morphCount,n.morphs)) &&
                 mdl::DisplayKeyPoolEnsure(m,needed(m.displayKeys,mdl::KeyPoolCapacity(m.displayKeys),1,n.displays));
@@ -2285,28 +2364,21 @@ static bool PrepareFramePaste(MMDApp* app, bool& missingTrack) {
     } catch(const std::exception&) {return false;}
 }
 bool PrepareFramePaste(MMDApp* app) {
-    bool missingTrack = false;
-    return PrepareFramePaste(app, missingTrack);
+    return PrepareFramePaste(app, nullptr, nullptr);
 }
 static void Cmd400_FramePaste(MMDApp* app, HWND hwnd) {
-    bool missingTrack = false;
-    const auto reportMissingTrack = [&] {
-        if (hwnd) ShowUiMessage(app, hwnd, UiMessage::MissingFramePasteTrack, MB_OK | MB_ICONWARNING);
-    };
 #if !MMD_ORIGINAL_PROFILE
-    if (plugins::TryPasteBoundKeys(app, hwnd, false, &missingTrack)) {
-        if (missingTrack) reportMissingTrack();
+    if (plugins::TryPasteBoundKeys(app, hwnd, false, nullptr)) {
         return;
     }
 #endif
-    if(!PrepareFramePaste(app, missingTrack)){
-        if (missingTrack) {
-            reportMissingTrack();
-            return;
-        }
+    std::vector<std::string> missingBones, missingMorphs;
+    if(!PrepareFramePaste(app, &missingBones, &missingMorphs)){
         const wchar_t* messages[]={L"メモリ、フレーム範囲または名前の重複により貼り付けできません。元のキーは保持されています。",L"Paste cannot proceed because of storage, frame range or ambiguous names. Existing keys were preserved.",L"存储空间、帧号范围或名称冲突导致无法粘贴，原关键帧已保留。"};
         MessageBoxW(hwnd,messages[app->EnglishUI()<=2?app->EnglishUI():1],L"MMS",MB_OK|MB_ICONWARNING);return;
     }
+    if (!frame_clipboard::ConfirmMissingTracks(app, hwnd, missingBones, missingMorphs))
+        return;
     if (app->state.optflag[0] == 0) {
         const auto& clipboardCounts = app->ClipboardCounts();
         const std::uint32_t boneSel = clipboardCounts.bones;
@@ -2357,6 +2429,10 @@ static void Cmd400_FramePaste(MMDApp* app, HWND hwnd) {
                 bone_scale::ClipboardCurve(app, i, false));
                 BoneClipboardRecord rec = src[i];
                 const int target = frame_clipboard::BoneTarget(app, model, i);
+                if (target == frame_clipboard::kMissingTarget) {
+                    ++i;
+                    continue;
+                }
                 const bool registered = target >= 0
                     ? RegisterBoneKeyAtIndex(model, reinterpret_cast<unsigned char*>(&rec), frame, target)
                     : RegisterBoneKey(model, reinterpret_cast<unsigned char*>(&rec), frame, 0);
@@ -2376,6 +2452,10 @@ static void Cmd400_FramePaste(MMDApp* app, HWND hwnd) {
             do {
                 const MorphClipboardRecord rec = src[i];
                 const int target = frame_clipboard::MorphTarget(app, model, i);
+                if (target == frame_clipboard::kMissingTarget) {
+                    ++i;
+                    continue;
+                }
                 const bool registered = target >= 0
                     ? RegisterMorphKeyAtIndex(model, target, std::uint32_t(frame) + rec.frame, rec.value)
                     : RegisterMorphKeyFromRecord(model, reinterpret_cast<const unsigned char*>(&rec), frame);

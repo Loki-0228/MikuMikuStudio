@@ -73,7 +73,9 @@
 #include "mikumikustudio/globals.hpp"
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/panel_controls.hpp"
+#include "mikumikustudio/ported_funcs.hpp"
 #include "mikumikustudio/runtime_log.hpp"
+#include "mikumikustudio/update_coordinator.hpp"
 #include "mikumikustudio/vpd_scale_io.hpp"
 #include "mikumikustudio/original_file_encoding.hpp"
 #include "mikumikustudio/original_import.hpp"
@@ -338,6 +340,7 @@ void LoadVpdFile(const wchar_t* path) {
         if (brace == nullptr) continue;                 // original reads on
         sprintf_s(name, 0x100, "%s", brace + 1);
         if (char* nl = strchr(name, 10)) *nl = 0;  // 0x507670 strchr
+        if (char* cr = strchr(name, 13)) *cr = 0;
 
         std::fscanf(fp, kTransScan, &trans[0], &trans[1], &trans[2]);
         std::fgets(tail, 0x100, fp);                    // comment tail
@@ -524,6 +527,13 @@ void LoadVpdFile(const wchar_t* path) {
         bone_scale::SetPose(model, i, scales[i]);
 #endif
         selBits[i] = regBits[i] = 1;
+    }
+    if (hwnd) {
+        if (app->Renderer() && app->PanelDC()) {
+            PostLanguageSweep(app);
+            PostLanguageSweep2(app);
+        }
+        updates::RequestViewport(app);
     }
 }
 

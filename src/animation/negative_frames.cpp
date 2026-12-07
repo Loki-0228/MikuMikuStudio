@@ -1548,7 +1548,7 @@ std::vector<Key> NativeClipboard(MMDApp* app) {
         for(unsigned i=0;app->BoneClipboard() && i<counts.bones;++i) {
             const auto& source=app->BoneClipboard()[i];if(source.frame>unsigned(frame_limits::maximum))continue;
             int target=frame_clipboard::BoneTarget(app,model,i);
-            if(target==frame_clipboard::kMissingTarget)return {};
+            if(target==frame_clipboard::kMissingTarget)continue;
             if(target<0) {
                 for(unsigned candidate=0;candidate<record.boneCount;++candidate)
                     if(!std::strncmp(record.boneTable[candidate].name,source.name,20)){
@@ -1566,7 +1566,7 @@ std::vector<Key> NativeClipboard(MMDApp* app) {
         for(unsigned i=0;app->MorphClipboard() && i<counts.morphs;++i) {
             const auto& source=app->MorphClipboard()[i];if(source.frame>unsigned(frame_limits::maximum))continue;
             int target=frame_clipboard::MorphTarget(app,model,i);
-            if(target==frame_clipboard::kMissingTarget)return {};
+            if(target==frame_clipboard::kMissingTarget)continue;
             if(target<0) {
                 for(unsigned candidate=0;candidate<record.morphCount;++candidate)
                     if(!std::strncmp(record.morphs[candidate].name,source.name,20)){
