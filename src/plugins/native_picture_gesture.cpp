@@ -61,12 +61,15 @@ struct Change final : HistoryChange, std::enable_shared_from_this<Change> {
     std::uint64_t generation = 1;
     unsigned mask = 0;
     bool initial = true, applied = false;
+    const bool ordinary;
     Change(MMDApp& a, SharedHistory& h, HWND window, std::uint64_t i, std::uint64_t id,
-        std::uint64_t ticket, Values value) noexcept : app(a), history(&h), instance(i),
-        scene(a.SceneGeneration()), binding(BoundNativePoseGeneration(&a)), assetId(id), initialTicket(ticket),
-        initialTexture(a.PictureBackgroundTexture()), owner(window), before(value), after(value) {}
+        std::uint64_t ticket, Values value, bool ord) noexcept : app(a), history(&h), instance(i),
+        scene(a.SceneGeneration()), binding(ord ? 0 : BoundNativePoseGeneration(&a)), assetId(id), initialTicket(ticket),
+        initialTexture(a.PictureBackgroundTexture()), owner(window), before(value), after(value), ordinary(ord) {}
     bool Structure() const noexcept {
-        return identity::IsOwner(&app, instance) && app.SceneGeneration() == scene && BoundNativePoseHistory(&app) == history;
+        const bool sameHistory = ordinary ? (!BoundNativePoseHistory(&app) && NativeHistory(&app) == history)
+                                          : (BoundNativePoseHistory(&app) == history);
+        return identity::IsOwner(&app, instance) && app.SceneGeneration() == scene && sameHistory;
     }
     bool Read(std::uint64_t& ticket, Values& value) const noexcept {
         if (!Structure()) return false;
@@ -81,7 +84,7 @@ struct Change final : HistoryChange, std::enable_shared_from_this<Change> {
         ticket = current; value = Value(observed); return true;
     }
     bool InitialDomain() const noexcept {
-        return Structure() && BoundNativePoseGeneration(&app) == binding &&
+        return Structure() && (ordinary || BoundNativePoseGeneration(&app) == binding) &&
             app.PictureBackgroundTexture() == initialTexture &&
             identity::CurrentPictureTicket(&app, instance) == initialTicket;
     }
@@ -195,7 +198,9 @@ MmsResult BeginPictureGesture(MMDApp& app, SharedHistory& history, HWND owner, i
     if (operation != 1 && operation != 2) return MMS_E_ARGUMENT;
     if (!owner || !IsWindow(owner) || GetWindowThreadProcessId(owner, nullptr) != GetCurrentThreadId()) return MMS_E_ARGUMENT;
     const auto instance = identity::Instance(&app);
-    if (!identity::IsOwner(&app, instance) || BoundNativePoseHistory(&app) != &history) return MMS_E_NOT_READY;
+    auto* bound = BoundNativePoseHistory(&app);
+    const bool matches = bound ? (bound == &history) : (NativeHistory(&app) == &history);
+    if (!identity::IsOwner(&app, instance) || !matches) return MMS_E_NOT_READY;
     if (active || working || !Ready(app, owner)) return MMS_E_BUSY;
     if (!Visible(app)) return MMS_E_NOT_READY;
     Work work;
@@ -211,11 +216,11 @@ MmsResult BeginPictureGesture(MMDApp& app, SharedHistory& history, HWND owner, i
             identity::PlacementResult::Ok) return MMS_E_STALE;
         if (!Finite(Value(observed))) return MMS_E_ARGUMENT;
         auto next = std::make_shared<Session>();
-        next->change = std::make_shared<Change>(app, history, owner, instance, asset->Id(), ticket, Value(observed));
+        next->change = std::make_shared<Change>(app, history, owner, instance, asset->Id(), ticket, Value(observed), !bound);
         next->operation = operation; next->serial = NextSerial();
         if (!next->serial) return MMS_E_NOT_READY;
         if (auto result = history.Revision(next->revision)) return result;
-        if (auto result = history.PrepareNative("Drag background picture", next->change, next->transaction,
+        if (auto result = history.PrepareNative(kPictureDragHistoryLabel, next->change, next->transaction,
             SharedHistory::NativeIntent::Adjustment)) return result;
         if (!next->Current() || !Ready(app, owner) || !Visible(app)) return MMS_E_STALE;
         if (next->state.Begin(GetCurrentThreadId(), {instance, ticket}, Value(observed),

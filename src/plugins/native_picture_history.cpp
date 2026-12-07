@@ -72,10 +72,13 @@ struct NativePicturePlan::State final : HistoryChange, std::enable_shared_from_t
     Presentation original, beforeView, afterView;
     std::unique_ptr<Activation> initial;
     bool read = false, changed = false, visibility = false, published = false, applied = false;
-    State(MMDApp& a, SharedHistory& h) : app(a), history(&h), instance(identity::Instance(&a)),
-        scene(a.SceneGeneration()), binding(BoundNativePoseGeneration(&a)) {}
+    const bool ordinary;
+    State(MMDApp& a, SharedHistory& h, bool ord) : app(a), history(&h), instance(identity::Instance(&a)),
+        scene(a.SceneGeneration()), binding(ord ? 0 : BoundNativePoseGeneration(&a)), ordinary(ord) {}
     bool Structure() const noexcept {
-        return identity::IsOwner(&app, instance) && app.SceneGeneration() == scene && BoundNativePoseHistory(&app) == history;
+        const bool sameHistory = ordinary ? (!BoundNativePoseHistory(&app) && NativeHistory(&app) == history)
+                                          : (BoundNativePoseHistory(&app) == history);
+        return identity::IsOwner(&app, instance) && app.SceneGeneration() == scene && sameHistory;
     }
     bool MatchesSnapshot(const Asset& expected, const identity::PictureSnapshot& snapshot) const noexcept {
         if (snapshot.asset != expected) return false;
@@ -90,7 +93,7 @@ struct NativePicturePlan::State final : HistoryChange, std::enable_shared_from_t
     }
     bool InitialCurrent() const noexcept {
         identity::PictureSnapshot snapshot;
-        if (!Structure() || BoundNativePoseGeneration(&app) != binding ||
+        if (!Structure() || (!ordinary && BoundNativePoseGeneration(&app) != binding) ||
             !identity::QueryPictureSnapshot(&app, instance, snapshot) || snapshot.ticket != originalTicket ||
             snapshot.pictureMutationSerial != originalPictureMutationSerial || !MatchesSnapshot(before, snapshot) ||
             app.PictureBackgroundTexture() != originalTexture || app.PictureWidth() != width || app.PictureHeight() != height ||
@@ -191,14 +194,15 @@ MmsResult NativePicturePlan::Begin(MMDApp& app) noexcept {
     CancelPictureGesture(app);
     if (state_) return MMS_E_BUSY;
     return Boundary([&]() -> MmsResult {
-        auto* history = BoundNativePoseHistory(&app);
+        auto* bound = BoundNativePoseHistory(&app);
+        auto* history = bound ? bound : NativeHistory(&app);
         if (!history) return MMS_E_NOT_READY;
         if (auto result = history->CheckNativeNavigation()) return result;
         if (auto result = history->CheckNativeEdit()) return result;
         if (!Ready(app)) return MMS_E_BUSY;
         const auto instance = identity::Instance(&app);
         if (!identity::IsOwner(&app, instance)) return MMS_E_NOT_READY;
-        auto state = std::make_shared<State>(app, *history);
+        auto state = std::make_shared<State>(app, *history, !bound);
         identity::PictureSnapshot snapshot;
         bool mutating = false;
         if (!identity::QueryPictureSnapshot(&app, instance, snapshot, &mutating))
@@ -257,14 +261,15 @@ MmsResult NativePicturePlan::Take(std::shared_ptr<HistoryChange>& out) noexcept 
     return MMS_OK;
 }
 namespace {
-MmsResult Commit(MMDApp& app, NativePicturePlan& plan, bool& changed, const char* label,
+MmsResult Commit(MMDApp& app, NativePicturePlan& plan, bool& changed, const NativeHistoryAction& label,
     SharedHistory::NativeIntent intent) noexcept {
     changed = false;
     return Boundary([&]() -> MmsResult {
         std::shared_ptr<HistoryChange> change;
         if (auto result = plan.Take(change)) return result;
         if (!change) return MMS_OK;
-        auto* history = BoundNativePoseHistory(&app);
+        auto* bound = BoundNativePoseHistory(&app);
+        auto* history = bound ? bound : NativeHistory(&app);
         if (!history) return MMS_E_STALE;
         std::unique_ptr<SharedHistory::NativeTransaction> transaction;
         if (auto result = history->PrepareNative(label, std::move(change), transaction, intent)) return result;
@@ -285,35 +290,35 @@ MmsResult ImportBoundPicture(MMDApp& app, const wchar_t* path, bool& changed) no
     changed = false; NativePicturePlan plan;
     if (auto result = plan.Begin(app)) return result;
     if (auto result = plan.Read(path)) return result;
-    return Commit(app, plan, changed, "Import background picture", SharedHistory::NativeIntent::ExplicitCommit);
+    return Commit(app, plan, changed, kPictureImportHistoryLabel, SharedHistory::NativeIntent::ExplicitCommit);
 }
 MmsResult ClearBoundPicture(MMDApp& app, bool& changed) noexcept {
     changed = false; NativePicturePlan plan;
     if (auto result = plan.Begin(app)) return result;
     if (auto result = plan.Clear()) return result;
-    return Commit(app, plan, changed, "Remove background picture", SharedHistory::NativeIntent::ExplicitCommit);
+    return Commit(app, plan, changed, kPictureRemoveHistoryLabel, SharedHistory::NativeIntent::ExplicitCommit);
 }
 MmsResult SetBoundPictureVisibility(MMDApp& app, bool visible, bool& changed) noexcept {
     changed = false; NativePicturePlan plan;
     if (auto result = plan.Begin(app)) return result;
     if (auto result = plan.Visibility(visible)) return result;
-    return Commit(app, plan, changed, "Background picture visibility", SharedHistory::NativeIntent::Adjustment);
+    return Commit(app, plan, changed, kPictureVisibilityHistoryLabel, SharedHistory::NativeIntent::Adjustment);
 }
 bool TryLoadBoundPicture(MMDApp* app, const wchar_t* path) noexcept {
-    if (!app || !BoundNativePoseHistory(app)) return false;
+    if (!app || (!BoundNativePoseHistory(app) && !NativeHistory(app))) return false;
     bool changed = false; Error(ImportBoundPicture(*app, path, changed)); return true;
 }
 bool TryToggleBoundPicture(MMDApp* app) noexcept {
-    if (!app || !BoundNativePoseHistory(app)) return false;
+    if (!app || (!BoundNativePoseHistory(app) && !NativeHistory(app))) return false;
     if (!app->PictureBackgroundTexture()) return true;
     bool changed = false; Error(SetBoundPictureVisibility(*app, !app->PictureBackgroundEnabled(), changed)); return true;
 }
 bool TryClearBoundPicture(MMDApp* app) noexcept {
-    if (!app || !BoundNativePoseHistory(app)) return false;
+    if (!app || (!BoundNativePoseHistory(app) && !NativeHistory(app))) return false;
     bool changed = false; Error(ClearBoundPicture(*app, changed)); return true;
 }
 bool TryPickBoundPicture(MMDApp* app) noexcept {
-    if (!app || !BoundNativePoseHistory(app)) return false;
+    if (!app || (!BoundNativePoseHistory(app) && !NativeHistory(app))) return false;
     if (picking) return true;
     struct Picking { Picking() { picking = true; } ~Picking() { picking = false; } } pickingScope;
     Error(Boundary([&]() -> MmsResult {
@@ -343,7 +348,7 @@ bool TryPickBoundPicture(MMDApp* app) noexcept {
         if (folder.size() >= kPathFieldCapacity) return MMS_E_ARGUMENT;
         if (auto result = plan.Read(path)) return result;
         bool changed = false;
-        const auto result = Commit(*app, plan, changed, "Import background picture", SharedHistory::NativeIntent::ExplicitCommit);
+        const auto result = Commit(*app, plan, changed, kPictureImportHistoryLabel, SharedHistory::NativeIntent::ExplicitCommit);
         if (!result && changed && remember) wcscpy_s(app->DirBg(), kPathFieldCapacity, folder.c_str());
         return result;
     }));

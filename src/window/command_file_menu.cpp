@@ -616,25 +616,33 @@ INT_PTR __stdcall BlinkRegisterDlgProc(HWND hDlg, UINT msg, WPARAM wParam,
 
 #if !MMD_ORIGINAL_PROFILE
 static bool TryBoundMorphTool(MMDApp* app,plugins::NativeMorphTool tool) noexcept {
-    auto* history=plugins::BoundNativePoseHistory(app);if(!history)return false;
+    auto* bound=plugins::BoundNativePoseHistory(app);
+    auto* history=bound?bound:plugins::NativeHistory(app);
+    if(!history)return false;
     static thread_local bool dialogActive=false;if(dialogActive||app->state.optflag[0])return true;
     const auto result=plugins::Boundary([&]()->MmsResult{
         plugins::NativeMorphToolsPlan plan;const auto begin=plan.Begin(*app,tool);
         if(begin==MMS_E_NOT_FOUND&&tool==plugins::NativeMorphTool::RandomBlink){
             LegacyUiMessageBoxA(MainHwnd(app),app->EnglishUI()?"You cannot register blinking because this model has not facial motion of 'blink'.":kMsgNoBlinkMorphJp,
                 app->EnglishUI()?"randomly register blinking":kCaptionRegBlinkJp,MB_TOPMOST);return MMS_OK;}
-        if(begin!=MMS_OK)return begin;const auto binding=plugins::BoundNativePoseGeneration(app);
+        if(begin!=MMS_OK)return begin;const auto binding=bound?plugins::BoundNativePoseGeneration(app):0;
+        const unsigned slot=app->SelectedModelSlot();
         struct Scope{bool& active;Scope(bool& value):active(value){active=true;}~Scope(){active=false;}} scope(dialogActive);
         const bool blink=tool==plugins::NativeMorphTool::RandomBlink;MorphToolSession session{app,&plan};app->state.enterKeyState=1;
         const auto response=UiDialogBoxParamA(static_cast<HINSTANCE>(app->HInstance()),
             MAKEINTRESOURCEA(blink?(app->EnglishUI()?0x290:0x269):(app->EnglishUI()?0x28F:0x267)),MainHwnd(app),
             blink?BlinkRegisterDlgProc:FrameShiftDlgProc,reinterpret_cast<LPARAM>(&session));
         if(response==-1)return MMS_E_FAILED;if(response!=IDOK)return MMS_OK;
-        if(plugins::BoundNativePoseHistory(app)!=history||plugins::BoundNativePoseGeneration(app)!=binding)return MMS_E_STALE;
+        const bool sameHistory=bound?(plugins::BoundNativePoseHistory(app)==history&&plugins::BoundNativePoseGeneration(app)==binding)
+                                    :(!plugins::BoundNativePoseHistory(app)&&plugins::NativeHistory(app)==history);
+        if(!sameHistory)return MMS_E_STALE;
         std::shared_ptr<plugins::HistoryChange> change;if(auto status=plan.Take(change))return status;
-        if(change){std::unique_ptr<plugins::SharedHistory::NativeTransaction> transaction;
-            if(auto status=history->PrepareNative(blink?"Randomly register blinking":"Shift lip keyframes",std::move(change),transaction,plugins::SharedHistory::NativeIntent::ExplicitCommit))return status;
+        if(change){
+            if(!bound){if(auto status=plugins::GuardOrdinaryTimelineChange(*app,*history,int(slot),change))return status;}
+            std::unique_ptr<plugins::SharedHistory::NativeTransaction> transaction;
+            if(auto status=history->PrepareNative(blink?plugins::kRandomBlinkHistoryLabel:plugins::kShiftLipHistoryLabel,std::move(change),transaction,plugins::SharedHistory::NativeIntent::ExplicitCommit))return status;
             if(auto status=history->CommitNative(std::move(transaction)))return status;
+            if(!bound)plugins::DiscardOrdinaryTimelineRedo(*app,int(slot));
             // The native edit is already committed. Optional Win32/curve UI
             // work cannot turn that publication into a reported refusal.
             plugins::Boundary([&]()->MmsResult{bake::ScopedUiInputGate gate;plugins::PublishBoundPoseEdit(*app,*history,false);

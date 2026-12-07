@@ -153,9 +153,32 @@ void DisabledSourceJoint() {
         "editing a rigid body preserves disabled source endpoints and Unicode instead of rejecting or silently deleting the joint");
     Check(f.history.History(false)==MMS_OK&&m.jointTable==replacement&&m.jointCount==2,"undo restores the exact table containing the original disabled source joint");
 }
+void OrdinaryModelPhysics() {
+    Fixture f;
+    struct Runtime { ~Runtime() { plugins::Shutdown(); } } runtime;
+    Check(plugins::NativeHistory(f.app.get()) == nullptr, "ordinary model physics starts without leaked runtime");
+    plugins::Initialize(f.app.get());
+    auto* history = plugins::NativeHistory(f.app.get());
+    Check(history != nullptr && plugins::BoundNativePoseHistory(f.app.get()) == nullptr,
+        "ordinary model physics runs with unbound NativeHistory");
+    auto& m = *mdl::Mdl(f.app->ModelSlot(0));
+    auto before = f.Read(), after = before;
+    after.rigids[0].mass = 3.0f;
+    Check(CommitBoundModelPhysics(*f.app, *history, f.Change(after)) == MMS_OK,
+        "ordinary model physics commits through NativeHistory");
+    Check(history->UndoCount() == 1 && !history->RedoCount() &&
+        history->NextKind(false) == HistoryKind::Scene && m.rigidTable[0].mass == 3.0f,
+        "ordinary model physics updates rigid body mass and records one Scene node");
+    CmdControl400(f.app.get(), f.app->MainWindow(), 400, BN_CLICKED);
+    Check(!history->UndoCount() && history->RedoCount() == 1 && m.rigidTable[0].mass == before.rigids[0].mass,
+        "ordinary 400 undo restores rigid body mass");
+    CmdControl400(f.app.get(), f.app->MainWindow(), 401, BN_CLICKED);
+    Check(history->UndoCount() == 1 && !history->RedoCount() && m.rigidTable[0].mass == 3.0f,
+        "ordinary 401 redo reapplies rigid body mass");
+}
 }
 void NativeModelPhysicsChecks() {
     btAlignedAllocSetCustom(HistoryAlloc,HistoryFree);btAlignedAllocSetCustomAligned(HistoryAlignedAlloc,HistoryAlignedFree);
-    model_physics_checks::RoundTripAndNoop();model_physics_checks::InvalidBudgetAndStale();model_physics_checks::UnboundLifetime();model_physics_checks::DisabledSourceJoint();
+    model_physics_checks::RoundTripAndNoop();model_physics_checks::InvalidBudgetAndStale();model_physics_checks::UnboundLifetime();model_physics_checks::DisabledSourceJoint();model_physics_checks::OrdinaryModelPhysics();
     btAlignedAllocSetCustomAligned(nullptr,nullptr);btAlignedAllocSetCustom(nullptr,nullptr);
 }

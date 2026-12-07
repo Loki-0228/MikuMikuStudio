@@ -63,6 +63,7 @@
 #include "../plugins/native_model_hud_history.hpp"
 #include "../plugins/native_model_physics.hpp"
 #if !MMD_ORIGINAL_PROFILE
+#include "../plugins/history_runtime.hpp"
 #include "../plugins/native_history_commands.hpp"
 #include "../plugins/native_global_commands.hpp"
 #include "../plugins/background_identity.hpp"
@@ -792,10 +793,8 @@ void BeginOrEndViewportToolDrag(MMDApp* app, int operation) {
     }
     try {
     // Native pose axes and scale use one complete prepared HUD gesture.
-    if (plugins::BoundNativePoseHistory(app) && app->LeftMouseButtonState() == 1 &&
-        operation != 0 && operation != 21) {
-        auto* history = plugins::BoundNativePoseHistory(app);
-        if (operation == 1 || operation == 2) {
+    if (app->LeftMouseButtonState() == 1 && (operation == 1 || operation == 2)) {
+        if (auto* history = plugins::BoundNativePoseHistory(app) ? plugins::BoundNativePoseHistory(app) : plugins::NativeHistory(app)) {
             BeginBackgroundGesture(app);
             // The frontmost media owns Ctrl-header input. Video history is
             // not ready yet, and an empty target must never become a camera drag.
@@ -804,7 +803,11 @@ void BeginOrEndViewportToolDrag(MMDApp* app, int operation) {
                 app->backgroundGesture.target=MMDApp::BackgroundGesture::Target::Empty;
                 return;
             }
-        } else if (plugins::ModelHudOperation(*app,operation)) {
+        }
+    } else if (plugins::BoundNativePoseHistory(app) && app->LeftMouseButtonState() == 1 &&
+        operation != 0 && operation != 21) {
+        auto* history = plugins::BoundNativePoseHistory(app);
+        if (plugins::ModelHudOperation(*app,operation)) {
             if(plugins::BeginModelHudGesture(*app,*history,ViewportWindow(app),operation)!=MMS_OK)return;
         } else if (plugins::AccessoryHudOperation(*app, operation)) {
             if (plugins::BeginAccessoryHudGesture(*app, *history, ViewportWindow(app), operation) != MMS_OK) return;

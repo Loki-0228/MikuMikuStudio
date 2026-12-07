@@ -1,5 +1,6 @@
 #include "native_morph_tools.hpp"
 #if !MMD_ORIGINAL_PROFILE
+#include "history_runtime.hpp"
 #include "native_pose_scope.hpp"
 #include "native_object_commands.hpp"
 #include "scene_object_history.hpp"
@@ -120,12 +121,13 @@ struct NativeMorphToolsPlan::State final:HistoryChange,std::enable_shared_from_t
     morph_curve::AuthoredLayers initialLayers;std::unique_ptr<morph_curve::AuthoredReplacement> authoring;
     struct Patch{unsigned slot;Key before,after;};std::vector<Patch> patches;
     std::vector<Mark> beforeMarks,afterMarks;unsigned blinkCount=0;bool read=false,changed=false,published=false,applied=false,preserveSelection=false;
-    State(MMDApp& a,SharedHistory& h,NativeMorphTool t,std::uint64_t r):app(a),history(h),tool(t),slot(a.SelectedModelSlot()),model(a.ModelSlot(slot)),
+    const bool ordinary;
+    State(MMDApp& a,SharedHistory& h,NativeMorphTool t,std::uint64_t r,bool ord):app(a),history(h),tool(t),slot(a.SelectedModelSlot()),model(a.ModelSlot(slot)),
         object(SceneObjectIdentity(model)),owner(RetainSceneObject(a,MMS_OBJECT_MODEL,slot)),morphs(mdl::Mdl(model)->morphs),
         count(mdl::Mdl(model)->morphCount),cursors(mdl::Mdl(model)->morphKeyCursors),active(mdl::Mdl(model)->morphTrackActive),physics(mdl::Mdl(model)->physicsMode),
-        identity(mdl::MorphKeyPoolIdentity(mdl::Mdl(model)->morphKeys)),binding(BoundNativePoseGeneration(&a)),revision(r),initialFrame(a.CurrentFrame()),
+        identity(mdl::MorphKeyPoolIdentity(mdl::Mdl(model)->morphKeys)),binding(ord?0:BoundNativePoseGeneration(&a)),revision(r),initialFrame(a.CurrentFrame()),
         search(mdl::Mdl(model)->searchCursor),maxBefore(mdl::Mdl(model)->maxFrame),lastBefore(a.LastRegisteredFrame()),phaseBefore(a.state.blinkPhase),
-        maxAfter(maxBefore),lastAfter(lastBefore),phaseAfter(phaseBefore),original(mdl::Mdl(model)->morphKeys,mdl::Mdl(model)->morphKeys+mdl::MorphKeyCapacity(mdl::Mdl(model)->morphKeys)){
+        maxAfter(maxBefore),lastAfter(lastBefore),phaseAfter(phaseBefore),original(mdl::Mdl(model)->morphKeys,mdl::Mdl(model)->morphKeys+mdl::MorphKeyCapacity(mdl::Mdl(model)->morphKeys)),ordinary(ord){
         (void)Chains(original,count);rules.reserve(count);
         for(unsigned morph=0;morph<count;++morph){Rule rule{{},morphs[morph].panel,morphs[morph].type,morphs[morph].value,cursors?cursors[morph]:0,std::uint8_t(active?active[morph]:0)};
             if(!std::isfinite(rule.weight))throw std::invalid_argument("nonfinite morph tool pose");std::memcpy(rule.name.data(),morphs[morph].name,rule.name.size());rules.push_back(rule);
@@ -134,15 +136,19 @@ struct NativeMorphToolsPlan::State final:HistoryChange,std::enable_shared_from_t
             for(unsigned morph=0;morph<count;++morph)if(!std::memcmp(morphs[morph].name,name,9)){affected.push_back(morph);break;}}
         std::string error;if(!morph_curve::CaptureLayers(model,initialLayers,error))throw std::invalid_argument("invalid morph tool author snapshot");
     }
+    bool HistoryMatches(bool checkBinding)const noexcept{
+        return ordinary?(!BoundNativePoseHistory(&app)&&NativeHistory(&app)==&history)
+                       :(BoundNativePoseHistory(&app)==&history&&(!checkBinding||BoundNativePoseGeneration(&app)==binding));
+    }
     bool Structure()const noexcept{
-        if(BoundNativePoseHistory(&app)!=&history||app.ModelSlot(slot)!=model||!owner->Present()||!SceneObjectPresent(model,object.id))return false;
+        if(!HistoryMatches(false)||app.ModelSlot(slot)!=model||!owner->Present()||!SceneObjectPresent(model,object.id))return false;
         const auto& record=*mdl::Mdl(model);if(record.morphs!=morphs||record.morphCount!=count||record.physicsMode!=physics||
             record.morphKeyCursors!=cursors||record.morphTrackActive!=active||mdl::MorphKeyPoolIdentity(record.morphKeys)!=identity||
             mdl::MorphKeyCapacity(record.morphKeys)<original.size()||!Exclusive(app,slot,record.morphKeys,mdl::MorphKeyCapacity(record.morphKeys)))return false;
         for(unsigned morph:affected)if(!rules[morph].Identity(morphs[morph]))return false;return true;
     }
     bool InitialCurrent()const noexcept{
-        if(BoundNativePoseHistory(&app)!=&history||BoundNativePoseGeneration(&app)!=binding||!Structure()||app.CameraMode()||app.SelectedModelSlot()!=slot||
+        if(!HistoryMatches(true)||!Structure()||app.CameraMode()||app.SelectedModelSlot()!=slot||
             app.CurrentFrame()!=initialFrame||SceneObjectIdentity(model).generation!=object.generation||mdl::Mdl(model)->searchCursor!=search||
             mdl::Mdl(model)->maxFrame!=maxBefore||app.LastRegisteredFrame()!=lastBefore||app.state.blinkPhase!=phaseBefore||
             !morph_curve::LayersUnchanged(model,initialLayers))return false;
@@ -254,14 +260,14 @@ struct NativeMorphToolsPlan::State final:HistoryChange,std::enable_shared_from_t
 MmsResult NativeMorphToolsPlan::Begin(MMDApp& app,NativeMorphTool tool)noexcept{
     if(state_)return MMS_E_BUSY;if(tool!=NativeMorphTool::MouthShift&&tool!=NativeMorphTool::RandomBlink)return MMS_E_ARGUMENT;
     return Boundary([&]()->MmsResult{
-        auto* history=BoundNativePoseHistory(&app);if(!history)return MMS_E_NOT_READY;
+        auto* bound=BoundNativePoseHistory(&app);auto* history=bound?bound:NativeHistory(&app);if(!history)return MMS_E_NOT_READY;
         if(auto status=history->CheckNativeNavigation())return status;if(auto status=history->CheckNativeEdit())return status;
         if(!Ready(app)||app.CameraMode()||app.SelectedModelSlot()>=kModelSlotCount||!app.SelectedModel())return MMS_E_NOT_READY;
         if(app.CurrentFrame()<0||app.CurrentFrame()>frame_limits::maximum)return MMS_E_ARGUMENT;
         const auto& record=*mdl::Mdl(app.SelectedModel());if(!record.morphCount||!record.morphs||!mdl::MorphKeyPoolIdentity(record.morphKeys)||
             !Exclusive(app,app.SelectedModelSlot(),record.morphKeys,mdl::MorphKeyCapacity(record.morphKeys)))return MMS_E_NOT_READY;
         std::uint64_t revision=0;if(auto status=history->Revision(revision))return status;
-        auto state=std::make_shared<State>(app,*history,tool,revision);if(tool==NativeMorphTool::RandomBlink&&state->affected.empty())return MMS_E_NOT_FOUND;
+        auto state=std::make_shared<State>(app,*history,tool,revision,!bound);if(tool==NativeMorphTool::RandomBlink&&state->affected.empty())return MMS_E_NOT_FOUND;
         state_=std::move(state);return MMS_OK;
     });
 }
@@ -295,7 +301,7 @@ MmsResult NativeMorphToolsPlan::ReadBlink(int start,int end,int(*random)())noexc
             key.frame=time;key.value=value;key.allocated=1;
         };
         while(frame<end){const int sample=random?random():std::rand();if(sample<0||sample>32767)return MMS_E_ARGUMENT;
-            if(BoundNativePoseHistory(&s.app)!=&s.history||BoundNativePoseGeneration(&s.app)!=s.binding)return MMS_E_STALE;
+            if(!s.HistoryMatches(true))return MMS_E_STALE;
             const int q=sample*230/32768;const auto signedPhase=static_cast<std::int8_t>(phase);bool insert=false;
             if(q<90&&signedPhase<=0){frame+=7;phase=3;insert=true;}
             else if(q>50){frame+=q;phase=std::uint8_t(int(signedPhase)-1);insert=true;}

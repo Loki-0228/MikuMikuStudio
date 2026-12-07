@@ -222,6 +222,39 @@ void PluginComposition(){
     Check(f.history.Reset()==MMS_OK,"clear mixed morph history before unregistering serializer");f.history.Collect();
     Check(f.storage.Unregister(storage,provider)==MMS_OK,"unregister morph tool serializer");
 }
+void OrdinaryMorphTools(){
+    Scene f;
+    struct Runtime { ~Runtime() { plugins::Shutdown(); } } runtime;
+    Check(plugins::NativeHistory(f.app.get()) == nullptr, "ordinary morph tools starts without leaked runtime");
+    plugins::Initialize(f.app.get());
+    auto* history = plugins::NativeHistory(f.app.get());
+    Check(history != nullptr && plugins::BoundNativePoseHistory(f.app.get()) == nullptr,
+        "ordinary morph tools runs with unbound NativeHistory");
+    f.app->CameraMode() = 0;
+    f.app->SelectedModelSlot() = 0;
+    const auto before = MorphKeysCopy(f.first);
+    auto change = f.Shift(4);
+    Check(change != nullptr, "ordinary lip shift stages a history change");
+    Check(plugins::GuardOrdinaryTimelineChange(*f.app, *history, 0, change) == MMS_OK,
+        "ordinary lip shift guards timeline change");
+    std::unique_ptr<SharedHistory::NativeTransaction> tx;
+    Check(history->PrepareNative(plugins::kShiftLipHistoryLabel, std::move(change), tx,
+        SharedHistory::NativeIntent::ExplicitCommit) == MMS_OK &&
+        history->CommitNative(std::move(tx)) == MMS_OK,
+        "ordinary lip shift commits through NativeHistory");
+    plugins::DiscardOrdinaryTimelineRedo(*f.app, 0);
+    const auto after = MorphKeysCopy(f.first);
+    Check(history->UndoCount() == 1 && !history->RedoCount() &&
+        history->NextKind(false) == plugins::HistoryKind::ModelKeys &&
+        !MorphKeysMatch(f.first, before),
+        "ordinary lip shift updates keys and records one ModelKeys node");
+    CmdControl400(f.app.get(), f.app->MainWindow(), 400, BN_CLICKED);
+    Check(!history->UndoCount() && history->RedoCount() == 1 && MorphKeysMatch(f.first, before),
+        "ordinary 400 undo restores lip keyframes");
+    CmdControl400(f.app.get(), f.app->MainWindow(), 401, BN_CLICKED);
+    Check(history->UndoCount() == 1 && !history->RedoCount() && MorphKeysMatch(f.first, after),
+        "ordinary 401 redo reapplies lip keyframes");
+}
 }
 void NativeMorphToolsChecks(){
     std::puts("  morph tools: shift and both history modes");native_morph_tools_checks::ShiftHistory();
@@ -230,4 +263,5 @@ void NativeMorphToolsChecks(){
     std::puts("  morph tools: negative author clipping and retained control hull");native_morph_tools_checks::NegativeAuthorClipping();
     std::puts("  morph tools: refusal budget allocation and random retry bounds");native_morph_tools_checks::RefusalBudgetAndAllocation();
     std::puts("  morph tools: real plugin composition");native_morph_tools_checks::PluginComposition();
+    std::puts("  morph tools: ordinary startup");native_morph_tools_checks::OrdinaryMorphTools();
 }

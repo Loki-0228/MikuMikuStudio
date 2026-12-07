@@ -98,6 +98,7 @@
 #include "mikumikustudio/owned_text.hpp"
 #include "mikumikustudio/runtime_log.hpp"
 #include "mikumikustudio/update_coordinator.hpp"
+#include "../plugins/history_runtime.hpp"
 #include "../plugins/native_model_physics.hpp"
 #include "../plugins/native_pose_scope.hpp"
 #if !MMD_ORIGINAL_PROFILE
@@ -279,15 +280,23 @@ struct PhysicsDialogDraft {
     bool oldModelEnabled = false, oldPlayEnabled = false;
     bool attached = false, closing = false, retired = false;
     bool previewRetired = false;
+    const bool ordinary;
     unsigned calls = 0;
-    explicit PhysicsDialogDraft(MMDApp& value) : app(value), history(plugins::BoundNativePoseHistory(&value)),
-        binding(plugins::BoundNativePoseGeneration(&value)), object(value.SelectedModel()),
-        oldRigid(value.state.selectedRigidIndex), oldJoint(value.state.selectedJointIndex),
-        oldPage(value.state.physicsEditorJointPage), oldEditProc(value.FrameCopyEditProc()) {}
+    explicit PhysicsDialogDraft(MMDApp& value)
+        : app(value),
+          history(plugins::BoundNativePoseHistory(&value) ? plugins::BoundNativePoseHistory(&value) : plugins::NativeHistory(&value)),
+          binding(plugins::BoundNativePoseHistory(&value) ? plugins::BoundNativePoseGeneration(&value) : 0),
+          object(value.SelectedModel()),
+          oldRigid(value.state.selectedRigidIndex), oldJoint(value.state.selectedJointIndex),
+          oldPage(value.state.physicsEditorJointPage), oldEditProc(value.FrameCopyEditProc()),
+          ordinary(!plugins::BoundNativePoseHistory(&value) && history != nullptr) {}
+    bool HistoryMatches() const noexcept {
+        return ordinary ? (!plugins::BoundNativePoseHistory(&app) && plugins::NativeHistory(&app) == history)
+                        : (plugins::BoundNativePoseGeneration(&app) == binding && plugins::BoundNativePoseHistory(&app) == history);
+    }
     bool Current() const noexcept {
         return !closing && g_Block == &app && app.SelectedModel() == object &&
-            plugins::BoundNativePoseGeneration(&app) == binding &&
-            plugins::BoundNativePoseHistory(&app) == history && plan.IsCurrent();
+            HistoryMatches() && plan.IsCurrent();
     }
     void Release() noexcept {
         if (attached) {
@@ -2258,7 +2267,7 @@ MmsResult ConfirmPhysicsDraft(HWND, const std::shared_ptr<PhysicsDialogDraft>& s
     const auto history = s->history;
     ClosePhysicsDraft(s);
     if (!change) return MMS_OK;
-    if (plugins::BoundNativePoseGeneration(&s->app) != s->binding || plugins::BoundNativePoseHistory(&s->app) != history) {
+    if (!s->HistoryMatches()) {
         runtime_log::Trace("PLUGIN_ABI physics confirmation stage=closed-binding result=%d", MMS_E_STALE);
         return MMS_E_STALE;
     }

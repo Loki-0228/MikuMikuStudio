@@ -390,6 +390,32 @@ void OpenEditorRefresh() {
             "open curve editor adopts the cleared channel through read-only notification without a second history entry");
     }
 }
+void OrdinaryMorphCategory() {
+    Scene f;
+    struct Runtime { ~Runtime() { plugins::Shutdown(); } } runtime;
+    Check(plugins::NativeHistory(f.app.get()) == nullptr, "ordinary morph category starts without leaked runtime");
+    plugins::Initialize(f.app.get());
+    auto* history = plugins::NativeHistory(f.app.get());
+    Check(history != nullptr && plugins::BoundNativePoseHistory(f.app.get()) == nullptr,
+        "ordinary morph category runs with unbound NativeHistory");
+    f.app->CameraMode() = 0;
+    f.app->SelectedModelSlot() = 0;
+    const auto beforeKeys = MorphKeysCopy(f.first);
+    const auto beforeWeights = f.Weights();
+    { Confirmation prompt(*f.app, 1); f.Command(1); Check(prompt.seen == 1, "ordinary morph category confirms once"); }
+    Check(history->UndoCount() == 1 && !history->RedoCount() &&
+        history->NextKind(false) == HistoryKind::ModelKeys &&
+        f.Weights()[0] == 0 && f.first.m->morphKeys[0].next == 0,
+        "ordinary morph category purge clears keys and records one ModelKeys node");
+    CmdControl400(f.app.get(), f.app->MainWindow(), 400, BN_CLICKED);
+    Check(!history->UndoCount() && history->RedoCount() == 1 &&
+        MorphKeysMatch(f.first, beforeKeys) && f.Weights() == beforeWeights,
+        "ordinary 400 undo restores purged morph category keys and weights");
+    CmdControl400(f.app.get(), f.app->MainWindow(), 401, BN_CLICKED);
+    Check(history->UndoCount() == 1 && !history->RedoCount() &&
+        f.Weights()[0] == 0 && f.first.m->morphKeys[0].next == 0,
+        "ordinary 401 redo reapplies morph category purge");
+}
 }
 void NativeMorphCategoryChecks() {
     std::puts("  category: actual menus and independent legacy parity");
@@ -406,5 +432,7 @@ void NativeMorphCategoryChecks() {
     native_morph_category_checks::ObjectAndPluginChronology();
     std::puts("  category: open editor notification and read failure");
     native_morph_category_checks::OpenEditorRefresh();
+    std::puts("  category: ordinary startup");
+    native_morph_category_checks::OrdinaryMorphCategory();
 }
 }

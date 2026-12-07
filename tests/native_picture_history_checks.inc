@@ -377,6 +377,40 @@ void UnboundMenuRetry(MMDApp* app, SharedHistory& history) {
           (GetMenuState(menu,picture_menu::kRemoveCommand,MF_BYCOMMAND)&(MF_GRAYED|MF_DISABLED)),
           "unbound menu opening retries show/remove state and clears its pending picture refresh");
 }
+void OrdinaryPictureHistory(MMDApp* app) {
+    Shutdown();
+    struct Runtime { ~Runtime() { Shutdown(); } } runtime;
+    Check(NativeHistory(app) == nullptr, "ordinary picture history starts without leaked runtime");
+    Initialize(app);
+    auto* history = NativeHistory(app);
+    Check(history != nullptr && BoundNativePoseHistory(app) == nullptr,
+          "ordinary picture history runs with unbound NativeHistory");
+    Check(history->Configure(SharedHistory::RecordingMode::AllOperations, 128, largeBudget) == MMS_OK,
+          "ordinary picture history configures AllOperations and ample budget");
+    picture_reset_checks::TempBitmap image;
+    Check(TryLoadBoundPicture(app, image.path.c_str()) && history->UndoCount() == 1 && !history->RedoCount() &&
+          history->NextKind(false) == HistoryKind::Scene && app->PictureBackgroundTexture() != nullptr &&
+          app->PictureBackgroundEnabled() != 0,
+          "ordinary picture import commits one Scene node and activates texture");
+    Check(TryToggleBoundPicture(app) && history->UndoCount() == 2 && !history->RedoCount() &&
+          history->NextKind(false) == HistoryKind::Scene && !app->PictureBackgroundEnabled(),
+          "ordinary picture visibility toggle commits a second Scene node");
+    Menu(app, 400);
+    Check(history->UndoCount() == 1 && history->RedoCount() == 1 && app->PictureBackgroundEnabled() != 0,
+          "ordinary 400 undo restores picture visibility");
+    Menu(app, 400);
+    Check(!history->UndoCount() && history->RedoCount() == 2 && !app->PictureBackgroundTexture(),
+          "ordinary 400 undo removes imported picture");
+    Menu(app, 401);
+    Check(history->UndoCount() == 1 && history->RedoCount() == 1 && app->PictureBackgroundTexture() != nullptr &&
+          app->PictureBackgroundEnabled() != 0,
+          "ordinary 401 redo restores imported picture");
+    Menu(app, 401);
+    Check(history->UndoCount() == 2 && !history->RedoCount() && !app->PictureBackgroundEnabled(),
+          "ordinary 401 redo reapplies visibility toggle");
+    Check(TryClearBoundPicture(app) && !app->PictureBackgroundTexture(),
+          "ordinary picture clear removes picture cleanly");
+}
 void Run(MMDApp* app) {
     Check(app && app->Renderer() && app->Renderer()->device && !IsWindowVisible(app->MainWindow()),
           "picture history uses the complete hidden production D3D host");
@@ -392,6 +426,7 @@ void Run(MMDApp* app) {
     RetirementGate(app,*history);
     Empty(app,*history,SharedHistory::RecordingMode::ExplicitOnly);
     UnboundMenuRetry(app,*history);
+    OrdinaryPictureHistory(app);
     Check(!IsWindowVisible(app->MainWindow()),"picture history checks never show the user's host window");
     std::puts("PASS native picture common history: both modes retained replay visibility failure and grid chronology");
 }

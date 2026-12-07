@@ -1,5 +1,6 @@
 #include "native_morph_category.hpp"
 #if !MMD_ORIGINAL_PROFILE
+#include "history_runtime.hpp"
 #include "native_history_commands.hpp"
 #include "native_object_commands.hpp"
 #include "native_pose_scope.hpp"
@@ -190,15 +191,16 @@ struct Purge final : HistoryChange, std::enable_shared_from_this<Purge> {
     std::vector<Patch> patches;
     morph_curve::AuthoredReplacement authoring;
     bool changed = false, published = false, applied = false;
+    const bool ordinary;
     std::uint64_t generation = 1;
-    Purge(MMDApp& a, SharedHistory& h, unsigned s, unsigned p)
+    Purge(MMDApp& a, SharedHistory& h, unsigned s, unsigned p, bool ord)
         : app(a), history(h), slot(s), panel(p), model(a.ModelSlot(s)), object(SceneObjectIdentity(model)),
           owner(RetainSceneObject(a, MMS_OBJECT_MODEL, s)), morphs(mdl::Mdl(model)->morphs), count(mdl::Mdl(model)->morphCount),
           cursors(mdl::Mdl(model)->morphKeyCursors), active(mdl::Mdl(model)->morphTrackActive),
-          poolIdentity(mdl::MorphKeyPoolIdentity(mdl::Mdl(model)->morphKeys)), binding(BoundNativePoseGeneration(&a)),
+          poolIdentity(mdl::MorphKeyPoolIdentity(mdl::Mdl(model)->morphKeys)), binding(ord ? 0 : BoundNativePoseGeneration(&a)),
           initialFrame(a.CurrentFrame()), initialCapacity(mdl::MorphKeyCapacity(mdl::Mdl(model)->morphKeys)),
           original(mdl::Mdl(model)->morphKeys, mdl::Mdl(model)->morphKeys + initialCapacity),
-          authoring(morph_curve::AuthoredReplacement::Erase(model, CategoryMorphs(*mdl::Mdl(model), p))) {
+          authoring(morph_curve::AuthoredReplacement::Erase(model, CategoryMorphs(*mdl::Mdl(model), p))), ordinary(ord) {
         const auto chains = Chains(original, count); rules.reserve(count);
         for (unsigned morph = 0; morph < count; ++morph) {
             rules.emplace_back(morphs[morph]);
@@ -225,8 +227,12 @@ struct Purge final : HistoryChange, std::enable_shared_from_this<Purge> {
         } else for (unsigned morph : affected) if (!rules[morph].Identity(morphs[morph])) return false;
         return true;
     }
+    bool HistoryMatches(bool checkBinding) const noexcept {
+        return ordinary ? (!BoundNativePoseHistory(&app) && NativeHistory(&app) == &history)
+                        : (BoundNativePoseHistory(&app) == &history && (!checkBinding || BoundNativePoseGeneration(&app) == binding));
+    }
     bool InitialCurrent() const noexcept {
-        if (BoundNativePoseHistory(&app) != &history || BoundNativePoseGeneration(&app) != binding ||
+        if (!HistoryMatches(true) ||
             !Structure(true) || app.CameraMode() || app.SelectedModelSlot() != slot || app.CurrentFrame() != initialFrame ||
             SceneObjectIdentity(model).generation != object.generation) return false;
         const auto* keys = mdl::Mdl(model)->morphKeys;
@@ -258,7 +264,8 @@ struct Purge final : HistoryChange, std::enable_shared_from_this<Purge> {
         bool IsCurrent() const noexcept override {
             const auto& s = *source;
             if (consumed || s.generation != generation || forward == s.applied || initial == s.published ||
-                BoundNativePoseHistory(&s.app) != &s.history || BoundNativePoseGeneration(&s.app) != binding ||
+                !(s.ordinary ? (!BoundNativePoseHistory(&s.app) && NativeHistory(&s.app) == &s.history)
+                             : (BoundNativePoseHistory(&s.app) == &s.history && BoundNativePoseGeneration(&s.app) == binding)) ||
                 !Ready(s.app, !initial) || !s.Structure(initial) || s.app.CurrentFrame() != frame ||
                 SceneObjectIdentity(s.model).generation != objectGeneration ||
                 mdl::Mdl(s.model)->morphKeys != pool || mdl::MorphKeyCapacity(pool) != capacity ||
@@ -290,7 +297,7 @@ struct Purge final : HistoryChange, std::enable_shared_from_this<Purge> {
     MmsResult Prepare(bool forward, std::unique_ptr<PreparedHistoryChange>& out) override {
         out.reset();
         return Boundary([&]() -> MmsResult {
-            if (BoundNativePoseHistory(&app) != &history || forward == applied || !Structure(!published) ||
+            if (!HistoryMatches(false) || forward == applied || !Structure(!published) ||
                 !authoring.IsCurrent() || (!published && !InitialCurrent())) return MMS_E_STALE;
             if (!Ready(app, published)) return MMS_E_BUSY;
             if (generation == UINT64_MAX) return MMS_E_NOT_READY;
@@ -340,7 +347,9 @@ MmsResult PlanMorphCategoryPurge(MMDApp& app, unsigned slot, unsigned panel, std
     out.reset();
     if (panel < 1 || panel > 3) return MMS_E_ARGUMENT;
     return Boundary([&]() -> MmsResult {
-        auto* history = BoundNativePoseHistory(&app); if (!history) return MMS_E_NOT_READY;
+        auto* bound = BoundNativePoseHistory(&app);
+        auto* history = bound ? bound : NativeHistory(&app);
+        if (!history) return MMS_E_NOT_READY;
         if (auto result = history->CheckNativeEdit()) return result;
         if (!Ready(app) || app.CameraMode() || slot >= kModelSlotCount || app.SelectedModelSlot() != slot ||
             !app.ModelSlot(slot)) return MMS_E_NOT_READY;
@@ -353,22 +362,25 @@ MmsResult PlanMorphCategoryPurge(MMDApp& app, unsigned slot, unsigned panel, std
         bool present = false;
         for (unsigned morph = 0; morph < record.morphCount; ++morph) present |= unsigned(record.morphs[morph].panel) == panel;
         if (!present) return MMS_OK;
-        auto change = std::make_shared<Purge>(app, *history, slot, panel);
+        auto change = std::make_shared<Purge>(app, *history, slot, panel, !bound);
         if (change->changed) out = std::move(change);
         return MMS_OK;
     });
 }
 bool TryPurgeBoundMorphCategory(MMDApp* app, unsigned panel) noexcept {
     if (!app) return false;
-    auto* history = BoundNativePoseHistory(app); if (!history) return false;
+    auto* bound = BoundNativePoseHistory(app);
+    auto* history = bound ? bound : NativeHistory(app);
+    if (!history) return false;
     if (confirmationActive) return true;
     const auto result = Boundary([&]() -> MmsResult {
         if (panel < 1 || panel > 3) return MMS_E_ARGUMENT;
-        const auto binding = BoundNativePoseGeneration(app);
+        const auto binding = bound ? BoundNativePoseGeneration(app) : 0;
+        const unsigned slot = app->SelectedModelSlot();
         std::uint64_t revision = 0;
         if (auto result = history->Revision(revision)) return result;
         std::shared_ptr<HistoryChange> change;
-        if (auto result = PlanMorphCategoryPurge(*app, app->SelectedModelSlot(), panel, change)) return result;
+        if (auto result = PlanMorphCategoryPurge(*app, slot, panel, change)) return result;
         struct ConfirmationScope {
             ConfirmationScope() { confirmationActive = true; }
             ~ConfirmationScope() { confirmationActive = false; }
@@ -377,15 +389,21 @@ bool TryPurgeBoundMorphCategory(MMDApp* app, unsigned panel) noexcept {
         if (ConfirmPurge(*app, panel) != IDOK) return MMS_OK;
         // The modal loop can replace a binding and destroy its old journal.
         // Never dereference the borrowed pointer before validating the binding.
-        if (BoundNativePoseHistory(app) != history || BoundNativePoseGeneration(app) != binding) return MMS_E_STALE;
+        const bool sameHistory = bound ? (BoundNativePoseHistory(app) == history && BoundNativePoseGeneration(app) == binding)
+                                       : (!BoundNativePoseHistory(app) && NativeHistory(app) == history);
+        if (!sameHistory) return MMS_E_STALE;
         std::uint64_t current = 0;
         if (auto result = history->Revision(current)) return result;
         if (current != revision) return MMS_E_STALE;
         if (!change) return MMS_OK;
+        if (!bound) {
+            if (auto result = GuardOrdinaryTimelineChange(*app, *history, int(slot), change)) return result;
+        }
         std::unique_ptr<SharedHistory::NativeTransaction> transaction;
-        if (auto result = history->PrepareNative("Purge morph category frames", std::move(change), transaction,
+        if (auto result = history->PrepareNative(kMorphCategoryHistoryLabel, std::move(change), transaction,
             SharedHistory::NativeIntent::ExplicitCommit)) return result;
         if (auto result = history->CommitNative(std::move(transaction))) return result;
+        if (!bound) DiscardOrdinaryTimelineRedo(*app, int(slot));
         bake::ScopedUiInputGate gate;
         PublishBoundPoseEdit(*app, *history, false);
         // UI-only best effort. This does not reconcile or replace authoring,

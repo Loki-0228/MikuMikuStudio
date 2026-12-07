@@ -1,5 +1,6 @@
 #include "native_model_physics.hpp"
 #if !MMD_ORIGINAL_PROFILE
+#include "history_runtime.hpp"
 #include "model_physics_resources.hpp"
 #include "native_history_commands.hpp"
 #include "native_object_commands.hpp"
@@ -265,13 +266,16 @@ struct NativeModelPhysicsPlan::State final : HistoryChange, std::enable_shared_f
     ModelPhysicsDraft beforeDraft, afterDraft;
     std::uint64_t serial = 1, fixedBytes = 0;
     bool staged = false, finished = false, published = false, applied = false;
-    State(MMDApp& a, SharedHistory* h, unsigned s, std::uint64_t r) : app(a), history(h), slot(s), object(a.ModelSlot(s)),
-        scene(a.SceneGeneration()), binding(BoundNativePoseGeneration(&a)), revision(r), initial(SceneObjectIdentity(object)) {}
+    const bool ordinary;
+    State(MMDApp& a, SharedHistory* h, unsigned s, std::uint64_t r, bool ord) : app(a), history(h), slot(s), object(a.ModelSlot(s)),
+        scene(a.SceneGeneration()), binding(ord ? 0 : BoundNativePoseGeneration(&a)), revision(r), initial(SceneObjectIdentity(object)), ordinary(ord) {}
     bool Source(bool forward, bool first) const noexcept {
-        if (BoundNativePoseHistory(&app) != history || app.SceneGeneration() != scene || app.ModelSlot(slot) != object ||
+        const bool sameHistory = ordinary ? (!BoundNativePoseHistory(&app) && NativeHistory(&app) == history)
+                                          : (BoundNativePoseHistory(&app) == history && (!first || BoundNativePoseGeneration(&app) == binding));
+        if (!sameHistory || app.SceneGeneration() != scene || app.ModelSlot(slot) != object ||
             !owner || !owner->Present() || !SceneObjectPresent(object, initial.id) || !resources ||
             !resources->IsCurrent(forward ? before : after) ||
-            (first && (BoundNativePoseGeneration(&app) != binding || SceneObjectIdentity(object).generation != initial.generation))) return false;
+            (first && SceneObjectIdentity(object).generation != initial.generation)) return false;
         if (first && !bone_scale::PoseValuesEqual(object, initialPose)) return false;
         const auto& m = *mdl::Mdl(object); const auto& flags = forward ? beforeFlags : afterFlags;
         if (m.boneTable != boneTable || m.boneCount != bones.size() || !Matches(m, forward ? beforeDraft : afterDraft)) return false;
@@ -345,9 +349,11 @@ MmsResult NativeModelPhysicsPlan::Begin(MMDApp& app, unsigned slot) noexcept {
     return Boundary([&]() -> MmsResult {
         if (slot >= kModelSlotCount || !app.ModelSlot(slot)) return MMS_E_ARGUMENT;
         if (!Ready(app, false)) return MMS_E_BUSY;
-        auto* history = BoundNativePoseHistory(&app); std::uint64_t revision = 0;
+        auto* bound = BoundNativePoseHistory(&app);
+        auto* history = bound ? bound : NativeHistory(&app);
+        std::uint64_t revision = 0;
         if (history) { if (auto r = history->CheckNativeEdit()) return r; if (auto r = history->Revision(revision)) return r; }
-        auto s = std::make_shared<State>(app, history, slot, revision);
+        auto s = std::make_shared<State>(app, history, slot, revision, !bound && history != nullptr);
         s->owner = RetainSceneObject(app, MMS_OBJECT_MODEL, slot);
         s->resources = ModelPhysicsResources::Capture(s->object); s->before = s->resources->Current();
         s->initialPose = bone_scale::PoseValues(s->object);
@@ -415,10 +421,12 @@ MmsResult NativeModelPhysicsPlan::Take(std::shared_ptr<HistoryChange>& out) noex
 MmsResult CommitBoundModelPhysics(MMDApp& app, SharedHistory& history, std::shared_ptr<HistoryChange> change) noexcept {
     if (!change) return MMS_OK;
     return Boundary([&]() -> MmsResult {
-        if (BoundNativePoseHistory(&app) != &history || BoundPhysicsModelDraft(&app) || app.state.frameCopyDialog) return MMS_E_STALE;
+        auto* bound = BoundNativePoseHistory(&app);
+        const bool sameHistory = bound ? (bound == &history) : (NativeHistory(&app) == &history);
+        if (!sameHistory || BoundPhysicsModelDraft(&app) || app.state.frameCopyDialog) return MMS_E_STALE;
         { PublicationScope authorized(app); bake::ScopedUiInputGate gate;
             std::unique_ptr<SharedHistory::NativeTransaction> token;
-            if (auto r = history.PrepareNative("Model physics resources", std::move(change), token, SharedHistory::NativeIntent::ExplicitCommit)) {
+            if (auto r = history.PrepareNative(kModelPhysicsHistoryLabel, std::move(change), token, SharedHistory::NativeIntent::ExplicitCommit)) {
                 runtime_log::Trace("PLUGIN_ABI physics publication stage=prepare-history result=%d", r); return r;
             }
             if (auto r = history.CommitNative(std::move(token))) {
@@ -431,7 +439,7 @@ MmsResult CommitBoundModelPhysics(MMDApp& app, SharedHistory& history, std::shar
 MmsResult CommitUnboundModelPhysics(MMDApp& app, std::shared_ptr<HistoryChange> change) noexcept {
     if (!change) return MMS_OK;
     return Boundary([&]() -> MmsResult {
-        if (BoundNativePoseHistory(&app) || BoundPhysicsModelDraft(&app) || app.state.frameCopyDialog) return MMS_E_STALE;
+        if (BoundNativePoseHistory(&app) || NativeHistory(&app) || BoundPhysicsModelDraft(&app) || app.state.frameCopyDialog) return MMS_E_STALE;
         PublicationScope authorized(app); bake::ScopedUiInputGate gate;
         std::unique_ptr<PreparedHistoryChange> next;
         if (auto r = change->Prepare(true, next)) return r;

@@ -8,6 +8,10 @@
 
 ## 当前推进范围
 
+### EDIT-01 · I8 普通启动模型物理资源、表情分类清除、表情工具与背景图片迁移（2026-12-07，通过）
+
+已完成普通启动模型物理资源编辑（`NativeModelPhysicsPlan` / `CommitBoundModelPhysics` / `physics_model_dialog.cpp`，`HistoryKind::Scene`）、清除表情分类关键帧（`PlanMorphCategoryPurge` / `TryPurgeBoundMorphCategory`，`HistoryKind::ModelKeys`，含 `GuardOrdinaryTimelineChange` 与 `DiscardOrdinaryTimelineRedo`）、表情工具随机眨眼与嘴型帧偏移（`NativeMorphToolsPlan` + `command_file_menu.cpp`，`HistoryKind::ModelKeys`）及背景图片导入/移除/可见性开关/拖动（`NativePicturePlan` / `native_picture_gesture.cpp` / `frame_modes.cpp`，`HistoryKind::Scene`）向共同历史的迁移。x64 Release 增量构建 `native_edit_history_tests`、`sidebar_resize_tests` 与 `MikuMikuStudio` 零错误通过；SDK 头文件零变动；6 组 `native_edit_history_tests` 定向回归（`--model-physics-only` 1,319、`--model-physics-resources-only` 276、`--model-physics-preparation-only` 7,491、`--model-physics-ui-only` 6,410、`--morph-category-only` 1,756、`--morph-tools-only` 786，共 **18,038 项检查**）及 2 组隐藏真实 D3D 宿主回归（`sidebar_resize_tests --picture-history-only`、`--picture-gesture-only`）全部退出 0。[I8 总收据](../../build/edit01-card-i8-20261207/verification.json)
+
 ### EDIT-01 · I7 普通启动地面碰撞、模型英文名、Toon 列表、贴图重载与中心偏移迁移（2026-12-07，通过）
 
 已完成普通启动地面物理碰撞开关（`PlanFloor` / `ApplyBoundFloor` / `TryToggleBoundFloor`，`HistoryKind::Scene`）、模型英文名编辑器（`NativeModelNamesPlan` / `TryEditBoundModelNames`，`HistoryKind::Scene`）、模型 Toon 文件名编辑器 `261`（`NativeModelToonPlan` / `TryEditBoundModelToon`，`HistoryKind::Scene`）、贴图重载 `278`（`NativeTextureReloadPlan` / `TryReloadNativeTextures`，`HistoryKind::Scene`）及模型中心偏移 `243`（`CenterOffsetEdit` / `TryEditBoundCenterOffset`，`HistoryKind::ModelKeys`，含 `GuardOrdinaryTimelineChange` 与 `DiscardOrdinaryTimelineRedo`）向共同历史的迁移；并同步适配 `ToonReloadImportDeleteChain` 对 `553957b` 删除编辑模型后切回相机视图的预期断言。x64 Release 增量构建 `native_edit_history_tests` 与 `MikuMikuStudio` 零错误通过；SDK 头文件零变动；5 组定向回归（`--floor-only` 1,440、`--model-names-only` 9,808、`--model-toon-only` 11,321、`--texture-reload-only` 16,622、`--center-offset-only` 602）共 **39,793 项检查全部通过**。[I7 总收据](../../build/edit01-card-i7-20261207/verification.json)

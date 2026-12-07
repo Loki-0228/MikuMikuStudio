@@ -64,6 +64,14 @@ inline constexpr NativeHistoryAction kModelNamesHistoryLabel{"Model English name
 inline constexpr NativeHistoryAction kModelToonHistoryLabel{"Model Toon filenames", HistoryKind::Scene};
 inline constexpr NativeHistoryAction kTextureReloadHistoryLabel{"Reload textures", HistoryKind::Scene};
 inline constexpr NativeHistoryAction kCenterOffsetHistoryLabel{"Offset model root keys", HistoryKind::ModelKeys};
+inline constexpr NativeHistoryAction kModelPhysicsHistoryLabel{"Model physics resources", HistoryKind::Scene};
+inline constexpr NativeHistoryAction kMorphCategoryHistoryLabel{"Purge morph category frames", HistoryKind::ModelKeys};
+inline constexpr NativeHistoryAction kRandomBlinkHistoryLabel{"Randomly register blinking", HistoryKind::ModelKeys};
+inline constexpr NativeHistoryAction kShiftLipHistoryLabel{"Shift lip keyframes", HistoryKind::ModelKeys};
+inline constexpr NativeHistoryAction kPictureImportHistoryLabel{"Import background picture", HistoryKind::Scene};
+inline constexpr NativeHistoryAction kPictureRemoveHistoryLabel{"Remove background picture", HistoryKind::Scene};
+inline constexpr NativeHistoryAction kPictureVisibilityHistoryLabel{"Background picture visibility", HistoryKind::Scene};
+inline constexpr NativeHistoryAction kPictureDragHistoryLabel{"Drag background picture", HistoryKind::Scene};
 MmsResult CheckOrdinarySharedTraversal(MMDApp&, const SharedHistory&, bool redo) noexcept;
 MmsResult ReserveOrdinaryPluginHistory(MMDApp&, SharedHistory&, std::shared_ptr<const EditRecord>,
     std::unique_ptr<EditPublication>&) noexcept;
