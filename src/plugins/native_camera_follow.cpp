@@ -111,7 +111,7 @@ struct FollowChange final:HistoryChange,std::enable_shared_from_this<FollowChang
         const bool cameraView=cameraMode||tracking;
         if(cameraView&&v.parentModel>=0){const auto& b=AddBone(unsigned(v.parentModel),v.parentBone);
             std::array<float,3> out{};for(unsigned i=0;i<3;++i)out[i]=b.matrix[i]*b.position[0]+b.matrix[4+i]*b.position[1]+b.matrix[8+i]*b.position[2]+b.matrix[12+i];return out;}
-        if(!tracking&&reference&&selected){const auto m=AddModel(slot);const auto& ref=models[m];
+        if(reference&&selected){const auto m=AddModel(slot);const auto& ref=models[m];
             const auto* mdlRec=mdl::Mdl(selected);
             if(ref.table&&ref.count>0){
                 if(reference==1){
@@ -294,9 +294,13 @@ bool TrySetBoundCameraFollow(MMDApp* app,bool enabled) noexcept{
         if(changed)PublishBoundPoseEdit(*app,*history,false);
         RefreshBoundGlobalReadout(*app);return MMS_OK;});
     if(status)runtime_log::Write("controlled follow camera refused: %d",int(status));
-    // A Win32 checkbox has already moved before BN_CLICKED. Even a refused
-    // preparation restores its actual state; no legacy writer may run next.
-    if(status)RefreshBoundCameraFollowFlags(*app);return true;
+    // In ordinary mode (no bound plugin pose history), fall back to the live
+    // MMD/MDS toggle rather than refusing and snapping the 535 checkbox back.
+    if(status){
+        if(!bound)return false;
+        RefreshBoundCameraFollowFlags(*app);
+    }
+    return true;
 }
 }
 #endif

@@ -1912,7 +1912,7 @@ FrameFocusSource ResolveFrameFocus(MMDApp* app, int referenceMode,
         std::copy_n(app->panOrbitFocus, 3, focus);
         return FrameFocusSource::ModelReference;
     }
-    if (!recording && !attachedView && app->state.followCameraEnabled == 0 && referenceMode != 0) {
+    if (!recording && !attachedView && referenceMode != 0) {
         const auto* model = mdl::Mdl(app->SelectedModel());
         if (model && model->boneTable && model->boneCount > 0) {
             const int bone = referenceMode == 1

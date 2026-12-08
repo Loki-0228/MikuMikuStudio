@@ -1485,8 +1485,7 @@ void MouseInteractionBegin(MMDApp* app) {
             distance -= static_cast<float>(dy) * 0.1f;
             ViewRefreshGate(app);
         } else if (viewMode == ViewportToolAction::CameraPan) {
-            const bool cameraRefActive = app->state.followCameraEnabled == 0 &&
-                app->CameraParentModel() < 0 &&
+            const bool cameraRefActive = app->CameraParentModel() < 0 &&
                 app->CameraReferenceMode() != CameraAttachmentReference::None &&
                 app->SelectedModel() != nullptr;
             if (app->state.optflag[0] != 0 && !cameraRefActive)

@@ -443,8 +443,7 @@ void ConsumeMiddleButtonPan(MMDApp* app) {
                 return;                                        // 0x44DAC8..
         } else if (app->CameraParentModel() >= 0) {             // 0x44DAF0
             PanSelectedCameraKey(app, dx, dy);                  // 0x44DAFF..
-        } else if (app->state.followCameraEnabled == 0 &&
-                   app->CameraReferenceMode() != CameraAttachmentReference::None &&
+        } else if (app->CameraReferenceMode() != CameraAttachmentReference::None &&
                    app->SelectedModel() != nullptr) {
             const float scale = app->ShiftModifierActive() ? 0.5f
                 : app->CtrlModifierActive() ? 0.005f

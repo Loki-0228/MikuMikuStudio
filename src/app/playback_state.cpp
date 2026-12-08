@@ -412,8 +412,12 @@ void UpdateBoneFrames(MMDApp* app) {
         app->PhysicsResetPending() = 1;
 
     const double frame = playback_timing::TimelineFrame(cursor);
-    if (app->FrameStepPlayback() != 0 || app->state.optflag[0] != 0 ||
-        app->state.followCameraEnabled != 0)
+    const bool tempRefTrack = app->FrameStepPlayback() == 0 && app->RecordingWindow() == nullptr &&
+                              app->CameraParentModel() < 0 &&
+                              app->CameraReferenceMode() != CameraAttachmentReference::None &&
+                              app->SelectedModel() != nullptr;
+    if (!tempRefTrack && (app->FrameStepPlayback() != 0 || app->state.optflag[0] != 0 ||
+        app->state.followCameraEnabled != 0))
         InitGlobalTracks(app, frame);
     else {
         InitLightAndShadowTracks(app, frame);
