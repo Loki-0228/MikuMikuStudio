@@ -602,31 +602,25 @@ void CmdControl500(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notif
 
     // ---- 531: physics checkbox 0x213 -------------------------------------
     case 531: {  // 0x47FA92
+        if (notify != BN_CLICKED) break;
+        const int oldMode = static_cast<int>(app->CameraReferenceMode());
+        float focusOld[3] = {0.0f, 0.0f, 0.0f};
+        ResolveFrameFocus(app, oldMode, focusOld);
         if (app->panOrbitEnabled) {
-            const float origin[3]{};
-            if (!app->CameraMode() && !app->state.followCameraEnabled)
-                CarryEyeForFocusChange(app, app->panOrbitFocus, origin);
             app->panOrbitEnabled = false;
             CheckDlgButton(hwnd, panel::kPanOrbitCheckbox, BST_UNCHECKED);
         }
-        // Checked: mode byte 0x340 = 2, uncheck 0x19C, then
-        // ApplyCameraReferenceModeChange(app, old mode) unless display mode
-        // (0x2F8).
         if (SendMessageA(GetDlgItem(hwnd, panel::kCameraRefBoneCheckbox), BM_GETCHECK, 0, 0) == 1) {
-            const int oldMode = static_cast<int>(app->CameraReferenceMode());
             app->CameraReferenceMode() =
                 CameraAttachmentReference::SelectedBone;
             SendMessageA(GetDlgItem(hwnd, panel::kCameraRefModelCheckbox), BM_SETCHECK, 0, 0);
-            if (app->state.optflag[0] == 0)
-                ApplyCameraReferenceModeChange(app, oldMode);
         } else {
-            // Unchecked: mode byte 0x340 = 0,
-            // ApplyCameraReferenceModeChange(app, old mode).
-            const int oldMode = static_cast<int>(app->CameraReferenceMode());
             app->CameraReferenceMode() = CameraAttachmentReference::None;
-            if (app->state.optflag[0] == 0)
-                ApplyCameraReferenceModeChange(app, oldMode);
         }
+        float focusNew[3] = {0.0f, 0.0f, 0.0f};
+        ResolveFrameFocus(app, static_cast<int>(app->CameraReferenceMode()), focusNew);
+        CarryEyeForFocusChange(app, focusOld, focusNew);
+        PostViewRefresh(app);
         break;
     }
 
@@ -806,15 +800,22 @@ void CmdControl500(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notif
     // ---- 556: checkbox 0x22C (quality / BM_GETCHECK probe control) ------
 #if !MMD_ORIGINAL_PROFILE
     case panel::kPanOrbitCheckbox: {
+        float previous[3], next[3];
+        ResolveFrameFocus(app, static_cast<int>(app->CameraReferenceMode()), previous);
         app->panOrbitEnabled = IsDlgButtonChecked(hwnd, panel::kPanOrbitCheckbox) == BST_CHECKED;
         if (app->CameraMode()) {
+            if (app->panOrbitEnabled && app->CameraReferenceMode() != CameraAttachmentReference::None) {
+                app->CameraReferenceMode() = CameraAttachmentReference::None;
+                CheckDlgButton(hwnd, panel::kCameraRefModelCheckbox, BST_UNCHECKED);
+                CheckDlgButton(hwnd, panel::kCameraRefBoneCheckbox, BST_UNCHECKED);
+                ResolveFrameFocus(app, 0, next);
+                CarryEyeForFocusChange(app, previous, next);
+            }
             if (app->panOrbitEnabled) CenterOrbitOnPannedView(app);
             if (EffectiveCoordinateState(app) != 2) RefreshRequest(-1);
             PostViewRefresh(app);
             break;
         }
-        float previous[3], next[3];
-        ResolveFrameFocus(app, static_cast<int>(app->CameraReferenceMode()), previous);
         app->CameraReferenceMode() = CameraAttachmentReference::None;
         if (app->panOrbitEnabled)
             std::copy_n(previous, 3, app->panOrbitFocus);

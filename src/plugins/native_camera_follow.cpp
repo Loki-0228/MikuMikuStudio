@@ -111,11 +111,20 @@ struct FollowChange final:HistoryChange,std::enable_shared_from_this<FollowChang
         const bool cameraView=cameraMode||tracking;
         if(cameraView&&v.parentModel>=0){const auto& b=AddBone(unsigned(v.parentModel),v.parentBone);
             std::array<float,3> out{};for(unsigned i=0;i<3;++i)out[i]=b.matrix[i]*b.position[0]+b.matrix[4+i]*b.position[1]+b.matrix[8+i]*b.position[2]+b.matrix[12+i];return out;}
+        if(!tracking&&reference&&selected){const auto m=AddModel(slot);const auto& ref=models[m];
+            const auto* mdlRec=mdl::Mdl(selected);
+            if(ref.table&&ref.count>0){
+                if(reference==1){
+                    const int index=(mdlRec->centerBone>=0&&unsigned(mdlRec->centerBone)<ref.count)?mdlRec->centerBone:0;
+                    const auto& b=AddBone(slot,index);
+                    return {b.matrix[12],b.matrix[13],b.matrix[14]};
+                }
+                const int index=selectedBone>=0?selectedBone:0;
+                if(unsigned(index)<ref.count){const auto& b=AddBone(slot,index);std::array<float,3> out{};
+                    for(unsigned i=0;i<3;++i)out[i]=b.matrix[i]*b.position[0]+b.matrix[4+i]*b.position[1]+b.matrix[8+i]*b.position[2]+b.matrix[12+i];return out;}
+            }}
         if(cameraView)return v.cameraPosition;
         if(!reference&&app.panOrbitEnabled)return {app.panOrbitFocus[0],app.panOrbitFocus[1],app.panOrbitFocus[2]};
-        if(reference&&selected){const auto m=AddModel(slot);const auto& ref=models[m];const int index=reference==1?0:selectedBone;
-            if(ref.table&&index>=0&&unsigned(index)<ref.count){const auto& b=AddBone(slot,index);std::array<float,3> out{};
-                for(unsigned i=0;i<3;++i)out[i]=b.matrix[i]*b.position[0]+b.matrix[4+i]*b.position[1]+b.matrix[8+i]*b.position[2]+b.matrix[12+i];return out;}}
         return {};
     }
     void ViewFields(const ViewportPresetState& v){

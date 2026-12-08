@@ -1485,7 +1485,11 @@ void MouseInteractionBegin(MMDApp* app) {
             distance -= static_cast<float>(dy) * 0.1f;
             ViewRefreshGate(app);
         } else if (viewMode == ViewportToolAction::CameraPan) {
-            if (app->state.optflag[0] != 0)
+            const bool cameraRefActive = app->state.followCameraEnabled == 0 &&
+                app->CameraParentModel() < 0 &&
+                app->CameraReferenceMode() != CameraAttachmentReference::None &&
+                app->SelectedModel() != nullptr;
+            if (app->state.optflag[0] != 0 && !cameraRefActive)
                 PanCameraPosition(app, dx, dy);
             else {
                 app->ViewOffsetX() -= static_cast<float>(dx) * DragScale(app);
@@ -1802,8 +1806,18 @@ void ModelViewReferencePoint(MMDApp* app, int mode, float point[3]) {
     const auto* model = mdl::Mdl(app->SelectedModel());
     if (!model || !model->boneTable || model->boneCount == 0 || mode < 1 || mode > 2)
         return;
-    const int index = mode == 1 ? 0 : model->selectedBone;
-    if (index < 0 || index >= static_cast<int>(model->boneCount)) return;
+    if (mode == 1) {
+        const int index = (model->centerBone >= 0 && model->centerBone < static_cast<int>(model->boneCount))
+            ? model->centerBone : 0;
+        const auto& bone = model->boneTable[index];
+        point[0] = bone.matInit[12];
+        point[1] = bone.matInit[13];
+        point[2] = bone.matInit[14];
+        return;
+    }
+    int index = model->selectedBone;
+    if (index < 0) index = 0;
+    if (index >= static_cast<int>(model->boneCount)) return;
     const auto& bone = model->boneTable[index];
     for (int axis = 0; axis < 3; ++axis)
         point[axis] = bone.matInit[axis] * bone.position[0] +

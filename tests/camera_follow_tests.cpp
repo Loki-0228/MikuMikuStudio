@@ -291,6 +291,71 @@ int main(int argc, char** argv) {
     device->GetTransform(D3DTS_WORLD,&freeAfter);
     const bool freeView=std::memcmp(&freeBefore,&freeAfter,sizeof freeBefore)==0;
     std::printf("free-model-view=%s\n",freeView?"PASS":"FAIL");failures+=!freeView;
+
+    // Verify ModelRoot (412) uses centerBone (not bone 0), SelectedBone (531) uses selectedBone,
+    // both work in Camera & Model pages when unattached, unchecked follows CameraPosition in Camera page,
+    // and switching reference modes preserves the composed World*View matrix without jumping.
+    {
+        app->CameraParentModel() = -1;
+        app->state.followCameraEnabled = 0;
+        app->panOrbitEnabled = false;
+        app->RecordingWindow() = nullptr;
+        app->FrameStepPlayback() = 0;
+        app->state.recordPlaybackStartPending = 0;
+        std::memset(bones, 0, sizeof bones);
+        for (auto& b : bones) b.matInit[0] = b.matInit[5] = b.matInit[10] = b.matInit[15] = 1.f;
+        bones[0].matInit[12] = 0.f; bones[0].matInit[13] = 0.f; bones[0].matInit[14] = 0.f;
+        bones[1].matInit[12] = 12.f; bones[1].matInit[13] = 5.f; bones[1].matInit[14] = -3.f;
+        bones[1].position[0] = 2.f; bones[1].position[1] = 3.f; bones[1].position[2] = 4.f;
+        model->centerBone = 1;
+        model->selectedBone = 1;
+        app->CameraPositionX() = 7.f; app->CameraPositionY() = 8.f; app->CameraPositionZ() = 9.f;
+        app->CameraYaw() = 0.4f; app->CameraPitch() = -0.25f; app->CameraRoll() = 0.1f;
+        app->ViewOffsetX() = 0.f; app->ViewOffsetY() = 0.f; app->CameraDistance() = -45.f;
+
+        for (int camPage : {0, 1}) {
+            app->CameraMode() = camPage;
+            float fModel[3]{}, fBone[3]{}, fNone[3]{};
+            ResolveFrameFocus(app.get(), static_cast<int>(CameraAttachmentReference::ModelRoot), fModel);
+            ResolveFrameFocus(app.get(), static_cast<int>(CameraAttachmentReference::SelectedBone), fBone);
+            ResolveFrameFocus(app.get(), static_cast<int>(CameraAttachmentReference::None), fNone);
+            const bool modelOk = closeEnough(fModel[0], 12.f) && closeEnough(fModel[1], 5.f) && closeEnough(fModel[2], -3.f);
+            const bool boneOk = closeEnough(fBone[0], 14.f) && closeEnough(fBone[1], 8.f) && closeEnough(fBone[2], 1.f);
+            const bool noneOk = camPage
+                ? (closeEnough(fNone[0], 7.f) && closeEnough(fNone[1], 8.f) && closeEnough(fNone[2], 9.f))
+                : (closeEnough(fNone[0], 0.f) && closeEnough(fNone[1], 0.f) && closeEnough(fNone[2], 0.f));
+            std::printf("trace-focus page=%d model=%s bone=%s none=%s\n",
+                camPage, modelOk ? "PASS" : "FAIL", boneOk ? "PASS" : "FAIL", noneOk ? "PASS" : "FAIL");
+            failures += !modelOk; failures += !boneOk; failures += !noneOk;
+
+            // Verify zero jump when toggling None -> ModelRoot -> SelectedBone -> None.
+            app->CameraReferenceMode() = CameraAttachmentReference::None;
+            app->ViewOffsetX() = 0.f; app->ViewOffsetY() = 0.f; app->CameraDistance() = -45.f;
+            SetupFrameWorldTransform(app.get());
+            d3dx::D3DXMATRIXF w0{}, v0{}, m0{};
+            device->GetTransform(D3DTS_WORLD, reinterpret_cast<D3DMATRIX*>(&w0));
+            device->GetTransform(D3DTS_VIEW, reinterpret_cast<D3DMATRIX*>(&v0));
+            d3dx::Get().multiply(&m0, &w0, &v0);
+            for (auto nextMode : {CameraAttachmentReference::ModelRoot, CameraAttachmentReference::SelectedBone, CameraAttachmentReference::None}) {
+                float focusOld[3]{}, focusNew[3]{};
+                ResolveFrameFocus(app.get(), static_cast<int>(app->CameraReferenceMode()), focusOld);
+                app->CameraReferenceMode() = nextMode;
+                ResolveFrameFocus(app.get(), static_cast<int>(app->CameraReferenceMode()), focusNew);
+                CarryEyeForFocusChange(app.get(), focusOld, focusNew);
+                SetupFrameWorldTransform(app.get());
+                d3dx::D3DXMATRIXF w1{}, v1{}, m1{};
+                device->GetTransform(D3DTS_WORLD, reinterpret_cast<D3DMATRIX*>(&w1));
+                device->GetTransform(D3DTS_VIEW, reinterpret_cast<D3DMATRIX*>(&v1));
+                d3dx::Get().multiply(&m1, &w1, &v1);
+                bool same = true;
+                for (int r = 0; r < 4; ++r) for (int c = 0; c < 4; ++c)
+                    same &= std::fabs(m0.m[r][c] - m1.m[r][c]) < 1e-3f;
+                std::printf("trace-continuity page=%d mode=%d %s\n", camPage, int(nextMode), same ? "PASS" : "FAIL");
+                failures += !same;
+            }
+        }
+    }
+
     app->ModelSlot(0)=nullptr;app->Renderer()=nullptr;g_Block=nullptr;
     device->Release();d3d->Release();DestroyWindow(window);
     return failures?1:0;

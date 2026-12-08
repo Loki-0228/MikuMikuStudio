@@ -3346,31 +3346,27 @@ void CmdControl400(MMDApp* app, HWND hwnd, std::uint16_t id,
     // byte 0x2F8 == 0.
     // ------------------------------------------------------------------
     case 412: {
+        if (notify != BN_CLICKED) break;
+        const int prev = static_cast<int>(app->CameraReferenceMode());
+        float focusOld[3] = {0.0f, 0.0f, 0.0f};
+        ResolveFrameFocus(app, prev, focusOld);
         if (app->panOrbitEnabled) {
-            const float origin[3]{};
-            if (!app->CameraMode() && !app->state.followCameraEnabled)
-                CarryEyeForFocusChange(app, app->panOrbitFocus, origin);
             app->panOrbitEnabled = false;
             CheckDlgButton(hwnd, panel::kPanOrbitCheckbox, BST_UNCHECKED);
         }
         const LRESULT checked =
             SendMessageA(GetDlgItem(hwnd, panel::kCameraRefModelCheckbox), BM_GETCHECK, 0, 0);
-        const int prev = static_cast<int>(app->CameraReferenceMode());
         if (checked == 1) {
             app->CameraReferenceMode() =
                 CameraAttachmentReference::ModelRoot;
             SendMessageA(GetDlgItem(hwnd, panel::kCameraRefBoneCheckbox), BM_SETCHECK, 0, 0);
-            if (app->state.optflag[0] != 0) {
-                break;
-            }
-            ApplyCameraReferenceModeChange(app, prev);
         } else {
             app->CameraReferenceMode() = CameraAttachmentReference::None;
-            if (app->state.optflag[0] != 0) {
-                break;
-            }
-            ApplyCameraReferenceModeChange(app, prev);
         }
+        float focusNew[3] = {0.0f, 0.0f, 0.0f};
+        ResolveFrameFocus(app, static_cast<int>(app->CameraReferenceMode()), focusNew);
+        CarryEyeForFocusChange(app, focusOld, focusNew);
+        PostViewRefresh(app);
         break;
     }
 

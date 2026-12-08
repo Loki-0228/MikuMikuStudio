@@ -1886,31 +1886,39 @@ void CollectBoneOperationAxisOverlay(MMDApp* app, const float frameMatrix[16],
 }
 
 namespace {
+bool CameraRecordingActive(MMDApp* app) {
+    return app->RecordingWindow() != nullptr &&
+        (app->FrameStepPlayback() != 0 || app->state.recordPlaybackStartPending != 0);
+}
 bool CameraTrackView(MMDApp* app) {
     // Video/image-sequence playback samples camera keys even in model mode.
     // A single-image capture and manual stepping keep the editing viewpoint.
-    const bool recording = app->RecordingWindow() != nullptr &&
-        (app->FrameStepPlayback() != 0 || app->state.recordPlaybackStartPending != 0);
-    return recording || app->CameraMode() != 0 || app->state.followCameraEnabled != 0;
+    return CameraRecordingActive(app) || app->CameraMode() != 0 || app->state.followCameraEnabled != 0;
 }
 }
 
 // The world pivot comes from the camera track during recording, camera-panel
-// editing or tracking. Free model editing uses its selected model/bone
-// reference, or the world origin when no reference is selected.
+// editing or tracking. Explicit model/bone trace references override the
+// unattached editing pivot in both camera and model panels; when no trace
+// checkbox is selected, camera/tracked views follow the camera target and
+// free model editing uses panOrbitFocus or the world origin.
 FrameFocusSource ResolveFrameFocus(MMDApp* app, int referenceMode,
                                    float focus[3]) {
     focus[0] = focus[1] = focus[2] = 0.0f;
+    const bool recording = CameraRecordingActive(app);
     const bool cameraView = CameraTrackView(app);
     const bool attachedView = cameraView && app->CameraParentModel() >= 0;
     if (!cameraView && referenceMode == 0 && app->panOrbitEnabled) {
         std::copy_n(app->panOrbitFocus, 3, focus);
         return FrameFocusSource::ModelReference;
     }
-    if (!cameraView && referenceMode != 0) {
+    if (!recording && !attachedView && app->state.followCameraEnabled == 0 && referenceMode != 0) {
         const auto* model = mdl::Mdl(app->SelectedModel());
         if (model && model->boneTable && model->boneCount > 0) {
-            const int bone = referenceMode == 1 ? 0 : model->selectedBone;
+            const int bone = referenceMode == 1
+                ? ((model->centerBone >= 0 && model->centerBone < static_cast<int>(model->boneCount))
+                    ? model->centerBone : 0)
+                : (model->selectedBone >= 0 ? model->selectedBone : 0);
             if (bone >= 0 && bone < static_cast<int>(model->boneCount)) {
                 ModelViewReferencePoint(app, referenceMode, focus);
                 return FrameFocusSource::ModelReference;
