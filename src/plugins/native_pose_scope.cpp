@@ -69,6 +69,7 @@ struct NativePoseScope::Impl {
     native_history::PoseEditCapture capture;
     std::unique_ptr<SharedHistory::AppliedTransaction> transaction;
     bool active=false;
+    bool discardOrdinaryRedo=false;
     explicit Impl(SharedHistory& value):history(value) {}
     bool Cancel() noexcept {
         if(!active)return true;
@@ -91,7 +92,7 @@ MmsResult NativePoseScope::BeginBoneCommand(MMDApp& app, SharedHistory& history,
     const auto slot = app.SelectedModelSlot();
     if (BoundNativePoseHistory(&app)) return Begin(app, history, slot, boundLabel, boundIntent);
     ordinarySlot_ = int(slot);
-    return Begin(app, history, slot, kBonePoseHistoryLabel, SharedHistory::NativeIntent::ExplicitCommit, &budget_);
+    return Begin(app, history, slot, kBonePoseHistoryLabel, boundIntent, &budget_);
 }
 void NativePoseScope::PublishBoneCommand(MMDApp& app, SharedHistory& history, HistoryEffects ordinaryEffects) const noexcept {
     if (ordinarySlot_ >= 0) {
@@ -128,11 +129,15 @@ MmsResult NativePoseScope::Begin(MMDApp& app,SharedHistory& history,unsigned slo
         const auto own = next->journalChange->RetainedBytes();
         if(payload>UINT64_MAX-own)return MMS_E_MEMORY;
         auto result = history.ReserveAppliedNative(label, payload + own, next->transaction, intent, ordinaryBudget);
+        bool discarded = intent == SharedHistory::NativeIntent::ExplicitCommit ||
+            (intent == SharedHistory::NativeIntent::Adjustment && history.Mode() == SharedHistory::RecordingMode::AllOperations);
         if (result == MMS_E_MEMORY && ordinaryBudget && ordinaryBudget->limitBytes) {
             result = history.ReserveAppliedNative(label, payload + own, next->transaction,
                 SharedHistory::NativeIntent::UnrecordedEdit);
+            discarded = true;
         }
         if (result) return result;
+        next->discardOrdinaryRedo = discarded;
         next->active=true;impl_=std::move(next);return MMS_OK;
     });
 }
@@ -150,7 +155,7 @@ MmsResult NativePoseScope::Commit(bool& changed) noexcept {
     }
     if(result!=MMS_OK){if(!scope.Cancel())result=MMS_E_FAILED;impl_.reset();return result;}
     scope.active=false;scope.transaction.reset();
-    if (ordinarySlot_ >= 0) DiscardOrdinaryTimelineRedo(scope.change->app, ordinarySlot_);
+    if (ordinarySlot_ >= 0 && scope.discardOrdinaryRedo) DiscardOrdinaryTimelineRedo(scope.change->app, ordinarySlot_);
     impl_.reset();changed=true;return MMS_OK;
 }
 bool NativePoseScope::Cancel() noexcept {

@@ -13,7 +13,7 @@ struct ShadowAmbientFixture : GridDisplayFixture {
         Check(edit&&slider,"create native ambient edit and slider");app->GroundShadowColorDialog()=dialog;GroundShadowColorDlgProc(dialog,WM_INITDIALOG,0,0);}
     ~ShadowAmbientFixture(){if(GetCapture())ReleaseCapture();DestroyWindow(dialog);app->GroundShadowColorDialog()=nullptr;}
     void Text(const char* input){g_Block=app.get();SetWindowTextA(edit,input);SendMessageW(edit,EM_SETMODIFY,TRUE,0);SendMessageW(edit,WM_KEYDOWN,VK_RETURN,0);}
-    void Scroll(int position){g_Block=app.get();SendMessageW(slider,TBM_SETPOS,TRUE,position);GroundShadowColorDlgProc(dialog,WM_HSCROLL,TB_THUMBTRACK,reinterpret_cast<LPARAM>(slider));}
+    void Scroll(int position,unsigned code=TB_ENDTRACK){g_Block=app.get();SendMessageW(slider,TBM_SETPOS,TRUE,position);GroundShadowColorDlgProc(dialog,WM_HSCROLL,code,reinterpret_cast<LPARAM>(slider));}
     int Tick(){return int(SendMessageW(slider,TBM_GETPOS,0,0));}
     std::string Text(){char text[64]{};GetWindowTextA(edit,text,sizeof text);return text;}
 };
@@ -50,7 +50,7 @@ void ShadowAmbientFailureChecks(){
     for(bool slider:{false,true}){ShadowAmbientFixture f;plugins::NativePoseTestBinding binding(*f.app,f.history);f.Scroll(100);Check(f.history.History(false)==MMS_OK,"seed ambient failure redo");
         const auto before=ReadAmbient(*f.app);const auto pose=NumericCameraPose(*f.app);const auto ring=PoseRingDigest(f.first);f.app->SceneModified()=f.app->RecordedFrameCountByte1()=0;unsigned failures=0;bool success=false;PoseAxisMessageProbe messages(f);
         for(long limit=0;limit<128;++limit){if(!slider){SetWindowTextA(f.edit,"1.25");SendMessageW(f.edit,EM_SETMODIFY,TRUE,0);}else SendMessageW(f.slider,TBM_SETPOS,TRUE,125);
-            failAfter=limit;if(slider)GroundShadowColorDlgProc(f.dialog,WM_HSCROLL,TB_THUMBTRACK,reinterpret_cast<LPARAM>(f.slider));else SendMessageW(f.edit,WM_KEYDOWN,VK_RETURN,0);failAfter=-1;
+            failAfter=limit;if(slider)GroundShadowColorDlgProc(f.dialog,WM_HSCROLL,TB_ENDTRACK,reinterpret_cast<LPARAM>(f.slider));else SendMessageW(f.edit,WM_KEYDOWN,VK_RETURN,0);failAfter=-1;
             if(f.history.UndoCount()){success=true;break;}++failures;
             Check(ReadAmbient(*f.app)==before&&f.history.RedoCount()==1&&!f.app->SceneModified()&&!f.app->RecordedFrameCountByte1()&&NumericCameraPose(*f.app)==pose&&PoseRingDigest(f.first)==ring&&f.SelectionUnchanged(),"ambient allocation failure preserves exact RGBA redo dirty poses and selection");
             Check(f.Text()=="0.73"&&!SendMessageW(f.edit,EM_GETMODIFY,0,0),"ambient failure replaces rejected text with canonical current value");
@@ -84,6 +84,16 @@ void ShadowAmbientOrdinaryChecks() {
     Check(history != nullptr && plugins::BoundNativePoseHistory(f.app.get()) == nullptr,
         "ordinary shadow ambient runs with unbound NativeHistory");
     const auto before = ReadAmbient(*f.app);
+    // ExplicitOnly mode updates live shadow ambient without recording undo.
+    Check(history->SetMode(plugins::SharedHistory::RecordingMode::ExplicitOnly) == MMS_OK,
+        "ordinary shadow ambient ExplicitOnly check");
+    f.Text("1.75");
+    Check(ReadAmbient(*f.app) == TestAmbientValues{1.75f, 1.75f, 1.75f, 1.75f} && history->UndoCount() == 0,
+        "ordinary shadow ambient text in ExplicitOnly leaves undo empty");
+    WriteAmbient(*f.app, before);
+    plugins::RefreshBoundGlobalReadout(*f.app);
+    Check(history->SetMode(plugins::SharedHistory::RecordingMode::AllOperations) == MMS_OK,
+        "switch ordinary shadow ambient to AllOperations");
     f.Text("1.25");
     Check(ReadAmbient(*f.app) == TestAmbientValues{1.25f, 1.25f, 1.25f, 1.25f} &&
         history->UndoCount() == 1 && history->NextKind(false) == plugins::HistoryKind::Scene,

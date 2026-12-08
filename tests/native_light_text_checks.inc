@@ -103,6 +103,17 @@ void NativeLightTextChecks() {
             "ordinary light check runs with unbound NativeHistory");
         o.app->CameraMode() = 1;
         const auto start = LightTextPose(*o.app);
+        // Default ExplicitOnly mode must NOT record non-registered light adjustments.
+        Check(history->SetMode(plugins::SharedHistory::RecordingMode::ExplicitOnly) == MMS_OK,
+            "ordinary light explicit-only check");
+        o.CommitField(0, "192");
+        Check(o.app->LightColor()[0] == 0.75f && history->UndoCount() == 0 && LightTextMirror(*o.app),
+            "ordinary light edit in ExplicitOnly updates live value without recording undo");
+        Check(history->SetMode(plugins::SharedHistory::RecordingMode::AllOperations) == MMS_OK,
+            "switch ordinary light check to AllOperations");
+        o.app->LightColor()[0] = start[0];
+        o.app->SceneLight().Ambient.r = start[0];
+        plugins::RefreshBoundLightReadout(*o.app);
         o.CommitField(0, "128");
         Check(o.app->LightColor()[0] == 0.5f && history->UndoCount() == 1 && !history->RedoCount() &&
             history->NextKind(false) == plugins::HistoryKind::Environment && LightTextMirror(*o.app),

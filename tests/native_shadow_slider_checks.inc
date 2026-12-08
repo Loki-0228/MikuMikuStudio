@@ -2,7 +2,7 @@ namespace {
 struct ShadowSliderFixture : ShadowParameterFixture {
     ShadowSliderFixture(){SyncSelfShadowControls(app.get());}
     HWND Slider(){return GetDlgItem(app->MainWindow(),panel::kSelfShadowRangeSlider);}
-    void Scroll(int tick,unsigned code=TB_THUMBTRACK){g_Block=app.get();SendMessageW(Slider(),TBM_SETPOS,TRUE,tick);HandleHScroll(reinterpret_cast<LPARAM>(Slider()),MAKEWPARAM(code,0));}
+    void Scroll(int tick,unsigned code=TB_ENDTRACK){g_Block=app.get();SendMessageW(Slider(),TBM_SETPOS,TRUE,tick);HandleHScroll(reinterpret_cast<LPARAM>(Slider()),MAKEWPARAM(code,0));}
 };
 void ShadowSliderParityChecks(){
     for(int tick:{0,1,2,9,10,53,100,1234,4321,5000,6789,9998,9999}){
@@ -46,7 +46,7 @@ void ShadowSliderNotificationChecks(){
         const auto capacity=mdl::KeyPoolCapacity(controlled.app->ShadowKeys());
         const std::vector<mdl::SelfShadowKey> keys(controlled.app->ShadowKeys(),controlled.app->ShadowKeys()+capacity);
         const float original=controlled.app->ShadowDistance();
-        const unsigned codes[]={TB_LINEUP,TB_LINEDOWN,TB_PAGEUP,TB_PAGEDOWN,TB_TOP,TB_BOTTOM,TB_THUMBPOSITION,TB_THUMBTRACK};
+        const unsigned codes[]={TB_LINEUP,TB_LINEDOWN,TB_PAGEUP,TB_PAGEDOWN,TB_TOP,TB_BOTTOM,TB_THUMBPOSITION,TB_ENDTRACK};
         unsigned steps=0;
         for(unsigned code:codes){
             const int tick=++steps*1000;
@@ -72,7 +72,7 @@ void ShadowSliderFailureChecks(){
         f.app->GlobalTrackSelected(GlobalTimelineTrack::SelfShadow)=0;f.app->GlobalTrackSelected(GlobalTimelineTrack::Light)=1;f.accessory.rowSelected=1;
         const auto before=f.app->ShadowDistance();const auto marks=AccessoryRegistrationMarks(*f.app);const auto ring=PoseRingDigest(f.first);const auto pose=NumericCameraPose(*f.app);const auto track=f.app->state.globalTrackSelected[2];
         f.app->SceneModified()=f.app->RecordedFrameCountByte1()=0;bool success=false;unsigned failures=0;PoseAxisMessageProbe messages(f);
-        for(long limit=0;limit<128;++limit){SendMessageW(f.Slider(),TBM_SETPOS,TRUE,4321);failAfter=limit;HandleHScroll(reinterpret_cast<LPARAM>(f.Slider()),TB_THUMBTRACK);failAfter=-1;
+        for(long limit=0;limit<128;++limit){SendMessageW(f.Slider(),TBM_SETPOS,TRUE,4321);failAfter=limit;HandleHScroll(reinterpret_cast<LPARAM>(f.Slider()),TB_ENDTRACK);failAfter=-1;
             if(f.history.UndoCount()){success=true;break;}++failures;
             Check(f.app->ShadowDistance()==before&&f.app->SelfShadowMode()==mode&&f.history.RedoCount()==1&&!f.app->SceneModified()&&!f.app->RecordedFrameCountByte1()&&
                 f.app->state.globalTrackSelected[2]==track&&f.SelectionUnchanged()&&f.Echo(mode,ShadowSliderPosition(f.app.get()))&&PoseRingDigest(f.first)==ring&&AccessoryRegistrationMarks(*f.app)==marks&&NumericCameraPose(*f.app)==pose,

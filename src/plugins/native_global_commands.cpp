@@ -628,10 +628,9 @@ bool TryResetCamera(MMDApp* app) noexcept {
             if (const auto result = GuardOrdinaryTimelineChange(*app, *history, -1, change)) return result;
         }
         std::unique_ptr<SharedHistory::NativeTransaction> transaction;
-        const auto intent = bound ? SharedHistory::NativeIntent::Adjustment : SharedHistory::NativeIntent::ExplicitCommit;
-        if (const auto result = history->PrepareNative(kCameraResetHistoryLabel, std::move(change), transaction, intent)) return result;
+        if (const auto result = history->PrepareNative(kCameraResetHistoryLabel, std::move(change), transaction, SharedHistory::NativeIntent::Adjustment)) return result;
         if (const auto result = history->CommitNative(std::move(transaction))) return result;
-        if (!bound) DiscardOrdinaryTimelineRedo(*app, -1);
+        if (!bound && history->Mode() == SharedHistory::RecordingMode::AllOperations) DiscardOrdinaryTimelineRedo(*app, -1);
         Boundary([&]() -> MmsResult {
             const bool selectionChanged = SelectTrack(*app, curve_host::Kind::Camera, 0);
             PublishBoundPoseEdit(*app, *history, false);
@@ -658,10 +657,9 @@ bool TryResetBoundCameraRotation(MMDApp* app) noexcept {
             if (const auto result = GuardOrdinaryTimelineChange(*app, *history, -1, change)) return result;
         }
         std::unique_ptr<SharedHistory::NativeTransaction> transaction;
-        const auto intent = bound ? SharedHistory::NativeIntent::Adjustment : SharedHistory::NativeIntent::ExplicitCommit;
-        if (const auto result = history->PrepareNative(kCameraRotationResetHistoryLabel, std::move(change), transaction, intent)) return result;
+        if (const auto result = history->PrepareNative(kCameraRotationResetHistoryLabel, std::move(change), transaction, SharedHistory::NativeIntent::Adjustment)) return result;
         if (const auto result = history->CommitNative(std::move(transaction))) return result;
-        if (!bound) DiscardOrdinaryTimelineRedo(*app, -1);
+        if (!bound && history->Mode() == SharedHistory::RecordingMode::AllOperations) DiscardOrdinaryTimelineRedo(*app, -1);
         PublishBoundPoseEdit(*app, *history, false);
         if (!bound) RefreshBoundGlobalReadout(*app);
         return MMS_OK;
@@ -683,8 +681,7 @@ MmsResult ApplyProjectDisplayFlag(MMDApp& app,unsigned field,bool enabled,bool& 
             kGridDisplayHistoryLabel, kProjectedShadowHistoryLabel,
             kTransparentShadowHistoryLabel, kBlackBackgroundHistoryLabel};
         std::unique_ptr<SharedHistory::NativeTransaction> transaction;
-        const auto intent=bound ? SharedHistory::NativeIntent::Adjustment : SharedHistory::NativeIntent::ExplicitCommit;
-        if(const auto result=history->PrepareNative(labels[field],std::move(change),transaction,intent))return result;
+        if(const auto result=history->PrepareNative(labels[field],std::move(change),transaction,SharedHistory::NativeIntent::Adjustment))return result;
         if(const auto result=history->CommitNative(std::move(transaction)))return result;
         changed=true;
         Boundary([&]() -> MmsResult {
@@ -747,8 +744,7 @@ MmsResult ApplyBoundProjectedShadowAmbient(MMDApp& app,float value,bool& changed
         if(before==AmbientValues{value,value,value,value})return MMS_OK;
         std::shared_ptr<HistoryChange> change=std::make_shared<ShadowAmbientChange>(app,value);
         std::unique_ptr<SharedHistory::NativeTransaction> transaction;
-        const auto intent=bound ? SharedHistory::NativeIntent::Adjustment : SharedHistory::NativeIntent::ExplicitCommit;
-        if(const auto result=history->PrepareNative(kProjectedShadowAmbientHistoryLabel,std::move(change),transaction,intent))return result;
+        if(const auto result=history->PrepareNative(kProjectedShadowAmbientHistoryLabel,std::move(change),transaction,SharedHistory::NativeIntent::Adjustment))return result;
         if(const auto result=history->CommitNative(std::move(transaction)))return result;
         changed=true;
         Boundary([&]()->MmsResult{PublishBoundPoseEdit(app,*history,false);if(!dialog)RefreshShadowAmbientReadout(app);return MMS_OK;});return MMS_OK;
@@ -769,13 +765,68 @@ bool TryCommitBoundProjectedShadowText(MMDApp* app,HWND edit) noexcept {
         RefreshShadowAmbientReadout(*app,true);return MMS_OK;
     });return true;
 }
-bool TryCommitBoundProjectedShadowSlider(MMDApp* app,HWND dialog) noexcept {
+namespace {
+struct GlobalSliderDrag {
+    enum class Kind { None, Light, Fov, Shadow, ProjectedShadow };
+    Kind kind = Kind::None;
+    MMDApp* app = nullptr;
+    HWND slider = nullptr;
+    SharedHistory* history = nullptr;
+    std::uint64_t sceneGeneration = 0;
+    int frame = 0;
+    unsigned field = 0;
+    int originTick = 0;
+    float origin = 0.0f;
+};
+thread_local GlobalSliderDrag g_sliderDrag;
+
+bool MatchesGlobalDrag(GlobalSliderDrag::Kind kind, MMDApp& app, HWND slider, SharedHistory* history, unsigned field = 0) noexcept {
+    return g_sliderDrag.kind == kind && g_sliderDrag.app == &app && g_sliderDrag.slider == slider &&
+        g_sliderDrag.history == history && g_sliderDrag.sceneGeneration == app.SceneGeneration() &&
+        g_sliderDrag.frame == app.CurrentFrame() && g_sliderDrag.field == field;
+}
+void WriteLightFieldRaw(MMDApp& app, unsigned field, float value) noexcept {
+    if (field < 3) app.LightColor()[field] = value;
+    else app.LightDirection()[field - 3] = value;
+    app.ApplyTimelineLightState();
+}
+}
+bool TryCommitBoundProjectedShadowSlider(MMDApp* app,HWND dialog,UINT scrollCode) noexcept {
     if(!app || (!BoundNativePoseHistory(app) && !NativeHistory(app)))return false;
     Boundary([&]()->MmsResult{
         if(!dialog || dialog!=app->GroundShadowColorDialog())return MMS_E_NOT_READY;
+        auto* bound=BoundNativePoseHistory(app);
+        auto* history=bound ? bound : NativeHistory(app);
+        if(!history)return MMS_E_NOT_READY;
+        const HWND slider=GetDlgItem(dialog,panel::kGroundShadowSlider);
         const auto position=SendDlgItemMessageW(dialog,panel::kGroundShadowSlider,TBM_GETPOS,0,0);
-        const float value=static_cast<float>(double(position)/100.0);bool changed=false;
-        const auto result=ApplyBoundProjectedShadowAmbient(*app,value,changed,dialog);
+        const float value=static_cast<float>(double(position)/100.0);
+        if(scrollCode==TB_THUMBTRACK){
+            if(history->CheckNativeEdit()!=MMS_OK || !Ready(*app,dialog) || !mdl::KeyPoolIdentity(app->CameraKeys()) || !std::isfinite(value) || value<0 || value>2){
+                if(MatchesGlobalDrag(GlobalSliderDrag::Kind::ProjectedShadow,*app,slider,history)){
+                    app->SetProjectedShadowAmbient(g_sliderDrag.origin);
+                    g_sliderDrag={};
+                }
+                RefreshShadowAmbientReadout(*app,true);
+                return MMS_E_NOT_READY;
+            }
+            if(!MatchesGlobalDrag(GlobalSliderDrag::Kind::ProjectedShadow,*app,slider,history)){
+                const auto before=ShadowAmbientValues(*app);
+                g_sliderDrag={GlobalSliderDrag::Kind::ProjectedShadow,app,slider,history,app->SceneGeneration(),app->CurrentFrame(),0,int(std::lround(double(before[0])*100.0)),before[0]};
+            }
+            app->SetProjectedShadowAmbient(value);
+            RefreshShadowAmbientReadout(*app,true,int(position));
+            updates::RequestViewport(app,false);
+            return MMS_OK;
+        }
+        float commitValue=value;
+        if(MatchesGlobalDrag(GlobalSliderDrag::Kind::ProjectedShadow,*app,slider,history)){
+            if(int(position)==g_sliderDrag.originTick)commitValue=g_sliderDrag.origin;
+            app->SetProjectedShadowAmbient(g_sliderDrag.origin);
+            g_sliderDrag={};
+        }
+        bool changed=false;
+        const auto result=ApplyBoundProjectedShadowAmbient(*app,commitValue,changed,dialog);
         // Preserve the exact live thumb tick, including float round-trip boundaries.
         RefreshShadowAmbientReadout(*app,true,result==MMS_OK?int(position):-1);return MMS_OK;
     });return true;
@@ -797,10 +848,9 @@ MmsResult ApplyBoundCameraField(MMDApp& app, unsigned field, float value, bool& 
             if (const auto result = GuardOrdinaryTimelineChange(app, *history, -1, change)) return result;
         }
         std::unique_ptr<SharedHistory::NativeTransaction> transaction;
-        const auto intent = bound ? SharedHistory::NativeIntent::Adjustment : SharedHistory::NativeIntent::ExplicitCommit;
-        if (const auto result = history->PrepareNative(kCameraPoseFieldHistoryLabel, std::move(change), transaction, intent)) return result;
+        if (const auto result = history->PrepareNative(kCameraPoseFieldHistoryLabel, std::move(change), transaction, SharedHistory::NativeIntent::Adjustment)) return result;
         if (const auto result = history->CommitNative(std::move(transaction))) return result;
-        if (!bound) DiscardOrdinaryTimelineRedo(app, -1);
+        if (!bound && history->Mode() == SharedHistory::RecordingMode::AllOperations) DiscardOrdinaryTimelineRedo(app, -1);
         changed = true;
         // A completed publication is not a failed edit if a later optional UI
         // notification cannot allocate. Do not invite callers to repeat it.
@@ -835,11 +885,10 @@ MmsResult ApplyBoundCameraProjectionField(MMDApp& app, float fov, std::uint8_t p
             if (const auto result = GuardOrdinaryTimelineChange(app, *history, -1, change, slider)) return result;
         }
         std::unique_ptr<SharedHistory::NativeTransaction> transaction;
-        const auto intent = bound ? SharedHistory::NativeIntent::Adjustment : SharedHistory::NativeIntent::ExplicitCommit;
         const auto& label = editPerspective ? kCameraProjectionHistoryLabel : kCameraFovHistoryLabel;
-        if (const auto result = history->PrepareNative(label, std::move(change), transaction, intent)) return result;
+        if (const auto result = history->PrepareNative(label, std::move(change), transaction, SharedHistory::NativeIntent::Adjustment)) return result;
         if (const auto result = history->CommitNative(std::move(transaction))) return result;
-        if (!bound) DiscardOrdinaryTimelineRedo(app, -1);
+        if (!bound && history->Mode() == SharedHistory::RecordingMode::AllOperations) DiscardOrdinaryTimelineRedo(app, -1);
         changed = true;
         Boundary([&]() -> MmsResult {
             const bool selectionChanged = SelectTrack(app, curve_host::Kind::Camera, 0);
@@ -854,15 +903,46 @@ MmsResult ApplyBoundCameraProjectionField(MMDApp& app, float fov, std::uint8_t p
 MmsResult ApplyBoundCameraFov(MMDApp& app, float value, bool& changed) noexcept {
     return ApplyBoundCameraProjectionField(app, value, app.CameraPerspective(), false, changed);
 }
-bool TryCommitBoundCameraFovSlider(MMDApp* app, HWND slider) noexcept {
+bool TryCommitBoundCameraFovSlider(MMDApp* app, HWND slider, UINT scrollCode) noexcept {
     if (!app || (!BoundNativePoseHistory(app) && !NativeHistory(app))) return false;
     Boundary([&]() -> MmsResult {
         if (!slider || !app->MainWindow() || slider != GetDlgItem(app->MainWindow(), panel::kFovSlider)) return MMS_E_ARGUMENT;
+        auto* bound = BoundNativePoseHistory(app);
+        auto* history = bound ? bound : NativeHistory(app);
+        if (!history) return MMS_E_NOT_READY;
         // Read the trackbar's actual position, including its native range
         // clamping, exactly as the unbound WM_HSCROLL route does.
         const float fov = static_cast<float>(static_cast<int>(SendMessageW(slider, TBM_GETPOS, 0, 0)));
+        if (scrollCode == TB_THUMBTRACK) {
+            if (history->CheckNativeEdit() != MMS_OK || !Ready(*app, nullptr, slider) ||
+                !mdl::KeyPoolIdentity(app->CameraKeys()) || !std::isfinite(fov) || !std::isfinite(app->CameraFov())) {
+                if (MatchesGlobalDrag(GlobalSliderDrag::Kind::Fov, *app, slider, history)) {
+                    app->CameraFov() = g_sliderDrag.origin;
+                    app->cameraProjectionRefreshPending = true;
+                    g_sliderDrag = {};
+                }
+                RefreshBoundGlobalReadout(*app);
+                return MMS_E_NOT_READY;
+            }
+            if (!MatchesGlobalDrag(GlobalSliderDrag::Kind::Fov, *app, slider, history)) {
+                g_sliderDrag = {GlobalSliderDrag::Kind::Fov, app, slider, history, app->SceneGeneration(), app->CurrentFrame(), 0,
+                    static_cast<int>(std::lround(std::clamp(app->CameraFov(), 1.f, 125.f))), app->CameraFov()};
+            }
+            app->CameraFov() = fov;
+            app->cameraProjectionRefreshPending = true;
+            RefreshBoundGlobalReadout(*app);
+            updates::RequestViewport(app, false);
+            return MMS_OK;
+        }
+        float commitFov = fov;
+        if (MatchesGlobalDrag(GlobalSliderDrag::Kind::Fov, *app, slider, history)) {
+            if (static_cast<int>(fov) == g_sliderDrag.originTick) commitFov = g_sliderDrag.origin;
+            app->CameraFov() = g_sliderDrag.origin;
+            app->cameraProjectionRefreshPending = true;
+            g_sliderDrag = {};
+        }
         bool changed = false;
-        const auto result = ApplyBoundCameraProjectionField(*app, fov, app->CameraPerspective(), false, changed, slider);
+        const auto result = ApplyBoundCameraProjectionField(*app, commitFov, app->CameraPerspective(), false, changed, slider);
         if (!changed) RefreshBoundGlobalReadout(*app);
         return result;
     });
@@ -894,11 +974,10 @@ MmsResult ApplyBoundShadowField(MMDApp& app, float distance, int mode, bool edit
             if (const auto result = GuardOrdinaryTimelineChange(app, *history, -1, change, slider)) return result;
         }
         std::unique_ptr<SharedHistory::NativeTransaction> transaction;
-        const auto intent = bound ? SharedHistory::NativeIntent::Adjustment : SharedHistory::NativeIntent::ExplicitCommit;
         const auto& label = editMode ? kShadowModeHistoryLabel : kShadowDistanceHistoryLabel;
-        if (const auto result = history->PrepareNative(label, std::move(change), transaction, intent)) return result;
+        if (const auto result = history->PrepareNative(label, std::move(change), transaction, SharedHistory::NativeIntent::Adjustment)) return result;
         if (const auto result = history->CommitNative(std::move(transaction))) return result;
-        if (!bound) DiscardOrdinaryTimelineRedo(app, -1);
+        if (!bound && history->Mode() == SharedHistory::RecordingMode::AllOperations) DiscardOrdinaryTimelineRedo(app, -1);
         changed = true;
         Boundary([&]() -> MmsResult {
             const bool selectionChanged = SelectTrack(app, curve_host::Kind::Shadow, 0);
@@ -913,14 +992,42 @@ MmsResult ApplyBoundShadowField(MMDApp& app, float distance, int mode, bool edit
 MmsResult ApplyBoundShadowDistance(MMDApp& app, float value, bool& changed) noexcept {
     return ApplyBoundShadowField(app, value, app.SelfShadowMode(), false, changed);
 }
-bool TryCommitBoundShadowSlider(MMDApp* app, HWND slider) noexcept {
+bool TryCommitBoundShadowSlider(MMDApp* app, HWND slider, UINT scrollCode) noexcept {
     if (!app || (!BoundNativePoseHistory(app) && !NativeHistory(app))) return false;
     Boundary([&]() -> MmsResult {
         if (!slider || !app->MainWindow() || slider != GetDlgItem(app->MainWindow(), panel::kSelfShadowRangeSlider)) return MMS_E_ARGUMENT;
+        auto* bound = BoundNativePoseHistory(app);
+        auto* history = bound ? bound : NativeHistory(app);
+        if (!history) return MMS_E_NOT_READY;
         const auto position = static_cast<int>(SendMessageW(slider, TBM_GETPOS, 0, 0));
         const float distance = static_cast<float>((10000.0 - std::clamp(position, 0, 9999)) / 100000.0);
+        if (scrollCode == TB_THUMBTRACK) {
+            if (history->CheckNativeEdit() != MMS_OK || !Ready(*app, nullptr, slider) ||
+                !mdl::KeyPoolIdentity(app->ShadowKeys()) || !std::isfinite(distance) || !std::isfinite(app->ShadowDistance())) {
+                if (MatchesGlobalDrag(GlobalSliderDrag::Kind::Shadow, *app, slider, history)) {
+                    app->ShadowDistance() = g_sliderDrag.origin;
+                    g_sliderDrag = {};
+                }
+                RefreshBoundGlobalReadout(*app);
+                return MMS_E_NOT_READY;
+            }
+            if (!MatchesGlobalDrag(GlobalSliderDrag::Kind::Shadow, *app, slider, history)) {
+                g_sliderDrag = {GlobalSliderDrag::Kind::Shadow, app, slider, history, app->SceneGeneration(), app->CurrentFrame(), 0,
+                    static_cast<int>(std::clamp(10000.0 - double(app->ShadowDistance()) * 100000.0, 0.0, 9999.0)), app->ShadowDistance()};
+            }
+            app->ShadowDistance() = distance;
+            RefreshBoundGlobalReadout(*app);
+            updates::RequestViewport(app, false);
+            return MMS_OK;
+        }
+        float commitDistance = distance;
+        if (MatchesGlobalDrag(GlobalSliderDrag::Kind::Shadow, *app, slider, history)) {
+            if (position == g_sliderDrag.originTick) commitDistance = g_sliderDrag.origin;
+            app->ShadowDistance() = g_sliderDrag.origin;
+            g_sliderDrag = {};
+        }
         bool changed = false;
-        const auto result = ApplyBoundShadowField(*app, distance, app->SelfShadowMode(), false, changed, slider);
+        const auto result = ApplyBoundShadowField(*app, commitDistance, app->SelfShadowMode(), false, changed, slider);
         if (!changed) RefreshBoundGlobalReadout(*app);
         return result;
     });
@@ -954,10 +1061,9 @@ MmsResult ApplyBoundAccessoryField(MMDApp& app, unsigned slot, unsigned field, f
             if (const auto result = GuardOrdinaryTimelineChange(app, *history, -1, change)) return result;
         }
         std::unique_ptr<SharedHistory::NativeTransaction> transaction;
-        const auto intent = bound ? SharedHistory::NativeIntent::Adjustment : SharedHistory::NativeIntent::ExplicitCommit;
-        if (const auto result = history->PrepareNative(kAccessoryFieldHistoryLabel, std::move(change), transaction, intent)) return result;
+        if (const auto result = history->PrepareNative(kAccessoryFieldHistoryLabel, std::move(change), transaction, SharedHistory::NativeIntent::Adjustment)) return result;
         if (const auto result = history->CommitNative(std::move(transaction))) return result;
-        if (!bound) DiscardOrdinaryTimelineRedo(app, -1);
+        if (!bound && history->Mode() == SharedHistory::RecordingMode::AllOperations) DiscardOrdinaryTimelineRedo(app, -1);
         changed = true;
         Boundary([&]() -> MmsResult {
             const bool selectionChanged = SelectTrack(app, curve_host::Kind::Accessory, slot);
@@ -989,11 +1095,10 @@ MmsResult ApplyBoundAccessoryFlag(MMDApp& app, unsigned slot, unsigned field, bo
         constexpr NativeHistoryAction labels[] = {
             kAccessoryVisibilityHistoryLabel, kAccessoryAdditiveHistoryLabel, kAccessoryShadowHistoryLabel
         };
-        const auto intent = bound ? SharedHistory::NativeIntent::Adjustment : SharedHistory::NativeIntent::ExplicitCommit;
         std::unique_ptr<SharedHistory::NativeTransaction> transaction;
-        if (const auto result = history->PrepareNative(labels[field], std::move(change), transaction, intent)) return result;
+        if (const auto result = history->PrepareNative(labels[field], std::move(change), transaction, SharedHistory::NativeIntent::Adjustment)) return result;
         if (const auto result = history->CommitNative(std::move(transaction))) return result;
-        if (!bound) DiscardOrdinaryTimelineRedo(app, -1);
+        if (!bound && history->Mode() == SharedHistory::RecordingMode::AllOperations) DiscardOrdinaryTimelineRedo(app, -1);
         changed = true;
         Boundary([&]() -> MmsResult {
             // The original additive toggle does not activate the accessory row.
@@ -1035,10 +1140,9 @@ MmsResult ApplyBoundLightFieldImpl(MMDApp& app, unsigned field, float value, boo
             if (const auto result = GuardOrdinaryTimelineChange(app, *history, -1, change, slider)) return result;
         }
         std::unique_ptr<SharedHistory::NativeTransaction> transaction;
-        const auto intent = bound ? SharedHistory::NativeIntent::Adjustment : SharedHistory::NativeIntent::ExplicitCommit;
-        if (const auto result = history->PrepareNative(kLightPoseFieldHistoryLabel, std::move(change), transaction, intent)) return result;
+        if (const auto result = history->PrepareNative(kLightPoseFieldHistoryLabel, std::move(change), transaction, SharedHistory::NativeIntent::Adjustment)) return result;
         if (const auto result = history->CommitNative(std::move(transaction))) return result;
-        if (!bound) DiscardOrdinaryTimelineRedo(app, -1);
+        if (!bound && history->Mode() == SharedHistory::RecordingMode::AllOperations) DiscardOrdinaryTimelineRedo(app, -1);
         changed = true;
         Boundary([&]() -> MmsResult {
             const bool selectionChanged = SelectTrack(app, curve_host::Kind::Light, 0);
@@ -1054,19 +1158,50 @@ MmsResult ApplyBoundLightFieldImpl(MMDApp& app, unsigned field, float value, boo
 MmsResult ApplyBoundLightField(MMDApp& app, unsigned field, float value, bool& changed) noexcept {
     return ApplyBoundLightFieldImpl(app, field, value, changed);
 }
-bool TryCommitBoundLightSlider(MMDApp* app, HWND slider) noexcept {
+bool TryCommitBoundLightSlider(MMDApp* app, HWND slider, UINT scrollCode) noexcept {
     if (!app || (!BoundNativePoseHistory(app) && !NativeHistory(app))) return false;
     Boundary([&]() -> MmsResult {
         if (!slider || !app->MainWindow()) return MMS_E_ARGUMENT;
         const auto id = GetDlgCtrlID(slider);
         if (id < 455 || id > 460 || slider != GetDlgItem(app->MainWindow(), id)) return MMS_E_ARGUMENT;
+        auto* bound = BoundNativePoseHistory(app);
+        auto* history = bound ? bound : NativeHistory(app);
+        if (!history) return MMS_E_NOT_READY;
         const unsigned field = unsigned(id - 455);
         const auto position = SendMessageW(slider, TBM_GETPOS, 0, 0);
         // Preserve legacy double arithmetic before the authored float cast.
         const float value = field < 3 ? static_cast<float>(double(position) * 0.00390625) :
             static_cast<float>(double(position) / 100.0);
+        if (scrollCode == TB_THUMBTRACK) {
+            const auto current = LightPoseChange::Read(*app);
+            bool finite = std::isfinite(value);
+            for (float source : current) if (!std::isfinite(source)) finite = false;
+            if (history->CheckNativeEdit() != MMS_OK || !Ready(*app, nullptr, slider) ||
+                !mdl::KeyPoolIdentity(app->LightKeys()) || !finite) {
+                if (MatchesGlobalDrag(GlobalSliderDrag::Kind::Light, *app, slider, history, field)) {
+                    WriteLightFieldRaw(*app, field, g_sliderDrag.origin);
+                    g_sliderDrag = {};
+                }
+                RefreshBoundGlobalReadout(*app);
+                return MMS_E_NOT_READY;
+            }
+            if (!MatchesGlobalDrag(GlobalSliderDrag::Kind::Light, *app, slider, history, field)) {
+                const int originTick = static_cast<int>(field < 3 ? double(current[field]) * 256.0 : double(current[field]) * 100.0);
+                g_sliderDrag = {GlobalSliderDrag::Kind::Light, app, slider, history, app->SceneGeneration(), app->CurrentFrame(), field, originTick, current[field]};
+            }
+            WriteLightFieldRaw(*app, field, value);
+            RefreshBoundLightReadout(*app);
+            updates::RequestViewport(app, false);
+            return MMS_OK;
+        }
+        float commitValue = value;
+        if (MatchesGlobalDrag(GlobalSliderDrag::Kind::Light, *app, slider, history, field)) {
+            if (static_cast<int>(position) == g_sliderDrag.originTick) commitValue = g_sliderDrag.origin;
+            WriteLightFieldRaw(*app, field, g_sliderDrag.origin);
+            g_sliderDrag = {};
+        }
         bool changed = false;
-        const auto result = ApplyBoundLightFieldImpl(*app, field, value, changed, slider);
+        const auto result = ApplyBoundLightFieldImpl(*app, field, commitValue, changed, slider);
         // Native controls move before notification; rejection restores the
         // authored value while an equal valid tick retains plugin redo.
         if (!changed) RefreshBoundGlobalReadout(*app);

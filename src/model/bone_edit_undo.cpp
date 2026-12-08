@@ -1,7 +1,12 @@
 // Bone-edit undo snapshot (original VA 0x0042D6E0; was Sub42D6E0).
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
+#include "mikumikustudio/build_profile.hpp"
 #include "mikumikustudio/bone_scale.hpp"
+#if !MMD_ORIGINAL_PROFILE
+#include "../plugins/history_runtime.hpp"
+#include "../plugins/shared_history.hpp"
+#endif
 #include "mikumikustudio/legacy_undo_cursor.hpp"
 #include "mikumikustudio/undo_storage.hpp"
 #include <Windows.h>
@@ -19,6 +24,12 @@ namespace mikumikustudio {
 void PushBoneEditUndo(MMDApp* app) {  // was Sub42D6E0, VA 0x0042D6E0
     if (app == nullptr)
         return;
+#if !MMD_ORIGINAL_PROFILE
+    if (auto* history = plugins::NativeHistory(app);
+        history != nullptr && history->Mode() == plugins::SharedHistory::RecordingMode::ExplicitOnly) {
+        return;
+    }
+#endif
     const unsigned modelSlot = app->state.slotIdx;
     auto* model = static_cast<unsigned char*>(
         app->state.modelSlots[modelSlot]);

@@ -173,10 +173,9 @@ bool TryResetBoundMorphs(MMDApp* app) noexcept {
                 if(const auto result=GuardOrdinaryTimelineChange(*app,*history,int(slot),change))return result;
             }
             std::unique_ptr<SharedHistory::NativeTransaction> transaction;
-            const auto intent=bound ? SharedHistory::NativeIntent::Adjustment : SharedHistory::NativeIntent::ExplicitCommit;
-            if(const auto result=history->PrepareNative(kMorphResetHistoryLabel,std::move(change),transaction,intent))return result;
+            if(const auto result=history->PrepareNative(kMorphResetHistoryLabel,std::move(change),transaction,SharedHistory::NativeIntent::Adjustment))return result;
             if(const auto result=history->CommitNative(std::move(transaction)))return result;
-            if(!bound)DiscardOrdinaryTimelineRedo(*app,int(slot));
+            if(!bound && history->Mode()==SharedHistory::RecordingMode::AllOperations)DiscardOrdinaryTimelineRedo(*app,int(slot));
         }
         // EnableWindow in the publication hints synchronously sends WM_ENABLE.
         // Block native commands before the very first hint, as well as during

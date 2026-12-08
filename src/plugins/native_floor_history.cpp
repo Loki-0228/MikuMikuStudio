@@ -190,8 +190,7 @@ MmsResult ApplyBoundFloor(MMDApp& app, bool enabled, bool& changed) noexcept {
         std::shared_ptr<HistoryChange> change; if (auto r = PlanFloor(app, enabled, change)) return r;
         if (!change) return MMS_OK;
         std::unique_ptr<SharedHistory::NativeTransaction> transaction;
-        const auto intent = bound ? SharedHistory::NativeIntent::Adjustment : SharedHistory::NativeIntent::ExplicitCommit;
-        if (auto r = history->PrepareNative(kFloorHistoryLabel, std::move(change), transaction, intent)) return r;
+        if (auto r = history->PrepareNative(kFloorHistoryLabel, std::move(change), transaction, SharedHistory::NativeIntent::Adjustment)) return r;
         if (auto r = history->CommitNative(std::move(transaction))) return r;
         changed = true;
         // Notifications are outside the publication. Their failure cannot

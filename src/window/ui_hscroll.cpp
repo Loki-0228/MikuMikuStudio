@@ -106,9 +106,9 @@ namespace {
 // current model (selectedMorphs[lane]), the written field is
 // MorphRecord::value and only the echo label differs. Defect B1-08.
 void HandleMorphSlider(MMDApp* app, HWND hwnd, int sliderId,
-                       std::size_t lane, int echoId) {
+                       std::size_t lane, int echoId, std::uint32_t code) {
 #if !MMD_ORIGINAL_PROFILE
-    if (plugins::TryCommitBoundMorphSlider(app, GetDlgItem(hwnd, sliderId))) return;
+    if (plugins::TryCommitBoundMorphSlider(app, GetDlgItem(hwnd, sliderId), code)) return;
 #endif
     unsigned char* model = app->SelectedModel();
     const std::int32_t boneIdx = mdl::Mdl(model)->selectedMorphs[lane];
@@ -181,18 +181,18 @@ void HandleHScroll(LPARAM lParam, WPARAM wParam) {
 #if !MMD_ORIGINAL_PROFILE
     const int sliderId = ctrl ? GetDlgCtrlID(ctrl) : 0;
     if (sliderId >= 455 && sliderId <= 460 && ctrl == GetDlgItem(hwnd, sliderId) &&
-        plugins::TryCommitBoundLightSlider(app, ctrl)) return;
+        plugins::TryCommitBoundLightSlider(app, ctrl, code)) return;
 #endif
 
     // ---- 505/510/515/520: morph value sliders for lanes 0..3 ----------------
     if (ctrl == GetDlgItem(hwnd, panel::kMorphSlider0)) {
-        HandleMorphSlider(app, hwnd, 505, 0, 506);
+        HandleMorphSlider(app, hwnd, 505, 0, 506, code);
     } else if (ctrl == GetDlgItem(hwnd, panel::kMorphSlider1)) {
-        HandleMorphSlider(app, hwnd, 510, 1, 511);
+        HandleMorphSlider(app, hwnd, 510, 1, 511, code);
     } else if (ctrl == GetDlgItem(hwnd, panel::kMorphSlider2)) {
-        HandleMorphSlider(app, hwnd, 515, 2, 516);
+        HandleMorphSlider(app, hwnd, 515, 2, 516, code);
     } else if (ctrl == GetDlgItem(hwnd, panel::kMorphSlider3)) {
-        HandleMorphSlider(app, hwnd, 520, 3, 521);
+        HandleMorphSlider(app, hwnd, 520, 3, 521, code);
     }
     // ---- 455/456/457: RGB sliders -----------------------------------------
     else if (ctrl == GetDlgItem(hwnd, panel::kLightColorSliderR)) {
@@ -273,7 +273,7 @@ void HandleHScroll(LPARAM lParam, WPARAM wParam) {
     // ---- 447: FOV slider ---------------------------------------------------
     else if (ctrl == GetDlgItem(hwnd, panel::kFovSlider)) {
 #if !MMD_ORIGINAL_PROFILE
-        if (plugins::TryCommitBoundCameraFovSlider(app, ctrl)) return;
+        if (plugins::TryCommitBoundCameraFovSlider(app, ctrl, code)) return;
 #endif
         const LRESULT pos = SendMessageA(GetDlgItem(hwnd, panel::kFovSlider),
                                          TBM_GETPOS, 0, 0);
@@ -291,7 +291,7 @@ void HandleHScroll(LPARAM lParam, WPARAM wParam) {
     // ---- 560: self-shadow distance/range slider --------------------------------
     else if (ctrl == GetDlgItem(hwnd, panel::kSelfShadowRangeSlider)) {
 #if !MMD_ORIGINAL_PROFILE
-        if (plugins::TryCommitBoundShadowSlider(app, ctrl)) return;
+        if (plugins::TryCommitBoundShadowSlider(app, ctrl, code)) return;
 #endif
         const LRESULT pos = SendMessageA(GetDlgItem(hwnd, panel::kSelfShadowRangeSlider),
                                          TBM_GETPOS, 0, 0);

@@ -1203,7 +1203,7 @@ INT_PTR __stdcall GroundShadowColorDlgProc(HWND hDlg, UINT msg, WPARAM wParam,
     case WM_HSCROLL: {
         app->state.messageSeen = 1;  // flag set first
 #if !MMD_ORIGINAL_PROFILE
-        if (plugins::TryCommitBoundProjectedShadowSlider(app, hDlg)) return 1;
+        if (plugins::TryCommitBoundProjectedShadowSlider(app, hDlg, LOWORD(wParam))) return 1;
 #endif
         const float v = static_cast<float>(
             static_cast<double>(SendMessageA(GetDlgItem(hDlg, panel::kGroundShadowSlider),

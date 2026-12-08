@@ -620,8 +620,7 @@ MmsResult ApplyBoneBatch(MMDApp& app, const BoneBatchInput& input) noexcept {
         std::unique_ptr<bone_scale::PoseStorageLease> scaleLease;
         if (history) {
             if (scaleChanged) scaleLease = bone_scale::PoseStorageLease::Prepare(raw);
-            const auto intent = bound ? SharedHistory::NativeIntent::Adjustment : SharedHistory::NativeIntent::ExplicitCommit;
-            if (auto status = scope.Begin(app, *history, slot, kBonePoseBatchHistoryLabel, intent, bound ? nullptr : &budget)) return status;
+            if (auto status = scope.Begin(app, *history, slot, kBonePoseBatchHistoryLabel, SharedHistory::NativeIntent::Adjustment, bound ? nullptr : &budget)) return status;
         } else if (auto status = CaptureLegacyPoseUndo(app, raw, indices.data(), indices.size())) return status;
         if (scaleChanged && !bone_scale::ExchangePoseValues(raw, scaleValues)) return MMS_E_STALE;
         for (std::size_t i = 0; i < indices.size(); ++i) {
@@ -634,7 +633,8 @@ MmsResult ApplyBoneBatch(MMDApp& app, const BoneBatchInput& input) noexcept {
             bool changed = false;
             if (auto status = scope.Commit(changed)) return status;
             if (changed) {
-                if (!bound) DiscardOrdinaryTimelineRedo(app, int(slot));
+                if (!bound && (history->Mode() == SharedHistory::RecordingMode::AllOperations || budget.limitBytes))
+                    DiscardOrdinaryTimelineRedo(app, int(slot));
                 PublishBoundPoseEdit(app, *history);
                 if (budget.limitBytes) {
                     runtime_log::Trace("BONE_BATCH without undo: history bytes required=%llu limit=%llu",

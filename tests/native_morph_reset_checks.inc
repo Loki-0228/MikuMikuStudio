@@ -348,6 +348,15 @@ void MorphResetOrdinaryChecks() {
     f.app->CameraMode() = 0;
     f.app->SelectedModelSlot() = 0;
     const auto before = f.Bits();
+    // ExplicitOnly mode must reset live morphs without recording undo.
+    Check(history->SetMode(plugins::SharedHistory::RecordingMode::ExplicitOnly) == MMS_OK,
+        "ordinary morph reset ExplicitOnly check");
+    f.Command();
+    Check(f.Zero() && history->UndoCount() == 0,
+        "ordinary menu 230 in ExplicitOnly resets morphs without recording undo");
+    for (std::size_t i = 0; i < before.size(); ++i) f.SetBits(unsigned(i), before[i]);
+    Check(history->SetMode(plugins::SharedHistory::RecordingMode::AllOperations) == MMS_OK,
+        "switch ordinary morph reset to AllOperations");
     f.Command();
     Check(f.Zero() && history->UndoCount() == 1 && !history->RedoCount() &&
         history->NextKind(false) == plugins::HistoryKind::Model,

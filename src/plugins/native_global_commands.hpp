@@ -2,6 +2,7 @@
 #include "mikumikustudio/build_profile.hpp"
 #if !MMD_ORIGINAL_PROFILE
 #include <Windows.h>
+#include <commctrl.h>
 #include <memory>
 #include <array>
 #include <mms/plugin.h>
@@ -48,12 +49,12 @@ bool TryToggleBoundBlackBackground(MMDApp*) noexcept;
 // Only the owning modeless dialog may use its own slider's mouse capture.
 MmsResult ApplyBoundProjectedShadowAmbient(MMDApp&, float value, bool& changed, HWND dialog = nullptr) noexcept;
 bool TryCommitBoundProjectedShadowText(MMDApp*, HWND edit) noexcept;
-bool TryCommitBoundProjectedShadowSlider(MMDApp*, HWND dialog) noexcept;
+bool TryCommitBoundProjectedShadowSlider(MMDApp*, HWND dialog, UINT scrollCode = TB_ENDTRACK) noexcept;
 // Fields 0..2 color (authored float), 3..5 direction. CPU mirror publication
 // is atomic; device and readout updates happen only after journal publication.
 MmsResult ApplyBoundLightField(MMDApp&, unsigned field, float value, bool& changed) noexcept;
 // Main light trackbars 455..460; only the source control may own capture.
-bool TryCommitBoundLightSlider(MMDApp*, HWND slider) noexcept;
+bool TryCommitBoundLightSlider(MMDApp*, HWND slider, UINT scrollCode = TB_ENDTRACK) noexcept;
 // Accessory fields: position 0..2, radians 3..5, scale 6, opacity 7.
 MmsResult ApplyBoundAccessoryField(MMDApp&, unsigned slot, unsigned field, float value, bool& changed) noexcept;
 // Accessory flags: visibility 0, additive blend 1, projected shadow 2.
@@ -63,10 +64,10 @@ bool TryToggleBoundAccessoryFlag(MMDApp*, unsigned field) noexcept;
 MmsResult ApplyBoundShadowDistance(MMDApp&, float value, bool& changed) noexcept;
 bool TrySetBoundShadowMode(MMDApp*, int mode) noexcept;
 // Live range slider 560; permits only this control to own mouse capture.
-bool TryCommitBoundShadowSlider(MMDApp*, HWND slider) noexcept;
+bool TryCommitBoundShadowSlider(MMDApp*, HWND slider, UINT scrollCode = TB_ENDTRACK) noexcept;
 MmsResult ApplyBoundCameraFov(MMDApp&, float value, bool& changed) noexcept;
 // Main viewport FOV trackbar 447; only its own capture permits live edits.
-bool TryCommitBoundCameraFovSlider(MMDApp*, HWND slider) noexcept;
+bool TryCommitBoundCameraFovSlider(MMDApp*, HWND slider, UINT scrollCode = TB_ENDTRACK) noexcept;
 // true selects orthographic; false selects perspective (legacy byte is inverted).
 MmsResult ApplyBoundCameraProjection(MMDApp&, bool orthographic, bool& changed) noexcept;
 bool TryToggleBoundCameraPerspective(MMDApp*) noexcept;

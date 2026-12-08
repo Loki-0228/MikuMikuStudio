@@ -10,7 +10,7 @@ struct LightSliderFixture : LightTextFixture {
         app->ApplyTimelineLightState();plugins::RefreshBoundGlobalReadout(*app);
     }
     HWND Slider(unsigned field){return GetDlgItem(app->MainWindow(),455+int(field));}
-    void Scroll(unsigned field,int tick,unsigned code=TB_THUMBTRACK){
+    void Scroll(unsigned field,int tick,unsigned code=TB_ENDTRACK){
         g_Block=app.get();SendMessageW(Slider(field),TBM_SETPOS,TRUE,tick);
         HandleHScroll(reinterpret_cast<LPARAM>(Slider(field)),MAKEWPARAM(code,0));
     }
@@ -58,7 +58,7 @@ void LightSliderFailureChecks(){
         f.app->SceneModified()=f.app->RecordedFrameCountByte1()=0;bool success=false;unsigned failures=0;
         for(long limit=0;limit<128;++limit){
             g_Block=f.app.get();SendMessageW(f.Slider(field),TBM_SETPOS,TRUE,field<3?171:-67);
-            failAfter=limit;HandleHScroll(reinterpret_cast<LPARAM>(f.Slider(field)),TB_THUMBTRACK);failAfter=-1;
+            failAfter=limit;HandleHScroll(reinterpret_cast<LPARAM>(f.Slider(field)),TB_ENDTRACK);failAfter=-1;
             if(f.history.UndoCount()){success=true;break;}++failures;
             Check(LightTextPose(*f.app)==before&&!std::memcmp(&mirror,&f.app->SceneLight(),sizeof(mirror))&&
                 f.history.RedoCount()==1&&!f.app->SceneModified()&&!f.app->RecordedFrameCountByte1()&&
@@ -126,5 +126,35 @@ void LightSliderHistoryChecks(){
     Check(f.history.History(false)==MMS_E_STALE&&LightTextPose(*f.app)==after&&f.history.UndoCount()==6,
         "light slider history refuses replaced scene identity without moving cursor");
 }
+void LightSliderDragCoalescingChecks(){
+    // Multi-tick TB_THUMBTRACK drag must preview live without pushing per-tick
+    // undo nodes, then coalesce into exactly one undo entry on release.
+    LightSliderFixture f;plugins::NativePoseTestBinding binding(*f.app,f.history);
+    const auto before=LightTextPose(*f.app);
+    for(int tick:{100,101,102,150,180}){
+        f.Scroll(0,tick,TB_THUMBTRACK);
+        Check(f.history.UndoCount()==0&&f.app->LightColor()[0]==float(double(tick)*0.00390625)&&LightTextMirror(*f.app),
+            "light TB_THUMBTRACK updates live preview without splitting undo");
+    }
+    f.Scroll(0,180,TB_THUMBPOSITION);
+    f.Scroll(0,180,TB_ENDTRACK);
+    Check(f.history.UndoCount()==1&&f.app->LightColor()[0]==float(180.0*0.00390625)&&LightTextMirror(*f.app),
+        "light drag release commits exactly one coalesced undo step");
+    Check(f.history.History(false)==MMS_OK&&LightTextPose(*f.app)==before&&LightTextMirror(*f.app),
+        "single undo restores pre-drag light value");
+    // Dragging away and returning to origin before release commits 0 steps and preserves redo.
+    const float originX=f.app->LightDirection()[0];
+    const int originTick=f.Canonical(3,originX);
+    f.Scroll(3,-40,TB_THUMBTRACK);
+    f.Scroll(3,originTick,TB_THUMBTRACK);
+    f.Scroll(3,originTick,TB_ENDTRACK);
+    Check(f.history.UndoCount()==0&&f.history.RedoCount()==1,"light drag back to start creates no undo and preserves redo");
+    // ExplicitOnly mode keeps live preview and release without recording undo.
+    Check(f.history.SetMode(plugins::SharedHistory::RecordingMode::ExplicitOnly)==MMS_OK,"switch light slider to ExplicitOnly");
+    f.Scroll(1,200,TB_THUMBTRACK);
+    f.Scroll(1,200,TB_ENDTRACK);
+    Check(f.app->LightColor()[1]==float(200.0*0.00390625)&&f.history.UndoCount()==0&&f.history.RedoCount()==1,
+        "ExplicitOnly light drag updates live value without recording undo or clearing redo");
 }
-void NativeLightSliderChecks(){LightSliderParityChecks();LightSliderFailureChecks();LightSliderGuardChecks();LightSliderHistoryChecks();}
+}
+void NativeLightSliderChecks(){LightSliderParityChecks();LightSliderFailureChecks();LightSliderGuardChecks();LightSliderHistoryChecks();LightSliderDragCoalescingChecks();}

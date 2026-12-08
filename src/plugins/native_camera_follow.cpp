@@ -276,10 +276,9 @@ bool TrySetBoundCameraFollow(MMDApp* app,bool enabled) noexcept{
         if(change){
             if(!bound){if(auto r=GuardOrdinaryTimelineChange(*app,*history,-1,change))return r;}
             std::unique_ptr<SharedHistory::NativeTransaction> token;
-            const auto intent=bound ? SharedHistory::NativeIntent::Adjustment : SharedHistory::NativeIntent::ExplicitCommit;
-            if(auto r=history->PrepareNative(kCameraFollowHistoryLabel,change,token,intent))return r;
+            if(auto r=history->PrepareNative(kCameraFollowHistoryLabel,change,token,SharedHistory::NativeIntent::Adjustment))return r;
             if(auto r=history->CommitNative(std::move(token)))return r;
-            if(!bound)DiscardOrdinaryTimelineRedo(*app,-1);
+            if(!bound && history->Mode()==SharedHistory::RecordingMode::AllOperations)DiscardOrdinaryTimelineRedo(*app,-1);
             changed=true;}
         bake::ScopedUiInputGate input;
         if(changed)PublishBoundPoseEdit(*app,*history,false);

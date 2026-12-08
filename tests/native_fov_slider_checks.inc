@@ -2,7 +2,7 @@ namespace {
 struct FovSliderFixture : FovTextFixture {
     FovSliderFixture() { app->GlobalTrackSelected(GlobalTimelineTrack::Camera)=1; SyncCameraFovControls(app.get()); }
     HWND Slider() { return GetDlgItem(app->MainWindow(),panel::kFovSlider); }
-    void Scroll(int tick,unsigned code=TB_THUMBTRACK) {
+    void Scroll(int tick,unsigned code=TB_ENDTRACK) {
         g_Block=app.get(); SendMessageW(Slider(),TBM_SETPOS,TRUE,tick);
         HandleHScroll(reinterpret_cast<LPARAM>(Slider()),MAKEWPARAM(code,0));
     }
@@ -74,7 +74,7 @@ void FovSliderFailureChecks() {
     bool success=false;unsigned failures=0;PoseAxisMessageProbe messages(f);
     for(long limit=0;limit<128;++limit) {
         SendMessageW(f.Slider(),TBM_SETPOS,TRUE,91);failAfter=limit;
-        HandleHScroll(reinterpret_cast<LPARAM>(f.Slider()),TB_THUMBTRACK);failAfter=-1;
+        HandleHScroll(reinterpret_cast<LPARAM>(f.Slider()),TB_ENDTRACK);failAfter=-1;
         if(f.history.UndoCount()){success=true;break;}++failures;
         Check(f.app->CameraFov()==original&&f.history.RedoCount()==1&&!f.app->cameraProjectionRefreshPending&&
             !f.app->SceneModified()&&!f.app->RecordedFrameCountByte1()&&f.Echo(original)&&f.SelectionUnchanged()&&

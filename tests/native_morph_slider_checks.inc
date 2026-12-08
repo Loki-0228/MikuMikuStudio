@@ -19,7 +19,7 @@ struct MorphSliderFixture : MorphTextFixture {
         }
     }
     HWND Slider(unsigned lane){return GetDlgItem(app->MainWindow(),505+int(lane)*5);}
-    void Scroll(unsigned lane,int tick,unsigned code=TB_THUMBTRACK){
+    void Scroll(unsigned lane,int tick,unsigned code=TB_ENDTRACK){
         g_Block=app.get();SendMessageW(Slider(lane),TBM_SETPOS,TRUE,tick);
         HandleHScroll(reinterpret_cast<LPARAM>(Slider(lane)),MAKEWPARAM(code,0));
     }
@@ -84,7 +84,7 @@ void MorphSliderFailureChecks(){
         const auto index=f.first.m->selectedMorphs[lane];f.app->SceneModified()=f.app->RecordedFrameCountByte1()=0;
         bool success=false;unsigned failures=0;
         for(long limit=0;limit<128;++limit){SendMessageW(f.Slider(lane),TBM_SETPOS,TRUE,53);g_Block=f.app.get();failAfter=limit;
-            HandleHScroll(reinterpret_cast<LPARAM>(f.Slider(lane)),TB_THUMBTRACK);failAfter=-1;
+            HandleHScroll(reinterpret_cast<LPARAM>(f.Slider(lane)),TB_ENDTRACK);failAfter=-1;
             if(f.history.UndoCount()){success=true;break;}++failures;
             Check(!std::memcmp(weights.data(),f.firstMorphs.data(),sizeof(weights))&&f.history.RedoCount()==1&&f.Thumb(lane,weights[index].value)&&
                 !f.app->SceneModified()&&!f.app->RecordedFrameCountByte1()&&MorphKeysMatch(f.first,keys)&&PoseRingDigest(f.first)==ring&&f.SelectionUnchanged(),
