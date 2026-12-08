@@ -1018,6 +1018,13 @@ target_compile_definitions(ui_style_canvas_time_tests PRIVATE _WIN32_WINNT=0x060
 target_link_options(ui_style_canvas_time_tests PRIVATE /SUBSYSTEM:CONSOLE,6.01 /DEBUG:NONE)
 set_target_properties(ui_style_canvas_time_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/$<CONFIG>")
 add_test(NAME ui_style_canvas_time COMMAND ui_style_canvas_time_tests)
+add_executable(topology_schema_tests EXCLUDE_FROM_ALL tests/plugins/topology_schema_tests.cpp)
+target_link_libraries(topology_schema_tests PRIVATE mms_plugin_runtime)
+target_compile_features(topology_schema_tests PRIVATE cxx_std_17)
+target_compile_definitions(topology_schema_tests PRIVATE _WIN32_WINNT=0x0601 WINVER=0x0601)
+target_link_options(topology_schema_tests PRIVATE /SUBSYSTEM:CONSOLE,6.01 /DEBUG:NONE)
+set_target_properties(topology_schema_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/$<CONFIG>")
+add_test(NAME topology_schema COMMAND topology_schema_tests)
 set_tests_properties(layout_session PROPERTIES TIMEOUT 90)
 
 add_executable(layout_session_cpp_tests EXCLUDE_FROM_ALL tests/plugins/layout_session_cpp_tests.cpp)

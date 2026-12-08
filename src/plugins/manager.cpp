@@ -28,6 +28,8 @@
 #include <mms/ui_style.h>
 #include <mms/ui_canvas.h>
 #include <mms/animation_time.h>
+#include <mms/topology.h>
+#include <mms/schema_data.h>
 #include "mikumikustudio/frame_limits.hpp"
 #include <wrl/client.h>
 #include <atomic>
@@ -312,6 +314,66 @@ struct Manager::Impl {
     std::map<MmsHandle, CanvasLease> canvasLeases;
     MmsHandle nextUiCanvas = 1;
     MmsHandle nextCanvasLease = 1;
+    static constexpr uint32_t kMaxTopologyMapsPerPlugin = 64u;
+    static constexpr uint32_t kMaxTopologyEntriesPerMap = 65536u;
+    static constexpr uint32_t kMaxSchemasPerPlugin = 64u;
+    static constexpr uint64_t kMaxSchemaBlockBytes = 32ull * 1024ull * 1024ull;
+    struct MmsIdLess {
+        bool operator()(const MmsId& a, const MmsId& b) const noexcept {
+            return a.hi != b.hi ? a.hi < b.hi : a.lo < b.lo;
+        }
+    };
+    struct TopologyMapRecord {
+        Instance* owner = nullptr;
+        MmsHandle handle = 0;
+        MmsObjectRef object{};
+        uint64_t revision = 1;
+        uint32_t domainMask = 0;
+        uint32_t activeLeases = 0;
+        std::vector<MmsTopologyEntryV1> entries;
+        std::map<MmsId, size_t, MmsIdLess> byGenerated;
+    };
+    struct TopologyLease {
+        Instance* owner = nullptr;
+        MmsHandle map = 0;
+        std::vector<MmsTopologyEntryV1> entries;
+    };
+    struct SchemaRecord {
+        Instance* owner = nullptr;
+        MmsHandle handle = 0;
+        std::string schemaId;
+        uint32_t version = 0, flags = 0;
+        uint64_t maxBytes = 0;
+    };
+    struct DataBlockKey {
+        uint64_t lo = 0, hi = 0, gen = 0;
+        std::string schemaId;
+        bool operator<(const DataBlockKey& o) const noexcept {
+            if (hi != o.hi) return hi < o.hi;
+            if (lo != o.lo) return lo < o.lo;
+            if (gen != o.gen) return gen < o.gen;
+            return schemaId < o.schemaId;
+        }
+    };
+    struct DataBlockRecord {
+        std::string schemaId, ownerPlugin;
+        MmsObjectRef target{};
+        uint32_t version = 0, flags = 0;
+        uint64_t revision = 1;
+        std::vector<uint8_t> payload;
+    };
+    struct DataBlockLease {
+        Instance* owner = nullptr;
+        std::string schemaId, ownerPlugin;
+        std::vector<uint8_t> bytes;
+    };
+    std::map<MmsHandle, std::shared_ptr<TopologyMapRecord>> topologyMaps;
+    std::map<MmsHandle, std::shared_ptr<TopologyLease>> topologyLeases;
+    MmsHandle nextTopologyMap = 1, nextTopologyLease = 1;
+    std::map<std::string, SchemaRecord> dataSchemas;
+    std::map<DataBlockKey, DataBlockRecord> dataBlocks;
+    std::map<MmsHandle, std::shared_ptr<DataBlockLease>> dataBlockLeases;
+    MmsHandle nextDataSchema = 1, nextDataLease = 1;
     struct EventSub {
         Instance* owner = nullptr;
         MmsHandle handle = 0;
@@ -1084,6 +1146,330 @@ struct Manager::Impl {
                          : std::round(raw);
                 q = (std::clamp)(q, double(frame_limits::minimum), double(frame_limits::maximum));
                 *out = {int64_t(q), 30ull};
+                return MMS_OK;
+            });
+        };
+        return api;
+    }
+    static uint64_t SplitMix64(uint64_t x) noexcept {
+        x += 0x9e3779b97f4a7c15ull;
+        x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ull;
+        x = (x ^ (x >> 27)) * 0x94d049bb133111ebull;
+        return x ^ (x >> 31);
+    }
+    static uint32_t Fnv1a32(const uint8_t* data, size_t len) noexcept {
+        uint32_t h = 2166136261u;
+        for (size_t i = 0; i < len; ++i) { h ^= data[i]; h *= 16777619u; }
+        return h;
+    }
+    MmsTopologyApiV1 TopologyApi(Instance& client) {
+        MmsTopologyApiV1 api{}; api.h = Header<MmsTopologyApiV1>(); api.context = &client;
+        api.deriveId = [](void*, MmsObjectRef object, uint32_t domain, MmsId sourceId, uint64_t salt, MmsId* outId) -> MmsResult {
+            return Boundary([&]() -> MmsResult {
+                if (!outId || domain < MMS_TOPOLOGY_VERTEX || domain > MMS_TOPOLOGY_JOINT) return MMS_E_ARGUMENT;
+                uint64_t a = SplitMix64(object.id.lo ^ (uint64_t(domain) << 48) ^ sourceId.lo);
+                uint64_t b = SplitMix64(object.id.hi ^ sourceId.hi ^ salt ^ 0x517cc1b727220a95ull);
+                a = SplitMix64(a ^ b ^ salt);
+                b = SplitMix64(b ^ a ^ uint64_t(domain));
+                if (!a && !b) a = 1ull;
+                *outId = {a, b};
+                return MMS_OK;
+            });
+        };
+        api.registerMap = [](void* p, MmsObjectRef object, MmsSpan entries, MmsHandle* outMap) -> MmsResult {
+            return Boundary([&]() -> MmsResult {
+                auto& i = *static_cast<Instance*>(p); auto& host = *i.host;
+                if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                if (host.closing || i.stopping.load()) return MMS_E_NOT_READY;
+                if (!outMap || !entries.data || !entries.count || entries.count > kMaxTopologyEntriesPerMap ||
+                    entries.stride != sizeof(MmsTopologyEntryV1) || entries.recordVersion != 1u) return MMS_E_ARGUMENT;
+                uint32_t owned = 0;
+                for (const auto& [h, m] : host.topologyMaps) if (m->owner == &i) ++owned;
+                if (owned >= kMaxTopologyMapsPerPlugin) return MMS_E_BUSY;
+                auto rec = std::make_shared<TopologyMapRecord>();
+                rec->owner = &i; rec->object = object;
+                rec->entries.reserve(size_t(entries.count));
+                const auto* base = static_cast<const uint8_t*>(entries.data);
+                for (uint64_t idx = 0; idx < entries.count; ++idx) {
+                    MmsTopologyEntryV1 e{};
+                    std::memcpy(&e, base + idx * entries.stride, sizeof(e));
+                    if (e.h.size != sizeof(e) || e.reserved || e.domain < MMS_TOPOLOGY_VERTEX || e.domain > MMS_TOPOLOGY_JOINT ||
+                        (!e.generatedId.lo && !e.generatedId.hi)) return MMS_E_ARGUMENT;
+                    if (e.h.major != 1 || e.h.minor != 0) return MMS_E_VERSION;
+                    if (!rec->byGenerated.emplace(e.generatedId, rec->entries.size()).second) return MMS_E_CONFLICT;
+                    rec->domainMask |= (1u << e.domain);
+                    rec->entries.push_back(e);
+                }
+                const MmsHandle handle = host.nextTopologyMap++;
+                rec->handle = handle;
+                host.topologyMaps.emplace(handle, std::move(rec));
+                *outMap = handle;
+                return MMS_OK;
+            });
+        };
+        api.unregisterMap = [](void* p, MmsHandle map) -> MmsResult {
+            return Boundary([&]() -> MmsResult {
+                auto& i = *static_cast<Instance*>(p); auto& host = *i.host;
+                if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                auto it = host.topologyMaps.find(map);
+                if (it == host.topologyMaps.end() || it->second->owner != &i) return MMS_E_NOT_FOUND;
+                if (it->second->activeLeases) return MMS_E_BUSY;
+                host.topologyMaps.erase(it);
+                return MMS_OK;
+            });
+        };
+        api.queryMapInfo = [](void* p, MmsHandle map, MmsTopologyMapInfoV1* outInfo) -> MmsResult {
+            return Boundary([&]() -> MmsResult {
+                auto& i = *static_cast<Instance*>(p); auto& host = *i.host;
+                if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                if (!outInfo || outInfo->h.size < sizeof(MmsTopologyMapInfoV1)) return MMS_E_ARGUMENT;
+                if (outInfo->h.major != 1 || outInfo->h.minor != 0) return MMS_E_VERSION;
+                auto it = host.topologyMaps.find(map);
+                if (it == host.topologyMaps.end()) return MMS_E_NOT_FOUND;
+                const auto& m = *it->second;
+                *outInfo = {Header<MmsTopologyMapInfoV1>(), m.handle, m.object, m.revision, uint32_t(m.entries.size()), m.domainMask};
+                return MMS_OK;
+            });
+        };
+        api.resolveSource = [](void* p, MmsHandle map, MmsId generatedId, MmsTopologyEntryV1* outEntry) -> MmsResult {
+            return Boundary([&]() -> MmsResult {
+                auto& i = *static_cast<Instance*>(p); auto& host = *i.host;
+                if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                if (!outEntry || outEntry->h.size < sizeof(MmsTopologyEntryV1)) return MMS_E_ARGUMENT;
+                if (outEntry->h.major != 1 || outEntry->h.minor != 0) return MMS_E_VERSION;
+                auto it = host.topologyMaps.find(map);
+                if (it == host.topologyMaps.end()) return MMS_E_NOT_FOUND;
+                const auto& m = *it->second;
+                auto found = m.byGenerated.find(generatedId);
+                if (found == m.byGenerated.end()) return MMS_E_NOT_FOUND;
+                *outEntry = m.entries[found->second];
+                return MMS_OK;
+            });
+        };
+        api.resolveGenerated = [](void* p, MmsHandle map, MmsId sourceId, uint32_t domain, MmsSpan* outEntries, MmsHandle* outLease) -> MmsResult {
+            return Boundary([&]() -> MmsResult {
+                auto& i = *static_cast<Instance*>(p); auto& host = *i.host;
+                if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                if (!outEntries || !outLease || (domain && (domain < MMS_TOPOLOGY_VERTEX || domain > MMS_TOPOLOGY_JOINT))) return MMS_E_ARGUMENT;
+                auto it = host.topologyMaps.find(map);
+                if (it == host.topologyMaps.end()) return MMS_E_NOT_FOUND;
+                auto& m = *it->second;
+                auto lease = std::make_shared<TopologyLease>();
+                lease->owner = &i; lease->map = map;
+                for (const auto& e : m.entries) {
+                    if (e.sourceId.lo == sourceId.lo && e.sourceId.hi == sourceId.hi && (!domain || e.domain == domain)) {
+                        lease->entries.push_back(e);
+                    }
+                }
+                const MmsHandle lh = host.nextTopologyLease++;
+                ++m.activeLeases;
+                *outEntries = {lease->entries.empty() ? nullptr : lease->entries.data(), lease->entries.size(), sizeof(MmsTopologyEntryV1), 1u};
+                *outLease = lh;
+                host.topologyLeases.emplace(lh, std::move(lease));
+                return MMS_OK;
+            });
+        };
+        api.releaseLease = [](void* p, MmsHandle lease) -> MmsResult {
+            return Boundary([&]() -> MmsResult {
+                auto& i = *static_cast<Instance*>(p); auto& host = *i.host;
+                if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                auto lit = host.topologyLeases.find(lease);
+                if (lit == host.topologyLeases.end() || lit->second->owner != &i) return MMS_E_NOT_FOUND;
+                const MmsHandle mh = lit->second->map;
+                host.topologyLeases.erase(lit);
+                if (auto mit = host.topologyMaps.find(mh); mit != host.topologyMaps.end() && mit->second->activeLeases) {
+                    --mit->second->activeLeases;
+                }
+                return MMS_OK;
+            });
+        };
+        return api;
+    }
+    MmsSchemaDataApiV1 SchemaDataApi(Instance& client) {
+        MmsSchemaDataApiV1 api{}; api.h = Header<MmsSchemaDataApiV1>(); api.context = &client;
+        api.registerSchema = [](void* p, const MmsSchemaDescV1* desc, MmsHandle* outSchema) -> MmsResult {
+            return Boundary([&]() -> MmsResult {
+                auto& i = *static_cast<Instance*>(p); auto& host = *i.host;
+                if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                if (host.closing || i.stopping.load()) return MMS_E_NOT_READY;
+                if (!desc || !outSchema || desc->h.size != sizeof(*desc) || desc->flags || !desc->version ||
+                    !desc->maxBytes || desc->maxBytes > kMaxSchemaBlockBytes) return MMS_E_ARGUMENT;
+                if (desc->h.major != 1 || desc->h.minor != 0) return MMS_E_VERSION;
+                const auto sid = String(desc->schemaId);
+                if (!ValidId(sid)) return MMS_E_ARGUMENT;
+                if (host.dataSchemas.count(sid)) return MMS_E_CONFLICT;
+                uint32_t owned = 0;
+                for (const auto& [k, s] : host.dataSchemas) if (s.owner == &i) ++owned;
+                if (owned >= kMaxSchemasPerPlugin) return MMS_E_BUSY;
+                const MmsHandle sh = host.nextDataSchema++;
+                host.dataSchemas.emplace(sid, SchemaRecord{&i, sh, sid, desc->version, desc->flags, desc->maxBytes});
+                *outSchema = sh;
+                return MMS_OK;
+            });
+        };
+        api.unregisterSchema = [](void* p, MmsHandle schema) -> MmsResult {
+            return Boundary([&]() -> MmsResult {
+                auto& i = *static_cast<Instance*>(p); auto& host = *i.host;
+                if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                for (auto it = host.dataSchemas.begin(); it != host.dataSchemas.end(); ++it) {
+                    if (it->second.handle == schema && it->second.owner == &i) {
+                        host.dataSchemas.erase(it);
+                        return MMS_OK;
+                    }
+                }
+                return MMS_E_NOT_FOUND;
+            });
+        };
+        api.putBlock = [](void* p, MmsObjectRef target, MmsString schemaId, uint32_t version, MmsBytes payload) -> MmsResult {
+            return Boundary([&]() -> MmsResult {
+                auto& i = *static_cast<Instance*>(p); auto& host = *i.host;
+                if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                if (host.closing || i.stopping.load()) return MMS_E_NOT_READY;
+                if ((payload.bytes && !payload.data) || !version) return MMS_E_ARGUMENT;
+                const auto sid = String(schemaId);
+                auto sit = host.dataSchemas.find(sid);
+                if (sit == host.dataSchemas.end()) return MMS_E_NOT_FOUND;
+                if (sit->second.owner != &i) return MMS_E_ARGUMENT;
+                if (payload.bytes > sit->second.maxBytes) return MMS_E_MEMORY;
+                const DataBlockKey key{target.id.lo, target.id.hi, target.generation, sid};
+                uint64_t totalOwned = 0;
+                for (const auto& [k, b] : host.dataBlocks) {
+                    if (b.ownerPlugin == i.ui.id && !(k.lo == key.lo && k.hi == key.hi && k.gen == key.gen && k.schemaId == key.schemaId))
+                        totalOwned += b.payload.size();
+                }
+                if (payload.bytes > kMaxSchemaBlockBytes || totalOwned > kMaxSchemaBlockBytes - payload.bytes) return MMS_E_MEMORY;
+                auto& rec = host.dataBlocks[key];
+                const uint64_t nextRev = rec.schemaId.empty() ? 1ull : rec.revision + 1ull;
+                rec.schemaId = sid; rec.ownerPlugin = i.ui.id; rec.target = target;
+                rec.version = version; rec.flags = 0u; rec.revision = nextRev;
+                rec.payload.resize(size_t(payload.bytes));
+                if (payload.bytes) std::memcpy(rec.payload.data(), payload.data, size_t(payload.bytes));
+                return MMS_OK;
+            });
+        };
+        api.getBlock = [](void* p, MmsObjectRef target, MmsString schemaId, MmsDataBlockMetaV1* outMeta, MmsBytes* outPayload, MmsHandle* outLease) -> MmsResult {
+            return Boundary([&]() -> MmsResult {
+                auto& i = *static_cast<Instance*>(p); auto& host = *i.host;
+                if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                if (!outMeta || !outPayload || !outLease || outMeta->h.size < sizeof(MmsDataBlockMetaV1)) return MMS_E_ARGUMENT;
+                if (outMeta->h.major != 1 || outMeta->h.minor != 0) return MMS_E_VERSION;
+                const DataBlockKey key{target.id.lo, target.id.hi, target.generation, String(schemaId)};
+                auto it = host.dataBlocks.find(key);
+                if (it == host.dataBlocks.end()) return MMS_E_NOT_FOUND;
+                const auto& b = it->second;
+                auto lease = std::make_shared<DataBlockLease>();
+                lease->owner = &i; lease->schemaId = b.schemaId; lease->ownerPlugin = b.ownerPlugin; lease->bytes = b.payload;
+                const MmsHandle lh = host.nextDataLease++;
+                *outMeta = {Header<MmsDataBlockMetaV1>(), Text(lease->schemaId), Text(lease->ownerPlugin), b.target,
+                    b.version, b.flags, lease->bytes.size(), b.revision};
+                *outPayload = {lease->bytes.empty() ? nullptr : lease->bytes.data(), lease->bytes.size()};
+                *outLease = lh;
+                host.dataBlockLeases.emplace(lh, std::move(lease));
+                return MMS_OK;
+            });
+        };
+        api.removeBlock = [](void* p, MmsObjectRef target, MmsString schemaId) -> MmsResult {
+            return Boundary([&]() -> MmsResult {
+                auto& i = *static_cast<Instance*>(p); auto& host = *i.host;
+                if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                const DataBlockKey key{target.id.lo, target.id.hi, target.generation, String(schemaId)};
+                auto it = host.dataBlocks.find(key);
+                if (it == host.dataBlocks.end()) return MMS_E_NOT_FOUND;
+                if (!(it->second.flags & MMS_DATA_BLOCK_UNKNOWN) && it->second.ownerPlugin != i.ui.id) return MMS_E_ARGUMENT;
+                host.dataBlocks.erase(it);
+                return MMS_OK;
+            });
+        };
+        api.exportBlocks = [](void* p, MmsObjectRef target, MmsBytes* outBlob, MmsHandle* outLease) -> MmsResult {
+            return Boundary([&]() -> MmsResult {
+                auto& i = *static_cast<Instance*>(p); auto& host = *i.host;
+                if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                if (!outBlob || !outLease) return MMS_E_ARGUMENT;
+                std::vector<const DataBlockRecord*> matched;
+                for (const auto& [k, b] : host.dataBlocks) {
+                    if (k.lo == target.id.lo && k.hi == target.id.hi && k.gen == target.generation) matched.push_back(&b);
+                }
+                std::vector<uint8_t> body;
+                const auto appendU32 = [&](uint32_t v) { const uint8_t* ptr = reinterpret_cast<const uint8_t*>(&v); body.insert(body.end(), ptr, ptr + 4); };
+                const auto appendU64 = [&](uint64_t v) { const uint8_t* ptr = reinterpret_cast<const uint8_t*>(&v); body.insert(body.end(), ptr, ptr + 8); };
+                for (const auto* b : matched) {
+                    appendU32(uint32_t(b->schemaId.size()));
+                    appendU32(uint32_t(b->ownerPlugin.size()));
+                    appendU32(b->version);
+                    appendU32(b->flags);
+                    appendU64(uint64_t(b->payload.size()));
+                    body.insert(body.end(), b->schemaId.begin(), b->schemaId.end());
+                    body.insert(body.end(), b->ownerPlugin.begin(), b->ownerPlugin.end());
+                    body.insert(body.end(), b->payload.begin(), b->payload.end());
+                }
+                auto lease = std::make_shared<DataBlockLease>();
+                lease->owner = &i;
+                lease->bytes.resize(16u + body.size());
+                std::memcpy(lease->bytes.data(), "MMSD", 4u);
+                const uint32_t ver = 1u, cnt = uint32_t(matched.size()), crc = Fnv1a32(body.data(), body.size());
+                std::memcpy(lease->bytes.data() + 4u, &ver, 4u);
+                std::memcpy(lease->bytes.data() + 8u, &cnt, 4u);
+                std::memcpy(lease->bytes.data() + 12u, &crc, 4u);
+                if (!body.empty()) std::memcpy(lease->bytes.data() + 16u, body.data(), body.size());
+                const MmsHandle lh = host.nextDataLease++;
+                *outBlob = {lease->bytes.data(), lease->bytes.size()};
+                *outLease = lh;
+                host.dataBlockLeases.emplace(lh, std::move(lease));
+                return MMS_OK;
+            });
+        };
+        api.importBlocks = [](void* p, MmsObjectRef target, MmsBytes blob) -> MmsResult {
+            return Boundary([&]() -> MmsResult {
+                auto& i = *static_cast<Instance*>(p); auto& host = *i.host;
+                if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                if (host.closing || i.stopping.load()) return MMS_E_NOT_READY;
+                if (!blob.data || blob.bytes < 16u || blob.bytes > kMaxSchemaBlockBytes) return MMS_E_ARGUMENT;
+                const auto* raw = static_cast<const uint8_t*>(blob.data);
+                if (std::memcmp(raw, "MMSD", 4u) != 0) return MMS_E_ARGUMENT;
+                uint32_t ver = 0, cnt = 0, crc = 0;
+                std::memcpy(&ver, raw + 4u, 4u);
+                std::memcpy(&cnt, raw + 8u, 4u);
+                std::memcpy(&crc, raw + 12u, 4u);
+                if (ver != 1u) return MMS_E_VERSION;
+                if (cnt > 4096u || Fnv1a32(raw + 16u, size_t(blob.bytes - 16u)) != crc) return MMS_E_ARGUMENT;
+                size_t off = 16u;
+                std::vector<DataBlockRecord> parsed;
+                parsed.reserve(cnt);
+                for (uint32_t idx = 0; idx < cnt; ++idx) {
+                    if (blob.bytes - off < 24u) return MMS_E_ARGUMENT;
+                    uint32_t sLen = 0, oLen = 0, bVer = 0, bFlags = 0; uint64_t pLen = 0;
+                    std::memcpy(&sLen, raw + off, 4u); off += 4u;
+                    std::memcpy(&oLen, raw + off, 4u); off += 4u;
+                    std::memcpy(&bVer, raw + off, 4u); off += 4u;
+                    std::memcpy(&bFlags, raw + off, 4u); off += 4u;
+                    std::memcpy(&pLen, raw + off, 8u); off += 8u;
+                    if (!sLen || sLen > 256u || oLen > 256u || pLen > kMaxSchemaBlockBytes ||
+                        uint64_t(sLen) + uint64_t(oLen) + pLen > blob.bytes - off) return MMS_E_ARGUMENT;
+                    DataBlockRecord rec{};
+                    rec.schemaId.assign(reinterpret_cast<const char*>(raw + off), sLen); off += sLen;
+                    rec.ownerPlugin.assign(reinterpret_cast<const char*>(raw + off), oLen); off += oLen;
+                    rec.target = target; rec.version = bVer;
+                    rec.flags = host.dataSchemas.count(rec.schemaId) ? (bFlags & ~MMS_DATA_BLOCK_UNKNOWN) : (bFlags | MMS_DATA_BLOCK_UNKNOWN);
+                    rec.payload.assign(raw + off, raw + off + size_t(pLen)); off += size_t(pLen);
+                    parsed.push_back(std::move(rec));
+                }
+                if (off != blob.bytes) return MMS_E_ARGUMENT;
+                for (auto& rec : parsed) {
+                    const DataBlockKey key{target.id.lo, target.id.hi, target.generation, rec.schemaId};
+                    auto& dst = host.dataBlocks[key];
+                    rec.revision = dst.schemaId.empty() ? 1ull : dst.revision + 1ull;
+                    dst = std::move(rec);
+                }
+                return MMS_OK;
+            });
+        };
+        api.releaseLease = [](void* p, MmsHandle lease) -> MmsResult {
+            return Boundary([&]() -> MmsResult {
+                auto& i = *static_cast<Instance*>(p); auto& host = *i.host;
+                if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                auto it = host.dataBlockLeases.find(lease);
+                if (it == host.dataBlockLeases.end() || it->second->owner != &i) return MMS_E_NOT_FOUND;
+                host.dataBlockLeases.erase(it);
                 return MMS_OK;
             });
         };
@@ -1947,6 +2333,14 @@ struct Manager::Impl {
         if (id == "mms.animation.time") {
             if (closing || i.stopping.load()) return MMS_E_NOT_READY;
             return Table(major, minor, bytes, out, AnimationTimeApi(i));
+        }
+        if (id == "mms.scene.topology") {
+            if (closing || i.stopping.load()) return MMS_E_NOT_READY;
+            return Table(major, minor, bytes, out, TopologyApi(i));
+        }
+        if (id == "mms.data.schema") {
+            if (closing || i.stopping.load()) return MMS_E_NOT_READY;
+            return Table(major, minor, bytes, out, SchemaDataApi(i));
         }
         if (id == "mms.ui.refresh") {
             if (closing || i.stopping.load()) return MMS_E_NOT_READY;
@@ -2817,6 +3211,22 @@ struct Manager::Impl {
         }
         for (auto it = uiCanvases.begin(); it != uiCanvases.end();) {
             if (it->second->owner == &i) it = uiCanvases.erase(it);
+            else ++it;
+        }
+        for (auto it = topologyLeases.begin(); it != topologyLeases.end();) {
+            if (it->second->owner == &i) it = topologyLeases.erase(it);
+            else ++it;
+        }
+        for (auto it = topologyMaps.begin(); it != topologyMaps.end();) {
+            if (it->second->owner == &i) it = topologyMaps.erase(it);
+            else ++it;
+        }
+        for (auto it = dataBlockLeases.begin(); it != dataBlockLeases.end();) {
+            if (it->second->owner == &i) it = dataBlockLeases.erase(it);
+            else ++it;
+        }
+        for (auto it = dataSchemas.begin(); it != dataSchemas.end();) {
+            if (it->second.owner == &i) it = dataSchemas.erase(it);
             else ++it;
         }
         {
