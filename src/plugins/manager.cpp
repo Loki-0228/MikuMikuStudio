@@ -30,6 +30,8 @@
 #include <mms/animation_time.h>
 #include <mms/topology.h>
 #include <mms/schema_data.h>
+#include <mms/format_provider.h>
+#include <mms/compute_deformer.h>
 #include "mikumikustudio/frame_limits.hpp"
 #include <wrl/client.h>
 #include <atomic>
@@ -374,6 +376,41 @@ struct Manager::Impl {
     std::map<DataBlockKey, DataBlockRecord> dataBlocks;
     std::map<MmsHandle, std::shared_ptr<DataBlockLease>> dataBlockLeases;
     MmsHandle nextDataSchema = 1, nextDataLease = 1;
+    static constexpr uint32_t kMaxFormatProvidersPerPlugin = 32u;
+    static constexpr uint32_t kFormatCapsMask = MMS_FORMAT_CAP_READ | MMS_FORMAT_CAP_PREVIEW | MMS_FORMAT_CAP_CONVERT | MMS_FORMAT_CAP_EXPORT;
+    static constexpr uint32_t kMaxDeformersPerPlugin = 32u;
+    static constexpr uint32_t kMaxDeformerVertices = 2u * 1024u * 1024u;
+    struct FormatProviderRecord {
+        Instance* owner = nullptr;
+        MmsHandle handle = 0;
+        std::string formatId, ownerPlugin, displayName, extensions;
+        uint32_t capabilities = 0;
+        int32_t priority = 0;
+        void* context = nullptr;
+        MmsResult (MMS_CALL *probe)(void*, MmsString, MmsFormatProbeResultV1*) = nullptr;
+        MmsResult (MMS_CALL *prepare)(void*, MmsString, uint32_t, MmsHandle*) = nullptr;
+        MmsResult (MMS_CALL *commit)(void*, MmsHandle) = nullptr;
+        void (MMS_CALL *cancel)(void*, MmsHandle) = nullptr;
+    };
+    struct FormatEnumLease {
+        Instance* owner = nullptr;
+        std::deque<std::string> strings;
+        std::vector<MmsFormatInfoV1> infos;
+    };
+    struct DeformerRecord {
+        Instance* owner = nullptr;
+        MmsHandle handle = 0;
+        std::string deformerId;
+        uint32_t stage = 0;
+        int32_t order = 0;
+        void* context = nullptr;
+        MmsResult (MMS_CALL *evaluate)(void*, const MmsDeformerEvalInputV1*, MmsDeformerEvalOutputV1*) = nullptr;
+    };
+    std::map<std::string, FormatProviderRecord> formatProviders;
+    std::map<MmsHandle, std::shared_ptr<FormatEnumLease>> formatLeases;
+    MmsHandle nextFormatProvider = 1, nextFormatLease = 1;
+    std::map<std::string, DeformerRecord> computeDeformers;
+    MmsHandle nextComputeDeformer = 1;
     struct EventSub {
         Instance* owner = nullptr;
         MmsHandle handle = 0;
@@ -1475,6 +1512,204 @@ struct Manager::Impl {
         };
         return api;
     }
+    MmsFormatRegistryApiV1 FormatRegistryApi(Instance& client) {
+        MmsFormatRegistryApiV1 api{}; api.h = Header<MmsFormatRegistryApiV1>(); api.context = &client;
+        api.registerProvider = [](void* p, const MmsFormatProviderDescV1* desc, MmsHandle* outHandle) -> MmsResult {
+            return Boundary([&]() -> MmsResult {
+                auto& i = *static_cast<Instance*>(p); auto& host = *i.host;
+                if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                if (host.closing || i.stopping.load()) return MMS_E_NOT_READY;
+                if (!desc || !outHandle || desc->h.size != sizeof(*desc) || !desc->capabilities ||
+                    (desc->capabilities & ~kFormatCapsMask) || !desc->probe) return MMS_E_ARGUMENT;
+                if (desc->h.major != 1 || desc->h.minor != 0) return MMS_E_VERSION;
+                const bool hasAnyLifecycle = desc->prepare || desc->commit || desc->cancel;
+                if (hasAnyLifecycle && (!desc->prepare || !desc->commit || !desc->cancel)) return MMS_E_ARGUMENT;
+                const auto fid = String(desc->formatId), name = String(desc->displayName), ext = String(desc->extensions);
+                if (!ValidId(fid) || name.empty() || ext.empty() || name.size() > 256u || ext.size() > 256u) return MMS_E_ARGUMENT;
+                if (host.formatProviders.count(fid)) return MMS_E_CONFLICT;
+                uint32_t owned = 0;
+                for (const auto& [k, rec] : host.formatProviders) if (rec.owner == &i) ++owned;
+                if (owned >= kMaxFormatProvidersPerPlugin) return MMS_E_BUSY;
+                const MmsHandle h = host.nextFormatProvider++;
+                host.formatProviders.emplace(fid, FormatProviderRecord{
+                    &i, h, fid, i.ui.id, name, ext, desc->capabilities, desc->priority,
+                    desc->context, desc->probe, desc->prepare, desc->commit, desc->cancel});
+                *outHandle = h;
+                return MMS_OK;
+            });
+        };
+        api.unregisterProvider = [](void* p, MmsHandle handle) -> MmsResult {
+            return Boundary([&]() -> MmsResult {
+                auto& i = *static_cast<Instance*>(p); auto& host = *i.host;
+                if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                for (auto it = host.formatProviders.begin(); it != host.formatProviders.end(); ++it) {
+                    if (it->second.handle == handle && it->second.owner == &i) {
+                        host.formatProviders.erase(it);
+                        return MMS_OK;
+                    }
+                }
+                return MMS_E_NOT_FOUND;
+            });
+        };
+        api.enumerate = [](void* p, MmsSpan* outInfos, MmsHandle* outLease) -> MmsResult {
+            return Boundary([&]() -> MmsResult {
+                auto& i = *static_cast<Instance*>(p); auto& host = *i.host;
+                if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                if (!outInfos || !outLease) return MMS_E_ARGUMENT;
+                std::vector<const FormatProviderRecord*> ordered;
+                ordered.reserve(host.formatProviders.size());
+                for (const auto& [k, rec] : host.formatProviders) ordered.push_back(&rec);
+                std::sort(ordered.begin(), ordered.end(), [](const FormatProviderRecord* a, const FormatProviderRecord* b) {
+                    return a->priority != b->priority ? a->priority > b->priority : a->formatId < b->formatId;
+                });
+                auto lease = std::make_shared<FormatEnumLease>();
+                lease->owner = &i;
+                lease->infos.reserve(ordered.size());
+                const auto store = [&](const std::string& s) -> MmsString {
+                    lease->strings.push_back(s);
+                    return Text(lease->strings.back());
+                };
+                for (const auto* rec : ordered) {
+                    lease->infos.push_back({Header<MmsFormatInfoV1>(), store(rec->formatId), store(rec->ownerPlugin),
+                        store(rec->displayName), store(rec->extensions), rec->capabilities, rec->priority});
+                }
+                const MmsHandle lh = host.nextFormatLease++;
+                *outInfos = {lease->infos.empty() ? nullptr : lease->infos.data(), lease->infos.size(), sizeof(MmsFormatInfoV1), 1u};
+                *outLease = lh;
+                host.formatLeases.emplace(lh, std::move(lease));
+                return MMS_OK;
+            });
+        };
+        api.probePath = [](void* p, MmsString formatId, MmsString path, MmsFormatProbeResultV1* outResult) -> MmsResult {
+            return Boundary([&]() -> MmsResult {
+                auto& i = *static_cast<Instance*>(p); auto& host = *i.host;
+                if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                if (!outResult || outResult->h.size < sizeof(MmsFormatProbeResultV1) || !path.data || !path.bytes) return MMS_E_ARGUMENT;
+                if (outResult->h.major != 1 || outResult->h.minor != 0) return MMS_E_VERSION;
+                auto it = host.formatProviders.find(String(formatId));
+                if (it == host.formatProviders.end()) return MMS_E_NOT_FOUND;
+                const auto rec = it->second;
+                if (!rec.owner || rec.owner->stopping.load()) return MMS_E_NOT_READY;
+                MmsFormatProbeResultV1 candidate{}; candidate.h = Header<MmsFormatProbeResultV1>();
+                ++host.active;
+                const auto r = Boundary([&] { return rec.probe(rec.context, path, &candidate); });
+                --host.active;
+                if (r != MMS_OK) return r;
+                if (candidate.confidence > 100u || candidate.reserved) return MMS_E_FAILED;
+                *outResult = candidate;
+                return MMS_OK;
+            });
+        };
+        api.releaseLease = [](void* p, MmsHandle lease) -> MmsResult {
+            return Boundary([&]() -> MmsResult {
+                auto& i = *static_cast<Instance*>(p); auto& host = *i.host;
+                if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                auto it = host.formatLeases.find(lease);
+                if (it == host.formatLeases.end() || it->second->owner != &i) return MMS_E_NOT_FOUND;
+                host.formatLeases.erase(it);
+                return MMS_OK;
+            });
+        };
+        return api;
+    }
+    MmsComputeDeformerApiV1 ComputeDeformerApi(Instance& client) {
+        MmsComputeDeformerApiV1 api{}; api.h = Header<MmsComputeDeformerApiV1>(); api.context = &client;
+        api.getCapabilities = [](void* p, MmsComputeCapsV1* outCaps) -> MmsResult {
+            return Boundary([&]() -> MmsResult {
+                auto& i = *static_cast<Instance*>(p); auto& host = *i.host;
+                if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                if (!outCaps || outCaps->h.size < sizeof(MmsComputeCapsV1)) return MMS_E_ARGUMENT;
+                if (outCaps->h.major != 1 || outCaps->h.minor != 0) return MMS_E_VERSION;
+                const uint32_t threads = (std::max)(1u, std::thread::hardware_concurrency());
+                *outCaps = {Header<MmsComputeCapsV1>(), MMS_COMPUTE_CPU,
+                    threads, kMaxDeformersPerPlugin, 0u};
+                return MMS_OK;
+            });
+        };
+        api.registerDeformer = [](void* p, const MmsDeformerDescV1* desc, MmsHandle* outHandle) -> MmsResult {
+            return Boundary([&]() -> MmsResult {
+                auto& i = *static_cast<Instance*>(p); auto& host = *i.host;
+                if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                if (host.closing || i.stopping.load()) return MMS_E_NOT_READY;
+                if (!desc || !outHandle || desc->h.size != sizeof(*desc) || desc->flags || desc->reserved ||
+                    desc->stage < MMS_DEFORMER_STAGE_PRE_SKIN || desc->stage > MMS_DEFORMER_STAGE_POST_PHYSICS ||
+                    !desc->evaluate) return MMS_E_ARGUMENT;
+                if (desc->h.major != 1 || desc->h.minor != 0) return MMS_E_VERSION;
+                const auto did = String(desc->deformerId);
+                if (!ValidId(did)) return MMS_E_ARGUMENT;
+                if (host.computeDeformers.count(did)) return MMS_E_CONFLICT;
+                uint32_t owned = 0;
+                for (const auto& [k, rec] : host.computeDeformers) if (rec.owner == &i) ++owned;
+                if (owned >= kMaxDeformersPerPlugin) return MMS_E_BUSY;
+                const MmsHandle h = host.nextComputeDeformer++;
+                host.computeDeformers.emplace(did, DeformerRecord{&i, h, did, desc->stage, desc->order, desc->context, desc->evaluate});
+                *outHandle = h;
+                return MMS_OK;
+            });
+        };
+        api.unregisterDeformer = [](void* p, MmsHandle handle) -> MmsResult {
+            return Boundary([&]() -> MmsResult {
+                auto& i = *static_cast<Instance*>(p); auto& host = *i.host;
+                if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                for (auto it = host.computeDeformers.begin(); it != host.computeDeformers.end(); ++it) {
+                    if (it->second.handle == handle && it->second.owner == &i) {
+                        host.computeDeformers.erase(it);
+                        return MMS_OK;
+                    }
+                }
+                return MMS_E_NOT_FOUND;
+            });
+        };
+        api.evaluateStage = [](void* p, uint32_t stage, const MmsDeformerEvalInputV1* input, MmsDeformerEvalOutputV1* output) -> MmsResult {
+            return Boundary([&]() -> MmsResult {
+                auto& i = *static_cast<Instance*>(p); auto& host = *i.host;
+                if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                if (stage < MMS_DEFORMER_STAGE_PRE_SKIN || stage > MMS_DEFORMER_STAGE_POST_PHYSICS ||
+                    !input || !output || input->h.size != sizeof(*input) || output->h.size != sizeof(*output) ||
+                    !input->vertexCount || input->vertexCount > kMaxDeformerVertices || output->vertexCount != input->vertexCount ||
+                    !input->positions || !output->outPositions || (output->outNormals && !input->normals)) return MMS_E_ARGUMENT;
+                if (input->h.major != 1 || input->h.minor != 0 || output->h.major != 1 || output->h.minor != 0) return MMS_E_VERSION;
+                std::vector<DeformerRecord> chain;
+                for (const auto& [k, rec] : host.computeDeformers) {
+                    if (rec.stage == stage && rec.owner && !rec.owner->stopping.load()) chain.push_back(rec);
+                }
+                std::sort(chain.begin(), chain.end(), [](const DeformerRecord& a, const DeformerRecord& b) {
+                    return a.order != b.order ? a.order < b.order : a.handle < b.handle;
+                });
+                const size_t floats = size_t(input->vertexCount) * 3u;
+                std::vector<float> curPos(input->positions, input->positions + floats);
+                std::vector<float> nextPos = curPos;
+                std::vector<float> curNorm, nextNorm;
+                if (output->outNormals) {
+                    curNorm.assign(input->normals, input->normals + floats);
+                    nextNorm = curNorm;
+                }
+                uint32_t totalChanged = 0u;
+                for (const auto& rec : chain) {
+                    MmsDeformerEvalInputV1 stepIn = *input;
+                    stepIn.positions = curPos.data();
+                    stepIn.normals = output->outNormals ? curNorm.data() : input->normals;
+                    MmsDeformerEvalOutputV1 stepOut{Header<MmsDeformerEvalOutputV1>(), input->vertexCount, 0u,
+                        nextPos.data(), output->outNormals ? nextNorm.data() : nullptr};
+                    ++host.active;
+                    const auto r = Boundary([&] { return rec.evaluate(rec.context, &stepIn, &stepOut); });
+                    --host.active;
+                    if (r != MMS_OK) return r;
+                    for (float v : nextPos) if (!std::isfinite(v)) return MMS_E_ARGUMENT;
+                    if (output->outNormals) for (float v : nextNorm) if (!std::isfinite(v)) return MMS_E_ARGUMENT;
+                    curPos.swap(nextPos);
+                    nextPos = curPos;
+                    if (output->outNormals) { curNorm.swap(nextNorm); nextNorm = curNorm; }
+                    totalChanged = (std::max)(totalChanged, stepOut.changedCount);
+                }
+                std::memcpy(output->outPositions, curPos.data(), floats * sizeof(float));
+                if (output->outNormals) std::memcpy(output->outNormals, curNorm.data(), floats * sizeof(float));
+                output->changedCount = totalChanged;
+                return MMS_OK;
+            });
+        };
+        return api;
+    }
     ~Impl() { StopBudgetedWorkers(); sceneEditSources->Retire(); if (wake) DestroyWindow(wake); }
     std::unique_ptr<ScopedHostSceneEditSource> EnterHostSceneEditSource(std::shared_ptr<SceneEditSourceProof> proof) {
         auto state = sceneEditSources;
@@ -2341,6 +2576,14 @@ struct Manager::Impl {
         if (id == "mms.data.schema") {
             if (closing || i.stopping.load()) return MMS_E_NOT_READY;
             return Table(major, minor, bytes, out, SchemaDataApi(i));
+        }
+        if (id == "mms.formats") {
+            if (closing || i.stopping.load()) return MMS_E_NOT_READY;
+            return Table(major, minor, bytes, out, FormatRegistryApi(i));
+        }
+        if (id == "mms.compute.deformer") {
+            if (closing || i.stopping.load()) return MMS_E_NOT_READY;
+            return Table(major, minor, bytes, out, ComputeDeformerApi(i));
         }
         if (id == "mms.ui.refresh") {
             if (closing || i.stopping.load()) return MMS_E_NOT_READY;
@@ -3227,6 +3470,18 @@ struct Manager::Impl {
         }
         for (auto it = dataSchemas.begin(); it != dataSchemas.end();) {
             if (it->second.owner == &i) it = dataSchemas.erase(it);
+            else ++it;
+        }
+        for (auto it = formatLeases.begin(); it != formatLeases.end();) {
+            if (it->second->owner == &i) it = formatLeases.erase(it);
+            else ++it;
+        }
+        for (auto it = formatProviders.begin(); it != formatProviders.end();) {
+            if (it->second.owner == &i) it = formatProviders.erase(it);
+            else ++it;
+        }
+        for (auto it = computeDeformers.begin(); it != computeDeformers.end();) {
+            if (it->second.owner == &i) it = computeDeformers.erase(it);
             else ++it;
         }
         {

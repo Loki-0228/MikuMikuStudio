@@ -1025,6 +1025,13 @@ target_compile_definitions(topology_schema_tests PRIVATE _WIN32_WINNT=0x0601 WIN
 target_link_options(topology_schema_tests PRIVATE /SUBSYSTEM:CONSOLE,6.01 /DEBUG:NONE)
 set_target_properties(topology_schema_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/$<CONFIG>")
 add_test(NAME topology_schema COMMAND topology_schema_tests)
+add_executable(format_compute_tests EXCLUDE_FROM_ALL tests/plugins/format_compute_tests.cpp)
+target_link_libraries(format_compute_tests PRIVATE mms_plugin_runtime)
+target_compile_features(format_compute_tests PRIVATE cxx_std_17)
+target_compile_definitions(format_compute_tests PRIVATE _WIN32_WINNT=0x0601 WINVER=0x0601)
+target_link_options(format_compute_tests PRIVATE /SUBSYSTEM:CONSOLE,6.01 /DEBUG:NONE)
+set_target_properties(format_compute_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/$<CONFIG>")
+add_test(NAME format_compute COMMAND format_compute_tests)
 set_tests_properties(layout_session PROPERTIES TIMEOUT 90)
 
 add_executable(layout_session_cpp_tests EXCLUDE_FROM_ALL tests/plugins/layout_session_cpp_tests.cpp)

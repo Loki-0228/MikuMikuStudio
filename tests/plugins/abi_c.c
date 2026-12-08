@@ -172,6 +172,8 @@ _Static_assert(sizeof(MmsUiRefreshApiV1) == 64, "refresh API");
 #include <mms/animation_time.h>
 #include <mms/topology.h>
 #include <mms/schema_data.h>
+#include <mms/format_provider.h>
+#include <mms/compute_deformer.h>
 #include <mms/scene.h>
 #include <mms/storage.h>
 _Static_assert(sizeof(MmsSerializerV1) == 72 && offsetof(MmsSerializerV1, captureProject) == 56, "unified serializer 1.0");
@@ -277,6 +279,15 @@ _Static_assert(sizeof(MmsTopologyApiV1) == 72, "topology api");
 _Static_assert(sizeof(MmsSchemaDescV1) == 40, "schema desc");
 _Static_assert(sizeof(MmsDataBlockMetaV1) == 88, "data block meta");
 _Static_assert(sizeof(MmsSchemaDataApiV1) == 80, "schema data api");
+_Static_assert(sizeof(MmsFormatProbeResultV1) == 24, "format probe result");
+_Static_assert(sizeof(MmsFormatProviderDescV1) == 104, "format provider desc");
+_Static_assert(sizeof(MmsFormatInfoV1) == 80, "format info");
+_Static_assert(sizeof(MmsFormatRegistryApiV1) == 56, "format registry api");
+_Static_assert(sizeof(MmsComputeCapsV1) == 24, "compute caps");
+_Static_assert(sizeof(MmsDeformerEvalInputV1) == 80, "deformer eval input");
+_Static_assert(sizeof(MmsDeformerEvalOutputV1) == 32, "deformer eval output");
+_Static_assert(sizeof(MmsDeformerDescV1) == 56, "deformer desc");
+_Static_assert(sizeof(MmsComputeDeformerApiV1) == 48, "compute deformer api");
 _Static_assert(sizeof(MmsUiLayoutSnapshotV1) == 56, "layout snapshot");
 _Static_assert(sizeof(MmsUiLayoutApiV1) == 72, "unified layout service");
 _Static_assert(offsetof(MmsHostV1, queryService) == 16, "service offset");
