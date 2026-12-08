@@ -1032,6 +1032,13 @@ target_compile_definitions(format_compute_tests PRIVATE _WIN32_WINNT=0x0601 WINV
 target_link_options(format_compute_tests PRIVATE /SUBSYSTEM:CONSOLE,6.01 /DEBUG:NONE)
 set_target_properties(format_compute_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/$<CONFIG>")
 add_test(NAME format_compute COMMAND format_compute_tests)
+add_executable(layers_parameters_tests EXCLUDE_FROM_ALL tests/plugins/layers_parameters_tests.cpp)
+target_link_libraries(layers_parameters_tests PRIVATE mms_plugin_runtime)
+target_compile_features(layers_parameters_tests PRIVATE cxx_std_17)
+target_compile_definitions(layers_parameters_tests PRIVATE _WIN32_WINNT=0x0601 WINVER=0x0601)
+target_link_options(layers_parameters_tests PRIVATE /SUBSYSTEM:CONSOLE,6.01 /DEBUG:NONE)
+set_target_properties(layers_parameters_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/$<CONFIG>")
+add_test(NAME layers_parameters COMMAND layers_parameters_tests)
 set_tests_properties(layout_session PROPERTIES TIMEOUT 90)
 
 add_executable(layout_session_cpp_tests EXCLUDE_FROM_ALL tests/plugins/layout_session_cpp_tests.cpp)

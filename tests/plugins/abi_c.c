@@ -174,6 +174,8 @@ _Static_assert(sizeof(MmsUiRefreshApiV1) == 64, "refresh API");
 #include <mms/schema_data.h>
 #include <mms/format_provider.h>
 #include <mms/compute_deformer.h>
+#include <mms/animation_layers.h>
+#include <mms/parameter_tracks.h>
 #include <mms/scene.h>
 #include <mms/storage.h>
 _Static_assert(sizeof(MmsSerializerV1) == 72 && offsetof(MmsSerializerV1, captureProject) == 56, "unified serializer 1.0");
@@ -288,6 +290,13 @@ _Static_assert(sizeof(MmsDeformerEvalInputV1) == 80, "deformer eval input");
 _Static_assert(sizeof(MmsDeformerEvalOutputV1) == 32, "deformer eval output");
 _Static_assert(sizeof(MmsDeformerDescV1) == 56, "deformer desc");
 _Static_assert(sizeof(MmsComputeDeformerApiV1) == 48, "compute deformer api");
+_Static_assert(sizeof(MmsAnimationLayerDescV1) == 72, "animation layer desc");
+_Static_assert(sizeof(MmsAnimationLayerInfoV1) == 104, "animation layer info");
+_Static_assert(sizeof(MmsAnimationClipDescV1) == 56, "animation clip desc");
+_Static_assert(sizeof(MmsAnimationLayerApiV1) == 80, "animation layer api");
+_Static_assert(sizeof(MmsParamKeyV1) == 56, "param key");
+_Static_assert(sizeof(MmsParamTrackDescV1) == 96, "param track desc");
+_Static_assert(sizeof(MmsParameterTrackApiV1) == 64, "parameter track api");
 _Static_assert(sizeof(MmsUiLayoutSnapshotV1) == 56, "layout snapshot");
 _Static_assert(sizeof(MmsUiLayoutApiV1) == 72, "unified layout service");
 _Static_assert(offsetof(MmsHostV1, queryService) == 16, "service offset");

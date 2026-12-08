@@ -32,6 +32,8 @@
 #include <mms/schema_data.h>
 #include <mms/format_provider.h>
 #include <mms/compute_deformer.h>
+#include <mms/animation_layers.h>
+#include <mms/parameter_tracks.h>
 #include "mikumikustudio/frame_limits.hpp"
 #include <wrl/client.h>
 #include <atomic>
@@ -380,6 +382,10 @@ struct Manager::Impl {
     static constexpr uint32_t kFormatCapsMask = MMS_FORMAT_CAP_READ | MMS_FORMAT_CAP_PREVIEW | MMS_FORMAT_CAP_CONVERT | MMS_FORMAT_CAP_EXPORT;
     static constexpr uint32_t kMaxDeformersPerPlugin = 32u;
     static constexpr uint32_t kMaxDeformerVertices = 2u * 1024u * 1024u;
+    static constexpr uint32_t kMaxAnimLayersPerPlugin = 64u;
+    static constexpr uint32_t kMaxClipsPerLayer = 256u;
+    static constexpr uint32_t kMaxParamTracksPerPlugin = 128u;
+    static constexpr uint32_t kMaxParamKeysPerTrack = 65536u;
     struct FormatProviderRecord {
         Instance* owner = nullptr;
         MmsHandle handle = 0;
@@ -411,6 +417,45 @@ struct Manager::Impl {
     MmsHandle nextFormatProvider = 1, nextFormatLease = 1;
     std::map<std::string, DeformerRecord> computeDeformers;
     MmsHandle nextComputeDeformer = 1;
+    struct AnimClipRecord {
+        MmsHandle handle = 0;
+        std::string clipId;
+        int32_t startFrame = 0, endFrame = 0, sourceStartFrame = 0;
+        float speed = 1.0f, weight = 1.0f;
+    };
+    struct AnimLayerRecord {
+        Instance* owner = nullptr;
+        MmsHandle handle = 0;
+        std::string layerId, ownerPlugin;
+        MmsObjectRef target{};
+        uint32_t blendMode = MMS_LAYER_BLEND_OVERRIDE;
+        int32_t order = 0;
+        float weight = 1.0f;
+        uint32_t muted = 0;
+        uint64_t revision = 1;
+        std::vector<AnimClipRecord> clips;
+    };
+    struct AnimLayerEnumLease {
+        Instance* owner = nullptr;
+        std::deque<std::string> strings;
+        std::vector<MmsAnimationLayerInfoV1> infos;
+    };
+    struct ParamTrackRecord {
+        Instance* owner = nullptr;
+        MmsHandle handle = 0;
+        std::string trackId;
+        MmsObjectRef target{};
+        MmsHandle layerHandle = 0;
+        uint32_t components = 1;
+        double defaultValues[4]{};
+        uint64_t revision = 1;
+        std::vector<MmsParamKeyV1> keys;
+    };
+    std::map<MmsHandle, AnimLayerRecord> animLayers;
+    std::map<MmsHandle, std::shared_ptr<AnimLayerEnumLease>> animLayerLeases;
+    MmsHandle nextAnimLayer = 1, nextAnimClip = 1, nextAnimLayerLease = 1;
+    std::map<MmsHandle, ParamTrackRecord> paramTracks;
+    MmsHandle nextParamTrack = 1;
     struct EventSub {
         Instance* owner = nullptr;
         MmsHandle handle = 0;
@@ -1710,6 +1755,338 @@ struct Manager::Impl {
         };
         return api;
     }
+    MmsAnimationLayerApiV1 AnimationLayerApi(Instance& client) {
+        MmsAnimationLayerApiV1 api{}; api.h = Header<MmsAnimationLayerApiV1>(); api.context = &client;
+        api.createLayer = [](void* p, const MmsAnimationLayerDescV1* desc, MmsHandle* outLayer) -> MmsResult {
+            return Boundary([&]() -> MmsResult {
+                auto& i = *static_cast<Instance*>(p); auto& host = *i.host;
+                if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                if (host.closing || i.stopping.load()) return MMS_E_NOT_READY;
+                if (!desc || !outLayer || desc->h.size != sizeof(*desc) ||
+                    desc->blendMode > MMS_LAYER_BLEND_ADDITIVE ||
+                    !std::isfinite(desc->weight) || desc->weight < 0.0f || desc->weight > 1.0f ||
+                    desc->muted > 1u || desc->flags || desc->reserved) return MMS_E_ARGUMENT;
+                if (desc->h.major != 1 || desc->h.minor != 0) return MMS_E_VERSION;
+                const auto lid = String(desc->layerId);
+                if (!ValidId(lid)) return MMS_E_ARGUMENT;
+                uint32_t owned = 0;
+                for (const auto& [h, rec] : host.animLayers) {
+                    if (rec.layerId == lid) return MMS_E_CONFLICT;
+                    if (rec.owner == &i) ++owned;
+                }
+                if (owned >= kMaxAnimLayersPerPlugin) return MMS_E_BUSY;
+                const MmsHandle h = host.nextAnimLayer++;
+                host.animLayers.emplace(h, AnimLayerRecord{
+                    &i, h, lid, i.ui.id, desc->target, desc->blendMode, desc->order, desc->weight, desc->muted, 1u, {}});
+                *outLayer = h;
+                return MMS_OK;
+            });
+        };
+        api.updateLayer = [](void* p, MmsHandle layer, const MmsAnimationLayerDescV1* desc) -> MmsResult {
+            return Boundary([&]() -> MmsResult {
+                auto& i = *static_cast<Instance*>(p); auto& host = *i.host;
+                if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                if (host.closing || i.stopping.load()) return MMS_E_NOT_READY;
+                if (!desc || desc->h.size != sizeof(*desc) ||
+                    desc->blendMode > MMS_LAYER_BLEND_ADDITIVE ||
+                    !std::isfinite(desc->weight) || desc->weight < 0.0f || desc->weight > 1.0f ||
+                    desc->muted > 1u || desc->flags || desc->reserved) return MMS_E_ARGUMENT;
+                if (desc->h.major != 1 || desc->h.minor != 0) return MMS_E_VERSION;
+                auto it = host.animLayers.find(layer);
+                if (it == host.animLayers.end() || it->second.owner != &i) return MMS_E_NOT_FOUND;
+                it->second.blendMode = desc->blendMode;
+                it->second.order = desc->order;
+                it->second.weight = desc->weight;
+                it->second.muted = desc->muted;
+                ++it->second.revision;
+                return MMS_OK;
+            });
+        };
+        api.removeLayer = [](void* p, MmsHandle layer) -> MmsResult {
+            return Boundary([&]() -> MmsResult {
+                auto& i = *static_cast<Instance*>(p); auto& host = *i.host;
+                if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                auto it = host.animLayers.find(layer);
+                if (it == host.animLayers.end() || it->second.owner != &i) return MMS_E_NOT_FOUND;
+                host.animLayers.erase(it);
+                return MMS_OK;
+            });
+        };
+        api.enumerateLayers = [](void* p, MmsObjectRef target, MmsSpan* outInfos, MmsHandle* outLease) -> MmsResult {
+            return Boundary([&]() -> MmsResult {
+                auto& i = *static_cast<Instance*>(p); auto& host = *i.host;
+                if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                if (!outInfos || !outLease) return MMS_E_ARGUMENT;
+                const bool filter = target.id.lo != 0u || target.id.hi != 0u || target.generation != 0u;
+                std::vector<const AnimLayerRecord*> ordered;
+                ordered.reserve(host.animLayers.size());
+                for (const auto& [h, rec] : host.animLayers) {
+                    if (!filter || (rec.target.id.lo == target.id.lo && rec.target.id.hi == target.id.hi &&
+                                    rec.target.generation == target.generation)) {
+                        ordered.push_back(&rec);
+                    }
+                }
+                std::sort(ordered.begin(), ordered.end(), [](const AnimLayerRecord* a, const AnimLayerRecord* b) {
+                    return a->order != b->order ? a->order < b->order : a->handle < b->handle;
+                });
+                auto lease = std::make_shared<AnimLayerEnumLease>();
+                lease->owner = &i;
+                lease->infos.reserve(ordered.size());
+                const auto store = [&](const std::string& s) -> MmsString {
+                    lease->strings.push_back(s);
+                    return Text(lease->strings.back());
+                };
+                for (const auto* rec : ordered) {
+                    lease->infos.push_back({
+                        Header<MmsAnimationLayerInfoV1>(), rec->handle, store(rec->layerId), store(rec->ownerPlugin),
+                        rec->target, rec->blendMode, rec->order, rec->weight, rec->muted,
+                        static_cast<uint32_t>(rec->clips.size()), 0u, rec->revision});
+                }
+                const MmsHandle lh = host.nextAnimLayerLease++;
+                *outInfos = {lease->infos.empty() ? nullptr : lease->infos.data(), lease->infos.size(),
+                    sizeof(MmsAnimationLayerInfoV1), 1u};
+                *outLease = lh;
+                host.animLayerLeases.emplace(lh, std::move(lease));
+                return MMS_OK;
+            });
+        };
+        api.addClip = [](void* p, const MmsAnimationClipDescV1* desc, MmsHandle* outClip) -> MmsResult {
+            return Boundary([&]() -> MmsResult {
+                auto& i = *static_cast<Instance*>(p); auto& host = *i.host;
+                if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                if (host.closing || i.stopping.load()) return MMS_E_NOT_READY;
+                if (!desc || !outClip || desc->h.size != sizeof(*desc) || desc->reserved ||
+                    desc->startFrame > desc->endFrame ||
+                    desc->startFrame < frame_limits::minimum || desc->endFrame > frame_limits::maximum ||
+                    desc->sourceStartFrame < frame_limits::minimum || desc->sourceStartFrame > frame_limits::maximum ||
+                    !std::isfinite(desc->speed) || desc->speed <= 0.0f ||
+                    !std::isfinite(desc->weight) || desc->weight < 0.0f || desc->weight > 1.0f) return MMS_E_ARGUMENT;
+                if (desc->h.major != 1 || desc->h.minor != 0) return MMS_E_VERSION;
+                const auto cid = String(desc->clipId);
+                if (!ValidId(cid)) return MMS_E_ARGUMENT;
+                auto it = host.animLayers.find(desc->layerHandle);
+                if (it == host.animLayers.end() || it->second.owner != &i) return MMS_E_NOT_FOUND;
+                for (const auto& existing : it->second.clips) {
+                    if (existing.clipId == cid) return MMS_E_CONFLICT;
+                }
+                if (it->second.clips.size() >= kMaxClipsPerLayer) return MMS_E_BUSY;
+                const MmsHandle ch = host.nextAnimClip++;
+                it->second.clips.push_back({ch, cid, desc->startFrame, desc->endFrame, desc->sourceStartFrame, desc->speed, desc->weight});
+                ++it->second.revision;
+                *outClip = ch;
+                return MMS_OK;
+            });
+        };
+        api.removeClip = [](void* p, MmsHandle clip) -> MmsResult {
+            return Boundary([&]() -> MmsResult {
+                auto& i = *static_cast<Instance*>(p); auto& host = *i.host;
+                if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                for (auto& [h, rec] : host.animLayers) {
+                    if (rec.owner != &i) continue;
+                    for (auto cit = rec.clips.begin(); cit != rec.clips.end(); ++cit) {
+                        if (cit->handle == clip) {
+                            rec.clips.erase(cit);
+                            ++rec.revision;
+                            return MMS_OK;
+                        }
+                    }
+                }
+                return MMS_E_NOT_FOUND;
+            });
+        };
+        api.evaluateLayerWeight = [](void* p, MmsHandle layer, double frame, float* outWeight) -> MmsResult {
+            return Boundary([&]() -> MmsResult {
+                auto& i = *static_cast<Instance*>(p); auto& host = *i.host;
+                if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                if (!outWeight || !std::isfinite(frame) ||
+                    frame < double(frame_limits::minimum) || frame > double(frame_limits::maximum)) return MMS_E_ARGUMENT;
+                auto it = host.animLayers.find(layer);
+                if (it == host.animLayers.end()) return MMS_E_NOT_FOUND;
+                const auto& rec = it->second;
+                if (rec.muted) { *outWeight = 0.0f; return MMS_OK; }
+                if (rec.clips.empty()) { *outWeight = rec.weight; return MMS_OK; }
+                bool active = false;
+                float bestClipWeight = 0.0f;
+                for (const auto& clip : rec.clips) {
+                    if (double(clip.startFrame) <= frame && frame <= double(clip.endFrame)) {
+                        active = true;
+                        bestClipWeight = (std::max)(bestClipWeight, clip.weight);
+                    }
+                }
+                *outWeight = active ? (std::clamp)(rec.weight * bestClipWeight, 0.0f, 1.0f) : 0.0f;
+                return MMS_OK;
+            });
+        };
+        api.releaseLease = [](void* p, MmsHandle lease) -> MmsResult {
+            return Boundary([&]() -> MmsResult {
+                auto& i = *static_cast<Instance*>(p); auto& host = *i.host;
+                if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                auto it = host.animLayerLeases.find(lease);
+                if (it == host.animLayerLeases.end() || it->second->owner != &i) return MMS_E_NOT_FOUND;
+                host.animLayerLeases.erase(it);
+                return MMS_OK;
+            });
+        };
+        return api;
+    }
+    MmsParameterTrackApiV1 ParameterTrackApi(Instance& client) {
+        MmsParameterTrackApiV1 api{}; api.h = Header<MmsParameterTrackApiV1>(); api.context = &client;
+        api.createTrack = [](void* p, const MmsParamTrackDescV1* desc, MmsHandle* outTrack) -> MmsResult {
+            return Boundary([&]() -> MmsResult {
+                auto& i = *static_cast<Instance*>(p); auto& host = *i.host;
+                if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                if (host.closing || i.stopping.load()) return MMS_E_NOT_READY;
+                if (!desc || !outTrack || desc->h.size != sizeof(*desc) || desc->flags ||
+                    desc->components < 1u || desc->components > 4u) return MMS_E_ARGUMENT;
+                if (desc->h.major != 1 || desc->h.minor != 0) return MMS_E_VERSION;
+                for (uint32_t c = 0; c < desc->components; ++c) {
+                    if (!std::isfinite(desc->defaultValues[c])) return MMS_E_ARGUMENT;
+                }
+                const auto tid = String(desc->trackId);
+                if (!ValidId(tid)) return MMS_E_ARGUMENT;
+                if (desc->layerHandle != 0 && !host.animLayers.count(desc->layerHandle)) return MMS_E_NOT_FOUND;
+                uint32_t owned = 0;
+                for (const auto& [h, rec] : host.paramTracks) {
+                    if (rec.trackId == tid) return MMS_E_CONFLICT;
+                    if (rec.owner == &i) ++owned;
+                }
+                if (owned >= kMaxParamTracksPerPlugin) return MMS_E_BUSY;
+                ParamTrackRecord rec{};
+                rec.owner = &i;
+                rec.handle = host.nextParamTrack++;
+                rec.trackId = tid;
+                rec.target = desc->target;
+                rec.layerHandle = desc->layerHandle;
+                rec.components = desc->components;
+                for (uint32_t c = 0; c < desc->components; ++c) rec.defaultValues[c] = desc->defaultValues[c];
+                rec.revision = 1u;
+                const MmsHandle th = rec.handle;
+                host.paramTracks.emplace(th, std::move(rec));
+                *outTrack = th;
+                return MMS_OK;
+            });
+        };
+        api.removeTrack = [](void* p, MmsHandle track) -> MmsResult {
+            return Boundary([&]() -> MmsResult {
+                auto& i = *static_cast<Instance*>(p); auto& host = *i.host;
+                if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                auto it = host.paramTracks.find(track);
+                if (it == host.paramTracks.end() || it->second.owner != &i) return MMS_E_NOT_FOUND;
+                host.paramTracks.erase(it);
+                return MMS_OK;
+            });
+        };
+        api.setKeys = [](void* p, MmsHandle track, MmsSpan keys) -> MmsResult {
+            return Boundary([&]() -> MmsResult {
+                auto& i = *static_cast<Instance*>(p); auto& host = *i.host;
+                if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                if (host.closing || i.stopping.load()) return MMS_E_NOT_READY;
+                auto it = host.paramTracks.find(track);
+                if (it == host.paramTracks.end() || it->second.owner != &i) return MMS_E_NOT_FOUND;
+                if (keys.count > kMaxParamKeysPerTrack) return MMS_E_BUSY;
+                if (keys.count > 0u && (!keys.data || keys.stride != sizeof(MmsParamKeyV1))) return MMS_E_ARGUMENT;
+                if (keys.count > 0u && keys.recordVersion != 1u) return MMS_E_VERSION;
+                auto& rec = it->second;
+                std::vector<MmsParamKeyV1> staged;
+                staged.reserve(keys.count);
+                const auto* src = static_cast<const MmsParamKeyV1*>(keys.data);
+                for (size_t idx = 0; idx < keys.count; ++idx) {
+                    const auto& k = src[idx];
+                    if (k.h.size != sizeof(MmsParamKeyV1) ||
+                        k.interpolation > MMS_PARAM_INTERP_LINEAR ||
+                        k.components != rec.components || k.reserved != 0u ||
+                        k.frame < frame_limits::minimum || k.frame > frame_limits::maximum) return MMS_E_ARGUMENT;
+                    if (k.h.major != 1 || k.h.minor != 0) return MMS_E_VERSION;
+                    if (!staged.empty() && k.frame <= staged.back().frame) return MMS_E_ARGUMENT;
+                    MmsParamKeyV1 copy = k;
+                    for (uint32_t c = 0; c < rec.components; ++c) {
+                        if (!std::isfinite(copy.values[c])) return MMS_E_ARGUMENT;
+                    }
+                    for (uint32_t c = rec.components; c < 4u; ++c) copy.values[c] = 0.0;
+                    staged.push_back(copy);
+                }
+                rec.keys.swap(staged);
+                ++rec.revision;
+                return MMS_OK;
+            });
+        };
+        api.sample = [](void* p, MmsHandle track, double frame, double outValues[4]) -> MmsResult {
+            return Boundary([&]() -> MmsResult {
+                auto& i = *static_cast<Instance*>(p); auto& host = *i.host;
+                if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                if (!outValues || !std::isfinite(frame) ||
+                    frame < double(frame_limits::minimum) || frame > double(frame_limits::maximum)) return MMS_E_ARGUMENT;
+                auto it = host.paramTracks.find(track);
+                if (it == host.paramTracks.end()) return MMS_E_NOT_FOUND;
+                const auto& rec = it->second;
+                for (uint32_t c = 0; c < 4u; ++c) outValues[c] = 0.0;
+                if (rec.keys.empty()) {
+                    for (uint32_t c = 0; c < rec.components; ++c) outValues[c] = rec.defaultValues[c];
+                    return MMS_OK;
+                }
+                if (frame <= double(rec.keys.front().frame)) {
+                    for (uint32_t c = 0; c < rec.components; ++c) outValues[c] = rec.keys.front().values[c];
+                    return MMS_OK;
+                }
+                if (frame >= double(rec.keys.back().frame)) {
+                    for (uint32_t c = 0; c < rec.components; ++c) outValues[c] = rec.keys.back().values[c];
+                    return MMS_OK;
+                }
+                auto upper = std::upper_bound(rec.keys.begin(), rec.keys.end(), frame,
+                    [](double f, const MmsParamKeyV1& k) { return f < double(k.frame); });
+                const auto& next = *upper;
+                const auto& prev = *(upper - 1);
+                if (prev.interpolation == MMS_PARAM_INTERP_STEP || frame == double(prev.frame)) {
+                    for (uint32_t c = 0; c < rec.components; ++c) outValues[c] = prev.values[c];
+                    return MMS_OK;
+                }
+                const double t = (frame - double(prev.frame)) / double(next.frame - prev.frame);
+                for (uint32_t c = 0; c < rec.components; ++c) {
+                    outValues[c] = prev.values[c] + (next.values[c] - prev.values[c]) * t;
+                }
+                return MMS_OK;
+            });
+        };
+        api.writeLayerResult = [](void* p, MmsHandle track, int32_t frame, const double values[4]) -> MmsResult {
+            return Boundary([&]() -> MmsResult {
+                auto& i = *static_cast<Instance*>(p); auto& host = *i.host;
+                if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                if (host.closing || i.stopping.load()) return MMS_E_NOT_READY;
+                if (!values || frame < frame_limits::minimum || frame > frame_limits::maximum) return MMS_E_ARGUMENT;
+                auto it = host.paramTracks.find(track);
+                if (it == host.paramTracks.end() || it->second.owner != &i) return MMS_E_NOT_FOUND;
+                auto& rec = it->second;
+                for (uint32_t c = 0; c < rec.components; ++c) {
+                    if (!std::isfinite(values[c])) return MMS_E_ARGUMENT;
+                }
+                auto kit = std::lower_bound(rec.keys.begin(), rec.keys.end(), frame,
+                    [](const MmsParamKeyV1& k, int32_t f) { return k.frame < f; });
+                if (kit != rec.keys.end() && kit->frame == frame) {
+                    for (uint32_t c = 0; c < rec.components; ++c) kit->values[c] = values[c];
+                    for (uint32_t c = rec.components; c < 4u; ++c) kit->values[c] = 0.0;
+                } else {
+                    if (rec.keys.size() >= kMaxParamKeysPerTrack) return MMS_E_BUSY;
+                    MmsParamKeyV1 key{Header<MmsParamKeyV1>(), frame, MMS_PARAM_INTERP_LINEAR, rec.components, 0u, {0.0, 0.0, 0.0, 0.0}};
+                    for (uint32_t c = 0; c < rec.components; ++c) key.values[c] = values[c];
+                    rec.keys.insert(kit, key);
+                }
+                ++rec.revision;
+                return MMS_OK;
+            });
+        };
+        api.queryRevision = [](void* p, MmsHandle track, uint64_t* outRevision) -> MmsResult {
+            return Boundary([&]() -> MmsResult {
+                auto& i = *static_cast<Instance*>(p); auto& host = *i.host;
+                if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                if (!outRevision) return MMS_E_ARGUMENT;
+                auto it = host.paramTracks.find(track);
+                if (it == host.paramTracks.end()) return MMS_E_NOT_FOUND;
+                *outRevision = it->second.revision;
+                return MMS_OK;
+            });
+        };
+        return api;
+    }
     ~Impl() { StopBudgetedWorkers(); sceneEditSources->Retire(); if (wake) DestroyWindow(wake); }
     std::unique_ptr<ScopedHostSceneEditSource> EnterHostSceneEditSource(std::shared_ptr<SceneEditSourceProof> proof) {
         auto state = sceneEditSources;
@@ -2584,6 +2961,14 @@ struct Manager::Impl {
         if (id == "mms.compute.deformer") {
             if (closing || i.stopping.load()) return MMS_E_NOT_READY;
             return Table(major, minor, bytes, out, ComputeDeformerApi(i));
+        }
+        if (id == "mms.animation.layers") {
+            if (closing || i.stopping.load()) return MMS_E_NOT_READY;
+            return Table(major, minor, bytes, out, AnimationLayerApi(i));
+        }
+        if (id == "mms.compute.parameters") {
+            if (closing || i.stopping.load()) return MMS_E_NOT_READY;
+            return Table(major, minor, bytes, out, ParameterTrackApi(i));
         }
         if (id == "mms.ui.refresh") {
             if (closing || i.stopping.load()) return MMS_E_NOT_READY;
@@ -3482,6 +3867,18 @@ struct Manager::Impl {
         }
         for (auto it = computeDeformers.begin(); it != computeDeformers.end();) {
             if (it->second.owner == &i) it = computeDeformers.erase(it);
+            else ++it;
+        }
+        for (auto it = animLayerLeases.begin(); it != animLayerLeases.end();) {
+            if (it->second->owner == &i) it = animLayerLeases.erase(it);
+            else ++it;
+        }
+        for (auto it = animLayers.begin(); it != animLayers.end();) {
+            if (it->second.owner == &i) it = animLayers.erase(it);
+            else ++it;
+        }
+        for (auto it = paramTracks.begin(); it != paramTracks.end();) {
+            if (it->second.owner == &i) it = paramTracks.erase(it);
             else ++it;
         }
         {
