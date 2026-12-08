@@ -184,6 +184,13 @@ void Load(MMDApp& app, int fd, const std::vector<PmmModelAdaptation>& adaptedMod
         : kDefaultTransparentSortPrecision;
     const auto* scope = pmm_extension::Find(loaded, kSortingCrossObjectsKey);
     app.TransparentSortCrossObjects() = KnownCrossObjects(scope) && scope->value[0] != 0;
+    app.AudioStartFrame() = 0;
+    if (const auto* audioOffset = pmm_extension::Find(loaded, "org.mikumikustudio.audio.startFrame.v1");
+        audioOffset && audioOffset->value.size() == 4) {
+        std::int32_t startFrame = 0;
+        std::memcpy(&startFrame, audioOffset->value.data(), 4);
+        app.AudioStartFrame() = startFrame;
+    }
     // Bone scaling rides the same document
     // ("org.mikumikustudio.model.<slot>.boneScale.v1"); it is applied after
     // the document itself, on the models already loaded.
@@ -202,6 +209,7 @@ void Load(MMDApp& app, int fd, const std::vector<PmmModelAdaptation>& adaptedMod
     bone_euler::Load(app, loaded);
     negative_frames::Load(app, loaded, adaptedModels);
     plugins::LoadSceneIdentity(app, loaded, adaptedModelSlots);
+    model_duplicate::LoadPmm(app, loaded);
     std::string meshError;
     if(!mesh_bake_cache::Load(app,app.EnvFileName(),loaded,meshError,adaptedModelSlots)){
         runtime_log::Write("Mesh cache load failed: %s",meshError.c_str());
@@ -279,6 +287,14 @@ pmm_extension::Document Capture(const MMDApp& app) {
     // the scope. Editing precision alone must not replace them.
     // Per-model bone scaling is appended last so the slot walk below sees the
     // final state of every model slot.
+    if (app.AudioStartFrame() != 0) {
+        std::vector<std::uint8_t> bytes(4);
+        const std::int32_t startFrame = app.AudioStartFrame();
+        std::memcpy(bytes.data(), &startFrame, 4);
+        pmm_extension::Set(document, "org.mikumikustudio.audio.startFrame.v1", std::move(bytes));
+    } else {
+        pmm_extension::Erase(document, "org.mikumikustudio.audio.startFrame.v1");
+    }
     extended_names::CapturePmm(app, document);
     bone_scale_io::CapturePmm(app, document);
     morph_curve::CapturePmm(app, document);
@@ -287,6 +303,7 @@ pmm_extension::Document Capture(const MMDApp& app) {
     negative_frames::Capture(app, document);
     curve_host::Capture(const_cast<MMDApp&>(app), document);
     plugins::SaveSceneIdentity(app, document);
+    model_duplicate::CapturePmm(app, document);
     return document;
 #endif
 }

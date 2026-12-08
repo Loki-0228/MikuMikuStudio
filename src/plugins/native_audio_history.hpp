@@ -22,5 +22,7 @@ void ClearLegacyAudio(MMDApp*) noexcept;
 // Called after common-history publication, outside the no-allocation phase.
 // False keeps its pending redraw obligation for the next UI refresh.
 bool RefreshBoundAudioUi(MMDApp&) noexcept;
+MmsResult ApplyAudioStartFrame(MMDApp&, std::int32_t targetFrame, bool& changed) noexcept;
+bool TryCommitAudioStartFrame(MMDApp*, std::int32_t targetFrame) noexcept;
 }
 #endif

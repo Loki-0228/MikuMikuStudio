@@ -368,6 +368,14 @@ void NotifyObjectRemovedEvent(MMDApp* app, const void* native) {
     if (!FindSceneObjectIdentity(native, object) || (!object.id.lo && !object.id.hi)) return;
     QueueBusinessEvent(app, MMS_EVENT_OBJECT_REMOVED, 0, nullptr, 0, object);
 }
+void NotifyObjectDuplicatedEvent(MMDApp* app, const void* sourceNative, const void* copyNative, bool linked, std::int32_t frameOffset) {
+    if (!manager || owner != app || !sourceNative || !copyNative) return;
+    MmsObjectRef source{}, copy{};
+    if (!FindSceneObjectIdentity(sourceNative, source) || (!source.id.lo && !source.id.hi)) return;
+    if (!FindSceneObjectIdentity(copyNative, copy) || (!copy.id.lo && !copy.id.hi)) return;
+    MmsObjectDuplicatedEventV1 payload{Header<MmsObjectDuplicatedEventV1>(), source, copy, linked ? 1u : 0u, frameOffset};
+    QueueBusinessEvent(app, MMS_EVENT_OBJECT_DUPLICATED, 1, &payload, sizeof(payload), copy);
+}
 void NotifyDpiChangedEvent(MMDApp* app, unsigned dpi) {
     if (!manager || owner != app || !dpi) return;
     MmsCodeEventV1 payload{Header<MmsCodeEventV1>(), dpi, 0};
@@ -444,6 +452,9 @@ bool PluginPrepareDeviceReset(MMDApp* app) {
     return FlushDeviceLoss(app);
 }
 void PluginNotifyObjectRemoved(MMDApp* app, const void* native) { NotifyObjectRemovedEvent(app, native); }
+void PluginNotifyObjectDuplicated(MMDApp* app, const void* sourceNative, const void* copyNative, bool linked, std::int32_t frameOffset) {
+    NotifyObjectDuplicatedEvent(app, sourceNative, copyNative, linked, frameOffset);
+}
 void PluginNotifyRetainedObjectRemoval(MMDApp* app, const MmsObjectRef& object) {
     if (object.id.lo || object.id.hi)
         QueueBusinessEvent(app, MMS_EVENT_OBJECT_REMOVED, 0, nullptr, 0, object);

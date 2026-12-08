@@ -61,7 +61,7 @@ void TimelineDrawTicks(int frameOffset, int width) {
     MMDApp* app = g_Block;
     WaveAudioContext* audio = app->Audio();
 
-    const double firstColumn = 13.0 * frameOffset - 101.0;
+    const double firstColumn = 13.0 * (double(frameOffset) - double(app->AudioStartFrame())) - 101.0;
     const double samplesPerColumn = 30.0 / app->PlaybackTiming().playbackFps;
     RECT client{};
     GetClientRect(app->MainWindow(), &client);

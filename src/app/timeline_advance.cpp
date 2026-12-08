@@ -390,6 +390,7 @@ static void AdvancePlaybackTracks(MMDApp* app, int advance, bool modelsEnabled,
         else AdvanceModelKeyframes(models[j], seconds, physicsMode);
         if (sampleFrame < 0) negative_frames::EvaluateModel(models[j], sampleFrame);
     }
+    if (modelsEnabled) model_duplicate::SyncLinkedModels(app, playback_timing::TimelineFrame(seconds));
 
     if (physicsOnly) {
         AdvancePlaybackGravityTrack(app, playback_timing::TimelineFrame(seconds));

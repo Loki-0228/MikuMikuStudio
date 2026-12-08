@@ -243,6 +243,7 @@ _Static_assert(sizeof(MmsSpan) == 24, "span");
 _Static_assert(sizeof(MmsValue) == 40, "value");
 _Static_assert(sizeof(MmsCreateInfoV1) == 64, "create info");
 _Static_assert(sizeof(MmsEventV1) == 64, "event");
+_Static_assert(sizeof(MmsObjectDuplicatedEventV1) == 64, "object duplicated event");
 _Static_assert(sizeof(MmsHostV1) == 64, "host");
 _Static_assert(sizeof(MmsPluginApiV1) == 48, "entry");
 _Static_assert(sizeof(MmsUiSnapshotV1) == 96, "UI snapshot");

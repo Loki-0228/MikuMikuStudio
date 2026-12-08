@@ -23,9 +23,11 @@
 #include <mmsystem.h>   // WAVEFORMATEX for dsound.h
 #include <dsound.h>
 
+#include <cmath>
 #include <cstdint>
 #include <process.h>   // _beginthread
 
+#include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/physics_scene.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
 #include "mikumikustudio/wave_audio_context.hpp"
@@ -223,13 +225,29 @@ void WaveSeekAndFeed(void* obj, double seconds) {  // was Sub4C34A0
     double avg = static_cast<double>(avgBytes);                 // 0x4C34D7 fild
     if (avgBytes < 0)                                           // 0x4C34DA jge
         avg += 4294967296.0;                                    // 0x4C34DC
-    const double t = static_cast<double>(blkAlign) *
-                     ((avg * seconds) / static_cast<double>(blkAlign));
-    const std::int32_t whole = static_cast<std::int32_t>(t);    // 0x4C34EA ftol
-    const std::int32_t rem = whole % blkAlign;                  // 0x4C34F2 idiv
+    double effectiveSeconds = seconds;
+    if (g_Block != nullptr && g_Block->Audio() == audio && g_Block->AudioStartFrame() != 0) {
+        const double fps = g_Block->PlaybackTiming().playbackFps > 0.0
+            ? g_Block->PlaybackTiming().playbackFps : 30.0;
+        effectiveSeconds -= static_cast<double>(g_Block->AudioStartFrame()) / fps;
+    }
     const std::int32_t dataOff = audio->dataOffset;              // 0x4C34F4
     HANDLE file = audio->fileHandle;                             // 0x4C3502
-    SetFilePointer(file, dataOff - rem + whole, nullptr, FILE_BEGIN);
+    if (blkAlign > 0) {
+        std::int64_t rawBytes = static_cast<std::int64_t>(std::floor(avg * effectiveSeconds));
+        std::int64_t mod = rawBytes % blkAlign;
+        if (mod < 0) mod += blkAlign;
+        std::int64_t aligned = rawBytes - mod;
+        const std::int64_t minCursor = static_cast<std::int64_t>(INT32_MIN) + blkAlign;
+        const std::int64_t maxCursor = audio->dataSize > 0 ? static_cast<std::int64_t>(audio->dataSize) : 0;
+        if (aligned < minCursor) aligned = minCursor;
+        if (aligned > maxCursor) aligned = maxCursor;
+        audio->readCursor = static_cast<std::int32_t>(aligned);
+        SetFilePointer(file, aligned < 0 ? dataOff : dataOff + static_cast<std::int32_t>(aligned), nullptr, FILE_BEGIN);
+    } else {
+        audio->readCursor = 0;
+        SetFilePointer(file, dataOff, nullptr, FILE_BEGIN);
+    }
     audio->feedThread = _beginthread(WaveFeedThread, 0, obj);   // 0x4C3518
     if (audio->feedThread == static_cast<std::uintptr_t>(-1)) {
         // No worker will publish completion or release the buffer on failure.

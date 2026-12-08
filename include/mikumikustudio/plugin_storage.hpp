@@ -64,6 +64,7 @@ void PluginNotifyDeviceRestored(MMDApp*);
 // no plugin runtime owns this application.
 bool PluginPrepareDeviceReset(MMDApp*);
 void PluginNotifyObjectRemoved(MMDApp*, const void* native);
+void PluginNotifyObjectDuplicated(MMDApp*, const void* sourceNative, const void* copyNative, bool linked, std::int32_t frameOffset);
 // A retained deletion supplies the identity captured before its publication.
 void PluginNotifyRetainedObjectRemoval(MMDApp*, const MmsObjectRef&);
 void PluginNotifyDpiChanged(MMDApp*, unsigned dpi);

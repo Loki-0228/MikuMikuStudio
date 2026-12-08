@@ -196,9 +196,88 @@ bool RefreshBoundAudioUi(MMDApp& app)noexcept{
         wave_audio::Refreshed(audio);return MMS_OK;})==MMS_OK;
 }
 void ClearLegacyAudio(MMDApp* app)noexcept{
-    if(!app)return;Boundary([&]()->MmsResult{ClearWaveAudio(app);app->SceneModified()=1;
+    if(!app)return;Boundary([&]()->MmsResult{ClearWaveAudio(app);app->AudioStartFrame()=0;app->SceneModified()=1;
         if(g_Block==app&&app->Audio()&&app->Audio()->timelineDC)TimelineDrawTicks(app->TimelineStartFrame(),app->SidebarWidth());
         if(app->MainWindow())InvalidateRect(app->MainWindow(),nullptr,FALSE);return MMS_OK;});
+}
+namespace {
+struct AudioOffsetChange final : HistoryChange, std::enable_shared_from_this<AudioOffsetChange> {
+    MMDApp& app;
+    std::int32_t before, after;
+    bool applied = false;
+    std::uint64_t generation = 1;
+    AudioOffsetChange(MMDApp& a, std::int32_t b, std::int32_t n) : app(a), before(b), after(n) {}
+    struct Candidate final : PreparedHistoryChange {
+        std::shared_ptr<AudioOffsetChange> source;
+        bool forward;
+        std::uint64_t generation;
+        std::int32_t expected;
+        bool consumed = false;
+        Candidate(std::shared_ptr<AudioOffsetChange> s, bool f)
+            : source(std::move(s)), forward(f), generation(source->generation), expected(source->app.AudioStartFrame()) {}
+        bool IsCurrent() const noexcept override {
+            return !consumed && source->generation == generation && forward != source->applied &&
+                source->app.AudioStartFrame() == expected;
+        }
+        void Publish() noexcept override {
+            if (!IsCurrent()) std::terminate();
+            source->app.AudioStartFrame() = forward ? source->after : source->before;
+            source->applied = forward;
+            ++source->generation;
+            consumed = true;
+        }
+    };
+    MmsResult Prepare(bool forward, std::unique_ptr<PreparedHistoryChange>& out) override {
+        out.reset();
+        if (forward == applied) return MMS_E_STALE;
+        out = std::make_unique<Candidate>(shared_from_this(), forward);
+        return MMS_OK;
+    }
+    std::uint64_t RetainedBytes() const noexcept override { return sizeof(*this) + 4 * sizeof(void*); }
+};
+void RedrawAudioStrip(MMDApp& app) noexcept {
+    if (g_Block == &app && app.Audio() && app.Audio()->timelineDC)
+        TimelineDrawTicks(app.TimelineStartFrame(), app.SidebarWidth());
+    if (app.MainWindow() && IsWindow(app.MainWindow())) {
+        RECT area = TimelineRulerDamage(&app);
+        area.bottom += 5;
+        InvalidateRect(app.MainWindow(), &area, FALSE);
+    }
+}
+}
+MmsResult ApplyAudioStartFrame(MMDApp& app, std::int32_t targetFrame, bool& changed) noexcept {
+    changed = false;
+    return Boundary([&]() -> MmsResult {
+        if (app.AudioStartFrame() == targetFrame) return MMS_OK;
+        auto* bound = BoundNativePoseHistory(&app);
+        auto* history = bound ? bound : NativeHistory(&app);
+        if (!history) {
+            app.AudioStartFrame() = targetFrame;
+            app.SceneModified() = 1;
+            changed = true;
+            RedrawAudioStrip(app);
+            return MMS_OK;
+        }
+        if (auto r = history->CheckNativeEdit()) return r;
+        auto change = std::make_shared<AudioOffsetChange>(app, app.AudioStartFrame(), targetFrame);
+        std::unique_ptr<SharedHistory::NativeTransaction> transaction;
+        const NativeHistoryAction action{"Move audio offset", HistoryKind::Scene};
+        if (auto r = history->PrepareNative(action, std::move(change), transaction, SharedHistory::NativeIntent::ExplicitCommit)) return r;
+        if (auto r = history->CommitNative(std::move(transaction))) return r;
+        changed = true;
+        Boundary([&]() -> MmsResult {
+            bake::ScopedUiInputGate gate;
+            PublishBoundPoseEdit(app, *history, false);
+            RedrawAudioStrip(app);
+            return MMS_OK;
+        });
+        return MMS_OK;
+    });
+}
+bool TryCommitAudioStartFrame(MMDApp* app, std::int32_t targetFrame) noexcept {
+    if (!app) return false;
+    bool changed = false;
+    return ApplyAudioStartFrame(*app, targetFrame, changed) == MMS_OK;
 }
 }
 #endif

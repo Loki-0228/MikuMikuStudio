@@ -943,7 +943,8 @@ void FrameDriver(MMDApp* app) {
             // Repainting the same completed sample is not a new playback frame.
             if (!s.PlaybackPhysicsClock().visualSampleReady ||
                 !s.PlaybackPhysicsClock().PresentationDue(s.PlaybackCursorSeconds())) return;
-            PhysicsFrame(app, selActive);
+            model_duplicate::SyncLinkedModels(app, static_cast<double>(s.CurrentFrame()));
+        PhysicsFrame(app, selActive);
         }
     }
     // Poll modern video even while stopped, so the last asynchronous scrub
@@ -1024,6 +1025,7 @@ void FrameDriver(MMDApp* app) {
     PumpKinectSkeleton(app, selActive);
     if (!advancePlaybackBeforeRender) {
         MMD_PERF_SCOPE(Physics);
+        model_duplicate::SyncLinkedModels(app, static_cast<double>(s.CurrentFrame()));
         PhysicsFrame(app, selActive);
     }
     // x64 0x7FF7CB456F21（泵尾，紧随 previousMouse 回写 0x7FF7CB456F08..F17）:

@@ -19,6 +19,7 @@
 #include "mikumikustudio/system_settings_ui.hpp"
 #include "mikumikustudio/native_media.hpp"
 #include "mikumikustudio/audio_menu.hpp"
+#include "mikumikustudio/model_duplicate.hpp"
 #include "mikumikustudio/picture_menu.hpp"
 #include "../plugins/native_camera_parent_history.hpp"
 #include "../plugins/native_accessory_parent_history.hpp"
@@ -506,6 +507,7 @@ void CommandDispatch(HWND ctrl, WPARAM wParam) {
     const std::uint16_t notification = HIWORD(wParam);
 #if !MMD_ORIGINAL_PROFILE
     if (ctrl == nullptr && notification <= 1 && audio_menu::HandleCommand(app, id)) return;
+    if (ctrl == nullptr && notification <= 1 && model_duplicate::HandleCommand(app, id)) return;
     if (ctrl == nullptr && notification <= 1 && picture_menu::HandleCommand(app, id)) return;
 #endif
     if (ctrl == nullptr && notification == 0 && system_settings_ui::HandleCommand(app, id)) return;

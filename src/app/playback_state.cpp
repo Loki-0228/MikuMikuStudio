@@ -404,6 +404,7 @@ void UpdateBoneFrames(MMDApp* app) {
             InitModelTrackCursors(model, cursor,
                       app->NativePhysicsMode());
     }
+    model_duplicate::SyncLinkedModels(app, playback_timing::TimelineFrame(cursor));
 
     if (app->PlaybackFrameChanged() != 0)
         app->PlaybackFrameChanged() = 0;
@@ -507,6 +508,7 @@ void StopPlayback(MMDApp* app) {  // was Sub4341E0
         if (model != nullptr)
             SeekModelFrame(model, frame, app->PlaybackPhysicsMode());
     }
+    model_duplicate::SyncLinkedModels(app, static_cast<double>(frame));
     if (app->state.optflag[0] == 0 &&
         activeModel != nullptr)
         SyncModelEditControls(activeModel);

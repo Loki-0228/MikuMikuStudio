@@ -14,8 +14,16 @@
 #include "mikumikustudio/nvidia_antialias_menu.hpp"
 #include "mikumikustudio/system_settings_ui.hpp"
 #include "mikumikustudio/audio_menu.hpp"
+#include "mikumikustudio/model_duplicate.hpp"
 #include "mikumikustudio/picture_menu.hpp"
 #include "../plugins/native_picture_history.hpp"
+#if !MMD_ORIGINAL_PROFILE
+#include "../plugins/native_audio_history.hpp"
+#include "mikumikustudio/frame_limits.hpp"
+#include "mikumikustudio/main_panel_layout.hpp"
+#include <algorithm>
+#include <cmath>
+#endif
 #include "mikumikustudio/menu_initial_paint.hpp"
 // ===========================================================================
 // VA 0x004C3A10 - MainWndProc  (original: sub_4C3A10, 0x8A6 bytes)
@@ -339,6 +347,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         system_settings_ui::EnsureItem(app);
 #if !MMD_ORIGINAL_PROFILE
         audio_menu::EnsureItem(app);
+        model_duplicate::EnsureMenuItems(app);
         picture_menu::EnsureItem(app);
         // An unbound native picture removal has no history refresh queue.
         // Retry its pending menu state at the next safe menu opening too.
@@ -428,6 +437,15 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             }
             return DefWindowProcW(hwnd, msg, wParam, lParam);
         case WM_CANCELMODE: {
+#if !MMD_ORIGINAL_PROFILE
+            if (s.audioTimelineDrag.active) {
+                s.AudioStartFrame() = s.audioTimelineDrag.originFrame;
+                s.audioTimelineDrag = {};
+                if (s.Audio() && s.Audio()->timelineDC) TimelineDrawTicks(s.TimelineStartFrame(), s.SidebarWidth());
+                RECT area = TimelineRulerDamage(app); area.bottom += 5;
+                InvalidateRect(hwnd, &area, FALSE);
+            }
+#endif
             if (negative_frames::BoundDragActive(app)) negative_frames::CancelDrag(app);
 #if !MMD_ORIGINAL_PROFILE
             const auto serial = s.sidebarSizingSerial;
@@ -645,6 +663,24 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         return DefWindowProcW(hwnd, msg, wParam, lParam);
     }
     case WM_MOUSEMOVE:
+#if !MMD_ORIGINAL_PROFILE
+        if (s.audioTimelineDrag.active) {
+            RECT client{};
+            GetClientRect(hwnd, &client);
+            const auto layout = MainPanelLayout(app, client.bottom);
+            const int curDesignX = layout.DesignPixels(static_cast<short>(LOWORD(lParam)));
+            const std::int64_t delta = static_cast<std::int64_t>(std::lround(double(curDesignX - s.audioTimelineDrag.startDesignX) / 13.0));
+            const std::int64_t next = (std::clamp)(static_cast<std::int64_t>(s.audioTimelineDrag.originFrame) + delta,
+                static_cast<std::int64_t>(frame_limits::minimum), static_cast<std::int64_t>(frame_limits::maximum));
+            if (s.AudioStartFrame() != static_cast<std::int32_t>(next)) {
+                s.AudioStartFrame() = static_cast<std::int32_t>(next);
+                if (s.Audio() && s.Audio()->timelineDC) TimelineDrawTicks(s.TimelineStartFrame(), s.SidebarWidth());
+                RECT area = TimelineRulerDamage(app); area.bottom += 5;
+                InvalidateRect(hwnd, &area, FALSE);
+            }
+            return 0;
+        }
+#endif
         HandleMouseMove(static_cast<std::uint32_t>(lParam),
                         HIWORD(lParam));                          // 0x444CC0
         return 0;
@@ -679,6 +715,21 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         // LatchPressPosition for why a pending cursor warp keeps the pointer's
         // position instead).
         LatchPressPosition(s, lParam);
+#if !MMD_ORIGINAL_PROFILE
+        if (s.WaveEnabled() != 0 && !s.PlaybackActive() && GetKeyState(VK_CONTROL) < 0) {
+            RECT client{};
+            GetClientRect(hwnd, &client);
+            const auto layout = MainPanelLayout(app, client.bottom);
+            const int designX = layout.DesignPixels(static_cast<short>(LOWORD(lParam)));
+            const int designY = layout.DesignPixels(static_cast<short>(HIWORD(lParam)));
+            const int stripRight = layout.DesignPixels(s.SidebarWidth()) - 3;
+            if (designX >= 6 && designX <= stripRight && designY >= 95 && designY <= 146) {
+                s.audioTimelineDrag = {true, designX, s.AudioStartFrame()};
+                SetCapture(hwnd);
+                return 0;
+            }
+        }
+#endif
         SetCapture(static_cast<HWND>(s.Hwnd()));
 #if !MMD_ORIGINAL_PROFILE
         if (s.sidebarSizingSerial != serial || s.bottomPanelSizingSerial != bottomSerial ||
@@ -703,6 +754,19 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         return 0;
     }
     case WM_LBUTTONUP: {
+#if !MMD_ORIGINAL_PROFILE
+        if (s.audioTimelineDrag.active) {
+            const std::int32_t finalFrame = s.AudioStartFrame();
+            const std::int32_t originFrame = s.audioTimelineDrag.originFrame;
+            s.AudioStartFrame() = originFrame;
+            s.audioTimelineDrag = {};
+            if (GetCapture() == hwnd) ReleaseCapture();
+            if (finalFrame != originFrame) {
+                plugins::TryCommitAudioStartFrame(app, finalFrame);
+            }
+            return 0;
+        }
+#endif
 #if !MMD_ORIGINAL_PROFILE
         const auto serial = s.sidebarSizingSerial;
         const auto bottomSerial = s.bottomPanelSizingSerial;

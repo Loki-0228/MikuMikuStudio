@@ -18,6 +18,7 @@
 // ===========================================================================
 #pragma once
 #include "mikumikustudio/build_profile.hpp"
+#include "mikumikustudio/model_duplicate.hpp"
 #include "mikumikustudio/antialias.hpp"
 #include "mikumikustudio/frame_rate.hpp"
 #include "mikumikustudio/frame_clipboard.hpp"
@@ -1624,6 +1625,13 @@ public:
     struct HudSpriteRange { unsigned first = 0, count = 0; } hudSprites;
 
     // Session-only UI geometry; never part of the PMM/legacy state blob.
+    std::int32_t audioStartFrame = 0;
+    struct AudioTimelineDrag {
+        bool active = false;
+        int startDesignX = 0;
+        std::int32_t originFrame = 0;
+    } audioTimelineDrag;
+    std::vector<model_duplicate::ModelLinkEntry> modelLinks;
     std::uint64_t sidebarSizingSerial = 0, bottomPanelSizingSerial = 0;
     struct SidebarSizing {
         bool active = false;
@@ -1825,6 +1833,8 @@ public:
 #if !MMD_ORIGINAL_PROFILE
     // Transient UI/device work, appended outside the PMM/compatibility state.
     // A pending request always applies current camera data, never an old pose.
+    std::int32_t& AudioStartFrame() noexcept { return audioStartFrame; }
+    std::int32_t AudioStartFrame() const noexcept { return audioStartFrame; }
     bool cameraProjectionRefreshPending = false;
     // Close requests received while scene data is borrowed are replayed once
     // the outermost scene mutation has finished.

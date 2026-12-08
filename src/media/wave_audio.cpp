@@ -220,27 +220,41 @@ void WaveFindDataChunk(void* obj, FILE* stream) {
 // ---------------------------------------------------------------------------
 bool WaveStreamRead(void* obj, void* buf, int bytes) {
     auto* audio = static_cast<WaveAudioContext*>(obj);
+    if (bytes <= 0)
+        return true;
+    const unsigned short bits = audio->format.wBitsPerSample;
+    const unsigned char silenceByte = bits == 8 ? 0x80u : 0x00u;
+    auto* dst = static_cast<unsigned char*>(buf);
+    int remaining = bytes;
+    if (audio->readCursor < 0) {
+        const std::int64_t lead = -static_cast<std::int64_t>(audio->readCursor);
+        const int pad = lead < remaining ? static_cast<int>(lead) : remaining;
+        std::memset(dst, silenceByte, static_cast<size_t>(pad));
+        audio->readCursor += pad;
+        dst += pad;
+        remaining -= pad;
+        if (remaining == 0)
+            return true;
+    }
     const std::int32_t cursor = audio->readCursor;
     const std::int32_t size = audio->dataSize;
     std::int32_t toRead;                                   // 0x4C2975..0x4C2982
-    if (cursor + bytes < size)
-        toRead = bytes;
+    if (cursor >= size)
+        toRead = 0;
+    else if (cursor + remaining < size)
+        toRead = remaining;
     else
         toRead = size - cursor;
     DWORD got = 0;
-    if (!ReadFile(audio->fileHandle, buf,
-                  static_cast<DWORD>(toRead), &got, nullptr))       // 0x4C2996
+    if (toRead > 0 && !ReadFile(audio->fileHandle, dst,
+                                static_cast<DWORD>(toRead), &got, nullptr))       // 0x4C2996
         got = 0;
     audio->readCursor += static_cast<std::int32_t>(got);           // 0x4C29A0
-    if (static_cast<std::int32_t>(got) >= bytes)
+    if (static_cast<std::int32_t>(got) >= remaining)
         return true;                                               // 0x4C29ED
-    const unsigned short bits = audio->format.wBitsPerSample;
-    if (bits == 16)                                                // 0x4C29B2
-        memset(static_cast<unsigned char*>(buf) + got, 0,
-               static_cast<size_t>(bytes - got));
-    else if (bits == 8)                                            // 0x4C29CC
-        memset(static_cast<unsigned char*>(buf) + got, 0x80,
-               static_cast<size_t>(bytes - got));
+    if (bits == 16 || bits == 8)                                   // 0x4C29B2
+        std::memset(dst + got, silenceByte,
+                    static_cast<size_t>(remaining - got));
     return false;
 }
 
@@ -641,6 +655,7 @@ void LoadWaveFile(MMDApp* app) {
         WaveCtxReset(audio);
         audio->path[0] = L'\0';
         s.WaveEnabled() = 0;                                        // 0x41858C
+        s.AudioStartFrame() = 0;
         swprintf_s(s.WavePath(), 0x100, L"");                       // 0x507499
         // blank the timeline strip (hdc = app+0x2E0) 0x41859A..0x418667
         HDC hdc = s.TimelineDC();

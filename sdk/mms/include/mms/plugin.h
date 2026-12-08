@@ -89,6 +89,7 @@ typedef struct MmsEventV1 {
 #define MMS_EVENT_UI_CLOSING 14u
 #define MMS_EVENT_COMMAND_STATE_CHANGED 15u
 #define MMS_EVENT_DPI_CHANGED 16u
+#define MMS_EVENT_OBJECT_DUPLICATED 17u
 typedef struct MmsRevisionEventV1 { MmsHeader h; uint64_t revision; } MmsRevisionEventV1;
 typedef struct MmsProjectEventV1 {
 	MmsHeader h;
@@ -108,6 +109,13 @@ typedef struct MmsDeviceEventV1 {
 	uint32_t backend, reserved;
 } MmsDeviceEventV1;
 typedef struct MmsCodeEventV1 { MmsHeader h; uint32_t value, reserved; } MmsCodeEventV1;
+typedef struct MmsObjectDuplicatedEventV1 {
+	MmsHeader h;
+	MmsObjectRef source;
+	MmsObjectRef copy;
+	uint32_t linked;
+	int32_t frameOffset;
+} MmsObjectDuplicatedEventV1;
 typedef struct MmsHostV1 {
 	MmsHeader h;
 	void* context;
@@ -137,5 +145,6 @@ MmsResult MMS_CALL MMSPluginGetApi(uint32_t major, uint32_t minMinor, uint32_t o
 static_assert(sizeof(MmsHeader) == 8 && sizeof(MmsSpan) == 24, "MMS packing");
 static_assert(sizeof(MmsValue) == 40 && offsetof(MmsValue, value) == 8, "MMS value layout");
 static_assert(sizeof(MmsHostV1) == 64 && sizeof(MmsPluginApiV1) == 48, "MMS API layout");
+static_assert(sizeof(MmsObjectDuplicatedEventV1) == 64, "MMS object duplicated event");
 #endif
 #endif
