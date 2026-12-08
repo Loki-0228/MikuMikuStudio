@@ -28,6 +28,10 @@ void ShadowAmbientParityChecks(){
 }
 void ShadowAmbientHistoryChecks(){
     ShadowAmbientFixture f;plugins::NativePoseTestBinding binding(*f.app,f.history);const TestAmbientValues before{.7312345f,.42f,.83f,1.31f};WriteAmbient(*f.app,before);
+    // Dragging unequal 4-channel ambient away and back to origin preserves all 4 channels and 0 undo.
+    const int originTick=int(std::lround(double(before[0])*100.0));
+    f.Scroll(120,TB_THUMBTRACK);f.Scroll(originTick,TB_THUMBTRACK);f.Scroll(originTick,TB_THUMBPOSITION);f.Scroll(originTick,TB_ENDTRACK);
+    Check(ReadAmbient(*f.app)==before&&f.history.UndoCount()==0,"ambient drag back to start preserves unequal RGBA channels without undo");
     const auto pose=NumericCameraPose(*f.app);const auto keys=GlobalRegistrationKeys(f.app->CameraKeys());const auto ring=PoseRingDigest(f.first);const auto flags=ShadowDisplayValues(*f.app);
     f.Text("0.53");const TestAmbientValues after{.53f,.53f,.53f,.53f};
     Check(ReadAmbient(*f.app)==after&&f.history.UndoCount()==1&&f.Tick()==int(after[0]*100.f)&&f.app->SceneModified(),"ambient text commits RGBA mirrors in one step using legacy float tick calculation");

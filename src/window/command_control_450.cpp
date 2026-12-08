@@ -470,7 +470,7 @@ MmsResult ApplyBoundPoseReset(MMDApp& app, plugins::SharedHistory& history) {
         plugins::NativePoseScope scope;
         if (anyChange) {
             if (const auto result = scope.BeginBoneCommand(app, history, "Reset bone pose",
-                plugins::SharedHistory::NativeIntent::Adjustment)) return result;
+                plugins::SharedHistory::NativeIntent::ExplicitCommit)) return result;
             for (unsigned i = 0; i < native.boneCount; ++i) if (native.boneSelection[i] &&
                 PoseResetTargetChanged(app, target, model, i)) {
                 auto& bone = native.boneTable[i];

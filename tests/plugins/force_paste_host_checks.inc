@@ -216,6 +216,14 @@ void ImportLegacyPose(MMDApp& app, float previousY) {
 }
 
 void OrdinaryPluginOrder(MMDApp& app, plugins::SharedHistory& history) {
+    const auto previousMode = history.Mode();
+    struct ModeGuard {
+        plugins::SharedHistory& history;
+        plugins::SharedHistory::RecordingMode mode;
+        ~ModeGuard() { (void)history.SetMode(mode); }
+    } restoreMode{history, previousMode};
+    Check(history.SetMode(plugins::SharedHistory::RecordingMode::AllOperations) == MMS_OK,
+        "enable AllOperations for legacy 30-slot bone-ring interleaving checks");
     auto& model = *mdl::Mdl(app.ModelSlot(0));
     const auto value = reinterpret_cast<int(*)()>(GetProcAddress(GetModuleHandleW(L"manager_edit_probe.dll"), "GetProbeValue"));
     Check(value && !history.UndoCount() && !history.RedoCount(), "plugin order starts with an empty common journal");

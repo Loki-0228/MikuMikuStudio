@@ -142,7 +142,14 @@ struct MorphSliderDrag {
     int originTick=0;
     float origin=0.0f;
 };
+struct LastMorphRelease {
+    HWND slider=nullptr;
+    std::uint64_t sceneGeneration=0;
+    int frame=0;
+    int tick=0;
+};
 thread_local MorphSliderDrag g_morphDrag;
+thread_local LastMorphRelease g_lastMorphRelease;
 bool MatchesMorphDrag(MMDApp& app,HWND slider,SharedHistory* history,unsigned slot,unsigned morph) noexcept {
     return g_morphDrag.app==&app && g_morphDrag.slider==slider && g_morphDrag.history==history &&
         g_morphDrag.sceneGeneration==app.SceneGeneration() && g_morphDrag.frame==app.CurrentFrame() &&
@@ -169,6 +176,7 @@ bool TryCommitBoundMorphSlider(MMDApp* app,HWND slider,UINT scrollCode) noexcept
         const unsigned slot=app->SelectedModelSlot();
         const unsigned morph=unsigned(index);
         if(scrollCode==TB_THUMBTRACK){
+            g_lastMorphRelease={};
             const bool allowed=!(index==0 && model.physicsMode!=2) &&
                 history->CheckNativeEdit()==MMS_OK && Ready(*app,slider) &&
                 mdl::MorphKeyPoolIdentity(model.morphKeys) && std::isfinite(scaled);
@@ -199,11 +207,20 @@ bool TryCommitBoundMorphSlider(MMDApp* app,HWND slider,UINT scrollCode) noexcept
             updates::RequestViewport(app,false);
             return MMS_OK;
         }
+        if(scrollCode==TB_ENDTRACK && g_lastMorphRelease.slider==slider &&
+           g_lastMorphRelease.sceneGeneration==app->SceneGeneration() &&
+           g_lastMorphRelease.frame==app->CurrentFrame() &&
+           g_lastMorphRelease.tick==int(tick)){
+            g_lastMorphRelease={};
+            return MMS_OK;
+        }
+        if(scrollCode!=TB_ENDTRACK)g_lastMorphRelease={};
         float commitValue=static_cast<float>(scaled);
         if(MatchesMorphDrag(*app,slider,history,slot,morph)){
             if(int(tick)==g_morphDrag.originTick)commitValue=g_morphDrag.origin;
             model.morphs[morph].value=g_morphDrag.origin;
             g_morphDrag={};
+            if(scrollCode==TB_THUMBPOSITION)g_lastMorphRelease={slider,app->SceneGeneration(),app->CurrentFrame(),int(tick)};
         }
         bool changed=false;
         // Preserve the legacy index-zero gate, independently of editor safety.

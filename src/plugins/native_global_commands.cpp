@@ -777,8 +777,28 @@ struct GlobalSliderDrag {
     unsigned field = 0;
     int originTick = 0;
     float origin = 0.0f;
+    AmbientValues originAmbient{};
+};
+struct LastSliderRelease {
+    HWND slider = nullptr;
+    std::uint64_t sceneGeneration = 0;
+    int frame = 0;
+    int tick = 0;
 };
 thread_local GlobalSliderDrag g_sliderDrag;
+thread_local LastSliderRelease g_lastSliderRelease;
+
+bool ConsumeTrailingEndTrack(UINT scrollCode, MMDApp& app, HWND slider, int tick) noexcept {
+    if (scrollCode == TB_ENDTRACK && g_lastSliderRelease.slider == slider &&
+        g_lastSliderRelease.sceneGeneration == app.SceneGeneration() &&
+        g_lastSliderRelease.frame == app.CurrentFrame() &&
+        g_lastSliderRelease.tick == tick) {
+        g_lastSliderRelease = {};
+        return true;
+    }
+    if (scrollCode != TB_ENDTRACK) g_lastSliderRelease = {};
+    return false;
+}
 
 bool MatchesGlobalDrag(GlobalSliderDrag::Kind kind, MMDApp& app, HWND slider, SharedHistory* history, unsigned field = 0) noexcept {
     return g_sliderDrag.kind == kind && g_sliderDrag.app == &app && g_sliderDrag.slider == slider &&
@@ -802,9 +822,10 @@ bool TryCommitBoundProjectedShadowSlider(MMDApp* app,HWND dialog,UINT scrollCode
         const auto position=SendDlgItemMessageW(dialog,panel::kGroundShadowSlider,TBM_GETPOS,0,0);
         const float value=static_cast<float>(double(position)/100.0);
         if(scrollCode==TB_THUMBTRACK){
+            g_lastSliderRelease={};
             if(history->CheckNativeEdit()!=MMS_OK || !Ready(*app,dialog) || !mdl::KeyPoolIdentity(app->CameraKeys()) || !std::isfinite(value) || value<0 || value>2){
                 if(MatchesGlobalDrag(GlobalSliderDrag::Kind::ProjectedShadow,*app,slider,history)){
-                    app->SetProjectedShadowAmbient(g_sliderDrag.origin);
+                    WriteShadowAmbient(*app,g_sliderDrag.originAmbient);
                     g_sliderDrag={};
                 }
                 RefreshShadowAmbientReadout(*app,true);
@@ -812,21 +833,31 @@ bool TryCommitBoundProjectedShadowSlider(MMDApp* app,HWND dialog,UINT scrollCode
             }
             if(!MatchesGlobalDrag(GlobalSliderDrag::Kind::ProjectedShadow,*app,slider,history)){
                 const auto before=ShadowAmbientValues(*app);
-                g_sliderDrag={GlobalSliderDrag::Kind::ProjectedShadow,app,slider,history,app->SceneGeneration(),app->CurrentFrame(),0,int(std::lround(double(before[0])*100.0)),before[0]};
+                g_sliderDrag={GlobalSliderDrag::Kind::ProjectedShadow,app,slider,history,app->SceneGeneration(),app->CurrentFrame(),0,int(std::lround(double(before[0])*100.0)),before[0],before};
             }
             app->SetProjectedShadowAmbient(value);
             RefreshShadowAmbientReadout(*app,true,int(position));
             updates::RequestViewport(app,false);
             return MMS_OK;
         }
-        float commitValue=value;
+        if(ConsumeTrailingEndTrack(scrollCode,*app,slider,int(position))){
+            RefreshShadowAmbientReadout(*app,true,int(position));
+            return MMS_OK;
+        }
+        bool returnedToOrigin=false;
         if(MatchesGlobalDrag(GlobalSliderDrag::Kind::ProjectedShadow,*app,slider,history)){
-            if(int(position)==g_sliderDrag.originTick)commitValue=g_sliderDrag.origin;
-            app->SetProjectedShadowAmbient(g_sliderDrag.origin);
+            returnedToOrigin=(int(position)==g_sliderDrag.originTick);
+            WriteShadowAmbient(*app,g_sliderDrag.originAmbient);
             g_sliderDrag={};
+            if(scrollCode==TB_THUMBPOSITION)g_lastSliderRelease={slider,app->SceneGeneration(),app->CurrentFrame(),int(position)};
+        }
+        if(returnedToOrigin){
+            RefreshShadowAmbientReadout(*app,true,int(position));
+            updates::RequestViewport(app,false);
+            return MMS_OK;
         }
         bool changed=false;
-        const auto result=ApplyBoundProjectedShadowAmbient(*app,commitValue,changed,dialog);
+        const auto result=ApplyBoundProjectedShadowAmbient(*app,value,changed,dialog);
         // Preserve the exact live thumb tick, including float round-trip boundaries.
         RefreshShadowAmbientReadout(*app,true,result==MMS_OK?int(position):-1);return MMS_OK;
     });return true;
@@ -914,6 +945,7 @@ bool TryCommitBoundCameraFovSlider(MMDApp* app, HWND slider, UINT scrollCode) no
         // clamping, exactly as the unbound WM_HSCROLL route does.
         const float fov = static_cast<float>(static_cast<int>(SendMessageW(slider, TBM_GETPOS, 0, 0)));
         if (scrollCode == TB_THUMBTRACK) {
+            g_lastSliderRelease = {};
             if (history->CheckNativeEdit() != MMS_OK || !Ready(*app, nullptr, slider) ||
                 !mdl::KeyPoolIdentity(app->CameraKeys()) || !std::isfinite(fov) || !std::isfinite(app->CameraFov())) {
                 if (MatchesGlobalDrag(GlobalSliderDrag::Kind::Fov, *app, slider, history)) {
@@ -926,7 +958,7 @@ bool TryCommitBoundCameraFovSlider(MMDApp* app, HWND slider, UINT scrollCode) no
             }
             if (!MatchesGlobalDrag(GlobalSliderDrag::Kind::Fov, *app, slider, history)) {
                 g_sliderDrag = {GlobalSliderDrag::Kind::Fov, app, slider, history, app->SceneGeneration(), app->CurrentFrame(), 0,
-                    static_cast<int>(std::lround(std::clamp(app->CameraFov(), 1.f, 125.f))), app->CameraFov()};
+                    static_cast<int>(std::lround(std::clamp(app->CameraFov(), 1.f, 125.f))), app->CameraFov(), {}};
             }
             app->CameraFov() = fov;
             app->cameraProjectionRefreshPending = true;
@@ -934,12 +966,14 @@ bool TryCommitBoundCameraFovSlider(MMDApp* app, HWND slider, UINT scrollCode) no
             updates::RequestViewport(app, false);
             return MMS_OK;
         }
+        if (ConsumeTrailingEndTrack(scrollCode, *app, slider, static_cast<int>(fov))) return MMS_OK;
         float commitFov = fov;
         if (MatchesGlobalDrag(GlobalSliderDrag::Kind::Fov, *app, slider, history)) {
             if (static_cast<int>(fov) == g_sliderDrag.originTick) commitFov = g_sliderDrag.origin;
             app->CameraFov() = g_sliderDrag.origin;
             app->cameraProjectionRefreshPending = true;
             g_sliderDrag = {};
+            if (scrollCode == TB_THUMBPOSITION) g_lastSliderRelease = {slider, app->SceneGeneration(), app->CurrentFrame(), static_cast<int>(fov)};
         }
         bool changed = false;
         const auto result = ApplyBoundCameraProjectionField(*app, commitFov, app->CameraPerspective(), false, changed, slider);
@@ -1002,6 +1036,7 @@ bool TryCommitBoundShadowSlider(MMDApp* app, HWND slider, UINT scrollCode) noexc
         const auto position = static_cast<int>(SendMessageW(slider, TBM_GETPOS, 0, 0));
         const float distance = static_cast<float>((10000.0 - std::clamp(position, 0, 9999)) / 100000.0);
         if (scrollCode == TB_THUMBTRACK) {
+            g_lastSliderRelease = {};
             if (history->CheckNativeEdit() != MMS_OK || !Ready(*app, nullptr, slider) ||
                 !mdl::KeyPoolIdentity(app->ShadowKeys()) || !std::isfinite(distance) || !std::isfinite(app->ShadowDistance())) {
                 if (MatchesGlobalDrag(GlobalSliderDrag::Kind::Shadow, *app, slider, history)) {
@@ -1013,18 +1048,20 @@ bool TryCommitBoundShadowSlider(MMDApp* app, HWND slider, UINT scrollCode) noexc
             }
             if (!MatchesGlobalDrag(GlobalSliderDrag::Kind::Shadow, *app, slider, history)) {
                 g_sliderDrag = {GlobalSliderDrag::Kind::Shadow, app, slider, history, app->SceneGeneration(), app->CurrentFrame(), 0,
-                    static_cast<int>(std::clamp(10000.0 - double(app->ShadowDistance()) * 100000.0, 0.0, 9999.0)), app->ShadowDistance()};
+                    static_cast<int>(std::clamp(10000.0 - double(app->ShadowDistance()) * 100000.0, 0.0, 9999.0)), app->ShadowDistance(), {}};
             }
             app->ShadowDistance() = distance;
             RefreshBoundGlobalReadout(*app);
             updates::RequestViewport(app, false);
             return MMS_OK;
         }
+        if (ConsumeTrailingEndTrack(scrollCode, *app, slider, position)) return MMS_OK;
         float commitDistance = distance;
         if (MatchesGlobalDrag(GlobalSliderDrag::Kind::Shadow, *app, slider, history)) {
             if (position == g_sliderDrag.originTick) commitDistance = g_sliderDrag.origin;
             app->ShadowDistance() = g_sliderDrag.origin;
             g_sliderDrag = {};
+            if (scrollCode == TB_THUMBPOSITION) g_lastSliderRelease = {slider, app->SceneGeneration(), app->CurrentFrame(), position};
         }
         bool changed = false;
         const auto result = ApplyBoundShadowField(*app, commitDistance, app->SelfShadowMode(), false, changed, slider);
@@ -1173,6 +1210,7 @@ bool TryCommitBoundLightSlider(MMDApp* app, HWND slider, UINT scrollCode) noexce
         const float value = field < 3 ? static_cast<float>(double(position) * 0.00390625) :
             static_cast<float>(double(position) / 100.0);
         if (scrollCode == TB_THUMBTRACK) {
+            g_lastSliderRelease = {};
             const auto current = LightPoseChange::Read(*app);
             bool finite = std::isfinite(value);
             for (float source : current) if (!std::isfinite(source)) finite = false;
@@ -1187,18 +1225,20 @@ bool TryCommitBoundLightSlider(MMDApp* app, HWND slider, UINT scrollCode) noexce
             }
             if (!MatchesGlobalDrag(GlobalSliderDrag::Kind::Light, *app, slider, history, field)) {
                 const int originTick = static_cast<int>(field < 3 ? double(current[field]) * 256.0 : double(current[field]) * 100.0);
-                g_sliderDrag = {GlobalSliderDrag::Kind::Light, app, slider, history, app->SceneGeneration(), app->CurrentFrame(), field, originTick, current[field]};
+                g_sliderDrag = {GlobalSliderDrag::Kind::Light, app, slider, history, app->SceneGeneration(), app->CurrentFrame(), field, originTick, current[field], {}};
             }
             WriteLightFieldRaw(*app, field, value);
             RefreshBoundLightReadout(*app);
             updates::RequestViewport(app, false);
             return MMS_OK;
         }
+        if (ConsumeTrailingEndTrack(scrollCode, *app, slider, static_cast<int>(position))) return MMS_OK;
         float commitValue = value;
         if (MatchesGlobalDrag(GlobalSliderDrag::Kind::Light, *app, slider, history, field)) {
             if (static_cast<int>(position) == g_sliderDrag.originTick) commitValue = g_sliderDrag.origin;
             WriteLightFieldRaw(*app, field, g_sliderDrag.origin);
             g_sliderDrag = {};
+            if (scrollCode == TB_THUMBPOSITION) g_lastSliderRelease = {slider, app->SceneGeneration(), app->CurrentFrame(), static_cast<int>(position)};
         }
         bool changed = false;
         const auto result = ApplyBoundLightFieldImpl(*app, field, commitValue, changed, slider);

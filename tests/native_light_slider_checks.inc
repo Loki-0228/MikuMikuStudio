@@ -142,13 +142,16 @@ void LightSliderDragCoalescingChecks(){
         "light drag release commits exactly one coalesced undo step");
     Check(f.history.History(false)==MMS_OK&&LightTextPose(*f.app)==before&&LightTextMirror(*f.app),
         "single undo restores pre-drag light value");
-    // Dragging away and returning to origin before release commits 0 steps and preserves redo.
+    // Dragging away and returning to origin before full THUMBPOSITION -> ENDTRACK release
+    // commits 0 steps, preserves exact unquantized origin float, and preserves redo.
     const float originX=f.app->LightDirection()[0];
     const int originTick=f.Canonical(3,originX);
     f.Scroll(3,-40,TB_THUMBTRACK);
     f.Scroll(3,originTick,TB_THUMBTRACK);
+    f.Scroll(3,originTick,TB_THUMBPOSITION);
     f.Scroll(3,originTick,TB_ENDTRACK);
-    Check(f.history.UndoCount()==0&&f.history.RedoCount()==1,"light drag back to start creates no undo and preserves redo");
+    Check(f.app->LightDirection()[0]==originX&&f.history.UndoCount()==0&&f.history.RedoCount()==1,
+        "light drag back to start across THUMBPOSITION->ENDTRACK preserves exact float and redo");
     // ExplicitOnly mode keeps live preview and release without recording undo.
     Check(f.history.SetMode(plugins::SharedHistory::RecordingMode::ExplicitOnly)==MMS_OK,"switch light slider to ExplicitOnly");
     f.Scroll(1,200,TB_THUMBTRACK);
