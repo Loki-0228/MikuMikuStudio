@@ -272,6 +272,21 @@ bool Disposition(HANDLE file, bool requireSingleLink) noexcept {
     if(!GetFileInformationByHandleEx(file,FileStandardInfo,&last,sizeof last)||
        !GetFileInformationByHandle(file,&after))return false;
     if(!SameBasic(before,after)||!SameStandard(first,last)){SetLastError(ERROR_INVALID_DATA);return false;}
+    // Prefer POSIX delete semantics on Windows 10+ NTFS so the directory entry
+    // is unlinked immediately on close even if a background filter driver
+    // briefly holds a handle, avoiding lingering STATUS_DELETE_PENDING ghosts.
+    constexpr auto kFileDispositionInfoEx = static_cast<FILE_INFO_BY_HANDLE_CLASS>(21);
+    constexpr DWORD kDispositionDelete = 0x00000001u;
+    constexpr DWORD kDispositionPosixSemantics = 0x00000002u;
+    DWORD exFlags = kDispositionDelete | kDispositionPosixSemantics;
+    if (SetFileInformationByHandle(file, kFileDispositionInfoEx, &exFlags, sizeof exFlags) != FALSE)
+        return true;
+    const DWORD exError = GetLastError();
+    if (exError != ERROR_INVALID_PARAMETER && exError != ERROR_NOT_SUPPORTED &&
+        exError != ERROR_INVALID_FUNCTION) {
+        SetLastError(exError);
+        return false;
+    }
     FILE_DISPOSITION_INFO info{};info.DeleteFile=TRUE;
     return SetFileInformationByHandle(file,FileDispositionInfo,&info,sizeof info)!=FALSE;
 }

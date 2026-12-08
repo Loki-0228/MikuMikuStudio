@@ -5488,15 +5488,6 @@ void MoveFocusByTab(Editor &editor, HWND current, bool backwards) {
     }
 }
 
-std::mutex g_subclassMutex;
-std::map<HWND, WNDPROC> g_subclassed;
-
-WNDPROC PreviousSubclassProc(HWND hwnd) {
-    std::lock_guard<std::mutex> guard(g_subclassMutex);
-    const auto found = g_subclassed.find(hwnd);
-    return found == g_subclassed.end() ? nullptr : found->second;
-}
-
 Editor *EditorForChild(HWND hwnd) {
     HWND parent = GetParent(hwnd);
     return parent ? reinterpret_cast<Editor *>(GetWindowLongPtrW(parent, GWLP_USERDATA)) : nullptr;
@@ -5646,16 +5637,19 @@ void ToggleCollection(Editor&editor,HTREEITEM item){
 void ToggleChannelVisible(Editor &editor, int item) {
     SourceState &state = CurrentState(editor);
     if (item < 0 || static_cast<std::size_t>(item) >= state.channels.size()) return;
-    Channel &channel = state.channels[static_cast<std::size_t>(item)];
+    const auto index = static_cast<std::size_t>(item);
     // A curve without keys has nothing to draw, so showing it would promise a
     // picture that never appears.  Only a source with the comparison display is
     // held to this: for a plain source the tick is the bake scope.
     if (ComparisonSupported(editor) && state.compareMode != kCompareOff &&
-        !curve_comparison::IsRegistered(channel.track) && !channel.selected) {
+        !curve_comparison::IsRegistered(state.channels[index].track) && !state.channels[index].selected) {
         SetStatus(editor, T(editor.session->language, StrCompareEmptyCurve), true);
         return;
     }
     if (!EnterFreeForManualDisplay(editor)) return;
+    SourceState &currentState = CurrentState(editor);
+    if (index >= currentState.channels.size()) return;
+    Channel &channel = currentState.channels[index];
     channel.selected = !channel.selected;
     // Re-syncing the ticks can move the caret of a list box that does not hold
     // the focus, so it is saved and put back: showing or hiding a curve must
@@ -5709,14 +5703,16 @@ bool ChannelListKey(Editor &editor, HWND tree, WPARAM key) {
     }
     return false;
 }
-LRESULT CALLBACK ChannelListSubclassProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
+constexpr UINT_PTR kTabSubclassId = 0x54414253;
+
+LRESULT CALLBACK ChannelListSubclassProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam,
+                                         UINT_PTR subclassId, DWORD_PTR) {
     EditorLease lease(EditorForChild(hwnd));
     try {
     if(auto* busy=EditorForChild(hwnd))
         if((busy->externalOperationActive||busy->externalCallbackActive)&&
             (message==WM_KEYDOWN||message==WM_SYSKEYDOWN||message==WM_LBUTTONDOWN||
              message==WM_LBUTTONUP||message==WM_LBUTTONDBLCLK))return 0;
-    WNDPROC previous=PreviousSubclassProc(hwnd);
     LRESULT shared=0;
     if(HandleChildMessage(hwnd,message,wparam,lparam,shared))return shared;
     Editor*editor=EditorForChild(hwnd);
@@ -5738,41 +5734,35 @@ LRESULT CALLBACK ChannelListSubclassProc(HWND hwnd, UINT message, WPARAM wparam,
         }
         if(message==WM_KEYDOWN&&ChannelListKey(*editor,hwnd,wparam))return 0;
     }
-    if(message==WM_NCDESTROY){std::lock_guard<std::mutex>guard(g_subclassMutex);g_subclassed.erase(hwnd);}
     if(message==WM_DESTROY){
         HIMAGELIST states=TreeView_GetImageList(hwnd,TVSIL_STATE);
         TreeView_SetImageList(hwnd,nullptr,TVSIL_STATE);
         if(states)ImageList_Destroy(states);
     }
-    return previous?CallWindowProcW(previous,hwnd,message,wparam,lparam):DefWindowProcW(hwnd,message,wparam,lparam);
+    if(message==WM_NCDESTROY)RemoveWindowSubclass(hwnd,ChannelListSubclassProc,subclassId);
+    return DefSubclassProc(hwnd,message,wparam,lparam);
     }catch(const RetiredContinuation&){return 0;}
     catch(...){return 0;}
 }
 
-LRESULT CALLBACK TabSubclassProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
+LRESULT CALLBACK TabSubclassProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam,
+                                 UINT_PTR subclassId, DWORD_PTR) {
     EditorLease lease(EditorForChild(hwnd));
     try {
-    WNDPROC previous = PreviousSubclassProc(hwnd);
     LRESULT shared = 0;
     if (HandleChildMessage(hwnd, message, wparam, lparam, shared)) return shared;
-    if (message == WM_NCDESTROY) {
-        std::lock_guard<std::mutex> guard(g_subclassMutex);
-        g_subclassed.erase(hwnd);
-    }
-    if (!previous) return DefWindowProcW(hwnd, message, wparam, lparam);
-    return CallWindowProcW(previous, hwnd, message, wparam, lparam);
+    if (message == WM_NCDESTROY) RemoveWindowSubclass(hwnd, TabSubclassProc, subclassId);
+    return DefSubclassProc(hwnd, message, wparam, lparam);
     }catch(const RetiredContinuation&){return 0;}
     catch(...){return 0;}
 }
 
-void SubclassControl(Editor &editor, int id, WNDPROC procedure) {
+void SubclassControl(Editor &editor, int id, SUBCLASSPROC procedure) {
     HWND control = GetDlgItem(editor.window, id);
     if (!control) return;
-    std::lock_guard<std::mutex> guard(g_subclassMutex);
-    if (g_subclassed.count(control)) return;
-    WNDPROC previous = reinterpret_cast<WNDPROC>(
-        SetWindowLongPtrW(control, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(procedure)));
-    if (previous) g_subclassed[control] = previous;
+    DWORD_PTR existing = 0;
+    if (GetWindowSubclass(control, procedure, kTabSubclassId, &existing)) return;
+    SetWindowSubclass(control, procedure, kTabSubclassId, 0);
 }
 
 void InstallTabNavigation(Editor &editor) {

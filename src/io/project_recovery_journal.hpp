@@ -3,6 +3,7 @@
 #include <filesystem>
 #include <system_error>
 #ifdef _WIN32
+#include <windows.h>
 #include <winerror.h>
 #endif
 
@@ -29,8 +30,17 @@ inline bool JournalAbsent(const std::filesystem::path& journal, std::error_code&
             auto parentStatus = std::filesystem::symlink_status(parent, error);
             if (parentStatus.type() == std::filesystem::file_type::not_found &&
                 error == std::errc::no_such_file_or_directory && parent.has_relative_path()) continue;
-            if (!error && !std::filesystem::is_directory(parentStatus))
-                parentStatus = std::filesystem::status(parent, error);
+            if (!error) {
+                const DWORD attributes = GetFileAttributesW(parent.c_str());
+                if (attributes == INVALID_FILE_ATTRIBUTES) {
+                    error = std::error_code(static_cast<int>(GetLastError()), std::system_category());
+                    return false;
+                }
+                if (attributes & FILE_ATTRIBUTE_REPARSE_POINT) {
+                    error = std::make_error_code(std::errc::permission_denied);
+                    return false;
+                }
+            }
             if (error) return false;
             if (!std::filesystem::is_directory(parentStatus)) {
                 error = std::make_error_code(std::errc::not_a_directory);

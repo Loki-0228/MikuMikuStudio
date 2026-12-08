@@ -328,5 +328,79 @@ static void StorageChecks(const fs::path& root){
     CHECK(ReadFile(target)=="external replacement" && ReadFile(PluginSidecar(target),96*1024*1024)==sideBefore);
     VersionStorageChecks(root);
     frozen_storage_checks::Run(root);
+
+    // P0 #1 (SAVE-01): Parent directory junction rejection & rollforward recovery re-interruption.
+    {
+        const auto realDir = root / L"junction-real";
+        const auto juncDir = root / L"junction-link";
+        fs::create_directories(realDir);
+        const auto realTarget = realDir / L"scene.pmm";
+        const auto realStage = realDir / L"scene.tmp";
+        Write(realStage, "junction original PMM");
+        PluginProject jp;
+        jp.records["test.junction"] = {1, {'o','r','i','g'}};
+        PublishProjectPair(realTarget, realStage, jp, true);
+        const auto origHash = FileHash(realTarget);
+        const std::wstring cmd = L"cmd /c mklink /J \"" + juncDir.wstring() + L"\" \"" + realDir.wstring() + L"\" >nul 2>&1";
+        if (_wsystem(cmd.c_str()) == 0) {
+            struct JunctionGuard {
+                fs::path path;
+                ~JunctionGuard() { RemoveDirectoryW(path.c_str()); }
+            } guard{juncDir};
+            const auto juncTarget = juncDir / L"scene.pmm";
+            const auto juncStage = juncDir / L"scene-next.tmp";
+            Write(realDir / L"scene-next.tmp", "junction update PMM");
+            CHECK(Throws([&]{ PublishProjectPair(juncTarget, juncStage, jp, false); }));
+            CHECK(FileHash(realTarget) == origHash);
+            // Create an interrupted journal in realDir and verify recovery through the junction is refused.
+            Write(realStage, "junction interrupted PMM");
+            CHECK(Throws([&]{ PublishProjectPair(realTarget, realStage, jp, false, [&](unsigned n){
+                if (n == 2) throw std::runtime_error("interrupt before publish");
+            }); }));
+            const auto realJournal = realTarget.native() + L".mms-save.json";
+            CHECK(fs::exists(realJournal));
+            const auto interruptedHash = FileHash(realTarget);
+            CHECK(Throws([&]{ RecoverProjectPair(juncTarget); }));
+            CHECK(fs::exists(realJournal) && FileHash(realTarget) == interruptedHash);
+            // Recovery through the canonical non-junction path succeeds cleanly.
+            RecoverProjectPair(realTarget);
+            CHECK(!fs::exists(realJournal));
+        }
+    }
+    {
+        // Rollforward recovery re-interruption: fail once during rollforward cleanup, then retry idempotently.
+        const auto rfDir = root / L"rollforward-reinterrupt";
+        fs::create_directories(rfDir);
+        const auto rfTarget = rfDir / L"rf.pmm";
+        const auto rfStage = rfDir / L"rf.tmp";
+        PluginProject rfp;
+        rfp.records["test.rf"] = {1, {'v','1'}};
+        Write(rfStage, "rf gen 1");
+        PublishProjectPair(rfTarget, rfStage, rfp, true);
+        rfp.records["test.rf"] = {1, {'v','2'}};
+        Write(rfStage, "rf gen 2");
+        PublishProjectPair(rfTarget, rfStage, rfp, false, {}, true);
+        rfp.records["test.rf"] = {1, {'v','3'}};
+        Write(rfStage, "rf gen 3");
+        // Fail after forward decision, archive shift, and newMain->main move (cutpoint 2) so recovery must roll forward.
+        CHECK(Throws([&]{ PublishProjectPair(rfTarget, rfStage, rfp, false, [&](unsigned n){
+            if (n == 2) throw std::runtime_error("hard crash during forward publish");
+        }, true); }));
+        const auto rfJournal = rfTarget.native() + L".mms-save.json";
+        CHECK(fs::exists(rfJournal));
+        // Hold a non-DELETE-sharing handle on the journal so the first rollforward recovery fails at final cleanup.
+        HANDLE pinJournal = CreateFileW(rfJournal.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        CHECK(pinJournal != INVALID_HANDLE_VALUE);
+        CHECK(Throws([&]{ RecoverProjectPair(rfTarget); }));
+        CHECK(fs::exists(rfJournal));
+        CHECK(CloseHandle(pinJournal) != FALSE);
+        // Second recovery completes idempotently without double-rotating retained versions.
+        RecoverProjectPair(rfTarget);
+        CHECK(!fs::exists(rfJournal));
+        CHECK(ReadFile(rfTarget) == "rf gen 3");
+        CHECK(ReadFile(rfTarget.native() + L"1") == "rf gen 2");
+        CHECK(ReadFile(rfTarget.native() + L"11") == "rf gen 1");
+    }
+
     std::cout<<"storage and paired-save recovery PASS\n";
 }

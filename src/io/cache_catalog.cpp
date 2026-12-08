@@ -411,7 +411,15 @@ Result ReadOperation(const files::Directory& operations, PendingOperation& out) 
     return Result::Ok;
 }
 Result RemoveOperationFile(const files::Directory& directory, const files::BlobInfo& file) {
-    const auto removed = directory.Remove(file);
+    // A background scanner/filter driver may briefly hold the just-written
+    // operation blob after commit.Complete; retry transient Busy with a
+    // short bounded backoff while keeping persistent locks Indeterminate.
+    files::Result removed = files::Result::Busy;
+    for (unsigned attempt = 0; attempt < 5; ++attempt) {
+        removed = directory.Remove(file);
+        if (removed != files::Result::Busy) break;
+        if (attempt + 1 < 5) Sleep(5u * (attempt + 1));
+    }
     if (removed != files::Result::DeletePending && removed != files::Result::Missing) return StoredError(removed);
     files::ReadLease remains;
     const auto absent = directory.Inspect(file.name, file.spec.owner, file.payloadBytes, remains);

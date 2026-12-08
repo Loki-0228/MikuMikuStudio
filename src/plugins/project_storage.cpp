@@ -64,8 +64,28 @@ struct FileFailure : std::runtime_error {
 };
 void Check(bool ok, const char* action) { if(!ok)throw FileFailure(action,GetLastError()); }
 struct Lock {
+    Handle parent;
     Handle file;
-    explicit Lock(const fs::path& p) { file.value=CreateFileW((p.native()+L".mms-save.lock").c_str(),GENERIC_READ|GENERIC_WRITE,0,nullptr,OPEN_ALWAYS,FILE_ATTRIBUTE_NORMAL|FILE_FLAG_DELETE_ON_CLOSE,nullptr);Check(file.value!=INVALID_HANDLE_VALUE,"project lock"); }
+    explicit Lock(const fs::path& p) {
+        const auto parentPath = p.has_parent_path() ? p.parent_path() : fs::path(L".");
+        parent.value = CreateFileW(parentPath.c_str(), FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES,
+            FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+        Check(parent.value != INVALID_HANDLE_VALUE, "project parent directory");
+        BY_HANDLE_FILE_INFORMATION parentInfo{};
+        Check(GetFileInformationByHandle(parent.value, &parentInfo) != FALSE, "inspect project parent directory");
+        if (!(parentInfo.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ||
+            (parentInfo.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT))
+            throw FileFailure("project parent directory", ERROR_ACCESS_DENIED);
+
+        file.value=CreateFileW((p.native()+L".mms-save.lock").c_str(),GENERIC_READ|GENERIC_WRITE,0,nullptr,OPEN_ALWAYS,
+            FILE_ATTRIBUTE_NORMAL|FILE_FLAG_DELETE_ON_CLOSE|FILE_FLAG_OPEN_REPARSE_POINT,nullptr);
+        Check(file.value!=INVALID_HANDLE_VALUE,"project lock");
+        BY_HANDLE_FILE_INFORMATION lockInfo{};
+        Check(GetFileInformationByHandle(file.value,&lockInfo)!=FALSE,"inspect project lock");
+        if(lockInfo.dwFileAttributes&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT))
+            throw FileFailure("project lock",ERROR_ACCESS_DENIED);
+    }
 };
 using StageIdentity = std::optional<BY_HANDLE_FILE_INFORMATION>;
 
@@ -76,11 +96,13 @@ bool SameFile(const BY_HANDLE_FILE_INFORMATION& a,const BY_HANDLE_FILE_INFORMATI
 
 void OpenStage(Handle& file,const fs::path& path,StageIdentity& identity,bool guarded=false) {
     const DWORD access=guarded ? GENERIC_READ|GENERIC_WRITE|DELETE : GENERIC_WRITE|FILE_READ_ATTRIBUTES;
-    const DWORD flags=FILE_ATTRIBUTE_NORMAL|(guarded ? FILE_FLAG_DELETE_ON_CLOSE|FILE_FLAG_BACKUP_SEMANTICS : 0);
+    const DWORD flags=FILE_ATTRIBUTE_NORMAL|FILE_FLAG_OPEN_REPARSE_POINT|(guarded ? FILE_FLAG_DELETE_ON_CLOSE|FILE_FLAG_BACKUP_SEMANTICS : 0);
     file.value=CreateFileW(path.c_str(),access,0,nullptr,CREATE_NEW,flags,nullptr);
     Check(file.value!=INVALID_HANDLE_VALUE,"create staged file");
     BY_HANDLE_FILE_INFORMATION info{};
     Check(GetFileInformationByHandle(file.value,&info)!=FALSE,"inspect created stage");
+    if(info.dwFileAttributes&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT))
+        throw FileFailure("inspect created stage",ERROR_ACCESS_DENIED);
     identity=info;
 }
 
@@ -120,6 +142,16 @@ DWORD CALLBACK CaptureCopyDestination(LARGE_INTEGER,LARGE_INTEGER,LARGE_INTEGER,
 }
 
 void CopyDurable(const fs::path& from,const fs::path& to,StageIdentity& identity) {
+    {
+        Handle source;
+        source.value=CreateFileW(from.c_str(),FILE_READ_ATTRIBUTES,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,
+            nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT|FILE_FLAG_BACKUP_SEMANTICS,nullptr);
+        Check(source.value!=INVALID_HANDLE_VALUE,"inspect copy source");
+        BY_HANDLE_FILE_INFORMATION info{};
+        Check(GetFileInformationByHandle(source.value,&info)!=FALSE,"inspect copy source");
+        if(info.dwFileAttributes&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT))
+            throw FileFailure("inspect copy source",ERROR_ACCESS_DENIED);
+    }
     // The destination handle exists from the first stream callback. Keep a
     // duplicate to flush the same file after CopyFileEx has applied metadata.
     CopyDestination copy{identity};
@@ -1058,8 +1090,15 @@ void PublishOriginal(const fs::path& temporary,const fs::path& target) {
 }
 std::string StorageId(){std::array<unsigned char,16> bytes{};if(BCryptGenRandom(nullptr,bytes.data(),ULONG(bytes.size()),BCRYPT_USE_SYSTEM_PREFERRED_RNG)<0)throw std::runtime_error("storage ID");return HexBytes(bytes.data(),bytes.size());}
 std::string FileHash(const fs::path& path){
-    std::ifstream f(path,std::ios::binary);if(!f)throw std::runtime_error("hash file open");Digest digest;std::array<char,65536> bytes{};
-    while(f){f.read(bytes.data(),bytes.size());digest.Add(bytes.data(),size_t(f.gcount()));}if(!f.eof())throw std::runtime_error("hash file read");auto result=digest.Finish();return HexBytes(result.data(),result.size());
+    Handle file;
+    file.value=CreateFileW(path.c_str(),GENERIC_READ|FILE_READ_ATTRIBUTES,FILE_SHARE_READ,nullptr,OPEN_EXISTING,
+        FILE_FLAG_OPEN_REPARSE_POINT|FILE_FLAG_BACKUP_SEMANTICS|FILE_FLAG_SEQUENTIAL_SCAN,nullptr);
+    Check(file.value!=INVALID_HANDLE_VALUE,"hash file open");
+    BY_HANDLE_FILE_INFORMATION info{};
+    Check(GetFileInformationByHandle(file.value,&info)!=FALSE,"inspect hash file");
+    if(info.dwFileAttributes&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT))
+        throw FileFailure("inspect hash file",ERROR_ACCESS_DENIED);
+    return HashOpenFile(file.value);
 }
 fs::path PluginSidecar(const fs::path& target){return target.native()+pmm_paths::PluginSidecarSuffix;}
 std::string EncodeProject(const PluginProject& p){

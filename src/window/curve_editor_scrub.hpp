@@ -1,13 +1,32 @@
 // Numeric-field interaction. Only changes the edit text; the
 // existing Apply command remains the data/undo transaction boundary.
+#include "curve_editor_control_lifetime.hpp"
 namespace curve_editor_scrub {
 constexpr UINT TestBegin=WM_APP+510,TestSample=WM_APP+511,TestEnd=WM_APP+512;
-struct State {
+constexpr UINT_PTR kSubclass=0x53435242;
+struct State : curve_editor_control_lifetime::State {
+    HWND window=nullptr;
     bool pending=false,dragging=false,testing=false,finishing=false;
     int cursorHides=0,wraps=0;
     double value=0,low=-1e300,high=1e300;
     POINT origin{},last{};
     std::wstring original;
+};
+inline LRESULT CALLBACK Proc(HWND,UINT,WPARAM,LPARAM,UINT_PTR,DWORD_PTR);
+inline bool Current(HWND window,const State& state) noexcept {
+    return !state.retired&&state.window==window&&
+        curve_editor_control_lifetime::Exact(window,Proc,kSubclass,&state);
+}
+inline void Retire(State& state) noexcept {
+    if(state.retired)return;
+    state.retired=true;
+    if(curve_editor_control_lifetime::Exact(state.window,Proc,kSubclass,&state))
+        RemoveWindowSubclass(state.window,Proc,kSubclass);
+}
+struct Scope {
+    State& state;curve_editor_control_lifetime::Pin<State> pin;
+    explicit Scope(State& value) noexcept:state(value),pin(value){}
+    ~Scope(){if(!state.retired&&!Current(state.window,state))Retire(state);}
 };
 inline bool Weight(HWND h){int id=GetDlgCtrlID(h);return id==1053||id==1055;}
 inline double Rate(HWND h,WPARAM modifiers){
@@ -70,8 +89,9 @@ inline void Sample(HWND h,State& s,POINT point,RECT bounds,WPARAM modifiers){
     }
 }
 inline LRESULT CALLBACK Proc(HWND h,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR id,DWORD_PTR data){
-    State& s=*reinterpret_cast<State*>(data);
-    if(msg==WM_NCDESTROY){Finish(h,s,true);RemoveWindowSubclass(h,Proc,id);delete &s;return DefSubclassProc(h,msg,wp,lp);}
+    State& s=*reinterpret_cast<State*>(data);Scope scope(s);
+    if(msg==WM_NCDESTROY){Finish(h,s,true);Retire(s);return DefSubclassProc(h,msg,wp,lp);}
+    if(!Current(h,s))return 0;
     if(msg==TestBegin)return Begin(h,s,true);
     if(msg==TestSample){Sample(h,s,POINT{GET_X_LPARAM(lp),GET_Y_LPARAM(lp)},RECT{0,0,200,200},wp);return s.wraps;}
     if(msg==TestEnd){int wraps=s.wraps;Finish(h,s,wp!=0);return wraps;}
@@ -79,24 +99,32 @@ inline LRESULT CALLBACK Proc(HWND h,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR id,DWO
         RECT r{};GetClientRect(h,&r);
         if(GetFocus()!=h||GET_X_LPARAM(lp)>=r.right-22){if(Begin(h,s,false))return 0;}
     }
-    if(msg==WM_LBUTTONDBLCLK){Finish(h,s,true);SetFocus(h);SendMessageW(h,EM_SETSEL,0,-1);return 0;}
+    if(msg==WM_LBUTTONDBLCLK){Finish(h,s,true);if(!Current(h,s))return 0;SetFocus(h);if(!Current(h,s))return 0;SendMessageW(h,EM_SETSEL,0,-1);return 0;}
     if(msg==WM_MOUSEMOVE&&s.pending){
         POINT point{};GetCursorPos(&point);
         MONITORINFO info{sizeof(info)};GetMonitorInfoW(MonitorFromPoint(point,MONITOR_DEFAULTTONEAREST),&info);
         Sample(h,s,point,info.rcMonitor,wp);return 0;
     }
-    if(msg==WM_LBUTTONUP&&s.pending){bool moved=s.dragging;Finish(h,s,false);if(!moved)SendMessageW(h,EM_SETSEL,0,-1);return 0;}
+    if(msg==WM_LBUTTONUP&&s.pending){bool moved=s.dragging;Finish(h,s,false);if(!moved&&Current(h,s))SendMessageW(h,EM_SETSEL,0,-1);return 0;}
     if(msg==WM_KEYDOWN&&wp==VK_ESCAPE&&s.pending){Finish(h,s,true);return 0;}
     if((msg==WM_CANCELMODE||msg==WM_CAPTURECHANGED||msg==WM_KILLFOCUS)&&s.pending&&!s.finishing)Finish(h,s,true);
+    if(!Current(h,s))return 0;
     if(msg==WM_SETCURSOR){POINT p{};GetCursorPos(&p);ScreenToClient(h,&p);RECT r{};GetClientRect(h,&r);if(p.x>=r.right-22){SetCursor(LoadCursorW(nullptr,reinterpret_cast<LPCWSTR>(IDC_SIZENS)));return TRUE;}}
     LRESULT result=DefSubclassProc(h,msg,wp,lp);
+    if(!Current(h,s))return result;
     if(msg==WM_PAINT){HDC dc=GetDC(h);PaintGrip(h,dc);ReleaseDC(h,dc);}
     if(msg==WM_PRINTCLIENT)PaintGrip(h,reinterpret_cast<HDC>(wp));
     return result;
 }
 inline void Apply(HWND root){
     for(int id:{1049,1051,1053,1055}){
-        HWND h=GetDlgItem(root,id);SetWindowSubclass(h,Proc,0x53435242,reinterpret_cast<DWORD_PTR>(new State));
+        HWND h=GetDlgItem(root,id);if(!h)continue;
+        DWORD_PTR existing=0;if(GetWindowSubclass(h,Proc,kSubclass,&existing))continue;
+        auto* state=new State;state->window=h;
+        curve_editor_control_lifetime::Pin<State> construction(*state);
+        if(!SetWindowSubclass(h,Proc,kSubclass,reinterpret_cast<DWORD_PTR>(state))||!Current(h,*state)){
+            Retire(*state);continue;
+        }
         SendMessageW(h,EM_SETMARGINS,EC_LEFTMARGIN|EC_RIGHTMARGIN,MAKELPARAM(5,26));
     }
 }
