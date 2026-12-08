@@ -209,6 +209,14 @@ float4 ps(Varyings input) : SV_Target { return float4(input.color, 1); }
 struct Native {
     gpu::Skinning skin;
     bool anisoPointMipSupported = false;
+    uint32_t raytracingTier = 0;
+    uint64_t textureCacheRevision = 1;
+    struct FrameDataContext {
+        Native* owner = nullptr;
+        MMDApp* app = nullptr;
+        unsigned slot = 0;
+    };
+    std::array<FrameDataContext, 3> frameDataContexts{};
     HWND presentationWindow=nullptr;
     HWND window=nullptr;
     RECT windowFrame{}, windowScene{};
@@ -301,6 +309,7 @@ struct Native {
         std::vector<ComPtr<IUnknown>> retained;
         UINT64 done=0;bool indicesReady=false;
         std::uint64_t uploadedModelIndexRevision = 0;
+        std::uint64_t syncedIndexRevision = 0;
         std::vector<ComPtr<ID3D12Resource>> uploads;
         std::vector<ComPtr<ID3D12PipelineState>> materialPipelines;
         std::vector<ScriptInputs> scriptInputs;
@@ -1192,6 +1201,7 @@ struct Native {
             D3D12_FEATURE_D3D12_OPTIONS19, &options19, sizeof(options19))) && options19.AnisoFilterWithPointMipSupported;
         D3D12_FEATURE_DATA_D3D12_OPTIONS5 features{};
         const HRESULT options = Device()->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS5, &features, sizeof(features));
+        raytracingTier = SUCCEEDED(options) ? static_cast<uint32_t>(features.RaytracingTier) : 0u;
         runtime_log::Trace("DX12 viewport generation=%llu adapter=%ls raytracingTier=%u optionsHr=0x%08lX",
             static_cast<unsigned long long>(generation), skin.AdapterName(),
             static_cast<unsigned>(features.RaytracingTier), options);
@@ -1935,7 +1945,7 @@ struct Native {
             else packed.vertices.clear();
         }
         packed.parameters.geometryRevision=geometryRevision;
-        if(inputs.identity!=modelIdentity){WaitAll();aaSamples=0;textures.clear();viewportMaterialNames.clear();modelIdentity=std::move(inputs.identity);}
+        if(inputs.identity!=modelIdentity){WaitAll();aaSamples=0;textures.clear();++textureCacheRevision;viewportMaterialNames.clear();modelIdentity=std::move(inputs.identity);}
         unsigned vertexBase=0;
         const bool drawOutlines = (app->PlaybackActive() || app->UsesViewportTool()) &&
                                   !app->WireframeRenderingEnabled();
@@ -3332,6 +3342,124 @@ struct Native {
         return MMS_DX12_RASTER_GPU_DEPTH_CLEAR | MMS_DX12_RASTER_MULTISAMPLE_TARGETS | (useSrgbResolve ? MMS_DX12_RASTER_SRGB_RESOLVE : 0u);
     }
 
+    static MmsResult MMS_CALL QueryFrameData(void* context, const char* dataId,
+                                             void* outStruct, uint32_t outSize) noexcept {
+        if (!context || !dataId || !*dataId) return MMS_E_ARGUMENT;
+        const auto& ctx = *static_cast<const FrameDataContext*>(context);
+        if (!ctx.owner || !ctx.app || ctx.slot >= ctx.owner->frames.size()) return MMS_E_ARGUMENT;
+        const bool probe = (outStruct == nullptr && outSize == 0);
+        if ((outStruct == nullptr) != (outSize == 0)) return MMS_E_ARGUMENT;
+        auto& self = *ctx.owner;
+        const unsigned slot = ctx.slot;
+        const auto validateHeader = [&](uint32_t expectedSize) -> MmsResult {
+            if (outSize != expectedSize) return MMS_E_ARGUMENT;
+            const auto* header = static_cast<const MmsHeader*>(outStruct);
+            if (header->size != expectedSize || header->major != 1 || header->minor != 0)
+                return MMS_E_VERSION;
+            return MMS_OK;
+        };
+
+        if (std::strcmp(dataId, MMS_DX12_FRAME_DATA_TEMPORAL) == 0) {
+            if (probe) return MMS_OK;
+            if (const MmsResult vr = validateHeader(sizeof(MmsDx12FrameTemporalDataV1)); vr != MMS_OK) return vr;
+            auto& out = *static_cast<MmsDx12FrameTemporalDataV1*>(outStruct);
+            out = {};
+            out.h = {sizeof(out), 1, 0};
+            const auto& aa = self.aaFrames[slot];
+            const bool hasPrev = self.aaSamples > 0;
+            const unsigned prevSlot = hasPrev ? self.aaLastSlot : slot;
+            const auto& prevAa = self.aaFrames[prevSlot];
+            const auto& prevFrame = self.frames[prevSlot];
+            if (!hasPrev) out.flags |= MMS_DX12_FRAME_TEMPORAL_DISCONTINUITY;
+            if (self.aaEnabled && aa.motion) {
+                out.flags |= MMS_DX12_FRAME_TEMPORAL_MOTION_VECTORS;
+                out.motionVectors = aa.motion.Get();
+                out.motionFormat = aa.motion->GetDesc().Format;
+                out.motionState = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+            }
+            if (hasPrev && prevAa.resolved) {
+                out.flags |= MMS_DX12_FRAME_TEMPORAL_HISTORY_COLOR;
+                out.historyColor = prevAa.resolved.Get();
+                out.historyColorFormat = prevAa.resolved->GetDesc().Format;
+                out.historyColorState = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+            }
+            if (hasPrev && (prevFrame.resolvedDepth || prevFrame.depth)) {
+                ID3D12Resource* histDepth = prevFrame.resolvedDepth ? prevFrame.resolvedDepth.Get() : prevFrame.depth.Get();
+                out.flags |= MMS_DX12_FRAME_TEMPORAL_HISTORY_DEPTH;
+                out.historyDepth = histDepth;
+                out.historyDepthFormat = histDepth->GetDesc().Format;
+                out.historyDepthState = D3D12_RESOURCE_STATE_DEPTH_WRITE;
+            }
+            if (hasPrev && prevAa.vertices && prevAa.vertexCount > 0) {
+                out.flags |= MMS_DX12_FRAME_TEMPORAL_PREVIOUS_VERTICES;
+                out.previousVertices = prevAa.vertices.Get();
+                out.previousVertexCount = prevAa.vertexCount;
+                out.previousVertexStride = sizeof(gpu::Output);
+            }
+            if (hasPrev) {
+                out.flags |= MMS_DX12_FRAME_TEMPORAL_PREVIOUS_MATRICES;
+                std::memcpy(out.previousWorldViewProjection, &prevAa.camera, sizeof(out.previousWorldViewProjection));
+                std::memcpy(out.previousView, &prevAa.view, sizeof(out.previousView));
+            }
+            out.jitterOffset[0] = aa.jitter[0];
+            out.jitterOffset[1] = aa.jitter[1];
+            out.previousJitterOffset[0] = prevAa.jitter[0];
+            out.previousJitterOffset[1] = prevAa.jitter[1];
+            return MMS_OK;
+        }
+
+        if (std::strcmp(dataId, MMS_DX12_FRAME_DATA_SHADOW) == 0) {
+            if (probe) return MMS_OK;
+            if (const MmsResult vr = validateHeader(sizeof(MmsDx12FrameShadowDataV1)); vr != MMS_OK) return vr;
+            auto& out = *static_cast<MmsDx12FrameShadowDataV1*>(outStruct);
+            out = {};
+            out.h = {sizeof(out), 1, 0};
+            const auto& sf = self.shadowFrames[slot];
+            if (self.hasShadowGeometry && sf.depth && sf.size > 0) {
+                out.flags |= MMS_DX12_FRAME_SHADOW_SELF_MAP | MMS_DX12_FRAME_SHADOW_MATRIX;
+                out.selfShadowMap = sf.depth.Get();
+                out.shadowMapFormat = sf.depth->GetDesc().Format;
+                out.shadowMapState = shadowRead;
+                out.shadowWidth = sf.size;
+                out.shadowHeight = sf.size;
+                std::copy_n(self.frames[slot].fittedShadowMatrix.data(), 16, out.shadowViewProjection);
+            }
+            if (ctx.app->GroundShadowEnabled()) {
+                out.flags |= MMS_DX12_FRAME_SHADOW_GROUND;
+                const auto mat = ctx.app->ProjectedShadowMaterial();
+                out.groundShadowColor[0] = mat.Diffuse.r;
+                out.groundShadowColor[1] = mat.Diffuse.g;
+                out.groundShadowColor[2] = mat.Diffuse.b;
+                out.groundShadowColor[3] = mat.Diffuse.a;
+            }
+            return MMS_OK;
+        }
+
+        if (std::strcmp(dataId, MMS_DX12_FRAME_DATA_RAYTRACING) == 0) {
+            if (probe) return MMS_OK;
+            if (const MmsResult vr = validateHeader(sizeof(MmsDx12FrameRaytracingDataV1)); vr != MMS_OK) return vr;
+            auto& out = *static_cast<MmsDx12FrameRaytracingDataV1*>(outStruct);
+            out = {};
+            out.h = {sizeof(out), 1, 0};
+            out.raytracingTier = self.raytracingTier;
+            if (self.raytracingTier >= static_cast<uint32_t>(D3D12_RAYTRACING_TIER_1_1))
+                out.flags |= MMS_DX12_FRAME_RT_INLINE;
+            return MMS_OK;
+        }
+
+        if (std::strcmp(dataId, MMS_DX12_FRAME_DATA_TEXTURES) == 0) {
+            if (probe) return MMS_OK;
+            if (const MmsResult vr = validateHeader(sizeof(MmsDx12FrameTextureStateV1)); vr != MMS_OK) return vr;
+            auto& out = *static_cast<MmsDx12FrameTextureStateV1*>(outStruct);
+            out = {};
+            out.h = {sizeof(out), 1, 0};
+            out.textureCacheRevision = self.textureCacheRevision;
+            return MMS_OK;
+        }
+
+        return MMS_E_UNSUPPORTED;
+    }
+
     void DescribeViewportSnapshot(MmsDx12ViewportFrameV1& scene, MMDApp& app, Frame& frame, unsigned slot,
                                   const float world[16], const D3DMATRIX& view, const D3DMATRIX& projection,
                                   const D3DMATRIX& wvp, const MmsDx12VideoSampleInfoV1* sample) {
@@ -3350,6 +3478,9 @@ struct Native {
         scene.objects = viewportObjects.data();
         scene.objectCount = static_cast<uint32_t>(viewportObjects.size());
         scene.readObject = ReadViewportObject;
+        frameDataContexts[slot] = {this, &app, slot};
+        scene.frameDataContext = &frameDataContexts[slot];
+        scene.queryData = QueryFrameData;
         if (sample) {
             scene.isVideoExport = 1;
             scene.sceneRevision = sample->sceneRevision;
@@ -3464,11 +3595,23 @@ struct Native {
         const auto accessoryState = CaptureAccessoryState(*app);
         const bool outlines = std::any_of(draws.begin(), draws.end(), [](const Draw& draw) { return draw.edge && !draw.carrierOnly; });
         const auto frameDelta=static_cast<long long>(app->CurrentFrame())-aaFrame;
+        const auto aaTopoRev = (topology && topology->indices.size() == indices.size())
+            ? topology->revision : 0;
+        const bool aaIndicesChanged = aaTopoRev != 0
+            ? (aaIndexRevision != aaTopoRev)
+            : (aaIndexRevision != 0 || aaIndices != indices);
         if(aaSamples&&(aaLastSlot==slot || frameDelta<0 || (frameDelta>8&&!app->PlaybackActive()) ||
-            aaIndices!=indices || aaBackground!=(app->state.blackBackgroundEnabled!=0) ||
+            aaIndicesChanged || aaBackground!=(app->state.blackBackgroundEnabled!=0) ||
             aaWireframe!=(app->WireframeRenderingEnabled()!=0) || aaOutlines!=outlines ||
             aaAccessoryState!=accessoryState))aaSamples=0;
-        aaFrame=app->CurrentFrame();aaIndices=indices;aaBackground=app->state.blackBackgroundEnabled;aaWireframe=app->WireframeRenderingEnabled();
+        aaFrame=app->CurrentFrame();
+        if (aaTopoRev != 0) {
+            aaIndexRevision = aaTopoRev;
+        } else {
+            aaIndexRevision = 0;
+            aaIndices = indices;
+        }
+        aaBackground=app->state.blackBackgroundEnabled;aaWireframe=app->WireframeRenderingEnabled();
         aaOutlines=outlines;aaAccessoryState=accessoryState;
         const unsigned pipelineIndex=aaEnabled?4:sampleIndex;
         D3DMATRIX view{},projection{},wv{},wvp{};app->Renderer()->device->GetTransform(D3DTS_VIEW,&view);app->Renderer()->device->GetTransform(D3DTS_PROJECTION,&projection);
@@ -3489,11 +3632,15 @@ struct Native {
                 f.uploadedModelIndexRevision = indexRevision;
             }
             if(Buffer(f.indices,indices.size()*4,D3D12_HEAP_TYPE_DEFAULT,D3D12_RESOURCE_STATE_COPY_DEST,
-                D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS))f.indicesReady=false;
-            if(f.indicesReady){auto b=Barrier(f.indices.Get(),kSceneIndices,D3D12_RESOURCE_STATE_COPY_DEST);f.list->ResourceBarrier(1,&b);}
-            f.list->CopyBufferRegion(f.indices.Get(),0,f.sourceIndices.Get(),0,indices.size()*4);
-            const auto state=sorting?SortTransparent(f,ticket,wv):D3D12_RESOURCE_STATE_COPY_DEST;
-            auto b=Barrier(f.indices.Get(),state,kSceneIndices);f.list->ResourceBarrier(1,&b);f.indicesReady=true;
+                D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS)) { f.indicesReady=false; f.syncedIndexRevision=0; }
+            if (sorting || !f.indicesReady || !indexRevision || f.syncedIndexRevision != indexRevision) {
+                if(f.indicesReady){auto b=Barrier(f.indices.Get(),kSceneIndices,D3D12_RESOURCE_STATE_COPY_DEST);f.list->ResourceBarrier(1,&b);}
+                f.list->CopyBufferRegion(f.indices.Get(),0,f.sourceIndices.Get(),0,indices.size()*4);
+                const auto state=sorting?SortTransparent(f,ticket,wv):D3D12_RESOURCE_STATE_COPY_DEST;
+                auto b=Barrier(f.indices.Get(),state,kSceneIndices);f.list->ResourceBarrier(1,&b);
+                f.indicesReady=true;
+                f.syncedIndexRevision = sorting ? 0 : indexRevision;
+            }
         }
         const bool selfShadow=(app->PlaybackActive() || app->UsesViewportTool()) &&
             app->state.selfShadowEnabled && app->SelfShadowMode()>0;

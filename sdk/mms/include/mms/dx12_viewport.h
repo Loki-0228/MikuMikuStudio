@@ -92,6 +92,36 @@
 #define MMS_DX12_CARRIER_CONSUME 1u
 #define MMS_DX12_CARRIER_KEEP_GEOMETRY 2u
 
+/* Extensible on-demand frame data IDs (query via MmsDx12ViewportFrameV1::queryData).
+ * Third-party or alternative renderers may define additional reverse-DNS IDs without
+ * modifying MmsDx12ViewportFrameV1. Calling queryData with outStruct == NULL and
+ * outSize == 0 probes availability (MMS_OK if available, MMS_E_UNSUPPORTED otherwise). */
+#define MMS_DX12_FRAME_DATA_TEMPORAL   "mms.dx12.frame.temporal"
+#define MMS_DX12_FRAME_DATA_SHADOW     "mms.dx12.frame.shadow"
+#define MMS_DX12_FRAME_DATA_RAYTRACING "mms.dx12.frame.raytracing"
+#define MMS_DX12_FRAME_DATA_GBUFFER    "mms.dx12.frame.gbuffer"
+#define MMS_DX12_FRAME_DATA_TEXTURES   "mms.dx12.frame.textures"
+
+#define MMS_DX12_FRAME_TEMPORAL_MOTION_VECTORS    (1u << 0)
+#define MMS_DX12_FRAME_TEMPORAL_HISTORY_COLOR     (1u << 1)
+#define MMS_DX12_FRAME_TEMPORAL_HISTORY_DEPTH     (1u << 2)
+#define MMS_DX12_FRAME_TEMPORAL_PREVIOUS_VERTICES (1u << 3)
+#define MMS_DX12_FRAME_TEMPORAL_PREVIOUS_MATRICES (1u << 4)
+#define MMS_DX12_FRAME_TEMPORAL_DISCONTINUITY     (1u << 5)
+
+#define MMS_DX12_FRAME_SHADOW_SELF_MAP            (1u << 0)
+#define MMS_DX12_FRAME_SHADOW_MATRIX              (1u << 1)
+#define MMS_DX12_FRAME_SHADOW_GROUND              (1u << 2)
+
+#define MMS_DX12_FRAME_RT_INLINE                  (1u << 0)
+#define MMS_DX12_FRAME_RT_TLAS                    (1u << 1)
+
+#define MMS_DX12_FRAME_GBUFFER_ALBEDO             (1u << 0)
+#define MMS_DX12_FRAME_GBUFFER_NORMAL             (1u << 1)
+#define MMS_DX12_FRAME_GBUFFER_ROUGHNESS_METALLIC (1u << 2)
+#define MMS_DX12_FRAME_GBUFFER_EMISSIVE           (1u << 3)
+#define MMS_DX12_FRAME_GBUFFER_LINEAR_DEPTH       (1u << 4)
+
 #pragma pack(push, 8)
 typedef struct MmsDx12ViewportMaterialV1 {
     uint32_t firstIndex, indexCount, flags, reserved;
@@ -318,6 +348,75 @@ typedef struct MmsDx12OffscreenPassV1 {
     uint32_t objectKind, objectSlot;
 } MmsDx12OffscreenPassV1;
 
+typedef MmsResult (MMS_CALL *MmsDx12QueryFrameDataV1)(
+    void* frameDataContext, const char* dataId, void* outStruct, uint32_t outSize);
+
+typedef struct MmsDx12FrameTemporalDataV1 {
+    MmsHeader h;
+    uint32_t flags, reserved;
+    ID3D12Resource* motionVectors;
+    DXGI_FORMAT motionFormat;
+    D3D12_RESOURCE_STATES motionState;
+    ID3D12Resource* historyColor;
+    DXGI_FORMAT historyColorFormat;
+    D3D12_RESOURCE_STATES historyColorState;
+    ID3D12Resource* historyDepth;
+    DXGI_FORMAT historyDepthFormat;
+    D3D12_RESOURCE_STATES historyDepthState;
+    ID3D12Resource* previousVertices;
+    uint32_t previousVertexCount, previousVertexStride;
+    float previousWorldViewProjection[16];
+    float previousView[16];
+    float jitterOffset[2];
+    float previousJitterOffset[2];
+} MmsDx12FrameTemporalDataV1;
+
+typedef struct MmsDx12FrameShadowDataV1 {
+    MmsHeader h;
+    uint32_t flags, reserved;
+    ID3D12Resource* selfShadowMap;
+    DXGI_FORMAT shadowMapFormat;
+    D3D12_RESOURCE_STATES shadowMapState;
+    uint32_t shadowWidth, shadowHeight;
+    float shadowViewProjection[16];
+    float groundShadowColor[4];
+} MmsDx12FrameShadowDataV1;
+
+typedef struct MmsDx12FrameRaytracingDataV1 {
+    MmsHeader h;
+    uint32_t flags, raytracingTier;
+    ID3D12Resource* tlas;
+    D3D12_GPU_VIRTUAL_ADDRESS tlasGpuAddress;
+    uint32_t instanceCount, reserved;
+} MmsDx12FrameRaytracingDataV1;
+
+typedef struct MmsDx12FrameGBufferDataV1 {
+    MmsHeader h;
+    uint32_t flags, reserved;
+    ID3D12Resource* albedo;
+    DXGI_FORMAT albedoFormat;
+    D3D12_RESOURCE_STATES albedoState;
+    ID3D12Resource* normal;
+    DXGI_FORMAT normalFormat;
+    D3D12_RESOURCE_STATES normalState;
+    ID3D12Resource* roughnessMetallic;
+    DXGI_FORMAT roughnessMetallicFormat;
+    D3D12_RESOURCE_STATES roughnessMetallicState;
+    ID3D12Resource* emissive;
+    DXGI_FORMAT emissiveFormat;
+    D3D12_RESOURCE_STATES emissiveState;
+    ID3D12Resource* linearDepth;
+    DXGI_FORMAT linearDepthFormat;
+    D3D12_RESOURCE_STATES linearDepthState;
+} MmsDx12FrameGBufferDataV1;
+
+typedef struct MmsDx12FrameTextureStateV1 {
+    MmsHeader h;
+    uint64_t textureCacheRevision;
+    uint32_t sharedToonCount, reserved;
+    ID3D12Resource* sharedToons[10];
+} MmsDx12FrameTextureStateV1;
+
 /* Unified V1.0 viewport frame payload (preview, preprocess, frame prepare & video export). */
 typedef struct MmsDx12ViewportFrameV1 {
     MmsHeader h;
@@ -356,6 +455,8 @@ typedef struct MmsDx12ViewportFrameV1 {
     uint32_t sampleIndex;
     int32_t timelineFrame;
     double timelineSeconds;
+    void* frameDataContext;
+    MmsDx12QueryFrameDataV1 queryData;
 } MmsDx12ViewportFrameV1;
 
 typedef MmsResult (MMS_CALL *MmsDx12ViewportRecordV1)(void*, const MmsDx12ViewportFrameV1*);

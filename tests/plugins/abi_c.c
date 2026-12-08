@@ -41,8 +41,14 @@ _Static_assert(sizeof(MmsDx12DepthTransferV1) == 32 && offsetof(MmsDx12DepthTran
     offsetof(MmsDx12DepthTransferV1, depthSample) == 20 && offsetof(MmsDx12DepthTransferV1, stencilResolve) == 24 &&
     offsetof(MmsDx12DepthTransferV1, stencilSample) == 28, "depth and stencil transfer fields");
 _Static_assert(offsetof(MmsDx12ViewportFrameV1, rasterFlags) == offsetof(MmsDx12ViewportFrameV1, reserved2) &&
-    MMS_DX12_RASTER_MULTISAMPLE_TARGETS == 1 && MMS_DX12_RASTER_SRGB_RESOLVE == 2,
-    "DX12 raster capabilities in the existing frame");
+    MMS_DX12_RASTER_MULTISAMPLE_TARGETS == 1 && MMS_DX12_RASTER_SRGB_RESOLVE == 2 &&
+    offsetof(MmsDx12ViewportFrameV1, queryData) == offsetof(MmsDx12ViewportFrameV1, frameDataContext) + sizeof(void*) &&
+    offsetof(MmsDx12FrameTemporalDataV1, flags) == 8 &&
+    offsetof(MmsDx12FrameShadowDataV1, flags) == 8 &&
+    offsetof(MmsDx12FrameRaytracingDataV1, flags) == 8 &&
+    offsetof(MmsDx12FrameGBufferDataV1, flags) == 8 &&
+    offsetof(MmsDx12FrameTextureStateV1, textureCacheRevision) == 8,
+    "DX12 raster capabilities and extensible frame data query layout");
 _Static_assert(MMS_DX12_OBJECT_LIGHT == 3 &&
     offsetof(MmsDx12ObjectValueV1, values) == 8 &&
     offsetof(MmsDx12ObjectValueV1, flags) == 72, "DX12 unified object value");
