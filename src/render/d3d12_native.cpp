@@ -30,6 +30,7 @@
 #include "mikumikustudio/runtime_log.hpp"
 #include "mikumikustudio/graphics_runtime.hpp"
 #include "mikumikustudio/plugin_runtime.hpp"
+#include <mms/compute_deformer.h>
 #include "mikumikustudio/mmv4mms.hpp"
 #include "mikumikustudio/native_mesh.hpp"
 #include "mikumikustudio/deformed_mesh_capture.hpp"
@@ -219,6 +220,8 @@ struct Native {
         MMDApp* app = nullptr;
         unsigned slot = 0;
         ID3D12GraphicsCommandList* commands = nullptr;
+        ID3D12Resource* skinnedVertices = nullptr;
+        uint32_t skinnedVertexCount = 0;
     };
     std::array<FrameDataContext, 3> frameDataContexts{};
     HWND presentationWindow=nullptr;
@@ -615,6 +618,10 @@ struct Native {
     std::vector<VertexRange> shadowModelRanges;
     bool hasShadowGeometry = false;
     std::vector<MmsDx12ViewportMaterialV1> viewportMaterials;
+    std::vector<MmsDx12DeformerRangeV1> deformerRanges;
+    int lastDeformerTimelineFrame = -1;
+    double lastDeformerTimeSeconds = 0.0;
+    bool hasLastDeformerTimeline = false;
     std::vector<MmsDx12ViewportMaterialStyleV1> viewportMaterialStyles;
     std::vector<MmsDx12ViewportMaterialShadowV1> viewportMaterialShadows;
     std::vector<MmsDx12SceneObjectV1> viewportObjects;
@@ -1972,10 +1979,23 @@ struct Native {
             }
             hasShadowGeometry |= m.vertexCount && !(carriers.models[slot] & MMS_DX12_CARRIER_CONSUME);
             if (packVertices) {
-                packed.vertices.reserve(packed.vertices.size() + one.vertices.size());
-                for (auto vertex : one.vertices) {
-                    RebaseGpuVertex(vertex, unsigned(one.bones.size()), boneBase, materialBase);
-                    packed.vertices.push_back(vertex);
+                const size_t offset = packed.vertices.size();
+                const size_t n = one.vertices.size();
+                const unsigned boneCount = unsigned(one.bones.size());
+                packed.vertices.resize(offset + n);
+                auto* dst = packed.vertices.data() + offset;
+                const auto* src = one.vertices.data();
+                if (n >= 16384) {
+#pragma omp parallel for schedule(static)
+                    for (int i = 0; i < int(n); ++i) {
+                        dst[i] = src[i];
+                        RebaseGpuVertex(dst[i], boneCount, boneBase, materialBase);
+                    }
+                } else {
+                    for (size_t i = 0; i < n; ++i) {
+                        dst[i] = src[i];
+                        RebaseGpuVertex(dst[i], boneCount, boneBase, materialBase);
+                    }
                 }
             }
             if (geometry && m.vertexCount && vertexPatches.models.test(slot)) {
@@ -2144,6 +2164,7 @@ struct Native {
         Native& renderer;
         Frame& frame;
         D3D12_CPU_DESCRIPTOR_HANDLE colorRtv;
+        unsigned slot = 0;
         size_t nextList = 0, retainedStart = 0;
 
         static ID3D12GraphicsCommandList* Begin(void* context) noexcept {
@@ -2159,17 +2180,23 @@ struct Native {
                 if (self.nextList == frame.postprocessLists.size()) frame.postprocessLists.emplace_back();
                 auto& list = frame.postprocessLists[self.nextList];
                 self.renderer.OpenList(frame, list);
+                if (self.slot < self.renderer.frameDataContexts.size())
+                    self.renderer.frameDataContexts[self.slot].commands = list.Get();
                 list->OMSetRenderTargets(1, &self.colorRtv, FALSE, nullptr);
                 SetScriptViewport(list.Get(), self.renderer.width, self.renderer.height);
                 self.retainedStart = frame.retained.size();
                 return list.Get();
             } catch (...) {
+                if (self.slot < self.renderer.frameDataContexts.size())
+                    self.renderer.frameDataContexts[self.slot].commands = nullptr;
                 if (self.nextList < frame.postprocessLists.size()) frame.postprocessLists[self.nextList].Reset();
                 return nullptr;
             }
         }
         static bool Finish(void* context, bool recorded) noexcept {
             auto& self = *static_cast<PostprocessRecording*>(context);
+            if (self.slot < self.renderer.frameDataContexts.size())
+                self.renderer.frameDataContexts[self.slot].commands = nullptr;
             auto& list = self.frame.postprocessLists[self.nextList++];
             const auto removed = self.renderer.Device()->GetDeviceRemovedReason();
             const auto closed = FAILED(removed) ? removed : list->Close();
@@ -2620,6 +2647,10 @@ struct Native {
         if (!ticket.count) return;
         viewport.vertices = skin.OutputResource(ticket);
         viewport.indices = frame.indices.Get();
+        if (viewport.slot < frameDataContexts.size()) {
+            frameDataContexts[viewport.slot].skinnedVertices = viewport.vertices;
+            frameDataContexts[viewport.slot].skinnedVertexCount = ticket.count;
+        }
         viewport.vertexCount = ticket.count;
         viewport.vertexStride = sizeof(gpu::Output);
         viewport.indexCount = static_cast<uint32_t>(indices.size());
@@ -3361,17 +3392,17 @@ struct Native {
         return MMS_DX12_RASTER_GPU_DEPTH_CLEAR | MMS_DX12_RASTER_MULTISAMPLE_TARGETS | (useSrgbResolve ? MMS_DX12_RASTER_SRGB_RESOLVE : 0u);
     }
 
-    bool EnsureFrameTlas(unsigned slot, ID3D12GraphicsCommandList* cmd) noexcept {
-        if (raytracingTier < static_cast<uint32_t>(D3D12_RAYTRACING_TIER_1_1) || !cmd) return false;
-        auto& f = frames[slot];
+    bool EnsureFrameTlas(const FrameDataContext& ctx) noexcept {
+        if (raytracingTier < static_cast<uint32_t>(D3D12_RAYTRACING_TIER_1_1) || !ctx.commands) return false;
+        auto& f = frames[ctx.slot];
         if (f.rtTlas && f.rtTlasSerial == renderSerial && f.rtInstanceCount > 0) return true;
-        ID3D12Resource* skinnedVertices = skin.OutputResource(lastTicket);
-        if (!f.indices || !skinnedVertices || viewportMaterials.empty() || lastTicket.count == 0) return false;
+        ID3D12Resource* skinnedVertices = ctx.skinnedVertices;
+        if (!f.indices || !skinnedVertices || viewportMaterials.empty() || ctx.skinnedVertexCount == 0) return false;
         try {
             ComPtr<ID3D12Device5> dxrDevice;
             ComPtr<ID3D12GraphicsCommandList4> dxrCmd;
             if (FAILED(Device()->QueryInterface(IID_PPV_ARGS(&dxrDevice))) ||
-                FAILED(cmd->QueryInterface(IID_PPV_ARGS(&dxrCmd)))) return false;
+                FAILED(ctx.commands->QueryInterface(IID_PPV_ARGS(&dxrCmd)))) return false;
 
             std::vector<D3D12_RAYTRACING_GEOMETRY_DESC> geoms;
             geoms.reserve(viewportMaterials.size());
@@ -3386,7 +3417,7 @@ struct Native {
                     : D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE;
                 g.Triangles.VertexBuffer.StartAddress = vertexBase;
                 g.Triangles.VertexBuffer.StrideInBytes = sizeof(gpu::Output);
-                g.Triangles.VertexCount = lastTicket.count;
+                g.Triangles.VertexCount = ctx.skinnedVertexCount;
                 g.Triangles.VertexFormat = DXGI_FORMAT_R32G32B32_FLOAT;
                 g.Triangles.IndexBuffer = indexBase + UINT64(mat.firstIndex) * sizeof(uint32_t);
                 g.Triangles.IndexCount = mat.indexCount;
@@ -3512,9 +3543,10 @@ struct Native {
                 out.historyDepthFormat = histDepth->GetDesc().Format;
                 out.historyDepthState = D3D12_RESOURCE_STATE_DEPTH_WRITE;
             }
-            if (hasPrev && prevAa.vertices && prevAa.vertexCount > 0) {
+            auto* previousVertices = hasPrev ? self.skin.OutputResource(prevAa.vertexTicket) : nullptr;
+            if (previousVertices && prevAa.vertexCount > 0) {
                 out.flags |= MMS_DX12_FRAME_TEMPORAL_PREVIOUS_VERTICES;
-                out.previousVertices = prevAa.vertices.Get();
+                out.previousVertices = previousVertices;
                 out.previousVertexCount = prevAa.vertexCount;
                 out.previousVertexStride = sizeof(gpu::Output);
             }
@@ -3566,7 +3598,7 @@ struct Native {
             out.raytracingTier = self.raytracingTier;
             if (self.raytracingTier >= static_cast<uint32_t>(D3D12_RAYTRACING_TIER_1_1)) {
                 out.flags |= MMS_DX12_FRAME_RT_INLINE;
-                if (self.EnsureFrameTlas(slot, ctx.commands)) {
+                if (self.EnsureFrameTlas(ctx)) {
                     const auto& f = self.frames[slot];
                     out.flags |= MMS_DX12_FRAME_RT_TLAS;
                     out.tlas = f.rtTlas.Get();
@@ -3595,7 +3627,8 @@ struct Native {
 
     void DescribeViewportSnapshot(MmsDx12ViewportFrameV1& scene, MMDApp& app, Frame& frame, unsigned slot,
                                   const float world[16], const D3DMATRIX& view, const D3DMATRIX& projection,
-                                  const D3DMATRIX& wvp, const MmsDx12VideoSampleInfoV1* sample) {
+                                  const D3DMATRIX& wvp, const MmsDx12VideoSampleInfoV1* sample,
+                                  ID3D12GraphicsCommandList* activeCommands = nullptr) {
         scene.h = {sizeof(scene), 1, 0};
         scene.deviceGeneration = generation;
         scene.rasterFlags = RasterFlags();
@@ -3611,7 +3644,7 @@ struct Native {
         scene.objects = viewportObjects.data();
         scene.objectCount = static_cast<uint32_t>(viewportObjects.size());
         scene.readObject = ReadViewportObject;
-        frameDataContexts[slot] = {this, &app, slot, frame.effectList.Get()};
+        frameDataContexts[slot] = {this, &app, slot, activeCommands, nullptr, 0};
         scene.frameDataContext = &frameDataContexts[slot];
         scene.queryData = QueryFrameData;
         if (sample) {
@@ -3774,6 +3807,81 @@ struct Native {
                 f.indicesReady=true;
                 f.syncedIndexRevision = sorting ? 0 : indexRevision;
             }
+            if (plugins::HasGpuDx12Deformers(MMS_DEFORMER_STAGE_POST_SKIN)) {
+                auto* deformVertices = skin.OutputResource(ticket);
+                if (deformVertices && ticket.count) {
+                    deformerRanges.clear();
+                    for (const auto& draw : draws) {
+                        if (draw.accessory || draw.carrierOnly || !draw.count) continue;
+                        auto it = std::find_if(deformerRanges.begin(), deformerRanges.end(),
+                            [&](const MmsDx12DeformerRangeV1& r) { return r.modelSlot == draw.modelSlot; });
+                        if (it == deformerRanges.end()) {
+                            MmsDx12DeformerRangeV1 r{};
+                            r.vertexOffset = draw.vertexBase;
+                            r.indexOffset = draw.first;
+                            r.indexCount = draw.count;
+                            r.modelSlot = draw.modelSlot;
+                            deformerRanges.push_back(r);
+                        } else {
+                            const uint32_t begin = (std::min)(it->indexOffset, draw.first);
+                            const uint32_t end = (std::max)(it->indexOffset + it->indexCount, draw.first + draw.count);
+                            it->indexOffset = begin;
+                            it->indexCount = end - begin;
+                            it->vertexOffset = (std::min)(it->vertexOffset, draw.vertexBase);
+                        }
+                    }
+                    std::sort(deformerRanges.begin(), deformerRanges.end(),
+                        [](const MmsDx12DeformerRangeV1& a, const MmsDx12DeformerRangeV1& b) {
+                            return a.vertexOffset < b.vertexOffset;
+                        });
+                    for (size_t ri = 0; ri < deformerRanges.size(); ++ri) {
+                        const uint32_t nextBase = (ri + 1u < deformerRanges.size())
+                            ? deformerRanges[ri + 1u].vertexOffset : ticket.count;
+                        deformerRanges[ri].vertexCount = nextBase > deformerRanges[ri].vertexOffset
+                            ? (nextBase - deformerRanges[ri].vertexOffset) : 0u;
+                    }
+                    const int curTimeline = video ? video->timelineFrame : app->CurrentFrame();
+                    const bool discontinuity = !hasLastDeformerTimeline ||
+                        curTimeline < lastDeformerTimelineFrame ||
+                        (curTimeline - lastDeformerTimelineFrame) > 2;
+                    const double dt = (hasLastDeformerTimeline && !discontinuity)
+                        ? (std::max)(0.0, cacheSeconds - lastDeformerTimeSeconds) : 0.0;
+                    lastDeformerTimelineFrame = curTimeline;
+                    lastDeformerTimeSeconds = cacheSeconds;
+                    hasLastDeformerTimeline = true;
+
+                    auto toUav = Barrier(deformVertices, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                                         D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+                    f.list->ResourceBarrier(1, &toUav);
+
+                    MmsDx12DeformerFrameV1 gpuDeform{};
+                    gpuDeform.h = {sizeof(gpuDeform), 1, 0};
+                    gpuDeform.device = Device();
+                    gpuDeform.commands = f.list.Get();
+                    gpuDeform.vertexBuffer = deformVertices;
+                    gpuDeform.indexBuffer = f.indices.Get();
+                    gpuDeform.vertexCount = ticket.count;
+                    gpuDeform.vertexStride = sizeof(gpu::Output);
+                    gpuDeform.normalOffset = offsetof(gpu::Output, normal);
+                    gpuDeform.uvOffset = offsetof(gpu::Output, uv);
+                    gpuDeform.indexCount = static_cast<uint32_t>(indices.size());
+                    gpuDeform.rangeCount = static_cast<uint32_t>(deformerRanges.size());
+                    gpuDeform.frameSerial = f.renderSerial;
+                    gpuDeform.deviceGeneration = generation;
+                    gpuDeform.timelineFrame = curTimeline;
+                    gpuDeform.flags = discontinuity ? MMS_DX12_DEFORMER_DISCONTINUITY : 0u;
+                    gpuDeform.timeSeconds = cacheSeconds;
+                    gpuDeform.deltaSeconds = dt;
+                    gpuDeform.ranges = deformerRanges.empty() ? nullptr : deformerRanges.data();
+                    gpuDeform.retainContext = &f;
+                    gpuDeform.retainResource = Frame::Retain;
+                    plugins::EvaluateGpuDx12Deformers(MMS_DEFORMER_STAGE_POST_SKIN, gpuDeform);
+
+                    auto toSrv = Barrier(deformVertices, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                                         D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+                    f.list->ResourceBarrier(1, &toSrv);
+                }
+            }
         }
         const bool selfShadow=(app->PlaybackActive() || app->UsesViewportTool()) &&
             app->state.selfShadowEnabled && app->SelfShadowMode()>0;
@@ -3828,7 +3936,9 @@ struct Native {
             world, view, projection, wvp, wv);
         auto& aa=aaFrames[slot];
         auto& previous=aaFrames[aaSamples?aaLastSlot:slot];
-        const bool motionValid=aaEnabled&&aaSamples&&geometry&&previous.vertexCount==ticket.count&&previous.vertices;
+        auto* previousVertices = (aaEnabled && aaSamples && geometry && previous.vertexCount == ticket.count)
+            ? skin.OutputResource(previous.vertexTicket) : nullptr;
+        const bool motionValid = previousVertices != nullptr;
         const D3DMATRIX motionWvp=wvp;
         aa.jitter[0]=aa.jitter[1]=0;
         if(aaEnabled&&!captureMesh&&AaTemporalMode(aaAlgorithm)) {
@@ -3877,7 +3987,7 @@ struct Native {
                 f.list->ClearRenderTargetView(viewportRtv, clear, 0, nullptr);
             }
             MmsDx12ViewportFrameV1 preprocess{};
-            DescribeViewportSnapshot(preprocess, *app, f, slot, world, view, projection, wvp, sampleInfo);
+            DescribeViewportSnapshot(preprocess, *app, f, slot, world, view, projection, wvp, sampleInfo, f.list.Get());
             preprocess.commands = f.list.Get(); preprocess.depth = preprocessDepth; preprocess.colorRtv = viewportRtv;
             if (geometry) SetViewportGeometry(preprocess, f, ticket);
             OffscreenReplay preprocessScene{*this, *app, f, preprocess.vertices, slot, &preprocess, &motionWvp, &wv, selfShadow,
@@ -3976,7 +4086,7 @@ struct Native {
                 f.list->SetGraphicsRootShaderResourceView(0, vertices->GetGPUVirtualAddress());
                 f.list->SetGraphicsRootShaderResourceView(15, f.geometrySource);
                 BindShadow(f.list.Get(), slot);
-                f.list->SetGraphicsRootShaderResourceView(3, (motionValid ? previous.vertices.Get() : vertices)->GetGPUVirtualAddress());
+                f.list->SetGraphicsRootShaderResourceView(3, (motionValid ? previousVertices : vertices)->GetGPUVirtualAddress());
                 const D3D12_INDEX_BUFFER_VIEW index{f.indices->GetGPUVirtualAddress(), UINT(indices.size() * 4), DXGI_FORMAT_R32_UINT};
                 f.list->IASetIndexBuffer(&index);
                 f.list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -4144,15 +4254,8 @@ struct Native {
                 Barrier(aa.outlineMask.Get(),D3D12_RESOURCE_STATE_RENDER_TARGET,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE)};
             f.list->ResourceBarrier(2,aaTargets);
             if(geometry) {
-                const bool fresh=Buffer(aa.vertices,UINT64(ticket.count)*sizeof(gpu::Output),D3D12_HEAP_TYPE_DEFAULT,D3D12_RESOURCE_STATE_COPY_DEST);
-                const auto source=skin.OutputResource(ticket);
-                auto src=Barrier(source,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_COPY_SOURCE);f.list->ResourceBarrier(1,&src);
-                if(!fresh){auto dst=Barrier(aa.vertices.Get(),D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_COPY_DEST);f.list->ResourceBarrier(1,&dst);}
-                f.list->CopyBufferRegion(aa.vertices.Get(),0,source,0,UINT64(ticket.count)*sizeof(gpu::Output));
-                std::swap(src.Transition.StateBefore,src.Transition.StateAfter);f.list->ResourceBarrier(1,&src);
-                auto dst=Barrier(aa.vertices.Get(),D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);f.list->ResourceBarrier(1,&dst);
-                aa.vertexCount=ticket.count;aa.camera=motionWvp;aa.view=wv;
-            }else aa.vertexCount=0;
+                aa.vertexTicket=ticket;aa.vertexCount=ticket.count;aa.camera=motionWvp;aa.view=wv;
+            }else {aa.vertexTicket={};aa.vertexCount=0;}
         }
         if (sampleIndex && !redirected) {
             const bool srgb = resolvedDisplayColor != nullptr;
@@ -4192,7 +4295,7 @@ struct Native {
             OpenList(f, f.effectList);
             captureCleanup.openList = f.effectList.Get();
             MmsDx12ViewportFrameV1 frame{};
-            DescribeViewportSnapshot(frame, *app, f, slot, world, view, projection, wvp, sampleInfo);
+            DescribeViewportSnapshot(frame, *app, f, slot, world, view, projection, wvp, sampleInfo, f.effectList.Get());
             frame.commands = f.effectList.Get(); frame.depth = pluginDepth; frame.colorRtv = rtv;
             if (geometry) SetViewportGeometry(frame, f, ticket);
             std::memcpy(frame.unjitteredWorldViewProjection, &motionWvp, sizeof(motionWvp));
@@ -4291,20 +4394,17 @@ struct Native {
             // the fixed +Z dolly in D3DTS_VIEW; overlays need world-to-view (wv).
             std::memcpy(post.view, &wv, sizeof(post.view));
             std::memcpy(post.projection, &projection, sizeof(post.projection));
-            post.frameDataContext = nullptr;
-            post.queryData = [](void*, MmsString dataId, void* outStruct, uint32_t outSize) -> MmsResult {
-                if (!dataId.data || !dataId.bytes) return MMS_E_ARGUMENT;
-                if ((outStruct == nullptr) != (outSize == 0)) return MMS_E_ARGUMENT;
-                if (outStruct) {
-                    if (outSize < sizeof(MmsHeader)) return MMS_E_ARGUMENT;
-                    MmsHeader header{};
-                    std::memcpy(&header, outStruct, sizeof(header));
-                    if (header.size != outSize) return MMS_E_ARGUMENT;
-                    if (header.major != 1 || header.minor != 0) return MMS_E_VERSION;
-                }
-                return MMS_E_UNSUPPORTED;
+            frameDataContexts[slot] = {this, app, slot, nullptr,
+                geometry ? skin.OutputResource(ticket) : nullptr, geometry ? ticket.count : 0u};
+            post.frameDataContext = &frameDataContexts[slot];
+            post.queryData = [](void* ctx, MmsString dataId, void* outStruct, uint32_t outSize) -> MmsResult {
+                if (!ctx || !dataId.data || !dataId.bytes || dataId.bytes >= 256u) return MMS_E_ARGUMENT;
+                char idBuf[256];
+                std::memcpy(idBuf, dataId.data, static_cast<size_t>(dataId.bytes));
+                idBuf[dataId.bytes] = '\0';
+                return QueryFrameData(ctx, idBuf, outStruct, outSize);
             };
-            PostprocessRecording recording{*this, f, viewportRtv};
+            PostprocessRecording recording{*this, f, viewportRtv, slot};
             const auto recorded = plugins::RecordDx12Postprocess(post,
                 {&recording, PostprocessRecording::Begin, PostprocessRecording::Finish});
             Check12(Device()->GetDeviceRemovedReason(), "native device removed during postprocess");
@@ -4352,7 +4452,9 @@ struct Native {
         if (f.scriptRecordingError) std::rethrow_exception(f.scriptRecordingError);
         skin.Queue()->ExecuteCommandLists(static_cast<UINT>(lists.size()), lists.data());
         readback.Executed(lists.data(), lists.size());
-        const bool retained = !geometry || skin.RetainForQueuedGraphics(ticket);
+        bool retained = !geometry || skin.RetainForQueuedGraphics(ticket);
+        if (retained && motionValid && previous.vertexTicket.slot != ticket.slot)
+            retained = skin.RetainForQueuedGraphics(previous.vertexTicket);
         // The preview admission fence also covers the skinning slot's reuse
         // signal. Its next Submit can then reuse a slot without a CPU wait.
         const auto signal = skin.Queue()->Signal(fence.Get(), ++sequence);
