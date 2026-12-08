@@ -1967,7 +1967,7 @@ bool Command(MMDApp*app,unsigned id){
 }
 void DrawLabels(MMDApp*app,void*dc){
     HWND hwnd=app->MainWindow();HDC hdc=static_cast<HDC>(dc);
-    const wchar_t*labels[]={L"X",L"Y",L"Z",L"Rx",L"Ry",L"Rz",L"S",L"Tr"};
+    const wchar_t*labels[]={L"X",L"Y",L"Z",L"Rx",L"Ry",L"Rz",L"Si",L"Tr"};
     auto old=SelectObject(hdc,reinterpret_cast<HFONT>(SendMessageW(GetDlgItem(hwnd,478),WM_GETFONT,0,0)));
     int oldMode=SetBkMode(hdc,TRANSPARENT);
     auto oldColor=SetTextColor(hdc,RGB(app->UiTextRed(),app->UiTextGreen(),app->UiTextBlue()));

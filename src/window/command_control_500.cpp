@@ -173,6 +173,7 @@
 #include "../plugins/native_key_commands.hpp"
 #include "../plugins/native_global_commands.hpp"
 #include "../plugins/native_camera_follow.hpp"
+#include "../plugins/native_camera_follow_ui.hpp"
 #endif
 #include "mikumikustudio/playback_timing.hpp"
 
@@ -643,6 +644,7 @@ void CmdControl500(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notif
 
     // ---- 535: display-mode checkbox 0x217 (byte 0x9ED98) -----------------
     case 535: {  // 0x48BE6A
+        if (notify != BN_CLICKED) break;
 #if !MMD_ORIGINAL_PROFILE
         if (plugins::TrySetBoundCameraFollow(app,
             SendMessageW(GetDlgItem(hwnd, panel::kFollowCameraCheckbox), BM_GETCHECK, 0, 0) == BST_CHECKED)) break;
@@ -702,6 +704,9 @@ void CmdControl500(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notif
                               focusNew);
             CarryEyeForFocusChange(app, focusOld, focusNew);
         }
+#if !MMD_ORIGINAL_PROFILE
+        plugins::RefreshBoundCameraFollowFlags(*app);
+#endif
         break;
     }
 

@@ -22,11 +22,11 @@ namespace {
 constexpr wchar_t kDraftOwner[] = L"MMS.NativeReadout.PendingEditOwner";
 void CheckButton(HWND window, int id, bool checked) noexcept {
     const auto button = GetDlgItem(window, id);
+    if (!button) return;
     const WPARAM state = checked ? BST_CHECKED : BST_UNCHECKED;
-    if (button && SendMessageW(button, BM_GETCHECK, 0, 0) != state) {
+    if (SendMessageW(button, BM_GETCHECK, 0, 0) != state)
         SendMessageW(button, BM_SETCHECK, state, 0);
-        InvalidateRect(button, nullptr, FALSE);
-    }
+    InvalidateRect(button, nullptr, FALSE);
 }
 int BoundedInteger(double value) noexcept {
     return static_cast<int>((std::clamp)(value,

@@ -112,6 +112,7 @@ struct FollowChange final:HistoryChange,std::enable_shared_from_this<FollowChang
         if(cameraView&&v.parentModel>=0){const auto& b=AddBone(unsigned(v.parentModel),v.parentBone);
             std::array<float,3> out{};for(unsigned i=0;i<3;++i)out[i]=b.matrix[i]*b.position[0]+b.matrix[4+i]*b.position[1]+b.matrix[8+i]*b.position[2]+b.matrix[12+i];return out;}
         if(cameraView)return v.cameraPosition;
+        if(!reference&&app.panOrbitEnabled)return {app.panOrbitFocus[0],app.panOrbitFocus[1],app.panOrbitFocus[2]};
         if(reference&&selected){const auto m=AddModel(slot);const auto& ref=models[m];const int index=reference==1?0:selectedBone;
             if(ref.table&&index>=0&&unsigned(index)<ref.count){const auto& b=AddBone(slot,index);std::array<float,3> out{};
                 for(unsigned i=0;i<3;++i)out[i]=b.matrix[i]*b.position[0]+b.matrix[4+i]*b.position[1]+b.matrix[8+i]*b.position[2]+b.matrix[12+i];return out;}}
@@ -263,9 +264,9 @@ MmsResult PlanCameraFollow(MMDApp& app,bool enabled,std::shared_ptr<HistoryChang
 bool TrySetBoundCameraFollow(MMDApp* app,bool enabled) noexcept{
     if(!app)return false;
     auto* bound=BoundNativePoseHistory(app);
-    // In ordinary mode, allow live camera-follow toggling during playback
-    // (matching MMD/MDS) without recording a history step mid-playback.
-    if(!bound&&app->PlaybackActive()!=0)return false;
+    // In ordinary mode, allow live camera-follow toggling during playback or on
+    // negative frames (matching MMD/MDS) without recording a history step.
+    if(!bound&&(app->PlaybackActive()!=0||app->CurrentFrame()<0))return false;
     auto* history=bound ? bound : NativeHistory(app);
     if(!history)return false;
     bool changed=false;

@@ -38,7 +38,7 @@ void Validate(const Key& key) {
     for (float value : key.eye) if (!std::isfinite(value)) throw std::invalid_argument("camera position");
     for (float value : key.target) if (!std::isfinite(value)) throw std::invalid_argument("camera rotation");
     if (!std::isfinite(key.distance) || key.fov < 1 || key.fov > 179 || key.perspective > 1 ||
-        key.parentModel < -1 || key.parentModel >= int(kModelSlotCount) || key.parentBone < 0)
+        key.parentModel < -1 || key.parentModel >= int(kModelSlotCount) || (key.parentModel >= 0 && key.parentBone < 0))
         throw std::invalid_argument("camera payload");
     for (const auto& row : key.interpolation) for (auto value : row)
         if (value > 127) throw std::invalid_argument("camera controls");

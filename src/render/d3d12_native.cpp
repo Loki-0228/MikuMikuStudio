@@ -1836,7 +1836,8 @@ struct Native {
         for (unsigned order = 0; order < ordered.size(); ++order) {
             if (!ordered[order]) continue;
             const auto& model = *mdl::Mdl(ordered[order]);
-            if (model.loadComplete) sources.push_back(ModelIndices(slots[order], model));
+            if (model.loadComplete && model.vertexCount && model.boneCount && model.materialCount)
+                sources.push_back(ModelIndices(slots[order], model));
         }
         return sources;
     }
@@ -2830,13 +2831,15 @@ struct Native {
                 } else {
                     for (uint32_t i = 0; i < model.boneCount; ++i) {
                         const auto& entry = mdl::Bones(raw)[i];
-                        if (text_encoding::BoneName(entry, false) != name) continue;
+                        if (text_encoding::BoneName(entry, false) != name &&
+                            text_encoding::BoneName(entry, true) != name) continue;
                         ReadBoneMatrix(entry, *result);
                         return MMS_OK;
                     }
                     for (uint32_t i = 0; i < model.morphCount; ++i) {
                         const auto& entry = mdl::Morphs(raw)[i];
-                        if (text_encoding::MorphName(entry, false) != name) continue;
+                        if (text_encoding::MorphName(entry, false) != name &&
+                            text_encoding::MorphName(entry, true) != name) continue;
                         result->values[12] = entry.value;
                         return MMS_OK;
                     }
@@ -2852,16 +2855,21 @@ struct Native {
                 result->flags |= MMS_DX12_OBJECT_MATRIX;
                 return MMS_OK;
             }
+            const auto sameItem = [&](std::wstring_view expected) noexcept {
+                return name.size() == expected.size() &&
+                    CompareStringOrdinal(name.data(), static_cast<int>(name.size()),
+                                         expected.data(), static_cast<int>(expected.size()), TRUE) == CSTR_EQUAL;
+            };
             constexpr std::wstring_view position[] = {L"X", L"Y", L"Z"};
             constexpr std::wstring_view rotation[] = {L"Rx", L"Ry", L"Rz"};
             for (int i = 0; i < 3; ++i) {
-                if (name == position[i]) { result->values[12] = accessory->position[i]; return MMS_OK; }
-                if (name == rotation[i]) { result->values[12] = accessory->rotation[i]; return MMS_OK; }
+                if (sameItem(position[i])) { result->values[12] = accessory->position[i]; return MMS_OK; }
+                if (sameItem(rotation[i])) { result->values[12] = accessory->rotation[i]; return MMS_OK; }
             }
-            if (name == L"XYZ") std::copy_n(accessory->position, 3, result->values + 12);
-            else if (name == L"Rxyz") std::copy_n(accessory->rotation, 3, result->values + 12);
-            else if (name == L"Si") result->values[12] = accessory->scale * 10.0f;
-            else if (name == L"Tr") result->values[12] = accessory->opacity;
+            if (sameItem(L"XYZ")) std::copy_n(accessory->position, 3, result->values + 12);
+            else if (sameItem(L"Rxyz")) std::copy_n(accessory->rotation, 3, result->values + 12);
+            else if (sameItem(L"Si")) result->values[12] = accessory->scale * 10.0f;
+            else if (sameItem(L"Tr")) result->values[12] = accessory->opacity;
             else return MMS_E_NOT_FOUND;
             return MMS_OK;
         } catch (...) {

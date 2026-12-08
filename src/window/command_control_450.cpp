@@ -1203,7 +1203,7 @@ void CmdControl450(MMDApp* app, HWND hwnd, std::uint16_t id,
 #if !MMD_ORIGINAL_PROFILE
         if (plugins::TryRegisterBoundAccessory(app, hwnd)) break;
 #endif
-        for (int ctl = 0x1DE; ctl <= 0x1E4; ++ctl) {
+        for (int ctl = 0x1DE; ctl <= 0x1E5; ++ctl) {
             CommitEditControl(app, GetDlgItem(hwnd, ctl));
         }
         app->SceneModified() = 1;
