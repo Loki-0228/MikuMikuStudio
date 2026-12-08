@@ -20,6 +20,8 @@
 #include "mikumikustudio/gpu_model.hpp"
 #include "mikumikustudio/pmx21.hpp"
 #include "mikumikustudio/mmd_app.hpp"
+#include "mikumikustudio/physics_scene.hpp"
+#include <BulletDynamics/Dynamics/btDiscreteDynamicsWorld.h>
 #include "mikumikustudio/model.hpp"
 #include "mikumikustudio/d3dx_dyn.hpp"
 #include "mikumikustudio/d3dx_mesh.hpp"
@@ -79,6 +81,7 @@
 #include "d3d12_viewport_indices.hpp"
 #include "d3d12_viewport_vertices.hpp"
 #include "d3d12_viewport_playback.hpp"
+#include "d3d12_frame_gravity.hpp"
 #include "model_toon.hpp"
 #include "mikumikustudio/adaptive_shadow.hpp"
 #include "mikumikustudio/antialias.hpp"
@@ -215,6 +218,7 @@ struct Native {
         Native* owner = nullptr;
         MMDApp* app = nullptr;
         unsigned slot = 0;
+        ID3D12GraphicsCommandList* commands = nullptr;
     };
     std::array<FrameDataContext, 3> frameDataContexts{};
     HWND presentationWindow=nullptr;
@@ -284,7 +288,9 @@ struct Native {
     };
     struct Frame {
         ComPtr<ID3D12Resource> display,displayCapture,color,depth,multisampleColor,resolvedDepth,sourceIndices,indices,constants,capture,sortKeys;
-        uint64_t resolvedDepthSerial = 0;
+        ComPtr<ID3D12Resource> rtBlas, rtTlas, rtScratch, rtInstance;
+        uint64_t resolvedDepthSerial = 0, rtTlasSerial = 0;
+        uint32_t rtInstanceCount = 0;
         ComPtr<ID3D12Resource> offscreenConstants, projectedConstants, offscreenProjectedConstants;
         ComPtr<ID3D12Resource> fallbackSceneResolve;
         StencilAttachment projectedDepth, mainStencil;
@@ -2477,6 +2483,19 @@ struct Native {
         payload.counts = draw.counts;
         payload.mmeModulation = CaptureMmeModulation(draw, mode);
         payload.submitExtended = GeometryBatch::SubmitExtended;
+        payload.dataContext = nullptr;
+        payload.queryData = [](void*, MmsString dataId, void* outStruct, uint32_t outSize) -> MmsResult {
+            if (!dataId.data || !dataId.bytes) return MMS_E_ARGUMENT;
+            if ((outStruct == nullptr) != (outSize == 0)) return MMS_E_ARGUMENT;
+            if (outStruct) {
+                if (outSize < sizeof(MmsHeader)) return MMS_E_ARGUMENT;
+                MmsHeader header{};
+                std::memcpy(&header, outStruct, sizeof(header));
+                if (header.size != outSize) return MMS_E_ARGUMENT;
+                if (header.major != 1 || header.minor != 0) return MMS_E_VERSION;
+            }
+            return MMS_E_UNSUPPORTED;
+        };
         ComPtr<ID3D12PipelineState> pipeline;
         const auto samplerState = DrawSamplerState(app, draw, mode);
         SamplerSelection samplerScope(payload.script.scene, samplerState);
@@ -3342,6 +3361,93 @@ struct Native {
         return MMS_DX12_RASTER_GPU_DEPTH_CLEAR | MMS_DX12_RASTER_MULTISAMPLE_TARGETS | (useSrgbResolve ? MMS_DX12_RASTER_SRGB_RESOLVE : 0u);
     }
 
+    bool EnsureFrameTlas(unsigned slot, ID3D12GraphicsCommandList* cmd) noexcept {
+        if (raytracingTier < static_cast<uint32_t>(D3D12_RAYTRACING_TIER_1_1) || !cmd) return false;
+        auto& f = frames[slot];
+        if (f.rtTlas && f.rtTlasSerial == renderSerial && f.rtInstanceCount > 0) return true;
+        ID3D12Resource* skinnedVertices = skin.OutputResource(lastTicket);
+        if (!f.indices || !skinnedVertices || viewportMaterials.empty() || lastTicket.count == 0) return false;
+        try {
+            ComPtr<ID3D12Device5> dxrDevice;
+            ComPtr<ID3D12GraphicsCommandList4> dxrCmd;
+            if (FAILED(Device()->QueryInterface(IID_PPV_ARGS(&dxrDevice))) ||
+                FAILED(cmd->QueryInterface(IID_PPV_ARGS(&dxrCmd)))) return false;
+
+            std::vector<D3D12_RAYTRACING_GEOMETRY_DESC> geoms;
+            geoms.reserve(viewportMaterials.size());
+            const auto vertexBase = skinnedVertices->GetGPUVirtualAddress();
+            const auto indexBase = f.indices->GetGPUVirtualAddress();
+            for (const auto& mat : viewportMaterials) {
+                if (mat.indexCount < 3) continue;
+                D3D12_RAYTRACING_GEOMETRY_DESC g{};
+                g.Type = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES;
+                g.Flags = (mat.flags & MMS_DX12_VIEWPORT_MATERIAL_ALPHA)
+                    ? D3D12_RAYTRACING_GEOMETRY_FLAG_NONE
+                    : D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE;
+                g.Triangles.VertexBuffer.StartAddress = vertexBase;
+                g.Triangles.VertexBuffer.StrideInBytes = sizeof(gpu::Output);
+                g.Triangles.VertexCount = lastTicket.count;
+                g.Triangles.VertexFormat = DXGI_FORMAT_R32G32B32_FLOAT;
+                g.Triangles.IndexBuffer = indexBase + UINT64(mat.firstIndex) * sizeof(uint32_t);
+                g.Triangles.IndexCount = mat.indexCount;
+                g.Triangles.IndexFormat = DXGI_FORMAT_R32_UINT;
+                geoms.push_back(g);
+            }
+            if (geoms.empty()) return false;
+
+            D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC bottom{};
+            bottom.Inputs.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL;
+            bottom.Inputs.DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY;
+            bottom.Inputs.Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD;
+            bottom.Inputs.NumDescs = static_cast<UINT>(geoms.size());
+            bottom.Inputs.pGeometryDescs = geoms.data();
+
+            D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC top{};
+            top.Inputs.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL;
+            top.Inputs.DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY;
+            top.Inputs.Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD;
+            top.Inputs.NumDescs = 1;
+
+            D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO bottomInfo{}, topInfo{};
+            dxrDevice->GetRaytracingAccelerationStructurePrebuildInfo(&bottom.Inputs, &bottomInfo);
+            dxrDevice->GetRaytracingAccelerationStructurePrebuildInfo(&top.Inputs, &topInfo);
+            if (!bottomInfo.ResultDataMaxSizeInBytes || !topInfo.ResultDataMaxSizeInBytes) return false;
+
+            Buffer(f.rtBlas, bottomInfo.ResultDataMaxSizeInBytes, D3D12_HEAP_TYPE_DEFAULT,
+                D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+            Buffer(f.rtTlas, topInfo.ResultDataMaxSizeInBytes, D3D12_HEAP_TYPE_DEFAULT,
+                D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+            Buffer(f.rtScratch, std::max(bottomInfo.ScratchDataSizeInBytes, topInfo.ScratchDataSizeInBytes),
+                D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+
+            D3D12_RAYTRACING_INSTANCE_DESC inst{};
+            inst.Transform[0][0] = inst.Transform[1][1] = inst.Transform[2][2] = 1.f;
+            inst.InstanceMask = 0xFF;
+            inst.AccelerationStructure = f.rtBlas->GetGPUVirtualAddress();
+            Upload(f.rtInstance, &inst, sizeof(inst));
+
+            bottom.DestAccelerationStructureData = f.rtBlas->GetGPUVirtualAddress();
+            bottom.ScratchAccelerationStructureData = f.rtScratch->GetGPUVirtualAddress();
+            top.DestAccelerationStructureData = f.rtTlas->GetGPUVirtualAddress();
+            top.ScratchAccelerationStructureData = f.rtScratch->GetGPUVirtualAddress();
+            top.Inputs.InstanceDescs = f.rtInstance->GetGPUVirtualAddress();
+
+            D3D12_RESOURCE_BARRIER uav{};
+            uav.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+            dxrCmd->BuildRaytracingAccelerationStructure(&bottom, 0, nullptr);
+            dxrCmd->ResourceBarrier(1, &uav);
+            dxrCmd->BuildRaytracingAccelerationStructure(&top, 0, nullptr);
+            uav.UAV.pResource = f.rtTlas.Get();
+            dxrCmd->ResourceBarrier(1, &uav);
+
+            f.rtTlasSerial = renderSerial;
+            f.rtInstanceCount = 1;
+            return true;
+        } catch (...) {
+            return false;
+        }
+    }
+
     static MmsResult MMS_CALL QueryFrameData(void* context, const char* dataId,
                                              void* outStruct, uint32_t outSize) noexcept {
         if (!context || !dataId || !*dataId) return MMS_E_ARGUMENT;
@@ -3358,6 +3464,22 @@ struct Native {
                 return MMS_E_VERSION;
             return MMS_OK;
         };
+
+        if (std::strcmp(dataId, MMS_DX12_FRAME_DATA_GRAVITY) == 0) {
+            if (probe) return MMS_OK;
+            if (const MmsResult vr = validateHeader(sizeof(MmsDx12FrameGravityDataV1)); vr != MMS_OK) return vr;
+            float applied[3]{};
+            const auto* physics = ctx.app->Physics();
+            const bool hasWorld = physics && physics->world;
+            if (hasWorld) {
+                const auto& gravity = physics->world->getGravity();
+                for (unsigned axis = 0; axis < 3; ++axis) applied[axis] = float(gravity[axis]);
+            }
+            auto& out = *static_cast<MmsDx12FrameGravityDataV1*>(outStruct);
+            return dx12_detail::FillFrameGravityData(ctx.app->GravityDirection(), ctx.app->GravityMagnitude(),
+                ctx.app->GravityNoise(), ctx.app->GravityNoiseEnabled() != 0, hasWorld ? applied : nullptr, out)
+                ? MMS_OK : MMS_E_FAILED;
+        }
 
         if (std::strcmp(dataId, MMS_DX12_FRAME_DATA_TEMPORAL) == 0) {
             if (probe) return MMS_OK;
@@ -3442,10 +3564,21 @@ struct Native {
             out = {};
             out.h = {sizeof(out), 1, 0};
             out.raytracingTier = self.raytracingTier;
-            if (self.raytracingTier >= static_cast<uint32_t>(D3D12_RAYTRACING_TIER_1_1))
+            if (self.raytracingTier >= static_cast<uint32_t>(D3D12_RAYTRACING_TIER_1_1)) {
                 out.flags |= MMS_DX12_FRAME_RT_INLINE;
+                if (self.EnsureFrameTlas(slot, ctx.commands)) {
+                    const auto& f = self.frames[slot];
+                    out.flags |= MMS_DX12_FRAME_RT_TLAS;
+                    out.tlas = f.rtTlas.Get();
+                    out.tlasGpuAddress = f.rtTlas->GetGPUVirtualAddress();
+                    out.instanceCount = f.rtInstanceCount;
+                }
+            }
             return MMS_OK;
         }
+
+        // Forward d3d12_native does not produce deferred G-Buffer / linearized depth targets.
+        // Return MMS_E_UNSUPPORTED for MMS_DX12_FRAME_DATA_GBUFFER so callers cleanly detect it.
 
         if (std::strcmp(dataId, MMS_DX12_FRAME_DATA_TEXTURES) == 0) {
             if (probe) return MMS_OK;
@@ -3478,7 +3611,7 @@ struct Native {
         scene.objects = viewportObjects.data();
         scene.objectCount = static_cast<uint32_t>(viewportObjects.size());
         scene.readObject = ReadViewportObject;
-        frameDataContexts[slot] = {this, &app, slot};
+        frameDataContexts[slot] = {this, &app, slot, frame.effectList.Get()};
         scene.frameDataContext = &frameDataContexts[slot];
         scene.queryData = QueryFrameData;
         if (sample) {
@@ -4158,6 +4291,19 @@ struct Native {
             // the fixed +Z dolly in D3DTS_VIEW; overlays need world-to-view (wv).
             std::memcpy(post.view, &wv, sizeof(post.view));
             std::memcpy(post.projection, &projection, sizeof(post.projection));
+            post.frameDataContext = nullptr;
+            post.queryData = [](void*, MmsString dataId, void* outStruct, uint32_t outSize) -> MmsResult {
+                if (!dataId.data || !dataId.bytes) return MMS_E_ARGUMENT;
+                if ((outStruct == nullptr) != (outSize == 0)) return MMS_E_ARGUMENT;
+                if (outStruct) {
+                    if (outSize < sizeof(MmsHeader)) return MMS_E_ARGUMENT;
+                    MmsHeader header{};
+                    std::memcpy(&header, outStruct, sizeof(header));
+                    if (header.size != outSize) return MMS_E_ARGUMENT;
+                    if (header.major != 1 || header.minor != 0) return MMS_E_VERSION;
+                }
+                return MMS_E_UNSUPPORTED;
+            };
             PostprocessRecording recording{*this, f, viewportRtv};
             const auto recorded = plugins::RecordDx12Postprocess(post,
                 {&recording, PostprocessRecording::Begin, PostprocessRecording::Finish});
