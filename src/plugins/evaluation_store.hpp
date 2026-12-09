@@ -421,6 +421,10 @@ private:
     MmsResult DescribeFrame(Client&, MmsHandle, MmsEvaluationFrameInfoV1*);
     MmsResult FrameModelAt(Client&, MmsHandle, uint32_t, MmsEvaluationSceneModelV1*);
     MmsResult ReadBonePose(Client&, MmsHandle, uint32_t, uint32_t, MmsEvaluationScenePoseV1*);
+    MmsResult ReadBonePoses(Client&, MmsHandle, uint32_t, uint32_t, uint32_t, MmsEvaluationScenePoseV1*);
+    MmsResult SampleBones(Client&, MmsHandle, const MmsId*, uint32_t, MmsTime, MmsBoneChannelsV1*);
+    MmsResult SampleMorphs(Client&, MmsHandle, const MmsId*, uint32_t, MmsTime, MmsMorphWeightV1*);
+    MmsResult QueryData(Client&, MmsHandle, uint32_t, MmsString, void*, uint32_t);
     MmsResult FrameImpulse(Client&, MmsHandle, uint32_t, uint32_t, MmsEvaluationImpulseV1*, uint32_t*);
     MmsResult Retain(Client&, MmsHandle, MmsHandle*);
     MmsResult Release(Client&, MmsHandle);

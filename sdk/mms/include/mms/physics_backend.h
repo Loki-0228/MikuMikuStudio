@@ -25,8 +25,15 @@
 #define MMS_PHYSICS_CAP_OFFLINE_BAKE (UINT64_C(1) << 10)
 /* Solver is skipped for real-time viewport physics and only runs during offline baking. */
 #define MMS_PHYSICS_CAP_OFFLINE_BAKE_ONLY (UINT64_C(1) << 11)
+/* Solver supports incremental kinematic input / dynamic output sync via MmsPhysicsStepV1. */
+#define MMS_PHYSICS_CAP_INCREMENTAL_SYNC (UINT64_C(1) << 12)
 
 typedef struct MmsPhysicsWorldOpaque* MmsPhysicsWorld;
+
+/* Extensible on-demand physics data query. Calling with outStruct == NULL and
+   outSize == 0 probes availability (MMS_OK if available, MMS_E_UNSUPPORTED otherwise). */
+typedef MmsResult (MMS_CALL *MmsPhysicsQueryDataV1)(void* dataContext, MmsString dataId,
+    void* outStruct, uint32_t outSize);
 
 #pragma pack(push, 8)
 typedef struct MmsPhysicsBodyV1 {
@@ -56,7 +63,7 @@ typedef struct MmsPhysicsBodyHullV1 {
     const float* points; /* pointCount * 3 floats in body-local space. */
 } MmsPhysicsBodyHullV1;
 
-/* Unified V1.0 scene description (includes optional per-body mesh hulls). */
+/* Unified V1.0 scene description (includes optional per-body mesh hulls & queryData). */
 typedef struct MmsPhysicsSceneV1 {
     MmsHeader h;
     uint32_t bodyCount, jointCount;
@@ -65,9 +72,11 @@ typedef struct MmsPhysicsSceneV1 {
     const MmsPhysicsJointV1* joints;
     uint32_t hullCount;
     const MmsPhysicsBodyHullV1* hulls;
+    void* dataContext;
+    MmsPhysicsQueryDataV1 queryData;
 } MmsPhysicsSceneV1;
 
-/* Unified V1.0 rigid step record (includes timeline timing and wall-clock budget). */
+/* Unified V1.0 rigid step record (includes timeline timing, incremental sync & queryData). */
 typedef struct MmsPhysicsStepV1 {
     MmsHeader h;
     uint32_t stateCount, solverIterations;
@@ -79,6 +88,13 @@ typedef struct MmsPhysicsStepV1 {
     uint32_t stepRateHz;      /* Steps per playback/output second (physics rate). */
     uint32_t referenceRateHz; /* Authored steps per authored second (60 default). */
     float frameBudgetSeconds; /* Host per-frame physics budget; 0 offline. */
+    /* Optional incremental sync views when MMS_PHYSICS_CAP_INCREMENTAL_SYNC is negotiated. */
+    uint32_t kinematicCount;
+    uint32_t dynamicOutputCount;
+    const MmsPhysicsStateV1* kinematicInputs;
+    MmsPhysicsStateV1* dynamicOutputs;
+    void* dataContext;
+    MmsPhysicsQueryDataV1 queryData;
 } MmsPhysicsStepV1;
 
 typedef struct MmsPhysicsSoftNodeV1 {
@@ -125,6 +141,10 @@ typedef struct MmsPhysicsSoftStepV1 {
     /* Optional outputs in input order. Write the impulse acting on the rigid body. */
     MmsPhysicsSoftReactionV1* anchorReactions;
     MmsPhysicsSoftReactionV1* contactReactions;
+    /* Static soft-body topology generation; increments when nodes/links/faces change. */
+    uint64_t topologyGeneration;
+    void* dataContext;
+    MmsPhysicsQueryDataV1 queryData;
 } MmsPhysicsSoftStepV1;
 
 /* Unified V1.0 solver registration table: supports rigid, optional world-scoped
@@ -165,19 +185,31 @@ static_assert(sizeof(MmsPhysicsBodyV1) == 88 && offsetof(MmsPhysicsBodyV1, colli
 static_assert(sizeof(MmsPhysicsStateV1) == 120 && offsetof(MmsPhysicsStateV1, force) == 96);
 static_assert(sizeof(MmsPhysicsJointV1) == 288 && offsetof(MmsPhysicsJointV1, springEnabled) == 192);
 static_assert(sizeof(MmsPhysicsBodyHullV1) == 16 && offsetof(MmsPhysicsBodyHullV1, points) == 8);
-static_assert(sizeof(MmsPhysicsSceneV1) == 56 &&
+static_assert(sizeof(MmsPhysicsSceneV1) == 72 &&
     offsetof(MmsPhysicsSceneV1, hullCount) == 40 &&
-    offsetof(MmsPhysicsSceneV1, hulls) == 48);
-static_assert(sizeof(MmsPhysicsStepV1) == 64 &&
+    offsetof(MmsPhysicsSceneV1, hulls) == 48 &&
+    offsetof(MmsPhysicsSceneV1, dataContext) == 56 &&
+    offsetof(MmsPhysicsSceneV1, queryData) == 64);
+static_assert(sizeof(MmsPhysicsStepV1) == 104 &&
     offsetof(MmsPhysicsStepV1, timelineSpeed) == 48 &&
     offsetof(MmsPhysicsStepV1, stepRateHz) == 52 &&
     offsetof(MmsPhysicsStepV1, referenceRateHz) == 56 &&
-    offsetof(MmsPhysicsStepV1, frameBudgetSeconds) == 60);
+    offsetof(MmsPhysicsStepV1, frameBudgetSeconds) == 60 &&
+    offsetof(MmsPhysicsStepV1, kinematicCount) == 64 &&
+    offsetof(MmsPhysicsStepV1, dynamicOutputCount) == 68 &&
+    offsetof(MmsPhysicsStepV1, kinematicInputs) == 72 &&
+    offsetof(MmsPhysicsStepV1, dynamicOutputs) == 80 &&
+    offsetof(MmsPhysicsStepV1, dataContext) == 88 &&
+    offsetof(MmsPhysicsStepV1, queryData) == 96);
 static_assert(sizeof(MmsPhysicsSolverV1) == 72 &&
     offsetof(MmsPhysicsSolverV1, stepSoftWorld) == 48 &&
     offsetof(MmsPhysicsSolverV1, settingsSchema) == 56 &&
     offsetof(MmsPhysicsSolverV1, applySettings) == 64);
-static_assert(sizeof(MmsPhysicsSolverInfoV1) == 24 && sizeof(MmsPhysicsSoftStepV1) == 104);
+static_assert(sizeof(MmsPhysicsSolverInfoV1) == 24 &&
+    sizeof(MmsPhysicsSoftStepV1) == 128 &&
+    offsetof(MmsPhysicsSoftStepV1, topologyGeneration) == 104 &&
+    offsetof(MmsPhysicsSoftStepV1, dataContext) == 112 &&
+    offsetof(MmsPhysicsSoftStepV1, queryData) == 120);
 static_assert(sizeof(MmsPhysicsBackendApiV1) == 48);
 #endif
 #endif

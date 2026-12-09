@@ -8,7 +8,6 @@
 #include "legacy_image.hpp"
 #include "legacy_mmd_image.hpp"
 #include "loader_win32.hpp"
-#include "original_camera_memory.hpp"
 #include "../io/cache_files_crypto.hpp"
 #include <array>
 #include <fstream>
@@ -313,8 +312,6 @@ LegacyMmdImage PrepareLegacyMmdImage(const Manifest& manifest, const fs::path& i
     for (const auto& path : manifest.nativeDependencies)
         if (adaptImports(path)) adaptedDependencies.push_back(path);
     const bool adaptEntry = adaptImports(manifest.entry);
-    const bool originalCamera = manifest.legacyProfile == "first_person_camera_v4" &&
-        manifest.legacyEntrySha256 == kOriginalFirstPersonCameraSha256;
     const auto activeFacade = [](const fs::path& path) {
         if (auto existing = GetModuleHandleW(L"MMDFacade.dll")) {
             const auto bound = ModulePath(existing);
@@ -325,8 +322,7 @@ LegacyMmdImage PrepareLegacyMmdImage(const Manifest& manifest, const fs::path& i
         }
         return path;
     };
-    if (!adaptEntry && !originalCamera && adaptedDependencies.empty()) {
-        if (manifest.legacyProfile == "first_person_camera_v4") return result;
+    if (!adaptEntry && adaptedDependencies.empty()) {
         if (fs::is_regular_file(install / L"MMDFacade.dll"))
             result.facade = activeFacade(PackageFile(install, "MMDFacade.dll"));
         return result;
@@ -349,9 +345,6 @@ LegacyMmdImage PrepareLegacyMmdImage(const Manifest& manifest, const fs::path& i
     std::vector<Bytes> images;
     images.push_back(std::move(entryImage));
     images.push_back(ReadImage(facade, source));
-    images.emplace_back();
-    if (manifest.legacyProfile == "effekseer_v2")
-        images[2] = ReadImage(PackageFile(manifest.package, "efk.pmd"), source);
     for (const auto& path : adaptedDependencies) {
         const auto name = Utf8(path.filename().native());
         images.emplace_back(name.begin(), name.end());
@@ -364,11 +357,10 @@ LegacyMmdImage PrepareLegacyMmdImage(const Manifest& manifest, const fs::path& i
         directory /= part; HoldDirectory(directory, retainedFiles, true);
     }
     Publish(directory / manifest.entry.filename(), images[0]);
-    if (!images[2].empty()) Publish(directory / L"efk.pmd", images[2]);
     for (std::size_t i = 0; i < adaptedDependencies.size(); ++i) {
         const auto& path = adaptedDependencies[i];
         const auto adapted = directory / path.filename();
-        Publish(adapted, images[4 + 2 * i]);
+        Publish(adapted, images[3 + 2 * i]);
         result.sourcePaths.emplace(adapted, path);
         auto dep = std::find(result.manifest.nativeDependencies.begin(), result.manifest.nativeDependencies.end(), path);
         *dep = adapted;
@@ -384,31 +376,18 @@ LegacyMmdImage PrepareLegacyMmdImage(const Manifest& manifest, const fs::path& i
 bool BootstrapLegacyMme() noexcept {
     if (attempted) return safeToContinue;
     attempted = true;
-    bool on12Requested = false;
     try {
         const auto install = local_data::ExecutableDirectory();
         if (install.empty()) throw std::runtime_error("installation directory unavailable");
         const auto discovered = Discover(install / L"PLUGINS");
         for (const auto& d : discovered.diagnostics) LogMessage(d);
         const auto order = Resolve(discovered, LogMessage);
-        for (auto index : order) {
-            const auto& request = discovered.packages[index];
-            if (request.kind != Manifest::Kind::Native || request.startupRenderBackend.empty()) continue;
-            // Inspect the declared entry; never execute a DLL to probe its interface.
-            if (WindowsVersion() < request.minWindows) { LogMessage(request.id + ": startup Windows version is unsupported"); continue; }
-            try {
-                InspectPe(request.entry);
-                if (!HasNativeFactory(request.entry))
-                    throw std::runtime_error("startup entry has no native ABI factory");
-                on12Requested = true;
-            } catch (const std::exception& error) { LogMessage(request.id + ": " + error.what()); RecordMmeStartupError(request.id, error.what()); }
-        }
         const Manifest* legacy = nullptr;
         for (auto index : order) if (discovered.packages[index].kind == Manifest::Kind::LegacyMme) {
             if (legacy) throw std::runtime_error("enable only one legacy MME package per process");
             legacy = &discovered.packages[index];
         }
-        if (!legacy) { ConfigureMmeRenderStartup(on12Requested, false, nullptr); return true; }
+        if (!legacy) return true;
         status.id = legacy->id;
         status.packageEntry = legacy->entry;
         if (WindowsVersion() < legacy->minWindows) throw std::runtime_error("legacy package minimum Windows version is not met");
@@ -485,7 +464,6 @@ bool BootstrapLegacyMme() noexcept {
         }
         status.loaded = true; safeToContinue = true;
         LogMessage(status.id + " loaded from " + Utf8(directory.native()));
-        ConfigureMmeRenderStartup(on12Requested, true, hackModule);
     } catch (const std::exception& e) {
         try { status.error = e.what(); LogMessage(status.error); } catch (...) {}
     } catch (...) {
@@ -494,7 +472,6 @@ bool BootstrapLegacyMme() noexcept {
     if (!status.error.empty() && runtime_log::ErrorDialogsEnabled()) {
         try { MessageBoxW(nullptr, Wide(status.id + "\n" + status.error).c_str(), L"MMDFacade：MME 加载失败", MB_OK | MB_ICONERROR); } catch (...) {}
     }
-    if (!status.loaded) ConfigureMmeRenderStartup(on12Requested, false, nullptr);
     return safeToContinue;
 }
 }

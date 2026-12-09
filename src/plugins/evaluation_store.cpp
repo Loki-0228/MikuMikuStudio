@@ -1119,6 +1119,30 @@ MmsEvaluationApiV1 EvaluationStore::Api(Client& client) {
             return c && c->owner ? c->owner->ReadAccessoryMesh(*c, frame, first, count, out, &AccessoryMeshFrameData::materials) : MMS_E_ARGUMENT;
         });
     };
+    api.readBonePoses = [](void* ctx, MmsHandle frame, uint32_t model, uint32_t first, uint32_t count, MmsEvaluationScenePoseV1* out) {
+        return Gateway([&] {
+            auto* c = static_cast<Client*>(ctx);
+            return c && c->owner ? c->owner->ReadBonePoses(*c, frame, model, first, count, out) : MMS_E_ARGUMENT;
+        });
+    };
+    api.sampleBones = [](void* ctx, MmsHandle source, const MmsId* bones, uint32_t count, MmsTime time, MmsBoneChannelsV1* out) {
+        return Gateway([&] {
+            auto* c = static_cast<Client*>(ctx);
+            return c && c->owner ? c->owner->SampleBones(*c, source, bones, count, time, out) : MMS_E_ARGUMENT;
+        });
+    };
+    api.sampleMorphs = [](void* ctx, MmsHandle source, const MmsId* morphs, uint32_t count, MmsTime time, MmsMorphWeightV1* out) {
+        return Gateway([&] {
+            auto* c = static_cast<Client*>(ctx);
+            return c && c->owner ? c->owner->SampleMorphs(*c, source, morphs, count, time, out) : MMS_E_ARGUMENT;
+        });
+    };
+    api.queryData = [](void* ctx, MmsHandle handle, uint32_t objectIndex, MmsString dataId, void* outStruct, uint32_t outSize) {
+        return Gateway([&] {
+            auto* c = static_cast<Client*>(ctx);
+            return c && c->owner ? c->owner->QueryData(*c, handle, objectIndex, dataId, outStruct, outSize) : MMS_E_ARGUMENT;
+        });
+    };
     return api;
 }
 
@@ -3785,6 +3809,164 @@ MmsResult EvaluationStore::ReadBonePose(Client& client, MmsHandle frame, uint32_
     }
     FinishMeshRead(payload,client,0);
     return result;
+}
+
+MmsResult EvaluationStore::ReadBonePoses(Client& client, MmsHandle frame, uint32_t model,
+    uint32_t first, uint32_t count, MmsEvaluationScenePoseV1* out) {
+    if (count && !out) return MMS_E_ARGUMENT;
+    std::shared_ptr<const Payload> payload;
+    const std::vector<MmsId>* bones = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (client.retired) return MMS_E_NOT_READY;
+        const auto found = sources_.find(frame);
+        if (found == sources_.end() || found->second.owner != &client) return MMS_E_NOT_FOUND;
+        const auto& candidate = found->second.data;
+        if (candidate->kind != Payload::Kind::SceneFrame) return MMS_E_UNSUPPORTED;
+        const auto& models = *candidate->sceneFrame->models;
+        if (model >= models.size()) return MMS_E_NOT_FOUND;
+        const auto boneCount = static_cast<uint32_t>(models[model].bones.size());
+        if (first > boneCount || count > boneCount - first) return MMS_E_NOT_FOUND;
+        if (!count) return MMS_OK;
+        bones = &models[model].bones;
+        payload = candidate;
+        ++client.active;
+    }
+    std::vector<MmsEvaluationScenePoseV1> values;
+    const auto result = Gateway([&]() -> MmsResult {
+        values.resize(count);
+        for (uint32_t i = 0; i < count; ++i) {
+            MmsEvaluationScenePoseV1& value = values[i];
+            const auto sampled = payload->sceneFrame->sample(model, first + i, value);
+            if (sampled != MMS_OK) return sampled;
+            if (value.reserved) return MMS_E_FAILED;
+            for (float n : value.rigid) if (!std::isfinite(n)) return MMS_E_FAILED;
+            for (float n : value.scaled) if (!std::isfinite(n)) return MMS_E_FAILED;
+            for (float n : value.attachmentBefore) if (!std::isfinite(n)) return MMS_E_FAILED;
+            for (float n : value.attachmentAfter) if (!std::isfinite(n)) return MMS_E_FAILED;
+            for (float n : value.jointPosition) if (!std::isfinite(n)) return MMS_E_FAILED;
+            value.h = Header<MmsEvaluationScenePoseV1>();
+            value.bone = (*bones)[first + i];
+        }
+        return MMS_OK;
+    });
+    if (result == MMS_OK) std::memcpy(out, values.data(), sizeof(MmsEvaluationScenePoseV1) * count);
+    FinishMeshRead(payload, client, 0);
+    return result;
+}
+
+MmsResult EvaluationStore::SampleBones(Client& client, MmsHandle source, const MmsId* bones,
+    uint32_t count, MmsTime time, MmsBoneChannelsV1* out) {
+    if (count && (!bones || !out)) return MMS_E_ARGUMENT;
+    double frame = 0;
+    if (!FrameTime(time, frame)) return MMS_E_ARGUMENT;
+    std::shared_ptr<const Payload> payload;
+    std::vector<uint32_t> indices;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (client.retired) return MMS_E_NOT_READY;
+        const auto found = sources_.find(source);
+        if (found == sources_.end() || found->second.owner != &client) return MMS_E_NOT_FOUND;
+        const auto& candidate = found->second.data;
+        if (candidate->kind != Payload::Kind::Channels) return MMS_E_UNSUPPORTED;
+        if (!(candidate->flags & MMS_EVALUATION_CAP_BONE_CHANNELS)) return MMS_E_UNSUPPORTED;
+        if (!count) return MMS_OK;
+        indices.resize(count);
+        for (uint32_t i = 0; i < count; ++i) {
+            const auto located = candidate->index.find(bones[i]);
+            if (located == candidate->index.end()) return MMS_E_NOT_FOUND;
+            if (!(candidate->data->bones[located->second].flags & MMS_EVALUATION_BONE_LOCAL))
+                return MMS_E_UNSUPPORTED;
+            indices[i] = located->second;
+        }
+        payload = candidate;
+        ++client.active;
+    }
+    std::vector<MmsBoneChannelsV1> values;
+    const MmsResult result = Gateway([&]() -> MmsResult {
+        values.resize(count);
+        for (uint32_t i = 0; i < count; ++i) {
+            MmsBoneChannelsV1 produced{};
+            const MmsResult sampled = payload->data->sample(indices[i], frame, produced);
+            if (sampled != MMS_OK) return sampled;
+            for (float channel : produced.position) if (!std::isfinite(channel)) return MMS_E_FAILED;
+            for (float channel : produced.rotation) if (!std::isfinite(channel)) return MMS_E_FAILED;
+            for (float channel : produced.scale) if (!std::isfinite(channel)) return MMS_E_FAILED;
+            if (produced.flags & ~static_cast<uint32_t>(MMS_EVALUATION_PHYSICS_DISABLED)) return MMS_E_FAILED;
+            if (produced.reserved) return MMS_E_FAILED;
+            produced.h = Header<MmsBoneChannelsV1>();
+            produced.reserved = 0;
+            values[i] = produced;
+        }
+        return MMS_OK;
+    });
+    if (result == MMS_OK) std::memcpy(out, values.data(), sizeof(MmsBoneChannelsV1) * count);
+    FinishMeshRead(payload, client, 0);
+    return result;
+}
+
+MmsResult EvaluationStore::SampleMorphs(Client& client, MmsHandle source, const MmsId* morphs,
+    uint32_t count, MmsTime time, MmsMorphWeightV1* out) {
+    if (count && (!morphs || !out)) return MMS_E_ARGUMENT;
+    double frame = 0;
+    if (!FrameTime(time, frame)) return MMS_E_ARGUMENT;
+    std::shared_ptr<const Payload> payload;
+    std::vector<uint32_t> indices;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (client.retired) return MMS_E_NOT_READY;
+        const auto found = sources_.find(source);
+        if (found == sources_.end() || found->second.owner != &client) return MMS_E_NOT_FOUND;
+        const auto& candidate = found->second.data;
+        if (candidate->kind != Payload::Kind::Channels) return MMS_E_UNSUPPORTED;
+        if (!(candidate->flags & MMS_EVALUATION_CAP_MORPH_WEIGHTS)) return MMS_E_UNSUPPORTED;
+        if (!count) return MMS_OK;
+        indices.resize(count);
+        for (uint32_t i = 0; i < count; ++i) {
+            const auto located = candidate->morphIndex.find(morphs[i]);
+            if (located == candidate->morphIndex.end()) return MMS_E_NOT_FOUND;
+            indices[i] = located->second;
+        }
+        payload = candidate;
+        ++client.active;
+    }
+    std::vector<MmsMorphWeightV1> values;
+    const MmsResult result = Gateway([&]() -> MmsResult {
+        values.resize(count);
+        for (uint32_t i = 0; i < count; ++i) {
+            MmsMorphWeightV1 produced{};
+            const MmsResult sampled = payload->data->sampleMorph(indices[i], frame, produced);
+            if (sampled != MMS_OK) return sampled;
+            if (!std::isfinite(produced.value)) return MMS_E_FAILED;
+            if (produced.reserved) return MMS_E_FAILED;
+            produced.h = Header<MmsMorphWeightV1>();
+            produced.reserved = 0;
+            values[i] = produced;
+        }
+        return MMS_OK;
+    });
+    if (result == MMS_OK) std::memcpy(out, values.data(), sizeof(MmsMorphWeightV1) * count);
+    FinishMeshRead(payload, client, 0);
+    return result;
+}
+
+MmsResult EvaluationStore::QueryData(Client& client, MmsHandle handle, uint32_t /*objectIndex*/,
+    MmsString dataId, void* outStruct, uint32_t outSize) {
+    if (!dataId.data || !dataId.bytes) return MMS_E_ARGUMENT;
+    if ((outStruct == nullptr) != (outSize == 0)) return MMS_E_ARGUMENT;
+    if (outStruct) {
+        if (outSize < sizeof(MmsHeader)) return MMS_E_ARGUMENT;
+        MmsHeader header{};
+        std::memcpy(&header, outStruct, sizeof(header));
+        if (header.size != outSize) return MMS_E_ARGUMENT;
+        if (header.major != 1 || header.minor != 0) return MMS_E_VERSION;
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (client.retired) return MMS_E_NOT_READY;
+    const auto found = sources_.find(handle);
+    if (found == sources_.end() || found->second.owner != &client) return MMS_E_NOT_FOUND;
+    // Extensible namespace dispatch point; unknown or unprovided dataIds return MMS_E_UNSUPPORTED.
+    return MMS_E_UNSUPPORTED;
 }
 
 MmsResult EvaluationStore::FrameImpulse(Client& client, MmsHandle frame, uint32_t model, uint32_t index,

@@ -175,6 +175,23 @@ public:
         if(!*this) return MMS_E_NOT_READY;
         return evaluation_detail::Read(out,[&](auto& value) { return lease_.api.readBonePose(lease_.api.context,lease_.handle,model,bone,&value); },evaluation_detail::Pose);
     }
+    MmsResult ReadBonePoses(std::uint32_t model,std::uint32_t first,std::uint32_t count,std::vector<MmsEvaluationScenePoseV1>& out) const noexcept {
+        if(!*this) return MMS_E_NOT_READY;
+        if(!lease_.api.readBonePoses) return MMS_E_UNSUPPORTED;
+        return evaluation_detail::Call([&]() -> MmsResult {
+            std::vector<MmsEvaluationScenePoseV1> buffer(count);
+            const auto result=lease_.api.readBonePoses(lease_.api.context,lease_.handle,model,first,count,buffer.data());
+            if(result!=MMS_OK) return result;
+            for(const auto& item:buffer) if(!evaluation_detail::ValueHeader(item) || !evaluation_detail::Pose(item)) return MMS_E_FAILED;
+            out=std::move(buffer);
+            return MMS_OK;
+        });
+    }
+    MmsResult QueryData(std::uint32_t objectIndex,MmsString dataId,void* outStruct,std::uint32_t outSize) const noexcept {
+        if(!*this) return MMS_E_NOT_READY;
+        if(!lease_.api.queryData) return MMS_E_UNSUPPORTED;
+        return lease_.api.queryData(lease_.api.context,lease_.handle,objectIndex,dataId,outStruct,outSize);
+    }
     MmsResult Retain(EvaluationSceneFrame& out) const noexcept { return lease_.Retain(out.lease_); }
     MmsResult Release() noexcept { return lease_.Release(); }
     MmsHandle detach() noexcept { return lease_.Detach(); }
@@ -333,6 +350,23 @@ public:
     MmsResult ReadBonePose(std::uint32_t model,std::uint32_t bone,MmsEvaluationScenePoseV1& out) const noexcept {
         if(!*this)return MMS_E_NOT_READY;
         return evaluation_detail::Read(out,[&](auto& value){return lease_.api.readBonePose(lease_.api.context,get(),model,bone,&value);},evaluation_detail::Pose);
+    }
+    MmsResult ReadBonePoses(std::uint32_t model,std::uint32_t first,std::uint32_t count,std::vector<MmsEvaluationScenePoseV1>& out) const noexcept {
+        if(!*this)return MMS_E_NOT_READY;
+        if(!lease_.api.readBonePoses)return MMS_E_UNSUPPORTED;
+        return evaluation_detail::Call([&]()->MmsResult{
+            std::vector<MmsEvaluationScenePoseV1> buffer(count);
+            const auto result=lease_.api.readBonePoses(lease_.api.context,get(),model,first,count,buffer.data());
+            if(result!=MMS_OK)return result;
+            for(const auto& item:buffer) if(!evaluation_detail::ValueHeader(item) || !evaluation_detail::Pose(item)) return MMS_E_FAILED;
+            out=std::move(buffer);
+            return MMS_OK;
+        });
+    }
+    MmsResult QueryData(std::uint32_t objectIndex,MmsString dataId,void* outStruct,std::uint32_t outSize) const noexcept {
+        if(!*this)return MMS_E_NOT_READY;
+        if(!lease_.api.queryData)return MMS_E_UNSUPPORTED;
+        return lease_.api.queryData(lease_.api.context,get(),objectIndex,dataId,outStruct,outSize);
     }
     MmsResult ReadVertices(std::uint32_t model,std::uint32_t first,std::uint32_t count,
         std::vector<MmsEvaluationMeshVertexV1>& out) const noexcept {

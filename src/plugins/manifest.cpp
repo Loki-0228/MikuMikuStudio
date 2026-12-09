@@ -112,8 +112,8 @@ Manifest ParseManifest(const fs::path& file, const Json& j, const Log& log) {
             m.optIn = optIn.text == "true";
         }
         if (profile == "device_reset_v1") m.major = 1;
-        else if (profile == "device_reset_v2" || profile == "effekseer_v2") m.major = 2;
-        else if (profile == "first_person_camera_v4" || profile == "window_observer_v4") m.major = 4;
+        else if (profile == "device_reset_v2") m.major = 2;
+        else if (profile == "window_observer_v4") m.major = 4;
         else if (profile != "window_observer_v3")
             throw std::invalid_argument("unsupported legacy MMDPlugin profile");
         m.minWindows = ParseVersion(j.At("minWindows").String());
@@ -134,12 +134,6 @@ Manifest ParseManifest(const fs::path& file, const Json& j, const Log& log) {
         const auto& optIn = j.At("optIn");
         if (optIn.kind != Json::Boolean) throw std::invalid_argument("optIn must be a boolean");
         m.optIn = optIn.text == "true";
-    }
-    if (j.object.count("startup")) {
-        const auto& startup = j.At("startup");
-        m.startupRenderBackend = startup.At("renderBackend").String();
-        if (startup.object.size() != 1 || m.startupRenderBackend != "mme-d3d9on12")
-            throw std::invalid_argument("startup requires the supported mme-d3d9on12 backend");
     }
     const auto& abi = j.At("abi"); m.major = abi.At("major").UInt(); m.minor = abi.At("minMinor").UInt();
     if (m.major != 1 || m.minor != 0) throw std::invalid_argument("unsupported plugin ABI");
@@ -163,9 +157,6 @@ Manifest ParseManifest(const fs::path& file, const Json& j, const Log& log) {
         CheckId(dep.id); if (dep.minimum >= dep.maximum || !dependencyIds.insert(dep.id).second) throw std::invalid_argument("invalid/duplicate dependency");
         m.dependencies.push_back(dep);
     }
-    if (!m.startupRenderBackend.empty() && std::none_of(m.services.begin(), m.services.end(), [](const auto& service) {
-            return service.id == "mms.render.mme.on12" && service.major == 1 && service.minor == 0;
-        })) throw std::invalid_argument("mme-d3d9on12 requires mms.render.mme.on12 1.0");
     std::set<std::wstring> paths;
     for (const auto& d : j.At("nativeDependencies").Items()) {
         auto p = PackageFile(m.package, d.String());
@@ -231,38 +222,15 @@ Discovery Discover(const fs::path& directory, bool useCache) {
                 // other native DLLs are identified by their direct ABI export.
                 const auto name = Lower(p.filename().native());
                 if (name == L"mmdplugin.dll") continue;
-                if (name != L"dx12mmepatch.dll" && name != L"mmsfirstpersoncamera.dll") {
-                    if (Lower(p.extension().native()) == L".dll") {
-                        bool native = false;
-                        try { native = HasNativeFactory(PackageFile(dir, Utf8(p.filename().native()))); }
-                        catch (const std::exception& e) { log(Utf8(p.native()) + ": DLL inspection: " + e.what()); }
-                        if (native) {
-                            try { result.packages.push_back(ReadAutomaticNative(p, log)); }
-                            catch (const std::exception& e) { fail(Utf8(p.native()) + ": " + e.what()); }
-                        } else automatic.Inspect(p);
-                    }
-                    continue;
+                if (Lower(p.extension().native()) == L".dll") {
+                    bool native = false;
+                    try { native = HasNativeFactory(PackageFile(dir, Utf8(p.filename().native()))); }
+                    catch (const std::exception& e) { log(Utf8(p.native()) + ": DLL inspection: " + e.what()); }
+                    if (native) {
+                        try { result.packages.push_back(ReadAutomaticNative(p, log)); }
+                        catch (const std::exception& e) { fail(Utf8(p.native()) + ": " + e.what()); }
+                    } else automatic.Inspect(p);
                 }
-                try {
-                    const auto entry = PackageFile(dir, Utf8(p.filename().native()));
-                    Manifest m; m.file = m.entry = entry; m.package = dir;
-                    if (name == L"dx12mmepatch.dll") {
-                        if (!HasPatch4MmsStartup(entry)) throw std::invalid_argument("missing Patch4MMS automatic-start marker");
-                        m.id = "patch4mms"; m.name = "dx12mmepatch"; m.version = {0, 2, 0};
-                        m.minWindows = {10, 0, 0}; m.startupRenderBackend = "mme-d3d9on12";
-                        m.capabilities = {"render.observe"}; m.services = {{"mms.render.mme.on12", 1, 0}};
-                    } else {
-                        const auto exports = InspectLegacyExports(entry);
-                        if (!exports.count("MMSLegacyCameraAdapterVersion") || !exports.count("version") ||
-                                !exports.count("create4") || !exports.count("destroy4"))
-                            throw std::invalid_argument("missing MMS camera adapter markers");
-                        m.kind = Manifest::Kind::LegacyMmdPlugin; m.major = 4;
-                        m.id = "org.mikumikustudio.legacy.first-person-camera"; m.name = "FirstPersonCamera (MMS)";
-                        m.version = {1, 0, 0}; m.minWindows = {6, 1, 0};
-                        m.legacyProfile = "first_person_camera_v4"; m.legacyEntrySha256 = Sha256(entry);
-                    }
-                    result.packages.push_back(std::move(m));
-                } catch (const std::exception& e) { fail(Utf8(p.native()) + ": " + e.what()); }
             }
         }
     };
@@ -271,10 +239,37 @@ Discovery Discover(const fs::path& directory, bool useCache) {
     return result;
 }
 std::vector<size_t> Resolve(const Discovery& d, const Log& log) {
+    // Explicit manifest packages (plugin.json / .plugin.json / embedded manifest)
+    // take precedence over manifest-less loose DLLs that share the same ID or
+    // the same entry DLL filename, preventing silent double-kill on accidental
+    // loose-copy installs while preserving duplicate rejection for equal peers.
+    std::set<std::wstring> explicitEntryNames;
+    std::map<std::string, size_t> explicitCountById;
+    for (const auto& m : d.packages) {
+        if (!m.implicitManifest) {
+            ++explicitCountById[m.id];
+            if (!m.entry.empty()) explicitEntryNames.insert(Lower(m.entry.filename().native()));
+        }
+    }
+    std::vector<bool> superseded(d.packages.size(), false);
     std::map<std::string, std::vector<size_t>> ids;
-    for (size_t i = 0; i < d.packages.size(); ++i) ids[d.packages[i].id].push_back(i);
+    for (size_t i = 0; i < d.packages.size(); ++i) {
+        const auto& m = d.packages[i];
+        if (m.implicitManifest) {
+            const bool sameIdExplicit = explicitCountById.count(m.id) && explicitCountById[m.id] == 1;
+            const bool sameDllExplicit = !m.entry.empty() &&
+                explicitEntryNames.count(Lower(m.entry.filename().native())) != 0;
+            if (sameIdExplicit || sameDllExplicit) {
+                superseded[i] = true;
+                if (log) log(m.id + ": ignoring loose DLL without manifest superseded by explicit package");
+                continue;
+            }
+        }
+        ids[m.id].push_back(i);
+    }
     std::vector<unsigned> state(d.packages.size()); std::vector<size_t> order;
     std::function<bool(size_t)> visit = [&](size_t n) {
+        if (superseded[n]) return false;
         if (state[n]) return state[n] == 2;
         const auto& m = d.packages[n]; state[n] = 1;
         if (ids[m.id].size() != 1 || d.config.disabled.count(m.id) ||

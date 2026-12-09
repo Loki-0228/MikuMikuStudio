@@ -19,7 +19,6 @@ import zipfile
 BUILD_FILES = (
     "MikuMikuStudio.exe",
     "MMDFacade.dll",
-    "PLUGINS/first-person-camera/MMSFirstPersonCamera.dll",
 )
 inspect_pe = runpy.run_path(str(Path(__file__).resolve().parents[1] / "tests/plugins/pe_audit.py"))["inspect"]
 FACADE_EXPORTS = {
@@ -27,10 +26,10 @@ FACADE_EXPORTS = {
     "MMSInitializeBuiltinMme",
 }
 STANDALONE_BRIDGES = {"mmdplugin.dll", "mmhack.dll"}
-CAMERA_DIR = "PLUGINS/first-person-camera"
-EXTRA_FILES = {f"{CAMERA_DIR}/{name}": f"src/legacy_first_person/{name}" for name in ("LICENSE", "README.md")}
-EXTRA_FILES["licenses/native_ui-LICENSE.txt"] = "third_party/native_ui/LICENSE"
-EXTRA_FILES["licenses/Bullet3-LICENSE.txt"] = "third_party/bullet3/LICENSE.txt"
+EXTRA_FILES = {
+    "licenses/native_ui-LICENSE.txt": "third_party/native_ui/LICENSE",
+    "licenses/Bullet3-LICENSE.txt": "third_party/bullet3/LICENSE.txt",
+}
 # Do not copy entire directories from a development checkout.
 REPO_FILES = (
     "LICENSE",
@@ -47,16 +46,16 @@ DEFAULT_BUILD = Path("build/cmake")
 DEFAULT_RELEASE = Path("build/release")
 DEFAULT_TEMPLATE = Path("build/packages/mms-adaptive-ui-template.zip")
 PACKAGE_FILES = frozenset((*BUILD_FILES, *REPO_FILES, *EXTRA_FILES, DEFAULT_TEMPLATE.name))
-PACKAGE_DIRS = frozenset(("PLUGINS", "licenses", CAMERA_DIR))
+PACKAGE_DIRS = frozenset(("PLUGINS", "licenses"))
 # Recognize only previous package-owned providers and camera package when rebuilding staging.
 # New output never contains these old locations, and adjacent user files still fail.
 PREVIOUS_PROVIDER_DIRS = ("PLUGINS/legacy-mmdplugin", "legacy-mmdplugin")
-PREVIOUS_CAMERA_DIR = "optional-plugins/first-person-camera"
-PREVIOUS_PACKAGE_DIRS = frozenset((*PREVIOUS_PROVIDER_DIRS, "optional-plugins", PREVIOUS_CAMERA_DIR))
+PREVIOUS_CAMERA_DIRS = ("PLUGINS/first-person-camera", "optional-plugins/first-person-camera")
+PREVIOUS_PACKAGE_DIRS = frozenset((*PREVIOUS_PROVIDER_DIRS, "optional-plugins", *PREVIOUS_CAMERA_DIRS))
 PREVIOUS_PACKAGE_FILES = frozenset(
-    ["MikuMikuDance.exe", "MMHack.dll", f"{CAMERA_DIR}/plugin.json"] +
+    ["MikuMikuDance.exe", "MMHack.dll"] +
     [f"{directory}/MMDPlugin.dll" for directory in PREVIOUS_PROVIDER_DIRS] +
-    [f"{PREVIOUS_CAMERA_DIR}/{name}" for name in ("MMSFirstPersonCamera.dll", "plugin.json", "LICENSE", "README.md")])
+    [f"{folder}/{name}" for folder in PREVIOUS_CAMERA_DIRS for name in ("MMSFirstPersonCamera.dll", "plugin.json", "LICENSE", "README.md")])
 
 
 def cache_value(cache: str, name: str) -> str:

@@ -19,6 +19,10 @@ typedef struct MmsRenderInfoV1 {
     uint32_t height;
     uint32_t backBufferFormat;
     uint32_t reserved2;
+    /* Extensible on-demand render backend query (V1.0 flattened). */
+    void* backendDataContext;
+    MmsResult (MMS_CALL *queryData)(void* backendDataContext, MmsString dataId,
+        void* outStruct, uint32_t outSize);
 } MmsRenderInfoV1;
 
 typedef struct MmsRenderLeaseDescV1 {

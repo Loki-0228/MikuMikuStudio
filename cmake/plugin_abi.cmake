@@ -3,8 +3,6 @@ enable_language(RC)
 include("${CMAKE_CURRENT_SOURCE_DIR}/sdk/mms/cmake/embed_manifest.cmake")
 add_subdirectory(src/legacy_mmhack)
 add_subdirectory(src/legacy_adapter)
-add_subdirectory(src/patch4mms)
-add_dependencies(MikuMikuStudio mms_patch4mms)
 set_target_properties(MMDFacade PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIG>")
 target_link_options(MMDFacade PRIVATE /SUBSYSTEM:WINDOWS,6.01 /DEBUG:NONE)
@@ -42,48 +40,10 @@ set_property(TARGET legacy_device_dispatch_tests PROPERTY COMPILE_OPTIONS "${_le
 set_target_properties(legacy_device_dispatch_tests PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/$<CONFIG>")
 add_test(NAME legacy_device_dispatch COMMAND legacy_device_dispatch_tests)
-# Legacy observers resolve this app-owned provider relative to the host EXE.
-add_library(mms_first_person_camera SHARED src/legacy_first_person/first_person.cpp)
-target_include_directories(mms_first_person_camera PRIVATE sdk/mms/include third_party/dxsdk-d3dx/include)
-target_link_libraries(mms_first_person_camera PRIVATE user32)
-target_compile_options(mms_first_person_camera PRIVATE /utf-8)
-target_link_options(mms_first_person_camera PRIVATE /SUBSYSTEM:WINDOWS,6.01)
-set_target_properties(mms_first_person_camera PROPERTIES OUTPUT_NAME MMSFirstPersonCamera
-    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIG>/PLUGINS/first-person-camera"
-    MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
-set_property(TARGET mms_first_person_camera APPEND PROPERTY LINK_DEPENDS
-    "${CMAKE_CURRENT_SOURCE_DIR}/cmake/package_legacy_camera.cmake"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/legacy_first_person/LICENSE"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/legacy_first_person/README.md")
-add_custom_command(TARGET mms_first_person_camera POST_BUILD
-    COMMAND "${CMAKE_COMMAND}" "-DDLL=$<TARGET_FILE:mms_first_person_camera>"
-        "-DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/src/legacy_first_person"
-        -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/package_legacy_camera.cmake"
-    VERBATIM)
-install(TARGETS mms_first_person_camera RUNTIME DESTINATION PLUGINS/first-person-camera)
-add_custom_target(mms_camera_remove_manifest
-    COMMAND "${CMAKE_COMMAND}" -E rm -f
-        "${CMAKE_BINARY_DIR}/$<CONFIG>/PLUGINS/first-person-camera/plugin.json"
-    VERBATIM)
-add_dependencies(mms_first_person_camera mms_camera_remove_manifest)
-install(CODE "file(REMOVE \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/PLUGINS/first-person-camera/plugin.json\")")
-install(FILES src/legacy_first_person/LICENSE src/legacy_first_person/README.md
-    DESTINATION PLUGINS/first-person-camera)
-add_dependencies(MikuMikuStudio mms_first_person_camera)
 add_executable(legacy_auto_discovery_tests EXCLUDE_FROM_ALL tests/plugins/legacy_auto_discovery_tests.cpp)
 target_include_directories(legacy_auto_discovery_tests PRIVATE src/plugins)
 target_link_libraries(legacy_auto_discovery_tests PRIVATE mms_plugin_runtime)
 set_target_properties(legacy_auto_discovery_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/$<CONFIG>")
-add_executable(original_camera_preflight_tests EXCLUDE_FROM_ALL tests/plugins/original_camera_preflight_tests.cpp)
-target_include_directories(original_camera_preflight_tests PRIVATE src/plugins)
-target_link_libraries(original_camera_preflight_tests PRIVATE mms_plugin_runtime)
-add_dependencies(original_camera_preflight_tests mms_legacy_mmd_provider)
-set_target_properties(original_camera_preflight_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/$<CONFIG>")
-add_executable(original_camera_input_tests EXCLUDE_FROM_ALL tests/plugins/original_camera_input_tests.cpp)
-target_include_directories(original_camera_input_tests PRIVATE third_party/dxsdk-d3dx/include sdk/mms/include)
-target_link_libraries(original_camera_input_tests PRIVATE mikumikustudio_core d3d9 winmm dsound)
-set_target_properties(original_camera_input_tests PROPERTIES ENABLE_EXPORTS ON RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/$<CONFIG>")
-add_dependencies(original_camera_input_tests MMDFacade mms_legacy_mmd_provider)
 add_executable(legacy_image_tests EXCLUDE_FROM_ALL
     tests/plugins/legacy_image_tests.cpp src/plugins/legacy_image.cpp)
 target_compile_features(legacy_image_tests PRIVATE cxx_std_17)
@@ -386,7 +346,6 @@ add_library(mms_plugin_runtime STATIC
     src/plugins/legacy_image.cpp
     src/plugins/legacy_runtime.cpp
     src/plugins/mme_render_startup.cpp
-    src/plugins/original_camera_memory.cpp
     src/plugins/legacy_discovery.cpp
     src/plugins/manifest.cpp
     src/plugins/native_discovery.cpp
@@ -1656,12 +1615,6 @@ set_target_properties(legacy_effect_callback_tests PROPERTIES ENABLE_EXPORTS ON
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/$<CONFIG>")
 add_dependencies(legacy_effect_callback_tests legacy_callback_fixture_v2 legacy_callback_fixture_v4
     legacy_callback_fixture_array4 MMDFacade)
-add_executable(first_person_camera_tests EXCLUDE_FROM_ALL tests/plugins/first_person_camera_tests.cpp)
-target_include_directories(first_person_camera_tests PRIVATE third_party/dxsdk-d3dx/include sdk/mms/include)
-target_link_libraries(first_person_camera_tests PRIVATE mikumikustudio_core d3d9 winmm dsound)
-set_target_properties(first_person_camera_tests PROPERTIES ENABLE_EXPORTS ON
-    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/$<CONFIG>")
-add_dependencies(first_person_camera_tests mms_first_person_camera)
 add_executable(legacy_mmd_menu_tests EXCLUDE_FROM_ALL tests/legacy_mmd_menu_tests.cpp)
 target_include_directories(legacy_mmd_menu_tests PRIVATE include src)
 set_target_properties(legacy_mmd_menu_tests PROPERTIES
@@ -1689,9 +1642,6 @@ if(MIKUMIKUSTUDIO_BUILD_UI_TESTS)
 endif()
 find_program(MMS_ABI_POWERSHELL NAMES pwsh)
 if(Python3_Interpreter_FOUND)
-    add_test(NAME mmdfacade_camera_input COMMAND "${Python3_EXECUTABLE}"
-        "${CMAKE_CURRENT_SOURCE_DIR}/tests/plugins/run_first_person_camera.py" --build "${CMAKE_BINARY_DIR}")
-    set_tests_properties(mmdfacade_camera_input PROPERTIES TIMEOUT 180 RUN_SERIAL TRUE)
     add_test(NAME mmdfacade_callback_matrix COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/plugins/run_mmdfacade_callbacks.py" --build "${CMAKE_BINARY_DIR}")
     set_tests_properties(mmdfacade_callback_matrix PROPERTIES TIMEOUT 300 RUN_SERIAL TRUE)
@@ -1739,15 +1689,3 @@ foreach(_plugin_config_directory IN LISTS _plugin_config_directories)
     endif()
 endforeach()
 install(FILES PLUGINS/config.json DESTINATION PLUGINS)
-
-add_library(mme_startup_bridge SHARED EXCLUDE_FROM_ALL tests/plugins/mme_startup_bridge.cpp)
-add_executable(mme_startup_tests EXCLUDE_FROM_ALL tests/plugins/mme_startup_tests.cpp)
-target_include_directories(mme_startup_tests PRIVATE src/plugins)
-target_link_libraries(mme_startup_tests PRIVATE mms_plugin_runtime)
-add_dependencies(mme_startup_tests mme_startup_bridge)
-add_dependencies(mme_startup_tests mms_patch4mms mms_first_person_camera)
-add_test(NAME mme_startup_discovery COMMAND mme_startup_tests "$<TARGET_FILE:mms_patch4mms>" discovery "$<TARGET_FILE:mme_startup_bridge>" "$<TARGET_FILE:mms_first_person_camera>")
-set_target_properties(mme_startup_tests mme_startup_bridge PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/$<CONFIG>")
-foreach(scenario dx9 disabled missing bridge-missing deny fallback disable-failed hardware)
-    add_test(NAME mme_startup_${scenario} COMMAND mme_startup_tests "$<TARGET_FILE:mme_startup_bridge>" "${scenario}")
-endforeach()

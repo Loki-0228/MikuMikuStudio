@@ -82,6 +82,7 @@ Manifest ReadAutomaticNative(const fs::path& file, const Log& log) {
     manifest.file = manifest.entry = entry; manifest.package = entry.parent_path();
     manifest.id = DefaultId(entry); manifest.name = Utf8(entry.stem().native());
     manifest.version = {0, 0, 0}; manifest.minWindows = {6, 1, 0};
+    manifest.implicitManifest = true;
     AdjacentDependencies(manifest);
     if (log) log(manifest.id + ": native DLL discovered without a manifest; using ABI 1.0 and filename identity");
     return manifest;

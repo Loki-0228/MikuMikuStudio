@@ -2,7 +2,6 @@
 #include "runtime.hpp"
 #include "iat_hook.hpp"
 namespace mme_re::mmhack {
-BOOL set_mme_dx12_patch(BOOL enable) noexcept;
 // Returns the calling thread's previous mode for scoped restoration.
 BOOL set_accessory_preparation(BOOL enabled) noexcept;
 bool accessory_preparation_active() noexcept;

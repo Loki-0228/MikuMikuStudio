@@ -111,10 +111,11 @@ struct FollowChange final:HistoryChange,std::enable_shared_from_this<FollowChang
         const bool cameraView=cameraMode||tracking;
         if(cameraView&&v.parentModel>=0){const auto& b=AddBone(unsigned(v.parentModel),v.parentBone);
             std::array<float,3> out{};for(unsigned i=0;i<3;++i)out[i]=b.matrix[i]*b.position[0]+b.matrix[4+i]*b.position[1]+b.matrix[8+i]*b.position[2]+b.matrix[12+i];return out;}
-        if(reference&&selected){const auto m=AddModel(slot);const auto& ref=models[m];
+        const int effectiveRef=reference?reference:(!tracking&&cameraMode&&app.panOrbitEnabled?2:0);
+        if(effectiveRef&&selected){const auto m=AddModel(slot);const auto& ref=models[m];
             const auto* mdlRec=mdl::Mdl(selected);
             if(ref.table&&ref.count>0){
-                if(reference==1){
+                if(effectiveRef==1){
                     const int index=(mdlRec->centerBone>=0&&unsigned(mdlRec->centerBone)<ref.count)?mdlRec->centerBone:0;
                     const auto& b=AddBone(slot,index);
                     return {b.matrix[12],b.matrix[13],b.matrix[14]};

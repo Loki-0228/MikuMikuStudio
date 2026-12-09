@@ -52,6 +52,9 @@ typedef struct MmsFormatRegistryApiV1 {
 	MmsResult (MMS_CALL *enumerate)(void*, MmsSpan* outInfos, MmsHandle* outLease);
 	MmsResult (MMS_CALL *probePath)(void*, MmsString formatId, MmsString path, MmsFormatProbeResultV1* outResult);
 	MmsResult (MMS_CALL *releaseLease)(void*, MmsHandle lease);
+	/* Extensible on-demand metadata query for a prepared format candidate (V1.0 flattened). */
+	MmsResult (MMS_CALL *queryCandidateData)(void*, MmsHandle candidate, MmsString dataId,
+		void* outStruct, uint32_t outSize);
 } MmsFormatRegistryApiV1;
 #pragma pack(pop)
 
@@ -59,6 +62,6 @@ typedef struct MmsFormatRegistryApiV1 {
 static_assert(sizeof(MmsFormatProbeResultV1) == 24, "MMS format probe result");
 static_assert(sizeof(MmsFormatProviderDescV1) == 104, "MMS format provider desc");
 static_assert(sizeof(MmsFormatInfoV1) == 80, "MMS format info");
-static_assert(sizeof(MmsFormatRegistryApiV1) == 56, "MMS format registry API");
+static_assert(sizeof(MmsFormatRegistryApiV1) == 64, "MMS format registry API");
 #endif
 #endif

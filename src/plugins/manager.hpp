@@ -3,6 +3,7 @@
 #include <mms/dx9_export_context.h>
 #include <mms/dx9_validation_context.h>
 #include <mms/project_effects.h>
+#include <mms/compute_deformer.h>
 #include "ui_registry.hpp"
 #include "loader_win32.hpp"
 #include "render_service.hpp"
@@ -170,6 +171,8 @@ public:
     MmsResult PrepareDx12ViewportFrame(const MmsDx12ViewportFrameV1&, const MmsDx12EffectClocksV1&,
         const Dx12SceneTargetSink*, const MmsDx12VideoSampleInfoV1*) noexcept;
     void RetireDx12Viewport(uint64_t) noexcept;
+    bool HasGpuDx12Deformers(uint32_t stage) const noexcept;
+    MmsResult EvaluateGpuDx12Deformers(uint32_t stage, const MmsDx12DeformerFrameV1&) noexcept;
     bool HasDx12Postprocess(uint32_t exportMode) const noexcept;
     MmsResult RecordDx12Postprocess(MmsDx12PostprocessFrameV1, const Dx12PostprocessCommandSink&) noexcept;
     void RetireDx12Postprocess(uint64_t) noexcept;

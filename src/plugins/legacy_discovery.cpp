@@ -1,14 +1,11 @@
 #include "legacy_discovery.hpp"
 #include "loader_win32.hpp"
-#include "original_camera_memory.hpp"
 #include "mikumikustudio/win32_file_path.hpp"
 #include <fstream>
 
 namespace mikumikustudio::plugins {
 namespace {
 constexpr auto kMme = "74b3f5882a3bad28131cbc57994e2f960938e6ca850fc7139018ce4822bd87dc";
-constexpr auto kEffekseer = "2a7cf3d9afce099228168a1529589f48b5a232befa24cbaa4ab363756c11f532";
-constexpr auto kUtility = "c778de083c77a6850b56f98ac8f056d0e8c104c833f24aea420d4715a87612c5";
 constexpr size_t kCacheLimit = 16 * 1024 * 1024;
 bool Plain(const fs::path& path) {
     auto a = GetFileAttributesW(win32_file_path::Extended(path).c_str());
@@ -102,17 +99,6 @@ Manifest Automatic(const fs::path& file, const std::string& hash, const std::str
     if (profile == "mme037" && hash == kMme) {
         m.kind = Manifest::Kind::LegacyMme; m.major = 0; m.legacyProfile.clear();
         m.id = "org.mikumikustudio.legacy.mme"; m.name = "MME 0.37"; m.version = {0, 37, 0};
-    } else if (profile == "effekseer_v2" && hash == kEffekseer) {
-        m.id = "org.mikumikustudio.legacy.effekseer"; m.name = "EffekseerForMMD"; m.major = 2; m.version = {0, 25, 0};
-    } else if (profile == "window_observer_v3" && hash == kUtility) {
-        m.id = "org.mikumikustudio.legacy.mmdutility"; m.name = "MMDUtility"; m.major = 3; m.version = {1, 0, 0};
-    } else if (profile == "original_camera_926" && hash == kOriginalFirstPersonCameraSha256) {
-        m.id = "org.mikumikustudio.legacy.original-first-person-camera"; m.name = "FirstPersonCamera v0.01 (original DLL)";
-        m.major = 4; m.version = {0, 1, 0}; m.legacyProfile = "first_person_camera_v4";
-    } else if (profile == "first_person_camera_v4") {
-        m.id = "org.mikumikustudio.legacy.first-person-camera"; m.name = "FirstPersonCamera (MMS adapter)";
-        m.optIn = true;
-        m.major = 4; m.version = {0, 1, 0};
     } else if (profile == "mmd_plugin_auto") {
         m.id = AutomaticIdentity(file); m.name = Utf8(file.stem().native());
         m.major = 0; // Selected from version() after dependency preflight and loading.
@@ -147,7 +133,7 @@ LegacyDiscovery::LegacyDiscovery(const fs::path& root, Discovery& result, bool u
             bytes = ReadFile(win32_file_path::Extended(cache_), kCacheLimit);
         }
         const auto json = Json::Parse(bytes, kCacheLimit);
-        if (json.At("schemaVersion").UInt() != 3 || json.At("root").String() != Utf8(Lower(root.native()))) return;
+        if (json.At("schemaVersion").UInt() != 4 || json.At("root").String() != Utf8(Lower(root.native()))) return;
         for (const auto& item : json.At("files").Items()) {
             if (previous_.size() >= 32768) throw std::runtime_error("discovery cache limit");
             previous_.emplace(item.At("path").String(), Entry{item.At("stamp").String(), item.At("hash").String(),
@@ -175,11 +161,6 @@ void LegacyDiscovery::Inspect(const fs::path& file) {
                 if (exports.count("version") || HasFactory(exports) || (exports.count("Initialize") && exports.count("OnLostDevice") && exports.count("OnResetDevice"))) {
                     entry.hash = Sha256(file);
                     if (entry.hash == kMme) entry.profile = "mme037";
-                    else if (entry.hash == kEffekseer) entry.profile = "effekseer_v2";
-                    else if (entry.hash == kOriginalFirstPersonCameraSha256) entry.profile = "original_camera_926";
-                    else if (entry.hash == kUtility) entry.profile = "window_observer_v3";
-                    else if (exports.count("MMSLegacyCameraAdapterVersion") && exports.count("create4") && exports.count("destroy4"))
-                        entry.profile = "first_person_camera_v4";
                     else if (HasFactory(exports)) {
                         if (!exports.count("version")) entry.error = "legacy plugin missing direct export version";
                         else if (!HasFactoryPair(exports)) entry.error = "legacy plugin has no matching direct create/destroy exports";
@@ -205,7 +186,7 @@ void LegacyDiscovery::Save() noexcept {
         for (const auto* part : {L"cache", L"plugins"}) {
             parent /= part; fs::create_directory(win32_file_path::Extended(parent)); CheckParents(parent);
         }
-        std::string json = "{\"schemaVersion\":3,\"root\":" + JsonQuote(Utf8(Lower(root_.native()))) + ",\"files\":[";
+        std::string json = "{\"schemaVersion\":4,\"root\":" + JsonQuote(Utf8(Lower(root_.native()))) + ",\"files\":[";
         bool comma = false;
         for (const auto& [path, entry] : current_) {
             if (comma) json += ','; comma = true;

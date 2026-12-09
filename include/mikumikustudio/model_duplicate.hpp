@@ -24,7 +24,7 @@ struct ModelLinkEntry {
 };
 
 #if !MMD_ORIGINAL_PROFILE
-void EnsureMenuItems(MMDApp* app) noexcept;
+bool HandleContextMenu(MMDApp* app, void* targetHwnd, std::intptr_t lParam) noexcept;
 bool HandleCommand(MMDApp* app, unsigned command) noexcept;
 void CloneModelAnimationAndAppearance(unsigned char* sourceRaw, unsigned char* copyRaw) noexcept;
 bool DuplicateModelSlot(MMDApp* app, unsigned sourceSlot, bool linked,
@@ -37,7 +37,7 @@ void CapturePmm(const MMDApp& app, pmm_extension::Document& document);
 void LoadPmm(MMDApp& app, const pmm_extension::Document& document);
 void ShowLinkManagerDialog(MMDApp* app) noexcept;
 #else
-inline void EnsureMenuItems(MMDApp*) noexcept {}
+inline bool HandleContextMenu(MMDApp*, void*, std::intptr_t) noexcept { return false; }
 inline bool HandleCommand(MMDApp*, unsigned) noexcept { return false; }
 inline void CloneModelAnimationAndAppearance(unsigned char*, unsigned char*) noexcept {}
 inline bool DuplicateModelSlot(MMDApp*, unsigned, bool, std::int32_t = 0, unsigned* = nullptr) noexcept { return false; }

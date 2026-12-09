@@ -28,11 +28,31 @@
         "MIKUMIKUSTUDIO_ENABLE_DX12": "ON",
         "MIKUMIKUSTUDIO_PROFILE": "full"
       }
+    },
+    {
+      "name": "win7-x64-dist",
+      "displayName": "Win7 SP1 x64 distribution (/GL + /LTCG)",
+      "inherits": "win7-x64",
+      "binaryDir": "${sourceDir}/build/cmake-dist",
+      "cacheVariables": {
+        "MIKUMIKUSTUDIO_ENABLE_LTCG": "ON"
+      }
+    },
+    {
+      "name": "modern-x64-dist",
+      "displayName": "Windows 10/11 x64 distribution (/GL + /LTCG)",
+      "inherits": "modern-x64",
+      "binaryDir": "${sourceDir}/build/modern-dist",
+      "cacheVariables": {
+        "MIKUMIKUSTUDIO_ENABLE_LTCG": "ON"
+      }
     }
   ],
   "buildPresets": [
     { "name": "win7-x64-release", "configurePreset": "win7-x64", "configuration": "Release", "jobs": 1 },
-    { "name": "modern-x64-release", "configurePreset": "modern-x64", "configuration": "Release", "jobs": 1 }
+    { "name": "modern-x64-release", "configurePreset": "modern-x64", "configuration": "Release", "jobs": 1 },
+    { "name": "win7-x64-dist-release", "configurePreset": "win7-x64-dist", "configuration": "Release", "jobs": 1 },
+    { "name": "modern-x64-dist-release", "configurePreset": "modern-x64-dist", "configuration": "Release", "jobs": 1 }
   ],
   "testPresets": [
     { "name": "win7-x64-release", "configurePreset": "win7-x64", "configuration": "Release", "output": { "outputOnFailure": true } },

@@ -53,7 +53,7 @@ HRESULT STDMETHODCALLTYPE Direct3DWrapper::CreateDevice(UINT adapter, D3DDEVTYPE
   if (result == S_OK && output && *output) *output = runtime_.wrap(*output);
   return result;
 }
-DeviceWrapper::DeviceWrapper(IDirect3DDevice9* value, Runtime& owner, On12Presenter::OutputFactory output) : original_(value), runtime_(owner), router_(value, owner.state, owner.callbacks), presenter_(output) {
+DeviceWrapper::DeviceWrapper(IDirect3DDevice9* value, Runtime& owner) : original_(value), runtime_(owner), router_(value, owner.state, owner.callbacks) {
   runtime_.device_wrappers.emplace(value, this);
   original_->AddRef(); // Extra retained reference observed in 0x1bd0.
 }
@@ -64,13 +64,9 @@ ULONG STDMETHODCALLTYPE DeviceWrapper::ReleaseBody() {
   // Raw interfaces returned by QueryInterface or a mesh holding the native
   // device bypass this wrapper. A mesh holding this wrapper balances its own
   // AddRef/Release here; Mesh::GetDevice forwards whichever device it holds.
-  // Presentation surfaces retain the native device. Release ours before
-  // evaluating the final reference count and before MME tears down resources.
-  if (local_references_ == 1) presenter_.Reset();
   ULONG remaining = original_->Release();
   --local_references_;
   if (remaining == 1 || local_references_ == 0) {
-    presenter_.Reset();
     router_.cleanup();                 // 0x180001db0, before the retained Release
     remaining = mme_isolated::owns(original_)
         ? mme_isolated::owner->releaseRetained(original_, remaining)
@@ -85,7 +81,6 @@ HRESULT STDMETHODCALLTYPE DeviceWrapper::GetDirect3DBody(IDirect3D9** output) {
   return result;
 }
 HRESULT STDMETHODCALLTYPE DeviceWrapper::ResetBody(D3DPRESENT_PARAMETERS* presentation) {
-  presenter_.Reset();
   return router_.reset(presentation, runtime_.host.trace_reset);
 }
 HRESULT STDMETHODCALLTYPE DeviceWrapper::PresentBody(const RECT* source, const RECT* destination, HWND window, const RGNDATA* dirty) {
@@ -99,8 +94,7 @@ HRESULT STDMETHODCALLTYPE DeviceWrapper::PresentBody(const RECT* source, const R
     ++owner.presents;
     return owner.lastPresent;
   }
-  return presenter_.Present(original_, source, destination, window, dirty, interactive,
-      runtime_.host.viewport_composition);
+  return original_->Present(source, destination, window, dirty);
 }
 HRESULT STDMETHODCALLTYPE DeviceWrapper::BeginSceneBody() { return router_.begin_scene(runtime_.host, this); }
 HRESULT STDMETHODCALLTYPE DeviceWrapper::EndSceneBody() { router_.finish_scene(); return original_->EndScene(); }

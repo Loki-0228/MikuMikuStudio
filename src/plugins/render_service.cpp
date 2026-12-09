@@ -20,6 +20,20 @@ bool RenderService::FlushDeviceLost() noexcept {
     pending_ = false;
     return true;
 }
+namespace {
+MmsResult MMS_CALL RenderBackendQueryData(void*, MmsString dataId, void* outStruct, uint32_t outSize) noexcept {
+    if (!dataId.data || !dataId.bytes) return MMS_E_ARGUMENT;
+    if ((outStruct == nullptr) != (outSize == 0)) return MMS_E_ARGUMENT;
+    if (outStruct) {
+        if (outSize < sizeof(MmsHeader)) return MMS_E_ARGUMENT;
+        MmsHeader header{};
+        std::memcpy(&header, outStruct, sizeof(header));
+        if (header.size != outSize) return MMS_E_ARGUMENT;
+        if (header.major != 1 || header.minor != 0) return MMS_E_VERSION;
+    }
+    return MMS_E_UNSUPPORTED;
+}
+}
 void RenderService::FramePresented(uint32_t width, uint32_t height, uint32_t format) noexcept {
     if (InCallback()) return;
     ++frameIndex_;
@@ -35,18 +49,19 @@ void RenderService::FramePresented(uint32_t width, uint32_t height, uint32_t for
     info.width = width_;
     info.height = height_;
     info.backBufferFormat = format_;
+    info.queryData = RenderBackendQueryData;
     // Copy the callback list: a callback may clear itself or register another
     // client, and the render path must not iterate a mutated container. If the
     // copy cannot be prepared, skip this notification entirely instead of
     // dispatching a partial list.
-    std::vector<std::pair<MmsRenderFrameCallbackV1, void*>> callbacks;
+    frameCallbacks_.clear();
     try {
-        callbacks.reserve(clients_.size());
-        for (Client* client : clients_) if (client->frame) callbacks.emplace_back(client->frame, client->frameContext);
+        frameCallbacks_.reserve(clients_.size());
+        for (Client* client : clients_) if (client->frame) frameCallbacks_.emplace_back(client->frame, client->frameContext);
     } catch (...) {
         return;
     }
-    for (const auto& [callback, context] : callbacks) {
+    for (const auto& [callback, context] : frameCallbacks_) {
         CallbackScope scope(callbackDepth_);
         try { Boundary([&] { callback(context, &info); return MMS_OK; }); } catch (...) {}
     }
@@ -61,14 +76,15 @@ void RenderService::InvokePhase(uint32_t phase) noexcept {
     info.width = width_;
     info.height = height_;
     info.backBufferFormat = format_;
-    std::vector<std::pair<MmsRenderPhaseCallbackV1, void*>> callbacks;
+    info.queryData = RenderBackendQueryData;
+    phaseCallbacks_.clear();
     try {
-        callbacks.reserve(clients_.size());
-        for (Client* client : clients_) if (client->phase) callbacks.emplace_back(client->phase, client->phaseContext);
+        phaseCallbacks_.reserve(clients_.size());
+        for (Client* client : clients_) if (client->phase) phaseCallbacks_.emplace_back(client->phase, client->phaseContext);
     } catch (...) {
         return;
     }
-    for (const auto& [callback, context] : callbacks) {
+    for (const auto& [callback, context] : phaseCallbacks_) {
         CallbackScope scope(callbackDepth_);
         try { Boundary([&] { callback(context, &info, phase); return MMS_OK; }); } catch (...) {}
     }
@@ -155,6 +171,7 @@ MmsResult RenderService::Query(MmsRenderInfoV1* out) const {
     info.width = width_;
     info.height = height_;
     info.backBufferFormat = format_;
+    info.queryData = RenderBackendQueryData;
     *out = info;
     return MMS_OK;
 }

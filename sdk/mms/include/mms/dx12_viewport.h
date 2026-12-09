@@ -101,6 +101,10 @@
 #define MMS_DX12_FRAME_DATA_RAYTRACING "mms.dx12.frame.raytracing"
 #define MMS_DX12_FRAME_DATA_GBUFFER    "mms.dx12.frame.gbuffer"
 #define MMS_DX12_FRAME_DATA_TEXTURES   "mms.dx12.frame.textures"
+#define MMS_DX12_FRAME_DATA_GRAVITY    "mms.dx12.frame.gravity"
+
+#define MMS_DX12_FRAME_GRAVITY_WORLD    (1u << 0)
+#define MMS_DX12_FRAME_GRAVITY_SETTINGS (1u << 1)
 
 #define MMS_DX12_FRAME_TEMPORAL_MOTION_VECTORS    (1u << 0)
 #define MMS_DX12_FRAME_TEMPORAL_HISTORY_COLOR     (1u << 1)
@@ -351,6 +355,20 @@ typedef struct MmsDx12OffscreenPassV1 {
 typedef MmsResult (MMS_CALL *MmsDx12QueryFrameDataV1)(
     void* frameDataContext, const char* dataId, void* outStruct, uint32_t outSize);
 
+/* Live gravity at the render callback. gravity is world-space acceleration in
+ * model units / second squared, including the current physics world's wind.
+ * WORLD means gravity was read from that world. Otherwise it is derived from
+ * the live settings as normalize(direction) * magnitude * 10; a zero direction
+ * uses the host's +Y fallback. SETTINGS means the remaining fields are valid.
+ * This query never advances physics or its random wind generator. */
+typedef struct MmsDx12FrameGravityDataV1 {
+    MmsHeader h;
+    uint32_t flags, noiseEnabled;
+    float gravity[3], magnitude;
+    float direction[3];
+    int32_t noise;
+} MmsDx12FrameGravityDataV1;
+
 typedef struct MmsDx12FrameTemporalDataV1 {
     MmsHeader h;
     uint32_t flags, reserved;
@@ -524,5 +542,15 @@ typedef struct MmsDx12ViewportApiV1 {
     MmsResult (MMS_CALL *readSceneSamples)(void*, const MmsDx12ViewportFrameV1*, DXGI_SAMPLE_DESC*);
 } MmsDx12ViewportApiV1;
 #pragma pack(pop)
+
+#ifdef __cplusplus
+static_assert(sizeof(MmsDx12FrameGravityDataV1) == 48 &&
+    offsetof(MmsDx12FrameGravityDataV1, flags) == 8 &&
+    offsetof(MmsDx12FrameGravityDataV1, noiseEnabled) == 12 &&
+    offsetof(MmsDx12FrameGravityDataV1, gravity) == 16 &&
+    offsetof(MmsDx12FrameGravityDataV1, magnitude) == 28 &&
+    offsetof(MmsDx12FrameGravityDataV1, direction) == 32 &&
+    offsetof(MmsDx12FrameGravityDataV1, noise) == 44, "DX12 gravity query layout");
+#endif
 
 #endif

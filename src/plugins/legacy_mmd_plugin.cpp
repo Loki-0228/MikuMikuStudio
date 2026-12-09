@@ -19,7 +19,6 @@
 #include "legacy_device_dispatch.hpp"
 #include "loader_win32.hpp"
 #include "legacy_native_client.hpp"
-#include "original_camera_memory.hpp"
 #if !MMD_ORIGINAL_PROFILE
 #include "legacy_scene_session.hpp"
 #include "legacy_effect_worker_scene.hpp"
@@ -36,7 +35,6 @@
 #include "mikumikustudio/plugin_runtime.hpp"
 #include <mms/dx9_material.h>
 #include "mikumikustudio/globals.hpp"
-#include <mms/legacy_camera.h>
 #include <mms/legacy_viewport.h>
 
 #include <algorithm>
@@ -47,6 +45,7 @@
 #include <cmath>
 #include <wrl/client.h>
 
+namespace mikumikustudio { int HitTestViewportTool(MMDApp*, int x, int y); }
 namespace mikumikustudio::legacy_mmd_plugin {
 namespace {
 using Version = int(__cdecl*)();
@@ -216,8 +215,6 @@ struct Session {
     LegacyModuleImports moduleImports;
     EffectHookOwner effectHooks;
     plugins::LegacyRewriteOwner rewriteOwner;
-    // The object is destroyed first, then its view, then its module.
-    std::unique_ptr<plugins::OriginalCameraMemory> originalCamera;
 #if !MMD_ORIGINAL_PROFILE
     std::vector<std::shared_ptr<plugins::LegacyMainDataBinding>> sceneBindings;
     const DWORD ownerThread = GetCurrentThreadId();
@@ -238,17 +235,9 @@ struct Session {
     bool started = false;
     bool retiring = false;
     bool retirePending = false;
-    bool deviceLost = false;
-    HWND cameraCapture = nullptr;
-    MmsLegacyCameraStateV1 cameraRead{};
-    int cameraFrame = 0;
-    bool rawEffekseerMenu = false;
-    bool ownsDrawObserver = false;
-    uint64_t beginCallbacks = 0, drawCallbacks = 0;
 };
 
 bool HasUiCallbacks(const Session& package) noexcept {
-    // Camera ABI4 uses its synchronized memory/input adapter instead.
     return package.abi == 3 || (package.abi == 4 && package.profile == "window_observer_v4");
 }
 
@@ -329,7 +318,6 @@ struct Host {
     bool findingPlugin = false;
     bool effectWakePending = false;
     HWND closingWindow = nullptr;
-    uint64_t cameraRevision = 0;
 #if !MMD_ORIGINAL_PROFILE
     std::shared_ptr<plugins::LegacySceneSession> scene;
     std::shared_ptr<EffectWorkerScenes> workerScenes = std::make_shared<EffectWorkerScenes>();
@@ -341,7 +329,6 @@ struct Host {
 #endif
 };
 thread_local Host* host;
-thread_local bool materialDraw = false;
 thread_local unsigned effectBodyDepth = 0;
 void FlushSceneEffects(Host&) noexcept;
 void MakeIdle(Host& current) noexcept {
@@ -356,12 +343,6 @@ void MakeIdle(Host& current) noexcept {
         PostMessageW(current.window, EffectRetireMessage(), 0, 0);
     }
 }
-struct EffekseerDrawObserver final : deformed_mesh_capture::DrawObserver {
-    void Indexed(IDirect3DDevice9*, D3DPRIMITIVETYPE, INT, UINT, UINT, UINT, UINT, const void*, unsigned) noexcept override;
-    void Unsupported(IDirect3DDevice9*, D3DPRIMITIVETYPE, UINT) noexcept override {}
-};
-EffekseerDrawObserver effekseerDrawObserver;
-
 void Log(const char* message) noexcept {
     runtime_log::Write("LEGACY_MMD %s", message);
     runtime_log::Trace("LEGACY_MMD %s", message);
@@ -371,18 +352,6 @@ void Log(const std::string& message) noexcept {
     Log(message.c_str());
 }
 
-bool CameraReady(const Host& current, const Session& package) noexcept {
-    auto& app = *current.app;
-    const auto capture = GetCapture();
-    return package.started && !package.retiring && !current.stopRequested &&
-        !app.sceneRecoveryPending && IsWindowEnabled(app.MainWindow()) && app.CameraMode() &&
-        !app.state.followCameraEnabled && !app.PlaybackActive() &&
-        !app.FrameStepPlayback() && !app.state.recordPlaybackStartPending &&
-        !app.SceneMutationInProgress() && !bake::UiLocked() && !SceneSaveBlocksEdits() &&
-        (!capture || capture == package.cameraCapture) && !app.FrameRangeDialog() &&
-        !app.state.frameCopyDialog && !app.RecordingWindow() && !app.GravitySettingDialog() &&
-        !app.GroundShadowColorDialog() && !app.AccessoryOrderArray() && !app.state.accessoryEditDialogOpen;
-}
 void FlushSceneEffects(Host& current) noexcept {
 #if !MMD_ORIGINAL_PROFILE
     if (current.uiDepth || current.sceneEffects == plugins::HistoryEffects::None) return;
@@ -423,7 +392,7 @@ void __cdecl PrepareEffectWorkerScene(void* token) noexcept {
 #endif
 void BindSceneModules(Host& host, Session& package, const plugins::Manifest& manifest) {
 #if !MMD_ORIGINAL_PROFILE
-    if (!host.scene || package.profile == "first_person_camera_v4") return;
+    if (!host.scene) return;
     for (const auto module : PrivateModules(package, manifest)) {
         auto binding = host.sceneModules[module].lock();
         if (!binding) {
@@ -573,54 +542,6 @@ bool ExplicitSceneCommand(UINT message, WPARAM parameter) noexcept {
     return message == WM_COMMAND && HIWORD(parameter) <= 1 && LOWORD(parameter) >= WM_APP && LOWORD(parameter) < 0xc000;
 }
 
-MmsLegacyCameraStateV1 CameraSnapshot(MMDApp& app) noexcept {
-    MmsLegacyCameraStateV1 result{};
-    result.byteSize = sizeof(result); result.version = MMS_LEGACY_CAMERA_API_VERSION;
-    result.position[0] = app.CameraPositionX(); result.position[1] = app.CameraPositionY(); result.position[2] = app.CameraPositionZ();
-    result.rotation[0] = app.CameraPitch(); result.rotation[1] = app.CameraYaw(); result.rotation[2] = app.CameraRoll();
-    result.distance = app.CameraDistance();
-    return result;
-}
-bool SamePose(const MmsLegacyCameraStateV1& a, const MmsLegacyCameraStateV1& b) noexcept {
-    return !std::memcmp(a.position, b.position, sizeof(a.position)) &&
-        !std::memcmp(a.rotation, b.rotation, sizeof(a.rotation)) && a.distance == b.distance;
-}
-MmsResult MMS_CALL CameraRead(MmsLegacyCameraStateV1* out) {
-    if (!out || out->byteSize < sizeof(*out) || out->version != MMS_LEGACY_CAMERA_API_VERSION) return MMS_E_ARGUMENT;
-    if (!host || !host->active || host->active->profile != "first_person_camera_v4") return MMS_E_NOT_READY;
-    auto& package = *host->active;
-    if (!CameraReady(*host, package)) return MMS_E_BUSY;
-    auto state = CameraSnapshot(*host->app);
-    state.flags = MMS_LEGACY_CAMERA_EDITABLE;
-    state.revision = ++host->cameraRevision;
-    package.cameraRead = state; package.cameraFrame = host->app->CurrentFrame();
-    *out = state;
-    return MMS_OK;
-}
-MmsResult MMS_CALL CameraEdit(const MmsLegacyCameraStateV1* expected, const MmsLegacyCameraStateV1* desired) {
-    if (!expected || !desired || expected->byteSize < sizeof(*expected) || desired->byteSize < sizeof(*desired) ||
-        expected->version != MMS_LEGACY_CAMERA_API_VERSION || desired->version != MMS_LEGACY_CAMERA_API_VERSION) return MMS_E_ARGUMENT;
-    if (!host || !host->active || host->active->profile != "first_person_camera_v4") return MMS_E_NOT_READY;
-    auto& package = *host->active;
-    auto& app = *host->app;
-    if (!CameraReady(*host, package)) return MMS_E_BUSY;
-    if (!expected->revision || expected->revision != package.cameraRead.revision ||
-        package.cameraFrame != app.CurrentFrame() || !SamePose(*expected, package.cameraRead) ||
-        !SamePose(*expected, CameraSnapshot(app))) return MMS_E_STALE;
-    for (const auto value : {desired->position[0], desired->position[1], desired->position[2],
-            desired->rotation[0], desired->rotation[1], desired->rotation[2], desired->distance})
-        if (!std::isfinite(value) || std::abs(value) > 1.e7f) return MMS_E_ARGUMENT;
-    // No callbacks or message pumping between validation and the seven stores.
-    app.CameraPositionX() = desired->position[0]; app.CameraPositionY() = desired->position[1]; app.CameraPositionZ() = desired->position[2];
-    app.CameraPitch() = desired->rotation[0]; app.CameraYaw() = desired->rotation[1]; app.CameraRoll() = desired->rotation[2];
-    app.CameraDistance() = desired->distance;
-    package.cameraRead.revision = 0;
-    app.SceneModified() = 1;
-    PostViewRefresh(&app);
-    updates::RequestViewport(&app, false);
-    return MMS_OK;
-}
-
 void Retire(Host& current, std::unique_ptr<Session>& package) noexcept {
     if (!package) return;
 #if !MMD_ORIGINAL_PROFILE
@@ -639,12 +560,6 @@ void Retire(Host& current, std::unique_ptr<Session>& package) noexcept {
     SceneCall teardown(current);
     bool teardownFailed = false;
     try {
-        // Original v0.01 has neither a cancel handler nor destructor cleanup.
-        // Release against the last valid view before publishing a changed mode.
-        if (package->object && package->originalCamera && package->cameraCapture && package->originalCamera->CameraMode()) {
-            MOUSEHOOKSTRUCT mouse{}; mouse.hwnd = package->cameraCapture;
-            Method<void(__cdecl*)(void*, WPARAM, MOUSEHOOKSTRUCT*)>(package->object, 245)(package->object, WM_LBUTTONUP, &mouse);
-        }
         bool stopFailed = false;
         if (package->abi >= 3)
             for (size_t i = 0; i < package->startedObjects; ++i) {
@@ -655,29 +570,18 @@ void Retire(Host& current, std::unique_ptr<Session>& package) noexcept {
         if (package->objectArray) package->destroyArray(package->objectArray);
         else if (package->object) package->destroy(package->object);
         if (package->started) {
-            if (package->profile == "effekseer_v2")
-                Log("Effekseer callbacks begin=" + std::to_string(package->beginCallbacks) + " draw=" + std::to_string(package->drawCallbacks));
             runtime_log::Write("LEGACY_MMD stopped and destroyed (%s)", package->id.c_str());
             runtime_log::Trace("LEGACY_MMD stopped and destroyed (%s)", package->id.c_str());
         }
     } catch (...) {
         teardownFailed = true;
         package->code.Pin();
-        package->originalCamera.release();
 #if !MMD_ORIGINAL_PROFILE
         if (current.scene) package->abandonedSceneStorage = current.scene->RetainStorage();
 #endif
         Log("teardown threw; retaining loaded code until exit");
     }
     teardown.Finish(false);
-    if (package->cameraCapture && GetCapture() == package->cameraCapture) ReleaseCapture();
-    if (package->rawEffekseerMenu) DeleteMenu(GetMenu(current.window), WM_APP + 1, MF_BYCOMMAND);
-    if (package->profile == "effekseer_v2") {
-        if (package->ownsDrawObserver) deformed_mesh_capture::StopObserving(&effekseerDrawObserver);
-        using Clear = void(__cdecl*)();
-        if (package->provider)
-            if (auto clear = reinterpret_cast<Clear>(GetProcAddress(package->provider, "MMSClearLegacyHookBinders"))) clear();
-    }
     if (HMENU menu = GetMenu(current.window); menu && package->menuIds.Any()) {
         package->menuIds.RemoveAll([menu](unsigned id) { DeleteMenu(menu, id, MF_BYCOMMAND); });
         DrawMenuBar(current.window);
@@ -1102,14 +1006,13 @@ void Start(MMDApp* app) noexcept {
                     if (package->provider && plugins::AttachFacadeNativeClient(package->provider) != MMS_OK)
                         throw std::runtime_error("cannot attach Facade native services");
 #endif
-                    const bool bindWideHandle = MMD_ORIGINAL_PROFILE || package->profile == "first_person_camera_v4";
+                    const bool bindWideHandle = MMD_ORIGINAL_PROFILE != 0;
                     package->moduleImports.Bind(image, package->code, PrivateModules(*package, image.manifest), bindWideHandle);
                 }
                 RegisterMessageOwner(*package, image.manifest);
                 const auto module = package->code.entry;
                 for (const auto& other : host->packages)
-                    if (other && other.get() != package.get() && (other->code.entry == module ||
-                        ((package->profile == "effekseer_v2" || package->profile == "first_person_camera_v4") && other->profile == package->profile)))
+                    if (other && other.get() != package.get() && other->code.entry == module)
                         throw std::runtime_error("legacy MMDPlugin DLL is already active in another package");
                 BindSceneModules(*host, *package, image.manifest);
                 SceneCall scene(*host);
@@ -1136,33 +1039,8 @@ void Start(MMDApp* app) noexcept {
                 if (!version || (array ? (!createArray || !package->destroyArray) : (!create || !package->destroy)) || reportedAbi != int(package->abi))
                     throw std::runtime_error("legacy MMDPlugin version does not match the selected profile factory and destroy exports");
                 PrepareEffectCompiler(*package);
-                if (package->abi == 4 && package->profile == "first_person_camera_v4") {
-                    if (manifest->legacyEntrySha256 == plugins::kOriginalFirstPersonCameraSha256 &&
-                            package->profile == "first_person_camera_v4") {
-                        package->originalCamera = std::make_unique<plugins::OriginalCameraMemory>();
-                        package->originalCamera->Sync(CameraSnapshot(*app), app->CameraMode() != 0);
-                        package->originalCamera->Bind(module);
-                    } else {
-                        const auto adapter = reinterpret_cast<Version>(GetProcAddress(module, "MMSLegacyCameraAdapterVersion"));
-                        if (!adapter || adapter() != MMS_LEGACY_CAMERA_API_VERSION)
-                            throw std::runtime_error("unsupported ABI 4 artifact: no verified original memory layout or explicit camera adapter");
-                    }
-                }
                 if (host->stopRequested) throw std::runtime_error("host closed during plugin load");
-                if (package->profile == "effekseer_v2" && GetMenuState(GetMenu(host->window), WM_APP + 1, MF_BYCOMMAND) != UINT(-1))
-                    throw std::runtime_error("Effekseer status menu ID is already in use");
-                package->rawEffekseerMenu = package->profile == "effekseer_v2";
-                Microsoft::WRL::ComPtr<IDirect3DDevice9> renderDevice;
                 auto* factoryDevice = app->Renderer()->device;
-                if (package->profile == "effekseer_v2") {
-                    // Effekseer submits its own shaders and draws. Give it the
-                    // resource-owning device, so its draws do not re-enter the
-                    // MME model-material proxy and acquire the model's shader.
-                    if (FAILED(factoryDevice->QueryInterface(__uuidof(IDirect3DDevice9),
-                            reinterpret_cast<void**>(renderDevice.GetAddressOf()))))
-                        throw std::runtime_error("cannot acquire Effekseer render device");
-                    factoryDevice = renderDevice.Get();
-                }
                 if (array) {
                     int count = 0;
                     package->objectArray = createArray(factoryDevice, &count);
@@ -1179,22 +1057,6 @@ void Start(MMDApp* app) noexcept {
                     package->object = create(factoryDevice);
                     if (!package->object) throw std::runtime_error("legacy MMDPlugin factory refused the host");
                     package->objects.push_back(package->object);
-                }
-                if (package->profile == "effekseer_v2") {
-                    std::string error;
-                    if (!deformed_mesh_capture::Observe(*app, &effekseerDrawObserver, error))
-                        throw std::runtime_error("cannot observe Effekseer material draws: " + error);
-                    package->ownsDrawObserver = true;
-                    const auto menu = GetMenu(host->window);
-                    const auto id = host->menuIds.Allocate(package->menuIds, [menu](unsigned value) {
-                        return GetMenuState(menu, value, MF_BYCOMMAND) != UINT(-1);
-                    });
-                    MENUITEMINFOW status{sizeof(status)};
-                    status.fMask = MIIM_ID | MIIM_STATE; status.wID = unsigned(id); status.fState = MFS_DISABLED;
-                    if (id < 0 || !SetMenuItemInfoW(menu, WM_APP + 1, FALSE, &status))
-                        throw std::runtime_error("cannot adopt Effekseer status menu");
-                    package->rawEffekseerMenu = false;
-                    DrawMenuBar(host->window);
                 }
                 if (host->stopRequested) throw std::runtime_error("host closed during plugin creation");
                 // A factory can load a compiler that was not in its imports.
@@ -1289,21 +1151,15 @@ struct EditorPresentScope {
 };
 
 template<class Callback>
-void DeviceCallbacks(Host& current, unsigned slot, unsigned minimumAbi, bool onlyEffekseer,
-        bool excludeEffekseer, Callback callback) noexcept {
+void DeviceCallbacks(Host& current, unsigned minimumAbi, Callback callback) noexcept {
     for (auto& package : current.packages) {
         if (current.stopRequested) break;
-        if (!package || !package->started || package->retiring ||
-                (package->deviceLost && slot != 17 && slot != 136) || package->abi < minimumAbi) continue;
-        const bool effekseer = package->profile == "effekseer_v2";
-        if ((onlyEffekseer && !effekseer) || (excludeEffekseer && effekseer)) continue;
+        if (!package || !package->started || package->retiring || package->abi < minimumAbi) continue;
         current.active = package.get();
         SceneCall scene(current);
         if (!scene.Ready()) { current.active = nullptr; continue; }
         bool failed = false;
         for (const auto object : package->objects) {
-            if (slot == 42 && effekseer) ++package->beginCallbacks;
-            if (slot == 83 && effekseer) ++package->drawCallbacks;
             struct CallbackScope {
                 CallbackScope() { ++deviceCallbackDepth; }
                 ~CallbackScope() { --deviceCallbackDepth; }
@@ -1314,21 +1170,8 @@ void DeviceCallbacks(Host& current, unsigned slot, unsigned minimumAbi, bool onl
         }
         if (!scene.Finish(!failed)) failed = true;
         if (failed) { Log("D3D callback threw; retiring package"); Retire(current, package); }
-        if (!failed && slot == 136 && effekseer && !package->retiring) package->deviceLost = false;
         current.active = nullptr;
     }
-}
-
-void EffekseerDrawObserver::Indexed(IDirect3DDevice9*, D3DPRIMITIVETYPE type, INT base,
-        UINT minimum, UINT vertices, UINT start, UINT count, const void* object, unsigned material) noexcept {
-    auto* current = host;
-    if (!current || !materialDraw || !object || material != 0 || !count || current->stopRequested ||
-            deviceCallbackDepth || (current->busy && !deviceBodyDepth) || current->app->sceneRecoveryPending) return;
-    const UiDispatchScope dispatch(*current);
-    using Pre = void(__cdecl*)(void*, D3DPRIMITIVETYPE, INT, UINT, UINT, UINT, UINT);
-    DeviceCallbacks(*current, 83, 2, true, false, [&](void* plugin) {
-        Method<Pre>(plugin, 83)(plugin, type, base, minimum, vertices, start, count);
-    });
 }
 }
 void device_dispatch::Dispatch(IDirect3DDevice9* device, Invocation& invocation) noexcept {
@@ -1347,16 +1190,7 @@ void device_dispatch::Dispatch(IDirect3DDevice9* device, Invocation& invocation)
     const ScopedSceneCloseDeferral deferClose(*current->app);
 #endif
     const UiDispatchScope dispatch(*current);
-    struct DrawScope {
-        bool previous = materialDraw;
-        explicit DrawScope(bool draw) { materialDraw = materialDraw || draw; }
-        ~DrawScope() { materialDraw = previous; }
-    } drawing(invocation.slot == 82);
-    if (reset) for (const auto& package : current->packages)
-        if (package && package->started && !package->retiring && package->profile == "effekseer_v2")
-            package->deviceLost = true;
-    const bool nativeDrawObserver = invocation.slot == 82;
-    DeviceCallbacks(*current, invocation.slot + 1, 1, false, nativeDrawObserver, [&](void* object) {
+    DeviceCallbacks(*current, 1, [&](void* object) {
         invocation.pre(invocation.frame, object);
     });
     {
@@ -1366,10 +1200,7 @@ void device_dispatch::Dispatch(IDirect3DDevice9* device, Invocation& invocation)
         } body;
         invocation.body(invocation.frame);
     }
-    // Effekseer cannot recreate resources after a failed Reset. Its material
-    // draw callback is delivered separately after MME selects the native state.
-    const bool excludeEffekseer = nativeDrawObserver || (reset && !invocation.succeeded(invocation.frame));
-    DeviceCallbacks(*current, invocation.slot + 120, 2, false, excludeEffekseer, [&](void* object) {
+    DeviceCallbacks(*current, 2, [&](void* object) {
         invocation.post(invocation.frame, object);
     });
 }
@@ -1473,135 +1304,6 @@ HRESULT DrawIndexedPrimitive(IDirect3DDevice9* device, D3DPRIMITIVETYPE type, IN
     HRESULT result;
     if (RecordIndexedMaterial(device, type, base, minimum, vertices, start, count, result)) return result;
     return device_dispatch::DrawIndexedPrimitive(device, type, base, minimum, vertices, start, count);
-}
-
-int ResolveEffekseerModel(const wchar_t* path, std::wstring& templatePath) noexcept {
-    templatePath.clear();
-    try {
-        const std::filesystem::path source(path ? path : L"");
-        if (plugins::Lower(source.extension().native()) != L".efk") return 0;
-        if (!std::filesystem::is_regular_file(source)) { Log("Effekseer source file is missing"); return -1; }
-        if (host && !host->stopRequested) for (const auto& package : host->packages) {
-            if (!package || !package->started || package->profile != "effekseer_v2") continue;
-            auto custom = source; custom.replace_extension(L".pmd");
-            wchar_t modulePath[32768]{};
-            if (!GetModuleFileNameW(package->code.entry, modulePath, 32768)) return -1;
-            templatePath = (std::filesystem::is_regular_file(custom) ? custom :
-                plugins::PackageFile(std::filesystem::path(modulePath).parent_path(), "efk.pmd")).native();
-            return 1;
-        }
-        Log("Effekseer .efk import requires an enabled effekseer_v2 package");
-        return -1;
-    } catch (...) { Log("Effekseer template resolution failed"); return -1; }
-}
-const wchar_t* EffekseerFilename(const wchar_t* modelPath) {
-    if (host && host->active && host->active->profile == "effekseer_v2" &&
-        modelPath && plugins::Lower(std::filesystem::path(modelPath).extension().native()) == L".efk") {
-        thread_local std::wstring result;
-        result = modelPath;
-        result += L".pmd.efk";
-        return result.c_str();
-    }
-    return modelPath;
-}
-bool EffekseerContext() noexcept {
-    return host && host->active && host->active->profile == "effekseer_v2";
-}
-bool RequiresD3D9Rendering() noexcept {
-    if (!host || host->stopRequested) return false;
-    return std::any_of(host->packages.begin(), host->packages.end(), [](const auto& package) {
-        return package && package->started && !package->retiring && package->profile == "effekseer_v2";
-    });
-}
-
-bool HandleInput(HWND window, UINT message, WPARAM key, LPARAM data) noexcept {
-    auto* current = host;
-    if (!current || current->busy || current->stopRequested ||
-        (window != current->window && window != current->app->FloatingWindow())) return false;
-#if !MMD_ORIGINAL_PROFILE
-    const ScopedSceneCloseDeferral deferClose(*current->app);
-#endif
-    bool consumed = false;
-    current->busy = true;
-    for (auto& package : current->packages) {
-        if (!package || !package->started || package->profile != "first_person_camera_v4") continue;
-        const bool cancel = message == WM_CANCELMODE || message == WM_KILLFOCUS || message == WM_CAPTURECHANGED ||
-            message == WM_INITMENU || message == WM_COMMAND || (message == WM_ACTIVATE && LOWORD(key) == WA_INACTIVE);
-        bool release = cancel || !CameraReady(*current, *package) || (message == WM_KEYDOWN && key == VK_ESCAPE);
-        const bool keyboard = message == WM_KEYDOWN || message == WM_KEYUP;
-        bool dispatch = false;
-        UINT mouseMessage = message;
-        POINT point{short(LOWORD(data)), short(HIWORD(data))};
-        if (release) { dispatch = package->cameraCapture != nullptr; mouseMessage = package->originalCamera ? WM_LBUTTONUP : WM_CANCELMODE; }
-        else if (keyboard) {
-            const auto focus = GetFocus();
-            const bool shortcut = ((GetKeyState(VK_CONTROL) | GetKeyState(VK_MENU) |
-                GetKeyState(VK_LWIN) | GetKeyState(VK_RWIN)) & 0x8000) != 0;
-            dispatch = !shortcut && (!focus || focus == window) && (key == 'W' || key == 'A' || key == 'S' || key == 'D');
-        } else if (message == WM_LBUTTONDOWN && !package->cameraCapture) {
-            RECT bounds = current->app->ViewportRect();
-            if (PtInRect(&bounds, point) && !(key & (MK_CONTROL | MK_SHIFT))) {
-                package->cameraCapture = window; SetFocus(window); SetCapture(window);
-                dispatch = GetCapture() == window;
-                if (!dispatch) package->cameraCapture = nullptr;
-            }
-        } else if (package->cameraCapture == window && (message == WM_MOUSEMOVE || message == WM_LBUTTONUP)) {
-            dispatch = true;
-            release = message == WM_LBUTTONUP || !(key & MK_LBUTTON);
-            if (release) mouseMessage = WM_LBUTTONUP;
-        }
-        if (dispatch) {
-            current->active = package.get();
-            bool failed = false;
-            try {
-                MmsLegacyCameraStateV1 before{};
-                if (package->originalCamera && !release) {
-                    before.byteSize = sizeof(before); before.version = MMS_LEGACY_CAMERA_API_VERSION;
-                    if (CameraRead(&before) != MMS_OK) throw std::runtime_error("original camera snapshot unavailable");
-                    package->originalCamera->Sync(before, current->app->CameraMode() != 0);
-                }
-                if (keyboard && !release)
-                    Method<void(__cdecl*)(void*, WPARAM, LPARAM)>(package->object, 247)(package->object, key,
-                        message == WM_KEYUP ? data | (LPARAM(1) << 31) : data);
-                else {
-                    ClientToScreen(window, &point);
-                    MOUSEHOOKSTRUCT mouse{point, window, HTCLIENT, 0};
-                    Method<void(__cdecl*)(void*, WPARAM, MOUSEHOOKSTRUCT*)>(package->object, 245)(package->object, mouseMessage, &mouse);
-                }
-                if (package->originalCamera) {
-                    if (!release) {
-                        auto desired = before;
-                        if (!package->originalCamera->ReadChanges(desired))
-                            throw std::runtime_error("original camera wrote an unsupported mode field");
-                        if (!SamePose(before, desired)) {
-                            const auto result = CameraEdit(&before, &desired);
-                            if (result != MMS_OK) Log("original camera writeback rejected result=" + std::to_string(result));
-                        }
-                    }
-                    package->originalCamera->Sync(CameraSnapshot(*current->app), current->app->CameraMode() != 0);
-                }
-            } catch (...) { Log("camera input callback threw; retiring package"); failed = true; }
-            if (failed) Retire(*current, package);
-            current->active = nullptr;
-            consumed = !cancel;
-        }
-        if (package && release) {
-            const auto captured = package->cameraCapture;
-            package->cameraCapture = nullptr;
-            if (captured && GetCapture() == captured) ReleaseCapture();
-        }
-        if (package && package->originalCamera)
-            package->originalCamera->Sync(CameraSnapshot(*current->app), current->app->CameraMode() != 0);
-        if (current->stopRequested) break;
-    }
-    MakeIdle(*current);
-    if (current->stopRequested) Stop();
-    return consumed;
-}
-
-const MmsLegacyCameraApiV1* CameraApi(uint32_t version) noexcept {
-    static const MmsLegacyCameraApiV1 api{sizeof(api), MMS_LEGACY_CAMERA_API_VERSION, CameraRead, CameraEdit};
-    return version == MMS_LEGACY_CAMERA_API_VERSION ? &api : nullptr;
 }
 
 void Stop() noexcept {
@@ -1738,12 +1440,9 @@ bool ReserveMessageIds(int first, int last) noexcept {
 }
 
 void* RewriteFunction(const char* module, const char* function, void* replacement, int ordinal) noexcept {
-    if (!host || !host->active || host->active->retiring || host->stopRequested ||
-        host->active->profile != "effekseer_v2") return nullptr;
-    // The audited plugin uses these hooks only to disguise .efk as a PMD.
-    // MMS resolves .efk explicitly, preserving the real path for project saves.
-    // No CRT/file/drop hook is installed; null is the upstream failure result.
-    runtime_log::Write("LEGACY_MMD explicit .efk import replaces legacy file hook %s!%s",
+    if (!host || !host->active || host->active->retiring || host->stopRequested) return nullptr;
+    // Legacy CRT/file/drop hooks are never installed; null is the upstream failure result.
+    runtime_log::Write("LEGACY_MMD declined legacy file hook %s!%s",
         module ? module : "?", function ? function : "?");
     return nullptr;
 }
@@ -1765,10 +1464,6 @@ extern "C" __declspec(dllexport) HWND __cdecl MMSLegacyMmdGetWindow() {
 
 extern "C" __declspec(dllexport) void* __cdecl MMSLegacyMmdFindPlugin(const char* title) {
     return mikumikustudio::legacy_mmd_plugin::FindPlugin(title);
-}
-
-extern "C" __declspec(dllexport) const MmsLegacyCameraApiV1* MMS_CALL MMSAcquireLegacyCameraApi(uint32_t version) {
-    return mikumikustudio::legacy_mmd_plugin::CameraApi(version);
 }
 
 extern "C" __declspec(dllexport) int __cdecl MMSLegacyMmdAllocateMenuId() {

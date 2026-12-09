@@ -4,7 +4,6 @@
 #include "runtime.hpp"
 #include "../plugins/legacy_device_dispatch.hpp"
 #include "scene_router.hpp"
-#include "on12_presenter.hpp"
 namespace mme_re::mmhack {
 class Direct3DWrapper final : public IDirect3D9 {
 public:
@@ -51,7 +50,7 @@ private:
 };
 class DeviceWrapper final : public IDirect3DDevice9 {
 public:
-  DeviceWrapper(IDirect3DDevice9* original, Runtime& runtime, On12Presenter::OutputFactory output = CreateOn12Output);
+  DeviceWrapper(IDirect3DDevice9* original, Runtime& runtime);
   ~DeviceWrapper();
   IDirect3DDevice9* underlying() const noexcept { return original_; }
 #define MMS_DEVICE_UNPACK(...) __VA_ARGS__
@@ -310,7 +309,6 @@ private:
   Runtime& runtime_;
   ULONG local_references_ = 1;
   SceneRouter router_;
-  On12Presenter presenter_;
 };
 class MeshWrapper final : public ID3DXMesh {
 public:

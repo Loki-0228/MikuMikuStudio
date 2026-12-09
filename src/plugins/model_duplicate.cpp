@@ -10,6 +10,7 @@
 #include "mikumikustudio/key_pool.hpp"
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/model.hpp"
+#include "mikumikustudio/panel_controls.hpp"
 #include "mikumikustudio/plugin_scene.hpp"
 #include "mikumikustudio/plugin_storage.hpp"
 #include "mikumikustudio/pmm_extension.hpp"
@@ -516,31 +517,38 @@ void ShowLinkManagerDialog(MMDApp* app) noexcept {
         LinkDialogProc, reinterpret_cast<LPARAM>(&st));
 }
 
-void EnsureMenuItems(MMDApp* app) noexcept {
-    if (!app || !app->MainWindow()) return;
-    const HMENU root = GetMenu(app->MainWindow());
-    if (!root) return;
-    for (int i = 0; i < GetMenuItemCount(root); ++i) {
-        const HMENU popup = GetSubMenu(root, i);
-        // Locate Edit menu (contains 215 = select all bone frames / model edits)
-        if (!popup || GetMenuState(popup, 215, MF_BYCOMMAND) == UINT(-1)) continue;
-        const bool hasModel = !app->CameraMode() && app->SelectedModel() != nullptr;
-        const UINT modelFlags = MF_BYCOMMAND | MF_STRING | (hasModel && !app->PlaybackActive() ? MF_ENABLED : MF_GRAYED);
-        const UINT panelFlags = MF_BYCOMMAND | MF_STRING | (!app->PlaybackActive() ? MF_ENABLED : MF_GRAYED);
-        const wchar_t* labelUnlinked = Local(app, L"复制模型（无关联）", L"Duplicate model (unlinked)", L"モデルを複製（非連動）");
-        const wchar_t* labelLinked = Local(app, L"关联复制模型（自动同步）", L"Duplicate model (linked)", L"モデルを連動複製（自動同期）");
-        const wchar_t* labelPanel = Local(app, L"模型关联管理…", L"Model link manager…", L"モデル連動管理…");
-        if (GetMenuState(popup, kDuplicateUnlinkedCommand, MF_BYCOMMAND) == UINT(-1)) {
-            AppendMenuW(popup, MF_SEPARATOR, 0, nullptr);
-            AppendMenuW(popup, MF_STRING, kDuplicateUnlinkedCommand, labelUnlinked);
-            AppendMenuW(popup, MF_STRING, kDuplicateLinkedCommand, labelLinked);
-            AppendMenuW(popup, MF_STRING, kLinkPanelCommand, labelPanel);
-        }
-        ModifyMenuW(popup, kDuplicateUnlinkedCommand, modelFlags, kDuplicateUnlinkedCommand, labelUnlinked);
-        ModifyMenuW(popup, kDuplicateLinkedCommand, modelFlags, kDuplicateLinkedCommand, labelLinked);
-        ModifyMenuW(popup, kLinkPanelCommand, panelFlags, kLinkPanelCommand, labelPanel);
-        return;
+bool HandleContextMenu(MMDApp* app, void* targetHwnd, std::intptr_t lParam) noexcept {
+    if (!app || !app->MainWindow() || !targetHwnd) return false;
+    const HWND main = app->MainWindow();
+    const HWND combo = GetDlgItem(main, panel::kMainComboModel);
+    const HWND target = static_cast<HWND>(targetHwnd);
+    if (!combo || (target != combo && !IsChild(combo, target))) return false;
+    const HMENU popup = CreatePopupMenu();
+    if (!popup) return true;
+    const bool hasModel = !app->CameraMode() && app->SelectedModel() != nullptr;
+    const UINT modelFlags = MF_STRING | (hasModel && !app->PlaybackActive() ? MF_ENABLED : MF_GRAYED);
+    const UINT panelFlags = MF_STRING | (!app->PlaybackActive() ? MF_ENABLED : MF_GRAYED);
+    const wchar_t* labelUnlinked = Local(app, L"复制模型（无关联）", L"Duplicate model (unlinked)", L"モデルを複製（非連動）");
+    const wchar_t* labelLinked = Local(app, L"关联复制模型（自动同步）", L"Duplicate model (linked)", L"モデルを連動複製（自動同期）");
+    const wchar_t* labelPanel = Local(app, L"模型关联管理…", L"Model link manager…", L"モデル連動管理…");
+    AppendMenuW(popup, modelFlags, kDuplicateUnlinkedCommand, labelUnlinked);
+    AppendMenuW(popup, modelFlags, kDuplicateLinkedCommand, labelLinked);
+    AppendMenuW(popup, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(popup, panelFlags, kLinkPanelCommand, labelPanel);
+    int x = static_cast<short>(LOWORD(static_cast<LPARAM>(lParam)));
+    int y = static_cast<short>(HIWORD(static_cast<LPARAM>(lParam)));
+    if (x == -1 && y == -1) {
+        RECT rc{};
+        GetWindowRect(combo, &rc);
+        x = rc.left;
+        y = rc.bottom;
     }
+    const UINT chosen = TrackPopupMenuEx(
+        popup, TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RIGHTBUTTON | TPM_RETURNCMD | TPM_NONOTIFY,
+        x, y, main, nullptr);
+    DestroyMenu(popup);
+    if (chosen != 0) HandleCommand(app, chosen);
+    return true;
 }
 
 bool HandleCommand(MMDApp* app, unsigned command) noexcept {

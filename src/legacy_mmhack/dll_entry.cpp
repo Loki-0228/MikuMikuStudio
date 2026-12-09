@@ -5,9 +5,6 @@
 #include "scene_router.hpp"
 #include <filesystem>
 #include <vector>
-extern "C" BOOL WINAPI MMSSetMmeDx12PatchEnabled(BOOL enable) {
-  return mme_re::mmhack::set_mme_dx12_patch(enable);
-}
 extern "C" BOOL WINAPI MMSSetMmeProjectPreview(BOOL enable) {
   return mme_re::mmhack::set_project_preview(enable != FALSE);
 }

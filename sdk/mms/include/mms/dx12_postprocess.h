@@ -38,6 +38,10 @@ typedef struct MmsDx12PostprocessFrameV1 {
     ID3D12Resource* depth;
     float view[16];
     float projection[16];
+    /* Extensible on-demand frame data query (shares MMS_DX12_FRAME_DATA_* namespace). */
+    void* frameDataContext;
+    MmsResult (MMS_CALL *queryData)(void* frameDataContext, MmsString dataId,
+        void* outStruct, uint32_t outSize);
 } MmsDx12PostprocessFrameV1;
 
 typedef MmsResult (MMS_CALL *MmsDx12PostprocessRecordV1)(void*, const MmsDx12PostprocessFrameV1*);
@@ -61,12 +65,14 @@ typedef struct MmsDx12PostprocessApiV1 {
 #pragma pack(pop)
 
 #ifdef __cplusplus
-static_assert(sizeof(MmsDx12PostprocessFrameV1) == 256 &&
+static_assert(sizeof(MmsDx12PostprocessFrameV1) == 272 &&
     offsetof(MmsDx12PostprocessFrameV1, commands) == 48 &&
     offsetof(MmsDx12PostprocessFrameV1, exportMode) == 88 &&
     offsetof(MmsDx12PostprocessFrameV1, depth) == 120 &&
     offsetof(MmsDx12PostprocessFrameV1, view) == 128 &&
-    offsetof(MmsDx12PostprocessFrameV1, projection) == 192);
+    offsetof(MmsDx12PostprocessFrameV1, projection) == 192 &&
+    offsetof(MmsDx12PostprocessFrameV1, frameDataContext) == 256 &&
+    offsetof(MmsDx12PostprocessFrameV1, queryData) == 264);
 static_assert(sizeof(MmsDx12PostprocessApiV1) == 40 &&
     offsetof(MmsDx12PostprocessApiV1, setPass) == 16 &&
     offsetof(MmsDx12PostprocessApiV1, setPassModes) == 24 &&

@@ -772,7 +772,22 @@ typedef struct MmsEvaluationApiV1 {
     MmsResult (MMS_CALL *readAccessoryMeshVertices)(void*, MmsHandle, uint32_t first, uint32_t count, MmsEvaluationMeshVertexV1*);
     MmsResult (MMS_CALL *readAccessoryMeshIndices)(void*, MmsHandle, uint32_t first, uint32_t count, uint32_t*);
     MmsResult (MMS_CALL *readAccessoryMeshMaterials)(void*, MmsHandle, uint32_t first, uint32_t count, MmsEvaluationMeshMaterialV1*);
+    /* Batch pose/channel reads and extensible on-demand data query (V1.0 flattened).
+       Calling queryData with outStruct == NULL and outSize == 0 probes availability
+       (MMS_OK if supported, MMS_E_UNSUPPORTED otherwise). */
+    MmsResult (MMS_CALL *readBonePoses)(void*, MmsHandle frame, uint32_t model, uint32_t first,
+        uint32_t count, MmsEvaluationScenePoseV1* outPoses);
+    MmsResult (MMS_CALL *sampleBones)(void*, MmsHandle source, const MmsId* bones, uint32_t count,
+        MmsTime time, MmsBoneChannelsV1* outChannels);
+    MmsResult (MMS_CALL *sampleMorphs)(void*, MmsHandle source, const MmsId* morphs, uint32_t count,
+        MmsTime time, MmsMorphWeightV1* outWeights);
+    MmsResult (MMS_CALL *queryData)(void*, MmsHandle handle, uint32_t objectIndex,
+        MmsString dataId, void* outStruct, uint32_t outSize);
 } MmsEvaluationApiV1;
 
 #pragma pack(pop)
+#ifdef __cplusplus
+static_assert(offsetof(MmsEvaluationApiV1, queryData) ==
+    offsetof(MmsEvaluationApiV1, readAccessoryMeshMaterials) + 32, "MMS evaluation API V1.0 tail");
+#endif
 #endif

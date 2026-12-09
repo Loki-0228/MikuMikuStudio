@@ -409,8 +409,10 @@ struct Manager::Impl {
         std::string deformerId;
         uint32_t stage = 0;
         int32_t order = 0;
+        uint32_t flags = 0;
         void* context = nullptr;
         MmsResult (MMS_CALL *evaluate)(void*, const MmsDeformerEvalInputV1*, MmsDeformerEvalOutputV1*) = nullptr;
+        MmsResult (MMS_CALL *evaluateGpuDx12)(void*, const MmsDx12DeformerFrameV1*) = nullptr;
     };
     std::map<std::string, FormatProviderRecord> formatProviders;
     std::map<MmsHandle, std::shared_ptr<FormatEnumLease>> formatLeases;
@@ -1655,6 +1657,22 @@ struct Manager::Impl {
                 return MMS_OK;
             });
         };
+        api.queryCandidateData = [](void* p, MmsHandle /*candidate*/, MmsString dataId, void* outStruct, uint32_t outSize) -> MmsResult {
+            return Boundary([&]() -> MmsResult {
+                auto& i = *static_cast<Instance*>(p); auto& host = *i.host;
+                if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                if (!dataId.data || !dataId.bytes) return MMS_E_ARGUMENT;
+                if ((outStruct == nullptr) != (outSize == 0)) return MMS_E_ARGUMENT;
+                if (outStruct) {
+                    if (outSize < sizeof(MmsHeader)) return MMS_E_ARGUMENT;
+                    MmsHeader header{};
+                    std::memcpy(&header, outStruct, sizeof(header));
+                    if (header.size != outSize) return MMS_E_ARGUMENT;
+                    if (header.major != 1 || header.minor != 0) return MMS_E_VERSION;
+                }
+                return MMS_E_UNSUPPORTED;
+            });
+        };
         return api;
     }
     MmsComputeDeformerApiV1 ComputeDeformerApi(Instance& client) {
@@ -1667,7 +1685,7 @@ struct Manager::Impl {
                 if (outCaps->h.major != 1 || outCaps->h.minor != 0) return MMS_E_VERSION;
                 const uint32_t threads = (std::max)(1u, std::thread::hardware_concurrency());
                 *outCaps = {Header<MmsComputeCapsV1>(), MMS_COMPUTE_CPU,
-                    threads, kMaxDeformersPerPlugin, 0u};
+                    threads, kMaxDeformersPerPlugin, MMS_DEFORMER_CAP_GPU_DX12};
                 return MMS_OK;
             });
         };
@@ -1676,9 +1694,15 @@ struct Manager::Impl {
                 auto& i = *static_cast<Instance*>(p); auto& host = *i.host;
                 if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
                 if (host.closing || i.stopping.load()) return MMS_E_NOT_READY;
-                if (!desc || !outHandle || desc->h.size != sizeof(*desc) || desc->flags || desc->reserved ||
+                const uint32_t allowedFlags = MMS_DEFORMER_FLAG_THREAD_SAFE_CHUNK | MMS_DEFORMER_FLAG_IN_PLACE_SAFE | MMS_DEFORMER_FLAG_GPU_DX12;
+                const bool hasCpu = desc && desc->evaluate != nullptr;
+                const bool hasGpu = desc && (desc->flags & MMS_DEFORMER_FLAG_GPU_DX12) != 0 && desc->evaluateGpuDx12 != nullptr;
+                if (!desc || !outHandle || desc->h.size != sizeof(*desc) ||
+                    (desc->flags & ~allowedFlags) ||
+                    desc->reserved ||
                     desc->stage < MMS_DEFORMER_STAGE_PRE_SKIN || desc->stage > MMS_DEFORMER_STAGE_POST_PHYSICS ||
-                    !desc->evaluate) return MMS_E_ARGUMENT;
+                    (!hasCpu && !hasGpu) ||
+                    ((desc->flags & MMS_DEFORMER_FLAG_GPU_DX12) && !desc->evaluateGpuDx12)) return MMS_E_ARGUMENT;
                 if (desc->h.major != 1 || desc->h.minor != 0) return MMS_E_VERSION;
                 const auto did = String(desc->deformerId);
                 if (!ValidId(did)) return MMS_E_ARGUMENT;
@@ -1687,7 +1711,7 @@ struct Manager::Impl {
                 for (const auto& [k, rec] : host.computeDeformers) if (rec.owner == &i) ++owned;
                 if (owned >= kMaxDeformersPerPlugin) return MMS_E_BUSY;
                 const MmsHandle h = host.nextComputeDeformer++;
-                host.computeDeformers.emplace(did, DeformerRecord{&i, h, did, desc->stage, desc->order, desc->context, desc->evaluate});
+                host.computeDeformers.emplace(did, DeformerRecord{&i, h, did, desc->stage, desc->order, desc->flags, desc->context, desc->evaluate, desc->evaluateGpuDx12});
                 *outHandle = h;
                 return MMS_OK;
             });
@@ -1716,41 +1740,154 @@ struct Manager::Impl {
                 if (input->h.major != 1 || input->h.minor != 0 || output->h.major != 1 || output->h.minor != 0) return MMS_E_VERSION;
                 std::vector<DeformerRecord> chain;
                 for (const auto& [k, rec] : host.computeDeformers) {
-                    if (rec.stage == stage && rec.owner && !rec.owner->stopping.load()) chain.push_back(rec);
+                    if (rec.stage == stage && rec.evaluate && rec.owner && !rec.owner->stopping.load()) chain.push_back(rec);
                 }
                 std::sort(chain.begin(), chain.end(), [](const DeformerRecord& a, const DeformerRecord& b) {
                     return a.order != b.order ? a.order < b.order : a.handle < b.handle;
                 });
                 const size_t floats = size_t(input->vertexCount) * 3u;
-                std::vector<float> curPos(input->positions, input->positions + floats);
-                std::vector<float> nextPos = curPos;
-                std::vector<float> curNorm, nextNorm;
+                if (chain.empty()) {
+                    if (output->outPositions != input->positions)
+                        std::memcpy(output->outPositions, input->positions, floats * sizeof(float));
+                    if (output->outNormals && output->outNormals != input->normals)
+                        std::memcpy(output->outNormals, input->normals, floats * sizeof(float));
+                    output->changedCount = 0u;
+                    return MMS_OK;
+                }
+                static thread_local std::vector<float> curPos, nextPos, curNorm, nextNorm;
+                curPos.assign(input->positions, input->positions + floats);
+                nextPos.assign(curPos.begin(), curPos.end());
                 if (output->outNormals) {
                     curNorm.assign(input->normals, input->normals + floats);
-                    nextNorm = curNorm;
+                    nextNorm.assign(curNorm.begin(), curNorm.end());
                 }
                 uint32_t totalChanged = 0u;
-                for (const auto& rec : chain) {
-                    MmsDeformerEvalInputV1 stepIn = *input;
-                    stepIn.positions = curPos.data();
-                    stepIn.normals = output->outNormals ? curNorm.data() : input->normals;
-                    MmsDeformerEvalOutputV1 stepOut{Header<MmsDeformerEvalOutputV1>(), input->vertexCount, 0u,
-                        nextPos.data(), output->outNormals ? nextNorm.data() : nullptr};
+                const size_t chainCount = chain.size();
+                static auto deformerQueryData = [](void*, MmsString dataId, void* outStruct, uint32_t outSize) -> MmsResult {
+                    if (!dataId.data || !dataId.bytes) return MMS_E_ARGUMENT;
+                    if ((outStruct == nullptr) != (outSize == 0)) return MMS_E_ARGUMENT;
+                    if (outStruct) {
+                        if (outSize < sizeof(MmsHeader)) return MMS_E_ARGUMENT;
+                        MmsHeader header{};
+                        std::memcpy(&header, outStruct, sizeof(header));
+                        if (header.size != outSize) return MMS_E_ARGUMENT;
+                        if (header.major != 1 || header.minor != 0) return MMS_E_VERSION;
+                    }
+                    return MMS_E_UNSUPPORTED;
+                };
+                for (size_t idx = 0; idx < chainCount; ++idx) {
+                    const auto& rec = chain[idx];
+                    const bool inPlace = (rec.flags & MMS_DEFORMER_FLAG_IN_PLACE_SAFE) != 0;
+                    const bool chunkSafe = (rec.flags & MMS_DEFORMER_FLAG_THREAD_SAFE_CHUNK) != 0 && input->vertexCount >= 32768u;
+                    float* dstPos = inPlace ? curPos.data() : nextPos.data();
+                    float* dstNorm = output->outNormals ? (inPlace ? curNorm.data() : nextNorm.data()) : nullptr;
+                    MmsResult r = MMS_OK;
+                    uint32_t stepChanged = 0u;
                     ++host.active;
-                    const auto r = Boundary([&] { return rec.evaluate(rec.context, &stepIn, &stepOut); });
+                    if (chunkSafe) {
+                        const uint32_t total = input->vertexCount;
+                        const uint32_t chunkSize = 8192u;
+                        const int numChunks = static_cast<int>((total + chunkSize - 1u) / chunkSize);
+                        std::atomic<MmsResult> firstErr{MMS_OK};
+                        std::atomic<uint32_t> changedAcc{0u};
+#pragma omp parallel for schedule(static)
+                        for (int c = 0; c < numChunks; ++c) {
+                            if (firstErr.load(std::memory_order_relaxed) != MMS_OK) continue;
+                            const uint32_t offset = static_cast<uint32_t>(c) * chunkSize;
+                            const uint32_t count = (std::min)(chunkSize, total - offset);
+                            MmsDeformerEvalInputV1 stepIn = *input;
+                            stepIn.vertexCount = count;
+                            stepIn.positions = curPos.data() + static_cast<size_t>(offset) * 3u;
+                            stepIn.normals = output->outNormals
+                                ? (curNorm.data() + static_cast<size_t>(offset) * 3u)
+                                : (input->normals ? input->normals + static_cast<size_t>(offset) * 3u : nullptr);
+                            stepIn.weights = input->weights ? input->weights + offset : nullptr;
+                            stepIn.vertexOffset = offset;
+                            stepIn.totalVertexCount = total;
+                            stepIn.dataContext = nullptr;
+                            stepIn.queryData = deformerQueryData;
+                            MmsDeformerEvalOutputV1 stepOut{Header<MmsDeformerEvalOutputV1>(), count, 0u,
+                                dstPos + static_cast<size_t>(offset) * 3u,
+                                dstNorm ? (dstNorm + static_cast<size_t>(offset) * 3u) : nullptr};
+                            const auto cr = Boundary([&] { return rec.evaluate(rec.context, &stepIn, &stepOut); });
+                            if (cr != MMS_OK) {
+                                MmsResult expected = MMS_OK;
+                                firstErr.compare_exchange_strong(expected, cr, std::memory_order_relaxed);
+                            } else {
+                                changedAcc.fetch_add(stepOut.changedCount, std::memory_order_relaxed);
+                            }
+                        }
+                        r = firstErr.load(std::memory_order_relaxed);
+                        stepChanged = changedAcc.load(std::memory_order_relaxed);
+                    } else {
+                        MmsDeformerEvalInputV1 stepIn = *input;
+                        stepIn.positions = curPos.data();
+                        stepIn.normals = output->outNormals ? curNorm.data() : input->normals;
+                        stepIn.vertexOffset = 0u;
+                        stepIn.totalVertexCount = input->vertexCount;
+                        stepIn.dataContext = nullptr;
+                        stepIn.queryData = deformerQueryData;
+                        MmsDeformerEvalOutputV1 stepOut{Header<MmsDeformerEvalOutputV1>(), input->vertexCount, 0u,
+                            dstPos, dstNorm};
+                        r = Boundary([&] { return rec.evaluate(rec.context, &stepIn, &stepOut); });
+                        stepChanged = stepOut.changedCount;
+                    }
                     --host.active;
                     if (r != MMS_OK) return r;
-                    for (float v : nextPos) if (!std::isfinite(v)) return MMS_E_ARGUMENT;
-                    if (output->outNormals) for (float v : nextNorm) if (!std::isfinite(v)) return MMS_E_ARGUMENT;
-                    curPos.swap(nextPos);
-                    nextPos = curPos;
-                    if (output->outNormals) { curNorm.swap(nextNorm); nextNorm = curNorm; }
-                    totalChanged = (std::max)(totalChanged, stepOut.changedCount);
+                    for (size_t k = 0; k < floats; ++k) if (!std::isfinite(dstPos[k])) return MMS_E_ARGUMENT;
+                    if (dstNorm) for (size_t k = 0; k < floats; ++k) if (!std::isfinite(dstNorm[k])) return MMS_E_ARGUMENT;
+                    if (!inPlace) {
+                        curPos.swap(nextPos);
+                        if (output->outNormals) curNorm.swap(nextNorm);
+                        if (idx + 1u < chainCount && (chain[idx + 1u].flags & MMS_DEFORMER_FLAG_IN_PLACE_SAFE) == 0) {
+                            std::memcpy(nextPos.data(), curPos.data(), floats * sizeof(float));
+                            if (output->outNormals) std::memcpy(nextNorm.data(), curNorm.data(), floats * sizeof(float));
+                        }
+                    }
+                    totalChanged = (std::max)(totalChanged, stepChanged);
                 }
                 std::memcpy(output->outPositions, curPos.data(), floats * sizeof(float));
                 if (output->outNormals) std::memcpy(output->outNormals, curNorm.data(), floats * sizeof(float));
                 output->changedCount = totalChanged;
                 return MMS_OK;
+            });
+        };
+        api.evaluateStageGpuDx12 = [](void* p, uint32_t stage, const MmsDx12DeformerFrameV1* frame) -> MmsResult {
+            return Boundary([&]() -> MmsResult {
+                auto& i = *static_cast<Instance*>(p); auto& host = *i.host;
+                if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                if (stage < MMS_DEFORMER_STAGE_PRE_SKIN || stage > MMS_DEFORMER_STAGE_POST_PHYSICS ||
+                    !frame || frame->h.size != sizeof(*frame) ||
+                    !frame->device || !frame->commands || !frame->vertexBuffer ||
+                    !frame->vertexCount || frame->vertexStride < 12u ||
+                    (frame->rangeCount && !frame->ranges)) return MMS_E_ARGUMENT;
+                if (frame->h.major != 1 || frame->h.minor != 0) return MMS_E_VERSION;
+                std::vector<DeformerRecord> chain;
+                for (const auto& [k, rec] : host.computeDeformers) {
+                    if (rec.stage == stage && (rec.flags & MMS_DEFORMER_FLAG_GPU_DX12) &&
+                        rec.evaluateGpuDx12 && rec.owner && !rec.owner->stopping.load()) {
+                        chain.push_back(rec);
+                    }
+                }
+                if (chain.empty()) return MMS_OK;
+                std::sort(chain.begin(), chain.end(), [](const DeformerRecord& a, const DeformerRecord& b) {
+                    return a.order != b.order ? a.order < b.order : a.handle < b.handle;
+                });
+                ++host.active;
+                MmsResult status = MMS_OK;
+                for (size_t idx = 0; idx < chain.size(); ++idx) {
+                    const auto& rec = chain[idx];
+                    status = Boundary([&] { return rec.evaluateGpuDx12(rec.context, frame); });
+                    if (status != MMS_OK) break;
+                    if (idx + 1u < chain.size()) {
+                        D3D12_RESOURCE_BARRIER uav{};
+                        uav.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+                        uav.UAV.pResource = frame->vertexBuffer;
+                        frame->commands->ResourceBarrier(1, &uav);
+                    }
+                }
+                --host.active;
+                return status;
             });
         };
         return api;
@@ -3463,7 +3600,6 @@ struct Manager::Impl {
             if (settingsTeardown || closing || i.stopping) return MMS_E_NOT_READY;
             return Table(major, minor, bytes, out, SettingsApi(i));
         }
-        if (id == "mms.render.mme.on12") return Table(major, minor, bytes, out, MmeOn12Api());
         if (id == "mms.storage") {
             return Table(major, minor, bytes, out, storage.Api(i.storage));
         }
@@ -4101,7 +4237,7 @@ struct Manager::Impl {
                 i.settingsManifestId = m.id;
             for (const auto& dep : m.dependencies) i.dependencies.push_back(dep.id);
             bool ready = std::all_of(i.dependencies.begin(), i.dependencies.end(), [&](const auto& d) { return started.count(d) != 0; });
-            if (!ready) { i.status.stage = "failed"; i.status.error = "dependency failed to start"; failed.push_back(i.status); Write(m.id + ": " + i.status.error); if (!m.startupRenderBackend.empty()) RecordMmeStartupError(m.id, i.status.error); continue; }
+            if (!ready) { i.status.stage = "failed"; i.status.error = "dependency failed to start"; failed.push_back(i.status); Write(m.id + ": " + i.status.error); continue; }
             try {
                 i.displayName = Wide(m.name.empty() ? m.id : m.name);
                 const auto paired = registry.Refresh().PropertyRefresh().BindClient(i.refresh, i.ui);
@@ -4137,7 +4273,6 @@ struct Manager::Impl {
                 instances.push_back(std::move(instance));
             } catch (const std::exception& e) {
                 i.status.stage = "failed"; i.status.error = e.what(); Write(m.id + " " + Utf8(m.package.native()) + ": " + i.status.error);
-                if (!m.startupRenderBackend.empty()) RecordMmeStartupError(m.id, i.status.error);
                 auto error = i.status.error;
                 // create can accept host tasks before failing with a null
                 // instance. Its host context still owns those callbacks.
@@ -4481,6 +4616,51 @@ void Manager::RetireDx12Viewport(uint64_t generation) noexcept {
         Boundary([&] { client->dx12Retire(client->dx12User, generation); return MMS_OK; });
         --host.active;
     }
+}
+bool Manager::HasGpuDx12Deformers(uint32_t stage) const noexcept {
+    const auto& host = *impl_;
+    if (GetCurrentThreadId() != host.thread || host.closing || InCallback()) return false;
+    for (const auto& [k, rec] : host.computeDeformers) {
+        if (rec.stage == stage && (rec.flags & MMS_DEFORMER_FLAG_GPU_DX12) &&
+            rec.evaluateGpuDx12 && rec.owner && !rec.owner->stopping.load()) return true;
+    }
+    return false;
+}
+MmsResult Manager::EvaluateGpuDx12Deformers(uint32_t stage, const MmsDx12DeformerFrameV1& frame) noexcept {
+    auto& host = *impl_;
+    if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+    if (host.closing || InCallback()) return MMS_E_NOT_READY;
+    if (stage < MMS_DEFORMER_STAGE_PRE_SKIN || stage > MMS_DEFORMER_STAGE_POST_PHYSICS ||
+        frame.h.size != sizeof(frame) || !frame.device || !frame.commands || !frame.vertexBuffer ||
+        !frame.vertexCount || frame.vertexStride < 12u || (frame.rangeCount && !frame.ranges))
+        return MMS_E_ARGUMENT;
+    if (frame.h.major != 1 || frame.h.minor != 0) return MMS_E_VERSION;
+    std::vector<Impl::DeformerRecord> chain;
+    for (const auto& [k, rec] : host.computeDeformers) {
+        if (rec.stage == stage && (rec.flags & MMS_DEFORMER_FLAG_GPU_DX12) &&
+            rec.evaluateGpuDx12 && rec.owner && !rec.owner->stopping.load()) {
+            chain.push_back(rec);
+        }
+    }
+    if (chain.empty()) return MMS_OK;
+    std::sort(chain.begin(), chain.end(), [](const Impl::DeformerRecord& a, const Impl::DeformerRecord& b) {
+        return a.order != b.order ? a.order < b.order : a.handle < b.handle;
+    });
+    ++host.active;
+    MmsResult status = MMS_OK;
+    for (size_t idx = 0; idx < chain.size(); ++idx) {
+        const auto& rec = chain[idx];
+        status = Boundary([&] { return rec.evaluateGpuDx12(rec.context, &frame); });
+        if (status != MMS_OK) break;
+        if (idx + 1u < chain.size()) {
+            D3D12_RESOURCE_BARRIER uav{};
+            uav.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+            uav.UAV.pResource = frame.vertexBuffer;
+            frame.commands->ResourceBarrier(1, &uav);
+        }
+    }
+    --host.active;
+    return status;
 }
 bool Manager::HasDx12Postprocess(uint32_t exportMode) const noexcept {
     const auto& host = *impl_;

@@ -5,6 +5,7 @@
 #include <dxgiformat.h>
 struct tagMSG;
 struct MmsDx12ViewportFrameV1;
+struct MmsDx12DeformerFrameV1;
 struct MmsDx12DepthTransferV1;
 struct MmsDx12VideoSampleInfoV1;
 struct MmsSpan;
@@ -77,6 +78,8 @@ std::int32_t RecordDx12ViewportPreprocess(const MmsDx12ViewportFrameV1&, const M
 std::int32_t PrepareDx12ViewportFrame(const MmsDx12ViewportFrameV1&, const MmsDx12EffectClocksV1&,
     const Dx12SceneTargetSink*, const MmsDx12VideoSampleInfoV1*) noexcept;
 void RetireDx12Viewport(std::uint64_t deviceGeneration) noexcept;
+bool HasGpuDx12Deformers(std::uint32_t stage) noexcept;
+std::int32_t EvaluateGpuDx12Deformers(std::uint32_t stage, const MmsDx12DeformerFrameV1&) noexcept;
 bool HasDx12MaterialSelectors(std::uint32_t minimumMinor = 0) noexcept;
 ID3D12PipelineState* SelectDx12Material(const MmsDx12MaterialDrawV1&, bool* programReady, std::uint32_t mode) noexcept;
 // UI-thread query for native close dispatch; does not invoke plugin code.

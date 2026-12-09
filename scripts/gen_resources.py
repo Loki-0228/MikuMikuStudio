@@ -194,6 +194,30 @@ def render_res(records):
     return bytes(out)
 
 
+_effect_cache = {}
+
+
+def compress_lznt1_effect(blob):
+    """Wrap precompiled D3DX9 bytecode in an LFX1 (LZNT1) container."""
+    if os.name != "nt" or len(blob) < 64:
+        return blob
+    import ctypes
+    ntdll = ctypes.windll.ntdll
+    fmt = 0x0002  # COMPRESSION_FORMAT_LZNT1 | COMPRESSION_ENGINE_STANDARD
+    ws = ctypes.c_ulong()
+    fs = ctypes.c_ulong()
+    if ntdll.RtlGetCompressionWorkSpaceSize(fmt, ctypes.byref(ws), ctypes.byref(fs)) != 0:
+        return blob
+    work = ctypes.create_string_buffer(ws.value)
+    out = ctypes.create_string_buffer(len(blob))
+    out_size = ctypes.c_ulong()
+    st = ntdll.RtlCompressBuffer(
+        fmt, blob, len(blob), out, len(blob), 4096, ctypes.byref(out_size), work)
+    if st != 0 or out_size.value + 8 >= len(blob):
+        return blob
+    return b"LFX1" + struct.pack("<I", len(blob)) + out.raw[:out_size.value]
+
+
 def build_records(manifest, profile="full", compile_effects=False):
     ico_images, ico_group = load_ico_images(os.path.join(RES, APP_ICON))
     images = {rid: blob for rid, blob in ico_images}
@@ -220,8 +244,12 @@ def build_records(manifest, profile="full", compile_effects=False):
                 raise ValueError(f"{extension_path}: invalid peeling shader literal")
             blob = blob.rstrip(b"\0") + extension[len(opening):-len(closing)]
         if compile_effects and t == RT_RCDATA and n in (117, 118, 120):
-            from compile_effect import compile_effect
-            blob = compile_effect(blob)
+            cached = _effect_cache.get(blob)
+            if cached is None:
+                from compile_effect import compile_effect
+                cached = compress_lznt1_effect(compile_effect(blob))
+                _effect_cache[blob] = cached
+            blob = cached
         records.append((t, n, lang, blob))
     return records
 

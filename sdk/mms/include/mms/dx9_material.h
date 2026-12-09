@@ -58,6 +58,12 @@ typedef struct MmsDx9MaterialDrawV1 {
     MmsMmeDrawCountsV1 counts;
     float textureModulation[4][4]; /* Indexed by MMS_MME_* texture factors. */
     uint32_t useModelShaderModulation;
+    /* Batched shadow subset count, material revision, and extensible queryData (V1.0 flattened). */
+    uint32_t subsetCount;
+    uint32_t materialRevision;
+    void* dataContext;
+    MmsResult (MMS_CALL *queryData)(void* dataContext, MmsString dataId,
+        void* outStruct, uint32_t outSize);
 } MmsDx9MaterialDrawV1;
 
 typedef MmsResult (MMS_CALL *MmsDx9MaterialRecordV1)(void*, const MmsDx9MaterialDrawV1*);

@@ -67,6 +67,8 @@ private:
     void InvokePhase(uint32_t phase) noexcept;
     std::map<MmsHandle, Lease> leases_;
     std::vector<Client*> clients_;
+    std::vector<std::pair<MmsRenderFrameCallbackV1, void*>> frameCallbacks_;
+    std::vector<std::pair<MmsRenderPhaseCallbackV1, void*>> phaseCallbacks_;
     MmsHandle next_ = 1;
     unsigned callbackDepth_ = 0;
     // True while ReleaseAll is dispatching lease release callbacks. The drain

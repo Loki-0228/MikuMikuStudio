@@ -1,5 +1,4 @@
 #include "loader_win32.hpp"
-#include "original_camera_memory.hpp"
 #include "mikumikustudio/win32_file_path.hpp"
 #include <bcrypt.h>
 #include <fstream>
@@ -92,8 +91,7 @@ public:
             }
             return false;
     }
-    void VerifyLegacyObserverExports(unsigned abi, bool originalCamera = false, bool observerAbi4 = false,
-            bool automatic = false) const {
+    void VerifyLegacyObserverExports(unsigned abi, bool observerAbi4 = false, bool automatic = false) const {
         if (automatic) {
             if (!HasDirectExport("version")) throw std::invalid_argument("legacy plugin missing direct export version");
             for (const auto* suffix : {"1", "2", "3", "4", "Array3", "Array4"})
@@ -111,8 +109,8 @@ public:
             if (!HasDirectExport(name))
                 throw std::invalid_argument(std::string("legacy MMDPlugin missing direct export ") + name);
         }
-        if (abi == 4 && !observerAbi4 && !originalCamera && !HasDirectExport("MMSLegacyCameraAdapterVersion"))
-            throw std::invalid_argument("unsupported ABI 4 artifact: original memory layout is not verified");
+        if (abi == 4 && !observerAbi4)
+            throw std::invalid_argument("unsupported ABI 4 artifact: expected window_observer_v4");
     }
     PeInfo Info() const {
         PeInfo result; result.subsystemMajor = nt_.OptionalHeader.MajorSubsystemVersion; result.subsystemMinor = nt_.OptionalHeader.MinorSubsystemVersion;
@@ -146,6 +144,19 @@ fs::path ModulePath(HMODULE module) {
 }
 bool ApiSet(const std::string& s) { return s.rfind("api-ms-", 0) == 0 || s.rfind("ext-ms-", 0) == 0; }
 fs::path DefaultSystemImport(const fs::path& system, const std::wstring& name) {
+    // If the host process already loaded this DLL from a verified Windows
+    // servicing directory (System32 or WinSxS, e.g. ComCtl32 v6 / GdiPlus via
+    // the process default activation context), bind to that exact path instead
+    // of mapping the legacy System32 v5 copy.
+    const auto windows = system.parent_path();
+    const auto store = windows / L"WinSxS";
+    if (const auto loaded = GetModuleHandleW(name.c_str())) {
+        const auto path = ModulePath(loaded);
+        if (SamePath(path.filename(), name) &&
+            (SamePath(path.parent_path(), system) || SamePath(path.parent_path().parent_path(), store))) {
+            return PackageFile(path.parent_path(), Utf8(path.filename().native()));
+        }
+    }
     // A null context from FindActCtxSectionString denotes the system-compatible
     // default context. QueryActCtx(NULL) instead queries the process default.
     // Map resources only: obtain the OS-selected path without running DLL code.
@@ -164,7 +175,6 @@ fs::path DefaultSystemImport(const fs::path& system, const std::wstring& name) {
     // Compare the mapped image against the actual Windows directory in the
     // same NT namespace. Restricted processes can open this directory even
     // when they cannot query the drive's DOS device mapping.
-    const auto windows = system.parent_path();
     const auto directory = CreateFileW(windows.c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
         nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
     if (directory == INVALID_HANDLE_VALUE)
@@ -180,7 +190,6 @@ fs::path DefaultSystemImport(const fs::path& system, const std::wstring& name) {
         Lower(resolved.substr(0, prefix.size())) != Lower(prefix))
         throw std::invalid_argument("system DLL mapping is outside the Windows directory");
     const fs::path path = windows / resolved.substr(prefix.size() + 1);
-    const auto store = windows / L"WinSxS";
     if (!SamePath(path.parent_path(), system) && !SamePath(path.parent_path().parent_path(), store))
         throw std::invalid_argument("system DLL mapping is outside Windows servicing directories");
     return PackageFile(path.parent_path(), Utf8(path.filename().native()));
@@ -227,16 +236,12 @@ fs::path SystemImport(const fs::path& system, const std::wstring& name) {
 }
 PeInfo InspectPe(const fs::path& file) { return Pe(file).Info(); }
 bool HasNativeFactory(const fs::path& file) { return Pe(file).HasDirectExport("MMSPluginGetApi"); }
-bool HasPatch4MmsStartup(const fs::path& file) {
-    const Pe image(file);
-    return image.HasDirectExport("MMSPluginGetApi") && image.HasDirectExport("MMSPatch4MMSAutoStartV1");
-}
 std::set<std::string> InspectLegacyExports(const fs::path& file) {
     const Pe pe(file);
     std::set<std::string> result;
     for (const auto* name : {"version", "create1", "destroy1", "create2", "destroy2", "create3", "destroy3", "create4", "destroy4",
             "createArray3", "destroyArray3", "createArray4", "destroyArray4",
-            "MMSLegacyCameraAdapterVersion", "Initialize", "OnLostDevice", "OnResetDevice"})
+            "Initialize", "OnLostDevice", "OnResetDevice"})
         if (pe.HasDirectExport(name)) result.insert(name);
     return result;
 }
@@ -334,7 +339,6 @@ LoadedPackage NativeLoader::Load(const Manifest& manifest, const Log& log, const
              !pe.HasDirectExport("MMSRegisterLegacyEffectOwner")))
             throw std::invalid_argument("MMDFacade.dll must match this MMS build");
         if (legacyMmd && path == manifest.entry) pe.VerifyLegacyObserverExports(manifest.major,
-            manifest.legacyProfile == "first_person_camera_v4" && manifest.legacyEntrySha256 == kOriginalFirstPersonCameraSha256,
             manifest.legacyProfile == "window_observer_v4", manifest.legacyProfile == "mmd_plugin_auto");
         for (const auto& imported : pe.Info().imports) {
             if (legacyMmd && !hasProvider && imported == "mmdplugin.dll")

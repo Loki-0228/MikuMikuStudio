@@ -52,7 +52,11 @@ if (MSVC)
     add_compile_options(/W3 /permissive- /utf-8)
     # Keep symbols for crash dumps without disabling Release optimization.
     # Embed compiler symbols in objects to avoid shared-PDB C1902 failures.
-    add_compile_options($<$<CONFIG:Release>:/Z7>)
+    # /Gy + /Gw enable function-level and global-data COMDAT packaging so
+    # /OPT:REF and /OPT:ICF can eliminate dead code and fold duplicates.
+    add_compile_options($<$<CONFIG:Release>:/Z7>
+                        $<$<CONFIG:Release>:/Gy>
+                        $<$<CONFIG:Release>:/Gw>)
     if(MIKUMIKUSTUDIO_DEBUG_SYMBOLS)
         add_link_options($<$<CONFIG:Release>:/DEBUG:FULL>)
     else()
@@ -60,6 +64,12 @@ if (MSVC)
     endif()
     add_link_options($<$<CONFIG:Release>:/OPT:REF>
                      $<$<CONFIG:Release>:/OPT:ICF>)
+    option(MIKUMIKUSTUDIO_ENABLE_LTCG "Enable whole-program optimization (/GL + /LTCG) in Release" OFF)
+    if(MIKUMIKUSTUDIO_ENABLE_LTCG)
+        add_compile_options($<$<CONFIG:Release>:/GL>)
+        add_link_options($<$<CONFIG:Release>:/LTCG>)
+        set(CMAKE_STATIC_LINKER_FLAGS_RELEASE "${CMAKE_STATIC_LINKER_FLAGS_RELEASE} /LTCG")
+    endif()
     add_compile_definitions(_CRT_SECURE_NO_WARNINGS)
     # The original binary tolerates implicit narrowing everywhere; keep the
     # port close to VC9 behaviour rather than modern strictness.
@@ -948,11 +958,26 @@ else()
 endif()
 target_link_libraries(mikumikustudio_core PUBLIC mikumikustudio_d3d12)
 if(MIKUMIKUSTUDIO_PROFILE STREQUAL "full")
+    # Isolate heavy static Alembic/Ogawa + Imath into an on-demand DLL so the
+    # main MikuMikuStudio.exe stays lean when Alembic I/O is unused.
+    add_library(MmsAlembicIO SHARED src/io/mms_alembic_capi.cpp)
+    target_compile_features(MmsAlembicIO PRIVATE cxx_std_17)
+    target_link_libraries(MmsAlembicIO PRIVATE Alembic::Alembic)
+    set_target_properties(MmsAlembicIO PROPERTIES
+        OUTPUT_NAME "MmsAlembicIO"
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIG>")
+    if(MSVC)
+        target_compile_options(MmsAlembicIO PRIVATE $<$<CONFIG:Release>:/O1>)
+        target_link_options(MmsAlembicIO PRIVATE /SUBSYSTEM:WINDOWS,6.01)
+    endif()
+    install(TARGETS MmsAlembicIO RUNTIME DESTINATION .)
+
     # ufbx 0.23.1, upstream commit 26a482ae66871d7de36eb722aa060bce95bce274.
     target_sources(mikumikustudio_core PRIVATE src/io/mesh_import.cpp third_party/ufbx/ufbx.c)
     target_include_directories(mikumikustudio_core PRIVATE third_party/ufbx)
-    target_link_libraries(mikumikustudio_core PUBLIC mikumikustudio_curve_editor mikumikustudio_curve_motion Alembic::Alembic
+    target_link_libraries(mikumikustudio_core PUBLIC mikumikustudio_curve_editor mikumikustudio_curve_motion
         mfplat mfreadwrite mfuuid windowscodecs)
+    add_dependencies(mikumikustudio_core MmsAlembicIO)
 else()
     set_target_properties(mikumikustudio_animation_curve mikumikustudio_curve_editor mikumikustudio_curve_motion
         PROPERTIES EXCLUDE_FROM_ALL TRUE)
@@ -1302,6 +1327,11 @@ endif()
 if (MIKUMIKUSTUDIO_BUILD_EFFECT_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_bake_attributes_tests.cpp")
     add_executable(native_bake_attributes_tests EXCLUDE_FROM_ALL tests/native_bake_attributes_tests.cpp)
     target_link_libraries(native_bake_attributes_tests PRIVATE mikumikustudio_core Alembic::Alembic winmm dsound)
+    if(TARGET MmsAlembicIO)
+        add_dependencies(native_bake_attributes_tests MmsAlembicIO)
+        add_custom_command(TARGET native_bake_attributes_tests POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "$<TARGET_FILE:MmsAlembicIO>" "$<TARGET_FILE_DIR:native_bake_attributes_tests>/MmsAlembicIO.dll")
+    endif()
     set_target_properties(native_bake_attributes_tests PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/$<CONFIG>")
     add_test(NAME native_bake_attributes COMMAND native_bake_attributes_tests "${CMAKE_BINARY_DIR}/native-bake-attributes-artifacts")
@@ -1329,6 +1359,11 @@ endif()
 # ---------------------------------------------------------------------------
 option(MIKUMIKUSTUDIO_BUILD_UI_TESTS "Build user-acceptance regression tests" OFF)
 if (MIKUMIKUSTUDIO_BUILD_UI_TESTS)
+    add_executable(d3d12_frame_gravity_tests EXCLUDE_FROM_ALL tests/d3d12_frame_gravity_tests.cpp)
+    target_include_directories(d3d12_frame_gravity_tests PRIVATE sdk/mms/include)
+    target_compile_features(d3d12_frame_gravity_tests PRIVATE cxx_std_17)
+    target_link_options(d3d12_frame_gravity_tests PRIVATE /DEBUG:NONE)
+    add_test(NAME d3d12_frame_gravity COMMAND d3d12_frame_gravity_tests)
     # Explicitly run from a copied, marked installation; the host probe creates
     # its own data tree and refuses an existing installation or plugin binaries.
     add_executable(transparent_sort_settings_tests EXCLUDE_FROM_ALL
@@ -1830,6 +1865,9 @@ if (MIKUMIKUSTUDIO_BUILD_UI_TESTS)
         src/io/mesh_bake_cache.cpp src/io/pmm_extension.cpp)
     target_include_directories(mesh_bake_cache_tests PRIVATE include sdk/mms/include)
     target_link_libraries(mesh_bake_cache_tests PRIVATE Alembic::Alembic)
+    add_dependencies(mesh_bake_cache_tests MmsAlembicIO)
+    add_custom_command(TARGET mesh_bake_cache_tests POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "$<TARGET_FILE:MmsAlembicIO>" "$<TARGET_FILE_DIR:mesh_bake_cache_tests>/MmsAlembicIO.dll")
     set_target_properties(mesh_bake_cache_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/$<CONFIG>")
     add_test(NAME mesh_bake_cache COMMAND "${CMAKE_COMMAND}"
         "-DPROBE=$<TARGET_FILE:mesh_bake_cache_tests>"
@@ -1837,7 +1875,10 @@ if (MIKUMIKUSTUDIO_BUILD_UI_TESTS)
         -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_mesh_bake_cache.cmake")
     add_executable(alembic_export_tests EXCLUDE_FROM_ALL tests/alembic_export_tests.cpp
         res/MMD.rc ${MIKUMIKUSTUDIO_GEN_RES} exports/MikuMikuDance.def)
-    target_link_libraries(alembic_export_tests PRIVATE mikumikustudio_core winmm dsound)
+    target_link_libraries(alembic_export_tests PRIVATE mikumikustudio_core Alembic::Alembic winmm dsound)
+    add_dependencies(alembic_export_tests MmsAlembicIO)
+    add_custom_command(TARGET alembic_export_tests POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "$<TARGET_FILE:MmsAlembicIO>" "$<TARGET_FILE_DIR:alembic_export_tests>/MmsAlembicIO.dll")
     target_link_options(alembic_export_tests PRIVATE "/MANIFEST:NO" "${MIKUMIKUSTUDIO_GEN_RES}")
     set_target_properties(alembic_export_tests PROPERTIES OUTPUT_NAME "MikuMikuDance" ENABLE_EXPORTS ON
         ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/alembic/lib/$<CONFIG>"
@@ -2327,6 +2368,38 @@ endif()
 if(MSVC)
     set(MIKUMIKUSTUDIO_DEPLOYMENT_INSTALL ON CACHE BOOL
         "Install the fixed Win7 deployment closure into the install tree")
+endif()
+if(MSVC)
+    # Optimize cold-path UI, cache management, and plugin glue for size (/O1)
+    # while keeping hot simulation/skinning/rendering/animation paths at /O2.
+    foreach(_mms_cold_target IN ITEMS
+            mms_plugin_runtime
+            mms_legacy_mmhack_core
+            mms_cache_manager
+            mms_cache_business
+            mms_cache_catalog
+            mms_cache_files
+            mms_cache_policy
+            mms_cache_source_budget
+            mms_cache_source_journal
+            mms_system_settings
+            mikumikustudio_curve_editor
+            native_ui_layout
+            native_ui_update
+            native_ui_win32)
+        if(TARGET ${_mms_cold_target})
+            target_compile_options(${_mms_cold_target} PRIVATE $<$<CONFIG:Release>:/O1>)
+        endif()
+    endforeach()
+    if(TARGET mikumikustudio_core)
+        get_target_property(_mms_core_sources mikumikustudio_core SOURCES)
+        foreach(_mms_src IN LISTS _mms_core_sources)
+            if(_mms_src MATCHES "^src/(window|plugins)/.*\\.cpp$")
+                set_source_files_properties(${_mms_src} PROPERTIES
+                    COMPILE_OPTIONS "$<$<CONFIG:Release>:/O1>")
+            endif()
+        endforeach()
+    endif()
 endif()
 if(MSVC AND MIKUMIKUSTUDIO_DEPLOYMENT_INSTALL)
     set(CMAKE_INSTALL_SYSTEM_RUNTIME_DESTINATION .)

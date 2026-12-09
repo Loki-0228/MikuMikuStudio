@@ -31,6 +31,10 @@ typedef struct MmsDx12MaterialDrawV1 {
     MmsMmeDrawCountsV1 counts;
     MmsDx12MmeTextureModulationV1 mmeModulation;
     MmsDx12GeometrySubmitExtendedV1 submitExtended;
+    /* Extensible on-demand material data query (V1.0 flattened). */
+    void* dataContext;
+    MmsResult (MMS_CALL *queryData)(void* dataContext, MmsString dataId,
+        void* outStruct, uint32_t outSize);
 } MmsDx12MaterialDrawV1;
 
 typedef MmsResult (MMS_CALL *MmsDx12MaterialSelectV1)(

@@ -107,6 +107,7 @@ std::vector<MmsDx9SceneObjectV1> dx9Objects;
 std::array<uint32_t, kModelSlotCount> dx9ModelObjectIndex;
 int dx9AccessoryCount = 0;
 std::vector<const void*> dx9ObjectRecords;
+std::unordered_map<const void*, uint32_t> dx9ObjectRecordIndex;
 std::vector<uint8_t> dx9ObjectVisibility;
 std::vector<uint64_t> dx9ObjectIdentities;
 uint64_t nextDx9ObjectIdentity = 0;
@@ -504,6 +505,7 @@ static void CollectDx9FrameObjects(MMDApp& app) {
     }
     dx9Objects.clear();
     dx9ObjectRecords.clear();
+    dx9ObjectRecordIndex.clear();
     dx9ObjectVisibility.clear();
     dx9ObjectIdentities.clear();
     const int split = app.state.accessoryRenderSplitOrder;
@@ -529,6 +531,7 @@ static void CollectDx9FrameObjects(MMDApp& app) {
         dx9ModelObjectIndex[slot] = static_cast<uint32_t>(dx9Objects.size());
         dx9Objects.push_back({model.path, MMS_OBJECT_MODEL, static_cast<uint32_t>(slot),
             model.comboSelIndex + split});
+        dx9ObjectRecordIndex.emplace(raw, static_cast<uint32_t>(dx9ObjectRecords.size()));
         dx9ObjectRecords.push_back(raw);
         dx9ObjectVisibility.push_back(model.loadComplete ? 1 : 0);
         ++modelCount;
@@ -539,6 +542,7 @@ static void CollectDx9FrameObjects(MMDApp& app) {
         if (!accessory) continue;
         dx9Objects.push_back({accessory->sourcePath, MMS_OBJECT_ACCESSORY, static_cast<uint32_t>(slot),
             accessory->order < split ? accessory->order : accessory->order + modelCount + 1});
+        dx9ObjectRecordIndex.emplace(accessory, static_cast<uint32_t>(dx9ObjectRecords.size()));
         dx9ObjectRecords.push_back(accessory);
         dx9ObjectVisibility.push_back(accessory->visible ? 1 : 0);
     }
@@ -840,9 +844,9 @@ bool RecordDx9Material(MMDApp* app, IDirect3DDevice9* device, HRESULT (*submit)(
     try {
         CollectDx9FrameObjects(*app);
         const auto* source = native_mesh::SourceObject(app->state.activeRenderObject);
-        const auto found = std::find(dx9ObjectRecords.begin(), dx9ObjectRecords.end(), source);
-        if (found == dx9ObjectRecords.end()) return captureOnly;
-        const auto index = static_cast<uint32_t>(found - dx9ObjectRecords.begin());
+        const auto found = dx9ObjectRecordIndex.find(source);
+        if (found == dx9ObjectRecordIndex.end()) return captureOnly;
+        const auto index = found->second;
         const int subset = dx9Objects[index].kind == MMS_OBJECT_ACCESSORY ?
             mdl::Accessory(app->state.activeRenderObject)->currentMaterial :
             mdl::Mdl(static_cast<unsigned char*>(app->state.activeRenderObject))->toonShared;
@@ -872,8 +876,33 @@ bool RecordDx9Material(MMDApp* app, IDirect3DDevice9* device, HRESULT (*submit)(
                 if (pass == AccessoryRenderPass::Effect) {
                     std::fill_n(draw.toonColor, 4, 0.f);
                     if (auto* effect = app->Renderer()->effect) {
+                        struct EffectParamCache {
+                            void* effect = nullptr;
+                            const char* toon = "ToonColor";
+                            const char* eg = "EgColor";
+                            const char* spc = "SpcColor";
+                            const char* dif = "DifColor";
+                            const char* mod[4]{"TexCAdd", "TexCMul", "SphCAdd", "SphCMul"};
+                            void Refresh(void* fx) noexcept {
+                                if (effect == fx) return;
+                                effect = fx;
+                                using GetParam = const char*(WINAPI*)(void*, const char*, const char*);
+                                const auto resolve = [&](const char* name) noexcept -> const char* {
+                                    const auto h = d3dx::EffectMethod<GetParam, 9>(fx)(fx, nullptr, name);
+                                    return h ? h : name;
+                                };
+                                toon = resolve("ToonColor");
+                                eg = resolve("EgColor");
+                                spc = resolve("SpcColor");
+                                dif = resolve("DifColor");
+                                constexpr const char* kMod[4]{"TexCAdd", "TexCMul", "SphCAdd", "SphCMul"};
+                                for (unsigned k = 0; k < 4; ++k) mod[k] = resolve(kMod[k]);
+                            }
+                        };
+                        static thread_local EffectParamCache fxCache;
+                        fxCache.Refresh(effect);
                         using GetValue = HRESULT(WINAPI*)(void*, const char*, void*, UINT);
-                        d3dx::EffectMethod<GetValue, 21>(effect)(effect, "ToonColor", draw.toonColor,
+                        d3dx::EffectMethod<GetValue, 21>(effect)(effect, fxCache.toon, draw.toonColor,
                             sizeof(draw.toonColor));
                     }
                 }
@@ -907,15 +936,37 @@ bool RecordDx9Material(MMDApp* app, IDirect3DDevice9* device, HRESULT (*submit)(
             draw.mmeFlags |= MMS_DX9_HOST_OUTLINE_VERTEX;
         }
         if (vertexShader && effect) {
+            struct EffectParamCache {
+                void* effect = nullptr;
+                const char* eg = "EgColor";
+                const char* spc = "SpcColor";
+                const char* dif = "DifColor";
+                const char* mod[4]{"TexCAdd", "TexCMul", "SphCAdd", "SphCMul"};
+                void Refresh(void* fx) noexcept {
+                    if (effect == fx) return;
+                    effect = fx;
+                    using GetParam = const char*(WINAPI*)(void*, const char*, const char*);
+                    const auto resolve = [&](const char* name) noexcept -> const char* {
+                        const auto h = d3dx::EffectMethod<GetParam, 9>(fx)(fx, nullptr, name);
+                        return h ? h : name;
+                    };
+                    eg = resolve("EgColor");
+                    spc = resolve("SpcColor");
+                    dif = resolve("DifColor");
+                    constexpr const char* kMod[4]{"TexCAdd", "TexCMul", "SphCAdd", "SphCMul"};
+                    for (unsigned k = 0; k < 4; ++k) mod[k] = resolve(kMod[k]);
+                }
+            };
+            static thread_local EffectParamCache fxCache;
+            fxCache.Refresh(effect);
             using GetValue = HRESULT(WINAPI*)(void*, const char*, void*, UINT);
             const auto read = d3dx::EffectMethod<GetValue, 21>(effect);
-            read(effect, "EgColor", draw.mmeColors.egColor, sizeof(draw.mmeColors.egColor));
-            read(effect, "SpcColor", draw.mmeColors.spcColor, sizeof(draw.mmeColors.spcColor));
-            read(effect, "DifColor", draw.mmeColors.difColor, sizeof(draw.mmeColors.difColor));
-            constexpr const char* names[]{"TexCAdd", "TexCMul", "SphCAdd", "SphCMul"};
+            read(effect, fxCache.eg, draw.mmeColors.egColor, sizeof(draw.mmeColors.egColor));
+            read(effect, fxCache.spc, draw.mmeColors.spcColor, sizeof(draw.mmeColors.spcColor));
+            read(effect, fxCache.dif, draw.mmeColors.difColor, sizeof(draw.mmeColors.difColor));
             std::memset(cached.modulation, 0, sizeof(cached.modulation));
-            for (unsigned i = 0; i < std::size(names); ++i)
-                read(effect, names[i], cached.modulation[i], sizeof(cached.modulation[i]));
+            for (unsigned i = 0; i < 4u; ++i)
+                read(effect, fxCache.mod[i], cached.modulation[i], sizeof(cached.modulation[i]));
             draw.useModelShaderModulation = !accessory;
         } else {
             D3DMATERIAL9 material{};
@@ -926,6 +977,21 @@ bool RecordDx9Material(MMDApp* app, IDirect3DDevice9* device, HRESULT (*submit)(
         }
         std::memcpy(draw.textureModulation, cached.modulation, sizeof(draw.textureModulation));
         draw.clearColor = dx9FrameClearColor;
+        draw.subsetCount = 1u;
+        draw.materialRevision = static_cast<uint32_t>(dx9FrameSerial);
+        draw.dataContext = nullptr;
+        draw.queryData = [](void*, MmsString dataId, void* outStruct, uint32_t outSize) -> MmsResult {
+            if (!dataId.data || !dataId.bytes) return MMS_E_ARGUMENT;
+            if ((outStruct == nullptr) != (outSize == 0)) return MMS_E_ARGUMENT;
+            if (outStruct) {
+                if (outSize < sizeof(MmsHeader)) return MMS_E_ARGUMENT;
+                MmsHeader header{};
+                std::memcpy(&header, outStruct, sizeof(header));
+                if (header.size != outSize) return MMS_E_ARGUMENT;
+                if (header.major != 1 || header.minor != 0) return MMS_E_VERSION;
+            }
+            return MMS_E_UNSUPPORTED;
+        };
         draw.geometry = &geometry;
         std::copy_n(app->LightDirection(), 3, draw.lightDirection);
         std::memcpy(draw.lightViewProjection, &app->LightViewProjection(), sizeof(draw.lightViewProjection));
@@ -1161,9 +1227,6 @@ static void InitializeRuntime(MMDApp* app, bool migrationTest) {
             const auto attached = AttachFacadeNativeClient(facade);
             if (attached != MMS_OK) LogMessage("Facade native client unavailable result=" + std::to_string(attached));
         }
-        const auto startupErrors = MmeStartupErrors();
-        if (!startupErrors.empty() && runtime_log::ErrorDialogsEnabled()) MessageBoxW(app->MainWindow(), Wide(startupErrors).c_str(),
-            L"MMDFacade: startup plugin load failed", MB_OK | MB_ICONERROR);
         Refresh(app); return MMS_OK;
     });
     if (initialized != MMS_OK) {
@@ -1471,6 +1534,12 @@ std::int32_t PrepareDx12ViewportFrame(const MmsDx12ViewportFrameV1& frame,
 }
 void RetireDx12Viewport(std::uint64_t generation) noexcept {
     if (manager) manager->RetireDx12Viewport(generation);
+}
+bool HasGpuDx12Deformers(std::uint32_t stage) noexcept {
+    return manager && manager->HasGpuDx12Deformers(stage);
+}
+std::int32_t EvaluateGpuDx12Deformers(std::uint32_t stage, const MmsDx12DeformerFrameV1& frame) noexcept {
+    return manager ? manager->EvaluateGpuDx12Deformers(stage, frame) : MMS_E_NOT_READY;
 }
 bool HasDx12Postprocess(uint32_t exportMode) noexcept { return manager && manager->HasDx12Postprocess(exportMode); }
 MmsResult RecordDx12Postprocess(MmsDx12PostprocessFrameV1 frame, const Dx12PostprocessCommandSink& sink) noexcept {
