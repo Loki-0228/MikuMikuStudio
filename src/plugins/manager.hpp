@@ -19,6 +19,8 @@ struct MmsDx12SceneTargetsV1;
 struct MmsDx12SceneObjectV1;
 struct MmsDx12MaterialDrawV1;
 struct MmsDx12PostprocessFrameV1;
+struct MmsDx12FrameLayerV1;
+struct MmsDx12FrameLayerListV1;
 struct ID3D12PipelineState;
 
 namespace mikumikustudio::physics_simulation { struct ProjectCapture; }
@@ -170,6 +172,12 @@ public:
         const Dx12SceneTargetSink*, const MmsDx12VideoSampleInfoV1*) noexcept;
     MmsResult PrepareDx12ViewportFrame(const MmsDx12ViewportFrameV1&, const MmsDx12EffectClocksV1&,
         const Dx12SceneTargetSink*, const MmsDx12VideoSampleInfoV1*) noexcept;
+    bool HasDx12LayerProducers() const noexcept;
+    MmsResult RecordDx12LayerProducers(const MmsDx12ViewportFrameV1&, const MmsDx12EffectClocksV1&,
+        const MmsSpan& styles, const MmsSpan& materialShadows, const MmsDx12VideoSampleInfoV1*) noexcept;
+    void ClearDx12FrameLayers() noexcept;
+    MmsResult QueryDx12FrameLayer(const char* name, MmsDx12FrameLayerV1& out) const noexcept;
+    MmsResult QueryDx12FrameLayers(MmsDx12FrameLayerListV1& out) const noexcept;
     void RetireDx12Viewport(uint64_t) noexcept;
     bool HasGpuDx12Deformers(uint32_t stage) const noexcept;
     MmsResult EvaluateGpuDx12Deformers(uint32_t stage, const MmsDx12DeformerFrameV1&) noexcept;

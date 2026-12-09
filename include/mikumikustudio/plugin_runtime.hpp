@@ -16,6 +16,8 @@ struct MmsDx12GeometryAssetCommandsV1;
 struct MmsDx12SceneObjectV1;
 struct MmsDx12SceneStateV1;
 struct MmsDx12MaterialDrawV1;
+struct MmsDx12FrameLayerV1;
+struct MmsDx12FrameLayerListV1;
 struct MmsDx9GeometryV1;
 struct ID3D12PipelineState;
 namespace mikumikustudio {
@@ -77,6 +79,12 @@ std::int32_t RecordDx12ViewportPreprocess(const MmsDx12ViewportFrameV1&, const M
     const Dx12SceneTargetSink*, const MmsDx12VideoSampleInfoV1*) noexcept;
 std::int32_t PrepareDx12ViewportFrame(const MmsDx12ViewportFrameV1&, const MmsDx12EffectClocksV1&,
     const Dx12SceneTargetSink*, const MmsDx12VideoSampleInfoV1*) noexcept;
+bool HasDx12LayerProducers() noexcept;
+std::int32_t RecordDx12LayerProducers(const MmsDx12ViewportFrameV1&, const MmsDx12EffectClocksV1&,
+    const MmsSpan& styles, const MmsSpan& materialShadows, const MmsDx12VideoSampleInfoV1*) noexcept;
+void ClearDx12FrameLayers() noexcept;
+std::int32_t QueryDx12FrameLayer(const char* name, MmsDx12FrameLayerV1& out) noexcept;
+std::int32_t QueryDx12FrameLayers(MmsDx12FrameLayerListV1& out) noexcept;
 void RetireDx12Viewport(std::uint64_t deviceGeneration) noexcept;
 bool HasGpuDx12Deformers(std::uint32_t stage) noexcept;
 std::int32_t EvaluateGpuDx12Deformers(std::uint32_t stage, const MmsDx12DeformerFrameV1&) noexcept;

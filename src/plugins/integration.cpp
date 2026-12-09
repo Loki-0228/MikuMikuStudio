@@ -1532,6 +1532,23 @@ std::int32_t PrepareDx12ViewportFrame(const MmsDx12ViewportFrameV1& frame,
     const MmsDx12VideoSampleInfoV1* video) noexcept {
     return manager ? manager->PrepareDx12ViewportFrame(frame, clocks, targets, video) : MMS_E_NOT_READY;
 }
+bool HasDx12LayerProducers() noexcept {
+    return manager && manager->HasDx12LayerProducers();
+}
+std::int32_t RecordDx12LayerProducers(const MmsDx12ViewportFrameV1& frame,
+    const MmsDx12EffectClocksV1& clocks, const MmsSpan& styles, const MmsSpan& materialShadows,
+    const MmsDx12VideoSampleInfoV1* video) noexcept {
+    return manager ? manager->RecordDx12LayerProducers(frame, clocks, styles, materialShadows, video) : MMS_E_NOT_READY;
+}
+void ClearDx12FrameLayers() noexcept {
+    if (manager) manager->ClearDx12FrameLayers();
+}
+std::int32_t QueryDx12FrameLayer(const char* name, MmsDx12FrameLayerV1& out) noexcept {
+    return manager ? manager->QueryDx12FrameLayer(name, out) : MMS_E_NOT_FOUND;
+}
+std::int32_t QueryDx12FrameLayers(MmsDx12FrameLayerListV1& out) noexcept {
+    return manager ? manager->QueryDx12FrameLayers(out) : MMS_E_NOT_READY;
+}
 void RetireDx12Viewport(std::uint64_t generation) noexcept {
     if (manager) manager->RetireDx12Viewport(generation);
 }

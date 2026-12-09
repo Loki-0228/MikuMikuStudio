@@ -95,15 +95,23 @@ static_assert(sizeof(MmsDx12MaterialApiV1) == 32 &&
 static_assert(std::is_same_v<MmsDx12GeometrySubmitExtendedV1, decltype(MmsDx12GeometryGpuUniformsV1::submit)>);
 static_assert(sizeof(MmsDx12ViewportMaterialShadowV1) == 4 &&
     MMS_DX12_VIEWPORT_MATERIAL_RECEIVES_SELF_SHADOW == 1 && MMS_DX12_VIEWPORT_MATERIAL_CASTS_SELF_SHADOW == 2);
-static_assert(sizeof(MmsDx12ViewportApiV1) == 240 &&
+static_assert(sizeof(MmsDx12FrameLayerV1) == 128 &&
+    sizeof(MmsDx12FrameLayerListV1) == 2064 &&
+    sizeof(MmsDx12ViewportApiV1) == 256 &&
     offsetof(MmsDx12ViewportApiV1, readDrawMaterialCounts) == 208 &&
     offsetof(MmsDx12ViewportApiV1, requestMainStencil) == 216 &&
     offsetof(MmsDx12ViewportApiV1, readMaterialShadows) == 224 &&
     offsetof(MmsDx12ViewportApiV1, readSceneSamples) == 232 &&
+    offsetof(MmsDx12ViewportApiV1, setLayerProducer) == 240 &&
+    offsetof(MmsDx12ViewportApiV1, publishLayer) == 248 &&
     std::is_same_v<decltype(MmsDx12ViewportApiV1::readMaterialShadows),
         MmsResult (MMS_CALL *)(void*, const MmsDx12ViewportFrameV1*, MmsSpan*)> &&
     std::is_same_v<decltype(MmsDx12ViewportApiV1::readSceneSamples),
-        MmsResult (MMS_CALL *)(void*, const MmsDx12ViewportFrameV1*, DXGI_SAMPLE_DESC*)>);
+        MmsResult (MMS_CALL *)(void*, const MmsDx12ViewportFrameV1*, DXGI_SAMPLE_DESC*)> &&
+    std::is_same_v<decltype(MmsDx12ViewportApiV1::setLayerProducer),
+        MmsResult (MMS_CALL *)(void*, int32_t, MmsDx12ViewportRecordV1, MmsDx12ViewportRetireV1, void*)> &&
+    std::is_same_v<decltype(MmsDx12ViewportApiV1::publishLayer),
+        MmsResult (MMS_CALL *)(void*, const MmsDx12ViewportFrameV1*, const MmsDx12FrameLayerV1*)>);
 static_assert(sizeof(MmsPhysicsSimulationCapsV1) == 40 && sizeof(MmsPhysicsSimulationConfigV1) == 40);
 static_assert(sizeof(MmsPhysicsSimulationDriveV1) == 104 && offsetof(MmsPhysicsSimulationDriveV1, world) == 40);
 static_assert(sizeof(MmsPhysicsSimulationImpulseV1) == 40 && offsetof(MmsPhysicsSimulationImpulseV1, weight) == 12);

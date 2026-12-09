@@ -256,6 +256,11 @@ struct Manager::Impl {
         uint32_t dx12VideoModes = 0;
         MmsDx12ViewportRetireV1 dx12Retire = nullptr;
         void* dx12User = nullptr;
+        MmsDx12ViewportRecordV1 dx12LayerProducer = nullptr;
+        MmsDx12ViewportRetireV1 dx12LayerProducerRetire = nullptr;
+        void* dx12LayerProducerUser = nullptr;
+        int32_t dx12LayerProducerOrder = 0;
+        uint64_t dx12LayerProducerGeneration = 0;
         MmsDx12ViewportCarrierV1 dx12CarrierFilter = nullptr;
         void* dx12CarrierUser = nullptr;
         MmsDx12ViewportObjectCarriersV1 dx12ObjectCarriers = nullptr;
@@ -532,6 +537,8 @@ struct Manager::Impl {
     bool selectingDx12Material = false;
     bool dispatchingDx12Postprocess = false;
     std::vector<Instance*> dx12PostprocessClients;
+    std::vector<Instance*> dx12LayerProducerClients;
+    std::vector<MmsDx12FrameLayerV1> dx12FrameLayers;
     static MmsResult SetDx12MaterialSelector(void* context, MmsDx12MaterialSelectV1 select,
                                             void* user) {
         auto& client = *static_cast<Instance*>(context);
@@ -2728,6 +2735,80 @@ struct Manager::Impl {
         return MMS_OK;
     }
 
+    static bool LayerNameEquals(const char* a, const char* b) noexcept {
+        if (!a || !b) return false;
+        for (size_t i = 0; i < MMS_DX12_FRAME_LAYER_NAME_MAX; ++i) {
+            const unsigned char ca = static_cast<unsigned char>(a[i]);
+            const unsigned char cb = static_cast<unsigned char>(b[i]);
+            const unsigned char la = (ca >= 'A' && ca <= 'Z') ? static_cast<unsigned char>(ca - 'A' + 'a') : ca;
+            const unsigned char lb = (cb >= 'A' && cb <= 'Z') ? static_cast<unsigned char>(cb - 'A' + 'a') : cb;
+            if (la != lb) return false;
+            if (ca == '\0') return true;
+        }
+        return false;
+    }
+
+    void RetireDx12LayerProducer(Instance& client) noexcept {
+        const auto generation = std::exchange(client.dx12LayerProducerGeneration, uint64_t{});
+        if (!generation || !client.dx12LayerProducerRetire) return;
+        ++active;
+        Boundary([&] {
+            client.dx12LayerProducerRetire(client.dx12LayerProducerUser, generation);
+            return MMS_OK;
+        });
+        --active;
+    }
+
+    MmsResult SetLayerProducer(Instance& client, int32_t order,
+                               MmsDx12ViewportRecordV1 record, MmsDx12ViewportRetireV1 retire, void* user) noexcept {
+        if (GetCurrentThreadId() != thread) return MMS_E_THREAD;
+        if (closing || client.stopping) return MMS_E_NOT_READY;
+        if (bool(record) != bool(retire)) return MMS_E_ARGUMENT;
+        if (dx12Callback.client || dispatchingDx12Postprocess) return MMS_E_BUSY;
+        const bool replaced = record != client.dx12LayerProducer || retire != client.dx12LayerProducerRetire ||
+            user != client.dx12LayerProducerUser;
+        if (replaced) RetireDx12LayerProducer(client);
+        client.dx12LayerProducer = record;
+        client.dx12LayerProducerRetire = retire;
+        client.dx12LayerProducerUser = record ? user : nullptr;
+        client.dx12LayerProducerOrder = order;
+        if (dx12ViewportProjectChanged)
+            Boundary([&] { dx12ViewportProjectChanged(false); return MMS_OK; });
+        return MMS_OK;
+    }
+
+    MmsResult PublishLayer(Instance& client, const MmsDx12ViewportFrameV1* frame,
+                           const MmsDx12FrameLayerV1* layer) noexcept {
+        if (!frame || !layer) return MMS_E_ARGUMENT;
+        if (GetCurrentThreadId() != thread) return MMS_E_THREAD;
+        if (dx12Callback.client != &client || dx12Callback.frame != frame) return MMS_E_NOT_READY;
+        if (layer->h.size != sizeof(MmsDx12FrameLayerV1) || layer->h.major != 1 || layer->h.minor != 0)
+            return MMS_E_VERSION;
+        if (!layer->color || !layer->width || !layer->height ||
+            layer->blendMode > MMS_DX12_LAYER_BLEND_DEPTH_COMPOSITE)
+            return MMS_E_ARGUMENT;
+        size_t nameLen = 0;
+        while (nameLen < MMS_DX12_FRAME_LAYER_NAME_MAX && layer->name[nameLen] != '\0') ++nameLen;
+        if (nameLen == 0 || nameLen >= MMS_DX12_FRAME_LAYER_NAME_MAX) return MMS_E_ARGUMENT;
+        if (frame->retain) {
+            if (const MmsResult r = frame->retain(frame->lifetime, layer->color); r != MMS_OK) return r;
+            if (layer->depth) {
+                if (const MmsResult r = frame->retain(frame->lifetime, layer->depth); r != MMS_OK) return r;
+            }
+        }
+        MmsDx12FrameLayerV1 copy = *layer;
+        copy.h = MmsHeader{sizeof(MmsDx12FrameLayerV1), 1, 0};
+        for (auto& existing : dx12FrameLayers) {
+            if (LayerNameEquals(existing.name, copy.name)) {
+                existing = copy;
+                return MMS_OK;
+            }
+        }
+        if (dx12FrameLayers.size() >= MMS_DX12_FRAME_LAYER_MAX) return MMS_E_BUSY;
+        dx12FrameLayers.push_back(copy);
+        return MMS_OK;
+    }
+
     void RetireDx12Postprocess(Instance& client) noexcept {
         const auto generation = std::exchange(client.dx12PostprocessGeneration, uint64_t{});
         if (!generation) return;
@@ -3543,6 +3624,14 @@ struct Manager::Impl {
                         !callback.targets->sceneSamples.Count) return MMS_E_NOT_READY;
                     *out = callback.targets->sceneSamples;
                     return MMS_OK;
+                }, [](void* context, int32_t order, MmsDx12ViewportRecordV1 record,
+                      MmsDx12ViewportRetireV1 retire, void* user) -> MmsResult {
+                    auto& client = *static_cast<Instance*>(context);
+                    return client.host->SetLayerProducer(client, order, record, retire, user);
+                }, [](void* context, const MmsDx12ViewportFrameV1* frame,
+                      const MmsDx12FrameLayerV1* layer) -> MmsResult {
+                    auto& client = *static_cast<Instance*>(context);
+                    return client.host->PublishLayer(client, frame, layer);
                 }};
             return Table(major, 0, bytes, out, api);
         }
@@ -3954,6 +4043,10 @@ struct Manager::Impl {
         Dx12ReadbackHost::Get().Retire(i.readback);
         if (dx12Pass == &i) dx12Pass = nullptr;
         if (dx12Preview == &i) dx12Preview = nullptr;
+        RetireDx12LayerProducer(i);
+        i.dx12LayerProducer = nullptr;
+        i.dx12LayerProducerRetire = nullptr;
+        i.dx12LayerProducerUser = nullptr;
         RetireDx12Postprocess(i);
         if (dx12EditorOwner == &i) {
             dx12EditorOwner = nullptr;
@@ -4607,6 +4700,64 @@ MmsResult Manager::PrepareDx12ViewportFrame(const MmsDx12ViewportFrameV1& frame,
     return host.InvokeViewport(client, client->dx12FramePrepare, client->dx12FramePrepareUser, frame, clocks, targets,
         nullptr, nullptr, nullptr, nullptr, sample);
 }
+bool Manager::HasDx12LayerProducers() const noexcept {
+    const auto& host = *impl_;
+    if (GetCurrentThreadId() != host.thread || host.closing || InCallback()) return false;
+    return std::any_of(host.instances.begin(), host.instances.end(), [](const auto& client) {
+        return client->started && !client->stopping && client->dx12LayerProducer;
+    });
+}
+MmsResult Manager::RecordDx12LayerProducers(const MmsDx12ViewportFrameV1& frame,
+    const MmsDx12EffectClocksV1& clocks, const MmsSpan& styles, const MmsSpan& materialShadows,
+    const MmsDx12VideoSampleInfoV1* sample) noexcept {
+    auto& host = *impl_;
+    if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+    if (InCallback() || host.closing) return MMS_E_NOT_READY;
+    host.dx12LayerProducerClients.clear();
+    for (const auto& client : host.instances) {
+        if (client->started && !client->stopping && client->dx12LayerProducer)
+            host.dx12LayerProducerClients.push_back(client.get());
+    }
+    if (host.dx12LayerProducerClients.empty()) return MMS_E_NOT_FOUND;
+    std::stable_sort(host.dx12LayerProducerClients.begin(), host.dx12LayerProducerClients.end(),
+        [](const auto* a, const auto* b) { return a->dx12LayerProducerOrder < b->dx12LayerProducerOrder; });
+    bool anyRecorded = false;
+    for (auto* client : host.dx12LayerProducerClients) {
+        client->dx12LayerProducerGeneration = frame.deviceGeneration;
+        const MmsResult r = host.InvokeViewport(client, client->dx12LayerProducer, client->dx12LayerProducerUser,
+            frame, clocks, nullptr, &styles, &materialShadows, nullptr, nullptr, sample);
+        if (r == MMS_OK) anyRecorded = true;
+    }
+    return anyRecorded ? MMS_OK : MMS_E_NOT_READY;
+}
+void Manager::ClearDx12FrameLayers() noexcept {
+    auto& host = *impl_;
+    if (GetCurrentThreadId() != host.thread) return;
+    host.dx12FrameLayers.clear();
+}
+MmsResult Manager::QueryDx12FrameLayer(const char* name, MmsDx12FrameLayerV1& out) const noexcept {
+    if (!name || !*name) return MMS_E_ARGUMENT;
+    const auto& host = *impl_;
+    for (const auto& layer : host.dx12FrameLayers) {
+        if (Impl::LayerNameEquals(layer.name, name)) {
+            out = layer;
+            return MMS_OK;
+        }
+    }
+    return MMS_E_NOT_FOUND;
+}
+MmsResult Manager::QueryDx12FrameLayers(MmsDx12FrameLayerListV1& out) const noexcept {
+    const auto& host = *impl_;
+    out = {};
+    out.h = MmsHeader{sizeof(MmsDx12FrameLayerListV1), 1, 0};
+    const uint32_t count = static_cast<uint32_t>(
+        std::min<size_t>(host.dx12FrameLayers.size(), MMS_DX12_FRAME_LAYER_MAX));
+    out.count = count;
+    for (uint32_t i = 0; i < count; ++i) out.layers[i] = host.dx12FrameLayers[i];
+    std::stable_sort(out.layers, out.layers + count,
+        [](const MmsDx12FrameLayerV1& a, const MmsDx12FrameLayerV1& b) { return a.order < b.order; });
+    return MMS_OK;
+}
 void Manager::RetireDx12Viewport(uint64_t generation) noexcept {
     auto& host = *impl_;
     if (GetCurrentThreadId() != host.thread || ExecutingCallback()) return;
@@ -4615,6 +4766,9 @@ void Manager::RetireDx12Viewport(uint64_t generation) noexcept {
         ++host.active;
         Boundary([&] { client->dx12Retire(client->dx12User, generation); return MMS_OK; });
         --host.active;
+    }
+    for (const auto& client : host.instances) {
+        if (client->dx12LayerProducerGeneration == generation) host.RetireDx12LayerProducer(*client);
     }
 }
 bool Manager::HasGpuDx12Deformers(uint32_t stage) const noexcept {

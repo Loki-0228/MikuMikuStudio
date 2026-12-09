@@ -102,6 +102,22 @@
 #define MMS_DX12_FRAME_DATA_GBUFFER    "mms.dx12.frame.gbuffer"
 #define MMS_DX12_FRAME_DATA_TEXTURES   "mms.dx12.frame.textures"
 #define MMS_DX12_FRAME_DATA_GRAVITY    "mms.dx12.frame.gravity"
+#define MMS_DX12_FRAME_DATA_LAYER      "mms.dx12.frame.layer"
+#define MMS_DX12_FRAME_DATA_LAYERS     "mms.dx12.frame.layers"
+
+#define MMS_DX12_FRAME_LAYER_NAME_MAX  64u
+#define MMS_DX12_FRAME_LAYER_MAX       16u
+
+#define MMS_DX12_LAYER_BLEND_NONE            0u
+#define MMS_DX12_LAYER_BLEND_NORMAL          1u
+#define MMS_DX12_LAYER_BLEND_ADD             2u
+#define MMS_DX12_LAYER_BLEND_MULTIPLY        3u
+#define MMS_DX12_LAYER_BLEND_SCREEN          4u
+#define MMS_DX12_LAYER_BLEND_DEPTH_COMPOSITE 5u
+
+#define MMS_DX12_LAYER_FLAG_HAS_ALPHA        (1u << 0)
+#define MMS_DX12_LAYER_FLAG_AUTO_COMPOSITE   (1u << 1)
+#define MMS_DX12_LAYER_FLAG_LINEAR_COLOR     (1u << 2)
 
 #define MMS_DX12_FRAME_GRAVITY_WORLD    (1u << 0)
 #define MMS_DX12_FRAME_GRAVITY_SETTINGS (1u << 1)
@@ -435,6 +451,28 @@ typedef struct MmsDx12FrameTextureStateV1 {
     ID3D12Resource* sharedToons[10];
 } MmsDx12FrameTextureStateV1;
 
+/* Cross-plugin named frame layer (published by layer producers, queried via queryData). */
+typedef struct MmsDx12FrameLayerV1 {
+    MmsHeader h;
+    char name[MMS_DX12_FRAME_LAYER_NAME_MAX];
+    ID3D12Resource* color;
+    DXGI_FORMAT colorFormat;
+    D3D12_RESOURCE_STATES colorState;
+    ID3D12Resource* depth;
+    DXGI_FORMAT depthFormat;
+    D3D12_RESOURCE_STATES depthState;
+    uint32_t width, height;
+    uint32_t blendMode, flags;
+    float opacity;
+    int32_t order;
+} MmsDx12FrameLayerV1;
+
+typedef struct MmsDx12FrameLayerListV1 {
+    MmsHeader h;
+    uint32_t count, reserved;
+    MmsDx12FrameLayerV1 layers[MMS_DX12_FRAME_LAYER_MAX];
+} MmsDx12FrameLayerListV1;
+
 /* Unified V1.0 viewport frame payload (preview, preprocess, frame prepare & video export). */
 typedef struct MmsDx12ViewportFrameV1 {
     MmsHeader h;
@@ -540,6 +578,10 @@ typedef struct MmsDx12ViewportApiV1 {
     MmsResult (MMS_CALL *requestMainStencil)(void*, const MmsDx12ViewportFrameV1*);
     MmsResult (MMS_CALL *readMaterialShadows)(void*, const MmsDx12ViewportFrameV1*, MmsSpan*);
     MmsResult (MMS_CALL *readSceneSamples)(void*, const MmsDx12ViewportFrameV1*, DXGI_SAMPLE_DESC*);
+    MmsResult (MMS_CALL *setLayerProducer)(void*, int32_t order,
+        MmsDx12ViewportRecordV1, MmsDx12ViewportRetireV1, void* user);
+    MmsResult (MMS_CALL *publishLayer)(void*, const MmsDx12ViewportFrameV1*,
+        const MmsDx12FrameLayerV1*);
 } MmsDx12ViewportApiV1;
 #pragma pack(pop)
 
@@ -551,6 +593,16 @@ static_assert(sizeof(MmsDx12FrameGravityDataV1) == 48 &&
     offsetof(MmsDx12FrameGravityDataV1, magnitude) == 28 &&
     offsetof(MmsDx12FrameGravityDataV1, direction) == 32 &&
     offsetof(MmsDx12FrameGravityDataV1, noise) == 44, "DX12 gravity query layout");
+static_assert(sizeof(MmsDx12FrameLayerV1) == 128 &&
+    offsetof(MmsDx12FrameLayerV1, name) == 8 &&
+    offsetof(MmsDx12FrameLayerV1, color) == 72 &&
+    offsetof(MmsDx12FrameLayerV1, depth) == 88 &&
+    offsetof(MmsDx12FrameLayerV1, width) == 104 &&
+    offsetof(MmsDx12FrameLayerV1, blendMode) == 112 &&
+    offsetof(MmsDx12FrameLayerV1, opacity) == 120 &&
+    offsetof(MmsDx12FrameLayerV1, order) == 124, "DX12 frame layer layout");
+static_assert(sizeof(MmsDx12FrameLayerListV1) == 2064 &&
+    offsetof(MmsDx12FrameLayerListV1, layers) == 16, "DX12 frame layer list layout");
 #endif
 
 #endif

@@ -65,10 +65,14 @@ _Static_assert(MMS_DX12_OBJECT_MME_LIGHT_CAPTURE == 6 &&
 _Static_assert(MMS_DX12_VIEWPORT_MATERIAL_RECEIVES_SELF_SHADOW == 1 &&
     MMS_DX12_VIEWPORT_MATERIAL_CASTS_SELF_SHADOW == 2 &&
     sizeof(MmsDx12ViewportMaterialShadowV1) == 4 &&
-    sizeof(MmsDx12ViewportApiV1) == 240 &&
+    sizeof(MmsDx12FrameLayerV1) == 128 &&
+    sizeof(MmsDx12FrameLayerListV1) == 2064 &&
+    sizeof(MmsDx12ViewportApiV1) == 256 &&
     offsetof(MmsDx12ViewportApiV1, requestMainStencil) == 216 &&
     offsetof(MmsDx12ViewportApiV1, readMaterialShadows) == 224 &&
-    offsetof(MmsDx12ViewportApiV1, readSceneSamples) == 232,
+    offsetof(MmsDx12ViewportApiV1, readSceneSamples) == 232 &&
+    offsetof(MmsDx12ViewportApiV1, setLayerProducer) == 240 &&
+    offsetof(MmsDx12ViewportApiV1, publishLayer) == 248,
     "DX12 unified viewport service");
 _Static_assert(sizeof(MmsDx9MaterialApiV1) == 40 &&
     offsetof(MmsDx9MaterialApiV1, setBackgroundRecorder) == 24 &&

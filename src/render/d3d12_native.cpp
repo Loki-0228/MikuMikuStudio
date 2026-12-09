@@ -302,7 +302,8 @@ struct Native {
         std::array<float, 16> fittedShadowMatrix{};
         ComPtr<ID3D12CommandAllocator> allocator, assetAllocator;
         ComPtr<ID3D12GraphicsCommandList> list;
-        ComPtr<ID3D12GraphicsCommandList> effectList, presentList, assetList;
+        ComPtr<ID3D12GraphicsCommandList> effectList, presentList, assetList, layerList;
+        ComPtr<ID3D12Resource> layerBaseCopy;
         ComPtr<ID3D12GraphicsCommandList> timestampList;
         ComPtr<ID3D12GraphicsCommandList> postprocessTail;
         std::vector<ComPtr<ID3D12GraphicsCommandList>> postprocessLists;
@@ -3621,6 +3622,23 @@ struct Native {
             return MMS_OK;
         }
 
+        if (std::strcmp(dataId, MMS_DX12_FRAME_DATA_LAYER) == 0) {
+            if (probe) return MMS_OK;
+            if (const MmsResult vr = validateHeader(sizeof(MmsDx12FrameLayerV1)); vr != MMS_OK) return vr;
+            auto& out = *static_cast<MmsDx12FrameLayerV1*>(outStruct);
+            char requestedName[MMS_DX12_FRAME_LAYER_NAME_MAX]{};
+            std::memcpy(requestedName, out.name, sizeof(requestedName));
+            requestedName[MMS_DX12_FRAME_LAYER_NAME_MAX - 1] = '\0';
+            return plugins::QueryDx12FrameLayer(requestedName, out);
+        }
+
+        if (std::strcmp(dataId, MMS_DX12_FRAME_DATA_LAYERS) == 0) {
+            if (probe) return MMS_OK;
+            if (const MmsResult vr = validateHeader(sizeof(MmsDx12FrameLayerListV1)); vr != MMS_OK) return vr;
+            auto& out = *static_cast<MmsDx12FrameLayerListV1*>(outStruct);
+            return plugins::QueryDx12FrameLayers(out);
+        }
+
         return MMS_E_UNSUPPORTED;
     }
 
@@ -3670,10 +3688,12 @@ struct Native {
         const bool asyncBones = prepareOnWorker && !app->state.depthDeviceEnabled;
         const bool bonesReady = !asyncBones || bonePreparation.Poll(*app, preparedBones);
         const bool viewportPass = video ? videoViewportPass : plugins::HasDx12ViewportPass();
+        const bool layerProducers = plugins::HasDx12LayerProducers();
+        plugins::ClearDx12FrameLayers();
         const bool selectMaterial = plugins::HasDx12MaterialSelectors();
         stockSamplerWrites.clear();
         samplerSnapshot = {};
-        if (viewportPass || selectMaterial) {
+        if (viewportPass || layerProducers || selectMaterial) {
             samplerSnapshot = CaptureNativeSamplerState(app->Renderer()->device);
             ReadViewportObjects(*app);
         }
@@ -3970,6 +3990,38 @@ struct Native {
             {nullptr, nullptr, dsv, DXGI_FORMAT_D32_FLOAT, width, height, {1, 0}}};
         unsigned sceneTransitions = 0;
         std::array<D3D12_RESOURCE_BARRIER, 4> sceneBarriers{};
+        bool layerListRecorded = false;
+        uint32_t layerRequestNextFrame = 0;
+        if (layerProducers) {
+            if (geometry) DescribeViewportMaterials(*app);
+            OpenList(f, f.layerList);
+            MmsDx12ViewportFrameV1 layerFrame{};
+            DescribeViewportSnapshot(layerFrame, *app, f, slot, world, view, projection, wvp, sampleInfo, f.layerList.Get());
+            layerFrame.commands = f.layerList.Get();
+            layerFrame.depth = f.depth.Get();
+            layerFrame.colorRtv = rtv;
+            if (geometry) SetViewportGeometry(layerFrame, f, ticket);
+            std::memcpy(layerFrame.unjitteredWorldViewProjection, &motionWvp, sizeof(motionWvp));
+            if (!sampleInfo) {
+                layerFrame.sceneRevision = ViewportSceneRevision(layerFrame, app->CurrentFrame(), sorting,
+                                                                 app->PlaybackActive() || captureEnabled, accessoryState);
+            }
+            layerFrame.requestNextFrame = &layerRequestNextFrame;
+            const MmsSpan layerStyles{viewportMaterialStyles.data(), viewportMaterialStyles.size(),
+                sizeof(MmsDx12ViewportMaterialStyleV1), 1};
+            const MmsSpan layerShadows{viewportMaterialShadows.data(), viewportMaterialShadows.size(),
+                sizeof(MmsDx12ViewportMaterialShadowV1), 1};
+            const auto layerResult = plugins::RecordDx12LayerProducers(
+                layerFrame, effectClocks, layerStyles, layerShadows, sampleInfo);
+            Check12(Device()->GetDeviceRemovedReason(), "native layer producer device removed");
+            const auto layerClosed = f.layerList->Close();
+            if (layerResult == MMS_OK && SUCCEEDED(layerClosed)) {
+                layerListRecorded = true;
+                pluginUsed = true;
+            } else if (FAILED(layerClosed)) {
+                f.layerList.Reset();
+            }
+        }
         if (viewportPass) {
             if (geometry) DescribeViewportMaterials(*app);
             else {
@@ -4277,7 +4329,8 @@ struct Native {
         }
         auto& lists = f.submission;
         lists.clear();
-        lists.reserve(5);
+        lists.reserve(6);
+        if (layerListRecorded) lists.push_back(f.layerList.Get());
         lists.push_back(f.list.Get());
         auto* present = f.list.Get();
         viewportNeedsFrame = false;
@@ -4360,6 +4413,10 @@ struct Native {
             viewportScene.valid = false;
         }
         AaFinish(present, slot, redirected);
+        if (layerRequestNextFrame != 0 && (video || viewportScene.consecutivePoseChanges < 2))
+            viewportNeedsFrame = true;
+        CompositeNamedLayers(present, f, slot, viewportRtv,
+            (redirected && sceneTargets.depth.resource) ? sceneTargets.depth : mainDepth);
         if (accessoryUsesScreen) CaptureAccessoryScreen(present, f.color.Get());
         const bool finished = !viewportNeedsFrame;
         if ((video ? finished : bool(swap)) && plugins::HasDx12Postprocess(video ? video->mode : 0)) {
@@ -4815,7 +4872,8 @@ bool D3D12NativeNeedsFrame() {
         native->aaSamples<(native->aaAlgorithm==antialias::Algorithm::Taa?8u:2u));
 }
 bool D3D12ViewportPassNeedsFrame() {
-    return native && native->viewportNeedsFrame && plugins::HasDx12ViewportPass();
+    return native && native->viewportNeedsFrame &&
+        (plugins::HasDx12ViewportPass() || plugins::HasDx12LayerProducers());
 }
 bool D3D12ViewportNeedsRetry() {
     return native && native->previewRetry;
