@@ -54,6 +54,8 @@ class SettingsDialog {
            IesName, ControllerName, ExportOneLight, ExportAllLights, ExportOneMaterial, ExportModel, ExportModels,
            ScatteringSwatch, PickScatteringColor, ToonStyle, SphereStyle, StyleStatus, PreviewDenoiserChoice, PreviewDenoiserStatus,
            LightPosition = 300, LightRotation = 303, LightColor = 306, LightValue = 310,
+           LayerBlendMode = 400, LayerOpacity, LayerOrder, LayerAutoComposite, LayerTransparentBg,
+           LayerPublishDirect, LayerModelList, LayerSelectAll, LayerInvertSelection,
            SliderOffset = 1000 };
     struct LightField { const wchar_t* label; float SceneLight::*value; float min, max; };
     static constexpr LightField lightParameters[] = {
@@ -93,7 +95,7 @@ class SettingsDialog {
     HWND window_ = nullptr;
     size_t selectedObject_ = 0;
     size_t selectedLight_ = 0;
-    std::vector<HWND> pages_[3];
+    std::vector<HWND> pages_[4];
     std::map<int, NumberControl> numbers_;
     int sliderEdit_ = 0;
     void* context_;
@@ -103,6 +105,7 @@ class SettingsDialog {
     bool pending_ = false;
     bool loadingMaterial_ = false;
     bool loadingLight_ = false;
+    bool loadingLayer_ = false;
     COLORREF scatteringColor_ = RGB(255, 255, 255);
     COLORREF customScatteringColors_[16]{};
 
@@ -196,7 +199,7 @@ class SettingsDialog {
     }
 
     void Finish(bool accept) {
-        if (accept && (!StoreRender() || !StoreMaterial() || !StoreLight())) return;
+        if (accept && (!StoreRender() || !StoreMaterial() || !StoreLight() || !StoreLayer())) return;
         if (finish_(context_, accept ? &draft : nullptr)) Close();
     }
 
@@ -328,7 +331,7 @@ class SettingsDialog {
         swprintf_s(error, L"请输入 %g 到 %g 之间的%ls。", double(min), double(max),
                    std::is_integral_v<T> ? L"整数" : L"数值");
         auto tab = GetDlgItem(window_, Tabs);
-        const unsigned page = id >= LightPosition ? 2 : id >= Material ? 1 : 0;
+        const unsigned page = id >= LayerBlendMode ? 3 : id >= LightPosition ? 2 : id >= Material ? 1 : 0;
         TabCtrl_SetCurSel(tab, page);
         ShowPage(page);
         MessageBoxW(window_, error, L"检查输入", MB_OK | MB_ICONWARNING);
@@ -601,9 +604,99 @@ class SettingsDialog {
         LoadLights();
     }
 
+    void PopulateLayerModels() {
+        const HWND list = GetDlgItem(window_, LayerModelList);
+        if (!list) return;
+        loadingLayer_ = true;
+        ListView_DeleteAllItems(list);
+        for (size_t i = 0; i < objects_.size(); ++i) {
+            const auto& obj = objects_[i];
+            LVITEMW item{};
+            item.mask = LVIF_TEXT;
+            item.iItem = int(i);
+            item.pszText = const_cast<wchar_t*>(obj.label.c_str());
+            ListView_InsertItem(list, &item);
+            const auto& [path, slot, unusedIdx] = obj.materials.front().key;
+            (void)unusedIdx;
+            const bool included = !draft.layer.IsModelExcluded(path, slot);
+            ListView_SetCheckState(list, int(i), included ? TRUE : FALSE);
+        }
+        loadingLayer_ = false;
+    }
+
+    void LoadLayer() {
+        loadingLayer_ = true;
+        const int blendSel = std::clamp(int(draft.layer.blendMode) - 1, 0, 4);
+        SendDlgItemMessageW(window_, LayerBlendMode, CB_SETCURSEL, blendSel, 0);
+        SetNumber(LayerOpacity, draft.layer.opacity);
+        SetNumber(LayerOrder, float(draft.layer.order));
+        CheckDlgButton(window_, LayerAutoComposite, draft.layer.autoComposite ? BST_CHECKED : BST_UNCHECKED);
+        CheckDlgButton(window_, LayerTransparentBg, draft.layer.transparentBackground ? BST_CHECKED : BST_UNCHECKED);
+        CheckDlgButton(window_, LayerPublishDirect, draft.layer.publishDirectAov ? BST_CHECKED : BST_UNCHECKED);
+        loadingLayer_ = false;
+        PopulateLayerModels();
+    }
+
+    bool StoreLayer(bool report = true) {
+        float opacity = draft.layer.opacity;
+        int32_t order = draft.layer.order;
+        if (!ReadNumber(LayerOpacity, 0.f, 1.f, opacity, report)) return false;
+        if (!ReadNumber(LayerOrder, -100, 100, order, report)) return false;
+        const LRESULT sel = SendDlgItemMessageW(window_, LayerBlendMode, CB_GETCURSEL, 0, 0);
+        if (sel >= 0 && sel <= 4) draft.layer.blendMode = uint32_t(sel) + 1u;
+        draft.layer.opacity = opacity;
+        draft.layer.order = order;
+        draft.layer.autoComposite = IsDlgButtonChecked(window_, LayerAutoComposite) == BST_CHECKED;
+        draft.layer.transparentBackground = IsDlgButtonChecked(window_, LayerTransparentBg) == BST_CHECKED;
+        draft.layer.publishDirectAov = IsDlgButtonChecked(window_, LayerPublishDirect) == BST_CHECKED;
+        if (const HWND list = GetDlgItem(window_, LayerModelList)) {
+            std::vector<ModelFilterKey> excluded;
+            for (size_t i = 0; i < objects_.size(); ++i) {
+                if (!ListView_GetCheckState(list, int(i))) {
+                    const auto& [path, slot, unusedIdx] = objects_[i].materials.front().key;
+                    (void)unusedIdx;
+                    excluded.emplace_back(path, slot);
+                }
+            }
+            draft.layer.excludedModels.swap(excluded);
+        }
+        return true;
+    }
+
+    void InitializeLayerPage() {
+        Add(L"STATIC", L"混合模式（dxr.beauty）", 0, -1, 21, 40, 145, 12, 3);
+        const HWND blend = Add(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP,
+                               LayerBlendMode, 21, 54, 152, 120, 3);
+        for (const wchar_t* label : {L"正常（Normal）", L"叠加（Add）", L"正片叠底（Multiply）",
+                                     L"滤色（Screen）", L"深度合成（Depth）"})
+            SendMessageW(blend, CB_ADDSTRING, 0, LPARAM(label));
+        AddNumber(L"不透明度", LayerOpacity, 3, 21, 76, 0.f, 1.f);
+        AddNumber(L"叠加顺序", LayerOrder, 3, 21, 104, -100, 100);
+        Add(L"BUTTON", L"自动合成到主视口", BS_AUTOCHECKBOX | WS_TABSTOP, LayerAutoComposite, 21, 138, 155, 15, 3);
+        Add(L"BUTTON", L"透明背景（仅抠出已选模型）", BS_AUTOCHECKBOX | WS_TABSTOP, LayerTransparentBg, 21, 158, 165, 15, 3);
+        Add(L"BUTTON", L"同时发布直接光层（dxr.direct）", BS_AUTOCHECKBOX | WS_TABSTOP, LayerPublishDirect, 21, 178, 165, 15, 3);
+        Add(L"STATIC", L"在「路径追踪 → 命名层叠加」\r\n启用后与光栅 / DXFX12 同帧叠加",
+            0, -1, 21, 204, 165, 34, 3);
+
+        Add(L"STATIC", L"参与 DXR 渲染的模型 / 附件", 0, -1, 198, 40, 165, 12, 3);
+        const HWND list = Add(WC_LISTVIEWW, L"",
+                              LVS_REPORT | LVS_NOCOLUMNHEADER | LVS_SHOWSELALWAYS | WS_BORDER | WS_TABSTOP,
+                              LayerModelList, 198, 54, 167, 194, 3);
+        ListView_SetExtendedListViewStyle(list, LVS_EX_CHECKBOXES | LVS_EX_FULLROWSELECT);
+        RECT rc{};
+        GetClientRect(list, &rc);
+        LVCOLUMNW col{};
+        col.mask = LVCF_WIDTH;
+        col.cx = std::max(120, int(rc.right - rc.left) - 4);
+        ListView_InsertColumn(list, 0, &col);
+        Add(L"BUTTON", L"全选", WS_TABSTOP, LayerSelectAll, 198, 254, 78, 17, 3);
+        Add(L"BUTTON", L"反选", WS_TABSTOP, LayerInvertSelection, 287, 254, 78, 17, 3);
+        LoadLayer();
+    }
+
     void Initialize() {
         const HWND tabs = Add(WC_TABCONTROLW, L"", WS_TABSTOP, Tabs, 8, 8, 370, 275);
-        for (const auto* label : {L"渲染", L"材质", L"灯光"}) {
+        for (const auto* label : {L"渲染", L"材质", L"灯光", L"图层叠加"}) {
             TCITEMW item{};
             item.mask = TCIF_TEXT;
             item.pszText = const_cast<wchar_t*>(label);
@@ -652,6 +745,7 @@ class SettingsDialog {
         Add(L"BUTTON", L"模型批量设置 / 导出…", WS_TABSTOP, ExportModels, 245, 257, 120, 16, 1);
         Add(L"STATIC", L"", SS_NOPREFIX, StyleStatus, 21, 275, 344, 12, 1);
         InitializeLights();
+        InitializeLayerPage();
 
         Add(L"STATIC", L"实时预览，按确定保留", 0, -1, 8, 291, 180, 15);
         Add(L"BUTTON", L"确定", BS_DEFPUSHBUTTON | WS_TABSTOP, IDOK, 269, 289, 51, 17);
@@ -668,6 +762,7 @@ class SettingsDialog {
         for (const auto& object : objects_) SendMessageW(selector, CB_ADDSTRING, 0, LPARAM(object.label.c_str()));
         if (objects_.empty()) SendMessageW(selector, CB_ADDSTRING, 0, LPARAM(L"先启用 DXR 预览并加载模型"));
         SendMessageW(selector, CB_SETCURSEL, selectedObject_, 0);
+        PopulateLayerModels();
         for (int id : {ModelObject, ModelMaterial, Mode, Skin, ExportOneMaterial, ExportModel})
             EnableWindow(GetDlgItem(window_, id), !objects_.empty());
         EnableWindow(GetDlgItem(window_, ExportModels), std::any_of(objects_.begin(), objects_.end(),
@@ -780,7 +875,8 @@ class SettingsDialog {
             if (message == WM_TIMER && command == PreviewTimer) {
                 KillTimer(window, PreviewTimer);
                 self->pending_ = false;
-                if (self->StoreRender(false) && self->StoreMaterial(false) && self->StoreLight(false))
+                if (self->StoreRender(false) && self->StoreMaterial(false) &&
+                    self->StoreLight(false) && self->StoreLayer(false))
                     self->preview_(self->context_, self->draft);
                 return TRUE;
             }
@@ -796,6 +892,14 @@ class SettingsDialog {
                 const auto& header = *reinterpret_cast<const NMHDR*>(data);
                 if (header.idFrom == Tabs && header.code == TCN_SELCHANGE) {
                     self->ShowPage(unsigned(TabCtrl_GetCurSel(header.hwndFrom)));
+                    return TRUE;
+                }
+                if (header.idFrom == LayerModelList && header.code == LVN_ITEMCHANGED && !self->loadingLayer_) {
+                    const auto& item = *reinterpret_cast<const NMLISTVIEW*>(data);
+                    if ((item.uChanged & LVIF_STATE) &&
+                        ((item.uOldState ^ item.uNewState) & LVIS_STATEIMAGEMASK)) {
+                        self->QueuePreview();
+                    }
                     return TRUE;
                 }
                 if (header.code == NM_CUSTOMDRAW && header.idFrom >= SliderOffset) {
@@ -818,7 +922,7 @@ class SettingsDialog {
             if (message == WM_COMMAND) {
                 if (HIWORD(command) == EN_CHANGE) {
                     self->NumberEdited(LOWORD(command));
-                    if (!self->loadingMaterial_ && !self->loadingLight_) self->QueuePreview();
+                    if (!self->loadingMaterial_ && !self->loadingLight_ && !self->loadingLayer_) self->QueuePreview();
                 }
                 switch (LOWORD(command)) {
                 case IDOK:
@@ -829,9 +933,33 @@ class SettingsDialog {
                     self->draft.render = self->defaults_.render;
                     self->draft.accumulationFrames = self->defaults_.accumulationFrames;
                     self->draft.previewDenoiser = SpatialDenoiser;
+                    self->draft.layer = self->defaults_.layer;
                     self->LoadRender();
+                    self->LoadLayer();
                     self->QueuePreview();
                     return TRUE;
+                case LayerBlendMode:
+                    if (HIWORD(command) == CBN_SELCHANGE && !self->loadingLayer_) self->QueuePreview();
+                    return TRUE;
+                case LayerAutoComposite:
+                case LayerTransparentBg:
+                case LayerPublishDirect:
+                    if (!self->loadingLayer_) self->QueuePreview();
+                    return TRUE;
+                case LayerSelectAll:
+                case LayerInvertSelection: {
+                    if (const HWND list = GetDlgItem(window, LayerModelList)) {
+                        self->loadingLayer_ = true;
+                        const int count = ListView_GetItemCount(list);
+                        for (int idx = 0; idx < count; ++idx) {
+                            const BOOL cur = ListView_GetCheckState(list, idx);
+                            ListView_SetCheckState(list, idx, LOWORD(command) == LayerSelectAll ? TRUE : !cur);
+                        }
+                        self->loadingLayer_ = false;
+                        self->QueuePreview();
+                    }
+                    return TRUE;
+                }
                 case PreviewDenoiserChoice:
                     if (HIWORD(command) == CBN_SELCHANGE) self->QueuePreview();
                     return TRUE;

@@ -94,6 +94,7 @@ Texture2D<float4> rrResolved : register(t0, space2);
 StructuredBuffer<float3> renderedImage : register(t0);
 StructuredBuffer<uint4> guides : register(t1);
 StructuredBuffer<float3> directImage : register(t1);
+StructuredBuffer<uint4> compositeGuides : register(t2);
 static const uint guideMixed = 0x80000000u;
 static const uint guideLambert = 0x40000000u;
 
@@ -1181,7 +1182,7 @@ void Trace(uint3 id : SV_DispatchThreadID)
     HistoryPixel average;
     average.indirect = indirect / samplesPerPixel;
     average.direct = direct / samplesPerPixel;
-    if (useHistory)
+    if (useHistory & 1u)
     {
         if (historyFrames > 0)
         {
@@ -1194,7 +1195,7 @@ void Trace(uint3 id : SV_DispatchThreadID)
     }
     image[pixel] = average.indirect;
     directOutput[pixel] = average.direct;
-    if (denoisePasses)
+    if (denoisePasses || (useHistory & 2u))
     {
         if (guide.x && mixed) guide.x |= guideMixed;
         guide.w |= uint(coverage * 255 / samplesPerPixel + 0.5) << 24;
@@ -1277,13 +1278,15 @@ float4 Composite(float4 position : SV_Position) : SV_Target
 {
 #ifdef RAY_RECONSTRUCTION
     float3 radiance = rrResolved.Load(int3(position.xy, 0)).rgb;
+    float alpha = 1.0;
 #else
     uint pixel = uint(position.y) * imageSize.x + uint(position.x);
-    float3 radiance = renderedImage[pixel] + directImage[pixel];
+    float3 radiance = (useHistory & 4u) ? directImage[pixel] : (renderedImage[pixel] + directImage[pixel]);
+    float alpha = (useHistory & 2u) ? saturate(float(compositeGuides[pixel].w >> 24) / 255.0) : 1.0;
 #endif
     // The bridge's filmic curve maps directly to display RGB. Calibrate its
     // input for the linear radiance scale used by this tracer.
     float3 x = max(0, min(radiance * (exposure * 0.8), 1024) - 0.004);
     float3 display = x * (6.2 * x + 0.5) / (x * (6.2 * x + 1.7) + 0.06);
-    return float4(saturate(display), 1);
+    return float4(saturate(display), alpha);
 }

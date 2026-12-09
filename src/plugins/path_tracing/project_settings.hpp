@@ -40,7 +40,7 @@ constexpr uint32_t maxAccumulationFrames = 32;
 constexpr uint32_t maxAccumulatedSamples = 128;
 constexpr float maxScatteringRadius = 8.f;
 constexpr uint32_t maxMaterials = 10000;
-constexpr uint32_t projectSchema = 5;
+constexpr uint32_t projectSchema = 6;
 
 enum MaterialMode : uint32_t { Original, Pbr, Subsurface };
 enum MaterialStyle : uint32_t { UseToon = 1, UseSphere = 2 };
@@ -124,13 +124,56 @@ struct MaterialKeyLess {
 };
 using MaterialOverrides = std::map<MaterialKey, MaterialSettings, MaterialKeyLess>;
 
+using ModelFilterKey = std::pair<std::wstring, uint32_t>;
+struct ModelFilterKeyLess {
+    bool operator()(const ModelFilterKey& a, const ModelFilterKey& b) const {
+        const int order = CompareStringOrdinal(a.first.data(), int(a.first.size()),
+                                               b.first.data(), int(b.first.size()), TRUE);
+        if (order != CSTR_EQUAL) return order == CSTR_LESS_THAN;
+        return a.second < b.second;
+    }
+};
+
+struct LayerSettings {
+    uint32_t blendMode = 1; // MMS_DX12_LAYER_BLEND_NORMAL
+    float opacity = 1.0f;
+    int32_t order = 0;
+    bool autoComposite = true;
+    bool transparentBackground = true;
+    bool publishDirectAov = false;
+    std::vector<ModelFilterKey> excludedModels;
+
+    bool IsDefault() const {
+        return blendMode == 1 && opacity == 1.0f && order == 0 &&
+               autoComposite && transparentBackground && !publishDirectAov &&
+               excludedModels.empty();
+    }
+
+    bool IsModelExcluded(std::wstring_view path, uint32_t slot) const {
+        for (const auto& entry : excludedModels) {
+            if (entry.second == slot &&
+                CompareStringOrdinal(entry.first.data(), int(entry.first.size()),
+                                     path.data(), int(path.size()), TRUE) == CSTR_EQUAL)
+                return true;
+        }
+        return false;
+    }
+};
+
 struct ProjectSettings {
     Settings render;
     uint32_t accumulationFrames = defaultAccumulationFrames;
     uint32_t previewDenoiser = SpatialDenoiser;
     MaterialOverrides materials;
     std::vector<SceneLight> lights;
+    LayerSettings layer;
 };
+
+inline uint32_t ProjectSchemaFor(const ProjectSettings& project) {
+    if (!project.layer.IsDefault()) return projectSchema;
+    if (project.previewDenoiser != SpatialDenoiser) return 5;
+    return 4;
+}
 
 inline ProjectSettings LoadDefaults(const std::filesystem::path& file) {
     ProjectSettings project;
@@ -190,7 +233,22 @@ inline std::vector<uint8_t> EncodeProject(const ProjectSettings& project) {
         write(uint32_t(bool(light.ies)));
         if (light.ies) for (float v : *light.ies) write(v);
     }
-    if (project.previewDenoiser != SpatialDenoiser) write(project.previewDenoiser);
+    const uint32_t targetSchema = ProjectSchemaFor(project);
+    if (targetSchema >= 5) write(project.previewDenoiser);
+    if (targetSchema >= 6) {
+        write(project.layer.blendMode);
+        write(project.layer.opacity);
+        write(project.layer.order);
+        const uint32_t flags = (project.layer.autoComposite ? 1u : 0u) |
+                               (project.layer.transparentBackground ? 2u : 0u) |
+                               (project.layer.publishDirectAov ? 4u : 0u);
+        write(flags);
+        write(uint32_t(project.layer.excludedModels.size()));
+        for (const auto& [path, slot] : project.layer.excludedModels) {
+            writeString(path);
+            write(slot);
+        }
+    }
     return output;
 }
 
@@ -277,5 +335,24 @@ inline bool DecodeProject(MmsBytes bytes, ProjectSettings& project, uint32_t sch
         project.lights.push_back(std::move(light));
     }
     if (schema >= 5 && (!read(project.previewDenoiser) || project.previewDenoiser > RrQuality)) return false;
+    if (schema >= 6) {
+        uint32_t flags = 0, excludedCount = 0;
+        if (!read(project.layer.blendMode) || project.layer.blendMode > 5u ||
+            !bounded(project.layer.opacity, 0.f, 1.f) ||
+            !read(project.layer.order) || project.layer.order < -100 || project.layer.order > 100 ||
+            !read(flags) || (flags & ~7u) ||
+            !read(excludedCount) || excludedCount > maxMaterials) return false;
+        project.layer.autoComposite = (flags & 1u) != 0;
+        project.layer.transparentBackground = (flags & 2u) != 0;
+        project.layer.publishDirectAov = (flags & 4u) != 0;
+        project.layer.excludedModels.clear();
+        project.layer.excludedModels.reserve(excludedCount);
+        for (uint32_t i = 0; i < excludedCount; ++i) {
+            std::wstring path;
+            uint32_t slot = 0;
+            if (!readString(path) || path.empty() || !read(slot)) return false;
+            project.layer.excludedModels.emplace_back(std::move(path), slot);
+        }
+    }
     return remaining == 0;
 }

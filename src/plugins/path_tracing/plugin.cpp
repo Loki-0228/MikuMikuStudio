@@ -148,6 +148,8 @@ struct Slot {
     ComPtr<ID3D12Resource> blas, tlas, scratch, instance, image, direct, filtered, guides, materials;
     ComPtr<ID3D12DescriptorHeap> textures;
     ComPtr<ID3D12Resource> lights, photometry;
+    ComPtr<ID3D12Resource> layerColor, directColor;
+    ComPtr<ID3D12DescriptorHeap> layerRtv, directRtv;
 };
 
 constexpr UINT lightDescriptorBase = 3 * maxMaterials + 1;
@@ -163,7 +165,8 @@ bool PrepareMaterials(ID3D12Device* device, const MmsDx12ViewportFrameV1& frame,
                       std::vector<D3D12_RAYTRACING_GEOMETRY_DESC>& geometry,
                       const MmsDx12ViewportMaterialIdentityV1* identities,
                       const MaterialOverrides* overrides, const MmsDx12ViewportMaterialStyleV1* styles,
-                      const MmsDx12ViewportMaterialShadowV1* shadows) {
+                      const MmsDx12ViewportMaterialShadowV1* shadows,
+                      const LayerSettings* layerFilter = nullptr) {
     if (!frame.materials || !frame.materialCount || frame.materialCount > maxMaterials) return false;
     if (!slot.textures) {
         D3D12_DESCRIPTOR_HEAP_DESC desc{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, descriptorCount,
@@ -226,6 +229,10 @@ bool PrepareMaterials(ID3D12Device* device, const MmsDx12ViewportFrameV1& frame,
             source.indexCount > base.indexCount - nextIndex)
             return false;
         nextIndex += source.indexCount;
+        if (layerFilter && !layerFilter->excludedModels.empty() &&
+            identities && identities[i].modelPath && *identities[i].modelPath &&
+            layerFilter->IsModelExcluded(identities[i].modelPath, identities[i].modelSlot))
+            continue;
         Material material{};
         material.firstIndex = source.firstIndex;
         material.layerGroup = layerGroups[i];
@@ -285,12 +292,18 @@ bool PrepareMaterials(ID3D12Device* device, const MmsDx12ViewportFrameV1& frame,
     // A decal can duplicate only a subset of another material's triangles.
     // The extra group permits a depth-local camera query for that object.
     if (!alphaObjects.empty()) {
-        for (uint32_t i = 0; i < frame.materialCount; ++i) {
-            if (!identities[i].modelPath || !*identities[i].modelPath) continue;
-            const auto found = alphaObjects.find(objectKey(i));
-            if (found != alphaObjects.end()) materials[i].alphaObject = found->second;
+        for (size_t gi = 0; gi < materials.size(); ++gi) {
+            if (!identities) break;
+            for (uint32_t i = 0; i < frame.materialCount; ++i) {
+                if (frame.materials[i].firstIndex != materials[gi].firstIndex) continue;
+                if (!identities[i].modelPath || !*identities[i].modelPath) break;
+                const auto found = alphaObjects.find(objectKey(i));
+                if (found != alphaObjects.end()) materials[gi].alphaObject = found->second;
+                break;
+            }
         }
     }
+    if (materials.empty()) return true;
     const UINT64 bytes = materials.size() * sizeof(Material);
     if (!slot.materials || slot.materials->GetDesc().Width < bytes)
         slot.materials = MakeBuffer(device, bytes, D3D12_HEAP_TYPE_UPLOAD,
@@ -436,7 +449,7 @@ struct Renderer {
     ComPtr<ID3D12PipelineState> tracePso, denoisePso, compositePso;
     ComPtr<ID3D12Resource> environment;
     std::map<uint32_t, Slot> slots;
-    ComPtr<ID3D12Resource> history, convergedIndirect, convergedDirect;
+    ComPtr<ID3D12Resource> history, convergedIndirect, convergedDirect, convergedGuides;
     uint64_t historyRevision = 0;
     uint32_t accumulatedFrames = 0;
 #ifdef MMS_WITH_NGX
@@ -527,7 +540,9 @@ struct Renderer {
         compute.CS = {DenoiseBytecode, sizeof(DenoiseBytecode)};
         Check(source->CreateComputePipelineState(&compute, IID_PPV_ARGS(&denoisePso)));
 
-        const D3D12_ROOT_PARAMETER compositeParams[] = {constants, traceParams[1], traceParams[2]};
+        const D3D12_ROOT_PARAMETER compositeParams[] = {
+            constants, traceParams[1], traceParams[2], RootDescriptor(D3D12_ROOT_PARAMETER_TYPE_SRV, 2)
+        };
         compositeRoot = MakeRoot(source, compositeParams, ARRAYSIZE(compositeParams));
         D3D12_GRAPHICS_PIPELINE_STATE_DESC graphics{};
         graphics.pRootSignature = compositeRoot.Get();
@@ -612,16 +627,19 @@ struct Renderer {
 #endif
 
     void Composite(ID3D12GraphicsCommandList* commands, const MmsDx12ViewportFrameV1& frame,
-                   const Constants& values, ID3D12Resource* indirect, ID3D12Resource* direct) {
+                   Constants values, ID3D12Resource* indirect, ID3D12Resource* direct,
+                   ID3D12Resource* guides, const D3D12_CPU_DESCRIPTOR_HANDLE* directRtv = nullptr) {
         constexpr auto uav = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
         constexpr auto pixelRead = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
         Transition(commands, indirect, uav, pixelRead);
         Transition(commands, direct, uav, pixelRead);
+        Transition(commands, guides, uav, pixelRead);
         commands->SetGraphicsRootSignature(compositeRoot.Get());
         commands->SetPipelineState(compositePso.Get());
         commands->SetGraphicsRoot32BitConstants(0, constantCount, &values, 0);
         commands->SetGraphicsRootShaderResourceView(1, indirect->GetGPUVirtualAddress());
         commands->SetGraphicsRootShaderResourceView(2, direct->GetGPUVirtualAddress());
+        commands->SetGraphicsRootShaderResourceView(3, guides->GetGPUVirtualAddress());
         const D3D12_VIEWPORT viewport{0, 0, float(frame.width), float(frame.height), 0, 1};
         const D3D12_RECT rect{0, 0, LONG(frame.width), LONG(frame.height)};
         commands->RSSetViewports(1, &viewport);
@@ -629,8 +647,15 @@ struct Renderer {
         commands->OMSetRenderTargets(1, &frame.colorRtv, FALSE, nullptr);
         commands->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         commands->DrawInstanced(3, 1, 0, 0);
+        if (directRtv) {
+            values.useHistory |= 4u;
+            commands->SetGraphicsRoot32BitConstants(0, constantCount, &values, 0);
+            commands->OMSetRenderTargets(1, directRtv, FALSE, nullptr);
+            commands->DrawInstanced(3, 1, 0, 0);
+        }
         Transition(commands, indirect, pixelRead, uav);
         Transition(commands, direct, pixelRead, uav);
+        Transition(commands, guides, pixelRead, uav);
     }
 
     MmsResult BuildDxr(const MmsDx12ViewportFrameV1& frame, Slot& slot,
@@ -695,7 +720,9 @@ struct Renderer {
                      const MmsDx12ViewportFrameV1* sceneFrame = nullptr,
                      const MmsDx12ViewportMaterialStyleV1* styles = nullptr,
                      const MmsDx12ViewportMaterialShadowV1* shadows = nullptr,
-                     uint32_t previewDenoiser = SpatialDenoiser, const std::filesystem::path* ngxPath = nullptr) {
+                     uint32_t previewDenoiser = SpatialDenoiser, const std::filesystem::path* ngxPath = nullptr,
+                     const LayerSettings* layerSettings = nullptr,
+                     const D3D12_CPU_DESCRIPTOR_HANDLE* directRtv = nullptr) {
         const auto& viewport = frame;
         const auto& lighting = frame;
         const auto& extended = frame;
@@ -720,20 +747,23 @@ struct Renderer {
         (void)previewDenoiser;
         (void)ngxPath;
 #endif
+        const bool transparentBg = layerSettings && layerSettings->transparentBackground;
         if (revision && historyRevision == revision && !tryRr) {
-            if (accumulatedFrames >= accumulationLimit && convergedIndirect && convergedDirect) {
-                IUnknown* resources[] = {convergedIndirect.Get(), convergedDirect.Get(),
+            if (accumulatedFrames >= accumulationLimit && convergedIndirect && convergedDirect && convergedGuides) {
+                IUnknown* resources[] = {convergedIndirect.Get(), convergedDirect.Get(), convergedGuides.Get(),
                                         compositeRoot.Get(), compositePso.Get()};
                 for (auto* resource : resources) {
                     const auto result = frame.retain(frame.lifetime, resource);
                     if (result != MMS_OK) return result;
                 }
-                Composite(frame.commands, frame, values, convergedIndirect.Get(), convergedDirect.Get());
+                values.useHistory = (revision != 0 ? 1u : 0u) | (transparentBg ? 2u : 0u);
+                Composite(frame.commands, frame, values, convergedIndirect.Get(), convergedDirect.Get(),
+                          convergedGuides.Get(), directRtv);
                 return MMS_OK;
             }
             values.historyFrames = accumulatedFrames;
         }
-        values.useHistory = revision != 0;
+        values.useHistory = (revision != 0 ? 1u : 0u) | (transparentBg ? 2u : 0u);
         XMFLOAT4X4 wvp;
         std::memcpy(&wvp, viewport.unjitteredWorldViewProjection, sizeof(wvp));
         XMVECTOR determinant;
@@ -760,7 +790,14 @@ struct Renderer {
 
         auto& slot = slots[frame.slot];
         std::vector<D3D12_RAYTRACING_GEOMETRY_DESC> geometry;
-        if (!PrepareMaterials(device.Get(), extended, slot, geometry, identities, overrides, styles, shadows)) return MMS_E_ARGUMENT;
+        if (!PrepareMaterials(device.Get(), extended, slot, geometry, identities, overrides, styles, shadows, layerSettings))
+            return MMS_E_ARGUMENT;
+        if (geometry.empty()) {
+            const float clearZero[4]{0.f, 0.f, 0.f, 0.f};
+            frame.commands->ClearRenderTargetView(frame.colorRtv, clearZero, 0, nullptr);
+            if (directRtv) frame.commands->ClearRenderTargetView(*directRtv, clearZero, 0, nullptr);
+            return MMS_OK;
+        }
         values.settings.reserved = UploadLights(device.Get(), slot, lights, sceneFrame);
 #ifdef MMS_WITH_NGX
         if (tryRr) {
@@ -791,7 +828,7 @@ struct Renderer {
         EnsureUav(device.Get(), slot.image, pixels * sizeof(XMFLOAT3));
         EnsureUav(device.Get(), slot.direct, pixels * sizeof(XMFLOAT3));
         EnsureUav(device.Get(), history, (revision ? pixels : 1) * 2 * sizeof(XMFLOAT3));
-        EnsureUav(device.Get(), slot.guides, (settings.denoisePasses ? pixels : 1) * sizeof(XMUINT4));
+        EnsureUav(device.Get(), slot.guides, ((settings.denoisePasses || transparentBg) ? pixels : 1) * sizeof(XMUINT4));
         if (settings.denoisePasses) EnsureUav(device.Get(), slot.filtered, pixels * sizeof(XMFLOAT3));
         IUnknown* resources[] = {slot.image.Get(), environment.Get(), traceRoot.Get(), tracePso.Get(),
                                 compositeRoot.Get(), compositePso.Get(), slot.materials.Get(), slot.textures.Get(),
@@ -851,15 +888,17 @@ struct Renderer {
             }
             Transition(commands, slot.guides.Get(), computeRead, uav);
         }
-        Composite(commands, frame, values, resolved, slot.direct.Get());
+        Composite(commands, frame, values, resolved, slot.direct.Get(), slot.guides.Get(), directRtv);
         historyRevision = revision;
         accumulatedFrames = revision ? values.historyFrames + 1 : 0;
         if (revision && accumulatedFrames >= accumulationLimit) {
             convergedIndirect = resolved;
             convergedDirect = slot.direct;
+            convergedGuides = slot.guides;
         } else {
             convergedIndirect.Reset();
             convergedDirect.Reset();
+            convergedGuides.Reset();
         }
         if (viewport.requestNextFrame && revision && accumulatedFrames < accumulationLimit)
             *viewport.requestNextFrame = 1;
@@ -871,7 +910,7 @@ struct Plugin {
     MmsHostV1 host;
     MmsDx12ViewportApiV1 viewport;
     mms::sdk::RegistrationBundle menu;
-    mms::sdk::CommandUi ui, settingsUi;
+    mms::sdk::CommandUi ui, layerUi, settingsUi;
     EnvironmentImage environment;
     std::filesystem::path package;
     ProjectSettings defaults, project;
@@ -881,15 +920,22 @@ struct Plugin {
     std::optional<ProjectSettings> preview;
     Renderer renderer;
     bool enabled = false;
+    bool layerEnabled = false;
+    uint32_t layerBlendMode = MMS_DX12_LAYER_BLEND_NORMAL;
+    float layerOpacity = 0.5f;
+    bool layerAutoComposite = true;
     uint32_t reportedDenoiser = UINT32_MAX, reportedActiveDenoiser = UINT32_MAX;
 
     Plugin(const MmsHostV1& host, MmsDx12ViewportApiV1 viewport, mms::sdk::UiServices services)
-        : host(host), viewport(viewport), menu(services), ui(services), settingsUi(std::move(services)) {}
+        : host(host), viewport(viewport), menu(services), ui(services), layerUi(services), settingsUi(std::move(services)) {}
 };
 
-MmsResult MMS_CALL Record(void* context, const MmsDx12ViewportFrameV1* frame) noexcept {
-    auto& plugin = *static_cast<Plugin*>(context);
+MmsResult RecordCore(Plugin& plugin, const MmsDx12ViewportFrameV1* hostFrame,
+                     ID3D12Resource* targetColor, D3D12_CPU_DESCRIPTOR_HANDLE targetRtv,
+                     const LayerSettings* layerSettings = nullptr,
+                     const D3D12_CPU_DESCRIPTOR_HANDLE* directRtv = nullptr) noexcept {
     auto& renderer = plugin.renderer;
+    const auto* frame = hostFrame;
     if (!frame || frame->h.size < sizeof(MmsDx12ViewportFrameV1) || frame->h.major != 1)
         return MMS_E_NOT_READY;
     const bool video = frame->isVideoExport != 0;
@@ -902,7 +948,12 @@ MmsResult MMS_CALL Record(void* context, const MmsDx12ViewportFrameV1* frame) no
         }
         return MMS_E_NOT_READY;
     }
-    const auto* sceneFrame = frame;
+    MmsDx12ViewportFrameV1 renderFrame = *frame;
+    if (targetColor) {
+        renderFrame.color = targetColor;
+        renderFrame.colorRtv = targetRtv;
+    }
+    const auto* sceneFrame = &renderFrame;
     const auto& settings = !video && plugin.preview ? *plugin.preview : plugin.project;
     if (frame->normalOffset > frame->vertexStride - 12 || frame->uvOffset > frame->vertexStride - 8 ||
         (frame->normalOffset | frame->uvOffset | frame->vertexStride) % 4)
@@ -943,10 +994,11 @@ MmsResult MMS_CALL Record(void* context, const MmsDx12ViewportFrameV1* frame) no
         }
         const bool wasConverged = renderer.historyRevision == frame->sceneRevision &&
                                   renderer.accumulatedFrames >= settings.accumulationFrames;
-        const auto result = renderer.Record(*frame, plugin.environment, settings.render, settings.accumulationFrames,
+        const auto result = renderer.Record(renderFrame, plugin.environment, settings.render, settings.accumulationFrames,
                                             frame->materialIdentities, &settings.materials, &settings.lights,
                                             sceneFrame, materialStyles, materialShadows,
-                                            video ? SpatialDenoiser : settings.previewDenoiser, &plugin.package);
+                                            video ? SpatialDenoiser : settings.previewDenoiser, &plugin.package,
+                                            layerSettings, directRtv);
         if (!video && (plugin.reportedDenoiser != settings.previewDenoiser ||
                        plugin.reportedActiveDenoiser != renderer.activeDenoiser)) {
             plugin.reportedDenoiser = settings.previewDenoiser;
@@ -996,6 +1048,115 @@ MmsResult MMS_CALL Record(void* context, const MmsDx12ViewportFrameV1* frame) no
     }
 }
 
+MmsResult MMS_CALL Record(void* context, const MmsDx12ViewportFrameV1* frame) noexcept {
+    if (!context || !frame) return MMS_E_ARGUMENT;
+    return RecordCore(*static_cast<Plugin*>(context), frame, nullptr, {});
+}
+
+MmsResult MMS_CALL RecordNamedLayer(void* context, const MmsDx12ViewportFrameV1* frame) noexcept {
+    if (!context || !frame) return MMS_E_ARGUMENT;
+    auto& plugin = *static_cast<Plugin*>(context);
+    if (!frame->device || !frame->commands || !frame->retain || !frame->width || !frame->height)
+        return MMS_E_NOT_READY;
+    if (plugin.renderer.generation != frame->deviceGeneration) {
+        plugin.renderer = {};
+        plugin.renderer.generation = frame->deviceGeneration;
+    }
+    try {
+        constexpr auto shaderRead =
+            D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+        auto& slot = plugin.renderer.slots[frame->slot % plugin.renderer.slots.size()];
+        const bool video = frame->isVideoExport != 0;
+        const auto& activeSettings = !video && plugin.preview ? *plugin.preview : plugin.project;
+        const auto& layerCfg = activeSettings.layer;
+        const auto ensureRt = [&](ComPtr<ID3D12Resource>& tex, ComPtr<ID3D12DescriptorHeap>& rtvHeap) {
+            if (!rtvHeap) {
+                D3D12_DESCRIPTOR_HEAP_DESC heap{};
+                heap.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
+                heap.NumDescriptors = 1;
+                Check(frame->device->CreateDescriptorHeap(&heap, IID_PPV_ARGS(rtvHeap.ReleaseAndGetAddressOf())));
+            }
+            const auto curDesc = tex ? tex->GetDesc() : D3D12_RESOURCE_DESC{};
+            if (!tex || curDesc.Width != frame->width || curDesc.Height != frame->height) {
+                D3D12_HEAP_PROPERTIES heap{};
+                heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+                D3D12_RESOURCE_DESC desc{};
+                desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+                desc.Width = frame->width;
+                desc.Height = frame->height;
+                desc.DepthOrArraySize = 1;
+                desc.MipLevels = 1;
+                desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+                desc.SampleDesc = {1, 0};
+                desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+                Check(frame->device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc,
+                    shaderRead, nullptr, IID_PPV_ARGS(tex.ReleaseAndGetAddressOf())));
+                frame->device->CreateRenderTargetView(tex.Get(), nullptr,
+                    rtvHeap->GetCPUDescriptorHandleForHeapStart());
+            }
+        };
+        ensureRt(slot.layerColor, slot.layerRtv);
+        if (const auto retainRes = frame->retain(frame->lifetime, slot.layerColor.Get()); retainRes != MMS_OK)
+            return retainRes;
+
+        D3D12_CPU_DESCRIPTOR_HANDLE directRtvHandle{};
+        const D3D12_CPU_DESCRIPTOR_HANDLE* directRtvPtr = nullptr;
+        if (layerCfg.publishDirectAov) {
+            ensureRt(slot.directColor, slot.directRtv);
+            if (const auto retainRes = frame->retain(frame->lifetime, slot.directColor.Get()); retainRes != MMS_OK)
+                return retainRes;
+            directRtvHandle = slot.directRtv->GetCPUDescriptorHandleForHeapStart();
+            directRtvPtr = &directRtvHandle;
+            Transition(frame->commands, slot.directColor.Get(), shaderRead, D3D12_RESOURCE_STATE_RENDER_TARGET);
+        }
+
+        Transition(frame->commands, slot.layerColor.Get(), shaderRead, D3D12_RESOURCE_STATE_RENDER_TARGET);
+        const auto result = RecordCore(plugin, frame, slot.layerColor.Get(),
+            slot.layerRtv->GetCPUDescriptorHandleForHeapStart(), &layerCfg, directRtvPtr);
+        Transition(frame->commands, slot.layerColor.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, shaderRead);
+        if (directRtvPtr)
+            Transition(frame->commands, slot.directColor.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, shaderRead);
+        if (result != MMS_OK) return result;
+
+        if (plugin.viewport.publishLayer) {
+            const uint32_t alphaFlag = layerCfg.transparentBackground ? MMS_DX12_LAYER_FLAG_HAS_ALPHA : 0u;
+            MmsDx12FrameLayerV1 layer{};
+            layer.h = Header<MmsDx12FrameLayerV1>();
+            std::snprintf(layer.name, sizeof(layer.name), "dxr.beauty");
+            layer.color = slot.layerColor.Get();
+            layer.colorFormat = DXGI_FORMAT_B8G8R8A8_UNORM;
+            layer.colorState = shaderRead;
+            layer.width = frame->width;
+            layer.height = frame->height;
+            layer.blendMode = layerCfg.blendMode;
+            layer.flags = (layerCfg.autoComposite ? MMS_DX12_LAYER_FLAG_AUTO_COMPOSITE : 0u) | alphaFlag;
+            layer.opacity = layerCfg.opacity;
+            layer.order = layerCfg.order;
+            if (const auto pubRes = plugin.viewport.publishLayer(plugin.viewport.context, frame, &layer); pubRes != MMS_OK)
+                return pubRes;
+
+            if (layerCfg.publishDirectAov && slot.directColor) {
+                MmsDx12FrameLayerV1 directLayer{};
+                directLayer.h = Header<MmsDx12FrameLayerV1>();
+                std::snprintf(directLayer.name, sizeof(directLayer.name), "dxr.direct");
+                directLayer.color = slot.directColor.Get();
+                directLayer.colorFormat = DXGI_FORMAT_B8G8R8A8_UNORM;
+                directLayer.colorState = shaderRead;
+                directLayer.width = frame->width;
+                directLayer.height = frame->height;
+                directLayer.blendMode = MMS_DX12_LAYER_BLEND_NONE;
+                directLayer.flags = alphaFlag;
+                directLayer.opacity = 1.0f;
+                directLayer.order = layerCfg.order - 1;
+                plugin.viewport.publishLayer(plugin.viewport.context, frame, &directLayer);
+            }
+        }
+        return MMS_OK;
+    } catch (...) {
+        return MMS_E_FAILED;
+    }
+}
+
 void MMS_CALL Retire(void* context, uint64_t generation) noexcept {
     auto& plugin = *static_cast<Plugin*>(context);
     if (plugin.renderer.generation == generation) {
@@ -1039,7 +1200,7 @@ MmsResult RegisterProjectSettings(Plugin& plugin) {
                 const auto& project = static_cast<Plugin*>(context)->project;
                 auto bytes = std::make_unique<std::vector<uint8_t>>(EncodeProject(project));
                 *data = {bytes->data(), bytes->size()};
-                *schema = project.previewDenoiser == SpatialDenoiser ? 4 : projectSchema;
+                *schema = ProjectSchemaFor(project);
                 *lease = reinterpret_cast<MmsHandle>(bytes.release());
                 return MMS_OK;
             } catch (...) { return MMS_E_MEMORY; }
@@ -1104,15 +1265,52 @@ MmsResult MMS_CALL GetSettingsState(void*, MmsObjectRef, MmsCommandStateV1* out)
     return MMS_OK;
 }
 
+MmsResult MMS_CALL GetLayerState(void* context, MmsObjectRef, MmsCommandStateV1* out) noexcept {
+    if (!out || out->h.size < sizeof(*out)) return MMS_E_ARGUMENT;
+    const auto& plugin = *static_cast<Plugin*>(context);
+    *out = {};
+    out->h = Header<MmsCommandStateV1>();
+    out->visible = 1;
+    out->enabled = plugin.viewport.setLayerProducer != nullptr ? 1 : 0;
+    out->checked = plugin.layerEnabled;
+    return MMS_OK;
+}
+
 MmsResult MMS_CALL Toggle(void* context, MmsObjectRef, MmsSpan args, MmsHandle transaction) noexcept {
     if (args.count || transaction) return MMS_E_ARGUMENT;
     auto& plugin = *static_cast<Plugin*>(context);
     const bool enable = !plugin.enabled;
+    if (enable && plugin.layerEnabled && plugin.viewport.setLayerProducer) {
+        plugin.viewport.setLayerProducer(plugin.viewport.context, 0, nullptr, nullptr, nullptr);
+        plugin.layerEnabled = false;
+    }
     const auto result = plugin.viewport.setPreviewCallbacks(plugin.viewport.context, enable ? Record : nullptr,
                                                      enable ? Retire : nullptr, enable ? &plugin : nullptr);
     if (result == MMS_OK) {
         plugin.enabled = enable;
-        if (!enable) {
+        if (!enable && !plugin.layerEnabled) {
+            plugin.renderer = {};
+            plugin.catalog.clear();
+            if (plugin.dialog) plugin.dialog->MaterialCatalogChanged();
+        }
+    }
+    return result;
+}
+
+MmsResult MMS_CALL ToggleLayer(void* context, MmsObjectRef, MmsSpan args, MmsHandle transaction) noexcept {
+    if (args.count || transaction) return MMS_E_ARGUMENT;
+    auto& plugin = *static_cast<Plugin*>(context);
+    if (!plugin.viewport.setLayerProducer) return MMS_E_UNSUPPORTED;
+    const bool enable = !plugin.layerEnabled;
+    if (enable && plugin.enabled) {
+        plugin.viewport.setPreviewCallbacks(plugin.viewport.context, nullptr, nullptr, nullptr);
+        plugin.enabled = false;
+    }
+    const auto result = plugin.viewport.setLayerProducer(plugin.viewport.context, 0,
+        enable ? RecordNamedLayer : nullptr, enable ? Retire : nullptr, enable ? &plugin : nullptr);
+    if (result == MMS_OK) {
+        plugin.layerEnabled = enable;
+        if (!enable && !plugin.enabled) {
             plugin.renderer = {};
             plugin.catalog.clear();
             if (plugin.dialog) plugin.dialog->MaterialCatalogChanged();
@@ -1187,6 +1385,13 @@ MmsResult MMS_CALL Start(void* context) noexcept {
     menu.menu.parent = submenuId;
     const auto result = plugin.ui.Register(menu);
     if (result != MMS_OK) return result;
+    menu.id = "org.mmd-next.path-tracing.layer-toggle";
+    menu.label = "路径追踪命名层叠加（协同模式）";
+    menu.description = "以命名层（dxr.beauty）与光栅 / DXFX12 同帧叠加";
+    menu.getState = GetLayerState;
+    menu.invoke = ToggleLayer;
+    menu.menu.id = "org.mmd-next.path-tracing.layer.menu";
+    if (const auto layerRes = plugin.layerUi.Register(menu)) return layerRes;
     menu.id = "org.mmd-next.path-tracing.settings";
     menu.label = "路径追踪设置…";
     menu.description = "编辑当前工程的渲染参数和材质";
@@ -1201,6 +1406,10 @@ MmsResult MMS_CALL Stop(void* context) noexcept {
     auto& plugin = *static_cast<Plugin*>(context);
     plugin.dialog.reset();
     plugin.preview.reset();
+    if (plugin.layerEnabled && plugin.viewport.setLayerProducer) {
+        plugin.viewport.setLayerProducer(plugin.viewport.context, 0, nullptr, nullptr, nullptr);
+        plugin.layerEnabled = false;
+    }
     plugin.viewport.setEditorWindow(plugin.viewport.context, nullptr);
     if (plugin.serializer) {
         const auto result = plugin.host.unregisterProvider(plugin.host.context, plugin.serializer);
@@ -1210,6 +1419,7 @@ MmsResult MMS_CALL Stop(void* context) noexcept {
     plugin.renderer = {};
     const auto result = plugin.settingsUi.Close();
     if (result != MMS_OK) return result;
+    if (const auto closed = plugin.layerUi.Close()) return closed;
     if (const auto closed = plugin.ui.Close()) return closed;
     return plugin.menu.Close();
 }
