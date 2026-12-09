@@ -19,6 +19,9 @@ static_assert(sizeof(MmsPlaybackProjectMeshCacheRequestV1) == 64 && offsetof(Mms
 static_assert(sizeof(MmsAccessoryProjectMeshCacheRequestV1) == 64 && offsetof(MmsAccessoryProjectMeshCacheRequestV1, maxWorkspaceBytes) == 56);
 #include <mms/physics_simulation.h>
 #include <mms/dx12_viewport.h>
+static_assert(std::is_standard_layout_v<MmsDx12FrameGravityDataV1> &&
+    std::is_trivially_copyable_v<MmsDx12FrameGravityDataV1> && sizeof(MmsDx12FrameGravityDataV1) == 48);
+static_assert(MMS_DX12_FRAME_GRAVITY_WORLD == 1 && MMS_DX12_FRAME_GRAVITY_SETTINGS == 2);
 #include <mms/dx12_postprocess.h>
 #include <mms/dx12_material.h>
 #include <mms/dx12_depth_transfer.h>
@@ -121,9 +124,10 @@ static_assert(sizeof(MmsPhysicsSimulationBoneSeedV1) == 104 && offsetof(MmsPhysi
 static_assert(sizeof(MmsPhysicsBakeRequestV1) == 56 && sizeof(MmsPhysicsBakeTrackV1) == 56 &&
     sizeof(MmsPhysicsBakeJobInfoV1) == 48 && sizeof(MmsPhysicsBakeCapsV1) == 24);
 static_assert(std::is_standard_layout_v<MmsPhysicsSimulationApiV1> && std::is_trivially_copyable_v<MmsPhysicsSimulationApiV1>);
-static_assert(sizeof(MmsDx12PostprocessFrameV1) == 256 && offsetof(MmsDx12PostprocessFrameV1, commands) == 48 &&
+static_assert(sizeof(MmsDx12PostprocessFrameV1) == 272 && offsetof(MmsDx12PostprocessFrameV1, commands) == 48 &&
     offsetof(MmsDx12PostprocessFrameV1, exportMode) == 88 && offsetof(MmsDx12PostprocessFrameV1, depth) == 120 &&
-    offsetof(MmsDx12PostprocessFrameV1, view) == 128 && offsetof(MmsDx12PostprocessFrameV1, projection) == 192);
+    offsetof(MmsDx12PostprocessFrameV1, view) == 128 && offsetof(MmsDx12PostprocessFrameV1, projection) == 192 &&
+    offsetof(MmsDx12PostprocessFrameV1, frameDataContext) == 256 && offsetof(MmsDx12PostprocessFrameV1, queryData) == 264);
 static_assert(sizeof(MmsDx12PostprocessApiV1) == 40 && offsetof(MmsDx12PostprocessApiV1, setPass) == 16 &&
     offsetof(MmsDx12PostprocessApiV1, setPassModes) == 24);
 static_assert(sizeof(MmsDx12PostprocessModesV1) == 16);
@@ -420,7 +424,7 @@ static_assert(sizeof(MmsAccessoryMotionSourceInfoV1) == 72 && sizeof(MmsAccessor
     sizeof(MmsAccessoryCurveReplaceV1) == 32 && sizeof(MmsPositiveAccessoryCurvesV1) == 64 &&
     sizeof(MmsAccessoryTailInfoV1) == 16 && sizeof(MmsAccessoryTailEditV1) == 64);
 static_assert(sizeof(MmsEvaluationImpulseV1) == 44 && offsetof(MmsEvaluationImpulseV1, linearImpulse) == 20);
-static_assert(sizeof(MmsEvaluationApiV1) == 768 && std::is_standard_layout_v<MmsEvaluationApiV1> &&
+static_assert(sizeof(MmsEvaluationApiV1) == 800 && std::is_standard_layout_v<MmsEvaluationApiV1> &&
     std::is_trivially_copyable_v<MmsEvaluationApiV1>, "unified MmsEvaluationApiV1 layout");
 static_assert(offsetof(MmsEvaluationApiV1, context) == 8 &&
     offsetof(MmsEvaluationApiV1, sampleBone) == 48 &&
@@ -439,7 +443,11 @@ static_assert(offsetof(MmsEvaluationApiV1, context) == 8 &&
     offsetof(MmsEvaluationApiV1, replaceBoneMotionBatch) == 704 &&
     offsetof(MmsEvaluationApiV1, replaceSignedBoneMotionBatch) == 712 &&
     offsetof(MmsEvaluationApiV1, createAccessoryMeshSource) == 720 &&
-    offsetof(MmsEvaluationApiV1, readAccessoryMeshMaterials) == 760);
+    offsetof(MmsEvaluationApiV1, readAccessoryMeshMaterials) == 760 &&
+    offsetof(MmsEvaluationApiV1, readBonePoses) == 768 &&
+    offsetof(MmsEvaluationApiV1, sampleBones) == 776 &&
+    offsetof(MmsEvaluationApiV1, sampleMorphs) == 784 &&
+    offsetof(MmsEvaluationApiV1, queryData) == 792);
 static_assert(std::is_same_v<decltype(MmsEvaluationApiV1::sampleBone),
     MmsResult (MMS_CALL *)(void*, MmsHandle, MmsId, MmsTime, MmsBoneChannelsV1*)>);
 static_assert(std::is_same_v<decltype(MmsEvaluationApiV1::sampleParentState),

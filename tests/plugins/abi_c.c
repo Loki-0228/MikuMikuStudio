@@ -15,6 +15,11 @@ _Static_assert(sizeof(MmsDx9ExportContextApiV1) == 24 && offsetof(MmsDx9ExportCo
     _Generic(((MmsDx9ExportContextApiV1*)0)->readCurrent,
         MmsResult (MMS_CALL *)(void*, MmsDx9ExportContextV1*):1, default:0), "DX9 export context service");
 #include <mms/dx12_material.h>
+_Static_assert(sizeof(MmsDx12FrameGravityDataV1) == 48 &&
+    offsetof(MmsDx12FrameGravityDataV1, gravity) == 16 &&
+    offsetof(MmsDx12FrameGravityDataV1, magnitude) == 28 &&
+    offsetof(MmsDx12FrameGravityDataV1, direction) == 32 &&
+    offsetof(MmsDx12FrameGravityDataV1, noise) == 44, "DX12 live gravity layout");
 #include <mms/dx12_depth_transfer.h>
 #include <mms/dx12_sampler_defaults.h>
 #include <mms/dx12_export_history.h>
@@ -97,12 +102,14 @@ _Static_assert(sizeof(MmsPlaybackProjectMeshCacheRequestV1) == 64 && offsetof(Mm
 _Static_assert(sizeof(MmsAccessoryProjectMeshCacheRequestV1) == 64 && offsetof(MmsAccessoryProjectMeshCacheRequestV1, maxWorkspaceBytes) == 56, "accessory project cache request");
 _Static_assert(sizeof(MmsMeshExportJobInfoV1) == 32 && offsetof(MmsMeshExportJobInfoV1, result) == 24, "mesh export job state");
 #include <mms/dx12_postprocess.h>
-_Static_assert(sizeof(MmsDx12PostprocessFrameV1) == 256, "DX12 unified postprocess frame");
+_Static_assert(sizeof(MmsDx12PostprocessFrameV1) == 272, "DX12 unified postprocess frame");
 _Static_assert(offsetof(MmsDx12PostprocessFrameV1, commands) == 48, "DX12 postprocess commands");
 _Static_assert(offsetof(MmsDx12PostprocessFrameV1, exportMode) == 88, "DX12 postprocess export fields");
 _Static_assert(offsetof(MmsDx12PostprocessFrameV1, depth) == 120, "DX12 postprocess depth");
 _Static_assert(offsetof(MmsDx12PostprocessFrameV1, view) == 128, "DX12 postprocess view");
 _Static_assert(offsetof(MmsDx12PostprocessFrameV1, projection) == 192, "DX12 postprocess projection");
+_Static_assert(offsetof(MmsDx12PostprocessFrameV1, frameDataContext) == 256, "DX12 postprocess frameDataContext");
+_Static_assert(offsetof(MmsDx12PostprocessFrameV1, queryData) == 264, "DX12 postprocess queryData");
 _Static_assert(sizeof(MmsDx12PostprocessApiV1) == 40 && offsetof(MmsDx12PostprocessApiV1, setPass) == 16 &&
     offsetof(MmsDx12PostprocessApiV1, setPassModes) == 24, "DX12 unified postprocess table");
 _Static_assert(sizeof(MmsDx12PostprocessModesV1) == 16, "DX12 postprocess export modes");
@@ -291,12 +298,14 @@ _Static_assert(sizeof(MmsSchemaDataApiV1) == 80, "schema data api");
 _Static_assert(sizeof(MmsFormatProbeResultV1) == 24, "format probe result");
 _Static_assert(sizeof(MmsFormatProviderDescV1) == 104, "format provider desc");
 _Static_assert(sizeof(MmsFormatInfoV1) == 80, "format info");
-_Static_assert(sizeof(MmsFormatRegistryApiV1) == 56, "format registry api");
+_Static_assert(sizeof(MmsFormatRegistryApiV1) == 64, "format registry api");
 _Static_assert(sizeof(MmsComputeCapsV1) == 24, "compute caps");
-_Static_assert(sizeof(MmsDeformerEvalInputV1) == 80, "deformer eval input");
+_Static_assert(sizeof(MmsDeformerEvalInputV1) == 104, "deformer eval input");
 _Static_assert(sizeof(MmsDeformerEvalOutputV1) == 32, "deformer eval output");
-_Static_assert(sizeof(MmsDeformerDescV1) == 56, "deformer desc");
-_Static_assert(sizeof(MmsComputeDeformerApiV1) == 48, "compute deformer api");
+_Static_assert(sizeof(MmsDx12DeformerRangeV1) == 48, "dx12 deformer range");
+_Static_assert(sizeof(MmsDx12DeformerFrameV1) == 144, "dx12 deformer frame");
+_Static_assert(sizeof(MmsDeformerDescV1) == 64, "deformer desc");
+_Static_assert(sizeof(MmsComputeDeformerApiV1) == 56, "compute deformer api");
 _Static_assert(sizeof(MmsAnimationLayerDescV1) == 72, "animation layer desc");
 _Static_assert(sizeof(MmsAnimationLayerInfoV1) == 104, "animation layer info");
 _Static_assert(sizeof(MmsAnimationClipDescV1) == 56, "animation clip desc");
@@ -483,7 +492,7 @@ _Static_assert(sizeof(MmsEvaluationSceneBoneV1) == 32, "MmsEvaluationSceneBoneV1
 _Static_assert(sizeof(MmsEvaluationFrameQueryV1) == 56, "MmsEvaluationFrameQueryV1 layout");
 _Static_assert(sizeof(MmsEvaluationFrameInfoV1) == 64, "MmsEvaluationFrameInfoV1 layout");
 _Static_assert(sizeof(MmsEvaluationScenePoseV1) == 296, "MmsEvaluationScenePoseV1 layout");
-_Static_assert(sizeof(MmsEvaluationApiV1) == 768, "unified MmsEvaluationApiV1 layout");
+_Static_assert(sizeof(MmsEvaluationApiV1) == 800, "unified MmsEvaluationApiV1 layout");
 _Static_assert(offsetof(MmsEvaluationApiV1, context) == 8, "evaluation context offset");
 _Static_assert(offsetof(MmsEvaluationApiV1, sampleBone) == 48, "evaluation sampleBone offset");
 _Static_assert(offsetof(MmsEvaluationApiV1, createSourceChannels) == 72, "evaluation createSourceChannels offset");
@@ -494,6 +503,10 @@ _Static_assert(offsetof(MmsEvaluationApiV1, replaceBoneMotionBatch) == 704, "eva
 _Static_assert(offsetof(MmsEvaluationApiV1, replaceSignedBoneMotionBatch) == 712, "evaluation replaceSignedBoneMotionBatch offset");
 _Static_assert(offsetof(MmsEvaluationApiV1, createAccessoryMeshSource) == 720, "evaluation createAccessoryMeshSource offset");
 _Static_assert(offsetof(MmsEvaluationApiV1, readAccessoryMeshMaterials) == 760, "evaluation readAccessoryMeshMaterials offset");
+_Static_assert(offsetof(MmsEvaluationApiV1, readBonePoses) == 768, "evaluation readBonePoses offset");
+_Static_assert(offsetof(MmsEvaluationApiV1, sampleBones) == 776, "evaluation sampleBones offset");
+_Static_assert(offsetof(MmsEvaluationApiV1, sampleMorphs) == 784, "evaluation sampleMorphs offset");
+_Static_assert(offsetof(MmsEvaluationApiV1, queryData) == 792, "evaluation queryData offset");
 _Static_assert(_Generic(((MmsEvaluationApiV1*)0)->sampleBone, MmsResult (MMS_CALL *)(void*, MmsHandle, MmsId, MmsTime, MmsBoneChannelsV1*):1, default:0), "evaluation sample signature");
 _Static_assert(_Generic(((MmsEvaluationApiV1*)0)->sampleParent, MmsResult (MMS_CALL *)(void*, MmsHandle, uint32_t, MmsTime, MmsParentSelectionV1*):1, default:0), "parent sample signature");
 _Static_assert(_Generic(((MmsEvaluationApiV1*)0)->sampleParentState, MmsResult (MMS_CALL *)(void*, MmsHandle, uint32_t, MmsTime, MmsParentStateV1*):1, default:0), "parent state sample signature");

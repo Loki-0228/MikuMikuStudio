@@ -1,5 +1,8 @@
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/legacy_mmd_plugin.hpp"
+#include "mikumikustudio/frame_presentation.hpp"
+#include "mikumikustudio/viewport_tool_layout.hpp"
+#include "mikumikustudio/viewport_corner_settings.hpp"
 #include "../../src/legacy_mmhack/tests/device_probe_base.hpp"
 #include <mms/legacy_camera.h>
 #include <cmath>
@@ -57,6 +60,17 @@ int main() {
         app->PlaybackActive() = 0;
         CURSORINFO before{sizeof(before)}, after{sizeof(after)}; GetCursorInfo(&before);
         Check(!legacy_mmd_plugin::HandleInput(window,WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(10,10)), "panel mouse captured");
+        {
+            const auto hud = viewport_tool_layout::Make(FrameOverlayRect(app.get()), FrameOverlayScale(app.get()), viewport_corner_settings::Current());
+            const int hudMoveX = static_cast<int>(hud.x - 110.0f * hud.scale);
+            const int hudMoveY = static_cast<int>(hud.y - 65.0f * hud.scale);
+            const int hudCoordX = static_cast<int>(hud.x - 70.0f * hud.scale);
+            const int hudCoordY = static_cast<int>((hud.CoordHitTop() + hud.CoordHitBottom()) * 0.5f);
+            Check(!legacy_mmd_plugin::HandleInput(window, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(hudMoveX, hudMoveY)) && !GetCapture(),
+                "HUD move button press hijacked by first-person camera");
+            Check(!legacy_mmd_plugin::HandleInput(window, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(hudCoordX, hudCoordY)) && !GetCapture(),
+                "HUD coordinate strip press hijacked by first-person camera");
+        }
         Check(legacy_mmd_plugin::HandleInput(window,WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(100,100)), "viewport mouse not captured");
         Check(GetCapture() == window, "capture absent");
         legacy_mmd_plugin::HandleInput(window,WM_MOUSEMOVE,MK_LBUTTON,MAKELPARAM(150,125));

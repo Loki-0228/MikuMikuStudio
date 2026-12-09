@@ -140,12 +140,41 @@ int main() {
         MmsComputeCapsV1 caps{}; caps.h = plugins::Header<MmsComputeCapsV1>();
         CHECK(p.deformers.getCapabilities(p.deformers.context, &caps) == MMS_OK);
         CHECK(caps.cpuThreads >= 1u && caps.maxDeformersPerPlugin >= 32u);
+        CHECK((caps.flags & MMS_DEFORMER_CAP_GPU_DX12) != 0u);
 
-        MmsDeformerDescV1 d1{plugins::Header<MmsDeformerDescV1>(), S("org.example.addx"), MMS_DEFORMER_STAGE_POST_SKIN, 10, 0u, 0u, &p, &DeformAddX};
-        MmsDeformerDescV1 d2{plugins::Header<MmsDeformerDescV1>(), S("org.example.scalex"), MMS_DEFORMER_STAGE_POST_SKIN, 20, 0u, 0u, &p, &DeformScaleX};
+        MmsDeformerDescV1 d1{plugins::Header<MmsDeformerDescV1>(), S("org.example.addx"), MMS_DEFORMER_STAGE_POST_SKIN, 10, 0u, 0u, &p, &DeformAddX, nullptr};
+        MmsDeformerDescV1 d2{plugins::Header<MmsDeformerDescV1>(), S("org.example.scalex"), MMS_DEFORMER_STAGE_POST_SKIN, 20, 0u, 0u, &p, &DeformScaleX, nullptr};
         MmsHandle dh1 = 0, dh2 = 0;
         CHECK(p.deformers.registerDeformer(p.deformers.context, &d2, &dh2) == MMS_OK);
         CHECK(p.deformers.registerDeformer(p.deformers.context, &d1, &dh1) == MMS_OK);
+
+        // GPU DX12 deformer registration (zero-readback path) & argument validation
+        struct GpuDeformState { uint32_t calls = 0; uint32_t lastFlags = 0; } gpuState{};
+        auto gpuCb = [](void* ctx, const MmsDx12DeformerFrameV1* frame) noexcept -> MmsResult {
+            auto& s = *static_cast<GpuDeformState*>(ctx);
+            ++s.calls;
+            s.lastFlags = frame ? frame->flags : 0u;
+            return MMS_OK;
+        };
+        MmsDeformerDescV1 dGpu{plugins::Header<MmsDeformerDescV1>(), S("org.example.gpu"), MMS_DEFORMER_STAGE_POST_SKIN, 15, MMS_DEFORMER_FLAG_GPU_DX12, 0u, &gpuState, nullptr, gpuCb};
+        MmsHandle dhGpu = 0;
+        CHECK(p.deformers.registerDeformer(p.deformers.context, &dGpu, &dhGpu) == MMS_OK);
+        CHECK(manager.HasGpuDx12Deformers(MMS_DEFORMER_STAGE_POST_SKIN));
+        CHECK(!manager.HasGpuDx12Deformers(MMS_DEFORMER_STAGE_PRE_SKIN));
+        MmsDx12DeformerFrameV1 badFrame{}; badFrame.h = plugins::Header<MmsDx12DeformerFrameV1>();
+        CHECK(p.deformers.evaluateStageGpuDx12(p.deformers.context, MMS_DEFORMER_STAGE_POST_SKIN, &badFrame) == MMS_E_ARGUMENT);
+        MmsDx12DeformerFrameV1 fakeFrame{};
+        fakeFrame.h = plugins::Header<MmsDx12DeformerFrameV1>();
+        fakeFrame.device = reinterpret_cast<ID3D12Device*>(uintptr_t(0x1000));
+        fakeFrame.commands = reinterpret_cast<ID3D12GraphicsCommandList*>(uintptr_t(0x2000));
+        fakeFrame.vertexBuffer = reinterpret_cast<ID3D12Resource*>(uintptr_t(0x3000));
+        fakeFrame.vertexCount = 64u;
+        fakeFrame.vertexStride = 48u;
+        fakeFrame.flags = MMS_DX12_DEFORMER_DISCONTINUITY;
+        CHECK(p.deformers.evaluateStageGpuDx12(p.deformers.context, MMS_DEFORMER_STAGE_POST_SKIN, &fakeFrame) == MMS_OK);
+        CHECK(gpuState.calls == 1u && gpuState.lastFlags == MMS_DX12_DEFORMER_DISCONTINUITY);
+        CHECK(p.deformers.unregisterDeformer(p.deformers.context, dhGpu) == MMS_OK);
+        CHECK(!manager.HasGpuDx12Deformers(MMS_DEFORMER_STAGE_POST_SKIN));
 
         // Input x = 1.0 -> order 10 adds 2.0 (= 3.0) -> order 20 scales * 3.0 (= 9.0)
         const float inPos[6] = {1.0f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f};
@@ -163,6 +192,30 @@ int main() {
 
         CHECK(p.deformers.unregisterDeformer(p.deformers.context, dh1) == MMS_OK);
         CHECK(p.deformers.unregisterDeformer(p.deformers.context, dh2) == MMS_OK);
+
+        // 3. Resolve() precedence: explicit plugin.json wins over loose manifest-less DLL
+        {
+            plugins::Discovery disc;
+            plugins::Manifest loose{};
+            loose.id = "auto.native.mmv4mms";
+            loose.entry = L"C:/PLUGINS/MMV4MMS.dll";
+            loose.implicitManifest = true;
+            plugins::Manifest pkg{};
+            pkg.id = "mmv4mms";
+            pkg.entry = L"C:/PLUGINS/mmv4mms/MMV4MMS.dll";
+            pkg.implicitManifest = false;
+            disc.packages = {loose, pkg};
+            const auto order = plugins::Resolve(disc, {});
+            CHECK(order.size() == 1u && order[0] == 1u);
+
+            // Two explicit packages with the same ID still fail duplicate resolution.
+            disc.packages = {pkg, pkg};
+            CHECK(plugins::Resolve(disc, {}).empty());
+
+            // Two loose DLLs with the same ID still fail duplicate resolution.
+            disc.packages = {loose, loose};
+            CHECK(plugins::Resolve(disc, {}).empty());
+        }
 
         CHECK(manager.Stop());
         std::error_code ec;

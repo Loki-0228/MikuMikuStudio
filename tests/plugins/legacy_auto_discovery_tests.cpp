@@ -133,17 +133,17 @@ int wmain(int argc, wchar_t** argv) {
             ConcurrentCacheReadWrite(argv[2]);
             return 0;
         }
-        Check(argc == 2, "expected original camera");
+        Check(argc == 2, "expected legacy plugin dll");
         Installation install;
         const auto plugins = install.root / L"PLUGINS";
-        const auto folder = plugins / L"LEGACY" / L"group" / L"camera";
+        const auto folder = plugins / L"LEGACY" / L"group" / L"plugin";
         fs::create_directories(folder);
-        fs::copy_file(argv[1], folder / L"MMDFirstPersonCamera.dll");
+        fs::copy_file(argv[1], folder / L"LegacyFixture.dll");
         const auto discovered = Discover(plugins);
-        Check(discovered.packages.size() == 1, "camera DLL without a manifest was not discovered");
-        Check(discovered.packages.front().legacyProfile == "first_person_camera_v4", "wrong automatic camera profile");
+        Check(discovered.packages.size() == 1, "legacy DLL without a manifest was not discovered");
+        Check(discovered.packages.front().legacyProfile == "mmd_plugin_auto", "wrong automatic legacy profile");
         Check(!fs::exists(folder / L"plugin.json"), "discovery must not write manifests into user packages");
-        Check(!GetModuleHandleW(L"MMDFirstPersonCamera.dll"), "discovery executed the plugin");
+        Check(!GetModuleHandleW(L"LegacyFixture.dll"), "discovery executed the plugin");
         Check(discovered.inspectedDlls == 1 && discovered.cachedDlls == 0, "cold recognition counters");
         auto warm = Discover(plugins);
         Check(warm.inspectedDlls == 0 && warm.cachedDlls == 1 && warm.packages.size() == 1, "persistent warm cache");
@@ -173,14 +173,14 @@ int wmain(int argc, wchar_t** argv) {
             "new dependency must not re-inspect unchanged camera");
         auto negative = Discover(plugins);
         Check(negative.inspectedDlls == 0 && negative.cachedDlls == 2, "cache negative results too");
-        auto bytes = ReadFile(folder / L"MMDFirstPersonCamera.dll", 32 * 1024 * 1024);
+        auto bytes = ReadFile(folder / L"LegacyFixture.dll", 32 * 1024 * 1024);
         bytes.back() ^= 1; // Change identity without changing the export table.
-        { std::ofstream output(folder / L"MMDFirstPersonCamera.dll", std::ios::binary); output.write(bytes.data(), bytes.size()); }
+        { std::ofstream output(folder / L"LegacyFixture.dll", std::ios::binary); output.write(bytes.data(), bytes.size()); }
         auto changed = Discover(plugins);
         Check(changed.packages.size() == 1 && changed.inspectedDlls == 1 && changed.cachedDlls == 1,
             "changed DLL must invalidate only its own record");
         Check(changed.packages.front().legacyProfile == "mmd_plugin_auto", "changed standard DLL uses generic ABI discovery");
-        fs::copy_file(argv[1], folder / L"MMDFirstPersonCamera.dll", fs::copy_options::overwrite_existing);
+        fs::copy_file(argv[1], folder / L"LegacyFixture.dll", fs::copy_options::overwrite_existing);
         std::ofstream(install.root / L"cache/plugins/legacy-discovery.json") << "broken cache";
         auto repaired = Discover(plugins);
         Check(repaired.packages.size() == 1 && repaired.inspectedDlls == 2, "corrupt cache must rebuild");
@@ -188,7 +188,7 @@ int wmain(int argc, wchar_t** argv) {
         auto renamed = Discover(plugins);
         Check(renamed.packages.size() == 1 && renamed.packages.front().id == id, "stable ID across directory changes");
         fs::create_directory(plugins / L"ordinary");
-        fs::copy_file(argv[1], plugins / L"ordinary/MMDFirstPersonCamera.dll");
+        fs::copy_file(argv[1], plugins / L"ordinary/LegacyFixture.dll");
         const auto bounded = Discover(plugins);
         Check(bounded.packages.size() == 2 && bounded.cachedDlls == 2 && bounded.inspectedDlls == 1 && Resolve(bounded, {}).empty(),
             "ordinary plugin folders are scanned and duplicate IDs are not activated");

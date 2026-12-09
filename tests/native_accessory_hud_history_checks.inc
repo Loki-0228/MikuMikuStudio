@@ -364,6 +364,33 @@ void OrdinaryAccessoryHud(){
     CmdControl400(f.app.get(), f.app->MainWindow(), 401, BN_CLICKED);
     Check(history->UndoCount() == 1 && !history->RedoCount() && AccessoryHudSame(f.accessory, after),
         "ordinary 401 redo reapplies accessory HUD drag");
+
+    // Ordinary ExplicitOnly startup with stale empty SelectedAccessorySlot while
+    // accessories exist: pressing a HUD axis must sync the selected slot and
+    // manipulate the accessory instead of falling through to a no-op centered drag.
+    Check(history->Reset() == MMS_OK, "reset history before ordinary ExplicitOnly HUD drag");
+    Check(history->SetMode(plugins::SharedHistory::RecordingMode::ExplicitOnly) == MMS_OK,
+        "configure ExplicitOnly mode for ordinary accessory HUD drag");
+    AccessoryHudWindow window(f);
+    f.app->SelectedAccessorySlot() = 0; // empty slot while slots 7 and 8 hold accessories
+    f.app->LeftMouseButtonState() = 0;
+    const auto beforeExplicit = f.accessory;
+    const auto owner = f.app->MainWindow();
+    const auto press = window.Hit(18);
+    window.Cursor(press);
+    SendMessageW(owner, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(press.x, press.y));
+    Check(f.app->SelectedAccessorySlot() == 7 && plugins::AccessoryHudGestureActive(*f.app) && GetCapture() == owner,
+        "ordinary accessory HUD press syncs stale empty slot to the first ordered accessory and starts gesture");
+    POINT moved{};
+    Check(GetCursorPos(&moved) && ScreenToClient(owner, &moved), "read centered cursor for ordinary ExplicitOnly drag");
+    moved.y += 9;
+    window.Cursor(moved);
+    Check(PostMessageW(owner, WM_LBUTTONUP, 0, MAKELPARAM(press.x, press.y)), "queue ordinary ExplicitOnly mouse-up");
+    window.DispatchUp();
+    auto expectedExplicit = beforeExplicit;
+    expectedExplicit.rotation[0] = float(double(beforeExplicit.rotation[0]) + 9.0 * 0.019999999552965164);
+    Check(AccessoryHudSame(f.accessory, expectedExplicit) && !plugins::AccessoryHudGestureActive(*f.app) && !history->UndoCount(),
+        "ordinary ExplicitOnly accessory HUD drag rotates the synced accessory cleanly without reverting");
 }
 }
 void NativeAccessoryHudHistoryChecks(){AccessoryHudMathAndHistory();OrdinaryAccessoryHud();AccessoryHudCancellationAndFailure();AccessoryHudIdentityAndAdmission();AccessoryHudQueuedRelease();AccessoryHudReentrantCancellation();AccessoryHudReleaseReentrantReplacement();}

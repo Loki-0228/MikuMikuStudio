@@ -262,7 +262,7 @@ static bool PoseMatches(const MmsEvaluationScenePoseV1& actual,double time,uint6
 }
 static void TablesAndCapabilities(){
     section="1.4 ABI prefix and explicit capability discovery";
-    static_assert(sizeof(Api)==768&&sizeof(MmsEvaluationSceneCapsV1)==72&&sizeof(MmsEvaluationSceneQueryV1)==24);
+    static_assert(sizeof(Api)==800&&sizeof(MmsEvaluationSceneCapsV1)==72&&sizeof(MmsEvaluationSceneQueryV1)==24);
     static_assert(sizeof(MmsEvaluationSceneInfoV1)==40&&sizeof(MmsEvaluationSceneModelV1)==48&&sizeof(MmsEvaluationSceneBoneV1)==32);
     static_assert(sizeof(MmsEvaluationFrameQueryV1)==56&&sizeof(MmsEvaluationFrameInfoV1)==64&&sizeof(MmsEvaluationScenePoseV1)==296);
     static_assert(offsetof(Api,getSceneCapabilities)==160);
@@ -502,7 +502,7 @@ static void MeshPublicContracts(){
     EvaluationStore store(ChannelCapture(),1,SceneCapture(control),MeshSceneCapture(control));
     EvaluationStore::Client client,foreign;client.owner=foreign.owner=&store;
     const auto api=store.Api(client),other=store.Api(foreign);const auto old=store.Api(client);
-    CHECK(api.h.major==1&&api.h.minor==5&&api.h.size==sizeof(api));
+    CHECK(api.h.major==1&&api.h.minor==0&&api.h.size==sizeof(api));
     CHECK(!std::memcmp(reinterpret_cast<const char*>(&api)+sizeof(MmsHeader),reinterpret_cast<const char*>(&old)+sizeof(MmsHeader),sizeof(old)-sizeof(MmsHeader)));
     MmsEvaluationMeshCapsV1 caps{};CHECK(api.getMeshCapabilities(api.context,&caps)==MMS_OK&&HeaderOk(caps));
     CHECK((caps.flags&(MMS_EVALUATION_MESH_TOPOLOGY|MMS_EVALUATION_MESH_CPU_VERTICES))==(MMS_EVALUATION_MESH_TOPOLOGY|MMS_EVALUATION_MESH_CPU_VERTICES));
@@ -578,7 +578,7 @@ static void MaterialPublicContracts(){
     EvaluationStore store(ChannelCapture(),1,SceneCapture(control),MeshSceneCapture(control),MaterialSceneCapture(control));
     EvaluationStore::Client client,foreign;client.owner=foreign.owner=&store;
     const auto api=store.Api(client),other=store.Api(foreign);const auto old=store.Api(client);
-    CHECK(api.h.major==1&&api.h.minor==6&&api.h.size==sizeof(api));
+    CHECK(api.h.major==1&&api.h.minor==0&&api.h.size==sizeof(api));
     CHECK(!std::memcmp(reinterpret_cast<const char*>(&api)+sizeof(MmsHeader),reinterpret_cast<const char*>(&old)+sizeof(MmsHeader),sizeof(old)-sizeof(MmsHeader)));
     MmsEvaluationMaterialCapsV1 caps{};CHECK(api.getMaterialCapabilities(api.context,&caps)==MMS_OK&&HeaderOk(caps));
     CHECK((caps.flags&(MMS_EVALUATION_MATERIAL_CAP_CPU_VALUES|MMS_EVALUATION_MATERIAL_CAP_PMD|MMS_EVALUATION_MATERIAL_CAP_PMX))==
@@ -672,7 +672,7 @@ static void ReferencePublicContracts(){
     EvaluationStore store(ChannelCapture(),1,SceneCapture(control),MeshSceneCapture(control),MaterialSceneCapture(control),ReferenceSceneCapture(control));
     EvaluationStore::Client client,foreign;client.owner=foreign.owner=&store;
     const auto api=store.Api(client),other=store.Api(foreign);const auto old=store.Api(client);
-    CHECK(api.h.major==1&&api.h.minor==7&&api.h.size==sizeof(api));
+    CHECK(api.h.major==1&&api.h.minor==0&&api.h.size==sizeof(api));
     CHECK(!std::memcmp(reinterpret_cast<const char*>(&api)+sizeof(MmsHeader),reinterpret_cast<const char*>(&old)+sizeof(MmsHeader),sizeof(old)-sizeof(MmsHeader)));
     MmsEvaluationReferenceCapsV1 caps{};
     CHECK(api.getReferenceCapabilities(api.context,&caps)==MMS_OK&&HeaderOk(caps)&&caps.flags==MMS_EVALUATION_REFERENCE_CAP_RUNTIME_FIELDS&&!caps.reserved);
@@ -929,7 +929,35 @@ static void FailedMeshCaptureDestroyOutsideMutex(){
     CHECK(state->nested==MMS_E_BUSY&&state->nestedHandle==sentinel&&control->captures==1);
     CHECK(status==MMS_E_CANCELLED&&out==sentinel&&client.handles==0&&client.active==0&&client.bytes==0&&!store.HasLeases(client));
 }
+static void BatchReadAndQueryData(){
+    section="1.0 batch bone pose read and queryData";
+    auto control=std::make_shared<Control>();
+    EvaluationStore store(ChannelCapture(),1,SceneCapture(control));
+    EvaluationStore::Client client;
+    const auto api=Bind(store,client);
+    const auto source=Capture(api);
+    const auto frame=Evaluate(api,source);
+    std::array<MmsEvaluationScenePoseV1,2> poses{};
+    CHECK(api.readBonePoses(api.context,frame,0,0,2,poses.data())==MMS_OK);
+    CHECK(PoseMatches(poses[0],7.5,3,0,0)&&PoseMatches(poses[1],7.5,3,0,1));
+    CHECK(api.readBonePoses(api.context,frame,0,2,0,nullptr)==MMS_OK);
+    CHECK(api.readBonePoses(api.context,frame,0,3,0,nullptr)==MMS_E_NOT_FOUND);
+    CHECK(api.readBonePoses(api.context,frame,0,0,3,poses.data())==MMS_E_NOT_FOUND);
+    CHECK(api.readBonePoses(api.context,frame,0,0,1,nullptr)==MMS_E_ARGUMENT);
+    const MmsString id{"mms.eval.unknown",16};
+    const MmsString emptyId{"",0};
+    CHECK(api.queryData(api.context,frame,0,id,nullptr,0)==MMS_E_UNSUPPORTED);
+    CHECK(api.queryData(api.context,source,0,id,nullptr,0)==MMS_E_UNSUPPORTED);
+    CHECK(api.queryData(api.context,frame,0,emptyId,nullptr,0)==MMS_E_ARGUMENT);
+    MmsHeader hdr{sizeof(MmsHeader),1,0};
+    CHECK(api.queryData(api.context,frame,0,id,&hdr,sizeof(hdr))==MMS_E_UNSUPPORTED);
+    CHECK(api.queryData(api.context,frame,0,id,&hdr,0)==MMS_E_ARGUMENT);
+    MmsHeader badVer{sizeof(MmsHeader),2,0};
+    CHECK(api.queryData(api.context,frame,0,id,&badVer,sizeof(badVer))==MMS_E_VERSION);
+    CHECK(api.release(api.context,frame)==MMS_OK);
+    CHECK(api.release(api.context,source)==MMS_OK);
+}
 #include "mesh_export_job_checks.inc"
-int main(){try{TablesAndCapabilities();EnumerationTimeAndLifetime();AdmissionAndKinds();BadHostPayloads();SharedBudgetsAndFaults();SourceAndFrameInFlight();ParallelWorkspaceBudgets();FailedLegacyCaptureKeepsLeaseDuringDestruction();MeshPublicContracts();MeshReadInFlight();MeshDestroyOutsideMutex();LegacySceneDestroyOutsideMutex();FailedMeshCaptureDestroyOutsideMutex();MaterialPublicContracts();MaterialReadInFlight();ReferencePublicContracts();ReferenceReadInFlight();mesh_export_job_checks::Run();
+int main(){try{TablesAndCapabilities();EnumerationTimeAndLifetime();AdmissionAndKinds();BadHostPayloads();SharedBudgetsAndFaults();SourceAndFrameInFlight();ParallelWorkspaceBudgets();FailedLegacyCaptureKeepsLeaseDuringDestruction();MeshPublicContracts();MeshReadInFlight();MeshDestroyOutsideMutex();LegacySceneDestroyOutsideMutex();FailedMeshCaptureDestroyOutsideMutex();MaterialPublicContracts();MaterialReadInFlight();ReferencePublicContracts();ReferenceReadInFlight();BatchReadAndQueryData();mesh_export_job_checks::Run();
     std::printf("PASS %u mock evaluation scene checks\n",checks);return 0;
 }catch(const std::exception& error){failAfter=-1;std::fprintf(stderr,"FAIL %s unexpected exception: %s\n",section,error.what());return 1;}}

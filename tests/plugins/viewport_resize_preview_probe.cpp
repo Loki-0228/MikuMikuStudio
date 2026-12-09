@@ -17,8 +17,6 @@
 #include "mikumikustudio/viewport_resize_preview.hpp"
 #include "mikumikustudio/viewport_resize_snapshot.hpp"
 #include "../../src/plugins/history_runtime.hpp"
-#include "../../sdk/mms/include/mms/legacy_viewport.h"
-#include <d3d9on12.h>
 #include <d3d12.h>
 #include <dwmapi.h>
 #include <dxgi1_2.h>
@@ -84,63 +82,11 @@ struct PreserveLastError {
 // an extra Present or changing how the host classifies a positive status.
 struct PresentTrace {
     inline static decltype(&legacy_mmd_plugin::PresentEditorViewport) original = nullptr;
-    inline static MmsLegacyEditorViewportPresentFnV1 originalInteractive = nullptr;
-    inline static MmsLegacyViewportCompositionFnV1 originalComposition = nullptr;
     inline static HRESULT last = E_PENDING;
     inline static unsigned long long calls = 0, successes = 0, occluded = 0, dxgiOccluded = 0, otherPositive = 0;
-    inline static DWORD on12UiThread = 0;
-    inline static unsigned long long interactiveTrue = 0, interactiveFalse = 0, attachments = 0;
-    inline static int lastInteractive = -1, lastVisibleChildren = -1;
-    inline static HRESULT lastAttachment = E_PENDING;
-    void* targets[3]{};
+    void* targets[1]{};
     unsigned targetCount = 0;
 
-    static void ObserveChildren(HWND window) noexcept {
-        if (!on12UiThread || !window) return;
-        PreserveLastError preserve;
-        const bool on12 = VisibleChild(window, viewport_presentation_windows::kOn12Scene) != nullptr;
-        const bool native = VisibleChild(window, viewport_presentation_windows::kNativeScene) != nullptr;
-        const int mask = int(on12) | (int(native) << 1);
-        if (mask != lastVisibleChildren)
-            std::printf("On12 visible children on12=%d native=%d\n", int(on12), int(native));
-        lastVisibleChildren = mask;
-    }
-    static BOOL __cdecl ObserveInteractive(IDirect3DDevice9* device, HWND window,
-            const RECT* source, const RECT* destination) noexcept {
-        const BOOL recognized = originalInteractive(device, window, source, destination);
-        if (GetCurrentThreadId() == on12UiThread) {
-            const int interactive = recognized != FALSE;
-            if (interactive) ++interactiveTrue; else ++interactiveFalse;
-            if (lastInteractive != interactive) {
-                PreserveLastError preserve;
-                std::printf("On12 editor scope interactive=%d true=%llu false=%llu\n",
-                    interactive, interactiveTrue, interactiveFalse);
-                lastInteractive = interactive;
-            }
-        }
-        return recognized;
-    }
-    static HRESULT __cdecl ObserveComposition(const void* owner, HWND window,
-            const RECT* destination, IUnknown* content) noexcept {
-        const auto attached = originalComposition(owner, window, destination, content);
-        if (content && GetCurrentThreadId() == on12UiThread) {
-            ++attachments;
-            if (attachments == 1 || attached != lastAttachment) {
-                PreserveLastError preserve;
-                if (attachments == 1) {
-                    Microsoft::WRL::ComPtr<IDXGISwapChain1> chain;
-                    DXGI_SWAP_CHAIN_DESC1 desc{};
-                    const auto query = content->QueryInterface(IID_PPV_ARGS(&chain));
-                    const auto description = SUCCEEDED(query) && chain ? chain->GetDesc1(&desc) : E_NOINTERFACE;
-                    std::printf("On12 composition chain queryHr=%08lX descHr=%08lX swapEffect=%u format=%u size=%ux%u\n",
-                        DWORD(query), DWORD(description), unsigned(desc.SwapEffect), unsigned(desc.Format), desc.Width, desc.Height);
-                }
-                std::printf("On12 composition attachedHr=%08lX calls=%llu\n", DWORD(attached), attachments);
-                lastAttachment = attached;
-            }
-        }
-        return attached;
-    }
     static HRESULT Observe(IDirect3DDevice9* device, const RECT& viewport, HWND window, MMDApp* app) noexcept {
         const auto hr = original(device, viewport, window, app);
         ++calls;
@@ -151,7 +97,6 @@ struct PresentTrace {
         if (hr != last) {
             PreserveLastError preserve;
             std::printf("DX9 editor Present hr=%08lX call=%llu\n", static_cast<DWORD>(hr), calls);
-            ObserveChildren(window);
         }
         last = hr;
         return hr;
@@ -162,17 +107,9 @@ struct PresentTrace {
         targets[targetCount++] = entry;
         Check(MH_EnableHook(entry) == MH_OK, "enable presentation observer");
     }
-    void Install(bool on12) {
+    void Install() {
         const auto initialized = MH_Initialize();
         Check(initialized == MH_OK || initialized == MH_ERROR_ALREADY_INITIALIZED, "initialize DX9 result observer");
-        if (on12) {
-            on12UiThread = GetCurrentThreadId();
-            const auto executable = GetModuleHandleW(nullptr);
-            Add(reinterpret_cast<void*>(GetProcAddress(executable, MMS_LEGACY_EDITOR_VIEWPORT_PRESENT_V1_EXPORT)),
-                &ObserveInteractive, &originalInteractive);
-            Add(reinterpret_cast<void*>(GetProcAddress(executable, MMS_LEGACY_VIEWPORT_COMPOSITION_V1_EXPORT)),
-                &ObserveComposition, &originalComposition);
-        }
         Add(reinterpret_cast<void*>(&legacy_mmd_plugin::PresentEditorViewport), &Observe, &original);
     }
     ~PresentTrace() {
@@ -181,46 +118,11 @@ struct PresentTrace {
             MH_DisableHook(entry);
             MH_RemoveHook(entry);
         }
-        if (on12UiThread) std::printf("On12 route totals interactiveTrue=%llu interactiveFalse=%llu attachments=%llu\n",
-            interactiveTrue, interactiveFalse, attachments);
     }
 };
 void WriteTransfers(std::ofstream& samples, MMDApp& app) {
     const auto counters = viewport_resize_snapshot::Counters(&app);
     samples << '\t' << counters.gpuCopies << '\t' << counters.resolves << '\t' << counters.cpuReadbacks << std::endl;
-}
-void CheckOn12Device(MMDApp& app) {
-    const auto status = plugins::MmeRenderStatus();
-    std::printf("MME startup requested=%u actual=%u reason=%u\n", status.requestedBackend, status.actualBackend, status.reason);
-    Check(status.startupRequestEnabled && status.mmeLoaded && status.bridgeSupported &&
-        status.requestedBackend == MMS_MME_BACKEND_D3D9ON12 && status.actualBackend == MMS_MME_BACKEND_D3D9ON12 &&
-        status.reason == MMS_MME_ON12_ACTIVE, "the original MME and dx12mmepatch must confirm the shared On12 device");
-    Microsoft::WRL::ComPtr<IDirect3DDevice9On12> interop;
-    Microsoft::WRL::ComPtr<ID3D12Device> gpu;
-    Check(app.Renderer() && app.Renderer()->device && SUCCEEDED(app.Renderer()->device->QueryInterface(IID_PPV_ARGS(&interop))) &&
-        interop && SUCCEEDED(interop->GetD3D12Device(IID_PPV_ARGS(&gpu))) && gpu, "query D3D12 device from the active editor device");
-    const auto luid = gpu->GetAdapterLuid();
-    std::printf("Verified On12 adapter: %08x:%08x\n", unsigned(luid.HighPart), unsigned(luid.LowPart));
-    const auto* slots = *reinterpret_cast<const void* const* const*>(app.Renderer()->device);
-    HMODULE module{};
-    std::vector<wchar_t> path(32768);
-    DWORD length = 0;
-    if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-            reinterpret_cast<LPCWSTR>(slots[17]), &module))
-        length = GetModuleFileNameW(module, path.data(), DWORD(path.size()));
-    std::printf("On12 device Present vtable[17]=%p module=%ls\n", slots[17],
-        length && length < path.size() ? path.data() : L"<unavailable>");
-}
-
-void CheckOn12Retained(MMDApp& app, const std::string& step) {
-    const HWND window = app.MainWindow();
-    Check(viewport_resize_preview::Frozen(&app) && !VisibleChild(window, viewport_presentation_windows::kNativeScene),
-        "On12 drag must retain its own presented layer");
-    const HWND child = VisibleChild(window, viewport_presentation_windows::kOn12Scene);
-    // The classic COPY swap chain excludes On12. With both scene child classes
-    // absent, Freeze can only succeed by retaining the published DComp visual.
-    if (child) Check(GetPropW(child, L"MMS.ViewportResizeLayer") != nullptr, "On12 child belongs to the active resize");
-    std::printf("On12 retained %s %s\n", step.c_str(), child ? "child" : "dcomp");
 }
 
 auto EditState(MMDApp& app) {
@@ -251,7 +153,6 @@ void WaitFrame(MMDApp& app, std::uint64_t previous, std::uint64_t previousScene,
         const HWND window = app.MainWindow();
         RECT region{};
         const bool renderable = FrameViewportRenderable(&app, &region);
-        PresentTrace::ObserveChildren(window);
         std::printf("WaitFrame %s ms=%llu scene=%llu->%llu presented=%llu->%llu ready=%d messageSeen=%d layoutReady=%d "
             "visible=%d iconic=%d enabled=%d renderable=%d viewport=%ld,%ld,%ld,%ld timeline=%d fpsFrames=%u "
             "driver=%llu successfulStatusPresents=%llu editorPresentCalls=%llu ok=%llu occluded=%llu dxgiOccluded=%llu otherPositive=%llu lastHr=%08lX\n",
@@ -403,7 +304,6 @@ enum class Grip { Sidebar, Bottom, Window };
 enum class Ending { Commit, Escape, CaptureLoss, CancelMode };
 void Gesture(MMDApp& app, std::ofstream& samples, const char* id, Grip grip, Ending ending) {
     const HWND window = app.MainWindow();
-    const bool on12 = plugins::MmeRenderStatus().actualBackend == MMS_MME_BACKEND_D3D9ON12;
     const std::string prefix = id;
     LiveBackground(app, false);
     Capture(app, prefix + "-baseline", samples, Background::White);
@@ -447,7 +347,6 @@ void Gesture(MMDApp& app, std::ofstream& samples, const char* id, Grip grip, End
         Check(InvalidateRect(window, &area, TRUE), "expose dragged viewport");
         UpdateWindow(window);
         const std::string step = prefix + "-step" + std::to_string(index);
-        if (on12) CheckOn12Retained(app, step);
         Capture(app, step + "-paint", samples);
         // Service the usual coordinator wakeups while input is still held.
         const auto until = GetTickCount64() + 40;
@@ -492,7 +391,7 @@ void Gesture(MMDApp& app, std::ofstream& samples, const char* id, Grip grip, End
 int wmain(int argc, wchar_t** argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     if ((argc != 4 && argc != 6) ||
-        (std::wcscmp(argv[2], L"dx9") && std::wcscmp(argv[2], L"dx12") && std::wcscmp(argv[2], L"on12"))) return 2;
+        (std::wcscmp(argv[2], L"dx9") && std::wcscmp(argv[2], L"dx12"))) return 2;
     const bool background = argc == 6 && std::wcscmp(argv[5], L"background-noactivate") == 0;
     if (argc == 6 && (std::wcscmp(argv[4], L"--ui-mode") || (!background && std::wcscmp(argv[5], L"private")))) return 2;
     BackgroundGuard guard;
@@ -506,7 +405,6 @@ int wmain(int argc, wchar_t** argv) {
         std::printf("Verified non-input desktop: %ls\n", argv[3]);
     }
     const bool dx12 = std::wcscmp(argv[2], L"dx12") == 0;
-    const bool on12 = std::wcscmp(argv[2], L"on12") == 0;
     const auto pmx = std::filesystem::absolute(argv[1]);
     auto app = std::make_unique<MMDApp>();
     PresentTrace presentTrace;
@@ -517,11 +415,9 @@ int wmain(int argc, wchar_t** argv) {
         g_Block = app.get();
         std::memset(&app->state, 0, sizeof(app->state));
         app->InitDefaults();
-        if (on12) plugins::SelectMmeRenderBackend(true);
         initialized = InitMainWindowAndD3D(app.get(), GetModuleHandleW(nullptr), SW_HIDE);
         Check(initialized, "initialize real editor and D3D device");
-        if (!dx12) presentTrace.Install(on12);
-        if (on12) CheckOn12Device(*app);
+        if (!dx12) presentTrace.Install();
         const HWND window = app->MainWindow();
         UINT showFlags = SWP_SHOWWINDOW | SWP_NOACTIVATE;
         if (background) {

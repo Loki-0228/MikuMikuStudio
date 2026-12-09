@@ -10,6 +10,10 @@ if(EXISTS "${run}")
 endif()
 file(MAKE_DIRECTORY "${run}/installation" "${run}/cwd" "${run}/temporary")
 file(COPY_FILE "${PROBE}" "${run}/installation/mesh-cache-probe.exe")
+get_filename_component(probe_dir "${PROBE}" DIRECTORY)
+if(EXISTS "${probe_dir}/MmsAlembicIO.dll")
+    file(COPY_FILE "${probe_dir}/MmsAlembicIO.dll" "${run}/installation/MmsAlembicIO.dll")
+endif()
 execute_process(
     COMMAND "${CMAKE_COMMAND}" -E env "TEMP=${run}/temporary" "TMP=${run}/temporary"
         "${run}/installation/mesh-cache-probe.exe" "${run}/fixtures"

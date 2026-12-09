@@ -353,6 +353,20 @@ int main(int argc, char** argv) {
                 std::printf("trace-continuity page=%d mode=%d %s\n", camPage, int(nextMode), same ? "PASS" : "FAIL");
                 failures += !same;
             }
+
+            // Camera page: Viewpoint (panOrbitEnabled) aligns with SelectedBone pivot;
+            // Model page: Viewpoint keeps its own panOrbitFocus pivot.
+            app->CameraReferenceMode() = CameraAttachmentReference::None;
+            app->panOrbitFocus[0] = 3.f; app->panOrbitFocus[1] = 4.f; app->panOrbitFocus[2] = 5.f;
+            app->panOrbitEnabled = true;
+            float fEye[3]{};
+            ResolveFrameFocus(app.get(), 0, fEye);
+            const bool eyeOk = camPage
+                ? (closeEnough(fEye[0], fBone[0]) && closeEnough(fEye[1], fBone[1]) && closeEnough(fEye[2], fBone[2]))
+                : (closeEnough(fEye[0], 3.f) && closeEnough(fEye[1], 4.f) && closeEnough(fEye[2], 5.f));
+            std::printf("trace-eye-pivot page=%d %s\n", camPage, eyeOk ? "PASS" : "FAIL");
+            failures += !eyeOk;
+            app->panOrbitEnabled = false;
         }
     }
 

@@ -144,7 +144,7 @@ inline void SidebarPresentation(MMDApp& app, DeviceProbe& probe) {
     Require(GetClientRect(parent, &client), "read the timeline host client");
     const int initialSide = app.SidebarWidth();
     using namespace mikumikustudio::viewport_presentation_windows;
-    constexpr std::array names{kNativeScene, kNativeBackground, kOn12Scene};
+    constexpr std::array names{kNativeScene, kNativeBackground};
     std::array<HWND, names.size()> windows{};
     WNDCLASSW type{};
     type.lpfnWndProc = DefWindowProcW;
