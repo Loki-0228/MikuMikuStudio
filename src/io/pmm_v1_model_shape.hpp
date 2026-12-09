@@ -1,7 +1,6 @@
 #pragma once
 
 #include "mikumikustudio/bone_layout.hpp"
-#include "mikumikustudio/legacy_mmd_plugin.hpp"
 #include "mikumikustudio/path_workspace.hpp"
 #include <Windows.h>
 #include <cstdint>
@@ -118,10 +117,8 @@ inline void PmxShape(ModelBytes& wire, ModelShape& shape) {
 
 inline bool ReadShape(const std::wstring& path, ModelShape& output, bool& badSignature) {
     badSignature = false;
-    std::wstring modelTemplate;
-    const auto effect = legacy_mmd_plugin::ResolveEffekseerModel(path.c_str(), modelTemplate);
-    if (effect < 0 || path.empty() || path.size() >= kPathFieldCapacity) return false;
-    const auto raw = CreateFileW(effect ? modelTemplate.c_str() : path.c_str(), GENERIC_READ,
+    if (path.empty() || path.size() >= kPathFieldCapacity) return false;
+    const auto raw = CreateFileW(path.c_str(), GENERIC_READ,
         FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (raw == INVALID_HANDLE_VALUE) return false;
     ModelShape shape;

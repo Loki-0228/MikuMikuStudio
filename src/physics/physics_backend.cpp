@@ -341,13 +341,20 @@ struct Session {
     bool ValidateOutput() const {
         for (std::size_t i = 0; i < output.size(); ++i) {
             const auto& state = output[i];
-            if (state.id != input[i].id || std::abs(state.world[3]) > 1e-4f ||
+            if (state.id != input[i].id) return false;
+            for (const auto value:state.linearVelocity) if (!std::isfinite(value)) return false;
+            for (const auto value:state.angularVelocity) if (!std::isfinite(value)) return false;
+            if (bodies[i].motion != MMS_PHYSICS_MOTION_DYNAMIC) {
+                // Fast path: solver echoed host input pose unchanged (already finite & orthonormal).
+                if (std::memcmp(input[i].world, state.world, sizeof(state.world)) == 0) {
+                    continue;
+                }
+                if (!KeepsHostPose(input[i], state)) return false;
+            }
+            if (std::abs(state.world[3]) > 1e-4f ||
                 std::abs(state.world[7]) > 1e-4f || std::abs(state.world[11]) > 1e-4f ||
                 std::abs(state.world[15] - 1.f) > 1e-4f) return false;
             for (const auto value:state.world) if (!std::isfinite(value)) return false;
-            for (const auto value:state.linearVelocity) if (!std::isfinite(value)) return false;
-            for (const auto value:state.angularVelocity) if (!std::isfinite(value)) return false;
-            if (bodies[i].motion != MMS_PHYSICS_MOTION_DYNAMIC && !KeepsHostPose(input[i], state)) return false;
             const btVector3 x(state.world[0], state.world[1], state.world[2]);
             const btVector3 y(state.world[4], state.world[5], state.world[6]);
             const btVector3 z(state.world[8], state.world[9], state.world[10]);
@@ -382,11 +389,24 @@ struct Session {
             }
             settingsApplied = provider;
         }
+        static auto queryData = [](void*, MmsString dataId, void* outStruct, uint32_t outSize) -> MmsResult {
+            if (!dataId.data || !dataId.bytes) return MMS_E_ARGUMENT;
+            if ((outStruct == nullptr) != (outSize == 0)) return MMS_E_ARGUMENT;
+            if (outStruct) {
+                if (outSize < sizeof(MmsHeader)) return MMS_E_ARGUMENT;
+                MmsHeader header{};
+                std::memcpy(&header, outStruct, sizeof(header));
+                if (header.size != outSize) return MMS_E_ARGUMENT;
+                if (header.major != 1 || header.minor != 0) return MMS_E_VERSION;
+            }
+            return MMS_E_UNSUPPORTED;
+        };
         const MmsPhysicsSceneV1 scene{{sizeof(MmsPhysicsSceneV1), 1, 0},
             static_cast<uint32_t>(bodies.size()), static_cast<uint32_t>(joints.size()),
             bodies.data(), input.data(), joints.data(),
             meshHulls ? static_cast<std::uint32_t>(hullEntries.size()) : 0u,
-            (meshHulls && !hullEntries.empty()) ? hullEntries.data() : nullptr};
+            (meshHulls && !hullEntries.empty()) ? hullEntries.data() : nullptr,
+            nullptr, queryData};
         external = physics_solver::Create(provider, scene, required, allowInactive);
         return bool(external);
     }
@@ -466,9 +486,22 @@ struct Session {
         // Clear only opaque IDs instead of zero-filling the entire output buffer
         // (ValidateOutput rejects any entry whose ID was not written by the solver).
         for (auto& entry : output) entry.id = 0;
+        static auto stepQueryData = [](void*, MmsString dataId, void* outStruct, uint32_t outSize) -> MmsResult {
+            if (!dataId.data || !dataId.bytes) return MMS_E_ARGUMENT;
+            if ((outStruct == nullptr) != (outSize == 0)) return MMS_E_ARGUMENT;
+            if (outStruct) {
+                if (outSize < sizeof(MmsHeader)) return MMS_E_ARGUMENT;
+                MmsHeader header{};
+                std::memcpy(&header, outStruct, sizeof(header));
+                if (header.size != outSize) return MMS_E_ARGUMENT;
+                if (header.major != 1 || header.minor != 0) return MMS_E_VERSION;
+            }
+            return MMS_E_UNSUPPORTED;
+        };
         const MmsPhysicsStepV1 request{{sizeof(MmsPhysicsStepV1), 1, 0}, stateCount,
             solverIterations, seconds, erp, cfm, 0, input.data(), output.data(),
-            timing.timelineSpeed, timing.stepRateHz, timing.referenceRateHz, timing.frameBudgetSeconds};
+            timing.timelineSpeed, timing.stepRateHz, timing.referenceRateHz, timing.frameBudgetSeconds,
+            0u, 0u, nullptr, nullptr, nullptr, stepQueryData};
         const bool stepped = external->Step(request);
         if (stepped && ValidateOutput()) return true;
         external.reset();
@@ -596,16 +629,41 @@ void ApplyPinnedNodeReactions(const btSoftBody& body) {
 }
 
 bool StepDeformable(const btAlignedObjectArray<btSoftBody*>& bodies, float dt,
-                    const physics_solver::World* world) {
+                    const physics_solver::World* world, uint64_t topologyGeneration) {
     struct RigidTarget { btRigidBody* body; btVector3 relative; };
-    std::vector<btSoftBody::Node*> sources;
-    std::vector<MmsPhysicsSoftNodeV1> nodes;
-    std::vector<MmsPhysicsSoftLinkV1> links;
-    std::vector<MmsPhysicsSoftFaceV1> faces;
-    std::vector<MmsPhysicsSoftAnchorV1> anchors;
-    std::vector<MmsPhysicsSoftContactV1> contacts;
-    std::vector<RigidTarget> anchorTargets, contactTargets;
-    std::unordered_map<const btSoftBody::Node*, uint32_t> indices;
+    struct DeformableScratch {
+        std::vector<btSoftBody::Node*> sources;
+        std::vector<MmsPhysicsSoftNodeV1> nodes;
+        std::vector<MmsPhysicsSoftLinkV1> links;
+        std::vector<MmsPhysicsSoftFaceV1> faces;
+        std::vector<MmsPhysicsSoftAnchorV1> anchors;
+        std::vector<MmsPhysicsSoftContactV1> contacts;
+        std::vector<RigidTarget> anchorTargets, contactTargets;
+        std::unordered_map<const btSoftBody::Node*, uint32_t> indices;
+        std::unordered_map<uint64_t, float> restLengths;
+        std::vector<MmsPhysicsSoftPositionV1> output;
+        std::vector<MmsPhysicsSoftReactionV1> anchorReactions, contactReactions;
+    };
+    static thread_local DeformableScratch scratch;
+    auto& sources = scratch.sources;
+    auto& nodes = scratch.nodes;
+    auto& links = scratch.links;
+    auto& faces = scratch.faces;
+    auto& anchors = scratch.anchors;
+    auto& contacts = scratch.contacts;
+    auto& anchorTargets = scratch.anchorTargets;
+    auto& contactTargets = scratch.contactTargets;
+    auto& indices = scratch.indices;
+    auto& restLengths = scratch.restLengths;
+    sources.clear();
+    nodes.clear();
+    links.clear();
+    faces.clear();
+    anchors.clear();
+    contacts.clear();
+    anchorTargets.clear();
+    contactTargets.clear();
+    indices.clear();
     uint32_t iterations = 10;
     for (int i = 0; i < bodies.size(); ++i) {
         auto& body = *bodies[i];
@@ -625,7 +683,7 @@ bool StepDeformable(const btAlignedObjectArray<btSoftBody*>& bodies, float dt,
     };
     for (int i = 0; i < bodies.size(); ++i) {
         const auto& body = *bodies[i];
-        std::unordered_map<uint64_t, float> restLengths;
+        restLengths.clear();
         for (int j = 0; j < body.m_links.size(); ++j) {
             const auto& link = body.m_links[j];
             const auto a = indices.at(link.m_n[0]);
@@ -690,14 +748,31 @@ bool StepDeformable(const btAlignedObjectArray<btSoftBody*>& bodies, float dt,
         }
     }
     if (nodes.empty()) return true;
-    std::vector<MmsPhysicsSoftPositionV1> output(nodes.size());
-    std::vector<MmsPhysicsSoftReactionV1> anchorReactions(anchors.size()), contactReactions(contacts.size());
+    auto& output = scratch.output;
+    auto& anchorReactions = scratch.anchorReactions;
+    auto& contactReactions = scratch.contactReactions;
+    output.resize(nodes.size());
+    anchorReactions.assign(anchors.size(), MmsPhysicsSoftReactionV1{});
+    contactReactions.assign(contacts.size(), MmsPhysicsSoftReactionV1{});
     for (auto& node : output)
         std::fill_n(node.position, 3, std::numeric_limits<float>::quiet_NaN());
+    static auto softQueryData = [](void*, MmsString dataId, void* outStruct, uint32_t outSize) -> MmsResult {
+        if (!dataId.data || !dataId.bytes) return MMS_E_ARGUMENT;
+        if ((outStruct == nullptr) != (outSize == 0)) return MMS_E_ARGUMENT;
+        if (outStruct) {
+            if (outSize < sizeof(MmsHeader)) return MMS_E_ARGUMENT;
+            MmsHeader header{};
+            std::memcpy(&header, outStruct, sizeof(header));
+            if (header.size != outSize) return MMS_E_ARGUMENT;
+            if (header.major != 1 || header.minor != 0) return MMS_E_VERSION;
+        }
+        return MMS_E_UNSUPPORTED;
+    };
     const MmsPhysicsSoftStepV1 step{{sizeof(MmsPhysicsSoftStepV1),1,0}, uint32_t(nodes.size()),
         uint32_t(links.size()), uint32_t(faces.size()), uint32_t(anchors.size()), uint32_t(contacts.size()),
         iterations, dt, nodes.data(), links.data(), faces.data(), anchors.data(), contacts.data(), output.data(),
-        anchorReactions.data(), contactReactions.data()};
+        anchorReactions.data(), contactReactions.data(),
+        topologyGeneration, nullptr, softQueryData};
     if (!(world ? world->StepSoft(step) : physics_solver::StepStatelessSoft(step))) return false;
     for (std::size_t i = 0; i < output.size(); ++i)
         for (int axis = 0; axis < 3; ++axis)
@@ -811,7 +886,7 @@ void DynamicsWorld::internalSingleStepSimulation(btScalar dt) {
     AddSoftGroundContacts(soft);
     if (!externalSoft) AddMixedSoftContacts(*this);
     for (int i = 0; i < soft.size(); ++i) RepairVertexContacts(*soft[i]);
-    if (externalSoft && StepDeformable(soft, dt, softWorld.get())) {
+    if (externalSoft && StepDeformable(soft, dt, softWorld.get(), TopologyGeneration())) {
         updateSoftBodies();
         return;
     }

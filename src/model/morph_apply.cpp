@@ -215,6 +215,16 @@ void ModelApplyMorphs(unsigned char* m) {
     mdl::BoneMorphOffsetRecord* work = mdl::BoneMorphOffsets(m);
     const int workCount = mdl::BoneMorphOffsetCount(m);
 
+    bool anyBoneMorph = false;
+    bool anyMaterialMorph = false;
+    for (int i = 0; i < morphCount; ++i) {
+        const mdl::MorphRecord& morph = morphs[i];
+        if (weights.Get(i, morph.value) == 0.0f) continue;
+        if (morph.type == 2) anyBoneMorph = true;
+        else if (morph.type == 8) anyMaterialMorph = true;
+        else if (morph.type == 0) { anyBoneMorph = true; anyMaterialMorph = true; }
+    }
+
     // ---- 1. bone morph offsets into the work records ----------------------
     for (int i = 0; i < workCount; ++i) {
         mdl::BoneMorphOffsetRecord& record = work[i];
@@ -224,6 +234,7 @@ void ModelApplyMorphs(unsigned char* m) {
             record.rotation[2] = 0.0f;
         record.rotation[3] = 1.0f;
     }
+    if (anyBoneMorph) {
     for (int i = 0; i < morphCount; ++i) {
         const mdl::MorphRecord& morph = morphs[i];
         const float w = weights.Get(i, morph.value);
@@ -249,6 +260,7 @@ void ModelApplyMorphs(unsigned char* m) {
             }
         }
     }
+    }
 
     // ---- 2. material morph pools ------------------------------------------
     const int matCount = static_cast<int>(model.materialCount);
@@ -268,6 +280,7 @@ void ModelApplyMorphs(unsigned char* m) {
         for (float& value : slot.sphereTint) value = 1.0f;
         for (float& value : slot.toonTint) value = 1.0f;
     }
+    if (anyMaterialMorph) {
     for (int i = 0; i < morphCount; ++i) {
         const mdl::MorphRecord& morph = morphs[i];
         const float w = weights.Get(i, morph.value);
@@ -287,10 +300,28 @@ void ModelApplyMorphs(unsigned char* m) {
             }
         }
     }
+    }
 
     // ---- 3. compose into the material records ------------------------------
     auto* mats = static_cast<mdl::ModelMaterialRecord*>(model.materials);
     auto* baseP = mdl::MaterialMorphBase(m);
+    if (!anyMaterialMorph) {
+        for (int i = 0; i < matCount; ++i) {
+            mdl::ModelMaterialRecord& mat = mats[i];
+            const mdl::MaterialMorphChannels& base = baseP[i].channels;
+            for (int c = 0; c < 3; ++c) {
+                mat.diffuseMirror[c] = base.diffuse[c];
+                mat.specular[c] = base.specular[c];
+                mat.ambient[c] = base.ambient[c];
+                mat.edgeColor[c] = base.edgeColor[c];
+            }
+            mat.diffuse[3] = base.diffuse[3];
+            mat.specularPower = base.specularPower;
+            mat.edgeColor[3] = base.edgeColor[3];
+            mat.edgeSize = base.edgeSize;
+        }
+        return;
+    }
     for (int i = 0; i < matCount; ++i) {
         mdl::ModelMaterialRecord& mat = mats[i];
         const mdl::MaterialMorphChannels& add = addP[i].channels;

@@ -6,6 +6,10 @@
 #include "mikumikustudio/ui_translation.hpp"
 #include "mikumikustudio/native_mesh.hpp"
 #include "mikumikustudio/draw_order.hpp"
+#include "mikumikustudio/model_load_ui.hpp"
+#include <optional>
+#include <string_view>
+#include <unordered_map>
 // ===========================================================================
 // VA 0x00450000 - LoadSceneV2  (was Sub450000; original: sub_450000,
 //                            0x9796 bytes - the v2 (.pmm "0002") loader body)
@@ -1445,6 +1449,24 @@ static bool LoadSceneV2_ModelBlock(PmmV2LoadContext& ctx, pmm_io::Input& input,
                                 sizeof(NameMapping) * workspace.displayCount);
                     NameMapping* const boneMappings =
                         workspace.boneNameMap;
+                    std::unordered_map<std::string_view, std::int32_t> boneNameIndex;
+                    const auto findBoneByName = [&](const NameMapping& mapping) -> std::int32_t {
+                        if (boneNameIndex.empty() && loadedModel->boneCount > 0) {
+                            boneNameIndex.reserve(loadedModel->boneCount);
+                            auto* bones = mdl::Bones(model);
+                            for (std::int32_t j = 0; j < static_cast<std::int32_t>(loadedModel->boneCount); ++j) {
+                                const std::size_t n = strnlen(bones[j].name, sizeof(bones[j].name));
+                                boneNameIndex.emplace(std::string_view(bones[j].name, n), j);
+                            }
+                        }
+                        const auto it = boneNameIndex.find(std::string_view(mapping.name));
+                        if (it != boneNameIndex.end() && NameMappingMatches(mapping, mdl::Bones(model)[it->second]))
+                            return it->second;
+                        for (std::int32_t j = 0; j < static_cast<std::int32_t>(loadedModel->boneCount); ++j)
+                            if (NameMappingMatches(mapping, mdl::Bones(model)[j]))
+                                return j;
+                        return -1;
+                    };
                     for (std::int32_t i = 0; i < workspace.displayCount; ++i) {
                         unsigned char len = 0;
                         Rd(fd, &len, 1);
@@ -1459,26 +1481,10 @@ static bool LoadSceneV2_ModelBlock(PmmV2LoadContext& ctx, pmm_io::Input& input,
                             if (!NameMappingMatches(mapping, mdl::Bones(model)[i]) &&
                                 !text_encoding::MatchesOldPmxName(mapping.name, mdl::Bones(model)[i].jpText, sizeof mdl::Bones(model)[i].name)) {
                                 workspace.displaysMatch = 0;
-                                mapping.mappedIndex = -1;
-                                for (std::int32_t j = 0;
-                                     j < static_cast<std::int32_t>(
-                                             loadedModel->boneCount); ++j)
-                                    if (NameMappingMatches(
-                                            mapping, mdl::Bones(model)[j])) {
-                                        mapping.mappedIndex = j;
-                                        break;
-                                    }
+                                mapping.mappedIndex = findBoneByName(mapping);
                             }
                         } else {
-                            mapping.mappedIndex = -1;
-                            for (std::int32_t j = 0;
-                                 j < static_cast<std::int32_t>(
-                                         loadedModel->boneCount); ++j)
-                                if (NameMappingMatches(
-                                        mapping, mdl::Bones(model)[j])) {
-                                    mapping.mappedIndex = j;
-                                    break;
-                                }
+                            mapping.mappedIndex = findBoneByName(mapping);
                         }
                     }
                     // morph count + translation array (0x4514C5..0x451789)
@@ -1508,6 +1514,24 @@ static bool LoadSceneV2_ModelBlock(PmmV2LoadContext& ctx, pmm_io::Input& input,
                                 sizeof(NameMapping) * workspace.morphCount);
                     NameMapping* const morphMappings =
                         workspace.morphNameMap;
+                    std::unordered_map<std::string_view, std::int32_t> morphNameIndex;
+                    const auto findMorphByName = [&](const NameMapping& mapping) -> std::int32_t {
+                        if (morphNameIndex.empty() && loadedModel->morphCount > 0) {
+                            morphNameIndex.reserve(loadedModel->morphCount);
+                            auto* morphs = mdl::Morphs(model);
+                            for (std::int32_t j = 0; j < static_cast<std::int32_t>(loadedModel->morphCount); ++j) {
+                                const std::size_t n = strnlen(morphs[j].name, sizeof(morphs[j].name));
+                                morphNameIndex.emplace(std::string_view(morphs[j].name, n), j);
+                            }
+                        }
+                        const auto it = morphNameIndex.find(std::string_view(mapping.name));
+                        if (it != morphNameIndex.end() && NameMappingMatches(mapping, mdl::Morphs(model)[it->second]))
+                            return it->second;
+                        for (std::int32_t j = 0; j < static_cast<std::int32_t>(loadedModel->morphCount); ++j)
+                            if (NameMappingMatches(mapping, mdl::Morphs(model)[j]))
+                                return j;
+                        return -1;
+                    };
                     for (std::int32_t i = 0; i < workspace.morphCount; ++i) {
                         unsigned char len = 0;
                         Rd(fd, &len, 1);
@@ -1521,26 +1545,10 @@ static bool LoadSceneV2_ModelBlock(PmmV2LoadContext& ctx, pmm_io::Input& input,
                             if (!NameMappingMatches(mapping, mdl::Morphs(model)[i]) &&
                                 !text_encoding::MatchesOldPmxName(mapping.name, mdl::Morphs(model)[i].jpText, sizeof mdl::Morphs(model)[i].name)) {
                                 workspace.morphsMatch = 0;
-                                mapping.mappedIndex = -1;
-                                for (std::int32_t j = 0;
-                                     j < static_cast<std::int32_t>(
-                                             loadedModel->morphCount); ++j)
-                                    if (NameMappingMatches(
-                                            mapping, mdl::Morphs(model)[j])) {
-                                        mapping.mappedIndex = j;
-                                        break;
-                                    }
+                                mapping.mappedIndex = findMorphByName(mapping);
                             }
                         } else {
-                            mapping.mappedIndex = -1;
-                            for (std::int32_t j = 0;
-                                 j < static_cast<std::int32_t>(
-                                         loadedModel->morphCount); ++j)
-                                if (NameMappingMatches(
-                                        mapping, mdl::Morphs(model)[j])) {
-                                    mapping.mappedIndex = j;
-                                    break;
-                                }
+                            mapping.mappedIndex = findMorphByName(mapping);
                         }
                     }
                     // IK remap array (0x451795..0x451886)
@@ -1565,18 +1573,18 @@ static bool LoadSceneV2_ModelBlock(PmmV2LoadContext& ctx, pmm_io::Input& input,
                     }
                     IndexMapping* const ikMappings =
                         workspace.ikIndexMap;
+                    std::unordered_map<std::int32_t, std::int32_t> ikByBone;
+                    if (workspace.ikCount > 0 && loadedModel->ikChainCount > 0) {
+                        ikByBone.reserve(loadedModel->ikChainCount);
+                        auto* chains = mdl::IkChains(model);
+                        for (std::int32_t j = 0; j < static_cast<std::int32_t>(loadedModel->ikChainCount); ++j)
+                            ikByBone.emplace(chains[j].boneIndex, j);
+                    }
                     for (std::int32_t i = 0; i < workspace.ikCount; ++i) {
                         IndexMapping& mapping = ikMappings[i];
                         Rd(fd, &mapping.sourceIndex, 4);
-                        mapping.mappedIndex = -1;
-                        for (std::int32_t j = 0;
-                             j < static_cast<std::int32_t>(
-                                     loadedModel->ikChainCount); ++j)
-                            if (mapping.sourceIndex ==
-                                mdl::IkChains(model)[j].boneIndex) {
-                                mapping.mappedIndex = j;
-                                break;
-                            }
+                        const auto it = ikByBone.find(mapping.sourceIndex);
+                        mapping.mappedIndex = it != ikByBone.end() ? it->second : -1;
                     }
                     // rigid remap array, 1-based (0x451892..0x45199E)
                     Rd(fd, &workspace.rigidBodyCount, 4);
@@ -1601,6 +1609,13 @@ static bool LoadSceneV2_ModelBlock(PmmV2LoadContext& ctx, pmm_io::Input& input,
                     }
                     IndexMapping* const rigidMappings =
                         workspace.rigidIndexMap;
+                    std::unordered_map<std::int32_t, std::int32_t> orderByBone;
+                    if (workspace.rigidBodyCount > 0 && loadedModel->boneOrderCount > 1) {
+                        orderByBone.reserve(loadedModel->boneOrderCount);
+                        auto* order = mdl::BoneOrder(model);
+                        for (std::int32_t j = 1; j < static_cast<std::int32_t>(loadedModel->boneOrderCount); ++j)
+                            orderByBone.emplace(order[j].boneIndex, j);
+                    }
                     for (std::int32_t i = 0; i < workspace.rigidBodyCount; ++i) {
                         IndexMapping& mapping = rigidMappings[i];
                         Rd(fd, &mapping.sourceIndex, 4);
@@ -1608,27 +1623,11 @@ static bool LoadSceneV2_ModelBlock(PmmV2LoadContext& ctx, pmm_io::Input& input,
                             mapping.mappedIndex = 0;
                         } else {
                             mapping.mappedIndex = -1;
-                            // Deliberate hardening: the original location for this
-                            // remap was never found, so this guard makes no
-                            // claim about whether the original performs any checks.
-                            // A source index out of range would read a
-                            // neighbouring entry of the 264-byte display name
-                            // table; the port drops the mapping instead, so
-                            // mappedIndex stays -1 and the stream position
-                            // remains unchanged.
-                            // Defect B3-07.
                             if (mapping.sourceIndex >= 0 &&
                                 mapping.sourceIndex < workspace.displayCount &&
                                 loadedModel->boneOrderCount > 1) {
-                                for (std::int32_t j = 1;
-                                     j < static_cast<std::int32_t>(
-                                             loadedModel->boneOrderCount); ++j)
-                                    if (boneMappings[mapping.sourceIndex]
-                                            .mappedIndex ==
-                                        mdl::BoneOrder(model)[j].boneIndex) {
-                                        mapping.mappedIndex = j;
-                                        break;
-                                    }
+                                const auto it = orderByBone.find(boneMappings[mapping.sourceIndex].mappedIndex);
+                                if (it != orderByBone.end()) mapping.mappedIndex = it->second;
                             }
                         }
                         LogPmmModelStage(fd, "rigid-item", i,
@@ -3362,6 +3361,8 @@ bool TryLoadSceneV2(MMDApp* app, pmm_io::Input& input, bool& replaced) {  // was
                      s->OverlayVertices());
 
     if (modelCount != 0) {
+        std::optional<model_load_ui::DeferredRefresh> deferUi;
+        if (ctx.main && IsWindow(ctx.main)) deferUi.emplace(ctx.main);
         for (;;) {  // 0x4504BA
             if (!LoadSceneV2_ModelBlock(ctx, input, workspaceOwner, modelCount,
                                         modelIdx))

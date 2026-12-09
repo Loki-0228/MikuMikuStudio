@@ -370,16 +370,11 @@ int LoadTextureShared(unsigned char* sub, wchar_t* path) {     // 0x407490
     // (Port fix: an earlier layout read the texture pointer as the name,
     // crashing the wcscmp scan on the second texture - found by desktop
     // runtime testing with Luka_Megurine.pmd, docs/ARCHITECTURE.md §8.)
+    if (FindTextureResource(r, path) != nullptr)
+        return 1;
     int used = 0;
-    while (used < 10000) {
-        wchar_t* nm = static_cast<wchar_t*>(
-            r->resourcePool[used].heapBuffer);
-        if (nm == nullptr)
-            break;
-        if (wcscmp(nm, path) == 0)
-            return 1;
+    while (used < 10000 && r->resourcePool[used].heapBuffer != nullptr)
         ++used;
-    }
     // Deliberate hardening: the original counts pool entries against
     // 10000 (0x140008C45) but never checks the counter after the loop,
     // then derives the write base from it (0x140008C55 onward, used*24) and

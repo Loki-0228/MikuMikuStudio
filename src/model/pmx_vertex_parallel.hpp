@@ -16,7 +16,7 @@
 namespace mikumikustudio::pmx_prepare {
 constexpr std::size_t kBatchVertices = 8192;
 constexpr std::size_t kBatchCount = 3;
-constexpr std::size_t kMinimumParallelVertices = 131072;
+constexpr std::size_t kMinimumParallelVertices = 32768;
 struct Statistics {
     std::size_t vertices = 0, batches = 0, workers = 0, temporaryBytes = 0;
 };

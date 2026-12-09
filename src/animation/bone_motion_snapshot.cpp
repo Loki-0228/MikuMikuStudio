@@ -145,7 +145,7 @@ std::unique_ptr<BoneMotionSnapshot> BoneMotionSnapshot::Capture(const unsigned c
     value.bones.resize(model.boneCount);
     bytes = sizeof(BoneMotionSnapshot) + sizeof(Impl);
     Charge(bytes, value.bones.capacity(), sizeof(Track), limit);
-    std::set<unsigned> ownedSlots;
+    std::vector<std::uint8_t> ownedSlots(capacity, 0);
     for (unsigned bone = 0; bone < model.boneCount; ++bone) {
         auto& track = value.bones[bone];
         track.type = model.boneTable[bone].type;
@@ -153,8 +153,9 @@ std::unique_ptr<BoneMotionSnapshot> BoneMotionSnapshot::Capture(const unsigned c
         unsigned slot = bone, previous = 0, previousFrame = 0;
         for (std::size_t hop = 0;; ++hop) {
             if (hop >= capacity || slot >= capacity || (hop && slot < model.boneCount) ||
-                !ownedSlots.insert(slot).second)
+                ownedSlots[slot])
                 throw std::invalid_argument("bone motion snapshot chain");
+            ownedSlots[slot] = 1;
             Key key; key.native = model.boneKeys[slot];
             const auto& native = key.native;
             if (native.frame > unsigned(frame_limits::maximum) || native.previous >= capacity ||

@@ -610,6 +610,19 @@ void Evaluate(unsigned char* model, double frame) {
         bone_scale::SetPose(model,pair.first,Scale(tracks,frame,bone_scale::Pose(model,pair.first)));
     }
 }
+void EvaluatePlayback(unsigned char* model, double frame) {
+    if(!model||!std::isfinite(frame)||!mdl::Bones(model))return;
+    auto* state=Current(model);if(!state)return;
+    const auto boneCount = mdl::Mdl(model)->boneCount;
+    for(auto& pair:state->curves){
+        if(pair.first<0||unsigned(pair.first)>=boneCount)continue;
+        auto& bone=mdl::Bones(model)[pair.first];const auto& tracks=pair.second.tracks;
+        for(int c=0;c<3;++c)bone.trans[c]=float(ac::Evaluate(tracks[c],frame).value);
+        if(pair.second.quaternionInterpolation)SampleQuaternion(tracks,frame,bone.rotQuat);
+        else Quaternion(tracks,frame,bone.rotQuat);
+        bone_scale::SetPose(model,pair.first,Scale(tracks,frame,bone_scale::Pose(model,pair.first)));
+    }
+}
 void Forget(unsigned char* model){states.erase(model);}
 void Reset(){states.clear();}
 void CaptureUndo(unsigned char* model,unsigned ring){

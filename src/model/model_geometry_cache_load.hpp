@@ -33,12 +33,11 @@ public:
             if (indices) indices_.reset(static_cast<std::int32_t*>(
                 ::operator new(sizeof(std::int32_t) * indices)));
             if constexpr (std::is_same_v<Vertex, mdl::PmdVertex>) {
-                ready_ = session.CopyPmdVertices(vertices_.get()) &&
-                    session.CopyPmdIndices(reinterpret_cast<std::uint16_t*>(indices_.get()), indices);
+                ready_ = session.CopyPmdGeometry(vertices_.get(),
+                    reinterpret_cast<std::uint16_t*>(indices_.get()), indices);
             } else {
                 static_assert(std::is_same_v<Vertex, mdl::PmxVertex>);
-                ready_ = session.CopyPmxVertices(vertices_.get()) &&
-                    session.CopyPmxIndices(indices_.get(), indices);
+                ready_ = session.CopyPmxGeometry(vertices_.get(), indices_.get(), indices);
             }
         } catch (...) { ready_ = false; }
         if (!ready_) Reset();

@@ -95,13 +95,13 @@ double SolveBezierTime(double x1, double x2, double u) {
     double low = 0.0;
     double high = 1.0;
     double s = u;
-    for (int iteration = 0; iteration < 96; ++iteration) {
+    for (int iteration = 0; iteration < 32; ++iteration) {
         const double residual = evaluate(s) - u;
         if (residual > 0.0)
             high = s;
         else
             low = s;
-        if (high - low <= 1e-16) break;
+        if (std::fabs(residual) <= 1e-12 || high - low <= 1e-12 * std::max(1.0, high)) break;
         const double slope = derivative(s);
         double next = slope > 1e-12 ? s - residual / slope : 0.5 * (low + high);
         if (!(next > low && next < high)) next = 0.5 * (low + high);

@@ -1,5 +1,9 @@
 #include "mikumikustudio/negative_frames.hpp"
 #include "mikumikustudio/bone_curve.hpp"
+#include "mikumikustudio/bone_key_pool.hpp"
+#include "mikumikustudio/key_pool.hpp"
+#include <array>
+#include <vector>
 // ===========================================================================
 // VA 0x004B4260 - direct frame seek / pose rebuild  (0x14F8 bytes)
 // ===========================================================================
@@ -101,6 +105,118 @@ void kfa::ApplyBoneSeekPhysics(unsigned char* model, int index, mdl::BoneRecord&
 }
 
 // ---- VA 0x004B4260 --------------------------------------------------------
+namespace {
+struct CachedTrackCursor {
+    int slot = -1;
+    std::uint32_t frame = 0;
+    int prevSlot = -1;
+    std::uint32_t prevFrame = 0;
+};
+
+struct ModelSeekCache {
+    const unsigned char* model = nullptr;
+    const mdl::DisplayKey* displayKeys = nullptr;
+    CachedTrackCursor display{};
+    const mdl::MorphKey* morphKeys = nullptr;
+    int morphCount = 0;
+    std::vector<CachedTrackCursor> morphs;
+    const mdl::BoneKey* boneKeys = nullptr;
+    int boneCount = 0;
+    std::vector<CachedTrackCursor> bones;
+    std::uint64_t stamp = 0;
+};
+
+ModelSeekCache& FindSeekCache(const unsigned char* model) {
+    static thread_local std::array<ModelSeekCache, 16> pool{};
+    static thread_local std::uint64_t clock = 0;
+    ++clock;
+    ModelSeekCache* oldest = &pool[0];
+    for (auto& entry : pool) {
+        if (entry.model == model) {
+            entry.stamp = clock;
+            return entry;
+        }
+        if (entry.stamp < oldest->stamp) oldest = &entry;
+    }
+    oldest->model = model;
+    oldest->displayKeys = nullptr;
+    oldest->display = {};
+    oldest->morphKeys = nullptr;
+    oldest->morphCount = 0;
+    oldest->morphs.clear();
+    oldest->boneKeys = nullptr;
+    oldest->boneCount = 0;
+    oldest->bones.clear();
+    oldest->stamp = clock;
+    return *oldest;
+}
+
+template <class KeyT>
+int LocateKeyWithCursor(const KeyT* keys, std::size_t capacity, int head,
+                        std::uint32_t targetFrame, CachedTrackCursor& cache,
+                        bool& resolved) noexcept {
+    int cur = head;
+    if (cache.slot >= 0 && static_cast<std::size_t>(cache.slot) < capacity) {
+        const int s = cache.slot;
+        const bool headOk = (s == head && keys[s].frame == cache.frame);
+        const bool midOk = (s != head && cache.prevSlot >= 0 &&
+                            static_cast<std::size_t>(cache.prevSlot) < capacity &&
+                            keys[s].frame == cache.frame &&
+                            static_cast<int>(keys[s].previous) == cache.prevSlot &&
+                            keys[cache.prevSlot].frame == cache.prevFrame &&
+                            static_cast<int>(keys[cache.prevSlot].next) == s);
+        if (headOk || midOk) {
+            cur = s;
+            if (keys[cur].frame >= targetFrame) {
+                while (cur != head) {
+                    const int prev = static_cast<int>(keys[cur].previous);
+                    if (prev < 0 || static_cast<std::size_t>(prev) >= capacity ||
+                        static_cast<int>(keys[prev].next) != cur) {
+                        cur = head;
+                        break;
+                    }
+                    if (keys[prev].frame < targetFrame) {
+                        resolved = true;
+                        cache = {cur, keys[cur].frame, prev, keys[prev].frame};
+                        return cur;
+                    }
+                    cur = prev;
+                }
+                if (cur == head && keys[head].frame >= targetFrame) {
+                    resolved = true;
+                    cache = {head, keys[head].frame, -1, 0};
+                    return head;
+                }
+            }
+        }
+    }
+    resolved = false;
+    if (keys[cur].frame < targetFrame) {
+        for (;;) {
+            const int next = static_cast<int>(keys[cur].next);
+            if (next == 0) break;
+            cur = next;
+            if (keys[cur].frame >= targetFrame) {
+                resolved = true;
+                break;
+            }
+        }
+    } else {
+        resolved = true;
+    }
+    if (cur == head) {
+        cache = {head, keys[head].frame, -1, 0};
+    } else {
+        const int prev = static_cast<int>(keys[cur].previous);
+        if (prev >= 0 && static_cast<std::size_t>(prev) < capacity)
+            cache = {cur, keys[cur].frame, prev, keys[prev].frame};
+        else
+            cache = {};
+    }
+    return cur;
+}
+}  // namespace
+
 int SeekModelFrame(unsigned char* model, int frameArg, int physicsMode) {  // was Sub4B4260
     if(frameArg<0) {
         const int result=SeekModelFrame(model,0,physicsMode);
@@ -110,33 +226,25 @@ int SeekModelFrame(unsigned char* model, int frameArg, int physicsMode) {  // wa
     unsigned char* const m = model;
     const std::uint32_t frameU32 = static_cast<std::uint32_t>(frameArg);
     int result = 0;
+    auto& seekCache = FindSeekCache(m);
 
     // ==== section 1: IK master track (0x4B426D) ===========================
     {
         mdl::DisplayKey* const keys = mdl::DisplayKeys(m);
-        int found = 0;                                 // v5 / v157
-        bool resolved = false;
-        if (keys[0].frame < frameU32) {
-            // walk the master chain (0x4B4281)
-            for (;;) {
-                const int next = static_cast<int>(keys[found].next);
-                if (next == 0) break;
-                found = next;
-                if (keys[found].frame >= frameU32) {
-                    resolved = true;
-                    break;
-                }
-            }
-            if (!resolved) {
-                // chain exhausted past a2: terminal variant A (0x4B43A0)
-                mikumikustudio::mdl::Mdl(m)->loadComplete = keys[found].visible;
-                CopyIkDisplayFlags(m, keys[found]);
-                RefreshIkSelectors(m, keys, found, found, false, 0, 0);
-            }
-        } else {
-            resolved = true;  // a2 is at/before the first record
+        if (seekCache.displayKeys != keys) {
+            seekCache.displayKeys = keys;
+            seekCache.display = {};
         }
-        if (resolved) {
+        const std::size_t displayCap = mdl::KeyPoolCapacity(keys);
+        bool resolved = false;
+        const int found = LocateKeyWithCursor(keys, displayCap, 0, frameU32,
+                                              seekCache.display, resolved);
+        if (!resolved) {
+            // chain exhausted past a2: terminal variant A (0x4B43A0)
+            mikumikustudio::mdl::Mdl(m)->loadComplete = keys[found].visible;
+            CopyIkDisplayFlags(m, keys[found]);
+            RefreshIkSelectors(m, keys, found, found, false, 0, 0);
+        } else {
             if (keys[found].frame == frameU32) {
                 // exact hit: variant B (0x4B42BF)
                 mikumikustudio::mdl::Mdl(m)->loadComplete = keys[found].visible;
@@ -159,25 +267,22 @@ int SeekModelFrame(unsigned char* model, int frameArg, int physicsMode) {  // wa
     if (morphCnt > 0) {
         mdl::MorphKey* const keys = mdl::MorphKeys(m);
         mikumikustudio::mdl::MorphRecord* const vals = mikumikustudio::mdl::Morphs(m);  // 136-byte structs
+        if (seekCache.morphKeys != keys || seekCache.morphCount != morphCnt) {
+            seekCache.morphKeys = keys;
+            seekCache.morphCount = morphCnt;
+            seekCache.morphs.assign(static_cast<std::size_t>(morphCnt), CachedTrackCursor{});
+        }
+        const std::size_t morphCap = mdl::MorphKeyCapacity(keys);
         for (int k = 0; k < morphCnt; ++k) {
-            int found = k;              // morph k's first record is #k
-            if (keys[found].frame < frameU32) {
-                bool resolved = false;
-                for (;;) {
-                    const int next = static_cast<int>(keys[found].next);
-                    if (next == 0) break;
-                    found = next;
-                    if (keys[found].frame >= frameU32) {
-                        resolved = true;
-                        break;
-                    }
-                }
-                if (!resolved) {
-                    // chain exhausted: copy the final value (0x4B49AA)
-                    vals[k].value = keys[found].value;
-                    result = k + 1;
-                    continue;
-                }
+            bool resolved = false;
+            const int found = LocateKeyWithCursor(keys, morphCap, k, frameU32,
+                                                  seekCache.morphs[static_cast<std::size_t>(k)],
+                                                  resolved);
+            if (!resolved) {
+                // chain exhausted: copy the final value (0x4B49AA)
+                vals[k].value = keys[found].value;
+                result = k + 1;
+                continue;
             }
             const mdl::MorphKey& rec = keys[found];
             float v;
@@ -203,6 +308,12 @@ int SeekModelFrame(unsigned char* model, int frameArg, int physicsMode) {  // wa
     if (boneCnt > 0) {
         mdl::BoneKey* const keys = mdl::BoneKeys(m);
         mikumikustudio::mdl::BoneRecord* const bones = mdl::Bones(m);
+        if (seekCache.boneKeys != keys || seekCache.boneCount != boneCnt) {
+            seekCache.boneKeys = keys;
+            seekCache.boneCount = boneCnt;
+            seekCache.bones.assign(static_cast<std::size_t>(boneCnt), CachedTrackCursor{});
+        }
+        const std::size_t boneCap = mdl::BoneKeyCapacity(keys);
         for (int b = 0; b < boneCnt; ++b) {
             mikumikustudio::mdl::BoneRecord* const bone = &bones[b];
             // type gate (0x4B4A5F): signed setle <= 6 or == 8
@@ -211,19 +322,11 @@ int SeekModelFrame(unsigned char* model, int frameArg, int physicsMode) {  // wa
                   bone->type == mdl::BoneType::FixedAxis))
                 continue;
 
-            int found = b;              // bone b's first record is #b
             bool resolved = false;
-            if (keys[found].frame < frameU32) {
-                for (;;) {
-                    const int next = static_cast<int>(keys[found].next);
-                    if (next == 0) break;
-                    found = next;
-                    if (keys[found].frame >= frameU32) {
-                        resolved = true;
-                        break;
-                    }
-                }
-                if (!resolved) {
+            const int found = LocateKeyWithCursor(keys, boneCap, b, frameU32,
+                                                  seekCache.bones[static_cast<std::size_t>(b)],
+                                                  resolved);
+            if (!resolved) {
                     // terminal key (0x4B4C8E): copy verbatim
                     const mdl::BoneKey& rec = keys[found];
                     for (int c = 0; c < 4; ++c)
@@ -258,9 +361,6 @@ int SeekModelFrame(unsigned char* model, int frameArg, int physicsMode) {  // wa
                     }
                     result = b + 1;
                     continue;
-                }
-            } else {
-                resolved = true;
             }
 
             const mdl::BoneKey& rec = keys[found];

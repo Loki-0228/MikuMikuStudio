@@ -794,15 +794,35 @@ void ReadbackBone(mdl::ModelRecord& model, const int bi, unsigned mode, const Re
     if (parent < 0) {
         std::memcpy(local, world, 16 * sizeof(float));
         haveLocal = true;
-    } else if (math.Inverse(reinterpret_cast<D3DXMATRIXF*>(inv),
-                           reinterpret_cast<const D3DXMATRIXF*>(
-                               model.boneTable[parent].matInit))) {
-        math.Mul(reinterpret_cast<D3DXMATRIXF*>(local),
-                reinterpret_cast<const D3DXMATRIXF*>(world),
-                reinterpret_cast<const D3DXMATRIXF*>(inv));
-        haveLocal = true;
     } else {
-        haveLocal = false;
+        struct ParentInvCache {
+            const mdl::BoneRecord* bone = nullptr;
+            float matInit[16]{};
+            float inv[16]{};
+            bool valid = false;
+        };
+        static thread_local ParentInvCache invCache;
+        const mdl::BoneRecord* parentBone = &model.boneTable[parent];
+        if (invCache.valid && invCache.bone == parentBone &&
+            std::memcmp(invCache.matInit, parentBone->matInit, sizeof(invCache.matInit)) == 0) {
+            std::memcpy(inv, invCache.inv, sizeof(inv));
+            haveLocal = true;
+        } else if (math.Inverse(reinterpret_cast<D3DXMATRIXF*>(inv),
+                                reinterpret_cast<const D3DXMATRIXF*>(parentBone->matInit))) {
+            invCache.bone = parentBone;
+            std::memcpy(invCache.matInit, parentBone->matInit, sizeof(invCache.matInit));
+            std::memcpy(invCache.inv, inv, sizeof(invCache.inv));
+            invCache.valid = true;
+            haveLocal = true;
+        } else {
+            invCache.valid = false;
+            haveLocal = false;
+        }
+        if (haveLocal) {
+            math.Mul(reinterpret_cast<D3DXMATRIXF*>(local),
+                     reinterpret_cast<const D3DXMATRIXF*>(world),
+                     reinterpret_cast<const D3DXMATRIXF*>(inv));
+        }
     }
     if (!haveLocal) {
         // singular parent world matrix: original falls straight through

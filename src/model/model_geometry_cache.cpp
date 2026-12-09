@@ -402,7 +402,7 @@ bool Session::CopyPmxVertices(mdl::PmxVertex* destination) const noexcept {
         for (std::uint32_t i = 0; i < state_->layout.vertexCount; ++i)
             VisitPmxFields(destination[i], state_->layout.additionalUv,
                 [&source](void* field, std::size_t size) { std::memcpy(field, source, size); source += size; });
-        return state_->GeometryCurrent();
+        return true;
     } catch (...) { return false; }
 }
 bool Session::CopyPmdVertices(mdl::PmdVertex* destination) const noexcept {
@@ -410,7 +410,7 @@ bool Session::CopyPmdVertices(mdl::PmdVertex* destination) const noexcept {
     try {
         if (!state_->GeometryCurrent()) return false;
         if (state_->hit->vertexBytes) std::memcpy(destination, state_->hit->payload.get(), state_->hit->vertexBytes);
-        return state_->GeometryCurrent();
+        return true;
     } catch (...) { return false; }
 }
 bool Session::CopyPmxIndices(std::int32_t* destination, std::uint32_t count) const noexcept {
@@ -418,7 +418,7 @@ bool Session::CopyPmxIndices(std::int32_t* destination, std::uint32_t count) con
     try {
         if (!state_->GeometryCurrent()) return false;
         if (count) std::memcpy(destination, state_->hit->payload.get() + state_->hit->vertexBytes, std::size_t(count) * 4);
-        return state_->GeometryCurrent();
+        return true;
     } catch (...) { return false; }
 }
 bool Session::CopyPmdIndices(std::uint16_t* destination, std::uint32_t count) const noexcept {
@@ -426,7 +426,30 @@ bool Session::CopyPmdIndices(std::uint16_t* destination, std::uint32_t count) co
     try {
         if (!state_->GeometryCurrent()) return false;
         if (count) std::memcpy(destination, state_->hit->payload.get() + state_->hit->vertexBytes, std::size_t(count) * 4);
-        return state_->GeometryCurrent();
+        return true;
+    } catch (...) { return false; }
+}
+bool Session::CopyPmxGeometry(mdl::PmxVertex* vertices, std::int32_t* indices, std::uint32_t count) const noexcept {
+    if (!Hit() || state_->layout.format != Format::pmx || count != IndexCount() ||
+        (!vertices && state_->layout.vertexCount) || (!indices && count)) return false;
+    try {
+        if (!state_->GeometryCurrent()) return false;
+        const auto* source = state_->hit->payload.get();
+        for (std::uint32_t i = 0; i < state_->layout.vertexCount; ++i)
+            VisitPmxFields(vertices[i], state_->layout.additionalUv,
+                [&source](void* field, std::size_t size) { std::memcpy(field, source, size); source += size; });
+        if (count) std::memcpy(indices, state_->hit->payload.get() + state_->hit->vertexBytes, std::size_t(count) * 4);
+        return true;
+    } catch (...) { return false; }
+}
+bool Session::CopyPmdGeometry(mdl::PmdVertex* vertices, std::uint16_t* indices, std::uint32_t count) const noexcept {
+    if (!Hit() || state_->layout.format != Format::pmd || count != IndexCount() ||
+        (!vertices && state_->layout.vertexCount) || (!indices && count)) return false;
+    try {
+        if (!state_->GeometryCurrent()) return false;
+        if (state_->hit->vertexBytes) std::memcpy(vertices, state_->hit->payload.get(), state_->hit->vertexBytes);
+        if (count) std::memcpy(indices, state_->hit->payload.get() + state_->hit->vertexBytes, std::size_t(count) * 4);
+        return true;
     } catch (...) { return false; }
 }
 void Session::CapturePmx(const mdl::PmxVertex* vertices, const std::int32_t* indices, std::uint32_t count,

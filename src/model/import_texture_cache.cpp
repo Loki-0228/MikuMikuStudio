@@ -12,6 +12,9 @@
 #include <cwchar>
 #include <limits>
 #include <string>
+#include <string_view>
+#include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "mikumikustudio/d3d9_resource_pool.hpp"
@@ -172,6 +175,8 @@ struct State {
     MmsResult status = MMS_OK;
     bool sealed = false, published = false;
     std::vector<Entry> entries;
+    std::unordered_set<std::wstring> seenPaths;
+    std::unordered_map<std::wstring_view, size_t> existingPool;
     State(D3DRenderer& value, TextureLoader function)
         : renderer(value), device(value.device), loader(function ? function : LoadDefault) {
         while (used < capacity && renderer.resourcePool[used].heapBuffer) ++used;
@@ -181,6 +186,13 @@ struct State {
             if (renderer.resourcePool[index].heapBuffer || renderer.resourcePool[index].comObject) {
                 status = MMS_E_NOT_READY; break;
             }
+        if (status == MMS_OK && used > 0) {
+            existingPool.reserve(used);
+            for (size_t index = 0; index < used; ++index) {
+                const auto* name = static_cast<const wchar_t*>(renderer.resourcePool[index].heapBuffer);
+                if (name) existingPool.emplace(std::wstring_view(name), index);
+            }
+        }
     }
     MmsResult Fail(MmsResult value) noexcept { if (status == MMS_OK) status = value; return status; }
     bool ReferencesCurrent() const noexcept {
@@ -252,14 +264,19 @@ int Preparation::Load(const wchar_t* path) noexcept {
     if (!*path) return 0;
     if (!state_->PreparationCurrent()) { state_->Fail(MMS_E_STALE); return 0; }
     try {
-        for (const auto& entry : state_->entries) if (entry.path == path) return 1;
-        detail::Entry entry; entry.path = path;
-        for (size_t index = 0; index < state_->used; ++index) {
+        std::wstring key(path);
+        if (state_->seenPaths.find(key) != state_->seenPaths.end()) return 1;
+        detail::Entry entry; entry.path = std::move(key);
+        const auto existing = state_->existingPool.find(std::wstring_view(entry.path));
+        if (existing != state_->existingPool.end()) {
+            const size_t index = existing->second;
             const auto& live = state_->renderer.resourcePool[index];
-            if (!live.heapBuffer) { state_->Fail(MMS_E_STALE); return 0; }
-            if (std::wcscmp(static_cast<const wchar_t*>(live.heapBuffer), path) != 0) continue;
+            if (!live.heapBuffer || std::wcscmp(static_cast<const wchar_t*>(live.heapBuffer), entry.path.c_str()) != 0) {
+                state_->Fail(MMS_E_STALE); return 0;
+            }
             entry.slot = index; entry.name = live.heapBuffer; entry.texture = live.comObject; entry.tag = live.tag;
             if (entry.texture) { entry.texture->AddRef(); entry.retainedTexture.reset(entry.texture); }
+            state_->seenPaths.insert(entry.path);
             state_->entries.push_back(std::move(entry)); return 1;
         }
         if (state_->added >= capacity - state_->used) { state_->Fail(MMS_E_MEMORY); return 0; }
@@ -291,6 +308,7 @@ int Preparation::Load(const wchar_t* path) noexcept {
         CacheTextureColorAndAlpha(texture.get(), reinterpret_cast<unsigned char*>(&entry.tag));
         entry.texture = texture.get(); entry.retainedTexture.reset(texture.release());
         entry.texture->AddRef(); entry.cacheReference.reset(entry.texture); entry.added = true;
+        state_->seenPaths.insert(entry.path);
         state_->entries.push_back(std::move(entry)); ++state_->added;
         if (!state_->PreparationCurrent()) { state_->Fail(MMS_E_STALE); return 0; }
         return 1;

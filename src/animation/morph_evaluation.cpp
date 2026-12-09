@@ -156,12 +156,13 @@ struct UvEntry {
 // at the restored entry count and is what the budget charges.
 template <typename Entry>
 void CompactByIndex(std::vector<Entry>& entries) {
-    std::sort(entries.begin(), entries.end(),
-              [](const Entry& left, const Entry& right) {
-                  if (left.index != right.index)
-                      return left.index < right.index;
-                  return left.ordinal < right.ordinal;
-              });
+    const auto cmp = [](const Entry& left, const Entry& right) {
+        if (left.index != right.index)
+            return left.index < right.index;
+        return left.ordinal < right.ordinal;
+    };
+    if (!std::is_sorted(entries.begin(), entries.end(), cmp))
+        std::sort(entries.begin(), entries.end(), cmp);
     std::size_t write = 0;
     for (std::size_t read = 0; read < entries.size();) {
         std::size_t end = read + 1;

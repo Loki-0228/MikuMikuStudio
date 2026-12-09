@@ -79,7 +79,9 @@
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <type_traits>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -303,8 +305,7 @@ bool SameNative(const std::vector<NativeKey>& left, const std::vector<NativeKey>
 // Most evaluations see the same ordered native chain. Compare it in place;
 // only a changed or noncanonical chain needs ReadChain's allocation, sorting
 // and duplicate-frame normalization. Selection marks do not affect the shape.
-bool MatchesNative(const mdl::MorphKey* keys, int morph, const std::vector<NativeKey>& observed) {
-    const auto capacity = mdl::MorphKeyCapacity(keys);
+bool MatchesNative(const mdl::MorphKey* keys, std::size_t capacity, int morph, const std::vector<NativeKey>& observed) {
     if (!keys || morph < 0 || std::size_t(morph) >= capacity || observed.empty()) return false;
     unsigned slot = unsigned(morph);
     for (std::size_t i=0; i<observed.size(); ++i) {
@@ -563,12 +564,13 @@ void Sync(const unsigned char* model, State& state) {
         state.observed.clear();
         return;
     }
+    const std::size_t capacity = mdl::MorphKeyCapacity(keys);
     for (auto entry = state.authored.begin(); entry != state.authored.end();) {
         const int morph = entry->first;
         auto mirror = state.mirror.find(morph);
         auto observed = state.observed.find(morph);
         if (mirror != state.mirror.end() && observed != state.observed.end() &&
-            MatchesNative(keys, morph, observed->second)) {
+            MatchesNative(keys, capacity, morph, observed->second)) {
             ++entry;
             continue;
         }
@@ -1223,6 +1225,10 @@ void CopyState(const unsigned char* source, unsigned char* destination) {
     if (to.authored.empty()) States().erase(destination);
 }
 
+void Synchronize(const unsigned char* model) {
+    (void)Current(model);
+}
+
 void Evaluate(unsigned char* model, double frame) {
     State* state = Current(model);
     if (state == nullptr || !std::isfinite(frame)) return;
@@ -1230,6 +1236,28 @@ void Evaluate(unsigned char* model, double frame) {
     if (morphs == nullptr) return;
     const std::uint32_t morphCount = mdl::Mdl(model)->morphCount;
     for (const auto& entry : state->effective) {
+        const int morph = entry.first;
+        if (morph < 0 || static_cast<std::uint32_t>(morph) >= morphCount) continue;
+        const double value = ac::Evaluate(entry.second, frame).value;
+        if (!std::isfinite(value)) continue;
+        morphs[morph].value = static_cast<float>(value);
+    }
+}
+
+void EvaluatePlayback(unsigned char* model, double frame) {
+    if (model == nullptr || !std::isfinite(frame)) return;
+    auto found = States().find(model);
+    if (found == States().end()) return;
+    const mdl::ModelRecord& record = *mdl::Mdl(model);
+    State& state = found->second;
+    if (state.identity.morphs != record.morphs || state.identity.morphCount != record.morphCount) {
+        Evaluate(model, frame);
+        return;
+    }
+    mdl::MorphRecord* const morphs = record.morphs;
+    if (morphs == nullptr) return;
+    const std::uint32_t morphCount = record.morphCount;
+    for (const auto& entry : state.effective) {
         const int morph = entry.first;
         if (morph < 0 || static_cast<std::uint32_t>(morph) >= morphCount) continue;
         const double value = ac::Evaluate(entry.second, frame).value;
@@ -1610,6 +1638,17 @@ std::size_t ApplyVmd(unsigned char* model, const std::uint8_t* data, std::size_t
     const mdl::MorphKey* keys = record.morphKeys;
     if (morphs == nullptr || keys == nullptr || record.morphCount == 0) return 0;
 
+    std::unordered_map<std::string_view, int> morphNameIndex;
+    if (extended_names::importedMorphTargets == nullptr) {
+        morphNameIndex.reserve(record.morphCount);
+        for (std::uint32_t index = 0; index < record.morphCount; ++index) {
+            const std::string_view key(morphs[index].name, kNameBytes);
+            auto [it, inserted] = morphNameIndex.emplace(key, static_cast<int>(index));
+            if (!inserted) it->second = -2;  // ambiguous duplicate name
+        }
+    }
+    State* state = Current(model);
+
     std::size_t applied = 0;
     std::size_t skipped = 0;
     for (const ac::NamedTrack& named : tracks) {
@@ -1628,12 +1667,11 @@ std::size_t ApplyVmd(unsigned char* model, const std::uint8_t* data, std::size_t
             if (claimed>=0 && std::size_t(claimed)<targets->size()) match=(*targets)[claimed];
             matches=match>=0 && std::uint32_t(match)<record.morphCount ? 1 : 0;
         } else {
-        for (std::uint32_t index = 0; index < record.morphCount; ++index) {
-            if (std::memcmp(name.data(), morphs[index].name, kNameBytes) == 0) {
-                match = static_cast<int>(index);
-                ++matches;
+            const auto found = morphNameIndex.find(std::string_view(name.data(), kNameBytes));
+            if (found != morphNameIndex.end() && found->second >= 0) {
+                match = found->second;
+                matches = 1;
             }
-        }
         }
         if (matches != 1) {
             ++skipped;
@@ -1676,7 +1714,6 @@ std::size_t ApplyVmd(unsigned char* model, const std::uint8_t* data, std::size_t
         //    derived first, so a native edit that happened before this import -
         //    and the keys the import itself just registered - are part of the
         //    base rather than being folded into the new mirror.
-        State* state = Current(model);
         ac::Track target;
         if (state != nullptr) {
             const auto found = state->effective.find(match);
@@ -2583,7 +2620,7 @@ std::unique_ptr<SamplingState> SamplingState::Capture(const unsigned char* model
         return result;
     }
 
-    std::set<unsigned> ownedSlots;
+    std::vector<std::uint8_t> ownedSlots(capacity, 0);
     for (std::uint32_t morph = 0; morph < morphCount; ++morph) {
         SamplingTrack& track = result->impl_->tracks[morph];
         std::vector<SamplingKey>& native = track.native;
@@ -2593,8 +2630,9 @@ std::unique_ptr<SamplingState> SamplingState::Capture(const unsigned char* model
         for (std::size_t hop = 0;; ++hop) {
             if (hop >= capacity || static_cast<std::size_t>(slot) >= capacity)
                 throw std::invalid_argument("morph key chain leaves the key pool");
-            if (!ownedSlots.insert(slot).second)
+            if (ownedSlots[slot])
                 throw std::invalid_argument("morph key chains share a key slot");
+            ownedSlots[slot] = 1;
             if (hop != 0 && slot < morphCount)
                 throw std::invalid_argument("morph key chain enters another morph head");
             const mdl::MorphKey& key = record.morphKeys[slot];

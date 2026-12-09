@@ -386,6 +386,10 @@ void InitModelTrackCursors(unsigned char* model, double cursor, int physicsMode)
             bone->physicsDisabled = mode;
         }
     }
+    morph_curve::Synchronize(model);
+#if !MMD_ORIGINAL_PROFILE
+    bone_curve::Synchronize(model);
+#endif
 }
 
 // ---- VA 0x004A31D0 --------------------------------------------------------
@@ -828,9 +832,9 @@ static void AdvanceModelPlaybackTracks(unsigned char* model, double cursor, int 
         }
     }
     bone_scale::EvaluatePlayback(model, frame);
-    morph_curve::Evaluate(model, frame);
+    morph_curve::EvaluatePlayback(model, frame);
 #if !MMD_ORIGINAL_PROFILE
-    bone_curve::Evaluate(model, frame);
+    bone_curve::EvaluatePlayback(model, frame);
 #endif
 }
 

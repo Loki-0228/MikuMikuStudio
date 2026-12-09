@@ -471,14 +471,15 @@ bool RegisterBoneKeyAtIndex(unsigned char* model, unsigned char* rec,
 }
 
 bool kfa::RegisterBoneKeyAtCursor(unsigned char* model, unsigned char* rec,
-                                  int frameOffset, int boneIdx, int& cursor) {
+                                  int frameOffset, int boneIdx, int& cursor,
+                                  std::size_t* cachedCapacity) {
     if (!model || !rec || boneIdx < 0 ||
         static_cast<std::uint32_t>(boneIdx) >= mdl::Mdl(model)->boneCount ||
         !mdl::Bones(model) || !mdl::BoneKeys(model)) return false;
     unsigned char* const m = model;
     // Non-const: a free-slot scan below may grow the pool and move it.
     mdl::BoneKey* keys = mdl::BoneKeys(m);
-    std::size_t boneKeyCapacity = mdl::BoneKeyCapacity(*mdl::Mdl(m));
+    std::size_t boneKeyCapacity = cachedCapacity ? *cachedCapacity : mdl::BoneKeyCapacity(*mdl::Mdl(m));
     std::uint32_t frame;
     if(!frame_limits::Add(frameOffset, Rd32(rec+32), frame))return false;
 
@@ -560,6 +561,7 @@ bool kfa::RegisterBoneKeyAtCursor(unsigned char* model, unsigned char* rec,
             // reporting the overflow while it still can.
             // Defect MB-20.
             const int free_ = AllocateBoneKeySlot(m, keys, boneKeyCapacity);
+            if (cachedCapacity) *cachedCapacity = boneKeyCapacity;
             if (free_ < 0) {
                 KeyPoolAllocationBox(m);
                 return false;
@@ -595,6 +597,7 @@ bool kfa::RegisterBoneKeyAtCursor(unsigned char* model, unsigned char* rec,
         // while it still can.
         // Defect MB-20.
         const int free_ = AllocateBoneKeySlot(m, keys, boneKeyCapacity);
+        if (cachedCapacity) *cachedCapacity = boneKeyCapacity;
         if (free_ < 0) {
             KeyPoolAllocationBox(m);
             return false;
@@ -781,13 +784,14 @@ bool RegisterMorphKeyAtIndex(unsigned char* model, int morphIdx,
 }
 
 bool kfa::RegisterMorphKeyAtCursor(unsigned char* model, int morphIdx,
-                                   std::uint32_t frame, float value, int& cursor) {
+                                   std::uint32_t frame, float value, int& cursor,
+                                   std::size_t* cachedCapacity) {
     unsigned char* const m = model;
     if(frame>std::uint32_t(frame_limits::maximum))return false;
     if (!m || morphIdx < 0 || static_cast<unsigned>(morphIdx) >= mdl::Mdl(m)->morphCount)
         return false;
     mdl::MorphKey* keys = mdl::MorphKeys(m);
-    std::size_t capacity = mdl::MorphKeyCapacity(keys);
+    std::size_t capacity = cachedCapacity ? *cachedCapacity : mdl::MorphKeyCapacity(keys);
     if (keys == nullptr) return false;
 
     int cur = cursor;
@@ -803,6 +807,7 @@ bool kfa::RegisterMorphKeyAtCursor(unsigned char* model, int morphIdx,
         if (keys[cur].frame < frame) {
             // append
             const int free_ = AllocateMorphKeySlot(m, keys, capacity, mdl::Mdl(m)->searchCursor);
+            if (cachedCapacity) *cachedCapacity = capacity;
             if (free_ < 0) {
                 KeyPoolAllocationBox(m);
                 return false;
@@ -827,6 +832,7 @@ bool kfa::RegisterMorphKeyAtCursor(unsigned char* model, int morphIdx,
     }
     // insert before cur
     const int free_ = AllocateMorphKeySlot(m, keys, capacity, mdl::Mdl(m)->searchCursor);
+    if (cachedCapacity) *cachedCapacity = capacity;
             if (free_ < 0) {
         KeyPoolAllocationBox(m);
         return false;

@@ -26,9 +26,11 @@ bool BeginVmdImportUndo(unsigned char* model, int frame, std::uint32_t boneCount
 // VMD import owns these cursors and can reuse the last visited key on
 // each track while publishing successive file records on the caller.
 bool RegisterBoneKeyAtCursor(unsigned char* model, unsigned char* record,
-                             int frameOffset, int boneIndex, int& cursor);
+                             int frameOffset, int boneIndex, int& cursor,
+                             std::size_t* cachedCapacity = nullptr);
 bool RegisterMorphKeyAtCursor(unsigned char* model, int morphIndex,
-                              std::uint32_t frame, float value, int& cursor);
+                              std::uint32_t frame, float value, int& cursor,
+                              std::size_t* cachedCapacity = nullptr);
 
 // memcpy-based record accessors - no alignment or type-punning assumptions.
 inline std::uint32_t Rd32(const unsigned char* p) {

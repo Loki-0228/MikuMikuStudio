@@ -689,16 +689,18 @@ static int LoadVmdMotionPath(MMDApp* app, const char* fileName, const wchar_t* w
 #endif
     // Keep publication in file order: duplicate frames, undo records and
     // pool allocation must behave exactly as they do for a serial import.
+    std::size_t boneKeyCap = mdl::BoneKeyCapacity(record);
     for (const auto& key : bones) {
         if (key.target < 0) continue;
         std::memcpy(rec + 32, key.data, sizeof key.data);
         if (!kfa::RegisterBoneKeyAtCursor(model, rec, frameOffset,
-                key.target, boneCursors[key.target])) break;
+                key.target, boneCursors[key.target], &boneKeyCap)) break;
     }
     ResetMorphKeyCursor(model);
+    std::size_t morphKeyCap = mdl::MorphKeyCapacity(record.morphKeys);
     for (const auto& key : morphs) {
         if (key.target >= 0 && !kfa::RegisterMorphKeyAtCursor(model, key.target,
-                key.frame + std::uint32_t(frameOffset), key.value, morphCursors[key.target])) break;
+                key.frame + std::uint32_t(frameOffset), key.value, morphCursors[key.target], &morphKeyCap)) break;
     }
     unsigned int modelMax = record.maxFrame;
     if (s.LastRegisteredFrame() < modelMax)

@@ -524,6 +524,7 @@ void ApplyPmxVertexMorphs(unsigned char* model) {
     std::uint64_t restoreCount = mdl::BaseVertexMorphCount(model);
     for (const auto count : mdl::UvMorphCounts(model).byFamily)
         if (count > 0) restoreCount += count;
+    if (restoreCount == 0) return;
     // Each vertex belongs to one worker. Duplicate entries and overlapping
     // group morphs retain their original accumulation order within that worker.
     // Tables are read-only; all writes stay inside the assigned vertex range.
@@ -638,11 +639,18 @@ float PmdEdgeDistance(MMDApp* app, unsigned char* model,
 float OutlineDistanceForVertex(const model_vertex_cache::OutlineCamera& camera,
                                const float position[3]) noexcept {
     if (!camera.perVertexCamera) return camera.fallbackDistance;
+#if MMD_ORIGINAL_PROFILE
     const double dx = static_cast<double>(position[0]) - static_cast<double>(camera.position[0]);
     const double dy = static_cast<double>(position[1]) - static_cast<double>(camera.position[1]);
     const double dz = static_cast<double>(position[2]) - static_cast<double>(camera.position[2]);
     return static_cast<float>(std::sqrt(dx * dx + dy * dy + dz * dz) *
                               static_cast<double>(camera.fovFactor));
+#else
+    const float dx = position[0] - camera.position[0];
+    const float dy = position[1] - camera.position[1];
+    const float dz = position[2] - camera.position[2];
+    return std::sqrt(dx * dx + dy * dy + dz * dz) * camera.fovFactor;
+#endif
 }
 
 model_vertex_cache::OutlineCamera ResolveOutlineCamera(MMDApp* app, unsigned char* model,
@@ -783,30 +791,34 @@ void SkinPmx(unsigned char* model, const model_vertex_cache::OutlineCamera& outl
         const mdl::PmxVertex& source = vertices[i];
         mdl::SkinnedVertex<AdditionalUvCount>& main = mainVertices[i];
         mdl::EdgeVertex& edge = edgeVertices[i];
+        // Compute into stack registers first to avoid reading back from
+        // Write-Combined (WC) D3D9 vertex buffer memory when building edge.
+        std::decay_t<decltype(main.base)> base{};
         switch (source.weightType) {
         case mdl::PmxWeightType::bdef2:
-            SkinPmxBdef2(source, bones, aux, boneCount, main.base);
+            SkinPmxBdef2(source, bones, aux, boneCount, base);
             break;
         case mdl::PmxWeightType::bdef1:
-            SkinPmxBdef1(source, bones, aux, boneCount, main.base);
+            SkinPmxBdef1(source, bones, aux, boneCount, base);
             break;
         case mdl::PmxWeightType::bdef4:
-            SkinPmxBdef4(source, bones, aux, boneCount, main.base);
+            SkinPmxBdef4(source, bones, aux, boneCount, base);
             break;
         case mdl::PmxWeightType::sdef:
-            SkinPmxSdef(source, bones, aux, boneCount, main.base);
+            SkinPmxSdef(source, bones, aux, boneCount, base);
             break;
 #if !MMD_ORIGINAL_PROFILE
         case mdl::PmxWeightType::qdef:
             affine::SkinQdef(source.position, source.normal, source.bone, source.weight,
                 boneCount, [bones](int b) { return bones[b].matInit; }, aux,
-                main.base.position, main.base.normal);
-            std::memcpy(main.base.uv, source.uv, sizeof source.uv);
+                base.position, base.normal);
+            std::memcpy(base.uv, source.uv, sizeof source.uv);
             break;
 #endif
         default:
             break;
         }
+        main.base = base;
         CopyPmxAdditionalUvs(source, main);
 
         const EdgeMaterial& material = edges[source.materialIndex];
@@ -814,16 +826,16 @@ void SkinPmx(unsigned char* model, const model_vertex_cache::OutlineCamera& outl
         if (source.hasPmxEdgeData == 0) {
             for (int component = 0; component < 3; ++component)
                 edge.position[component] =
-                    main.base.position[component] -
-                    main.base.normal[component] * 0.004999999888241291f;
+                    base.position[component] -
+                    base.normal[component] * 0.004999999888241291f;
         } else {
-            const float vertexEdgeDistance = OutlineDistanceForVertex(outlineCamera, main.base.position);
+            const float vertexEdgeDistance = OutlineDistanceForVertex(outlineCamera, base.position);
             for (int component = 0; component < 3; ++component) {
-                float amount = vertexEdgeDistance * main.base.normal[component];
+                float amount = vertexEdgeDistance * base.normal[component];
                 amount *= source.edgeScale;
                 amount *= material.size;
                 edge.position[component] =
-                    main.base.position[component] + amount;
+                    base.position[component] + amount;
             }
         }
     }
@@ -1089,13 +1101,27 @@ bool PackGpuVertices(unsigned count, unsigned materialCount, unsigned additional
                      const mdl::PmdVertex* pmdVertices, const mdl::PmxVertex* pmxVertices,
                      gpu::Vertex* target, const std::atomic<bool>* stopping = nullptr) {
     if (!pmdVertices && !pmxVertices) return false;
-    for (unsigned i = 0; i < count; ++i) {
-        if (stopping && i % 4096 == 0 && stopping->load(std::memory_order_relaxed)) return false;
+    std::atomic<bool> failed{false};
+    const int n = static_cast<int>(count);
+#pragma omp parallel for schedule(static) if(count >= 16384) num_threads(GeometryWorkerCount())
+    for (int idx = 0; idx < n; ++idx) {
+        if ((idx & 4095) == 0) {
+            if (failed.load(std::memory_order_relaxed)) continue;
+            if (stopping && stopping->load(std::memory_order_relaxed)) {
+                failed.store(true, std::memory_order_relaxed);
+                continue;
+            }
+        }
+        if (failed.load(std::memory_order_relaxed)) continue;
+        const unsigned i = static_cast<unsigned>(idx);
         auto& v = target[i]; v={};
         if (pmxVertices) {
             const auto& source=pmxVertices[i];
             v.type=static_cast<unsigned>(source.weightType);
-            if(v.type>4 || source.materialIndex<0 || unsigned(source.materialIndex)>=materialCount) return false;
+            if(v.type>4 || source.materialIndex<0 || unsigned(source.materialIndex)>=materialCount) {
+                failed.store(true, std::memory_order_relaxed);
+                continue;
+            }
             std::memcpy(v.position,source.position,12); std::memcpy(v.normal,source.normal,12);
             std::memcpy(v.uv,source.uv,8);
             // The legacy loader leaves fields unused by this weight type
@@ -1119,7 +1145,7 @@ bool PackGpuVertices(unsigned count, unsigned materialCount, unsigned additional
             std::memcpy(v.uv,source.uv,8); v.edgeEnabled=source.edgeDisabled==0;
         }
     }
-    return true;
+    return !failed.load(std::memory_order_relaxed);
 }
 }
 

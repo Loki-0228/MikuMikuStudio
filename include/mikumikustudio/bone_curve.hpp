@@ -51,6 +51,7 @@ public:
 // A native registration also creates missing lane keys at a shared mirror frame.
 void ReconcileRegisteredFrame(const unsigned char* model, int bone, int frame) noexcept;
 void Evaluate(unsigned char* model, double frame);
+void EvaluatePlayback(unsigned char* model, double frame);
 void Forget(unsigned char* model);
 // Copy free-curve authoring into an offline destination. A null destination and
 // source==destination are no-ops. The source side table is read-only: its

@@ -306,14 +306,17 @@ Result UpdateGpu(gpu::Skinning& device, MMDApp* app, unsigned char* model, const
     if (FAILED(edge->Lock(0, sizeof(mdl::EdgeVertex) * record.vertexCount, &edges, 0))) {
         main->Unlock(); return Result::Unavailable;
     }
-    for (std::size_t i = 0; i < record.vertexCount; ++i) {
-        const auto* source=compact ? compactOutput.data()+(stride+16)*i :
-            reinterpret_cast<const unsigned char*>(&output[i]);
-        std::memcpy(static_cast<char*>(vertices) + stride * i, source, stride);
-        auto& destination = static_cast<mdl::EdgeVertex*>(edges)[i];
-        const auto* outline=source+(compact ? stride : offsetof(gpu::Output,edgePosition));
+    const std::int64_t vertCount = static_cast<std::int64_t>(record.vertexCount);
+    const bool isPmx = record.physicsMode == 2;
+#pragma omp parallel for schedule(static) if (vertCount >= 16384)
+    for (std::int64_t i = 0; i < vertCount; ++i) {
+        const auto* source = compact ? compactOutput.data() + (stride + 16) * static_cast<std::size_t>(i) :
+            reinterpret_cast<const unsigned char*>(&output[static_cast<std::size_t>(i)]);
+        std::memcpy(static_cast<char*>(vertices) + stride * static_cast<std::size_t>(i), source, stride);
+        auto& destination = static_cast<mdl::EdgeVertex*>(edges)[static_cast<std::size_t>(i)];
+        const auto* outline = source + (compact ? stride : offsetof(gpu::Output, edgePosition));
         std::memcpy(destination.position, outline, sizeof destination.position);
-        if (record.physicsMode == 2) std::memcpy(&destination.diffuse,outline+12,4);
+        if (isPmx) std::memcpy(&destination.diffuse, outline + 12, 4);
     }
     edge->Unlock();
     main->Unlock();

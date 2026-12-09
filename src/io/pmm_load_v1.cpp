@@ -6,6 +6,8 @@
 #include "mikumikustudio/ui_language.hpp"
 #include "mikumikustudio/ui_translation.hpp"
 #include "mikumikustudio/native_mesh.hpp"
+#include "mikumikustudio/model_load_ui.hpp"
+#include <optional>
 // ===========================================================================
 // VA 0x0045916D..0x0045E7F7 - LoadSceneV1  (the inline v1 (.pmm "0001")
 //                                     loader body of sub_458F80)
@@ -2168,6 +2170,8 @@ bool TryLoadSceneV1(MMDApp* app, pmm_io::Input& input, bool& replaced) {
     const unsigned char modelCount = LoadSceneV1_ModelPrePass(ctx, fd);
     LogV1Stage("pre-pass-done", Tell(fd), modelCount);
     if (modelCount != 0) {
+        std::optional<model_load_ui::DeferredRefresh> deferUi;
+        if (ctx.main && IsWindow(ctx.main)) deferUi.emplace(ctx.main);
         unsigned char modelIdx = 0;
         for (;;) {
             if (!LoadSceneV1_ModelBlock(ctx, fd)) {

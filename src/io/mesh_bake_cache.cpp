@@ -15,8 +15,7 @@
 
 #include "mikumikustudio/mmd_app.hpp"
 
-#include <Alembic/AbcCoreOgawa/All.h>
-#include <Alembic/AbcGeom/All.h>
+#include "mms_alembic_capi.h"
 
 #include <algorithm>
 #include <chrono>
@@ -39,9 +38,6 @@
 namespace mikumikustudio {
 namespace mesh_bake_cache {
 namespace {
-
-namespace Abc = Alembic::Abc;
-namespace Geom = Alembic::AbcGeom;
 
 using Mesh = deformed_mesh_capture::Mesh;
 
@@ -167,8 +163,6 @@ const void* LiveObject(MMDApp& app, unsigned kind, int slot) {
 
 using File = std::unique_ptr<std::FILE, decltype(&std::fclose)>;
 
-// Each stream has its own cursor and reads the same pinned file even when a
-// containing directory has moved. The filebuf borrows the FILE for its lifetime.
 struct ArchiveStream {
     explicit ArchiveStream(File input) : file(std::move(input)), buffer(file.get()), stream(&buffer) {}
     File file;
@@ -177,11 +171,16 @@ struct ArchiveStream {
 };
 
 struct ArchiveReader {
-    explicit ArchiveReader(File input) : input(std::move(input)), archive(
-        Alembic::AbcCoreOgawa::ReadArchive(std::vector<std::istream*>{&this->input.stream}),
-        "mesh_bake_cache") {}
-    ArchiveStream input;
-    Abc::IArchive archive;
+    const MmsAlembicIoTable* api = nullptr;
+    MmsAbcReader* handle = nullptr;
+    MmsAbcArchiveInfo info{};
+    ArchiveReader(const MmsAlembicIoTable* table, MmsAbcReader* r, const MmsAbcArchiveInfo& i)
+        : api(table), handle(r), info(i) {}
+    ~ArchiveReader() {
+        if (api && handle) api->readerClose(handle);
+    }
+    ArchiveReader(const ArchiveReader&) = delete;
+    ArchiveReader& operator=(const ArchiveReader&) = delete;
 };
 
 // The retained backing is a read-only file handle and the metadata below.
@@ -224,23 +223,23 @@ File OpenArchiveFile(const Archive& source) noexcept {
 
 bool EnsureReader(Archive& source, std::string& error) {
     if (source.reader) return true;
-    try {
-        auto file = OpenArchiveFile(source);
-        if (!file) {
-            error = "Cannot open the mesh cache archive " + Quoted(source.file);
-            return false;
-        }
-        auto reader = std::make_unique<ArchiveReader>(std::move(file));
-        if (!reader->archive.valid()) {
-            error = "The mesh cache file is not a readable Alembic archive: " + Quoted(source.file);
-            return false;
-        }
-        source.reader = std::move(reader);
-        return true;
-    } catch (const std::exception& e) {
-        error = "Cannot read " + Quoted(source.file) + " as an Alembic archive: " + e.what();
+    const auto* api = alembic_io::Load(&error);
+    if (!api) return false;
+    const HANDLE file = ReOpenFile(source.fileHandle, GENERIC_READ, FILE_SHARE_READ, FILE_FLAG_RANDOM_ACCESS);
+    if (file == INVALID_HANDLE_VALUE) {
+        error = "Cannot open the mesh cache archive " + Quoted(source.file);
         return false;
     }
+    MmsAbcArchiveInfo info{};
+    char errBuf[512]{};
+    MmsAbcReader* raw = api->readerOpenHandle(file, &info, errBuf, sizeof(errBuf));
+    if (!raw) {
+        error = "Cannot read " + Quoted(source.file) + " as an Alembic archive: " +
+                (errBuf[0] ? errBuf : "open failed");
+        return false;
+    }
+    source.reader = std::make_unique<ArchiveReader>(api, raw, info);
+    return true;
 }
 
 struct Child {
@@ -348,17 +347,19 @@ bool OpenArchive(const std::filesystem::path& file, bool temporary,
         return false;
     }
     if (!EnsureReader(*archive, error)) return false;
-    try {
-        const auto properties=archive->reader->archive.getTop().getProperties();
-        if (properties.getPropertyHeader("mdsImportedLocal"))
-            archive->importedLocal = Abc::IBoolProperty(properties, "mdsImportedLocal").getValue();
-        if(properties.getPropertyHeader("mdsBakeFirstFrame")||properties.getPropertyHeader("mdsBakeLastFrame")){
-            const auto first=Abc::IInt32Property(properties,"mdsBakeFirstFrame").getValue();
-            const auto last=Abc::IInt32Property(properties,"mdsBakeLastFrame").getValue();
-            if(first<0||last<first||last>frame_limits::maximum)throw std::runtime_error("Invalid native bake frame range");
-            archive->rangeLimited=true;archive->firstSeconds=first/30.;archive->endSeconds=(last+1)/30.;
+    const auto& info = archive->reader->info;
+    archive->importedLocal = info.importedLocal != 0;
+    if (info.rangeLimited) {
+        const auto first = info.bakeFirstFrame;
+        const auto last = info.bakeLastFrame;
+        if (first < 0 || last < first || last > frame_limits::maximum) {
+            error = "Invalid native bake frame range";
+            return false;
         }
-    }catch(const std::exception& e){error=e.what();return false;}
+        archive->rangeLimited = true;
+        archive->firstSeconds = first / 30.;
+        archive->endSeconds = (last + 1) / 30.;
+    }
     out = std::move(archive);
     return true;
 }
@@ -369,55 +370,48 @@ bool OpenArchive(const std::filesystem::path& file, bool temporary,
 bool EnumerateChildren(Archive& archive,
                        std::map<ObjectKey, std::vector<Child>>& groups,
                        std::size_t& ignored, std::string& error) {
-    try {
-        const auto root = archive.reader->archive.getTop();
-        for (std::size_t index = 0; index < root.getNumChildren(); ++index) {
-            const std::string name = root.getChildHeader(index).getName();
-            ObjectKey key;
-            std::uint64_t material = 0;
-            if (!ParseMeshName(name, key, material)) {
-                ++ignored;
-                continue;
-            }
-            Geom::IPolyMesh mesh(root, name);
-            auto& schema = mesh.getSchema();
-            const auto sampleCount = schema.getNumSamples();
-            if (sampleCount == 0) {
-                error = "The mesh cache archive child '" + name + "' has no samples";
+    const auto* api = archive.reader->api;
+    const auto* handle = archive.reader->handle;
+    const std::size_t count = api->readerChildCount(handle);
+    for (std::size_t index = 0; index < count; ++index) {
+        MmsAbcChildInfo cinfo{};
+        char errBuf[512]{};
+        if (!api->readerGetChild(handle, index, &cinfo, errBuf, sizeof(errBuf))) {
+            error = std::string("Cannot enumerate the mesh cache archive: ") + errBuf;
+            return false;
+        }
+        const std::string name = cinfo.name ? cinfo.name : "";
+        ObjectKey key;
+        std::uint64_t material = 0;
+        if (!ParseMeshName(name, key, material)) {
+            ++ignored;
+            continue;
+        }
+        if (cinfo.sampleCount == 0) {
+            error = "The mesh cache archive child '" + name + "' has no samples";
+            return false;
+        }
+        Child child;
+        child.index = index;
+        child.name = name;
+        if (archive.importedLocal && key.kind == kKindAccessory) {
+            if (material >= 65536) {
+                error = "Imported accessory material index is out of range";
                 return false;
             }
-            Child child;
-            child.index = index;
-            child.name = name;
-            const auto properties = schema.getUserProperties();
-            if (archive.importedLocal && key.kind == kKindAccessory) {
-                if (material >= 65536) {
-                    error = "Imported accessory material index is out of range";
-                    return false;
-                }
-                auto& names = archive.materialNames[key];
-                if (!names) names = std::make_shared<std::vector<std::wstring>>();
-                const auto index = static_cast<size_t>(material);
-                if (names->size() <= index) names->resize(index + 1);
-                const auto* header = properties.valid() ? properties.getPropertyHeader("mdsMaterialName") : nullptr;
-                if (header && Abc::IStringProperty::matches(*header)) {
-                    const auto label = Abc::IStringProperty(properties, "mdsMaterialName").getValue();
-                    (*names)[index] = std::filesystem::u8path(label).native();
-                }
+            auto& names = archive.materialNames[key];
+            if (!names) names = std::make_shared<std::vector<std::wstring>>();
+            const auto matIdx = static_cast<size_t>(material);
+            if (names->size() <= matIdx) names->resize(matIdx + 1);
+            if (cinfo.hasMaterialName && cinfo.materialName) {
+                (*names)[matIdx] = std::filesystem::u8path(cinfo.materialName).native();
             }
-            if (properties.valid() && properties.getPropertyHeader("mdsLegacyGeometry"))
-                child.includesLegacyGeometry = Abc::IBoolProperty(properties,"mdsLegacyGeometry").getValue();
-            if (properties.valid() && properties.getPropertyHeader("mdsVertexPatch"))
-                child.vertexPatch = Abc::IBoolProperty(properties, "mdsVertexPatch").getValue();
-            child.times.reserve(std::size_t(sampleCount));
-            const auto sampling = schema.getTimeSampling();
-            for (std::size_t sample = 0; sample < sampleCount; ++sample)
-                child.times.push_back(sampling->getSampleTime(sample));
-            groups[key].push_back(std::move(child));
         }
-    } catch (const std::exception& e) {
-        error = std::string("Cannot enumerate the mesh cache archive: ") + e.what();
-        return false;
+        child.includesLegacyGeometry = cinfo.includesLegacyGeometry != 0;
+        child.vertexPatch = cinfo.vertexPatch != 0;
+        if (cinfo.times && cinfo.sampleCount)
+            child.times.assign(cinfo.times, cinfo.times + cinfo.sampleCount);
+        groups[key].push_back(std::move(child));
     }
     return true;
 }
@@ -490,113 +484,107 @@ std::size_t SampleIndex(const std::vector<double>& times, double seconds) {
 
 bool ReadMesh(const ArchiveReader& reader, const Child& child, std::size_t index,
               Mesh& out, std::string& error, std::uint64_t* budget = nullptr) {
-    try {
-        const auto root = reader.archive.getTop();
-        Geom::IPolyMesh mesh(root, child.name);
-        auto& schema = mesh.getSchema();
-        const auto selector = Abc::ISampleSelector(Abc::index_t(index));
-        if (budget) {
-            const auto charge = [&](const auto& property, std::uint64_t stride) {
-                Alembic::Util::Dimensions size;
-                property.getDimensions(size, selector);
-                if (size.numPoints() > *budget / stride) throw std::bad_alloc();
-                *budget -= size.numPoints() * stride;
-            };
-            charge(schema.getPositionsProperty(), 128);
-            charge(schema.getFaceIndicesProperty(), 32);
+    struct Ctx {
+        const Child& child;
+        Mesh& out;
+        std::string& error;
+        bool ok = true;
+    } ctx{child, out, error, true};
+
+    const auto onSample = [](void* user,
+                             const float* positions3, size_t vertexCount,
+                             const float* uvs2, size_t uvCount,
+                             const float* normals3, size_t normalCount,
+                             const int32_t* faceIndices, size_t faceIndexCount,
+                             const int32_t* faceCounts, size_t faceCount,
+                             const uint32_t* sourceVertices, size_t sourceVertexCount,
+                             int32_t hasSourceVertices) {
+        auto& c = *static_cast<Ctx*>(user);
+        c.out = Mesh{};
+        c.out.name = c.child.name;
+        c.out.vertexPatch = c.child.vertexPatch;
+        if (vertexCount && hasSourceVertices) {
+            if (!sourceVertices || sourceVertexCount != vertexCount) {
+                c.error = "Invalid source-vertex map in baked mesh";
+                c.ok = false;
+                return;
+            }
+            c.out.sourceVertices.assign(sourceVertices, sourceVertices + sourceVertexCount);
+        } else if (c.out.vertexPatch && vertexCount) {
+            c.error = "Invalid source-vertex map in baked mesh";
+            c.ok = false;
+            return;
         }
-        const auto sample = schema.getValue(selector);
+        if (vertexCount == 0) return;
 
-        std::size_t vertexCount = 0;
-        const auto positions = sample.getPositions();
-        if (positions) vertexCount = positions->size();
+        c.out.positions.resize(vertexCount);
+        for (size_t i = 0; i < vertexCount; ++i)
+            c.out.positions[i] = {positions3[i * 3 + 0], positions3[i * 3 + 1], positions3[i * 3 + 2]};
 
-        out = Mesh{};
-        out.name = child.name;
-        out.vertexPatch = child.vertexPatch;
-        const auto properties=schema.getUserProperties();
-        // The source-vertex map is read whenever the archive carries it: a
-        // layer bake stores it for the complete object too, because the replay
-        // maps every unrecordable field through it.  The map is taken verbatim
-        // - UINT32_MAX entries mean "no source row" and cover both generated
-        // vertices and the unselected rows of a partial patch. A legacy
-        // complete archive without the map has unknown source rows and leaves
-        // the vector empty; a partial patch without the map is refused.
-        if(vertexCount&&properties.valid()&&properties.getPropertyHeader("mdsSourceVertices")){
-            const auto sourceIds=Abc::IUInt32ArrayProperty(properties,"mdsSourceVertices").getValue(selector);
-            if(!sourceIds||sourceIds->size()!=vertexCount){error="Invalid source-vertex map in baked mesh";return false;}
-            out.sourceVertices.assign(sourceIds->get(),sourceIds->get()+sourceIds->size());
-        }else if(out.vertexPatch&&vertexCount){error="Invalid source-vertex map in baked mesh";return false;}
-        // A frame the exporter back-filled with an empty sample carries no
-        // positions; its index stream is left over from a later frame and is
-        // meaningless here, so the mesh is simply empty.
-        if (vertexCount == 0) return true;
-
-        out.positions.reserve(vertexCount);
-        for (std::size_t i = 0; positions && i < vertexCount; ++i) {
-            const auto& position = (*positions)[i];
-            out.positions.push_back({position.x, position.y, position.z});
-        }
-
-        const auto uvs =
-            schema.getUVsParam().getExpandedValue(selector).getVals();
-        const std::size_t uvCount = uvs ? uvs->size() : 0;
         if (uvCount != 0 && uvCount != vertexCount) {
-            error = "The mesh cache archive child '" + child.name +
-                    "' has a UV count that does not match its vertex count";
-            return false;
+            c.error = "The mesh cache archive child '" + c.child.name +
+                      "' has a UV count that does not match its vertex count";
+            c.ok = false;
+            return;
         }
-        out.uvs.reserve(uvCount);
-        for (std::size_t i = 0; uvs && i < uvCount; ++i) {
-            const auto& uv = (*uvs)[i];
-            out.uvs.push_back({uv[0], uv[1]});
+        if (uvCount && uvs2) {
+            c.out.uvs.resize(uvCount);
+            for (size_t i = 0; i < uvCount; ++i)
+                c.out.uvs[i] = {uvs2[i * 2 + 0], uvs2[i * 2 + 1]};
         }
-
-        if(schema.getNormalsParam().valid()){
-            const auto normals=schema.getNormalsParam().getExpandedValue(selector).getVals();
-            if(normals&&normals->size()==vertexCount)for(size_t i=0;i<vertexCount;++i){const auto& n=(*normals)[i];out.normals.push_back({n.x,n.y,n.z});}
+        if (normals3 && normalCount == vertexCount) {
+            c.out.normals.resize(vertexCount);
+            for (size_t i = 0; i < vertexCount; ++i)
+                c.out.normals[i] = {normals3[i * 3 + 0], normals3[i * 3 + 1], normals3[i * 3 + 2]};
         }
-        const auto indices = sample.getFaceIndices();
-        const auto counts = sample.getFaceCounts();
-        if (counts && indices) {
-            std::size_t cursor = 0;
-            for (std::size_t face = 0; face < counts->size(); ++face) {
-                const std::int32_t corners = (*counts)[face];
-                if (corners < 3 || cursor + std::size_t(corners) > indices->size()) {
-                    error = "The mesh cache archive child '" + child.name +
-                            "' has a malformed face list";
-                    return false;
+        if (faceCounts && faceIndices) {
+            size_t cursor = 0;
+            for (size_t face = 0; face < faceCount; ++face) {
+                const int32_t corners = faceCounts[face];
+                if (corners < 3 || cursor + size_t(corners) > faceIndexCount) {
+                    c.error = "The mesh cache archive child '" + c.child.name +
+                              "' has a malformed face list";
+                    c.ok = false;
+                    return;
                 }
-                for (std::int32_t corner = 1; corner + 1 < corners; ++corner) {
-                    const std::int32_t triangle[3] = {(*indices)[cursor],
-                                                      (*indices)[cursor + std::size_t(corner)],
-                                                      (*indices)[cursor + std::size_t(corner) + 1]};
-                    for (const std::int32_t vertex : triangle) {
-                        if (vertex < 0 || std::size_t(vertex) >= vertexCount) {
-                            error = "The mesh cache archive child '" + child.name +
-                                    "' has an out-of-range face index";
-                            return false;
+                for (int32_t corner = 1; corner + 1 < corners; ++corner) {
+                    const int32_t triangle[3] = {faceIndices[cursor],
+                                                 faceIndices[cursor + size_t(corner)],
+                                                 faceIndices[cursor + size_t(corner) + 1]};
+                    for (const int32_t vertex : triangle) {
+                        if (vertex < 0 || size_t(vertex) >= vertexCount) {
+                            c.error = "The mesh cache archive child '" + c.child.name +
+                                      "' has an out-of-range face index";
+                            c.ok = false;
+                            return;
                         }
-                        out.indices.push_back(vertex);
+                        c.out.indices.push_back(vertex);
                     }
                 }
-                cursor += std::size_t(corners);
+                cursor += size_t(corners);
             }
-            if (cursor != indices->size()) {
-                error = "The mesh cache archive child '" + child.name +
-                        "' has trailing face indices";
-                return false;
+            if (cursor != faceIndexCount) {
+                c.error = "The mesh cache archive child '" + c.child.name +
+                          "' has trailing face indices";
+                c.ok = false;
+                return;
             }
         }
-    } catch (const std::bad_alloc&) {
-        if (budget) throw;
-        error = "Cannot allocate a mesh cache sample";
-        return false;
-    } catch (const std::exception& e) {
-        error = "Cannot read '" + child.name + "' from the mesh cache: " + e.what();
+    };
+
+    int badAlloc = 0;
+    char errBuf[512]{};
+    if (!reader.api->readerReadSample(reader.handle, child.name.c_str(), index,
+                                      budget, &badAlloc, onSample, &ctx, errBuf, sizeof(errBuf))) {
+        if (badAlloc) {
+            if (budget) throw std::bad_alloc();
+            error = "Cannot allocate a mesh cache sample";
+            return false;
+        }
+        error = "Cannot read '" + child.name + "' from the mesh cache: " + errBuf;
         return false;
     }
-    return true;
+    return ctx.ok;
 }
 
 // ---------------------------------------------------------------------------

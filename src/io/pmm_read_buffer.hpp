@@ -156,10 +156,9 @@ public:
     ReadAhead& operator=(const ReadAhead&) = delete;
 };
 
-inline int ReadBytes(int fd, void* destination, unsigned int count) {
+inline int ReadBytesWithState(int fd, ReadBufferState* state, void* destination, unsigned int count) {
     if (!count) return 0;
     if (!destination || count > static_cast<unsigned int>(INT_MAX)) { errno = EINVAL; return -1; }
-    auto* state = FindReadState(fd);
     if (!state) return _read(fd, destination, count);
     if (!state->buffered) {
         ++state->statistics.systemReads;
@@ -200,6 +199,9 @@ inline int ReadBytes(int fd, void* destination, unsigned int count) {
     state->statistics.bytes += copied;
     return static_cast<int>(copied);
 }
+inline int ReadBytes(int fd, void* destination, unsigned int count) {
+    return ReadBytesWithState(fd, FindReadState(fd), destination, count);
+}
 
 struct ShortRead : std::runtime_error {
     __int64 offset;
@@ -209,10 +211,12 @@ struct ShortRead : std::runtime_error {
         : std::runtime_error("Incomplete PMM record"), offset(at), expected(wanted), received(got) {}
 };
 inline int Rd(int fd, void* destination, unsigned int count) {
-    const auto offset = checkedDescriptor == fd ? Position(fd) : 0;
-    if (auto* state = FindReadState(fd)) ++state->statistics.requests;
-    const int received = ReadBytes(fd, destination, count);
-    if (checkedDescriptor == fd && (received < 0 || static_cast<unsigned int>(received) != count))
+    auto* state = FindReadState(fd);
+    const bool checked = checkedDescriptor == fd;
+    const auto offset = checked ? (state && state->buffered ? state->logical : _telli64(fd)) : 0;
+    if (state) ++state->statistics.requests;
+    const int received = ReadBytesWithState(fd, state, destination, count);
+    if (checked && (received < 0 || static_cast<unsigned int>(received) != count))
         throw ShortRead(offset, count, received);
     return received;
 }

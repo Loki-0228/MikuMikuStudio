@@ -112,6 +112,7 @@ void ApplyGravityTrack(MMDApp* app) {
         return track[idx].frame;
     };
 
+    const std::size_t capacity = mdl::KeyPoolCapacity(track);
     unsigned int idx = 0;
     if (recFrame(0) < frame) {                                  // 0x412390..
         for (;;) {
@@ -123,7 +124,7 @@ void ApplyGravityTrack(MMDApp* app) {
                 RefreshPhysicsDialog(app);
                 return;
             }
-            if (next >= mdl::KeyPoolCapacity(track))
+            if (next >= capacity)
                 break;
             idx = next;
             if (recFrame(idx) >= frame) break;
@@ -139,7 +140,7 @@ void ApplyGravityTrack(MMDApp* app) {
     }
 
     // between keys: lerp against the previous record (0x412860..0x4128E0)
-    if (rec.previous >= mdl::KeyPoolCapacity(track))
+    if (rec.previous >= capacity)
         return;
     const mdl::GravityKey& prev = track[rec.previous];
     float num = static_cast<float>(

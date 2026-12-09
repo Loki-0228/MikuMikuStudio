@@ -431,7 +431,9 @@ bool SampleLayersTarget(const AuthoredLayers&, const NativeKeyView&, int morph,
 // after the native morph tracks have been evaluated, right where the model
 // frame seek and the playback advance already apply the bone scale.  Without
 // an authored curve it does nothing at all.
+void Synchronize(const unsigned char* model);
 void Evaluate(unsigned char* model, double frame);
+void EvaluatePlayback(unsigned char* model, double frame);
 
 // ---- PMM v2 records ------------------------------------------------------
 

@@ -70,6 +70,8 @@ public:
     bool CopyPmdVertices(mdl::PmdVertex*) const noexcept;
     bool CopyPmxIndices(std::int32_t*, std::uint32_t count) const noexcept;
     bool CopyPmdIndices(std::uint16_t*, std::uint32_t count) const noexcept;
+    bool CopyPmxGeometry(mdl::PmxVertex*, std::int32_t*, std::uint32_t count) const noexcept;
+    bool CopyPmdGeometry(mdl::PmdVertex*, std::uint16_t*, std::uint32_t count) const noexcept;
     void CapturePmx(const mdl::PmxVertex*, const std::int32_t*, std::uint32_t indexCount,
                     std::int64_t vertexEnd, std::int64_t indexEnd) noexcept;
     void CapturePmd(const mdl::PmdVertex*, const std::uint16_t*, std::uint32_t indexCount,

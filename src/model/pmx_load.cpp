@@ -6,6 +6,7 @@
 #include "mikumikustudio/key_pool.hpp"
 #include "model_geometry_cache_load.hpp"
 #include "mikumikustudio/texture_prepare_cache.hpp"
+#include "mikumikustudio/texture_lookup.hpp"
 #if !MMD_ORIGINAL_PROFILE
 #include "pmx_vertex_parallel.hpp"
 #include "mikumikustudio/parallel_prepare_policy.hpp"
@@ -297,6 +298,19 @@ bool SkipTextBuf(fileio::SequentialFileReader& reader,
     if (!ReadValidatedTextLength(reader, context, len))
         return false;
     if (len != 0) {
+        if (!preserved && !context.utf8) {
+            unsigned char scratch[512];
+            std::uint32_t remaining = len;
+            while (remaining > 0) {
+                const unsigned chunk = remaining > sizeof(scratch) ? sizeof(scratch) : remaining;
+                if (reader.Read(scratch, chunk) != static_cast<int>(chunk)) {
+                    context.failed = true;
+                    return false;
+                }
+                remaining -= chunk;
+            }
+            return true;
+        }
         owned_text::Buffer p(ReadTextPayload(reader, context, len));
         const bool ok = p.get() != nullptr;
         if(ok&&preserved)preserved->assign(p.get());
@@ -809,25 +823,32 @@ bool LoadPMX(unsigned char* m, D3DRenderer* sub, std::uint8_t showInfo,
         auto* indices = geometryHit ? cachedGeometry.ReleaseIndices() :
             static_cast<std::int32_t*>(operator new(sizeof(std::int32_t) * faceCount));
         mdl::PmxIndices(m) = indices;
-        if (!geometryHit) std::memset(indices, 0, sizeof(std::int32_t) * faceCount);
-        const auto readVertexIndex = [&]() -> std::int32_t {
+        if (!geometryHit) {
             const int idxSize = model.pmxVertexIndexSize;
-            std::int32_t value = 0;
-            switch (idxSize) {
-            case 1: { std::uint8_t input; reader.Read(&input, 1); return input; }
-            case 2: { std::uint16_t input; reader.Read(&input, 2); return input; }
-            default: reader.Read(&value, 4); return value;
+            if (idxSize == 1) {
+                std::vector<std::uint8_t> raw(static_cast<std::size_t>(faceCount));
+                const int got = reader.Read(raw.data(), static_cast<unsigned>(faceCount));
+                const std::int32_t valid = got > 0 ? got : 0;
+                for (std::int32_t i = 0; i < valid; ++i) indices[i] = raw[i];
+                for (std::int32_t i = valid; i < faceCount; ++i) indices[i] = 0;
+            } else if (idxSize == 2) {
+                std::vector<std::uint16_t> raw(static_cast<std::size_t>(faceCount));
+                const int got = reader.Read(raw.data(), static_cast<unsigned>(faceCount) * 2u);
+                const std::int32_t valid = got > 0 ? got / 2 : 0;
+                for (std::int32_t i = 0; i < valid; ++i) indices[i] = raw[i];
+                for (std::int32_t i = valid; i < faceCount; ++i) indices[i] = 0;
+            } else {
+                const int got = reader.Read(indices, static_cast<unsigned>(faceCount) * 4u);
+                const std::int32_t valid = got > 0 ? got / 4 : 0;
+                if (valid < faceCount)
+                    std::memset(indices + valid, 0, sizeof(std::int32_t) * static_cast<std::size_t>(faceCount - valid));
             }
-        };
+        }
         if (wideIdx) {
             std::uint32_t* gpuIndices = nullptr;
             if (SUCCEEDED(ib->Lock(0, 0,
                                    reinterpret_cast<void**>(&gpuIndices), 0))) {
-                for (std::int32_t i = 0; i < faceCount; ++i) {
-                    const std::int32_t value = geometryHit ? indices[i] : readVertexIndex();
-                    indices[i] = value;
-                    gpuIndices[i] = static_cast<std::uint32_t>(value);
-                }
+                std::memcpy(gpuIndices, indices, sizeof(std::uint32_t) * static_cast<std::size_t>(faceCount));
                 const HRESULT unlocked = ib->Unlock();
                 if (model_import::Preparing() && FAILED(unlocked)) return false;
             } else if (model_import::Preparing()) return false;
@@ -835,11 +856,8 @@ bool LoadPMX(unsigned char* m, D3DRenderer* sub, std::uint8_t showInfo,
             std::uint16_t* gpuIndices = nullptr;
             if (SUCCEEDED(ib->Lock(0, 0,
                                    reinterpret_cast<void**>(&gpuIndices), 0))) {
-                for (std::int32_t i = 0; i < faceCount; ++i) {
-                    const std::int32_t value = geometryHit ? indices[i] : readVertexIndex();
-                    indices[i] = value;
-                    gpuIndices[i] = static_cast<std::uint16_t>(value);
-                }
+                for (std::int32_t i = 0; i < faceCount; ++i)
+                    gpuIndices[i] = static_cast<std::uint16_t>(indices[i]);
                 const HRESULT unlocked = ib->Unlock();
                 if (model_import::Preparing() && FAILED(unlocked)) return false;
             } else if (model_import::Preparing()) return false;
@@ -907,13 +925,11 @@ bool LoadPMX(unsigned char* m, D3DRenderer* sub, std::uint8_t showInfo,
     if (sub && !parallel_prepare_policy::Disabled()) {
         // Preserve the exact concatenated path used by material loading. Live
         // pool entries already have a GPU texture and need no preparation.
-        for (std::uint32_t t=0;t<texCount && texturePreparationPaths.size()<64;++t) {
+        for (std::uint32_t t=0;t<texCount && texturePreparationPaths.size()<256;++t) {
             if (!texPaths[t] || !*texPaths[t]) continue;
             std::wstring path=model.modelDirectory; path+=texPaths[t];
-            bool exists=false;
-            for (int i=0;i<10000 && sub->resourcePool[i].heapBuffer;++i)
-                if (path==static_cast<const wchar_t*>(sub->resourcePool[i].heapBuffer)) {exists=true;break;}
-            if (!exists) texturePreparationPaths.push_back(std::move(path));
+            if (!FindTextureResource(sub, path.c_str()))
+                texturePreparationPaths.push_back(std::move(path));
         }
     }
     auto& textureD3dx=d3dx::Get();
@@ -2118,7 +2134,9 @@ bool LoadPMX(unsigned char* m, D3DRenderer* sub, std::uint8_t showInfo,
         }
     }
 #if !MMD_ORIGINAL_PROFILE
-    mesh_hull_source::PrecomputeModel(&model);
+    // Mesh hulls are built and cached lazily in mesh_hull_source::Build when a
+    // physics solver actually requests them, avoiding a vertex*rigid scan on every PMX load.
+    mesh_hull_source::InvalidateModel(&model);
     if (version == 2.1f && !pmx21::ReadSoftBodies(m, reader, textCtx.fileLength, textCtx.utf8))
         return AbortPmxLoad(reader, m);
 #endif
@@ -2129,9 +2147,16 @@ bool LoadPMX(unsigned char* m, D3DRenderer* sub, std::uint8_t showInfo,
     // sweep and release goes through the runtime capacity; see
     // mikumikustudio/bone_key_pool.hpp.  It is zero filled like before, and it
     // throws std::bad_alloc exactly where the operator new did.
+#if MMD_ORIGINAL_PROFILE
     model.boneKeys = mdl::BoneKeyPoolCreate((std::max)(mdl::kBoneKeyCapacity, std::size_t(model.boneCount)));
     model.morphKeys = mdl::MorphKeyPoolCreate(
         (std::max)(mdl::kMorphKeyCapacity, std::size_t(model.morphCount)));
+#else
+    model.boneKeys = mdl::BoneKeyPoolCreate(
+        (std::max)(std::size_t(4096), std::size_t(model.boneCount) * 4u));
+    model.morphKeys = mdl::MorphKeyPoolCreate(
+        (std::max)(std::size_t(1024), std::size_t(model.morphCount) * 4u));
+#endif
     model.displayKeys = mdl::KeyPoolCreate<mdl::DisplayKey>();
     std::memset(model.displayKeys, 0, sizeof(mdl::DisplayKey) * 1000);
     for (int frame = 0; frame < 1000; ++frame) {

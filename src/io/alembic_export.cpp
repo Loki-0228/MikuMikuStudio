@@ -19,8 +19,7 @@
 #include <memory>
 #include <algorithm>
 #include <atomic>
-#include <Alembic/AbcGeom/All.h>
-#include <Alembic/AbcCoreOgawa/All.h>
+#include "mms_alembic_capi.h"
 #include <fstream>
 #include <map>
 #include <numeric>
@@ -30,8 +29,6 @@
 
 namespace mikumikustudio::alembic_export {
 namespace {
-namespace Abc=Alembic::Abc;
-namespace Geom=Alembic::AbcGeom;
 using Mesh=deformed_mesh_capture::Mesh;
 bool exporting=false;
 using recording_output_path::FileIdentity;
@@ -89,58 +86,50 @@ void ReportDestinationChanged(Result& result) {
     result.error="The destination ABC file changed after selection. Choose the output path and confirm again.";
 }
 
-void WriteSample(Geom::OPolyMesh& target,const Mesh* mesh,Abc::OUInt32ArrayProperty* sourceMap=nullptr) {
-    std::vector<Abc::V3f> positions,normals;
-    std::vector<Abc::V2f> uvs;
-    std::vector<int32_t> indices,counts;
-    if(mesh) {
-        for(const auto& p:mesh->positions)positions.emplace_back(p[0],p[1],p[2]);
-        for(const auto& uv:mesh->uvs)uvs.emplace_back(uv[0],uv[1]);
-        indices=mesh->indices;counts.assign(indices.size()/3,3);normals.assign(positions.size(),Abc::V3f(0));
-        for(size_t i=0;i<indices.size();i+=3) {
-            const auto a=indices[i],b=indices[i+1],c=indices[i+2];
-            const auto n=(positions[b]-positions[a]).cross(positions[c]-positions[a]);
-            normals[a]+=n;normals[b]+=n;normals[c]+=n;
-        }
-        for(auto& n:normals)if(n.length2()>0)n.normalize();
-        if(mesh->normals.size()==positions.size())for(size_t i=0;i<normals.size();++i)normals[i]=Abc::V3f(mesh->normals[i][0],mesh->normals[i][1],mesh->normals[i][2]);
+bool WriteSample(const MmsAlembicIoTable* api, MmsAbcWriter* writer, uint32_t meshId,
+                 const Mesh* mesh, int32_t hasVisibility = 0, int32_t visible = 1) {
+    char err[512]{};
+    const float* pos3 = (mesh && !mesh->positions.empty()) ? &mesh->positions[0][0] : nullptr;
+    const size_t vtxCount = mesh ? mesh->positions.size() : 0;
+    const float* norm3 = (mesh && !mesh->normals.empty()) ? &mesh->normals[0][0] : nullptr;
+    const size_t normCount = mesh ? mesh->normals.size() : 0;
+    const float* uv2 = (mesh && !mesh->uvs.empty()) ? &mesh->uvs[0][0] : nullptr;
+    const size_t uvCount = mesh ? mesh->uvs.size() : 0;
+    const int32_t* indices = (mesh && !mesh->indices.empty()) ? mesh->indices.data() : nullptr;
+    const size_t idxCount = mesh ? mesh->indices.size() : 0;
+    const uint32_t* srcVerts = (mesh && !mesh->sourceVertices.empty()) ? mesh->sourceVertices.data() : nullptr;
+    const size_t srcCount = mesh ? mesh->sourceVertices.size() : 0;
+    if (!api->writerWriteSample(writer, meshId, pos3, vtxCount, norm3, normCount,
+                                uv2, uvCount, indices, idxCount, hasVisibility, visible,
+                                srcVerts, srcCount, err, sizeof(err))) {
+        throw std::runtime_error(err[0] ? err : "Failed to write Alembic sample");
     }
-    // Alembic treats a null array as "reuse the previous sample". Use valid
-    // pointers with zero length when a material disappears at this time.
-    const Abc::V3f empty3(0);const Abc::V2f empty2(0);const int32_t emptyIndex=0;
-    Geom::OPolyMeshSchema::Sample sample{
-        Abc::P3fArraySample(positions.empty()?&empty3:positions.data(),positions.size()),
-        Abc::Int32ArraySample(indices.empty()?&emptyIndex:indices.data(),indices.size()),
-        Abc::Int32ArraySample(counts.empty()?&emptyIndex:counts.data(),counts.size())};
-    sample.setUVs(Geom::OV2fGeomParam::Sample(Abc::V2fArraySample(uvs.empty()?&empty2:uvs.data(),uvs.size()),Geom::kVertexScope));
-    sample.setNormals(Geom::ON3fGeomParam::Sample(Abc::N3fArraySample(normals.empty()?&empty3:normals.data(),normals.size()),Geom::kVertexScope));
-    target.getSchema().set(sample);
-    if(sourceMap){
-        const uint32_t empty=UINT32_MAX;
-        const auto count=mesh?mesh->sourceVertices.size():0;
-        sourceMap->set(Abc::UInt32ArraySample(count?mesh->sourceVertices.data():&empty,count));
-    }
+    return true;
 }
 
 class FrozenAlembicWriter final : public plugins::MeshExportWriter {
     struct Part {
         uint32_t model;
-        Geom::OPolyMesh shape;
-        Geom::OVisibilityProperty visibility;
-        Abc::OUInt32ArrayProperty sourceMap;
+        uint32_t meshId = UINT32_MAX;
         Mesh mesh;
     };
     recording_output_path::Selection destination_;
     StagingFile staging_;
     OutputHandle cacheArchive_{INVALID_HANDLE_VALUE};
     bool projectCache_ = false;
-    std::ofstream stream_;
-    Abc::OArchive archive_;
+    const MmsAlembicIoTable* api_ = nullptr;
+    MmsAbcWriter* writer_ = nullptr;
     std::vector<Part> parts_;
-    std::map<std::pair<uint32_t, uint32_t>, Geom::OPolyMesh> accessoryParts_;
-    uint32_t sampling_ = 0, sampleCount_ = 0;
+    std::map<std::pair<uint32_t, uint32_t>, uint32_t> accessoryParts_;
+    uint32_t sampleCount_ = 0;
     uint64_t accessoryWorkspace_ = 0;
 public:
+    ~FrozenAlembicWriter() override {
+        if (api_ && writer_) {
+            api_->writerClose(writer_, nullptr, 0);
+            writer_ = nullptr;
+        }
+    }
     MmsResult Open(const plugins::EvaluationSceneSourceData& source, const std::filesystem::path& path,
         const std::vector<uint32_t>& models, const MmsAlembicExportV1& request,
         const recording_output_path::Selection* approved, bool projectCache = false) {
@@ -167,7 +156,6 @@ public:
         }
         if (geometry.empty()) return MMS_E_NOT_FOUND;
         if (auto result = OpenOutput(path, request, approved, projectCache, false)) return result;
-        auto root = archive_.getTop();
         parts_.reserve(geometry.size());
         for (const auto& item : geometry) {
             auto& part = parts_.emplace_back();
@@ -176,19 +164,22 @@ public:
             const auto slot = projectCache ? (*source.models)[item.model].slot : item.model;
             auto name = "model_" + std::to_string(slot);
             if (projectCache) name += "_material_0_shader_0_pass_0";
-            part.shape = Geom::OPolyMesh(root, name, sampling_);
-            part.visibility = Geom::CreateVisibilityProperty(part.shape, sampling_);
-            auto props = part.shape.getSchema().getUserProperties();
-            Abc::OUInt64Property(props, "mmsObjectIdLow").set(info.object.id.lo);
-            Abc::OUInt64Property(props, "mmsObjectIdHigh").set(info.object.id.hi);
-            Abc::OUInt64Property(props, "mmsObjectGeneration").set(info.object.generation);
+            MmsAbcWriterMeshDesc desc{};
+            desc.name = name.c_str();
+            desc.hasVisibility = 1;
+            desc.hasSourceMap = projectCache ? 1 : 0;
+            desc.vertexPatch = projectCache ? 1 : 0;
+            desc.hasObjectMeta = 1;
+            desc.objectIdLo = info.object.id.lo;
+            desc.objectIdHi = info.object.id.hi;
+            desc.objectGeneration = info.object.generation;
+            part.meshId = api_->writerAddMesh(writer_, &desc, nullptr, 0);
+            if (part.meshId == UINT32_MAX) return MMS_E_FAILED;
             auto& mesh = part.mesh;
             mesh.positions.resize(info.vertexCount);
             mesh.normals.resize(info.vertexCount);
             mesh.uvs.resize(info.vertexCount);
             if (projectCache) {
-                Abc::OBoolProperty(props, "mdsVertexPatch").set(true);
-                part.sourceMap = Abc::OUInt32ArrayProperty(props, "mdsSourceVertices", sampling_);
                 mesh.sourceVertices.resize(info.vertexCount);
                 std::iota(mesh.sourceVertices.begin(), mesh.sourceVertices.end(), uint32_t(0));
             }
@@ -208,11 +199,12 @@ public:
                 if (!material.indexCount) continue;
                 std::vector<int32_t> faces(material.indexCount / 3);
                 std::iota(faces.begin(), faces.end(), int32_t(material.firstIndex / 3));
-                auto& set = part.shape.getSchema().createFaceSet("material_" + std::to_string(m));
-                set.getSchema().set(Geom::OFaceSetSchema::Sample(Abc::Int32ArraySample(faces)));
+                const auto setName = "material_" + std::to_string(m);
+                if (!api_->writerAddFaceSet(writer_, part.meshId, setName.c_str(), faces.data(), faces.size(), nullptr, 0))
+                    return MMS_E_FAILED;
             }
         }
-        return stream_ ? MMS_OK : MMS_E_FAILED;
+        return MMS_OK;
     }
 
     MmsResult OpenAccessory(const MmsAlembicExportV1& request, uint32_t count) {
@@ -236,11 +228,15 @@ public:
                 if (partBytes > accessoryWorkspace_ - needed) return MMS_E_MEMORY;
                 accessoryWorkspace_ -= partBytes;
                 const auto name = "accessory_" + std::to_string(slot) + "_material_" + std::to_string(material) + "_shader_0_pass_0";
-                part = accessoryParts_.try_emplace(key, archive_.getTop(), name, sampling_).first;
-                for (uint32_t f = 0; f < sample; ++f) WriteSample(part->second, nullptr);
+                MmsAbcWriterMeshDesc desc{};
+                desc.name = name.c_str();
+                const uint32_t meshId = api_->writerAddMesh(writer_, &desc, nullptr, 0);
+                if (meshId == UINT32_MAX) return MMS_E_FAILED;
+                part = accessoryParts_.emplace(key, meshId).first;
+                for (uint32_t f = 0; f < sample; ++f) WriteSample(api_, writer_, part->second, nullptr);
             }
             if (material >= frame.materials.size() || !frame.materials[material].indexCount) {
-                WriteSample(part->second, nullptr);
+                WriteSample(api_, writer_, part->second, nullptr);
                 continue;
             }
             const auto& segment = frame.materials[material];
@@ -258,19 +254,21 @@ public:
                 }
                 mesh.indices.push_back(index);
             }
-            WriteSample(part->second, &mesh);
+            WriteSample(api_, writer_, part->second, &mesh);
         }
         const auto range = accessoryParts_.lower_bound({slot, materials});
         for (auto i = range; i != accessoryParts_.end() && i->first.first == slot; ++i)
-            WriteSample(i->second, nullptr);
-        if (stream_.tellp() > std::streamoff(MMS_MESH_PROJECT_CACHE_MAX_BYTES)) return MMS_E_MEMORY;
-        return stream_ ? MMS_OK : MMS_E_FAILED;
+            WriteSample(api_, writer_, i->second, nullptr);
+        if (api_->writerTell(writer_) > MMS_MESH_PROJECT_CACHE_MAX_BYTES) return MMS_E_MEMORY;
+        return MMS_OK;
     }
 
 private:
     MmsResult OpenOutput(const std::filesystem::path& path, const MmsAlembicExportV1& request,
         const recording_output_path::Selection* approved, bool projectCache, bool local) {
         projectCache_ = projectCache;
+        api_ = alembic_io::Load();
+        if (!api_) return MMS_E_FAILED;
         if (projectCache) {
             const auto folder = local_data::CacheFile(L"mesh_bake_work");
             std::error_code error;
@@ -283,24 +281,22 @@ private:
             if (destination_.existing && !(request.flags & MMS_MESH_EXPORT_REPLACE)) return MMS_E_CONFLICT;
             staging_.Create(destination_.path);
         }
-        stream_.open(staging_.path, std::ios::binary | std::ios::trunc);
-        if (!stream_) return MMS_E_FAILED;
-        Alembic::AbcCoreAbstract::MetaData metadata;
-        metadata.set("application", "MikuMikuStudio");
-        archive_ = Abc::OArchive(Alembic::AbcCoreOgawa::WriteArchive()(&stream_, metadata));
-        sampling_ = archive_.addTimeSampling(Abc::TimeSampling(1.0 / request.samplesPerSecond,
-            request.firstFrame / 30.0));
-        auto root = archive_.getTop();
-        Abc::OStringProperty(root.getProperties(), "coordinateSystem").set("right-handed Y-up; Z reflected from MMD; MMD units");
-        Abc::OInt32Property(root.getProperties(), "sourceFrameRate").set(30);
-        Abc::OInt32Property(root.getProperties(), "sampleFrameRate").set(request.samplesPerSecond);
+        MmsAbcWriterConfig cfg{};
+        cfg.path = staging_.path.c_str();
+        cfg.timeStep = 1.0 / request.samplesPerSecond;
+        cfg.startTime = request.firstFrame / 30.0;
+        cfg.application = "MikuMikuStudio";
+        cfg.coordinateSystem = "right-handed Y-up; Z reflected from MMD; MMD units";
+        cfg.sourceFrameRate = 30;
+        cfg.sampleFrameRate = static_cast<int32_t>(request.samplesPerSecond);
         if (projectCache) {
-            Abc::OInt32Property(root.getProperties(), "mdsBakeFirstFrame").set(request.firstFrame);
-            const auto lastFrame = request.firstFrame + (request.sampleCount - 1) / (request.samplesPerSecond / 30);
-            Abc::OInt32Property(root.getProperties(), "mdsBakeLastFrame").set(static_cast<int32_t>(lastFrame));
+            cfg.hasBakeRange = 1;
+            cfg.bakeFirstFrame = request.firstFrame;
+            cfg.bakeLastFrame = static_cast<int32_t>(request.firstFrame + (request.sampleCount - 1) / (request.samplesPerSecond / 30));
         }
-        if (local) Abc::OBoolProperty(root.getProperties(), "mdsImportedLocal").set(true);
-        return stream_ ? MMS_OK : MMS_E_FAILED;
+        cfg.importedLocal = local ? 1 : 0;
+        writer_ = api_->writerOpen(&cfg, nullptr, 0);
+        return writer_ ? MMS_OK : MMS_E_FAILED;
     }
 
 public:
@@ -319,21 +315,19 @@ public:
                 mesh.normals[i] = {vertex.normal[0], vertex.normal[1], -vertex.normal[2]};
                 mesh.uvs[i] = {vertex.uv[0], 1.f - vertex.uv[1]};
             }
-            WriteSample(part.shape, &mesh, projectCache_ ? &part.sourceMap : nullptr);
-            part.visibility.set(frame.visibility[part.model] ? Geom::kVisibilityVisible : Geom::kVisibilityHidden);
+            WriteSample(api_, writer_, part.meshId, &mesh, 1, frame.visibility[part.model] ? 1 : 0);
         }
-        if (projectCache_ && stream_.tellp() > std::streamoff(MMS_MESH_PROJECT_CACHE_MAX_BYTES)) return MMS_E_MEMORY;
-        return stream_ ? MMS_OK : MMS_E_FAILED;
+        if (projectCache_ && api_->writerTell(writer_) > MMS_MESH_PROJECT_CACHE_MAX_BYTES) return MMS_E_MEMORY;
+        return MMS_OK;
     }
 
     MmsResult Publish(uint32_t& meshes) override {
         const auto count = static_cast<uint32_t>(parts_.size() + accessoryParts_.size());
         parts_.clear();
         accessoryParts_.clear();
-        archive_.reset();
-        stream_.flush();
-        stream_.close();
-        if (!stream_) return MMS_E_FAILED;
+        const bool closed = !writer_ || api_->writerClose(writer_, nullptr, 0) != 0;
+        writer_ = nullptr;
+        if (!closed) return MMS_E_FAILED;
         if (projectCache_) {
             cacheArchive_.value = CreateFileW(staging_.path.c_str(), GENERIC_READ, FILE_SHARE_READ,
                 nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
@@ -467,26 +461,35 @@ Result Export(MMDApp& app,const std::filesystem::path& path,const Options& optio
             target=workRoot/L"MMS-mesh-bake.abc";
         }
         StagingFile staging;
+        std::string loadError;
+        const auto* api = alembic_io::Load(&loadError);
+        if (!api) throw std::runtime_error(loadError);
         staging.Create(target);
         const auto& temporary=staging.path;
         std::set<const void*> bakedObjects;
-        std::ofstream stream(temporary,std::ios::binary|std::ios::trunc);
-        stream.exceptions(std::ios::badbit|std::ios::failbit);
         {
-            Alembic::AbcCoreAbstract::MetaData metadata;metadata.set("application","MikuMikuStudio");
-            Abc::OArchive archive(Alembic::AbcCoreOgawa::WriteArchive()(&stream,metadata));
-            const auto sampling=archive.addTimeSampling(Abc::TimeSampling(1.0/options.framesPerSecond,options.firstFrame/30.0));
-            auto root=archive.getTop();
-            Abc::OStringProperty(root.getProperties(),"coordinateSystem").set("right-handed Y-up; Z reflected from MMD; MMD units");
-            Abc::OInt32Property(root.getProperties(),"sourceFrameRate").set(30);
-            Abc::OInt32Property(root.getProperties(),"sampleFrameRate").set(options.framesPerSecond);
-            std::map<std::string,Geom::OPolyMesh> objects;
-            std::map<std::string,Abc::OUInt32ArrayProperty> sourceMaps;
-            std::set<std::string> legacyOwners;
-            if(options.bakeIntoProject){
-                Abc::OInt32Property(root.getProperties(),"mdsBakeFirstFrame").set(options.firstFrame);
-                Abc::OInt32Property(root.getProperties(),"mdsBakeLastFrame").set(options.lastFrame);
+            MmsAbcWriterConfig cfg{};
+            cfg.path = temporary.c_str();
+            cfg.timeStep = 1.0 / options.framesPerSecond;
+            cfg.startTime = options.firstFrame / 30.0;
+            cfg.application = "MikuMikuStudio";
+            cfg.coordinateSystem = "right-handed Y-up; Z reflected from MMD; MMD units";
+            cfg.sourceFrameRate = 30;
+            cfg.sampleFrameRate = options.framesPerSecond;
+            if (options.bakeIntoProject) {
+                cfg.hasBakeRange = 1;
+                cfg.bakeFirstFrame = options.firstFrame;
+                cfg.bakeLastFrame = options.lastFrame;
             }
+            char errBuf[512]{};
+            struct WriterGuard {
+                const MmsAlembicIoTable* api = nullptr;
+                MmsAbcWriter* w = nullptr;
+                ~WriterGuard() { if (api && w) api->writerClose(w, nullptr, 0); }
+            } wg{api, api->writerOpen(&cfg, errBuf, sizeof(errBuf))};
+            if (!wg.w) throw std::runtime_error(errBuf[0] ? errBuf : "Cannot open Alembic output file");
+            std::map<std::string, uint32_t> objects;
+            std::set<std::string> legacyOwners;
             std::string samplingError;
             capture.BeginSampling();
             // The sampling session truncates the layer chain to [maximum..x]
@@ -590,35 +593,35 @@ Result Export(MMDApp& app,const std::filesystem::path& path,const Options& optio
                         bakedObjects.insert(object);
                         auto found=objects.find(mesh.name);
                         if(found==objects.end()) {
-                            Geom::OPolyMesh shape(root,mesh.name,sampling);
-                            if(mesh.vertexPatch)
-                                Abc::OBoolProperty(shape.getSchema().getUserProperties(),"mdsVertexPatch").set(true);
-                            // Complete native bakes also need the original rows:
-                            // capture reorders and duplicates vertices by material.
-                            // Generated vertices keep their no-source marker.
-                            if(options.bakeIntoProject){
-                                if(mesh.sourceVertices.size()!=mesh.positions.size())
-                                    throw std::runtime_error("This mesh has no source-vertex mapping for a project bake");
-                                sourceMaps.emplace(mesh.name,Abc::OUInt32ArrayProperty(shape.getSchema().getUserProperties(),"mdsSourceVertices",sampling));
-                            }
-                            for(unsigned i=0;i<result.samples;++i)WriteSample(shape,nullptr,sourceMaps.count(mesh.name)?&sourceMaps.at(mesh.name):nullptr);
-                            found=objects.emplace(mesh.name,std::move(shape)).first;
+                            if(options.bakeIntoProject && mesh.sourceVertices.size()!=mesh.positions.size())
+                                throw std::runtime_error("This mesh has no source-vertex mapping for a project bake");
+                            MmsAbcWriterMeshDesc desc{};
+                            desc.name = mesh.name.c_str();
+                            desc.vertexPatch = mesh.vertexPatch ? 1 : 0;
+                            desc.hasSourceMap = options.bakeIntoProject ? 1 : 0;
+                            const uint32_t meshId = api->writerAddMesh(wg.w, &desc, errBuf, sizeof(errBuf));
+                            if (meshId == UINT32_MAX) throw std::runtime_error(errBuf[0] ? errBuf : "Failed to add Alembic mesh");
+                            for(unsigned i=0;i<result.samples;++i)WriteSample(api,wg.w,meshId,nullptr);
+                            found=objects.emplace(mesh.name,meshId).first;
                         }
-                        WriteSample(found->second,&mesh,sourceMaps.count(mesh.name)?&sourceMaps.at(mesh.name):nullptr);written.insert(mesh.name);
+                        WriteSample(api,wg.w,found->second,&mesh);written.insert(mesh.name);
                     }
-                    for(auto& object:objects)if(!written.count(object.first))WriteSample(object.second,nullptr,sourceMaps.count(object.first)?&sourceMaps.at(object.first):nullptr);
+                    for(auto& object:objects)if(!written.count(object.first))WriteSample(api,wg.w,object.second,nullptr);
                     ++result.samples;
                     if(options.preview&&preview.Due(frame==options.lastFrame))preview.Present();
                     return true;
                 },samplingError);
             capture.EndSampling();
             if(!complete&&!result.cancelled)throw std::runtime_error(samplingError.empty()?"Geometry sampling did not complete":samplingError);
-            if(options.bakeIntoProject)for(auto& [name,mesh]:objects)
-                if(legacyOwners.count(mesh_bake::ObjectName(name)))Abc::OBoolProperty(mesh.getSchema().getUserProperties(),"mdsLegacyGeometry").set(true);
+            if(options.bakeIntoProject)for(auto& [name,meshId]:objects)
+                if(legacyOwners.count(mesh_bake::ObjectName(name)))api->writerSetMeshBool(wg.w,meshId,"mdsLegacyGeometry",1,nullptr,0);
             result.meshes=unsigned(objects.size());
             if(!result.cancelled&&!result.meshes)throw std::runtime_error("No visible mesh draws were captured; the current rendering path cannot be exported");
+            MmsAbcWriter* toClose = wg.w;
+            wg.w = nullptr;
+            if (!api->writerClose(toClose, errBuf, sizeof(errBuf)))
+                throw std::runtime_error(errBuf[0] ? errBuf : "Failed to close Alembic archive");
         }
-        stream.flush();stream.close();
         if(result.cancelled)return result;
         FileIdentity sampled{};
         {

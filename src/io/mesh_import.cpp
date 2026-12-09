@@ -5,8 +5,7 @@
 #include "mikumikustudio/text_encoding.hpp"
 #include "../plugins/scene_resource_budget.hpp"
 
-#include <Alembic/AbcCoreOgawa/All.h>
-#include <Alembic/AbcGeom/All.h>
+#include "mms_alembic_capi.h"
 #include "ufbx.h"
 #include <wrl/client.h>
 
@@ -25,15 +24,27 @@
 
 namespace mikumikustudio::mesh_import {
 namespace {
-namespace Abc = Alembic::Abc;
-namespace Geom = Alembic::AbcGeom;
+
+struct Vec3 {
+    float x = 0, y = 0, z = 0;
+    Vec3 operator-(const Vec3& o) const noexcept { return {x - o.x, y - o.y, z - o.z}; }
+    Vec3 cross(const Vec3& o) const noexcept {
+        return {y * o.z - z * o.y, z * o.x - x * o.z, x * o.y - y * o.x};
+    }
+    float length2() const noexcept { return x * x + y * y + z * z; }
+    void normalize() noexcept {
+        const float inv = 1.0f / std::sqrt(length2());
+        x *= inv; y *= inv; z *= inv;
+    }
+};
+struct Vec2 { float x = 0, y = 0; };
 
 struct Mesh {
-    std::vector<Abc::V3f> positions, normals;
-    std::vector<Abc::V2f> uvs;
+    std::vector<Vec3> positions, normals;
+    std::vector<Vec2> uvs;
     std::vector<std::int32_t> indices;
 
-    void Add(const Abc::V3f& position, const Abc::V3f& normal, const Abc::V2f& uv) {
+    void Add(const Vec3& position, const Vec3& normal, const Vec2& uv) {
         if (positions.size() >= INT32_MAX ||
             !std::isfinite(position.x) || !std::isfinite(position.y) || !std::isfinite(position.z))
             throw std::runtime_error("Invalid imported vertex");
@@ -50,27 +61,9 @@ struct Mesh {
                 auto& n = normals[j];
                 if (!(n.length2() > 0) || !std::isfinite(n.length2())) n = face;
                 if (n.length2() > 0 && std::isfinite(n.length2())) n.normalize();
-                else n = Abc::V3f(0, 1, 0);
+                else n = Vec3{0, 1, 0};
             }
         }
-    }
-
-    void Write(Geom::OPolyMesh& target) {
-        NormalizeNormals();
-        const std::vector<std::int32_t> counts(indices.size() / 3, 3);
-        const Abc::V3f empty3(0);
-        const Abc::V2f empty2(0);
-        const std::int32_t emptyIndex = 0;
-        // Non-null zero-length arrays explicitly clear geometry at this sample.
-        Geom::OPolyMeshSchema::Sample sample(
-            Abc::P3fArraySample(positions.empty() ? &empty3 : positions.data(), positions.size()),
-            Abc::Int32ArraySample(indices.empty() ? &emptyIndex : indices.data(), indices.size()),
-            Abc::Int32ArraySample(counts.empty() ? &emptyIndex : counts.data(), counts.size()));
-        sample.setUVs({Abc::V2fArraySample(uvs.empty() ? &empty2 : uvs.data(), uvs.size()),
-                       Geom::kVertexScope});
-        sample.setNormals({Abc::N3fArraySample(normals.empty() ? &empty3 : normals.data(), normals.size()),
-                           Geom::kVertexScope});
-        target.getSchema().set(sample);
     }
 };
 
@@ -85,246 +78,20 @@ void CheckDuration(double seconds) {
         throw std::runtime_error("Mesh animation exceeds the timeline range");
 }
 
-template<class Property>
-void AddTimes(const Property& property, std::set<double>& times) {
-    if (!property.valid()) return;
-    const auto sampling = property.getTimeSampling();
-    for (std::size_t i = 0; i < property.getNumSamples(); ++i) {
-        const double time = sampling->getSampleTime(i);
-        if (!std::isfinite(time)) throw std::runtime_error("Invalid Alembic sample time");
-        times.insert(time);
-    }
-}
-
-struct AbcObject {
-    Abc::IObject object;
-    std::vector<Geom::IXform> parents;
-    std::vector<Geom::IVisibilityProperty> visibility;
-    std::set<double> times;
-    std::vector<Geom::IFaceSet> faceSets;
-};
-
-template<class MeshType>
-void AddMeshTimes(MeshType& mesh, std::set<double>& times) {
-    auto& schema = mesh.getSchema();
-    AddTimes(schema, times);
-    AddTimes(schema.getUVsParam(), times);
-    if constexpr (std::is_same_v<MeshType, Geom::IPolyMesh>)
-        AddTimes(schema.getNormalsParam(), times);
-}
-
-void FindAbcMeshes(const Abc::IObject& object, std::vector<Geom::IXform> parents,
-                   std::vector<Geom::IVisibilityProperty> visibility,
-                   std::vector<AbcObject>& meshes, unsigned depth) {
-    if (depth > 256) throw std::runtime_error("Alembic hierarchy is too deep");
-    if (Geom::IXform::matches(object.getHeader()))
-        parents.emplace_back(object, Abc::kWrapExisting);
-    auto current = object;
-    auto visible = Geom::GetVisibilityProperty(current);
-    if (visible.valid()) visibility.push_back(visible);
-    const bool poly = Geom::IPolyMesh::matches(object.getHeader());
-    if (poly || Geom::ISubD::matches(object.getHeader())) {
-        AbcObject entry{object, parents, visibility, {}, {}};
-        if (poly) {
-            Geom::IPolyMesh mesh(object, Abc::kWrapExisting);
-            AddMeshTimes(mesh, entry.times);
-        } else {
-            Geom::ISubD mesh(object, Abc::kWrapExisting);
-            AddMeshTimes(mesh, entry.times);
-        }
-        for (auto& parent : parents) AddTimes(parent.getSchema(), entry.times);
-        for (auto& property : visibility) AddTimes(property, entry.times);
-        // Preserve archive order, including material_2 before material_10 in
-        // archives written in material slot order.
-        for (std::size_t i = 0; i < object.getNumChildren(); ++i) {
-            const auto& header = object.getChildHeader(i);
-            if (!Geom::IFaceSet::matches(header)) continue;
-            if (entry.faceSets.size() >= 65536) throw std::runtime_error("Too many Alembic face sets");
-            auto& set = entry.faceSets.emplace_back(object, header.getName());
-            if (set.getSchema().getNumSamples() > 1 && !set.getSchema().isConstant())
-                AddTimes(set.getSchema(), entry.times);
-        }
-        if (!entry.times.empty()) meshes.push_back(std::move(entry));
-    }
-    for (std::size_t i = 0; i < object.getNumChildren(); ++i)
-        FindAbcMeshes(object.getChild(i), parents, visibility, meshes, depth + 1);
-}
-
-std::size_t AbcAttributeIndex(Geom::GeometryScope scope, std::size_t face,
-                              std::size_t corner, std::size_t vertex) {
-    switch (scope) {
-    case Geom::kConstantScope: return 0;
-    case Geom::kUniformScope: return face;
-    case Geom::kFacevaryingScope: return corner;
-    default: return vertex;
-    }
-}
-
-template<class MeshType>
-void SampleAbc(MeshType& mesh, const AbcObject& entry, double time, std::vector<Mesh>& parts) {
-    const Abc::ISampleSelector sampleAt(time, Abc::ISampleSelector::kFloorIndex);
-    for (auto it = entry.visibility.rbegin(); it != entry.visibility.rend(); ++it) {
-        const auto value = it->getValue(sampleAt);
-        if (value == Geom::kVisibilityHidden) return;
-        if (value == Geom::kVisibilityVisible) break;
-    }
-    Abc::M44d transform;
-    for (auto parent : entry.parents) {
-        const auto sample = parent.getSchema().getValue(sampleAt);
-        transform = sample.getInheritsXforms() ? sample.getMatrix() * transform : sample.getMatrix();
-    }
-    const auto normalTransform = transform.inverse().transposed();
-    const bool mirrored = transform.determinant() < 0;
-    auto& schema = mesh.getSchema();
-    const auto sample = schema.getValue(sampleAt);
-    const auto positions = sample.getPositions();
-    const auto indices = sample.getFaceIndices();
-    const auto counts = sample.getFaceCounts();
-    if (!positions || positions->size() == 0) return;
-    if (!indices || !counts) throw std::runtime_error("Alembic mesh has no face topology");
-
-    const auto unassigned = entry.faceSets.size();
-    std::vector<std::size_t> materials;
-    if (!entry.faceSets.empty()) materials.assign(counts->size(), unassigned);
-    for (std::size_t slot = 0; slot < entry.faceSets.size(); ++slot) {
-        const auto& faces = entry.faceSets[slot].getSchema();
-        if (!faces.getNumSamples()) continue;
-        const auto members = faces.getValue(sampleAt).getFaces();
-        if (!members) continue;
-        for (std::size_t i = 0; i < members->size(); ++i) {
-            const auto face = (*members)[i];
-            if (face < 0 || static_cast<std::size_t>(face) >= materials.size())
-                throw std::runtime_error("Alembic face set refers outside the mesh topology");
-            // Non-exclusive selection sets can overlap. Draw each face once
-            // using the first authored set that contains it.
-            if (materials[face] == unassigned) materials[face] = slot;
-        }
-    }
-
-    const auto uvParam = schema.getUVsParam();
-    const auto uvs = uvParam.valid() ? uvParam.getExpandedValue(sampleAt).getVals() : nullptr;
-    Geom::IN3fGeomParam normalParam;
-    if constexpr (std::is_same_v<MeshType, Geom::IPolyMesh>) normalParam = schema.getNormalsParam();
-    const auto normals = normalParam.valid() ? normalParam.getExpandedValue(sampleAt).getVals() : nullptr;
+size_t TriangulateUfbxPolygon(uint32_t* outCorners, size_t outCap,
+                              const double* polyXyz, size_t count) {
     std::vector<ufbx_vec3> polygon;
-    std::vector<std::uint32_t> polygonIndices, corners;
-    std::size_t cursor = 0;
-    for (std::size_t face = 0; face < counts->size(); ++face) {
-        const auto count = (*counts)[face];
-        if (count < 3 || std::size_t(count) > indices->size() - cursor)
-            throw std::runtime_error("Invalid Alembic face");
-        auto& result = parts[materials.empty() ? 0 : materials[face]];
-        const auto add = [&](std::size_t corner) {
-            const auto vertex = (*indices)[corner];
-            if (vertex < 0 || std::size_t(vertex) >= positions->size())
-                throw std::runtime_error("Invalid Alembic vertex index");
-            const auto& p = (*positions)[vertex];
-            Abc::V3d position, normal(0);
-            transform.multVecMatrix(Abc::V3d(p.x, p.y, p.z), position);
-            Abc::V2f uv(0);
-            if (uvs) {
-                const auto i = AbcAttributeIndex(uvParam.getScope(), face, corner, vertex);
-                if (i < uvs->size()) uv = (*uvs)[i];
-            }
-            if (normals) {
-                const auto i = AbcAttributeIndex(normalParam.getScope(), face, corner, vertex);
-                if (i < normals->size()) {
-                    const auto& n = (*normals)[i];
-                    normalTransform.multDirMatrix(Abc::V3d(n.x, n.y, n.z), normal);
-                }
-            }
-            result.Add(Abc::V3f(position), Abc::V3f(normal), uv);
-        };
-        if (count == 3) {
-            add(cursor);
-            add(cursor + (mirrored ? 2 : 1));
-            add(cursor + (mirrored ? 1 : 2));
-        } else {
-            polygon.clear();
-            for (std::int32_t i = 0; i < count; ++i) {
-                const auto vertex = (*indices)[cursor + i];
-                if (vertex < 0 || std::size_t(vertex) >= positions->size())
-                    throw std::runtime_error("Invalid Alembic vertex index");
-                const auto& p = (*positions)[vertex];
-                polygon.push_back({p.x, p.y, p.z});
-            }
-            polygonIndices.resize(count);
-            std::iota(polygonIndices.begin(), polygonIndices.end(), 0u);
-            corners.resize(std::size_t(count - 2) * 3);
-            ufbx_mesh outline{};
-            outline.num_indices = polygon.size();
-            outline.vertex_position.values = {polygon.data(), polygon.size()};
-            outline.vertex_position.indices = {polygonIndices.data(), polygonIndices.size()};
-            const auto triangles = ufbx_triangulate_face(corners.data(), corners.size(), &outline,
-                {0, static_cast<std::uint32_t>(count)});
-            for (std::size_t i = 0; i < std::size_t(triangles) * 3; i += 3) {
-                add(cursor + corners[i]);
-                add(cursor + corners[i + (mirrored ? 2 : 1)]);
-                add(cursor + corners[i + (mirrored ? 1 : 2)]);
-            }
-        }
-        cursor += count;
-    }
-    if (cursor != indices->size()) throw std::runtime_error("Alembic mesh has excess face indices");
-}
-
-template<class MeshType>
-bool WriteAbcMesh(const AbcObject& entry, Abc::OArchive& output, std::uint32_t sampling,
-                  int accessorySlot, std::uint32_t& materialCount) {
-    MeshType mesh(entry.object, Abc::kWrapExisting);
-    std::vector<Geom::OPolyMesh> targets;
-    const auto addTarget = [&](const std::string& name) {
-        auto& target = targets.emplace_back(output.getTop(), MeshName(accessorySlot, materialCount++), sampling);
-        Abc::OStringProperty(target.getSchema().getUserProperties(), "mdsMaterialName").set(name);
-    };
-    for (const auto& set : entry.faceSets) addTarget(set.getName());
-    if (targets.empty()) addTarget(entry.object.getName());
-    bool hasGeometry = false;
-    std::size_t previousSamples = 0;
-    for (const double time : entry.times) {
-        std::vector<Mesh> parts(entry.faceSets.size() + 1);
-        SampleAbc(mesh, entry, time, parts);
-        if (targets.size() < parts.size() && !parts.back().indices.empty()) {
-            addTarget(entry.object.getName());
-            Mesh empty;
-            for (std::size_t i = 0; i < previousSamples; ++i) empty.Write(targets.back());
-        }
-        for (std::size_t i = 0; i < targets.size(); ++i) {
-            hasGeometry |= !parts[i].positions.empty();
-            parts[i].Write(targets[i]);
-        }
-        ++previousSamples;
-    }
-    return hasGeometry;
-}
-
-int ImportAbc(std::ifstream& input, Abc::OArchive& output, int slot, std::uint32_t& materialCount) {
-    std::vector<std::istream*> streams{&input};
-    Abc::IArchive source(Alembic::AbcCoreOgawa::ReadArchive(streams), "Imported mesh");
-    std::vector<AbcObject> meshes;
-    FindAbcMeshes(source.getTop(), {}, {}, meshes, 0);
-    if (meshes.empty()) throw std::runtime_error("Alembic archive contains no polygon meshes");
-    double start = *meshes.front().times.begin();
-    double end = *meshes.front().times.rbegin();
-    for (const auto& mesh : meshes) {
-        start = std::min(start, *mesh.times.begin());
-        end = std::max(end, *mesh.times.rbegin());
-    }
-    CheckDuration(end - start);
-    bool hasGeometry = false;
-    for (const auto& mesh : meshes) {
-        std::vector<double> times;
-        times.reserve(mesh.times.size());
-        for (const double time : mesh.times) times.push_back(time - start);
-        const auto sampling = output.addTimeSampling(
-            Abc::TimeSampling(Abc::TimeSamplingType(Abc::TimeSamplingType::kAcyclic), times));
-        if (Geom::IPolyMesh::matches(mesh.object.getHeader()))
-            hasGeometry |= WriteAbcMesh<Geom::IPolyMesh>(mesh, output, sampling, slot, materialCount);
-        else
-            hasGeometry |= WriteAbcMesh<Geom::ISubD>(mesh, output, sampling, slot, materialCount);
-    }
-    if (!hasGeometry) throw std::runtime_error("Alembic archive has no visible triangles");
-    return static_cast<int>(std::ceil((end - start) * 30 - 1e-9));
+    polygon.reserve(count);
+    for (size_t i = 0; i < count; ++i)
+        polygon.push_back({polyXyz[i * 3 + 0], polyXyz[i * 3 + 1], polyXyz[i * 3 + 2]});
+    std::vector<std::uint32_t> polygonIndices(count);
+    std::iota(polygonIndices.begin(), polygonIndices.end(), 0u);
+    ufbx_mesh outline{};
+    outline.num_indices = polygon.size();
+    outline.vertex_position.values = {polygon.data(), polygon.size()};
+    outline.vertex_position.indices = {polygonIndices.data(), polygonIndices.size()};
+    return ufbx_triangulate_face(outCorners, outCap, &outline,
+        {0, static_cast<std::uint32_t>(count)});
 }
 
 std::runtime_error FbxError(const ufbx_error& error) {
@@ -628,19 +395,32 @@ HRESULT LoadObj(const std::filesystem::path& input, IDirect3DDevice9* device,
                             if (!std::isfinite(value)) value = 0.f;
                         vertices.push_back(vertex);
                     }
-                    const Abc::V3f p0(vertices[firstVertex].position);
-                    const Abc::V3f p1(vertices[firstVertex + 1].position);
-                    const Abc::V3f p2(vertices[firstVertex + 2].position);
-                    const auto faceNormal = (p1 - p0).cross(p2 - p0);
+                    const auto& p0 = vertices[firstVertex].position;
+                    const auto& p1 = vertices[firstVertex + 1].position;
+                    const auto& p2 = vertices[firstVertex + 2].position;
+                    const float e1x = p1[0] - p0[0], e1y = p1[1] - p0[1], e1z = p1[2] - p0[2];
+                    const float e2x = p2[0] - p0[0], e2y = p2[1] - p0[1], e2z = p2[2] - p0[2];
+                    const float fnx = e1y * e2z - e1z * e2y;
+                    const float fny = e1z * e2x - e1x * e2z;
+                    const float fnz = e1x * e2y - e1y * e2x;
                     for (size_t i = firstVertex; i < vertices.size(); ++i) {
                         auto& raw = vertices[i].normal;
-                        Abc::V3f normal(raw);
-                        if (!(normal.length2() > 0) || !std::isfinite(normal.length2())) normal = faceNormal;
-                        if (normal.length2() > 0 && std::isfinite(normal.length2())) normal.normalize();
-                        else normal = Abc::V3f(0, 1, 0);
-                        raw[0] = normal.x;
-                        raw[1] = normal.y;
-                        raw[2] = normal.z;
+                        float nx = raw[0], ny = raw[1], nz = raw[2];
+                        float len2 = nx * nx + ny * ny + nz * nz;
+                        if (!(len2 > 0.0f) || !std::isfinite(len2)) {
+                            nx = fnx; ny = fny; nz = fnz;
+                            len2 = nx * nx + ny * ny + nz * nz;
+                        }
+                        if (len2 > 0.0f && std::isfinite(len2)) {
+                            const float inv = 1.0f / std::sqrt(len2);
+                            raw[0] = nx * inv;
+                            raw[1] = ny * inv;
+                            raw[2] = nz * inv;
+                        } else {
+                            raw[0] = 0.0f;
+                            raw[1] = 1.0f;
+                            raw[2] = 0.0f;
+                        }
                     }
                     attributes.push_back(subset);
                 }
@@ -721,29 +501,24 @@ bool IsSupported(const wchar_t* path) noexcept {
 
 bool Convert(const std::filesystem::path& input, const std::filesystem::path& output,
              int accessorySlot, int& lastFrame, std::string& error, std::uint32_t* materialCount) {
-    try {
-        if (_wcsicmp(input.extension().c_str(), L".abc") != 0)
-            throw std::runtime_error("Expected an Alembic mesh");
-        std::ifstream source(input, std::ios::binary);
-        if (!source) throw std::runtime_error("Cannot open mesh file");
-        std::ofstream destination(output, std::ios::binary | std::ios::trunc);
-        if (!destination) throw std::runtime_error("Cannot create mesh import cache");
-        int endFrame;
-        std::uint32_t count = 0;
-        {
-            Abc::OArchive archive(Alembic::AbcCoreOgawa::WriteArchive()(&destination, Abc::MetaData{}));
-            Abc::OBoolProperty(archive.getTop().getProperties(), "mdsImportedLocal").set(true);
-            endFrame = ImportAbc(source, archive, accessorySlot, count);
-        }
-        destination.close();
-        if (!destination) throw std::runtime_error("Cannot write mesh import cache");
-        lastFrame = endFrame;
-        if (materialCount) *materialCount = count;
-        error.clear();
-        return true;
-    } catch (const std::exception& e) {
-        error = e.what();
+    if (_wcsicmp(input.extension().c_str(), L".abc") != 0) {
+        error = "Expected an Alembic mesh";
         return false;
     }
+    const auto* api = alembic_io::Load(&error);
+    if (!api) return false;
+    int endFrame = 0;
+    std::uint32_t count = 0;
+    char errBuf[512]{};
+    if (!api->importConvertAbc(input.c_str(), output.c_str(), accessorySlot,
+                               frame_limits::maximum, TriangulateUfbxPolygon,
+                               &endFrame, &count, errBuf, sizeof(errBuf))) {
+        error = errBuf[0] ? errBuf : "Alembic import failed";
+        return false;
+    }
+    lastFrame = endFrame;
+    if (materialCount) *materialCount = count;
+    error.clear();
+    return true;
 }
 }

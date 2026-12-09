@@ -86,40 +86,76 @@ void AddLegacyName(HWND combo, const char (&text)[N]) {
     SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(name.c_str()));
 }
 
-// One morph-category group (see header comment).
-void RefreshMorphGroup(unsigned char* m, mdl::MorphPanel panel, int comboId,
-                       int sliderId, int editId, std::size_t selector) {
-    HWND combo = Dlg(m, comboId);
-    SendMessageW(combo, CB_RESETCONTENT, 0, 0);
+struct ScopedComboRedraw {
+    HWND hwnd = nullptr;
+    explicit ScopedComboRedraw(HWND combo) noexcept : hwnd(combo) {
+        if (hwnd) SendMessageW(hwnd, WM_SETREDRAW, FALSE, 0);
+    }
+    ~ScopedComboRedraw() noexcept {
+        if (hwnd) {
+            SendMessageW(hwnd, WM_SETREDRAW, TRUE, 0);
+            InvalidateRect(hwnd, nullptr, FALSE);
+        }
+    }
+    ScopedComboRedraw(const ScopedComboRedraw&) = delete;
+    ScopedComboRedraw& operator=(const ScopedComboRedraw&) = delete;
+};
+
+void RefreshAllMorphGroups(unsigned char* m, bool useEnglishNames) {
+    struct Group {
+        mdl::MorphPanel panel;
+        int comboId, sliderId, editId;
+        std::size_t selector;
+        HWND combo = nullptr;
+        int first = -1;
+        int selectedRow = -1;
+    };
+    Group groups[4] = {
+        {mdl::MorphPanel::eyebrow, 504, 505, 506, 0},
+        {mdl::MorphPanel::eye,     509, 510, 511, 1},
+        {mdl::MorphPanel::mouth,   514, 515, 516, 2},
+        {mdl::MorphPanel::other,   519, 520, 521, 3},
+    };
+    for (auto& g : groups) {
+        g.combo = Dlg(m, g.comboId);
+        if (g.combo) SendMessageW(g.combo, WM_SETREDRAW, FALSE, 0);
+        SendMessageW(g.combo, CB_RESETCONTENT, 0, 0);
+    }
     auto* model = mdl::Mdl(m);
-    int first = -1;
-    int selectedRow = -1;
     for (std::uint32_t i = 0; model->morphs != nullptr && i < model->morphCount; ++i) {
         const auto& morph = model->morphs[i];
-        if (morph.panel != panel) continue;
-        const auto name = text_encoding::MorphLabel(
-            morph, g_Block != nullptr && UiUsesEnglishNames(g_Block->EnglishUI()));
-        const LRESULT row = SendMessageW(combo, CB_ADDSTRING, 0,
+        Group* target = nullptr;
+        for (auto& g : groups) {
+            if (g.panel == morph.panel) { target = &g; break; }
+        }
+        if (!target) continue;
+        const auto name = text_encoding::MorphLabel(morph, useEnglishNames);
+        const LRESULT row = SendMessageW(target->combo, CB_ADDSTRING, 0,
                                          reinterpret_cast<LPARAM>(name.c_str()));
         if (row == CB_ERR || row == CB_ERRSPACE) continue;
-        SendMessageW(combo, CB_SETITEMDATA, row, i);
-        if (first < 0) first = static_cast<int>(i);
-        if (model->selectedMorphs[selector] == static_cast<int>(i))
-            selectedRow = static_cast<int>(row);
+        SendMessageW(target->combo, CB_SETITEMDATA, row, i);
+        if (target->first < 0) target->first = static_cast<int>(i);
+        if (model->selectedMorphs[target->selector] == static_cast<int>(i))
+            target->selectedRow = static_cast<int>(row);
     }
-    // Reject stale selections after a model reload before reading their value.
-    if (selectedRow < 0) {
-        model->selectedMorphs[selector] = first;
-        selectedRow = first < 0 ? -1 : 0;
+    for (auto& g : groups) {
+        if (g.selectedRow < 0) {
+            model->selectedMorphs[g.selector] = g.first;
+            g.selectedRow = g.first < 0 ? -1 : 0;
+        }
+        SendMessageW(g.combo, CB_SETCURSEL, g.selectedRow, 0);
+        if (g.combo) {
+            SendMessageW(g.combo, WM_SETREDRAW, TRUE, 0);
+            InvalidateRect(g.combo, nullptr, FALSE);
+        }
+        const int selected = model->selectedMorphs[g.selector];
+        const float value = selected >= 0 ? model->morphs[selected].value : 0.0f;
+        SendMessageW(Dlg(m, g.sliderId), TBM_SETPOS, TRUE,
+                     static_cast<LPARAM>(value * 100.0f));
+        char text[64];
+        sprintf_s(text, "%5.4f", value);
+        SetWindowTextA(Dlg(m, g.editId), text);
     }
-    SendMessageW(combo, CB_SETCURSEL, selectedRow, 0);
-    const int selected = model->selectedMorphs[selector];
-    const float value = selected >= 0 ? model->morphs[selected].value : 0.0f;
-    SendMessageW(Dlg(m, sliderId), TBM_SETPOS, TRUE,
-                 static_cast<LPARAM>(value * 100.0f));
-    char text[64];
-    sprintf_s(text, "%5.4f", value);
-    SetWindowTextA(Dlg(m, editId), text);
 }
 
 }  // namespace
@@ -129,27 +165,28 @@ void PostLoadInit(unsigned char* m) {
 
     // ---- bone combo 443 (from IK chains) ----------------------------------
     HWND boneCombo = Dlg(m, 443);
-    SendMessage(boneCombo, CB_RESETCONTENT, 0, 0);
     mdl::ModelRecord* model = mdl::Mdl(m);
     mikumikustudio::mdl::BoneRecord* bones = model->boneTable;
-    // The combo names follow the English UI only, exactly like the tree panel
-    // (ui_panel_sweep.cpp) and the palette.  Reading the per-model flag here
-    // was inconsistent twice over: PMX loads never set it, and pmd_load stored
-    // the raw language byte, so CHS/JP could show English bones next to
-    // Japanese morph names (and vice versa).  Naming is a UI-language
-    // decision, so take it from the live UI language.
     const bool useEnglishNames = g_Block != nullptr && UiUsesEnglishNames(g_Block->EnglishUI());
-    const int chainCount = static_cast<int>(model->ikChainCount);
-    if (chainCount > 0) {
-        for (int i = 0; i < chainCount; ++i) {
-            const std::int32_t boneIdx = mdl::IkChains(m)[i].boneIndex;
-            const auto name = boneIdx >= 0 && static_cast<std::uint32_t>(boneIdx) < model->boneCount
-                ? text_encoding::BoneLabel(bones[boneIdx], useEnglishNames) : std::wstring{};
-            SendMessageW(boneCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(name.c_str()));
+    {
+        ScopedComboRedraw boneRedraw(boneCombo);
+        SendMessage(boneCombo, CB_RESETCONTENT, 0, 0);
+        const int chainCount = static_cast<int>(model->ikChainCount);
+        if (chainCount > 0) {
+            SendMessageW(boneCombo, CB_INITSTORAGE, static_cast<WPARAM>(chainCount),
+                         static_cast<LPARAM>(chainCount) * 32);
+            for (int i = 0; i < chainCount; ++i) {
+                const std::int32_t boneIdx = mdl::IkChains(m)[i].boneIndex;
+                const auto name = boneIdx >= 0 && static_cast<std::uint32_t>(boneIdx) < model->boneCount
+                    ? text_encoding::BoneLabel(bones[boneIdx], useEnglishNames) : std::wstring{};
+                SendMessageW(boneCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(name.c_str()));
+            }
+        }
+        if (mdl::IkChains(m) != nullptr) {
+            SendMessageA(boneCombo, CB_SETCURSEL, 0, 0);
         }
     }
     if (mdl::IkChains(m) != nullptr) {
-        SendMessageA(boneCombo, CB_SETCURSEL, 0, 0);
         CheckRadioButton(main, 444, 445,
                          mdl::IkChains(m)[0].enabled != 0 ? 444 : 445);
     }
@@ -163,14 +200,16 @@ void PostLoadInit(unsigned char* m) {
                 model->toonFlag != 0 ? 1 : 0, 0);
 
     // ---- four morph groups --------------------------------------------------
-    RefreshMorphGroup(m, mdl::MorphPanel::eyebrow, 504, 505, 506, 0);
-    RefreshMorphGroup(m, mdl::MorphPanel::eye, 509, 510, 511, 1);
-    RefreshMorphGroup(m, mdl::MorphPanel::mouth, 514, 515, 516, 2);
-    RefreshMorphGroup(m, mdl::MorphPanel::other, 519, 520, 521, 3);
+    RefreshAllMorphGroups(m, useEnglishNames);
 
     // ---- frame-registration combo 434 ---------------------------------------
     HWND frameCombo = Dlg(m, 434);
-    SendMessage(frameCombo, CB_RESETCONTENT, 0, 0);
+    {
+        ScopedComboRedraw frameRedraw(frameCombo);
+        SendMessage(frameCombo, CB_RESETCONTENT, 0, 0);
+        const std::uint32_t estItems = 16u + mikumikustudio::mdl::FacialFrameCount(*model) + model->rigidBodyCount;
+        SendMessageW(frameCombo, CB_INITSTORAGE, static_cast<WPARAM>(estItems),
+                     static_cast<LPARAM>(estItems) * 32);
     const bool chinese = g_Block != nullptr && g_Block->EnglishUI() == 2;
     const auto addItem = [&](const wchar_t* name, unsigned item) {
         const auto row = SendMessageW(frameCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(name));
@@ -231,6 +270,7 @@ void PostLoadInit(unsigned char* m) {
     }
     SendMessageA(frameCombo, CB_SETCURSEL,
                  model->frameRegistrationSelection, 0);
+    }
 }
 
 namespace model_load_ui {
