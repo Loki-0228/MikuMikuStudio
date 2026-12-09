@@ -1,4 +1,5 @@
 #include "mikumikustudio/default_effect.hpp"
+#include "compressed_effect.hpp"
 #include "mikumikustudio/legacy_mme.hpp"
 #include "mikumikustudio/d3dx_effect.hpp"
 #include "mikumikustudio/mmd_app.hpp"
@@ -132,11 +133,14 @@ bool QueueDefaultEffect(D3DRenderer* renderer, int resource) {
         const auto data = info ? LoadResource(nullptr, info) : nullptr;
         const auto* bytes = data ? static_cast<const char*>(LockResource(data)) : nullptr;
         if (!bytes || !size) return false;
-        work->source.assign(bytes, bytes + size);
+        if (!effect_res::MaybeDecompress(bytes, size, work->source)) {
+            work->source.assign(bytes, bytes + size);
+        }
         // Full builds embed D3DX bytecode. Retain the asynchronous source path
         // for legacy resources and builds without the resource generator.
         const unsigned char compiledHeader[] = {0x01, 0x09, 0xff, 0xfe};
-        if (size >= sizeof compiledHeader && !std::memcmp(bytes, compiledHeader, sizeof compiledHeader)) {
+        if (work->source.size() >= sizeof compiledHeader &&
+            !std::memcmp(work->source.data(), compiledHeader, sizeof compiledHeader)) {
             work->binary = std::move(work->source);
             work->result = S_OK;
             work->done.store(true, std::memory_order_release);

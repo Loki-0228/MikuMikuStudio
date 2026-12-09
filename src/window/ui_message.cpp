@@ -377,8 +377,7 @@ LRESULT CALLBACK TranslateButtons(int code, WPARAM wp, LPARAM lp) {
                 // WS_CLIPCHILDREN keeps damage to a GPU child out of the
                 // editor's WM_PAINT. Listen to the visible presentation surface.
                 const HWND parent = app->FloatingWindow() ? app->FloatingWindow() : app->MainWindow();
-                for (const auto* name : {viewport_presentation_windows::kNativeScene,
-                                         viewport_presentation_windows::kOn12Scene}) {
+                for (const auto* name : {viewport_presentation_windows::kNativeScene}) {
                     HWND child = FindWindowExW(parent, nullptr, name, nullptr);
                     if (child && IsWindowVisible(child) && SetWindowSubclass(child, DeleteViewportPaint,
                             reinterpret_cast<UINT_PTR>(active), reinterpret_cast<DWORD_PTR>(app))) {

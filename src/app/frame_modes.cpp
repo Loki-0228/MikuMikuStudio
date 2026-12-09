@@ -802,6 +802,26 @@ void DragBackground(MMDApp* app, bool zoom, int dx, int dy) {
 #endif
 }
 
+bool EnsureValidSelectedAccessorySlot(MMDApp* app) {
+    if (!app) return false;
+    const unsigned cur = app->SelectedAccessorySlot();
+    if (cur < kModelSlotCount && app->AccessorySlot(cur) != nullptr)
+        return true;
+    int bestSlot = -1;
+    unsigned bestOrder = 256;
+    for (int slot = 0; slot < kModelSlotCount; ++slot) {
+        if (const auto* acc = app->AccessorySlot(slot)) {
+            if (bestSlot < 0 || acc->order < bestOrder) {
+                bestSlot = slot;
+                bestOrder = acc->order;
+            }
+        }
+    }
+    if (bestSlot < 0) return false;
+    app->SelectedAccessorySlot() = static_cast<std::uint8_t>(bestSlot);
+    return true;
+}
+
 void BeginOrEndViewportToolDrag(MMDApp* app, int operation) {
 #if !MMD_ORIGINAL_PROFILE
     if (app->LeftMouseButtonState() == 1)
@@ -831,9 +851,13 @@ void BeginOrEndViewportToolDrag(MMDApp* app, int operation) {
                 return;
             }
         }
-    } else if (app->LeftMouseButtonState() == 1 && plugins::AccessoryHudOperation(*app, operation)) {
-        if (auto* history = plugins::BoundNativePoseHistory(app) ? plugins::BoundNativePoseHistory(app) : plugins::NativeHistory(app)) {
-            if (plugins::BeginAccessoryHudGesture(*app, *history, ViewportWindow(app), operation) != MMS_OK) return;
+    } else if (app->LeftMouseButtonState() == 1 && operation >= 15 && operation <= 20 &&
+               app->CameraMode() != 0 && EffectiveCoordinateState(app) == 2) {
+        if (!EnsureValidSelectedAccessorySlot(app)) return;
+        if (plugins::AccessoryHudOperation(*app, operation)) {
+            if (auto* history = plugins::BoundNativePoseHistory(app) ? plugins::BoundNativePoseHistory(app) : plugins::NativeHistory(app)) {
+                if (plugins::BeginAccessoryHudGesture(*app, *history, ViewportWindow(app), operation) != MMS_OK) return;
+            }
         }
     } else if (plugins::BoundNativePoseHistory(app) && app->LeftMouseButtonState() == 1 &&
         operation != 0 && operation != 21) {
@@ -941,6 +965,8 @@ void BeginOrEndViewportToolDrag(MMDApp* app, int operation) {
             const int before = target;
             if (++target >= limit)
                 target = 0;
+            if (target == 2 && app->CameraMode() != 0)
+                EnsureValidSelectedAccessorySlot(app);
             runtime_log::Trace("strip advance %d->%d limit=%d", before,
                                static_cast<int>(target), limit);
             PostLanguageSweep(app);
@@ -1017,7 +1043,8 @@ void BeginOrEndViewportToolDrag(MMDApp* app, int operation) {
         app->BoneBoxSelectionActive() = 0;
 #if !MMD_ORIGINAL_PROFILE
         if (hud) {
-            if (!hudResult && hudChanged && hudHistory) plugins::PublishBoundPoseEdit(*app, *hudHistory, false);
+            auto* publishHistory = hudHistory ? hudHistory : (accessoryHud ? plugins::NativeHistory(app) : nullptr);
+            if (!hudResult && hudChanged && publishHistory) plugins::PublishBoundPoseEdit(*app, *publishHistory, false);
             else plugins::RefreshBoundPoseReadout(*app);
             if (accessoryHud) plugins::RefreshBoundGlobalReadout(*app);
         }
@@ -1242,6 +1269,25 @@ bool PressViewportTool(MMDApp* app, int requiredOperation) {
 }
 
 }  // namespace
+
+int HitTestViewportTool(MMDApp* app, int x, int y) {
+    if (!app) return 0;
+    const int savedX = app->MouseX();
+    const int savedY = app->MouseY();
+    const auto savedActive = app->ViewportInputActive();
+    const auto savedHovered = app->ViewportToolHovered();
+    const auto savedOp = app->ViewportToolOperation();
+    app->MouseX() = x;
+    app->MouseY() = y;
+    app->ViewportInputActive() = 1;
+    const int result = ViewportToolAtPoint(app);
+    app->MouseX() = savedX;
+    app->MouseY() = savedY;
+    app->ViewportInputActive() = savedActive;
+    app->ViewportToolHovered() = savedHovered;
+    app->ViewportToolOperation() = savedOp;
+    return result;
+}
 
 int ViewportToolAtPointForTest(MMDApp* app) {
     const auto active = app->ViewportInputActive();
@@ -1486,7 +1532,8 @@ void MouseInteractionBegin(MMDApp* app) {
             ViewRefreshGate(app);
         } else if (viewMode == ViewportToolAction::CameraPan) {
             const bool cameraRefActive = app->CameraParentModel() < 0 &&
-                app->CameraReferenceMode() != CameraAttachmentReference::None &&
+                (app->CameraReferenceMode() != CameraAttachmentReference::None ||
+                 app->panOrbitEnabled) &&
                 app->SelectedModel() != nullptr;
             if (app->state.optflag[0] != 0 && !cameraRefActive)
                 PanCameraPosition(app, dx, dy);
@@ -1866,12 +1913,8 @@ void CarryEyeForFocusChange(MMDApp* app, const float focusOld[3],
 
 void CenterOrbitOnPannedView(MMDApp* app) {
     if (!app->panOrbitEnabled) return;
-    const bool cameraMode = app->CameraMode() != 0;
-    if (cameraMode) {
-        if (app->CameraParentModel() >= 0) return;
-    } else if (app->state.followCameraEnabled) {
-        return;
-    }
+    if (app->CameraMode() != 0) return;
+    if (app->state.followCameraEnabled) return;
     if (app->ViewOffsetX() == 0.0f && app->ViewOffsetY() == 0.0f) return;
     auto& api = d3dx::Get();
     if (!(api.Load() && api.rotX && api.rotY && api.rotZ && api.multiply)) return;
@@ -1882,7 +1925,7 @@ void CenterOrbitOnPannedView(MMDApp* app) {
     api.rotZ(&roll, app->CameraRoll());
     api.multiply(&rotation, &rotation, &roll);
     // Convert the screen-plane offset back to world space using the transpose.
-    float* target = cameraMode ? &app->CameraPositionAxis(0) : app->panOrbitFocus;
+    float* target = app->panOrbitFocus;
     for (int i = 0; i < 3; ++i)
         target[i] += rotation.m[i][0] * app->ViewOffsetX() +
                      rotation.m[i][1] * app->ViewOffsetY();

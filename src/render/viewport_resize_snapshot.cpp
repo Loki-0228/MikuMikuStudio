@@ -8,7 +8,6 @@
 #include <utility>
 
 #include "mikumikustudio/mmd_app.hpp"
-#include "mikumikustudio/mme_render_startup.hpp"
 #include "mikumikustudio/viewport_resize_snapshot.hpp"
 #include "../window/viewport_resize_layers.hpp"
 
@@ -142,8 +141,6 @@ void Prepare(MMDApp* app, IDirect3DDevice9* device, const RECT& frame) noexcept 
     if (device != cache.device) {
         ResetDevice(app);
         cache.device = device;
-        if (plugins::MmeRenderStatus().actualBackend == MMS_MME_BACKEND_D3D9ON12)
-            cache.backend = Backend::Unsupported;
     }
     if (cache.backend == Backend::Unsupported || frame.left < 0 || frame.top < 0 || frame.right <= frame.left || frame.bottom <= frame.top)
         return;

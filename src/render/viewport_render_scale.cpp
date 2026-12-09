@@ -215,17 +215,9 @@ FrameScope::FrameScope(MMDApp* app) {
     if (build_profile::original || app->RecordingWindow() || !app->Renderer() || !app->Renderer()->device) return;
     auto* r = app->Renderer();
     const bool customScale = !app->viewportRender.automatic && app->viewportRender.percent != 100;
-    const auto& aa = app->antialiasing;
-    // MME size-relative multisample passes expect the scene target and viewport
-    // to share an origin and extent. Resolve that target before positioning it
-    // in the editor window.
-    const auto samples = aa.enabled && aa.algorithm <= antialias::Algorithm::Msaa8 &&
-        antialias::UsesMmeOn12Preview(app) ? antialias::MsaaSamples(app, aa.algorithm) : 0;
-    if (!customScale && !samples) return;
-    const Size size = PreviewSize(app, !customScale, app->viewportRender.percent);
-    const Multisample requested{D3DMULTISAMPLE_TYPE(samples),
-        aa.algorithm == antialias::Algorithm::MmdOriginal ? aa.originalQuality : 0};
-    if (!size.width || !size.height || FAILED(EnsureTarget(app, size, samples ? &requested : nullptr))) {
+    if (!customScale) return;
+    const Size size = PreviewSize(app, false, app->viewportRender.percent);
+    if (!size.width || !size.height || FAILED(EnsureTarget(app, size, nullptr))) {
         ready_ = false;
         return;
     }

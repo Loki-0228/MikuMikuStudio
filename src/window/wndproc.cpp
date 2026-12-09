@@ -261,8 +261,6 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
     }
 #if !MMD_ORIGINAL_PROFILE
     if (!finishingRecording && !drainingRecording && !startingRecording &&
-        legacy_mmd_plugin::HandleInput(hwnd, msg, wParam, lParam)) return 0;
-    if (!finishingRecording && !drainingRecording && !startingRecording &&
         plugins::HandleBoundViewportMessage(s, hwnd, msg, wParam, lParam)) return 0;
 #endif
     // EnableWindow prevents new user input; queued commands and accelerators
@@ -347,7 +345,6 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         system_settings_ui::EnsureItem(app);
 #if !MMD_ORIGINAL_PROFILE
         audio_menu::EnsureItem(app);
-        model_duplicate::EnsureMenuItems(app);
         picture_menu::EnsureItem(app);
         // An unbound native picture removal has no history refresh queue.
         // Retry its pending menu state at the next safe menu opening too.
@@ -696,6 +693,13 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                 return 0;
         }
         return DefWindowProcW(hwnd, msg, wParam, lParam);
+#if !MMD_ORIGINAL_PROFILE
+    case WM_CONTEXTMENU:
+        if (model_duplicate::HandleContextMenu(app, reinterpret_cast<void*>(wParam),
+                                               static_cast<std::intptr_t>(lParam)))
+            return 0;
+        return DefWindowProcW(hwnd, msg, wParam, lParam);
+#endif
     case WM_LBUTTONDOWN: {
 #if !MMD_ORIGINAL_PROFILE
         if (s.sidebarSizing.active || s.sidebarSizing.preparing || s.bottomPanelSizing.dragging >= 0 || s.bottomPanelSizing.preparing) return 0;

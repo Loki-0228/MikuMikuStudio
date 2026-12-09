@@ -37,6 +37,38 @@ class PhysicsSamples {
         bool ready = false;
         bool rigid = false;
     };
+    struct BoneSnapshot {
+        float matInit[16];
+        float matLocal[16];
+        float matWorld[16];
+        float matExtra[16];
+        float trans[3];
+        float rotQuat[4];
+        float rotQuat2[4];
+        float physicsOffset[3];
+        float physicsQuat[4];
+        float ikBackup[7];
+        float ikWorkingPos[3];
+        float ikWorkingQuat[4];
+        unsigned char hasRigidBody;
+        unsigned char physicsDisabled;
+        void CaptureFrom(const mdl::BoneRecord& b) noexcept {
+            std::memcpy(matInit, b.matInit, sizeof(matInit) * 4);
+            std::memcpy(trans, b.trans, sizeof(trans) + sizeof(rotQuat) + sizeof(rotQuat2) +
+                sizeof(physicsOffset) + sizeof(physicsQuat) + sizeof(ikBackup));
+            std::memcpy(ikWorkingPos, b.ikWorkingPos, sizeof(ikWorkingPos) + sizeof(ikWorkingQuat));
+            hasRigidBody = b.hasRigidBody;
+            physicsDisabled = b.physicsDisabled;
+        }
+        void RestoreTo(mdl::BoneRecord& b) const noexcept {
+            std::memcpy(b.matInit, matInit, sizeof(matInit) * 4);
+            std::memcpy(b.trans, trans, sizeof(trans) + sizeof(rotQuat) + sizeof(rotQuat2) +
+                sizeof(physicsOffset) + sizeof(physicsQuat) + sizeof(ikBackup));
+            std::memcpy(b.ikWorkingPos, ikWorkingPos, sizeof(ikWorkingPos) + sizeof(ikWorkingQuat));
+            b.hasRigidBody = hasRigidBody;
+            b.physicsDisabled = physicsDisabled;
+        }
+    };
     struct ModelSample {
         int slot = 0;
         mdl::ModelRecord* model = nullptr;
@@ -44,7 +76,7 @@ class PhysicsSamples {
         mdl::BoneKey* boneKeys = nullptr;
         const void* boneOrderTable = nullptr;
         unsigned boneOrderCount = 0;
-        std::vector<mdl::BoneRecord> bones;
+        std::vector<BoneSnapshot> bones;
         mutable std::vector<MatrixParts> matrixParts;
         std::vector<mdl::MorphRecord> morphs;
         std::vector<mdl::BoneMorphOffsetRecord> boneMorphs;
@@ -57,7 +89,8 @@ class PhysicsSamples {
         void CaptureFrom(int index, mdl::ModelRecord& m) {
             slot = index; model = &m; boneTable = m.boneTable; boneKeys = m.boneKeys;
             boneOrderTable = m.boneOrderTable; boneOrderCount = m.boneOrderCount;
-            Capture(bones, m.boneTable, m.boneCount);
+            bones.resize(m.boneTable ? m.boneCount : 0u);
+            for (std::size_t i = 0; i < bones.size(); ++i) bones[i].CaptureFrom(m.boneTable[i]);
             matrixParts.clear();
             Capture(morphs, m.morphs, m.morphCount);
             Capture(boneMorphs, m.boneMorphTable, m.boneMorphCount);
@@ -117,7 +150,10 @@ class PhysicsSamples {
         }
         void RestoreTo() const {
             auto& m = *model;
-            Restore(bones, m.boneTable); Restore(morphs, m.morphs);
+            if (m.boneTable) {
+                for (std::size_t i = 0; i < bones.size(); ++i) bones[i].RestoreTo(m.boneTable[i]);
+            }
+            Restore(morphs, m.morphs);
             Restore(boneMorphs, m.boneMorphTable); Restore(ik, m.ikChains);
             Restore(boneCursors, m.boneKeyCursors); Restore(morphCursors, m.morphKeyCursors);
             Restore(boneActive, m.boneTrackActive); Restore(morphActive, m.morphTrackActive);

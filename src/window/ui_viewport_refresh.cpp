@@ -256,7 +256,7 @@ bool Freeze(HWND parent, const RECT& frame) noexcept {
         }
         bool hasScene = next->OwnsComposition();
         using namespace viewport_presentation_windows;
-        for (const auto* name : {kNativeScene, kNativeBackground, kOn12Scene}) {
+        for (const auto* name : {kNativeScene, kNativeBackground}) {
             for (HWND child = FindWindowExW(parent, nullptr, name, nullptr); child;
                  child = FindWindowExW(parent, child, name, nullptr)) {
                 RECT source{}, overlap{};
@@ -358,7 +358,7 @@ void HideStalePresentationWindows(HWND parent, const RECT& frame) {
     const WindowDpiScope dpi(parent);
     viewport_composition::HideStale(parent, frame);
     using namespace viewport_presentation_windows;
-    for (const auto* name : {kNativeScene, kNativeBackground, kOn12Scene}) {
+    for (const auto* name : {kNativeScene, kNativeBackground}) {
         for (HWND child = FindWindowExW(parent, nullptr, name, nullptr); child;
              child = FindWindowExW(parent, child, name, nullptr)) {
             if (!(GetWindowLongPtrW(child, GWL_STYLE) & WS_VISIBLE)) continue;

@@ -1,6 +1,7 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include "mikumikustudio/transparent_peeling.hpp"
+#include "compressed_effect.hpp"
 #include "mikumikustudio/d3dx_effect.hpp"
 #include "mikumikustudio/runtime_log.hpp"
 #include <array>
@@ -48,10 +49,16 @@ struct Program {
   const auto memory=resource?LoadResource(nullptr,resource):nullptr;
   const auto* data=memory?static_cast<const char*>(LockResource(memory)):nullptr;
   if(!data || !size)return false;
-  std::string source(data,size);
+  std::string source;
+  std::vector<char> decoded;
+  if (effect_res::MaybeDecompress(data, size, decoded)) {
+   source.assign(decoded.data(), decoded.size());
+  } else {
+   source.assign(data, size);
+  }
   if(legacySource){
    const unsigned char compiledHeader[]={0x01,0x09,0xff,0xfe};
-   if(size>=sizeof compiledHeader && !std::memcmp(data,compiledHeader,sizeof compiledHeader)){
+   if(source.size()>=sizeof compiledHeader && !std::memcmp(source.data(),compiledHeader,sizeof compiledHeader)){
     runtime_log::Trace("alpha-peel unavailable: compiled default effect has no peeling resource");return false;
    }
    while(!source.empty() && source.back()==0)source.pop_back();source+=kShader;

@@ -1395,8 +1395,7 @@ struct Native {
         const auto id = (uint64_t(uint32_t(luid.HighPart)) << 32) | luid.LowPart;
         const auto& renderer = processor::ActualRenderer();
         return assetDevice && !cpuRequested && !LegacyMmeLoaded() && id == renderer.adapterId && !renderer.failed &&
-            !renderer.softwareDevice && !plugins::MmeOn12Attempting() &&
-            plugins::MmeRenderStatus().actualBackend != MMS_MME_BACKEND_D3D9ON12;
+            !renderer.softwareDevice;
     }
     MmsResult ReadClassicDepthTransfer(DXGI_FORMAT format, DXGI_SAMPLE_DESC samples, MmsDx12DepthTransferV1* out) {
         if (!CanMeasureClassicTransfer(measuredAssetDevice)) return MMS_E_NOT_READY;
@@ -4628,7 +4627,7 @@ bool MmeAllowsNativeViewport(MMDApp* app, uint32_t exportMode = 0) {
 bool NativeVideoSceneSupported(MMDApp* app, uint32_t mode) {
     return enabled && !plugins::Dx9ViewportFallbackActive() && MmeAllowsNativeViewport(app, mode) && !app->AviStereoOutput() &&
         !mmv4mms::Active() && !app->AviBackgroundEnabled() &&
-        !app->PictureBackgroundEnabled() && !legacy_mmd_plugin::RequiresD3D9Rendering() &&
+        !app->PictureBackgroundEnabled() &&
         !NativeBakePreviewActive() && !deformed_mesh_capture::Active() &&
         !native_mesh::BakeCaptureActive() && mesh_bake_cache::SupportsNativeMeshReplay();
 }
@@ -4672,7 +4671,7 @@ bool WaitD3D12Native(){
 }
 bool D3D12NativeAvailable(){
     // A saved DX9 preference still allows the user to switch back to DX12.
-    return enabled && !legacy_mmd_plugin::RequiresD3D9Rendering();
+    return enabled;
 }
 void ShutdownD3D12Native(){
     // Scene mutations suppress frames until they finish, so the last presented
@@ -4805,7 +4804,7 @@ bool ReadD3D12VideoFrame(MMDApp* app, void* pixels, std::size_t bytes, std::size
 }
 bool D3D12NativeEligible(MMDApp* app) {
     if(!enabled || plugins::Dx9ViewportFallbackActive() || !app || !FrameViewportRenderable(app) ||
-        !MmeAllowsNativeViewport(app) || legacy_mmd_plugin::RequiresD3D9Rendering() ||
+        !MmeAllowsNativeViewport(app) ||
         app->RecordingWindow() || app->FloatingWindow() || app->FullscreenMode() || mmv4mms::Active() ||
         TransparentExportActive(app) || NativeBakePreviewActive() || deformed_mesh_capture::Active() ||
         native_mesh::BakeCaptureActive() || !mesh_bake_cache::SupportsNativeMeshReplay())return false;
@@ -4865,7 +4864,6 @@ D3D12ViewportResult RenderD3D12Viewport(MMDApp* app, const float world[16], bool
             return Result::Unavailable;
         };
         if(!MmeAllowsNativeViewport(app))return fallback("Legacy MME viewport active");
-        if(legacy_mmd_plugin::RequiresD3D9Rendering())return fallback("D3D9 fallback: original Effekseer");
         if(app->RecordingWindow()||app->FloatingWindow()||app->FullscreenMode())
             return fallback("D3D9 fallback: recording/floating/fullscreen");
         // A parked preview (recording/floating/fullscreen or bake capture)

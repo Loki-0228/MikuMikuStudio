@@ -1908,19 +1908,22 @@ FrameFocusSource ResolveFrameFocus(MMDApp* app, int referenceMode,
     const bool recording = CameraRecordingActive(app);
     const bool cameraView = CameraTrackView(app);
     const bool attachedView = cameraView && app->CameraParentModel() >= 0;
-    if (!cameraView && referenceMode == 0 && app->panOrbitEnabled) {
+    const int effectiveReference = (referenceMode == 0 && !recording && !attachedView &&
+                                    app->CameraMode() != 0 && app->panOrbitEnabled)
+        ? 2 : referenceMode;
+    if (!cameraView && effectiveReference == 0 && app->panOrbitEnabled) {
         std::copy_n(app->panOrbitFocus, 3, focus);
         return FrameFocusSource::ModelReference;
     }
-    if (!recording && !attachedView && referenceMode != 0) {
+    if (!recording && !attachedView && effectiveReference != 0) {
         const auto* model = mdl::Mdl(app->SelectedModel());
         if (model && model->boneTable && model->boneCount > 0) {
-            const int bone = referenceMode == 1
+            const int bone = effectiveReference == 1
                 ? ((model->centerBone >= 0 && model->centerBone < static_cast<int>(model->boneCount))
                     ? model->centerBone : 0)
                 : (model->selectedBone >= 0 ? model->selectedBone : 0);
             if (bone >= 0 && bone < static_cast<int>(model->boneCount)) {
-                ModelViewReferencePoint(app, referenceMode, focus);
+                ModelViewReferencePoint(app, effectiveReference, focus);
                 return FrameFocusSource::ModelReference;
             }
         }

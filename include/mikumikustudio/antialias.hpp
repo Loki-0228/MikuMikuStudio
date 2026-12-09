@@ -47,7 +47,6 @@ void ReloadUserSettings(MMDApp* app);
 void RefreshMenu(MMDApp* app);
 const wchar_t* DialogTitle(MMDApp* app);
 bool Supported(MMDApp* app, Algorithm algorithm);
-bool UsesMmeOn12Preview(MMDApp* app) noexcept;
 unsigned MsaaSamples(MMDApp* app, Algorithm algorithm) noexcept;
 bool Select(MMDApp* app, Algorithm algorithm, std::wstring& error);
 bool SelectOutlineMode(MMDApp* app, OutlineMode mode, std::wstring& error);

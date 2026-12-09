@@ -61,6 +61,7 @@
 #define NOMINMAX
 #include "mikumikustudio/image_sequence_export.hpp"
 #include "mikumikustudio/d3d12_native.hpp"
+#include "mikumikustudio/recording_preview.hpp"
 #include "mikumikustudio/transparent_capture.hpp"
 #include "mikumikustudio/wic_mov_recorder.hpp"
 #include <Windows.h>
@@ -164,12 +165,26 @@ bool PushVideoFrame(MMDApp* app, IPushSource* push, DShowRecorder* recorder, siz
     return true;
 }
 
-void PresentNativeVideoFrame(HWND window, const void* pixels, int width, int height, LONG topDownPitch = 0) {
+bool RevealNativeRecordingPreview(MMDApp* app, HWND window) noexcept {
+    if (!window || !IsWindow(window)) return false;
+    if (RemovePropW(window, recording_preview::kPendingFirstShow)) {
+        ShowWindow(window, SW_SHOW);
+        // Showing a window dispatches messages synchronously.
+        if (!app || app->RecordingWindow() != window || !IsWindow(window))
+            return false;
+    }
+    return true;
+}
+
+void PresentNativeVideoFrame(MMDApp* app, HWND window, const void* pixels, int width, int height, LONG topDownPitch = 0) {
     if (topDownPitch % 4) return;
+    if (!RevealNativeRecordingPreview(app, window)) return;
     RECT rect{};
     if (!GetClientRect(window, &rect)) return;
     HDC dc = GetDC(window);
     if (!dc) return;
+    SetStretchBltMode(dc, HALFTONE);
+    SetBrushOrgEx(dc, 0, 0, nullptr);
     BITMAPINFO info{};
     info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
     info.bmiHeader.biWidth = topDownPitch ? topDownPitch / 4 : width;
@@ -184,11 +199,16 @@ void PresentNativeVideoFrame(HWND window, const void* pixels, int width, int hei
 }  // namespace
 
 bool ReadD3D12CaptureSurface(MMDApp* app, IDirect3DSurface9* surface, int width, int height, bool showPreview) {
+    // Reveal the hidden recording preview before LockRect so ShowWindow never
+    // pumps messages while a D3D9 surface lock is held.
+    if (showPreview && app && app->RecordingWindow() &&
+        !RevealNativeRecordingPreview(app, app->RecordingWindow()))
+        return false;
     D3DLOCKED_RECT lock{};
     if (FAILED(surface->LockRect(&lock, nullptr, 0))) return false;
     const auto pitch = lock.Pitch > 0 ? static_cast<std::size_t>(lock.Pitch) : 0;
     const bool read = pitch && ReadD3D12VideoFrame(app, lock.pBits, pitch * height, pitch);
-    if (read && showPreview) PresentNativeVideoFrame(app->RecordingWindow(), lock.pBits, width, height, lock.Pitch);
+    if (read && showPreview) PresentNativeVideoFrame(app, app->RecordingWindow(), lock.pBits, width, height, lock.Pitch);
     const auto unlocked = surface->UnlockRect();
     return read && SUCCEEDED(unlocked);
 }
@@ -321,7 +341,7 @@ bool RecordingReadbackPass(MMDApp* app) {
             return true;
         }
         if (!PushVideoFrame(app, push, recorder, frameBytes)) return false;
-        PresentNativeVideoFrame(s.RecordingWindow(), s.CaptureReadbackPixels(), capW, capH);
+        PresentNativeVideoFrame(app, s.RecordingWindow(), s.CaptureReadbackPixels(), capW, capH);
         runtime_log::Trace("DX12 video encoded output=%d size=%dx%d", s.state.recordedFrameCount, capW, capH);
         return true;
     }

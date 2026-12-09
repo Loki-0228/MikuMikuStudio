@@ -1,8 +1,9 @@
 // Members of Native. Reuse the same licensed FXAA/SMAA and temporal rejection
 // shaders as the DX9 compositor; only bindings and shader profiles differ.
 struct AaFrame {
-    ComPtr<ID3D12Resource> source, edges, weights, spatial, resolved, motion, vertices;
+    ComPtr<ID3D12Resource> source, edges, weights, spatial, resolved, motion;
     ComPtr<ID3D12Resource> outlineMask, softenedScene;
+    gpu::Ticket vertexTicket{};
     D3DMATRIX camera{},view{};
     unsigned vertexCount=0;
     float jitter[2]{};
@@ -20,6 +21,7 @@ float aaOutlinePushBack = 0.f;
 bool aaEnabled=false;
 int aaFrame=0;
 std::vector<unsigned> aaIndices;
+std::uint64_t aaIndexRevision = 0;
 bool aaBackground=false,aaWireframe=false,aaOutlines=false;
 ComPtr<ID3D12RootSignature> depthResolveRoot;
 ComPtr<ID3D12PipelineState> depthResolvePso;

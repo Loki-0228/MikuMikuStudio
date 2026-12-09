@@ -808,10 +808,9 @@ void CmdControl500(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notif
                 app->CameraReferenceMode() = CameraAttachmentReference::None;
                 CheckDlgButton(hwnd, panel::kCameraRefModelCheckbox, BST_UNCHECKED);
                 CheckDlgButton(hwnd, panel::kCameraRefBoneCheckbox, BST_UNCHECKED);
-                ResolveFrameFocus(app, 0, next);
-                CarryEyeForFocusChange(app, previous, next);
             }
-            if (app->panOrbitEnabled) CenterOrbitOnPannedView(app);
+            ResolveFrameFocus(app, static_cast<int>(app->CameraReferenceMode()), next);
+            CarryEyeForFocusChange(app, previous, next);
             if (EffectiveCoordinateState(app) != 2) RefreshRequest(-1);
             PostViewRefresh(app);
             break;

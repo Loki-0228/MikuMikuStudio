@@ -36,10 +36,6 @@
 
 namespace mikumikustudio::antialias {
 using Microsoft::WRL::ComPtr;
-bool UsesMmeOn12Preview(MMDApp* app) noexcept {
-    return !app->RecordingWindow() &&
-        plugins::MmeRenderStatus().actualBackend == MMS_MME_BACKEND_D3D9ON12;
-}
 unsigned MsaaSamples(MMDApp* app, Algorithm algorithm) noexcept {
     switch (algorithm) {
     case Algorithm::Msaa2: return 2;
@@ -822,7 +818,7 @@ static bool SelectInternal(MMDApp* app,Algorithm algorithm,std::wstring& error,b
     const unsigned quality=algorithm==Algorithm::MmdOriginal?before.originalQuality:0;
     const bool native=D3D12NativeEligible(app);
     bool ok=true;
-    if(!native && !UsesMmeOn12Preview(app) && algorithm<=Algorithm::Msaa8 &&
+    if(!native && algorithm<=Algorithm::Msaa8 &&
         (samples!=unsigned(previous.MultiSampleType) || quality!=previous.MultiSampleQuality)) {
         r->presentParameters.MultiSampleType=D3DMULTISAMPLE_TYPE(samples);r->presentParameters.MultiSampleQuality=quality;
         ok=PostDeviceReset(app);
@@ -905,7 +901,7 @@ bool Toggle(MMDApp* app,std::wstring& error) {
     return true;
 }
 bool PrepareDx9Presentation(MMDApp* app) {
-    if(build_profile::original || !app || UsesMmeOn12Preview(app))return true;
+    if(build_profile::original || !app)return true;
     Initialize(app);auto& state=app->antialiasing;
     auto* renderer=app->Renderer();
     if(!state.initialized || !renderer || !renderer->device)return false;
@@ -955,7 +951,7 @@ void PrepareFrame(MMDApp* app) {
     // until it has both T2x phases. Rendering never advances the timeline.
     if(RequiredSamples(app)>1 && AccumulatedSamples(app)<RequiredSamples(app))app->state.messageSeen=1;
     const auto& s=app->antialiasing;const auto& pp=app->Renderer()->presentParameters;
-    if(s.presentationPending && !UsesMmeOn12Preview(app) && s.algorithm<=Algorithm::Msaa8) {
+    if(s.presentationPending && s.algorithm<=Algorithm::Msaa8) {
         if(MsaaSamples(app,s.algorithm)!=unsigned(pp.MultiSampleType) ||
             (s.algorithm==Algorithm::MmdOriginal?s.originalQuality:0)!=pp.MultiSampleQuality) {
             std::wstring error;

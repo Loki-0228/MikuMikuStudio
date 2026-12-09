@@ -356,10 +356,31 @@
             f.list->SetGraphicsRoot32BitConstants(2,20,&c,0);
             D3D12_INDEX_BUFFER_VIEW ib{f.indices->GetGPUVirtualAddress(),UINT(indices.size()*4),DXGI_FORMAT_R32_UINT};
             f.list->IASetIndexBuffer(&ib);f.list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-            for(const auto& draw:draws)if(!draw.carrierOnly && draw.castsShadow && draw.count && draw.materialAmbient[3]>0) {
-                f.list->SetPipelineState(shadowPso[draw.shadowTwoSided?1:0].Get());
-                f.list->DrawIndexedInstanced(draw.count,1,draw.first,0,0);
+            int activeTwoSided = -1;
+            UINT batchFirst = 0, batchCount = 0;
+            const auto flushShadowBatch = [&] {
+                if (batchCount == 0) return;
+                f.list->DrawIndexedInstanced(batchCount, 1, batchFirst, 0, 0);
+                batchCount = 0;
+            };
+            for (const auto& draw : draws) {
+                if (draw.carrierOnly || !draw.castsShadow || !draw.count || draw.materialAmbient[3] <= 0) continue;
+                const int twoSided = draw.shadowTwoSided ? 1 : 0;
+                if (twoSided != activeTwoSided) {
+                    flushShadowBatch();
+                    f.list->SetPipelineState(shadowPso[twoSided].Get());
+                    activeTwoSided = twoSided;
+                    batchFirst = draw.first;
+                    batchCount = draw.count;
+                } else if (batchCount > 0 && draw.first == batchFirst + batchCount) {
+                    batchCount += draw.count;
+                } else {
+                    flushShadowBatch();
+                    batchFirst = draw.first;
+                    batchCount = draw.count;
+                }
             }
+            flushShadowBatch();
         }
         std::swap(b.Transition.StateBefore,b.Transition.StateAfter);f.list->ResourceBarrier(1,&b);
         ID3D12Resource* published = (enabled && app.ShadowFilterEnhanced())

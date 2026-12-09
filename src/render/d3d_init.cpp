@@ -19,7 +19,6 @@
 #define NOMINMAX
 #include <Windows.h>
 #include <d3d9.h>
-#include <d3d9on12.h>
 
 #include <algorithm>
 #include <cstdio>
@@ -161,9 +160,8 @@ void SelectPresentationFormats(IDirect3D9& factory, UINT adapter, D3DPRESENT_PAR
 bool TryIsolatedDevice(IDirect3D9*& factory, D3DRenderer& renderer, UINT adapter, HWND window,
                        const D3DPRESENT_PARAMETERS& preferred, D3DPRESENT_PARAMETERS& pp) {
     if (!isolated_test_desktop::active) return false;
-    const bool on12 = plugins::MmeOn12Attempting();
     wchar_t enabled[2]{};
-    if (!on12 && LegacyMmeLoaded() &&
+    if (LegacyMmeLoaded() &&
         GetEnvironmentVariableW(L"MMS_TEST_CLASSIC_DX9_EXPORT", enabled, 2) == 1 && enabled[0] == L'1') {
         using MakeFactory = IDirect3D9* (WINAPI*)(HWND);
         const auto bridge = LegacyMmeHackModule();
@@ -194,7 +192,7 @@ bool TryIsolatedDevice(IDirect3D9*& factory, D3DRenderer& renderer, UINT adapter
     }
     using WrapFactory = IDirect3D9* (WINAPI*)(IDirect3D9*);
     WrapFactory wrap = nullptr;
-    if (on12 || LegacyMmeLoaded()) {
+    if (LegacyMmeLoaded()) {
         const auto bridge = LegacyMmeHackModule();
         if (bridge) wrap = reinterpret_cast<WrapFactory>(GetProcAddress(bridge, "MMSWrapIsolatedMmeFactoryV1"));
         if (!wrap) {
@@ -204,20 +202,9 @@ bool TryIsolatedDevice(IDirect3D9*& factory, D3DRenderer& renderer, UINT adapter
     }
     const auto module = GetModuleHandleW(L"d3d9.dll");
     IDirect3D9Ex* ex = nullptr;
-    if (on12) {
-        const auto create = module ? reinterpret_cast<PFN_Direct3DCreate9On12Ex>(
-            GetProcAddress(module, "Direct3DCreate9On12Ex")) : nullptr;
-        // Use the same default-device override as the bridge's non-Ex factory.
-        D3D9ON12_ARGS overrideArgs{};
-        overrideArgs.Enable9On12 = TRUE;
-        const HRESULT result = create ? create(D3D_SDK_VERSION, &overrideArgs, 1, &ex) : E_NOINTERFACE;
-        runtime_log::Trace("TEST_UI isolated Direct3DCreate9On12Ex=0x%08lx", static_cast<unsigned long>(result));
-        if (FAILED(result) || !ex) return false;
-    } else {
-        const auto create = module ? reinterpret_cast<decltype(&Direct3DCreate9Ex)>(
-            GetProcAddress(module, "Direct3DCreate9Ex")) : nullptr;
-        if (!create || FAILED(create(D3D_SDK_VERSION, &ex))) return false;
-    }
+    const auto create = module ? reinterpret_cast<decltype(&Direct3DCreate9Ex)>(
+        GetProcAddress(module, "Direct3DCreate9Ex")) : nullptr;
+    if (!create || FAILED(create(D3D_SDK_VERSION, &ex))) return false;
     IDirect3D9* replacement = wrap ? wrap(ex) : ex;
     if (!replacement) { ex->Release(); return false; }
     auto candidate = preferred;
@@ -239,8 +226,8 @@ bool TryIsolatedDevice(IDirect3D9*& factory, D3DRenderer& renderer, UINT adapter
         candidate = pp;
         result = createDevice();
     }
-    runtime_log::Trace("TEST_UI isolated %s CreateDevice=0x%08lx color=%u depth=%u samples=%u quality=%lu",
-        on12 ? "D3D9On12Ex" : "D3D9Ex", static_cast<unsigned long>(result), unsigned(candidate.BackBufferFormat),
+    runtime_log::Trace("TEST_UI isolated D3D9Ex CreateDevice=0x%08lx color=%u depth=%u samples=%u quality=%lu",
+        static_cast<unsigned long>(result), unsigned(candidate.BackBufferFormat),
         unsigned(candidate.AutoDepthStencilFormat), unsigned(candidate.MultiSampleType), candidate.MultiSampleQuality);
     if (FAILED(result)) { replacement->Release(); return false; }
     factory->Release();
@@ -272,10 +259,6 @@ bool InitD3D(MMDApp* app, HWND hwnd, bool english, HMODULE hModule) {
 
     isolatedExDevice.store(nullptr, std::memory_order_relaxed);
     IDirect3D9* d3d = Direct3DCreate9(D3D_SDK_VERSION /*0x20*/);
-    if (!d3d && plugins::MmeOn12Attempting()) {
-        if (!plugins::FallBackMmeOn12(MMS_MME_ON12_FACTORY_FAILED)) return false;
-        d3d = Direct3DCreate9(D3D_SDK_VERSION);
-    }
     r->d3d9 = d3d;
     if (d3d == nullptr) {
         runtime_log::Write("Direct3DCreate9 failed");
@@ -335,13 +318,6 @@ bool InitD3D(MMDApp* app, HWND hwnd, bool english, HMODULE hModule) {
         if (SUCCEEDED(result)) createdType = type;
         return result;
     };
-    const auto retryDx9 = [&](uint32_t reason) {
-        if (r->device) r->device->Release();
-        r->device = nullptr;
-        d3d->Release(); r->d3d9 = nullptr;
-        if (!plugins::FallBackMmeOn12(reason)) return false;
-        return InitD3D(app, hwnd, english, hModule);
-    };
     HRESULT hr = createDevice(D3DDEVTYPE_HAL, 0x40 /*HARDWARE VP*/);
     if (FAILED(hr)) {
         r->backbufferFormat = static_cast<D3DFORMAT>(22);
@@ -366,11 +342,6 @@ bool InitD3D(MMDApp* app, HWND hwnd, bool english, HMODULE hModule) {
                 if (FAILED(hr)) {
                     hr = createDevice(D3DDEVTYPE_HAL,
                                       0x20 /*SOFTWARE VP*/);
-                    if (FAILED(hr) && plugins::MmeOn12Attempting()) {
-                        if (!TryIsolatedDevice(d3d, *r, adapterOrdinal, hwnd, preferred, pp))
-                            return retryDx9(MMS_MME_ON12_DEVICE_FAILED);
-                        hr = S_OK;
-                    }
                     if (FAILED(hr)) {
                         hr = createDevice(D3DDEVTYPE_REF, 0x40);
                         if (FAILED(hr)) {
@@ -406,11 +377,6 @@ bool InitD3D(MMDApp* app, HWND hwnd, bool english, HMODULE hModule) {
         }
     }
     IDirect3DDevice9* device = r->device;
-    if (plugins::MmeOn12Attempting()) {
-        if (!plugins::ConfirmMmeOn12Device(device)) return retryDx9(MMS_MME_ON12_CONFIRMATION_FAILED);
-    } else plugins::RecordMmeDx9Device();
-    runtime_log::Write("MME_BACKEND %s", plugins::MmeRenderReason());
-    runtime_log::Trace("MME_BACKEND %s", plugins::MmeRenderReason());
     // MME is now loaded by its D3D proxy. Verify/install once before resources
     // can be lost; unknown MME builds continue without the compatibility fix.
     InstallEffectApngCompatibility();

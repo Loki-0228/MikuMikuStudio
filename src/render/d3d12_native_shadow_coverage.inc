@@ -1,20 +1,67 @@
     struct ShadowModelBounds {
-        ComPtr<ID3D12Resource> gpu, reset, readback;
-        ComPtr<ID3D12CommandAllocator> allocator;
-        ComPtr<ID3D12GraphicsCommandList> list;
-        size_t capacity = 0;
+        struct AsyncSlot {
+            ComPtr<ID3D12Resource> gpu, reset, readback;
+            ComPtr<ID3D12CommandAllocator> allocator;
+            ComPtr<ID3D12GraphicsCommandList> list;
+            size_t capacity = 0;
+            UINT64 pendingFence = 0;
+            size_t pendingCount = 0;
+            size_t pendingBytes = 0;
+            uint64_t pendingRevision = 0;
+        };
+        std::array<AsyncSlot, 2> slots;
+        unsigned writeCursor = 0;
         uint64_t revision = 0;
         std::vector<VertexRange> ranges;
         std::vector<gpu::Bone> bones;
         std::vector<NativeShadowBounds> objects;
     } modelBounds;
 
-    const std::vector<NativeShadowBounds>& SkinnedShadowModelBounds(const gpu::Ticket& ticket) {
+    static void DecodeShadowBounds(ID3D12Resource* readback, size_t count, size_t bytes,
+                                   bool expandConservative, std::vector<NativeShadowBounds>& out) {
+        using Keys = std::array<uint32_t, 8>;
+        out.assign(count, NativeShadowBounds{});
+        void* mapped = nullptr;
+        D3D12_RANGE read{0, bytes};
+        Check12(readback->Map(0, &read, &mapped), "read skinned shadow bounds");
+        const auto* keys = static_cast<const Keys*>(mapped);
+        for (size_t i = 0; i < count; ++i) {
+            if (keys[i][0] > keys[i][3]) continue;
+            for (unsigned axis = 0; axis < 6; ++axis) {
+                const auto key = keys[i][axis];
+                const uint32_t bits = key & 0x80000000u ? key ^ 0x80000000u : ~key;
+                auto& point = axis < 3 ? out[i].minimum : out[i].maximum;
+                std::memcpy(&point[axis % 3], &bits, sizeof(bits));
+            }
+            if (expandConservative && out[i].Valid()) {
+                for (unsigned axis = 0; axis < 3; ++axis) {
+                    const float margin = (std::max)(0.25f, (out[i].maximum[axis] - out[i].minimum[axis]) * 0.03f);
+                    out[i].minimum[axis] -= margin;
+                    out[i].maximum[axis] += margin;
+                }
+            }
+        }
+        D3D12_RANGE noWrite{};
+        readback->Unmap(0, &noWrite);
+    }
+
+    const std::vector<NativeShadowBounds>& SkinnedShadowModelBounds(const gpu::Ticket& ticket, bool allowAsync) {
         auto& cache = modelBounds;
         if (shadowModelRanges.empty()) {
             cache.ranges.clear();
             cache.objects.clear();
             return cache.objects;
+        }
+        // Harvest any completed async slot first without blocking.
+        const UINT64 completed = fence->GetCompletedValue();
+        for (auto& s : cache.slots) {
+            if (s.pendingFence != 0 && completed >= s.pendingFence) {
+                if (s.pendingCount == shadowModelRanges.size() && s.readback) {
+                    DecodeShadowBounds(s.readback.Get(), s.pendingCount, s.pendingBytes, allowAsync, cache.objects);
+                    cache.revision = s.pendingRevision;
+                }
+                s.pendingFence = 0;
+            }
         }
         // The revision covers vertex/morph/simulation updates. Bone changes alone
         // also move the skinned body. A resting pose needs no GPU readback.
@@ -23,30 +70,42 @@
             std::memcmp(cache.bones.data(), packed.bones.data(), cache.bones.size() * sizeof(gpu::Bone)) == 0))
             return cache.objects;
 
+        // Pick an idle slot (or wait only for the oldest slot if both are still in flight).
+        auto& slot = cache.slots[cache.writeCursor];
+        cache.writeCursor = (cache.writeCursor + 1u) % static_cast<unsigned>(cache.slots.size());
+        if (slot.pendingFence != 0) {
+            Wait(slot.pendingFence);
+            if (slot.pendingCount == shadowModelRanges.size() && slot.readback) {
+                DecodeShadowBounds(slot.readback.Get(), slot.pendingCount, slot.pendingBytes, allowAsync, cache.objects);
+                cache.revision = slot.pendingRevision;
+            }
+            slot.pendingFence = 0;
+        }
+
         // The first six ordered float keys are XYZ min/max. Two unused words
         // keep every root UAV address 32-byte aligned.
         using Keys = std::array<uint32_t, 8>;
         const size_t bytes = shadowModelRanges.size() * sizeof(Keys);
-        if (shadowModelRanges.size() > cache.capacity) {
+        if (shadowModelRanges.size() > slot.capacity) {
             std::vector<Keys> reset(shadowModelRanges.size(), Keys{~0u,~0u,~0u,0,0,0,0,0});
-            Upload(cache.reset, reset.data(), bytes);
-            Buffer(cache.gpu, bytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COPY_DEST,
+            Upload(slot.reset, reset.data(), bytes);
+            Buffer(slot.gpu, bytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COPY_DEST,
                 D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
-            Buffer(cache.readback, bytes, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST);
-            cache.capacity = shadowModelRanges.size();
+            Buffer(slot.readback, bytes, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST);
+            slot.capacity = shadowModelRanges.size();
         }
-        if (!cache.allocator) {
+        if (!slot.allocator) {
             Check12(Device()->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT,
-                IID_PPV_ARGS(&cache.allocator)), "shadow bounds allocator");
-            Check12(Device()->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, cache.allocator.Get(),
-                nullptr, IID_PPV_ARGS(&cache.list)), "shadow bounds list");
+                IID_PPV_ARGS(&slot.allocator)), "shadow bounds allocator");
+            Check12(Device()->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, slot.allocator.Get(),
+                nullptr, IID_PPV_ARGS(&slot.list)), "shadow bounds list");
         } else {
-            Check12(cache.allocator->Reset(), "reset shadow bounds allocator");
-            Check12(cache.list->Reset(cache.allocator.Get(), nullptr), "reset shadow bounds list");
+            Check12(slot.allocator->Reset(), "reset shadow bounds allocator");
+            Check12(slot.list->Reset(slot.allocator.Get(), nullptr), "reset shadow bounds list");
         }
-        auto* list = cache.list.Get();
-        list->CopyBufferRegion(cache.gpu.Get(), 0, cache.reset.Get(), 0, bytes);
-        auto barrier = Barrier(cache.gpu.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        auto* list = slot.list.Get();
+        list->CopyBufferRegion(slot.gpu.Get(), 0, slot.reset.Get(), 0, bytes);
+        auto barrier = Barrier(slot.gpu.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
         list->ResourceBarrier(1, &barrier);
         list->SetPipelineState(shadowBoundsPso.Get());
         list->SetComputeRootSignature(shadowBoundsRoot.Get());
@@ -56,7 +115,7 @@
         for (size_t i = 0; i < shadowModelRanges.size(); ++i) {
             const auto& range = shadowModelRanges[i];
             if (uint64_t(range.first) + range.count > ticket.count) throw std::runtime_error("invalid skinned shadow range");
-            list->SetComputeRootUnorderedAccessView(1, cache.gpu->GetGPUVirtualAddress() + i * sizeof(Keys));
+            list->SetComputeRootUnorderedAccessView(1, slot.gpu->GetGPUVirtualAddress() + i * sizeof(Keys));
             for (uint32_t offset = 0; offset < range.count; offset += constants.count) {
                 constants.count = std::min(range.count - offset, 128u * D3D12_CS_DISPATCH_MAX_THREAD_GROUPS_PER_DIMENSION);
                 list->SetComputeRoot32BitConstants(2, 20, &constants, 0);
@@ -64,34 +123,27 @@
                 list->Dispatch((constants.count + 127) / 128, 1, 1);
             }
         }
-        barrier = Barrier(cache.gpu.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        barrier = Barrier(slot.gpu.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
         list->ResourceBarrier(1, &barrier);
-        list->CopyBufferRegion(cache.readback.Get(), 0, cache.gpu.Get(), 0, bytes);
-        barrier = Barrier(cache.gpu.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
+        list->CopyBufferRegion(slot.readback.Get(), 0, slot.gpu.Get(), 0, bytes);
+        barrier = Barrier(slot.gpu.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
         list->ResourceBarrier(1, &barrier);
         Check12(list->Close(), "close shadow bounds list");
         ID3D12CommandList* lists[]{list};
         skin.Queue()->ExecuteCommandLists(1, lists);
         Check12(skin.Queue()->Signal(fence.Get(), ++sequence), "shadow bounds signal");
-        Wait(sequence);
+        slot.pendingFence = sequence;
+        slot.pendingCount = shadowModelRanges.size();
+        slot.pendingBytes = bytes;
+        slot.pendingRevision = geometryRevision;
 
-        cache.objects.assign(shadowModelRanges.size(), NativeShadowBounds{});
-        void* mapped = nullptr;
-        D3D12_RANGE read{0, bytes};
-        Check12(cache.readback->Map(0, &read, &mapped), "read skinned shadow bounds");
-        const auto* keys = static_cast<const Keys*>(mapped);
-        for (size_t i = 0; i < cache.objects.size(); ++i) {
-            if (keys[i][0] > keys[i][3]) continue;
-            for (unsigned axis = 0; axis < 6; ++axis) {
-                const auto key = keys[i][axis];
-                const uint32_t bits = key & 0x80000000u ? key ^ 0x80000000u : ~key;
-                auto& point = axis < 3 ? cache.objects[i].minimum : cache.objects[i].maximum;
-                std::memcpy(&point[axis % 3], &bits, sizeof(bits));
-            }
+        const bool canDefer = allowAsync && cache.objects.size() == shadowModelRanges.size();
+        if (!canDefer) {
+            Wait(sequence);
+            DecodeShadowBounds(slot.readback.Get(), slot.pendingCount, slot.pendingBytes, false, cache.objects);
+            slot.pendingFence = 0;
+            cache.revision = geometryRevision;
         }
-        D3D12_RANGE noWrite{};
-        cache.readback->Unmap(0, &noWrite);
-        cache.revision = geometryRevision;
         cache.ranges = shadowModelRanges;
         cache.bones = packed.bones;
         return cache.objects;
@@ -109,7 +161,7 @@
             AllocateShadowTargets(slot, 1, false);
             return;
         }
-        std::vector<NativeShadowBounds> objects = SkinnedShadowModelBounds(ticket);
+        std::vector<NativeShadowBounds> objects = SkinnedShadowModelBounds(ticket, app.PlaybackActive());
         auto& api = d3dx::Get();
         for (int i = 0; i < kModelSlotCount; ++i) {
             auto* accessory = native_mesh::RenderAccessory(app.AccessorySlot(i));
