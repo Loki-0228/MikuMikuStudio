@@ -7,6 +7,15 @@ class btDiscreteDynamicsWorld;
 namespace mikumikustudio::physics_backend {
 enum class Engine { Bullet275 };
 
+inline constexpr std::uint64_t kModelSolverFollowGlobal = 0;
+inline constexpr std::uint64_t kModelSolverBuiltin = ~std::uint64_t{0};
+
+enum class StepResult {
+    NotHandled,
+    HandledAll,
+    HandledPartialHybrid
+};
+
 // Attributes of the host time base, forwarded to an external solver that
 // advertises MMS_PHYSICS_CAP_STEP_TIMING. They let one solver keep a single
 // behaviour across playback frame rates: one wall-clock second carries
@@ -34,6 +43,10 @@ struct EngineOverride {
 void Select(Engine engine);
 Engine Selected();
 const wchar_t* Name();
+void SetModelSolver(std::int32_t modelSlot, std::uint64_t solver);
+std::uint64_t GetModelSolver(std::int32_t modelSlot);
+void ClearModelSolvers();
+bool HasHybridAssignments();
 bool Step(btDiscreteDynamicsWorld& world, float seconds, const StepTiming& timing,
           const EngineOverride& engineOverride);
 bool Step(btDiscreteDynamicsWorld& world, float seconds, const StepTiming& timing);

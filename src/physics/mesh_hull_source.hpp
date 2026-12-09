@@ -30,6 +30,7 @@ struct RigidBinding {
 
 // Vertex and rigid data borrowed from one model record.
 struct Model {
+    std::int32_t modelSlot = -1;
     mesh_hull::VertexFormat format = mesh_hull::VertexFormat::Pmx;
     const void* vertices = nullptr;
     std::uint32_t vertexCount = 0;

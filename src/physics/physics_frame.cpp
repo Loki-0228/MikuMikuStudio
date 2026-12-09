@@ -1174,11 +1174,13 @@ static void RunPhysicsFrame(MMDApp* app, unsigned char selActive, float timeline
     const mdl::ModelRecord* liveHullRecords[kModelSlotCount]{};
     std::optional<mesh_hull_source::Scope> liveHullScope;
     const auto activeSolver = physics_solver::Active();
-    if (!visualOnly && physics_solver::WantsMeshHulls(activeSolver) &&
-        !physics_solver::OfflineBakeOnly(activeSolver)) {
+    const bool hybridActive = physics_backend::HasHybridAssignments();
+    if (!visualOnly && (hybridActive ||
+        (physics_solver::WantsMeshHulls(activeSolver) &&
+         !physics_solver::OfflineBakeOnly(activeSolver)))) {
         for (std::size_t idx = 0; idx < activeModelCount; ++idx)
-            liveHullRecords[idx] = mdl::Mdl(activeModels[idx]);
-        liveHullScope.emplace(liveHullRecords, activeModelCount);
+            liveHullRecords[activeSlots[idx]] = mdl::Mdl(activeModels[idx]);
+        liveHullScope.emplace(liveHullRecords, kModelSlotCount);
     }
 #endif
     const int count = s.NativePhysicsMode();
@@ -1620,6 +1622,7 @@ static void RunPhysicsFrame(MMDApp* app, unsigned char selActive, float timeline
                 if (models[j] != nullptr) ModelDynamicReseat(models[j]);
             ResetTimelineWorld(*world);
             s.PhysicsResetPending() = 0;
+            s.NotifyPhysicsReset();
 #if !MMD_ORIGINAL_PROFILE
             if (!s.FrameStepPlayback()) physics_backend::PrepareWorld(*world);
 #endif
@@ -1630,6 +1633,7 @@ static void RunPhysicsFrame(MMDApp* app, unsigned char selActive, float timeline
                 if (models[j] != nullptr) ModelDynamicReseat(models[j]);
             ResetTimelineWorld(*world);
             s.PhysicsResetPending() = 0;
+            s.NotifyPhysicsReset();
         }
 #if !MMD_ORIGINAL_PROFILE
         if (preview && settle && !pausedTrace) {
@@ -1639,6 +1643,7 @@ static void RunPhysicsFrame(MMDApp* app, unsigned char selActive, float timeline
                 if (models[j] != nullptr) ModelDynamicReseat(models[j]);
             ResetTimelineWorld(*world);
             s.PhysicsResetPending() = 0;
+            s.NotifyPhysicsReset();
         }
 #endif
         if (!skipStep && !initializing && (!pausedTrace || moved)) {
@@ -1700,6 +1705,7 @@ static void RunPhysicsFrame(MMDApp* app, unsigned char selActive, float timeline
 #endif
             }
             s.PhysicsResetPending() = 0;
+            s.NotifyPhysicsReset();
         }
 #ifdef MIKUMIKUSTUDIO_DIAG
         if (captureStages)

@@ -9,6 +9,7 @@
 #include <Windows.h>
 
 #include "mikumikustudio/frame_limits.hpp"
+#include "mikumikustudio/model.hpp"
 #include "mikumikustudio/physics_backend.hpp"
 #include "mikumikustudio/main_panel_layout.hpp"
 #include "mikumikustudio/mmd_app.hpp"
@@ -36,7 +37,10 @@ constexpr UINT kPhysicsSettings = 32925;
 
 constexpr int kFps = 100;
 constexpr int kResetPhysics = 107;
+constexpr int kResetEngineParams = 108;
 constexpr int kEngine = 3706;
+constexpr int kHybridModel = 3707;
+constexpr int kHybridSolver = 3708;
 
 struct Text {
     const wchar_t* zh;
@@ -105,6 +109,22 @@ struct Dialog {
     physics_engine_settings::Schema engineSchema;
     HWND engineGroup = nullptr;
     std::vector<EngineControl> engineControls;
+    struct ModelEntry {
+        int slot = -1;
+        std::wstring label;
+    };
+    struct HybridChoice {
+        std::uint64_t solver = physics_backend::kModelSolverFollowGlobal;
+        std::wstring label;
+    };
+    HWND hybridGroup = nullptr;
+    HWND hybridModelLabel = nullptr;
+    HWND hybridModelCombo = nullptr;
+    HWND hybridSolverLabel = nullptr;
+    HWND hybridSolverCombo = nullptr;
+    std::vector<ModelEntry> hybridModels;
+    std::vector<HybridChoice> hybridChoices;
+    std::unordered_map<int, std::uint64_t> draftModelSolvers;
 };
 
 void FillEngines(HWND window, Dialog& dialog) {
@@ -209,6 +229,7 @@ void MovePhysicsButtons(HWND window, int y) {
             rect.bottom - rect.top, TRUE);
     };
     move(kResetPhysics, 8, 74);
+    move(kResetEngineParams, 86, 82);
     move(IDOK, 196, 51);
     move(IDCANCEL, 253, 51);
 }
@@ -226,7 +247,7 @@ void ResizePhysicsDialog(HWND window, int height) {
         SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
 }
 
-void RebuildEngineControls(HWND window, Dialog& dialog) {
+void RebuildEngineControls(HWND window, Dialog& dialog, bool useSchemaDefaults = false) {
     ClearEngineControls(dialog);
     const int index = static_cast<int>(SendDlgItemMessageW(window, kEngine, CB_GETCURSEL, 0, 0));
     int rows = 0;
@@ -241,7 +262,7 @@ void RebuildEngineControls(HWND window, Dialog& dialog) {
             if (!schemaJson.empty() &&
                 physics_engine_settings::ParseSchema(schemaJson, dialog.engineSchema, parseError)) {
                 const auto engine = physics_solver::EngineNameUtf8(solver);
-                const auto persisted = engine.empty() ? std::string()
+                const auto persisted = (useSchemaDefaults || engine.empty()) ? std::string()
                     : physics_engine_settings::LoadPersisted(engine);
                 plugins::Json values;
                 bool repaired = false;
@@ -338,8 +359,56 @@ void RebuildEngineControls(HWND window, Dialog& dialog) {
             }
         }
     }
-    const int buttons = rows ? (groupTop + 12 + rows * rowPitch + 5 + 7) : 91;
+    const int hybridTop = rows ? (groupTop + 12 + rows * rowPitch + 5 + 6) : 89;
+    int buttons = hybridTop + 2;
+    if (!build_profile::original) {
+        if (dialog.hybridGroup) { DestroyWindow(dialog.hybridGroup); dialog.hybridGroup = nullptr; }
+        if (dialog.hybridModelLabel) { DestroyWindow(dialog.hybridModelLabel); dialog.hybridModelLabel = nullptr; }
+        if (dialog.hybridModelCombo) { DestroyWindow(dialog.hybridModelCombo); dialog.hybridModelCombo = nullptr; }
+        if (dialog.hybridSolverLabel) { DestroyWindow(dialog.hybridSolverLabel); dialog.hybridSolverLabel = nullptr; }
+        if (dialog.hybridSolverCombo) { DestroyWindow(dialog.hybridSolverCombo); dialog.hybridSolverCombo = nullptr; }
+        constexpr int hybridHeight = 49;
+        dialog.hybridGroup = Control(window, L"BUTTON",
+            Tr(dialog.app, {L"按模型分配引擎（混合后端）", L"Per-model physics (hybrid)", L"モデル別物理エンジン（ハイブリッド）"}),
+            BS_GROUPBOX, -1, 8, hybridTop, kPhysicsDialogWidth - 16, hybridHeight);
+        dialog.hybridModelLabel = Control(window, L"STATIC",
+            Tr(dialog.app, {L"模型", L"Model", L"モデル"}), SS_LEFT, -1, 16, hybridTop + 14, 112, 12);
+        dialog.hybridModelCombo = Control(window, L"COMBOBOX", L"",
+            WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL, kHybridModel, 130, hybridTop + 12, 166, 100);
+        dialog.hybridSolverLabel = Control(window, L"STATIC",
+            Tr(dialog.app, {L"该模型引擎", L"Model engine", L"割当エンジン"}), SS_LEFT, -1, 16, hybridTop + 32, 112, 12);
+        dialog.hybridSolverCombo = Control(window, L"COMBOBOX", L"",
+            WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL, kHybridSolver, 130, hybridTop + 30, 166, 100);
+
+        for (const auto& m : dialog.hybridModels)
+            SendMessageW(dialog.hybridModelCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(m.label.c_str()));
+        for (const auto& c : dialog.hybridChoices)
+            SendMessageW(dialog.hybridSolverCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(c.label.c_str()));
+        if (dialog.hybridModels.empty()) {
+            SendMessageW(dialog.hybridModelCombo, CB_ADDSTRING, 0,
+                reinterpret_cast<LPARAM>(Tr(dialog.app, {L"（未加载模型）", L"(No models loaded)", L"(モデル未読込)"})));
+            SendMessageW(dialog.hybridModelCombo, CB_SETCURSEL, 0, 0);
+            SendMessageW(dialog.hybridSolverCombo, CB_SETCURSEL, 0, 0);
+            EnableWindow(dialog.hybridModelCombo, FALSE);
+            EnableWindow(dialog.hybridSolverCombo, FALSE);
+        } else {
+            SendMessageW(dialog.hybridModelCombo, CB_SETCURSEL, 0, 0);
+            const int slot = dialog.hybridModels[0].slot;
+            const auto it = dialog.draftModelSolvers.find(slot);
+            const std::uint64_t assigned = it != dialog.draftModelSolvers.end()
+                ? it->second : physics_backend::kModelSolverFollowGlobal;
+            int sel = 0;
+            for (std::size_t ci = 0; ci < dialog.hybridChoices.size(); ++ci) {
+                if (dialog.hybridChoices[ci].solver == assigned) { sel = static_cast<int>(ci); break; }
+            }
+            SendMessageW(dialog.hybridSolverCombo, CB_SETCURSEL, sel, 0);
+        }
+        buttons = hybridTop + hybridHeight + 7;
+    }
     MovePhysicsButtons(window, buttons);
+    if (HWND resetEngineBtn = GetDlgItem(window, kResetEngineParams)) {
+        EnableWindow(resetEngineBtn, dialog.engineControls.empty() ? FALSE : TRUE);
+    }
     ResizePhysicsDialog(window, buttons + 23);
 }
 
@@ -492,6 +561,14 @@ bool Apply(HWND window, Dialog& dialog) {
             }
         }
     }
+    if (!build_profile::original) {
+        for (const auto& m : dialog.hybridModels) {
+            const auto it = dialog.draftModelSolvers.find(m.slot);
+            const std::uint64_t assigned = it != dialog.draftModelSolvers.end()
+                ? it->second : physics_backend::kModelSolverFollowGlobal;
+            physics_backend::SetModelSolver(m.slot, assigned);
+        }
+    }
     settings = std::move(proposed);
     return true;
 }
@@ -511,6 +588,29 @@ void Init(HWND window, Dialog& dialog) {
         Control(window, L"COMBOBOX", L"", WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL,
                 kEngine, 130, 18, 166, 100);
         FillEngines(window, dialog);
+        if (!build_profile::original) {
+            dialog.hybridModels.clear();
+            dialog.draftModelSolvers.clear();
+            for (int slot = 0; slot < kModelSlotCount; ++slot) {
+                if (auto* model = app.ModelSlot(slot)) {
+                    const wchar_t* jp = mdl::PmxTextBuffer(model, mdl::PmxTextBufferSlot::japaneseName);
+                    const wchar_t* en = mdl::PmxTextBuffer(model, mdl::PmxTextBufferSlot::englishName);
+                    std::wstring name = (app.EnglishUI() == kUiEnglish && en && *en) ? en : (jp && *jp ? jp : L"");
+                    if (name.empty()) name = L"Model " + std::to_wstring(slot + 1);
+                    dialog.hybridModels.push_back({slot, L"[" + std::to_wstring(slot + 1) + L"] " + name});
+                    dialog.draftModelSolvers[slot] = physics_backend::GetModelSolver(slot);
+                }
+            }
+            dialog.hybridChoices.clear();
+            dialog.hybridChoices.push_back({physics_backend::kModelSolverFollowGlobal,
+                Tr(app, {L"跟随全局", L"Follow global", L"全体設定に従う"})});
+            dialog.hybridChoices.push_back({physics_backend::kModelSolverBuiltin,
+                Tr(app, {L"内置 Bullet 2.75", L"Built-in Bullet 2.75", L"標準 Bullet 2.75"})});
+            for (const auto& solver : physics_solver::Choices()) {
+                if (physics_solver::OfflineBakeOnly(solver.handle)) continue;
+                dialog.hybridChoices.push_back({static_cast<std::uint64_t>(solver.handle), solver.name});
+            }
+        }
         dialog.controls.Create(window, app.EnglishUI(), 16, 37, 280, physical, true);
     } else {
         Edit(window, kFps, Tr(app, {L"播放帧率（FPS）", L"Playback frame rate (FPS)", L"再生フレームレート（FPS）"}),
@@ -520,6 +620,8 @@ void Init(HWND window, Dialog& dialog) {
     if (dialog.physics) {
         Control(window, L"BUTTON", Tr(app, {L"恢复默认", L"Restore defaults", L"既定値に戻す"}),
                 WS_TABSTOP | BS_PUSHBUTTON, kResetPhysics, 8, buttonY, 74, 15);
+        Control(window, L"BUTTON", Tr(app, {L"重置引擎参数", L"Reset engine", L"エンジン初期化"}),
+                WS_TABSTOP | BS_PUSHBUTTON, kResetEngineParams, 86, buttonY, 82, 15);
     }
     Control(window, L"BUTTON", Tr(app, {L"确定", L"OK", L"OK"}),
             WS_TABSTOP | BS_DEFPUSHBUTTON, IDOK, dialog.physics ? 196 : 102, buttonY, dialog.physics ? 51 : 50, 15);
@@ -554,11 +656,46 @@ INT_PTR CALLBACK DialogProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
         if (!dialog->physics || HIWORD(wParam) != BN_CLICKED) return FALSE;
         dialog->controls.Set(bake::Settings{});
         SendDlgItemMessageW(window,kEngine,CB_SETCURSEL,0,0);
-        RebuildEngineControls(window, *dialog);
+        for (auto& [slot, solver] : dialog->draftModelSolvers)
+            solver = physics_backend::kModelSolverFollowGlobal;
+        RebuildEngineControls(window, *dialog, true);
+        return TRUE;
+    case kResetEngineParams:
+        if (!dialog->physics || HIWORD(wParam) != BN_CLICKED) return FALSE;
+        RebuildEngineControls(window, *dialog, true);
         return TRUE;
     case kEngine:
         if (!dialog->physics || HIWORD(wParam) != CBN_SELCHANGE) return FALSE;
         RebuildEngineControls(window, *dialog);
+        return TRUE;
+    case kHybridModel:
+        if (!dialog->physics || HIWORD(wParam) != CBN_SELCHANGE) return FALSE;
+        if (!dialog->hybridModels.empty() && dialog->hybridModelCombo && dialog->hybridSolverCombo) {
+            const int mIdx = static_cast<int>(SendMessageW(dialog->hybridModelCombo, CB_GETCURSEL, 0, 0));
+            if (mIdx >= 0 && static_cast<std::size_t>(mIdx) < dialog->hybridModels.size()) {
+                const int slot = dialog->hybridModels[static_cast<std::size_t>(mIdx)].slot;
+                const auto it = dialog->draftModelSolvers.find(slot);
+                const std::uint64_t assigned = it != dialog->draftModelSolvers.end()
+                    ? it->second : physics_backend::kModelSolverFollowGlobal;
+                int sel = 0;
+                for (std::size_t ci = 0; ci < dialog->hybridChoices.size(); ++ci) {
+                    if (dialog->hybridChoices[ci].solver == assigned) { sel = static_cast<int>(ci); break; }
+                }
+                SendMessageW(dialog->hybridSolverCombo, CB_SETCURSEL, sel, 0);
+            }
+        }
+        return TRUE;
+    case kHybridSolver:
+        if (!dialog->physics || HIWORD(wParam) != CBN_SELCHANGE) return FALSE;
+        if (!dialog->hybridModels.empty() && dialog->hybridModelCombo && dialog->hybridSolverCombo) {
+            const int mIdx = static_cast<int>(SendMessageW(dialog->hybridModelCombo, CB_GETCURSEL, 0, 0));
+            const int cIdx = static_cast<int>(SendMessageW(dialog->hybridSolverCombo, CB_GETCURSEL, 0, 0));
+            if (mIdx >= 0 && static_cast<std::size_t>(mIdx) < dialog->hybridModels.size() &&
+                cIdx >= 0 && static_cast<std::size_t>(cIdx) < dialog->hybridChoices.size()) {
+                const int slot = dialog->hybridModels[static_cast<std::size_t>(mIdx)].slot;
+                dialog->draftModelSolvers[slot] = dialog->hybridChoices[static_cast<std::size_t>(cIdx)].solver;
+            }
+        }
         return TRUE;
     default:
         return FALSE;
