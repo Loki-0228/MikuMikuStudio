@@ -24,6 +24,8 @@
 #include <map>
 #include <optional>
 #include <set>
+#include <string_view>
+#include <unordered_map>
 
 namespace mikumikustudio::plugins {
 namespace {
@@ -988,7 +990,15 @@ static MmsResult PlanMorphPaste(MMDApp& app,unsigned slot,const ModelPasteSource
             (model.displayKeys&&!mdl::KeyPoolIdentity(model.displayKeys))) return MMS_E_NOT_READY;
         Owners owners;Chains(model,owners);
         std::set<unsigned> nameTargets;
+        std::unordered_map<std::string_view, int> morphNameMap;
+        morphNameMap.reserve(model.morphCount);
+        for (unsigned morph = 0; morph < model.morphCount; ++morph) {
+            const auto len = strnlen_s(model.morphs[morph].name, sizeof(model.morphs[morph].name));
+            auto [it, inserted] = morphNameMap.emplace(std::string_view(model.morphs[morph].name, len), int(morph));
+            if (!inserted) it->second = -2;
+        }
         struct Copy {unsigned morph,frame;float value;};std::vector<Copy> copies;
+        copies.reserve(input.morphs.size());
         for (const auto& record:input.morphs) {
             const auto& rec=record.key;unsigned frame;
             if (!frame_limits::Add(int(input.frameOffset),rec.frame,frame) || !std::isfinite(rec.value)) return MMS_E_ARGUMENT;
@@ -997,11 +1007,10 @@ static MmsResult PlanMorphPaste(MMDApp& app,unsigned slot,const ModelPasteSource
                 if(record.targetIndex>=0)copies.push_back({unsigned(record.targetIndex),frame,rec.value});
                 continue;
             }
-            int target=-1;
-            for (unsigned morph=0;morph<model.morphCount;++morph) if (!std::strncmp(rec.name,model.morphs[morph].name,sizeof(model.morphs[morph].name))) {
-                if(target>=0)return MMS_E_ARGUMENT;
-                target=int(morph);
-            }
+            const auto recLen = strnlen_s(rec.name, sizeof(rec.name));
+            const auto it = morphNameMap.find(std::string_view(rec.name, recLen));
+            const int target = it == morphNameMap.end() ? -1 : it->second;
+            if(target==-2)return MMS_E_ARGUMENT;
             if(target>=0){copies.push_back({unsigned(target),frame,rec.value});nameTargets.insert(unsigned(target));}
         }
         if (copies.empty() && (!negativeRows || negativeRows->empty())) return MMS_OK;
@@ -1023,15 +1032,24 @@ static MmsResult PlanMorphPaste(MMDApp& app,unsigned slot,const ModelPasteSource
         };
         if(!aggregate)for (std::size_t i=0;i<capacity;++i) if(model.morphKeys[i].allocated) write(unsigned(i),false).allocated=0;
         unsigned cursor=model.morphCount;while(cursor<targetCapacity&&read(cursor).frame)++cursor;
+        std::vector<unsigned> morphCursors(model.morphCount);
+        for (unsigned m = 0; m < model.morphCount; ++m) morphCursors[m] = m;
         std::set<unsigned> affected,marked;
         for (const auto& copy:copies) {
-            affected.insert(copy.morph);unsigned current=copy.morph;
-            for (std::size_t hops=0;read(current).frame<copy.frame&&read(current).next;++hops) {
-                if(hops>=targetCapacity)return MMS_E_ARGUMENT;current=read(current).next;
+            affected.insert(copy.morph);
+            unsigned current=morphCursors[copy.morph];
+            mdl::MorphKey curKey=read(current);
+            for (std::size_t hops=0;current!=copy.morph&&curKey.frame>copy.frame;++hops) {
+                if(hops>=targetCapacity)return MMS_E_ARGUMENT;
+                current=curKey.previous; curKey=read(current);
             }
-            const auto existing=read(current);
-            if(existing.frame==copy.frame) {auto& key=write(current,true);key.value=copy.value;key.allocated=1;marked.insert(current);continue;}
-            if(cursor<model.morphCount||cursor>=targetCapacity)cursor=model.morphCount;
+            for (std::size_t hops=0;curKey.frame<copy.frame&&curKey.next;++hops) {
+                if(hops>=targetCapacity)return MMS_E_ARGUMENT;
+                current=curKey.next; curKey=read(current);
+            }
+            const auto existing=curKey;
+            if(existing.frame==copy.frame) {auto& key=write(current,true);key.value=copy.value;key.allocated=1;marked.insert(current);morphCursors[copy.morph]=current;continue;}
+            if(cursor<model.morphCount)cursor=model.morphCount;
             while(cursor<targetCapacity&&read(cursor).frame)++cursor;
             if(cursor>=mdl::kMorphKeyCapacityLimit)return MMS_E_MEMORY;
             targetCapacity=(std::max)(targetCapacity,std::size_t(cursor)+1);
@@ -1039,6 +1057,7 @@ static MmsResult PlanMorphPaste(MMDApp& app,unsigned slot,const ModelPasteSource
             if(existing.frame<copy.frame) {write(current,true).next=cursor;key.previous=current;key.next=0;}
             else {write(existing.previous,true).next=cursor;key.previous=existing.previous;write(current,true).previous=cursor;key.next=current;}
             key.frame=copy.frame;key.value=copy.value;key.allocated=1;marked.insert(cursor);
+            morphCursors[copy.morph]=cursor;
             change->maxAfter=(std::max)(change->maxAfter,copy.frame);
         }
         Owners targets;TrackChains(model.morphCount,targetCapacity,read,targets);

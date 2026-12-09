@@ -20,6 +20,7 @@
 #include <fstream>
 #include <mutex>
 #include <string>
+#include <unordered_set>
 #include <vector>
 #include <condition_variable>
 #include <thread>
@@ -137,7 +138,7 @@ struct BatchState {
     std::vector<std::unique_ptr<Prepared>> items;
     std::mutex mutex;
     std::condition_variable condition;
-    std::array<std::thread,2> workers;
+    std::array<std::thread,8> workers;
     bool stopping = false;
     unsigned workerCount = 0;
     std::uint64_t reservedBytes = 0;
@@ -410,10 +411,9 @@ bool Write(const fs::path& root, const fs::path& path, const Digest& key, const 
     if (!cleanup.Identified() || !reservation.TrackTemporary(temp)) return false;
     DWORD written = 0;
     bool good = WriteFile(file, &header, sizeof header, &written, nullptr) && written == sizeof header &&
-        WriteFile(file, payload.data(), static_cast<DWORD>(payload.size()), &written, nullptr) && written == payload.size() &&
-        FlushFileBuffers(file);
+        WriteFile(file, payload.data(), static_cast<DWORD>(payload.size()), &written, nullptr) && written == payload.size();
     if (good) good = cleanup.CloseForPublish();
-    good = good && MoveFileExW(temp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+    good = good && MoveFileExW(temp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING);
     if (!good) return false;
     cleanup.Published();
     // A published file is not yet a successful persistent registration. Do
@@ -642,15 +642,24 @@ Batch::Batch(d3dx::FnCreateTexFromFileExW outer, IDirect3DDevice9* device,
         const auto getInfo=reinterpret_cast<GetInfo>(GetProcAddress(module,"D3DXGetImageInfoFromFileInMemory"));
         state->fromMemory=reinterpret_cast<d3dx::FnCreateTexInMemEx>(GetProcAddress(module,"D3DXCreateTextureFromFileInMemoryEx"));
         if (!getInfo || !state->fromMemory || !DecoderIdentity(state->original,state->decoder)) return;
-        constexpr std::uint64_t budget=128ull*1024*1024;
+        std::uint64_t budget = 256ull * 1024 * 1024;
+        MEMORYSTATUSEX memStatus{};
+        memStatus.dwLength = sizeof(memStatus);
+        if (GlobalMemoryStatusEx(&memStatus) && memStatus.ullAvailPhys > 0) {
+            budget = std::clamp<std::uint64_t>(memStatus.ullAvailPhys / 3u,
+                                               256ull * 1024 * 1024,
+                                               1536ull * 1024 * 1024);
+        }
+        const unsigned hc = std::thread::hardware_concurrency();
+        const unsigned maxWorkers = std::clamp(hc > 1u ? hc - 1u : 2u, 2u, 8u);
+        std::vector<wchar_t> absolute(32768);
+        std::unordered_set<std::wstring> seenPaths;
+        seenPaths.reserve((std::min)(paths.size(), std::size_t(256)));
         for (const auto& path:paths) {
-            if (state->items.size()>=64 || state->reservedBytes>=budget) break;
-            std::vector<wchar_t> absolute(32768);
+            if (state->items.size()>=256 || state->reservedBytes>=budget) break;
             const auto n=GetFullPathNameW(path.c_str(),32768,absolute.data(),nullptr);
             if (!n || n>=32768) continue;
-            bool duplicate=false;
-            for (auto& previous:state->items) if (previous->source.path==absolute.data()) {duplicate=true;break;}
-            if (duplicate) continue;
+            if (!seenPaths.emplace(absolute.data(), n).second) continue;
             auto item=std::make_unique<Prepared>();
             if (!item->source.Open(path.c_str(),&item->encoded,budget-state->reservedBytes)) continue;
             const bool diskAllowed=!Disabled();
@@ -676,7 +685,7 @@ Batch::Batch(d3dx::FnCreateTexFromFileExW outer, IDirect3DDevice9* device,
                     Bytes{}.swap(item->encoded); item->ready=true;
                 } else {
                 if (!state->workerCount) {
-                    for (unsigned i=0;i<2;++i) {
+                    for (unsigned i=0;i<maxWorkers;++i) {
                         try { state->workers[i]=std::thread([p=state.get()] {p->Work();}); ++state->workerCount; }
                         catch (...) {break;}
                     }

@@ -586,6 +586,7 @@ bool HandleBoundViewportMessage(MMDApp& a,HWND owner,UINT msg,WPARAM wp,LPARAM l
     }
     auto* bound=BoundNativePoseHistory(&a);auto* history=bound?bound:NativeHistory(&a);if(!history)return false;
     if(msg==WM_MOUSEWHEEL){
+        if (a.PlaybackActive() != 0) return false;
         const bool floating=owner && owner==a.FloatingWindow();
         if (!floating && WheelClientX(owner, lp, a.MouseX()) <= a.SidebarWidth()) return false;
         bool changed=false;

@@ -32,6 +32,8 @@
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <string_view>
+#include <unordered_map>
 
 namespace mikumikustudio::plugins {
 namespace {
@@ -893,13 +895,20 @@ bool PrepareRangeRotation(const mdl::ModelRecord& model, RangeKeyCopy& copy, std
     return true;
 }
 unsigned InsertRangeCopy(KeyPlan& plan, const RangeKeyCopy& copy, unsigned start, unsigned& cursor,
-                     RegistrationChange& change) {
-    unsigned current = copy.owner;
-    for (std::size_t hops = 0; plan.Read(current).frame < copy.frame && plan.Read(current).next; ++hops) {
+                     RegistrationChange& change, unsigned* chainCursor = nullptr) {
+    unsigned current = chainCursor ? *chainCursor : copy.owner;
+    mdl::BoneKey curKey = plan.Read(current);
+    for (std::size_t hops = 0; current != copy.owner && curKey.frame > copy.frame; ++hops) {
         if (hops >= plan.capacity) throw std::invalid_argument("cyclic planned bone chain");
-        current = plan.Read(current).next;
+        current = curKey.previous;
+        curKey = plan.Read(current);
     }
-    const auto existing = plan.Read(current);
+    for (std::size_t hops = 0; curKey.frame < copy.frame && curKey.next; ++hops) {
+        if (hops >= plan.capacity) throw std::invalid_argument("cyclic planned bone chain");
+        current = curKey.next;
+        curKey = plan.Read(current);
+    }
+    const auto existing = curKey;
     const bool fresh = existing.frame != copy.frame;
     const bool appended = fresh && existing.frame < copy.frame;
     unsigned target = current;
@@ -916,6 +925,7 @@ unsigned InsertRangeCopy(KeyPlan& plan, const RangeKeyCopy& copy, unsigned start
         }
         key.frame = copy.frame;
     }
+    if (chainCursor) *chainCursor = target;
     if (!change.scaleAfter.RegisterKey(int(target), copy.scale, fresh)) throw std::invalid_argument("invalid keyed bone scale");
     if (!change.scaleAfter.SetKeyCurve(int(target), copy.scaleCurve)) throw std::invalid_argument("invalid keyed bone scale curve");
     auto& destination = plan.Write(target);
@@ -1094,37 +1104,40 @@ MmsResult PlanBoneKeyPaste(MMDApp& app,unsigned slot,bool mirror,const ModelPast
             std::memcpy(name.data(), model.boneTable[bone].name, name.size());
             change->pasteNames.push_back(name);
         }
-        const auto find = [&](const std::string& source) -> int {
+        std::unordered_map<std::string_view, int> exactNameMap;
+        exactNameMap.reserve(names.size());
+        for (unsigned bone = 0; bone < names.size(); ++bone) {
+            auto [it, inserted] = exactNameMap.emplace(names[bone], int(bone));
+            if (!inserted) it->second = -2;
+        }
+        const auto find = [&](std::string_view source) -> int {
             if (mirror) for (const auto& markers : {std::pair<const char*, const char*>{"\x8d\xb6", "\x89\x45"},
                                                    {"\x89\x45", "\x8d\xb6"}}) {
                 const auto hit = source.find(markers.first);
-                if (hit == std::string::npos) continue;
+                if (hit == std::string_view::npos) continue;
                 int target = -1;
                 for (unsigned bone = 0; bone < names.size(); ++bone) {
                     const auto other = names[bone].find(markers.second);
-                    if (other != std::string::npos && source.substr(hit + 2) == names[bone].substr(other + 2)) {
+                    if (other != std::string::npos && source.substr(hit + 2) == std::string_view(names[bone]).substr(other + 2)) {
                         if (target >= 0) return -2;
                         target = int(bone);
                     }
                 }
                 if (target >= 0) return target;
             }
-            int target = -1;
-            for (unsigned bone = 0; bone < names.size(); ++bone) if (names[bone] == source) {
-                if (target >= 0) return -2;
-                target = int(bone);
-            }
-            return target;
+            const auto it = exactNameMap.find(source);
+            return it == exactNameMap.end() ? -1 : it->second;
         };
         struct Copy { RangeKeyCopy key; bone_scale::Curve curve; };
         std::vector<Copy> copies;
+        copies.reserve(count);
         std::set<unsigned> rules;
         for (unsigned index = 0; index < count; ++index) {
             const auto& record=input.bones[index];const auto& source=record.key;
             const auto length = strnlen_s(source.name, sizeof(source.name));
             unsigned frame;
             if ((!record.targetResolved&&length == sizeof(source.name)) || !frame_limits::Add(int(input.frameOffset), source.frame, frame)) return MMS_E_ARGUMENT;
-            const int bone=record.targetResolved?record.targetIndex:find(std::string(source.name,length));
+            const int bone=record.targetResolved?record.targetIndex:find(std::string_view(source.name,length));
             // Unrelated duplicate names are harmless. Every destination used
             // by this paste, including suffix-based mirror mapping, must be unique.
             if (bone == -2) return MMS_E_ARGUMENT;
@@ -1163,10 +1176,13 @@ MmsResult PlanBoneKeyPaste(MMDApp& app,unsigned slot,bool mirror,const ModelPast
         }
         std::set<unsigned> pastedSlots;
         CurveRegistrations registrations;
+        std::vector<unsigned> boneCursors(model.boneCount);
+        for (unsigned b = 0; b < model.boneCount; ++b) boneCursors[b] = b;
         unsigned cursor = model.boneCount;
         while (cursor < plan.capacity && plan.Read(cursor).frame) ++cursor;
         for (const auto& copy : copies) {
-            const auto target = InsertRangeCopy(plan, copy.key, input.frameOffset, cursor, *change);
+            const auto target = InsertRangeCopy(plan, copy.key, input.frameOffset, cursor, *change,
+                &boneCursors[copy.key.owner]);
             pastedSlots.insert(target);
             registrations[copy.key.owner].push_back(int(copy.key.frame));
             // Mirror registrar writes translation even for rotation-only bones.
