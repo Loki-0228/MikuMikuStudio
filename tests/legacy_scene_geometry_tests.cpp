@@ -404,7 +404,7 @@ void CheckPhysicsAndExtendedMetadataReadback() {
     rigids[0].jpText = rb0Jp.get(); rigids[0].enText = rb0En.get();
     rigids[0].boneIndex = 1; rigids[0].group = 2; rigids[0].noCollapse = 0xFFFB;
     rigids[0].shape = 2; // capsule
-    rigids[0].size[0] = 0.5f; rigids[0].size[1] = 1.2f; rigids[0].size[2] = 0.0f;
+    rigids[0].size[0] = 0.5f; rigids[0].size[1] = 1.2f; rigids[0].size[2] = 0.75f;
     rigids[0].position[0] = 0.1f; rigids[0].position[1] = 0.2f; rigids[0].position[2] = -0.3f;
     rigids[0].rotation[0] = 0.05f; rigids[0].rotation[1] = -0.1f; rigids[0].rotation[2] = 0.15f;
     rigids[0].mass = 2.5f; rigids[0].mode = 2; rigids[0].kinematicFlag = 1; rigids[0].staticFlag = 0;
@@ -433,9 +433,12 @@ void CheckPhysicsAndExtendedMetadataReadback() {
     joints[0].rigidA = 0; joints[0].rigidB = 1;
     joints[0].position[0] = 1.0f; joints[0].position[1] = 2.0f; joints[0].position[2] = 3.0f;
     joints[0].rotation[0] = 0.1f; joints[0].rotation[1] = 0.2f; joints[0].rotation[2] = 0.3f;
-    joints[0].limits[0] = 0.5f; joints[0].limits[3] = -0.5f;
-    joints[0].limits[6] = 0.8f; joints[0].limits[9] = -0.8f;
-    joints[0].springs[0] = 10.0f; joints[0].springs[3] = 20.0f;
+    joints[0].limits[0] = 0.5f; joints[0].limits[1] = 0.6f; joints[0].limits[2] = 0.7f;
+    joints[0].limits[3] = -0.5f; joints[0].limits[4] = -0.6f; joints[0].limits[5] = -0.7f;
+    joints[0].limits[6] = 0.8f; joints[0].limits[7] = 0.9f; joints[0].limits[8] = 1.0f;
+    joints[0].limits[9] = -0.8f; joints[0].limits[10] = -0.9f; joints[0].limits[11] = -1.0f;
+    joints[0].springs[0] = 10.0f; joints[0].springs[1] = 11.0f; joints[0].springs[2] = 12.0f;
+    joints[0].springs[3] = 20.0f; joints[0].springs[4] = 21.0f; joints[0].springs[5] = 22.0f;
     joints[0].constraint = 19;
     joints[0].radiusBound = 4.25f;
     model->jointCount = 1; model->jointTable = joints;
@@ -489,15 +492,17 @@ void CheckPhysicsAndExtendedMetadataReadback() {
           r0.name_jp != nullptr && r0.name_jp != rb0Jp.get() && std::wcscmp(r0.name_jp, L"頭剛体") == 0 &&
           r0.name_en != nullptr && r0.name_en != rb0En.get() && std::wcscmp(r0.name_en, L"HeadRigid") == 0 &&
           r0.bone_index == 1 && r0.group == 2 && r0.collision_mask == 0xFFFB && r0.shape == 2 &&
-          r0.size[0] == 0.5f && r0.size[1] == 1.2f &&
-          r0.position[0] == 0.1f && r0.position[2] == -0.3f &&
-          r0.rotation[0] == 0.05f && r0.rotation[2] == 0.15f &&
+          r0.size[0] == 0.5f && r0.size[1] == 1.2f && r0.size[2] == 0.75f &&
+          r0.position[0] == 0.1f && r0.position[1] == 0.2f && r0.position[2] == -0.3f &&
+          r0.rotation[0] == 0.05f && r0.rotation[1] == -0.1f && r0.rotation[2] == 0.15f &&
           r0.mass == 2.5f && r0.mode == 2 && r0.physics_with_bone == true && r0.no_physics == false &&
           r0.body_serial == 107 &&
           r0.linear_damping == 0.35f && r0.angular_damping == 0.45f &&
           r0.restitution == 0.125f && r0.friction == 0.75f &&
           r0.body == nullptr &&
-          r0.world_matrix_inv._11 == 1.0f && r0.world_matrix_inv._41 == -0.1f,
+          r0.world_matrix_inv._11 == 1.0f && r0.world_matrix_inv._22 == 1.0f &&
+          r0.world_matrix_inv._33 == 1.0f && r0.world_matrix_inv._44 == 1.0f &&
+          r0.world_matrix_inv._41 == -0.1f,
           "MMDRigidBodyData exact 9.32 layout (including 4-byte body_serial/damping shift) & null body");
     const auto& r1 = m->rigid_bodies[1];
     Check(r1.body_serial == -1 && r1.linear_damping == 0.9f && r1.friction == 0.2f && r1.body == nullptr,
@@ -512,11 +517,14 @@ void CheckPhysicsAndExtendedMetadataReadback() {
           j0.name_jp != nullptr && j0.name_jp != j0Jp.get() && std::wcscmp(j0.name_jp, L"髪ジョイント") == 0 &&
           j0.name_en != nullptr && j0.name_en != j0En.get() && std::wcscmp(j0.name_en, L"HairJoint") == 0 &&
           j0.rigid_body_a_index == 0 && j0.rigid_body_b_index == 1 &&
-          j0.position[0] == 1.0f && j0.position[2] == 3.0f &&
-          j0.rotation[0] == 0.1f && j0.rotation[2] == 0.3f &&
-          j0.translation_limit_upper[0] == 0.5f && j0.translation_limit_lower[0] == -0.5f &&
-          j0.rotation_limit_upper[0] == 0.8f && j0.rotation_limit_lower[0] == -0.8f &&
-          j0.spring_translation[0] == 10.0f && j0.spring_rotation[0] == 20.0f &&
+          j0.position[0] == 1.0f && j0.position[1] == 2.0f && j0.position[2] == 3.0f &&
+          j0.rotation[0] == 0.1f && j0.rotation[1] == 0.2f && j0.rotation[2] == 0.3f &&
+          j0.translation_limit_upper[0] == 0.5f && j0.translation_limit_upper[1] == 0.6f && j0.translation_limit_upper[2] == 0.7f &&
+          j0.translation_limit_lower[0] == -0.5f && j0.translation_limit_lower[1] == -0.6f && j0.translation_limit_lower[2] == -0.7f &&
+          j0.rotation_limit_upper[0] == 0.8f && j0.rotation_limit_upper[1] == 0.9f && j0.rotation_limit_upper[2] == 1.0f &&
+          j0.rotation_limit_lower[0] == -0.8f && j0.rotation_limit_lower[1] == -0.9f && j0.rotation_limit_lower[2] == -1.0f &&
+          j0.spring_translation[0] == 10.0f && j0.spring_translation[1] == 11.0f && j0.spring_translation[2] == 12.0f &&
+          j0.spring_rotation[0] == 20.0f && j0.spring_rotation[1] == 21.0f && j0.spring_rotation[2] == 22.0f &&
           j0.joint_index == 19 && j0.max_distance == 4.25f,
           "MMDJointData full 15-field readback");
 
@@ -817,7 +825,7 @@ void CheckClipboardDetailArraysReadback() {
     srcBoneKey.rotation[0] = 0.0f; srcBoneKey.rotation[1] = 0.5f; srcBoneKey.rotation[2] = 0.0f; srcBoneKey.rotation[3] = 0.866f;
     srcBoneKey.position[0] = 4.0f; srcBoneKey.position[1] = 5.0f; srcBoneKey.position[2] = 6.0f;
     srcBoneKey.physicsDisabled = 1;
-    srcBoneKey.interpolation[0] = 20; srcBoneKey.interpolation[15] = 107;
+    for (int i = 0; i < 16; ++i) srcBoneKey.interpolation[i] = static_cast<unsigned char>(20 + i * 5);
 
     mdl::MorphClipboardRecord srcMorphKey{};
     std::strcpy(srcMorphKey.name, "blink");
@@ -845,7 +853,7 @@ void CheckClipboardDetailArraysReadback() {
     srcCam.target[0] = 0.1f; srcCam.target[1] = 0.2f; srcCam.target[2] = 0.3f;
     srcCam.fov = 35;
     srcCam.perspective = 1;
-    srcCam.interpolation[0] = 20; srcCam.interpolation[23] = 107;
+    for (int i = 0; i < 24; ++i) srcCam.interpolation[i] = static_cast<unsigned char>(10 + i * 4);
     srcCam.distance = -45.0f;
     srcCam.parentModel = 1;
     srcCam.parentBone = 5;
@@ -910,17 +918,32 @@ void CheckClipboardDetailArraysReadback() {
 
     Check(m->bone_pose_cache && m->bone_pose_cache != &srcBonePose &&
           std::strcmp(m->bone_pose_cache[0].name, "center") == 0 &&
-          m->bone_pose_cache[0].foot_ik_offset.z == 3.0f && m->bone_pose_cache[0].local_rotation.w == 0.9f,
-          "MMDCopyBonePose isolated readback");
+          m->bone_pose_cache[0].foot_ik_offset.x == 1.0f &&
+          m->bone_pose_cache[0].foot_ik_offset.y == 2.0f &&
+          m->bone_pose_cache[0].foot_ik_offset.z == 3.0f &&
+          m->bone_pose_cache[0].local_rotation.x == 0.1f &&
+          m->bone_pose_cache[0].local_rotation.y == 0.2f &&
+          m->bone_pose_cache[0].local_rotation.z == 0.3f &&
+          m->bone_pose_cache[0].local_rotation.w == 0.9f,
+          "MMDCopyBonePose isolated readback (all fields)");
+    bool boneInterpOk = m->bone_key_cache != nullptr;
+    if (boneInterpOk) {
+        for (int i = 0; i < 16; ++i)
+            boneInterpOk = boneInterpOk && m->bone_key_cache[0].interpolation[i] == static_cast<unsigned char>(20 + i * 5);
+    }
     Check(m->bone_key_cache && reinterpret_cast<const void*>(m->bone_key_cache) != &srcBoneKey &&
           std::strcmp(m->bone_key_cache[0].name, "arm_L") == 0 &&
-          m->bone_key_cache[0].frame_delta == 15 && m->bone_key_cache[0].position.y == 5.0f &&
-          m->bone_key_cache[0].physics_disabled == 1 && m->bone_key_cache[0].interpolation[15] == 107,
-          "MMDCopyBoneKey isolated readback");
+          m->bone_key_cache[0].frame_delta == 15 &&
+          m->bone_key_cache[0].rotation[0] == 0.0f && m->bone_key_cache[0].rotation[1] == 0.5f &&
+          m->bone_key_cache[0].rotation[2] == 0.0f && m->bone_key_cache[0].rotation[3] == 0.866f &&
+          m->bone_key_cache[0].position.x == 4.0f && m->bone_key_cache[0].position.y == 5.0f &&
+          m->bone_key_cache[0].position.z == 6.0f &&
+          m->bone_key_cache[0].physics_disabled == 1 && boneInterpOk,
+          "MMDCopyBoneKey isolated readback (all fields)");
     Check(m->morph_key_cache && reinterpret_cast<const void*>(m->morph_key_cache) != &srcMorphKey &&
           std::strcmp(m->morph_key_cache[0].head, "blink") == 0 &&
           m->morph_key_cache[0].frame_delta == 22 && m->morph_key_cache[0].value == 0.75f,
-          "MMDCopyMorphKey isolated readback");
+          "MMDCopyMorphKey isolated readback (all fields)");
     Check(m->config_key_cache && reinterpret_cast<const void*>(m->config_key_cache) != &srcDisp &&
           m->config_key_cache[0].frame_delta == 30 && m->config_key_cache[0].is_visible == 1 &&
           m->config_key_cache[0].ik_count == 1 && m->config_key_cache[0].ik_bones &&
@@ -932,32 +955,45 @@ void CheckClipboardDetailArraysReadback() {
           std::strcmp(reinterpret_cast<const char*>(m->config_key_cache[0].op_bones[0].bone_snapshot), "hand_R") == 0 &&
           m->config_key_cache[0].op_bones[0].parent_model_index == 2 &&
           m->config_key_cache[0].op_bones[0].parent_bone_index == 17,
-          "MMDCopyConfigKey + nested ik_bones/op_bones isolated readback");
+          "MMDCopyConfigKey + nested ik_bones/op_bones isolated readback (all fields)");
+    bool camInterpOk = m->camera_key_cache != nullptr;
+    if (camInterpOk) {
+        for (int i = 0; i < 24; ++i)
+            camInterpOk = camInterpOk && m->camera_key_cache[0].interpolation[i] == static_cast<unsigned char>(10 + i * 4);
+    }
     Check(m->camera_key_cache && reinterpret_cast<const void*>(m->camera_key_cache) != &srcCam &&
-          m->camera_key_cache[0].frame_delta == 40 && m->camera_key_cache[0].fov == 35 &&
+          m->camera_key_cache[0].frame_delta == 40 &&
+          m->camera_key_cache[0].pos.x == 1.5f && m->camera_key_cache[0].pos.y == 10.0f && m->camera_key_cache[0].pos.z == -2.5f &&
+          m->camera_key_cache[0].rot.x == 0.1f && m->camera_key_cache[0].rot.y == 0.2f && m->camera_key_cache[0].rot.z == 0.3f &&
+          m->camera_key_cache[0].fov == 35 &&
           m->camera_key_cache[0].orthographic == 1 && m->camera_key_cache[0].distance == -45.0f &&
-          m->camera_key_cache[0].watch_model == 1 && m->camera_key_cache[0].watch_bone == 5,
-          "MMDCopyCameraKey isolated readback");
+          m->camera_key_cache[0].watch_model == 1 && m->camera_key_cache[0].watch_bone == 5 &&
+          camInterpOk,
+          "MMDCopyCameraKey isolated readback (all fields)");
     Check(m->light_key_cache && reinterpret_cast<const void*>(m->light_key_cache) != &srcLight &&
-          m->light_key_cache[0].frame_delta == 50 && m->light_key_cache[0].direction.y == -1.0f &&
-          m->light_key_cache[0].color.x == 0.6f,
-          "MMDCopyLightKey isolated readback");
+          m->light_key_cache[0].frame_delta == 50 &&
+          m->light_key_cache[0].direction.x == -0.5f && m->light_key_cache[0].direction.y == -1.0f && m->light_key_cache[0].direction.z == 0.5f &&
+          m->light_key_cache[0].color.x == 0.6f && m->light_key_cache[0].color.y == 0.6f && m->light_key_cache[0].color.z == 0.6f,
+          "MMDCopyLightKey isolated readback (all fields)");
     Check(m->shadow_key_cache && reinterpret_cast<const void*>(m->shadow_key_cache) != &srcShadow &&
           m->shadow_key_cache[0].frame_delta == 60 && m->shadow_key_cache[0].mode == 2 &&
           m->shadow_key_cache[0].distance == 0.015f,
-          "MMDCopyShadowKey isolated readback");
+          "MMDCopyShadowKey isolated readback (all fields)");
     Check(m->physics_key_cache && reinterpret_cast<const void*>(m->physics_key_cache) != &srcGrav &&
           m->physics_key_cache[0].frame_delta == 70 && m->physics_key_cache[0].gravity_accel == 9.8f &&
-          m->physics_key_cache[0].gravity.y == -1.0f && m->physics_key_cache[0].gravity_noise == 12 &&
+          m->physics_key_cache[0].gravity.x == 0.0f && m->physics_key_cache[0].gravity.y == -1.0f && m->physics_key_cache[0].gravity.z == 0.0f &&
+          m->physics_key_cache[0].gravity_noise == 12 &&
           m->physics_key_cache[0].physics_enabled == 1,
-          "MMDCopyPhysicsKey isolated readback");
+          "MMDCopyPhysicsKey isolated readback (all fields)");
     Check(m->object_key_cache && reinterpret_cast<const void*>(m->object_key_cache) != &srcAcc &&
           m->object_key_cache[0].frame_delta == 80 && m->object_key_cache[0].object_slot == 3 &&
           m->object_key_cache[0].display == 1 && m->object_key_cache[0].shadow == 1 &&
           m->object_key_cache[0].follow_model == 0 && m->object_key_cache[0].follow_bone == 9 &&
+          m->object_key_cache[0].position.x == 1.0f && m->object_key_cache[0].position.y == 2.0f && m->object_key_cache[0].position.z == 3.0f &&
+          m->object_key_cache[0].rotation.x == 0.4f && m->object_key_cache[0].rotation.y == 0.5f && m->object_key_cache[0].rotation.z == 0.6f &&
           m->object_key_cache[0].scale == 1.5f && m->object_key_cache[0].transparency == 0.8f,
-          "MMDCopyObjectKey isolated readback");
-    std::cout << "PASS Round 15G 9 clipboard detail arrays + nested config subarrays isolated readback\n";
+          "MMDCopyObjectKey isolated readback (all fields)");
+    std::cout << "PASS Round 15G 9 clipboard detail arrays + nested config subarrays isolated readback (all 53 fields)\n";
 }
 
 void CheckMainDataKeyboardAndUiStateReadback() {
