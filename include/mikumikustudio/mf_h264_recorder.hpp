@@ -44,6 +44,10 @@ bool IsBuiltInH264Recording(const DShowRecorder* recorder);
 // The NV12 hardware path converts the result to top-down planes.
 bool WriteBuiltInH264Frame(DShowRecorder* recorder, const void* bgra,
                            std::size_t bytes);
+// Borrow a top-down BGRA readback until this call returns. pitch is the byte
+// distance between rows. bytes need not include padding after the final row.
+bool WriteBuiltInH264FrameTopDown(DShowRecorder* recorder, const void* bgra,
+                                  std::size_t pitch, std::size_t bytes);
 // Return the first encoding error as an HRESULT for the restored editor to show.
 // An expected frame count of zero stops early. A finalized partial file is
 // kept only when it will not replace an existing output.

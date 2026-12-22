@@ -64,7 +64,7 @@ inline int GenerateBending(btSoftBody& body, int distance, btSoftBody::Material*
         // zero-length link makes Bullet's constraint divide by zero.
         for (std::size_t i=first;i<last;++i) if (queue[i]>source && HasRestLength(body,source,queue[i])) {
             body.appendLink(queue[i],source,material);
-            body.m_links[body.m_links.size()-1].m_bbending=1;
+            body.m_links[body.m_links.size()-1].m_bbending=-1; // Signed one-bit field.
             ++added;
         }
     }

@@ -85,14 +85,15 @@ bool ApplyVmd(unsigned char* model, const std::uint8_t*, std::size_t, int offset
 // Draws the selected bone's current interval in the main interpolation panel.
 // True means a free curve was drawn; native control editing must be disabled.
 bool DrawPreview(MMDApp&);
+bool DrawPreview(MMDApp&, int channel);
 #if !MMD_ORIGINAL_PROFILE
 class AuthoringRestore;
 // Canonical read for a shared-history host. Reconciliation is performed on a
 // detached author snapshot, never on live authoring or legacy undo rings.
 bool ReadDetached(const unsigned char* model, int bone, Tracks& out, bool* quaternion = nullptr);
-struct CopyAuthoring { int bone; Tracks tracks; };
+struct CopyAuthoring { int bone; Tracks tracks; bool quaternionInterpolation = false; };
 // Capture only owned authors for the requested bones, in first-occurrence
-// order. All nine lanes retain their complete absolute-frame keys and handles;
+// order. Keep the rotation mode and all nine lanes' absolute keys and handles;
 // missing/stale authors are omitted, never replaced by native/default curves.
 // Deferred edits and invalid indices, selected chains or tracks are refused.
 // Native reconciliation uses private storage; live authoring, stale registry
@@ -227,6 +228,9 @@ public:
     // must not silently fall back to the native motion; Sample reports the
     // invalid output instead.
     bool Contains(int bone) const noexcept;
+    // Borrow the privately reconciled tracks used by Sample. Valid only while
+    // this snapshot owns them. No author returns null and clears quaternion.
+    const Tracks* FindCurves(int bone, bool& quaternion) const noexcept;
     // Actual key capacities plus a conservative map node allowance, saturating
     // at UINT64_MAX.
     std::uint64_t RetainedBytes() const noexcept;

@@ -1,0 +1,12 @@
+// Required named x64 callbacks shared by static discovery and bridge binding.
+MME_CALLBACK(begin_scene, "OnBeginScene")
+MME_CALLBACK(end_scene, "OnEndScene")
+MME_CALLBACK(draw_primitive, "OnDrawPrimitive")
+MME_CALLBACK(draw_indexed_primitive, "OnDrawIndexedPrimitive")
+MME_CALLBACK(initialize, "Initialize")
+MME_CALLBACK(cleanup, "Cleanup")
+MME_CALLBACK(create_model, "OnCreateModel")
+MME_CALLBACK(delete_model, "OnDeleteModel")
+MME_CALLBACK(lost_device, "OnLostDevice")
+MME_CALLBACK(reset_device, "OnResetDevice")
+MME_CALLBACK(clear, "OnClear")

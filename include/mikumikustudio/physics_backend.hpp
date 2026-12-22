@@ -1,8 +1,11 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 
 class btDiscreteDynamicsWorld;
+
+namespace mikumikustudio::mdl { struct ModelRecord; }
 
 namespace mikumikustudio::physics_backend {
 enum class Engine { Bullet275 };
@@ -43,10 +46,26 @@ struct EngineOverride {
 void Select(Engine engine);
 Engine Selected();
 const wchar_t* Name();
-void SetModelSolver(std::int32_t modelSlot, std::uint64_t solver);
-std::uint64_t GetModelSolver(std::int32_t modelSlot);
+// Use KeyPoolIdentity(model.displayKeys). This survives key growth, retained
+// undo objects and offline scene copies. Zero denotes an unmanaged model.
+void SetModelSolver(std::uint64_t modelIdentity, std::uint64_t solver);
+std::uint64_t GetModelSolver(std::uint64_t modelIdentity);
 void ClearModelSolvers();
 bool HasHybridAssignments();
+
+// Lightweight per-frame model publication for hybrid physics routing.
+// Avoids triggering mesh_hull_source::Build() / InvertAffine() every frame.
+class LiveModelScope {
+public:
+    LiveModelScope(const mdl::ModelRecord* const* models, std::size_t count) noexcept;
+    ~LiveModelScope() noexcept;
+    LiveModelScope(const LiveModelScope&) = delete;
+    LiveModelScope& operator=(const LiveModelScope&) = delete;
+private:
+    const mdl::ModelRecord* const* prevModels_ = nullptr;
+    std::size_t prevCount_ = 0;
+};
+
 bool Step(btDiscreteDynamicsWorld& world, float seconds, const StepTiming& timing,
           const EngineOverride& engineOverride);
 bool Step(btDiscreteDynamicsWorld& world, float seconds, const StepTiming& timing);

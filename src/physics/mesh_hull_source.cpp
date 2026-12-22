@@ -1,4 +1,5 @@
 #include "mesh_hull_source.hpp"
+#include "mikumikustudio/key_pool.hpp"
 #include "mikumikustudio/model_layout.hpp"
 #include "mikumikustudio/subrecord_layout.hpp"
 
@@ -168,7 +169,7 @@ ModelSet Build(const mdl::ModelRecord* const* models, std::size_t count) {
         if (bindings.empty()) continue;
         set.bindings.push_back(std::move(bindings));
         Model model;
-        model.modelSlot = static_cast<std::int32_t>(index);
+        model.modelIdentity = mdl::KeyPoolIdentity(record->displayKeys);
         model.format = format;
         model.vertices = vertices;
         model.vertexCount = record->vertexCount;

@@ -11,6 +11,13 @@
 #include <cstring>
 
 namespace mikumikustudio::ui {
+// A continuous stream of mouse input can defer queued WM_PAINT. Flush only
+// the paired child, and only when the native control still has damage.
+inline void PaintPendingReadout(HWND edit) noexcept {
+    if (edit && IsWindowVisible(edit) && GetUpdateRect(edit, nullptr, FALSE))
+        UpdateWindow(edit);
+}
+
 // Echoing the same value must not erase/repaint a native control. Keep the
 // native paint, capture, keyboard, accessibility and theme implementation.
 inline bool SetTrackbarPositionIfChanged(HWND slider, int requested) noexcept {

@@ -2,6 +2,7 @@
 #include "../plugins/scene_resource_budget.hpp"
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/model.hpp"
+#include "mikumikustudio/display_preview.hpp"
 #include "mikumikustudio/geometry_workers.hpp"
 #include "mikumikustudio/native_shadow_projection.hpp"
 #include <algorithm>
@@ -84,7 +85,8 @@ Entry* BoundsEntry(unsigned char* model, const void* buffer) noexcept {
 bool Describe(MMDApp* app, unsigned char* model, const OutlineCamera& outlineCamera, Plan& plan) {
     const auto& m = *mdl::Mdl(model);
     const bool pmx = m.physicsMode == 2;
-    if (!m.loadComplete || !m.vertexCount || !m.boneTable || !m.boneCount ||
+    const auto* bones = display_preview::Bones(m);
+    if (!display_preview::Visible(m) || !m.vertexCount || !bones || !m.boneCount ||
         !m.vertexBuffer || !m.vertexBuffer2 ||
         (pmx && (!m.pmxVertices || !m.materials || m.pmxAdditionalUvCount > 4)) ||
         (!pmx && !m.rawVertices)) return false;
@@ -101,9 +103,10 @@ bool Describe(MMDApp* app, unsigned char* model, const OutlineCamera& outlineCam
         plan.Outline(outlineCamera.fallbackDistance);
     }
     plan.Outline(app->state.selfShadowEnabled);
+    // Keep the model identity stable across drafts and key the body on the drawn pose.
     plan.Value(m.boneTable); plan.Value(m.boneCount);
     for (unsigned i = 0; i < m.boneCount; ++i)
-        plan.Value(mdl::Bones(model)[i].matInit, sizeof(mdl::Bones(model)[i].matInit));
+        plan.Value(bones[i].matInit, sizeof(bones[i].matInit));
     if (pmx) {
         plan.Value(m.materials); plan.Value(m.materialCount);
         for (unsigned i = 0; i < m.materialCount; ++i) {

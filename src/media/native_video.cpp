@@ -700,6 +700,7 @@ struct Video {
     std::atomic<unsigned long long> cancelledRequest{0};
     std::shared_ptr<const Frame> latest, displayed;
     std::wstring error;
+    VideoTimingMap timingMap{};
     double duration = 0;
     UINT width = 0, height = 0;
     LONGLONG requested = 0;
@@ -1009,6 +1010,14 @@ void ReleaseVideo(MMDApp* app) {
     RetireVideo(std::move(retired));
 }
 
+VideoFrameLease DisplayedVideoFrame(MMDApp* app) noexcept {
+    const auto found = videos.find(app);
+    if (found == videos.end() || !found->second->displayed) return {};
+    const auto& frame = found->second->displayed;
+    return VideoFrameLeaseFactory::Make(frame, reinterpret_cast<const BITMAPINFOHEADER*>(frame->dib.data()),
+        frame->dib.size(), frame->revision, found->second->instanceId);
+}
+
 unsigned long long VideoFrameRevision(MMDApp* app) {
     const auto found = videos.find(app);
     return found != videos.end() && found->second->displayed ? found->second->displayed->revision : 0;
@@ -1044,7 +1053,13 @@ VideoFrameLease AcquireVideoFrame(MMDApp* app, double seconds, std::wstring& err
         return {};
     }
     if (!std::isfinite(seconds)) seconds = 0;
-    const auto target = LONGLONG(std::clamp(seconds, 0.0, std::max(0.0, video->duration - .0000001)) * 10000000.0);
+    VideoTimingMap timing{};
+    {
+        std::unique_lock<std::mutex> lock(video->mutex);
+        timing = video->timingMap;
+    }
+    const double mappedSeconds = MapVideoSampleSeconds(seconds, video->duration, timing);
+    const auto target = LONGLONG(mappedSeconds * 10000000.0);
     unsigned long long serial = 0;
     bool needWait = false;
     std::shared_ptr<const Frame> next;
@@ -1099,5 +1114,25 @@ VideoFrameLease AcquireVideoFrame(MMDApp* app, double seconds, std::wstring& err
 BITMAPINFOHEADER* VideoFrame(MMDApp* app, double seconds, std::wstring& error, bool waitForFrame) {
     auto lease = AcquireVideoFrame(app, seconds, error, waitForFrame);
     return const_cast<BITMAPINFOHEADER*>(lease.Header());
+}
+
+void SetVideoTimingMap(MMDApp* app, const VideoTimingMap& timing) noexcept {
+    try {
+        const auto found = videos.find(app);
+        if (found == videos.end() || !found->second) return;
+        std::lock_guard<std::mutex> lock(found->second->mutex);
+        found->second->timingMap = timing;
+    } catch (...) {}
+}
+
+VideoTimingMap GetVideoTimingMap(MMDApp* app) noexcept {
+    try {
+        const auto found = videos.find(app);
+        if (found == videos.end() || !found->second) return {};
+        std::lock_guard<std::mutex> lock(found->second->mutex);
+        return found->second->timingMap;
+    } catch (...) {
+        return {};
+    }
 }
 }

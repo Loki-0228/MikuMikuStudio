@@ -1,4 +1,5 @@
 #include "mikumikustudio/plugin_storage.hpp"
+#include "mikumikustudio/autosave.hpp"
 #include "mikumikustudio/bone_edit_axes.hpp"
 #include "mikumikustudio/key_pool.hpp"
 #include "mikumikustudio/mmv4mms.hpp"
@@ -33,6 +34,9 @@
 #include <cstring>
 
 #include "mikumikustudio/mmd_app.hpp"
+#include "../window/parameter_readout.hpp"
+#include "../window/interpolation_settings.hpp"
+#include "mikumikustudio/timeline_scroll.hpp"
 #include "../io/project_relocation_context.hpp"
 #include "mikumikustudio/physics_backend.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
@@ -110,6 +114,7 @@ bool ResetAppState(MMDApp* app) {
     plugins::background_identity::Mutation mediaMutation(app, true, true, false, false,
         plugins::background_identity::PictureRetention::RetainForSceneReset);
 #endif
+    autosave::DiscardCrashBackup(app);
     app->AdvanceSceneGeneration();
     app->PlaybackStartSeconds() = app->PlaybackCursorSeconds() = app->PlaybackEndSeconds() = 0;
     app->SyncPlaybackTimeCompatibility();
@@ -256,7 +261,7 @@ bool ResetAppState(MMDApp* app) {
     app->CameraRotation()[1] = 0.0f;
     app->state.copiedBoneCount = 0;
     app->CameraRotation()[2] = 0.0f;
-    app->state.timelineStartFrame = 0;
+    timeline_scroll::Set(*app, 0);
     app->LastRegisteredFrame() = 0;
     app->state.clipboardCounts = mdl::ClipboardSelectionCounts{};
     app->CaptureMode() = ScreenCaptureMode::Disabled;
@@ -330,7 +335,11 @@ bool ResetAppState(MMDApp* app) {
             SendMessageW(GetDlgItem(hwnd, panel::kInterpCurveCombo), CB_ADDSTRING, 0,
                          reinterpret_cast<LPARAM>(name));
     }
+#if !MMD_ORIGINAL_PROFILE
+    curve_host::ResetInterpolationChannel(*app);
+#else
     SendMessageA(GetDlgItem(hwnd, panel::kInterpCurveCombo), CB_SETCURSEL, 3, 0);
+#endif
     SendMessageA(GetDlgItem(hwnd, panel::kShadowCheckbox), BM_CLICK, 0, 0);
     SendMessageA(GetDlgItem(hwnd, panel::kAddBlendCheckbox), BM_CLICK, 0, 0);
     SendMessageA(GetDlgItem(hwnd, panel::kAccessoryAddBlendCheckbox), BM_CLICK, 0, 0);
@@ -534,15 +543,10 @@ bool ResetAppState(MMDApp* app) {
               static_cast<int>(app->LightColor()[2] * 256.0));
     SendMessageA(GetDlgItem(hwnd, panel::kLightColorEditB), WM_SETTEXT, 0,
                  reinterpret_cast<LPARAM>(text));
-    sprintf_s(text, 0x100, "%+3.1f", app->LightDirection()[0]);
-    SendMessageA(GetDlgItem(hwnd, panel::kLightDirEditX), WM_SETTEXT, 0,
-                 reinterpret_cast<LPARAM>(text));
-    sprintf_s(text, 0x100, "%+3.1f", app->LightDirection()[1]);
-    SendMessageA(GetDlgItem(hwnd, panel::kLightDirEditY), WM_SETTEXT, 0,
-                 reinterpret_cast<LPARAM>(text));
-    sprintf_s(text, 0x100, "%+3.1f", app->LightDirection()[2]);
-    SendMessageA(GetDlgItem(hwnd, panel::kLightDirEditZ), WM_SETTEXT, 0,
-                 reinterpret_cast<LPARAM>(text));
+    for (int axis = 0; axis < 3; ++axis) {
+        ui::FormatLightDirection(text, sizeof(text), app->LightDirection()[axis]);
+        SetDlgItemTextA(hwnd, panel::kLightDirEditX + axis, text);
+    }
     sprintf_s(text, 0x100, "%3d",
               static_cast<int>(app->CameraFov()));
     SendMessageA(GetDlgItem(hwnd, panel::kFovEdit), WM_SETTEXT, 0,
@@ -559,15 +563,9 @@ bool ResetAppState(MMDApp* app) {
     SendMessageA(GetDlgItem(hwnd, panel::kLightColorSliderB), TBM_SETPOS, 1,
                  static_cast<LPARAM>(
                      static_cast<int>(app->LightColor()[2] * 256.0)));
-    SendMessageA(GetDlgItem(hwnd, panel::kLightDirSliderX), TBM_SETPOS, 1,
-                 static_cast<LPARAM>(
-                     static_cast<int>(app->LightDirection()[0] * 100.0)));
-    SendMessageA(GetDlgItem(hwnd, panel::kLightDirSliderY), TBM_SETPOS, 1,
-                 static_cast<LPARAM>(
-                     static_cast<int>(app->LightDirection()[1] * 100.0)));
-    SendMessageA(GetDlgItem(hwnd, panel::kLightDirSliderZ), TBM_SETPOS, 1,
-                 static_cast<LPARAM>(
-                     static_cast<int>(app->LightDirection()[2] * 100.0)));
+    for (int axis = 0; axis < 3; ++axis)
+        SendDlgItemMessageA(hwnd, panel::kLightDirSliderX + axis, TBM_SETPOS, TRUE,
+                            ui::HundredthTick(app->LightDirection()[axis]));
 
     // ---- menu enable state --------------------------------------------------
     static const std::uint32_t kEnable[] = {0xED, 0xEE, 0xEF, 0xF0, 0xF1,

@@ -11,6 +11,7 @@
 
 #include "mikumikustudio/globals.hpp"
 #include "mikumikustudio/mmd_app.hpp"
+#include "mikumikustudio/timeline_scroll.hpp"
 #if !MMD_ORIGINAL_PROFILE
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -81,7 +82,7 @@ void MMDApp::InitDefaults() {
     s.CaptureMode() = ScreenCaptureMode::Disabled;
     s.ViewportToolOperation() = ViewportToolAction::None;
     s.BoneBoxSelectionActive() = 0;
-    s.TimelineStartFrame() = 0;
+    timeline_scroll::Set(s, 0);
     s.CurrentFrame() = 0;
     s.PendingTimelineSelectionRow() = TimelineSelectionRow::None;
 

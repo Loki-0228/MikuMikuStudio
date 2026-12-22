@@ -102,8 +102,11 @@ VideoFrameLease AcquireVideoFrame(MMDApp*, double, std::wstring& error, bool, Vi
     return {};
 }
 BITMAPINFOHEADER* VideoFrame(MMDApp*, double, std::wstring& error, bool) { error = kUnavailable; return nullptr; }
+VideoFrameLease DisplayedVideoFrame(MMDApp*) noexcept { return {}; }
 unsigned long long VideoFrameRevision(MMDApp*) { return 0; }
 void ReleaseVideo(MMDApp*) {}
+void SetVideoTimingMap(MMDApp*, const VideoTimingMap&) noexcept {}
+VideoTimingMap GetVideoTimingMap(MMDApp*) noexcept { return {}; }
 }
 
 // Recording lifecycle callers remain shared with the native AVI graph. No

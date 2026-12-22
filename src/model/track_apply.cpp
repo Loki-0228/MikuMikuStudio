@@ -42,6 +42,9 @@
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/global_key_layout.hpp"
 #include "mikumikustudio/panel_controls.hpp"
+#include "mikumikustudio/bake_ui_lock.hpp"
+#include "mikumikustudio/ui_control_readout.hpp"
+#include "../window/parameter_readout.hpp"
 
 namespace mikumikustudio {
 namespace {
@@ -65,48 +68,30 @@ void ApplyGravityRecord(MMDApp* app, const mdl::GravityKey& key) {
 void RefreshPhysicsDialog(MMDApp* app) {
     HWND dlg = app->GravitySettingDialog();
     if (dlg == nullptr) return;
-    char text[0x32];
-    sprintf_s(text, 0x32, "%3.2f",
-              app->state.gravityMagnitude);       // 0x52BA08
-    SetWindowTextA(GetDlgItem(dlg, panel::kGravityAccelEdit), text);
-    sprintf_s(text, 0x32, "%3.2f",
-              app->state.gravityX);
-    SetWindowTextA(GetDlgItem(dlg, panel::kGravityDirXEdit), text);
-    sprintf_s(text, 0x32, "%3.2f",
-              app->state.gravityY);
-    SetWindowTextA(GetDlgItem(dlg, panel::kGravityDirYEdit), text);
-    sprintf_s(text, 0x32, "%3.2f",
-              app->state.gravityZ);
-    SetWindowTextA(GetDlgItem(dlg, panel::kGravityDirZEdit), text);
-    SendMessageA(GetDlgItem(dlg, panel::kGravityDirXSlider), TBM_SETPOS, 1,       // 0x4124E0..
-        static_cast<LPARAM>(
-            static_cast<int>(app->state.gravityX * 100.0)));
-    SendMessageA(GetDlgItem(dlg, panel::kGravityDirYSlider), TBM_SETPOS, 1,
-        static_cast<LPARAM>(
-            static_cast<int>(app->state.gravityY * 100.0)));
-    SendMessageA(GetDlgItem(dlg, panel::kGravityDirZSlider), TBM_SETPOS, 1,
-        static_cast<LPARAM>(
-            static_cast<int>(app->state.gravityZ * 100.0)));
-    sprintf_s(text, 0x32, "%d",
-              static_cast<int>(
-                  app->state.gravityNoise));
-    SetWindowTextA(GetDlgItem(dlg, panel::kGravityNoiseEdit), text);             // 0x52B9F4
+    // WM_SETTEXT sends EN_CHANGE. A rounded readout must never author a key's
+    // value back into the evaluated pose during playback or a seek.
+    bake::ScopedUiInputGate gate;
+    char text[64]{};
+    sprintf_s(text, sizeof(text), "%3.2f", app->GravityMagnitude());
+    ui::SetReadoutTextIfChangedA(GetDlgItem(dlg, panel::kGravityAccelEdit), text);
+    for (int axis = 0; axis < 3; ++axis) {
+        const auto direction = app->GravityDirection()[axis];
+        sprintf_s(text, sizeof(text), "%3.2f", direction);
+        ui::SetReadoutTextIfChangedA(GetDlgItem(dlg, panel::kGravityDirXEdit + axis), text);
+        ui::SetTrackbarPositionIfChanged(GetDlgItem(dlg, panel::kGravityDirXSlider + axis),
+                                         ui::HundredthTick(direction));
+    }
+    sprintf_s(text, sizeof(text), "%d", app->GravityNoise());
+    ui::SetReadoutTextIfChangedA(GetDlgItem(dlg, panel::kGravityNoiseEdit), text);
     const BOOL mode = app->state.gravityNoiseEnabled != 0;
     SendMessageA(GetDlgItem(dlg, panel::kGravityNoiseCheckbox), BM_SETCHECK, mode, 0);
     EnableWindow(GetDlgItem(dlg, panel::kGravityNoiseEdit), mode);               // 0x412B03
 }
 
-}  // namespace
-
-// ---- VA 0x00412330 --------------------------------------------------------
-void ApplyGravityTrack(MMDApp* app) {
-    if(app && app->CurrentFrame()<0) {
-        const auto frame=app->CurrentFrame();app->CurrentFrame()=0;ApplyGravityTrack(app);app->CurrentFrame()=frame;
-        negative_frames::EvaluateGlobals(app,frame);return;
-    }  // was Sub412330, VA 0x00412330
+bool EvaluateGravityTrack(MMDApp* app) {
     const std::uint32_t frame = app->state.currentFrame;
     mdl::GravityKey* const track = app->GravityKeys();
-    if (track == nullptr) return;   // guard: 0x466D20 allocates the track
+    if (track == nullptr) return false;
 
     const auto recFrame = [&track](unsigned int idx) -> std::uint32_t& {
         return track[idx].frame;
@@ -121,8 +106,7 @@ void ApplyGravityTrack(MMDApp* app) {
             if (next == 0) {
                 ApplyGravityRecord(app, track[idx]);             // dead end
                 curve_host::Apply(app, curve_host::Kind::Gravity, frame);
-                RefreshPhysicsDialog(app);
-                return;
+                return true;
             }
             if (next >= capacity)
                 break;
@@ -135,13 +119,12 @@ void ApplyGravityTrack(MMDApp* app) {
     if (recFrame(idx) == frame) {                               // exact hit
         ApplyGravityRecord(app, rec);
         curve_host::Apply(app, curve_host::Kind::Gravity, frame);
-        RefreshPhysicsDialog(app);
-        return;
+        return true;
     }
 
     // between keys: lerp against the previous record (0x412860..0x4128E0)
     if (rec.previous >= capacity)
-        return;
+        return false;
     const mdl::GravityKey& prev = track[rec.previous];
     float num = static_cast<float>(
         static_cast<std::int32_t>(frame - recFrame(rec.previous)));
@@ -150,7 +133,7 @@ void ApplyGravityTrack(MMDApp* app) {
         static_cast<std::int32_t>(recFrame(idx) - recFrame(rec.previous)));
     if (den < 0) den += kWrap2p32;
     if (den <= 0.0f)
-        return;
+        return false;
     const float t = num / den;
 
     const int dIter =
@@ -170,7 +153,23 @@ void ApplyGravityTrack(MMDApp* app) {
     std::memcpy(&noiseModeWord, &rec.noiseEnabled, sizeof noiseModeWord);
     app->GravityNoiseModeWord() = noiseModeWord;
     curve_host::Apply(app, curve_host::Kind::Gravity, frame);
-    RefreshPhysicsDialog(app);
+    return true;
+}
+}  // namespace
+
+void ApplyGravityTrack(MMDApp* app) {
+    if (!app) return;
+    const auto frame = app->CurrentFrame();
+    if (frame < 0) {
+        // Evaluate frame zero as the fallback, but publish only the final pose.
+        app->CurrentFrame() = 0;
+        EvaluateGravityTrack(app);
+        app->CurrentFrame() = frame;
+        negative_frames::EvaluateGlobals(app, frame);
+        RefreshPhysicsDialog(app);
+    } else if (EvaluateGravityTrack(app)) {
+        RefreshPhysicsDialog(app);
+    }
 }
 
 // ---- VA 0x00413120 --------------------------------------------------------

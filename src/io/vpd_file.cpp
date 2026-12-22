@@ -1,4 +1,5 @@
 #include "mikumikustudio/legacy_undo_cursor.hpp"
+#include "mikumikustudio/ui_translation.hpp"
 #include "mikumikustudio/undo_storage.hpp"
 // ===========================================================================
 // VA 0x00418750 - SaveVpdFile  (0x2B2 bytes)
@@ -218,8 +219,10 @@ void SaveVpdFile(const wchar_t* path) {
     if (!written || !MoveFileExW(temporary.c_str(), path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
         DeleteFileW(temporary.c_str());
         runtime_log::Write("ORIGINAL_PROFILE VPD save failed: existing file preserved");
-        if (app->Hwnd()) MessageBoxW(static_cast<HWND>(app->Hwnd()),
-            L"VPD could not be saved completely. Existing file preserved.\nVPD 未能完整保存，已有文件已保留。",
+        if (app->Hwnd()) MessageBoxW(static_cast<HWND>(app->Hwnd()), UiText3(app,
+            L"VPD を完全に保存できませんでした。既存のファイルは保持されました。",
+            L"VPD could not be saved completely. Existing file preserved.",
+            L"VPD 未能完整保存，已有文件已保留。"),
             L"VPD", MB_OK | MB_ICONERROR);
     }
 #else

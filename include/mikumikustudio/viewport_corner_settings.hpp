@@ -19,6 +19,12 @@ class MMDApp;
 namespace viewport_corner_settings {
 bool LegIkPoleEnabled() noexcept;
 bool SetLegIkPoleEnabled(bool enabled) noexcept;
+bool MultiKeyBatchDragEnabled() noexcept;
+bool SetMultiKeyBatchDragEnabled(bool enabled) noexcept;
+bool ModelComboViewportPickEnabled() noexcept;
+bool SetModelComboViewportPickEnabled(bool enabled) noexcept;
+bool VideoExportFrameProgressEnabled() noexcept;
+bool SetVideoExportFrameProgressEnabled(bool enabled) noexcept;
 int GuideOpacity();
 void PreviewGuideOpacity(int percent);
 bool SaveGuideOpacity();

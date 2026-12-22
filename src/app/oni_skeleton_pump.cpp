@@ -1,4 +1,6 @@
 #include "mikumikustudio/undo_storage.hpp"
+#include "mikumikustudio/globals.hpp"
+#include "mikumikustudio/ui_translation.hpp"
 #include "mikumikustudio/legacy_undo_cursor.hpp"
 #include "mikumikustudio/key_pool.hpp"
 // ===========================================================================
@@ -158,20 +160,15 @@ void TraceKeyOverflowBox(unsigned char* model) {
         "\x73\x97\x70\xcc\xda\xb0\xd1\x8d\xed\x8f\x9c\x81\x76\x82\xf0\x8e\xfc"
         "\x8d\x73\x82\xb5\x82\xc4\x89\xba\x82\xb3\x82\xa2";
     static const char kJpTitle[] = "\xcc\xda\xb0\xd1\x93\x6f\x98\x5e";
-    char text[0x100];
+    wchar_t text[256]{};
     const int capacity =
         static_cast<int>(mdl::BoneKeyCapacity(*mdl::Mdl(model)));
-    if (mdl::Mdl(model)->physicsFlags != 0) {
-        sprintf_s(text, sizeof(text),
-                  "You cannot regist over %d point\n"
-                  "Please execute 'delete unused frame'",
-                  capacity);
-        MessageBoxA(*reinterpret_cast<HWND*>(model), text, "register frame", 0);
-    } else {
-        sprintf_s(text, sizeof(text), kJpOverflow,
-                  capacity);
-        MessageBoxA(*reinterpret_cast<HWND*>(model), text, kJpTitle, 0);
-    }
+    swprintf_s(text, UiText3(g_Block,
+        L"%d 点以上のフレームは登録できません。\n「不要フレーム削除」を実行してください。",
+        L"You cannot regist over %d point\nPlease execute 'delete unused frame'",
+        L"无法登记超过 %d 个关键帧。\n请执行“删除未使用关键帧”。"), capacity);
+    MessageBoxW(*reinterpret_cast<HWND*>(model), text,
+                UiText3(g_Block, L"フレーム登録", L"register frame", L"登记关键帧"), 0);
 }
 
 // 把一条 60 字节骨骼关键帧按 mode 从追踪记录填充（switch a4 的三分支 +

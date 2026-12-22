@@ -632,7 +632,10 @@ static bool SaveVmdFileImpl(const wchar_t* path, const recording_output_path::Se
         std::vector<std::uint8_t> block;std::string error;
         if(!bone_curve::CaptureVmd(model,minFrame,block,error)){
             writeFailed=true;
-            MessageBoxW(static_cast<HWND>(s.Hwnd()),L"自由曲线的骨骼需要全选关键帧后导出 VMD；原文件未更改。",L"VMD",MB_OK|MB_ICONWARNING);
+            MessageBoxW(static_cast<HWND>(s.Hwnd()), UiText3(app,
+                L"自由曲線を持つボーンは、すべてのキーフレームを選択してから VMD を出力してください。元のファイルは変更されていません。",
+                L"Bones with free curves require all keyframes to be selected before exporting VMD; the existing file was not changed.",
+                L"自由曲线的骨骼需要全选关键帧后导出 VMD；原文件未更改。"), L"VMD", MB_OK|MB_ICONWARNING);
         }else if(!block.empty())Wr(fd,block.data(),static_cast<unsigned int>(block.size()));
     }
     if (!writeFailed && !cameraMode && model != nullptr) {

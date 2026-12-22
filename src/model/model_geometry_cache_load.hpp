@@ -1,6 +1,7 @@
 #pragma once
 
 #include "model_geometry_cache.hpp"
+#include "model_index_storage.hpp"
 #include <cstring>
 #include <limits>
 #include <memory>
@@ -8,6 +9,12 @@
 #include <type_traits>
 
 namespace mikumikustudio::model_geometry_cache {
+
+struct IndexDelete {
+    void operator()(std::int32_t* value) const noexcept {
+        if (!model_indices::ReleaseWatched(value)) ::operator delete(value);
+    }
+};
 
 struct GeometryDelete {
     template<class T> void operator()(T* value) const noexcept { ::operator delete(value); }
@@ -31,7 +38,7 @@ public:
                     (std::is_same_v<Vertex, mdl::PmdVertex> ? sizeof(Vertex) : 40) * vertexCount);
             }
             if (indices) indices_.reset(static_cast<std::int32_t*>(
-                ::operator new(sizeof(std::int32_t) * indices)));
+                model_indices::Allocate(sizeof(std::int32_t) * indices)));
             if constexpr (std::is_same_v<Vertex, mdl::PmdVertex>) {
                 ready_ = session.CopyPmdGeometry(vertices_.get(),
                     reinterpret_cast<std::uint16_t*>(indices_.get()), indices);
@@ -49,7 +56,7 @@ public:
 private:
     bool ready_ = false;
     std::unique_ptr<Vertex, GeometryDelete> vertices_;
-    std::unique_ptr<std::int32_t, GeometryDelete> indices_;
+    std::unique_ptr<std::int32_t, IndexDelete> indices_;
 };
 
 }  // namespace mikumikustudio::model_geometry_cache

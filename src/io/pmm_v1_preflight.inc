@@ -3,7 +3,9 @@
 static bool InspectV1Model(PmmV1LoadContext& ctx, const char* name, const char* rawPath) {
     using Scope = project_relocation::LoadScope;
     auto& app = *ctx.s;
-    const auto resolve = [&] { return ctx.relocation.Locate(rawPath, ctx.projectDirectory); };
+    const auto resolve = [&] {
+        return ctx.relocation.Locate(rawPath, ctx.projectDirectory, project_model::Source::ModelStream);
+    };
     auto ref = resolve();
     std::wstring path = ref.exactPath;
     if (path.empty() && ref.tryLegacy) {
@@ -16,7 +18,9 @@ static bool InspectV1Model(PmmV1LoadContext& ctx, const char* name, const char* 
     while (ctx.relocation.Current(app)) {
         pmm_v1::ModelShape shape;
         bool badSignature = false;
-        if (pmm_v1::ReadShape(path, shape, badSignature)) {
+        const bool inspected = pmm_v1::ReadShape(path, shape, badSignature);
+        if (!ctx.relocation.Current(app)) return false;
+        if (inspected) {
             if (manual) {
                 ctx.relocation.Confirm(ref, path);
                 if (Scope::RememberPickerDirectory(ctx.main))
@@ -26,7 +30,7 @@ static bool InspectV1Model(PmmV1LoadContext& ctx, const char* name, const char* 
             return true;
         }
         if (badSignature)
-            model_import::MessageA(ctx.main, "This file is not for Ploygon Movie Maker !!", "open file", MB_OK);
+            model_import::InvalidModelFile(ctx.main, app.EnglishUI());
         if (!ctx.relocation.Current(app)) return false;
         const auto answer = ShowProjectModelDialog(&app, GetModuleHandleW(nullptr), ctx.main,
                                                   ProjectModelIssue::MissingV1Model, label.c_str());

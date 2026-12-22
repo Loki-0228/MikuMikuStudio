@@ -44,6 +44,7 @@
 #include <stdexcept>
 
 #include "mikumikustudio/mmd_app.hpp"
+#include "../window/parameter_readout.hpp"
 #include "mikumikustudio/model.hpp"
 #include "mikumikustudio/model_load_ui.hpp"
 #include "mikumikustudio/text_encoding.hpp"
@@ -150,8 +151,7 @@ void RefreshAllMorphGroups(unsigned char* m, bool useEnglishNames) {
         }
         const int selected = model->selectedMorphs[g.selector];
         const float value = selected >= 0 ? model->morphs[selected].value : 0.0f;
-        SendMessageW(Dlg(m, g.sliderId), TBM_SETPOS, TRUE,
-                     static_cast<LPARAM>(value * 100.0f));
+        SendMessageW(Dlg(m, g.sliderId), TBM_SETPOS, TRUE, ui::MorphPanelTick(value));
         char text[64];
         sprintf_s(text, "%5.4f", value);
         SetWindowTextA(Dlg(m, g.editId), text);

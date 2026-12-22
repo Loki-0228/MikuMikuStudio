@@ -7,9 +7,12 @@
 #include "settings_json.hpp"
 #include "autosave_rotation.hpp"
 #include "mikumikustudio/plugin_storage.hpp"
+#include "mikumikustudio/plugin_runtime.hpp"
+#include "../io/crash_snapshot.hpp"
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/pmm_extension.hpp"
 #include "mikumikustudio/runtime_log.hpp"
+#include "mikumikustudio/ui_message.hpp"
 #include "mikumikustudio/bake_ui_lock.hpp"
 #include "mikumikustudio/effect_api.hpp"
 #include <atomic>
@@ -28,8 +31,36 @@ bool fullWarningShown = false;
 std::wstring fullFolders;
 std::atomic<bool> saving{false};
 std::atomic<MMDApp*> activeApp{nullptr};
-DWORD mainThread = 0;
+std::atomic<DWORD> mainThread{0};
 ULONGLONG nextSave = 0, nextScan = 0;
+
+struct PreparedBackup {
+    Settings policy;
+    fs::path destination, active;
+    std::uint64_t generation = 0;
+    bool effects = false;
+    std::function<bool()> publish;
+};
+SRWLOCK preparedLock = SRWLOCK_INIT;
+std::unique_ptr<PreparedBackup> prepared;
+// Schedule and scene metadata belong to the UI thread alone.
+ULONGLONG nextCapture = 0, lastCapture = 0;
+std::uint64_t lastRevision = 0;
+int lastFrame = 0;
+
+void ReplacePrepared(std::unique_ptr<PreparedBackup> next) noexcept {
+    AcquireSRWLockExclusive(&preparedLock);
+    prepared.swap(next);
+    ReleaseSRWLockExclusive(&preparedLock);
+    // Destruction can release a large snapshot. Keep it outside the lock.
+}
+
+std::unique_ptr<PreparedBackup> TakePrepared() noexcept {
+    if (!TryAcquireSRWLockExclusive(&preparedLock)) return {};
+    auto copy = std::move(prepared);
+    ReleaseSRWLockExclusive(&preparedLock);
+    return copy;
+}
 
 fs::path SettingsPath() {
     // Isolated integration tests use a disposable profile, never the user's.
@@ -298,7 +329,7 @@ void WarnIfFull(MMDApp* app) noexcept {
                 L"\n\nMMS を再起動するまで、この警告は再表示されません。");
         // Set before entering the modal loop, including any reentrant idle work.
         fullWarningShown = true;
-        if (!MessageBoxW(app->MainWindow(), message.c_str(), Text(app,
+        if (!ShowUiMessageBox(app, app->MainWindow(), message.c_str(), Text(app,
             L"备份文件夹已满", L"Backup folder is full", L"バックアップフォルダーがいっぱいです"), MB_OK | MB_ICONWARNING))
             fullWarningShown = false; // A box that could not be created was not shown.
     } catch (...) {
@@ -315,13 +346,37 @@ fs::path NewName(MMDApp* app, bool crash, const fs::path& directory) {
     if (stem.empty()) stem = Text(app, L"未命名", L"Untitled", L"無題");
     return save_naming::Next(directory, Current().backupPattern, stem, crash);
 }
+Result WriteBackup(MMDApp* app, bool crash, PreparedBackup* frozen) noexcept;
+
+void RecoverScene(bool frozenOnly) {
+    auto* app = activeApp.load();
+    if (!app) return;
+    // A plugin can also be called by Windows or a foreign runtime without
+    // entering the host's callback scope. Never re-enter it if we have a copy.
+    auto backup = TakePrepared();
+    const bool ui = !frozenOnly && GetCurrentThreadId() == mainThread.load();
+    if (backup && ui && backup->generation != app->SceneGeneration()) backup.reset();
+    if (!backup && (!ui || !Ready(app, true) || GetCapture() || plugins::InCallback())) {
+        runtime_log::Write("CRASH_BACKUP skipped: no safe snapshot");
+        return;
+    }
+    const auto result = backup ? WriteBackup(nullptr, true, backup.get()) : BackupNow(app, true);
+    const char* source = backup ? "snapshot" : "live";
+    const char* status = result == Result::Saved ? "saved" : result == Result::Full ? "folder full" :
+        result == Result::Busy ? "scene busy or folder locked" : "save failed";
+    runtime_log::Write("CRASH_BACKUP %s source=%s", status, source);
+}
+
 // Windows SEH is deliberately isolated from C++ stack-unwinding objects.
-void CrashAttempt() noexcept {
+void CrashAttempt(unsigned long code, bool frozenOnly) noexcept {
+    // Even the disk-only writer allocates. Skip a damaged heap or exhausted stack.
+    if (code == EXCEPTION_STACK_OVERFLOW || code == 0xC0000374UL || code == 0xC0000409UL ||
+        code == 0xC0000602UL || !activeApp.load() || saving.load()) {
+        runtime_log::Write("CRASH_BACKUP skipped: unsafe exception, backup active, or unavailable scene");
+        return;
+    }
     __try {
-        const auto result = BackupNow(activeApp.load(), true);
-        const char* status = result == Result::Saved ? "saved" : result == Result::Full ? "folder full" :
-            result == Result::Busy ? "scene busy or folder locked" : "save failed";
-        runtime_log::Write("CRASH_BACKUP %s", status);
+        RecoverScene(frozenOnly);
     }
     __except (EXCEPTION_EXECUTE_HANDLER) {
         runtime_log::Write("CRASH_BACKUP failed with exception=0x%08lX", GetExceptionCode());
@@ -366,16 +421,21 @@ std::wstring DisplayDirectory(const std::wstring& directory) {
         return absolute.substr(prefix.size());
     return absolute;
 }
-bool Validate(const Settings& value, std::wstring& error) {
+bool Validate(const Settings& value, std::wstring& error, unsigned char language) {
     error.clear();
-    if (value.intervalMinutes < 1 || value.intervalMinutes > 1440) error = L"备份间隔须为 1 至 1440 分钟。 / Interval: 1–1440 minutes.";
-    else if (value.maxBackups < 1 || value.maxBackups > 100000) error = L"备份上限须为 1 至 100000 份。 / Backup limit: 1–100000.";
+    if (value.intervalMinutes < 1 || value.intervalMinutes > 1440)
+        error = UiText3(language, L"バックアップ間隔は 1～1440 分で指定してください。",
+            L"Set the backup interval to 1–1440 minutes.", L"备份间隔须为 1 至 1440 分钟。");
+    else if (value.maxBackups < 1 || value.maxBackups > 100000)
+        error = UiText3(language, L"バックアップの保存上限は 1～100000 件で指定してください。",
+            L"Set the backup limit to 1–100000 files.", L"备份上限须为 1 至 100000 份。");
     else if (value.directory.empty() || !fs::path(value.directory).is_absolute() ||
         value.directory.size() > 200 || value.directory.find_first_of(L"\r\n") != std::wstring::npos)
-        error = L"请选择有效的备份文件夹，路径长度不超过 200 个字符。 / Choose a backup folder with a path of at most 200 characters.";
-    if(error.empty() && !save_naming::Validate(value.backupPattern,error))return false;
-    if(error.empty() && !save_naming::Validate(value.incrementPattern,error))return false;
-    return error.empty();
+        error = UiText3(language, L"パスが 200 文字以内の有効なバックアップフォルダーを選択してください。",
+            L"Choose a valid backup folder with a path of at most 200 characters.",
+            L"请选择有效的备份文件夹，路径长度不超过 200 个字符。");
+    return error.empty() && save_naming::Validate(value.backupPattern, error, language) &&
+        save_naming::Validate(value.incrementPattern, error, language);
 }
 bool SaveSettings(const fs::path& path, const Settings& value) {
     std::wstring error;
@@ -414,23 +474,36 @@ const Settings& Current() {
     return settings;
 }
 bool Configure(MMDApp* app, const Settings& value, std::wstring& error) {
-    if (!Validate(value, error)) return false;
+    if (!Validate(value, error, app ? app->EnglishUI() : kUiEnglish)) return false;
     if (value.enabled || value.directory != Current().directory) {
         std::error_code ec;
         fs::create_directories(value.directory, ec);
-        if (ec) { error = L"无法创建备份文件夹，请检查路径和权限。 / Cannot create backup folder."; return false; }
+        if (ec) {
+            error = Text(app, L"无法创建备份文件夹，请检查路径和权限。",
+                L"Cannot create the backup folder. Check the path and permissions.",
+                L"バックアップフォルダーを作成できません。パスとアクセス権を確認してください。");
+            error += L"\n\n" + value.directory;
+            return false;
+        }
         // Validate folder changes even with periodic saving off, but allow turning
         // periodic saving off after the existing folder becomes unavailable.
         wchar_t probe[MAX_PATH]{};
         if (!GetTempFileNameW(value.directory.c_str(), L"mms", 0, probe)) {
-            error = L"备份文件夹不可写，请选择其他文件夹。 / Backup folder is not writable."; return false;
+            error = Text(app, L"备份文件夹不可写，请选择其他文件夹。",
+                L"The backup folder is not writable. Choose another folder.",
+                L"バックアップフォルダーに書き込めません。別のフォルダーを選択してください。");
+            error += L"\n\n" + value.directory;
+            return false;
         }
         DeleteFileW(probe);
     }
     if (!SaveCurrentSettings(value)) {
-        error = L"无法保存自动备份设置。 / Cannot save automatic backup settings."; return false;
+        error = Text(app, L"无法保存自动备份设置。", L"Cannot save automatic backup settings.",
+            L"自動バックアップ設定を保存できません。");
+        return false;
     }
     settings = value; loaded = true;
+    DiscardCrashBackup(app);
     nextSave = GetTickCount64() + ULONGLONG(settings.intervalMinutes) * 60000;
     nextScan = 0;
     RefreshCapacity(app);
@@ -500,35 +573,44 @@ bool QueueBackup(MMDApp* app) noexcept {
         return false;
     }
 }
-Result BackupNow(MMDApp* app, bool crash) noexcept {
+namespace {
+Result WriteBackup(MMDApp* app, bool crash, PreparedBackup* frozen) noexcept {
     try {
-        if (!Current().enabled && !crash) return Result::Disabled;
-        if (!Ready(app, crash)) return Result::Busy;
-        if (!crash && !HasRecoveryContent(app)) return Result::Empty;
+        if (!frozen) {
+            if (!Current().enabled && !crash) return Result::Disabled;
+            if (!Ready(app, crash)) return Result::Busy;
+            if (!crash && !HasRecoveryContent(app)) return Result::Empty;
+        }
         if (saving.exchange(true)) return Result::Busy;
         struct Release { ~Release() { saving.store(false); } } release;
-        const fs::path directory = crash ? Defaults().directory : settings.directory;
+        const auto& policy = frozen ? frozen->policy : settings;
+        const fs::path directory = frozen ? frozen->destination.parent_path() :
+            fs::path(crash ? Defaults().directory : policy.directory);
         if (directory.empty()) return Result::Failed;
         fs::create_directories(directory);
         // Serialize instances sharing one folder; never wait inside a crash handler.
         HANDLE lock = TryLockBackupDirectory(directory);
         if (lock == INVALID_HANDLE_VALUE) return Result::Busy;
         struct Unlock { HANDLE h; ~Unlock() { CloseHandle(h); } } unlock{lock};
-        const auto plan = PrepareRotation(directory, settings);
+        const auto plan = PrepareRotation(directory, policy);
         if (!plan.CanWrite()) {
             if (!crash) RefreshCapacity(app);
             return Result::Full;
         }
-        const auto destination = NewName(app, crash, directory);
+        const auto destination = frozen ? frozen->destination : NewName(app, crash, directory);
         bool effectsPublished = false;
         std::unique_ptr<plugins::ProjectSave> completion;
-        if (destination.empty() || !SaveSceneBackup(app, destination.c_str(), crash, effectsPublished, completion))
+        if (frozen) {
+            if (!frozen->publish()) return Result::Failed;
+            effectsPublished = frozen->effects;
+        } else if (destination.empty() || !SaveSceneBackup(app, destination.c_str(), crash, effectsPublished, completion))
             return Result::Failed;
         // Commit the new backup first. A failed save must never cost an old backup.
         // Also protect the currently opened project even if it is a recovery file.
         std::error_code ec;
-        const fs::path active = *app->EnvFileName() ? fs::absolute(app->EnvFileName(), ec) : fs::path();
-        const auto rotation = FinishRotation(plan.oldestFirst, settings.maxBackups, active, destination, effectsPublished);
+        const fs::path active = frozen ? frozen->active :
+            (*app->EnvFileName() ? fs::absolute(app->EnvFileName(), ec) : fs::path());
+        const auto rotation = FinishRotation(plan.oldestFirst, policy.maxBackups, active, destination, effectsPublished);
         if (rotation == Rotation::Full) {
             if (!crash) RefreshCapacity(app);
             return Result::Full;
@@ -550,16 +632,63 @@ Result BackupNow(MMDApp* app, bool crash) noexcept {
         return Result::Failed;
     }
 }
+}
+Result BackupNow(MMDApp* app, bool crash) noexcept {
+    return WriteBackup(app, crash, nullptr);
+}
+void DiscardCrashBackup(MMDApp* app) noexcept {
+    if (!app || activeApp.load() != app) return;
+    ReplacePrepared({});
+    nextCapture = lastCapture = 0;
+}
+bool RefreshCrashBackup(MMDApp* app, ULONGLONG now) noexcept {
+    try {
+        if (!app || activeApp.load() != app || now < nextCapture || saving.load()) return false;
+        const auto revision = app->SceneRevision();
+        // Plugin state may change independently of the scene revision.
+        if (lastCapture && now - lastCapture < 60000 && lastRevision == revision && lastFrame == app->CurrentFrame())
+            return false;
+        if (!Ready(app, false) || plugins::InCallback()) return false;
+        if (!HasRecoveryContent(app)) {
+            if (lastCapture) DiscardCrashBackup(app);
+            return false;
+        }
+        nextCapture = now + 1000;
+        auto backup = std::make_unique<PreparedBackup>();
+        backup->policy = Current();
+        const fs::path directory = Defaults().directory;
+        if (directory.empty()) return false;
+        backup->destination = NewName(app, true, directory);
+        if (backup->destination.empty()) return false;
+        if (*app->EnvFileName()) backup->active = fs::absolute(app->EnvFileName());
+        backup->generation = app->SceneGeneration();
+        backup->publish = FreezeCrashSnapshot(app, backup->destination.c_str(), backup->effects, lastCapture != 0);
+        if (!backup->publish || activeApp.load() != app || backup->generation != app->SceneGeneration() ||
+            revision != app->SceneRevision()) return false;
+        ReplacePrepared(std::move(backup));
+        lastCapture = GetTickCount64();
+        nextCapture = lastCapture + 5000;
+        lastRevision = revision;
+        lastFrame = app->CurrentFrame();
+        runtime_log::Trace("CRASH_BACKUP prepared revision=%llu frame=%d", lastRevision, lastFrame);
+        return true;
+    } catch (...) {
+        runtime_log::Write("CRASH_BACKUP snapshot failed, retaining previous recovery point");
+        return false;
+    }
+}
 void Initialize(MMDApp* app) {
     Current(); mainThread = GetCurrentThreadId(); activeApp.store(app);
+    DiscardCrashBackup(app);
     nextSave = GetTickCount64() + ULONGLONG(settings.intervalMinutes) * 60000;
     nextScan = 0;
-    runtime_log::SetCrashBackup(TryCrashBackup);
+    runtime_log::SetCrashBackup(TryCrashBackup, [](unsigned long code) noexcept { CrashAttempt(code, true); });
     RefreshMenu(app);
 }
 void Shutdown() noexcept {
     runtime_log::SetCrashBackup(nullptr);
     activeApp.store(nullptr);
+    ReplacePrepared({});
 }
 void Tick(MMDApp* app, ULONGLONG now) noexcept {
     try {
@@ -579,13 +708,6 @@ void Tick(MMDApp* app, ULONGLONG now) noexcept {
     }
 }
 void TryCrashBackup(unsigned long code) noexcept {
-    // Stack/heap corruption, another thread, or a half-mutated scene cannot be
-    // safely serialized. Completed periodic backups remain available in all cases.
-    if (code == EXCEPTION_STACK_OVERFLOW || code == 0xC0000374UL || code == 0xC0000409UL ||
-        GetCurrentThreadId() != mainThread || !activeApp.load() || saving.load()) {
-        runtime_log::Write("CRASH_BACKUP skipped: unsafe exception, foreign thread, or unavailable scene");
-        return;
-    }
-    CrashAttempt();
+    CrashAttempt(code, false);
 }
 }

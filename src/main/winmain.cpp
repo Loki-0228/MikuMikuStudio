@@ -26,6 +26,12 @@
 #include <Windows.h>
 #include <timeapi.h>   // timeGetTime (excluded by WIN32_LEAN_AND_MEAN)
 #include <shellapi.h>
+#include <shlobj.h>
+#include <cstring>
+#include <string>
+#include "mikumikustudio/pmm_paths.hpp"
+#include "mikumikustudio/frame_sampling.hpp"
+#include "mikumikustudio/path_workspace.hpp"
 #include <imm.h>
 #include <new>
 
@@ -42,7 +48,11 @@
 #include "mikumikustudio/isolated_test_desktop.hpp"
 #include "mikumikustudio/test_window_mode.hpp"
 #include "mikumikustudio/ui_metrics.hpp"
+#include "../window/interpolation_curve_handles.hpp"
 #include "mikumikustudio/update_coordinator.hpp"
+#include "mikumikustudio/legacy_mme.hpp"
+#include "../app/playback_wait_audit.hpp"
+#include "../app/playback_message_batch.hpp"
 #include "mikumikustudio/build_profile.hpp"
 #include "mikumikustudio/d3d12_native.hpp"
 #include "mikumikustudio/cache_manager.hpp"
@@ -59,12 +69,89 @@ __declspec(dllexport) DWORD AmdPowerXpressRequestHighPerformance = 1;
 }
 
 namespace {
+#if defined(MMS_ENABLE_UI_GESTURES) && MMS_ENABLE_UI_GESTURES
+// Observe only the editor thread's navigation messages. Never collect text,
+// key codes, contact locations or window titles in the gesture trace.
+void TraceNavigationMessage(const MSG& msg) noexcept {
+    using mikumikustudio::runtime_log::Trace;
+    const bool pointer = msg.message == WM_POINTERDOWN || msg.message == WM_POINTERUPDATE ||
+        msg.message == WM_POINTERUP || msg.message == WM_POINTERCAPTURECHANGED;
+    if (!pointer && msg.message != WM_MOUSEWHEEL && msg.message != WM_MOUSEHWHEEL &&
+        msg.message != WM_LBUTTONDOWN && msg.message != WM_LBUTTONUP &&
+        msg.message != WM_GESTURE && msg.message != WM_POINTERWHEEL && msg.message != WM_POINTERHWHEEL) return;
+    static DWORD lastMove{};
+    if (msg.message == WM_POINTERUPDATE && msg.time - lastMove < 120) return;
+    if (msg.message == WM_POINTERUPDATE) lastMove = msg.time;
+    char dest[80]{}, target[80]{};
+    GetClassNameA(msg.hwnd, dest, _countof(dest));
+    if (pointer) {
+        const auto id = GET_POINTERID_WPARAM(msg.wParam);
+        POINTER_INFO p{};
+        const BOOL ok = GetPointerInfo(id, &p);
+        const auto error = ok ? 0UL : GetLastError();
+        if (p.hwndTarget) GetClassNameA(p.hwndTarget, target, _countof(target));
+        Trace("GESTURE queue msg=%x to=%s target=%s type=%u flags=%x history=%u err=%lu",
+            msg.message, dest, target, unsigned(p.pointerType), p.pointerFlags, p.historyCount, error);
+    } else {
+        using Register = BOOL (WINAPI*)(BOOL);
+        static const auto reg = reinterpret_cast<Register>(
+            GetProcAddress(GetModuleHandleW(L"user32.dll"), "RegisterTouchpadCapableThread"));
+        const bool scoped = reg && reg(TRUE);
+        INPUT_MESSAGE_SOURCE origin{};
+        GetCurrentInputMessageSource(&origin);
+        if (scoped) reg(FALSE);
+        Trace("GESTURE queue msg=%x to=%s device=%u origin=%u scoped=%d",
+            msg.message, dest, unsigned(origin.deviceType), unsigned(origin.originId), int(scoped));
+    }
+}
+#endif
 constexpr wchar_t testUiPrefix[] = L"--test-ui=";
 
 LRESULT CALLBACK KeepTestWindowInactive(int code, WPARAM wp, LPARAM lp) {
     if (code == HCBT_ACTIVATE || code == HCBT_SETFOCUS) return 1;
     return CallNextHookEx(nullptr, code, wp, lp);
 }
+
+// Resolve names in the launch directory, before window initialization changes
+// the working directory. Only a leading project owns the startup document.
+struct StartupFiles {
+    std::wstring project;
+    std::wstring imports;
+
+    DWORD Add(const wchar_t* argument) {
+        using namespace mikumikustudio;
+        if (!*argument) return ERROR_SUCCESS;
+        if (build_profile::original && !project.empty()) return ERROR_SUCCESS;
+        wchar_t path[kPathFieldCapacity]{};
+        const DWORD length = GetFullPathNameW(argument, _countof(path), path, nullptr);
+        if (!length) return ERROR_INVALID_NAME;
+        if (length >= _countof(path)) return ERROR_FILENAME_EXCED_RANGE;
+        if (build_profile::original || (project.empty() && imports.empty() && pmm_paths::IsProject(path))) {
+            project.assign(path, length);
+        } else {
+            imports.append(path, length + 1);
+        }
+        return ERROR_SUCCESS;
+    }
+
+    bool Forward(HWND window) const {
+        if (imports.empty()) return true;
+        if (!IsWindow(window)) return false;
+        // Each entry already includes its terminator. c_str adds the final
+        // empty entry expected by DragQueryFileW. The receiver owns DragFinish.
+        const auto bytes = (imports.size() + 1) * sizeof(wchar_t);
+        const auto storage = GlobalAlloc(GHND, sizeof(DROPFILES) + bytes);
+        if (!storage) return false;
+        auto* drop = static_cast<DROPFILES*>(GlobalLock(storage));
+        if (!drop) { GlobalFree(storage); return false; }
+        drop->pFiles = sizeof(DROPFILES);
+        drop->fWide = TRUE;
+        std::memcpy(drop + 1, imports.c_str(), bytes);
+        GlobalUnlock(storage);
+        SendMessageW(window, WM_DROPFILES, reinterpret_cast<WPARAM>(storage), 0);
+        return true;
+    }
+};
 
 struct TestWindowMode {
     HHOOK hook = nullptr;
@@ -96,6 +183,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
     const wchar_t* testMode = nullptr;
     const wchar_t* expectedDesktop = nullptr;
     for (int i = 1; argv && i < argc; ++i) {
+        if (!wcscmp(argv[i], L"--")) break;
         constexpr size_t desktopPrefix = _countof(isolated_test_desktop::childOption) - 1;
         if (!wcsncmp(argv[i], isolated_test_desktop::childOption, desktopPrefix)) {
             if (expectedDesktop || !argv[i][desktopPrefix]) { LocalFree(argv); return ERROR_INVALID_PARAMETER; }
@@ -126,6 +214,32 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
     if (testMode && !testWindows.Select(testMode, nShowCmd)) { LocalFree(argv); return ERROR_INVALID_PARAMETER; }
     if (testWindows.hook) runtime_log::DisableErrorDialogs();
     runtime_log::Initialize();
+    // The native command line is UTF-16. Do not pass renderer/test options
+    // to file callbacks, or reinterpret a quoted multi-file list as one path.
+    (void)lpCmdLine;
+    StartupFiles startup;
+    bool forceDx9 = false, useCpu = false, bullet275 = false, positional = false;
+    try {
+        for (int i = 1; i < argc; ++i) {
+            const auto* arg = argv[i];
+            if (!positional && *arg == L'-') {
+                if (!wcscmp(arg, L"--")) positional = true;
+#if !MMD_ORIGINAL_PROFILE
+                else if (!wcscmp(arg, L"--safe-ui")) plugins::RequestSafeUi();
+#endif
+                else if (!wcscmp(arg, L"--dx9")) forceDx9 = true;
+                else if (!wcscmp(arg, L"--dx12-cpu")) useCpu = true;
+                else if (!wcscmp(arg, L"--bullet275")) bullet275 = true;
+                continue;
+            }
+            const auto error = startup.Add(arg);
+            if (error) {
+                runtime_log::Write("STARTUP invalid file argument index=%d error=%lu", i, error);
+                LocalFree(argv);
+                return static_cast<int>(error);
+            }
+        }
+    } catch (const std::bad_alloc&) { LocalFree(argv); return ERROR_NOT_ENOUGH_MEMORY; }
     startup_scene::InstallBulletAllocator();
     if (testMode) runtime_log::Write("TEST_UI mode=%ls", testMode);
     // Read the backup directory before device/window startup can fail.
@@ -167,27 +281,13 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
     const auto initialScene = cache_manager::AcceptScene(cache_manager::SceneOperation::Reset);
     cache_manager::FinishScene(initialScene, cache_manager::SceneOutcome::ResetComplete);
 
-    // WinMain's ANSI command line has already lost characters outside ACP.
-    // Parse the original UTF-16 command line, including quoted paths/spaces.
-    (void)lpCmdLine;
-    const wchar_t* scenePath = nullptr;
-    bool forceDx9 = false;
-    bool useCpu = false;
-    for (int i = 1; argv && i < argc; ++i) {
-        if (!wcsncmp(argv[i], testUiPrefix, _countof(testUiPrefix) - 1)) continue;
-        if (!wcsncmp(argv[i], isolated_test_desktop::childOption, _countof(isolated_test_desktop::childOption) - 1)) continue;
-        if (wcscmp(argv[i], L"--dx9") == 0) forceDx9 = true;
-        else if (wcscmp(argv[i], L"--dx12-cpu") == 0) useCpu = true;
-        else if (wcscmp(argv[i], L"--bullet275") == 0) physics_backend::Select(physics_backend::Engine::Bullet275);
-        else if (wcscmp(argv[i], L"--dx12") == 0 || wcscmp(argv[i], L"--d3d12-preview") == 0) continue;
-        else if (!scenePath) scenePath = argv[i];
-    }
+    if (bullet275) physics_backend::Select(physics_backend::Engine::Bullet275);
     runtime_log::Trace("PHYSICS startup engine=%ls",physics_backend::Name());
     EnableD3D12Cpu(useCpu && !forceDx9);
     EnableD3D12Native(!forceDx9);
     plugins::SelectMmeRenderBackend(!forceDx9);
-    if (scenePath) {
-        wcscpy_s(app->EnvFileName(), 0x100, scenePath);
+    if (!startup.project.empty()) {
+        wcscpy_s(app->EnvFileName(), kPathFieldCapacity, startup.project.c_str());
     } else {
         // Original pushes only Format/BufferCount/Buffer - no varargs
         // (verified in disassembly at 0x4C44CA..0x4C44DA).  VC9 read two
@@ -212,6 +312,48 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
 
     autosave::Initialize(app);
     if (!updates::Initialize(app)) runtime_log::Fatal("update coordinator initialization failed");
+    const auto forwardImports = [&] {
+        if (!startup.Forward(app->MainWindow()))
+            runtime_log::Write("STARTUP could not deliver file arguments");
+        startup = {};
+    };
+    if (startup.project.empty()) {
+        // MME initializes its extensions in the first scene. Give it a frame
+        // before a synchronous file drop changes the working directory or
+        // enters a modal model dialog. Never wait for a hidden viewport.
+        if (!startup.imports.empty() && LegacyMmeLoaded()) updates::SafePoint(app);
+        forwardImports();
+    } else if (!*app->EnvFileName()) {
+        if (!startup.imports.empty()) {
+            constexpr char skipped[] = "STARTUP skipped imports after failed project open";
+            runtime_log::Write("%s", skipped);
+            runtime_log::Trace("%s", skipped);
+        }
+        startup = {};
+    } else {
+        startup.project = app->EnvFileName();
+    }
+
+    // Scene observers consume a project open on its first full frame. Keep
+    // later files out of that object list, including during background FX
+    // preparation. A hidden or deferred viewport must still pump messages.
+    const auto safePoint = [&] {
+        if (startup.project.empty()) {
+            updates::SafePoint(app);
+            return;
+        }
+        const auto before = CompletedEditorScenes();
+        updates::SafePoint(app);
+        if (startup.project != app->EnvFileName()) {
+            runtime_log::Write("STARTUP project changed before first frame");
+            startup = {};
+            return;
+        }
+        if (CompletedEditorScenes() == before) return;
+        runtime_log::Trace("STARTUP project scene completed");
+        forwardImports();
+    };
+    if (!startup.imports.empty()) safePoint();
     MSG msg{};
     std::uint32_t timeHigh = 0;         // v7/ebp - high 32 bits of last tick
     DWORD timeLow = timeGetTime();      // Time/ebx
@@ -230,27 +372,59 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
     DWORD statsT0 = timeGetTime();
     std::uint64_t statsLoops = 0, statsMsgs = 0, statsPumps = 0;
     double statsSleepMs = 0.0, statsPumpMs = 0.0;
-    constexpr unsigned kMessagesPerFrame = 16;
-    unsigned queuedMessages = 0;
+    updates::MessageBatch batch;
+#if defined(MMS_ENABLE_UI_GESTURES) && MMS_ENABLE_UI_GESTURES
+    const bool traceNavigation = GetEnvironmentVariableW(L"MIKUMIKUSTUDIO_GESTURE_TRACE_FILE", nullptr, 0) > 1;
+    if (traceNavigation) runtime_log::Trace("GESTURE queue ready");
+#endif
     while (msg.message != WM_QUIT) {       // 18
         runtime_log::SetPhase("message loop");
-        // Drain input in batches. A slow scene can miss every display deadline,
-        // so a safe point per message can interleave a render with each input.
-        if (!build_profile::original && queuedMessages == kMessagesPerFrame) {
-            queuedMessages = 0;
-            updates::SafePoint(app);
+        frame_rate::audit::PlaybackWaitLog::Interruption interruption;
+        // Never hold a removed input message across a render. Start timing
+        // the next batch after the safe point, including its first Peek.
+        if (!build_profile::original) {
+            if (!batch.removed) {
+                batch.Begin(app);
+            } else if (batch.ShouldYield(app)) {
+                interruption.Begin(batch.removed < updates::MessageBatch::limit);
+                safePoint();
+                batch.Begin(app);
+            }
         }
+        frame_rate::audit::PlaybackWaitLog::Pump pump(interruption);
         if (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
-            if (!build_profile::original) ++queuedMessages;
+#if defined(MMS_ENABLE_UI_GESTURES) && MMS_ENABLE_UI_GESTURES
+            if (traceNavigation) TraceNavigationMessage(msg);
+#endif
+            pump.Removed(msg);
+            if (!build_profile::original) ++batch.removed;
             runtime_log::SetPhase("dispatch window message");
             if (msg.message == WM_CLOSE || msg.message == WM_QUIT)
                 runtime_log::Write("EXIT_MESSAGE message=0x%04X code=%llu", msg.message,
                     static_cast<unsigned long long>(msg.wParam));
+#if !MMD_ORIGINAL_PROFILE
+            // Give a captured gesture first refusal of Escape, before either
+            // shortcut table. Child editors and their IME retain their keys.
+            if (msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE &&
+                (msg.hwnd == app->MainWindow() || IsChild(app->MainWindow(), msg.hwnd)) &&
+                curve_host::CancelNativeCurveDrag(*app) && msg.hwnd == app->MainWindow()) continue;
+            if (msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE && plugins::UiPointerActive(app) &&
+                (msg.hwnd == app->MainWindow() || IsChild(app->MainWindow(), msg.hwnd))) {
+                const bool cancelled = plugins::HandleUiPointer(app, app->MainWindow(), msg.message, msg.wParam, msg.lParam, true);
+                if (cancelled && msg.hwnd == app->MainWindow()) continue;
+            }
+            shortcut_settings::ObserveFunctionKey(msg, false);
+#endif
             if (!bake::UiLocked() && msg.message==WM_KEYDOWN && !(msg.lParam&(1LL<<30)) &&
                 (msg.hwnd==app->MainWindow()||IsChild(app->MainWindow(),msg.hwnd)) &&
                 !plugins::OwnsPropertyInput(msg.hwnd) &&
                 (plugin_menu::HandleShortcut(app,unsigned(msg.wParam)) ||
-                 plugins::HandleShortcut(unsigned(msg.wParam), msg.hwnd == app->MainWindow()))) continue;
+                 plugins::HandleShortcut(unsigned(msg.wParam), msg.hwnd == app->MainWindow()))) {
+#if !MMD_ORIGINAL_PROFILE
+                shortcut_settings::ObserveFunctionKey(msg, true);
+#endif
+                continue;
+            }
             // Forward system shortcuts from focused child/floating controls.
             if (msg.message == WM_SYSKEYDOWN && msg.wParam == VK_RETURN &&
                 (msg.lParam & (LPARAM(1) << 29)) != 0 &&
@@ -259,23 +433,33 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
                 SendMessageW(app->MainWindow(), msg.message, msg.wParam, msg.lParam);
                 continue;
             }
-            if (plugins::HandleDialogMessage(&msg)) continue;
+            if (plugins::HandleDialogMessage(&msg)) {
+#if !MMD_ORIGINAL_PROFILE
+                shortcut_settings::ObserveFunctionKey(msg, true);
+#endif
+                continue;
+            }
 #if !MMD_ORIGINAL_PROFILE
             if (msg.message == WM_KEYDOWN && !bake::UiLocked() &&
-                !plugins::OwnsPropertyInput(msg.hwnd) && shortcut_settings::Handle(app,msg))
+                !plugins::OwnsPropertyInput(msg.hwnd) && shortcut_settings::Handle(app,msg)) {
+                shortcut_settings::ObserveFunctionKey(msg, true);
                 continue;
+            }
 #endif
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
             if (pumpStats != nullptr) ++statsMsgs;
         } else {
+            pump.Finish();
             if (!build_profile::original) {
-                queuedMessages = 0;
-                updates::SafePoint(app);
+                batch.removed = 0;
+                safePoint();
                 updates::WaitForWork(app);
                 continue;
             }
-            autosave::Tick(app, GetTickCount64());
+            const auto backupTick = GetTickCount64();
+            autosave::RefreshCrashBackup(app, backupTick);
+            autosave::Tick(app, backupTick);
             std::uint32_t nowLow = timeGetTime();           // v9
             std::uint32_t nowHigh = 0;                       // v10
             // v13 = (now - last) * 0.001.  x64 0x7FF7CB4FB4B0..0x7FF7CB4FB4B8:

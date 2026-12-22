@@ -503,7 +503,6 @@ void ShutdownCleanup(MMDApp* app) {
     updates::Shutdown(app);
     viewport_render_scale::Release(app);
     antialias::Release(app);
-    autosave::Shutdown();
     device_lost_wait::Forget(app);
     AbortPngMovRecording(app->Recorder());
     FinishD3D12VideoExport(app);
@@ -528,6 +527,8 @@ void ShutdownCleanup(MMDApp* app) {
         FreeLibrary(mod);                                       // 0x462C94
         s.state.oniModule = nullptr;
     }
+    // Keep only the frozen writer available through plugin teardown.
+    autosave::Shutdown();
 
     // ---- 3/4: capture graph + separate ("Mic") window --------------------
     if (s.RecordingWindow() != nullptr)                         // 0x462CA0

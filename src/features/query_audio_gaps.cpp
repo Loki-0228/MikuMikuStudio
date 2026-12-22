@@ -1,4 +1,8 @@
 #include "mikumikustudio/undo_storage.hpp"
+#include "mikumikustudio/ported_funcs.hpp"
+#include "mikumikustudio/ui_translation.hpp"
+#include "mikumikustudio/mmd_app.hpp"
+#include "mikumikustudio/ui_message.hpp"
 #include "mikumikustudio/legacy_undo_cursor.hpp"
 #include "mikumikustudio/key_pool.hpp"
 // ===========================================================================
@@ -198,22 +202,13 @@ void OverflowBoxBoneKey(unsigned char* m) {
     const int capacity =
         static_cast<int>(mikumikustudio::mdl::BoneKeyCapacity(
             *mikumikustudio::mdl::Mdl(m)));
-    char text[256];
-    if (mikumikustudio::mdl::Mdl(m)->physicsFlags != 0)
-        sprintf_s(text, 0x100,
-                  "You cannot regist over %d point\n"
-                  "Please execute 'delete unused frame'",
-                  capacity);
-    else
-        sprintf_s(text, 0x100, kJpOverflow,
-                  capacity);
-    // Caption 0x4A4C22: JP 0x52B908 when the JP flag is clear, "register
-    // frame" when set (the JP constant was previously unused).
-    MessageBoxA(*reinterpret_cast<HWND*>(m), text,
-                mikumikustudio::mdl::Mdl(m)->physicsFlags != 0
-                    ? "register frame"
-                    : kJpFrameRegTitle,
-                0);
+    wchar_t text[256]{};
+    swprintf_s(text, UiText3(g_Block,
+        L"%d 点以上のフレームは登録できません。\n「不要フレーム削除」を実行してください。",
+        L"You cannot regist over %d point\nPlease execute 'delete unused frame'",
+        L"无法登记超过 %d 个关键帧。\n请执行“删除未使用关键帧”。"), capacity);
+    ShowUiMessageBox(g_Block, *reinterpret_cast<HWND*>(m), text,
+                UiText3(g_Block, L"フレーム登録", L"register frame", L"登记关键帧"), 0);
 }
 
 // 60-byte bone-key record body write shared by all insert/overwrite paths

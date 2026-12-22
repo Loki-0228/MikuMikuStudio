@@ -20,5 +20,7 @@ using ModelSlots = std::vector<unsigned char*>;
 bool VisitPlaybackModels(MMDApp&, int firstFrame, int lastFrame, int fps,
     const std::function<bool(const ModelSlots&)>& visitor, std::string& error);
 bool SkinPlaybackModel(unsigned char* model, std::vector<mdl::SkinnedVertexBase>& vertices);
+// Sample the current editor pose without overwriting the live morph arrays.
+bool SkinViewportModel(unsigned char* model, std::vector<mdl::SkinnedVertexBase>& vertices);
 }
 }

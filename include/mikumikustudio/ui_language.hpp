@@ -60,10 +60,11 @@ constexpr unsigned char UiLanguageFromWindows(unsigned short languageId) {
 }
 
 constexpr unsigned char ResolveStartupUiLanguage(int savedLanguage,
-                                                unsigned short userLanguage) {
+                                                unsigned short /*userLanguage*/) {
+    // First startup always defaults to English ("en") per mms.localization 1.0.
     return savedLanguage >= kUiJapanese && savedLanguage <= kUiChinese
         ? static_cast<unsigned char>(savedLanguage)
-        : UiLanguageFromWindows(userLanguage);
+        : kUiEnglish;
 }
 
 // True when model-internal labels should use English fields (nameEn). The UI

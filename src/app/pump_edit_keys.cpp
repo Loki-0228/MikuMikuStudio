@@ -73,6 +73,7 @@
 #include "mikumikustudio/bone_key_pool.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
 #include "mikumikustudio/panel_controls.hpp"
+#include "../window/interpolation_link_state.hpp"
 #include "mikumikustudio/plugin_input_focus.hpp"
 #include "device_lost_wait.hpp"
 #include "../plugins/native_key_commands.hpp"
@@ -312,10 +313,7 @@ void PumpInterpolationToggle(MMDApp* app, HWND focus,
     if (!(FocusOk(app, focus) && app->state.keyState221 == 1 &&
           app->PlaybackActive() == 0 && focusNotInPanelEdit))
         return;
-    const HWND main = static_cast<HWND>(app->Hwnd());
-    const HWND box = GetDlgItem(main, panel::kPhysicsFrameCheckbox);
-    const LRESULT checked = SendMessageA(box, BM_GETCHECK, 0, 0);
-    SendMessageA(box, BM_SETCHECK, checked == 1 ? 0 : 1, 0);
+    curve_host::SetLinkAdjacent(*app, !curve_host::LinkAdjacent(*app));
 }
 
 // ---------------------------------------------------------------------------
@@ -482,17 +480,7 @@ void PumpEnterRegisterFrame(MMDApp* app, HWND focus,
         state.optflag[0] != 0 && focusNotInPanelEdit &&
         enterPressed && !altHeld) {
         app->SceneModified() = 1;                          // 0xA0B0D
-        for (std::size_t i = 0, capacity = mdl::KeyPoolCapacity(app->CameraKeys()); i < capacity; ++i)
-            app->CameraKeys()[i].selected = 0;
-        for (std::size_t i = 0, capacity = mdl::KeyPoolCapacity(app->LightKeys()); i < capacity; ++i)
-            app->LightKeys()[i].selected = 0;
-        for (std::size_t i = 0, capacity = mdl::KeyPoolCapacity(app->ShadowKeys()); i < capacity; ++i)
-            app->ShadowKeys()[i].selected = 0;
-        for (std::size_t i = 0, capacity = mdl::KeyPoolCapacity(app->GravityKeys()); i < capacity; ++i)
-            app->GravityKeys()[i].selected = 0;
-        for (int slot = 0; slot < 0xFF; ++slot)
-            for (std::size_t i = 0, poolCapacity = static_cast<std::size_t>(mdl::KeyPoolCapacity(app->AccessoryKeys(slot))); i < poolCapacity; ++i)
-                app->AccessoryKeys(slot)[i].selected = 0;  // 0x384 table
+        ClearGlobalFrameSelection(app);
 
         const std::int32_t frame = app->CurrentFrame();    // 0x980
         if (app->GlobalTrackSelected(GlobalTimelineTrack::Camera) != 0)

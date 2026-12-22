@@ -5,6 +5,8 @@
 #include "mikumikustudio/model_vertex_cache.hpp"
 #include "mikumikustudio/key_pool.hpp"
 #include "model_geometry_cache_load.hpp"
+#include "model_initial_keys.hpp"
+#include "pmx_input.hpp"
 #include "mikumikustudio/texture_prepare_cache.hpp"
 #include "mikumikustudio/texture_lookup.hpp"
 #if !MMD_ORIGINAL_PROFILE
@@ -98,39 +100,15 @@ namespace {
 
 using d3dx::D3DXMATRIXF;
 
-// ---- JP header-error texts (byte-exact Shift-JIS as in the x64 .rdata) ----
-// x64 0x7FF7CB551D38 / x86 0x53140C: "PMXファイルのバージョンは2.0しか読み
-// 込めません" - the version-gate message (JP branch of "PMX files version is
-// different from 2.0.").  The x64 lists the blob as "PMX"; the SJIS tail
-// follows inline.
-static const char kMsgPmxVersionJp[] =
-    "PMX"
-    "\x83\x74\x83\x40\x83\x43\x83\x8B"        // ファイル
-    "\x82\xCC"                                // の
-    "\x83\x6F\x81\x5B\x83\x57\x83\x87\x83\x93"  // バージョン
-    "\x82\xCD"                                // は
-    "2.0"
-    "\x82\xB5\x82\xA9"                        // しか
-    "\x93\xC7\x82\xDD\x8D\x9E\x82\xDF"        // 読み込め
-    "\x82\xDC\x82\xB9\x82\xF1";               // ません
-// x64 0x7FF7CB551DA8 / x86 0x531390: "MMDではエンコード方式がUTF16のPMXファ
-// イルしか読み込めません" - the encoding-gate message (JP branch of
-// "MMD can't read UTF8 encorded PMX.\nPlease exchange it to UTF16.").
-static const char kMsgPmxUtf8Jp[] =
-    "MMD"
-    "\x82\xC5\x82\xCD"                        // では
-    "\x83\x47\x83\x93\x83\x52\x81\x5B\x83\x68"  // エンコード
-    "\x95\xFB\x8E\xAE"                        // 方式
-    "\x82\xAA"                                // が
-    "UTF16"
-    "\x82\xCC"                                // の
-    "PMX"
-    "\x83\x74\x83\x40\x83\x43\x83\x8B"        // ファイル
-    "\x82\xB5\x82\xA9"                        // しか
-    "\x93\xC7\x82\xDD\x8D\x9E\x82\xDF"        // 読み込め
-    "\x82\xDC\x82\xB9\x82\xF1";               // ません
-// JP caption of both header errors: "ファイル読込" - same blob the PMD open
-// path uses (x64 0x7FF7CB550880, x86 0x52DB80; = kTitleOpenFailJp).
+void InvalidMorphReference(HWND owner, unsigned char language, const mdl::ModelRecord& model,
+                           const mdl::MorphRecord& morph, bool englishNames) {
+    std::wstring message = text_encoding::ModelName(model, englishNames);
+    message += UiText3(language, L" のモーフ「", L" include wrong data in morph ", L" 的表情“");
+    message += text_encoding::MorphName(morph, englishNames);
+    message += UiText3(language, L"」に無効な参照があります。", L"", L"”包含无效引用。");
+    model_import::MessageW(owner, message.c_str(),
+        UiText3(language, L"PMX モデルの読み込み", L"load pmx model", L"加载 PMX 模型"), MB_OK);
+}
 
 IDirect3DDevice9* DevOf(D3DRenderer* sub) {
     return sub ? sub->device : nullptr;
@@ -184,6 +162,28 @@ void InitializePmxEdgeVertices(const mdl::PmxVertex* source,
 void WideToSjis(char* dst, const wchar_t* src, rsize_t size) {
     text_encoding::EncodePmxName(dst, size, src);
 }
+
+// Scalar fields in the original parser assume successful reads. Never let a
+// partial callback result reach an index, allocation size or published model.
+// Text and soft-body helpers take the base reader and validate their own reads.
+struct IncompletePmxField {};
+class PmxReader final : public fileio::SequentialFileReader {
+    bool routed_;
+public:
+    PmxReader(int descriptor, const fileio::DescriptorCallbacks* callbacks)
+        : SequentialFileReader(descriptor, callbacks), routed_(callbacks != nullptr) {}
+
+    int Read(void* output, unsigned size) {
+        const int count = SequentialFileReader::Read(output, size);
+        if (routed_ && (count < 0 || static_cast<unsigned>(count) != size))
+            throw IncompletePmxField{};
+        return count;
+    }
+    int ReadJointCount(std::uint32_t& count) {
+        // The caller distinguishes legacy EOF from a partial count or error.
+        return SequentialFileReader::Read(&count, sizeof(count));
+    }
+};
 
 // ---- length-prefixed UTF16 text validation --------------------------------
 // A prefix is a byte count for a UTF16LE buffer. It must be even, fit in the
@@ -410,9 +410,10 @@ inline void TracePmxOffset(fileio::SequentialFileReader&, const char*, int, int)
 
 }  // namespace
 
-bool LoadPMX(unsigned char* m, D3DRenderer* sub, std::uint8_t showInfo,
-             std::uint8_t englishUI, PathResolutionWorkspace& paths, int fh) {
-    fileio::SequentialFileReader reader(fh);
+bool LoadPMXWithCallbacks(unsigned char* m, D3DRenderer* sub, std::uint8_t showInfo,
+                          std::uint8_t englishUI, PathResolutionWorkspace& paths, int fh,
+                          const fileio::DescriptorCallbacks* callbacks) try {
+    PmxReader reader(fh, callbacks);
     (void)paths;
     mdl::ModelRecord& model = *mdl::Mdl(m);
 #if !MMD_ORIGINAL_PROFILE
@@ -420,8 +421,10 @@ bool LoadPMX(unsigned char* m, D3DRenderer* sub, std::uint8_t showInfo,
 #endif
     const bool enData = model.physicsFlags != 0;
     HWND hwnd = static_cast<HWND>(model.hwnd);
-    char text[256];
+    char signatureEnd{};
     int nullIdx = 0;
+    int skippedComment = 0;
+    mdl::DisplayNameOrigins origins;
 
     // Every length-prefixed UTF16 buffer below is validated against this
     // context: odd byte counts, counts larger than the remaining file, and
@@ -435,18 +438,16 @@ bool LoadPMX(unsigned char* m, D3DRenderer* sub, std::uint8_t showInfo,
     const bool haveD3dx = d.Load();
 
     // ---- header -----------------------------------------------------------
-    reader.Read(text, 1);                                     // 0x4B7806
+    reader.Read(&signatureEnd, 1);                            // 0x4B7806
     float version = 0.0f;
     reader.Read(&version, 4);
     if (version != 2.0f && (MMD_ORIGINAL_PROFILE || version != 2.1f)) {
-        if (enData)
-            sprintf_s(text, 0x100,
-                      MMD_ORIGINAL_PROFILE ? "PMX files version is different from 2.0."
-                                           : "Supported PMX versions: 2.0 and 2.1.");
-        else
-            sprintf_s(text, 0x100, kMsgPmxVersionJp);
-        model_import::MessageA(hwnd, text,
-                    enData ? "open file" : kTitleOpenFailJp, 0);
+        const auto* message = MMD_ORIGINAL_PROFILE
+            ? UiText3(englishUI, L"PMX 2.0 のファイルのみ読み込めます。",
+                      L"PMX files version is different from 2.0.", L"仅支持 PMX 2.0 格式。")
+            : UiText3(englishUI, L"対応する PMX バージョンは 2.0 と 2.1 です。",
+                      L"Supported PMX versions: 2.0 and 2.1.", L"支持的 PMX 版本为 2.0 和 2.1。");
+        model_import::MessageW(hwnd, message, model_import::OpenFileTitle(englishUI), MB_OK);
         reader.Close();
         return false;
     }
@@ -468,12 +469,13 @@ bool LoadPMX(unsigned char* m, D3DRenderer* sub, std::uint8_t showInfo,
             return AbortPmxLoad(reader, m);
     }
     if (model.pmxTextEncoding > 1 || (MMD_ORIGINAL_PROFILE && model.pmxTextEncoding != 0)) {
-        sprintf_s(text, 0x100, enData
-            ? "MMD can't read UTF8 encorded PMX.\nPlease exchange it to "
-              "UTF16."
-            : kMsgPmxUtf8Jp);
-        model_import::MessageA(hwnd, text,
-                    enData ? "open file" : kTitleOpenFailJp, 0);
+        const auto* message = MMD_ORIGINAL_PROFILE
+            ? UiText3(englishUI, L"UTF-16 でエンコードされた PMX のみ読み込めます。",
+                      L"Only UTF-16 encoded PMX files are supported.", L"仅支持 UTF-16 编码的 PMX 文件。")
+            : UiText3(englishUI, L"PMX の文字コードが無効です。UTF-16 または UTF-8 が必要です。",
+                      L"Invalid PMX text encoding. Expected UTF-16 or UTF-8.",
+                      L"PMX 文本编码无效。请使用 UTF-16 或 UTF-8。");
+        model_import::MessageW(hwnd, message, model_import::OpenFileTitle(englishUI), MB_OK);
         reader.Close();
         return false;
     }
@@ -526,6 +528,9 @@ bool LoadPMX(unsigned char* m, D3DRenderer* sub, std::uint8_t showInfo,
         } else {
             buf = owned_text::AllocateBytes(0x28);
             mdl::PmxTextBuffer(m, kTextSlots[i]) = buf;
+            // 9.32 uses a comment-specific default here. Preserve the
+            // existing native name sequence for saved MMS projects.
+            if (i == 2) skippedComment = 1;
             if (i == 3)
                 swprintf_s(buf, 0x14, L"NoInfo");
             else
@@ -551,10 +556,11 @@ bool LoadPMX(unsigned char* m, D3DRenderer* sub, std::uint8_t showInfo,
     reader.Read(&model.vertexCount, sizeof(model.vertexCount));
     const std::int32_t vertCount = static_cast<std::int32_t>(model.vertexCount);
     const auto vertexStart = reader.Tell();
+    // A descriptor callback may change bytes without changing the file identity.
     auto geometryCache = model_geometry_cache::Session::BeginPmx(fh,
         {model_geometry_cache::Format::pmx, model.vertexCount, model.pmxAdditionalUvCount,
          model.pmxBoneIndexSize, model.pmxVertexIndexSize}, reader,
-        nullptr, MMD_ORIGINAL_PROFILE != 0);
+        nullptr, MMD_ORIGINAL_PROFILE != 0 || callbacks != nullptr);
     model_geometry_cache::HitCopy<mdl::PmxVertex> cachedGeometry(geometryCache, model.vertexCount);
     bool geometryHit = cachedGeometry.Ready();
     if (geometryHit && !reader.SeekAbsolute(geometryCache.IndexEnd())) {
@@ -587,38 +593,26 @@ bool LoadPMX(unsigned char* m, D3DRenderer* sub, std::uint8_t showInfo,
         case 3: s = kSpec[3]; break;
         case 4: s = kSpec[4]; break;
         default:
-            sprintf_s(text, 0x100, enData
-                ? "The performance of the graphics card doesn't suffice."
-                : "\x83\x74\x83\x40\x83\x43\x83\x8B\x82\xAA\x91\xAB\x82\xE8"
-                  "\x82\xDC\x82\xB9\x82\xF1");
-            model_import::MessageA(hwnd, text, "D3DXCreateVertexBuffer", 0);
+            model_import::BufferFailure(hwnd, englishUI, L"D3DXCreateVertexBuffer");
             reader.Close();
             return false;
         }
         IDirect3DVertexBuffer9* vb = nullptr;
         // Transparent sorting reads main-vertex positions in every MME pass.
-        // Keep this managed buffer readable; the outline buffer remains write-only.
+        // Silhouette strips also read the skinned edge buffer in the modern profile.
         if (FAILED(dev->CreateVertexBuffer(s.stride * vertCount, 0, s.fvf,
                                            SceneResourcePool(dev), &vb, nullptr))
             || vb == nullptr) {
-            sprintf_s(text, 0x100, enData
-                ? "The performance of the graphics card doesn't suffice."
-                : "\x83\x74\x83\x40\x83\x43\x83\x8B\x82\xAA\x91\xAB\x82\xE8"
-                  "\x82\xDC\x82\xB9\x82\xF1");
-            model_import::MessageA(hwnd, text, "D3DXCreateVertexBuffer", 0);
+            model_import::BufferFailure(hwnd, englishUI, L"D3DXCreateVertexBuffer");
             reader.Close();
             return false;
         }
         mdl::ResourceAs<IDirect3DVertexBuffer9>(mdl::Mdl(m)->vertexBuffer) = vb;
         IDirect3DVertexBuffer9* vb2 = nullptr;
-        if (FAILED(dev->CreateVertexBuffer(16 * vertCount, 8, 66,
+        if (FAILED(dev->CreateVertexBuffer(16 * vertCount, MMD_ORIGINAL_PROFILE ? D3DUSAGE_WRITEONLY : 0, 66,
                                            SceneResourcePool(dev), &vb2, nullptr))
             || vb2 == nullptr) {
-            sprintf_s(text, 0x100, enData
-                ? "The performance of the graphics card doesn't suffice."
-                : "\x83\x74\x83\x40\x83\x43\x83\x8B\x82\xAA\x91\xAB\x82\xE8"
-                  "\x82\xDC\x82\xB9\x82\xF1");
-            model_import::MessageA(hwnd, text, "D3DXCreateVertexBuffer", 0);
+            model_import::BufferFailure(hwnd, englishUI, L"D3DXCreateVertexBuffer");
             reader.Close();
             return false;
         }
@@ -812,16 +806,12 @@ bool LoadPMX(unsigned char* m, D3DRenderer* sub, std::uint8_t showInfo,
                 (wideIdx ? 4 : 2) * faceCount, 0,
                 wideIdx ? D3DFMT_INDEX32 : D3DFMT_INDEX16,
                 SceneResourcePool(dev), &ib, nullptr))) {
-            sprintf_s(text, 0x100, enData
-                ? "The performance of the graphics card doesn't suffice."
-                : "\x83\x74\x83\x40\x83\x43\x83\x8B\x82\xAA\x91\xAB\x82\xE8"
-                  "\x82\xDC\x82\xB9\x82\xF1");
-            model_import::MessageA(hwnd, text, "CreateIndexBuffer", 0);
+            model_import::BufferFailure(hwnd, englishUI, L"CreateIndexBuffer");
             reader.Close();
             return false;
         }
         auto* indices = geometryHit ? cachedGeometry.ReleaseIndices() :
-            static_cast<std::int32_t*>(operator new(sizeof(std::int32_t) * faceCount));
+            static_cast<std::int32_t*>(model_indices::Allocate(sizeof(std::int32_t) * faceCount));
         mdl::PmxIndices(m) = indices;
         if (!geometryHit) {
             const int idxSize = model.pmxVertexIndexSize;
@@ -1135,8 +1125,11 @@ bool LoadPMX(unsigned char* m, D3DRenderer* sub, std::uint8_t showInfo,
                        && std::memcmp(bone->name, kCenterJp, 9) == 0) {
                 model.centerBone = i;
             }
+            const auto beforeEnglish = nullIdx;
             bone->enText = ReadTextBuf(reader, nullIdx, textCtx,
                                        bone->jpText); // EN name
+            if (nullIdx != beforeEnglish)
+                mdl::DisplayNameOrigins::Record(origins.bones, i, nullIdx - skippedComment);
             if (textCtx.failed)
                 return AbortPmxLoad(reader, m);
             WideToSjis(reinterpret_cast<char*>(bone->nameEn),
@@ -1384,7 +1377,10 @@ bool LoadPMX(unsigned char* m, D3DRenderer* sub, std::uint8_t showInfo,
                 return AbortPmxLoad(reader, m);
             WideToSjis(morph.name, morph.jpText,
                        0x14);
+            const auto beforeEnglish = nullIdx;
             morph.enText = ReadTextBuf(reader, nullIdx, textCtx, morph.jpText);
+            if (nullIdx != beforeEnglish)
+                mdl::DisplayNameOrigins::Record(origins.morphs, i, nullIdx - skippedComment);
             if (textCtx.failed)
                 return AbortPmxLoad(reader, m);
             WideToSjis(morph.nameEn, morph.enText,
@@ -1425,22 +1421,7 @@ bool LoadPMX(unsigned char* m, D3DRenderer* sub, std::uint8_t showInfo,
                     mdl::PmxGroupMorphEntry& entry = morph.groupEntries[o];
                     entry.morphIndex = readIdxS(morphIdxSize);
                     if (entry.morphIndex < 0) {
-                        wchar_t wbuf[256];
-                        if (enData)
-                            swprintf_s(wbuf, 0x100,
-                                       L"%s include wrong data in morph %s",
-                                       mdl::PmxTextBuffer(
-                                           m, mdl::PmxTextBufferSlot::englishName),
-                                       reinterpret_cast<LPCWSTR>(
-                                           morph.enText));
-                        else
-                            swprintf_s(wbuf, 0x100,
-                                       L"%s include wrong data in morph %s",
-                                       mdl::PmxTextBuffer(
-                                           m, mdl::PmxTextBufferSlot::japaneseName),
-                                       reinterpret_cast<LPCWSTR>(
-                                           morph.jpText));
-                        model_import::MessageW(hwnd, wbuf, L"load pmx model", 0);
+                        InvalidMorphReference(hwnd, englishUI, model, morph, enData);
                         entry.morphIndex = 0;
                     }
                     reader.Read(&entry.weight, 4);
@@ -1476,22 +1457,7 @@ bool LoadPMX(unsigned char* m, D3DRenderer* sub, std::uint8_t showInfo,
                     mdl::PmxBoneMorphEntry& entry = morph.boneEntries[o];
                     entry.boneIndex = readIdxS(boneIdxSize);
                     if (entry.boneIndex < 0) {
-                        wchar_t wbuf[256];
-                        if (enData)
-                            swprintf_s(wbuf, 0x100,
-                                       L"%s include wrong data in morph %s",
-                                       mdl::PmxTextBuffer(
-                                           m, mdl::PmxTextBufferSlot::englishName),
-                                       reinterpret_cast<LPCWSTR>(
-                                           morph.enText));
-                        else
-                            swprintf_s(wbuf, 0x100,
-                                       L"%s include wrong data in morph %s",
-                                       mdl::PmxTextBuffer(
-                                           m, mdl::PmxTextBufferSlot::japaneseName),
-                                       reinterpret_cast<LPCWSTR>(
-                                           morph.jpText));
-                        model_import::MessageW(hwnd, wbuf, L"load pmx model", 0);
+                        InvalidMorphReference(hwnd, englishUI, model, morph, enData);
                         entry.boneIndex = 0;
                     }
                     reader.Read(entry.translation, sizeof(entry.translation));
@@ -1712,8 +1678,11 @@ bool LoadPMX(unsigned char* m, D3DRenderer* sub, std::uint8_t showInfo,
     std::int32_t boneEntryTotal = 0, morphEntryTotal = 0;
     for (std::uint32_t f = 0; f < frameCount; ++f) {
         frames[f].name = ReadTextBuf(reader, nullIdx, textCtx);
+        const auto beforeEnglish = nullIdx;
         frames[f].nameEn = ReadTextBuf(reader, nullIdx, textCtx,
                                        frames[f].name);
+        if (nullIdx != beforeEnglish)
+            mdl::DisplayNameOrigins::Record(origins.frames, f, nullIdx - skippedComment);
         if (textCtx.failed) {
             return AbortPmxLoad(reader, m);
         }
@@ -1805,21 +1774,16 @@ bool LoadPMX(unsigned char* m, D3DRenderer* sub, std::uint8_t showInfo,
         displayGroups = static_cast<mdl::DisplayGroup*>(
             operator new(sizeof(*displayGroups) * groupCapacity));
         std::memset(displayGroups, 0, sizeof(*displayGroups) * groupCapacity);
-        mdl::SetDisplayCapacity(model, groupCapacity, facialCount);
+        mdl::SetDisplayCapacity(model, groupCapacity, facialCount, facialCount != 0, std::move(origins));
         if (model_import::Preparing() && model.displayRootBone >= model.boneCount) return false;
         const mdl::BoneRecord& rootBone =
             mdl::Bones(m)[model.displayRootBone];
         strcpy_s(displayGroups[0].name, sizeof(displayGroups[0].name),
                  rootBone.name);
-        // 0x140132048: the panel's fixed second row, byte-exact from the image
-        // (the separators really are ASCII '?'), English twin 0x140132058
-        // "Disp/IK/OP"; the previous "Root" was invented text.
-        static const char kGroup1Jp[] =
-            "\x95\x5C\x8E\xA6"  // 表示
-            "?IK?"
-            "\x8A\x4F\x90\x65";  // 外親
+        // The 9.32 display-group table and the key registrar both use
+        // half-width middle dots in the Japanese display/IK label.
         strcpy_s(displayGroups[1].name, sizeof(displayGroups[1].name),
-                 kGroup1Jp);
+                 kLblDispIkOpJp);
         strcpy_s(displayGroups[0].nameEn, sizeof(displayGroups[0].nameEn),
                  rootBone.nameEn);
         strcpy_s(displayGroups[1].nameEn, sizeof(displayGroups[1].nameEn),
@@ -1933,7 +1897,7 @@ bool LoadPMX(unsigned char* m, D3DRenderer* sub, std::uint8_t showInfo,
                 rb.kinematicFlag = 1;
             if (rb.mode == 0)
                 rb.staticFlag = 1;
-            // PMX positions are bone-relative; subtract the bone position.
+            // Convert PMX model coordinates to a bone offset only for bound bodies.
             // Deliberate hardening: the original validates the rigid body's bone
             // index with only a sign test (verified at 0x1400B1112 /
             // 0x1400B1117) and then reuses that index for the bone-relative
@@ -1983,12 +1947,10 @@ bool LoadPMX(unsigned char* m, D3DRenderer* sub, std::uint8_t showInfo,
                 // `float[77..79]` is the x86 spelling of BoneRecord::position.
                 // It is not valid after the x64 text-pointer expansion and
                 // corrupts the rigid inverse/constraint coordinate system.
-                const float* bonePosition =
-                    boneCount > 0 ? bones[boneInRange ? bi : 0].position
-                                  : origin;
+                // Invert the same placement used for creation. Unbound bodies
+                // have no bone offset, even when bone zero is away from the origin.
                 D3DXMATRIXF inv, t2;
-                d.translation(&inv, -bonePosition[0], -bonePosition[1],
-                              -bonePosition[2]);
+                d.translation(&inv, -bp[0], -bp[1], -bp[2]);
                 d.translation(&t2, -rb.position[0], -rb.position[1],
                               -rb.position[2]);
                 d.multiply(&inv, &inv, &t2);
@@ -2005,7 +1967,7 @@ bool LoadPMX(unsigned char* m, D3DRenderer* sub, std::uint8_t showInfo,
 
         // ---- joints ------------------------------------------------------------
         std::uint32_t jointCount = 0;
-        const int jointCountBytes = reader.Read(&jointCount, sizeof(jointCount));
+        const int jointCountBytes = reader.ReadJointCount(jointCount);
         // Preserve the legacy clean EOF before the count, but never treat a
         // partially read count or an I/O failure as an empty joint table.
         if (jointCountBytes != static_cast<int>(sizeof(jointCount)) &&
@@ -2143,20 +2105,7 @@ bool LoadPMX(unsigned char* m, D3DRenderer* sub, std::uint8_t showInfo,
     reader.Close();
 
     // ---- animation pools -------------------------------------------------------
-    // The bone-key pool is registered with its capacity so every later bound,
-    // sweep and release goes through the runtime capacity; see
-    // mikumikustudio/bone_key_pool.hpp.  It is zero filled like before, and it
-    // throws std::bad_alloc exactly where the operator new did.
-#if MMD_ORIGINAL_PROFILE
-    model.boneKeys = mdl::BoneKeyPoolCreate((std::max)(mdl::kBoneKeyCapacity, std::size_t(model.boneCount)));
-    model.morphKeys = mdl::MorphKeyPoolCreate(
-        (std::max)(mdl::kMorphKeyCapacity, std::size_t(model.morphCount)));
-#else
-    model.boneKeys = mdl::BoneKeyPoolCreate(
-        (std::max)(std::size_t(4096), std::size_t(model.boneCount) * 4u));
-    model.morphKeys = mdl::MorphKeyPoolCreate(
-        (std::max)(std::size_t(1024), std::size_t(model.morphCount) * 4u));
-#endif
+    mdl::CreateModelAnimationPools(model);
     model.displayKeys = mdl::KeyPoolCreate<mdl::DisplayKey>();
     std::memset(model.displayKeys, 0, sizeof(mdl::DisplayKey) * 1000);
     for (int frame = 0; frame < 1000; ++frame) {
@@ -2225,6 +2174,15 @@ bool LoadPMX(unsigned char* m, D3DRenderer* sub, std::uint8_t showInfo,
 #endif
     geometryCache.Commit();
     return true;
+} catch (const IncompletePmxField&) {
+    // Reader and temporary tables have unwound. ModelDispose owns model storage.
+    text_encoding::ForgetDisplayGroupNames(*mdl::Mdl(m));
+    return false;
+}
+
+bool LoadPMX(unsigned char* m, D3DRenderer* sub, std::uint8_t showInfo,
+             std::uint8_t englishUI, PathResolutionWorkspace& paths, int fh) {
+    return LoadPMXWithCallbacks(m, sub, showInfo, englishUI, paths, fh, nullptr);
 }
 
 }  // namespace mikumikustudio

@@ -167,13 +167,32 @@ bool StartPngMovRecording(DShowRecorder* rec, const wchar_t* path, int width, in
         active.emplace(rec, std::move(r)); return true;
     } catch (const std::exception& e) { error = Wide(e.what()); return false; }
 }
-bool WritePngMovFrame(DShowRecorder* rec, const void* data, std::size_t size) {
+static bool EncodePngMovFrame(DShowRecorder* rec, const void* data, std::size_t size, std::size_t topDownPitch) {
     const auto found = active.find(rec); if (found == active.end()) return false; auto& r = *found->second;
     try {
-        Need(!r.failed && data && size == r.pixels.size(), "Invalid MOV frame"); const auto* input = static_cast<const unsigned char*>(data);
-        for (int y = 0; y < r.height; ++y) for (int x = 0; x < r.width; ++x) { const auto* p = input + (static_cast<std::size_t>(r.height - 1 - y) * r.width + x) * 4; auto* d = r.pixels.data() + (static_cast<std::size_t>(y) * r.width + x) * 4; const unsigned a = p[3]; for (int c = 0; c < 3; ++c) d[c] = a ? static_cast<unsigned char>((std::min)(255u, (unsigned(p[c]) * 255u + a / 2) / a)) : 0; d[3] = static_cast<unsigned char>(a); }
+        const auto row = static_cast<std::size_t>(r.width) * 4;
+        const auto pitch = topDownPitch ? topDownPitch : row;
+        Need(!r.failed && data && pitch >= row && size >= row &&
+             (size - row) / pitch >= static_cast<std::size_t>(r.height - 1) &&
+             (topDownPitch || size == r.pixels.size()), "Invalid MOV frame");
+        for (int y = 0; y < r.height; ++y) {
+            const auto* p = static_cast<const unsigned char*>(data) + (topDownPitch ? y : r.height - 1 - y) * pitch;
+            auto* d = r.pixels.data() + y * row;
+            for (int x = 0; x < r.width; ++x, p += 4, d += 4) {
+                const unsigned a = p[3];
+                for (int c = 0; c < 3; ++c)
+                    d[c] = a ? static_cast<unsigned char>((std::min)(255u, (unsigned(p[c]) * 255u + a / 2) / a)) : 0;
+                d[3] = static_cast<unsigned char>(a);
+            }
+        }
         r.Sample(r.EncodePng()); ++r.frames; return true;
     } catch (...) { r.failed = true; return false; }
+}
+bool WritePngMovFrame(DShowRecorder* rec, const void* data, std::size_t size) {
+    return EncodePngMovFrame(rec, data, size, 0);
+}
+bool WritePngMovFrameTopDown(DShowRecorder* rec, const void* data, std::size_t pitch, std::size_t bytes) {
+    return pitch && EncodePngMovFrame(rec, data, bytes, pitch);
 }
 bool FinishPngMovRecording(DShowRecorder* rec, std::uint64_t expected, std::wstring& error, unsigned char uiLanguage) {
     error.clear(); const auto found = active.find(rec); if (found == active.end()) return false; auto r = std::move(found->second); active.erase(found);

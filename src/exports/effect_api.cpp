@@ -65,6 +65,8 @@
 #define NOMINMAX
 #include <Windows.h>
 #include <commctrl.h>
+#include <intrin.h>
+#include "../plugins/legacy_device_context.hpp"
 
 #include <cmath>
 #include <cstring>
@@ -77,6 +79,7 @@
 #include "mikumikustudio/d3dx_dyn.hpp"
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/model.hpp"
+#include "mikumikustudio/display_preview.hpp"
 #include "mikumikustudio/effect_api.hpp"
 #include "mikumikustudio/pmm_paths.hpp"
 #include "mikumikustudio/plugin_scene.hpp"
@@ -194,7 +197,7 @@ struct CurrentObjectCache {
     std::uint64_t generation = 0;
     int repeat = 0, split = 0, result = 0;
     int slot = -1, order = -1;
-    bool accessory = false;
+    bool accessory = false, direct = false;
 };
 thread_local CurrentObjectCache g_currentObjectCache;
 
@@ -562,7 +565,7 @@ void EffectAccessoryWorldMatrix(MMDApp& app, const mdl::AccessoryRecord& accesso
     const int index = accessory.parentBone;
     if (slot >= 0 && slot < kModelSlotCount && index >= 0) {
         if (auto* model = app.ModelSlot(slot); model && static_cast<uint32_t>(index) < mdl::Mdl(model)->boneCount) {
-            const auto& bone = mdl::Bones(model)[index];
+            const auto& bone = display_preview::Bones(model)[index];
             std::memcpy(&parent, bone.matInit, sizeof(parent));
             AccWorldMatrix(accessory, out, bone.position[0], bone.position[1], bone.position[2], &parent.m[0][0]);
             return;
@@ -848,7 +851,8 @@ __declspec(dllexport) int ExpGetPmdOrder(int index) {
     for (int i = 0; i < mikumikustudio::kModelSlotCount; ++i) {
         unsigned char* slot = app->ModelSlot(i);
         if (slot != nullptr && ++occupied == index) {
-            if (index >= 0 && index < mikumikustudio::kModelSlotCount)
+            if (index >= 0 && index < mikumikustudio::kModelSlotCount &&
+                !mikumikustudio::legacy_mmd_plugin::DeviceCallbackScope::DirectQuery(_ReturnAddress()))
                 { g_modelOrderSeen[index] = 1; ++g_currentObjectGeneration; }
             return mikumikustudio::mdl::Mdl(slot)->comboSelIndex + base;
         }
@@ -935,7 +939,7 @@ __declspec(dllexport) float* ExpGetPmdBoneWorldMat(float* out, int index,
     if (model != nullptr && bone >= 0 &&
         static_cast<std::uint32_t>(bone) <
             mikumikustudio::mdl::Mdl(model)->boneCount) {
-        mikumikustudio::EffectBoneWorldMatrix(mikumikustudio::mdl::Bones(model)[bone], out);
+        mikumikustudio::EffectBoneWorldMatrix(mikumikustudio::display_preview::Bones(model)[bone], out);
         return out;
     }
     std::memcpy(out, &m, 0x40);
@@ -995,7 +999,7 @@ __declspec(dllexport) int ExpGetPmdDisp(int index) {
     unsigned char* model = ModelByIndex(mikumikustudio::g_Block, index);
     if (model == nullptr)
         return 0;
-    return static_cast<unsigned char>(mikumikustudio::mdl::Mdl(model)->loadComplete);
+    return mikumikustudio::display_preview::Visible(*mikumikustudio::mdl::Mdl(model));
 }
 
 // x64 reference RVA 0xDB91C returns EAX, not RAX: IDs are the low 32 bits
@@ -1039,7 +1043,8 @@ __declspec(dllexport) int ExpGetAcsOrder(int index) {
     mikumikustudio::mdl::AccessoryRecord* acc = AcsByIndex(app, index);
     if (acc == nullptr)
         return 0;
-    if (index >= 0 && index < 0xFF)
+    if (index >= 0 && index < 0xFF &&
+        !mikumikustudio::legacy_mmd_plugin::DeviceCallbackScope::DirectQuery(_ReturnAddress()))
         { g_accessoryOrderSeen[index] = 1; ++g_currentObjectGeneration; }
     int order = acc->order + 1;
     if (order < app->state.accessoryRenderSplitOrder + 1)
@@ -1166,9 +1171,12 @@ __declspec(dllexport) int ExpGetCurrentObject() {
     const void* cur = mikumikustudio::native_mesh::SourceObject(app->state.activeRenderObject);
     if (cur == nullptr)
         return 0;
+    // Device clients and the effect engine may query in either order.
+    // Never let a direct query register a key or seed the engine's cache.
+    const bool direct = mikumikustudio::legacy_mmd_plugin::DeviceCallbackScope::DirectQuery(_ReturnAddress());
     auto& cache = g_currentObjectCache;
     const bool canCache = GetCurrentThreadId() == g_effectRenderThread && !app->SceneMutationInProgress();
-    if (canCache && cache.app == app && cache.object == cur &&
+    if (canCache && cache.direct == direct && cache.app == app && cache.object == cur &&
         cache.generation == g_currentObjectGeneration &&
         cache.repeat == app->state.renderPassCount &&
         cache.split == app->state.accessoryRenderSplitOrder && cache.slot >= 0) {
@@ -1192,7 +1200,7 @@ __declspec(dllexport) int ExpGetCurrentObject() {
                 continue;
             if (slot == cur) {
                 foundSlot = i; foundOrder = slot->order; foundAccessory = true;
-                if (g_accessoryOrderSeen[ordinal] == 0)
+                if (!direct && g_accessoryOrderSeen[ordinal] == 0)
                     return 0;  // not in MMHack's order map yet
                 int order = slot->order + 1;
                 if (order >= app->state.accessoryRenderSplitOrder + 1)
@@ -1213,7 +1221,7 @@ __declspec(dllexport) int ExpGetCurrentObject() {
                 continue;
             if (slot == cur) {
                 foundSlot = i; foundOrder = mikumikustudio::mdl::Mdl(slot)->comboSelIndex;
-                if (g_modelOrderSeen[ordinal] == 0)
+                if (!direct && g_modelOrderSeen[ordinal] == 0)
                     return 0;  // not in MMHack's order map yet
                 return mikumikustudio::mdl::Mdl(slot)->comboSelIndex + base;
             }
@@ -1224,7 +1232,7 @@ __declspec(dllexport) int ExpGetCurrentObject() {
     const int result = resolve();
     if (canCache && foundSlot >= 0)
         cache = {app, cur, g_currentObjectGeneration, app->state.renderPassCount,
-            app->state.accessoryRenderSplitOrder, result, foundSlot, foundOrder, foundAccessory};
+            app->state.accessoryRenderSplitOrder, result, foundSlot, foundOrder, foundAccessory, direct};
     else
         cache.app = nullptr;
     return result;

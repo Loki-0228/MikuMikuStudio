@@ -125,6 +125,8 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <string>
+#include <memory>
 #include <new>
 #include <cstdlib>
 #include <io.h>
@@ -136,6 +138,9 @@
 #include "mikumikustudio/accessory_import.hpp"
 #include "mikumikustudio/d3dx_dyn.hpp"
 #include "mikumikustudio/mmd_app.hpp"
+#include "../window/parameter_readout.hpp"
+#include "../window/interpolation_settings.hpp"
+#include "mikumikustudio/timeline_scroll.hpp"
 #include "mikumikustudio/recent_projects.hpp"
 #include "mikumikustudio/bone_key_pool.hpp"
 #include "mikumikustudio/model.hpp"
@@ -150,6 +155,7 @@
 #include "pmm_io_common.hpp"
 #include "pmm_input.hpp"
 #include "pmm_accessory_recovery.hpp"
+#include "pmm_audio.hpp"
 #include "project_relocation_context.hpp"
 #include "pmm_preflight.hpp"
 #include "pmm_v1_model_shape.hpp"
@@ -215,48 +221,6 @@ constexpr std::size_t kTrackShadow =
     sizeof(mdl::GravityKey) * mdl::kTimelineKeyCapacity;     // 0x57E40
 constexpr std::size_t kTrackAcc =
     sizeof(mdl::AccessoryKey) * mdl::kTimelineKeyCapacity;   // 0x927C0
-
-}  // namespace
-
-namespace {
-
-// ---- SJIS box texts (byte-exact; VA recorded) ----------------------------
-// kJpChainCapPhys / kJpCannotOpenModel / kJpOpenCaption are byte-identical
-// to their v2 copies and live in pmm_io_common.hpp.  Wave5-C IDA verdict
-// (x86 original): the four kept below are byte-identical to their v2
-// copies too - single .rdata originals (0x52D770 / 0x52D788 / 0x52D848 /
-// 0x52DAE0) referenced by both loader bodies (v1 sites 0x45E4FC /
-// 0x45E4DA / 0x45E37A / 0x45B9B7; v2 sites 0x458B54 / 0x458B32 /
-// 0x458A22 / 0x455B8C); the v2 file's former 以下 / ブ / 替 / no-し直
-// readings were transcription errors, corrected in Wave5-C.  Per-body
-// duplicates stay until the loader split lands, then belong in
-// pmm_io_common.hpp.
-const char kJpChainCapDisp[] = "\x83Z\x81[\x83u\x83\x66\x81[\x83^\x82\xCC\x88\xD9\x8F\xED";   // 0x52D770
-const char kJpChainFmtPhys[] =
-    "\x22%s\x22\x83\x82\x83\x66\x83\x8B\x81\x41\x83{\x81[\x83"
-    "\x93\x22%s\x22\x82\xCC\x83t\x83\x8C\x81[\x83\x80\x83\x66"
-    "\x81[\x83^\x82\xC9\x88\xD9\x8F\xED\x82\xAA\x8C\xA9\x82\xC2"
-    "\x82\xA9\x82\xE8\x82\xDC\x82\xB5\x82\xBD\x0A\x0A\x88\xD9"
-    "\x8F\xED\x82\xC8\x83t\x83\x8C\x81[\x83\x80(\x83t\x83\x8C"
-    "\x81[\x83\x80\x94\xD4\x8D\x86%d\x88\xC8\x8D~)\x82\xF0\x8D"
-    "\xED\x8F\x9C\x82\xB5\x82\xDC\x82\xB7\x0A%d\x83t\x83\x8C\x81"
-    "[\x83\x80\x88\xC8\x8D~\x82\xCC%s\x82\xCC\x83\x82\x81[\x83"
-    "V\x83\x87\x83\x93\x82\xF0\x8D\xC4\x93x\x90\xDD\x92\xE8\x82"
-    "\xB5\x92\xBC\x82\xB5\x82\xC4\x89\xBA\x82\xB3\x82\xA2";   // 0x52D788
-const char kJpChainFmtDisp[] =
-    "\x22%s\x22\x83\x82\x83\x66\x83\x8B\x81\x41\x22\x95\x5C\x8E"
-    "\xA6\xA5IK\xA5\x8AO\x90\x65\x22\x82\xCC\x83t\x83\x8C\x81"
-    "[\x83\x80\x83\x66\x81[\x83^\x82\xC9\x88\xD9\x8F\xED\x82\xAA"
-    "\x8C\xA9\x82\xC2\x82\xA9\x82\xE8\x82\xDC\x82\xB5\x82\xBD"
-    "\x0A\x0A\x88\xD9\x8F\xED\x82\xC8\x22\x95\x5C\x8E\xA6\xA5"
-    "IK\xA5\x8AO\x90\x65\x22\x83t\x83\x8C\x81[\x83\x80\x81i\x83"
-    "t\x83\x8C\x81[\x83\x80\x94\xD4\x8D\x86%d\x88\xC8\x8D~\x81"
-    "j\x82\xF0\x8D\xED\x8F\x9C\x82\xB5\x82\xDC\x82\xB7\x0A\x90"
-    "\x5C\x82\xB5\x96\xF3\x82\xA0\x82\xE8\x82\xDC\x82\xB9\x82"
-    "\xF1\x82\xAA\x81\x41%s\x83\x82\x83\x66\x83\x8B\x82\xCC%d"
-    "\x83t\x83\x8C\x81[\x83\x80\x88\xC8\x8D~\x82\xCC\x22\x95\x5C"
-    "\x8E\xA6\xA5IK\x22\x82\xF0\x8D\xC4\x93x\x90\xDD\x92\xE8\x82"
-    "\xB5\x92\xBC\x82\xB5\x82\xC4\x89\xBA\x82\xB3\x82\xA2";   // 0x52D848
 
 }  // namespace
 
@@ -506,6 +470,15 @@ static bool LoadSceneV1_ModelBlock(PmmV1LoadContext& ctx, int fd) {
             if (slotInRange)
                 slots[slotByte] = nm;                            // 0x459897
             std::memset(model, 0, mdl::kSize);                   // 0x4598BC
+            // Recovery owns only published slots. Keep a rejected slot's
+            // temporary model alive through parsing, including layout errors.
+            struct DisposeUnslotted {
+                void operator()(unsigned char* value) const noexcept {
+                    ModelDispose(value);
+                    ::operator delete(value);
+                }
+            };
+            std::unique_ptr<unsigned char, DisposeUnslotted> unslotted(slotInRange ? nullptr : model);
             ModelInitDefaults(model);                            // 0x4598D0
 
             char name20[0x14 + 1]{};
@@ -513,12 +486,16 @@ static bool LoadSceneV1_ModelBlock(PmmV1LoadContext& ctx, int fd) {
             pmm_io::ReadText(fd, mbPath, 0x100, 255);                               // 0x4598FB
             if (strnlen_s(mbPath, sizeof(ctx.mbPath)) == sizeof(ctx.mbPath))
                 throw std::runtime_error("Unterminated PMM model path");
-            const auto reference = ctx.relocation.Locate(mbPath, ctx.projectDirectory);
             LogV1Stage("model-resolved", Tell(fd), slotByte);
             auto& inspected = ctx.models.at(ctx.nextModel++);
             bool loaded = project_model::LoadExact(model, main, inspected.path.c_str(), wrap,
-                                                    s->EnglishUI(), s->Physics(), paths);
+                                                    s->EnglishUI(), s->Physics(), paths, inspected.snapshot.get());
+            inspected.snapshot.reset();
             inspected.file.reset(); // The native model now owns the counts used for this block.
+            // Only a manual replacement can confirm a new relocation root.
+            // The normal path already has an exact reference from preflight.
+            const auto reference = loaded ? project_model::Reference{}
+                                          : ctx.relocation.Locate(mbPath, ctx.projectDirectory);
             bool manuallyLoaded = false;
             const auto label = text_encoding::Display(name20);
             while (!loaded) {
@@ -526,7 +503,8 @@ static bool LoadSceneV1_ModelBlock(PmmV1LoadContext& ctx, int fd) {
                     ProjectModelIssue::MissingV1Model, label.c_str());
                 if (answer == kLocateProjectEffect) {
                     if (project_relocation::RecoverProjectEffect(*s, main)) {
-                        const auto mapped = ctx.relocation.Locate(mbPath, ctx.projectDirectory);
+                        const auto mapped = ctx.relocation.Locate(mbPath, ctx.projectDirectory,
+                                                                   project_model::Source::ModelStream);
                         if (!mapped.exactPath.empty()) {
                             if (mdl::Mdl(model)->modelDirectory[0]) {
                                 ModelDispose(model);
@@ -573,13 +551,7 @@ static bool LoadSceneV1_ModelBlock(PmmV1LoadContext& ctx, int fd) {
                 manuallyLoaded = loaded;
                 if (loaded && remember) LoadScope::StagePickerDirectory(*s, pickerKind, ofnFile);
             }
-            if (!loaded) {
-                if (!slotInRange) {
-                    ModelDispose(model);
-                    std::free(model);
-                }
-                return false;
-            }
+            if (!loaded) return false;
 
             LogV1Stage("model-loaded", Tell(fd), loaded ? 1 : 0);
             // ---- state load (direct indices, no remap records) ----------
@@ -804,14 +776,6 @@ static bool LoadSceneV1_ModelBlock(PmmV1LoadContext& ctx, int fd) {
                 ctx.relocation.Confirm(reference, record->path);
             EnableMenuItem(GetMenu(main), 0x120, 0);             // 0x45A682
             EnableMenuItem(GetMenu(main), 0x121, 0);             // 0x45A6A2
-            if (!slotInRange) {
-                // The record never reached slots[], so release it here the same way
-                // that ReleaseSceneModels releases a stored model.
-                if (model != nullptr) {
-                    ModelDispose(model);
-                    std::free(model);
-                }
-            }
     return true;
 }
 
@@ -890,7 +854,11 @@ static void LoadSceneV1_RegisterCombo(PmmV1LoadContext& ctx) {
         }
         SendMessageA(GetDlgItem(main, panel::kMainComboModel), CB_SETCURSEL, 0, 0);// 0x45A8DE
     }
+#if !MMD_ORIGINAL_PROFILE
+    curve_host::ResetInterpolationChannel(*s);
+#else
     SendMessageA(GetDlgItem(main, panel::kInterpCurveCombo), CB_SETCURSEL, 3, 0);    // 0x45AA86
+#endif
 
 }
 
@@ -1003,6 +971,9 @@ static void LoadSceneV1_CameraTrack(PmmV1LoadContext& ctx, int fd) {
         sprintf_s(text, 0x100, "%3d", frame);                    // 0x45B022
         SendMessageA(item, EM_REPLACESEL, 0,
                      reinterpret_cast<LPARAM>(text));
+#if !MMD_ORIGINAL_PROFILE
+        SendDlgItemMessageA(main, panel::kFovEdit, EM_SETMODIFY, FALSE, 0);
+#endif
         // v1 checks the box when 0x31C == 0 (v2 uses != 0).
         SendMessageA(GetDlgItem(main, panel::kPerspectiveCheckbox), BM_SETCHECK,
                      s->state.cameraPerspective == 0 ? 1 : 0,
@@ -1063,20 +1034,23 @@ static void LoadSceneV1_LightTrack(PmmV1LoadContext& ctx, int fd) {
             s->LightDirection()[0], s->LightDirection()[1],
             s->LightDirection()[2]};
         for (int k = 0; k < 6; ++k) {
-            const double scale = k < 3 ? 256.0 : 100.0;
+            const int tick = k < 3 ? static_cast<int>(values[k] * 256.0) : ui::HundredthTick(values[k]);
             // 0x405 = TBM_SETPOS, same shape as the frame slider.
             SendMessageA(GetDlgItem(main, sliderIds[k]),
                          TBM_SETPOS, 1,
-                         static_cast<int>(values[k] * scale));    // 0x45B3AF..
+                         tick);
             HWND item = GetDlgItem(main, editIds[k]);
             SendMessageA(item, EM_SETSEL, 0, GetWindowTextLengthA(item));
             if (k < 3)
                 sprintf_s(text, 0x100, "%3d",
                           static_cast<int>(values[k] * 256.0));  // 0x45B4DB..
             else
-                sprintf_s(text, 0x100, "%+3.1f", values[k]);     // 0x45B643..
+                ui::FormatLightDirection(text, sizeof(text), values[k]);
             SendMessageA(item, EM_REPLACESEL, 0,
                          reinterpret_cast<LPARAM>(text));
+#if !MMD_ORIGINAL_PROFILE
+            SendMessageA(item, EM_SETMODIFY, FALSE, 0);
+#endif
         }
     }
 
@@ -1273,7 +1247,11 @@ static void LoadSceneV1_ConfigBlock(PmmV1LoadContext& ctx, int fd
 
     // ---- config block head (0x45C48C..0x45C553) ---------------------------
     Rd(fd, &s->state.currentFrame, 4);
-    Rd(fd, &s->state.timelineStartFrame, 4);
+    {
+        auto firstFrame = s->TimelineStartFrame();
+        Rd(fd, &firstFrame, 4);
+        timeline_scroll::Set(*s, firstFrame);
+    }
     Rd(fd, &s->state.lastRegisteredFrame, 4);
     {
         HWND item = GetDlgItem(main, panel::kCurrentFrameEdit);
@@ -1339,12 +1317,7 @@ static void LoadSceneV1_ConfigBlock(PmmV1LoadContext& ctx, int fd
         Rd(fd, &b, 1);                                           // 0x45CA40
         s->state.waveEnabled = b ? 1 : 0;
         pmm_io::ReadText(fd, mbPath, 0x100, 255);                                   // 0x45CA71
-        ResolveAnsiUserFile(reinterpret_cast<unsigned char*>(wrap),
-                            mbPath,
-                            reinterpret_cast<wchar_t*>(s->state.wavPath),
-                            0x100, paths);                        // 0x45CA9A
-        if (s->state.waveEnabled != 0)
-            LoadWaveFile(s);                                     // 0x45CAAA
+        pmm_io::RestoreProjectAudio(*s, mbPath, ctx.projectDirectory, ctx.relocation);
         std::int32_t w1 = 0, w2 = 0, w3 = 0;
         Rd(fd, &w1, 4);                                          // 0x45CABE
         Rd(fd, &w2, 4);                                          // 0x45CACF
@@ -1922,7 +1895,6 @@ static void LoadSceneV1_SuccessTail(PmmV1LoadContext& ctx) {
     HWND const main = ctx.main;
     D3DRenderer* const wrap = ctx.wrap;
     unsigned char** const slots = ctx.slots;
-    char* const text = ctx.text;
     char* const lbText = ctx.lbText;
     wchar_t* const wndText = ctx.wndText;
 
@@ -1997,14 +1969,15 @@ static void LoadSceneV1_SuccessTail(PmmV1LoadContext& ctx) {
                 if (static_cast<std::uint32_t>(cur) >=
                     static_cast<std::uint32_t>(mdl::KeyPoolCapacity(keys)))
                     break;
-                if (static_cast<std::int32_t>(keys[cur].previous) != prev) {
-                    // The original passes four varargs to a five-placeholder
-                    // format; the fifth reads stack garbage.  Reproduced.
-                    sprintf_s(text, 0x100, kJpChainFmtDisp,
-                              mdl::Mdl(m)->name,
-                              keys[prev].frame, keys[prev].frame,
-                              keys[prev].frame);
-                LegacyUiMessageBoxA(main, text, kJpChainCapPhys, 0);
+            if (static_cast<std::int32_t>(keys[cur].previous) != prev) {
+                std::wstring detail = UiText3(s, L"モデル：", L"Model: ", L"模型：");
+                detail += text_encoding::ModelLabel(*mdl::Mdl(m), UiUsesEnglishNames(s->EnglishUI()));
+                detail += UiText3(s,
+                    L"\n表示・IK・外親\n最後の有効なフレーム：",
+                    L"\nDisplay / IK / external parent\nLast valid frame: ",
+                    L"\n显示／IK／外亲\n最后有效帧：");
+                detail += std::to_wstring(keys[prev].frame);
+                ShowUiMessage(s, main, UiMessage::BrokenProjectKeyChain, MB_OK | MB_ICONWARNING, detail.c_str());
                 keys[prev].next = 0;
                 break;
             }
@@ -2046,15 +2019,14 @@ static void LoadSceneV1_SuccessTail(PmmV1LoadContext& ctx) {
                     boneKeyCapacity)
                     break;
                 if (static_cast<std::int32_t>(keys[cur].previous) != prev) {
-                    unsigned char* frameEntry =
-                        mdl::BoneBytes(mdl::Bones(m),
-                                       static_cast<std::size_t>(b));
-                    sprintf_s(text, 0x100, kJpChainFmtPhys,
-                              mdl::Mdl(m)->name,
-                              reinterpret_cast<char*>(frameEntry),
-                              keys[prev].frame,
-                              keys[prev].frame);
-                    LegacyUiMessageBoxA(main, text, kJpChainCapDisp, 0);
+                    const bool english = UiUsesEnglishNames(s->EnglishUI());
+                    std::wstring detail = UiText3(s, L"モデル：", L"Model: ", L"模型：");
+                    detail += text_encoding::ModelLabel(*mdl::Mdl(m), english);
+                    detail += UiText3(s, L"\nボーン：", L"\nBone: ", L"\n骨骼：");
+                    detail += text_encoding::BoneName(mdl::Bones(m)[b], english);
+                    detail += UiText3(s, L"\n最後の有効なフレーム：", L"\nLast valid frame: ", L"\n最后有效帧：");
+                    detail += std::to_wstring(keys[prev].frame);
+                    ShowUiMessage(s, main, UiMessage::BrokenProjectKeyChain, MB_OK | MB_ICONWARNING, detail.c_str());
                     keys[prev].next = 0;
                     break;
                 }

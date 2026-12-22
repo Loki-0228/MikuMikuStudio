@@ -33,7 +33,7 @@ Leases& ActiveFiles() {
     return files;
 }
 std::uint64_t Sum(std::uint64_t a, std::uint64_t b) noexcept { return b > UINT64_MAX-a ? UINT64_MAX : a+b; }
-void Budget(std::uint64_t bytes, std::uint64_t maximum) { if (bytes > maximum) throw std::bad_alloc(); }
+void Budget(std::uint64_t bytes, std::uint64_t maximum) { if (bytes > maximum) throw BudgetExceeded{}; }
 void Read(HANDLE file, void* output, DWORD bytes) {
     DWORD got = 0;
     if (!ReadFile(file, output, bytes, &got, nullptr) || got != bytes) throw std::invalid_argument("incomplete PCM audio");
@@ -142,7 +142,7 @@ void ReadPcm(HANDLE file,const WaveSource& source,WAVEFORMATEX& format,std::vect
     Format(format);
     const auto count=frames*format.nBlockAlign;
     if(count>INT_MAX-44)throw std::bad_alloc();
-    Budget(Sum(count,count+44+(count&1u)),budget);pcm.resize(std::size_t(count));Seek(file,source.offset);
+    Budget(count+44+(count&1u),budget);pcm.resize(std::size_t(count));Seek(file,source.offset);
     if(copy){if(count)Read(file,pcm.data(),DWORD(count));return;}
     std::array<unsigned char,65536> scratch{};std::size_t written=0;auto remaining=source.bytes;
     const auto inputBytes=unsigned(source.format.wBitsPerSample/8),align=unsigned(source.format.nBlockAlign);
@@ -178,7 +178,8 @@ void Dispose(WaveAudioContext& audio) noexcept {
 }
 struct Asset::Impl {
     WAVEFORMATEX format{};
-    std::vector<unsigned char> pcm, maximum, minimum;
+    std::vector<unsigned char> maximum, minimum;
+    std::uint32_t dataBytes=0;
     std::wstring source, cache;
     HANDLE cacheLock = INVALID_HANDLE_VALUE;
     bool cacheOwned = false;
@@ -186,14 +187,14 @@ struct Asset::Impl {
         if (cacheLock != INVALID_HANDLE_VALUE) CloseHandle(cacheLock);
         if (cacheOwned) DeleteFileW(cache.c_str());
     }
-    void Waveform(std::uint64_t budget) {
+    void Waveform(const std::vector<unsigned char>& pcm,std::uint64_t budget) {
         const float average = float(format.nAvgBytesPerSec);
         const int align = format.nBlockAlign;
         const int columnBytes = int(average * (1.f/30.f) / 13.f / float(align)) * align;
         if (columnBytes <= 0) return;
         const auto columns = pcm.size() / unsigned(columnBytes) + 1;
         if (columns > INT_MAX) throw std::bad_alloc();
-        Budget(Sum(Sum(pcm.size(), pcm.size()+44), Sum(columns, columns)), budget);
+        Budget(Sum(pcm.size()+44+(pcm.size()&1u), Sum(columns, columns)), budget);
         maximum.resize(columns); minimum.resize(columns);
         std::uint64_t cursor = 0, consumed = 0;
         const bool wide = format.wBitsPerSample == 16;
@@ -220,7 +221,8 @@ struct Asset::Impl {
             if (available < unsigned(columnBytes)) break;
         }
     }
-    void Cache() {
+    void Cache(const std::vector<unsigned char>& pcm) {
+        dataBytes = static_cast<std::uint32_t>(pcm.size());
         const auto directory = local_data::CacheFile(L"audio-cache");
         if (directory.empty()) throw std::invalid_argument("audio cache directory unavailable");
         std::filesystem::create_directories(directory);
@@ -253,6 +255,26 @@ struct Asset::Impl {
         cacheLock = CreateFileW(cache.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
         if (cacheLock == INVALID_HANDLE_VALUE) throw std::invalid_argument("cannot protect private PCM cache");
     }
+    // The immutable WAV is the only retained PCM copy. Compare its contents
+    // on a same-path reimport without moving the active playback cursor.
+    bool SamePcm(const Impl& other) const noexcept {
+        if (this == &other) return true;
+        if (dataBytes != other.dataBytes) return false;
+        LARGE_INTEGER offset{};
+        offset.QuadPart = 44;
+        if (!SetFilePointerEx(cacheLock, offset, nullptr, FILE_BEGIN) ||
+            !SetFilePointerEx(other.cacheLock, offset, nullptr, FILE_BEGIN)) return false;
+        std::array<unsigned char,16384> left, right;
+        for (DWORD remaining = dataBytes; remaining;) {
+            const auto count = (std::min)(remaining, DWORD(left.size()));
+            DWORD gotLeft = 0, gotRight = 0;
+            if (!ReadFile(cacheLock, left.data(), count, &gotLeft, nullptr) || gotLeft != count ||
+                !ReadFile(other.cacheLock, right.data(), count, &gotRight, nullptr) || gotRight != count ||
+                std::memcmp(left.data(), right.data(), count)) return false;
+            remaining -= count;
+        }
+        return true;
+    }
 };
 Asset::Asset(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
 Asset::~Asset() = default;
@@ -260,16 +282,16 @@ const wchar_t* Asset::Source() const noexcept { return impl_->source.c_str(); }
 const wchar_t* Asset::CachePath() const noexcept { return impl_->cache.c_str(); }
 std::uint64_t Asset::RetainedBytes() const noexcept {
     std::uint64_t bytes = sizeof(*this)+sizeof(Impl)+4*sizeof(void*);
-    for (const auto* vector : {&impl_->pcm, &impl_->maximum, &impl_->minimum}) bytes=Sum(bytes, vector->capacity());
+    for (const auto* vector : {&impl_->maximum, &impl_->minimum}) bytes=Sum(bytes, vector->capacity());
     bytes=Sum(bytes, (impl_->source.capacity()+impl_->cache.capacity()+2)*sizeof(wchar_t));
-    return Sum(bytes, impl_->pcm.size()+44+(impl_->pcm.size()&1u));
+    return Sum(bytes, impl_->dataBytes+44+(impl_->dataBytes&1u));
 }
 bool Asset::Equals(const Asset& other) const noexcept {
     const auto& a=*impl_; const auto& b=*other.impl_;
     return a.source==b.source && a.format.wFormatTag==b.format.wFormatTag && a.format.nChannels==b.format.nChannels &&
         a.format.nSamplesPerSec==b.format.nSamplesPerSec && a.format.nAvgBytesPerSec==b.format.nAvgBytesPerSec &&
         a.format.nBlockAlign==b.format.nBlockAlign && a.format.wBitsPerSample==b.format.wBitsPerSample &&
-        a.pcm==b.pcm && a.maximum==b.maximum && a.minimum==b.minimum;
+        a.maximum==b.maximum && a.minimum==b.minimum && a.SamePcm(b);
 }
 AssetPtr Asset::DecodeWave(const wchar_t* source,std::uint64_t maximumBytes,bool nativePassThrough) {
     if(!source||!*source||wcsnlen_s(source,256)>=256)throw std::invalid_argument("audio source path too long");
@@ -278,8 +300,9 @@ AssetPtr Asset::DecodeWave(const wchar_t* source,std::uint64_t maximumBytes,bool
     const auto wave=InspectWave(input.value);
     if(nativePassThrough&&wave.canonical){Format(wave.format);return {};}
     auto result=std::make_unique<Impl>();result->source=source;
-    ReadPcm(input.value,wave,result->format,result->pcm,maximumBytes);
-    result->Waveform(maximumBytes);result->Cache();
+    std::vector<unsigned char> pcm;
+    ReadPcm(input.value,wave,result->format,pcm,maximumBytes);
+    result->Waveform(pcm,maximumBytes);result->Cache(pcm);
     auto asset=AssetPtr(new Asset(std::move(result)));Budget(asset->RetainedBytes(),maximumBytes);return asset;
 }
 AssetPtr Asset::Decode(const wchar_t* source, std::uint64_t maximumBytes) {
@@ -287,10 +310,7 @@ AssetPtr Asset::Decode(const wchar_t* source, std::uint64_t maximumBytes) {
     const auto* dot=std::wcsrchr(source,L'.');if(dot&&_wcsicmp(dot,L".wav")==0)return DecodeWave(source,maximumBytes);
     WaveAudioContext decoding{};
     struct Cleanup { WaveAudioContext& audio; ~Cleanup() { Dispose(audio); } } cleanup{decoding};
-    std::wstring playable,error;bool exceeded=false;
-    if (!media::PrepareAudio(&decoding,source,playable,error,maximumBytes/2,&exceeded)) {
-        if(exceeded)throw std::bad_alloc();throw std::invalid_argument("audio decode failed");
-    }
+    const auto playable=media::PrepareAudioForHistory(decoding,source,maximumBytes);
     auto asset=DecodeWave(playable.c_str(),maximumBytes);
     // The source is metadata, never a dependency of history playback.
     asset->impl_->source=source;
@@ -320,9 +340,10 @@ AssetPtr Asset::Capture(const WaveAudioContext& audio,const wchar_t* source,std:
         wave.format.nBlockAlign!=audio.format.nBlockAlign||wave.format.nAvgBytesPerSec!=audio.format.nAvgBytesPerSec||
         wave.format.wBitsPerSample!=audio.format.wBitsPerSample)throw std::invalid_argument("live PCM format changed");
     const auto waveformBytes=std::uint64_t(audio.waveformColumns)*2;
-    Budget(waveformBytes,maximumBytes);ReadPcm(opened.value,wave,result->format,result->pcm,maximumBytes-waveformBytes);
+    std::vector<unsigned char> pcm;
+    Budget(waveformBytes,maximumBytes);ReadPcm(opened.value,wave,result->format,pcm,maximumBytes-waveformBytes);
     if(audio.waveformColumns){result->maximum.assign(audio.waveformMax,audio.waveformMax+audio.waveformColumns);result->minimum.assign(audio.waveformMin,audio.waveformMin+audio.waveformColumns);}
-    result->Cache();auto asset=AssetPtr(new Asset(std::move(result)));Budget(asset->RetainedBytes(),maximumBytes);return asset;
+    result->Cache(pcm);auto asset=AssetPtr(new Asset(std::move(result)));Budget(asset->RetainedBytes(),maximumBytes);return asset;
 }
 struct Prepared::Impl {
     WaveAudioContext& live;
@@ -342,7 +363,7 @@ struct Prepared::Impl {
         Leases prepared;prepared.emplace(&live,Lease{target,true});ready=prepared.extract(prepared.begin());
         if(!target)return;
         const auto& value=*target->impl_;
-        staged.format=value.format;staged.bufferBytes=int(std::uint64_t(staged.format.nAvgBytesPerSec)*2);staged.dataSize=int(value.pcm.size());staged.dataOffset=44;
+        staged.format=value.format;staged.bufferBytes=int(std::uint64_t(staged.format.nAvgBytesPerSec)*2);staged.dataSize=int(value.dataBytes);staged.dataOffset=44;
         staged.waveformColumns=int(value.maximum.size());wcscpy_s(staged.path,value.cache.c_str());
         const auto allocate=[&](const auto& vector,unsigned char*& out){if(vector.empty())return;out=static_cast<unsigned char*>(std::malloc(vector.size()));if(!out)throw std::bad_alloc();std::memcpy(out,vector.data(),vector.size());};
         allocate(value.maximum,staged.waveformMax);allocate(value.minimum,staged.waveformMin);
@@ -350,13 +371,13 @@ struct Prepared::Impl {
         if(staged.fileHandle==INVALID_HANDLE_VALUE){staged.fileHandle=nullptr;throw std::invalid_argument("private PCM cache unavailable");}Seek(staged.fileHandle,44);
         staged.directSound=live.directSound;
         if(staged.directSound)staged.directSound->AddRef();
-        else {if(FAILED(DirectSoundCreate(nullptr,&staged.directSound,nullptr))||!staged.directSound)throw std::invalid_argument("DirectSound device unavailable");
-            if(FAILED(staged.directSound->SetCooperativeLevel(staged.mainWindow,DSSCL_PRIORITY)))throw std::invalid_argument("DirectSound cooperation failed");}
+        else {if(FAILED(DirectSoundCreate(nullptr,&staged.directSound,nullptr))||!staged.directSound)throw DeviceError{};
+            if(FAILED(staged.directSound->SetCooperativeLevel(staged.mainWindow,DSSCL_PRIORITY)))throw DeviceError{};}
         DSBUFFERDESC descriptor{};descriptor.dwSize=sizeof descriptor;descriptor.dwFlags=0x81E0;descriptor.dwBufferBytes=unsigned(staged.bufferBytes);descriptor.lpwfxFormat=&staged.format;
-        if(FAILED(staged.directSound->CreateSoundBuffer(&descriptor,&staged.streamingBuffer,nullptr))||!staged.streamingBuffer)throw std::invalid_argument("DirectSound buffer unavailable");
-        if(FAILED(staged.streamingBuffer->SetVolume(staged.volume)))throw std::invalid_argument("DirectSound volume rejected");
+        if(FAILED(staged.directSound->CreateSoundBuffer(&descriptor,&staged.streamingBuffer,nullptr))||!staged.streamingBuffer)throw DeviceError{};
+        if(FAILED(staged.streamingBuffer->SetVolume(staged.volume)))throw DeviceError{};
         DSBCAPS caps{};caps.dwSize=sizeof caps;
-        if(FAILED(staged.streamingBuffer->GetCaps(&caps))||caps.dwBufferBytes!=unsigned(staged.bufferBytes))throw std::invalid_argument("DirectSound buffer size unavailable");
+        if(FAILED(staged.streamingBuffer->GetCaps(&caps))||caps.dwBufferBytes!=unsigned(staged.bufferBytes))throw DeviceError{};
         bytes=Sum(sizeof staged,Sum(std::uint64_t(staged.waveformColumns)*2,caps.dwBufferBytes));
     }
     ~Impl(){Dispose(staged);}

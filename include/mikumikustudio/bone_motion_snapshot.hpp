@@ -1,6 +1,7 @@
 #pragma once
 #include "mikumikustudio/build_profile.hpp"
 #if !MMD_ORIGINAL_PROFILE
+#include "mikumikustudio/bone_curve.hpp"
 #include "mikumikustudio/bone_scale.hpp"
 #include "mikumikustudio/evaluation_time.hpp"
 #include <array>
@@ -36,6 +37,9 @@ public:
         std::uint64_t maxRetainedBytes = 64ull * 1024 * 1024);
     std::uint32_t BoneCount() const noexcept;
     std::uint64_t RetainedBytes() const noexcept;
+    // Internal read-only borrow for the lifetime of this snapshot. Missing
+    // curves return null and clear quaternion. The caller copies data for ABI use.
+    const bone_curve::Tracks* FindCurves(int bone, bool& quaternion) const noexcept;
     // Concurrent const reads remain valid after the original model is edited
     // or destroyed. No allocation, live lookup, evaluation cache or writeback.
     // Negative/nonfinite/out-of-range time and unsupported selector-dependent

@@ -10,6 +10,7 @@
 #include <utility>
 #include <vector>
 namespace mikumikustudio { class MMDApp; }
+namespace mikumikustudio::interpolation_ui { class Publication; }
 namespace mikumikustudio::plugins::resource_budget { class Collector; }
 namespace mikumikustudio::curve_host {
 enum class Kind { Camera, Light, Shadow, Gravity, Accessory };
@@ -62,6 +63,8 @@ bool RemapPmmParentTracks(const MMDApp&, const animation_curve::Track& models,
 double RemapPmmParentBone(const MMDApp&, const std::vector<PmmModelAdaptation>&, double model, double bone) noexcept;
 #endif
 bool Read(MMDApp&, Kind, int slot, std::vector<curve_editor::Channel>&, std::wstring&);
+// Reconcile a copy without flushing pending registrations or changing the author.
+bool ReadCameraView(MMDApp&, std::vector<curve_editor::Channel>&, std::wstring&);
 bool Write(MMDApp&, Kind, int slot, const std::vector<curve_editor::Channel>&, std::wstring&);
 // The motion importer validates raw controls/geometry before calling this.
 // Installing the existing sampler never changes keys or interpolation bytes.
@@ -176,9 +179,10 @@ void LayoutControls(MMDApp*);
 void Localize(MMDApp*);
 void ShowControls(MMDApp*, bool show);
 void DrawLabels(MMDApp*, void* hdc);
+inline constexpr unsigned kMainRateInterpolationCommand = 32941;
 inline constexpr unsigned kMainValueInterpolationCommand = 32942;
 // Draws the current value interval into the interpolation panel, when active.
-bool DrawValueInterpolation(MMDApp&);
+bool PublishValueInterpolation(MMDApp&, interpolation_ui::Publication&);
 bool Command(MMDApp*, unsigned id);
 
 // ---------------------------------------------------------------------------

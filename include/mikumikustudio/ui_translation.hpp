@@ -22,6 +22,9 @@ BOOL GetUiSaveFileNameW(LPOPENFILENAMEW);
 // Only application-owned labels go through this dictionary. Model, bone,
 // morph and accessory names keep their original text.
 const wchar_t* ChineseUiText(const char* english);
+void RegisterBuiltinUiTranslations();
+const wchar_t* UiText3(unsigned char uiLanguage, const wchar_t* ja, const wchar_t* en, const wchar_t* zh) noexcept;
+const wchar_t* UiText3(const MMDApp* app, const wchar_t* ja, const wchar_t* en, const wchar_t* zh) noexcept;
 
 // Font face of the coordinate-system caption (local / global / view / accessory).
 // The original HUD sheet paints that one label with a serif face, while every

@@ -135,6 +135,7 @@
 
 #include "mikumikustudio/model.hpp"
 #include "mikumikustudio/mmd_app.hpp"
+#include "mikumikustudio/timeline_scroll.hpp"
 #include "mikumikustudio/frame_limits.hpp"
 #include "mikumikustudio/main_panel_layout.hpp"
 #include "mikumikustudio/bone_key_pool.hpp"
@@ -317,11 +318,9 @@ void LoadVsqFile(MMDApp* app, const wchar_t* path) {  // was Sub435FE0
         _wsopen_s(&fd, path, 0x8000 /*_O_BINARY*/, 0x40 /*_SH_DENYNO*/,
                   0x80 /*_S_IWRITE*/);
     if (openErr != 0) {
-        if (s.EnglishUI() != 0)
-            sprintf_s(buf, 1000, "Cannot open file:%d", openErr);  // 0x52CDF0
-        else
-            sprintf_s(buf, 1000, kJpOpenFailFmt, openErr);         // 0x52CDD4
-        LegacyUiMessageBoxA(hwnd, buf, "", 0);                             // 0x529679
+        wchar_t text[128]{};
+        swprintf_s(text, UiText3(app, L"ファイルを開けません:%d", L"Cannot open file:%d", L"无法打开文件：%d"), openErr);
+        MessageBoxW(hwnd, text, L"", 0);
         return;
     }
 
@@ -404,7 +403,11 @@ void LoadVsqFile(MMDApp* app, const wchar_t* path) {  // was Sub435FE0
                     continue;
                 }
                 if (status == 0xf0 || status == 0xf7) {             // 0x436BDC
-                    LegacyUiMessageBoxA(hwnd, kJpSysEx, kJpVsqCaption, 0);
+                    MessageBoxW(hwnd, UiText3(app,
+                        L"SysEx イベントが含まれているため読み込めません。",
+                        L"Cannot read VSQ file containing SysEx events.",
+                        L"此 VSQ 文件包含 SysEx 事件，无法读取。"),
+                        UiText3(app, L"VSQ 読込", L"VSQ load", L"加载 VSQ"), 0);
                     fclose(txt);
                     _close(fd);
                     return;
@@ -1012,8 +1015,7 @@ void LoadVsqFile(MMDApp* app, const wchar_t* path) {  // was Sub435FE0
 
     SeekModelFrame(model, frameNow, s.PlaybackPhysicsMode());             // 0x4B4260
 
-    s.state.timelineStartFrame =
-        frameNow > 6 ? frameNow - 6 : 0;
+    timeline_scroll::Set(s, frameNow > 6 ? frameNow - 6 : 0);
     PanelPaint(app);                                                // 0x414610
 
     if (s.state.waveEnabled != 0) {

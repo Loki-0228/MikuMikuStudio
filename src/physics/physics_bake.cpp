@@ -3,9 +3,12 @@
 #include "mikumikustudio/physics_scale.hpp"
 #include "mikumikustudio/physics_bake.hpp"
 #include "mikumikustudio/morph_curve.hpp"
-#include "mikumikustudio/bone_curve.hpp"
+#include "mikumikustudio/animation_curve_host.hpp"
+#include "physics_gravity.hpp"
 #include "mikumikustudio/bone_key_pool.hpp"
 #include "mikumikustudio/bone_pose_safety.hpp"
+#include "mikumikustudio/bone_motion_snapshot.hpp"
+#include "mikumikustudio/display_motion_snapshot.hpp"
 #include "mikumikustudio/affine_skinning.hpp"
 #include "mikumikustudio/qdef_skinning.hpp"
 #include "mikumikustudio/pmx21.hpp"
@@ -14,10 +17,12 @@
 #include "mikumikustudio/ported_funcs.hpp"
 #include "mikumikustudio/dynamics_world.hpp"
 #include "mikumikustudio/scene_sampling.hpp"
+#include "mikumikustudio/output_time.hpp"
+#include "mikumikustudio/model_duplicate.hpp"
 #include "mikumikustudio/accessory_layout.hpp"
 #include "mikumikustudio/frame_presentation.hpp"
 #include "mikumikustudio/history_physics.hpp"
-#include "../app/playback_physics_samples.hpp"
+#include "../app/fixed_output_sample.hpp"
 #include "playback_constraint.hpp"
 #include "tuned_constraint_solver.hpp"
 #include <btBulletDynamicsCommon.h>
@@ -25,6 +30,7 @@
 #if !MMD_ORIGINAL_PROFILE
 #include "mesh_hull_source.hpp"
 #include "physics_engine_settings.hpp"
+#include "../plugins/model_playback_links.hpp"
 #include "../plugins/physics_solver_registry.hpp"
 #include <BulletSoftBody/btSoftBodyRigidBodyCollisionConfiguration.h>
 #endif
@@ -63,8 +69,8 @@ struct ModelCopy {
     std::vector<mdl::MaterialMorphPool> materialAdd, materialMul;
     std::vector<unsigned> indices;
     unsigned char* raw() { return reinterpret_cast<unsigned char*>(model.get()); }
-    explicit ModelCopy(const mdl::ModelRecord& source, bool geometry = false,
-        bool copyBoneCurves = false) : model(new mdl::ModelRecord(source)) {
+    explicit ModelCopy(const mdl::ModelRecord& source, bool geometry = false)
+        : model(new mdl::ModelRecord(source)) {
         geometry = geometry || pmx21::HasSoftBodies(reinterpret_cast<const unsigned char*>(&source));
         auto& m = *model;
         if (!source.boneKeys || !source.displayKeys ||
@@ -107,7 +113,6 @@ struct ModelCopy {
             bone_scale::CopyState(original, raw());
             morph_curve::CopyState(original, raw());
             pmx21::CopyState(original, raw());
-            if (copyBoneCurves) bone_curve::CopyState(original, raw());
         } catch (...) {
             // A failed constructor does not run ~ModelCopy. Remove any side
             // tables published before a later copy failed.
@@ -116,11 +121,13 @@ struct ModelCopy {
         }
     }
     void ForgetSideTables() {
+#if !MMD_ORIGINAL_PROFILE
+        mesh_hull_source::InvalidateModel(model.get());
+#endif
         pmx21::Forget(raw());
         physics_scale::Forget(raw());
         bone_scale::Forget(raw());
         morph_curve::Forget(raw());
-        bone_curve::Forget(raw());
     }
     ~ModelCopy() { ForgetSideTables(); }
 };
@@ -166,6 +173,7 @@ struct WorldCopy {
         world.getSolverInfo().m_globalCfm = tuned.cfm;
         world.getSolverInfo().m_numIterations = tuned.solverIterations;
 #if !MMD_ORIGINAL_PROFILE
+        world.SetOffline();
         world.SetRateCompensation(rate);
         {
             // Offline copies step at authored speed with the requested rate.
@@ -244,17 +252,39 @@ struct WorldCopy {
             auto* source=dynamic_cast<btGeneric6DofSpringConstraint*>(constraint);
 #if !MMD_ORIGINAL_PROFILE
             if (!source) {
+                // The live bodies may already be far from their bind pose.
+                // Reuse the original local frames, including unscaled 6DOF anchors.
                 unsigned type=0;
+                btTransform fa, fb;
                 switch (constraint->getConstraintType()) {
-                case D6_CONSTRAINT_TYPE: type=1; break;
-                case POINT2POINT_CONSTRAINT_TYPE: type=2; break;
-                case CONETWIST_CONSTRAINT_TYPE: type=3; break;
-                case SLIDER_CONSTRAINT_TYPE: type=4; break;
-                case HINGE_CONSTRAINT_TYPE: type=5; break;
+                case D6_CONSTRAINT_TYPE:
+                    physics_scale::JointBaseline(static_cast<btGeneric6DofConstraint&>(*constraint),fa,fb);
+                    type=1; break;
+                case POINT2POINT_CONSTRAINT_TYPE: {
+                    auto& point=static_cast<btPoint2PointConstraint&>(*constraint);
+                    fa.setIdentity(); fa.setOrigin(point.getPivotInA());
+                    fb.setIdentity(); fb.setOrigin(point.getPivotInB());
+                    type=2; break;
+                }
+                case CONETWIST_CONSTRAINT_TYPE: {
+                    auto& cone=static_cast<btConeTwistConstraint&>(*constraint);
+                    fa=cone.getAFrame(); fb=cone.getBFrame();
+                    type=3; break;
+                }
+                case SLIDER_CONSTRAINT_TYPE: {
+                    auto& slider=static_cast<btSliderConstraint&>(*constraint);
+                    fa=slider.getFrameOffsetA(); fb=slider.getFrameOffsetB();
+                    type=4; break;
+                }
+                case HINGE_CONSTRAINT_TYPE: {
+                    auto& hinge=static_cast<btHingeConstraint&>(*constraint);
+                    fa=hinge.getAFrame(); fb=hinge.getBFrame();
+                    type=5; break;
+                }
                 default: throw SceneError{};
                 }
                 scene.constraintId=j.constraint;
-                j.constraint=pmx21::CreateJoint(scene,*copy.model,j,type);
+                j.constraint=pmx21::CreateJoint(scene,*copy.model,j,type,fa,fb);
                 joints.emplace_back(world.getConstraint(world.getNumConstraints()-1));
                 continue;
             }
@@ -283,64 +313,102 @@ struct WorldCopy {
         }
     }
 };
-bool DynamicBone(const mdl::ModelRecord& m,unsigned bone) {
-    if (!m.boneTable[bone].hasRigidBody) return false;
-    for(unsigned i=0;i<m.rigidCount;++i)
-        if(m.rigidTable[i].boneIndex==static_cast<int>(bone) && !m.rigidTable[i].staticFlag && m.rigidTable[i].body) return true;
-    return false;
+std::vector<bool> DynamicBones(const mdl::ModelRecord& model, const Request& request) {
+    std::vector<bool> dynamic(model.boneCount);
+    if (!request.physics) return dynamic;
+    for (unsigned index = 0; index < model.rigidCount; ++index) {
+        const auto& rigid = model.rigidTable[index];
+        const int bone = rigid.boneIndex;
+        if (bone >= 0 && unsigned(bone) < model.boneCount && !rigid.staticFlag &&
+            rigid.body && model.boneTable[bone].hasRigidBody) dynamic[bone] = true;
+    }
+    return dynamic;
 }
-std::vector<int> Targets(const mdl::ModelRecord& m,const Request& request) {
+std::vector<int> Targets(const mdl::ModelRecord& m,const Request& request,const std::vector<bool>& dynamic) {
     std::vector<int> out;
     for(unsigned b=0;b<m.boneCount;++b) {
         if((request.selectedOnly || request.boneCoverage==channel_bake::Coverage::Selected) && (!m.boneSelection || !m.boneSelection[b])) continue;
         if(request.boneCoverage==channel_bake::Coverage::Explicit &&
            std::find(request.boneIndices.begin(),request.boneIndices.end(),int(b))==request.boneIndices.end())continue;
-        if((request.physics && DynamicBone(m,b)) || (request.keyframes && m.boneTable[b].type!=mdl::BoneType::InertTip)) out.push_back(b);
+        if(dynamic[b] || (request.keyframes && m.boneTable[b].type!=mdl::BoneType::InertTip)) out.push_back(b);
     }
     return out;
 }
-void Evaluate(std::vector<std::unique_ptr<ModelCopy>>& models,const std::array<unsigned char*,kModelSlotCount>& slots,double seconds,bool init) {
+using Copies = std::vector<std::unique_ptr<ModelCopy>>;
+using Slots = std::array<unsigned char*, kModelSlotCount>;
+using PoseOrder = std::vector<ModelCopy*>;
+PoseOrder BuildPoseOrder(const Copies& models) {
+    PoseOrder order;
+    order.reserve(models.size());
+    for (const auto& copy : models)
+        if (copy->model->comboSelIndex2 <= kModelSlotCount) order.push_back(copy.get());
+    std::stable_sort(order.begin(), order.end(), [](const ModelCopy* left, const ModelCopy* right) {
+        return left->model->comboSelIndex2 < right->model->comboSelIndex2;
+    });
+    return order;
+}
+void Evaluate(const Copies& models,const PoseOrder& order,const Slots& slots,double seconds,bool init) {
     for(auto& m:models) {
         if(init) InitModelTrackCursors(m->raw(),seconds,2);
         AdvanceModelKeyframes(m->raw(),seconds,2);
         for(auto& bone:m->bones) RepairBonePose(bone.trans,bone.rotQuat);
     }
     // Preserve dependency order, including legacy zero and full-capacity row 255.
-    for(int order=0;order<=kModelSlotCount;++order) for(auto& m:models) if(m->model->comboSelIndex2==order) {
+    for(auto* m:order) {
         ModelApplyMorphs(m->raw()); SetPhysicsMode(m->raw(),0,slots.data(),init?0:2);
     }
 }
-void Readback(std::vector<std::unique_ptr<ModelCopy>>& models,const std::array<unsigned char*,kModelSlotCount>& slots) {
+void Readback(const Copies& models,const PoseOrder& order,const Slots& slots) {
     for(auto& m:models) ModelPhysicsReadback(m->raw());
-    for(int order=0;order<=kModelSlotCount;++order) for(auto& m:models) if(m->model->comboSelIndex2==order)
+    for(auto* m:order)
         { ModelApplyMorphs(m->raw()); SetPhysicsMode(m->raw(),1,slots.data(),2); }
 }
-void SetGravity(MMDApp& app,btDiscreteDynamicsWorld& world,double frame) {
-    const auto* keys=app.GravityKeys();
-    btVector3 direction(app.GravityX(),app.GravityY(),app.GravityZ()); float magnitude=app.GravityMagnitude();
-    int noise=app.GravityNoise(); bool enabled=app.GravityNoiseEnabled()!=0;
-    if(keys) {
-        unsigned i=0; int guard=0;
-        while(keys[i].next) {
-            if(keys[i].next>=mdl::KeyPoolCapacity(keys)) throw SceneError{};
-            if(keys[keys[i].next].frame>frame) break;
-            i=keys[i].next; if(i>=mdl::KeyPoolCapacity(keys) || ++guard>=mdl::KeyPoolCapacity(keys)) throw SceneError{};
+class BakeGravity {
+    const mdl::GravityKey* keys;
+    std::size_t capacity;
+    unsigned cursor = 0;
+    mdl::GravityKey fallback;
+    std::vector<curve_editor::Channel> channels;
+    playback_timing::PhysicsClock clock;
+    float timer = 0.f;
+
+    mdl::GravityKey Sample(double frame, int lowerFrame) {
+        if (!channels.empty()) {
+            std::array<double,16> values{};
+            if (!curve_host::SampleEnvironmentAuthoring(curve_host::Kind::Gravity, channels,
+                                                        frame, lowerFrame, values)) throw SceneError{};
+            mdl::GravityKey sample{};
+            sample.acceleration = float(values[0]);
+            for (int axis = 0; axis < 3; ++axis) sample.direction[axis] = float(values[axis + 1]);
+            sample.noise = int(values[4]);
+            sample.noiseEnabled = std::uint8_t(values[5]);
+            return sample;
         }
-        const auto& a=keys[i]; float t=0;
-        if(a.next && keys[a.next].frame>a.frame) t=float(std::clamp((frame-a.frame)/(keys[a.next].frame-a.frame),0.0,1.0));
-        const auto& b=keys[a.next ? a.next : i];
-        direction=btVector3(a.direction[0],a.direction[1],a.direction[2]).lerp(btVector3(b.direction[0],b.direction[1],b.direction[2]),t);
-        magnitude=a.acceleration+(b.acceleration-a.acceleration)*t; noise=a.noise; enabled=a.noiseEnabled!=0;
+        if (!keys) return fallback;
+        if (cursor >= capacity) throw SceneError{};
+        while (const unsigned next = keys[cursor].next) {
+            if (next >= capacity || keys[next].frame <= keys[cursor].frame) throw SceneError{};
+            if (keys[next].frame > unsigned(lowerFrame))
+                return physics_gravity::Between(keys[cursor], keys[next], frame);
+            cursor = next;
+        }
+        return keys[cursor];
     }
-    if(direction.length2()==0) direction=btVector3(0,.1f,0);
-    direction.normalize();
-    if(enabled && noise) {
-        // Local deterministic wind; never consumes the editor's random state.
-        std::uint32_t state=0x9e3779b9u^static_cast<unsigned>(frame/15.f);
-        for(int c=0;c<3;++c) { state=1664525u*state+1013904223u; direction[c]+=(static_cast<int>((state>>16)&32767)-16384)/16384.f*noise*.1f; }
+public:
+    explicit BakeGravity(MMDApp& app) : keys(app.GravityKeys()), capacity(mdl::KeyPoolCapacity(keys)),
+                                       fallback(physics_gravity::Current(app)) {
+        std::uint64_t retained = 0;
+        if (!curve_host::CaptureEnvironmentSampling(app, curve_host::Kind::Gravity,
+                64ull * 1024 * 1024, channels, retained)) throw SceneError{};
     }
-    world.setGravity(direction*(magnitude*10.f));
-}
+
+    void Apply(btDiscreteDynamicsWorld& world, std::uint64_t step, int rate, float seconds) {
+        const auto numerator = step * 30;
+        auto sample = Sample(double(numerator) / rate, int(numerator / rate));
+        if (!step) sample.noiseEnabled = 0;
+        physics_gravity::Step(world, sample, timer, seconds, &clock);
+    }
+};
 // Private key pool for one bake.  It starts as a copy of the live pool at its
 // runtime capacity and grows on demand as the bake appends keys, so a request
 // is never charged the worst-case frames*bones allocation.  The live model is
@@ -405,6 +473,75 @@ struct KeyBuilder {
     }
 };
 bool Finite(const float* a,int n) { for(int i=0;i<n;++i)if(!std::isfinite(a[i]))return false; return true; }
+
+struct BakeTarget {
+    unsigned char* live;
+    ModelCopy* copy;
+    std::vector<int> bones;
+    std::vector<bool> dynamic;
+    std::unique_ptr<KeyBuilder> builder;
+    std::unique_ptr<BoneMotionSnapshot> motion;
+    std::unique_ptr<DisplayMotionSnapshot> display;
+    std::vector<BoneMotionSample> lower;
+
+    BoneMotionSample Simulated(int bone) const {
+        const auto& current = copy->bones[bone];
+        BoneMotionSample value;
+        const auto* position = current.physicsDisabled ? current.trans : current.ikBackup;
+        const auto* rotation = current.physicsDisabled ? current.rotQuat : current.ikBackup + 3;
+        std::copy_n(position, 3, value.position.begin());
+        std::copy_n(rotation, 4, value.rotation.begin());
+        value.scale = bone_scale::Pose(copy->raw(), bone);
+        return value;
+    }
+
+    void CaptureLower() {
+        lower.resize(bones.size());
+        for (std::size_t index = 0; index < bones.size(); ++index)
+            if (dynamic[bones[index]]) lower[index] = Simulated(bones[index]);
+    }
+
+    bool Write(unsigned frame, float fraction, bool guard) {
+        if (fraction && !motion) motion = BoneMotionSnapshot::Capture(live);
+        for (std::size_t index = 0; index < bones.size(); ++index) {
+            const int bone = bones[index];
+            const bool physical = dynamic[bone];
+            if (guard && !physical) continue;
+            const auto& current = copy->bones[bone];
+            BoneMotionSample pose;
+            if (fraction) {
+                auto status = motion->SampleChannels(bone, frame, pose);
+                if (status == BoneMotionStatus::ExternalParent || status == BoneMotionStatus::UnsupportedBone) {
+                    if (!display) display = DisplayMotionSnapshot::Capture(live);
+                    status = motion->PrepareKinematicChannels(bone, frame, *display, pose);
+                }
+                if (status != BoneMotionStatus::Ok) throw SceneError{};
+            } else pose.physicsDisabled = current.physicsDisabled != 0;
+            if (!guard && physical && !pose.physicsDisabled) {
+                pose = Simulated(bone);
+                if (fraction) {
+                    const auto& previous = lower[index];
+                    for (int axis = 0; axis < 3; ++axis)
+                        pose.position[axis] = previous.position[axis] * (1.f - fraction) + pose.position[axis] * fraction;
+                    const auto upper = pose.rotation;
+                    affine::BlendSdefQuaternions(pose.rotation.data(), previous.rotation.data(), upper.data(), fraction);
+                    pose.scale = bone_scale::Interpolate(previous.scale, pose.scale, fraction);
+                }
+            } else if (!fraction) {
+                std::copy_n(current.trans, 3, pose.position.begin());
+                std::copy_n(current.rotQuat, 4, pose.rotation.begin());
+                pose.scale = bone_scale::Sample(live, bone, frame);
+            }
+            auto* position = pose.position.data();
+            auto* rotation = pose.rotation.data();
+            RepairBonePose(position, rotation, current.trans, current.rotQuat);
+            if (!Finite(position, 3) || !Finite(rotation, 4)) throw SceneError{};
+            if (!builder->Put(bone, frame, position, rotation,
+                              (!guard && physical) || pose.physicsDisabled, guard, pose.scale)) return false;
+        }
+        return true;
+    }
+};
 }
 
 bool HasExistingKeys(const unsigned char* bytes,const Request& request) {
@@ -412,7 +549,7 @@ bool HasExistingKeys(const unsigned char* bytes,const Request& request) {
     // One capacity lookup for the whole probe, never one per chain step.
     const std::size_t capacity=mdl::BoneKeyCapacity(m);
     if(capacity==0||m.boneKeys==nullptr)return false;
-    for(int b:Targets(m,request)) { unsigned i=b; std::size_t guard=0;
+    for(int b:Targets(m,request,DynamicBones(m,request))) { unsigned i=b; std::size_t guard=0;
         do {const auto& k=m.boneKeys[i];if(k.frame>=static_cast<unsigned>(request.firstFrame)&&k.frame<=static_cast<unsigned>(request.lastFrame))return true;
             i=k.next;if(i>=capacity || ++guard>=capacity)return true;
         }while(i);
@@ -452,13 +589,27 @@ static SceneResult ComputeBatch(MMDApp& app,const Request& request,bool wholeSce
             result.error = Error::InvalidRequest;
             return result;
         }
-        const bool wantsHulls = request.physics && bakeSolver && physics_solver::WantsMeshHulls(bakeSolver);
+        const bool overrideEngine = request.useEngineOverride || (bakeSolver && physics_solver::OfflineBakeOnly(bakeSolver));
+        const bool hybrid = request.physics && !overrideEngine && physics_backend::HasHybridAssignments();
+        bool wantsHulls = request.physics && bakeSolver && physics_solver::WantsMeshHulls(bakeSolver);
+        if (hybrid && !wantsHulls) {
+            for (int i = 0; i < kModelSlotCount; ++i) {
+                const auto* raw = app.ModelSlot(i);
+                if (!raw) continue;
+                const auto solver = physics_backend::GetModelSolver(mdl::KeyPoolIdentity(mdl::Mdl(raw)->displayKeys));
+                if (solver && solver != physics_backend::kModelSolverBuiltin &&
+                    physics_solver::WantsMeshHulls(static_cast<MmsHandle>(solver))) {
+                    wantsHulls = true;
+                    break;
+                }
+            }
+        }
 #else
         constexpr bool wantsHulls = false;
 #endif
         WorldCopy world(*app.Physics(),request.settings,app,false);
 #if !MMD_ORIGINAL_PROFILE
-        if (request.useEngineOverride || (bakeSolver && physics_solver::OfflineBakeOnly(bakeSolver))) {
+        if (overrideEngine) {
             physics_backend::EngineOverride engineOverride;
             engineOverride.active = true;
             engineOverride.builtin = request.useEngineOverride ? request.engine : physics_backend::Selected();
@@ -469,73 +620,73 @@ static SceneResult ComputeBatch(MMDApp& app,const Request& request,bool wholeSce
 #endif
         std::array<unsigned char*,kModelSlotCount> slots{};
         std::vector<std::unique_ptr<ModelCopy>> models;
-        struct Target {unsigned char* live;ModelCopy* copy;std::vector<int> bones;std::unique_ptr<KeyBuilder> builder;};
-        std::vector<Target> targets;
+        std::vector<BakeTarget> targets;
         for(int i=0;i<kModelSlotCount;++i) if(auto* raw=app.ModelSlot(i)) {
             models.emplace_back(new ModelCopy(*mdl::Mdl(raw),request.preview || wantsHulls)); auto* copy=models.back().get();
             slots[i]=copy->raw();world.Connect(*copy,*mdl::Mdl(raw));
             if(wholeScene||raw==selected){auto& source=*mdl::Mdl(raw);
                 for(int index:request.boneIndices)if(index<0||unsigned(index)>=source.boneCount){result.error=Error::InvalidRequest;return result;}
-                auto bones=Targets(source,request);if(bones.empty())continue;
+                auto dynamic=DynamicBones(source,request);
+                auto bones=Targets(source,request,dynamic);if(bones.empty())continue;
                 if(frames>mdl::kBoneKeyCapacityLimit/bones.size()){result.error=Error::Capacity;return result;}
                 auto builder=std::make_unique<KeyBuilder>(source);
                 if(request.step>1)for(int bone:bones)builder->EraseRange(bone,unsigned(request.firstFrame),unsigned(request.lastFrame));
-                targets.push_back({raw,copy,std::move(bones),std::move(builder)});
+                targets.push_back({raw,copy,std::move(bones),std::move(dynamic),std::move(builder)});
             }
         }
         if(targets.empty()){result.error=Error::NoBones;return result;}
 #if !MMD_ORIGINAL_PROFILE
-        std::optional<mesh_hull_source::ModelSet> bakeHullModels;
+        const mdl::ModelRecord* records[kModelSlotCount]{};
+        std::optional<physics_backend::LiveModelScope> bakeModels;
         std::optional<mesh_hull_source::Scope> bakeHullScope;
-        if (wantsHulls && !models.empty()) {
-            const mdl::ModelRecord* records[kModelSlotCount]{};
-            std::size_t recordCount = 0;
-            for (const auto& m : models)
-                if (recordCount < kModelSlotCount) records[recordCount++] = m->model.get();
-            bakeHullModels.emplace(mesh_hull_source::Build(records, recordCount));
-            bakeHullScope.emplace(bakeHullModels->models);
+        if ((hybrid || wantsHulls) && !models.empty()) {
+            // Copies share animation pool identities, but own private Bullet bodies.
+            for (std::size_t i = 0; i < models.size(); ++i) records[i] = models[i]->model.get();
+            if (hybrid) bakeModels.emplace(records, models.size());
+            if (wantsHulls) bakeHullScope.emplace(records, models.size());
         }
 #endif
-        Evaluate(models,slots,0,true);
+        const auto order=BuildPoseOrder(models);
+        BakeGravity gravity(app);
+        Evaluate(models,order,slots,0,true);
         for(auto& m:models){ModelDynamicReseat(m->raw());ModelKinematicSync(m->raw());}
         for(auto& m:models)for(auto& r:m->rigids)if(auto* b=static_cast<btRigidBody*>(r.body)) {
             if(r.mode==0)b->getMotionState()->getWorldTransform(b->getWorldTransform());
             else b->getMotionState()->setWorldTransform(b->getWorldTransform());
             b->setInterpolationWorldTransform(b->getWorldTransform());b->setLinearVelocity(btVector3(0,0,0));b->setAngularVelocity(btVector3(0,0,0));
         }
-        world.world.updateAabbs();Readback(models,slots);
+        world.world.updateAabbs();Readback(models,order,slots);
         const int rate=SimulationRate(request.settings);
         const float dt=1.f/rate;
+        gravity.Apply(world.world,0,rate,0.f);
         std::uint64_t physicsStep=0;
-        const int finalFrame=request.lastFrame+(request.physics?1:0);
+        const int finalFrame=request.lastFrame+(request.physics && request.lastFrame<frame_limits::maximum);
         BakePreview preview(&app);
         for(std::int64_t frame=0;frame<=finalFrame;++frame) {
-            const std::uint64_t stepsThroughFrame=static_cast<std::uint64_t>(frame)*rate/30;
-            while(physicsStep<stepsThroughFrame) {
-                const double seconds=double(++physicsStep)/rate;
-                Evaluate(models,slots,seconds,false);
-                for(auto& m:models)ModelKinematicSync(m->raw());
-                SetGravity(app,world.world,seconds*30);
-                world.world.stepSimulation(dt,1,dt);++result.simulationSteps;
-                Readback(models,slots);
-            }
             const bool inside=frame>=request.firstFrame&&frame<=request.lastFrame;
             const bool sample=inside&&((frame-request.firstFrame)%request.step==0||frame==request.lastFrame);
             const bool guard=request.physics&&(frame==request.firstFrame-1 || frame==request.lastFrame+1);
-            if(sample||guard)for(auto& entry:targets){auto* target=entry.copy;auto& source=*mdl::Mdl(entry.live);auto& builder=*entry.builder;
-            for(int bone:entry.bones) {
-                const auto& b=target->bones[bone];
-                const bool physical=request.physics&&DynamicBone(source,bone);
-                if(guard&&!physical)continue;
-                const bool simulated=inside&&physical&&!b.physicsDisabled;
-                float p[3],q[4];
-                std::memcpy(p,simulated?b.ikBackup:b.trans,sizeof p);std::memcpy(q,simulated?b.ikBackup+3:b.rotQuat,sizeof q);
-                RepairBonePose(p,q,b.trans,b.rotQuat);
-                if(!Finite(p,3)||!Finite(q,4))throw SceneError{};
-                if(!builder.Put(bone,frame,p,q,inside&&physical?1:b.physicsDisabled,guard,
-                    simulated ? bone_scale::Pose(target->raw(),bone) : bone_scale::Sample(entry.live,bone,frame))){result.error=Error::Capacity;return result;}
+            const std::uint64_t ticks=static_cast<std::uint64_t>(frame)*rate;
+            const float fraction=float(ticks%30)/30.f;
+            const bool interpolate=sample && request.physics && fraction!=0.f;
+            const std::uint64_t stepsThroughFrame=ticks/30+interpolate;
+            const auto frameStart=physicsStep;
+            while(physicsStep<stepsThroughFrame) {
+                if (interpolate && physicsStep+1==stepsThroughFrame)
+                    for (auto& entry : targets) entry.CaptureLower();
+                if (progress && physicsStep!=frameStart && (physicsStep-frameStart)%64==0 &&
+                    !progress(int(frame),finalFrame)) {
+                    result.error=Error::Cancelled;return result;
+                }
+                const double seconds=double(++physicsStep)/rate;
+                Evaluate(models,order,slots,seconds,false);
+                for(auto& m:models)ModelKinematicSync(m->raw());
+                gravity.Apply(world.world,physicsStep,rate,dt);
+                world.world.stepSimulation(dt,1,dt);++result.simulationSteps;
+                Readback(models,order,slots);
             }
-            }
+            if(sample||guard)for(auto& entry:targets)
+                if(!entry.Write(unsigned(frame),fraction,guard)){result.error=Error::Capacity;return result;}
             if(request.preview&&sample&&preview.Due(frame==request.lastFrame)){
                 // Render the completed private pose. Restore all simulation
                 // bones and live slot identities even if a renderer fails.
@@ -1040,7 +1191,8 @@ Result ComputeLayered(MMDApp& app,const Request& request,const native_mesh::Laye
         auto& source=*mdl::Mdl(selected);
         for(int index:request.boneIndices)
             if(index<0||unsigned(index)>=source.boneCount){result.error=Error::InvalidRequest;return result;}
-        const auto targetBones=Targets(source,request);
+        const auto dynamic=DynamicBones(source,request);
+        const auto targetBones=Targets(source,request,dynamic);
         if(targetBones.empty()){result.error=Error::NoBones;return result;}
         const std::uint64_t samples=1u+unsigned(request.lastFrame-request.firstFrame)/unsigned(request.step)+
             ((request.lastFrame-request.firstFrame)%request.step?1u:0u);
@@ -1121,7 +1273,7 @@ Result ComputeLayered(MMDApp& app,const Request& request,const native_mesh::Laye
                                                pose.frame==request.lastFrame+1);
             if(!sample&&!guard)continue;
             for(int bone:targetBones){
-                const bool physical=request.physics&&DynamicBone(source,bone);
+                const bool physical=dynamic[bone];
                 if(guard&&!physical)continue;
                 if(!pose.boneValid[bone]){
                     result.error=Error::LayerRefused;result.layerError=LayerError::InvalidData;
@@ -1187,6 +1339,11 @@ bool VisitImpl(MMDApp& app, int firstFrame, int lastFrame, int fps,
     if (!app.Physics() || !app.Physics()->world) { error="The physics scene is unavailable"; return false; }
     try {
         const auto& timing=app.PlaybackTiming();
+        if (!playback_timing::Valid(timing)) {
+            error="Invalid playback or physics rate"; return false;
+        }
+        const int playbackFps=timing.playbackFps;
+        const int physicsHz=playback_timing::PhysicsRate(timing);
         const double rate=playback_timing::SimulationRate(timing);
         WorldCopy world(*app.Physics(),timing.physics,app,true);
 #if !MMD_ORIGINAL_PROFILE
@@ -1199,7 +1356,7 @@ bool VisitImpl(MMDApp& app, int firstFrame, int lastFrame, int fps,
         ModelSlots modelSlots;
         if (modelVisitor) modelSlots.resize(kModelSlotCount);
         for(int i=0;i<kModelSlotCount;++i) if(auto* raw=app.ModelSlot(i)) {
-            models.emplace_back(new ModelCopy(*mdl::Mdl(raw), true, bool(modelVisitor)));
+            models.emplace_back(new ModelCopy(*mdl::Mdl(raw), true));
             auto& copy=*models.back(); slots[i]=copy.raw();liveSlots[i]=raw;
             if (modelVisitor) modelSlots[i] = copy.raw();
             world.Connect(copy,*mdl::Mdl(raw));live.push_back(raw);
@@ -1216,6 +1373,9 @@ bool VisitImpl(MMDApp& app, int firstFrame, int lastFrame, int fps,
             }
             ~AppRestore(){for(auto& a:accessories)*a.first=a.second;viewport.PreserveGeometryInto(*saved);app.state=*saved;app.PlaybackPhysicsClock()=std::move(clock);app.PlaybackCursorSeconds()=cursor;app.PlaybackStartSeconds()=start;app.PlaybackEndSeconds()=end;viewport.RestoreEditorUi();}
         } restore(app);
+#if !MMD_ORIGINAL_PROFILE
+        const model_duplicate::PlaybackLinks sampledLinks(app,slots.data());
+#endif
         // Playback mutates private records only. The renderer still sees live
         // object addresses, so installed caches and effect bindings keep working.
         struct PlaybackWorld {
@@ -1251,27 +1411,38 @@ bool VisitImpl(MMDApp& app, int firstFrame, int lastFrame, int fps,
             samples.Initialize(app,0,rate);
         }
         double previousSample = 0;
-        const auto render=[&](double target,bool output) {
-            if (modelVisitor) target = std::round(target * rate) / rate;
+        const auto render=[&](playback_timing::OutputTime time,bool output) {
+            // An output callback may pump UI messages. Never mix clocks in an existing world.
+            if (timing.playbackFps!=playbackFps || !playback_timing::Valid(timing) ||
+                playback_timing::PhysicsRate(timing)!=physicsHz)
+                throw std::runtime_error("Playback rate changed during sampling");
+            const auto position=time.Physics(playbackFps,physicsHz,bool(modelVisitor));
+            const double target=modelVisitor ? double(position.step)/rate : time.Seconds();
             {
                 PlaybackWorld isolated(app,world.scene,slots,liveSlots);
-                samples.RestoreSimulation();
-                const double tolerance=4*std::numeric_limits<double>::epsilon()*(std::max)(1.0,std::abs(target));
-                while(clock.Completed(rate)<target-tolerance) {
-                    app.PlaybackCursorSeconds()=clock.Next(rate);
-                    ++clock.step;
-                    AdvancePlaybackPhysicsTracks(&app);
-                    StepPlaybackPhysics(&app,0,1.f/rate);
-                    samples.Complete(app,clock.Completed(rate));
+                const bool endpoint=position.onStep || modelVisitor;
+                if (!playback_timing::SampleFixedOutput(app, samples, rate, position, target, bool(modelVisitor)))
+                    throw std::runtime_error("Cannot sample the playback pose: topology changed or pose unavailable");
+                // Apply restores an endpoint and blends simulated bones and cloth.
+                // Evaluate the other tracks at display time without advancing the world.
+                if (!endpoint || app.NativePhysicsMode() == 0) {
+                    app.PlaybackCursorSeconds()=target;
+                    app.state.messageSeen=1;
+                    playback_timing::VisualBridgeWindow bridge{};
+#if !MMD_ORIGINAL_PROFILE
+                    bridge=clock.VisualBridgeSamples(rate,app.PhysicsResetPending()!=0);
+#endif
+                    for (auto& model:models) SampleModelPlaybackVisual(model->raw(),target,bridge);
+                    model_duplicate::SyncLinkedModels(&app,playback_timing::TimelineFrame(target));
+                    PhysicsFrame(&app,0);
                 }
-                if(!samples.Apply(app,target))throw std::runtime_error("Cannot sample the playback pose at the requested time");
             }
             if (modelVisitor) return modelVisitor(modelSlots);
-            app.PlaybackCursorSeconds()=target;app.CurrentFrame()=int(std::floor(target*30+1e-6));
+            app.PlaybackCursorSeconds()=target;app.CurrentFrame()=time.FloorFrame();
             app.DeltaTime()=static_cast<float>(target-previousSample);
             previousSample=target;
             app.PlaybackActive()=1;app.state.optflag[0]=1;app.state.messageSeen=1;
-            InitExportPlaybackTracks(&app,target*30);
+            InitExportPlaybackTracks(&app,time.AuthoredFrame());
             SampleGlobalPlaybackTracks(&app);
             // Preserve object addresses for MME while borrowing private pose,
             // morph and mesh storage only for this synchronous render.
@@ -1291,12 +1462,13 @@ bool VisitImpl(MMDApp& app, int firstFrame, int lastFrame, int fps,
             for(size_t i=0;i<models.size();++i)swaps.emplace_back(new Swap(live[i],*models[i]));
             return renderVisitor(target,output);
         };
-        const double begin=firstFrame/30.0,end=lastFrame/30.0;
+        using playback_timing::OutputTime;
+        const auto begin=OutputTime::AtFrame(firstFrame,fps),end=OutputTime::AtFrame(lastFrame,fps);
         // Effects with a previous-frame dependency receive the same preroll.
-        if (renderVisitor) for(std::uint64_t n=0;double(n)/fps+1e-9<begin;++n)
-            if(!render(double(n)/fps,false))return false;
-        for(std::uint64_t n=0;begin+double(n)/fps<=end+1e-9;++n)
-            if(!render(begin+double(n)/fps,true))return false;
+        if (renderVisitor) for(auto time=OutputTime::AtFrame(0,fps);time.ticks<begin.ticks;time.Advance())
+            if(!render(time,false))return false;
+        for(auto time=begin;time.ticks<=end.ticks;time.Advance())
+            if(!render(time,true))return false;
         return true;
     } catch (const std::bad_alloc&) {
         if (modelVisitor) throw;

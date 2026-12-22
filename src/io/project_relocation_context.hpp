@@ -32,16 +32,17 @@ public:
         if (const auto p = owner_.lock()) return p->roots.Infer(absolute);
         return {Status::NoMatch, {}};
     }
-    project_model::Reference Locate(const char* path, const std::filesystem::path& directory) const {
+    project_model::Reference Locate(const char* path, const std::filesystem::path& directory,
+            project_model::Source source = project_model::Source::Physical) const {
 #if !MMD_ORIGINAL_PROFILE
         if (text_encoding::HasUtf8Bom(path)) {
-            if (const auto p = owner_.lock()) return project_model::Locate(path, p->projectDirectory, p->roots);
+            if (const auto p = owner_.lock()) return project_model::Locate(path, p->projectDirectory, p->roots, source);
             // An expired ticket cannot borrow a different load's directory.
             return project_model::Locate(path, {}, RootMappings{});
         }
 #endif
-        if (const auto p = owner_.lock()) return project_model::Locate(path, directory, p->roots);
-        return project_model::Locate(path, directory, RootMappings{});
+        if (const auto p = owner_.lock()) return project_model::Locate(path, directory, p->roots, source);
+        return project_model::Locate(path, directory, RootMappings{}, source);
     }
     bool Confirm(const project_model::Reference& ref, std::wstring_view loaded) const {
         const auto p = owner_.lock();

@@ -2,6 +2,9 @@
 #define NOMINMAX
 #include <Windows.h>
 #include "mikumikustudio/text_encoding.hpp"
+#if MMD_ENABLE_DX12
+#include "material_name_snapshot.hpp"
+#endif
 #include "../plugins/scene_resource_budget.hpp"
 #include "mikumikustudio/model.hpp"
 #include <cstdlib>
@@ -15,7 +18,13 @@
 
 namespace mikumikustudio::text_encoding {
 namespace {
+#if MMD_ENABLE_DX12
+std::unordered_map<const mdl::ModelRecord*,MaterialNameSnapshot> materialNames;
+const MaterialNames& Entries(const MaterialNameSnapshot& table) { return *table; }
+#else
 std::unordered_map<const mdl::ModelRecord*,MaterialNames> materialNames;
+const MaterialNames& Entries(const MaterialNames& table) { return table; }
+#endif
 struct DisplayGroupText {
     const mdl::ModelRecord* owner;
     std::array<std::wstring, 2> names;
@@ -63,13 +72,28 @@ std::wstring LegacyNamePair(const char* preferred, const char* alternate,
     return {};
 }
 }
+#if MMD_ENABLE_DX12
+void SetMaterialNames(const mdl::ModelRecord& model, MaterialNames names) {
+    materialNames.insert_or_assign(&model, std::make_shared<const MaterialNames>(std::move(names)));
+}
+MaterialNameSnapshot CaptureMaterialNames(const mdl::ModelRecord& model) noexcept {
+    const auto found = materialNames.find(&model);
+    return found == materialNames.end() ? nullptr : found->second;
+}
+#else
 void SetMaterialNames(const mdl::ModelRecord& model,MaterialNames names){materialNames[&model]=std::move(names);}
+#endif
 #if !MMD_ORIGINAL_PROFILE
 void MeasureResources(const mdl::ModelRecord& model, plugins::resource_budget::Collector& out) {
     const auto found = materialNames.find(&model);
     if (found != materialNames.end()) {
-        out.Add(&*found, 1, sizeof(*found) + 4 * sizeof(void*)); out.Vector(found->second);
-        for (const auto& names : found->second) for (const auto& name : names) out.String(name);
+        out.Add(&*found, 1, sizeof(*found) + 4 * sizeof(void*));
+        const auto& table = Entries(found->second);
+#if MMD_ENABLE_DX12
+        out.Add(&table, 1, sizeof(table) + 4 * sizeof(void*));
+#endif
+        out.Vector(table);
+        for (const auto& names : table) for (const auto& name : names) out.String(name);
     }
     for (const auto& entry : displayGroupNames) if (entry.second.owner == &model) {
         out.Add(&entry, 1, sizeof(entry) + 4 * sizeof(void*));
@@ -81,8 +105,8 @@ void MeasureResources(const mdl::ModelRecord& model, plugins::resource_budget::C
 void ForgetMaterialNames(const mdl::ModelRecord& model){materialNames.erase(&model);}
 std::wstring MaterialName(const mdl::ModelRecord& model,std::size_t index,bool english){
     const auto found=materialNames.find(&model);
-    if(found==materialNames.end()||index>=found->second.size())return {};
-    const auto& names=found->second[index];return names[english?1:0].empty()?names[english?0:1]:names[english?1:0];
+    if(found==materialNames.end()||index>=Entries(found->second).size())return {};
+    const auto& names=Entries(found->second)[index];return names[english?1:0].empty()?names[english?0:1]:names[english?1:0];
 }
 bool HasUtf8Bom(const char* text) {
     return text && std::strncmp(text, "\xEF\xBB\xBF", 3) == 0;

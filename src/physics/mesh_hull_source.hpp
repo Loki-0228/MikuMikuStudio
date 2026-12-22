@@ -30,7 +30,6 @@ struct RigidBinding {
 
 // Vertex and rigid data borrowed from one model record.
 struct Model {
-    std::int32_t modelSlot = -1;
     mesh_hull::VertexFormat format = mesh_hull::VertexFormat::Pmx;
     const void* vertices = nullptr;
     std::uint32_t vertexCount = 0;
@@ -38,6 +37,7 @@ struct Model {
     const RigidBinding* rigids = nullptr;
     std::uint32_t rigidCount = 0;
     std::shared_ptr<const PrecomputedModel> precomputed;
+    std::uint64_t modelIdentity = 0;
 };
 
 // Owns the per-model binding arrays that Model entries point into.

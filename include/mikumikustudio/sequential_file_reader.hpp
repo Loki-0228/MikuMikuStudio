@@ -9,6 +9,13 @@
 #include <io.h>
 
 namespace mikumikustudio::fileio {
+// Optional physical I/O for a single seekable descriptor. The caller retains
+// the context through Close. An omitted operation uses the CRT directly.
+struct DescriptorCallbacks {
+    void* context = nullptr;
+    int (*read)(void*, int, void*, unsigned) noexcept = nullptr;
+    int (*close)(void*, int) noexcept = nullptr;
+};
 struct ReadStatistics {
     std::uint64_t requests=0, systemReads=0, bytes=0;
 };
@@ -23,8 +30,9 @@ class SequentialFileReader {
 public:
     using ReadObserver = bool (*)(void*, const unsigned char*, unsigned) noexcept;
 
-    explicit SequentialFileReader(int descriptor)
-        : descriptor_(descriptor), buffered_(bufferedReads), position_(_telli64(descriptor)) {}
+    explicit SequentialFileReader(int descriptor, const DescriptorCallbacks* callbacks = nullptr)
+        : descriptor_(descriptor), buffered_(bufferedReads), position_(_telli64(descriptor)),
+          callbacks_(callbacks ? *callbacks : DescriptorCallbacks{}) {}
     ~SequentialFileReader(){Close();}
     SequentialFileReader(const SequentialFileReader&)=delete;
     SequentialFileReader& operator=(const SequentialFileReader&)=delete;
@@ -53,8 +61,7 @@ public:
         if(!count)return 0;
         if(!destination||count>INT_MAX){observationFailed_=true;errno=EINVAL;return -1;}
         if(!buffered_) {
-            ++statistics_.systemReads;
-            const int result=_read(descriptor_,destination,count);
+            const int result = ReadPhysical(destination, count);
             if(result>0){position_+=result;statistics_.bytes+=result;}
             if (result != static_cast<int>(count)) observationFailed_ = true;
             else Observe(static_cast<const unsigned char*>(destination), count);
@@ -64,8 +71,7 @@ public:
         while(copied<count) {
             if(cursor_==available_) {
                 ObserveBuffer();
-                ++statistics_.systemReads;
-                const int result=_read(descriptor_,buffer_.data(),static_cast<unsigned>(buffer_.size()));
+                const int result = ReadPhysical(buffer_.data(), static_cast<unsigned>(buffer_.size()));
                 cursor_=available_=0;
                 observedCursor_ = 0;
                 if(result<=0){
@@ -98,9 +104,17 @@ public:
         readStatistics.requests+=statistics_.requests;
         readStatistics.systemReads+=statistics_.systemReads;
         readStatistics.bytes+=statistics_.bytes;
-        return _close(descriptor);
+        return callbacks_.close ? callbacks_.close(callbacks_.context, descriptor) : _close(descriptor);
     }
 private:
+    int ReadPhysical(void* destination, unsigned count) {
+        ++statistics_.systemReads;
+        if (!callbacks_.read) return _read(descriptor_, destination, count);
+        const int result = callbacks_.read(callbacks_.context, descriptor_, destination, count);
+        // Never publish a refill length outside the actual destination.
+        if (result > static_cast<int>(count)) { errno = EIO; return -1; }
+        return result;
+    }
     void Observe(const unsigned char* bytes, unsigned count) noexcept {
         if (observer_ && !observationFailed_ && count)
             observationFailed_ = !observer_(observationContext_, bytes, count);
@@ -113,6 +127,7 @@ private:
     int descriptor_;
     bool buffered_;
     std::int64_t position_;
+    DescriptorCallbacks callbacks_;
     unsigned cursor_=0,available_=0;
     std::array<unsigned char,64*1024> buffer_;
     ReadStatistics statistics_{};

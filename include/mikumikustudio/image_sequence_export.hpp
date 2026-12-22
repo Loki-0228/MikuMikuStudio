@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -59,6 +60,11 @@ bool Validate(MMDApp*, const Options&, std::wstring& error);
 bool Prepare(MMDApp*, const Options&, std::wstring& error);
 bool Active(MMDApp*);
 bool WriteFrame(MMDApp*, IDirect3DSurface9*, std::wstring& error);
+// Call on the recording thread after Prepare. A false result selects WriteFrame.
+bool SupportsAsyncWrite(MMDApp*);
+// Copies top-down BGRA (premultiplied for PNG) before returning. Finish(true)
+// waits for all accepted frames to be published and reports late write errors.
+bool QueueFrame(MMDApp*, const void* topDownBgra, std::size_t pitch, std::size_t bytes, std::wstring& error);
 bool Finish(MMDApp*, bool reachedRequestedEnd, std::wstring& error);
 void Abort(MMDApp*);
 void RefreshMenu(MMDApp*);

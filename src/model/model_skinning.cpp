@@ -1,6 +1,8 @@
 #include "mikumikustudio/perf_timing.hpp"
 #include "mikumikustudio/geometry_workers.hpp"
 #include "mikumikustudio/gpu_model.hpp"
+#include <xmmintrin.h>
+#include "mikumikustudio/bind_vertices.hpp"
 #include "mikumikustudio/skinning_backend.hpp"
 #include "mikumikustudio/model_vertex_cache.hpp"
 // ===========================================================================
@@ -40,6 +42,7 @@
 #include "mikumikustudio/d3dx_dyn.hpp"
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/model.hpp"
+#include "mikumikustudio/display_preview.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
 #include "mikumikustudio/scene_sampling.hpp"
 #include "mikumikustudio/bone_scale.hpp"
@@ -356,7 +359,7 @@ bool VertexPreparationCancelled(const std::atomic<bool>* stopping, unsigned entr
 void AccumPmxVertexMorph(mdl::PmxVertex* vertices,
                          std::uint32_t firstVertex, std::uint32_t lastVertex,
                          const mdl::MorphRecord& morph, float value,
-                         float groupWeight, const std::atomic<bool>* stopping) {
+                         float groupWeight, const std::atomic<bool>* stopping, MorphVertexChanges* changes) {
     if (morph.type == 1) {
         const int count = morph.offsetCount;
         for (int k = 0; k < count; ++k) {
@@ -370,6 +373,7 @@ void AccumPmxVertexMorph(mdl::PmxVertex* vertices,
             // Defect MB-05.
             if (entry.vertexIndex < firstVertex || entry.vertexIndex >= lastVertex)
                 continue;
+            if (changes) changes->Mark(entry.vertexIndex);
             mdl::PmxVertex& vertex = vertices[entry.vertexIndex];
             vertex.position[0] += entry.offset[0] * value * groupWeight;
             vertex.position[1] += entry.offset[1] * value * groupWeight;
@@ -394,6 +398,7 @@ void AccumPmxVertexMorph(mdl::PmxVertex* vertices,
             static_cast<std::uint32_t>(entry.vertexIndex) < firstVertex ||
             static_cast<std::uint32_t>(entry.vertexIndex) >= lastVertex)
             continue;
+        if (changes) changes->Mark(static_cast<unsigned>(entry.vertexIndex));
         mdl::PmxVertex& vertex = vertices[entry.vertexIndex];
         if (family == 0) {
             vertex.uv[0] += entry.offset[0] * value * groupWeight;
@@ -418,6 +423,7 @@ struct VertexMorphSource {
     mdl::PmxUvMorphCounts uvCounts{};
     const mdl::MorphRecord* morphs = nullptr;
     int morphCount = 0;
+    MorphVertexChanges* changes = nullptr;
 };
 
 VertexMorphSource LiveVertexMorphs(const mdl::ModelRecord& model, bool pmx) {
@@ -448,6 +454,7 @@ void ApplyPmxVertexMorphRange(mdl::PmxVertex* vertices, const VertexMorphSource&
             // Defect MB-05.
             if (base[i].vertexIndex < firstVertex || base[i].vertexIndex >= lastVertex)
                 continue;
+            if (source.changes) source.changes->Mark(base[i].vertexIndex);
             mdl::PmxVertex& vertex = vertices[base[i].vertexIndex];
             vertex.position[0] = base[i].offset[0];
             vertex.position[1] = base[i].offset[1];
@@ -472,6 +479,7 @@ void ApplyPmxVertexMorphRange(mdl::PmxVertex* vertices, const VertexMorphSource&
                 static_cast<std::uint32_t>(entries[i].vertexIndex) >=
                     lastVertex)
                 continue;
+            if (source.changes) source.changes->Mark(static_cast<unsigned>(entries[i].vertexIndex));
             mdl::PmxVertex& vertex = vertices[entries[i].vertexIndex];
             if (family == 0) {
                 vertex.uv[0] = entries[i].offset[0];
@@ -493,7 +501,7 @@ void ApplyPmxVertexMorphRange(mdl::PmxVertex* vertices, const VertexMorphSource&
         if (weight == 0.0f)
             continue;
         if (morph.type != 0) {
-            AccumPmxVertexMorph(vertices, firstVertex, lastVertex, morph, weight, 1.0f, stopping);
+            AccumPmxVertexMorph(vertices, firstVertex, lastVertex, morph, weight, 1.0f, stopping, source.changes);
             continue;
         }
         const int groupCount = morph.groupCount;
@@ -510,21 +518,28 @@ void ApplyPmxVertexMorphRange(mdl::PmxVertex* vertices, const VertexMorphSource&
             if (ref.morphIndex < 0 || ref.morphIndex >= morphCount)
                 continue;
             AccumPmxVertexMorph(vertices, firstVertex, lastVertex, morphs[ref.morphIndex],
-                                weight, ref.weight, stopping);
+                                weight, ref.weight, stopping, source.changes);
         }
     }
 }
 
-void ApplyPmxVertexMorphs(unsigned char* model) {
+void ApplyPmxVertexMorphs(unsigned char* model, MorphVertexChanges* changes = nullptr) {
     MMD_PERF_SCOPE(Morph);
     const auto& record = *mdl::Mdl(model);
-    if (!record.pmxVertices || !mdl::Morphs(model)) return;
-    const auto source = LiveVertexMorphs(record, true);
     const std::uint32_t vertexCount = record.vertexCount;
     std::uint64_t restoreCount = mdl::BaseVertexMorphCount(model);
     for (const auto count : mdl::UvMorphCounts(model).byFamily)
         if (count > 0) restoreCount += count;
-    if (restoreCount == 0) return;
+    if (restoreCount == 0) {
+        if (changes) changes->ResetEmpty(vertexCount);
+        return;
+    }
+    auto source = LiveVertexMorphs(record, true);
+    if (changes) {
+        changes->Reset(vertexCount, restoreCount);
+        if (changes->Sparse()) source.changes=changes;
+    }
+    if (!record.pmxVertices || !source.morphs) return;
     // Each vertex belongs to one worker. Duplicate entries and overlapping
     // group morphs retain their original accumulation order within that worker.
     // Tables are read-only; all writes stay inside the assigned vertex range.
@@ -532,8 +547,14 @@ void ApplyPmxVertexMorphs(unsigned char* model) {
     {
 #ifdef _OPENMP
         const unsigned workers = omp_get_num_threads(), worker = omp_get_thread_num();
-        ApplyPmxVertexMorphRange(record.pmxVertices, source, std::uint64_t(vertexCount) * worker / workers,
-                                std::uint64_t(vertexCount) * (worker + 1) / workers);
+        // Assign complete mask words to workers. Two adjacent ranges must
+        // never perform a read-modify-write on the same mask word.
+        const auto boundary = [&](unsigned part) -> std::uint32_t {
+            if (part==workers) return vertexCount;
+            const auto index=static_cast<std::uint32_t>(std::uint64_t(vertexCount)*part/workers);
+            return source.changes ? index & ~31u : index;
+        };
+        ApplyPmxVertexMorphRange(record.pmxVertices, source, boundary(worker), boundary(worker+1));
 #else
         ApplyPmxVertexMorphRange(record.pmxVertices, source, 0, vertexCount);
 #endif
@@ -559,6 +580,7 @@ void ApplyPmdVertexMorphs(mdl::PmdVertex* vertices, std::uint32_t vertexCount,
         // Defect MB-05.
         if (entry.vertexIndex >= vertexCount)
             continue;
+        if (source.changes) source.changes->Mark(entry.vertexIndex);
         mdl::PmdVertex& vertex = vertices[entry.vertexIndex];
         vertex.position[0] = entry.offset[0];
         vertex.position[1] = entry.offset[1];
@@ -588,6 +610,7 @@ void ApplyPmdVertexMorphs(mdl::PmdVertex* vertices, std::uint32_t vertexCount,
             // Defect MB-05.
             if (entry.vertexIndex >= vertexCount)
                 continue;
+            if (source.changes) source.changes->Mark(entry.vertexIndex);
             mdl::PmdVertex& vertex = vertices[entry.vertexIndex];
             vertex.position[0] += entry.offset[0] * weight;
             vertex.position[1] += entry.offset[1] * weight;
@@ -596,45 +619,63 @@ void ApplyPmdVertexMorphs(mdl::PmdVertex* vertices, std::uint32_t vertexCount,
     }
 }
 
-void ApplyPmdVertexMorphs(unsigned char* model) {
+void ApplyPmdVertexMorphs(unsigned char* model, MorphVertexChanges* changes = nullptr) {
     MMD_PERF_SCOPE(Morph);
     const auto& record = *mdl::Mdl(model);
-    ApplyPmdVertexMorphs(record.rawVertices, record.vertexCount, LiveVertexMorphs(record, false));
+    auto source = LiveVertexMorphs(record, false);
+    if (changes) {
+        changes->Reset(record.vertexCount, source.baseCount);
+        if (changes->Sparse()) source.changes=changes;
+    }
+    ApplyPmdVertexMorphs(record.rawVertices, record.vertexCount, source);
 }
 
-float PmdEdgeDistance(MMDApp* app, unsigned char* model,
-                      const float frameWorld[16]) {
+constexpr double kOutlineDistanceUnit = 0.00004500000068219379;
+double OutlineFovMultiplier(float fovDegrees) noexcept {
+    return static_cast<double>(fovDegrees) * 0.6000000238418579 + 1.0;
+}
+
+GpuOutlineView OutlineView(MMDApp& app, bool orthographic) noexcept {
+    return {app.ViewOffsetX(), app.ViewOffsetY(), app.CameraDistance(), app.CameraFov(), orthographic};
+}
+
+} // namespace
+
+GpuOutlineAnchor GpuOutlineAnchor::Capture(const unsigned char* model) noexcept {
+    GpuOutlineAnchor anchor;
+    if (!model) return anchor;
     const mdl::ModelRecord& record = *mdl::Mdl(model);
-    auto* bones = mdl::Bones(model);
-    const int boneCount = record.boneCount;
-    float modelPoint[3]{};
-    if (bones != nullptr && boneCount > 0) {
-        mikumikustudio::mdl::BoneRecord* bone = &bones[(boneCount > 1 ? 1 : 0)];
-        const float bind[3] = {bone->position[0], bone->position[1],
-                               bone->position[2]};
-        TransformPosition(modelPoint, bind,
-                          bone->matInit);
+    anchor.edgeScale = record.edgeScale;
+    const auto* bones = display_preview::Bones(record);
+    if (bones && record.boneCount) {
+        const auto& bone = bones[record.boneCount > 1 ? 1 : 0];
+        TransformPosition(anchor.point, bone.position, bone.matInit);
+    }
+    return anchor;
+}
+
+float GpuOutlineAnchor::Distance(const float frameWorld[16], const GpuOutlineView& view) const noexcept {
+    const double fov = OutlineFovMultiplier(view.fovDegrees);
+    if (view.orthographic) {
+        const double factor = kOutlineDistanceUnit * fov * static_cast<double>(edgeScale);
+        return static_cast<float>(std::fabs(static_cast<double>(view.distance)) * factor);
     }
     float worldPoint[3];
-    TransformPosition(worldPoint, modelPoint, frameWorld);
+    TransformPosition(worldPoint, point, frameWorld);
     // frameWorld already translates by the orbit target and rotates the scene.
     // Use the eye from SetupFrameWorldTransform's fixed look-at view, in that
     // same space. CameraPosition() is the target before this transformation;
     // subtracting it again makes close-up outlines much too thick.
     // MMD 9.26: 0x14002A213..0x14002A247 passes view X/Y and camera distance
     // to the common PMD/PMX edge worker at 0x1400C1390.
-    const float camera[3] = {
-        app->ViewOffsetX(), app->ViewOffsetY(), app->CameraDistance()};
-    const double dx = static_cast<double>(worldPoint[0] - camera[0]);
-    const double dy = static_cast<double>(worldPoint[1] - camera[1]);
-    const double dz = static_cast<double>(worldPoint[2] - camera[2]);
+    const double dx = static_cast<double>(worldPoint[0] - view.offsetX);
+    const double dy = static_cast<double>(worldPoint[1] - view.offsetY);
+    const double dz = static_cast<double>(worldPoint[2] - view.distance);
     const double distance = std::sqrt(dx * dx + dy * dy + dz * dz);
-    return static_cast<float>(distance * 0.00004500000068219379 *
-        (static_cast<double>(app->CameraFov()) *
-             0.6000000238418579 +
-         1.0) *
-        static_cast<double>(record.edgeScale));
+    return static_cast<float>(distance * kOutlineDistanceUnit * fov * static_cast<double>(edgeScale));
 }
+
+namespace {
 
 float OutlineDistanceForVertex(const model_vertex_cache::OutlineCamera& camera,
                                const float position[3]) noexcept {
@@ -656,20 +697,15 @@ float OutlineDistanceForVertex(const model_vertex_cache::OutlineCamera& camera,
 model_vertex_cache::OutlineCamera ResolveOutlineCamera(MMDApp* app, unsigned char* model,
                                                        const float frameWorld[16]) {
     model_vertex_cache::OutlineCamera camera{};
-    const mdl::ModelRecord& record = *mdl::Mdl(model);
-    const double fovFactor = 0.00004500000068219379 *
-        (static_cast<double>(app->CameraFov()) * 0.6000000238418579 + 1.0) *
-        static_cast<double>(record.edgeScale);
-    camera.fovFactor = static_cast<float>(fovFactor);
-    camera.fallbackDistance = PmdEdgeDistance(app, model, frameWorld);
+    const auto anchor = GpuOutlineAnchor::Capture(model);
+    const auto view = OutlineView(*app, !build_profile::original && app->CameraPerspective() != 0);
+    camera.fovFactor = static_cast<float>(kOutlineDistanceUnit * OutlineFovMultiplier(view.fovDegrees) *
+                                         static_cast<double>(anchor.edgeScale));
+    camera.fallbackDistance = anchor.Distance(frameWorld, view);
 #if MMD_ORIGINAL_PROFILE
     return camera;
 #else
-    if (app->CameraPerspective() != 0) {
-        camera.fallbackDistance = static_cast<float>(
-            std::fabs(static_cast<double>(app->CameraDistance())) * fovFactor);
-        return camera;
-    }
+    if (view.orthographic) return camera;
     const bool recording = app->RecordingWindow() != nullptr &&
         (app->FrameStepPlayback() != 0 || app->state.recordPlaybackStartPending != 0);
     const bool cameraView = recording || app->CameraMode() != 0 || app->state.followCameraEnabled != 0;
@@ -705,15 +741,16 @@ model_vertex_cache::OutlineCamera ResolveOutlineCamera(MMDApp* app, unsigned cha
 #endif
 }
 
-void SkinPmd(unsigned char* model, const model_vertex_cache::OutlineCamera& outlineCamera,
+void SkinPmd(unsigned char* model, const mdl::BoneRecord* bones,
+             const model_vertex_cache::OutlineCamera& outlineCamera,
              const std::vector<affine::BoneAux>& auxTable,
              mdl::EdgeVertex* edgeVertices,
-             mdl::SkinnedVertexBase* mainVertices) {
+             mdl::SkinnedVertexBase* mainVertices,
+             const mdl::PmdVertex* posed = nullptr) {
     MMD_PERF_SCOPE(Skin);
     const mdl::ModelRecord& record = *mdl::Mdl(model);
     const std::uint32_t vertexCount = record.vertexCount;
-    auto* vertices = record.rawVertices;
-    auto* bones = mdl::Bones(model);
+    const auto* vertices = posed ? posed : record.rawVertices;
     const int boneCount = record.boneCount;
     const affine::BoneAux* aux = auxTable.data();
     if (vertices == nullptr || bones == nullptr)
@@ -756,15 +793,16 @@ void SkinPmd(unsigned char* model, const model_vertex_cache::OutlineCamera& outl
 // expansion normal * frame scale * vertex scale * material size and the
 // fixed 0.005 shrink.
 template <std::size_t AdditionalUvCount>
-void SkinPmx(unsigned char* model, const model_vertex_cache::OutlineCamera& outlineCamera, bool opaqueEdge,
+void SkinPmx(unsigned char* model, const mdl::BoneRecord* bones,
+             const model_vertex_cache::OutlineCamera& outlineCamera, bool opaqueEdge,
              const std::vector<affine::BoneAux>& auxTable,
              mdl::EdgeVertex* edgeVertices,
-             mdl::SkinnedVertex<AdditionalUvCount>* mainVertices) {
+             mdl::SkinnedVertex<AdditionalUvCount>* mainVertices,
+             const mdl::PmxVertex* posed = nullptr) {
     MMD_PERF_SCOPE(Skin);
     const mdl::ModelRecord& record = *mdl::Mdl(model);
     const std::uint32_t vertexCount = record.vertexCount;
-    const mdl::PmxVertex* vertices = record.pmxVertices;
-    const mdl::BoneRecord* bones = mdl::Bones(model);
+    const mdl::PmxVertex* vertices = posed ? posed : record.pmxVertices;
     const mdl::ModelMaterialRecord* materials = mdl::Materials(model);
     const int boneCount = static_cast<int>(record.boneCount);
     const affine::BoneAux* aux = auxTable.data();
@@ -882,29 +920,29 @@ bool UpdatePmxModelVertexBuffers(MMDApp* app, unsigned char* model,
     // One precomputation per bone per frame (polar factors, inverse
     // transpose, rigid test); the per-vertex workers only read it.
     std::vector<affine::BoneAux> auxTable;
-    BuildPmxBoneAux(mdl::Bones(model), static_cast<int>(state.boneCount),
-                    d3dxApi, auxTable);
+    const auto* bones = display_preview::Bones(state);
+    BuildPmxBoneAux(bones, static_cast<int>(state.boneCount), d3dxApi, auxTable);
     const auto outlineCamera = ResolveOutlineCamera(app, model, frameWorld);
     const bool opaqueEdge = app->state.selfShadowEnabled != 0;
     switch (additionalUv) {
     case 0:
-        SkinPmx<0>(model, outlineCamera, opaqueEdge, auxTable, edgeVertices,
+        SkinPmx<0>(model, bones, outlineCamera, opaqueEdge, auxTable, edgeVertices,
                    reinterpret_cast<mdl::SkinnedVertex<0>*>(mainVertices));
         break;
     case 1:
-        SkinPmx<1>(model, outlineCamera, opaqueEdge, auxTable, edgeVertices,
+        SkinPmx<1>(model, bones, outlineCamera, opaqueEdge, auxTable, edgeVertices,
                    reinterpret_cast<mdl::SkinnedVertex<1>*>(mainVertices));
         break;
     case 2:
-        SkinPmx<2>(model, outlineCamera, opaqueEdge, auxTable, edgeVertices,
+        SkinPmx<2>(model, bones, outlineCamera, opaqueEdge, auxTable, edgeVertices,
                    reinterpret_cast<mdl::SkinnedVertex<2>*>(mainVertices));
         break;
     case 3:
-        SkinPmx<3>(model, outlineCamera, opaqueEdge, auxTable, edgeVertices,
+        SkinPmx<3>(model, bones, outlineCamera, opaqueEdge, auxTable, edgeVertices,
                    reinterpret_cast<mdl::SkinnedVertex<3>*>(mainVertices));
         break;
     default:
-        SkinPmx<4>(model, outlineCamera, opaqueEdge, auxTable, edgeVertices,
+        SkinPmx<4>(model, bones, outlineCamera, opaqueEdge, auxTable, edgeVertices,
                    reinterpret_cast<mdl::SkinnedVertex<4>*>(mainVertices));
         break;
     }
@@ -966,34 +1004,70 @@ bool UpdateCachedOutline(MMDApp* app, unsigned char* model, const model_vertex_c
 }  // namespace
 
 #if !MMD_ORIGINAL_PROFILE
-bool scene_sampling::SkinPlaybackModel(unsigned char* model, std::vector<mdl::SkinnedVertexBase>& vertices) {
+static bool SkinModelSample(unsigned char* model, std::vector<mdl::SkinnedVertexBase>& vertices,
+                            bool viewport) {
     const auto& record = *mdl::Mdl(model);
     const bool pmx = record.physicsMode == 2;
     auto& math = d3dx::Get();
-    if (!mdl::Bones(model) || !math.Load() || !math.quatFromMatrix || !math.matrixRotationQuaternion ||
-        (pmx ? !record.pmxVertices || !record.materials : !record.rawVertices)) return false;
+    const auto* bones = viewport ? display_preview::Bones(record) : mdl::Bones(model);
+    if (!bones || !math.Load() || !math.quatFromMatrix || !math.matrixRotationQuaternion ||
+        (pmx ? !record.pmxVertices || !record.materials || !record.materialCount : !record.rawVertices)) return false;
 
-    bone_scale::ApplyTransforms(model);
+    // The CPU PMX worker also derives the edge color by material index.
+    // Validate the live stream before indexing that table in a worker.
+    if (viewport && pmx) {
+        for (uint32_t i = 0; i < record.vertexCount; ++i)
+            if (static_cast<uint32_t>(record.pmxVertices[i].materialIndex) >= record.materialCount) return false;
+    }
+
+    // A live editor frame may already own the scaled palette, or draw a
+    // separate display draft. Only undo transforms installed by this sample.
+    const bool applyScale = bones == mdl::Bones(model) && !bone_scale::TransformsApplied(model);
+    if (applyScale) bone_scale::ApplyTransforms(model);
     struct Restore {
         unsigned char* model;
-        ~Restore() { bone_scale::RestoreTransforms(model); }
-    } restore{model};
+        ~Restore() { if (model) bone_scale::RestoreTransforms(model); }
+    } restore{applyScale ? model : nullptr};
     std::vector<affine::BoneAux> aux;
     std::vector<mdl::EdgeVertex> edges(record.vertexCount);
     vertices.resize(record.vertexCount);
+    // Playback owns its arrays. Picking must not change live vertex data or
+    // the source of an in-flight DX12 preparation job.
     if (pmx) {
-        ApplyPmxVertexMorphs(model);
-        BuildPmxBoneAux(mdl::Bones(model), record.boneCount, math, aux);
+        std::vector<mdl::PmxVertex> posed;
+        if (!viewport) {
+            ApplyPmxVertexMorphs(model);
+        } else if (record.morphs && record.morph0Count) {
+            posed.assign(record.pmxVertices, record.pmxVertices + record.vertexCount);
+            ApplyPmxVertexMorphRange(posed.data(), LiveVertexMorphs(record, true), 0, record.vertexCount);
+        }
+        BuildPmxBoneAux(bones, record.boneCount, math, aux);
         std::vector<mdl::SkinnedVertex<0>> skinned(record.vertexCount);
-        SkinPmx<0>(model, model_vertex_cache::OutlineCamera{}, false, aux, edges.data(), skinned.data());
+        SkinPmx<0>(model, bones, model_vertex_cache::OutlineCamera{}, false, aux, edges.data(),
+                   skinned.data(), posed.empty() ? nullptr : posed.data());
         pmx21::WriteSoftVertices(model, skinned.data(), sizeof(skinned[0]), edges.data(), 0);
         for (unsigned i = 0; i < record.vertexCount; ++i) vertices[i] = skinned[i].base;
     } else {
-        ApplyPmdVertexMorphs(model);
-        BuildPmdBoneAux(mdl::Bones(model), record.boneCount, aux);
-        SkinPmd(model, model_vertex_cache::OutlineCamera{}, aux, edges.data(), vertices.data());
+        std::vector<mdl::PmdVertex> posed;
+        if (!viewport) {
+            ApplyPmdVertexMorphs(model);
+        } else if (record.morph0Count) {
+            posed.assign(record.rawVertices, record.rawVertices + record.vertexCount);
+            ApplyPmdVertexMorphs(posed.data(), record.vertexCount, LiveVertexMorphs(record, false));
+        }
+        BuildPmdBoneAux(bones, record.boneCount, aux);
+        SkinPmd(model, bones, model_vertex_cache::OutlineCamera{}, aux, edges.data(),
+                vertices.data(), posed.empty() ? nullptr : posed.data());
     }
     return true;
+}
+
+bool scene_sampling::SkinPlaybackModel(unsigned char* model, std::vector<mdl::SkinnedVertexBase>& vertices) {
+    return SkinModelSample(model, vertices, false);
+}
+
+bool scene_sampling::SkinViewportModel(unsigned char* model, std::vector<mdl::SkinnedVertexBase>& vertices) {
+    return SkinModelSample(model, vertices, true);
 }
 
 void pmx21::RefreshVertexMorphs(unsigned char* model) {
@@ -1004,7 +1078,7 @@ void pmx21::RefreshVertexMorphs(unsigned char* model) {
 
 // MMV_HOST_MME_BRIDGE: share the source renderer's outline width calculation.
 float ModelOutlineDistance(MMDApp* app, unsigned char* model, const float world[16]) {
-    return PmdEdgeDistance(app, model, world);
+    return GpuOutlineAnchor::Capture(model).Distance(world, OutlineView(*app, false));
 }
 
 bool UpdateModelVertexBuffersCpu(MMDApp* app, unsigned char* model,
@@ -1013,7 +1087,7 @@ bool UpdateModelVertexBuffersCpu(MMDApp* app, unsigned char* model,
     if (app == nullptr || model == nullptr || frameWorld == nullptr)
         return false;
     mdl::ModelRecord& state = *mdl::Mdl(model);
-    if (state.loadComplete == 0 || state.vertexCount == 0)
+    if (!display_preview::Visible(state) || state.vertexCount == 0)
         return false;
 
     // The PMX twin (x64 0x1400E13C0) runs its own restore+morph pass and
@@ -1044,8 +1118,9 @@ bool UpdateModelVertexBuffersCpu(MMDApp* app, unsigned char* model,
     }
 
     std::vector<affine::BoneAux> auxTable;
-    BuildPmdBoneAux(mdl::Bones(model), state.boneCount, auxTable);
-    SkinPmd(model, ResolveOutlineCamera(app, model, frameWorld), auxTable,
+    const auto* bones = display_preview::Bones(state);
+    BuildPmdBoneAux(bones, state.boneCount, auxTable);
+    SkinPmd(model, bones, ResolveOutlineCamera(app, model, frameWorld), auxTable,
             edgeVertices, mainVertices);
     DumpModelVertexBuffers(app, model, mainVertices, edgeVertices, count, 32);
     model_vertex_cache::RememberCpuBody(model, mainVertices, count, 32);
@@ -1059,7 +1134,7 @@ void UpdateModelVertexBuffers(MMDApp* app, unsigned char* model,
     MMD_PERF_SCOPE(VertexUpdate);
     if (!app || !model || !frameWorld) return;
     const auto& state = *mdl::Mdl(model);
-    if (!state.loadComplete || !state.vertexCount) return;
+    if (!display_preview::Visible(state) || !state.vertexCount) return;
     const auto outlineCamera = ResolveOutlineCamera(app, model, frameWorld);
     if (!pmx21::HasSoftBodies(model) && model_vertex_cache::Reuse(app, model, outlineCamera, UpdateCachedOutline)) return;
     bool updated = skinning::UpdateModel(app, model, frameWorld, UpdateModelVertexBuffersCpu);
@@ -1086,14 +1161,6 @@ void CompleteGpuBone(gpu::Bone& b, const float rotation[4]) {
     b.reserved[0] = b.reserved[1] = b.reserved[2] = 0;
     std::fill_n(b.qdefRotation,4,0.f);
     affine::QdefRotation(b.matrix,aux,b.qdefRotation);
-}
-
-bool MatchesGpuBoneMatrices(const unsigned char* model, const std::vector<gpu::Bone>& bones) {
-    if (bones.size() != mdl::Mdl(model)->boneCount) return false;
-    const auto* live = mdl::Mdl(model)->boneTable;
-    for (size_t i = 0; i < bones.size(); ++i)
-        if (std::memcmp(bones[i].matrix, live[i].matInit, sizeof(bones[i].matrix)) != 0) return false;
-    return true;
 }
 
 namespace {
@@ -1282,7 +1349,7 @@ GpuVertexSnapshot::~GpuVertexSnapshot() = default;
 std::unique_ptr<GpuVertexSnapshot> GpuVertexSnapshot::Capture(const unsigned char* model) {
     if (!model) return {};
     const auto& m = *mdl::Mdl(model);
-    if (!m.loadComplete || !m.vertexCount || !m.boneCount || !m.materialCount ||
+    if (!display_preview::Visible(m) || !m.vertexCount || !m.boneCount || !m.materialCount ||
         m.morphCount > static_cast<unsigned>((std::numeric_limits<int>::max)())) return {};
     const bool pmx = m.physicsMode == 2;
     if (pmx ? !m.pmxVertices || m.pmxAdditionalUvCount > 4 : !m.rawVertices) return {};
@@ -1336,7 +1403,7 @@ bool GpuVertexSnapshot::Matches(const unsigned char* model) const {
     if (!model) return false;
     const auto& m = *mdl::Mdl(model);
     const auto& data = *impl_;
-    if (!m.loadComplete || m.vertexCount != data.vertices || m.boneCount != data.bones ||
+    if (!display_preview::Visible(m) || m.vertexCount != data.vertices || m.boneCount != data.bones ||
         m.materialCount != data.materials || (m.physicsMode == 2) != data.isPmx ||
         m.pmxAdditionalUvCount != data.additionalUv || m.morphCount > static_cast<unsigned>((std::numeric_limits<int>::max)()))
         return false;
@@ -1357,37 +1424,73 @@ void GpuVertexSnapshot::Publish(unsigned char* model) const {
         std::memcpy(m.rawVertices, data.posedPmd.data(), data.posedPmd.size() * sizeof(mdl::PmdVertex));
 }
 
+bool PrepareGpuBindVertices(const unsigned char* model, std::vector<gpu::Vertex>& output) {
+    if (!model) return false;
+    const auto& m = *mdl::Mdl(model);
+    const bool pmx = m.physicsMode == 2;
+    if (!display_preview::Visible(m) || !m.vertexCount || !m.boneCount || !m.materialCount ||
+        (pmx && m.pmxAdditionalUvCount > 4) || m.vertexCount > unsigned(INT_MAX)) return false;
+    std::vector<gpu::Vertex> vertices(m.vertexCount);
+    if (!PackGpuVertices(m.vertexCount, m.materialCount, m.pmxAdditionalUvCount,
+                         pmx ? nullptr : m.rawVertices, pmx ? m.pmxVertices : nullptr, vertices.data()) ||
+        !RestoreBindVertices(m, vertices.data())) return false;
+    for (auto& vertex : vertices) RebaseGpuVertex(vertex, m.boneCount, 0, 0);
+    output.swap(vertices);
+    return true;
+}
+
+void RefreshGpuVertexMorphs(unsigned char* model, MorphVertexChanges* changes) {
+    model_vertex_cache::Invalidate(model);
+    if (mdl::Mdl(model)->physicsMode == 2) ApplyPmxVertexMorphs(model, changes);
+    else ApplyPmdVertexMorphs(model, changes);
+}
+
 bool PrepareGpuModelInput(MMDApp* app,unsigned char* model,const float world[16],
                           GpuModelInput& out, bool geometry,
-                          const std::vector<gpu::Bone>* preparedBones) {
+                          GpuBoneStream* stream) {
     if(!app || !model || !world) return false;
     const auto& m=*mdl::Mdl(model);
-    if(!m.loadComplete || !m.vertexCount || !m.boneCount || !m.materialCount) return false;
+    if(!display_preview::Visible(m) || !m.vertexCount || !m.boneCount || !m.materialCount) return false;
     const bool pmx=m.physicsMode==2;
     if(pmx && m.pmxAdditionalUvCount>4) return false;
-    if(geometry) {
-        model_vertex_cache::Invalidate(model);
-        if(pmx) ApplyPmxVertexMorphs(model); else ApplyPmdVertexMorphs(model);
-    }
+    if(geometry) RefreshGpuVertexMorphs(model);
     const auto outlineCamera = ResolveOutlineCamera(app, model, world);
     out.parameters={outlineCamera.fallbackDistance,app->state.selfShadowEnabled!=0,!pmx};
     std::memcpy(out.parameters.cameraPosition, outlineCamera.position, sizeof(out.parameters.cameraPosition));
     out.parameters.edgeFovFactor = outlineCamera.fovFactor;
     out.parameters.perVertexCamera = outlineCamera.perVertexCamera;
-    out.bones.resize(m.boneCount); out.materials.resize(m.materialCount);
-    if (preparedBones && MatchesGpuBoneMatrices(model, *preparedBones)) {
-        out.bones = *preparedBones;
-    } else {
-        auto& api = d3dx::Get();
-        if (!api.Load()) return false;
-        for (unsigned i = 0; i < m.boneCount; ++i) {
-            auto& bone = out.bones[i];
-            std::memcpy(bone.matrix, mdl::Bones(model)[i].matInit, sizeof(bone.matrix));
-            float rotation[4];
-            api.quatFromMatrix(rotation, reinterpret_cast<const d3dx::D3DXMATRIXF*>(bone.matrix));
-            CompleteGpuBone(bone, rotation);
-        }
+    auto& api = d3dx::Get();
+    if (!api.Load()) return false;
+    const std::size_t base = stream ? stream->written : 0;
+    auto& bones = stream ? stream->records : out.bones;
+    if (!stream || bones.size() < base + m.boneCount) bones.resize(base + m.boneCount);
+    std::size_t reusable = 0;
+    if (stream && stream->cacheable) {
+        // Load refreshes the live import for each model. Never cache an IAT
+        // hook's results or bypass its calls, even after a mid-frame change.
+        static const auto original = reinterpret_cast<d3dx::FnVecQuat>(
+            GetProcAddress(api.module, "D3DXQuaternionRotationMatrix"));
+        stream->CheckSource(original && original == api.quatFromMatrix, _mm_getcsr() & ~0x3fu);
+        reusable = stream->reusable;
     }
+    const auto* palette = display_preview::Bones(m);
+    std::size_t reused = 0;
+    for (unsigned i = 0; i < m.boneCount; ++i) {
+        auto& bone = bones[base + i];
+        if (base + i < reusable && !std::memcmp(bone.matrix, palette[i].matInit, sizeof(bone.matrix))) {
+            ++reused;
+            continue;
+        }
+        std::memcpy(bone.matrix, palette[i].matInit, sizeof(bone.matrix));
+        float rotation[4];
+        api.quatFromMatrix(rotation, reinterpret_cast<const d3dx::D3DXMATRIXF*>(bone.matrix));
+        CompleteGpuBone(bone, rotation);
+    }
+    if (stream) {
+        stream->written += m.boneCount;
+        stream->reused += reused;
+    }
+    out.materials.resize(m.materialCount);
     for(unsigned i=0;i<m.materialCount;++i) {
         auto& material=out.materials[i]; material={};
         std::memcpy(material.edgeColor,mdl::Materials(model)[i].edgeColor,16);

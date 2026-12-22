@@ -5,6 +5,9 @@
 
 namespace mikumikustudio {
 class MMDApp;
+// The caller supplies localized text; standard buttons follow the live UI language.
+int ShowUiMessageBox(MMDApp* app, HWND owner, const wchar_t* body,
+                     const wchar_t* caption, UINT flags);
 enum class UiMessage {
     DeleteModel, DeleteAccessory, DeleteLipFrames, DeleteEyeFrames, DeleteBrowFrames,
     NewScene, OpenUnsaved, QuitUnsaved, QuitEnhanced, StopRecording,

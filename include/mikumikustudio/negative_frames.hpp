@@ -8,7 +8,7 @@
 namespace mikumikustudio {
 class MMDApp;
 namespace negative_frames {
-namespace authoring { class Curves; }
+namespace authoring { class Curves; class KeyData; }
 enum class Global { Camera=2,Light,Shadow,Gravity };
 bool RegisterGlobal(MMDApp* app,Global kind,int frame);
 bool RegisterAccessory(MMDApp* app,int slot,int frame);
@@ -25,7 +25,7 @@ struct RegisteredBoneKey {
     std::array<double,16> values;
     std::array<std::uint8_t,16> interpolation;
     std::array<std::uint8_t,4> scaleInterpolation;
-    std::shared_ptr<const void> authorIdentity;
+    std::shared_ptr<const authoring::KeyData> authorIdentity;
     std::uint64_t authorBytes;
 };
 // UI thread, outside scene edits. The visitor must not mutate the key store.

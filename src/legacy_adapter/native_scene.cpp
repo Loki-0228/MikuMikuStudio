@@ -7,28 +7,41 @@
 #include <cstring>
 #include <new>
 #include <string>
+#include <type_traits>
+#include <variant>
 
 namespace mikumikustudio::facade_native {
 namespace {
 enum class Phase { Created, Starting, Started, Reading, Naming, Capturing, Writing, Stopped };
-struct PendingParents {
-    MmsHandle token = 0, source = 0;
-    const std::vector<MmsAccessoryAttachmentEditV1>* edits = nullptr;
+struct PendingWrite {
+    MmsHandle source = 0, parentToken = 0;
+    // Own one header before entering any callbacks. Its arrays are borrowed
+    // only through synchronous dispatch, and source is bound at invocation.
+    std::variant<MmsAccessoryAttachmentBatchEditV1, MmsPoseBatchV1, MmsBoneKeyBatchV1,
+                 MmsMorphKeyBatchV1, MmsDisplayKeyBatchV1> batch;
     bool claimed = false, setterCalled = false;
     MmsResult setterResult = MMS_E_NOT_READY;
 };
 struct Instance {
     MmsHostV1 host{};
     MmsSceneApiV1 scene{};
+    MmsUiCurveApiV1 curve{};
+    MmsUiPointerApiV1 pointer{};
+    MmsUiGeometryApiV1 geometry{};
+    MmsUiTimelineApiV1 timelineUi{};
+    MmsUiCanvasGeometryApiV1 canvasGeometry{};
+    MmsTimelineApiV1 timeline{};
+    MmsSelectionApiV1 selection{};
+    MmsPoseApiV1 pose{};
     Phase phase = Phase::Created;
     bool closing = false;
     AttachmentProjection attachments;
     ParentProjectionStore parents;
     MmsSceneEditApiV1 edit{};
     MmsUiApiV1 ui{};
-    std::string pluginId, parentCommandId;
-    MmsHandle parentCommand = 0;
-    PendingParents* pending = nullptr;
+    std::string pluginId, writeCommandId;
+    MmsHandle writeCommand = 0;
+    PendingWrite* pending = nullptr;
     bool writerReady = false;
 };
 
@@ -82,65 +95,89 @@ MmsResult Source(Instance& instance, MmsHandle expected, bool writable, MmsHandl
     if (instance.closing) return MMS_E_NOT_READY;
     out = source.source; return MMS_OK;
 }
-MmsResult MMS_CALL ParentCommandState(void* value, MmsObjectRef target, MmsCommandStateV1* out) noexcept {
+MmsResult MMS_CALL WriteCommandState(void* value, MmsObjectRef target, MmsCommandStateV1* out) noexcept {
     return Boundary([&]() -> MmsResult {
         if (!out || target.id.lo || target.id.hi || target.generation) return MMS_E_ARGUMENT;
         Instance* instance = nullptr; if (auto r = Resolve(value, instance)) return r;
         const auto* pending = instance->pending;
         const bool enabled = instance->phase == Phase::Writing && !instance->closing && pending &&
-            !pending->claimed && !instance->parents.Cancelled(pending->token);
+            !pending->claimed && (!pending->parentToken || !instance->parents.Cancelled(pending->parentToken));
         *out = {Header<MmsCommandStateV1>(), enabled ? 1u : 0u, 0, 1, 0, {}};
         return MMS_OK;
     });
 }
-MmsResult MMS_CALL ParentCommandInvoke(void* value, MmsObjectRef target, MmsSpan args, MmsHandle transaction) noexcept {
+MmsResult MMS_CALL WriteCommandInvoke(void* value, MmsObjectRef target, MmsSpan args, MmsHandle transaction) noexcept {
     return Boundary([&]() -> MmsResult {
         Instance* instance = nullptr; if (auto r = Resolve(value, instance)) return r;
         if (args.count || transaction || target.id.lo || target.id.hi || target.generation) return MMS_E_ARGUMENT;
         auto* pending = instance->pending;
-        if (instance->phase != Phase::Writing || !pending || !pending->edits || pending->claimed) return MMS_E_BUSY;
-        if (instance->closing || instance->parents.Cancelled(pending->token)) return MMS_E_NOT_READY;
+        if (instance->phase != Phase::Writing || !pending || pending->claimed) return MMS_E_BUSY;
+        if (instance->closing || (pending->parentToken && instance->parents.Cancelled(pending->parentToken)))
+            return MMS_E_NOT_READY;
         pending->claimed = true;
         MmsHandle source = 0;
         if (auto r = Source(*instance, pending->source, true, source)) return r;
-        if (instance->parents.Cancelled(pending->token)) return MMS_E_CANCELLED;
-        const MmsAccessoryAttachmentBatchEditV1 batch{Header<MmsAccessoryAttachmentBatchEditV1>(),
-            static_cast<std::uint32_t>(pending->edits->size()), 0, pending->edits->data(), source};
+        if (pending->parentToken && instance->parents.Cancelled(pending->parentToken)) return MMS_E_CANCELLED;
         pending->setterCalled = true;
-        pending->setterResult = Boundary([&] {
-            return instance->edit.setAccessoryAttachments(instance->edit.context, &batch);
+        pending->setterResult = Boundary([&]() -> MmsResult {
+            return std::visit([&](auto& batch) -> MmsResult {
+                batch.source = source;
+                using Batch = std::decay_t<decltype(batch)>;
+                if constexpr (std::is_same_v<Batch, MmsPoseBatchV1>)
+                    return instance->pose.applyPoseBatch(instance->pose.context, &batch);
+                else if constexpr (std::is_same_v<Batch, MmsBoneKeyBatchV1>)
+                    return instance->pose.applyBoneKeys(instance->pose.context, &batch);
+                else if constexpr (std::is_same_v<Batch, MmsMorphKeyBatchV1>)
+                    return instance->pose.applyMorphKeys(instance->pose.context, &batch);
+                else if constexpr (std::is_same_v<Batch, MmsDisplayKeyBatchV1>)
+                    return instance->pose.applyDisplayKeys(instance->pose.context, &batch);
+                else
+                    return instance->edit.setAccessoryAttachments(instance->edit.context, &batch);
+            }, pending->batch);
         });
         // Nothing fallible follows a successful publication. The outer bridge
         // records this receipt even if UI dispatch completion later fails.
         return pending->setterResult;
     });
 }
+MmsResult DispatchWrite(Instance& instance, PendingWrite& pending) {
+    if (instance.pending) return MMS_E_BUSY;
+    if (!pending.source) return MMS_E_ARGUMENT;
+    instance.pending = &pending;
+    struct Pending { Instance& value; ~Pending() { value.pending = nullptr; } } clear{instance};
+    const auto invoked = Boundary([&] {
+        return instance.ui.invoke(instance.ui.context, Text(instance.writeCommandId), {}, {});
+    });
+    // UI notifications can fail after the setter has already published.
+    if (pending.setterCalled) return pending.setterResult;
+    return invoked != MMS_OK ? invoked : MMS_E_FAILED;
+}
 MmsResult EnsureWriter(Instance& instance) {
     if (instance.writerReady) return MMS_OK;
     if (instance.pluginId.empty()) return MMS_E_UNSUPPORTED;
-    if (instance.parentCommand) return MMS_E_BUSY;
+    if (instance.writeCommand) return MMS_E_BUSY;
     MmsSceneEditApiV1 edit{}; MmsUiApiV1 ui{};
     if (auto r = instance.host.queryService(instance.host.context, Text("mms.scene.edit"), 1, 0, sizeof(edit), &edit)) return r;
     if (instance.closing) return MMS_E_NOT_READY;
     if (!Valid(&edit) || edit.h.size != sizeof(edit)) return MMS_E_VERSION;
-    if (!edit.setAccessoryAttachments || !edit.readEditSource) return MMS_E_UNSUPPORTED;
+    if (!edit.readEditSource) return MMS_E_UNSUPPORTED;
     if (auto r = instance.host.queryService(instance.host.context, Text("mms.ui"), 1, 0, sizeof(ui), &ui)) return r;
     if (instance.closing) return MMS_E_NOT_READY;
     if (!Valid(&ui) || ui.h.size != sizeof(ui)) return MMS_E_VERSION;
     if (!ui.registerCommand || !ui.unregisterItem || !ui.invoke) return MMS_E_UNSUPPORTED;
-    instance.parentCommandId = instance.pluginId + ".apply-accessory-parents";
+    instance.writeCommandId = instance.pluginId + ".apply-scene-edits";
     MmsCommandDescV1 command{};
     command.info.h = Header<MmsCommandDescV1>();
-    command.info.id = Text(instance.parentCommandId); command.info.ownerPlugin = Text(instance.pluginId);
-    command.info.label = Text("Apply legacy accessory parents");
+    command.info.id = Text(instance.writeCommandId); command.info.ownerPlugin = Text(instance.pluginId);
+    command.info.label = Text("Apply legacy scene edits");
     command.info.flags = MMS_COMMAND_INVOKE_ONLY;
-    command.context = &instance; command.getState = ParentCommandState; command.invoke = ParentCommandInvoke;
+    command.context = &instance; command.getState = WriteCommandState; command.invoke = WriteCommandInvoke;
     instance.edit = edit; instance.ui = ui;
     MmsHandle handle = 0;
     const auto result = ui.registerCommand(ui.context, &command, &handle);
-    instance.parentCommand = handle;
+    instance.writeCommand = handle;
     if (result || !handle || instance.closing) {
-        if (handle && ui.unregisterItem(ui.context, handle) == MMS_OK) instance.parentCommand = 0;
+        if (handle && ui.unregisterItem(ui.context, handle) == MMS_OK) instance.writeCommand = 0;
         return result ? result : instance.closing ? MMS_E_NOT_READY : MMS_E_FAILED;
     }
     instance.writerReady = true; return MMS_OK;
@@ -208,14 +245,16 @@ MmsResult MMS_CALL Stop(void* value) noexcept {
         if (InService(*instance)) return MMS_E_BUSY;
         instance->closing = true;
         instance->parents.CancelAll();
-        if (instance->parentCommand) {
-            const auto result = instance->ui.unregisterItem(instance->ui.context, instance->parentCommand);
+        if (instance->writeCommand) {
+            const auto result = instance->ui.unregisterItem(instance->ui.context, instance->writeCommand);
             if (result != MMS_OK) return result;
-            instance->parentCommand = 0;
+            instance->writeCommand = 0;
         }
         instance->parents.Clear(); instance->pending = nullptr;
         instance->writerReady = false; instance->edit = {}; instance->ui = {};
-        instance->scene = {};
+        instance->curve = {}; instance->pointer = {};
+        instance->geometry = {}; instance->timelineUi = {}; instance->canvasGeometry = {};
+        instance->scene = {}; instance->timeline = {}; instance->selection = {}; instance->pose = {};
         instance->phase = Phase::Stopped;
         return MMS_OK;
     });
@@ -253,6 +292,130 @@ MmsResult Project(void* destination, std::uint64_t bytes) noexcept {
         for (const auto& field : editorFlags) target[field.offset] = (flags.enabled & field.bit) ? 1 : 0;
         return MMS_OK;
     });
+}
+MmsResult ReadModelRow(std::uint32_t* out) noexcept {
+    return Boundary([&]() -> MmsResult {
+        if (!out) return MMS_E_ARGUMENT;
+        if (const auto result = Owner()) return result;
+        if (!current) return MMS_E_NOT_READY;
+        auto& instance = *current;
+        if (InService(instance)) return MMS_E_BUSY;
+        if (instance.closing || instance.phase != Phase::Started) return MMS_E_NOT_READY;
+        RestorePhase restore{instance, Phase::Started};
+        instance.phase = Phase::Reading;
+        auto& ui = instance.ui;
+        if (!ui.readProperty || !ui.releaseValue) {
+            MmsUiApiV1 api{};
+            if (auto r = instance.host.queryService(instance.host.context, Text("mms.ui"), 1, 0, sizeof(api), &api))
+                return r;
+            if (instance.closing) return MMS_E_NOT_READY;
+            if (!Valid(&api) || api.h.size != sizeof(api)) return MMS_E_VERSION;
+            if (!api.readProperty || !api.releaseValue) return MMS_E_UNSUPPORTED;
+            ui = api;
+        }
+        MmsValue value{};
+        MmsHandle lease = 0;
+        if (auto r = ui.readProperty(ui.context, Text("mms.property.model.remembered_row"), {}, &value, &lease))
+            return r;
+        if (lease) ui.releaseValue(ui.context, lease);
+        if (instance.closing) return MMS_E_NOT_READY;
+        if (value.type != MMS_VALUE_UINT || value.components || value.value.unsignedValue > 255) return MMS_E_FAILED;
+        *out = static_cast<std::uint32_t>(value.value.unsignedValue);
+        return MMS_OK;
+    });
+}
+bool CompleteReader(const MmsUiCurveApiV1& api) noexcept {
+    return api.readView && api.hitTest && api.locate && api.bindPointer && api.readRateState;
+}
+bool CompleteReader(const MmsUiPointerApiV1& api) noexcept {
+    return api.readState != nullptr && api.acquireViewportLock != nullptr && api.releaseViewportLock != nullptr;
+}
+bool CompleteReader(const MmsUiGeometryApiV1& api) noexcept {
+    return api.resolve && api.acquire && api.mapPoints && api.releaseSnapshot;
+}
+bool CompleteReader(const MmsUiTimelineApiV1& api) noexcept {
+    return api.readView && api.hitTest && api.locate && api.bindPointer;
+}
+bool CompleteReader(const MmsUiCanvasGeometryApiV1& api) noexcept {
+    return api.readMap && api.locate && api.hitTest;
+}
+bool CompleteReader(const MmsTimelineApiV1& api) noexcept {
+    return api.readView && api.readAccessoryTracks && api.readModelTracks && api.readModelTrackLabels;
+}
+bool CompleteReader(const MmsSelectionApiV1& api) noexcept {
+    return api.readTimeline && api.applyTimeline && api.beginTimelineMove && api.readTimelineRange &&
+        api.beginMarquee && api.readMarquee && api.commitMarquee && api.cancelMarquee && api.readMarqueeResult &&
+        api.readModelMembers && api.applyModelMembers && api.readModelMarks && api.readBoneEdits &&
+        api.beginPanelMove && api.readPanelRange && api.beginPanelMarquee && api.updatePanelMarquee &&
+        api.readRows && api.applyRows && api.applyModelGroups;
+}
+bool CompleteReader(const MmsPoseApiV1& api) noexcept {
+    return api.readLocalBones && api.applyLocalBones && api.readBoneKeys && api.readLocalMorphs &&
+        api.applyPoseBatch && api.applyBoneKeys && api.readMorphKeys && api.applyMorphKeys &&
+        api.readTrackStates && api.readDisplayKeys && api.applyDisplayKeys && api.previewDisplayKeys;
+}
+template<class Api> MmsResult LoadReader(Instance& instance, const char* service, Api& reader) {
+    Api api{};
+    if (auto r = instance.host.queryService(instance.host.context, Text(service), 1, 0, sizeof(api), &api))
+        return r;
+    if (instance.closing) return MMS_E_NOT_READY;
+    if (!Valid(&api) || api.h.size != sizeof(api)) return MMS_E_VERSION;
+    if (!CompleteReader(api)) return MMS_E_UNSUPPORTED;
+    reader = api;
+    return MMS_OK;
+}
+template<class Api, class State, class Read>
+MmsResult ReadUiState(Api Instance::* cache, const char* service, State* out, Read Api::* member) noexcept {
+    return Boundary([&]() -> MmsResult {
+        if (!Valid(out) || out->h.size != sizeof(*out)) return MMS_E_ARGUMENT;
+        if (const auto result = Owner()) return result;
+        if (!current) return MMS_E_NOT_READY;
+        auto& instance = *current;
+        if (InService(instance)) return MMS_E_BUSY;
+        if (instance.closing || instance.phase != Phase::Started) return MMS_E_NOT_READY;
+        RestorePhase restore{instance, Phase::Started};
+        instance.phase = Phase::Reading;
+        auto& api = instance.*cache;
+        if (!(api.*member)) {
+            if (auto r = LoadReader(instance, service, api)) return r;
+        }
+        // Cache the table only. Samples may change between two reads without
+        // an intervening draw, and a failed read must leave the caller intact.
+        State state{Header<State>()};
+        const auto result = (api.*member)(api.context, &state);
+        if (instance.closing) return MMS_E_NOT_READY;
+        if (result) return result;
+        if (!Valid(&state) || state.h.size != sizeof(state)) return MMS_E_VERSION;
+        if constexpr (std::is_same_v<State, MmsUiCurveRateStateV1>) {
+            if (state.reserved || (state.flags & ~(MMS_UI_RATE_UNIFORM | MMS_UI_RATE_HAS_COPY)) ||
+                state.dragHandle > MMS_UI_CURVE_SECOND) return MMS_E_FAILED;
+        }
+        *out = state;
+        return MMS_OK;
+    });
+}
+template<class Api, class View, class Record, class Read, class... Extra>
+MmsResult ReadProjection(Api Instance::* cache, const char* service, View* out, Record* rows,
+    std::uint32_t capacity, Read Api::* member, Extra... extra) noexcept {
+    return Boundary([&]() -> MmsResult {
+        if (!Valid(out) || out->h.size != sizeof(*out) || (!rows && capacity)) return MMS_E_ARGUMENT;
+        if (const auto result = Owner()) return result;
+        if (!current) return MMS_E_NOT_READY;
+        auto& instance = *current;
+        if (InService(instance)) return MMS_E_BUSY;
+        if (instance.closing || instance.phase != Phase::Started) return MMS_E_NOT_READY;
+        RestorePhase restore{instance, Phase::Started};
+        instance.phase = Phase::Reading;
+        auto& reader = instance.*cache;
+        if (!(reader.*member)) if (auto r = LoadReader(instance, service, reader)) return r;
+        // The caller stages all outputs in an unpublished owner-thread capture.
+        const auto result = (reader.*member)(reader.context, out, rows, capacity, extra...);
+        return instance.closing ? MMS_E_NOT_READY : result;
+    });
+}
+template<class View, class Record, class Read, class... Extra>
+MmsResult ReadTimeline(View* out, Record* rows, std::uint32_t capacity, Read member, Extra... extra) noexcept {
+    return ReadProjection(&Instance::timeline, MMS_TIMELINE_SERVICE, out, rows, capacity, member, extra...);
 }
 MmsResult AliasTable(LegacyObjectAliases& out) noexcept {
     HMODULE module = nullptr;
@@ -481,6 +644,27 @@ MmsResult ReadAttachment(std::uint64_t accessory, std::uint64_t* parent, std::in
         *parent = model; *bone = index; return MMS_OK;
     });
 }
+template<class Batch> MmsResult ApplyPoseBatch(const Batch* request) noexcept {
+    return Boundary([&]() -> MmsResult {
+        if (!Valid(request) || request->h.size != sizeof(*request) || request->source ||
+            !request->modelCount || request->modelCount > 255 || !request->models) return MMS_E_ARGUMENT;
+        if constexpr (std::is_same_v<Batch, MmsBoneKeyBatchV1> || std::is_same_v<Batch, MmsMorphKeyBatchV1> ||
+                      std::is_same_v<Batch, MmsDisplayKeyBatchV1>)
+            if (request->reserved) return MMS_E_ARGUMENT;
+        if (auto r = Owner()) return r;
+        if (!current) return MMS_E_NOT_READY;
+        auto& instance = *current;
+        if (InService(instance)) return MMS_E_BUSY;
+        if (instance.closing || instance.phase != Phase::Started) return MMS_E_NOT_READY;
+        PendingWrite pending{0, 0, *request};
+        RestorePhase restore{instance, Phase::Started}; instance.phase = Phase::Writing;
+        if (auto r = EnsureWriter(instance)) return r;
+        if (!CompleteReader(instance.pose))
+            if (auto r = LoadReader(instance, MMS_POSE_SERVICE, instance.pose)) return r;
+        if (auto r = Source(instance, 0, true, pending.source)) return r;
+        return DispatchWrite(instance, pending);
+    });
+}
 MmsResult CaptureParents(const ParentProjectionInput* input, MmsHandle* out) noexcept {
     return Boundary([&]() -> MmsResult {
         if (!input || !out || input->h.size != sizeof(*input) || input->h.major != 1 || input->h.minor != 0)
@@ -492,6 +676,7 @@ MmsResult CaptureParents(const ParentProjectionInput* input, MmsHandle* out) noe
         if (instance.closing || instance.phase != Phase::Started) return MMS_E_NOT_READY;
         RestorePhase restore{instance, Phase::Started}; instance.phase = Phase::Capturing;
         if (auto r = EnsureWriter(instance)) return r;
+        if (!instance.edit.setAccessoryAttachments) return MMS_E_UNSUPPORTED;
         MmsHandle source = 0;
         if (auto r = Source(instance, 0, false, source)) return r;
         MmsHandle token = 0;
@@ -533,22 +718,12 @@ MmsResult ApplyParents(MmsHandle token, const ParentProjectionBlock* blocks,
         if (edits.empty()) {
             instance.parents.Consume(token); *changed = 0; return MMS_OK;
         }
-        PendingParents pending{token, source, &edits};
-        if (instance.pending) return MMS_E_BUSY;
-        instance.pending = &pending;
-        struct Pending { Instance& value; ~Pending() { value.pending = nullptr; } } clear{instance};
-        const auto invoked = Boundary([&] {
-            return instance.ui.invoke(instance.ui.context, Text(instance.parentCommandId), {}, {});
-        });
-        if (pending.setterCalled && pending.setterResult == MMS_OK) {
-            // A committed transaction must never be reported as uncommitted
-            // because UI notification/refresh completion failed afterwards.
-            instance.parents.Consume(token);
-            *changed = different ? 1u : 0u;
-            return MMS_OK;
-        }
-        if (pending.setterCalled) return pending.setterResult;
-        return invoked != MMS_OK ? invoked : MMS_E_FAILED;
+        PendingWrite pending{source, token, MmsAccessoryAttachmentBatchEditV1{Header<MmsAccessoryAttachmentBatchEditV1>(),
+            static_cast<std::uint32_t>(edits.size()), 0, edits.data(), 0}};
+        if (auto r = DispatchWrite(instance, pending)) return r;
+        instance.parents.Consume(token);
+        *changed = different ? 1u : 0u;
+        return MMS_OK;
     });
 }
 MmsResult CancelParents(MmsHandle token) noexcept {
@@ -578,6 +753,138 @@ extern "C" MmsResult MMS_CALL MMSPluginGetApi(
 extern "C" MmsResult MMS_CALL MMSFacadeProjectEditorFlags(
     void* destination, std::uint64_t bytes) {
     return mikumikustudio::facade_native::Project(destination, bytes);
+}
+extern "C" MmsResult MMS_CALL MMSFacadeReadModelRow(std::uint32_t* out) {
+    return mikumikustudio::facade_native::ReadModelRow(out);
+}
+extern "C" MmsResult MMS_CALL MMSFacadeReadCurveRateState(MmsUiCurveRateStateV1* out) {
+    using namespace mikumikustudio::facade_native;
+    return ReadUiState(&Instance::curve, MMS_UI_CURVE_SERVICE, out, &MmsUiCurveApiV1::readRateState);
+}
+extern "C" MmsResult MMS_CALL MMSFacadeReadPointerState(MmsUiPointerStateV1* out) {
+    using namespace mikumikustudio::facade_native;
+    return ReadUiState(&Instance::pointer, MMS_UI_POINTER_SERVICE, out, &MmsUiPointerApiV1::readState);
+}
+extern "C" MmsResult MMS_CALL MMSFacadeReadUiCoordApis(
+    MmsUiGeometryApiV1* outGeo, MmsUiTimelineApiV1* outTl,
+    MmsUiCurveApiV1* outCurve, MmsUiCanvasGeometryApiV1* outCanvas) {
+    using namespace mikumikustudio::facade_native;
+    return Boundary([&]() -> MmsResult {
+        if (const auto result = Owner()) return result;
+        if (!current) return MMS_E_NOT_READY;
+        auto& instance = *current;
+        if (InService(instance)) return MMS_E_BUSY;
+        if (instance.closing || instance.phase != Phase::Started) return MMS_E_NOT_READY;
+        RestorePhase restore{instance, Phase::Started};
+        instance.phase = Phase::Reading;
+        if (outGeo) {
+            if (!instance.geometry.resolve) {
+                if (auto r = LoadReader(instance, MMS_UI_GEOMETRY_SERVICE, instance.geometry)) return r;
+            }
+            *outGeo = instance.geometry;
+        }
+        if (outTl) {
+            if (!instance.timelineUi.readView) {
+                if (auto r = LoadReader(instance, MMS_UI_TIMELINE_SERVICE, instance.timelineUi)) return r;
+            }
+            *outTl = instance.timelineUi;
+        }
+        if (outCurve) {
+            if (!instance.curve.readView) {
+                if (auto r = LoadReader(instance, MMS_UI_CURVE_SERVICE, instance.curve)) return r;
+            }
+            *outCurve = instance.curve;
+        }
+        if (outCanvas) {
+            if (!instance.canvasGeometry.readMap) {
+                if (auto r = LoadReader(instance, MMS_UI_CANVAS_GEOMETRY_SERVICE, instance.canvasGeometry)) return r;
+            }
+            *outCanvas = instance.canvasGeometry;
+        }
+        return MMS_OK;
+    });
+}
+extern "C" MmsResult MMS_CALL MMSFacadeReadTimeline(
+    MmsTimelineViewV1* out, MmsTimelineKeyV1* keys, std::uint32_t capacity) {
+    return mikumikustudio::facade_native::ReadTimeline(out, keys, capacity, &MmsTimelineApiV1::readView);
+}
+extern "C" MmsResult MMS_CALL MMSFacadeReadAccessoryTracks(
+    MmsAccessoryTracksV1* out, MmsAccessoryTrackV1* tracks, std::uint32_t capacity) {
+    return mikumikustudio::facade_native::ReadTimeline(out, tracks, capacity, &MmsTimelineApiV1::readAccessoryTracks);
+}
+extern "C" MmsResult MMS_CALL MMSFacadeReadModelTracks(
+    MmsModelTracksV1* out, MmsModelTrackV1* tracks, std::uint32_t capacity,
+    MmsModelTimelineKeyV1* keys, std::uint32_t keyCapacity) {
+    if (!keys && keyCapacity) return MMS_E_ARGUMENT;
+    return mikumikustudio::facade_native::ReadTimeline(out, tracks, capacity,
+        &MmsTimelineApiV1::readModelTracks, keys, keyCapacity);
+}
+extern "C" MmsResult MMS_CALL MMSFacadeReadModelTrackLabels(
+    MmsModelTrackLabelsV1* inout, MmsModelTrackLabelV1* labels, std::uint32_t capacity,
+    char* text, std::uint32_t textCapacity) {
+    if ((labels == nullptr) != (text == nullptr) || (!text && textCapacity)) return MMS_E_ARGUMENT;
+    return mikumikustudio::facade_native::ReadTimeline(inout, labels, capacity,
+        &MmsTimelineApiV1::readModelTrackLabels, text, textCapacity);
+}
+extern "C" MmsResult MMS_CALL MMSFacadeReadModelMarks(
+    MmsModelMarksV1* inout, std::uint8_t* marks, std::uint32_t capacity) {
+    using namespace mikumikustudio::facade_native;
+    return ReadProjection(&Instance::selection, MMS_SELECTION_SERVICE, inout, marks, capacity,
+        &MmsSelectionApiV1::readModelMarks);
+}
+extern "C" MmsResult MMS_CALL MMSFacadeReadBoneEdits(
+    MmsBoneEditsV1* inout, std::uint8_t* flags, std::uint32_t capacity) {
+    using namespace mikumikustudio::facade_native;
+    return ReadProjection(&Instance::selection, MMS_SELECTION_SERVICE, inout, flags, capacity,
+        &MmsSelectionApiV1::readBoneEdits);
+}
+extern "C" MmsResult MMS_CALL MMSFacadeReadLocalBoneSamples(
+    MmsLocalPoseViewV1* inout, MmsLocalBonePoseV1* poses, std::uint32_t count, MmsId* ids) {
+    using namespace mikumikustudio::facade_native;
+    if (!count && ids) return MMS_E_ARGUMENT;
+    return ReadProjection(&Instance::pose, MMS_POSE_SERVICE, inout, poses, count,
+        &MmsPoseApiV1::readLocalBones, 0u, ids);
+}
+extern "C" MmsResult MMS_CALL MMSFacadeReadBoneKeys(
+    MmsBoneKeySetV1* inout, MmsRegisteredBoneKeyV1* rows, std::uint32_t capacity) {
+    using namespace mikumikustudio::facade_native;
+    return ReadProjection(&Instance::pose, MMS_POSE_SERVICE, inout, rows, capacity, &MmsPoseApiV1::readBoneKeys);
+}
+extern "C" MmsResult MMS_CALL MMSFacadeReadLocalMorphs(
+    MmsLocalMorphViewV1* inout, float* weights, std::uint32_t capacity) {
+    using namespace mikumikustudio::facade_native;
+    return ReadProjection(&Instance::pose, MMS_POSE_SERVICE, inout, weights, capacity, &MmsPoseApiV1::readLocalMorphs);
+}
+extern "C" MmsResult MMS_CALL MMSFacadeReadMorphKeys(
+    MmsMorphKeySetV1* inout, MmsRegisteredMorphKeyV1* rows, std::uint32_t capacity) {
+    using namespace mikumikustudio::facade_native;
+    return ReadProjection(&Instance::pose, MMS_POSE_SERVICE, inout, rows, capacity, &MmsPoseApiV1::readMorphKeys);
+}
+extern "C" MmsResult MMS_CALL MMSFacadeReadTrackStates(
+    MmsPoseTrackViewV1* inout, MmsPoseTrackStateV1* rows, std::uint32_t capacity) {
+    using namespace mikumikustudio::facade_native;
+    return ReadProjection(&Instance::pose, MMS_POSE_SERVICE, inout, rows, capacity, &MmsPoseApiV1::readTrackStates);
+}
+extern "C" MmsResult MMS_CALL MMSFacadeReadDisplayKeys(MmsDisplayKeySetV1* inout,
+    MmsRegisteredDisplayKeyV1* rows, std::uint32_t capacity, std::uint8_t* ik, std::uint32_t ikCapacity,
+    MmsDisplayParentV1* parents, std::uint32_t parentCapacity) {
+    using namespace mikumikustudio::facade_native;
+    if ((rows == nullptr) != !capacity || (ik == nullptr) != !ikCapacity || (parents == nullptr) != !parentCapacity ||
+        (!rows && (ik || parents))) return MMS_E_ARGUMENT;
+    return ReadProjection(&Instance::pose, MMS_POSE_SERVICE, inout, rows, capacity,
+        &MmsPoseApiV1::readDisplayKeys, ik, ikCapacity, parents, parentCapacity);
+}
+extern "C" MmsResult MMS_CALL MMSFacadeApplyPoseBatch(const MmsPoseBatchV1* request) {
+    return mikumikustudio::facade_native::ApplyPoseBatch(request);
+}
+extern "C" MmsResult MMS_CALL MMSFacadeApplyBoneKeys(const MmsBoneKeyBatchV1* request) {
+    return mikumikustudio::facade_native::ApplyPoseBatch(request);
+}
+extern "C" MmsResult MMS_CALL MMSFacadeApplyMorphKeys(const MmsMorphKeyBatchV1* request) {
+    return mikumikustudio::facade_native::ApplyPoseBatch(request);
+}
+extern "C" MmsResult MMS_CALL MMSFacadeApplyDisplayKeys(const MmsDisplayKeyBatchV1* request) {
+    return mikumikustudio::facade_native::ApplyPoseBatch(request);
 }
 extern "C" MmsResult MMS_CALL MMSFacadeReadAccessoryAttachment(
     std::uint64_t accessory, std::uint64_t* parent, std::int32_t* bone) {

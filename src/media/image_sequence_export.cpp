@@ -16,6 +16,7 @@
 #include "mikumikustudio/recording_state.hpp"
 #include "mikumikustudio/transparent_capture.hpp"
 #include "mikumikustudio/runtime_log.hpp"
+#include "image_sequence_writer.hpp"
 #include "staged_output_publication.hpp"
 #include <cmath>
 #include <algorithm>
@@ -29,7 +30,14 @@
 
 namespace mikumikustudio::image_sequence {
 namespace {
-struct Session { Options options; std::uint64_t written = 0; };
+struct Session {
+    Options options;
+    std::uint64_t submitted = 0;
+#if !MMD_ORIGINAL_PROFILE
+    bool checkedAsync = false;
+    std::unique_ptr<detail::ImageWriter> writer;
+#endif
+};
 struct StillSession { bool alpha; std::optional<StillFileIdentity> overwrite; bool frameReady = false; };
 std::unordered_map<MMDApp*, Session> sessions;
 std::unordered_map<MMDApp*, StillSession> stills;
@@ -57,6 +65,16 @@ std::wstring Collision(MMDApp* app, const std::wstring& path) {
         L"This file already exists. Choose another folder or prefix:\n",
         L"同名のファイルがあります。出力フォルダーまたは接頭辞を変更してください：\n")) + path;
 }
+#if !MMD_ORIGINAL_PROFILE
+bool CheckWrite(MMDApp* app, const Options& options, detail::ImageWriter::Failure failure,
+                std::wstring& error) {
+    if (!failure.number) return true;
+    const auto path = FramePath(options, failure.number);
+    error = failure.code == ERROR_ALREADY_EXISTS || failure.code == ERROR_FILE_EXISTS
+        ? Collision(app, path) : FileError(app, path.c_str(), failure.code);
+    return false;
+}
+#endif
 }
 
 int FormatFromPath(const wchar_t* path) {
@@ -131,16 +149,7 @@ long SaveSurface(const wchar_t* path, int format, IDirect3DSurface9* surface, bo
     D3DLOCKED_RECT lock{};
     hr = pixels->LockRect(&lock, nullptr, 0);
     if (FAILED(hr)) return hr;
-    for (UINT y = 0; y < desc.Height; ++y) {
-        auto* row = static_cast<unsigned char*>(lock.pBits) + std::size_t(y) * lock.Pitch;
-        for (UINT x = 0; x < desc.Width; ++x) {
-            auto* pixel = row + x * 4;
-            const unsigned alpha = pixel[3];
-            for (int channel = 0; channel < 3; ++channel)
-                pixel[channel] = alpha ? static_cast<unsigned char>(std::min(255u,
-                    (unsigned(pixel[channel]) * 255 + alpha / 2) / alpha)) : 0;
-        }
-    }
+    detail::StraightAlpha(lock.pBits, desc.Width, desc.Height, lock.Pitch);
     hr = pixels->UnlockRect();
     if (FAILED(hr)) return hr;
     return api.saveSurfaceToFileW(path, kFormats[format].d3dxFormat, pixels.Get(), nullptr, nullptr);
@@ -345,12 +354,60 @@ bool Prepare(MMDApp* app, const Options& o, std::wstring& error) {
 bool Active(MMDApp* app) { return sessions.find(app) != sessions.end(); }
 void Abort(MMDApp* app) { sessions.erase(app); EndStill(app); }
 
+bool SupportsAsyncWrite(MMDApp* app) {
+#if !MMD_ORIGINAL_PROFILE
+    const auto it = sessions.find(app);
+    if (it == sessions.end()) return false;
+    auto& s = it->second;
+    if (s.checkedAsync) return s.writer != nullptr;
+    s.checkedAsync = true;
+    if (s.submitted || s.options.format > 2) return false;
+    try {
+        auto writer = std::make_unique<detail::ImageWriter>(s.options);
+        if (!writer->Start()) return false;
+        s.writer = std::move(writer);
+        return true;
+    } catch (...) {
+        // Allocation or thread creation failed before the first submission.
+        // Destroying the local writer joins even a partially started pool.
+    }
+#endif
+    return false;
+}
+
+bool QueueFrame(MMDApp* app, const void* topDownBgra, std::size_t pitch, std::size_t bytes, std::wstring& error) {
+    error.clear();
+#if !MMD_ORIGINAL_PROFILE
+    const auto it = sessions.find(app);
+    if (it == sessions.end()) return false;
+    auto& s = it->second;
+    const auto row = std::size_t(s.options.width) * 4;
+    // A D3D12 footprint may omit the padding after the final row.
+    if (topDownBgra && s.options.height >= 2 && pitch >= row && bytes >= row &&
+        pitch <= (bytes - row) / (s.options.height - 1) &&
+        s.submitted < FrameCount(s.options) && SupportsAsyncWrite(app)) {
+        if (!CheckWrite(app, s.options, s.writer->Queue(topDownBgra, pitch), error)) return false;
+        ++s.submitted;
+        return true;
+    }
+    error = FileError(app, FramePath(s.options, s.submitted + 1).c_str(), E_INVALIDARG);
+#endif
+    return false;
+}
+
 bool WriteFrame(MMDApp* app, IDirect3DSurface9* surface, std::wstring& error) {
     error.clear();
     const auto it = sessions.find(app);
     if (it == sessions.end()) return false;
     auto& s = it->second;
-    const auto path = FramePath(s.options, s.written + 1);
+#if !MMD_ORIGINAL_PROFILE
+    // A renderer fallback may switch to synchronous capture mid-sequence.
+    if (s.writer) {
+        if (!CheckWrite(app, s.options, s.writer->Close(true), error)) return false;
+        s.writer.reset();
+    }
+#endif
+    const auto path = FramePath(s.options, s.submitted + 1);
     wchar_t temporary[MAX_PATH]{};
     if (!GetTempFileNameW(s.options.directory.c_str(), L"MMS", 0, temporary)) {
         error = FileError(app, path.c_str(), GetLastError());
@@ -372,7 +429,7 @@ bool WriteFrame(MMDApp* app, IDirect3DSurface9* surface, std::wstring& error) {
             ? Collision(app, path) : FileError(app, path.c_str(), code);
         return false;
     }
-    ++s.written;
+    ++s.submitted;
     return true;
 }
 
@@ -380,8 +437,15 @@ bool Finish(MMDApp* app, bool reachedRequestedEnd, std::wstring& error) {
     error.clear();
     const auto it = sessions.find(app);
     if (it == sessions.end()) return false;
-    const bool complete = reachedRequestedEnd && it->second.written == FrameCount(it->second.options);
-    if (reachedRequestedEnd && !complete)
+    auto& s = it->second;
+#if !MMD_ORIGINAL_PROFILE
+    if (s.writer) {
+        const auto failure = s.writer->Close(reachedRequestedEnd);
+        if (reachedRequestedEnd) CheckWrite(app, s.options, failure, error);
+    }
+#endif
+    const bool complete = reachedRequestedEnd && error.empty() && s.submitted == FrameCount(s.options);
+    if (reachedRequestedEnd && !complete && error.empty())
         error = Text(app, L"图片序列未完成：实际输出数量与指定范围不一致。已输出的图片予以保留。",
             L"The image sequence is incomplete. The image count differs from the requested range. Saved images were kept.",
             L"連番画像は未完了です。画像数が指定範囲と一致しません。保存済みの画像は保持されます。");

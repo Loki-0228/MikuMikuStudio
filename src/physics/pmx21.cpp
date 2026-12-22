@@ -45,6 +45,8 @@ struct SoftBody {
 };
 struct State {
     btSoftRigidDynamicsWorld* world = nullptr;
+    std::weak_ptr<const SoftPose> display;
+    std::uint64_t softTopology = 0;
     bool present = true;
     std::vector<SoftBody> soft;
     ~State() {
@@ -54,6 +56,8 @@ struct State {
 };
 // Loading, physics, and disposal run on the model owner thread.
 std::unordered_map<const unsigned char*, std::unique_ptr<State>> states;
+// A reloaded model can reuse the address of a retired one.
+std::uint64_t nextSoftTopology = 0;
 
 void BeforeStep(btDiscreteDynamicsWorld& world) {
     for (auto& entry : states) {
@@ -131,6 +135,7 @@ bool CreateSoftBody(mdl::ModelRecord& model, SoftBody& soft, btSoftRigidDynamics
     std::vector<btScalar> masses(soft.vertices.size(), 1);
     for (unsigned index : soft.vertices) positions.push_back(Vector(model.pmxVertices[index].position));
     auto body = std::make_unique<btSoftBody>(&world.getWorldInfo(), int(positions.size()), positions.data(), masses.data());
+    body->setUserPointer(&model); // Resolve against live model records even for unanchored cloth.
     auto* material = body->m_materials[0];
     material->m_kLST = soft.stiffness[0]; material->m_kAST = soft.stiffness[1]; material->m_kVST = soft.stiffness[2];
     if (soft.shape == 1) {
@@ -278,7 +283,14 @@ int CreateJoint(PhysicsScene& scene, mdl::ModelRecord& model, mdl::JointRecord& 
     const btQuaternion qx(btVector3(1,0,0), joint.rotation[0]);
     const btQuaternion qy(btVector3(0,1,0), joint.rotation[1]);
     pose.setRotation(qy*qx*qz); pose.setOrigin(Vector(joint.position));
-    const btTransform fa = a.getWorldTransform().inverse()*pose, fb = b.getWorldTransform().inverse()*pose;
+    return CreateJoint(scene, model, joint, type, a.getWorldTransform().inverse()*pose,
+                       b.getWorldTransform().inverse()*pose);
+}
+
+int CreateJoint(PhysicsScene& scene, mdl::ModelRecord& model, mdl::JointRecord& joint,
+                unsigned type, const btTransform& fa, const btTransform& fb) {
+    auto& a = *static_cast<btRigidBody*>(model.rigidTable[joint.rigidA].body);
+    auto& b = *static_cast<btRigidBody*>(model.rigidTable[joint.rigidB].body);
     const auto lo = Vector(joint.limits+3), hi = Vector(joint.limits);
     const auto alo = Vector(joint.limits+9), ahi = Vector(joint.limits+6);
     const auto sp = Vector(joint.springs), sa = Vector(joint.springs+3);
@@ -403,6 +415,8 @@ void SuspendSoftBodies(unsigned char* model) noexcept {
     const auto found = states.find(model);
     if (found == states.end()) return;
     auto& state = *found->second;
+    state.display.reset();
+    state.softTopology = 0;
     for (auto& soft : state.soft) {
         if (state.world && soft.body) state.world->removeCollisionObject(soft.body.get());
         soft.body.reset(); soft.initialized = false; soft.vertices.clear();
@@ -423,10 +437,16 @@ std::size_t SoftBodyCount(const unsigned char* model) {
     const auto found = states.find(model);
     return found != states.end() ? found->second->soft.size() : 0;
 }
+std::uint64_t SoftTopologyGeneration(const unsigned char* model) noexcept {
+    if (states.empty()) return 0;
+    const auto found = states.find(model);
+    return found == states.end() ? 0 : found->second->softTopology;
+}
 void SyncSoftBodies(unsigned char* m, bool reset) {
     const auto found = states.find(m);
     if (found == states.end() || !found->second->present || found->second->soft.empty()) return;
     auto& state = *found->second;
+    if (reset) state.display.reset();
     auto& model = *mdl::Mdl(m);
     if (!model.scenePtr || !model.scenePtr->world || !model.boneTable) return;
     auto* world = dynamic_cast<btSoftRigidDynamicsWorld*>(model.scenePtr->world);
@@ -436,6 +456,7 @@ void SyncSoftBodies(unsigned char* m, bool reset) {
         world->getWorldInfo().m_gravity = world->getGravity();
         if (!world->getWorldInfo().m_sparsesdf.cells.size()) world->getWorldInfo().m_sparsesdf.Initialize();
         state.world = world;
+        state.softTopology = ++nextSoftTopology;
         for (auto& soft : state.soft) CreateSoftBody(model, soft, *world);
     }
     RefreshVertexMorphs(m);
@@ -505,11 +526,25 @@ void ApplyImpulses(unsigned char* m) {
     }
 }
 
+void SetSoftDisplay(const unsigned char* model, const std::shared_ptr<SoftPose>& pose) noexcept {
+    const auto found = states.find(model);
+    if (found == states.end()) return;
+    auto& state = *found->second;
+    if (pose && pose->topology == state.softTopology) state.display = pose;
+    else state.display.reset();
+}
+
 namespace {
 template<class Visitor>
-bool VisitGpuSoftVertices(const unsigned char* model, Visitor&& visit) {
+bool VisitSoftVertices(const unsigned char* model, Visitor&& visit, bool display = true) {
     const auto found = states.find(model);
     if (found == states.end()) return true;
+    if (display) {
+        if (const auto pose = found->second->display.lock()) {
+            for (const auto& vertex : pose->vertices) if (!visit(vertex)) return false;
+            return true;
+        }
+    }
     for (const auto& soft : found->second->soft) {
         if (!soft.body || !soft.initialized) continue;
         for (int i = 0; i < soft.body->m_nodes.size(); ++i) {
@@ -546,9 +581,56 @@ void ApplyGpuSoftVertex(const GpuSoftVertex& source, gpu::Vertex* vertices, std:
 }
 }
 
+void CaptureSoftPose(const unsigned char* model, std::shared_ptr<SoftPose>& pose) {
+    const auto topology = SoftTopologyGeneration(model);
+    if (!topology) { pose.reset(); return; }
+    if (!pose || pose.use_count() != 1) pose = std::make_shared<SoftPose>();
+    pose->topology = topology;
+    pose->vertices.clear();
+    // A catch-up pass can capture while a previous pose is still being held.
+    // Always read the fixed-step nodes, even if a display override is active.
+    VisitSoftVertices(model, [&](const GpuSoftVertex& vertex) {
+        pose->vertices.push_back(vertex);
+        return true;
+    }, false);
+}
+
+bool PrepareSoftBlend(const SoftPose& lower, const SoftPose& upper, std::shared_ptr<SoftPose>& display) {
+    if (lower.topology != upper.topology || lower.vertices.size() != upper.vertices.size()) return false;
+    for (std::size_t i = 0; i < lower.vertices.size(); ++i)
+        if (lower.vertices[i].index != upper.vertices[i].index) return false;
+    if (!display || display.use_count() != 1 || display->topology != lower.topology ||
+        display->vertices.size() != upper.vertices.size()) {
+        auto buffer = std::make_shared<SoftPose>();
+        buffer->topology = lower.topology;
+        buffer->vertices.resize(upper.vertices.size());
+        display = std::move(buffer);
+    }
+    return true;
+}
+
+void BlendSoftPose(const SoftPose& lower, const SoftPose& upper, float alpha, SoftPose& display) noexcept {
+    for (std::size_t i = 0; i < lower.vertices.size(); ++i) {
+        const auto& a = lower.vertices[i];
+        const auto& b = upper.vertices[i];
+        auto& out = display.vertices[i];
+        out = b;
+        for (int c = 0; c < 3; ++c) out.position[c] = (1-alpha)*a.position[c] + alpha*b.position[c];
+        if (a.replaceNormal && b.replaceNormal) {
+            const btVector3 from(a.normal[0],a.normal[1],a.normal[2]);
+            const btVector3 to(b.normal[0],b.normal[1],b.normal[2]);
+            const auto n = from*(1-alpha) + to*alpha;
+            if (n.length2() > SIMD_EPSILON) {
+                const auto unit = n.normalized();
+                for (int c = 0; c < 3; ++c) out.normal[c] = unit[c];
+            }
+        }
+    }
+}
+
 void CaptureGpuSoftVertices(const unsigned char* model, std::vector<GpuSoftVertex>& out) {
     out.clear();
-    VisitGpuSoftVertices(model, [&](const GpuSoftVertex& vertex) {
+    VisitSoftVertices(model, [&](const GpuSoftVertex& vertex) {
         out.push_back(vertex);
         return true;
     });
@@ -556,7 +638,7 @@ void CaptureGpuSoftVertices(const unsigned char* model, std::vector<GpuSoftVerte
 
 bool MatchesGpuSoftVertices(const unsigned char* model, const std::vector<GpuSoftVertex>& vertices) {
     std::size_t next = 0;
-    return VisitGpuSoftVertices(model, [&](const GpuSoftVertex& current) {
+    return VisitSoftVertices(model, [&](const GpuSoftVertex& current) {
         if (next == vertices.size()) return false;
         const auto& saved = vertices[next++];
         return current.index == saved.index && current.replaceNormal == saved.replaceNormal &&
@@ -570,33 +652,28 @@ void ApplyGpuSoftVertices(const std::vector<GpuSoftVertex>& source, gpu::Vertex*
 }
 
 void WriteGpuSoftVertices(unsigned char* model, std::vector<gpu::Vertex>& vertices) {
-    VisitGpuSoftVertices(model, [&](const GpuSoftVertex& vertex) {
+    VisitSoftVertices(model, [&](const GpuSoftVertex& vertex) {
         ApplyGpuSoftVertex(vertex, vertices.data(), vertices.size());
         return true;
     });
 }
 
 void WriteSoftVertices(unsigned char* m, void* vertices, std::size_t stride, mdl::EdgeVertex* edges, float distance) {
-    const auto found = states.find(m);
-    if (found == states.end()) return;
-    const auto& model = *mdl::Mdl(m);
-    const auto* materials = static_cast<const mdl::ModelMaterialRecord*>(model.materials);
-    for (const auto& soft : found->second->soft) {
-        if (!soft.body || !soft.initialized) continue;
-        for (int i = 0; i < soft.body->m_nodes.size(); ++i) {
-            const unsigned index = soft.vertices[i];
-            const auto& node = soft.body->m_nodes[i];
-            if (!std::isfinite(node.m_x.x()) || !std::isfinite(node.m_x.y()) || !std::isfinite(node.m_x.z())) continue;
-            auto& vertex = *reinterpret_cast<mdl::SkinnedVertexBase*>(static_cast<unsigned char*>(vertices) + stride*index);
-            for (int c = 0; c < 3; ++c) {
-                vertex.position[c] = node.m_x[c];
-                if (node.m_n.length2() > SIMD_EPSILON) vertex.normal[c] = node.m_n[c];
-                const auto& source = model.pmxVertices[index];
-                const float edge = source.materialIndex >= 0 && unsigned(source.materialIndex) < model.materialCount ? materials[source.materialIndex].edgeSize : 0;
-                edges[index].position[c] = vertex.position[c] + distance*source.edgeScale*edge*vertex.normal[c];
-            }
+    VisitSoftVertices(m, [&](const GpuSoftVertex& sample) {
+        const auto& model = *mdl::Mdl(m);
+        const unsigned index = sample.index;
+        const auto& source = model.pmxVertices[index];
+        const auto* materials = static_cast<const mdl::ModelMaterialRecord*>(model.materials);
+        const float edge = source.materialIndex >= 0 && unsigned(source.materialIndex) < model.materialCount
+            ? materials[source.materialIndex].edgeSize : 0;
+        auto& vertex = *reinterpret_cast<mdl::SkinnedVertexBase*>(static_cast<unsigned char*>(vertices) + stride*index);
+        for (int c = 0; c < 3; ++c) {
+            vertex.position[c] = sample.position[c];
+            if (sample.replaceNormal) vertex.normal[c] = sample.normal[c];
+            edges[index].position[c] = vertex.position[c] + distance*source.edgeScale*edge*vertex.normal[c];
         }
-    }
+        return true;
+    });
 }
 } // namespace mikumikustudio::pmx21
 #endif

@@ -35,15 +35,17 @@ public:
                 manifolds, manifoldCount, constraints, constraintCount, info, debug, stack, dispatcher);
         solveGroupCacheFriendlySetup(bodies, bodyCount, manifolds, manifoldCount,
             constraints, constraintCount, info, debug, stack);
+        // The editor allows any finite float. CFM / dt can exceed FLT_MAX
+        // even though the normalized row is bounded.
+        const double invTimeStep = 1.0 / static_cast<double>(info.m_timeStep);
         for (int i = 0; i < m_tmpSolverNonContactConstraintPool.size(); ++i) {
             auto& row = m_tmpSolverNonContactConstraintPool[i];
             if (row.m_cfm <= 0 || row.m_jacDiagABInv <= 0) continue;
-            const double compliance = double(row.m_cfm) / info.m_timeStep;
-            const double diagonal = 1.0 / row.m_jacDiagABInv;
-            const double inverse = 1.0 / (diagonal + compliance);
-            row.m_rhs = static_cast<btScalar>(double(row.m_rhs) * diagonal * inverse);
-            row.m_jacDiagABInv = static_cast<btScalar>(inverse);
-            row.m_cfm = static_cast<btScalar>(compliance * inverse);
+            const double weightedCfm = static_cast<double>(row.m_cfm) * invTimeStep * row.m_jacDiagABInv;
+            const double scale = 1.0 / (1.0 + weightedCfm);
+            row.m_rhs = static_cast<btScalar>(row.m_rhs * scale);
+            row.m_jacDiagABInv = static_cast<btScalar>(row.m_jacDiagABInv * scale);
+            row.m_cfm = static_cast<btScalar>(weightedCfm * scale);
         }
         solveGroupCacheFriendlyIterations(bodies, bodyCount, manifolds, manifoldCount,
             constraints, constraintCount, info, debug, stack);

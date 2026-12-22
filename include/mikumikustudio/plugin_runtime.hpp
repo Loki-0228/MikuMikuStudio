@@ -19,6 +19,7 @@ struct MmsDx12MaterialDrawV1;
 struct MmsDx12FrameLayerV1;
 struct MmsDx12FrameLayerListV1;
 struct MmsDx9GeometryV1;
+struct MmsUiShellViewportSurfaceV1;
 struct ID3D12PipelineState;
 namespace mikumikustudio {
 class MMDApp;
@@ -40,13 +41,34 @@ int RightAreaWidth(MMDApp*);
 bool HandleCommand(unsigned id);
 bool HandleShortcut(unsigned key, bool viewportFocused);
 bool HandleDialogMessage(tagMSG*);
+#if !MMD_ORIGINAL_PROFILE
+// Process-wide startup policy. Request before the first Initialize.
+void RequestSafeUi() noexcept;
+bool PaintWorkspaceCanvas(MMDApp*, HDC, const RECT& dirty, const RECT& canvas, size_t slot = 0) noexcept;
+// Main-window UI thread only. A consumed pointer message must not also
+// start a native gesture or mark the scene as having received input.
+bool UiPointerActive(const MMDApp*) noexcept;
+void PaintUiLayers(MMDApp*, HDC, const RECT& dirty) noexcept;
+bool HandleUiPointer(MMDApp*, HWND, UINT, WPARAM, LPARAM, bool hostAvailable) noexcept;
+bool HandleShellNcHitTest(MMDApp*, HWND, LPARAM, LRESULT&) noexcept;
+bool ShellBlocksViewportInput(MMDApp*, HWND, UINT, WPARAM, LPARAM) noexcept;
+struct ShellViewportSurfaceProvider {
+    void* context = nullptr;
+    std::int32_t (*queryCaps)(void*, std::uint32_t* capsMask, std::uint64_t* deviceGeneration) = nullptr;
+    std::int32_t (*acquire)(void*, std::uint64_t lease, MmsUiShellViewportSurfaceV1* out) = nullptr;
+    void (*release)(void*, std::uint64_t lease) = nullptr;
+};
+void SetShellViewportSurfaceProvider(MMDApp*, const ShellViewportSurfaceProvider*) noexcept;
+#endif
 bool InCallback();
 bool HasDx12ViewportPass() noexcept;
+bool IsDx12PathTracingPreview(bool video) noexcept;
 void SetDx9FrameClearColor(D3DCOLOR) noexcept;
 bool RecordDx9Clear(MMDApp*, IDirect3DDevice9*, DWORD, const D3DRECT*, DWORD, D3DCOLOR, float, DWORD,
                     bool sceneTarget) noexcept;
 HRESULT ClearDx9Offscreen(MMDApp*, IDirect3DDevice9*, DWORD, const D3DRECT*, DWORD, D3DCOLOR, float, DWORD) noexcept;
 bool RecordDx9Scene(MMDApp*, IDirect3DDevice9*, std::uint32_t phase) noexcept;
+bool HasDx9MaterialRecorder(MMDApp*, IDirect3DDevice9*) noexcept;
 void SetDx9CarrierCaptureOnly(bool enabled) noexcept;
 bool RecordDx9Background(MMDApp*, IDirect3DDevice9*, const MmsDx9GeometryV1&, bool indexed) noexcept;
 bool RecordDx9Material(MMDApp*, IDirect3DDevice9*, HRESULT (*submit)(void*), void*,
@@ -80,8 +102,10 @@ std::int32_t RecordDx12ViewportPreprocess(const MmsDx12ViewportFrameV1&, const M
 std::int32_t PrepareDx12ViewportFrame(const MmsDx12ViewportFrameV1&, const MmsDx12EffectClocksV1&,
     const Dx12SceneTargetSink*, const MmsDx12VideoSampleInfoV1*) noexcept;
 bool HasDx12LayerProducers() noexcept;
+struct Dx12PostprocessCommandSink;
 std::int32_t RecordDx12LayerProducers(const MmsDx12ViewportFrameV1&, const MmsDx12EffectClocksV1&,
-    const MmsSpan& styles, const MmsSpan& materialShadows, const MmsDx12VideoSampleInfoV1*) noexcept;
+    const MmsSpan& styles, const MmsSpan& materialShadows, const MmsDx12VideoSampleInfoV1*,
+    std::uint64_t radianceRevision, const Dx12PostprocessCommandSink&) noexcept;
 void ClearDx12FrameLayers() noexcept;
 std::int32_t QueryDx12FrameLayer(const char* name, MmsDx12FrameLayerV1& out) noexcept;
 std::int32_t QueryDx12FrameLayers(MmsDx12FrameLayerListV1& out) noexcept;
@@ -89,6 +113,7 @@ void RetireDx12Viewport(std::uint64_t deviceGeneration) noexcept;
 bool HasGpuDx12Deformers(std::uint32_t stage) noexcept;
 std::int32_t EvaluateGpuDx12Deformers(std::uint32_t stage, const MmsDx12DeformerFrameV1&) noexcept;
 bool HasDx12MaterialSelectors(std::uint32_t minimumMinor = 0) noexcept;
+bool SelectingDxfxMaterial() noexcept;
 ID3D12PipelineState* SelectDx12Material(const MmsDx12MaterialDrawV1&, bool* programReady, std::uint32_t mode) noexcept;
 // UI-thread query for native close dispatch; does not invoke plugin code.
 bool CloseBlocked(MMDApp*) noexcept;

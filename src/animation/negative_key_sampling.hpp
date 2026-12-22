@@ -170,6 +170,40 @@ inline double GlobalBound(Family family,unsigned lane,double value) noexcept {
     }
     return std::clamp(value,low,high);
 }
+inline constexpr double radiansPerDegree = 3.14159265358979323846 / 180.0;
+inline double ValueEndpoint(Family family,unsigned axis,const Values& values) noexcept {
+    return family==Family::Camera && axis>=3 && axis<6 ? values[axis]/radiansPerDegree : values[axis];
+}
+inline bool MatchesInterval(const authoring::Curves& curves,const authoring::Lane& lane,int first,int last,
+                            const Values& left,const Values& right) noexcept {
+    const auto family=curves.Data().family;
+    if(family==Family::Camera&&lane.index==6&&left[8]&&!curves.ValueDistanceSafe())return false;
+    const auto& keys=lane.track.keys;
+    return keys[0].frame==first && keys[1].frame==last &&
+        keys[0].value==ValueEndpoint(family,lane.index,left) && keys[1].value==ValueEndpoint(family,lane.index,right);
+}
+inline bool ApplyValues(Family family,const authoring::Curves& curves,int first,int last,double frame,
+                        Values& out,const Values& left,const Values& right) noexcept {
+#if MMD_ORIGINAL_PROFILE
+    (void)family;(void)curves;(void)first;(void)last;(void)frame;(void)out;(void)left;(void)right;return false;
+#else
+    const auto& data=curves.Data();
+    if(!data.valueOverrides||data.family!=family)return false;
+    if(frame<=first||frame>=last)return true;
+    for(const auto& lane:data.lanes) {
+        // Pasting only the destination, or inserting an intermediate key,
+        // cannot attach an old absolute handle to an unrelated interval.
+        if(!MatchesInterval(curves,lane,first,last,left,right))continue;
+        auto value=animation_curve::Evaluate(lane.track,frame).value;
+        if(family==Family::Camera) {
+            if(lane.index>=3&&lane.index<6)value*=radiansPerDegree;
+            else if(lane.index==7)value=GlobalBound(family,7,value);
+        }
+        if(!StoreFloat(value,out[lane.index]))return false;
+    }
+    return true;
+#endif
+}
 inline bool Authored(Family family,const authoring::Curves& curves,double frame,Values& out,
                      const int* exactDiscreteFrame = nullptr) noexcept {
 #if MMD_ORIGINAL_PROFILE
@@ -179,6 +213,7 @@ inline bool Authored(Family family,const authoring::Curves& curves,double frame,
     (void)family;(void)curves;(void)frame;(void)out;(void)exactDiscreteFrame;return false;
 #else
     const auto& data=curves.Data();
+    if(data.valueOverrides)return false;
     std::array<double,12> sampled{};
     for(const auto& lane:data.lanes) {
         const double at=lane.track.discrete&&exactDiscreteFrame?double(*exactDiscreteFrame):frame;
@@ -219,7 +254,7 @@ inline bool Authored(Family family,const authoring::Curves& curves,double frame,
 inline bool Point(Family family,const Key& key,Result& out) noexcept {
     if(!detail::Compatible(family,key))return false;
     Result result;result.values=key.values;detail::Physics(key,result);
-    if(key.author&&key.author->Semantics()==authoring::Mode::Authored&&
+    if(key.author&&key.author->Semantics()==authoring::Mode::Authored&&!key.author->Author()->Data().valueOverrides&&
         !detail::Authored(family,*key.author->Author(),key.frame,result.values))return false;
     out=result;return true;
 }
@@ -233,7 +268,14 @@ inline bool Interval(Family family,const Key& a,const Key& b,double frame,Result
     if(frame>=b.frame)return Point(family,b,out);
     Result result;detail::Physics(a,result);
     if(!b.author)result.values=detail::Legacy(family,a,b,frame);
-    else {
+    else if(b.author->Author()&&b.author->Author()->Data().valueOverrides) {
+        const auto& native=b.author->Native();
+        if(native.boneControlsPresent||native.cameraControlsPresent) {
+            if(!detail::Native(family,a,b,frame,result.values))return false;
+        } else result.values=detail::Legacy(family,a,b,frame);
+        if(!detail::ApplyValues(family,*b.author->Author(),a.frame,b.frame,frame,result.values,a.values,b.values))
+            return false;
+    } else {
         const auto mode=b.author->Semantics();
         if(mode==authoring::Mode::Native||family==Family::Bone) {
             if(!detail::Native(family,a,b,frame,result.values))return false;

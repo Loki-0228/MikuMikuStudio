@@ -31,7 +31,7 @@ inline std::uint64_t OutputFrameCount(std::int32_t first, std::int32_t last, flo
     return static_cast<std::uint64_t>(std::ceil(double(frames) * double(fps) / playbackFps));
 }
 
-enum class Operation { Finish, GraphTeardown, Start, GraphBuild, VideoOptions };
+enum class Operation { Finish, GraphTeardown, Start, GraphBuild, VideoOptions, FrameWrite };
 
 // UI-thread scopes, with no allocation or changes to the original recorder ABI.
 // A modal message loop may enter another application's cleanup, but cannot
@@ -45,11 +45,12 @@ class Guard {
     std::uintptr_t deferredClose_ = 0;
     bool deferredFinish_ = false;
 public:
-    // A graph builder may own borrowed COM pointers across a message callback.
-    // Finish must wait until the builder returns before releasing those objects.
+    // Graph construction and frame submission may borrow COM pointers or a
+    // mapped GPU resource across a message callback. Release those first.
     static bool DeferFinish(const void* identity) noexcept {
         for (auto* item = active_; item; item = item->previous_)
-            if (item->identity_ == identity && item->operation_ == Operation::GraphBuild) {
+            if (item->identity_ == identity && (item->operation_ == Operation::GraphBuild ||
+                                                item->operation_ == Operation::FrameWrite)) {
                 item->deferredFinish_ = true;
                 return true;
             }

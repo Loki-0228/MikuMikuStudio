@@ -58,6 +58,7 @@
 #include <share.h>
 #include <sys/stat.h>
 #include <io.h>
+#include "mikumikustudio/ui_translation.hpp"
 
 #include <cstdint>
 
@@ -90,7 +91,7 @@ const char* const kOniExports[7] = {
 };
 
 void KinMessageBox(MMDApp* app, const char* en, const char* jp) {
-    MessageBoxA(static_cast<HWND>(app->Hwnd()),
+    LegacyUiMessageBoxA(static_cast<HWND>(app->Hwnd()),
                 app->EnglishUI() != 0 ? en : jp, "Kinect", MB_OK);  // 0x5292a8
 }
 

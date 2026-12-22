@@ -8,6 +8,7 @@
 #include <Windows.h>
 #include "mikumikustudio/bone_key_pool.hpp"
 #include "mikumikustudio/bone_scale.hpp"
+#include "mikumikustudio/motion_math.hpp"
 #include "mikumikustudio/bone_scale_gizmo.hpp"
 #include "mikumikustudio/affine_skinning.hpp"
 #include "mikumikustudio/model.hpp"
@@ -50,11 +51,9 @@ struct ClipboardState { Values pose, keys; Curves poseCurves, keyCurves; };
 std::unordered_map<const MMDApp*, ClipboardState> clipboards;
 thread_local Matrix registration;
 thread_local Curve registrationCurve = LinearCurve();
-// Set while a motion import replaces keyframes (DefaultCurveScope): a linear
-// payload then means "the default linear curve", not "leave the old one".
+// A motion import without explicit controls resets the key to the default.
 thread_local bool registrationDefaultCurve = false;
-// True when the payload carries an explicit curve (clipboard paste, import):
-// a linear curve then also overwrites the target's older curve.
+// Clipboard and import payloads may explicitly overwrite even default handles.
 thread_local bool registrationCurveExplicit = false;
 double Determinant(const Matrix& a) {
     const auto& m = a.v;
@@ -74,10 +73,9 @@ Matrix Lookup(const Values& values, int index) {
     const auto it=values.find(index);
     return it==values.end()?Matrix{}:it->second;
 }
-// MMS addition: curve entries follow the same "default is absence" rule, so a
-// linear curve and no curve are the same state.
+// Diagonal handles all play linearly, but only the default tuple is implicit.
 void StoreCurve(Curves& values, int index, const Curve& value) {
-    if (Linear(value)) values.erase(index); else values[index]=value;
+    if (value==LinearCurve()) values.erase(index); else values[index]=value;
 }
 Curve LookupCurve(const Curves& values, int index) {
     const auto it=values.find(index);
@@ -155,50 +153,7 @@ bool Linear(const Curve& curve) {
     return curve[0]==curve[1]&&curve[2]==curve[3];
 }
 float CurveTime(const Curve& curve,float t) {
-    if (Linear(curve)) return t;
-    // The scale channel reuses the 0..127 time mapping of the four bone
-    // channels (BoneEase, VA 0x004A05A0): x1/x2 drive the X polynomial whose
-    // inverse is u, then y1/y2 give the eased fraction.  It is reimplemented
-    // here because the scale curve lives in bone_scale's side table rather than
-    // in a BoneKey's interpolation bytes, so BoneEase cannot be called for it.
-    // Curve order is (x1, y1, x2, y2); the control-byte scale is 3/127.
-#if defined(_M_IX86)
-    const double scale = 0.02362200058996677;   // flt dword_52xxxx image
-    const double x1c=static_cast<double>(static_cast<signed char>(curve[0]))*scale;
-    const double x2c=static_cast<double>(static_cast<signed char>(curve[2]))*scale;
-    float u=0.5f,step=0.5f;
-    for (int i=0;i<12;++i) {
-        const float om=1.0f-u;
-        const double xu=(double)om*(double)om*(double)u*x1c+
-                        (double)om*(double)u*(double)u*x2c+
-                        (double)u*(double)u*(double)u;
-        if (xu==(double)t) break;
-        step*=0.5f;
-        u=xu>=(double)t?(float)(u-step):(float)(u+step);
-    }
-    const float om=1.0f-u;
-    const double y1c=static_cast<double>(static_cast<signed char>(curve[1]))*scale;
-    const double y2c=static_cast<double>(static_cast<signed char>(curve[3]))*scale;
-    return static_cast<float>((double)u*((double)u*(double)u)+
-                              (double)om*(double)om*(double)u*y1c+
-                              (double)om*(double)u*(double)u*y2c);
-#else
-    const float scale=0.02362200058996677f;     // kCpScaleF, 0x3CC182ED
-    const float x1c=static_cast<float>(static_cast<signed char>(curve[0]))*scale;
-    const float x2c=static_cast<float>(static_cast<signed char>(curve[2]))*scale;
-    const float y1b=static_cast<float>(static_cast<signed char>(curve[1]));
-    const float y2b=static_cast<float>(static_cast<signed char>(curve[3]));
-    float u=0.5f,step=0.5f;
-    for (int i=0;i<12;++i) {
-        const float om=1.0f-u;
-        const float gx=(om*om*u)*x1c+(om*u*u)*x2c+u*u*u;
-        if (gx==t) break;
-        step*=0.5f;
-        u=gx>=t?u-step:u+step;
-    }
-    const float om=1.0f-u;
-    return (om*om*u)*y1b*scale+(om*u*u)*y2b*scale+u*u*u;
-#endif
+    return motion_math::CurveTime(curve, t);
 }
 bool Inverse(const Matrix& a,Matrix& out) {
     const auto& m=a.v; const double d=Determinant(a);
@@ -352,10 +307,8 @@ void ApplyRegistration(unsigned char* model,int index,bool fresh) {
     // The curve is written when the payload owns one (explicit), when the slot
     // is fresh, or during a motion import; otherwise - an ordinary in-app
     // registration - the key keeps the curve it already had.
-    if (!Linear(registrationCurve)) {
+    if (fresh||registrationDefaultCurve||registrationCurveExplicit) {
         SetKeyCurve(model,index,registrationCurve);
-    } else if (fresh||registrationDefaultCurve||registrationCurveExplicit) {
-        SetKeyCurve(model,index,LinearCurve());
     }
 }
 void Register(unsigned char* model,int bone,int key) { SetKey(model,key,Pose(model,bone)); }
@@ -664,7 +617,7 @@ bool AuthoringState::ClearKey(int index) {
 }
 bool AuthoringState::SetKeyCurve(int index, const Curve& curve) {
     if (index < 0) return false;
-    if (!impl_ && Linear(curve)) return true;
+    if (!impl_ && curve == LinearCurve()) return true;
     if (!impl_) impl_ = std::make_unique<Impl>();
     StoreCurve(impl_->curves, index, curve);
     return true;

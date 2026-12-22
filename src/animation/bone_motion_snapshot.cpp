@@ -191,6 +191,13 @@ std::uint32_t BoneMotionSnapshot::BoneCount() const noexcept {
 std::uint64_t BoneMotionSnapshot::RetainedBytes() const noexcept {
     return impl_ ? impl_->bytes : sizeof(*this);
 }
+const bone_curve::Tracks* BoneMotionSnapshot::FindCurves(int bone, bool& quaternion) const noexcept {
+    if (!impl_ || bone < 0 || std::size_t(bone) >= impl_->bones.size()) {
+        quaternion = false;
+        return nullptr;
+    }
+    return impl_->curves->FindCurves(bone, quaternion);
+}
 BoneMotionStatus BoneMotionSnapshot::SampleChannels(int bone, double frame, BoneMotionSample& out) const noexcept {
     if (!impl_ || bone < 0 || std::size_t(bone) >= impl_->bones.size()) return BoneMotionStatus::InvalidBone;
     if (!std::isfinite(frame) || frame < 0 || frame > frame_limits::maximum) return BoneMotionStatus::InvalidTime;

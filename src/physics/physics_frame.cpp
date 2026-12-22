@@ -93,7 +93,9 @@
 #include "mikumikustudio/dynamics_world.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
 #include "../app/frame_state_dump.hpp"
+#include "../app/playback_step_audit.hpp"
 #include "playback_constraint.hpp"
+#include "physics_gravity.hpp"
 #if !MMD_ORIGINAL_PROFILE
 #include "../plugins/physics_solver_registry.hpp"
 #include "mesh_hull_source.hpp"
@@ -420,7 +422,10 @@ void BuildFollowMatrix(float out[16], unsigned char* m,
     // bounds the index against the model bone count and drops the bone link.
     // Defect CB-01.
     const auto* linked = bone >= 0 && bone < boneCount ? &bones[bone] : nullptr;
-    BuildRigidFollowBase(out, rigid, linked ? linked->position : nullptr);
+    // An unbound PMX body already stores its model-space position. The
+    // fallback center contributes only its deformation during a reset.
+    const bool pmxFallback = boneOverride >= 0 && mdl::Mdl(m)->physicsMode == 2;
+    BuildRigidFollowBase(out, rigid, linked && !pmxFallback ? linked->position : nullptr);
     if (linked) {
         auto* matrix = reinterpret_cast<D3DXMATRIXF*>(out);
         D3dxMul(matrix, matrix, reinterpret_cast<const D3DXMATRIXF*>(linked->matInit));
@@ -445,27 +450,45 @@ bool FiniteTransform(const btTransform& value) {
            FiniteVector(value.getBasis()[2]);
 }
 
+bool FollowTransform(btTransform& pose, unsigned char* model, int index, const mdl::RigidRecord& rigid) {
+    float follow[16];
+    const int fallback = rigid.mode && rigid.boneIndex < 0 ? mdl::Mdl(model)->centerBone : -1;
+    if (!physics_scale::Follow(model, index, follow))
+        BuildFollowMatrix(follow, model, rigid, fallback);
+    if (!FiniteMatrix(follow)) return false;
+    pose.setIdentity();
+    MatrixToBasis(&pose, follow);
+    return true;
+}
+
 // A failed solver step must not write NaNs into bone matrices or later keys.
 // Repair only damaged bodies; normal simulation keeps the original write set.
-void RecoverBodyState(unsigned char* model, const mdl::RigidRecord& rigid) {
+void RecoverBodyState(unsigned char* model, int index, const mdl::RigidRecord& rigid) {
     auto* body = static_cast<btRigidBody*>(rigid.body);
     if (!body) return;
     if (FiniteTransform(body->getWorldTransform()) &&
         FiniteTransform(body->getInterpolationWorldTransform()) &&
         FiniteVector(body->getLinearVelocity()) &&
         FiniteVector(body->getAngularVelocity())) return;
+    btTransform pose = body->getWorldTransform();
+#if MMD_ORIGINAL_PROFILE
     float follow[16];
     BuildFollowMatrix(follow, model, rigid, -1);
-    btTransform pose = body->getWorldTransform();
     if (FiniteMatrix(follow)) {
         pose.setIdentity();
         MatrixToBasis(&pose, follow);
     } else if (!FiniteTransform(pose)) {
+#else
+    if (!FollowTransform(pose, model, index, rigid) && !FiniteTransform(pose)) {
+#endif
         if (auto* motion = body->getMotionState()) motion->getWorldTransform(pose);
         if (!FiniteTransform(pose)) pose.setIdentity();
     }
     const btVector3 zero(0, 0, 0);
     body->setWorldTransform(pose);
+#if !MMD_ORIGINAL_PROFILE
+    body->updateInertiaTensor();
+#endif
     body->setInterpolationWorldTransform(pose);
     if (auto* motion = body->getMotionState()) motion->setWorldTransform(pose);
     body->setLinearVelocity(zero);
@@ -494,12 +517,16 @@ inline btRigidBody* BodyOf(const mdl::RigidRecord& rigid) {
 void ReseatRigidBody(btRigidBody* body, const btTransform& transform) {
     const btVector3 zero(0.0f, 0.0f, 0.0f);
     body->setWorldTransform(transform);
+#if !MMD_ORIGINAL_PROFILE
+    if (!body->isStaticOrKinematicObject()) body->updateInertiaTensor();
+#endif
     body->setLinearVelocity(zero);
     body->setAngularVelocity(zero);
     body->setInterpolationLinearVelocity(zero);
     body->setInterpolationAngularVelocity(zero);
 }
 
+#if MMD_ORIGINAL_PROFILE
 // The over-stretch teleport inside the readback (x64 sub_7FF7CB4E3470,
 // inline sequence 0x7FF7CB4E3798..0x7FF7CB4E384C) is a SMALLER reset: the
 // world transform rows (+0x10..0x40) are stored and only the current
@@ -511,6 +538,59 @@ void StopBodyAt(btRigidBody* body, const btTransform& transform) {
     body->setLinearVelocity(zero);
     body->setAngularVelocity(zero);
 }
+#else
+void LimitStretch(btRigidBody& first, btRigidBody& second, float* firstMatrix,
+                  float* secondMatrix, double limit) {
+    const double inverseFirst = first.isStaticOrKinematicObject() ? 0.0 : first.getInvMass();
+    const double inverseSecond = second.isStaticOrKinematicObject() ? 0.0 : second.getInvMass();
+    const double total = inverseFirst + inverseSecond;
+    if (!(total > 0) || !std::isfinite(total)) return;
+    double axis[3], distanceSquared = 0, separationSpeed = 0;
+    for (int component = 0; component < 3; ++component) {
+        axis[component] = double(secondMatrix[12 + component]) - firstMatrix[12 + component];
+        distanceSquared += axis[component] * axis[component];
+    }
+    const double distance = std::sqrt(distanceSquared);
+    if (distance < limit + 2.0 || !std::isfinite(distance)) return;
+    for (int component = 0; component < 3; ++component) {
+        axis[component] /= distance;
+        separationSpeed += axis[component] * (double(second.getLinearVelocity()[component]) -
+                                               first.getLinearVelocity()[component]);
+    }
+    const double firstShare = inverseFirst / total;
+    const double secondShare = inverseSecond / total;
+    btVector3 firstPosition(0,0,0), secondPosition(0,0,0);
+    auto firstVelocity = first.getLinearVelocity();
+    auto secondVelocity = second.getLinearVelocity();
+    for (int component = 0; component < 3; ++component) {
+        const double center = secondShare * firstMatrix[12 + component] + firstShare * secondMatrix[12 + component];
+        const double span = axis[component] * limit;
+        firstPosition[component] = btScalar(center - firstShare * span);
+        secondPosition[component] = btScalar(center + secondShare * span);
+        if (separationSpeed > 0) {
+            const double correction = axis[component] * separationSpeed;
+            firstVelocity[component] = btScalar(firstVelocity[component] + firstShare * correction);
+            secondVelocity[component] = btScalar(secondVelocity[component] - secondShare * correction);
+        }
+    }
+    const auto move = [](btRigidBody& body, float* matrix, const btVector3& position,
+                         const btVector3& velocity) {
+        auto pose = body.getWorldTransform();
+        pose.setOrigin(position);
+        body.setWorldTransform(pose);
+        body.setInterpolationWorldTransform(pose);
+        if (auto* motion = body.getMotionState()) motion->setWorldTransform(pose);
+        body.setLinearVelocity(velocity);
+        body.setInterpolationLinearVelocity(velocity);
+        body.activate(true);
+        TransformToMatrix(matrix, pose);
+    };
+    if (!FiniteVector(firstPosition) || !FiniteVector(secondPosition) ||
+        !FiniteVector(firstVelocity) || !FiniteVector(secondVelocity)) return;
+    if (inverseFirst > 0) move(first, firstMatrix, firstPosition, firstVelocity);
+    if (inverseSecond > 0) move(second, secondMatrix, secondPosition, secondVelocity);
+}
+#endif
 
 #ifdef MIKUMIKUSTUDIO_DIAG
 // ---- rigid-body state dumps under MIKUMIKUSTUDIO_STATE_DUMP_DIR ---------
@@ -674,12 +754,8 @@ static void ModelKinematicSyncImpl(unsigned char* m, bool scaleAlreadySynced) {
         btRigidBody* body = BodyOf(rec);
         if (body == nullptr)
             continue;                                       // port guard
-        float mat[16];
-        if (!physics_scale::Follow(m, i, mat)) BuildFollowMatrix(mat, m, rec, -1);
-        if (!FiniteMatrix(mat)) continue;
         btTransform tr;
-        tr.setIdentity();
-        MatrixToBasis(&tr, mat);
+        if (!FollowTransform(tr, m, i, rec)) continue;
         if (btMotionState* ms = body->getMotionState())
             ms->setWorldTransform(tr);
     }
@@ -701,7 +777,6 @@ void ModelDynamicReseat(unsigned char* m) {
         return;
     }
     mdl::RigidRecord* rigids = mdl::Rigids(m);
-    const int centerBone = mdl::Mdl(m)->centerBone;   // 0x4B3460
 #ifdef MIKUMIKUSTUDIO_DIAG
     static int reseatCalls = 0;
     const bool traceReseat = getenv("MIKUMIKUSTUDIO_TRACE_RESEAT") != nullptr;
@@ -736,13 +811,8 @@ void ModelDynamicReseat(unsigned char* m) {
             }
         }
 #endif
-        float mat[16];
-        const int link = rec.boneIndex;
-        if (!physics_scale::Follow(m, i, mat)) BuildFollowMatrix(mat, m, rec, link < 0 ? centerBone : -1);
-        if (!FiniteMatrix(mat)) continue;
         btTransform tr;
-        tr.setIdentity();
-        MatrixToBasis(&tr, mat);
+        if (!FollowTransform(tr, m, i, rec)) continue;
         ReseatRigidBody(body, tr);
     }
     pmx21::SyncSoftBodies(m, true);
@@ -953,8 +1023,6 @@ void ModelPhysicsReadback(unsigned char* m) {
     mdl::JointRecord* joints = mdl::Joints(m);
     const int jcount = mdl::Mdl(m)->jointCount;
 
-    for (int i = 0; i < rcount; ++i) RecoverBodyState(m, rigids[i]);
-
     // ---- part 1: joint overstretch clamp ------------------------------
     // Pre-convert all rigid-body transforms to matrices once so the joint
     // loop (875 joints × 2 bodies) reuses the cached values instead of
@@ -962,6 +1030,7 @@ void ModelPhysicsReadback(unsigned char* m) {
     thread_local std::vector<float> bodyMats;
     bodyMats.resize(static_cast<std::size_t>(rcount) * 16);
     for (int i = 0; i < rcount; ++i) {
+        RecoverBodyState(m, i, rigids[i]);
         btRigidBody* body = BodyOf(rigids[i]);
         if (body) TransformToMatrix(&bodyMats[16 * i], body->getWorldTransform());
     }
@@ -977,8 +1046,8 @@ void ModelPhysicsReadback(unsigned char* m) {
         btRigidBody* bodyB = BodyOf(rigids[rb]);
         if (bodyA == nullptr || bodyB == nullptr)
             continue;                                       // port guard
-        const float* maPtr = &bodyMats[16 * ra];
-        const float* mbPtr = &bodyMats[16 * rb];
+        float* maPtr = &bodyMats[16 * ra];
+        float* mbPtr = &bodyMats[16 * rb];
         // Original 0x4B26B5 / x64 0x7FF7CB4E3660..0x7FF7CB4E36D9: d2 =
         // ((dy*dy + dx*dx) + dz*dz) and everything downstream runs single
         // precision - sqrtf, the (dist - limit) comiss, divss limit/dist
@@ -988,6 +1057,11 @@ void ModelPhysicsReadback(unsigned char* m) {
         const float d2 = dy * dy + dx * dx + dz * dz;
         const float limit = joint.radiusBound;
         if (!std::isfinite(limit) || limit < 0.0f) continue;
+#if !MMD_ORIGINAL_PROFILE
+        const float safeBound = limit + 1.999f;
+        if (d2 >= safeBound * safeBound)
+            LimitStretch(*bodyA, *bodyB, maPtr, mbPtr, limit);
+#else
         if (!std::isfinite(d2)) {
             const double delta[3] = {double(mbPtr[12]) - maPtr[12],
                                      double(mbPtr[13]) - maPtr[13],
@@ -1026,6 +1100,7 @@ void ModelPhysicsReadback(unsigned char* m) {
         tr.setOrigin(btVector3(ma[12], ma[13], ma[14]));
         StopBodyAt(bodyB, tr);   // x64 inline reset, see StopBodyAt
         TransformToMatrix(&bodyMats[16 * rb], bodyB->getWorldTransform());
+#endif
     }
 
     // ---- part 2: dynamic bodies drive the bone world matrices ---------
@@ -1075,6 +1150,148 @@ void ModelPhysicsReadback(unsigned char* m) {
     physics_scale::FinishReadback(m);
 }
 
+mdl::GravityKey physics_gravity::Current(MMDApp& app) {
+    mdl::GravityKey input{};
+    input.acceleration = app.GravityMagnitude();
+    std::memcpy(input.direction, app.GravityDirection(), sizeof(input.direction));
+    input.noise = app.GravityNoise();
+    input.noiseEnabled = app.GravityNoiseEnabled();
+    return input;
+}
+
+void physics_gravity::Step(btDiscreteDynamicsWorld& world, const mdl::GravityKey& input,
+                           float& timer, float seconds, playback_timing::PhysicsClock* clock) {
+    const auto windRandom = [&] {
+        return clock ? clock->NextWindRandom() : std::rand();
+    };
+    // ---- random-wind / gravity-noise block (0x46F582..0x46F6B4) ----------
+    // With the noise mode byte 0xA0CD4 set, this REPLACES the normal
+    // per-pass gravity apply (both branches jump to 0x46F7DB, right past
+    // the normal setGravity at 0x46F7D9 - everything else in the pass,
+    // including the settle steps, still runs): the wind timer (0x9EDCC)
+    // accumulates the real dt and every 0.5s a gravity perturbation is
+    // applied through world vtable slot
+    // 0x34 (setGravity - the MMD "wind" is a randomized gravity vector).
+    //   strength = rand()*10.0/32767.0 * [0x9EDC8] + [0x9EDC4]
+    //   axis     = (rand()*0.2/32767.0 - 0.100000001490116 + [0x9EDBx])
+    //              * strength   (x87 doubles, float stores; constants
+    //                          0x52C170/0x52E9F8/0x52E9F0/0x52BEA8)
+    // x64 (0x7FF7CB44BECF..0x7FF7CB44BF98) computes the same chain in
+    // single precision (cvtdq2ps + mulss/divss/addss) with float
+    // constants: divisor 0x7FF7CB552D30 = 0x46FFFE00 = 32767.0f EXACTLY
+    // (an earlier audit note read this as 32768.0f/0x47000000 - that is a
+    // misread; the bytes are 00 FE FF 46), 0.2f at 0x7FF7CB552D2C, 0.1f
+    // at 0x7FF7CB552B38 and 10.0f preloaded from 0x7FF7CB552980.  The
+    // divisor below therefore stays 32767.0 in BOTH paths; only the
+    // arithmetic precision differs (see the #if paths).
+    // Vector element order is (0x9EDB8, 0x9EDBC, 0x9EDC0, 0).
+    if (input.noiseEnabled) {
+        // x64 0x7FF7CB44BEA4..0x7FF7CB44BEC9: the timer accumulates with a
+        // single float add (addss, result stored back unconditionally) and
+        // the compare is `comiss xmm0,[0x7FF7CB55298C=0.5f]; jbe skip` -
+        // the perturbation fires only when the timer is STRICTLY greater
+        // than 0.5; an exactly-0.5 timer does not fire.
+        timer += seconds;
+        if (timer > 0.5f) {                          // flt_52960C
+#if defined(_MSC_VER) && defined(_M_IX86)
+            // x87 transcription of 0x46F5BA..0x46F66E: every intermediate
+            // stays extended; strength is stored to a FLOAT slot at
+            // 0x46F5DF and reloaded for each component multiply.
+            const int strengthInt =
+                input.noise;          // fimul (integer)
+            const float gravmag = input.acceleration;
+            static const double kTen = 10.0;            // dbl_52C170
+            static const double kRandMax = 32767.0;     // dbl_52E9F8
+            static const double kNoise = 0.20000000298023224;   // 52E9F0
+            static const double kOffset = 0.10000000149011612;  // 52BEA8
+            int rStrength = windRandom(), rX = windRandom(),
+                rY = windRandom(), rZ = windRandom();
+            float strengthF, e0, e1, e2;
+            const float dirX = input.direction[0],
+                        dirY = input.direction[1],
+                        dirZ = input.direction[2];
+            __asm {
+                fild        rStrength
+                fmul        qword ptr [kTen]
+                fdiv        qword ptr [kRandMax]
+                fimul       strengthInt
+                fadd        gravmag
+                fstp        strengthF
+                fild        rX
+                fmul        qword ptr [kNoise]
+                fdiv        qword ptr [kRandMax]
+                fsub        qword ptr [kOffset]
+                fadd        dirX
+                fmul        strengthF
+                fstp        e0
+                fild        rY
+                fmul        qword ptr [kNoise]
+                fdiv        qword ptr [kRandMax]
+                fsub        qword ptr [kOffset]
+                fadd        dirY
+                fmul        strengthF
+                fstp        e1
+                fild        rZ
+                fmul        qword ptr [kNoise]
+                fdiv        qword ptr [kRandMax]
+                fsub        qword ptr [kOffset]
+                fadd        dirZ
+                fmul        strengthF
+                fstp        e2
+            }
+            world.setGravity(btVector3(e0, e1, e2));
+            timer = 0.0f;                     // 0x46F6AC
+#else
+            // x64 0x7FF7CB44BECF..0x7FF7CB44BFB7: the SAME chain as the
+            // x87 block but in single precision - cvtdq2ps + mulss 10.0f
+            // + divss 32767.0f (0x46FFFE00) for the strength, then per
+            // axis mulss 0.2f / divss 32767.0f / subss 0.1f / addss dir /
+            // mulss strength.  The strength stays a float value end to
+            // end (no double round-trip).
+            const int rStrength = windRandom();
+            const float noise =
+                static_cast<float>(input.noise);
+            const float gravmag = input.acceleration;
+            const float strength =
+                ((static_cast<float>(rStrength) * 10.0f) / 32767.0f) *
+                    noise + gravmag;
+            const float e0 =
+                ((static_cast<float>(windRandom()) * 0.2f) / 32767.0f -
+                 0.1f + input.direction[0]) * strength;
+            const float e1 =
+                ((static_cast<float>(windRandom()) * 0.2f) / 32767.0f -
+                 0.1f + input.direction[1]) * strength;
+            const float e2 =
+                ((static_cast<float>(windRandom()) * 0.2f) / 32767.0f -
+                 0.1f + input.direction[2]) * strength;
+            world.setGravity(btVector3(e0, e1, e2));
+            timer = 0.0f;                     // 0x46F6AC
+#endif
+        }
+        return;
+    }
+    // ---- normal per-pass gravity apply (0x46F6B9..0x46F7D9) ------------
+    // Runs every physics pass with the noise mode off: an all-zero
+    // direction gets Y nudged to 0.1f (flt_0x529624), the direction goes
+    // through the real D3DXVec3Normalize, and each gravity component is
+    // (n_i*mag)*10.0f.  x64 0x7FF7CB44C0C1..0x7FF7CB44C0E9 runs that
+    // product as two mulss (mag, then the preloaded 10.0f) - single
+    // precision, one rounding per multiply.  The wind block above jumps
+    // to 0x46F7DB - right past this setGravity - and physics-off
+    // (A0CC4<=0) skips both.
+    {
+        float dir[3] = {input.direction[0], input.direction[1], input.direction[2]};
+        if (dir[0] == 0.0f && dir[1] == 0.0f && dir[2] == 0.0f)
+            dir[1] = 0.1f;                  // flt 0x529624
+        D3dxVec3Normalize(dir, dir);                          // 0x46F741
+        const float mag = input.acceleration;
+        world.setGravity(btVector3(
+            (dir[0] * mag) * 10.0f,
+            (dir[1] * mag) * 10.0f,
+            (dir[2] * mag) * 10.0f));                         // 0x46F7D9
+    }
+}
+
 static void ResetTimelineWorld(btDiscreteDynamicsWorld& world) {
     if (auto* dynamics = dynamic_cast<DynamicsWorld*>(&world)) dynamics->ResetLocalTime();
     world.getConstraintSolver()->reset();
@@ -1099,7 +1316,9 @@ static void ResetTimelineWorld(btDiscreteDynamicsWorld& world) {
 // Physics section of the FrameDriver (original 0x46F0D0..0x46FEB8 core).
 // The timeline scheduler drives the native world in fixed steps. A visual
 // pass reuses the last simulated pose without updating the rigid bodies.
-static void RunPhysicsFrame(MMDApp* app, unsigned char selActive, float timelineStep) {
+static void RunPhysicsFrame(MMDApp* app, unsigned char selActive, float timelineStep,
+                            playback_timing::FixedStepAudit* audit = nullptr) {
+    using Phase = playback_timing::FixedStepAudit;
     auto& s = *app;
     const bool timeline = timelineStep >= 0.f;
     const bool initializing = timeline && timelineStep == 0.f;
@@ -1173,13 +1392,17 @@ static void RunPhysicsFrame(MMDApp* app, unsigned char selActive, float timeline
     // external solver creates or recreates its world during this frame.
     const mdl::ModelRecord* liveHullRecords[kModelSlotCount]{};
     std::optional<mesh_hull_source::Scope> liveHullScope;
+    std::optional<physics_backend::LiveModelScope> liveModelScope;
     const auto activeSolver = physics_solver::Active();
     const bool hybridActive = physics_backend::HasHybridAssignments();
-    if (!visualOnly && (hybridActive ||
-        (physics_solver::WantsMeshHulls(activeSolver) &&
-         !physics_solver::OfflineBakeOnly(activeSolver)))) {
+    const bool needLiveRecords = !visualOnly && (hybridActive ||
+        (physics_solver::WantsMeshHulls(activeSolver) && !physics_solver::OfflineBakeOnly(activeSolver)));
+    if (needLiveRecords) {
         for (std::size_t idx = 0; idx < activeModelCount; ++idx)
             liveHullRecords[activeSlots[idx]] = mdl::Mdl(activeModels[idx]);
+        if (hybridActive)
+            liveModelScope.emplace(liveHullRecords, kModelSlotCount);
+        // Scope is lazy: Build() only runs if an external solver actually creates a world requesting mesh hulls.
         liveHullScope.emplace(liveHullRecords, kModelSlotCount);
     }
 #endif
@@ -1187,8 +1410,8 @@ static void RunPhysicsFrame(MMDApp* app, unsigned char selActive, float timeline
     const auto& timing = s.PlaybackTiming();
     double simulationRate = timeline ? playback_timing::SimulationRate(timing)
                                      : playback_timing::PhysicsRate(timing);
-#if !MMD_ORIGINAL_PROFILE
     auto* nativeWorld = dynamic_cast<DynamicsWorld*>(world);
+#if !MMD_ORIGINAL_PROFILE
     const bool preview = nativeWorld && !timeline && !s.PlaybackActive() &&
         !s.FrameStepPlayback() && !s.RecordingWindow();
     physics_preview::Budget::Plan previewPlan{};
@@ -1226,7 +1449,7 @@ static void RunPhysicsFrame(MMDApp* app, unsigned char selActive, float timeline
                 // Only real-time playback is under a per-frame budget. Frame-step
                 // recording and image sequence export compute every fixed step,
                 // so their solvers must not trade internal substeps for speed.
-                stepTiming.frameBudgetSeconds = s.FrameStepPlayback()
+                stepTiming.frameBudgetSeconds = nativeWorld->IsOffline() || s.FrameStepPlayback()
                     ? 0.f : static_cast<float>(playback_timing::kPhysicsCatchUpBudgetSeconds);
             } else {
                 // Idle preview plans its own step rate; plain idle uses the
@@ -1241,173 +1464,25 @@ static void RunPhysicsFrame(MMDApp* app, unsigned char selActive, float timeline
             nativeWorld->SetStepTiming(stepTiming);
         }
 #endif
-        // Cache PlaybackSpringConstraint pointers so we avoid 875 dynamic_cast
-        // calls every frame.  The list is rebuilt only when the constraint
-        // count or the world pointer changes (model load/unload).
-        // cachedJointSprings contains only constraints with at least one
-        // spring axis enabled; SetSolverParameters is spring-specific tuning
-        // and has no effect on pure-limit joints.
-        static btDiscreteDynamicsWorld* cachedSpringWorld = nullptr;
-        static int cachedSpringCount = -1;
-        static std::vector<PlaybackSpringConstraint*> cachedJointSprings;
-        if (cachedSpringWorld != world ||
-            cachedSpringCount != world->getNumConstraints()) {
-            cachedJointSprings.clear();
-            for (int i = 0; i < world->getNumConstraints(); ++i)
-                if (auto* joint = dynamic_cast<PlaybackSpringConstraint*>(
-                        world->getConstraint(i)))
-                    if (joint->HasAnySprings())
-                        cachedJointSprings.push_back(joint);
-            cachedSpringWorld = world;
-            cachedSpringCount = world->getNumConstraints();
-        }
-        // Skip writes when tuning values match those set last frame.
-        static btScalar prevJointErp = -1, prevSpringCfm = -1;
-        const bool tuningChanged =
-            tuned.jointErp != prevJointErp || tuned.cfm != prevSpringCfm;
-        if (tuningChanged) {
-            prevJointErp = tuned.jointErp;
-            prevSpringCfm = tuned.cfm;
-            for (auto* joint : cachedJointSprings)
-                joint->SetSolverParameters(tuned.jointErp, tuned.cfm);
-        }
-    }
-    const auto windRandom = [&] {
-        return timeline ? s.PlaybackPhysicsClock().NextWindRandom() : std::rand();
-    };
-    // ---- random-wind / gravity-noise block (0x46F582..0x46F6B4) ----------
-    // With the noise mode byte 0xA0CD4 set, this REPLACES the normal
-    // per-pass gravity apply (both branches jump to 0x46F7DB, right past
-    // the normal setGravity at 0x46F7D9 - everything else in the pass,
-    // including the settle steps, still runs): the wind timer (0x9EDCC)
-    // accumulates the real dt and every 0.5s a gravity perturbation is
-    // applied through world vtable slot
-    // 0x34 (setGravity - the MMD "wind" is a randomized gravity vector).
-    //   strength = rand()*10.0/32767.0 * [0x9EDC8] + [0x9EDC4]
-    //   axis     = (rand()*0.2/32767.0 - 0.100000001490116 + [0x9EDBx])
-    //              * strength   (x87 doubles, float stores; constants
-    //                          0x52C170/0x52E9F8/0x52E9F0/0x52BEA8)
-    // x64 (0x7FF7CB44BECF..0x7FF7CB44BF98) computes the same chain in
-    // single precision (cvtdq2ps + mulss/divss/addss) with float
-    // constants: divisor 0x7FF7CB552D30 = 0x46FFFE00 = 32767.0f EXACTLY
-    // (an earlier audit note read this as 32768.0f/0x47000000 - that is a
-    // misread; the bytes are 00 FE FF 46), 0.2f at 0x7FF7CB552D2C, 0.1f
-    // at 0x7FF7CB552B38 and 10.0f preloaded from 0x7FF7CB552980.  The
-    // divisor below therefore stays 32767.0 in BOTH paths; only the
-    // arithmetic precision differs (see the #if paths).
-    // Vector element order is (0x9EDB8, 0x9EDBC, 0x9EDC0, 0).
-    bool windRan = false;
-    if (!visualOnly && !initializing && (!pausedTrace || moved) &&
-        count > 0 && s.state.gravityNoiseEnabled != 0) {
-        // x64 0x7FF7CB44BEA4..0x7FF7CB44BEC9: the timer accumulates with a
-        // single float add (addss, result stored back unconditionally) and
-        // the compare is `comiss xmm0,[0x7FF7CB55298C=0.5f]; jbe skip` -
-        // the perturbation fires only when the timer is STRICTLY greater
-        // than 0.5; an exactly-0.5 timer does not fire.
-        s.state.gravityNoiseTimer += timeline ? timelineStep : s.DeltaTime();
-        if (s.state.gravityNoiseTimer > 0.5f) {                          // flt_52960C
-#if defined(_MSC_VER) && defined(_M_IX86)
-            // x87 transcription of 0x46F5BA..0x46F66E: every intermediate
-            // stays extended; strength is stored to a FLOAT slot at
-            // 0x46F5DF and reloaded for each component multiply.
-            const int strengthInt =
-                s.GravityNoise();          // fimul (integer)
-            const float gravmag = s.GravityMagnitude();
-            static const double kTen = 10.0;            // dbl_52C170
-            static const double kRandMax = 32767.0;     // dbl_52E9F8
-            static const double kNoise = 0.20000000298023224;   // 52E9F0
-            static const double kOffset = 0.10000000149011612;  // 52BEA8
-            int rStrength = windRandom(), rX = windRandom(),
-                rY = windRandom(), rZ = windRandom();
-            float strengthF, e0, e1, e2;
-            const float dirX = s.GravityX(),
-                        dirY = s.GravityY(),
-                        dirZ = s.GravityZ();
-            __asm {
-                fild        rStrength
-                fmul        qword ptr [kTen]
-                fdiv        qword ptr [kRandMax]
-                fimul       strengthInt
-                fadd        gravmag
-                fstp        strengthF
-                fild        rX
-                fmul        qword ptr [kNoise]
-                fdiv        qword ptr [kRandMax]
-                fsub        qword ptr [kOffset]
-                fadd        dirX
-                fmul        strengthF
-                fstp        e0
-                fild        rY
-                fmul        qword ptr [kNoise]
-                fdiv        qword ptr [kRandMax]
-                fsub        qword ptr [kOffset]
-                fadd        dirY
-                fmul        strengthF
-                fstp        e1
-                fild        rZ
-                fmul        qword ptr [kNoise]
-                fdiv        qword ptr [kRandMax]
-                fsub        qword ptr [kOffset]
-                fadd        dirZ
-                fmul        strengthF
-                fstp        e2
+        // Never retain pointers to history-owned joints. The native world
+        // skips this scan until its constraints or solver parameters change.
+        if (!nativeWorld || nativeWorld->UpdateSpringTuning(tuned.jointErp, tuned.cfm)) {
+            for (int i = 0; i < world->getNumConstraints(); ++i) {
+                auto* joint = dynamic_cast<PlaybackSpringConstraint*>(world->getConstraint(i));
+                if (joint && joint->HasAnySprings())
+                    joint->SetSolverParameters(tuned.jointErp, tuned.cfm);
             }
-            world->setGravity(btVector3(e0, e1, e2));
-            s.state.gravityNoiseTimer = 0.0f;                     // 0x46F6AC
-#else
-            // x64 0x7FF7CB44BECF..0x7FF7CB44BFB7: the SAME chain as the
-            // x87 block but in single precision - cvtdq2ps + mulss 10.0f
-            // + divss 32767.0f (0x46FFFE00) for the strength, then per
-            // axis mulss 0.2f / divss 32767.0f / subss 0.1f / addss dir /
-            // mulss strength.  The strength stays a float value end to
-            // end (no double round-trip).
-            const int rStrength = windRandom();
-            const float noise =
-                static_cast<float>(s.GravityNoise());
-            const float gravmag = s.GravityMagnitude();
-            const float strength =
-                ((static_cast<float>(rStrength) * 10.0f) / 32767.0f) *
-                    noise + gravmag;
-            const float e0 =
-                ((static_cast<float>(windRandom()) * 0.2f) / 32767.0f -
-                 0.1f + s.GravityX()) * strength;
-            const float e1 =
-                ((static_cast<float>(windRandom()) * 0.2f) / 32767.0f -
-                 0.1f + s.GravityY()) * strength;
-            const float e2 =
-                ((static_cast<float>(windRandom()) * 0.2f) / 32767.0f -
-                 0.1f + s.GravityZ()) * strength;
-            world->setGravity(btVector3(e0, e1, e2));
-            s.state.gravityNoiseTimer = 0.0f;                     // 0x46F6AC
-#endif
         }
-        windRan = true;  // -> 0x46F7DB: jump past the normal gravity apply
     }
-    // ---- normal per-pass gravity apply (0x46F6B9..0x46F7D9) ------------
-    // Runs every physics pass with the noise mode off: an all-zero
-    // direction gets Y nudged to 0.1f (flt_0x529624), the direction goes
-    // through the real D3DXVec3Normalize, and each gravity component is
-    // (n_i*mag)*10.0f.  x64 0x7FF7CB44C0C1..0x7FF7CB44C0E9 runs that
-    // product as two mulss (mag, then the preloaded 10.0f) - single
-    // precision, one rounding per multiply.  The wind block above jumps
-    // to 0x46F7DB - right past this setGravity - and physics-off
-    // (A0CC4<=0) skips both.
-    if (!visualOnly && (!pausedTrace || moved) && count > 0 && !windRan) {
-        float dir[3] = {s.state.gravityX,
-                        s.state.gravityY,
-                        s.state.gravityZ};
-        if (dir[0] == 0.0f && dir[1] == 0.0f && dir[2] == 0.0f)
-            // x64 0x7FF7CB44C03A: 三轴 ucomiss 判全零后
-            // `mov dword ptr [app+0x9FCC8], 3DCCCCCDh` - 0.1f 直接写回
-            // 重力 Y 状态字段，不只是本地副本：后续风力 Y 基准、PMM 保存、
-            // 重力对话框读到的都是被拨正后的 0.1。
-            s.state.gravityY = dir[1] = 0.1f;                  // flt 0x529624
-        D3dxVec3Normalize(dir, dir);                          // 0x46F741
-        const float mag = s.state.gravityMagnitude;
-        world->setGravity(btVector3(
-            (dir[0] * mag) * 10.0f,
-            (dir[1] * mag) * 10.0f,
-            (dir[2] * mag) * 10.0f));                         // 0x46F7D9
+    if (!visualOnly && (!pausedTrace || moved) && count > 0) {
+        auto input = physics_gravity::Current(s);
+        if (initializing) input.noiseEnabled = 0;
+        if (!input.noiseEnabled && input.direction[0] == 0.f &&
+            input.direction[1] == 0.f && input.direction[2] == 0.f)
+            s.GravityY() = 0.1f;
+        physics_gravity::Step(*world, input, s.state.gravityNoiseTimer,
+                              timeline ? timelineStep : s.DeltaTime(),
+                              timeline ? &s.PlaybackPhysicsClock() : nullptr);
     }
     // 0x46F575: `cmp [ebx+0xA0CC4], 0 / jle 0x46F7DB` - A0CC4 == 0
     // ("physical operation: no calculation") skips the random-wind block
@@ -1543,6 +1618,7 @@ static void RunPhysicsFrame(MMDApp* app, unsigned char selActive, float timeline
         }
     };
     updatePose(0, posePassMode, true);
+    if (audit) audit->End(Phase::Pose);
     // Kinect publishes its latest pose after playback catch-up. Stage that
     // kinematic input for the next simulation tick without stepping here.
     if (visualOnly && trackedModel && count > 0) ModelKinematicSyncImpl(trackedModel, false);
@@ -1569,10 +1645,6 @@ static void RunPhysicsFrame(MMDApp* app, unsigned char selActive, float timeline
 #else
     constexpr bool idleNoStep = false;
 #endif
-    // NOTE: the wind block's jump (0x46F6B4 -> 0x46F7DB) skips only the
-    // normal setGravity (handled by the !windRan gate above).  The world
-    // pass itself runs identically with or without wind - do NOT add
-    // !windRan here, that freezes physics while the noise mode is active.
     if (!visualOnly && runWorldPass && !idleNoStep &&
         s.state.frameCopyDialog == 0) {
         // Third bisect level (crash investigation): with
@@ -1624,7 +1696,9 @@ static void RunPhysicsFrame(MMDApp* app, unsigned char selActive, float timeline
             s.PhysicsResetPending() = 0;
             s.NotifyPhysicsReset();
 #if !MMD_ORIGINAL_PROFILE
-            if (!s.FrameStepPlayback()) physics_backend::PrepareWorld(*world);
+            if (!s.FrameStepPlayback() && activeSolver && !hybridActive &&
+                !physics_solver::OfflineBakeOnly(activeSolver))
+                physics_backend::PrepareWorld(*world);
 #endif
         }
         if (pausedTrace && settle) {
@@ -1664,7 +1738,9 @@ static void RunPhysicsFrame(MMDApp* app, unsigned char selActive, float timeline
             {
                 const int idleLimit = std::clamp(playback_timing::PhysicsRate(timing) / 6, 10, 8192);
                 const int maxSteps = timeline ? 1 : idleLimit;
+                if (audit) audit->BeginWorld();
                 world->stepSimulation(pausedTrace ? 1.f / 30.f : mainDt, maxSteps, fixedStep);
+                if (audit) audit->EndWorld();
             }
         }
         if (!preview && !pausedTrace && !timeline && moved && count == 3)
@@ -1694,7 +1770,9 @@ static void RunPhysicsFrame(MMDApp* app, unsigned char selActive, float timeline
                     DumpRigidBodyState(app, name);
                 }
 #endif
+                if (audit) audit->BeginWorld();
                 stepWorld("settle");
+                if (audit) audit->EndWorld();
 #ifdef MIKUMIKUSTUDIO_DIAG
                 if (captureStages) {
                     char name[64]{};
@@ -1723,6 +1801,7 @@ static void RunPhysicsFrame(MMDApp* app, unsigned char selActive, float timeline
         // moved clear (`mov byte [app+0xA1678],0` at 0x7FF7CB44C857).
         for (std::size_t idx = 0; idx < activeModelCount; ++idx)
             ModelPhysicsReadback(activeModels[idx]);        // 0x46FE49
+        if (audit) audit->End(Phase::Readback);
 #ifdef MIKUMIKUSTUDIO_DIAG
         if (captureStages)
             DumpRigidBodyState(app, "physics_readback.rigids.json");
@@ -1764,6 +1843,14 @@ void PhysicsFrame(MMDApp* app, unsigned char selActive) {
 
 void StepPlaybackPhysics(MMDApp* app, unsigned char selActive, float seconds) {
     RunPhysicsFrame(app, selActive, seconds);
+}
+
+void playback_timing::StepWithAudit(MMDApp* app, unsigned char selection, float seconds,
+                                    FixedStepAudit& audit, bool worldDetail) {
+    const auto* scene = worldDetail && app ? app->Physics() : nullptr;
+    PlaybackWorldScope scope(scene ? scene->world : nullptr, audit);
+    RunPhysicsFrame(app, selection, seconds, &audit);
+    audit.End(FixedStepAudit::PostPose);
 }
 
 }  // namespace mikumikustudio

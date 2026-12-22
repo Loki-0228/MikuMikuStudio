@@ -129,6 +129,9 @@ bool SceneConstruct(PhysicsScene* scene, D3DRenderer* d3dSub) {
     scene->collisionConfig = new btDefaultCollisionConfiguration();
 #else
     scene->collisionConfig = new btSoftBodyRigidBodyCollisionConfiguration();
+    // Bullet 2.75 runs zero convex perturbations by default, but its three-point
+    // threshold still computes both angular radii before the empty loop.
+    scene->collisionConfig->setConvexConvexMultipointIterations(0, 0);
 #endif
 #if MMD_ORIGINAL_PROFILE
     auto* dispatcher = new btCollisionDispatcher(scene->collisionConfig);  // 0x405D4F

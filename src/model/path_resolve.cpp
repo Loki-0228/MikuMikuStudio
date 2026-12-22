@@ -52,6 +52,7 @@
 #include "mikumikustudio/texture_prepare_cache.hpp"
 #include "mikumikustudio/import_texture_cache.hpp"
 #include "project_model_path.hpp"
+#include "../plugins/legacy_file_callbacks.hpp"
 
 #include "mikumikustudio/d3d9_resource_pool.hpp"
 
@@ -65,19 +66,17 @@ struct ImgInfo {                    // first fields of D3DXIMAGE_INFO
     UINT rest[16];
 };
 
-bool WsOpenOk(const wchar_t* path) {
-    int fh = -1;
-    if (_wsopen_s(&fh, path, _O_BINARY, _SH_DENYNO, _S_IREAD) == 0) {
-        _close(fh);
-        return true;
-    }
-    return false;
+using legacy_mmd_plugin::files::ModelInput;
+using ProbeMode = ModelInput::ProbeMode;
+bool WsOpenOk(const wchar_t* path, ProbeMode mode = ProbeMode::Shared) {
+    return ModelInput::Probe(path, mode);
 }
 
 }  // namespace
 
 static const wchar_t* ResolveUserFilePathImpl(PathResolutionWorkspace& workspace,
-                                            const wchar_t* path, bool allowRelativeRaw) {
+                                            const wchar_t* path, bool allowRelativeRaw,
+                                            ProbeMode mode = ProbeMode::Shared) {
     wchar_t* out = workspace.resolvedPath;
     const wchar_t* dirBase = workspace.executableDirectory;
     wchar_t tmp[256];
@@ -87,20 +86,31 @@ static const wchar_t* ResolveUserFilePathImpl(PathResolutionWorkspace& workspace
     }
     const wchar_t* uf = wcsstr(path, L"UserFile");
     if (uf != nullptr) {
+        // A logical stream can also answer a speculative UserFile alias.
+        // Preserve its original absolute identity before trying relocation.
+        if (mode == ProbeMode::Model && std::filesystem::path(path).is_absolute() &&
+            GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES) {
+            const auto error = GetLastError();
+            if ((error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) &&
+                WsOpenOk(path, ProbeMode::MissingModel)) {
+                wcscpy_s(out, kPathFieldCapacity, path);
+                return out;
+            }
+        }
         swprintf_s(tmp, 0x100, L"%s%s", dirBase, uf);
-        bool ok = WsOpenOk(tmp);
+        bool ok = WsOpenOk(tmp, mode);
         if (!ok &&
             workspace.projectDirectory[0] != L'\0') {
         swprintf_s(tmp, 0x100, L"%s%s",
                        workspace.projectDirectory, uf);
-            ok = WsOpenOk(tmp);
+            ok = WsOpenOk(tmp, mode);
         }
         if (ok) {
             wcscpy_s(out, 0x100, tmp);
             return out;
         }
     }
-    if ((allowRelativeRaw || std::filesystem::path(path).is_absolute()) && WsOpenOk(path)) {
+    if ((allowRelativeRaw || std::filesystem::path(path).is_absolute()) && WsOpenOk(path, mode)) {
         wcscpy_s(out, 0x100, path);
         return out;
     }
@@ -133,12 +143,16 @@ static const wchar_t* ResolveUserFilePathImpl(PathResolutionWorkspace& workspace
         return out;
     }
     swprintf_s(tmp, 0x100, L"%s%s%s", dirBase, sub, scan);
-    if (WsOpenOk(tmp)) {
+    if (WsOpenOk(tmp, mode)) {
         wcscpy_s(out, 0x100, tmp);
         return out;
     }
     out[0] = L'\0';
     return out;
+}
+
+const wchar_t* project_model::ResolvePath(PathResolutionWorkspace& workspace, const wchar_t* path) {
+    return ResolveUserFilePathImpl(workspace, path, true, ProbeMode::Model);
 }
 
 const wchar_t* ResolveUserFilePath(PathResolutionWorkspace& workspace,
@@ -210,12 +224,14 @@ bool accessory_import::ResolveVacMeshPath(const char* reference, const wchar_t* 
 namespace {
 enum class FilePresence { File, Missing, Uncertain };
 
-FilePresence ProbeFileReference(const std::wstring& path) {
+FilePresence ProbeFileReference(const std::wstring& path, bool* locallyMissing = nullptr) {
     const DWORD attributes = GetFileAttributesW(path.c_str());
     if (attributes != INVALID_FILE_ATTRIBUTES)
         return (attributes & FILE_ATTRIBUTE_DIRECTORY) ? FilePresence::Uncertain : FilePresence::File;
     switch (GetLastError()) {
     case ERROR_FILE_NOT_FOUND: case ERROR_PATH_NOT_FOUND:
+        if (locallyMissing) *locallyMissing = true;
+        return FilePresence::Missing;
     case ERROR_INVALID_DRIVE: case ERROR_BAD_NETPATH: case ERROR_BAD_NET_NAME:
         return FilePresence::Missing;
     default:
@@ -252,12 +268,14 @@ bool project_model::Reference::Confirm(project_relocation::RootMappings& roots, 
 }
 
 project_model::Reference project_model::Locate(const char* wirePath,
-        const std::filesystem::path& projectDirectory, const project_relocation::RootMappings& roots) {
+        const std::filesystem::path& projectDirectory, const project_relocation::RootMappings& roots,
+        Source source) {
     using namespace project_relocation;
     Reference result;
     std::vector<std::wstring> missing;
     bool uncertain = false;
     bool explicitRelative = false;
+    bool locallyMissing = false;
     VisitDecodedUserPaths(wirePath, kPathFieldCapacity, [&](const std::wstring& decoded) {
         std::filesystem::path path(decoded);
 #if !MMD_ORIGINAL_PROFILE
@@ -272,7 +290,7 @@ project_model::Reference project_model::Locate(const char* wirePath,
         auto original = NormalizeFile(path.native());
         if (original.empty()) return false; // ordinary resolver still supports legacy relative references
         if (std::find(missing.begin(), missing.end(), original) != missing.end()) return false;
-        const auto presence = ProbeFileReference(original);
+        const auto presence = ProbeFileReference(original, &locallyMissing);
         if (presence == FilePresence::File) {
             result.tryLegacy = false;
             result.exactPath = std::move(original);
@@ -294,6 +312,17 @@ project_model::Reference project_model::Locate(const char* wirePath,
         if (inferred.status != Status::Candidate) return result;
         if (std::find(candidates.begin(), candidates.end(), inferred.path) == candidates.end())
             candidates.push_back(inferred.path);
+    }
+    // A provider can return a generic model stream even if the original
+    // resource directory is gone. Confirmed relocations must take precedence
+    // over that probe, including an ambiguous or overlong result.
+    if (result.tryLegacy && source == Source::ModelStream && locallyMissing &&
+        result.missingSpellings.size() == 1 && result.missingSpellings.front().size() < kPathFieldCapacity &&
+        WsOpenOk(result.missingSpellings.front().c_str(), ProbeMode::MissingModel)) {
+        result.tryLegacy = false;
+        result.exactPath = std::move(result.missingSpellings.front());
+        result.missingSpellings.clear();
+        return result;
     }
     if (candidates.size() == 1) {
         result.exactPath = std::move(candidates.front());

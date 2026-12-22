@@ -6,6 +6,7 @@
 #include <vector>
 struct ID3D12Device;
 struct ID3D12CommandQueue;
+struct ID3D12GraphicsCommandList;
 struct ID3D12QueryHeap;
 struct ID3D12Resource;
 
@@ -61,8 +62,32 @@ struct Parameters {
     float cameraPosition[3] = {0.f, 0.f, 0.f};
     float edgeFovFactor = 0.f;
     bool perVertexCamera = false;
+    // Only the packer can guarantee that every additional UV is +0.
+    // Arbitrary callers retain all four input channels by default.
+    bool omitAdditionalUv = false;
+    // Zero covers the whole fixed-size stream. A nonzero prefix covers
+    // just the models, allowing the trailing accessories to change freely.
+    std::uint32_t positionPrefix = 0;
+    // With a valid block table and matching prefix, equal nonzero revisions
+    // guarantee only position.xyz can differ in the covered vertices.
+    std::uint64_t positionBase = 0;
+    // A matching nonzero tail revision extends that guarantee through the
+    // end of an equal-sized stream, including a shared model/accessory block.
+    std::uint64_t tailRevision = 0;
 };
-struct Ticket { std::uint64_t fence = 0; unsigned slot = 0; std::uint32_t count = 0; };
+// A block revision identifies the exact packed vertices at that absolute
+// offset. The last block may be short. A changing block needs a fresh ID.
+inline constexpr std::uint32_t kVertexBlockSize = 32;
+struct Ticket {
+    std::uint64_t fence = 0;
+    unsigned slot = 0;
+    std::uint32_t count = 0;
+    std::uint32_t uploadedVertices = 0, vertexCopies = 0;
+    std::uint32_t vertexUploadBytes = 0, positionDispatches = 0;
+    // Device-local initialization of a new input. Upload and copy counters
+    // above cover only the host data that patches it.
+    std::uint32_t vertexSeedBytes = 0;
+};
 
 // One adapter usable for D3D12 compute skinning.
 // id packs the DXGI LUID losslessly: the high 32 bits hold LUID.HighPart and the
@@ -86,6 +111,7 @@ std::vector<Adapter> EnumerateAdapters();
 // to copy the result into its existing vertex buffers.
 class Skinning {
 public:
+    static constexpr unsigned slotCount = 3;
     Skinning();
     ~Skinning();
     Skinning(const Skinning&) = delete;
@@ -98,7 +124,9 @@ public:
     bool Initialize(bool debug = false, std::uint64_t adapterId = 0);
     bool Submit(const std::vector<Vertex>& vertices, const std::vector<Bone>& bones,
                 const std::vector<Material>& materials, Parameters parameters, Ticket& ticket,
-                ID3D12QueryHeap* timestamps = nullptr, unsigned firstTimestamp = 0);
+                ID3D12QueryHeap* timestamps = nullptr, unsigned firstTimestamp = 0,
+                const std::vector<std::uint64_t>* blockRevisions = nullptr,
+                unsigned dispatchTimestamp = ~0u);
     // Same work as Submit, with the output copy appended to the same command list:
     // one ExecuteCommandLists and one fence wait for the results. ticket is optional
     // and still addresses the output resource afterwards.
@@ -116,11 +144,26 @@ public:
     bool Readback(Ticket ticket, std::vector<Output>& output);
     bool Wait(Ticket ticket);
     ID3D12Resource* InputResource(Ticket ticket) const;
+    // Borrow the matching read-only upload buffer in GENERIC_READ state.
+    ID3D12Resource* BoneResource(Ticket ticket) const;
     ID3D12Resource* OutputResource(Ticket ticket) const;
+    // Stable across writes to the same slot buffer. Zero for an expired ticket.
+    std::uint64_t OutputAllocation(Ticket ticket) const;
+    // Record on this device's direct list after the last deformer restores
+    // OutputResource to NON_PIXEL_SHADER_RESOURCE. Supply the full rebased
+    // material table (including the accessory tail) in an upload buffer.
+    // The caller owns the separate UAV, its transitions and both buffers'
+    // lifetimes. Submit on Queue() before returning the input with Final.
+    bool RecordViewEdges(Ticket ticket, ID3D12GraphicsCommandList* commands,
+                         ID3D12Resource* viewMaterials, std::uint32_t materialCount,
+                         std::uint32_t modelVertexCount, ID3D12Resource* output);
     ID3D12Device* Device() const;
     ID3D12CommandQueue* Queue() const;
-    // Call after submitting graphics work on Queue() that consumes either buffer.
-    bool RetainForQueuedGraphics(Ticket ticket);
+    // Final ends the input borrow after a successful queue signal. The GPU
+    // keeps its input through that signal. Output, bone and readback access
+    // keep their usual ticket lifetime, including later output-only draws.
+    enum class InputUse { Keep, Final };
+    bool RetainForQueuedGraphics(Ticket ticket, InputUse input = InputUse::Keep);
     // Wait for in-flight work and release model buffers, keeping the device
     // and compiled pipeline. All existing output tickets become invalid.
     bool ReleaseWorkingBuffers();

@@ -33,6 +33,7 @@
 
 #include "mikumikustudio/runtime_log.hpp"
 #include "mikumikustudio/error_dialogs.hpp"
+#include "mikumikustudio/ui_language.hpp"
 
 namespace mikumikustudio::runtime_log {
 namespace {
@@ -58,7 +59,11 @@ std::atomic<const char*> phase{"startup"};
 std::atomic<bool> reporting{false};
 std::atomic<bool> shuttingDown{false};
 std::atomic<bool> errorDialogsEnabled{true};
+static_assert(std::atomic<unsigned char>::is_always_lock_free);
+std::atomic<unsigned char> uiLanguage{kUiEnglish};
+constexpr unsigned char kLogLanguage = 3;
 std::atomic<CrashBackup> crashBackup{nullptr};
+std::atomic<CrashBackup> shutdownBackup{nullptr};
 std::atomic<ULONGLONG> lastHeartbeat{0};
 wchar_t dialogText[kDialogChars];
 wchar_t crashDirectory[32768];
@@ -69,6 +74,14 @@ wchar_t errorLogPath[32768];
 char reportUtf8[kDialogChars * 3];
 DWORD errorLogFailure = ERROR_SUCCESS;
 unsigned long long savedSequence = 1;
+
+const wchar_t* ReportText(unsigned char language, const wchar_t* log,
+    const wchar_t* ja, const wchar_t* en, const wchar_t* zh) noexcept {
+    if (language == kUiJapanese) return ja;
+    if (language == kUiEnglish) return en;
+    if (language == kUiChinese) return zh;
+    return log;
+}
 #if defined(MMS_RUNTIME_LOG_TESTS)
 using WriteClaimProbe = void (*)() noexcept;
 std::atomic<WriteClaimProbe> writeClaimProbe{nullptr};
@@ -179,31 +192,44 @@ const wchar_t* Widen(const char* utf8, wchar_t* buffer, int capacity) noexcept {
     return buffer;
 }
 
-const wchar_t* ExceptionName(DWORD code) noexcept {
+const wchar_t* ExceptionName(DWORD code, unsigned char language) noexcept {
     switch (code) {
-    case EXCEPTION_ACCESS_VIOLATION:      return L"访问冲突 / access violation";
-    case EXCEPTION_IN_PAGE_ERROR:         return L"分页错误 / in-page error";
-    case EXCEPTION_ILLEGAL_INSTRUCTION:   return L"非法指令 / illegal instruction";
-    case EXCEPTION_PRIV_INSTRUCTION:      return L"特权指令 / privileged instruction";
-    case EXCEPTION_INT_DIVIDE_BY_ZERO:    return L"整数除零 / integer divide by zero";
-    case EXCEPTION_FLT_DIVIDE_BY_ZERO:    return L"浮点除零 / float divide by zero";
-    case EXCEPTION_STACK_OVERFLOW:        return L"栈溢出 / stack overflow";
-    case EXCEPTION_DATATYPE_MISALIGNMENT: return L"对齐错误 / misaligned access";
-    case EXCEPTION_ARRAY_BOUNDS_EXCEEDED: return L"数组越界 / array bounds exceeded";
-    case 0xC0000374:                      return L"堆损坏 / heap corruption";
-    case 0xC0000409:                      return L"栈缓冲区溢出 / stack buffer overrun";
-    case 0xC0000602:                      return L"fail-fast 异常 / fail-fast exception";
-    case 0xE0000004:                      return L"应用检测到致命状态 / fatal application state";
-    default:                              return L"未知 / unknown";
+    case EXCEPTION_ACCESS_VIOLATION: return ReportText(language, L"访问冲突 / access violation",
+        L"アクセス違反", L"access violation", L"访问冲突");
+    case EXCEPTION_IN_PAGE_ERROR: return ReportText(language, L"分页错误 / in-page error",
+        L"ページインエラー", L"in-page error", L"分页错误");
+    case EXCEPTION_ILLEGAL_INSTRUCTION: return ReportText(language, L"非法指令 / illegal instruction",
+        L"不正な命令", L"illegal instruction", L"非法指令");
+    case EXCEPTION_PRIV_INSTRUCTION: return ReportText(language, L"特权指令 / privileged instruction",
+        L"特権命令", L"privileged instruction", L"特权指令");
+    case EXCEPTION_INT_DIVIDE_BY_ZERO: return ReportText(language, L"整数除零 / integer divide by zero",
+        L"整数のゼロ除算", L"integer divide by zero", L"整数除零");
+    case EXCEPTION_FLT_DIVIDE_BY_ZERO: return ReportText(language, L"浮点除零 / float divide by zero",
+        L"浮動小数点のゼロ除算", L"float divide by zero", L"浮点除零");
+    case EXCEPTION_STACK_OVERFLOW: return ReportText(language, L"栈溢出 / stack overflow",
+        L"スタックオーバーフロー", L"stack overflow", L"栈溢出");
+    case EXCEPTION_DATATYPE_MISALIGNMENT: return ReportText(language, L"对齐错误 / misaligned access",
+        L"アラインメント違反", L"misaligned access", L"对齐错误");
+    case EXCEPTION_ARRAY_BOUNDS_EXCEEDED: return ReportText(language, L"数组越界 / array bounds exceeded",
+        L"配列範囲外のアクセス", L"array bounds exceeded", L"数组越界");
+    case 0xC0000374: return ReportText(language, L"堆损坏 / heap corruption",
+        L"ヒープの破損", L"heap corruption", L"堆损坏");
+    case 0xC0000409: return ReportText(language, L"栈缓冲区溢出 / stack buffer overrun",
+        L"スタックバッファーオーバーラン", L"stack buffer overrun", L"栈缓冲区溢出");
+    case 0xC0000602: return ReportText(language, L"fail-fast 异常 / fail-fast exception",
+        L"fail-fast 例外", L"fail-fast exception", L"fail-fast 异常");
+    case 0xE0000004: return ReportText(language, L"应用检测到致命状态 / fatal application state",
+        L"アプリケーションが致命的な状態を検出しました", L"fatal application state", L"应用检测到致命状态");
+    default: return ReportText(language, L"未知 / unknown", L"不明", L"unknown", L"未知");
     }
 }
 
-const wchar_t* AccessName(ULONG_PTR operation) noexcept {
+const wchar_t* AccessName(ULONG_PTR operation, unsigned char language) noexcept {
     switch (operation) {
-    case 0: return L"读取 / read";
-    case 1: return L"写入 / write";
-    case 8: return L"执行 / execute";
-    default: return L"其他 / other";
+    case 0: return ReportText(language, L"读取 / read", L"読み取り", L"read", L"读取");
+    case 1: return ReportText(language, L"写入 / write", L"書き込み", L"write", L"写入");
+    case 8: return ReportText(language, L"执行 / execute", L"実行", L"execute", L"执行");
+    default: return ReportText(language, L"其他 / other", L"その他", L"other", L"其他");
     }
 }
 
@@ -408,14 +434,16 @@ bool ModuleIdentity(HMODULE module, DWORD& timestamp, DWORD& imageSize) noexcept
     return true;
 }
 
-void AppendFaultEvidence(int& used, const FaultEvidence* evidence) noexcept {
+void AppendFaultEvidence(int& used, const FaultEvidence* evidence, unsigned char language) noexcept {
     if (!evidence) return;
     if (!evidence->contextAvailable) {
-        AppendText(used, L"故障上下文 / fault context: unreadable\r\n");
+        AppendText(used, ReportText(language, L"故障上下文 / fault context: unreadable\r\n",
+            L"障害コンテキスト：読み取れません\r\n", L"fault context: unreadable\r\n", L"故障上下文：无法读取\r\n"));
         return;
     }
     const auto& context = evidence->context;
-    AppendText(used, L"故障寄存器 / fault context registers:\r\n");
+    AppendText(used, ReportText(language, L"故障寄存器 / fault context registers:\r\n",
+        L"障害コンテキストのレジスター：\r\n", L"fault context registers:\r\n", L"故障寄存器：\r\n"));
 #if defined(_M_X64)
     AppendText(used, L"  RIP=%016llX RSP=%016llX RBP=%016llX EFLAGS=%08lX\r\n",
         context.Rip, context.Rsp, context.Rbp, context.EFlags);
@@ -433,18 +461,26 @@ void AppendFaultEvidence(int& used, const FaultEvidence* evidence) noexcept {
         context.Eax, context.Ebx, context.Ecx, context.Edx);
     AppendText(used, L"  ESI=%08lX EDI=%08lX\r\n", context.Esi, context.Edi);
 #else
-    AppendText(used, L"  unsupported register layout\r\n");
+    AppendText(used, ReportText(language, L"  unsupported register layout\r\n",
+        L"  未対応のレジスター構成\r\n", L"  unsupported register layout\r\n", L"  不支持的寄存器布局\r\n"));
 #endif
     if (!evidence->nullExecute) return;
     if (!evidence->returnAvailable) {
-        AppendText(used, L"空调用位置 / null execute callsite: stack return unreadable\r\n");
+        AppendText(used, ReportText(language, L"空调用位置 / null execute callsite: stack return unreadable\r\n",
+            L"NULL 呼び出し位置：スタックの戻り先を読み取れません\r\n",
+            L"null execute callsite: stack return unreadable\r\n", L"空调用位置：无法读取栈返回地址\r\n"));
         return;
     }
     wchar_t frame[320];
     FormatFrame(frame, _countof(frame), reinterpret_cast<void*>(evidence->returnAddress));
-    AppendText(used, L"空调用位置 / null execute callsite: stack_return=%p (%ls)\r\n",
+    AppendText(used, ReportText(language, L"空调用位置 / null execute callsite: stack_return=%p (%ls)\r\n",
+        L"NULL 呼び出し位置：stack_return=%p (%ls)\r\n", L"null execute callsite: stack_return=%p (%ls)\r\n",
+        L"空调用位置：stack_return=%p (%ls)\r\n"),
         reinterpret_cast<void*>(evidence->returnAddress), frame);
-    AppendText(used, L"  bytes[-16,+8) (| = return address; ?? = unreadable): ");
+    AppendText(used, ReportText(language, L"  bytes[-16,+8) (| = return address; ?? = unreadable): ",
+        L"  bytes[-16,+8) (| = 戻り先; ?? = 読み取り不可): ",
+        L"  bytes[-16,+8) (| = return address; ?? = unreadable): ",
+        L"  bytes[-16,+8) (| = 返回地址; ?? = 无法读取): "));
     for (unsigned i = 0; i < _countof(evidence->callsite); ++i) {
         if (i == kCallsiteBefore) AppendText(used, L"| ");
         if (evidence->readable[i]) AppendText(used, L"%02X ",
@@ -455,23 +491,30 @@ void AppendFaultEvidence(int& used, const FaultEvidence* evidence) noexcept {
 }
 
 int BuildReport(const char* reason, const EXCEPTION_RECORD* record,
-                const FaultEvidence* evidence = nullptr) noexcept {
+                const FaultEvidence* evidence = nullptr, unsigned char language = kLogLanguage) noexcept {
     wchar_t narrow[512];
     int used = 0;
     dialogText[0] = L'\0';
-    AppendText(used, L"MikuMikuStudio 遇到致命错误。\r\nMikuMikuStudio hit a fatal error.\r\n\r\n");
+    AppendText(used, ReportText(language, L"MikuMikuStudio 遇到致命错误。\r\nMikuMikuStudio hit a fatal error.\r\n\r\n",
+        L"MikuMikuStudio で致命的なエラーが発生しました。\r\n\r\n",
+        L"MikuMikuStudio hit a fatal error.\r\n\r\n", L"MikuMikuStudio 遇到致命错误。\r\n\r\n"));
     if (reason != nullptr && *reason != '\0')
-        AppendText(used, L"原因 / reason: %ls\r\n",
+        AppendText(used, ReportText(language, L"原因 / reason: %ls\r\n",
+            L"原因：%ls\r\n", L"reason: %ls\r\n", L"原因：%ls\r\n"),
                    Widen(reason, narrow, _countof(narrow)));
     if (record != nullptr) {
-        AppendText(used, L"错误代码 / code: 0x%08lX  %ls\r\n",
+        AppendText(used, ReportText(language, L"错误代码 / code: 0x%08lX  %ls\r\n",
+            L"エラーコード：0x%08lX  %ls\r\n", L"code: 0x%08lX  %ls\r\n", L"错误代码：0x%08lX  %ls\r\n"),
                    static_cast<unsigned long>(record->ExceptionCode),
-                   ExceptionName(record->ExceptionCode));
-        AppendText(used, L"错误地址 / address: %p\r\n", record->ExceptionAddress);
+                   ExceptionName(record->ExceptionCode, language));
+        AppendText(used, ReportText(language, L"错误地址 / address: %p\r\n",
+            L"エラーアドレス：%p\r\n", L"address: %p\r\n", L"错误地址：%p\r\n"), record->ExceptionAddress);
         MEMORY_BASIC_INFORMATION region{};
         if (record->ExceptionAddress != nullptr &&
             VirtualQuery(record->ExceptionAddress, &region, sizeof(region))) {
-            AppendText(used, L"所属模块 / module: base=%p offset=0x%llX\r\n",
+            AppendText(used, ReportText(language, L"所属模块 / module: base=%p offset=0x%llX\r\n",
+                L"モジュール：base=%p offset=0x%llX\r\n", L"module: base=%p offset=0x%llX\r\n",
+                L"所属模块：base=%p offset=0x%llX\r\n"),
                 region.AllocationBase,
                 static_cast<unsigned long long>(
                     reinterpret_cast<ULONG_PTR>(record->ExceptionAddress) -
@@ -480,20 +523,28 @@ int BuildReport(const char* reason, const EXCEPTION_RECORD* record,
         if ((record->ExceptionCode == EXCEPTION_ACCESS_VIOLATION ||
              record->ExceptionCode == EXCEPTION_IN_PAGE_ERROR) &&
             record->NumberParameters >= 2) {
-            AppendText(used, L"访问类型 / access: %ls target=0x%llX\r\n",
-                AccessName(record->ExceptionInformation[0]),
+            AppendText(used, ReportText(language, L"访问类型 / access: %ls target=0x%llX\r\n",
+                L"アクセス：%ls target=0x%llX\r\n", L"access: %ls target=0x%llX\r\n", L"访问类型：%ls target=0x%llX\r\n"),
+                AccessName(record->ExceptionInformation[0], language),
                 static_cast<unsigned long long>(record->ExceptionInformation[1]));
         }
     }
-    AppendText(used, L"阶段 / phase: %ls\r\n",
+    AppendText(used, ReportText(language, L"阶段 / phase: %ls\r\n",
+        L"段階：%ls\r\n", L"phase: %ls\r\n", L"阶段：%ls\r\n"),
                Widen(phase.load(), narrow, _countof(narrow)));
-    AppendText(used, L"线程 / thread: %lu\r\n", GetCurrentThreadId());
-    AppendText(used, L"进程 / process: %lu  arch=%u build=%hs %hs image_base=%p\r\n",
+    AppendText(used, ReportText(language, L"线程 / thread: %lu\r\n",
+        L"スレッド：%lu\r\n", L"thread: %lu\r\n", L"线程：%lu\r\n"), GetCurrentThreadId());
+    AppendText(used, ReportText(language, L"进程 / process: %lu  arch=%u build=%hs %hs image_base=%p\r\n",
+        L"プロセス：%lu  arch=%u build=%hs %hs image_base=%p\r\n",
+        L"process: %lu  arch=%u build=%hs %hs image_base=%p\r\n",
+        L"进程：%lu  arch=%u build=%hs %hs image_base=%p\r\n"),
         GetCurrentProcessId(), static_cast<unsigned>(sizeof(void*) * 8),
         __DATE__, __TIME__, GetModuleHandleW(nullptr));
-    AppendFaultEvidence(used, evidence);
+    AppendFaultEvidence(used, evidence, language);
     if (backtraceCount > 0) {
-        AppendText(used, L"调用栈 / backtrace (module+offset):\r\n");
+        AppendText(used, ReportText(language, L"调用栈 / backtrace (module+offset):\r\n",
+            L"コールスタック（モジュール + オフセット）：\r\n", L"backtrace (module+offset):\r\n",
+            L"调用栈（模块 + 偏移）：\r\n"));
         for (int i = 0; i < backtraceCount; ++i) {
             wchar_t frame[320];
             FormatFrame(frame, _countof(frame), backtraceFrames[i]);
@@ -502,7 +553,8 @@ int BuildReport(const char* reason, const EXCEPTION_RECORD* record,
     }
     // Equal DLL names do not imply equal code offsets. Record mapped identities
     // without loading libraries, allocating, or consulting the damaged scene.
-    AppendText(used, L"运行库 / loaded graphics modules:\r\n");
+    AppendText(used, ReportText(language, L"运行库 / loaded graphics modules:\r\n",
+        L"読み込まれたグラフィックスモジュール：\r\n", L"loaded graphics modules:\r\n", L"已加载的图形模块：\r\n"));
     auto& systemD3d = faultScratch.systemD3d;
     auto& chainedD3d = faultScratch.chainedD3d;
     const auto systemLength = GetSystemDirectoryW(systemD3d, MAX_PATH);
@@ -628,26 +680,39 @@ void SaveRecoveryResult() noexcept {
 void ShowLastError(const char* reason, const EXCEPTION_RECORD* record,
                    const FaultEvidence* evidence = nullptr) noexcept {
     if (!ErrorDialogsEnabled()) return;
-    int used = BuildReport(reason, record, evidence);
+    const auto language = uiLanguage.load(std::memory_order_relaxed);
+    int used = BuildReport(reason, record, evidence, language);
     if (*errorLogPath && !errorLogFailure)
-        AppendText(used, L"\r\n错误日志 / error log: %ls\r\n", errorLogPath);
-    else AppendText(used, L"\r\n无法保存错误日志 / could not save error log (Win32=%lu)\r\n", errorLogFailure);
-    AppendText(used, L"最后记录 / last messages:\r\n");
+        AppendText(used, ReportText(language, nullptr, L"\r\nエラーログ：%ls\r\n",
+            L"\r\nerror log: %ls\r\n", L"\r\n错误日志：%ls\r\n"), errorLogPath);
+    else AppendText(used, ReportText(language, nullptr,
+        L"\r\nエラーログを保存できませんでした (Win32=%lu)\r\n",
+        L"\r\ncould not save error log (Win32=%lu)\r\n", L"\r\n无法保存错误日志 (Win32=%lu)\r\n"), errorLogFailure);
+    AppendText(used, ReportText(language, nullptr,
+        L"最後の記録：\r\n", L"last messages:\r\n", L"最后记录：\r\n"));
     AppendRecentLines(used);
-    AppendText(used, L"\r\n点击确定后关闭程序 / Press OK to close the program.\r\n"
-                     L"(Ctrl+C 复制以上信息 / Ctrl+C copies this text)\r\n");
+    AppendText(used, ReportText(language, nullptr,
+        L"\r\n「OK」を押すとプログラムを終了します。\r\n(Ctrl+C でこの情報をコピーできます)\r\n",
+        L"\r\nPress OK to close the program.\r\n(Ctrl+C copies this text)\r\n",
+        L"\r\n点击确定后关闭程序。\r\n(Ctrl+C 复制以上信息)\r\n"));
+    const auto* title = ReportText(language, nullptr, L"MikuMikuStudio - 致命的なエラー",
+        L"MikuMikuStudio - Fatal error", L"MikuMikuStudio - 致命错误");
 
-    const int result = MessageBoxW(nullptr, dialogText,
-        L"MikuMikuStudio - 致命错误 / Fatal error",
+    const int result = MessageBoxW(nullptr, dialogText, title,
         MB_OK | MB_ICONERROR | MB_SETFOREGROUND | MB_TOPMOST | MB_TASKMODAL);
     if (result == 0) {
         // The box could not be created (no interactive desktop, exhausted
         // desktop heap).  Retry with the minimal flag set instead of losing
         // the report and letting the process vanish.
-        MessageBoxW(nullptr, dialogText,
-                    L"MikuMikuStudio - 致命错误 / Fatal error",
+        MessageBoxW(nullptr, dialogText, title,
                     MB_OK | MB_ICONERROR);
     }
+}
+
+void AttemptRecovery(DWORD code) noexcept {
+    auto backup = shuttingDown.load() ? shutdownBackup.load() : crashBackup.load();
+    if (backup) backup(code);
+    SaveRecoveryResult();
 }
 
 [[noreturn]] void Fail(const char* reason, DWORD code, void* address) noexcept {
@@ -658,9 +723,7 @@ void ShowLastError(const char* reason, const EXCEPTION_RECORD* record,
         record.ExceptionCode = code;
         record.ExceptionAddress = address;
         SaveErrorLog(reason, &record);
-        if (!shuttingDown.load(std::memory_order_relaxed))
-            if (auto backup = crashBackup.load()) backup(code);
-        SaveRecoveryResult();
+        AttemptRecovery(code);
         // Teardown faults (after the close was confirmed) stay silent: the
         // settings are saved and the window is gone, so a modal error box
         // would only look like the program failed to close.
@@ -707,9 +770,7 @@ LONG WINAPI OnCrash(EXCEPTION_POINTERS* pointers) noexcept {
     CaptureFaultEvidence(evidence, record, captured.ContextRecord);
     if (evidence.contextAvailable) CaptureBacktraceSafely(&evidence.context);
     SaveErrorLog(nullptr, &record, &evidence);
-    if (!shuttingDown.load(std::memory_order_relaxed))
-        if (auto backup = crashBackup.load()) backup(record.ExceptionCode);
-    SaveRecoveryResult();
+    AttemptRecovery(record.ExceptionCode);
     if (!shuttingDown.load(std::memory_order_relaxed))
         ShowLastError(nullptr, &record, &evidence);
     // Returning EXCEPTION_EXECUTE_HANDLER lets the system finish the process
@@ -739,7 +800,10 @@ bool ErrorDialogsEnabled() noexcept { return errorDialogsEnabled.load(std::memor
     std::exit(1);
 }
 
-void SetCrashBackup(CrashBackup callback) noexcept { crashBackup.store(callback); }
+void SetCrashBackup(CrashBackup callback, CrashBackup duringShutdown) noexcept {
+    shutdownBackup.store(duringShutdown);
+    crashBackup.store(callback);
+}
 void SetErrorLogDirectory(const wchar_t* directory) noexcept {
     if (!directory || wcsnlen_s(directory, _countof(configuredErrorDirectory)) >= _countof(configuredErrorDirectory)) return;
     AcquireSRWLockExclusive(&errorDirectoryLock);
@@ -748,6 +812,7 @@ void SetErrorLogDirectory(const wchar_t* directory) noexcept {
 }
 
 void Initialize() noexcept {
+    SetUiLanguage(UiLanguageFromWindows(GetUserDefaultUILanguage()));
     // Resolve the real EXE before a crash, without creating a directory or file.
     PrepareCrashDirectory();
     ULONG reserve = 64 * 1024;
@@ -783,13 +848,25 @@ void WritePath(const char* label, const wchar_t* path) noexcept {
 }
 
 void SetPhase(const char* value) noexcept { phase.store(value, std::memory_order_relaxed); }
+void SetUiLanguage(unsigned char language) noexcept {
+    uiLanguage.store(language <= kUiChinese ? language : kUiEnglish, std::memory_order_relaxed);
+}
 
 void TraceV(const char* format, va_list args) noexcept {
     // Opt-in outside fatal errors. The guards call
     // this so a field session can see what they rejected without a crash.
     const char* path = std::getenv("MIKUMIKUSTUDIO_TRACE_FILE");
+#if defined(MMS_ENABLE_UI_GESTURES) && MMS_ENABLE_UI_GESTURES
+    if ((!path || !path[0]) && std::strncmp(format, "GESTURE ", 8) == 0)
+        path = std::getenv("MIKUMIKUSTUDIO_GESTURE_TRACE_FILE");
+#endif
     if (path == nullptr || path[0] == '\0')
         return;
+    // The render thread and the sequence encoder can finish frames together.
+    // Separate CRT append streams can otherwise write at the same file offset.
+    static SRWLOCK traceLock = SRWLOCK_INIT;
+    AcquireSRWLockExclusive(&traceLock);
+    struct Unlock { ~Unlock() { ReleaseSRWLockExclusive(&traceLock); } } unlock;
     FILE* stream = std::fopen(path, "a");
     if (stream == nullptr)
         return;

@@ -8,6 +8,7 @@
 #include "mikumikustudio/plugin_runtime.hpp"
 #include "mikumikustudio/bake_ui_lock.hpp"
 #include "../plugins/native_pose_scope.hpp"
+#include "../plugins/legacy_file_callbacks.hpp"
 #include "../plugins/history_runtime.hpp"
 #include "../plugins/native_object_commands.hpp"
 #include <thread>
@@ -17,6 +18,7 @@
 #include "mikumikustudio/frame_limits.hpp"
 #include "mikumikustudio/key_pool.hpp"
 #include "mikumikustudio/autosave.hpp"
+#include "crash_snapshot.hpp"
 #include "mikumikustudio/legacy_mme.hpp"
 #include "mikumikustudio/plugin_storage.hpp"
 #include <mms/storage.h>
@@ -1212,7 +1214,22 @@ static bool SceneBoundaryReady(MMDApp* app) {
 #endif
     return true;
 }
+struct PmmStage {
+    int fd = -1;
+    wchar_t destination[MAX_PATH]{}, temporary[MAX_PATH]{};
+    bool Open(const wchar_t* target, bool frozen);
+    ~PmmStage() {
+        if (fd >= 0) _close(fd);
+        if (*temporary) DeleteFileW(temporary);
+    }
+    PmmStage() = default;
+    PmmStage(const PmmStage&) = delete;
+    PmmStage& operator=(const PmmStage&) = delete;
+};
+
 struct SceneSnapshot {
+    std::unique_ptr<PmmStage> routed;
+    bool diverted = false;
     std::wstring target;
     bool backup = false;
     bool keepPrevious = false;
@@ -1231,7 +1248,9 @@ struct SceneSnapshot {
     std::uint64_t historyBinding = 0, historyRevision = 0;
 #endif
 };
-static bool CaptureScene(MMDApp* app, const wchar_t* target, uint32_t kind, SceneSnapshot& snapshot) {
+static bool RouteProjectOutput(SceneSnapshot& snapshot);
+static bool CaptureScene(MMDApp* app, const wchar_t* target, uint32_t kind, SceneSnapshot& snapshot,
+                         bool standby = false) {
     const bool captureLegacyBackupEffects = kind == MMS_PROJECT_SAVE_AUTOSAVE || kind == MMS_PROJECT_SAVE_CRASH_BACKUP;
     const bool backup = kind == MMS_PROJECT_SAVE_COPY || captureLegacyBackupEffects;
     if (!app) return false;
@@ -1332,10 +1351,12 @@ static bool CaptureScene(MMDApp* app, const wchar_t* target, uint32_t kind, Scen
 #else
     if (invalidPath) {
         if (backup) return false;
-        std::wstring message = L"文件路径超出 PMM 的 255 字节限制，无法无损保存。请缩短路径后重试。\n"
-                               L"Path exceeds the PMM field size. Shorten it before saving.\n\n";
+        std::wstring message = UiText3(s,
+            L"ファイルパスが PMM の 255 バイト制限を超えているため、無損失で保存できません。パスを短くして再試行してください。\n\n",
+            L"Path exceeds the PMM 255-byte field limit and cannot be saved losslessly. Shorten it before saving.\n\n",
+            L"文件路径超出 PMM 的 255 字节限制，无法无损保存。请缩短路径后重试。\n\n");
         message += invalidPath;
-        MessageBoxW(main, message.c_str(), L"保存 / Save", MB_OK | MB_ICONERROR);
+        MessageBoxW(main, message.c_str(), UiText3(s, L"保存", L"Save", L"保存"), MB_OK | MB_ICONERROR);
         return false;
     }
 #endif
@@ -1435,7 +1456,10 @@ static bool CaptureScene(MMDApp* app, const wchar_t* target, uint32_t kind, Scen
     else if (kind == MMS_PROJECT_SAVE_MANUAL && (!*app->EnvFileName() ||
         _wcsicmp(snapshot.target.c_str(), std::filesystem::absolute(app->EnvFileName()).lexically_normal().c_str())))
         kind = MMS_PROJECT_SAVE_AS;
-    snapshot.plugins = std::make_unique<plugins::ProjectSave>(s, snapshot.target.c_str(), kind);
+    // A standby copy has no live save transaction. Capture provider bytes
+    // without opening a batch that would require finish callbacks on a crash.
+    snapshot.plugins = standby ? std::make_unique<plugins::ProjectSave>(s) :
+        std::make_unique<plugins::ProjectSave>(s, snapshot.target.c_str(), kind);
     if (!snapshot.plugins->CanPublishTo(snapshot.target.c_str())) {
         if (!backup && main)
             ShowUiMessage(app,main,UiMessage::SaveWithoutPluginSidecar,MB_OK|MB_ICONWARNING,snapshot.target.c_str());
@@ -1481,7 +1505,7 @@ static bool CaptureScene(MMDApp* app, const wchar_t* target, uint32_t kind, Scen
         return false;
     }
 #endif
-    return !pmmWriteFailed;
+    return !pmmWriteFailed && (backup || RouteProjectOutput(snapshot));
 }
 
 #if !MMD_ORIGINAL_PROFILE
@@ -1501,6 +1525,45 @@ static int OpenFrozenPmmStage(const wchar_t* directory) {
 }
 #endif
 
+bool PmmStage::Open(const wchar_t* target, bool frozen) {
+    wchar_t directory[MAX_PATH]{};
+    wchar_t* filename = nullptr;
+    const DWORD length = GetFullPathNameW(target, MAX_PATH, destination, &filename);
+    if (!length || length >= MAX_PATH || !filename) return false;
+    wcscpy_s(directory, destination); directory[filename - destination] = L'\0';
+#if !MMD_ORIGINAL_PROFILE
+    if (frozen) {
+        fd = OpenFrozenPmmStage(directory);
+        return fd >= 0;
+    }
+#endif
+    // On failure Windows may put the existing parent path in the output
+    // buffer. Only let the destructor remove a file we actually created.
+    wchar_t created[MAX_PATH]{};
+    if (!GetTempFileNameW(directory, L"mms", 0, created)) return false;
+    wcscpy_s(temporary, created);
+    return !_wsopen_s(&fd, temporary, 0x8301, 0x40, 0x80);
+}
+
+// Legacy SDK code can only run on its owning thread. Never expose the live
+// document, the MMS extension tail or the publication step to these callbacks.
+static bool RouteProjectOutput(SceneSnapshot& snapshot) {
+#if !MMD_ORIGINAL_PROFILE
+    namespace files = legacy_mmd_plugin::files;
+    const auto result = files::WriteProject(snapshot.target.c_str(), snapshot.bytes.data(), snapshot.bytes.size(), [&] {
+        snapshot.routed = std::make_unique<PmmStage>();
+        return snapshot.routed->Open(snapshot.target.c_str(), snapshot.plugins->HasCapturedEffects())
+            ? snapshot.routed->fd : -1;
+    });
+    if (result != files::ProjectResult::Continue) {
+        snapshot.diverted = result == files::ProjectResult::Diverted;
+        runtime_log::Write(snapshot.diverted ? "SAVE legacy client consumed PMM" : "SAVE legacy output failed");
+        return false;
+    }
+#endif
+    return true;
+}
+
 // No live scene, window, MME, or graphics access below this boundary.
 static bool WriteSnapshot(SceneSnapshot& snapshot) {
     const wchar_t* target = snapshot.target.c_str();
@@ -1513,39 +1576,24 @@ static bool WriteSnapshot(SceneSnapshot& snapshot) {
             return false;
         }
     }
-    int fd = -1;
-    wchar_t destination[MAX_PATH]{}, directory[MAX_PATH]{}, temporary[MAX_PATH]{};
-    wchar_t* filename = nullptr;
-    const DWORD length = GetFullPathNameW(target, MAX_PATH, destination, &filename);
-    if (!length || length >= MAX_PATH || !filename) return false;
-    wcscpy_s(directory, destination); directory[filename - destination] = L'\0';
-    struct TemporaryFile {
-        int& fd;
-        const wchar_t* path = nullptr;
-        ~TemporaryFile() {
-            if (fd >= 0) _close(fd);
-            if (path) DeleteFileW(path);
-        }
-    } cleanup{fd};
 #if !MMD_ORIGINAL_PROFILE
     const bool frozen = snapshot.plugins->HasCapturedEffects();
-    if (frozen) {
-        fd = OpenFrozenPmmStage(directory);
-        if (fd < 0) return false;
-    }
 #else
     constexpr bool frozen = false;
 #endif
-    if (!frozen) {
-        if (!GetTempFileNameW(directory, L"mms", 0, temporary)) return false;
-        cleanup.path = temporary;
-        if (_wsopen_s(&fd, temporary, 0x8301, 0x40, 0x80)) return false;
-    }
-    for (std::size_t offset = 0; offset < snapshot.bytes.size();) {
-        const auto count = static_cast<unsigned>(std::min<std::size_t>(
-            snapshot.bytes.size() - offset, 0x40000000));
-        if (_write(fd, snapshot.bytes.data() + offset, count) != static_cast<int>(count)) return false;
-        offset += count;
+    auto routed = std::move(snapshot.routed);
+    PmmStage local;
+    auto& stage = routed ? *routed : local;
+    int& fd = stage.fd;
+    const auto* temporary = stage.temporary;
+    if (!routed) {
+        if (!stage.Open(target, frozen)) return false;
+        for (std::size_t offset = 0; offset < snapshot.bytes.size();) {
+            const auto count = static_cast<unsigned>(std::min<std::size_t>(
+                snapshot.bytes.size() - offset, 0x40000000));
+            if (_write(fd, snapshot.bytes.data() + offset, count) != static_cast<int>(count)) return false;
+            offset += count;
+        }
     }
     const auto standardBytes = snapshot.bytes.size();
     const bool written =
@@ -1571,8 +1619,8 @@ static bool WriteSnapshot(SceneSnapshot& snapshot) {
     if (!published) return false;
 #else
     if (snapshot.keepPrevious && !snapshot.numberedManualVersions) {
-        if (!pmm_versions::Publish(temporary, destination)) return false;
-    } else if (!MoveFileExW(temporary, destination,
+        if (!pmm_versions::Publish(temporary, stage.destination)) return false;
+    } else if (!MoveFileExW(temporary, stage.destination,
         ((backup || snapshot.numberedManualVersions) ? 0 : MOVEFILE_REPLACE_EXISTING) | MOVEFILE_WRITE_THROUGH)) return false;
 #endif
 #if !MMD_ORIGINAL_PROFILE
@@ -1773,6 +1821,17 @@ bool SaveSceneBackup(MMDApp* app, const wchar_t* target, bool crash, bool& effec
                              &effectsPublished, &completion);
 }
 
+std::function<bool()> FreezeCrashSnapshot(MMDApp* app, const wchar_t* destination, bool& effects, bool replacing) {
+    if (!SceneBoundaryReady(app) || saveInProgress.exchange(true)) return {};
+    SaveEditScope editScope(app);
+    editScope.end = SaveEditScope::End::ReplayClose;
+    if (replacing && !plugins::CanRefreshRecovery(app)) return {};
+    auto frozen = std::make_shared<SceneSnapshot>();
+    if (!CaptureScene(app, destination, MMS_PROJECT_SAVE_CRASH_BACKUP, *frozen, true)) return {};
+    effects = frozen->plugins && frozen->plugins->HasCapturedEffects();
+    return [frozen = std::move(frozen)] { return WriteSnapshot(*frozen); };
+}
+
 namespace background_save {
 namespace {
 struct Job {
@@ -1942,6 +2001,11 @@ bool Request(MMDApp* app, const wchar_t* destination, Options options) {
         pending->options = std::move(options);
         SetStatus(app, backup ? Status::BackingUp : Status::Saving, true);
         if (!CaptureScene(app, destination, backup ? MMS_PROJECT_SAVE_AUTOSAVE : MMS_PROJECT_SAVE_MANUAL, pending->snapshot)) {
+            if (pending->snapshot.diverted) {
+                statusUntil = 0;
+                Repaint(app);
+                return false;
+            }
             SetStatus(app, pending->snapshot.effectCaptureFailed ? Status::EffectCaptureFailed :
                 backup ? Status::BackupFailed : Status::Failed);
             return false;

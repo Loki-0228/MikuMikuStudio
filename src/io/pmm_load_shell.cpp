@@ -1,7 +1,11 @@
 #include "mikumikustudio/background_save.hpp"
+#include "mikumikustudio/autosave.hpp"
 #include "mikumikustudio/build_profile.hpp"
 #include "mikumikustudio/plugin_storage.hpp"
 #include "mikumikustudio/plugin_runtime.hpp"
+#include "mikumikustudio/progress_dialog.hpp"
+#include "mikumikustudio/update_coordinator.hpp"
+#include "../exports/effect_compile_cache.hpp"
 #include "mikumikustudio/physics_backend.hpp"
 #include "project_open.hpp"
 // ===========================================================================
@@ -325,6 +329,7 @@ bool RecoverSceneResetRefusal(MMDApp* app, bool ownsLoadTransaction,
 }
 
 void AcceptProjectSceneReplacement(MMDApp* app, const wchar_t* candidate) {
+    autosave::DiscardCrashBackup(app);
     if (candidate) wcscpy_s(app->EnvFileName(), kPathFieldCapacity, candidate);
     app->AdvanceSceneGeneration();
     // The new scene may retain the native world and all of its rigid bodies.
@@ -462,15 +467,65 @@ bool LoadSceneFile(const wchar_t* candidate) {
             if (app->MainWindow()) SetWindowTextW(app->MainWindow(), L"MikuMikuDance");
         }
     } restore{app, replaced};
+    progress_dialog::SetDefaultUiLanguage(app->EnglishUI());
+    const wchar_t* fileName = candidate ? std::wcsrchr(candidate, L'\\') : nullptr;
+    fileName = fileName ? fileName + 1 : (candidate ? candidate : L"");
+    const char* title = app->EnglishUI() == 1 ? "Loading Project" :
+                        app->EnglishUI() == 0 ? "プロジェクトの読み込み" : "正在加载工程";
+    const char* stageInit = app->EnglishUI() == 1 ? "Reading project header..." :
+                            app->EnglishUI() == 0 ? "プロジェクトヘッダーを読み込み中..." : "正在读取工程头...";
+    progress_dialog::ScopedProgress progress(title, stageInit, false, true);
+    struct ActiveLoadScope {
+        explicit ActiveLoadScope(MmsHandle handle) noexcept { progress_dialog::SetActiveLoadHandle(handle); }
+        ~ActiveLoadScope() noexcept { progress_dialog::SetActiveLoadHandle(0); }
+    } activeLoadScope{progress.Handle()};
+    progress.UpdateWide(0.05f, 0, 0, nullptr, fileName, true);
     bool loaded = false;
     bool resetRefused = false, restoreWindowSize = false;
     project_relocation::LoadScope relocation(*app, std::move(cachePath));
     try {
         loaded = relocation.Run([&] {
-            if (version1) return TryLoadSceneV1(app, input, replaced);
+            if (version1) {
+                progress.UpdateWide(0.20f, 0, 0,
+                    app->EnglishUI() == 1 ? L"Loading PMM v1 scene data..." :
+                    app->EnglishUI() == 0 ? L"PMM v1 シーンデータを読み込み中..." : L"正在载入 PMM v1 场景数据...",
+                    fileName, true);
+                return TryLoadSceneV1(app, input, replaced);
+            }
             input.EnableCheckedReads();
+            progress.UpdateWide(0.20f, 0, 0,
+                app->EnglishUI() == 1 ? L"Loading PMM v2 scene data..." :
+                app->EnglishUI() == 0 ? L"PMM v2 シーンデータを読み込み中..." : L"正在载入 PMM v2 场景数据...",
+                fileName, true);
             return TryLoadSceneV2(app, input, replaced);
         });
+        if (loaded) {
+            progress.UpdateWide(0.90f, 0, 0,
+                app->EnglishUI() == 1 ? L"Applying motion and initial pose..." :
+                app->EnglishUI() == 0 ? L"モーションと初期姿勢を適用中..." : L"正在应用动作与初始姿态...",
+                fileName, true);
+            PlaybackPoseAdvance(app, 0);
+            progress.UpdateWide(0.95f, 0, 0,
+                app->EnglishUI() == 1 ? L"Loading FX and preparing viewport..." :
+                app->EnglishUI() == 0 ? L"FXの読み込みとビューポート準備中..." : L"正在加载 FX 与准备视口...",
+                fileName, true);
+            constexpr ULONGLONG kFxWaitTimeoutMs = 10000;
+            const ULONGLONG waitStart = GetTickCount64();
+            while (effect_compile_cache::ProjectPending() && (GetTickCount64() - waitStart) < kFxWaitTimeoutMs) {
+                const float elapsed = float(GetTickCount64() - waitStart) / float(kFxWaitTimeoutMs);
+                progress.UpdateWide(0.95f + 0.04f * elapsed, 0, 0, nullptr, fileName, false);
+                MSG msg{};
+                while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+                    if (msg.message == WM_QUIT) {
+                        PostQuitMessage(static_cast<int>(msg.wParam));
+                        break;
+                    }
+                    TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+                Sleep(10);
+            }
+        }
     } catch (const SceneResetRefused& refused) {
         input.Close();
         resetRefused = true;
@@ -510,6 +565,10 @@ bool LoadSceneFile(const wchar_t* candidate) {
     if (replaced) LocalizeUI(app);
     if (loaded) restore.pending = false;
     if (loaded) relocation.Complete();
+    if (loaded) {
+        progress_dialog::SetActiveLoadHandle(0);
+        try { updates::RequestViewport(app, false); } catch (...) {}
+    }
     return loaded;
 }
 

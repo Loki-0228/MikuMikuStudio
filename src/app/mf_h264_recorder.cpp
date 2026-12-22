@@ -34,8 +34,10 @@
 #include "mikumikustudio/recording_output_path.hpp"
 #include "../media/staged_output_publication.hpp"
 #include "mikumikustudio/runtime_log.hpp"
+#include "mikumikustudio/trackbar_wheel.hpp"
 #include "mikumikustudio/ui_language.hpp"
 #include "mikumikustudio/wave_audio_context.hpp"
+#include "h264_frame_pixels.hpp"
 
 namespace mikumikustudio {
 void ReleaseSinkWriterQuietly(IMFSinkWriter*& writer) noexcept;
@@ -61,7 +63,7 @@ struct Recording {
     std::int32_t width = 0;
     std::int32_t height = 0;
     // Set when the export runs on the hardware encoder: the Sink Writer then
-    // takes NV12 and every BGRA frame is converted in WriteBuiltInH264Frame.
+    // takes NV12 and every BGRA frame is converted directly into its buffer.
     bool nv12Input = false;
     std::uint32_t fpsNumerator = 30;
     std::uint32_t fpsDenominator = 1;
@@ -631,85 +633,9 @@ void FpsToRatio(float fps, std::uint32_t& numerator, std::uint32_t& denominator)
     }
 }
 
-// Packed bottom-up BGRA -> top-down NV12, BT.709 with the 16..235 / 16..240
-// studio range that H.264 normally carries. The hardware encoder asks for NV12
-// (AMD answer in AMF issue #470: H.264 only runs pre-analysis on NV12), so the
-// conversion happens here on the CPU instead of inside the encoder's D3D9
-// colour-conversion path. The shared DirectShow readback buffer stores the
-// bottom scanline first; NV12 requires top-down rows in both planes. RGB32
-// keeps its existing negative stride and must not be flipped a second time.
-// 4:2:0 encoders need even dimensions; source readback retains its original stride.
-constexpr int CodedExtent(int extent) { return extent + (extent & 1); }
-
-void CopyPaddedBgra(const unsigned char* source, int width, int height, unsigned char* target) {
-    const auto rowBytes = static_cast<std::size_t>(width) * 4;
-    const auto pitch = static_cast<std::size_t>(CodedExtent(width)) * 4;
-    if (!(width & 1) && !(height & 1)) {
-        std::memcpy(target, source, rowBytes * height);
-        return;
-    }
-    // Both buffers are bottom-up: a duplicate bottom line goes before row zero.
-    for (int y = 0; y < CodedExtent(height); ++y) {
-        const auto* row = source + std::max(0, y - (height & 1)) * rowBytes;
-        auto* out = target + y * pitch;
-        std::memcpy(out, row, rowBytes);
-        if (width & 1) std::memcpy(out + rowBytes, row + rowBytes - 4, 4);
-    }
-}
-
-void ConvertBgraToNv12(const unsigned char* bgra, int width, int height,
-                       unsigned char* nv12) {
-    const int pitch = CodedExtent(width);
-    const int lines = CodedExtent(height);
-    const std::size_t pixelCount = static_cast<std::size_t>(pitch) * lines;
-    const std::size_t rowBytes = static_cast<std::size_t>(width) * 4;
-    unsigned char* luma = nv12;
-    unsigned char* chroma = nv12 + pixelCount;
-    const auto clampTo = [](int value, int low, int high) {
-        return static_cast<unsigned char>(std::clamp(value, low, high));
-    };
-    for (int y = 0; y < lines; ++y) {
-        const unsigned char* source =
-            bgra + static_cast<std::size_t>(std::max(0, height - 1 - y)) * rowBytes;
-        unsigned char* destination = luma + static_cast<std::size_t>(y) * pitch;
-        for (int x = 0; x < width; ++x) {
-            const int b = source[x * 4 + 0];
-            const int g = source[x * 4 + 1];
-            const int r = source[x * 4 + 2];
-            const int full = (54 * r + 183 * g + 19 * b + 128) >> 8;
-            destination[x] = clampTo(16 + ((219 * full + 128) >> 8), 16, 235);
-        }
-        if (pitch != width) destination[width] = destination[width - 1];
-    }
-    for (int y = 0; y < lines; y += 2) {
-        const unsigned char* row0 =
-            bgra + static_cast<std::size_t>(std::max(0, height - 1 - y)) * rowBytes;
-        const unsigned char* row1 = y + 1 < height ? row0 - rowBytes : row0;
-        unsigned char* destination =
-            chroma + static_cast<std::size_t>(y / 2) * pitch;
-        for (int x = 0; x < width; x += 2) {
-            int b = 0;
-            int g = 0;
-            int r = 0;
-            for (int dy = 0; dy < 2; ++dy) {
-                const unsigned char* row = dy == 0 ? row0 : row1;
-                for (int dx = 0; dx < 2; ++dx) {
-                    const unsigned char* pixel = row + std::min(x + dx, width - 1) * 4;
-                    b += pixel[0];
-                    g += pixel[1];
-                    r += pixel[2];
-                }
-            }
-            b /= 4;
-            g /= 4;
-            r /= 4;
-            const int full = (54 * r + 183 * g + 19 * b + 128) >> 8;
-            destination[x] = clampTo(128 + (((b - full) * 121) >> 8), 16, 240);
-            destination[x + 1] =
-                clampTo(128 + (((r - full) * 143) >> 8), 16, 240);
-        }
-    }
-}
+using h264_pixels::CodedExtent;
+using h264_pixels::CopyPaddedBgra;
+using h264_pixels::ConvertBgraToNv12;
 
 // Builds the H.264 output type and the input type, then adds the video stream
 // to the Sink Writer.  Shared so the settings probe configures the same chain
@@ -943,13 +869,23 @@ bool CreateEncoderProbe(bool system, std::int32_t width, std::int32_t height,
     return true;
 }
 
+constexpr int kEncoderRowHeight = 32;
+constexpr int kEncoderVisibleRows = 12;
+
+HWND CreateEncoderSelector(HWND window, int y) {
+    const HWND selector = CreateWindowExW(0, L"COMBOBOX", L"",
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL,
+        288, y, 282, 180, window, nullptr, GetModuleHandleW(nullptr), nullptr);
+    if (selector && !ui::GuardTrackbarSelector(selector, true)) EnableWindow(selector, FALSE);
+    return selector;
+}
+
 void LayoutEncoderRows(EncoderSettingsDialog* state) {
-    constexpr int rowHeight = 32;
-    constexpr int visibleRows = 12;
     const int firstY = 64;
     for (std::size_t i = 0; i < state->rows.size(); ++i) {
-        const int y = firstY + static_cast<int>(i) * rowHeight - state->scroll;
-        const bool visible = y >= firstY && y < firstY + visibleRows * rowHeight;
+        const int row = static_cast<int>(i) - state->scroll;
+        const int y = firstY + row * kEncoderRowHeight;
+        const bool visible = row >= 0 && row < kEncoderVisibleRows;
         ShowWindow(GetDlgItem(state->window, 1000 + static_cast<int>(i)),
                    visible ? SW_SHOW : SW_HIDE);
         if (state->rows[i].editor != nullptr)
@@ -1138,24 +1074,30 @@ LRESULT CALLBACK EncoderSettingsWndProc(HWND hwnd, UINT message,
             DestroyWindow(hwnd);
             return 0;
         }
-    } else if (message == WM_VSCROLL) {
-        const int maxScroll = std::max(0, static_cast<int>(state->rows.size()) - 12);
-        switch (LOWORD(wParam)) {
-        case SB_LINEUP: state->scroll = std::max(0, state->scroll - 1); break;
-        case SB_LINEDOWN: state->scroll = std::min(maxScroll, state->scroll + 1); break;
-        case SB_PAGEUP: state->scroll = std::max(0, state->scroll - 10); break;
-        case SB_PAGEDOWN: state->scroll = std::min(maxScroll, state->scroll + 10); break;
-        case SB_THUMBPOSITION:
-        case SB_THUMBTRACK: state->scroll = static_cast<int>(HIWORD(wParam)); break;
-        default: break;
+    } else if (message == WM_VSCROLL || message == WM_MOUSEWHEEL) {
+        const int maxScroll = std::max(0, static_cast<int>(state->rows.size()) - kEncoderVisibleRows);
+        int next = state->scroll;
+        if (message == WM_MOUSEWHEEL) {
+            if (GetCapture() || !ui::WheelTargetsPanel(hwnd, lParam)) return 0;
+            next -= GET_WHEEL_DELTA_WPARAM(wParam) / WHEEL_DELTA;
+        } else {
+            if (lParam) return 0;
+            switch (LOWORD(wParam)) {
+            case SB_LINEUP: --next; break;
+            case SB_LINEDOWN: ++next; break;
+            case SB_PAGEUP: next -= 10; break;
+            case SB_PAGEDOWN: next += 10; break;
+            case SB_THUMBPOSITION:
+            case SB_THUMBTRACK: next = HIWORD(wParam); break;
+            default: return 0;
+            }
         }
-        LayoutEncoderRows(state);
-        return 0;
-    } else if (message == WM_MOUSEWHEEL) {
-        const int maxScroll = std::max(0, static_cast<int>(state->rows.size()) - 12);
-        state->scroll = std::clamp(state->scroll - GET_WHEEL_DELTA_WPARAM(wParam) / WHEEL_DELTA,
-                                   0, maxScroll);
-        LayoutEncoderRows(state);
+        next = std::clamp(next, 0, maxScroll);
+        if (next != state->scroll) {
+            state->scroll = next;
+            SetScrollPos(hwnd, SB_VERT, next, TRUE);
+            LayoutEncoderRows(state);
+        }
         return 0;
     } else if (message == WM_CLOSE) {
         state->done = true;
@@ -1534,10 +1476,12 @@ bool ShowH264EncoderSettingsDialog(void* ownerWindow,
         return false;
     }
 
-    const int shownRows = std::min<int>(12, static_cast<int>(state.rows.size()));
-    const int clientHeight = 64 + shownRows * 32 + 64;
+    const bool scrollable = state.rows.size() > kEncoderVisibleRows;
+    const int shownRows = std::min(kEncoderVisibleRows, static_cast<int>(state.rows.size()));
+    const int clientHeight = 64 + shownRows * kEncoderRowHeight + 64;
     RECT windowRect{0, 0, 600, clientHeight};
-    const DWORD style = WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN;
+    const DWORD style = WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN |
+                        (scrollable ? WS_VSCROLL : 0);
     AdjustWindowRectEx(&windowRect, style, FALSE, WS_EX_DLGMODALFRAME);
     HWND owner = state.owner;
     RECT ownerRect{};
@@ -1605,17 +1549,14 @@ bool ShowH264EncoderSettingsDialog(void* ownerWindow,
 
     for (std::size_t i = 0; i < state.rows.size(); ++i) {
         EncoderSettingRow& row = state.rows[i];
-        const int yRow = 64 + static_cast<int>(i) * 32;
+        const int yRow = 64 + static_cast<int>(i) * kEncoderRowHeight;
         HWND label = CreateWindowExW(0, L"STATIC",
             PropertyName(row.property->key, state.uiLanguage),
             WS_CHILD | WS_VISIBLE, 16, yRow, 265, 24, window,
             reinterpret_cast<HMENU>(1000 + i), GetModuleHandleW(nullptr), nullptr);
         (void)label;
         if (row.isList) {
-            row.editor = CreateWindowExW(0, L"COMBOBOX", L"",
-                WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL,
-                288, yRow, 282, 180, window, nullptr,
-                GetModuleHandleW(nullptr), nullptr);
+            row.editor = CreateEncoderSelector(window, yRow);
             for (std::size_t j = 0; j < row.values.size(); ++j) {
                 const std::wstring item = VariantText(row.values[j], &row.property->key,
                                                       state.uiLanguage);
@@ -1648,13 +1589,13 @@ bool ShowH264EncoderSettingsDialog(void* ownerWindow,
         WS_CHILD | WS_VISIBLE | WS_TABSTOP,
         472, buttonY, 88, 28, window, reinterpret_cast<HMENU>(IDCANCEL),
         GetModuleHandleW(nullptr), nullptr);
-    if (state.rows.size() > 12) {
+    if (scrollable) {
         SCROLLINFO scroll{};
         scroll.cbSize = sizeof(scroll);
         scroll.fMask = SIF_RANGE | SIF_PAGE;
         scroll.nMin = 0;
         scroll.nMax = static_cast<int>(state.rows.size()) - 1;
-        scroll.nPage = 12;
+        scroll.nPage = kEncoderVisibleRows;
         SetScrollInfo(window, SB_VERT, &scroll, TRUE);
         LayoutEncoderRows(&state);
     }
@@ -1943,14 +1884,20 @@ bool IsBuiltInH264Recording(const DShowRecorder* recorder) {
     return recorder != nullptr && gRecordings.find(recorder) != gRecordings.end();
 }
 
-bool WriteBuiltInH264Frame(DShowRecorder* recorder, const void* bgra,
-                           std::size_t bytes) {
+static bool SubmitH264Frame(DShowRecorder* recorder, const void* bgra,
+                            std::size_t bytes, std::optional<std::size_t> topDownPitch) {
     std::lock_guard<std::mutex> lock(gRecordingsMutex);
     const auto found = gRecordings.find(recorder);
     if (found == gRecordings.end()) return false;
     Recording& recording = *found->second;
     if (FAILED(recording.writeFailure)) return false;
-    if (bgra == nullptr || bytes != recording.frameBytes) {
+    const auto rowBytes = static_cast<std::size_t>(recording.width) * 4;
+    // Check the last visible pixel without overflowing on an invalid pitch.
+    const bool validSize = topDownPitch
+        ? *topDownPitch >= rowBytes && bytes >= rowBytes &&
+          (bytes - rowBytes) / *topDownPitch >= static_cast<std::size_t>(recording.height - 1)
+        : bytes == recording.frameBytes;
+    if (bgra == nullptr || !validSize) {
         recording.writeFailure = E_INVALIDARG;
         return false;
     }
@@ -1970,9 +1917,10 @@ bool WriteBuiltInH264Frame(DShowRecorder* recorder, const void* bgra,
             // is locked; allocation failure must never skip Unlock/Release.
             ConvertBgraToNv12(static_cast<const unsigned char*>(bgra),
                               recording.width, recording.height,
-                              destination);
+                              destination, topDownPitch.value_or(0));
         } else {
-            CopyPaddedBgra(static_cast<const unsigned char*>(bgra), recording.width, recording.height, destination);
+            CopyPaddedBgra(static_cast<const unsigned char*>(bgra), recording.width,
+                           recording.height, destination, topDownPitch.value_or(0));
         }
         buffer->Unlock();
         hr = buffer->SetCurrentLength(static_cast<DWORD>(sampleBytes));
@@ -1997,6 +1945,16 @@ bool WriteBuiltInH264Frame(DShowRecorder* recorder, const void* bgra,
     }
     if (FAILED(hr)) recording.writeFailure = hr;
     return SUCCEEDED(hr);
+}
+
+bool WriteBuiltInH264Frame(DShowRecorder* recorder, const void* bgra,
+                           std::size_t bytes) {
+    return SubmitH264Frame(recorder, bgra, bytes, std::nullopt);
+}
+
+bool WriteBuiltInH264FrameTopDown(DShowRecorder* recorder, const void* bgra,
+                                  std::size_t pitch, std::size_t bytes) {
+    return SubmitH264Frame(recorder, bgra, bytes, pitch);
 }
 
 bool FinishBuiltInH264Recording(DShowRecorder* recorder,

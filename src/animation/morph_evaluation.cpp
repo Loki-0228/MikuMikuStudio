@@ -2,6 +2,7 @@
 #if !MMD_ORIGINAL_PROFILE
 
 #include "mikumikustudio/morph_definition_snapshot.hpp"
+#include "mikumikustudio/bone_morph_math.hpp"
 #include "mikumikustudio/pmx21_morph.hpp"
 
 #include <algorithm>
@@ -17,12 +18,6 @@
 
 namespace mikumikustudio {
 namespace {
-
-// The legacy axis-angle quirk in ModelApplyMorphs subtracts this literal from
-// the angle after a negative quaternion W was passed through acos.
-constexpr double kLegacyPi = 3.140000104904175;
-// Native comparison uses this double literal, not a float narrowing.
-constexpr double kAxisLengthEpsilon = 0.00000011920929;
 
 // The budget follows MorphDefinitionSnapshot: it charges the two owning
 // objects plus the real capacity of every retained vector against the limit,
@@ -40,18 +35,6 @@ void RequireFinite(const float* values, std::size_t count, const char* message) 
 }
 
 // D3DXQuaternionMultiply(out, a, b): out = a * b (Hamilton product).
-void QuatMul(float out[4], const float a[4], const float b[4]) {
-    float result[4];
-    result[0] = a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1];
-    result[1] = a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0];
-    result[2] = a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3];
-    result[3] = a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2];
-    out[0] = result[0];
-    out[1] = result[1];
-    out[2] = result[2];
-    out[3] = result[3];
-}
-
 // One bone-morph entry, arithmetic identical to AccumBoneEntry in
 // ModelApplyMorphs: clamp W, double acos, legacy angle shift, float axis
 // length, original-order right multiply with no normalization.
@@ -61,36 +44,7 @@ void AccumBoneEntry(mdl::BoneMorphOffsetRecord* work, std::uint32_t workCount,
         static_cast<std::uint32_t>(entry.boneIndex) >= workCount)
         return;
     mdl::BoneMorphOffsetRecord& record = work[entry.boneIndex];
-    float x = entry.rotation[0];
-    float y = entry.rotation[1];
-    float z = entry.rotation[2];
-    float qw = entry.rotation[3];
-    if (qw > 1.0f)
-        qw = 1.0f;
-    else if (qw < -1.0f)
-        qw = -1.0f;
-    double angle = std::acos(static_cast<double>(qw));
-    if (qw < 0.0f) angle -= kLegacyPi;
-    const double length =
-        std::sqrt(static_cast<double>(x * x + y * y + z * z));
-    float q[4];
-    if (angle == 0.0 || length < kAxisLengthEpsilon) {
-        q[0] = 0.0f;
-        q[1] = 0.0f;
-        q[2] = 0.0f;
-        q[3] = 1.0f;
-    } else {
-        const double scaled = angle * weight;
-        const double scale = std::sin(scaled) / length;
-        q[0] = static_cast<float>(scale * x);
-        q[1] = static_cast<float>(scale * y);
-        q[2] = static_cast<float>(scale * z);
-        q[3] = static_cast<float>(std::cos(scaled));
-    }
-    QuatMul(record.rotation, record.rotation, q);
-    record.translation[0] += entry.translation[0] * weight;
-    record.translation[1] += entry.translation[1] * weight;
-    record.translation[2] += entry.translation[2] * weight;
+    bone_morph_math::Accumulate(record.rotation, record.translation, entry.rotation, entry.translation, weight);
 }
 
 void ApplyChannel(float& add, float& multiply, float delta, float weight,

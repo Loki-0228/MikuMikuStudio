@@ -37,8 +37,8 @@
 //       when the chain ends.  The original overflows at kBoneKeyCapacity
 //       records (the x64 E build's 600000; the x86 original's 300000) and
 //       raises the "You cannot regist over %d point" box (EN/JP by
-//       model+12740).  This port grows the pool on demand and raises that
-//       box only when the pool cannot grow - the structural index ceiling,
+//       model+12740).  This port grows the pool on demand and reports
+//       only a failed expansion - the structural index ceiling,
 //       or an allocation failure that leaves the model untouched after a
 //       transaction.  model+12720 max-frame bump (exact/insert paths bump
 //       the RAW frameOffset - an original quirk kept).
@@ -53,7 +53,7 @@
 //   RegisterDisplayKeyFromRecord (was Sub49F8C0) (model, frame, view, cnt,
 //             entries21, cnt2, entries28, frameOffset)   IK/display keys
 //     into the 28-byte master records (single chain from record 0): +12
-//     view byte, mark +20, cap 1000.  entries21 = {20-byte name, flag}
+//     view byte, mark +20, dynamic capacity.  entries21 = {20-byte name, flag}
 //     matched per IK chain (chain bone indices are the first dwords of the
 //     model+9920 24-byte structs) filling the record+16 byte array;
 //     entries28 = {20-byte name, u32, u32} matched per selector bone
@@ -99,7 +99,6 @@
 
 #include <cmath>
 #include <cstdint>
-#include <cstdio>
 #include <cstring>
 #include <climits>
 
@@ -108,9 +107,10 @@
 #include "mikumikustudio/bone_key_pool.hpp"
 #include "mikumikustudio/model.hpp"
 #include "mikumikustudio/mmd_app.hpp"
-#include "mikumikustudio/text_encoding.hpp"
+#include "mikumikustudio/ui_message.hpp"
 
 #include "keyframe_common.hpp"
+#include "bone_key_slot.hpp"
 
 namespace mikumikustudio {
 namespace {
@@ -121,42 +121,7 @@ using kfa::RdF32;
 using kfa::Wr32;
 using kfa::WrF32;
 using kfa::RdPtr;
-
-// JP overflow strings (0x52B918 / 0x52B908, SJIS byte-exact)
-const char kJpOverflow[] =
-    "\x93\x6f\x98\x5e\x83\x7c\x83\x43\x83\x93\x83\x67\x90\x94\x82\xaa%d"
-    "\x8c\xc2\x82\xf0\x89\x7a\x82\xa6\x82\xdc\x82\xb5\x82\xbd\n"
-    "\x82\xb1\x82\xea\x88\xc8\x8f\xe3\x82\xcc\x93\x6f\x98\x5e\x82\xcd\x8d"
-    "\x73\x82\xa6\x82\xdc\x82\xb9\x82\xf1\n"
-    "\x81\x75\xcc\xda\xb0\xd1\x95\xd2\x8f\x57\x81\x76\x82\xcc\x81\x75\x95"
-    "\x73\x97\x70\xcc\xda\xb0\xd1\x8d\xed\x8f\x9c\x81\x76\x82\xf0\x8e\xc0"
-    "\x8d\x73\x82\xb5\x82\xc4\x89\xba\x82\xb3\x82\xa2";
-const char kJpFrameRegTitle[] =  // 0x52B908 "フレーム登録"
-    "\xcc\xda\xb0\xd1\x93\x6f\x98\x5e";
-
-// shared overflow message (limit differs per registrar); the box owner
-// HWND is read from model+0
-void OverflowBox(unsigned char* m, int limit) {
-    char text[256];
-    HWND owner = *reinterpret_cast<HWND*>(m);
-    // x64 sub_7FF7CB4E9390 @0x7FF7CB4E9D4B: language byte selects both the
-    // format and the caption ("register frame" / フレーム登録).  Both bodies go
-    // through MessageBoxJp: the JP literals are byte-exact Shift-JIS, and
-    // MessageBoxA decodes them with the *system* code page (CP936 on a Chinese
-    // Windows), which garbles every line of this box - the box the F-key
-    // "paste to another frame" command (case 250) can raise from
-    // RegisterBoneKey.  ASCII decodes identically under CP932, so the English
-    // branch is unaffected.
-    if (mikumikustudio::mdl::Mdl(m)->physicsFlags != 0) {
-        sprintf_s(text, 0x100,
-                  "You cannot regist over %d point\n"
-                  "Please execute 'delete unused frame'", limit);
-        text_encoding::MessageBoxJp(owner, text, "register frame", 0);
-    } else {
-        sprintf_s(text, 0x100, kJpOverflow, limit);
-        text_encoding::MessageBoxJp(owner, text, kJpFrameRegTitle, 0);
-    }
-}
+using kfa::AllocateBoneKeySlot;
 
 // These pools now grow on demand. Allocation/index failure must not
 // claim that the old initial capacity is a registration policy limit.
@@ -167,53 +132,8 @@ void KeyPoolAllocationBox(unsigned char* model) {
         L"Cannot allocate keyframe memory or represent more key indices.",
         L"无法分配关键帧内存，或关键帧索引超出可表示范围。"};
     const wchar_t* title[] = {L"フレーム登録", L"register frame", L"注册关键帧"};
-    MessageBoxW(*reinterpret_cast<HWND*>(model), text[language <= 2 ? language : 1],
-                title[language <= 2 ? language : 1], MB_OK | MB_ICONERROR);
-}
-
-// Grows the bone-key pool when a free-slot scan has reached the end of the
-// current block and the caller still needs one more slot.  Returns the new pool
-// pointer, or nullptr when the pool cannot grow (the structural ceiling or a
-// failed allocation); the caller then reports the overflow exactly as before.
-// Every caller must refresh its cached pool pointer and capacity from this
-// result and from mdl::BoneKeyCapacity.
-mdl::BoneKey* GrowBoneKeyPool(unsigned char* m) {
-    mdl::ModelRecord& model = *mdl::Mdl(m);
-    const std::uint64_t needed =
-        static_cast<std::uint64_t>(mdl::BoneKeyCapacity(model.boneKeys)) + 1;
-    if (!mdl::BoneKeyPoolEnsure(model, needed)) return nullptr;
-    return model.boneKeys;
-}
-
-// Finds a free bone-key slot for an insertion.  The scan starts at the
-// persistent search cursor and walks past occupied records; when it reaches the
-// end of the current block the pool grows and the scan continues in the fresh,
-// zero-filled region.  Returns the slot, or -1 when the pool cannot grow any
-// further (out of memory or at the structural ceiling); the caller then reports
-// the overflow exactly as it did when the scan hit the fixed pool end.
-//
-// Growth moves the pool, so `keys` and `capacity` are refreshed here; callers
-// must index the pool again through the refreshed pointer rather than keep a
-// reference taken before the call.
-int AllocateBoneKeySlot(unsigned char* m, mdl::BoneKey*& keys,
-                        std::size_t& capacity) {
-    int slot = mdl::Mdl(m)->searchCursor;
-    if (static_cast<std::size_t>(slot) >= capacity) {
-        keys = GrowBoneKeyPool(m);
-        if (keys == nullptr) return -1;
-        capacity = mdl::BoneKeyCapacity(*mdl::Mdl(m));
-    }
-    if (keys[slot].frame == 0) return slot;
-    for (;;) {
-        ++mdl::Mdl(m)->searchCursor;
-        ++slot;
-        if (static_cast<std::size_t>(slot) >= capacity) {
-            keys = GrowBoneKeyPool(m);
-            if (keys == nullptr) return -1;
-            capacity = mdl::BoneKeyCapacity(*mdl::Mdl(m));
-        }
-        if (keys[slot].frame == 0) return slot;
-    }
+    ShowUiMessageBox(g_Block, *reinterpret_cast<HWND*>(model), text[language <= 2 ? language : 1],
+                     title[language <= 2 ? language : 1], MB_OK | MB_ICONERROR);
 }
 
 // copy the parsed bone-key fields into a 60-byte record (the exact-
@@ -955,7 +875,7 @@ bool RegisterDisplayKeyFromRecord(unsigned char* model, int frameArg,
             // append
             std::uint32_t free_ = 0;
             if (!mdl::DisplayKeyFreeSlot(*mdl::Mdl(m), free_)) {
-                OverflowBox(m, static_cast<int>(mdl::KeyPoolCapacity(keys)));
+                KeyPoolAllocationBox(m);
                 return false;
             }
             keys[cur].next = static_cast<std::uint32_t>(free_);
@@ -979,7 +899,7 @@ bool RegisterDisplayKeyFromRecord(unsigned char* model, int frameArg,
     // insert before cur
     std::uint32_t free_ = 0;
     if (!mdl::DisplayKeyFreeSlot(*mdl::Mdl(m), free_)) {
-        OverflowBox(m, static_cast<int>(mdl::KeyPoolCapacity(keys)));
+        KeyPoolAllocationBox(m);
         return false;
     }
     const int prev = static_cast<int>(keys[cur].previous);
@@ -1045,7 +965,7 @@ void RegisterDisplayKeyCurrent(unsigned char* model, int frameArg) {
 
     std::uint32_t freeIndex = 0;
     if (!mdl::DisplayKeyFreeSlot(*mdl::Mdl(m), freeIndex)) {
-        OverflowBox(m, static_cast<int>(mdl::KeyPoolCapacity(keys)));
+        KeyPoolAllocationBox(m);
         return;
     }
 

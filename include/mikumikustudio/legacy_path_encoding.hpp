@@ -96,6 +96,20 @@ template<class Read> bool ReadDirectorySpelling(Read&& read, std::wstring& outpu
     std::wstring owned(buffer.data(), count);
     output.swap(owned); return true;
 }
+template<class Provider> bool ShortDirectoryWithProvider(const std::wstring& parent, std::wstring& result,
+                                                        Provider& provider) {
+    std::wstring shortened, expandedShort, expandedOriginal;
+    if (!ReadDirectorySpelling([&](wchar_t* out, DWORD count) { return provider.Short(parent.c_str(), out, count); }, shortened) ||
+        !std::filesystem::path(shortened).is_absolute()) return false;
+    if (!ReadDirectorySpelling([&](wchar_t* out, DWORD count) { return provider.Long(shortened.c_str(), out, count); }, expandedShort) ||
+        !ReadDirectorySpelling([&](wchar_t* out, DWORD count) { return provider.Long(parent.c_str(), out, count); }, expandedOriginal) ||
+        !std::filesystem::path(expandedShort).is_absolute() || !std::filesystem::path(expandedOriginal).is_absolute() ||
+        CompareStringOrdinal(expandedShort.c_str(), int(expandedShort.size()),
+            expandedOriginal.c_str(), int(expandedOriginal.size()), TRUE) != CSTR_EQUAL) return false;
+    result.swap(shortened);
+    return true;
+}
+
 // Injectable directory queries keep error and capacity checks deterministic
 // without depending on a test volume's optional 8.3 naming configuration.
 template<class Provider> bool ProjectFilenameWithProvider(const wchar_t* source, std::size_t capacity,
@@ -117,15 +131,7 @@ template<class Provider> bool ProjectFilenameWithProvider(const wchar_t* source,
             const auto parent = original.parent_path().native();
             const auto leaf = original.filename().native();
             if (parent.empty() || leaf.empty() || leaf == L"." || leaf == L"..") return false;
-            std::wstring shortened, expandedShort, expandedOriginal;
-            if (!ReadDirectorySpelling([&](wchar_t* out, DWORD count) { return provider.Short(parent.c_str(), out, count); }, shortened) ||
-                !std::filesystem::path(shortened).is_absolute()) return false;
-            if (!ReadDirectorySpelling([&](wchar_t* out, DWORD count) { return provider.Long(shortened.c_str(), out, count); }, expandedShort) ||
-                !ReadDirectorySpelling([&](wchar_t* out, DWORD count) { return provider.Long(parent.c_str(), out, count); }, expandedOriginal) ||
-                !std::filesystem::path(expandedShort).is_absolute() || !std::filesystem::path(expandedOriginal).is_absolute() ||
-                CompareStringOrdinal(expandedShort.c_str(), int(expandedShort.size()),
-                    expandedOriginal.c_str(), int(expandedOriginal.size()), TRUE) != CSTR_EQUAL) return false;
-            projected = std::move(shortened);
+            if (!ShortDirectoryWithProvider(parent, projected, provider)) return false;
             if (projected.back() != L'\\' && projected.back() != L'/') projected.push_back(L'\\');
             // Concatenate the original leaf literally; never pass it through
             // GetShortPathNameW or permit path::operator/ to reinterpret it.
@@ -143,6 +149,13 @@ template<class Provider> bool ProjectFilenameWithProvider(const wchar_t* source,
     } catch (...) { return false; }
 }
 } // namespace detail
+
+// Resolve the parent only. A provider may return the original spelling on
+// volumes without short names. Callers decide whether it is useful.
+inline bool ShortDirectory(const std::wstring& parent, std::wstring& result) {
+    detail::DirectoryPathProvider provider;
+    return detail::ShortDirectoryWithProvider(parent, result, provider);
+}
 
 // Private legacy transport for providers with verifiable 8.3 parent names.
 // The original basename is retained so derived .fx/.emd names still identify

@@ -1,5 +1,6 @@
 #include "d3dx_hooks.hpp"
 #include "technique_table.hpp"
+#include "../render/compressed_effect.hpp"
 #include <algorithm>
 #include <array>
 namespace mme_re::mmhack {
@@ -68,7 +69,26 @@ HRESULT WINAPI hooked_load_mesh_w(LPCWSTR filename, DWORD options, IDirect3DDevi
   return result;
 }
 HRESULT WINAPI hooked_create_effect_resource_a(IDirect3DDevice9* device, HMODULE source, LPCSTR resource, const D3DXMACRO* macros, ID3DXInclude* include, DWORD flags, ID3DXEffectPool* pool, ID3DXEffect** output, ID3DXBuffer** errors) {
-  const auto result = D3DXCreateEffectFromResourceA(runtime().unwrap(device), source, resource, macros, include, flags, pool, output, errors);
+  // The host's default effect must be available synchronously at the first
+  // BeginScene. D3DX can load raw resources but cannot read our LFX1 container.
+  std::vector<char> decoded;
+  if (!source && (resource == MAKEINTRESOURCEA(117) || resource == MAKEINTRESOURCEA(118))) {
+    const auto info = FindResourceA(nullptr, resource, MAKEINTRESOURCEA(10));
+    const DWORD size = info ? SizeofResource(nullptr, info) : 0;
+    const auto memory = size ? LoadResource(nullptr, info) : nullptr;
+    const auto* data = memory ? static_cast<const char*>(LockResource(memory)) : nullptr;
+    if (data && size >= 4 && std::memcmp(data, "LFX1", 4) == 0) {
+      try {
+        if (!mikumikustudio::effect_res::MaybeDecompress(data, size, decoded))
+          return HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
+      } catch (const std::bad_alloc&) {
+        return E_OUTOFMEMORY;
+      }
+    }
+  }
+  const auto result = decoded.empty()
+      ? D3DXCreateEffectFromResourceA(runtime().unwrap(device), source, resource, macros, include, flags, pool, output, errors)
+      : D3DXCreateEffect(runtime().unwrap(device), decoded.data(), static_cast<UINT>(decoded.size()), macros, include, flags, pool, output, errors);
   auto& state = runtime().state;
   if (result == S_OK && !state.effect && output && *output) {
     state.technique_indices.clear();

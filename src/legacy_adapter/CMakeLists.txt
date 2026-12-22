@@ -54,7 +54,13 @@ endif()
 
 target_compile_features(MMDFacade PRIVATE cxx_std_17)
 target_link_options(MMDFacade PRIVATE /EXPORT:MMSPluginGetApi /EXPORT:MMSFacadeProjectEditorFlags /EXPORT:MMSFacadeReadAccessoryAttachment /EXPORT:MMSFacadeReadObjectNameW /EXPORT:MMSFacadeReadObjectSourcePathW /EXPORT:MMSFacadeReadObjectSourcePathAtW)
-target_link_options(MMDFacade PRIVATE /EXPORT:MMSFacadeCaptureAccessoryParents /EXPORT:MMSFacadeApplyAccessoryParents
+target_link_options(MMDFacade PRIVATE /EXPORT:MMSFacadeReadTimeline /EXPORT:MMSFacadeReadAccessoryTracks /EXPORT:MMSFacadeReadModelRow /EXPORT:MMSFacadeCaptureAccessoryParents /EXPORT:MMSFacadeApplyAccessoryParents
+    /EXPORT:MMSFacadeReadModelTracks /EXPORT:MMSFacadeReadModelTrackLabels /EXPORT:MMSFacadeReadModelMarks
+    /EXPORT:MMSFacadeReadBoneEdits /EXPORT:MMSFacadeReadLocalBoneSamples /EXPORT:MMSFacadeReadBoneKeys
+    /EXPORT:MMSFacadeReadLocalMorphs /EXPORT:MMSFacadeReadMorphKeys /EXPORT:MMSFacadeReadTrackStates
+    /EXPORT:MMSFacadeReadDisplayKeys /EXPORT:MMSFacadeReadCurveRateState /EXPORT:MMSFacadeReadPointerState /EXPORT:MMSFacadeReadUiCoordApis
+    /EXPORT:MMSFacadeApplyPoseBatch
+    /EXPORT:MMSFacadeApplyBoneKeys /EXPORT:MMSFacadeApplyMorphKeys /EXPORT:MMSFacadeApplyDisplayKeys
     /EXPORT:MMSFacadeCancelAccessoryParents /EXPORT:MMSFacadeReleaseAccessoryParents)
 
 target_compile_definitions(MMDFacade PRIVATE

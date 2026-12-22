@@ -25,7 +25,7 @@ using DynamicsWorldBase = btSoftRigidDynamicsWorld;
 
 class SoftGroundDispatcher final : public btCollisionDispatcher {
 public:
-    using btCollisionDispatcher::btCollisionDispatcher;
+    explicit SoftGroundDispatcher(btCollisionConfiguration* config);
     void SetGround(const btRigidBody* ground) noexcept { ground_ = ground; }
     const btRigidBody* Ground() const noexcept { return ground_; }
 
@@ -46,6 +46,29 @@ public:
 
     btScalar LocalTime() const { return m_localTime; }
     void ResetLocalTime() { m_localTime = btScalar(0); }
+    // Membership changes include same-count replacements. Scaling a body
+    // changes the external solver topology but does not replace any joints.
+    bool UpdateSpringTuning(btScalar erp, btScalar cfm) noexcept {
+        if (!springTuningDirty_ && springErp_ == erp && springCfm_ == cfm) return false;
+        springTuningDirty_ = false;
+        springErp_ = erp;
+        springCfm_ = cfm;
+        return true;
+    }
+    void addConstraint(btTypedConstraint* constraint, bool disableCollisionsBetweenLinkedBodies = false) override {
+#if !MMD_ORIGINAL_PROFILE
+        ++topologyGeneration_;
+#endif
+        springTuningDirty_ = true;
+        DynamicsWorldBase::addConstraint(constraint, disableCollisionsBetweenLinkedBodies);
+    }
+    void removeConstraint(btTypedConstraint* constraint) override {
+#if !MMD_ORIGINAL_PROFILE
+        ++topologyGeneration_;
+#endif
+        springTuningDirty_ = true;
+        DynamicsWorldBase::removeConstraint(constraint);
+    }
 #if !MMD_ORIGINAL_PROFILE
     physics_preview::Budget previewBudget;
     using StepHook = void (*)(btDiscreteDynamicsWorld&);
@@ -55,6 +78,8 @@ public:
     }
     physics_backend::StepTiming StepTiming() const noexcept { return stepTiming_; }
     void SetStepTiming(const physics_backend::StepTiming& timing) noexcept { stepTiming_ = timing; }
+    void SetOffline() noexcept { offline_ = true; }
+    bool IsOffline() const noexcept { return offline_; }
     void SetEngineOverride(const physics_backend::EngineOverride& engineOverride) noexcept {
         engineOverride_ = engineOverride;
     }
@@ -86,14 +111,6 @@ public:
             softGroundDispatcher_->SetGround(nullptr);
         DynamicsWorldBase::removeRigidBody(body);
     }
-    void addConstraint(btTypedConstraint* constraint, bool disableCollisionsBetweenLinkedBodies = false) override {
-        ++topologyGeneration_;
-        DynamicsWorldBase::addConstraint(constraint, disableCollisionsBetweenLinkedBodies);
-    }
-    void removeConstraint(btTypedConstraint* constraint) override {
-        ++topologyGeneration_;
-        DynamicsWorldBase::removeConstraint(constraint);
-    }
     void addSoftBody(btSoftBody* body, short int collisionFilterGroup = btBroadphaseProxy::DefaultFilter,
                      short int collisionFilterMask = btBroadphaseProxy::AllFilter) {
         ++topologyGeneration_;
@@ -116,7 +133,11 @@ public:
     // History reserves the existing arrays during prepare, then replaces
     // pointer entries without destroying/recreating Bullet bodies or proxies.
     btAlignedObjectArray<btRigidBody*>& HistoryBodies() noexcept { ++topologyGeneration_; return m_nonStaticRigidBodies; }
-    btAlignedObjectArray<btTypedConstraint*>& HistoryConstraints() noexcept { ++topologyGeneration_; return m_constraints; }
+    btAlignedObjectArray<btTypedConstraint*>& HistoryConstraints() noexcept {
+        ++topologyGeneration_;
+        springTuningDirty_ = true;
+        return m_constraints;
+    }
     bool HasActions() const noexcept { return m_actions.size() != 0; }
     std::uint64_t StepSerial() const noexcept { return stepSerial_; }
     int stepSimulation(btScalar dt, int steps = 1,
@@ -125,10 +146,7 @@ public:
         getWorldInfo().m_gravity = getGravity();
         return DynamicsWorldBase::stepSimulation(dt, steps, fixed);
     }
-    void performDiscreteCollisionDetection() override {
-        ++stepSerial_;
-        btDiscreteDynamicsWorld::performDiscreteCollisionDetection();
-    }
+    void performDiscreteCollisionDetection() override;
 private:
     static constexpr btScalar kGroundHalfSpan = 64;
     static constexpr btScalar kGroundHalfDepth = 10;
@@ -179,6 +197,8 @@ private:
             body->defaultCollisionHandler(&contact.object);
         }
     }
+    void calculateSimulationIslands() override;
+    void solveConstraints(btContactSolverInfo& info) override;
     void internalSingleStepSimulation(btScalar dt) override;
     std::uint64_t stepSerial_ = 0;
     std::uint64_t topologyGeneration_ = 1;
@@ -188,8 +208,12 @@ private:
     physics_backend::StepTiming stepTiming_;
     physics_backend::EngineOverride engineOverride_;
     bool embeddedSolverOnly_ = false;
+    bool offline_ = false;
     std::vector<btScalar> savedDamping_;
 #endif
+private:
+    btScalar springErp_ = 0, springCfm_ = 0;
+    bool springTuningDirty_ = true;
 };
 
 }  // namespace mikumikustudio

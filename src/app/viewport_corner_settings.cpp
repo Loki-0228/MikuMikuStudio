@@ -202,6 +202,48 @@ std::atomic<bool>& LegIkPoleValue() noexcept {
     return enabled;
 }
 
+bool ReadMultiKeyBatchDragEnabled() noexcept {
+    try {
+        std::string section;
+        if (system_settings::ReadSection("viewport", section) == system_settings::Result::Ok)
+            return settings_json::Bool(settings_json::Object(section), "multiKeyBatchDragEnabled", false);
+    } catch (...) {}
+    return false;
+}
+
+std::atomic<bool>& MultiKeyBatchDragValue() noexcept {
+    static std::atomic<bool> enabled{ReadMultiKeyBatchDragEnabled()};
+    return enabled;
+}
+
+bool ReadModelComboViewportPickEnabled() noexcept {
+    try {
+        std::string section;
+        if (system_settings::ReadSection("viewport", section) == system_settings::Result::Ok)
+            return settings_json::Bool(settings_json::Object(section), "modelComboViewportPickEnabled", true);
+    } catch (...) {}
+    return true;
+}
+
+std::atomic<bool>& ModelComboViewportPickValue() noexcept {
+    static std::atomic<bool> enabled{ReadModelComboViewportPickEnabled()};
+    return enabled;
+}
+
+bool ReadVideoExportFrameProgressEnabled() noexcept {
+    try {
+        std::string section;
+        if (system_settings::ReadSection("viewport", section) == system_settings::Result::Ok)
+            return settings_json::Bool(settings_json::Object(section), "videoExportFrameProgressEnabled", true);
+    } catch (...) {}
+    return true;
+}
+
+std::atomic<bool>& VideoExportFrameProgressValue() noexcept {
+    static std::atomic<bool> enabled{ReadVideoExportFrameProgressEnabled()};
+    return enabled;
+}
+
 int ReadGuideOpacity() {
     std::string body;
     if (system_settings::ReadSection("viewport", body) == system_settings::Result::Ok) try {
@@ -227,6 +269,42 @@ bool SetLegIkPoleEnabled(bool enabled) noexcept {
     return true;
 }
 
+bool MultiKeyBatchDragEnabled() noexcept {
+    return MultiKeyBatchDragValue().load(std::memory_order_relaxed);
+}
+
+bool SetMultiKeyBatchDragEnabled(bool enabled) noexcept {
+    if (system_settings::WriteSection("viewport", enabled
+        ? "{\"multiKeyBatchDragEnabled\":true}" : "{\"multiKeyBatchDragEnabled\":false}") != system_settings::Result::Ok)
+        return false;
+    MultiKeyBatchDragValue().store(enabled, std::memory_order_relaxed);
+    return true;
+}
+
+bool ModelComboViewportPickEnabled() noexcept {
+    return ModelComboViewportPickValue().load(std::memory_order_relaxed);
+}
+
+bool SetModelComboViewportPickEnabled(bool enabled) noexcept {
+    if (system_settings::WriteSection("viewport", enabled
+        ? "{\"modelComboViewportPickEnabled\":true}" : "{\"modelComboViewportPickEnabled\":false}") != system_settings::Result::Ok)
+        return false;
+    ModelComboViewportPickValue().store(enabled, std::memory_order_relaxed);
+    return true;
+}
+
+bool VideoExportFrameProgressEnabled() noexcept {
+    return VideoExportFrameProgressValue().load(std::memory_order_relaxed);
+}
+
+bool SetVideoExportFrameProgressEnabled(bool enabled) noexcept {
+    if (system_settings::WriteSection("viewport", enabled
+        ? "{\"videoExportFrameProgressEnabled\":true}" : "{\"videoExportFrameProgressEnabled\":false}") != system_settings::Result::Ok)
+        return false;
+    VideoExportFrameProgressValue().store(enabled, std::memory_order_relaxed);
+    return true;
+}
+
 int GuideOpacity() { return GuideOpacityValue().load(std::memory_order_relaxed); }
 void PreviewGuideOpacity(int percent) {
     GuideOpacityValue().store(std::clamp(percent, 0, 100), std::memory_order_relaxed);
@@ -239,6 +317,9 @@ void Reload() {
     }
     PreviewGuideOpacity(ReadGuideOpacity());
     LegIkPoleValue().store(ReadLegIkPoleEnabled(), std::memory_order_relaxed);
+    MultiKeyBatchDragValue().store(ReadMultiKeyBatchDragEnabled(), std::memory_order_relaxed);
+    ModelComboViewportPickValue().store(ReadModelComboViewportPickEnabled(), std::memory_order_relaxed);
+    VideoExportFrameProgressValue().store(ReadVideoExportFrameProgressEnabled(), std::memory_order_relaxed);
 }
 bool SaveGuideOpacity() {
     return system_settings::WriteSection("viewport", "{\"guideOpacity\":" +

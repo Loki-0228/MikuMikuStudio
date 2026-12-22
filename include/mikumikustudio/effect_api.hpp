@@ -44,6 +44,7 @@ void PrepareProjectEffectBytecode(MMDApp&, std::vector<std::wstring> objects, bo
 // preparation is pending. Captures always use the full effect path.
 class LegacyMmeProjectPreview {
 public:
+    bool Active() const noexcept { return active_; }
     explicit LegacyMmeProjectPreview(bool capture) noexcept;
     ~LegacyMmeProjectPreview();
     LegacyMmeProjectPreview(const LegacyMmeProjectPreview&) = delete;

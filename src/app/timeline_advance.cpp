@@ -67,16 +67,29 @@
 
 #include "mikumikustudio/accessory_layout.hpp"
 #include "mikumikustudio/animation_curve_host.hpp"
-#include "mikumikustudio/d3dx_dyn.hpp"
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
 #include "../plugins/native_accessory_parent_history.hpp"
+#include "../plugins/timeline_selection_signal.hpp"
+#include "../model/model_playback_tracks.hpp"
 #include "device_lost_wait.hpp"
+#include "../physics/physics_gravity.hpp"
 
 namespace mikumikustudio {
 namespace {
 
-constexpr double kPiOver180 = 0.01745329238474369;   // dbl_52BB20 region
+// Seek and playback install the perspective matrix here. The frame pass
+// retains its separate orthographic override. Always evaluate the camera
+// track, even when recovery defers the device update until the next frame.
+void SubmitTimelineProjection(MMDApp* app) {
+    D3DRenderer* wrapper = app->Renderer();
+    if (!wrapper || device_lost_wait::Pending(app) || !wrapper->device) return;
+    float projection[16];
+    if (BuildCameraPerspectiveProjection(app, wrapper->aspectRatio, projection)) {
+        wrapper->device->SetTransform(
+            D3DTS_PROJECTION, reinterpret_cast<const D3DMATRIX*>(projection));
+    }
+}
 
 // VA 0x00410140 / x64 sub_7FF7CB47A8B0 - camera-channel bezier easing.
 // ch 0..5 selects the control-byte column; the X curve 3(1-u)^2 u x1 +
@@ -190,7 +203,9 @@ void CopyLightKey(MMDApp* app, const mdl::LightKey& key, bool apply) {
 void ReloadModels(MMDApp* app) {
     if(app && app->CurrentFrame()<0) {
         const auto frame=app->CurrentFrame();app->CurrentFrame()=0;ReloadModels(app);app->CurrentFrame()=frame;
-        negative_frames::EvaluateGlobals(app,frame);return;
+        negative_frames::EvaluateGlobals(app,frame);
+        SyncCameraFovControls(app);
+        return;
     }
     if (app == nullptr)
         return;
@@ -275,28 +290,7 @@ void ReloadModels(MMDApp* app) {
 
     curve_host::Apply(app, curve_host::Kind::Camera, frame);
     SyncCameraFovControls(app);
-    D3DRenderer* wrapper = s.Renderer();
-    // A recording stop or message-driven seek must still evaluate CPU state
-    // while recovery is pending. The successful reset/next frame rebuilds
-    // projection from these current camera values before rendering resumes.
-    if (wrapper != nullptr && !device_lost_wait::Pending(app)) {
-        IDirect3DDevice9* device = wrapper->device;    // +120032
-        if (device != nullptr) {
-            d3dx::D3DXMATRIXF projection{};
-            auto& api = d3dx::Get();
-            if (api.Load()) {
-                api.perspectiveFovLH(
-                    &projection,
-                    static_cast<float>(
-                        static_cast<double>(s.CameraFov()) * kPiOver180),
-                    wrapper->aspectRatio,  // +0x1D4EC
-                    1.0f, 100000.0f);
-                device->SetTransform(
-                    D3DTS_PROJECTION,
-                    reinterpret_cast<const D3DMATRIX*>(&projection));
-            }
-        }
-    }
+    SubmitTimelineProjection(app);
 }
 
 // VA 0x004175A0 - see file header.
@@ -334,24 +328,11 @@ static void AdvancePlaybackGravityTrack(MMDApp* app, double frame) {
                             sizeof(current.direction));
             } else {
                 const mdl::GravityKey& previous = keys[current.previous];
-                const std::uint32_t framePrev = previous.frame;
-                const double t =
-                    (frame - static_cast<double>(framePrev)) /
-                    static_cast<double>(frameCur - framePrev);
-                s.GravityNoiseEnabled() = previous.noiseEnabled;
-                s.GravityNoise() = previous.noise +
-                    static_cast<int>(static_cast<double>(
-                        current.noise - previous.noise) * t);
-                s.GravityMagnitude() = static_cast<float>(
-                    static_cast<double>(current.acceleration -
-                                        previous.acceleration) * t +
-                    previous.acceleration);
-                for (int axis = 0; axis < 3; ++axis) {
-                    s.GravityDirection()[axis] = static_cast<float>(
-                        static_cast<double>(current.direction[axis] -
-                                            previous.direction[axis]) * t +
-                        previous.direction[axis]);
-                }
+                const auto sample = physics_gravity::Between(previous, current, frame);
+                s.GravityNoiseEnabled() = sample.noiseEnabled;
+                s.GravityNoise() = sample.noise;
+                s.GravityMagnitude() = sample.acceleration;
+                std::memcpy(s.GravityDirection(), sample.direction, sizeof(sample.direction));
             }
         }
     }
@@ -384,12 +365,14 @@ static void AdvancePlaybackTracks(MMDApp* app, int advance, bool modelsEnabled,
 
     // ---- 1. per-model keyframe application (0x4175A8) --------------------
     unsigned char** models = s.ModelSlots();
+    bool modelTracksChanged = false;
     for (int j = 0; modelsEnabled && j < kModelSlotCount; ++j) {
         if (models[j] == nullptr) continue;
-        if (visualOnly) SampleModelPlaybackVisual(models[j], seconds, bridge);
-        else AdvanceModelKeyframes(models[j], seconds, physicsMode);
+        modelTracksChanged |= AdvanceModelPlaybackTracks(models[j], seconds, visualOnly ? 0 : physicsMode,
+                                                        visualOnly, bridge);
         if (sampleFrame < 0) negative_frames::EvaluateModel(models[j], sampleFrame);
     }
+    if (modelTracksChanged) plugins::InvalidateTimelineSnapshot(app);
     if (modelsEnabled) model_duplicate::SyncLinkedModels(app, playback_timing::TimelineFrame(seconds));
 
     if (physicsOnly) {
@@ -492,18 +475,7 @@ static void AdvancePlaybackTracks(MMDApp* app, int advance, bool modelsEnabled,
         }
         curve_host::Apply(app, curve_host::Kind::Camera, frame);
         // projection rebuild (0x417A19..0x417A46)
-        D3DRenderer* wrapper = s.Renderer();
-        const float fovRad = static_cast<float>(
-            static_cast<double>(s.CameraFov()) * kPiOver180);
-        d3dx::D3DXMATRIXF mat{};
-        auto* d3dx = &d3dx::Get();
-        if (d3dx->Load())
-            d3dx->perspectiveFovLH(&mat, fovRad,
-                                   wrapper->aspectRatio,  // +0x1D4EC
-                                   1.0f, 100000.0f);
-        IDirect3DDevice9* dev = wrapper->device;   // +120032
-        dev->SetTransform(D3DTS_PROJECTION,
-                          reinterpret_cast<const D3DMATRIX*>(&mat));
+        SubmitTimelineProjection(app);
     }
 
     // ---- 4B. light track (0x417A62..0x417DB5) ------------------------------
@@ -600,6 +572,7 @@ static void AdvancePlaybackTracks(MMDApp* app, int advance, bool modelsEnabled,
     curve_host::Apply(app, curve_host::Kind::Shadow, frame);
     if (editGate && !visualOnly) AdvancePlaybackGravityTrack(app, frame);
     // ---- 6. accessory tracks (0x418093..0x4184E9) ---------------------------
+    bool cursorChanged = false;
     for (int i = 0; i < 0xFF; ++i) {
         if (s.AccessoryTrackActive(i) == 0)
             continue;
@@ -611,6 +584,7 @@ static void AdvancePlaybackTracks(MMDApp* app, int advance, bool modelsEnabled,
         // behaviour (same form Wave1-C left in accessory_paste.cpp).
         mdl::AccessoryRecord* const accessorySlot = s.AccessorySlot(i);
         if (keys == nullptr || accessorySlot == nullptr) {
+            cursorChanged = true;
             s.AccessoryTrackActive(i) = 0;
             cursor = 0;
             continue;
@@ -639,6 +613,7 @@ static void AdvancePlaybackTracks(MMDApp* app, int advance, bool modelsEnabled,
                   s.AccessoryTrackActive(i) != 0))
                 break;
             const std::uint32_t next = rec.next;
+            cursorChanged = true;
             if (next != 0) {
                 cursor = next;
             } else {
@@ -677,11 +652,19 @@ static void AdvancePlaybackTracks(MMDApp* app, int advance, bool modelsEnabled,
             }
         }
     }
+    if (cursorChanged) plugins::InvalidateTimelineSnapshot(app);
     if (sampleFrame < 0) negative_frames::EvaluateGlobals(app, sampleFrame);
 }
 
 void AdvancePlaybackPhysicsTracks(MMDApp* app) {
     AdvancePlaybackTracks(app, 1, true, true);
+}
+
+static void ApplyPlaybackAccessoryCurves(MMDApp* app) {
+    // Discrete cuts need the exact key while continuous curves keep subframes.
+    const double frame = playback_timing::TimelineFrame(app->PlaybackCursorSeconds());
+    for (int slot = 0; slot < 255; ++slot)
+        curve_host::Apply(app, curve_host::Kind::Accessory, frame, slot);
 }
 
 void PlaybackPoseAdvance(MMDApp* app, int advance) {
@@ -691,17 +674,14 @@ void PlaybackPoseAdvance(MMDApp* app, int advance) {
         // discard fractional playback and authored curve interpolation.
         SyncCameraFovControls(app);
         SyncSelfShadowControls(app);
-        const double frame = playback_timing::TimelineFrame(app->PlaybackCursorSeconds());
-        for (int slot = 0; slot < 255; ++slot)
-            curve_host::Apply(app, curve_host::Kind::Accessory, frame, slot);
+        ApplyPlaybackAccessoryCurves(app);
     }
 }
 
 // Geometry export has already evaluated bones in an isolated physics world.
 void SampleGlobalPlaybackTracks(MMDApp* app) {
     AdvancePlaybackTracks(app, 0, false);
-    for (int slot=0;slot<255;++slot)
-        curve_host::Apply(app, curve_host::Kind::Accessory, app->PlaybackCursorSeconds()*30.0, slot);
+    ApplyPlaybackAccessoryCurves(app);
 }
 
 }  // namespace mikumikustudio

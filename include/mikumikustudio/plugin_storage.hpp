@@ -11,6 +11,7 @@ class CompletionTracker;
 struct LiveIdentity;
 }
 namespace plugins {
+bool CanRefreshRecovery(MMDApp*) noexcept;
 class ProjectSave {
     struct Impl;
     std::unique_ptr<Impl> impl_;
@@ -71,6 +72,7 @@ void PluginNotifyDpiChanged(MMDApp*, unsigned dpi);
 void PluginNotifyPropertyChanged(MMDApp*, const std::string& propertyId, uint64_t revision);
 void PluginFramePresented(MMDApp*);
 void PluginFrameBegin(MMDApp*);
+bool PluginDrawPaused(MMDApp*) noexcept;
 void PluginFrameEnd(MMDApp*);
 // The caller holds the backup directory lock. Validate the ownership marker
 // on the supplied open PMM descriptor, then retire its file group under the

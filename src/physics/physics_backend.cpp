@@ -13,12 +13,20 @@
 #include "physics_world_snapshot.hpp"
 #include "../plugins/physics_solver_registry.hpp"
 #include "mikumikustudio/dynamics_world.hpp"
+#include "BulletCollision/CollisionDispatch/btSimulationIslandManager.h"
+#include "BulletCollision/CollisionDispatch/btConvexPlaneCollisionAlgorithm.h"
+#include "BulletSoftBody/btSoftBodyRigidBodyCollisionConfiguration.h"
+#include "../app/playback_step_audit.hpp"
+#include "mikumikustudio/key_pool.hpp"
+#include "mikumikustudio/model.hpp"
 #include "playback_constraint.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <functional>
 #include <limits>
 #include <memory>
+#include <memory_resource>
 #include <unordered_map>
 #include <vector>
 #endif
@@ -28,8 +36,28 @@ namespace {
 Engine selected=Engine::Bullet275;
 #if !MMD_ORIGINAL_PROFILE
 
+struct OwnedBody {
+    btRigidBody* body;
+    MmsHandle solver;
+};
+
+MmsHandle BodyOwner(const std::vector<OwnedBody>& owners, std::size_t index, const btRigidBody* body) {
+    if (index < owners.size() && owners[index].body == body) return owners[index].solver;
+    // A callback can change topology during a hybrid step and move native indices.
+    for (const auto& entry : owners) if (entry.body == body) return entry.solver;
+    return 0;
+}
+
 void Copy(float* out,const btVector3& value) {
     for (int axis=0;axis<3;++axis) out[axis]=value[axis];
+}
+void ReadRigidState(btRigidBody& rigid, std::uint64_t id, MmsPhysicsStateV1& state) {
+    state.id = id;
+    rigid.getWorldTransform().getOpenGLMatrix(state.world);
+    Copy(state.linearVelocity, rigid.getLinearVelocity());
+    Copy(state.angularVelocity, rigid.getAngularVelocity());
+    Copy(state.force, rigid.getTotalForce());
+    Copy(state.torque, rigid.getTotalTorque());
 }
 unsigned Motion(const btRigidBody& body) {
     if (body.isKinematicObject()) return MMS_PHYSICS_MOTION_KINEMATIC;
@@ -139,7 +167,6 @@ void BuildBodyHulls(const std::vector<MmsPhysicsBodyV1>& bodies,
 struct Session {
     struct CachedConstraint {
         const btTypedConstraint* raw = nullptr;
-        const PlaybackSpringConstraint* spring = nullptr;
         unsigned bodyA = 0, bodyB = 0;
         std::uint8_t disableLinkedCollision = 0;
     };
@@ -148,11 +175,15 @@ struct Session {
     MmsHandle settingsApplied = 0;
     std::shared_ptr<physics_solver::World> external;
     std::vector<btRigidBody*> native, boundNative;
+    std::vector<btSoftBody*> boundSoft;
     std::vector<MmsPhysicsBodyV1> bodies, scratchDescriptors;
     std::vector<MmsPhysicsJointV1> joints, scratchConstraints;
     std::unordered_map<const btRigidBody*, unsigned> bodyIndices;
     std::vector<CachedConstraint> cachedConstraints;
+    std::vector<unsigned> passiveJointEnds;
     std::vector<MmsPhysicsStateV1> input,output;
+    std::vector<std::uint32_t> dynamicIndices;
+    bool supportsIncrementalSync = false;
     bool warnedExternal=false;
     bool hasSoftBodies = false;
     bool constraintsValid = false;
@@ -163,10 +194,21 @@ struct Session {
         external.reset();
         topologySynced = false;
     }
+    void SyncSoftBatch(const btAlignedObjectArray<btSoftBody*>* batch) {
+        // Routing can replace a solver's ordered node set without changing
+        // Bullet topology or any rigid descriptor. Retire private history
+        // before the next rigid step, including when the last cloth leaves.
+        const auto count = batch ? static_cast<std::size_t>(batch->size()) : 0;
+        if (boundSoft.size() == count &&
+            (!count || std::equal(boundSoft.begin(), boundSoft.end(), &(*batch)[0]))) return;
+        Reset();
+        boundSoft.clear();
+        if (count) boundSoft.assign(&(*batch)[0], &(*batch)[0] + count);
+    }
     bool Gather(const btDiscreteDynamicsWorld& world,std::vector<MmsPhysicsBodyV1>& descriptors,
                 std::vector<MmsPhysicsJointV1>& constraints,
-                const std::unordered_map<const btRigidBody*, MmsHandle>* bodySolvers = nullptr,
-                MmsHandle targetSolver = 0) {
+                const std::vector<OwnedBody>* bodySolvers = nullptr,
+                MmsHandle targetSolver = 0, bool readStates = true) {
         native.clear();
         descriptors.clear();
         constraints.clear();
@@ -204,9 +246,8 @@ struct Session {
             body.id = native.size() + 1;
             body.motion=Motion(*rigid);
             if (bodySolvers && body.motion == MMS_PHYSICS_MOTION_DYNAMIC) {
-                const auto it = bodySolvers->find(rigid);
-                const MmsHandle owner = it != bodySolvers->end() ? it->second : MmsHandle{0};
-                if (owner != targetSolver) body.motion = MMS_PHYSICS_MOTION_KINEMATIC;
+                if (BodyOwner(*bodySolvers, native.size(), rigid) != targetSolver)
+                    body.motion = MMS_PHYSICS_MOTION_KINEMATIC;
             }
             body.margin=shape->getMargin();
             switch (shape->getShapeType()) {
@@ -267,8 +308,9 @@ struct Session {
             for (int i = 0; i < numConstraints; ++i) {
                 const auto& cached = cachedConstraints[static_cast<std::size_t>(i)];
                 if (world.getConstraint(i) != cached.raw ||
-                    &cached.spring->getRigidBodyA() != native[cached.bodyA] ||
-                    &cached.spring->getRigidBodyB() != native[cached.bodyB]) {
+                    cached.bodyA >= native.size() || cached.bodyB >= native.size() ||
+                    &cached.raw->getRigidBodyA() != native[cached.bodyA] ||
+                    &cached.raw->getRigidBodyB() != native[cached.bodyB]) {
                     reuseConstraints = false;
                     break;
                 }
@@ -283,31 +325,41 @@ struct Session {
             cachedConstraints.reserve(static_cast<std::size_t>(numConstraints));
             for (int i = 0; i < numConstraints; ++i) {
                 const auto* raw = world.getConstraint(i);
-                const auto* joint = dynamic_cast<const PlaybackSpringConstraint*>(raw);
-                if (!joint) {
-                    constraintsValid = false;
-                    return false;
-                }
-                const auto a = bodyIndices.find(&joint->getRigidBodyA());
-                const auto b = bodyIndices.find(&joint->getRigidBodyB());
-                if (a == bodyIndices.end() || b == bodyIndices.end()) {
-                    constraintsValid = false;
-                    return false;
-                }
-                auto& bodyA = const_cast<btRigidBody&>(joint->getRigidBodyA());
-                auto& bodyB = const_cast<btRigidBody&>(joint->getRigidBodyB());
+                auto& bodyA = const_cast<btRigidBody&>(raw->getRigidBodyA());
+                auto& bodyB = const_cast<btRigidBody&>(raw->getRigidBodyB());
+                const auto index = [&](const btRigidBody& body) {
+                    const auto found = bodyIndices.find(&body);
+                    // A one-body constraint uses Bullet's private fixed body.
+                    return found != bodyIndices.end() ? found->second : static_cast<unsigned>(native.size());
+                };
                 const std::uint8_t disableLinked = bodyA.checkCollideWith(&bodyB) ? 0u : 1u;
-                cachedConstraints.push_back({raw, joint, a->second, b->second, disableLinked});
+                cachedConstraints.push_back({raw, index(bodyA), index(bodyB), disableLinked});
             }
             constraintsValid = true;
         }
+        passiveJointEnds.clear();
         for (const auto& entry : cachedConstraints) {
+            // Only joints that can write this solver's dynamic bodies require
+            // support. A two-way joint between dynamic owners must stay in one
+            // solver, so both affected owners fall back to Bullet together.
+            // A snapshot has no target solver and must retain every joint.
+            if (targetSolver) {
+                const auto owns = [&](unsigned i) {
+                    return i < descriptors.size() && descriptors[i].motion == MMS_PHYSICS_MOTION_DYNAMIC;
+                };
+                const bool ownsA = owns(entry.bodyA), ownsB = owns(entry.bodyB);
+                if (!ownsA && !ownsB) continue;
+                if (bodySolvers && ownsA != ownsB) {
+                    const auto other = ownsA ? entry.bodyB : entry.bodyA;
+                    if (other >= native.size() || Motion(*native[other]) == MMS_PHYSICS_MOTION_DYNAMIC)
+                        return false;
+                    passiveJointEnds.push_back(other);
+                }
+            }
+            if (entry.bodyA >= native.size() || entry.bodyB >= native.size()) return false;
+            const auto* joint = dynamic_cast<const PlaybackSpringConstraint*>(entry.raw);
+            if (!joint) return false;
             if (entry.bodyA == entry.bodyB) continue;
-            if (bodySolvers &&
-                descriptors[entry.bodyA].motion != MMS_PHYSICS_MOTION_DYNAMIC &&
-                descriptors[entry.bodyB].motion != MMS_PHYSICS_MOTION_DYNAMIC)
-                continue;
-            const auto* joint = entry.spring;
             MmsPhysicsJointV1 state{};
             state.bodyA = entry.bodyA;
             state.bodyB = entry.bodyB;
@@ -331,53 +383,64 @@ struct Session {
             }
             constraints.push_back(state);
         }
-        input.resize(native.size());
         output.resize(native.size());
-        for (std::size_t i=0;i<native.size();++i) {
-            auto& state=input[i];
-            auto& rigid=*native[i];
-            state={};
-            state.id=descriptors[i].id;
-            rigid.getWorldTransform().getOpenGLMatrix(state.world);
-            Copy(state.linearVelocity,rigid.getLinearVelocity());
-            Copy(state.angularVelocity,rigid.getAngularVelocity());
-            Copy(state.force,rigid.getTotalForce());
-            Copy(state.torque,rigid.getTotalTorque());
+        if (readStates) {
+            input.resize(native.size());
+            for (std::size_t i = 0; i < native.size(); ++i)
+                ReadRigidState(*native[i], descriptors[i].id, input[i]);
         }
         return true;
     }
     template<class T> static bool Same(const std::vector<T>& a,const std::vector<T>& b) {
         return a.size()==b.size()&&(a.empty()||std::memcmp(a.data(),b.data(),a.size()*sizeof(T))==0);
     }
-    bool ValidateOutput() const {
+    static bool ValidateDynamicState(const MmsPhysicsStateV1& state, std::uint64_t expectedId) noexcept {
+        if (state.id != expectedId) return false;
+        for (const auto value : state.linearVelocity) if (!std::isfinite(value)) return false;
+        for (const auto value : state.angularVelocity) if (!std::isfinite(value)) return false;
+        if (std::abs(state.world[3]) > 1e-4f ||
+            std::abs(state.world[7]) > 1e-4f || std::abs(state.world[11]) > 1e-4f ||
+            std::abs(state.world[15] - 1.f) > 1e-4f) return false;
+        for (const auto value : state.world) if (!std::isfinite(value)) return false;
+        const btVector3 x(state.world[0], state.world[1], state.world[2]);
+        const btVector3 y(state.world[4], state.world[5], state.world[6]);
+        const btVector3 z(state.world[8], state.world[9], state.world[10]);
+        constexpr float tolerance = .002f;
+        if (std::abs(x.length2() - 1.f) > tolerance || std::abs(y.length2() - 1.f) > tolerance ||
+            std::abs(z.length2() - 1.f) > tolerance || std::abs(x.dot(y)) > tolerance ||
+            std::abs(y.dot(z)) > tolerance || std::abs(z.dot(x)) > tolerance ||
+            x.cross(y).dot(z) < 0.f) return false;
+        return true;
+    }
+    bool ValidateOutput(const std::vector<MmsPhysicsStateV1>& states) const {
+        if (supportsIncrementalSync) {
+            for (std::size_t k = 0; k < dynamicIndices.size(); ++k) {
+                const std::uint32_t idx = dynamicIndices[k];
+                if (!ValidateDynamicState(output[idx], states[idx].id)) return false;
+            }
+            return true;
+        }
         for (std::size_t i = 0; i < output.size(); ++i) {
             const auto& state = output[i];
-            if (state.id != input[i].id) return false;
-            for (const auto value:state.linearVelocity) if (!std::isfinite(value)) return false;
-            for (const auto value:state.angularVelocity) if (!std::isfinite(value)) return false;
+            if (state.id != states[i].id) return false;
             if (bodies[i].motion != MMS_PHYSICS_MOTION_DYNAMIC) {
                 // Fast path: solver echoed host input pose unchanged (already finite & orthonormal).
-                if (std::memcmp(input[i].world, state.world, sizeof(state.world)) == 0) {
+                if (std::memcmp(states[i].world, state.world, sizeof(state.world)) == 0) {
+                    for (const auto value : state.linearVelocity) if (!std::isfinite(value)) return false;
+                    for (const auto value : state.angularVelocity) if (!std::isfinite(value)) return false;
                     continue;
                 }
-                if (!KeepsHostPose(input[i], state)) return false;
+                if (!KeepsHostPose(states[i], state)) return false;
+                for (const auto value : state.linearVelocity) if (!std::isfinite(value)) return false;
+                for (const auto value : state.angularVelocity) if (!std::isfinite(value)) return false;
+                continue;
             }
-            if (std::abs(state.world[3]) > 1e-4f ||
-                std::abs(state.world[7]) > 1e-4f || std::abs(state.world[11]) > 1e-4f ||
-                std::abs(state.world[15] - 1.f) > 1e-4f) return false;
-            for (const auto value:state.world) if (!std::isfinite(value)) return false;
-            const btVector3 x(state.world[0], state.world[1], state.world[2]);
-            const btVector3 y(state.world[4], state.world[5], state.world[6]);
-            const btVector3 z(state.world[8], state.world[9], state.world[10]);
-            constexpr float tolerance = .002f;
-            if (std::abs(x.length2() - 1.f) > tolerance || std::abs(y.length2() - 1.f) > tolerance ||
-                std::abs(z.length2() - 1.f) > tolerance || std::abs(x.dot(y)) > tolerance ||
-                std::abs(y.dot(z)) > tolerance || std::abs(z.dot(x)) > tolerance ||
-                x.cross(y).dot(z) < 0.f) return false;
+            if (!ValidateDynamicState(state, states[i].id)) return false;
         }
         return true;
     }
-    bool EnsureExternal(bool allowInactive, bool skipPersistedSettings) {
+    bool EnsureExternal(bool allowInactive, bool skipPersistedSettings,
+                        const std::vector<MmsPhysicsStateV1>& states) {
         if (external && external->Available()) return true;
         uint64_t required = joints.empty() ? 0 : MMS_PHYSICS_CAP_SPRING_6DOF;
         for (const auto& body : bodies) {
@@ -389,7 +452,7 @@ struct Session {
         std::vector<MmsPhysicsBodyHullV1> hullEntries;
         std::vector<std::shared_ptr<const mesh_hull_source::PrecomputedModel>> keepAlive;
         if (meshHulls) {
-            BuildBodyHulls(bodies, input, native, fallbackHulls, hullEntries, keepAlive);
+            BuildBodyHulls(bodies, states, native, fallbackHulls, hullEntries, keepAlive);
         }
         if (provider && settingsApplied != provider) {
             if (!skipPersistedSettings) {
@@ -414,44 +477,38 @@ struct Session {
         };
         const MmsPhysicsSceneV1 scene{{sizeof(MmsPhysicsSceneV1), 1, 0},
             static_cast<uint32_t>(bodies.size()), static_cast<uint32_t>(joints.size()),
-            bodies.data(), input.data(), joints.data(),
+            bodies.data(), states.data(), joints.data(),
             meshHulls ? static_cast<std::uint32_t>(hullEntries.size()) : 0u,
             (meshHulls && !hullEntries.empty()) ? hullEntries.data() : nullptr,
             nullptr, queryData};
         external = physics_solver::Create(provider, scene, required, allowInactive);
         return bool(external);
     }
-    bool FillInput(const btDiscreteDynamicsWorld& world,
-                   const std::unordered_map<const btRigidBody*, MmsHandle>* bodySolvers = nullptr,
-                   MmsHandle targetSolver = 0) {
+    bool FillInput(const std::vector<OwnedBody>* bodySolvers, MmsHandle targetSolver, bool readStates) {
         constexpr int nativeCallbacks = btCollisionObject::CF_NO_CONTACT_RESPONSE |
                                         btCollisionObject::CF_CUSTOM_MATERIAL_CALLBACK;
-        input.resize(native.size());
+        if (readStates) input.resize(native.size());
         output.resize(native.size());
+        // A kinematic joint end can become a foreign dynamic body without
+        // changing its proxy motion or the world's topology generation.
+        for (const auto i : passiveJointEnds)
+            if (Motion(*native[i]) == MMS_PHYSICS_MOTION_DYNAMIC) return false;
         for (std::size_t i = 0; i < native.size(); ++i) {
             auto& rigid = *native[i];
             unsigned expectedMotion = Motion(rigid);
             if (bodySolvers && expectedMotion == MMS_PHYSICS_MOTION_DYNAMIC) {
-                const auto it = bodySolvers->find(&rigid);
-                const MmsHandle owner = it != bodySolvers->end() ? it->second : MmsHandle{0};
-                if (owner != targetSolver) expectedMotion = MMS_PHYSICS_MOTION_KINEMATIC;
+                if (BodyOwner(*bodySolvers, i, &rigid) != targetSolver)
+                    expectedMotion = MMS_PHYSICS_MOTION_KINEMATIC;
             }
             if (!rigid.getBroadphaseHandle() || (rigid.getCollisionFlags() & nativeCallbacks) ||
                 expectedMotion != bodies[i].motion)
                 return false;
-            auto& state = input[i];
-            state = {};
-            state.id = bodies[i].id;
-            rigid.getWorldTransform().getOpenGLMatrix(state.world);
-            Copy(state.linearVelocity, rigid.getLinearVelocity());
-            Copy(state.angularVelocity, rigid.getAngularVelocity());
-            Copy(state.force, rigid.getTotalForce());
-            Copy(state.torque, rigid.getTotalTorque());
+            if (readStates) ReadRigidState(rigid, bodies[i].id, input[i]);
         }
         return true;
     }
     bool SyncTopology(const btDiscreteDynamicsWorld& world, MmsHandle selectedProvider,
-                      const std::unordered_map<const btRigidBody*, MmsHandle>* bodySolvers = nullptr) {
+                      const std::vector<OwnedBody>* bodySolvers = nullptr, bool readStates = true) {
         if (!selectedProvider) return false;
         if (const auto* dynamicWorld = dynamic_cast<const DynamicsWorld*>(&world)) {
             const auto gen = dynamicWorld->TopologyGeneration();
@@ -461,17 +518,18 @@ struct Session {
                 topologyGeneration == gen &&
                 world.getCollisionObjectArray().size() == expectedObjects &&
                 world.getNumConstraints() == static_cast<int>(cachedConstraints.size()) &&
-                FillInput(world, bodySolvers, selectedProvider)) {
+                FillInput(bodySolvers, selectedProvider, readStates)) {
                 return true;
             }
         }
-        if (!Gather(world, scratchDescriptors, scratchConstraints, bodySolvers, selectedProvider)) {
+        if (!Gather(world, scratchDescriptors, scratchConstraints, bodySolvers, selectedProvider, readStates)) {
             Reset();
             return false;
         }
         if (provider != selectedProvider) {
             Reset();
             provider = selectedProvider;
+            supportsIncrementalSync = physics_solver::SupportsIncrementalSync(provider);
             warnedExternal = false;
         }
         if (native != boundNative || !Same(scratchDescriptors, bodies) || !Same(scratchConstraints, joints)) {
@@ -479,6 +537,11 @@ struct Session {
             boundNative = native;
             bodies.swap(scratchDescriptors);
             joints.swap(scratchConstraints);
+            dynamicIndices.clear();
+            for (std::uint32_t i = 0; i < bodies.size(); ++i) {
+                if (bodies[i].motion == MMS_PHYSICS_MOTION_DYNAMIC) dynamicIndices.push_back(i);
+            }
+            supportsIncrementalSync = physics_solver::SupportsIncrementalSync(provider);
         }
         if (const auto* dynamicWorld = dynamic_cast<const DynamicsWorld*>(&world)) {
             topologyGeneration = dynamicWorld->TopologyGeneration();
@@ -492,20 +555,23 @@ struct Session {
         if (!SyncTopology(world, selectedProvider)) return false;
         if (native.empty()) {
             if (hasSoftBodies && physics_solver::HasWorldSoftSolver(provider))
-                return EnsureExternal(false, false);
+                return EnsureExternal(false, false, input);
             external.reset();
             return true;
         }
-        return EnsureExternal(false, false);
+        return EnsureExternal(false, false, input);
     }
     bool StepExternal(std::uint32_t stateCount, std::uint32_t solverIterations,
                       float seconds, float erp, float cfm, const StepTiming& timing,
-                      bool allowInactive, bool skipPersistedSettings) {
-        if (!EnsureExternal(allowInactive, skipPersistedSettings)) return false;
+                      bool allowInactive, bool skipPersistedSettings,
+                      const std::vector<MmsPhysicsStateV1>& states) {
+        if (!EnsureExternal(allowInactive, skipPersistedSettings, states)) return false;
         if (!stateCount) return true;
-        // Clear only opaque IDs instead of zero-filling the entire output buffer
-        // (ValidateOutput rejects any entry whose ID was not written by the solver).
-        for (auto& entry : output) entry.id = 0;
+        if (supportsIncrementalSync) {
+            for (const auto index : dynamicIndices) output[index].id = 0;
+        } else {
+            for (auto& entry : output) entry.id = 0;
+        }
         static auto stepQueryData = [](void*, MmsString dataId, void* outStruct, uint32_t outSize) -> MmsResult {
             if (!dataId.data || !dataId.bytes) return MMS_E_ARGUMENT;
             if ((outStruct == nullptr) != (outSize == 0)) return MMS_E_ARGUMENT;
@@ -519,11 +585,12 @@ struct Session {
             return MMS_E_UNSUPPORTED;
         };
         const MmsPhysicsStepV1 request{{sizeof(MmsPhysicsStepV1), 1, 0}, stateCount,
-            solverIterations, seconds, erp, cfm, 0, input.data(), output.data(),
+            solverIterations, seconds, erp, cfm,
+            supportsIncrementalSync ? MMS_PHYSICS_OUTPUT_DYNAMIC_INDEXED : MMS_PHYSICS_OUTPUT_FULL,
+            states.data(), output.data(),
             timing.timelineSpeed, timing.stepRateHz, timing.referenceRateHz, timing.frameBudgetSeconds,
-            0u, 0u, nullptr, nullptr, nullptr, stepQueryData};
-        const bool stepped = external->Step(request);
-        if (stepped && ValidateOutput()) return true;
+            nullptr, stepQueryData};
+        if (external->Step(request) && ValidateOutput(states)) return true;
         external.reset();
         if (!warnedExternal) {
             runtime_log::Trace("PHYSICS external solver %llu rejected its step result",
@@ -537,7 +604,7 @@ struct Session {
         if (!SyncTopology(world, selectedProvider)) return false;
         if (native.empty()) {
             if (hasSoftBodies && physics_solver::HasWorldSoftSolver(provider))
-                StepExternal(0, 0, seconds, 0.f, 0.f, timing, allowInactive, skipPersistedSettings);
+                StepExternal(0, 0, seconds, 0.f, 0.f, timing, allowInactive, skipPersistedSettings, input);
             else external.reset();
             return true;
         }
@@ -546,18 +613,18 @@ struct Session {
         const float erp = world.getSolverInfo().m_erp;
         const float cfm = world.getSolverInfo().m_globalCfm;
         if (!StepExternal(stateCount, solverIterations, seconds, erp, cfm, timing,
-                          allowInactive, skipPersistedSettings)) {
+                          allowInactive, skipPersistedSettings, input)) {
             return false;
         }
-        for (std::size_t i=0;i<native.size();++i) {
-            if (bodies[i].motion != MMS_PHYSICS_MOTION_DYNAMIC) continue;
-            auto& rigid=*native[i];
-            const auto& state=output[i];
+        for (std::size_t k = 0; k < dynamicIndices.size(); ++k) {
+            const std::uint32_t idx = dynamicIndices[k];
+            auto& rigid = *native[idx];
+            const auto& state = output[idx];
+            rigid.setLinearVelocity(btVector3(state.linearVelocity[0], state.linearVelocity[1], state.linearVelocity[2]));
+            rigid.setAngularVelocity(btVector3(state.angularVelocity[0], state.angularVelocity[1], state.angularVelocity[2]));
             btTransform transform;
             transform.setFromOpenGLMatrix(state.world);
             rigid.setCenterOfMassTransform(transform);
-            rigid.setLinearVelocity(btVector3(state.linearVelocity[0],state.linearVelocity[1],state.linearVelocity[2]));
-            rigid.setAngularVelocity(btVector3(state.angularVelocity[0],state.angularVelocity[1],state.angularVelocity[2]));
         }
         return true;
     }
@@ -567,32 +634,110 @@ struct Session {
     };
     bool StepFiltered(btDiscreteDynamicsWorld& world, float seconds, const StepTiming& timing,
                       MmsHandle selectedProvider,
-                      const std::unordered_map<const btRigidBody*, MmsHandle>& bodySolvers,
+                      const std::vector<OwnedBody>& bodySolvers,
+                      const std::vector<MmsPhysicsStateV1>* frameStates,
                       bool skipPersistedSettings,
                       std::vector<PendingWrite>& pendingWrites) {
-        if (!SyncTopology(world, selectedProvider, &bodySolvers)) return false;
-        if (native.empty()) return true;
+        if (!SyncTopology(world, selectedProvider, &bodySolvers, !frameStates)) return false;
+        const auto& states = frameStates ? *frameStates : input;
+        if (states.size() != native.size()) return false;
         const auto stateCount = static_cast<std::uint32_t>(native.size());
         const auto solverIterations = static_cast<std::uint32_t>(world.getSolverInfo().m_numIterations);
         const float erp = world.getSolverInfo().m_erp;
         const float cfm = world.getSolverInfo().m_globalCfm;
         if (!StepExternal(stateCount, solverIterations, seconds, erp, cfm, timing,
-                          true, skipPersistedSettings)) {
+                          true, skipPersistedSettings, states)) {
             return false;
         }
-        for (std::size_t i = 0; i < native.size(); ++i) {
-            if (bodies[i].motion != MMS_PHYSICS_MOTION_DYNAMIC) continue;
-            pendingWrites.push_back({native[i], output[i]});
+        for (std::size_t k = 0; k < dynamicIndices.size(); ++k) {
+            const std::uint32_t idx = dynamicIndices[k];
+            pendingWrites.push_back({native[idx], output[idx]});
         }
         return true;
     }
 };
 std::unordered_map<btDiscreteDynamicsWorld*,std::unique_ptr<Session>> sessions;
-std::unordered_map<btDiscreteDynamicsWorld*,std::unordered_map<MmsHandle, std::unique_ptr<Session>>> hybridSessions;
-std::unordered_map<std::int32_t, std::uint64_t> modelSolverOverrides;
+bool StepSingle(btDiscreteDynamicsWorld& world, float seconds, const StepTiming& timing,
+                const EngineOverride& engineOverride, std::shared_ptr<physics_solver::World>* soft) {
+    const bool overridden = engineOverride.active;
+    const auto provider = overridden
+        ? static_cast<MmsHandle>(engineOverride.solver)
+        : physics_solver::Active();
+    if (!provider || (!overridden && physics_solver::OfflineBakeOnly(provider))) return false;
+    auto& session = sessions[&world];
+    if (!session) session = std::make_unique<Session>();
+    const bool accepted = session->Step(world, seconds, timing, provider,
+                                        overridden, engineOverride.skipPersistedSettings);
+    if (accepted && soft && session->external && session->external->HasSoftStep())
+        *soft = session->external;
+    return accepted;
+}
+class HybridPoolUpstream final : public std::pmr::memory_resource {
+    void* do_allocate(std::size_t bytes, std::size_t alignment) override {
+        // The host disables aligned new. Pool chunks can require alignment
+        // larger than their node type, so provide it without changing that ABI.
+        alignment = std::max(alignment, alignof(void*));
+        const auto overhead = alignment - 1 + sizeof(void*);
+        if (bytes > std::numeric_limits<std::size_t>::max() - overhead) throw std::bad_alloc();
+        void* allocation = ::operator new(bytes + overhead);
+        void* aligned = static_cast<char*>(allocation) + sizeof(void*);
+        auto space = bytes + alignment - 1;
+        std::align(alignment, bytes, aligned, space);
+        static_cast<void**>(aligned)[-1] = allocation;
+        return aligned;
+    }
+    void do_deallocate(void* memory, std::size_t, std::size_t) override {
+        ::operator delete(static_cast<void**>(memory)[-1]);
+    }
+    bool do_is_equal(const std::pmr::memory_resource& other) const noexcept override { return this == &other; }
+};
+struct HybridScratch {
+    struct SavedBody {
+        btRigidBody* body;
+        btScalar mass;
+        btVector3 localInertia;
+        int collisionFlags;
+        int activationState;
+        btScalar deactivationTime;
+    };
+    // A binding may change in place without a Bullet topology change.
+    // Compare the source in order so duplicate bindings stay first-wins.
+    struct Binding {
+        const btRigidBody* body;
+        std::uint64_t model;
+    };
+    std::vector<Binding> bindings;
+    std::uint64_t topology = 0, routing = 0;
+    bool ownersValid = false;
+    HybridPoolUpstream upstream;
+    std::pmr::unsynchronized_pool_resource nodes{&upstream};
+    std::pmr::unordered_map<const btRigidBody*, MmsHandle> bodyToSolver{&nodes};
+    std::vector<OwnedBody> bodySolvers;
+    std::vector<MmsHandle> externalSolvers;
+    std::vector<MmsPhysicsStateV1> frameStates;
+    std::vector<Session::PendingWrite> pendingWrites;
+    std::vector<SavedBody> savedBodies;
+    bool inUse = false;
 
-MmsHandle ResolveEffectiveSolver(std::int32_t modelSlot, MmsHandle globalProvider) noexcept {
-    const auto it = modelSolverOverrides.find(modelSlot);
+    void SyncOwners(DynamicsWorld&, MmsHandle);
+
+    void BeginStep() {
+        externalSolvers.clear();
+        pendingWrites.clear();
+        savedBodies.clear();
+    }
+};
+struct HybridWorld {
+    std::unordered_map<MmsHandle, std::unique_ptr<Session>> solvers;
+    std::shared_ptr<HybridScratch> scratch;
+};
+std::unordered_map<btDiscreteDynamicsWorld*, HybridWorld> hybridSessions;
+std::unordered_map<std::uint64_t, std::uint64_t> modelSolverOverrides;
+thread_local const mdl::ModelRecord* const* liveModelRecords = nullptr;
+thread_local std::size_t liveModelCount = 0;
+
+MmsHandle ResolveEffectiveSolver(std::uint64_t modelIdentity, MmsHandle globalProvider) noexcept {
+    const auto it = modelSolverOverrides.find(modelIdentity);
     if (it == modelSolverOverrides.end() || it->second == kModelSolverFollowGlobal)
         return globalProvider;
     if (it->second == kModelSolverBuiltin)
@@ -603,36 +748,141 @@ MmsHandle ResolveEffectiveSolver(std::int32_t modelSlot, MmsHandle globalProvide
     return candidate;
 }
 
+void HybridScratch::SyncOwners(DynamicsWorld& world, MmsHandle globalProvider) {
+    const auto generation = world.TopologyGeneration();
+    const auto revision = physics_solver::RoutingRevision();
+    if (topology != generation || routing != revision) ownersValid = false;
+
+    std::size_t count = 0;
+    const auto visit = [&](const btRigidBody* body, std::uint64_t identity) {
+        if (!body) return;
+        if (count == bindings.size()) {
+            ownersValid = false;
+            bindings.push_back({body, identity});
+        } else if (bindings[count].body != body || bindings[count].model != identity) {
+            ownersValid = false;
+            bindings[count] = {body, identity};
+        }
+        ++count;
+    };
+    if (liveModelRecords && liveModelCount) {
+        for (std::size_t slot = 0; slot < liveModelCount; ++slot) {
+            const auto* rec = liveModelRecords[slot];
+            if (!rec || !rec->rigidCount || !rec->rigidTable) continue;
+            const auto identity = mdl::KeyPoolIdentity(rec->displayKeys);
+            for (std::uint32_t r = 0; r < rec->rigidCount; ++r)
+                visit(static_cast<const btRigidBody*>(rec->rigidTable[r].body), identity);
+        }
+    } else {
+        for (const auto& model : mesh_hull_source::Published()) {
+            if (!model.rigids) continue;
+            for (std::uint32_t r = 0; r < model.rigidCount; ++r)
+                visit(model.rigids[r].body, model.modelIdentity);
+        }
+    }
+    if (ownersValid && count == bindings.size()) return;
+    ownersValid = false;
+    bindings.resize(count);
+    bodyToSolver.clear();
+    MmsHandle owner = globalProvider;
+    for (std::size_t i = 0; i < count; ++i) {
+        const auto& binding = bindings[i];
+        if (i == 0 || bindings[i - 1].model != binding.model)
+            owner = ResolveEffectiveSolver(binding.model, globalProvider);
+        bodyToSolver.emplace(binding.body, owner);
+    }
+    const auto& objects = world.getCollisionObjectArray();
+    bodySolvers.clear();
+    bodySolvers.reserve(static_cast<std::size_t>(objects.size()));
+    for (int i = 0; i < objects.size(); ++i) {
+        auto* rigid = btRigidBody::upcast(objects[i]);
+        if (!rigid) continue;
+        const auto found = bodyToSolver.find(rigid);
+        bodySolvers.push_back({rigid, found == bodyToSolver.end() ? globalProvider : found->second});
+    }
+    topology = generation;
+    routing = revision;
+    ownersValid = true;
+}
+
+struct SoftBatch {
+    MmsHandle provider = 0;
+    std::shared_ptr<physics_solver::World> world;
+    btAlignedObjectArray<btSoftBody*> bodies;
+};
+struct SoftDispatch {
+    std::shared_ptr<physics_solver::World> single;
+    std::vector<SoftBatch> batches;
+    std::vector<std::size_t> batchIndices;
+    bool stateless = false;
+
+    void Assign(btSoftBody& body, MmsHandle owner) {
+        std::size_t index = 0;
+        while (index < batches.size() && batches[index].provider != owner) ++index;
+        if (index == batches.size()) {
+            if (index == 1) batchIndices.resize(batches.front().bodies.size(), 0);
+            batches.emplace_back().provider = owner;
+        }
+        if (batches.size() > 1) batchIndices.push_back(index);
+        batches[index].bodies.push_back(&body);
+    }
+    bool HasExternal() const {
+        return single || std::any_of(batches.begin(), batches.end(),
+            [](const auto& batch) { return bool(batch.world); });
+    }
+};
+
+MmsHandle SoftOwner(const btSoftBody& body, const HybridScratch& scratch, MmsHandle globalProvider) {
+    // PMX marks the actual model copy. Never dereference a foreign user pointer.
+    if (const auto* model = body.getUserPointer()) {
+        for (std::size_t i = 0; liveModelRecords && i < liveModelCount; ++i)
+            if (liveModelRecords[i] == model)
+                return ResolveEffectiveSolver(mdl::KeyPoolIdentity(liveModelRecords[i]->displayKeys), globalProvider);
+    }
+    // A native, untagged soft body may still be bound to one known owner.
+    MmsHandle owner = globalProvider;
+    bool found = false;
+    for (int i = 0; i < body.m_anchors.size(); ++i) {
+        const auto entry = scratch.bodyToSolver.find(body.m_anchors[i].m_body);
+        if (entry == scratch.bodyToSolver.end()) continue;
+        if (found && owner != entry->second) return 0;
+        owner = entry->second;
+        found = true;
+    }
+    return owner;
+}
+
 template <class RunBuiltinFn>
-StepResult RunHybridStep(btDiscreteDynamicsWorld& world, float seconds, const StepTiming& timing,
-                         const EngineOverride& engineOverride, RunBuiltinFn&& runBuiltin) {
+StepResult RunHybridStep(DynamicsWorld& world, float seconds, const StepTiming& timing,
+                         const EngineOverride& engineOverride, SoftDispatch& soft, RunBuiltinFn&& runBuiltin) {
     if (physics_solver::Busy() || !std::isfinite(seconds) || seconds <= 0.f)
         return StepResult::NotHandled;
     if (engineOverride.active || modelSolverOverrides.empty()) {
-        return Step(world, seconds, timing, engineOverride) ? StepResult::HandledAll : StepResult::NotHandled;
+        return StepSingle(world, seconds, timing, engineOverride,
+                          world.getSoftBodyArray().size() ? &soft.single : nullptr)
+            ? StepResult::HandledAll : StepResult::NotHandled;
     }
     MmsHandle globalProvider = physics_solver::Active();
     if (globalProvider && physics_solver::OfflineBakeOnly(globalProvider)) globalProvider = 0;
 
-    std::unordered_map<const btRigidBody*, std::int32_t> bodyToSlot;
-    for (const auto& model : mesh_hull_source::Published()) {
-        if (!model.rigids || model.modelSlot < 0) continue;
-        for (std::uint32_t r = 0; r < model.rigidCount; ++r) {
-            if (model.rigids[r].body) bodyToSlot.emplace(model.rigids[r].body, model.modelSlot);
-        }
-    }
-
-    std::unordered_map<const btRigidBody*, MmsHandle> bodySolvers;
-    std::vector<MmsHandle> externalSolvers;
+    auto& worldHybrid = hybridSessions[&world];
+    if (!worldHybrid.scratch) worldHybrid.scratch = std::make_shared<HybridScratch>();
+    // A builtin tick callback can release the world or change assignments.
+    // Keep this step's storage alive until writeback and restoration complete.
+    auto scratch = worldHybrid.scratch;
+    if (scratch->inUse) scratch = std::make_shared<HybridScratch>();
+    scratch->inUse = true;
+    struct ScratchGuard {
+        HybridScratch& scratch;
+        ~ScratchGuard() { scratch.inUse = false; }
+    } scratchGuard{*scratch};
+    scratch->BeginStep();
+    scratch->SyncOwners(world, globalProvider);
+    const auto& bodySolvers = scratch->bodySolvers;
+    auto& externalSolvers = scratch->externalSolvers;
     bool hasBuiltinDynamic = false;
-    const auto& objects = world.getCollisionObjectArray();
-    for (int i = 0; i < objects.size(); ++i) {
-        const auto* rigid = btRigidBody::upcast(objects[i]);
-        if (!rigid) continue;
-        MmsHandle owner = globalProvider;
-        if (const auto slotIt = bodyToSlot.find(rigid); slotIt != bodyToSlot.end())
-            owner = ResolveEffectiveSolver(slotIt->second, globalProvider);
-        bodySolvers.emplace(rigid, owner);
+    // Mass and kinematic flags can change without rebinding a body.
+    for (const auto& [rigid, owner] : bodySolvers) {
         if (Motion(*rigid) == MMS_PHYSICS_MOTION_DYNAMIC) {
             if (owner == 0) {
                 hasBuiltinDynamic = true;
@@ -641,30 +891,51 @@ StepResult RunHybridStep(btDiscreteDynamicsWorld& world, float seconds, const St
             }
         }
     }
+    const auto& cloth = world.getSoftBodyArray();
+    for (int i = 0; i < cloth.size(); ++i) {
+        const auto owner = SoftOwner(*cloth[i], *scratch, globalProvider);
+        const auto provider = owner && physics_solver::HasWorldSoftSolver(owner) ? owner : 0;
+        soft.Assign(*cloth[i], provider);
+        if (provider && std::find(externalSolvers.begin(), externalSolvers.end(), provider) == externalSolvers.end())
+            externalSolvers.push_back(provider);
+    }
+    for (auto it = worldHybrid.solvers.begin(); it != worldHybrid.solvers.end();) {
+        if (std::find(externalSolvers.begin(), externalSolvers.end(), it->first) == externalSolvers.end())
+            it = worldHybrid.solvers.erase(it);
+        else ++it;
+    }
     if (externalSolvers.empty()) return StepResult::NotHandled;
 
-    auto& worldHybrid = hybridSessions[&world];
-    std::vector<Session::PendingWrite> pendingWrites;
+    const auto generation = world.TopologyGeneration();
+    const bool shareStates = externalSolvers.size() > 1;
+    if (shareStates) {
+        // External solvers finish before host writeback. All see the same frame,
+        // including forces on dynamic bodies owned by another solver.
+        auto& states = scratch->frameStates;
+        states.resize(bodySolvers.size());
+        for (std::size_t i = 0; i < bodySolvers.size(); ++i)
+            ReadRigidState(*bodySolvers[i].body, i + 1, states[i]);
+    }
+    auto& pendingWrites = scratch->pendingWrites;
     for (const MmsHandle solver : externalSolvers) {
-        auto& sub = worldHybrid[solver];
+        auto& sub = worldHybrid.solvers[solver];
         if (!sub) sub = std::make_unique<Session>();
-        if (!sub->StepFiltered(world, seconds, timing, solver, bodySolvers,
+        const auto batch = std::find_if(soft.batches.begin(), soft.batches.end(),
+            [solver](const auto& entry) { return entry.provider == solver; });
+        sub->SyncSoftBatch(batch == soft.batches.end() ? nullptr : &batch->bodies);
+        const auto* states = shareStates && world.TopologyGeneration() == generation
+            ? &scratch->frameStates : nullptr;
+        if (!sub->StepFiltered(world, seconds, timing, solver, bodySolvers, states,
                                engineOverride.skipPersistedSettings, pendingWrites)) {
             hasBuiltinDynamic = true;
-        }
+        } else if (batch != soft.batches.end()) batch->world = sub->external;
     }
-    if (pendingWrites.empty()) return StepResult::NotHandled;
+    if (soft.batches.size() == 1) soft.single = soft.batches.front().world;
+    if (pendingWrites.empty())
+        return !hasBuiltinDynamic && soft.HasExternal() ? StepResult::HandledAll : StepResult::NotHandled;
 
     if (hasBuiltinDynamic) {
-        struct SavedBody {
-            btRigidBody* body;
-            btScalar mass;
-            btVector3 localInertia;
-            int collisionFlags;
-            int activationState;
-            btScalar deactivationTime;
-        };
-        std::vector<SavedBody> savedBodies;
+        auto& savedBodies = scratch->savedBodies;
         savedBodies.reserve(pendingWrites.size());
         for (const auto& entry : pendingWrites) {
             auto* body = entry.rigid;
@@ -682,7 +953,7 @@ StepResult RunHybridStep(btDiscreteDynamicsWorld& world, float seconds, const St
             body->updateInertiaTensor();
         }
         struct RestoreGuard {
-            const std::vector<SavedBody>& bodies;
+            const std::vector<HybridScratch::SavedBody>& bodies;
             ~RestoreGuard() {
                 for (const auto& s : bodies) {
                     s.body->setCollisionFlags(s.collisionFlags);
@@ -979,28 +1250,386 @@ bool StepDeformable(const btAlignedObjectArray<btSoftBody*>& bodies, float dt,
     return true;
 }
 
-// Ask Bullet for vertex contacts even for PMX bodies authored in cluster mode.
-// Cluster impulses are part of the built-in solvers and must not move PPF nodes.
+// The contact ABI indexes both sides of a soft/soft contact in one batch.
+// Keep all touching owners together in Bullet if the pair spans two worlds.
+void KeepCoupledContactsNative(std::vector<physics_backend::SoftBatch>& batches) {
+    const auto retire = [](physics_backend::SoftBatch& batch) {
+        // This solver will miss a soft step. It must not reuse its private
+        // node history when the bodies separate again.
+        if (batch.world) batch.world->Reset();
+        batch.world.reset();
+    };
+    const auto faceOwner = [&](const btSoftBody::Face* face) -> physics_backend::SoftBatch* {
+        const std::less<const btSoftBody::Face*> less;
+        for (auto& batch : batches) {
+            for (int i = 0; i < batch.bodies.size(); ++i) {
+                const auto& faces = batch.bodies[i]->m_faces;
+                if (faces.size() && !less(face, &faces[0]) && less(face, &faces[0] + faces.size()))
+                    return &batch;
+            }
+        }
+        return nullptr;
+    };
+    for (auto& batch : batches) {
+        for (int i = 0; i < batch.bodies.size(); ++i) {
+            const auto& contacts = batch.bodies[i]->m_scontacts;
+            for (int j = 0; j < contacts.size(); ++j) {
+                auto* other = faceOwner(contacts[j].m_face);
+                if (other == &batch) continue;
+                retire(batch);
+                if (other) retire(*other);
+            }
+        }
+    }
+}
+
+void SolveSoftBodies(btAlignedObjectArray<btSoftBody*>& bodies, btScalar dt,
+                     physics_backend::SoftDispatch& dispatch, std::uint64_t generation) {
+    const auto accepted = [&](const auto& input, physics_solver::World* world) {
+        if (StepDeformable(input, dt, world, generation)) return true;
+        if (world) world->Reset();
+        runtime_log::Trace("PHYSICS external soft solver rejected a step, using native constraints");
+        return false;
+    };
+    auto* native = &bodies;
+    btAlignedObjectArray<btSoftBody*> fallback;
+    if (dispatch.batches.size() > 1 && dispatch.HasExternal()) {
+        KeepCoupledContactsNative(dispatch.batches);
+        for (auto& batch : dispatch.batches) {
+            if (batch.world && !accepted(batch.bodies, batch.world.get())) batch.world.reset();
+        }
+        // Preserve Bullet's original ordering across rejected and native groups.
+        if (dispatch.HasExternal()) {
+            for (int i = 0; i < bodies.size(); ++i)
+                if (!dispatch.batches[dispatch.batchIndices[i]].world) fallback.push_back(bodies[i]);
+            native = &fallback;
+        }
+    } else if (dispatch.single || dispatch.stateless) {
+        if (accepted(bodies, dispatch.single.get())) return;
+    }
+    if (native->size()) btSoftBody::solveClusters(*native);
+    for (int i = 0; i < native->size(); ++i) (*native)[i]->solveConstraints();
+    for (int i = 0; i < native->size(); ++i) (*native)[i]->defaultCollisionHandler((*native)[i]);
+}
+
+// Ask Bullet for vertex contacts only on bodies assigned to external solvers.
 class SoftContactMode {
 public:
-    SoftContactMode(btAlignedObjectArray<btSoftBody*>& bodies, bool active) : bodies_(bodies) {
-        if (!active) return;
-        saved_.reserve(bodies.size());
+    void Enable(const btAlignedObjectArray<btSoftBody*>& bodies, const physics_backend::SoftDispatch& dispatch) {
+        if (dispatch.single || dispatch.stateless) EnableBatch(bodies);
+        else for (const auto& batch : dispatch.batches) if (batch.world) EnableBatch(batch.bodies);
+    }
+    ~SoftContactMode() {
+        for (const auto& [body, mode] : saved_) body->m_cfg.collisions = mode;
+    }
+private:
+    void EnableBatch(const btAlignedObjectArray<btSoftBody*>& bodies) {
+        saved_.reserve(saved_.size() + bodies.size());
         for (int i = 0; i < bodies.size(); ++i) {
             auto& body = *bodies[i];
-            saved_.push_back(body.m_cfg.collisions);
+            saved_.emplace_back(&body, body.m_cfg.collisions);
             body.m_cfg.collisions = btSoftBody::fCollision::SDF_RS | btSoftBody::fCollision::VF_SS;
             if (body.m_faces.size() && body.m_fdbvt.empty() && !body.m_bUpdateRtCst)
                 body.initializeFaceTree();
         }
     }
-    ~SoftContactMode() {
-        for (std::size_t i = 0; i < saved_.size(); ++i) bodies_[int(i)]->m_cfg.collisions = saved_[i];
-    }
-private:
-    btAlignedObjectArray<btSoftBody*>& bodies_;
-    std::vector<int> saved_;
+    std::vector<std::pair<btSoftBody*, int>> saved_;
 };
+
+using StepAudit = playback_timing::FixedStepAudit;
+using playback_timing::PlaybackWorldScope;
+
+// The host floor has an infinite broadphase box. Even objects far above it
+// have a persistent manifold and would repeat Bullet's perturbed queries.
+bool AboveFloor(const btCollisionObject& body, const btCollisionObject& floor, btScalar threshold) {
+    const auto* plane = static_cast<const btStaticPlaneShape*>(floor.getCollisionShape());
+    // Only compare physical components. Bullet leaves some padding lanes unset.
+    const auto is = [](const btVector3& v, float x, float y, float z) {
+        return v.x() == x && v.y() == y && v.z() == z;
+    };
+    const auto& base = floor.getWorldTransform();
+    const auto& axes = base.getBasis();
+    const auto* shape = body.getCollisionShape();
+    if (!is(base.getOrigin(), 0, 0, 0) || !is(axes[0], 1, 0, 0) || !is(axes[1], 0, 1, 0) ||
+        !is(axes[2], 0, 0, 1) || !is(plane->getPlaneNormal(), 0, 1, 0) || plane->getPlaneConstant() != 0 ||
+        !is(shape->getLocalScaling(), 1, 1, 1) || !(threshold >= 0)) return false;
+
+    // Legacy files can supply negative capsule dimensions. Bullet uses a
+    // signed half-height in the box but considers both ends for support.
+    if (shape->getShapeType() == CAPSULE_SHAPE_PROXYTYPE) {
+        const auto& capsule = static_cast<const btCapsuleShape&>(*shape);
+        if (!(capsule.getRadius() >= 0 && capsule.getHalfHeight() >= 0 && capsule.getMargin() >= 0))
+            return false;
+    }
+
+    // The perturbed direction can select any point of the shape. Bound its
+    // world Y using the local bounds and the unperturbed transform, just as
+    // Bullet 2.75 transforms the selected point. Never trust a sleeping proxy.
+    btVector3 low, high;
+    shape->getAabb(btTransform::getIdentity(), low, high);
+    const auto& transform = body.getWorldTransform();
+    const btScalar extent = transform.getBasis()[1].absolute().dot(high.absolute());
+    const btScalar height = transform.getOrigin().y();
+    return std::isfinite(height) && height > extent * btScalar(1.001) + threshold + btScalar(.001);
+}
+
+class GroundCollision final : public btConvexPlaneCollisionAlgorithm {
+public:
+    using btConvexPlaneCollisionAlgorithm::btConvexPlaneCollisionAlgorithm;
+
+    void processCollision(btCollisionObject* a, btCollisionObject* b,
+                          const btDispatcherInfo& info, btManifoldResult* result) override {
+        const auto* ground = static_cast<SoftGroundDispatcher*>(m_dispatcher)->Ground();
+        const auto* body = a == ground ? b : b == ground ? a : nullptr;
+        if (body && ground->getCollisionShape()->getShapeType() == STATIC_PLANE_PROXYTYPE) {
+            btPersistentManifold* manifold = nullptr;
+            btManifoldArray list;
+            list.initializeFromBuffer(&manifold, 0, 1);
+            getAllContactManifolds(list);
+            if (manifold && !manifold->getNumContacts() &&
+                AboveFloor(*body, *ground, manifold->getContactBreakingThreshold())) {
+                result->setPersistentManifold(manifold);
+                if (auto* audit = PlaybackWorldScope::ForDispatcher(m_dispatcher)) ++audit->groundSkip;
+                return;
+            }
+        }
+        btConvexPlaneCollisionAlgorithm::processCollision(a, b, info, result);
+    }
+};
+static_assert(sizeof(GroundCollision) == sizeof(btConvexPlaneCollisionAlgorithm));
+
+struct GroundFactory final : btConvexPlaneCollisionAlgorithm::CreateFunc {
+    explicit GroundFactory(bool swapped) { m_swapped = swapped; }
+    btCollisionAlgorithm* CreateCollisionAlgorithm(btCollisionAlgorithmConstructionInfo& ci,
+                                                   btCollisionObject* a, btCollisionObject* b) override {
+        auto* floor = m_swapped ? a : b;
+        const auto& shape = *(m_swapped ? b : a)->getCollisionShape();
+        if (floor != static_cast<SoftGroundDispatcher*>(ci.m_dispatcher1)->Ground() ||
+            typeid(*floor->getCollisionShape()) != typeid(btStaticPlaneShape) ||
+            (typeid(shape) != typeid(btSphereShape) && typeid(shape) != typeid(btBoxShape) &&
+             typeid(shape) != typeid(btCapsuleShape)))
+            return CreateFunc::CreateCollisionAlgorithm(ci, a, b);
+        void* storage = ci.m_dispatcher1->allocateCollisionAlgorithm(sizeof(GroundCollision));
+        return new(storage) GroundCollision(nullptr, ci, a, b, m_swapped,
+                                           m_numPerturbationIterations, m_minimumPointsPerturbationThreshold);
+    }
+};
+
+class WorldTimer {
+    StepAudit* audit_;
+    StepAudit::WorldPhase phase_;
+    StepAudit::Sample start_;
+public:
+    WorldTimer(StepAudit* audit, StepAudit::WorldPhase phase) noexcept : audit_(audit), phase_(phase) {
+        if (audit_) start_ = StepAudit::Now();
+    }
+    ~WorldTimer() {
+        if (audit_) audit_->Accumulate(audit_->world[phase_], start_, StepAudit::Now());
+    }
+};
+
+int IslandOf(const btTypedConstraint* joint) noexcept {
+    const int tag = joint->getRigidBodyA().getIslandTag();
+    return tag >= 0 ? tag : joint->getRigidBodyB().getIslandTag();
+}
+
+struct IslandSolver final : btSimulationIslandManager::IslandCallback {
+    btAlignedObjectArray<btTypedConstraint*> sorted;
+    btContactSolverInfo& info;
+    btConstraintSolver& solver;
+    btIDebugDraw* draw;
+    btStackAlloc* stack;
+    btDispatcher* dispatcher;
+    StepAudit* audit;
+    int cursor = 0;
+
+    IslandSolver(const btAlignedObjectArray<btTypedConstraint*>& joints, btContactSolverInfo& settings,
+                 btConstraintSolver& target, btIDebugDraw* debug, btStackAlloc* allocator,
+                 btDispatcher* dispatch, StepAudit* timing)
+        : sorted(joints), info(settings), solver(target), draw(debug), stack(allocator),
+          dispatcher(dispatch), audit(timing) {
+        // Keep Bullet 2.75's exact permutation of equal island keys.
+        sorted.quickSort([](const btTypedConstraint* a, const btTypedConstraint* b) {
+            return IslandOf(a) < IslandOf(b);
+        });
+        if (audit) audit->constraints += sorted.size();
+    }
+
+    void ProcessIsland(btCollisionObject** bodies, int bodyCount, btPersistentManifold** contacts,
+                       int contactCount, int island) override {
+        btTypedConstraint** first = nullptr;
+        int count = 0;
+        if (island < 0) {
+            count = sorted.size();
+            if (count) first = &sorted[0];
+        } else {
+            LARGE_INTEGER begin;
+            if (audit) QueryPerformanceCounter(&begin);
+            // Bullet 2.75 visits active islands in increasing order. Skip
+            // static pairs and sleeping islands, then take the matching run.
+            const int start = cursor;
+            while (cursor < sorted.size()) {
+                const int tag = IslandOf(sorted[cursor]);
+                if (tag > island) break;
+                if (tag == island) ++count;
+                ++cursor;
+            }
+            if (count) first = &sorted[cursor - count];
+            if (audit) audit->probes += cursor - start + (cursor < sorted.size());
+            if (audit) {
+                LARGE_INTEGER end;
+                QueryPerformanceCounter(&end);
+                audit->lookupTicks += end.QuadPart - begin.QuadPart;
+                ++audit->activeIslands;
+            }
+        }
+        if (!count && !contactCount) return;
+        if (audit) ++audit->groups;
+        solver.solveGroup(bodies, bodyCount, contacts, contactCount, first, count, info, draw, stack, dispatcher);
+    }
+};
+}
+
+SoftGroundDispatcher::SoftGroundDispatcher(btCollisionConfiguration* config) : btCollisionDispatcher(config) {
+    if (typeid(*config) != typeid(btSoftBodyRigidBodyCollisionConfiguration) &&
+        typeid(*config) != typeid(btDefaultCollisionConfiguration)) return;
+    static GroundFactory normal(false), reversed(true);
+    for (const int shape : {SPHERE_SHAPE_PROXYTYPE, BOX_SHAPE_PROXYTYPE, CAPSULE_SHAPE_PROXYTYPE}) {
+        const auto install = [&](int a, int b, GroundFactory& factory) {
+            auto* source = config->getCollisionAlgorithmCreateFunc(a, b);
+            if (typeid(*source) != typeid(btConvexPlaneCollisionAlgorithm::CreateFunc)) return;
+            auto& plane = static_cast<btConvexPlaneCollisionAlgorithm::CreateFunc&>(*source);
+            if (plane.m_swapped == factory.m_swapped &&
+                plane.m_numPerturbationIterations == factory.m_numPerturbationIterations &&
+                plane.m_minimumPointsPerturbationThreshold == factory.m_minimumPointsPerturbationThreshold)
+                registerCollisionCreateFunc(a, b, &factory);
+        };
+        install(shape, STATIC_PLANE_PROXYTYPE, normal);
+        install(STATIC_PLANE_PROXYTYPE, shape, reversed);
+    }
+}
+
+playback_timing::FixedStepAudit* playback_timing::PlaybackWorldScope::ForDispatcher(
+    const btDispatcher* dispatcher) noexcept {
+    return current_ && current_->world_ && current_->world_->getDispatcher() == dispatcher
+        ? &current_->audit_ : nullptr;
+}
+
+void DynamicsWorld::performDiscreteCollisionDetection() {
+    auto* audit = PlaybackWorldScope::For(this);
+    WorldTimer timer(audit, StepAudit::Collision);
+    ++stepSerial_;
+    if (!audit) {
+        btDiscreteDynamicsWorld::performDiscreteCollisionDetection();
+        return;
+    }
+    // Keep the three calls in Bullet 2.75 order. Sweep proxies can already
+    // add and remove overlapping pairs while their AABBs are updated.
+    auto& info = getDispatchInfo();
+    auto start = StepAudit::Now();
+    const auto finish = [&](StepAudit::Sample& phase) {
+        const auto now = StepAudit::Now();
+        audit->Accumulate(phase, start, now);
+        start = now;
+    };
+    updateAabbs();
+    finish(audit->aabb);
+    m_broadphasePairCache->calculateOverlappingPairs(m_dispatcher1);
+    finish(audit->pairs);
+    auto* dispatcher = getDispatcher();
+    auto* cache = m_broadphasePairCache->getOverlappingPairCache();
+    if (dispatcher) dispatcher->dispatchAllCollisionPairs(cache, info, m_dispatcher1);
+    finish(audit->dispatch);
+    if (!dispatcher) return;
+    audit->objects += getNumCollisionObjects();
+    audit->candidates += cache->getNumOverlappingPairs();
+    const auto& pairs = cache->getOverlappingPairArray();
+    for (int i = 0; i < pairs.size(); ++i) {
+        const auto& pair = pairs[i];
+        if (!pair.m_pProxy0 || !pair.m_pProxy1) continue;
+        const auto* a = static_cast<const btCollisionObject*>(pair.m_pProxy0->m_clientObject);
+        const auto* b = static_cast<const btCollisionObject*>(pair.m_pProxy1->m_clientObject);
+        if (!a || !b) continue;
+        const int x = a->getCollisionShape()->getShapeType();
+        const int y = b->getCollisionShape()->getShapeType();
+        audit->planePairs += x == STATIC_PLANE_PROXYTYPE || y == STATIC_PLANE_PROXYTYPE;
+        audit->softPairs += x == SOFTBODY_SHAPE_PROXYTYPE || y == SOFTBODY_SHAPE_PROXYTYPE;
+        audit->capsulePairs += x == CAPSULE_SHAPE_PROXYTYPE && y == CAPSULE_SHAPE_PROXYTYPE;
+        audit->sphereCapsulePairs += (x == CAPSULE_SHAPE_PROXYTYPE && y == SPHERE_SHAPE_PROXYTYPE) ||
+                                     (y == CAPSULE_SHAPE_PROXYTYPE && x == SPHERE_SHAPE_PROXYTYPE);
+    }
+    // Ordered, address-independent contact signature for deterministic replays.
+    const auto mix = [&](unsigned value) {
+        audit->contactHash = (audit->contactHash ^ value) * 1099511628211ull;
+    };
+    const auto vector = [&](const btVector3& v) {
+        for (int axis = 0; axis < 3; ++axis) {
+            unsigned bits;
+            static_assert(sizeof(bits) == sizeof(btScalar));
+            std::memcpy(&bits, &v[axis], sizeof(bits));
+            mix(bits);
+        }
+    };
+    const int count = dispatcher->getNumManifolds();
+    audit->manifolds += count;
+    for (int i = 0; i < count; ++i) {
+        const auto& manifold = *dispatcher->getManifoldByIndexInternal(i);
+        const int points = manifold.getNumContacts();
+        audit->points += points;
+        audit->emptyManifolds += !points;
+        mix(points);
+        for (int p = 0; p < points; ++p) {
+            const auto& pt = manifold.getContactPoint(p);
+            vector(pt.m_positionWorldOnA);
+            vector(pt.m_positionWorldOnB);
+            vector(pt.m_normalWorldOnB);
+            mix(pt.getLifeTime());
+        }
+    }
+    finish(audit->inspection);
+}
+
+void DynamicsWorld::calculateSimulationIslands() {
+    WorldTimer timer(PlaybackWorldScope::For(this), StepAudit::Islands);
+    btDiscreteDynamicsWorld::calculateSimulationIslands();
+}
+
+void DynamicsWorld::solveConstraints(btContactSolverInfo& info) {
+    auto* audit = PlaybackWorldScope::For(this);
+    WorldTimer timer(audit, StepAudit::Solve);
+    // PMM bone keys can switch a dynamic body to kinematic without changing
+    // its authored mass. Bullet 2.75 splits islands by flags, but its solver
+    // uses inverse mass to decide whether an anchor can receive impulses.
+    // A shared anchor must stay fixed in every island until the solve ends.
+    struct KinematicAnchors {
+        struct Entry {
+            btRigidBody* body;
+            btScalar mass;
+            btVector3 inverseInertia;
+            int flags;
+        };
+        std::vector<Entry> saved;
+        ~KinematicAnchors() {
+            for (const auto& entry : saved) {
+                entry.body->setMassProps(entry.mass, btVector3(0,0,0));
+                entry.body->setInvInertiaDiagLocal(entry.inverseInertia);
+                entry.body->setCollisionFlags(entry.flags);
+                entry.body->updateInertiaTensor();
+            }
+        }
+    } anchors;
+    for (int i = 0; i < m_nonStaticRigidBodies.size(); ++i) {
+        auto* body = m_nonStaticRigidBodies[i];
+        if (!body->isKinematicObject() || body->getInvMass() == 0) continue;
+        anchors.saved.push_back({body, btScalar(1) / body->getInvMass(),
+                                 body->getInvInertiaDiagLocal(), body->getCollisionFlags()});
+        body->setMassProps(0, btVector3(0,0,0));
+        body->updateInertiaTensor();
+    }
+    IslandSolver callback(m_constraints, info, *m_constraintSolver, m_debugDrawer, m_stackAlloc, m_dispatcher1, audit);
+    m_constraintSolver->prepareSolve(getNumCollisionObjects(), m_dispatcher1->getNumManifolds());
+    m_islandManager->buildAndProcessIslands(m_dispatcher1, this, &callback);
+    m_constraintSolver->allSolved(info, m_debugDrawer, m_stackAlloc);
 }
 
 void DynamicsWorld::internalSingleStepSimulation(btScalar dt) {
@@ -1020,22 +1649,23 @@ void DynamicsWorld::internalSingleStepSimulation(btScalar dt) {
         bool active;
         ~RestoreDamping() { if (active) for (int i = 0; i < bodies.size(); ++i) bodies[i]->m_cfg.kDP = damping[i]; }
     } restore{soft, savedDamping_, compensate};
+    physics_backend::SoftDispatch dispatch;
+    dispatch.stateless = !embeddedSolverOnly_ && soft.size() && physics_solver::HasStatelessSoftSolver();
+    SoftContactMode contactMode;
     const auto hybridResult = embeddedSolverOnly_
         ? physics_backend::StepResult::NotHandled
-        : physics_backend::RunHybridStep(*this, dt, stepTiming_, engineOverride_, [&] {
+        : physics_backend::RunHybridStep(*this, dt, stepTiming_, engineOverride_, dispatch, [&] {
+              if (soft.size()) contactMode.Enable(soft, dispatch);
               btDiscreteDynamicsWorld::internalSingleStepSimulation(dt);
           });
     const bool externalRigid = hybridResult == physics_backend::StepResult::HandledAll;
     const bool partialHybrid = hybridResult == physics_backend::StepResult::HandledPartialHybrid;
-    std::shared_ptr<physics_solver::World> softWorld;
-    if (externalRigid && soft.size()) {
-        const auto session = physics_backend::sessions.find(this);
-        if (session != physics_backend::sessions.end() && session->second->external &&
-            session->second->external->HasSoftStep()) softWorld = session->second->external;
+    auto* audit = PlaybackWorldScope::For(this);
+    if (audit) {
+        audit->rigidExternal += externalRigid;
+        audit->hybrid += partialHybrid;
     }
-    const bool externalSoft = !embeddedSolverOnly_ && soft.size() &&
-        (softWorld || physics_solver::HasStatelessSoftSolver());
-    SoftContactMode contactMode(soft, externalSoft);
+    if (!embeddedSolverOnly_ && !partialHybrid && soft.size()) contactMode.Enable(soft, dispatch);
     if (externalRigid) {
         for (int i = 0; i < soft.size(); ++i) soft[i]->predictMotion(dt);
         // The external rigid solver already performed rigid-body collision
@@ -1053,22 +1683,14 @@ void DynamicsWorld::internalSingleStepSimulation(btScalar dt) {
     }
     if (!externalRigid && !partialHybrid) btDiscreteDynamicsWorld::internalSingleStepSimulation(dt);
     if (partialHybrid && !soft.size()) return;
-    AddSoftGroundContacts(soft);
-    if (!externalSoft) AddMixedSoftContacts(*this);
-    for (int i = 0; i < soft.size(); ++i) RepairVertexContacts(*soft[i]);
-    if (externalSoft && StepDeformable(soft, dt, softWorld.get(), TopologyGeneration())) {
-        updateSoftBodies();
-        return;
+    {
+        WorldTimer timer(audit, StepAudit::SoftContacts);
+        AddSoftGroundContacts(soft);
+        if (!dispatch.single && !dispatch.stateless) AddMixedSoftContacts(*this);
+        for (int i = 0; i < soft.size(); ++i) RepairVertexContacts(*soft[i]);
     }
-    if (externalSoft) {
-        if (softWorld) softWorld->Reset();
-        runtime_log::Trace("PHYSICS external soft solver rejected a step, using native constraints");
-    }
-    // Physics is CPU-only: soft bodies always use Bullet's own constraint
-    // solver.  No device backend is dispatched from this path.
-    if (soft.size()) btSoftBody::solveClusters(soft);
-    for (int i = 0; i < soft.size(); ++i) soft[i]->solveConstraints();
-    for (int i = 0; i < soft.size(); ++i) soft[i]->defaultCollisionHandler(soft[i]);
+    WorldTimer timer(audit, StepAudit::SoftSolve);
+    if (soft.size()) SolveSoftBodies(soft, dt, dispatch, TopologyGeneration());
     updateSoftBodies();
 }
 }
@@ -1084,13 +1706,17 @@ void Select(Engine engine) {
 }
 Engine Selected() { return selected; }
 const wchar_t* Name() { return L"Bullet 2.75"; }
-void SetModelSolver(std::int32_t modelSlot, std::uint64_t solver) {
+void SetModelSolver(std::uint64_t modelIdentity, std::uint64_t solver) {
 #if !MMD_ORIGINAL_PROFILE
-    if (modelSlot < 0) return;
+    if (!modelIdentity) return;
     if (solver == kModelSolverFollowGlobal) {
-        modelSolverOverrides.erase(modelSlot);
+        if (!modelSolverOverrides.erase(modelIdentity)) return;
     } else {
-        modelSolverOverrides[modelSlot] = solver;
+        auto [entry, inserted] = modelSolverOverrides.try_emplace(modelIdentity, solver);
+        if (!inserted) {
+            if (entry->second == solver) return;
+            entry->second = solver;
+        }
     }
     hybridSessions.clear();
     for (auto& [w, sess] : sessions) {
@@ -1098,16 +1724,16 @@ void SetModelSolver(std::int32_t modelSlot, std::uint64_t solver) {
         if (sess) sess->Reset();
     }
 #else
-    (void)modelSlot;
+    (void)modelIdentity;
     (void)solver;
 #endif
 }
-std::uint64_t GetModelSolver(std::int32_t modelSlot) {
+std::uint64_t GetModelSolver(std::uint64_t modelIdentity) {
 #if !MMD_ORIGINAL_PROFILE
-    const auto it = modelSolverOverrides.find(modelSlot);
+    const auto it = modelSolverOverrides.find(modelIdentity);
     return it != modelSolverOverrides.end() ? it->second : kModelSolverFollowGlobal;
 #else
-    (void)modelSlot;
+    (void)modelIdentity;
     return kModelSolverFollowGlobal;
 #endif
 }
@@ -1128,6 +1754,23 @@ bool HasHybridAssignments() {
     return false;
 #endif
 }
+LiveModelScope::LiveModelScope(const mdl::ModelRecord* const* models, std::size_t count) noexcept {
+#if !MMD_ORIGINAL_PROFILE
+    prevModels_ = liveModelRecords;
+    prevCount_ = liveModelCount;
+    liveModelRecords = models;
+    liveModelCount = count;
+#else
+    (void)models;
+    (void)count;
+#endif
+}
+LiveModelScope::~LiveModelScope() noexcept {
+#if !MMD_ORIGINAL_PROFILE
+    liveModelRecords = prevModels_;
+    liveModelCount = prevCount_;
+#endif
+}
 bool Step(btDiscreteDynamicsWorld& world,float seconds,const StepTiming& timing,
           const EngineOverride& engineOverride) {
 #if MMD_ORIGINAL_PROFILE
@@ -1138,18 +1781,7 @@ bool Step(btDiscreteDynamicsWorld& world,float seconds,const StepTiming& timing,
     return false;
 #else
     if (physics_solver::Busy() || !std::isfinite(seconds) || seconds <= 0.f) return false;
-    const bool overridden = engineOverride.active;
-    const auto provider = overridden
-        ? static_cast<MmsHandle>(engineOverride.solver)
-        : physics_solver::Active();
-    if (!provider) return false;
-    // Offline-bake-only solvers are skipped during real-time viewport physics
-    // so live playback stays on built-in Bullet 2.75 with zero overhead.
-    if (!overridden && physics_solver::OfflineBakeOnly(provider)) return false;
-    auto& session=sessions[&world];
-    if (!session) session=std::make_unique<Session>();
-    return session->Step(world, seconds, timing, provider,
-                         overridden, engineOverride.skipPersistedSettings);
+    return StepSingle(world, seconds, timing, engineOverride, nullptr);
 #endif
 }
 bool Step(btDiscreteDynamicsWorld& world,float seconds,const StepTiming& timing) {

@@ -70,6 +70,7 @@
 #include "mikumikustudio/dshow_recorder.hpp"
 #include "mikumikustudio/mf_h264_recorder.hpp"
 #include "mikumikustudio/ui_language.hpp"
+#include "mikumikustudio/ui_translation.hpp"
 #include "mikumikustudio/wave_audio_context.hpp"
 #include "mmdxshow.hpp"
 #include "video_pixels.hpp"
@@ -383,7 +384,7 @@ int FillCodecCombo(DShowRecorder* rec, HWND hCombo, char english) {
     if (CoCreateInstance(CLSID_SystemDeviceEnum, nullptr,
                          CLSCTX_INPROC_SERVER, IID_ICreateDevEnum,
                          reinterpret_cast<void**>(&devEnum)) < 0) {
-        MessageBoxA(hCombo, "Failed to create system enumerator",
+        LegacyUiMessageBoxA(hCombo, "Failed to create system enumerator",
                     "DirectShow", 0);
 #if MMD_ORIGINAL_PROFILE
         return selectRaw();
@@ -403,7 +404,7 @@ int FillCodecCombo(DShowRecorder* rec, HWND hCombo, char english) {
     if (devEnum->CreateClassEnumerator(CLSID_VideoCompressorCategory,
                                        &enumMon, 0) < 0 ||
         enumMon == nullptr) {
-        MessageBoxA(hCombo, "Failed to create class enumerator",
+        LegacyUiMessageBoxA(hCombo, "Failed to create class enumerator",
                     "DirectShow", 0);
         devEnum->Release();
 #if MMD_ORIGINAL_PROFILE
@@ -589,10 +590,10 @@ void RebindCodecOnComboChange(DShowRecorder* rec, int sel, HWND hButton,
                 rec->compressorDialogs = nullptr;
             }
         } else if (english) {
-            MessageBoxA(hButton, "This codec cannot use in DirectShow.",
+            LegacyUiMessageBoxA(hButton, "This codec cannot use in DirectShow.",
                         "DirectShow", 0);
         } else {
-            MessageBoxA(hButton, JP_CANNOT_DS, "DirectShow", 0);
+            LegacyUiMessageBoxA(hButton, JP_CANNOT_DS, "DirectShow", 0);
         }
     }
     EnableWindow(hButton, FALSE);                                // 0x4092D0
@@ -669,8 +670,11 @@ bool BuildRecordingGraph(DShowRecorder* rec, HWND hwnd, unsigned char english,
                unsigned char uiLanguage, const recording_output_path::Selection* approved) {
 #if MMD_ORIGINAL_PROFILE
     if (rec->selectedCodec < -1) {
-        MessageBoxW(hwnd, L"This MMD 9.32 profile supports AVI output only.",
-                    L"AVI export", MB_OK | MB_ICONERROR);
+        MessageBoxW(hwnd, UiText3(uiLanguage,
+            L"この MMD 9.32 プロファイルは AVI 出力のみ対応しています。",
+            L"This MMD 9.32 profile supports AVI output only.",
+            L"当前 MMD 9.32 配置仅支持 AVI 输出。"),
+            UiText3(uiLanguage, L"AVI 出力", L"AVI export", L"AVI 导出"), MB_OK | MB_ICONERROR);
         return false;
     }
 #else
@@ -685,7 +689,8 @@ bool BuildRecordingGraph(DShowRecorder* rec, HWND hwnd, unsigned char english,
             recording_output_path::ReportChangedSelection(hwnd, approved->path.c_str(), uiLanguage);
             return false;
         }
-        MessageBoxW(hwnd, error.c_str(), L"MOV export", MB_OK | MB_ICONERROR);
+        MessageBoxW(hwnd, error.c_str(),
+                    UiText3(uiLanguage, L"MOV 出力", L"MOV export", L"MOV 导出"), MB_OK | MB_ICONERROR);
         return false;
     }
     if (rec->selectedCodec == kBuiltInH264Codec ||
@@ -704,10 +709,11 @@ bool BuildRecordingGraph(DShowRecorder* rec, HWND hwnd, unsigned char english,
             recording_output_path::ReportChangedSelection(hwnd, approved->path.c_str(), uiLanguage);
             return false;
         }
-        MessageBoxW(hwnd,
-                    L"无法启动 MP4/H.264 编码。请检查 Media Foundation 编码器、音轨格式和输出路径。\n"
-                    L"Could not start MP4/H.264 encoding. Check the installed Media Foundation encoders, audio format, and output path.",
-                    L"MP4 导出 / MP4 Export", MB_OK | MB_ICONERROR);
+        MessageBoxW(hwnd, UiText3(uiLanguage,
+            L"MP4/H.264 エンコードを開始できません。Media Foundation エンコーダー、音声形式、出力先パスを確認してください。",
+            L"Could not start MP4/H.264 encoding. Check the installed Media Foundation encoders, audio format, and output path.",
+            L"无法启动 MP4/H.264 编码。请检查 Media Foundation 编码器、音轨格式和输出路径。"),
+            UiText3(uiLanguage, L"MP4 出力", L"MP4 export", L"MP4 导出"), MB_OK | MB_ICONERROR);
         return false;
     }
 #endif
@@ -740,21 +746,23 @@ bool BuildRecordingGraph(DShowRecorder* rec, HWND hwnd, unsigned char english,
                      IID_IGraphBuilder, reinterpret_cast<void**>(&rec->graph));
     IGraphBuilder* graph = rec->graph;
     if (graph == nullptr) {
-        MessageBoxA(hwnd, english ? "failed create a filter graph"
+        LegacyUiMessageBoxA(hwnd, english ? "failed create a filter graph"
                                   : JP_FILTERGRAPH, "DirectShow", 0);
         return false;
     }
     CreateEmbeddedPushSource(&rec->videoSource);
     IBaseFilter* source = rec->videoSource;
     if (source == nullptr) {
-        MessageBoxW(hwnd,
-                    L"无法创建内置视频帧源。\nFailed to create the embedded video capture source.",
-                    L"视频导出 / Video export", MB_OK | MB_ICONERROR);
+        MessageBoxW(hwnd, UiText3(uiLanguage,
+            L"内蔵映像フレームソースを作成できませんでした。",
+            L"Failed to create the embedded video capture source.",
+            L"无法创建内置视频帧源。"),
+            UiText3(uiLanguage, L"動画出力", L"Video export", L"视频导出"), MB_OK | MB_ICONERROR);
         TeardownDShowGraph(rec);
         return false;
     }
     if (graph->AddFilter(source, L"File Source") < 0) {
-        MessageBoxA(hwnd, english
+        LegacyUiMessageBoxA(hwnd, english
                     ? "Could not add DIB Sequential source filter to the "
                       "graph."
                     : JP_DIB_ADD, "DirectShow", 0);
@@ -766,7 +774,7 @@ bool BuildRecordingGraph(DShowRecorder* rec, HWND hwnd, unsigned char english,
     IPushSource* push = nullptr;
     if (source->QueryInterface(kIidPushSource,
                                reinterpret_cast<void**>(&push)) < 0) {
-        MessageBoxA(hwnd, english
+        LegacyUiMessageBoxA(hwnd, english
                     ? "Could not get DIB Sequential source filter "
                       "interface."
                     : JP_DIB_IF, "DirectShow", 0);
@@ -778,24 +786,28 @@ bool BuildRecordingGraph(DShowRecorder* rec, HWND hwnd, unsigned char english,
     float ver = 0.0f;
     HRESULT hr = push->GetRate(&ver);                            // GetRate
     if (ver < 1.02f || hr < 0) {
-        MessageBoxW(hwnd,
-                    L"内置视频帧源接口不可用。\nThe embedded video capture interface is unavailable.",
-                    L"视频导出 / Video export", MB_OK | MB_ICONERROR);
+        MessageBoxW(hwnd, UiText3(uiLanguage,
+            L"内蔵映像キャプチャインターフェースを使用できません。",
+            L"The embedded video capture interface is unavailable.",
+            L"内置视频帧源接口不可用。"),
+            UiText3(uiLanguage, L"動画出力", L"Video export", L"视频导出"), MB_OK | MB_ICONERROR);
         TeardownDShowGraph(rec);
         return false;
     }
     hr = push->SetBitmapInfo(config, 40, fps);
     if (FAILED(hr)) {
-        MessageBoxW(hwnd, L"无法配置视频帧源，请检查帧率和可用内存。\n"
+        MessageBoxW(hwnd, UiText3(uiLanguage,
+            L"映像フレームソースを設定できません。フレームレートと空きメモリを確認してください。",
             L"Could not configure the video frame source. Check the frame rate and available memory.",
-            L"视频导出 / Video export", MB_OK | MB_ICONERROR);
+            L"无法配置视频帧源，请检查帧率和可用内存。"),
+            UiText3(uiLanguage, L"動画出力", L"Video export", L"视频导出"), MB_OK | MB_ICONERROR);
         TeardownDShowGraph(rec);
         return false;
     }
 
     IBaseFilter* comp = rec->compressor;
     if (comp != nullptr && graph->AddFilter(comp, L"Compressor") < 0) {
-        MessageBoxA(hwnd, english
+        LegacyUiMessageBoxA(hwnd, english
                     ? "Could not add selected compressor to the graph."
                     : JP_DRIVER, "DirectShow", 0);
         TeardownDShowGraph(rec);
@@ -809,7 +821,7 @@ bool BuildRecordingGraph(DShowRecorder* rec, HWND hwnd, unsigned char english,
     // 3: SampleGrabber with the video media type
     if (CoCreateInstance(kClsidSampleGrabber, nullptr, CLSCTX_INPROC_SERVER,
                          IID_IBaseFilter, reinterpret_cast<void**>(&rec->videoGrabber)) < 0) {
-        MessageBoxA(hwnd, english ? "Failed create a SampleGrabber filter"
+        LegacyUiMessageBoxA(hwnd, english ? "Failed create a SampleGrabber filter"
                                   : JP_SG_FILTER, "DirectShow", 0);
         TeardownDShowGraph(rec);
         return false;
@@ -818,7 +830,7 @@ bool BuildRecordingGraph(DShowRecorder* rec, HWND hwnd, unsigned char english,
     ISampleGrabber* sg = nullptr;
     if (grabber->QueryInterface(kIidISampleGrabber,
                                 reinterpret_cast<void**>(&sg)) < 0) {
-        MessageBoxA(hwnd, english ? "Failed create a SampleGrabber Interface"
+        LegacyUiMessageBoxA(hwnd, english ? "Failed create a SampleGrabber Interface"
                                   : JP_SG_IF, "DirectShow", 0);
         TeardownDShowGraph(rec);
         return false;
@@ -837,7 +849,7 @@ bool BuildRecordingGraph(DShowRecorder* rec, HWND hwnd, unsigned char english,
         else
             mt.subtype = MEDIASUBTYPE_RGB24;                     // 0x53CEF0
         if (sg->SetMediaType(&mt) < 0) {                         // SetMediaType
-            MessageBoxA(hwnd, english ? "Failed insert a SampleGrabber"
+            LegacyUiMessageBoxA(hwnd, english ? "Failed insert a SampleGrabber"
                                       : JP_SG_INSERT, "DirectShow", 0);
             TeardownDShowGraph(rec);
             sg->Release();
@@ -845,7 +857,7 @@ bool BuildRecordingGraph(DShowRecorder* rec, HWND hwnd, unsigned char english,
         }
     }
     if (graph->AddFilter(grabber, L"Sample Grabber") < 0) {
-        MessageBoxA(hwnd, english
+        LegacyUiMessageBoxA(hwnd, english
                     ? "Could not add Sample Grabber filter to the graph."
                     : JP_SG_ADD, "DirectShow", 0);
         TeardownDShowGraph(rec);
@@ -862,13 +874,13 @@ bool BuildRecordingGraph(DShowRecorder* rec, HWND hwnd, unsigned char english,
                          CLSCTX_INPROC_SERVER, IID_ICaptureGraphBuilder2,
                          reinterpret_cast<void**>(&builder)) < 0 ||
         builder == nullptr) {
-        MessageBoxA(hwnd, english ? "failed create a CaptureGraphBuilder"
+        LegacyUiMessageBoxA(hwnd, english ? "failed create a CaptureGraphBuilder"
                                   : JP_CGB, "DirectShow", 0);
         TeardownDShowGraph(rec);
         return false;
     }
     if (builder->SetFiltergraph(graph) < 0) {
-        MessageBoxA(hwnd, english ? "failed set a filter graph"
+        LegacyUiMessageBoxA(hwnd, english ? "failed set a filter graph"
                                   : JP_SET_GRAPH, "DirectShow", 0);
         builder->Release();
         TeardownDShowGraph(rec);
@@ -877,7 +889,7 @@ bool BuildRecordingGraph(DShowRecorder* rec, HWND hwnd, unsigned char english,
     if (builder->SetOutputFileName(
             &MEDIASUBTYPE_Avi, static_cast<LPCOLESTR>(outPath),
             &rec->aviMux, &rec->fileWriter) < 0) {
-        MessageBoxA(hwnd, english ? "Cannot set up MUX and File Writer"
+        LegacyUiMessageBoxA(hwnd, english ? "Cannot set up MUX and File Writer"
                                   : JP_MUX, "DirectShow", 0);
         builder->Release();
         TeardownDShowGraph(rec);
@@ -902,7 +914,7 @@ bool BuildRecordingGraph(DShowRecorder* rec, HWND hwnd, unsigned char english,
     hr = compressorType ? graph->ConnectDirect(srcOut, grabIn, compressorType.get())
                : graph->Connect(srcOut, grabIn);
     if (FAILED(hr)) {
-        MessageBoxA(hwnd, english
+        LegacyUiMessageBoxA(hwnd, english
                     ? "Could not connect SourcePin to pVideoIn."
                     : JP_SRC_PIN, "DirectShow", 0);
         TeardownDShowGraph(rec);
@@ -924,7 +936,7 @@ bool BuildRecordingGraph(DShowRecorder* rec, HWND hwnd, unsigned char english,
             return false;
         }
         if (graph->Connect(compOut, muxIn) < 0) {
-            MessageBoxA(hwnd, english
+            LegacyUiMessageBoxA(hwnd, english
                         ? "Could not use selected compressor"
                         : JP_CANNOT_USE, "DirectShow", 0);
             TeardownDShowGraph(rec);
@@ -941,7 +953,7 @@ bool BuildRecordingGraph(DShowRecorder* rec, HWND hwnd, unsigned char english,
                 rec->compressorStateSize);
         }
     } else if (graph->Connect(grabOut, muxIn) < 0) {
-        MessageBoxA(hwnd, english
+        LegacyUiMessageBoxA(hwnd, english
                     ? "Could not connect pVideoOut to pMuxIn1."
                     : JP_MUX_IN1, "DirectShow", 0);
         TeardownDShowGraph(rec);
@@ -954,7 +966,7 @@ bool BuildRecordingGraph(DShowRecorder* rec, HWND hwnd, unsigned char english,
         graph->AddSourceFilter(audio->path, L"Source", &waveSrc);
         rec->waveSource = waveSrc;
         if (waveSrc == nullptr) {
-            MessageBoxA(hwnd, english
+            LegacyUiMessageBoxA(hwnd, english
                         ? "Could not read WAVE file.\n\nTrying output "
                           "only movie."
                         : JP_WAVE_READ, "DirectShow", 0);
@@ -1018,7 +1030,7 @@ bool BuildRecordingGraph(DShowRecorder* rec, HWND hwnd, unsigned char english,
                     aviMux->Release();
                 }
             } else {
-                MessageBoxA(hwnd, english
+                LegacyUiMessageBoxA(hwnd, english
                             ? "Could not out Wave file.\n\nTrying "
                               "output only movie."
                             : JP_WAVE_OUT, "DirectShow", 0);
@@ -1032,7 +1044,7 @@ bool BuildRecordingGraph(DShowRecorder* rec, HWND hwnd, unsigned char english,
                           reinterpret_cast<void**>(&mediaFilter));
     if (mediaFilter != nullptr) {
         if (mediaFilter->SetSyncSource(nullptr) < 0)
-            MessageBoxA(hwnd, english
+            LegacyUiMessageBoxA(hwnd, english
                         ? "Could not SetSyncSource NULL on the graph"
                         : JP_SYNC, "DirectShow", 0);
         mediaFilter->Release();
@@ -1045,13 +1057,13 @@ bool BuildRecordingGraph(DShowRecorder* rec, HWND hwnd, unsigned char english,
     if (interleave != nullptr) {
         if (interleave->put_Mode(
                 static_cast<InterleavingMode>(2)) < 0) {
-            MessageBoxA(hwnd, english ? "Could not set interleaving mode"
+            LegacyUiMessageBoxA(hwnd, english ? "Could not set interleaving mode"
                                       : JP_ILV_MODE, "DirectShow", 0);
         } else {
             // 0x40A620: 1s interleave / 0.75s preroll on the mux
             REFERENCE_TIME full = 10000000, cap = 7500000;
             if (interleave->put_Interleaving(&full, &cap) < 0) {
-                MessageBoxA(hwnd, english
+                LegacyUiMessageBoxA(hwnd, english
                             ? "Could not put interleave time"
                             : JP_ILV_TIME, "DirectShow", 0);
             } else {

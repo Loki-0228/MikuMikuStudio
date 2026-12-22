@@ -1328,6 +1328,7 @@ void CompileProjectEffects(ProjectEffects& project) {
         runtime_log::WritePath("MME_BACKGROUND compiled", file.c_str());
     }
     runtime_log::Write("MME_BACKGROUND complete effects=%zu", project.compiled.size());
+    runtime_log::Trace("MME_BACKGROUND complete effects=%zu", project.compiled.size());
 }
 
 // One CPU worker per process. Replacement cancels at the next effect boundary.
@@ -1749,6 +1750,7 @@ bool TryCreatePrepared(void* original, IDirect3DDevice9* device, LPCWSTR filenam
                         if (!errors && diagnostics) hooks.release(diagnostics);
                         PublishCreatedEffect(created, diagnostics, hr, effect, errors, result);
                         runtime_log::WritePath("MME_BACKGROUND used", filename);
+                        runtime_log::Trace("MME_BACKGROUND used");
                         SetLastError(incoming);
                         return true;
                     }

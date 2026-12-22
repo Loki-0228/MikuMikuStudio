@@ -1,4 +1,7 @@
 #include "mikumikustudio/original_import.hpp"
+#include "mikumikustudio/ui_translation.hpp"
+#include "mikumikustudio/ui_message.hpp"
+#include "media_diagnostic_text.hpp"
 // ===========================================================================
 // VA 0x0042AE20 - CopyDirPathW         (original: sub_42AE20, 16 bytes)
 // VA 0x0042AE40 - CopyPathW         (original: sub_42AE40, 23 bytes)
@@ -173,11 +176,15 @@ struct AviInput {
     PAVISTREAM stream = nullptr;
     PGETFRAME reader = nullptr;
 
-    ~AviInput() {
+    void Reset() noexcept {
         if (reader) AVIStreamGetFrameClose(reader);
         if (stream) AVIStreamRelease(stream);
         if (file) AVIFileRelease(file);
+        reader = nullptr;
+        stream = nullptr;
+        file = nullptr;
     }
+    ~AviInput() { Reset(); }
 };
 
 void SwapAviInput(MMDApp& app, AviInput& input) {
@@ -212,11 +219,13 @@ void ClearProjectVideo(MMDApp& app) {
     if (auto menu = GetMenu(app.MainWindow())) CheckMenuItem(menu, 0xD8, MF_UNCHECKED);
 }
 
-bool PrepareAvi(MMDApp& app, const wchar_t* path, AviInput& input, int& width, int& height) {
+enum class AviOpen { Ready, TryMediaDecoder, Failed };
+
+AviOpen PrepareAvi(MMDApp& app, const wchar_t* path, AviInput& input, int& width, int& height) {
     const bool english = app.EnglishUI() != 0;
     const auto fail = [&](const char* en, const char* jp) {
-        MessageBoxA(app.MainWindow(), english ? en : jp, english ? "open AVI file" : kMsgAviCaptionJp, 0);
-        return false;
+        LegacyUiMessageBoxA(app.MainWindow(), english ? en : jp, english ? "open AVI file" : kMsgAviCaptionJp, 0);
+        return AviOpen::Failed;
     };
     if (AVIFileOpenW(&input.file, path, OF_READ | OF_SHARE_DENY_NONE, nullptr) != 0)
         return fail("Cannot open AVI file!!", kMsgAviOpenFailJp);
@@ -240,14 +249,23 @@ bool PrepareAvi(MMDApp& app, const wchar_t* path, AviInput& input, int& width, i
     }
     if (input.stream)
         input.reader = AVIStreamGetFrameOpen(input.stream, nullptr);
-    if (!input.reader)
-        return fail("Cannot open AVI file", kMsgAviOpenFail2Jp);
-    const auto* frame = static_cast<const BITMAPINFOHEADER*>(AVIStreamGetFrame(input.reader, 0));
-    if (!frame || frame->biWidth <= 0 || frame->biHeight == 0)
+    const auto* frame = input.reader
+        ? static_cast<const BITMAPINFOHEADER*>(AVIStreamGetFrame(input.reader, AVIStreamStart(input.stream)))
+        : nullptr;
+#if !MMD_ORIGINAL_PROFILE
+    // VFW can enumerate a valid video stream but fail to expose a usable
+    // bottom-up DIB (e.g. top-down RGB). Keep the active clip until the
+    // normal asynchronous decoder has prepared a replacement.
+    if (input.stream && (!frame || frame->biHeight < 0)) {
+        input.Reset();
+        return AviOpen::TryMediaDecoder;
+    }
+#endif
+    if (!frame || frame->biWidth <= 0 || frame->biHeight <= 0)
         return fail("Cannot open AVI file", kMsgAviOpenFail2Jp);
     width = frame->biWidth;
     height = frame->biHeight;
-    return true;
+    return AviOpen::Ready;
 }
 
 #if !MMD_ORIGINAL_PROFILE
@@ -284,8 +302,11 @@ bool ReplaceVideoCandidate(MMDApp& app, const wchar_t* input, bool recordHistory
 #if MMD_ORIGINAL_PROFILE
     if (!original_import::Reference(path, app.Hwnd(), app.EnglishUI())) return false;
     if (!media::IsVideoPath(path)) {
-        MessageBoxW(app.MainWindow(), L"This MMD 9.32 profile supports AVI backgrounds only.",
-                    L"AVI import", MB_OK | MB_ICONERROR);
+        ShowUiMessageBox(&app, app.MainWindow(), UiText3(&app,
+            L"この MMD 9.32 プロファイルは AVI 背景のみ対応しています。",
+            L"This MMD 9.32 profile supports AVI backgrounds only.",
+            L"当前 MMD 9.32 配置仅支持 AVI 背景视频。"),
+            UiText3(&app, L"AVI 読込", L"AVI import", L"视频导入"), MB_OK | MB_ICONERROR);
         return false;
     }
 #endif
@@ -294,8 +315,11 @@ bool ReplaceVideoCandidate(MMDApp& app, const wchar_t* input, bool recordHistory
     LONG start = 0, end = 0;
     bool thirtyFps = true;
     AviInput avi;
+    const auto opened = media::IsModernVideoPath(path) ? AviOpen::TryMediaDecoder :
+        PrepareAvi(app, path, avi, width, height);
+    if (opened == AviOpen::Failed) return false;
 #if !MMD_ORIGINAL_PROFILE
-    const bool modern = media::IsModernVideoPath(path);
+    const bool modern = opened == AviOpen::TryMediaDecoder;
     media::PreparedVideo preparedVideo;
     std::shared_ptr<media::BackgroundVideoAsset> candidateAsset;
     if (modern) {
@@ -309,9 +333,11 @@ bool ReplaceVideoCandidate(MMDApp& app, const wchar_t* input, bool recordHistory
                 capRes = cache_manager::AcquireApprovedVideoSourceByPath(path, captured);
             }
             if (capRes == cache_manager::VideoCaptureResult::Limit) {
-                MessageBoxW(app.MainWindow(),
+                ShowUiMessageBox(&app, app.MainWindow(), UiText3(&app,
+                    L"動画キャッシュの上限を超えたため、現在の背景動画を保持しました。",
                     L"Video cache budget exceeded. The current background video was preserved.",
-                    L"Video import", MB_OK | MB_ICONWARNING);
+                    L"视频缓存超出上限，已保留当前背景视频。"),
+                    UiText3(&app, L"動画読込", L"Video import", L"视频导入"), MB_OK | MB_ICONWARNING);
                 return false;
             }
             if (capRes == cache_manager::VideoCaptureResult::Cancelled) {
@@ -328,9 +354,11 @@ bool ReplaceVideoCandidate(MMDApp& app, const wchar_t* input, bool recordHistory
                 if (cache_manager::AcquireApprovedVideoSource(asset->sourceId, decoderLease) !=
                         cache_manager::VideoCaptureResult::Ok ||
                     !media::PrepareVideoFromSource(std::move(decoderLease), preparedVideo, error, 1024)) {
-                    MessageBoxW(app.MainWindow(),
-                        error.empty() ? L"Cannot open cached video source." : error.c_str(),
-                        L"Video import", MB_OK | MB_ICONERROR);
+                    const auto message = error.empty() ? UiText3(&app, L"キャッシュ済みの動画ソースを開けません。",
+                        L"Cannot open cached video source.", L"无法打开已缓存的视频源。")
+                        : media_diagnostic::Text(app.EnglishUI(), error);
+                    ShowUiMessageBox(&app, app.MainWindow(), message.c_str(),
+                        UiText3(&app, L"動画読込", L"Video import", L"视频导入"), MB_OK | MB_ICONERROR);
                     return false;
                 }
                 asset->width = preparedVideo.Width();
@@ -342,7 +370,9 @@ bool ReplaceVideoCandidate(MMDApp& app, const wchar_t* input, bool recordHistory
         }
         if (!openedFromSource) {
             if (!media::PrepareVideo(path, preparedVideo, error, 1024)) {
-                MessageBoxW(app.MainWindow(), error.c_str(), L"Video import", MB_OK | MB_ICONERROR);
+                const auto message = media_diagnostic::Text(app.EnglishUI(), error);
+                ShowUiMessageBox(&app, app.MainWindow(), message.c_str(),
+                    UiText3(&app, L"動画読込", L"Video import", L"视频导入"), MB_OK | MB_ICONERROR);
                 return false;
             }
             auto asset = std::make_shared<media::BackgroundVideoAsset>();
@@ -385,7 +415,6 @@ bool ReplaceVideoCandidate(MMDApp& app, const wchar_t* input, bool recordHistory
     } else
 #endif
     {
-        if (!PrepareAvi(app, path, avi, width, height)) return false;
         start = AVIStreamStart(avi.stream);
         end = start + AVIStreamLength(avi.stream);
         thirtyFps = AVIStreamSampleToTime(avi.stream, 1) == 33;
@@ -398,7 +427,9 @@ bool ReplaceVideoCandidate(MMDApp& app, const wchar_t* input, bool recordHistory
         double duration = 0;
         std::wstring error;
         if (!media::ActivatePreparedVideo(&app, preparedVideo, width, height, duration, error)) {
-            MessageBoxW(app.MainWindow(), error.c_str(), L"Video import", MB_OK | MB_ICONERROR);
+            const auto message = media_diagnostic::Text(app.EnglishUI(), error);
+            ShowUiMessageBox(&app, app.MainWindow(), message.c_str(),
+                UiText3(&app, L"動画読込", L"Video import", L"视频导入"), MB_OK | MB_ICONERROR);
             return false;
         }
         media::SetCurrentBackgroundVideoAsset(&app, std::move(candidateAsset));
@@ -500,7 +531,7 @@ bool ReplacePictureCandidate(MMDApp* app, const wchar_t* input, const ProjectPic
         // Releasing the previous texture may reenter. Never report an old
         // project's missing file after a newer scene has taken ownership.
         if (cleared && current()) {
-            MessageBoxA(static_cast<HWND>(s.Hwnd()),
+            LegacyUiMessageBoxA(static_cast<HWND>(s.Hwnd()),
                 s.EnglishUI() ? "Cannot open BMP file" : kMsgBmpFailJp,
                 s.EnglishUI() ? "open BMP file" : kMsgBmpCaptionJp, 0);
         }
@@ -516,7 +547,7 @@ bool ReplacePictureCandidate(MMDApp* app, const wchar_t* input, const ProjectPic
     wchar_t path[0x100]{};
     HWND hwnd = static_cast<HWND>(s.Hwnd());
     if (wcscpy_s(path, paths.resolvedPath) != 0 || !path[0]) {
-        MessageBoxA(hwnd, s.EnglishUI() ? "Cannot open BMP file" : kMsgBmpFailJp,
+        LegacyUiMessageBoxA(hwnd, s.EnglishUI() ? "Cannot open BMP file" : kMsgBmpFailJp,
                     s.EnglishUI() ? "open BMP file" : kMsgBmpCaptionJp, 0);
         return false;
     }
@@ -525,14 +556,14 @@ bool ReplacePictureCandidate(MMDApp* app, const wchar_t* input, const ProjectPic
     const bool open = WsOpenOk(path);
     if (!current()) return false;
     if (!open) {
-        MessageBoxA(hwnd, s.EnglishUI() ? "Cannot open BMP file" : kMsgBmpFailJp,
+        LegacyUiMessageBoxA(hwnd, s.EnglishUI() ? "Cannot open BMP file" : kMsgBmpFailJp,
                     s.EnglishUI() ? "open BMP file" : kMsgBmpCaptionJp, 0);
         return false;
     }
     std::uint64_t sourceLimit = 0;
     if (media::ReadBackgroundPictureSourceLimit(sourceLimit) != system_settings::Result::Ok) {
         if (!current()) return false;
-        MessageBoxW(hwnd, project ? (s.EnglishUI() == 2 ? L"无法读取背景图片资源设置，工程图片未载入。" :
+        ShowUiMessageBox(&s, hwnd, project ? (s.EnglishUI() == 2 ? L"无法读取背景图片资源设置，工程图片未载入。" :
             s.EnglishUI() ? L"Cannot read picture resource settings. The project picture was not loaded." :
             L"背景画像のリソース設定を読み込めないため、プロジェクト画像を読み込めませんでした。") :
             (s.EnglishUI() == 2 ? L"无法读取背景图片资源设置，原图片已保留。" :
@@ -554,7 +585,7 @@ bool ReplacePictureCandidate(MMDApp* app, const wchar_t* input, const ProjectPic
     if (!current()) return false;
     if (capture != media::PictureSourceResult::Ok) {
         if (capture == media::PictureSourceResult::TooLarge) {
-            MessageBoxW(hwnd, project ? (s.EnglishUI() == 2 ? L"背景图片数据超过允许的内存预算，工程图片未载入。" :
+            ShowUiMessageBox(&s, hwnd, project ? (s.EnglishUI() == 2 ? L"背景图片数据超过允许的内存预算，工程图片未载入。" :
                 s.EnglishUI() ? L"Picture source data exceeds the memory budget. The project picture was not loaded." :
                 L"背景画像データがメモリ上限を超えたため、プロジェクト画像を読み込めませんでした。") :
                 (s.EnglishUI() == 2 ? L"背景图片数据超过允许的内存预算，原图片已保留。" :
@@ -562,7 +593,7 @@ bool ReplacePictureCandidate(MMDApp* app, const wchar_t* input, const ProjectPic
                 L"背景画像データがメモリ上限を超えたため、元の画像を保持しました。"), L"MMS", MB_OK | MB_ICONWARNING);
             return false;
         }
-        MessageBoxA(hwnd, s.EnglishUI() ? "Cannot retain background picture data" : kMsgBmpFailJp,
+        LegacyUiMessageBoxA(hwnd, s.EnglishUI() ? "Cannot retain background picture data" : kMsgBmpFailJp,
                     s.EnglishUI() ? "open BMP file" : kMsgBmpCaptionJp, 0);
         return false;
     }
@@ -596,7 +627,7 @@ bool ReplacePictureCandidate(MMDApp* app, const wchar_t* input, const ProjectPic
     }
     if (FAILED(result) || !candidate || !info.Width || !info.Height ||
         info.Width > INT32_MAX || info.Height > INT32_MAX) {
-        MessageBoxA(hwnd, s.EnglishUI() ? "Cannot open BMP file" : kMsgBmpFailJp,
+        LegacyUiMessageBoxA(hwnd, s.EnglishUI() ? "Cannot open BMP file" : kMsgBmpFailJp,
                     s.EnglishUI() ? "open BMP file" : kMsgBmpCaptionJp, 0);
         return false;
     }
@@ -676,7 +707,7 @@ void LoadBackgroundPicture(MMDApp* app) {
         return;
     }
     if (!WsOpenOk(path)) {                                          // 0x50747B
-        MessageBoxA(hwnd,
+        LegacyUiMessageBoxA(hwnd,
                     s.EnglishUI() != 0 ? "Cannot open BMP file"
                                        : kMsgBmpFailJp,
                     s.EnglishUI() != 0 ? "open BMP file" : kMsgBmpCaptionJp,
@@ -698,18 +729,18 @@ void LoadBackgroundPicture(MMDApp* app) {
     constexpr UINT kD3dxDefault = 0xFFFFFFFFu;
     HRESULT hr = E_FAIL;
     if (api.Load() && api.fromFileExW != nullptr) {
-        hr = api.fromFileExW(device, stored, 0x400, 0x400, 0, 0,
+        hr = api.fromFileExW(device, stored, 0x400, 0x400, 0, LockableTextureUsage(device),
                              D3DFMT_UNKNOWN, SceneResourcePool(device), kD3dxDefault,
                              kD3dxDefault, 0, &info, nullptr, slot);  // 0x4C68AC
         if (hr != 0) {
-            hr = api.fromFileExW(device, stored, 0x200, 0x200, 1, 0,
+            hr = api.fromFileExW(device, stored, 0x200, 0x200, 1, LockableTextureUsage(device),
                                  D3DFMT_UNKNOWN, SceneResourcePool(device),
                                  kD3dxDefault, kD3dxDefault, 0, &info,
                                  nullptr, slot);                    // 0x4338FC
         }
     }
     if (hr != 0) {                                                  // 0x433903
-        MessageBoxA(hwnd,
+        LegacyUiMessageBoxA(hwnd,
                     s.EnglishUI() != 0 ? "Cannot open BMP file"
                                        : kMsgBmpFailJp,
                     s.EnglishUI() != 0 ? "open BMP file" : kMsgBmpCaptionJp,

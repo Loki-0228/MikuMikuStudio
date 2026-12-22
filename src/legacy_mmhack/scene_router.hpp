@@ -17,6 +17,8 @@ public:
   void mark_scene_started(IDirect3DSurface9* captured_render_target) noexcept;
   void finish_scene();
   void finish_if_target(IDirect3DSurface9* target);
+  HRESULT draw_callback_primitive(D3DPRIMITIVETYPE, UINT start, UINT count);
+  HRESULT draw_callback_indexed(D3DPRIMITIVETYPE, INT base, UINT minimum, UINT vertices, UINT start, UINT count);
   HRESULT draw_primitive(D3DPRIMITIVETYPE, UINT start_vertex, UINT primitive_count);
   HRESULT draw_indexed_primitive(const HostApi&, D3DPRIMITIVETYPE, INT base_vertex, UINT minimum_vertex, UINT vertex_count, UINT start_index, UINT primitive_count);
   HRESULT clear(DWORD count, const D3DRECT* rectangles, DWORD flags, D3DCOLOR color, float z, DWORD stencil);

@@ -5,6 +5,7 @@
 #include "mikumikustudio/animation_curve_host.hpp"
 #include "mikumikustudio/animation_curve_motion.hpp"
 #include "native_curve_sample.hpp"
+#include "linear_curve_controls.hpp"
 #include "native_camera_sampling.hpp"
 #include "mikumikustudio/accessory_layout.hpp"
 #include "mikumikustudio/mmd_app.hpp"
@@ -166,7 +167,7 @@ bool CameraIntervalControls(const Channel&channel,int start,int end,std::array<d
     const auto n=size_t(at-keys.begin());
     if(at==keys.end()||n==0||at->frame!=end||keys[n-1].frame!=start)return false;
     if(NativeGeometry(channel,n)){out=channel.nativeControls[n];return true;}
-    if(at->interpolation==ac::Interpolation::Linear){out={20,20,107,107};return true;}
+    if(at->interpolation==ac::Interpolation::Linear){out=ac::LinearControls(channel.track,n);return true;}
     return ac::GetMmdControls(channel.track,n,out);
 }
 bool NativeRead(MMDApp& app,Kind kind,int slot,std::vector<Channel>& out){
@@ -606,8 +607,8 @@ bool NativeCameraOnly(const std::vector<Channel>& authored, const std::vector<Ch
     return true;
 }
 
-bool SameEditorMetadata(const Channel& a, const Channel& b) {
-    if (a.selected != b.selected || a.group != b.group || a.interpolationGroup != b.interpolationGroup ||
+bool SameOrganization(const Channel& a, const Channel& b) {
+    if (a.group != b.group || a.interpolationGroup != b.interpolationGroup ||
         a.keyFrameGroup != b.keyFrameGroup || a.collections.size() != b.collections.size()) return false;
     return std::equal(a.collections.begin(), a.collections.end(), b.collections.begin(),
         [](const auto& left, const auto& right) { return left.id == right.id && left.label == right.label; });
@@ -617,13 +618,15 @@ bool SameCameraEditorMetadata(const std::vector<Channel>& authored, const std::v
     // Native records can reproduce camera playback but cannot reproduce editor
     // metadata. Keep metadata in the live authoring state for reads and copies.
     // PMM still uses the native-only check for deciding whether to save curves.
-    return std::equal(authored.begin(), authored.end(), native.begin(), SameEditorMetadata);
+    return std::equal(authored.begin(), authored.end(), native.begin(), [](const Channel& a, const Channel& b) {
+        return a.selected == b.selected && SameOrganization(a,b);
+    });
 }
 }
 
-bool Read(MMDApp& app,Kind kind,int slot,std::vector<Channel>&out,std::wstring&error){
+static bool ReadChannels(MMDApp& app,Kind kind,int slot,std::vector<Channel>&out,std::wstring&error,bool detachedView){
 #if !MMD_ORIGINAL_PROFILE
-    if(plugins::BoundNativePoseHistory(&app)){
+    if(detachedView||plugins::BoundNativePoseHistory(&app)){
         const auto found=states.find({&app,kind,slot});
         std::vector<Channel> native;
         if(found!=states.end()&&StateIdentityCurrent(found->second,app,kind,slot)){
@@ -655,6 +658,12 @@ bool Read(MMDApp& app,Kind kind,int slot,std::vector<Channel>&out,std::wstring&e
         out[c].base=out[c].track.keys.empty()?0:out[c].track.keys.front().value;
         out[c].unit=(out[c].id=="rx"||out[c].id=="ry"||out[c].id=="rz"||out[c].id=="fov")?L"°":L"";
     }return true;
+}
+bool Read(MMDApp& app,Kind kind,int slot,std::vector<Channel>&out,std::wstring&error){
+    return ReadChannels(app,kind,slot,out,error,false);
+}
+bool ReadCameraView(MMDApp& app,std::vector<Channel>&out,std::wstring&error){
+    return ReadChannels(app,Kind::Camera,0,out,error,true);
 }
 void InstallImportedCameraTiming(Channel& channel) noexcept {
     channel.sample=CameraSample;
@@ -1682,7 +1691,9 @@ struct AuthoredReplacement::Impl {
         if(!changed)for(std::size_t c=0;c<previous.size()&&!changed;++c){
             changed=previous[c].sample.target_type()!=after.channels[c].sample.target_type()||
                 previous[c].controlGeometry!=after.channels[c].controlGeometry||
-                !SameEditorMetadata(previous[c],after.channels[c]);
+                // Retain channel visibility on a real edit, but changing
+                // visibility alone must not create an undo entry.
+                !SameOrganization(previous[c],after.channels[c]);
             for(std::size_t i=0;i<previous[c].track.keys.size()&&!changed;++i)
                 changed=previous[c].track.keys[i].tangent!=after.channels[c].track.keys[i].tangent;
         }

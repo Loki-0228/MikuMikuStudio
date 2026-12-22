@@ -109,6 +109,9 @@ __declspec(dllexport) const MmsAlembicIoTable* __cdecl MmsGetAlembicIoTable(void
 #ifdef __cplusplus
 }
 
+#ifndef MMS_ALEMBIC_IO_EXPORTS
+#include "mikumikustudio/local_data_path.hpp"
+
 namespace mikumikustudio::alembic_io {
 
 inline const MmsAlembicIoTable* Load(std::string* error = nullptr) {
@@ -118,29 +121,26 @@ inline const MmsAlembicIoTable* Load(std::string* error = nullptr) {
     std::lock_guard<std::mutex> lock(mutex);
     if (table) return table;
 
-    wchar_t exePath[MAX_PATH]{};
-    if (GetModuleFileNameW(nullptr, exePath, MAX_PATH)) {
-        std::wstring dir(exePath);
-        const auto sep = dir.find_last_of(L"\\/");
-        if (sep != std::wstring::npos) {
-            const std::wstring candidate = dir.substr(0, sep + 1) + L"MmsAlembicIO.dll";
-            module = LoadLibraryW(candidate.c_str());
-        }
-    }
-    if (!module) module = LoadLibraryW(L"MmsAlembicIO.dll");
+    const auto install = local_data::ExecutableDirectory();
+    if (!install.empty())
+        module = LoadLibraryW((install / L"plugins" / L"MmsAlembicIO.dll").c_str());
     if (!module) {
-        if (error) *error = "Cannot load MmsAlembicIO.dll";
+        if (error) *error = "Cannot load plugins/MmsAlembicIO.dll";
         return nullptr;
     }
     using GetTableFn = const MmsAlembicIoTable* (__cdecl*)(void);
     auto* getTable = reinterpret_cast<GetTableFn>(GetProcAddress(module, "MmsGetAlembicIoTable"));
     if (!getTable) {
-        if (error) *error = "Invalid MmsAlembicIO.dll (missing MmsGetAlembicIoTable)";
+        if (error) *error = "Invalid plugins/MmsAlembicIO.dll (missing MmsGetAlembicIoTable)";
+        FreeLibrary(module);
+        module = nullptr;
         return nullptr;
     }
     const auto* loaded = getTable();
     if (!loaded || loaded->size < sizeof(MmsAlembicIoTable)) {
-        if (error) *error = "Incompatible MmsAlembicIO.dll table version";
+        if (error) *error = "Incompatible plugins/MmsAlembicIO.dll table version";
+        FreeLibrary(module);
+        module = nullptr;
         return nullptr;
     }
     table = loaded;
@@ -148,4 +148,5 @@ inline const MmsAlembicIoTable* Load(std::string* error = nullptr) {
 }
 
 }  // namespace mikumikustudio::alembic_io
+#endif
 #endif

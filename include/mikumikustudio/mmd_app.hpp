@@ -236,10 +236,10 @@ public:
 
     bool SceneMutationInProgress() const { return m_sceneMutationDepth != 0; }
     bool& AdaptiveShadowResolution() { return m_adaptiveShadowResolution; }
+    static constexpr bool kDefaultShadowFilterEnhanced = !build_profile::original;
     bool& ShadowFilterEnhanced() { return m_shadowFilterEnhanced; }
     unsigned& ShadowResolutionLimit() { return m_shadowResolutionLimit; }
-    // Last quality tier chosen by dynamic precision. Only the hysteresis of
-    // the allocation policy reads it; it is not part of the saved state.
+    // Actual shadow map size for this frame, independent of the saved preference.
     unsigned& DynamicShadowQuality() { return m_dynamicShadowQuality; }
 
     pmm_settings::State& PmmProjectSettings() { return m_pmmProjectSettings; }
@@ -1304,6 +1304,12 @@ public:
     std::uint8_t PhysicsResetPending() const {
         return state.physicsResetPending;
     }
+    std::uint64_t PhysicsResetGeneration() const noexcept {
+        return m_physicsResetGeneration;
+    }
+    void NotifyPhysicsReset() noexcept {
+        ++m_physicsResetGeneration;
+    }
     std::int32_t& PlaybackPhysicsMode() {
         return state.playbackPhysicsMode;
     }
@@ -1410,11 +1416,7 @@ public:
         return state.accessoryTrackCursor[slot];
     }
     std::uint8_t& AccessoryTrackActive(int slot) {
-#if defined(_M_X64)
-        return m_accessoryTrackActive[slot];
-#else
         return state.accessoryTrackActive[slot];
-#endif
     }
     // These fields are not contiguous in the x64 state layout.
     float& CameraPositionAxis(std::size_t axis) {
@@ -1650,6 +1652,16 @@ public:
         std::uint64_t layoutToken = 0, epoch = 0;
         bool preparing = false;
     } bottomPanelSizing;
+    std::uint32_t hiddenWorkspaceRegions = 0;
+    int timelineNameWidthDesign = 96;
+    bool timelineNameResizeDragging = false;
+    std::uint32_t leasedWorkspaceRegions = 0;
+    std::uint32_t shellHiddenRegions = 0;
+    bool shellActive = false;
+    bool shellViewportOverride = false;
+    bool shellViewportVisible = true;
+    bool shellViewportExact = false;
+    RECT shellViewportRect{};
 
 private:
     friend class ScopedSceneMutation;
@@ -1663,7 +1675,7 @@ private:
     pmm_settings::State m_pmmProjectSettings;
     bool m_transparentMaterialIndexOrderDirty = false;
     bool m_adaptiveShadowResolution = false;
-    bool m_shadowFilterEnhanced = false;
+    bool m_shadowFilterEnhanced = kDefaultShadowFilterEnhanced;
     unsigned m_shadowResolutionLimit = 4096;
     unsigned m_dynamicShadowQuality = 0;
     TransparentSortPrecision m_transparentMaterialSortPrecision = kDefaultTransparentSortPrecision;
@@ -1696,7 +1708,7 @@ private:
     void* m_openniTrackingCallback = nullptr;
 
     // x64 mirrors for blob regions that ended short of their x86 span
-    // (see app_layout.hpp pad204/pad213/pad277/pad153 notes):
+    // (see app_layout.hpp pad204/pad213/pad277 notes):
     std::int32_t m_selectionBoxAnchorX = 0;
     std::int32_t m_selectionBoxAnchorY = 0;
     std::int32_t m_timelineRangeFirstOffset = 0;
@@ -1705,7 +1717,6 @@ private:
     std::int32_t m_timelineRangeLastBase = 0;
     D3DMATRIX m_lightViewProjectionMatrix{};
     D3DMATRIX m_worldViewProjectionMatrix{};
-    std::uint8_t m_accessoryTrackActive[55] = {};
     void* m_oniExportSlot2 = nullptr;
     void* m_oniExportSlot4 = nullptr;
     WINDOWPLACEMENT m_savedPlacement{};
@@ -1802,6 +1813,7 @@ private:
 #endif
     // Plugin ownership is transient; the PMM/menu mode remains the user's choice.
     bool m_nativePhysicsOverridden = false;
+    std::uint64_t m_physicsResetGeneration = 0;
 public:
     // Keep display accounting outside the original PMM/ABI state, appended so
     // existing runtime members retain their offsets as well.
@@ -1865,6 +1877,24 @@ private:
     playback_timing::PhysicsClock m_playbackPhysicsClock;
 public:
     bone_selection_drag::State boneSelectionDrag;
+    // Single-select viewport bone-pick hook shared by modeless bone-list dialogs
+    // (Outside Parent target bone combo, physics related-bone combo, etc.).
+    // When active, the target model's bones render in bone-select style and
+    // left-click picks a single bone without modifying normal scene selection.
+    struct ExternalBonePickSession {
+        unsigned char* model = nullptr;
+        int selectedBone = -1;
+        void* owner = nullptr;
+        void* user = nullptr;
+        void (*onPicked)(void* user, int boneIndex) = nullptr;
+        bool active() const noexcept { return model != nullptr && onPicked != nullptr; }
+        void clear(void* expectedOwner = nullptr) noexcept {
+            if (!expectedOwner || owner == expectedOwner) *this = {};
+        }
+    } externalBonePick;
+    // Explicit lease count held by plugins via mms.ui.pointer acquireViewportLock.
+    std::uint32_t pluginViewportLockCount = 0;
+    bool ViewportLockedByPlugin() const noexcept { return pluginViewportLockCount != 0; }
     bool panOrbitEnabled = false;
     std::shared_ptr<BoneTrackballDrag> boneTrackballDrag;
     float panOrbitFocus[3]{};
@@ -1875,6 +1905,7 @@ public:
         int nameRow = -1;
         int timelineRow = -1;
         int timelineCol = -1;
+        int timelineFirstFrame = 0;
     } selectionAnchor;
 };
 

@@ -49,7 +49,7 @@
 //   between two scaled keys.
 //
 // A key record carries whatever of the two halves is not the default: a real
-// scale matrix, a non-linear curve, or both.  The scale and the curve of one
+// scale matrix, custom control points, or both.  The scale and the curve of one
 // key are stored independently in the model (bone_scale::SetKey drops only the
 // matrix of an identity value and leaves the curve alone), so a key whose scale
 // returned to 1 still owns the curve of the interval that ends on it and must
@@ -58,7 +58,7 @@
 // not written at all.
 //
 // Version selection: the encoder writes version 2 as soon as one key record
-// it contains carries a curve other than the linear one, and version 1 when
+// it contains carries controls other than the default, and version 1 when
 // none does.  With no curve data the output is byte-for-byte what the
 // version 1 encoder produced.  The decoder reads the layout the record key
 // promises - the ".v1" suffix means the version 1 layout, the ".v2" suffix the
@@ -99,20 +99,17 @@
 //   The version sizes the entries: a version 1 payload holds 55-byte entries
 //   and a version 2 payload holds 59-byte entries, and a payload that does
 //   not fit its own version is refused rather than read with the wrong
-//   stride.  Version 2 is written as soon as one entry carries a curve other
-//   than the linear one; with no curve data the payload is byte-for-byte the
+//   stride.  Version 2 is written as soon as one entry carries custom controls.
+//   With no curve data the payload is byte-for-byte the
 //   version 1 payload.  As in the PMM record, an entry is written when it
-//   holds a real matrix or a non-linear curve, so a bone that scaled back to 1
+//   holds a real matrix or custom controls, so a bone that scaled back to 1
 //   still carries the curve of the interval that ends at its key.  The footer,
 //   prefixBytes, prefixCrc32 and the CRC32 coverage are identical in both
 //   versions.
 //
-// A curve is the linear curve (20/20/107/107) or a real keyframe curve.  The
-// model stores a linear curve as "no entry" (bone_scale::SetKeyCurve), so a
-// key without a curve and a key whose curve is explicitly linear are one and
-// the same state in memory.  Both wire layouts keep that: a curve travels
-// only with the key record it belongs to, and a missing curve reads back as
-// bone_scale::LinearCurve().
+// Only the default tuple (20/20/107/107) can be omitted. Other pairs of
+// diagonal handles play linearly and keep their exact control bytes in both
+// formats. A missing curve reads back as bone_scale::LinearCurve().
 //
 // Both decoders are strict: truncated or oversized payloads, count fields
 // that overflow the buffer, duplicate keys, non-finite or negative-
@@ -213,10 +210,10 @@ PmmDecode DecodePmm(const std::uint8_t* data, std::size_t size,
 // overload above instead.
 PmmDecode DecodePmm(const std::uint8_t* data, std::size_t size, Samples& out);
 
-// True when `samples` would be encoded with a curve other than the linear
-// one, that is, when EncodePmm writes the version 2 layout.  Only keys the
+// True when `samples` has custom control points on a retained key and
+// EncodePmm writes the version 2 layout.  Only keys the
 // encoder actually writes count: an invalid matrix is dropped, and a key is
-// dropped only when its matrix is the identity *and* its curve is linear, so a
+// dropped only when its matrix is the identity *and* its curve is default, so a
 // curve on a key that scaled back to 1 still selects version 2.  Callers that
 // name the record (CapturePmm) ask this so the key suffix and the payload
 // layout always agree.
@@ -261,13 +258,12 @@ enum class ExtensionDecode {
     BadCrc,
     BadData,
 };
-// Writes version 2 as soon as one entry that the encoder keeps carries a
-// curve other than the linear one, and version 1 otherwise.  With no curve
+// Writes version 2 as soon as one entry that the encoder keeps carries
+// custom control points, and version 1 otherwise.  With no curve
 // data the bytes are exactly what the version 1 encoder produced.  Entries
 // with an invalid matrix, and duplicate (name, frame) pairs, are dropped
-// together with their curves; an entry whose matrix is the identity is kept
-// when its curve is not linear, because that curve still shapes the interval
-// ending at the key.
+// together with their curves. An entry whose matrix is the identity is kept
+// when its control points differ from the default.
 std::vector<std::uint8_t> EncodeExtension(const VmdExtension& extension);
 // Accepts version 1 and version 2 equally; the version decides the entry
 // stride (55 or 59 bytes).  An entry of a version 1 payload reads back with
@@ -365,8 +361,7 @@ void ResetPmm();
 // Collects the scales and curves of the exported (allocated) bone keys
 // exactly as SaveVmdFile exports them: same bone-name resolution, same
 // rebased frames.  A key whose scale has returned to 1 is still collected when
-// it carries a non-linear curve, so the interval that ends on it keeps its
-// easing across a save.
+// it carries custom control points, preserving the incoming interval.
 void CaptureExtension(const unsigned char* model, std::uint32_t minFrame,
                       VmdExtension& out);
 // Applies extension entries right after a VMD import, restricted to the key

@@ -131,6 +131,9 @@
 #include "mikumikustudio/d3dx_dyn.hpp"
 #include "mikumikustudio/global_key_layout.hpp"
 #include "mikumikustudio/mmd_app.hpp"
+#include "../window/parameter_readout.hpp"
+#include "../window/interpolation_settings.hpp"
+#include "mikumikustudio/timeline_scroll.hpp"
 #include "mikumikustudio/recent_projects.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
 #include "mikumikustudio/scene_ownership.hpp"
@@ -150,6 +153,7 @@
 #include "pmm_input.hpp"
 #include "pmm_preflight.hpp"
 #include "pmm_accessory_recovery.hpp"
+#include "pmm_audio.hpp"
 #include "project_relocation_context.hpp"
 
 #pragma comment(lib, "avifil32.lib")
@@ -1316,7 +1320,7 @@ static bool LoadSceneV2_ModelBlock(PmmV2LoadContext& ctx, pmm_io::Input& input,
             pmm_io::ReadText(fd, text, 0x100, 255);                                // 0x4505EF
             if (strnlen_s(text, sizeof(ctx.text)) == sizeof(ctx.text))
                 throw std::runtime_error("Unterminated PMM model path");
-            const auto reference = ctx.relocation.Locate(text, ctx.projectDirectory);
+            const auto reference = ctx.relocation.Locate(text, ctx.projectDirectory, project_model::Source::ModelStream);
             unsigned char* model = slots[slotByte];
             widePath[0] = L'\0';
             if (reference.tryLegacy)
@@ -1358,7 +1362,7 @@ static bool LoadSceneV2_ModelBlock(PmmV2LoadContext& ctx, pmm_io::Input& input,
                     ProjectModelIssue::MissingFile, label.c_str());
                 if (r == kLocateProjectEffect) {
                     if (project_relocation::RecoverProjectEffect(*s, main)) {
-                        const auto mapped = ctx.relocation.Locate(text, ctx.projectDirectory);
+                        const auto mapped = ctx.relocation.Locate(text, ctx.projectDirectory, project_model::Source::ModelStream);
                         if (!mapped.exactPath.empty()) {
                             if (mdl::Mdl(model)->modelDirectory[0]) resetModel();
                             loaded = project_model::LoadExact(model, main, mapped.exactPath.c_str(), wrap,
@@ -1978,7 +1982,11 @@ static void LoadSceneV2_ResetCombos(PmmV2LoadContext& ctx) {
                      0);
         PostLoadInit(slots[s->SelectedModelSlot()]);
     }
+#if !MMD_ORIGINAL_PROFILE
+    curve_host::ResetInterpolationChannel(*s);
+#else
     SendMessageA(GetDlgItem(main, panel::kInterpCurveCombo), CB_SETCURSEL, 3, 0);    // 0x454C8A
+#endif
 
 }
 
@@ -2087,6 +2095,9 @@ static void LoadSceneV2_CameraTrack(PmmV2LoadContext& ctx, int fd) {
         sprintf_s(text, 0x100, "%3d", frame);
         SendMessageA(GetDlgItem(main, panel::kFovEdit), EM_REPLACESEL, 0,
                      reinterpret_cast<LPARAM>(text));
+#if !MMD_ORIGINAL_PROFILE
+        SendDlgItemMessageA(main, panel::kFovEdit, EM_SETMODIFY, FALSE, 0);
+#endif
         SendMessageA(GetDlgItem(main, panel::kPerspectiveCheckbox), BM_SETCHECK,
                      s->state.cameraPerspective != 0 ? 1 : 0, 0);
     }
@@ -2139,20 +2150,23 @@ static void LoadSceneV2_LightTrack(PmmV2LoadContext& ctx, int fd) {
             s->LightDirection()[0], s->LightDirection()[1],
             s->LightDirection()[2]};
         for (int k = 0; k < 6; ++k) {
-            const double scale = k < 3 ? 256.0 : 100.0;
+            const int tick = k < 3 ? static_cast<int>(values[k] * 256.0) : ui::HundredthTick(values[k]);
             // 0x405 = TBM_SETPOS, same shape as the frame slider.
             SendMessageA(GetDlgItem(main, sliderIds[k]),
                          TBM_SETPOS, 1,
-                         static_cast<int>(values[k] * scale));
+                         tick);
             HWND item = GetDlgItem(main, editIds[k]);
             SendMessageA(item, EM_SETSEL, 0, GetWindowTextLengthA(item));
             if (k < 3)
                 sprintf_s(text, 0x100, "%3d",
                           static_cast<int>(values[k] * 256.0));
             else
-                sprintf_s(text, 0x100, "%+3.1f", values[k]);
+                ui::FormatLightDirection(text, sizeof(text), values[k]);
             SendMessageA(item, EM_REPLACESEL, 0,
                          reinterpret_cast<LPARAM>(text));
+#if !MMD_ORIGINAL_PROFILE
+            SendMessageA(item, EM_SETMODIFY, FALSE, 0);
+#endif
         }
     }
 
@@ -2360,7 +2374,11 @@ static void LoadSceneV2_ConfigBlock(PmmV2LoadContext& ctx, int fd
     char* const mbPath = ctx.mbPath;
     // ---- config block head (0x456617..0x4566CB) ---------------------------
     Rd(fd, &s->state.currentFrame, 4);
-    Rd(fd, &s->state.timelineStartFrame, 4);
+    {
+        auto firstFrame = s->TimelineStartFrame();
+        Rd(fd, &firstFrame, 4);
+        timeline_scroll::Set(*s, firstFrame);
+    }
     Rd(fd, &s->state.lastRegisteredFrame, 4);
     {
         HWND item = GetDlgItem(main, panel::kCurrentFrameEdit);
@@ -2439,12 +2457,7 @@ static void LoadSceneV2_ConfigBlock(PmmV2LoadContext& ctx, int fd
         Rd(fd, &b, 1);                                          // 0x456C16
         s->state.waveEnabled = b ? 1 : 0;
         pmm_io::ReadText(fd, mbPath, 0x100, 255);                                  // 0x456C43
-        ResolveAnsiUserFile(reinterpret_cast<unsigned char*>(wrap),
-                            mbPath,
-                            reinterpret_cast<wchar_t*>(s->state.wavPath),
-                            0x100, paths);
-        if (s->state.waveEnabled != 0)
-            LoadWaveFile(s);   // 0x418500 (app-taking; path at +0xD0)
+        pmm_io::RestoreProjectAudio(*s, mbPath, ctx.projectDirectory, ctx.relocation);
         std::int32_t w1 = 0, w2 = 0, w3 = 0;
         Rd(fd, &w1, 4);                                         // 0x456C8C
         Rd(fd, &w2, 4);

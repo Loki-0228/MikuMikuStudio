@@ -9,10 +9,15 @@ namespace mikumikustudio::runtime_log {
 // folder (cache/logs beside the EXE by default) and shows a modal report.
 // The process only ends after the user presses OK.
 void Initialize() noexcept;
+// Publish the current UI language while application state is healthy. Crash
+// reporting reads only this lock-free snapshot (0 = Japanese, 1 = English,
+// 2 = Simplified Chinese), never the application or settings objects.
+void SetUiLanguage(unsigned char language) noexcept;
 // Optional application-owned, best-effort recovery before showing a fatal error.
 // Diagnostics itself remains independent of project serialization.
 using CrashBackup = void (*)(unsigned long exceptionCode) noexcept;
-void SetCrashBackup(CrashBackup callback) noexcept;
+// After shutdown begins, only an explicitly registered disk-only writer may run.
+void SetCrashBackup(CrashBackup callback, CrashBackup duringShutdown = nullptr) noexcept;
 // Publish a validated absolute folder before a fault. No application/settings
 // access or heap allocation is needed to retrieve it from the crash handler.
 void SetErrorLogDirectory(const wchar_t* directory) noexcept;

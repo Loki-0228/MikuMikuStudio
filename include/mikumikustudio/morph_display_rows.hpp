@@ -7,6 +7,18 @@
 #include <vector>
 
 namespace mikumikustudio::morph_display {
+// A painted child uses -1-index. The legacy empty marker can have exactly
+// the same bits as a valid index. Use the populated extent and header type
+// from the same sweep before decoding the value.
+inline std::int32_t RowIndex(const mdl::ModelRecord& model, std::uint32_t row, std::uint32_t type) {
+    if (type || !row || row >= 200 ||
+        std::int64_t(row) + model.boneListPos >= model.boneListRows) return -1;
+    const auto record = model.boneListRowRecord[row];
+    if (record >= 0) return -1;
+    const auto index = -1 - record;
+    return std::uint32_t(index) < model.morphCount ? index : -1;
+}
+
 // A morph owns one key track, but every visible display-frame occurrence has
 // its own row. Build this view from the painted rows without changing the ABI.
 class Rows {
@@ -18,15 +30,12 @@ public:
         std::unordered_map<std::uint32_t, int> collapsed;
         for (int row = 1; row < 200; ++row) {
             const auto type = mdl::DisplayRowType(*model, row);
-            const auto record = model->boneListRowRecord[row];
-            metadata_ = metadata_ || type != 0 || (record < 0 && record != -999);
+            const auto morph = RowIndex(*model, row, type);
+            metadata_ = metadata_ || type != 0 || morph >= 0;
             if (type != 0) {
                 if (type < groupCount && groups[type].flags == 0)
                     collapsed.emplace(type, -row);
-            } else if (record < 0 && record != -999) {
-                const auto morph = std::uint32_t(-1 - std::int64_t(record));
-                if (morph < model->morphCount) Add(morph, row);
-            }
+            } else if (morph >= 0) Add(std::uint32_t(morph), row);
         }
         for (std::uint32_t i = 0; model->displayFrames &&
              i < mdl::FacialFrameCount(*model); ++i) {

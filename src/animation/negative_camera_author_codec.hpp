@@ -146,7 +146,8 @@ inline void ReadInterval(Reader& reader, curve_editor::NativeCameraInterval& int
 inline std::vector<std::uint8_t> Encode(const authoring::KeyData& author) {
     using namespace detail;
     // Make and Freeze are the only construction paths for these immutable objects.
-    if (author.FamilyKind() != authoring::Family::Camera || author.Semantics() != authoring::Mode::Authored || !author.Author())
+    if (author.FamilyKind() != authoring::Family::Camera || author.Semantics() != authoring::Mode::Authored ||
+        !author.Author() || author.Author()->Data().valueOverrides)
         throw std::invalid_argument("expected authored negative camera data");
     const auto& lanes = author.Author()->Data().lanes;
     std::uint64_t total = kHeaderBytes + kLaneCount * kLaneHeaderBytes;

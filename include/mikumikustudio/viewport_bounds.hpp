@@ -45,7 +45,7 @@ inline bool CalculateFrameViewport(const RECT& client,int sidebar,int toolbar,Fr
     const Wide right=docked?width-std::max<Wide>(0,Wide(rightExtensions)):width;
     const Wide top=fullscreen?0:rows.top+(docked?std::max<Wide>(0,toolbar):0);
     const Wide property=docked?std::max<Wide>(0,propertyExtensions):0;
-    const Wide nativePanels=docked?160+std::max<Wide>(0,bottomExtension):0;
+    const Wide nativePanels=docked?std::max<Wide>(0,160+Wide(bottomExtension)):0;
     const Wide bottom=height-nativePanels-(fullscreen?0:rows.bottom)-property;
     if(left>=right||top>=bottom)return false;
     FrameViewportGeometry next;

@@ -6,7 +6,9 @@
 #include "mikumikustudio/animation_retime.hpp"
 #include "mikumikustudio/bake_ui_lock.hpp"
 #include "mikumikustudio/mesh_bake_cache.hpp"
+#include "../io/mesh_diagnostic_text.hpp"
 #include "mikumikustudio/mmd_app.hpp"
+#include "mikumikustudio/timeline_scroll.hpp"
 #include "mikumikustudio/native_frame_retime.hpp"
 #include "mikumikustudio/panel_controls.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
@@ -23,12 +25,6 @@ namespace frame_rate_correction {
 namespace {
 const wchar_t* Text(MMDApp& app, const wchar_t* zh, const wchar_t* en, const wchar_t* ja) {
     return app.EnglishUI() == 2 ? zh : app.EnglishUI() == 1 ? en : ja;
-}
-std::wstring Wide(const std::string& text) {
-    std::wstring result;
-    if (!text_encoding::Decode(text.c_str(), CP_UTF8, result))
-        result.assign(text.begin(), text.end());
-    return result;
 }
 std::string Utf8(const std::wstring& text) {
     std::string result;
@@ -99,19 +95,22 @@ bool Prepare(MMDApp& app, const Rates& rates, PlanPtr& plan, Report& report, std
         candidate->owner = &app;
         candidate->before = Capture(app);
         std::string reason;
-        if (!MapTime(candidate->before, rates, candidate->after, reason)) { error = Wide(reason); return false; }
+        if (!MapTime(candidate->before, rates, candidate->after, reason)) {
+            error = mesh_diagnostic::Text(app.EnglishUI(), reason); return false;
+        }
         Report result;
         if (!native_frame_retime::Prepare(app, rates, candidate->native, result, error)) return false;
         std::size_t count = 0;
         if (!mesh_bake_cache::PrepareTimeScale(rates.currentFPS / rates.originalFPS, candidate->cache, count, reason)) {
-            error = Wide(reason); return false;
+            error = mesh_diagnostic::Text(app.EnglishUI(), reason); return false;
         }
         result.meshCaches = count;
         report = std::move(result);
         plan = std::move(candidate);
         return true;
     } catch (const std::exception& ex) {
-        error = Text(app, L"无法准备帧率修正：", L"Cannot prepare frame-rate correction: ", L"フレームレート補正を準備できません：") + Wide(ex.what());
+        error = Text(app, L"无法准备帧率修正：", L"Cannot prepare frame-rate correction: ", L"フレームレート補正を準備できません：") +
+            mesh_diagnostic::Text(app.EnglishUI(), ex.what());
         return false;
     }
 }
@@ -131,10 +130,10 @@ bool Apply(MMDApp& app, const PlanPtr& plan, std::wstring& error) {
         if (!nativeCommitted) cacheError = Utf8(nativeError);
         return nativeCommitted;
     });
-    if (!committed) { error = Wide(reason); return false; }
+    if (!committed) { error = mesh_diagnostic::Text(app.EnglishUI(), reason); return false; }
     plan->consumed = true;
     app.CurrentFrame() = plan->after.frame;
-    app.TimelineStartFrame() = plan->after.timeline;
+    timeline_scroll::Set(app, plan->after.timeline);
     app.PlaybackStartSeconds() = plan->after.first;
     app.PlaybackEndSeconds() = plan->after.last;
     app.PlaybackCursorSeconds() = plan->after.frame / 30.0;

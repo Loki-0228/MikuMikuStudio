@@ -1,6 +1,7 @@
 #pragma once
 #include <Windows.h>
 #include <CommCtrl.h>
+#include <algorithm>
 #include <vector>
 #include "mikumikustudio/build_profile.hpp"
 #include "mikumikustudio/window_dpi_scope.hpp"
@@ -32,6 +33,32 @@ inline int RequestedHeight(HWND window, const RECT& collapsed) {
 }
 inline constexpr wchar_t kComboRequest[] = L"MMS.Internal.LayoutCombo.RequestHeight";
 inline constexpr wchar_t kComboActual[] = L"MMS.Internal.LayoutCombo.ActualHeight";
+inline constexpr wchar_t kComboTargetHeight[] = L"MMS.Internal.LayoutCombo.TargetHeight";
+inline int ComboTargetHeight(HWND window) {
+    const auto value = GetPropW(window, kComboTargetHeight);
+    return value ? static_cast<int>(reinterpret_cast<INT_PTR>(value) - 1) : 0;
+}
+inline void ApplyComboTargetHeight(HWND window) {
+    const int target = ComboTargetHeight(window);
+    if (target <= 0 || !Combo(window)) return;
+    const LRESULT itemHeight = SendMessageW(window, CB_GETITEMHEIGHT, WPARAM(-1), 0);
+    if (itemHeight == CB_ERR || itemHeight < 0) return;
+    const WindowDpiScope dpi(window);
+    RECT rect{};
+    if (!GetWindowRect(window, &rect)) return;
+    const int current = static_cast<int>(rect.bottom - rect.top);
+    if (current == target) return;
+    const int chrome = (std::max)(0, current - static_cast<int>(itemHeight));
+    int desired = (std::max)(1, target - chrome);
+    SendMessageW(window, CB_SETITEMHEIGHT, WPARAM(-1), desired);
+    if (GetWindowRect(window, &rect)) {
+        const int after = static_cast<int>(rect.bottom - rect.top);
+        if (after != target) {
+            desired = (std::max)(1, desired + (target - after));
+            SendMessageW(window, CB_SETITEMHEIGHT, WPARAM(-1), desired);
+        }
+    }
+}
 inline bool HeightMatches(HWND window, const RECT& collapsed, int height) {
     const int actual = RequestedHeight(window, collapsed);
     if (actual == height) return true;
@@ -46,10 +73,11 @@ inline bool HeightMatches(HWND window, const RECT& collapsed, int height) {
 }
 inline void RememberHeight(HWND window, int requested) {
     if (!Combo(window)) return;
-    const auto rect = ActualRect(GetParent(window), window);
     if (requested < 0) {
         RemovePropW(window, kComboRequest); RemovePropW(window, kComboActual); return;
     }
+    ApplyComboTargetHeight(window);
+    const auto rect = ActualRect(GetParent(window), window);
     SetPropW(window, kComboRequest, reinterpret_cast<HANDLE>(INT_PTR(requested) + 1));
     SetPropW(window, kComboActual, reinterpret_cast<HANDLE>(INT_PTR(RequestedHeight(window, rect)) + 1));
 }
@@ -298,8 +326,11 @@ inline RECT ReadLayoutRect(HWND parent, HWND child) {
     const WindowDpiScope dpi(parent ? parent : child);
     for (auto* batch = LayoutBatch::active_; batch; batch = batch->previous_)
         if (!batch->finished_) for (const auto& move : batch->pending_) if (move.window == child) {
-            RECT rect{move.x, move.y, move.x + move.width,
-                      move.y + (move.combo ? move.before.bottom - move.before.top : move.height)};
+            const int targetComboHeight = move.combo ? layout_detail::ComboTargetHeight(child) : 0;
+            const int resolvedHeight = move.combo
+                ? (targetComboHeight > 0 ? targetComboHeight : move.before.bottom - move.before.top)
+                : move.height;
+            RECT rect{move.x, move.y, move.x + move.width, move.y + resolvedHeight};
             if (parent != move.parent)
                 MapWindowPoints(move.parent, parent, reinterpret_cast<POINT*>(&rect), 2);
             return rect;
@@ -314,6 +345,16 @@ inline int ReadLayoutRequestedHeight(HWND child) {
             if (move.window == child) return move.height;
     const auto rect = layout_detail::ActualRect(GetParent(child), child);
     return layout_detail::RequestedHeight(child, rect);
+}
+inline void SetComboCollapsedHeight(HWND combo, int targetHeight) {
+    if (!combo || !layout_detail::Combo(combo)) return;
+    if (targetHeight <= 0) {
+        RemovePropW(combo, layout_detail::kComboTargetHeight);
+        return;
+    }
+    SetPropW(combo, layout_detail::kComboTargetHeight,
+             reinterpret_cast<HANDLE>(INT_PTR(targetHeight) + 1));
+    layout_detail::ApplyComboTargetHeight(combo);
 }
 inline void MoveLayoutWindow(HWND control, int x, int y, int width, int height, bool deferPaint) {
     if (!control) return;

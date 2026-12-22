@@ -20,6 +20,8 @@ public:
     Result Transfer(const std::filesystem::path& external, bool importing,
         ValidateSection validate = nullptr) const noexcept;
     Result ReadSection(std::string_view name, std::string& output) const noexcept;
+    // Startup policy can fall back immediately when another writer owns the lock.
+    Result TryReadSection(std::string_view name, std::string& output) const noexcept;
     Result WriteSection(std::string_view name, std::string_view object) const noexcept;
     // Nonempty object mapping section names to objects. Validate every entry,
     // merge against one locked snapshot, and atomically save the entire file.
@@ -38,6 +40,7 @@ public:
     PluginResult CompareMergePlugin(std::string_view manifestId, std::string_view expected,
         std::string_view patch) const noexcept; // empty expected means absent
 private:
+    Result Read(std::string_view name, std::string& output, bool wait) const noexcept;
     Result Write(std::string_view name, std::string_view object, bool compare,
         const std::string* expected, bool multiple = false) const noexcept;
     std::filesystem::path path_;

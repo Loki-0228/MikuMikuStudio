@@ -23,11 +23,13 @@
 #include "mikumikustudio/accessory_layout.hpp"
 #include "mikumikustudio/d3dx_dyn.hpp"
 #include "mikumikustudio/mmd_app.hpp"
+#include "mikumikustudio/timeline_scroll.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
 #include "mikumikustudio/model.hpp"
 #include "mikumikustudio/panel_controls.hpp"
 #include "mikumikustudio/force_paste.hpp"
 #include "../plugins/native_accessory_parent_history.hpp"
+#include "../plugins/timeline_selection_signal.hpp"
 
 namespace mikumikustudio {
 
@@ -37,7 +39,6 @@ void ApplyGravityTrack(MMDApp* app);  // VA 0x00412330
 
 namespace {
 
-constexpr double kFrameRate = 30.0;
 constexpr double kPiOver180 = 0.01745329238474369;
 
 float ReadF32(const unsigned char* p) {
@@ -272,7 +273,9 @@ void InitGlobalTracks(MMDApp* app, double frame) {
 }
 
 void InitAccessoryTracks(MMDApp* app, double frame) {
+    bool cursorChanged = false;
     for (int i = 0; i < 255; ++i) {
+        const auto oldActive = app->AccessoryTrackActive(i);
         app->AccessoryTrackActive(i) = 0;
         mdl::AccessoryRecord* accessory = app->AccessorySlot(i);
         if (accessory == nullptr)
@@ -284,9 +287,12 @@ void InitAccessoryTracks(MMDApp* app, double frame) {
         app->AccessoryTrackActive(i) = 1;
         mdl::AccessoryKey* keys = app->AccessoryKeys(i);
         auto& cursor = app->AccessoryTrackCursor(i);
+        const auto oldCursor = cursor;
         cursor = 0;
-        if (static_cast<double>(keys[0].frame) >= static_cast<double>(frame))
+        if (static_cast<double>(keys[0].frame) >= static_cast<double>(frame)) {
+            cursorChanged |= oldCursor != 0 || oldActive != 1;
             continue;
+        }
 
         for (;;) {
             const int cur = static_cast<int>(cursor);
@@ -316,7 +322,9 @@ void InitAccessoryTracks(MMDApp* app, double frame) {
             accessory->opacity = rec.opacity;
             break;
         }
+        cursorChanged |= oldCursor != cursor || oldActive != app->AccessoryTrackActive(i);
     }
+    if (cursorChanged) plugins::InvalidateTimelineSnapshot(app);
 }
 
 void SavePlaybackUndoSnapshot(MMDApp* app, unsigned char* model) {
@@ -388,27 +396,32 @@ void UpdateBoneFrames(MMDApp* app) {
     app->SyncPlaybackTimeCompatibility();
     const double cursor = app->PlaybackCursorSeconds();
     auto& clock = app->PlaybackPhysicsClock();
-    const bool resumeTrace = !MMD_ORIGINAL_PROFILE && app->NativePhysicsMode() == 3 &&
+    const double currentFrameSec =
+        static_cast<double>((std::max)(0, app->CurrentFrame())) / 30.0;
+    const bool sameFrameStart = std::abs(cursor - currentFrameSec) < 1.0 / 60.0;
+    const bool continueLivePhysics = !MMD_ORIGINAL_PROFILE &&
+        (app->NativePhysicsMode() == 2 || app->NativePhysicsMode() == 3) &&
         !app->FrameStepPlayback() && !app->state.playbackAlwaysOnOffMode &&
-        !app->PhysicsResetPending() && clock.step != 0 &&
-        std::abs(cursor - clock.lastPresentedSeconds) < 1.0 / 30.0;
+        !app->PhysicsResetPending() && sameFrameStart;
     clock.Reset(cursor);
-    if (resumeTrace) clock.initialPosePending = false;
+    if (continueLivePhysics) clock.initialPosePending = false;
     app->SavedPlaybackPhysicsMode() = app->PlaybackPhysicsMode();
     if (app->state.playbackAlwaysOnOffMode != 0)
         app->PlaybackPhysicsMode() = 2;
 
+    bool initializedTracks = false;
     for (int i = 0; i < kModelSlotCount; ++i) {
         unsigned char* model = app->ModelSlot(i);
-        if (model != nullptr)
-            InitModelTrackCursors(model, cursor,
-                      app->NativePhysicsMode());
+        if (!model) continue;
+        InitModelTrackCursors(model, cursor, app->NativePhysicsMode());
+        initializedTracks = true;
     }
+    if (initializedTracks) plugins::InvalidateTimelineSnapshot(app);
     model_duplicate::SyncLinkedModels(app, playback_timing::TimelineFrame(cursor));
 
     if (app->PlaybackFrameChanged() != 0)
         app->PlaybackFrameChanged() = 0;
-    else if (!resumeTrace)
+    else if (!continueLivePhysics)
         app->PhysicsResetPending() = 1;
 
     const double frame = playback_timing::TimelineFrame(cursor);
@@ -439,6 +452,9 @@ void UpdateBoneFrames(MMDApp* app) {
 }
 
 void StopPlayback(MMDApp* app) {  // was Sub4341E0
+    // Drop the presentation bracket before any synchronous UI work can
+    // redraw the editor. Live physics may resume without a world reset.
+    app->PlaybackPhysicsClock().samples.reset();
 #ifdef MIKUMIKUSTUDIO_DIAG
     if (getenv("MIKUMIKUSTUDIO_TRACE_REC")) {
         FILE* tf = fopen(getenv("MIKUMIKUSTUDIO_TRACE_REC"), "a");
@@ -487,10 +503,10 @@ void StopPlayback(MMDApp* app) {  // was Sub4341E0
     if (app->state.playbackReturnsToStartFrame != 0) {
         if (activeModel != nullptr)
             SavePlaybackUndoSnapshot(app, activeModel);
-        const int frame = static_cast<int>((std::clamp)(app->PlaybackCursorSeconds() * kFrameRate, 0.0, double(frame_limits::maximum)));
+        const double stopFrame = playback_timing::TimelineFrame(app->PlaybackCursorSeconds());
+        const int frame = static_cast<int>((std::clamp)(stopFrame, 0.0, double(frame_limits::maximum)));
         app->state.currentFrame = frame;
-        app->state.timelineStartFrame =
-            frame > 6 ? frame - 6 : 0;
+        timeline_scroll::Set(*app, frame > 6 ? frame - 6 : 0);
         char text[50];
         sprintf_s(text, "%d", frame);
         HWND edit = GetDlgItem(hwnd, panel::kCurrentFrameEdit);
@@ -558,7 +574,8 @@ void StopPlayback(MMDApp* app) {  // was Sub4341E0
     SyncAccessoryEditPanel(app);
     if (app->AviBackgroundEnabled() != 0)
         AviBgOverlayRefresh(app);
-    if (MMD_ORIGINAL_PROFILE || app->PlaybackPhysicsMode() != 3)
+    if (MMD_ORIGINAL_PROFILE ||
+        (app->PlaybackPhysicsMode() != 2 && app->PlaybackPhysicsMode() != 3))
         app->PhysicsResetPending() = 1;
     PostViewRefresh(app);
     PostLanguageSweep2(app);

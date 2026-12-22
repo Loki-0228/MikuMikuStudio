@@ -1,4 +1,5 @@
 #include "mikumikustudio/legacy_mmd_plugin.hpp"
+#include "mikumikustudio/ui_translation.hpp"
 // ===========================================================================
 // VA 0x0046E787..0x0046EFB7 - frame-step recording readback / push pass
 // (inline section of the original FrameDriver sub_46B090)
@@ -155,7 +156,8 @@ bool PushVideoFrame(MMDApp* app, IPushSource* push, DShowRecorder* recorder, siz
         std::wstring error;
         FinishPngMovRecording(recorder, 0, error);
         FinishAviRecord(app);
-        MessageBoxW(app->MainWindow(), error.c_str(), L"MOV 导出", MB_OK | MB_ICONERROR);
+        MessageBoxW(app->MainWindow(), error.c_str(),
+                    UiText3(app, L"MOV 出力", L"MOV export", L"MOV 导出"), MB_OK | MB_ICONERROR);
         return false;
     }
     if (!push && IsBuiltInH264Recording(recorder) && !WriteBuiltInH264Frame(recorder, pixels, bytes)) {
@@ -178,13 +180,12 @@ bool RevealNativeRecordingPreview(MMDApp* app, HWND window) noexcept {
 
 void PresentNativeVideoFrame(MMDApp* app, HWND window, const void* pixels, int width, int height, LONG topDownPitch = 0) {
     if (topDownPitch % 4) return;
-    if (!RevealNativeRecordingPreview(app, window)) return;
+    if (!D3D12VideoPreviewFallbackDue(app)) return;
     RECT rect{};
     if (!GetClientRect(window, &rect)) return;
     HDC dc = GetDC(window);
     if (!dc) return;
-    SetStretchBltMode(dc, HALFTONE);
-    SetBrushOrgEx(dc, 0, 0, nullptr);
+    SetStretchBltMode(dc, COLORONCOLOR);
     BITMAPINFO info{};
     info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
     info.bmiHeader.biWidth = topDownPitch ? topDownPitch / 4 : width;
@@ -214,6 +215,72 @@ bool ReadD3D12CaptureSurface(MMDApp* app, IDirect3DSurface9* surface, int width,
 }
 
 namespace {
+void ReportNativeReadFailure(MMDApp* app) {
+    FinishAviRecord(app);
+    MessageBoxW(app->MainWindow(), image_sequence::Text(app,
+        L"无法读取 DX12 输出帧，导出已停止。", L"Cannot read the DX12 output frame. Export stopped.",
+        L"DX12 出力フレームを読み取れなかったため、出力を中止しました。"), L"MMS", MB_OK | MB_ICONERROR);
+}
+
+#if !MMD_ORIGINAL_PROFILE
+enum class NativeSink { Sequence, H264, Mov };
+
+struct NativeFrameWriter {
+    MMDApp* app;
+    NativeSink sink;
+    unsigned width, height;
+    std::wstring error;
+    bool writeFailed = false;
+    const recording_state::Guard* guard = nullptr;
+
+    static bool Write(void* context, const D3D12VideoFrame& frame) {
+        auto& writer = *static_cast<NativeFrameWriter*>(context);
+        if (frame.width != writer.width || frame.height != writer.height) return false;
+        auto* app = writer.app;
+        auto* recorder = app->Recorder();
+        if (writer.sink == NativeSink::Sequence) {
+            writer.writeFailed = !image_sequence::QueueFrame(app, frame.pixels, frame.pitch, frame.bytes, writer.error);
+        } else {
+            writer.writeFailed = writer.sink == NativeSink::H264
+                ? !WriteBuiltInH264FrameTopDown(recorder, frame.pixels, frame.pitch, frame.bytes)
+                : !WritePngMovFrameTopDown(recorder, frame.pixels, frame.pitch, frame.bytes);
+            if (!writer.writeFailed)
+                runtime_log::Trace("DX12 video encoded output=%u size=%ux%u", frame.output, frame.width, frame.height);
+        }
+        if (writer.writeFailed || writer.guard->DeferredFinish()) return false;
+        PresentNativeVideoFrame(app, app->RecordingWindow(), frame.pixels, frame.width, frame.height, LONG(frame.pitch));
+        return true;
+    }
+
+    bool Submit() {
+        // PlaybackCatchup increments the counter immediately after this pass.
+        // Flush all remaining samples before it can finalize the muxer.
+        const auto count = recording_state::OutputFrameCount(app->AviRecordStartFrame(), app->AviRecordEndFrame(),
+            app->AviRecordFps(), app->PlaybackTiming().playbackFps);
+        const bool drain = std::uint64_t(app->state.recordedFrameCount) + 1 >= count;
+        bool cancelled;
+        {
+            recording_state::Guard writing(app, recording_state::Operation::FrameWrite);
+            if (!writing) return false;
+            guard = &writing;
+            const auto ok = ConsumeD3D12VideoFrames(app, drain, Write, this);
+            cancelled = writing.DeferredFinish();
+            if (ok && !cancelled) return true;
+        }
+        if (!writeFailed && !cancelled) {
+            ReportNativeReadFailure(app);
+            return false;
+        }
+        if (writeFailed && sink == NativeSink::Mov) FinishPngMovRecording(app->Recorder(), 0, error);
+        FinishAviRecord(app);
+        if (!error.empty()) MessageBoxW(app->MainWindow(), error.c_str(), sink == NativeSink::Mov ?
+            UiText3(app, L"MOV 出力", L"MOV export", L"MOV 导出") : image_sequence::Text(app,
+            L"导出图片序列", L"Image sequence export", L"連番画像出力"), MB_OK | MB_ICONERROR);
+        return false;
+    }
+};
+#endif
+
 bool WriteSequenceFrame(MMDApp* app, IDirect3DSurface9* surface) {
     std::wstring error;
     if (image_sequence::WriteFrame(app, surface, error)) return true;
@@ -253,6 +320,22 @@ bool RecordingReadbackPass(MMDApp* app) {
     const bool nativeVideo = D3D12VideoExportActive(app);
     const size_t frameBytes = static_cast<size_t>(capW) * capH * 4;
     const D3DFORMAT fmt = transparent ? D3DFMT_A8R8G8B8 : wrapper->backbufferFormat;
+    if (nativeVideo) {
+        // ShowWindow can dispatch cancellation. Never hold a mapped buffer or
+        // a borrowed encoder while revealing the recording window.
+        if (!RevealNativeRecordingPreview(app, s.RecordingWindow()) || !D3D12VideoExportActive(app)) return false;
+#if !MMD_ORIGINAL_PROFILE
+        auto* target = s.Recorder();
+        if (imageSequence && image_sequence::SupportsAsyncWrite(app))
+            return NativeFrameWriter{app, NativeSink::Sequence, unsigned(capW), unsigned(capH)}.Submit();
+        if (!imageSequence && target && !target->framePush) {
+            if (IsBuiltInH264Recording(target))
+                return NativeFrameWriter{app, NativeSink::H264, unsigned(capW), unsigned(capH)}.Submit();
+            if (IsPngMovRecording(target))
+                return NativeFrameWriter{app, NativeSink::Mov, unsigned(capW), unsigned(capH)}.Submit();
+        }
+#endif
+    }
 
     // ---- one-time surfaces + bits buffer ------------------------------
     IDirect3DSurface9** rtSlot = &s.CaptureRenderTarget();
@@ -329,10 +412,7 @@ bool RecordingReadbackPass(MMDApp* app) {
         const bool read = imageSequence ? ReadD3D12CaptureSurface(app, *sysSlot, capW, capH, true) :
             ReadD3D12VideoFrame(app, s.CaptureReadbackPixels(), frameBytes);
         if (!read) {
-            FinishAviRecord(app);
-            MessageBoxW(s.MainWindow(), image_sequence::Text(app,
-                L"无法读取 DX12 输出帧，导出已停止。", L"Cannot read the DX12 output frame. Export stopped.",
-                L"DX12 出力フレームを読み取れなかったため、出力を中止しました。"), L"MMS", MB_OK | MB_ICONERROR);
+            ReportNativeReadFailure(app);
             return false;
         }
         if (imageSequence) {

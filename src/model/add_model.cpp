@@ -24,12 +24,15 @@
 #include <cstring>
 
 #include "mikumikustudio/text_encoding.hpp"
+#include "mikumikustudio/model_duplicate.hpp"
 #include "mikumikustudio/mmd_app.hpp"
+#include "mikumikustudio/plugin_scene.hpp"
 #include "mikumikustudio/model.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
 #include "mikumikustudio/panel_controls.hpp"
 #include "mikumikustudio/runtime_log.hpp"
 #include "mikumikustudio/ui_language.hpp"
+#include "mikumikustudio/ui_translation.hpp"
 #include "../plugins/native_object_commands.hpp"
 
 namespace mikumikustudio {
@@ -83,15 +86,12 @@ void LoadModelFile(MMDApp* app, const wchar_t* path, bool showModelInfo) { // 0x
         ++slot;
         if (slot >= kModelSlotCount) {  // x64 槽扫描界 255 @0x7FF7CB4B6705
             app->state.enterKeyState = 1;
-            char text[256];
-            if (app->EnglishUI() == 0) {
-                sprintf_s(text, 0x100, kMsgModelLimitJp, kModelSlotCount);
-                MessageBoxA(hwnd, text, kTitleAddModelJp, 0);
-            } else {
-                sprintf_s(text, 0x100, "you cannot add models over %d!",
-                          kModelSlotCount);  // 255 @0x7FF7CB4B6733
-                MessageBoxA(hwnd, text, "add model", 0);
-            }
+            wchar_t text[128]{};
+            swprintf_s(text, UiText3(app,
+                L"モデルは %d 体までしか追加できません！",
+                L"you cannot add models over %d!",
+                L"最多只能添加 %d 个模型！"), kModelSlotCount);
+            MessageBoxW(hwnd, text, UiText3(app, L"モデル追加", L"add model", L"添加模型"), 0);
             return;
         }
     }
@@ -110,12 +110,18 @@ void LoadModelFile(MMDApp* app, const wchar_t* path, bool showModelInfo) { // 0x
                      app->EnglishUI(),                     // a7: application UI language
                      app->Physics(),                      // a8: -> m+60 scene
                      app->PathWorkspace())) {       // 0x4BF3E0
+        plugins::RefreshSceneBindCounts(*app);
         app->SceneModified() = 1;
         const auto name = text_encoding::ModelLabel(*mdl::Mdl(model), UiUsesEnglishNames(app->EnglishUI()));
         mdl::Mdl(model)->comboSelIndex = static_cast<std::uint8_t>(
             AddModelComboRow(hwnd, panel::kMainComboModel, name.c_str(), slot));
         AddModelComboRow(hwnd, panel::kMainComboGround, name.c_str(), slot);
         AddModelComboRow(hwnd, panel::kMainComboNormal, name.c_str(), slot);
+#if !MMD_ORIGINAL_PROFILE
+        model_duplicate::InstallModelComboViewportPickHook(app, GetDlgItem(hwnd, panel::kMainComboModel));
+        model_duplicate::InstallModelComboViewportPickHook(app, GetDlgItem(hwnd, panel::kMainComboGround));
+        model_duplicate::InstallModelComboViewportPickHook(app, GetDlgItem(hwnd, panel::kMainComboNormal));
+#endif
         mdl::Mdl(model)->comboSelIndex2 = mdl::Mdl(model)->comboSelIndex;
         SendMessageA(GetDlgItem(hwnd, panel::kMainComboModel), CB_SETCURSEL,
                      mdl::Mdl(model)->comboSelIndex, 0);

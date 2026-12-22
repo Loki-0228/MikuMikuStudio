@@ -8,6 +8,7 @@
 #include <d3d9.h>
 
 #include "mikumikustudio/effect_api.hpp"
+#include "mikumikustudio/progress_dialog.hpp"
 #include "mikumikustudio/text_encoding.hpp"
 #include "mikumikustudio/legacy_path_encoding.hpp"
 #include "mikumikustudio/runtime_log.hpp"
@@ -112,6 +113,10 @@ bool RegularFile(const fs::path& path) {
     const DWORD attributes = GetFileAttributesW(path.c_str());
     return attributes != INVALID_FILE_ATTRIBUTES && !(attributes & FILE_ATTRIBUTE_DIRECTORY);
 }
+bool DirectoryPath(const fs::path& path) {
+    const DWORD attributes = GetFileAttributesW(path.c_str());
+    return attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+}
 bool MissingFile(const fs::path& path) {
     if (GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES) return false;
     const DWORD error = GetLastError();
@@ -178,18 +183,21 @@ AssignmentTable ReadAssignmentTable(const fs::path& emm, HANDLE opened, DWORD* p
                                     bool collectSpellings) {
     AssignmentTable table;
     std::set<std::pair<fs::path, fs::path>> seen;
-    const auto executable = ExecutableDirectory();
-    // A packaged legacy MME lives in this installation's cache, so its
-    // assignments also expand against the module's own directory. A failed or
-    // truncated module path keeps only the EXE mapping.
-    fs::path moduleDirectory;
-    if (plugins::LegacyMmeStatus().loaded) {
+    std::vector<fs::path> bases{ExecutableDirectory()};
+    // Both the loader spelling and the full cache path can appear in an
+    // expanded assignment. Preserve the EXE-only fallback on query failure.
+    const auto& mme = plugins::LegacyMmeStatus();
+    if (mme.loaded) {
         if (const HMODULE module = LegacyMmeModule()) {
             std::vector<wchar_t> filename(32768);
             const DWORD length = GetModuleFileNameW(module, filename.data(),
                 static_cast<DWORD>(filename.size()));
-            if (length && length < filename.size())
-                moduleDirectory = fs::path(filename.data()).parent_path();
+            if (length && length < filename.size()) {
+                const auto moduleDirectory = fs::path(filename.data()).parent_path();
+                if (!moduleDirectory.empty()) bases.push_back(moduleDirectory);
+                if (!mme.directory.empty() && mme.directory != moduleDirectory)
+                    bases.push_back(mme.directory);
+            }
         }
     }
     const bool owned = opened == INVALID_HANDLE_VALUE;
@@ -253,13 +261,10 @@ AssignmentTable ReadAssignmentTable(const fs::path& emm, HANDLE opened, DWORD* p
                             }
                         }
                         if (relative.has_root_path()) continue;
-                        const auto legacy = (executable / relative).lexically_normal();
                         const auto local = (emm.parent_path() / relative).lexically_normal();
-                        if (seen.emplace(legacy, local).second) table.paths.push_back({legacy, local});
-                        if (!moduleDirectory.empty()) {
-                            const auto moduleLegacy = (moduleDirectory / relative).lexically_normal();
-                            if (seen.emplace(moduleLegacy, local).second)
-                                table.paths.push_back({moduleLegacy, local});
+                        for (const auto& base : bases) {
+                            const auto legacy = (base / relative).lexically_normal();
+                            if (seen.emplace(legacy, local).second) table.paths.push_back({legacy, local});
                         }
                     }
                     if (!spellings.empty()) {
@@ -577,6 +582,21 @@ DWORD WINAPI EffectFullPathNameA(LPCSTR filename, DWORD length, LPSTR buffer,
                                           incomingError, written))
                         return written;
                 }
+            } else {
+                // Relative resource lookups (e.g. "curve0.png" inside a .fx
+                // whose directory contains characters outside GetACP()) would
+                // lose those directory characters to '?' in native
+                // GetFullPathNameA. Preserve them as UTF-8 when needed.
+                std::wstring decoded, normalizedSource;
+                std::string encoded;
+                if (text_encoding::Decode(filename, GetACP(), decoded) &&
+                    NormalizeAgainstCwd(decoded, normalizedSource) &&
+                    !text_encoding::EncodeExact(normalizedSource.c_str(), GetACP(), encoded)) {
+                    DWORD written = 0;
+                    if (WriteUtf8FullPath(normalizedSource, buffer, length, filePart,
+                                          incomingError, written))
+                        return written;
+                }
             }
         }
     } catch (...) {
@@ -585,6 +605,82 @@ DWORD WINAPI EffectFullPathNameA(LPCSTR filename, DWORD length, LPSTR buffer,
     }
     SetLastError(incomingError);
     return ::GetFullPathNameA(filename, length, buffer, filePart);
+}
+
+bool ExistingForeignDirectory(const char* bytes, std::wstring& path) {
+    if (!bytes || !*bytes || !HasNonAscii(bytes)) return false;
+    const auto order = text_encoding::PathDecodingOrder();
+    std::wstring match;
+    for (const UINT candidate : order) {
+        if (candidate == order.front()) continue;
+        std::wstring decoded, normalized;
+        if (!text_encoding::Decode(bytes, candidate, decoded)) continue;
+        if (!NormalizeAgainstCwd(decoded, normalized) || !DirectoryPath(fs::path(normalized))) continue;
+        if (!match.empty()) {
+            if (_wcsicmp(match.c_str(), normalized.c_str()) != 0) return false;
+            continue;
+        }
+        match.swap(normalized);
+    }
+    if (match.empty()) return false;
+    path.swap(match);
+    return true;
+}
+
+BOOL WINAPI EffectSetCurrentDirectoryA(LPCSTR lpPathName) {
+    const DWORD incomingError = GetLastError();
+    if (lpPathName && TaggedPrefix(lpPathName)) {
+        try {
+            std::wstring source;
+            if (legacy_path_encoding::DecodeTagged(lpPathName, source) != legacy_path_encoding::TaggedPath::Valid) {
+                SetLastError(ERROR_NO_UNICODE_TRANSLATION);
+                return FALSE;
+            }
+            SetLastError(incomingError);
+            return ::SetCurrentDirectoryW(source.c_str());
+        } catch (...) {
+            SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+            return FALSE;
+        }
+    }
+    SetLastError(incomingError);
+    if (::SetCurrentDirectoryA(lpPathName)) return TRUE;
+    const DWORD error = GetLastError();
+    try {
+        std::wstring resolved;
+        if (MissingPath(error) && ExistingForeignDirectory(lpPathName, resolved)) {
+            SetLastError(incomingError);
+            return ::SetCurrentDirectoryW(resolved.c_str());
+        }
+    } catch (...) { /* Retain original failure and error code. */ }
+    SetLastError(error);
+    return FALSE;
+}
+
+DWORD WINAPI EffectCurrentDirectoryA(DWORD nBufferLength, LPSTR lpBuffer) {
+    const DWORD incomingError = GetLastError();
+    try {
+        const DWORD wideLen = ::GetCurrentDirectoryW(0, nullptr);
+        if (wideLen > 0) {
+            std::wstring cwd(wideLen, L'\0');
+            const DWORD got = ::GetCurrentDirectoryW(wideLen, cwd.data());
+            if (got > 0 && got < wideLen) {
+                cwd.resize(got);
+                std::string encoded;
+                if (!text_encoding::EncodeExact(cwd.c_str(), GetACP(), encoded) &&
+                    text_encoding::EncodeExact(cwd.c_str(), CP_UTF8, encoded) &&
+                    encoded.size() < (std::numeric_limits<DWORD>::max)()) {
+                    const DWORD required = static_cast<DWORD>(encoded.size() + 1);
+                    SetLastError(incomingError);
+                    if (!lpBuffer || nBufferLength < required) return required;
+                    std::memcpy(lpBuffer, encoded.c_str(), required);
+                    return static_cast<DWORD>(encoded.size());
+                }
+            }
+        }
+    } catch (...) { /* Fall back to native GetCurrentDirectoryA. */ }
+    SetLastError(incomingError);
+    return ::GetCurrentDirectoryA(nBufferLength, lpBuffer);
 }
 
 HANDLE TrackAssignmentRead(HANDLE file, bool readOnly, DWORD attributes) noexcept {
@@ -949,6 +1045,8 @@ HRESULT CompileEffectBody(legacy_mmd_plugin::EffectFileArguments& args, void* co
 // bounded log ring.
 std::atomic<unsigned long long> effectFileCalls{0};
 std::atomic<unsigned long long> effectFileSucceeded{0};
+std::atomic<unsigned long long> effectBatchDone{0};
+std::atomic<unsigned long long> effectBatchTotal{0};
 
 // Read COM dispatch addresses without calling the object. A non-null device or
 // pool alone does not establish that its vtable is still valid at FX creation.
@@ -993,6 +1091,19 @@ HRESULT WINAPI TraceEffectFile(IDirect3DDevice9* device, LPCWSTR filename, const
     runtime_log::WritePath("MME_EFFECT_FILE", actual);
     runtime_log::Write("MME_EFFECT_CREATE function=%p device=%p include=%p pool=%p macros=%p flags=0x%08lX",
         create, device, include, pool, macros, flags);
+    if (progress_dialog::ActiveLoadHandle() != 0 && actual && actual[0]) {
+        const wchar_t* fxName = std::wcsrchr(actual, L'\\');
+        const wchar_t* fxSlash = std::wcsrchr(actual, L'/');
+        if (fxSlash && (!fxName || fxSlash > fxName)) fxName = fxSlash;
+        fxName = fxName ? fxName + 1 : actual;
+        const unsigned long long done = effectBatchDone.load(std::memory_order_relaxed);
+        const unsigned long long total = effectBatchTotal.load(std::memory_order_relaxed);
+        const float frac = total > 0
+            ? (0.55f + 0.35f * std::min(1.0f, static_cast<float>(done) / static_cast<float>(total)))
+            : 0.78f;
+        progress_dialog::ReportLoadSubstep(L"正在加载 EMM/FX 效果...", fxName,
+            total > 0 ? std::min(done + 1, total) : 0, total, frac, false);
+    }
     TraceEffectDispatch("device", device, true);
     TraceEffectDispatch("pool", pool, false);
     SetLastError(incomingError);
@@ -1005,6 +1116,7 @@ HRESULT WINAPI TraceEffectFile(IDirect3DDevice9* device, LPCWSTR filename, const
     const auto error = GetLastError();
     const unsigned long long calls =
         effectFileCalls.fetch_add(1, std::memory_order_relaxed) + 1;
+    effectBatchDone.fetch_add(1, std::memory_order_relaxed);
     const unsigned long long succeeded = SUCCEEDED(result)
         ? effectFileSucceeded.fetch_add(1, std::memory_order_relaxed) + 1
         : effectFileSucceeded.load(std::memory_order_relaxed);
@@ -1042,6 +1154,10 @@ void PatchImports(HMODULE module) {
                                 reinterpret_cast<void*>(&DecodeEffectPath)},
         {"GetFullPathNameA", reinterpret_cast<void*>(&GetFullPathNameA),
                              reinterpret_cast<void*>(&EffectFullPathNameA)},
+        {"SetCurrentDirectoryA", reinterpret_cast<void*>(&SetCurrentDirectoryA),
+                                 reinterpret_cast<void*>(&EffectSetCurrentDirectoryA)},
+        {"GetCurrentDirectoryA", reinterpret_cast<void*>(&GetCurrentDirectoryA),
+                                 reinterpret_cast<void*>(&EffectCurrentDirectoryA)},
         {"GetModuleFileNameA", reinterpret_cast<void*>(&GetModuleFileNameA),
                                reinterpret_cast<void*>(&EffectModuleFileNameA)},
     };
@@ -1179,6 +1295,12 @@ void PrepareProjectEffectBytecode(MMDApp& app, std::vector<std::wstring> objects
             std::wstring relocated;
             const auto& path = RelocatedEffectPath(file.c_str(), relocated) ? relocated : file.native();
             if (RegularFile(path)) effects.emplace_back(fs::absolute(path).lexically_normal().native());
+        }
+        effectBatchDone.store(0, std::memory_order_relaxed);
+        effectBatchTotal.store(static_cast<unsigned long long>(effects.size()), std::memory_order_relaxed);
+        if (!effects.empty()) {
+            progress_dialog::ReportLoadSubstep(L"正在准备 EMM/FX 着色器...", nullptr,
+                0, static_cast<uint64_t>(effects.size()), 0.55f, true);
         }
         effect_compile_cache::PrepareProject(
             reinterpret_cast<void*>(originalEffectFile.load(std::memory_order_acquire)),

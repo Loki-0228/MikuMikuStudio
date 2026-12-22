@@ -1,4 +1,5 @@
 #include "mikumikustudio/update_coordinator.hpp"
+#include "mikumikustudio/ui_metrics.hpp"
 #include "mikumikustudio/autosave.hpp"
 #include "mikumikustudio/bake_ui_lock.hpp"
 #include "mikumikustudio/build_profile.hpp"
@@ -16,15 +17,59 @@
 #include "mikumikustudio/runtime_log.hpp"
 #include "mikumikustudio/scene_ownership.hpp"
 #include "device_lost_wait.hpp"
+#include "playback_sample_time.hpp"
+#include "playback_message_batch.hpp"
+#include "../render/playback_frame_audit.hpp"
+#include "../render/playback_fence_wake.hpp"
 #include <native_ui/update.hpp>
 #include <algorithm>
 #include <cmath>
 #include <utility>
 
 namespace mikumikustudio::updates {
+uint64_t WaitMicroseconds(MMDApp* app);
+
 namespace {
 constexpr UINT kWake = WM_APP + 0x73;
 constexpr UINT kPlaybackViewportReady = WM_APP + 0x74;
+constexpr UINT kMoveDeadline = WM_APP + 0x75;
+
+// During non-client tracking Windows owns the message pump. Forward the
+// outer pump's high-resolution timer to the UI without running app code
+// on a worker. Only the UI thread changes the target between waits.
+struct MoveDeadline {
+    PTP_WAIT wait = nullptr;
+    HWND target = nullptr;
+    WPARAM token = 0;
+
+    static void CALLBACK Notify(PTP_CALLBACK_INSTANCE, void* context, PTP_WAIT, TP_WAIT_RESULT) {
+        const auto& self = *static_cast<MoveDeadline*>(context);
+        PostMessageW(self.target, kMoveDeadline, self.token, 0);
+    }
+    void Begin(HWND window) noexcept {
+        if (wait) return;
+        target = window;
+        ++token;
+        wait = CreateThreadpoolWait(Notify, this, nullptr);
+        if (wait) PostMessageW(target, kMoveDeadline, token, 0);
+    }
+    void Arm(HANDLE timer, uint64_t delayUs) noexcept {
+        // Back off when blocked or frozen. A due tick still yields to
+        // input rather than flooding the queue with immediate posts.
+        if (delayUs >= 100000) return;
+        LARGE_INTEGER due{};
+        due.QuadPart = -static_cast<LONGLONG>(std::max<uint64_t>(1000, delayUs) * 10);
+        if (SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE))
+            SetThreadpoolWait(wait, timer, nullptr);
+    }
+    void End() noexcept {
+        if (!wait) return;
+        SetThreadpoolWait(wait, nullptr, nullptr);
+        WaitForThreadpoolWaitCallbacks(wait, TRUE);
+        CloseThreadpoolWait(std::exchange(wait, nullptr));
+    }
+};
+
 struct State {
     MMDApp* app = nullptr;
     HWND wake = nullptr;
@@ -32,14 +77,17 @@ struct State {
     // just playback: a message timeout alone rounds up to the system timer
     // tick (15.6 ms by default).
     HANDLE waitTimer = nullptr;
+    MoveDeadline move;
     native_ui::UpdateCoordinator queue;
-    uint64_t generation = 0, geometry = 1, nextTick = 0, nextTickUs = 0, busyRetryUs = 0;
-    uint64_t previousTick = 0;
-    double periodRemainderUs = 0.0;
+    uint64_t generation = 0, geometry = 1, nextTick = 0;
+    uint64_t previousTick = 0, playbackTickUs = 0, occludedRepaintUs = 0;
+    playback_timing::FrameSchedule schedule;
     unsigned messageDepth = 0;
+    HWND nonClientOwner = nullptr;
+    bool nestedMoveCommand = false;
     unsigned menuLoopDepth = 0, menuEntryMessageDepth = 0;
-    bool playbackViewportReady = false, legacyViewportRetry = false;
-    bool deletePromptRepaint = false;
+    bool playbackViewportReady = false, legacyViewportRetry = false, playbackGpuPending = false;
+    bool deletePromptRepaint = false, modalTimer = false;
     bool draining = false, frame = false, posted = false, sizeMove = false, repaintOnly = false;
 } state;
 
@@ -74,11 +122,27 @@ bool Displayable(MMDApp* app) {
     HWND window = app->FloatingWindow() ? app->FloatingWindow() : app->MainWindow();
     return window && IsWindow(window) && IsWindowVisible(window) && !IsIconic(window);
 }
+bool LivePlayback(MMDApp* app) noexcept {
+    return app->PlaybackActive() && !app->FrameStepPlayback() && !app->RecordingWindow();
+}
 bool InModalPump() noexcept {
     return state.sizeMove || state.menuLoopDepth > 0;
 }
+// The outer message loop already waits on the precise deadline. Only an
+// OS-owned loop needs a window timer to drive a repaint or SafePoint.
+void ArmModalTimer(DWORD delay) noexcept {
+    if (state.wake && SetTimer(state.wake, 1, delay, nullptr))
+        state.modalTimer = true;
+}
+void StopIdleTimer() noexcept {
+    if (state.modalTimer && !InModalPump() && !state.deletePromptRepaint) {
+        KillTimer(state.wake, 1);
+        state.modalTimer = false;
+    }
+}
 bool ModalPumpAllowed() noexcept {
-    if (state.sizeMove && state.messageDepth == 1) return true;
+    if (state.sizeMove && (state.messageDepth == 1 ||
+        (state.messageDepth == 2 && state.nestedMoveCommand))) return true;
     if (state.menuLoopDepth > 0 && state.messageDepth <= state.menuEntryMessageDepth) return true;
     return false;
 }
@@ -96,6 +160,12 @@ double FramePeriod(MMDApp* app) {
 }
 void Wake() {
     if (!state.posted && state.wake) state.posted = PostMessageW(state.wake, kWake, 0, 0) != FALSE;
+}
+void BeginModalTimer() noexcept {
+    ArmModalTimer(16);
+    // Retry an initial allocation failure once on the modal pump. A
+    // persistent failure must not turn SafePoint into a busy message loop.
+    if (!state.modalTimer) Wake();
 }
 void RepaintDeletePrompt() {
     auto* app = state.app;
@@ -115,8 +185,14 @@ void RepaintDeletePrompt() {
         state.deletePromptRepaint = true; // retry on the next timer tick
 }
 LRESULT CALLBACK WakeProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
+    if (message == kMoveDeadline) {
+        if (hwnd == state.wake && state.sizeMove && state.move.wait && wp == state.move.token)
+            SafePoint(state.app);
+        return 0;
+    }
     if (message == kPlaybackViewportReady) {
         if (hwnd == state.wake && wp == static_cast<WPARAM>(state.generation)) {
+            if (auto* e = frame_rate::audit::PlaybackWaitLog::Span{}.Current()) ++e->viewportWakes;
             state.playbackViewportReady = true;
             if (InModalPump()) SafePoint(state.app);
         }
@@ -124,7 +200,12 @@ LRESULT CALLBACK WakeProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
     }
     if (message == kWake || message == WM_TIMER) {
         if (message == kWake) state.posted = false;
+        else if (wp == 1) {
+            if (auto* e = frame_rate::audit::PlaybackWaitLog::Span{}.Current()) ++e->coordinatorTimers;
+        }
         RepaintDeletePrompt();
+        if (state.deletePromptRepaint && !state.modalTimer) ArmModalTimer(16);
+        StopIdleTimer();
         // The outer pump handles ordinary wakes after processing queued input.
         // During native move/size or Win32 menu tracking, the OS owns the pump.
         if (InModalPump()) SafePoint(state.app);
@@ -142,17 +223,14 @@ bool Initialize(MMDApp* app) {
     if (!RegisterClassW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return false;
     state.wake = CreateWindowExW(0, wc.lpszClassName, L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, wc.hInstance, nullptr);
     if (!state.wake) return false;
-    if (!SetTimer(state.wake, 1, 16, nullptr)) { DestroyWindow(state.wake); state.wake = nullptr; return false; }
     // CREATE_WAITABLE_TIMER_HIGH_RESOLUTION is hidden when compiling for
     // Windows 7. Older systems can still use the message wait timeout.
     constexpr DWORD highResolution = 0x00000002;
     state.waitTimer = CreateWaitableTimerExW(nullptr, nullptr, highResolution,
         TIMER_MODIFY_STATE | SYNCHRONIZE);
     state.app = app; ++state.generation; state.geometry = 1;
-    state.nextTickUs = NowUs();
-    state.busyRetryUs = 0;
-    state.previousTick = state.nextTick = state.nextTickUs / 1000ull;
-    state.periodRemainderUs = 0.0;
+    state.schedule = {NowUs()};
+    state.previousTick = state.nextTick = state.schedule.dueUs / 1000ull;
     app->TimeNowLow() = DWORD(state.previousTick); app->TimeNowHigh() = DWORD(state.previousTick >> 32);
     state.queue.Request({1, state.generation, state.geometry, state.nextTick, native_ui::EvaluateDirty | native_ui::RenderDirty});
     Wake(); return true;
@@ -161,14 +239,17 @@ void Shutdown(MMDApp* app) {
     viewport_resize_preview::Reset(app);
     if (state.app != app || !app) return;
     state.app = nullptr; state.queue.Forget(1);
+    state.move.End();
     if (state.waitTimer) CloseHandle(std::exchange(state.waitTimer, nullptr));
     HWND window = state.wake; state.wake = nullptr;
-    state.nextTick = state.nextTickUs = state.busyRetryUs = 0; state.periodRemainderUs = 0.0;
+    state.nextTick = state.playbackTickUs = state.occludedRepaintUs = 0;
+    state.schedule = {};
+    state.playbackGpuPending = false;
     state.posted = state.sizeMove = state.playbackViewportReady = state.legacyViewportRetry = false;
     state.menuLoopDepth = state.menuEntryMessageDepth = 0;
     state.deletePromptRepaint = false;
     if (window) {
-        KillTimer(window, 1);
+        if (std::exchange(state.modalTimer, false)) KillTimer(window, 1);
         runtime_log::Trace("UpdateCoordinator destroying wake window");
         const auto started = Now();
         const BOOL destroyed = DestroyWindow(window);
@@ -180,23 +261,52 @@ void Shutdown(MMDApp* app) {
 }
 bool Running() { return state.frame || state.draining; }
 bool RepaintOnly() { return state.repaintOnly; }
-bool MenuLoopActive() noexcept { return state.menuLoopDepth > 0; }
+bool SystemLoopOwnsInput() noexcept { return InModalPump(); }
 std::uint64_t CurrentTickMilliseconds() noexcept { return Now(); }
+double PlaybackElapsedSeconds(const MMDApp* app, std::uint64_t nowMs, std::uint64_t elapsedMs) noexcept {
+    if (state.app != app || !state.frame || !state.draining || !state.playbackTickUs ||
+        state.playbackTickUs / 1000 != nowMs) return double(elapsedMs) * .001;
+    return playback_timing::ScheduledElapsedSeconds(elapsedMs, state.playbackTickUs, state.schedule.dueUs,
+        state.schedule.fractionUs, (std::max)(1000.0, FramePeriod(state.app) * 1000.0));
+}
 bool IsActive(const MMDApp* app) noexcept { return app != nullptr && state.app == app; }
 MessageScope::MessageScope() { ++state.messageDepth; }
-MessageScope::~MessageScope() { --state.messageDepth; }
+MessageScope::MessageScope(HWND window, UINT message, WPARAM parameter) : MessageScope() {
+    // DefWindowProc can run its move/size loop inside the system command
+    // sent by a non-client press. Only that pair may pump at depth two.
+    if (state.messageDepth == 1 && message == WM_NCLBUTTONDOWN) {
+        state.nonClientOwner = window;
+    } else if (state.messageDepth == 2 && message == WM_SYSCOMMAND &&
+               window && window == state.nonClientOwner) {
+        const auto command = parameter & 0xfff0;
+        state.nestedMoveCommand = command == SC_MOVE || command == SC_SIZE;
+    }
+}
+MessageScope::~MessageScope() {
+    if (state.messageDepth == 2) state.nestedMoveCommand = false;
+    if (state.messageDepth == 1) state.nonClientOwner = nullptr;
+    --state.messageDepth;
+}
 FrameScope::FrameScope() : entered_(!state.frame) { if (entered_) state.frame = true; }
 FrameScope::~FrameScope() { if (entered_) state.frame = false; }
 
 void RequestViewport(MMDApp* app, bool geometryChanged) {
     if (build_profile::original || !app || state.app != app) return;
-    if (ActiveDeleteConfirmation(app)) state.deletePromptRepaint = true;
+    if (ActiveDeleteConfirmation(app)) {
+        state.deletePromptRepaint = true;
+        if (!state.modalTimer) ArmModalTimer(16);
+    }
     if (geometryChanged) ++state.geometry;
     state.queue.Request({1, state.generation, state.geometry, state.nextTick, native_ui::RenderDirty | native_ui::PresentDirty});
     Wake();
 }
 void RetryLegacyViewport(MMDApp* app) noexcept {
     if (app && state.app == app) state.legacyViewportRetry = true;
+}
+void DeferOccludedRepaint(MMDApp* app) noexcept {
+    // A covered DX9 viewport consumed the backbuffer without displaying it.
+    // Retry on a later idle tick even if Windows sends no new exposure.
+    if (app && state.app == app && state.repaintOnly) state.occludedRepaintUs = NowUs() + 100'000;
 }
 ViewportWorkWake PlaybackViewportWake(MMDApp* app) noexcept {
     return app && state.app == app ? ViewportWorkWake{state.wake, static_cast<WPARAM>(state.generation)}
@@ -210,21 +320,37 @@ void Exposed(MMDApp* app, HWND window, const RECT& damaged) {
     const HWND target = app->FloatingWindow() ? app->FloatingWindow() : app->MainWindow();
     if (window != target) return;
     RECT intersection{}, viewport = FramePresentationRect(app);
-    if (IntersectRect(&intersection, &viewport, &damaged)) RequestViewport(app);
+    if (IntersectRect(&intersection, &viewport, &damaged)) {
+        ui_metrics::Add(ui_metrics::ViewportExposure);
+        RequestViewport(app);
+    }
 }
 void ObserveMessage(MMDApp* app, UINT message, WPARAM wp, LPARAM lp) {
     if (build_profile::original || !app) return;
-    if (message == WM_ENTERSIZEMOVE) { state.sizeMove = true; viewport_resize_preview::ObserveSizeMove(app, true); }
-    if (message == WM_EXITSIZEMOVE) { state.sizeMove = false; viewport_resize_preview::ObserveSizeMove(app, false); RequestViewport(app, true); }
+    if (message == WM_ENTERSIZEMOVE) {
+        state.sizeMove = true;
+        BeginModalTimer();
+        viewport_resize_preview::ObserveSizeMove(app, true);
+        if (state.waitTimer && state.app == app && LivePlayback(app))
+            state.move.Begin(state.wake);
+    }
+    if (message == WM_EXITSIZEMOVE) {
+        state.sizeMove = false;
+        state.move.End();
+        StopIdleTimer();
+        viewport_resize_preview::ObserveSizeMove(app, false);
+        RequestViewport(app, true);
+    }
     if (message == WM_ENTERMENULOOP) {
         if (state.menuLoopDepth == 0) state.menuEntryMessageDepth = state.messageDepth;
         ++state.menuLoopDepth;
-        if (state.wake) SetTimer(state.wake, 1, 16, nullptr);
+        BeginModalTimer();
     }
     if (message == WM_EXITMENULOOP) {
         if (state.menuLoopDepth > 0) --state.menuLoopDepth;
         if (state.menuLoopDepth == 0) {
             state.menuEntryMessageDepth = 0;
+            StopIdleTimer();
             RequestViewport(app);
         }
     }
@@ -258,16 +384,30 @@ void ObserveMessage(MMDApp* app, UINT message, WPARAM wp, LPARAM lp) {
     // (NM_CUSTOMDRAW). Trackbar edits arrive as WM_HSCROLL above.
     if (changed) app->MessageSeen() = 1;
 }
+void MessageBatch::Begin(MMDApp* app) noexcept {
+    removed = 0;
+    startedUs = app && state.app == app && LivePlayback(app) ? NowUs() : 0;
+}
+bool MessageBatch::ShouldYield(MMDApp* app) noexcept {
+    if (removed >= limit) return true;
+    if (!startedUs || !CheckPlayback(app && state.app == app && LivePlayback(app))) return false;
+    return CrossedDeadline(NowUs(), state.schedule.dueUs, state.schedule.retryUs);
+}
+
 void SafePoint(MMDApp* app) {
     if (!app) return;
 #if !MMD_ORIGINAL_PROFILE
     RetryDeferredSceneCloses(*app);
 #endif
     if (state.app != app) return;
-    // WM_TIMER is the modal-loop fallback. Re-arm according to the same
-    // deadline as the outer pump, including blocked/hidden backoff.
+    // Keep WM_TIMER as the independent fallback if a precise timer, wait
+    // or post fails. Both wake paths must pass the same frame deadline.
     struct TimerGuard { MMDApp* app; ~TimerGuard() {
-        if (state.app == app && state.wake) SetTimer(state.wake, 1, std::max<DWORD>(10, WaitMilliseconds(app)), nullptr);
+        if (state.app != app || !InModalPump()) return;
+        const auto delayUs = WaitMicroseconds(app);
+        if (state.move.wait && LivePlayback(app))
+            state.move.Arm(state.waitTimer, delayUs);
+        ArmModalTimer(std::max<DWORD>(10, DWORD((delayUs + 999) / 1000)));
     } } timer{app};
     if (Blocked(app)) return;
     viewport_resize_preview::Refresh(app);
@@ -281,24 +421,44 @@ void SafePoint(MMDApp* app) {
     const auto now = nowUs / 1000ull;
     state.draining = true;
     struct Guard { ~Guard() { state.draining = false; } } guard;
+    if (!state.messageDepth) autosave::RefreshCrashBackup(app, GetTickCount64());
+    if (state.app != app) return;
     if (!available) {
+        if (std::exchange(state.playbackGpuPending, false)) state.schedule.retryUs = 0;
         state.previousTick = now;
         if (IsWindowEnabled(main)) autosave::Tick(app, GetTickCount64());
         return;
     }
-    const bool tickDue = nowUs >= state.nextTickUs && nowUs >= state.busyRetryUs;
+    const bool tickDue = nowUs >= state.schedule.dueUs &&
+        (state.playbackGpuPending || nowUs >= state.schedule.retryUs);
     const bool playbackReady = std::exchange(state.playbackViewportReady, false) &&
         D3D12PlaybackSampleHeld(app);
+    const auto eligible = [app] {
+        const frame_rate::audit::PlaybackWaitLog::Span span;
+        if (!span.log) return D3D12NativeEligible(app);
+        LARGE_INTEGER start{}, end{};
+        QueryPerformanceCounter(&start);
+        const bool result = D3D12NativeEligible(app);
+        QueryPerformanceCounter(&end);
+        if (auto* entry = span.Current()) entry->eligibilityTicks += end.QuadPart - start.QuadPart;
+        return result;
+    };
     if (tickDue && !playbackReady && app->PlaybackActive() && !app->FrameStepPlayback() &&
         !app->RecordingWindow() && !D3D12PlaybackSampleHeld(app) &&
-        D3D12NativeEligible(app) && DeferBusyD3D12Viewport()) {
-        // Previous GPU frame is still in flight. Wait 1 ms via the waitable
-        // timer without burning CPU on PlaybackCatchup/PhysicsFrame or shifting
-        // the underlying nextTickUs cadence phase.
-        state.busyRetryUs = nowUs + 1000ull;
+        eligible() && DeferBusyD3D12Viewport()) {
+        // Messages, a stale signal and device removal can all wake the UI.
+        // Recheck the live fence above even before the watchdog expires.
+        if (auto* work = frame_rate::audit::Pending()) {
+            if (!work->busy++) work->firstBusyUs = nowUs;
+        }
+        if (!state.playbackGpuPending || nowUs >= state.schedule.retryUs) {
+            state.schedule.retryUs = nowUs + (ArmPlaybackFenceWake() ? 4000ull : 1000ull);
+            state.playbackGpuPending = true;
+        }
         return;
     }
-    if (tickDue) state.busyRetryUs = 0;
+    state.playbackGpuPending = false;
+    if (tickDue) state.schedule.retryUs = 0;
     if (playbackReady)
         state.queue.Request({1, state.generation, state.geometry, now, native_ui::RenderDirty});
     const bool legacyRetry = tickDue && std::exchange(state.legacyViewportRetry, false);
@@ -307,10 +467,12 @@ void SafePoint(MMDApp* app) {
         D3D12NativeEligible(app);
     const bool viewportContinuation = legacyRetry || nativeContinuation;
     if (tickDue) {
-        const uint32_t flags = native_ui::EvaluateDirty | (viewportContinuation ? native_ui::RenderDirty : 0u);
+        const bool repaintDue = state.occludedRepaintUs && nowUs >= state.occludedRepaintUs;
+        const uint32_t flags = native_ui::EvaluateDirty |
+            (viewportContinuation || repaintDue ? native_ui::RenderDirty : 0u);
         state.queue.Request({1, state.generation, state.geometry, now, flags});
     }
-    state.queue.Drain(now, 1, [app, finishingPlayback = playbackReady && !tickDue,
+    state.queue.Drain(now, 1, [app, tickDue, playbackReady,
                               retrying = legacyRetry || (nativeRetry && nativeContinuation)](const native_ui::UpdateRequest& request) {
         // A scene rendered after Present cannot be re-presented with DISCARD.
         // Exposure requests one replacement frame, without restarting the
@@ -324,64 +486,40 @@ void SafePoint(MMDApp* app) {
         struct RepaintGuard { ~RepaintGuard() { state.repaintOnly = false; } } repaintGuard;
         if ((request.flags & native_ui::RenderDirty) && !state.repaintOnly && app->MessageSeen() == 0) app->MessageSeen() = 1;
         const auto tickUs = NowUs();
+        if (app->PlaybackActive() && !app->FrameStepPlayback())
+            frame_rate::audit::DriverTick(tickUs, state.schedule.dueUs, playbackReady);
         const auto tick = tickUs / 1000ull;
+        // Fresh damage bypasses the idle retry delay. Only this repaint's
+        // own occlusion may suppress an ordinary failed-render retry.
+        if (request.flags & native_ui::RenderDirty) state.occludedRepaintUs = 0;
         const auto presentedBefore = app->frameRate.presentedFrames;
         app->DeltaTime() = float(tick >= state.previousTick ? tick - state.previousTick : 0) * 0.001f;
         app->TimeNowLow() = DWORD(tick); app->TimeNowHigh() = DWORD(tick >> 32);
         state.previousTick = tick;
+        // Keep real tick time for input, audio, live budget recovery and
+        // deadline accounting. Only a scheduled playback evaluation can
+        // use the fractional deadline for its animation and physics sample.
+        state.playbackTickUs = tickDue && !playbackReady && app->PlaybackActive() &&
+            !app->FrameStepPlayback() && !app->RecordingWindow() ? tickUs : 0;
         runtime_log::SetPhase("FrameDriver");
         FrameDriver(app);
+        state.playbackTickUs = 0;
         runtime_log::SetPhase("message loop");
         if (state.app != app) return native_ui::UpdateOutcome{native_ui::UpdateResult::Done, request.flags};
         runtime_log::Heartbeat(app->CurrentFrame());
-        // Track the cadence in microseconds with carried fractional remainder
-        // so 30/60 FPS caps keep exact long-run rates without millisecond rounding.
-        const double exactPeriodUs = FramePeriod(app) * 1000.0;
-        uint64_t periodUs = static_cast<uint64_t>(exactPeriodUs);
-        if (periodUs < 1000) {
-            periodUs = 1000;
-            state.periodRemainderUs = 0.0;
-        } else {
-            state.periodRemainderUs += exactPeriodUs - static_cast<double>(periodUs);
-            if (state.periodRemainderUs >= 1.0) {
-                ++periodUs;
-                state.periodRemainderUs -= 1.0;
-            }
-        }
+        const double periodUs = FramePeriod(app) * 1000.0;
         const auto completedUs = NowUs();
-        // A worker completion finishes an already sampled frame. Keep the
-        // next evaluation deadline if it is still in the future.
-        if (!finishingPlayback || completedUs >= state.nextTickUs) {
-            // Preserve phase across minor OS wake jitter while rebasing after
-            // pauses/idle so we never emit catch-up bursts. If FrameDriver
-            // already crossed the next cadence slot, admit the next frame
-            // immediately instead of wrapping modulo period and sleeping an
-            // extra full display interval.
-            const uint64_t anchorUs =
-                (tickUs >= state.nextTickUs && tickUs - state.nextTickUs < periodUs)
-                    ? state.nextTickUs
-                    : tickUs;
-            const uint64_t nextSlotUs = anchorUs + periodUs;
-            const bool busyDeferredPlayback =
-                app->PlaybackActive() && !app->FrameStepPlayback() && !app->RecordingWindow() &&
-                app->frameRate.presentedFrames == presentedBefore &&
-                D3D12ViewportNeedsRetry() && !D3D12PlaybackSampleHeld(app);
-            if (busyDeferredPlayback) {
-                // GPU fence or swapchain was momentarily busy (no async worker
-                // wake will arrive). Retry in 1 ms without overwriting the
-                // underlying cadence anchor unless we already crossed nextSlotUs.
-                state.busyRetryUs = completedUs + 1000ull;
-                if (completedUs >= nextSlotUs) {
-                    state.nextTickUs = completedUs;
-                    state.nextTick = state.nextTickUs / 1000ull;
-                }
-            } else {
-                state.busyRetryUs = 0;
-                state.nextTickUs = completedUs >= nextSlotUs ? completedUs : nextSlotUs;
-                state.nextTick = state.nextTickUs / 1000ull;
-            }
-        }
-        if (device_lost_wait::Pending(app) || (state.repaintOnly && app->frameRate.presentedFrames == presentedBefore))
+        const bool presented = app->frameRate.presentedFrames != presentedBefore;
+        // A late notification may report just one preparation stage. Only
+        // a completed presentation can leave an already due tick pending.
+        const bool finishingPlayback = playbackReady && (!tickDue || presented);
+        const bool busyDeferredPlayback =
+            app->PlaybackActive() && !app->FrameStepPlayback() && !app->RecordingWindow() && !presented &&
+            D3D12ViewportNeedsRetry() && !D3D12PlaybackSampleHeld(app);
+        state.schedule.Complete(tickUs, completedUs, periodUs, finishingPlayback, busyDeferredPlayback);
+        state.nextTick = state.schedule.dueUs / 1000ull;
+        if (presented) state.occludedRepaintUs = 0;
+        if (device_lost_wait::Pending(app) || (state.repaintOnly && !state.occludedRepaintUs && !presented))
             return native_ui::UpdateOutcome{native_ui::UpdateResult::Retry, 0, state.nextTick};
         return native_ui::UpdateOutcome{native_ui::UpdateResult::Done, request.flags};
     });
@@ -392,8 +530,10 @@ uint64_t WaitMicroseconds(MMDApp* app) {
     if (Blocked(app)) return 100000;
     if (!IsWindowEnabled(app->MainWindow()) && !Exporting(app)) return 100000;
     if (!Displayable(app) && !Exporting(app)) return 100000;
-    uint64_t nextUs = std::max(state.nextTickUs, state.busyRetryUs);
-    if (auto deadline = state.queue.Deadline()) {
+    uint64_t nextUs = std::max(state.schedule.dueUs, state.schedule.retryUs);
+    // An exposure can queue an already due redraw while the previous
+    // submission is busy. Keep it queued and merge it into the resumed tick.
+    if (auto deadline = state.queue.Deadline(); deadline && !state.playbackGpuPending) {
         const uint64_t deadlineUs = *deadline * 1000ull;
         if (deadlineUs < nextUs) nextUs = deadlineUs;
     }
@@ -415,15 +555,52 @@ void WaitForWork(MMDApp* app) {
     // tick (15.6 ms by default). Use the high-resolution waitable timer with
     // exact microsecond deadlines (zero busy-spin so PhysX/DX12 worker threads
     // are never starved).
-    if (delayUs < 100000 && state.waitTimer) {
+    const frame_rate::audit::PlaybackWaitLog::Span span;
+    LARGE_INTEGER begin{};
+    if (span.log) QueryPerformanceCounter(&begin);
+    const bool pending = state.playbackGpuPending && delayUs < 100000;
+    const HANDLE fence = pending ? CurrentPlaybackFenceWake() : nullptr;
+    HANDLE handles[2]{};
+    DWORD count = 0;
+    if (fence) handles[count++] = fence;
+    DWORD timeout = DWORD((delayUs + 999) / 1000);
+    LARGE_INTEGER armBegin{}, armEnd{};
+    // Never race the move loop's worker for the same auto-reset signal.
+    if (delayUs < 100000 && state.waitTimer && !state.move.wait) {
         LARGE_INTEGER due{};
         due.QuadPart = -static_cast<LONGLONG>(delayUs) * 10;
+        const bool traceArm = span.log && !pending && span.log->TraceArming();
+        if (traceArm) QueryPerformanceCounter(&armBegin);
         if (SetWaitableTimer(state.waitTimer, &due, 0, nullptr, nullptr, FALSE)) {
-            MsgWaitForMultipleObjectsEx(1, &state.waitTimer, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
-            return;
+            if (traceArm) QueryPerformanceCounter(&armEnd);
+            handles[count++] = state.waitTimer;
+            timeout = INFINITE;
         }
     }
-    const DWORD delayMs = DWORD(std::min<uint64_t>(100, (delayUs + 999) / 1000));
-    MsgWaitForMultipleObjectsEx(0, nullptr, delayMs, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+    auto* work = pending ? frame_rate::audit::Pending() : nullptr;
+    using Log = frame_rate::audit::PlaybackDispatchLog;
+    auto* timing = span.log && !pending ? &frame_rate::audit::State().scheduling : nullptr;
+    LARGE_INTEGER start{}, end{};
+    if (timing) timing->Begin(Log::Wait);
+    if (work || span.log) QueryPerformanceCounter(&start);
+    const auto result = MsgWaitForMultipleObjectsEx(count, handles, timeout, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+    if (work || span.log) QueryPerformanceCounter(&end);
+    if (auto* entry = span.Current()) {
+        if (timing) timing->End(Log::Wait);
+        entry->Wait(pending, static_cast<unsigned>(delayUs), begin.QuadPart, start.QuadPart,
+                    end.QuadPart, result, timeout == INFINITE, armBegin.QuadPart, armEnd.QuadPart);
+    }
+    if (result == WAIT_FAILED)
+        MsgWaitForMultipleObjectsEx(0, nullptr, 1, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+    if (work) {
+        work->busyWaitTicks += end.QuadPart - start.QuadPart;
+        ++work->busyWaits;
+        if (fence) ++work->fenceWaits;
+        if (result == WAIT_FAILED) ++work->waitFailures;
+        else if (fence && result == WAIT_OBJECT_0) {
+            ++work->fenceWakes;
+            work->fenceWakeQpc = end.QuadPart;
+        } else if (result == WAIT_OBJECT_0 + count) ++work->messageWakes;
+    }
 }
 }

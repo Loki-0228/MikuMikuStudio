@@ -2,6 +2,8 @@
 #include "mikumikustudio/animation_curve.hpp"
 #include "mikumikustudio/animation_curve_editor.hpp"
 #include "mikumikustudio/frame_limits.hpp"
+#include "bone_curve_limits.hpp"
+#include "camera_distance.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -39,6 +41,9 @@ struct Lane {
 struct Track {
     Family family = Family::Bone;
     std::vector<Lane> lanes;
+    // Incoming scalar edits retain the registered native/legacy sampler for
+    // every other component. They never own discrete lanes or the endpoints.
+    bool valueOverrides = false;
 };
 
 namespace detail {
@@ -103,6 +108,36 @@ inline void ValidateIntervals(const Lane& lane) {
     }
 }
 inline void Validate(const Track& data) {
+    if (data.valueOverrides) {
+        const unsigned count = data.family == Family::Camera ? 8 : data.family == Family::Bone ? 3 : 0;
+        if (data.lanes.empty() || data.lanes.size() > count)
+            throw std::invalid_argument("invalid negative value family");
+        unsigned next = 0;
+        std::string error;
+        for (const auto& lane : data.lanes) {
+            const auto& keys = lane.track.keys;
+            if (lane.index < next || lane.index >= count || lane.track.discrete || keys.size() != 2 ||
+                lane.nativeCameraTiming || !lane.nativeControls.empty() || !lane.controlGeometry.empty() ||
+                !lane.interpolationGroup.empty() || !lane.preservedCameraIntervals.empty() ||
+                keys[1].frame >= 0 || keys[1].interpolation != animation_curve::Interpolation::Bezier ||
+                !animation_curve::ValidateSigned(lane.track, error))
+                throw std::invalid_argument("invalid negative value interval");
+            const auto& a = keys[0];
+            const auto& b = keys[1];
+            const double span = double(b.frame) - a.frame;
+            const double limit = data.family == Family::Camera ? 1e8 : (std::numeric_limits<float>::max)();
+            if (!(std::abs(a.value) <= limit && std::abs(b.value) <= limit &&
+                  std::abs(a.value + a.outWeight * (a.outSlope * span)) <= limit &&
+                  std::abs(b.value - b.inWeight * (b.inSlope * span)) <= limit) ||
+                (lane.index >= 6 && !(std::abs(a.outSlope) <= 1e8 && std::abs(b.inSlope) <= 1e8)) ||
+                (lane.index == 7 && !(a.value >= 1 && a.value <= 179 && b.value >= 1 && b.value <= 179)) ||
+                (data.family == Family::Bone && (!bone_curve::ValidComponent(a.outSlope) ||
+                                                !bone_curve::ValidComponent(b.inSlope))))
+                throw std::invalid_argument("negative value control outside pose domain");
+            next = lane.index + 1;
+        }
+        return;
+    }
     if (data.lanes.size() != LaneCount(data.family))
         throw std::invalid_argument("incomplete negative authoring lanes");
     std::string error;
@@ -167,7 +202,7 @@ inline bool SameCurve(const animation_curve::Track& a, const animation_curve::Tr
     return true;
 }
 inline bool SameTrack(const Track& a, const Track& b) noexcept {
-    if (a.family != b.family || a.lanes.size() != b.lanes.size()) return false;
+    if (a.family != b.family || a.valueOverrides != b.valueOverrides || a.lanes.size() != b.lanes.size()) return false;
     for (std::size_t i = 0; i < a.lanes.size(); ++i) {
         const auto& x = a.lanes[i];
         const auto& y = b.lanes[i];
@@ -193,6 +228,7 @@ inline CurvesPtr Freeze(const Track&);
 class Curves final {
 public:
     const Track& Data() const noexcept { return data_; }
+    bool ValueDistanceSafe() const noexcept { return valueDistanceSafe_; }
     std::uint64_t RetainedBytes() const noexcept {
         std::uint64_t bytes = sizeof(Curves);
         detail::Charge(bytes, detail::sharedOverhead);
@@ -211,13 +247,31 @@ public:
     Curves& operator=(const Curves&) = delete;
 private:
     friend CurvesPtr Freeze(const Track&);
+    friend CurvesPtr FreezeOwned(Track&&);
     explicit Curves(const Track& data) : data_(data) {}
+    explicit Curves(Track&& data) : data_(std::move(data)) {}
     const Track data_;
+    // A later pose registration can switch the left endpoint to orthographic
+    // without editing the incoming distance. Compute the safety test once.
+    const bool valueDistanceSafe_ = [this] {
+        if (data_.valueOverrides && data_.family == Family::Camera)
+            for (const auto& lane : data_.lanes) if (lane.index == 6) {
+                const auto& a = lane.track.keys[0];
+                const auto& b = lane.track.keys[1];
+                return camera_distance::ValidOrthoDistanceSegment(a, b, a.frame, b.frame);
+            }
+        return true;
+    }();
 };
 inline CurvesPtr Freeze(const Track& data) {
     detail::Validate(data);
     // shared_ptr also deletes the complete object if its control block fails.
     return CurvesPtr(new const Curves(data));
+}
+// Only for private, unaliased editor copies. External input must use Freeze.
+inline CurvesPtr FreezeOwned(Track&& data) {
+    detail::Validate(data);
+    return CurvesPtr(new const Curves(std::move(data)));
 }
 
 class KeyData;
@@ -264,7 +318,8 @@ inline Ptr Make(Family family, Mode mode, const NativeData& native, CurvesPtr cu
     return Ptr(new const KeyData(family, mode, native, std::move(curves)));
 }
 inline bool Same(const Ptr& a, const Ptr& b) noexcept {
-    if (!a || !b) return !a && !b;
+    if (a == b) return true;
+    if (!a || !b) return false;
     if (a->FamilyKind() != b->FamilyKind() || a->Semantics() != b->Semantics() ||
         !detail::SameNative(a->Native(), b->Native())) return false;
     const auto& x = a->Author();

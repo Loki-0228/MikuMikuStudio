@@ -1,4 +1,8 @@
 #include "mikumikustudio/save_compatibility.hpp"
+#include "mikumikustudio/ported_funcs.hpp"
+#include "mikumikustudio/ui_translation.hpp"
+#include "mikumikustudio/mmd_app.hpp"
+#include "mikumikustudio/ui_message.hpp"
 #include "mikumikustudio/model_vertex_cache.hpp"
 // ===========================================================================
 // dialog_gaps.cpp - remaining dialog/feature gap functions (round N)
@@ -230,8 +234,11 @@ void ModelVertexHistoryPush(unsigned char* model, int samples) {
 int SavePmdFile(unsigned char* model, char* path, void* /*localeTable*/) {
     mdl::ModelRecord& state = *mdl::Mdl(model);
     if (!save_compatibility::CanSavePmd(state)) {
-        const wchar_t* message = L"PMD 无法无损保存这些名称或显示项，操作已取消。请保留原模型并保存 PMM 工程。\nPMD cannot preserve these names or display entries. Keep the source model and save a PMM project.";
-        MessageBoxW(static_cast<HWND>(state.hwnd), message, L"PMD", MB_OK | MB_ICONWARNING);
+        const wchar_t* message = UiText3(g_Block,
+            L"これらの名前または表示枠は PMD 形式で無損失保存できないため、操作を中止しました。元のモデルを保持し、PMM プロジェクトを保存してください。",
+            L"PMD cannot preserve these names or display entries losslessly. Operation cancelled. Keep the source model and save a PMM project.",
+            L"PMD 无法无损保存这些名称或显示项，操作已取消。请保留原模型并保存 PMM 工程。");
+        ShowUiMessageBox(g_Block, static_cast<HWND>(state.hwnd), message, L"PMD", MB_OK | MB_ICONWARNING);
         return 0;
     }
     int fh = -1;
@@ -239,17 +246,10 @@ int SavePmdFile(unsigned char* model, char* path, void* /*localeTable*/) {
                                    _O_CREAT|_O_TRUNC*/, 64 /*_SH_DENYNO*/,
                                      128 /*_S_IREAD*/);          // 0x49026F
     if (openErr != 0) {
-        char text[256];
-        if (mikumikustudio::mdl::Mdl(model)->physicsFlags != 0)                                   // English UI
-            sprintf_s(text, 0x100u, "Cannot save file:%d", openErr);
-        else
-            sprintf_s(text, 0x100u,
-                      "\203t\203C\203\213\202\252\225\333\221\266"
-                      "\202\305\202\253\202\334\202\271\202\361:%d",
-                      openErr);  // JP "cannot save file:%d" @0x52BCE4
-                      // (octal escapes; one SJIS byte per escape)
-        return MessageBoxA(*reinterpret_cast<HWND*>(model), text,
-                           g_Locale, 0);                         // 0x4902D7
+        wchar_t text[128]{};
+        swprintf_s(text, UiText3(g_Block, L"ファイルが保存できません:%d", L"Cannot save file:%d", L"无法保存文件：%d"), openErr);
+        return ShowUiMessageBox(g_Block, *reinterpret_cast<HWND*>(model), text,
+                           UiText3(g_Block, L"保存", L"Save", L"保存"), 0);
     }
 
     _write(fh, "Pmd", 3);                                        // 0x4902EC

@@ -15,8 +15,12 @@ struct Reference {
     bool tryLegacy = true;        // false with no exactPath means request manual location
 };
 
+enum class Source { Physical, ModelStream };
+const wchar_t* ResolvePath(PathResolutionWorkspace& workspace, const wchar_t* path);
 Reference Locate(const char* wirePath, const std::filesystem::path& projectDirectory,
-                 const project_relocation::RootMappings& roots);
+                 const project_relocation::RootMappings& roots, Source source = Source::Physical);
+class InputSnapshot;
 bool LoadExact(unsigned char* model, HWND window, const wchar_t* path, D3DRenderer* renderer,
-               std::uint8_t language, PhysicsScene* physics, PathResolutionWorkspace& workspace);
+               std::uint8_t language, PhysicsScene* physics, PathResolutionWorkspace& workspace,
+               InputSnapshot* snapshot = nullptr);
 }

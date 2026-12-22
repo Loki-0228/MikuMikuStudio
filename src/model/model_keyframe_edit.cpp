@@ -1,4 +1,6 @@
 #include "mikumikustudio/key_pool.hpp"
+#include "mikumikustudio/globals.hpp"
+#include "mikumikustudio/ui_translation.hpp"
 #include "mikumikustudio/legacy_undo_cursor.hpp"
 #include "mikumikustudio/undo_storage.hpp"
 #include "../plugins/scene_resource_budget.hpp"
@@ -20,6 +22,7 @@
 #include "mikumikustudio/negative_frames.hpp"
 #include "mikumikustudio/morph_curve.hpp"
 #include "keyframe_common.hpp"
+#include "bone_key_slot.hpp"
 #include "mikumikustudio/bone_curve.hpp"
 #include "mikumikustudio/sequence_scatter.hpp"
 #include <Windows.h>
@@ -34,6 +37,7 @@
 #include <map>
 #include <stdexcept>
 #include "mikumikustudio/mmd_app.hpp"
+#include "../window/parameter_readout.hpp"
 #include <utility>
 
 #include "mikumikustudio/ported_funcs.hpp"
@@ -42,6 +46,7 @@
 #include "mikumikustudio/bone_pose_safety.hpp"
 #include "mikumikustudio/physics_bake.hpp"
 #include "mikumikustudio/panel_controls.hpp"
+#include "../window/interpolation_link_state.hpp"
 #include "mikumikustudio/ui_control_readout.hpp"
 
 namespace mikumikustudio {
@@ -318,21 +323,15 @@ void BoneKeyOverflow(unsigned char* model) {
         "\x73\x97\x70\xcc\xda\xb0\xd1\x8d\xed\x8f\x9c\x81\x76\x82\xf0\x8e\xc0"
         "\x8d\x73\x82\xb5\x82\xc4\x89\xba\x82\xb3\x82\xa2";
     static const char kJpTitle[] = "\xcc\xda\xb0\xd1\x93\x6f\x98\x5e";
-    char text[0x100];
+    wchar_t text[256]{};
     const int capacity =
         static_cast<int>(mdl::BoneKeyCapacity(*mikumikustudio::mdl::Mdl(model)));
-    if (mikumikustudio::mdl::Mdl(model)->physicsFlags != 0) {
-        sprintf_s(text, sizeof(text),
-                  "You cannot regist over %d point\n"
-                  "Please execute 'delete unused frame'",
-                  capacity);
-        MessageBoxA(*reinterpret_cast<HWND*>(model), text,
-                    "register frame", 0);
-    } else {
-        sprintf_s(text, sizeof(text), kJpOverflow,
-                  capacity);
-        MessageBoxA(*reinterpret_cast<HWND*>(model), text, kJpTitle, 0);
-    }
+    swprintf_s(text, UiText3(g_Block,
+        L"%d 点以上のフレームは登録できません。\n「不要フレーム削除」を実行してください。",
+        L"You cannot regist over %d point\nPlease execute 'delete unused frame'",
+        L"无法登记超过 %d 个关键帧。\n请执行“删除未使用关键帧”。"), capacity);
+    MessageBoxW(*reinterpret_cast<HWND*>(model), text,
+                UiText3(g_Block, L"フレーム登録", L"register frame", L"登记关键帧"), 0);
 }
 
 }  // namespace
@@ -362,14 +361,9 @@ void AppendBoneKeyToUndo(unsigned char* model, int index) {
                         mdl::BoneKeyVisitMapOf(*mdl::Mdl(model)).bytes);
 }
 
-int RegisterBonePoseAtFrame(unsigned char* model, int boneIndex,  // was Sub4B38A0, VA 0x004B38A0
-              std::uint32_t frame, int mode) {
-    if (model == nullptr)
-        return static_cast<int>(frame);
-
-    const HWND hwnd = *reinterpret_cast<HWND*>(model);
-    const bool autoInterpolation =
-        SendMessageA(GetDlgItem(hwnd, panel::kPhysicsFrameCheckbox), BM_GETCHECK, 0, 0) == BST_CHECKED;
+static int RegisterBonePoseWithInterpolation(unsigned char* model, int boneIndex,
+        std::uint32_t frame, int mode, bool autoInterpolation) {
+    const auto hwnd = static_cast<HWND>(mdl::Mdl(model)->hwnd);
     // Non-const: the free-slot scan below may grow the pool and move it, so the
     // pointer is refreshed before it is indexed again.
     mdl::BoneKey* keys = mdl::BoneKeys(model);
@@ -440,25 +434,11 @@ int RegisterBonePoseAtFrame(unsigned char* model, int boneIndex,  // was Sub4B38
         }
         fill(current);
     } else {
-        // x64 sub_7FF7CB4E9DB0 @0x7FF7CB4EA46F：空闲槽扫描从持久游标
-        // searchCursor（model+0x22B8）起步，命中占用槽时游标随扫描推进、
-        // 只增不减——写法与 RegisterBoneKey（key_registrars.cpp）一致。
-        // 扫描走到当前块末尾时按需扩容，再到新增的零填充区继续扫描；只有
-        // 扩不动（结构上限或分配失败）才弹满表提示。
-        int& freeIndex = mdl::Mdl(model)->searchCursor;
         std::size_t boneKeyCapacity = mdl::BoneKeyCapacity(*mdl::Mdl(model));
-        for (;;) {
-            while (static_cast<std::size_t>(freeIndex) < boneKeyCapacity &&
-                   keys[freeIndex].frame != 0) {
-                ++freeIndex;
-            }
-            if (static_cast<std::size_t>(freeIndex) < boneKeyCapacity) break;
-            if (!mdl::BoneKeyPoolEnsure(*mdl::Mdl(model), boneKeyCapacity + 1)) {
-                BoneKeyOverflow(model);
-                return 0;
-            }
-            keys = mdl::BoneKeys(model);
-            boneKeyCapacity = mdl::BoneKeyCapacity(*mdl::Mdl(model));
+        const int freeIndex = kfa::AllocateBoneKeySlot(model, keys, boneKeyCapacity);
+        if (freeIndex < 0) {
+            BoneKeyOverflow(model);
+            return 0;
         }
 
         mdl::BoneKey& fresh = keys[freeIndex];
@@ -487,6 +467,13 @@ int RegisterBonePoseAtFrame(unsigned char* model, int boneIndex,  // was Sub4B38
     return static_cast<int>(frame);
 }
 
+int RegisterBonePoseAtFrame(unsigned char* model, int boneIndex,  // was Sub4B38A0, VA 0x004B38A0
+              std::uint32_t frame, int mode) {
+    if (!model) return static_cast<int>(frame);
+    const auto hwnd = static_cast<HWND>(mdl::Mdl(model)->hwnd);
+    return RegisterBonePoseWithInterpolation(model, boneIndex, frame, mode, curve_host::LinkAdjacent(hwnd));
+}
+
 void RegisterSelectedBoneKeys(unsigned char* model, int frame, int mode) {
     if(model && frame<0) {
         negative_frames::RegisterSelectedBones(model,frame);
@@ -504,7 +491,7 @@ void RegisterSelectedBoneKeys(unsigned char* model, int frame, int mode) {
             ++selectedCount;
     }
 
-    const HWND hwnd = *reinterpret_cast<HWND*>(model);
+    const auto hwnd = static_cast<HWND>(mdl::Mdl(model)->hwnd);
     EnableWindow(GetDlgItem(hwnd, panel::kUndoButton), TRUE);
     EnableWindow(GetDlgItem(hwnd, panel::kRedoButton), FALSE);
     AdvanceUndo(model);
@@ -537,10 +524,12 @@ void RegisterSelectedBoneKeys(unsigned char* model, int frame, int mode) {
     // allocating one overwrites another bone's track or self-links this one,
     // leaving timeline traversal stuck. Reset once for this bone-key batch.
     ResetBoneKeyCursor(model);
+    // All keys in the batch share the same automatic-interpolation policy.
+    const bool automatic = selectedCount && curve_host::LinkAdjacent(hwnd);
     for (std::int32_t i = 0; i < boneCount; ++i) {
         if (selected[i] == 0)
             continue;
-        RegisterBonePoseAtFrame(model, i, static_cast<std::uint32_t>(frame), mode);
+        RegisterBonePoseWithInterpolation(model, i, static_cast<std::uint32_t>(frame), mode, automatic);
         secondary[i] = 0;
     }
 }
@@ -672,7 +661,7 @@ void SnapshotSelectedKeysForUndo(unsigned char* model, int frame) {  // was Sub4
     if (selectedCount == 0)
         return;
 
-    const HWND hwnd = *reinterpret_cast<HWND*>(model);
+    const auto hwnd = static_cast<HWND>(mdl::Mdl(model)->hwnd);
     EnableWindow(GetDlgItem(hwnd, panel::kUndoButton), TRUE);
     EnableWindow(GetDlgItem(hwnd, panel::kRedoButton), FALSE);
 
@@ -684,7 +673,7 @@ void SnapshotSelectedKeysForUndo(unsigned char* model, int frame) {  // was Sub4
     SnapshotPose(model, undo);
 
     void*& selectedSlot = undo.auxiliaryPose;
-    const bool linkCurves = IsDlgButtonChecked(hwnd,panel::kPhysicsFrameCheckbox)==BST_CHECKED;
+    const bool linkCurves = curve_host::LinkAdjacent(hwnd);
     ReplaceBuffer(selectedSlot,
                   static_cast<std::size_t>(selectedCount) * (linkCurves?3:1) * sizeof(mdl::BoneKeySnapshot));
     // One capacity lookup and one visit-map resolution for the whole sweep; the
@@ -887,9 +876,7 @@ void DeleteMarkedModelKeys(unsigned char* model, int frame) {  // was Sub4A09E0,
         rec.previous = 0;
     }
 
-    const HWND hwnd = *reinterpret_cast<HWND*>(model);
-    const bool autoInterpolation =
-        SendMessageA(GetDlgItem(hwnd, panel::kPhysicsFrameCheckbox), BM_GETCHECK, 0, 0) == BST_CHECKED;
+    const bool autoInterpolation = curve_host::LinkAdjacent(static_cast<HWND>(mdl::Mdl(model)->hwnd));
     mdl::BoneRecord* const bones = mdl::Bones(model);
     // One visit-map resolution for the whole sweep: this loop calls
     // AppendBoneKeyToUndo up to three times per record.
@@ -1250,8 +1237,7 @@ void SyncModelEditControls(unsigned char* model) {  // was Sub4A02C0
             continue;
         const float value =
             morphs[static_cast<std::size_t>(index)].value;
-        ui::SetTrackbarPositionIfChanged(GetDlgItem(hwnd, kSliderIds[lane]),
-            static_cast<std::int32_t>(value * 100.0f));
+        ui::SetTrackbarPositionIfChanged(GetDlgItem(hwnd, kSliderIds[lane]), ui::MorphPanelTick(value));
         sprintf_s(text, sizeof(text), "%5.4f", static_cast<double>(value));
         ui::SetReadoutTextIfChangedA(GetDlgItem(hwnd, kEditIds[lane]), text);
     }

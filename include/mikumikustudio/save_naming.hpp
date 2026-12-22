@@ -6,6 +6,8 @@
 #include <cwctype>
 #include "pmm_extension.hpp"
 #include "pmm_paths.hpp"
+#include "ui_language.hpp"
+#include "ui_translation.hpp"
 
 namespace mikumikustudio::save_naming {
 inline constexpr wchar_t BackupDefault[] = L"[/NAME]_autosave_[/YYYY][/MM][/DD]_[/hh][/mm][/ss]";
@@ -19,7 +21,8 @@ inline std::wstring Number(unsigned value, unsigned width) {
     return result;
 }
 inline bool Expand(const std::wstring& pattern,const std::wstring& name,const SYSTEMTIME& time,
-                   const std::wstring& sequence,std::wstring& result,std::wstring& error) {
+                   const std::wstring& sequence,std::wstring& result,std::wstring& error,
+                   unsigned char language = kUiEnglish) {
     result.clear();error.clear();
     for(std::size_t i=0;i<pattern.size();) {
         if(pattern.compare(i,2,L"[/")!=0){result+=pattern[i++];continue;}
@@ -35,27 +38,45 @@ inline bool Expand(const std::wstring& pattern,const std::wstring& name,const SY
         else if(token==L"[/mm]")result+=Number(time.wMinute,2);
         else if(token==L"[/ss]")result+=Number(time.wSecond,2);
         else if(token==L"[/fff]")result+=Number(time.wMilliseconds,3);
-        else {error=L"未知占位符 / Unknown token: "+token;return false;}
+        else {
+            error = UiText3(language, L"不明なプレースホルダー：", L"Unknown token: ", L"未知占位符：") + token;
+            return false;
+        }
         i=end+1;
     }
     const auto invalid=[](wchar_t ch){return ch<32 || wcschr(L"<>:\"/\\|?*",ch);};
     if(result.empty() || result.size()>240 || result.back()==L'.' || result.back()==L' '){
-        error=L"名称不能为空、过长，或以空格和句点结尾。 / Invalid filename length or ending.";return false;
+        error = UiText3(language,
+            L"ファイル名は 1～240 文字で、末尾に空白やピリオドは使えません。",
+            L"Use 1–240 characters. The filename cannot end with a space or period.",
+            L"文件名须为 1 至 240 个字符，不能以空格或句点结尾。");
+        return false;
     }
-    for(auto ch:result)if(invalid(ch)){error=L"文件名不能包含 < > : \" / \\ | ? *。 / Invalid filename character.";return false;}
+    for (auto ch : result) if (invalid(ch)) {
+        error = UiText3(language, L"ファイル名に使用できない文字があります：", L"Invalid filename character. Avoid ",
+            L"文件名不能包含以下字符：");
+        error += L"< > : \" / \\ | ? *";
+        return false;
+    }
     auto base=result.substr(0,result.find(L'.'));
     for(auto& ch:base)ch=towupper(ch);
     if(base==L"CON" || base==L"PRN" || base==L"AUX" || base==L"NUL" ||
        (base.size()==4 && (base.substr(0,3)==L"COM" || base.substr(0,3)==L"LPT") &&
         (base[3]>=L'1' && base[3]<=L'9'))) {
-        error=L"此名称由系统保留。 / This filename is reserved.";return false;
+        error = UiText3(language, L"このファイル名はシステムで予約されています。",
+            L"This filename is reserved.", L"此文件名由系统保留。");
+        return false;
     }
     return true;
 }
-inline bool Validate(const std::wstring& pattern,std::wstring& error) {
+inline bool Validate(const std::wstring& pattern,std::wstring& error, unsigned char language = kUiEnglish) {
     SYSTEMTIME time{};GetLocalTime(&time);std::wstring expanded;
-    if(pattern.size()>240){error=L"命名规则过长。 / Naming pattern is too long.";return false;}
-    return Expand(pattern,L"Project",time,L"001",expanded,error);
+    if (pattern.size() > 240) {
+        error = UiText3(language, L"ファイル名の規則は 240 文字以内で入力してください。",
+            L"The naming pattern must be 240 characters or fewer.", L"命名规则不能超过 240 个字符。");
+        return false;
+    }
+    return Expand(pattern,L"Project",time,L"001",expanded,error,language);
 }
 inline std::wstring ProjectStem(const std::filesystem::path& path,const pmm_extension::Document& document) {
     const auto* file=pmm_extension::Find(document,FileKey);

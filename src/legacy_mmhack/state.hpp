@@ -49,15 +49,12 @@ struct TextureRecord {
   IDirect3DTexture9** creation_output = nullptr;
   IDirect3DTexture9* resolve() noexcept;
 };
-struct State {
+// Host material metadata is scoped independently of the device and scene.
+// Texture pointers are borrowed for the duration of the enclosing draw.
+struct MaterialDrawContext {
   ModelId current_model = 0;                 // DAT_18006e868
   ModelKind current_model_kind = ModelKind::accessory; // DAT_18006e870
   std::uint32_t draw_type = 0;                // DAT_18006e798
-  HWND main_window = nullptr;                // DAT_18006e7e0
-  HWND drawn_window = nullptr;               // DAT_18006e7c0
-  HWND reset_window = nullptr;               // DAT_18006e7c8
-  bool playing = false;                      // DAT_18006e796
-  float frame_time = 0;                      // DAT_18006e79c
   IDirect3DBaseTexture9* texture = nullptr;   // DAT_18006e7a8
   IDirect3DBaseTexture9* sphere_texture = nullptr; // DAT_18006e7b0
   bool sphere_used = false;                  // DAT_18006e789
@@ -65,10 +62,18 @@ struct State {
   bool sphere_add = false;                   // DAT_18006e797
   bool toon_disabled = false;                // DAT_18006e78b
   bool effect_file_used = false;             // DAT_18006e795
-  IDirect3DDevice9* effect_device = nullptr; // borrowed standard-effect owner
-  ID3DXEffect* effect = nullptr;             // DAT_18006e7a0
   std::uint32_t subset = ~std::uint32_t{};    // DAT_18006ccc0
   std::uint32_t blend_mode = 0;              // DAT_18006e7b8
+  bool texture_used = false;                  // DAT_18006e788
+};
+struct State : MaterialDrawContext {
+  HWND main_window = nullptr;                // DAT_18006e7e0
+  HWND drawn_window = nullptr;               // DAT_18006e7c0
+  HWND reset_window = nullptr;               // DAT_18006e7c8
+  bool playing = false;                      // DAT_18006e796
+  float frame_time = 0;                      // DAT_18006e79c
+  IDirect3DDevice9* effect_device = nullptr; // borrowed standard-effect owner
+  ID3DXEffect* effect = nullptr;             // DAT_18006e7a0
   bool debug = false;                        // DAT_18006e7bc
   bool disabled = false;                     // DAT_18006e794
   D3DCOLOR clear_color = 0;                  // DAT_18006ccc4
@@ -76,7 +81,6 @@ struct State {
   D3DMATRIX world_inverse{};                  // DAT_18006e8f0
   HWND frame_edit = nullptr;                  // DAT_18006e840
   bool recording_modal = false;               // DAT_18006e7bd
-  bool texture_used = false;                  // DAT_18006e788
   std::unordered_map<const char*, std::size_t> technique_indices;
   ModelMap models;
   const ModelMap* active_models = nullptr;     // DAT_18006e7d0 selects a device's table

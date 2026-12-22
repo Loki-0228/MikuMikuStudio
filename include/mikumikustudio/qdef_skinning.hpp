@@ -1,7 +1,6 @@
 #pragma once
 
 #include "mikumikustudio/affine_skinning.hpp"
-#include "mikumikustudio/subrecord_layout.hpp"
 
 namespace mikumikustudio::affine {
 

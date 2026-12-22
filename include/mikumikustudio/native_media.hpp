@@ -1,6 +1,7 @@
 #pragma once
 #include <Windows.h>
 #include <cstddef>
+#include <cmath>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -132,11 +133,55 @@ bool HasVideo(MMDApp*);
 // subsequent reads, video replacements, releases and concurrent uploads.
 VideoFrameLease AcquireVideoFrame(MMDApp*, double seconds, std::wstring& error,
     bool waitForFrame = true, VideoCancelToken cancel = VideoCancelToken::None(), bool* cancelled = nullptr);
+// Read the UI's already selected frame without changing the decoder request.
+VideoFrameLease DisplayedVideoFrame(MMDApp*) noexcept;
 // Legacy compatibility UI-thread API returning the bottom-up RGB32 DIB pointer
 // backed by the current displayed frame lease until the next UI read/close.
 BITMAPINFOHEADER* VideoFrame(MMDApp*, double seconds, std::wstring& error, bool waitForFrame = true);
 // Changes only when a different decoded frame is published, including reloads.
 unsigned long long VideoFrameRevision(MMDApp*);
 void ReleaseVideo(MMDApp*);
+
+// Maps timeline seconds/frames into source video seconds across project FPS
+// changes and explicit playback-speed multipliers (e.g. 24/30/60 fps switching
+// or matching 1 video frame per timeline frame).
+struct VideoTimingMap {
+    double speedScale = 1.0;
+    double startOffset = 0.0;
+    bool loop = false;
+};
+
+inline double MapVideoSampleSeconds(double timelineSeconds, double duration,
+                                    const VideoTimingMap& timing = {}) noexcept {
+    if (!(duration > 0.0) || !std::isfinite(duration)) return 0.0;
+    const double safeTime = std::isfinite(timelineSeconds) ? timelineSeconds : 0.0;
+    const double safeScale = (std::isfinite(timing.speedScale) && timing.speedScale > 0.0)
+        ? timing.speedScale : 1.0;
+    const double safeOffset = std::isfinite(timing.startOffset) ? timing.startOffset : 0.0;
+    const double maxTime = duration > 1e-7 ? duration - 1e-7 : 0.0;
+    double source = safeTime * safeScale + safeOffset;
+    if (timing.loop) {
+        source = std::fmod(source, duration);
+        if (source < 0.0) source += duration;
+        return source <= maxTime ? source : maxTime;
+    }
+    if (source < 0.0) return 0.0;
+    return source > maxTime ? maxTime : source;
+}
+
+inline double MapVideoSampleSecondsForFps(double timelineFrame, double projectFps,
+                                          double sourceVideoFps, double duration,
+                                          bool matchFrameCount = false,
+                                          const VideoTimingMap& timing = {}) noexcept {
+    const double safeProjectFps = (std::isfinite(projectFps) && projectFps > 0.0) ? projectFps : 30.0;
+    const double safeSourceFps = (std::isfinite(sourceVideoFps) && sourceVideoFps > 0.0) ? sourceVideoFps : safeProjectFps;
+    const double baseSeconds = matchFrameCount
+        ? (timelineFrame / safeSourceFps)
+        : (timelineFrame / safeProjectFps);
+    return MapVideoSampleSeconds(baseSeconds, duration, timing);
+}
+
+void SetVideoTimingMap(MMDApp*, const VideoTimingMap& timing) noexcept;
+VideoTimingMap GetVideoTimingMap(MMDApp*) noexcept;
 }
 }

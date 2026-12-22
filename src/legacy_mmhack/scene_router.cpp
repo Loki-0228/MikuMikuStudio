@@ -8,6 +8,7 @@
 #include <d3dx9.h>
 #include <array>
 #include <algorithm>
+#include <cstdio>
 #include <cwchar>
 #include <exception>
 #include <new>
@@ -178,13 +179,36 @@ HRESULT SceneRouter::initialize(const HostApi& host) {
   state_.set_native_host(host.native_scene_host);
   if (initialized_) return S_OK;
   if (!device_ || !callbacks_.initialize) return E_UNEXPECTED;
-  if (callbacks_.initialize(device_) != 0) {
+  const int init_rc = callbacks_.initialize(device_);
+  if (init_rc != 0) {
+    D3DDEVICE_CREATION_PARAMETERS creation{};
+    const HRESULT cp_hr = device_->GetCreationParameters(&creation);
+    const HWND main_hwnd = state_.main_window;
+    const HWND focus_hwnd = SUCCEEDED(cp_hr) ? creation.hFocusWindow : nullptr;
+    const DWORD last_err = GetLastError();
+    char diag[512]{};
+    std::snprintf(diag, sizeof(diag),
+        "MMHack SceneRouter::initialize failed: rc=%d lastErr=%lu effect=%d main=%p(menu=%d) focus=%p(menu=%d) cpHr=0x%08lX\n",
+        init_rc, last_err, state_.effect ? 1 : 0,
+        static_cast<void*>(main_hwnd), (main_hwnd && GetMenu(main_hwnd)) ? 1 : 0,
+        static_cast<void*>(focus_hwnd), (focus_hwnd && GetMenu(focus_hwnd)) ? 1 : 0,
+        static_cast<unsigned long>(cp_hr));
+    OutputDebugStringA(diag);
     const char* message = state_.effect ? "Initialize Error" : "Initialize Error: failed to load default effect file. Please check video card capability.";
     // BeginScene retries initialization. Persist a background failure once per distinct cause.
     if (message != last_silent_init_error_) {
       const bool show = !host.report_initialization_failure || host.report_initialization_failure(!state_.effect);
       last_silent_init_error_ = show ? nullptr : message;
-      if (show && state_.main_window) MessageBoxA(state_.main_window, message, "MikuMikuEffect", MB_ICONERROR);
+      if (show && state_.main_window) {
+        const int language = host.ui_language ? host.ui_language() : 1;
+        const wchar_t* text = state_.effect
+            ? (language == 0 ? L"エフェクトの初期化に失敗しました。" :
+               language == 2 ? L"效果初始化失败。" : L"Effect initialization failed.")
+            : (language == 0 ? L"標準エフェクトを読み込めません。グラフィックカードの対応状況を確認してください。" :
+               language == 2 ? L"无法加载默认效果文件，请检查显卡兼容性。" :
+               L"Failed to load the default effect file. Check your graphics card's capabilities.");
+        MessageBoxW(state_.main_window, text, L"MikuMikuEffect", MB_ICONERROR);
+      }
     }
     state_.disabled = true;
     return E_FAIL;
@@ -435,6 +459,31 @@ void SceneRouter::finish_scene() {
   }
 }
 void SceneRouter::finish_if_target(IDirect3DSurface9* target) { if (target == render_target_) finish_scene(); }
+
+namespace {
+// A nested draw can be the first draw of the scene. Keep it in MME's
+// rendering sequence without selecting the surrounding object's effect.
+struct CallbackDrawScope {
+  MaterialDrawContext& current;
+  MaterialDrawContext saved;
+  explicit CallbackDrawScope(MaterialDrawContext& context) noexcept
+      : current(context), saved(context) { current = {}; }
+  ~CallbackDrawScope() { current = saved; }
+};
+}
+HRESULT SceneRouter::draw_callback_primitive(D3DPRIMITIVETYPE type, UINT start, UINT count) {
+  if (!initialized_ || ended_ || state_.disabled || !callbacks_.draw_primitive)
+    return device_->DrawPrimitive(type, start, count);
+  CallbackDrawScope scope(state_);
+  return callbacks_.draw_primitive(device_, type, start, count);
+}
+HRESULT SceneRouter::draw_callback_indexed(D3DPRIMITIVETYPE type, INT base, UINT minimum, UINT vertices, UINT start, UINT count) {
+  if (!initialized_ || ended_ || state_.disabled || !callbacks_.draw_indexed_primitive)
+    return device_->DrawIndexedPrimitive(type, base, minimum, vertices, start, count);
+  CallbackDrawScope scope(state_);
+  return callbacks_.draw_indexed_primitive(device_, type, base, minimum, vertices, start, count);
+}
+
 HRESULT SceneRouter::draw_primitive(D3DPRIMITIVETYPE primitive, UINT start, UINT count) {
   if (!state_.disabled && !ended_) {
     if (!callbacks_.draw_primitive) return E_UNEXPECTED;

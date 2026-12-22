@@ -31,6 +31,9 @@ public:
     // Unrelated appends are allowed; replacement/reset of a referenced slot
     // rejects instead of silently reopening a source file on redo.
     bool IsCurrent() const noexcept;
+    // File-backed model history keeps the slot references and paths. Pixel
+    // storage and published cache names belong to the renderer.
+    void MeasureBookkeeping(plugins::resource_budget::Collector&) const;
     // Adds owned containers, known new cache-name allocations and referenced
     // texture payloads by allocation/COM identity. A shared Collector dedupes
     // resources across owners. Existing cache-name capacity, driver metadata
@@ -77,8 +80,8 @@ public:
     bool IsFor(const D3DRenderer&) const noexcept;
     // Freezes without publishing. Both outputs stay unchanged on failure.
     // Cancelling all batch holders releases private names and COM references.
-    // The caller keeps Retained in the import record and charges MeasureResources before
-    // calling Publication::Publish together with the object's publication.
+    // The caller keeps Retained in the import record and measures it before
+    // publishing the cache together with the object.
     MmsResult Finish(std::shared_ptr<Retained>&, std::unique_ptr<Publication>&) noexcept;
 };
 

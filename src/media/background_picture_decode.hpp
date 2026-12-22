@@ -35,7 +35,7 @@ bool DecodeAttempt(IDirect3DDevice9* device, const BackgroundPictureSourcePtr& s
     const bool fallback = mode == PictureDecodeMode::Fallback512;
     const UINT side = fallback ? 512 : 1024;
     result = decode(device, source->Data(), source->Size(), side, side,
-        fallback ? 1 : 0, 0, D3DFMT_UNKNOWN, SceneResourcePool(device), UINT(-1), UINT(-1),
+        fallback ? 1 : 0, LockableTextureUsage(device), D3DFMT_UNKNOWN, SceneResourcePool(device), UINT(-1), UINT(-1),
         0, &info, nullptr, &candidate);
     return current();
 }

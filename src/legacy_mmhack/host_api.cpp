@@ -46,6 +46,8 @@ bool HostApi::bind(HMODULE executable, std::string& missing) {
     }
   }
   candidate.device_dispatch = reinterpret_cast<decltype(candidate.device_dispatch)>(GetProcAddress(executable, "MMSLegacyMmdDispatchDeviceV1"));
+  candidate.device_callback_active = reinterpret_cast<decltype(candidate.device_callback_active)>(
+      GetProcAddress(executable, "MMSLegacyMmdDeviceCallbackActiveV1"));
   candidate.editor_viewport_present = reinterpret_cast<MmsLegacyEditorViewportPresentFnV1>(
       GetProcAddress(executable, MMS_LEGACY_EDITOR_VIEWPORT_PRESENT_V1_EXPORT));
   candidate.viewport_composition = reinterpret_cast<MmsLegacyViewportCompositionFnV1>(
@@ -54,6 +56,7 @@ bool HostApi::bind(HMODULE executable, std::string& missing) {
       GetProcAddress(executable, MMS_LEGACY_SCENE_CLEAR_COLOR_V1_EXPORT));
   candidate.report_initialization_failure = reinterpret_cast<decltype(candidate.report_initialization_failure)>(
       GetProcAddress(executable, "MMSReportLegacyMmeInitializationFailure"));
+  candidate.ui_language = reinterpret_cast<decltype(candidate.ui_language)>(GetProcAddress(executable, "ExpGetEnglishMode"));
   candidate.trace_reset = reinterpret_cast<HostApi::ResetTrace>(GetProcAddress(executable, "MMSTraceLegacyMmeReset"));
   uses_baked_geometry = reinterpret_cast<decltype(uses_baked_geometry)>(
       GetProcAddress(executable, "MMSUsesBakedLegacyGeometry"));

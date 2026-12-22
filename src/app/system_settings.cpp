@@ -151,12 +151,18 @@ Result Save(const std::filesystem::path& path, const std::string& bytes, bool ex
 }
 }
 Result Store::ReadSection(std::string_view name, std::string& output) const noexcept {
+    return Read(name, output, true);
+}
+Result Store::TryReadSection(std::string_view name, std::string& output) const noexcept {
+    return Read(name, output, false);
+}
+Result Store::Read(std::string_view name, std::string& output, bool wait) const noexcept {
     try {
         if (!ValidName(name) || path_.empty() || !path_.is_absolute()) return Result::Invalid;
         std::error_code error;
         if (!std::filesystem::exists(path_.parent_path(), error)) return error ? Result::Io : Result::Missing;
         Lock lock;
-        const auto acquired = lock.Acquire(path_.wstring() + L".lock");
+        const auto acquired = lock.Acquire(path_.wstring() + L".lock", wait);
         if (acquired != Result::Ok) return acquired;
         Json root;
         const auto loaded = Load(path_, root);

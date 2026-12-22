@@ -219,16 +219,19 @@ Retained::~Retained() = default;
 bool Retained::IsCurrent() const noexcept {
     return state_->published ? state_->ReferencesCurrent() : state_->PreparationCurrent();
 }
-void Retained::MeasureResources(Collector& out) const {
+void Retained::MeasureBookkeeping(Collector& out) const {
     out.Array(this, 1); out.Array(state_.get(), 1); out.Vector(state_->entries);
+    for (const auto& entry : state_->entries) out.String(entry.path);
+    if (!IsCurrent()) out.MissingResource(plugins::resource_budget::NativeOpaque);
+}
+void Retained::MeasureResources(Collector& out) const {
+    MeasureBookkeeping(out);
     for (const auto& entry : state_->entries) {
-        out.String(entry.path);
         // The renderer owns published names. Their measured allocation remains
         // attributable to this import while its exact cache slot is current.
         if (entry.added) out.Add(entry.name, entry.nameBytes, 1);
         if (entry.retainedTexture) MeasureTextureResources(entry.retainedTexture.get(), out);
     }
-    if (!IsCurrent()) out.MissingResource(plugins::resource_budget::NativeOpaque);
 }
 
 Publication::Publication(std::shared_ptr<detail::State> value) : state_(std::move(value)) {}

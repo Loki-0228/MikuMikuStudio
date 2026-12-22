@@ -25,6 +25,7 @@
 // * Time is recovered by inverting the cubic; it is never assumed linear.
 
 #include "mikumikustudio/animation_curve.hpp"
+#include "curve_preset.hpp"
 #include "mikumikustudio/frame_limits.hpp"
 
 #include <algorithm>
@@ -586,22 +587,32 @@ void MakeKeyBezier(Track &track, std::size_t key) {
 
 void ApplyEase(Track &track, std::size_t key, bool easeIn) {
     if (key >= track.keys.size() || track.discrete) return;
-    const bool curvedSide = !easeIn;  // false = in side
-    const std::size_t end = SideInterval(track, key, curvedSide);
-    if (end != 0 && track.keys[end].interpolation != Interpolation::Step &&
-        FrameSpan(track.keys[end - 1], track.keys[end]) > 0.0) {
-        Decouple(track, key);
-        if (track.keys[end].interpolation == Interpolation::Linear) {
-            track.keys[end].interpolation = Interpolation::Bezier;
-            // The neighbour's facing handle stays on the chord.
-            const std::size_t neighbour = curvedSide ? key + 1 : key - 1;
-            Decouple(track, neighbour);
-            const double secant = SecantSlope(track.keys[end - 1], track.keys[end]);
-            (curvedSide ? track.keys[neighbour].inSlope : track.keys[neighbour].outSlope) = secant;
-        }
-        (curvedSide ? track.keys[key].outSlope : track.keys[key].inSlope) = 0.0;
+    UpdateAutomatic(track);
+    for (const auto end : {key, key + 1}) {
+        if (!end || end >= track.keys.size()) continue;
+        if (!(FrameSpan(track.keys[end - 1], track.keys[end]) > 0.0)) continue;
+        const bool only = key == 0 || key + 1 == track.keys.size();
+        preset::Shape{!easeIn && (end == key + 1 || only), easeIn && (end == key || only)}.Apply(track, end);
     }
-    StraightenSide(track, key, !curvedSide);
+}
+
+bool FitHandle(double span, double facing, double reach, double rise,
+               double& weight, double& slope) noexcept {
+    if (!(span > 0.0) || !std::isfinite(span) || !std::isfinite(facing) ||
+        !std::isfinite(reach) || !std::isfinite(rise)) return false;
+    const double limit = std::max(kMinimumWeight, std::min(kMaximumWeight, kMaximumWeightSum - facing));
+    double fitted = std::clamp(reach / span, kMinimumWeight, limit);
+    // Subtraction followed by addition can exceed the validation bound
+    // by one rounding step, even for a valid neighbour.
+    if (fitted + facing > kMaximumWeightSum) {
+        fitted = std::nextafter(fitted, 0.0);
+        if (fitted < kMinimumWeight || fitted + facing > kMaximumWeightSum) return false;
+    }
+    const double gradient = rise / (fitted * span);
+    if (!std::isfinite(gradient)) return false;
+    weight = fitted;
+    slope = gradient;
+    return true;
 }
 
 bool MoveHandle(Track &track, std::size_t key, bool outSide, double frame, double value) {
@@ -609,18 +620,15 @@ bool MoveHandle(Track &track, std::size_t key, bool outSide, double frame, doubl
     if (end == 0 || track.discrete) return false;
     if (track.keys[end].interpolation != Interpolation::Bezier) return false;
     const double span = FrameSpan(track.keys[end - 1], track.keys[end]);
-    if (!(span > 0.0) || !std::isfinite(frame) || !std::isfinite(value)) return false;
     Key &k = track.keys[key];
-    const bool aligned = k.tangent == Tangent::Aligned;
-    Decouple(track, key);
     // The facing handle of the neighbour limits how long this one may get.
     const double facing = outSide ? track.keys[key + 1].inWeight : track.keys[key - 1].outWeight;
-    const double maxWeight = std::max(kMinimumWeight, std::min(kMaximumWeight, kMaximumWeightSum - facing));
     const double reach = outSide ? frame - k.frame : k.frame - frame;
-    const double weight = std::clamp(reach / span, kMinimumWeight, maxWeight);
-    const double dt = weight * span;
-    const double slope = outSide ? (value - k.value) / dt : (k.value - value) / dt;
-    if (!std::isfinite(slope)) return false;
+    const double rise = outSide ? value - k.value : k.value - value;
+    double weight, slope;
+    if (!FitHandle(span, facing, reach, rise, weight, slope)) return false;
+    const bool aligned = k.tangent == Tangent::Aligned;
+    Decouple(track, key);
     if (outSide) { k.outWeight = weight; k.outSlope = slope; }
     else { k.inWeight = weight; k.inSlope = slope; }
     if (aligned) {
@@ -650,9 +658,10 @@ bool GetMmdControls(const Track &track, std::size_t endKey, std::array<double, 4
     const double x1 = start.outWeight;
     const double x2 = 1.0 - end.inWeight;
     if (!(x1 > 0.0) || !(x1 < x2) || !(x2 < 1.0)) return false;
+    const bool linear = end.interpolation == Interpolation::Linear;
     const double normalized[4] = {
-        x1, start.outWeight * start.outSlope * span / delta, x2,
-        1.0 - end.inWeight * end.inSlope * span / delta};
+        x1, linear ? x1 : start.outWeight * start.outSlope * span / delta, x2,
+        linear ? x2 : 1.0 - end.inWeight * end.inSlope * span / delta};
     std::array<double, 4> quantised{};
     for (std::size_t index = 0; index < quantised.size(); ++index) {
         const double value = normalized[index];

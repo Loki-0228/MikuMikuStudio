@@ -52,6 +52,7 @@
 #include "mikumikustudio/globals.hpp"
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
+#include "mikumikustudio/ui_translation.hpp"
 #include "mikumikustudio/window_dpi_scope.hpp"
 #include "mikumikustudio/model.hpp"
 #include "mikumikustudio/panel_controls.hpp"
@@ -553,9 +554,11 @@ void StartAviRecordWindow(MMDApp* app, const recording_output_path::Selection* a
     const std::int32_t outW = s.AviOutputWidth() > 0 ? s.AviOutputWidth() : s.RenderWidth();
     const std::int32_t outH = s.AviOutputHeight() > 0 ? s.AviOutputHeight() : s.RenderHeight();
     if (!GrowRenderTarget(app, outW, outH)) {
-        MessageBoxW(s.MainWindow(), L"无法重置渲染设备，视频导出未开始。\n"
+        MessageBoxW(s.MainWindow(), UiText3(app,
+            L"描画デバイスをリセットできないため、動画出力を開始できませんでした。",
             L"Could not reset the render device; video export was not started.",
-            L"AVI export", MB_OK | MB_ICONERROR);
+            L"无法重置渲染设备，视频导出未开始。"),
+            UiText3(app, L"AVI 出力", L"AVI export", L"视频导出"), MB_OK | MB_ICONERROR);
         abortStartAttempt();
         return;
     }
@@ -590,7 +593,7 @@ void StartAviRecordWindow(MMDApp* app, const recording_output_path::Selection* a
             renderer->screenHeight = s.state.recRTH;
             PostDeviceReset(app);
         }
-        MessageBoxA(main, "CreateWindow failed",
+        LegacyUiMessageBoxA(main, "CreateWindow failed",
                     s.EnglishUI() != 0 ? "create main window"
                                        : kCaptionRecWndJp,
                     0);                                         // 0x45EA14
@@ -736,17 +739,17 @@ void StartAviRecordFullscreen(MMDApp* app, const recording_output_path::Selectio
     const HWND main = static_cast<HWND>(s.state.hwnd);
     RecordingDisplay display;
     if (!ReadRecordingDisplay(s, display)) {
-        MessageBoxW(main, image_sequence::Text(app,
-            L"无法读取当前显示模式，视频导出未开始。",
+        MessageBoxW(main, UiText3(app,
+            L"現在の画面モードを取得できないため、動画出力を開始できませんでした。",
             L"Could not read the current display mode; video export was not started.",
-            L"現在の画面モードを取得できないため、動画出力を開始できませんでした。"),
-            L"AVI export", MB_OK | MB_ICONERROR);
+            L"无法读取当前显示模式，视频导出未开始。"),
+            UiText3(app, L"AVI 出力", L"AVI export", L"视频导出"), MB_OK | MB_ICONERROR);
         abandon();
         return;
     }
     if (w <= 0 || h <= 0 || static_cast<UINT>(w) > display.mode.Width ||
         static_cast<UINT>(h) > display.mode.Height) {
-        MessageBoxA(main, s.EnglishUI() != 0
+        LegacyUiMessageBoxA(main, s.EnglishUI() != 0
                               ? "output size must less than screen "
                                 "resolution in 3D Vision."
                               : kMsg3dVisionJp,
@@ -773,9 +776,11 @@ void StartAviRecordFullscreen(MMDApp* app, const recording_output_path::Selectio
     ApplyFullscreenWindowStateForMode(app, &display);                                  // 0x4629D0
     if (!PostDeviceReset(app)) {
         recording_state::RestoreFullscreenEditor(app);
-        MessageBoxW(main, L"无法重置渲染设备，视频导出未开始。\n"
+        MessageBoxW(main, UiText3(app,
+            L"描画デバイスをリセットできないため、動画出力を開始できませんでした。",
             L"Could not reset the render device; video export was not started.",
-            L"AVI export", MB_OK | MB_ICONERROR);
+            L"无法重置渲染设备，视频导出未开始。"),
+            UiText3(app, L"AVI 出力", L"AVI export", L"视频导出"), MB_OK | MB_ICONERROR);
         abandon();
         return;
     }

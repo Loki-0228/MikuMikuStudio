@@ -14,6 +14,7 @@ bool StartPngMovRecording(DShowRecorder*, const wchar_t*, int, int, float, std::
                           bool* destinationChanged = nullptr);
 bool IsPngMovRecording(const DShowRecorder*);
 bool WritePngMovFrame(DShowRecorder*, const void*, std::size_t);
+bool WritePngMovFrameTopDown(DShowRecorder*, const void*, std::size_t pitch, std::size_t bytes);
 bool FinishPngMovRecording(DShowRecorder*, std::uint64_t, std::wstring&,
                            unsigned char uiLanguage = kUiEnglish);
 void AbortPngMovRecording(DShowRecorder*);

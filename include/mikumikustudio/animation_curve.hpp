@@ -53,6 +53,11 @@ void MakeKeyLinear(Track&, std::size_t key);  // straightens both sides
 void MakeKeyBezier(Track&, std::size_t key);
 // Ease: one side flat (curved), the other straight.  easeIn curves the in side.
 void ApplyEase(Track&, std::size_t key, bool easeIn);
+// Pure single-side constraint used by MoveHandle and detached previews.
+// Reach and rise are measured in increasing frame order, from the start
+// key to its outgoing handle or from the incoming handle to the end key.
+bool FitHandle(double span, double facingWeight, double reach, double rise,
+               double& weight, double& slope) noexcept;
 // Moves a handle of `key` to (frame, value).  The weight is clamped to the
 // valid range; an Aligned key keeps both slopes equal, any other mode becomes
 // Free.  Returns false when that side has no Bezier interval.

@@ -35,10 +35,12 @@ struct HostApi {
   MmsResult (__cdecl* object_source_path_at)(std::uint32_t, std::uint32_t, std::uint32_t,
                                           wchar_t*, std::uint32_t, std::uint32_t*) = nullptr;
   void (__cdecl* device_dispatch)(IDirect3DDevice9*, mikumikustudio::legacy_mmd_plugin::device_dispatch::Invocation*) noexcept = nullptr;
+  BOOL (__cdecl* device_callback_active)(IDirect3DDevice9*) noexcept = nullptr;
   MmsLegacyEditorViewportPresentFnV1 editor_viewport_present = nullptr;
   MmsLegacyViewportCompositionFnV1 viewport_composition = nullptr;
   MmsLegacySceneClearColorFnV1 scene_clear_color = nullptr;
   BOOL (__cdecl* report_initialization_failure)(BOOL missing_default_effect) = nullptr;
+  int (__cdecl* ui_language)() = nullptr;
   using ResetTrace = void (__cdecl*)(HRESULT device_result, HRESULT effect_result);
   ResetTrace trace_reset = nullptr;
   // Transactional: on an unresolved name no partially bound API is published.

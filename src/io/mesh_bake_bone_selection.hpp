@@ -1,6 +1,6 @@
 #pragma once
 
-#include "mikumikustudio/subrecord_layout.hpp"
+#include "mikumikustudio/model_vertex.hpp"
 
 namespace mikumikustudio::alembic_export {
 

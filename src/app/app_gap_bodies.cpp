@@ -1,4 +1,8 @@
 #include "mikumikustudio/display_capacity.hpp"
+#include "mikumikustudio/ui_translation.hpp"
+#include "mikumikustudio/ui_message.hpp"
+#include "mikumikustudio/ui_language.hpp"
+#include "mikumikustudio/text_encoding.hpp"
 // ===========================================================================
 // MikuMikuStudio - app/render gap-fill bodies (11 original functions, one file)
 // ===========================================================================
@@ -9,7 +13,7 @@
 //   0x0040A6D0  AngleCosF           float cos wrapper (__CIcos)
 //   0x0040AF40  MakeLineGeometry    axes/grid VB+IB + ground quad VB
 //   0x0040E3D0  UpdateKeyEdgeState  GetKeyState edge-detect state machine
-//   0x0040E440  ShowWin32ErrorMessage  FormatMessageA error box
+//   0x0040E440  ShowWin32ErrorMessage  localized Win32 error box
 //   0x0040E4E0  DrawGridLines       grid LINELIST draw (VB@768 / IB@772)
 //   0x0040E5A0  DrawGroundPolygon   ground quad draw (VB@651560)
 //   0x00441070  JumpNextKeyframe    timeline "next registration" jump
@@ -80,7 +84,7 @@ void MakeLineFailBox(MMDApp* app, const char* jpSuffix, const char* title) {
                   "The performance of the graphics card doesn't suffice.");
     else
         sprintf_s(text, 0x100, "%s%s", kJpMakeLine, jpSuffix);
-    MessageBoxA(static_cast<HWND>(app->Hwnd()), text, title, 0);
+    LegacyUiMessageBoxA(static_cast<HWND>(app->Hwnd()), text, title, 0);
 }
 
 }  // namespace
@@ -244,14 +248,27 @@ void UpdateKeyEdgeState(MMDApp* app, int nVirtKey,
 // ===========================================================================
 void ShowWin32ErrorMessage(MMDApp* app, const char* context,
                            DWORD messageId) {  // 0x40E440
-    char* message = nullptr;
-    char text[256];
-    FormatMessageA(0x1300, nullptr, messageId, 0x400,
-                   reinterpret_cast<LPSTR>(&message), 0, nullptr);  // 0x40e47d
-    sprintf_s(text, 0x100, "%s: %d:%s\n", context, messageId,
-              message);                                            // 0x40e49a
-    MessageBoxA(static_cast<HWND>(app->Hwnd()), text, "error", 0);  // 0x40e4b4
-    LocalFree(message);                                            // 0x40e4c5
+    const auto language = app ? app->EnglishUI() : kUiEnglish;
+    const LANGID languageId = language == kUiJapanese ? MAKELANGID(LANG_JAPANESE, SUBLANG_DEFAULT)
+        : language == kUiChinese ? MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_SIMPLIFIED)
+        : MAKELANGID(LANG_ENGLISH, SUBLANG_ENGLISH_US);
+    wchar_t* message = nullptr;
+    constexpr DWORD flags = FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS;
+    if (!FormatMessageW(flags, nullptr, messageId, languageId,
+            reinterpret_cast<LPWSTR>(&message), 0, nullptr))
+        FormatMessageW(flags, nullptr, messageId, MAKELANGID(LANG_ENGLISH, SUBLANG_ENGLISH_US),
+            reinterpret_cast<LPWSTR>(&message), 0, nullptr);
+    std::wstring text;
+    if (context) text_encoding::Decode(context, CP_UTF8, text);
+    if (!text.empty()) text += L": ";
+    text += UiText3(app, L"システムエラー ", L"System error ", L"系统错误 ");
+    text += std::to_wstring(messageId);
+    text += L"\n";
+    if (message) text += message;
+    else text += UiText3(app, L"エラーの詳細を取得できません。", L"Error details are unavailable.", L"无法获取错误详情。");
+    LocalFree(message);
+    ShowUiMessageBox(app, app ? app->MainWindow() : nullptr, text.c_str(),
+        UiText3(app, L"エラー", L"Error", L"错误"), MB_OK | MB_ICONERROR);
 }
 
 // ===========================================================================

@@ -1,7 +1,7 @@
 #include "mikumikustudio/negative_frames.hpp"
 #include "mikumikustudio/bone_curve.hpp"
 #include "mikumikustudio/frame_limits.hpp"
-#include "mikumikustudio/playback_timing.hpp"
+#include "model_playback_tracks.hpp"
 // ===========================================================================
 // VA 0x004A31D0 - per-model keyframe application  (5754 bytes, 187 blocks)
 // + helpers VA 0x004A05A0 (VMD interpolation easing) and 0x00499B50
@@ -393,11 +393,12 @@ void InitModelTrackCursors(unsigned char* model, double cursor, int physicsMode)
 }
 
 // ---- VA 0x004A31D0 --------------------------------------------------------
-static void AdvanceModelPlaybackTracks(unsigned char* model, double cursor, int physicsMode, bool visualOnly,
-                                      playback_timing::VisualBridgeWindow bridge) {
+bool AdvanceModelPlaybackTracks(unsigned char* model, double cursor, int physicsMode, bool visualOnly,
+                                playback_timing::VisualBridgeWindow bridge) {
     // Keep an explicitly sought negative pose. Never extrapolate the native
     // zero-frame self-link (which has a zero interpolation denominator).
-    if (!model || !std::isfinite(cursor) || cursor < 0.0) return;
+    if (!model || !std::isfinite(cursor) || cursor < 0.0) return false;
+    bool changed = false;
     unsigned char* const m = model;
     mdl::ModelRecord& state = *mdl::Mdl(m);
 
@@ -420,9 +421,11 @@ static void AdvanceModelPlaybackTracks(unsigned char* model, double cursor, int 
             const int next = static_cast<int>(rec.next);
             if (next != 0) {
                 state.displayKeyCursor = static_cast<std::uint32_t>(next);
+                changed = true;
                 continue;
             }
             // park: track exhausted (variant A, 0x4A328B)
+            changed |= !visualOnly || state.displayTrackActive != 1;
             state.displayTrackActive = 0;
             mikumikustudio::mdl::Mdl(m)->loadComplete = rec.visible;
             CopyIkDisplayFlags(m, rec);
@@ -463,9 +466,13 @@ static void AdvanceModelPlaybackTracks(unsigned char* model, double cursor, int 
                    active[k] != 0) {
                 const mdl::MorphKey& rec = keys[cursors[k]];
                 const int next = static_cast<int>(rec.next);
-                if (next != 0)
+                if (next != 0) {
                     cursors[k] = next;
-                else {
+                    changed = true;
+                } else {
+                    // Visual sampling restores the active bit after holding
+                    // the final key. Do not republish that same tail each tick.
+                    changed |= !visualOnly || active[k] != 1;
                     active[k] = 0;
                     vals[k].value = rec.value;
                 }
@@ -526,9 +533,11 @@ static void AdvanceModelPlaybackTracks(unsigned char* model, double cursor, int 
                 const int next = static_cast<int>(rec.next);
                 if (next != 0) {
                     cursors[b] = next;
+                    changed = true;
                     continue;
                 }
                 // terminal key (0x4A3B1C)
+                changed |= !visualOnly || active[b] != 1;
                 active[b] = 0;
                 for (int c = 0; c < 4; ++c)
                     bone->rotQuat[c] = rec.rotation[c];  // +0x14C
@@ -836,6 +845,7 @@ static void AdvanceModelPlaybackTracks(unsigned char* model, double cursor, int 
 #if !MMD_ORIGINAL_PROFILE
     bone_curve::EvaluatePlayback(model, frame);
 #endif
+    return changed;
 }
 
 void AdvanceModelKeyframes(unsigned char* model, double cursor, int physicsMode) {

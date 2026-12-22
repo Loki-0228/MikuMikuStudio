@@ -41,7 +41,7 @@ Settings LoadSettings(const std::filesystem::path&);
 // the live Settings directory remains absolute.
 std::wstring DisplayDirectory(const std::wstring&);
 bool SaveSettings(const std::filesystem::path&, const Settings&);
-bool Validate(const Settings&, std::wstring& error);
+bool Validate(const Settings&, std::wstring& error, unsigned char language = kUiEnglish);
 const Settings& Current();
 bool Configure(MMDApp*, const Settings&, std::wstring& error);
 void Initialize(MMDApp*);
@@ -53,6 +53,10 @@ void Tick(MMDApp*, ULONGLONG now) noexcept;
 Result BackupNow(MMDApp*, bool crash = false) noexcept;
 // Periodic UI path: captures now and writes through the shared save worker.
 bool QueueBackup(MMDApp*) noexcept;
+// A single in-memory recovery point for faults that cannot inspect the live
+// scene. Refresh on the UI thread, discard on project replacement.
+bool RefreshCrashBackup(MMDApp*, ULONGLONG now) noexcept;
+void DiscardCrashBackup(MMDApp*) noexcept;
 void TryCrashBackup(unsigned long exceptionCode) noexcept;
 // Owned backups, oldest known first, with unknown ages at the end.
 std::vector<std::filesystem::path> Backups(const std::filesystem::path&);

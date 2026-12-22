@@ -17,8 +17,6 @@ enum class Algorithm : unsigned {
     SmaaStandard, SmaaT2xStandard, SmaaT2xEnhanced, Count
 };
 enum class OutlineMode : unsigned { FxaaAdaptive, Multisample };
-enum class OutlineHull : unsigned { Classic, Silhouette };
-inline constexpr unsigned kDefaultOutlinePushBackPercent = 25;
 inline constexpr unsigned kFirstCommand = 34900;
 inline constexpr unsigned kSmaaCommand = 34932;
 inline constexpr unsigned kOffCommand = 34933;
@@ -29,8 +27,7 @@ struct Settings {
     Algorithm algorithm = Algorithm::MmdOriginal;
     Algorithm lastSmaaAlgorithm = Algorithm::Smaa;
     OutlineMode outlineMode = OutlineMode::FxaaAdaptive;
-    OutlineHull outlineHull = OutlineHull::Classic;
-    float outlinePushBack = kDefaultOutlinePushBackPercent / 100.f;
+    bool silhouetteHullEnabled = false;
     bool enabled = true;
     bool initialized = false;
     bool projectOverride = false; // Retain loaded preferences until device creation.
@@ -50,8 +47,7 @@ bool Supported(MMDApp* app, Algorithm algorithm);
 unsigned MsaaSamples(MMDApp* app, Algorithm algorithm) noexcept;
 bool Select(MMDApp* app, Algorithm algorithm, std::wstring& error);
 bool SelectOutlineMode(MMDApp* app, OutlineMode mode, std::wstring& error);
-void PreviewOutlineHull(MMDApp* app, OutlineHull hull, unsigned pushBackPercent);
-bool SetOutlineHull(MMDApp* app, OutlineHull hull, unsigned pushBackPercent);
+bool SetSilhouetteHull(MMDApp* app, bool enabled);
 bool Toggle(MMDApp* app, std::wstring& error);
 void ApplyRenderState(MMDApp* app);
 void PrepareFrame(MMDApp* app);

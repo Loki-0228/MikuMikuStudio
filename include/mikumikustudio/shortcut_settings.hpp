@@ -13,10 +13,8 @@ namespace shortcut_settings {
 // 2 Chinese. The settings page and the editor use the same order so a row
 // never needs a separate translation table.
 //
-// An action that can be rebound to a function key. `command` is the id of
-// the main-window control that is clicked when its chord fires. A zero
-// command would make the action inert, so every catalog entry names a real
-// control.
+// A nonzero command clicks a main-window control. Surface pick uses the
+// viewport under the pointer and has no corresponding button.
 struct EditableAction {
     const char *id;
     int command;
@@ -36,6 +34,10 @@ const std::vector<EditableAction> &EditableActions();
 const std::vector<FixedShortcut> &FixedShortcuts();
 // "F5", "Ctrl+F9"; empty for an unbound chord.
 std::wstring ChordText(unsigned chord);
+// Same VK / HOTKEYF encoding as the editor. Zero disables surface picking.
+WORD SurfacePickChord();
+bool MatchesSurfacePick(unsigned button, WPARAM mouseFlags);
+void ObserveFunctionKey(const MSG &message, bool consumed);
 // Localized row used by the shortcut editor and the settings page.
 std::wstring EditableText(std::size_t index, int language);
 std::wstring FixedText(std::size_t index, int language);

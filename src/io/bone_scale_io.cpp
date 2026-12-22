@@ -167,18 +167,11 @@ bool IdentityMatrix(const bone_scale::Matrix& a) {
     return a.v == bone_scale::Matrix{}.v;
 }
 
-// The matrix and the curve are two independent halves of one key slot: the
-// curve of a key still shapes the interval that ends at it when the scale has
-// gone back to 1, and the model stores both halves separately
-// (bone_scale::SetKey drops only the matrix of an identity value, and
-// bone_scale::SetKeyCurve stores a linear curve as "no entry").  A key is
-// therefore worth a wire record when it holds either a real matrix or a
-// non-linear curve; a key that holds neither is the default state and stays out
-// of the payload, which is what keeps an untimed capture byte-for-byte the
-// version 1 payload.
+// A key can return to identity while retaining edited timing handles.
+// Preserve their exact bytes even when both handles lie on the diagonal.
 bool WritesKey(const bone_scale::Matrix& scale, const bone_scale::Curve& curve) {
     if (!ValidMatrix(scale)) return false;
-    return !IdentityMatrix(scale) || !bone_scale::Linear(curve);
+    return !IdentityMatrix(scale) || curve != bone_scale::LinearCurve();
 }
 
 // ---- SJIS name comparison ------------------------------------------------
@@ -434,10 +427,9 @@ bool BuildSnapshot(const unsigned char* model, const Samples& samples,
         // Both halves land on the key slot the bone identity resolved to.  A
         // key whose scale returned to 1 carries no matrix but still carries the
         // curve of the interval that ends at that key, so the two are stored
-        // independently; a linear curve has no entry in the model, and the
-        // missing entry is exactly the linear default.
+        // independently. A missing entry implies the exact default controls.
         if (!IdentityMatrix(sample.scale)) out.keys[slot] = sample.scale;
-        if (!bone_scale::Linear(sample.curve)) out.curves[slot] = sample.curve;
+        if (sample.curve != bone_scale::LinearCurve()) out.curves[slot] = sample.curve;
     }
     return true;
 }
@@ -494,7 +486,7 @@ std::vector<std::pair<int, std::uint32_t>> KeyFrames(const Samples& samples) {
 }
 
 // The samples both encoders actually write, in the same order and under the
-// same rules (a non-negative bone, a valid matrix or a non-linear curve, the
+// same rules (a non-negative bone, a valid matrix or custom controls, the
 // first record of a duplicate).  Keeping one collection for the payload writer
 // and for the version query is what makes the "any curve" answer agree with the
 // bytes the writer produces.
@@ -584,7 +576,7 @@ std::vector<std::uint8_t> EncodePmm(const Samples& samples) {
     const std::vector<const KeySample*> keys = CollectKeys(samples);
     bool withCurves = false;
     for (const KeySample* sample : keys)
-        if (!bone_scale::Linear(sample->curve)) withCurves = true;
+        if (sample->curve != bone_scale::LinearCurve()) withCurves = true;
     PutU32(out, static_cast<std::uint32_t>(pose.size()));
     PutU32(out, static_cast<std::uint32_t>(keys.size()));
     for (const PoseSample* sample : pose) {
@@ -609,7 +601,7 @@ std::vector<std::uint8_t> EncodePmm(const Samples& samples) {
 
 bool PmmHasCurves(const Samples& samples) {
     for (const KeySample* sample : CollectKeys(samples))
-        if (!bone_scale::Linear(sample->curve)) return true;
+        if (sample->curve != bone_scale::LinearCurve()) return true;
     return false;
 }
 
@@ -726,7 +718,7 @@ std::vector<std::uint8_t> EncodeExtension(const VmdExtension& extension) {
         // that ends at it, so the curve alone is enough to keep the entry.
         if (!WritesKey(entry.scale, entry.curve)) continue;
         if (!seen.insert({entry.name, entry.frame}).second) continue;
-        if (!bone_scale::Linear(entry.curve)) withCurves = true;
+        if (entry.curve != bone_scale::LinearCurve()) withCurves = true;
         entries.push_back(&entry);
     }
     // The version is the entry stride: version 1 entries are 55 bytes, version
@@ -1266,7 +1258,7 @@ int ApplyImportedExtension(unsigned char* model, const VmdExtension& extension,
         // version 1 entry) puts the slot back on the linear default, and an
         // entry whose scale returned to 1 still installs the curve of the
         // interval that ends at that key.  SetKey leaves the curve alone, so
-        // the curve is written on its own and a linear one clears the slot.
+        // the curve is written on its own and the default clears the slot.
         bone_scale::SetKeyCurve(model, assignment.slot, assignment.curve);
     }
     const int skipped =

@@ -11,6 +11,10 @@ class MMDApp;
 void EnableD3D12Native(bool enabled, bool validation = false);
 bool RenderD3D12Native(MMDApp*,const float world[16]);
 enum class D3D12ViewportResult { Unavailable, Deferred, Presented };
+struct FrameCameraMatrices {
+    float world[16], view[16], projection[16];
+};
+D3D12ViewportResult RenderD3D12Viewport(MMDApp*, const FrameCameraMatrices&, bool interactive);
 D3D12ViewportResult RenderD3D12Viewport(MMDApp*, const float world[16], bool interactive);
 bool DeferBusyD3D12Viewport();
 bool D3D12ViewportNeedsRetry();
@@ -26,6 +30,15 @@ bool D3D12StillExportRequested(MMDApp*) noexcept;
 // A zero pitch requests tightly packed bottom-up video. A nonzero pitch
 // requests top-down BGRA for the image encoder's system-memory surface.
 bool ReadD3D12VideoFrame(MMDApp*, void* bgra, std::size_t bytes, std::size_t topDownPitch = 0) noexcept;
+// The mapped top-down BGRA pixels are valid only during the callback.
+struct D3D12VideoFrame {
+    const void* pixels;
+    std::size_t pitch, bytes;
+    unsigned width, height, output;
+};
+using D3D12VideoConsumer = bool (*)(void*, const D3D12VideoFrame&);
+bool ConsumeD3D12VideoFrames(MMDApp*, bool drain, D3D12VideoConsumer, void*) noexcept;
+bool D3D12VideoPreviewFallbackDue(MMDApp*) noexcept;
 bool ReadD3D12CaptureSurface(MMDApp*, IDirect3DSurface9*, int width, int height, bool showPreview);
 void FinishD3D12VideoExport(MMDApp*) noexcept;
 void InvalidateD3D12MaterialPreview() noexcept;

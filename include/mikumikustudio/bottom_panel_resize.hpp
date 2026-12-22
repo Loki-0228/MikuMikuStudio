@@ -162,6 +162,10 @@ inline void ResizeBottomPanelControls(MMDApp* app) {
             if (id == 475 || (id >= 478 && id <= 485) || id == 487) top += ui_scale::Pixels(26);
         }
         ApplyTemplateUiFont(app, child, percent, right - left);
+        if (id == panel::kMorphCombo0 || id == panel::kMorphCombo1 ||
+            id == panel::kMorphCombo2 || id == panel::kMorphCombo3) {
+            ui::SetComboCollapsedHeight(child, ui_scale::Pixels(22));
+        }
         if(left==r.left && right==r.right && top==r.top && height==r.bottom-r.top && !volume && ui_scale::Percent() == 100) continue;
         if (volume) height = layout.Y(r.bottom) - top;
         wchar_t cls[32]{};GetClassNameW(child,cls,32);

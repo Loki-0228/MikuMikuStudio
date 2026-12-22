@@ -87,7 +87,7 @@ void References(const MMDApp& app,CopySource& source,CopySourceKey& key) noexcep
         key.trackAvailable=!key.morph && key.identity==&app && key.target>=2 && key.target<=5;
         if(key.target==2) {
             Parent(app,source,key.values[9]);
-            if (key.author && key.author->Author()) {
+            if (key.author && key.author->Author() && !key.author->Author()->Data().valueOverrides) {
                 // Hidden parent points can refer to a different model than
                 // the registered endpoint. Guard those owners on paste too.
                 const auto& modelLane = key.author->Author()->Data().lanes[9].track;

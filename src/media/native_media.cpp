@@ -77,7 +77,8 @@ const wchar_t* AudioSource(WaveAudioContext* audio) {
     const auto it = audioFiles.find(audio);
     return it == audioFiles.end() ? audio->path : it->second->source.c_str();
 }
-bool PrepareAudio(WaveAudioContext* audio, const wchar_t* source, std::wstring& playable, std::wstring& error, std::uint64_t maximumBytes, bool* byteLimitExceeded) {
+static bool PrepareAudioImpl(WaveAudioContext* audio, const wchar_t* source, std::wstring& playable, std::wstring& error,
+                             std::uint64_t maximumBytes, bool* byteLimitExceeded, bool forHistory) {
     playable = source; error.clear();
     if(byteLimitExceeded)*byteLimitExceeded=false;
     try {
@@ -143,6 +144,8 @@ bool PrepareAudio(WaveAudioContext* audio, const wchar_t* source, std::wstring& 
                 if(!fits&&byteLimitExceeded)*byteLimitExceeded=true;
                 const bool written = fits && std::fwrite(data, 1, count, raw) == count;
                 buffer->Unlock();
+                if (forHistory && !fits && maximumBytes < std::uint64_t(INT32_MAX - 44))
+                    throw wave_audio::BudgetExceeded{};
                 if (!written) throw Failure{E_FAIL, fits ? L"Write audio cache" : L"Decoded audio exceeds the configured byte limit"};
                 total += count;
             }
@@ -157,10 +160,25 @@ bool PrepareAudio(WaveAudioContext* audio, const wchar_t* source, std::wstring& 
         audioFiles[audio] = std::move(decoded);
         return true;
     } catch (const Failure& failure) { error = Describe(failure); }
-      catch (const std::bad_alloc&) { if(byteLimitExceeded)*byteLimitExceeded=true;error=L"音频解码内存不足或超过字节上限。"; }
+      catch (const std::bad_alloc&) { if(forHistory)throw; if(byteLimitExceeded)*byteLimitExceeded=true;error=L"音频解码内存不足或超过字节上限。"; }
       catch (const std::invalid_argument&) { error=L"无效或不支持的 WAVE 音频格式。"; }
       catch (const std::exception&) { error = L"音频解码内存不足。"; }
     return false;
+}
+
+bool PrepareAudio(WaveAudioContext* audio, const wchar_t* source, std::wstring& playable, std::wstring& error,
+                  std::uint64_t maximumBytes, bool* byteLimitExceeded) {
+    return PrepareAudioImpl(audio, source, playable, error, maximumBytes, byteLimitExceeded, false);
+}
+
+std::wstring PrepareAudioForHistory(WaveAudioContext& audio, const wchar_t* source, std::uint64_t maximumBytes) {
+    std::wstring playable, error;
+    bool exceeded = false;
+    if (!PrepareAudioImpl(&audio, source, playable, error, maximumBytes, &exceeded, true)) {
+        if (exceeded) throw std::bad_alloc();
+        throw std::invalid_argument("audio decode failed");
+    }
+    return playable;
 }
 
 }

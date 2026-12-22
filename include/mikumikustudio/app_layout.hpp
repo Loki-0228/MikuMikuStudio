@@ -220,98 +220,11 @@ struct MMDAppState {
     RawPad<4> pad67b;
     std::int32_t timelineStartFrame;
     std::int32_t currentFrame;
-    std::int32_t rowHitBone[200];  // x64 pin 5204
-#if defined(_M_X64)
-    RawPad<2823> pad70;
-#else
-    RawPad<5388> pad70;
-#endif
-    unsigned char pmxEncoding;
-#if !defined(_M_X64)
-    RawPad<1> pad71;
-#endif
-    unsigned char pmxIdxVert;
-    RawPad<1> pad72;
-    unsigned char pmxIdxBone;
-#if !defined(_M_X64)
-    RawPad<2> pad73;
-#endif
-    unsigned char pmxIdxRigid;
-#if defined(_M_X64)
-    RawPad<32> pad74;
-#else
-    RawPad<52> pad74;
-#endif
-    std::uint32_t morph0Count;
-#if defined(_M_X64)
-    RawPad<8> pad75;
-#else
-    RawPad<20> pad75;
-#endif
-    std::uint32_t physOffsetCount;
-#if defined(_M_X64)
-    RawPad<8> pad76;
-#else
-    RawPad<12> pad76;
-#endif
-    void* morph0Table;
-    void* physOffsetRecords;
-#if defined(_M_X64)
-    RawPad<12> pad78;
-#else
-    RawPad<40> pad78;
-#endif
-    std::uint32_t physLastFrame;
-#if defined(_M_X64)
-    RawPad<3628> pad79;
-#else
-    RawPad<2872> pad79;
-#endif
-    short morphCount;
-#if defined(_M_X64)
-    RawPad<4> pad80;
-#else
-    RawPad<2> pad80;
-#endif
-    short boneCount;
-#if defined(_M_X64)
-    RawPad<4> pad81;
-#else
-    RawPad<2> pad81;
-#endif
-    short ikCount;
-#if defined(_M_X64)
-    RawPad<38> pad82;
-#else
-    RawPad<34> pad82;
-#endif
-    unsigned char facialFrameCount;
-    RawPad<3> pad83;
-    std::uint32_t rbGroupCount;
-#if defined(_M_X64)
-    RawPad<1068> pad84;
-#else
-    RawPad<1052> pad84;
-#endif
-    std::uint32_t rigidCount;
-    std::uint32_t jointCount;
-#if defined(_M_X64)
-    RawPad<1850> pad86;
-#else
-    RawPad<1830> pad86;
-#endif
-    unsigned char physicsMode;
-#if defined(_M_X64)
-    RawPad<149669> pad87;
-#else
-    RawPad<147845> pad87;
-#endif
-    std::int32_t rowHitMorph[200];  // x64 pin 165204
-    RawPad<151368> pad88;
-    float centerBoneIndex;
-    RawPad<7828> pad89;
-    std::int32_t rowHitIk[200];  // x64 pin 325204
-    RawPad<159200> pad90;
+    // Three column-major hit grids. PMX metadata belongs to ModelRecord.
+    // Every frame column owns 200 cells, including columns after the first.
+    std::int32_t rowHitBone[40000];
+    std::int32_t rowHitMorph[40000];
+    std::int32_t rowHitIk[40000];
     std::int32_t rowHitBand0[200];  // x64 pin 485204
     std::int32_t rowHitBand1[200];  // x64 pin 486004
     std::int32_t rowHitBand2[200];  // x64 pin 486804
@@ -418,8 +331,8 @@ struct MMDAppState {
     float playbackStartSeconds;
     float playbackEndSeconds;
     // Track-key cursors (0x9E65C..): the camera/light/self-shadow/gravity
-    // play-cursor dwords with their active bytes, then the 55 accessory
-    // track cursors, then the 55 accessory active bytes.  In-blob on both
+    // play-cursor dwords with their active bytes, then the 255 accessory
+    // track cursors and one active byte per slot. In-blob on both
     // arches (x64 pins: camera cursor 0x9F550, accessory cursors 0x9F570,
     // accessory active bytes 0x9F96C).
     std::uint32_t cameraTrackCursor;      // +0x9E65C / x64 pin 652624
@@ -434,21 +347,15 @@ struct MMDAppState {
     std::uint32_t gravityTrackCursor;     // +0x9E674
     std::uint8_t gravityTrackActive;      // +0x9E678
     RawPad<3> pad153d;
-    std::uint32_t accessoryTrackCursor[55];  // +0x9E67C..0x9E938 / x64 652656
-    RawPad<800> pad153e;                     // 0x9E938..0x9EA78 / x64 ..0x9F96C
-    std::uint8_t accessoryTrackActive[55];   // +0x9EA78 / x64 pin 653676
-#if defined(_M_X64)
-    RawPad<199> pad153;                      // ..up to the 0x9FA6A snapshot
-#else
-    RawPad<200> pad153;                      // ..0x9ED97
-#endif
+    std::uint32_t accessoryTrackCursor[255];
+    std::uint8_t accessoryTrackActive[255];
     // IsWindowEnabled snapshots of the 7 main-window playback controls
     // (0x1F1/0x1F2/0x1AF/0x1A5/0x1A6/0x190/0x191), restored after playback
-    unsigned char playbackEnabledSnapshot[7];  // x64 pin 653930 (0x9FA6A)
-    unsigned char characterTransparentMode;    // x64 653937
-    unsigned char blinkPhase;                  // x64 pin 653938 (0x9FA72)
+    unsigned char playbackEnabledSnapshot[7];
+    unsigned char characterTransparentMode;
+    unsigned char blinkPhase;
 #if defined(_M_X64)
-    RawPad<5> pad155;  // captureTexture is the next 8-aligned slot
+    RawPad<4> pad155;  // captureTexture is the next 8-aligned slot
 #endif
     void* captureTexture;  // x64 pin 653944 (0x9FA78)
     std::uint32_t captureMode;

@@ -4,6 +4,8 @@
 #include "mikumikustudio/bone_euler_order.hpp"
 #include "mikumikustudio/bone_curve.hpp"
 #include "mikumikustudio/ui_translation.hpp"
+#include "mikumikustudio/ui_message.hpp"
+#include "mesh_diagnostic_text.hpp"
 #include "mikumikustudio/build_profile.hpp"
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -213,7 +215,9 @@ void Load(MMDApp& app, int fd, const std::vector<PmmModelAdaptation>& adaptedMod
     std::string meshError;
     if(!mesh_bake_cache::Load(app,app.EnvFileName(),loaded,meshError,adaptedModelSlots)){
         runtime_log::Write("Mesh cache load failed: %s",meshError.c_str());
-        LegacyUiMessageBoxA(app.MainWindow(),meshError.c_str(),"Mesh cache / PMM",MB_OK|MB_ICONWARNING);
+        const auto message = mesh_diagnostic::Text(app.EnglishUI(), meshError);
+        ShowUiMessageBox(&app, app.MainWindow(), message.c_str(),
+            UiText3(&app, L"メッシュキャッシュ / PMM", L"Mesh cache / PMM", L"网格缓存 / PMM"), MB_OK | MB_ICONWARNING);
     }
     for (int slot = 0; slot < 255; ++slot) {
         auto* accessory = app.AccessorySlot(slot);
@@ -221,8 +225,11 @@ void Load(MMDApp& app, int fd, const std::vector<PmmModelAdaptation>& adaptedMod
         if (!mesh_import::IsFbx(accessory->sourcePath)) {
             const auto names = mesh_bake_cache::ImportedMaterialNames(accessory);
             if (names && !accessory_import::RestoreAnimatedMaterials(app, *accessory, static_cast<std::uint32_t>(names->size()))) {
-                const auto message = std::wstring(accessory->sourcePath) + L"\nCould not restore Alembic material subsets.";
-                MessageBoxW(app.MainWindow(), message.c_str(), L"Alembic / PMM", MB_OK | MB_ICONWARNING);
+                const auto message = std::wstring(accessory->sourcePath) + L"\n" + UiText3(&app,
+                    L"Alembic の材質サブセットを復元できませんでした。",
+                    L"Could not restore Alembic material subsets.",
+                    L"无法恢复 Alembic 材质子集。");
+                ShowUiMessageBox(&app, app.MainWindow(), message.c_str(), L"Alembic / PMM", MB_OK | MB_ICONWARNING);
             }
             continue;
         }
@@ -232,11 +239,13 @@ void Load(MMDApp& app, int fd, const std::vector<PmmModelAdaptation>& adaptedMod
         int lastFrame = 0;
         if (mesh_import::OpenFbx(accessory->sourcePath, slot, lastFrame, sampler, meshError) &&
             mesh_bake_cache::InstallLive(app, slot, lastFrame, std::move(sampler), meshError)) continue;
-        const auto message = std::wstring(accessory->sourcePath) + L"\n" + text_encoding::Display(meshError.c_str());
-        MessageBoxW(app.MainWindow(), message.c_str(), L"FBX / PMM", MB_OK | MB_ICONWARNING);
+        const auto message = std::wstring(accessory->sourcePath) + L"\n" + mesh_diagnostic::Text(app.EnglishUI(), meshError);
+        ShowUiMessageBox(&app, app.MainWindow(), message.c_str(), L"FBX / PMM", MB_OK | MB_ICONWARNING);
     }
-    if (!mesh_bake_cache::RestoreLiveTiming(app, loaded, meshError))
-        LegacyUiMessageBoxA(app.MainWindow(), meshError.c_str(), "FBX / PMM", MB_OK | MB_ICONWARNING);
+    if (!mesh_bake_cache::RestoreLiveTiming(app, loaded, meshError)) {
+        const auto message = mesh_diagnostic::Text(app.EnglishUI(), meshError);
+        ShowUiMessageBox(&app, app.MainWindow(), message.c_str(), L"FBX / PMM", MB_OK | MB_ICONWARNING);
+    }
     Refresh(app);
 #endif
 }

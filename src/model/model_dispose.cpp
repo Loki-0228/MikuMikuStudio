@@ -1,4 +1,5 @@
 #include "mikumikustudio/model_import.hpp"
+#include "model_index_storage.hpp"
 #include "mikumikustudio/pmx21.hpp"
 #include "mikumikustudio/display_capacity.hpp"
 #include "mikumikustudio/frame_clipboard.hpp"
@@ -14,6 +15,7 @@
 #include "mikumikustudio/physics_scale.hpp"
 #include "mikumikustudio/model_physics_resource_owner.hpp"
 #if !MMD_ORIGINAL_PROFILE
+#include "mikumikustudio/physics_backend.hpp"
 #include "../physics/mesh_hull_source.hpp"
 #endif
 // ===========================================================================
@@ -143,6 +145,11 @@ void ReleasePhysRigid(void* scene, void* bodyPointer) {
 
 // VA 0x0048F830
 static void DisposeModelResources(unsigned char* m, bool published) {
+#if !MMD_ORIGINAL_PROFILE
+    // Undoable removals retain the model until its last history reference is gone.
+    physics_backend::SetModelSolver(mdl::KeyPoolIdentity(mdl::DisplayKeys(m)),
+                                    physics_backend::kModelSolverFollowGlobal);
+#endif
     legacy_undo::Forget(*mdl::Mdl(m));
     pmx21::Forget(m);
     ForgetBoneHudPreview(m);
@@ -289,7 +296,8 @@ static void DisposeModelResources(unsigned char* m, bool published) {
     FreeOwned(mdl::Mdl(m)->boneTable);
 
     FreeOwned(mdl::Mdl(m)->materials);
-    FreeOwned(mdl::Mdl(m)->indices);
+    if (model_indices::ReleaseWatched(model.indices)) model.indices = nullptr;
+    else FreeOwned(model.indices);
     FreeOwned(mdl::Mdl(m)->rawVertices);
     FreeOwned(mdl::Mdl(m)->pmxVertices);
     FreeOwned(mdl::Mdl(m)->boneOrderTable);

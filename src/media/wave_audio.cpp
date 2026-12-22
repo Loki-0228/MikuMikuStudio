@@ -1,4 +1,6 @@
 #include "mikumikustudio/original_import.hpp"
+#include "mikumikustudio/ui_translation.hpp"
+#include "media_diagnostic_text.hpp"
 // ===========================================================================
 // VA 0x00418500 - LoadWaveFile       (original: sub_418500, 0x241 bytes)
 // VA 0x004C2660 - WaveCtxReset       (original: sub_4C2660)
@@ -80,6 +82,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cwchar>
+#include <filesystem>
 
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/main_panel_layout.hpp"
@@ -134,16 +137,6 @@ bool EnsureAudioDevice(WaveAudioContext* audio) {
     audio->directSound = device;
     return true;
 }
-// 0x531728: "WAVEファイルが見つかりません"
-static const char kMsgWaveNotFoundJp[] =
-    "WAVE\x83\x74\x83\x40\x83\x43\x83\x8B\x82\xAA\x8C\xA9\x82\xC2\x82\xA9"
-    "\x82\xE8\x82\xDC\x82\xB9\x82\xF1";
-// 0x531748: "WAVE読込"
-static const char kMsgWaveCaptionJp[] = "WAVE\x93\xC7\x8D\x9E";
-// 0x5316D0: "WAVE(PCM)ファイルではありません"
-static const char kMsgWaveNotPcmJp[] =
-    "WAVE(PCM)\x83\x74\x83\x40\x83\x43\x83\x8B\x82\xC5\x82\xCD\x82\xA0"
-    "\x82\xE8\x82\xDC\x82\xB9\x82\xF1";
 
 }  // namespace
 
@@ -293,12 +286,12 @@ bool WaveLoadFile(void* obj, const wchar_t* path,
                   PathResolutionWorkspace& paths) {
     auto* audio = static_cast<WaveAudioContext*>(obj);
     HWND hwnd = audio->mainWindow;
-    const unsigned char english = audio->englishUI;
+    const unsigned char language = audio->englishUI;
 
 #if MMD_ORIGINAL_PROFILE
-    if (!original_import::Reference(path, hwnd, english)) return false;
+    if (!original_import::Reference(path, hwnd, language)) return false;
     ResolveUserFilePath(paths, path);
-    if (!original_import::Reference(paths.resolvedPath, hwnd, english)) return false;
+    if (!original_import::Reference(paths.resolvedPath, hwnd, language)) return false;
 #endif
 
     if (audio->parseStream != nullptr || audio->fileHandle != nullptr ||
@@ -307,16 +300,32 @@ bool WaveLoadFile(void* obj, const wchar_t* path,
     std::memset(&audio->format, 0, sizeof audio->format);           // 0x4C2FA0
 
 #if !MMD_ORIGINAL_PROFILE
-    ResolveUserFilePath(paths, path);                                  // 0x4089F0
+    // A PMM may already have resolved this file through its own directory
+    // or a confirmed relocation. Do not substitute an installation copy
+    // merely because the absolute name contains "UserFile".
+    if (std::filesystem::path(path).is_absolute() &&
+        GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES) {
+        if (wcslen(path) >= kPathFieldCapacity) return false;
+        if (path != paths.resolvedPath)
+            wcscpy_s(paths.resolvedPath, kPathFieldCapacity, path);
+    } else {
+        ResolveUserFilePath(paths, path);
+    }
 #endif
     std::wstring playable, error;
     if (!media::PrepareAudio(audio, paths.resolvedPath, playable, error)) {
-        MessageBoxW(hwnd, error.c_str(), L"Audio import", MB_OK | MB_ICONERROR);
+        const auto message = media_diagnostic::Text(language, error);
+        ShowUiMessageBox(g_Block, hwnd, message.c_str(),
+            UiText3(language, L"音声読込", L"Audio import", L"音频导入"), MB_OK | MB_ICONERROR);
         return false;
     }
     if (playable.size() >= 0x100) {
         media::ReleaseAudio(audio);
-        MessageBoxW(hwnd, L"Audio cache path is too long.", L"Audio import", MB_OK | MB_ICONERROR);
+        ShowUiMessageBox(g_Block, hwnd, UiText3(language,
+            L"音声キャッシュのパスが長すぎます。",
+            L"Audio cache path is too long.",
+            L"音频缓存路径过长。"),
+            UiText3(language, L"音声読込", L"Audio import", L"音频导入"), MB_OK | MB_ICONERROR);
         return false;
     }
     wcscpy_s(audio->path, 0x100, playable.c_str());
@@ -324,11 +333,9 @@ bool WaveLoadFile(void* obj, const wchar_t* path,
     FILE*& stream = audio->parseStream;
     _wfopen_s(&stream, audio->path, L"rb");                         // 0x50801A
     if (stream == nullptr) {                                       // 0x4C2FDE
-        MessageBoxA(hwnd,
-                    english ? "Cannot find Wave file!!"
-                            : kMsgWaveNotFoundJp,                  // 0x531728
-                    english ? "open wave" : kMsgWaveCaptionJp,     // 0x531748
-                    0);
+        ShowUiMessageBox(g_Block, hwnd,
+            UiText3(language, L"WAVEファイルが見つかりません", L"Cannot find Wave file!!", L"找不到 WAVE 音频文件。"),
+            UiText3(language, L"WAVE読込", L"open wave", L"打开音频文件"), MB_OK);
         return false;                                              // 0x4C3489
     }
 
@@ -345,10 +352,9 @@ bool WaveLoadFile(void* obj, const wchar_t* path,
     if (!pcm) {
         // 0x4C3455: "This is not WAVE(PCM) file" (0x5316F0/0x5316D0),
         // caption "WAVE" (0x53170C)
-        MessageBoxA(hwnd,
-                    english ? "This is not WAVE(PCM) file"
-                            : kMsgWaveNotPcmJp,
-                    "WAVE", 0);
+        ShowUiMessageBox(g_Block, hwnd,
+            UiText3(language, L"WAVE(PCM)ファイルではありません", L"This is not WAVE(PCM) file",
+                L"此文件不是有效的 WAVE (PCM) 音频文件。"), L"WAVE", MB_OK);
         return false;                                              // 0x4C3489
     }
 
@@ -655,7 +661,9 @@ void LoadWaveFile(MMDApp* app) {
         WaveCtxReset(audio);
         audio->path[0] = L'\0';
         s.WaveEnabled() = 0;                                        // 0x41858C
+#if !MMD_ORIGINAL_PROFILE
         s.AudioStartFrame() = 0;
+#endif
         swprintf_s(s.WavePath(), 0x100, L"");                       // 0x507499
         // blank the timeline strip (hdc = app+0x2E0) 0x41859A..0x418667
         HDC hdc = s.TimelineDC();

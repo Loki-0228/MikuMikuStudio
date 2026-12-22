@@ -56,7 +56,7 @@ inline HMODULE Find(const wchar_t* prefix, HMODULE& cache, ULONGLONG& nextScan) 
             return reinterpret_cast<GetModuleBaseNameFn>(GetProcAddress(psapi, "GetModuleBaseNameW"));
         return nullptr;
     }();
-    if (!enumModules || !moduleBaseName) return nullptr;
+    if (!enumModules) return nullptr;
     HMODULE modules[2048]{};
     DWORD needed = 0;
     const HANDLE process = GetCurrentProcess();
@@ -64,8 +64,20 @@ inline HMODULE Find(const wchar_t* prefix, HMODULE& cache, ULONGLONG& nextScan) 
     const DWORD count = needed / sizeof(HMODULE);
     HMODULE found = nullptr;
     for (DWORD i = 0; i < count && i < 2048; ++i) {
-        wchar_t name[MAX_PATH]{};
-        if (moduleBaseName(process, modules[i], name, MAX_PATH) && Prefix(name, prefix)) {
+        // For this process, query the loader directly. A PSAPI base-name
+        // lookup per module can stall the UI on every negative scan.
+        wchar_t path[MAX_PATH];
+        const DWORD length = GetModuleFileNameW(modules[i], path, MAX_PATH);
+        const wchar_t* name = nullptr;
+        if (length && length < MAX_PATH) {
+            name = BaseName(path);
+        } else {
+            // A truncated path may end in a directory with a matching prefix.
+            if (!moduleBaseName || !moduleBaseName(process, modules[i], path, MAX_PATH)) continue;
+            path[MAX_PATH - 1] = 0;
+            name = path;
+        }
+        if (Prefix(name, prefix)) {
             found = modules[i];
             break;
         }

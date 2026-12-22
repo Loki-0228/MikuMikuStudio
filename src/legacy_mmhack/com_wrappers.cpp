@@ -7,6 +7,21 @@ bool wrapping_disabled() {
       GetEnvironmentVariableA("MMHACK_NO_WRAP", value, sizeof(value)) > 0;
   return disabled;
 }
+HWND resolve_main_window(HWND focus) noexcept {
+  if (!focus) return nullptr;
+  HWND root = GetAncestor(focus, GA_ROOT);
+  if (!root) root = focus;
+  if (!GetMenu(root)) {
+    if (HWND owner = GetAncestor(root, GA_ROOTOWNER); owner && owner != root && GetMenu(owner))
+      return owner;
+    HWND current = root;
+    while (current) {
+      if (GetMenu(current)) return current;
+      current = reinterpret_cast<HWND>(GetWindowLongPtrW(current, GWLP_HWNDPARENT));
+    }
+  }
+  return root;
+}
 }
 Runtime& runtime() noexcept { static Runtime instance(state()); return instance; }
 IDirect3D9* Runtime::wrap(IDirect3D9* value) {
@@ -41,9 +56,9 @@ ULONG STDMETHODCALLTYPE Direct3DWrapper::Release() {
 }
 HRESULT STDMETHODCALLTYPE Direct3DWrapper::CreateDevice(UINT adapter, D3DDEVTYPE type, HWND focus, DWORD behavior, D3DPRESENT_PARAMETERS* presentation, IDirect3DDevice9** output) {
   if (runtime_.state.debug) { type = D3DDEVTYPE_REF; behavior = (behavior & ~D3DCREATE_HARDWARE_VERTEXPROCESSING) | D3DCREATE_SOFTWARE_VERTEXPROCESSING; }
-  if (!runtime_.state.main_window) {
-    HWND current = focus;
-    while (current) { runtime_.state.main_window = current; current = reinterpret_cast<HWND>(GetWindowLongPtrW(current, GWLP_HWNDPARENT)); }
+  if (!runtime_.state.main_window || !GetMenu(runtime_.state.main_window)) {
+    if (HWND resolved = resolve_main_window(focus))
+      runtime_.state.main_window = resolved;
   }
   behavior &= ~D3DCREATE_PUREDEVICE;
   const auto result = mme_isolated::owner && mme_isolated::owner->factory == original_
@@ -99,8 +114,16 @@ HRESULT STDMETHODCALLTYPE DeviceWrapper::PresentBody(const RECT* source, const R
 HRESULT STDMETHODCALLTYPE DeviceWrapper::BeginSceneBody() { return router_.begin_scene(runtime_.host, this); }
 HRESULT STDMETHODCALLTYPE DeviceWrapper::EndSceneBody() { router_.finish_scene(); return original_->EndScene(); }
 HRESULT STDMETHODCALLTYPE DeviceWrapper::ClearBody(DWORD count, const D3DRECT* rectangles, DWORD flags, D3DCOLOR color, float z, DWORD stencil) { return router_.clear(count, rectangles, flags, color, z, stencil); }
-HRESULT STDMETHODCALLTYPE DeviceWrapper::DrawPrimitiveBody(D3DPRIMITIVETYPE type, UINT start, UINT count) { return router_.draw_primitive(type, start, count); }
-HRESULT STDMETHODCALLTYPE DeviceWrapper::DrawIndexedPrimitiveBody(D3DPRIMITIVETYPE type, INT base, UINT minimum, UINT vertices, UINT start, UINT count) { return router_.draw_indexed_primitive(runtime_.host, type, base, minimum, vertices, start, count); }
+HRESULT STDMETHODCALLTYPE DeviceWrapper::DrawPrimitiveBody(D3DPRIMITIVETYPE type, UINT start, UINT count) {
+  if (runtime_.host.device_callback_active && runtime_.host.device_callback_active(this))
+    return router_.draw_callback_primitive(type, start, count);
+  return router_.draw_primitive(type, start, count);
+}
+HRESULT STDMETHODCALLTYPE DeviceWrapper::DrawIndexedPrimitiveBody(D3DPRIMITIVETYPE type, INT base, UINT minimum, UINT vertices, UINT start, UINT count) {
+  if (runtime_.host.device_callback_active && runtime_.host.device_callback_active(this))
+    return router_.draw_callback_indexed(type, base, minimum, vertices, start, count);
+  return router_.draw_indexed_primitive(runtime_.host, type, base, minimum, vertices, start, count);
+}
 HRESULT STDMETHODCALLTYPE DeviceWrapper::CreateIndexBufferBody(UINT length, DWORD usage, D3DFORMAT format, D3DPOOL pool, IDirect3DIndexBuffer9** output, HANDLE* shared) {
   const auto result = original_->CreateIndexBuffer(length, usage, format, pool, output, shared);
   if (result == S_OK && output && *output) {

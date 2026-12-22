@@ -3,9 +3,17 @@
 #if !MMD_ORIGINAL_PROFILE
 #include "mikumikustudio/wave_audio_context.hpp"
 #include <memory>
+#include <new>
 #include <string>
 
+namespace mikumikustudio::media {
+// Propagate allocation failures separately from an exhausted history budget.
+std::wstring PrepareAudioForHistory(WaveAudioContext&, const wchar_t* source, std::uint64_t maximumBytes);
+}
+
 namespace mikumikustudio::wave_audio {
+struct BudgetExceeded final : std::bad_alloc {};
+struct DeviceError {};
 class Asset;
 using AssetPtr = std::shared_ptr<const Asset>;
 // UI-thread retained PCM. The source name is metadata; playback and history

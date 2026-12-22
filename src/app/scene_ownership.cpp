@@ -59,9 +59,12 @@ bool SceneCloseBlocked(MMDApp& app) noexcept {
         plugins::CloseBlocked(&app) || SceneSaveBlocksEdits() || bake::UiLocked() ||
         recording_state::Stopping(&app) ||
         recording_state::Guard::Active(&app, recording_state::Operation::Start) ||
+        recording_state::Guard::Active(&app, recording_state::Operation::FrameWrite) ||
         recording_state::Guard::Active(app.Recorder(), recording_state::Operation::GraphTeardown);
 }
 void RetryDeferredSceneCloses(MMDApp& app) noexcept {
+    // Most callback exits and playback safe points have no close to replay.
+    if (!app.deferredSceneMainClose && !app.deferredSceneFloatingClose) return;
     if (SceneCloseBlocked(app)) return;
     const HWND main = app.deferredSceneMainClose;
     const HWND floating = app.deferredSceneFloatingClose;

@@ -1,6 +1,7 @@
 #include "mikumikustudio/legacy_mmd_plugin.hpp"
 #include "mikumikustudio/perf_timing.hpp"
 #include "mikumikustudio/recording_state.hpp"
+#include "playback_sample_time.hpp"
 // ===========================================================================
 // VA 0x0046B090 - FrameDriver  (original: sub_46B090, 0xED01 = 60KB)
 // ===========================================================================
@@ -58,6 +59,7 @@
 #include "mikumikustudio/frame_presentation.hpp"
 #include "mikumikustudio/viewport_resize_preview.hpp"
 #include "mikumikustudio/frame_rate.hpp"
+#include "../render/playback_frame_audit.hpp"
 #include "mikumikustudio/plugin_storage.hpp"
 #include "mikumikustudio/frame_sampling.hpp"
 #include "mikumikustudio/d3d12_native.hpp"
@@ -66,6 +68,9 @@
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/native_media.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
+#include "mikumikustudio/progress_dialog.hpp"
+#include "../exports/effect_compile_cache.hpp"
+#include "mikumikustudio/viewport_corner_settings.hpp"
 #include "mikumikustudio/panel_controls.hpp"
 #include "mikumikustudio/runtime_log.hpp"
 #include "mikumikustudio/test_window_mode.hpp"
@@ -513,6 +518,12 @@ PresentResult PresentScene(MMDApp* app) {
     // A failed/incomplete scene must leave the previous displayed image intact.
     if (!build_profile::original && !s.frameRate.ready)
         return {false, D3D_OK};
+    // Preserve the pre-load frame while a project load or plugin draw pause is active.
+    // Do not block Present on background FX compilation, which can leave an initial
+    // PMM load stuck on a black viewport after the load dialog closes.
+    if (!build_profile::original &&
+        (progress_dialog::ActiveLoadHandle() != 0 || plugins::PluginDrawPaused(app)))
+        return {false, D3D_OK};
     RECT presentation{};
     const bool presentEditor = !s.FullscreenMode() && !s.RecordingWindow() &&
         s.state.messageSeen != 0 && s.AviStereoOutput() == 0;
@@ -616,6 +627,9 @@ void FrameDriver(MMDApp* app) {
     // Its Reset is deferred until the plugin callback returns; do not evaluate
     // or redraw this frame before that recovery is completed.
     if (device_lost_wait::Pending(app)) return;
+    // Retain the previous presented frame while a project load or plugin draw-pause lease is active.
+    if (!build_profile::original &&
+        (progress_dialog::ActiveLoadHandle() != 0 || plugins::PluginDrawPaused(app))) return;
     if (D3D12StillExportRequested(app)) {
         // Keep the editor's current pose and playhead for all samples.
         const float delta = app->DeltaTime();
@@ -641,7 +655,11 @@ void FrameDriver(MMDApp* app) {
         RenderFrameSceneForOutput(app);
         // A failed render leaves no valid DISCARD backbuffer to present.
         // Native DX12 has already presented and consumed ready itself.
-        if (app->frameRate.ready) PresentScene(app);
+        if (app->frameRate.ready) {
+            const auto result = PresentScene(app);
+            if (result.presented && result.hr == S_PRESENT_OCCLUDED)
+                updates::DeferOccludedRepaint(app);
+        }
         if (app->MessageSeen() == 3) app->MessageSeen() = 0;
         app->DeltaTime() = delta;
         return;
@@ -696,11 +714,47 @@ void FrameDriver(MMDApp* app) {
         // Initialize the first output sample even when the editing playhead
         // already equals the export start (including frame zero).
         PreparePlaybackPhysics(app, 0);
+        if (!s.RecordingPhysicsPrerollActive() && !playback_timing::SampleRecordingFrame(s, 0)) {
+            FinishAviRecord(app);
+            return;
+        }
         PlaybackPoseAdvance(app, 0);
         PhysicsFrame(app, 0);
         s.state.timelineAdvanceDue = 0;
         s.state.timelineAdvanceRequested = 0;
         s.state.recordedFrameCount = 0;
+        {
+            constexpr uint64_t kVideoExportOwner = 0x5649444F455850ull;
+            progress_dialog::CloseOwner(kVideoExportOwner);
+            progress_dialog::SetDefaultUiLanguage(s.EnglishUI());
+            MmsUiProgressDescV1 desc{};
+            desc.h = {sizeof(desc), 1, 0};
+            desc.flags = MMS_UI_PROGRESS_FLAG_ALLOW_MINIMIZE |
+                         (viewport_corner_settings::VideoExportFrameProgressEnabled()
+                              ? MMS_UI_PROGRESS_FLAG_DUAL_BAR : 0u);
+            desc.titleUtf8 = s.EnglishUI() == 1 ? "Exporting Video" :
+                             s.EnglishUI() == 0 ? "動画出力" : "正在导出视频";
+            desc.initialStageUtf8 = s.EnglishUI() == 1 ? "Preparing export frames..." :
+                                    s.EnglishUI() == 0 ? "出力フレームを準備中..." : "正在准备导出帧...";
+            MmsHandle progressHandle = 0;
+            if (progress_dialog::Begin(kVideoExportOwner, desc, progressHandle, true) == MMS_OK) {
+                const uint64_t total = (fb >= fa) ? static_cast<uint64_t>(fb - fa + 1) : 1u;
+                MmsUiProgressUpdateV1 u{};
+                u.h = {sizeof(u), 1, 0};
+                u.current = 0;
+                u.total = total;
+                u.flags = MMS_UI_PROGRESS_UPDATE_FORCE;
+                if (viewport_corner_settings::VideoExportFrameProgressEnabled()) {
+                u.flags |= MMS_UI_PROGRESS_UPDATE_SUBSTEP;
+                u.subProgress = 0.0f;
+                u.subStageTextUtf8 = s.EnglishUI() == 1 ? "Preparing first frame..." :
+                                     s.EnglishUI() == 0 ? "最初のフレームを準備中..." : "正在准备首帧...";
+            }
+            progress_dialog::Update(kVideoExportOwner, progressHandle, u);
+                // Store active handle for per-frame updates (cleared by FinishAviRecord).
+                progress_dialog::SetVideoExportHandle(progressHandle);
+            }
+        }
         EnableWindow(GetDlgItem(static_cast<HWND>(s.Hwnd()), panel::kPlayButton),
                      FALSE);
         s.state.recordPlaybackStartPending = 0;
@@ -710,6 +764,10 @@ void FrameDriver(MMDApp* app) {
         // Pre-roll uses the same fixed solver ticks and animation tracks as
         // recording. Yield between batches so the export can be cancelled.
         if (!AdvanceRecordingPhysicsPreroll(app, s.PlaybackStartSeconds())) return;
+        if (!playback_timing::SampleRecordingFrame(s, 0)) {
+            FinishAviRecord(app);
+            return;
+        }
         s.RecordingPhysicsPrerollActive() = false;
         s.CurrentFrame() = s.AviRecordStartFrame();
         PlaybackPoseAdvance(app, 0);
@@ -781,9 +839,14 @@ void FrameDriver(MMDApp* app) {
     // (the drag handlers, the gizmo and the caption all read the byte), and
     // record the selector's inputs when the field trace is enabled.
     NormalizeCoordinateState(app);
+    auto* playbackAudit = s.PlaybackActive() ? frame_rate::audit::Pending() : nullptr;
+    if (playbackAudit) QueryPerformanceCounter(&playbackAudit->trace);
     TraceCoordinateSelector(app);
     TraceFrameViewpoint(app);
-    if (!updates::MenuLoopActive()) {
+    if (playbackAudit) QueryPerformanceCounter(&playbackAudit->traced);
+    // Win32 owns the gesture during menu tracking and window moves.
+    // Advance playback without interpreting that input as a scene edit.
+    if (!updates::SystemLoopOwnsInput()) {
     const auto previousTool = s.ViewportToolOperation();
     MouseInteractionBegin(app);                                  // Per-frame logic.
     // Passive motion only needs a frame when the viewport highlight changes.
@@ -800,8 +863,14 @@ void FrameDriver(MMDApp* app) {
     mikumikustudio::ConsumeMiddleButtonPan(app);  // pump_navigation.cpp
     mikumikustudio::ConsumeEditKeys(app);         // pump_edit_keys.cpp
     if (device_lost_wait::Pending(app)) return;
+    // Retain the previous presented frame while a project load or plugin draw-pause lease is active.
+    if (!build_profile::original &&
+        (progress_dialog::ActiveLoadHandle() != 0 || plugins::PluginDrawPaused(app))) return;
     mikumikustudio::ConsumeLetterHotkeys(app);    // key_ladder.cpp
     if (device_lost_wait::Pending(app)) return;
+    // Retain the previous presented frame while a project load or plugin draw-pause lease is active.
+    if (!build_profile::original &&
+        (progress_dialog::ActiveLoadHandle() != 0 || plugins::PluginDrawPaused(app))) return;
 #ifdef MIKUMIKUSTUDIO_DIAG
     TraceOperationInput(app, "before");
 #endif
@@ -933,18 +1002,27 @@ void FrameDriver(MMDApp* app) {
 
     // ---- 5. dynamic overlay producer + D3D scene envelope ---------------
     if (device_lost_wait::Pending(app)) return;
+    // Retain the previous presented frame while a project load or plugin draw-pause lease is active.
+    if (!build_profile::original &&
+        (progress_dialog::ActiveLoadHandle() != 0 || plugins::PluginDrawPaused(app))) return;
     const bool advancePlaybackBeforeRender = s.PlaybackActive() && !s.FrameStepPlayback() && !selActive;
-    // Input above still runs on every tick. Retry an outstanding native
+    // Outside system loops input runs every tick. Retry a pending native
     // sample without replacing its morph weights or stepping physics twice.
+    auto* audit = advancePlaybackBeforeRender ? playbackAudit : nullptr;
     if (advancePlaybackBeforeRender && !D3D12PlaybackSampleHeld(app)) {
+        if (audit) QueryPerformanceCounter(&audit->catchup);
         PlaybackCatchup(app, selActive);
         if (device_lost_wait::Pending(app)) return;
+    // Retain the previous presented frame while a project load or plugin draw-pause lease is active.
+    if (!build_profile::original &&
+        (progress_dialog::ActiveLoadHandle() != 0 || plugins::PluginDrawPaused(app))) return;
         if (s.PlaybackActive()) {
             // Repainting the same completed sample is not a new playback frame.
             if (!s.PlaybackPhysicsClock().visualSampleReady ||
                 !s.PlaybackPhysicsClock().PresentationDue(s.PlaybackCursorSeconds())) return;
-            model_duplicate::SyncLinkedModels(app, static_cast<double>(s.CurrentFrame()));
-        PhysicsFrame(app, selActive);
+            if (audit) QueryPerformanceCounter(&audit->physics);
+            PhysicsFrame(app, selActive);
+            if (audit) QueryPerformanceCounter(&audit->evaluated);
         }
     }
     // Poll modern video even while stopped, so the last asynchronous scrub
@@ -954,6 +1032,10 @@ void FrameDriver(MMDApp* app) {
          device_lost_wait::BackgroundRefreshPending(app)))
         AviBgOverlayRefresh(app);
     if (s.state.timelineAdvanceRequested != 0) antialias::ResetHistory(app);
+    if (audit) {
+        frame_rate::audit::State().scheduling.Begin(frame_rate::audit::PlaybackDispatchLog::Scene);
+        QueryPerformanceCounter(&audit->scene);
+    }
     RenderFrameSceneForOutput(app);
 
     // ida_capture_original_vb.py samples operation state at 0x46FF07: the
@@ -1011,11 +1093,42 @@ void FrameDriver(MMDApp* app) {
             return;
         }
         if (!RecordingReadbackPass(app)) return;
+        if (const MmsHandle progressHandle = progress_dialog::VideoExportHandle()) {
+            constexpr uint64_t kVideoExportOwner = 0x5649444F455850ull;
+            const std::int32_t fa = s.state.aviRecordStartFrame;
+            const std::int32_t fb = s.state.aviRecordEndFrame;
+            const uint64_t total = (fb >= fa) ? static_cast<uint64_t>(fb - fa + 1) : 1u;
+            const uint64_t current = std::min<uint64_t>(total, static_cast<uint64_t>(s.state.recordedFrameCount));
+            char itemBuf[96]{};
+            std::snprintf(itemBuf, sizeof(itemBuf),
+                          s.EnglishUI() == 1 ? "Frame %d (exported %llu / %llu)" :
+                          s.EnglishUI() == 0 ? "フレーム %d（%llu / %llu）" : "当前帧 %d（已导出 %llu / %llu）",
+                          s.CurrentFrame(),
+                          static_cast<unsigned long long>(current),
+                          static_cast<unsigned long long>(total));
+            MmsUiProgressUpdateV1 u{};
+            u.h = {sizeof(u), 1, 0};
+            u.current = current;
+            u.total = total;
+            u.stageTextUtf8 = s.EnglishUI() == 1 ? "Encoding video frames..." :
+                              s.EnglishUI() == 0 ? "動画フレームを出力中..." : "正在导出视频帧...";
+            u.itemTextUtf8 = itemBuf;
+            if (viewport_corner_settings::VideoExportFrameProgressEnabled()) {
+                u.flags |= MMS_UI_PROGRESS_UPDATE_SUBSTEP;
+                u.subProgress = 1.0f;
+                u.subStageTextUtf8 = s.EnglishUI() == 1 ? "Single frame render & readback complete" :
+                                     s.EnglishUI() == 0 ? "単フレーム描画・取得完了" : "单帧渲染与回读完成";
+            }
+            progress_dialog::Update(kVideoExportOwner, progressHandle, u);
+        }
     }
 
     // ---- 6. playback catch-up + physics (0x46EEE0..0x46FEB8) ------------
     if (!advancePlaybackBeforeRender) PlaybackCatchup(app, selActive);
     if (device_lost_wait::Pending(app)) return;
+    // Retain the previous presented frame while a project load or plugin draw-pause lease is active.
+    if (!build_profile::original &&
+        (progress_dialog::ActiveLoadHandle() != 0 || plugins::PluginDrawPaused(app))) return;
     // ---- 6.5 Kinect 骨架驱动泵块（x64 0x7FF7CB44C12E..0x7FF7CB44C656）----
     // 原版位于物理帧内部：settle 上升沿请求（0x7FF7CB44C12E）之后、gate B
     // （0x7FF7CB44C65B）之前。settle 请求已移植在 physics_frame.cpp，该文件
@@ -1025,7 +1138,7 @@ void FrameDriver(MMDApp* app) {
     PumpKinectSkeleton(app, selActive);
     if (!advancePlaybackBeforeRender) {
         MMD_PERF_SCOPE(Physics);
-        model_duplicate::SyncLinkedModels(app, static_cast<double>(s.CurrentFrame()));
+        if (!s.PlaybackActive()) model_duplicate::SyncLinkedModels(app, static_cast<double>(s.CurrentFrame()));
         PhysicsFrame(app, selActive);
     }
     // x64 0x7FF7CB456F21（泵尾，紧随 previousMouse 回写 0x7FF7CB456F08..F17）:
@@ -1048,6 +1161,9 @@ void FrameDriver(MMDApp* app) {
         s.state.timelineAdvanceDue = 0;
         s.state.timelineAdvanceRequested = 0;
         if (device_lost_wait::Pending(app)) return;
+    // Retain the previous presented frame while a project load or plugin draw-pause lease is active.
+    if (!build_profile::original &&
+        (progress_dialog::ActiveLoadHandle() != 0 || plugins::PluginDrawPaused(app))) return;
     }
     if (s.state.timelineAdvanceRequested != 0) {
         s.state.timelineAdvanceDue = 1;
@@ -1086,6 +1202,9 @@ void FrameDriver(MMDApp* app) {
             ActivateRefreshedVbCapture();
         HoldPresentCaptureFence();
     }
+#else
+    (void)presented;
+    (void)hr;
 #endif
 
 

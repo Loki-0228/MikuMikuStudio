@@ -226,11 +226,13 @@ void WaveSeekAndFeed(void* obj, double seconds) {  // was Sub4C34A0
     if (avgBytes < 0)                                           // 0x4C34DA jge
         avg += 4294967296.0;                                    // 0x4C34DC
     double effectiveSeconds = seconds;
+#if !MMD_ORIGINAL_PROFILE
     if (g_Block != nullptr && g_Block->Audio() == audio && g_Block->AudioStartFrame() != 0) {
         const double fps = g_Block->PlaybackTiming().playbackFps > 0.0
             ? g_Block->PlaybackTiming().playbackFps : 30.0;
         effectiveSeconds -= static_cast<double>(g_Block->AudioStartFrame()) / fps;
     }
+#endif
     const std::int32_t dataOff = audio->dataOffset;              // 0x4C34F4
     HANDLE file = audio->fileHandle;                             // 0x4C3502
     if (blkAlign > 0) {

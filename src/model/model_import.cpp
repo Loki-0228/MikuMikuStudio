@@ -2,7 +2,9 @@
 #include "mikumikustudio/legacy_mme.hpp"
 #if !MMD_ORIGINAL_PROFILE
 #include "mikumikustudio/import_texture_cache.hpp"
+#include "../plugins/legacy_file_callbacks.hpp"
 #include "mikumikustudio/mmd_app.hpp"
+#include "mikumikustudio/ui_message.hpp"
 #include "mikumikustudio/model.hpp"
 #include "mikumikustudio/path_workspace.hpp"
 #include "mikumikustudio/physics_scene.hpp"
@@ -34,13 +36,13 @@ int MessageA(HWND owner, LPCSTR text, LPCSTR title, UINT flags) {
     messages->push_back(std::move(value)); return IDOK;
 }
 int MessageW(HWND owner, LPCWSTR text, LPCWSTR title, UINT flags) {
-    if (!messages) return MessageBoxW(owner, text, title, flags);
+    if (!messages) return ShowUiMessageBox(g_Block, owner, text, title, flags);
     Message value; value.textW = text ? text : L""; value.titleW = title ? title : L"";
     value.flags = flags; value.wide = true; messages->push_back(std::move(value)); return IDOK;
 }
 bool ShowMessages(HWND owner, const std::vector<Message>& values) {
     for (const auto& value : values) {
-        const int result = value.wide ? MessageBoxW(owner, value.textW.c_str(), value.titleW.c_str(), value.flags)
+        const int result = value.wide ? ShowUiMessageBox(g_Block, owner, value.textW.c_str(), value.titleW.c_str(), value.flags)
             : MessageBoxA(owner, value.textA.c_str(), value.titleA.c_str(), value.flags);
         if (!result || result == IDCANCEL || result == IDNO || result == IDABORT) return false;
     }
@@ -67,9 +69,10 @@ Result Prepare(MMDApp& app, const wchar_t* path, bool showInfo, PhysicsScene& de
     const auto attributes = GetFileAttributesW(path);
     if (attributes == INVALID_FILE_ATTRIBUTES) {
         const auto error = GetLastError();
-        return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND ? Result::NotFound : Result::InvalidPath;
-    }
-    if (attributes & FILE_ATTRIBUTE_DIRECTORY) return Result::InvalidPath;
+        if (error != ERROR_FILE_NOT_FOUND && error != ERROR_PATH_NOT_FOUND) return Result::InvalidPath;
+        using legacy_mmd_plugin::files::ModelInput;
+        if (!ModelInput::Probe(path, ModelInput::ProbeMode::MissingModel)) return Result::NotFound;
+    } else if (attributes & FILE_ATTRIBUTE_DIRECTORY) return Result::InvalidPath;
     try {
         Prepared next;
         next.model_ = static_cast<unsigned char*>(std::calloc(1, mdl::kSize));

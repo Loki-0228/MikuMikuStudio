@@ -1,5 +1,13 @@
 #pragma once
+#include "../../sdk/mms/include/mms/pose.h"
 #include "../../sdk/mms/include/mms/scene.h"
+#include "../../sdk/mms/include/mms/selection.h"
+#include "../../sdk/mms/include/mms/timeline.h"
+#include "../../sdk/mms/include/mms/ui_curve.h"
+#include "../../sdk/mms/include/mms/ui_geometry.h"
+#include "../../sdk/mms/include/mms/ui_pointer.h"
+#include "../../sdk/mms/include/mms/ui_timeline.h"
+#include "../../sdk/mms/include/mms/ui_workspace.h"
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -65,6 +73,32 @@ public:
 // Host-internal projection operation. The caller supplies an owned writable
 // legacy image; all nonzero results preserve every byte of that image.
 extern "C" MmsResult MMS_CALL MMSFacadeProjectEditorFlags(void*, std::uint64_t);
+extern "C" MmsResult MMS_CALL MMSFacadeReadModelRow(std::uint32_t*);
+extern "C" MmsResult MMS_CALL MMSFacadeReadCurveRateState(MmsUiCurveRateStateV1*);
+extern "C" MmsResult MMS_CALL MMSFacadeReadPointerState(MmsUiPointerStateV1*);
+extern "C" MmsResult MMS_CALL MMSFacadeReadUiCoordApis(
+    MmsUiGeometryApiV1*, MmsUiTimelineApiV1*, MmsUiCurveApiV1*, MmsUiCanvasGeometryApiV1*);
+extern "C" MmsResult MMS_CALL MMSFacadeReadTimeline(MmsTimelineViewV1*, MmsTimelineKeyV1*, std::uint32_t);
+extern "C" MmsResult MMS_CALL MMSFacadeReadAccessoryTracks(MmsAccessoryTracksV1*, MmsAccessoryTrackV1*, std::uint32_t);
+extern "C" MmsResult MMS_CALL MMSFacadeReadModelTracks(MmsModelTracksV1*, MmsModelTrackV1*, std::uint32_t,
+    MmsModelTimelineKeyV1*, std::uint32_t);
+extern "C" MmsResult MMS_CALL MMSFacadeReadModelTrackLabels(MmsModelTrackLabelsV1*, MmsModelTrackLabelV1*,
+    std::uint32_t, char*, std::uint32_t);
+extern "C" MmsResult MMS_CALL MMSFacadeReadModelMarks(MmsModelMarksV1*, std::uint8_t*, std::uint32_t);
+extern "C" MmsResult MMS_CALL MMSFacadeReadBoneEdits(MmsBoneEditsV1*, std::uint8_t*, std::uint32_t);
+extern "C" MmsResult MMS_CALL MMSFacadeReadLocalBoneSamples(MmsLocalPoseViewV1*, MmsLocalBonePoseV1*, std::uint32_t, MmsId*);
+extern "C" MmsResult MMS_CALL MMSFacadeReadBoneKeys(MmsBoneKeySetV1*, MmsRegisteredBoneKeyV1*, std::uint32_t);
+extern "C" MmsResult MMS_CALL MMSFacadeReadLocalMorphs(MmsLocalMorphViewV1*, float*, std::uint32_t);
+extern "C" MmsResult MMS_CALL MMSFacadeReadMorphKeys(MmsMorphKeySetV1*, MmsRegisteredMorphKeyV1*, std::uint32_t);
+extern "C" MmsResult MMS_CALL MMSFacadeReadTrackStates(MmsPoseTrackViewV1*, MmsPoseTrackStateV1*, std::uint32_t);
+extern "C" MmsResult MMS_CALL MMSFacadeReadDisplayKeys(MmsDisplayKeySetV1*, MmsRegisteredDisplayKeyV1*, std::uint32_t,
+    std::uint8_t*, std::uint32_t, MmsDisplayParentV1*, std::uint32_t);
+// Host menu projection. The caller owns the immutable arrays through return
+// and leaves source zero. Only the dispatched command binds a writable source.
+extern "C" MmsResult MMS_CALL MMSFacadeApplyPoseBatch(const MmsPoseBatchV1*);
+extern "C" MmsResult MMS_CALL MMSFacadeApplyBoneKeys(const MmsBoneKeyBatchV1*);
+extern "C" MmsResult MMS_CALL MMSFacadeApplyMorphKeys(const MmsMorphKeyBatchV1*);
+extern "C" MmsResult MMS_CALL MMSFacadeApplyDisplayKeys(const MmsDisplayKeyBatchV1*);
 extern "C" MmsResult MMS_CALL MMSFacadeReadAccessoryAttachment(std::uint64_t, std::uint64_t*, std::int32_t*);
 // Compatibility text copy. The alias is resolved only inside the Facade; the
 // native name service receives the full object reference and semantic query.

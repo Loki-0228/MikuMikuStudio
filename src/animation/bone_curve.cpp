@@ -3,6 +3,8 @@
 #include "mikumikustudio/frame_limits.hpp"
 #define NOMINMAX
 #include "mikumikustudio/bone_curve.hpp"
+#include "linear_curve_controls.hpp"
+#include "bone_curve_limits.hpp"
 #include "mikumikustudio/native_edit_history.hpp"
 #include "../plugins/scene_resource_budget.hpp"
 #include "mikumikustudio/bone_key_pool.hpp"
@@ -477,7 +479,10 @@ bone_scale::Curve MirrorRate(const Tracks& tracks, int start, int end, int lane,
         if (a.value == b.value && (b.interpolation == ac::Interpolation::Linear ||
             (a.outSlope == 0 && b.inSlope == 0))) continue;
         auto rate = bone_scale::LinearCurve();
-        if (b.interpolation == ac::Interpolation::Bezier) {
+        if (b.interpolation == ac::Interpolation::Linear) {
+            const auto mapped = ac::LinearControls(track, std::size_t(it-track.keys.begin()));
+            for (std::size_t i = 0; i < mapped.size(); ++i) rate[i] = std::uint8_t(mapped[i]);
+        } else if (b.interpolation == ac::Interpolation::Bezier) {
             const double x1 = std::clamp(fallback[0]/127.0, 0.0002, 0.9996);
             const double x2 = std::clamp(fallback[2]/127.0, x1+0.0002, 0.9998);
             const double slope = (b.value-a.value)/double(b.frame-a.frame);
@@ -517,7 +522,7 @@ bool Write(unsigned char* model, int bone, const Tracks& tracks, std::string& er
             error="Bone curves must keep frame zero and use representable nonnegative frame numbers."; return false;
         }
         for (const auto& key : track.keys) {
-            if (std::abs(key.value)>1e12 || std::abs(key.inSlope)>1e12 || std::abs(key.outSlope)>1e12) {
+            if (!ValidComponent(key.value) || !ValidComponent(key.inSlope) || !ValidComponent(key.outSlope)) {
                 error="Bone curve value or slope is too large."; return false;
             }
             frames.insert(key.frame);
@@ -526,12 +531,12 @@ bool Write(unsigned char* model, int bone, const Tracks& tracks, std::string& er
     // A positive control hull also bounds weighted overshoot between keys.
     for(int c=6;c<9;++c){
         const auto& keys=tracks[c].keys;
-        const auto valid=[](double v){return std::isfinite(v)&&v>=0.001&&v<=1000;};
         for(std::size_t i=0;i<keys.size();++i){
-            if(!valid(keys[i].value)){error="Scale must stay inside 0.001..1000.";return false;}
+            if(!ValidScale(keys[i].value)){error="Scale must stay inside 0.001..1000.";return false;}
             if(i&&keys[i].interpolation==ac::Interpolation::Bezier){
                 const auto&a=keys[i-1];const auto&b=keys[i];const double span=double(b.frame)-a.frame;
-                if(!valid(a.value+a.outSlope*a.outWeight*span)||!valid(b.value-b.inSlope*b.inWeight*span)){
+                if(!ValidHandle(c,a.value,a.outSlope,a.outWeight,span,true)||
+                   !ValidHandle(c,b.value,b.inSlope,b.inWeight,span,false)){
                     error="Scale handles must stay inside 0.001..1000.";return false;
                 }
             }
@@ -550,11 +555,15 @@ bool Write(unsigned char* model, int bone, const Tracks& tracks, std::string& er
         pool = mdl::BoneKeys(model);
         std::vector<mdl::BoneKey> keys; keys.reserve(frames.size());
         auto scaleState = bone_scale::Capture(model);
+        const bool sameFrames=frames.size()==oldSlots.size()&&
+            std::equal(frames.begin(),frames.end(),oldSlots.begin(),
+                [&](int frame,unsigned slot){return pool[slot].frame==unsigned(frame);});
         std::size_t at=0;
         for (int frame : frames) {
             while (at+1<oldSlots.size() && pool[oldSlots[at+1]].frame<=unsigned(frame)) ++at;
             mdl::BoneKey key = pool[oldSlots[at]];
-            key.frame=unsigned(frame); key.allocated=1;
+            key.frame=unsigned(frame);
+            if(!sameFrames)key.allocated=1;
             key.previous=keys.empty()?0:slots[keys.size()-1];
             key.next=keys.size()+1<frames.size()?slots[keys.size()+1]:0;
             for (int c=0;c<3;++c) key.position[c]=float(ac::Evaluate(tracks[c],frame).value);
@@ -567,7 +576,7 @@ bool Write(unsigned char* model, int bone, const Tracks& tracks, std::string& er
             if(!bone_scale::Valid(scale)){error="Invalid bone scale.";return false;}
             scaleState.keys[int(slots[keys.size()])]=scale;
             const int slot=int(slots[keys.size()]);
-            if(bone_scale::Linear(scaleCurve))scaleState.curves.erase(slot);
+            if(scaleCurve==bone_scale::LinearCurve())scaleState.curves.erase(slot);
             else scaleState.curves[slot]=scaleCurve;
             keys.push_back(key);
         }
@@ -839,13 +848,13 @@ bool ValidateFreeTracks(const Tracks& tracks,std::string& error){
     for(const auto& track:tracks){
         if(!ac::Validate(track,error))return false;
         if(track.discrete||track.keys.empty()||track.keys.front().frame||track.keys.back().frame>frame_limits::maximum){error="Invalid free bone curve frames.";return false;}
-        for(const auto& key:track.keys)if(std::abs(key.value)>1e12||std::abs(key.inSlope)>1e12||std::abs(key.outSlope)>1e12){error="Free bone curve limit exceeded.";return false;}
+        for(const auto& key:track.keys)if(!ValidComponent(key.value)||!ValidComponent(key.inSlope)||!ValidComponent(key.outSlope)){error="Free bone curve limit exceeded.";return false;}
     }
-    const auto valid=[](double value){return std::isfinite(value)&&value>=0.001&&value<=1000;};
     for(unsigned c=6;c<9;++c){const auto& keys=tracks[c].keys;
-        for(std::size_t i=0;i<keys.size();++i){if(!valid(keys[i].value)){error="Invalid free bone curve scale.";return false;}
+        for(std::size_t i=0;i<keys.size();++i){if(!ValidScale(keys[i].value)){error="Invalid free bone curve scale.";return false;}
             if(i&&keys[i].interpolation==ac::Interpolation::Bezier){const auto& a=keys[i-1];const auto& b=keys[i];const double span=double(b.frame)-a.frame;
-                if(!valid(a.value+a.outSlope*a.outWeight*span)||!valid(b.value-b.inSlope*b.inWeight*span)){error="Invalid free bone curve scale hull.";return false;}}}
+                if(!ValidHandle(c,a.value,a.outSlope,a.outWeight,span,true)||
+                   !ValidHandle(c,b.value,b.inSlope,b.inWeight,span,false)){error="Invalid free bone curve scale hull.";return false;}}}
     }
     return true;
 }
@@ -982,7 +991,7 @@ bool CaptureCopyAuthoring(const unsigned char* model,const std::vector<int>& sel
             if(authored==state->second.curves.end()||!seen.insert(bone).second)continue;
             if(!ValidateFreeTracks(authored->second.tracks,error))return false;
             CopyAuthoring entry{bone,{}};
-            if(!ReadDetached(model,bone,entry.tracks)){
+            if(!ReadDetached(model,bone,entry.tracks,&entry.quaternionInterpolation)){
                 error="Unavailable bone curve copy author.";return false;
             }
             if(!ValidateFreeTracks(entry.tracks,error))return false;
@@ -1120,17 +1129,27 @@ std::unique_ptr<SamplingState> SamplingState::Capture(const unsigned char* model
     if(result->RetainedBytes()>maxRetainedBytes)throw std::length_error("bone curve sampling budget");
     return result;
 }
+const Tracks* SamplingState::FindCurves(int bone,bool& quaternion) const noexcept {
+    quaternion=false;
+    if(!impl_||bone<0)return nullptr;
+    const auto& tracks=impl_->tracks;
+    const auto found=tracks.find(bone);
+    if(found==tracks.end())return nullptr;
+    quaternion=found->second.quaternionInterpolation;
+    return &found->second.tracks;
+}
 bool SamplingState::Sample(int bone,double frame,float position[3],float rotation[4],
     bone_scale::Matrix& scale) const noexcept {
-    if(!impl_||bone<0||!position||!rotation||!std::isfinite(frame)||
+    if(!position||!rotation||!std::isfinite(frame)||
         frame<0||frame>double(frame_limits::maximum))return false;
-    const auto found=impl_->tracks.find(bone);
-    if(found==impl_->tracks.end())return false;
+    bool quaternion;
+    const auto* tracks=FindCurves(bone,quaternion);
+    if(!tracks)return false;
     // Evaluate into locals so a nonfinite result cannot partially publish.
     float sampledPosition[3];
     float sampledRotation[4];
     bone_scale::Matrix sampledScale=scale;
-    SampleAuthoredPose(found->second.tracks,found->second.quaternionInterpolation,frame,sampledPosition,sampledRotation,sampledScale);
+    SampleAuthoredPose(*tracks,quaternion,frame,sampledPosition,sampledRotation,sampledScale);
     for(int channel=0;channel<3;++channel)if(!std::isfinite(sampledPosition[channel]))return false;
     for(int channel=0;channel<4;++channel)if(!std::isfinite(sampledRotation[channel]))return false;
     for(int component=0;component<9;++component)if(!std::isfinite(sampledScale.v[component]))return false;
@@ -1339,9 +1358,12 @@ void LoadPmm(const MMDApp& app,const pmm_extension::Document& document){
     }
 }
 bool DrawPreview(MMDApp& app){
+    const int channel=int(SendMessageW(GetDlgItem(app.MainWindow(),panel::kInterpCurveCombo),CB_GETCURSEL,0,0));
+    return DrawPreview(app,channel);
+}
+bool DrawPreview(MMDApp& app,int channel){
     auto* model=app.SelectedModel();if(!model)return false;
     const int bone=mdl::Mdl(model)->selectedBone;auto* entry=Current(model,bone);if(!entry)return false;
-    const int channel=int(SendMessageW(GetDlgItem(app.MainWindow(),panel::kInterpCurveCombo),CB_GETCURSEL,0,0));
     int first = 0;
     int count = static_cast<int>(entry->tracks.size());
     if (channel < 3) {

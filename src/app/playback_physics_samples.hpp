@@ -3,6 +3,8 @@
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/model.hpp"
 #include "mikumikustudio/affine_skinning.hpp"
+#include "mikumikustudio/pmx21.hpp"
+#include "../plugins/timeline_selection_signal.hpp"
 #include <algorithm>
 #include <cstring>
 #include <type_traits>
@@ -10,9 +12,13 @@
 
 namespace mikumikustudio::playback_timing {
 
+// Restore the start pose before restarting loop audio and presentation.
+void RestartLoop(MMDApp& app, int firstFrame);
+
 // Rolling, completed fixed-step samples. Display evaluation never becomes the
 // starting state of the next simulation tick, and never changes Bullet bodies.
 class PhysicsSamples {
+    enum class RestoreKind { Solver, Endpoint, Blend };
     template<class T> static void Capture(std::vector<T>& out, const T* data, unsigned count) {
         if (data && count) {
             out.resize(count);
@@ -74,6 +80,9 @@ class PhysicsSamples {
         mdl::ModelRecord* model = nullptr;
         mdl::BoneRecord* boneTable = nullptr;
         mdl::BoneKey* boneKeys = nullptr;
+        const mdl::MorphRecord* morphTable = nullptr;
+        const mdl::BoneMorphOffsetRecord* boneMorphTable = nullptr;
+        const mdl::IkChain* ikTable = nullptr;
         const void* boneOrderTable = nullptr;
         unsigned boneOrderCount = 0;
         std::vector<BoneSnapshot> bones;
@@ -81,19 +90,34 @@ class PhysicsSamples {
         std::vector<mdl::MorphRecord> morphs;
         std::vector<mdl::BoneMorphOffsetRecord> boneMorphs;
         std::vector<mdl::IkChain> ik;
+        std::vector<mdl::BoneOrderEntry> selectors;
         std::vector<unsigned> boneCursors, morphCursors;
         std::vector<unsigned char> boneActive, morphActive;
         unsigned displayCursor = 0;
         unsigned char displayActive = 0, visible = 0;
+#if !MMD_ORIGINAL_PROFILE
+        std::shared_ptr<pmx21::SoftPose> cloth;
+        mutable std::shared_ptr<pmx21::SoftPose> blendedCloth;
+        const unsigned char* Raw() const noexcept { return reinterpret_cast<const unsigned char*>(model); }
+        bool ClothMatches() const noexcept {
+            return pmx21::SoftTopologyGeneration(Raw()) == (cloth ? cloth->topology : 0);
+        }
+#endif
 
         void CaptureFrom(int index, mdl::ModelRecord& m) {
             slot = index; model = &m; boneTable = m.boneTable; boneKeys = m.boneKeys;
+#if !MMD_ORIGINAL_PROFILE
+            pmx21::CaptureSoftPose(Raw(), cloth);
+            if (!cloth) blendedCloth.reset();
+#endif
+            morphTable = m.morphs; boneMorphTable = m.boneMorphTable; ikTable = m.ikChains;
             boneOrderTable = m.boneOrderTable; boneOrderCount = m.boneOrderCount;
+            Capture(selectors, static_cast<const mdl::BoneOrderEntry*>(boneOrderTable), boneOrderCount);
             bones.resize(m.boneTable ? m.boneCount : 0u);
             for (std::size_t i = 0; i < bones.size(); ++i) bones[i].CaptureFrom(m.boneTable[i]);
             matrixParts.clear();
             Capture(morphs, m.morphs, m.morphCount);
-            Capture(boneMorphs, m.boneMorphTable, m.boneMorphCount);
+            Capture(boneMorphs, m.boneMorphTable, (std::max)(0, m.boneMorphCount));
             Capture(ik, m.ikChains, m.ikChainCount);
             Capture(boneCursors, m.boneKeyCursors, m.boneCount);
             Capture(morphCursors, m.morphKeyCursors, m.morphCount);
@@ -101,20 +125,6 @@ class PhysicsSamples {
             Capture(morphActive, m.morphTrackActive, m.morphCount);
             displayCursor = m.displayKeyCursor; displayActive = m.displayTrackActive;
             visible = m.loadComplete;
-        }
-        void CopyFrom(const ModelSample& src) {
-            slot = src.slot; model = src.model; boneTable = src.boneTable; boneKeys = src.boneKeys;
-            boneOrderTable = src.boneOrderTable; boneOrderCount = src.boneOrderCount;
-            Capture(bones, src.bones.data(), static_cast<unsigned>(src.bones.size()));
-            matrixParts.clear();
-            Capture(morphs, src.morphs.data(), static_cast<unsigned>(src.morphs.size()));
-            Capture(boneMorphs, src.boneMorphs.data(), static_cast<unsigned>(src.boneMorphs.size()));
-            Capture(ik, src.ik.data(), static_cast<unsigned>(src.ik.size()));
-            Capture(boneCursors, src.boneCursors.data(), static_cast<unsigned>(src.boneCursors.size()));
-            Capture(morphCursors, src.morphCursors.data(), static_cast<unsigned>(src.morphCursors.size()));
-            Capture(boneActive, src.boneActive.data(), static_cast<unsigned>(src.boneActive.size()));
-            Capture(morphActive, src.morphActive.data(), static_cast<unsigned>(src.morphActive.size()));
-            displayCursor = src.displayCursor; displayActive = src.displayActive; visible = src.visible;
         }
         const MatrixParts* PartsForBone(std::size_t index) const {
             // Exact endpoint frames and bones driven only by animation need no decomposition.
@@ -143,16 +153,42 @@ class PhysicsSamples {
         }
         bool Matches(MMDApp& app) const {
             const auto* m = mdl::Mdl(app.ModelSlot(slot));
+#if !MMD_ORIGINAL_PROFILE
+            if (m != model || !ClothMatches()) return false;
+#endif
             return m == model && m && m->boneTable == boneTable && m->boneKeys == boneKeys &&
-                m->boneCount == bones.size() && m->morphCount == morphs.size() &&
+                m->boneCount == bones.size() && m->morphs == morphTable && m->morphCount == morphs.size() &&
+                m->boneMorphTable == boneMorphTable && m->boneMorphCount >= 0 &&
+                static_cast<unsigned>(m->boneMorphCount) == boneMorphs.size() && m->ikChains == ikTable &&
                 m->ikChainCount == ik.size() && m->boneOrderTable == boneOrderTable &&
-                m->boneOrderCount == boneOrderCount;
+                m->boneOrderCount == boneOrderCount &&
+                (selectors.empty() || std::equal(selectors.begin(), selectors.end(),
+                    static_cast<const mdl::BoneOrderEntry*>(boneOrderTable),
+                    [](const auto& a, const auto& b) { return a.boneIndex == b.boneIndex; }));
         }
-        void RestoreTo() const {
+        bool ChangesPlaybackTracks() const noexcept {
+            const auto differs = [](const auto& stored, const auto* live) {
+                return live && !stored.empty() &&
+                    std::memcmp(stored.data(), live, stored.size() * sizeof(*live)) != 0;
+            };
+            return model->displayKeyCursor != displayCursor || model->displayTrackActive != displayActive ||
+                differs(boneCursors, model->boneKeyCursors) || differs(morphCursors, model->morphKeyCursors) ||
+                differs(boneActive, model->boneTrackActive) || differs(morphActive, model->morphTrackActive);
+        }
+        void RestoreTo(RestoreKind kind) const {
+#if !MMD_ORIGINAL_PROFILE
+            if (cloth) {
+                if (kind == RestoreKind::Solver) pmx21::SetSoftDisplay(Raw(), {});
+                else pmx21::SetSoftDisplay(Raw(), kind == RestoreKind::Blend ? blendedCloth : cloth);
+            }
+#endif
             auto& m = *model;
             if (m.boneTable) {
                 for (std::size_t i = 0; i < bones.size(); ++i) bones[i].RestoreTo(m.boneTable[i]);
             }
+            // RefreshIkSelectors also changes the link and its active window.
+            // The display track can go inactive before the next solver step.
+            Restore(selectors, static_cast<mdl::BoneOrderEntry*>(m.boneOrderTable));
             Restore(morphs, m.morphs);
             Restore(boneMorphs, m.boneMorphTable); Restore(ik, m.ikChains);
             Restore(boneCursors, m.boneKeyCursors); Restore(morphCursors, m.morphKeyCursors);
@@ -172,11 +208,6 @@ class PhysicsSamples {
             }
             models.resize(index);
         }
-        void CopyFrom(const Sample& src) {
-            time = src.time;
-            models.resize(src.models.size());
-            for (std::size_t i = 0; i < src.models.size(); ++i) models[i].CopyFrom(src.models[i]);
-        }
         bool Matches(MMDApp& app) const {
             unsigned count = 0;
             for (int slot = 0; slot < kModelSlotCount; ++slot) if (app.ModelSlot(slot)) ++count;
@@ -184,9 +215,21 @@ class PhysicsSamples {
             for (const auto& model : models) if (!model.Matches(app)) return false;
             return true;
         }
-        void RestoreTo() const { for (const auto& model : models) model.RestoreTo(); }
+        void RestoreTo(MMDApp& app, RestoreKind kind = RestoreKind::Endpoint) const {
+#if !MMD_ORIGINAL_PROFILE
+            // Restoring an endpoint can bypass the track walker entirely.
+            // Only compare while a worker consumes timeline snapshots.
+            const bool changed = plugins::TrackingTimelineSnapshots(&app) &&
+                std::any_of(models.begin(), models.end(),
+                            [](const auto& model) { return model.ChangesPlaybackTracks(); });
+#endif
+            for (const auto& model : models) model.RestoreTo(kind);
+#if !MMD_ORIGINAL_PROFILE
+            if (changed) plugins::InvalidateTimelineSnapshot(&app);
+#endif
+        }
     } lower_, upper_;
-    enum class LastDisplayKind : std::uint8_t { None, Upper, Lower, Blended, Materialized };
+    enum class LastDisplayKind : std::uint8_t { None, Upper, Lower, Blended, PreviousBlend, Materialized };
     mutable Sample lastDisplayed_;
     double rate_ = 0;
     bool hasLower_ = false;
@@ -224,16 +267,28 @@ class PhysicsSamples {
         for (int c = 0; c < 3; ++c) out[12 + c] = a[12 + c] * (1 - alpha) + b[12 + c] * alpha;
         return true;
     }
-    bool ApplyBlendedToApp(float alpha, int mode) const {
+    bool ApplyBlendedToApp(MMDApp& app, float alpha, int mode) const {
         for (std::size_t m = 0; m < lower_.models.size(); ++m) {
             const auto& a = lower_.models[m]; const auto& b = upper_.models[m];
+#if !MMD_ORIGINAL_PROFILE
+            if (a.cloth && (!b.cloth || !pmx21::PrepareSoftBlend(*a.cloth, *b.cloth, a.blendedCloth)))
+                return false;
+#endif
             for (std::size_t i = 0; i < a.bones.size(); ++i) {
                 const auto& from = a.bones[i]; const auto& to = b.bones[i];
                 if (!from.hasRigidBody || (mode != 1 && (from.physicsDisabled || to.physicsDisabled))) continue;
                 if (!a.PartsForBone(i) || !b.PartsForBone(i)) return false;
             }
         }
-        lower_.RestoreTo();
+#if !MMD_ORIGINAL_PROFILE
+        // Another model can reject the candidate. Keep the last published
+        // buffer intact until all decompositions and cloth mappings passed.
+        for (std::size_t m = 0; m < lower_.models.size(); ++m) {
+            const auto& a = lower_.models[m];
+            if (a.cloth) pmx21::BlendSoftPose(*a.cloth, *upper_.models[m].cloth, alpha, *a.blendedCloth);
+        }
+#endif
+        lower_.RestoreTo(app, RestoreKind::Blend);
         for (std::size_t m = 0; m < lower_.models.size(); ++m) {
             const auto& a = lower_.models[m]; const auto& b = upper_.models[m];
             for (std::size_t i = 0; i < a.bones.size(); ++i) {
@@ -248,33 +303,51 @@ class PhysicsSamples {
         }
         return true;
     }
-    void MaterializeLastDisplayed() const {
-        if (lastDisplayKind_ == LastDisplayKind::Upper) {
-            lastDisplayed_.CopyFrom(upper_);
-            lastDisplayKind_ = LastDisplayKind::Materialized;
-        } else if (lastDisplayKind_ == LastDisplayKind::Lower) {
-            lastDisplayed_.CopyFrom(lower_);
-            lastDisplayKind_ = LastDisplayKind::Materialized;
-        } else if (lastDisplayKind_ == LastDisplayKind::Blended) {
-            lastDisplayed_.CopyFrom(lower_);
-            lastDisplayed_.time = lastDisplayTime_;
-            const float alpha = lastDisplayAlpha_;
-            const int mode = lastDisplayMode_;
-            for (std::size_t m = 0; m < lower_.models.size(); ++m) {
-                const auto& a = lower_.models[m]; const auto& b = upper_.models[m];
-                auto& dst = lastDisplayed_.models[m];
-                for (std::size_t i = 0; i < a.bones.size(); ++i) {
-                    const auto& from = a.bones[i]; const auto& to = b.bones[i];
-                    if (!from.hasRigidBody || (mode != 1 && (from.physicsDisabled || to.physicsDisabled))) continue;
-                    auto& bone = dst.bones[i];
-                    for (int c = 0; c < 3; ++c)
-                        bone.ikBackup[c] = from.ikBackup[c] * (1 - alpha) + to.ikBackup[c] * alpha;
-                    affine::BlendSdefQuaternions(bone.ikBackup + 3, from.ikBackup + 3, to.ikBackup + 3, alpha);
-                    BlendMatrix(bone.matExtra, a, b, i, alpha);
-                }
+    // The left endpoint already belongs to lastDisplayed_. Blend in place
+    // before the right endpoint is recycled for another solver step.
+    void MaterializeBlend(const Sample& right) const {
+        lastDisplayed_.time = lastDisplayTime_;
+        const float alpha = lastDisplayAlpha_;
+        const int mode = lastDisplayMode_;
+        for (std::size_t m = 0; m < lastDisplayed_.models.size(); ++m) {
+            auto& a = lastDisplayed_.models[m];
+            const auto& b = right.models[m];
+#if !MMD_ORIGINAL_PROFILE
+            // Retain the accepted display data when recycling either endpoint.
+            // No extra interpolation or node copy is needed on a catch-up miss.
+            if (a.cloth) a.cloth.swap(a.blendedCloth);
+#endif
+            for (std::size_t i = 0; i < a.bones.size(); ++i) {
+                auto& from = a.bones[i];
+                const auto& to = b.bones[i];
+                if (!from.hasRigidBody || (mode != 1 && (from.physicsDisabled || to.physicsDisabled))) continue;
+                float matrix[16], quaternion[4];
+                if (!BlendMatrix(matrix, a, b, i, alpha)) continue;
+                affine::BlendSdefQuaternions(quaternion, from.ikBackup + 3, to.ikBackup + 3, alpha);
+                for (int c = 0; c < 3; ++c)
+                    from.ikBackup[c] = from.ikBackup[c] * (1 - alpha) + to.ikBackup[c] * alpha;
+                std::memcpy(from.ikBackup + 3, quaternion, sizeof(quaternion));
+                std::memcpy(from.matExtra, matrix, sizeof(matrix));
             }
+        }
+        lastDisplayKind_ = LastDisplayKind::Materialized;
+    }
+    // A checkpoint discards the old bracket. Keep the displayed endpoint
+    // by exchanging buffers, including the track cursors and link selectors.
+    void RetireBracket(bool replaceUpper) {
+        if (lastDisplayKind_ == LastDisplayKind::PreviousBlend) {
+            MaterializeBlend(lower_);
+        } else if (lastDisplayKind_ == LastDisplayKind::Blended) {
+            std::swap(lastDisplayed_, lower_);
+            MaterializeBlend(upper_);
+        } else if (lastDisplayKind_ == LastDisplayKind::Lower) {
+            std::swap(lastDisplayed_, lower_);
+            lastDisplayKind_ = LastDisplayKind::Materialized;
+        } else if (lastDisplayKind_ == LastDisplayKind::Upper && replaceUpper) {
+            std::swap(lastDisplayed_, upper_);
             lastDisplayKind_ = LastDisplayKind::Materialized;
         }
+        hasLower_ = false;
     }
 public:
     void Initialize(MMDApp& app, double time, double rate) {
@@ -286,30 +359,45 @@ public:
     bool Matches(MMDApp& app, double rate) const {
         return rate == rate_ && upper_.Matches(app) &&
             (!hasLower_ || lower_.Matches(app)) &&
-            (lastDisplayKind_ != LastDisplayKind::Materialized || lastDisplayed_.Matches(app));
+            ((lastDisplayKind_ != LastDisplayKind::Materialized && lastDisplayKind_ != LastDisplayKind::PreviousBlend) ||
+             lastDisplayed_.Matches(app));
     }
     // Keep a checkpoint when catch-up yields, without retaining a distant
     // sample that would interpolate across several fixed ticks.
     void Checkpoint(MMDApp& app, double time) {
-        if (time == upper_.time) return;
-        MaterializeLastDisplayed();
-        upper_.CaptureFrom(app, time);
-        hasLower_ = false;
+        if (time != upper_.time) CaptureCheckpoint(app, time);
     }
-    // Re-anchor the simulation endpoint after dropping overdue fixed steps,
-    // while keeping the previous completed display sample intact for fallback.
-    void RebaseSimulation(MMDApp& app, double time) {
-        MaterializeLastDisplayed();
+    // After executing a step the pose may have changed even if two
+    // adjacent times round to the same double at a distant origin.
+    void CaptureCheckpoint(MMDApp& app, double time) {
+        RetireBracket(true);
         upper_.CaptureFrom(app, time);
-        hasLower_ = false;
     }
-    void RestoreSimulation() const { upper_.RestoreTo(); }
+    // The solver pose is already stored, either by Checkpoint or by the
+    // previous pass. A debt-only pass can still have a blended live model.
+    // Advance only the endpoint time and invalidate the old bracket.
+    void SkipTo(double time) {
+        RetireBracket(false);
+        upper_.time = time;
+    }
+    bool RestoreSimulation(MMDApp& app) const {
+        if (!upper_.Matches(app)) return false;
+        upper_.RestoreTo(app, RestoreKind::Solver);
+        return true;
+    }
     void Complete(MMDApp& app, double time) {
         if (lastDisplayKind_ == LastDisplayKind::Upper) {
             lastDisplayKind_ = LastDisplayKind::Lower;
-        } else if (lastDisplayKind_ == LastDisplayKind::Lower ||
-                   lastDisplayKind_ == LastDisplayKind::Blended) {
-            MaterializeLastDisplayed();
+        } else if (lastDisplayKind_ == LastDisplayKind::Blended) {
+            // Keep both old endpoints until the next display succeeds. The
+            // normal path never needs to copy or blend the previous pose again.
+            std::swap(lastDisplayed_, lower_);
+            lastDisplayKind_ = LastDisplayKind::PreviousBlend;
+        } else if (lastDisplayKind_ == LastDisplayKind::Lower) {
+            std::swap(lastDisplayed_, lower_);
+            lastDisplayKind_ = LastDisplayKind::Materialized;
+        } else if (lastDisplayKind_ == LastDisplayKind::PreviousBlend) {
+            MaterializeBlend(lower_);
         }
         std::swap(lower_, upper_); upper_.CaptureFrom(app, time);
         hasLower_ = true;
@@ -320,43 +408,39 @@ public:
         return time >= start - epsilon && time <= upper_.time + epsilon;
     }
     bool HoldPreviousDisplay(MMDApp& app) const {
+        if (lastDisplayKind_ == LastDisplayKind::PreviousBlend) MaterializeBlend(lower_);
         if (lastDisplayKind_ == LastDisplayKind::Upper && upper_.Matches(app)) {
-            upper_.RestoreTo();
+            upper_.RestoreTo(app);
             return true;
         }
         if (lastDisplayKind_ == LastDisplayKind::Lower && hasLower_ && lower_.Matches(app)) {
-            lower_.RestoreTo();
+            lower_.RestoreTo(app);
             return true;
         }
         if (lastDisplayKind_ == LastDisplayKind::Blended && hasLower_ &&
             lower_.Matches(app) && upper_.Matches(app) &&
-            ApplyBlendedToApp(lastDisplayAlpha_, lastDisplayMode_)) {
+            ApplyBlendedToApp(app, lastDisplayAlpha_, lastDisplayMode_)) {
             return true;
         }
         if (lastDisplayKind_ == LastDisplayKind::Materialized && lastDisplayed_.Matches(app)) {
-            lastDisplayed_.RestoreTo();
+            lastDisplayed_.RestoreTo(app);
             return true;
         }
-        if (hasLower_ && lower_.Matches(app)) {
-            lower_.RestoreTo();
-            return true;
-        }
-        if (upper_.Matches(app)) {
-            upper_.RestoreTo();
-            return true;
-        }
+        // A newly captured endpoint may fit a replacement table even
+        // though the last displayed pose no longer does. Never publish it.
         return false;
     }
-    bool Apply(MMDApp& app, double time) const {
+    bool Apply(MMDApp& app, double time, float exactFraction = -1.f) const {
         if (!Covers(time) || !Matches(app, rate_)) return false;
-        if (!hasLower_ || time >= upper_.time) {
-            upper_.RestoreTo();
+        if (!hasLower_ || (exactFraction < 0 && time >= upper_.time)) {
+            upper_.RestoreTo(app);
             lastDisplayKind_ = LastDisplayKind::Upper;
             return true;
         }
         const int mode = app.NativePhysicsMode();
-        const float alpha = float(std::clamp((time - lower_.time) / (upper_.time - lower_.time), 0.0, 1.0));
-        if (!ApplyBlendedToApp(alpha, mode)) return false;
+        const float alpha = exactFraction >= 0 ? exactFraction :
+            float(std::clamp((time - lower_.time) / (upper_.time - lower_.time), 0.0, 1.0));
+        if (!ApplyBlendedToApp(app, alpha, mode)) return false;
         lastDisplayKind_ = LastDisplayKind::Blended;
         lastDisplayTime_ = time;
         lastDisplayAlpha_ = alpha;

@@ -52,6 +52,11 @@ struct Device final : test::DeviceProbeBase {
   HRESULT STDMETHODCALLTYPE GetRenderState(D3DRENDERSTATETYPE, DWORD* output) override { *output = D3DBLEND_ONE; return S_OK; }
   HRESULT STDMETHODCALLTYPE GetTextureStageState(DWORD, D3DTEXTURESTAGESTATETYPE, DWORD* output) override { *output = D3DTOP_DISABLE; return S_OK; }
   HRESULT STDMETHODCALLTYPE DrawPrimitive(D3DPRIMITIVETYPE, UINT, UINT) override { ++draw_calls; return S_OK; }
+  HRESULT STDMETHODCALLTYPE DrawIndexedPrimitive(D3DPRIMITIVETYPE type, INT base, UINT minimum, UINT vertices, UINT start, UINT count) override {
+    require(type == D3DPT_TRIANGLELIST && base == -1 && minimum == 2 && vertices == 3 && start == 4 && count == 5);
+    ++draw_calls;
+    return D3DERR_DEVICELOST;
+  }
   HRESULT STDMETHODCALLTYPE Reset(D3DPRESENT_PARAMETERS*) override { ++reset_calls; return reset_result; }
   HRESULT STDMETHODCALLTYPE GetCreationParameters(D3DDEVICE_CREATION_PARAMETERS* output) override { *output = {}; output->hFocusWindow = reinterpret_cast<HWND>(0x1111); return S_OK; }
 };
@@ -874,6 +879,39 @@ int main() {
     SceneRouter router(&device, state, callbacks);
     require(router.begin_scene(host) == S_OK);
     require(counters.initialize == 1 && counters.create == 1 && counters.begin == 1 && device.begin_calls == 1 && state.frame_time == 3.5f && resource.count == 2 && state.active_models && state.active_models->size() == 1);
+    // The first submission may be the plugin's own draw. It must reach
+    // the active scene once, with no host assignment, even on failure.
+    static State* nestedState;
+    static unsigned nestedCalls;
+    nestedState = &state;
+    static const auto checkNested = []() {
+      const auto& s = *nestedState;
+      require(!s.current_model && s.subset == ~std::uint32_t{} && !s.draw_type && !s.effect_file_used &&
+              !s.blend_mode && !s.texture && !s.sphere_texture && !s.sphere_used && !s.texture_used);
+      ++nestedCalls;
+    };
+    callbacks.draw_indexed_primitive = [](IDirect3DDevice9*, D3DPRIMITIVETYPE, INT, UINT, UINT, UINT, UINT) {
+      checkNested();
+      return E_FAIL;
+    };
+    callbacks.draw_primitive = [](IDirect3DDevice9*, D3DPRIMITIVETYPE, UINT, UINT) {
+      checkNested();
+      return D3DERR_DEVICELOST;
+    };
+    state.current_model = 17;
+    state.current_model_kind = ModelKind::pmd;
+    state.draw_type = 2;
+    state.subset = 23;
+    state.blend_mode = 1;
+    state.sphere_texture = state.texture = reinterpret_cast<IDirect3DBaseTexture9*>(0x4444);
+    state.effect_file_used = state.texture_used = state.sphere_used = true;
+    require(router.draw_callback_indexed(D3DPT_TRIANGLELIST, -1, 2, 3, 4, 5) == E_FAIL);
+    require(router.draw_callback_primitive(D3DPT_TRIANGLELIST, 4, 5) == D3DERR_DEVICELOST);
+    require(nestedCalls == 2 && state.current_model == 17 && state.current_model_kind == ModelKind::pmd &&
+            state.draw_type == 2 && state.subset == 23 && state.blend_mode == 1 && state.texture &&
+            state.sphere_texture == state.texture && state.effect_file_used && state.texture_used && state.sphere_used);
+    callbacks.draw_indexed_primitive = indexed;
+    callbacks.draw_primitive = draw;
     require(router.draw_indexed_primitive(host, D3DPT_TRIANGLELIST, -1, 2, 3, 4, 5) == S_OK);
     require(counters.indexed == 1 && state.current_model == id(0) && state.subset == 0 && state.draw_type == 2 && state.blend_mode == 1);
     require(router.draw_primitive(D3DPT_TRIANGLELIST, 4, 5) == S_OK && counters.draw == 1 && state.current_model == 0 && state.subset == 0xffffffff);
@@ -905,6 +943,24 @@ int main() {
     runtime.callbacks = callbacks;
     auto* wrapper = runtime.wrap(&device);
     require(wrapper && wrapper != &device && runtime.wrap(&device) == wrapper && runtime.unwrap(wrapper) == &device && device.references == 2);
+    // Draws issued inside a device callback use their own render state.
+    // The next host draw must still reach MME just once.
+    runtime.host = host;
+    runtime.host.current_object = zero;
+    static IDirect3DDevice9* callbackDevice = nullptr;
+    runtime.host.device_callback_active = [](IDirect3DDevice9* d) noexcept -> BOOL { return d == callbackDevice; };
+    callbackDevice = wrapper;
+    const auto nativeDraws = device.draw_calls, routed = counters.draw, indexedDraws = counters.indexed;
+    state.current_model = 17;
+    state.subset = 23;
+    require(wrapper->DrawPrimitive(D3DPT_TRIANGLELIST, 4, 5) == S_OK);
+    require(wrapper->DrawIndexedPrimitive(D3DPT_TRIANGLELIST, -1, 2, 3, 4, 5) == D3DERR_DEVICELOST);
+    require(counters.draw == routed && counters.indexed == indexedDraws && device.draw_calls == nativeDraws + 2);
+    require(state.current_model == 17 && state.subset == 23);
+    callbackDevice = nullptr;
+    require(wrapper->DrawIndexedPrimitive(D3DPT_TRIANGLELIST, -1, 2, 3, 4, 5) == S_OK);
+    require(wrapper->DrawPrimitive(D3DPT_TRIANGLELIST, 4, 5) == S_OK);
+    require(counters.draw == routed + 1 && counters.indexed == indexedDraws + 1 && device.draw_calls == nativeDraws + 2);
     require(wrapper->Release() == 0 && runtime.device_wrappers.empty());
     host_count = 1;
     host.object_backing = backing;
