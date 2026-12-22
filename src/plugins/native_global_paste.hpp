@@ -58,5 +58,9 @@ MmsResult PlanGlobalKeyPaste(MMDApp&, std::shared_ptr<HistoryChange>&) noexcept;
 // current real playhead, which is never moved to obtain the offset.
 MmsResult PlanGlobalKeyPaste(MMDApp&, const GlobalPasteSource&,
     std::shared_ptr<HistoryChange>&) noexcept;
+// Same non-negative destination contract as PlanGlobalKeyPaste, but allows
+// a negative playhead so SignedPasteAggregate can pair it with a negative half.
+MmsResult PlanGlobalKeyPasteSigned(MMDApp&, const GlobalPasteSource&,
+    std::shared_ptr<HistoryChange>&) noexcept;
 }
 #endif

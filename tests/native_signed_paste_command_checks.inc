@@ -1,4 +1,5 @@
 // Included after the real 420 batch fixtures. Invokes the actual 421 route.
+#include "../src/plugins/native_signed_model_convert.hpp"
 namespace {
 namespace signed_paste_command_checks {
 namespace batch = frame_copy_batch_checks;
@@ -188,12 +189,154 @@ void FrozenTrackNames() {
         "cross-model 421 resolves the copied duplicate by frozen name and occurrence");
     f.history.Reset();f.history.Collect();nf::Reset(f.app.get());f.app->ModelSlot(1)=nullptr;
 }
+
+void CrossZeroGlobalCommitUndoRedo(HistoryMode mode) {
+    batch::BatchFixture f(mode);
+    f.SelectMode(Mode::Global);
+    // Normalize the native camera pool to a valid chain (BatchFixture leaves an
+    // unlinked synthetic slot that PlanCameraKeyPastePart rightly rejects).
+    auto* camPool=f.app->CameraKeys();
+    const auto camCap=mdl::KeyPoolCapacity(camPool);
+    for(std::size_t i=1;i<camCap;++i)camPool[i]=mdl::CameraKey{};
+    camPool[0].frame=0;camPool[0].previous=0;camPool[0].next=0;
+    camPool[0].fov=30;camPool[0].perspective=1;camPool[0].parentModel=-1;camPool[0].parentBone=-1;
+    f.app->CameraFov()=30.f;
+    f.app->CameraPositionX()=11.f;
+    Check(nf::RegisterGlobal(f.app.get(),nf::Global::Camera,-40),"register camera at -40 for cross-zero paste");
+    f.app->LightColor()[0]=0.25f;
+    Check(nf::RegisterGlobal(f.app.get(),nf::Global::Light,-70),"register light at -70 for cross-zero paste");
+    const auto receipt=batch::Copy(f,Mode::Global,false,true);
+    Check(receipt && !receipt->hasNative && plugins::FrameCopyBatchCurrent(*f.app,*receipt),
+        "cross-zero global copy receipt is valid and negative-only");
+    const auto expectedCamX=batch::source::Row(*receipt->negative,2,-40).values[0];
+    const auto expectedLightR=batch::source::Row(*receipt->negative,3,-70).values[3];
+    const auto beforeCount=nf::Count(f.app.get());
+    const auto beforeCam0X=f.app->CameraKeys()[0].eye[0];
+    const auto beforeUndo=f.history.UndoCount();
+
+    f.app->CurrentFrame()=-30; // light(-70) -> -30 (neg), camera(-40) -> 0 (nonNeg)
+    CmdControl400(f.app.get(),nullptr,421,0);
+    const auto after=batch::source::Capture(*f.app);
+    Check(nf::Count(f.app.get())==beforeCount+1 && f.history.UndoCount()==beforeUndo+1 &&
+        batch::source::Row(*after,3,-30).values[3]==expectedLightR &&
+        f.app->CameraKeys()[0].eye[0]==float(expectedCamX),
+        "cross-zero global 421 commits negative light and frame-0 camera in one SharedHistory node");
+
+    HistoryCommand(f,400);
+    Check(f.history.UndoCount()==beforeUndo && f.history.RedoCount()==1 &&
+        nf::Count(f.app.get())==beforeCount &&
+        f.app->CameraKeys()[0].eye[0]==beforeCam0X,
+        "one Undo removes both negative and frame-0 cross-zero pasted keys");
+
+    HistoryCommand(f,401);
+    Check(f.history.UndoCount()==beforeUndo+1 && !f.history.RedoCount() &&
+        nf::Count(f.app.get())==beforeCount+1 &&
+        f.app->CameraKeys()[0].eye[0]==float(expectedCamX),
+        "one Redo restores both negative and frame-0 cross-zero pasted keys");
+}
+
+void CrossZeroModelCommitUndoRedo(HistoryMode mode) {
+    batch::BatchFixture f(mode);
+    f.SelectMode(Mode::Model);
+    // Reset negative store and normalize native model pool root slots to valid
+    // frame-0 anchors so the copied batch contains strictly morph(-70) + bone(-40).
+    nf::Reset(f.app.get());
+    f.model.m->boneKeys[0].frame=0;f.model.m->boneKeys[0].previous=0;f.model.m->boneKeys[0].next=0;
+    f.model.m->morphKeys[0].frame=0;f.model.m->morphKeys[0].previous=0;f.model.m->morphKeys[0].next=0;
+    f.model.m->displayKeys[0].frame=0;f.model.m->displayKeys[0].previous=0;f.model.m->displayKeys[0].next=0;
+    // Bone 0 at -40, morph 0 at -70; paste at origin -30 so morph -> -30 (neg) and bone -> 0 (nonNeg).
+    f.model.bones[0].trans[0]=9.5f;
+    Check(nf::RegisterBone(f.model.raw(),0,-40),"register bone at -40 for cross-zero paste");
+    f.model.morphs[0].value=0.75f;
+    Check(nf::RegisterMorph(f.model.raw(),0,-70,0.75f),"register morph at -70 for cross-zero paste");
+    f.SelectSources(false,true);
+    const auto receipt=batch::Copy(f,Mode::Model,false,true);
+    Check(receipt && !receipt->hasNative && plugins::FrameCopyBatchCurrent(*f.app,*receipt),
+        "cross-zero model copy receipt is valid and negative-only");
+    const auto beforeCount=nf::Count(f.app.get());
+    const auto beforeBone0X=f.model.m->boneKeys[0].position[0];
+    const auto beforeUndo=f.history.UndoCount();
+
+    f.app->CurrentFrame()=-30;
+    CmdControl400(f.app.get(),nullptr,421,0);
+    const auto after=batch::source::Capture(*f.app);
+    Check(nf::Count(f.app.get())==beforeCount+1 && f.history.UndoCount()==beforeUndo+1 &&
+        batch::source::Row(*after,0,-30,true).values[0]==0.75 &&
+        f.model.m->boneKeys[0].position[0]==9.5f,
+        "cross-zero model 421 commits negative morph and frame-0 bone in one SharedHistory node");
+
+    HistoryCommand(f,400);
+    Check(f.history.UndoCount()==beforeUndo && f.history.RedoCount()==1 &&
+        nf::Count(f.app.get())==beforeCount &&
+        f.model.m->boneKeys[0].position[0]==beforeBone0X,
+        "one Undo removes both negative morph and frame-0 bone cross-zero pasted keys");
+
+    HistoryCommand(f,401);
+    Check(f.history.UndoCount()==beforeUndo+1 && !f.history.RedoCount() &&
+        nf::Count(f.app.get())==beforeCount+1 &&
+        f.model.m->boneKeys[0].position[0]==9.5f,
+        "one Redo restores both negative morph and frame-0 bone cross-zero pasted keys");
+}
+
+void CrossZeroModelDisplayRefused(HistoryMode mode) {
+    batch::BatchFixture f(mode);
+    f.SelectMode(Mode::Model);
+    nf::Reset(f.app.get());
+    f.model.m->boneKeys[0].frame=0;f.model.m->boneKeys[0].previous=0;f.model.m->boneKeys[0].next=0;
+    f.model.m->morphKeys[0].frame=0;f.model.m->morphKeys[0].previous=0;f.model.m->morphKeys[0].next=0;
+    f.model.m->displayKeys[0].frame=0;f.model.m->displayKeys[0].previous=0;f.model.m->displayKeys[0].next=0;
+    Check(nf::RegisterMorph(f.model.raw(),0,-70,0.5f),"register negative morph at -70");
+    Check(nf::RegisterDisplay(f.model.raw(),-40),"register negative display at -40");
+    f.SelectSources(false,true);
+    const auto receipt=batch::Copy(f,Mode::Model,false,true);
+    Check(receipt && !receipt->hasNative && plugins::FrameCopyBatchCurrent(*f.app,*receipt),
+        "display cross-zero receipt is negative-only");
+    const auto beforeCount=nf::Count(f.app.get());
+    const auto beforeUndo=f.history.UndoCount();
+    const auto beforeDisplayVis=f.model.m->displayKeys[0].visible;
+    f.app->CurrentFrame()=-30; // morph -> -30 (neg), display -> 0 (nonNeg, refused)
+    CmdControl400(f.app.get(),nullptr,421,0);
+    Check(nf::Count(f.app.get())==beforeCount && f.history.UndoCount()==beforeUndo &&
+        f.model.m->displayKeys[0].visible==beforeDisplayVis,
+        "cross-zero model batch containing display key refuses atomically with zero partial writes");
+}
+
+void CrossZeroGlobalBudgetRefused(HistoryMode mode) {
+    batch::BatchFixture f(mode);
+    f.SelectMode(Mode::Global);
+    auto* camPool=f.app->CameraKeys();
+    const auto camCap=mdl::KeyPoolCapacity(camPool);
+    for(std::size_t i=1;i<camCap;++i)camPool[i]=mdl::CameraKey{};
+    camPool[0].frame=0;camPool[0].previous=0;camPool[0].next=0;
+    camPool[0].fov=30;camPool[0].perspective=1;camPool[0].parentModel=-1;camPool[0].parentBone=-1;
+    f.app->CameraFov()=30.f;
+    f.app->CameraPositionX()=11.f;
+    Check(nf::RegisterGlobal(f.app.get(),nf::Global::Camera,-40),"register camera at -40 for budget test");
+    f.app->LightColor()[0]=0.25f;
+    Check(nf::RegisterGlobal(f.app.get(),nf::Global::Light,-70),"register light at -70 for budget test");
+    const auto receipt=batch::Copy(f,Mode::Global,false,true);
+    Check(receipt && !receipt->hasNative && plugins::FrameCopyBatchCurrent(*f.app,*receipt),
+        "budget test receipt is negative-only");
+    const auto beforeCount=nf::Count(f.app.get());
+    const auto beforeCam0X=f.app->CameraKeys()[0].eye[0];
+    Check(f.history.Configure(mode,30,1)==MMS_OK,"shrink history budget below aggregate charge");
+    const auto beforeUndo=f.history.UndoCount();
+    f.app->CurrentFrame()=-30;
+    CmdControl400(f.app.get(),nullptr,421,0);
+    Check(nf::Count(f.app.get())==beforeCount && f.history.UndoCount()==beforeUndo &&
+        f.app->CameraKeys()[0].eye[0]==beforeCam0X,
+        "over-budget cross-zero global paste publishes neither negative nor frame-0 key");
+}
 }
 
 void NativeSignedPasteCommandChecks() {
     using namespace signed_paste_command_checks;
     for(auto mode:{HistoryMode::AllOperations,HistoryMode::ExplicitOnly}) {
         PeerClipboard(mode);
+        CrossZeroGlobalCommitUndoRedo(mode);
+        CrossZeroGlobalBudgetRefused(mode);
+        CrossZeroModelCommitUndoRedo(mode);
+        CrossZeroModelDisplayRefused(mode);
         MixedDestinationRefused(mode,Mode::Global);
         MixedDestinationRefused(mode,Mode::Model);
     }

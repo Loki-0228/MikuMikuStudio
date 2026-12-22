@@ -404,7 +404,7 @@ template<class K> struct PastePart final:GlobalPastePart,std::enable_shared_from
         out.reset();if(!Structure()||!authoring.IsCurrent())return MMS_E_STALE;
         if(generation==UINT64_MAX)return MMS_E_NOT_READY;
         return Boundary([&]() -> MmsResult {
-            if(app.CurrentFrame()<0||app.CurrentFrame()>frame_limits::maximum||!FinitePose(ReadPose<K>(app)))return MMS_E_ARGUMENT;
+            if(app.CurrentFrame()<frame_limits::minimum||app.CurrentFrame()>frame_limits::maximum||!FinitePose(ReadPose<K>(app)))return MMS_E_ARGUMENT;
             auto candidate=std::make_unique<Candidate>(this->shared_from_this(),forward);
             candidate->dependencies=Chain<K>(candidate->capacity,[&](unsigned i){return candidate->pool[i];});
             std::uint64_t needed=capacity;

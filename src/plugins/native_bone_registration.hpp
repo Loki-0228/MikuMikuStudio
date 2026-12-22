@@ -207,6 +207,6 @@ MmsResult PlanBoneKeyPaste(MMDApp&, unsigned modelSlot, bool mirror,
     std::shared_ptr<DisplayKeyDeletion> display = {}) noexcept;
 MmsResult PlanBoneKeyPaste(MMDApp&,unsigned modelSlot,bool mirror,const ModelPasteSource&,
     std::shared_ptr<HistoryChange>&,ModelPasteFamilyResult* aggregate=nullptr,
-    std::shared_ptr<DisplayKeyDeletion> display={}) noexcept;
+    std::shared_ptr<DisplayKeyDeletion> display={},bool allowNegativePlayhead=false) noexcept;
 }
 #endif

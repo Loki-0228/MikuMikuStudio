@@ -142,17 +142,25 @@ void PasteCopiedNegativeKeys(MMDApp& app,plugins::SharedHistory& history,const S
     auto remaining=(std::min)(history.MaxBytes(),std::uint64_t(64)*1024*1024);
     const auto charge=[&](std::uint64_t bytes){if(bytes>remaining)return false;remaining-=bytes;return true;};
     if(!charge(detail::RetainedKeyBytes(state->keys)))return;
+
+    std::vector<plugins::SignedPasteKeyIntent> intents;
+    intents.reserve(batch.negative->keys.size());
+    for(std::size_t i=0;i<batch.negative->keys.size();++i) {
+        const auto& source=batch.negative->keys[i];
+        if(source.frame<first || source.frame>=0)return;
+        intents.push_back({source.target,source.morph,std::int64_t(source.frame)-first,i});
+    }
+    const auto partition=plugins::PlanSignedPastePartition(origin,intents,true);
+    if(partition.status!=plugins::SignedPastePlanStatus::Ok)return;
+
     auto next=state->keys;
     for(auto& key:next)if(InActiveTimeline(app,key) && Current(app,key))key.selected=false;
-    std::set<std::tuple<int,int,bool>> destinations;
-    for(const auto& source:batch.negative->keys) {
-        std::int32_t frame=0;
-        if(source.frame<first || source.frame>=0 ||
-           !plugins::ResolveSignedPasteFrame(origin,std::int64_t(source.frame)-first,frame) || frame>=0)return;
+    for(const auto& resolved:partition.negative) {
+        const auto& source=batch.negative->keys[resolved.sourceIndex];
+        const std::int32_t frame=resolved.destinationFrame;
         Key key{const_cast<unsigned char*>(source.model),source.identity,source.target,frame,source.morph,
             true,source.values,std::int64_t(source.frame)-first};
-        if(!CopiedNegativeTarget(app,source,key) || !CopiedNegativeValue(key) || !CopiedNegativeParent(app,key) ||
-           !destinations.emplace(key.target,key.frame,key.morph).second)return;
+        if(!CopiedNegativeTarget(app,source,key) || !CopiedNegativeValue(key) || !CopiedNegativeParent(app,key))return;
         if(!charge(sizeof(Key)+128) || !charge(authoring::RetainedBytes(source.author)))return;
         if(frame!=source.frame && source.author && source.author->Semantics()==authoring::Mode::Authored &&
            !charge(authoring::RetainedBytes(source.author)))return;
@@ -162,17 +170,65 @@ void PasteCopiedNegativeKeys(MMDApp& app,plugins::SharedHistory& history,const S
         });
         if(at==next.end())next.push_back(std::move(key));else *at=std::move(key);
     }
-    if(SameKeys(state->keys,next)) {
-        // A same-value paste can change selection without recording an edit.
+
+    if(partition.nonNegative.empty()) {
+        if(SameKeys(state->keys,next)) {
+            // A same-value paste can change selection without recording an edit.
+            if(!current())return;
+            for(std::size_t i=0;i<next.size();++i)states.find(&app)->second.keys[i].selected=next[i].selected;
+        } else {
+            auto change=std::make_shared<NegativeChange>(app,*state,std::move(next),nullptr,true);
+            std::unique_ptr<plugins::SharedHistory::NativeTransaction> transaction;
+            if(history.PrepareNative("Paste negative keys",std::move(change),transaction) || !current() ||
+               history.CommitNative(std::move(transaction)))return;
+            plugins::PublishBoundPoseEdit(app,history);
+        }
+        RefreshNegativePaste(app);
+        return;
+    }
+
+    // Cross-zero paste: pair negative-side NegativeChange with the matching
+    // non-negative native planner inside one atomic SharedHistory node.
+    std::shared_ptr<plugins::HistoryChange> posChange;
+    if(global) {
+        plugins::GlobalPasteSource posSource;
+        for(const auto& resolved:partition.nonNegative) {
+            const auto& source=batch.negative->keys[resolved.sourceIndex];
+            Key check{const_cast<unsigned char*>(source.model),source.identity,source.target,-1,source.morph,
+                true,source.values,std::int64_t(source.frame)-first};
+            if(!CopiedNegativeValue(check) || !CopiedNegativeParent(app,check))return;
+            if(!plugins::AppendSignedGlobalToPasteSource(source.target,resolved.destinationFrame,source.values,posSource))return;
+        }
+        if(plugins::PlanGlobalKeyPasteSigned(app,posSource,posChange)!=MMS_OK)return;
+    } else {
+        plugins::ModelPasteSource posSource;
+        for(const auto& resolved:partition.nonNegative) {
+            const auto& source=batch.negative->keys[resolved.sourceIndex];
+            Key check{const_cast<unsigned char*>(source.model),source.identity,source.target,-1,source.morph,
+                true,source.values,std::int64_t(source.frame)-first};
+            if(!CopiedNegativeTarget(app,source,check) || check.target<0 ||
+               !CopiedNegativeValue(check) || !CopiedNegativeParent(app,check))return;
+            const auto nameLen=strnlen(source.name.data(),source.name.size());
+            if(!plugins::AppendSignedModelToPasteSource(source.morph,check.target,
+                std::string_view(source.name.data(),nameLen),resolved.destinationFrame,source.values,posSource))return;
+        }
+        if(plugins::PlanModelKeyPasteSigned(app,slot,posSource,posChange)!=MMS_OK)return;
+    }
+    std::shared_ptr<plugins::HistoryChange> negChange;
+    if(!SameKeys(state->keys,next)) {
+        negChange=std::make_shared<NegativeChange>(app,*state,std::move(next),nullptr,true);
+    }
+    if(!negChange && !posChange) {
         if(!current())return;
         for(std::size_t i=0;i<next.size();++i)states.find(&app)->second.keys[i].selected=next[i].selected;
-    } else {
-        auto change=std::make_shared<NegativeChange>(app,*state,std::move(next),nullptr,true);
-        std::unique_ptr<plugins::SharedHistory::NativeTransaction> transaction;
-        if(history.PrepareNative("Paste negative keys",std::move(change),transaction) || !current() ||
-           history.CommitNative(std::move(transaction)))return;
-        plugins::PublishBoundPoseEdit(app,history);
+        RefreshNegativePaste(app);
+        return;
     }
+    auto aggregate=std::make_shared<plugins::SignedPasteAggregate>(std::move(negChange),std::move(posChange));
+    std::unique_ptr<plugins::SharedHistory::NativeTransaction> transaction;
+    if(history.PrepareNative("Paste signed keys",std::move(aggregate),transaction) || !current() ||
+       history.CommitNative(std::move(transaction)))return;
+    plugins::PublishBoundPoseEdit(app,history);
     RefreshNegativePaste(app);
 }
 bool TryBoundNegativeCommand(MMDApp* app,unsigned id,bool useCopyReceipt) noexcept {

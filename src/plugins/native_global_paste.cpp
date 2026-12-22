@@ -18,7 +18,8 @@ struct GlobalPaste final:HistoryChange,std::enable_shared_from_this<GlobalPaste>
     MMDApp& app;GlobalKeySelection selection;int playhead;
     std::uint32_t beforeLast,afterLast;std::uint64_t generation=1;bool published=false;
     std::vector<std::shared_ptr<GlobalPastePart>> parts;
-    explicit GlobalPaste(MMDApp& a):app(a),selection(a),playhead(a.CurrentFrame()),beforeLast(a.LastRegisteredFrame()),afterLast(beforeLast){}
+    bool allowNegativePlayhead = false;
+    explicit GlobalPaste(MMDApp& a, bool allowNegative = false):app(a),selection(a),playhead(a.CurrentFrame()),beforeLast(a.LastRegisteredFrame()),afterLast(beforeLast),allowNegativePlayhead(allowNegative){}
     struct Candidate final:PreparedHistoryChange {
         std::shared_ptr<GlobalPaste> source;bool forward,consumed=false;std::uint64_t generation;
         int frame;std::unique_ptr<GlobalKeySelection::Candidate> selection;
@@ -46,7 +47,8 @@ struct GlobalPaste final:HistoryChange,std::enable_shared_from_this<GlobalPaste>
         out.reset();if(generation==UINT64_MAX)return MMS_E_NOT_READY;
         if((!published&&(!forward||app.CurrentFrame()!=playhead))||app.LastRegisteredFrame()!=(forward?beforeLast:afterLast))return MMS_E_STALE;
         return Boundary([&]()->MmsResult {
-            if(app.CurrentFrame()<0||app.CurrentFrame()>frame_limits::maximum)return MMS_E_ARGUMENT;
+            const int minFrame=allowNegativePlayhead?frame_limits::minimum:0;
+            if(app.CurrentFrame()<minFrame||app.CurrentFrame()>frame_limits::maximum)return MMS_E_ARGUMENT;
             auto candidate=std::make_unique<Candidate>(shared_from_this(),forward);
             try{candidate->selection=selection.Prepare(forward,!published);}
             catch(const std::invalid_argument&){return MMS_E_STALE;}
@@ -98,10 +100,12 @@ MmsResult PlanGlobalKeyPaste(MMDApp& app,std::shared_ptr<HistoryChange>& out) no
         return PlanGlobalKeyPaste(app,source,out);
     });
 }
-MmsResult PlanGlobalKeyPaste(MMDApp& app,const GlobalPasteSource& source,std::shared_ptr<HistoryChange>& out) noexcept {
+namespace {
+MmsResult PlanGlobalKeyPasteImpl(MMDApp& app,const GlobalPasteSource& source,std::shared_ptr<HistoryChange>& out,bool allowNegativePlayhead) noexcept {
     out.reset();
     if(app.PlaybackActive()||app.FrameStepPlayback()||app.state.recordPlaybackStartPending||app.SceneMutationInProgress())return MMS_E_NOT_READY;
-    if(app.CurrentFrame()<0||app.CurrentFrame()>frame_limits::maximum||source.frameOffset>unsigned(frame_limits::maximum)||
+    const int minFrame=allowNegativePlayhead?frame_limits::minimum:0;
+    if(app.CurrentFrame()<minFrame||app.CurrentFrame()>frame_limits::maximum||source.frameOffset>unsigned(frame_limits::maximum)||
         source.cameras.size()>mdl::KeyPoolLimit<mdl::CameraKey>()||source.lights.size()>mdl::KeyPoolLimit<mdl::LightKey>()||
         source.shadows.size()>mdl::KeyPoolLimit<mdl::SelfShadowKey>()||source.gravity.size()>mdl::KeyPoolLimit<mdl::GravityKey>()||
         source.accessories.size()>mdl::KeyPoolLimit<mdl::AccessoryKey>())return MMS_E_ARGUMENT;
@@ -112,7 +116,7 @@ MmsResult PlanGlobalKeyPaste(MMDApp& app,const GlobalPasteSource& source,std::sh
             if(key.slot>=accessorySlots.size()||!app.AccessorySlot(key.slot))return MMS_E_NOT_READY;
             accessorySlots[key.slot]=true;
         }
-        auto change=std::make_shared<GlobalPaste>(app);bool changed=false;
+        auto change=std::make_shared<GlobalPaste>(app,allowNegativePlayhead);bool changed=false;
         const auto add=[&](auto plan)->MmsResult {GlobalPasteFamilyResult result;
             if(auto error=plan(result))return error;
             if(result.part){change->parts.push_back(std::move(result.part));changed|=result.dataChanged;
@@ -127,6 +131,13 @@ MmsResult PlanGlobalKeyPaste(MMDApp& app,const GlobalPasteSource& source,std::sh
             if(auto result=add([&](auto& r){return PlanAccessoryKeyPastePart(app,slot,source,r);}))return result;
         if(changed)out=std::move(change);return MMS_OK;
     });
+}
+}
+MmsResult PlanGlobalKeyPaste(MMDApp& app,const GlobalPasteSource& source,std::shared_ptr<HistoryChange>& out) noexcept {
+    return PlanGlobalKeyPasteImpl(app,source,out,false);
+}
+MmsResult PlanGlobalKeyPasteSigned(MMDApp& app,const GlobalPasteSource& source,std::shared_ptr<HistoryChange>& out) noexcept {
+    return PlanGlobalKeyPasteImpl(app,source,out,true);
 }
 }
 #endif

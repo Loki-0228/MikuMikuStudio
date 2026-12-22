@@ -170,6 +170,7 @@ struct RegistrationChange final : BoneKeyDeletion, std::enable_shared_from_this<
     bool deletionRecord = false,moving = false;
     bool signedRangeEdit = false;
     bool batchMotionRange = false;
+    bool allowNegativePlayhead = false;
     std::optional<legacy_undo::Receipt> ordinaryMotionCursor;
     std::vector<unsigned char> moveMarks;
     unsigned char rulePhysicsMode = 0;
@@ -606,7 +607,7 @@ struct RegistrationChange final : BoneKeyDeletion, std::enable_shared_from_this<
             if ((scaleChanged || observeAuthoring) && !bone_scale::AuthoringState::Capture(model).Equals(forward ? scaleBefore : scaleAfter)) return MMS_E_STALE;
             if ((curvesChanged || observeAuthoring) && !bone_curve::AuthoringState::Capture(model)->Equals(forward ? *curveBefore : *curveAfter)) return MMS_E_STALE;
             if (!mdl::BoneKeyPoolGrowth::Prepare(m, needed, candidate->growth)) return MMS_E_MEMORY;
-            const bool signedFrameLine = (batchMotionRange || (published && frameLineSourceKeyCount)) &&
+            const bool signedFrameLine = (batchMotionRange || allowNegativePlayhead || (published && frameLineSourceKeyCount)) &&
                 app.CurrentFrame() < 0;
             if ((candidate->deferPose || (signedFrameLine && !bone_scale::HasPoseStorage(model))) && !evaluationBones.empty())
                 candidate->signedPoseStorage = bone_scale::PoseStorageLease::Prepare(model);
@@ -1218,7 +1219,7 @@ MmsResult PlanBoneKeyPaste(MMDApp& app, unsigned slot, bool mirror,
 }
 MmsResult PlanBoneKeyPaste(MMDApp& app,unsigned slot,bool mirror,const ModelPasteSource& input,
     std::shared_ptr<HistoryChange>& out,ModelPasteFamilyResult* aggregate,
-    std::shared_ptr<DisplayKeyDeletion> display) noexcept {
+    std::shared_ptr<DisplayKeyDeletion> display,bool allowNegativePlayhead) noexcept {
     out.reset();
     if(aggregate)*aggregate={};
     if(auto result=ValidateModelPasteSource(input,ModelPasteBones))return result;
@@ -1235,7 +1236,7 @@ MmsResult PlanBoneKeyPaste(MMDApp& app,unsigned slot,bool mirror,const ModelPast
         };
         const auto count = input.bones.size();
         if (!count&&input.boneCurveBlock.empty()) return displayOnly();
-        if (count > mdl::kBoneKeyCapacityLimit || app.CurrentFrame() < 0)
+        if (count > mdl::kBoneKeyCapacityLimit || app.CurrentFrame() < (allowNegativePlayhead ? frame_limits::minimum : 0))
             return MMS_E_ARGUMENT;
         KeyPlan plan(model, true);
         const auto owners = ValidateOwners(plan);
@@ -1244,6 +1245,7 @@ MmsResult PlanBoneKeyPaste(MMDApp& app,unsigned slot,bool mirror,const ModelPast
         auto change = NewKeyChange(app, slot);
         change->publishMetadata=aggregate==nullptr;
         change->preserveKeyMarks=aggregate!=nullptr;
+        change->allowNegativePlayhead=allowNegativePlayhead;
         // Freeze the name table which selected the destination, including
         // unmatched names and the native suffix-only left/right search.
         for (unsigned bone = 0; bone < model.boneCount; ++bone) {

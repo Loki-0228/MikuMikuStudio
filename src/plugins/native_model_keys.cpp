@@ -1131,11 +1131,13 @@ MmsResult PlanModelKeyPaste(MMDApp& app,unsigned slot,std::shared_ptr<HistoryCha
     if(auto result=CaptureModelPasteSource(app,source))return result;
     return PlanModelKeyPaste(app,slot,source,out);
 }
-MmsResult PlanModelKeyPaste(MMDApp& app,unsigned slot,const ModelPasteSource& source,std::shared_ptr<HistoryChange>& out,ModelPasteReport* report) noexcept {
+namespace {
+MmsResult PlanModelKeyPasteImpl(MMDApp& app,unsigned slot,const ModelPasteSource& source,std::shared_ptr<HistoryChange>& out,ModelPasteReport* report,bool allowNegativePlayhead) noexcept {
     out.reset();if(report)*report={};
     if(slot>=kModelSlotCount||!app.ModelSlot(slot)||app.PlaybackActive()||app.FrameStepPlayback()||
         app.state.recordPlaybackStartPending||app.SceneMutationInProgress())return MMS_E_NOT_READY;
-    if(app.CurrentFrame()<0||app.CurrentFrame()>frame_limits::maximum)return MMS_E_ARGUMENT;
+    const int minFrame=allowNegativePlayhead?frame_limits::minimum:0;
+    if(app.CurrentFrame()<minFrame||app.CurrentFrame()>frame_limits::maximum)return MMS_E_ARGUMENT;
     if(auto result=ValidateModelPasteSource(source))return result;
     return Boundary([&]()->MmsResult {
         if(source.bones.empty()&&source.morphs.empty()&&source.displays.empty()&&source.boneCurveBlock.empty()&&source.morphCurveBlock.empty())return MMS_OK;
@@ -1155,7 +1157,7 @@ MmsResult PlanModelKeyPaste(MMDApp& app,unsigned slot,const ModelPasteSource& so
             if(record.targetResolved&&record.targetIndex>=0)return MMS_E_ARGUMENT;
         if(model.boneCount&&(!source.bones.empty()||!source.boneCurveBlock.empty()||display)){
             std::shared_ptr<HistoryChange> part;
-            if(auto error=PlanBoneKeyPaste(app,slot,false,source,part,&results[0],display))return error;
+            if(auto error=PlanBoneKeyPaste(app,slot,false,source,part,&results[0],display,allowNegativePlayhead))return error;
         }
         if(!source.morphs.empty()||!source.morphCurveBlock.empty()){
             std::shared_ptr<HistoryChange> part;
@@ -1195,6 +1197,13 @@ MmsResult PlanModelKeyPaste(MMDApp& app,unsigned slot,const ModelPasteSource& so
         change->parts[3]=std::move(metadata);out=std::move(change);
         if(report)report->boneCurvesSkipped=boneCurvesSkipped;return MMS_OK;
     });
+}
+}
+MmsResult PlanModelKeyPaste(MMDApp& app,unsigned slot,const ModelPasteSource& source,std::shared_ptr<HistoryChange>& out,ModelPasteReport* report) noexcept {
+    return PlanModelKeyPasteImpl(app,slot,source,out,report,false);
+}
+MmsResult PlanModelKeyPasteSigned(MMDApp& app,unsigned slot,const ModelPasteSource& source,std::shared_ptr<HistoryChange>& out,ModelPasteReport* report) noexcept {
+    return PlanModelKeyPasteImpl(app,slot,source,out,report,true);
 }
 MmsResult PlanModelRangeScale(MMDApp& app, unsigned slot, const ModelRangeScaleOptions& options,
     std::shared_ptr<HistoryChange>& out) noexcept {
