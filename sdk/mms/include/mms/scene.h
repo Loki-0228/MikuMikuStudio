@@ -58,6 +58,8 @@
 #define MMS_MORPH_UV3 6u
 #define MMS_MORPH_UV4 7u
 #define MMS_MORPH_MATERIAL 8u
+#define MMS_MORPH_FLIP 9u
+#define MMS_MORPH_IMPULSE 10u
 #define MMS_MORPH_BASE 1u
 #define MMS_MORPH_PANEL_SHIFT 8u
 #define MMS_MORPH_PANEL_MASK 0x700u
@@ -96,6 +98,17 @@ typedef struct MmsDrawOrderV1 {
 	int32_t rank;
 	uint32_t slot;
 } MmsDrawOrderV1;
+/* Bind-stage cache keys for one previously captured object. Compare only
+   like fields of the same object generation. observedChannels covers data
+   captured so far. Reacquire when required bits are absent or dirty, even
+   if the published revision numbers still match. Unobserved detail
+   revisions are zero. Pose is the fixed bind pose, not a playback clock. */
+typedef struct MmsSceneRevisionsV1 {
+	MmsHeader h;
+	uint64_t observedChannels, dirtyChannels;
+	uint64_t structureRevision, meshRevision, materialRevision, poseRevision;
+	uint64_t topologyRevision, vertexRevision, bindingRevision, textureRevision;
+} MmsSceneRevisionsV1;
 typedef struct MmsVertexV1 {
 	float position[3], normal[3], uv[2], additionalUv[16], edgeScale;
 	MmsId sourceVertex;
@@ -129,6 +142,15 @@ typedef struct MmsMorphV1 {
 	MmsSpan elements;
 } MmsMorphV1;
 typedef struct MmsMorphGroupElementV1 { MmsId morph; float weight; uint32_t reserved; } MmsMorphGroupElementV1;
+/* Flip entries are ordered choices with replacement weights. Preserve duplicates. */
+typedef MmsMorphGroupElementV1 MmsMorphFlipElementV1;
+/* A zero rigid ID denotes the PMX -1 reference. Local is 0 (world) or 1 (body).
+   Both vectors retain the authored values, including the all-zero reset. */
+typedef struct MmsMorphImpulseElementV1 {
+    MmsId rigid;
+    uint32_t local, reserved;
+    float velocity[3], torque[3];
+} MmsMorphImpulseElementV1;
 typedef struct MmsMorphVertexElementV1 { MmsId vertex; float offset[3]; uint32_t reserved; } MmsMorphVertexElementV1;
 typedef struct MmsMorphBoneElementV1 { MmsId bone; float translation[3], rotation[4]; uint32_t reserved; } MmsMorphBoneElementV1;
 typedef struct MmsMorphUvElementV1 { MmsId vertex; float offset[4]; } MmsMorphUvElementV1;
@@ -305,6 +327,15 @@ typedef struct MmsSceneApiV1 {
 	   readName reentry guard: recursive name/path reads return BUSY. */
 	MmsResult (MMS_CALL *readSourcePath)(void*, MmsObjectRef object,
 	                                  MmsSceneSourcePathInfoV1* info, char* utf8, uint64_t capacity);
+	/* UI thread. Constant-time, allocation-free probe of a published bind
+	   baseline plus host invalidations. Pass the object kind and DRAW_ORDER
+	   slot together with its full reference. Initialize out->h to the exact
+	   1.0 header. No capture, identity registration or channel scan. A missing
+	   baseline returns NOT_READY. A replaced reference or empty slot returns
+	   STALE. Failure preserves the entire output. Unannounced external memory
+	   writes are detected only at the next successful channel capture. */
+	MmsResult (MMS_CALL *queryRevisions)(void*, MmsObjectRef object, uint32_t kind,
+	                                   uint32_t slot, MmsSceneRevisionsV1* out);
 } MmsSceneApiV1;
 /* One complete live accessory-parent edit. All references use native stable
    identities, never host slots, addresses or legacy object aliases. */
@@ -393,6 +424,14 @@ typedef struct MmsSceneEditApiV1 {
 } MmsSceneEditApiV1;
 #pragma pack(pop)
 #ifdef __cplusplus
+static_assert(sizeof(MmsMorphFlipElementV1) == 24 && offsetof(MmsMorphFlipElementV1, weight) == 16 &&
+    sizeof(MmsMorphImpulseElementV1) == 48 && offsetof(MmsMorphImpulseElementV1, local) == 16 &&
+    offsetof(MmsMorphImpulseElementV1, velocity) == 24 && offsetof(MmsMorphImpulseElementV1, torque) == 36,
+    "PMX 2.1 morph element layout");
+static_assert(sizeof(MmsSceneRevisionsV1) == 88 && offsetof(MmsSceneRevisionsV1, observedChannels) == 8 &&
+              offsetof(MmsSceneRevisionsV1, dirtyChannels) == 16 && offsetof(MmsSceneRevisionsV1, structureRevision) == 24 &&
+              offsetof(MmsSceneRevisionsV1, topologyRevision) == 56 && offsetof(MmsSceneRevisionsV1, textureRevision) == 80,
+              "MMS scene revisions layout");
 static_assert(sizeof(MmsSceneObjectListV1) == 24 && offsetof(MmsSceneObjectListV1, revision) == 8,
               "MMS live object list layout");
 static_assert(sizeof(MmsSceneLiveObjectV1) == 40 && offsetof(MmsSceneLiveObjectV1, object) == 8 &&
@@ -408,11 +447,11 @@ static_assert(sizeof(MmsSceneNameInfoV1) == 32 && offsetof(MmsSceneNameInfoV1, e
               offsetof(MmsSceneNameInfoV1, utf8Bytes) == 24, "MMS scene name info layout");
 static_assert(sizeof(MmsSceneSourcePathInfoV1) == 16 && offsetof(MmsSceneSourcePathInfoV1, utf8Bytes) == 8,
               "MMS scene source path info layout");
-static_assert(sizeof(MmsSceneApiV1) == 104 && offsetof(MmsSceneApiV1, describeLiveObjects) == 64 &&
+static_assert(sizeof(MmsSceneApiV1) == 112 && offsetof(MmsSceneApiV1, describeLiveObjects) == 64 &&
               offsetof(MmsSceneApiV1, readLiveObjects) == 72 &&
               offsetof(MmsSceneApiV1, readAccessoryAttachment) == 80 &&
               offsetof(MmsSceneApiV1, readName) == 88 &&
-              offsetof(MmsSceneApiV1, readSourcePath) == 96, "MMS scene 1.0 layout");
+              offsetof(MmsSceneApiV1, readSourcePath) == 96 && offsetof(MmsSceneApiV1, queryRevisions) == 104, "MMS scene 1.0 layout");
 static_assert(sizeof(MmsAccessoryAttachmentEditV1) == 72 && offsetof(MmsAccessoryAttachmentEditV1, child) == 8 &&
               offsetof(MmsAccessoryAttachmentEditV1, parentObject) == 32 &&
               offsetof(MmsAccessoryAttachmentEditV1, parentBone) == 56, "MMS accessory attachment edit layout");

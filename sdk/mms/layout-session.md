@@ -1,22 +1,22 @@
 # 临时布局会话
 
-`mms.ui.layout.session` 在原控件上临时改变显隐、尺寸和顺序。1.0 支持控件挂载区，1.1 增加工作区 PANEL，1.2 增加同挂载区域内临时换组。各版本复用 `mms.ui` 注册的元素 handle、NativeUi 排版和已有布局历史，不创建另一套界面对象。
+`mms.ui.layout.session` 1.0 可对已注册的元素临时改变显隐、尺寸、顺序和父组，并支持工作区面板。宿主沿用 `mms.ui` 的元素句柄、原生排版和布局历史。
 
 ## 环境和支持范围
 
 插件为 Windows x64 DLL。C 开发者包含 `mms/layout_session.h`；C++17 开发者可包含 `mms/cpp/layout_session.hpp`。服务不要求特定 GPU 或新系统绘图 API，继续支持 Win7 SP1 x64 基础路径。插件必须查询服务和目标能力，不能根据宿主版本推断支持。
 
-1.0 支持本插件在工具栏、属性扩展行、左侧栏和右侧栏下注册的 BUTTON、GROUP、SEPARATOR、INPUT。1.1 另支持本插件直接注册于 `mms.workspace.tabs.extensions` 的 PANEL。显隐要求 `MMS_UI_HIDE`，尺寸要求 `MMS_UI_RESIZE`，顺序要求 `MMS_UI_LAYOUT`。1.2 换组要求 `MMS_UI_MOVE`，只允许上述非 PANEL 控件移入同挂载根的本插件容器 GROUP 或该根。原生本体控件、其他插件目标、DOCK 和跨挂载根移动未开放；它们仍保留在完整扩展需求中。
+支持本插件在工具栏、属性扩展行、左侧栏和右侧栏下注册的 BUTTON、GROUP、SEPARATOR、INPUT，以及直接注册于 `mms.workspace.tabs.extensions` 的 PANEL。显隐要求 `MMS_UI_HIDE`，尺寸要求 `MMS_UI_RESIZE`，顺序要求 `MMS_UI_LAYOUT`。换组要求 `MMS_UI_MOVE`，可把非 PANEL 控件移入上述四个挂载根或本插件在这些根下的容器 GROUP。临时换组不接管原生本体控件、其他插件目标或带 `MMS_UI_DOCK` 的元素。
 
 manifest 的 `requiresServices` 可声明 `{"id":"mms.ui.layout.session","major":1,"minMinor":0}`。只有插件必须依赖该功能才能工作时才列为必需服务；可选功能在启动后查询，失败时禁用对应功能。
 
-依赖工作区会话时将 `minMinor` 设为 1，并显式查询服务 1.1。1.0 的挂点掩码保持 15，拒绝 PANEL 的 `queryTarget` 和 `begin`；1.1 的掩码为 31，新增 `MMS_LAYOUT_SESSION_WORKSPACE=16`。两版表均为 88 字节、9 个函数，记录的版本仍为 1.0。现有会话可通过同插件的任一版本表查询、应用、提交、回退和释放，不复制句柄或会话状态。
+所有操作使用 `major=1, minor=0`，传入完整的 `MmsUiLayoutSessionApiV1`，x64 为 128 字节。`queryCapabilities` 返回字段掩码 15、挂载掩码 31，工作区位为 `MMS_LAYOUT_SESSION_WORKSPACE=16`。具体元素以 `queryTarget` 返回的权限为准。
 
 ## 调用规则
 
 所有调用都在 UI 线程执行。后台任务用宿主队列投递；修改必须在回调之外的安全点执行。服务表的 `context` 属于当前插件实例，不得传给其他插件或跨卸载使用。
 
-旧输出结构先设置 `h={sizeof(结构),1,0}`。失败不修改输出。旧输入数组的 `MmsSpan` 使用精确的结构大小作为 `stride`，`recordVersion=1`；各记录使用精确 `h.size`，保留字段为零。`apply` 中未声明字段的对应值也为零。`visible` 仅接受 0 或 1。1.2 扩展声明／值记录的版本见下节，不能与旧数组混用。
+输出结构先设置 `h={sizeof(结构),1,0}`。失败不修改输出。`MmsSpan` 使用精确的结构大小作为 `stride`，`recordVersion=1`。各输入记录使用精确 `h.size`，保留字段为零。`apply` 中未声明字段的对应值也为零。`visible` 仅接受 0 或 1。
 
 尺寸采用布局系统的 96 DPI 逻辑单位，宽高必须是有限正数、不超过 32768，并满足目标已有的最小／最大约束。它们是排版首选尺寸，实际窗口矩形仍由宿主结合空间与布局提示决定；通过已有布局快照读取实际几何。
 
@@ -36,27 +36,19 @@ manifest 的 `requiresServices` 可声明 `{"id":"mms.ui.layout.session","major"
 
 ## 接管与生命周期
 
-### 1.2 临时换组
+### 临时换组
 
-查询服务 `major=1, minor=2` 时传入完整的 `MmsUiLayoutSessionApiV1_2`（128 字节）。其前 88 字节保留旧函数顺序，前缀回调继续使用 1.1 的字段掩码 7 和挂载掩码 31。表尾追加以下函数；旧 reserved 字段没有被复用：
+`MMS_LAYOUT_SESSION_PARENT=8` 表示声明父组。`begin` 接受 32 字节的 `MmsUiLayoutSessionTargetV1`，`apply` 接受 48 字节的 `MmsUiLayoutSessionValueV1`。声明父组时 `parent` 必须是合法目标的元素句柄，否则该字段应为零。`queryClaim` 按原始索引读回当前声明的父组，字段被接管或会话终止后 `parent` 清零。工作区 PANEL 不提供换组能力。
 
-| 函数 | 1.2 扩展规则 |
-| --- | --- |
-| `queryCapabilitiesEx` | 仍输出头为 1.0 的 `MmsUiLayoutSessionCapsV1`，字段掩码增加 `MMS_LAYOUT_SESSION_PARENT=8`。 |
-| `queryTargetEx` | 仍输出头为 1.0 的目标能力；逐目标判断 Parent 是否可用，PANEL 不提供 Parent。 |
-| `beginEx` | 输入 `MmsUiLayoutSessionTargetV1_2`（32 字节），含 element、fields、reserved、parent。Parent 被选择时 parent 必须为有效目标 handle，否则必须为零。只声明并捕获依赖，不立即换组。 |
-| `applyEx` | 输入 `MmsUiLayoutSessionValueV1_2`（48 字节），在旧值字段后追加 parent。仍提交全部剩余字段，允许整批改变父关系；未选择 Parent 时 parent 必须为零。 |
-| `queryClaimEx` | 输出 `MmsUiLayoutSessionTargetV1_2`，查询会话当前的声明／应用父节点。Parent 字段已被接管或会话终止时 parent 为零。不是通用的当前布局父节点查询。 |
-
-上述新声明和值记录的 `h={sizeof(记录),1,2}`，数组使用 `recordVersion=2` 和精确 stride；共享能力、目标能力及会话状态记录仍使用头 1.0。表、记录和数组的版本分别核对，不能只把旧表的 minor 改为 2。
-
-`query`、`rollback`、`commit`、`release` 继续使用原函数和同一会话 handle。同插件旧版表也能查询状态、撤回、提交和释放 1.2 会话；旧 `queryClaim` 遇到仍含 Parent 的声明返回 `UNSUPPORTED`，输出保持不变。旧 `apply` 不能丢掉仍被会话持有的 Parent 字段；必须使用 `applyEx`。不要因旧接口无法表达 Parent 而创建第二个会话或重新注册控件。
+`queryCapabilitiesEx`、`queryTargetEx`、`beginEx`、`applyEx`、`queryClaimEx` 是同一张表中对应入口的别名，共用记录格式、会话及修订。调用 `apply` 要包含所有仍持有的字段，不能遗漏父节点。
 
 最终父关系图必须无环，整批验证会考虑其他活动会话。目标注销、同名重建、父链变化或其他会话撤回导致依赖失效时，宿主撤回不再有效的 Parent 字段；已撤回字段不会自行恢复。正式提交只生成一次实际变化的布局偏好历史；可以通过布局历史服务撤销和重做。
 
 同挂载根换组保留原 HWND 和 INPUT 草稿。临时移入隐藏组暂停输入并撤销排队的提交，回退后恢复，不抢焦点；正式提交到隐藏组后采用持久隐藏的销毁／重建规则。子树刷新使用实际有效父关系，旧拓扑的待处理票据失效。此服务是真实排版控制，不能用它代替临时视觉变换。
 
-必需依赖换组的插件声明 `minMinor:2`；可选功能自行协商失败后的降级，不把无换组能力伪装成成功。
+跨区换组时，宿主会检查持久挂载根、当前生效的父链和本批声明的目标根。用户拖动区域时，即使会话只做了声明，相关字段也会被接管。上级组移动所影响的子控件会在撤销前按同一份父链判断。未受影响的字段继续有效。跨区移动后的原生窗口和输入法行为仍需按具体控件验收。
+
+工具栏与属性区之间临时移动 INPUT 后回退或被用户接管，保留原输入框、文字和选区。正式提交跨根移动时，即使预览窗口已经位于目的区，也按[持久挂载规则](input.md)取消未提交的输入并重建视图。重新查询刷新目标后再继续操作。
 
 临时隐藏 INPUT 或其 GROUP 时，宿主保留已经挂载的输入框及未提交文字。隐藏会撤销排队中的失焦提交，隐藏期间的 Enter 不提交。恢复显示不主动获取焦点。尺寸和顺序改变继续使用原输入框；临时修改本身不形成数据历史。持久隐藏、属性失效、只读状态变化及插件卸载仍按原有规则取消草稿或卸载控件。
 
@@ -120,9 +112,7 @@ return result;
 
 `mms::sdk::LayoutSessionServices::Query` 协商同一张 C 表。`Capabilities`、`Target` 和 `Begin` 转发对应调用；`BeginVisibility`、`BeginSize`、`BeginOrder` 只构造单目标声明，再调用同一个 `Begin`。多目标插件继续使用 `LayoutSessionTarget` 构造完整数组，不需要更换对象或服务。
 
-`LayoutSessionServices::Query(host, services)` 保持查询 1.0；工作区使用 `Query(host, services, 1)`。包装校验返回表的版本，不隐式降级；如工作区功能可选，由插件显式选择是否再查询 1.0 并禁用 PANEL 会话。服务 1.1 不改变记录 header 的 minor，仍使用零。
-
-换组使用 `Query(host, services, 2)`，然后通过 `CapabilitiesEx` 和 `TargetEx` 查询扩展能力。`BeginParent(element, parent, session)` 与三参数 `LayoutSessionTarget(element, fields, parent)` 生成 1.2 声明；`LayoutSessionParent(element, parent)` 生成值。新的 typed `Begin`／`Apply`／`QueryClaim` 重载自动选择 Ex 调用，手写 `MmsSpan` 则显式调用 `BeginEx`／`ApplyEx`。旧重载及旧 `Capabilities`／`Target` 继续只表达原字段，低版本服务的 Ex 包装返回 `UNSUPPORTED`，不偷偷降级。
+`LayoutSessionServices::Query(host, services)` 只接受 1.0，并校验完整的 14 个函数槽。工作区面板和父组操作都使用这一服务。用 `Target` 查看目标权限，`BeginParent(element, parent, session)` 或三参数 `LayoutSessionTarget(element, fields, parent)` 生成换组声明。用 `LayoutSessionParent(element, parent)` 生成值。
 
 ```cpp
 // services and retainedSession belong to plugin state, not a temporary local.
@@ -142,7 +132,7 @@ MmsResult PreviewParent(mms::sdk::LayoutSessionServices& services,
 }
 ```
 
-1.2 下 `api()` 是单独保存、大小为 88 的 1.1 前缀视图，不能强转为扩展表。`extended_api()` 返回完整 1.2 表的借用指针，低版本返回空。需要把会话转回 C 时，必须在 `Detach()` 前**按值复制**完整表；只保存借用指针无效，因为 Detach 会清空包装内的表。转移及关闭仍处理同一个句柄。
+`api()` 和 `extended_api()` 均引用同一份完整表。需要把会话转回 C 时，在 `Detach()` 前按值复制该表。分离会清空包装对象持有的表，调用方接管句柄清理责任。
 
 `LayoutSession` 显式保存原会话 handle。开始后先调用 `Query(info)`，包装只记录宿主实际返回的修订。用 `LayoutSessionVisibility`、`LayoutSessionSize` 或 `LayoutSessionOrder` 构造完整值数组后调用 `Apply`；未写字段保持零。成功修改后缓存的修订失效，下一次修改前再次显式查询。包装不会猜测修订加一，也不会自动重试 `STALE`。
 

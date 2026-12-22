@@ -25,7 +25,8 @@
 #define MMS_PHYSICS_CAP_OFFLINE_BAKE (UINT64_C(1) << 10)
 /* Solver is skipped for real-time viewport physics and only runs during offline baking. */
 #define MMS_PHYSICS_CAP_OFFLINE_BAKE_ONLY (UINT64_C(1) << 11)
-/* Solver supports incremental kinematic input / dynamic output sync via MmsPhysicsStepV1. */
+#define MMS_PHYSICS_OUTPUT_FULL 0u
+#define MMS_PHYSICS_OUTPUT_DYNAMIC_INDEXED 1u
 #define MMS_PHYSICS_CAP_INCREMENTAL_SYNC (UINT64_C(1) << 12)
 
 typedef struct MmsPhysicsWorldOpaque* MmsPhysicsWorld;
@@ -81,18 +82,13 @@ typedef struct MmsPhysicsStepV1 {
     MmsHeader h;
     uint32_t stateCount, solverIterations;
     float seconds, erp, cfm;
-    uint32_t reserved;
+    uint32_t outputMode;
     const MmsPhysicsStateV1* input;
     MmsPhysicsStateV1* output;
     float timelineSpeed;      /* Authored seconds per playback/output second. */
     uint32_t stepRateHz;      /* Steps per playback/output second (physics rate). */
     uint32_t referenceRateHz; /* Authored steps per authored second (60 default). */
     float frameBudgetSeconds; /* Host per-frame physics budget; 0 offline. */
-    /* Optional incremental sync views when MMS_PHYSICS_CAP_INCREMENTAL_SYNC is negotiated. */
-    uint32_t kinematicCount;
-    uint32_t dynamicOutputCount;
-    const MmsPhysicsStateV1* kinematicInputs;
-    MmsPhysicsStateV1* dynamicOutputs;
     void* dataContext;
     MmsPhysicsQueryDataV1 queryData;
 } MmsPhysicsStepV1;
@@ -190,17 +186,16 @@ static_assert(sizeof(MmsPhysicsSceneV1) == 72 &&
     offsetof(MmsPhysicsSceneV1, hulls) == 48 &&
     offsetof(MmsPhysicsSceneV1, dataContext) == 56 &&
     offsetof(MmsPhysicsSceneV1, queryData) == 64);
-static_assert(sizeof(MmsPhysicsStepV1) == 104 &&
+static_assert(sizeof(MmsPhysicsStepV1) == 80 &&
     offsetof(MmsPhysicsStepV1, timelineSpeed) == 48 &&
     offsetof(MmsPhysicsStepV1, stepRateHz) == 52 &&
     offsetof(MmsPhysicsStepV1, referenceRateHz) == 56 &&
     offsetof(MmsPhysicsStepV1, frameBudgetSeconds) == 60 &&
-    offsetof(MmsPhysicsStepV1, kinematicCount) == 64 &&
-    offsetof(MmsPhysicsStepV1, dynamicOutputCount) == 68 &&
-    offsetof(MmsPhysicsStepV1, kinematicInputs) == 72 &&
-    offsetof(MmsPhysicsStepV1, dynamicOutputs) == 80 &&
-    offsetof(MmsPhysicsStepV1, dataContext) == 88 &&
-    offsetof(MmsPhysicsStepV1, queryData) == 96);
+    offsetof(MmsPhysicsStepV1, outputMode) == 28 &&
+    offsetof(MmsPhysicsStepV1, input) == 32 &&
+    offsetof(MmsPhysicsStepV1, output) == 40 &&
+    offsetof(MmsPhysicsStepV1, dataContext) == 64 &&
+    offsetof(MmsPhysicsStepV1, queryData) == 72);
 static_assert(sizeof(MmsPhysicsSolverV1) == 72 &&
     offsetof(MmsPhysicsSolverV1, stepSoftWorld) == 48 &&
     offsetof(MmsPhysicsSolverV1, settingsSchema) == 56 &&

@@ -1,7 +1,9 @@
 #ifndef MMS_COMPUTE_DEFORMER_H
 #define MMS_COMPUTE_DEFORMER_H
 #include "plugin.h"
-#include <d3d12.h>
+
+/* The optional device extension lives in dx12_deformer.h. */
+typedef struct MmsDx12DeformerFrameV1 MmsDx12DeformerFrameV1;
 
 /* queryService("mms.compute.deformer", 1, 0, ...).
    Common compute capability query and ordered CPU/GPU DX12 vertex/normal
@@ -18,7 +20,6 @@
 #define MMS_DEFORMER_FLAG_IN_PLACE_SAFE     (1u << 1)
 #define MMS_DEFORMER_FLAG_GPU_DX12          (1u << 2)
 #define MMS_DEFORMER_CAP_GPU_DX12           (1u << 0)
-#define MMS_DX12_DEFORMER_DISCONTINUITY     (1u << 0)
 
 #pragma pack(push, 8)
 typedef struct MmsComputeCapsV1 {
@@ -47,33 +48,6 @@ typedef struct MmsDeformerEvalOutputV1 {
 	float* outNormals;
 } MmsDeformerEvalOutputV1;
 
-typedef struct MmsDx12DeformerRangeV1 {
-	MmsObjectRef object;
-	uint32_t vertexOffset, vertexCount;
-	uint32_t indexOffset, indexCount;
-	uint32_t modelSlot, flags;
-} MmsDx12DeformerRangeV1;
-
-typedef struct MmsDx12DeformerFrameV1 {
-	MmsHeader h;
-	ID3D12Device* device;
-	ID3D12GraphicsCommandList* commands;
-	ID3D12Resource* vertexBuffer;
-	ID3D12Resource* indexBuffer;
-	uint32_t vertexCount, vertexStride;
-	uint32_t normalOffset, uvOffset;
-	uint32_t indexCount, rangeCount;
-	uint64_t frameSerial, deviceGeneration;
-	int32_t timelineFrame;
-	uint32_t flags;
-	double timeSeconds, deltaSeconds;
-	const MmsDx12DeformerRangeV1* ranges;
-	void* retainContext;
-	MmsResult (MMS_CALL *retainResource)(void* retainContext, IUnknown* resource);
-	void* dataContext;
-	MmsResult (MMS_CALL *queryData)(void* dataContext, MmsString dataId, void* outStruct, uint32_t outSize);
-} MmsDx12DeformerFrameV1;
-
 typedef struct MmsDeformerDescV1 {
 	MmsHeader h;
 	MmsString deformerId;
@@ -100,8 +74,8 @@ typedef struct MmsComputeDeformerApiV1 {
 static_assert(sizeof(MmsComputeCapsV1) == 24, "MMS compute caps");
 static_assert(sizeof(MmsDeformerEvalInputV1) == 104, "MMS deformer eval input");
 static_assert(sizeof(MmsDeformerEvalOutputV1) == 32, "MMS deformer eval output");
-static_assert(sizeof(MmsDx12DeformerRangeV1) == 48, "MMS DX12 deformer range");
-static_assert(sizeof(MmsDx12DeformerFrameV1) == 144, "MMS DX12 deformer frame");
+static_assert(offsetof(MmsDeformerDescV1, evaluateGpuDx12) == 56, "MMS GPU callback slot");
+static_assert(offsetof(MmsComputeDeformerApiV1, evaluateStageGpuDx12) == 48, "MMS GPU evaluation slot");
 static_assert(sizeof(MmsDeformerDescV1) == 64, "MMS deformer desc");
 static_assert(sizeof(MmsComputeDeformerApiV1) == 56, "MMS compute deformer API");
 #endif

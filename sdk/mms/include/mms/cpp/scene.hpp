@@ -71,7 +71,7 @@ public:
             const auto result = host.queryService(host.context, MmsString{"mms.scene", 9},
                 1, 0, static_cast<std::uint32_t>(sizeof(candidate)), &candidate);
             if (result != MMS_OK) return result;
-            if (candidate.h.size < sizeof(candidate) || candidate.h.major != 1) return MMS_E_VERSION;
+            if (candidate.h.size != sizeof(candidate) || candidate.h.major != 1 || candidate.h.minor != 0) return MMS_E_VERSION;
             if (!candidate.acquire || !candidate.release || !candidate.objects || !candidate.readChannel)
                 return MMS_E_UNSUPPORTED;
             SceneServices services;
@@ -84,6 +84,18 @@ public:
     }
     bool ready() const noexcept { return ready_; }
     const MmsSceneApiV1& api() const noexcept { return api_; }
+    MmsResult QueryRevisions(MmsObjectRef object, std::uint32_t kind, std::uint32_t slot,
+                             MmsSceneRevisionsV1& out) const noexcept {
+        if (!ready_) return MMS_E_NOT_READY;
+        if (!api_.queryRevisions) return MMS_E_UNSUPPORTED;
+        return scene_detail::Call([&]() -> MmsResult {
+            MmsSceneRevisionsV1 value{};
+            value.h = {sizeof(value), 1, 0};
+            const auto status = api_.queryRevisions(api_.context, object, kind, slot, &value);
+            if (status == MMS_OK) out = value;
+            return status;
+        });
+    }
     MmsResult Acquire(std::uint32_t stage, std::uint32_t flags, std::uint64_t channels,
                       MmsTime time, MmsId layer, MmsSpan objectFilter, SceneSnapshot& out) const noexcept {
         if (!ready_) return MMS_E_NOT_READY;

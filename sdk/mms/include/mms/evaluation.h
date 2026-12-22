@@ -667,6 +667,54 @@ typedef struct MmsAccessoryMeshFrameInfoV1 {
     MmsAccessoryTransformV1 placement;
 } MmsAccessoryMeshFrameInfoV1;
 
+/* Frozen scene sampling. Each request selects one stage and one physics policy.
+   Query capabilities before use. Unsupported policies never fall back to animation. */
+#define MMS_SAMPLE_STAGE_ANIMATION 1u
+#define MMS_SAMPLE_NO_PHYSICS 1u
+#define MMS_SAMPLE_CACHED_STATE 2u
+#define MMS_SAMPLE_BAKED_STATE 4u
+#define MMS_SAMPLE_INDEPENDENT_SIMULATION 8u
+#define MMS_SAMPLE_QUEUED 1u
+#define MMS_SAMPLE_RUNNING 2u
+#define MMS_SAMPLE_COMPLETE 3u
+#define MMS_SAMPLE_CANCELLED 4u
+
+typedef struct MmsSampleCapsV1 {
+    MmsHeader h;
+    uint64_t maximumBytes, maxWorkspaceBytes;
+    uint32_t maxSamples, maxJobsPerClient, channels, stage, physicsPolicies, flags;
+} MmsSampleCapsV1;
+
+typedef struct MmsSampleTimeV1 {
+    MmsHeader h;
+    uint64_t sampleId;
+    MmsTime time;
+} MmsSampleTimeV1;
+
+typedef struct MmsSampleRequestV1 {
+    MmsHeader h;
+    MmsHandle source;
+    uint64_t expectedSourceRevision, requestId; /* describeSceneSource.hostRevision and caller generation */
+    MmsSpan times; /* Copied at admission. MmsSampleTimeV1, recordVersion 1, unique nonzero IDs. */
+    uint64_t maximumBytes, maxWorkspaceBytes; /* Total unique frames and per-evaluation scratch. Zero uses caps. */
+    uint32_t channels, stage, physicsPolicy, flags;
+} MmsSampleRequestV1;
+
+typedef struct MmsSampleJobInfoV1 {
+    MmsHeader h;
+    uint64_t requestId, captureId, hostRevision, retainedBytes;
+    uint32_t state, count, completed, succeeded;
+} MmsSampleJobInfoV1;
+
+typedef struct MmsSampleResultV1 {
+    MmsHeader h;
+    uint64_t sampleId;
+    MmsTime time;
+    MmsHandle frame; /* Nonzero only on success. Caller owns this lease and calls release. */
+    MmsResult status;
+    uint32_t physicsPolicy;
+} MmsSampleResultV1;
+
 /* Unified V1.0 evaluation service table. */
 typedef struct MmsEvaluationApiV1 {
     MmsHeader h;
@@ -783,11 +831,25 @@ typedef struct MmsEvaluationApiV1 {
         MmsTime time, MmsMorphWeightV1* outWeights);
     MmsResult (MMS_CALL *queryData)(void*, MmsHandle handle, uint32_t objectIndex,
         MmsString dataId, void* outStruct, uint32_t outSize);
+    MmsResult (MMS_CALL *sampleCapabilities)(void*, MmsSampleCapsV1*);
+    MmsResult (MMS_CALL *requestSamples)(void*, const MmsSampleRequestV1*, MmsHandle* job);
+    MmsResult (MMS_CALL *querySamples)(void*, MmsHandle job, MmsSampleJobInfoV1*);
+    /* Input order. NOT_READY before completion of that item. Check status even on MMS_OK. */
+    MmsResult (MMS_CALL *readSample)(void*, MmsHandle job, uint32_t index, MmsSampleResultV1*);
+    MmsResult (MMS_CALL *cancelSamples)(void*, MmsHandle job);
+    /* Invalidates the job immediately, cancels outstanding work and preserves issued frame leases. */
+    MmsResult (MMS_CALL *releaseSamples)(void*, MmsHandle job);
 } MmsEvaluationApiV1;
 
 #pragma pack(pop)
 #ifdef __cplusplus
-static_assert(offsetof(MmsEvaluationApiV1, queryData) ==
-    offsetof(MmsEvaluationApiV1, readAccessoryMeshMaterials) + 32, "MMS evaluation API V1.0 tail");
+static_assert(sizeof(MmsSampleCapsV1) == 48 && sizeof(MmsSampleTimeV1) == 32 &&
+    sizeof(MmsSampleRequestV1) == 88 && offsetof(MmsSampleRequestV1, times) == 32 &&
+    sizeof(MmsSampleJobInfoV1) == 56 && sizeof(MmsSampleResultV1) == 48 &&
+    offsetof(MmsSampleResultV1, frame) == 32, "MMS sample records V1.0");
+static_assert(offsetof(MmsEvaluationApiV1, queryData) == 792 &&
+    offsetof(MmsEvaluationApiV1, sampleCapabilities) == 800 &&
+    offsetof(MmsEvaluationApiV1, releaseSamples) == 840 && sizeof(MmsEvaluationApiV1) == 848,
+    "MMS evaluation API V1.0 layout");
 #endif
 #endif

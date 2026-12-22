@@ -1,6 +1,6 @@
 #pragma once
 
-// C++17 ownership of the mms.ui.layout.session 1.0/1.1/1.2 service/handles.
+// C++17 ownership of the complete mms.ui.layout.session 1.0 table and handles.
 // All host calls belong on the querying UI thread at the host's safe point.
 // The service context must outlive every session. Destruction NEVER calls the
 // host: explicitly Close/Release before completing plugin shutdown.
@@ -191,7 +191,9 @@ public:
             if(result!=MMS_OK)return result;
             if(candidate.h.size<sizeof(candidate) || candidate.h.major!=1 || candidate.h.minor!=0)return MMS_E_VERSION;
             if(!candidate.queryCapabilities || !candidate.queryTarget || !candidate.begin || !candidate.apply || !candidate.query ||
-                !candidate.queryClaim || !candidate.rollback || !candidate.commit || !candidate.release)return MMS_E_UNSUPPORTED;
+                !candidate.queryClaim || !candidate.rollback || !candidate.commit || !candidate.release ||
+                !candidate.queryCapabilitiesEx || !candidate.queryTargetEx || !candidate.beginEx ||
+                !candidate.applyEx || !candidate.queryClaimEx)return MMS_E_UNSUPPORTED;
             LayoutSessionServices value;value.api_=candidate;value.thread_=std::this_thread::get_id();value.ready_=true;
             out=value;return MMS_OK;
         });

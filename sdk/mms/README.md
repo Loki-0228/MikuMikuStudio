@@ -1,10 +1,69 @@
 # MMS 插件 SDK
 
+[架构与需求查询](../../docs/SKILL.md) · [当前服务](#当前服务) · [编译示例](#编译示例) · [验证](#验证)
+
+| 专题 | 按接口查找 |
+| --- | --- |
+| 渲染与图像 | [渲染回调](render.md) · [图像面板](image-panel.md) · [D3D9 验证上下文](dx9-validation-context.md) · [DX12 视口](dx12-viewport.md) · [模型定位箭头与实时 HUD（DX12 路径及通用接口提案）](../../docs/abi/viewport-hud.md) |
+| DX12 资源与导出 | [材质](dx12-material.md) · [默认采样器](dx12-sampler-defaults.md) · [深度交接](dx12-depth-transfer.md) · [静帧导出历史](dx12-export-history.md) · [网格导出](mesh-export.md) |
+| 输入与手势 | [指针输入](ui-input.md) · [HUD 交互与模型拾取](ui-hud.md) · [Windows 手势](../../docs/abi/windows-gestures.md) · [示例面板](examples/gesture_panel/README.md) |
+| 计算与仿真 | [求解器与软体步进](physics-backend.md) · [独立刚体仿真](physics-simulation.md) · [MMV4MMS 旧接口快照](../mmv4mms/README.md) |
+
 可以使用本 SDK 制作、发布和销售 MMS-ABI 插件。随插件分发 SDK 接口或封装，以及使用其他插件或素材时的商用条件，见[本体许可](../../LICENSE)。
 
-本 SDK 为 Windows x64 C ABI 1.0。宿主将 `MmsHostV1` 传给插件，插件只通过函数表访问服务。主 EXE 改名不影响入口解析。插件无需链接宿主、MMSAdapter 或 MMHack 的导入库。
+本 SDK 只使用 C ABI 1.0。宿主向插件传递 `MmsHostV1`。原生插件不链接宿主 EXE 或旧插件桥。所有服务只查询当前完整表，传入 `major=1` 和 `minor=0`，清单中的 `minMinor` 固定为 0。其他专题页的历史编号不能用作查询参数。
 
-[`mms.scene.evaluate`](evaluation.md) 提供通道采样和独立场景帧，包含骨架、CPU 蒙皮网格与同源材质数值。[1.7 的 C 接口](include/mms/evaluation.h)追加冻结的运行时材质路径与 Toon 引用，不提供纹理像素。场景帧使用与 BIND 一致的身份及共同的句柄、额度和停止规则。[独立刚体仿真](physics-simulation.md) 可使用 1.32 的冻结冲量输入，并由物理服务 1.4 生成包含刚体反馈的骨架和网格帧。公共动作层与最终渲染画面继续补齐。
+Windows 完整宿主面向 x64。公共入口、CPU 变形表和物理表可在 64 位 Linux 原生编译，调用约定随目标确定。[独立加载器](../../docs/development/linux-build.md#原生求解器模块)已实测同源码编译的 DLL 与 SO。桌面与设备服务各自依赖对应平台。只使用 CPU 变形时包含 `<mms/compute_deformer.h>`。访问 DX12 帧和资源时使用 `<mms/dx12_deformer.h>`，它同时包含公共表。
+
+Windows 档保持 Win32 与 DirectX，旧 MMD 插件通过 [Facade 9.32 或 9.26](../../docs/MMDFACADE.md)运行。Linux 与 macOS 原生桌面插件仍在[分平台设计](../../docs/development/pipeline-and-platforms.md)阶段。
+
+[脚本桥](../../docs/development/script-providers.md)和[小屏界面语言包](../../docs/development/ui-language-packs.md)是独立设计。前者由可选插件承载，后者参考现有 [mms.localization](include/mms/localization.h) 语义。拟定接口不在当前宿主服务表中。
+
+[组件几何与坐标转换](ui-geometry.md)说明如何通过 `mms.ui.geometry` 获取当前组件的客户区位置，在局部 DIP、客户区 DIP 和客户区像素间转换，处理重排、隐藏和工程切换。
+
+[组件输入和指针捕获](ui-input.md)给出 `mms.ui.input` 的区域注册、事件放行、捕获、局部坐标和失效取消示例。
+
+[触屏、笔和触控板](ui-input.md#触屏笔和触控板)介绍现代 Windows x64 完整档自有面板的 `mms.ui.gesture` 1.0，配有[面板手势回归示例](examples/gesture_panel/README.md)。[原生曲线编辑器](../../docs/guides/animation-curves.md#移动和缩放视野)直接处理双指导航，正式版不部署示例 DLL。主视口与自有透明窗口使用 [`mms.ui.hud` 1.0](ui-hud.md) 接收鼠标和手势。主视口的 `pick` 可只读查询模型身份、命中三角形和顶点投影。
+
+[编辑器鼠标采样](ui-input.md#编辑器鼠标采样)说明如何通过 `mms.ui.pointer` 同时读取保留位置和拖动基准。
+
+使用自建 Win32 控件的插件可包含 [win32_trackbar.hpp](include/mms/win32_trackbar.hpp)，在控件所属线程对参数滑块调用 `mms::win32::GuardTrackbarWheel(slider)`，对可能保留焦点的选择框调用 `mms::win32::GuardTrackbarSelector(combo)`。独立工具窗口里的选择框也需要绑定。两者返回是否绑定成功。控件销毁时会移除子类过程，插件卸载前须销毁自己的控件。
+
+同一宿主的原生滑块正在拖动，或选择框的直接父窗口正在捕获鼠标时，已绑定的选择框不会跟着滚轮切换。后者包括主窗口为[插件自绘面板](ui-input.md)捕获的手势。释放捕获后恢复选择框的普通滚轮操作。 同线程的工具浮窗覆盖底层控件或在窗外继续捕获时，底层已绑定的收起选择框保持原选项。展开的列表仍由自身处理。
+
+可滚动面板若自己处理纵向滚轮，两处都传第二个参数 `true`。面板收到 `WM_MOUSEWHEEL` 时，可用 `mms::win32::HasTrackbarCapture(panel)` 和 `mms::win32::WheelTargetsPanel(panel, lParam)` 检查是否正在拖动原生滑块、指针是否落在本面板范围内，以及是否有同线程的其他面板滑块遮挡。处理面板自身的 `WM_HSCROLL` 和 `WM_VSCROLL` 时，只接受 `lParam == 0` 的消息。带控件句柄的通知交给对应子控件的处理逻辑。
+
+当面板启用 `WS_VSCROLL` 时，绑定了第二个参数 `true` 的收起选择框只有在指针位于自身范围内时才通过滚轮切换选项。滑块随滚动移出指针后，留在页面上的纵向滚轮仍交给面板。横向滚轮及面板范围外的滚轮不会改动这个选择框。
+
+[组件绘制层与拖动预览](ui-paint.md)说明 `mms.ui.paint` 如何按同一目标和几何修订绘制、裁剪、覆盖和清除图形，以及如何在指针回调中显示临时预览。
+
+[工作区画布接管](ui-workspace.md)介绍 `mms.ui.workspace` 1.0。普通插件可用自己的曲线布局独占画布绘制与命中，沿用宿主参数草稿、取消与撤销。其他插件可用 `mms.ui.canvas.geometry` 1.0 只读定位当前帧发布的手柄。
+
+[时间轴坐标与轨道身份](ui-timeline.md)说明 `mms.ui.timeline` 如何在局部点和帧、可视行之间双向转换，并在滚动或重排时取消过期预览。
+
+[时间轴选区](selection.md)介绍 `mms.selection` 1.0 的[按模型读取编辑标记](selection.md#按模型读取编辑标记)、[未注册的骨骼编辑](selection.md#读取未注册的骨骼编辑)、[模型列表选择](selection.md#模型列表选择)、完整关键帧选区读回、替换、增减、清空，以及在同一次按下中选中并移动。
+
+[局部姿态、播放状态与关键帧](pose.md)介绍如何用 `mms.pose` 读取骨骼、表情、显示与 IK 配置的登记键及播放状态。显示键带有 IK 开关和外部父绑定索引对。插件可以精确读取未注册位移和原始四元数，也可以通过一条命令组合修改多模型的局部姿态、已有骨骼键、编辑标记、表情权重及登记表情键并撤销。独立的骨骼键命令和表情键命令还支持跨模型改选、修改载荷、插删和同轨重排。使用 `applyDisplayKeys` 可以在一次共同历史中按模型和登记槽修改可见性、IK 开关和外部父绑定。 `previewDisplayKeys` 可在提交前读取当前播放帧的候选值和父绑定生效区间。
+
+[选区变化通知](selection-events.md)介绍如何在 `mms.events` 1.0 中显式订阅当前时间轴，按批次刷新面板并在停用前退订。
+
+[矩形查询和框选](timeline-marquee.md)演示如何枚举网格内的已选和未选键、展开折叠组的成员，用实际拖动范围预览并提交选择。
+
+[通过指针移动时间轴选区](ui-timeline-edit.md)演示 `mms.ui.timeline.edit` 1.0 的键查询、帧吸附、共同位移、取消、单次提交与结果查询。
+
+[拖动编辑显示键](ui-display-edit.md)介绍 `mms.ui.display.edit` 1.0 的列身份、捕获、当前帧预览、取消和单次提交。
+
+[插值曲线坐标与控制点](ui-curve.md)说明 `mms.ui.curve` 如何查询速率和数值曲线，区分指针位置、绘制中心与精确值，并在捕获期间校验曲线修订。`readRateState` 另提供原生速率手柄、拖动和六列复制缓冲的只读快照。
+
+[通过指针编辑插值曲线](ui-curve-edit.md)给出 `mms.ui.curve.edit` 1.0 的能力声明、草稿预览、取消、单次提交和结果查询示例。
+
+[通过数值框编辑插值手柄](ui-curve-parameters.md)演示如何读取不含像素的曲线快照，预览精确落点并在本插件的命令回调退出后提交。
+
+[按骨骼和轴编辑手柄](bone-curve-edit.md)使用 `mms.animation.bone_curve` 1.0 和共同编辑事务，不要求用户先选中该键。
+
+[选择插值模式和通道](ui-curve-settings.md)介绍如何在空选区或原画布未绘制时选择通道、数值轴与共享联动偏好，及设置权限和编辑权限的区别。
+
+[`mms.scene.evaluate`](include/mms/evaluation.h) 提供通道采样、骨架、CPU 蒙皮、同源材质、运行时材质路径和 Toon 引用。帧与绑定快照共用对象身份。纹理像素另取图像租约。[独立刚体仿真](physics-simulation.md)可读取冻结冲量，生成包含刚体反馈的骨架和网格帧。
 
 骨架场景的 C++17 便利封装见[求值参考](evaluation.md#c17-便利封装)。它包装相同的 C 表与句柄，并提供来源、帧的显式释放与保留操作。
 
@@ -16,11 +75,11 @@
 
 [自动刷新订阅](refresh-subscriptions.md)为已有 DATA binding 安排来源发布后的刷新，复用原对象、队列和阶段。C++17 `RefreshSubscriptionServices` 包装同一 C 服务。[原创计数示例](examples/auto_refresh/plugin.cpp)展示延迟绑定、数据发布与按钮状态更新。
 
-[范围自动订阅](scoped-refresh-subscriptions.md)通过服务 1.1 将触发 binding 与原种子分开，驱动注册子树或显式依赖图。C++17 `ScopedRefreshSubscriptionServices` 仍操作同一订阅句柄；1.0 表及 SELF 能力保持。
+[范围自动订阅](scoped-refresh-subscriptions.md)通过订阅服务将触发 binding 与原种子分开，驱动注册子树或显式依赖图。C++17 `ScopedRefreshSubscriptionServices` 仍操作同一订阅句柄；1.0 表及 SELF 能力保持。
 
 [原属性自动刷新](property-refresh.md)为原生 INPUT 监听原属性通知，也可按实际能力跟随共同历史。C++17 `PropertyRefreshServices` 组合原目标与属性引用；显式 DATA binding 仍优先。
 
-[原属性范围刷新](scoped-property-refresh.md)通过同一服务 1.1，将原属性通知和明确选择的共同历史发布传播到注册子树或显式依赖图。`ScopedPropertyRefreshServices` 操作同一属性、种子及订阅句柄，成员 INPUT 读取各自当前属性，显式 DATA binding 按成员优先。
+[原属性范围刷新](scoped-property-refresh.md)通过同一服务将原属性通知和明确选择的共同历史发布传播到注册子树或显式依赖图。`ScopedPropertyRefreshServices` 操作同一属性、种子及订阅句柄，成员 INPUT 读取各自当前属性，显式 DATA binding 按成员优先。
 
 [C++17 刷新 SDK](cpp-refresh.md)提供 `RefreshServices` 和可移动的 `RefreshTicket`，封装目标查询、整目标或局部矩形重绘及取消、释放。`RelayoutCurrent` 和 `RefreshStateLayout` 组合原 C 请求，实现保留布局的重排及按钮收缩恢复；`RefreshSubtree` 及便利方法使用同一注册树提交子树请求。票据仍为原 C 句柄，可以移交给低层代码。
 
@@ -28,7 +87,7 @@
 
 [INPUT 默认 DATA](input.md#布局刷新和卸载)直接重读已注册属性，无需另建来源绑定。活动草稿、最新规范值与草稿起点分别保留，临时失败不丢输入。`RefreshPropertyCurrent` 和 `RefreshPropertyElementCurrent` 仍调用原刷新 C 表。
 
-[属性扩展行](../../docs/records/abi-property-mount-2026-10-21.md) `mms.properties.main.extensions` 已支持 BUTTON、GROUP、SEPARATOR 和 INPUT。它位于主视口下方、本体底部参数区上方，与原工具栏共用对象身份、布局及刷新队列。C 接口填写 `parentId`，C++ 声明填写对应 `parent`；先通过 `acquireAnchors` 查询实际位置。空区域不占高度，命令溢出菜单仍只支持原工具栏。
+[属性扩展行](input.md#注册与位置) `mms.properties.main.extensions` 已支持 BUTTON、GROUP、SEPARATOR 和 INPUT。它位于主视口下方、本体底部参数区上方，与原工具栏共用对象身份、布局及刷新队列。C 接口填写 `parentId`，C++ 声明填写对应 `parent`；先通过 `acquireAnchors` 查询实际位置。空区域不占高度，命令溢出菜单仍只支持原工具栏。
 
 [左右侧栏](side-mounts.md)提供 `mms.sidebar.left.extensions` 和 `mms.sidebar.right.extensions`，承载同一批原生控件。宿主测量列宽并为中央区域和视口避让；空列不占宽度，普通缩放保留 INPUT 草稿和原实例。
 
@@ -49,7 +108,7 @@ cmake -S sdk/mms/examples/hello_menu -B build/hello-menu -A x64 -DCMAKE_TRY_COMP
 cmake --build build/hello-menu --config Release
 ```
 
-将生成的 `hello_menu.dll` 放入 `<MMS目录>/PLUGINS/examples/hello/` 即可。示例已将插件描述编入 DLL；旁边的 `plugin.json` 只用于兼容旧宿主，可以不随新版安装包分发。该路径深度为 2，默认可以发现。`PLUGINS/config.json` 中的 `maxDepth` 以根目录为 0，配置 0 只扫描根目录的 DLL 和 `*.plugin.json`。修改已经加载的 DLL 后重启 MMS。
+将生成的 `hello_menu.dll` 放入 `<MMS目录>/PLUGINS/examples/hello/` 即可。示例已将插件描述编入 DLL；同目录的 `plugin.json` 是可选的显式清单，使用嵌入描述时可省略。该路径深度为 2，默认可以发现。`PLUGINS/config.json` 中的 `maxDepth` 以根目录为 0，配置 0 只扫描根目录的 DLL 和 `*.plugin.json`。修改已经加载的 DLL 后重启 MMS。
 
 ### 不带外部清单安装
 
@@ -68,7 +127,7 @@ mms_embed_plugin_manifest(my_plugin "${CMAKE_CURRENT_SOURCE_DIR}/plugin.json")
 
 ## 入口和生命周期
 
-导出未修饰名称 `MMSPluginGetApi`，使用示例的 `.def`。入口检查版本与输出容量，失败不修改输出，成功只写完整的 V1.0 前缀。不要在 DllMain 中请求宿主服务。
+导出未修饰名称 `MMSPluginGetApi`，使用示例的 `.def`。入口检查版本与输出容量，失败不修改输出，成功只写当前完整的 1.0 函数表。不要在 DllMain 中请求宿主服务。
 
 宿主在 UI 线程调用 `create`、`start`、`onEvent`、`stop`、`destroy`。`create` 的路径和字符串为调用期间借用数据，需要长期保留时自行复制。`start` 失败仍会调用 `stop`，清理已经注册的项目。`create` 失败必须清理未发布的实例，并将输出设为 NULL。
 
@@ -78,35 +137,40 @@ mms_embed_plugin_manifest(my_plugin "${CMAKE_CURRENT_SOURCE_DIR}/plugin.json")
 
 ## 当前服务
 
-此表描述本分支完整增强配置已经接入的能力。原始 `mmd932` 兼容 profile 继续禁用产品内 ABI 运行时，独立契约测试通过不表示该 profile 加载插件。完整工作包及未验收项见[实现记录](../../docs/PLUGIN_ABI_IMPLEMENTATION.md)。
+以下是 Windows 完整档的主要服务。`mmd932` 最小功能档禁用产品内原生 ABI 运行时。服务是否可用还取决于目标、当前后端、编辑上下文和设备状态。可调用部分以[正式头文件](include/mms/)和[宿主注册](../../src/plugins/manager.cpp)为准。
 
 | 服务 | 当前范围 |
 | --- | --- |
-| `mms.ui` 1.0 | 命令、菜单项、工具栏及属性扩展行的 BUTTON、GROUP、SEPARATOR、INPUT；元数据更新；只读属性；快照租约；命令参数、范围与选项校验；布局修订检查、指定顺序移动、创建与删除空组、显示、首选尺寸、快捷键及恢复。 |
+| `mms.ui` 1.0 | 命令、菜单项、工具栏及属性扩展行的 BUTTON、GROUP、SEPARATOR、INPUT；元数据更新、属性读取与受控暂存、快照租约；命令参数、范围与选项校验；布局修订检查、指定顺序移动、创建与删除空组、显示、首选尺寸、快捷键及恢复。 |
 | `mms.ui.catalog` 1.0 | [UI 只读目录](ui-catalog.md)：原注册树、主窗口已物化菜单及已登记控件；原元素句柄、角色、已知字段、范围、实例和工程代次；不可变快照与单项解析。C++17 包装调用同一底层服务。完整本体目录及原生命令写入仍未开放。 |
 | `mms.ui.surface` 1.0 | 菜单、工具栏、工作区页签和属性扩展行的 anchor 查询；各位置通过 allowedKinds 声明范围。原生子窗口工厂、多个视图、尺寸、隐藏、焦点与销毁仍遵守原挂载限制。 |
-| `mms.ui.layout` 1.0 | 默认布局提示、事务内用户覆盖、实际几何快照；行、列、换行和网格；伸缩、上下限、隐藏占位；工具栏 BUTTON、GROUP 和 SEPARATOR 可通过 `MMS_UI_OVERFLOW_MENU=3` 选择命令溢出菜单；`mms::sdk::LayoutServices`／`LayoutSnapshotLease` C++17 封装。 |
-| `mms.ui.layout` 1.1 | 在 1.0 之上追加[布局撤销历史](layout-history.md)：查询撤销/重做能力与深度，撤销或重做保存的布局偏好快照；仅进程内、上限 32；`mms::sdk::LayoutHistoryServices` C++17 封装。旧宿主的版本报头兼容说明见该页。 |
-| `mms.ui.layout.session` 1.0–1.2 | [C 布局会话表](include/mms/layout_session.h)和[同一对象的 C++17 封装](include/mms/cpp/layout_session.hpp)。1.0/1.1 使用 88 字节表，1.2 使用 128 字节表；会话只在现有能力、身份、挂载和权限范围内工作，不打开 DOCK、跨挂载根或本体控件写入。 |
+| `mms.ui.layout` 1.0 | [布局表](include/mms/layout.h)提供默认提示、覆盖、几何快照、换行、网格、工具栏菜单溢出与布局撤销历史。`LayoutServices`、`LayoutSnapshotLease`、`LayoutHistoryServices` 共用现有注册身份。 |
+| `mms.ui.layout.session` 1.0 | [C 布局会话表](include/mms/layout_session.h)和[C++17 封装](include/mms/cpp/layout_session.hpp)共用 128 字节完整表。[临时布局会话](layout-session.md)覆盖工作区面板、四个控件挂载区内的换组及用户接管。 |
 | `mms.ui.refresh` 1.0 | 同插件注册对象的 SELF、SUBTREE、显式 DEPENDENTS 异步刷新。GROUP 无 SELF 绘制区；各成员按 DATA、STATE、一次 LAYOUT、REPAINT 执行，使用原 handle、票据和队列。SUBTREE 支持局部坐标映射；DEPENDENTS 排除种子、按拓扑顺序处理可达目标，使用整目标损伤。两种集合 DATA 原子捕获来源版本，sourceRevision=0 表示集合。 |
-| `mms.ui.refresh.dependencies` 1.0 | 同客户端原目标间的显式 DAG。循环检测、配额、图版本及生命周期失效共用原刷新队列；[C ABI 与 C++17 封装](refresh-dependencies.md)使用同一边句柄。显式 DATA 来源可通过订阅服务 1.1 自动传播。 |
-| `mms.ui.refresh.subscribe` 1.0、1.1 | 1.0 为原 binding 提供 SELF 自动刷新。1.1 追加范围登记及扩展状态，使用原 GROUP 或其他目标作种子，按 SUBTREE 或 DEPENDENTS 执行单张复合票据；已接受来源集合不受后续发布改写。见[范围参考](scoped-refresh-subscriptions.md)。 |
-| `mms.ui.refresh.property` 1.0、1.1 | 1.0 提供原 INPUT 的 SELF 通知和共同历史跟随。1.1 追加独立种子的 SUBTREE、DEPENDENTS 及工作代次查询；成员显式 binding 优先。见[原属性范围刷新](scoped-property-refresh.md)。 |
+| `mms.ui.refresh.dependencies` 1.0 | 同客户端原目标间的显式 DAG。循环检测、配额、图版本及生命周期失效共用原刷新队列；[C ABI 与 C++17 封装](refresh-dependencies.md)使用同一边句柄。显式 DATA 来源可通过订阅服务自动传播。 |
+| `mms.ui.refresh.subscribe` 1.0 | [范围订阅](include/mms/refresh_subscription.h)支持 SELF、SUBTREE、DEPENDENTS，使用同一刷新队列与复合票据。 |
+| `mms.ui.refresh.property` 1.0 | [属性刷新](include/mms/property_refresh.h)支持 INPUT、共同历史跟随和独立种子范围，成员显式绑定优先。 |
 | `mms.ui.refresh.bind` 1.0 | 本插件不可变来源、来源版本、目标绑定、只读显示准备及显示租约；工作线程发布，原刷新队列消费。 |
 | `mms.ui.refresh.state` 1.0 | 本插件已有宿主按钮及 INPUT 的文案、说明及禁用原因；INPUT 可进一步限制启用、只读与可见状态。短命 builder 单次复制，在原 STATE 阶段应用，原 LAYOUT 使用已发布文案量测。附加服务表不改变旧刷新 ABI。 |
-| `mms.scene` 1.0 | 当前唯一 104 字节表提供阶段 0 的不可变对象及通道快照、PMM 身份、具名纹理的[独立 CPU 图像](render-image.md#读取场景纹理)、当前编辑器开关、[实时对象枚举和附件父绑定](#实时对象枚举与附件父绑定)，以及按稳定引用复制 UTF-8 的[名称服务 `readName`](scene-names.md)和[原始来源路径 `readSourcePath`](source-paths.md)。阶段 1–4 返回 UNSUPPORTED。 |
+| `mms.scene` 1.0 | 当前唯一 112 字节表提供阶段 0 的不可变对象及通道快照、[按对象探测修订号](#绑定快照的修订号)、PMM 身份、具名纹理的[独立 CPU 图像](render-image.md#读取场景纹理)、当前编辑器开关、[实时对象枚举和附件父绑定](#实时对象枚举与附件父绑定)，以及按稳定引用复制 UTF-8 的[名称服务 `readName`](scene-names.md)和[原始来源路径 `readSourcePath`](source-paths.md)。阶段 1–4 返回 UNSUPPORTED。 |
 | `mms.scene.edit` 1.0 | [当前唯一的完整 72 字节函数表](edit.md#场景对象编辑-10)提供[删除附件](edit.md#附件删除)、[导入附件](edit.md#附件导入)、[删除模型并解除相关外亲](edit.md#模型删除)、[按 UTF-8 路径导入模型](edit.md#模型导入)、[单项父绑定](edit.md#附件父绑定编辑)及[整批父绑定原子编辑](edit.md#附件父绑定批量编辑)。`setAccessoryAttachments:56`、`readEditSource:64`；后者只供宿主内部桥读取借用来源，不授予 UI 写权限。批量／来源路径已在[受控旧命令父字段范围](../../docs/abi/facade-parent-write.md)完成 CPU 与普通宿主验证，不代表任意旧字段写入或完整插件兼容。 |
-| `mms.scene.evaluate` 1.0–1.35 | [冻结动作与骨架场景求值](evaluation.md)提供通道采样、独立骨架帧、CPU 蒙皮网格、材质数值与引用，以及相机、骨骼和表情的登记键快照与有符号区间写回。1.16–1.20 提供相机自由曲线、相机变换和负帧场景帧。1.21–1.25 提供灯光、自阴影和重力的冻结采样及写回。1.26–1.31 提供附件冻结登记键、同源变换和自由曲线读写。1.32 开放冻结场景帧的 PMX 2.1 冲量输入，1.33 和 1.34 分别开放跨模型非负及有符号骨骼区间登记。1.35 开放冻结附件网格和放置变换。 |
-| `mms.render` 1.0–1.2 | [设备代次与资源租约](render.md)。设备代次、丢失状态和设备租约，附 C++17 `mms::sdk::RenderServices`／`RenderLease`。1.1 提供成功呈现后的每帧回调，1.2 提供帧开始和结束阶段回调。 |
-| `mms.render.dx12.postprocess` 1.0–1.1 | [原生 DX12 有序后期](dx12-viewport.md#编辑预览有序后期)。多个插件按优先级录制独立命令列表。1.1 可选入[视频、图片序列和单张导出](dx12-viewport.md#导出最后一次采样后的有序后期)，每帧在最后一次采样后运行。 |
+| `mms.scene.evaluate` 1.0 | [冻结动作与场景帧](include/mms/evaluation.h)，骨骼、表情、相机、灯光、自阴影、重力、附件、帧冲量及可用范围编辑。 |
+| `mms.render` 1.0 | [设备代次、租约和帧回调](include/mms/render.h)。区分 DX9 通知和原生 DX12 视口。 |
+| `mms.render.dx12.viewport` 1.0 | [视口、命名图层和导出](dx12-viewport.md)。仅图层生产者无法独立启动原生导出。 |
+| `mms.render.dx12.postprocess` 1.0 | [有序后期](dx12-viewport.md#编辑预览有序后期)在预览和选入的导出路径使用独立命令列表，导出只在最后一次采样后运行。 |
+| `mms.compute.deformer` 1.0 | [公共表](include/mms/compute_deformer.h)与 [DX12 变形器](include/mms/dx12_deformer.h)按阶段与优先级执行。原生 DX12 的 `POST_SKIN` 回调按原始索引改写同拓扑顶点，透明排序使用变形后的深度。`range.object` 与 `mms.scene` 共用完整 ID 和代次，`modelSlot` 只表示当前槽位。复用顶点掩码前应校验对象引用和顶点数。索引缓冲使用整帧顶点编号，不能再次叠加 `vertexOffset`。可按需[借用蒙皮输入](#dx12-变形器蒙皮输入)和[原始索引与材质区间](#dx12-变形器材质区间)。[执行顺序与范围](../../docs/abi/compute.md#同拓扑变形与透明排序) |
 | `mms.render.dx12.readback` 1.0 | 在当前命令列表上排入缓冲区读回，随后按票据查询或复制完整的 CPU 字节。[调用契约与额度](dx12-readback.md) |
 | `mms.render.image` 1.0 | [CPU 图像租约](render-image.md)提供不可变像素复制及映射/释放；不是 GPU 互操作或最终渲染器。 |
-| `mms.physics.backend` 1.0–1.5 | [物理求解器注册](physics-backend.md)、功能探测、场景与子步输入、结果回写、软体世界隔离及销毁；1.3 追加可选的步进时序属性（时间轴速度、步率、参数参考率），1.4 追加引擎专属设置 schema 的渲染、应用与按引擎持久化，1.5 追加可选的 create 场景网格派生凸包点云。 |
-| `mms.physics.simulation` 1.0–1.6 | [独立刚体仿真](physics-simulation.md)提供固定步长、冲量和运动学输入、暂存结果、提交、丢弃与重置。1.1–1.5 逐步开放工程捕获、骨骼驱动、物理后场景求值和可登记的烘焙键。1.6 增加可查询、取消和读取结果的宿主后台刚体烘焙。 |
-| `mms.mesh.export` 1.0–1.5 | [冻结网格导出与工程缓存](mesh-export.md)支持同步和后台 ABC、取消、独立刚体预滚及物理网格输出。1.3 和 1.4 提供模型及附件的工程网格缓存候选与可撤销发布。1.5 增加私有播放世界的刚体和软体模型缓存。 |
+| `mms.physics.backend` 1.0 | [求解器](physics-backend.md)按能力登记刚体、软体、时序、引擎设置、凸包及增量同步。混合分派限制见[管线审查](../../docs/development/pipeline-and-platforms.md)。 |
+| `mms.physics.simulation` 1.0 | [独立刚体仿真](physics-simulation.md)支持固定步长、冲量、运动学驱动、候选提交或丢弃、物理后求值及后台刚体烘焙。 |
+| `mms.mesh.export` 1.0 | [冻结网格导出与工程缓存](include/mms/mesh_export.h)覆盖同步与后台 ABC、取消、模型与附件的缓存候选和可撤销发布。 |
 | `mms.settings` 1.0 | [插件全局设置](settings.md)：可选能力 `settings.global`，按清单 ID 隔离，在安装目录的 MMS 设置中进行只读复制和带基线的增量合并。C++17 `mms::sdk::SettingsServices` 调用同一服务。 |
-| `mms.storage` 1.0–1.1 | 任意插件通过 `mms.serializer` 与工程同步保存和恢复数据。1.1 增加最终保存路径、保存类型及本次请求的提交结果。[插件工程数据](storage.md) |
-| 其他服务 | 尚未接入，`queryService` 返回 NOT_FOUND。 |
+| `mms.storage` 1.0 | 任意插件通过 `mms.serializer` 与工程同步保存和恢复数据。可选的事务回调提供保存路径、保存类型和提交结果。[插件工程数据](storage.md) |
+| `mms.recovery` 1.0 | 插件状态尚不稳定时，可请求稍后再刷新崩溃恢复快照。[恢复快照](storage.md#崩溃恢复快照) |
+| `mms.edit` 1.0 | [编辑事务与撤销](edit.md)，写入须处于获准的命令或任务中。 |
+| `mms.events`、`mms.tasks` 1.0 | [事件](include/mms/events.h)和[任务](include/mms/tasks.h)。设备通知及 UI 嵌套消息的待修项见[管线审查](../../docs/development/pipeline-and-platforms.md)。 |
+| `mms.data.schema`、`mms.formats` 1.0 | [数据块](include/mms/schema_data.h)及[格式提供者](include/mms/format_provider.h)。 |
+| 其他服务 | 逐项检查查询结果和能力位。未提供的能力不能按成功继续执行。 |
 
 可写属性的[暂存及事务桥](property-stage.md)接入宿主事务，仍使用原 `mms.ui` 表及属性身份。[声明式 INPUT](input.md)及同对象 C++ 包装已接入工具栏、属性扩展行、左右侧栏及各根下的 GROUP，包含草稿、取消、重绑和共同历史。完整配置普通宿主提供 `mms.edit` 1.0，INPUT 沿用属性权限、事务来源与就绪门禁。DOCK 返回 UNSUPPORTED。时间线内部和状态栏挂载点尚未开放，全部本体控件及命令也尚未登记。[布局撤销历史](layout-history.md)已提供进程内保存偏好的撤销/重做，不包含用户热键、拓扑变更或持久化历史。未支持的操作不会返回成功。
 
@@ -114,7 +178,7 @@ mms_embed_plugin_manifest(my_plugin "${CMAKE_CURRENT_SOURCE_DIR}/plugin.json")
 
 需要布局提示时，元素声明 `MMS_UI_LAYOUT`，使用 `layout.setDefaultHints`。用户通过 `stageHints` 设置的覆盖值不会被后续默认值覆盖。布局快照仅枚举有 LAYOUT 能力的元素；新 UI 修订的 HWND 几何尚未完成或布局失败暂停时返回 NOT_READY。旧快照租约不会被后续布局修改，失败不承诺回滚已移动的 HWND。
 
-工具栏溢出使用 `MmsUiLayoutHintsV1.overflow=MMS_UI_OVERFLOW_MENU`，不增加服务表或注册对象。当前只接受 `mms.toolbar.main.extensions` 下的 BUTTON、GROUP、SEPARATOR，祖先只能是该工具栏及 GROUP。空间不足时，后序命令进入「更多」菜单；空间恢复时，原按钮 HWND 和元素 handle 继续使用。菜单项引用原命令，沿用状态、权限和卸载规则。分组、`MMS_HINT_KEEP_TOGETHER`、旧宿主回退及完整边界见 [C++17 布局参考](cpp-ui.md#工具栏命令溢出)。状态：**本机已验证**（完整配置 21／21、原始兼容配置 18／18、ABI 契约重复 6／6）；验收证据见 [UI 框架记录](../../docs/records/abi-ui-framework-2026-10-19.md)。
+工具栏溢出使用 `MmsUiLayoutHintsV1.overflow=MMS_UI_OVERFLOW_MENU`，不增加服务表或注册对象。当前只接受 `mms.toolbar.main.extensions` 下的 BUTTON、GROUP、SEPARATOR，祖先只能是该工具栏及 GROUP。空间不足时，后序命令进入「更多」菜单；空间恢复时，原按钮 HWND 和元素 handle 继续使用。菜单项引用原命令，沿用状态、权限和卸载规则。分组、`MMS_HINT_KEEP_TOGETHER` 与完整边界见 [C++17 布局参考](cpp-ui.md#工具栏命令溢出)。状态：**本机已验证**（完整配置 21／21、原始兼容配置 18／18、ABI 契约重复 6／6）；验收证据见 [UI 框架记录](../../docs/records/abi-ui-framework-2026-10-19.md)。
 
 刷新目标直接使用原元素 handle，按钮不要求 `MMS_UI_LAYOUT` 注册能力；具体刷新种类仍须检查目标的 supportedKinds。纯 LAYOUT 使用缓存状态，不重新查询所有命令。`getCapabilities`、`getTarget` 允许在 UI 线程的命令回调内纯读；只有 `request`、`query`、`cancel`、`release` 允许后台调用。局部矩形使用目标客户区 DIP，并带实际几何修订；同次布局改变几何后，旧矩形返回 STALE，保留已完成阶段。`release` 不取消已接受的请求，未释放票据会阻止插件卸载。完整错误和停止规则见[界面刷新接口参考](refresh.md)。
 
@@ -140,7 +204,7 @@ Windows x64 下采用 `#pragma pack(8)`，下表的偏移和大小以字节计�
 | `MmsSceneLiveObjectV1` | 40 | `h:0`，`object:8`（`MmsObjectRef`），`kind:32`、`boneCount:36`（`uint32_t`） |
 | `MmsSceneAttachmentV1` | 56 | `h:0`，`parentObject:8`（`MmsObjectRef`），`parentBone:32`（`MmsId`），`parentBoneIndex:48`、`reserved:52`（`uint32_t`） |
 
-完整 `MmsSceneApiV1` 当前大小为 104；这三个函数指针的偏移仍依次为 64、72、80，独立可选的 [`readName`](scene-names.md) 位于 88，[`readSourcePath`](source-paths.md) 位于 96。查询完整的唯一 1.0 表，拒绝旧 96 字节及更小前缀，不按历史 minor 回退。`MmsObjectRef` 包含稳定的 128 位 `id` 和非零的运行时 `generation`，不暴露宿主指针或槽位。单记录输出的 `h` 必须先初始化为 `{sizeof(记录类型), 1, 0}`；批量输出数组不需要预先初始化每项的头。成功复制完整记录，任意失败均保持整个调用者输出不变，包括整个批量数组。
+完整 `MmsSceneApiV1` 当前大小为 112 字节。这三个函数指针的偏移仍依次为 64、72、80，独立可选的 [`readName`](scene-names.md) 位于 88，[`readSourcePath`](source-paths.md) 位于 96，`queryRevisions` 位于 104。查询完整的唯一 1.0 表，拒绝旧 104 字节及更小前缀，不按历史 minor 回退。`MmsObjectRef` 包含稳定的 128 位 `id` 和非零的运行时 `generation`，不暴露宿主指针或槽位。单记录输出的 `h` 必须先初始化为 `{sizeof(记录类型), 1, 0}`；批量输出数组不需要预先初始化每项的头。成功复制完整记录，任意失败均保持整个调用者输出不变，包括整个批量数组。
 
 首先在 UI 线程调用 `describeLiveObjects(context, &list)`。它准备并返回非零的列表 `revision` 和两类对象数量。随后调用 `readLiveObjects(context, list.revision, kind, first, count, out)`，其中 `kind` 只接受 `MMS_OBJECT_MODEL` 或 `MMS_OBJECT_ACCESSORY`。`first/count` 使用该类型的密集顺序，与场景对象枚举中同类型对象的顺序一致；它们不是原生槽位，也不能跨 revision 作为对象身份。模型的 `boneCount` 为当前骨骼数量，附件为零。范围必须完全落在该类型已准备的列表内；`count=0` 允许 `out=nullptr` 和 `first=该类型数量`，但仍检查 revision、类型和范围。读取会先验证本次范围内的全部条目，再一起复制，不返回部分成功结果。
 
@@ -178,7 +242,7 @@ Windows x64 下采用 `#pragma pack(8)`，下表的偏移和大小以字节计�
 
 ### 稳定引用原始来源路径
 
-[`readSourcePath`](source-paths.md) 在当前 104 字节表的偏移 96，按当前 `MmsObjectRef` 复制宿主保留的原始来源路径。`MmsSceneSourcePathInfoV1` 为 16 字节（`h:0`、`utf8Bytes:8`），文本由调用者动态分配，载荷上限 1 MiB。仅在 UI 线程读取，不获取场景或几何快照、不查文件存在性，也不规范化路径。名称和路径读取各自可选，并共享重入保护；失败不改描述或文本输出。
+[`readSourcePath`](source-paths.md) 在当前 112 字节表的偏移 96，按当前 `MmsObjectRef` 复制宿主保留的原始来源路径。`MmsSceneSourcePathInfoV1` 为 16 字节（`h:0`、`utf8Bytes:8`），文本由调用者动态分配，载荷上限 1 MiB。仅在 UI 线程读取，不获取场景或几何快照、不查文件存在性，也不规范化路径。名称和路径读取各自可选，并共享重入保护；失败不改描述或文本输出。
 
 本批 MME 对象注册通过该公开服务取得规范来源，再由 Facade 持有宽路径及 ACP／带 BOM 的 UTF-8 兼容编码，不借用 raw backing 的路径指针。原有 37 项导出表中的 Filename 入口及 Effekseer 路由保持原样；原 EXE Filename getter 对不可编码路径仍可能返回空文本，因此这不是全部 Filename 消费者迁移。路径行为的普通运行终态另行记录，不能以本页契约或名称批次结果代替。
 
@@ -200,7 +264,98 @@ Windows x64 下采用 `#pragma pack(8)`，下表的偏移和大小以字节计�
 
 材质的纹理 ID 指向同一对象在 `MMS_CHANNEL_TEXTURES` 中的记录，空 ID 表示没有关联。记录保留加载器使用的路径。宿主在捕获时从具名纹理缓存复制第 0 级的宽、高和数值型 `D3DFORMAT`。未取得资源描述时这三个值均为零。附件的屏幕取样没有文件资源描述。色彩空间取决于采样状态，当前 `colorSpace` 为零（未知）。
 
-具名文件纹理的 `revision` 随宿主纹理缓存失效而变化。同尺寸重载也能被观察到，其他纹理的重载也可能使它改变。旧快照在租约有效期内保留捕获时的描述。宿主对已查询的网格、绑定、材质和纹理通道分别检测变化，更新结构修订号。单纯切换查询通道不会增加修订号。工程编辑事务尚未发布，后续写入必须统一提交修订和撤销记录。
+PMD 和 PMX 的索引 Toon 按当前文件名表解析。自定义文件使用模型目录和 CP932 文件名，PMX 私有 Toon 使用材质自身的路径。共享 Toon 没有对应的文件纹理记录。切换同尺寸的自定义文件时，即使缓存代次相同，重采纹理也会推进该对象的 `textureRevision`。
+
+具名文件纹理的 `revision` 随宿主纹理缓存失效而变化。同尺寸重载也能被观察到，其他纹理的重载也可能使它改变。旧快照在租约有效期内保留捕获时的描述。
+
+#### DX12 变形器能力与执行
+
+`getCapabilities` 返回的 `MMS_DEFORMER_CAP_GPU_DX12` 表示宿主编译了 DX12 路径。关闭 DX12 时，纯 GPU 登记和 GPU 求值返回 `MMS_E_UNSUPPORTED`，提供 CPU 回调的变形器仍可在 CPU 上运行。实际执行还取决于当前视口后端、设备及模型范围。原生视口自动执行 `POST_SKIN`，其他阶段需要显式求值。仅登记变形器无法启动[原生导出](dx12-viewport.md#命名图层和导出边界)。
+
+GPU 回调失败会终止本次变形链。宿主放弃未完成的几何和受影响的历史，预览记录错误并允许整帧回退。已进入原生导出的帧遇到失败时不会送交编码器。
+
+#### DX12 变形器常量上传
+
+原生 DX12 的 `POST_SKIN` 回调通过 `frame.queryData` 和 `MMS_DX12_DEFORMER_DATA_CONSTANTS` 向当前帧槽申请常量空间。传空指针和零长度可探测支持，不分配空间。申请时传入 [MmsDx12DeformerConstantsV1](include/mms/dx12_deformer.h)，初始化头为本结构大小和版本 1.0，`bytes` 为 1 至 65,536，`reserved` 为零。失败时结构保持原值。
+
+成功时 `cpu` 和 `gpu` 都按 256 字节对齐。只在当前回调中写入申请的字节并用返回的 GPU 地址录制根 CBV。分批绑定时每条常量的起始地址也要按 256 字节对齐。禁止读回、缓存或释放这两个地址。宿主保证各次申请互不重叠，直到该槽的 GPU 工作结束才会复用，插件无需为该空间调用 `retainResource`。插件自行创建的资源仍需在录制前保活。
+
+#### DX12 变形器蒙皮输入
+
+原生 DX12 的 `POST_SKIN` 变形器可在当前命令列表上读取宿主用于本帧蒙皮的输入，并写入同拓扑的 `frame.vertexBuffer`。调用时间仍在宿主蒙皮之后。[C 结构与布局断言](include/mms/dx12_deformer.h)使用唯一的 1.0 契约，帧表及范围大小保持 144 和 48 字节。
+
+```cpp
+// i indexes frame.ranges. Set flags to zero to skip the optional bind stream.
+constexpr char key[] = MMS_DX12_DEFORMER_DATA_SKINNING;
+MmsDx12DeformerSkinningV1 view{{sizeof(view), 1, 0}, i, MMS_DX12_SKIN_BIND_VERTICES};
+const auto status = frame.queryData
+    ? frame.queryData(frame.dataContext, {key, sizeof(key) - 1}, &view, sizeof(view))
+    : MMS_E_UNSUPPORTED;
+```
+
+`i` 是范围下标，可能与 `modelSlot` 不同。用空指针和大小 0 探测查询支持情况。实际读取时提供完整的 80 字节结构。失败时输出保持原值，只有 `MMS_OK` 后才可借用资源。对各缓冲按下表计算元素下标，使用 `ByteAddressBuffer` 时还需乘以对应字节步长。
+
+| 字段 | 元素及步长 | 寻址与状态 |
+|---|---|---|
+| `vertices` | `MmsDx12SkinVertexV1`，192 字节 | `frame.ranges[i].vertexOffset + localVertex`。已应用顶点和 UV 变形、模拟或网格缓存补丁。`NON_PIXEL_SHADER_RESOURCE` |
+| `bones` | `MmsDx12SkinBoneV1`，208 字节 | 当前顶点中的有效骨骼编号已包含 `boneOffset`，检查其落在本模型的 `boneCount` 范围内。`GENERIC_READ` |
+| `bindVertices` | 同顶点布局，192 字节 | 仅设置 `MMS_DX12_SKIN_BIND_VERTICES` 时提供。以 `localVertex` 读取原始位置和 UV。有效骨骼及材质编号是模型局部值，访问整帧数据时分别加 `boneOffset` 和 `materialOffset`。`GENERIC_READ` |
+
+`type & 255` 依次为 BDEF1、BDEF2、BDEF4、SDEF、QDEF 和模拟顶点。忽略未使用的分量和 -1 骨骼编号。BDEF2、SDEF 使用 `weights.x` 与 `1 - weights.x`。模拟顶点已替换位置和法线。若设置 `MMS_DX12_SKIN_POSITION_OVERRIDE`，最终位置取 `center.w`、`r0.w`、`r1.w`。骨骼矩阵使用行向量，平移位于第四行，表示蒙皮变换。PMD 的顶点材质值表示模型材质基址，三角形归属应通过[材质区间](#dx12-变形器材质区间)查询。
+
+所有指针仅供当前回调录制只读 SRV。禁止映射、切换资源状态、释放、跨队列使用或缓存地址。宿主保活至 GPU 执行完毕。仅需当前帧时将 `flags` 置零，避免创建绑定姿势副本。
+
+#### DX12 变形器材质区间
+
+[`mms.compute.deformer` 1.0](include/mms/dx12_deformer.h) 的 `POST_SKIN` 回调通过 `MmsDx12DeformerFrameV1.queryData` 提供 `MMS_DX12_DEFORMER_DATA_MATERIALS`。已有帧表仍为 144 字节，模型范围仍为 48 字节。只有变形器可以查询该标识。视口、图层和后处理入口不提供这份排序前的视图。
+
+```cpp
+// frame is the current MmsDx12DeformerFrameV1, i indexes frame.ranges.
+constexpr char key[] = MMS_DX12_DEFORMER_DATA_MATERIALS;
+MmsDx12DeformerMaterialsV1 view{{sizeof(view), 1, 0}, i};
+const auto status = frame.queryData
+    ? frame.queryData(frame.dataContext, {key, sizeof(key) - 1}, &view, sizeof(view))
+    : MMS_E_UNSUPPORTED;
+```
+
+- `rangeIndex` 是 `frame.ranges` 的数组下标。成功后 `materials[0..materialCount)` 对应同一模型的原始材质序号。空段保留序号，所有区间按顺序连续覆盖该模型的索引范围。
+- `indexOffset` 和 `indexCount` 都以整个索引缓冲中的 `uint32_t` 元素计。仅在目标模型范围内读 `view.indices[part.indexOffset + j]`。这些值已经包含顶点基址。转为模型局部顶点编号时，先校验顶点属于该范围，再减 `vertexOffset`。
+- 只有 `MMS_OK` 且传入了输出结构时才能读取这两个数组。它们都是只读借用，当前回调结束后不得继续使用。跨帧复用派生数据时应同时校验设备代次、完整对象引用、模型槽位、顶点及索引范围和 `topologyRevision`。该值覆盖索引内容和材质分界，独立于 `mms.scene` 绑定快照的同名字段。按材质名称匹配时还须检查场景的材质修订和待刷新通道。
+- 空输出与大小零用于探测支持。输出结构大小参数错误或范围越界返回 `MMS_E_ARGUMENT`，结构头不符返回 `MMS_E_VERSION`。未知标识返回 `MMS_E_UNSUPPORTED`。失败保持调用者输出不变。没有查询入口或不支持该标识时可用绑定快照恢复材质归属。其他失败应跳过无法验证的局部选区。
+
+#### 绑定快照的修订号
+
+先用完整 `MmsObjectRef`（ID 和代次）匹配对象，再比较同一字段的修订号。不要假定修订号连续。`MmsObjectV1` 在 `MMS_STAGE_BIND` 提供以下信息。
+
+| 字段 | 反映的变化 |
+| --- | --- |
+| `structureRevision` | 名称、来源路径、可见性、槽位、绘制顺序、绑定骨骼及已捕获的物理和 Morph 定义 |
+| `meshRevision` | 顶点、三角形及绑定权重 |
+| `materialRevision` | 材质及纹理描述，包括已观察到的缓存失效 |
+| `poseRevision` | 绑定姿势固定为 `1`，不能用于判断播放姿势是否变化 |
+
+`MmsSnapshotV1.structureRevision` 汇总场景对象集合和上述绑定数据的变化。宿主接入共享编辑历史时，快照的 `sceneRevision` 取编辑历史修订号。直接修改绑定数据不保证改变编辑历史。
+
+几何、骨骼与定义通道在实际捕获时检测。首次观察建立基线，单纯增加查询通道不推进修订号。未读取的通道保留上次观察结果，获取失败不提交本次观察。传入 `query.objects` 时，宿主仍扫描槽位并检查身份、可见性和绘制排名。只有选中对象需要转码名称和路径、按需构造骨骼或计算通道摘要。快照按场景顺序返回，旧租约保持原内容。
+
+在 UI 线程上调用 `queryRevisions(context, object, kind, slot, &out)`，按固定槽位读取一个对象的绑定修订号。`slot` 来自该对象的 `MMS_CHANNEL_DRAW_ORDER`，范围为 0 到 254。每次校验完整对象 ID 和代次。查询不注册身份、不创建租约、不遍历模型或转码，单对象成本为 O(1)。调用前检查函数指针并初始化 `out.h = {sizeof(out), 1, 0}`。C++ 可使用 `SceneServices::QueryRevisions`。
+
+`MmsSceneRevisionsV1` 在 x64、pack(8) 下为 88 字节，除上述四项外还提供以下字段。
+
+| 字段 | 用法 |
+| --- | --- |
+| `observedChannels` | 已建立基线的通道。首次被过滤掉的对象仅观察绘制顺序。读取绑定也观察骨骼和网格，读取纹理也观察材质。单读绘制顺序不访问骨骼表。 |
+| `dirtyChannels` | 已观察通道中需要重采的部分。写入后可先置位，成功重采后再根据实际内容更新修订号。 |
+| `topologyRevision` | 顶点数、三角形索引或三角形的材质归属变化。 |
+| `vertexRevision` | 绑定顶点数据变化。 |
+| `bindingRevision` | 骨骼引用、权重类型或权重数据变化。 |
+| `textureRevision` | 纹理标识、路径、资源描述或缓存修订变化。判断材质关联还需比较 `materialRevision`。 |
+
+复用缓存前先确认身份、槽位与缓存一致，再检查 `(observedChannels & required) == required` 且 `(dirtyChannels & required) == 0`，最后比较依赖的修订号。未观察的细分修订为零。首次获取或任一条件不满足时重新获取所需通道，必要时重新枚举槽位。若只重采部分对象，传入 `query.objects` 过滤器。失败不能继续套用旧的局部掩码。
+
+无已发布基线时返回 `MMS_E_NOT_READY`，空槽或已发布引用不匹配返回 `MMS_E_STALE`。非 UI 线程返回 `MMS_E_THREAD`，递归查询或与获取快照相互重入返回 `MMS_E_BUSY`。无效参数和错误的输出头返回 `MMS_E_ARGUMENT`。所有失败保留调用者输出。
+
+宿主在已接入的原生名称、来源路径、Toon 文件名表、物理定义和附件资源提交点标记变化，也检查可见性、绘制顺序、表地址、计数和纹理缓存代次。增删模型或附件可能改变另一类对象的绘制排名。替换共享数据表后，仅读取网格会保留待刷新的权重，仅读取材质会保留待刷新的三角形归属和纹理。绕过宿主通知的同地址原地写入只能在下次实际捕获相应通道时发现。绑定探测不能代替动画、物理求值或外部插件的写入通知。
 
 物理记录是原始绑定配置。刚体 world 为初始世界矩阵，bodyToBone 将刚体世界矩阵还原为绑定骨骼世界矩阵。速度为零；inertia 是刚体局部坐标的 3×3 惯性矩阵，mode=0 的有效惯性为零，mass 保留源配置。mode 的 0、1、2 分别对应跟随骨骼、动态、动态并保留骨骼位置的原生模式。group 是碰撞组编号，collisionMask 保留宿主的碰撞掩码。
 
@@ -215,8 +370,14 @@ Morph 的 value 在绑定阶段为零。kind 决定 elements 的类型，所有�
 | 2 | `MmsMorphBoneElementV1` | 骨骼 ID、位移和 xyzw 四元数。 |
 | 3–7 | `MmsMorphUvElementV1` | 普通 UV 及四组附加 UV，各含目标顶点 ID 和 float4 偏移。 |
 | 8 | `MmsMorphMaterialElementV1` | 材质 ID、operation=0 乘法或 1 加法，以及颜色、边缘和纹理系数。空材质 ID 表示全部材质。 |
+| 9 | `MmsMorphFlipElementV1` | 与分组条目共用布局。按原始顺序保存目标表情 ID 和替换权重，保留重复目标。 |
+| 10 | `MmsMorphImpulseElementV1` | 刚体 ID、局部标记、线速度向量和角冲量向量。刚体 ID 全零对应 PMX 的 -1，条目仍保留。 |
 
-flags 中 `MMS_MORPH_PANEL_MASK` 对应原生面板分类，右移 `MMS_MORPH_PANEL_SHIFT` 后得到 0–4。翻转和冲量 Morph 尚未发布，遇到这些种类返回 UNSUPPORTED。附件的骨骼、Morph 和物理数组为空，这是已实现通道没有对应元素。
+flags 中 `MMS_MORPH_PANEL_MASK` 对应原生面板分类，右移 `MMS_MORPH_PANEL_SHIFT` 后得到 0–4。PMX 2.1 的翻转和冲量分别使用 `MMS_MORPH_FLIP` 和 `MMS_MORPH_IMPULSE`。附件的骨骼、Morph 和物理数组为空，这是已实现通道没有对应元素。
+
+只取 `MMS_CHANNEL_MORPHS` 也可得到目标刚体 ID。需要刚体定义时在同一请求中加入 `MMS_CHANNEL_RIGIDS`。冲量条目在 x64 下为 48 字节，`local` 为 0 表示世界坐标、1 表示刚体局部坐标。三个 `velocity` 和三个 `torque` 分量保留文件原值，尚未乘权重或做坐标变换。两组向量均为零的重置条目仍占原有位置。空数组保留类型和步长。非有限值、无效引用、非法局部标记及缺失的非空数组会导致绑定快照获取失败。无法识别的类型返回 `MMS_E_UNSUPPORTED`。
+
+已采样的模型更换表情表或刚体表时，`queryRevisions` 会将依赖这些表的通道标为待重采。仅重采表情仍保留其他通道的待更新位。轮询只检查表地址和数量等来源信息。原地更改载荷需要宿主通知失效，重新采样时再按内容更新结构修订号。保存 ID 时同时保留模型和代次，嵌套数组只在当前快照有效期内使用。参见[定义、权重与释放验证](../../docs/records/abi-morph21-2026-12-17.md)。
 
 ## 工程数据
 
@@ -230,11 +391,13 @@ flags 中 `MMS_MORPH_PANEL_MASK` 对应原生面板分类，右移 `MMS_MORPH_PA
 
 ## 验证
 
+在已配置的 Windows 现代档构建目录运行对应的插件契约测试。Win7 使用其独立构建目录。
+
 ```powershell
-cmake --build build --config Release --target plugin_abi_tests
-ctest --test-dir build -C Release -R '^plugin_abi_contract$' --output-on-failure
+cmake --build build/modern --config Release --target plugin_abi_tests
+ctest --test-dir build/modern -C Release -R '^plugin_abi_contract$' --output-on-failure
 ```
 
-契约测试覆盖清单、路径、依赖排序、版本协商、参数拒绝、只读快照、线程边界、UI 队列和停止过程。`tests/plugins/host_smoke.py` 在独立目录隐藏启动实际 MMS，验证原文件名及中文文件名下的菜单和工具栏调用。测试通过不代表完整 P0–P6 或 Win7、AMD 真机验收完成。
+契约测试覆盖清单、路径、依赖排序、版本协商、参数拒绝、只读快照、线程边界、UI 队列和停止过程。`tests/plugins/host_smoke.py` 在独立目录隐藏启动实际 MMS，验证原文件名及中文文件名下的菜单和工具栏调用。实际设备、Win7 及 AMD 兼容性另行验收。
 
 刷新专项与普通 CTest 契约分开运行。[run_refresh_checks.py](../../tests/plugins/run_refresh_checks.py) 依赖 Windows 和 pywin32，参数依次为 `plugin_abi_tests.exe` 路径、`lifecycle.dll` 路径与尚不存在的输出目录。运行器在不激活的私有桌面执行 `--refresh-only`，验证队列与真实 Manager，写入 `result.log`、`plugin.log` 和 `report.json`。隐藏目标只验收失效操作完成及没有同步绘制，不要求 Windows 为隐藏窗口保留可查询区域。

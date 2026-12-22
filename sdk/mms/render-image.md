@@ -10,7 +10,7 @@
 
 ## 读取场景纹理
 
-在 UI 线程查询 `mms.scene` 1.1（`MmsSceneApiV1_1`）和 `mms.render.image` 1.0。获取包含 `MMS_CHANNEL_TEXTURES` 的绑定阶段快照，然后将同一对象的引用和 `MmsTextureV1.id` 传给 `scene.acquireTextureImage(scene.base.context, snapshot.handle, object, texture.id, &image)`。成功后，工作线程可用 `mapRead` 读取图像、用 `unmap` 释放映射。用 `release` 释放图像句柄。映射、图像和场景快照各自独立持有数据。
+在 UI 线程查询 `mms.scene` 1.0（`MmsSceneApiV1`）和 `mms.render.image` 1.0。获取包含 `MMS_CHANNEL_TEXTURES` 的绑定阶段快照，然后将同一对象的引用和 `MmsTextureV1.id` 传给 `scene.acquireTextureImage(scene.context, snapshot.handle, object, texture.id, &image)`。成功后，工作线程可用 `mapRead` 读取图像、用 `unmap` 释放映射。用 `release` 释放图像句柄。映射、图像和场景快照各自独立持有数据。
 
 宿主在调用 `acquireTextureImage` 时复制具名缓存资源第 0 级像素。磁盘文件即使已被替换，尚未重载的资源仍提供原像素。此前取得的图像跨重载和工程切换保持有效。若工程代次或缓存修订已经改变，从旧场景快照再次获取图像会收到 `MMS_E_STALE`。旧插件在原 COM 对象上直接覆写像素时可能保留缓存修订号，此时新取得的图像包含覆写后的内容。
 

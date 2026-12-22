@@ -2,7 +2,7 @@
 #define MMS_LAYOUT_SESSION_H
 #include "layout.h"
 
-/* mms.ui.layout.session 1.0/1.1. All calls require the UI thread. Mutations
+/* mms.ui.layout.session 1.0. All calls require the UI thread. Mutations
    require a safe point outside callbacks. Handles share the existing UI
    registry identity; no HWND or second layout tree is exposed. */
 #define MMS_LAYOUT_SESSION_VISIBLE 1u
@@ -13,8 +13,8 @@
 #define MMS_LAYOUT_SESSION_PROPERTIES 2u
 #define MMS_LAYOUT_SESSION_LEFT 4u
 #define MMS_LAYOUT_SESSION_RIGHT 8u
-/* Service 1.1 adds own PANELs directly under mms.workspace.tabs.extensions.
-   Service 1.0 still reports mounts=15 and cannot query/begin PANEL targets. */
+/* Own PANELs directly under mms.workspace.tabs.extensions support visibility,
+   size and order according to their capabilities. They cannot change parent. */
 #define MMS_LAYOUT_SESSION_WORKSPACE 16u
 #define MMS_LAYOUT_SESSION_ACTIVE 0u
 #define MMS_LAYOUT_SESSION_ROLLED_BACK 1u
@@ -56,7 +56,8 @@ typedef struct MmsUiLayoutSessionInfoV1 {
     uint64_t revision;
     uint32_t state, reasons, targetCount, activeTargetCount;
 } MmsUiLayoutSessionInfoV1;
-/* Unified V1.0 layout session service table. */
+/* Unified 1.0 table. Ex entries are aliases using the same session, target
+   and value records. Arrays specify recordVersion=1 and exact stride. */
 typedef struct MmsUiLayoutSessionApiV1 {
     MmsHeader h;
     void* context;

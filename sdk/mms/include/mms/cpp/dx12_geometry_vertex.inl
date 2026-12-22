@@ -44,6 +44,18 @@ void MmsDx12SetGeneratedCoordinates(inout MmsDx12GeometryVaryings output, float3
     output.textureSphere = sphereLength2 > 0 ? .5 + .5 * sphere.xy * rsqrt(sphereLength2) : .5;
 }
 
+float MmsDx12SilhouetteWeight(float3 normal, float3 localRay) {
+    const float denom2 = dot(normal, normal) * dot(localRay, localRay);
+    const float facing = denom2 > 1e-12 ? -dot(normal, localRay) * rsqrt(denom2) : 1.0;
+    const float weight = 1.0 - smoothstep(0.30, 0.58, facing);
+    return weight > 1e-4 ? weight : 0;
+}
+
+// A negative push must disappear with the extrusion on a retracted front.
+float MmsDx12SilhouettePush(float ratio, float weight) {
+    return ratio < 0 ? ratio * weight : ratio;
+}
+
 void MmsDx12SilhouettePosition(MmsDx12GeometryVertex v, float4x4 wv, float4x4 wvp,
                               float pushBack, out float3 hull, out bool expanded) {
     const float3 offset = v.edgePosition - v.position;
@@ -62,10 +74,9 @@ void MmsDx12SilhouettePosition(MmsDx12GeometryVertex v, float4x4 wv, float4x4 wv
     const float determinant = dot(a, bc);
     if (determinant * determinant <= 1e-12 * dot(a, a) * dot(b, b) * dot(c, c)) return;
     float3 localRay = float3(dot(away, bc), dot(away, ca), dot(away, ab)) / determinant;
-    const float denom2 = dot(v.normal, v.normal) * dot(localRay, localRay);
-    const float facing = denom2 > 1e-12 ? -dot(v.normal, localRay) * rsqrt(denom2) : 1.0;
-    const float weight = 1.0 - smoothstep(0.30, 0.58, facing);
-    expanded = weight > 1e-4;
+    const float weight = MmsDx12SilhouetteWeight(v.normal, localRay);
+    pushBack = MmsDx12SilhouettePush(pushBack, weight);
+    expanded = weight > 0;
     const float3 offsetView = mul(offset, (float3x3)wv);
     float3 finalOffsetView = 0;
     float3 finalOffsetLocal = 0;

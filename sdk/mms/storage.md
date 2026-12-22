@@ -1,21 +1,29 @@
 # 工程序列化接口参考
 
-本页对应 `storage.h` 的 ABI 1.0 和 1.1。所有结构按 8 字节对齐，调用约定为 `MMS_CALL`。
+本页对应 [storage.h](include/mms/storage.h) 和 [recovery.h](include/mms/recovery.h) 的 ABI 1.0。所有结构按 8 字节对齐，调用约定为 `MMS_CALL`。
 
-## 随工程同步保存（1.1）
+## 随工程同步保存
 
-任何原生插件均可将自己的工程数据接入 MMS 的保存事务。先用 `queryService` 查询 `mms.storage` 的 1.1 版，输出表为 `MmsStorageApiV1_1`。当 `maxSerializerMinor >= 1` 时，用自己的插件 ID 注册 `mms.serializer`，传入 `MmsSerializerV1_1`，将 `base.h` 设为 `{sizeof(table), 1, 1}`。需要兼容旧宿主的插件可在查询失败时注册 1.0 表。两版提供者可以同时参与一次保存。
+任何原生插件均可将自己的工程数据接入 MMS 的保存事务。用自己的插件 ID 注册 `mms.serializer`，传入 `MmsSerializerV1`，将 `h` 设为 `{sizeof(table), 1, 0}`。`captureProject` 与 `finished` 必须同时提供或同时为空。需要读取已保存记录时，用 `queryService` 查询 `mms.storage` 的 1.0 版，输出表为 `MmsStorageApiV1`。
 
 | 回调 | 插件可依赖的行为 |
 | --- | --- |
-| `captureProject(context, request, bytes, schema, lease)` | 在 UI 线程冻结本次工程数据。各插件收到相同的 `requestId`、`sceneGeneration`、最终 PMM 绝对路径和保存类型。宿主复制成功返回的数据后调用 `base.releaseBytes`，包括后续保存失败的情况。 |
+| `captureProject(context, request, bytes, schema, lease)` | 在 UI 线程冻结本次工程数据。各插件收到相同的 `requestId`、`sceneGeneration`、最终 PMM 绝对路径和保存类型。宿主复制成功返回的数据后调用 `releaseBytes`，包括后续保存失败的情况。 |
 | `finished(context, request, result)` | 在 UI 线程通知捕获成功且仍然注册的提供者。`MMS_OK` 表示事务已发布，备份也已通过本轮保留检查。`MMS_E_FAILED` 表示宿主未确认本次保存成功。插件可用请求 ID 匹配捕获时的版本。 |
 
 在 `finished` 内读取 `readSaved`，得到当前活动工程已接纳的最近记录。原地、另存和编号保存更新该记录后才通知插件。复制、备份以及失败的保存保留此前的记录。工程已被替换时，旧回执仍携带捕获时的 `requestId`、`sceneGeneration` 和路径，此时 `readSaved` 读取新工程的记录。冻结效果事务需要提供者确认才能更新活动工程的保存记录。
 
-保存类型见 `MMS_PROJECT_SAVE_*` 常量，涵盖原地保存、保存到新路径、编号保存、工程副本、定时备份和崩溃备份。编号保存提供实际分配的文件名。路径指针只在回调内有效，请求 ID 在当前宿主存储实例内唯一。回执描述捕获时的工程，期间产生的新编辑仍属于当前工程。崩溃备份只在宿主能够安全捕获时执行；进程终止、关闭或插件卸载可能使回执无法送达。插件应允许下次打开直接从已发布记录恢复。撤销和重做快照继续使用 `base.save`。
+保存类型见 `MMS_PROJECT_SAVE_*` 常量，涵盖原地保存、保存到新路径、编号保存、工程副本、定时备份和崩溃备份。编号保存提供实际分配的文件名。路径指针只在回调内有效，请求 ID 在当前宿主存储实例内唯一。回执描述捕获时的工程，期间产生的新编辑仍属于当前工程。进程终止或插件卸载可能使回执无法送达。插件应允许下次打开直接从已发布记录恢复。撤销和重做快照继续使用 `save`。
 
 宿主将各插件的任意二进制记录按插件 ID 和 schema 写入 `<工程名>.pmm.mms-plugins.json`，与 PMM 一起校验、提交及恢复。某个提供者拒绝捕获会取消整次保存，已经捕获的插件可得到失败回执。插件无需向目标目录写文件。这个接口管理的是工程旁车中的记录；独立文件格式的原地发布仍需相应的文件事务支持。恢复工程时沿用 `prepareLoad`、`commitLoad` 和 `cancelLoad`。
+
+## 崩溃恢复快照
+
+所有插件默认参与崩溃恢复。正常运行时，宿主在 UI 线程通过 `save` 和 `releaseBytes` 复制已注册的插件数据，保留一份工程快照。快照本身不触发 `captureProject` 或 `finished`。异常发生时优先把这份快照写到 `data/backups`，写出过程不回调插件。插件私有数据要随工程恢复，仍需注册序列化器。
+
+仅在状态切换期间需要暂缓刷新时，插件才需要查询 `mms.recovery` 1.0，取得 `MmsRecoveryApiV1`。在启动回调中调用 `setRefreshCheck(api.context, check, user)`。宿主准备替换已有快照时，在正常 UI 线程调用 `check(user)`。返回 `MMS_E_BUSY` 会保留已有快照，等待下一次尝试。就绪后请返回 `MMS_OK`。其他返回值不阻止刷新。检查应快速返回，避免等待或修改场景。
+
+每个实例只能注册一次检查。可在 UI 线程回调之外调用 `setRefreshCheck(api.context, nullptr, nullptr)` 注销，插件停止后注册自动失效。首份快照、手动保存、定时备份和异常处理都不调用此检查。替换工程时丢弃原工程的快照。
 
 ## 注册
 

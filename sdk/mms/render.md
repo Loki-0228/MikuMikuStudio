@@ -1,10 +1,12 @@
-# mms.render 1.0–1.2 参考
+# mms.render 1.0 参考
 
 `mms.render` 提供渲染设备代次、丢失状态与设备资源租约。宿主在完整配置的生产插件运行时中提供该服务；原始兼容配置不初始化生产插件运行时。
 
 不可变 CPU 像素使用独立的 [`mms.render.image` 1.0](render-image.md)。该服务的图像和映射租约独立于设备；本页的设备资源登记与回调规则保持不变。
 
-DX12 主视口命令录制使用独立的 [`mms.render.dx12.viewport`](dx12-viewport.md)。1.1 提供材质和顶点属性，1.2 提供实时灯光 RGB，1.3 支持静止场景的逐帧累积。
+DX12 主视口命令录制使用独立的 [`mms.render.dx12.viewport`](dx12-viewport.md)，可读材质、顶点属性和实时灯光 RGB，支持静止场景的逐帧累积。
+
+**在摄像机视图画定位箭头**。`mms.render` 的帧通知没有绘图上下文。原生 DX12 可通过视口图层实现，操作步骤和跨后端 `mms.render.hud` 提案见[主视口实时 HUD 与模型定位](../../docs/abi/viewport-hud.md)。提案尚未实现。
 
 DX12 模型材质在实际绘制前通过 [`mms.render.dx12.material` 1.0](dx12-material.md) 选择替换管线。
 
@@ -13,8 +15,9 @@ DX12 模型材质在实际绘制前通过 [`mms.render.dx12.material` 1.0](dx12-
 成功呈现后 `frameIndex` 递增，`width`／`height` 与 `backBufferFormat` 来自真实 0 号后缓冲。初始查询在这些字段为 0。
 
 ```c
-MmsRenderApiV1 render;
-host->queryService(host->context, (MmsString){"mms.render", 10}, 1, 0, sizeof(render), &render);
+MmsRenderApiV1 render = {0};
+MmsResult result = host->queryService(host->context, (MmsString){"mms.render", 10}, 1, 0, sizeof(render), &render);
+if (result != MMS_OK) return result;
 
 MmsRenderInfoV1 info = {0};
 info.h = (MmsHeader){sizeof(info), 1, 0};
@@ -68,25 +71,28 @@ DX9 Reset 在任何本体资源清理前先完成插件租约释放。回调内�
 - 空描述、缺少释放回调、未知标志或超长名称返回 `MMS_E_ARGUMENT`；
 - 释放不属于当前插件的租约返回 `MMS_E_NOT_FOUND`。
 
-## 每帧回调（1.1）
+## 每帧回调
+
+取得完整的 [`MmsRenderApiV1`](include/mms/render.h) 后，检查回调入口并注册观察者。
 
 ```c
-MmsRenderApiV1_1 render;
-host->queryService(host->context, (MmsString){"mms.render", 10}, 1, 1, sizeof(render), &render);
-render.setFrameCallback(render.context, OnFrame, user);
+if (!render.setFrameCallback || !render.clearFrameCallback) return MMS_E_UNSUPPORTED;
+result = render.setFrameCallback(render.context, OnFrame, user);
+if (result != MMS_OK) return result;
 // OnFrame(void* user, const MmsRenderInfoV1* info) 在成功 Present 后同步运行。
+// ... 结束观察时再清除回调。
 render.clearFrameCallback(render.context);
 ```
 
-回调在 UI 线程、插件回调之外运行，必须轻量、只读，不得调用宿主服务或阻塞。1.0 查询仍返回原三函数表。
+回调在 UI 线程、其他插件回调之外运行，必须轻量、只读，不得调用宿主服务或阻塞。
 
-## 帧阶段回调（1.2）
+## 帧阶段回调
 
-1.2 在 1.1 上追加 `setPhaseCallback`／`clearPhaseCallback`。DX9 FrameDriver 通过设备恢复与场景修改检查后调用 BEGIN，在成功 Present 后调用 END。局部重绘共用该通知入口。BEGIN 表示一次绘制尝试，不保证有对应 END；没有呈现或呈现失败时不发送 END。回调收到当前帧信息与阶段值，运行在 UI 线程，必须轻量只读。其他插件回调内再次进入帧通知入口会跳过该次通知。1.0/1.1 查询仍返回原表。
+同一张 1.0 表提供 `setPhaseCallback`／`clearPhaseCallback`。DX9 FrameDriver 通过设备恢复与场景修改检查后调用 BEGIN，在成功 Present 后调用 END。局部重绘共用该通知入口。BEGIN 表示一次绘制尝试，不保证有对应 END。没有呈现或呈现失败时不发送 END。回调收到当前帧信息与阶段值，运行在 UI 线程，必须轻量只读。其他插件回调内再次进入帧通知入口会跳过该次通知。
 
 ## C++17 封装
 
-`RenderServices::RequireFrame()` 和 `RequirePhase()` 分别查询 1.1 和 1.2。查询成功后，插件可用 `SetFrameCallback`／`ClearFrameCallback` 和 `SetPhaseCallback`／`ClearPhaseCallback` 注册或清除回调。旧宿主仍可使用 1.0 的查询和租约接口。
+[`RenderServices::RequireFrame()` 和 `RequirePhase()`](include/mms/cpp/render.hpp) 检查同一张 1.0 表中的对应函数指针。检查成功后，插件可用 `SetFrameCallback`／`ClearFrameCallback` 和 `SetPhaseCallback`／`ClearPhaseCallback` 注册或清除回调。
 
 `RenderLease::Release()` 失败时保留句柄，插件可处理错误后重试或显式 `Detach()`。向已有句柄的对象调用 `Acquire()` 返回 `MMS_E_BUSY`，不申请新租约。`TransferFrom(source)` 接受具名源对象，先释放目标句柄；失败时返回错误并保留两个句柄。移动赋值已删除，原先使用移动赋值的插件源码需要改用 `TransferFrom` 并检查结果。设备丢失后宿主可能已移除租约，此时显式释放可能返回 `MMS_E_NOT_FOUND`。
 

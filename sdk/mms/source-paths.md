@@ -1,6 +1,6 @@
 # 稳定引用原始来源路径
 
-`readSourcePath` 属于当前唯一的 `mms.scene` 1.0，定义见 [scene.h](include/mms/scene.h)。Windows x64、pack(8) 下完整 `MmsSceneApiV1` 为 104 字节，`readName` 保持偏移 88，`readSourcePath` 位于偏移 96。查询使用 `major=1`、`minor=0` 和 `sizeof(MmsSceneApiV1)`；拒绝旧 96 字节及更小前缀，不通过历史 minor 或旧布局回退。接口是独立可选的函数指针，调用前检查 `api.readSourcePath`，不要求名称或三个实时枚举／附件函数同时存在。
+`readSourcePath` 属于当前唯一的 `mms.scene` 1.0，定义见 [scene.h](include/mms/scene.h)。Windows x64、pack(8) 下完整 `MmsSceneApiV1` 为 112 字节，`readName` 保持偏移 88，`readSourcePath` 位于偏移 96。查询使用 `major=1`、`minor=0` 和 `sizeof(MmsSceneApiV1)`；拒绝旧 104 字节及更小前缀，不通过历史 minor 或旧布局回退。接口是独立可选的函数指针，调用前检查 `api.readSourcePath`，不要求名称或三个实时枚举／附件函数同时存在。
 
 该服务复制宿主保留的对象原始来源路径，适用于当前模型和附件。它使用原生稳定对象引用，不接收旧插件 alias、宿主槽位、地址或 raw backing。这里的规范来源是宿主记录的来源文本，不是对文件系统执行 `canonical` 得出的路径，也不是对象显示名、纹理路径或效果分配路径。
 

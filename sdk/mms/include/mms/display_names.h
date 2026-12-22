@@ -1,5 +1,6 @@
 #pragma once
 #include "scene.h"
 
-/* mms.scene 1.0 readName is the sole public name interface. Queries use
-   native stable object/element identities, never legacy aliases or EXE exports. */
+/* Use mms.scene 1.0 readName for stable object/element names. Per-occurrence
+   timeline display slots and marks belong to mms.timeline.readModelTrackLabels.
+   Neither service accepts legacy aliases or EXE exports. */

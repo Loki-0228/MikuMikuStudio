@@ -47,4 +47,15 @@ typedef struct MmsRenderApiV1 {
     void (MMS_CALL *clearFrameCallback)(void* context);
     MmsResult (MMS_CALL *setPhaseCallback)(void* context, MmsRenderPhaseCallbackV1 callback, void* user);
     void (MMS_CALL *clearPhaseCallback)(void* context);
+    /* Lease-backed viewport draw pause (V1.0 flattened). While any plugin holds
+       a pause lease, the host skips clearing, scene rendering, and presenting so
+       the previous displayed frame stays intact instead of showing a black frame.
+       Leases are released automatically when the owning plugin stops. */
+    MmsResult (MMS_CALL *acquireDrawPause)(void* context, MmsHandle* out);
+    MmsResult (MMS_CALL *releaseDrawPause)(void* context, MmsHandle pause);
 } MmsRenderApiV1;
+#ifdef __cplusplus
+static_assert(sizeof(MmsRenderApiV1) == 88 &&
+              offsetof(MmsRenderApiV1, acquireDrawPause) == 72 &&
+              offsetof(MmsRenderApiV1, releaseDrawPause) == 80);
+#endif

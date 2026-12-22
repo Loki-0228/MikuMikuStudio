@@ -473,6 +473,29 @@ typedef struct MmsDx12FrameLayerListV1 {
     MmsDx12FrameLayerV1 layers[MMS_DX12_FRAME_LAYER_MAX];
 } MmsDx12FrameLayerListV1;
 
+/* Same-frame stock scene rendering on the current command list. Matrices use
+   row vectors and the frame's world transform. No recursive plugin dispatch.
+   Exclusions identify model/accessory slots in this frame's object table. */
+#define MMS_DX12_SCENE_VIEW_MAX 16u
+#define MMS_DX12_SCENE_VIEW_EXCLUDE_MAX 512u
+typedef struct MmsDx12SceneViewExcludeV1 {
+    uint32_t objectKind, objectSlot;
+} MmsDx12SceneViewExcludeV1;
+
+typedef struct MmsDx12SceneViewV1 {
+    MmsHeader h;
+    uint32_t width, height, samples, flags; /* 1/2/4/8 samples, flags = 0 */
+    float view[16], projection[16], clearColor[4];
+    const MmsDx12SceneViewExcludeV1* exclude;
+    uint32_t excludeCount, reserved;
+} MmsDx12SceneViewV1;
+
+/* Pass frame.offscreen and initialize out->h. On success the unnamed, resolved
+   BGRA8 color is borrowed for this frame in PIXEL | NON_PIXEL_SHADER_RESOURCE.
+   Restore command bindings before continuing. No implicit layer publication. */
+typedef MmsResult (MMS_CALL *MmsDx12RecordSceneViewV1)(
+    void* offscreen, const MmsDx12SceneViewV1* request, MmsDx12FrameLayerV1* out);
+
 /* Unified V1.0 viewport frame payload (preview, preprocess, frame prepare & video export). */
 typedef struct MmsDx12ViewportFrameV1 {
     MmsHeader h;
@@ -513,6 +536,7 @@ typedef struct MmsDx12ViewportFrameV1 {
     double timelineSeconds;
     void* frameDataContext;
     MmsDx12QueryFrameDataV1 queryData;
+    MmsDx12RecordSceneViewV1 recordSceneView;
 } MmsDx12ViewportFrameV1;
 
 typedef MmsResult (MMS_CALL *MmsDx12ViewportRecordV1)(void*, const MmsDx12ViewportFrameV1*);
@@ -603,6 +627,13 @@ static_assert(sizeof(MmsDx12FrameLayerV1) == 128 &&
     offsetof(MmsDx12FrameLayerV1, order) == 124, "DX12 frame layer layout");
 static_assert(sizeof(MmsDx12FrameLayerListV1) == 2064 &&
     offsetof(MmsDx12FrameLayerListV1, layers) == 16, "DX12 frame layer list layout");
+static_assert(sizeof(MmsDx12SceneViewExcludeV1) == 8 && sizeof(MmsDx12SceneViewV1) == 184 &&
+    offsetof(MmsDx12SceneViewV1, view) == 24 && offsetof(MmsDx12SceneViewV1, projection) == 88 &&
+    offsetof(MmsDx12SceneViewV1, clearColor) == 152 && offsetof(MmsDx12SceneViewV1, exclude) == 168 &&
+    offsetof(MmsDx12SceneViewV1, excludeCount) == 176 &&
+    offsetof(MmsDx12ViewportFrameV1, recordSceneView) == offsetof(MmsDx12ViewportFrameV1, queryData) + sizeof(void*) &&
+    sizeof(MmsDx12ViewportFrameV1) == offsetof(MmsDx12ViewportFrameV1, recordSceneView) + sizeof(void*),
+    "DX12 scene view layout");
 #endif
 
 #endif

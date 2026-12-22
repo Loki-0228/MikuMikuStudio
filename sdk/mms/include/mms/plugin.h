@@ -3,10 +3,16 @@
 /* MMS C ABI 1.0. Query each service before use; availability is host-specific. */
 #include <stdint.h>
 #include <stddef.h>
-#if !defined(_WIN32) || !defined(_WIN64)
-#error MMS V1 targets Windows x64.
+#if UINTPTR_MAX != UINT64_MAX
+#error MMS ABI 1.0 requires a 64-bit target.
 #endif
+#if defined(_WIN64)
 #define MMS_CALL __cdecl
+#elif defined(__linux__) || defined(__APPLE__)
+#define MMS_CALL
+#else
+#error Unsupported MMS ABI target.
+#endif
 #define MMS_ABI_MAJOR 1u
 #define MMS_ABI_MINOR 0u
 #define MMS_OK 0
@@ -145,6 +151,8 @@ MmsResult MMS_CALL MMSPluginGetApi(uint32_t major, uint32_t minMinor, uint32_t o
 static_assert(sizeof(MmsHeader) == 8 && sizeof(MmsSpan) == 24, "MMS packing");
 static_assert(sizeof(MmsValue) == 40 && offsetof(MmsValue, value) == 8, "MMS value layout");
 static_assert(sizeof(MmsHostV1) == 64 && sizeof(MmsPluginApiV1) == 48, "MMS API layout");
+static_assert(offsetof(MmsHostV1, queryService) == 16 && offsetof(MmsPluginApiV1, stop) == 32,
+              "MMS service and lifecycle offsets");
 static_assert(sizeof(MmsObjectDuplicatedEventV1) == 64, "MMS object duplicated event");
 #endif
 #endif

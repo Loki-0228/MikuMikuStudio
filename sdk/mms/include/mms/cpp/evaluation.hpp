@@ -151,6 +151,7 @@ struct EvaluationFrameOptions {
 class EvaluationSceneFrame {
     evaluation_detail::Lease lease_;
     friend class EvaluationSceneSource;
+    friend class EvaluationSampleJob;
 public:
     EvaluationSceneFrame() noexcept=default;
     EvaluationSceneFrame(const EvaluationSceneFrame&)=delete;
@@ -197,6 +198,85 @@ public:
     MmsHandle detach() noexcept { return lease_.Detach(); }
 };
 
+struct EvaluationSampleOptions {
+    std::uint64_t maximumBytes=0;
+    std::uint64_t maxWorkspaceBytes=0;
+    std::uint32_t physicsPolicy=MMS_SAMPLE_NO_PHYSICS;
+};
+
+struct EvaluationSampleResult {
+    std::uint64_t sampleId=0;
+    MmsTime time{};
+    MmsResult status=MMS_E_NOT_READY;
+    std::uint32_t physicsPolicy=0;
+    EvaluationSceneFrame frame;
+};
+
+class EvaluationSampleJob {
+    friend class EvaluationSceneSource;
+    MmsEvaluationApiV1 api_{};
+    MmsHandle handle_=0,source_=0;
+    evaluation_detail::Lease::EvaluateFrame signedEvaluate_=nullptr;
+    std::uint64_t requestId_=0,captureId_=0,revision_=0;
+    std::uint32_t count_=0,policy_=0;
+public:
+    EvaluationSampleJob() noexcept=default;
+    EvaluationSampleJob(const EvaluationSampleJob&)=delete;
+    EvaluationSampleJob& operator=(const EvaluationSampleJob&)=delete;
+    EvaluationSampleJob(EvaluationSampleJob&& other) noexcept
+        : api_(std::exchange(other.api_,{})),handle_(std::exchange(other.handle_,0)),source_(other.source_),
+          signedEvaluate_(other.signedEvaluate_),requestId_(other.requestId_),captureId_(other.captureId_),
+          revision_(other.revision_),count_(other.count_),policy_(other.policy_) {}
+    EvaluationSampleJob& operator=(EvaluationSampleJob&&)=delete;
+    ~EvaluationSampleJob() noexcept { (void)Release(); }
+    explicit operator bool() const noexcept { return handle_!=0; }
+    MmsHandle get() const noexcept { return handle_; }
+    MmsResult Query(MmsSampleJobInfoV1& out) const noexcept {
+        if(!*this) return MMS_E_NOT_READY;
+        return evaluation_detail::Read(out,[&](auto& value) { return api_.querySamples(api_.context,handle_,&value); },
+            [&](const auto& value) {
+                return value.requestId==requestId_ && value.captureId==captureId_ && value.hostRevision==revision_ &&
+                    value.count==count_ && value.succeeded<=value.completed && value.completed<=value.count &&
+                    value.state>=MMS_SAMPLE_QUEUED && value.state<=MMS_SAMPLE_CANCELLED &&
+                    (value.state!=MMS_SAMPLE_COMPLETE || value.completed==value.count);
+            });
+    }
+    // MMS_OK means a row was read. Its status describes the individual evaluation.
+    MmsResult Read(std::uint32_t index,EvaluationSampleResult& out) const noexcept {
+        if(!*this) return MMS_E_NOT_READY;
+        if(out.frame) return MMS_E_BUSY;
+        if(index>=count_) return MMS_E_ARGUMENT;
+        MmsSampleResultV1 row{};
+        row.h=evaluation_detail::Header<MmsSampleResultV1>();
+        const auto result=evaluation_detail::Call([&] { return api_.readSample(api_.context,handle_,index,&row); });
+        if(result!=MMS_OK) return result;
+        if(row.frame==handle_ || row.frame==source_) return MMS_E_FAILED;
+        const bool header=evaluation_detail::ValueHeader(row);
+        if(!header || !row.sampleId || !row.time.denominator || row.physicsPolicy!=policy_ ||
+            (row.status==MMS_OK)!=(row.frame!=0) || (row.frame && !signedEvaluate_ && row.time.numerator<0)) {
+            // A successful read transfers a regular frame lease even if the returned metadata is malformed.
+            if(row.frame) (void)evaluation_detail::Call([&] { return api_.release(api_.context,row.frame); });
+            return header ? MMS_E_FAILED : MMS_E_VERSION;
+        }
+        out.sampleId=row.sampleId;
+        out.time=row.time;
+        out.status=row.status;
+        out.physicsPolicy=row.physicsPolicy;
+        if(row.frame) out.frame.lease_.Adopt(api_,row.frame,signedEvaluate_);
+        return MMS_OK;
+    }
+    MmsResult Cancel() const noexcept {
+        if(!*this) return MMS_E_NOT_READY;
+        return evaluation_detail::Call([&] { return api_.cancelSamples(api_.context,handle_); });
+    }
+    MmsResult Release() noexcept {
+        if(!*this) return MMS_OK;
+        const auto result=evaluation_detail::Call([&] { return api_.releaseSamples(api_.context,handle_); });
+        if(result==MMS_OK) { handle_=0; api_={}; }
+        return result;
+    }
+};
+
 class EvaluationSceneSource {
     evaluation_detail::Lease lease_;
     friend class EvaluationServices;
@@ -235,6 +315,51 @@ public:
         if(result!=MMS_OK) return result;
         if(!candidate || candidate==lease_.handle) return MMS_E_FAILED;
         out.lease_.Adopt(lease_.api,candidate,lease_.signedEvaluate); return MMS_OK;
+    }
+    MmsResult SampleCapabilities(MmsSampleCapsV1& out) const noexcept {
+        if(!*this) return MMS_E_NOT_READY;
+        const auto& api=lease_.api;
+        if(!api.sampleCapabilities || !api.requestSamples || !api.querySamples || !api.readSample ||
+            !api.cancelSamples || !api.releaseSamples) return MMS_E_UNSUPPORTED;
+        return evaluation_detail::Read(out,[&](auto& value) { return api.sampleCapabilities(api.context,&value); },
+            [](const auto& value) {
+                return value.maximumBytes && value.maxWorkspaceBytes && value.maxSamples && value.maxJobsPerClient &&
+                    value.channels && value.stage && value.physicsPolicies && !value.flags;
+            });
+    }
+    MmsResult RequestSamples(const MmsSampleTimeV1* times,std::uint32_t count,std::uint64_t requestId,
+                             EvaluationSampleJob& out,EvaluationSampleOptions options={}) const noexcept {
+        if(!*this) return MMS_E_NOT_READY;
+        if(out) return MMS_E_BUSY;
+        if(!times || !count || !requestId) return MMS_E_ARGUMENT;
+        MmsSampleCapsV1 caps{};
+        auto result=SampleCapabilities(caps);
+        if(result!=MMS_OK) return result;
+        const auto policy=options.physicsPolicy;
+        if(!(caps.channels&MMS_EVALUATION_SCENE_SKELETON) || caps.stage!=MMS_SAMPLE_STAGE_ANIMATION ||
+            !(caps.physicsPolicies&policy) || (policy&(policy-1))) return MMS_E_UNSUPPORTED;
+        if(count>caps.maxSamples) return MMS_E_MEMORY;
+        if(options.maximumBytes>caps.maximumBytes || options.maxWorkspaceBytes>caps.maxWorkspaceBytes) return MMS_E_ARGUMENT;
+        MmsEvaluationSceneInfoV1 info{};
+        result=Info(info);
+        if(result!=MMS_OK) return result;
+        const MmsSampleRequestV1 query{evaluation_detail::Header<MmsSampleRequestV1>(),lease_.handle,info.hostRevision,
+            requestId,{times,count,sizeof(MmsSampleTimeV1),1},options.maximumBytes,options.maxWorkspaceBytes,
+            MMS_EVALUATION_SCENE_SKELETON,MMS_SAMPLE_STAGE_ANIMATION,policy,0};
+        MmsHandle candidate=0;
+        result=evaluation_detail::Call([&] { return lease_.api.requestSamples(lease_.api.context,&query,&candidate); });
+        if(result!=MMS_OK) return result;
+        if(!candidate || candidate==lease_.handle) return MMS_E_FAILED;
+        out.api_=lease_.api;
+        out.handle_=candidate;
+        out.source_=lease_.handle;
+        out.signedEvaluate_=lease_.signedEvaluate;
+        out.requestId_=requestId;
+        out.captureId_=info.captureId;
+        out.revision_=info.hostRevision;
+        out.count_=count;
+        out.policy_=policy;
+        return MMS_OK;
     }
     MmsResult Retain(EvaluationSceneSource& out) const noexcept { return lease_.Retain(out.lease_); }
     MmsResult Release() noexcept { return lease_.Release(); }

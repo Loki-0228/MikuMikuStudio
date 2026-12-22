@@ -1,53 +1,58 @@
 # mms.physics.backend
 
-完整配置的 MMS 通过 [`physics_backend.h`](include/mms/physics_backend.h) 提供原生插件物理求解器接口。插件使用 `MmsHostV1::queryService` 请求 1.0，传入表的字节大小。未知版本返回 `MMS_E_VERSION`。宿主与求解器各自声明结构大小、主版本和次版本，V1 的 POD 记录使用固定宽度整数和 8 字节封包。接口面向 Windows x64。
+完整配置的 MMS 通过 [`physics_backend.h`](include/mms/physics_backend.h) 提供原生插件物理求解器接口。插件使用 `MmsHostV1::queryService` 请求 1.0，传入表的字节大小。未知版本返回 `MMS_E_VERSION`。宿主与求解器各自声明结构大小、主版本和次版本，V1 的 POD 记录使用固定宽度整数和 8 字节封包。完整桌面服务运行于 Windows x64。[独立的原生加载器](../../docs/development/linux-build.md#原生求解器模块)在 Windows 和 Linux x86-64 上实测了同步刚体接口。每个平台单独编译对应的插件二进制。
 
 ## 生命周期
 
 1. 插件调用 `registerSolver` 提交 `MmsPhysicsSolverV1`。宿主复制函数表和能力位，返回仅供该插件使用的注册句柄。注册时求解器处于未启用状态。
-2. 「物理运算设置」按插件清单的名称列出已注册的求解器。用户可以在这里选择外部求解器或内置引擎。插件也可以使用 `querySolver` 查询已注册的能力和启用状态，再调用 `selectSolver` 选择自己的求解器。每个宿主 UI 线程同一时刻使用一个外部求解器。零句柄撤销调用者当前的选择，宿主切换到内置求解器时也会撤销外部选择。
+2. 「物理运算设置」按插件清单的名称列出已注册的求解器。用户可以在这里选择外部求解器或内置引擎。插件也可以使用 `querySolver` 查询已注册的能力和启用状态，再调用 `selectSolver` 选择自己的求解器。全局选择一次指定一个外部求解器，按模型分配可另行覆盖。零句柄撤销调用者当前的选择，宿主切换到内置求解器时也会撤销外部选择。
 3. 在场景首次步进或刚体、关节拓扑变化时，宿主按需调用 `create`，每个世界分别创建一个 `MmsPhysicsWorld`。输入数组只在回调期间借用。退出场景、切换求解器或取消注册时，宿主调用 `destroy`。
 4. 插件可调用 `unregisterSolver` 立即撤销注册并销毁该求解器的所有活动世界。宿主在调用插件的 `stop` 前回收同一插件的注册和世界。插件负责保持上下文、函数指针和动态库有效，直到回收结束。
 
 宿主在某个求解器回调期间释放其他世界时，会在当前回调返回后按释放顺序调用这些世界的 `destroy`。
 
-以上操作及求解器回调都在宿主 UI 线程执行。回调期间禁止重入物理步进、场景编辑或派发窗口消息。回调需同步完成，异常不得跨越 ABI。正在回调时更改求解器注册或选择会返回 `MMS_E_BUSY`。
+Windows 完整桌面宿主在 UI 线程执行以上操作及求解器回调。独立加载器在创建加载器的线程执行，跨线程访问返回 `MMS_E_THREAD`。回调期间禁止重入物理步进、场景编辑或派发窗口消息。回调需同步完成，异常不得跨越 ABI。正在回调时更改求解器注册或选择会返回 `MMS_E_BUSY`。
 
 ## 场景和时间步
 
 - `MmsPhysicsSceneV1` 提供刚体描述、初始状态和关节。刚体 ID 是当前世界中的非零编号，关节使用从零开始的刚体数组下标。状态数组与刚体描述保持相同顺序。
 - `MmsPhysicsBodyV1` 的球使用半径 `size[0]`，盒使用三个半尺寸，Y 轴胶囊使用半径和圆柱部分长度，平面使用单位法向和常数，满足 `dot(normal, p) = constant`。组和掩码为宿主碰撞过滤值。线性和角阻尼沿用宿主值，求解器可按其支持的范围处理。
-- `MmsPhysicsStateV1::world` 和关节的两个局部矩阵使用列主序，平移在元素 12–14。位置和速度使用宿主模拟空间单位，角度及角速度使用弧度。动态刚体的输入力已含重力作用。宿主提供惯性、运动状态、外力和力矩，求解器按原生子步输入同步状态。
-- `step` 以秒接收单次子步，包含求解迭代次数、ERP 和 CFM。求解器向调用者提供的输出数组写回相同次序和 ID 的世界矩阵、线速度和角速度。输出力和力矩保留给输入用途。
-- 静态与运动学刚体沿用宿主给出的位姿。求解器可直接复制对应输入的世界矩阵。宿主要求平移分量相同，允许旋转基的每个元素有 `1e-4` 的浮点误差。验收通过后，宿主以本子步的原始输入矩阵更新这些刚体。
-- 宿主验证整批结果的数量和 ID 对应、有限值以及刚性变换，再一起写回。返回错误、创建失败、能力不足或出现无效结果时，宿主继续走已配置的内置路径。
-- 1.3 起，声明可选时序能力的求解器在单次子步记录上额外收到播放时间基准，用于在播放帧率变化时保持行为一致；字段与换算见[1.3 可选的步进时序属性](#13-可选的步进时序属性)。
+- `MmsPhysicsStateV1::world` 和关节的两个局部矩阵使用列主序，平移在元素 12–14。位置和速度使用宿主模拟空间单位，角度及角速度使用弧度。宿主已处理动态刚体的重力和 PMX 冲量重置，`force` 可能已被清零。求解器按本步输入的速度、力和力矩积分，不得再次叠加重力。
+- `MmsPhysicsStepV1` 统一为 `{80, 1, 0}`。`seconds` 为单次子步秒数，另传迭代次数、ERP、CFM 和时序字段。宿主和插件须同步重编，不再传独立运动学输入或紧凑动态输出。
+- `input` 和 `output` 均为 `stateCount` 个场景槽。输入始终完整，包含动态体重置、位置校正、外力和力矩。输出写入原场景下标，保留对应 ID，回传世界矩阵、线速度和角速度。
+- `outputMode = MMS_PHYSICS_OUTPUT_FULL` 时须写全数组。静态与运动学刚体须保持输入平移和旋转（旋转基逐元素容差 `1e-4`）。
+- 声明 `MMS_PHYSICS_CAP_INCREMENTAL_SYNC` 后，宿主可指定 `MMS_PHYSICS_OUTPUT_DYNAMIC_INDEXED`。仅动态体槽必须写入，其他槽可以不写，宿主不读。严禁按动态体序号压紧输出。未知模式返回 `MMS_E_ARGUMENT`。
+- 宿主在调用前清零必写槽的 ID，整批验证 ID、有限值和刚性变换后才写回动态体。漏写或校验失败时拒绝整批，不根据首条 ID 猜测模式。
 
 ## 功能探测
 
-通过 `MmsPhysicsSolverV1::capabilities` 声明支持的球、盒、Y 轴胶囊、平面、运动学刚体和六自由度弹簧关节。创建前宿主检查当前场景需要的能力。1.0 求解器处理刚体和表中定义的约束，软体由宿主处理。`MMS_PHYSICS_CAP_STEP_TIMING` 是可选步进时序能力，不属于场景需求，不参与创建检查。
+通过 `MmsPhysicsSolverV1::capabilities` 声明形状、运动学刚体和六自由度弹簧关节能力。创建前宿主检查场景需要的能力。时序与增量同步不属于几何需求。
 
-## 1.1 软体步进
+## Linux 命令行刚体求解
 
-请求 1.1 时仍使用 `MmsPhysicsBackendApiV1` 服务表。注册时传入 `MmsPhysicsSolverV1_1::base`，将其头部设为 `{sizeof(MmsPhysicsSolverV1_1), 1, 1}`，声明 `MMS_PHYSICS_CAP_SOFT_BODY` 并提供 `stepSoft`。支持旧宿主的插件可在收到 `MMS_E_VERSION` 后请求 1.0，再注册原有刚体表。
+[`mms_core`](../../tools/mms_core.cpp) 使用 `--physics 60 --solver /absolute/path/MmsBullet3.so --solver-id io.github.mmd-next.bullet3-mms` 显式选择一个模块。物理步率为 1–1000 Hz，模块路径必须为绝对路径。ID 由调用方提供，限 1–128 个小写 ASCII 字母、数字、点、下划线或连字符。[加载器](../../src/core/solver_module.cpp)只提供 `mms.physics.backend` 1.0，每个模块仅接受一个求解器。若提供设置回调，首次建世界前调用 `applySettings(user, nullptr)` 使用默认值。
 
-每个物理子步调用一次 `stepSoft`，同一世界的软体共用一批输入。输入包含施加重力及外力后的预测位置、预测前的位置、逆质量、弹性连接和静止长度，以及面、锚定目标和接触。固定点的逆质量为零，输出须保留原预测位置。刚体接触按一个软体顶点与刚体接触平面表示，软体接触按顶点和三角形的四个带权节点表示。带权位置在法向上的投影加上 `offset` 是接触间隙。接触法向为单位向量。
+[`SimulateWithSolver`](../../src/core/module_step.cpp) 要求至少一个 PMX 刚体。槽 0 是地面，PMX 刚体 `i` 位于槽 `i + 1`，其 ID 为 `i + 2`。关节端点使用槽下标。PMX 关节 0 和 1 均要求 `MMS_PHYSICS_CAP_SPRING_6DOF`，类型 1 的六个弹簧开关全关。含软体或关节 2–5 的场景会被拒绝。该路径不调用 `stepSoftWorld`，也不按模型混用求解器。
 
-求解器按输入节点顺序写出世界空间位置。可选的反作用输出按锚点和刚体接触顺序写入冲量。宿主验证全部位置和冲量后才写回网格与刚体，并按物理步长和 PMX 阻尼更新软体速度。失败时本步使用宿主软体约束。实时播放、物理烧录和网格烘焙使用同一个选择，离线过程在独立的世界中模拟。
+模块加载失败、能力不足、步进取消或输出校验失败时，命令行返回错误，不切换到内置引擎。失败样本不替换已有 OBJ，之前成功导出的样本保留。详见[步进顺序和验收记录](../../docs/development/physics-execution.md#linux-无窗口物理步进)。
 
-## 1.2 按世界隔离的软体步进
+## 按世界隔离的软体步进
 
-请求 1.2 时继续使用 `MmsPhysicsBackendApiV1`。软体求解器注册 `MmsPhysicsSolverV1_2::base`，头部设为 `{sizeof(MmsPhysicsSolverV1_2), 1, 2}`，声明 `MMS_PHYSICS_CAP_SOFT_BODY` 并提供 `stepSoftWorld`。需要兼容旧宿主时，可以分别请求 1.1 或 1.0，并为对应版本填写函数表。
+**按模型分配。** 刚体步进与软体回调使用同一求解器会话。显式指定与全局相同的求解器仍会派发软体。不同求解器按归属接收节点和锚点，混合会话的布料成员变化时重建对应世界。跨求解器动态关节以及不能分离的软体耦合使用内置求解。离线采样的 `frameBudgetSeconds` 为 0。覆盖范围见[管线验收](../../docs/development/pipeline-and-platforms.md)。
 
-- `stepSoftWorld` 接收 `create` 产生的不透明句柄。混合世界共用同一套生命周期。每个成功的刚体子步之后调用该世界的软体步进，仅软体的场景使用零刚体和零关节的场景描述创建，直接进入软体步进。
+`MMS_PHYSICS_CAP_SOFT_BODY` 与 `stepSoftWorld` 必须同时提供或同时省略。
+
+每个物理子步调用一次 `stepSoftWorld`，同一世界的软体共用一批输入。输入包含施加重力及外力后的预测位置、预测前的位置、逆质量、弹性连接和静止长度，以及面、锚定目标和接触。固定点的逆质量为零，输出须保留原预测位置。刚体接触按一个软体顶点与刚体接触平面表示，软体接触按顶点和三角形的四个带权节点表示。带权位置在法向上的投影加上 `offset` 是接触间隙。接触法向为单位向量。
+
+求解器按输入节点顺序写出世界空间位置。可选的反作用输出按锚点和刚体接触顺序写入冲量。宿主验证全部位置和冲量后才写回网格与刚体，并按物理步长和 PMX 阻尼更新软体速度。失败时本步使用宿主软体约束。离线过程在独立世界中模拟。物理烧录可按求解器能力另选引擎。
+
+- `stepSoftWorld` 接收 `create` 产生的不透明句柄。同一个求解世界内的刚体与软体共用生命周期。每个成功的刚体子步之后调用该世界的软体步进，仅软体的场景使用零刚体和零关节的场景描述创建，直接进入软体步进。
 - 软体回调沿用 `MmsPhysicsSoftStepV1` 的数据与验收规则。节点下标仅对当次输入有效，拓扑随子步传入。求解器可以在世界句柄中保留私有数据。刚体拓扑变化、工程重载、切换求解器以及插件卸载会销毁旧世界。
 - 刚体创建失败、能力不足或刚体结果被拒绝时，宿主使用内置路径处理该子步的软体。软体结果被拒绝时，宿主使用内置软体约束并销毁该世界。已接受的刚体子步继续生效，下一子步按需新建世界。
 
-## 1.3 可选的步进时序属性
+## 步进时序属性
 
-请求 1.3 时继续使用 `MmsPhysicsBackendApiV1`，返回表的 `h.minor` 为 1.3。只有求解器在 `MmsPhysicsSolverV1::capabilities` 中设置 `MMS_PHYSICS_CAP_STEP_TIMING` 时，`step` 才收到扩展记录 `MmsPhysicsStepV1_1`：头部为 `{sizeof(MmsPhysicsStepV1_1), 1, 1}`，基字段与 1.0 相同。未声明该位的求解器继续收到 `MmsPhysicsStepV1`（`h.size` 48，`h.minor` 0）。该能力不是场景能力，不参与创建前的形状与关节检查，旧宿主会忽略该位。
-
-扩展记录在单次子步的基础上补充播放时间基准。`seconds` 的既有约定不变，仍是 30 FPS 时间轴秒。三个属性如下。
+所有求解器均收到相同的步进记录。`MMS_PHYSICS_CAP_STEP_TIMING` 表示求解器理解时序字段，不改变记录布局。
 
 | 字段 | 含义 |
 | --- | --- |
@@ -62,21 +67,9 @@
 
 换算只使用有限且为正的值。宿主保证 `timelineSpeed > 0`，`stepRateHz` 与 `referenceRateHz` 为非零正整数；数值上界来自用户设置，正常界面范围不超过 1000。求解器应按自身可处理的范围校验，遇到不合理记录退回自身默认行为。离线模拟（物理烧录、网格导出的独立域）使用 `timelineSpeed = 1`，`stepRateHz` 等于该路径的作者时间轴步率。
 
-兼容性：需要兼容旧宿主的求解器可以在收到 `MMS_E_VERSION` 后请求 1.2、1.1 或 1.0，并按对应版本注册。宿主不会向未声明时序能力的求解器传扩展记录，也不需要求解器在 `plugin.json` 中提高最低次版本。
+## 引擎专属物理设置
 
-## 1.4 引擎专属物理设置
-
-请求 1.4 时继续使用 `MmsPhysicsBackendApiV1`，返回表的 `h.minor` 为 1.4。求解器可注册 `MmsPhysicsSolverWithSettingsV1` 表并在 `base.capabilities` 声明 `MMS_PHYSICS_CAP_ENGINE_SETTINGS`，把自己的引擎参数交给宿主的物理运算设置对话框渲染和保存。
-
-```c
-typedef struct MmsPhysicsSolverWithSettingsV1 {
-    MmsPhysicsSolverV1 base;
-    const char* (MMS_CALL *settingsSchema)(void* user);
-    MmsResult (MMS_CALL *applySettings)(void* user, const char* json);
-} MmsPhysicsSolverWithSettingsV1;
-```
-
-注册时把 `base.h` 设为 `{sizeof(MmsPhysicsSolverWithSettingsV1), 1, 4}`。该表只追加设置回调，不替代软体表：1.4 注册表不能同时携带 `stepSoft`/`stepSoftWorld`；声明能力位与提供两个回调必须同时成立，否则宿主返回 `MMS_E_ARGUMENT`。该能力不是场景能力，不参与创建前的形状与关节检查，旧宿主会忽略这一位。
+`MmsPhysicsSolverV1` 直接包含 `settingsSchema` 与 `applySettings`。声明 `MMS_PHYSICS_CAP_ENGINE_SETTINGS` 时必须同时提供这两个回调，否则两者均为空。
 
 `settingsSchema` 返回一份 UTF-8 JSON 文档，指针在整个注册生命期内保持有效；返回 NULL 表示该引擎没有自己的设置。宿主在每次打开设置对话框前复制该文档（上限 64 KiB）。`applySettings` 接收 UTF-8 JSON 对象文本；NULL 或空字符串表示恢复引擎默认值。宿主在求解器第一次创建世界之前和用户确认设置对话框时调用它；返回非 `MMS_OK` 时宿主保留之前生效的设置并拒绝关闭对话框。
 
@@ -124,25 +117,9 @@ typedef struct MmsPhysicsSolverWithSettingsV1 {
 - 持久化位置为程序目录旁的 `data/settings.json`，节名为 `physicsEngineSettings`，键为求解器的显示名称；宿主在启动后第一次为该求解器创建世界之前读取并归一化这些值，再通过 `applySettings` 下发，所以上一会话选过的引擎不需要打开对话框就能恢复参数。没有记录时下发 schema 默认值；求解器显示名称改变后旧记录不再匹配，按默认值处理。
 - 设置文件不可读或损坏时宿主不回写，按默认值继续；该文件与其它宿主设置共用原子保存和进程锁。
 
-兼容性：需要兼容旧宿主的求解器可以在收到 `MMS_E_VERSION` 后请求 1.3、1.2、1.1 或 1.0，并按对应版本注册 1.0/1.1/1.2 求解器表。宿主不会向未声明能力的求解器调用 `settingsSchema`/`applySettings`。
+## 可选的网格派生凸包
 
-## 1.5 可选的网格派生凸包
-
-请求 1.5 时继续使用 `MmsPhysicsBackendApiV1`，返回表的 `h.minor` 为 1.5。求解器在 `MmsPhysicsSolverV1::capabilities` 中设置 `MMS_PHYSICS_CAP_MESH_HULLS` 后，`create` 收到扩展场景 `MmsPhysicsSceneV1_1`：头部为 `{sizeof(MmsPhysicsSceneV1_1), 1, 1}`（56 字节），基字段与 1.0 相同。未声明该位的求解器继续收到 `MmsPhysicsSceneV1`（40 字节，`h.minor` 0）。该能力不是场景能力，不参与创建前的形状与关节检查；它不新增求解器表，注册表仍使用 1.0/1.1/1.2/1.4 的既有表。
-
-```c
-typedef struct MmsPhysicsBodyHullV1 {
-    uint32_t bodyIndex;
-    uint32_t pointCount;
-    const float* points; /* pointCount * 3 floats. */
-} MmsPhysicsBodyHullV1;
-
-typedef struct MmsPhysicsSceneV1_1 {
-    MmsPhysicsSceneV1 base;
-    uint32_t hullCount;
-    const MmsPhysicsBodyHullV1* hulls;
-} MmsPhysicsSceneV1_1;
-```
+`MmsPhysicsSceneV1` 直接包含 `hullCount` 和 `hulls`。声明 `MMS_PHYSICS_CAP_MESH_HULLS` 后，宿主可在创建世界时提供 `MmsPhysicsBodyHullV1` 数组。
 
 - `bodyIndex` 是基场景 `bodies`/`initialStates` 数组的下标。每个身体最多出现一次。
 - `points` 是该身体在**基场景初始状态的体坐标空间**中的顶点：宿主取模型静止网格顶点（PMX/PMD 的未蒙皮位置），按骨骼权重归属到刚体，再用该身体 `initialStates[].world` 的逆变换到体坐标。插件收到的初始世界矩阵与这些点使用同一份状态，可直接用其逆变换回世界空间。
@@ -151,9 +128,7 @@ typedef struct MmsPhysicsSceneV1_1 {
 
 **宿主的点云构造。** 只使用当前帧仍在宿主场景中的模型网格：每个绑定到 Bullet 刚体的 rigid 记录按主导骨骼规则筛选顶点——PMX 顶点在四个权重中有 `>= 0.5` 的槽指向该骨骼时归入，PMD 顶点在 `weightPercent >= 50` 时归入 `bone[0]`、否则归入 `bone[1]`；骨骼索引必须落在模型骨骼表内。只统计有限位置。宿主按 2048 点/身体、262144 点/整体为上限做确定性等距采样；少于 4 个有限点、所有点重合或共线、或初始世界矩阵不可逆的身体不生成凸包，保持解析形状。凸包使用模型的静止姿态顶点，不包含蒙皮变形后的当前姿态。
 
-**回退。** 未声明能力的求解器永远收到 1.0 场景。声明能力但本次创建没有可用的活动模型网格（例如离线烘焙的独立世界副本、没有绑定刚体的模型，或世界在同一帧之外重建）时，宿主发送 `hullCount = 0` 的 1.5 场景，身体保持解析形状。求解器应检查 `h.size` 后使用基字段，并在 `hullCount` 为 0 时退回自身的原始形状路径；旧宿主不声明该能力，也不会发送扩展场景。
-
-兼容性：需要兼容旧宿主的求解器可以在收到 `MMS_E_VERSION` 后请求 1.4、1.3、1.2、1.1 或 1.0，并按对应版本注册。声明网格凸包能力不会提高 `plugin.json` 的最低次版本要求。
+未声明能力或没有可用点云时，宿主传 `hullCount = 0`、`hulls = NULL`，求解器使用解析形状。
 
 ## 离线物理烘焙能力（`MMS_PHYSICS_CAP_OFFLINE_BAKE`）
 

@@ -1,6 +1,6 @@
 # 稳定身份名称服务
 
-名称读取属于当前唯一的 `mms.scene` 1.0，定义见 [scene.h](include/mms/scene.h)。完整 `MmsSceneApiV1` 在 Windows x64、pack(8) 下为 104 字节，`readName` 仍位于偏移 88；新增的[原始来源路径 `readSourcePath`](source-paths.md) 位于偏移 96，没有改变名称请求或输出布局。通过 `queryService("mms.scene", 1, 0, sizeof(MmsSceneApiV1), &api)` 获取完整表；拒绝旧 96 字节及更小前缀，不查询历史 minor。调用前检查 `api.readName`；它独立可选，不要求三个实时枚举／附件回调或 `readSourcePath` 同时存在。
+名称读取属于当前唯一的 `mms.scene` 1.0，定义见 [scene.h](include/mms/scene.h)。完整 `MmsSceneApiV1` 在 Windows x64、pack(8) 下为 112 字节，`readName` 仍位于偏移 88；新增的[原始来源路径 `readSourcePath`](source-paths.md) 位于偏移 96，没有改变名称请求或输出布局。通过 `queryService("mms.scene", 1, 0, sizeof(MmsSceneApiV1), &api)` 获取完整表；拒绝旧 104 字节及更小前缀，不查询历史 minor。调用前检查 `api.readName`；它独立可选，不要求三个实时枚举／附件回调或 `readSourcePath` 同时存在。
 
 接口只使用原生稳定身份、明确布局记录及调用者缓冲区，不接收旧插件 alias、宿主指针、固定 SJIS 数组或固定 wchar 数组。`display_names.h` 现在仅包含 `scene.h`；原 `MMSGetModelNameW` EXE 导出及其旧 typedef／alias 枚举已退休，使用该接口的插件需要迁移并重编。
 
@@ -69,4 +69,4 @@ MmsResult readName(void* context, const MmsSceneNameQueryV1* query,
 | `MMS_E_MEMORY` | 分配失败、超过 1 MiB 或文本容量不足 |
 | `MMS_E_FAILED` | 提供者成功结果的头、字节数、元素或 UTF-8 不合法，或未分类的内部失败 |
 
-名称批次的实现、CPU 门禁、下游编译及普通运行范围保留在[名称批次说明](../../docs/abi/facade-native-names.md)。其中 scene96 是当时冻结构建的历史布局；当前 SDK 必须按上述完整 scene104 表查询。该批真实普通 MME 下的名称、删除恢复／重开及实际 Ogawa 旁车生成的额外材质已限定验收；该批未修复的非 ACP 模型文件路径问题由后续[来源路径服务](source-paths.md)接线处理，本文不预先登记该后续批次的 CPU 或普通路径验收。自动翻译字典、完整原始字段与插件兼容不计为通过，也不得把名称结果扩展为任意派生拓扑稳定 ID 或唯一 alias 发行已经完成。
+名称批次的实现、CPU 门禁、下游编译及普通运行范围保留在[名称批次说明](../../docs/abi/facade-native-names.md)。其中 scene96 是当时冻结构建的历史布局；当前 SDK 必须按上述完整 112 字节表查询。该批真实普通 MME 下的名称、删除恢复／重开及实际 Ogawa 旁车生成的额外材质已限定验收；该批未修复的非 ACP 模型文件路径问题由后续[来源路径服务](source-paths.md)接线处理，本文不预先登记该后续批次的 CPU 或普通路径验收。自动翻译字典、完整原始字段与插件兼容不计为通过，也不得把名称结果扩展为任意派生拓扑稳定 ID 或唯一 alias 发行已经完成。
